@@ -31,6 +31,7 @@
 #include "ScrollingStateFixedNode.h"
 #include "ScrollingStateScrollingNode.h"
 #include "ScrollingStateTree.h"
+#include <wtf/Borrow.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/text/TextStream.h>
 
@@ -58,7 +59,7 @@ ScrollingStateNode::ScrollingStateNode(const ScrollingStateNode& stateNode, Scro
     if (hasChangedProperty(Property::Layer))
         setLayer(stateNode.layer().toRepresentation(adoptiveTree.preferredLayerRepresentation()));
 
-    scrollingStateTree().addNode(*this);
+    protect(scrollingStateTree())->addNode(*this);
 }
 
 ScrollingStateNode::ScrollingStateNode(ScrollingNodeType nodeType, ScrollingNodeID nodeID, Vector<Ref<ScrollingStateNode>>&& children, OptionSet<ScrollingStateNodeProperty> changedProperties, std::optional<PlatformLayerIdentifier> layerID)
@@ -68,7 +69,7 @@ ScrollingStateNode::ScrollingStateNode(ScrollingNodeType nodeType, ScrollingNode
     , m_children(WTF::move(children))
     , m_layer(layerID)
 {
-    for (auto& child : m_children) {
+    for (auto& child : borrow(m_children)) {
         ASSERT(!child->parent());
         child->setParent(this);
     }
@@ -94,7 +95,7 @@ void ScrollingStateNode::attachAfterDeserialization(ScrollingStateTree& tree)
 void ScrollingStateNode::setChildren(Vector<Ref<ScrollingStateNode>>&& children)
 {
     m_children = WTF::move(children);
-    for (auto& child : m_children) {
+    for (auto& child : borrow(m_children)) {
         ASSERT(!child->parent());
         child->setParent(this);
     }
@@ -104,7 +105,7 @@ void ScrollingStateNode::setChildren(Vector<Ref<ScrollingStateNode>>&& children)
 void ScrollingStateNode::traverse(NOESCAPE const Function<void(ScrollingStateNode&)>& function)
 {
     function(*this);
-    for (auto& child : m_children)
+    for (auto& child : borrow(m_children))
         child->traverse(function);
 }
 
@@ -115,7 +116,7 @@ void ScrollingStateNode::setPropertyChanged(Property property)
 
     setPropertyChangedInternal(property);
     ASSERT(m_scrollingStateTree);
-    m_scrollingStateTree->setHasChangedProperties();
+    protect(m_scrollingStateTree)->setHasChangedProperties();
 }
 
 OptionSet<ScrollingStateNode::Property> ScrollingStateNode::applicableProperties() const
@@ -123,12 +124,12 @@ OptionSet<ScrollingStateNode::Property> ScrollingStateNode::applicableProperties
     return { Property::Layer, Property::ChildNodes };
 }
 
-void ScrollingStateNode::setPropertyChangesAfterReattach()
+void ScrollingStateNode::setAllApplicablePropertiesChanged()
 {
     auto allPropertiesForNodeType = applicableProperties();
     setPropertiesChangedInternal(allPropertiesForNodeType);
     ASSERT(m_scrollingStateTree);
-    m_scrollingStateTree->setHasChangedProperties();
+    protect(m_scrollingStateTree)->setHasChangedProperties();
 }
 
 Ref<ScrollingStateNode> ScrollingStateNode::cloneAndReset(ScrollingStateTree& adoptiveTree)
@@ -145,7 +146,7 @@ Ref<ScrollingStateNode> ScrollingStateNode::cloneAndReset(ScrollingStateTree& ad
 
 void ScrollingStateNode::cloneAndResetChildren(ScrollingStateNode& clone, ScrollingStateTree& adoptiveTree)
 {
-    for (auto& child : m_children)
+    for (auto& child : borrow(m_children))
         clone.appendChild(child->cloneAndReset(adoptiveTree));
 }
 
@@ -228,7 +229,7 @@ void ScrollingStateNode::dump(TextStream& ts, OptionSet<ScrollingStateTreeAsText
         {
             TextStream::IndentScope indentScope(ts);
             ts << "children "_s << children().size();
-            for (auto& child : m_children)
+            for (auto& child : borrow(m_children))
                 child->dump(ts, behavior);
             ts << '\n';
         }

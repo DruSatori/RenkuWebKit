@@ -104,6 +104,11 @@ public:
         : CheckedRef(other.get())
     { }
 
+    template<typename X>
+    CheckedRef(const UniqueRef<X>& other) requires std::is_convertible_v<X*, T*>
+        : CheckedRef(other.get())
+    { }
+
     CheckedRef(HashTableDeletedValueType) : m_ptr(PtrTraits::hashTableDeletedValue()) { }
     bool isHashTableDeletedValue() const { return PtrTraits::isHashTableDeletedValue(m_ptr); }
 
@@ -111,8 +116,8 @@ public:
     bool isHashTableEmptyValue() const { return m_ptr == hashTableEmptyValue(); }
     static T* hashTableEmptyValue() { return nullptr; }
 
-    const T* ptrAllowingHashTableEmptyValue() const { ASSERT(m_ptr || isHashTableEmptyValue()); return PtrTraits::unwrap(m_ptr); }
-    T* ptrAllowingHashTableEmptyValue() { ASSERT(m_ptr || isHashTableEmptyValue()); return PtrTraits::unwrap(m_ptr); }
+    const T* ptrAllowingHashTableEmptyValue() const LIFETIME_BOUND { ASSERT(m_ptr || isHashTableEmptyValue()); return PtrTraits::unwrap(m_ptr); }
+    T* ptrAllowingHashTableEmptyValue() LIFETIME_BOUND { ASSERT(m_ptr || isHashTableEmptyValue()); return PtrTraits::unwrap(m_ptr); }
 
     ALWAYS_INLINE T* ptr() const LIFETIME_BOUND
     {
@@ -181,6 +186,8 @@ public:
 private:
     template<typename OtherType, typename OtherPtrTraits> friend class CheckedRef;
     template<typename OtherType, typename OtherPtrTraits> friend class CheckedPtr;
+    template<typename ExpectedType, typename ArgType, typename ArgPtrTraits> friend CheckedRef<match_constness_t<ArgType, ExpectedType>> downcast(CheckedRef<ArgType, ArgPtrTraits>&&);
+    template<typename ExpectedType, typename ArgType, typename ArgPtrTraits> friend CheckedPtr<match_constness_t<ArgType, ExpectedType>> dynamicDowncast(CheckedRef<ArgType, ArgPtrTraits>&&);
 
     T* releasePtr()
     {
@@ -212,6 +219,8 @@ private:
 
 template<typename X, typename WeakPtrImplType> CheckedRef(WeakRef<X, WeakPtrImplType>&) -> CheckedRef<X>;
 template<typename X, typename WeakPtrImplType> CheckedRef(const WeakRef<X, WeakPtrImplType>&) -> CheckedRef<X>;
+template<typename X> CheckedRef(UniqueRef<X>&) -> CheckedRef<X>;
+template<typename X> CheckedRef(const UniqueRef<X>&) -> CheckedRef<X>;
 
 template <typename T, typename PtrTraits>
 struct GetPtrHelper<CheckedRef<T, PtrTraits>> {
@@ -251,39 +260,41 @@ inline bool isAnyOf(const CheckedRef<ArgType, ArgPtrTraits>& source)
 }
 
 template<typename ExpectedType, typename ArgType, typename ArgPtrTraits>
-inline ExpectedType& downcast(CheckedRef<ArgType, ArgPtrTraits>& source LIFETIME_BOUND)
+inline match_constness_t<ArgType, ExpectedType>& downcast(CheckedRef<ArgType, ArgPtrTraits>& source LIFETIME_BOUND)
 {
     return downcast<ExpectedType>(source.get());
 }
 
 template<typename ExpectedType, typename ArgType, typename ArgPtrTraits>
-inline ExpectedType& downcast(const CheckedRef<ArgType, ArgPtrTraits>& source LIFETIME_BOUND)
+inline match_constness_t<ArgType, ExpectedType>& downcast(const CheckedRef<ArgType, ArgPtrTraits>& source LIFETIME_BOUND)
 {
     return downcast<ExpectedType>(source.get());
 }
 
 template<typename ExpectedType, typename ArgType, typename ArgPtrTraits>
-inline const ExpectedType& downcast(CheckedRef<const ArgType, ArgPtrTraits>& source LIFETIME_BOUND)
+inline CheckedRef<match_constness_t<ArgType, ExpectedType>> downcast(CheckedRef<ArgType, ArgPtrTraits>&& source)
 {
-    return downcast<ExpectedType>(source.get());
+    return { downcast<ExpectedType>(*source.releasePtr()), CheckedRef<match_constness_t<ArgType, ExpectedType>>::Adopt };
 }
 
 template<typename ExpectedType, typename ArgType, typename ArgPtrTraits>
-inline CheckedPtr<match_constness_t<ArgType, ExpectedType>> dynamicDowncast(CheckedRef<ArgType, ArgPtrTraits>& source)
+inline match_constness_t<ArgType, ExpectedType>* dynamicDowncast(CheckedRef<ArgType, ArgPtrTraits>& source LIFETIME_BOUND)
 {
     return dynamicDowncast<ExpectedType>(source.get());
 }
 
 template<typename ExpectedType, typename ArgType, typename ArgPtrTraits>
-inline CheckedPtr<match_constness_t<ArgType, ExpectedType>> dynamicDowncast(const CheckedRef<ArgType, ArgPtrTraits>& source)
+inline match_constness_t<ArgType, ExpectedType>* dynamicDowncast(const CheckedRef<ArgType, ArgPtrTraits>& source LIFETIME_BOUND)
 {
     return dynamicDowncast<ExpectedType>(source.get());
 }
 
 template<typename ExpectedType, typename ArgType, typename ArgPtrTraits>
-inline const CheckedPtr<match_constness_t<ArgType, ExpectedType>> dynamicDowncast(CheckedRef<const ArgType, ArgPtrTraits>& source)
+inline CheckedPtr<match_constness_t<ArgType, ExpectedType>> dynamicDowncast(CheckedRef<ArgType, ArgPtrTraits>&& source)
 {
-    return dynamicDowncast<ExpectedType>(source.get());
+    if (!is<ExpectedType>(source))
+        return nullptr;
+    return CheckedRef { uncheckedDowncast<ExpectedType>(*source.releasePtr()), CheckedRef<match_constness_t<ArgType, ExpectedType>>::Adopt };
 }
 
 template<typename T, typename PtrTraits = RawPtrTraits<T>>
@@ -303,13 +314,6 @@ template<typename T, typename PtrTraits>
 CheckedRef<T, PtrTraits> protect(CheckedRef<T, PtrTraits>&&)
 {
     static_assert(WTF::unreachableForType<T>, "Calling protect() on an rvalue is unnecessary; the caller already owns the value.");
-}
-
-template<typename T, typename PtrTraits = RawPtrTraits<T>>
-    requires (HasCheckedPtrMemberFunctions<T> && !HasRefPtrMemberFunctions<T>)
-ALWAYS_INLINE CLANG_POINTER_CONVERSION CheckedRef<T, PtrTraits> protect(const UniqueRef<T>& reference)
-{
-    return CheckedRef<T, PtrTraits>(reference.get());
 }
 
 template<typename P> struct CheckedRefHashTraits : SimpleClassHashTraits<CheckedRef<P>> {
@@ -343,9 +347,6 @@ template<typename P> struct DefaultHash<CheckedRef<P>> : PtrHash<CheckedRef<P>> 
 
 enum class DefaultedOperatorEqual : bool { No, Yes };
 
-// DO NOT make use of this enum in new code. An object which supports CanMakeCheckedPtr must be heap allocated on its own.
-enum class CheckedPtrDeleteCheckException : bool { No, Yes };
-
 template<typename T>
 concept AtomicLike = requires(T t) {
     t.load(std::memory_order_relaxed);
@@ -353,7 +354,7 @@ concept AtomicLike = requires(T t) {
     t.fetch_sub(1, std::memory_order_relaxed);
 };
 
-template <typename StorageType, typename PtrCounterType, typename DeletionFlagType, CheckedPtrDeleteCheckException deleteException> class CanMakeCheckedPtrBase {
+template <typename StorageType, typename PtrCounterType, typename DeletionFlagType> class CanMakeCheckedPtrBase {
 public:
     CanMakeCheckedPtrBase() = default;
     CanMakeCheckedPtrBase(CanMakeCheckedPtrBase&&) { }
@@ -363,18 +364,18 @@ public:
 
     ~CanMakeCheckedPtrBase()
     {
-        ASSERT_WITH_SECURITY_IMPLICATION(m_didBeginDeletion || deleteException == CheckedPtrDeleteCheckException::Yes);
+        ASSERT_WITH_SECURITY_IMPLICATION(m_didBeginDeletion);
     }
 
-    PtrCounterType NODELETE checkedPtrCount() const { return m_checkedPtrCount; }
-    void NODELETE incrementCheckedPtrCount() const
+    NODELETE PtrCounterType checkedPtrCount() const { return m_checkedPtrCount; }
+    NODELETE SWIFT_UNSAFE void incrementCheckedPtrCount() const
     {
         if constexpr (AtomicLike<StorageType>)
             m_checkedPtrCount.fetch_add(1, std::memory_order_relaxed);
         else
             ++m_checkedPtrCount;
     }
-    SUPPRESS_NODELETE ALWAYS_INLINE void NODELETE decrementCheckedPtrCount() const
+    NODELETE SUPPRESS_NODELETE SWIFT_UNSAFE ALWAYS_INLINE void decrementCheckedPtrCount() const
     {
         // In normal execution, a CheckedPtr always points to an object with a non-zero checkedPtrCount().
         // When it detects a dangling pointer, WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR scribbles an object with zeroes and then leaks it.
@@ -418,11 +419,12 @@ private:
 #endif
 } SWIFT_RETURNED_AS_UNRETAINED_BY_DEFAULT;
 
-template<typename T, DefaultedOperatorEqual defaultedOperatorEqual = DefaultedOperatorEqual::No, CheckedPtrDeleteCheckException deleteException = CheckedPtrDeleteCheckException::No>
-class CanMakeCheckedPtr : public CanMakeCheckedPtrBase<SingleThreadIntegralWrapper<uint32_t>, uint32_t, bool, deleteException> {
+template<typename T, DefaultedOperatorEqual defaultedOperatorEqual = DefaultedOperatorEqual::No>
+class CanMakeCheckedPtr : public CanMakeCheckedPtrBase<SingleThreadIntegralWrapper<uint32_t>, uint32_t, bool> {
 public:
     ~CanMakeCheckedPtr()
     {
+        static_assert(std::is_base_of_v<CanMakeCheckedPtr, T>, "T must be the class that inherits from CanMakeCheckedPtr<T>");
         static_assert(std::is_same<typename T::WTFIsFastMallocAllocated, int>::value, "Objects that use CanMakeCheckedPtr must use TZoneMalloc (WTF_MAKE_TZONE_ALLOCATED or one of its variants)");
         static_assert(std::is_same<typename T::WTFDidOverrideDeleteForCheckedPtr, int>::value, "Objects that use CanMakeCheckedPtr must use WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR");
     }
@@ -434,11 +436,12 @@ public:
     }
 };
 
-template<typename T, DefaultedOperatorEqual defaultedOperatorEqual = DefaultedOperatorEqual::No, CheckedPtrDeleteCheckException deleteException = CheckedPtrDeleteCheckException::No>
-class CanMakeThreadSafeCheckedPtr : public CanMakeCheckedPtrBase<std::atomic<uint32_t>, uint32_t, std::atomic<bool>, deleteException> {
+template<typename T, DefaultedOperatorEqual defaultedOperatorEqual = DefaultedOperatorEqual::No>
+class CanMakeThreadSafeCheckedPtr : public CanMakeCheckedPtrBase<std::atomic<uint32_t>, uint32_t, std::atomic<bool>> {
 public:
     ~CanMakeThreadSafeCheckedPtr()
     {
+        static_assert(std::is_base_of_v<CanMakeThreadSafeCheckedPtr, T>, "T must be the class that inherits from CanMakeThreadSafeCheckedPtr<T>");
         static_assert(std::is_same<typename T::WTFIsFastMallocAllocated, int>::value, "Objects that use CanMakeCheckedPtr must use TZoneMalloc (WTF_MAKE_TZONE_ALLOCATED or one of its variants)");
         static_assert(std::is_same<typename T::WTFDidOverrideDeleteForCheckedPtr, int>::value, "Objects that use CanMakeCheckedPtr must use WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR");
     }

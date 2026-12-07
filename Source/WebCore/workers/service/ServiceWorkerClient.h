@@ -59,9 +59,9 @@ public:
     void ref() const final { RefCounted::ref(); }
     void deref() const final { RefCounted::deref(); }
 
-    const URL& NODELETE url() const;
-    FrameType NODELETE frameType() const;
-    Type NODELETE type() const;
+    NODELETE const URL& url() const;
+    NODELETE FrameType frameType() const;
+    NODELETE Type type() const;
     String id() const;
 
     Identifier identifier() const { return m_data.identifier; }

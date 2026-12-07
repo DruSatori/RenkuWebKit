@@ -27,8 +27,7 @@
 #include "config.h"
 #include "StyleCustomPropertyData.h"
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 DEFINE_ALLOCATOR_WITH_HEAP_IDENTIFIER(CustomPropertyData);
 
@@ -116,7 +115,7 @@ bool CustomPropertyData::operator==(const CustomPropertyData& other) const
 
     bool isEqual = true;
     forEachInternal([&](auto& entry) {
-        auto* otherValue = other.get(entry.key);
+        RefPtr otherValue = other.get(entry.key);
         if (!otherValue || entry.value.get() != *otherValue) {
             isEqual = false;
             return IterationStatus::Done;
@@ -128,7 +127,7 @@ bool CustomPropertyData::operator==(const CustomPropertyData& other) const
 }
 
 template<typename Callback>
-void CustomPropertyData::forEachInternal(Callback&& callback) const
+void CustomPropertyData::forEachInternal(NOESCAPE const Callback& callback) const
 {
     Vector<const CustomPropertyData*, maximumAncestorCount> descendants;
 
@@ -184,5 +183,4 @@ void CustomPropertyData::dumpDifferences(TextStream& ts, const CustomPropertyDat
 }
 #endif // !LOG_DISABLED
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

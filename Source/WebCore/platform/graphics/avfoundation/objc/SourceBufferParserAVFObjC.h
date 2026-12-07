@@ -49,22 +49,22 @@ typedef struct opaqueCMSampleBuffer *CMSampleBufferRef;
 
 namespace WebCore {
 
-class ContentType;
 class ISOBMFFPreParser;
+class MIMEType;
 
 class SourceBufferParserAVFObjC final
     : public SourceBufferParser
     , private LoggerHelper {
 public:
-    static MediaPlayerEnums::SupportsType isContentTypeSupported(const ContentType&);
+    static MediaPlayerEnums::SupportsType isMIMETypeSupported(const MIMEType&);
 
-    SourceBufferParserAVFObjC(const ContentType&, const MediaSourceConfiguration&);
+    SourceBufferParserAVFObjC(const MIMEType&, const MediaSourceConfiguration&);
     virtual ~SourceBufferParserAVFObjC();
 
-    AVStreamDataParser* streamDataParser() const { return m_parser.get(); }
+    AVStreamDataParser* streamDataParser() const LIFETIME_BOUND { return m_parser.get(); }
 
     Type type() const { return Type::AVFObjC; }
-    Expected<void, PlatformMediaError> appendData(Ref<const SharedBuffer>&&, AppendFlags = AppendFlags::None) final;
+    std::expected<void, PlatformMediaError> appendData(Ref<const SharedBuffer>&&, AppendFlags = AppendFlags::None) final;
     void flushPendingMediaData() final;
     void resetParserState() final;
     void invalidate() final;
@@ -83,7 +83,7 @@ public:
 
 private:
 #if !RELEASE_LOG_DISABLED
-    const Logger* loggerPtr() const { return m_logger.get(); }
+    const Logger* loggerPtr() const LIFETIME_BOUND { return m_logger.get(); }
     const Logger& logger() const final { ASSERT(m_logger); return *m_logger.get(); }
     uint64_t logIdentifier() const final { return m_logIdentifier; }
     ASCIILiteral logClassName() const final { return "SourceBufferParserAVFObjC"_s; }
@@ -94,7 +94,7 @@ private:
     RetainPtr<WebAVStreamDataParserListener> m_delegate;
     const MediaSourceConfiguration m_configuration;
     const std::unique_ptr<ISOBMFFPreParser> m_preParser;
-    HashMap<uint64_t, MediaTime, WTF::IntHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> m_emptyEditOffsetForTrackID;
+    HashMap<uint64_t, MediaTime> m_emptyEditOffsetForTrackID;
     bool m_parserStateWasReset { false };
     std::optional<int> m_lastErrorCode;
 

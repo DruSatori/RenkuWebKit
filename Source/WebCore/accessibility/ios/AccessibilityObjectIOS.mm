@@ -41,8 +41,9 @@
 #import "StyleTextDecorationLine.h"
 #import "WAKView.h"
 #import "WebAccessibilityObjectWrapperIOS.h"
-#import <pal/ios/UIKitSoftLink.h>
+#import <pal/cocoa/SPIConstants.h>
 #import <pal/spi/ios/AXRuntimeSPI.h>
+#import <wtf/RunLoop.h>
 #import <wtf/SoftLinking.h>
 #import <wtf/cocoa/SpanCocoa.h>
 #import <wtf/cocoa/TypeCastsCocoa.h>
@@ -50,26 +51,18 @@
 #import <wtf/text/MakeString.h>
 #import <wtf/text/WTFString.h>
 
+#import <pal/ios/UIKitSoftLink.h>
+
 #if !PLATFORM(MACCATALYST)
+SOFT_LINK_PRIVATE_FRAMEWORK(AXRuntime);
 SOFT_LINK_CLASS_OPTIONAL(AXRuntime, AXRemoteElement);
 #endif
-
-SOFT_LINK_CONSTANT(AXRuntime, UIAccessibilityTokenBlockquoteLevel, NSString *);
-#define AccessibilityTokenBlockquoteLevel getUIAccessibilityTokenBlockquoteLevelSingleton()
-SOFT_LINK_CONSTANT(AXRuntime, UIAccessibilityTokenUnderline, NSString *);
-#define AccessibilityTokenUnderline getUIAccessibilityTokenUnderlineSingleton()
-SOFT_LINK_CONSTANT(AXRuntime, UIAccessibilityTokenLanguage, NSString *);
-#define AccessibilityTokenLanguage getUIAccessibilityTokenLanguageSingleton()
-SOFT_LINK_CONSTANT(AXRuntime, UIAccessibilityInlineTextCompletion, NSString *);
-#define AccessibilityInlineTextCompletion getUIAccessibilityInlineTextCompletionSingleton()
-SOFT_LINK_CONSTANT(AXRuntime, UIAccessibilityAcceptedInlineTextCompletion, NSString *);
-#define AccessibilityAcceptedInlineTextCompletion getUIAccessibilityAcceptedInlineTextCompletionSingleton()
 
 namespace WebCore {
 
 void AccessibilityObject::detachPlatformWrapper(AccessibilityDetachmentType)
 {
-    [wrapper() detach];
+    [protect(wrapper()) detach];
 }
 
 void AccessibilityObject::detachFromParent()
@@ -79,14 +72,14 @@ void AccessibilityObject::detachFromParent()
 FloatRect AccessibilityObject::convertRectToPlatformSpace(const FloatRect& rect, AccessibilityConversionSpace space) const
 {
     RefPtr frameView = documentFrameView();
-    WAKView *documentView = frameView ? frameView->documentView() : nullptr;
+    RetainPtr documentView = frameView ? frameView->documentView() : nullptr;
     if (documentView) {
         CGRect cgRect = CGRectMake(rect.x(), rect.y(), rect.width(), rect.height());
         cgRect = [documentView convertRect:cgRect toView:nil];
 
         // we need the web document view to give us our final screen coordinates
         // because that can take account of the scroller
-        id webDocument = [wrapper() _accessibilityWebDocumentView];
+        RetainPtr<id> webDocument = [protect(wrapper()) _accessibilityWebDocumentView];
         if (webDocument)
             cgRect = [webDocument convertRect:cgRect toView:nil];
         return cgRect;
@@ -109,12 +102,12 @@ unsigned AccessibilityObject::accessibilitySecureFieldLength()
 
 void AccessibilityObject::markPlatformWrapperIgnoredStateDirty() const
 {
-    [wrapper() _clearCachedIsAccessibilityElementState];
+    [protect(wrapper()) _clearCachedIsAccessibilityElementState];
 }
 
 bool AccessibilityObject::accessibilityIgnoreAttachment() const
 {
-    return [[wrapper() attachmentView] accessibilityIsIgnored];
+    return [[protect(wrapper()) attachmentView] accessibilityIsIgnored];
 }
 
 AccessibilityObjectInclusion AccessibilityObject::accessibilityPlatformIncludesObject() const
@@ -187,15 +180,28 @@ void AXRemoteFrame::initializePlatformElementWithRemoteToken(AccessibilityRemote
 #if !PLATFORM(MACCATALYST)
     m_processIdentifier = processIdentifier;
 
-    RetainPtr remoteElement = adoptNS([allocAXRemoteElementInstance() initWithUUID:[token.uuid.createNSUUID() UUIDString] andRemotePid:processIdentifier andContextId:0]);
-    remoteElement.get().onClientSide = YES;
-    RefPtr parent = parentObjectUnignored();
-    remoteElement.get().accessibilityContainer = parent ?  parent->wrapper() : nil;
+    // It isn't safe to call -[AXRemoteElement initWithUUID:andRemotePid:andContextId:] if we're in the call stack of
+    // an accessibility API call from AXRuntime, so defer actually creating the AXRemoteElement.
+    RunLoop::mainSingleton().dispatch([weakThis = WeakPtr<AXRemoteFrame> { *this }, uuid = token.uuid, processIdentifier] {
+        RefPtr protectedThis = weakThis;
+        if (!protectedThis)
+            return;
 
-    m_remoteFramePlatformElement = WTF::move(remoteElement);
+        // A failed bind yields no process identifier. Drop the element rather than keep one bound to a process that may no longer host the frame.
+        if (!processIdentifier)
+            protectedThis->m_remoteFramePlatformElement = nil;
+        else {
+            RetainPtr remoteElement = adoptNS([allocAXRemoteElementInstance() initWithUUID:[uuid.createNSUUID() UUIDString] andRemotePid:processIdentifier andContextId:0]);
+            remoteElement.get().onClientSide = YES;
+            RefPtr parent = protectedThis->parentObjectUnignored();
+            remoteElement.get().accessibilityContainer = parent ? protect(parent->wrapper()).get() : nil;
 
-    if (CheckedPtr cache = axObjectCache())
-        cache->onRemoteFrameInitialized(*this);
+            protectedThis->m_remoteFramePlatformElement = WTF::move(remoteElement);
+        }
+
+        if (CheckedPtr cache = protectedThis->axObjectCache())
+            cache->onRemoteFrameInitialized(*protectedThis);
+    });
 #else
     UNUSED_PARAM(token);
     UNUSED_PARAM(processIdentifier);
@@ -209,12 +215,12 @@ static void attributeStringSetLanguage(NSMutableAttributedString *attrString, Re
     if (!renderer)
         return;
 
-    RefPtr object = renderer->document().axObjectCache()->getOrCreate(*renderer);
+    RefPtr object = protect(protect(renderer->document())->axObjectCache())->getOrCreate(*renderer);
     RetainPtr language = object->languageIncludingAncestors().createNSString();
     if (language.get().length)
-        [attrString addAttribute:AccessibilityTokenLanguage value:language.get() range:range];
+        [attrString addAttribute:PAL::UIAccessibilityTokenLanguage value:language.get() range:range];
     else
-        [attrString removeAttribute:AccessibilityTokenLanguage range:range];
+        [attrString removeAttribute:PAL::UIAccessibilityTokenLanguage range:range];
 }
 
 static unsigned blockquoteLevel(RenderObject* renderer)
@@ -236,9 +242,9 @@ static void attributeStringSetBlockquoteLevel(NSMutableAttributedString *attrStr
     unsigned quoteLevel = blockquoteLevel(renderer);
 
     if (quoteLevel)
-        [attrString addAttribute:AccessibilityTokenBlockquoteLevel value:@(quoteLevel) range:range];
+        [attrString addAttribute:PAL::UIAccessibilityTokenBlockquoteLevel value:@(quoteLevel) range:range];
     else
-        [attrString removeAttribute:AccessibilityTokenBlockquoteLevel range:range];
+        [attrString removeAttribute:PAL::UIAccessibilityTokenBlockquoteLevel range:range];
 }
 
 static void attributeStringSetStyle(NSMutableAttributedString *attrString, RenderObject* renderer, const NSRange& range)
@@ -246,16 +252,16 @@ static void attributeStringSetStyle(NSMutableAttributedString *attrString, Rende
     if (!renderer)
         return;
 
-    auto& style = renderer->style();
+    CheckedRef style = renderer->style();
 
     // Set basic font info.
-    attributedStringSetFont(attrString, style.primaryFont().ctFont(), range);
+    attributedStringSetFont(attrString, protect(style->primaryFont().ctFont()), range);
 
-    if (style.textDecorationLineInEffectOutOfLine().hasUnderline())
-        attributedStringSetNumber(attrString, AccessibilityTokenUnderline, @YES, range);
+    if (style->textDecorationLineInEffectOutOfLine().hasUnderline())
+        attributedStringSetNumber(attrString, PAL::UIAccessibilityTokenUnderline, @YES, range);
 
     // Add code context if this node is within a <code> block.
-    RefPtr object = renderer->document().axObjectCache()->getOrCreate(*renderer);
+    RefPtr object = protect(protect(renderer->document())->axObjectCache())->getOrCreate(*renderer);
     auto matchFunc = [] (const auto& axObject) {
         return axObject.isCode();
     };
@@ -270,7 +276,7 @@ static void attributedStringSetCompositionAttributes(NSMutableAttributedString *
     if (!renderer)
         return;
 
-    RefPtr object = renderer->document().axObjectCache()->getOrCreate(*renderer);
+    RefPtr object = protect(protect(renderer->document())->axObjectCache())->getOrCreate(*renderer);
 
     if (!object)
         return;
@@ -283,7 +289,7 @@ static void attributedStringSetCompositionAttributes(NSMutableAttributedString *
         NSRange completeWordRange = NSMakeRange(lastPresentedCompleteWordPosition, lastPresentedCompleteWordLength);
         RetainPtr lastPresentedCompleteWordText = lastPresentedCompleteWord.text.createNSString();
         if ([[attributedString.string substringWithRange:completeWordRange] isEqualToString:lastPresentedCompleteWordText.get()])
-            [attributedString addAttribute:AccessibilityAcceptedInlineTextCompletion value:lastPresentedCompleteWordText.get() range:completeWordRange];
+            [attributedString addAttribute:PAL::UIAccessibilityAcceptedInlineTextCompletion value:lastPresentedCompleteWordText.get() range:completeWordRange];
     }
 
     auto& lastPresentedTextPrediction = object->lastPresentedTextPrediction();
@@ -295,7 +301,7 @@ static void attributedStringSetCompositionAttributes(NSMutableAttributedString *
         if (![[attributedString.string substringWithRange:presentedRange] isEqualToString:lastPresentedTextPrediction.text.createNSString().get()])
             return;
 
-        [attributedString addAttribute:AccessibilityInlineTextCompletion value:[attributedString.string substringWithRange:presentedRange] range:presentedRange];
+        [attributedString addAttribute:PAL::UIAccessibilityInlineTextCompletion value:[attributedString.string substringWithRange:presentedRange] range:presentedRange];
     }
 #else
     UNUSED_PARAM(attributedString);

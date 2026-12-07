@@ -92,8 +92,7 @@
 #include <WebCore/AppleVisualEffect.h>
 #endif
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 constexpr WebkitLineBoxContain ComputedStyleProperties::initialLineBoxContain()
 {
@@ -107,8 +106,7 @@ constexpr TextEmphasisPosition ComputedStyleProperties::initialTextEmphasisPosit
 
 constexpr PositionVisibility ComputedStyleProperties::initialPositionVisibility()
 {
-    return PositionVisibilityValue::AnchorsVisible;
+    return PositionVisibilityValue::AnchorVisible;
 }
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

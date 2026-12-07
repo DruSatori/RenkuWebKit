@@ -52,6 +52,12 @@
 #define Supporthdrdisplay_feature_status Testable
 #endif
 
+#if defined(ENABLE_HDR_2D_CANVAS_BY_DEFAULT) && ENABLE_HDR_2D_CANVAS_BY_DEFAULT && defined(HAVE_SUPPORT_HDR_DISPLAY) && HAVE_SUPPORT_HDR_DISPLAY
+#define Supporthdr2dcanvas_feature_status Stable
+#else
+#define Supporthdr2dcanvas_feature_status Testable
+#endif
+
 #if defined(ENABLE_WEBXR_LAYERS) && ENABLE_WEBXR_LAYERS && USE(OPENXR)
 #define Webxr_layers_feature_status Testable
 #else
@@ -60,8 +66,18 @@
 
 #if defined(ENABLE_WEBXR_WEBGPU) && ENABLE_WEBXR_WEBGPU && PLATFORM(VISION)
 #define Webgpu_webxr_feature_status Stable
+#elif defined(ENABLE_WEBXR_WEBGPU) && ENABLE_WEBXR_WEBGPU
+#define Webgpu_webxr_feature_status Testable
 #else
 #define Webgpu_webxr_feature_status Unstable
+#endif
+
+#if defined(ENABLE_WEBXR) && ENABLE_WEBXR && PLATFORM(MAC)
+#define Webxr_feature_status Preview
+#elif defined(ENABLE_WEBXR) && ENABLE_WEBXR
+#define Webxr_feature_status Stable
+#else
+#define Webxr_feature_status Unstable
 #endif
 
 #if defined(ENABLE_UNPREFIXED_BACKDROP_FILTER) && ENABLE_UNPREFIXED_BACKDROP_FILTER
@@ -88,13 +104,11 @@ bool defaultPassiveTouchListenersAsDefaultOnDocument();
 bool defaultShouldPrintBackgrounds();
 bool defaultUseAsyncUIKitInteractions();
 bool defaultWriteRichTextDataWhenCopyingOrDragging();
-#if ENABLE(TEXT_AUTOSIZING)
 bool defaultTextAutosizingUsesIdempotentMode();
-#endif
 #endif
 
 #if ENABLE(FULLSCREEN_API)
-bool NODELETE defaultVideoFullscreenRequiresElementFullscreen();
+NODELETE bool defaultVideoFullscreenRequiresElementFullscreen();
 #endif
 
 #if PLATFORM(MAC)
@@ -102,14 +116,13 @@ bool defaultScrollAnimatorEnabled();
 bool defaultPassiveWheelListenersAsDefaultOnDocument();
 bool defaultWheelEventGesturesBecomeNonBlocking();
 bool defaultAppleMailPaginationQuirkEnabled();
-bool defaultUseAppKitGestures();
 bool defaultTextInputClientSelectionUpdatesEnabled();
 #endif
 
 #if ENABLE(MEDIA_STREAM)
-bool NODELETE defaultCaptureAudioInGPUProcessEnabled();
-bool NODELETE defaultManageCaptureStatusBarInGPUProcessEnabled();
-double NODELETE defaultInactiveMediaCaptureStreamRepromptWithoutUserGestureIntervalInMinutes();
+NODELETE bool defaultCaptureAudioInGPUProcessEnabled();
+NODELETE bool defaultManageCaptureStatusBarInGPUProcessEnabled();
+NODELETE double defaultInactiveMediaCaptureStreamRepromptWithoutUserGestureIntervalInMinutes();
 #endif
 
 #if ENABLE(MEDIA_SOURCE) && PLATFORM(IOS_FAMILY)
@@ -117,10 +130,10 @@ bool defaultMediaSourceEnabled();
 #endif
 
 #if ENABLE(MEDIA_SOURCE)
-bool NODELETE defaultManagedMediaSourceEnabled();
-bool NODELETE defaultMediaSourcePrefersDecompressionSession();
+NODELETE bool defaultManagedMediaSourceEnabled();
+NODELETE bool defaultMediaSourcePrefersDecompressionSession();
 #if ENABLE(WIRELESS_PLAYBACK_TARGET)
-bool NODELETE defaultManagedMediaSourceNeedsAirPlay();
+NODELETE bool defaultManagedMediaSourceNeedsAirPlay();
 #endif
 #endif
 
@@ -135,15 +148,25 @@ bool defaultRemoveBackgroundEnabled();
 #endif
 
 #if ENABLE(GAMEPAD)
-bool NODELETE defaultGamepadVibrationActuatorEnabled();
+NODELETE bool defaultGamepadVibrationActuatorEnabled();
 #endif
 
 #if ENABLE(WEB_AUTHN)
-bool NODELETE defaultDigitalCredentialsEnabled();
+NODELETE bool defaultDigitalCredentialsEnabled();
+#endif
+
+#if ENABLE(APPLE_PAY) && PLATFORM(APPLETV)
+bool defaultApplePayEnabled();
+#endif
+
+#if HAVE(AVEXPERIENCECONTROLLER)
+bool defaultAVExperienceControllerFullscreenEnabled();
 #endif
 
 #if PLATFORM(IOS_FAMILY)
 bool defaultAutomaticLiveResizeEnabled();
+bool defaultAutomaticallyAdjustsViewScaleUsingMinimumEffectiveDeviceWidth();
+double defaultLayoutViewportHeightExpansionFactor();
 bool defaultVisuallyContiguousBidiTextSelectionEnabled();
 bool defaultBidiContentAwarePasteEnabled();
 #endif
@@ -156,37 +179,39 @@ bool defaultRunningBoardThrottlingEnabled();
 bool defaultShouldDropNearSuspendedAssertionAfterDelay();
 bool defaultShouldTakeNearSuspendedAssertion();
 bool defaultShowModalDialogEnabled();
-bool NODELETE defaultLinearMediaPlayerEnabled();
+NODELETE bool defaultLinearMediaPlayerEnabled();
+bool defaultUnloadEventEnabled();
 
-bool NODELETE defaultShouldEnableScreenOrientationAPI();
+NODELETE bool defaultShouldEnableScreenOrientationAPI();
 bool defaultPopoverAttributeEnabled();
 bool defaultUseGPUProcessForDOMRenderingEnabled();
+NODELETE unsigned defaultMaximumNestedInlineFormattingContextCount();
 
 #if USE(LIBWEBRTC)
 bool defaultPeerConnectionEnabledAvailable();
 #endif
-bool NODELETE defaultWebRTCSocketsServiceClassEnabled();
-
-#if ENABLE(WEB_PUSH_NOTIFICATIONS)
-bool NODELETE defaultBuiltInNotificationsEnabled();
-#endif
+NODELETE bool defaultWebRTCSocketsServiceClassEnabled();
 
 #if ENABLE(HORIZONTAL_BANNER_VIEW_OVERLAYS)
-bool defaultHorizontalBannerViewOverlaysEnabled();
+NODELETE bool defaultHorizontalBannerViewOverlaysEnabled();
 #endif
 
 #if ENABLE(DEVICE_ORIENTATION)
-bool NODELETE defaultDeviceOrientationPermissionAPIEnabled();
+NODELETE bool defaultDeviceOrientationPermissionAPIEnabled();
 #endif
 
-#if ENABLE(REQUIRES_PAGE_VISIBILITY_FOR_NOW_PLAYING)
+#if PLATFORM(APPLETV)
 bool defaultRequiresPageVisibilityForVideoToBeNowPlaying();
 #endif
 
-bool NODELETE defaultCookieStoreAPIEnabled();
+NODELETE bool defaultRequiresUserGestureToStartAudiblePlaybackWhenHidden();
+
+NODELETE bool defaultCookieStoreAPIEnabled();
+
+bool defaultCompressionDictionaryEnabled();
 
 bool defaultContentInsetBackgroundFillEnabled();
-bool NODELETE defaultTopContentInsetBackgroundCanChangeAfterScrolling();
+NODELETE bool defaultTopContentInsetBackgroundCanChangeAfterScrolling();
 
 #if ENABLE(SCREEN_TIME)
 bool defaultScreenTimeEnabled();
@@ -197,19 +222,24 @@ bool defaultIFrameResourceMonitoringEnabled();
 #endif
 
 bool defaultSearchInputResultsAttributeEnabled();
+bool defaultSiteIsolationEnabled();
 
 #if HAVE(SPATIAL_AUDIO_EXPERIENCE)
 bool defaultPreferSpatialAudioExperience();
 #endif
 
-bool NODELETE defaultRTCEncodedStreamsQuirkEnabled();
+NODELETE bool defaultRTCEncodedStreamsQuirkEnabled();
 
 bool defaultMutationEventsEnabled();
 
+#if PLATFORM(COCOA)
+bool isSafariOrWebApp();
+#endif
+
 bool defaultTrustedTypesEnabled();
 
-bool NODELETE defaultGetBoundingClientRectZoomedEnabled();
-bool NODELETE defaultFacebookLiveRecordingQuirkEnabled();
+NODELETE bool defaultGetBoundingClientRectZoomedEnabled();
+NODELETE bool defaultFacebookLiveRecordingQuirkEnabled();
 bool defaultFontFaceSetConstructorEnabled();
 
 #if HAVE(MATERIAL_HOSTING)
@@ -222,16 +252,16 @@ bool defaultIOSurfaceLosslessCompressionEnabled();
 bool defaultUnifiedPDFEnabled();
 #endif
 
-bool NODELETE defaultScrollbarColorEnabled();
+NODELETE bool defaultScrollbarColorEnabled();
 
-bool NODELETE defaultAllowMultipleCommitLayerTreePending();
+NODELETE bool defaultAllowMultipleCommitLayerTreePending();
 
 #if ENABLE(VIDEO)
 bool defaultCaptionDisplaySettingsEnabled();
 #endif
 
 #if ENABLE(MEDIA_STREAM)
-bool NODELETE defaultShouldEnableScreenCapture();
+NODELETE bool defaultShouldEnableScreenCapture();
 #endif
 
 #if ENABLE(CONTENT_CHANGE_OBSERVER)
@@ -239,7 +269,7 @@ bool defaultContentChangeObserverEnabled();
 #endif
 
 #if HAVE(WEBCONTENTRESTRICTIONS_ASK_TO)
-bool NODELETE defaultWebContentRestrictionsAskToEnabled();
+NODELETE bool defaultWebContentRestrictionsAskToEnabled();
 #endif
 
 bool defaultWebTransportEnabled();

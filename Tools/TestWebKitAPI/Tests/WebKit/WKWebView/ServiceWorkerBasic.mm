@@ -26,15 +26,16 @@
 #import "config.h"
 
 #import "Helpers/DeprecatedGlobalValues.h"
-#import "Helpers/cocoa/HTTPServer.h"
 #import "Helpers/PlatformUtilities.h"
-#import "ServiceWorkerPageProtocol.h"
 #import "Helpers/Test.h"
+#import "Helpers/cocoa/HTTPServer.h"
+#import "Helpers/cocoa/HTTPServer/TestCertificates.h"
 #import "Helpers/cocoa/TestDownloadDelegate.h"
 #import "Helpers/cocoa/TestNavigationDelegate.h"
 #import "Helpers/cocoa/TestUIDelegate.h"
 #import "Helpers/cocoa/TestWKWebView.h"
 #import "Helpers/cocoa/WKWebViewConfigurationExtras.h"
+#import "ServiceWorkerPageProtocol.h"
 #import <WebCore/CertificateInfo.h>
 #import <WebKit/WKContextPrivate.h>
 #import <WebKit/WKPreferencesPrivate.h>
@@ -73,6 +74,7 @@
 #import <wtf/darwin/DispatchExtras.h>
 #import <wtf/text/MakeString.h>
 #import <wtf/text/StringHash.h>
+#import <wtf/text/UTF8CStringView.h>
 #import <wtf/text/WTFString.h>
 
 static NSString *serviceWorkerRegistrationFilename = @"ServiceWorkerRegistrations-8.sqlite3";
@@ -2255,6 +2257,134 @@ TEST(ServiceWorkers, ProcessPerSite)
     EXPECT_EQ(0U, processPool._serviceWorkerProcessCount);
 }
 
+TEST(ServiceWorkers, WorkerOnlyProcessExitsAsIdleOnMemoryPressure)
+{
+    [WKWebsiteDataStore _allowWebsiteDataRecordsForAllOrigins];
+
+    // Start with a clean slate data store
+    [[WKWebsiteDataStore defaultDataStore] removeDataOfTypes:[WKWebsiteDataStore allWebsiteDataTypes] modifiedSince:[NSDate distantPast] completionHandler:^() {
+        done = true;
+    }];
+    TestWebKitAPI::Util::run(&done);
+    done = false;
+
+    // Disable ITP so it doesn't inadvertently delete our service worker registrations.
+    [[WKWebsiteDataStore defaultDataStore] _setResourceLoadStatisticsEnabled:NO];
+
+    RetainPtr configuration = adoptNS([[WKWebViewConfiguration alloc] init]);
+
+    RetainPtr messageHandler = adoptNS([[SWMessageHandler alloc] init]);
+    [[configuration userContentController] addScriptMessageHandler:messageHandler.get() name:@"sw"];
+
+    TestWebKitAPI::HTTPServer server({
+        { "/"_s, { serviceWorkerMainBytes } },
+        { "/sw.js"_s, { { { "Content-Type"_s, "application/javascript"_s } }, serviceWorkerScriptBytes } }
+    });
+
+    RetainPtr processPool = retainPtr(configuration.get().processPool);
+    [processPool _setUseSeparateServiceWorkerProcess:YES];
+
+    bool serviceWorkerProcessCrashReported = false;
+    WKContextClientV4 client;
+    zeroBytes(client);
+    client.base.version = 4;
+    client.base.clientInfo = &serviceWorkerProcessCrashReported;
+    client.serviceWorkerProcessDidCrashWithDetails = [](WKContextRef, WKProcessID, WKProcessTerminationReason, const void* clientInfo) {
+        *static_cast<bool*>(const_cast<void*>(clientInfo)) = true;
+    };
+    WKContextSetClient(static_cast<WKContextRef>(processPool.get()), &client.base);
+
+    RetainPtr webView = adoptNS([[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 800, 600) configuration:configuration.get()]);
+    [webView loadRequest:server.request()];
+    TestWebKitAPI::Util::run(&done);
+    done = false;
+
+    EXPECT_EQ(1U, [processPool _serviceWorkerProcessCount]);
+
+    pid_t serviceWorkerPID = 0;
+    for (_WKWebContentProcessInfo *info in [WKProcessPool _webContentProcessInfoForTesting]) {
+        if (info.runningServiceWorkers && !info.webViews.count)
+            serviceWorkerPID = info.pid;
+    }
+    EXPECT_NE(0, serviceWorkerPID);
+    EXPECT_NE([webView _webProcessIdentifier], serviceWorkerPID);
+
+    EXPECT_WK_STREQ(@"IdleExit", TestWebKitAPI::webProcessTerminationReasonAfterMemoryPressureEvent(processPool.get(), serviceWorkerPID).get());
+    EXPECT_TRUE(TestWebKitAPI::Util::waitFor([&] {
+        for (_WKWebContentProcessInfo *info in [WKProcessPool _webContentProcessInfoForTesting]) {
+            if (info.pid == serviceWorkerPID)
+                return false;
+        }
+        return true;
+    }));
+    EXPECT_FALSE(serviceWorkerProcessCrashReported);
+
+    WKContextSetClient(static_cast<WKContextRef>(processPool.get()), nullptr);
+}
+
+TEST(ServiceWorkers, RequestedTerminationOfWorkerOnlyProcessReportsItsProcessIdentifier)
+{
+    [WKWebsiteDataStore _allowWebsiteDataRecordsForAllOrigins];
+
+    // Start with a clean slate data store
+    [[WKWebsiteDataStore defaultDataStore] removeDataOfTypes:[WKWebsiteDataStore allWebsiteDataTypes] modifiedSince:[NSDate distantPast] completionHandler:^() {
+        done = true;
+    }];
+    TestWebKitAPI::Util::run(&done);
+    done = false;
+
+    // Disable ITP so it doesn't inadvertently delete our service worker registrations.
+    [[WKWebsiteDataStore defaultDataStore] _setResourceLoadStatisticsEnabled:NO];
+
+    RetainPtr configuration = adoptNS([[WKWebViewConfiguration alloc] init]);
+
+    RetainPtr messageHandler = adoptNS([[SWMessageHandler alloc] init]);
+    [[configuration userContentController] addScriptMessageHandler:messageHandler.get() name:@"sw"];
+
+    TestWebKitAPI::HTTPServer server({
+        { "/"_s, { serviceWorkerMainBytes } },
+        { "/sw.js"_s, { { { "Content-Type"_s, "application/javascript"_s } }, serviceWorkerScriptBytes } }
+    });
+
+    RetainPtr processPool = retainPtr(configuration.get().processPool);
+    [processPool _setUseSeparateServiceWorkerProcess:YES];
+
+    struct CrashReport {
+        bool reported { false };
+        WKProcessID processIdentifier { 0 };
+    } crashReport;
+    WKContextClientV4 client;
+    zeroBytes(client);
+    client.base.version = 4;
+    client.base.clientInfo = &crashReport;
+    client.serviceWorkerProcessDidCrashWithDetails = [](WKContextRef, WKProcessID processIdentifier, WKProcessTerminationReason, const void* clientInfo) {
+        auto& report = *static_cast<CrashReport*>(const_cast<void*>(clientInfo));
+        report.processIdentifier = processIdentifier;
+        report.reported = true;
+    };
+    WKContextSetClient(static_cast<WKContextRef>(processPool.get()), &client.base);
+
+    RetainPtr webView = adoptNS([[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 800, 600) configuration:configuration.get()]);
+    [webView loadRequest:server.request()];
+    TestWebKitAPI::Util::run(&done);
+    done = false;
+
+    EXPECT_EQ(1U, [processPool _serviceWorkerProcessCount]);
+
+    pid_t serviceWorkerPID = 0;
+    for (_WKWebContentProcessInfo *info in [WKProcessPool _webContentProcessInfoForTesting]) {
+        if (info.runningServiceWorkers && !info.webViews.count)
+            serviceWorkerPID = info.pid;
+    }
+    EXPECT_NE(0, serviceWorkerPID);
+
+    EXPECT_TRUE([processPool _requestWebProcessTerminationForTesting:serviceWorkerPID reason:_WKProcessTerminationReasonRequestedByClient]);
+    EXPECT_TRUE(TestWebKitAPI::Util::runFor(&crashReport.reported, 10_s));
+    EXPECT_EQ(serviceWorkerPID, crashReport.processIdentifier);
+
+    WKContextSetClient(static_cast<WKContextRef>(processPool.get()), nullptr);
+}
+
 TEST(ServiceWorkers, ParallelProcessLaunch)
 {
     [WKWebsiteDataStore _allowWebsiteDataRecordsForAllOrigins];
@@ -3364,6 +3494,66 @@ TEST(ServiceWorkers, ChangeOfServerCertificate)
     }
 }
 
+TEST(ServiceWorkers, ServerTrustWithoutNetworkLoadInFrame)
+{
+    using namespace TestWebKitAPI;
+
+    __block bool removedAnyExistingData = false;
+    [[WKWebsiteDataStore defaultDataStore] removeDataOfTypes:[WKWebsiteDataStore allWebsiteDataTypes] modifiedSince:[NSDate distantPast] completionHandler:^() {
+        removedAnyExistingData = true;
+    }];
+    Util::run(&removedAnyExistingData);
+
+    static constexpr auto main =
+    "<script>"
+    "try {"
+    "    navigator.serviceWorker.register('/sw.js').then(function(reg) {"
+    "        if (reg.active) {"
+    "            alert('worker unexpectedly already active');"
+    "            return;"
+    "        }"
+    "        worker = reg.installing;"
+    "        worker.addEventListener('statechange', function() {"
+    "            if (worker.state == 'activated')"
+    "                alert('successfully registered');"
+    "        });"
+    "    }).catch(function(error) {"
+    "        alert('Registration failed with: ' + error);"
+    "    });"
+    "} catch(e) {"
+    "    alert('Exception: ' + e);"
+    "}"
+    "</script>"_s;
+    static constexpr auto js = "self.addEventListener('fetch', (event) => { event.respondWith(new Response(new Blob(['<script>alert(\"synthetic response\")</script>'], {type: 'text/html'}))); })"_s;
+
+    HTTPServer server({
+        { "/"_s, { main } },
+        { "/sw.js"_s, { { { "Content-Type"_s, "application/javascript"_s } }, js } },
+    }, HTTPServer::Protocol::Https);
+
+    RetainPtr delegate = adoptNS([TestNavigationDelegate new]);
+    [delegate setDidReceiveAuthenticationChallenge:^(WKWebView *, NSURLAuthenticationChallenge *challenge, void (^callback)(NSURLSessionAuthChallengeDisposition, NSURLCredential *)) {
+        EXPECT_WK_STREQ(challenge.protectionSpace.authenticationMethod, NSURLAuthenticationMethodServerTrust);
+        callback(NSURLSessionAuthChallengeUseCredential, [NSURLCredential credentialForTrust:challenge.protectionSpace.serverTrust]);
+    }];
+
+    RetainPtr request = server.request();
+    RetainPtr registeringWebView = adoptNS([WKWebView new]);
+    registeringWebView.get().navigationDelegate = delegate.get();
+    [registeringWebView loadRequest:request.get()];
+    EXPECT_WK_STREQ([registeringWebView _test_waitForAlert], "successfully registered");
+    EXPECT_TRUE(isTestServerTrust(registeringWebView.get().serverTrust));
+
+    server.cancel();
+
+    RetainPtr webView = adoptNS([WKWebView new]);
+    webView.get().navigationDelegate = delegate.get();
+    [webView loadRequest:request.get()];
+    EXPECT_WK_STREQ([webView _test_waitForAlert], "synthetic response");
+
+    EXPECT_TRUE(isTestServerTrust(webView.get().serverTrust));
+}
+
 TEST(ServiceWorkers, ClearDOMCacheAlsoIncludesServiceWorkerRegistrations)
 {
     [WKWebsiteDataStore _allowWebsiteDataRecordsForAllOrigins];
@@ -3580,7 +3770,7 @@ static bool didStartURLSchemeTaskForImportedScript = false;
     HashMap<String, RetainPtr<NSData>> _dataMappings;
 }
 - (instancetype)initWithBytes:(const char*)bytes;
-- (void)addMappingFromURLString:(NSString *)urlString toData:(const char*)data;
+- (void)addMappingFromURLString:(NSString *)urlString toData:(UTF8CStringView)data;
 @end
 
 @implementation ServiceWorkerSchemeHandler
@@ -3592,9 +3782,9 @@ static bool didStartURLSchemeTaskForImportedScript = false;
     return self;
 }
 
-- (void)addMappingFromURLString:(NSString *)urlString toData:(const char*)data
+- (void)addMappingFromURLString:(NSString *)urlString toData:(UTF8CStringView)data
 {
-    _dataMappings.set(urlString, [NSData dataWithBytes:(void*)data length:strlen(data)]);
+    _dataMappings.set(urlString, toNSData(byteCast<uint8_t>(data.span())));
 }
 
 - (void)webView:(WKWebView *)webView startURLSchemeTask:(id <WKURLSchemeTask>)task
@@ -3666,10 +3856,10 @@ TEST(ServiceWorker, ExtensionServiceWorker)
     [[WKWebsiteDataStore defaultDataStore] _setResourceLoadStatisticsEnabled:NO];
 
     RetainPtr schemeHandler = adoptNS([ServiceWorkerSchemeHandler new]);
-    [schemeHandler addMappingFromURLString:@"sw-ext://ABC/other.html" toData:"foo"];
-    [schemeHandler addMappingFromURLString:@"sw-ext://ABC/sw.js" toData:"importScripts('sw-ext://ABC/importedScript.js');"];
-    [schemeHandler addMappingFromURLString:@"sw-ext://ABC/bar.xml" toData:"bar"];
-    [schemeHandler addMappingFromURLString:@"sw-ext://ABC/importedScript.js" toData:"fetch('sw-ext://ABC/bar.xml');"];
+    [schemeHandler addMappingFromURLString:@"sw-ext://ABC/other.html" toData:"foo"_s];
+    [schemeHandler addMappingFromURLString:@"sw-ext://ABC/sw.js" toData:"importScripts('sw-ext://ABC/importedScript.js');"_s];
+    [schemeHandler addMappingFromURLString:@"sw-ext://ABC/bar.xml" toData:"bar"_s];
+    [schemeHandler addMappingFromURLString:@"sw-ext://ABC/importedScript.js" toData:"fetch('sw-ext://ABC/bar.xml');"_s];
 
     WKWebViewConfiguration *webViewConfiguration = [WKWebViewConfiguration _test_configurationWithTestPlugInClassName:@"ServiceWorkerPagePlugIn"];
 
@@ -3754,7 +3944,7 @@ TEST(ServiceWorker, ExtensionServiceWorkerDisableCORS)
     String filenameRequestedOverHTTP;
     HTTPServer server([&] (Connection connection) {
         connection.receiveHTTPRequest([&, connection](Vector<char>&& bytes) mutable {
-            String requestString(bytes.span());
+            String requestString = String::fromLatin1(bytes.span());
             if (requestString.startsWithIgnoringASCIICase("OPTIONS"_s)) {
                 madeHTTPOptionsRequest = true;
                 connection.send(
@@ -3776,7 +3966,7 @@ TEST(ServiceWorker, ExtensionServiceWorkerDisableCORS)
     auto testJS = makeString("fetch('http://127.0.0.1:"_s, server.port(), "/bar.xml', { headers: { 'Custom-Header': 'CustomHeaderValue' } });"_s);
 
     RetainPtr schemeHandler = adoptNS([ServiceWorkerSchemeHandler new]);
-    [schemeHandler addMappingFromURLString:@"sw-ext://ABC/sw.js" toData:testJS.utf8().data()];
+    [schemeHandler addMappingFromURLString:@"sw-ext://ABC/sw.js" toData:makeUTF8CString(testJS)];
 
     WKWebViewConfiguration *webViewConfiguration = [WKWebViewConfiguration _test_configurationWithTestPlugInClassName:@"ServiceWorkerPagePlugIn"];
     [webViewConfiguration setURLSchemeHandler:schemeHandler.get() forURLScheme:@"sw-ext"];
@@ -3802,7 +3992,7 @@ TEST(ServiceWorker, ExtensionServiceWorkerDisableCORS)
 
     // It should load bar.xml.
     Util::run(&madeHTTPGetRequest);
-    EXPECT_STREQ(filenameRequestedOverHTTP.utf8().data(), "/bar.xml");
+    EXPECT_EQ(filenameRequestedOverHTTP, "/bar.xml"_s);
 
     // It shouldn't have done a CORS preflight.
     EXPECT_FALSE(madeHTTPOptionsRequest);
@@ -3824,8 +4014,8 @@ TEST(ServiceWorker, ExtensionServiceWorkerWithModules)
 
     RetainPtr schemeHandler = adoptNS([ServiceWorkerSchemeHandler new]);
 
-    [schemeHandler addMappingFromURLString:@"sw-ext://ABC/exports.js" toData:"const x = 805; export { x };"];
-    [schemeHandler addMappingFromURLString:@"sw-ext://ABC/sw.js" toData:"import { x } from './exports.js'; x;"];
+    [schemeHandler addMappingFromURLString:@"sw-ext://ABC/exports.js" toData:"const x = 805; export { x };"_s];
+    [schemeHandler addMappingFromURLString:@"sw-ext://ABC/sw.js" toData:"import { x } from './exports.js'; x;"_s];
 
     WKWebViewConfiguration *webViewConfiguration = [WKWebViewConfiguration _test_configurationWithTestPlugInClassName:@"ServiceWorkerPagePlugIn"];
     webViewConfiguration.websiteDataStore = [adoptNS([WKWebViewConfiguration new]) websiteDataStore];
@@ -3861,8 +4051,8 @@ TEST(ServiceWorker, ExtensionServiceWorkerNotPersistedToDisk)
     RetainPtr dataStore = adoptNS([[WKWebsiteDataStore alloc] _initWithConfiguration:websiteDataStoreConfiguration.get()]);
 
     RetainPtr schemeHandler = adoptNS([ServiceWorkerSchemeHandler new]);
-    [schemeHandler addMappingFromURLString:@"sw-ext://ABC/other.html" toData:"foo"];
-    [schemeHandler addMappingFromURLString:@"sw-ext://ABC/sw.js" toData:"// Extension service worker"];
+    [schemeHandler addMappingFromURLString:@"sw-ext://ABC/other.html" toData:"foo"_s];
+    [schemeHandler addMappingFromURLString:@"sw-ext://ABC/sw.js" toData:"// Extension service worker"_s];
 
     WKWebViewConfiguration *webViewConfiguration = [WKWebViewConfiguration _test_configurationWithTestPlugInClassName:@"ServiceWorkerPagePlugIn"];
 
@@ -3921,7 +4111,7 @@ TEST(ServiceWorker, ExtensionServiceWorkerFailureBadScript)
     [[WKWebsiteDataStore defaultDataStore] _setResourceLoadStatisticsEnabled:NO];
 
     RetainPtr schemeHandler = adoptNS([ServiceWorkerSchemeHandler new]);
-    [schemeHandler addMappingFromURLString:@"sw-ext://ABC/bad-sw.js" toData:"1 = 1;"];
+    [schemeHandler addMappingFromURLString:@"sw-ext://ABC/bad-sw.js" toData:"1 = 1;"_s];
 
     WKWebViewConfiguration *webViewConfiguration = [WKWebViewConfiguration _test_configurationWithTestPlugInClassName:@"ServiceWorkerPagePlugIn"];
     [webViewConfiguration setURLSchemeHandler:schemeHandler.get() forURLScheme:@"sw-ext"];
@@ -4563,11 +4753,7 @@ static constexpr auto ServiceWorkerWindowClientNavigateJS =
 
 static bool shouldServiceWorkerPSONNavigationDelegateAllowNavigation = true;
 static bool shouldServiceWorkerPSONNavigationDelegateAllowNavigationResponse = true;
-@interface ServiceWorkerPSONNavigationDelegate : NSObject <WKNavigationDelegatePrivate> {
-    @public void (^decidePolicyForNavigationAction)(WKNavigationAction *, void (^)(WKNavigationActionPolicy));
-    @public void (^didStartProvisionalNavigationHandler)();
-    @public void (^didCommitNavigationHandler)();
-}
+@interface ServiceWorkerPSONNavigationDelegate : NSObject <WKNavigationDelegatePrivate>
 @end
 
 @implementation ServiceWorkerPSONNavigationDelegate
@@ -5079,9 +5265,9 @@ TEST(ServiceWorkers, ServiceWorkerStorageTiming)
     [webView1 loadRequest:server.request()];
     TestWebKitAPI::Util::run(&done);
 
-    HashMap<String, String> sourceHeaders;
-    sourceHeaders.add("Cache-Control"_s, "no-cache"_s);
-    sourceHeaders.add("Content-Type"_s, "application/javascript"_s);
+    Vector<WTF::KeyValuePair<String, String>> sourceHeaders;
+    sourceHeaders.append({ "Cache-Control"_s, "no-cache"_s });
+    sourceHeaders.append({ "Content-Type"_s, "application/javascript"_s });
     server.setResponse("/sw.js"_s, TestWebKitAPI::HTTPResponse { WTF::move(sourceHeaders), serviceWorkerStorageTimingScriptBytesV2 });
 
     done = false;
@@ -5243,6 +5429,137 @@ TEST(ServiceWorker, ServiceWorkerProcessSwapWithNoDelay)
         EXPECT_NULL(error);
     }];
     EXPECT_WK_STREQ([webView2 _test_waitForAlert], "already active");
+}
+
+static constexpr auto credentiallessServiceWorkerMainBytes = R"SWRESOURCE(
+<script>
+function activated(worker)
+{
+    return new Promise(resolve => {
+        if (worker.state === "activated")
+            return resolve();
+        worker.addEventListener("statechange", () => {
+            if (worker.state === "activated")
+                resolve();
+        });
+    });
+}
+
+async function alertCrossOriginIsolated(worker)
+{
+    await activated(worker);
+    const channel = new MessageChannel();
+    channel.port1.onmessage = event => alert(event.data);
+    worker.postMessage("", [channel.port2]);
+}
+
+async function softUpdate()
+{
+    const registration = await navigator.serviceWorker.getRegistration();
+    const updateFound = new Promise(resolve => registration.addEventListener("updatefound", resolve, { once: true }));
+    const frame = document.createElement("iframe");
+    frame.src = "/frame.html";
+    document.body.appendChild(frame);
+    await updateFound;
+    alertCrossOriginIsolated(registration.installing);
+}
+
+async function run()
+{
+    try {
+        const registration = await navigator.serviceWorker.getRegistration() ?? await navigator.serviceWorker.register("/sw.js");
+        alertCrossOriginIsolated(registration.active ?? registration.installing);
+    } catch (e) {
+        alert("Exception: " + e);
+    }
+}
+run();
+</script>
+)SWRESOURCE"_s;
+
+static constexpr auto credentiallessServiceWorkerScriptBytes = R"SWRESOURCE(
+self.addEventListener("install", () => self.skipWaiting());
+self.addEventListener("message", event => event.ports[0].postMessage(self.crossOriginIsolated));
+self.addEventListener("fetch", () => { });
+)SWRESOURCE"_s;
+
+// Service workers get the preferences of the first page in their process pool.
+static RetainPtr<TestWKWebView> createWebViewInNewProcessPool(bool credentiallessEnabled)
+{
+    RetainPtr processPool = adoptNS([[WKProcessPool alloc] init]);
+    RetainPtr configuration = adoptNS([[WKWebViewConfiguration alloc] init]);
+    [configuration setProcessPool:processPool.get()];
+    for (_WKFeature *feature in [WKPreferences _features]) {
+        if ([feature.key isEqualToString:@"CrossOriginEmbedderPolicyCredentiallessEnabled"])
+            [[configuration preferences] _setEnabled:credentiallessEnabled forFeature:feature];
+    }
+    return adoptNS([[TestWKWebView alloc] initWithFrame:NSMakeRect(0, 0, 300, 300) configuration:configuration.get()]);
+}
+
+TEST(ServiceWorkers, StoredCredentiallessWorkerWithoutCredentiallessSupport)
+{
+    [WKWebsiteDataStore _allowWebsiteDataRecordsForAllOrigins];
+
+    [[WKWebsiteDataStore defaultDataStore] removeDataOfTypes:[WKWebsiteDataStore allWebsiteDataTypes] modifiedSince:[NSDate distantPast] completionHandler:^() {
+        done = true;
+    }];
+    TestWebKitAPI::Util::run(&done);
+    done = false;
+
+    // Disable ITP so it doesn't inadvertently delete our service worker registrations.
+    [[WKWebsiteDataStore defaultDataStore] _setResourceLoadStatisticsEnabled:NO];
+
+    TestWebKitAPI::HTTPServer server({
+        { "/"_s, { credentiallessServiceWorkerMainBytes } },
+        { "/sw.js"_s, { { { "Content-Type"_s, "application/javascript"_s }, { "Cross-Origin-Embedder-Policy"_s, "credentialless"_s } }, credentiallessServiceWorkerScriptBytes } },
+    });
+
+    RetainPtr webView = createWebViewInNewProcessPool(true);
+    [webView loadRequest:server.request()];
+    EXPECT_WK_STREQ([webView _test_waitForAlert], "true");
+
+    [[WKWebsiteDataStore defaultDataStore] _storeServiceWorkerRegistrations:^{
+        done = true;
+    }];
+    TestWebKitAPI::Util::run(&done);
+    done = false;
+
+    [webView _close];
+    webView = nullptr;
+    [[WKWebsiteDataStore defaultDataStore] _terminateNetworkProcess];
+
+    webView = createWebViewInNewProcessPool(false);
+    [webView loadRequest:server.request()];
+    EXPECT_WK_STREQ([webView _test_waitForAlert], "false");
+}
+
+TEST(ServiceWorkers, SoftUpdateWithoutCredentiallessSupport)
+{
+    [WKWebsiteDataStore _allowWebsiteDataRecordsForAllOrigins];
+
+    [[WKWebsiteDataStore defaultDataStore] removeDataOfTypes:[WKWebsiteDataStore allWebsiteDataTypes] modifiedSince:[NSDate distantPast] completionHandler:^() {
+        done = true;
+    }];
+    TestWebKitAPI::Util::run(&done);
+    done = false;
+
+    // Disable ITP so it doesn't inadvertently delete our service worker registrations.
+    [[WKWebsiteDataStore defaultDataStore] _setResourceLoadStatisticsEnabled:NO];
+
+    TestWebKitAPI::HTTPServer server({
+        { "/"_s, { credentiallessServiceWorkerMainBytes } },
+        { "/frame.html"_s, { ""_s } },
+        { "/sw.js"_s, { { { "Content-Type"_s, "application/javascript"_s }, { "Cross-Origin-Embedder-Policy"_s, "credentialless"_s } }, credentiallessServiceWorkerScriptBytes } },
+    });
+
+    RetainPtr webView = createWebViewInNewProcessPool(false);
+    [webView loadRequest:server.request()];
+    EXPECT_WK_STREQ([webView _test_waitForAlert], "false");
+
+    server.setResponse("/sw.js"_s, { { { "Content-Type"_s, "application/javascript"_s }, { "Cross-Origin-Embedder-Policy"_s, "credentialless"_s } }, makeString(credentiallessServiceWorkerScriptBytes, "// Updated\n"_s) });
+    [webView evaluateJavaScript:@"softUpdate()" completionHandler:nil];
+    EXPECT_WK_STREQ([webView _test_waitForAlert], "false");
+    EXPECT_EQ(1u, webView.get().configuration.processPool._serviceWorkerProcessCount);
 }
 
 static constexpr auto serviceWorkerCacheReferenceMainBytes = R"SWRESOURCE(

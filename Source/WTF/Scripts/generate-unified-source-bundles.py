@@ -99,7 +99,7 @@ class SourceFile:
         self.path = Path(file_line.strip())
         if self.path.is_absolute():
             raise RuntimeError(f'path parsed from "{file_line}" is absolute; use a relative path')
-        self.bundle_manager_key = self.path.suffix
+        self.bundle_manager_key = '.cpp' if self.path.suffix == '.cc' else self.path.suffix
         if self._non_arc:
             if self.bundle_manager_key == '.mm':
                 self.bundle_manager_key = '.nonARC-mm'
@@ -258,6 +258,9 @@ def parse_args():
                         help='Path of the generated input .xcfilelist file.')
     parser.add_argument('--output-xcfilelist-path', type=Path,
                         help='Path of the generated output .xcfilelist file.')
+    parser.add_argument('--print-arc-sources', type=Path, metavar='PATH',
+                        help='Write the .mm sources that were not annotated @nonARC (one per line) to '
+                             'PATH. While generating bundles, only standalone sources are written.')
     parser.add_argument('--max-cpp-bundle-count', type=int, default=None,
                         help='Use global sequential numbers for cpp bundle filenames and set the limit on the number.')
     parser.add_argument('--max-c-bundle-count', type=int, default=None,
@@ -319,6 +322,7 @@ def main() -> None:
     input_sources: list[str] = []
     output_sources: list[str] = []
     bundled_members: list[str] = []
+    arc_members: list[str] = []
 
     bundle_managers = {
         '.cpp': BundleManager('cpp', '.cpp', args.max_cpp_bundle_count, args, generated_sources, output_sources),
@@ -376,8 +380,13 @@ def main() -> None:
             if args.mode == 'GenerateBundles' and args.print_bundled_sources \
                     and bundle_managers.get(source_file.bundle_manager_key) and source_file.unifiable:
                 bundled_members.append(source_file.bundled_source_form())
+            # Standalone sources don't land in an *-ARC.mm bundle, so report them separately.
+            if args.mode == 'GenerateBundles' and source_file.bundle_manager_key == '.mm' and not source_file.unifiable:
+                arc_members.append(str(source_file))
         elif args.mode == 'PrintAllSources':
             generated_sources.append(str(source_file))
+            if source_file.bundle_manager_key == '.mm':
+                arc_members.append(str(source_file))
 
     if args.mode != 'PrintAllSources':
         for manager in bundle_managers.values():
@@ -409,6 +418,12 @@ def main() -> None:
         with open(args.print_bundled_sources, 'w') as f:
             f.write("\n".join(bundled_members))
             if bundled_members:
+                f.write("\n")
+
+    if args.mode in ('PrintAllSources', 'GenerateBundles') and args.print_arc_sources:
+        with open(args.print_arc_sources, 'w') as f:
+            f.write("\n".join(arc_members))
+            if arc_members:
                 f.write("\n")
 
     # We use stdout to report our unified source list to CMake.

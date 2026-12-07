@@ -27,6 +27,7 @@
 
 #import "Helpers/cocoa/HTTPServer.h"
 #import "Helpers/PlatformUtilities.h"
+#import "Helpers/cocoa/SiteIsolationTestUtilities.h"
 #import "Helpers/cocoa/SiteIsolationUtilities.h"
 #import "Helpers/cocoa/TestCocoa.h"
 #import "Helpers/cocoa/TestNavigationDelegate.h"
@@ -42,9 +43,29 @@
 #import <WebKit/_WKProcessPoolConfiguration.h>
 #import <wtf/Vector.h>
 
+// Disabling Lockdown Mode requires specific entitlements. We cannot use these
+// as a test within ProcessSwap also covers the case of throwing when the
+// entitlement is not present. Thus, only run these tests on non-iOS.
+#define HAVE_LOCKDOWNMODE_OPT_OUT !PLATFORM(IOS_FAMILY)
+
 namespace TestWebKitAPI {
 
-#if !PLATFORM(IOS)
+TEST(EnhancedSecurity, WebProcessLaunchesWithEnhancedSecurity)
+{
+    RetainPtr configuration = adoptNS([WKWebViewConfiguration new]);
+    configuration.get().defaultWebpagePreferences.securityRestrictionMode = WKSecurityRestrictionModeMaximizeCompatibility;
+    RetainPtr webView = adoptNS([[WKWebView alloc] initWithFrame:CGRectMake(0, 0, 800, 600) configuration:configuration.get()]);
+
+    RetainPtr navigationDelegate = adoptNS([TestNavigationDelegate new]);
+    [webView setNavigationDelegate:navigationDelegate.get()];
+
+    NSURL *url = [NSBundle.test_resourcesBundle URLForResource:@"simple" withExtension:@"html"];
+    [webView loadRequest:[NSURLRequest requestWithURL:url]];
+    [navigationDelegate waitForDidFinishNavigation];
+
+    EXPECT_NE([webView _webProcessIdentifier], 0);
+    EXPECT_STREQ("security", [webView _webContentProcessVariantForFrame:nil].UTF8String);
+}
 
 static bool isEnhancedSecurityEnabled(WKWebView *webView)
 {
@@ -88,6 +109,7 @@ TEST(EnhancedSecurity, EnhancedSecurityEnablesTrue)
 TEST(EnhancedSecurity, EnhancedSecurityEnableFalse)
 {
     RetainPtr webViewConfiguration = adoptNS([WKWebViewConfiguration new]);
+    setFeatureEnabled(webViewConfiguration.get(), @"EnhancedSecurityEnabledByDefault", false);
     webViewConfiguration.get().defaultWebpagePreferences.securityRestrictionMode = WKSecurityRestrictionModeNone;
     RetainPtr webView = adoptNS([[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 800, 600) configuration:webViewConfiguration.get()]);
     NSURL *url = [NSBundle.test_resourcesBundle URLForResource:@"simple" withExtension:@"html"];
@@ -138,6 +160,7 @@ TEST(EnhancedSecurity, EnhancedSecurityNavigationStaysEnabledAfterNavigation)
 TEST(EnhancedSecurity, PSONToEnhancedSecurity)
 {
     RetainPtr webViewConfiguration = adoptNS([WKWebViewConfiguration new]);
+    setFeatureEnabled(webViewConfiguration.get(), @"EnhancedSecurityEnabledByDefault", false);
     webViewConfiguration.get().defaultWebpagePreferences.securityRestrictionMode = WKSecurityRestrictionModeNone;
     RetainPtr webView = adoptNS([[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 800, 600) configuration:webViewConfiguration.get()]);
     RetainPtr delegate = adoptNS([TestNavigationDelegate new]);
@@ -168,22 +191,16 @@ TEST(EnhancedSecurity, PSONToEnhancedSecurity)
     [webView loadRequest:[NSURLRequest requestWithURL:url2]];
     TestWebKitAPI::Util::run(&finishedNavigation);
 
-    // Under Site Isolation, navigation has to reuse existing site process in BCG,
-    // so navigation inherits enhanced security state of that process.
-    if (isSiteIsolationEnabled(webView.get())) {
-        EXPECT_FALSE(isEnhancedSecurityEnabled(webView.get()));
-        EXPECT_STREQ("standard", [webView _webContentProcessVariantForFrame:nil].UTF8String);
-        EXPECT_EQ(pid1, [webView _webProcessIdentifier]);
-    } else {
-        EXPECT_TRUE(isEnhancedSecurityEnabled(webView.get()));
-        EXPECT_STREQ("security", [webView _webContentProcessVariantForFrame:nil].UTF8String);
-        EXPECT_NE(pid1, [webView _webProcessIdentifier]);
-    }
+    // The explicit request starts a new browsing context group, also with site isolation.
+    EXPECT_TRUE(isEnhancedSecurityEnabled(webView.get()));
+    EXPECT_STREQ("security", [webView _webContentProcessVariantForFrame:nil].UTF8String);
+    EXPECT_NE(pid1, [webView _webProcessIdentifier]);
 }
 
 TEST(EnhancedSecurity, PSONToEnhancedSecuritySamePage)
 {
     RetainPtr webViewConfiguration = adoptNS([WKWebViewConfiguration new]);
+    setFeatureEnabled(webViewConfiguration.get(), @"EnhancedSecurityEnabledByDefault", false);
     webViewConfiguration.get().defaultWebpagePreferences.securityRestrictionMode = WKSecurityRestrictionModeNone;
     RetainPtr webView = adoptNS([[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 800, 600) configuration:webViewConfiguration.get()]);
     RetainPtr delegate = adoptNS([TestNavigationDelegate new]);
@@ -214,17 +231,10 @@ TEST(EnhancedSecurity, PSONToEnhancedSecuritySamePage)
     [webView loadRequest:[NSURLRequest requestWithURL:url2]];
     TestWebKitAPI::Util::run(&finishedNavigation);
 
-    // Under Site Isolation, navigation has to reuse existing site process in BCG,
-    // so navigation inherits enhanced security state of that process.
-    if (isSiteIsolationEnabled(webView.get())) {
-        EXPECT_FALSE(isEnhancedSecurityEnabled(webView.get()));
-        EXPECT_STREQ("standard", [webView _webContentProcessVariantForFrame:nil].UTF8String);
-        EXPECT_EQ(pid1, [webView _webProcessIdentifier]);
-    } else {
-        EXPECT_TRUE(isEnhancedSecurityEnabled(webView.get()));
-        EXPECT_STREQ("security", [webView _webContentProcessVariantForFrame:nil].UTF8String);
-        EXPECT_NE(pid1, [webView _webProcessIdentifier]);
-    }
+    // The explicit request starts a new browsing context group, also with site isolation.
+    EXPECT_TRUE(isEnhancedSecurityEnabled(webView.get()));
+    EXPECT_STREQ("security", [webView _webContentProcessVariantForFrame:nil].UTF8String);
+    EXPECT_NE(pid1, [webView _webProcessIdentifier]);
 }
 
 static RetainPtr<_WKProcessPoolConfiguration> psonProcessPoolConfiguration()
@@ -243,6 +253,7 @@ TEST(EnhancedSecurity, PSONToEnhancedSecuritySharedProcessPool)
     RetainPtr processPool = adoptNS([[WKProcessPool alloc] _initWithConfiguration:processPoolConfiguration.get()]);
 
     RetainPtr webViewConfiguration = adoptNS([WKWebViewConfiguration new]);
+    setFeatureEnabled(webViewConfiguration.get(), @"EnhancedSecurityEnabledByDefault", false);
     [webViewConfiguration setProcessPool:processPool.get()];
     webViewConfiguration.get().defaultWebpagePreferences.securityRestrictionMode = WKSecurityRestrictionModeNone;
 
@@ -289,6 +300,7 @@ TEST(EnhancedSecurity, PSONToEnhancedSecuritySharedProcessPoolReverse)
     RetainPtr processPool = adoptNS([[WKProcessPool alloc] _initWithConfiguration:processPoolConfiguration.get()]);
 
     RetainPtr webViewConfiguration = adoptNS([WKWebViewConfiguration new]);
+    setFeatureEnabled(webViewConfiguration.get(), @"EnhancedSecurityEnabledByDefault", false);
     [webViewConfiguration setProcessPool:processPool.get()];
     webViewConfiguration.get().defaultWebpagePreferences.securityRestrictionMode = WKSecurityRestrictionModeMaximizeCompatibility;
 
@@ -336,6 +348,7 @@ TEST(EnhancedSecurity, ProcessVariantMatchesConfiguration)
     RetainPtr webView1 = adoptNS([[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 800, 600) configuration:webViewConfiguration1.get()]);
 
     RetainPtr webViewConfiguration2 = adoptNS([WKWebViewConfiguration new]);
+    setFeatureEnabled(webViewConfiguration2.get(), @"EnhancedSecurityEnabledByDefault", false);
     webViewConfiguration2.get().defaultWebpagePreferences.securityRestrictionMode = WKSecurityRestrictionModeNone;
     RetainPtr webView2 = adoptNS([[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 800, 600) configuration:webViewConfiguration2.get()]);
 
@@ -509,11 +522,9 @@ TEST(EnhancedSecurity, EnhancedSecurityNavigationStaysEnabledAfterSubFrameNaviga
 
     EXPECT_EQ(true, isEnhancedSecurityEnabled(webView.get()));
     EXPECT_STREQ("security", [webView _webContentProcessVariantForFrame:nil].UTF8String);
-    // Without Site Isolation, cross-site frame must be loaded in the same process as main frame,
-    // so process variant cannot change; with Site Isolation, cross-site frame is put in a
-    // different process, and that process can have different variant.
-    auto frameProcessVariant = isSiteIsolationEnabled(webView.get()) ? "standard" : "security";
-    EXPECT_STREQ(frameProcessVariant, [webView _webContentProcessVariantForFrame:[webView firstChildFrame]._handle].UTF8String);
+    // Security restrictions are page-wide, so the cross-site subframe inherits the main frame's
+    // process variant even under Site Isolation, where it gets a process of its own.
+    EXPECT_STREQ("security", [webView _webContentProcessVariantForFrame:[webView firstChildFrame]._handle].UTF8String);
 
 }
 
@@ -527,6 +538,7 @@ TEST(EnhancedSecurity, EnhancedSecurityNavigationStaysDisabledAfterSubFrameNavig
     }, HTTPServer::Protocol::HttpsProxy);
 
     RetainPtr webViewConfiguration = server.httpsProxyConfiguration();
+    setFeatureEnabled(webViewConfiguration.get(), @"EnhancedSecurityEnabledByDefault", false);
     [webViewConfiguration.get().processPool _setObject:@"WebProcessPlugInWithInternals" forBundleParameter:TestWebKitAPI::Util::TestPlugInClassNameParameter];
     webViewConfiguration.get().defaultWebpagePreferences._enhancedSecurityEnabled = NO;
 
@@ -572,6 +584,7 @@ TEST(EnhancedSecurity, EnhancedSecurityNavigationStaysDisabledAfterSubFrameNavig
     }, HTTPServer::Protocol::HttpsProxy);
 
     RetainPtr webViewConfiguration = server.httpsProxyConfiguration();
+    setFeatureEnabled(webViewConfiguration.get(), @"EnhancedSecurityEnabledByDefault", false);
     [webViewConfiguration.get().processPool _setObject:@"WebProcessPlugInWithInternals" forBundleParameter:TestWebKitAPI::Util::TestPlugInClassNameParameter];
     webViewConfiguration.get().defaultWebpagePreferences._enhancedSecurityEnabled = NO;
 
@@ -604,11 +617,9 @@ TEST(EnhancedSecurity, EnhancedSecurityNavigationStaysDisabledAfterSubFrameNavig
 
     EXPECT_EQ(false, isEnhancedSecurityEnabled(webView.get()));
     EXPECT_STREQ("standard", [webView _webContentProcessVariantForFrame:nil].UTF8String);
-    // Without Site Isolation, cross-site frame must be loaded in the same process as main frame,
-    // so process variant cannot change; with Site Isolation, cross-site frame is put in a
-    // different process, and that process can have different variant.
-    auto frameProcessVariant = isSiteIsolationEnabled(webView.get()) ? "security" : "standard";
-    EXPECT_STREQ(frameProcessVariant, [webView _webContentProcessVariantForFrame:[webView firstChildFrame]._handle].UTF8String);
+    // Security restrictions are page-wide, so the cross-site subframe inherits the main frame's
+    // process variant even under Site Isolation, where it gets a process of its own.
+    EXPECT_STREQ("standard", [webView _webContentProcessVariantForFrame:[webView firstChildFrame]._handle].UTF8String);
 }
 
 TEST(EnhancedSecurity, WindowOpenWithNoopenerFromEnhancedSecurityPage)
@@ -700,6 +711,7 @@ TEST(EnhancedSecurity, WindowOpenNoopenerFromEnhancedSecurityInheritsEnhancedSec
     RetainPtr processPool = adoptNS([[WKProcessPool alloc] _initWithConfiguration:processPoolConfiguration.get()]);
 
     RetainPtr standardConfig = server.httpsProxyConfiguration();
+    setFeatureEnabled(standardConfig.get(), @"EnhancedSecurityEnabledByDefault", false);
     [standardConfig.get() setProcessPool:processPool.get()];
     standardConfig.get().defaultWebpagePreferences._enhancedSecurityEnabled = NO;
     standardConfig.get().preferences.javaScriptCanOpenWindowsAutomatically = YES;
@@ -764,6 +776,7 @@ TEST(EnhancedSecurity, WindowOpenNoopenerFromStandardWithEnhancedSecurityViaDele
     RetainPtr processPool = adoptNS([[WKProcessPool alloc] _initWithConfiguration:processPoolConfiguration.get()]);
 
     RetainPtr standardConfig = server.httpsProxyConfiguration();
+    setFeatureEnabled(standardConfig.get(), @"EnhancedSecurityEnabledByDefault", false);
     [standardConfig.get() setProcessPool:processPool.get()];
     standardConfig.get().defaultWebpagePreferences._enhancedSecurityEnabled = NO;
     standardConfig.get().preferences.javaScriptCanOpenWindowsAutomatically = YES;
@@ -825,6 +838,7 @@ TEST(EnhancedSecurity, WindowOpenNoopenerFromEnhancedSecurityWithStandardViaDele
     RetainPtr processPool = adoptNS([[WKProcessPool alloc] _initWithConfiguration:processPoolConfiguration.get()]);
 
     RetainPtr enhancedConfig = server.httpsProxyConfiguration();
+    setFeatureEnabled(enhancedConfig.get(), @"EnhancedSecurityEnabledByDefault", false);
     [enhancedConfig.get() setProcessPool:processPool.get()];
     enhancedConfig.get().defaultWebpagePreferences._enhancedSecurityEnabled = YES;
     enhancedConfig.get().preferences.javaScriptCanOpenWindowsAutomatically = YES;
@@ -922,31 +936,15 @@ TEST(EnhancedSecurity, EnhancedSecurityRequestedWhenLockdownModeActive)
     EXPECT_STREQ("lockdown", [webView _webContentProcessVariantForFrame:nil].UTF8String);
 }
 
+#if HAVE(LOCKDOWNMODE_OPT_OUT)
+
 TEST(EnhancedSecurity, SystemLockdownModeEnablesEnhancedSecurityWhenLockdownOptsOut)
 {
     [WKProcessPool _setCaptivePortalModeEnabledGloballyForTesting:YES];
 
     RetainPtr webViewConfiguration = adoptNS([WKWebViewConfiguration new]);
+    setFeatureEnabled(webViewConfiguration.get(), @"EnhancedSecurityEnabledByDefault", false);
     webViewConfiguration.get().defaultWebpagePreferences.lockdownModeEnabled = NO;
-
-    RetainPtr webView = adoptNS([[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 800, 600) configuration:webViewConfiguration.get()]);
-    NSURL *url = [NSBundle.test_resourcesBundle URLForResource:@"simple" withExtension:@"html"];
-    [webView loadRequest:[NSURLRequest requestWithURL:url]];
-    [webView _test_waitForDidFinishNavigation];
-
-    EXPECT_EQ(true, isEnhancedSecurityEnabled(webView.get()));
-    EXPECT_EQ(false, isJITEnabled(webView.get()));
-    EXPECT_STREQ("security", [webView _webContentProcessVariantForFrame:nil].UTF8String);
-
-    [WKProcessPool _clearCaptivePortalModeEnabledGloballyForTesting];
-}
-
-TEST(EnhancedSecurity, SystemLockdownModeEnablesEnhancedSecurityWhenSecurityRestrictionModeNone)
-{
-    [WKProcessPool _setCaptivePortalModeEnabledGloballyForTesting:YES];
-
-    RetainPtr webViewConfiguration = adoptNS([WKWebViewConfiguration new]);
-    webViewConfiguration.get().defaultWebpagePreferences.securityRestrictionMode = WKSecurityRestrictionModeNone;
 
     RetainPtr webView = adoptNS([[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 800, 600) configuration:webViewConfiguration.get()]);
     NSURL *url = [NSBundle.test_resourcesBundle URLForResource:@"simple" withExtension:@"html"];
@@ -965,6 +963,7 @@ TEST(EnhancedSecurity, SystemLockdownModeEnablesEnhancedSecurityWhenBothAPIOptsO
     [WKProcessPool _setCaptivePortalModeEnabledGloballyForTesting:YES];
 
     RetainPtr webViewConfiguration = adoptNS([WKWebViewConfiguration new]);
+    setFeatureEnabled(webViewConfiguration.get(), @"EnhancedSecurityEnabledByDefault", false);
     webViewConfiguration.get().defaultWebpagePreferences.securityRestrictionMode = WKSecurityRestrictionModeNone;
     webViewConfiguration.get().defaultWebpagePreferences.lockdownModeEnabled = NO;
 
@@ -980,7 +979,28 @@ TEST(EnhancedSecurity, SystemLockdownModeEnablesEnhancedSecurityWhenBothAPIOptsO
     [WKProcessPool _clearCaptivePortalModeEnabledGloballyForTesting];
 }
 
-TEST(EnhancedSecurity, SystemLockdownModeEnablesEnhancedSecurityWhenMaximizeCompatibilitySet)
+#endif // HAVE(LOCKDOWNMODE_OPT_OUT)
+
+TEST(EnhancedSecurity, SystemLockdownModeIgnoresWhenSecurityRestrictionModeNoneSet)
+{
+    [WKProcessPool _setCaptivePortalModeEnabledGloballyForTesting:YES];
+
+    RetainPtr webViewConfiguration = adoptNS([WKWebViewConfiguration new]);
+    webViewConfiguration.get().defaultWebpagePreferences.securityRestrictionMode = WKSecurityRestrictionModeNone;
+
+    RetainPtr webView = adoptNS([[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 800, 600) configuration:webViewConfiguration.get()]);
+    NSURL *url = [NSBundle.test_resourcesBundle URLForResource:@"simple" withExtension:@"html"];
+    [webView loadRequest:[NSURLRequest requestWithURL:url]];
+    [webView _test_waitForDidFinishNavigation];
+
+    EXPECT_EQ(false, isEnhancedSecurityEnabled(webView.get()));
+    EXPECT_EQ(false, isJITEnabled(webView.get()));
+    EXPECT_STREQ("lockdown", [webView _webContentProcessVariantForFrame:nil].UTF8String);
+
+    [WKProcessPool _clearCaptivePortalModeEnabledGloballyForTesting];
+}
+
+TEST(EnhancedSecurity, SystemLockdownModeIgnoresWhenMaximizeCompatibilitySet)
 {
     [WKProcessPool _setCaptivePortalModeEnabledGloballyForTesting:YES];
 
@@ -992,9 +1012,9 @@ TEST(EnhancedSecurity, SystemLockdownModeEnablesEnhancedSecurityWhenMaximizeComp
     [webView loadRequest:[NSURLRequest requestWithURL:url]];
     [webView _test_waitForDidFinishNavigation];
 
-    EXPECT_EQ(true, isEnhancedSecurityEnabled(webView.get()));
+    EXPECT_EQ(false, isEnhancedSecurityEnabled(webView.get()));
     EXPECT_EQ(false, isJITEnabled(webView.get()));
-    EXPECT_STREQ("security", [webView _webContentProcessVariantForFrame:nil].UTF8String);
+    EXPECT_STREQ("lockdown", [webView _webContentProcessVariantForFrame:nil].UTF8String);
 
     [WKProcessPool _clearCaptivePortalModeEnabledGloballyForTesting];
 }
@@ -1019,6 +1039,487 @@ TEST(EnhancedSecurity, ForceDisabledOverridesSecurityRestrictionMode)
     EXPECT_STREQ("standard", processVariant.UTF8String);
 }
 
+static void enableEnhancedSecurityTestFeature(WKWebViewConfiguration *configuration, NSString *key)
+{
+    bool found = false;
+    for (_WKFeature *feature in [WKPreferences _features]) {
+        if ([feature.key isEqualToString:key]) {
+            [configuration.preferences _setEnabled:YES forFeature:feature];
+            found = true;
+            break;
+        }
+    }
+    EXPECT_TRUE(found);
+}
+
+static RetainPtr<WKWebView> loadSimplePageForPlatformDefaultTest(WKWebViewConfiguration *configuration)
+{
+    RetainPtr webView = adoptNS([[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 800, 600) configuration:configuration]);
+    NSURL *url = [NSBundle.test_resourcesBundle URLForResource:@"simple" withExtension:@"html"];
+    [webView loadRequest:[NSURLRequest requestWithURL:url]];
+    [webView _test_waitForDidFinishNavigation];
+    return webView;
+}
+
+TEST(EnhancedSecurity, PlatformDefaultProcessVariant)
+{
+    RetainPtr webViewConfiguration = adoptNS([WKWebViewConfiguration new]);
+    RetainPtr webView = loadSimplePageForPlatformDefaultTest(webViewConfiguration.get());
+
+#if PLATFORM(WATCHOS) || PLATFORM(APPLETV)
+    EXPECT_EQ(true, isEnhancedSecurityEnabled(webView.get()));
+    EXPECT_EQ(false, isJITEnabled(webView.get()));
+    EXPECT_STREQ("security", [webView _webContentProcessVariantForFrame:nil].UTF8String);
+#else
+    EXPECT_EQ(false, isEnhancedSecurityEnabled(webView.get()));
+    EXPECT_STREQ("standard", [webView _webContentProcessVariantForFrame:nil].UTF8String);
 #endif
+}
+
+TEST(EnhancedSecurity, PlatformDefaultEnablesEnhancedSecurity)
+{
+    RetainPtr webViewConfiguration = adoptNS([WKWebViewConfiguration new]);
+    enableEnhancedSecurityTestFeature(webViewConfiguration.get(), @"EnhancedSecurityEnabledByDefault");
+    RetainPtr webView = loadSimplePageForPlatformDefaultTest(webViewConfiguration.get());
+
+    EXPECT_EQ(true, isEnhancedSecurityEnabled(webView.get()));
+    EXPECT_EQ(false, isJITEnabled(webView.get()));
+    EXPECT_STREQ("security", [webView _webContentProcessVariantForFrame:nil].UTF8String);
+}
+
+TEST(EnhancedSecurity, PlatformDefaultOverridesSecurityRestrictionModeNone)
+{
+    RetainPtr webViewConfiguration = adoptNS([WKWebViewConfiguration new]);
+    enableEnhancedSecurityTestFeature(webViewConfiguration.get(), @"EnhancedSecurityEnabledByDefault");
+    webViewConfiguration.get().defaultWebpagePreferences.securityRestrictionMode = WKSecurityRestrictionModeNone;
+    RetainPtr webView = loadSimplePageForPlatformDefaultTest(webViewConfiguration.get());
+
+    EXPECT_EQ(true, isEnhancedSecurityEnabled(webView.get()));
+    EXPECT_STREQ("security", [webView _webContentProcessVariantForFrame:nil].UTF8String);
+}
+
+TEST(EnhancedSecurity, PlatformDefaultOverridesNavigationSecurityRestrictionModeNone)
+{
+    RetainPtr webViewConfiguration = adoptNS([WKWebViewConfiguration new]);
+    enableEnhancedSecurityTestFeature(webViewConfiguration.get(), @"EnhancedSecurityEnabledByDefault");
+
+    RetainPtr webView = adoptNS([[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 800, 600) configuration:webViewConfiguration.get()]);
+    RetainPtr delegate = adoptNS([TestNavigationDelegate new]);
+    [webView setNavigationDelegate:delegate.get()];
+
+    __block bool finishedNavigation = false;
+    delegate.get().didFinishNavigation = ^(WKWebView *, WKNavigation *) {
+        finishedNavigation = true;
+    };
+    delegate.get().decidePolicyForNavigationActionWithPreferences = ^(WKNavigationAction *, WKWebpagePreferences *preferences, void (^completionHandler)(WKNavigationActionPolicy, WKWebpagePreferences *)) {
+        preferences.securityRestrictionMode = WKSecurityRestrictionModeNone;
+        completionHandler(WKNavigationActionPolicyAllow, preferences);
+    };
+
+    NSURL *url = [NSBundle.test_resourcesBundle URLForResource:@"simple" withExtension:@"html"];
+    [webView loadRequest:[NSURLRequest requestWithURL:url]];
+    TestWebKitAPI::Util::run(&finishedNavigation);
+
+    EXPECT_EQ(true, isEnhancedSecurityEnabled(webView.get()));
+    EXPECT_STREQ("security", [webView _webContentProcessVariantForFrame:nil].UTF8String);
+}
+
+TEST(EnhancedSecurity, LockdownModeTakesPrecedenceOverPlatformDefault)
+{
+    RetainPtr webViewConfiguration = adoptNS([WKWebViewConfiguration new]);
+    enableEnhancedSecurityTestFeature(webViewConfiguration.get(), @"EnhancedSecurityEnabledByDefault");
+    webViewConfiguration.get().defaultWebpagePreferences.lockdownModeEnabled = YES;
+    RetainPtr webView = loadSimplePageForPlatformDefaultTest(webViewConfiguration.get());
+
+    EXPECT_EQ(false, isEnhancedSecurityEnabled(webView.get()));
+    EXPECT_EQ(false, isJITEnabled(webView.get()));
+    EXPECT_STREQ("lockdown", [webView _webContentProcessVariantForFrame:nil].UTF8String);
+}
+
+TEST(EnhancedSecurity, NavigationLockdownModeTakesPrecedenceOverPlatformDefault)
+{
+    RetainPtr webViewConfiguration = adoptNS([WKWebViewConfiguration new]);
+    enableEnhancedSecurityTestFeature(webViewConfiguration.get(), @"EnhancedSecurityEnabledByDefault");
+
+    RetainPtr webView = adoptNS([[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 800, 600) configuration:webViewConfiguration.get()]);
+    RetainPtr delegate = adoptNS([TestNavigationDelegate new]);
+    [webView setNavigationDelegate:delegate.get()];
+
+    __block bool finishedNavigation = false;
+    delegate.get().didFinishNavigation = ^(WKWebView *, WKNavigation *) {
+        finishedNavigation = true;
+    };
+    delegate.get().decidePolicyForNavigationActionWithPreferences = ^(WKNavigationAction *, WKWebpagePreferences *preferences, void (^completionHandler)(WKNavigationActionPolicy, WKWebpagePreferences *)) {
+        preferences.lockdownModeEnabled = YES;
+        completionHandler(WKNavigationActionPolicyAllow, preferences);
+    };
+
+    NSURL *url = [NSBundle.test_resourcesBundle URLForResource:@"simple" withExtension:@"html"];
+    [webView loadRequest:[NSURLRequest requestWithURL:url]];
+    TestWebKitAPI::Util::run(&finishedNavigation);
+
+    EXPECT_EQ(false, isEnhancedSecurityEnabled(webView.get()));
+    EXPECT_EQ(false, isJITEnabled(webView.get()));
+    EXPECT_STREQ("lockdown", [webView _webContentProcessVariantForFrame:nil].UTF8String);
+}
+
+TEST(EnhancedSecurity, SystemLockdownModeTakesPrecedenceOverPlatformDefault)
+{
+    [WKProcessPool _setCaptivePortalModeEnabledGloballyForTesting:YES];
+
+    RetainPtr webViewConfiguration = adoptNS([WKWebViewConfiguration new]);
+    enableEnhancedSecurityTestFeature(webViewConfiguration.get(), @"EnhancedSecurityEnabledByDefault");
+    RetainPtr webView = loadSimplePageForPlatformDefaultTest(webViewConfiguration.get());
+
+    EXPECT_EQ(false, isEnhancedSecurityEnabled(webView.get()));
+    EXPECT_EQ(false, isJITEnabled(webView.get()));
+    EXPECT_STREQ("lockdown", [webView _webContentProcessVariantForFrame:nil].UTF8String);
+
+    [WKProcessPool _clearCaptivePortalModeEnabledGloballyForTesting];
+}
+
+static const char* processVariant(WKWebView *webView)
+{
+    EXPECT_NE([webView _webProcessIdentifier], 0);
+    return [webView _webContentProcessVariantForFrame:nil].UTF8String;
+}
+
+TEST(EnhancedSecurityPrecedence, TestingHookEnablesSystemLockdownMode)
+{
+    [WKProcessPool _setCaptivePortalModeEnabledGloballyForTesting:YES];
+    EXPECT_TRUE([WKProcessPool _lockdownModeEnabledGloballyForTesting]);
+    [WKProcessPool _clearCaptivePortalModeEnabledGloballyForTesting];
+}
+
+TEST(EnhancedSecurityPrecedence, MaximizeCompatibilityReadsBackAsLockdownUnderSystemLockdownMode)
+{
+    [WKProcessPool _setCaptivePortalModeEnabledGloballyForTesting:YES];
+
+    RetainPtr preferences = adoptNS([WKWebpagePreferences new]);
+    preferences.get().securityRestrictionMode = WKSecurityRestrictionModeMaximizeCompatibility;
+    EXPECT_EQ(WKSecurityRestrictionModeLockdown, preferences.get().securityRestrictionMode);
+
+    [WKProcessPool _clearCaptivePortalModeEnabledGloballyForTesting];
+}
+
+TEST(EnhancedSecurity, ForceDisabledOverridesPlatformDefault)
+{
+    RetainPtr webViewConfiguration = adoptNS([WKWebViewConfiguration new]);
+    enableEnhancedSecurityTestFeature(webViewConfiguration.get(), @"EnhancedSecurityEnabledByDefault");
+    enableEnhancedSecurityTestFeature(webViewConfiguration.get(), @"EnhancedSecurityForceDisabled");
+    RetainPtr webView = loadSimplePageForPlatformDefaultTest(webViewConfiguration.get());
+
+    EXPECT_EQ(false, isEnhancedSecurityEnabled(webView.get()));
+    EXPECT_STREQ("standard", [webView _webContentProcessVariantForFrame:nil].UTF8String);
+}
+
+TEST(EnhancedSecurity, SystemAppsDefaultEnablesEnhancedSecurity)
+{
+    RetainPtr webViewConfiguration = adoptNS([WKWebViewConfiguration new]);
+    setFeatureEnabled(webViewConfiguration.get(), @"EnhancedSecurityEnabledByDefault", false);
+    enableEnhancedSecurityTestFeature(webViewConfiguration.get(), @"EnhancedSecurityEnabledByDefaultForSystemApps");
+    RetainPtr webView = loadSimplePageForPlatformDefaultTest(webViewConfiguration.get());
+
+    EXPECT_EQ(true, isEnhancedSecurityEnabled(webView.get()));
+    EXPECT_EQ(false, isJITEnabled(webView.get()));
+    EXPECT_STREQ("security", [webView _webContentProcessVariantForFrame:nil].UTF8String);
+}
+
+TEST(EnhancedSecurity, SystemAppsDefaultOverridesSecurityRestrictionModeNone)
+{
+    RetainPtr webViewConfiguration = adoptNS([WKWebViewConfiguration new]);
+    setFeatureEnabled(webViewConfiguration.get(), @"EnhancedSecurityEnabledByDefault", false);
+    enableEnhancedSecurityTestFeature(webViewConfiguration.get(), @"EnhancedSecurityEnabledByDefaultForSystemApps");
+    webViewConfiguration.get().defaultWebpagePreferences.securityRestrictionMode = WKSecurityRestrictionModeNone;
+    RetainPtr webView = loadSimplePageForPlatformDefaultTest(webViewConfiguration.get());
+
+    EXPECT_EQ(true, isEnhancedSecurityEnabled(webView.get()));
+    EXPECT_STREQ("security", [webView _webContentProcessVariantForFrame:nil].UTF8String);
+}
+
+TEST(EnhancedSecurity, SystemAppsDefaultOverridesNavigationSecurityRestrictionModeNone)
+{
+    RetainPtr webViewConfiguration = adoptNS([WKWebViewConfiguration new]);
+    setFeatureEnabled(webViewConfiguration.get(), @"EnhancedSecurityEnabledByDefault", false);
+    enableEnhancedSecurityTestFeature(webViewConfiguration.get(), @"EnhancedSecurityEnabledByDefaultForSystemApps");
+
+    RetainPtr webView = adoptNS([[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 800, 600) configuration:webViewConfiguration.get()]);
+    RetainPtr delegate = adoptNS([TestNavigationDelegate new]);
+    [webView setNavigationDelegate:delegate.get()];
+
+    __block bool finishedNavigation = false;
+    delegate.get().didFinishNavigation = ^(WKWebView *, WKNavigation *) {
+        finishedNavigation = true;
+    };
+    delegate.get().decidePolicyForNavigationActionWithPreferences = ^(WKNavigationAction *, WKWebpagePreferences *preferences, void (^completionHandler)(WKNavigationActionPolicy, WKWebpagePreferences *)) {
+        preferences.securityRestrictionMode = WKSecurityRestrictionModeNone;
+        completionHandler(WKNavigationActionPolicyAllow, preferences);
+    };
+
+    NSURL *url = [NSBundle.test_resourcesBundle URLForResource:@"simple" withExtension:@"html"];
+    [webView loadRequest:[NSURLRequest requestWithURL:url]];
+    TestWebKitAPI::Util::run(&finishedNavigation);
+
+    EXPECT_EQ(true, isEnhancedSecurityEnabled(webView.get()));
+    EXPECT_STREQ("security", [webView _webContentProcessVariantForFrame:nil].UTF8String);
+}
+
+TEST(EnhancedSecurity, LockdownModeTakesPrecedenceOverSystemAppsDefault)
+{
+    RetainPtr webViewConfiguration = adoptNS([WKWebViewConfiguration new]);
+    enableEnhancedSecurityTestFeature(webViewConfiguration.get(), @"EnhancedSecurityEnabledByDefaultForSystemApps");
+    webViewConfiguration.get().defaultWebpagePreferences.lockdownModeEnabled = YES;
+    RetainPtr webView = loadSimplePageForPlatformDefaultTest(webViewConfiguration.get());
+
+    EXPECT_EQ(false, isEnhancedSecurityEnabled(webView.get()));
+    EXPECT_EQ(false, isJITEnabled(webView.get()));
+    EXPECT_STREQ("lockdown", [webView _webContentProcessVariantForFrame:nil].UTF8String);
+}
+
+TEST(EnhancedSecurity, NavigationLockdownModeTakesPrecedenceOverSystemAppsDefault)
+{
+    RetainPtr webViewConfiguration = adoptNS([WKWebViewConfiguration new]);
+    enableEnhancedSecurityTestFeature(webViewConfiguration.get(), @"EnhancedSecurityEnabledByDefaultForSystemApps");
+
+    RetainPtr webView = adoptNS([[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 800, 600) configuration:webViewConfiguration.get()]);
+    RetainPtr delegate = adoptNS([TestNavigationDelegate new]);
+    [webView setNavigationDelegate:delegate.get()];
+
+    __block bool finishedNavigation = false;
+    delegate.get().didFinishNavigation = ^(WKWebView *, WKNavigation *) {
+        finishedNavigation = true;
+    };
+    delegate.get().decidePolicyForNavigationActionWithPreferences = ^(WKNavigationAction *, WKWebpagePreferences *preferences, void (^completionHandler)(WKNavigationActionPolicy, WKWebpagePreferences *)) {
+        preferences.lockdownModeEnabled = YES;
+        completionHandler(WKNavigationActionPolicyAllow, preferences);
+    };
+
+    NSURL *url = [NSBundle.test_resourcesBundle URLForResource:@"simple" withExtension:@"html"];
+    [webView loadRequest:[NSURLRequest requestWithURL:url]];
+    TestWebKitAPI::Util::run(&finishedNavigation);
+
+    EXPECT_EQ(false, isEnhancedSecurityEnabled(webView.get()));
+    EXPECT_EQ(false, isJITEnabled(webView.get()));
+    EXPECT_STREQ("lockdown", [webView _webContentProcessVariantForFrame:nil].UTF8String);
+}
+
+TEST(EnhancedSecurity, SystemLockdownModeTakesPrecedenceOverSystemAppsDefault)
+{
+    [WKProcessPool _setCaptivePortalModeEnabledGloballyForTesting:YES];
+
+    RetainPtr webViewConfiguration = adoptNS([WKWebViewConfiguration new]);
+    enableEnhancedSecurityTestFeature(webViewConfiguration.get(), @"EnhancedSecurityEnabledByDefaultForSystemApps");
+    RetainPtr webView = loadSimplePageForPlatformDefaultTest(webViewConfiguration.get());
+
+    EXPECT_EQ(false, isEnhancedSecurityEnabled(webView.get()));
+    EXPECT_EQ(false, isJITEnabled(webView.get()));
+    EXPECT_STREQ("lockdown", [webView _webContentProcessVariantForFrame:nil].UTF8String);
+
+    [WKProcessPool _clearCaptivePortalModeEnabledGloballyForTesting];
+}
+
+TEST(EnhancedSecurityPrecedence, NoneReadsBackAsLockdownUnderSystemLockdownMode)
+{
+    [WKProcessPool _setCaptivePortalModeEnabledGloballyForTesting:YES];
+
+    RetainPtr preferences = adoptNS([WKWebpagePreferences new]);
+    preferences.get().securityRestrictionMode = WKSecurityRestrictionModeNone;
+    EXPECT_EQ(WKSecurityRestrictionModeLockdown, preferences.get().securityRestrictionMode);
+
+    [WKProcessPool _clearCaptivePortalModeEnabledGloballyForTesting];
+}
+
+TEST(EnhancedSecurity, ForceDisabledOverridesSystemAppsDefault)
+{
+    RetainPtr webViewConfiguration = adoptNS([WKWebViewConfiguration new]);
+    enableEnhancedSecurityTestFeature(webViewConfiguration.get(), @"EnhancedSecurityEnabledByDefaultForSystemApps");
+    enableEnhancedSecurityTestFeature(webViewConfiguration.get(), @"EnhancedSecurityForceDisabled");
+    RetainPtr webView = loadSimplePageForPlatformDefaultTest(webViewConfiguration.get());
+
+    EXPECT_EQ(false, isEnhancedSecurityEnabled(webView.get()));
+    EXPECT_STREQ("standard", [webView _webContentProcessVariantForFrame:nil].UTF8String);
+}
+
+TEST(EnhancedSecurity, OptOutEntitlementDisablesSystemAppsDefault)
+{
+    RetainPtr webViewConfiguration = adoptNS([WKWebViewConfiguration new]);
+    [[webViewConfiguration processPool] _setHasEnhancedSecurityDefaultOptOutEntitlementForTesting:YES];
+    enableEnhancedSecurityTestFeature(webViewConfiguration.get(), @"EnhancedSecurityEnabledByDefaultForSystemApps");
+    RetainPtr webView = loadSimplePageForPlatformDefaultTest(webViewConfiguration.get());
+
+    EXPECT_EQ(false, isEnhancedSecurityEnabled(webView.get()));
+    EXPECT_STREQ("standard", [webView _webContentProcessVariantForFrame:nil].UTF8String);
+
+    [[webViewConfiguration processPool] _clearHasEnhancedSecurityDefaultOptOutEntitlementForTesting];
+}
+
+TEST(EnhancedSecurity, OptOutEntitlementDisablesPlatformDefault)
+{
+    RetainPtr webViewConfiguration = adoptNS([WKWebViewConfiguration new]);
+    [[webViewConfiguration processPool] _setHasEnhancedSecurityDefaultOptOutEntitlementForTesting:YES];
+    enableEnhancedSecurityTestFeature(webViewConfiguration.get(), @"EnhancedSecurityEnabledByDefault");
+    RetainPtr webView = loadSimplePageForPlatformDefaultTest(webViewConfiguration.get());
+
+    EXPECT_EQ(false, isEnhancedSecurityEnabled(webView.get()));
+    EXPECT_STREQ("standard", [webView _webContentProcessVariantForFrame:nil].UTF8String);
+
+    [[webViewConfiguration processPool] _clearHasEnhancedSecurityDefaultOptOutEntitlementForTesting];
+}
+
+TEST(EnhancedSecurity, OptOutEntitlementDisablesBothDefaults)
+{
+    RetainPtr webViewConfiguration = adoptNS([WKWebViewConfiguration new]);
+    [[webViewConfiguration processPool] _setHasEnhancedSecurityDefaultOptOutEntitlementForTesting:YES];
+    enableEnhancedSecurityTestFeature(webViewConfiguration.get(), @"EnhancedSecurityEnabledByDefault");
+    enableEnhancedSecurityTestFeature(webViewConfiguration.get(), @"EnhancedSecurityEnabledByDefaultForSystemApps");
+    RetainPtr webView = loadSimplePageForPlatformDefaultTest(webViewConfiguration.get());
+
+    EXPECT_EQ(false, isEnhancedSecurityEnabled(webView.get()));
+    EXPECT_STREQ("standard", [webView _webContentProcessVariantForFrame:nil].UTF8String);
+
+    [[webViewConfiguration processPool] _clearHasEnhancedSecurityDefaultOptOutEntitlementForTesting];
+}
+
+TEST(EnhancedSecurity, OptOutEntitlementDoesNotOverrideExplicitEnhancedSecurity)
+{
+    RetainPtr webViewConfiguration = adoptNS([WKWebViewConfiguration new]);
+    [[webViewConfiguration processPool] _setHasEnhancedSecurityDefaultOptOutEntitlementForTesting:YES];
+    enableEnhancedSecurityTestFeature(webViewConfiguration.get(), @"EnhancedSecurityEnabledByDefaultForSystemApps");
+    webViewConfiguration.get().defaultWebpagePreferences.securityRestrictionMode = WKSecurityRestrictionModeMaximizeCompatibility;
+    RetainPtr webView = loadSimplePageForPlatformDefaultTest(webViewConfiguration.get());
+
+    EXPECT_EQ(true, isEnhancedSecurityEnabled(webView.get()));
+    EXPECT_STREQ("security", [webView _webContentProcessVariantForFrame:nil].UTF8String);
+
+    [[webViewConfiguration processPool] _clearHasEnhancedSecurityDefaultOptOutEntitlementForTesting];
+}
+
+TEST(EnhancedSecurityPrecedence, SystemLockdownModeWithNoRequest)
+{
+    [WKProcessPool _setCaptivePortalModeEnabledGloballyForTesting:YES];
+
+    RetainPtr configuration = adoptNS([WKWebViewConfiguration new]);
+    RetainPtr webView = loadSimplePageForPlatformDefaultTest(configuration.get());
+    EXPECT_FALSE(isJITEnabled(webView.get()));
+    EXPECT_STREQ("lockdown", processVariant(webView.get()));
+
+    [WKProcessPool _clearCaptivePortalModeEnabledGloballyForTesting];
+}
+
+#if HAVE(LOCKDOWNMODE_OPT_OUT)
+
+TEST(EnhancedSecurityPrecedence, SystemLockdownModeWithLockdownOptOutFallsBackToEnhancedSecurity)
+{
+    [WKProcessPool _setCaptivePortalModeEnabledGloballyForTesting:YES];
+
+    RetainPtr configuration = adoptNS([WKWebViewConfiguration new]);
+    setFeatureEnabled(configuration.get(), @"EnhancedSecurityEnabledByDefault", false);
+    configuration.get().defaultWebpagePreferences.lockdownModeEnabled = NO;
+    RetainPtr webView = loadSimplePageForPlatformDefaultTest(configuration.get());
+    EXPECT_TRUE(isEnhancedSecurityEnabled(webView.get()));
+    EXPECT_STREQ("security", processVariant(webView.get()));
+
+    [WKProcessPool _clearCaptivePortalModeEnabledGloballyForTesting];
+}
+
+TEST(EnhancedSecurityPrecedence, SystemLockdownModeWithLockdownOptOutAndRequestedNone)
+{
+    [WKProcessPool _setCaptivePortalModeEnabledGloballyForTesting:YES];
+
+    RetainPtr configuration = adoptNS([WKWebViewConfiguration new]);
+    setFeatureEnabled(configuration.get(), @"EnhancedSecurityEnabledByDefault", false);
+    configuration.get().defaultWebpagePreferences.securityRestrictionMode = WKSecurityRestrictionModeNone;
+    configuration.get().defaultWebpagePreferences.lockdownModeEnabled = NO;
+    RetainPtr webView = loadSimplePageForPlatformDefaultTest(configuration.get());
+    EXPECT_TRUE(isEnhancedSecurityEnabled(webView.get()));
+    EXPECT_STREQ("security", processVariant(webView.get()));
+
+    [WKProcessPool _clearCaptivePortalModeEnabledGloballyForTesting];
+}
+
+#endif // HAVE(LOCKDOWNMODE_OPT_OUT)
+
+TEST(EnhancedSecurityPrecedence, SystemLockdownModeBeatsRequestedMaximizeCompatibility)
+{
+    [WKProcessPool _setCaptivePortalModeEnabledGloballyForTesting:YES];
+
+    RetainPtr configuration = adoptNS([WKWebViewConfiguration new]);
+    configuration.get().defaultWebpagePreferences.securityRestrictionMode = WKSecurityRestrictionModeMaximizeCompatibility;
+    RetainPtr webView = loadSimplePageForPlatformDefaultTest(configuration.get());
+    EXPECT_FALSE(isEnhancedSecurityEnabled(webView.get()));
+    EXPECT_STREQ("lockdown", processVariant(webView.get()));
+
+    [WKProcessPool _clearCaptivePortalModeEnabledGloballyForTesting];
+}
+
+TEST(EnhancedSecurityPrecedence, SystemLockdownModeBeatsRequestedNone)
+{
+    [WKProcessPool _setCaptivePortalModeEnabledGloballyForTesting:YES];
+
+    RetainPtr configuration = adoptNS([WKWebViewConfiguration new]);
+    configuration.get().defaultWebpagePreferences.securityRestrictionMode = WKSecurityRestrictionModeNone;
+    RetainPtr webView = loadSimplePageForPlatformDefaultTest(configuration.get());
+    EXPECT_STREQ("lockdown", processVariant(webView.get()));
+
+    [WKProcessPool _clearCaptivePortalModeEnabledGloballyForTesting];
+}
+
+TEST(EnhancedSecurityPrecedence, SystemLockdownModeWithRequestedLockdown)
+{
+    [WKProcessPool _setCaptivePortalModeEnabledGloballyForTesting:YES];
+
+    RetainPtr configuration = adoptNS([WKWebViewConfiguration new]);
+    configuration.get().defaultWebpagePreferences.securityRestrictionMode = WKSecurityRestrictionModeLockdown;
+    RetainPtr webView = loadSimplePageForPlatformDefaultTest(configuration.get());
+    EXPECT_STREQ("lockdown", processVariant(webView.get()));
+
+    [WKProcessPool _clearCaptivePortalModeEnabledGloballyForTesting];
+}
+
+TEST(EnhancedSecurityPrecedence, SystemLockdownModeBeatsForcedEnhancedSecurity)
+{
+    [WKProcessPool _setCaptivePortalModeEnabledGloballyForTesting:YES];
+
+    RetainPtr configuration = adoptNS([WKWebViewConfiguration new]);
+    for (_WKFeature *feature in [WKPreferences _features]) {
+        if ([feature.key isEqualToString:@"ForceEnhancedSecurity"])
+            [configuration.get().preferences _setEnabled:YES forFeature:feature];
+    }
+
+    RetainPtr webView = loadSimplePageForPlatformDefaultTest(configuration.get());
+    EXPECT_STREQ("lockdown", processVariant(webView.get()));
+
+    [WKProcessPool _clearCaptivePortalModeEnabledGloballyForTesting];
+}
+
+TEST(EnhancedSecurityPrecedence, RequestedMaximizeCompatibilityWithoutSystemLockdownMode)
+{
+    RetainPtr configuration = adoptNS([WKWebViewConfiguration new]);
+    configuration.get().defaultWebpagePreferences.securityRestrictionMode = WKSecurityRestrictionModeMaximizeCompatibility;
+    RetainPtr webView = loadSimplePageForPlatformDefaultTest(configuration.get());
+    EXPECT_TRUE(isEnhancedSecurityEnabled(webView.get()));
+    EXPECT_FALSE(isJITEnabled(webView.get()));
+    EXPECT_STREQ("security", processVariant(webView.get()));
+}
+
+TEST(EnhancedSecurityPrecedence, RequestedNoneWithoutSystemLockdownMode)
+{
+    RetainPtr configuration = adoptNS([WKWebViewConfiguration new]);
+    setFeatureEnabled(configuration.get(), @"EnhancedSecurityEnabledByDefault", false);
+    configuration.get().defaultWebpagePreferences.securityRestrictionMode = WKSecurityRestrictionModeNone;
+    RetainPtr webView = loadSimplePageForPlatformDefaultTest(configuration.get());
+    EXPECT_FALSE(isEnhancedSecurityEnabled(webView.get()));
+    EXPECT_TRUE(isJITEnabled(webView.get()));
+    EXPECT_STREQ("standard", processVariant(webView.get()));
+}
+
+TEST(EnhancedSecurityPrecedence, RequestedLockdownWithoutSystemLockdownMode)
+{
+    RetainPtr configuration = adoptNS([WKWebViewConfiguration new]);
+    configuration.get().defaultWebpagePreferences.securityRestrictionMode = WKSecurityRestrictionModeLockdown;
+    RetainPtr webView = loadSimplePageForPlatformDefaultTest(configuration.get());
+    EXPECT_FALSE(isJITEnabled(webView.get()));
+    EXPECT_STREQ("lockdown", processVariant(webView.get()));
+}
 
 } // namespace TestWebKitAPI

@@ -521,7 +521,14 @@ angle::Result BufferVk::setDataWithMemoryType(const gl::Context *context,
         return angle::Result::Continue;
     }
 
-    if (!mVertexConversionBuffers.empty())
+    // In case of redefinition with no data, the conversion buffers will be released if the new
+    // buffer size is larger or if robust resource init is enabled.
+    if (data == nullptr &&
+        (size > static_cast<size_t>(mState.getSize()) || context->isRobustResourceInitEnabled()))
+    {
+        releaseConversionBuffers(contextVk);
+    }
+    else if (!mVertexConversionBuffers.empty())
     {
         for (ConversionBuffer &buffer : mVertexConversionBuffers)
         {
@@ -800,6 +807,7 @@ angle::Result BufferVk::mapRangeImpl(ContextVk *contextVk,
 {
     vk::Renderer *renderer = contextVk->getRenderer();
     ASSERT(mBuffer.valid());
+    ASSERT(offset + length <= static_cast<VkDeviceSize>(mState.getSize()));
 
     // Record map call parameters in case this call is from angle internal (the access/offset/length
     // will be inconsistent from mState).
@@ -986,7 +994,7 @@ angle::Result BufferVk::getIndexRange(const gl::Context *context,
     ANGLE_TRACE_EVENT0("gpu.angle", "BufferVk::getIndexRange");
 
     void *mapPtr;
-    ANGLE_TRY(mapRangeForReadAccessOnly(contextVk, offset, getSize(), &mapPtr));
+    ANGLE_TRY(mapRangeForReadAccessOnly(contextVk, offset, getSize() - offset, &mapPtr));
     *outRange = gl::ComputeIndexRange(type, mapPtr, count, primitiveRestartEnabled);
     ANGLE_TRY(unmapReadAccessOnly(contextVk));
 
@@ -1306,7 +1314,9 @@ VertexConversionBuffer *BufferVk::getVertexConversionBuffer(
     {
         if (buffer.match(cacheKey))
         {
-            ASSERT(buffer.valid());
+            // A matched entry can legitimately have no buffer yet: the vertex-conversion path in
+            // VertexArrayVk leaves an entry in the cache without allocating when a draw has no
+            // whole vertex to convert. Callers check valid() before using the buffer.
             return &buffer;
         }
     }

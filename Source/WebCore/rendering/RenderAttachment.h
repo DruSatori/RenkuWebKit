@@ -36,13 +36,13 @@ class RenderAttachment final : public RenderReplaced {
     WTF_MAKE_TZONE_ALLOCATED(RenderAttachment);
     WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(RenderAttachment);
 public:
-    RenderAttachment(HTMLAttachmentElement&, Style::ComputedStyle&&);
+    RenderAttachment(HTMLAttachmentElement&, UniqueRef<Style::ComputedStyle>&&);
     virtual ~RenderAttachment();
 
-    HTMLAttachmentElement& NODELETE attachmentElement() const;
+    NODELETE HTMLAttachmentElement& attachmentElement() const;
 
     void setShouldDrawBorder(bool drawBorder) { m_shouldDrawBorder = drawBorder; }
-    bool NODELETE shouldDrawBorder() const;
+    NODELETE bool shouldDrawBorder() const;
 
     void setHasShadowControls(bool hasShadowControls) { m_hasShadowControls = hasShadowControls; }
     bool hasShadowControls() const { return m_hasShadowControls; }
@@ -56,6 +56,9 @@ public:
 private:
     void element() const = delete;
     ASCIILiteral renderName() const override { return "RenderAttachment"_s; }
+
+    NaturalDimensions zoomedNaturalDimensions() const final;
+
     LayoutSize layoutWideLayoutAttachmentOnly();
     void layoutShadowContent(const LayoutSize&) override;
 

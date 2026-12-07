@@ -130,8 +130,9 @@ class TestResultWriter(object):
 
     def _output_testname(self, modifier):
         fs = self._filesystem
-        file_name = self._modified_filename(self._test_name, fs, modifier)
-        return fs.splitext(fs.basename(file_name))[0] + modifier
+        # _modified_filename() already strips the test's extension; don't strip again, or
+        # names like "foo.tentative.html" would lose ".tentative".
+        return fs.basename(self._modified_filename(self._test_name, fs, modifier))
 
     def write_output_files(self, file_type, output, expected):
         """Writes the test output, the expected output in the results directory.
@@ -202,7 +203,7 @@ class TestResultWriter(object):
         diff_filename = self.output_filename(self.FILENAME_SUFFIX_IMAGE_DIFF)
         self._write_binary_file(diff_filename, image_diff)
 
-        base_dir = self._port.path_from_webkit_base('LayoutTests', 'fast', 'harness')
+        base_dir = self._port.harness_resources_dir()
 
         image_diff_template = self._filesystem.join(base_dir, 'image-diff-template.html')
         image_diff_file = ""

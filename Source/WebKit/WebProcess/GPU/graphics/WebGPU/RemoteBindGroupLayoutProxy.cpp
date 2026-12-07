@@ -29,16 +29,14 @@
 #if ENABLE(GPU_PROCESS)
 
 #include "RemoteBindGroupLayoutMessages.h"
-#include "WebGPUConvertToBackingContext.h"
 #include <wtf/TZoneMallocInlines.h>
 
 namespace WebKit::WebGPU {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(RemoteBindGroupLayoutProxy);
 
-RemoteBindGroupLayoutProxy::RemoteBindGroupLayoutProxy(RemoteGPUProxy& parent, ConvertToBackingContext& convertToBackingContext, WebGPUIdentifier identifier)
+RemoteBindGroupLayoutProxy::RemoteBindGroupLayoutProxy(RemoteGPUProxy& parent, WebGPUBindGroupLayoutIdentifier identifier)
     : m_backing(identifier)
-    , m_convertToBackingContext(convertToBackingContext)
     , m_parent(parent)
 {
 }
@@ -49,10 +47,16 @@ RemoteBindGroupLayoutProxy::~RemoteBindGroupLayoutProxy()
     UNUSED_VARIABLE(sendResult);
 }
 
-void RemoteBindGroupLayoutProxy::setLabelInternal(const String& label)
+void RemoteBindGroupLayoutProxy::setLabel(String&& label)
 {
-    auto sendResult = send(Messages::RemoteBindGroupLayout::SetLabel(label));
+    auto sendResult = send(Messages::RemoteBindGroupLayout::SetLabel(WTF::move(label)));
     UNUSED_VARIABLE(sendResult);
+}
+
+bool RemoteBindGroupLayoutProxy::isValid() const
+{
+    // The Web Process cannot know. RemoteGPU::isValid() answers it for tests.
+    RELEASE_ASSERT_NOT_REACHED();
 }
 
 } // namespace WebKit::WebGPU

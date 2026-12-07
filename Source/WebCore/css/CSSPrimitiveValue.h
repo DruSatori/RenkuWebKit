@@ -59,7 +59,7 @@ public:
 
     static Ref<CSSPrimitiveValue> create(double);
     static Ref<CSSPrimitiveValue> create(double, CSSUnitType);
-    static Ref<CSSPrimitiveValue> NODELETE createInteger(double);
+    NODELETE static Ref<CSSPrimitiveValue> createInteger(double);
     static Ref<CSSPrimitiveValue> create(CSS::UnevaluatedCalcBase);
 
     ~CSSPrimitiveValue();
@@ -69,7 +69,7 @@ public:
     using Calc = CSS::UnevaluatedCalcBase;
     using Raw = CSS::UnconstrainedPrimitiveNumericRaw;
 
-    template<typename... F> decltype(auto) switchOn(F&&... f) const
+    template<typename... F> decltype(auto) switchOn(NOESCAPE F&&... f) const
     {
         auto visitor = WTF::makeVisitor(std::forward<F>(f)...);
         if (isCalculated())
@@ -80,10 +80,10 @@ public:
     std::optional<Raw> raw() const { return !isCalculated() ? std::optional { Raw { primitiveUnitType(), m_value.number } } : std::nullopt; }
 
     // These return nullopt for calc, for which range checking is not done at parse time: <https://www.w3.org/TR/css3-values/#calc-range>.
-    std::optional<bool> NODELETE isZero() const;
-    std::optional<bool> NODELETE isOne() const;
-    std::optional<bool> NODELETE isPositive() const;
-    std::optional<bool> NODELETE isNegative() const;
+    NODELETE std::optional<bool> isZero() const;
+    NODELETE std::optional<bool> isOne() const;
+    NODELETE std::optional<bool> isPositive() const;
+    NODELETE std::optional<bool> isNegative() const;
 
     String customCSSText(const CSS::SerializationContext&) const;
     bool equals(const CSSPrimitiveValue&) const;
@@ -98,14 +98,14 @@ private:
     friend bool CSSValue::addHash(Hasher&) const;
 
     CSSPrimitiveValue(const String&, CSSUnitType);
-    CSSPrimitiveValue(double, CSSUnitType);
-    CSSPrimitiveValue(StaticCSSValueTag, double, CSSUnitType);
-    CSSPrimitiveValue(CSS::UnevaluatedCalcBase&&);
+    NODELETE CSSPrimitiveValue(double, CSSUnitType);
+    NODELETE CSSPrimitiveValue(StaticCSSValueTag, double, CSSUnitType);
+    NODELETE CSSPrimitiveValue(CSS::UnevaluatedCalcBase&&);
 
     CSSUnitType primitiveUnitType() const { return static_cast<CSSUnitType>(m_primitiveUnitType); }
     void setPrimitiveUnitType(CSSUnitType type) { m_primitiveUnitType = std::to_underlying(type); }
 
-    bool NODELETE addDerivedHash(Hasher&) const;
+    NODELETE bool addDerivedHash(Hasher&) const;
 
     ALWAYS_INLINE String serializeInternal(const CSS::SerializationContext&) const;
     NEVER_INLINE String formatNumberValue(ASCIILiteral suffix) const;
@@ -121,9 +121,10 @@ private:
 
     const CSSCalc::Value* cssCalcValue() const { return isCalculated() ? m_value.calc : nullptr; }
 
+    // FIXME: calc is ref'd and deref'd manually based on the primitive type. Store it in a smart pointer instead.
     union {
         double number;
-        const CSSCalc::Value* calc;
+        SUPPRESS_UNCOUNTED_MEMBER const CSSCalc::Value* calc;
     } m_value;
 };
 

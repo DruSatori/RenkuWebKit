@@ -28,8 +28,7 @@
 #include <WebCore/LayoutUnit.h>
 #include <wtf/EnumSet.h>
 
-namespace WebCore {
-namespace Layout {
+namespace WebCore::Layout {
 
 struct HorizontalConstraints {
     LayoutUnit logicalRight() const { return logicalLeft + logicalWidth; }
@@ -51,13 +50,9 @@ struct ConstraintsForInFlowContent {
 
     enum BaseTypeFlag : uint8_t {
         GenericContent,
-        InlineContent,
-        TableContent,
-        FlexContent
+        InlineContent
     };
     bool isConstraintsForInlineContent() const { return baseTypeFlags().contains(InlineContent); }
-    bool isConstraintsForTableContent() const { return baseTypeFlags().contains(TableContent); }
-    bool isConstraintsForFlexContent() const { return baseTypeFlags().contains(FlexContent); }
 
 protected:
     ConstraintsForInFlowContent(HorizontalConstraints, LayoutUnit logicalTop, EnumSet<BaseTypeFlag>);
@@ -137,7 +132,6 @@ inline IntrinsicWidthConstraints& IntrinsicWidthConstraints::operator-=(LayoutUn
     return *this;
 }
 
-}
 }
 
 #define SPECIALIZE_TYPE_TRAITS_LAYOUT_FORMATTING_CONSTRAINTS(ToValueTypeName, predicate) \

@@ -35,6 +35,8 @@
 #include <WebKit/WKPage.h>
 #include <WebKit/WKSecurityOriginRef.h>
 #include <WebKit/WKString.h>
+#include <WebKit/WKStringCF.h>
+#include <wtf/RetainPtr.h>
 #include <wtf/text/WTFString.h>
 
 namespace TestWebKitAPI {
@@ -86,7 +88,7 @@ WKDictionaryRef TestNotificationProvider::notificationPermissions() const
     auto permissions = WKMutableDictionaryCreate();
 
     for (auto& [origin, allowed] : m_permissions) {
-        auto wkOriginString = adoptWK(WKStringCreateWithUTF8CString(origin.utf8().data()));
+        auto wkOriginString = adoptWK(WKStringCreateWithUTF8CString(makeUTF8CString(origin).legacyCStringPointer()));
         auto wkAllowed = adoptWK(WKBooleanCreate(allowed));
         WKDictionarySetItem(permissions, wkOriginString.get(), wkAllowed.get());
     }
@@ -98,7 +100,7 @@ void TestNotificationProvider::setPermission(const String& origin, bool allowed)
 {
     m_permissions.set(origin, allowed);
 
-    auto wkOriginString = adoptWK(WKStringCreateWithUTF8CString(origin.utf8().data()));
+    auto wkOriginString = adoptWK(WKStringCreateWithUTF8CString(makeUTF8CString(origin).legacyCStringPointer()));
     auto wkOrigin = adoptWK(WKSecurityOriginCreateFromString(wkOriginString.get()));
 
     for (auto& manager : m_managers)
@@ -109,7 +111,7 @@ void TestNotificationProvider::resetPermission(const String& origin)
 {
     m_permissions.remove(origin);
 
-    auto wkOriginString = adoptWK(WKStringCreateWithUTF8CString(origin.utf8().data()));
+    auto wkOriginString = adoptWK(WKStringCreateWithUTF8CString(makeUTF8CString(origin).legacyCStringPointer()));
     auto wkOrigin = adoptWK(WKSecurityOriginCreateFromString(wkOriginString.get()));
     auto wkOriginTypeRef = static_cast<WKTypeRef>(wkOrigin.get());
     auto wkOriginArray = adoptWK(WKArrayCreate(&wkOriginTypeRef, 1));
@@ -138,6 +140,8 @@ void TestNotificationProvider::showWebNotification(WKPageRef page, WKNotificatio
     m_pendingNotifications.append(std::make_pair(notificationManager, identifier));
 
     m_lastNotificationDataStoreIdentifier = adoptWK(WKNotificationCopyDataStoreIdentifier(notification));
+    auto origin = adoptWK(WKSecurityOriginCopyToString(WKNotificationGetSecurityOrigin(notification)));
+    m_lastNotificationOrigin = adoptCF(WKStringCopyCFString(kCFAllocatorDefault, origin.get())).get();
 }
 
 void TestNotificationProvider::closeWebNotification(WKNotificationRef notification)
@@ -195,8 +199,7 @@ bool TestNotificationProvider::simulateMultipleNotificationsClose()
             notificationsByManager.add(manager, Vector<WKRetainPtr<WKUInt64Ref>> { }).iterator->value.append(adoptWK(WKUInt64Create(identifier)));
 
         for (auto& [manager, identifiers] : notificationsByManager) {
-            Vector<WKTypeRef> notificationIDs;
-            notificationIDs.reserveInitialCapacity(identifiers.size());
+            Vector<WKTypeRef> notificationIDs(ReserveCapacityTag { }, identifiers.size());
             for (auto& identifier : identifiers)
                 notificationIDs.append(identifier.get());
 

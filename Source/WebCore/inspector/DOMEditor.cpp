@@ -92,7 +92,7 @@ private:
     ExceptionOr<void> perform() final
     {
         if (m_node->parentNode()) {
-            m_removeChildAction = makeUnique<RemoveChildAction>(*m_node->parentNode(), m_node);
+            lazyInitialize(m_removeChildAction, makeUnique<RemoveChildAction>(protect(*m_node->parentNode()), m_node));
             auto result = m_removeChildAction->perform();
             if (result.hasException())
                 return result.releaseException();
@@ -123,7 +123,7 @@ private:
     const Ref<ContainerNode> m_parentNode;
     const Ref<Node> m_node;
     const RefPtr<Node> m_anchorNode;
-    std::unique_ptr<RemoveChildAction> m_removeChildAction;
+    const std::unique_ptr<RemoveChildAction> m_removeChildAction;
 };
 
 class DOMEditor::RemoveAttributeAction final : public InspectorHistory::Action {
@@ -207,7 +207,7 @@ public:
     {
     }
 
-    Node* NODELETE newNode() const
+    NODELETE Node* newNode() const
     {
         return m_newNode.get();
     }
@@ -412,10 +412,9 @@ ExceptionOr<void> DOMEditor::setOuterHTML(Node& node, const String& html, Node*&
 {
     auto action = makeUnique<SetOuterHTMLAction>(node, html);
     auto& rawAction = *action;
-    auto result = m_history.perform(WTF::move(action));
-    if (!result.hasException())
+    return m_history.perform(WTF::move(action), [&] {
         newNode = rawAction.newNode();
-    return result;
+    });
 }
 
 ExceptionOr<void> DOMEditor::insertAdjacentHTML(Element& element, const String& where, const String& html)

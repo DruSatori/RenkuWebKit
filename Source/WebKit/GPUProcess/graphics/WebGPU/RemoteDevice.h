@@ -32,10 +32,14 @@
 #include "RemoteVideoFrameIdentifier.h"
 #include "SharedVideoFrame.h"
 #include "StreamMessageReceiver.h"
-#include "WebGPUError.h"
+#include "WebGPUBufferDescriptor.h"
+#include "WebGPUCommandEncoderDescriptor.h"
 #include "WebGPUIdentifier.h"
+#include "WebGPUQuerySetDescriptor.h"
+#include "WebGPUSamplerDescriptor.h"
 #include <WebCore/MediaPlayerIdentifier.h>
-#include <WebCore/WebGPUErrorFilter.h>
+#include <WebCore/WebGPUCppAPI.h>
+#include <WebCore/WebGPUDevice.h>
 #include <wtf/CompletionHandler.h>
 #include <wtf/Ref.h>
 #include <wtf/TZoneMalloc.h>
@@ -48,11 +52,6 @@
 #endif
 
 typedef struct __CVBuffer* CVPixelBufferRef;
-
-namespace WebCore::WebGPU {
-class Device;
-enum class DeviceLostReason : uint8_t;
-}
 
 namespace IPC {
 class Connection;
@@ -74,16 +73,12 @@ struct SharedVideoFrame;
 namespace WebGPU {
 struct BindGroupDescriptor;
 struct BindGroupLayoutDescriptor;
-struct BufferDescriptor;
-struct CommandEncoderDescriptor;
 struct ComputePipelineDescriptor;
 struct ExternalTextureDescriptor;
 class ObjectHeap;
 struct PipelineLayoutDescriptor;
-struct QuerySetDescriptor;
 struct RenderBundleEncoderDescriptor;
 struct RenderPipelineDescriptor;
-struct SamplerDescriptor;
 struct ShaderModuleDescriptor;
 struct TextureDescriptor;
 }
@@ -91,7 +86,7 @@ struct TextureDescriptor;
 class RemoteDevice final : public IPC::StreamMessageReceiver {
     WTF_MAKE_TZONE_ALLOCATED(RemoteDevice);
 public:
-    static Ref<RemoteDevice> create(GPUConnectionToWebProcess& gpuConnectionToWebProcess, RemoteGPU& gpu, WebCore::WebGPU::Device& device, WebGPU::ObjectHeap& objectHeap, Ref<IPC::StreamServerConnection>&& streamConnection, WebGPUIdentifier identifier, WebGPUIdentifier queueIdentifier)
+    static Ref<RemoteDevice> create(GPUConnectionToWebProcess& gpuConnectionToWebProcess, RemoteGPU& gpu, ::WebGPU::Device& device, WebGPU::ObjectHeap& objectHeap, Ref<IPC::StreamServerConnection>&& streamConnection, WebGPUDeviceIdentifier identifier, WebGPUQueueIdentifier queueIdentifier)
     {
         return adoptRef(*new RemoteDevice(gpuConnectionToWebProcess, gpu, device, objectHeap, WTF::move(streamConnection), identifier, queueIdentifier));
     }
@@ -102,65 +97,80 @@ public:
 
     void stopListeningForIPC();
 
-    RemoteQueue& queue() { return m_queue; }
+    RemoteQueue& queue() LIFETIME_BOUND { return m_queue; }
 
 private:
     friend class WebGPU::ObjectHeap;
 
-    RemoteDevice(GPUConnectionToWebProcess&, RemoteGPU&, WebCore::WebGPU::Device&, WebGPU::ObjectHeap&, Ref<IPC::StreamServerConnection>&&, WebGPUIdentifier, WebGPUIdentifier queueIdentifier);
+    RemoteDevice(GPUConnectionToWebProcess&, RemoteGPU&, ::WebGPU::Device&, WebGPU::ObjectHeap&, Ref<IPC::StreamServerConnection>&&, WebGPUDeviceIdentifier, WebGPUQueueIdentifier);
 
     RemoteDevice(const RemoteDevice&) = delete;
     RemoteDevice(RemoteDevice&&) = delete;
     RemoteDevice& operator=(const RemoteDevice&) = delete;
     RemoteDevice& operator=(RemoteDevice&&) = delete;
 
-    WebCore::WebGPU::Device& backing() { return m_backing; }
+    ::WebGPU::Device& backing() LIFETIME_BOUND { return m_backing; }
 
     void didReceiveStreamMessage(IPC::StreamServerConnection&, IPC::Decoder&) final;
 
     void destroy();
     void destruct();
 
-    void createXRBinding(WebGPUIdentifier);
-    void createBuffer(const WebGPU::BufferDescriptor&, WebGPUIdentifier);
-    void createTexture(const WebGPU::TextureDescriptor&, WebGPUIdentifier);
-    void createSampler(const WebGPU::SamplerDescriptor&, WebGPUIdentifier);
+    void createXRBinding(WebGPUXRBindingIdentifier);
+    void createBuffer(const WebGPU::BufferDescriptor&, WebGPUBufferIdentifier);
+    void createTexture(const WebGPU::TextureDescriptor&, WebGPUTextureIdentifier);
+    void createSampler(const WebGPU::SamplerDescriptor&, WebGPUSamplerIdentifier);
 #if PLATFORM(COCOA) && ENABLE(VIDEO)
-    void importExternalTextureFromVideoFrame(const WebGPU::ExternalTextureDescriptor&, WebGPUIdentifier);
-    void updateExternalTexture(WebGPUIdentifier, const WebCore::MediaPlayerIdentifier&);
+    void importExternalTextureFromVideoFrame(const WebGPU::ExternalTextureDescriptor&, WebGPUExternalTextureIdentifier);
+    void updateExternalTexture(WebGPUExternalTextureIdentifier, const WebCore::MediaPlayerIdentifier&);
 #endif
 
-    void createBindGroupLayout(const WebGPU::BindGroupLayoutDescriptor&, WebGPUIdentifier);
-    void createPipelineLayout(const WebGPU::PipelineLayoutDescriptor&, WebGPUIdentifier);
-    void createBindGroup(const WebGPU::BindGroupDescriptor&, WebGPUIdentifier);
+    void createBindGroupLayout(const WebGPU::BindGroupLayoutDescriptor&, WebGPUBindGroupLayoutIdentifier);
+    void createPipelineLayout(const WebGPU::PipelineLayoutDescriptor&, WebGPUPipelineLayoutIdentifier);
+    void createBindGroup(const WebGPU::BindGroupDescriptor&, WebGPUBindGroupIdentifier);
 
-    void createShaderModule(const WebGPU::ShaderModuleDescriptor&, WebGPUIdentifier);
-    void createComputePipeline(const WebGPU::ComputePipelineDescriptor&, WebGPUIdentifier);
-    void createComputePipelineWithPipelineLayoutFromPipeline(const WebGPU::ComputePipelineDescriptor&, WebGPUIdentifier, WebGPUIdentifier pipelineToReplaceIdentifier, CompletionHandler<void(bool)>&&);
-    void createRenderPipeline(const WebGPU::RenderPipelineDescriptor&, WebGPUIdentifier);
-    void createRenderPipelineWithPipelineLayoutFromPipeline(const WebGPU::RenderPipelineDescriptor&, WebGPUIdentifier, WebGPUIdentifier pipelineToReplaceIdentifier, CompletionHandler<void(bool)>&&);
-    void createComputePipelineAsync(const WebGPU::ComputePipelineDescriptor&, WebGPUIdentifier, CompletionHandler<void(bool, String&&)>&&);
-    void createRenderPipelineAsync(const WebGPU::RenderPipelineDescriptor&, WebGPUIdentifier, CompletionHandler<void(bool, String&&)>&&);
+    void createShaderModule(const WebGPU::ShaderModuleDescriptor&, WebGPUShaderModuleIdentifier);
+    void createComputePipeline(const WebGPU::ComputePipelineDescriptor&, WebGPUComputePipelineIdentifier);
+    void createComputePipelineWithPipelineLayoutFromPipeline(const WebGPU::ComputePipelineDescriptor&, WebGPUComputePipelineIdentifier, WebGPUComputePipelineIdentifier pipelineToReplaceIdentifier, CompletionHandler<void(bool)>&&);
+    void createRenderPipeline(const WebGPU::RenderPipelineDescriptor&, WebGPURenderPipelineIdentifier);
+    void createRenderPipelineWithPipelineLayoutFromPipeline(const WebGPU::RenderPipelineDescriptor&, WebGPURenderPipelineIdentifier, WebGPURenderPipelineIdentifier pipelineToReplaceIdentifier, CompletionHandler<void(bool)>&&);
+    void createComputePipelineAsync(const WebGPU::ComputePipelineDescriptor&, WebGPUComputePipelineIdentifier, CompletionHandler<void(bool, String&&)>&&);
+    void createRenderPipelineAsync(const WebGPU::RenderPipelineDescriptor&, WebGPURenderPipelineIdentifier, CompletionHandler<void(bool, String&&)>&&);
 
-    void createCommandEncoder(const std::optional<WebGPU::CommandEncoderDescriptor>&, WebGPUIdentifier);
-    void createRenderBundleEncoder(const WebGPU::RenderBundleEncoderDescriptor&, WebGPUIdentifier);
+    void createCommandEncoder(const std::optional<WebGPU::CommandEncoderDescriptor>&, WebGPUCommandEncoderIdentifier);
+    void createRenderBundleEncoder(const WebGPU::RenderBundleEncoderDescriptor&, WebGPURenderBundleEncoderIdentifier);
 
-    void createQuerySet(const WebGPU::QuerySetDescriptor&, WebGPUIdentifier);
+    void createQuerySet(const WebGPU::QuerySetDescriptor&, WebGPUQuerySetIdentifier);
 
-    void pushErrorScope(WebCore::WebGPU::ErrorFilter);
-    void popErrorScope(CompletionHandler<void(bool, std::optional<WebGPU::Error>&&)>&&);
-    void resolveUncapturedErrorEvent(CompletionHandler<void(bool, std::optional<WebGPU::Error>&&)>&&);
-    void resolveDeviceLostPromise(CompletionHandler<void(WebCore::WebGPU::DeviceLostReason)>&&);
+    void pushErrorScope(::WebGPU::ErrorFilter);
+    void popErrorScope(CompletionHandler<void(bool, std::optional<::WebGPU::Error>&&)>&&);
+    void setListensForUncapturedErrors(bool);
+    void resolveDeviceLostPromise(CompletionHandler<void(::WebGPU::DeviceLostReason, bool isLost)>&&);
 
     void setLabel(String&&);
     void setSharedVideoFrameSemaphore(IPC::Semaphore&&);
     void setSharedVideoFrameMemory(WebCore::SharedMemoryHandle&&);
     void pauseAllErrorReporting(bool pauseErrorReporting);
 
-    const Ref<WebCore::WebGPU::Device> m_backing;
+    void createInvalidBindGroup(WebGPUBindGroupIdentifier);
+    void createInvalidBindGroupLayout(WebGPUBindGroupLayoutIdentifier);
+    void createInvalidBuffer(WebGPUBufferIdentifier);
+    void createInvalidCommandBuffer(WebGPUCommandBufferIdentifier);
+    void createInvalidCommandEncoder(WebGPUCommandEncoderIdentifier);
+    void createInvalidComputePipeline(WebGPUComputePipelineIdentifier);
+    void createInvalidPipelineLayout(WebGPUPipelineLayoutIdentifier);
+    void createInvalidQuerySet(WebGPUQuerySetIdentifier);
+    void createInvalidRenderBundleEncoder(String&& error, WebGPURenderBundleEncoderIdentifier);
+    void createInvalidRenderPipeline(WebGPURenderPipelineIdentifier);
+    void createInvalidSampler(WebGPUSamplerIdentifier);
+    void createInvalidShaderModule(WebGPUShaderModuleIdentifier);
+    void createInvalidTexture(WebGPUTextureIdentifier);
+    void generateAValidationError(String&& message);
+
+    const Ref<::WebGPU::Device> m_backing;
     WeakRef<WebGPU::ObjectHeap> m_objectHeap;
     const Ref<IPC::StreamServerConnection> m_streamConnection;
-    WebGPUIdentifier m_identifier;
+    WebGPUDeviceIdentifier m_identifier;
     const Ref<RemoteQueue> m_queue;
 #if ENABLE(VIDEO)
     const Ref<RemoteVideoFrameObjectHeap> m_videoFrameObjectHeap;

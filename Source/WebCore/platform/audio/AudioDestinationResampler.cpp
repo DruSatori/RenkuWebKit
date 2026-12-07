@@ -46,10 +46,11 @@ AudioDestinationResampler::AudioDestinationResampler(const CreationOptions& opti
 {
     if (options.sampleRate != outputSampleRate) {
         double scaleFactor = static_cast<double>(options.sampleRate) / outputSampleRate;
-        m_resampler = makeUnique<MultiChannelResampler>(scaleFactor, options.numberOfOutputChannels, AudioUtilities::renderQuantumSize, [this](AudioBus& bus, size_t framesToProcess) {
+        // m_resampler is owned by this object and only invokes the provider synchronously so capturing this is safe.
+        SUPPRESS_UNCOUNTED_LAMBDA_CAPTURE lazyInitialize(m_resampler, makeUnique<MultiChannelResampler>(scaleFactor, options.numberOfOutputChannels, AudioUtilities::renderQuantumSize, [this](AudioBus& bus, size_t framesToProcess) {
             ASSERT_UNUSED(framesToProcess, framesToProcess == AudioUtilities::renderQuantumSize);
             callRenderCallback(bus, AudioUtilities::renderQuantumSize, m_outputTimestamp);
-        });
+        }));
     }
 }
 
@@ -68,6 +69,10 @@ void AudioDestinationResampler::start(Function<void(Function<void()>&&)>&& dispa
         Locker locker { m_dispatchToRenderThreadLock };
         m_dispatchToRenderThread = WTF::move(dispatchToRenderThread);
     }
+    {
+        Locker locker { m_fifoLock };
+        m_fifo.reset();
+    }
     startRendering(WTF::move(completionHandler));
 }
 
@@ -76,6 +81,10 @@ void AudioDestinationResampler::stop(CompletionHandler<void(bool)>&& completionH
     ASSERT(isMainThread());
     LOG(Media, "AudioDestinationResampler::stop");
     stopRendering(WTF::move(completionHandler));
+    {
+        Locker locker { m_fifoLock };
+        m_fifo.reset();
+    }
     {
         Locker locker { m_dispatchToRenderThreadLock };
         m_dispatchToRenderThread = nullptr;
@@ -139,6 +148,8 @@ void AudioDestinationResampler::renderOnRenderingThreadIfPlaying(size_t framesTo
             callRenderCallback(m_renderBus, AudioUtilities::renderQuantumSize, m_outputTimestamp);
 
         Locker locker { m_fifoLock };
+        if (!m_isPlaying)
+            return;
         m_fifo.push(m_renderBus);
     }
 }

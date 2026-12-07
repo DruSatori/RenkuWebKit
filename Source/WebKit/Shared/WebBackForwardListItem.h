@@ -59,46 +59,44 @@ public:
     WebCore::ProcessIdentifier lastProcessIdentifier() const { return m_lastProcessIdentifier; }
     void setLastProcessIdentifier(const WebCore::ProcessIdentifier& identifier) { m_lastProcessIdentifier = identifier; }
 
-    BrowsingContextGroup* browsingContextGroup() const { return m_browsingContextGroup.get(); }
+    BrowsingContextGroup* browsingContextGroup() const LIFETIME_BOUND { return m_browsingContextGroup.get(); }
 
-    const FrameState& NODELETE mainFrameState() const;
+    NODELETE const FrameState& mainFrameState() const LIFETIME_BOUND;
     Ref<FrameState> copyMainFrameState() const;
     Ref<FrameState> copyMainFrameStateWithChildren() const;
 
-    const String& NODELETE originalURL() const LIFETIME_BOUND;
-    const String& NODELETE url() const LIFETIME_BOUND;
-    const String& NODELETE title() const LIFETIME_BOUND;
-    bool NODELETE wasCreatedByJSWithoutUserInteraction() const;
+    NODELETE const String& originalURL() const LIFETIME_BOUND;
+    NODELETE const String& url() const LIFETIME_BOUND;
+    NODELETE const String& title() const LIFETIME_BOUND;
+    NODELETE bool wasCreatedByJSWithoutUserInteraction() const;
 
     const URL& resourceDirectoryURL() const LIFETIME_BOUND { return m_resourceDirectoryURL; }
     void setResourceDirectoryURL(URL&& url) { m_resourceDirectoryURL = WTF::move(url); }
-    RefPtr<WebsiteDataStore> dataStoreForWebArchive() const { return m_dataStoreForWebArchive; }
-    void setDataStoreForWebArchive(WebsiteDataStore* dataStore) { m_dataStoreForWebArchive = dataStore; }
 
     bool itemIsClone(const WebBackForwardListItem&);
     bool hasSameMainFrameHistoryEntry(const WebBackForwardListItem&) const;
 
 #if PLATFORM(COCOA) || PLATFORM(GTK) || PLATFORM(WPE)
-    ViewSnapshot* snapshot() const { return m_snapshot.get(); }
+    ViewSnapshot* snapshot() const LIFETIME_BOUND { return m_snapshot.get(); }
     void setSnapshot(RefPtr<ViewSnapshot>&& snapshot) { m_snapshot = WTF::move(snapshot); }
 #endif
 
     void wasRemovedFromBackForwardList();
 
-    WebBackForwardCacheEntry* backForwardCacheEntry() const { return m_backForwardCacheEntry.get(); }
-    WebBackForwardCacheEntry* NODELETE backForwardCacheEntryForProcess(WebCore::ProcessIdentifier) const;
+    WebBackForwardCacheEntry* backForwardCacheEntry() const LIFETIME_BOUND { return m_backForwardCacheEntry.get(); }
+    NODELETE WebBackForwardCacheEntry* backForwardCacheEntryForProcess(WebCore::ProcessIdentifier) const;
 
-    SuspendedPageProxy* NODELETE suspendedPage() const;
+    NODELETE SuspendedPageProxy* suspendedPage() const;
 
     std::optional<WebCore::FrameIdentifier> navigatedFrameID() const { return m_navigatedFrameID; }
 
-    WebBackForwardListFrameItem& NODELETE navigatedFrameItem() const;
+    NODELETE WebBackForwardListFrameItem& navigatedFrameItem() const LIFETIME_BOUND;
 
     // rdar://168057355
     WebBackForwardListFrameItem* WTF_NONNULL mainFrameItemPtrForSwift() const SWIFT_NAME(mainFrameItem()) { return &mainFrameItem(); }
-    WebBackForwardListFrameItem& NODELETE mainFrameItem() const SWIFT_NAME(__mainFrameItemUnsafe());
+    NODELETE WebBackForwardListFrameItem& mainFrameItem() const SWIFT_NAME(__mainFrameItemUnsafe());
 
-    void NODELETE setWasRestoredFromSession();
+    NODELETE void setWasRestoredFromSession();
 
     String loggingString();
 
@@ -115,8 +113,6 @@ private:
     friend class WebBackForwardCache;
     void setBackForwardCacheEntry(RefPtr<WebBackForwardCacheEntry>&&);
 
-    RefPtr<WebsiteDataStore> m_dataStoreForWebArchive;
-
     const WebCore::BackForwardItemIdentifier m_identifier;
     const Ref<WebBackForwardListFrameItem> m_mainFrameItem;
     Markable<WebCore::FrameIdentifier> m_navigatedFrameID;
@@ -129,7 +125,7 @@ private:
     RefPtr<ViewSnapshot> m_snapshot;
 #endif
     EnhancedSecurity m_enhancedSecurity { EnhancedSecurity::Disabled };
-} SWIFT_SHARED_REFERENCE(refBackForwardListItem, derefBackForwardListItem) SWIFT_RETURNED_AS_UNRETAINED_BY_DEFAULT;
+} DERIVED_CLASS_SWIFT_SHARED_REFERENCE(refBackForwardListItem, derefBackForwardListItem);
 
 typedef Vector<Ref<WebBackForwardListItem>> BackForwardListItemVector;
 
@@ -143,6 +139,7 @@ inline API::Object* WTF_NONNULL toAPIObject(WebBackForwardListItem* WTF_NONNULL 
 
 } // namespace WebKit
 
+#if !ENABLE(SWIFT_BASE_CLASS_ANNOTATIONS)
 inline void refBackForwardListItem(WebKit::WebBackForwardListItem* WTF_NONNULL obj)
 {
     obj->ref();
@@ -152,6 +149,7 @@ inline void derefBackForwardListItem(WebKit::WebBackForwardListItem* WTF_NONNULL
 {
     obj->deref();
 }
+#endif
 
 SPECIALIZE_TYPE_TRAITS_BEGIN(WebKit::WebBackForwardListItem)
 static bool isType(const API::Object& object) { return object.type() == API::Object::Type::BackForwardListItem; }

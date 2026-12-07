@@ -62,10 +62,10 @@ public:
     double domComplete() const;
     double loadEventStart() const;
     double loadEventEnd() const;
-    NavigationType NODELETE type() const;
-    unsigned short NODELETE redirectCount() const;
+    NODELETE NavigationType type() const;
+    NODELETE unsigned short redirectCount() const;
 
-    double NODELETE startTime() const final;
+    NODELETE double startTime() const final;
     double duration() const final;
 
     DocumentEventTiming& documentEventTiming() LIFETIME_BOUND { return m_documentEventTiming; }
@@ -76,8 +76,8 @@ private:
     PerformanceNavigationTiming(MonotonicTime timeOrigin, CachedResource&, const DocumentLoadTiming&, const NetworkLoadMetrics&, const DocumentEventTiming&, const SecurityOrigin&, WebCore::NavigationType);
 
     double millisecondsSinceOrigin(MonotonicTime) const;
-    bool NODELETE sameOriginCheckFails() const;
-    bool NODELETE shouldExposeRedirectTiming() const final;
+    NODELETE bool sameOriginCheckFails() const;
+    NODELETE bool shouldExposeRedirectTiming() const final;
 
     DocumentEventTiming m_documentEventTiming;
     DocumentLoadTiming m_documentLoadTiming;

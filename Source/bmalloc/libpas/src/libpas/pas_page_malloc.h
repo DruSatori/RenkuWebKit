@@ -28,8 +28,20 @@
 
 #include "pas_aligned_allocation_result.h"
 #include "pas_alignment.h"
-#include "pas_page_flags.h"
+#include "pas_memory_flavor.h"
 #include "pas_utils.h"
+
+#if PAS_OS(LINUX)
+#include <sys/mman.h>
+#endif
+
+/* A Linux kernel before 5.14 rejects MADV_POPULATE_WRITE at run time even when the headers define
+   it, so pas_page_malloc_fault_in_without_writing can still fail where this is 1. */
+#if PAS_OS(DARWIN) || (PAS_OS(LINUX) && defined(MADV_POPULATE_WRITE))
+#define PAS_PAGE_MALLOC_CAN_FAULT_IN_WITHOUT_WRITING 1
+#else
+#define PAS_PAGE_MALLOC_CAN_FAULT_IN_WITHOUT_WRITING 0
+#endif
 
 PAS_BEGIN_EXTERN_C;
 
@@ -39,6 +51,17 @@ PAS_API extern size_t pas_page_malloc_cached_alignment_shift;
 #if PAS_OS(DARWIN)
 PAS_API extern bool pas_page_malloc_decommit_zero_fill;
 #endif /* PAS_OS(DARWIN) */
+
+/* Writes one byte per page so that the physical memory is in place before anyone reads or writes
+   the range for real. */
+PAS_API void pas_page_malloc_populate(void* base, size_t size);
+
+/* Faults the pages of the range in without writing to them, so it is safe on memory that someone
+   else is already using. The range must stay mapped and committed until this returns: it is read,
+   and on Darwin pages that a decommit left resident are taken back, which on a decommitted range
+   would make them count against the process again behind the heap's back. Returns false where the
+   OS has no way to do this, having done nothing. */
+PAS_API bool pas_page_malloc_fault_in_without_writing(void* base, size_t size, pas_memory_flavor flavor);
 
 PAS_API PAS_NEVER_INLINE size_t pas_page_malloc_alignment_slow(void);
 
@@ -60,16 +83,16 @@ static inline size_t pas_page_malloc_alignment_shift(void)
 
 PAS_API pas_aligned_allocation_result
 pas_page_malloc_try_allocate_without_deallocating_padding(
-    size_t size, pas_alignment alignment, bool may_contain_small_or_medium);
+    size_t size, pas_alignment alignment, pas_memory_flavor flavor);
 
 PAS_API void pas_page_malloc_deallocate(void* base, size_t size);
 
-PAS_API void pas_page_malloc_zero_fill(void* base, size_t size);
+PAS_API void pas_page_malloc_zero_fill(void* base, size_t size, pas_memory_flavor flavor);
 
 /* This even works if size < pas_page_malloc_alignment so long as the range [base, base+size) is
    entirely within a page according to pas_page_malloc_alignment. */
-PAS_API void pas_page_malloc_commit(void* base, size_t size, pas_page_flags page_flags);
-PAS_API void pas_page_malloc_decommit(void* base, size_t size, pas_page_flags page_flags);
+PAS_API void pas_page_malloc_commit(void* base, size_t size, pas_memory_flavor flavor);
+PAS_API void pas_page_malloc_decommit(void* base, size_t size, pas_memory_flavor flavor);
 
 /* In testing mode, we have commit/decommit mprotect the memory as a way of helping us see if we are
    accidentally reading or writing that memory. But sometimes we use commit/decommit in a way that prevents
@@ -80,9 +103,9 @@ PAS_API void pas_page_malloc_decommit(void* base, size_t size, pas_page_flags pa
    paired; reads after decommit fault) or asymmetric (reads after decommit zero-fill via the page-fault
    handler). Only usable when PAS_USE_SYMMETRIC_PAGE_ALLOCATION is true */
 PAS_API void pas_page_malloc_commit_without_mprotect(
-    void* base, size_t size, bool is_symmetric, pas_page_flags page_flags);
+    void* base, size_t size, bool is_symmetric, pas_memory_flavor flavor);
 PAS_API void pas_page_malloc_decommit_without_mprotect(
-    void* base, size_t size, bool is_symmetric, pas_page_flags page_flags);
+    void* base, size_t size, bool is_symmetric, pas_memory_flavor flavor);
 
 PAS_END_EXTERN_C;
 

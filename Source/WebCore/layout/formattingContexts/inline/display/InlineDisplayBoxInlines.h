@@ -26,22 +26,26 @@
 #pragma once
 
 #include "InlineDisplayBox.h"
+#include "RenderElementInlines.h"
 #include "StyleComputedStyle+GettersInlines.h"
 
-namespace WebCore {
-namespace InlineDisplay {
+namespace WebCore::InlineDisplay {
 
 inline bool Box::isHorizontal() const { return writingMode().isHorizontal(); }
 
 inline bool Box::isVisible() const
 {
-    return !isFullyTruncated() && style().usedVisibility() == Visibility::Visible;
+    if (isFullyTruncated())
+        return false;
+    // FIXME: Display boxes should carry the used values they paint and hit test with instead of asking the layout box.
+    return layoutBox().usedStyle().visibility() == UsedVisibility::Visible;
 }
 
-inline bool Box::isVisibleIgnoringUsedVisibility() const
+inline bool Box::isScriptObservablyVisible() const
 {
-    return !isFullyTruncated() && style().visibility() == Visibility::Visible;
+    if (isFullyTruncated())
+        return false;
+    return layoutBox().usedStyle().scriptObservableVisibility() == UsedVisibility::Visible;
 }
 
-}
 }

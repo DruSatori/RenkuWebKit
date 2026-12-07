@@ -28,6 +28,7 @@
 
 #include "JsonWebKey.h"
 #include "OpenSSLUtilities.h"
+#include <openssl/asn1.h>
 #include <wtf/text/Base64.h>
 
 namespace WebCore {
@@ -274,8 +275,8 @@ RefPtr<CryptoKeyEC> CryptoKeyEC::platformImportSpki(CryptoAlgorithmIdentifier id
     //     parameters  ANY DEFINED BY algorithm OPTIONAL
     // }
 
-    ptr = value->value.sequence->data;
-    auto algorithm = ASN1SequencePtr(d2i_ASN1_SEQUENCE_ANY(nullptr, &ptr, value->value.sequence->length));
+    ptr = ASN1_STRING_get0_data(value->value.sequence);
+    auto algorithm = ASN1SequencePtr(d2i_ASN1_SEQUENCE_ANY(nullptr, &ptr, ASN1_STRING_length(value->value.sequence)));
     if (!algorithm)
         return nullptr;
 
@@ -324,7 +325,7 @@ RefPtr<CryptoKeyEC> CryptoKeyEC::platformImportSpki(CryptoAlgorithmIdentifier id
     if (!point)
         return nullptr;
 
-    if (EC_POINT_oct2point(group, point.get(), bitString->data, bitString->length, 0) <= 0)
+    if (EC_POINT_oct2point(group, point.get(), ASN1_STRING_get0_data(bitString), ASN1_STRING_length(bitString), 0) <= 0)
         return nullptr;
 
     if (EC_KEY_set_public_key(key.get(), point.get()) <= 0)
@@ -414,7 +415,7 @@ bool CryptoKeyEC::platformAddFieldElements(JsonWebKey& jwk) const
     if (type() == Type::Private) {
         const BIGNUM* privateKey = EC_KEY_get0_private_key(key);
         if (privateKey)
-            jwk.d = base64URLEncodeToString(convertToBytes(privateKey));
+            jwk.d = base64URLEncodeToString(convertToBytesExpand(privateKey, keySizeInBytes));
     }
     return true;
 }

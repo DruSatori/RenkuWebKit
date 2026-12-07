@@ -60,9 +60,8 @@ ExceptionOr<Ref<ViewTimeline>> ViewTimeline::create(Document& document, ViewTime
 
     auto viewTimeline = ViewTimeline::create({ nullAtom() }, options.axis, WTF::move(*insets), Style::ZoomFactor::none());
 
-    viewTimeline->setSubject(options.subject.get());
-    if (auto subject = options.subject)
-        protect(subject->document())->updateLayoutIgnorePendingStylesheets();
+    viewTimeline->setSubject(options.subject.ptr());
+    protect(options.subject->document())->updateLayoutIgnorePendingStylesheets();
     viewTimeline->cacheCurrentTime();
 
     return viewTimeline;
@@ -82,7 +81,7 @@ ViewTimeline::ViewTimeline(const Style::ScopedName& scopedName, ScrollAxis axis,
 const Element* ViewTimeline::subject() const
 {
     if (auto subject = m_subject.styleable())
-        return &subject->element;
+        return subject->element.ptr();
     return nullptr;
 }
 
@@ -104,18 +103,18 @@ void ViewTimeline::setSubject(const Styleable& styleable)
     auto previousSubject = m_subject.element();
     m_subject = styleable;
 
-    if (previousSubject && &previousSubject->document() == &styleable.element.document())
+    if (previousSubject && &previousSubject->document() == &styleable.element->document())
         return;
 
     removeTimelineFromDocument(protect(previousSubject.get()));
 
-    protect(styleable.element.document())->ensureTimelinesController().addTimeline(*this);
+    protect(protect(styleable.element->document())->ensureTimelinesController())->addTimeline(*this);
 }
 
 AnimationTimelinesController* ViewTimeline::controller() const
 {
     if (auto subject = m_subject.styleable())
-        return &protect(subject->element.document())->ensureTimelinesController();
+        return &protect(subject->element->document())->ensureTimelinesController();
     return nullptr;
 }
 
@@ -225,8 +224,8 @@ void ViewTimeline::cacheCurrentTime()
         if (!subjectRenderer)
             return { };
 
-        CheckedPtr sourceRenderer = sourceScrollerRenderer();
-        CheckedPtr sourceScrollableArea = scrollableAreaForSourceRenderer(sourceRenderer.get(), protect(subject->element.document()));
+        CheckedPtr sourceRenderer = downcast<RenderBox>(this->sourceRenderer());
+        CheckedPtr sourceScrollableArea = scrollableAreaForSourceRenderer(sourceRenderer.get(), protect(subject->element->document()));
         if (!sourceScrollableArea)
             return { };
 
@@ -306,7 +305,8 @@ void ViewTimeline::cacheCurrentTime()
         };
     }();
 
-    auto metricsChanged = previousCurrentTimeData.scrollContainerSize != m_cachedCurrentTimeData.scrollContainerSize
+    auto metricsChanged = previousCurrentTimeData.maxScrollOffset != m_cachedCurrentTimeData.maxScrollOffset
+        || previousCurrentTimeData.scrollContainerSize != m_cachedCurrentTimeData.scrollContainerSize
         || previousCurrentTimeData.subjectOffset != m_cachedCurrentTimeData.subjectOffset
         || previousCurrentTimeData.subjectSize != m_cachedCurrentTimeData.subjectSize
         || previousCurrentTimeData.insetStart != m_cachedCurrentTimeData.insetStart
@@ -344,30 +344,36 @@ Style::SingleAnimationRange ViewTimeline::defaultRange() const
 RefPtr<Element> ViewTimeline::bindingsSource() const
 {
     if (auto subject = m_subject.styleable())
-        protect(subject->element.document())->updateStyleIfNeeded();
+        protect(subject->element->document())->updateStyleIfNeeded();
     return ScrollTimeline::bindingsSource();
 }
 
 RefPtr<Element> ViewTimeline::source() const
 {
-    if (CheckedPtr sourceRender = sourceScrollerRenderer())
+    if (CheckedPtr sourceRender = sourceRenderer())
         return sourceRender->element();
     return nullptr;
 }
 
-const RenderBox* ViewTimeline::sourceScrollerRenderer() const
+const RenderElement* ViewTimeline::sourceRenderer() const
+{
+    auto nearestScrollContainer = sourceFromNearestScrollContainer();
+    return nearestScrollContainer ? nearestScrollContainer->renderer.get() : nullptr;
+}
+
+auto ViewTimeline::sourceFromNearestScrollContainer() const -> std::optional<NearestScrollContainer>
 {
     auto subject = m_subject.styleable();
     if (!subject)
-        return nullptr;
+        return std::nullopt;
 
     CheckedPtr subjectRenderer = subject->renderer();
     if (!subjectRenderer)
-        return { };
+        return std::nullopt;
 
     // https://drafts.csswg.org/scroll-animations-1/#dom-scrolltimeline-source
     // Determine source renderer by looking for the nearest ancestor that establishes a scroll container
-    return subjectRenderer->enclosingScrollableContainer();
+    return nearestScrollContainer(*subjectRenderer);
 }
 
 CheckedPtr<const RenderElement> ViewTimeline::stickyContainer() const
@@ -378,11 +384,10 @@ CheckedPtr<const RenderElement> ViewTimeline::stickyContainer() const
 
     CheckedPtr renderer = subject->renderer();
 
-    CheckedPtr scrollerRenderer = sourceScrollerRenderer();
-    while (renderer && renderer.get() != scrollerRenderer) {
+    CheckedPtr scrollerRenderer = sourceRenderer();
+    for (; renderer && renderer.get() != scrollerRenderer; renderer = renderer->parent()) {
         if (renderer->isStickilyPositioned())
             return renderer;
-        renderer = renderer->containingBlock();
     }
     return nullptr;
 }
@@ -468,7 +473,7 @@ std::pair<double, double> ViewTimeline::intervalForTimelineRangeName(const Scrol
     return { subjectRangeStart, subjectRangeEnd };
 }
 
-template<typename F> double ViewTimeline::mapOffsetToTimelineRange(const ScrollTimeline::Data& data, const Style::SingleAnimationRangeName name, F&& valueWithinSubjectRange) const
+template<typename F> double ViewTimeline::mapOffsetToTimelineRange(const ScrollTimeline::Data& data, const Style::SingleAnimationRangeName name, NOESCAPE const F& valueWithinSubjectRange) const
 {
     auto timelineRange = data.rangeEnd - data.rangeStart;
     ASSERT(timelineRange);

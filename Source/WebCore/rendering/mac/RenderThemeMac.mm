@@ -24,7 +24,6 @@
 #if PLATFORM(MAC)
 
 #import "AttachmentLayout.h"
-#import "BitmapImage.h"
 #import "CSSPropertyNames.h"
 #import "CSSValueKeywords.h"
 #import "CSSValueList.h"
@@ -55,6 +54,7 @@
 #import "LocalFrameView.h"
 #import "LocalizedStrings.h"
 #import "Logging.h"
+#import "NativeImage.h"
 #import "PaintInfo.h"
 #import "PathOperation.h"
 #import "PathUtilities.h"
@@ -92,6 +92,8 @@
 #import <wtf/ObjCRuntimeExtras.h>
 #import <wtf/RetainPtr.h>
 #import <wtf/StdLibExtras.h>
+#import <wtf/cocoa/RuntimeApplicationChecksCocoa.h>
+#import <wtf/text/CString.h>
 
 #if ENABLE(SERVICE_CONTROLS)
 #include "ImageControlsMac.h"
@@ -445,13 +447,19 @@ static Color activeButtonTextColor()
 
 #endif
 
-static SRGBA<uint8_t> menuBackgroundColor()
+static bool usesLegacyDeprecatedSystemColors()
+{
+    return !linkedOnOrAfterSDKWithBehavior(SDKAlignedBehavior::DeprecatedSystemColorsUseCSSColor4Mappings);
+}
+
+static SRGBA<uint8_t> legacyMenuBackgroundColor()
 {
     RetainPtr offscreenRep = adoptNS([[NSBitmapImageRep alloc] initWithBitmapDataPlanes:nil pixelsWide:1 pixelsHigh:1
         bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace bytesPerRow:4 bitsPerPixel:32]);
 
     {
-        LocalCurrentCGContext localContext { [NSGraphicsContext graphicsContextWithBitmapImageRep:offscreenRep.get()].CGContext };
+        RetainPtr<CGContextRef> cgContext = [NSGraphicsContext graphicsContextWithBitmapImageRep:offscreenRep.get()].CGContext;
+        LocalCurrentCGContext localContext { cgContext.get() };
 
         [[NSColor clearColor] set];
 
@@ -466,6 +474,74 @@ ALLOW_DEPRECATED_DECLARATIONS_END
     [offscreenRep getPixel:pixel.data() atX:0 y:0];
 
     return makeFromComponentsClamping<SRGBA<uint8_t>>(pixel[0], pixel[1], pixel[2], pixel[3]);
+}
+
+static std::optional<Color> legacyDeprecatedSystemColor(CSSValueID cssValueID, OptionSet<StyleColorOptions> options)
+{
+    auto selectCocoaColor = [cssValueID, useDarkAppearance = options.contains(StyleColorOptions::UseDarkAppearance)] () -> SEL {
+        switch (cssValueID) {
+        case CSSValueID::Activecaption:
+            return @selector(windowFrameTextColor);
+        case CSSValueID::Appworkspace:
+            return @selector(headerColor);
+        case CSSValueID::Threedface:
+            // Fallback to hardcoded color below in light mode.
+            return useDarkAppearance ? @selector(controlColor) : nullptr;
+        case CSSValueID::Buttonhighlight:
+            return @selector(controlHighlightColor);
+        case CSSValueID::Buttonshadow:
+            return @selector(controlShadowColor);
+        case CSSValueID::Captiontext:
+            return @selector(textColor);
+        case CSSValueID::Inactiveborder:
+            return @selector(controlBackgroundColor);
+        case CSSValueID::Inactivecaption:
+            return @selector(controlBackgroundColor);
+        case CSSValueID::Inactivecaptiontext:
+            return @selector(textColor);
+        case CSSValueID::Infotext:
+            return @selector(textColor);
+        case CSSValueID::Menutext:
+            return @selector(labelColor);
+        case CSSValueID::Scrollbar:
+            return @selector(scrollBarColor);
+        case CSSValueID::Threeddarkshadow:
+            return @selector(controlDarkShadowColor);
+        case CSSValueID::Threedshadow:
+            return @selector(shadowColor);
+        case CSSValueID::Threedhighlight:
+            return @selector(highlightColor);
+        case CSSValueID::Threedlightshadow:
+            return @selector(controlLightHighlightColor);
+        case CSSValueID::Window:
+            return @selector(windowBackgroundColor);
+        case CSSValueID::Windowframe:
+            return @selector(windowFrameColor);
+        case CSSValueID::Windowtext:
+            return @selector(windowFrameTextColor);
+        default:
+            return nullptr;
+        }
+    };
+
+    if (auto selector = selectCocoaColor()) {
+        if (RetainPtr color = wtfObjCMsgSend<NSColor *>([NSColor class], selector))
+            return semanticColorFromNSColor(color.get());
+    }
+
+    switch (cssValueID) {
+    case CSSValueID::Activeborder:
+        return defaultFocusRingColor(options);
+    case CSSValueID::Threedface:
+        return Color::lightGray;
+    case CSSValueID::Infobackground:
+        // No corresponding NSColor for this so we use a hard coded value.
+        return SRGBA<uint8_t> { 251, 252, 197 };
+    case CSSValueID::Menu:
+        return legacyMenuBackgroundColor();
+    default:
+        return std::nullopt;
+    }
 }
 
 Color RenderThemeMac::systemColor(CSSValueID cssValueID, OptionSet<StyleColorOptions> options) const
@@ -490,43 +566,47 @@ Color RenderThemeMac::systemColor(CSSValueID cssValueID, OptionSet<StyleColorOpt
 
         switch (cssValueID) {
         // Web views that want system appearance get the system version of link colors, which differ from the HTML spec.
-        case CSSValueWebkitLink:
+        case CSSValueID::WebkitLink:
             if (forVisitedLink)
                 return systemAppearanceColor(cache.systemVisitedLinkColor, @selector(systemPurpleColor));
             return systemAppearanceColor(cache.systemLinkColor, @selector(linkColor));
 
-        case CSSValueLinktext:
+        case CSSValueID::Linktext:
             return systemAppearanceColor(cache.systemLinkColor, @selector(linkColor));
-        case CSSValueVisitedtext:
+        case CSSValueID::Visitedtext:
             return systemAppearanceColor(cache.systemVisitedLinkColor, @selector(systemPurpleColor));
-        case CSSValueWebkitActivelink:
-        case CSSValueActivetext:
+        case CSSValueID::WebkitActivelink:
+        case CSSValueID::Activetext:
             // FIXME: Use a semantic system color for this, instead of systemRedColor. <rdar://problem/39256684>
             return systemAppearanceColor(cache.systemActiveLinkColor, @selector(systemRedColor));
 
         // The following colors would expose user appearance preferences to the web, and could be used for fingerprinting.
         // These are available only when the web view opts into the system appearance.
-        case CSSValueWebkitFocusRingColor:
-        case CSSValueActiveborder:
+        case CSSValueID::WebkitFocusRingColor:
             return focusRingColor(options);
 
-        case CSSValueAppleSystemControlAccent:
+        case CSSValueID::Activeborder:
+            if (usesLegacyDeprecatedSystemColors())
+                return focusRingColor(options);
+            break;
+
+        case CSSValueID::AppleSystemControlAccent:
             return systemAppearanceColor(cache.systemControlAccentColor, @selector(controlAccentColor));
 
-        case CSSValueAppleSystemSelectedContentBackground:
+        case CSSValueID::AppleSystemSelectedContentBackground:
             return activeListBoxSelectionBackgroundColor(options);
 
-        case CSSValueAppleSystemSelectedTextBackground:
-        case CSSValueHighlight:
+        case CSSValueID::AppleSystemSelectedTextBackground:
+        case CSSValueID::Highlight:
             return activeSelectionBackgroundColor(options);
 
         default:
             // Handle other system colors below, that don't need special system appearance handling.
             break;
         }
-    } else if (forVisitedLink && cssValueID == CSSValueWebkitLink) {
+    } else if (forVisitedLink && cssValueID == CSSValueID::WebkitLink) {
         // The system color cache below can't handle visited links. The only color value
-        // that cares about visited links is CSSValueWebkitLink, so handle it here.
+        // that cares about visited links is CSSValueID::WebkitLink, so handle it here.
         return RenderTheme::systemColor(cssValueID, options);
     }
 
@@ -539,133 +619,101 @@ Color RenderThemeMac::systemColor(CSSValueID cssValueID, OptionSet<StyleColorOpt
     auto color = [this, cssValueID, options, useDarkAppearance]() -> Color {
         LocalDefaultSystemAppearance localAppearance(useDarkAppearance);
 
+        if (usesLegacyDeprecatedSystemColors()) {
+            if (auto color = legacyDeprecatedSystemColor(cssValueID, options))
+                return *color;
+        }
+
         auto selectCocoaColor = [cssValueID, useDarkAppearance] () -> SEL {
             switch (cssValueID) {
-            case CSSValueActivecaption:
-                return @selector(windowFrameTextColor);
-            case CSSValueAppworkspace:
-                return @selector(headerColor);
-            case CSSValueButtonface:
-            case CSSValueThreedface:
+            case CSSValueID::Buttonface:
                 // Fallback to hardcoded color below in light mode.
                 return useDarkAppearance ? @selector(controlColor) : nullptr;
-            case CSSValueButtonhighlight:
-                return @selector(controlHighlightColor);
-            case CSSValueButtonshadow:
-                return @selector(controlShadowColor);
-            case CSSValueButtontext:
+            case CSSValueID::Buttontext:
                 return @selector(controlTextColor);
-            case CSSValueCanvas:
+            case CSSValueID::Canvas:
                 return @selector(textBackgroundColor);
-            case CSSValueCanvastext:
+            case CSSValueID::Canvastext:
                 return @selector(textColor);
-            case CSSValueCaptiontext:
-                return @selector(textColor);
-            case CSSValueField:
+            case CSSValueID::Field:
                 return @selector(controlColor);
-            case CSSValueFieldtext:
+            case CSSValueID::Fieldtext:
                 return @selector(controlTextColor);
-            case CSSValueGraytext:
+            case CSSValueID::Graytext:
                 return @selector(disabledControlTextColor);
-            case CSSValueHighlighttext:
+            case CSSValueID::Highlighttext:
                 return @selector(selectedTextColor);
-            case CSSValueInactiveborder:
-                return @selector(controlBackgroundColor);
-            case CSSValueInactivecaption:
-                return @selector(controlBackgroundColor);
-            case CSSValueInactivecaptiontext:
+            case CSSValueID::Text:
                 return @selector(textColor);
-            case CSSValueInfotext:
-                return @selector(textColor);
-            case CSSValueMenutext:
-                return @selector(labelColor);
-            case CSSValueScrollbar:
-                return @selector(scrollBarColor);
-            case CSSValueText:
-                return @selector(textColor);
-            case CSSValueThreeddarkshadow:
-                return @selector(controlDarkShadowColor);
-            case CSSValueThreedshadow:
-                return @selector(shadowColor);
-            case CSSValueThreedhighlight:
-                return @selector(highlightColor);
-            case CSSValueThreedlightshadow:
-                return @selector(controlLightHighlightColor);
-            case CSSValueWindow:
-                return @selector(windowBackgroundColor);
-            case CSSValueWindowframe:
-                return @selector(windowFrameColor);
-            case CSSValueWindowtext:
-                return @selector(windowFrameTextColor);
-            case CSSValueAppleSystemHeaderText:
+            case CSSValueID::AppleSystemHeaderText:
                 return @selector(headerTextColor);
-            case CSSValueAppleSystemBackground:
-            case CSSValueAppleSystemSecondaryBackground:
-            case CSSValueAppleSystemTertiaryBackground:
-            case CSSValueAppleSystemGroupedBackground:
-            case CSSValueAppleSystemSecondaryGroupedBackground:
-            case CSSValueAppleSystemTertiaryGroupedBackground:
-            case CSSValueAppleSystemTextBackground:
+            case CSSValueID::AppleSystemBackground:
+            case CSSValueID::AppleSystemSecondaryBackground:
+            case CSSValueID::AppleSystemTertiaryBackground:
+            case CSSValueID::AppleSystemGroupedBackground:
+            case CSSValueID::AppleSystemSecondaryGroupedBackground:
+            case CSSValueID::AppleSystemTertiaryGroupedBackground:
+            case CSSValueID::AppleSystemTextBackground:
                 return @selector(textBackgroundColor);
-            case CSSValueAppleSystemControlBackground:
-            case CSSValueWebkitControlBackground:
+            case CSSValueID::AppleSystemControlBackground:
+            case CSSValueID::WebkitControlBackground:
                 return @selector(controlBackgroundColor);
-            case CSSValueAppleSystemAlternateSelectedText:
+            case CSSValueID::AppleSystemAlternateSelectedText:
                 return @selector(alternateSelectedControlTextColor);
-            case CSSValueAppleSystemUnemphasizedSelectedContentBackground:
+            case CSSValueID::AppleSystemUnemphasizedSelectedContentBackground:
                 return @selector(unemphasizedSelectedContentBackgroundColor);
-            case CSSValueAppleSystemSelectedText:
+            case CSSValueID::AppleSystemSelectedText:
                 return @selector(selectedTextColor);
-            case CSSValueAppleSystemUnemphasizedSelectedText:
+            case CSSValueID::AppleSystemUnemphasizedSelectedText:
                 return @selector(unemphasizedSelectedTextColor);
-            case CSSValueAppleSystemUnemphasizedSelectedTextBackground:
+            case CSSValueID::AppleSystemUnemphasizedSelectedTextBackground:
                 return @selector(unemphasizedSelectedTextBackgroundColor);
-            case CSSValueAppleSystemPlaceholderText:
+            case CSSValueID::AppleSystemPlaceholderText:
                 return @selector(placeholderTextColor);
-            case CSSValueAppleSystemFindHighlightBackground:
+            case CSSValueID::AppleSystemFindHighlightBackground:
                 return @selector(findHighlightColor);
-            case CSSValueAppleSystemContainerBorder:
+            case CSSValueID::AppleSystemContainerBorder:
                 return @selector(containerBorderColor);
-            case CSSValueAppleSystemLabel:
+            case CSSValueID::AppleSystemLabel:
                 return @selector(labelColor);
-            case CSSValueAppleSystemSecondaryLabel:
+            case CSSValueID::AppleSystemSecondaryLabel:
                 return @selector(secondaryLabelColor);
-            case CSSValueAppleSystemTertiaryLabel:
+            case CSSValueID::AppleSystemTertiaryLabel:
                 return @selector(tertiaryLabelColor);
-            case CSSValueAppleSystemQuaternaryLabel:
+            case CSSValueID::AppleSystemQuaternaryLabel:
                 return @selector(quaternaryLabelColor);
-            case CSSValueAppleSystemQuinaryLabel:
+            case CSSValueID::AppleSystemQuinaryLabel:
                 return @selector(quinaryLabelColor);
 #if HAVE(NSCOLOR_FILL_COLOR_HIERARCHY)
-            case CSSValueAppleSystemOpaqueFill:
+            case CSSValueID::AppleSystemOpaqueFill:
                 return @selector(systemFillColor);
-            case CSSValueAppleSystemOpaqueSecondaryFill:
+            case CSSValueID::AppleSystemOpaqueSecondaryFill:
                 return @selector(secondarySystemFillColor);
-            case CSSValueAppleSystemTertiaryFill:
+            case CSSValueID::AppleSystemTertiaryFill:
                 return @selector(tertiarySystemFillColor);
 #endif
-            case CSSValueAppleSystemGrid:
+            case CSSValueID::AppleSystemGrid:
                 return @selector(gridColor);
-            case CSSValueAppleSystemSeparator:
+            case CSSValueID::AppleSystemSeparator:
                 return @selector(separatorColor);
-            case CSSValueAppleWirelessPlaybackTargetActive:
-            case CSSValueAppleSystemBlue:
+            case CSSValueID::AppleWirelessPlaybackTargetActive:
+            case CSSValueID::AppleSystemBlue:
                 return @selector(systemBlueColor);
-            case CSSValueAppleSystemBrown:
+            case CSSValueID::AppleSystemBrown:
                 return @selector(systemBrownColor);
-            case CSSValueAppleSystemGray:
+            case CSSValueID::AppleSystemGray:
                 return @selector(systemGrayColor);
-            case CSSValueAppleSystemGreen:
+            case CSSValueID::AppleSystemGreen:
                 return @selector(systemGreenColor);
-            case CSSValueAppleSystemOrange:
+            case CSSValueID::AppleSystemOrange:
                 return @selector(systemOrangeColor);
-            case CSSValueAppleSystemPink:
+            case CSSValueID::AppleSystemPink:
                 return @selector(systemPinkColor);
-            case CSSValueAppleSystemPurple:
+            case CSSValueID::AppleSystemPurple:
                 return @selector(systemPurpleColor);
-            case CSSValueAppleSystemRed:
+            case CSSValueID::AppleSystemRed:
                 return @selector(systemRedColor);
-            case CSSValueAppleSystemYellow:
+            case CSSValueID::AppleSystemYellow:
                 return @selector(systemYellowColor);
             default:
                 return nullptr;
@@ -686,65 +734,56 @@ Color RenderThemeMac::systemColor(CSSValueID cssValueID, OptionSet<StyleColorOpt
         };
 
         switch (cssValueID) {
-        case CSSValueActivebuttontext:
+        case CSSValueID::Activebuttontext:
             return textColorForActiveButton();
 
-        case CSSValueButtonface:
-        case CSSValueThreedface:
+        case CSSValueID::Buttonface:
             // Dark mode uses [NSColor controlColor].
             // We selected this value instead of [NSColor controlColor] to avoid website incompatibilities.
             // We may want to consider changing to [NSColor controlColor] some day.
             ASSERT(!localAppearance.usingDarkAppearance());
             return Color::lightGray;
 
-        case CSSValueInfobackground:
-            // No corresponding NSColor for this so we use a hard coded value.
-            return SRGBA<uint8_t> { 251, 252, 197 };
-
-        case CSSValueMenu:
-            return menuBackgroundColor();
-
-        case CSSValueWebkitFocusRingColor:
-        case CSSValueActiveborder:
+        case CSSValueID::WebkitFocusRingColor:
             return defaultFocusRingColor(options);
 
-        case CSSValueAppleSystemControlAccent:
+        case CSSValueID::AppleSystemControlAccent:
             // Hardcoded to avoid exposing a user appearance preference to the web for fingerprinting.
             // Same color in light and dark appearances.
             return { SRGBA<uint8_t> { 0, 122, 255 }, Color::Flags::Semantic };
 
-        case CSSValueAppleSystemSelectedContentBackground:
+        case CSSValueID::AppleSystemSelectedContentBackground:
             // Hardcoded to avoid exposing a user appearance preference to the web for fingerprinting.
             if (localAppearance.usingDarkAppearance())
                 return { SRGBA<uint8_t> { 0, 88, 208 }, Color::Flags::Semantic };
             return { SRGBA<uint8_t> { 0, 99, 225 }, Color::Flags::Semantic };
 
-        case CSSValueHighlight:
-        case CSSValueAppleSystemSelectedTextBackground:
+        case CSSValueID::Highlight:
+        case CSSValueID::AppleSystemSelectedTextBackground:
             // Hardcoded to avoid exposing a user appearance preference to the web for fingerprinting.
             if (localAppearance.usingDarkAppearance())
                 return { SRGBA<uint8_t> { 63, 99, 139, 204 }, Color::Flags::Semantic };
             return { SRGBA<uint8_t> { 128, 188, 254, 153 }, Color::Flags::Semantic };
 
-        case CSSValueAppleSystemEvenAlternatingContentBackground: {
+        case CSSValueID::AppleSystemEvenAlternatingContentBackground: {
             NSArray<NSColor *> *alternateColors = [NSColor alternatingContentBackgroundColors];
             ASSERT(alternateColors.count >= 2);
             return semanticColorFromNSColor(retainPtr(alternateColors[0]).get());
         }
 
-        case CSSValueAppleSystemOddAlternatingContentBackground: {
+        case CSSValueID::AppleSystemOddAlternatingContentBackground: {
             NSArray<NSColor *> *alternateColors = [NSColor alternatingContentBackgroundColors];
             ASSERT(alternateColors.count >= 2);
             return semanticColorFromNSColor(retainPtr(alternateColors[1]).get());
         }
 
         // FIXME: Remove this fallback when AppKit without tertiary-fill is not used anymore; see rdar://108340604.
-        case CSSValueAppleSystemTertiaryFill:
+        case CSSValueID::AppleSystemTertiaryFill:
             if (localAppearance.usingDarkAppearance())
                 return { SRGBA<uint8_t> { 255, 255, 255, 12 }, Color::Flags::Semantic };
             return { SRGBA<uint8_t> { 0, 0, 0, 12 }, Color::Flags::Semantic };
 
-        case CSSValueBackground:
+        case CSSValueID::Background:
             // Use platform-independent value returned by base class.
             [[fallthrough]];
 
@@ -791,7 +830,7 @@ bool RenderThemeMac::isControlStyled(const Style::ComputedStyle& style) const
     return RenderTheme::isControlStyled(style);
 }
 
-static FloatRect NODELETE inflateRect(const FloatRect& rect, const IntSize& size, std::span<const int, 4> margins, float zoomLevel)
+NODELETE static FloatRect inflateRect(const FloatRect& rect, const IntSize& size, std::span<const int, 4> margins, float zoomLevel)
 {
     // Only do the inflation if the available width/height are too small. Otherwise try to
     // fit the glow/check space into the available box's width/height.
@@ -862,7 +901,7 @@ static Style::PreferredSizePair sizeFromFont(const FontCascade& font, const Styl
 
 // Popup button
 
-static std::span<const int, 4> NODELETE popupButtonMargins(NSControlSize size)
+NODELETE static std::span<const int, 4> popupButtonMargins(NSControlSize size)
 {
     static constexpr std::array margins {
         std::array { 0, 3, 1, 3 },
@@ -873,7 +912,7 @@ static std::span<const int, 4> NODELETE popupButtonMargins(NSControlSize size)
     return margins[size];
 }
 
-static std::span<const IntSize, 4> NODELETE popupButtonSizes()
+NODELETE static std::span<const IntSize, 4> popupButtonSizes()
 {
     static constexpr std::array sizes {
         IntSize { 0, 21 },
@@ -884,7 +923,7 @@ static std::span<const IntSize, 4> NODELETE popupButtonSizes()
     return sizes;
 }
 
-static std::span<const int, 4> NODELETE popupButtonPadding(NSControlSize size)
+NODELETE static std::span<const int, 4> popupButtonPadding(NSControlSize size)
 {
     static constexpr std::array padding {
         std::array { 2, 26, 3, 8 },
@@ -897,7 +936,7 @@ static std::span<const int, 4> NODELETE popupButtonPadding(NSControlSize size)
 
 // Checkboxes and radio buttons
 
-static const std::span<const IntSize, 4> NODELETE checkboxSizes()
+NODELETE static const std::span<const IntSize, 4> checkboxSizes()
 {
     static constexpr std::array sizes = {
         IntSize { 14, 14 },
@@ -908,7 +947,7 @@ static const std::span<const IntSize, 4> NODELETE checkboxSizes()
     return sizes;
 }
 
-static std::span<const int, 4> NODELETE checkboxMargins(NSControlSize controlSize)
+NODELETE static std::span<const int, 4> checkboxMargins(NSControlSize controlSize)
 {
     static constexpr std::array margins {
         // top right bottom left
@@ -941,7 +980,7 @@ static const std::span<const IntSize, 4> radioSizes()
     return sizes;
 }
 
-static std::span<const int, 4> NODELETE radioMargins(NSControlSize controlSize)
+NODELETE static std::span<const int, 4> radioMargins(NSControlSize controlSize)
 {
     static constexpr std::array margins {
         // top right bottom left
@@ -965,7 +1004,7 @@ static Style::PreferredSizePair radioSize(const Style::PreferredSizePair& zoomed
 // Buttons
 
 // Buttons really only constrain height. They respect width.
-static const std::span<const IntSize, 4> NODELETE buttonSizes()
+NODELETE static const std::span<const IntSize, 4> buttonSizes()
 {
     static constexpr std::array sizes = {
         IntSize { 0, 20 },
@@ -976,7 +1015,7 @@ static const std::span<const IntSize, 4> NODELETE buttonSizes()
     return sizes;
 }
 
-static std::span<const int, 4> NODELETE buttonMargins(NSControlSize controlSize)
+NODELETE static std::span<const int, 4> buttonMargins(NSControlSize controlSize)
 {
     // FIXME: These values may need to be reevaluated. They appear to have been originally chosen
     // to reflect the size of shadows around native form controls on macOS, but as of macOS 10.15,
@@ -992,7 +1031,7 @@ static std::span<const int, 4> NODELETE buttonMargins(NSControlSize controlSize)
 
 // Stepper
 
-static const std::span<const IntSize, 4> NODELETE stepperSizes()
+NODELETE static const std::span<const IntSize, 4> stepperSizes()
 {
     static constexpr std::array sizes = {
         IntSize { 19, 27 },
@@ -1019,7 +1058,7 @@ static NSControlSize stepperControlSizeForFont(const FontCascade& font)
 
 // Switch
 
-static const std::span<const IntSize, 4> NODELETE switchSizes()
+NODELETE static const std::span<const IntSize, 4> switchSizes()
 {
     static constexpr std::array sizes = {
         IntSize { 38, 22 },
@@ -1030,7 +1069,7 @@ static const std::span<const IntSize, 4> NODELETE switchSizes()
     return sizes;
 }
 
-static std::span<const int, 4> NODELETE visualSwitchMargins(NSControlSize controlSize, bool isVertical)
+NODELETE static std::span<const int, 4> visualSwitchMargins(NSControlSize controlSize, bool isVertical)
 {
     static constexpr std::array switchMarginsNonMini { 2, 2, 1, 2 };
     static constexpr std::array switchMarginsMini { 1, 1, 0, 1 };
@@ -1171,7 +1210,7 @@ bool RenderThemeMac::controlSupportsTints(const RenderElement& renderer) const
 
 static NSControlSize controlSizeForSystemFont(const Style::ComputedStyle& style)
 {
-    auto fontSize = style.computedFontSize();
+    auto fontSize = style.usedFontSize();
     if (fontSize >= [NSFont systemFontSizeForControlSize:NSControlSizeLarge] && supportsLargeFormControls())
         return NSControlSizeLarge;
     if (fontSize >= [NSFont systemFontSizeForControlSize:NSControlSizeRegular])
@@ -1183,7 +1222,7 @@ static NSControlSize controlSizeForSystemFont(const Style::ComputedStyle& style)
 
 static NSControlSize controlSizeForFont(const Style::ComputedStyle& style)
 {
-    auto fontSize = style.computedFontSize();
+    auto fontSize = style.usedFontSize();
     if (fontSize >= 21 && supportsLargeFormControls())
         return NSControlSizeLarge;
     if (fontSize >= 16)
@@ -1224,11 +1263,13 @@ static void setFontFromControlSize(Style::ComputedStyle& style, NSControlSize co
 
     NSFont* font = [NSFont systemFontOfSize:[NSFont systemFontSizeForControlSize:controlSize]];
     fontDescription.setOneFamily("-apple-system"_s);
-    fontDescription.setComputedSize([font pointSize] * style.usedZoom(), style.usedZoom());
-    fontDescription.setSpecifiedSize([font pointSize]);
+    fontDescription.setUsedSize([font pointSize] * style.usedZoom(), style.usedZoom());
+    fontDescription.setComputedSize([font pointSize]);
 
     // Reset line height
     style.setLineHeight(Style::ComputedStyle::initialLineHeight());
+    style.setTextAutosizingAdjustedLineHeight(Style::ComputedStyle::initialLineHeight());
+
     style.setFontDescription(WTF::move(fontDescription));
 }
 
@@ -1277,9 +1318,9 @@ void RenderThemeMac::createColorWellSwatchSubtree(HTMLElement& swatch)
     Ref div = HTMLDivElement::create(document);
     swatch.appendChild(ContainerNode::ChildChange::Source::Parser, div);
     div->setUserAgentPart(UserAgentParts::internalColorSwatchOverlay());
-    div->setInlineStyleProperty(CSSPropertyHeight, "100%"_s);
-    div->setInlineStyleProperty(CSSPropertyWidth, "100%"_s);
-    div->setInlineStyleProperty(CSSPropertyClipPath, "polygon(0 0, 100% 0, 0 100%)"_s);
+    div->setInlineStyleProperty(CSSPropertyID::Height, "100%"_s);
+    div->setInlineStyleProperty(CSSPropertyID::Width, "100%"_s);
+    div->setInlineStyleProperty(CSSPropertyID::ClipPath, "polygon(0 0, 100% 0, 0 100%)"_s);
 }
 
 void RenderThemeMac::setColorWellSwatchBackground(HTMLElement& swatch, Color color)
@@ -1289,8 +1330,8 @@ void RenderThemeMac::setColorWellSwatchBackground(HTMLElement& swatch, Color col
     auto backgroundColor = color.isOpaque() ? color : blendSourceOver(Color::white, color);
     auto foregroundColor = color.isOpaque() ? Color::transparentBlack : blendSourceOver(Color::black, color);
 
-    swatch.setInlineStyleProperty(CSSPropertyBackgroundColor, serializationForHTML(backgroundColor));
-    swatchChild->setInlineStyleProperty(CSSPropertyBackgroundColor, serializationForHTML(foregroundColor));
+    swatch.setInlineStyleProperty(CSSPropertyID::BackgroundColor, serializationForHTML(backgroundColor));
+    swatchChild->setInlineStyleProperty(CSSPropertyID::BackgroundColor, serializationForHTML(foregroundColor));
 }
 
 IntRect RenderThemeMac::progressBarRectForBounds(const RenderProgress& renderProgress, const IntRect& bounds) const
@@ -1313,7 +1354,7 @@ const int styledPopupPaddingLeft = 8;
 const int styledPopupPaddingTop = 1;
 const int styledPopupPaddingBottom = 2;
 
-static std::span<const IntSize, 4> NODELETE menuListButtonSizes()
+NODELETE static std::span<const IntSize, 4> menuListButtonSizes()
 {
     static constexpr std::array sizes { IntSize(0, 21), IntSize(0, 18), IntSize(0, 15), IntSize(0, 28) };
     return sizes;
@@ -1353,12 +1394,12 @@ void RenderThemeMac::adjustMenuListStyle(Style::ComputedStyle& style, const Elem
     style.setBoxShadow(CSS::Keyword::None { });
 }
 
-static Style::PaddingEdge NODELETE toTruncatedPaddingEdge(auto value)
+NODELETE static Style::PaddingEdge toTruncatedPaddingEdge(auto value)
 {
     return Style::PaddingEdge::Fixed { static_cast<float>(std::trunc(value)) };
 }
 
-Style::PaddingBox RenderThemeMac::platformPopupInternalPaddingBox(const Style::ComputedStyle& style) const
+Style::PaddingBox RenderThemeMac::platformPopupInternalPaddingBox(const Style::ComputedStyle& style, float) const
 {
     if (style.usedAppearance() == StyleAppearance::Menulist) {
         auto padding = popupButtonPadding(controlSizeForFont(style));
@@ -1371,7 +1412,7 @@ Style::PaddingBox RenderThemeMac::platformPopupInternalPaddingBox(const Style::C
     }
 
     if (style.usedAppearance() == StyleAppearance::MenulistButton) {
-        float arrowWidth = baseArrowWidth * (style.computedFontSize() / baseFontSize);
+        float arrowWidth = baseArrowWidth * (style.usedFontSize() / baseFontSize);
         float rightPadding = ceilf(arrowWidth + (arrowPaddingBefore + arrowPaddingAfter + paddingBeforeSeparator) * style.usedZoom());
         float leftPadding = styledPopupPaddingLeft;
 
@@ -1413,7 +1454,7 @@ void RenderThemeMac::adjustMenuListButtonStyle(Style::ComputedStyle& style, cons
 #endif
 
     auto usedZoom = style.usedZoomForLength();
-    float fontScale = style.computedFontSize() / baseFontSize / usedZoom.value;
+    float fontScale = style.usedFontSize() / baseFontSize / usedZoom.value;
 
     style.resetPadding();
 
@@ -1423,6 +1464,7 @@ void RenderThemeMac::adjustMenuListButtonStyle(Style::ComputedStyle& style, cons
     style.setMinHeight(18_css_px);
 
     style.setLineHeight(Style::ComputedStyle::initialLineHeight());
+    style.setTextAutosizingAdjustedLineHeight(Style::ComputedStyle::initialLineHeight());
 }
 
 std::span<const IntSize, 4> RenderThemeMac::menuListSizes() const
@@ -1637,8 +1679,8 @@ std::optional<FontCascadeDescription> RenderThemeMac::controlFont(StyleAppearanc
 
         NSFont* nsFont = [NSFont systemFontOfSize:[NSFont systemFontSizeForControlSize:controlSizeForFont(font)]];
         fontDescription.setOneFamily("-apple-system"_s);
-        fontDescription.setComputedSize([nsFont pointSize] * zoomFactor, zoomFactor);
-        fontDescription.setSpecifiedSize([nsFont pointSize]);
+        fontDescription.setUsedSize([nsFont pointSize] * zoomFactor, zoomFactor);
+        fontDescription.setComputedSize([nsFont pointSize]);
         return fontDescription;
     }
     default:
@@ -1768,10 +1810,10 @@ LayoutSize RenderThemeMac::attachmentIntrinsicSize(const RenderAttachment& attac
     return LayoutSize(layout.attachmentRect.size());
 }
 
-static RefPtr<Icon> iconForAttachment(const String& fileName, const String& attachmentType, const String& title)
+static RefPtr<Icon> iconForAttachment(const String& fileExtension, const String& attachmentType, const String& title)
 {
 // FIXME: Remove after rdar://136373445 is fixed.
-#define LOG_ATTACHMENT(fmt, ...) RELEASE_LOG(Editing, "iconForAttachment(type='%s') " fmt, attachmentType.utf8().data(), ##__VA_ARGS__);
+#define LOG_ATTACHMENT(fmt, ...) RELEASE_LOG(Editing, "iconForAttachment(type='%s') " fmt, makeUTF8CString(attachmentType), ##__VA_ARGS__);
 
     if (!attachmentType.isEmpty() && !equalLettersIgnoringASCIICase(attachmentType, "public.data"_s)) {
         if (equalLettersIgnoringASCIICase(attachmentType, "public.directory"_s) || equalLettersIgnoringASCIICase(attachmentType, "multipart/x-folder"_s) || equalLettersIgnoringASCIICase(attachmentType, "application/vnd.apple.folder"_s)) {
@@ -1779,7 +1821,7 @@ static RefPtr<Icon> iconForAttachment(const String& fileName, const String& atta
                 LOG_ATTACHMENT("-> Got icon for UTTypeFolder");
                 return icon;
             }
-            LOG_ATTACHMENT("-> No icon for UTTypeFolder! Will fallback to filename or title...");
+            LOG_ATTACHMENT("-> No icon for UTTypeFolder! Will fallback to file extension or title...");
         } else {
             String type;
             if (isDeclaredUTI(attachmentType))
@@ -1788,28 +1830,28 @@ static RefPtr<Icon> iconForAttachment(const String& fileName, const String& atta
                 type = UTIFromMIMEType(attachmentType);
 
             if (auto icon = Icon::createIconForUTI(type)) {
-                LOG_ATTACHMENT("-> Got icon for %s '%s'", type == attachmentType ? "declared UTI" : "UTI-from-MIMEtype", type.utf8().data());
+                LOG_ATTACHMENT("-> Got icon for %s '%s'", type == attachmentType ? "declared UTI" : "UTI-from-MIMEtype", makeUTF8CString(type));
                 return icon;
             }
-            LOG_ATTACHMENT("-> No icon for %s '%s'! Will fallback to filename or title...", type == attachmentType ? "declared UTI" : "UTI-from-MIMEtype", type.utf8().data());
+            LOG_ATTACHMENT("-> No icon for %s '%s'! Will fallback to file extension or title...", type == attachmentType ? "declared UTI" : "UTI-from-MIMEtype", makeUTF8CString(type));
         }
     }
 
-    if (!fileName.isEmpty()) {
-        if (auto icon = Icon::createIconForFiles({ fileName })) {
-            LOG_ATTACHMENT("-> Got icon for filename");
+    if (!fileExtension.isEmpty()) {
+        if (auto icon = Icon::createIconForFileExtension(fileExtension)) {
+            LOG_ATTACHMENT("-> Got icon for file extension '%s'", makeUTF8CString(fileExtension));
             return icon;
         }
-        LOG_ATTACHMENT("-> No icon for filename! Will fallback to title...");
+        LOG_ATTACHMENT("-> No icon for file extension '%s'! Will fallback to title...", makeUTF8CString(fileExtension));
     }
 
     RetainPtr nsTitle = title.createNSString();
     if (RetainPtr<NSString> fileExtension = nsTitle.get().pathExtension; fileExtension.get().length) {
         if (auto icon = Icon::createIconForFileExtension(fileExtension.get())) {
-            LOG_ATTACHMENT("-> Got icon for title file extension '%s'", String(fileExtension.get()).utf8().data());
+            LOG_ATTACHMENT("-> Got icon for title file extension '%s'", UTF8CString { fileExtension });
             return icon;
         }
-        LOG_ATTACHMENT("-> No icon for title file extension '%s'! Will fallback to public.data icon", String(fileExtension.get()).utf8().data());
+        LOG_ATTACHMENT("-> No icon for title file extension '%s'! Will fallback to public.data icon", UTF8CString { fileExtension });
     } else
         LOG_ATTACHMENT("-> No file extension in title! Will fallback to public.data icon");
 
@@ -1817,12 +1859,12 @@ static RefPtr<Icon> iconForAttachment(const String& fileName, const String& atta
 #undef LOG_ATTACHMENT
 }
 
-RenderThemeCocoa::IconAndSize RenderThemeMac::iconForAttachment(const String& fileName, const String& attachmentType, const String& title)
+RenderThemeCocoa::IconAndSize RenderThemeMac::iconForAttachment(const String& fileExtension, const String& attachmentType, const String& title)
 {
-    if (fileName.isNull() && attachmentType.isNull() && title.isNull())
+    if (fileExtension.isNull() && attachmentType.isNull() && title.isNull())
         return IconAndSize { nil, FloatSize() };
 
-    if (auto icon = WebCore::iconForAttachment(fileName, attachmentType, title)) {
+    if (auto icon = WebCore::iconForAttachment(fileExtension, attachmentType, title)) {
         RetainPtr image = icon->image();
         auto size = [image size];
         return IconAndSize { WTF::move(image), FloatSize(size) };
@@ -1874,10 +1916,10 @@ static void paintAttachmentIcon(const RenderAttachment& attachment, GraphicsCont
     if (!icon)
         return;
 
-    context.drawImage(*icon, layout.iconRect);
+    context.drawNativeImage(*icon, layout.iconRect);
 }
 
-static std::pair<RefPtr<Image>, float> createAttachmentPlaceholderImage(float deviceScaleFactor, const AttachmentLayout& layout)
+static std::pair<RefPtr<NativeImage>, float> createAttachmentPlaceholderImage(float deviceScaleFactor, const AttachmentLayout& layout)
 {
     RetainPtr configuration = [NSImageSymbolConfiguration configurationWithPointSize:32 weight:NSFontWeightRegular scale:NSImageSymbolScaleMedium];
     RetainPtr image = [[NSImage imageWithSystemSymbolName:@"arrow.down.circle" accessibilityDescription:nil] imageWithSymbolConfiguration:configuration.get()];
@@ -1886,19 +1928,19 @@ static std::pair<RefPtr<Image>, float> createAttachmentPlaceholderImage(float de
     imageSize.scale(std::min(imageSizeScales.width(), imageSizeScales.height()));
     auto imageRect = NSMakeRect(0, 0, imageSize.width(), imageSize.height());
     RetainPtr cgImage = [image CGImageForProposedRect:&imageRect context:nil hints:nil];
-    return { BitmapImage::create(cgImage.get()), deviceScaleFactor };
+    return { NativeImage::create(WTF::move(cgImage)), deviceScaleFactor };
 }
 
 static void paintAttachmentIconPlaceholder(const RenderAttachment& attachment, GraphicsContext& context, AttachmentLayout& layout)
 {
-    auto [placeholderImage, imageScale] = createAttachmentPlaceholderImage(protect(attachment.document())->deviceScaleFactor(), layout);
+    auto [placeholderImage, imageScale] = createAttachmentPlaceholderImage(attachment.document().deviceScaleFactor(), layout);
 
     // Center the placeholder image where the icon would usually be.
-    FloatRect placeholderRect(0, 0, placeholderImage->width() / imageScale, placeholderImage->height() / imageScale);
+    FloatRect placeholderRect(0, 0, placeholderImage->size().width() / imageScale, placeholderImage->size().height() / imageScale);
     placeholderRect.setX(layout.iconRect.x() + (layout.iconRect.width() - placeholderRect.width()) / 2);
     placeholderRect.setY(layout.iconRect.y() + (layout.iconRect.height() - placeholderRect.height()) / 2);
 
-    context.drawImage(*placeholderImage, placeholderRect);
+    context.drawNativeImage(*placeholderImage, placeholderRect);
 }
 
 static void paintAttachmentTitleBackground(const RenderAttachment& attachment, GraphicsContext& context, AttachmentLayout& layout)
@@ -1944,7 +1986,7 @@ static void paintAttachmentProgress(const RenderAttachment& attachment, Graphics
 
         FloatRect progressRect = progressBounds;
         progressRect.setWidth(progressRect.width() * progress);
-        progressRect = encloseRectToDevicePixels(progressRect, protect(attachment.document())->deviceScaleFactor());
+        progressRect = encloseRectToDevicePixels(progressRect, attachment.document().deviceScaleFactor());
 
         context.fillRect(progressRect, attachmentProgressBarFillColor);
     }
@@ -1999,7 +2041,7 @@ bool RenderThemeMac::paintAttachment(const RenderElement& renderer, const PaintI
     GraphicsContextStateSaver saver(context);
 
     context.translate(toFloatSize(paintRect.location()));
-    context.translate(floorSizeToDevicePixels({ LayoutUnit((paintRect.width() - attachmentIconBackgroundSize) / 2), 0 }, protect(renderer.document())->deviceScaleFactor()));
+    context.translate(floorSizeToDevicePixels({ LayoutUnit((paintRect.width() - attachmentIconBackgroundSize) / 2), 0 }, renderer.document().deviceScaleFactor()));
 
     bool usePlaceholder = validProgress && !progress;
 

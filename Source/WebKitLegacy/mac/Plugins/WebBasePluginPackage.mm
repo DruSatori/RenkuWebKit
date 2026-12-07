@@ -39,10 +39,12 @@
 #import <mach-o/fat.h>
 #import <mach-o/loader.h>
 #import <wtf/Assertions.h>
+#import <wtf/Borrow.h>
 #import <wtf/MainThread.h>
 #import <wtf/RunLoop.h>
 #import <wtf/StdLibExtras.h>
 #import <wtf/Vector.h>
+#import <wtf/cocoa/TypeCastsCocoa.h>
 #import <wtf/cocoa/VectorCocoa.h>
 #import <wtf/text/CString.h>
 
@@ -127,11 +129,11 @@ static constexpr auto QuickTimeCocoaPluginIdentifier = "com.apple.quicktime.webp
         return NO;
 
     NSEnumerator *keyEnumerator = [MIMETypes keyEnumerator];
-    NSDictionary *MIMEDictionary;
-    NSString *MIME;
+    RetainPtr<NSDictionary> MIMEDictionary;
+    RetainPtr<NSString> MIME;
 
-    while ((MIME = [keyEnumerator nextObject]) != nil) {
-        MIMEDictionary = [MIMETypes objectForKey:MIME];
+    while ((MIME = checked_objc_cast<NSString>([keyEnumerator nextObject]))) {
+        MIMEDictionary = dynamic_objc_cast<NSDictionary>([MIMETypes objectForKey:MIME]);
         
         // FIXME: Consider storing disabled MIME types.
         NSNumber *isEnabled = [MIMEDictionary objectForKey:WebPluginTypeEnabledKey];
@@ -150,7 +152,7 @@ static constexpr auto QuickTimeCocoaPluginIdentifier = "com.apple.quicktime.webp
         }
 
         mimeClassInfo.type = AtomString { String(MIME).convertToASCIILowercase() };
-        mimeClassInfo.desc = [MIMEDictionary objectForKey:WebPluginTypeDescriptionKey];
+        mimeClassInfo.desc = dynamic_objc_cast<NSString>([MIMEDictionary objectForKey:WebPluginTypeDescriptionKey]);
 
         pluginInfo.mimes.append(mimeClassInfo);
     }
@@ -188,8 +190,7 @@ static constexpr auto QuickTimeCocoaPluginIdentifier = "com.apple.quicktime.webp
 - (void)dealloc
 {
     ASSERT(!pluginDatabases || [pluginDatabases count] == 0);
-    [pluginDatabases release];
-    
+
     [super dealloc];
 }
 
@@ -207,7 +208,7 @@ static constexpr auto QuickTimeCocoaPluginIdentifier = "com.apple.quicktime.webp
 {
     ASSERT(extension.convertToASCIILowercase() == extension);
     
-    for (auto& entry : pluginInfo.mimes) {
+    for (auto& entry : borrow(pluginInfo.mimes)) {
         if (entry.extensions.contains(extension))
             return YES;
     }
@@ -219,7 +220,7 @@ static constexpr auto QuickTimeCocoaPluginIdentifier = "com.apple.quicktime.webp
 {
     ASSERT(mimeType.convertToASCIILowercase() == mimeType);
     
-    for (auto& entry : pluginInfo.mimes) {
+    for (auto& entry : borrow(pluginInfo.mimes)) {
         if (entry.type == mimeType)
             return YES;
     }
@@ -231,7 +232,7 @@ static constexpr auto QuickTimeCocoaPluginIdentifier = "com.apple.quicktime.webp
 {
     ASSERT(extension.convertToASCIILowercase() == extension);
     
-    for (auto& entry : pluginInfo.mimes) {
+    for (auto& entry : borrow(pluginInfo.mimes)) {
         if (entry.extensions.contains(extension))
             return entry.type.createNSString().autorelease();
     }
@@ -251,7 +252,7 @@ static constexpr auto QuickTimeCocoaPluginIdentifier = "com.apple.quicktime.webp
     return bundleIdentifier == JavaCocoaPluginIdentifier || bundleIdentifier == JavaCarbonPluginIdentifier;
 }
 
-static inline void NODELETE swapIntsInHeader(std::span<uint32_t> rawData)
+NODELETE static inline void swapIntsInHeader(std::span<uint32_t> rawData)
 {
     for (auto& data : rawData)
         data = OSSwapInt32(data);
@@ -345,10 +346,10 @@ ALLOW_DEPRECATED_DECLARATIONS_END
 - (void)wasAddedToPluginDatabase:(WebPluginDatabase *)database
 {    
     if (!pluginDatabases)
-        pluginDatabases = [[NSMutableSet alloc] init];
+        pluginDatabases = adoptNS([[NSMutableSet alloc] init]);
         
     ASSERT(![pluginDatabases containsObject:database]);
-    [pluginDatabases addObject:database];
+    [protect(pluginDatabases) addObject:database];
 }
 
 - (void)wasRemovedFromPluginDatabase:(WebPluginDatabase *)database
@@ -356,7 +357,7 @@ ALLOW_DEPRECATED_DECLARATIONS_END
     ASSERT(pluginDatabases);
     ASSERT([pluginDatabases containsObject:database]);
 
-    [pluginDatabases removeObject:database];
+    [protect(pluginDatabases) removeObject:database];
 }
 
 - (String)bundleIdentifier
@@ -381,9 +382,9 @@ ALLOW_DEPRECATED_DECLARATIONS_END
 {
     NSMutableArray *lowercaseStrings = [NSMutableArray arrayWithCapacity:[self count]];
     NSEnumerator *strings = [self objectEnumerator];
-    NSString *string;
+    RetainPtr<id> string;
 
-    while ((string = [strings nextObject]) != nil) {
+    while ((string = [strings nextObject])) {
         if ([string isKindOfClass:[NSString class]])
             [lowercaseStrings addObject:[string lowercaseString]];
     }

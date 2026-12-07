@@ -30,9 +30,12 @@
 #import "GraphicsContextCG.h"
 #import "Logging.h"
 #import "VideoFrameCV.h"
+#import <Accelerate/Accelerate.h>
 #import <CoreMedia/CMFormatDescription.h>
 #import <CoreMedia/CMSampleBuffer.h>
 #import <pal/avfoundation/MediaTimeAVFoundation.h>
+#import <pal/cocoa/SPIConstants.h>
+#import <wtf/Scope.h>
 #import <wtf/cocoa/TypeCastsCocoa.h>
 
 #if !PLATFORM(MACCATALYST)
@@ -57,11 +60,11 @@ static RetainPtr<VTPixelTransferSessionRef> createTransferSession(bool shouldUse
         RELEASE_LOG_ERROR_IF(status != kCVReturnSuccess, Media, "VTSessionSetProperty(%{public}@) error: %d", key, static_cast<int>(status));
     };
     setProperty(kVTPixelTransferPropertyKey_ScalingMode, kVTScalingMode_Trim);
-    setProperty(kVTPixelTransferPropertyKey_EnableHighSpeedTransfer, @YES);
+    setProperty(PAL::kVTPixelTransferPropertyKey_EnableHighSpeedTransfer, @YES);
     setProperty(kVTPixelTransferPropertyKey_RealTime, @YES);
 #if PLATFORM(IOS_FAMILY) && !PLATFORM(MACCATALYST)
     if (shouldUseHWAcceleratedTransfer)
-        setProperty(kVTPixelTransferPropertyKey_EnableHardwareAcceleratedTransfer, @YES);
+        setProperty(PAL::kVTPixelTransferPropertyKey_EnableHardwareAcceleratedTransfer, @YES);
 #else
     UNUSED_PARAM(shouldUseHWAcceleratedTransfer);
 #endif
@@ -121,15 +124,19 @@ bool ImageTransferSessionVT::setSize(const IntSize& size)
     return true;
 }
 
-RetainPtr<CVPixelBufferRef> ImageTransferSessionVT::convertPixelBuffer(CVPixelBufferRef sourceBuffer, const IntSize& size)
+RetainPtr<CVPixelBufferRef> ImageTransferSessionVT::convertPixelBuffer(CVPixelBufferRef buffer, const IntSize& size)
 {
-    if (!m_sourceCroppingDictionary && sourceBuffer && m_size == IntSize(CVPixelBufferGetWidth(sourceBuffer), CVPixelBufferGetHeight(sourceBuffer)) && m_pixelFormat == CVPixelBufferGetPixelFormatType(sourceBuffer))
-        return retainPtr(sourceBuffer);
+    RetainPtr sourceBuffer = pixelBufferForVideoToolbox(buffer);
+    if (!sourceBuffer)
+        return nullptr;
+
+    if (!m_sourceCroppingDictionary && m_size == IntSize(CVPixelBufferGetWidth(sourceBuffer), CVPixelBufferGetHeight(sourceBuffer)) && m_pixelFormat == CVPixelBufferGetPixelFormatType(sourceBuffer))
+        return sourceBuffer;
 
     if (m_sourceCroppingDictionary)
         CVBufferSetAttachment(sourceBuffer, kCVImageBufferCleanApertureKey, m_sourceCroppingDictionary.get(), kCVAttachmentMode_ShouldPropagate);
 
-    if (!sourceBuffer || !setSize(size))
+    if (!setSize(size))
         return nullptr;
 
     auto result = createCVPixelBufferFromPool(m_outputBufferPool.get(), m_maxBufferPoolSize);
@@ -202,7 +209,8 @@ RetainPtr<CMSampleBufferRef> ImageTransferSessionVT::convertCMSampleBuffer(CMSam
         return nullptr;
     }
 
-    CMSampleBufferRef resizedSampleBuffer;
+    // This is an out-parameter which is immediately adopted below.
+    SUPPRESS_UNRETAINED_LOCAL CMSampleBufferRef resizedSampleBuffer;
     status = PAL::CMSampleBufferCreateReadyWithImageBuffer(kCFAllocatorDefault, convertedPixelBuffer.get(), formatDescription, timeingInfoSpan.data(), &resizedSampleBuffer);
     CFRelease(formatDescription);
     if (status != noErr) {
@@ -213,30 +221,59 @@ RetainPtr<CMSampleBufferRef> ImageTransferSessionVT::convertCMSampleBuffer(CMSam
     return adoptCF(resizedSampleBuffer);
 }
 
-RetainPtr<CVPixelBufferRef> ImageTransferSessionVT::createPixelBuffer(CGImageRef image, const IntSize& size)
+RetainPtr<CVPixelBufferRef> ImageTransferSessionVT::createPixelBuffer(CGImageRef image, const IntSize& size, ShouldPreserveAlpha shouldPreserveAlpha)
 {
     if (!image || !setSize(size))
         return nullptr;
 
-    CVPixelBufferRef rgbBuffer;
+    // This is an out-parameter which is immediately adopted below.
+    SUPPRESS_UNRETAINED_LOCAL CVPixelBufferRef rawRGBBuffer;
     auto imageSize = IntSize(CGImageGetWidth(image), CGImageGetHeight(image));
-    auto status = CVPixelBufferCreate(kCFAllocatorDefault, imageSize.width(), imageSize.height(), kCVPixelFormatType_32ARGB, nullptr, &rgbBuffer);
+    auto status = CVPixelBufferCreate(kCFAllocatorDefault, imageSize.width(), imageSize.height(), kCVPixelFormatType_32ARGB, nullptr, &rawRGBBuffer);
     if (status != kCVReturnSuccess) {
         RELEASE_LOG(Media, "ImageTransferSessionVT::createPixelBuffer: CVPixelBufferCreate failed with error code: %d", static_cast<int>(status));
         return nullptr;
     }
+    RetainPtr rgbBuffer = adoptCF(rawRGBBuffer);
 
-    CVPixelBufferLockBaseAddress(rgbBuffer, 0);
-    void* data = CVPixelBufferGetBaseAddress(rgbBuffer);
-    auto retainedRGBBuffer = adoptCF(rgbBuffer);
-    auto context = adoptCF(CGBitmapContextCreate(data, imageSize.width(), imageSize.height(), 8, CVPixelBufferGetBytesPerRow(rgbBuffer), sRGBColorSpaceSingleton(), (CGBitmapInfo) kCGImageAlphaNoneSkipFirst));
-    if (!context) {
-        RELEASE_LOG(Media, "ImageTransferSessionVT::createPixelBuffer: CGBitmapContextCreate returned nullptr");
-        return nullptr;
+    {
+        status = CVPixelBufferLockBaseAddress(rgbBuffer, 0);
+        if (status != kCVReturnSuccess) {
+            RELEASE_LOG(Media, "ImageTransferSessionVT::createPixelBuffer: CVPixelBufferLockBaseAddress failed with error code: %d", static_cast<int>(status));
+            return nullptr;
+        }
+        auto scope = makeScopeExit([rgbBuffer] {
+            CVPixelBufferUnlockBaseAddress(rgbBuffer, 0);
+        });
+
+        CGBitmapInfo info = shouldPreserveAlpha == ShouldPreserveAlpha::Yes ? kCGImageAlphaPremultipliedFirst : kCGImageAlphaNoneSkipFirst;
+        RetainPtr context = adoptCF(CGBitmapContextCreate(CVPixelBufferGetBaseAddress(rgbBuffer), imageSize.width(), imageSize.height(), 8, CVPixelBufferGetBytesPerRow(rgbBuffer), sRGBColorSpaceSingleton(), info));
+        if (!context) {
+            RELEASE_LOG(Media, "ImageTransferSessionVT::createPixelBuffer: CGBitmapContextCreate failed");
+            return nullptr;
+        }
+
+        if (shouldPreserveAlpha == ShouldPreserveAlpha::Yes)
+            CGContextSetBlendMode(context, kCGBlendModeCopy);
+
+        CGContextDrawImage(context, CGRectMake(0, 0, imageSize.width(), imageSize.height()), image);
+
+        if (shouldPreserveAlpha == ShouldPreserveAlpha::Yes) {
+            // CoreGraphics only draws to premultiplied alpha contexts, so we unpremultiply to preserve alpha.
+            // FIXME: Find a better way to preserve alpha as this round trip is causing rounding errors.
+            vImage_Buffer buffer {
+                CVPixelBufferGetBaseAddress(rgbBuffer),
+                static_cast<vImagePixelCount>(imageSize.height()),
+                static_cast<vImagePixelCount>(imageSize.width()),
+                CVPixelBufferGetBytesPerRow(rgbBuffer)
+            };
+            auto error = vImageUnpremultiplyData_ARGB8888(&buffer, &buffer, kvImageNoFlags);
+            if (error != kvImageNoError) {
+                RELEASE_LOG(Media, "ImageTransferSessionVT::createPixelBuffer: vImageUnpremultiplyData_ARGB8888 failed with error code: %zd", error);
+                return nullptr;
+            }
+        }
     }
-
-    CGContextDrawImage(context.get(), CGRectMake(0, 0, imageSize.width(), imageSize.height()), image);
-    CVPixelBufferUnlockBaseAddress(rgbBuffer, 0);
 
     return convertPixelBuffer(rgbBuffer, size);
 }
@@ -261,7 +298,8 @@ RetainPtr<CMSampleBufferRef> ImageTransferSessionVT::createCMSampleBuffer(CVPixe
         return nullptr;
     }
 
-    CMSampleBufferRef sampleBuffer;
+    // This is an out-parameter which is immediately adopted below.
+    SUPPRESS_UNRETAINED_LOCAL CMSampleBufferRef sampleBuffer;
     auto cmTime = PAL::toCMTime(sampleTime);
     CMSampleTimingInfo timingInfo = { PAL::kCMTimeInvalid, cmTime, cmTime };
     status = PAL::CMSampleBufferCreateReadyWithImageBuffer(kCFAllocatorDefault, (CVImageBufferRef)inputBuffer.get(), formatDescription, &timingInfo, &sampleBuffer);
@@ -274,9 +312,9 @@ RetainPtr<CMSampleBufferRef> ImageTransferSessionVT::createCMSampleBuffer(CVPixe
     return adoptCF(sampleBuffer);
 }
 
-RetainPtr<CMSampleBufferRef> ImageTransferSessionVT::createCMSampleBuffer(CGImageRef image, const MediaTime& sampleTime, const IntSize& size)
+RetainPtr<CMSampleBufferRef> ImageTransferSessionVT::createCMSampleBuffer(CGImageRef image, const MediaTime& sampleTime, const IntSize& size, ShouldPreserveAlpha shouldPreserveAlpha)
 {
-    auto pixelBuffer = createPixelBuffer(image, size);
+    auto pixelBuffer = createPixelBuffer(image, size, shouldPreserveAlpha);
     if (!pixelBuffer)
         return nullptr;
 
@@ -306,12 +344,13 @@ RefPtr<VideoFrame> ImageTransferSessionVT::convertVideoFrame(VideoFrame& videoFr
     if (!resizedBuffer)
         return nullptr;
 
-    return VideoFrameCV::create(videoFrame.presentationTime(), videoFrame.isMirrored(), videoFrame.rotation(), WTF::move(resizedBuffer));
+    Ref resizedFrame = VideoFrameCV::create(videoFrame.presentationTime(), videoFrame.isMirrored(), videoFrame.rotation(), WTF::move(resizedBuffer));
+    return resizedFrame->updateShouldIgnoreAlpha(videoFrame.shouldIgnoreAlpha(), VideoFrame::ShouldClone::No);
 }
 
-RefPtr<VideoFrame> ImageTransferSessionVT::createVideoFrame(CGImageRef image, const WTF::MediaTime& time, const IntSize& size)
+RefPtr<VideoFrame> ImageTransferSessionVT::createVideoFrame(CGImageRef image, const WTF::MediaTime& time, const IntSize& size, ShouldPreserveAlpha shouldPreserveAlpha)
 {
-    return createVideoFrame(image, time, size, VideoFrame::Rotation::None);
+    return createVideoFrame(image, time, size, VideoFrame::Rotation::None, false, shouldPreserveAlpha);
 }
 RefPtr<VideoFrame> ImageTransferSessionVT::createVideoFrame(CMSampleBufferRef image, const WTF::MediaTime& time, const IntSize& size)
 {
@@ -334,9 +373,9 @@ RefPtr<VideoFrame> ImageTransferSessionVT::createVideoFrame(IOSurfaceRef surface
 }
 #endif
 
-RefPtr<VideoFrame> ImageTransferSessionVT::createVideoFrame(CGImageRef image, const MediaTime& sampleTime, const IntSize& size, VideoFrame::Rotation rotation, bool mirrored)
+RefPtr<VideoFrame> ImageTransferSessionVT::createVideoFrame(CGImageRef image, const MediaTime& sampleTime, const IntSize& size, VideoFrame::Rotation rotation, bool mirrored, ShouldPreserveAlpha shouldPreserveAlpha)
 {
-    auto sampleBuffer = createCMSampleBuffer(image, sampleTime, size);
+    auto sampleBuffer = createCMSampleBuffer(image, sampleTime, size, shouldPreserveAlpha);
     if (!sampleBuffer)
         return nullptr;
 
@@ -352,12 +391,10 @@ RefPtr<VideoFrame> ImageTransferSessionVT::createVideoFrame(CMSampleBufferRef bu
     return VideoFrameCV::create(sampleBuffer.get(), mirrored, rotation);
 }
 
-RetainPtr<CVPixelBufferRef> ImageTransferSessionVT::convertPixelBuffer(CVPixelBufferRef source, uint32_t targetPixelFormat, DestinationColorSpace colorSpace)
+static RetainPtr<CVPixelBufferRef> transferPixelBuffer(CVPixelBufferRef source, uint32_t targetPixelFormat, ImageTransferSessionVT::DestinationColorSpace colorSpace)
 {
-    if (!source)
-        return nullptr;
-    if (CVPixelBufferGetPixelFormatType(source) == targetPixelFormat)
-        return source;
+    using DestinationColorSpace = ImageTransferSessionVT::DestinationColorSpace;
+
     NSDictionary *targetOptions = nullptr;
     const bool shouldUseIOSurface = CVPixelBufferGetIOSurface(source);
     if (shouldUseIOSurface)
@@ -368,6 +405,14 @@ RetainPtr<CVPixelBufferRef> ImageTransferSessionVT::convertPixelBuffer(CVPixelBu
         VTSessionSetProperty(transferSession.get(), kVTPixelTransferPropertyKey_DestinationColorPrimaries, kCMFormatDescriptionColorPrimaries_ITU_R_709_2);
         VTSessionSetProperty(transferSession.get(), kVTPixelTransferPropertyKey_DestinationTransferFunction, kCMFormatDescriptionTransferFunction_ITU_R_709_2);
         VTSessionSetProperty(transferSession.get(), kVTPixelTransferPropertyKey_DestinationYCbCrMatrix, kCMFormatDescriptionYCbCrMatrix_ITU_R_709_2);
+    } else if (colorSpace == DestinationColorSpace::SRGB) {
+        VTSessionSetProperty(transferSession.get(), kVTPixelTransferPropertyKey_DestinationColorPrimaries, kCMFormatDescriptionColorPrimaries_ITU_R_709_2);
+        VTSessionSetProperty(transferSession.get(), kVTPixelTransferPropertyKey_DestinationTransferFunction, PAL::kCMFormatDescriptionTransferFunction_sRGB);
+#if ENABLE(DESTINATION_COLOR_SPACE_DISPLAY_P3)
+    } else if (colorSpace == DestinationColorSpace::DisplayP3) {
+        VTSessionSetProperty(transferSession.get(), kVTPixelTransferPropertyKey_DestinationColorPrimaries, PAL::kCMFormatDescriptionColorPrimaries_P3_D65);
+        VTSessionSetProperty(transferSession.get(), kVTPixelTransferPropertyKey_DestinationTransferFunction, PAL::kCMFormatDescriptionTransferFunction_sRGB);
+#endif
     }
 
     CVPixelBufferRef rawTarget = nullptr;
@@ -376,7 +421,37 @@ RetainPtr<CVPixelBufferRef> ImageTransferSessionVT::convertPixelBuffer(CVPixelBu
         return nullptr;
     RetainPtr target = adoptCF(rawTarget);
     status = VTPixelTransferSessionTransferImage(transferSession.get(), source, target.get());
+    if (status == kVTPixelTransferNotSupportedErr && colorSpace != DestinationColorSpace::Unspecified && CVPixelBufferGetPixelFormatType(source) != kCVPixelFormatType_32BGRA) {
+        // Without IOSurfaces, VideoToolbox converts on the CPU, where it cannot match the colors of more than 8-bit
+        // Y'CbCr in PQ or linear transfer and wide primaries, such as HDR10, to RGB. It matches those of 8-bit RGB,
+        // so the Y'CbCr is first converted to RGB, which VideoToolbox tags with the primaries and transfer function of the source.
+        RetainPtr rgbSource = transferPixelBuffer(source, kCVPixelFormatType_32BGRA, DestinationColorSpace::Unspecified);
+        if (!rgbSource)
+            return nullptr;
+        return transferPixelBuffer(rgbSource.get(), targetPixelFormat, colorSpace);
+    }
     if (status != kCVReturnSuccess)
+        return nullptr;
+    return target;
+}
+
+RetainPtr<CVPixelBufferRef> ImageTransferSessionVT::convertPixelBuffer(CVPixelBufferRef source, uint32_t targetPixelFormat, DestinationColorSpace colorSpace)
+{
+    if (!source)
+        return nullptr;
+
+    if (!isPixelFormatWithAlphaPlane(CVPixelBufferGetPixelFormatType(source)))
+        return transferPixelBuffer(source, targetPixelFormat, colorSpace);
+
+    // VTPixelTransferSession miscolours 10-bit Y'CbCr with an alpha plane, and rounds alpha down (rdar://192541461).
+    RetainPtr colorSource = createPixelBufferWithoutAlphaPlane(source);
+    if (!colorSource)
+        return nullptr;
+    RetainPtr target = transferPixelBuffer(colorSource, targetPixelFormat, colorSpace);
+    if (!target)
+        return nullptr;
+    bool hasAlphaChannel = targetPixelFormat == kCVPixelFormatType_32BGRA || targetPixelFormat == kCVPixelFormatType_32ARGB;
+    if (hasAlphaChannel && !copyAlphaPlaneToAlphaChannel(source, target))
         return nullptr;
     return target;
 }

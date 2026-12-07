@@ -59,7 +59,7 @@ public:
     FFTFrame(const FFTFrame& frame);
     ~FFTFrame();
 
-    static void NODELETE initialize();
+    NODELETE static void initialize();
     void doFFT(std::span<const float> data);
     void doInverseFFT(std::span<float> data);
     void multiply(const FFTFrame& frame); // multiplies ourself with frame : effectively operator*=()
@@ -70,8 +70,8 @@ public:
     const AudioFloatArray& realData() const LIFETIME_BOUND { return m_realData; }
     const AudioFloatArray& imagData() const LIFETIME_BOUND { return m_imagData; }
 
-    static int NODELETE minFFTSize();
-    static int NODELETE maxFFTSize();
+    NODELETE static int minFFTSize();
+    NODELETE static int maxFFTSize();
 
     void print(); // for debugging
 

@@ -65,6 +65,7 @@ public:
     void setMatch(CSSSelector::Match value) { m_selector.setMatch(value); }
     void setRelation(CSSSelector::Relation value) { m_selector.setRelation(value); }
     void setForPage() { m_selector.setForPage(); }
+    void setIsEquivalentToClassSelector() { m_selector.setIsEquivalentToClassSelector(); }
 
     CSSSelector::Match match() const { return m_selector.match(); }
     CSSSelector::PseudoElement pseudoElement() const { return m_selector.pseudoElement(); }
@@ -83,7 +84,7 @@ public:
 
     CSSSelector::PseudoClass pseudoClass() const { return m_selector.pseudoClass(); }
 
-    bool NODELETE matchesPseudoElement() const;
+    NODELETE bool matchesPseudoElement() const;
 
     bool isHostPseudoClass() const { return m_selector.isHostPseudoClass(); }
 
@@ -97,9 +98,9 @@ public:
     bool needsImplicitShadowCombinatorForMatching() const;
 
     MutableCSSSelector* precedingInComplexSelector() const LIFETIME_BOUND { return m_precedingInComplexSelector.get(); }
-    MutableCSSSelector* NODELETE leftmostSimpleSelector();
-    const MutableCSSSelector* NODELETE leftmostSimpleSelector() const;
-    bool NODELETE startsWithExplicitCombinator() const;
+    NODELETE MutableCSSSelector* leftmostSimpleSelector();
+    NODELETE const MutableCSSSelector* leftmostSimpleSelector() const;
+    NODELETE bool startsWithExplicitCombinator() const;
     void setPrecedingInComplexSelector(std::unique_ptr<MutableCSSSelector> selector) { m_precedingInComplexSelector = WTF::move(selector); }
     void prependInComplexSelector(CSSSelector::Relation, std::unique_ptr<MutableCSSSelector>);
     void prependInComplexSelectorAsRelative(std::unique_ptr<MutableCSSSelector>);

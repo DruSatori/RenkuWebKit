@@ -27,6 +27,7 @@
 
 #if PLATFORM(MAC) || PLATFORM(IOS) || PLATFORM(VISION)
 
+#import "Helpers/cocoa/CGImagePixelReader.h"
 #import "Helpers/cocoa/DragAndDropSimulator.h"
 #import "InstanceMethodSwizzler.h"
 #import "Helpers/cocoa/NSItemProviderAdditions.h"
@@ -40,8 +41,10 @@
 #import <Contacts/Contacts.h>
 #import <MapKit/MapKit.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+#import <WebCore/Color.h>
 #import <WebKit/WKPreferencesPrivate.h>
 #import <WebKit/WKPreferencesRefPrivate.h>
+#import <WebKit/WKSnapshotConfigurationPrivate.h>
 #import <WebKit/WKUserContentControllerPrivate.h>
 #import <WebKit/WKWebViewPrivateForTesting.h>
 #import <WebKit/WebArchive.h>
@@ -51,6 +54,7 @@
 #import <ranges>
 #import <wtf/RetainPtr.h>
 #import <wtf/SoftLinking.h>
+#import <wtf/darwin/DispatchExtras.h>
 
 #if PLATFORM(IOS_FAMILY)
 #import <MobileCoreServices/MobileCoreServices.h>
@@ -403,6 +407,18 @@ static NSData *testJPEGData()
     return size;
 }
 
+- (void)observeAttachmentIconLoads
+{
+    [self objectByEvaluatingJavaScript:@"document.addEventListener('load', event => { if (event.target.localName == 'attachment') window.attachmentIconLoaded = true; }, true)"];
+}
+
+- (void)waitForAttachmentIconToLoad
+{
+    EXPECT_TRUE(TestWebKitAPI::Util::waitFor([&] {
+        return [[self objectByEvaluatingJavaScript:@"!!window.attachmentIconLoaded"] boolValue];
+    }));
+}
+
 - (void)waitForImageElementSizeToBecome:(CGSize)expectedSize
 {
     while ([[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode beforeDate:[NSDate distantPast]]) {
@@ -571,8 +587,8 @@ static void simulateFolderDragWithURL(DragAndDropSimulator *simulator, NSURL *fo
 BOOL isCompletelyTransparent(NSImage *image)
 {
     RetainPtr representation = adoptNS([[NSBitmapImageRep alloc] initWithData:image.TIFFRepresentation]);
-    for (int row = 0; row < image.size.height; ++row) {
-        for (int column = 0; column < image.size.width; ++column) {
+    for (NSInteger row = 0; row < [representation pixelsHigh]; ++row) {
+        for (NSInteger column = 0; column < [representation pixelsWide]; ++column) {
             if ([representation colorAtX:column y:row].alphaComponent)
                 return false;
         }
@@ -1454,6 +1470,9 @@ TEST(WKAttachmentTests, MoveAttachmentElementAsIconByDragging)
     RetainPtr simulator = adoptNS([[DragAndDropSimulator alloc] initWithWebViewFrame:NSMakeRect(0, 0, 400, 400) configuration:configuration.get()]);
     TestWKWebView *webView = [simulator webView];
     [webView synchronouslyLoadHTMLString:attachmentEditingTestMarkup];
+#if PLATFORM(MAC)
+    [webView observeAttachmentIconLoads];
+#endif
 
     auto data = retainPtr(testPDFData());
     auto attachment = retainPtr([webView synchronouslyInsertAttachmentWithFilename:@"document.pdf" contentType:@"application/pdf" data:data.get()]);
@@ -1462,6 +1481,9 @@ TEST(WKAttachmentTests, MoveAttachmentElementAsIconByDragging)
     [webView _executeEditCommand:@"InsertHTML" argument:@"<strong>text</strong>" completion:nil];
     [webView _synchronouslyExecuteEditCommand:@"InsertParagraph" argument:nil];
     [webView expectElementTag:@"ATTACHMENT" toComeBefore:@"STRONG"];
+#if PLATFORM(MAC)
+    [webView waitForAttachmentIconToLoad];
+#endif
 
     // Drag the attachment element to somewhere below the strong text.
     [simulator runFrom:[webView attachmentElementMidPoint] to:CGPointMake(50, 300)];
@@ -1901,6 +1923,36 @@ TEST(WKAttachmentTests, CreateAttachmentsFromExistingImage)
     EXPECT_TRUE([[info data] isEqualToData:testImageData()]);
 }
 
+TEST(WKAttachmentTests, AttachmentNameFromWebContentIsSanitized)
+{
+    // The attachment name comes from web content (here, the alt attribute) and ends up naming files
+    // written on the user's behalf when the attachment is dragged out, so it must not contain path
+    // components.
+    auto webView = webViewForTestingAttachments();
+    NSString *asyncScript = @"return new Promise(resolve => {"
+        "const image = document.createElement('img');"
+        "image.alt = '../../../../tmp/evil.png';"
+        "image.addEventListener('load', () => resolve(HTMLAttachmentElement.getAttachmentIdentifier(image)), { once: true });"
+        "image.src = 'icon.png';"
+        "document.body.appendChild(image);"
+        "})";
+
+    __block RetainPtr<NSString> attachmentIdentifier;
+    __block bool doneWithScript = false;
+    [webView callAsyncJavaScript:asyncScript arguments:nil inFrame:nil inContentWorld:WKContentWorld.pageWorld completionHandler:^(NSString *result, NSError *error) {
+        EXPECT_NULL(error);
+        attachmentIdentifier = result;
+        doneWithScript = true;
+    }];
+    Util::run(&doneWithScript);
+
+    EXPECT_NOT_NULL(attachmentIdentifier);
+    RetainPtr name = [[[webView _attachmentForIdentifier:attachmentIdentifier.get()] info] name];
+    EXPECT_FALSE([name containsString:@"/"]);
+    EXPECT_FALSE([name hasPrefix:@"."]);
+    EXPECT_TRUE([name hasSuffix:@"evil.png"]);
+}
+
 TEST(WKAttachmentTests, UserDragNonePreventsDragOnAttachmentElement)
 {
     RetainPtr configuration = adoptNS([[WKWebViewConfiguration alloc] init]);
@@ -2094,9 +2146,11 @@ TEST(WKAttachmentTestsMac, DragAttachmentAsFilePromise)
     RetainPtr simulator = adoptNS([[DragAndDropSimulator alloc] initWithWebViewFrame:NSMakeRect(0, 0, 400, 400) configuration:configuration.get()]);
     TestWKWebView *webView = [simulator webView];
     [webView synchronouslyLoadHTMLString:attachmentEditingTestMarkup];
+    [webView observeAttachmentIconLoads];
 
     RetainPtr fileWrapper = adoptNS([[NSFileWrapper alloc] initWithURL:testPDFFileURL() options:0 error:nil]);
     auto attachment = retainPtr([webView synchronouslyInsertAttachmentWithFileWrapper:fileWrapper.get() contentType:nil]);
+    [webView waitForAttachmentIconToLoad];
     [simulator runFrom:[webView attachmentElementMidPoint] to:CGPointMake(300, 300)];
 
     NSArray<NSURL *> *urls = [simulator receivePromisedFiles];
@@ -2500,6 +2554,41 @@ TEST(WKAttachmentTestsIOS, DragAttachmentInsertedAsData)
     [dragAndDropSimulator endDataTransfer];
 }
 
+TEST(WKAttachmentTestsIOS, LoadPromisedAttachmentFileRepresentationOffMainThread)
+{
+    RetainPtr webView = webViewForTestingAttachments();
+    RetainPtr data = retainPtr(testPDFData());
+    RetainPtr<_WKAttachment> attachment;
+    {
+        ObserveAttachmentUpdatesForScope observer(webView);
+        attachment = [webView synchronouslyInsertAttachmentWithFilename:@"document.pdf" contentType:@"application/pdf" data:data];
+        observer.expectAttachmentUpdates(@[ ], @[ attachment ]);
+    }
+
+    [webView evaluateJavaScript:@"getSelection().removeAllRanges()" completionHandler:nil];
+    RetainPtr dragAndDropSimulator = adoptNS([[DragAndDropSimulator alloc] initWithWebView:webView]);
+    [dragAndDropSimulator runFrom:CGPointMake(25, 25) to:CGPointMake(-100, -100)];
+
+    EXPECT_EQ(1U, [dragAndDropSimulator sourceItemProviders].count);
+    RetainPtr<NSItemProvider> itemProvider = [dragAndDropSimulator sourceItemProviders].firstObject;
+
+    __block bool done = false;
+    __block RetainPtr<NSData> loadedData;
+    __block RetainPtr<NSError> loadError;
+    dispatch_async(globalDispatchQueueSingleton(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+        [itemProvider loadFileRepresentationForTypeIdentifier:UTTypePDF.identifier completionHandler:^(NSURL *url, NSError *error) {
+            loadedData = [NSData dataWithContentsOfURL:url];
+            loadError = error;
+            done = true;
+        }];
+    });
+    TestWebKitAPI::Util::run(&done);
+
+    EXPECT_NULL(loadError);
+    EXPECT_TRUE([loadedData isEqualToData:data]);
+    [dragAndDropSimulator endDataTransfer];
+}
+
 static RetainPtr<NSItemProvider> mapItemForTesting()
 {
     RetainPtr placemark = adoptNS([allocMKPlacemarkInstance() initWithCoordinate:CLLocationCoordinate2DMake(37.3327, -122.0053)]);
@@ -2711,11 +2800,12 @@ TEST(WKAttachmentTestsIOS, CopyAttachmentUsingElementAction)
 
     [webView _simulateElementAction:_WKElementActionTypeCopy atLocation:CGPointMake(20, 20)];
 
-    // It takes two IPC round trips between the UI process and web process until the pasteboard data is written,
+    // It takes multiple IPC round trips between the UI process and web process until the pasteboard data is written,
     // since we first need to hit-test to discover the activated element, and then use the activated element to
     // simulate the "copy" action.
-    [webView waitForNextPresentationUpdate];
-    [webView waitForNextPresentationUpdate];
+    TestWebKitAPI::Util::waitForConditionWithLogging([] {
+        return [UIPasteboard.generalPasteboard.itemProviders.firstObject.suggestedName isEqualToString:@"hello.pdf"];
+    }, 2, @"Expected the attachment to be written to the pasteboard.");
 
     NSArray<NSItemProvider *> *itemProviders = UIPasteboard.generalPasteboard.itemProviders;
     EXPECT_EQ(1U, itemProviders.count);
@@ -2747,6 +2837,105 @@ TEST(WKAttachmentTestsIOS, PasteRichTextCopiedFromNotes)
 }
 
 #endif // PLATFORM(IOS_FAMILY)
+
+#if PLATFORM(MAC)
+
+static RetainPtr<TestWKWebView> webViewWithLoadedWideLayoutAttachment(WKWebViewConfiguration *configuration)
+{
+    [configuration _setAttachmentElementEnabled:YES];
+    [configuration _setAttachmentWideLayoutEnabled:YES];
+
+    RetainPtr webView = adoptNS([[TestWKWebView alloc] initWithFrame:NSMakeRect(0, 0, 400, 300) configuration:configuration]);
+    [webView synchronouslyLoadHTMLString:@"<body style='margin: 0'>"
+        "<attachment title='document.pdf' type='application/pdf'></attachment>"
+        "<script>document.querySelector('attachment').addEventListener('load', () => window.attachmentIconLoaded = true);</script>"
+        "</body>"];
+
+    EXPECT_TRUE(Util::waitFor([&] {
+        return [[webView objectByEvaluatingJavaScript:@"!!window.attachmentIconLoaded"] boolValue];
+    }));
+    [webView waitForNextPresentationUpdate];
+    return webView;
+}
+
+TEST(WKAttachmentTestsMac, WideLayoutIconInNodeSnapshot)
+{
+    RetainPtr configuration = [WKWebViewConfiguration _test_configurationWithTestPlugInClassName:@"WebProcessPlugInWithInternals" configureJSCForTesting:YES];
+    RetainPtr webView = webViewWithLoadedWideLayoutAttachment(configuration.get());
+
+    // The wide layout icon is inset by --icon-margin (14px on macOS) and is --icon-size (52px) square.
+    // Count the pixels there that differ from the attachment background just to its left; a missing icon leaves the area uniform.
+    NSString *countIconPixelsScript = @"(() => {"
+        "    const attachment = document.querySelector('attachment');"
+        "    const snapshot = internals.snapshotNode(attachment);"
+        "    const scale = snapshot.width / attachment.getBoundingClientRect().width;"
+        "    const pixelAt = (x, y) => {"
+        "        const index = (Math.floor(y) * snapshot.width + Math.floor(x)) * 4;"
+        "        return snapshot.data.subarray(index, index + 3);"
+        "    };"
+        "    const background = pixelAt(4 * scale, 40 * scale);"
+        "    let iconPixels = 0;"
+        "    for (let y = 14 * scale; y < 66 * scale; ++y) {"
+        "        for (let x = 14 * scale; x < 66 * scale; ++x) {"
+        "            if (pixelAt(x, y).some((component, index) => Math.abs(component - background[index]) > 6))"
+        "                ++iconPixels;"
+        "        }"
+        "    }"
+        "    return iconPixels / (scale * scale);"
+        "})()";
+
+    EXPECT_GT([[webView objectByEvaluatingJavaScript:countIconPixelsScript] doubleValue], 200);
+}
+
+TEST(WKAttachmentTestsMac, WideLayoutSnapshotExcludesSelectionBackground)
+{
+    RetainPtr configuration = adoptNS([[WKWebViewConfiguration alloc] init]);
+    RetainPtr webView = webViewWithLoadedWideLayoutAttachment(configuration.get());
+
+    NSArray<NSNumber *> *bounds = [webView objectByEvaluatingJavaScript:@"(() => {"
+        "    const rect = document.querySelector('attachment').getBoundingClientRect();"
+        "    return [rect.x, rect.y, rect.width, rect.height];"
+        "})()"];
+    CGRect attachmentRect = CGRectMake(bounds[0].doubleValue, bounds[1].doubleValue, bounds[2].doubleValue, bounds[3].doubleValue);
+
+    auto snapshotExcludingSelection = [&] {
+        RetainPtr snapshotConfiguration = adoptNS([[WKSnapshotConfiguration alloc] init]);
+        [snapshotConfiguration setRect:attachmentRect];
+        [snapshotConfiguration _setIncludesSelectionHighlighting:NO];
+
+        __block RetainPtr<CGImageRef> snapshot;
+        __block bool done = false;
+        [webView takeSnapshotWithConfiguration:snapshotConfiguration.get() completionHandler:^(NSImage *image, NSError *error) {
+            EXPECT_NULL(error);
+            snapshot = [image CGImageForProposedRect:nil context:nil hints:nil];
+            done = true;
+        }];
+        Util::run(&done);
+        return snapshot;
+    };
+
+    RetainPtr unselectedSnapshot = snapshotExcludingSelection();
+    [webView objectByEvaluatingJavaScript:@"getSelection().selectAllChildren(document.body)"];
+    [webView waitForNextPresentationUpdate];
+    RetainPtr selectedSnapshot = snapshotExcludingSelection();
+
+    CGImagePixelReader unselectedReader { unselectedSnapshot.get() };
+    CGImagePixelReader selectedReader { selectedSnapshot.get() };
+    ASSERT_EQ(unselectedReader.width(), selectedReader.width());
+    ASSERT_EQ(unselectedReader.height(), selectedReader.height());
+
+    // Sample the attachment background beside the icon and near the right corners, away from the title text.
+    CGFloat scale = unselectedReader.width() / attachmentRect.size.width;
+    CGFloat width = attachmentRect.size.width;
+    CGFloat height = attachmentRect.size.height;
+    for (auto [x, y] : { std::pair { 4.0, 40.0 }, { width - 10, 6.0 }, { width - 10, height - 6 } }) {
+        auto unselected = unselectedReader.at(x * scale, y * scale);
+        auto selected = selectedReader.at(x * scale, y * scale);
+        EXPECT_EQ(unselected, selected) << "at (" << x << ", " << y << "): " << makeUTF8CString(unselected.debugDescription()).legacyCStringPointer() << " vs. " << makeUTF8CString(selected.debugDescription()).legacyCStringPointer();
+    }
+}
+
+#endif // PLATFORM(MAC)
 
 #if PLATFORM(MAC) && ENABLE(IPC_TESTING_API)
 

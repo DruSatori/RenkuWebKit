@@ -35,8 +35,11 @@
 #include "Constraints.h"
 #include "Types.h"
 #include "WGSLShaderModule.h"
+#include <limits>
 #include <numbers>
+#include <wtf/Borrow.h>
 #include <wtf/HashSet.h>
+#include <wtf/OptionSet.h>
 #include <wtf/SetForScope.h>
 #include <wtf/SortedArrayMap.h>
 #include <wtf/text/MakeString.h>
@@ -46,15 +49,87 @@ namespace WGSL {
 
 namespace Metal {
 
-#define DECLARE_FORWARD_PROGRESS "volatile uint32_t __wgslEnsureForwardProgress = 0; if (!__wgslEnsureForwardProgress)"
-#define CHECK_FORWARD_PROGRESS "if (++__wgslEnsureForwardProgress == 4294967295u) break;"
+ASCIILiteral hdrToSDRMetalSource()
+{
+    return
+        "// targetHeadroom is the linear headroom the result is tone mapped to, at least 1, which is SDR,\n"
+        "// or 0 for none at all, which keeps all of the frame's headroom.\n"
+        "//\n"
+        "// Decodes PQ (SMPTE ST 2084) or HLG (ITU-R BT.2100) rgb to linear light in the frame's own primaries,\n"
+        "// scaled so that 1.0 is SDR white. Keeping all of the headroom, 1.0 is the 203 nit reference white\n"
+        "// of ITU-R BT.2408, as WebKit takes it to be for HDR images too, and what is brighter comes out above\n"
+        "// 1.0. Tone mapped to SDR, 1.0 is 440 nits, which is where that matches CoreGraphics. In between,\n"
+        "// which nothing specifies yet, it is 203 nits plus 237 divided by the headroom.\n"
+        "static float3 __wgslDecodeHDR(float3 encoded, bool isHLG, float targetHeadroom)\n"
+        "{\n"
+        "    float const referenceWhiteNits = targetHeadroom > 0.0f ? 203.0f + 237.0f / targetHeadroom : 203.0f;\n"
+        "    if (!isHLG) {\n"
+        "        constexpr float m1 = 0.1593017578125f, m2 = 78.84375f, c1 = 0.8359375f, c2 = 18.8515625f, c3 = 18.6875f;\n"
+        "        float3 const p = pow(encoded, 1.0f / m2);\n"
+        "        return pow(max(p - c1, 0.0f) / (c2 - c3 * p), 1.0f / m1) * (10000.0f / referenceWhiteNits);\n"
+        "    }\n"
+        "    constexpr float a = 0.17883277f, b = 0.28466892f, c = 0.55991073f;\n"
+        "    float3 const scene = select((exp((encoded - c) / a) + b) / 12.0f, encoded * encoded / 3.0f, encoded <= 0.5f);\n"
+        "    // The HLG OOTF for a 1000 nit display: a gamma of 1.2 applied through the luminance.\n"
+        "    float const sceneLuminance = dot(scene, float3(0.2627f, 0.6780f, 0.0593f));\n"
+        "    return scene * pow(max(sceneLuminance, 1e-6f), 0.2f) * (1000.0f / referenceWhiteNits);\n"
+        "}\n"
+        "\n"
+        "// Leaves everything up to half of the target headroom alone, and rolls what is above it off towards\n"
+        "// the headroom with a slope that starts out matching, so what fits is not dimmed. To SDR, that is\n"
+        "// half of SDR white rolled off towards 1.0. It scales the color by its luminance, to keep the hue of\n"
+        "// what it compresses. A target headroom of 0 leaves everything alone.\n"
+        "static float3 __wgslToneMapHDR(float3 linearLight, float targetHeadroom)\n"
+        "{\n"
+        "    if (targetHeadroom <= 0.0f)\n"
+        "        return linearLight;\n"
+        "    float const knee = 0.5f * targetHeadroom;\n"
+        "    float const luminance = dot(linearLight, float3(0.2627f, 0.6780f, 0.0593f));\n"
+        "    if (luminance <= knee)\n"
+        "        return linearLight;\n"
+        "    float const excess = luminance - knee;\n"
+        "    float const mapped = knee + (targetHeadroom - knee) * excess / (excess + (targetHeadroom - knee));\n"
+        "    return linearLight * (mapped / luminance);\n"
+        "}\n"
+        "\n"
+        "// Encodes HDR linear light, which was decoded and tone mapped to targetHeadroom, for an sRGB-encoded\n"
+        "// color space. Two curves are used:\n"
+        "// - With a targetHeadroom of 1, which is SDR, the pure 2.4 gamma of ITU-R BT.1886, the way a video\n"
+        "//   signal is encoded, as CoreGraphics does when it brings HDR video down to SDR.\n"
+        "// - With a targetHeadroom of 2 or more, or none, the sRGB curve, which is how SDR is encoded, so that\n"
+        "//   what is drawn to an extended range surface decodes to the light it was.\n"
+        "// Switching from one to the other at exactly 1 would step shadows down just above it, where the headroom\n"
+        "// of a display often is, so in between they are blended. (Nothing specifies that blend.)\n"
+        "static float3 __wgslEncodeHDR(float3 linearLight, float targetHeadroom)\n"
+        "{\n"
+        "    float3 const magnitude = abs(linearLight);\n"
+        "    float3 const gamma = pow(magnitude, 1.0f / 2.4f);\n"
+        "    float3 const srgb = select(1.055f * gamma - 0.055f, magnitude * 12.92f, magnitude <= 0.0031308f);\n"
+        "    float const blend = targetHeadroom > 0.0f ? saturate(targetHeadroom - 1.0f) : 1.0f;\n"
+        "    return sign(linearLight) * mix(gamma, srgb, blend);\n"
+        "}\n"_s;
+}
 
-#define STRINGIFY_(__x) #__x##_s
-#define STRINGIFY(__x) STRINGIFY_(__x)
+#define DECLARE_FORWARD_PROGRESS_VOLATILE_ACCESS "uint32_t __wgslEnsureForwardProgress = 0;"_s
+#define CHECK_FORWARD_PROGRESS_VOLATILE_ACCESS "if (__wgslEnsureForwardProgress == 4294967295u) break;"_s
+#define DECLARE_FORWARD_PROGRESS_VOLATILE_COUNTER "volatile uint32_t __wgslEnsureForwardProgress = 0; if (!__wgslEnsureForwardProgress)"_s
+#define CHECK_FORWARD_PROGRESS_VOLATILE_COUNTER "if (++__wgslEnsureForwardProgress == 4294967295u) break;"_s
+#define DECLARE_OPAQUE_SCOPE "volatile uint32_t __wgslEnsureSwitchClauseScope = 0; if (!__wgslEnsureSwitchClauseScope)"
 
-#define DEFINE_HELPER(__name, ...) \
-    void emit##__name() { m_output.append(STRINGIFY(__VA_ARGS__)); } \
+// Variadic so that helper bodies may contain top-level commas, e.g. in a
+// template parameter list
+#define STRINGIFY_(...) #__VA_ARGS__##_s
+#define STRINGIFY(...) STRINGIFY_(__VA_ARGS__)
+
+// Takes the helper's Metal Shading Language already spelled as text, which keeps the identifiers it
+// declares out of the C++ token stream. Those identifiers are prefixed with underscores so that they
+// cannot collide with a shader's own names, since WGSL rejects an identifier beginning with two
+// underscores, and that same spelling is reserved to the implementation in C++.
+#define DEFINE_HELPER_TEXT(__name, __text) \
+    void emit##__name() { m_output.append(__text); } \
     bool didEmit##__name { false };
+
+#define DEFINE_HELPER(__name, ...) DEFINE_HELPER_TEXT(__name, STRINGIFY(__VA_ARGS__))
 
 #define DEFINE_BOUND_HELPER_RENAMED(__name, __capitalizedName, __metalFunction, __lowerBound, __upperBound, ...) \
     DEFINE_HELPER(__capitalizedName,  \
@@ -121,27 +196,166 @@ DEFINE_VOLATILE_HELPER(pack_float_to_unorm2x16, PackFloatToUnorm2x16)
 DEFINE_VOLATILE_HELPER(pack_float_to_snorm4x8, PackFloatToSnorm4x8)
 DEFINE_VOLATILE_HELPER(pack_float_to_unorm4x8, PackFloatToUnorm4x8)
 
-DEFINE_HELPER(TextureSampleBaseClampToEdge, \
-    float4 __wgslTextureSampleBaseClampToEdge(texture2d<float> __texture, sampler __sampler, float2 __coords)\n \
+// These helpers take their texture by constant reference, as every function the shader declares does;
+// see FunctionDefinitionWriter::emitTextureReference() for why a texture is never copied.
+DEFINE_HELPER_TEXT(TextureSampleBaseClampToEdge,
+    "float4 __wgslTextureSampleBaseClampToEdge(const constant texture2d<float>& __texture, sampler __sampler, float2 __coords)\n"
+    "{\n"
+    "    float2 const __bounds = (float2(0.5f) / float2(uint2(__texture.get_width(), __texture.get_height())));\n"
+    "    return __texture.sample(__sampler, clamp(__coords, __bounds, float2(1.0f) - __bounds));\n"
+    "}\n"_s)
+
+// The frame's alpha arrives in the second plane's alpha channel: a single-plane frame's second plane
+// is a swizzled view of its own texture, which puts the frame's alpha there, and a decoded frame's
+// chroma plane has no alpha channel of its own, so sampling it yields 1. Both kinds of frame
+// therefore take this one path. Sampling an external texture produces premultiplied values, and the
+// second plane's blue channel says whether plane 0 already holds premultiplied color: a real chroma
+// plane samples it as 0, and so does a single-plane frame the import path left with straight alpha, so
+// only those get multiplied here. Premultiplying up front matters for a filtering sampler, which has
+// to filter color that was already premultiplied rather than premultiply the filtered result.
+//
+// The coordinate is clamped to half a texel of the frame, which is the first plane's size, since that
+// is what textureDimensions() reports. A subsampled second plane needs a wider bound than that, but
+// applying the wider one to both planes would move the first plane's edge texels inward by up to a
+// whole texel - with a subsampled chroma plane the bound lands exactly on the boundary between the
+// first two texels, so the frame's first row and column are lost. Each plane therefore gets clamped
+// to its own edge, which leaves the first plane spec-exact and still keeps a repeating address mode
+// from wrapping the far edge of the second plane into the near one.
+//
+// An external texture appears to the shader as one 2D texture of the frame's size, so the caller's
+// filter applies to that image and not to the planes it is reconstructed from. A subsampled chroma
+// plane therefore has to be interpolated up to the first plane's grid whatever the caller asked for:
+// sampling it nearest would give every 2x2 block one flat chroma value, which is what made a nearest
+// sampler disagree with copyExternalImageToTexture on the same frame. A second plane that is not
+// subsampled belongs to a single-plane frame, where it is a full-resolution swizzled view carrying the
+// alpha and the premultiplied flag, and filtering those would defeat a nearest sampler, so that case
+// keeps the caller's sampler. Interpolating needs no address mode of its own because the coordinate is
+// already clamped inside the plane's outermost texel centers, so no tap can leave the texture.
+DEFINE_HELPER_TEXT(TextureExternalSampleBaseClampToEdge,
+    "float4 __wgslTextureSampleBaseClampToEdge(texture_external __texture, sampler __sampler, float2 __inputCoords)\n"
+    "{\n"
+    "    constexpr sampler __reconstructionSampler(coord::normalized, address::clamp_to_edge, filter::linear);\n"
+    "    uint2 const __firstPlaneSize = uint2(__texture.FirstPlane.get_width(), __texture.FirstPlane.get_height());\n"
+    "    uint2 const __secondPlaneSize = uint2(__texture.SecondPlane.get_width(), __texture.SecondPlane.get_height());\n"
+    "    float2 const __lumaBounds = (float2(0.5f) / float2(__firstPlaneSize));\n"
+    "    float2 const __chromaBounds = (float2(0.5f) / float2(__secondPlaneSize));\n"
+    "    float2 const __coords = clamp((__texture.UVRemapMatrix * float3(__inputCoords, 1)).xy, __lumaBounds, float2(1.0f) - __lumaBounds);\n"
+    "    float2 const __secondCoords = clamp(__coords, __chromaBounds, float2(1.0f) - __chromaBounds);\n"
+    "    float const __y = __texture.FirstPlane.sample(__sampler, __coords).r;\n"
+    "    float4 const __second = all(__secondPlaneSize == __firstPlaneSize)\n"
+    "        ? __texture.SecondPlane.sample(__sampler, __secondCoords)\n"
+    "        : __texture.SecondPlane.sample(__reconstructionSampler, __secondCoords);\n"
+    "    float3 const __rgb = __texture.ColorSpaceConversionMatrix * float4(float3(__y, __second.rg), 1);\n"
+    "    return __texture.to_destination_color_space(__rgb, __second.a, __second.b);\n"
+    "}\n"_s)
+
+// Apple GPUs drop sample()'s constant offset in the packed mip tail of a non-power-of-two texture, so
+// there it is folded into the normalized coordinate instead, which is exact for every address mode.
+DEFINE_HELPER_TEXT(TextureSampleBiasWithOffset2d,
+    "template<int __x, int __y>\n"
+    "float4 __wgslTextureSampleBiasWithOffset(const constant texture2d<float>& __texture, sampler __sampler, float2 __coords, float __bias)\n"
+    "{\n"
+    "    if constexpr(__wgslMetalAppleGPUFamily <= 9) {\n"
+    "        uint2 const __size = uint2(__texture.get_width(), __texture.get_height());\n"
+    "        if (!all((__size & (__size - 1u)) == 0u)) {\n"
+    "            uint const __levels = __texture.get_num_mip_levels();\n"
+    "            float const __lod = clamp(__texture.calculate_clamped_lod(__sampler, __coords * exp2(__bias)), 0.0f, float(__levels - 1));\n"
+    "            uint const __low = uint(__lod);\n"
+    "            uint const __high = min(__low + 1u, __levels - 1u);\n"
+    "            uint2 const __lowSize = uint2(__texture.get_width(__low), __texture.get_height(__low));\n"
+    "            uint2 const __highSize = uint2(__texture.get_width(__high), __texture.get_height(__high));\n"
+    "            if (!all(min(__lowSize, __highSize) >= 8u)) {\n"
+    "                float2 const __offset = float2(__x, __y);\n"
+    "                return mix(__texture.sample(__sampler, __coords + __offset / float2(__lowSize), level(float(__low))),\n"
+    "                    __texture.sample(__sampler, __coords + __offset / float2(__highSize), level(float(__high))), __lod - float(__low));\n"
+    "            }\n"
+    "        }\n"
+    "    }\n"
+    "    return __texture.sample(__sampler, __coords, bias(__bias), int2(__x, __y));\n"
+    "}\n"_s)
+
+DEFINE_HELPER_TEXT(TextureSampleBiasWithOffset2dArray,
+    "template<int __x, int __y>\n"
+    "float4 __wgslTextureSampleBiasWithOffset(const constant texture2d_array<float>& __texture, sampler __sampler, float2 __coords, uint __arrayIndex, float __bias)\n"
+    "{\n"
+    "    if constexpr(__wgslMetalAppleGPUFamily <= 9) {\n"
+    "        uint2 const __size = uint2(__texture.get_width(), __texture.get_height());\n"
+    "        if (!all((__size & (__size - 1u)) == 0u)) {\n"
+    "            uint const __levels = __texture.get_num_mip_levels();\n"
+    "            float const __lod = clamp(__texture.calculate_clamped_lod(__sampler, __coords * exp2(__bias)), 0.0f, float(__levels - 1));\n"
+    "            uint const __low = uint(__lod);\n"
+    "            uint const __high = min(__low + 1u, __levels - 1u);\n"
+    "            uint2 const __lowSize = uint2(__texture.get_width(__low), __texture.get_height(__low));\n"
+    "            uint2 const __highSize = uint2(__texture.get_width(__high), __texture.get_height(__high));\n"
+    "            if (!all(min(__lowSize, __highSize) >= 8u)) {\n"
+    "                float2 const __offset = float2(__x, __y);\n"
+    "                return mix(__texture.sample(__sampler, __coords + __offset / float2(__lowSize), __arrayIndex, level(float(__low))),\n"
+    "                    __texture.sample(__sampler, __coords + __offset / float2(__highSize), __arrayIndex, level(float(__high))), __lod - float(__low));\n"
+    "            }\n"
+    "        }\n"
+    "    }\n"
+    "    return __texture.sample(__sampler, __coords, __arrayIndex, bias(__bias), int2(__x, __y));\n"
+    "}\n"_s)
+
+DEFINE_HELPER_TEXT(TextureSampleBiasWithOffset3d,
+    "template<int __x, int __y, int __z>\n"
+    "float4 __wgslTextureSampleBiasWithOffset(const constant texture3d<float>& __texture, sampler __sampler, float3 __coords, float __bias)\n"
+    "{\n"
+    "    if constexpr(__wgslMetalAppleGPUFamily <= 9) {\n"
+    "        uint3 const __size = uint3(__texture.get_width(), __texture.get_height(), __texture.get_depth());\n"
+    "        if (!all((__size & (__size - 1u)) == 0u)) {\n"
+    "            uint const __levels = __texture.get_num_mip_levels();\n"
+    "            float const __lod = clamp(__texture.calculate_clamped_lod(__sampler, __coords * exp2(__bias)), 0.0f, float(__levels - 1));\n"
+    "            uint const __low = uint(__lod);\n"
+    "            uint const __high = min(__low + 1u, __levels - 1u);\n"
+    "            uint3 const __lowSize = uint3(__texture.get_width(__low), __texture.get_height(__low), __texture.get_depth(__low));\n"
+    "            uint3 const __highSize = uint3(__texture.get_width(__high), __texture.get_height(__high), __texture.get_depth(__high));\n"
+    "            if (!all(min(__lowSize, __highSize) >= 8u)) {\n"
+    "                float3 const __offset = float3(__x, __y, __z);\n"
+    "                return mix(__texture.sample(__sampler, __coords + __offset / float3(__lowSize), level(float(__low))),\n"
+    "                    __texture.sample(__sampler, __coords + __offset / float3(__highSize), level(float(__high))), __lod - float(__low));\n"
+    "            }\n"
+    "        }\n"
+    "    }\n"
+    "    return __texture.sample(__sampler, __coords, bias(__bias), int3(__x, __y, __z));\n"
+    "}\n"_s)
+
+DEFINE_HELPER(NegateInt, \
+    template<typename T>\n \
+    [[clang::always_inline]] static T __wgslNegateInt(T value)\n \
     {\n \
-        float2 const __bounds = (float2(0.5f) / float2(uint2(__texture.get_width(), __texture.get_height()))); \
-        return __texture.sample(__sampler, clamp(__coords, __bounds, float2(1.0f) - __bounds)); \
+        return as_type<T>(make_unsigned_t<T>(0) - make_unsigned_t<T>(value)); \
     }\n)
 
-DEFINE_HELPER(TextureExternalSampleBaseClampToEdge, \
-    float4 __wgslTextureSampleBaseClampToEdge(texture_external __texture, sampler __sampler, float2 __inputCoords)\n \
+DEFINE_HELPER(AddInt, \
+    template<typename T, typename U>\n \
+    [[clang::always_inline]] static auto __wgslAddInt(T lhs, U rhs)\n \
     {\n \
-        auto __coords = (__texture.UVRemapMatrix * float3(__inputCoords, 1)).xy; \
-        auto __y = __texture.FirstPlane.sample(__sampler, __coords).r; \
-        auto __cbcr = __texture.SecondPlane.sample(__sampler, __coords).rg; \
-        auto __ycbcr = float3(__y, __cbcr); \
-        return float4(__texture.ColorSpaceConversionMatrix * float4(__ycbcr, 1), 1); \
+        using V = decltype(lhs + rhs); \
+        return as_type<V>(make_unsigned_t<V>(lhs) + make_unsigned_t<V>(rhs)); \
+    }\n)
+
+DEFINE_HELPER(SubInt, \
+    template<typename T, typename U>\n \
+    [[clang::always_inline]] static auto __wgslSubInt(T lhs, U rhs)\n \
+    {\n \
+        using V = decltype(lhs - rhs); \
+        return as_type<V>(make_unsigned_t<V>(lhs) - make_unsigned_t<V>(rhs)); \
+    }\n)
+
+DEFINE_HELPER(MulInt, \
+    template<typename T, typename U>\n \
+    [[clang::always_inline]] static auto __wgslMulInt(T lhs, U rhs)\n \
+    {\n \
+        using V = decltype(lhs * rhs); \
+        return as_type<V>(make_unsigned_t<V>(lhs) * make_unsigned_t<V>(rhs)); \
     }\n)
 
 };
 
 #undef DEFINE_TRIG_HELPER
 #undef DEFINE_HELPER
+#undef DEFINE_HELPER_TEXT
 #undef STRINGIFY
 #undef STRINGIFY_
 
@@ -167,6 +381,7 @@ public:
     void visit(AST::Attribute&) override;
     void visit(AST::BuiltinAttribute&) override;
     void visit(AST::LocationAttribute&) override;
+    void visit(AST::BlendSrcAttribute&) override;
     void visit(AST::StageAttribute&) override;
     void visit(AST::GroupAttribute&) override;
     void visit(AST::BindingAttribute&) override;
@@ -222,22 +437,47 @@ public:
 
     void visit(const Type*, bool shouldPack = false);
 
-    StringBuilder& NODELETE stringBuilder() { return m_body; }
-    Indentation<4>& NODELETE indent() { return m_indent; }
-    unsigned NODELETE metalAppleGPUFamily() const { return m_deviceState.appleGPUFamily; }
-    bool NODELETE shaderValidationEnabled() const { return m_deviceState.shaderValidationEnabled; }
+    NODELETE StringBuilder& stringBuilder() { return m_body; }
+    NODELETE Indentation<4>& indent() { return m_indent; }
+    NODELETE HelperGenerator& helperGenerator() { return m_helperGenerator; }
+    NODELETE unsigned metalAppleGPUFamily() const { return m_deviceState.appleGPUFamily; }
+    NODELETE bool shaderValidationEnabled() const { return m_deviceState.shaderValidationEnabled; }
+
+    ASCIILiteral declareForwardProgress() const
+    {
+        return metalAppleGPUFamily() < 9 ? DECLARE_FORWARD_PROGRESS_VOLATILE_ACCESS : DECLARE_FORWARD_PROGRESS_VOLATILE_COUNTER;
+    }
+
+    ASCIILiteral checkForwardProgress() const
+    {
+        return metalAppleGPUFamily() < 9 ? CHECK_FORWARD_PROGRESS_VOLATILE_ACCESS : CHECK_FORWARD_PROGRESS_VOLATILE_COUNTER;
+    }
 
 private:
+    enum class PackingHelper : bool { Pack, Unpack };
+    enum class ArgumentKind : uint8_t { Constant = 1 << 0, Runtime = 1 << 1 };
+    struct CallSiteInfo {
+        Vector<OptionSet<ArgumentKind>> argumentKinds;
+        bool hasMixedArgument { false };
+    };
+
     void emitNecessaryHelpers();
     void serializeVariable(AST::Variable&);
+    bool emitTextureReference(const Type*);
+    void usePackingHelper(PackingHelper, const Type*);
     void generatePackingHelpers(AST::Structure&);
     bool emitPackedVector(const Types::Vector&, bool shouldPack);
+    bool shouldForceInlining(AST::Function&) const;
+    void collectCallSiteInfo(AST::Function&);
+    void selectForcedInliningCallees();
 
     bool outlineConstant(const Type*, AST::Expression&);
     void serializeConstant(const Type*, ConstantValue);
+    template<typename EmitLhs, typename EmitRhs>
+    void serializeBinaryOperation(const Type* lhsType, EmitLhs&&, AST::BinaryOperation, const Type* rhsType, EmitRhs&&);
     void serializeBinaryExpression(AST::Expression&, AST::BinaryOperation, AST::Expression&);
     void visitStatements(AST::Statement::List&);
-    bool NODELETE shouldPackType() const;
+    NODELETE bool shouldPackType() const;
 
     HelperGenerator m_helperGenerator;
     StringBuilder m_body;
@@ -253,6 +493,15 @@ private:
     AST::Function* m_currentFunction { nullptr };
     AST::Continuing*m_continuing { nullptr };
     HashSet<AST::Function*> m_visitedFunctions;
+    HashSet<AST::Function*> m_collectedFunctions;
+    Vector<AST::Function*> m_functionsCalleesFirst;
+    HashMap<AST::Function*, CallSiteInfo> m_callSiteInfo;
+    HashSet<AST::Function*> m_forcedInliningCallees;
+    HashMap<const AST::Structure*, AST::Structure*> m_packedStructures;
+    HashSet<const AST::Structure*> m_usedPackHelpers;
+    HashSet<const AST::Structure*> m_usedUnpackHelpers;
+    HashMap<const AST::CallExpression*, String> m_activeBufferViewBounds;
+    unsigned m_bufferViewBindingCounter { 0 };
     PrepareResult& m_prepareResult;
     const HashMap<String, ConstantValue>& m_constantValues;
     DeviceState m_deviceState;
@@ -266,6 +515,7 @@ static ASCIILiteral serializeAddressSpace(AddressSpace addressSpace)
         return "thread"_s;
     case AddressSpace::Workgroup:
         return "threadgroup"_s;
+    case AddressSpace::Immediate:
     case AddressSpace::Uniform:
         return "constant"_s;
     case AddressSpace::Storage:
@@ -275,30 +525,56 @@ static ASCIILiteral serializeAddressSpace(AddressSpace addressSpace)
     }
 }
 
+static bool isBufferViewAddressSpace(AddressSpace addressSpace)
+{
+    return addressSpace == AddressSpace::Storage || addressSpace == AddressSpace::Uniform || addressSpace == AddressSpace::Workgroup;
+}
+
+static bool isSignedIntegerArithmeticType(const Type* type)
+{
+    if (auto* reference = std::get_if<Types::Reference>(type))
+        type = reference->element;
+    if (auto* vector = std::get_if<Types::Vector>(type))
+        type = vector->element;
+    auto* primitive = std::get_if<Types::Primitive>(type);
+    return primitive && primitive->kind == Types::Primitive::I32;
+}
+
 void FunctionDefinitionWriter::write()
 {
     emitNecessaryHelpers();
 
     for (auto& declaration : m_shaderModule.declarations()) {
-        if (auto* structure = dynamicDowncast<AST::Structure>(declaration))
+        if (auto* structure = dynamicDowncast<AST::Structure>(declaration)) {
             visit(*structure);
-    }
-
-    for (auto& declaration : m_shaderModule.declarations()) {
-        if (auto* structure = dynamicDowncast<AST::Structure>(declaration))
-            generatePackingHelpers(*structure);
+            if (structure->role() == AST::StructureRole::PackedResource)
+                m_packedStructures.add(structure->original(), structure);
+        }
     }
 
     m_output.append(m_body);
     m_body.clear();
+
+    selectForcedInliningCallees();
 
     for (auto& entryPoint : m_shaderModule.callGraph().entrypoints()) {
         if (m_prepareResult.entryPoints.contains(entryPoint.originalName))
             visit(entryPoint.function);
     }
 
-    m_output.append(m_constants);
+    // Only once the functions are generated is it known which packing helpers they call, but the
+    // helpers have to be declared ahead of them. Emitting every struct's helpers instead would make
+    // each library compile them, including a stage that never touches the struct.
+    StringBuilder functions;
+    std::swap(m_body, functions);
+    for (auto& declaration : m_shaderModule.declarations()) {
+        if (auto* structure = dynamicDowncast<AST::Structure>(declaration))
+            generatePackingHelpers(*structure);
+    }
+
     m_output.append(m_body);
+    m_output.append(m_constants);
+    m_output.append(functions);
 }
 
 void FunctionDefinitionWriter::emitNecessaryHelpers()
@@ -363,6 +639,7 @@ void FunctionDefinitionWriter::emitNecessaryHelpers()
 
     if (m_shaderModule.usesExternalTextures()) {
         m_shaderModule.clearUsesExternalTextures();
+        m_output.append(hdrToSDRMetalSource(), "\n"_s);
         m_output.append("struct texture_external {\n"_s);
         {
             IndentationScope scope(m_indent);
@@ -370,8 +647,53 @@ void FunctionDefinitionWriter::emitNecessaryHelpers()
                 m_indent, "texture2d<float> SecondPlane;\n"_s,
                 m_indent, "float3x2 UVRemapMatrix;\n"_s,
                 m_indent, "float4x3 ColorSpaceConversionMatrix;\n"_s,
-                m_indent, "uint get_width(uint lod = 0) const { return FirstPlane.get_width(lod); }\n"_s,
-                m_indent, "uint get_height(uint lod = 0) const { return FirstPlane.get_height(lod); }\n"_s);
+                m_indent, "float3x4 PrimariesConversionMatrix;\n"_s,
+                m_indent, "uint2 VisibleSize;\n"_s,
+                // The size the source presents the frame at, which is what textureDimensions() is owed and
+                // is not the size of the plane the frame was decoded into: a VideoFrame carries a display
+                // size of its own, and a visible rect crops what the planes hold. A source which could not
+                // say leaves this zero, and then the luma plane's size is the best answer available.
+                m_indent, "uint get_width(uint lod = 0) const { return VisibleSize.x ? VisibleSize.x : FirstPlane.get_width(lod); }\n"_s,
+                m_indent, "uint get_height(uint lod = 0) const { return VisibleSize.y ? VisibleSize.y : FirstPlane.get_height(lod); }\n"_s,
+                // The color the shader is owed, from what the frame's two planes hold: rgb has come out
+                // of the YCbCr matrix and still carries the frame's own primaries, alpha is the frame's,
+                // and premultiplied says whether rgb already has that alpha applied. Reaching the color
+                // space the import named is a transfer function round trip, so it can only run on a
+                // straight color and the premultiply is undone around it. An all-zero 3x3 matrix, which
+                // no real conversion can be, means the frame's primaries already are that color space,
+                // and when the frame and that color space are both sRGB-encoded too, has to skip the
+                // round trip rather than run it to arrive back where it started.
+                m_indent, "float4 to_destination_color_space(float3 rgb, float alpha, float premultiplied) const\n"_s,
+                m_indent, "{\n"_s,
+                // The w of the matrix's first column says how the frame's rgb is encoded: 0 is SDR, which
+                // is taken to be sRGB-encoded, 1 is PQ and 2 is HLG. The w of its second column is 1 when
+                // the import named a linear color space, and the w of its third is the linear headroom HDR
+                // is tone mapped to, 0 for none.
+                m_indent, "    float const transfer = PrimariesConversionMatrix[0][3];\n"_s,
+                m_indent, "    bool const isHDR = transfer != 0.0f;\n"_s,
+                m_indent, "    bool const isLinearDestination = PrimariesConversionMatrix[1][3] != 0.0f;\n"_s,
+                m_indent, "    float const targetHeadroom = PrimariesConversionMatrix[2][3];\n"_s,
+                m_indent, "    bool const keepsPrimaries = PrimariesConversionMatrix[0][0] == 0.0f;\n"_s,
+                m_indent, "    if (keepsPrimaries && !isHDR && !isLinearDestination)\n"_s,
+                m_indent, "        return float4(rgb * mix(alpha, 1.0f, premultiplied), alpha);\n"_s,
+                m_indent, "    float3 const straight = (premultiplied != 0.0f && alpha > 0.0f) ? rgb / alpha : rgb;\n"_s,
+                m_indent, "    float3 linearLight;\n"_s,
+                m_indent, "    if (isHDR)\n"_s,
+                m_indent, "        linearLight = __wgslToneMapHDR(__wgslDecodeHDR(clamp(straight, 0.0f, 1.0f), transfer == 2.0f, targetHeadroom), targetHeadroom);\n"_s,
+                m_indent, "    else {\n"_s,
+                m_indent, "        float3 const magnitude = abs(straight);\n"_s,
+                m_indent, "        linearLight = sign(straight) * select(pow((magnitude + 0.055f) / 1.055f, 2.4f), magnitude / 12.92f, magnitude <= 0.04045f);\n"_s,
+                m_indent, "    }\n"_s,
+                m_indent, "    float3x3 const primaries = keepsPrimaries ? float3x3(1.0f) : float3x3(PrimariesConversionMatrix[0].xyz, PrimariesConversionMatrix[1].xyz, PrimariesConversionMatrix[2].xyz);\n"_s,
+                m_indent, "    float3 const converted = primaries * linearLight;\n"_s,
+                m_indent, "    if (isLinearDestination)\n"_s,
+                m_indent, "        return float4(converted * alpha, alpha);\n"_s,
+                m_indent, "    float3 const convertedMagnitude = abs(converted);\n"_s,
+                m_indent, "    float3 const encoded = isHDR\n"_s,
+                m_indent, "        ? __wgslEncodeHDR(converted, targetHeadroom)\n"_s,
+                m_indent, "        : sign(converted) * select(1.055f * pow(convertedMagnitude, 1.0f / 2.4f) - 0.055f, convertedMagnitude * 12.92f, convertedMagnitude <= 0.0031308f);\n"_s,
+                m_indent, "    return float4(encoded * alpha, alpha);\n"_s,
+                m_indent, "}\n"_s);
         }
         m_output.append("};\n\n"_s);
     }
@@ -645,11 +967,13 @@ void FunctionDefinitionWriter::emitNecessaryHelpers()
             m_indent, "template<typename T, typename S, typename V> __atomic_compare_exchange_result<S> __wgslAtomicCompareExchangeWeak(T atomic1, S compare, V value) {\n"_s);
         {
             IndentationScope scope(m_indent);
-            m_output.append(m_indent, "auto innerCompare = compare; \n"_s,
-                m_indent, "bool exchanged = atomic_compare_exchange_weak_explicit(atomic1, &innerCompare, value, memory_order_relaxed, memory_order_relaxed); \n"_s,
-                m_indent, "return __atomic_compare_exchange_result<decltype(compare)> { innerCompare, exchanged }; \\\n"_s,
-                m_indent, "}\n"_s);
+            m_output.append(m_indent, "auto innerCompare = compare;\n"_s,
+                m_indent, "bool exchanged = atomic_compare_exchange_weak_explicit(atomic1, &innerCompare, value, memory_order_relaxed, memory_order_relaxed);\n"_s,
+                // Use S rather than decltype(compare): the declared type of a parameter carries the
+                // thread address space, and a struct field may not be qualified with an address space.
+                m_indent, "return __atomic_compare_exchange_result<S> { innerCompare, exchanged };\n"_s);
         }
+        m_output.append(m_indent, "}\n"_s);
     }
 
     if (m_shaderModule.usesDot()) {
@@ -658,7 +982,20 @@ void FunctionDefinitionWriter::emitNecessaryHelpers()
             m_indent, "{\n"_s);
         {
             IndentationScope scope(m_indent);
-            m_output.append(m_indent, "auto result = lhs[0] * rhs[0] + lhs[1] * rhs[1];\n"_s,
+            // use built-in dot for floats since its only defined there
+            m_output.append(m_indent, "if constexpr (is_floating_point_v<T>)\n"_s,
+                m_indent, "    return dot(lhs, rhs);\n"_s);
+            // avoid integer UB by promotion to unsigned
+            m_output.append(m_indent, "if constexpr (is_integral_v<T>) {\n"_s,
+                m_indent, "    using U = make_unsigned_t<T>;\n"_s,
+                m_indent, "    vec<U, N> l = vec<U, N>(lhs);\n"_s,
+                m_indent, "    vec<U, N> r = vec<U, N>(rhs);\n"_s,
+                m_indent, "    U result = l[0] * r[0] + l[1] * r[1];\n"_s,
+                m_indent, "    if constexpr (N > 2) result += l[2] * r[2];\n"_s,
+                m_indent, "    if constexpr (N > 3) result += l[3] * r[3];\n"_s,
+                m_indent, "    return as_type<T>(result);\n"_s,
+                m_indent, "}\n"_s,
+                m_indent, "auto result = lhs[0] * rhs[0] + lhs[1] * rhs[1];\n"_s,
                 m_indent, "if constexpr (N > 2) result += lhs[2] * rhs[2];\n"_s,
                 m_indent, "if constexpr (N > 3) result += lhs[3] * rhs[3];\n"_s,
                 m_indent, "return result;\n"_s);
@@ -793,7 +1130,174 @@ void FunctionDefinitionWriter::emitNecessaryHelpers()
         m_output.append(m_indent, "}\n\n"_s);
     }
 
+    if (m_shaderModule.usesSubSatU32() || m_shaderModule.usesBufferView())
+        m_output.append("static __attribute__((always_inline)) unsigned __wgslSubSatU32(unsigned __a, unsigned __b) { return __a > __b ? __a - __b : 0u; }\n\n"_s);
+
+    if (m_shaderModule.usesBufferView()) {
+        m_output.append(
+            "using __wgsl_buffer_t = uint8_t;\n"
+            "template <size_t __N>\n"
+            "struct alignas(16) __wgsl_workgroup_buffer {\n"
+            "    uint8_t __data[__N];\n"
+            "    operator threadgroup uint8_t&() threadgroup { return __data[0]; }\n"
+            "    operator const threadgroup uint8_t&() const threadgroup { return __data[0]; }\n"
+            "};\n"
+            "template <typename __T>\n"
+            "struct __wgsl_alias_impl {\n"
+            "    typedef __T Type __attribute__((may_alias));\n"
+            "};\n"
+            "template <typename __T>\n"
+            "using __wgsl_may_alias = typename __wgsl_alias_impl<__T>::Type;\n"
+            "template <typename __T> static __attribute__((always_inline)) device __wgsl_may_alias<__T>& __wgslAliasRef(device __T& __r) { return reinterpret_cast<device __wgsl_may_alias<__T>&>(__r); }\n"
+            "template <typename __T> static __attribute__((always_inline)) const device __wgsl_may_alias<__T>& __wgslAliasRef(const device __T& __r) { return reinterpret_cast<const device __wgsl_may_alias<__T>&>(__r); }\n"
+            "template <typename __T> static __attribute__((always_inline)) const constant __wgsl_may_alias<__T>& __wgslAliasRef(const constant __T& __r) { return reinterpret_cast<const constant __wgsl_may_alias<__T>&>(__r); }\n"
+            "template <typename __T> static __attribute__((always_inline)) threadgroup __wgsl_may_alias<__T>& __wgslAliasRef(threadgroup __T& __r) { return reinterpret_cast<threadgroup __wgsl_may_alias<__T>&>(__r); }\n"
+            "template <typename __T> static __attribute__((always_inline)) const threadgroup __wgsl_may_alias<__T>& __wgslAliasRef(const threadgroup __T& __r) { return reinterpret_cast<const threadgroup __wgsl_may_alias<__T>&>(__r); }\n"
+            "struct __wgsl_bv_bounds {\n"
+            "    unsigned offset;\n"
+            "    unsigned size;\n"
+            "};\n"
+            "template <typename __OffT>\n"
+            "static __attribute__((always_inline)) unsigned __wgslBufferViewOffset(__OffT __off, unsigned __alignMask, unsigned __bufLen, unsigned __minBytes)\n"
+            "{\n"
+            "    if (__off < 0)\n"
+            "        return 0u;\n"
+            "    unsigned __aligned = static_cast<unsigned>(__off) & __alignMask;\n"
+            "    return (__bufLen >= __minBytes && __aligned <= __bufLen - __minBytes) ? __aligned : 0u;\n"
+            "}\n"
+            "template <typename __OffT>\n"
+            "static __attribute__((always_inline)) unsigned __wgslBufferViewSize(__OffT __off, unsigned __alignMask, unsigned __bufLen, unsigned __minBytes)\n"
+            "{\n"
+            "    return __bufLen - __wgslBufferViewOffset(__off, __alignMask, __bufLen, __minBytes);\n"
+            "}\n"
+            "template <typename __OffT>\n"
+            "static __attribute__((always_inline)) __wgsl_bv_bounds __wgslBufferViewBounds(__OffT __off, unsigned __alignMask, unsigned __bufLen, unsigned __minBytes)\n"
+            "{\n"
+            "    unsigned __o = __wgslBufferViewOffset(__off, __alignMask, __bufLen, __minBytes);\n"
+            "    return { __o, __bufLen - __o };\n"
+            "}\n"
+            "template <typename __OffT, typename __SizeT>\n"
+            "static __attribute__((always_inline)) unsigned __wgslBufferArrayViewOffset(__OffT __off, __SizeT __sz, unsigned __alignMask, unsigned __bufLen, unsigned __minBytes)\n"
+            "{\n"
+            "    if (__off < 0 || __sz < 0)\n"
+            "        return 0u;\n"
+            "    unsigned __aligned = static_cast<unsigned>(__off) & __alignMask;\n"
+            "    unsigned __usz = static_cast<unsigned>(__sz);\n"
+            "    return (__usz >= __minBytes && __bufLen >= __usz && __aligned <= __bufLen - __usz) ? __aligned : 0u;\n"
+            "}\n"
+            "template <typename __OffT, typename __SizeT>\n"
+            "static __attribute__((always_inline)) unsigned __wgslBufferArrayViewSize(__OffT __off, __SizeT __sz, unsigned __alignMask, unsigned __bufLen, unsigned __minBytes)\n"
+            "{\n"
+            "    if (__off < 0 || __sz < 0)\n"
+            "        return __minBytes;\n"
+            "    unsigned __aligned = static_cast<unsigned>(__off) & __alignMask;\n"
+            "    unsigned __usz = static_cast<unsigned>(__sz);\n"
+            "    return (__usz >= __minBytes && __bufLen >= __usz && __aligned <= __bufLen - __usz) ? __usz : __minBytes;\n"
+            "}\n"
+            "template <typename __OffT, typename __SizeT>\n"
+            "static __attribute__((always_inline)) __wgsl_bv_bounds __wgslBufferArrayViewBounds(__OffT __off, __SizeT __sz, unsigned __alignMask, unsigned __bufLen, unsigned __minBytes)\n"
+            "{\n"
+            "    if (__off < 0 || __sz < 0)\n"
+            "        return { 0u, __minBytes };\n"
+            "    unsigned __aligned = static_cast<unsigned>(__off) & __alignMask;\n"
+            "    unsigned __usz = static_cast<unsigned>(__sz);\n"
+            "    if (__usz >= __minBytes && __bufLen >= __usz && __aligned <= __bufLen - __usz)\n"
+            "        return { __aligned, __usz };\n"
+            "    return { 0u, __minBytes };\n"
+            "}\n\n"_s);
+    }
+
     m_shaderModule.clearUsesPackedVec3();
+}
+
+void FunctionDefinitionWriter::collectCallSiteInfo(AST::Function& function)
+{
+    if (!m_collectedFunctions.add(&function).isNewEntry)
+        return;
+
+    for (auto& callee : m_shaderModule.callGraph().callees(function)) {
+        auto& callSiteInfo = m_callSiteInfo.add(callee.target, CallSiteInfo { }).iterator->value;
+        for (auto& callSite : borrow(callee.callSites)) {
+            auto& arguments = std::get<1>(callSite)->arguments();
+            if (callSiteInfo.argumentKinds.size() < arguments.size())
+                callSiteInfo.argumentKinds.grow(arguments.size());
+            for (size_t i = 0; i < arguments.size(); ++i) {
+                auto& argumentKinds = callSiteInfo.argumentKinds[i];
+                argumentKinds.add(arguments[i].constantValue() ? ArgumentKind::Constant : ArgumentKind::Runtime);
+                if (argumentKinds.containsAll({ ArgumentKind::Constant, ArgumentKind::Runtime }))
+                    callSiteInfo.hasMixedArgument = true;
+            }
+        }
+        collectCallSiteInfo(*callee.target);
+    }
+    m_functionsCalleesFirst.append(&function);
+}
+
+static bool returnsLargeAggregate(AST::Function& functionDefinition)
+{
+    if (functionDefinition.stage())
+        return false;
+
+    auto* returnType = functionDefinition.maybeReturnType();
+    if (!returnType)
+        return false;
+
+    auto* type = returnType->inferredType();
+    if (!type)
+        return false;
+
+    if (!std::holds_alternative<Types::Struct>(*type) && !std::holds_alternative<Types::Array>(*type))
+        return false;
+
+    constexpr unsigned minimumInlinedReturnSize = 128;
+    auto size = type->maybeSize();
+    return size && *size >= minimumInlinedReturnSize;
+}
+
+void FunctionDefinitionWriter::selectForcedInliningCallees()
+{
+    if (metalAppleGPUFamily() < 9)
+        return;
+
+    for (auto& entryPoint : m_shaderModule.callGraph().entrypoints()) {
+        if (m_prepareResult.entryPoints.contains(entryPoint.originalName))
+            collectCallSiteInfo(entryPoint.function);
+    }
+
+    constexpr uint64_t maximumInliningGrowthFactor = 4;
+    constexpr uint64_t maximumBodyCount = std::numeric_limits<uint32_t>::max();
+
+    uint64_t remainingGrowth = 0;
+    for (auto* function : m_functionsCalleesFirst)
+        remainingGrowth += function->span().length;
+    remainingGrowth *= maximumInliningGrowthFactor;
+
+    HashMap<AST::Function*, uint64_t> bodyCounts;
+    for (size_t i = m_functionsCalleesFirst.size(); i--;) {
+        auto& function = *m_functionsCalleesFirst[i];
+        uint64_t bodies = std::max<uint64_t>(bodyCounts.get(&function), 1);
+        bool forced = returnsLargeAggregate(function);
+        auto callSiteInfo = m_callSiteInfo.find(&function);
+        if (!forced && callSiteInfo != m_callSiteInfo.end() && callSiteInfo->value.hasMixedArgument) {
+            uint64_t growth = (bodies - 1) * function.span().length;
+            if (growth <= remainingGrowth) {
+                remainingGrowth -= growth;
+                forced = true;
+            }
+        }
+        if (forced)
+            m_forcedInliningCallees.add(&function);
+        uint64_t inlinedBodies = forced ? bodies : 1;
+        for (auto& callee : m_shaderModule.callGraph().callees(function)) {
+            auto& calleeBodies = bodyCounts.add(callee.target, 0u).iterator->value;
+            calleeBodies = std::min(calleeBodies + callee.callSites.size() * inlinedBodies, maximumBodyCount);
+        }
+    }
+}
+
+bool FunctionDefinitionWriter::shouldForceInlining(AST::Function& functionDefinition) const
+{
+    return !m_entryPointStage && m_forcedInliningCallees.contains(&functionDefinition);
 }
 
 void FunctionDefinitionWriter::visit(AST::Function& functionDefinition)
@@ -808,6 +1312,9 @@ void FunctionDefinitionWriter::visit(AST::Function& functionDefinition)
         checkErrorAndVisit(attribute);
         m_body.append(' ');
     }
+
+    if (shouldForceInlining(functionDefinition))
+        m_body.append("__attribute__((always_inline)) "_s);
 
     if (functionDefinition.maybeReturnType())
         visit(functionDefinition.maybeReturnType()->inferredType());
@@ -850,7 +1357,10 @@ void FunctionDefinitionWriter::visit(AST::Function& functionDefinition)
 void FunctionDefinitionWriter::visit(AST::Structure& structDecl)
 {
     m_structRole = { structDecl.role() };
-    m_body.append(m_indent, "struct "_s, structDecl.name(), " {\n"_s);
+    bool mayAliasMembers = m_shaderModule.usesBufferView()
+        && (structDecl.role() == AST::StructureRole::UserDefinedResource
+            || structDecl.role() == AST::StructureRole::PackedResource);
+    m_body.append(m_indent, mayAliasMembers ? "struct __attribute__((may_alias)) "_s : "struct "_s, structDecl.name(), " {\n"_s);
     {
         IndentationScope scope(m_indent);
         unsigned paddingID = 0;
@@ -876,7 +1386,9 @@ void FunctionDefinitionWriter::visit(AST::Structure& structDecl)
                 m_body.append(m_indent, "texture2d<float> __"_s, name, "_FirstPlane [[id("_s, bindingIndex, ")]];\n"_s,
                     m_indent, "texture2d<float> __"_s, name, "_SecondPlane [[id("_s, (bindingIndex + 1), ")]];\n"_s,
                     m_indent, "float3x2 __"_s, name, "_UVRemapMatrix [[id("_s, (bindingIndex + 2), ")]];\n"_s,
-                    m_indent, "float4x3 __"_s, name, "_ColorSpaceConversionMatrix [[id("_s, (bindingIndex + 3), ")]];\n"_s);
+                    m_indent, "float4x3 __"_s, name, "_ColorSpaceConversionMatrix [[id("_s, (bindingIndex + 3), ")]];\n"_s,
+                    m_indent, "float3x4 __"_s, name, "_PrimariesConversionMatrix [[id("_s, (bindingIndex + 4), ")]];\n"_s,
+                    m_indent, "uint2 __"_s, name, "_VisibleSize [[id("_s, (bindingIndex + 5), ")]];\n"_s);
                 continue;
             }
 
@@ -913,7 +1425,11 @@ void FunctionDefinitionWriter::visit(AST::Structure& structDecl)
                     m_body.append(*size);
                 m_body.append(']');
             } else {
+                if (mayAliasMembers)
+                    m_body.append("__wgsl_may_alias<"_s);
                 visit(member.type().inferredType());
+                if (mayAliasMembers)
+                    m_body.append('>');
                 m_body.append(' ', name);
 
                 for (auto &attribute : member.attributes()) {
@@ -1012,11 +1528,48 @@ void FunctionDefinitionWriter::visit(AST::Structure& structDecl)
             auto* type = member.type().inferredType();
             if (auto* reference = std::get_if<Types::Reference>(type))
                 type = reference->element;
+            if (std::holds_alternative<Types::Buffer>(*type))
+                continue;
             if (auto maybeSize = type->maybeSize(); maybeSize && *maybeSize < std::numeric_limits<unsigned>::max())
                 m_body.append(m_indent, "static_assert(sizeof("_s, structDecl.name(), "::"_s, member.name(), ") == "_s, *maybeSize, ");\n\n"_s);
         }
     }
 
+}
+
+// Records a call to the packing helper for a struct, or for an array of structs, along with the
+// helpers of its members that it calls in turn, so that generatePackingHelpers() emits only those.
+void FunctionDefinitionWriter::usePackingHelper(PackingHelper helper, const Type* type)
+{
+    if (!type)
+        return;
+
+    if (auto* reference = std::get_if<Types::Reference>(type))
+        type = reference->element;
+
+    // The array helpers are templates, which call the helper for the element type on each element.
+    if (auto* array = std::get_if<Types::Array>(type)) {
+        usePackingHelper(helper, array->element);
+        return;
+    }
+
+    auto* structType = std::get_if<Types::Struct>(type);
+    if (!structType)
+        return;
+
+    // A struct's helpers belong to its packed counterpart, but the calls are typed with the original.
+    auto* structure = &structType->structure;
+    if (structure->role() != AST::StructureRole::PackedResource)
+        structure = m_packedStructures.get(structure);
+    if (!structure)
+        return;
+
+    auto& usedHelpers = helper == PackingHelper::Pack ? m_usedPackHelpers : m_usedUnpackHelpers;
+    if (!usedHelpers.add(structure).isNewEntry)
+        return;
+
+    for (auto& member : structure->members())
+        usePackingHelper(helper, member.type().inferredType());
 }
 
 void FunctionDefinitionWriter::generatePackingHelpers(AST::Structure& structure)
@@ -1027,48 +1580,53 @@ void FunctionDefinitionWriter::generatePackingHelpers(AST::Structure& structure)
     const String& packedName = structure.name();
     auto unpackedName = structure.original()->name();
 
-    m_body.append(m_indent, "static __attribute__((always_inline)) "_s, packedName, " __pack("_s, unpackedName, " unpacked)\n"_s,
-        m_indent, "{\n"_s);
-    {
-        IndentationScope scope(m_indent);
-        m_body.append(m_indent, packedName, " packed;\n"_s);
-        for (auto& member : structure.members()) {
-            auto& name = member.name();
-            auto* memberType = member.type().inferredType();
-            bool needsPack = memberType->packing() & (Packing::PStruct | Packing::PArray);
-            if (!needsPack) {
-                if (auto* matrix = std::get_if<Types::Matrix>(memberType))
-                    needsPack = matrix->rows == 3;
+    if (m_usedPackHelpers.contains(&structure)) {
+        m_body.append(m_indent, "static __attribute__((always_inline)) "_s, packedName, " __pack("_s, unpackedName, " unpacked)\n"_s,
+            m_indent, "{\n"_s);
+        {
+            IndentationScope scope(m_indent);
+            m_body.append(m_indent, packedName, " packed;\n"_s);
+            for (auto& member : structure.members()) {
+                auto& name = member.name();
+                auto* memberType = member.type().inferredType();
+                bool needsPack = memberType->packing() & (Packing::PStruct | Packing::PArray);
+                if (!needsPack) {
+                    if (auto* matrix = std::get_if<Types::Matrix>(memberType))
+                        needsPack = matrix->rows == 3;
+                }
+                if (needsPack)
+                    m_body.append(m_indent, "packed."_s, name, " = __pack(unpacked."_s, name, ");\n"_s);
+                else
+                    m_body.append(m_indent, "packed."_s, name, " = unpacked."_s, name, ";\n"_s);
             }
-            if (needsPack)
-                m_body.append(m_indent, "packed."_s, name, " = __pack(unpacked."_s, name, ");\n"_s);
-            else
-                m_body.append(m_indent, "packed."_s, name, " = unpacked."_s, name, ";\n"_s);
+            m_body.append(m_indent, "return packed;\n"_s);
         }
-        m_body.append(m_indent, "return packed;\n"_s);
+        m_body.append(m_indent, "}\n\n"_s);
     }
-    m_body.append(m_indent, "}\n\n"_s,
-        m_indent, "static "_s, unpackedName, " __unpack("_s, packedName, " packed)\n"_s,
-        m_indent, "{\n"_s);
-    {
-        IndentationScope scope(m_indent);
-        m_body.append(m_indent, unpackedName, " unpacked;\n"_s);
-        for (auto& member : structure.members()) {
-            auto& name = member.name();
-            auto* memberType = member.type().inferredType();
-            bool needsUnpack = memberType->packing() & (Packing::PStruct | Packing::PArray);
-            if (!needsUnpack) {
-                if (auto* matrix = std::get_if<Types::Matrix>(memberType))
-                    needsUnpack = matrix->rows == 3;
+
+    if (m_usedUnpackHelpers.contains(&structure)) {
+        m_body.append(m_indent, "static "_s, unpackedName, " __unpack("_s, packedName, " packed)\n"_s,
+            m_indent, "{\n"_s);
+        {
+            IndentationScope scope(m_indent);
+            m_body.append(m_indent, unpackedName, " unpacked;\n"_s);
+            for (auto& member : structure.members()) {
+                auto& name = member.name();
+                auto* memberType = member.type().inferredType();
+                bool needsUnpack = memberType->packing() & (Packing::PStruct | Packing::PArray);
+                if (!needsUnpack) {
+                    if (auto* matrix = std::get_if<Types::Matrix>(memberType))
+                        needsUnpack = matrix->rows == 3;
+                }
+                if (needsUnpack)
+                    m_body.append(m_indent, "unpacked."_s, name, " = __unpack(packed."_s, name, ");\n"_s);
+                else
+                    m_body.append(m_indent, "unpacked."_s, name, " = packed."_s, name, ";\n"_s);
             }
-            if (needsUnpack)
-                m_body.append(m_indent, "unpacked."_s, name, " = __unpack(packed."_s, name, ");\n"_s);
-            else
-                m_body.append(m_indent, "unpacked."_s, name, " = packed."_s, name, ";\n"_s);
+            m_body.append(m_indent, "return unpacked;\n"_s);
         }
-        m_body.append(m_indent, "return unpacked;\n"_s);
+        m_body.append(m_indent, "}\n\n"_s);
     }
-    m_body.append(m_indent, "}\n\n"_s);
 }
 
 bool FunctionDefinitionWriter::shouldPackType() const
@@ -1150,8 +1708,30 @@ void FunctionDefinitionWriter::serializeVariable(AST::Variable& variable)
         visit(*variable.maybeInitializer());
         m_body.append("_UVRemapMatrix, "_s);
         visit(*variable.maybeInitializer());
-        m_body.append("_ColorSpaceConversionMatrix }"_s);
+        m_body.append("_ColorSpaceConversionMatrix, "_s);
+        visit(*variable.maybeInitializer());
+        m_body.append("_PrimariesConversionMatrix, "_s);
+        visit(*variable.maybeInitializer());
+        m_body.append("_VisibleSize }"_s);
         return;
+    }
+
+    if (auto* qualifier = variable.maybeQualifier(); qualifier && qualifier->addressSpace() == AddressSpace::Workgroup) {
+        if (auto* bufType = std::get_if<Types::Buffer>(type)) {
+            m_body.append("threadgroup __wgsl_workgroup_buffer<"_s);
+            WTF::switchOn(bufType->size,
+                [&](unsigned size) {
+                    m_body.append(size);
+                },
+                [&](std::monostate) {
+                    m_body.append(1);
+                },
+                [&](AST::Expression* size) {
+                    visit(*size);
+                });
+            m_body.append("> "_s, variable.name(), " { }"_s);
+            return;
+        }
     }
 
     if (auto* qualifier = variable.maybeQualifier()) {
@@ -1161,6 +1741,7 @@ void FunctionDefinitionWriter::serializeVariable(AST::Variable& variable)
             break;
         case AddressSpace::Function:
         case AddressSpace::Handle:
+        case AddressSpace::Immediate:
         case AddressSpace::Private:
         case AddressSpace::Storage:
         case AddressSpace::Uniform:
@@ -1168,7 +1749,8 @@ void FunctionDefinitionWriter::serializeVariable(AST::Variable& variable)
         }
     }
 
-    visit(type);
+    if (!emitTextureReference(type))
+        visit(type);
     m_body.append(' ', variable.name());
 
     if (variable.flavor() == AST::VariableFlavor::Override)
@@ -1179,6 +1761,29 @@ void FunctionDefinitionWriter::serializeVariable(AST::Variable& variable)
         visit(type, *initializer);
     } else
         m_body.append(" { }"_s);
+}
+
+// Every texture is bound through an argument buffer, so any texture a function can name is in the
+// constant address space, and is referred to there instead of being copied. A copy would only copy
+// the texture's handle, but it is expensive to compile: since MSL 3.2 some of a texture's copy
+// constructors take a coherent(device) texture, which is a separate specialization of the texture
+// class, and resolving the copy has to instantiate that specialization, which costs about as much
+// as the texture class itself. That is paid for each texture type a library copies.
+bool FunctionDefinitionWriter::emitTextureReference(const Type* type)
+{
+    if (auto* reference = std::get_if<Types::Reference>(type)) {
+        if (reference->addressSpace != AddressSpace::Handle)
+            return false;
+        type = reference->element;
+    }
+
+    if (!std::holds_alternative<Types::Texture>(*type) && !std::holds_alternative<Types::TextureStorage>(*type) && !std::holds_alternative<Types::TextureDepth>(*type))
+        return false;
+
+    m_body.append("const constant "_s);
+    visit(type);
+    m_body.append('&');
+    return true;
 }
 
 void FunctionDefinitionWriter::visit(AST::Attribute& attribute)
@@ -1199,7 +1804,17 @@ void FunctionDefinitionWriter::visit(AST::BuiltinAttribute& builtin)
         m_body.append("[[clip_distance]]"_s);
         break;
     case Builtin::FragDepth:
-        m_body.append("[[depth(any)]]"_s);
+        switch (builtin.depthMode()) {
+        case AST::DepthMode::Any:
+            m_body.append("[[depth(any)]]"_s);
+            break;
+        case AST::DepthMode::Less:
+            m_body.append("[[depth(less)]]"_s);
+            break;
+        case AST::DepthMode::Greater:
+            m_body.append("[[depth(greater)]]"_s);
+            break;
+        }
         break;
     case Builtin::FrontFacing:
         m_body.append("[[front_facing]]"_s);
@@ -1207,9 +1822,11 @@ void FunctionDefinitionWriter::visit(AST::BuiltinAttribute& builtin)
     case Builtin::GlobalInvocationId:
         m_body.append("[[thread_position_in_grid]]"_s);
         break;
+    case Builtin::GlobalInvocationIndex:
+        RELEASE_ASSERT_NOT_REACHED();
+        break;
     case Builtin::InstanceIndex:
         m_body.append("[[instance_id]]"_s);
-        break;
         break;
     case Builtin::LocalInvocationId:
         m_body.append("[[thread_position_in_threadgroup]]"_s);
@@ -1244,11 +1861,17 @@ void FunctionDefinitionWriter::visit(AST::BuiltinAttribute& builtin)
     case Builtin::NumSubgroups:
         m_body.append("[[simdgroups_per_threadgroup]]"_s);
         break;
+    case Builtin::ThreadsPerThreadgroup:
+        m_body.append("[[threads_per_threadgroup]]"_s);
+        break;
     case Builtin::VertexIndex:
         m_body.append("[[vertex_id]]"_s);
         break;
     case Builtin::WorkgroupId:
         m_body.append("[[threadgroup_position_in_grid]]"_s);
+        break;
+    case Builtin::WorkgroupIndex:
+        RELEASE_ASSERT_NOT_REACHED();
         break;
     }
 }
@@ -1310,6 +1933,14 @@ void FunctionDefinitionWriter::visit(AST::LocationAttribute& location)
             break;
         }
     }
+}
+
+void FunctionDefinitionWriter::visit(AST::BlendSrcAttribute& blendSrc)
+{
+    // @blend_src is only valid on fragment outputs, where it selects the blending unit input
+    // for @location(0): [[color(0)]] [[index(0)]] or [[color(0)]] [[index(1)]].
+    if (m_structRole.has_value() && *m_structRole == AST::StructureRole::FragmentOutput)
+        m_body.append("[[index("_s, blendSrc.blendSrc().constantValue()->integerValue(), ")]]"_s);
 }
 
 void FunctionDefinitionWriter::visit(AST::WorkgroupSizeAttribute&)
@@ -1574,15 +2205,24 @@ void FunctionDefinitionWriter::visit(const Type* type, bool shouldPack)
                 m_body.append("const "_s);
             if (addressSpace)
                 m_body.append(addressSpace, ' ');
-            bool shouldPack = pointer.addressSpace == AddressSpace::Storage || pointer.addressSpace == AddressSpace::Uniform;
+            bool shouldPack = pointer.addressSpace == AddressSpace::Storage || pointer.addressSpace == AddressSpace::Uniform || pointer.addressSpace == AddressSpace::Immediate || (pointer.addressSpace == AddressSpace::Workgroup && (pointer.element->containsRuntimeArray() || (m_shaderModule.usesBufferView() && pointer.element->isHostShareable())));
+            bool useMayAlias = m_shaderModule.usesBufferView() && isBufferViewAddressSpace(pointer.addressSpace) && !std::holds_alternative<Types::Atomic>(*pointer.element) && !std::holds_alternative<Types::Buffer>(*pointer.element);
+            if (useMayAlias)
+                m_body.append("__wgsl_may_alias<"_s);
             visit(pointer.element, shouldPack);
-            m_body.append('*');
+            if (useMayAlias)
+                m_body.append(">*"_s);
+            else
+                m_body.append('*');
         },
         [&](const Atomic& atomic) {
             if (atomic.element == m_shaderModule.types().i32Type())
                 m_body.append("atomic_int"_s);
             else
                 m_body.append("atomic_uint"_s);
+        },
+        [&](const Types::Buffer&) {
+            m_body.append("__wgsl_buffer_t"_s);
         },
         [&](const Function&) {
             RELEASE_ASSERT_NOT_REACHED();
@@ -1595,7 +2235,9 @@ void FunctionDefinitionWriter::visit(const Type* type, bool shouldPack)
 void FunctionDefinitionWriter::visit(AST::Parameter& parameter)
 {
     auto parameterRoleScope = SetForScope(m_parameterRole, parameter.role());
-    visit(parameter.typeName().inferredType());
+    auto* type = parameter.typeName().inferredType();
+    if (!emitTextureReference(type))
+        visit(type);
     m_body.append(' ', parameter.name());
     for (auto& attribute : parameter.attributes()) {
         m_body.append(' ');
@@ -1621,7 +2263,7 @@ void FunctionDefinitionWriter::visit(AST::Expression& expression)
 
 bool FunctionDefinitionWriter::outlineConstant(const Type* type, AST::Expression& expression)
 {
-    auto constantValue = expression.constantValue();
+    const auto& constantValue = expression.constantValue();
     if (!constantValue)
         return false;
 
@@ -1650,7 +2292,7 @@ void FunctionDefinitionWriter::visit(const Type* type, AST::Expression& expressi
     if (outlineConstant(type, expression))
         return;
 
-    if (auto constantValue = expression.constantValue()) {
+    if (const auto& constantValue = expression.constantValue()) {
         serializeConstant(type, *constantValue);
         return;
     }
@@ -1663,15 +2305,57 @@ void FunctionDefinitionWriter::visit(const Type* type, AST::Expression& expressi
         AST::Visitor::visit(expression);
 }
 
-static void visitArguments(FunctionDefinitionWriter* writer, AST::CallExpression& call, unsigned startOffset = 0)
+static bool isArrayTexture(const Type* type)
+{
+    if (auto* texture = std::get_if<Types::Texture>(type))
+        return texture->kind == Types::Texture::Kind::Texture2dArray || texture->kind == Types::Texture::Kind::TextureCubeArray;
+    if (auto* textureStorage = std::get_if<Types::TextureStorage>(type))
+        return textureStorage->kind == Types::TextureStorage::Kind::TextureStorage2dArray;
+    if (auto* textureDepth = std::get_if<Types::TextureDepth>(type))
+        return textureDepth->kind == Types::TextureDepth::Kind::TextureDepth2dArray || textureDepth->kind == Types::TextureDepth::Kind::TextureDepthCubeArray;
+    return false;
+}
+
+// WGSL requires the array index of a texture builtin to be clamped to [0, textureNumLayers(t) - 1].
+// Metal applies the upper bound itself, but its array index parameter is unsigned, so a negative
+// signed index would convert to a very large value and select the last layer rather than the first.
+// Only the lower bound has to be applied here, and only when the index is signed.
+static void visitArrayIndexArgument(FunctionDefinitionWriter* writer, AST::Expression& arrayIndex)
+{
+    auto* primitive = std::get_if<Types::Primitive>(arrayIndex.inferredType());
+    if (primitive && primitive->kind == Types::Primitive::U32) {
+        writer->visit(arrayIndex);
+        return;
+    }
+
+    writer->stringBuilder().append("max("_s);
+    writer->visit(arrayIndex);
+    writer->stringBuilder().append(", 0)"_s);
+}
+
+static constexpr unsigned noArrayIndexArgument = std::numeric_limits<unsigned>::max();
+
+static void visitArguments(FunctionDefinitionWriter* writer, AST::CallExpression& call, unsigned startOffset = 0, unsigned arrayIndexOffset = noArrayIndexArgument)
 {
     writer->stringBuilder().append('(');
     for (unsigned i = startOffset; i < call.arguments().size(); ++i) {
         if (i != startOffset)
             writer->stringBuilder().append(", "_s);
-        writer->visit(call.arguments()[i]);
+        if (i == arrayIndexOffset)
+            visitArrayIndexArgument(writer, call.arguments()[i]);
+        else
+            writer->visit(call.arguments()[i]);
     }
     writer->stringBuilder().append(')');
+}
+
+// The array index of a texture builtin, when the texture is arrayed, always immediately follows
+// the coordinates.
+static unsigned arrayIndexOffsetForTexture(AST::CallExpression& call, unsigned textureOffset, unsigned coordinatesOffset)
+{
+    if (!isArrayTexture(call.arguments()[textureOffset].inferredType()))
+        return noArrayIndexArgument;
+    return coordinatesOffset + 1;
 }
 
 static void emitTextureDimensions(FunctionDefinitionWriter* writer, AST::CallExpression& call)
@@ -1745,10 +2429,14 @@ static void emitTextureGather(FunctionDefinitionWriter* writer, AST::CallExpress
     }
     writer->visit(call.arguments()[offset]);
     writer->stringBuilder().append(".gather("_s);
+    auto arrayIndexOffset = arrayIndexOffsetForTexture(call, offset, offset + 2);
     for (unsigned i = offset + 1; i < call.arguments().size(); ++i) {
         if (i != offset + 1)
             writer->stringBuilder().append(", "_s);
-        writer->visit(call.arguments()[i]);
+        if (i == arrayIndexOffset)
+            visitArrayIndexArgument(writer, call.arguments()[i]);
+        else
+            writer->visit(call.arguments()[i]);
     }
     if (!hasOffset)
         writer->stringBuilder().append(", int2(0)"_s);
@@ -1762,7 +2450,7 @@ static void emitTextureGatherCompare(FunctionDefinitionWriter* writer, AST::Call
     ASSERT(call.arguments().size() > 1);
     writer->visit(call.arguments()[0]);
     writer->stringBuilder().append(".gather_compare"_s);
-    visitArguments(writer, call, 1);
+    visitArguments(writer, call, 1, arrayIndexOffsetForTexture(call, 0, 2));
 }
 
 static void emitTextureLoad(FunctionDefinitionWriter* writer, AST::CallExpression& call)
@@ -1841,15 +2529,21 @@ static void emitTextureLoad(FunctionDefinitionWriter* writer, AST::CallExpressio
             writer->visit(texture);
             writer->stringBuilder().append(writer->indent(), ".FirstPlane.get_height(0));"_s);
 
-            writer->stringBuilder().append(writer->indent(), "auto __cbcr = float2("_s);
+            // The frame's alpha comes from the second plane's alpha channel, and its blue channel says
+            // whether plane 0 is premultiplied already, for the reasons given above
+            // __wgslTextureSampleBaseClampToEdge.
+            writer->stringBuilder().append(writer->indent(), "auto __second = "_s);
             writer->visit(texture);
-            writer->stringBuilder().append(".SecondPlane.read(uint2(uint(__coords.x * __xAdjustment), uint(__coords.y * __yAdjustment))).rg);\n"_s);
+            writer->stringBuilder().append(".SecondPlane.read(uint2(uint(__coords.x * __xAdjustment), uint(__coords.y * __yAdjustment)));\n"_s);
         }
-        writer->stringBuilder().append(writer->indent(), "auto __ycbcr = float3(__y, __cbcr);\n"_s);
+        writer->stringBuilder().append(writer->indent(), "auto __ycbcr = float3(__y, float2(__second.rg));\n"_s);
         {
-            writer->stringBuilder().append(writer->indent(), "float4("_s);
+            writer->stringBuilder().append(writer->indent(), "float3 const __rgb = "_s);
             writer->visit(texture);
-            writer->stringBuilder().append(".ColorSpaceConversionMatrix * float4(__ycbcr, 1), 1);\n"_s);
+            writer->stringBuilder().append(".ColorSpaceConversionMatrix * float4(__ycbcr, 1);\n"_s);
+            writer->stringBuilder().append(writer->indent());
+            writer->visit(texture);
+            writer->stringBuilder().append(".to_destination_color_space(__rgb, __second.a, __second.b);\n"_s);
         }
     }
     writer->stringBuilder().append(writer->indent(), "})"_s);
@@ -1860,7 +2554,7 @@ static void emitTextureSample(FunctionDefinitionWriter* writer, AST::CallExpress
     ASSERT(call.arguments().size() > 1);
     writer->visit(call.arguments()[0]);
     writer->stringBuilder().append(".sample"_s);
-    visitArguments(writer, call, 1);
+    visitArguments(writer, call, 1, arrayIndexOffsetForTexture(call, 0, 2));
 }
 
 static void emitTextureSampleCompare(FunctionDefinitionWriter* writer, AST::CallExpression& call)
@@ -1868,7 +2562,37 @@ static void emitTextureSampleCompare(FunctionDefinitionWriter* writer, AST::Call
     ASSERT(call.arguments().size() > 1);
     writer->visit(call.arguments()[0]);
     writer->stringBuilder().append(".sample_compare"_s);
-    visitArguments(writer, call, 1);
+    visitArguments(writer, call, 1, arrayIndexOffsetForTexture(call, 0, 2));
+}
+
+// textureSampleCompareLevel always samples mip level 0, whereas textureSampleCompare derives the
+// level from screen-space derivatives and is therefore only available in a fragment shader. Metal
+// spells that difference as an explicit level(0) lod option, which sits after the depth reference
+// and before the optional offset.
+static void emitTextureSampleCompareLevel(FunctionDefinitionWriter* writer, AST::CallExpression& call)
+{
+    auto& arguments = call.arguments();
+    ASSERT(arguments.size() > 1);
+    auto arrayIndexOffset = arrayIndexOffsetForTexture(call, 0, 2);
+    unsigned depthReferenceOffset = arrayIndexOffset == noArrayIndexArgument ? 3 : 4;
+    ASSERT(arguments.size() > depthReferenceOffset);
+
+    writer->visit(arguments[0]);
+    writer->stringBuilder().append(".sample_compare("_s);
+    for (unsigned i = 1; i <= depthReferenceOffset; ++i) {
+        if (i != 1)
+            writer->stringBuilder().append(", "_s);
+        if (i == arrayIndexOffset)
+            visitArrayIndexArgument(writer, arguments[i]);
+        else
+            writer->visit(arguments[i]);
+    }
+    writer->stringBuilder().append(", level(0)"_s);
+    for (unsigned i = depthReferenceOffset + 1; i < arguments.size(); ++i) {
+        writer->stringBuilder().append(", "_s);
+        writer->visit(arguments[i]);
+    }
+    writer->stringBuilder().append(')');
 }
 
 static void emitTextureSampleGrad(FunctionDefinitionWriter* writer, AST::CallExpression& call)
@@ -1913,7 +2637,10 @@ static void emitTextureSampleGrad(FunctionDefinitionWriter* writer, AST::CallExp
     for (unsigned i = 1; i < gradientIndex; ++i) {
         if (i != 1)
             writer->stringBuilder().append(", "_s);
-        writer->visit(call.arguments()[i]);
+        if (i == 3)
+            visitArrayIndexArgument(writer, call.arguments()[i]);
+        else
+            writer->visit(call.arguments()[i]);
     }
     writer->stringBuilder().append(", "_s, gradientFunction, '(');
     writer->visit(call.arguments()[gradientIndex]);
@@ -1979,7 +2706,10 @@ static void emitTextureSampleLevel(FunctionDefinitionWriter* writer, AST::CallEx
     for (unsigned i = 1; i < levelIndex; ++i) {
         if (i != 1)
             writer->stringBuilder().append(',');
-        writer->visit(call.arguments()[i]);
+        if (i == 3)
+            visitArrayIndexArgument(writer, call.arguments()[i]);
+        else
+            writer->visit(call.arguments()[i]);
     }
     if (!is1d) {
         writer->stringBuilder().append(", level("_s);
@@ -1991,6 +2721,32 @@ static void emitTextureSampleLevel(FunctionDefinitionWriter* writer, AST::CallEx
         writer->visit(call.arguments()[i]);
     }
     writer->stringBuilder().append(')');
+}
+
+// Emits the __wgslTextureSampleBiasWithOffset overload for this texture and returns whether there is
+// one; WGSL only allows an offset on the 2d, 2d-array and 3d overloads.
+static bool emitTextureSampleBiasWithOffsetHelper(FunctionDefinitionWriter* writer, Types::Texture::Kind kind)
+{
+    auto& helperGenerator = writer->helperGenerator();
+    switch (kind) {
+    case Types::Texture::Kind::Texture2d:
+        if (!std::exchange(helperGenerator.didEmitTextureSampleBiasWithOffset2d, true))
+            helperGenerator.emitTextureSampleBiasWithOffset2d();
+        return true;
+    case Types::Texture::Kind::Texture2dArray:
+        if (!std::exchange(helperGenerator.didEmitTextureSampleBiasWithOffset2dArray, true))
+            helperGenerator.emitTextureSampleBiasWithOffset2dArray();
+        return true;
+    case Types::Texture::Kind::Texture3d:
+        if (!std::exchange(helperGenerator.didEmitTextureSampleBiasWithOffset3d, true))
+            helperGenerator.emitTextureSampleBiasWithOffset3d();
+        return true;
+    case Types::Texture::Kind::Texture1d:
+    case Types::Texture::Kind::TextureCube:
+    case Types::Texture::Kind::TextureCubeArray:
+    case Types::Texture::Kind::TextureMultisampled2d:
+        return false;
+    }
 }
 
 static void emitTextureSampleBias(FunctionDefinitionWriter* writer, AST::CallExpression& call)
@@ -2012,19 +2768,51 @@ static void emitTextureSampleBias(FunctionDefinitionWriter* writer, AST::CallExp
     }
 
     unsigned biasIndex = isArray ? 4 : 3;
-    writer->visit(texture);
-    writer->stringBuilder().append(".sample("_s);
+
+    // Passed as template parameters because sample() needs a compile-time constant offset, which is
+    // what keeps a hardware fast path available. WGSL requires the offset to be a const-expression.
+    OptionalConstantValue offset;
+    if (call.arguments().size() > biasIndex + 1)
+        offset = call.arguments()[biasIndex + 1].constantValue();
+    bool useHelper = offset && offset->isVector() && emitTextureSampleBiasWithOffsetHelper(writer, textureType.kind);
+
+    if (useHelper) {
+        writer->stringBuilder().append("__wgslTextureSampleBiasWithOffset<"_s);
+        for (unsigned i = 0; i < offset->upperBound(); ++i) {
+            if (i)
+                writer->stringBuilder().append(", "_s);
+            writer->stringBuilder().append((*offset)[i].integerValue());
+        }
+        writer->stringBuilder().append(">("_s);
+        writer->visit(texture);
+        writer->stringBuilder().append(", "_s);
+    } else {
+        writer->visit(texture);
+        writer->stringBuilder().append(".sample("_s);
+    }
+
+    // The sampler, the coordinates and the array index are spelled the same either way.
     for (unsigned i = 1; i < biasIndex; ++i) {
         if (i != 1)
             writer->stringBuilder().append(", "_s);
-        writer->visit(call.arguments()[i]);
+        if (i == 3)
+            visitArrayIndexArgument(writer, call.arguments()[i]);
+        else
+            writer->visit(call.arguments()[i]);
     }
-    writer->stringBuilder().append(", bias("_s);
+
+    writer->stringBuilder().append(useHelper ? ", clamp("_s : ", bias(clamp("_s);
     writer->visit(call.arguments()[biasIndex]);
-    writer->stringBuilder().append(')');
-    for (unsigned i = biasIndex + 1; i < call.arguments().size(); ++i) {
-        writer->stringBuilder().append(", "_s);
-        writer->visit(call.arguments()[i]);
+    // https://www.w3.org/TR/WGSL/#texturesamplebias : the bias must be between -16.0 and 15.99.
+    // Metal applies the bias as given, so the clamp has to be spelled out here.
+    writer->stringBuilder().append(useHelper ? ", -16.0f, 15.99f)"_s : ", -16.0f, 15.99f))"_s);
+
+    // The helper already has the offset as a template parameter.
+    if (!useHelper) {
+        for (unsigned i = biasIndex + 1; i < call.arguments().size(); ++i) {
+            writer->stringBuilder().append(", "_s);
+            writer->visit(call.arguments()[i]);
+        }
     }
     writer->stringBuilder().append(')');
 }
@@ -2215,7 +3003,7 @@ static void emitAtomicExchange(FunctionDefinitionWriter* writer, AST::CallExpres
     atomicFunction("atomic_exchange_explicit"_s, writer, call);
 }
 
-[[noreturn]] static void NODELETE emitArrayLength(FunctionDefinitionWriter*, AST::CallExpression&)
+NODELETE [[noreturn]] static void emitArrayLength(FunctionDefinitionWriter*, AST::CallExpression&)
 {
     RELEASE_ASSERT_NOT_REACHED();
 }
@@ -2356,16 +3144,39 @@ static void emitUnpack4xU8(FunctionDefinitionWriter* writer, AST::CallExpression
 
 void FunctionDefinitionWriter::visit(const Type* type, AST::CallExpression& call)
 {
+    if (const auto* boundBV = m_shaderModule.bufferViewForBoundsSizeExpr(&call)) {
+        if (auto it = m_activeBufferViewBounds.find(boundBV); it != m_activeBufferViewBounds.end()) {
+            m_body.append(it->value, ".size"_s);
+            return;
+        }
+    }
+
     if (auto* target = dynamicDowncast<AST::ElaboratedTypeExpression>(call.target())) {
         if (target->base() == "bitcast"_s) {
             emitBitcast(this, call);
             return;
         }
+        if (call.isBufferViewCall()) {
+            const auto& pointer = std::get<Types::Pointer>(*call.inferredType());
+            auto addressSpace = serializeAddressSpace(pointer.addressSpace);
+            ASCIILiteral constQualifier = pointer.accessMode == AccessMode::Read ? "const "_s : ""_s;
+            m_body.append("reinterpret_cast<"_s, constQualifier, addressSpace, " __wgsl_may_alias<"_s);
+            visit(pointer.element, true);
+            m_body.append(">*>(reinterpret_cast<"_s, constQualifier, addressSpace, " uint8_t*>("_s);
+            visit(call.arguments()[0]);
+            m_body.append(") + ("_s);
+            if (auto it = m_activeBufferViewBounds.find(&call); it != m_activeBufferViewBounds.end())
+                m_body.append(it->value, ".offset"_s);
+            else
+                visit(call.arguments().last());
+            m_body.append("))"_s);
+            return;
+        }
     }
 
-    auto isArray = is<AST::ArrayTypeExpression>(call.target());
-    auto isStruct = !isArray && std::holds_alternative<Types::Struct>(*call.target().inferredType());
-    if (call.isConstructor() && (isArray || isStruct)) {
+    auto isArray = call.isConstructor() && std::holds_alternative<Types::Array>(*type);
+    auto isStruct = call.isConstructor() && !isArray && std::holds_alternative<Types::Struct>(*call.target().inferredType());
+    if (isArray || isStruct) {
         visit(type);
         m_body.append('(');
         const Type* arrayElementType = nullptr;
@@ -2428,7 +3239,7 @@ void FunctionDefinitionWriter::visit(const Type* type, AST::CallExpression& call
             { "textureSample"_s, emitTextureSample },
             { "textureSampleBias"_s, emitTextureSampleBias },
             { "textureSampleCompare"_s, emitTextureSampleCompare },
-            { "textureSampleCompareLevel"_s, emitTextureSampleCompare },
+            { "textureSampleCompareLevel"_s, emitTextureSampleCompareLevel },
             { "textureSampleGrad"_s, emitTextureSampleGrad },
             { "textureSampleLevel"_s, emitTextureSampleLevel },
             { "textureStore"_s, emitTextureStore },
@@ -2541,8 +3352,61 @@ void FunctionDefinitionWriter::visit(const Type* type, AST::CallExpression& call
                 visit(type);
         } else if (auto mappedName = mappedNames.get(targetName))
             m_body.append(mappedName(m_helperGenerator, call));
-        else
+        else {
+            if (!call.arguments().isEmpty()) {
+                if (targetName == "__pack"_s)
+                    usePackingHelper(PackingHelper::Pack, call.arguments()[0].inferredType());
+                else if (targetName == "__unpack"_s)
+                    usePackingHelper(PackingHelper::Unpack, call.arguments()[0].inferredType());
+            }
+            if (const auto* bindings = m_shaderModule.boundBufferViewsForCall(&call); bindings && !bindings->isEmpty()) {
+                unsigned maxArgIndex = 0;
+                for (const auto& binding : *bindings)
+                    maxArgIndex = std::max(maxArgIndex, binding.argumentIndex);
+                Vector<const AST::CallExpression*> newlyBound;
+                Vector<String> boundArgNames(maxArgIndex + 1);
+                m_body.append("({ "_s);
+                for (unsigned i = 0; i <= maxArgIndex && i < call.arguments().size(); ++i) {
+                    const ShaderModule::BufferViewBoundsBinding* argBinding = nullptr;
+                    for (const auto& binding : *bindings) {
+                        if (binding.argumentIndex == i) {
+                            argBinding = &binding;
+                            break;
+                        }
+                    }
+                    if (argBinding) {
+                        if (!m_activeBufferViewBounds.contains(argBinding->bufferViewCall)) {
+                            String bvName = makeString("__wgslBV"_s, m_bufferViewBindingCounter++);
+                            m_body.append("__wgsl_bv_bounds "_s, bvName, " = "_s);
+                            visit(*argBinding->boundsExpr);
+                            m_body.append("; "_s);
+                            m_activeBufferViewBounds.add(argBinding->bufferViewCall, bvName);
+                            newlyBound.append(argBinding->bufferViewCall);
+                        }
+                    } else if (i < maxArgIndex) {
+                        String argName = makeString("__wgslArg"_s, m_bufferViewBindingCounter++);
+                        m_body.append("auto "_s, argName, " = "_s);
+                        visit(call.arguments()[i]);
+                        m_body.append("; "_s);
+                        borrow(boundArgNames)[i] = WTF::move(argName);
+                    }
+                }
+                m_body.append(targetName, '(');
+                for (unsigned i = 0; i < call.arguments().size(); ++i) {
+                    if (i)
+                        m_body.append(", "_s);
+                    if (i < boundArgNames.size() && !boundArgNames[i].isEmpty())
+                        m_body.append(borrow(boundArgNames)[i]);
+                    else
+                        visit(call.arguments()[i]);
+                }
+                m_body.append("); })"_s);
+                for (const auto* bv : borrow(newlyBound))
+                    m_activeBufferViewBounds.remove(bv);
+                return;
+            }
             m_body.append(targetName);
+        }
         visitArguments(this, call);
         return;
     }
@@ -2558,6 +3422,27 @@ void FunctionDefinitionWriter::visit(const Type* type, AST::CallExpression& call
 
 void FunctionDefinitionWriter::visit(AST::UnaryExpression& unary)
 {
+    // `-x` on a signed integer must wrap rather than be assumed not to overflow.
+    if (unary.operation() == AST::UnaryOperation::Negate && isSignedIntegerArithmeticType(unary.inferredType())) {
+        if (!std::exchange(m_helperGenerator.didEmitNegateInt, true))
+            m_helperGenerator.emitNegateInt();
+        m_body.append("__wgslNegateInt("_s);
+        visit(unary.expression());
+        m_body.append(')');
+        return;
+    }
+
+    if (unary.operation() == AST::UnaryOperation::AddressOf && m_shaderModule.usesBufferView()) {
+        if (auto* ptr = unary.inferredType() ? std::get_if<Types::Pointer>(unary.inferredType()) : nullptr; ptr && isBufferViewAddressSpace(ptr->addressSpace) && !std::holds_alternative<Types::Atomic>(*ptr->element)) {
+            m_body.append("reinterpret_cast<"_s);
+            visit(unary.inferredType());
+            m_body.append(">(&("_s);
+            visit(unary.expression());
+            m_body.append("))"_s);
+            return;
+        }
+    }
+
     m_body.append('(');
     switch (unary.operation()) {
     case AST::UnaryOperation::Complement:
@@ -2580,13 +3465,16 @@ void FunctionDefinitionWriter::visit(AST::UnaryExpression& unary)
     m_body.append(')');
 }
 
-void FunctionDefinitionWriter::serializeBinaryExpression(AST::Expression& lhs, AST::BinaryOperation operation, AST::Expression& rhs)
+template<typename EmitLhs, typename EmitRhs>
+void FunctionDefinitionWriter::serializeBinaryOperation(const Type* lhsType, EmitLhs&& emitLhs, AST::BinaryOperation operation, const Type* rhsType, EmitRhs&& emitRhs)
 {
     bool isDiv = operation == AST::BinaryOperation::Divide;
     bool isMod = !isDiv && operation == AST::BinaryOperation::Modulo;
 
     if (isDiv || isMod) {
-        auto* rightType = rhs.inferredType();
+        auto* rightType = rhsType;
+        if (auto* reference = std::get_if<Types::Reference>(rightType))
+            rightType = reference->element;
         if (auto* vectorType = std::get_if<Types::Vector>(rightType))
             rightType = vectorType->element;
 
@@ -2601,16 +3489,52 @@ void FunctionDefinitionWriter::serializeBinaryExpression(AST::Expression& lhs, A
 
         if (!helperFunction.isNull()) {
             m_body.append(helperFunction, '(');
-            visit(lhs);
+            emitLhs();
             m_body.append(", "_s);
-            visit(rhs);
+            emitRhs();
+            m_body.append(')');
+            return;
+        }
+    }
+
+    // `+`, `-` and `*` on signed integers must wrap rather than be assumed not
+    // to overflow. Both operands are checked because WGSL only declares these
+    // operators over matching element types, so a matrix operand (whose element
+    // type is always floating point) never reaches the helpers.
+    if (isSignedIntegerArithmeticType(lhsType) && isSignedIntegerArithmeticType(rhsType)) {
+        ASCIILiteral helperFunction;
+        switch (operation) {
+        case AST::BinaryOperation::Add:
+            if (!std::exchange(m_helperGenerator.didEmitAddInt, true))
+                m_helperGenerator.emitAddInt();
+            helperFunction = "__wgslAddInt"_s;
+            break;
+        case AST::BinaryOperation::Subtract:
+            if (!std::exchange(m_helperGenerator.didEmitSubInt, true))
+                m_helperGenerator.emitSubInt();
+            helperFunction = "__wgslSubInt"_s;
+            break;
+        case AST::BinaryOperation::Multiply:
+            if (!std::exchange(m_helperGenerator.didEmitMulInt, true))
+                m_helperGenerator.emitMulInt();
+            helperFunction = "__wgslMulInt"_s;
+            break;
+        default:
+            break;
+        }
+
+        if (!helperFunction.isNull()) {
+            m_body.append(helperFunction, '(');
+            emitLhs();
+            m_body.append(", "_s);
+            emitRhs();
             m_body.append(')');
             return;
         }
     }
 
     m_body.append('(');
-    visit(lhs);
+    emitLhs();
     switch (operation) {
     case AST::BinaryOperation::Add:
         m_body.append(" + "_s);
@@ -2670,8 +3594,22 @@ void FunctionDefinitionWriter::serializeBinaryExpression(AST::Expression& lhs, A
         m_body.append(" || "_s);
         break;
     }
-    visit(rhs);
+    emitRhs();
     m_body.append(')');
+}
+
+void FunctionDefinitionWriter::serializeBinaryExpression(AST::Expression& lhs, AST::BinaryOperation operation, AST::Expression& rhs)
+{
+    serializeBinaryOperation(
+        lhs.inferredType(),
+        [&] {
+            visit(lhs);
+        },
+        operation,
+        rhs.inferredType(),
+        [&] {
+            visit(rhs);
+        });
 }
 
 void FunctionDefinitionWriter::visit(AST::BinaryExpression& binary)
@@ -2685,27 +3623,180 @@ void FunctionDefinitionWriter::visit(AST::PointerDereferenceExpression& pointerD
     visit(pointerDereference.target());
     m_body.append(')');
 }
+
+static ASCIILiteral swizzleComponentName(unsigned index)
+{
+    switch (index) {
+    case 0:
+        return "x"_s;
+    case 1:
+        return "y"_s;
+    case 2:
+        return "z"_s;
+    case 3:
+        return "w"_s;
+    default:
+        RELEASE_ASSERT_NOT_REACHED();
+    }
+}
+
+static AST::Expression* unwrapSwizzleBase(AST::Expression& expr, bool unwrapUnpackCall)
+{
+    AST::Expression* current = &expr;
+    while (true) {
+        if (auto* identity = dynamicDowncast<AST::IdentityExpression>(*current)) {
+            current = &identity->expression();
+            continue;
+        }
+        if (unwrapUnpackCall) {
+            if (auto* call = dynamicDowncast<AST::CallExpression>(*current)) {
+                if (auto* target = dynamicDowncast<AST::IdentifierExpression>(call->target()); target && target->identifier() == "__unpack"_s) {
+                    current = &call->arguments()[0];
+                    continue;
+                }
+            }
+        }
+        break;
+    }
+    return current;
+}
+
+static AST::Expression* resolveVectorSwizzle(AST::Expression& expr, Vector<unsigned, 4>& outComponents, bool unwrapUnpackCall = false)
+{
+    AST::Expression* current = unwrapSwizzleBase(expr, unwrapUnpackCall);
+    auto* fieldAccess = dynamicDowncast<AST::FieldAccessExpression>(*current);
+    if (!fieldAccess)
+        return nullptr;
+
+    auto* baseType = fieldAccess->base().inferredType();
+    if (!baseType)
+        return nullptr;
+    if (auto* ref = std::get_if<Types::Reference>(baseType))
+        baseType = ref->element;
+    else if (auto* ptr = std::get_if<Types::Pointer>(baseType))
+        baseType = ptr->element;
+    if (!std::holds_alternative<Types::Vector>(*baseType))
+        return nullptr;
+
+    Vector<unsigned, 4> currentSwizzle;
+    for (unsigned i = 0; i < fieldAccess->fieldName().id().length(); ++i) {
+        auto idx = AST::vectorSwizzleComponentIndex(fieldAccess->fieldName().id()[i]);
+        if (!idx)
+            return nullptr;
+        currentSwizzle.append(*idx);
+    }
+
+    Vector<unsigned, 4> parentComponents;
+    if (auto* root = resolveVectorSwizzle(fieldAccess->base(), parentComponents, unwrapUnpackCall)) {
+        outComponents.clear();
+        for (auto idx : currentSwizzle)
+            outComponents.append(borrow(parentComponents)[idx]);
+        return root;
+    }
+
+    outComponents = WTF::move(currentSwizzle);
+    return unwrapSwizzleBase(fieldAccess->base(), unwrapUnpackCall);
+}
+
 void FunctionDefinitionWriter::visit(AST::IndexAccessExpression& access)
 {
+    Vector<unsigned, 4> swizzleComponents;
+    if (auto* swizzleRoot = resolveVectorSwizzle(access.base(), swizzleComponents, true)) {
+        auto* rootType = swizzleRoot->inferredType();
+        bool isPointer = rootType && std::holds_alternative<Types::Pointer>(*rootType);
+        if (isPointer)
+            m_body.append("(*("_s);
+        visit(*swizzleRoot);
+        if (isPointer)
+            m_body.append("))"_s);
+        m_body.append("[array<unsigned, "_s, swizzleComponents.size(), ">{ "_s);
+        for (size_t i = 0; i < swizzleComponents.size(); ++i) {
+            if (i)
+                m_body.append(", "_s);
+            m_body.append(borrow(swizzleComponents)[i], "u"_s);
+        }
+        m_body.append(" }["_s);
+        visit(access.index());
+        m_body.append("]]"_s);
+        return;
+    }
+
     auto* baseType = access.base().inferredType();
     bool isPointer = std::holds_alternative<Types::Pointer>(*baseType);
 
     bool isPackedMatrix = false;
+    bool needsAliasRef = false;
     {
         const Type* elementType = nullptr;
+        auto isBufferViewExpr = [](AST::Expression& expr) {
+            AST::Expression* cur = &expr;
+            while (true) {
+                if (auto* id = dynamicDowncast<AST::IdentityExpression>(*cur)) {
+                    cur = &id->expression();
+                    continue;
+                }
+                if (auto* unary = dynamicDowncast<AST::UnaryExpression>(*cur)) {
+                    cur = &unary->expression();
+                    continue;
+                }
+                if (auto* deref = dynamicDowncast<AST::PointerDereferenceExpression>(*cur)) {
+                    cur = &deref->target();
+                    continue;
+                }
+                if (auto* field = dynamicDowncast<AST::FieldAccessExpression>(*cur)) {
+                    cur = &field->base();
+                    continue;
+                }
+                if (auto* index = dynamicDowncast<AST::IndexAccessExpression>(*cur)) {
+                    cur = &index->base();
+                    continue;
+                }
+                break;
+            }
+            if (auto* call = dynamicDowncast<AST::CallExpression>(*cur))
+                return call->isBufferViewCall();
+            if (auto* ptr = std::get_if<Types::Pointer>(cur->inferredType()))
+                return ptr->addressSpace == AddressSpace::Workgroup && ptr->element->containsRuntimeArray();
+            return false;
+        };
+        bool fromBufferView = m_shaderModule.usesBufferView() && isBufferViewExpr(access.base());
+        bool isPackedWorkgroup = m_shaderModule.usesBufferView() || fromBufferView;
         if (auto* ref = std::get_if<Types::Reference>(baseType)) {
-            if (ref->addressSpace == AddressSpace::Storage || ref->addressSpace == AddressSpace::Uniform)
+            if (ref->addressSpace == AddressSpace::Storage || ref->addressSpace == AddressSpace::Uniform || ref->addressSpace == AddressSpace::Immediate || (ref->addressSpace == AddressSpace::Workgroup && isPackedWorkgroup && ref->element->isHostShareable()))
                 elementType = ref->element;
         } else if (auto* ptr = std::get_if<Types::Pointer>(baseType)) {
-            if (ptr->addressSpace == AddressSpace::Storage || ptr->addressSpace == AddressSpace::Uniform)
+            if (ptr->addressSpace == AddressSpace::Storage || ptr->addressSpace == AddressSpace::Uniform || ptr->addressSpace == AddressSpace::Immediate || (ptr->addressSpace == AddressSpace::Workgroup && isPackedWorkgroup && ptr->element->isHostShareable()))
                 elementType = ptr->element;
         }
         if (elementType) {
             if (auto* matrix = std::get_if<Types::Matrix>(elementType))
                 isPackedMatrix = matrix->rows == 3;
         }
+        const Type* rawBaseElement = baseType;
+        if (auto* ref = std::get_if<Types::Reference>(baseType))
+            rawBaseElement = ref->element;
+        else if (auto* ptr = std::get_if<Types::Pointer>(baseType))
+            rawBaseElement = ptr->element;
+        if (m_shaderModule.usesBufferView() && rawBaseElement && std::holds_alternative<Types::Array>(*rawBaseElement)) {
+            if (auto* accessRef = access.inferredType() ? std::get_if<Types::Reference>(access.inferredType()) : nullptr) {
+                if (isBufferViewAddressSpace(accessRef->addressSpace) && !std::holds_alternative<Types::Atomic>(*accessRef->element))
+                    needsAliasRef = true;
+            }
+        }
     }
 
+    const auto* bvBinding = m_shaderModule.boundBufferViewForIndexAccess(&access);
+    bool emitBoundScope = bvBinding && !m_activeBufferViewBounds.contains(bvBinding->bufferViewCall);
+    if (emitBoundScope) {
+        String bvName = makeString("__wgslBV"_s, m_bufferViewBindingCounter++);
+        m_body.append("(*({ __wgsl_bv_bounds "_s, bvName, " = "_s);
+        visit(*bvBinding->boundsExpr);
+        m_body.append("; &("_s);
+        m_activeBufferViewBounds.add(bvBinding->bufferViewCall, bvName);
+    }
+
+    if (needsAliasRef)
+        m_body.append("__wgslAliasRef("_s);
     if (isPointer)
         m_body.append("(*("_s);
     visit(access.base());
@@ -2716,6 +3807,13 @@ void FunctionDefinitionWriter::visit(AST::IndexAccessExpression& access)
     m_body.append('[');
     visit(access.index());
     m_body.append(']');
+    if (needsAliasRef)
+        m_body.append(')');
+
+    if (emitBoundScope) {
+        m_activeBufferViewBounds.remove(bvBinding->bufferViewCall);
+        m_body.append("); }))"_s);
+    }
 }
 
 void FunctionDefinitionWriter::visit(AST::IdentifierExpression& identifier)
@@ -2732,6 +3830,19 @@ void FunctionDefinitionWriter::visit(AST::IdentifierExpression& identifier)
 
 void FunctionDefinitionWriter::visit(AST::FieldAccessExpression& access)
 {
+    Vector<unsigned, 4> swizzleComponents;
+    if (auto* swizzleRoot = resolveVectorSwizzle(access, swizzleComponents, false)) {
+        visit(*swizzleRoot);
+        auto* baseType = swizzleRoot->inferredType();
+        if (baseType && std::holds_alternative<Types::Pointer>(*baseType))
+            m_body.append("->"_s);
+        else
+            m_body.append('.');
+        for (auto comp : swizzleComponents)
+            m_body.append(swizzleComponentName(comp));
+        return;
+    }
+
     visit(access.base());
     auto* baseType = access.base().inferredType();
     if (baseType && std::holds_alternative<Types::Pointer>(*baseType))
@@ -2787,11 +3898,131 @@ void FunctionDefinitionWriter::visit(AST::Statement& statement)
     AST::Visitor::visit(statement);
 }
 
+static bool typeHasPadding(const Type* type)
+{
+    if (!type)
+        return false;
+    if (auto* structType = std::get_if<Types::Struct>(type)) {
+        auto& structDecl = structType->structure;
+        AST::Structure& layoutStruct = structDecl.original() ? *structDecl.original() : structDecl;
+        unsigned expectedOffset = 0;
+        for (auto& member : layoutStruct.members()) {
+            const Type* memberType = member.type().inferredType();
+            if (member.offset() != expectedOffset || typeHasPadding(memberType))
+                return true;
+            expectedOffset = member.offset() + memberType->size();
+        }
+        return expectedOffset != layoutStruct.size();
+    }
+    if (auto* arrayType = std::get_if<Types::Array>(type)) {
+        if (!arrayType->isCreationFixed())
+            return false;
+        if (arrayType->stride() != arrayType->element->size())
+            return true;
+        return typeHasPadding(arrayType->element);
+    }
+    if (auto* matrixType = std::get_if<Types::Matrix>(type))
+        return matrixType->rows == 3;
+    return false;
+}
+
+static bool isPackedVec3ElementTarget(AST::Expression& lhs, const Type* elementType)
+{
+    auto* vecType = std::get_if<Types::Vector>(elementType);
+    if (!vecType || vecType->size != 3)
+        return false;
+    AST::Expression* current = &lhs;
+    while (auto* id = dynamicDowncast<AST::IdentityExpression>(*current))
+        current = &id->expression();
+    auto* indexExpr = dynamicDowncast<AST::IndexAccessExpression>(*current);
+    if (!indexExpr)
+        return false;
+    const Type* baseType = indexExpr->base().inferredType();
+    if (auto* ref = std::get_if<Types::Reference>(baseType))
+        baseType = ref->element;
+    else if (auto* ptr = std::get_if<Types::Pointer>(baseType))
+        baseType = ptr->element;
+    return baseType && (std::holds_alternative<Types::Array>(*baseType) || std::holds_alternative<Types::Matrix>(*baseType));
+}
+
+static void emitPaddingSafeAssign(StringBuilder& body, const String& dstPath, const String& srcPath, const Type* type, unsigned depth = 0, bool isPackedVec3Element = false)
+{
+    if (auto* structType = std::get_if<Types::Struct>(type)) {
+        AST::Structure& layoutStruct = structType->structure.original() ? *structType->structure.original() : structType->structure;
+        for (auto& member : layoutStruct.members()) {
+            String memberName = member.name().id();
+            emitPaddingSafeAssign(body, makeString(dstPath, '.', memberName), makeString(srcPath, '.', memberName), member.type().inferredType(), depth + 1, false);
+        }
+        return;
+    }
+    if (auto* matrixType = std::get_if<Types::Matrix>(type); matrixType && matrixType->rows == 3) {
+        for (unsigned col = 0; col < matrixType->columns; ++col) {
+            body.append(dstPath, ".columns["_s, col, "].x = "_s, srcPath, ".columns["_s, col, "].x; "_s);
+            body.append(dstPath, ".columns["_s, col, "].y = "_s, srcPath, ".columns["_s, col, "].y; "_s);
+            body.append(dstPath, ".columns["_s, col, "].z = "_s, srcPath, ".columns["_s, col, "].z; "_s);
+        }
+        return;
+    }
+    if (auto* arrayType = std::get_if<Types::Array>(type); arrayType && arrayType->isCreationFixed() && typeHasPadding(type)) {
+        unsigned count = std::get<unsigned>(arrayType->size);
+        String idxVar = makeString("__padIdx"_s, depth);
+        bool elemIsPackedVec3 = false;
+        if (auto* vecType = std::get_if<Types::Vector>(arrayType->element))
+            elemIsPackedVec3 = vecType->size == 3;
+        body.append("for (unsigned "_s, idxVar, " = 0u; "_s, idxVar, " < "_s, count, "u; ++"_s, idxVar, ") { "_s);
+        emitPaddingSafeAssign(body, makeString(dstPath, '[', idxVar, ']'), makeString(srcPath, '[', idxVar, ']'), arrayType->element, depth + 1, elemIsPackedVec3);
+        body.append(" } "_s);
+        return;
+    }
+    if (isPackedVec3Element) {
+        body.append(dstPath, ".x = "_s, srcPath, ".x; "_s);
+        body.append(dstPath, ".y = "_s, srcPath, ".y; "_s);
+        body.append(dstPath, ".z = "_s, srcPath, ".z; "_s);
+        return;
+    }
+    body.append(dstPath, " = "_s, srcPath, "; "_s);
+}
+
 void FunctionDefinitionWriter::visit(AST::AssignmentStatement& assignment)
 {
+    Vector<unsigned, 4> swizzleComponents;
+    if (auto* swizzleRoot = resolveVectorSwizzle(assignment.lhs(), swizzleComponents, true); swizzleRoot && swizzleComponents.size() > 1) {
+        const auto* lhsElementType = assignment.lhs().inferredType();
+        if (auto* reference = std::get_if<Types::Reference>(lhsElementType))
+            lhsElementType = reference->element;
+        auto* rootType = swizzleRoot->inferredType();
+        bool isPointer = rootType && std::holds_alternative<Types::Pointer>(*rootType);
+
+        m_body.append(isPointer ? "{ auto __wgslSwizzleTarget = ("_s : "{ auto __wgslSwizzleTarget = &("_s);
+        visit(*swizzleRoot);
+        m_body.append("); "_s);
+        visit(lhsElementType);
+        m_body.append(" __wgslSwizzleRhs = "_s);
+        visit(lhsElementType, assignment.rhs());
+        for (size_t i = 0; i < swizzleComponents.size(); ++i)
+            m_body.append("; (*__wgslSwizzleTarget)."_s, swizzleComponentName(swizzleComponents[i]), " = __wgslSwizzleRhs["_s, i, "]"_s);
+        m_body.append("; }"_s);
+        return;
+    }
+
+    const auto* assignmentType = assignment.lhs().inferredType();
+    if (assignmentType) {
+        const auto& reference = std::get<Types::Reference>(*assignmentType);
+        bool packedVec3Target = isPackedVec3ElementTarget(assignment.lhs(), reference.element);
+        if (m_shaderModule.usesBufferView() && (reference.addressSpace == AddressSpace::Storage || reference.addressSpace == AddressSpace::Workgroup) && (typeHasPadding(reference.element) || packedVec3Target)) {
+            m_body.append("{ auto __wgslAssignDst = &("_s);
+            visit(assignment.lhs());
+            m_body.append("); auto __wgslAssignSrc = ("_s);
+            visit(reference.element, assignment.rhs());
+            m_body.append("); "_s);
+            emitPaddingSafeAssign(m_body, "(*__wgslAssignDst)"_s, "__wgslAssignSrc"_s, reference.element, 0, packedVec3Target);
+            m_body.append("}"_s);
+            return;
+        }
+    }
+
     visit(assignment.lhs());
     m_body.append(" = "_s);
-    const auto* assignmentType = assignment.lhs().inferredType();
     if (!assignmentType) {
         visit(assignment.rhs());
         return;
@@ -2808,6 +4039,65 @@ void FunctionDefinitionWriter::visit(AST::CallStatement& statement)
 
 void FunctionDefinitionWriter::visit(AST::CompoundAssignmentStatement& statement)
 {
+    Vector<unsigned, 4> swizzleComponents;
+    AST::Expression* rawLhs = &statement.leftExpression();
+    while (auto* id = dynamicDowncast<AST::IdentityExpression>(*rawLhs))
+        rawLhs = &id->expression();
+    auto* directFieldAccess = dynamicDowncast<AST::FieldAccessExpression>(*rawLhs);
+    if (auto* swizzleRoot = resolveVectorSwizzle(statement.leftExpression(), swizzleComponents, true); swizzleRoot && (swizzleComponents.size() > 1 || !directFieldAccess || &directFieldAccess->base() != swizzleRoot)) {
+        const auto* leftElementType = statement.leftExpression().inferredType();
+        if (auto* reference = std::get_if<Types::Reference>(leftElementType))
+            leftElementType = reference->element;
+        const auto* rhsType = statement.rightExpression().inferredType();
+        if (auto* rhsRef = std::get_if<Types::Reference>(rhsType))
+            rhsType = rhsRef->element;
+        auto* rootType = swizzleRoot->inferredType();
+        bool isPointer = rootType && std::holds_alternative<Types::Pointer>(*rootType);
+
+        m_body.append(isPointer ? "{ auto __wgslSwizzleTarget = ("_s : "{ auto __wgslSwizzleTarget = &("_s);
+        visit(*swizzleRoot);
+        m_body.append("); "_s);
+        visit(leftElementType);
+        m_body.append(" __wgslSwizzleLhs = "_s);
+        if (swizzleComponents.size() == 1)
+            m_body.append("(*__wgslSwizzleTarget)."_s, swizzleComponentName(swizzleComponents[0]));
+        else {
+            visit(leftElementType);
+            m_body.append('(');
+            for (size_t i = 0; i < swizzleComponents.size(); ++i) {
+                if (i)
+                    m_body.append(", "_s);
+                m_body.append("(*__wgslSwizzleTarget)."_s, swizzleComponentName(swizzleComponents[i]));
+            }
+            m_body.append(')');
+        }
+        m_body.append("; "_s);
+        visit(rhsType);
+        m_body.append(" __wgslSwizzleRhs = "_s);
+        visit(rhsType, statement.rightExpression());
+        m_body.append("; "_s);
+        visit(leftElementType);
+        m_body.append(" __wgslSwizzleRes = "_s);
+        serializeBinaryOperation(
+            leftElementType,
+            [&] {
+                m_body.append("__wgslSwizzleLhs"_s);
+            },
+            statement.operation(),
+            rhsType,
+            [&] {
+                m_body.append("__wgslSwizzleRhs"_s);
+            });
+        if (swizzleComponents.size() == 1)
+            m_body.append("; (*__wgslSwizzleTarget)."_s, swizzleComponentName(swizzleComponents[0]), " = __wgslSwizzleRes"_s);
+        else {
+            for (size_t i = 0; i < swizzleComponents.size(); ++i)
+                m_body.append("; (*__wgslSwizzleTarget)."_s, swizzleComponentName(swizzleComponents[i]), " = __wgslSwizzleRes["_s, i, "]"_s);
+        }
+        m_body.append("; }"_s);
+        return;
+    }
+
     bool serialized = false;
     bool needsPack = false;
     auto* leftExpression = &statement.leftExpression();
@@ -2876,13 +4166,19 @@ void FunctionDefinitionWriter::visitStatements(AST::Statement::List& statements)
 
 void FunctionDefinitionWriter::visit(AST::DecrementIncrementStatement& statement)
 {
+    // `x++` / `x--` on a signed integer must wrap, for the same reason `x + 1`
+    // and `x - 1` must. Performing the arithmetic in the unsigned domain carries
+    // no overflow assumption, and the compound assignment form keeps the
+    // reference evaluated exactly once, as WGSL requires.
+    bool wraps = isSignedIntegerArithmeticType(statement.expression().inferredType());
+
     visit(statement.expression());
     switch (statement.operation()) {
     case AST::DecrementIncrementStatement::Operation::Increment:
-        m_body.append("++"_s);
+        m_body.append(wraps ? " += 1u"_s : "++"_s);
         break;
     case AST::DecrementIncrementStatement::Operation::Decrement:
-        m_body.append("--"_s);
+        m_body.append(wraps ? " -= 1u"_s : "--"_s);
         break;
     }
 }
@@ -2970,7 +4266,7 @@ void FunctionDefinitionWriter::visit(AST::ForStatement& statement)
     if (statement.isInternallyGenerated())
         m_body.append("for ("_s);
     else
-        m_body.append("{ " DECLARE_FORWARD_PROGRESS " for ("_s);
+        m_body.append("{ "_s, declareForwardProgress(), " for ("_s);
 
     if (auto* initializer = statement.maybeInitializer())
         visit(*initializer);
@@ -2988,7 +4284,7 @@ void FunctionDefinitionWriter::visit(AST::ForStatement& statement)
     if (statement.isInternallyGenerated())
         m_body.append(')');
     else
-        m_body.append(") { " CHECK_FORWARD_PROGRESS " "_s);
+        m_body.append(") { "_s, checkForwardProgress(), " "_s);
     visit(statement.body());
     if (!statement.isInternallyGenerated()) {
         m_body.append('}');
@@ -2998,7 +4294,7 @@ void FunctionDefinitionWriter::visit(AST::ForStatement& statement)
 
 void FunctionDefinitionWriter::visit(AST::LoopStatement& statement)
 {
-    m_body.append("{ " DECLARE_FORWARD_PROGRESS " while (true) { " CHECK_FORWARD_PROGRESS " \n"_s);
+    m_body.append("{ "_s, declareForwardProgress(), " while (true) { "_s, checkForwardProgress(), " \n"_s);
     {
         if (statement.containsSwitch())
             m_body.append("bool __continuing = false;\n"_s, m_indent);
@@ -3041,9 +4337,9 @@ void FunctionDefinitionWriter::visit(AST::Continuing& continuing)
 
 void FunctionDefinitionWriter::visit(AST::WhileStatement& statement)
 {
-    m_body.append("{ " DECLARE_FORWARD_PROGRESS " while ("_s);
+    m_body.append("{ "_s, declareForwardProgress(), " while ("_s);
     visit(statement.test());
-    m_body.append(") { " CHECK_FORWARD_PROGRESS " "_s);
+    m_body.append(") { "_s, checkForwardProgress(), " "_s);
     visit(statement.body());
     m_body.append('}');
     m_body.append('}');
@@ -3059,10 +4355,10 @@ void FunctionDefinitionWriter::visit(AST::SwitchStatement& statement)
         }
         if (isDefault)
             m_body.append('\n', m_indent, "default:"_s);
-        // rdar://154262212: the forward-progress workaround is only needed when
+        // rdar://154262212: the opaque-scope workaround is only needed when
         // shader validation is enabled; emit it selectively based on DeviceState.
         if (shaderValidationEnabled())
-            m_body.append("\n{ " DECLARE_FORWARD_PROGRESS "\n"_s);
+            m_body.append("\n{ " DECLARE_OPAQUE_SCOPE "\n"_s);
         else
             m_body.append(' ');
         visit(clause.body);
@@ -3258,6 +4554,9 @@ void FunctionDefinitionWriter::serializeConstant(const Type* type, ConstantValue
         [&](const Atomic&) {
             RELEASE_ASSERT_NOT_REACHED();
         },
+        [&](const Types::Buffer&) {
+            RELEASE_ASSERT_NOT_REACHED();
+        },
         [&](const TypeConstructor&) {
             RELEASE_ASSERT_NOT_REACHED();
         });
@@ -3269,8 +4568,11 @@ void emitMetalFunctions(StringBuilder& stringBuilder, ShaderModule& shaderModule
     functionDefinitionWriter.write();
 }
 
-#undef DECLARE_FORWARD_PROGRESS
-#undef CHECK_FORWARD_PROGRESS
+#undef DECLARE_FORWARD_PROGRESS_VOLATILE_ACCESS
+#undef CHECK_FORWARD_PROGRESS_VOLATILE_ACCESS
+#undef DECLARE_FORWARD_PROGRESS_VOLATILE_COUNTER
+#undef CHECK_FORWARD_PROGRESS_VOLATILE_COUNTER
+#undef DECLARE_OPAQUE_SCOPE
 
 } // namespace Metal
 } // namespace WGSL

@@ -55,10 +55,6 @@ struct BuiltinSourceMetadata {
     unsigned sourceLength { 0 };
     unsigned parametersStart { 0 };
     unsigned parameterCount { 0 };
-    unsigned lineCount { 0 };
-    unsigned endColumn { 0 };
-    unsigned offsetOfLastNewline { 0 };
-    unsigned positionBeforeLastNewlineLineStartOffset { 0 };
     int closeBraceOffsetFromEnd { 0 };
     bool isAsyncFunction { false };
     bool isInStrictContext { false };
@@ -80,18 +76,18 @@ SourceCode name##Source();
 #undef EXPOSE_BUILTIN_EXECUTABLES
 
     static SourceCode defaultConstructorSourceCode(ConstructorKind);
-    UnlinkedFunctionExecutable* createDefaultConstructor(ConstructorKind, const Identifier& name, NeedsClassFieldInitializer, PrivateBrandRequirement);
+    UnlinkedFunctionExecutable* createDefaultConstructor(ConstructorKind, UniquedStringImpl* name, NeedsClassFieldInitializer, PrivateBrandRequirement);
 
-    static UnlinkedFunctionExecutable* createExecutable(VM&, const SourceCode&, const Identifier&, ImplementationVisibility, ConstructorKind, ConstructAbility, InlineAttribute, NeedsClassFieldInitializer, PrivateBrandRequirement = PrivateBrandRequirement::None);
+    static UnlinkedFunctionExecutable* createExecutable(VM&, const SourceCode&, UniquedStringImpl* name, ImplementationVisibility, ConstructorKind, ConstructAbility, InlineAttribute, NeedsClassFieldInitializer, PrivateBrandRequirement = PrivateBrandRequirement::None);
 
     DECLARE_VISIT_AGGREGATE;
 
-    void NODELETE clear();
+    NODELETE void clear();
 
 private:
     VM& m_vm;
 
-    static UnlinkedFunctionExecutable* createExecutable(VM&, const SourceCode&, const BuiltinSourceMetadata&, const Identifier&, ImplementationVisibility, ConstructorKind, ConstructAbility, InlineAttribute, NeedsClassFieldInitializer, PrivateBrandRequirement);
+    static UnlinkedFunctionExecutable* createExecutable(VM&, const SourceCode&, const BuiltinSourceMetadata&, UniquedStringImpl* name, ImplementationVisibility, ConstructorKind, ConstructAbility, InlineAttribute, NeedsClassFieldInitializer, PrivateBrandRequirement);
 
     UnlinkedFunctionExecutable* createBuiltinExecutable(const SourceCode&, const BuiltinSourceMetadata&, const Identifier&, ImplementationVisibility, ConstructorKind, ConstructAbility, InlineAttribute);
 

@@ -47,7 +47,7 @@ struct _WPEInputMethodUnderline {
 /**
  * WPEInputMethodUnderline:
  *
- * Range of text in an preedit string to be shown underlined.
+ * Range of text in a preedit string to be shown underlined.
  */
 
 G_DEFINE_BOXED_TYPE(WPEInputMethodUnderline, wpe_input_method_underline, wpe_input_method_underline_copy, wpe_input_method_underline_free)
@@ -81,7 +81,7 @@ WPEInputMethodUnderline* wpe_input_method_underline_copy(WPEInputMethodUnderline
     g_return_val_if_fail(underline, nullptr);
 
     auto* copyUnderline = static_cast<WPEInputMethodUnderline*>(fastMalloc(sizeof(WPEInputMethodUnderline)));
-    new (copyUnderline) WPEInputMethodUnderline(underline->startOffset, underline->endOffset);
+    new (copyUnderline) WPEInputMethodUnderline(*underline);
     return copyUnderline;
 }
 
@@ -135,12 +135,12 @@ guint wpe_input_method_underline_get_end_offset(WPEInputMethodUnderline* underli
  */
 void wpe_input_method_underline_set_color(WPEInputMethodUnderline* underline, const WPEColor* color)
 {
-    if (!color) {
-        underline->color.red = color->red;
-        underline->color.green = color->green;
-        underline->color.blue = color->blue;
-        underline->color.alpha = color->alpha;
-    }
+    g_return_if_fail(underline);
+
+    if (!color)
+        return;
+
+    underline->color = *color;
 }
 
 /**
@@ -160,6 +160,7 @@ struct _WPEInputMethodContextPrivate {
     GWeakPtr<WPEView> view;
     WPEInputPurpose purpose;
     WPEInputHints hints;
+    WPEInputEnterKeyHint enterKeyHint;
 };
 
 WEBKIT_DEFINE_ABSTRACT_TYPE(WPEInputMethodContext, wpe_input_method_context, G_TYPE_OBJECT)
@@ -178,6 +179,7 @@ enum {
     PROP_VIEW,
     PROP_INPUT_PURPOSE,
     PROP_INPUT_HINTS,
+    PROP_ENTER_KEY_HINT,
     N_PROPERTIES
 };
 
@@ -198,6 +200,9 @@ static void wpeInputMethodContextSetProperty(GObject* object, guint propId, cons
     case PROP_INPUT_HINTS:
         wpe_input_method_context_set_input_hints(ime, static_cast<WPEInputHints>(g_value_get_flags(value)));
         break;
+    case PROP_ENTER_KEY_HINT:
+        wpe_input_method_context_set_enter_key_hint(ime, static_cast<WPEInputEnterKeyHint>(g_value_get_enum(value)));
+        break;
     default:
         G_OBJECT_WARN_INVALID_PROPERTY_ID(object, propId, paramSpec);
     }
@@ -217,6 +222,9 @@ static void wpeInputMethodContextGetProperty(GObject* object, guint propId, GVal
     case PROP_INPUT_HINTS:
         g_value_set_flags(value, wpe_input_method_context_get_input_hints(ime));
         break;
+    case PROP_ENTER_KEY_HINT:
+        g_value_set_enum(value, wpe_input_method_context_get_enter_key_hint(ime));
+        break;
     default:
         G_OBJECT_WARN_INVALID_PROPERTY_ID(object, propId, paramSpec);
     }
@@ -231,7 +239,7 @@ static void wpe_input_method_context_class_init(WPEInputMethodContextClass* klas
     /**
      * WPEInputMethodContext:view:
      *
-     * The #WPEView associated to the #WPEInputMethodContext
+     * The #WPEView associated with the #WPEInputMethodContext
      */
     sObjProperties[PROP_VIEW] =
         g_param_spec_object(
@@ -246,7 +254,7 @@ static void wpe_input_method_context_class_init(WPEInputMethodContextClass* klas
      * The purpose of the text field that the #WPEInputMethodContext is connected to.
      *
      * This property can be used by on-screen keyboards and other input
-     * methods to adjust their behaviour.
+     * methods to adjust their behavior.
      */
     sObjProperties[PROP_INPUT_PURPOSE] =
         g_param_spec_enum(
@@ -260,7 +268,7 @@ static void wpe_input_method_context_class_init(WPEInputMethodContextClass* klas
      * WPEInputMethodContext:input-hints:
      *
      * Additional hints that allow input methods to fine-tune
-     * their behaviour.
+     * their behavior.
      */
     sObjProperties[PROP_INPUT_HINTS] =
         g_param_spec_flags(
@@ -268,6 +276,25 @@ static void wpe_input_method_context_class_init(WPEInputMethodContextClass* klas
             nullptr, nullptr,
             WPE_TYPE_INPUT_HINTS,
             WPE_INPUT_HINT_NONE,
+            static_cast<GParamFlags>(G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS | G_PARAM_EXPLICIT_NOTIFY));
+
+    /**
+     * WPEInputMethodContext:enter-key-hint:
+     *
+     * The action of the enter key of the text field that the #WPEInputMethodContext
+     * is connected to.
+     *
+     * For example, this property can be used by on-screen keyboards to choose
+     * the label of the “Enter” key.
+     *
+     * Since: 2.56
+     */
+    sObjProperties[PROP_ENTER_KEY_HINT] =
+        g_param_spec_enum(
+            "enter-key-hint",
+            nullptr, nullptr,
+            WPE_TYPE_INPUT_ENTER_KEY_HINT,
+            WPE_INPUT_ENTER_KEY_HINT_UNSPECIFIED,
             static_cast<GParamFlags>(G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS | G_PARAM_EXPLICIT_NOTIFY));
 
     g_object_class_install_properties(objectClass, N_PROPERTIES, sObjProperties.data());
@@ -337,11 +364,18 @@ static void wpe_input_method_context_class_init(WPEInputMethodContextClass* klas
     /**
      * WPEInputMethodContext::delete-surrounding:
      * @context: the #WPEInputMethodContext on which the signal is emitted
-     * @offset: the character offset from the cursor position of the text to be deleted.
-     * @n_chars: the number of characters to be deleted
+     * @offset: the offset of the text to be deleted from the start of the selection, in UTF-16 code units
+     * @n_chars: the number of UTF-16 code units to be deleted
      *
      * Emitted when the input method wants to delete the context surrounding the cursor.
-     * If @offset is a negative value, it means a position before the cursor.
+     * If @offset is a negative value, it means a position before the start of the selection,
+     * or before the cursor if there is no selection. The text to be deleted can include
+     * part of the selection. If @n_chars is 0, nothing is deleted and the cursor is moved
+     * by @offset.
+     *
+     * Both @offset and @n_chars are counted in UTF-16 code units, not in characters:
+     * a character outside the Basic Multilingual Plane, like most emoji, counts as 2.
+     * Note that the indexes passed to wpe_input_method_context_set_surrounding() are in bytes instead.
      */
     signals[DELETE_SURROUNDING] = g_signal_new(
         "delete-surrounding",
@@ -437,7 +471,7 @@ void wpe_input_method_context_set_input_purpose(WPEInputMethodContext* context, 
  * wpe_input_method_context_get_input_hints:
  * @context: a #WPEInputMethodContext
  *
- * Get hints of @context that allow input methods to fine-tune their behaviour.
+ * Get hints of @context that allow input methods to fine-tune their behavior.
  *
  * Returns: a #WPEInputHints
  */
@@ -453,7 +487,7 @@ WPEInputHints wpe_input_method_context_get_input_hints(WPEInputMethodContext* co
  * @context: a #WPEInputMethodContext
  * @hints: a #WPEInputHints
  *
- * Set hints of @context that allow input methods to fine-tune their behaviour.
+ * Set hints of @context that allow input methods to fine-tune their behavior.
  */
 void wpe_input_method_context_set_input_hints(WPEInputMethodContext* context, WPEInputHints hints)
 {
@@ -464,6 +498,43 @@ void wpe_input_method_context_set_input_hints(WPEInputMethodContext* context, WP
 
     context->priv->hints = hints;
     g_object_notify_by_pspec(G_OBJECT(context), sObjProperties[PROP_INPUT_HINTS]);
+}
+
+/**
+ * wpe_input_method_context_get_enter_key_hint:
+ * @context: a #WPEInputMethodContext
+ *
+ * Get the action of the enter key of the text field that @context is connected to.
+ *
+ * Returns: a #WPEInputEnterKeyHint
+ *
+ * Since: 2.56
+ */
+WPEInputEnterKeyHint wpe_input_method_context_get_enter_key_hint(WPEInputMethodContext* context)
+{
+    g_return_val_if_fail(WPE_IS_INPUT_METHOD_CONTEXT(context), WPE_INPUT_ENTER_KEY_HINT_UNSPECIFIED);
+
+    return context->priv->enterKeyHint;
+}
+
+/**
+ * wpe_input_method_context_set_enter_key_hint:
+ * @context: a #WPEInputMethodContext
+ * @hint: a #WPEInputEnterKeyHint
+ *
+ * Set the action of the enter key of the text field that @context is connected to.
+ *
+ * Since: 2.56
+ */
+void wpe_input_method_context_set_enter_key_hint(WPEInputMethodContext* context, WPEInputEnterKeyHint hint)
+{
+    g_return_if_fail(WPE_IS_INPUT_METHOD_CONTEXT(context));
+
+    if (context->priv->enterKeyHint == hint)
+        return;
+
+    context->priv->enterKeyHint = hint;
+    g_object_notify_by_pspec(G_OBJECT(context), sObjProperties[PROP_ENTER_KEY_HINT]);
 }
 
 /**
@@ -512,7 +583,7 @@ gboolean wpe_input_method_context_filter_key_event(WPEInputMethodContext* contex
  * wpe_input_method_context_focus_in:
  * @context: a #WPEInputMethodContext
  *
- * Notify @context that input associated has gained focus.
+ * Notify @context that the associated input has gained focus.
  */
 void wpe_input_method_context_focus_in(WPEInputMethodContext* context)
 {
@@ -527,7 +598,7 @@ void wpe_input_method_context_focus_in(WPEInputMethodContext* context)
  * wpe_input_method_context_focus_out:
  * @context: a #WPEInputMethodContext
  *
- * Notify @context that input associated has lost focus.
+ * Notify @context that the associated input has lost focus.
  */
 void wpe_input_method_context_focus_out(WPEInputMethodContext* context)
 {
@@ -546,7 +617,7 @@ void wpe_input_method_context_focus_out(WPEInputMethodContext* context)
  * @width: the width of cursor area
  * @height: the height of cursor area
  *
- * Notify @context that cursor area changed in input associated.
+ * Notify @context that the cursor area changed in the associated input.
  */
 void wpe_input_method_context_set_cursor_area(WPEInputMethodContext* context, int x, int y, int width, int height)
 {

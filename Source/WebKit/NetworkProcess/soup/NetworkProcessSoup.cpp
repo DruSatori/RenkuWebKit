@@ -35,7 +35,6 @@
 #include "WebKitCachedResolver.h"
 #include "WebKitOverridingResolver.h"
 #include <WebCore/CertificateInfo.h>
-#include <WebCore/NetworkStorageSession.h>
 #include <WebCore/NotImplemented.h>
 #include <WebCore/ResourceHandle.h>
 #include <WebCore/SoupNetworkSession.h>
@@ -51,7 +50,7 @@
 namespace WebKit {
 using namespace WebCore;
 
-static CString buildAcceptLanguages(const Vector<String>& languages)
+static UTF8CString buildAcceptLanguages(const Vector<String>& languages)
 {
     size_t languagesCount = languages.size();
 
@@ -62,7 +61,7 @@ static CString buildAcceptLanguages(const Vector<String>& languages)
 
     // Fallback to "en" if the list is empty.
     if (!languagesCount)
-        return "en";
+        return "en"_s;
 
     // Calculate deltas for the quality values.
     int delta;
@@ -92,7 +91,7 @@ static CString buildAcceptLanguages(const Vector<String>& languages)
         }
     }
 
-    return builder.toString().utf8();
+    return makeUTF8CString(builder.toString());
 }
 
 HashSet<String> NetworkProcess::hostNamesWithHSTSCache(PAL::SessionID sessionID) const

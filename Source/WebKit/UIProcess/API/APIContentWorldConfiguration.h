@@ -43,31 +43,31 @@ public:
 
     Ref<ContentWorldConfiguration> copy() const;
 
-    const WTF::String& NODELETE name() const LIFETIME_BOUND;
+    NODELETE const WTF::String& name() const LIFETIME_BOUND;
     void setName(WTF::String&&);
 
-    bool NODELETE allowAccessToClosedShadowRoots() const;
-    void NODELETE setAllowAccessToClosedShadowRoots(bool);
+    NODELETE bool allowAccessToClosedShadowRoots() const;
+    NODELETE void setAllowAccessToClosedShadowRoots(bool);
 
-    bool NODELETE allowAutofill() const;
-    void NODELETE setAllowAutofill(bool);
+    NODELETE bool allowAutofill() const;
+    NODELETE void setAllowAutofill(bool);
 
-    bool NODELETE allowElementUserInfo() const;
-    void NODELETE setAllowElementUserInfo(bool);
+    NODELETE bool allowElementUserInfo() const;
+    NODELETE void setAllowElementUserInfo(bool);
 
-    bool NODELETE disableLegacyBuiltinOverrides() const;
-    void NODELETE setDisableLegacyBuiltinOverrides(bool);
+    NODELETE bool disableLegacyBuiltinOverrides() const;
+    NODELETE void setDisableLegacyBuiltinOverrides(bool);
 
-    bool NODELETE allowJSHandleCreation() const;
-    void NODELETE setAllowJSHandleCreation(bool);
+    NODELETE bool allowJSHandleCreation() const;
+    NODELETE void setAllowJSHandleCreation(bool);
 
-    bool NODELETE allowNodeSnapshotCreation() const;
-    void NODELETE setAllowNodeSnapshotCreation(bool);
+    NODELETE bool allowNodeSnapshotCreation() const;
+    NODELETE void setAllowNodeSnapshotCreation(bool);
 
-    bool NODELETE isInspectable() const;
-    void NODELETE setInspectable(bool);
+    NODELETE bool isInspectable() const;
+    NODELETE void setInspectable(bool);
 
-    OptionSet<WebKit::ContentWorldOption> NODELETE optionSet() const;
+    NODELETE OptionSet<WebKit::ContentWorldOption> optionSet() const;
 
 private:
     struct Data {

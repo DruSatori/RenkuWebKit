@@ -41,7 +41,7 @@ public:
 class ScriptBufferSourceProvider final : public JSC::SourceProvider, public AbstractScriptBufferHolder, public CanMakeWeakPtr<ScriptBufferSourceProvider> {
     WTF_MAKE_TZONE_ALLOCATED(ScriptBufferSourceProvider);
 public:
-    static Ref<ScriptBufferSourceProvider> create(const ScriptBuffer& scriptBuffer, const JSC::SourceOrigin& sourceOrigin, String sourceURL, String preRedirectURL, const TextPosition& startPosition = TextPosition(), JSC::SourceProviderSourceType sourceType = JSC::SourceProviderSourceType::Program)
+    static Ref<ScriptBufferSourceProvider> create(const ScriptBuffer& scriptBuffer, const JSC::SourceOrigin& sourceOrigin, String&& sourceURL, String&& preRedirectURL, const TextPosition& startPosition = TextPosition(), JSC::SourceProviderSourceType sourceType = JSC::SourceProviderSourceType::Program)
     {
         return adoptRef(*new ScriptBufferSourceProvider(scriptBuffer, sourceOrigin, WTF::move(sourceURL), WTF::move(preRedirectURL), startPosition, sourceType));
     }
@@ -76,11 +76,10 @@ public:
         m_contiguousBuffer = nullptr;
     }
 
-    JSC::CodeBlockHash codeBlockHashConcurrently(int startOffset, int endOffset, JSC::CodeSpecializationKind kind) override
+    void withSourceConcurrently(const ScopedLambda<void(StringView)>& function) const final
     {
         Locker locker { m_lock };
-        auto view = sourceImpl(locker);
-        return JSC::CodeBlockHash { view.substring(startOffset, endOffset - startOffset), view, kind };
+        function(sourceImpl(locker));
     }
 
 private:
@@ -98,14 +97,15 @@ private:
             return emptyString();
 
         if (!m_contiguousBuffer && (!m_containsOnlyASCII || *m_containsOnlyASCII))
-            m_contiguousBuffer = m_scriptBuffer.buffer()->makeContiguous();
+            m_contiguousBuffer = protect(m_scriptBuffer.buffer())->makeContiguous();
         if (!m_containsOnlyASCII) {
-            m_containsOnlyASCII = charactersAreAllASCII(m_contiguousBuffer->span());
+            m_containsOnlyASCII = charactersAreAllASCII(protect(m_contiguousBuffer)->span());
             if (*m_containsOnlyASCII)
-                m_scriptHash = StringHasher::computeHashAndMaskTop8Bits(m_contiguousBuffer->span());
+                m_scriptHash = StringHasher::computeHashAndMaskTop8Bits(protect(m_contiguousBuffer)->span());
         }
+        // m_contiguousBuffer keeps the returned characters alive.
         if (*m_containsOnlyASCII)
-            return byteCast<Latin1Character>(m_contiguousBuffer->span());
+            SUPPRESS_UNCOUNTED_ARG return byteCast<Latin1Character>(m_contiguousBuffer->span());
 
         if (!m_cachedScriptString) {
             m_cachedScriptString = m_scriptBuffer.toString();

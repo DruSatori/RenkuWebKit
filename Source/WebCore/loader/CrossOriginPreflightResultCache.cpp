@@ -52,7 +52,7 @@ static bool parseAccessControlMaxAge(const String& string, Seconds& expiryDelta)
     return parsedInteger.has_value();
 }
 
-Expected<UniqueRef<CrossOriginPreflightResultCacheItem>, String> CrossOriginPreflightResultCacheItem::create(StoredCredentialsPolicy policy, const ResourceResponse& response)
+std::expected<UniqueRef<CrossOriginPreflightResultCacheItem>, String> CrossOriginPreflightResultCacheItem::create(StoredCredentialsPolicy policy, const ResourceResponse& response)
 {
     auto methods = parseAccessControlAllowList(response.httpHeaderField(HTTPHeaderName::AccessControlAllowMethods));
     if (!methods)
@@ -122,13 +122,13 @@ CrossOriginPreflightResultCache& CrossOriginPreflightResultCache::singleton()
 
 void CrossOriginPreflightResultCache::appendEntry(PAL::SessionID sessionID, const ClientOrigin& origin, const URL& url, std::unique_ptr<CrossOriginPreflightResultCacheItem> preflightResult)
 {
-    ASSERT(isMainThread());
+    RELEASE_ASSERT(isMainThread());
     m_preflightHashMap.set(std::make_tuple(sessionID, origin, url), WTF::move(preflightResult));
 }
 
 bool CrossOriginPreflightResultCache::canSkipPreflight(PAL::SessionID sessionID, const ClientOrigin& origin, const URL& url, StoredCredentialsPolicy storedCredentialsPolicy, const String& method, const HTTPHeaderMap& requestHeaders)
 {
-    ASSERT(isMainThread());
+    RELEASE_ASSERT(isMainThread());
     auto it = m_preflightHashMap.find(std::make_tuple(sessionID, origin, url));
     if (it == m_preflightHashMap.end())
         return false;
@@ -142,7 +142,7 @@ bool CrossOriginPreflightResultCache::canSkipPreflight(PAL::SessionID sessionID,
 
 void CrossOriginPreflightResultCache::clear()
 {
-    ASSERT(isMainThread());
+    RELEASE_ASSERT(isMainThread());
     m_preflightHashMap.clear();
 }
 

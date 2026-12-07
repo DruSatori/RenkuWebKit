@@ -69,7 +69,7 @@ private:
     StorageConnection& storageConnection() final
     {
         if (!m_connection)
-            m_connection = DummyStorageConnection::create();
+            lazyInitialize(m_connection, DummyStorageConnection::create());
 
         return *m_connection;
     }
@@ -84,12 +84,17 @@ private:
         return originDirectory;
     }
 
+    String ensureMediaKeysStorageDirectoryForOrigin(const SecurityOriginData&, std::optional<FrameIdentifier>) final
+    {
+        return emptyString();
+    }
+
     void setMediaKeysStorageDirectory(const String& directory) final
     {
         m_mediaKeysStorageDirectory = directory;
     }
 
-    RefPtr<DummyStorageConnection> m_connection;
+    const RefPtr<DummyStorageConnection> m_connection;
     String m_mediaKeysStorageDirectory;
 };
 

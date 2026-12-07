@@ -73,7 +73,7 @@ class AutomaticThread;
 
 class AutomaticThreadCondition : public ThreadSafeRefCounted<AutomaticThreadCondition> {
 public:
-    static WTF_EXPORT_PRIVATE Ref<AutomaticThreadCondition> NODELETE create();
+    NODELETE static WTF_EXPORT_PRIVATE Ref<AutomaticThreadCondition> create();
 
     WTF_EXPORT_PRIVATE ~AutomaticThreadCondition();
     
@@ -116,6 +116,8 @@ public:
     // strong ref to AutomaticThreadCondition and the underlying thread holds a strong ref to
     // AutomaticThread).
     virtual ~AutomaticThread();
+
+    enum class PollResult { Work, Stop, Wait };
     
     // Sometimes it's possible to optimize for the case that there is no underlying thread.
     bool hasUnderlyingThread(const AbstractLocker&) const { return m_hasUnderlyingThread; }
@@ -124,9 +126,9 @@ public:
     // running. Returns true if the thread has been stopped. A good idiom for stopping your automatic
     // thread is to first try this, and if that doesn't work, to tell the thread using your own
     // mechanism (set some flag and then notify the condition).
-    bool NODELETE tryStop(const AbstractLocker&);
+    NODELETE bool tryStop(const AbstractLocker&);
 
-    bool NODELETE isWaiting(const AbstractLocker&);
+    NODELETE bool isWaiting(const AbstractLocker&);
 
     bool notify(const AbstractLocker&);
 
@@ -169,7 +171,6 @@ protected:
     //     }
     // }
     
-    enum class PollResult { Work, Stop, Wait };
     virtual PollResult poll(const AbstractLocker&) = 0;
     
     enum class WorkResult { Continue, Stop };

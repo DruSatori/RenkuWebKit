@@ -184,7 +184,15 @@ bool DisplayMtl::testDeviceLost()
 #endif
 }
 
-egl::Error DisplayMtl::restoreLostDevice(const egl::Display *display)
+egl::Error DisplayMtl::loseDevice()
+{
+    // Metal cannot lose a device on request. Leave the queue as a command buffer that fails on a
+    // lost device leaves it, so that the backend sees the loss as it sees a real one.
+    mCmdQueue.loseDevice();
+    return egl::NoError();
+}
+
+egl::Error DisplayMtl::restoreLostDevice(const egl::ThreadSafeDisplay *display)
 {
 #if ANGLE_METAL_LOSE_CONTEXT_ON_ERROR == ANGLE_ENABLED
     // A Metal device cannot be restored, the entire context would have to be
@@ -348,11 +356,10 @@ egl::Error DisplayMtl::waitNative(const gl::Context *context, EGLint engine)
 
 egl::Error DisplayMtl::waitUntilWorkScheduled()
 {
-    for (auto context : mState.contextMap)
-    {
-        auto contextMtl = GetImplAs<ContextMtl>(context.second);
+    mState.contextMap.forEach([](gl::Context *context) {
+        auto contextMtl = GetImplAs<ContextMtl>(context);
         contextMtl->flushCommandBuffer(mtl::WaitUntilScheduled);
-    }
+    });
     return egl::NoError();
 }
 
@@ -459,15 +466,14 @@ gl::Version DisplayMtl::getMaxConformantESVersion() const
     return std::min(getMaxSupportedESVersion(), gl::Version(3, 0));
 }
 
-EGLSyncImpl *DisplayMtl::createSync()
+EGLSyncImpl *ThreadSafeDisplayMtl::createSync()
 {
     return new EGLSyncMtl();
 }
 
-egl::Error DisplayMtl::makeCurrent(egl::Display *display,
-                                   egl::Surface *drawSurface,
-                                   egl::Surface *readSurface,
-                                   gl::Context *context)
+egl::Error ThreadSafeDisplayMtl::makeCurrent(egl::Surface *drawSurface,
+                                             egl::Surface *readSurface,
+                                             gl::Context *context)
 {
     if (!context)
     {
@@ -487,6 +493,9 @@ void DisplayMtl::generateExtensions(egl::DisplayExtensions *outExtensions) const
     outExtensions->displaySemaphoreShareGroup = true;
     outExtensions->mtlTextureClientBuffer     = true;
     outExtensions->waitUntilWorkScheduled     = true;
+#if ANGLE_METAL_LOSE_CONTEXT_ON_ERROR == ANGLE_ENABLED
+    outExtensions->loseDeviceANGLE = true;
+#endif
 
     if (mFeatures.hasEvents.enabled)
     {
@@ -526,6 +535,10 @@ void DisplayMtl::initializeFrontendFeatures(angle::FrontendFeatures *features) c
     ANGLE_FEATURE_CONDITION(features, linkJobIsThreadSafe, true);
 
     ANGLE_FEATURE_CONDITION(features, setNeedInitOnInvalidation, true);
+
+    // Metal compiler optimizations may remove infinite loops causing crashes later in shader
+    // execution. http://crbug.com/41486305
+    ANGLE_FEATURE_CONDITION(features, ensureLoopForwardProgress, true);
 }
 
 void DisplayMtl::populateFeatureList(angle::FeatureList *features)
@@ -792,6 +805,15 @@ void DisplayMtl::ensureCapsInitialized() const
     mNativeCaps.maxFramebufferHeight = mNativeCaps.max2DTextureSize;
     mNativeCaps.maxViewportWidth     = mNativeCaps.max2DTextureSize;
     mNativeCaps.maxViewportHeight    = mNativeCaps.max2DTextureSize;
+
+    if (!mFeatures.limitMaxVisibilityQueryOffset.enabled && supportsAppleGPUFamily(7))
+    {
+        mMaxVisibilityQueryOffset = 262136;
+    }
+    else
+    {
+        mMaxVisibilityQueryOffset = 65528;
+    }
 
     // MSAA
     mNativeCaps.maxSamples             = mFormatTable.getMaxSamples();
@@ -1080,6 +1102,9 @@ void DisplayMtl::initializeExtensions() const
     mNativeExtensions.blendFuncExtendedEXT = true;
     mNativeCaps.maxDualSourceDrawBuffers   = 1;
 
+    // GL_ANGLE_trim_memory
+    mNativeExtensions.trimMemoryANGLE = true;
+
     // GL_ANGLE_shader_pixel_local_storage.
     if (!mFeatures.disableProgrammableBlending.enabled && supportsAppleGPUFamily(1))
     {
@@ -1207,6 +1232,11 @@ void DisplayMtl::initializeFeatures()
     }
 
     ANGLE_FEATURE_CONDITION((&mFeatures), allowGenMultipleMipsPerPass, true);
+
+    // TODO(anglebug.com/537661068): using visibility query offset > 65528 causes bugs in the Apple
+    // Silicon driver.
+    ANGLE_FEATURE_CONDITION((&mFeatures), limitMaxVisibilityQueryOffset, true);
+
     ANGLE_FEATURE_CONDITION((&mFeatures), forceBufferGPUStorage, false);
     ANGLE_FEATURE_CONDITION((&mFeatures), hasExplicitMemBarrier, (isOSX || isCatalyst) && !isARM);
     ANGLE_FEATURE_CONDITION((&mFeatures), hasDepthAutoResolve, supportsEitherGPUFamily(3, 2));
@@ -1256,7 +1286,12 @@ void DisplayMtl::initializeFeatures()
     ANGLE_FEATURE_CONDITION((&mFeatures), emulateAlphaToCoverage,
                             isSimulator || !supportsAppleGPUFamily(1));
 
-    ANGLE_FEATURE_CONDITION((&mFeatures), writeHelperSampleMask, supportsAppleGPUFamily(1));
+    ANGLE_FEATURE_CONDITION((&mFeatures), useBarycentricCoordinatesForHelperInvocations,
+                            supportsAppleGPUFamily(1) && supportsShaderBarycentricCoordinates());
+    ANGLE_FEATURE_CONDITION((&mFeatures), writeHelperSampleMask,
+                            supportsAppleGPUFamily(1) &&
+                                !mFeatures.useBarycentricCoordinatesForHelperInvocations.enabled);
+    ANGLE_FEATURE_CONDITION((&mFeatures), purgeableBufferPool, false);
 
     ANGLE_FEATURE_CONDITION((&mFeatures), multisampleColorFormatShaderReadWorkaround, isAMD());
     // At least for Radeon 5500M. See rdar://178796612.
@@ -1295,8 +1330,6 @@ void DisplayMtl::initializeFeatures()
     ANGLE_FEATURE_CONDITION(&mFeatures, disableStagedInitializationOfPackedTextureFormats,
                             isIntel() || isAMD());
 
-    ANGLE_FEATURE_CONDITION((&mFeatures), generateShareableShaders, true);
-
     // http://anglebug.com/42266609: NVIDIA GPUs are unsupported due to scarcity of the hardware.
     ANGLE_FEATURE_CONDITION((&mFeatures), disableMetalOnNvidia, true);
 
@@ -1320,10 +1353,6 @@ void DisplayMtl::initializeFeatures()
     // the textureGrad shadow sampler emulation. The latter is used only on AMD.
     ASSERT(!mFeatures.preTransformTextureCubeGradDerivatives.enabled ||
            mFeatures.allowSamplerCompareGradient.enabled);
-
-    // Metal compiler optimizations may remove infinite loops causing crashes later in shader
-    // execution. http://crbug.com/41486305
-    ANGLE_FEATURE_CONDITION((&mFeatures), ensureLoopForwardProgress, true);
 }
 
 angle::Result DisplayMtl::initializeShaderLibrary()
@@ -1372,6 +1401,15 @@ bool DisplayMtl::supports32BitFloatFiltering() const
 {
 #if !TARGET_OS_WATCH
     return [mMetalDevice supports32BitFloatFiltering];
+#else
+    return false;
+#endif
+}
+
+bool DisplayMtl::supportsShaderBarycentricCoordinates() const
+{
+#if !TARGET_OS_WATCH
+    return [mMetalDevice supportsShaderBarycentricCoordinates];
 #else
     return false;
 #endif
@@ -1438,9 +1476,9 @@ bool DisplayMtl::isAMDBronzeDriver() const
         @"Radeon Pro 570",  @"Radeon Pro 570X", @"Radeon Pro 575", @"Radeon Pro 575X",
         @"Radeon Pro 580",  @"Radeon Pro 580X"};
 
-    for (size_t i = 0; i < ArraySize(kMTLBronzeDeviceNames); ++i)
+    for (NSString *deviceName : kMTLBronzeDeviceNames)
     {
-        if (ANGLE_UNSAFE_TODO([[mMetalDevice name] hasSuffix:kMTLBronzeDeviceNames[i]]))
+        if ([[mMetalDevice name] hasSuffix:deviceName])
         {
             mIsAMDBronze = true;
             break;

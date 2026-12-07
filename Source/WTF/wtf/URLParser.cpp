@@ -382,7 +382,7 @@ ALWAYS_INLINE void URLParser::advance(CodePointIterator<CharacterType>& iterator
 }
 
 template<typename CharacterType>
-bool URLParser::takesTwoAdvancesUntilEnd(CodePointIterator<CharacterType> iterator)
+NODELETE bool URLParser::takesTwoAdvancesUntilEnd(CodePointIterator<CharacterType> iterator)
 {
     if (iterator.atEnd())
         return false;
@@ -431,7 +431,7 @@ ALWAYS_INLINE void URLParser::appendToASCIIBuffer(std::span<const char16_t> char
     copyElements(m_asciiBuffer.mutableSpan().subspan(offset), characters);
 }
 
-template<bool special> static constexpr bool isInQueryEncodeSet(Latin1Character character) { return shouldPercentEncodeQueryByte(character, special); }
+template<bool special> NODELETE static constexpr bool isInQueryEncodeSet(Latin1Character character) { return shouldPercentEncodeQueryByte(character, special); }
 
 template<auto isInEncodeSet, Latin1Character... stopCharacters>
 static consteval bool stopCharactersCoverEncodeSet()
@@ -639,9 +639,9 @@ ALWAYS_INLINE void URLParser::utf8QueryEncode(const CodePointIterator<CharacterT
 }
 
 template<typename CharacterType>
-void URLParser::encodeNonUTF8Query(const Vector<char16_t>& source, const URLTextEncoding& encoding, CodePointIterator<CharacterType> iterator)
+void URLParser::encodeNonUTF8Query(std::span<const char16_t> source, const URLTextEncoding& encoding, CodePointIterator<CharacterType> iterator)
 {
-    auto encoded = encoding.encodeForURLParsing(source.span());
+    auto encoded = encoding.encodeForURLParsing(source);
     size_t length = encoded.size();
     
     if (!length == !iterator.atEnd()) {
@@ -884,7 +884,7 @@ void URLParser::copyURLPartsUntil(const URL& base, URLPart part, const CodePoint
 {
     syntaxViolation(iterator);
 
-    m_asciiBuffer.clear();
+    m_asciiBuffer.shrink(0);
     copyASCIIStringUntil(base.m_string, urlLengthUntilPart(base, part));
     switch (part) {
     case URLPart::QueryEnd:
@@ -1096,7 +1096,7 @@ void URLParser::failure()
 }
 
 template<typename CharacterType>
-bool URLParser::checkLocalhostCodePoint(CodePointIterator<CharacterType>& iterator, char32_t codePoint)
+NODELETE bool URLParser::checkLocalhostCodePoint(CodePointIterator<CharacterType>& iterator, char32_t codePoint)
 {
     if (iterator.atEnd() || toASCIILower(*iterator) != codePoint)
         return false;
@@ -1105,7 +1105,7 @@ bool URLParser::checkLocalhostCodePoint(CodePointIterator<CharacterType>& iterat
 }
 
 template<typename CharacterType>
-bool URLParser::isAtLocalhost(CodePointIterator<CharacterType> iterator)
+NODELETE bool URLParser::isAtLocalhost(CodePointIterator<CharacterType> iterator)
 {
     if (!checkLocalhostCodePoint(iterator, 'l'))
         return false;
@@ -1204,7 +1204,7 @@ URLParser::URLParser(String&& input, const URL& base, const URLTextEncoding* non
 template<typename CharacterType>
 void URLParser::parse(std::span<const CharacterType> input, const URL& base, const URLTextEncoding* nonUTF8QueryEncoding)
 {
-    URL_PARSER_LOG("Parsing URL <%s> base <%s>", String(input).utf8().data(), base.string().utf8().data());
+    URL_PARSER_LOG("Parsing URL <%s> base <%s>", makeUTF8CString(input), makeUTF8CString(base.string()));
     m_url = { };
     ASSERT(m_asciiBuffer.isEmpty());
 
@@ -1252,7 +1252,7 @@ void URLParser::parse(std::span<const CharacterType> input, const URL& base, con
         Fragment,
     };
 
-#define LOG_STATE(x) URL_PARSER_LOG("State %s, code point %c, parsed data <%s> size %zu", x, *c, parsedDataView(0, currentPosition(c)).utf8().data(), currentPosition(c))
+#define LOG_STATE(x) URL_PARSER_LOG("State %s, code point %c, parsed data <%s> size %zu", x, *c, makeUTF8CString(parsedDataView(0, currentPosition(c))), currentPosition(c))
 #define LOG_FINAL_STATE(x) URL_PARSER_LOG("Final State: %s", x)
 
     State state = State::SchemeStart;
@@ -1272,7 +1272,7 @@ void URLParser::parse(std::span<const CharacterType> input, const URL& base, con
                 appendToASCIIBuffer(toASCIILower(*c));
                 advance(c);
                 if (c.atEnd()) {
-                    m_asciiBuffer.clear();
+                    m_asciiBuffer.shrink(0);
                     state = State::NoScheme;
                     c = beginAfterControlAndSpace;
                     break;
@@ -1351,14 +1351,14 @@ void URLParser::parse(std::span<const CharacterType> input, const URL& base, con
                 }
                 break;
             } else {
-                m_asciiBuffer.clear();
+                m_asciiBuffer.shrink(0);
                 state = State::NoScheme;
                 c = beginAfterControlAndSpace;
                 break;
             }
             advance(c);
             if (c.atEnd()) {
-                m_asciiBuffer.clear();
+                m_asciiBuffer.shrink(0);
                 state = State::NoScheme;
                 c = beginAfterControlAndSpace;
             }
@@ -2145,7 +2145,7 @@ void URLParser::parse(std::span<const CharacterType> input, const URL& base, con
     } else
         m_url.m_string = String::adopt(WTF::move(m_asciiBuffer));
     m_url.m_isValid = true;
-    URL_PARSER_LOG("Parsed URL <%s>\n\n", m_url.m_string.utf8().data());
+    URL_PARSER_LOG("Parsed URL <%s>\n\n", makeUTF8CString(m_url.m_string));
 }
 
 template<typename CharacterType>
@@ -2213,7 +2213,7 @@ void URLParser::serializeIPv4(IPv4Address address)
     appendNumberToASCIIBuffer<uint8_t>(address);
 }
     
-static size_t NODELETE zeroSequenceLength(const std::array<uint16_t, 8>& address, size_t begin)
+NODELETE static size_t zeroSequenceLength(const std::array<uint16_t, 8>& address, size_t begin)
 {
     size_t end = begin;
     for (; end < 8; end++) {
@@ -2223,7 +2223,7 @@ static size_t NODELETE zeroSequenceLength(const std::array<uint16_t, 8>& address
     return end - begin;
 }
 
-static std::optional<size_t> NODELETE findLongestZeroSequence(const std::array<uint16_t, 8>& address)
+NODELETE static std::optional<size_t> findLongestZeroSequence(const std::array<uint16_t, 8>& address)
 {
     std::optional<size_t> longest;
     size_t longestLength = 0;
@@ -2287,7 +2287,7 @@ enum class URLParser::IPv4PieceParsingError {
 };
 
 template<typename CharacterType>
-Expected<uint32_t, URLParser::IPv4PieceParsingError> URLParser::parseIPv4Piece(CodePointIterator<CharacterType>& iterator, bool& didSeeSyntaxViolation)
+NODELETE std::expected<uint32_t, URLParser::IPv4PieceParsingError> URLParser::parseIPv4Piece(CodePointIterator<CharacterType>& iterator, bool& didSeeSyntaxViolation)
 {
     enum class State : uint8_t {
         UnknownBase,
@@ -2376,9 +2376,9 @@ enum class URLParser::IPv4ParsingError {
 };
 
 template<typename CharacterTypeForSyntaxViolation, typename CharacterType>
-Expected<URLParser::IPv4Address, URLParser::IPv4ParsingError> URLParser::parseIPv4Host(const CodePointIterator<CharacterTypeForSyntaxViolation>& iteratorForSyntaxViolationPosition, CodePointIterator<CharacterType> iterator)
+std::expected<URLParser::IPv4Address, URLParser::IPv4ParsingError> URLParser::parseIPv4Host(const CodePointIterator<CharacterTypeForSyntaxViolation>& iteratorForSyntaxViolationPosition, CodePointIterator<CharacterType> iterator)
 {
-    Vector<Expected<uint32_t, URLParser::IPv4PieceParsingError>, 4> items;
+    Vector<std::expected<uint32_t, URLParser::IPv4PieceParsingError>, 4> items;
     bool didSeeSyntaxViolation = false;
     if (!iterator.atEnd() && *iterator == '.')
         return makeUnexpected(IPv4ParsingError::NotIPv4);
@@ -2435,7 +2435,7 @@ Expected<URLParser::IPv4Address, URLParser::IPv4ParsingError> URLParser::parseIP
 }
 
 template<typename CharacterType>
-std::optional<uint32_t> URLParser::parseIPv4PieceInsideIPv6(CodePointIterator<CharacterType>& iterator)
+NODELETE std::optional<uint32_t> URLParser::parseIPv4PieceInsideIPv6(CodePointIterator<CharacterType>& iterator)
 {
     if (iterator.atEnd())
         return std::nullopt;
@@ -2464,7 +2464,7 @@ std::optional<uint32_t> URLParser::parseIPv4PieceInsideIPv6(CodePointIterator<Ch
 }
 
 template<typename CharacterType>
-std::optional<URLParser::IPv4Address> URLParser::parseIPv4AddressInsideIPv6(CodePointIterator<CharacterType> iterator)
+NODELETE std::optional<URLParser::IPv4Address> URLParser::parseIPv4AddressInsideIPv6(CodePointIterator<CharacterType> iterator)
 {
     IPv4Address address = 0;
     for (size_t i = 0; i < 4; ++i) {
@@ -2591,10 +2591,9 @@ std::optional<URLParser::IPv6Address> URLParser::parseIPv6Host(CodePointIterator
 
 // FIXME: This function should take span<const char8_t>, since it requires UTF-8.
 template<typename SyntaxViolationHandler>
-URLParser::Latin1Buffer URLParser::percentDecodeImpl(std::span<const Latin1Character> input, SyntaxViolationHandler&& syntaxViolationHandler)
+URLParser::Latin1Buffer URLParser::percentDecodeImpl(std::span<const Latin1Character> input, NOESCAPE const SyntaxViolationHandler& syntaxViolationHandler)
 {
-    Latin1Buffer output;
-    output.reserveInitialCapacity(input.size());
+    Latin1Buffer output(ReserveCapacityTag { }, input.size());
 
     for (size_t i = 0; i < input.size(); ++i) {
         uint8_t byte = input[i];
@@ -2933,7 +2932,13 @@ auto URLParser::parseHostAndPort(CodePointIterator<CharacterType> iterator) -> H
 
 std::optional<String> URLParser::formURLDecode(StringView input)
 {
-    auto utf8 = input.utf8(StrictConversion);
+    // Fast path for input that decodes to itself. The general path below makes four full copies
+    // of the input, which is very expensive for long query parameter values. Restricted to ASCII
+    // because the UTF-8 round trip below is what rejects unpaired surrogates. rdar://185796614
+    if (input.containsOnlyASCII() && input.find('%') == notFound)
+        return input.toString();
+
+    auto utf8 = makeUTF8CString(input, ConversionMode::Strict);
     if (utf8.isNull())
         return std::nullopt;
     auto percentDecoded = percentDecode(byteCast<Latin1Character>(utf8.span()));
@@ -2969,7 +2974,7 @@ std::optional<KeyValuePair<String, String>> URLParser::parseQueryNameAndValue(St
 
 static void serializeURLEncodedForm(const String& input, Vector<Latin1Character>& output)
 {
-    auto utf8 = input.utf8(StrictConversion);
+    auto utf8 = makeUTF8CString(input, ConversionMode::Strict);
     for (char byte : utf8.span()) {
         if (byte == 0x20)
             output.append(0x2B);
@@ -3030,7 +3035,7 @@ bool URLParser::allValuesEqual(const URL& a, const URL& b)
         a.m_pathAfterLastSlash,
         a.m_pathEnd,
         a.m_queryEnd,
-        a.m_string.utf8().data(),
+        makeUTF8CString(a.m_string),
         b.m_isValid,
         b.m_hasOpaquePath,
         b.m_protocolIsInHTTPFamily,
@@ -3043,7 +3048,7 @@ bool URLParser::allValuesEqual(const URL& a, const URL& b)
         b.m_pathAfterLastSlash,
         b.m_pathEnd,
         b.m_queryEnd,
-        b.m_string.utf8().data());
+        makeUTF8CString(b.m_string));
 
     return a.m_string == b.m_string
         && a.m_isValid == b.m_isValid

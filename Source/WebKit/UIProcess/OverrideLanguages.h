@@ -31,6 +31,6 @@
 namespace WebKit {
 
 void setOverrideLanguages(Vector<String>&&);
-const Vector<String>& NODELETE overrideLanguages();
+NODELETE const Vector<String>& overrideLanguages();
 
 } // namespace WebKit

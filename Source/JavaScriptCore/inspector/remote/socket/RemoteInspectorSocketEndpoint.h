@@ -70,8 +70,8 @@ public:
     RemoteInspectorSocketEndpoint();
     JS_EXPORT_PRIVATE ~RemoteInspectorSocketEndpoint();
 
-    std::optional<ConnectionID> connectInet(const char* serverAddr, uint16_t serverPort, Client&);
-    JS_EXPORT_PRIVATE std::optional<ConnectionID> listenInet(const char* address, uint16_t port, Listener&);
+    std::optional<ConnectionID> connectInet(UTF8CStringView serverAddr, uint16_t serverPort, Client&);
+    JS_EXPORT_PRIVATE std::optional<ConnectionID> listenInet(UTF8CStringView address, uint16_t port, Listener&);
     void invalidateClient(Client&);
     void invalidateListener(Listener&);
 
@@ -130,9 +130,9 @@ protected:
         static constexpr Seconds initialRetryInterval { 200_ms };
         static constexpr Seconds maxRetryInterval { 5_s };
 
-        ListenerConnection(ConnectionID id, Listener& listener, const char* address, uint16_t port)
+        ListenerConnection(ConnectionID id, Listener& listener, UTF8CStringView address, uint16_t port)
             : BaseConnection(id)
-            , address { String::fromLatin1(address) }
+            , address { address.span() }
             , port { port }
             , listener { listener }
         {
@@ -146,7 +146,7 @@ protected:
             if (nextRetryTime && *nextRetryTime > MonotonicTime::now())
                 return false;
 
-            if (auto newSocket = Socket::listen(address.utf8().data(), port)) {
+            if (auto newSocket = Socket::listen(address, port)) {
                 if (setSocket(*newSocket)) {
                     retryInterval = initialRetryInterval;
                     return true;
@@ -165,7 +165,7 @@ protected:
             return Socket::isListening(socket);
         }
 
-        String address;
+        UTF8CString address;
         uint16_t port;
         Listener& listener;
         std::optional<MonotonicTime> nextRetryTime;
@@ -183,13 +183,13 @@ protected:
     int pollingTimeout();
 
     mutable Lock m_connectionsLock;
-    UncheckedKeyHashMap<ConnectionID, std::unique_ptr<ClientConnection>> m_clients WTF_GUARDED_BY_LOCK(m_connectionsLock);
-    UncheckedKeyHashMap<ConnectionID, std::unique_ptr<ListenerConnection>> m_listeners WTF_GUARDED_BY_LOCK(m_connectionsLock);
+    HashMap<ConnectionID, std::unique_ptr<ClientConnection>> m_clients WTF_GUARDED_BY_LOCK(m_connectionsLock);
+    HashMap<ConnectionID, std::unique_ptr<ListenerConnection>> m_listeners WTF_GUARDED_BY_LOCK(m_connectionsLock);
 
     PlatformSocketType m_wakeupSendSocket { INVALID_SOCKET_VALUE };
     PlatformSocketType m_wakeupReceiveSocket { INVALID_SOCKET_VALUE };
 
-    RefPtr<Thread> m_workerThread;
+    const RefPtr<Thread> m_workerThread;
     std::atomic<bool> m_shouldAbortWorkerThread { false };
 };
 

@@ -30,9 +30,9 @@
 #include "Logging.h"
 #include "MemoryObjectStore.h"
 #include <wtf/TZoneMallocInlines.h>
+#include <wtf/text/TextStream.h>
 
-namespace WebCore {
-namespace IDBServer {
+namespace WebCore::IDBServer {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(MemoryObjectStoreCursor);
 
@@ -46,7 +46,7 @@ MemoryObjectStoreCursor::MemoryObjectStoreCursor(MemoryObjectStore& objectStore,
     , m_objectStore(objectStore)
     , m_remainingRange(info.range())
 {
-    LOG(IndexedDB, "MemoryObjectStoreCursor::MemoryObjectStoreCursor %s", info.range().loggingString().utf8().data());
+    LOG_WITH_STREAM(IndexedDB, stream << "MemoryObjectStoreCursor::MemoryObjectStoreCursor "_s << info.range().loggingString());
 
     auto* orderedKeys = objectStore.orderedKeys();
     if (!orderedKeys)
@@ -95,7 +95,7 @@ void MemoryObjectStoreCursor::setFirstInRemainingRange(IDBKeyDataSet& set)
         }
     }
 
-    ASSERT(!m_iterator || *m_iterator != set.end());
+    RELEASE_ASSERT(!m_iterator || *m_iterator != set.end());
 }
 
 void MemoryObjectStoreCursor::setForwardIteratorFromRemainingRange(IDBKeyDataSet& set)
@@ -224,7 +224,7 @@ void MemoryObjectStoreCursor::incrementForwardIterator(IDBKeyDataSet& set, const
     if (!m_iterator)
         return;
 
-    ASSERT(*m_iterator != set.end());
+    RELEASE_ASSERT(*m_iterator != set.end());
 
     if (key.isValid()) {
         // If iterating to a key, the count passed in must be zero, as there is no way to iterate by both a count and to a key.
@@ -323,7 +323,7 @@ void MemoryObjectStoreCursor::incrementReverseIterator(IDBKeyDataSet& set, const
 
 void MemoryObjectStoreCursor::iterate(const IDBKeyData& key, const IDBKeyData& primaryKeyData, uint32_t count, IDBGetResult& outData)
 {
-    LOG(IndexedDB, "MemoryObjectStoreCursor::iterate to key %s", key.loggingString().utf8().data());
+    LOG_WITH_STREAM(IndexedDB, stream << "MemoryObjectStoreCursor::iterate to key "_s << key.loggingString());
 
     ASSERT_UNUSED(primaryKeyData, primaryKeyData.isNull());
 
@@ -360,5 +360,4 @@ void MemoryObjectStoreCursor::iterate(const IDBKeyData& key, const IDBKeyData& p
     currentData(outData);
 }
 
-} // namespace IDBServer
-} // namespace WebCore
+} // namespace WebCore::IDBServer

@@ -30,8 +30,13 @@
 
 #include "LibWebRTCCodecs.h"
 #include "WebProcess.h"
+#include <WebCore/HEVCUtilities.h>
+#include <WebCore/SharedBuffer.h>
+#include <wtf/Borrow.h>
+#include <wtf/HexNumber.h>
 #include <wtf/StdUnorderedMap.h>
 #include <wtf/TZoneMallocInlines.h>
+#include <wtf/text/StringBuilder.h>
 
 namespace WebKit {
 
@@ -41,7 +46,7 @@ public:
 
     void notifyDecodingResult(RefPtr<WebCore::VideoFrame>&&, int64_t timestamp);
 
-    void NODELETE close() { m_isClosed = true; }
+    NODELETE void close() { m_isClosed = true; }
     void addDuration(int64_t timestamp, uint64_t duration)
     {
         Locker locker { m_timestampToDurationLock };
@@ -66,7 +71,7 @@ public:
 private:
     RemoteVideoDecoder(LibWebRTCCodecs::Decoder&, Ref<RemoteVideoDecoderCallbacks>&&);
 
-    Ref<DecodePromise> decode(EncodedFrame&&) final;
+    Ref<DecodePromise> decode(WebCore::VideoEncodedData&&) final;
     Ref<GenericPromise> flush() final;
     void reset() final;
     void close() final;
@@ -79,10 +84,10 @@ class RemoteVideoEncoderCallbacks : public ThreadSafeRefCounted<RemoteVideoEncod
 public:
     static Ref<RemoteVideoEncoderCallbacks> create(WebCore::VideoEncoder::DescriptionCallback&& descriptionCallback, WebCore::VideoEncoder::OutputCallback&& outputCallback) { return adoptRef(*new RemoteVideoEncoderCallbacks(WTF::move(descriptionCallback), WTF::move(outputCallback))); }
 
-    void notifyEncodedChunk(Vector<uint8_t>&&, bool isKeyFrame, int64_t timestamp, std::optional<uint64_t> duration, std::optional<unsigned> temporalIndex);
+    void notifyEncodedChunk(Vector<uint8_t>&&, bool isKeyFrame, int64_t timestamp, std::optional<uint64_t> duration, std::optional<unsigned> temporalIndex, WebCore::VideoFrameRotation, bool isMirrored);
     void notifyEncoderDescription(WebCore::VideoEncoderActiveConfiguration&&);
 
-    void NODELETE close() { m_isClosed = true; }
+    NODELETE void close() { m_isClosed = true; }
 
 private:
     RemoteVideoEncoderCallbacks(WebCore::VideoEncoder::DescriptionCallback&&, WebCore::VideoEncoder::OutputCallback&&);
@@ -124,7 +129,7 @@ RemoteVideoCodecFactory::RemoteVideoCodecFactory(WebProcess& process)
 
 RemoteVideoCodecFactory::~RemoteVideoCodecFactory() = default;
 
-static bool NODELETE shouldUseLocalDecoder(std::optional<WebCore::VideoCodecType> type, const WebCore::VideoDecoder::Config& config)
+NODELETE static bool shouldUseLocalDecoder(std::optional<WebCore::VideoCodecType> type, const WebCore::VideoDecoder::Config& config)
 {
     if (!type)
         return true;
@@ -148,13 +153,15 @@ void RemoteVideoCodecFactory::createDecoder(const String& codec, const WebCore::
         return;
     }
     auto colorSpace = config.colorSpace;
-    libWebRTCCodecs->createDecoderAndWaitUntilReady(*type, codec, WTF::move(colorSpace), [width = config.width, height = config.height, description = Vector<uint8_t> { config.description }, createCallback = WTF::move(createCallback), outputCallback = WTF::move(outputCallback)](auto* internalDecoder) mutable {
+    bool isH264OrH265 = *type == WebCore::VideoCodecType::H264 || *type == WebCore::VideoCodecType::H265;
+    bool isAnnexB = isH264OrH265 && config.description.isEmpty();
+    libWebRTCCodecs->createDecoderAndWaitUntilReady(*type, codec, isAnnexB, WTF::move(colorSpace), config.rotation, config.isMirrored, [width = config.width, height = config.height, description = isH264OrH265 ? Vector<uint8_t> { config.description } : Vector<uint8_t> { }, createCallback = WTF::move(createCallback), outputCallback = WTF::move(outputCallback)](auto* internalDecoder) mutable {
         if (!internalDecoder) {
             createCallback(makeUnexpected("Decoder creation failed"_s));
             return;
         }
         if (description.size())
-            protect(WebProcess::singleton().libWebRTCCodecs())->setDecoderFormatDescription(*internalDecoder, description.span(), width, height);
+            protect(WebProcess::singleton().libWebRTCCodecs())->setDecoderFormatDescription(*internalDecoder, borrow(description)->span(), width, height);
 
         auto callbacks = RemoteVideoDecoderCallbacks::create(WTF::move(outputCallback));
         createCallback(RemoteVideoDecoder::create(*internalDecoder, callbacks.copyRef()));
@@ -176,6 +183,15 @@ void RemoteVideoCodecFactory::createEncoder(const String& codec, const WebCore::
         if (auto position = codec.find('.');position != notFound && position != codec.length()) {
             auto profileLevelId = byteCast<char>(codec.span8().subspan(position + 1));
             parameters["profile-level-id"] = std::string(profileLevelId.data(), profileLevelId.size());
+        }
+    } else if (type == WebCore::VideoCodecType::H265) {
+        // https://datatracker.ietf.org/doc/html/rfc7798#section-7.1
+        if (auto hevcParameters = WebCore::parseHEVCCodecParameters(codec)) {
+            parameters["profile-id"] = std::to_string(hevcParameters->generalProfileIDC);
+            StringBuilder interopConstraints;
+            for (auto flag : borrow(hevcParameters->generalConstraintIndicatorFlags))
+                interopConstraints.append(hex(flag, 2));
+            parameters["interop-constraints"] = makeUTF8CString(interopConstraints.toString()).toStdString();
         }
     }
 
@@ -205,13 +221,13 @@ RemoteVideoDecoder::~RemoteVideoDecoder()
     protect(WebProcess::singleton().libWebRTCCodecs())->releaseDecoder(m_internalDecoder);
 }
 
-Ref<RemoteVideoDecoder::DecodePromise> RemoteVideoDecoder::decode(EncodedFrame&& frame)
+Ref<RemoteVideoDecoder::DecodePromise> RemoteVideoDecoder::decode(WebCore::VideoEncodedData&& frame)
 {
     if (frame.duration)
         m_callbacks->addDuration(frame.timestamp, *frame.duration);
 
     Ref codecs = WebProcess::singleton().libWebRTCCodecs();
-    return codecs->decodeFrame(m_internalDecoder, frame.timestamp, frame.data);
+    return codecs->decodeFrame(m_internalDecoder, frame.timestamp, WTF::move(frame.data));
 }
 
 Ref<GenericPromise> RemoteVideoDecoder::flush()
@@ -262,8 +278,8 @@ RemoteVideoEncoder::RemoteVideoEncoder(LibWebRTCCodecs::Encoder& encoder, Ref<Re
     , m_callbacks(WTF::move(callbacks))
 {
     Ref libWebRTCCodecs = WebProcess::singleton().libWebRTCCodecs();
-    libWebRTCCodecs->registerEncodedVideoFrameCallback(m_internalEncoder, [callbacks = m_callbacks](auto&& encodedChunk, bool isKeyFrame, auto timestamp, auto duration, auto temporalIndex) {
-        callbacks->notifyEncodedChunk(Vector<uint8_t> { encodedChunk }, isKeyFrame, timestamp, duration, temporalIndex);
+    libWebRTCCodecs->registerEncodedVideoFrameCallback(m_internalEncoder, [callbacks = m_callbacks](auto&& encodedChunk, bool isKeyFrame, auto timestamp, auto duration, auto temporalIndex, auto rotation, bool isMirrored) {
+        callbacks->notifyEncodedChunk(Vector<uint8_t> { encodedChunk }, isKeyFrame, timestamp, duration, temporalIndex, rotation, isMirrored);
     });
     libWebRTCCodecs->registerEncoderDescriptionCallback(m_internalEncoder, [callbacks = m_callbacks](WebCore::VideoEncoderActiveConfiguration&& description) {
         callbacks->notifyEncoderDescription(WTF::move(description));
@@ -310,12 +326,12 @@ RemoteVideoEncoderCallbacks::RemoteVideoEncoderCallbacks(WebCore::VideoEncoder::
 {
 }
 
-void RemoteVideoEncoderCallbacks::notifyEncodedChunk(Vector<uint8_t>&& data, bool isKeyFrame, int64_t timestamp, std::optional<uint64_t> duration, std::optional<unsigned> temporalIndex)
+void RemoteVideoEncoderCallbacks::notifyEncodedChunk(Vector<uint8_t>&& data, bool isKeyFrame, int64_t timestamp, std::optional<uint64_t> duration, std::optional<unsigned> temporalIndex, WebCore::VideoFrameRotation rotation, bool isMirrored)
 {
     if (m_isClosed)
         return;
 
-    m_outputCallback({ WTF::move(data), isKeyFrame, timestamp, duration, temporalIndex });
+    m_outputCallback({ WTF::move(data), isKeyFrame, timestamp, duration, temporalIndex, rotation, isMirrored });
 }
 
 void RemoteVideoEncoderCallbacks::notifyEncoderDescription(WebCore::VideoEncoderActiveConfiguration&& description)

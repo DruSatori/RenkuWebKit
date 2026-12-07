@@ -25,32 +25,42 @@
 
 #pragma once
 
-#include "GridAreaLines.h"
-#include "GridFormattingContext.h"
 #include "GridTypeAliases.h"
 #include "UnplacedGridItem.h"
 
-namespace WebCore {
-namespace Layout {
+namespace WebCore::Layout {
 
-class ImplicitGrid;
+enum class PackingStrategy : bool;
 
-struct GridItemPlacementResult {
-    GridAreas gridAreas;
-    size_t columnsCount { 0 };
-    size_t rowsCount { 0 };
+struct GridAutoFlowRelativeItemPosition {
+    CheckedRef<const ElementBox> gridItem;
+    Style::GridPosition nonAutoFlowStart;
+    Style::GridPosition nonAutoFlowEnd;
+    Style::GridPosition autoFlowStart;
+    Style::GridPosition autoFlowEnd;
+};
+
+using GridAutoFlowRelativeItemPositions = Vector<GridAutoFlowRelativeItemPosition>;
+
+struct GridAutoFlowRelativeTrackCounts {
+    size_t nonAutoFlowTracksCount { 0 };
+    size_t autoFlowTracksCount { 0 };
+};
+
+struct GridAutoFlowRelativePlacementResult {
+    Vector<std::pair<UnplacedGridItem, GridAutoFlowRelativeAreaLines>> gridAreas;
+    GridAutoFlowRelativeTrackCounts trackCounts;
 };
 
 class GridItemPlacer {
 public:
-    GridItemPlacer(GridAutoFlowOptions);
+    NODELETE GridItemPlacer(PackingStrategy);
 
-    // Places every item into the given implicit grid, growing it as needed.
-    GridItemPlacementResult placeItems(const UnplacedGridItems&, ImplicitGrid&) const;
+    // Runs the grid item placement algorithm over the grid's in-flow children.
+    GridAutoFlowRelativePlacementResult placeItems(const GridAutoFlowRelativeItemPositions&, GridAutoFlowRelativeTrackCounts leadingImplicitTrackCounts, GridAutoFlowRelativeTrackCounts explicitTrackCounts) const;
 
 private:
-    const GridAutoFlowOptions m_autoFlowOptions;
+    const PackingStrategy m_packingStrategy;
 };
 
-} // namespace Layout
-} // namespace WebCore
+} // namespace WebCore::Layout

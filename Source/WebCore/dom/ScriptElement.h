@@ -22,6 +22,7 @@
 #pragma once
 
 #include <JavaScriptCore/Forward.h>
+#include <JavaScriptCore/SourceTaintedness.h>
 #include <WebCore/ActiveDOMObject.h>
 #include <WebCore/ContainerNode.h>
 #include <WebCore/ContentSecurityPolicy.h>
@@ -80,11 +81,11 @@ public:
     bool readyToBeParserExecuted() const { return m_readyToBeParserExecuted; }
     bool willExecuteWhenDocumentFinishedParsing() const { return m_willExecuteWhenDocumentFinishedParsing; }
     bool willExecuteInOrder() const { return m_willExecuteInOrder; }
-    LoadableScript* loadableScript() const { return m_loadableScript.get(); }
+    LoadableScript* loadableScript() const LIFETIME_BOUND { return m_loadableScript.get(); }
 
     ScriptType scriptType() const { return m_scriptType; }
 
-    JSC::SourceTaintedOrigin sourceTaintedOrigin() const { return m_taintedOrigin; }
+    JSC::SourceTaintedness sourceTaintedOrigin() const { return m_taintedOrigin; }
 
     static std::optional<ScriptType> determineScriptType(const String& typeAttribute, const String& languageAttribute, bool isHTMLDocument = true, bool speculationRulesPrefetchEnabled = false);
 
@@ -114,7 +115,7 @@ protected:
     void childrenChanged(const ContainerNode::ChildChange&);
     void finishParsingChildren();
     void handleSourceAttribute(const String& sourceURL);
-    void NODELETE handleAsyncAttribute();
+    NODELETE void handleAsyncAttribute();
 
     void setTrustedScriptText(const String&);
 
@@ -123,14 +124,13 @@ protected:
 
 private:
     void executeScriptAndDispatchEvent(LoadableScript&);
+    void runRespectingUserGestureIndicator(NOESCAPE const Function<void()>&);
 
     std::optional<ScriptType> determineScriptType() const;
-    bool NODELETE ignoresLoadRequest() const;
-    void dispatchLoadEventRespectingUserGestureIndicator();
+    NODELETE bool ignoresLoadRequest() const;
 
     bool requestClassicScript(const String& sourceURL);
     bool requestModuleScript(const String& sourceText, const TextPosition& scriptStartPosition);
-    ParserInserted effectiveParserInsertedForModule(Document&, const URL& moduleURL) const;
 
     void updateTaintedOriginFromSourceURL();
 
@@ -145,7 +145,7 @@ private:
 
     WeakRef<Element, WeakPtrImplWithEventTargetData> m_element;
     TextPosition m_startPosition { TextPosition::belowRangePosition() };
-    JSC::SourceTaintedOrigin m_taintedOrigin;
+    JSC::SourceTaintedness m_taintedOrigin;
     ParserInserted m_parserInserted : bitWidthOfParserInserted;
     bool m_isExternalScript : 1 { false };
     bool m_alreadyStarted : 1;
@@ -166,14 +166,14 @@ private:
     Markable<ScriptExecutionContextIdentifier> m_preparationTimeDocumentIdentifier;
 
     MonotonicTime m_creationTime;
-    RefPtr<UserGestureToken> m_userGestureToken;
+    const RefPtr<UserGestureToken> m_userGestureToken;
 
     // https://w3c.github.io/trusted-types/dist/spec/#slots-with-trusted-values
     String m_trustedScriptText { emptyString() };
 };
 
 // FIXME: replace with is/downcast<ScriptElement>.
-bool NODELETE isScriptElement(Node&);
-ScriptElement* NODELETE dynamicDowncastScriptElement(Element&);
+NODELETE bool isScriptElement(const Node&);
+NODELETE ScriptElement* dynamicDowncastScriptElement(Element&);
 
 }

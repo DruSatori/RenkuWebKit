@@ -27,11 +27,12 @@
 
 #include <wtf/DataLog.h>
 
-#if (OS(MACOS) || USE(APPLE_INTERNAL_SDK)) && !PLATFORM(MACCATALYST) && !PLATFORM(IOS_FAMILY_SIMULATOR)
+#if ENABLE(LIB_JSC_TOOLS)
 
 #include "CorpseAddressTest.h"
 #include "CorpseByteParserTest.h"
 #include "CorpseExportsTrieTest.h"
+#include "CorpseMemoryTest.h"
 #include "CorpseProcessTest.h"
 #include "CorpseRegionTest.h"
 #include "CorpseSnapshotTest.h"
@@ -56,7 +57,7 @@ constexpr unsigned defaultFuzzIterations = 20000;
 
 void printUsage()
 {
-    dataLogLn("Usage: testLibJSCTools [<suite filter>]");
+    dataLogLn("Usage: testLibJSCTools [--verbose] [<suite filter>]");
     dataLogLn("       testLibJSCTools --fuzz-trie [<seed> [<iterations>]]");
     dataLogLn("");
     dataLogLn("  Runs the tests for libJavaScriptCoreTools. With a filter, only the");
@@ -91,6 +92,10 @@ int main(int argc, char** argv)
             printUsage();
             return 0;
         }
+        if (argument == "--verbose") {
+            JSCToolsTest::verbose = true;
+            continue;
+        }
         if (argument == "--fuzz-trie") {
             fuzzOnly = true;
             if (index + 1 < arguments.size() && parseUint64(arguments[index + 1], fuzzSeed)) {
@@ -120,13 +125,15 @@ int main(int argc, char** argv)
         JSCToolsTest::testProcess();
         JSCToolsTest::testSnapshot();
         JSCToolsTest::testRegion();
+        JSCToolsTest::testMemory();
         JSCToolsTest::testThreads();
         JSCToolsTest::testSymbol();
     }
 
     dataLogLn("Ran ", JSCToolsTest::assertionsRun, " assertions, ",
         JSCToolsTest::assertionsFailed, " failed, ",
-        JSCToolsTest::suitesSkipped, " suites skipped");
+        JSCToolsTest::suitesSkipped, " suites skipped, in ",
+        static_cast<uint64_t>(JSCToolsTest::totalSuiteTime().milliseconds()), " ms");
 
     if (JSCToolsTest::assertionsFailed) {
         dataLogLn("Some libJavaScriptCoreTools tests FAILED!");
@@ -145,11 +152,8 @@ int main(int argc, char** argv)
 
 int main(int, char**)
 {
-    // The corpse support is built on Mach task APIs, so there is nothing to test
-    // on other platforms. Simulators and MacCatalyst are also not supported.
-    // Report success so that a run here is not a failure.
     printf("Not supported platform for testLibJSCTools\n");
     return 0;
 }
 
-#endif // (OS(MACOS) || USE(APPLE_INTERNAL_SDK)) && !PLATFORM(MACCATALYST) && !PLATFORM(IOS_FAMILY_SIMULATOR)
+#endif // ENABLE(LIB_JSC_TOOLS)

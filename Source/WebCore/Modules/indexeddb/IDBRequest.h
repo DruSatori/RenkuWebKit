@@ -94,8 +94,8 @@ public:
 
     ExceptionOr<DOMException*> error() const;
 
-    IDBTransaction* NODELETE transaction() const;
-    IDBTransaction* NODELETE transactionForBindings() const;
+    NODELETE IDBTransaction* transaction() const;
+    NODELETE IDBTransaction* transactionForBindings() const;
     
     enum class ReadyState { Pending, Done };
     ReadyState readyState() const { return m_readyState; }
@@ -103,11 +103,11 @@ public:
     bool isDone() const { return m_readyState == ReadyState::Done; }
 
     std::optional<IDBObjectStoreIdentifier> sourceObjectStoreIdentifier() const;
-    std::optional<IDBIndexIdentifier> sourceIndexIdentifier() const;
-    IndexedDB::ObjectStoreRecordType NODELETE requestedObjectStoreRecordType() const;
-    IndexedDB::IndexRecordType NODELETE requestedIndexRecordType() const;
+    NODELETE std::optional<IDBIndexIdentifier> sourceIndexIdentifier() const;
+    NODELETE IndexedDB::ObjectStoreRecordType requestedObjectStoreRecordType() const;
+    NODELETE IndexedDB::IndexRecordType requestedIndexRecordType() const;
 
-    ScriptExecutionContext* NODELETE scriptExecutionContext() const final;
+    NODELETE ScriptExecutionContext* scriptExecutionContext() const final;
 
     // ActiveDOMObject.
     void ref() const final { ThreadSafeRefCounted::ref(); }
@@ -125,7 +125,7 @@ public:
     void willIterateCursor(IDBCursor&);
     void didOpenOrIterateCursor(const IDBResultData&);
 
-    IDBCursor* pendingCursor() const { return m_pendingCursor ? m_pendingCursor.get() : nullptr; }
+    IDBCursor* pendingCursor() const LIFETIME_BOUND { return m_pendingCursor ? m_pendingCursor.get() : nullptr; }
 
     void setSource(IDBCursor&);
     void setVersionChangeTransaction(IDBTransaction&);
@@ -134,7 +134,7 @@ public:
 
     void setTransactionOperationID(uint64_t transactionOperationID) { m_currentTransactionOperationID = transactionOperationID; }
     bool willAbortTransactionAfterDispatchingEvent() const;
-    void NODELETE transactionTransitionedToFinishing();
+    NODELETE void transactionTransitionedToFinishing();
     bool isEventBeingDispatched() const { return !!m_eventBeingDispatched; }
 
 protected:
@@ -148,7 +148,7 @@ protected:
     
     void setShouldExposeTransactionToDOM(bool shouldExposeTransactionToDOM) { m_shouldExposeTransactionToDOM = shouldExposeTransactionToDOM; }
 
-    IDBClient::IDBConnectionProxy& connectionProxy() { return m_connectionProxy.get(); }
+    IDBClient::IDBConnectionProxy& connectionProxy() LIFETIME_BOUND { return m_connectionProxy.get(); }
 
 private:
     IDBRequest(ScriptExecutionContext&, IDBObjectStore&, IDBTransaction&);
@@ -160,7 +160,7 @@ private:
     EventTargetInterfaceType eventTargetInterface() const override;
 
     // ActiveDOMObject.
-    bool NODELETE virtualHasPendingActivity() const final;
+    NODELETE bool virtualHasPendingActivity() const final;
     void stop() final;
 
     virtual void cancelForStop();
@@ -212,7 +212,7 @@ private:
     RefPtr<Event> m_eventBeingDispatched;
 };
 
-WebCoreOpaqueRoot NODELETE root(IDBRequest*);
+NODELETE WebCoreOpaqueRoot root(IDBRequest*);
 
 } // namespace WebCore
 

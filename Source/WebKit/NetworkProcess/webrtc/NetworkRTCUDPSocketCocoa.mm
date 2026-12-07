@@ -66,15 +66,15 @@ public:
 
     class ConnectionStateTracker : public ThreadSafeRefCounted<ConnectionStateTracker> {
     public:
-        static Ref<ConnectionStateTracker> NODELETE create() { return adoptRef(*new ConnectionStateTracker()); }
-        void NODELETE markAsStopped() { m_isStopped = true; }
-        bool NODELETE isStopped() const { return m_isStopped; }
-        bool NODELETE shouldLogMissingECN() const { return !m_didLogMissingECN; }
-        void NODELETE didLogMissingECN() { m_didLogMissingECN = true; }
+        NODELETE static Ref<ConnectionStateTracker> create() { return adoptRef(*new ConnectionStateTracker()); }
+        NODELETE void markAsStopped() { m_isStopped = true; }
+        NODELETE bool isStopped() const { return m_isStopped; }
+        NODELETE bool shouldLogMissingECN() const { return !m_didLogMissingECN; }
+        NODELETE void didLogMissingECN() { m_didLogMissingECN = true; }
 
-        bool NODELETE hasPendingSend() const { return m_pendingSendCount; }
-        void NODELETE incrementPendingSendCount() { ++m_pendingSendCount; }
-        void NODELETE decrementPendingSendCount()
+        NODELETE bool hasPendingSend() const { return m_pendingSendCount; }
+        NODELETE void incrementPendingSendCount() { ++m_pendingSendCount; }
+        NODELETE void decrementPendingSendCount()
         {
             ASSERT(m_pendingSendCount);
             --m_pendingSendCount;
@@ -105,7 +105,7 @@ private:
     bool m_shouldBypassRelay { false };
     bool m_enableServiceClass { false };
 
-    CString m_sourceApplicationBundleIdentifier;
+    UTF8CString m_sourceApplicationBundleIdentifier;
     std::optional<audit_token_t> m_sourceApplicationAuditToken;
     String m_attributedBundleIdentifier;
 
@@ -119,7 +119,7 @@ private:
 
 static dispatch_queue_t udpSocketQueueSingleton()
 {
-    static NeverDestroyed<OSObjectPtr<dispatch_queue_t>> queue = adoptOSObject(dispatch_queue_create("WebRTC UDP socket queue", concurrentQueueWithAutoreleasePoolAttrSingleton()));
+    SUPPRESS_RETAINPTR_CTOR_ADOPT static NeverDestroyed<OSObjectPtr<dispatch_queue_t>> queue = adoptOSObject(dispatch_queue_create("WebRTC UDP socket queue", concurrentQueueWithAutoreleasePoolAttrSingleton()));
     return queue.get().get();
 }
 
@@ -150,8 +150,8 @@ void NetworkRTCUDPSocketCocoa::sendTo(std::span<const uint8_t> data, const webrt
 
 static WebRTCNetwork::EcnMarking getECN(nw_content_context_t nwContext, NetworkRTCUDPSocketCocoaConnections::ConnectionStateTracker& connection)
 {
-    auto protocol = adoptNS(nw_protocol_copy_ip_definition());
-    auto metadata = adoptNS(nw_content_context_copy_protocol_metadata(nwContext, protocol.get()));
+    SUPPRESS_RETAINPTR_CTOR_ADOPT RetainPtr protocol = adoptNS(nw_protocol_copy_ip_definition());
+    SUPPRESS_RETAINPTR_CTOR_ADOPT RetainPtr metadata = adoptNS(nw_content_context_copy_protocol_metadata(nwContext, protocol.get()));
 
     if (metadata && nw_protocol_metadata_is_ip(metadata.get())) {
         auto ecnFlag = nw_ip_metadata_get_ecn_flag(metadata.get());
@@ -179,7 +179,7 @@ static WebRTCNetwork::EcnMarking getECN(nw_content_context_t nwContext, NetworkR
 
 static webrtc::SocketAddress socketAddressFromIncomingConnection(nw_connection_t connection)
 {
-    auto endpoint = adoptNS(nw_connection_copy_endpoint(connection));
+    SUPPRESS_RETAINPTR_CTOR_ADOPT RetainPtr endpoint = adoptNS(nw_connection_copy_endpoint(connection));
     auto type = nw_endpoint_get_type(endpoint.get());
     if (type == nw_endpoint_type_address) {
         auto ipAddress = adoptSystemMalloc(nw_endpoint_copy_address_string(endpoint.get()));
@@ -236,16 +236,20 @@ NetworkRTCUDPSocketCocoaConnections::NetworkRTCUDPSocketCocoaConnections(WebCore
     , m_sourceApplicationAuditToken(rtcProvider.sourceApplicationAuditToken())
     , m_attributedBundleIdentifier(WTF::move(attributedBundleIdentifier))
 {
-    auto parameters = adoptNS(nw_parameters_create_secure_udp(NW_PARAMETERS_DISABLE_PROTOCOL, NW_PARAMETERS_DEFAULT_CONFIGURATION));
+    SUPPRESS_RETAINPTR_CTOR_ADOPT RetainPtr parameters = adoptNS(nw_parameters_create_secure_udp(NW_PARAMETERS_DISABLE_PROTOCOL, NW_PARAMETERS_DEFAULT_CONFIGURATION));
     {
         auto hostAddress = computeHostAddress(address);
-        auto localEndpoint = adoptNS(nw_endpoint_create_host_with_numeric_port(hostAddress.c_str(), 0));
-        m_address = { nw_endpoint_get_hostname(localEndpoint.get()), nw_endpoint_get_port(localEndpoint.get()) };
+        SUPPRESS_RETAINPTR_CTOR_ADOPT RetainPtr localEndpoint = adoptNS(nw_endpoint_create_host_with_numeric_port(hostAddress.c_str(), 0));
+        ASSERT(localEndpoint && nw_endpoint_get_hostname(localEndpoint.get()));
+        if (auto* hostname = nw_endpoint_get_hostname(localEndpoint.get()))
+            m_address = { hostname, nw_endpoint_get_port(localEndpoint.get()) };
+        else
+            RELEASE_LOG_ERROR(WebRTC, "NetworkRTCUDPSocketCocoaConnections was given a local address that cannot be used as an endpoint");
         nw_parameters_set_local_endpoint(parameters.get(), localEndpoint.get());
     }
     configureParameters(parameters.get(), address.family() == AF_INET ? nw_ip_version_4 : nw_ip_version_6);
 
-    m_nwListener = adoptNS(nw_listener_create(parameters.get()));
+    SUPPRESS_RETAINPTR_CTOR_ADOPT m_nwListener = adoptNS(nw_listener_create(parameters.get()));
     nw_listener_set_queue(m_nwListener.get(), udpSocketQueueSingleton());
 
     // The callback holds a reference to the nw_listener and we clear it when going in nw_listener_state_cancelled state, which is triggered when closing the socket.
@@ -280,7 +284,7 @@ NetworkRTCUDPSocketCocoaConnections::NetworkRTCUDPSocketCocoaConnections(WebCore
             return;
 
         auto remoteAddress = socketAddressFromIncomingConnection(nwConnection);
-        ASSERT(remoteAddress != HashTraits<webrtc::SocketAddress>::emptyValue() && !HashTraits<webrtc::SocketAddress>::isDeletedValue(remoteAddress));
+        RELEASE_ASSERT(remoteAddress != HashTraits<webrtc::SocketAddress>::emptyValue() && !HashTraits<webrtc::SocketAddress>::isDeletedValue(remoteAddress));
 
         Ref connectionStateTracker = ConnectionStateTracker::create();
         protectedThis->setupNWConnection(nwConnection, connectionStateTracker.get(), remoteAddress);
@@ -306,11 +310,13 @@ void NetworkRTCUDPSocketCocoaConnections::setListeningPort(int port)
 
 void NetworkRTCUDPSocketCocoaConnections::configureParameters(nw_parameters_t parameters, nw_ip_version_t version)
 {
-    auto protocolStack = adoptNS(nw_parameters_copy_default_protocol_stack(parameters));
-    auto options = adoptNS(nw_protocol_stack_copy_internet_protocol(protocolStack.get()));
-    nw_ip_options_set_version(options.get(), version);
+    SUPPRESS_RETAINPTR_CTOR_ADOPT RetainPtr protocolStack = adoptNS(nw_parameters_copy_default_protocol_stack(parameters));
+    SUPPRESS_RETAINPTR_CTOR_ADOPT RetainPtr options = adoptNS(nw_protocol_stack_copy_internet_protocol(protocolStack.get()));
 
-    setNWParametersApplicationIdentifiers(parameters, m_sourceApplicationBundleIdentifier.data(), m_sourceApplicationAuditToken, m_attributedBundleIdentifier);
+    if (version != nw_ip_version_any)
+        nw_ip_options_set_version(options.get(), version);
+
+    setNWParametersApplicationIdentifiers(parameters, m_sourceApplicationBundleIdentifier, m_sourceApplicationAuditToken, m_attributedBundleIdentifier);
     setNWParametersTrackerOptions(parameters, m_shouldBypassRelay, m_isFirstParty, m_isKnownTracker);
 
     nw_parameters_set_reuse_local_address(parameters, true);
@@ -357,8 +363,8 @@ void NetworkRTCUDPSocketCocoaConnections::setOption(int option, int value)
 
 static inline void processUDPData(RetainPtr<nw_connection_t>&& nwConnection, Ref<NetworkRTCUDPSocketCocoaConnections::ConnectionStateTracker> connectionStateTracker, int errorCode, Function<void(std::span<const uint8_t>, WebRTCNetwork::EcnMarking)>&& processData)
 {
-    auto nwConnectionReference = nwConnection.get();
-    nw_connection_receive(nwConnectionReference, 1, std::numeric_limits<uint32_t>::max(), makeBlockPtr([nwConnection = WTF::move(nwConnection), processData = WTF::move(processData), errorCode, connectionStateTracker = WTF::move(connectionStateTracker)](dispatch_data_t content, nw_content_context_t context, bool, nw_error_t error) mutable {
+    RetainPtr nwConnectionReference = nwConnection;
+    nw_connection_receive(nwConnectionReference.get(), 1, std::numeric_limits<uint32_t>::max(), makeBlockPtr([nwConnection = WTF::move(nwConnection), processData = WTF::move(processData), errorCode, connectionStateTracker = WTF::move(connectionStateTracker)](dispatch_data_t content, nw_content_context_t context, bool, nw_error_t error) mutable {
         if (content) {
             dispatch_data_apply_span(content, [&](std::span<const uint8_t> data) {
                 processData(data, getECN(context, connectionStateTracker.get()));
@@ -378,17 +384,17 @@ static inline void processUDPData(RetainPtr<nw_connection_t>&& nwConnection, Ref
 
 auto NetworkRTCUDPSocketCocoaConnections::createNWConnection(const webrtc::SocketAddress& remoteAddress) -> Connection
 {
-    auto parameters = adoptNS(nw_parameters_create_secure_udp(NW_PARAMETERS_DISABLE_PROTOCOL, NW_PARAMETERS_DEFAULT_CONFIGURATION));
+    SUPPRESS_RETAINPTR_CTOR_ADOPT RetainPtr parameters = adoptNS(nw_parameters_create_secure_udp(NW_PARAMETERS_DISABLE_PROTOCOL, NW_PARAMETERS_DEFAULT_CONFIGURATION));
     {
         auto hostAddress = m_address.ipaddr().ToString();
         if (m_address.ipaddr().IsNil())
             hostAddress = m_address.hostname();
 
         nw_parameters_allow_sharing_port_with_listener(parameters.get(), m_nwListener.get());
-        auto localEndpoint = adoptNS(nw_endpoint_create_host_with_numeric_port(hostAddress.c_str(), m_address.port()));
+        SUPPRESS_RETAINPTR_CTOR_ADOPT RetainPtr localEndpoint = adoptNS(nw_endpoint_create_host_with_numeric_port(hostAddress.c_str(), m_address.port()));
         nw_parameters_set_local_endpoint(parameters.get(), localEndpoint.get());
     }
-    configureParameters(parameters.get(), remoteAddress.family() == AF_INET ? nw_ip_version_4 : nw_ip_version_6);
+    configureParameters(parameters.get(), ipVersionFromFamily(remoteAddress.family()));
 
     if (m_trafficClass)
         nw_parameters_set_traffic_class(parameters.get(), *m_trafficClass);
@@ -396,8 +402,8 @@ auto NetworkRTCUDPSocketCocoaConnections::createNWConnection(const webrtc::Socke
     auto remoteHostAddress = remoteAddress.ipaddr().ToString();
     if (remoteAddress.ipaddr().IsNil())
         remoteHostAddress = remoteAddress.hostname();
-    auto host = adoptNS(nw_endpoint_create_host(remoteHostAddress.c_str(), String::number(remoteAddress.port()).utf8().data()));
-    auto nwConnection = adoptNS(nw_connection_create(host.get(), parameters.get()));
+    SUPPRESS_RETAINPTR_CTOR_ADOPT RetainPtr host = adoptNS(nw_endpoint_create_host(remoteHostAddress.c_str(), makeUTF8CString(String::number(remoteAddress.port())).legacyCStringPointer()));
+    SUPPRESS_RETAINPTR_CTOR_ADOPT RetainPtr nwConnection = adoptNS(nw_connection_create(host.get(), parameters.get()));
 
     auto connectionStateTracker = ConnectionStateTracker::create();
 
@@ -415,8 +421,8 @@ void NetworkRTCUDPSocketCocoaConnections::setupNWConnection(nw_connection_t nwCo
             connectionStateTracker->markAsStopped();
     }).get());
 
-    processUDPData(nwConnection, Ref  { connectionStateTracker }, 0, [identifier = m_identifier, connection = m_connection.copyRef(), ip = remoteAddress.ipaddr(), port = remoteAddress.port()](std::span<const uint8_t> message, WebRTCNetwork::EcnMarking ecn) mutable {
-        connection->send(Messages::LibWebRTCNetwork::SignalReadPacket { identifier, message, RTCNetwork::IPAddress(ip), port, webrtc::TimeMicros(), ecn }, 0);
+    processUDPData(nwConnection, Ref  { connectionStateTracker }, 0, [identifier = m_identifier, connection = m_connection.copyRef(), remoteAddress](std::span<const uint8_t> message, WebRTCNetwork::EcnMarking ecn) mutable {
+        connection->send(Messages::LibWebRTCNetwork::SignalReadPacket { identifier, message, RTCNetwork::SocketAddress(remoteAddress), webrtc::TimeMicros(), ecn }, 0);
     });
 
     nw_connection_start(nwConnection);
@@ -437,7 +443,7 @@ void NetworkRTCUDPSocketCocoaConnections::sendTo(std::span<const uint8_t> data, 
     }();
     connection.tracker->incrementPendingSendCount();
 
-    OSObjectPtr value = adoptOSObject(dispatch_data_create(data.data(), data.size(), nullptr, DISPATCH_DATA_DESTRUCTOR_DEFAULT));
+    SUPPRESS_RETAINPTR_CTOR_ADOPT OSObjectPtr value = adoptOSObject(dispatch_data_create(data.data(), data.size(), nullptr, DISPATCH_DATA_DESTRUCTOR_DEFAULT));
     nw_connection_send(connection.nwConnection.get(), value.get(), NW_CONNECTION_DEFAULT_MESSAGE_CONTEXT, true, makeBlockPtr([identifier = m_identifier, ipcConnection = m_connection.copyRef(), connection, options](_Nullable nw_error_t error) mutable {
         RELEASE_LOG_ERROR_IF(error, WebRTC, "NetworkRTCUDPSocketCocoaConnections::sendTo failed with error %d", error ? nw_error_get_error_code(error) : 0);
         ipcConnection->send(Messages::LibWebRTCNetwork::SignalSentPacket { identifier, options.packet_id, webrtc::TimeMillis() }, 0);

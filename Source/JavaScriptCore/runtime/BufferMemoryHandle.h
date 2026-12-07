@@ -102,6 +102,9 @@ public:
 
     void freeGrowableBoundsCheckingMemory(void* basePtr, size_t mappedCapacity);
 
+    // Windows commits the range at this point, so this fails there when the commit limit is reached.
+    static bool tryMakeReadableAndWritable(void* address, size_t bytes);
+
     bool isInGrowableOrFastMemory(void* address);
 
     // We allow people to "commit" more wasm memory than there is on the system since most of the time
@@ -165,16 +168,17 @@ public:
         m_size.store(size, order);
     }
 
-    static size_t NODELETE fastMappedRedzoneBytes();
-    static size_t NODELETE fastMappedBytes();
+    NODELETE static size_t fastMappedRedzoneBytes();
+    NODELETE static size_t fastMappedBytes();
 
     static void* nullBasePointer();
 
 #if ENABLE(WEBASSEMBLY)
     const ThreadSafeWeakHashSet<Wasm::InstanceAnchor>& anchors(const AbstractLocker&) const LIFETIME_BOUND { return m_anchors; }
-    void transferAnchors(BufferMemoryHandle& newHandle);
     void registerInstance(JSWebAssemblyInstance&);
 #endif
+
+    void replaceAllocatedMemory(void* newMemory, size_t newSize);
 
 private:
     using CagedMemory = CagedPtr<Gigacage::Primitive, void>;

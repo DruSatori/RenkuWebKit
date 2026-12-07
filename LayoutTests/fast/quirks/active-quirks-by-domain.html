@@ -19,17 +19,28 @@ const urls = [
     // neither should pick up Amazon's quirks.
     "https://amazon.com.attacker.com/",
     "https://www.notamazon.com/",
+    // The same near misses for the YouTube and Google CNAME cloaking cookie cap exemption.
+    "https://youtube.com.attacker.com/",
+    "https://www.notyoutube.com/",
+    "https://www.notgoogle.com/",
 
     "https://www.365scores.com/",
     "https://actesting.org/",
+    "https://www.affirm.com/",
     "https://www.airindiaexpress.com/",
     "https://www.amazon.com/",
     "https://sub.amazon.com/",
     "https://www.amazon.co.uk/",
     "https://amazon.design/",
     "https://www.apple.com/",
+    "https://www.arbor-technology.com/",
     "https://as.com/",
     "https://www.att.com/",
+    "https://www.baidu.com/",
+    // The Baidu quirk is scoped to www.baidu.com, so the apex and other subdomains must not pick it up.
+    "https://baidu.com/",
+    "https://tieba.baidu.com/",
+    "https://www.notbaidu.com/",
     "https://www.bbc.co.uk/",
     "https://www.bbc.com/",
     "https://codepen.io/",
@@ -41,7 +52,9 @@ const urls = [
     "https://bungalow.com/",
     "https://www.capitalgroup.com/",
     "https://www.cbssports.com/",
+    "https://chatgpt.com/",
     "https://www.cnn.com/",
+    "https://configurator.audi.com/",
     "https://www.digitaltrends.com/",
     "https://discord.com/",
     "https://store.steampowered.com/",
@@ -51,14 +64,35 @@ const urls = [
     "https://www.descript.com/",
     "https://www.dictionary.com/",
     "https://www.disneyplus.com/",
+    "https://englishtest.duolingo.com/",
+    "https://englishtest.duolingo.cn/",
+    // The Duolingo quirk is scoped to englishtest.duolingo.com and .cn, so the apex, other subdomains and look-alike
+    // hosts must not pick it up.
+    "https://www.duolingo.com/",
+    "https://duolingo.com/",
+    "https://www.duolingo.cn/",
+    "https://englishtest.duolingo.com.attacker.com/",
+    "https://notenglishtest.duolingo.com/",
     "https://www.ea.com/",
     "https://www.espn.com/",
     "https://www.facebook.com/",
     "https://www.forbes.com/",
     "https://gizmodo.com/",
     "https://play.geforcenow.com/",
+    "https://www.goodreads.com/",
     "https://www.google.com/",
+    // pathIs("/search") is exact, so the results page picks up the panel-anchor quirk and a
+    // deeper path under /search does not. webkit.org/b/323851
+    "https://www.google.com/search",
+    "https://www.google.com/search/howsearchworks",
+    // anyTopLevelDomain, so the ccTLD results pages match too.
+    "https://www.google.co.jp/search",
+    // pathStartsWithComponent("maps"), so the bare path that Maps first serves matches, as do
+    // deeper paths, but a longer first path component does not.
+    "https://www.google.com/maps",
     "https://www.google.com/maps/",
+    "https://www.google.com/maps/@37.33,-122.01,15z",
+    "https://www.google.com/mapsearch",
     "https://maps.google.com/maps/",
     "https://docs.google.com/",
     "https://translate.google.com/",
@@ -97,15 +131,25 @@ const urls = [
     "https://invideo.io/",
     "https://www.linkedin.com/",
     "https://outlook.live.com/",
+    // Outlook on the web is also served from these hosts, which share only some of outlook.live.com's quirks.
+    "https://outlook.office.com/",
+    "https://outlook.office365.com/",
+    "https://outlook.cloud.microsoft/",
     // handleLiveQuirks applies some quirks to every live.com host and others only to these three,
     // including a PLATFORM(MAC) one for onedrive. The bare host is the non-Outlook baseline.
     "https://live.com/",
     "https://onedrive.live.com/",
     "https://officeapps.live.com/",
+    "https://www.openrice.com/",
+    "https://www.notopenrice.com/",
     "https://madisoncity.k12.al.us/",
     "https://mailchimp.com/",
     "https://www.marcus.com/",
+    "https://jalopnik.com/",
+    "https://kotaku.com/",
     "https://medium.com/",
+    "https://www.microsoft.com/",
+    "https://microsoft.com/",
     "https://m365.cloud.microsoft/",
     "https://cloud.microsoft/",
     "https://safe.menlosecurity.com/",
@@ -118,9 +162,14 @@ const urls = [
     "https://www.nytimes.com/",
     "https://www.pandora.com/",
     "https://www.pinterest.com/",
+    "https://www.playstation.com/",
+    "https://my.playstation.com/",
     "https://www.premierleague.com/",
+    "https://www.purpletie.com/",
     "https://www.ralphlauren.com/",
     "https://www.reddit.com/",
+    "https://routine.co/",
+    "https://satechi.com/",
     "https://www.scribd.com/",
     "https://www.sfusd.edu/",
     "https://app.slack.com/",
@@ -135,6 +184,7 @@ const urls = [
     "https://www.state.gov/",
     "https://www.theguardian.com/",
     "https://www.thesaurus.com/",
+    "https://www.thetimes.com/",
     "https://www.tiktok.com/",
     "https://trix-editor.org/",
     "https://www.twitch.tv/",
@@ -153,8 +203,10 @@ const urls = [
     // even reaches the handler.
     "https://twitter.com/",
     "https://www.yahoo.com/",
+    "https://news.yahoo.co.jp/",
     "https://news.ycombinator.com/",
     "https://ycombinator.com/",
+    "https://www.yelp.com/",
     "https://www.youtube.com/",
     // Not a dispatch key: domainWithoutPublicSuffix() yields "youtube-nocookie", so this only ever
     // picks up quirks as an embedded frame, which this test cannot reach.
@@ -167,16 +219,28 @@ const urls = [
     "https://claude.com/",
 ];
 
+// These are gated on ENABLE(TOUCH_EVENTS) or ENABLE(IOS_TOUCH_EVENTS), which on iOS depend on the SDK, so they are
+// left out here and checked by the TouchEventQuirksFollowTheirBuildConditions API test instead.
+const touchEventGatedQuirks = new Map([
+    ["https://www.linkedin.com/", ["ShouldAllowNativeTapsOnMediaElementsQuirk"]],
+    ["https://outlook.live.com/", ["ShouldPreventTouchMoveDispatchQuirk"]],
+    ["https://www.netflix.com/", ["ShouldDispatchPointerOutAndLeaveAfterHandlingSyntheticClick"]],
+    ["https://soylent.com/", ["ShouldDispatchPointerOutAndLeaveAfterHandlingSyntheticClick"]],
+    ["https://www.yahoo.com/", ["ShouldPreventTouchEndDispatchQuirk"]],
+    ["https://news.yahoo.co.jp/", ["ShouldPreventTouchEndDispatchQuirk"]],
+]);
+
 let output = "";
 if (!window.internals)
     output = "FAIL: this test requires window.internals.\n";
 else {
     for (const url of urls) {
         internals.setTopDocumentURLForQuirks(url);
-        const active = internals.activeQuirks();
+        const excluded = touchEventGatedQuirks.get(url) ?? [];
+        const active = internals.activeQuirks().filter(quirk => !excluded.includes(quirk.split("\n")[0]));
         output += url + "\n";
         for (const name of active.length ? active : ["(none)"])
-            output += "    " + name + "\n";
+            output += "    " + name.replaceAll("\n", "\n    ") + "\n";
     }
 }
 document.getElementById("output").textContent = output;

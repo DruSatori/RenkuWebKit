@@ -26,24 +26,50 @@
 #include "config.h"
 #include "DigitalCredentialsRequestDataBuilder.h"
 
+#include <Logging.h>
 #include <WebCore/DigitalCredentialsRequestData.h>
-#include <WebCore/DocumentSecurityOrigin.h>
 #include <WebCore/ISO18013DocumentRequest.h>
-#include <WebCore/SecurityOrigin.h>
 #include <WebCore/SecurityOriginData.h>
+#include <wtf/Borrow.h>
+#include <wtf/Variant.h>
 #include <wtf/Vector.h>
 #include <wtf/text/WTFString.h>
 
 namespace WebCore {
 
-ExceptionOr<std::pair<DigitalCredentialsRequestData, DigitalCredentialsRawRequests>> DigitalCredentialsRequestDataBuilder::build(Vector<ValidatedMobileDocumentRequest> validatedCredentialRequests, const Document& document, Vector<UnvalidatedDigitalCredentialRequest>&& unvalidatedRequests)
+ExceptionOr<std::pair<DigitalCredentialsRequestData, DigitalCredentialsRawRequests>> DigitalCredentialsRequestDataBuilder::build(Vector<std::optional<ValidatedDigitalCredentialRequest>>&& validatedCredentialRequests, const DigitalCredentialsSecurityOriginData& origins, Vector<UnvalidatedDigitalCredentialRequest>&& unvalidatedRequests)
 {
+    if (validatedCredentialRequests.size() != unvalidatedRequests.size())
+        return Exception { ExceptionCode::TypeError, "Validation did not account for every credential request."_s };
+
+
+    // The raw requests handed to the document provider are exactly the presented requests, in the
+    // same order.
+    Vector<ValidatedDigitalCredentialRequest> requests;
+    Vector<UnvalidatedDigitalCredentialRequest> rawRequests;
+    size_t openID4VPRequestCount = 0;
+
+    Borrow borrowedValidatedCredentialRequests = validatedCredentialRequests;
+    for (size_t index = 0; index < validatedCredentialRequests.size(); ++index) {
+        auto& validatedRequest = borrowedValidatedCredentialRequests[index];
+        if (!validatedRequest)
+            continue;
+
+        if (std::holds_alternative<ValidatedOpenID4VPRequest>(*validatedRequest)) {
+            if (openID4VPRequestCount == maxOpenID4VPRequestCount) {
+                LOG(DigitalCredentials, "DigitalCredentialsRequestDataBuilder::build() - not presenting OpenID4VP requests beyond the limit.");
+                continue;
+            }
+            ++openID4VPRequestCount;
+        }
+
+        requests.append(WTF::move(*validatedRequest));
+        rawRequests.append(WTF::move(borrow(unvalidatedRequests)[index]));
+    }
+
     return std::make_pair(
-        DigitalCredentialsRequestData {
-            DigitalCredentialsMobileDocumentRequestData {
-                { document.topOrigin().data(), document.securityOrigin().data() },
-                WTF::move(validatedCredentialRequests) } },
-        DigitalCredentialsRawRequests { WTF::move(unvalidatedRequests) });
+        DigitalCredentialsRequestData { origins, WTF::move(requests) },
+        WTF::move(rawRequests));
 }
 
 } // namespace WebCore

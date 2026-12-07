@@ -27,14 +27,20 @@
 #include "JSPromise.h"
 
 #include "BuiltinNames.h"
+#include "CodeBlock.h"
 #include "DeferredWorkTimer.h"
 #include "ErrorInstance.h"
 #include "ErrorInstanceInlines.h"
+#include "FunctionCodeBlock.h"
+#include "FunctionExecutable.h"
 #include "GlobalObjectMethodTable.h"
+#include "JSAsyncFunctionGenerator.h"
 #include "JSCInlines.h"
+#include "JSFunction.h"
 #include "JSFunctionWithFields.h"
 #include "JSMicrotask.h"
 #include "JSPromiseCombinatorsContext.h"
+#include "JSPromiseCombinatorsGlobalContext.h"
 #include "JSPromiseConstructor.h"
 #include "JSPromisePrototype.h"
 #include "JSPromiseReaction.h"
@@ -43,6 +49,8 @@
 #include "ObjectConstructor.h"
 #include "TopExceptionScope.h"
 #include "VMInlines.h"
+#include <wtf/HashSet.h>
+#include <wtf/Vector.h>
 
 namespace JSC {
 
@@ -327,6 +335,107 @@ JSValue JSPromise::asyncStackTraceContext() const
     return { };
 }
 
+bool JSPromise::hasUnhandledRejectionChain() const
+{
+    Vector<const JSPromise*, 8> promisesToVisit { this };
+    HashSet<const JSPromise*> visitedPromises;
+
+    auto visit = [&](InternalMicrotask task, JSValue target, JSValue context) {
+        if (task == InternalMicrotask::PromiseAllResolveJob || task == InternalMicrotask::PromiseAnyResolveJob) {
+            auto* globalContext = dynamicDowncast<JSPromiseCombinatorsGlobalContext>(target);
+            if (!globalContext)
+                return;
+            if (task == InternalMicrotask::PromiseAnyResolveJob && globalContext->remainingElementsCount() != 1)
+                return;
+            target = globalContext->promise();
+        } else if (task == InternalMicrotask::PromiseFinallyAwaitJob) {
+            auto* reaction = dynamicDowncast<JSSlimPromiseReaction>(context);
+            if (!reaction)
+                return;
+            target = reaction->promise();
+        }
+
+        if (task == InternalMicrotask::PromiseResolveWithoutHandlerJob || task == InternalMicrotask::PromiseFulfillWithoutHandlerJob || task == InternalMicrotask::PromiseRaceResolveJob || task == InternalMicrotask::PromiseAllResolveJob || task == InternalMicrotask::PromiseAnyResolveJob || task == InternalMicrotask::PromiseFinallyReactionJob || task == InternalMicrotask::PromiseFinallyAwaitJob) {
+            if (auto* resultPromise = dynamicDowncast<JSPromise>(target))
+                promisesToVisit.append(resultPromise);
+            return;
+        }
+
+        if (task != InternalMicrotask::AsyncFunctionResume)
+            return;
+
+        auto* generator = dynamicDowncast<JSAsyncFunctionGenerator>(context);
+        if (!generator)
+            return;
+
+        auto* function = dynamicDowncast<JSFunction>(generator->next());
+        if (!function || function->isHostOrBuiltinFunction())
+            return;
+
+        auto* codeBlock = function->jsExecutable()->baselineCodeBlockFor(CodeSpecializationKind::CodeForCall);
+        if (!codeBlock)
+            return;
+
+        auto bytecodeIndex = generator->resumeBytecodeIndex(*codeBlock);
+        if (!bytecodeIndex || codeBlock->handlerForIndex(bytecodeIndex->offset(), RequiredHandler::CatchHandler))
+            return;
+
+        if (auto* resultPromise = dynamicDowncast<JSPromise>(generator->context()))
+            promisesToVisit.append(resultPromise);
+    };
+
+    while (!promisesToVisit.isEmpty()) {
+        const auto* promise = promisesToVisit.takeLast();
+        if (!visitedPromises.add(promise).isNewEntry)
+            continue;
+
+        if (promise->status() != Status::Pending)
+            continue;
+
+        // FIXME: A pending thenable job can adopt this promise before the rejection
+        // becomes observable even though its reaction has not been installed yet.
+        if (!promise->isHandled())
+            return true;
+
+        switch (promise->inlineReactionKind()) {
+        case InlineReactionKind::FulfillHandler:
+            promisesToVisit.append(promise->inlineHandlerResultPromise());
+            break;
+
+        case InlineReactionKind::RejectHandler:
+            break;
+
+        case InlineReactionKind::InternalMicrotask:
+            visit(promise->inlineReactionMicrotask(), promise->payloadCell() ? JSValue(promise->payloadCell()) : jsUndefined(), promise->m_slot.get());
+            // FIXME: Handle custom Promise reactions.
+            break;
+
+        case InlineReactionKind::None:
+            for (auto* reaction = uncheckedDowncast<JSPromiseReaction>(promise->payloadCell()); reaction; reaction = reaction->next()) {
+                if (auto* fullReaction = dynamicDowncast<JSFullPromiseReaction>(reaction)) {
+                    if (fullReaction->onRejected().isCallable())
+                        continue;
+                } else {
+                    auto* slimReaction = uncheckedDowncast<JSSlimPromiseReaction>(reaction);
+                    auto task = slimReaction->internalMicrotask();
+                    if (task == InternalMicrotask::None) {
+                        if (!slimReaction->isFulfillHandler())
+                            continue;
+                    } else {
+                        visit(task, reaction->promise(), slimReaction->handlerOrContext());
+                        continue;
+                    }
+                }
+
+                if (auto* resultPromise = dynamicDowncast<JSPromise>(reaction->promise()))
+                    promisesToVisit.append(resultPromise);
+            }
+            break;
+        }
+    }
+    return false;
+}
+
 void JSPromise::performPromiseThen(VM& vm, JSGlobalObject* globalObject, JSValue onFulfilled, JSValue onRejected, JSValue promiseOrCapability)
 {
     bool fulfilledCallable = onFulfilled.isCallable();
@@ -523,7 +632,20 @@ void JSPromise::rejectPromise(VM& vm, JSValue argument)
     }
 }
 
+// Storing a non-cell needs no write barrier, so splitting on that keeps the common path free of calls, removing stack frame.
 void JSPromise::fulfillPromise(VM& vm, JSValue argument)
+{
+    if (argument.isCell()) [[unlikely]]
+        return fulfillPromiseWithCell(vm, argument.asCell());
+    fulfillPromiseImpl(vm, argument);
+}
+
+NEVER_INLINE void JSPromise::fulfillPromiseWithCell(VM& vm, JSCell* argument)
+{
+    fulfillPromiseImpl(vm, argument);
+}
+
+ALWAYS_INLINE void JSPromise::fulfillPromiseImpl(VM& vm, JSValue argument)
 {
     ASSERT(status() == Status::Pending);
     JSGlobalObject* globalObject = realm();
@@ -576,7 +698,7 @@ void JSPromise::resolvePromise(JSGlobalObject* globalObject, VM& vm, JSValue res
     JSValue error;
     {
         auto catchScope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
-        then = resolutionObject->get(globalObject, vm.propertyNames->then);
+        then = resolutionObject->get(globalObject, Identifiers::thenAtom());
         if (catchScope.exception()) [[unlikely]] {
             error = catchScope.exception()->value();
             if (!catchScope.clearExceptionExceptTermination()) [[unlikely]]
@@ -832,7 +954,7 @@ void JSPromise::resolveWithInternalMicrotaskForAsyncAwait(JSGlobalObject* global
         JSValue error;
         {
             auto catchScope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
-            constructor = promise->get(globalObject, vm.propertyNames->constructor);
+            constructor = promise->get(globalObject, Identifiers::constructorAtom());
             if (catchScope.exception()) [[unlikely]] {
                 error = catchScope.exception()->value();
                 if (!catchScope.clearExceptionExceptTermination()) [[unlikely]]
@@ -840,12 +962,7 @@ void JSPromise::resolveWithInternalMicrotaskForAsyncAwait(JSGlobalObject* global
             }
         }
         if (error) [[unlikely]] {
-            std::array<JSValue, maxMicrotaskArguments> arguments { {
-                jsUndefined(),
-                error,
-                context,
-            } };
-            runInternalMicrotask(globalObject, vm, task, static_cast<uint8_t>(JSPromise::Status::Rejected), arguments);
+            runInternalMicrotask(globalObject, vm, task, static_cast<uint8_t>(JSPromise::Status::Rejected), jsUndefined(), error, context);
             return;
         }
 
@@ -875,7 +992,7 @@ void JSPromise::resolveWithInternalMicrotask(JSGlobalObject* globalObject, VM& v
     JSValue error;
     {
         auto catchScope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
-        then = resolutionObject->get(globalObject, vm.propertyNames->then);
+        then = resolutionObject->get(globalObject, Identifiers::thenAtom());
         if (catchScope.exception()) [[unlikely]] {
             error = catchScope.exception()->value();
             if (!catchScope.clearExceptionExceptTermination()) [[unlikely]]
@@ -915,7 +1032,7 @@ bool JSPromise::isThenFastAndNonObservable()
         return false;
 
     VM& vm = globalObject->vm();
-    if (getDirectOffset(vm, vm.propertyNames->then) != invalidOffset)
+    if (getDirectOffset(vm, Identifiers::thenAtom()) != invalidOffset)
         return false;
 
     return true;
@@ -927,11 +1044,11 @@ JSObject* promiseSpeciesConstructor(JSGlobalObject* globalObject, JSObject* this
     auto scope = DECLARE_THROW_SCOPE(vm);
 
     if (auto* promise = dynamicDowncast<JSPromise>(thisObject)) [[likely]] {
-        if (promiseSpeciesWatchpointIsValid(vm, promise)) [[likely]]
+        if (promise->realm() == globalObject && promiseSpeciesWatchpointIsValid(vm, promise)) [[likely]]
             return globalObject->promiseConstructor();
     }
 
-    JSValue constructor = thisObject->get(globalObject, vm.propertyNames->constructor);
+    JSValue constructor = thisObject->get(globalObject, Identifiers::constructorAtom());
     RETURN_IF_EXCEPTION(scope, { });
 
     if (constructor.isUndefined())
@@ -942,7 +1059,7 @@ JSObject* promiseSpeciesConstructor(JSGlobalObject* globalObject, JSObject* this
         return { };
     }
 
-    constructor = asObject(constructor)->get(globalObject, vm.propertyNames->speciesSymbol);
+    constructor = asObject(constructor)->get(globalObject, Identifiers::speciesSymbol());
     RETURN_IF_EXCEPTION(scope, { });
 
     if (constructor.isUndefinedOrNull())
@@ -959,11 +1076,11 @@ Structure* createPromiseCapabilityObjectStructure(VM& vm, JSGlobalObject& global
 {
     Structure* structure = globalObject.structureCache().emptyObjectStructureForPrototype(&globalObject, globalObject.objectPrototype(), JSFinalObject::defaultInlineCapacity);
     PropertyOffset offset;
-    structure = Structure::addPropertyTransition(vm, structure, vm.propertyNames->resolve, 0, offset);
+    structure = Structure::addPropertyTransition(vm, structure, Identifiers::resolveAtom(), 0, offset);
     RELEASE_ASSERT(offset == promiseCapabilityResolvePropertyOffset);
-    structure = Structure::addPropertyTransition(vm, structure, vm.propertyNames->reject, 0, offset);
+    structure = Structure::addPropertyTransition(vm, structure, Identifiers::rejectAtom(), 0, offset);
     RELEASE_ASSERT(offset == promiseCapabilityRejectPropertyOffset);
-    structure = Structure::addPropertyTransition(vm, structure, vm.propertyNames->promise, 0, offset);
+    structure = Structure::addPropertyTransition(vm, structure, Identifiers::promiseAtom(), 0, offset);
     RELEASE_ASSERT(offset == promiseCapabilityPromisePropertyOffset);
     return structure;
 }
@@ -975,7 +1092,7 @@ JSObject* JSPromise::then(JSGlobalObject* globalObject, JSValue onFulfilled, JSV
 
     JSObject* resultPromise;
     JSValue resultPromiseCapability;
-    if (promiseSpeciesWatchpointIsValid(vm, this)) [[likely]] {
+    if (realm() == globalObject && promiseSpeciesWatchpointIsValid(vm, this)) [[likely]] {
         resultPromise = JSPromise::create(vm, globalObject->promiseStructure());
         resultPromiseCapability = resultPromise;
     } else {
@@ -1005,7 +1122,7 @@ JSObject* JSPromise::promiseResolve(JSGlobalObject* globalObject, JSObject* cons
             if (constructor == promise->realm()->promiseConstructor())
                 return promise;
         } else {
-            auto property = promise->get(globalObject, vm.propertyNames->constructor);
+            auto property = promise->get(globalObject, Identifiers::constructorAtom());
             RETURN_IF_EXCEPTION(scope, { });
 
             if (property == constructor)

@@ -61,7 +61,7 @@
 
 - (void)detach
 {
-    ASSERT(isMainThread());
+    RELEASE_ASSERT(isMainThread());
     [[NSNotificationCenter defaultCenter] removeObserver:self name:NSProcessInfoPowerStateDidChangeNotification object:nil];
     _notifier = nullptr;
 }
@@ -73,7 +73,7 @@
         if (!_notifier)
             return;
         _isLowPowerModeEnabled = lowPowerModeEnabled;
-        notifyLowPowerModeChanged(*_notifier, _isLowPowerModeEnabled);
+        notifyLowPowerModeChanged(protect(*_notifier), _isLowPowerModeEnabled);
     });
 }
 
@@ -90,7 +90,7 @@ LowPowerModeNotifier::LowPowerModeNotifier(LowPowerModeChangeCallback&& callback
 
 LowPowerModeNotifier::~LowPowerModeNotifier()
 {
-    ASSERT(isMainThread());
+    RELEASE_ASSERT(isMainThread());
     [m_observer detach];
 }
 

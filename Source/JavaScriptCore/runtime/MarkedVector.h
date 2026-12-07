@@ -21,6 +21,7 @@
 
 #pragma once
 
+#include <JavaScriptCore/GCConductor.h>
 #include <JavaScriptCore/VM.h>
 #include <wtf/CheckedArithmetic.h>
 #include <wtf/ForbidHeapAllocation.h>
@@ -79,7 +80,7 @@ class alignas(alignof(EncodedJSValue)) MarkedVectorBase {
 protected:
     enum class Status { Success, Overflowed };
 public:
-    typedef UncheckedKeyHashSet<MarkedVectorBase*> ListSet;
+    typedef HashSet<MarkedVectorBase*> ListSet;
 
     ~MarkedVectorBase()
     {
@@ -101,7 +102,7 @@ public:
         m_size = newSize;
     }
 
-    template<typename Visitor> static void markLists(Visitor&, ListSet&);
+    template<typename Visitor> static void markLists(Visitor&, ListSet&) WTF_REQUIRES_SHARED_CAPABILITY(markerWithWorldStoppedRole);
 
     void overflowCheckNotNeeded() { clearNeedsOverflowCheck(); }
 
@@ -345,7 +346,7 @@ public:
 
     [[nodiscard]] T& at(size_t i) LIFETIME_BOUND
     {
-        if (i >= size()) { [[unlikely]]
+        if (i >= size()) [[unlikely]] {
             OverflowHandler::overflowed();
             if constexpr (!std::is_same_v<OverflowHandler, CrashOnOverflow>) {
                 T* oobStorage = std::bit_cast<T*>(&m_storageForOutOfBoundsAccess);
@@ -357,7 +358,7 @@ public:
     }
     [[nodiscard]] const T& at(size_t i) const LIFETIME_BOUND
     {
-        if (i >= size()) { [[unlikely]]
+        if (i >= size()) [[unlikely]] {
             const_cast<MarkedVector*>(this)->OverflowHandler::overflowed();
             if constexpr (!std::is_same_v<OverflowHandler, CrashOnOverflow>) {
                 T* oobStorage = std::bit_cast<T*>(&m_storageForOutOfBoundsAccess);
@@ -378,11 +379,15 @@ public:
         m_size = 0;
     }
 
-    void append(T v)
+    ALWAYS_INLINE void append(T v)
     {
         ASSERT(m_size <= m_capacity);
-        if (m_size == m_capacity || (mallocBase() && !m_markSet)) {
-            if (slowAppend<T>(v) == Status::Overflowed)
+        // Only a value that refers to a cell needs this out of line storage to be marked.
+        bool needsMarking = true;
+        if constexpr (std::is_same_v<T, JSValue>)
+            needsMarking = v.isCell();
+        if (m_size == m_capacity || (!m_markSet && needsMarking && mallocBase())) [[unlikely]] {
+            if (slowAppend<T>(v) == Status::Overflowed) [[unlikely]]
                 this->overflowed();
             return;
         }
@@ -442,7 +447,7 @@ public:
     }
 
     template<typename Functor>
-    void fill(VM& vm, size_t count, const Functor& func)
+    void fill(VM& vm, size_t count, NOESCAPE const Functor& func)
     {
         ASSERT(!m_size);
         ensureCapacity(count);
@@ -467,7 +472,7 @@ public:
         func(buffer);
     }
 
-    void fillWith(VM& vm, MarkedVectorHelper::Iterable auto const& iterable, auto&& mapValue)
+    void fillWith(VM& vm, MarkedVectorHelper::Iterable auto const& iterable, NOESCAPE const auto& mapValue)
     {
         ensureCapacity(iterable.size());
         if constexpr (!WTF::shouldCrashOnOverflow(OverflowHandler::policy)) {

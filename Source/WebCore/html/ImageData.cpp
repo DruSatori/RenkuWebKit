@@ -37,9 +37,14 @@
 
 namespace WebCore {
 
-static CheckedUint32 NODELETE computeDataSize(const IntSize& size, ImageDataPixelFormat pixelFormat)
+NODELETE static CheckedUint32 computeDataSize(const IntSize& size, ImageDataPixelFormat pixelFormat)
 {
     return PixelBuffer::computePixelComponentCount(toPixelFormat(pixelFormat), size);
+}
+
+NODELETE static CheckedUint32 computeDataByteSize(const IntSize& size, ImageDataPixelFormat pixelFormat)
+{
+    return PixelBuffer::computeBufferSize(toPixelFormat(pixelFormat), size);
 }
 
 PredefinedColorSpace ImageData::computeColorSpace(std::optional<ImageDataSettings> settings, PredefinedColorSpace defaultColorSpace)
@@ -49,9 +54,9 @@ PredefinedColorSpace ImageData::computeColorSpace(std::optional<ImageDataSetting
     return defaultColorSpace;
 }
 
-static ImageDataPixelFormat NODELETE computePixelFormat(std::optional<ImageDataSettings> settings, ImageDataPixelFormat defaultPixelFormat = ImageDataPixelFormat::RgbaUnorm8)
+NODELETE static ImageDataPixelFormat computePixelFormat(std::optional<ImageDataSettings> settings)
 {
-    return settings ? settings->pixelFormat : defaultPixelFormat;
+    return settings ? settings->pixelFormat : ImageDataPixelFormat::RgbaUnorm8;
 }
 
 Ref<ImageData> ImageData::create(Ref<ArrayPixelBuffer>&& pixelBuffer, std::optional<ImageDataPixelFormat> overridingPixelFormat)
@@ -125,13 +130,18 @@ ExceptionOr<Ref<ImageData>> ImageData::create(Ref<JSC::ArrayBufferView>&& arrayB
 {
     auto array = ImageDataArray(WTF::move(arrayBufferView));
 
-    auto length = array.length();
-    if (!length || length % 4)
-        return Exception { ExceptionCode::InvalidStateError, "Length is not a non-zero multiple of 4"_s };
+    auto pixelFormat = computePixelFormat(settings);
+    if (pixelFormat != array.pixelFormat())
+        return Exception { ExceptionCode::InvalidStateError, "Mismatched pixel formats in data and settings"_s };
 
-    auto pixels = length / 4;
+    auto bytesPerPixel = PixelBuffer::bytesPerPixel(toPixelFormat(pixelFormat));
+    auto byteLength = array.byteLength();
+    if (!byteLength || byteLength % bytesPerPixel)
+        return Exception { ExceptionCode::InvalidStateError, "Byte length is not a non-zero multiple of bytes-per-pixel"_s };
+
+    auto pixels = byteLength / bytesPerPixel;
     if (!sw || pixels % sw)
-        return Exception { ExceptionCode::IndexSizeError, "Length is not a multiple of sw"_s };
+        return Exception { ExceptionCode::IndexSizeError, "Pixel length is not a multiple of sw"_s };
 
     Checked<int, RecordOverflow> height = pixels / sw;
     if (height.hasOverflowed())
@@ -140,12 +150,9 @@ ExceptionOr<Ref<ImageData>> ImageData::create(Ref<JSC::ArrayBufferView>&& arrayB
     if (sh && sh.value() != height)
         return Exception { ExceptionCode::IndexSizeError, "sh value is not equal to height"_s };
 
-    if (settings && settings->pixelFormat != array.pixelFormat())
-        return Exception { ExceptionCode::InvalidStateError, "Mismatched pixel formats in data and settings"_s };
-
     IntSize size(sw, height.value());
-    auto dataSize = computeDataSize(size, computePixelFormat(settings));
-    if (dataSize.hasOverflowed() || dataSize != length)
+    auto dataByteSize = computeDataByteSize(size, pixelFormat);
+    if (dataByteSize.hasOverflowed() || dataByteSize != byteLength)
         return Exception { ExceptionCode::RangeError };
 
     auto colorSpace = computeColorSpace(settings);
@@ -173,7 +180,7 @@ ImageData::~ImageData() = default;
 Ref<ByteArrayPixelBuffer> ImageData::byteArrayPixelBuffer() const
 {
     Ref uint8Data = m_data.asUint8ClampedArray();
-    PixelBufferFormat format { AlphaPremultiplication::Unpremultiplied, PixelFormat::RGBA8, toDestinationColorSpace(m_colorSpace) };
+    PixelBufferFormat format { AlphaPremultiplication::Unpremultiplied, PixelFormat::RGBA8, toColorSpace(m_colorSpace) };
     return ByteArrayPixelBuffer::create(format, m_size, uint8Data.get());
 }
 
@@ -181,7 +188,7 @@ Ref<ByteArrayPixelBuffer> ImageData::byteArrayPixelBuffer() const
 Ref<Float16ArrayPixelBuffer> ImageData::float16ArrayPixelBuffer() const
 {
     Ref float16Data = m_data.asFloat16Array();
-    PixelBufferFormat format { AlphaPremultiplication::Unpremultiplied, PixelFormat::RGBA16F, toExtendedDestinationColorSpace(m_colorSpace) };
+    PixelBufferFormat format { AlphaPremultiplication::Unpremultiplied, PixelFormat::RGBA16F, toExtendedColorSpace(m_colorSpace) };
     return Float16ArrayPixelBuffer::create(format, m_size, float16Data.get());
 }
 #endif // ENABLE(PIXEL_FORMAT_RGBA16F)

@@ -33,7 +33,6 @@
 #include <JavaScriptCore/InjectedScript.h>
 #include <JavaScriptCore/InspectorEnvironment.h>
 #include <wtf/CheckedRef.h>
-#include <wtf/Expected.h>
 #include <wtf/Forward.h>
 #include <wtf/HashMap.h>
 #include <wtf/NakedPtr.h>
@@ -60,7 +59,7 @@ public:
     JS_EXPORT_PRIVATE virtual void disconnect();
     JS_EXPORT_PRIVATE virtual void discardInjectedScripts();
 
-    InjectedScriptHost& NODELETE injectedScriptHost();
+    NODELETE JS_EXPORT_PRIVATE InjectedScriptHost& injectedScriptHost();
     InspectorEnvironment& inspectorEnvironment() const { return *m_environment; }
 
     JS_EXPORT_PRIVATE InjectedScript injectedScriptFor(JSC::JSGlobalObject*);
@@ -76,11 +75,11 @@ public:
 protected:
     virtual void didCreateInjectedScript(const InjectedScript&);
 
-    UncheckedKeyHashMap<int, InjectedScript> m_idToInjectedScript;
-    UncheckedKeyHashMap<JSC::JSGlobalObject*, int> m_scriptStateToId;
+    HashMap<int, InjectedScript> m_idToInjectedScript;
+    HashMap<JSC::JSGlobalObject*, int> m_scriptStateToId;
 
 private:
-    Expected<JSC::JSObject*, NakedPtr<JSC::Exception>> createInjectedScript(JSC::JSGlobalObject*, int id);
+    std::expected<JSC::JSObject*, NakedPtr<JSC::Exception>> createInjectedScript(JSC::JSGlobalObject*, int id);
 
     WeakPtr<InspectorEnvironment> m_environment;
     const Ref<InjectedScriptHost> m_injectedScriptHost;

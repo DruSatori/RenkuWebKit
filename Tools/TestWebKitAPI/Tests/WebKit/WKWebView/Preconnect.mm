@@ -25,31 +25,161 @@
 
 #import "config.h"
 
-#import "Helpers/cocoa/HTTPServer.h"
 #import "Helpers/PlatformUtilities.h"
+#import "Helpers/Utilities.h"
+#import "Helpers/cocoa/HTTPServer.h"
 #import "Helpers/cocoa/TestNavigationDelegate.h"
 #import "Helpers/cocoa/TestUIDelegate.h"
-#import "Helpers/Utilities.h"
+#import "Helpers/cocoa/TestWKWebView.h"
 #import "Helpers/cocoa/WKWebViewConfigurationExtras.h"
 #import <WebKit/WKWebViewConfigurationPrivate.h>
 #import <WebKit/WKWebViewPrivate.h>
 #import <WebKit/WKWebpagePreferencesPrivate.h>
 #import <pal/spi/cf/CFNetworkSPI.h>
 #import <wtf/RetainPtr.h>
+#import <wtf/text/MakeString.h>
+#import <wtf/text/ParsingUtilities.h>
 
-#if HAVE(PRECONNECT_PING)
-@interface SessionDelegate : NSObject <NSURLSessionDataDelegate>
+@interface PreconnectSessionDelegate : NSObject <NSURLSessionDataDelegate>
 @end
 
-@implementation SessionDelegate
+@implementation PreconnectSessionDelegate
 - (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task didReceiveChallenge:(NSURLAuthenticationChallenge *)challenge completionHandler:(void (^)(NSURLSessionAuthChallengeDisposition disposition, NSURLCredential *credential))completionHandler
 {
     completionHandler(NSURLSessionAuthChallengeUseCredential, [NSURLCredential credentialForTrust:challenge.protectionSpace.serverTrust]);
 }
 @end
-#endif
 
 namespace TestWebKitAPI {
+
+// Hand-rolled HTTP/2 framing. Protocol::Http2Raw only negotiates the "h2" ALPN; the framing
+// is this test's business, so it lives here rather than in HTTPServer.
+namespace H2 {
+
+// https://http2.github.io/http2-spec/#rfc.section.4.1
+class Frame {
+public:
+
+    // https://http2.github.io/http2-spec/#rfc.section.6
+    enum class Type : uint8_t {
+        Data = 0x0,
+        Headers = 0x1,
+        Priority = 0x2,
+        RSTStream = 0x3,
+        Settings = 0x4,
+        PushPromise = 0x5,
+        Ping = 0x6,
+        GoAway = 0x7,
+        WindowUpdate = 0x8,
+        Continuation = 0x9,
+    };
+
+    Frame(Type type, uint8_t flags, uint32_t streamID, Vector<uint8_t> payload)
+        : m_type(type)
+        , m_flags(flags)
+        , m_streamID(streamID)
+        , m_payload(WTF::move(payload)) { }
+
+    Type type() const { return m_type; }
+    uint8_t flags() const { return m_flags; }
+    uint32_t streamID() const { return m_streamID; }
+    const Vector<uint8_t>& payload() const { return m_payload; }
+
+private:
+    Type m_type;
+    uint8_t m_flags;
+    uint32_t m_streamID;
+    Vector<uint8_t> m_payload;
+};
+
+class Connection : public RefCounted<Connection> {
+public:
+    static Ref<Connection> create(TestWebKitAPI::Connection tlsConnection) { return adoptRef(*new Connection(tlsConnection)); }
+    void send(Frame&&, CompletionHandler<void()>&& = nullptr) const;
+    void receive(CompletionHandler<void(Frame&&)>&&) const;
+private:
+    Connection(TestWebKitAPI::Connection tlsConnection)
+    : m_tlsConnection(tlsConnection) { }
+
+    TestWebKitAPI::Connection m_tlsConnection;
+    mutable bool m_expectClientConnectionPreface { true };
+    mutable bool m_sendServerConnectionPreface { true };
+    mutable Vector<uint8_t> m_receiveBuffer;
+};
+
+void Connection::send(Frame&& frame, CompletionHandler<void()>&& completionHandler) const
+{
+    auto frameType = frame.type();
+    auto sendFrame = [tlsConnection = m_tlsConnection, frame = WTF::move(frame), completionHandler = WTF::move(completionHandler)] () mutable {
+        // https://http2.github.io/http2-spec/#rfc.section.4.1
+        constexpr size_t frameHeaderLength = 9;
+        Vector<uint8_t> bytes(ReserveCapacityTag { }, frameHeaderLength + frame.payload().size());
+        bytes.append(frame.payload().size() >> 16);
+        bytes.append(frame.payload().size() >> 8);
+        bytes.append(frame.payload().size() >> 0);
+        bytes.append(static_cast<uint8_t>(frame.type()));
+        bytes.append(frame.flags());
+        bytes.append(frame.streamID() >> 24);
+        bytes.append(frame.streamID() >> 16);
+        bytes.append(frame.streamID() >> 8);
+        bytes.append(frame.streamID() >> 0);
+        bytes.appendVector(frame.payload());
+        tlsConnection.send(WTF::move(bytes), WTF::move(completionHandler));
+    };
+
+    if (m_sendServerConnectionPreface && frameType != Frame::Type::Settings) {
+        // https://http2.github.io/http2-spec/#rfc.section.3.5
+        m_sendServerConnectionPreface = false;
+        send(Frame(Frame::Type::Settings, 0, 0, { }), WTF::move(sendFrame));
+    } else
+        sendFrame();
+}
+
+void Connection::receive(CompletionHandler<void(Frame&&)>&& completionHandler) const
+{
+    if (m_expectClientConnectionPreface) {
+        // https://http2.github.io/http2-spec/#rfc.section.3.5
+        constexpr size_t clientConnectionPrefaceLength = 24;
+        if (m_receiveBuffer.size() < clientConnectionPrefaceLength) {
+            m_tlsConnection.receiveBytes([this, protectedThis = Ref { *this }, completionHandler = WTF::move(completionHandler)] (Vector<uint8_t>&& bytes) mutable {
+                m_receiveBuffer.appendVector(bytes);
+                receive(WTF::move(completionHandler));
+            });
+            return;
+        }
+        ASSERT(spanHasPrefix(m_receiveBuffer.span(), "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"_span));
+        m_receiveBuffer.removeAt(0, clientConnectionPrefaceLength);
+        m_expectClientConnectionPreface = false;
+        return receive(WTF::move(completionHandler));
+    }
+
+    // https://http2.github.io/http2-spec/#rfc.section.4.1
+    constexpr size_t frameHeaderLength = 9;
+    if (m_receiveBuffer.size() >= frameHeaderLength) {
+        uint32_t payloadLength = (static_cast<uint32_t>(m_receiveBuffer[0]) << 16)
+        + (static_cast<uint32_t>(m_receiveBuffer[1]) << 8)
+        + (static_cast<uint32_t>(m_receiveBuffer[2]) << 0);
+        if (m_receiveBuffer.size() >= frameHeaderLength + payloadLength) {
+            auto type = static_cast<Frame::Type>(m_receiveBuffer[3]);
+            auto flags = m_receiveBuffer[4];
+            auto streamID = (static_cast<uint32_t>(m_receiveBuffer[5]) << 24)
+            + (static_cast<uint32_t>(m_receiveBuffer[6]) << 16)
+            + (static_cast<uint32_t>(m_receiveBuffer[7]) << 8)
+            + (static_cast<uint32_t>(m_receiveBuffer[8]) << 0);
+            Vector<uint8_t> payload;
+            payload.append(m_receiveBuffer.subspan(frameHeaderLength, payloadLength));
+            m_receiveBuffer.removeAt(0, frameHeaderLength + payloadLength);
+            return completionHandler(Frame(type, flags, streamID, WTF::move(payload)));
+        }
+    }
+
+    m_tlsConnection.receiveBytes([this, protectedThis = Ref { *this }, completionHandler = WTF::move(completionHandler)] (Vector<uint8_t>&& bytes) mutable {
+        m_receiveBuffer.appendVector(bytes);
+        receive(WTF::move(completionHandler));
+    });
+}
+
+} // namespace H2
 
 TEST(Preconnect, HTTP)
 {
@@ -97,7 +227,11 @@ TEST(Preconnect, ConnectionCount)
     [webView loadRequest:server.request()];
     Util::run(&requested);
 
-    EXPECT_EQ(connectionCount, 1u);
+    // The preconnect to the server will use the default setting of "use the credential store",
+    // and therefore use the credential-store-blessed NSURLSession. Then the loadRequest
+    // will *not* use the credential store, therefore using a different NSURLSession that
+    // doesn't know about the above preconnect, triggering a second connection to the server.
+    EXPECT_EQ(connectionCount, 2u);
 }
 
 TEST(Preconnect, HTTPS)
@@ -129,7 +263,6 @@ TEST(Preconnect, HTTPS)
     EXPECT_TRUE(receivedChallenge);
 }
 
-#if HAVE(PRECONNECT_PING)
 static void pingPong(Ref<H2::Connection>&& connection, size_t* headersCount)
 {
     connection->receive([connection, headersCount] (H2::Frame&& frame) mutable {
@@ -164,7 +297,7 @@ TEST(Preconnect, H2Ping)
         pingPong(H2::Connection::create(tlsConnection), headersCount);
     }, HTTPServer::Protocol::Http2Raw);
     
-    RetainPtr delegate = adoptNS([SessionDelegate new]);
+    RetainPtr delegate = adoptNS([PreconnectSessionDelegate new]);
     NSURLSession *session = [NSURLSession sessionWithConfiguration:[NSURLSessionConfiguration ephemeralSessionConfiguration] delegate:delegate.get() delegateQueue:[NSOperationQueue mainQueue]];
     NSURLSessionDataTask *task = [session dataTaskWithRequest:server.request()];
     task._preconnect = YES;
@@ -220,8 +353,6 @@ TEST(Preconnect, H2PingFromWebCoreNSURLSession)
     EXPECT_FALSE(headersCount);
     EXPECT_TRUE(receivedChallenge);
 }
-
-#endif // HAVE(PRECONNECT_PING)
 
 static void verifyPreconnectDisabled(void(*disabler)(WKWebViewConfiguration *))
 {
@@ -292,6 +423,89 @@ TEST(Preconnect, PrivacyProxyRequestFlags)
 
     Util::run(&requested);
     EXPECT_EQ(connectionCount, 1U);
+}
+
+static void appendHPACKString(Vector<uint8_t>& headerBlock, const String& string)
+{
+    auto utf8 = makeUTF8CString(string);
+    headerBlock.append(utf8.length());
+    headerBlock.append(byteCast<uint8_t>(utf8.span()));
+}
+
+static void appendHPACKLiteralHeader(Vector<uint8_t>& headerBlock, const String& name, const String& value)
+{
+    // https://httpwg.org/specs/rfc7541.html#literal.header.without.indexing
+    headerBlock.append(0x00);
+    appendHPACKString(headerBlock, name);
+    appendHPACKString(headerBlock, value);
+}
+
+static void respondWithEarlyHintsPreconnect(Ref<H2::Connection>&& connection, uint16_t preconnectPort)
+{
+    connection->receive([connection, preconnectPort](H2::Frame&& frame) mutable {
+        if (frame.type() == H2::Frame::Type::Headers) {
+            constexpr uint8_t endStream = 0x1;
+            constexpr uint8_t endHeaders = 0x4;
+            auto streamID = frame.streamID();
+
+            // Literal header field without indexing, named by static table index 8 (":status").
+            Vector<uint8_t> earlyHints { 0x08 };
+            appendHPACKString(earlyHints, "103"_s);
+            appendHPACKLiteralHeader(earlyHints, "link"_s, makeString("<https://127.0.0.1:"_s, preconnectPort, "/>; rel=preconnect"_s));
+
+            // Send each frame only after the previous one, since the first send waits for the connection preface.
+            connection->send(H2::Frame(H2::Frame::Type::Headers, endHeaders, streamID, WTF::move(earlyHints)), [connection, streamID] {
+                // Indexed header field, static table index 8 (":status: 200").
+                Vector<uint8_t> responseHeaders { 0x88 };
+                appendHPACKLiteralHeader(responseHeaders, "content-type"_s, "text/html"_s);
+                connection->send(H2::Frame(H2::Frame::Type::Headers, endHeaders, streamID, WTF::move(responseHeaders)), [connection, streamID] {
+                    Vector<uint8_t> body;
+                    body.append("<!DOCTYPE html><body>Hello world</body>"_span8);
+                    connection->send(H2::Frame(H2::Frame::Type::Data, endStream, streamID, WTF::move(body)));
+                });
+            });
+        }
+        respondWithEarlyHintsPreconnect(WTF::move(connection), preconnectPort);
+    });
+}
+
+TEST(Preconnect, EarlyHintsUsesEnhancedPrivacy)
+{
+    bool preconnected = false;
+    HTTPServer preconnectServer([&](Connection) {
+        preconnected = true;
+    }, HTTPServer::Protocol::Https);
+
+    HTTPServer server([preconnectPort = preconnectServer.port()](Connection tlsConnection) {
+        respondWithEarlyHintsPreconnect(H2::Connection::create(tlsConnection), preconnectPort);
+    }, HTTPServer::Protocol::Http2Raw);
+
+    RetainPtr preferences = adoptNS([WKWebpagePreferences new]);
+    [preferences _setNetworkConnectionIntegrityPolicy:_WKWebsiteNetworkConnectionIntegrityPolicyEnhancedTelemetry | _WKWebsiteNetworkConnectionIntegrityPolicyEnabled | _WKWebsiteNetworkConnectionIntegrityPolicyRequestValidation];
+
+    RetainPtr configuration = adoptNS([WKWebViewConfiguration new]);
+    [configuration setWebsiteDataStore:WKWebsiteDataStore.defaultDataStore];
+    [configuration setDefaultWebpagePreferences:preferences.get()];
+
+    RetainPtr webView = adoptNS([[TestWKWebView alloc] initWithFrame:CGRectMake(0, 0, 800, 600) configuration:configuration.get()]);
+    RetainPtr navigationDelegate = adoptNS([TestNavigationDelegate new]);
+    [navigationDelegate allowAnyTLSCertificate];
+    [webView setNavigationDelegate:navigationDelegate.get()];
+
+    [webView loadRequest:server.request()];
+    [navigationDelegate waitForDidFinishNavigation];
+    Util::run(&preconnected);
+
+#if PLATFORM(MAC)
+    auto logMessages = [webView collectLogsForNewConnections];
+#if CPU(X86_64)
+    EXPECT_EQ([logMessages count], 0U);
+#else
+    EXPECT_GE([logMessages count], 2U);
+    for (NSString *message : logMessages)
+        EXPECT_TRUE([message containsString:@"enhanced privacy"]);
+#endif
+#endif
 }
 
 #endif // HAVE(SYSTEM_SUPPORT_FOR_ADVANCED_PRIVACY_PROTECTIONS)

@@ -26,7 +26,7 @@
 #include "config.h"
 #include "CoordinatedPlatformLayerBufferNativeImage.h"
 
-#if USE(COORDINATED_GRAPHICS)
+#if USE(COORDINATED_GRAPHICS) && USE(TEXTURE_MAPPER)
 #include "BitmapTexturePool.h"
 #include "CoordinatedPlatformLayerBufferRGB.h"
 #include "NativeImage.h"
@@ -40,7 +40,6 @@
 #if USE(SKIA)
 #include "GLContext.h"
 #include "PlatformDisplay.h"
-#include "SkiaUtilities.h"
 WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_BEGIN
 #include <skia/core/SkColorSpace.h>
 #include <skia/core/SkPixmap.h> // NOLINT
@@ -78,11 +77,15 @@ CoordinatedPlatformLayerBufferNativeImage::CoordinatedPlatformLayerBufferNativeI
     RELEASE_ASSERT(grContext);
     grContext->flushAndSubmit(GLFence::isSupported(display.glDisplay()) ? GrSyncCpu::kNo : GrSyncCpu::kYes);
 
-    auto textureID = SkiaUtilities::retrieveGLTextureID(*image);
-    if (!textureID)
+    GrBackendTexture backendTexture;
+    if (!SkImages::GetBackendTextureFromImage(image.get(), &backendTexture, false))
         return;
 
-    m_buffer = CoordinatedPlatformLayerBufferRGB::create(*textureID, m_image->size(), m_flags, GLFence::create(display.glDisplay()));
+    GrGLTextureInfo textureInfo;
+    if (!GrBackendTextures::GetGLTextureInfo(backendTexture, &textureInfo))
+        return;
+
+    lazyInitialize(m_buffer, CoordinatedPlatformLayerBufferRGB::create(textureInfo.fID, m_image->size(), m_flags, GLFence::create(display.glDisplay())));
 #endif
 }
 
@@ -94,13 +97,14 @@ CoordinatedPlatformLayerBufferNativeImage::~CoordinatedPlatformLayerBufferNative
     // GPU resources on the wrong thread corrupts Skia's GrResourceCache.
     if (m_image && m_image->platformImage() && m_image->platformImage()->isTextureBacked()) {
         callOnMainThread([image = WTF::move(m_image)]() mutable {
+            PlatformDisplay::makeSkiaGLContextCurrentIfExists();
             image = nullptr;
         });
     }
 #endif
 }
 
-bool CoordinatedPlatformLayerBufferNativeImage::tryEnsureBuffer(UseSkiaForCompositing useSkiaForCompositing)
+bool CoordinatedPlatformLayerBufferNativeImage::tryEnsureBuffer()
 {
     if (m_buffer)
         return true;
@@ -125,31 +129,16 @@ bool CoordinatedPlatformLayerBufferNativeImage::tryEnsureBuffer(UseSkiaForCompos
     auto surface = m_image->platformImage();
     auto* imageData = cairo_image_surface_get_data(surface.get());
     texture->updateContents(imageData, IntRect(IntPoint(), m_size), IntPoint(), cairo_image_surface_get_stride(surface.get()), PixelFormat::BGRA8);
-    UNUSED_PARAM(useSkiaForCompositing);
 #elif USE(SKIA)
     const auto& image = m_image->platformImage();
     SkPixmap pixmap;
     if (!image->peekPixels(&pixmap))
         return false;
 
-    if (useSkiaForCompositing == UseSkiaForCompositing::Yes) {
-        auto& display = PlatformDisplay::sharedDisplay();
-        GLContext::ScopedGLContextCurrent scopedCurrent(*display.skiaGLContext());
-        GrGLTextureInfo externalTexture;
-        externalTexture.fTarget = GL_TEXTURE_2D;
-        externalTexture.fID = texture->id();
-        externalTexture.fFormat = image->imageInfo().colorType() == kRGBA_8888_SkColorType ? GL_RGBA8 : GL_BGRA8_EXT;
-        auto backendTexture = GrBackendTextures::MakeGL(texture->size().width(), texture->size().height(), skgpu::Mipmapped::kNo, externalTexture);
-        auto surface = SkSurfaces::WrapBackendTexture(display.skiaGrContext(), backendTexture, kTopLeft_GrSurfaceOrigin, 0, image->imageInfo().colorType(), SkColorSpace::MakeSRGB(), nullptr);
-        if (!surface)
-            return false;
-
-        surface->writePixels(pixmap, 0, 0);
-    } else
-        texture->updateContents(pixmap.addr(), IntRect(IntPoint(), m_size), IntPoint(), image->imageInfo().minRowBytes(), PixelFormat::BGRA8);
+    texture->updateContents(pixmap.addr(), IntRect(IntPoint(), m_size), IntPoint(), image->imageInfo().minRowBytes(), PixelFormat::BGRA8);
 #endif
 
-    m_buffer = CoordinatedPlatformLayerBufferRGB::create(WTF::move(texture), m_flags, nullptr);
+    lazyInitialize(m_buffer, CoordinatedPlatformLayerBufferRGB::create(WTF::move(texture), m_flags, nullptr));
     return true;
 }
 
@@ -163,18 +152,6 @@ void CoordinatedPlatformLayerBufferNativeImage::paintToTextureMapper(TextureMapp
     m_buffer->paintToTextureMapper(textureMapper, targetRect, modelViewMatrix, opacity);
 }
 
-#if USE(SKIA)
-sk_sp<SkImage> CoordinatedPlatformLayerBufferNativeImage::skiaImage()
-{
-    waitForContentsIfNeeded();
-
-    if (!tryEnsureBuffer(UseSkiaForCompositing::Yes))
-        return nullptr;
-
-    return m_buffer->skiaImage();
-}
-#endif
-
 } // namespace WebCore
 
-#endif // USE(COORDINATED_GRAPHICS)
+#endif // USE(COORDINATED_GRAPHICS) && USE(TEXTURE_MAPPER)

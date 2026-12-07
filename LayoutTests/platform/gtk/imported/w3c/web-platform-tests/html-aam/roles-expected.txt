@@ -10,7 +10,7 @@ x
 x
 x
 x
-x
+x x
 x
 x
 x x
@@ -32,7 +32,7 @@ x
 
 x
 
-                   x
+                      x
 x
 x
 x
@@ -62,6 +62,7 @@ PASS el-dd
 PASS el-del
 PASS el-details
 PASS el-dfn
+PASS el-dialog-non-modal
 PASS el-dt
 PASS el-em
 PASS el-fieldset
@@ -78,6 +79,9 @@ PASS el-hr
 PASS el-img
 PASS el-input-button
 PASS el-input-checkbox
+PASS el-input-checkbox-with-role
+PASS el-input-checkbox-switch
+PASS el-input-checkbox-switch-with-role
 PASS el-input-email
 PASS el-input-radio
 PASS el-input-range

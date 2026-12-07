@@ -63,8 +63,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 #include <wtf/NeverDestroyed.h>
 #include <wtf/Threading.h>
 
-namespace JSC {
-namespace Wasm {
+namespace JSC::Wasm {
 
 DebugServer& DebugServer::singleton()
 {
@@ -173,7 +172,7 @@ bool DebugServer::createAndBindServerSocket()
 
 void DebugServer::startAcceptThread()
 {
-    m_acceptThread = WTF::Thread::create("WasmDebugServer", [this]() {
+    lazyInitialize(m_acceptThread, WTF::Thread::create("WasmDebugServer", [this] {
         m_executionHandler->setDebugServerThreadId(Thread::currentSingleton().uid());
 
         while (isInService()) {
@@ -188,7 +187,7 @@ void DebugServer::startAcceptThread()
                 dataLogLnIf(Options::verboseWasmDebugger(), "[Debugger] Accept failed, continuing...");
         }
         dataLogLnIf(Options::verboseWasmDebugger(), "[Debugger] Accept thread exiting");
-    });
+    }));
 }
 
 void DebugServer::closeSocket(SocketType& socket)
@@ -207,12 +206,12 @@ void DebugServer::closeSocket(SocketType& socket)
 void DebugServer::reset()
 {
     // Reset to the init state without stopping the debug server.
-    m_isDebuggerReady.store(false, std::memory_order_release);
+    m_hasSentLibraryList.store(false, std::memory_order_release);
     m_hasContinued.store(false, std::memory_order_release);
     m_noAckMode = false;
     m_packetParser.reset();
-    // m_isDebuggerReady=false before reset() gates new traps; socket closed after so
-    // hasDebugger() stays true for wasmDebuggerOnResumeCallback() during resumeImpl().
+    // m_hasSentLibraryList=false before reset() gates new traps; socket closed after so
+    // isConnected() stays true for wasmDebuggerOnResumeCallback() during resumeImpl().
     m_executionHandler->reset();
     closeSocket(m_clientSocket);
 }
@@ -417,17 +416,24 @@ void DebugServer::handleThreadManagement(StringView packet)
         dataLogLnIf(Options::verboseWasmDebugger(), "[Debugger] Hc (set continue thread): ", threadSpec);
 
         if (threadSpec == "-1" || threadSpec == "0") {
-            // -1 = all threads, 0 = any thread, 1 = thread 1
-            // All are valid for our single-threaded WebAssembly context
+            // -1 = all threads, 0 = any thread: 's' steps the debuggee, 'c' resumes every VM.
+            execution().setContinueDebuggeeOnly(false);
             sendReplyOK();
-        } else {
-            execution().switchTarget(parseHex(threadSpec));
-            sendReplyOK();
-        }
+        } else if (auto threadId = parseHexStrict(threadSpec)) {
+            // Switch the debuggee to this VM, and run only it on the next 'c', until the next Hc.
+            if (execution().switchTarget(*threadId)) {
+                execution().setContinueDebuggeeOnly(true);
+                sendReplyOK();
+            } else
+                sendErrorReply(ProtocolError::InvalidPacket);
+        } else
+            sendErrorReply(ProtocolError::InvalidPacket);
         break;
     }
     case 'g': {
-        // Hg<thread-id>: Set thread for other operations (register access, etc.)
+        // Hg<thread-id>: set the thread for register/memory/variable reads.
+        // FIXME: support this in a follow-up — route the reads to the named VM so a non-current
+        // thread's variables can be read; E02 makes LLDB fall back to the debuggee (wrong thread).
         dataLogLnIf(Options::verboseWasmDebugger(), "[Debugger] Hg (set general thread): ", threadSpec);
         sendErrorReply(ProtocolError::InvalidAddress);
         break;
@@ -443,7 +449,7 @@ void DebugServer::trackInstance(JSWebAssemblyInstance* instance)
     if (!m_moduleManager)
         return;
     dataLogLnIf(Options::verboseWasmDebugger(), "[Debugger] Tracking WebAssembly instance: ", RawPointer(instance));
-    // Notify the debugger here (trackInstance) rather than in trackModule for two reasons:
+    // Instantiation, not compilation, is what the debugger tracks, for two reasons:
     // 1. Module::create covers both the synchronous and streaming-async compilation paths.
     //    In the async path the JS thread is not at a JS safepoint when the module is created,
     //    so a stop-the-world request would only fire at the next safepoint — too late for the
@@ -452,28 +458,14 @@ void DebugServer::trackInstance(JSWebAssemblyInstance* instance)
     // 2. A Module can be compiled speculatively without ever being instantiated (e.g. via
     //    WebAssembly.compile). Only when a JSWebAssemblyInstance is created do we know the
     //    module will actually be used, making this the right moment to notify LLDB.
+    // Every instance is a library of its own, so a second instance of a known module is a load
+    // LLDB has to hear about too.
     m_moduleManager->registerInstance(instance);
-    if (isDebuggerReady() && m_moduleManager->needsNewModuleNotification(instance))
-        m_executionHandler->notifyDebuggerOfNewModule(instance->vm());
+    if (hasSentLibraryList())
+        m_executionHandler->notifyDebuggerOfNewInstance(instance->vm());
 }
 
-void DebugServer::trackModule(Module& module)
-{
-    if (!m_moduleManager)
-        return;
-    dataLogLnIf(Options::verboseWasmDebugger(), "[Debugger] Tracking WebAssembly module: ", RawPointer(&module));
-    m_moduleManager->registerModule(module);
-}
-
-void DebugServer::untrackModule(Module& module)
-{
-    if (!m_moduleManager)
-        return;
-    dataLogLnIf(Options::verboseWasmDebugger(), "[Debugger] Untracking WebAssembly module: ", RawPointer(&module));
-    m_moduleManager->unregisterModule(module);
-}
-
-bool DebugServer::hasDebugger() const
+bool DebugServer::isConnected() const
 {
     if (!isInService())
         return false;
@@ -490,7 +482,6 @@ ModuleManager& DebugServer::moduleManager() const
     return *m_moduleManager;
 }
 
-}
 } // namespace JSC::Wasm
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END

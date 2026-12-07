@@ -162,18 +162,19 @@
 #include <JavaScriptCore/FastJITPermissions.h>
 #include <JavaScriptCore/GCOwnedDataScope.h>
 #include <JavaScriptCore/GCSegmentedArray.h>
+#include <JavaScriptCore/GenericArgumentsImplInlines.h>
 #include <JavaScriptCore/GenericOffset.h>
 #include <JavaScriptCore/GetPutInfo.h>
 #include <JavaScriptCore/GetVM.h>
 #include <JavaScriptCore/HeapCellInlines.h>
 #include <JavaScriptCore/Identifier.h>
 #include <JavaScriptCore/IndexingHeader.h>
-#include <JavaScriptCore/IndexingHeaderInlines.h>
 #include <JavaScriptCore/InferredValue.h>
 #include <JavaScriptCore/Intrinsic.h>
 #include <JavaScriptCore/IterationKind.h>
 #include <JavaScriptCore/JITCompilationEffort.h>
 #include <JavaScriptCore/JSBigInt.h>
+#include <JavaScriptCore/JSCInlines.h>
 #include <JavaScriptCore/JSCJSValueCell.h>
 #include <JavaScriptCore/JSCast.h>
 #include <JavaScriptCore/JSCell.h>
@@ -224,7 +225,7 @@
 #include <JavaScriptCore/SlotVisitor.h>
 #include <JavaScriptCore/SourceOrigin.h>
 #include <JavaScriptCore/SourceProvider.h>
-#include <JavaScriptCore/SourceTaintedOrigin.h>
+#include <JavaScriptCore/SourceTaintedness.h>
 #include <JavaScriptCore/SparseArrayValueMap.h>
 #include <JavaScriptCore/StackFrame.h>
 #include <JavaScriptCore/StackVisitor.h>
@@ -281,6 +282,7 @@
 #include <WebCore/ColorMatrix.h>
 #include <WebCore/ColorModels.h>
 #include <WebCore/ColorSpace.h>
+#include <WebCore/ColorSpaceName.h>
 #include <WebCore/ColorTransferFunctions.h>
 #include <WebCore/ColorTypes.h>
 #include <WebCore/ColorUtilities.h>
@@ -298,7 +300,6 @@
 #include <WebCore/CrossOriginOpenerPolicy.h>
 #include <WebCore/DOMPasteAccess.h>
 #include <WebCore/DecodingOptions.h>
-#include <WebCore/DestinationColorSpace.h>
 #include <WebCore/DocumentSecurityPolicy.h>
 #include <WebCore/DoublePoint.h>
 #include <WebCore/DoubleSize.h>
@@ -337,6 +338,7 @@
 #include <WebCore/GainMap.h>
 #include <WebCore/GlobalFrameIdentifier.h>
 #include <WebCore/GraphicsTypes.h>
+#include <WebCore/HTMLElement.h>
 #include <WebCore/HTTPHeaderMap.h>
 #include <WebCore/HTTPHeaderNames.h>
 #include <WebCore/HitTestRequest.h>
@@ -344,8 +346,8 @@
 #include <WebCore/IPAddressSpace.h>
 #include <WebCore/Image.h>
 #include <WebCore/ImageAdapter.h>
+#include <WebCore/ImageDrawDescriptor.h>
 #include <WebCore/ImageOrientation.h>
-#include <WebCore/ImagePaintingOptions.h>
 #include <WebCore/ImageTypes.h>
 #include <WebCore/IntPoint.h>
 #include <WebCore/IntRect.h>
@@ -550,7 +552,7 @@
 #include "MessageReceiver.h"
 #include "MessageReceiverMap.h"
 #include "MessageSender.h"
-#include "MonotonicObjectIdentifier.h"
+#include <wtf/MonotonicObjectIdentifier.h>
 #include "ReceiverMatcher.h"
 #include "SandboxExtension.h"
 #include "ScopedActiveMessageReceiveQueue.h"

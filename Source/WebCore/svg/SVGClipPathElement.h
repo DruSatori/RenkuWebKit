@@ -1,7 +1,7 @@
 /*
  * Copyright (C) 2004, 2005, 2007, 2008 Nikolas Zimmermann <zimmermann@kde.org>
  * Copyright (C) 2004, 2005, 2006 Rob Buis <buis@kde.org>
- * Copyright (C) 2018-2019 Apple Inc. All rights reserved.
+ * Copyright (C) 2018-2026 Apple Inc. All rights reserved.
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Library General Public
@@ -38,7 +38,7 @@ public:
     static Ref<SVGClipPathElement> create(const QualifiedName&, Document&);
 
     SVGUnitTypes::SVGUnitType clipPathUnits() const { return m_clipPathUnits->currentValue<SVGUnitTypes::SVGUnitType>(); }
-    SVGAnimatedEnumeration& clipPathUnitsAnimated() { return m_clipPathUnits; }
+    SVGAnimatedEnumeration& clipPathUnitsAnimated() LIFETIME_BOUND { return m_clipPathUnits; }
 
     RefPtr<SVGGraphicsElement> shouldApplyPathClipping() const;
 
@@ -53,11 +53,10 @@ private:
     void svgAttributeChanged(const QualifiedName&) final;
     void childrenChanged(const ChildChange&) final;
 
-    bool isValid() const final { return SVGTests::isValid(); }
     bool supportsFocus() const final { return false; }
     bool needsPendingResourceHandling() const final { return false; }
 
-    RenderPtr<RenderElement> createElementRenderer(Style::ComputedStyle&&, const RenderTreePosition&) final;
+    RenderPtr<RenderElement> createElementRenderer(UniqueRef<Style::ComputedStyle>&&, const RenderTreePosition&) final;
 
     const Ref<SVGAnimatedEnumeration> m_clipPathUnits { SVGAnimatedEnumeration::create(this, SVGUnitTypes::SVG_UNIT_TYPE_USERSPACEONUSE) };
 };

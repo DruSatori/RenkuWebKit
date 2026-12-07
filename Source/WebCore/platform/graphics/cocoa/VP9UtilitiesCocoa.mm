@@ -66,14 +66,20 @@ VP9TestingOverrides& VP9TestingOverrides::singleton()
 
 void VP9TestingOverrides::setHardwareDecoderDisabled(std::optional<bool>&& disabled)
 {
-    m_hardwareDecoderDisabled = WTF::move(disabled);
+    {
+        Locker locker { m_hardwareDecoderLock };
+        m_hardwareDecoderDisabled = WTF::move(disabled);
+    }
     if (m_configurationChangedCallback)
         m_configurationChangedCallback(false);
 }
 
 void VP9TestingOverrides::setVP9HardwareDecoderEnabledOverride(std::optional<bool>&& enabled)
 {
-    m_vp9HardwareDecoderEnabledOverride = WTF::move(enabled);
+    {
+        Locker locker { m_hardwareDecoderLock };
+        m_vp9HardwareDecoderEnabledOverride = WTF::move(enabled);
+    }
     if (m_configurationChangedCallback)
         m_configurationChangedCallback(false);
 }
@@ -132,7 +138,7 @@ enum class ResolutionCategory : uint8_t {
     R_12K,
 };
 
-static ResolutionCategory NODELETE resolutionCategory(const FloatSize& size)
+NODELETE static ResolutionCategory resolutionCategory(const FloatSize& size)
 {
     auto pixels = size.area();
     if (pixels > 7680 * 4320)
@@ -157,19 +163,18 @@ void registerWebKitVP9Decoder()
 #endif
 }
 
-static std::optional<bool> s_vp9HardwareDecoderAvailableInProcess = { };
+static Lock s_vp9HardwareDecoderAvailableInProcessLock;
+static std::optional<bool> s_vp9HardwareDecoderAvailableInProcess WTF_GUARDED_BY_LOCK(s_vp9HardwareDecoderAvailableInProcessLock) = { };
 void setVP9HardwareDecoderAvailableInProcess(bool value)
 {
-    ASSERT(isMainThread());
-
+    Locker locker { s_vp9HardwareDecoderAvailableInProcessLock };
     ASSERT(!s_vp9HardwareDecoderAvailableInProcess || *s_vp9HardwareDecoderAvailableInProcess == value);
     s_vp9HardwareDecoderAvailableInProcess = value;
 }
 
 static bool internalVP9HardwareDecoderAvailableInProcess()
 {
-    ASSERT(isMainThread() || !!s_vp9HardwareDecoderAvailableInProcess);
-
+    Locker locker { s_vp9HardwareDecoderAvailableInProcessLock };
     if (!s_vp9HardwareDecoderAvailableInProcess)
         s_vp9HardwareDecoderAvailableInProcess = canLoad_VideoToolbox_VTIsHardwareDecodeSupported() && VTIsHardwareDecodeSupported(kCMVideoCodecType_VP9);
     return *s_vp9HardwareDecoderAvailableInProcess;
@@ -185,16 +190,17 @@ void registerSupplementalVP9Decoder()
     if (canLoad_VideoToolbox_VTRegisterSupplementalVideoDecoderIfAvailable())
         softLink_VideoToolbox_VTRegisterSupplementalVideoDecoderIfAvailable(kCMVideoCodecType_VP9);
 
+    Locker locker { s_vp9HardwareDecoderAvailableInProcessLock };
     if (s_vp9HardwareDecoderAvailableInProcess && !*s_vp9HardwareDecoderAvailableInProcess)
         s_vp9HardwareDecoderAvailableInProcess = { };
 }
 
-bool shouldEnableVP9Decoder()
+NODELETE bool shouldEnableVP9Decoder()
 {
     return VP9TestingOverrides::singleton().shouldEnableVP9Decoder();
 }
 
-static bool isSWDecodersAlwaysEnabled()
+NODELETE static bool isSWDecodersAlwaysEnabled()
 {
     return VP9TestingOverrides::singleton().swVPDecodersAlwaysEnabled();
 }
@@ -204,7 +210,7 @@ bool shouldEnableSWVP9Decoder()
     return isSWDecodersAlwaysEnabled() || (!vp9HardwareDecoderAvailable() && !systemHasBattery());
 }
 
-static bool isVP9HardwareDecoderAvailabilityKnown()
+NODELETE static bool isVP9HardwareDecoderAvailabilityKnown()
 {
     return VP9TestingOverrides::singleton().hardwareDecoderDisabled() || VP9TestingOverrides::singleton().vp9HardwareDecoderEnabledOverride();
 }
@@ -230,7 +236,7 @@ bool vp9HardwareDecoderAvailable()
     // If the GPUP hasn't delivered VP9 hardware decoder capability yet,
     // ensure it's initialized and re-check.
     if (!isVP9HardwareDecoderAvailabilityKnown() && hasPlatformStrategies()) {
-        RELEASE_LOG_ERROR(Media, "SourceBufferParserWebM::isContentTypeSupported: VP9 availability unknown, ensuring codecs support is initialized");
+        RELEASE_LOG_ERROR(Media, "SourceBufferParserWebM::isMIMETypeSupported: VP9 availability unknown, ensuring codecs support is initialized");
         platformStrategies()->mediaStrategy()->ensureCodecsSupportChecksInitialized();
     }
 
@@ -441,7 +447,7 @@ std::optional<PlatformMediaCapabilitiesInfo> computeVPParameters(const PlatformM
     return info;
 }
 
-static uint8_t NODELETE convertToColorPrimaries(const Primaries& coefficients)
+NODELETE static uint8_t convertToColorPrimaries(const Primaries& coefficients)
 {
     switch (coefficients) {
     case Primaries::kBt709:
@@ -471,7 +477,7 @@ static uint8_t NODELETE convertToColorPrimaries(const Primaries& coefficients)
     }
 }
 
-static uint8_t NODELETE convertToTransferCharacteristics(const TransferCharacteristics& characteristics)
+NODELETE static uint8_t convertToTransferCharacteristics(const TransferCharacteristics& characteristics)
 {
     switch (characteristics) {
     case TransferCharacteristics::kBt709:
@@ -511,7 +517,7 @@ static uint8_t NODELETE convertToTransferCharacteristics(const TransferCharacter
     }
 }
 
-static uint8_t NODELETE convertToMatrixCoefficients(const MatrixCoefficients& coefficients)
+NODELETE static uint8_t convertToMatrixCoefficients(const MatrixCoefficients& coefficients)
 {
     switch (coefficients) {
     case MatrixCoefficients::kRgb:
@@ -536,7 +542,7 @@ static uint8_t NODELETE convertToMatrixCoefficients(const MatrixCoefficients& co
         return VPConfigurationMatrixCoefficients::BT_2020_Constant_Luminance;
     }
 }
-static uint8_t NODELETE convertSubsamplingXYToChromaSubsampling(uint64_t x, uint64_t y)
+NODELETE static uint8_t convertSubsamplingXYToChromaSubsampling(uint64_t x, uint64_t y)
 {
     if (x & y)
         return VPConfigurationChromaSubsampling::Subsampling_420_Colocated;
@@ -548,7 +554,7 @@ static uint8_t NODELETE convertSubsamplingXYToChromaSubsampling(uint64_t x, uint
     return VPConfigurationChromaSubsampling::Subsampling_420_Colocated;
 }
 
-static Ref<VideoInfo> createVideoInfoFromVPCodecConfigurationRecord(const VPCodecConfigurationRecord& record, const FloatSize& size, const FloatSize& displaySize, const std::optional<PlatformVideoColorSpace>& colorSpaceOverride = std::nullopt)
+static Ref<VideoInfo> createVideoInfoFromVPCodecConfigurationRecord(const VPCodecConfigurationRecord& record, const FloatSize& size, const FloatSize& displaySize, const std::optional<PlatformVideoColorSpace>& colorSpaceOverride = std::nullopt, bool hasSeparateAlphaStream = false)
 {
     // FIXME: Convert existing struct to an ISOBox and replace the writing code below
     // with a subclass of ISOFullBox.
@@ -567,6 +573,7 @@ static Ref<VideoInfo> createVideoInfoFromVPCodecConfigurationRecord(const VPCode
             .bitDepth = record.bitDepth,
             .colorSpace = WTF::move(colorSpace),
             .extensionAtoms = { FillWith { }, 1, { computeBoxType(codecName), SharedBuffer::create(vpcCFromVPCodecConfigurationRecord(record)) } },
+            .hasSeparateAlphaStream = hasSeparateAlphaStream,
         }
     });
 }
@@ -605,7 +612,7 @@ Ref<VideoInfo> createVideoInfoFromVP9HeaderParser(const vp9_parser::Vp9HeaderPar
             record.colorPrimaries = convertToColorPrimaries(colorValue.primaries.value());
     }
 
-    return createVideoInfoFromVPCodecConfigurationRecord(record, { static_cast<float>(parser.width()), static_cast<float>(parser.height()) }, { static_cast<float>(video.display_width.is_present() ? video.display_width.value() : parser.display_width()), static_cast<float>(video.display_height.is_present() ? video.display_height.value() : parser.display_height()) });
+    return createVideoInfoFromVPCodecConfigurationRecord(record, { static_cast<float>(parser.width()), static_cast<float>(parser.height()) }, { static_cast<float>(video.display_width.is_present() ? video.display_width.value() : parser.display_width()), static_cast<float>(video.display_height.is_present() ? video.display_height.value() : parser.display_height()) }, { }, !!video.alpha_mode.value());
 }
 
 std::optional<VP8FrameHeader> parseVP8FrameHeader(std::span<const uint8_t> frameData)
@@ -670,6 +677,26 @@ std::optional<VP8FrameHeader> parseVP8FrameHeader(std::span<const uint8_t> frame
     return header;
 }
 
+bool vpxFrameIsKeyframe(uint32_t codec, std::span<const uint8_t> frameData)
+{
+    if (frameData.empty())
+        return false;
+
+    if (codec == 'vp09') {
+        vp9_parser::Vp9HeaderParser parser;
+        if (!parser.ParseUncompressedHeader(frameData.data(), frameData.size()))
+            return false;
+        return parser.key();
+    }
+
+    if (codec == 'vp08') {
+        auto header = parseVP8FrameHeader(frameData);
+        return header && header->keyframe;
+    }
+
+    return false;
+}
+
 Ref<VideoInfo> createVideoInfoFromVP8Header(const VP8FrameHeader& header, const webm::Video& video)
 {
     VPCodecConfigurationRecord record;
@@ -700,7 +727,7 @@ Ref<VideoInfo> createVideoInfoFromVP8Header(const VP8FrameHeader& header, const 
             record.colorPrimaries = convertToColorPrimaries(colorValue.primaries.value());
     }
 
-    return createVideoInfoFromVPCodecConfigurationRecord(record, { static_cast<float>(header.width), static_cast<float>(header.height) }, { static_cast<float>(video.display_width.is_present() ? video.display_width.value() : header.width), static_cast<float>(video.display_height.is_present() ? video.display_height.value() : header.height) });
+    return createVideoInfoFromVPCodecConfigurationRecord(record, { static_cast<float>(header.width), static_cast<float>(header.height) }, { static_cast<float>(video.display_width.is_present() ? video.display_width.value() : header.width), static_cast<float>(video.display_height.is_present() ? video.display_height.value() : header.height) }, { }, !!video.alpha_mode.value());
 }
 
 RetainPtr<CMVideoFormatDescriptionRef> createVP9FormatDescriptionFromRecord(const VPCodecConfigurationRecord& record, const std::optional<PlatformVideoColorSpace>& colorSpaceOverride)
@@ -716,6 +743,26 @@ Ref<VideoInfo> createVideoInfoFromVPCodecConfigurationRecord(const VPCodecConfig
 {
     FloatSize size { static_cast<float>(record.frameWidth), static_cast<float>(record.frameHeight) };
     return createVideoInfoFromVPCodecConfigurationRecord(record, size, size, colorSpaceOverride);
+}
+
+RefPtr<VideoInfo> createVideoInfoFromVP9Stream(std::span<const uint8_t> data, uint16_t width, uint16_t height)
+{
+    auto parsedRecord = vpCodecConfigurationRecordFromVPXByteStream(VPXCodec::Vp9, data);
+    if (!parsedRecord)
+        return { };
+
+    if (width)
+        parsedRecord->frameWidth = width;
+    if (height)
+        parsedRecord->frameHeight = height;
+
+    if (parsedRecord->colorPrimaries == VPConfigurationColorPrimaries::Unspecified && parsedRecord->transferCharacteristics == VPConfigurationTransferCharacteristics::Unspecified && parsedRecord->matrixCoefficients == VPConfigurationMatrixCoefficients::Unspecified) {
+        parsedRecord->colorPrimaries = VPConfigurationColorPrimaries::BT_709_6;
+        parsedRecord->transferCharacteristics = VPConfigurationTransferCharacteristics::BT_709_6;
+        parsedRecord->matrixCoefficients = VPConfigurationMatrixCoefficients::BT_709_6;
+    }
+
+    return createVideoInfoFromVPCodecConfigurationRecord(*parsedRecord);
 }
 
 }

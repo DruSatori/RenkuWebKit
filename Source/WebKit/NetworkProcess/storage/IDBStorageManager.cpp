@@ -35,18 +35,19 @@
 #include <WebCore/SQLiteIDBBackingStore.h>
 #include <WebCore/SQLiteMemoryIDBBackingStore.h>
 #include <algorithm>
+#include <wtf/Borrow.h>
 #include <wtf/TZoneMalloc.h>
 
 namespace WebKit {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(IDBStorageManager);
 
-static bool migrateOriginDataImpl(const String& oldOriginDirectory, const String& newOriginDirectory, Function<String(const String&)>&& createFileNameFunction)
+static bool migrateOriginDataImpl(const String& oldOriginDirectory, const String& newOriginDirectory, NOESCAPE const Function<String(const String&)>& createFileNameFunction)
 {
     if (oldOriginDirectory.isEmpty() || !FileSystem::fileExists(oldOriginDirectory))
         return true;
 
-    auto fileNames = FileSystem::listDirectory(oldOriginDirectory);
+    const auto fileNames = FileSystem::listDirectory(oldOriginDirectory);
     if (fileNames.isEmpty()) {
         FileSystem::deleteEmptyDirectory(oldOriginDirectory);
         return true;
@@ -79,7 +80,7 @@ void IDBStorageManager::createVersionDirectoryIfNeeded(const String& rootDirecto
 
     bool oldVersionDirectoryExists = false;
     Vector<String> oldVersionNames;
-    auto fileNames = FileSystem::listDirectory(rootDirectory);
+    const auto fileNames = FileSystem::listDirectory(rootDirectory);
     for (auto& name : fileNames) {
         if (name == "v0"_s)
             oldVersionDirectoryExists = true;
@@ -115,7 +116,7 @@ void IDBStorageManager::createVersionDirectoryIfNeeded(const String& rootDirecto
     if (!oldVersionDirectoryExists)
         FileSystem::makeAllDirectories(oldVersionDirectory);
 
-    for (auto& name : oldVersionNames) {
+    for (auto& name : borrow(oldVersionNames)) {
         auto oldPath = FileSystem::pathByAppendingComponent(rootDirectory, name);
         auto newPath = FileSystem::pathByAppendingComponent(oldVersionDirectory, name);
         FileSystem::moveFile(oldPath, newPath);
@@ -197,11 +198,12 @@ bool IDBStorageManager::migrateOriginData(const String& oldOriginDirectory, cons
     });
 }
 
-IDBStorageManager::IDBStorageManager(const String& path, IDBStorageRegistry& registry, QuotaCheckFunction&& quotaCheckFunction, bool useSQLiteMemoryBackingStore)
+IDBStorageManager::IDBStorageManager(WorkQueue& queue, const String& path, IDBStorageRegistry& registry, QuotaCheckFunction&& quotaCheckFunction, bool useSQLiteMemoryBackingStore)
     : m_path(path)
     , m_registry(registry)
     , m_quotaCheckFunction(WTF::move(quotaCheckFunction))
     , m_useSQLiteMemoryBackingStore(useSQLiteMemoryBackingStore)
+    , m_queue(queue)
 {
 }
 
@@ -244,11 +246,11 @@ void IDBStorageManager::stopDatabaseActivitiesForSuspend()
     }
 }
 
-WebCore::IDBServer::UniqueIDBDatabase& IDBStorageManager::getOrCreateUniqueIDBDatabase(const WebCore::IDBDatabaseIdentifier& identifier)
+WebCore::IDBServer::UniqueIDBDatabase& IDBStorageManager::getOrCreateUniqueIDBDatabase(const WebCore::IDBDatabaseIdentifier& identifier) LIFETIME_BOUND
 {
     auto addResult = m_databases.add(identifier, nullptr);
     if (addResult.isNewEntry)
-        addResult.iterator->value = makeUnique<WebCore::IDBServer::UniqueIDBDatabase>(*this, identifier);
+        addResult.iterator->value = makeUnique<WebCore::IDBServer::UniqueIDBDatabase>(m_queue, *this, identifier);
 
     return *addResult.iterator->value;
 }

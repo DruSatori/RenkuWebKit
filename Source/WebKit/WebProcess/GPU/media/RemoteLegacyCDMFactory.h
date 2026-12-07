@@ -74,9 +74,9 @@ public:
     void addSession(RemoteLegacyCDMSessionIdentifier, RemoteLegacyCDMSession&);
     void removeSession(RemoteLegacyCDMSessionIdentifier);
 
-    RemoteLegacyCDM* NODELETE findCDM(WebCore::CDMPrivateInterface*) const;
+    NODELETE RemoteLegacyCDM* findCDM(WebCore::CDMPrivateInterface*) const;
 
-    void NODELETE ref() const;
+    NODELETE void ref() const;
     void deref() const;
 
 private:

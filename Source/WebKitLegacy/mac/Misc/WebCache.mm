@@ -32,13 +32,12 @@
 #import "WebViewInternal.h"
 #import <JavaScriptCore/InitializeThreading.h>
 #import <WebCore/CookieJar.h>
+#import <WebCore/CookieStorageSession.h>
 #import <WebCore/CredentialStorage.h>
 #import <WebCore/CrossOriginPreflightResultCache.h>
 #import <WebCore/Document.h>
 #import <WebCore/MemoryCache.h>
 #import <WebCore/NativeImage.h>
-#import <WebCore/NetworkStorageSession.h>
-#import <WebCore/StorageSessionProvider.h>
 #import <WebCore/WebCoreJITOperations.h>
 #import <WebCore/WebCoreMainThread.h>
 #import <wtf/MainThread.h>
@@ -47,17 +46,12 @@
 #if PLATFORM(IOS_FAMILY)
 #import "WebFrameInternal.h"
 #import <WebCore/BackForwardCache.h>
+#import <WebCore/CSSParserContext.h>
 #import <WebCore/CachedImage.h>
+#import <WebCore/DefaultSizing.h>
 #import <WebCore/LocalFrame.h>
 #import <WebCore/WebCoreThreadRun.h>
 #endif
-
-class DefaultStorageSessionProvider : public WebCore::StorageSessionProvider {
-    WebCore::NetworkStorageSession* storageSession() const final
-    {
-        return &NetworkStorageSessionMap::defaultStorageSession();
-    }
-};
 
 @implementation WebCache
 
@@ -165,11 +159,14 @@ class DefaultStorageSessionProvider : public WebCore::StorageSessionProvider {
     if (!cachedImage || !cachedImage->hasImage())
         return nullptr;
     
-    auto nativeImage = cachedImage->image()->nativeImage();
+    Ref image = *cachedImage->image();
+    WebCore::ImageRenditionOptions rendition;
+    rendition.setImageURL(WebCore::strictCSSParserContext(), url);
+    auto nativeImage = image->nativeImage(WebCore::ImageDrawDescriptor { WebCore::DefaultSizing { }.resolve(image->naturalDimensions()), rendition });
     if (!nativeImage)
         return nullptr;
 
-    return nativeImage->platformImage().unsafeGet();
+    return nativeImage->platformImage().autorelease();
 }
 
 #endif // PLATFORM(IOS_FAMILY)

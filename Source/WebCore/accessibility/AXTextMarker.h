@@ -32,18 +32,12 @@
 #include <wtf/StdLibExtras.h>
 #include <wtf/text/WTFString.h>
 
-#define TEXT_MARKER_ASSERT(assertion) do { \
-    std::string debugString = "Text marker origin: " + originToString(origin()).utf8().toStdString(); \
-    ASSERT_WITH_MESSAGE(assertion, "%s", debugString.c_str()); \
-} while (0)
-#define TEXT_MARKER_ASSERT_SINGLE(assertion, marker) do { \
-    std::string debugString = "Text marker origin: " + originToString(marker.origin()).utf8().toStdString(); \
-    ASSERT_WITH_MESSAGE(assertion, "%s", debugString.c_str()); \
-} while (0)
-#define TEXT_MARKER_ASSERT_DOUBLE(assertion, marker1, marker2) do { \
-    std::string debugString = "Text marker origins: " + originToString(marker1.origin()).utf8().toStdString() + ", " + originToString(marker2.origin()).utf8().data(); \
-    ASSERT_WITH_MESSAGE(assertion, "%s", debugString.c_str()); \
-} while (0)
+#define TEXT_MARKER_ASSERT(assertion) \
+    ASSERT_WITH_MESSAGE(assertion, "Text marker origin: %s", makeUTF8CString(originToString(origin())))
+#define TEXT_MARKER_ASSERT_SINGLE(assertion, marker) \
+    ASSERT_WITH_MESSAGE(assertion, "Text marker origin: %s", makeUTF8CString(originToString(marker.origin())))
+#define TEXT_MARKER_ASSERT_DOUBLE(assertion, marker1, marker2) \
+    ASSERT_WITH_MESSAGE(assertion, "Text marker origins: %s, %s", makeUTF8CString(originToString(marker1.origin())), makeUTF8CString(originToString(marker2.origin())))
 
 namespace WebCore {
 
@@ -250,7 +244,7 @@ public:
     operator VisiblePosition() const;
     operator CharacterOffset() const;
     std::optional<BoundaryPoint> boundaryPoint() const;
-    bool NODELETE hasSameObjectAndOffset(const AXTextMarker&) const;
+    NODELETE bool hasSameObjectAndOffset(const AXTextMarker&) const;
 
 #if PLATFORM(COCOA)
     RetainPtr<PlatformTextMarkerData> platformData() const;
@@ -281,7 +275,7 @@ public:
     // True if this marker points to an object with non-empty text runs.
     bool isInTextRun() const;
     AXTextMarker convertToDomOffset() const;
-    void NODELETE clampOffsetToLengthIfNeeded(unsigned) const;
+    NODELETE void clampOffsetToLengthIfNeeded(unsigned) const;
 
     // Find the next or previous marker, optionally stopping at the given ID and returning an invalid marker.
     AXTextMarker findMarker(AXDirection, CoalesceObjectBreaks = CoalesceObjectBreaks::Yes, IgnoreBRs = IgnoreBRs::No, std::optional<AXID> = std::nullopt, ForceSingleOffsetMovement = ForceSingleOffsetMovement::No) const;
@@ -336,14 +330,18 @@ public:
     AXTextMarker nextMarkerFromOffset(unsigned, ForceSingleOffsetMovement = ForceSingleOffsetMovement::No, std::optional<AXID> stopAtID = std::nullopt) const;
     // Returns the number of intermediate text markers between this and the root.
     unsigned offsetFromRoot() const;
+    // Returns the number of intermediate text markers between this and the provided text marker.
+    std::optional<unsigned> offsetFromTextMarker(const AXTextMarker&) const;
     // Starting from this marker, navigate to the last marker before the given AXID. Assumes `this`
     // is before the AXID in the AX tree (anything else is a bug). std::nullopt means we will find
     // the last marker on the entire webpage.
     AXTextMarker findLastBefore(std::optional<AXID>) const;
     AXTextMarker findLast() const { return findLastBefore(std::nullopt); }
     // The index of the line this text marker is on relative to the nearest editable ancestor (or start of the page if there are no editable ancestors).
+    // Pass |rootID| to count from the start of that object's text instead. This is required for computing
+    // the correct line index for nested text controls (e.g. a textarea inside a contenteditable).
     // Returns -1 if the line couldn't be computed (i.e. because `this` is invalid).
-    int lineIndex() const;
+    int lineIndex(std::optional<AXID> rootID = std::nullopt) const;
     // After resolving this marker to a text-run marker, what line does the offset point to?
     AXTextRunLineID lineID() const;
     // Returns the line number for the character index within the descendants of this marker's object.
@@ -395,7 +393,7 @@ public:
     operator bool() const { return m_start && m_end; }
     operator VisiblePositionRange() const;
     std::optional<SimpleRange> simpleRange() const;
-    std::optional<CharacterRange> NODELETE characterRange() const;
+    NODELETE std::optional<CharacterRange> characterRange() const;
 
     std::optional<AXTextMarkerRange> intersectionWith(const AXTextMarkerRange&) const;
 
@@ -410,13 +408,13 @@ public:
 #endif
 
 #if PLATFORM(COCOA)
-    std::optional<NSRange> NODELETE nsRange() const;
+    NODELETE std::optional<NSRange> nsRange() const;
 #endif
 
     AXTextMarker start() const { return m_start; }
     AXTextMarker end() const { return m_end; }
     bool isCollapsed() const { return m_start.isEqual(m_end); }
-    bool NODELETE isConfinedTo(std::optional<AXID>) const;
+    NODELETE bool isConfinedTo(std::optional<AXID>) const;
     bool isConfined() const;
     String toString(IncludeListMarkerText = IncludeListMarkerText::Yes, IncludeImageAltText = IncludeImageAltText::No) const;
 
@@ -502,7 +500,7 @@ enum class TraversalPoint : bool { ReachedInPreOrder, AscendedOutOf };
 // walks the light DOM), but walks resolving a marker within a text control must.
 enum class EnterUserAgentShadowContent : bool { No, Yes };
 
-AXIsolatedObject* findObjectWithRuns(AXIsolatedObject& start, AXDirection direction, std::optional<AXID> stopAtID = std::nullopt, const std::function<void(AXIsolatedObject&, TraversalPoint)>& visitObject = [] (AXIsolatedObject&, TraversalPoint) { }, EnterUserAgentShadowContent = EnterUserAgentShadowContent::Yes);
+RefPtr<AXIsolatedObject> findObjectWithRuns(AXIsolatedObject& start, AXDirection, std::optional<AXID> stopAtID = std::nullopt, NOESCAPE const std::function<void(AXIsolatedObject&, TraversalPoint)>& visitObject = [](AXIsolatedObject&, TraversalPoint) { }, EnterUserAgentShadowContent = EnterUserAgentShadowContent::Yes);
 
 // The characters the AX-thread text walks emit for an object that has no text runs of its own,
 // mirroring TextIterator: a U+FFFC in place of replaced content (form controls, plugins, and other

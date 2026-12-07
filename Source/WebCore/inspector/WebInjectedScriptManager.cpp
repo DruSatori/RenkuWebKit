@@ -30,6 +30,7 @@
 #include "Document.h"
 #include "JSExecState.h"
 #include "LocalDOMWindow.h"
+#include <JavaScriptCore/InjectedScriptHost.h>
 #include <wtf/TZoneMallocInlines.h>
 
 namespace WebCore {
@@ -98,6 +99,10 @@ void WebInjectedScriptManager::discardInjectedScripts()
 
 void WebInjectedScriptManager::didCreateInjectedScript(const Inspector::InjectedScript& injectedScript)
 {
+    // A manager that was never connected to a frontend has no CommandLineAPIHost.
+    if (!m_commandLineAPIHost)
+        return;
+
     CommandLineAPIModule::injectIfNeeded(this, injectedScript);
 }
 
@@ -113,8 +118,13 @@ void WebInjectedScriptManager::discardInjectedScriptsFor(LocalDOMWindow& window)
     m_idToInjectedScript.removeIf([document](auto& entry) {
         return executionContext(entry.value.globalObject()) == document;
     });
-    m_scriptStateToId.removeIf([document](auto& entry) {
-        return executionContext(entry.key) == document;
+    m_scriptStateToId.removeIf([this, document](auto& entry) {
+        if (executionContext(entry.key) != document)
+            return false;
+        protect(injectedScriptHost())->removeWrapper(entry.key);
+        if (m_commandLineAPIHost)
+            protect(m_commandLineAPIHost)->removeWrapper(entry.key);
+        return true;
     });
 }
 

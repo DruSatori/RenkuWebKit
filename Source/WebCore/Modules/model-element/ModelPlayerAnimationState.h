@@ -37,21 +37,21 @@ public:
     ModelPlayerAnimationState& operator=(ModelPlayerAnimationState&&) = default;
     ModelPlayerAnimationState(bool autoplay, bool loop, bool paused, Seconds duration, std::optional<double> effectivePlaybackRate, std::optional<Seconds> lastCachedCurrentTime, std::optional<MonotonicTime> lastCachedClockTimestamp);
 
-    bool NODELETE autoplay() const;
-    void NODELETE setAutoplay(bool);
-    bool NODELETE loop() const;
-    void NODELETE setLoop(bool);
-    bool NODELETE paused() const;
-    void NODELETE setPaused(bool);
-    Seconds NODELETE duration() const;
-    void NODELETE setDuration(Seconds);
-    std::optional<double> NODELETE effectivePlaybackRate() const;
-    void NODELETE setPlaybackRate(double);
-    std::optional<Seconds> NODELETE lastCachedCurrentTime() const;
-    std::optional<MonotonicTime> NODELETE lastCachedClockTimestamp() const;
+    NODELETE bool autoplay() const;
+    NODELETE void setAutoplay(bool);
+    NODELETE bool loop() const;
+    NODELETE void setLoop(bool);
+    NODELETE bool paused() const;
+    NODELETE void setPaused(bool);
+    NODELETE Seconds duration() const;
+    NODELETE void setDuration(Seconds);
+    NODELETE std::optional<double> effectivePlaybackRate() const;
+    NODELETE void setPlaybackRate(double);
+    NODELETE std::optional<Seconds> lastCachedCurrentTime() const;
+    NODELETE std::optional<MonotonicTime> lastCachedClockTimestamp() const;
 
     Seconds currentTime() const;
-    void NODELETE setCurrentTime(Seconds, MonotonicTime clockTimestamp);
+    NODELETE void setCurrentTime(Seconds, MonotonicTime clockTimestamp);
 
 private:
     bool m_autoplay { false };

@@ -39,18 +39,18 @@ typedef (sequence<GPUIntegerCoordinate> or GPUExtent3DDict) GPUExtent3D;
 ] interface GPUQueue {
     undefined submit(sequence<GPUCommandBuffer> commandBuffers);
 
-    Promise<undefined> onSubmittedWorkDone();
+    [CallWith=RelevantScriptExecutionContext] Promise<undefined> onSubmittedWorkDone();
 
     undefined writeBuffer(
         GPUBuffer buffer,
         GPUSize64 bufferOffset,
-        [AllowShared](ArrayBufferView or ArrayBuffer) data,
+        AllowSharedBufferSource data,
         optional GPUSize64 dataOffset = 0,
         optional GPUSize64 size);
 
     undefined writeTexture(
         GPUImageCopyTexture destination,
-        [AllowShared](ArrayBufferView or ArrayBuffer) data,
+        AllowSharedBufferSource data,
         GPUImageDataLayout dataLayout,
         GPUExtent3D size);
 
@@ -59,9 +59,9 @@ typedef (sequence<GPUIntegerCoordinate> or GPUExtent3DDict) GPUExtent3D;
         GPUImageCopyTextureTagged destination,
         GPUExtent3D copySize);
         
-    [EnabledBySetting=HTMLInCanvasEnabled] undefined copyElementImageToTexture(
-        GPUCopyElementImageSource source,
-        GPUCopyElementImageDestination destination);
+    [EnabledBySetting=HTMLInCanvasEnabled] undefined drawElementImageToTexture(
+        GPUDrawElementImageSource source,
+        GPUDrawElementImageDestination destination);
 };
 GPUQueue includes GPUObjectBase;
 

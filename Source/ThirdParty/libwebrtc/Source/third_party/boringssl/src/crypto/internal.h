@@ -657,7 +657,7 @@ class OPENSSL_EXPORT StaticMutex {
   // UnlockWrite releases a write lock.
   void UnlockWrite();
 
-protected:
+ protected:
 #if !defined(OPENSSL_THREADS)
   // Nothing.
 #elif defined(OPENSSL_WINDOWS_THREADS)
@@ -669,7 +669,7 @@ protected:
 #endif
 };
 
-class OPENSSL_EXPORT Mutex  : public StaticMutex {
+class OPENSSL_EXPORT Mutex : public StaticMutex {
  public:
   constexpr Mutex() = default;
   ~Mutex();
@@ -780,9 +780,9 @@ struct ExDataClass {
 // CRYPTO_get_ex_new_index_ex allocates a new index for `ex_data_class`. Each
 // class of object should provide a wrapper function that uses the correct
 // `ExDataClass`. It returns the new index on success and -1 on error.
-OPENSSL_EXPORT int CRYPTO_get_ex_new_index_ex(
-    ExDataClass *ex_data_class, long argl, void *argp,
-    CRYPTO_EX_free *free_func);
+OPENSSL_EXPORT int CRYPTO_get_ex_new_index_ex(ExDataClass *ex_data_class,
+                                              long argl, void *argp,
+                                              CRYPTO_EX_free *free_func);
 
 // CRYPTO_set_ex_data sets an extra data pointer on a given object. Each class
 // of object should provide a wrapper function.
@@ -1022,6 +1022,60 @@ inline uint64_t CRYPTO_rotr_u64(uint64_t value, int shift) {
 #else
   return (value >> shift) | (value << ((-shift) & 63));
 #endif
+}
+
+
+// Bit math functions.
+//
+// Polyfills for C++20.
+
+// CRYPTO_bit_width returns the smallest number of bits needed to represent `n`.
+// It returns zero if `n` is zero.
+inline constexpr int CRYPTO_bit_width(uint64_t n) {
+#if OPENSSL_HAS_BUILTIN(__builtin_clzll)
+  static_assert(sizeof(unsigned long long) >= sizeof(uint64_t));
+  return n ? (sizeof(unsigned long long) * 8 - __builtin_clzll(n)) : 0;
+#else
+  int width = 0;
+  while (n > 0) {
+    ++width;
+    n >>= 1;
+  }
+  return width;
+#endif
+}
+
+// CRYPTO_popcount returns the number of set bits in `n`'s binary
+// representation.
+inline int CRYPTO_popcount(uint64_t n) {
+#if OPENSSL_HAS_BUILTIN(__builtin_popcountll)
+  static_assert(sizeof(unsigned long long) >= sizeof(uint64_t));
+  return __builtin_popcountll(n);
+#else
+  int count = 0;
+  while (n > 0) {
+    n &= (n - 1);  // Clears the least significant bit that is set.
+    ++count;
+  }
+  return count;
+#endif
+}
+
+// CRYPTO_bit_ceil returns the smallest power of 2 that is greater than or equal
+// to `n`.
+inline uint64_t CRYPTO_bit_ceil(uint64_t n) {
+  return n ? uint64_t{1} << CRYPTO_bit_width(n - 1) : uint64_t{1};
+}
+
+// CRYPTO_bit_floor returns the largest power of 2 that is less than or equal to
+// `n`. It returns zero if `n` is zero.
+inline uint64_t CRYPTO_bit_floor(uint64_t n) {
+  return n ? (uint64_t{1} << (CRYPTO_bit_width(n) - 1)) : uint64_t{0};
+}
+
+// CRYPTO_has_single_bit returns whether `n` is an integral power of 2.
+inline bool CRYPTO_has_single_bit(uint64_t n) {
+  return CRYPTO_popcount(n) == 1;
 }
 
 

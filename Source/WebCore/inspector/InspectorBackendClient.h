@@ -28,7 +28,9 @@
 
 #include <WebCore/FrameIdentifier.h>
 #include <optional>
+#include <wtf/CompletionHandler.h>
 #include <wtf/Forward.h>
+#include <wtf/Seconds.h>
 
 namespace Inspector {
 class FrontendChannel;
@@ -37,6 +39,7 @@ class FrontendChannel;
 namespace WebCore {
 
 class FloatRect;
+class IntRect;
 class LocalFrame;
 class Page;
 class PageInspectorController;
@@ -62,28 +65,50 @@ public:
     virtual void highlight() = 0;
     virtual void hideHighlight() = 0;
 
+    // Frame-scoped highlight overlays under Site Isolation; default to the page-wide versions.
+    virtual void highlightFrame(LocalFrame&) { highlight(); }
+    virtual void hideHighlightForFrame(LocalFrame&) { hideHighlight(); }
+
     virtual void showInspectorIndication() { }
     virtual void hideInspectorIndication() { }
 
     virtual bool overridesShowPaintRects() const { return false; }
     virtual void setShowPaintRects(bool) { }
+    // Under Site Isolation the client owns the page's Page.setEmulatedMedia override, so every process
+    // hosting a frame of the page reads a single copy and InspectorPageAgent keeps none of its own.
+    // setEmulatedMedia() stores the override and, with EmulatedMediaRelay::Yes, sends it to the other
+    // processes. An empty string clears it.
+    enum class EmulatedMediaRelay : bool { No, Yes };
+    virtual bool ownsEmulatedMedia() const { return false; }
+    virtual String emulatedMedia() const { return { }; }
+    virtual void setEmulatedMedia(const String&, EmulatedMediaRelay) { }
     virtual void showPaintRect(const FloatRect&) { }
     // Frame-aware variant: draw the paint rect scoped to a specific local root frame (Site Isolation
     // per-frame overlays). Defaults to the frame-less version for clients that don't distinguish frames.
     virtual void showPaintRect(LocalFrame&, const FloatRect& rect) { showPaintRect(rect); }
     // Tear down any per-frame paint-rect overlay owned by a local root frame that is going away, so
     // it isn't retained past the frame's lifetime. No-op for clients without per-frame overlays.
-    virtual void willDestroyFrameOverlays(FrameIdentifier) { }
+    virtual void willDestroyFrameOverlays(LocalFrame&) { }
+    // Called from ~LocalFrame while the frame's InstrumentingAgents are still alive, so a client can
+    // release state registered on them.
+    virtual void inspectedFrameDestroyed(LocalFrame&) { }
+
+    virtual void frameDebuggerDidPause(FrameIdentifier) { }
+    virtual void frameDebuggerDidContinue(FrameIdentifier) { }
+    virtual void debuggerDidPause() { }
     virtual unsigned paintRectCount() const { return 0; }
     virtual void didSetSearchingForNode(bool) { }
     virtual void elementSelectionChanged(bool) { }
     virtual void timelineRecordingChanged(bool) { }
+    // Takes a Timeline screenshot that includes frames in other processes, and sends the record to
+    // the frontend on behalf of the page. The completion handler runs once the screenshot is done.
+    virtual void takeTimelineScreenshot(const IntRect&, double /* timestamp */, CompletionHandler<void()>&& completionHandler) { completionHandler(); }
 
     using DeveloperPreference = InspectorBackendClientDeveloperPreference;
     virtual void setDeveloperPreferenceOverride(DeveloperPreference, std::optional<bool>) { }
 
 #if ENABLE(INSPECTOR_NETWORK_THROTTLING)
-    virtual bool setEmulatedConditions(std::optional<int64_t>&& /* bytesPerSecondLimit */) { return false; }
+    virtual bool setEmulatedConditions(std::optional<uint64_t> /* bandwidthBytesPerSecond */, Seconds /* latency */) { return false; }
 #endif
 };
 

@@ -29,8 +29,8 @@
 #if PLATFORM(COCOA)
 
 #import "Logging.h"
+#import <pal/cocoa/SPIConstants.h>
 #import <wtf/MainThread.h>
-
 #import <wtf/SortedArrayMap.h>
 
 #import "MediaRemoteSoftLink.h"
@@ -90,7 +90,7 @@ static RemoteCommandListener::RemoteCommandsSet& minimalCommands()
     return commands;
 }
 
-static bool NODELETE isSeekCommand(PlatformMediaSession::RemoteControlCommandType command)
+NODELETE static bool isSeekCommand(PlatformMediaSession::RemoteControlCommandType command)
 {
     return command == PlatformMediaSession::RemoteControlCommandType::SeekToPlaybackPositionCommand
         || command == PlatformMediaSession::RemoteControlCommandType::SkipForwardCommand
@@ -105,7 +105,7 @@ void RemoteCommandListenerCocoa::updateSupportedCommands()
         return;
 
     auto currentCommands = !supportedCommands().isEmpty() ? supportedCommands().unionWith(minimalCommands()) : defaultCommands();
-    if (m_currentCommands == currentCommands)
+    if (m_currentCommands == currentCommands && m_currentSupportsSeeking == supportsSeeking())
         return;
 
     auto commandInfoArray = adoptCF(CFArrayCreateMutable(kCFAllocatorDefault, currentCommands.size(), &kCFTypeArrayCallBacks));
@@ -122,12 +122,13 @@ void RemoteCommandListenerCocoa::updateSupportedCommands()
         MRMediaRemoteCommandInfoSetCommand(commandInfo.get(), command.value());
         MRMediaRemoteCommandInfoSetEnabled(commandInfo.get(), true);
         if (platformCommand == PlatformMediaSession::RemoteControlCommandType::SkipForwardCommand || platformCommand == PlatformMediaSession::RemoteControlCommandType::SkipBackwardCommand)
-            MRMediaRemoteCommandInfoSetOptions(commandInfo.get(), (__bridge CFDictionaryRef)(@{ (__bridge NSString *)kMRMediaRemoteOptionSkipInterval : @[@(15.0)] }));
+            MRMediaRemoteCommandInfoSetOptions(commandInfo.get(), (__bridge CFDictionaryRef)(@{ (__bridge NSString *)PAL::kMRMediaRemoteOptionSkipInterval : @[@(15.0)] }));
         CFArrayAppendValue(commandInfoArray.get(), commandInfo.get());
     }
 
     MRMediaRemoteSetSupportedCommands(commandInfoArray.get(), MRMediaRemoteGetLocalOrigin(), nullptr, nullptr);
     m_currentCommands = currentCommands;
+    m_currentSupportsSeeking = supportsSeeking();
 }
 
 RemoteCommandListenerCocoa::RemoteCommandListenerCocoa(RemoteCommandListenerClient& client)
@@ -183,7 +184,7 @@ RemoteCommandListenerCocoa::RemoteCommandListenerCocoa(RemoteCommandListenerClie
                 break;
             }
 
-            CFNumberRef positionRef = static_cast<CFNumberRef>(CFDictionaryGetValue(options, kMRMediaRemoteOptionPlaybackPosition));
+            RetainPtr positionRef = static_cast<CFNumberRef>(CFDictionaryGetValue(options, PAL::kMRMediaRemoteOptionPlaybackPosition));
             if (!positionRef) {
                 status = MRMediaRemoteCommandHandlerStatusCommandFailed;
                 break;
@@ -202,7 +203,7 @@ RemoteCommandListenerCocoa::RemoteCommandListenerCocoa(RemoteCommandListenerClie
                 break;
             }
 
-            if (auto positionRef = static_cast<CFNumberRef>(CFDictionaryGetValue(options, kMRMediaRemoteOptionSkipInterval))) {
+            if (RetainPtr positionRef = static_cast<CFNumberRef>(CFDictionaryGetValue(options, PAL::kMRMediaRemoteOptionSkipInterval))) {
                 double position = 0;
                 CFNumberGetValue(positionRef, kCFNumberDoubleType, &position);
                 argument.time = position;

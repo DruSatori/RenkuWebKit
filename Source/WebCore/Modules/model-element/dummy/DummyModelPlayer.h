@@ -37,7 +37,7 @@ namespace WebCore {
 
 class WEBCORE_EXPORT DummyModelPlayer final : public ModelPlayer {
 public:
-    static Ref<DummyModelPlayer> create(ModelPlayerClient&);
+    NODELETE static Ref<DummyModelPlayer> create(ModelPlayerClient&);
     virtual ~DummyModelPlayer();
 
 private:
@@ -46,21 +46,21 @@ private:
     // ModelPlayer overrides.
     ModelPlayerIdentifier identifier() const final { return m_id; }
     void load(NodeIdentifier, Model&, LayoutSize, bool) override;
-    void NODELETE configureGraphicsLayer(GraphicsLayer&, ModelPlayerGraphicsLayerConfiguration&&) override;
-    void NODELETE sizeDidChange(LayoutSize) override;
-    void NODELETE enterFullscreen() override;
-    void NODELETE handleMouseDown(const LayoutPoint&, MonotonicTime) override;
-    void NODELETE handleMouseMove(const LayoutPoint&, MonotonicTime) override;
-    void NODELETE handleMouseUp(const LayoutPoint&, MonotonicTime) override;
-    void NODELETE getCamera(CompletionHandler<void(std::optional<WebCore::HTMLModelElementCamera>&&)>&&) override;
-    void NODELETE setCamera(WebCore::HTMLModelElementCamera, CompletionHandler<void(bool success)>&&) override;
-    void NODELETE isPlayingAnimation(NodeIdentifier, CompletionHandler<void(std::optional<bool>&&)>&&) override;
-    void NODELETE setAnimationIsPlaying(NodeIdentifier, bool, CompletionHandler<void(bool success)>&&) override;
-    void NODELETE isLoopingAnimation(NodeIdentifier, CompletionHandler<void(std::optional<bool>&&)>&&) override;
-    void NODELETE setIsLoopingAnimation(NodeIdentifier, bool, CompletionHandler<void(bool success)>&&) override;
-    void NODELETE animationDuration(NodeIdentifier, CompletionHandler<void(std::optional<Seconds>&&)>&&) override;
-    void NODELETE animationCurrentTime(NodeIdentifier, CompletionHandler<void(std::optional<Seconds>&&)>&&) override;
-    void NODELETE setAnimationCurrentTime(NodeIdentifier, Seconds, CompletionHandler<void(bool success)>&&) override;
+    NODELETE void configureGraphicsLayer(GraphicsLayer&, ModelPlayerGraphicsLayerConfiguration&&) override;
+    NODELETE void sizeDidChange(LayoutSize) override;
+    NODELETE void enterFullscreen() override;
+    NODELETE void handleMouseDown(const LayoutPoint&, MonotonicTime) override;
+    NODELETE void handleMouseMove(const LayoutPoint&, MonotonicTime) override;
+    NODELETE void handleMouseUp(const LayoutPoint&, MonotonicTime) override;
+    NODELETE void getCamera(CompletionHandler<void(std::optional<WebCore::HTMLModelElementCamera>&&)>&&) override;
+    NODELETE void setCamera(WebCore::HTMLModelElementCamera, CompletionHandler<void(bool success)>&&) override;
+    NODELETE void isPlayingAnimation(NodeIdentifier, CompletionHandler<void(std::optional<bool>&&)>&&) override;
+    NODELETE void setAnimationIsPlaying(NodeIdentifier, bool, CompletionHandler<void(bool success)>&&) override;
+    NODELETE void isLoopingAnimation(NodeIdentifier, CompletionHandler<void(std::optional<bool>&&)>&&) override;
+    NODELETE void setIsLoopingAnimation(NodeIdentifier, bool, CompletionHandler<void(bool success)>&&) override;
+    NODELETE void animationDuration(NodeIdentifier, CompletionHandler<void(std::optional<Seconds>&&)>&&) override;
+    NODELETE void animationCurrentTime(NodeIdentifier, CompletionHandler<void(std::optional<Seconds>&&)>&&) override;
+    NODELETE void setAnimationCurrentTime(NodeIdentifier, Seconds, CompletionHandler<void(bool success)>&&) override;
 #if ENABLE(MODEL_ELEMENT_ACCESSIBILITY)
     ModelPlayerAccessibilityChildren accessibilityChildren() override;
 #endif

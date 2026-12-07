@@ -34,7 +34,7 @@ namespace WebKit {
 
 using namespace WebCore;
 
-static inline unsigned NODELETE doubleHash(unsigned key)
+NODELETE static inline unsigned doubleHash(unsigned key)
 {
     key = ~key + (key >> 23);
     key ^= (key << 12);

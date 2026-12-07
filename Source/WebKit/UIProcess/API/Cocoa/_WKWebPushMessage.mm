@@ -26,23 +26,22 @@
 #import "config.h"
 #import "_WKWebPushMessageInternal.h"
 
-#import <WebCore/WebCoreObjCExtras.h>
+#import "WKObject.h"
 #import <wtf/cocoa/SpanCocoa.h>
 
 @implementation _WKWebPushMessage
 
+WK_OBJECT_DEALLOC_ON_MAIN_THREAD(_WKWebPushMessage);
+
 - (void)dealloc
 {
-    if (WebCoreObjCScheduleDeallocateOnMainRunLoop(_WKWebPushMessage.class, self))
-        return;
-
     SUPPRESS_UNRETAINED_ARG _message->API::WebPushMessage::~WebPushMessage();
     [super dealloc];
 }
 
 - (NSData *)data
 {
-    if (auto messageData = protect(*_message)->data())
+    if (const auto messageData = protect(*_message)->data())
         return toNSData(*messageData).autorelease();
 
     return nil;

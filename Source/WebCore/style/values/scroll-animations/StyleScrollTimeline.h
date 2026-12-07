@@ -30,8 +30,7 @@
 #include <WebCore/StyleProgressTimelineName.h>
 #include <WebCore/StyleValueTypes.h>
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 // macro(ownerType, property, type, lowercaseName, uppercaseName)
 
@@ -65,7 +64,7 @@ struct ScrollTimeline {
 
     // CoordinatedValueList interface.
 
-    static constexpr auto baseProperty = PropertyNameConstant<CSSPropertyScrollTimelineName> { };
+    static constexpr auto baseProperty = PropertyNameConstant<CSSPropertyID::ScrollTimelineName> { };
     static constexpr auto properties = std::tuple { FOR_EACH_SCROLL_TIMELINE_PROPERTY(DECLARE_COORDINATED_VALUE_LIST_PROPERTY) };
     static ScrollTimeline clone(const ScrollTimeline& other) { return ScrollTimeline { Data { other.m_data } }; }
     bool isInitial() const { return name().isNone(); }
@@ -103,5 +102,4 @@ TextStream& operator<<(TextStream&, const ScrollTimeline&);
 #undef FOR_EACH_SCROLL_TIMELINE_VALUE
 #undef FOR_EACH_SCROLL_TIMELINE_PROPERTY
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

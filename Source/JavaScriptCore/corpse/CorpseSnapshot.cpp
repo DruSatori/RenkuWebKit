@@ -26,7 +26,7 @@
 #include "config.h"
 #include "CorpseSnapshot.h"
 
-#if (OS(MACOS) || USE(APPLE_INTERNAL_SDK)) && !PLATFORM(MACCATALYST) && !PLATFORM(IOS_FAMILY_SIMULATOR)
+#if ENABLE(LIB_JSC_TOOLS)
 
 #include "CorpseError.h"
 
@@ -36,39 +36,41 @@
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
-namespace JSC {
-namespace Corpse {
+namespace JSC::Corpse {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(Snapshot);
 
 unsigned Snapshot::s_nextId = 1;
 
-Snapshot::Snapshot(RefPtr<Process> process)
-    : m_process(WTF::move(process))
-    , m_id(s_nextId++)
+// Returns an invalid handle if the snapshot could not be taken, having reported why.
+static TaskHandle takeSnapshot(Process* process)
 {
-    if (!m_process || !m_process->isAttached())
-        return;
-
-    // Snapshot the target into a corpse; only a read port is required from here
-    // on, and the corpse is independent of the live target.
-    kern_return_t kr = task_generate_corpse(m_process->taskPort(), &m_corpsePort);
-    if (kr != KERN_SUCCESS) {
-        m_corpsePort = MACH_PORT_NULL;
-        if (!m_process->holdsLiveTask()) {
-            Error::report("Could not snapshot PID %d: the process has terminated",
-                static_cast<int>(m_process->pid()));
-        } else {
-            Error::report("Could not snapshot PID %d: %s (0x%x)",
-                static_cast<int>(m_process->pid()), mach_error_string(kr), kr);
-        }
+    if (!process || !process->isAttached()) {
+        Error::report("Could not snapshot: No process attached");
+        return { };
     }
+
+    mach_port_t corpsePort = MACH_PORT_NULL;
+    kern_return_t kr = task_generate_corpse(process->cookie(), &corpsePort);
+    if (kr == KERN_SUCCESS)
+        return TaskHandle::adopt(corpsePort);
+
+    if (!process->holdsLiveTask()) {
+        Error::report("Could not snapshot PID %d: the process has terminated",
+            static_cast<int>(process->pid()));
+    } else {
+        Error::report("Could not snapshot PID %d: %s (0x%x)",
+            static_cast<int>(process->pid()), mach_error_string(kr), kr);
+    }
+    return { };
 }
 
-Snapshot::~Snapshot()
+Snapshot::Snapshot(RefPtr<Process> process)
+    : m_process(WTF::move(process))
+    , m_corpseHandle(takeSnapshot(m_process.get()))
+    , m_id(s_nextId++)
+    , m_memory(cookie())
 {
-    if (isValid())
-        mach_port_deallocate(mach_task_self(), m_corpsePort);
 }
 
 const Vector<Thread>& Snapshot::threads()
@@ -90,9 +92,8 @@ Address Snapshot::symbol(const char* name)
     return entry.iterator->value->address();
 }
 
-} // namespace Corpse
-} // namespace JSC
+} // namespace JSC::Corpse
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 
-#endif // (OS(MACOS) || USE(APPLE_INTERNAL_SDK)) && !PLATFORM(MACCATALYST) && !PLATFORM(IOS_FAMILY_SIMULATOR)
+#endif // ENABLE(LIB_JSC_TOOLS)

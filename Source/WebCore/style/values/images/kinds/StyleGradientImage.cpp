@@ -30,20 +30,40 @@
 
 #include "CSSGradientValue.h"
 #include "DeprecatedCSSOMValue.h"
-#include "GeneratedImage.h"
-#include "GradientImage.h"
+#include "GraphicsContext.h"
+#include "ImageBuffer.h"
 #include "NodeRenderStyle.h"
 #include "RenderElement.h"
+#include "StyleAppleColorFilter.h"
 #include "StyleComputedStyle+GettersInlines.h"
 #include "StylePrimitiveNumericTypes+Conversions.h"
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
+
+auto GradientImage::cachedGradientsForTesting() const -> Vector<CachedGradientForTesting>
+{
+    Vector<CachedGradientForTesting> result;
+    for (auto& [size, entries] : m_gradients.entries()) {
+        for (auto& entry : entries) {
+            auto& patternBuffer = entry->patternBufferForTesting();
+            result.append({
+                size.width(),
+                size.height(),
+                !entry->colorFilter().isNone(),
+                patternBuffer ? patternBuffer->renderingResourceIdentifier().toUInt64() : 0,
+            });
+        }
+    }
+    std::ranges::stable_sort(result, [](auto& a, auto& b) {
+        return std::pair { a.width, a.height } < std::pair { b.width, b.height };
+    });
+    return result;
+}
 
 GradientImage::GradientImage(Gradient&& gradient)
-    : GeneratedImage { Type::GradientImage, GradientImage::isFixedSize }
+    : GeneratedImage { Type::GradientImage }
     , m_gradient { WTF::move(gradient) }
-    , m_knownCacheableBarringFilter { stopsAreCacheable(m_gradient) }
+    , m_stopsAreCacheable { stopsAreCacheable(m_gradient) }
 {
 }
 
@@ -79,39 +99,76 @@ void GradientImage::load(CachedResourceLoader&, const ResourceLoaderOptions&)
 {
 }
 
-RefPtr<WebCore::Image> GradientImage::image(const RenderElement* renderer, const FloatSize& size, const GraphicsContext&, bool isForFirstLine) const
+Ref<const WebCore::Gradient> GradientImage::gradientForSize(const RenderElement& renderer, FloatSize size, bool isForFirstLine, CachedGradient*& cached) const
 {
-    if (!renderer)
-        return &WebCore::Image::nullImage();
+    cached = nullptr;
 
+    CheckedRef style = isForFirstLine ? renderer.firstLineStyle() : renderer.style();
+
+    if (!m_stopsAreCacheable)
+        return createPlatformGradient(m_gradient, size, style);
+
+    cached = &m_gradients.ensure(size, style->appleColorFilter(), [&] {
+        return createPlatformGradient(m_gradient, size, style);
+    });
+    return cached->value();
+}
+
+ImageDrawResult GradientImage::draw(GraphicsContext& context, const RenderElement& renderer, const ImageDrawDescriptor& descriptor, const FloatRect& destination, const FloatRect& source, bool isForFirstLine) const
+{
+    auto size = descriptor.concreteObjectSize.size() * descriptor.concreteObjectSize.zoom();
     if (size.isEmpty())
-        return nullptr;
+        return ImageDrawResult::DidNothing;
 
-    CheckedRef style = isForFirstLine ? renderer->firstLineStyle() : renderer->style();
+    CachedGradient* cached = nullptr;
+    Ref gradient = gradientForSize(renderer, size, isForFirstLine, cached);
 
-    bool cacheable = m_knownCacheableBarringFilter && style->appleColorFilter().isNone();
-    if (cacheable) {
-        if (auto* result = const_cast<GradientImage&>(*this).cachedImageForSize(size))
-            return result;
+    return drawIntoDestination(context, descriptor, destination, source, [&](GraphicsContext& context) {
+        context.fillRect(FloatRect { { }, size }, gradient);
+        return ImageDrawResult::DidDraw;
+    });
+}
+
+ImageDrawResult GradientImage::drawAsPattern(GraphicsContext& context, const RenderElement& renderer, const ImageDrawDescriptor& descriptor, const FloatRect& destination, const FloatRect& tile, const AffineTransform& patternTransform, const FloatPoint& phase, const FloatSize& spacing, bool isForFirstLine) const
+{
+    auto size = descriptor.concreteObjectSize.size() * descriptor.concreteObjectSize.zoom();
+    if (size.isEmpty() || context.paintingDisabled())
+        return ImageDrawResult::DidNothing;
+
+    CachedGradient* cached = nullptr;
+    Ref gradient = gradientForSize(renderer, size, isForFirstLine, cached);
+
+    // Allow the generator to provide visually-equivalent tiling parameters for better performance.
+    auto adjustedSize = size;
+    auto adjustedTile = tile;
+    gradient->adjustParametersForTiledDrawing(adjustedSize, adjustedTile, spacing);
+
+    auto scaleFactor = context.scaleFactor();
+
+    RefPtr buffer = cached ? cached->patternBuffer(descriptor, adjustedSize, scaleFactor) : nullptr;
+    if (!buffer) {
+        RefPtr newBuffer = createPatternBuffer(context, descriptor, adjustedSize, [&](GraphicsContext& context) {
+            context.fillRect(FloatRect { { }, adjustedSize }, gradient);
+        });
+        if (!newBuffer)
+            return ImageDrawResult::DidDraw;
+
+        buffer = newBuffer.copyRef();
+        if (cached)
+            cached->setPatternBuffer(newBuffer.releaseNonNull(), descriptor, adjustedSize, scaleFactor);
     }
 
-    auto gradient = createPlatformGradient(m_gradient, size, style);
-
-    auto newImage = WebCore::GradientImage::create(WTF::move(gradient), size);
-    if (cacheable)
-        const_cast<GradientImage&>(*this).saveCachedImageForSize(size, newImage);
-    return newImage;
+    return drawPatternBuffer(context, *buffer, adjustedSize, descriptor, destination, adjustedTile, patternTransform, phase, spacing);
 }
 
 bool GradientImage::knownToBeOpaque(const RenderElement& renderer) const
 {
-    return isOpaque(m_gradient, renderer.style());
+    return isOpaque(m_gradient, protect(renderer.style()));
 }
 
-FloatSize GradientImage::fixedSize(const RenderElement&) const
+bool GradientImage::containsCurrentColor() const
 {
-    return { };
+    return Style::containsCurrentColor(m_gradient);
 }
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

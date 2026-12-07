@@ -52,15 +52,15 @@ enum class WebMouseEventButton : int8_t {
     Forward,
     None = -2,
 };
-WebMouseEventButton NODELETE mouseButton(const WebCore::NavigationAction&);
+NODELETE WebMouseEventButton mouseButton(const WebCore::NavigationAction&);
 
 enum class WebMouseEventSyntheticClickType : uint8_t {
     NoTap,
     OneFingerTap,
     TwoFingerTap
 };
-WebMouseEventSyntheticClickType NODELETE syntheticClickType(const WebCore::NavigationAction&);
-WebCore::SyntheticClickType NODELETE coreSyntheticClickType(WebMouseEventSyntheticClickType);
+NODELETE WebMouseEventSyntheticClickType syntheticClickType(const WebCore::NavigationAction&);
+NODELETE WebCore::SyntheticClickType coreSyntheticClickType(WebMouseEventSyntheticClickType);
 
 class WebMouseEvent;
 
@@ -76,7 +76,7 @@ struct WebMouseEventData {
     float deltaZ { 0 };
     int32_t clickCount { 0 };
     double force { 0 };
-    WebEventInputSource inputSource { WebEventInputSource::UserDriven };
+    WebEventInputSource inputSource { WebEventInputSource::Default };
     WebCore::PlatformMouseEvent::CanInitiateDrag canInitiateDrag { WebCore::PlatformMouseEvent::CanInitiateDrag::Yes };
     WebMouseEventSyntheticClickType syntheticClickType { WebMouseEventSyntheticClickType::NoTap };
 #if PLATFORM(MAC)
@@ -148,7 +148,7 @@ public:
 
     const WebMouseEventData& mouseData() const LIFETIME_BOUND { return m_data; }
 
-    static bool NODELETE isMouseEventType(WebEventType);
+    NODELETE static bool isMouseEventType(WebEventType);
 
 protected:
     WebMouseEvent(WebEventData&&, WebMouseEventData&&);

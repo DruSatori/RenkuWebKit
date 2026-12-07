@@ -29,6 +29,8 @@
 #include "CSSKeyframeRule.h"
 #include "CSSMarkup.h"
 #include "CSSParser.h"
+#include "CSSParserIdioms.h"
+#include "CSSPropertyParser.h"
 #include "CSSPropertyParserConsumer+Animations.h"
 #include "CSSRuleList.h"
 #include "CSSStyleSheet.h"
@@ -168,11 +170,16 @@ String CSSKeyframesRule::cssText() const
     StringBuilder result;
 
     result.append("@keyframes "_s);
-    serializeIdentifier(result, name());
+
+    auto& name = this->name();
+    if (!isValidCustomIdentifierForKeyframeName(cssValueKeywordID(name)))
+        serializeString(result, name);
+    else
+        serializeIdentifier(result, name);
     result.append(" { \n"_s);
 
     for (unsigned i = 0, size = length(); i < size; ++i)
-        result.append("  "_s, protect(m_keyframesRule)->keyframes()[i]->cssText(), '\n');
+        result.append("  "_s, protect(protect(m_keyframesRule)->keyframes()[i])->cssText(), '\n');
     result.append('}');
     return result.toString();
 }
@@ -188,8 +195,9 @@ CSSKeyframeRule* CSSKeyframesRule::item(unsigned index) const
         return nullptr;
     ASSERT(m_childRuleCSSOMWrappers.size() == m_keyframesRule->keyframes().size());
     auto& rule = m_childRuleCSSOMWrappers[index];
-    if (!rule)
+    if (!rule) {
         rule = adoptRef(*new CSSKeyframeRule(m_keyframesRule->keyframes()[index], const_cast<CSSKeyframesRule*>(this)));
+    }
     return rule.get(); 
 }
 

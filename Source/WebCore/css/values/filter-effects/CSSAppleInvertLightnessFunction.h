@@ -26,16 +26,14 @@
 
 #include "CSSValueTypes.h"
 
-namespace WebCore {
-namespace CSS {
+namespace WebCore::CSS {
 
 // Non-standard addition.
 struct AppleInvertLightness {
     constexpr bool operator==(const AppleInvertLightness&) const = default;
 };
-using AppleInvertLightnessFunction = FunctionNotation<CSSValueAppleInvertLightness, AppleInvertLightness>;
+using AppleInvertLightnessFunction = FunctionNotation<CSSValueID::AppleInvertLightness, AppleInvertLightness>;
 
-} // namespace CSS
-} // namespace WebCore
+} // namespace WebCore::CSS
 
 DEFINE_EMPTY_LIKE_CONFORMANCE(WebCore::CSS::AppleInvertLightness)

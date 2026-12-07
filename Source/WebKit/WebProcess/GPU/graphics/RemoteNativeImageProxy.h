@@ -47,13 +47,13 @@ public:
     // Creates an image whose contents live in the GPU process's RemoteSharedResourceCache. It is not
     // cached in any rendering backend until RemoteResourceCacheProxy::recordSharedNativeImageUse()
     // adopts it, and its shared cache entry is released via `sharedResourceCache` when destroyed.
-    static Ref<RemoteNativeImageProxy> create(const WebCore::IntSize&, WebCore::PlatformColorSpace&&, bool hasAlpha, Ref<RemoteSharedResourceCacheProxy>&&);
+    static Ref<RemoteNativeImageProxy> create(const WebCore::IntSize&, WebCore::PlatformColorSpace&&, bool hasAlpha, Ref<RemoteSharedResourceCacheProxy>&&, WebCore::Headroom = WebCore::Headroom::None);
 
     ~RemoteNativeImageProxy() override;
     WebCore::PlatformImagePtr platformImage() const override;
     WebCore::IntSize size() const override;
     bool hasAlpha() const override;
-    WebCore::DestinationColorSpace colorSpace() const override;
+    WebCore::ColorSpace colorSpace() const override;
 
     // Reference tracking for images held in the RemoteSharedResourceCache. The tracker's lifetime is
     // this image's lifetime, so the shared cache does not need to track it separately.

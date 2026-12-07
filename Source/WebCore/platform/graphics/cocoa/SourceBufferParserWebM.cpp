@@ -34,12 +34,12 @@
 #endif
 #include "AudioTrackPrivateWebM.h"
 #include "CMUtilities.h"
-#include "ContentType.h"
 #include "ExceptionOr.h"
 #include "H264UtilitiesCocoa.h"
 #include "InbandTextTrackPrivate.h"
 #include "LibWebRTCMacros.h"
 #include "Logging.h"
+#include "MIMEType.h"
 #include "MediaDescription.h"
 #include "MediaSampleAVFObjC.h"
 #include "NotImplemented.h"
@@ -248,7 +248,7 @@ WTF_MAKE_TZONE_ALLOCATED_IMPL(WebMParser::VideoTrackData);
 
 constexpr uint32_t k_us_in_seconds = 1000000000;
 
-static bool NODELETE isWebmParserAvailable()
+NODELETE static bool isWebmParserAvailable()
 {
     return !!webm::swap;
 }
@@ -380,7 +380,7 @@ public:
         m_currentSegment = m_data.end();
     }
 
-    bool NODELETE rewindTo(uint64_t rewindToPosition)
+    NODELETE bool rewindTo(uint64_t rewindToPosition)
     {
         ASSERT(rewindToPosition <= m_position);
         if (rewindToPosition > m_position)
@@ -409,7 +409,7 @@ public:
     }
 
 private:
-    void NODELETE advanceToNextSegment()
+    NODELETE void advanceToNextSegment()
     {
         ASSERT(m_currentSegment != m_data.end());
         if (m_currentSegment == m_data.end())
@@ -446,7 +446,7 @@ public:
     bool isAudio() const final { return m_track.track_type.is_present() && m_track.track_type.value() == TrackType::kAudio; }
     bool isText() const final { return m_track.track_type.is_present() && m_track.track_type.value() == TrackType::kSubtitle; }
 
-    const webm::TrackEntry& NODELETE track() { return m_track; }
+    NODELETE const webm::TrackEntry& track() { return m_track; }
 
 private:
     String extractCodec(const webm::TrackEntry& track) const
@@ -772,7 +772,7 @@ Status WebMParser::OnTrackEntry(const ElementMetadata&, const TrackEntry& trackE
         return Status(Status::kOkCompleted);
 
     auto trackType = trackEntry.track_type.value();
-    String codecId = std::span { trackEntry.codec_id.value() };
+    String codecId = String::fromLatin1(std::span { trackEntry.codec_id.value() });
 
     ALWAYS_LOG_IF_POSSIBLE(LOGIDENTIFIER, trackType, ", codec ", codecId);
 
@@ -1168,16 +1168,27 @@ void WebMParser::VideoTrackData::consumeAdditionalBlockData(const webm::BlockAdd
         if (!blockMore.is_present())
             continue;
 
+        if (!blockMore.value().data.is_present() || !blockMore.value().id.is_present())
+            continue;
+
+        auto blockAddId = blockMore.value().id.value();
+        auto& blockMoreData = blockMore.value().data.value();
+
         // https://www.webmproject.org/docs/container/#BlockAddID
+        if (blockAddId == 0x1) {
+            if (!m_pendingMediaSamples.isEmpty())
+                m_pendingMediaSamples.last().alphaData = SharedBuffer::create(std::span { blockMoreData });
+            continue;
+        }
+
         // 0x04 indicates ITU T.35 metadata as defined by ITU-T T.35 terminal codes.
-        if (!blockMore.value().data.is_present() || !blockMore.value().id.is_present() || blockMore.value().id.value() != 0x4)
+        if (blockAddId != 0x4)
             continue;
 
         // ANSI/CTA-861-H:
         // S.3 User_data_registered_itu_t_t35 SEI message semantics for ST 2094-40 [55]
         static constexpr std::array<uint8_t, 5> s_ST2094_40_Message = { 0xB5, 0x00, 0x3C, 0x00, 0x01 };
 
-        auto& blockMoreData = blockMore.value().data.value();
         if (blockMoreData.size() < s_ST2094_40_Message.size())
             continue;
 
@@ -1428,8 +1439,8 @@ WebMParser::ConsumeFrameDataResult WebMParser::AudioTrackData::consumeFrameData(
     m_lastPresentationEndTime = localPresentationTime + packetDuration;
 
     m_processedMediaSamples.append({
-        .presentationTime = localPresentationTime,
-        .duration = packetDuration,
+        .presentationTime = localPresentationTime + trimDuration,
+        .duration = packetDuration - trimDuration,
         .trimInterval = { trimDuration, MediaTime::zeroTime() },
         .data = WTF::move(m_completeFrameData),
         .flags = MediaSample::SampleFlags::IsSync
@@ -1467,15 +1478,15 @@ SourceBufferParserWebM::~SourceBufferParserWebM()
     ALWAYS_LOG_IF_POSSIBLE(LOGIDENTIFIER);
 }
 
-MediaPlayerEnums::SupportsType SourceBufferParserWebM::isContentTypeSupported(const ContentType& type, bool supportsLimitedMatroska)
+MediaPlayerEnums::SupportsType SourceBufferParserWebM::isMIMETypeSupported(const MIMEType& mimeType, bool supportsLimitedMatroska)
 {
 #if ENABLE(VP9) || ENABLE(VORBIS) || ENABLE(OPUS)
     if (!isWebmParserAvailable())
         return MediaPlayerEnums::SupportsType::IsNotSupported;
 
-    auto containerType = type.containerType();
-    bool isAudioContainerType = equalLettersIgnoringASCIICase(containerType, "audio/webm"_s);
-    bool isVideoContainerType = equalLettersIgnoringASCIICase(containerType, "video/webm"_s);
+    auto& containerType = mimeType.essence();
+    bool isAudioContainerType = containerType == "audio/webm"_s;
+    bool isVideoContainerType = containerType == "video/webm"_s;
     if (!isAudioContainerType && !isVideoContainerType)
         return MediaPlayerEnums::SupportsType::IsNotSupported;
 
@@ -1499,7 +1510,7 @@ MediaPlayerEnums::SupportsType SourceBufferParserWebM::isContentTypeSupported(co
     if (!isAnyCodecAvailable)
         return MediaPlayerEnums::SupportsType::IsNotSupported;
 
-    auto codecs = type.codecs();
+    auto codecs = mimeType.codecs();
     if (codecs.isEmpty())
         return MediaPlayerEnums::SupportsType::MayBeSupported;
 
@@ -1557,7 +1568,7 @@ MediaPlayerEnums::SupportsType SourceBufferParserWebM::isContentTypeSupported(co
     return MediaPlayerEnums::SupportsType::IsSupported;
 
 #else
-    UNUSED_PARAM(type);
+    UNUSED_PARAM(mimeType);
 
     return MediaPlayerEnums::SupportsType::IsNotSupported;
 #endif // ENABLE(VP9) || ENABLE(VORBIS) || ENABLE(OPUS)
@@ -1625,7 +1636,9 @@ void SourceBufferParserWebM::parsedMediaData(MediaSamplesBlock&& samplesBlock)
     // Pack audio if needed.
     if (m_queuedAudioSamples.size()) {
         auto& lastSample = m_queuedAudioSamples.last();
-        if (lastSample.duration + lastSample.presentationTime != samplesBlock.first().presentationTime)
+        auto& nextSample = samplesBlock.first();
+        // Fully trimmed samples have no output, so contiguity is checked on the untrimmed times.
+        if (lastSample.presentationTime + lastSample.duration + lastSample.trimInterval.second != nextSample.presentationTime - nextSample.trimInterval.first)
             flushPendingAudioSamples();
     }
     for (auto& sample : samplesBlock)
@@ -1643,7 +1656,7 @@ void SourceBufferParserWebM::returnSamples(MediaSamplesBlock&& block, CMFormatDe
 
     auto expectedBuffer = toCMSampleBuffer(block, description);
     if (!expectedBuffer) {
-        ERROR_LOG_IF_POSSIBLE(LOGIDENTIFIER, "toCMSampleBuffer error:", expectedBuffer.error().data());
+        ERROR_LOG_IF_POSSIBLE(LOGIDENTIFIER, "toCMSampleBuffer error:", expectedBuffer.error());
         return;
     }
 
@@ -1693,7 +1706,7 @@ void SourceBufferParserWebM::flushPendingAudioSamples()
     m_queuedAudioDuration = { };
 }
 
-Expected<void, PlatformMediaError> SourceBufferParserWebM::appendData(Ref<const SharedBuffer>&& segment, AppendFlags appendFlags)
+std::expected<void, PlatformMediaError> SourceBufferParserWebM::appendData(Ref<const SharedBuffer>&& segment, AppendFlags appendFlags)
 {
     INFO_LOG_IF_POSSIBLE(LOGIDENTIFIER, "flags(", appendFlags == AppendFlags::Discontinuity ? "Discontinuity" : "", "), size(", segment->size(), ")");
 

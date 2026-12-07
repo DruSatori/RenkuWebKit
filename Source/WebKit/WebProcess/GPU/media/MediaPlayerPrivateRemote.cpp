@@ -209,8 +209,8 @@ MediaPlayerPrivateRemote::~MediaPlayerPrivateRemote()
     manager()->deleteRemoteMediaPlayer(m_id);
 
 #if ENABLE(WEB_AUDIO) && PLATFORM(COCOA)
-    if (RefPtr audioSourceProvider = m_audioSourceProvider)
-        audioSourceProvider->close();
+    if (m_audioSourceProvider)
+        m_audioSourceProvider->close();
 #endif
 
     // Shutdown any stale MediaResources.
@@ -617,6 +617,10 @@ void MediaPlayerPrivateRemote::updateCachedState(RemoteMediaPlayerState&& state)
     const Seconds playbackQualityMetricsTimeout = 30_s;
 
     m_cachedState.duration = state.duration;
+    bool seekableRangesChanged = m_cachedState.minTimeSeekable != state.minTimeSeekable
+        || m_cachedState.maxTimeSeekable != state.maxTimeSeekable
+        || m_cachedState.seekableTimeRangesLastModifiedTime != state.seekableTimeRangesLastModifiedTime
+        || m_cachedState.liveUpdateInterval != state.liveUpdateInterval;
     m_cachedState.minTimeSeekable = state.minTimeSeekable;
     m_cachedState.maxTimeSeekable = state.maxTimeSeekable;
     m_cachedState.networkState = state.networkState;
@@ -646,12 +650,18 @@ void MediaPlayerPrivateRemote::updateCachedState(RemoteMediaPlayerState&& state)
 
     m_cachedState.hasClosedCaptions = state.hasClosedCaptions;
     m_cachedState.hasAvailableVideoFrame = state.hasAvailableVideoFrame;
+    m_cachedState.videoFrameHasAlpha = state.videoFrameHasAlpha;
     m_cachedState.wirelessVideoPlaybackDisabled = state.wirelessVideoPlaybackDisabled;
     m_cachedState.didPassCORSAccessCheck = state.didPassCORSAccessCheck;
     m_cachedState.documentIsCrossOrigin = state.documentIsCrossOrigin;
 
     if (state.bufferedRanges)
         m_cachedBufferedTimeRanges = *state.bufferedRanges;
+
+    if (seekableRangesChanged) {
+        if (RefPtr player = m_player)
+            player->seekableTimeRangesChanged();
+    }
 }
 
 void MediaPlayerPrivateRemote::updatePlaybackQualityMetrics(VideoPlaybackQualityMetrics&& metrics)
@@ -997,12 +1007,12 @@ void MediaPlayerPrivateRemote::load(MediaStreamPrivate&)
 }
 #endif
 
-PlatformLayer* MediaPlayerPrivateRemote::platformLayer() const
+PlatformLayer* MediaPlayerPrivateRemote::platformLayer()
 {
 #if PLATFORM(COCOA)
     if (!m_videoLayer && m_layerHostingContext.contextID) {
         auto expandedVideoLayerSize = expandedIntSize(videoLayerSize());
-        m_videoLayer = createVideoLayerRemote(const_cast<MediaPlayerPrivateRemote&>(*this), m_layerHostingContext.contextID, m_videoFullscreenGravity, expandedVideoLayerSize);
+        m_videoLayer = createVideoLayerRemote(*this, m_layerHostingContext.contextID, m_videoFullscreenGravity, expandedVideoLayerSize);
         m_videoLayerManager->setVideoLayer(m_videoLayer.get(), expandedVideoLayerSize);
     }
     return m_videoLayerManager->videoInlineLayer();
@@ -1059,20 +1069,6 @@ NSArray* MediaPlayerPrivateRemote::timedMetadata() const
 {
     notImplemented();
     return nullptr;
-}
-
-String MediaPlayerPrivateRemote::accessLog() const
-{
-    auto sendResult = protect(connection())->sendSync(Messages::RemoteMediaPlayerProxy::AccessLog(), m_id);
-    auto [log] = sendResult.takeReplyOr(emptyString());
-    return log;
-}
-
-String MediaPlayerPrivateRemote::errorLog() const
-{
-    auto sendResult = protect(connection())->sendSync(Messages::RemoteMediaPlayerProxy::ErrorLog(), m_id);
-    auto [log] = sendResult.takeReplyOr(emptyString());
-    return log;
 }
 #endif
 
@@ -1160,7 +1156,7 @@ void MediaPlayerPrivateRemote::paintCurrentFrameInContext(GraphicsContext& conte
     RefPtr videoFrame = videoFrameForCurrentTime();
     if (!videoFrame)
         return;
-    context.drawVideoFrame(*videoFrame, rect, ImageOrientation::Orientation::None, false);
+    context.drawVideoFrame(*videoFrame, rect, ShouldDiscardAlpha::No);
 }
 
 RefPtr<WebCore::VideoFrame> MediaPlayerPrivateRemote::videoFrameForCurrentTime()
@@ -1173,14 +1169,15 @@ RefPtr<WebCore::VideoFrame> MediaPlayerPrivateRemote::videoFrameForCurrentTime()
         return m_videoFrameGatheredWithVideoFrameMetadata;
 #endif
 
-    auto sendResult = protect(connection())->sendSync(Messages::RemoteMediaPlayerProxy::VideoFrameForCurrentTimeIfChanged(), m_id);
+    auto reference = RemoteVideoFrameReference::generateForAdd();
+    auto sendResult = protect(connection())->sendSync(Messages::RemoteMediaPlayerProxy::VideoFrameForCurrentTimeIfChanged(reference), m_id);
     if (!sendResult.succeeded())
         return nullptr;
 
     auto [result, changed] = sendResult.takeReply();
     if (changed) {
         if (result)
-            m_videoFrameForCurrentTime = RemoteVideoFrameProxy::create(protect(connection()), protect(videoFrameObjectHeapProxy()), WTF::move(*result));
+            m_videoFrameForCurrentTime = RemoteVideoFrameProxy::create(protect(connection()), videoFrameObjectHeapProxy(), reference, WTF::move(*result));
         else
             m_videoFrameForCurrentTime = nullptr;
     }
@@ -1194,10 +1191,10 @@ RefPtr<NativeImage> MediaPlayerPrivateRemote::nativeImageForCurrentTime()
     return nullptr;
 }
 
-DestinationColorSpace MediaPlayerPrivateRemote::colorSpace()
+ColorSpace MediaPlayerPrivateRemote::colorSpace()
 {
     notImplemented();
-    return DestinationColorSpace::SRGB();
+    return ColorSpace::SRGB();
 }
 #endif
 
@@ -1220,6 +1217,11 @@ Ref<MediaPlayerPrivateRemote::BitmapImagePromise> MediaPlayerPrivateRemote::bitm
 bool MediaPlayerPrivateRemote::hasAvailableVideoFrame() const
 {
     return m_cachedState.hasAvailableVideoFrame;
+}
+
+bool MediaPlayerPrivateRemote::videoFrameHasAlpha() const
+{
+    return m_cachedState.videoFrameHasAlpha;
 }
 
 #if ENABLE(WIRELESS_PLAYBACK_TARGET)
@@ -1329,7 +1331,7 @@ AudioSourceProvider* MediaPlayerPrivateRemote::audioSourceProvider()
 {
 #if PLATFORM(COCOA)
     if (!m_audioSourceProvider)
-        m_audioSourceProvider = RemoteAudioSourceProvider::create(m_id, *this);
+        lazyInitialize(m_audioSourceProvider, RemoteAudioSourceProvider::create(m_id, *this));
 
     return m_audioSourceProvider.get();
 #else
@@ -1427,8 +1429,7 @@ void MediaPlayerPrivateRemote::setShouldContinueAfterKeyNeeded(bool should)
 void MediaPlayerPrivateRemote::setTextTrackRepresentation(WebCore::TextTrackRepresentation* representation)
 {
 #if PLATFORM(COCOA)
-    auto* representationLayer = representation ? representation->platformLayer() : nil;
-    m_videoLayerManager->setTextTrackRepresentationLayer(representationLayer);
+    SUPPRESS_FORWARD_DECL_ARG m_videoLayerManager->setTextTrackRepresentationLayer(representation ? representation->platformLayer() : nil);
 #endif
 }
 

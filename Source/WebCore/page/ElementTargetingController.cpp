@@ -28,7 +28,6 @@
 
 #include "AccessibilityObject.h"
 #include "Attr.h"
-#include "BitmapImage.h"
 #include "Chrome.h"
 #include "ChromeClient.h"
 #include "ContainerNodeInlines.h"
@@ -43,6 +42,7 @@
 #include "FloatPoint.h"
 #include "FloatRect.h"
 #include "FrameDestructionObserverInlines.h"
+#include "FrameInlines.h"
 #include "FrameSnapshotting.h"
 #include "HTMLAnchorElement.h"
 #include "HTMLBodyElement.h"
@@ -56,13 +56,16 @@
 #include "LocalFrameView.h"
 #include "LocalNameWithNamespace.h"
 #include "NamedNodeMap.h"
+#include "NativeImage.h"
 #include "NodeList.h"
 #include "NodeRenderStyle.h"
 #include "Page.h"
 #include "PseudoElement.h"
 #include "Region.h"
+#include "RemoteFrame.h"
 #include "RenderBoxInlines.h"
 #include "RenderDescendantIterator.h"
+#include "RenderElementInlines.h"
 #include "RenderView.h"
 #include "ShadowRoot.h"
 #include "SimpleRange.h"
@@ -73,6 +76,7 @@
 #include "TypedElementDescendantIteratorInlines.h"
 #include "VisibilityAdjustment.h"
 #include <ranges>
+#include <wtf/Borrow.h>
 #include <wtf/HashMap.h>
 #include <wtf/Scope.h>
 #include <wtf/TZoneMallocInlines.h>
@@ -97,33 +101,33 @@ static constexpr auto minimumAreaRatioForElementToCoverViewport = 0.95;
 static constexpr auto minimumAreaForInterpolation = 200000;
 static constexpr auto maximumAreaForInterpolation = 800000;
 
-static float NODELETE linearlyInterpolatedViewportRatio(float viewportArea, float minimumValue, float maximumValue)
+NODELETE static float linearlyInterpolatedViewportRatio(float viewportArea, float minimumValue, float maximumValue)
 {
     auto areaRatio = (viewportArea - minimumAreaForInterpolation) / (maximumAreaForInterpolation - minimumAreaForInterpolation);
     return clampTo(maximumValue - areaRatio * (maximumValue - minimumValue), minimumValue, maximumValue);
 }
 
-static float NODELETE maximumAreaRatioForAbsolutelyPositionedContent(float viewportArea)
+NODELETE static float maximumAreaRatioForAbsolutelyPositionedContent(float viewportArea)
 {
     return linearlyInterpolatedViewportRatio(viewportArea, 0.75, 1);
 }
 
-static float NODELETE maximumAreaRatioForInFlowContent(float viewportArea)
+NODELETE static float maximumAreaRatioForInFlowContent(float viewportArea)
 {
     return linearlyInterpolatedViewportRatio(viewportArea, 0.5, 1);
 }
 
-static float NODELETE maximumAreaRatioForNearbyTargets(float viewportArea)
+NODELETE static float maximumAreaRatioForNearbyTargets(float viewportArea)
 {
     return linearlyInterpolatedViewportRatio(viewportArea, 0.25, 0.5);
 }
 
-static float NODELETE minimumAreaRatioForInFlowContent(float viewportArea)
+NODELETE static float minimumAreaRatioForInFlowContent(float viewportArea)
 {
     return linearlyInterpolatedViewportRatio(viewportArea, 0.005, 0.01);
 }
 
-static float NODELETE maximumAreaRatioForTrackingAdjustmentAreas(float viewportArea)
+NODELETE static float maximumAreaRatioForTrackingAdjustmentAreas(float viewportArea)
 {
     return linearlyInterpolatedViewportRatio(viewportArea, 0.25, 0.3);
 }
@@ -174,19 +178,19 @@ ElementTargetingController::ElementTargetingController(Page& page)
 {
 }
 
-static inline bool elementAndAncestorsAreOnlyRenderedChildren(const Element& element)
+NODELETE static inline bool elementAndAncestorsAreOnlyRenderedChildren(const Element& element)
 {
     CheckedPtr renderer = element.renderer();
     if (!renderer)
         return false;
 
     for (auto& ancestor : ancestorsOfType<RenderElement>(*renderer)) {
-        if (ancestor.style().usedVisibility() == Visibility::Hidden)
+        if (ancestor.usedStyle().visibility() == UsedVisibility::Hidden)
             continue;
 
         unsigned numberOfVisibleChildren = 0;
         for (auto& child : childrenOfType<RenderObject>(ancestor)) {
-            if (auto* renderElement = dynamicDowncast<RenderElement>(child); renderElement && renderElement->style().usedVisibility() == Visibility::Hidden)
+            if (auto* renderElement = dynamicDowncast<RenderElement>(child); renderElement && renderElement->usedStyle().visibility() == UsedVisibility::Hidden)
                 continue;
 
             if (++numberOfVisibleChildren >= 2)
@@ -241,7 +245,7 @@ static inline String computeIDSelector(const Element& element)
 {
     if (element.hasID()) {
         auto elementID = element.getIdAttribute();
-        if (auto* matches = element.treeScope().getAllElementsById(elementID); matches && matches->size() == 1)
+        if (auto* matches = protect(element.treeScope())->getAllElementsById(elementID); matches && matches->size() == 1)
             return makeString('#', elementID);
     }
     return emptyString();
@@ -268,9 +272,8 @@ static inline String computeTagAndAttributeSelector(const Element& element, cons
     static constexpr auto maximumValueLength = 150;
     static constexpr auto maximumValueLengthForExactMatch = 60;
 
-    Vector<std::pair<String, String>> attributesToCheck;
     Ref attributes = element.attributesMap();
-    attributesToCheck.reserveInitialCapacity(attributes->length());
+    Vector<std::pair<String, String>> attributesToCheck(ReserveCapacityTag { }, attributes->length());
     for (unsigned i = 0; i < attributes->length(); ++i) {
         RefPtr attribute = attributes->item(i);
         auto qualifiedName = attribute->qualifiedName();
@@ -318,12 +321,11 @@ static inline String computeTagAndClassSelector(Element& element)
         return emptyString();
 
     Ref classList = element.classList();
-    Vector<String> classes;
-    classes.reserveInitialCapacity(classList->length());
+    Vector<String> classes(ReserveCapacityTag { }, classList->length());
     for (unsigned i = 0; i < std::min<unsigned>(maximumNumberOfClasses, classList->length()); ++i)
         classes.append(classList->item(i));
 
-    auto selector = makeString(element.tagName(), '.', makeStringByJoining(classes, "."_s));
+    auto selector = makeString(element.tagName(), '.', makeStringByJoining(borrow(classes)->span(), "."_s));
     if (querySelectorMatchesOneElement(element, selector))
         return selector;
 
@@ -337,7 +339,7 @@ static String shortestSelector(const Vector<String>& selectors)
 {
     auto minLength = std::numeric_limits<size_t>::max();
     String shortestSelector;
-    for (auto& selector : selectors) {
+    for (auto& selector : borrow(selectors)) {
         if (selector.length() >= minLength)
             continue;
 
@@ -352,8 +354,7 @@ static String selectorForElementRecursive(Element& element, ElementSelectorCache
     if (auto selector = cache.get(element))
         return *selector;
 
-    Vector<String> selectors;
-    selectors.reserveInitialCapacity(5);
+    Vector<String> selectors(ReserveCapacityTag { }, 5);
     if (auto selector = computeIDSelector(element); !selector.isEmpty())
         selectors.append(WTF::move(selector));
 
@@ -500,7 +501,7 @@ static Vector<Vector<String>> selectorsForTarget(Element& element, ElementSelect
         if (selectors.isEmpty())
             return { };
 
-        for (auto& selector : selectors.last())
+        for (auto& selector : borrow(selectors)->last())
             selector = makeString(selector, pseudoSelector);
 
         return selectors;
@@ -513,8 +514,7 @@ static Vector<Vector<String>> selectorsForTarget(Element& element, ElementSelect
             return { };
     }
 
-    Vector<String> selectors;
-    selectors.reserveInitialCapacity(5);
+    Vector<String> selectors(ReserveCapacityTag { }, 5);
 
     // First, try to compute a selector using only the target element and its attributes.
     if (auto selector = computeIDSelector(element); !selector.isEmpty())
@@ -548,7 +548,7 @@ static Vector<Vector<String>> selectorsForTarget(Element& element, ElementSelect
     std::ranges::sort(selectors, { }, &String::length);
 
     if (!selectors.isEmpty())
-        cache.add(element, selectors.first());
+        cache.add(element, borrow(selectors)->first());
 
     selectorsIncludingShadowHost.append(WTF::move(selectors));
     return selectorsIncludingShadowHost;
@@ -567,7 +567,7 @@ TargetedElementSelectors ElementTargetingController::selectorsForElement(Element
     });
 }
 
-static inline RectEdges<bool> NODELETE computeOffsetEdges(const Style::ComputedStyle& style)
+NODELETE static inline RectEdges<bool> computeOffsetEdges(const Style::ComputedStyle& style)
 {
     return {
         style.top().isSpecified(),
@@ -587,10 +587,43 @@ static inline Vector<FrameIdentifier> collectChildFrameIdentifiers(const Element
     return identifiers;
 }
 
+static Vector<FrameIdentifier> collectRemoteFrameIdentifiers(const Element& element)
+{
+    RefPtr documentFrame = element.document().frame();
+    if (!documentFrame || !documentFrame->tree().hasRemoteFrameDescendant())
+        return { };
+
+    Vector<FrameIdentifier> identifiers;
+    auto collectUnder = [&](Frame& root) {
+        for (RefPtr frame = &root; frame;) {
+            if (!is<RemoteFrame>(*frame)) {
+                frame = frame->tree().traverseNext(&root);
+                continue;
+            }
+
+            for (RefPtr descendant = frame; descendant; descendant = descendant->tree().traverseNext(frame.get()))
+                identifiers.append(descendant->frameID());
+            frame = frame->tree().traverseNextSkippingChildren(&root);
+        }
+    };
+
+    if (RefPtr owner = dynamicDowncast<HTMLFrameOwnerElement>(element)) {
+        if (RefPtr contentFrame = owner->contentFrame())
+            collectUnder(*contentFrame);
+    }
+
+    for (Ref owner : descendantsOfType<HTMLFrameOwnerElement>(element)) {
+        if (RefPtr contentFrame = owner->contentFrame())
+            collectUnder(*contentFrame);
+    }
+
+    return identifiers;
+}
+
 static FloatRect computeClientRect(const RenderElement& renderer)
 {
     auto rect = FloatRect { renderer.absoluteBoundingBoxRect() };
-    renderer.document().convertAbsoluteToClientRect(rect, renderer.style());
+    protect(renderer.document())->convertAbsoluteToClientRect(rect, protect(renderer.style()));
     return rect;
 }
 
@@ -628,7 +661,7 @@ static String searchableTextForTarget(Element& target)
     }
 
     auto documentElements = collectDocumentElementsFromChildFrames(target);
-    for (auto& documentElement : documentElements) {
+    for (auto& documentElement : borrow(documentElements)) {
         if (auto text = searchableTextForTarget(documentElement); text.length() > longestLength) {
             longestLength = text.length();
             longestText = WTF::move(text);
@@ -688,30 +721,26 @@ static URL urlForElement(const Element& element)
 
 static void collectMediaAndLinkURLsRecursive(const Element& element, HashSet<URL>& urls)
 {
-    auto addURLForElement = [&urls](const Element& element) {
+    auto collectForElement = [&urls](const Element& element) {
         if (auto url = urlForElement(element); !url.isEmpty() && !url.protocolIsData() && !url.protocolIsBlob())
             urls.add(WTF::move(url));
-    };
 
-    addURLForElement(element);
-
-    for (Ref descendant : descendantsOfType<Element>(element)) {
-        addURLForElement(descendant);
-
-        RefPtr frameOwner = dynamicDowncast<HTMLFrameOwnerElement>(descendant.ptr());
+        RefPtr frameOwner = dynamicDowncast<HTMLFrameOwnerElement>(element);
         if (!frameOwner)
-            continue;
+            return;
 
         RefPtr contentDocument = frameOwner->contentDocument();
         if (!contentDocument)
-            continue;
+            return;
 
-        RefPtr documentElement = contentDocument->documentElement();
-        if (!documentElement)
-            continue;
+        if (RefPtr documentElement = contentDocument->documentElement())
+            collectMediaAndLinkURLsRecursive(*documentElement, urls);
+    };
 
-        collectMediaAndLinkURLsRecursive(*documentElement, urls);
-    }
+    collectForElement(element);
+
+    for (Ref descendant : descendantsOfType<Element>(element))
+        collectForElement(descendant);
 }
 
 static HashSet<URL> collectMediaAndLinkURLs(const Element& element)
@@ -736,7 +765,7 @@ static std::optional<TargetedElementInfo> targetedElementInfo(Element& element, 
 
         offsetEdges = computeOffsetEdges(renderer->style());
         positionType = renderer->style().position();
-        boundsInClientCoordinates = computeClientRect(*renderer);
+        boundsInClientCoordinates = computeClientRect(*protect(renderer));
     }
 
     bool isInVisibilityAdjustmentSubtree = [&] {
@@ -747,7 +776,7 @@ static std::optional<TargetedElementInfo> targetedElementInfo(Element& element, 
         return false;
     }();
 
-    auto [renderedText, screenReaderText, hasLargeReplacedDescendant] = TextExtraction::extractRenderedText(element);
+    auto [renderedText, screenReaderText, hasLargeReplacedDescendant, sizeInDocument] = TextExtraction::extractRenderedText(element);
     return { {
         .nodeIdentifier = element.nodeIdentifier(),
         .documentIdentifier = element.document().identifier(),
@@ -760,13 +789,15 @@ static std::optional<TargetedElementInfo> targetedElementInfo(Element& element, 
         .boundsInClientCoordinates = WTF::move(boundsInClientCoordinates),
         .positionType = positionType,
         .childFrameIdentifiers = collectChildFrameIdentifiers(element),
+        .remoteFrameIdentifiers = collectRemoteFrameIdentifiers(element),
         .mediaAndLinkURLs = collectMediaAndLinkURLs(element),
         .isNearbyTarget = isNearbyTarget == IsNearbyTarget::Yes,
         .isPseudoElement = element.isPseudoElement(),
         .isInShadowTree = element.isInShadowTree(),
         .isInVisibilityAdjustmentSubtree = isInVisibilityAdjustmentSubtree,
         .hasLargeReplacedDescendant = hasLargeReplacedDescendant,
-        .hasAudibleMedia = hasAudibleMedia(element)
+        .sizeInDocument = sizeInDocument,
+        .hasAudibleMedia = hasAudibleMedia(element),
     } };
 }
 
@@ -860,21 +891,29 @@ static inline std::optional<IntRect> inflatedClientRectForAdjustmentRegionTracki
     return { inflatedClientRect };
 }
 
-static bool NODELETE shouldIgnoreExistingVisibilityAdjustments(const TargetedElementRequest& request)
+NODELETE static bool shouldIgnoreExistingVisibilityAdjustments(const TargetedElementRequest& request)
 {
     return std::holds_alternative<String>(request.data) || std::holds_alternative<TargetedElementSelectors>(request.data);
 }
 
-Vector<TargetedElementInfo> ElementTargetingController::findTargets(TargetedElementRequest&& request)
+static Vector<ClearVisibilityAdjustmentForScope> clearVisibilityAdjustmentsIfNeeded(const TargetedElementRequest& request, WeakHashSet<Element, WeakPtrImplWithEventTargetData>& adjustedElements, Document* mainDocument)
 {
     Vector<ClearVisibilityAdjustmentForScope> clearVisibilityAdjustmentScopes;
-    if (shouldIgnoreExistingVisibilityAdjustments(request) && m_adjustedElements.computeSize()) {
-        for (Ref element : m_adjustedElements)
-            clearVisibilityAdjustmentScopes.append({ element });
+    if (!shouldIgnoreExistingVisibilityAdjustments(request))
+        return clearVisibilityAdjustmentScopes;
 
-        if (RefPtr document = mainDocument())
-            document->updateLayoutIgnorePendingStylesheets();
-    }
+    for (Ref element : adjustedElements)
+        clearVisibilityAdjustmentScopes.append({ element });
+
+    if (mainDocument && !clearVisibilityAdjustmentScopes.isEmpty())
+        mainDocument->updateLayoutIgnorePendingStylesheets();
+
+    return clearVisibilityAdjustmentScopes;
+}
+
+Vector<TargetedElementInfo> ElementTargetingController::findTargets(TargetedElementRequest&& request)
+{
+    auto clearVisibilityAdjustmentScopes = clearVisibilityAdjustmentsIfNeeded(request, m_adjustedElements, mainDocument().get());
 
     auto checkViewportAreaRatio = CheckViewportAreaRatio::Yes;
     auto [nodes, innerElement] = switchOn(request.data, [this](const String& searchText) {
@@ -970,7 +1009,7 @@ Vector<Vector<TargetedElementInfo>> ElementTargetingController::findAllTargets(f
 
     HashMap<NodeIdentifier, HashSet<NodeIdentifier>> nodeIDToOccludedElementIDs;
     HashMap<NodeIdentifier, Vector<TargetedElementInfo>> nodeIDToTargets;
-    for (auto& targets : targetsList) {
+    for (auto& targets : borrow(targetsList)) {
         if (targets.isEmpty())
             continue;
 
@@ -982,7 +1021,7 @@ Vector<Vector<TargetedElementInfo>> ElementTargetingController::findAllTargets(f
         auto storedTargets = nodeIDToTargets.getOptional(topElementID);
         auto storedIDsSet = nodeIDToOccludedElementIDs.getOptional(topElementID);
         if (storedTargets && storedIDsSet) {
-            for (auto& target : targets) {
+            for (auto& target : borrow(targets)) {
                 if (target.nodeIdentifier != topElementID && !storedIDsSet->contains(target.nodeIdentifier))
                     storedTargets->append(target);
             }
@@ -1035,7 +1074,7 @@ std::pair<Vector<Ref<Node>>, RefPtr<Element>> ElementTargetingController::findNo
     return { copyToVector(result.listBasedTestResult()), result.innerNonSharedElement() };
 }
 
-static RefPtr<Element> searchForElementContainingText(ContainerNode& container, const String& searchText)
+static RefPtr<Element> searchForElementContainingTextInContainer(ContainerNode& container, const String& searchText)
 {
     auto remainingRange = makeRangeSelectingNodeContents(container);
     while (is_lt(treeOrder(remainingRange.start, remainingRange.end))) {
@@ -1062,13 +1101,29 @@ static RefPtr<Element> searchForElementContainingText(ContainerNode& container, 
         return ancestorsOfType<Element>(*target).first();
     }
 
+    return nullptr;
+}
+
+static RefPtr<Element> searchForElementContainingText(ContainerNode& container, const String& searchText)
+{
+    if (RefPtr target = searchForElementContainingTextInContainer(container, searchText))
+        return target;
+
     auto documentElements = collectDocumentElementsFromChildFrames(container);
-    for (auto& documentElement : documentElements) {
+    for (auto& documentElement : borrow(documentElements)) {
         if (RefPtr target = searchForElementContainingText(documentElement, searchText))
             return target;
     }
 
     return nullptr;
+}
+
+static Vector<Ref<Node>> elementLineage(Element& element)
+{
+    Vector<Ref<Node>> lineage;
+    for (Ref ancestor : lineageOfType<Element>(element))
+        lineage.append(ancestor);
+    return lineage;
 }
 
 std::pair<Vector<Ref<Node>>, RefPtr<Element>> ElementTargetingController::findNodes(const String& searchText)
@@ -1093,11 +1148,85 @@ std::pair<Vector<Ref<Node>>, RefPtr<Element>> ElementTargetingController::findNo
         return { };
     }
 
-    Vector<Ref<Node>> potentialCandidates;
-    potentialCandidates.append(*foundElement);
-    for (Ref ancestor : ancestorsOfType<Element>(*foundElement))
-        potentialCandidates.append(ancestor);
-    return { WTF::move(potentialCandidates), WTF::move(foundElement) };
+    auto nodes = elementLineage(*foundElement);
+    return { WTF::move(nodes), WTF::move(foundElement) };
+}
+
+TargetedTextSearchResult ElementTargetingController::searchTextInLocalFrames(TargetedElementRequest&& request)
+{
+    RefPtr page = m_page;
+    if (!page)
+        return { };
+
+    auto clearVisibilityAdjustmentScopes = clearVisibilityAdjustmentsIfNeeded(request, m_adjustedElements, mainDocument().get());
+    auto includeNearbyElements = request.canIncludeNearbyElements ? IncludeNearbyElements::Yes : IncludeNearbyElements::No;
+    auto& searchText = std::get<String>(request.data);
+
+    TargetedTextSearchResult result;
+    for (RefPtr frame = &page->mainFrame(); frame; frame = frame->tree().traverseNext()) {
+        RefPtr localFrame = dynamicDowncast<LocalFrame>(*frame);
+        if (!localFrame)
+            continue;
+
+        RefPtr document = localFrame->document();
+        if (!document)
+            continue;
+
+        Vector<TargetedTextSearchItem> items;
+        if (RefPtr foundElement = searchForElementContainingTextInContainer(*document, searchText)) {
+            TargetedTextMatch match;
+            if (localFrame->isMainFrame()) {
+                auto nodes = elementLineage(*foundElement);
+                match.targets = extractTargets(WTF::move(nodes), WTF::move(foundElement), CheckViewportAreaRatio::Yes, includeNearbyElements);
+            }
+            items.append(WTF::move(match));
+        }
+
+        for (Ref owner : descendantsOfType<HTMLFrameOwnerElement>(*document)) {
+            if (RefPtr contentFrame = owner->contentFrame())
+                items.append(contentFrame->frameID());
+        }
+
+        if (!items.isEmpty())
+            result.itemsByFrame.add(localFrame->frameID(), WTF::move(items));
+    }
+
+    // Like findNodes(const String&), a match in a subframe targets the main document's element that contains the subframe.
+    if (RefPtr mainFrame = dynamicDowncast<LocalFrame>(page->mainFrame())) {
+        for (RefPtr subframe = mainFrame->tree().firstChild(); subframe; subframe = subframe->tree().nextSibling()) {
+            RefPtr<Element> ownerElement = subframe->ownerElement();
+            if (!ownerElement)
+                continue;
+
+            auto nodes = elementLineage(*ownerElement);
+            auto targets = extractTargets(WTF::move(nodes), WTF::move(ownerElement), CheckViewportAreaRatio::Yes, includeNearbyElements);
+            if (!targets.isEmpty())
+                result.targetsBySubframe.add(subframe->frameID(), WTF::move(targets));
+        }
+    }
+
+    return result;
+}
+
+static TargetedFrameContent targetedFrameContent(Document& document)
+{
+    document.updateLayoutIgnorePendingStylesheets();
+
+    RefPtr documentElement = document.documentElement();
+    return {
+        .hasAudibleMedia = documentElement && hasAudibleMedia(*documentElement),
+        .largestReplacedContentSizes = TextExtraction::extractLargestReplacedContentSizes(document),
+        .mediaAndLinkURLs = documentElement ? collectMediaAndLinkURLs(*documentElement) : HashSet<URL> { },
+    };
+}
+
+std::optional<TargetedFrameContent> ElementTargetingController::contentForLocalFrame(LocalFrame& frame)
+{
+    RefPtr document = frame.document();
+    if (!document)
+        return std::nullopt;
+
+    return targetedFrameContent(*document);
 }
 
 std::pair<Vector<Ref<Node>>, RefPtr<Element>> ElementTargetingController::findNodes(const TargetedElementSelectors& selectors)
@@ -1131,7 +1260,7 @@ static Vector<Ref<Element>> filterRedundantNearbyTargets(HashSet<Ref<Element>>&&
             ancestorsOfTarget.append(ancestor);
         }
 
-        for (auto& ancestor : ancestorsOfTarget)
+        for (auto& ancestor : borrow(ancestorsOfTarget))
             shouldKeepCache.add(ancestor, shouldKeep);
 
         if (shouldKeep)
@@ -1189,8 +1318,9 @@ static IntRect absoluteBoundsForTargetAreaRatio(const Element& element, WeakHash
     return bounds;
 }
 
-Vector<TargetedElementInfo> ElementTargetingController::extractTargets(Vector<Ref<Node>>&& nodes, RefPtr<Element>&& innerElement, CheckViewportAreaRatio checkViewportAreaRatio, IncludeNearbyElements includeNearbyElements)
+Vector<TargetedElementInfo> ElementTargetingController::extractTargets(Vector<Ref<Node>>&& nodesMoveIn, RefPtr<Element>&& innerElement, CheckViewportAreaRatio checkViewportAreaRatio, IncludeNearbyElements includeNearbyElements)
 {
+    const auto nodes = WTF::move(nodesMoveIn);
     RefPtr page = m_page.get();
     if (!page) {
         ASSERT_NOT_REACHED();
@@ -1228,8 +1358,7 @@ Vector<TargetedElementInfo> ElementTargetingController::extractTargets(Vector<Re
 
     RefPtr onlyMainElement = findOnlyMainElement(*bodyElement);
     auto candidates = [&] {
-        Vector<Ref<Element>> elements;
-        elements.reserveInitialCapacity(nodes.size());
+        Vector<Ref<Element>> elements(ReserveCapacityTag { }, nodes.size());
         for (auto& node : nodes) {
             if (RefPtr element = dynamicDowncast<Element>(node); element && isTargetCandidate(*element, onlyMainElement.get(), innerElement.get()))
                 elements.append(element.releaseNonNull());
@@ -1275,12 +1404,12 @@ Vector<TargetedElementInfo> ElementTargetingController::extractTargets(Vector<Re
             if (targetAreaRatio < minimumAreaRatioForElementToCoverViewport && !hasOneRenderedChild(target))
                 return false;
 
-            auto& style = targetRenderer->style();
-            if (auto specifiedZIndexValue = style.specifiedZIndex().tryValue(); specifiedZIndexValue && *specifiedZIndexValue < 0)
+            CheckedRef style = targetRenderer->style();
+            if (auto specifiedZIndexValue = style->specifiedZIndex().tryValue(); specifiedZIndexValue && *specifiedZIndexValue < 0)
                 return true;
 
             return targetRenderer->isOutOfFlowPositioned()
-                && (!style.hasBackground() || style.opacity().isTransparent())
+                && (!style->hasBackground() || style->opacity().isTransparent())
                 && targetRenderer->usedPointerEvents() == PointerEvents::None;
         }();
 
@@ -1349,12 +1478,11 @@ Vector<TargetedElementInfo> ElementTargetingController::extractTargets(Vector<Re
     m_recentAdjustmentClientRectsCleanUpTimer.restart();
 
     ElementSelectorCache cache;
-    Vector<TargetedElementInfo> results;
-    results.reserveInitialCapacity(targets.size());
-    for (auto iterator = targets.rbegin(); iterator != targets.rend(); ++iterator) {
-        if (auto info = targetedElementInfo(*iterator, IsNearbyTarget::No, cache, m_adjustedElements)) {
+    Vector<TargetedElementInfo> results(ReserveCapacityTag { }, targets.size());
+    for (auto& target : borrow(targets).get() | std::views::reverse) {
+        if (auto info = targetedElementInfo(target, IsNearbyTarget::No, cache, m_adjustedElements)) {
             results.append(WTF::move(*info));
-            addOutOfFlowTargetClientRectIfNeeded(*iterator);
+            addOutOfFlowTargetClientRectIfNeeded(target);
         }
     }
 
@@ -1410,7 +1538,7 @@ Vector<TargetedElementInfo> ElementTargetingController::extractTargets(Vector<Re
         return filterRedundantNearbyTargets(WTF::move(results));
     }();
 
-    for (auto& element : nearbyTargets) {
+    for (auto& element : borrow(nearbyTargets)) {
         if (auto info = targetedElementInfo(element, IsNearbyTarget::Yes, cache, m_adjustedElements)) {
             results.append(WTF::move(*info));
             addOutOfFlowTargetClientRectIfNeeded(element);
@@ -1429,7 +1557,7 @@ static inline Ref<Element> elementToAdjust(Element& element)
     return element;
 }
 
-static inline VisibilityAdjustment NODELETE adjustmentToApply(Element& element)
+NODELETE static inline VisibilityAdjustment adjustmentToApply(Element& element)
 {
     if (element.isAfterPseudoElement())
         return VisibilityAdjustment::AfterPseudo;
@@ -1477,7 +1605,7 @@ bool ElementTargetingController::adjustVisibility(Vector<TargetedElementAdjustme
         return false;
 
     Region newAdjustmentRegion;
-    for (auto& [identifiers, selectors] : adjustments) {
+    for (auto& [identifiers, selectors] : borrow(adjustments)) {
         auto [nodeID, documentID] = identifiers;
         auto rect = m_recentAdjustmentClientRects.get(nodeID);
         if (rect.isEmpty())
@@ -1494,9 +1622,8 @@ bool ElementTargetingController::adjustVisibility(Vector<TargetedElementAdjustme
     m_repeatedAdjustmentClientRegion.unite(intersect(m_adjustmentClientRegion, newAdjustmentRegion));
     m_adjustmentClientRegion.unite(newAdjustmentRegion);
 
-    Vector<Ref<Element>> elements;
-    elements.reserveInitialCapacity(adjustments.size());
-    for (auto& [identifiers, selectors] : adjustments) {
+    Vector<Ref<Element>> elements(ReserveCapacityTag { }, adjustments.size());
+    for (auto& [identifiers, selectors] : borrow(adjustments)) {
         auto [nodeID, documentID] = identifiers;
         RefPtr element = dynamicDowncast<Element>(Node::fromIdentifier(nodeID));
         if (!element)
@@ -1513,7 +1640,7 @@ bool ElementTargetingController::adjustVisibility(Vector<TargetedElementAdjustme
     }
 
     bool changed = false;
-    for (auto& element : elements) {
+    for (auto& element : borrow(elements)) {
         CheckedPtr renderer = element->renderer();
         if (!renderer)
             continue;
@@ -1652,7 +1779,7 @@ void ElementTargetingController::adjustVisibilityInRepeatedlyTargetedRegions(Doc
     if (elementsToAdjust.isEmpty())
         return;
 
-    for (auto& element : elementsToAdjust) {
+    for (auto& element : borrow(elementsToAdjust)) {
         auto [adjustedElement, invalidateSubtree] = adjustVisibilityIfNeeded(element);
         if (!adjustedElement)
             continue;
@@ -1704,7 +1831,7 @@ void ElementTargetingController::applyVisibilityAdjustmentFromSelectors()
     auto viewportArea = m_viewportSizeForVisibilityAdjustment.area();
     Region adjustmentRegion;
     Vector<String> matchingSelectors;
-    for (auto& [identifier, selectorsForElementIncludingShadowHosts] : m_visibilityAdjustmentSelectors) {
+    for (auto& [identifier, selectorsForElementIncludingShadowHosts] : borrow(m_visibilityAdjustmentSelectors)) {
         auto [element, selectorIncludingPseudo] = findElementFromSelectors(selectorsForElementIncludingShadowHosts);
         if (!element)
             continue;
@@ -1756,7 +1883,7 @@ ElementTargetingController::FindElementFromSelectorsResult ElementTargetingContr
 {
     Ref<ContainerNode> containerToQuery = document;
     size_t indexOfSelectorToQuery = 0;
-    for (auto& selectorsToQuery : selectorsForElementIncludingShadowHosts) {
+    for (auto& selectorsToQuery : borrow(selectorsForElementIncludingShadowHosts)) {
         bool isLastTarget = ++indexOfSelectorToQuery == selectorsForElementIncludingShadowHosts.size();
         RefPtr<Element> currentTarget;
         for (auto& selectorIncludingPseudo : selectorsToQuery) {
@@ -1919,7 +2046,7 @@ bool ElementTargetingController::resetVisibilityAdjustments(const Vector<Targete
     m_repeatedAdjustmentClientRegion = { };
     m_adjustmentClientRegion = { };
 
-    if (changed && !m_adjustedElements.isEmptyIgnoringNullReferences()) {
+    if (changed && !m_adjustedElements.computeIsEmpty()) {
         document->updateLayoutIgnorePendingStylesheets();
         auto viewportArea = m_viewportSizeForVisibilityAdjustment.area();
         for (Ref element : m_adjustedElements) {
@@ -1955,8 +2082,7 @@ uint64_t ElementTargetingController::numberOfVisibilityAdjustmentRects()
 
     recomputeAdjustedElementsIfNeeded();
 
-    Vector<FloatRect> clientRects;
-    clientRects.reserveInitialCapacity(m_adjustedElements.computeSize());
+    Vector<FloatRect> clientRects(ReserveCapacityTag { }, m_adjustedElements.computeSize());
 
     unsigned numberOfParentedEmptyOrNonRenderedElements = 0;
     for (Ref element : m_adjustedElements) {
@@ -2065,36 +2191,39 @@ void ElementTargetingController::selectorBasedVisibilityAdjustmentTimerFired()
     applyVisibilityAdjustmentFromSelectors();
 }
 
-RefPtr<Image> ElementTargetingController::snapshotIgnoringVisibilityAdjustment(NodeIdentifier nodeID, ScriptExecutionContextIdentifier documentID)
+bool ElementTargetingController::paintSnapshotIgnoringVisibilityAdjustment(NodeIdentifier nodeID, ScriptExecutionContextIdentifier documentID, NOESCAPE const Function<void(LocalFrame&, Element&, const IntRect&)>& paintSnapshot)
 {
     RefPtr page = m_page.get();
     if (!page)
-        return { };
+        return false;
 
     RefPtr mainFrame = dynamicDowncast<LocalFrame>(page->mainFrame());
     if (!mainFrame)
-        return { };
+        return false;
 
     RefPtr element = dynamicDowncast<Element>(Node::fromIdentifier(nodeID));
     if (!element)
-        return { };
+        return false;
 
     RefPtr frameView = mainFrame->view();
     if (!frameView)
-        return { };
+        return false;
+
+    if (!protect(element->document())->isTopDocument())
+        return false;
 
     if (element->document().identifier() != documentID)
-        return { };
+        return false;
 
     ClearVisibilityAdjustmentForScope clearAdjustmentScope { *element };
     protect(element->document())->updateLayoutIgnorePendingStylesheets();
 
     CheckedPtr renderer = element->renderer();
     if (!renderer)
-        return { };
+        return false;
 
     if (!renderer->isRenderReplaced() && !renderer->firstChild() && !Style::hasImageInAnyLayer(renderer->style().backgroundLayers()))
-        return { };
+        return false;
 
     auto backgroundColor = frameView->baseBackgroundColor();
     frameView->setBaseBackgroundColor(Color::transparentBlack);
@@ -2104,10 +2233,20 @@ RefPtr<Image> ElementTargetingController::snapshotIgnoringVisibilityAdjustment(N
 
     auto snapshotRect = renderer->absoluteBoundingBoxRect();
     if (snapshotRect.isEmpty())
-        return { };
+        return false;
 
-    auto buffer = snapshotFrameRect(*mainFrame, snapshotRect, { { }, PixelFormat::BGRA8, DestinationColorSpace::SRGB() }, element.get());
-    return BitmapImage::create(ImageBuffer::sinkIntoNativeImage(WTF::move(buffer)));
+    paintSnapshot(*mainFrame, *element, snapshotRect);
+    return true;
+}
+
+RefPtr<NativeImage> ElementTargetingController::snapshotIgnoringVisibilityAdjustment(NodeIdentifier nodeID, ScriptExecutionContextIdentifier documentID)
+{
+    RefPtr<NativeImage> image;
+    paintSnapshotIgnoringVisibilityAdjustment(nodeID, documentID, [&](LocalFrame& mainFrame, Element& element, const IntRect& snapshotRect) {
+        auto buffer = snapshotFrameRect(mainFrame, snapshotRect, { { }, PixelFormat::BGRA8, ColorSpace::SRGB() }, &element);
+        image = ImageBuffer::sinkIntoNativeImage(WTF::move(buffer));
+    });
+    return image;
 }
 
 } // namespace WebCore

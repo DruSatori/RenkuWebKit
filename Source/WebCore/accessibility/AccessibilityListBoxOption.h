@@ -41,7 +41,6 @@ public:
     virtual ~AccessibilityListBoxOption();
 
     bool isSelected() const final;
-    void setSelected(bool) final;
 
 private:
     explicit AccessibilityListBoxOption(AXID, RenderObject&, AXObjectCache&);
@@ -51,21 +50,16 @@ private:
     bool isEnabled() const final;
     bool isSelectedOptionActive() const final;
     String stringValue() const final;
-    Element* actionElement() const final;
+    RefPtr<Element> actionElement() const final;
     bool canSetSelectedAttribute() const final;
 
     LayoutRect elementRect() const final;
     AccessibilityObject* parentObject() const final;
 
     bool isAccessibilityListBoxOptionInstance() const final { return true; }
-    void addChildren() final
-    {
-        m_childrenInitialized = true;
-        m_childrenDirty = false;
-        m_subtreeDirty = false;
-    }
-    bool canHaveChildren() const final { return false; }
-    HTMLSelectElement* NODELETE listBoxOptionParentNode() const;
+    void addChildren() final;
+    bool canHaveChildren() const final;
+    NODELETE HTMLSelectElement* listBoxOptionParentNode() const;
     int listBoxOptionIndex() const;
     IntRect listBoxOptionRect() const;
     AccessibilityObject* listBoxOptionAccessibilityObject(HTMLElement*) const;

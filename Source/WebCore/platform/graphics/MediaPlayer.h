@@ -29,11 +29,11 @@
 #if ENABLE(VIDEO)
 
 #include <JavaScriptCore/Forward.h>
-#include <WebCore/ContentType.h>
 #include <WebCore/Cookie.h>
 #include <WebCore/FourCC.h>
 #include <WebCore/GraphicsTypesGL.h>
 #include <WebCore/LayoutRect.h>
+#include <WebCore/MIMEType.h>
 #include <WebCore/MediaPlayerClientIdentifier.h>
 #include <WebCore/MediaPlayerEnums.h>
 #include <WebCore/MediaPlayerIdentifier.h>
@@ -84,7 +84,7 @@ class AudioSourceProvider;
 class AudioTrackPrivate;
 class CDMInstance;
 class CachedResourceLoader;
-class DestinationColorSpace;
+class ColorSpace;
 class GraphicsContextGL;
 class GraphicsContext;
 class InbandTextTrackPrivate;
@@ -119,11 +119,11 @@ struct VideoFrameMetadata;
 
 struct MediaEngineSupportParameters {
     PlatformMediaDecodingType platformType { PlatformMediaDecodingType::FileOrHLS };
-    ContentType type;
+    std::optional<MIMEType> type;
     URL url { };
     bool requiresRemotePlayback { false };
     bool supportsLimitedMatroska { false };
-    Vector<ContentType> contentTypesRequiringHardwareSupport { };
+    Vector<MIMEType> contentTypesRequiringHardwareSupport { };
     std::optional<Vector<String>> allowedMediaContainerTypes { };
     std::optional<Vector<String>> allowedMediaCodecTypes { };
     std::optional<Vector<FourCC>> allowedMediaVideoCodecIDs { };
@@ -132,6 +132,8 @@ struct MediaEngineSupportParameters {
 #if ENABLE(WIRELESS_PLAYBACK_TARGET)
     MediaPlaybackTargetType playbackTargetType { MediaPlaybackTargetType::None };
 #endif
+
+    MediaEngineSupportParameters isolatedCopy() const;
 };
 
 struct MediaPlayerEngineSelection {
@@ -162,13 +164,6 @@ struct SeekTarget {
     WEBCORE_EXPORT String toString() const;
 };
 
-enum class MediaPlatformType {
-    Mock,
-    AVFObjC,
-    GStreamer,
-    Remote
-};
-
 enum class MediaPlayerType {
     Null,
     Mock,
@@ -188,8 +183,11 @@ enum class MediaPlayerType {
 
 using TrackID = uint64_t;
 
+enum class MIMETypeWasInferredFromExtension : bool { No, Yes };
+
 struct MediaPlayerLoadOptions {
-    ContentType contentType { };
+    std::optional<MIMEType> mimeType { };
+    MIMETypeWasInferredFromExtension mimeTypeWasInferredFromExtension { MIMETypeWasInferredFromExtension::No };
     bool requiresRemotePlayback { false };
     bool supportsLimitedMatroska { false };
     bool disableTeardownOnVisibilityChange { false };
@@ -325,7 +323,7 @@ public:
     virtual Vector<String> mediaPlayerPreferredAudioCharacteristics() const { return Vector<String>(); }
 
     virtual bool mediaPlayerShouldDisableSleep() const { return false; }
-    virtual const Vector<ContentType>& mediaContentTypesRequiringHardwareSupport() const;
+    virtual const Vector<MIMEType>& mediaContentTypesRequiringHardwareSupport() const;
     virtual bool mediaPlayerShouldCheckHardwareSupport() const { return false; }
 
     virtual const std::optional<Vector<String>>& allowedMediaContainerTypes() const;
@@ -379,8 +377,8 @@ class WEBCORE_EXPORT MediaPlayer : public MediaPlayerEnums, public ThreadSafeRef
     WTF_MAKE_TZONE_ALLOCATED_EXPORT(MediaPlayer, WEBCORE_EXPORT);
     WTF_MAKE_NONCOPYABLE(MediaPlayer);
 public:
-    static Ref<MediaPlayer> create(MediaPlayerClient&);
-    static Ref<MediaPlayer> create(MediaPlayerClient&, MediaPlayerEnums::MediaEngineIdentifier);
+    NODELETE static Ref<MediaPlayer> create(MediaPlayerClient&);
+    NODELETE static Ref<MediaPlayer> create(MediaPlayerClient&, MediaPlayerEnums::MediaEngineIdentifier);
     ~MediaPlayer();
 
     void invalidate();
@@ -429,8 +427,6 @@ public:
 
 #if PLATFORM(IOS_FAMILY)
     NSArray *timedMetadata() const;
-    String accessLog() const;
-    String errorLog() const;
 #endif
 
     FloatSize naturalSize();
@@ -518,7 +514,7 @@ public:
     bool playAtHostTime(const MonotonicTime&);
     bool pauseAtHostTime(const MonotonicTime&);
 
-    bool NODELETE preservesPitch() const;
+    NODELETE bool preservesPitch() const;
     void setPreservesPitch(bool);
 
     void setPitchCorrectionAlgorithm(PitchCorrectionAlgorithm);
@@ -539,11 +535,11 @@ public:
 
     void setVolumeLocked(bool);
 
-    double NODELETE volume() const;
+    NODELETE double volume() const;
     void setVolume(double);
     bool platformVolumeConfigurationRequired() const { return protect(client())->mediaPlayerPlatformVolumeConfigurationRequired(); }
 
-    bool NODELETE muted() const;
+    NODELETE bool muted() const;
     void setMuted(bool);
 
     bool hasClosedCaptions() const;
@@ -557,7 +553,7 @@ public:
     RefPtr<ShareableBitmap> bitmapImageForCurrentTimeSync();
     using BitmapImagePromise = NativePromise<Ref<ShareableBitmap>, void>;
     Ref<BitmapImagePromise> bitmapImageForCurrentTime();
-    DestinationColorSpace colorSpace();
+    ColorSpace colorSpace();
     bool shouldGetNativeImageForCanvasDrawing() const;
 
     using MediaPlayerEnums::NetworkState;
@@ -570,7 +566,7 @@ public:
     MovieLoadType movieLoadType() const;
 
     using MediaPlayerEnums::Preload;
-    Preload NODELETE preload() const;
+    NODELETE Preload preload() const;
     void setPreload(Preload);
 
     void networkStateChanged();
@@ -588,6 +584,7 @@ public:
     void repaint();
 
     bool hasAvailableVideoFrame() const;
+    bool videoFrameHasAlpha() const;
     void prepareForRendering();
 
     using MediaPlayerEnums::WirelessPlaybackTargetType;
@@ -715,12 +712,12 @@ public:
     void setShouldDisableSleep(bool);
     bool shouldDisableSleep() const;
 
-    const ContentType& contentType() const LIFETIME_BOUND { return m_loadOptions.contentType; }
+    const std::optional<MIMEType>& mimeType() const LIFETIME_BOUND { return m_loadOptions.mimeType; }
     String contentMIMEType() const;
     String contentTypeCodecs() const;
-    bool NODELETE contentMIMETypeWasInferredFromExtension() const;
+    NODELETE bool contentMIMETypeWasInferredFromExtension() const;
 
-    const Vector<ContentType>& mediaContentTypesRequiringHardwareSupport() const;
+    const Vector<MIMEType>& mediaContentTypesRequiringHardwareSupport() const;
     void setShouldCheckHardwareSupport(bool);
 
     const std::optional<Vector<String>>& allowedMediaContainerTypes() const;
@@ -762,8 +759,8 @@ public:
     void remoteEngineFailedToLoad();
     SecurityOriginData documentSecurityOrigin() const;
 
-    const MediaPlayerPrivateInterface* NODELETE playerPrivate() const;
-    MediaPlayerPrivateInterface* NODELETE playerPrivate();
+    NODELETE const MediaPlayerPrivateInterface* playerPrivate() const;
+    NODELETE MediaPlayerPrivateInterface* playerPrivate();
 
     DynamicRangeMode preferredDynamicRangeMode() const { return m_preferredDynamicRangeMode; }
     void setPreferredDynamicRangeMode(DynamicRangeMode);
@@ -775,6 +772,7 @@ public:
     void audioOutputDeviceChanged();
 
     std::optional<MediaPlayerIdentifier> identifier() const;
+    bool isHostedInGPUProcess() const;
     bool hasMediaEngine() const;
 
     std::optional<VideoFrameMetadata> videoFrameMetadata();
@@ -784,7 +782,7 @@ public:
 
     void playerContentBoxRectChanged(const LayoutRect&);
 
-    String NODELETE lastErrorMessage() const;
+    NODELETE String lastErrorMessage() const;
 
     void renderVideoWillBeDestroyed();
 
@@ -812,7 +810,7 @@ public:
     void soundStageSizeDidChange();
 
     void setInFullscreenOrPictureInPicture(bool);
-    bool NODELETE isInFullscreenOrPictureInPicture() const;
+    NODELETE bool isInFullscreenOrPictureInPicture() const;
 
     PlatformVideoTarget videoTarget() const { return protect(client())->mediaPlayerVideoTarget(); }
     MediaPlayerClientIdentifier clientIdentifier() const { return protect(client())->mediaPlayerClientIdentifier(); }
@@ -828,7 +826,7 @@ public:
 #endif
 
     void setMessageClientForTesting(WeakPtr<MessageClientForTesting>);
-    MessageClientForTesting* NODELETE messageClientForTesting() const;
+    NODELETE MessageClientForTesting* messageClientForTesting() const;
 
     void elementIdChanged(const String&) const;
 
@@ -848,6 +846,7 @@ private:
     void loadWithNextMediaEngine(const MediaPlayerFactory*);
     CheckedPtr<const MediaPlayerFactory> nextMediaEngine(const MediaPlayerFactory*);
     void reloadTimerFired();
+    void setPlayerPrivate(RefPtr<MediaPlayerPrivateInterface>&&);
 
     // When the engine fallback chain is exhausted on FormatError/DecodeError and we haven't yet
     // sniffed the body, fetch a short prefix of the resource, determine the actual Content-Type
@@ -865,6 +864,8 @@ private:
 
     WeakPtr<MediaPlayerClient> m_client;
     Timer m_reloadTimer;
+    // Read on the audio render thread through audioSourceProvider(). Write it only through
+    // setPlayerPrivate().
     RefPtr<MediaPlayerPrivateInterface> m_private;
     WeakPtr<const MediaPlayerFactory> m_currentMediaEngine;
     WeakHashSet<const MediaPlayerFactory> m_attemptedEngines;
@@ -887,7 +888,7 @@ private:
     PlatformDynamicRangeLimit m_platformDynamicRangeLimit { PlatformDynamicRangeLimit::initialValueForVideos() };
     PitchCorrectionAlgorithm m_pitchCorrectionAlgorithm { PitchCorrectionAlgorithm::BestAllAround };
     ViewportVisibility m_viewportVisibility { ViewportVisibility::NotVisible };
-    RefPtr<PlatformMediaResourceLoader> m_mediaResourceLoader;
+    const RefPtr<PlatformMediaResourceLoader> m_mediaResourceLoader;
     RefPtr<MediaResourceSniffer> m_sniffer;
     bool m_sniffAttempted { false };
 

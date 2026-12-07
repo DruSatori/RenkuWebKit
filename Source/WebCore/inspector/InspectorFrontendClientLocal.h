@@ -87,7 +87,7 @@ public:
     WEBCORE_EXPORT void openURLExternally(const String& url) final;
     void revealFileExternally(const String&) override { }
     bool canSave(InspectorFrontendClient::SaveMode) override { return false; }
-    void save(Vector<InspectorFrontendClient::SaveData>&&, bool /* forceSaveAs */) override { }
+    void save(SaveMode, Vector<InspectorFrontendClient::SaveData>&&, bool /* forceSaveAs */) override { }
     bool canLoad()  override { return false; }
     void load(const String&, CompletionHandler<void(const String&)>&& completionHandler) override { completionHandler(nullString()); }
 
@@ -106,8 +106,8 @@ public:
     WEBCORE_EXPORT unsigned inspectionLevel() const final;
     String backendCommandsURL() const final { return String(); };
 
-    InspectorFrontendAPIDispatcher& frontendAPIDispatcher() final { return m_frontendAPIDispatcher; }
-    WEBCORE_EXPORT Page* NODELETE frontendPage() final;
+    InspectorFrontendAPIDispatcher& frontendAPIDispatcher() LIFETIME_BOUND final { return m_frontendAPIDispatcher; }
+    NODELETE WEBCORE_EXPORT Page* frontendPage() final;
     
     WEBCORE_EXPORT bool canAttachWindow();
     WEBCORE_EXPORT void setDockingUnavailable(bool);
@@ -134,7 +134,7 @@ public:
 
     WEBCORE_EXPORT void setAttachedWindow(DockSide);
 
-    WEBCORE_EXPORT Page* NODELETE inspectedPage() const;
+    NODELETE WEBCORE_EXPORT Page* inspectedPage() const;
 
 protected:
     virtual void setAttachedWindowHeight(unsigned) = 0;
@@ -147,13 +147,13 @@ private:
     friend class FrontendMenuProvider;
     std::optional<bool> evaluationResultToBoolean(InspectorFrontendAPIDispatcher::EvaluationResult);
 
-    PageInspectorController* NODELETE inspectedPageController() const;
+    NODELETE PageInspectorController* inspectedPageController() const;
 
     WeakPtr<PageInspectorController> m_inspectedPageController;
     WeakPtr<Page> m_frontendPage;
     // TODO(yurys): this ref shouldn't be needed.
     RefPtr<InspectorFrontendHost> m_frontendHost;
-    std::unique_ptr<InspectorFrontendClientLocal::Settings> m_settings;
+    const std::unique_ptr<InspectorFrontendClientLocal::Settings> m_settings;
     DockSide m_dockSide;
     const Ref<InspectorBackendDispatchTask> m_dispatchTask;
     const Ref<InspectorFrontendAPIDispatcher> m_frontendAPIDispatcher;

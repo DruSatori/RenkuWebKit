@@ -46,7 +46,7 @@ public:
 protected:
     using WebCodecsControlMessageQueue::WebCodecsControlMessageQueue;
 
-    ScriptExecutionContext* NODELETE scriptExecutionContext() const final;
+    NODELETE ScriptExecutionContext* scriptExecutionContext() const final;
 
     void queueCodecControlMessageAndProcess(WebCodecsControlMessage&&);
     void clearControlMessageQueueAndMaybeScheduleDequeueEvent();

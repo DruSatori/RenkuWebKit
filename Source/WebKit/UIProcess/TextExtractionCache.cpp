@@ -27,6 +27,7 @@
 #include "TextExtractionCache.h"
 
 #include <optional>
+#include <wtf/Borrow.h>
 #include <wtf/HashSet.h>
 #include <wtf/StdLibExtras.h>
 #include <wtf/text/WTFString.h>
@@ -56,8 +57,7 @@ void TextExtractionCache::add(const String& url, Vector<TextExtractionLineConten
 
 Vector<String> TextExtractionCache::contextWindowBefore(const Vector<TextExtractionLineContent>& lines, unsigned targetIndex)
 {
-    Vector<String> window;
-    window.reserveInitialCapacity(contextLineCount);
+    Vector<String> window(ReserveCapacityTag { }, contextLineCount);
     for (unsigned offset = contextLineCount; offset >= 1; --offset) {
         if (offset > targetIndex)
             window.append(emptyString());
@@ -70,8 +70,7 @@ Vector<String> TextExtractionCache::contextWindowBefore(const Vector<TextExtract
 Vector<String> TextExtractionCache::contextWindowAfter(const Vector<TextExtractionLineContent>& lines, unsigned targetIndex)
 {
     unsigned lineCount = lines.size();
-    Vector<String> window;
-    window.reserveInitialCapacity(contextLineCount);
+    Vector<String> window(ReserveCapacityTag { }, contextLineCount);
     for (unsigned offset = 1; offset <= contextLineCount; ++offset) {
         unsigned index = targetIndex + offset;
         if (index >= lineCount)
@@ -85,11 +84,11 @@ Vector<String> TextExtractionCache::contextWindowAfter(const Vector<TextExtracti
 auto TextExtractionCache::resolve(const String& identifier) const -> ResolvedNode
 {
     if (m_entries.isEmpty())
-        return { identifier, NodeResolution::Unknown };
+        return { { identifier }, NodeResolution::Unknown };
 
     size_t newestIndex = m_entries.size() - 1;
     if (m_entries[newestIndex].lineIndexForUID.contains(identifier))
-        return { identifier, NodeResolution::Current };
+        return { { identifier }, NodeResolution::Current };
 
     Vector<size_t, maxEntries> sourceEntryIndices;
     for (size_t index = 0; index < newestIndex; ++index) {
@@ -98,11 +97,13 @@ auto TextExtractionCache::resolve(const String& identifier) const -> ResolvedNod
     }
 
     if (sourceEntryIndices.isEmpty())
-        return { identifier, NodeResolution::Unknown };
+        return { { identifier }, NodeResolution::Unknown };
 
-    auto& newestURL = m_entries[newestIndex].url;
+    Vector<String> candidates;
+    Borrow borrowedEntries = m_entries;
+    auto& newestURL = borrowedEntries[newestIndex].url;
     for (size_t targetIndex = newestIndex; targetIndex > sourceEntryIndices.first(); --targetIndex) {
-        auto& target = m_entries[targetIndex];
+        auto& target = borrowedEntries[targetIndex];
         if (target.url != newestURL)
             continue;
 
@@ -111,7 +112,7 @@ auto TextExtractionCache::resolve(const String& identifier) const -> ResolvedNod
             if (sourceIndex >= targetIndex)
                 break;
 
-            auto& source = m_entries[sourceIndex];
+            auto& source = borrowedEntries[sourceIndex];
             auto sourceLineIndex = source.lineIndexForUID.get(identifier);
             auto sourceLineContent = source.lines[sourceLineIndex].cachedRepresentation;
             auto sourceContextBefore = contextWindowBefore(source.lines, sourceLineIndex);
@@ -134,13 +135,24 @@ auto TextExtractionCache::resolve(const String& identifier) const -> ResolvedNod
         if (remappedIdentifiers.isEmpty())
             continue;
 
-        if (remappedIdentifiers.size() > 1)
-            return { { }, NodeResolution::Ambiguous };
+        if (remappedIdentifiers.size() > 1) {
+            if (candidates.isEmpty())
+                return { { }, NodeResolution::Ambiguous };
+            break;
+        }
 
-        return { *remappedIdentifiers.begin(), NodeResolution::Remapped };
+        auto& remapped = *remappedIdentifiers.begin();
+        if (!candidates.contains(remapped))
+            candidates.append(remapped);
+
+        if (candidates.size() >= maxRemapCandidates)
+            break;
     }
 
-    return { { }, NodeResolution::Stale };
+    if (candidates.isEmpty())
+        return { { }, NodeResolution::Stale };
+
+    return { WTF::move(candidates), NodeResolution::Remapped };
 }
 
 } // namespace WebKit

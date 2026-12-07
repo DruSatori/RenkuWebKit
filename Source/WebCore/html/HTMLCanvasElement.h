@@ -30,6 +30,7 @@
 #include <JavaScriptCore/JSCJSValue.h>
 #include <WebCore/ActiveDOMObject.h>
 #include <WebCore/CanvasBase.h>
+#include <WebCore/CanvasContent.h>
 #include <WebCore/CanvasElementImage.h>
 #include <WebCore/Document.h>
 #include <WebCore/FloatRect.h>
@@ -57,6 +58,7 @@ class ImageBitmapRenderingContext;
 class ImageBuffer;
 class ImageData;
 class MediaStream;
+class NativeImage;
 class OffscreenCanvas;
 class VideoFrame;
 class WebGLRenderingContextBase;
@@ -64,6 +66,7 @@ class WebCoreOpaqueRoot;
 struct CanvasRenderingContext2DSettings;
 struct ImageBitmapRenderingContextSettings;
 struct UncachedString;
+struct UpdateElementGeometryOptions;
 
 class HTMLCanvasElement final : public HTMLElement, public ActiveDOMObject, public CanvasBase {
     WTF_MAKE_TZONE_ALLOCATED(HTMLCanvasElement);
@@ -78,21 +81,28 @@ public:
     WEBCORE_EXPORT ExceptionOr<void> setWidth(unsigned);
     WEBCORE_EXPORT ExceptionOr<void> setHeight(unsigned);
 
-    // `layoutSubtree` attribute opts in canvas descendants to layout and participate in hit testing.
-    // It causes the direct children of the <canvas> to have a stacking context, become a containing
-    // block for all descendants, and create RenderElements. These RenderElements behave as if they
-    // are visible, but their drawing is not visible to the user. They are recorded in DisplayLists
-    // and these DisplayLists are replayed back into the canvas only via calls to drawElementImage().
-    void setLayoutSubtree(bool);
-    bool layoutSubtree() const;
+    NODELETE const AtomString& canvasContentForBindings() const;
+    CanvasContent canvasContent() const;
+    bool hasDrawableContent() const;
 
     void requestPaint();
+    void dispatchPaintEvent();
+    void drawableElementDidChange(Element&);
 
-    ExceptionOr<Ref<DOMMatrix>> getElementTransform(const CanvasElementImageSource&, DOMMatrix& drawTransform);
-    ExceptionOr<Ref<CanvasElementImage>> captureElementImage(Element&);
+    std::optional<CanvasElementSnapshot> canvasDrawableSnapshot(Element&) const;
+    ExceptionOr<Ref<CanvasElementImage>> captureElementImage(Element&) const;
 
-    CanvasRenderingContext* renderingContext() const final { return m_context.get(); }
-    ExceptionOr<std::optional<RenderingContext>> getContext(JSC::JSGlobalObject&, const String& contextId, FixedVector<JSC::Strong<JSC::Unknown>>&& arguments);
+    ExceptionOr<Ref<Element>> canvasDrawableElement(const CanvasElementImageSource&) const;
+    FloatSize paintScaleFactor() const;
+    ExceptionOr<void> updateElementCanvasTransform(Element&, const std::optional<TransformationMatrix>& canvasTransform);
+    ExceptionOr<void> updateElementGeometry(Element&, const std::optional<TransformationMatrix>& canvasTransform);
+
+    ExceptionOr<void> updateElementGeometry(const CanvasElementImageSource&, const UpdateElementGeometryOptions&);
+    ExceptionOr<void> clearElementGeometry(const CanvasElementImageSource&);
+    ExceptionOr<Ref<DOMMatrix>> getElementTransform(const Element&);
+
+    NODELETE CanvasRenderingContext* renderingContext() const LIFETIME_BOUND final { return m_context.get(); }
+    ExceptionOr<std::optional<RenderingContext>> getContext(JSC::JSGlobalObject&, const String& contextId, JSC::JSValue options);
 
     RefPtr<CanvasRenderingContext> getContext(const String&);
 
@@ -137,21 +147,21 @@ public:
 
     std::unique_ptr<CSSParserContext> createCSSParserContext() const final;
 
-    Image* copiedImage() const final;
-    void clearCopiedImage() const final;
+    NativeImage* copiedImage() const;
     RefPtr<ImageData> getImageData();
 
     SecurityOrigin* securityOrigin() const final;
 
     bool needsPreparationForDisplay();
     void prepareForDisplay();
+    bool usesContentsAsLayerContents() const;
     void dynamicRangeLimitDidChange(PlatformDynamicRangeLimit);
     WEBCORE_EXPORT std::optional<double> getContextEffectiveDynamicRangeLimitValue() const;
 
     void setIsSnapshotting(bool isSnapshotting) { m_isSnapshotting = isSnapshotting; }
     bool isSnapshotting() const { return m_isSnapshotting; }
 
-    bool NODELETE isControlledByOffscreen() const;
+    NODELETE bool isControlledByOffscreen() const;
 
     void queueTaskKeepingObjectAlive(TaskSource, Function<void(CanvasBase&)>&&) final;
     void dispatchEvent(Event&) final;
@@ -168,6 +178,9 @@ private:
     HTMLCanvasElement(const QualifiedName&, Document&);
 
     bool isHTMLCanvasElement() const final { return true; }
+#if ENABLE(OFFSCREEN_CANVAS)
+    void didChangeObservers() final;
+#endif
 
     // ActiveDOMObject.
     bool virtualHasPendingActivity() const final;
@@ -178,7 +191,7 @@ private:
     void attributeChanged(const QualifiedName&, const AtomString& oldValue, const AtomString& newValue, AttributeModificationReason) final;
     bool hasPresentationalHintsForAttribute(const QualifiedName&) const final;
     void collectPresentationalHintsForAttribute(const QualifiedName&, const AtomString&, MutableStyleProperties&) final;
-    RenderPtr<RenderElement> createElementRenderer(Style::ComputedStyle&&, const RenderTreePosition&) final;
+    RenderPtr<RenderElement> createElementRenderer(UniqueRef<Style::ComputedStyle>&&, const RenderTreePosition&) final;
     bool isReplaced(const Style::ComputedStyle* = nullptr) const final;
 
     bool canContainRangeEndPoint() const final;
@@ -186,13 +199,9 @@ private:
 
     void didUpdateSizeProperties();
 
-    bool usesContentsAsLayerContents() const;
-
     ScriptExecutionContext* canvasBaseScriptExecutionContext() const final { return HTMLElement::scriptExecutionContext(); }
 
     void didMoveToNewDocument(Document& oldDocument, Document& newDocument) final;
-
-    std::optional<FloatRect> computeDirtyRectangleIfNeeded(const std::optional<FloatRect>&) const;
 
     bool m_ignoreDidUpdateSizeProperties { false };
 #if ENABLE(WEBGL)
@@ -201,11 +210,12 @@ private:
     bool m_isSnapshotting { false };
 
     std::unique_ptr<CanvasRenderingContext> m_context;
+    WeakHashSet<Element, WeakPtrImplWithEventTargetData> m_changedDrawableElements;
     PlatformDynamicRangeLimit m_dynamicRangeLimit { PlatformDynamicRangeLimit::initialValue() };
-    mutable RefPtr<Image> m_copiedImage; // FIXME: This is temporary for platforms that have to copy the image buffer to render (and for CSSCanvasValue).
+    mutable RefPtr<NativeImage> m_copiedImage; // For CSSCanvasValue.
 };
 
-WebCoreOpaqueRoot root(HTMLCanvasElement*);
+NODELETE WebCoreOpaqueRoot root(HTMLCanvasElement*);
 
 } // namespace WebCore
 

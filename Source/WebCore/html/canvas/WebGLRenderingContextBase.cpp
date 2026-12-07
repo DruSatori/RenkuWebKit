@@ -29,7 +29,7 @@
 #if ENABLE(WEBGL)
 
 #include "ANGLEInstancedArrays.h"
-#include "BitmapImage.h"
+#include "BufferSource.h"
 #include "CachedImage.h"
 #include "Chrome.h"
 #include "ContextDestructionObserverInlines.h"
@@ -37,6 +37,7 @@
 #include "DiagnosticLoggingClient.h"
 #include "DiagnosticLoggingKeys.h"
 #include "Document.h"
+#include "DrawableImage.h"
 #include "EXTBlendMinMax.h"
 #include "EXTClipControl.h"
 #include "EXTColorBufferFloat.h"
@@ -69,6 +70,7 @@
 #include "ImageBitmap.h"
 #include "ImageBuffer.h"
 #include "ImageData.h"
+#include "ImageObserver.h"
 #include "InspectorInstrumentation.h"
 #include "IntSize.h"
 #include "JSDOMPromiseDeferred.h"
@@ -81,6 +83,7 @@
 #include "Logging.h"
 #include "NVShaderNoperspectiveInterpolation.h"
 #include "NativeImage.h"
+#include "Navigator.h"
 #include "NavigatorWebXR.h"
 #include "NotImplemented.h"
 #include "OESDrawBuffersIndexed.h"
@@ -135,6 +138,7 @@
 #include "WebGLShader.h"
 #include "WebGLShaderPrecisionFormat.h"
 #include "WebGLStencilTexturing.h"
+#include "WebGLTexImageSourceSizing.h"
 #include "WebGLTexture.h"
 #include "WebGLTransformFeedback.h"
 #include "WebGLUniformLocation.h"
@@ -182,6 +186,11 @@
 #include "PlatformScreen.h"
 #endif
 
+#if ENABLE(OFFSCREEN_CANVAS) && USE(COORDINATED_GRAPHICS) && !USE(TEXTURE_MAPPER)
+#include "CoordinatedPlatformLayerBuffer.h"
+#include "PlaceholderRenderingContextSource.h"
+#endif
+
 namespace WebCore {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(WebGLRenderingContextBase);
@@ -196,9 +205,14 @@ template <typename T> static IntRect texImageSourceSize(T& source)
     return { 0, 0, static_cast<int>(source.width()), static_cast<int>(source.height()) };
 }
 
+static IntRect texImageSourceSize(NativeImage& source)
+{
+    return { { }, source.size() };
+}
+
 // Return true if a character belongs to the ASCII subset as defined in
 // GLSL ES 1.0 spec section 3.1.
-static bool NODELETE validateCharacter(unsigned char c)
+NODELETE static bool validateCharacter(unsigned char c)
 {
     // Printing characters are valid except " $ ` @ \ ' DEL.
     if (c >= 32 && c <= 126
@@ -366,7 +380,7 @@ static constexpr ASCIILiteral errorCodeToString(GCGLErrorCode error)
     return "INVALID_OPERATION"_s;
 }
 
-static constexpr GCGLenum NODELETE errorCodeToGLenum(GCGLErrorCode error)
+NODELETE static constexpr GCGLenum errorCodeToGLenum(GCGLErrorCode error)
 {
     switch (error) {
     case GCGLErrorCode::InvalidEnum:
@@ -386,37 +400,17 @@ static constexpr GCGLenum NODELETE errorCodeToGLenum(GCGLErrorCode error)
     return GraphicsContextGL::INVALID_OPERATION;
 }
 
-static constexpr GCGLErrorCode NODELETE glEnumToErrorCode(GCGLenum error)
-{
-    switch (error) {
-    case GraphicsContextGL::INVALID_ENUM:
-        return GCGLErrorCode::InvalidEnum;
-    case GraphicsContextGL::INVALID_VALUE:
-        return GCGLErrorCode::InvalidValue;
-    case GraphicsContextGL::INVALID_OPERATION:
-        return GCGLErrorCode::InvalidOperation;
-    case GraphicsContextGL::OUT_OF_MEMORY:
-        return GCGLErrorCode::OutOfMemory;
-    case GraphicsContextGL::INVALID_FRAMEBUFFER_OPERATION:
-        return GCGLErrorCode::InvalidFramebufferOperation;
-    case GraphicsContextGL::CONTEXT_LOST_WEBGL:
-        return GCGLErrorCode::ContextLost;
-    }
-    ASSERT_NOT_REACHED_UNDER_CONSTEXPR_CONTEXT();
-    return GCGLErrorCode::InvalidOperation;
-}
-
 // Conversion function converting GraphicsContextGL member function results that are directly
-// CStrings. The returned values might be null on implementation error or context loss during
+// UTF8CStrings. The returned values might be null on implementation error or context loss during
 // that function.
-static String ensureNotNull(const CString& text)
+static String toNonNullString(const UTF8CString& text)
 {
     if (text.isNull())
         return emptyString();
-    return String::fromUTF8(text.span());
+    return text;
 }
 
-static GraphicsContextGL::SurfaceBuffer NODELETE toGCGLSurfaceBuffer(CanvasRenderingContext::SurfaceBuffer buffer)
+NODELETE static GraphicsContextGL::SurfaceBuffer toGCGLSurfaceBuffer(CanvasRenderingContext::SurfaceBuffer buffer)
 {
     return buffer == CanvasRenderingContext::SurfaceBuffer::DrawingBuffer ? GraphicsContextGL::SurfaceBuffer::DrawingBuffer : GraphicsContextGL::SurfaceBuffer::DisplayBuffer;
 }
@@ -426,11 +420,7 @@ static GraphicsContextGLAttributes resolveGraphicsContextGLAttributes(const WebG
     UNUSED_PARAM(scriptExecutionContext);
     GraphicsContextGLAttributes glAttributes;
     glAttributes.alpha = attributes.alpha;
-    glAttributes.depth = attributes.depth;
-    glAttributes.stencil = attributes.stencil;
-    glAttributes.antialias = attributes.antialias;
     glAttributes.premultipliedAlpha = attributes.premultipliedAlpha;
-    glAttributes.preserveDrawingBuffer = attributes.preserveDrawingBuffer;
     glAttributes.powerPreference = attributes.powerPreference;
     glAttributes.isWebGL2 = isWebGL2;
     glAttributes.supportWebGLDraftExtensions = scriptExecutionContext.settingsValues().webGLDraftExtensionsEnabled;
@@ -453,7 +443,7 @@ std::unique_ptr<WebGLRenderingContextBase> WebGLRenderingContextBase::create(Can
         return nullptr;
 
     GraphicsClient* graphicsClient = scriptExecutionContext->graphicsClient();
-    auto* canvasElement = dynamicDowncast<HTMLCanvasElement>(canvas);
+    RefPtr canvasElement = dynamicDowncast<HTMLCanvasElement>(canvas);
 
 #if ENABLE(WEBXR)
     if (attributes.xrCompatible)
@@ -478,11 +468,11 @@ std::unique_ptr<WebGLRenderingContextBase> WebGLRenderingContextBase::create(Can
         renderingContext = WebGL2RenderingContext::create(canvas, WTF::move(attributes));
     else
         renderingContext = WebGLRenderingContext::create(canvas, WTF::move(attributes));
-    renderingContext->initializeNewContext(context.releaseNonNull());
+    bool initialized = renderingContext->initializeNewContext(context.releaseNonNull());
     renderingContext->suspendIfNeeded();
     InspectorInstrumentation::didCreateCanvasRenderingContext(*renderingContext);
     renderingContext->updateMemoryCost();
-    if (renderingContext->m_context->isContextLost())
+    if (!initialized)
         renderingContext->forceContextLost();
     return renderingContext;
 }
@@ -504,7 +494,7 @@ WebGLCanvas WebGLRenderingContextBase::canvas()
     if (RefPtr offscreenCanvas = dynamicDowncast<OffscreenCanvas>(base))
         return offscreenCanvas.releaseNonNull();
 #endif
-    return downcast<HTMLCanvasElement>(base);
+    return downcast<HTMLCanvasElement>(WTF::move(base));
 }
 
 #if ENABLE(OFFSCREEN_CANVAS)
@@ -514,11 +504,16 @@ OffscreenCanvas* WebGLRenderingContextBase::offscreenCanvas()
 }
 #endif
 
-void WebGLRenderingContextBase::initializeNewContext(Ref<GraphicsContextGL> context)
+bool WebGLRenderingContextBase::initializeNewContext(Ref<GraphicsContextGL> context)
 {
     bool wasActive = m_context;
     if (m_context) {
+        // Destroy the old default framebuffer before the context that created it is replaced.
+        // Otherwise its object names would later be deleted from the new context, where the same
+        // names refer to different objects. Detach the client first so that a context loss observed
+        // during the deletion does not call back into this object.
         m_context->setClient(nullptr);
+        destroyDefaultFramebuffer();
         m_context = nullptr;
     }
     m_context = WTF::move(context);
@@ -530,8 +525,11 @@ void WebGLRenderingContextBase::initializeNewContext(Ref<GraphicsContextGL> cont
         initializeContextState();
         initializeDefaultObjects();
     }
+    // The storage is allocated when the default framebuffer is first used.
+    m_defaultFramebuffer->setSize(clampedCanvasSize());
     // Next calls will receive the context lost callback.
     m_context->setClient(this);
+    return !m_context->isContextLost();
 }
 
 void WebGLRenderingContextBase::initializeContextState()
@@ -554,6 +552,7 @@ void WebGLRenderingContextBase::initializeContextState()
     m_stencilMask = 0xFFFFFFFF;
 
     m_rasterizerDiscardEnabled = false;
+    m_ditherEnabled = true;
 
     m_clearColor[0] = m_clearColor[1] = m_clearColor[2] = m_clearColor[3] = 0;
     m_scissorEnabled = false;
@@ -576,17 +575,22 @@ void WebGLRenderingContextBase::initializeContextState()
     m_maxCubeMapTextureLevel = WebGLTexture::computeLevelCount(m_maxCubeMapTextureSize, m_maxCubeMapTextureSize);
     m_maxRenderbufferSize = context->maxRenderbufferSize();
     m_maxViewportDims = context->maxViewportDims();
+    m_maxDrawingBufferSize = context->maxDrawingBufferSize();
     m_isDepthStencilSupported = context->enableExtension(GCGLExtension::OES_packed_depth_stencil) || context->enableExtension(GCGLExtension::ANGLE_depth_texture);
     auto glAttributes = m_context->contextAttributes();
     m_attributes.powerPreference = glAttributes.powerPreference;
     if (!isWebGL2()) {
-        // On WebGL1, the requests are not mandatory.
-        if (m_attributes.antialias)
-            m_attributes.antialias = glAttributes.antialias;
-        if (m_attributes.depth)
-            m_attributes.depth = glAttributes.depth;
-        if (m_attributes.stencil)
-            m_attributes.stencil = glAttributes.stencil;
+        if (m_attributes.antialias) {
+            if (!(context->enableExtension(GCGLExtension::ANGLE_framebuffer_multisample)
+                && context->enableExtension(GCGLExtension::ANGLE_framebuffer_blit)
+                && context->enableExtension(GCGLExtension::OES_rgb8_rgba8)))
+                m_attributes.antialias = false;
+        }
+        if (m_attributes.preserveDrawingBuffer && !m_attributes.antialias) {
+            if (!(context->enableExtension(GCGLExtension::ANGLE_framebuffer_blit)
+                && context->enableExtension(GCGLExtension::OES_rgb8_rgba8)))
+                m_attributes.preserveDrawingBuffer = false;
+        }
     }
     // WebXR might use multisampling in WebGL2 context. Multisample extensions are also enabled in WebGL 1 case context
     // is antialiased.
@@ -596,11 +600,10 @@ void WebGLRenderingContextBase::initializeContextState()
     m_maxDrawBuffers = 0;
     m_maxColorAttachments = 0;
 
-    m_backDrawBuffer = GraphicsContextGL::BACK;
     m_drawBuffersWebGLRequirementsChecked = false;
     m_drawBuffersSupported = false;
 
-    context->setDrawingBufferColorSpace(toDestinationColorSpace(m_drawingBufferColorSpace));
+    context->setDrawingBufferColorSpace(toColorSpace(m_drawingBufferColorSpace));
 
     IntSize canvasSize = clampedCanvasSize();
     context->viewport(0, 0, canvasSize.width(), canvasSize.height());
@@ -618,11 +621,30 @@ void WebGLRenderingContextBase::initializeContextState()
     m_supportedTexImageSourceFormats.addAll(supportedFormatsES2);
     m_supportedTexImageSourceTypes.addAll(supportedTypesES2);
     m_packReverseRowOrderSupported = context->enableExtension(GCGLExtension::ANGLE_pack_reverse_row_order);
+#if ENABLE(VIDEO)
+    // A restored context counts its copies from the start.
+    m_lastVideoUploadForTesting = { };
+    m_videoCopiesForTesting = 0;
+#endif
 }
 
 void WebGLRenderingContextBase::initializeDefaultObjects()
 {
-    m_defaultFramebuffer = WebGLDefaultFramebuffer::create(*this, clampedCanvasSize());
+    ASSERT(!m_defaultFramebuffer);
+    m_defaultFramebuffer = WebGLDefaultFramebuffer::create(*this);
+}
+
+void WebGLRenderingContextBase::destroyDefaultFramebuffer()
+{
+    if (!m_defaultFramebuffer)
+        return;
+    // The default framebuffer holds GraphicsContextGL object names, which are meaningful only in the
+    // instance that created them. Delete them while m_context is still that instance. The callers
+    // maintain the invariant that m_defaultFramebuffer is null only while m_context is null, e.g.
+    // only for a lost context.
+    ASSERT(m_context);
+    m_defaultFramebuffer->destroy(*this);
+    m_defaultFramebuffer = nullptr;
 }
 
 void WebGLRenderingContextBase::detachAndRemoveAllObjects()
@@ -673,7 +695,12 @@ WebGLRenderingContextBase::~WebGLRenderingContextBase()
 void WebGLRenderingContextBase::destroyGraphicsContextGL()
 {
     if (m_context) {
+        // Destroy the default framebuffer while the context that created it is still around, so
+        // that the objects are released even if something else still holds a reference to the
+        // GraphicsContextGL instance. Detach the client first so that a context loss observed during
+        // the deletion does not call back into this object, which may be under destruction.
         m_context->setClient(nullptr);
+        destroyDefaultFramebuffer();
         m_context = nullptr;
         removeActiveContext(*this);
     }
@@ -681,6 +708,10 @@ void WebGLRenderingContextBase::destroyGraphicsContextGL()
 
 void WebGLRenderingContextBase::willUpdateDrawingBufferContents(WebGLRenderingContextBase::CallerType caller)
 {
+    // Drawing to a framebuffer object does not call `clearIfComposited()`, so mark the context as
+    // active here.
+    updateActiveOrdinal();
+
     // Draw and clear ops with rasterizer discard enabled do not change the canvas.
     if (caller == CallerTypeDrawOrClear && m_rasterizerDiscardEnabled)
         return;
@@ -695,6 +726,20 @@ void WebGLRenderingContextBase::willUpdateDrawingBufferContents(WebGLRenderingCo
         updateMemoryCost();
     }
     willUpdateCanvasContents();
+}
+
+bool WebGLRenderingContextBase::ensureDefaultFramebufferSize()
+{
+    if (isContextLost())
+        return false;
+    auto oldAllocatedSize = m_defaultFramebuffer->allocatedSize();
+    if (!m_defaultFramebuffer->ensureSize()) {
+        forceContextLost();
+        return false;
+    }
+    if (m_defaultFramebuffer->allocatedSize() != oldAllocatedSize)
+        updateMemoryCost();
+    return true;
 }
 
 bool WebGLRenderingContextBase::clearIfComposited(WebGLRenderingContextBase::CallerType caller, GCGLbitfield mask)
@@ -715,7 +760,7 @@ bool WebGLRenderingContextBase::clearIfComposited(WebGLRenderingContextBase::Cal
 
     RefPtr context = m_context;
     if (dirtyBuffersMask & GraphicsContextGL::COLOR_BUFFER_BIT) {
-        if (combinedClear && (mask & GraphicsContextGL::COLOR_BUFFER_BIT) && (m_backDrawBuffer != GraphicsContextGL::NONE)) {
+        if (combinedClear && (mask & GraphicsContextGL::COLOR_BUFFER_BIT) && !m_defaultFramebuffer->drawBufferIsNone()) {
             context->clearColor(m_colorMask[0] ? m_clearColor[0] : 0,
                 m_colorMask[1] ? m_clearColor[1] : 0,
                 m_colorMask[2] ? m_clearColor[2] : 0,
@@ -748,7 +793,7 @@ bool WebGLRenderingContextBase::clearIfComposited(WebGLRenderingContextBase::Cal
 
     {
         ScopedDisableRasterizerDiscard disableRasterizerDiscard { *this };
-        ScopedEnableBackbuffer enableBackBuffer { *this };
+        ScopedEnableDrawBuffer0 enableDrawBuffer0 { *this, *m_defaultFramebuffer };
         ScopedDisableScissorTest disableScissorTest { *this };
         context->clear(dirtyBuffersMask);
     }
@@ -774,7 +819,7 @@ bool WebGLRenderingContextBase::clearIfComposited(WebGLRenderingContextBase::Cal
 // Temporary function to create image buffer for backing store reads until NativeImages are used.
 static RefPtr<ImageBuffer> createImageBufferForWebGLContextReads(IntSize size, ScriptExecutionContext& scriptExecutionContext)
 {
-    return ImageBuffer::create(size, RenderingMode::Accelerated, RenderingPurpose::Canvas, 1, DestinationColorSpace::SRGB(), PixelFormat::BGRA8, scriptExecutionContext.graphicsClient());
+    return ImageBuffer::create(size, RenderingMode::Accelerated, RenderingPurpose::Canvas, 1, ColorSpace::SRGB(), PixelFormat::BGRA8, scriptExecutionContext.graphicsClient());
 }
 
 void WebGLRenderingContextBase::ReadSurfaceBuffer::clear()
@@ -788,7 +833,7 @@ size_t WebGLRenderingContextBase::ReadSurfaceBuffer::memoryCost() const
     size_t cost = 0;
     if (RefPtr image = this->image)
         cost += image->sizeInBytes();
-    if (buffer)
+    if (RefPtr buffer = this->buffer)
         cost += buffer->memoryCost();
     return cost;
 }
@@ -806,14 +851,16 @@ RefPtr<NativeImage> WebGLRenderingContextBase::surfaceBufferToNativeImage(Surfac
     auto& readBuffer = readSurfaceBuffer(sourceBuffer);
     if (readBuffer.image)
         return readBuffer.image;
-    if (!isContextLost()) {
-        if (sourceBuffer == SurfaceBuffer::DrawingBuffer)
+    if (ensureDefaultFramebufferSize()) {
+        if (sourceBuffer == SurfaceBuffer::DrawingBuffer) {
             clearIfComposited(CallerTypeOther);
+            m_defaultFramebuffer->resolveColorIntoResult();
+        }
         readBuffer.image = protect(graphicsContextGL())->copyNativeImage(toGCGLSurfaceBuffer(sourceBuffer));
     }
     // A lost context or a failed read is transparent black.
     if (!readBuffer.image)
-        readBuffer.image = ImageBuffer::sinkIntoNativeImage(ImageBuffer::create(size, RenderingMode::Unaccelerated, RenderingPurpose::Unspecified, 1, DestinationColorSpace::SRGB(), PixelFormat::BGRA8));
+        readBuffer.image = ImageBuffer::sinkIntoNativeImage(ImageBuffer::create(size, RenderingMode::Unaccelerated, RenderingPurpose::Unspecified, 1, ColorSpace::SRGB(), PixelFormat::BGRA8));
     if (readBuffer.image)
         updateMemoryCost();
     return readBuffer.image;
@@ -850,21 +897,34 @@ RefPtr<ImageBuffer> WebGLRenderingContextBase::surfaceBufferToImageBuffer(Surfac
 
 RefPtr<ByteArrayPixelBuffer> WebGLRenderingContextBase::drawingBufferToPixelBuffer()
 {
-    if (isContextLost())
-        return nullptr;
     if (m_attributes.premultipliedAlpha)
         return nullptr;
-    clearIfComposited(CallerTypeOther);
     auto size = clampedCanvasSize();
     if (size.isEmpty())
         return nullptr;
-    PixelBufferFormat format { AlphaPremultiplication::Unpremultiplied, PixelFormat::RGBA8, DestinationColorSpace::SRGB() };
+    if (!ensureDefaultFramebufferSize())
+        return nullptr;
+    PixelBufferFormat format { AlphaPremultiplication::Unpremultiplied, PixelFormat::RGBA8, ColorSpace::SRGB() };
     auto pixelBuffer = ByteArrayPixelBuffer::tryCreate(format, size);
     if (!pixelBuffer)
         return nullptr;
-    ScopedWebGLRestoreFramebuffer restoreFramebuffer { *this };
+    // For now, zero fill, in case the readPixels fails. A failed IPC or a context loss returns
+    // without touching the destination, and a partial read leaves the rest of it untouched.
+    // This function will be replaced with NativeImage read in the future.
+    pixelBuffer->zeroFill();
+    clearIfComposited(CallerTypeOther);
+    m_defaultFramebuffer->resolveColorIntoResult();
+
     RefPtr context = m_context;
-    context->bindFramebuffer(GraphicsContextGL::FRAMEBUFFER, m_defaultFramebuffer->object());
+    ScopedWebGLRestoreFramebuffer restoreFramebuffer { *this };
+    context->bindFramebuffer(GraphicsContextGL::FRAMEBUFFER, 0);
+    // This read is part of the implementation of this function, so it must not be affected by the
+    // READ_BUFFER the application set. The result FBO carries the application READ_BUFFER only when
+    // it is the default framebuffer, that is, when the default framebuffer is neither multisampled
+    // nor preserved. Otherwise its READ_BUFFER is not application state and must be left as-is.
+    std::optional<ScopedEnableReadBuffer0> scopedReadBuffer;
+    if (!m_defaultFramebuffer->object())
+        scopedReadBuffer.emplace(*this, *m_defaultFramebuffer);
     // WebGL2 pixel pack buffer is disabled by the GraphicsContextGL implementation.
     const IntRect rect { { }, size };
     const GCGLint packAlignment = 1;
@@ -890,17 +950,19 @@ RefPtr<ByteArrayPixelBuffer> WebGLRenderingContextBase::drawingBufferToPixelBuff
 #if ENABLE(MEDIA_STREAM) || ENABLE(WEB_CODECS)
 RefPtr<VideoFrame> WebGLRenderingContextBase::surfaceBufferToVideoFrame(SurfaceBuffer buffer)
 {
-    if (isContextLost())
+    if (!ensureDefaultFramebufferSize())
         return nullptr;
-    if (buffer == SurfaceBuffer::DrawingBuffer)
+    if (buffer == SurfaceBuffer::DrawingBuffer) {
         clearIfComposited(CallerTypeOther);
+        m_defaultFramebuffer->resolveColorIntoResult();
+    }
     return protect(graphicsContextGL())->surfaceBufferToVideoFrame(toGCGLSurfaceBuffer(buffer));
 }
 #endif
 
 RefPtr<ImageBuffer> WebGLRenderingContextBase::transferToImageBuffer()
 {
-    if (isContextLost())
+    if (!ensureDefaultFramebufferSize())
         return nullptr;
     RefPtr scriptExecutionContext = this->scriptExecutionContext();
     if (!scriptExecutionContext)
@@ -939,15 +1001,27 @@ void WebGLRenderingContextBase::didUpdateCanvasSizeProperties(bool)
     m_readDrawingBuffer.clear();
     m_readDisplayBuffer.clear();
 
-    m_defaultFramebuffer->reshape(newSize);
+    // The storage is reallocated when it is next used, unless the new size shrinks it.
+    m_defaultFramebuffer->setSize(newSize);
+    if (m_defaultFramebuffer->pendingSizeShrinksStorage() && !ensureDefaultFramebufferSize())
+        return;
+    // The display buffer must be replaced with the cleared drawing buffer of the new size. The
+    // reallocation does not necessarily replace it, for example when the canvas is resized and
+    // resized back to the size of the storage without using the default framebuffer. If the storage
+    // is not allocated, nothing has been displayed, so there is nothing to replace. Then preparing
+    // for display would only allocate the storage that the canvas does not use.
+    if (!m_defaultFramebuffer->allocatedSize().isEmpty()) {
+        m_compositingResultsNeedUpdating = true;
+        willUpdateCanvasContents();
+    }
     updateMemoryCost();
+}
 
-    auto& textureUnit = m_textureUnits[m_activeTextureUnit];
-    RefPtr context = m_context;
-    context->bindTexture(GraphicsContextGL::TEXTURE_2D, objectOrZero(textureUnit.texture2DBinding.get()));
-    context->bindRenderbuffer(GraphicsContextGL::RENDERBUFFER, objectOrZero(m_renderbufferBinding.get()));
-    if (m_framebufferBinding)
-        context->bindFramebuffer(GraphicsContextGL::FRAMEBUFFER, m_framebufferBinding->object());
+IntSize WebGLRenderingContextBase::defaultFramebufferAllocatedSize() const
+{
+    if (isContextLost() || !m_defaultFramebuffer)
+        return { };
+    return m_defaultFramebuffer->allocatedSize();
 }
 
 int WebGLRenderingContextBase::drawingBufferWidth() const
@@ -976,7 +1050,7 @@ void WebGLRenderingContextBase::setDrawingBufferColorSpace(PredefinedColorSpace 
     if (isContextLost())
         return;
 
-    protect(graphicsContextGL())->setDrawingBufferColorSpace(toDestinationColorSpace(colorSpace));
+    protect(graphicsContextGL())->setDrawingBufferColorSpace(toColorSpace(colorSpace));
 }
 
 unsigned WebGLRenderingContextBase::sizeInBytes(GCGLenum type)
@@ -1051,7 +1125,7 @@ void WebGLRenderingContextBase::bindAttribLocation(WebGLProgram& program, GCGLui
         synthesizeGLError(GraphicsContextGL::INVALID_VALUE, "bindAttribLocation"_s, "index out of range"_s);
         return;
     }
-    protect(graphicsContextGL())->bindAttribLocation(program.object(), index, name.utf8());
+    protect(graphicsContextGL())->bindAttribLocation(program.object(), index, makeUTF8CString(name));
 }
 
 bool WebGLRenderingContextBase::validateBufferTarget(ASCIILiteral functionName, GCGLenum target)
@@ -1227,8 +1301,7 @@ void WebGLRenderingContextBase::bufferData(GCGLenum target, long long size, GCGL
 {
     if (isContextLost())
         return;
-    RefPtr<WebGLBuffer> buffer = validateBufferDataParameters("bufferData"_s, target, usage);
-    if (!buffer)
+    if (!validateBufferDataParameters("bufferData"_s, target, usage))
         return;
     if (size < 0) {
         synthesizeGLError(GraphicsContextGL::INVALID_VALUE, "bufferData"_s, "size < 0"_s);
@@ -1243,7 +1316,7 @@ void WebGLRenderingContextBase::bufferData(GCGLenum target, long long size, GCGL
     protect(graphicsContextGL())->bufferData(target, static_cast<GCGLsizeiptr>(size), usage);
 }
 
-void WebGLRenderingContextBase::bufferData(GCGLenum target, std::optional<BufferDataSource>&& data, GCGLenum usage)
+void WebGLRenderingContextBase::bufferData(GCGLenum target, std::optional<BufferSource>&& data, GCGLenum usage)
 {
     if (isContextLost())
         return;
@@ -1251,30 +1324,24 @@ void WebGLRenderingContextBase::bufferData(GCGLenum target, std::optional<Buffer
         synthesizeGLError(GraphicsContextGL::INVALID_VALUE, "bufferData"_s, "null data"_s);
         return;
     }
-    RefPtr<WebGLBuffer> buffer = validateBufferDataParameters("bufferData"_s, target, usage);
-    if (!buffer)
+    if (!validateBufferDataParameters("bufferData"_s, target, usage))
         return;
 
-    WTF::visit([context = m_context, target, usage](auto& data) {
-        context->bufferData(target, data->span(), usage);
-    }, data.value());
+    protect(graphicsContextGL())->bufferData(target, data->span(), usage);
 }
 
-void WebGLRenderingContextBase::bufferSubData(GCGLenum target, long long offset, BufferDataSource&& data)
+void WebGLRenderingContextBase::bufferSubData(GCGLenum target, long long offset, BufferSource&& data)
 {
     if (isContextLost())
         return;
-    RefPtr<WebGLBuffer> buffer = validateBufferDataParameters("bufferSubData"_s, target, GraphicsContextGL::STATIC_DRAW);
-    if (!buffer)
+    if (!validateBufferDataParameters("bufferSubData"_s, target, GraphicsContextGL::STATIC_DRAW))
         return;
     if (offset < 0) {
         synthesizeGLError(GraphicsContextGL::INVALID_VALUE, "bufferSubData"_s, "offset < 0"_s);
         return;
     }
 
-    WTF::visit([context = m_context, target, offset](auto& data) {
-        context->bufferSubData(target, static_cast<GCGLintptr>(offset), data->span());
-    }, data);
+    protect(graphicsContextGL())->bufferSubData(target, static_cast<GCGLintptr>(offset), data.span());
 }
 
 GCGLenum WebGLRenderingContextBase::checkFramebufferStatus(GCGLenum target)
@@ -1295,6 +1362,9 @@ GCGLenum WebGLRenderingContextBase::checkFramebufferStatus(GCGLenum target)
     if (framebuffer && framebuffer->isOpaque() && !framebuffer->isInsideWebXRRAF())
         return GraphicsContextGL::FRAMEBUFFER_UNSUPPORTED;
 #endif
+    // The default framebuffer is always complete.
+    if (!getFramebufferBinding(target))
+        return GraphicsContextGL::FRAMEBUFFER_COMPLETE;
     return protect(graphicsContextGL())->checkFramebufferStatus(target);
 }
 
@@ -1303,9 +1373,13 @@ void WebGLRenderingContextBase::clear(GCGLbitfield mask)
     if (isContextLost())
         return;
     willUpdateDrawingBufferContents();
-    bool cleared = clearIfComposited(CallerTypeDrawOrClear, mask);
-    if (!cleared)
-        protect(graphicsContextGL())->clear(mask);
+    if (!m_framebufferBinding) {
+        if (!ensureDefaultFramebufferSize())
+            return;
+        if (clearIfComposited(CallerTypeDrawOrClear, mask))
+            return;
+    }
+    protect(graphicsContextGL())->clear(mask);
 }
 
 void WebGLRenderingContextBase::clearColor(GCGLfloat r, GCGLfloat g, GCGLfloat b, GCGLfloat a)
@@ -1412,7 +1486,14 @@ void WebGLRenderingContextBase::copyTexSubImage2D(GCGLenum target, GCGLint level
         return;
     if (!validateTexture2DBinding("copyTexSubImage2D"_s, target))
         return;
-    clearIfComposited(CallerTypeOther);
+    if (!validateDefaultFramebufferRead("copyTexSubImage2D"_s))
+        return;
+    if (isDefaultFramebufferBoundForRead()) {
+        if (!ensureDefaultFramebufferSize())
+            return;
+        clearIfComposited(CallerTypeOther);
+    }
+    auto restoreReadBinding = prepareDefaultFramebufferForReadIfBound(IntRect { x, y, width, height });
     protect(graphicsContextGL())->copyTexSubImage2D(target, level, xoffset, yoffset, x, y, width, height);
 }
 
@@ -1533,10 +1614,8 @@ void WebGLRenderingContextBase::deleteFramebuffer(WebGLFramebuffer* framebuffer)
     if (!deleteObject(locker, framebuffer))
         return;
 
-    if (framebuffer == m_framebufferBinding) {
-        m_framebufferBinding = nullptr;
-        protect(graphicsContextGL())->bindFramebuffer(GraphicsContextGL::FRAMEBUFFER, 0);
-    }
+    if (framebuffer == m_framebufferBinding)
+        setFramebuffer(locker, GraphicsContextGL::FRAMEBUFFER, nullptr);
 }
 
 void WebGLRenderingContextBase::deleteProgram(WebGLProgram* program)
@@ -1642,6 +1721,8 @@ void WebGLRenderingContextBase::disable(GCGLenum cap)
         m_scissorEnabled = false;
     if (cap == GraphicsContextGL::RASTERIZER_DISCARD)
         m_rasterizerDiscardEnabled = false;
+    if (cap == GraphicsContextGL::DITHER)
+        m_ditherEnabled = false;
     protect(graphicsContextGL())->disable(cap);
 }
 
@@ -1677,7 +1758,11 @@ void WebGLRenderingContextBase::drawArrays(GCGLenum mode, GCGLint first, GCGLsiz
         return;
 
     willUpdateDrawingBufferContents();
-    clearIfComposited(CallerTypeDrawOrClear);
+    if (!m_framebufferBinding) {
+        if (!ensureDefaultFramebufferSize())
+            return;
+        clearIfComposited(CallerTypeDrawOrClear);
+    }
 
     {
         ScopedInspectorShaderProgramHighlight scopedHighlight { *this };
@@ -1696,7 +1781,11 @@ void WebGLRenderingContextBase::drawElements(GCGLenum mode, GCGLsizei count, GCG
         return;
 
     willUpdateDrawingBufferContents();
-    clearIfComposited(CallerTypeDrawOrClear);
+    if (!m_framebufferBinding) {
+        if (!ensureDefaultFramebufferSize())
+            return;
+        clearIfComposited(CallerTypeDrawOrClear);
+    }
 
     {
         ScopedInspectorShaderProgramHighlight scopedHighlight { *this };
@@ -1712,6 +1801,8 @@ void WebGLRenderingContextBase::enable(GCGLenum cap)
         m_scissorEnabled = true;
     if (cap == GraphicsContextGL::RASTERIZER_DISCARD)
         m_rasterizerDiscardEnabled = true;
+    if (cap == GraphicsContextGL::DITHER)
+        m_ditherEnabled = true;
     protect(graphicsContextGL())->enable(cap);
 }
 
@@ -1968,8 +2059,8 @@ WebGLAny WebGLRenderingContextBase::getParameter(GCGLenum pname)
     case GraphicsContextGL::ALIASED_POINT_SIZE_RANGE:
         return toWebGLAny(getWebGLFloatArrayParameter(pname));
     case GraphicsContextGL::ALPHA_BITS:
-        if (!m_framebufferBinding && !m_attributes.alpha)
-            return 0;
+        if (!m_framebufferBinding)
+            return m_attributes.alpha ? 8 : 0;
         return getIntParameter(pname);
     case GraphicsContextGL::ARRAY_BUFFER_BINDING:
         return toWebGLAny(m_boundArrayBuffer);
@@ -1990,6 +2081,8 @@ WebGLAny WebGLRenderingContextBase::getParameter(GCGLenum pname)
     case GraphicsContextGL::BLEND_SRC_RGB:
         return getUnsignedIntParameter(pname);
     case GraphicsContextGL::BLUE_BITS:
+        if (!m_framebufferBinding)
+            return 8;
         return getIntParameter(pname);
     case GraphicsContextGL::COLOR_CLEAR_VALUE:
         return toWebGLAny(getWebGLFloatArrayParameter(pname));
@@ -2004,8 +2097,8 @@ WebGLAny WebGLRenderingContextBase::getParameter(GCGLenum pname)
     case GraphicsContextGL::CURRENT_PROGRAM:
         return toWebGLAny(m_currentProgram);
     case GraphicsContextGL::DEPTH_BITS:
-        if (!m_framebufferBinding && !m_attributes.depth)
-            return 0;
+        if (!m_framebufferBinding)
+            return m_defaultFramebuffer->depthBits();
         return getIntParameter(pname);
     case GraphicsContextGL::DEPTH_CLEAR_VALUE:
         return getFloatParameter(pname);
@@ -2028,10 +2121,26 @@ WebGLAny WebGLRenderingContextBase::getParameter(GCGLenum pname)
     case GraphicsContextGL::GENERATE_MIPMAP_HINT:
         return getUnsignedIntParameter(pname);
     case GraphicsContextGL::GREEN_BITS:
+        if (!m_framebufferBinding)
+            return 8;
         return getIntParameter(pname);
     case GraphicsContextGL::IMPLEMENTATION_COLOR_READ_FORMAT:
         [[fallthrough]];
     case GraphicsContextGL::IMPLEMENTATION_COLOR_READ_TYPE: {
+        if (isDefaultFramebufferBoundForRead()) {
+            // Match the implementation, which fails the query when the read buffer is NONE.
+            if (m_defaultFramebuffer->readBufferIsNone()) {
+                synthesizeGLError(GraphicsContextGL::INVALID_OPERATION, "getParameter"_s, "read buffer is NONE"_s);
+                return nullptr;
+            }
+            if (pname == GraphicsContextGL::IMPLEMENTATION_COLOR_READ_TYPE)
+                return static_cast<GCGLint>(GraphicsContextGL::UNSIGNED_BYTE);
+#if USE(GLIB)
+            if (!m_attributes.alpha)
+                return static_cast<GCGLint>(GraphicsContextGL::RGB);
+#endif
+            return static_cast<GCGLint>(GraphicsContextGL::RGBA);
+        }
         int value = getIntParameter(pname);
         if (!value) {
             // This indicates the read framebuffer is incomplete and an
@@ -2073,6 +2182,8 @@ WebGLAny WebGLRenderingContextBase::getParameter(GCGLenum pname)
     case GraphicsContextGL::POLYGON_OFFSET_UNITS:
         return getFloatParameter(pname);
     case GraphicsContextGL::RED_BITS:
+        if (!m_framebufferBinding)
+            return 8;
         return getIntParameter(pname);
     case GraphicsContextGL::RENDERBUFFER_BINDING:
         return toWebGLAny(m_renderbufferBinding);
@@ -2081,6 +2192,8 @@ WebGLAny WebGLRenderingContextBase::getParameter(GCGLenum pname)
     case GraphicsContextGL::SAMPLE_ALPHA_TO_COVERAGE:
         return getBooleanParameter(pname);
     case GraphicsContextGL::SAMPLE_BUFFERS:
+        if (!m_framebufferBinding)
+            return m_defaultFramebuffer->sampleCount() ? 1 : 0;
         return getIntParameter(pname);
     case GraphicsContextGL::SAMPLE_COVERAGE:
         return getBooleanParameter(pname);
@@ -2089,6 +2202,8 @@ WebGLAny WebGLRenderingContextBase::getParameter(GCGLenum pname)
     case GraphicsContextGL::SAMPLE_COVERAGE_VALUE:
         return getFloatParameter(pname);
     case GraphicsContextGL::SAMPLES:
+        if (!m_framebufferBinding)
+            return m_defaultFramebuffer->sampleCount();
         return getIntParameter(pname);
     case GraphicsContextGL::SCISSOR_BOX:
         return toWebGLAny(getWebGLIntArrayParameter(pname));
@@ -2111,8 +2226,8 @@ WebGLAny WebGLRenderingContextBase::getParameter(GCGLenum pname)
     case GraphicsContextGL::STENCIL_BACK_WRITEMASK:
         return getUnsignedIntParameter(pname);
     case GraphicsContextGL::STENCIL_BITS:
-        if (!m_framebufferBinding && !m_attributes.stencil)
-            return 0;
+        if (!m_framebufferBinding)
+            return m_defaultFramebuffer->stencilBits();
         return getIntParameter(pname);
     case GraphicsContextGL::STENCIL_CLEAR_VALUE:
         return getIntParameter(pname);
@@ -2236,8 +2351,8 @@ WebGLAny WebGLRenderingContextBase::getParameter(GCGLenum pname)
             GCGLint value = GraphicsContextGL::NONE;
             if (m_framebufferBinding)
                 value = protect(m_framebufferBinding)->getDrawBuffer(pname);
-            else // emulated backbuffer
-                value = m_backDrawBuffer;
+            else if (pname == GraphicsContextGL::DRAW_BUFFER0_EXT && !m_defaultFramebuffer->drawBufferIsNone())
+                value = GraphicsContextGL::BACK;
             return value;
         }
         synthesizeGLError(GraphicsContextGL::INVALID_ENUM, "getParameter"_s, "invalid parameter name"_s);
@@ -2297,7 +2412,7 @@ String WebGLRenderingContextBase::getProgramInfoLog(WebGLProgram& program)
         return { };
     if (!validateWebGLObject("getProgramInfoLog"_s, program))
         return { };
-    return ensureNotNull(protect(graphicsContextGL())->getProgramInfoLog(program.object()));
+    return toNonNullString(protect(graphicsContextGL())->getProgramInfoLog(program.object()));
 }
 
 WebGLAny WebGLRenderingContextBase::getRenderbufferParameter(GCGLenum target, GCGLenum pname)
@@ -2405,7 +2520,7 @@ String WebGLRenderingContextBase::getShaderInfoLog(WebGLShader& shader)
         return { };
     if (!validateWebGLObject("getShaderInfoLog"_s, shader))
         return { };
-    return ensureNotNull(protect(graphicsContextGL())->getShaderInfoLog(shader.object()));
+    return toNonNullString(protect(graphicsContextGL())->getShaderInfoLog(shader.object()));
 }
 
 RefPtr<WebGLShaderPrecisionFormat> WebGLRenderingContextBase::getShaderPrecisionFormat(GCGLenum shaderType, GCGLenum precisionType)
@@ -2927,14 +3042,14 @@ bool WebGLRenderingContextBase::linkProgramWithoutInvalidatingAttribLocations(We
 void WebGLRenderingContextBase::makeXRCompatible(MakeXRCompatiblePromise&& promise)
 {
     // Returning an exception in these two checks is not part of the spec.
-    auto* canvas = htmlCanvas();
+    RefPtr canvas = htmlCanvas();
     if (!canvas) {
         m_attributes.xrCompatible = false;
         promise.reject(Exception { ExceptionCode::InvalidStateError });
         return;
     }
 
-    auto* window = canvas->document().window();
+    RefPtr window = canvas->document().window();
     if (!window) {
         m_attributes.xrCompatible = false;
         promise.reject(Exception { ExceptionCode::InvalidStateError });
@@ -2943,7 +3058,7 @@ void WebGLRenderingContextBase::makeXRCompatible(MakeXRCompatiblePromise&& promi
 
     // 1. If the requesting document’s origin is not allowed to use the "xr-spatial-tracking"
     // permissions policy, resolve promise and return it.
-    if (!PermissionsPolicy::isFeatureEnabled(PermissionsPolicy::Feature::XRSpatialTracking, canvas->document())) {
+    if (!PermissionsPolicy::isFeatureEnabled(PermissionsPolicy::Feature::XRSpatialTracking, protect(canvas->document()).get())) {
         promise.resolve();
         return;
     }
@@ -2951,17 +3066,17 @@ void WebGLRenderingContextBase::makeXRCompatible(MakeXRCompatiblePromise&& promi
     // 2. Let promise be a new Promise.
     // 3. Let context be the target WebGLRenderingContextBase object.
     // 4. Ensure an immersive XR device is selected.
-    auto& xrSystem = NavigatorWebXR::xr(window->navigator());
-    xrSystem.ensureImmersiveXRDeviceIsSelected([this, protectedThis = protect(*this), promise = WTF::move(promise), protectedXrSystem = protect(xrSystem)]() mutable {
+    Ref xrSystem = NavigatorWebXR::xr(protect(window->navigator()).get());
+    xrSystem->ensureImmersiveXRDeviceIsSelected([protectedThis = protect(*this), promise = WTF::move(promise), protectedXrSystem = xrSystem] mutable {
         auto rejectPromiseWithInvalidStateError = makeScopeExit([&]() {
-            m_attributes.xrCompatible = false;
+            protectedThis->m_attributes.xrCompatible = false;
             promise.reject(Exception { ExceptionCode::InvalidStateError });
         });
 
         // 4. Set context’s XR compatible boolean as follows:
         //    If context’s WebGL context lost flag is set
         //      Set context’s XR compatible boolean to false and reject promise with an InvalidStateError.
-        if (isContextLost())
+        if (protectedThis->isContextLost())
             return;
 
         // If the immersive XR device is null
@@ -2974,9 +3089,9 @@ void WebGLRenderingContextBase::makeXRCompatible(MakeXRCompatiblePromise&& promi
         //  Set context’s XR compatible boolean to true and resolve promise.
         // Otherwise: Queue a task on the WebGL task source to perform the following steps:
         // FIXME: add a way to verify that we're using a compatible graphics adapter.
-        if (!m_context->enableRequiredWebXRExtensions())
+        if (!protect(protectedThis->m_context)->enableRequiredWebXRExtensions())
             return;
-        m_attributes.xrCompatible = true;
+        protectedThis->m_attributes.xrCompatible = true;
         promise.resolve();
         rejectPromiseWithInvalidStateError.release();
     });
@@ -3041,12 +3156,12 @@ void WebGLRenderingContextBase::readPixels(GCGLint x, GCGLint y, GCGLsizei width
         synthesizeGLError(GraphicsContextGL::INVALID_VALUE, "readPixels"_s, "no pixels"_s);
         return;
     }
-    ArrayBufferView& pixels = *maybePixels;
+    Ref pixels = *maybePixels;
 
     // ANGLE will validate the readback from the framebuffer according
     // to WebGL's restrictions. At this level, just validate the type
     // of the readback against the typed array's type.
-    if (!validateTypeAndArrayBufferType("readPixels"_s, ArrayBufferViewFunctionType::ReadPixels, type, &pixels))
+    if (!validateTypeAndArrayBufferType("readPixels"_s, ArrayBufferViewFunctionType::ReadPixels, type, pixels.ptr()))
         return;
 
     if (!validateImageFormatAndType("readPixels"_s, format, type))
@@ -3061,12 +3176,19 @@ void WebGLRenderingContextBase::readPixels(GCGLint x, GCGLint y, GCGLsizei width
         synthesizeGLError(GraphicsContextGL::INVALID_VALUE, "readPixels"_s, "invalid dimensions"_s);
         return;
     }
-    if (pixels.byteLength() < packSizes->initialSkipBytes + packSizes->imageBytes) {
+    if (pixels->byteLength() < packSizes->initialSkipBytes + packSizes->imageBytes) {
         synthesizeGLError(GraphicsContextGL::INVALID_OPERATION, "readPixels"_s, "size too large"_s);
         return;
     }
-    clearIfComposited(CallerTypeOther);
-    auto data = pixels.mutableSpan().subspan(packSizes->initialSkipBytes, packSizes->imageBytes);
+    if (!validateDefaultFramebufferRead("readPixels"_s))
+        return;
+    if (isDefaultFramebufferBoundForRead()) {
+        if (!ensureDefaultFramebufferSize())
+            return;
+        clearIfComposited(CallerTypeOther);
+    }
+    auto restoreReadBinding = prepareDefaultFramebufferForReadIfBound(rect);
+    auto data = pixels->mutableSpan().subspan(packSizes->initialSkipBytes, packSizes->imageBytes);
     const bool packReverseRowOrder = false;
     protect(graphicsContextGL())->readPixels(rect, format, type, data, m_packParameters.alignment, m_packParameters.rowLength, packReverseRowOrder);
 }
@@ -3161,7 +3283,7 @@ void WebGLRenderingContextBase::shaderSource(WebGLShader& shader, const String& 
         return;
     if (!validateWebGLObject("shaderSource"_s, shader))
         return;
-    protect(graphicsContextGL())->shaderSource(shader.object(), string.utf8());
+    protect(graphicsContextGL())->shaderSource(shader.object(), makeUTF8CString(string));
     shader.setSource(string);
 }
 
@@ -3226,7 +3348,7 @@ IntRect WebGLRenderingContextBase::getImageDataSize(ImageData* pixels)
 }
 
 #if ENABLE(WEB_CODECS)
-static bool NODELETE isVideoFrameFormatEligibleToCopy(WebCodecsVideoFrame& frame)
+NODELETE static bool isVideoFrameFormatEligibleToCopy(WebCodecsVideoFrame& frame)
 {
 #if PLATFORM(COCOA)
     // FIXME: We should be able to remove the YUV restriction, see https://bugs.webkit.org/show_bug.cgi?id=251234.
@@ -3238,6 +3360,34 @@ static bool NODELETE isVideoFrameFormatEligibleToCopy(WebCodecsVideoFrame& frame
 #endif
 }
 #endif // ENABLE(WEB_CODECS)
+
+namespace {
+// The image contents to upload, together with the premultiplication of the contents. std::nullopt
+// means the contents were decoded for this upload, in which case the image itself states the
+// premultiplication, as image decoders do not necessarily honor the requested one.
+struct TexImageSourceImage {
+    RefPtr<NativeImage> image;
+    std::optional<AlphaPremultiplication> alphaPremultiplication;
+};
+}
+
+// Obtains the image contents to upload. The decoded frame of an image may hold different values than
+// the ones the upload needs, e.g. the alpha may be premultiplied or the color profile may be applied.
+// In such cases decode the encoded data again with the properties the upload needs.
+static TexImageSourceImage nativeImageForTexImageSource(const DrawableImage& drawableImage, bool premultiplyAlpha, bool ignoreGammaAndColorProfile)
+{
+    Ref image = drawableImage.image;
+    auto& descriptor = drawableImage.descriptor;
+
+    // Images without encoded data are backed by image buffers, which hold premultiplied alpha.
+    RefPtr data = image->data();
+    if (!data)
+        return { image->currentNativeImage(descriptor), AlphaPremultiplication::Premultiplied };
+    bool hasAlpha = !image->currentFrameKnownToBeOpaque();
+    if (ignoreGammaAndColorProfile || (hasAlpha && !premultiplyAlpha))
+        return { NativeImage::create(*data, premultiplyAlpha ? AlphaOption::Premultiplied : AlphaOption::NotPremultiplied, ignoreGammaAndColorProfile ? GammaAndColorProfileOption::Ignored : GammaAndColorProfileOption::Applied), std::nullopt };
+    return { image->currentNativeImage(descriptor), std::nullopt };
+}
 
 ExceptionOr<void> WebGLRenderingContextBase::texImageSourceHelper(TexImageFunctionID functionID, GCGLenum target, GCGLint level, GCGLint internalformat, GCGLint border, GCGLenum format, GCGLenum type, GCGLint xoffset, GCGLint yoffset, GCGLint zoffset, const IntRect& inputSourceImageRect, GCGLsizei depth, GCGLint unpackImageHeight, TexImageSource&& source)
 {
@@ -3276,11 +3426,14 @@ ExceptionOr<void> WebGLRenderingContextBase::texImageSource(TexImageFunctionID f
         return { };
 
     // Fallback pure SW path.
-    RefPtr image = BitmapImage::create(buffer->createNativeImageReference());
+    RefPtr image = buffer->createNativeImageReference();
     if (!image)
         return { };
+    // Image buffers hold premultiplied alpha, except when the ImageBitmap was constructed such that
+    // the buffer contents are not premultiplied even though the buffer claims they are.
+    auto sourceAlphaPremultiplication = source.bufferAlphaFormat();
     // The premultiplyAlpha and flipY pixel unpack parameters are ignored for ImageBitmaps.
-    texImageImpl(functionID, target, level, internalformat, xoffset, yoffset, zoffset, format, type, *image, GraphicsContextGL::DOMSource::Image, false, source.premultiplyAlpha(), source.forciblyPremultiplyAlpha(), sourceImageRect, depth, unpackImageHeight);
+    texImageImpl(functionID, target, level, internalformat, xoffset, yoffset, zoffset, format, type, *image, sourceAlphaPremultiplication, false, source.premultiplyAlpha(), sourceImageRect, depth, unpackImageHeight);
     return { };
 }
 
@@ -3362,20 +3515,30 @@ ExceptionOr<void> WebGLRenderingContextBase::texImageSource(TexImageFunctionID f
     if (!validationResult.returnValue())
         return { };
 
-    RefPtr imageForRender = protect(source.cachedImage())->imageForRenderer(protect(source.renderer()).get());
-    if (!imageForRender)
+    auto drawableImage = source.drawableImageForSourceImage(WebGLTexImageSourceSizing { FloatSize(source.width(), source.height()) });
+    if (!drawableImage)
         return { };
+    Ref imageForRender = drawableImage->image;
 
-    if (imageForRender->drawsSVGImage() || imageForRender->orientation() != ImageOrientation::Orientation::None || imageForRender->hasDensityCorrectedSize())
-        imageForRender = drawImageIntoBuffer(*imageForRender, source.width(), source.height(), 1, functionName);
+    TexImageSourceImage sourceImage;
+    if (imageForRender->isSVGImage() || imageForRender->orientation() != ImageOrientation::Orientation::None || imageForRender->hasDensityCorrectedSize()) {
+        // Drawing to an image buffer produces premultiplied alpha.
+        sourceImage = { drawImageIntoBuffer(*drawableImage, source.width(), source.height(), 1, functionName), AlphaPremultiplication::Premultiplied };
+    } else
+        sourceImage = nativeImageForTexImageSource(*drawableImage, m_unpackPremultiplyAlpha, m_unpackColorspaceConversion == GraphicsContextGL::NONE);
 
-    if (!imageForRender || !validateTexFunc(functionID, SourceHTMLImageElement, target, level, internalformat, imageForRender->width(), imageForRender->height(), depth, border, format, type, xoffset, yoffset, zoffset))
+    RefPtr image = sourceImage.image;
+    if (!image) {
+        synthesizeGLError(GraphicsContextGL::INVALID_VALUE, functionName, "bad image data"_s);
+        return { };
+    }
+    if (!validateTexFunc(functionID, SourceHTMLImageElement, target, level, internalformat, image->size().width(), image->size().height(), depth, border, format, type, xoffset, yoffset, zoffset))
         return { };
 
     // Pass along inputSourceImageRect unchanged. HTMLImageElements are unique in that their
-    // size may differ from that of the Image obtained from them (because of devicePixelRatio),
+    // size may differ from that of the image obtained from them (because of devicePixelRatio),
     // so for WebGL 1.0 uploads, defer measuring their rectangle as long as possible.
-    texImageImpl(functionID, target, level, internalformat, xoffset, yoffset, zoffset, format, type, *imageForRender, GraphicsContextGL::DOMSource::Image, m_unpackFlipY, m_unpackPremultiplyAlpha, false, inputSourceImageRect, depth, unpackImageHeight);
+    texImageImpl(functionID, target, level, internalformat, xoffset, yoffset, zoffset, format, type, *image, sourceImage.alphaPremultiplication, m_unpackFlipY, m_unpackPremultiplyAlpha, inputSourceImageRect, depth, unpackImageHeight);
     return { };
 }
 
@@ -3399,13 +3562,105 @@ ExceptionOr<void> WebGLRenderingContextBase::texImageSource(TexImageFunctionID f
 
     if (RefPtr imageData = source.getImageData()) {
         texImageSourceHelper(functionID, target, level, internalformat, border, format, type, xoffset, yoffset, zoffset, sourceImageRect, depth, unpackImageHeight, TexImageSource(imageData.releaseNonNull()));
-    } else if (RefPtr image = source.copiedImage()) {
-        texImageImpl(functionID, target, level, internalformat, xoffset, yoffset, zoffset, format, type, *image, GraphicsContextGL::DOMSource::Canvas, m_unpackFlipY, m_unpackPremultiplyAlpha, false, sourceImageRect, depth, unpackImageHeight);
+    } else if (RefPtr image = source.copyNativeImage()) {
+        texImageImpl(functionID, target, level, internalformat, xoffset, yoffset, zoffset, format, type, *image, AlphaPremultiplication::Premultiplied, m_unpackFlipY, m_unpackPremultiplyAlpha, sourceImageRect, depth, unpackImageHeight);
     }
     return { };
 }
 
+#if ENABLE(VIDEO) || ENABLE(WEB_CODECS)
+// Returns true if texImage2D of a video frame with the combination can use GraphicsContextGL::copyTextureFromVideoFrame().
+// The copy does not take the format, so the combination must be valid for TexImage2D.
+static bool isValidVideoFrameCopyCombination(bool isWebGL2, GCGLenum internalformat, GCGLenum format, GCGLenum type)
+{
+    if (type != GraphicsContextGL::UNSIGNED_BYTE)
+        return false;
+    switch (internalformat) {
+    case GraphicsContextGL::RGB:
+        return format == GraphicsContextGL::RGB;
+    case GraphicsContextGL::RGBA:
+        return format == GraphicsContextGL::RGBA;
+    case GraphicsContextGL::RGB8:
+    case GraphicsContextGL::SRGB8:
+    case GraphicsContextGL::RGB565:
+        return isWebGL2 && format == GraphicsContextGL::RGB;
+    case GraphicsContextGL::RGBA8:
+    case GraphicsContextGL::SRGB8_ALPHA8:
+    case GraphicsContextGL::RGBA4:
+    case GraphicsContextGL::RGB5_A1:
+        return isWebGL2 && format == GraphicsContextGL::RGBA;
+    default:
+        return false;
+    }
+}
+#endif
+
 #if ENABLE(VIDEO)
+// The upload restrictions of GraphicsContextGL::copyTextureFromVideoFrame(). Returns the reason the
+// copy is not tried, or nullopt.
+// FIXME: The current restrictions require that the source rectangle is the whole frame and
+// the format is RGB or RGBA with UNSIGNED_BYTE. It may be lifted in the future.
+std::optional<WebGLRenderingContextBase::VideoUploadDecision> WebGLRenderingContextBase::videoUploadGate(TexImageFunctionID functionID, bool sourceImageRectIsDefault, GCGLint internalformat, GCGLenum format, GCGLenum type) const
+{
+    if (m_videoUploadPathForTesting == VideoUploadPathForTesting::Software) [[unlikely]]
+        return VideoUploadDecision::Forced;
+    if (functionID != TexImageFunctionID::TexImage2D)
+        return VideoUploadDecision::GateFunction;
+    if (!sourceImageRectIsDefault)
+        return VideoUploadDecision::GateSourceRect;
+    if (!isValidVideoFrameCopyCombination(isWebGL2(), internalformat, format, type))
+        return VideoUploadDecision::GateCombination;
+    return std::nullopt;
+}
+
+WebGLRenderingContextBase::VideoUploadStatus WebGLRenderingContextBase::copyVideoFrameToTexture(VideoFrame& videoFrame, WebGLTexture& texture, ASCIILiteral functionName, GCGLenum target, GCGLint level, GCGLint internalformat, GCGLenum type)
+{
+    bool hardwareOnly = m_videoUploadPathForTesting == VideoUploadPathForTesting::Hardware;
+    bool copied = protect(m_context)->copyTextureFromVideoFrame(videoFrame, texture.object(), target, level, internalformat, type, m_unpackFlipY, m_unpackPremultiplyAlpha);
+    m_lastVideoUploadForTesting = { m_lastVideoUploadForTesting.sequence + 1, VideoUploadDecision::Copy, hardwareOnly, copied, ++m_videoCopiesForTesting };
+    if (copied)
+        return VideoUploadStatus::Done;
+    if (hardwareOnly) [[unlikely]] {
+        synthesizeGLError(GraphicsContextGL::INVALID_OPERATION, functionName, "hardware video upload not possible"_s);
+        return VideoUploadStatus::Done;
+    }
+    return VideoUploadStatus::UseSoftwarePath;
+}
+
+WebGLRenderingContextBase::VideoUploadStatus WebGLRenderingContextBase::recordSoftwareVideoUpload(VideoUploadDecision decision, ASCIILiteral functionName)
+{
+    bool hardwareOnly = m_videoUploadPathForTesting == VideoUploadPathForTesting::Hardware;
+    m_lastVideoUploadForTesting = { m_lastVideoUploadForTesting.sequence + 1, decision, hardwareOnly, false, 0 };
+    if (hardwareOnly) [[unlikely]] {
+        synthesizeGLError(GraphicsContextGL::INVALID_OPERATION, functionName, "hardware video upload not possible"_s);
+        return VideoUploadStatus::Done;
+    }
+    return VideoUploadStatus::UseSoftwarePath;
+}
+
+void WebGLRenderingContextBase::setVideoUploadPathForTesting(VideoUploadPathForTesting path)
+{
+    m_videoUploadPathForTesting = path;
+}
+
+std::optional<WebGLRenderingContextBase::VideoUploadRecordForTesting> WebGLRenderingContextBase::lastVideoUploadForTesting()
+{
+    auto& last = m_lastVideoUploadForTesting;
+    if (!last.sequence)
+        return std::nullopt;
+    auto notCopiedPath = last.hardwareOnly ? VideoUploadPathTakenForTesting::None : VideoUploadPathTakenForTesting::Software;
+    VideoUploadRecordForTesting record { last.sequence, notCopiedPath, last.decision, std::nullopt };
+    if (last.decision != VideoUploadDecision::Copy)
+        return record;
+    if (last.copied)
+        record.path = VideoUploadPathTakenForTesting::Hardware;
+    RefPtr context = m_context;
+    auto copy = context ? context->lastVideoUploadForTesting() : std::nullopt;
+    if (copy && copy->sequence == last.copyNumber)
+        record.copy = *copy;
+    return record;
+}
+
 ExceptionOr<void> WebGLRenderingContextBase::texImageSource(TexImageFunctionID functionID, GCGLenum target, GCGLint level, GCGLint internalformat, GCGLint border, GCGLenum format, GCGLenum type, GCGLint xoffset, GCGLint yoffset, GCGLint zoffset, const IntRect& inputSourceImageRect, GCGLsizei depth, GCGLint unpackImageHeight, HTMLVideoElement& source)
 {
     auto functionName = texImageFunctionName(functionID);
@@ -3430,25 +3685,24 @@ ExceptionOr<void> WebGLRenderingContextBase::texImageSource(TexImageFunctionID f
 
     // Go through the fast path doing a GPU-GPU textures copy without a readback to system memory if possible.
     // Otherwise, it will fall back to the normal SW path.
-    // FIXME: The current restrictions require that format shoud be RGB or RGBA,
-    // type should be UNSIGNED_BYTE and level should be 0. It may be lifted in the future.
-    if (functionID == TexImageFunctionID::TexImage2D && sourceImageRectIsDefault && texture
-        && (format == GraphicsContextGL::RGB || format == GraphicsContextGL::RGBA)
-        && type == GraphicsContextGL::UNSIGNED_BYTE
-        && !level) {
-        if (RefPtr player = source.player()) {
-            if (RefPtr videoFrame = player->videoFrameForCurrentTime()) {
-                if (protect(graphicsContextGL())->copyTextureFromVideoFrame(*videoFrame, texture->object(), target, level, internalformat, format, type, m_unpackPremultiplyAlpha, m_unpackFlipY))
-                return { };
-            }
-        }
+    auto decision = videoUploadGate(functionID, sourceImageRectIsDefault, internalformat, format, type);
+    if (!decision) {
+        RefPtr<VideoFrame> videoFrame;
+        if (RefPtr player = source.player())
+            videoFrame = player->videoFrameForCurrentTime();
+        if (!videoFrame)
+            decision = VideoUploadDecision::NoFrame;
+        else if (copyVideoFrameToTexture(*videoFrame, *texture, functionName, target, level, internalformat, type) == VideoUploadStatus::Done)
+            return { };
     }
+    if (decision && recordSoftwareVideoUpload(*decision, functionName) == VideoUploadStatus::Done)
+        return { };
 
     // Fallback pure SW path.
-    RefPtr<Image> image = videoFrameToImage(source, functionName);
+    RefPtr image = videoFrameToNativeImage(source, functionName);
     if (!image)
         return { };
-    texImageImpl(functionID, target, level, internalformat, xoffset, yoffset, zoffset, format, type, *image, GraphicsContextGL::DOMSource::Video, m_unpackFlipY, m_unpackPremultiplyAlpha, false, inputSourceImageRect, depth, unpackImageHeight);
+    texImageImpl(functionID, target, level, internalformat, xoffset, yoffset, zoffset, format, type, *image, AlphaPremultiplication::Premultiplied, m_unpackFlipY, m_unpackPremultiplyAlpha, inputSourceImageRect, depth, unpackImageHeight);
     return { };
 }
 #endif
@@ -3472,10 +3726,10 @@ ExceptionOr<void> WebGLRenderingContextBase::texImageSource(TexImageFunctionID f
     if (!validateTexFunc(functionID, SourceOffscreenCanvas, target, level, internalformat, sourceImageRect.width(), sourceImageRect.height(), depth, border, format, type, xoffset, yoffset, zoffset))
         return { };
 
-    RefPtr image = source.copiedImage();
+    RefPtr image = source.copyNativeImage();
     if (!image)
         return { };
-    texImageImpl(functionID, target, level, internalformat, xoffset, yoffset, zoffset, format, type, *image, GraphicsContextGL::DOMSource::Canvas, m_unpackFlipY, m_unpackPremultiplyAlpha, false, sourceImageRect, depth, unpackImageHeight);
+    texImageImpl(functionID, target, level, internalformat, xoffset, yoffset, zoffset, format, type, *image, AlphaPremultiplication::Premultiplied, m_unpackFlipY, m_unpackPremultiplyAlpha, sourceImageRect, depth, unpackImageHeight);
     return { };
 }
 #endif
@@ -3494,26 +3748,35 @@ ExceptionOr<void> WebGLRenderingContextBase::texImageSource(TexImageFunctionID f
         return { };
     if (!validateTexFunc(functionID, SourceWebCodecsVideoFrame, target, level, internalformat, source.displayWidth(), source.displayHeight(), depth, border, format, type, xoffset, yoffset, zoffset))
         return { };
+    if (!inputSourceImageRect.isValid()) {
+        synthesizeGLError(GraphicsContextGL::INVALID_OPERATION, functionName, "source sub-rectangle specified via pixel unpack parameters is invalid"_s);
+        return { };
+    }
 
-    auto internalFrame = source.internalFrame();
+    RefPtr internalFrame = source.internalFrameForRendering(*protect(scriptExecutionContext()));
+
+    // The texture has the size of the frame once rotated.
+    auto frameSize = internalFrame->rotatedSize();
 
     // Go through the fast path doing a GPU-GPU textures copy without a readback to system memory if possible.
     // Otherwise, it will fall back to the normal SW path.
-    // FIXME: The current restrictions require that format shoud be RGB or RGBA,
-    // type should be UNSIGNED_BYTE and level should be 0. It may be lifted in the future.
-    bool sourceImageRectIsDefault = inputSourceImageRect == sentinelEmptyRect() || inputSourceImageRect == IntRect(0, 0, static_cast<int>(internalFrame->presentationSize().width()), static_cast<int>(internalFrame->presentationSize().height()));
+    bool sourceImageRectIsDefault = inputSourceImageRect == sentinelEmptyRect() || inputSourceImageRect == IntRect(0, 0, frameSize.width(), frameSize.height());
     RefPtr context = m_context;
-    if (isVideoFrameFormatEligibleToCopy(source) && functionID == TexImageFunctionID::TexImage2D && texture && (format == GraphicsContextGL::RGB || format == GraphicsContextGL::RGBA) && sourceImageRectIsDefault && type == GraphicsContextGL::UNSIGNED_BYTE && !level) {
-        if (context->copyTextureFromVideoFrame(*internalFrame, texture->object(), target, level, internalformat, format, type, m_unpackPremultiplyAlpha, m_unpackFlipY))
+    auto decision = videoUploadGate(functionID, sourceImageRectIsDefault, internalformat, format, type);
+    if (!decision && !isVideoFrameFormatEligibleToCopy(source))
+        decision = VideoUploadDecision::GateVideoFrameFormat;
+    if (!decision) {
+        if (copyVideoFrameToTexture(*internalFrame, *texture, functionName, target, level, internalformat, type) == VideoUploadStatus::Done)
             return { };
-    }
+    } else if (recordSoftwareVideoUpload(*decision, functionName) == VideoUploadStatus::Done)
+        return { };
 
     // Fallback pure SW path.
-    auto image = context->videoFrameToImage(*internalFrame);
+    RefPtr image = context->videoFrameToNativeImage(*internalFrame);
     if (!image)
         return { };
 
-    texImageImpl(functionID, target, level, internalformat, xoffset, yoffset, zoffset, format, type, *image, GraphicsContextGL::DOMSource::Video, m_unpackFlipY, m_unpackPremultiplyAlpha, false, inputSourceImageRect, depth, unpackImageHeight);
+    texImageImpl(functionID, target, level, internalformat, xoffset, yoffset, zoffset, format, type, *image, AlphaPremultiplication::Premultiplied, m_unpackFlipY, m_unpackPremultiplyAlpha, inputSourceImageRect, depth, unpackImageHeight);
     return { };
 }
 #endif
@@ -3574,7 +3837,7 @@ void WebGLRenderingContextBase::texImageArrayBufferViewHelper(TexImageFunctionID
     }
 }
 
-void WebGLRenderingContextBase::texImageImpl(TexImageFunctionID functionID, GCGLenum target, GCGLint level, GCGLenum internalformat, GCGLint xoffset, GCGLint yoffset, GCGLint zoffset, GCGLenum format, GCGLenum type, Image& image, GraphicsContextGL::DOMSource domSource, bool flipY, bool premultiplyAlpha, bool ignoreNativeImageAlphaPremultiplication, const IntRect& sourceImageRect, GCGLsizei depth, GCGLint unpackImageHeight)
+void WebGLRenderingContextBase::texImageImpl(TexImageFunctionID functionID, GCGLenum target, GCGLint level, GCGLenum internalformat, GCGLint xoffset, GCGLint yoffset, GCGLint zoffset, GCGLenum format, GCGLenum type, NativeImage& image, std::optional<AlphaPremultiplication> sourceAlphaPremultiplication, bool flipY, bool premultiplyAlpha, const IntRect& sourceImageRect, GCGLsizei depth, GCGLint unpackImageHeight)
 {
     auto functionName = texImageFunctionName(functionID);
     // All calling functions check isContextLost, so a duplicate check is not
@@ -3587,7 +3850,7 @@ void WebGLRenderingContextBase::texImageImpl(TexImageFunctionID functionID, GCGL
 
     IntRect subRect = sourceImageRect;
     if (subRect.isValid() && subRect == sentinelEmptyRect()) {
-        // Recalculate based on the size of the Image.
+        // Recalculate based on the size of the image.
         subRect = texImageSourceSize(image);
     }
 
@@ -3598,9 +3861,9 @@ void WebGLRenderingContextBase::texImageImpl(TexImageFunctionID functionID, GCGL
     // Adjust the source image rectangle if doing a y-flip.
     IntRect adjustedSourceImageRect = subRect;
     if (m_unpackFlipY)
-        adjustedSourceImageRect.setY(image.height() - adjustedSourceImageRect.maxY());
+        adjustedSourceImageRect.setY(image.size().height() - adjustedSourceImageRect.maxY());
 
-    GraphicsContextGLImageExtractor imageExtractor(image, domSource, premultiplyAlpha, m_unpackColorspaceConversion == GraphicsContextGL::NONE, ignoreNativeImageAlphaPremultiplication);
+    GraphicsContextGLImageExtractor imageExtractor(image, sourceAlphaPremultiplication, premultiplyAlpha, format);
     if (!imageExtractor.extractSucceeded()) {
         synthesizeGLError(GraphicsContextGL::INVALID_VALUE, functionName, "bad image data"_s);
         return;
@@ -3617,7 +3880,7 @@ void WebGLRenderingContextBase::texImageImpl(TexImageFunctionID functionID, GCGL
     auto pixels = imagePixelData;
     RefPtr context = m_context;
     if (type != GraphicsContextGL::UNSIGNED_BYTE || sourceDataFormat != GraphicsContextGL::DataFormat::RGBA8 || format != GraphicsContextGL::RGBA || alphaOp != GraphicsContextGL::AlphaOp::DoNothing || flipY || selectingSubRectangle || depth != 1) {
-        if (!context->packImageData(&image, pixels, format, type, flipY, alphaOp, sourceDataFormat, imageExtractor.imageWidth(), imageExtractor.imageHeight(), adjustedSourceImageRect, depth, imageExtractor.imageSourceUnpackAlignment(), unpackImageHeight, data)) {
+        if (!context->packImageData(pixels, format, type, flipY, alphaOp, sourceDataFormat, imageExtractor.imageWidth(), imageExtractor.imageHeight(), adjustedSourceImageRect, depth, imageExtractor.imageSourceUnpackAlignment(), unpackImageHeight, data)) {
             synthesizeGLError(GraphicsContextGL::INVALID_VALUE, functionName, "packImage error"_s);
             return;
         }
@@ -3694,7 +3957,7 @@ bool WebGLRenderingContextBase::validateReadPixelsDimensions(GCGLint width, GCGL
         synthesizeGLError(GraphicsContextGL::INVALID_OPERATION, "readPixels"_s, "invalid pack parameters"_s);
         return false;
     }
-    auto skipAndWidth = Checked<GCGLint> { m_packParameters.skipPixels } + width;
+    auto skipAndWidth = Checked<GCGLint, RecordOverflow> { m_packParameters.skipPixels } + width;
     if (skipAndWidth.hasOverflowed() || skipAndWidth > dataStoreWidth) {
         synthesizeGLError(GraphicsContextGL::INVALID_OPERATION, "readPixels"_s, "invalid pack parameters"_s);
         return false;
@@ -3822,9 +4085,124 @@ ExceptionOr<void> WebGLRenderingContextBase::texSubImage2D(GCGLenum target, GCGL
     return texImageSourceHelper(TexImageFunctionID::TexSubImage2D, target, level, 0, 0, format, type, xoffset, yoffset, 0, sentinelEmptyRect(), 1, 0, WTF::move(*source));
 }
 
-ExceptionOr<void> WebGLRenderingContextBase::texElementImage2D(GCGLenum, GCGLenum, std::optional<CanvasElementImageSource>, std::optional<WebGLCopyElementImageConfig>)
+ExceptionOr<void> WebGLRenderingContextBase::texElementSnapshot2D(GCGLenum target, GCGLint level, GCGLint xoffset, GCGLint yoffset, const CanvasElementSnapshot& snapshot, std::optional<WebGLCopyElementImageConfig> config)
 {
-    return Exception { ExceptionCode::InvalidStateError };
+    auto snapshotRect = FloatRect { { }, snapshot.size };
+    auto srcRect = snapshotRect;
+
+    if (config) {
+        bool hasSourceMembers[] = { !!config->sx, !!config->sy, !!config->swidth, !!config->sheight };
+        bool hasAnySourceMember = hasSourceMembers[0] || hasSourceMembers[1] || hasSourceMembers[2] || hasSourceMembers[3];
+        bool hasAllSourceMembers = hasSourceMembers[0] && hasSourceMembers[1] && hasSourceMembers[2] && hasSourceMembers[3];
+
+        // Specs: If only some of the config members are supplied, generates an INVALID_VALUE error.
+        if (hasAnySourceMember && !hasAllSourceMembers) {
+            synthesizeGLError(GraphicsContextGL::INVALID_VALUE, "texElementSubImage2D"_s, "sx, sy, swidth and sheight must be all specified or all omitted"_s);
+            return { };
+        }
+
+        // Specs: If any supplied numeric member of config is negative, generates an INVALID_VALUE error.
+        if (config->sx.value_or(0) < 0 || config->sy.value_or(0) < 0 || config->swidth.value_or(0) < 0 || config->sheight.value_or(0) < 0 || config->width.value_or(0) < 0 || config->height.value_or(0) < 0) {
+            synthesizeGLError(GraphicsContextGL::INVALID_VALUE, "texElementSubImage2D"_s, "config members must not be negative"_s);
+            return { };
+        }
+
+        // Specs: If config.sx, config.sy, config.swidth, and config.sheight are all supplied, they
+        // define the source rectangle of the element image snapshot to render, in CSS pixels.
+        if (hasAllSourceMembers) {
+            srcRect = {
+                *config->sx,
+                *config->sy,
+                *config->swidth,
+                *config->sheight
+            };
+        }
+    }
+
+    if (!std::isfinite(srcRect.x()) || !std::isfinite(srcRect.y()) || !std::isfinite(srcRect.width()) || !std::isfinite(srcRect.height())) {
+        synthesizeGLError(GraphicsContextGL::INVALID_VALUE, "texElementSnapshot2D"_s, "source rectangle is not finite"_s);
+        return { };
+    }
+
+    auto normalizedSrcRect = normalizeRect(intersection(srcRect, snapshotRect));
+    if (normalizedSrcRect.isEmpty()) {
+        synthesizeGLError(GraphicsContextGL::INVALID_VALUE, "texElementSnapshot2D"_s, "source rectangle is empty"_s);
+        return { };
+    }
+
+    auto dstSize = expandedIntSize(normalizedSrcRect.size());
+
+    if (config) {
+        // Specs: If only one of config.width and config.height is supplied, generates an INVALID_VALUE error.
+        if (!config->width != !config->height) {
+            synthesizeGLError(GraphicsContextGL::INVALID_VALUE, "texElementSubImage2D"_s, "width and height must be both specified or both omitted"_s);
+            return { };
+        }
+
+        if (config->width)
+            dstSize = { *config->width, *config->height };
+    }
+
+    if (dstSize.isEmpty()) {
+        synthesizeGLError(GraphicsContextGL::INVALID_VALUE, "texElementSubImage2D"_s, "width or height <= 0"_s);
+        return { };
+    }
+
+    auto texture = validateTexImageBinding(TexImageFunctionID::TexSubImage2D, target);
+    if (!texture)
+        return { };
+    if (!validateTexFunc(TexImageFunctionID::TexSubImage2D, SourceElementImage, target, level, 0, dstSize.width(), dstSize.height(), 1, 0, GraphicsContextGL::RGBA, GraphicsContextGL::UNSIGNED_BYTE, xoffset, yoffset, 0))
+        return { };
+
+    // FIXME: Handle drawable element with HDR contents.
+    RefPtr buffer = ImageBuffer::create(dstSize, RenderingMode::Unaccelerated, RenderingPurpose::Unspecified, 1, ColorSpace::SRGB(), PixelFormat::BGRA8);
+    if (!buffer) {
+        synthesizeGLError(GraphicsContextGL::INVALID_VALUE, "texElementSubImage2D"_s, "bad drawable element data"_s);
+        return { };
+    }
+
+    {
+        auto& context = buffer->context();
+        auto scale = dstSize / normalizedSrcRect.size();
+        context.translate(-toFloatSize(normalizedSrcRect.location()) * scale);
+        context.scale(scale);
+        context.drawDisplayList(snapshot.displayList);
+    }
+
+    RefPtr image = buffer->createNativeImageReference();
+    if (!image) {
+        synthesizeGLError(GraphicsContextGL::INVALID_VALUE, "texElementSubImage2D"_s, "bad image data"_s);
+        return { };
+    }
+
+    // Specs: UNPACK_ pixel store parameters should be ignored by this function.
+    texImageImpl(TexImageFunctionID::TexSubImage2D, target, level, 0, xoffset, yoffset, 0, GraphicsContextGL::RGBA, GraphicsContextGL::UNSIGNED_BYTE, *image, AlphaPremultiplication::Premultiplied, false, false, sentinelEmptyRect(), 1, 0);
+    return { };
+}
+
+ExceptionOr<void> WebGLRenderingContextBase::texElementSubImage2D(GCGLenum target, GCGLint level, GCGLint xoffset, GCGLint yoffset, std::optional<CanvasElementImageSource> source, std::optional<WebGLCopyElementImageConfig> config)
+{
+    if (isContextLost())
+        return { };
+
+    if (!source) {
+        synthesizeGLError(GraphicsContextGL::INVALID_VALUE, "texElementSubImage2D"_s, "source is null"_s);
+        return { };
+    }
+
+    return WTF::switchOn(*source,
+        [&](Ref<Element>& element) -> ExceptionOr<void> {
+            if (RefPtr canvasElement = dynamicDowncast<HTMLCanvasElement>(canvasBase())) {
+                if (auto snapshot = canvasElement->canvasDrawableSnapshot(element))
+                    return texElementSnapshot2D(target, level, xoffset, yoffset, *snapshot, config);
+            }
+            synthesizeGLError(GraphicsContextGL::INVALID_OPERATION, "texElementSubImage2D"_s, "element is not a direct child of the drawable canvas"_s);
+            return { };
+        },
+        [&](Ref<CanvasElementImage>& elementImage) -> ExceptionOr<void> {
+            return texElementSnapshot2D(target, level, xoffset, yoffset, elementImage->snapshot(), config);
+        }
+    );
 }
 
 bool WebGLRenderingContextBase::validateTypeAndArrayBufferType(ASCIILiteral functionName, ArrayBufferViewFunctionType functionType, GCGLenum type, ArrayBufferView* pixels)
@@ -3980,6 +4358,7 @@ bool WebGLRenderingContextBase::validateTexFuncParameters(TexImageFunctionID fun
     // temporary data based on this combination, so it must be legal.
     if (sourceType == SourceHTMLImageElement
         || sourceType == SourceHTMLCanvasElement
+        || sourceType == SourceElementImage
         || sourceType == SourceImageData
         || sourceType == SourceImageBitmap
 #if ENABLE(VIDEO)
@@ -4050,18 +4429,18 @@ bool WebGLRenderingContextBase::validateTexImageSourceFormatAndType(TexImageFunc
     else
         addExtensionSupportedFormatsAndTypesWebGL2();
 
-    if (m_supportedTexImageSourceInternalFormats.isValidValue(internalformat) && !m_supportedTexImageSourceInternalFormats.contains(internalformat)) {
+    if (internalformat && !m_supportedTexImageSourceInternalFormats.contains(internalformat)) {
         if (functionType == TexImageFunctionType::TexImage)
             synthesizeGLError(GraphicsContextGL::INVALID_VALUE, functionName, "invalid internalformat"_s);
         else
             synthesizeGLError(GraphicsContextGL::INVALID_ENUM, functionName, "invalid internalformat"_s);
         return false;
     }
-    if (!m_supportedTexImageSourceFormats.isValidValue(format) || !m_supportedTexImageSourceFormats.contains(format)) {
+    if (!m_supportedTexImageSourceFormats.contains(format)) {
         synthesizeGLError(GraphicsContextGL::INVALID_ENUM, functionName, "invalid format"_s);
         return false;
     }
-    if (!m_supportedTexImageSourceTypes.isValidValue(type) || !m_supportedTexImageSourceTypes.contains(type)) {
+    if (!m_supportedTexImageSourceTypes.contains(type)) {
         synthesizeGLError(GraphicsContextGL::INVALID_ENUM, functionName, "invalid type"_s);
         return false;
     }
@@ -4198,7 +4577,14 @@ void WebGLRenderingContextBase::copyTexImage2D(GCGLenum target, GCGLint level, G
     auto tex = validateTexture2DBinding("copyTexImage2D"_s, target);
     if (!tex)
         return;
-    clearIfComposited(CallerTypeOther);
+    if (!validateDefaultFramebufferRead("copyTexImage2D"_s))
+        return;
+    if (isDefaultFramebufferBoundForRead()) {
+        if (!ensureDefaultFramebufferSize())
+            return;
+        clearIfComposited(CallerTypeOther);
+    }
+    auto restoreReadBinding = prepareDefaultFramebufferForReadIfBound(IntRect { x, y, width, height });
     protect(graphicsContextGL())->copyTexImage2D(target, level, internalFormat, x, y, width, height, border);
 }
 
@@ -4215,27 +4601,27 @@ ExceptionOr<void> WebGLRenderingContextBase::texImage2D(GCGLenum target, GCGLint
     return texImageSourceHelper(TexImageFunctionID::TexImage2D, target, level, internalformat, 0, format, type, 0, 0, 0, sentinelEmptyRect(), 1, 0, WTF::move(*source));
 }
 
-RefPtr<Image> WebGLRenderingContextBase::drawImageIntoBuffer(Image& image, int width, int height, int deviceScaleFactor, ASCIILiteral functionName)
+RefPtr<NativeImage> WebGLRenderingContextBase::drawImageIntoBuffer(const DrawableImage& drawableImage, int width, int height, int deviceScaleFactor, ASCIILiteral functionName)
 {
     IntSize size(width, height);
     size.scale(deviceScaleFactor);
-    RefPtr buf = m_generatedImageCache.imageBuffer(size, DestinationColorSpace::SRGB());
+    RefPtr buf = m_generatedImageCache.imageBuffer(size, ColorSpace::SRGB());
     if (!buf) {
         synthesizeGLError(GraphicsContextGL::OUT_OF_MEMORY, functionName, "out of memory"_s);
         return nullptr;
     }
 
-    FloatRect srcRect(FloatPoint(), image.size());
+    FloatRect srcRect(FloatPoint(), drawableImage.descriptor.concreteObjectSize.size());
     FloatRect destRect(FloatPoint(), size);
-    buf->context().drawImage(image, destRect, srcRect);
+    protect(drawableImage.image)->draw(buf->context(), drawableImage.descriptor, destRect, srcRect);
     // FIXME: createNativeImageReference() does not make sense for GPUP.
     // Instead, should fix by GPUP side upload.
-    return BitmapImage::create(buf->createNativeImageReference());
+    return buf->createNativeImageReference();
 }
 
 #if ENABLE(VIDEO)
 
-RefPtr<Image> WebGLRenderingContextBase::videoFrameToImage(HTMLVideoElement& video, ASCIILiteral functionName)
+RefPtr<NativeImage> WebGLRenderingContextBase::videoFrameToNativeImage(HTMLVideoElement& video, ASCIILiteral functionName)
 {
     RefPtr<ImageBuffer> imageBuffer;
     // FIXME: When texImage2D is passed an HTMLVideoElement, implementations
@@ -4274,7 +4660,7 @@ RefPtr<Image> WebGLRenderingContextBase::videoFrameToImage(HTMLVideoElement& vid
         IntSize videoSize { static_cast<int>(video.videoWidth()), static_cast<int>(video.videoHeight()) };
         auto colorSpace = video.colorSpace();
         if (!colorSpace)
-            colorSpace = DestinationColorSpace::SRGB();
+            colorSpace = ColorSpace::SRGB();
         imageBuffer = m_generatedImageCache.imageBuffer(videoSize, *colorSpace);
         if (!imageBuffer) {
             synthesizeGLError(GraphicsContextGL::OUT_OF_MEMORY, functionName, "out of memory"_s);
@@ -4282,7 +4668,7 @@ RefPtr<Image> WebGLRenderingContextBase::videoFrameToImage(HTMLVideoElement& vid
         }
         video.paintCurrentFrameInContext(imageBuffer->context(), { { }, videoSize });
     }
-    RefPtr<Image> image = BitmapImage::create(imageBuffer->createNativeImageReference());
+    RefPtr image = imageBuffer->createNativeImageReference();
     if (!image) {
         synthesizeGLError(GraphicsContextGL::OUT_OF_MEMORY, functionName, "out of memory"_s);
         return nullptr;
@@ -4772,6 +5158,22 @@ RefPtr<GraphicsLayerContentsDisplayDelegate> WebGLRenderingContextBase::layerCon
     return protect(graphicsContextGL())->layerContentsDisplayDelegate();
 }
 
+#if ENABLE(OFFSCREEN_CANVAS) && USE(COORDINATED_GRAPHICS) && !USE(TEXTURE_MAPPER)
+bool WebGLRenderingContextBase::commitToPlaceholder(PlaceholderRenderingContextSource& source, const std::optional<IntRect>&)
+{
+    // Hand the display buffer from prepareForDisplay() to the placeholder layer as-is (zero-copy).
+    RefPtr delegate = layerContentsDisplayDelegate();
+    if (!delegate || !source.acceptsDisplayBuffer())
+        return false;
+    // Only a dma-buf stays valid when the context goes away while the compositor still shows the buffer.
+    auto buffer = delegate->takeDisplayBuffer();
+    if (!buffer || buffer->type() != CoordinatedPlatformLayerBuffer::Type::DMABuf)
+        return false;
+    Ref canvas = canvasBase();
+    return source.setPlaceholderDisplayBuffer(WTF::move(buffer), clampedCanvasSize(), canvas->originClean(), isOpaque(), std::nullopt);
+}
+#endif
+
 WeakPtr<WebGLRenderingContextBase> WebGLRenderingContextBase::createRefForContextObject()
 {
     return m_contextObjectWeakPtrFactory.createWeakPtr(*this);
@@ -5040,6 +5442,34 @@ WebGLFramebuffer* WebGLRenderingContextBase::getFramebufferBinding(GCGLenum targ
     if (target == GraphicsContextGL::FRAMEBUFFER)
         return m_framebufferBinding.get();
     return nullptr;
+}
+
+std::optional<ScopedWebGLRestoreFramebuffer> WebGLRenderingContextBase::prepareDefaultFramebufferForReadIfBound(std::optional<IntRect> rect)
+{
+    if (!isDefaultFramebufferBoundForRead())
+        return std::nullopt;
+    return m_defaultFramebuffer->prepareForReadWhenBound(rect);
+}
+
+bool WebGLRenderingContextBase::validateDefaultFramebufferRead(ASCIILiteral functionName)
+{
+    // Reads of the default framebuffer must fail when the application set its READ_BUFFER to NONE.
+    // The error is synthesized here instead of being left to the driver, since the implementation
+    // may redirect the read to the resolved contents of a multisampled default framebuffer.
+    if (isDefaultFramebufferBoundForRead() && m_defaultFramebuffer->readBufferIsNone()) {
+        synthesizeGLError(GraphicsContextGL::INVALID_OPERATION, functionName, "read buffer is NONE"_s);
+        return false;
+    }
+    return true;
+}
+
+void WebGLRenderingContextBase::rebindFramebuffers()
+{
+    RefPtr gl = graphicsContextGL();
+    if (!gl)
+        return;
+    auto defaultFBO = m_defaultFramebuffer ? m_defaultFramebuffer->object() : 0;
+    gl->bindFramebuffer(GraphicsContextGL::FRAMEBUFFER, m_framebufferBinding ? m_framebufferBinding->object() : defaultFBO);
 }
 
 bool WebGLRenderingContextBase::validateFramebufferFuncParameters(ASCIILiteral functionName, GCGLenum target, GCGLenum attachment)
@@ -5337,9 +5767,9 @@ void WebGLRenderingContextBase::maybeRestoreContext()
         return;
 
     if (auto context = graphicsClient->createGraphicsContextGL(resolveGraphicsContextGLAttributes(m_creationAttributes, isWebGL2(), *scriptExecutionContext))) {
-        initializeNewContext(context.releaseNonNull());
+        bool initialized = initializeNewContext(context.releaseNonNull());
         updateMemoryCost();
-        if (!m_context->isContextLost()) {
+        if (initialized) {
             // Context lost state is reset only here: context creation succeeded
             // and initialization calls did not observe context loss. This means
             // that initialization itself cannot use any public function code
@@ -5380,7 +5810,7 @@ WebGLRenderingContextBase::LRUImageBufferCache::LRUImageBufferCache(int capacity
 {
 }
 
-RefPtr<ImageBuffer> WebGLRenderingContextBase::LRUImageBufferCache::imageBuffer(const IntSize& size, DestinationColorSpace colorSpace, CompositeOperator fillOperator)
+RefPtr<ImageBuffer> WebGLRenderingContextBase::LRUImageBufferCache::imageBuffer(const IntSize& size, ColorSpace colorSpace, CompositeOperator fillOperator)
 {
     size_t i;
     for (i = 0; i < m_buffers.size(); ++i) {
@@ -5435,6 +5865,8 @@ IntSize WebGLRenderingContextBase::clampedCanvasSize()
     auto canvasSize = canvasBase().size();
     int maxDim = std::min(m_maxTextureSize, m_maxRenderbufferSize);
     canvasSize.clampToMaximumSize({ maxDim, maxDim });
+    // The compositor buffers may have a smaller limit than the GL objects.
+    canvasSize.clampToMaximumSize({ m_maxDrawingBufferSize[0], m_maxDrawingBufferSize[1] });
     return canvasSize.constrainedBetween({ 1, 1 }, { m_maxViewportDims[0], m_maxViewportDims[1] });
 }
 
@@ -5458,12 +5890,6 @@ GCGLint WebGLRenderingContextBase::maxColorAttachments()
     if (!m_maxColorAttachments)
         m_maxColorAttachments = protect(graphicsContextGL())->getInteger(GraphicsContextGL::MAX_COLOR_ATTACHMENTS_EXT);
     return m_maxColorAttachments;
-}
-
-void WebGLRenderingContextBase::setBackDrawBuffer(GCGLenum buf)
-{
-    ASSERT(buf == GraphicsContextGL::NONE || buf == GraphicsContextGL::BACK);
-    m_backDrawBuffer = buf;
 }
 
 void WebGLRenderingContextBase::setFramebuffer(const AbstractLocker&, GCGLenum target, WebGLFramebuffer* buffer)
@@ -5495,7 +5921,11 @@ void WebGLRenderingContextBase::drawArraysInstanced(GCGLenum mode, GCGLint first
         return;
 
     willUpdateDrawingBufferContents();
-    clearIfComposited(CallerTypeDrawOrClear);
+    if (!m_framebufferBinding) {
+        if (!ensureDefaultFramebufferSize())
+            return;
+        clearIfComposited(CallerTypeDrawOrClear);
+    }
 
     {
         ScopedInspectorShaderProgramHighlight scopedHighlight { *this };
@@ -5515,7 +5945,11 @@ void WebGLRenderingContextBase::drawElementsInstanced(GCGLenum mode, GCGLsizei c
         return;
 
     willUpdateDrawingBufferContents();
-    clearIfComposited(CallerTypeDrawOrClear);
+    if (!m_framebufferBinding) {
+        if (!ensureDefaultFramebufferSize())
+            return;
+        clearIfComposited(CallerTypeDrawOrClear);
+    }
 
     {
         ScopedInspectorShaderProgramHighlight scopedHighlight { *this };
@@ -5606,6 +6040,10 @@ void WebGLRenderingContextBase::loseExtensions(LostContextMode mode)
 
 void WebGLRenderingContextBase::forceContextLost()
 {
+    // The context may already be lost, e.g. when the default framebuffer allocation failed
+    // before GraphicsContextGL reported the loss.
+    if (isContextLost())
+        return;
     forceLostContext(WebGLRenderingContextBase::RealLostContext);
 }
 
@@ -5649,7 +6087,7 @@ static ASCIILiteral debugMessageSeverityToString(GCGLenum severity)
     }
 }
 
-void WebGLRenderingContextBase::addDebugMessage(GCGLenum type, GCGLenum id, GCGLenum severity, const CString& message)
+void WebGLRenderingContextBase::addDebugMessage(GCGLenum type, GCGLenum id, GCGLenum severity, std::span<const char8_t> message)
 {
     if (!shouldPrintToConsole())
         return;
@@ -5663,9 +6101,9 @@ void WebGLRenderingContextBase::addDebugMessage(GCGLenum type, GCGLenum id, GCGL
 
     if (type == GraphicsContextGL::DEBUG_TYPE_ERROR) {
         level = MessageLevel::Error;
-        formattedMessage = makeString("WebGL: "_s, errorCodeToString(glEnumToErrorCode(id)), ": "_s, String::fromUTF8(message.span()));
+        formattedMessage = makeString("WebGL: "_s, errorCodeToString(GraphicsContextGL::enumToErrorCode(id)), ": "_s, message);
     } else
-        formattedMessage = makeString("WebGL debug message: type:"_s, debugMessageTypeToString(type), ", id:"_s, id, " severity: "_s, debugMessageSeverityToString(severity), ": "_s, String::fromUTF8(message.span()));
+        formattedMessage = makeString("WebGL debug message: type:"_s, debugMessageTypeToString(type), ", id:"_s, id, " severity: "_s, debugMessageSeverityToString(severity), ": "_s, message);
 
     auto consoleMessage = makeUnique<Inspector::ConsoleMessage>(MessageSource::Rendering, MessageType::Log, level, WTF::move(formattedMessage));
     scriptExecutionContext->addConsoleMessage(WTF::move(consoleMessage));
@@ -5735,7 +6173,10 @@ void WebGLRenderingContextBase::prepareForDisplay()
     if (!m_context || !m_compositingResultsNeedUpdating)
         return;
 
-    clearIfComposited(CallerTypeOther);
+    if (ensureDefaultFramebufferSize()) {
+        clearIfComposited(CallerTypeOther);
+        m_defaultFramebuffer->resolveColorIntoResult();
+    }
     protect(graphicsContextGL())->prepareForDisplay();
     m_defaultFramebuffer->markAllUnpreservedBuffersDirty();
 
@@ -5782,7 +6223,7 @@ void WebGLRenderingContextBase::updateMemoryCost() const
     newMemoryCost += m_readDisplayBuffer.memoryCost();
     newMemoryCost += m_readDrawingBuffer.memoryCost();
     if (!isContextLost()) {
-        size_t area = m_defaultFramebuffer->size().unclampedArea();
+        size_t area = m_defaultFramebuffer->allocatedSize().unclampedArea();
         size_t bytesPerSample = 4;
         if (m_attributes.depth)
             bytesPerSample += 4;

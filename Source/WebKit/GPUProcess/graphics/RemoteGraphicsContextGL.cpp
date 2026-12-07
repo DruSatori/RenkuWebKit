@@ -140,7 +140,7 @@ void RemoteGraphicsContextGL::workQueueInitialize(WebCore::GraphicsContextGLAttr
         auto requestableExtensions = context->requestableExtensions();
         m_estimatedMemoryCost = estimatedMemoryCostForIPC(*context);
         RemoteGraphicsContextGLInitializationState initializationState {
-            .attributes = context->contextAttributes(),
+            .attributes = contextAttributes,
             .knownActiveExtensions = knownActiveExtensions.toRaw(),
             .requestableExtensions = requestableExtensions.toRaw(),
             .estimatedMemoryCost = m_estimatedMemoryCost,
@@ -150,8 +150,11 @@ void RemoteGraphicsContextGL::workQueueInitialize(WebCore::GraphicsContextGLAttr
             .maxCubeMapTextureSize = context->maxCubeMapTextureSize(),
             .maxRenderbufferSize = context->maxRenderbufferSize(),
             .maxViewportDims = context->maxViewportDims(),
+            .maxDrawingBufferSize = context->maxDrawingBufferSize(),
         };
-        if (contextAttributes.isWebGL2 || contextAttributes.antialias)
+        // MAX_SAMPLES is core in ES3 and otherwise comes from GL_ANGLE_framebuffer_multisample.
+        // Querying it without either would just add INVALID_ENUM to the error queue.
+        if (contextAttributes.isWebGL2 || knownActiveExtensions.contains(GCGLExtension::ANGLE_framebuffer_multisample))
             initializationState.maxSamples = context->maxSamples();
         if (contextAttributes.isWebGL2) {
             initializationState.maxTransformFeedbackSeparateAttribs = context->maxTransformFeedbackSeparateAttribs();
@@ -182,6 +185,7 @@ void RemoteGraphicsContextGL::didReceiveInvalidMessage(IPC::StreamServerConnecti
 {
     RefPtr gpuConnectionToWebProcess = m_gpuConnectionToWebProcess.get();
     uint64_t webProcessID = gpuConnectionToWebProcess ? gpuConnectionToWebProcess->webProcessIdentifier().toUInt64() : 0;
+    UNUSED_VARIABLE(webProcessID);
     RELEASE_LOG_FAULT_WITH_PAYLOAD(IPC, "Received an invalid message %s from WebContent process %" PRIu64 ", requesting for it to be terminated.", description(messageName), webProcessID);
     callOnMainRunLoop([weakGPUConnectionToWebProcess = m_gpuConnectionToWebProcess, messageName] {
         if (RefPtr gpuConnectionToWebProcess = weakGPUConnectionToWebProcess.get())
@@ -195,7 +199,7 @@ void RemoteGraphicsContextGL::forceContextLost()
     send(Messages::RemoteGraphicsContextGLProxy::WasLost());
 }
 
-void RemoteGraphicsContextGL::addDebugMessage(GCGLenum type, GCGLenum id, GCGLenum severity, const CString& message)
+void RemoteGraphicsContextGL::addDebugMessage(GCGLenum type, GCGLenum id, GCGLenum severity, std::span<const char8_t> message)
 {
     assertIsCurrent(workQueue());
     send(Messages::RemoteGraphicsContextGLProxy::addDebugMessage(type, id, severity, message));
@@ -273,12 +277,14 @@ void RemoteGraphicsContextGL::copyNativeImage(WebCore::GraphicsContextGL::Surfac
 }
 
 #if ENABLE(MEDIA_STREAM) || ENABLE(WEB_CODECS)
-void RemoteGraphicsContextGL::surfaceBufferToVideoFrame(WebCore::GraphicsContextGL::SurfaceBuffer buffer, CompletionHandler<void(std::optional<WebKit::RemoteVideoFrameProxy::Properties>&&)>&& completionHandler)
+void RemoteGraphicsContextGL::surfaceBufferToVideoFrame(WebCore::GraphicsContextGL::SurfaceBuffer buffer, WebKit::RemoteVideoFrameReference reference, CompletionHandler<void(std::optional<WebKit::RemoteVideoFrameProxy::Properties>&&)>&& completionHandler)
 {
     assertIsCurrent(workQueue());
     std::optional<WebKit::RemoteVideoFrameProxy::Properties> result;
-    if (auto videoFrame = protect(m_context)->surfaceBufferToVideoFrame(buffer))
-        result = m_videoFrameObjectHeap->add(videoFrame.releaseNonNull());
+    if (RefPtr videoFrame = protect(m_context)->surfaceBufferToVideoFrame(buffer)) {
+        result = RemoteVideoFrameProxy::properties(*videoFrame);
+        m_videoFrameObjectHeap->add(reference, videoFrame.releaseNonNull());
+    }
     completionHandler(WTF::move(result));
 }
 #endif
@@ -294,7 +300,7 @@ bool RemoteGraphicsContextGL::webXREnabled() const
 bool RemoteGraphicsContextGL::webXRPromptAccepted() const
 {
 #if ENABLE(WEBXR) && PLATFORM(COCOA) && !PLATFORM(IOS_FAMILY_SIMULATOR)
-    auto currentAcceptedValue = GPUProcess::singleton().immersiveModeProcessIdentity();
+    auto currentAcceptedValue = protect(GPUProcess::singleton())->immersiveModeProcessIdentity();
     return currentAcceptedValue && m_sharedResourceCache->resourceOwner() == *currentAcceptedValue;
 #else
     return webXREnabled();
@@ -503,7 +509,7 @@ void RemoteGraphicsContextGL::framebufferDiscard(uint32_t target, std::span<cons
 
 #endif
 
-void RemoteGraphicsContextGL::setDrawingBufferColorSpace(WebCore::DestinationColorSpace&& colorSpace)
+void RemoteGraphicsContextGL::setDrawingBufferColorSpace(WebCore::ColorSpace&& colorSpace)
 {
     assertIsCurrent(workQueue());
     protect(m_context)->setDrawingBufferColorSpace(colorSpace);

@@ -2,30 +2,25 @@
  * Copyright (C) 2018 Igalia S.L.
  *
  * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions are
- * met:
+ * modification, are permitted provided that the following conditions
+ * are met:
+ * 1. Redistributions of source code must retain the above copyright
+ *    notice, this list of conditions and the following disclaimer.
+ * 2. Redistributions in binary form must reproduce the above copyright
+ *    notice, this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
  *
- *     * Redistributions of source code must retain the above copyright
- * notice, this list of conditions and the following disclaimer.
- *     * Redistributions in binary form must reproduce the above
- * copyright notice, this list of conditions and the following disclaimer
- * in the documentation and/or other materials provided with the
- * distribution.
- *     * Neither the name of Google Inc. nor the names of its
- * contributors may be used to endorse or promote products derived from
- * this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
- * "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
- * LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
- * A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
- * OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
- * SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
- * LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
- * DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
- * THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * THIS SOFTWARE IS PROVIDED BY APPLE INC. AND ITS CONTRIBUTORS ``AS IS''
+ * AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO,
+ * THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
+ * PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL APPLE INC. OR ITS CONTRIBUTORS
+ * BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+ * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+ * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+ * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+ * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+ * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF
+ * THE POSSIBILITY OF SUCH DAMAGE.
  */
 
 #include "config.h"
@@ -66,7 +61,7 @@ LayoutUnit GridBaselineAlignment::ascentForGridItem(const RenderBox& gridItem, S
     auto baseline = 0_lu;
     if (alignmentContextType == Style::GridTrackSizingDirection::Rows) {
         auto alignmentContextDirection = [&] {
-            return gridStyle->writingMode().isHorizontal() ? LineDirection::Horizontal : LineDirection::Vertical;
+            return gridStyle->writingMode().isHorizontal() ? BoxAxis::Horizontal : BoxAxis::Vertical;
         };
 
         if (!isParallelToAlignmentAxisForGridItem(gridItem, alignmentContextType)) {
@@ -93,7 +88,7 @@ LayoutUnit GridBaselineAlignment::ascentForGridItem(const RenderBox& gridItem, S
                 return m_writingMode.isBlockFlipped() ? gridItemMargin + gridItem.borderBoxSize().width().toInt() : gridItemMargin;
             auto gridWritingMode = gridStyle->writingMode();
             return gridItemMargin + BaselineAlignment::synthesizedBaseline(gridItem, BaselineAlignment::dominantBaseline(gridWritingMode),
-                gridWritingMode, LineDirection::Horizontal, BaselineSynthesisEdge::BorderBox);
+                gridWritingMode, BoxAxis::Horizontal, BaselineSynthesisEdge::BorderBox);
         }
         baseline = *firstOrLastLineBaseline;
     }
@@ -146,9 +141,11 @@ void GridBaselineAlignment::updateBaselineAlignmentContext(ItemPosition preferen
         return AlignmentContext { makeUnique<BaselineAlignmentState>(alignmentAxis, m_writingMode), { } };
     }).iterator->value;
     auto groupIndex = context.sharedGroups->sharedGroupIndex(gridItem.writingMode(), preference);
-    if (groupIndex == context.maxAscents.size())
-        context.maxAscents.append(LayoutUnit());
-    context.maxAscents[groupIndex] = std::max(context.maxAscents[groupIndex], ascent);
+    if (groupIndex >= context.alignments.size())
+        context.alignments.grow(groupIndex + 1);
+    auto& alignment = context.alignments[groupIndex];
+    ++alignment.alignmentSubjectCount;
+    alignment.maxAscent = std::max(alignment.maxAscent, ascent);
 }
 
 LayoutUnit GridBaselineAlignment::baselineOffsetForGridItem(ItemPosition preference, unsigned sharedContext, const RenderBox& gridItem, Style::GridTrackSizingDirection alignmentContextType) const
@@ -156,13 +153,15 @@ LayoutUnit GridBaselineAlignment::baselineOffsetForGridItem(ItemPosition prefere
     ASSERT(isBaselinePosition(preference));
     auto& contextMap = alignmentContextType == Style::GridTrackSizingDirection::Rows ? m_rowAlignmentContextStates : m_columnAlignmentContextStates;
     auto it = contextMap.find(sharedContext);
-    ASSERT(it != contextMap.end());
+    ASSERT_WITH_SECURITY_IMPLICATION(it != contextMap.end());
     auto& context = it->value;
     auto groupIndex = context.sharedGroups->sharedGroupIndex(gridItem.writingMode(), preference);
-    // No recorded ascent means a lone participant (its own ascent is the max), so there is no baseline shim.
-    if (groupIndex >= context.maxAscents.size())
+    if (groupIndex >= context.alignments.size())
         return { };
-    return context.maxAscents[groupIndex] - logicalAscentForGridItem(gridItem, alignmentContextType, preference);
+    auto& alignment = context.alignments[groupIndex];
+    if (alignment.alignmentSubjectCount < 2)
+        return { };
+    return alignment.maxAscent - logicalAscentForGridItem(gridItem, alignmentContextType, preference);
 }
 
 void GridBaselineAlignment::clear(Style::GridTrackSizingDirection alignmentContextType)

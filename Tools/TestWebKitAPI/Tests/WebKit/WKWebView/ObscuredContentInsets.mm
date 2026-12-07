@@ -25,8 +25,8 @@
 
 #import "config.h"
 
-#import "Helpers/DeprecatedGlobalValues.h"
 #import "Helpers/PlatformUtilities.h"
+#import "Helpers/cocoa/SiteIsolationTestUtilities.h"
 #import "Helpers/cocoa/TestCocoa.h"
 #import "Helpers/cocoa/TestCocoaImageAndCocoaColor.h"
 #import "Helpers/cocoa/TestNavigationDelegate.h"
@@ -97,20 +97,6 @@
 @interface WKWebView (ObscuredContentInsets) <NSScrollViewSeparatorTrackingAdapter>
 @end
 
-@interface FullscreenChangeMessageHandler : NSObject <WKScriptMessageHandler>
-@end
-
-@implementation FullscreenChangeMessageHandler
-- (void)userContentController:(WKUserContentController *)userContentController didReceiveScriptMessage:(WKScriptMessage *)message
-{
-    NSString *bodyString = (NSString *)[message body];
-    if ([bodyString isEqualToString:@"fullscreenchange"])
-        receivedFullscreenChangeMessage = true;
-    else if ([bodyString isEqualToString:@"load"])
-        receivedLoadedMessage = true;
-}
-@end
-
 #endif // PLATFORM(MAC)
 
 namespace TestWebKitAPI {
@@ -121,9 +107,16 @@ TEST(TopContentInset, Fullscreen)
 {
     RetainPtr<WKWebViewConfiguration> configuration = adoptNS([[WKWebViewConfiguration alloc] init]);
     [configuration preferences].elementFullscreenEnabled = YES;
-    RetainPtr<FullscreenChangeMessageHandler> handler = adoptNS([[FullscreenChangeMessageHandler alloc] init]);
-    [[configuration userContentController] addScriptMessageHandler:handler.get() name:@"fullscreenChangeHandler"];
-    RetainPtr<WKWebView> webView = adoptNS([[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 100, 100) configuration:configuration.get()]);
+    RetainPtr webView = adoptNS([[TestWKWebView alloc] initWithFrame:NSMakeRect(0, 0, 100, 100) configuration:configuration.get()]);
+
+    bool receivedLoadedMessage = false;
+    bool receivedFullscreenChangeMessage = false;
+    [webView performAfterReceivingMessage:@"load" action:[&] {
+        receivedLoadedMessage = true;
+    }];
+    [webView performAfterReceivingMessage:@"fullscreenchange" action:[&] {
+        receivedFullscreenChangeMessage = true;
+    }];
     [webView _setTopContentInset:10];
     [webView _setAutomaticallyAdjustsContentInsets:NO];
 
@@ -416,6 +409,51 @@ TEST(ObscuredContentInsets, PreferSolidColorHardPocket)
     EXPECT_FALSE([topScrollPocket prefersSolidColorHardPocket]);
 }
 
+#if HAVE(LIQUID_GLASS_ADJUSTMENTS)
+
+TEST(ObscuredContentInsets, ScrollPocketSeparatorHiddenWhenScrolledToTop)
+{
+    RetainPtr webView = adoptNS([[TestWKWebView alloc] initWithFrame:NSMakeRect(0, 0, 600, 400)]);
+    [webView setObscuredContentInsets:NSEdgeInsetsMake(100, 0, 0, 0)];
+    [webView waitForNextPresentationUpdate];
+    [webView synchronouslyLoadTestPageNamed:@"lots-of-text"];
+
+    RetainPtr topScrollPocket = [webView _topScrollPocket];
+    EXPECT_NOT_NULL(topScrollPocket);
+    EXPECT_FALSE([topScrollPocket allowsSeparator]);
+
+    [webView objectByEvaluatingJavaScript:@"scrollTo(0, 100)"];
+    Util::waitForConditionWithLogging([topScrollPocket] {
+        return [topScrollPocket allowsSeparator];
+    }, 3, @"Expected the scroll pocket separator after scrolling down");
+
+    [webView objectByEvaluatingJavaScript:@"scrollTo(0, 0)"];
+    Util::waitForConditionWithLogging([topScrollPocket] {
+        return ![topScrollPocket allowsSeparator];
+    }, 3, @"Expected no scroll pocket separator after scrolling back to the top");
+}
+
+TEST(ObscuredContentInsets, ScrollPocketSeparatorHiddenWhenControlledByAutomation)
+{
+    RetainPtr configuration = adoptNS([WKWebViewConfiguration new]);
+    [configuration _setControlledByAutomation:YES];
+
+    RetainPtr webView = adoptNS([[TestWKWebView alloc] initWithFrame:NSMakeRect(0, 0, 600, 400) configuration:configuration]);
+    [webView setObscuredContentInsets:NSEdgeInsetsMake(100, 0, 0, 0)];
+    [webView waitForNextPresentationUpdate];
+    [webView synchronouslyLoadTestPageNamed:@"lots-of-text"];
+
+    RetainPtr topScrollPocket = [webView _topScrollPocket];
+    EXPECT_NOT_NULL(topScrollPocket);
+    EXPECT_FALSE([topScrollPocket allowsSeparator]);
+
+    EXPECT_EQ([[webView objectByEvaluatingJavaScript:@"scrollTo(0, 100); scrollY"] intValue], 100);
+    [webView waitForNextPresentationUpdate];
+    EXPECT_FALSE([topScrollPocket allowsSeparator]);
+}
+
+#endif // HAVE(LIQUID_GLASS_ADJUSTMENTS)
+
 TEST(ObscuredContentInsets, AdjustedColorForTopContentInsetColor)
 {
     RetainPtr webView = adoptNS([[TestWKWebView alloc] initWithFrame:NSMakeRect(0, 0, 600, 400)]);
@@ -544,6 +582,89 @@ TEST(ObscuredContentInsets, TopOverhangColorExtensionLayerRemovedQuicklyAfterNav
     EXPECT_NULL([webView firstLayerWithNameContaining:@"top overhang"]);
 }
 
+TEST(ObscuredContentInsets, TopOverhangColorExtensionLayerAppliesColorFilter)
+{
+    RetainPtr configuration = adoptNS([WKWebViewConfiguration new]);
+    [configuration _setColorFilterEnabled:YES];
+
+    RetainPtr webView = adoptNS([[TestWKWebView alloc] initWithFrame:NSMakeRect(0, 0, 600, 400) configuration:configuration]);
+
+    [webView setObscuredContentInsets:NSEdgeInsetsMake(100, 0, 0, 0)];
+    [webView waitForNextPresentationUpdate];
+
+    static constexpr NSString *html = @(R"(
+        <!DOCTYPE html>
+        <html>
+        <head>
+            <style>
+                html, body { margin: 0; width: 100%; height: 100%; }
+                header { position: fixed; top: 0; left: 0; width: 100%; height: 100px; background-color: rgb(255, 0, 0); -apple-color-filter: invert(1); }
+                .tall { height: 4000px; }
+            </style>
+        </head>
+        <body>
+            <header><div class='tall'></header>
+        </body>
+        </html>
+        )");
+
+    [webView synchronouslyLoadHTMLString:html];
+    [webView waitForNextPresentationUpdate];
+
+    RetainPtr<CALayer> colorExtensionLayer;
+    Util::waitForConditionWithLogging([&] {
+        colorExtensionLayer = [webView firstLayerWithNameContaining:@"top overhang"];
+        return !!colorExtensionLayer;
+    }, 3, @"Timed out waiting for top overhang color extension layer to appear");
+
+    auto layerColor = WebCore::colorFromCocoaColor([NSColor colorWithCGColor:[colorExtensionLayer backgroundColor]]);
+    auto sampledColor = WebCore::colorFromCocoaColor([webView _sampledTopFixedPositionContentColor]);
+
+    EXPECT_EQ(WebCore::serializationForCSS(layerColor), "rgb(0, 255, 255)"_s);
+    EXPECT_EQ(WebCore::serializationForCSS(sampledColor), "rgb(0, 255, 255)"_s);
+}
+
+TEST(ObscuredContentInsets, TopOverhangColorExtensionLayerResolvesRelativeColor)
+{
+    RetainPtr webView = adoptNS([[TestWKWebView alloc] initWithFrame:NSMakeRect(0, 0, 600, 400)]);
+
+    [webView setObscuredContentInsets:NSEdgeInsetsMake(100, 0, 0, 0)];
+    [webView waitForNextPresentationUpdate];
+
+    static constexpr NSString *html = @(R"(
+        <!DOCTYPE html>
+        <html>
+        <head>
+            <style>
+                html, body { margin: 0; width: 100%; height: 100%; }
+                header { position: fixed; top: 0; left: 0; width: 100%; height: 100px; background-color: rgb(255, 255, 255); }
+                .bar { height: 100%; color: rgb(0, 0, 255); background-color: rgb(from currentcolor r g b); }
+                .tall { height: 4000px; }
+            </style>
+        </head>
+        <body>
+            <header><div class='bar'></div></header>
+            <div class='tall'></div>
+        </body>
+        </html>
+        )");
+
+    [webView synchronouslyLoadHTMLString:html];
+    [webView waitForNextPresentationUpdate];
+
+    RetainPtr<CALayer> colorExtensionLayer;
+    Util::waitForConditionWithLogging([&] {
+        colorExtensionLayer = [webView firstLayerWithNameContaining:@"top overhang"];
+        return !!colorExtensionLayer;
+    }, 3, @"Timed out waiting for top overhang color extension layer to appear");
+
+    auto layerColor = WebCore::colorFromCocoaColor([NSColor colorWithCGColor:[colorExtensionLayer backgroundColor]]);
+    auto sampledColor = WebCore::colorFromCocoaColor([webView _sampledTopFixedPositionContentColor]);
+
+    EXPECT_EQ(WebCore::serializationForCSS(layerColor), "rgb(0, 0, 255)"_s);
+    EXPECT_EQ(WebCore::serializationForCSS(sampledColor), "rgb(0, 0, 255)"_s);
+}
+
 TEST(ObscuredContentInsets, ScrollPocketRemainsWhenScrolledToTopInEditableWebView)
 {
     RetainPtr webView = adoptNS([[TestWKWebView alloc] initWithFrame:NSMakeRect(0, 0, 600, 400)]);
@@ -567,6 +688,162 @@ TEST(ObscuredContentInsets, ScrollPocketRemainsWhenScrolledToTopInEditableWebVie
 
     [webView _setEditable:NO];
     EXPECT_NULL([webView _topScrollPocket]);
+}
+
+TEST(ObscuredContentInsets, FrameClippingLayerMatchesPageEdgesWhenZoomed)
+{
+    static constexpr auto viewWidth = 800;
+    static constexpr auto viewHeight = 600;
+    static constexpr auto topInset = 60;
+    static constexpr auto leftInset = 200;
+    static constexpr auto bottomInset = 50;
+    static constexpr auto rightInset = 100;
+    static constexpr auto scale = 1.5;
+
+    // With the page scale delegated to the UI process, scroll positions and the contents size are unscaled, while
+    // the obscured insets and the frame clipping layer are in view coordinates.
+    RetainPtr configuration = adoptNS([[WKWebViewConfiguration alloc] init]);
+    setFeatureEnabled(configuration.get(), @"UnifiedMacZoomEnabled", true);
+    RetainPtr webView = adoptNS([[TestWKWebView alloc] initWithFrame:NSMakeRect(0, 0, viewWidth, viewHeight) configuration:configuration]);
+    [webView _setAutomaticallyAdjustsContentInsets:NO];
+    [webView setObscuredContentInsets:NSEdgeInsetsMake(topInset, leftInset, bottomInset, rightInset)];
+    [webView setAllowsMagnification:YES];
+    [webView synchronouslyLoadHTMLString:@"<!DOCTYPE html><style>html, body { margin: 0 } body { width: 3000px; height: 3000px; background: red }</style>"];
+    [webView waitForNextPresentationUpdate];
+
+    [webView setMagnification:scale centeredAtPoint:NSMakePoint(leftInset, topInset)];
+    [webView waitForNextPresentationUpdate];
+
+    // Make sure the UI process applied the scale, since this only covers delegated scaling.
+    RetainPtr scrolledContentsLayer = [webView firstLayerWithNameContaining:@"frame scrolled contents"];
+    EXPECT_NOT_NULL(scrolledContentsLayer.get());
+    EXPECT_NEAR([scrolledContentsLayer transform].m11, scale, 0.001);
+
+    auto scrollTo = [&](NSString *x, NSString *y) {
+        [webView objectByEvaluatingJavaScript:[NSString stringWithFormat:@"window.scrollTo(%@, %@)", x, y]];
+        [webView waitForNextPresentationUpdate];
+        [webView waitForNextPresentationUpdate];
+    };
+
+    // Both rects are in the coordinates of the clipping layer's superlayer, whose origin is the web view's.
+    auto clipAndPageRects = [&] {
+        RetainPtr clipLayer = [webView firstLayerWithNameContaining:@"frame clipping"];
+        RetainPtr contentRootLayer = [webView firstLayerWithNameContaining:@"content root"];
+        EXPECT_NOT_NULL(clipLayer.get());
+        EXPECT_NOT_NULL(contentRootLayer.get());
+        auto pageRect = [[clipLayer superlayer] convertRect:[contentRootLayer bounds] fromLayer:contentRootLayer];
+        return std::pair { [clipLayer frame], pageRect };
+    };
+
+    // 100 x 20 CSS pixels is 150 x 30 points, so the page's top left corner is partway under the obscured insets.
+    scrollTo(@"100", @"20");
+    auto [clipRectNearTopLeft, pageRectNearTopLeft] = clipAndPageRects();
+    EXPECT_NEAR(CGRectGetMinX(pageRectNearTopLeft), leftInset - 100 * scale, 1);
+    EXPECT_NEAR(CGRectGetMinY(pageRectNearTopLeft), topInset - 20 * scale, 1);
+    EXPECT_NEAR(CGRectGetMinX(clipRectNearTopLeft), CGRectGetMinX(pageRectNearTopLeft), 1);
+    EXPECT_NEAR(CGRectGetMinY(clipRectNearTopLeft), CGRectGetMinY(pageRectNearTopLeft), 1);
+
+    // Scrolled all the way to the bottom-right, the page ends inside the view, and the clip should end with it.
+    scrollTo(@"document.documentElement.scrollWidth", @"document.documentElement.scrollHeight");
+    auto [clipRectAtBottomRight, pageRectAtBottomRight] = clipAndPageRects();
+    EXPECT_LT(CGRectGetMaxX(pageRectAtBottomRight), viewWidth);
+    EXPECT_LT(CGRectGetMaxY(pageRectAtBottomRight), viewHeight);
+    EXPECT_NEAR(CGRectGetMaxX(clipRectAtBottomRight), CGRectGetMaxX(pageRectAtBottomRight), 1);
+    EXPECT_NEAR(CGRectGetMaxY(clipRectAtBottomRight), CGRectGetMaxY(pageRectAtBottomRight), 1);
+}
+
+static RetainPtr<TestWKWebView> webViewWithObscuredContentInsets(NSSize viewSize, NSEdgeInsets insets, NSString *html)
+{
+    RetainPtr configuration = adoptNS([[WKWebViewConfiguration alloc] init]);
+    setFeatureEnabled(configuration.get(), @"UnifiedMacZoomEnabled", true);
+    RetainPtr webView = adoptNS([[TestWKWebView alloc] initWithFrame:NSMakeRect(0, 0, viewSize.width, viewSize.height) configuration:configuration]);
+    [webView _setAutomaticallyAdjustsContentInsets:NO];
+    [webView setObscuredContentInsets:insets];
+    [webView setAllowsMagnification:YES];
+    [webView synchronouslyLoadHTMLString:html];
+    [webView waitForNextPresentationUpdate];
+    return webView;
+}
+
+// Both rects are in the coordinates of the clipping layer's superlayer, whose origin is the web view's.
+static std::pair<CGRect, CGRect> frameClippingLayerAndPageRects(TestWKWebView *webView)
+{
+    RetainPtr clipLayer = [webView firstLayerWithNameContaining:@"frame clipping"];
+    RetainPtr contentRootLayer = [webView firstLayerWithNameContaining:@"content root"];
+    EXPECT_NOT_NULL(clipLayer.get());
+    EXPECT_NOT_NULL(contentRootLayer.get());
+    if (!clipLayer || !contentRootLayer)
+        return { CGRectNull, CGRectNull };
+
+    return { [clipLayer frame], [[clipLayer superlayer] convertRect:[contentRootLayer bounds] fromLayer:contentRootLayer] };
+}
+
+TEST(ObscuredContentInsets, FrameClippingLayerMatchesPageEdgesWhenPinchingBelowUnity)
+{
+    static constexpr CGFloat viewWidth = 800;
+    static constexpr CGFloat viewHeight = 600;
+    static constexpr CGFloat topInset = 60;
+    static constexpr CGFloat leftInset = 200;
+    static constexpr CGFloat bottomInset = 50;
+    static constexpr CGFloat rightInset = 100;
+
+    // The page fills the unobscured area exactly, so once the pinch takes it below 1x it's narrower and shorter than
+    // that area, and the pinch's anchor is held off its top left until the gesture ends.
+    RetainPtr webView = webViewWithObscuredContentInsets(NSMakeSize(viewWidth, viewHeight), NSEdgeInsetsMake(topInset, leftInset, bottomInset, rightInset), @"<!DOCTYPE html>"
+        "<style>html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: red }</style>");
+
+    auto pinchLocation = NSMakePoint(leftInset + (viewWidth - leftInset - rightInset) / 2, bottomInset + (viewHeight - topInset - bottomInset) / 2);
+    [webView magnifyAtPoint:pinchLocation phase:NSEventPhaseBegan magnification:0];
+
+    // The pinch resists going below 1x, so keep pinching until it's well below.
+    for (unsigned i = 0; i < 10 && [webView magnification] > 0.8; ++i)
+        [webView magnifyAtPoint:pinchLocation phase:NSEventPhaseChanged magnification:-0.9];
+    EXPECT_LE([webView magnification], 0.8);
+
+    auto [clipRect, pageRect] = frameClippingLayerAndPageRects(webView.get());
+    EXPECT_GT(CGRectGetMinX(pageRect), leftInset);
+    EXPECT_GT(CGRectGetMinY(pageRect), topInset);
+    EXPECT_LT(CGRectGetMaxX(pageRect), viewWidth - rightInset);
+    EXPECT_LT(CGRectGetMaxY(pageRect), viewHeight - bottomInset);
+    EXPECT_NEAR(CGRectGetMaxX(clipRect), CGRectGetMaxX(pageRect), 1);
+    EXPECT_NEAR(CGRectGetMaxY(clipRect), CGRectGetMaxY(pageRect), 1);
+
+    [webView magnifyAtPoint:pinchLocation phase:NSEventPhaseEnded magnification:0];
+}
+
+TEST(ObscuredContentInsets, FrameClippingLayerFollowsPageWhenRubberBandingAtTop)
+{
+    static constexpr auto viewWidth = 800;
+    static constexpr auto viewHeight = 600;
+    static constexpr auto topInset = 60;
+    static constexpr auto bottomInset = 200;
+
+    // The page fills the unobscured area exactly, so pulling it down moves its bottom under the bottom inset, which
+    // is tall enough that it stays in the view.
+    RetainPtr webView = webViewWithObscuredContentInsets(NSMakeSize(viewWidth, viewHeight), NSEdgeInsetsMake(topInset, 0, bottomInset, 0), @"<!DOCTYPE html><style>html, body { margin: 0; height: 100%; background: red }</style>");
+
+    auto eventLocation = NSMakePoint(viewWidth / 2, viewHeight / 2);
+    [webView wheelEventAtPoint:eventLocation wheelDelta:CGSizeMake(0, 1) phase:kCGScrollPhaseBegan momentumPhase:kCGMomentumScrollPhaseNone];
+
+    // Rubber-banding resists, so keep pulling until the page's bottom is well into the bottom inset.
+    static constexpr auto pageBottomIntoBottomInset = 20;
+    auto rects = frameClippingLayerAndPageRects(webView.get());
+    for (unsigned i = 0; i < 10 && CGRectGetMaxY(rects.second) < viewHeight - bottomInset + pageBottomIntoBottomInset; ++i) {
+        [webView wheelEventAtPoint:eventLocation wheelDelta:CGSizeMake(0, 50) phase:kCGScrollPhaseChanged momentumPhase:kCGMomentumScrollPhaseNone];
+        [webView waitForNextPresentationUpdate];
+        rects = frameClippingLayerAndPageRects(webView.get());
+    }
+
+    auto [clipRect, pageRect] = rects;
+    EXPECT_GT(CGRectGetMinY(pageRect), topInset);
+    EXPECT_GE(CGRectGetMaxY(pageRect), viewHeight - bottomInset + pageBottomIntoBottomInset);
+    EXPECT_LT(CGRectGetMaxY(pageRect), viewHeight);
+    EXPECT_NEAR(CGRectGetMaxY(clipRect), CGRectGetMaxY(pageRect), 1);
+    // The clip's top stays where it was, so the stretched area above the page is still inside it.
+    EXPECT_NEAR(CGRectGetMinY(clipRect), topInset, 1);
+
+    [webView wheelEventAtPoint:eventLocation wheelDelta:CGSizeZero phase:kCGScrollPhaseEnded momentumPhase:kCGMomentumScrollPhaseNone];
+    [webView waitForNextPresentationUpdate];
 }
 
 #endif // PLATFORM(MAC)
@@ -777,14 +1054,18 @@ static void assertTopPocket(TestWKWebView *webView, const PageState& state, CGFl
 
 static void assertTopColorExtension(TestWKWebView *webView, const PageState& state, bool hasFixedHeader, CGFloat tolerance)
 {
+    RetainPtr topFill = [webView firstLayerWithNameContaining:@"Fixed color extension fill (Top)"];
+    if (!hasFixedHeader) {
+        EXPECT_NULL(topFill.get());
+        return;
+    }
+
     auto geometry = computeGeometry(state);
     auto expected = CGRectMake(0, -topInset, geometry.contentsWidthView, topInset);
 
-    RetainPtr name = hasFixedHeader ? @"Fixed color extension fill (Top)" : @"Top system background color extension";
-    RetainPtr topFill = [webView firstLayerWithNameContaining:name];
     EXPECT_NOT_NULL(topFill.get());
     if (topFill)
-        expectFrameEqualWithTolerance([topFill frame], expected, tolerance, name);
+        expectFrameEqualWithTolerance([topFill frame], expected, tolerance, @"top fixed");
 }
 
 #endif
@@ -1113,6 +1394,112 @@ TEST(ObscuredContentInsets, HorizontalBannerOverlaysSystemBackgroundColorTracksA
     EXPECT_TRUE(Util::compareColors(leftSystemBackgroundColor(webView.get()).get(), expectedDarkColor.get()));
     // Sanity check to ensure this test is actually meaningful.
     EXPECT_FALSE(Util::compareColors(expectedLightColor.get(), expectedDarkColor.get()));
+}
+
+TEST(ObscuredContentInsets, HorizontalBannerOverlaysEnableSystemBackgroundColorExtensionsForEdges)
+{
+    using namespace HorizontalBannerOverlays;
+
+    RetainPtr html = [@(R"(
+        <!DOCTYPE html>
+        <html>
+        <head>
+            <meta name='viewport' content='width=device-width,initial-scale=1'>
+            <style>
+                html, body { margin: 0; padding: 0 }
+                body { background: red; height: 1000px; width: __WIDTH__px }
+            </style>
+        </head>
+        <body>
+        </body>
+        </html>
+        )") stringByReplacingOccurrencesOfString:@"__WIDTH__" withString:[NSString stringWithFormat:@"%f", overflowPageWidth]];
+
+    RetainPtr webView = setUpWebView(html);
+    EXPECT_EQ([webView _systemBackgroundColorExtensionEnabledEdges], _WKRectEdgeLeft | _WKRectEdgeRight);
+
+    auto isSystemBackgroundVisible = [&webView](NSString *layerName) {
+        [webView _cancelFixedColorExtensionFadeAnimationsForTesting];
+        RetainPtr layer = [webView firstLayerWithNameContaining:layerName];
+        return layer && ![layer isHidden] && CGColorGetAlpha([layer backgroundColor]) > 0;
+    };
+
+    EXPECT_TRUE(isSystemBackgroundVisible(@"Left system background color extension"));
+    EXPECT_TRUE(isSystemBackgroundVisible(@"Right system background color extension"));
+
+    [webView _setSystemBackgroundColorExtensionEnabledEdges:_WKRectEdgeRight];
+    EXPECT_EQ([webView _systemBackgroundColorExtensionEnabledEdges], _WKRectEdgeRight);
+    EXPECT_FALSE(isSystemBackgroundVisible(@"Left system background color extension"));
+    EXPECT_TRUE(isSystemBackgroundVisible(@"Right system background color extension"));
+
+    [webView _setSystemBackgroundColorExtensionEnabledEdges:_WKRectEdgeAll];
+    EXPECT_EQ([webView _systemBackgroundColorExtensionEnabledEdges], _WKRectEdgeLeft | _WKRectEdgeRight);
+    EXPECT_TRUE(isSystemBackgroundVisible(@"Left system background color extension"));
+    EXPECT_TRUE(isSystemBackgroundVisible(@"Right system background color extension"));
+
+    [webView _setSystemBackgroundColorExtensionEnabledEdges:_WKRectEdgeTop | _WKRectEdgeBottom];
+    EXPECT_EQ([webView _systemBackgroundColorExtensionEnabledEdges], _WKRectEdgeNone);
+    EXPECT_FALSE(isSystemBackgroundVisible(@"Left system background color extension"));
+    EXPECT_FALSE(isSystemBackgroundVisible(@"Right system background color extension"));
+}
+
+TEST(ObscuredContentInsets, HorizontalBannerOverlaysFixedColorExtensionFillsInsetWhenSystemBackgroundDisabled)
+{
+    using namespace HorizontalBannerOverlays;
+
+    RetainPtr html = [@(R"(
+        <!DOCTYPE html>
+        <html>
+        <head>
+            <meta name='viewport' content='width=device-width,initial-scale=1'>
+            <style>
+                html, body { margin: 0; padding: 0 }
+                body { background: red; height: 1000px; width: __WIDTH__px }
+                header { position: fixed; top: 0; left: 0; width: 100%; height: 60px; background: rgb(255,215,215) }
+                aside { position: fixed; top: 0; left: 0; width: 200px; height: 100%; background: rgb(215,255,215) }
+            </style>
+        </head>
+        <body>
+            <header></header><aside></aside>
+        </body>
+        </html>
+        )") stringByReplacingOccurrencesOfString:@"__WIDTH__" withString:[NSString stringWithFormat:@"%f", overflowPageWidth]];
+
+    RetainPtr webView = setUpWebView(html);
+    [webView _setSystemBackgroundColorExtensionEnabledEdges:_WKRectEdgeRight];
+    [webView waitForNextPresentationUpdate];
+
+#if PLATFORM(MAC)
+    static constexpr CGFloat tolerance = 0;
+#else
+    static constexpr CGFloat tolerance = 2;
+#endif
+
+    // Without a left system background color extension, the sampled left extension should fill the entire left inset.
+    auto verifyLeftFixedExtensionFillsInset = [&](NSString *label) {
+        SCOPED_TRACE(label.UTF8String);
+        [webView _cancelFixedColorExtensionFadeAnimationsForTesting];
+#if PLATFORM(MAC)
+        auto expected = CGRectMake(0, 0, leftInset, viewHeight);
+#else
+        auto geometry = computeGeometry(capturePageState(webView));
+        auto expected = CGRectMake(geometry.scrollOffsetView - leftInset, -topInset, leftInset, viewHeight);
+#endif
+        RetainPtr fixed = [webView firstLayerWithNameContaining:@"Fixed color extension fill (Left)"];
+        EXPECT_NOT_NULL(fixed);
+        if (fixed)
+            expectFrameEqualWithTolerance([fixed frame], expected, tolerance, @"left fixed");
+    };
+
+    verifyLeftFixedExtensionFillsInset(@"page load");
+
+    scrollTo(webView, leftInset / 2);
+    verifyLeftFixedExtensionFillsInset(@"scrolled half-leading-inset");
+
+    [webView _setSystemBackgroundColorExtensionEnabledEdges:_WKRectEdgeLeft | _WKRectEdgeRight];
+    [webView waitForNextPresentationUpdate];
+    [webView _cancelFixedColorExtensionFadeAnimationsForTesting];
+    assertLeftColorExtension(webView, capturePageState(webView), true, tolerance);
 }
 
 #endif // ENABLE(HORIZONTAL_BANNER_VIEW_OVERLAYS)

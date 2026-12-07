@@ -25,9 +25,11 @@
 
 #pragma once
 
+#include "ASTExpression.h"
 #include "CompilationMessage.h"
 #include "CompilationScope.h"
 #include "ConstantValue.h"
+#include "Types.h"
 #include "WGSLEnums.h"
 #include <cinttypes>
 #include <cstdint>
@@ -48,10 +50,6 @@ namespace WGSL {
 
 class ShaderModule;
 class CompilationScope;
-
-namespace AST {
-class Expression;
-}
 
 struct SuccessfulCheck {
     SuccessfulCheck() = delete;
@@ -78,6 +76,7 @@ struct Configuration {
     uint32_t maxBuffersForComputeStage = 8;
     uint32_t maximumCombinedWorkgroupVariablesSize = 16384;
     const HashSet<String> supportedFeatures = { };
+    std::optional<OptionSet<Extension>> supportedExtensions = std::nullopt;
 };
 
 Variant<SuccessfulCheck, FailedCheck> staticCheck(const String& wgsl, const std::optional<SourceMap>&, const Configuration&);
@@ -221,7 +220,11 @@ struct EntryPointInformation {
     Variant<Vertex, Fragment, Compute> typedEntryPoint;
     size_t sizeForWorkgroupVariables { 0 };
     size_t bindingCount { 0 };
+    uint64_t requiredImmediateSlots { 0 };
+    uint32_t immediateSize { 0 };
     bool usesInvariant { false };
+    bool usesWorkgroupIndex { false };
+    bool usesGlobalInvocationIndex { false };
 };
 
 } // namespace Reflection

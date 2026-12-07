@@ -30,16 +30,17 @@
 
 #include "Blob.h"
 #include "BlobEvent.h"
-#include "ContentType.h"
 #include "ContextDestructionObserverInlines.h"
 #include "Document.h"
 #include "DocumentPage.h"
 #include "EventNames.h"
+#include "MIMEType.h"
 #include "MediaRecorderErrorEvent.h"
 #include "MediaRecorderPrivate.h"
 #include "Page.h"
 #include "SharedBuffer.h"
 #include "WindowEventLoop.h"
+#include <wtf/Borrow.h>
 #include <wtf/TZoneMallocInlines.h>
 
 #if PLATFORM(COCOA) && USE(AVFOUNDATION)
@@ -62,12 +63,14 @@ bool MediaRecorder::isTypeSupported(Document& document, const String& value)
     if (value.isEmpty())
         return true;
 
-    ContentType mimeType(value);
+    auto mimeType = MIMEType::parse(value);
+    if (!mimeType)
+        return false;
 #if PLATFORM(COCOA)
-    return MediaRecorderPrivateAVFImpl::isTypeSupported(document, mimeType);
+    return MediaRecorderPrivateAVFImpl::isTypeSupported(document, *mimeType);
 #elif USE(GSTREAMER)
     UNUSED_PARAM(document);
-    return MediaRecorderPrivateGStreamer::isTypeSupported(mimeType);
+    return MediaRecorderPrivateGStreamer::isTypeSupported(*mimeType);
 #endif
 #else
     UNUSED_PARAM(document);
@@ -159,6 +162,7 @@ void MediaRecorder::suspend(ReasonForSuspension reason)
         return;
 
     stopRecordingInternal();
+    discardRecording();
 
     queueTaskToDispatchEvent(*this, TaskSource::Networking, MediaRecorderErrorEvent::create(eventNames().errorEvent, Exception { ExceptionCode::UnknownError, "MediaStream recording was interrupted"_s }));
 }
@@ -209,7 +213,7 @@ ExceptionOr<void> MediaRecorder::startRecording(std::optional<unsigned> timeSlic
         });
     });
 
-    for (auto& track : m_tracks)
+    for (auto& track : borrow(m_tracks))
         track->addObserver(*this);
 
     m_state = RecordingState::Recording;
@@ -260,7 +264,10 @@ ExceptionOr<void> MediaRecorder::requestDataInternal(ReturnDataIfEmpty returnDat
     if (m_timeSliceTimer.isActive())
         m_timeSliceTimer.stop();
 
-    fetchData([returnDataIfEmpty](auto& recorder, auto&& buffer, auto& mimeType, auto timeCode) {
+    fetchData([returnDataIfEmpty, discardedRecordingCount = m_discardedRecordingCount](auto& recorder, auto&& buffer, auto& mimeType, auto timeCode) {
+        if (recorder.m_discardedRecordingCount != discardedRecordingCount)
+            return;
+
         if (returnDataIfEmpty == ReturnDataIfEmpty::Yes || !buffer->isEmpty()) {
             RefPtr scriptExecutionContext = recorder.scriptExecutionContext();
             recorder.dispatchEvent(createDataAvailableEvent(scriptExecutionContext.get(), WTF::move(buffer), mimeType, timeCode));
@@ -351,17 +358,8 @@ void MediaRecorder::fetchData(FetchDataCallback&& callback, TakePrivateRecorder 
         });
     };
 
-    if (m_isFetchingData) {
-        m_pendingFetchDataTasks.append(WTF::move(fetchDataCallback));
-        return;
-    }
-
-    m_isFetchingData = true;
     privateRecorder->fetchData([pendingActivity = makePendingActivity(*this), callback = WTF::move(fetchDataCallback)](auto&& buffer, auto& mimeType, auto timeCode) mutable {
-        pendingActivity->object().m_isFetchingData = false;
         callback(pendingActivity->object(), WTF::move(buffer), mimeType, timeCode);
-        for (auto& task : std::exchange(pendingActivity->object().m_pendingFetchDataTasks, { }))
-            task(pendingActivity->object(), SharedBuffer::create(), mimeType, timeCode);
     });
 }
 
@@ -372,11 +370,18 @@ void MediaRecorder::stopRecordingInternal(CompletionHandler<void()>&& completion
         return;
     }
 
-    for (auto& track : m_tracks)
+    for (auto& track : borrow(m_tracks))
         track->removeObserver(*this);
 
     m_state = RecordingState::Inactive;
     protect(m_private)->stop(WTF::move(completionHandler));
+}
+
+// Data still being fetched for a discarded recording is dropped rather than dispatched to a later one.
+void MediaRecorder::discardRecording()
+{
+    m_private = nullptr;
+    ++m_discardedRecordingCount;
 }
 
 void MediaRecorder::handleTrackChange()
@@ -394,13 +399,14 @@ void MediaRecorder::handleTrackChange()
 
                 if (!recorder.m_isActive)
                     return;
-                recorder.dispatchEvent(createDataAvailableEvent(recorder.scriptExecutionContext(), { }, { }, 0));
+                recorder.dispatchEvent(createDataAvailableEvent(protect(recorder.scriptExecutionContext()), { }, { }, 0));
 
                 if (!recorder.m_isActive)
                     return;
                 recorder.dispatchEvent(Event::create(eventNames().stopEvent, Event::CanBubble::No, Event::IsCancelable::No));
             });
         });
+        recorder.discardRecording();
     });
 }
 
@@ -427,13 +433,14 @@ void MediaRecorder::trackEnded(MediaStreamTrackPrivate&)
             queueTaskKeepingObjectAlive(pendingActivity->object(), TaskSource::Networking, [](auto& recorder) {
                 if (!recorder.m_isActive)
                     return;
-                recorder.dispatchEvent(createDataAvailableEvent(recorder.scriptExecutionContext(), { }, { }, 0));
+                recorder.dispatchEvent(createDataAvailableEvent(protect(recorder.scriptExecutionContext()), { }, { }, 0));
 
                 if (!recorder.m_isActive)
                     return;
                 recorder.dispatchEvent(Event::create(eventNames().stopEvent, Event::CanBubble::No, Event::IsCancelable::No));
             });
         });
+        recorder.discardRecording();
     });
 }
 

@@ -47,6 +47,7 @@
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/text/AtomStringHash.h>
 #include <wtf/text/StringHash.h>
+#include <wtf/text/TextStream.h>
 
 #if ENABLE(OPENTYPE_VERTICAL)
 #include "OpenTypeVerticalData.h"
@@ -76,11 +77,11 @@ inline void add(Hasher& hasher, const FontPlatformDataCacheKey& key)
 
 struct FontPlatformDataCacheKeyHashTraits : public SimpleClassHashTraits<FontPlatformDataCacheKey> {
     static constexpr bool emptyValueIsZero = false;
-    static void NODELETE constructDeletedValue(FontPlatformDataCacheKey& slot)
+    NODELETE static void constructDeletedValue(FontPlatformDataCacheKey& slot)
     {
         new (NotNull, &slot.descriptionKey) FontDescriptionKey(WTF::HashTableDeletedValue);
     }
-    static bool NODELETE isDeletedValue(const FontPlatformDataCacheKey& key)
+    NODELETE static bool isDeletedValue(const FontPlatformDataCacheKey& key)
     {
         return key.descriptionKey.isHashTableDeletedValue();
     }
@@ -98,7 +99,7 @@ struct FontDataCacheKeyTraits : WTF::GenericHashTraits<FontPlatformData> {
     {
         new (NotNull, &slot) FontPlatformData(WTF::HashTableDeletedValue);
     }
-    static bool NODELETE isDeletedValue(const FontPlatformData& value)
+    NODELETE static bool isDeletedValue(const FontPlatformData& value)
     {
         return value.isHashTableDeletedValue();
     }
@@ -219,7 +220,7 @@ FontPlatformData* FontCache::cachedFontPlatformData(const FontDescription& fontD
                 // Look up the key in the hash table again as the previous iterator may have
                 // been invalidated by the recursive call to cachedFontPlatformData().
                 it = m_fontDataCaches->platformData.find(key);
-                ASSERT(it != m_fontDataCaches->platformData.end());
+                RELEASE_ASSERT(it != m_fontDataCaches->platformData.end());
                 if (alternateData)
                     it->value = makeUnique<FontPlatformData>(*alternateData);
             }
@@ -298,7 +299,7 @@ void FontCache::purgeInactiveFontData(unsigned purgeCount)
     while (purgeCount) {
         Vector<Ref<Font>, 20> fontsToDelete;
         for (auto& font : m_fontDataCaches->data.values()) {
-            LOG(Fonts, " trying to purge font %s (has one ref %d)", font->platformData().description().utf8().data(), font->hasOneRef());
+            LOG_WITH_STREAM(Fonts, stream << " trying to purge font "_s << font->platformData().description() << " (has one ref "_s << font->hasOneRef() << ")"_s);
             if (!font->hasOneRef())
                 continue;
             fontsToDelete.append(font.copyRef());
@@ -396,7 +397,7 @@ void FontCache::invalidate()
     purgeInactiveFontData();
 }
 
-static Function<void()>& fontCacheInvalidationCallback()
+NODELETE static Function<void()>& fontCacheInvalidationCallback()
 {
     static NeverDestroyed<Function<void()>> callback;
     return callback.get();

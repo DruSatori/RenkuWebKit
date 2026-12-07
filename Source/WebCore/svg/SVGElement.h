@@ -24,6 +24,7 @@
 
 #include "SVGNames.h"
 #include "SVGPropertyOwner.h"
+#include "SVGPropertyRegistry.h"
 #include "StyledElement.h"
 #include <wtf/HashMap.h>
 #include <wtf/HashSet.h>
@@ -45,7 +46,6 @@ class SVGConditionalProcessingAttributes;
 class SVGDocumentExtensions;
 class SVGElementRareData;
 class SVGPropertyAnimatorFactory;
-class SVGPropertyRegistry;
 class SVGResourceElementClient;
 class SVGSVGElement;
 class SVGTransformList;
@@ -72,24 +72,24 @@ class SVGElement : public StyledElement, public SVGPropertyOwner {
     WTF_MAKE_TZONE_ALLOCATED(SVGElement);
     WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(SVGElement);
 public:
-    bool NODELETE isInnerSVGSVGElement() const;
-    bool NODELETE isOutermostSVGSVGElement() const;
+    NODELETE bool isInnerSVGSVGElement() const;
+    NODELETE bool isOutermostSVGSVGElement() const;
 
-    SVGSVGElement* NODELETE ownerSVGElement() const;
+    NODELETE SVGSVGElement* ownerSVGElement() const;
 
     enum class ViewportElementType : uint8_t {
         Any, // Returns first SVGSVGElement, SVGImageElement, or symbol
         SVGSVGOnly // Returns only SVGSVGElement
     };
 
-    SVGElement* NODELETE viewportElement(ViewportElementType = ViewportElementType::Any) const;
+    NODELETE SVGElement* viewportElement(ViewportElementType = ViewportElementType::Any) const;
 
     String title() const override;
     virtual bool supportsMarkers() const { return false; }
-    bool hasRelativeLengths() const { return m_selfHasRelativeLengths || !m_childElementsWithRelativeLengths.isEmptyIgnoringNullReferences(); }
+    bool hasRelativeLengths() const { return m_selfHasRelativeLengths || !m_childElementsWithRelativeLengths.computeIsEmpty(); }
     virtual bool needsPendingResourceHandling() const { return true; }
-    bool NODELETE instanceUpdatesBlocked() const;
-    void NODELETE setInstanceUpdatesBlocked(bool);
+    NODELETE bool instanceUpdatesBlocked() const;
+    NODELETE void setInstanceUpdatesBlocked(bool);
     virtual AffineTransform localCoordinateSpaceTransform(CTMScope) const;
 
     bool hasPendingResources() const { return hasEventTargetFlag(EventTargetFlag::HasPendingResources); }
@@ -117,11 +117,11 @@ public:
     virtual AffineTransform* supplementalTransform() const { return nullptr; }
 
     inline void setAnimatedSVGAttributesAreDirty();
-    inline void setPresentationalHintStyleIsDirty();
+    void invalidateStyleForPresentationAttributeChangedWithoutNotification();
     void updateSVGRendererForElementChange(Style::SVGRendererUpdateType = Style::SVGRendererUpdateType { });
 
     // The instances of an element are clones made in shadow trees to implement <use>.
-    const WeakHashSet<SVGElement, WeakPtrImplWithEventTargetData>& NODELETE instances() const;
+    NODELETE const WeakHashSet<SVGElement, WeakPtrImplWithEventTargetData>& instances() const;
 
     std::optional<FloatRect> getBoundingBox() const;
 
@@ -139,8 +139,8 @@ public:
     bool isInSVGResourceContainer() const;
     static bool isResourceContainerTagName(const QualifiedName&);
 
-    SVGElement* NODELETE correspondingElement() const;
-    SVGUseElement* NODELETE correspondingUseElement() const;
+    NODELETE SVGElement* correspondingElement() const;
+    NODELETE SVGUseElement* correspondingUseElement() const;
 
     void setCorrespondingElement(SVGElement*);
 
@@ -151,9 +151,9 @@ public:
     bool isAnimatableAttribute(const QualifiedName&) const;
 #endif
 
-    MutableStyleProperties* NODELETE animatedSMILStyleProperties() const;
+    NODELETE MutableStyleProperties* animatedSMILStyleProperties() const;
     MutableStyleProperties& ensureAnimatedSMILStyleProperties();
-    void NODELETE setUseOverrideComputedStyle(bool);
+    NODELETE void setUseOverrideComputedStyle(bool);
 
     virtual bool haveLoadedRequiredResources();
 
@@ -162,13 +162,11 @@ public:
 
     bool hasTagName(const SVGQualifiedName& name) const { return hasLocalName(name.localName()); }
 
-    void callClearTarget() { clearTarget(); }
-
     class InstanceUpdateBlocker;
     class InstanceInvalidationGuard;
 
     using PropertyRegistry = SVGPropertyOwnerRegistry<SVGElement>;
-    const SVGPropertyRegistry& propertyRegistry() const LIFETIME_BOUND { return m_propertyRegistry.get(); }
+    const SVGPropertyRegistry& propertyRegistry() const { return m_propertyRegistry; }
     inline void detachAllProperties(); // Defined in SVGElementInlines.h
 
     bool isAnimatedPropertyAttribute(const QualifiedName&) const;
@@ -193,16 +191,16 @@ public:
 
     // These are needed for the RenderTree, animation and DOM.
     inline AtomString className() const; // Defined in SVGElementInlines.h
-    SVGAnimatedString& classNameAnimated() { return m_className; }
+    SVGAnimatedString& classNameAnimated() LIFETIME_BOUND { return m_className; }
 
     SVGConditionalProcessingAttributes& conditionalProcessingAttributes();
-    SVGConditionalProcessingAttributes* NODELETE conditionalProcessingAttributesIfExists() const;
+    NODELETE SVGConditionalProcessingAttributes* conditionalProcessingAttributesIfExists() const;
 
-    bool NODELETE hasAssociatedSVGLayoutBox() const;
+    NODELETE bool hasAssociatedSVGLayoutBox() const;
     void invalidateInstances();
 
 protected:
-    SVGElement(const QualifiedName&, Document&, UniqueRef<SVGPropertyRegistry>&&, OptionSet<TypeFlag> = { });
+    SVGElement(const QualifiedName&, Document&, const SVGPropertyRegistry&, OptionSet<TypeFlag> = { });
     virtual ~SVGElement();
 
     bool rendererIsNeeded(const Style::ComputedStyle&) override;
@@ -217,6 +215,7 @@ protected:
     CSSPropertyID cssPropertyIdForSVGAttributeName(const QualifiedName&) const;
 
     bool hasPresentationalHintsForAttribute(const QualifiedName&) const override;
+    bool hasIndependentPresentationalHintForAttribute(const QualifiedName&) const override;
     void collectPresentationalHintsForAttribute(const QualifiedName&, const AtomString&, MutableStyleProperties&) override;
     NeedsPostConnectionSteps insertionSteps(InsertionType, ContainerNode&) override;
     void postConnectionSteps() override;
@@ -249,7 +248,7 @@ private:
 
     const UniqueRef<SVGPropertyAnimatorFactory> m_propertyAnimatorFactory;
 
-    const UniqueRef<SVGPropertyRegistry> m_propertyRegistry;
+    const SVGPropertyRegistry& m_propertyRegistry;
     const Ref<SVGAnimatedString> m_className;
 };
 
@@ -276,7 +275,7 @@ inline SVGElement::InstanceInvalidationGuard::InstanceInvalidationGuard(SVGEleme
 
 inline SVGElement::InstanceInvalidationGuard::~InstanceInvalidationGuard()
 {
-    m_element->invalidateInstances();
+    protect(m_element)->invalidateInstances();
 }
 
 inline SVGElement::InstanceUpdateBlocker::InstanceUpdateBlocker(SVGElement& element)

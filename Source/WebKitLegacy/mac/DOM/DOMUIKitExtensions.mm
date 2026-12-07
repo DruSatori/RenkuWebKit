@@ -65,6 +65,8 @@
 #import <WebCore/VisiblePosition.h>
 #import <WebCore/VisibleUnits.h>
 #import <WebCore/WAKAppKitStubs.h>
+#import <wtf/ObjCRuntimeExtras.h>
+#import <wtf/cocoa/TypeCastsCocoa.h>
 
 using WebCore::Node;
 using WebCore::Position;
@@ -79,7 +81,7 @@ using WebCore::VisiblePosition;
 
 - (void)move:(UInt32)amount inDirection:(WebTextAdjustmentDirection)direction
 {
-    auto& range = *core(self);
+    Ref range = *core(self);
 
     auto frameSelection = makeUniqueRef<WebCore::FrameSelection>();
     frameSelection->setSelection(makeSimpleRange(range));
@@ -101,14 +103,14 @@ using WebCore::VisiblePosition;
     Position start = frameSelection->selection().start().parentAnchoredEquivalent();
     Position end = frameSelection->selection().end().parentAnchoredEquivalent();
     if (start.containerNode())
-        range.setStart(*start.containerNode(), start.offsetInContainerNode());
+        range->setStart(*start.containerNode(), start.offsetInContainerNode());
     if (end.containerNode())
-        range.setEnd(*end.containerNode(), end.offsetInContainerNode());
+        range->setEnd(*end.containerNode(), end.offsetInContainerNode());
 }
 
 - (void)extend:(UInt32)amount inDirection:(WebTextAdjustmentDirection)direction
 {
-    auto& range = *core(self);
+    Ref range = *core(self);
 
     auto frameSelection = makeUniqueRef<WebCore::FrameSelection>();
     frameSelection->setSelection(makeSimpleRange(range));
@@ -119,9 +121,9 @@ using WebCore::VisiblePosition;
     Position start = frameSelection->selection().start().parentAnchoredEquivalent();
     Position end = frameSelection->selection().end().parentAnchoredEquivalent();
     if (start.containerNode())
-        range.setStart(*start.containerNode(), start.offsetInContainerNode());
+        range->setStart(*start.containerNode(), start.offsetInContainerNode());
     if (end.containerNode())
-        range.setEnd(*end.containerNode(), end.offsetInContainerNode());
+        range->setEnd(*end.containerNode(), end.offsetInContainerNode());
 }
 
 // FIXME: Refactor to share code with intersectingNodesWithDeprecatedZeroOffsetStartQuirk.
@@ -138,7 +140,7 @@ static WebCore::Node* firstNodeAfter(const WebCore::BoundaryPoint& point)
 
 - (DOMNode *)firstNode
 {
-    return kit(firstNodeAfter(makeSimpleRange(*core(self)).start));
+    return kit(firstNodeAfter(makeSimpleRange(protect(*core(self))).start));
 }
 
 @end
@@ -152,10 +154,10 @@ static WebCore::Node* firstNodeAfter(const WebCore::BoundaryPoint& point)
 {
     NSArray *rects = nil;
     NSRect bounds = [self boundingBox];
-    if (!NSIsEmptyRect(bounds)) {
+    if (!CGRectIsEmpty(bounds)) {
         if ([self isKindOfClass:[DOMElement class]]) {
             DOMDocument *document = [self ownerDocument];
-            DOMCSSStyleDeclaration *style = [document getComputedStyle:(DOMElement *)self pseudoElement:@""];
+            DOMCSSStyleDeclaration *style = [document getComputedStyle:checked_objc_cast<DOMElement>(self) pseudoElement:@""];
             if ([[style getPropertyValue:@"display"] isEqualToString:@"inline"])
                 rects = [self lineBoxRects];
         } else if ([self isKindOfClass:[DOMText class]])
@@ -163,7 +165,7 @@ static WebCore::Node* firstNodeAfter(const WebCore::BoundaryPoint& point)
     }
 
     if (![rects count])
-        rects = @[[NSValue valueWithRect:bounds]];
+        rects = @[makeNSValue<CGRect>(bounds)];
 
     return rects;
 }
@@ -172,10 +174,10 @@ static WebCore::Node* firstNodeAfter(const WebCore::BoundaryPoint& point)
 {
     NSArray *quads = nil;
     NSRect bounds = [self boundingBox];
-    if (!NSIsEmptyRect(bounds)) {
+    if (!CGRectIsEmpty(bounds)) {
         if ([self isKindOfClass:[DOMElement class]]) {
             DOMDocument *document = [self ownerDocument];
-            DOMCSSStyleDeclaration *style = [document getComputedStyle:(DOMElement *)self pseudoElement:@""];
+            DOMCSSStyleDeclaration *style = [document getComputedStyle:checked_objc_cast<DOMElement>(self) pseudoElement:@""];
             if ([[style getPropertyValue:@"display"] isEqualToString:@"inline"])
                 quads = [self lineBoxQuads];
         } else if ([self isKindOfClass:[DOMText class]])
@@ -190,22 +192,22 @@ static WebCore::Node* firstNodeAfter(const WebCore::BoundaryPoint& point)
 
 - (NSArray *)borderRadii
 {
-    RenderObject* renderer = core(self)->renderer();
+    CheckedPtr<RenderObject> renderer = core(self)->renderer();
     
     if (is<RenderBox>(renderer)) {
         WebCore::LayoutRoundedRect::Radii radii = downcast<RenderBox>(*renderer).borderRadii();
-        return @[[NSValue valueWithSize:(WebCore::FloatSize)radii.topLeft()],
-            [NSValue valueWithSize:(WebCore::FloatSize)radii.topRight()],
-            [NSValue valueWithSize:(WebCore::FloatSize)radii.bottomLeft()],
-            [NSValue valueWithSize:(WebCore::FloatSize)radii.bottomRight()]];
+        return @[makeNSValue<CGSize>((WebCore::FloatSize)radii.topLeft()),
+            makeNSValue<CGSize>((WebCore::FloatSize)radii.topRight()),
+            makeNSValue<CGSize>((WebCore::FloatSize)radii.bottomLeft()),
+            makeNSValue<CGSize>((WebCore::FloatSize)radii.bottomRight())];
     }
-    NSValue *emptyValue = [NSValue valueWithSize:CGSizeZero];
-    return @[emptyValue, emptyValue, emptyValue, emptyValue];
+    RetainPtr emptyValue = makeNSValue(CGSizeZero);
+    return @[emptyValue.get(), emptyValue.get(), emptyValue.get(), emptyValue.get()];
 }
 
 - (BOOL)containsOnlyInlineObjects
 {
-    RenderObject* renderer = core(self)->renderer();
+    CheckedPtr<RenderObject> renderer = core(self)->renderer();
     return renderer
         && renderer->childrenInline()
         && is<RenderBlock>(*renderer)
@@ -214,7 +216,7 @@ static WebCore::Node* firstNodeAfter(const WebCore::BoundaryPoint& point)
 
 - (BOOL)isSelectableBlock
 {
-    RenderObject* renderer = core(self)->renderer();
+    CheckedPtr<RenderObject> renderer = core(self)->renderer();
     return renderer && (is<WebCore::RenderBlockFlow>(*renderer));
 }
 
@@ -226,20 +228,20 @@ static WebCore::Node* firstNodeAfter(const WebCore::BoundaryPoint& point)
 
 - (CGFloat)textHeight
 {  
-    RenderObject* renderer = core(self)->renderer();
+    CheckedPtr<RenderObject> renderer = core(self)->renderer();
     if (is<RenderText>(renderer))
-        return downcast<RenderText>(*renderer).style().computedLineHeight();
+        return protect(downcast<RenderText>(*renderer).style())->usedLineHeight();
     
     return CGFLOAT_MAX;
 }
 
 - (DOMNode *)findExplodedTextNodeAtPoint:(CGPoint)point
 {
-    auto* renderer = core(self)->renderer();
+    CheckedPtr renderer = core(self)->renderer();
     if (!is<WebCore::RenderBlockFlow>(renderer))
         return nil;
 
-    auto* renderText = downcast<WebCore::RenderBlockFlow>(*renderer).findClosestTextAtAbsolutePoint(point);
+    CheckedPtr renderText = downcast<WebCore::RenderBlockFlow>(*renderer).findClosestTextAtAbsolutePoint(point);
     if (renderText && renderText->textNode())
         return kit(renderText->textNode());
 
@@ -259,7 +261,7 @@ static WebCore::Node* firstNodeAfter(const WebCore::BoundaryPoint& point)
 - (int)structuralComplexityContribution
 {
     int result = 0;
-    RenderObject * renderer = core(self)->renderer();
+    CheckedPtr<RenderObject> renderer = core(self)->renderer();
     if (renderer) {
         if (renderer->isFloatingOrOutOfFlowPositioned() ||
             renderer->isRenderWidget()) {
@@ -268,8 +270,8 @@ static WebCore::Node* firstNodeAfter(const WebCore::BoundaryPoint& point)
             result = 0;
         } else if (is<WebCore::RenderBlockFlow>(*renderer)) {
             BOOL noCost = NO;
-            if (auto renderBox = dynamicDowncast<RenderBox>(*renderer)) {
-                auto* parentRenderBox = dynamicDowncast<RenderBox>(renderBox->parent());
+            if (CheckedPtr renderBox = dynamicDowncast<RenderBox>(*renderer)) {
+                CheckedPtr parentRenderBox = dynamicDowncast<RenderBox>(renderBox->parent());
                 if (parentRenderBox && renderBox->borderBoxWidth() == parentRenderBox->borderBoxWidth())
                     noCost = YES;
             }
@@ -328,13 +330,13 @@ static WebCore::Node* firstNodeAfter(const WebCore::BoundaryPoint& point)
 - (CGRect)boundingBoxWithOwner:(DOMNode *)owner
 {
     // ignores transforms
-    return owner ? snappedIntRect(core(self)->computeRect(core(owner)->renderer())) : CGRectZero;
+    return owner ? snappedIntRect(protect(core(self))->computeRect(protect(core(owner)->renderer()))) : CGRectZero;
 }
 
 - (WKQuad)absoluteQuadWithOwner:(DOMNode *)owner
 {
     if (owner) {
-        WebCore::IntRect rect = snappedIntRect(core(self)->computeRect(core(owner)->renderer()));
+        WebCore::IntRect rect = snappedIntRect(protect(core(self))->computeRect(protect(core(owner)->renderer())));
         WKQuad quad;
         quad.p1 = CGPointMake(rect.x(), rect.y());
         quad.p2 = CGPointMake(rect.maxX(), rect.y());
@@ -349,7 +351,7 @@ static WebCore::Node* firstNodeAfter(const WebCore::BoundaryPoint& point)
 
 - (NSArray *)boundingBoxesWithOwner:(DOMNode *)owner
 {
-    return @[[NSValue valueWithRect:[self boundingBoxWithOwner:owner]]];
+    return @[makeNSValue<CGRect>([self boundingBoxWithOwner:owner])];
 }
 
 - (NSArray *)absoluteQuadsWithOwner:(DOMNode *)owner
@@ -363,12 +365,12 @@ static WebCore::Node* firstNodeAfter(const WebCore::BoundaryPoint& point)
 
 - (unsigned)completeLength
 {
-    return core(self)->listItems().size();
+    return protect(core(self))->listItems().size();
 }
 
 - (DOMNode *)listItemAtIndex:(int)anIndex
 {
-    return kit(core(self)->listItems()[anIndex].get());
+    return kit(protect(core(self))->listItems()[anIndex].get());
 }
 
 @end
@@ -377,13 +379,13 @@ static WebCore::Node* firstNodeAfter(const WebCore::BoundaryPoint& point)
 
 - (NSData *)dataRepresentation:(BOOL)rawImageData
 {
-    auto* cachedImage = core(self)->cachedImage();
+    RefPtr cachedImage = core(self)->cachedImage();
     if (!cachedImage)
         return nil;
-    auto* image = cachedImage->image();
+    RefPtr image = cachedImage->image();
     if (!image)
         return nil;
-    auto* data = rawImageData ? cachedImage->resourceBuffer() : image->data();
+    RefPtr data = rawImageData ? cachedImage->resourceBuffer() : image->data();
     if (!data)
         return nil;
     return data->makeContiguous()->createNSData().autorelease();
@@ -391,7 +393,7 @@ static WebCore::Node* firstNodeAfter(const WebCore::BoundaryPoint& point)
 
 - (NSString *)mimeType
 {
-    auto* cachedImage = core(self)->cachedImage();
+    RefPtr cachedImage = core(self)->cachedImage();
     if (!cachedImage || !cachedImage->image())
         return nil;
     return cachedImage->response().mimeType().createNSString().autorelease();

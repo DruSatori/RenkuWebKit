@@ -37,13 +37,13 @@ class ComputedStyle;
 
 namespace BlockStepSizing {
 
-bool NODELETE childHasSupportedStyle(const Style::ComputedStyle& childStyle);
+NODELETE bool childHasSupportedStyle(const Style::ComputedStyle& childStyle);
 
-LayoutUnit NODELETE computeExtraSpace(LayoutUnit stepSize, LayoutUnit boxOuterSize);
+NODELETE LayoutUnit computeExtraSpace(LayoutUnit stepSize, LayoutUnit boxOuterSize);
 
 void distributeExtraSpaceToChildMargins(RenderBox& child, LayoutUnit extraSpace, WritingMode containingBlockWritingMode);
-void NODELETE distributeExtraSpaceToChildPadding(RenderBox& /* child */, LayoutUnit /* extraSpace */, WritingMode /* containingBlockWritingMode */);
-void NODELETE distributeExtraSpaceToChildContentArea(RenderBox& /* child */, LayoutUnit /* extraSpace */, WritingMode /* containingBlockWritingMode */);
+NODELETE void distributeExtraSpaceToChildPadding(RenderBox& /* child */, LayoutUnit /* extraSpace */, WritingMode /* containingBlockWritingMode */);
+NODELETE void distributeExtraSpaceToChildContentArea(RenderBox& /* child */, LayoutUnit /* extraSpace */, WritingMode /* containingBlockWritingMode */);
 
 } // namespace BlockStepSizing
 

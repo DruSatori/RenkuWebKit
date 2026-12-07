@@ -25,57 +25,89 @@
 
 #pragma once
 
-#include <WebCore/QuirkNames.h>
-#include <initializer_list>
+#include <WebCore/QuirkBehaviors.h>
+#include <WebCore/QuirkMatchPattern.h>
+#include <algorithm>
+#include <span>
+#include <wtf/Borrow.h>
+#include <wtf/StdLibExtras.h>
+#include <wtf/Vector.h>
+#include <wtf/text/WTFString.h>
 
 namespace WebCore {
 
-struct QuirksData {
-    QuirkBitSet activeQuirks;
-    QuirkSiteBitSet sites;
-
-    inline bool isSite(QuirkSite candidate) const
+class QuirksData {
+public:
+    inline bool isBehaviorEnabled(const QuirkBehaviorID& id) const
     {
-        return sites.get(static_cast<size_t>(candidate));
+        return m_behaviorFlags.get(static_cast<size_t>(id));
     }
 
-    inline void addSite(QuirkSite site)
+    inline bool hasBehaviors() const
     {
-        sites.set(static_cast<size_t>(site));
+        return !m_behaviorFlags.isEmpty();
     }
 
-    inline bool quirkIsEnabled(SiteSpecificQuirk quirk) const
+    inline bool hasSameBehaviorFlags(const QuirksData& other) const
     {
-        return activeQuirks.get(static_cast<size_t>(quirk));
+        return m_behaviorFlags == other.m_behaviorFlags;
     }
 
-    inline void enableQuirks()
+    inline const Vector<QuirkBehavior>& behaviors() const LIFETIME_BOUND
     {
-        // No-op to support macro expansions
+        return m_behaviors;
     }
 
-    constexpr void enableQuirks(std::initializer_list<SiteSpecificQuirk> quirks)
+    inline Vector<QuirkBehavior> behaviorsMatching(QuirkBehaviorID id) const
     {
-        for (auto quirk : quirks)
-            activeQuirks.set(static_cast<size_t>(quirk));
+        return WTF::compactMap(m_behaviors, [&](const auto& behavior) -> std::optional<QuirkBehavior> {
+            if (behavior.id == id)
+                return behavior;
+            return std::nullopt;
+        });
     }
 
-    inline void enableQuirk(SiteSpecificQuirk quirk)
+    inline bool behaviorAppliesToURL(QuirkBehaviorID id, const URL& url) const
     {
-        return activeQuirks.set(static_cast<size_t>(quirk));
+        if (!isBehaviorEnabled(id))
+            return false;
+
+        URLMatchContext context { url };
+        return std::ranges::any_of(m_behaviors, [&](const auto& behavior) {
+            return behavior.id == id && behavior.secondaryURLConditionMatches(context);
+        });
     }
 
-    inline void setQuirkState(SiteSpecificQuirk quirk, bool state)
+    inline void setEnabled(QuirkBehaviorID id, bool state)
     {
-        return activeQuirks.set(static_cast<size_t>(quirk), state);
+        if (state)
+            addBehavior(QuirkBehavior { .id = id });
+        else
+            removeBehaviorsMatching(id);
     }
 
-    constexpr void merge(const QuirksData& other)
+    inline void addBehavior(const QuirkBehavior& behavior)
     {
-        auto& [otherActiveQuirks, otherSites] = other;
-        activeQuirks.merge(otherActiveQuirks);
-        sites.merge(otherSites);
+        m_behaviorFlags.set(static_cast<size_t>(behavior.id), true);
+        if (!m_behaviors.contains(behavior))
+            m_behaviors.append(behavior);
     }
+
+    inline void removeBehaviorsMatching(QuirkBehaviorID id)
+    {
+        m_behaviorFlags.set(static_cast<size_t>(id), false);
+        m_behaviors.removeAllMatching([&](const auto& behavior) { return behavior.id == id; });
+    }
+
+    void merge(const QuirksData& other)
+    {
+        for (auto& behavior : borrow(other.m_behaviors))
+            addBehavior(behavior);
+    }
+
+private:
+    QuirkBitSet m_behaviorFlags;
+    Vector<QuirkBehavior> m_behaviors;
 };
 
 } // namespace WebCore

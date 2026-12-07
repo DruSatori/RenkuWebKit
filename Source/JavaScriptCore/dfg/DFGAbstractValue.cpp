@@ -34,7 +34,7 @@
 #include <wtf/AlignedStorage.h>
 #include <wtf/StdLibExtras.h>
 
-namespace JSC { namespace DFG {
+namespace JSC::DFG {
 
 void AbstractValue::observeTransitions(const TransitionVector& vector)
 {
@@ -139,7 +139,7 @@ void AbstractValue::fixTypeForRepresentation(Graph& graph, NodeFlags representat
             m_type |= SpecAnyIntAsDouble;
         }
         if (m_type & ~SpecFullDouble)
-            DFG_CRASH(graph, node, toCString("Abstract value ", *this, " for double node has type outside SpecFullDouble.\n").data());
+            DFG_CRASH(graph, node, toUTF8CString("Abstract value ", *this, " for double node has type outside SpecFullDouble.\n"));
     } else if (representation == NodeResultInt52) {
         if (m_type & SpecAnyIntAsDouble) {
             // AnyIntAsDouble can produce i32 or i52. SpecAnyIntAsDouble doesn't bound the magnitude of the value.
@@ -158,7 +158,7 @@ void AbstractValue::fixTypeForRepresentation(Graph& graph, NodeFlags representat
         }
 
         if (m_type & ~SpecInt52Any)
-            DFG_CRASH(graph, node, toCString("Abstract value ", *this, " for int52 node has type outside SpecInt52Any.\n").data());
+            DFG_CRASH(graph, node, toUTF8CString("Abstract value ", *this, " for int52 node has type outside SpecInt52Any.\n"));
 
         if (m_value) {
             DFG_ASSERT(graph, node, m_value.isAnyInt());
@@ -174,7 +174,7 @@ void AbstractValue::fixTypeForRepresentation(Graph& graph, NodeFlags representat
             m_type |= SpecAnyIntAsDouble;
         }
         if (m_type & ~SpecBytecodeTop)
-            DFG_CRASH(graph, node, toCString("Abstract value ", *this, " for value node has type outside SpecBytecodeTop.\n").data());
+            DFG_CRASH(graph, node, toUTF8CString("Abstract value ", *this, " for value node has type outside SpecBytecodeTop.\n"));
     }
     
     checkConsistency();
@@ -606,7 +606,7 @@ bool AbstractValue::validateTypeAcceptingBoxedInt52(JSValue value) const
     return true;
 }
 
-} } // namespace JSC::DFG
+} // namespace JSC::DFG
 
 #endif // ENABLE(DFG_JIT)
 

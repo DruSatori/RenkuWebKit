@@ -63,6 +63,7 @@ GENERATE_GLIB_API_HEADERS(JavaScriptCore JavaScriptCore_HEADER_TEMPLATES
     ${JavaScriptCoreGLib_DERIVED_SOURCES_DIR}/jsc
     JavaScriptCore_INSTALLED_HEADERS
     "-DENABLE_2022_GLIB_API=$<BOOL:${ENABLE_2022_GLIB_API}>"
+    "-DENABLE_FUTURE_GLIB_API=$<BOOL:${ENABLE_FUTURE_GLIB_API}>"
 )
 
 configure_file(API/glib/JSCVersion.h.in ${JavaScriptCoreGLib_DERIVED_SOURCES_DIR}/jsc/JSCVersion.h)
@@ -77,6 +78,14 @@ add_custom_command(
 add_custom_target(JSC-fake-api-headers
     DEPENDS ${JavaScriptCoreGLib_FRAMEWORK_HEADERS_DIR}/jsc
 )
+
+# Generates the API headers (<jsc/jsc.h>) without building JavaScriptCore.
+# The Swift Clang importer of WebKit needs them.
+add_custom_target(JavaScriptCore_GLibAPIHeaders
+    DEPENDS ${JavaScriptCore_INSTALLED_HEADERS}
+)
+add_dependencies(JavaScriptCore_GLibAPIHeaders JSC-fake-api-headers)
+
 set(JavaScriptCore_EXTRA_DEPENDENCIES
     JSC-fake-api-headers
 )

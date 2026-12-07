@@ -28,6 +28,7 @@
 #include "config.h"
 #include <wtf/Assertions.h>
 
+#include <atomic>
 #include <stdio.h>
 #include <string.h>
 #include <wtf/Compiler.h>
@@ -43,6 +44,7 @@
 #include <wtf/text/MakeString.h>
 #include <wtf/text/StringBuilder.h>
 #include <wtf/text/StringCommon.h>
+#include <wtf/text/UTF8CStringView.h>
 #include <wtf/text/WTFString.h>
 
 #if USE(CF)
@@ -133,6 +135,20 @@ void disableForwardingVPrintfStdErrToOSLog()
 }
 #endif
 
+static std::atomic<bool> someThreadIsCrashing;
+thread_local static bool thisThreadIsCrashing;
+
+void notifyCurrentThreadIsCrashing()
+{
+    thisThreadIsCrashing = true;
+    someThreadIsCrashing.store(true);
+}
+
+bool isAnotherThreadCrashing()
+{
+    return someThreadIsCrashing.load() && !thisThreadIsCrashing;
+}
+
 } // namespace WTF
 
 extern "C" {
@@ -145,20 +161,20 @@ static os_log_t webkitSubsystemForGenericOSLog()
 }
 #endif
 
-static void logToStderr([[maybe_unused]] WTFLogChannel* channel, const char* buffer)
+static void logToStderr([[maybe_unused]] WTFLogChannel* channel, UTF8CStringView buffer)
 {
 #if PLATFORM(COCOA)
-    os_log(channel ? channel->osLogChannel : webkitSubsystemForGenericOSLog(), "%s", buffer);
+    SAFE_OS_LOG(channel ? channel->osLogChannel : webkitSubsystemForGenericOSLog(), "%s", buffer);
 #elif OS(ANDROID)
-    __android_log_write(ANDROID_LOG_VERBOSE, LOG_CHANNEL_WEBKIT_SUBSYSTEM, buffer);
+    __android_log_write(ANDROID_LOG_VERBOSE, LOG_CHANNEL_WEBKIT_SUBSYSTEM, buffer.utf8());
 #elif USE(HAIKU)
     app_info appInfo;
     be_app->GetAppInfo(&appInfo);
     BeDC dc(appInfo.signature, DC_WHITE);
-    dc.SendMessage(buffer);
+    dc.SendMessage(buffer.utf8());
     return;
 #endif
-    fputs(buffer, stderr);
+    fputs(buffer.utf8(), stderr);
 }
 
 WTF_ATTRIBUTE_NSSTRING(2, 0)
@@ -179,7 +195,7 @@ ALLOW_NONLITERAL_FORMAT_BEGIN
 
         CFStringGetCString(str.get(), buffer.mutableSpan().data(), length, kCFStringEncodingUTF8);
 
-        logToStderr(channel, buffer.span().data());
+        logToStderr(channel, UTF8CStringView::unsafeFromUTF8(buffer.span().data()));
         return;
     }
 
@@ -293,12 +309,14 @@ static void printCallSite(const char* file, int line, const char* function)
 
 void WTFReportNotImplementedYet(const char* file, int line, const char* function)
 {
+    WTF::notifyCurrentThreadIsCrashing();
     printf_stderr_common("NOT IMPLEMENTED YET\n");
     printCallSite(file, line, function);
 }
 
 void WTFReportAssertionFailure(const char* file, int line, const char* function, const char* assertion)
 {
+    WTF::notifyCurrentThreadIsCrashing();
     if (assertion)
         printf_stderr_common("ASSERTION FAILED: %s\n", assertion);
     else
@@ -308,6 +326,7 @@ void WTFReportAssertionFailure(const char* file, int line, const char* function,
 
 void WTFReportAssertionFailureWithMessage(const char* file, int line, const char* function, const char* assertion, const char* format, ...)
 {
+    WTF::notifyCurrentThreadIsCrashing();
     va_list args;
     va_start(args, format);
     vprintf_stderr_with_prefix("ASSERTION FAILED: ", format, args);
@@ -318,6 +337,7 @@ void WTFReportAssertionFailureWithMessage(const char* file, int line, const char
 
 void WTFReportArgumentAssertionFailure(const char* file, int line, const char* function, const char* argName, const char* assertion)
 {
+    WTF::notifyCurrentThreadIsCrashing();
     printf_stderr_common("ARGUMENT BAD: %s, %s\n", argName, assertion);
     printCallSite(file, line, function);
 }
@@ -422,6 +442,7 @@ int wtfConjectureAssertIsEnabled = 0;
 
 void WTFCrashDueToConjectureAssert(const char* file, int line, const char* function, const char* assertion)
 {
+    WTF::notifyCurrentThreadIsCrashing();
     printf_stderr_common("CONJECTURE ASSERTION FAILED: %s\n", assertion);
     printCallSite(file, line, function);
     WTFReportBacktrace();
@@ -450,6 +471,7 @@ bool WTFIsDebuggerAttached()
 
 void WTFReportFatalError(const char* file, int line, const char* function, const char* format, ...)
 {
+    WTF::notifyCurrentThreadIsCrashing();
     va_list args;
     va_start(args, format);
     vprintf_stderr_with_prefix("FATAL ERROR: ", format, args);
@@ -578,7 +600,7 @@ ALLOW_NONLITERAL_FORMAT_END
 
     loggingAccumulator().accumulate(loggingString);
 
-    logToStderr(channel, loggingString.utf8().data());
+    logToStderr(channel, makeUTF8CString(loggingString));
 }
 
 void WTFLog(WTFLogChannel* channel, const char* format, ...)
@@ -623,6 +645,7 @@ void WTFLogAlways(const char* format, ...)
 
 void WTFLogAlwaysAndCrash(const char* format, ...)
 {
+    WTF::notifyCurrentThreadIsCrashing();
     va_list args;
     va_start(args, format);
     WTFLogAlwaysV(format, args);
@@ -630,24 +653,26 @@ void WTFLogAlwaysAndCrash(const char* format, ...)
     CRASH();
 }
 
-WTFLogChannel* WTFLogChannelByName(WTFLogChannel* channels[], size_t count, const char* name)
+NODELETE static void setStateOfAllChannels(WTFLogChannel* channels[], size_t channelCount, WTFLogChannelState state)
+{
+    for (size_t i = 0; i < channelCount; ++i)
+        channels[i]->state = state;
+}
+
+} // extern "C"
+
+WTFLogChannel* WTFLogChannelByName(WTFLogChannel* channels[], size_t count, StringView name)
 {
     for (size_t i = 0; i < count; ++i) {
         WTFLogChannel* channel = channels[i];
-        if (equalIgnoringASCIICase(name, channel->name))
+        if (equalIgnoringASCIICase(name, StringView::fromLatin1(channel->name)))
             return channel;
     }
 
     return nullptr;
 }
 
-static void NODELETE setStateOfAllChannels(WTFLogChannel* channels[], size_t channelCount, WTFLogChannelState state)
-{
-    for (size_t i = 0; i < channelCount; ++i)
-        channels[i]->state = state;
-}
-
-void WTFInitializeLogChannelStatesFromString(WTFLogChannel* channels[], size_t count, const char* logLevel)
+void WTFInitializeLogChannelStatesFromString(WTFLogChannel* channels[], size_t count, StringView logLevel)
 {
 #if USE(OS_LOG) && !RELEASE_LOG_DISABLED
     for (size_t i = 0; i < count; ++i) {
@@ -656,7 +681,7 @@ void WTFInitializeLogChannelStatesFromString(WTFLogChannel* channels[], size_t c
     }
 #endif
 
-    for (auto logLevelComponent : StringView::fromLatin1(logLevel).split(',')) {
+    for (auto logLevelComponent : logLevel.split(',')) {
         auto componentInfo = logLevelComponent.split('=');
         auto it = componentInfo.begin();
         if (it == componentInfo.end())
@@ -687,22 +712,21 @@ void WTFInitializeLogChannelStatesFromString(WTFLogChannel* channels[], size_t c
             else if (equalLettersIgnoringASCIICase(level, "debug"_s))
                 logChannelLevel = WTFLogLevel::Debug;
             else
-                WTFLogAlways("Unknown logging level: %s", level.utf8().data());
+                SAFE_WTFLOGALWAYS("Unknown logging level: %s", makeUTF8CString(level));
         }
 
-        if (WTFLogChannel* channel = WTFLogChannelByName(channels, count, component.utf8().data())) {
+        if (WTFLogChannel* channel = WTFLogChannelByName(channels, count, component)) {
             channel->state = logChannelState;
             channel->level = logChannelLevel;
         } else
-            WTFLogAlways("Unknown logging channel: %s", component.utf8().data());
+            SAFE_WTFLOGALWAYS("Unknown logging channel: %s", makeUTF8CString(component));
     }
 }
 
-} // extern "C"
-
 #if !ASAN_ENABLED && (OS(DARWIN) || PLATFORM(PLAYSTATION)) && (CPU(X86_64) || CPU(ARM64))
 
-void WTFCrashWithInfoImpl(int, const char*, const char*, UCPURegister reason, UCPURegister misc1, UCPURegister misc2, UCPURegister misc3, UCPURegister misc4, UCPURegister misc5, UCPURegister misc6)
+// The crash instruction is inline assembly, which the static analyzer cannot prove runs no destructors.
+SUPPRESS_NODELETE void WTFCrashWithInfoImpl(int, const char*, const char*, UCPURegister reason, UCPURegister misc1, UCPURegister misc2, UCPURegister misc3, UCPURegister misc4, UCPURegister misc5, UCPURegister misc6)
 {
     register UCPURegister reasonGPR __asm__(CRASH_GPR0) = reason;
     register UCPURegister misc1GPR __asm__(CRASH_GPR1) = misc1;
@@ -715,7 +739,8 @@ void WTFCrashWithInfoImpl(int, const char*, const char*, UCPURegister reason, UC
     __builtin_unreachable();
 }
 
-void WTFCrashWithInfoImpl(int, const char*, const char*, UCPURegister reason, UCPURegister misc1, UCPURegister misc2, UCPURegister misc3, UCPURegister misc4, UCPURegister misc5)
+// The crash instruction is inline assembly, which the static analyzer cannot prove runs no destructors.
+SUPPRESS_NODELETE void WTFCrashWithInfoImpl(int, const char*, const char*, UCPURegister reason, UCPURegister misc1, UCPURegister misc2, UCPURegister misc3, UCPURegister misc4, UCPURegister misc5)
 {
     register UCPURegister reasonGPR __asm__(CRASH_GPR0) = reason;
     register UCPURegister misc1GPR __asm__(CRASH_GPR1) = misc1;

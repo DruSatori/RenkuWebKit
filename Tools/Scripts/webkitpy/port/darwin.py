@@ -25,11 +25,13 @@ import os
 import re
 import time
 
+from webkitpy.api_tests.runner import suite_name
 from webkitpy.common.memoized import memoized
 from webkitpy.common.system.crashlogs import CrashLogs
 from webkitpy.common.system.executive import ScriptError
 from webkitpy.common.version_name_map import PUBLIC_TABLE, VersionNameMap
 from webkitpy.port.apple import ApplePort
+from webkitpy.port.driver import DriverInput
 from webkitpy.port.leakdetector import LeakDetector
 
 from webkitcorepy import decorators, Version
@@ -59,22 +61,21 @@ class DarwinPort(ApplePort):
             # with MallocStackLogging enabled.
             self.set_option_default("batch_size", 1000)
 
-    def _load_api_test_suite_allowlist(self):
-        """Load the allowlist of test suites that should not go to the system shard.
+    def _load_api_test_blocklist(self):
+        """Load the blocklist entries for this port's configuration, whose tests and suites run in the system shard.
 
         Accepts optional configuration gates at the start of a line, e.g.:
             TestIPC.PortableTest            # applies to every port
-            [ ios ] TestIPC.IOSOnlyTest     # only allowlisted on iOS ports
+            [ ios ] TestIPC.IOSOnlyTest     # only blocklisted on iOS ports
             [ mac debug ] TestFoo.Bar       # only on macOS debug builds
-        Entries without a gate behave the same as before. Expectations or modifiers
-        (Pass/Fail/Skip/etc.) are not meaningful here and will be warned on by the parser.
+        Expectations or modifiers (Pass/Fail/Skip/etc.) are not meaningful here and will be warned on by the parser.
         """
-        allowlist_path = os.path.join(os.path.dirname(__file__), '..', 'api_tests', 'allowlist.txt')
-        if not self._filesystem.exists(allowlist_path):
+        blocklist_path = os.path.join(os.path.dirname(__file__), '..', 'api_tests', 'blocklist.txt')
+        if not self._filesystem.exists(blocklist_path):
             return []
 
         try:
-            content = self._filesystem.read_text_file(allowlist_path)
+            content = self._filesystem.read_text_file(blocklist_path)
         except OSError:
             return []
 
@@ -85,58 +86,65 @@ class DarwinPort(ApplePort):
         version_order = self.api_test_version_order()
 
         parser = ExpectationParser(APITestSuite())
-        patterns = set()
-        for expectation, warnings in parser.parse(allowlist_path, content):
+        entries = []
+        for expectation, warnings in parser.parse(blocklist_path, content):
             for warning in warnings:
                 _log.warning(str(warning))
             if expectation is None:
                 continue
             if not expectation.matches_configuration(current_tokens, current_version, version_order):
                 continue
-            patterns.add(expectation.test_pattern)
+            entries.append(expectation)
 
-        return sorted(patterns)
+        return entries
 
     @memoized
-    def _allowlist_as_set(self):
-        """Return the allowlist as a set for efficient lookups."""
-        return set(self._load_api_test_suite_allowlist())
+    def _blocklist_entries(self):
+        """Map each blocklisted test or suite name to its first matching entry."""
+        entries = {}
+        for entry in self._load_api_test_blocklist():
+            entries.setdefault(entry.test_pattern, entry)
+        return entries
 
-    def is_test_allowlisted(self, test_name):
-        """Check if a test is allowlisted (exact match or suite match).
+    def is_test_blocklisted(self, test_name):
+        """Return the blocklist entry for a test, or None if it is not blocklisted.
 
-        A test is allowlisted if:
-        1. Its full name (BINARY.SUITE.TESTCASE) is in the allowlist, OR
-        2. Its suite prefix (BINARY.SUITE) is in the allowlist
+        A test is blocklisted if:
+        1. Its full name (BINARY.SUITE.TESTCASE) is in the blocklist, OR
+        2. Its suite (BINARY.SUITE) is in the blocklist
+        The entry's configurations and version_specifiers are its gate, and its line_number is its line in the blocklist.
         """
-        allowlist = self._allowlist_as_set()
-        # Check exact match (test name in allowlist)
-        if test_name in allowlist:
-            return True
-        # Check suite match (BINARY.SUITE prefix in allowlist)
-        suite_prefix = '.'.join(test_name.split('.')[:-1])
-        return suite_prefix in allowlist
+        entries = self._blocklist_entries()
+        return entries.get(test_name) or entries.get(suite_name(test_name))
 
-    def filter_api_tests_by_allowlist(self, tests):
-        """Split API tests into allowlisted (parallel) and non-allowlisted (system) groups."""
-        allowlisted = []
-        non_allowlisted = []
-        for t in tests:
-            if self.is_test_allowlisted(t):
-                allowlisted.append(t)
+    def filter_api_tests_by_blocklist(self, tests):
+        """Split API tests into parallel and blocklisted (system shard) groups."""
+        parallel = []
+        blocklisted = []
+        for test in tests:
+            if self.is_test_blocklisted(test):
+                blocklisted.append(test)
             else:
-                non_allowlisted.append(t)
-        return allowlisted, non_allowlisted
+                parallel.append(test)
+        return parallel, blocklisted
 
     def sharding_groups(self, suite=None):
         return {
-            'media': lambda shard: 'media' in shard.name or 'webaudio' in shard.name,
+            'media': lambda shard: any(name in (shard if isinstance(shard, str) else shard.name).lower() for name in ('media', 'webaudio')),
         }
 
     def default_timeout_ms(self):
         if self.get_option('guard_malloc'):
             return 350 * 1000
         return super(DarwinPort, self).default_timeout_ms()
+
+    def _warm_up_runner(self, worker_number=0):
+        # Skipped under --no-timeout so `lldb --wait-for --attach-name ...` doesn't latch onto the warmup process.
+        if self.get_option('no_timeout'):
+            return
+        _log.debug('Warming up the runner for worker {} ...'.format(worker_number))
+        warmup_driver = self.create_driver(worker_number)
+        warmup_driver.run_test(DriverInput('file:///warmup-does-not-exist', 60000., None, should_run_pixel_test=False), stop_when_done=True)
 
     def _api_test_version_name(self, version, table=PUBLIC_TABLE):
         name = VersionNameMap.map(self.host.platform).to_name(version, platform=self.port_name, table=table)

@@ -32,8 +32,10 @@
 #include <WebCore/ScrollTypes.h>
 #include <WebCore/ScrollableArea.h>
 #include <WebCore/Scrollbar.h>
+#include <WebCore/ViewCoordinateSpaceRect.h>
 #include <WebCore/Widget.h>
 #include <wtf/HashSet.h>
+#include <wtf/OptionSet.h>
 #include <wtf/Platform.h>
 #include <wtf/TZoneMalloc.h>
 #include <wtf/WeakPtr.h>
@@ -115,8 +117,8 @@ public:
 
     // If the scroll view does not use a native widget, then it will have cross-platform Scrollbars. These functions
     // can be used to obtain those scrollbars.
-    Scrollbar* horizontalScrollbar() const final { return m_horizontalScrollbar.get(); }
-    Scrollbar* verticalScrollbar() const final { return m_verticalScrollbar.get(); }
+    NODELETE Scrollbar* horizontalScrollbar() const final { return m_horizontalScrollbar.get(); }
+    NODELETE Scrollbar* verticalScrollbar() const final { return m_verticalScrollbar.get(); }
     bool isScrollViewScrollbar(const Widget* child) const { return horizontalScrollbar() == child || verticalScrollbar() == child; }
 
     void positionScrollbarLayers();
@@ -147,7 +149,7 @@ public:
     // By default you only receive paint events for the area that is visible. In the case of using a
     // tiled backing store, this function can be set, so that the view paints the entire contents.
     bool paintsEntireContents() const { return m_paintsEntireContents; }
-    WEBCORE_EXPORT void NODELETE setPaintsEntireContents(bool);
+    NODELETE WEBCORE_EXPORT void setPaintsEntireContents(bool);
 
     // By default scrolling is handled by WebCore, but some WebKit implementations take over scrolling,
     // delegating it to a native scrolling widget or the UI process.
@@ -192,7 +194,7 @@ public:
     // FIXME: Note that WebCoreOrPlatformInset may return either WebCore obscured insets or platform content insets.
     enum class InsetType : bool { WebCoreInset, WebCoreOrPlatformInset };
     virtual FloatBoxExtent obscuredContentInsets(InsetType = InsetType::WebCoreInset) const { return 0; }
-    IntRect frameRectShrunkByInset() const;
+    WEBCORE_EXPORT IntRect frameRectShrunkByInset() const;
 
     virtual CornerRadii scrollbarAvoidanceCornerRadii() const;
 
@@ -213,14 +215,16 @@ public:
 #endif
 
     // This is the area that is partially or fully exposed, and may extend under overlapping UI elements.
-    WEBCORE_EXPORT FloatRect exposedContentRect() const;
+    WEBCORE_EXPORT ViewFloatRect exposedViewRect() const;
+    WEBCORE_EXPORT ContentsFloatRect exposedContentRect() const;
 
-    // The given rects are only used if there is no platform widget.
-    WEBCORE_EXPORT void NODELETE setExposedContentRect(const FloatRect&);
+    // The given rect is only used if there is no platform widget, and is in view space. View space is the same as contents
+    // space only when scrolling is delegated to the native view.
+    NODELETE WEBCORE_EXPORT void setExposedViewRect(const ViewFloatRect&);
 
     void adjustExposedContentRectForProgrammaticScroll(ScrollPosition);
 
-    WEBCORE_EXPORT FloatSize NODELETE unobscuredContentSize() const;
+    NODELETE WEBCORE_EXPORT FloatSize unobscuredContentSize() const;
     WEBCORE_EXPORT void setUnobscuredContentSize(const FloatSize&);
 
 #if PLATFORM(IOS_FAMILY)
@@ -239,9 +243,9 @@ public:
     int layoutWidth() const { return layoutSize().width(); }
     int layoutHeight() const { return layoutSize().height(); }
 
-    WEBCORE_EXPORT IntSize NODELETE fixedLayoutSize() const;
+    NODELETE WEBCORE_EXPORT IntSize fixedLayoutSize() const;
     WEBCORE_EXPORT void setFixedLayoutSize(const IntSize&);
-    WEBCORE_EXPORT bool NODELETE useFixedLayout() const;
+    NODELETE WEBCORE_EXPORT bool useFixedLayout() const;
     WEBCORE_EXPORT void setUseFixedLayout(bool enable);
 
     // Functions for getting/setting the size of the document contained inside the ScrollView (as an IntSize or as individual width and height
@@ -340,7 +344,10 @@ public:
     IntRect contentsToView(IntRect) const;
 
     FloatRect viewToContents(FloatRect) const;
-    FloatRect contentsToView(FloatRect) const;
+    WEBCORE_EXPORT FloatRect contentsToView(FloatRect) const;
+
+    // The part of the view-to-contents translation that is not scaled by visibleContentScaleFactor().
+    IntSize viewToContentsInsetOffset() const;
 
     IntPoint contentsToContainingViewContents(const IntPoint&) const;
     IntRect contentsToContainingViewContents(IntRect) const;
@@ -364,6 +371,11 @@ public:
     // Functions for converting to and from screen coordinates.
     WEBCORE_EXPORT IntRect contentsToScreen(const IntRect&) const;
     WEBCORE_EXPORT IntPoint screenToContents(const IntPoint&) const;
+
+    template<typename RectType> ViewCoordinateSpaceRect<ViewCoordinateSpace::RootView, RectType> contentsToRootView(const ViewCoordinateSpaceRect<ViewCoordinateSpace::Contents, RectType>& rect) const { return inRootViewSpace(contentsToRootView(rect.raw())); }
+    template<typename RectType> ViewCoordinateSpaceRect<ViewCoordinateSpace::Contents, RectType> rootViewToContents(const ViewCoordinateSpaceRect<ViewCoordinateSpace::RootView, RectType>& rect) const { return inContentsSpace(rootViewToContents(rect.raw())); }
+    template<typename RectType> ViewCoordinateSpaceRect<ViewCoordinateSpace::View, RectType> contentsToView(const ViewCoordinateSpaceRect<ViewCoordinateSpace::Contents, RectType>& rect) const { return inViewSpace(contentsToView(rect.raw())); }
+    template<typename RectType> ViewCoordinateSpaceRect<ViewCoordinateSpace::Contents, RectType> viewToContents(const ViewCoordinateSpaceRect<ViewCoordinateSpace::View, RectType>& rect) const { return inContentsSpace(viewToContents(rect.raw())); }
 
     // The purpose of this function is to answer whether or not the scroll view is currently visible. Animations and painting updates can be suspended if
     // we know that we are either not in a window right now or if that window is not visible.
@@ -391,7 +403,6 @@ public:
 
     // Widget override. Handles painting of the contents of the view as well as the scrollbars.
     WEBCORE_EXPORT void paint(GraphicsContext&, const IntRect&, Widget::SecurityOriginPaintPolicy = SecurityOriginPaintPolicy::AnyOrigin, RegionContext* = nullptr) final;
-    void paintScrollbars(GraphicsContext&, const IntRect&);
 
     // Widget overrides to ensure that our children's visibility status is kept up to date when we get shown and hidden.
     WEBCORE_EXPORT void show() override;
@@ -408,7 +419,8 @@ public:
     bool scrollbarCornerPresent() const;
     IntRect scrollCornerRect() const final;
     virtual void paintScrollCorner(GraphicsContext&, const IntRect& cornerRect);
-    virtual void paintScrollbar(GraphicsContext&, Scrollbar&, const IntRect&);
+    virtual void paintScrollbar(GraphicsContext&, Scrollbar&, const IntRect&, OptionSet<ScrollbarPaintBehavior>);
+    virtual OptionSet<ScrollbarPaintBehavior> scrollbarPaintBehavior() const { return { }; }
 
     IntRect convertFromScrollbarToContainingView(const Scrollbar&, const IntRect&) const final;
     IntRect convertFromContainingViewToScrollbar(const Scrollbar&, const IntRect&) const final;
@@ -422,7 +434,7 @@ public:
     void setAllowsUnclampedScrollPositionForTesting(bool allowsUnclampedScrollPosition) { m_allowsUnclampedScrollPosition = allowsUnclampedScrollPosition; }
     bool allowsUnclampedScrollPosition() const { return m_allowsUnclampedScrollPosition; }
 
-    bool NODELETE managesScrollbars() const;
+    NODELETE bool managesScrollbars() const;
     virtual void updateScrollbarSteps();
 
     // Called to update the scrollbars to accurately reflect the state of the view.
@@ -439,6 +451,7 @@ protected:
     void availableContentSizeChanged(AvailableSizeChangeReason) override;
     virtual void addedOrRemovedScrollbar() = 0;
     virtual void delegatedScrollingModeDidChange() = 0;
+    virtual void scrollbarModesDidChange() { }
 
     // These functions are used to create/destroy scrollbars.
     // They return true if the scrollbar was added or removed.
@@ -477,17 +490,21 @@ public:
     WEBCORE_EXPORT NSView* documentView() const;
 
 private:
-    PlatformScrollView* NODELETE scrollView() const;
+    NODELETE PlatformScrollView* scrollView() const;
 #endif
 
-private:
+protected:
     // Size available for view contents, excluding content insets. Not affected by zooming.
+    // unobscuredContentRect() is this size divided by visibleContentScaleFactor().
     IntSize sizeForUnobscuredContent(VisibleContentRectIncludesScrollbars = VisibleContentRectIncludesScrollbars::No) const;
 
+private:
     IntRect visibleContentRectInternal(VisibleContentRectIncludesScrollbars, VisibleContentRectBehavior) const final;
     WEBCORE_EXPORT IntRect unobscuredContentRectInternal(VisibleContentRectIncludesScrollbars = VisibleContentRectIncludesScrollbars::No) const;
 
     void completeUpdatesAfterScrollTo(const IntSize& scrollDelta);
+
+    bool shouldPaintScrollbars(OptionSet<ScrollbarPaintBehavior>) const;
 
     bool setHasScrollbarInternal(RefPtr<Scrollbar>&, ScrollbarOrientation, bool hasBar, bool* contentSizeAffected);
 
@@ -523,7 +540,7 @@ private:
     IntPoint platformScreenToContents(const IntPoint&) const;
 
     void platformSetScrollPosition(const IntPoint&);
-    bool NODELETE platformScroll(ScrollDirection, ScrollGranularity);
+    NODELETE bool platformScroll(ScrollDirection, ScrollGranularity);
     void platformSetScrollbarsSuppressed(bool repaintOnUnsuppress);
     void platformRepaintContentRectangle(const IntRect&);
     bool platformIsOffscreen() const;
@@ -556,7 +573,8 @@ private:
     // FIXME: More things will move into here.
     struct DelegatedScrollingGeometry {
         FloatSize unobscuredContentSize;
-        FloatRect exposedContentRect;
+        // In view space, since the embedder of a root frame with a remote parent doesn't know its scroll position.
+        ViewFloatRect exposedViewRect;
     };
     std::optional<DelegatedScrollingGeometry> m_delegatedScrollingGeometry;
 

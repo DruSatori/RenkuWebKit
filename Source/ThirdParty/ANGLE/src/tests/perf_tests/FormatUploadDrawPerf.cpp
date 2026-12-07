@@ -8,8 +8,8 @@
 //
 
 #include "ANGLEPerfTest.h"
-#include "common/unsafe_buffers.h"
 
+#include <array>
 #include <iostream>
 #include <random>
 #include <sstream>
@@ -26,7 +26,7 @@ enum class TestedFormat
     RGB565,
 };
 
-constexpr const char *kTestedFormatString[] = {
+static constexpr std::array<const char *, 3> kTestedFormatString = {
     "rgba8",
     "rgb8",
     "rgb565",
@@ -58,8 +58,7 @@ std::string FormatUploadDrawPerfParams::story() const
 {
     std::stringstream strstr;
 
-    strstr << RenderTestParams::story() << "_"
-           << ANGLE_UNSAFE_TODO(kTestedFormatString[ToUnderlying(testedFormat)]);
+    strstr << RenderTestParams::story() << "_" << kTestedFormatString[ToUnderlying(testedFormat)];
 
     return strstr.str();
 }
@@ -126,8 +125,7 @@ void FormatUploadDrawPerfBenchmark::initializeBenchmark()
     glTexImage2D(GL_TEXTURE_2D, 0, mFormat, mTextureSize, mTextureSize, 0, mFormat, mType, nullptr);
 
     // Initialize color data.
-    mColors.resize(mTextureSize * mTextureSize * mPixelSize);
-    ANGLE_UNSAFE_TODO(memset(mColors.data(), 0, mTextureSize * mTextureSize * mPixelSize));
+    mColors.assign(mTextureSize * mTextureSize * mPixelSize, 0);
 
     // Set up program.
     std::string vs = R"(#version 300 es

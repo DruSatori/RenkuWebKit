@@ -36,8 +36,7 @@
 #include "StyleBuilderChecking.h"
 #include "StyleDynamicRangeLimitMix.h"
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 // Keep these out of line to work around a clang crash (rdar://178383013).
 DynamicRangeLimit::Kind DynamicRangeLimit::copyKind(const Kind& other)
@@ -103,9 +102,9 @@ auto CSSValueConversion<DynamicRangeLimit>::operator()(BuilderState& state, cons
 {
     if (RefPtr keywordValue = dynamicDowncast<CSSKeywordValue>(value)) {
         switch (keywordValue->valueID()) {
-        case CSSValueStandard:      return CSS::Keyword::Standard { };
-        case CSSValueConstrained:   return CSS::Keyword::Constrained { };
-        case CSSValueNoLimit:       return CSS::Keyword::NoLimit { };
+        case CSSValueID::Standard:      return CSS::Keyword::Standard { };
+        case CSSValueID::Constrained:   return CSS::Keyword::Constrained { };
+        case CSSValueID::NoLimit:       return CSS::Keyword::NoLimit { };
         default:
             break;
         }
@@ -166,5 +165,4 @@ PlatformDynamicRangeLimit DynamicRangeLimit::toPlatformDynamicRangeLimit() const
     });
 }
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

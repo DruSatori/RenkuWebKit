@@ -52,7 +52,7 @@ public:
     }
 
     ~NullVideoPresentationInterface() = default;
-    NullPlaybackSessionInterface& playbackSessionInterface() const { return m_playbackSessionInterface.get(); }
+    NullPlaybackSessionInterface& playbackSessionInterface() const LIFETIME_BOUND { return m_playbackSessionInterface.get(); }
     PlaybackSessionModel* playbackSessionModel() const { return m_playbackSessionInterface->playbackSessionModel(); }
 
     void setVideoPresentationModel(VideoPresentationModel* model) { m_videoPresentationModel = model; }
@@ -86,7 +86,7 @@ public:
     void setPlayerIdentifier(std::optional<MediaPlayerIdentifier>) final { }
 
     // PlaybackSessionModelClient
-    void externalPlaybackChanged(bool, PlaybackSessionModel::ExternalPlaybackTargetType, const String&) final { }
+    void externalPlaybackChanged(bool, PlaybackSessionModel::ExternalPlaybackTargetType, const String&, const String&) final { }
 
     void swapFullscreenModesWith(NullVideoPresentationInterface&) { }
 

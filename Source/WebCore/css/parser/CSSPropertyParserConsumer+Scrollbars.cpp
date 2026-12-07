@@ -34,15 +34,14 @@
 #include "CSSValueKeywords.h"
 #include "CSSValuePair.h"
 
-namespace WebCore {
-namespace CSSPropertyParserHelpers {
+namespace WebCore::CSSPropertyParserHelpers {
 
 RefPtr<CSSValue> consumeScrollbarColor(CSSParserTokenRange& range, CSS::PropertyParserState& state)
 {
     // <'scrollbar-color'> = auto | <color>{2}
     // https://drafts.csswg.org/css-scrollbars/#propdef-scrollbar-color
 
-    if (auto ident = consumeIdent<CSSValueAuto>(range))
+    if (auto ident = consumeIdent<CSSValueID::Auto>(range))
         return ident;
 
     if (auto thumbColor = consumeColor(range, state)) {
@@ -53,5 +52,4 @@ RefPtr<CSSValue> consumeScrollbarColor(CSSParserTokenRange& range, CSS::Property
     return nullptr;
 }
 
-} // namespace CSSPropertyParserHelpers
-} // namespace WebCore
+} // namespace WebCore::CSSPropertyParserHelpers

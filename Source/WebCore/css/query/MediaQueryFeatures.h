@@ -34,8 +34,7 @@ enum class Category : uint8_t;
 
 struct ComputedStyleDependencies;
 
-namespace MQ {
-namespace Features {
+namespace MQ::Features {
 
 const FeatureSchema& animation();
 const FeatureSchema& anyHover();
@@ -47,6 +46,7 @@ const FeatureSchema& colorIndex();
 const FeatureSchema& deviceAspectRatio();
 const FeatureSchema& deviceHeight();
 const FeatureSchema& devicePixelRatio();
+const FeatureSchema& devicePosture();
 const FeatureSchema& deviceWidth();
 const FeatureSchema& dynamicRange();
 const FeatureSchema& forcedColors();
@@ -71,6 +71,8 @@ const FeatureSchema& transition();
 const FeatureSchema& update();
 const FeatureSchema& videoPlayableInline();
 const FeatureSchema& width();
+const FeatureSchema& horizontalViewportSegments();
+const FeatureSchema& verticalViewportSegments();
 #if ENABLE(APPLICATION_MANIFEST)
 const FeatureSchema& displayMode();
 #endif
@@ -80,6 +82,5 @@ const FeatureSchema& prefersColorScheme();
 
 Vector<const FeatureSchema*> allSchemas();
 
-} // namespace Features
-} // namespace MQ
+} // namespace MQ::Features
 } // namespace WebCore

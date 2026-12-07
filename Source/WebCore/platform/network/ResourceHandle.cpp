@@ -45,17 +45,19 @@
 
 namespace WebCore {
 
+#if PLATFORM(COCOA)
 static bool shouldForceContentSniffing;
+#endif
 
 DEFINE_ALLOCATOR_WITH_HEAP_IDENTIFIER(ResourceHandleInternal);
 
 typedef HashMap<AtomString, ResourceHandle::BuiltinConstructor> BuiltinResourceHandleConstructorMap;
-static BuiltinResourceHandleConstructorMap& NODELETE builtinResourceHandleConstructorMap()
+NODELETE static BuiltinResourceHandleConstructorMap& builtinResourceHandleConstructorMap()
 {
 #if PLATFORM(IOS_FAMILY)
     ASSERT(WebThreadIsLockedOrDisabled());
 #else
-    ASSERT(isMainThread());
+    RELEASE_ASSERT(isMainThread());
 #endif
     static NeverDestroyed<BuiltinResourceHandleConstructorMap> map;
     return map;
@@ -67,9 +69,9 @@ void ResourceHandle::registerBuiltinConstructor(const AtomString& protocol, Reso
 }
 
 typedef HashMap<AtomString, ResourceHandle::BuiltinSynchronousLoader> BuiltinResourceHandleSynchronousLoaderMap;
-static BuiltinResourceHandleSynchronousLoaderMap& NODELETE builtinResourceHandleSynchronousLoaderMap()
+NODELETE static BuiltinResourceHandleSynchronousLoaderMap& builtinResourceHandleSynchronousLoaderMap()
 {
-    ASSERT(isMainThread());
+    RELEASE_ASSERT(isMainThread());
     static NeverDestroyed<BuiltinResourceHandleSynchronousLoaderMap> map;
     return map;
 }
@@ -164,7 +166,7 @@ void ResourceHandle::clearClient()
 void ResourceHandle::didReceiveResponse(ResourceResponse&& response, CompletionHandler<void()>&& completionHandler)
 {
     if (response.isHTTP09()) {
-        auto url = response.url();
+        auto& url = response.url();
         std::optional<uint16_t> port = url.port();
         if (port && !WTF::isDefaultPortForProtocol(port.value(), url.protocol())) {
             cancel();
@@ -294,7 +296,9 @@ bool ResourceHandle::shouldContentSniffURL(const URL& url)
 
 void ResourceHandle::forceContentSniffing()
 {
+#if PLATFORM(COCOA)
     shouldForceContentSniffing = true;
+#endif
 }
 
 void ResourceHandle::setDefersLoading(bool defers)

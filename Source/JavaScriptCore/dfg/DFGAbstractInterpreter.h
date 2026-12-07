@@ -36,7 +36,7 @@
 #include <wtf/TZoneMalloc.h>
 #include <wtf/TriState.h>
 
-namespace JSC { namespace DFG {
+namespace JSC::DFG {
 
 template<typename AbstractStateType>
 class AbstractInterpreter {
@@ -235,7 +235,7 @@ private:
     bool handleConstantBinaryBitwiseOp(Node*);
 
     template<typename Functor>
-    void forAllValues(unsigned indexInBlock, Functor&);
+    void forAllValues(unsigned indexInBlock, NOESCAPE Functor&);
     
     void clobberStructures();
     void didFoldClobberStructures();
@@ -270,7 +270,7 @@ private:
 
     void verifyEdge(Node*, Edge);
     void verifyEdges(Node*);
-    void executeDoubleUnaryOpEffects(Node*, const auto& functor);
+    void executeDoubleUnaryOpEffects(Node*, NOESCAPE const auto& functor);
     
     bool handleConstantDivOp(Node*);
 
@@ -283,6 +283,6 @@ private:
 
 WTF_MAKE_SEQUESTERED_ARENA_ALLOCATED_TEMPLATE_IMPL(template<typename AbstractStateType>, AbstractInterpreter<AbstractStateType>);
 
-} } // namespace JSC::DFG
+} // namespace JSC::DFG
 
 #endif // ENABLE(DFG_JIT)

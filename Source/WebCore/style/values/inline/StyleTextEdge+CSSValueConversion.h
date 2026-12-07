@@ -29,8 +29,7 @@
 #include "StyleKeyword+CSSValueConversion.h"
 #include "StyleTextEdge.h"
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 template<TextEdgeDerived T> struct CSSValueConversion<T> {
     auto operator()(BuilderState& state, const CSSValue& value) -> T
@@ -41,15 +40,15 @@ template<TextEdgeDerived T> struct CSSValueConversion<T> {
             switch (keywordValue->valueID()) {
             case Keyword::value:
                 return Keyword { };
-            case CSSValueText:
+            case CSSValueID::Text:
                 return { TextEdgeOver::Text, TextEdgeUnder::Text };
-            case CSSValueIdeographic:
+            case CSSValueID::Ideographic:
                 return { TextEdgeOver::Ideographic, TextEdgeUnder::Ideographic };
-            case CSSValueIdeographicInk:
+            case CSSValueID::IdeographicInk:
                 return { TextEdgeOver::IdeographicInk, TextEdgeUnder::IdeographicInk };
-            case CSSValueCap:
+            case CSSValueID::Cap:
                 return { TextEdgeOver::Cap, TextEdgeUnder::Text };
-            case CSSValueEx:
+            case CSSValueID::Ex:
                 return { TextEdgeOver::Ex, TextEdgeUnder::Text };
             default:
                 state.setCurrentPropertyInvalidAtComputedValueTime();
@@ -68,5 +67,4 @@ template<TextEdgeDerived T> struct CSSValueConversion<T> {
     }
 };
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

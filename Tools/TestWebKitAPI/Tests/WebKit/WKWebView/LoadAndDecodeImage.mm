@@ -33,10 +33,9 @@
 #import "Helpers/cocoa/TestWKWebView.h"
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <WebCore/Image.h>
-#import <WebCore/ImageAdapter.h>
 #import <WebCore/NativeImage.h>
+#import <WebCore/NativeImageCocoa.h>
 #import <WebKit/WKWebViewPrivate.h>
-#import <wtf/Expected.h>
 #import <wtf/RetainPtr.h>
 #import <wtf/cocoa/TypeCastsCocoa.h>
 #import <wtf/cocoa/VectorCocoa.h>
@@ -74,7 +73,7 @@ TEST(WebKit, LoadAndDecodeImage)
     };
     RetainPtr webView = adoptNS([WKWebView new]);
 
-    auto imageOrError = [&] (auto requestPath, CGSize size = CGSizeZero) -> Expected<RetainPtr<Util::PlatformImage>, RetainPtr<NSError>> {
+    auto imageOrError = [&] (auto requestPath, CGSize size = CGSizeZero) -> std::expected<RetainPtr<Util::PlatformImage>, RetainPtr<NSError>> {
         __block RetainPtr<Util::PlatformImage> image;
         __block RetainPtr<NSError> error;
         __block bool loadAndDecodeDone { false };
@@ -349,8 +348,7 @@ RetainPtr<NSData> tiffRepresentation(CocoaImage *image)
     if (!nativeImage)
         return nullptr;
 
-    Ref nativeImageRef { nativeImage.releaseNonNull() };
-    return bridge_cast(WebCore::ImageAdapter::tiffRepresentation({ nativeImageRef }));
+    return bridge_cast(WebCore::tiffRepresentation(*nativeImage));
 #endif
 }
 
@@ -436,6 +434,43 @@ TEST(WebKit, CreateIconDataFromImageDataSVGWithSubresource)
         loadAndDecodeDone = true;
     }];
     Util::run(&loadAndDecodeDone);
+}
+
+TEST(WebKit, DecodeImageDataSVGSizing)
+{
+    RetainPtr webView = adoptNS([WKWebView new]);
+    auto decodedSize = [&](NSString *attributes, NSValue *preferredSize = nil) {
+        RetainPtr data = [[NSString stringWithFormat:@"<svg xmlns='http://www.w3.org/2000/svg' %@><rect width='100%%' height='100%%' fill='lime'/></svg>", attributes] dataUsingEncoding:NSUTF8StringEncoding];
+        __block CGSize size = CGSizeZero;
+        __block bool done = false;
+        [webView _decodeImageData:data.get() preferredSize:preferredSize completionHandler:^(CocoaImage *result, NSError *error) {
+            EXPECT_NULL(error);
+            size = result.size;
+            done = true;
+        }];
+        Util::run(&done);
+        return size;
+    };
+
+    auto size = decodedSize(@"width='40' height='30'");
+    EXPECT_EQ(size.width, 40);
+    EXPECT_EQ(size.height, 30);
+
+    size = decodedSize(@"width='200'");
+    EXPECT_EQ(size.width, 200);
+    EXPECT_EQ(size.height, 150);
+
+    size = decodedSize(@"viewBox='0 0 10 20'");
+    EXPECT_EQ(size.width, 75);
+    EXPECT_EQ(size.height, 150);
+
+    size = decodedSize(@"width='40' height='30'", [NSValue valueWithSize:NSMakeSize(100, 100)]);
+    EXPECT_EQ(size.width, 40);
+    EXPECT_EQ(size.height, 30);
+
+    size = decodedSize(@"viewBox='0 0 10 20'", [NSValue valueWithSize:NSMakeSize(100, 100)]);
+    EXPECT_EQ(size.width, 50);
+    EXPECT_EQ(size.height, 100);
 }
 
 TEST(WebKit, LoadAndDecodeImageInvalidURL)

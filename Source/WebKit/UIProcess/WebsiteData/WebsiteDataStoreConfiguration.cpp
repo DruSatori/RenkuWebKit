@@ -164,6 +164,7 @@ Ref<WebsiteDataStoreConfiguration> WebsiteDataStoreConfiguration::copy() const
     copy->m_allowsCellularAccess = this->m_allowsCellularAccess;
     copy->m_legacyTLSEnabled = this->m_legacyTLSEnabled;
     copy->m_dataConnectionServiceType = this->m_dataConnectionServiceType;
+    copy->m_ipAddressSpaceOverridesForTesting = this->m_ipAddressSpaceOverridesForTesting;
     copy->m_testingSessionEnabled = this->m_testingSessionEnabled;
     copy->m_testSpeedMultiplier = this->m_testSpeedMultiplier;
     copy->m_suppressesConnectionTerminationOnSystemChange = this->m_suppressesConnectionTerminationOnSystemChange;
@@ -188,10 +189,14 @@ Ref<WebsiteDataStoreConfiguration> WebsiteDataStoreConfiguration::copy() const
 #if ENABLE(DECLARATIVE_WEB_PUSH)
     copy->m_isDeclarativeWebPushEnabled = this->m_isDeclarativeWebPushEnabled;
 #endif
+#if ENABLE(WEB_PUSH_NOTIFICATIONS)
+    copy->m_isBuiltInNotificationsEnabled = this->m_isBuiltInNotificationsEnabled;
+#endif
 #if HAVE(WEBCONTENTRESTRICTIONS_PATH_SPI)
     copy->m_webContentRestrictionsConfigurationFile = this->m_webContentRestrictionsConfigurationFile;
 #endif
     copy->m_additionalDomainsWithUserInteractionForTesting = this->m_additionalDomainsWithUserInteractionForTesting;
+    copy->m_isolatedSiteStoreUserSignalsEnabled = this->m_isolatedSiteStoreUserSignalsEnabled;
     copy->m_timeBasedEvictionMode = this->m_timeBasedEvictionMode;
     copy->m_timeBasedEvictionThreshold = this->m_timeBasedEvictionThreshold;
     copy->m_lastModificationTimeUpdateIntervalOverride = this->m_lastModificationTimeUpdateIntervalOverride;

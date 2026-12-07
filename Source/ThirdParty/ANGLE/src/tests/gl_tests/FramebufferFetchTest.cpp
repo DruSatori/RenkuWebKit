@@ -8,8 +8,10 @@
 //   EXT_shader_framebuffer_fetch_non_coherent extensions.
 //
 
+#include <algorithm>
+#include <array>
+
 #include "common/debug.h"
-#include "common/unsafe_buffers.h"
 #include "test_utils/ANGLETest.h"
 #include "test_utils/gl_raii.h"
 #include "util/EGLWindow.h"
@@ -916,9 +918,9 @@ class FramebufferFetchES31 : public ANGLETest<>
         std::vector<GLColor> color1(kViewportWidth * kViewportHeight, GLColor::green);
         std::vector<GLColor> color2(kViewportWidth * kViewportHeight, GLColor::blue);
         std::vector<GLColor> color3(kViewportWidth * kViewportHeight, GLColor::black);
-        GLTexture colorBufferTex[kMaxColorBuffer];
-        GLenum colorAttachments[kMaxColorBuffer] = {GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1,
-                                                    GL_COLOR_ATTACHMENT2, GL_COLOR_ATTACHMENT3};
+        std::array<GLTexture, kMaxColorBuffer> colorBufferTex;
+        constexpr std::array<GLenum, kMaxColorBuffer> colorAttachments = {
+            GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1, GL_COLOR_ATTACHMENT2, GL_COLOR_ATTACHMENT3};
         glBindTexture(GL_TEXTURE_2D, colorBufferTex[0]);
         glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, kViewportWidth, kViewportHeight, 0, GL_RGBA,
                      GL_UNSIGNED_BYTE, color0.data());
@@ -934,10 +936,10 @@ class FramebufferFetchES31 : public ANGLETest<>
         glBindTexture(GL_TEXTURE_2D, 0);
         for (unsigned int i = 0; i < kMaxColorBuffer; i++)
         {
-            glFramebufferTexture2D(GL_FRAMEBUFFER, ANGLE_UNSAFE_TODO(colorAttachments[i]),
-                                   GL_TEXTURE_2D, ANGLE_UNSAFE_TODO(colorBufferTex[i]), 0);
+            glFramebufferTexture2D(GL_FRAMEBUFFER, colorAttachments[i], GL_TEXTURE_2D,
+                                   colorBufferTex[i], 0);
         }
-        glDrawBuffers(kMaxColorBuffer, &colorAttachments[0]);
+        glDrawBuffers(kMaxColorBuffer, colorAttachments.data());
 
         ASSERT_GL_NO_ERROR();
 
@@ -996,9 +998,9 @@ class FramebufferFetchES31 : public ANGLETest<>
         std::vector<GLColor> color1(kViewportWidth * kViewportHeight, GLColor::green);
         std::vector<GLColor> color2(kViewportWidth * kViewportHeight, GLColor::blue);
         std::vector<GLColor> color3(kViewportWidth * kViewportHeight, GLColor::cyan);
-        GLTexture colorBufferTex[kMaxColorBuffer];
-        GLenum colorAttachments[kMaxColorBuffer] = {GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1,
-                                                    GL_COLOR_ATTACHMENT2, GL_COLOR_ATTACHMENT3};
+        std::array<GLTexture, kMaxColorBuffer> colorBufferTex;
+        constexpr std::array<GLenum, kMaxColorBuffer> colorAttachments = {
+            GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1, GL_COLOR_ATTACHMENT2, GL_COLOR_ATTACHMENT3};
         glBindTexture(GL_TEXTURE_2D, colorBufferTex[0]);
         glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, kViewportWidth, kViewportHeight, 0, GL_RGBA,
                      GL_UNSIGNED_BYTE, color0.data());
@@ -1014,10 +1016,10 @@ class FramebufferFetchES31 : public ANGLETest<>
         glBindTexture(GL_TEXTURE_2D, 0);
         for (unsigned int i = 0; i < kMaxColorBuffer; i++)
         {
-            glFramebufferTexture2D(GL_FRAMEBUFFER, ANGLE_UNSAFE_TODO(colorAttachments[i]),
-                                   GL_TEXTURE_2D, ANGLE_UNSAFE_TODO(colorBufferTex[i]), 0);
+            glFramebufferTexture2D(GL_FRAMEBUFFER, colorAttachments[i], GL_TEXTURE_2D,
+                                   colorBufferTex[i], 0);
         }
-        glDrawBuffers(kMaxColorBuffer, &colorAttachments[0]);
+        glDrawBuffers(kMaxColorBuffer, colorAttachments.data());
 
         ASSERT_GL_NO_ERROR();
 
@@ -1222,10 +1224,11 @@ class FramebufferFetchES31 : public ANGLETest<>
         glBindBufferRange(GL_SHADER_STORAGE_BUFFER, 0, buffer, 0, kBufferSize);
 
         // Zero-initialize it
-        void *bufferData = glMapBufferRange(
+        auto bufferData = MapBufferRange<uint8_t>(
             GL_SHADER_STORAGE_BUFFER, 0, kBufferSize,
             GL_MAP_WRITE_BIT | GL_MAP_INVALIDATE_BUFFER_BIT | GL_MAP_UNSYNCHRONIZED_BIT);
-        ANGLE_UNSAFE_TODO(memset(bufferData, 0, kBufferSize));
+        ASSERT_FALSE(bufferData.empty());
+        std::ranges::fill(bufferData, 0);
         glUnmapBuffer(GL_SHADER_STORAGE_BUFFER);
 
         glUseProgram(programNonFetch);
@@ -1289,22 +1292,15 @@ class FramebufferFetchES31 : public ANGLETest<>
         // masked color.
         glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT);
 
-        const float *colorData = static_cast<const float *>(
-            glMapBufferRange(GL_SHADER_STORAGE_BUFFER, 0, kBufferSize, GL_MAP_READ_BIT));
-        for (uint32_t y = 0; y < kViewportHeight; ++y)
+        auto colorData = MapBufferRange<const GLColor32F>(GL_SHADER_STORAGE_BUFFER, 0, kBufferSize,
+                                                          GL_MAP_READ_BIT);
+        ASSERT_FALSE(colorData.empty());
+        const Vector4 expectedAsVec4 = initColor[0].toNormalizedVector();
+        const GLColor32F expected(expectedAsVec4[0], expectedAsVec4[1], expectedAsVec4[2],
+                                  expectedAsVec4[3]);
+        for (const GLColor32F &color : colorData)
         {
-            for (uint32_t x = 0; x < kViewportWidth; ++x)
-            {
-                uint32_t ssboIndex = (y * kViewportWidth + x) * 4;
-                ANGLE_UNSAFE_TODO(
-                    EXPECT_NEAR(colorData[ssboIndex + 0], initColor[0].R / 255.0, 0.05));
-                ANGLE_UNSAFE_TODO(
-                    EXPECT_NEAR(colorData[ssboIndex + 1], initColor[0].G / 255.0, 0.05));
-                ANGLE_UNSAFE_TODO(
-                    EXPECT_NEAR(colorData[ssboIndex + 2], initColor[0].B / 255.0, 0.05));
-                ANGLE_UNSAFE_TODO(
-                    EXPECT_NEAR(colorData[ssboIndex + 3], initColor[0].A / 255.0, 0.05));
-            }
+            EXPECT_COLOR_NEAR(expected, color, 0.05);
         }
         glUnmapBuffer(GL_SHADER_STORAGE_BUFFER);
 
@@ -1346,9 +1342,9 @@ class FramebufferFetchES31 : public ANGLETest<>
         glBindFramebuffer(GL_FRAMEBUFFER, framebufferMRT1);
         std::vector<GLColor> color1(kViewportWidth * kViewportHeight, GLColor::green);
         std::vector<GLColor> color2(kViewportWidth * kViewportHeight, GLColor::blue);
-        GLTexture colorBufferTex1[kMaxColorBuffer];
-        GLenum colorAttachments[kMaxColorBuffer] = {GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1,
-                                                    GL_COLOR_ATTACHMENT2, GL_COLOR_ATTACHMENT3};
+        std::array<GLTexture, kMaxColorBuffer> colorBufferTex1;
+        constexpr std::array<GLenum, kMaxColorBuffer> colorAttachments = {
+            GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1, GL_COLOR_ATTACHMENT2, GL_COLOR_ATTACHMENT3};
         glBindTexture(GL_TEXTURE_2D, colorBufferTex1[0]);
         glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, kViewportWidth, kViewportHeight, 0, GL_RGBA,
                      GL_UNSIGNED_BYTE, color1.data());
@@ -1364,10 +1360,10 @@ class FramebufferFetchES31 : public ANGLETest<>
         glBindTexture(GL_TEXTURE_2D, 0);
         for (unsigned int i = 0; i < kMaxColorBuffer; i++)
         {
-            glFramebufferTexture2D(GL_FRAMEBUFFER, ANGLE_UNSAFE_TODO(colorAttachments[i]),
-                                   GL_TEXTURE_2D, ANGLE_UNSAFE_TODO(colorBufferTex1[i]), 0);
+            glFramebufferTexture2D(GL_FRAMEBUFFER, colorAttachments[i], GL_TEXTURE_2D,
+                                   colorBufferTex1[i], 0);
         }
-        glDrawBuffers(kMaxColorBuffer, &colorAttachments[0]);
+        glDrawBuffers(kMaxColorBuffer, colorAttachments.data());
         ASSERT_GL_NO_ERROR();
 
         GLint colorLocation = glGetUniformLocation(programFetch, "u_color");
@@ -1390,7 +1386,7 @@ class FramebufferFetchES31 : public ANGLETest<>
 
         GLFramebuffer framebufferMRT2;
         glBindFramebuffer(GL_FRAMEBUFFER, framebufferMRT2);
-        GLTexture colorBufferTex2[kMaxColorBuffer];
+        std::array<GLTexture, kMaxColorBuffer> colorBufferTex2;
         glBindTexture(GL_TEXTURE_2D, colorBufferTex2[0]);
         glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, kViewportWidth, kViewportHeight, 0, GL_RGBA,
                      GL_UNSIGNED_BYTE, color2.data());
@@ -1406,10 +1402,10 @@ class FramebufferFetchES31 : public ANGLETest<>
         glBindTexture(GL_TEXTURE_2D, 0);
         for (unsigned int i = 0; i < kMaxColorBuffer; i++)
         {
-            glFramebufferTexture2D(GL_FRAMEBUFFER, ANGLE_UNSAFE_TODO(colorAttachments[i]),
-                                   GL_TEXTURE_2D, ANGLE_UNSAFE_TODO(colorBufferTex2[i]), 0);
+            glFramebufferTexture2D(GL_FRAMEBUFFER, colorAttachments[i], GL_TEXTURE_2D,
+                                   colorBufferTex2[i], 0);
         }
-        glDrawBuffers(kMaxColorBuffer, &colorAttachments[0]);
+        glDrawBuffers(kMaxColorBuffer, colorAttachments.data());
         ASSERT_GL_NO_ERROR();
 
         glUniform4fv(colorLocation, 1, colorRed);
@@ -1464,19 +1460,19 @@ class FramebufferFetchES31 : public ANGLETest<>
         GLFramebuffer framebufferMRT1;
         glBindFramebuffer(GL_FRAMEBUFFER, framebufferMRT1);
         std::vector<GLColor> color1(kViewportWidth * kViewportHeight, GLColor::green);
-        GLTexture colorBufferTex1[kMaxColorBuffer];
-        GLenum colorAttachments[kMaxColorBuffer] = {GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1,
-                                                    GL_COLOR_ATTACHMENT2, GL_COLOR_ATTACHMENT3};
+        std::array<GLTexture, kMaxColorBuffer> colorBufferTex1;
+        constexpr std::array<GLenum, kMaxColorBuffer> colorAttachments = {
+            GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1, GL_COLOR_ATTACHMENT2, GL_COLOR_ATTACHMENT3};
         for (unsigned int i = 0; i < kMaxColorBuffer; i++)
         {
-            glBindTexture(GL_TEXTURE_2D, ANGLE_UNSAFE_TODO(colorBufferTex1[i]));
+            glBindTexture(GL_TEXTURE_2D, colorBufferTex1[i]);
             glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, kViewportWidth, kViewportHeight, 0, GL_RGBA,
                          GL_UNSIGNED_BYTE, color1.data());
-            glFramebufferTexture2D(GL_FRAMEBUFFER, ANGLE_UNSAFE_TODO(colorAttachments[i]),
-                                   GL_TEXTURE_2D, ANGLE_UNSAFE_TODO(colorBufferTex1[i]), 0);
+            glFramebufferTexture2D(GL_FRAMEBUFFER, colorAttachments[i], GL_TEXTURE_2D,
+                                   colorBufferTex1[i], 0);
         }
         glBindTexture(GL_TEXTURE_2D, 0);
-        glDrawBuffers(kMaxColorBuffer, &colorAttachments[0]);
+        glDrawBuffers(kMaxColorBuffer, colorAttachments.data());
         ASSERT_GL_NO_ERROR();
 
         GLint colorLocation = glGetUniformLocation(programFetch1, "u_color");
@@ -1530,19 +1526,19 @@ class FramebufferFetchES31 : public ANGLETest<>
         GLFramebuffer framebufferMRT1;
         glBindFramebuffer(GL_FRAMEBUFFER, framebufferMRT1);
         std::vector<GLColor> color1(kViewportWidth * kViewportHeight, GLColor::green);
-        GLTexture colorBufferTex1[kMaxColorBuffer];
-        GLenum colorAttachments[kMaxColorBuffer] = {GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1,
-                                                    GL_COLOR_ATTACHMENT2, GL_COLOR_ATTACHMENT3};
+        std::array<GLTexture, kMaxColorBuffer> colorBufferTex1;
+        constexpr std::array<GLenum, kMaxColorBuffer> colorAttachments = {
+            GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1, GL_COLOR_ATTACHMENT2, GL_COLOR_ATTACHMENT3};
         for (unsigned int i = 0; i < kMaxColorBuffer; i++)
         {
-            glBindTexture(GL_TEXTURE_2D, ANGLE_UNSAFE_TODO(colorBufferTex1[i]));
+            glBindTexture(GL_TEXTURE_2D, colorBufferTex1[i]);
             glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, kViewportWidth, kViewportHeight, 0, GL_RGBA,
                          GL_UNSIGNED_BYTE, color1.data());
-            glFramebufferTexture2D(GL_FRAMEBUFFER, ANGLE_UNSAFE_TODO(colorAttachments[i]),
-                                   GL_TEXTURE_2D, ANGLE_UNSAFE_TODO(colorBufferTex1[i]), 0);
+            glFramebufferTexture2D(GL_FRAMEBUFFER, colorAttachments[i], GL_TEXTURE_2D,
+                                   colorBufferTex1[i], 0);
         }
         glBindTexture(GL_TEXTURE_2D, 0);
-        glDrawBuffers(kMaxColorBuffer, &colorAttachments[0]);
+        glDrawBuffers(kMaxColorBuffer, colorAttachments.data());
         ASSERT_GL_NO_ERROR();
 
         glUseProgram(programFetch1);
@@ -1596,9 +1592,9 @@ class FramebufferFetchES31 : public ANGLETest<>
         glBindFramebuffer(GL_FRAMEBUFFER, framebufferMRT1);
         std::vector<GLColor> color1(kViewportWidth * kViewportHeight, GLColor::green);
         std::vector<GLColor> color2(kViewportWidth * kViewportHeight, GLColor::blue);
-        GLTexture colorBufferTex1[kMaxColorBuffer];
-        GLenum colorAttachments[kMaxColorBuffer] = {GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1,
-                                                    GL_COLOR_ATTACHMENT2, GL_COLOR_ATTACHMENT3};
+        std::array<GLTexture, kMaxColorBuffer> colorBufferTex1;
+        constexpr std::array<GLenum, kMaxColorBuffer> colorAttachments = {
+            GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1, GL_COLOR_ATTACHMENT2, GL_COLOR_ATTACHMENT3};
         glBindTexture(GL_TEXTURE_2D, colorBufferTex1[0]);
         glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, kViewportWidth, kViewportHeight, 0, GL_RGBA,
                      GL_UNSIGNED_BYTE, color1.data());
@@ -1614,10 +1610,10 @@ class FramebufferFetchES31 : public ANGLETest<>
         glBindTexture(GL_TEXTURE_2D, 0);
         for (unsigned int i = 0; i < kMaxColorBuffer; i++)
         {
-            glFramebufferTexture2D(GL_FRAMEBUFFER, ANGLE_UNSAFE_TODO(colorAttachments[i]),
-                                   GL_TEXTURE_2D, ANGLE_UNSAFE_TODO(colorBufferTex1[i]), 0);
+            glFramebufferTexture2D(GL_FRAMEBUFFER, colorAttachments[i], GL_TEXTURE_2D,
+                                   colorBufferTex1[i], 0);
         }
-        glDrawBuffers(kMaxColorBuffer, &colorAttachments[0]);
+        glDrawBuffers(kMaxColorBuffer, colorAttachments.data());
         ASSERT_GL_NO_ERROR();
 
         float colorRed[4]   = {1.0f, 0.0f, 0.0f, 1.0f};
@@ -1962,12 +1958,13 @@ void main()
     color = vec4(float(gl_LastFragStencilARM)/255.0, gl_LastFragDepthARM, 0, 1);
 })";
 
-        GLRenderbuffer color[4], depthStencil;
+        std::array<GLRenderbuffer, kMaxColorBuffer> color;
+        GLRenderbuffer depthStencil;
         GLFramebuffer fbo;
 
         stateReset();
         // Create FBO with depth/stencil
-        createFboWithDepthStencilAndMRT(1, 1, 0, depthStencilFormat, &fbo, color, &depthStencil);
+        createFboWithDepthStencilAndMRT(1, 1, 0, depthStencilFormat, &fbo, &color, &depthStencil);
         ANGLE_GL_PROGRAM(program, essl31_shaders::vs::Passthrough(), kFS);
         ASSERT_GL_NO_ERROR();
 
@@ -1983,7 +1980,7 @@ void main()
         glUseProgram(program);
         glStencilFunc(GL_LESS, 40, 0xFF);
         drawQuad(program, essl31_shaders::PositionAttrib(), 0.4f);
-        EXPECT_PIXEL_RECT_EQ(0, 0, 1, 1, GLColor(60, 204, 0, 255));
+        EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor(60, 204, 0, 255));
 
         // CASE 1: Detach stencil, depth is still attached
         glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER, 0);
@@ -1993,9 +1990,7 @@ void main()
         glStencilFunc(GL_LESS, 30, 0xFF);
         drawQuad(program, essl31_shaders::PositionAttrib(), 0.3f);
         ASSERT_GL_NO_ERROR();
-        GLColor actual0;
-        glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, &actual0.R);
-        EXPECT_EQ(178, actual0.G);
+        EXPECT_PIXEL_COLOR_NEAR(0, 0, GLColor(40, 178, 0, 255), 1);
 
         // CASE 2: Detach depth and attach old stencil
         glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, 0);
@@ -2007,9 +2002,7 @@ void main()
         glStencilFunc(GL_LESS, 20, 0xFF);
         drawQuad(program, essl31_shaders::PositionAttrib(), 0.2f);
         ASSERT_GL_NO_ERROR();
-        GLColor actual1;
-        glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, &actual1.R);
-        EXPECT_EQ(40, actual1.R);
+        EXPECT_PIXEL_COLOR_NEAR(0, 0, GLColor(40, 166, 0, 255), 1);
 
         // CASE 3: Attach old depth
         glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER,
@@ -2018,7 +2011,7 @@ void main()
         glStencilFunc(GL_LESS, 10, 0xFF);
         drawQuad(program, essl31_shaders::PositionAttrib(), 0.1f);
         ASSERT_GL_NO_ERROR();
-        EXPECT_PIXEL_RECT_EQ(0, 0, 1, 1, GLColor(20, 166, 0, 255));
+        EXPECT_PIXEL_COLOR_NEAR(0, 0, GLColor(20, 166, 0, 255), 1);
     }
 
     const char *getFragShaderName(GLenum depthStencilFormat)
@@ -2111,17 +2104,17 @@ void main()
                                          int samples,
                                          GLenum depthStencilFormat,
                                          GLFramebuffer *fbo,
-                                         GLRenderbuffer *color,
+                                         std::array<GLRenderbuffer, kMaxColorBuffer> *color,
                                          GLRenderbuffer *depthStencil)
     {
         glBindFramebuffer(GL_FRAMEBUFFER, *fbo);
         ASSERT_GL_NO_ERROR();
         for (GLuint i = 0; i < kMaxColorBuffer; ++i)
         {
-            glBindRenderbuffer(GL_RENDERBUFFER, ANGLE_UNSAFE_TODO(color[i]));
+            glBindRenderbuffer(GL_RENDERBUFFER, (*color)[i]);
             glRenderbufferStorageMultisample(GL_RENDERBUFFER, samples, GL_RGBA8, width, height);
             glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0 + i, GL_RENDERBUFFER,
-                                      ANGLE_UNSAFE_TODO(color[i]));
+                                      (*color)[i]);
             ASSERT_GL_NO_ERROR();
         }
         glBindRenderbuffer(GL_RENDERBUFFER, *depthStencil);
@@ -2201,13 +2194,13 @@ void main()
     bool sampleCountSupported(GLenum target, GLenum format, int sampleCount)
     {
         GLint numSupportedSampleCounts = 0;
-        GLint supportedSampleCounts[8] = {0};
+        std::array<GLint, 8> supportedSampleCounts = {0};
         glGetInternalformativ(target, format, GL_NUM_SAMPLE_COUNTS, 1, &numSupportedSampleCounts);
         glGetInternalformativ(target, format, GL_SAMPLES, numSupportedSampleCounts,
-                              supportedSampleCounts);
+                              supportedSampleCounts.data());
         for (int i = 0; i < numSupportedSampleCounts; ++i)
         {
-            if (ANGLE_UNSAFE_TODO(supportedSampleCounts[i]) == sampleCount || sampleCount == 0)
+            if (supportedSampleCounts[i] == sampleCount || sampleCount == 0)
             {
                 return true;
             }
@@ -3087,15 +3080,14 @@ TEST_P(FramebufferFetchES31, ReopenRenderPass)
                        !IsGLExtensionEnabled("GL_EXT_shader_framebuffer_fetch_non_coherent"));
 
     // Create two framebuffers
-    GLRenderbuffer color[2];
-    GLFramebuffer fbo[2];
+    std::array<GLRenderbuffer, 2> color;
+    std::array<GLFramebuffer, 2> fbo;
     for (uint32_t i = 0; i < 2; ++i)
     {
-        glBindRenderbuffer(GL_RENDERBUFFER, ANGLE_UNSAFE_TODO(color[i]));
+        glBindRenderbuffer(GL_RENDERBUFFER, color[i]);
         glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA8, kViewportWidth, kViewportHeight);
-        glBindFramebuffer(GL_FRAMEBUFFER, ANGLE_UNSAFE_TODO(fbo[i]));
-        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER,
-                                  ANGLE_UNSAFE_TODO(color[i]));
+        glBindFramebuffer(GL_FRAMEBUFFER, fbo[i]);
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, color[i]);
     }
 
     glBindFramebuffer(GL_FRAMEBUFFER, fbo[0]);
@@ -3396,9 +3388,9 @@ void main()
     std::vector<GLColor> color1(kViewportWidth * kViewportHeight, GLColor::green);
     std::vector<GLColor> color2(kViewportWidth * kViewportHeight, GLColor::blue);
     std::vector<GLColor> color3(kViewportWidth * kViewportHeight, GLColor::black);
-    GLTexture colorBufferTex[kMaxColorBuffer];
-    GLenum colorAttachments[kMaxColorBuffer] = {GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1,
-                                                GL_COLOR_ATTACHMENT2, GL_COLOR_ATTACHMENT3};
+    std::array<GLTexture, kMaxColorBuffer> colorBufferTex;
+    constexpr std::array<GLenum, kMaxColorBuffer> colorAttachments = {
+        GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1, GL_COLOR_ATTACHMENT2, GL_COLOR_ATTACHMENT3};
     glBindTexture(GL_TEXTURE_2D, colorBufferTex[0]);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, kViewportWidth, kViewportHeight, 0, GL_RGBA,
                  GL_UNSIGNED_BYTE, color0.data());
@@ -3414,10 +3406,10 @@ void main()
     glBindTexture(GL_TEXTURE_2D, 0);
     for (unsigned int i = 0; i < kMaxColorBuffer; i++)
     {
-        glFramebufferTexture2D(GL_FRAMEBUFFER, ANGLE_UNSAFE_TODO(colorAttachments[i]),
-                               GL_TEXTURE_2D, ANGLE_UNSAFE_TODO(colorBufferTex[i]), 0);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, colorAttachments[i], GL_TEXTURE_2D,
+                               colorBufferTex[i], 0);
     }
-    glDrawBuffers(kMaxColorBuffer, &colorAttachments[0]);
+    glDrawBuffers(kMaxColorBuffer, colorAttachments.data());
 
     ASSERT_GL_NO_ERROR();
 
@@ -3426,11 +3418,11 @@ void main()
     glBufferData(GL_ATOMIC_COUNTER_BUFFER, sizeof(GLuint), NULL, GL_DYNAMIC_DRAW);
 
     // Reset atomic counter buffer
-    GLuint *userCounters;
-    userCounters = static_cast<GLuint *>(glMapBufferRange(
+    auto resetCounters = MapBufferRange<GLuint>(
         GL_ATOMIC_COUNTER_BUFFER, 0, sizeof(GLuint),
-        GL_MAP_WRITE_BIT | GL_MAP_INVALIDATE_BUFFER_BIT | GL_MAP_UNSYNCHRONIZED_BIT));
-    ANGLE_UNSAFE_TODO(memset(userCounters, 0, sizeof(GLuint)));
+        GL_MAP_WRITE_BIT | GL_MAP_INVALIDATE_BUFFER_BIT | GL_MAP_UNSYNCHRONIZED_BIT);
+    ASSERT_FALSE(resetCounters.empty());
+    resetCounters[0] = 0;
     glUnmapBuffer(GL_ATOMIC_COUNTER_BUFFER);
 
     glBindBufferBase(GL_ATOMIC_COUNTER_BUFFER, 0, atomicBuffer);
@@ -3449,14 +3441,15 @@ void main()
     // and sets all attachments to black.
     for (unsigned int i = 0; i < kMaxColorBuffer; i++)
     {
-        glReadBuffer(ANGLE_UNSAFE_TODO(colorAttachments[i]));
+        glReadBuffer(colorAttachments[i]);
         EXPECT_PIXEL_COLOR_EQ(kViewportWidth / 2, kViewportHeight / 2, GLColor::black);
     }
 
     glBindBuffer(GL_ATOMIC_COUNTER_BUFFER, atomicBuffer);
-    userCounters = static_cast<GLuint *>(
-        glMapBufferRange(GL_ATOMIC_COUNTER_BUFFER, 0, sizeof(GLuint), GL_MAP_READ_BIT));
-    EXPECT_EQ(*userCounters, kViewportWidth * kViewportHeight * 2);
+    auto counters =
+        MapBufferRange<const GLuint>(GL_ATOMIC_COUNTER_BUFFER, 0, sizeof(GLuint), GL_MAP_READ_BIT);
+    ASSERT_FALSE(counters.empty());
+    EXPECT_EQ(counters[0], kViewportWidth * kViewportHeight * 2);
     glUnmapBuffer(GL_ATOMIC_COUNTER_BUFFER);
     glBindBuffer(GL_ATOMIC_COUNTER_BUFFER, 0);
 
@@ -5527,6 +5520,7 @@ void main()
     EXPECT_GL_FRAMEBUFFER_COMPLETE(GL_DRAW_FRAMEBUFFER);
     EXPECT_GL_NO_ERROR();
 
+    glDisable(GL_SCISSOR_TEST);
     glBlitFramebuffer(0, 0, kWidth, kHeight, 0, 0, kWidth, kHeight, GL_COLOR_BUFFER_BIT,
                       GL_NEAREST);
 
@@ -5569,14 +5563,15 @@ TEST_P(FramebufferFetchES31, DrawFetchPerFragmentAndWriteOut_ARM)
     for (auto depthStencilFormat : kDSFormat)
     {
         GLFramebuffer fbo, resolveFbo;
-        GLRenderbuffer color[kMaxColorBuffer], depthStencil, resolve;
+        std::array<GLRenderbuffer, kMaxColorBuffer> color;
+        GLRenderbuffer depthStencil, resolve;
 
         bindResolveFboAndVerify(&resolve, &resolveFbo, kViewportWidth, kViewportHeight, false,
                                 false, &fbo, depthStencilFormat);
 
         stateReset();
         createFboWithDepthStencilAndMRT(kViewportWidth, kViewportHeight, 0, depthStencilFormat,
-                                        &fbo, color, &depthStencil);
+                                        &fbo, &color, &depthStencil);
         ASSERT_GL_NO_ERROR();
 
         ANGLE_GL_PROGRAM(programDS, essl31_shaders::vs::Passthrough(),
@@ -5616,12 +5611,13 @@ void main()
 })";
 
     GLFramebuffer fbo, resolveFbo;
-    GLRenderbuffer color[kMaxColorBuffer], depthStencil, resolve;
+    std::array<GLRenderbuffer, kMaxColorBuffer> color;
+    GLRenderbuffer depthStencil, resolve;
 
     bindResolveFboAndVerify(&resolve, &resolveFbo, 2, 2, false, true, &fbo, GL_DEPTH_COMPONENT24);
 
     stateReset();
-    createFboWithDepthStencilAndMRT(2, 2, 0, GL_DEPTH_COMPONENT24, &fbo, color, &depthStencil);
+    createFboWithDepthStencilAndMRT(2, 2, 0, GL_DEPTH_COMPONENT24, &fbo, &color, &depthStencil);
     ASSERT_GL_NO_ERROR();
 
     ANGLE_GL_PROGRAM(programColorDiscard, essl31_shaders::vs::Passthrough(), colorDiscard);
@@ -5650,14 +5646,15 @@ TEST_P(FramebufferFetchES31, DrawFetchPerFragmentAndWriteOutWithMultisample_ARM)
             }
 
             GLFramebuffer fbo, resolveFbo;
-            GLRenderbuffer color[kMaxColorBuffer], depthStencil, resolve;
+            std::array<GLRenderbuffer, kMaxColorBuffer> color;
+            GLRenderbuffer depthStencil, resolve;
 
             bindResolveFboAndVerify(&resolve, &resolveFbo, kViewportWidth, kViewportHeight, false,
                                     false, &fbo, depthStencilFormat);
 
             stateReset();
             createFboWithDepthStencilAndMRT(kViewportWidth, kViewportHeight, samples,
-                                            depthStencilFormat, &fbo, color, &depthStencil);
+                                            depthStencilFormat, &fbo, &color, &depthStencil);
             ASSERT_GL_NO_ERROR();
 
             ANGLE_GL_PROGRAM(programDS, essl31_shaders::vs::Passthrough(),
@@ -5690,14 +5687,15 @@ TEST_P(FramebufferFetchES31, DrawFetchPerSampleAndWriteOutWithMultisample_ARM)
             }
 
             GLFramebuffer fbo, resolveFbo;
-            GLRenderbuffer color[kMaxColorBuffer], depthStencil, resolve;
+            std::array<GLRenderbuffer, kMaxColorBuffer> color;
+            GLRenderbuffer depthStencil, resolve;
 
             bindResolveFboAndVerify(&resolve, &resolveFbo, kViewportWidth, kViewportHeight, false,
                                     false, &fbo, depthStencilFormat);
 
             stateReset();
             createFboWithDepthStencilAndMRT(kViewportWidth, kViewportHeight, samples,
-                                            depthStencilFormat, &fbo, color, &depthStencil);
+                                            depthStencilFormat, &fbo, &color, &depthStencil);
             ASSERT_GL_NO_ERROR();
 
             ANGLE_GL_PROGRAM(programDS, essl31_shaders::vs::Passthrough(),
@@ -5745,13 +5743,14 @@ void main()
         }
 
         GLFramebuffer fbo, resolveFbo;
-        GLRenderbuffer color[kMaxColorBuffer], depthStencil, resolve;
+        std::array<GLRenderbuffer, kMaxColorBuffer> color;
+        GLRenderbuffer depthStencil, resolve;
 
         bindResolveFboAndVerify(&resolve, &resolveFbo, 2, 2, false, true, &fbo,
                                 GL_DEPTH_COMPONENT24);
 
         stateReset();
-        createFboWithDepthStencilAndMRT(2, 2, samples, GL_DEPTH_COMPONENT24, &fbo, color,
+        createFboWithDepthStencilAndMRT(2, 2, samples, GL_DEPTH_COMPONENT24, &fbo, &color,
                                         &depthStencil);
         ASSERT_GL_NO_ERROR();
 
@@ -5798,13 +5797,14 @@ void main()
         }
 
         GLFramebuffer fbo, resolveFbo;
-        GLRenderbuffer color[kMaxColorBuffer], depthStencil, resolve;
+        std::array<GLRenderbuffer, kMaxColorBuffer> color;
+        GLRenderbuffer depthStencil, resolve;
 
         bindResolveFboAndVerify(&resolve, &resolveFbo, 2, 2, false, true, &fbo,
                                 GL_DEPTH_COMPONENT24);
 
         stateReset();
-        createFboWithDepthStencilAndMRT(2, 2, samples, GL_DEPTH_COMPONENT24, &fbo, color,
+        createFboWithDepthStencilAndMRT(2, 2, samples, GL_DEPTH_COMPONENT24, &fbo, &color,
                                         &depthStencil);
         ASSERT_GL_NO_ERROR();
 
@@ -6000,6 +6000,7 @@ void main()
     EXPECT_GL_FRAMEBUFFER_COMPLETE(GL_DRAW_FRAMEBUFFER);
     EXPECT_GL_NO_ERROR();
 
+    glDisable(GL_SCISSOR_TEST);
     glBlitFramebuffer(0, 0, kWidth, kHeight, 0, 0, kWidth, kHeight, GL_COLOR_BUFFER_BIT,
                       GL_NEAREST);
 
@@ -6721,6 +6722,71 @@ void main()
 
     EXPECT_PIXEL_NEAR(0, 0, 255, 148, 51, 204, 1);
     EXPECT_PIXEL_NEAR(kViewportWidth - 1, kViewportHeight - 1, 255, 148, 51, 204, 1);
+    ASSERT_GL_NO_ERROR();
+}
+
+// Test framebuffer fetch in combination with gaps in framebuffer attachments.
+TEST_P(FramebufferFetchES31, GapsInLocation)
+{
+    ANGLE_SKIP_TEST_IF(!IsGLExtensionEnabled("GL_EXT_shader_framebuffer_fetch"));
+
+    constexpr char kVS[] = R"(#version 310 es
+void main()
+{
+    // gl_VertexID    x    y
+    //      0        -1   -1
+    //      1         1   -1
+    //      2        -1    1
+    //      3         1    1
+    int bit0 = gl_VertexID & 1;
+    int bit1 = gl_VertexID >> 1;
+    gl_Position = vec4(bit0 * 2 - 1, bit1 * 2 - 1, 0, 1);
+})";
+
+    // Program with framebuffer fetch
+    constexpr char kFS[] = R"(#version 310 es
+#extension GL_EXT_shader_framebuffer_fetch : require
+layout(location = 0) inout highp vec4 o_color0;
+layout(location = 3) inout highp vec4 o_color3;
+uniform highp vec4 u_color;
+
+void main (void)
+{
+    o_color0 += u_color;
+    o_color3 += u_color;
+})";
+    ANGLE_GL_PROGRAM(drawColor, kVS, kFS);
+    glUseProgram(drawColor);
+    const GLint colorLocation = glGetUniformLocation(drawColor, "u_color");
+    ASSERT_NE(colorLocation, -1);
+
+    GLFramebuffer framebuffer;
+    glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+    const std::vector<GLColor> kColor0(kViewportWidth * kViewportHeight, GLColor::blue);
+    const std::vector<GLColor> kColor3(kViewportWidth * kViewportHeight, GLColor::green);
+    GLTexture color0, color3;
+    glBindTexture(GL_TEXTURE_2D, color0);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, kViewportWidth, kViewportHeight, 0, GL_RGBA,
+                 GL_UNSIGNED_BYTE, kColor0.data());
+    glBindTexture(GL_TEXTURE_2D, color3);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, kViewportWidth, kViewportHeight, 0, GL_RGBA,
+                 GL_UNSIGNED_BYTE, kColor3.data());
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, color0, 0);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT3, GL_TEXTURE_2D, color3, 0);
+
+    constexpr std::array<GLenum, kMaxColorBuffer> colorAttachments = {
+        GL_COLOR_ATTACHMENT0, GL_NONE, GL_NONE, GL_COLOR_ATTACHMENT3};
+    glDrawBuffers(kMaxColorBuffer, colorAttachments.data());
+
+    ASSERT_GL_NO_ERROR();
+
+    glUniform4f(colorLocation, 1.0f, 0.0f, 0.0f, 1.0f);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+
+    glReadBuffer(GL_COLOR_ATTACHMENT0);
+    EXPECT_PIXEL_RECT_EQ(0, 0, kViewportWidth, kViewportHeight, GLColor::magenta);
+    glReadBuffer(GL_COLOR_ATTACHMENT3);
+    EXPECT_PIXEL_RECT_EQ(0, 0, kViewportWidth, kViewportHeight, GLColor::yellow);
     ASSERT_GL_NO_ERROR();
 }
 

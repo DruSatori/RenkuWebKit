@@ -36,12 +36,12 @@ namespace WebCore {
 class RTCDataChannelHandlerMock final : public RTCDataChannelHandler, public TimerEventBasedMock {
     WTF_MAKE_TZONE_ALLOCATED(RTCDataChannelHandlerMock);
 public:
-    RTCDataChannelHandlerMock(const String&, const RTCDataChannelInit&);
+    NODELETE RTCDataChannelHandlerMock(const String&, const RTCDataChannelInit&);
 
 private:
     void setClient(RTCDataChannelHandlerClient&, std::optional<ScriptExecutionContextIdentifier>) final;
 
-    bool sendStringData(const CString&) final;
+    bool sendStringData(const UTF8CString&) final;
     bool sendRawData(std::span<const uint8_t>) final;
     void close() final;
 

@@ -31,8 +31,13 @@
 #import "AV1Utilities.h"
 #import "BitReader.h"
 #import "CMUtilities.h"
+#import "Logging.h"
+#import "MediaStrategy.h"
 #import "PlatformMediaCapabilitiesInfo.h"
 #import "PlatformMediaCapabilitiesVideoConfiguration.h"
+#import "PlatformStrategies.h"
+#import <pal/cocoa/SPIConstants.h>
+#import <wtf/Lock.h>
 #import <wtf/cf/TypeCastsCF.h>
 #import <wtf/cf/VectorCF.h>
 #import <wtf/cocoa/TypeCastsCocoa.h>
@@ -43,7 +48,7 @@
 
 namespace WebCore {
 
-static bool NODELETE isConfigurationRecordHDR(const AV1CodecConfigurationRecord& record)
+NODELETE static bool isConfigurationRecordHDR(const AV1CodecConfigurationRecord& record)
 {
     if (record.bitDepth < 10)
         return false;
@@ -73,21 +78,14 @@ std::optional<PlatformMediaCapabilitiesInfo> validateAV1Parameters(const AV1Code
     if (!validateAV1PerLevelConstraints(record, configuration))
         return std::nullopt;
 
-    if (!canLoad_VideoToolbox_VTCopyAV1DecoderCapabilitiesDictionary()
-        || !canLoad_VideoToolbox_kVTDecoderCodecCapability_SupportedProfiles()
-        || !canLoad_VideoToolbox_kVTDecoderCodecCapability_PerProfileSupport()
-        || !canLoad_VideoToolbox_kVTDecoderProfileCapability_IsHardwareAccelerated()
-        || !canLoad_VideoToolbox_kVTDecoderProfileCapability_MaxDecodeLevel()
-        || !canLoad_VideoToolbox_kVTDecoderProfileCapability_MaxPlaybackLevel()
-        || !canLoad_VideoToolbox_kVTDecoderCapability_ChromaSubsampling()
-        || !canLoad_VideoToolbox_kVTDecoderCapability_ColorDepth())
+    if (!canLoad_VideoToolbox_VTCopyAV1DecoderCapabilitiesDictionary())
         return std::nullopt;
 
     auto capabilities = adoptCF(softLink_VideoToolbox_VTCopyAV1DecoderCapabilitiesDictionary());
     if (!capabilities)
         return std::nullopt;
 
-    RetainPtr supportedProfiles = dynamic_cf_cast<CFArrayRef>(CFDictionaryGetValue(capabilities.get(), kVTDecoderCodecCapability_SupportedProfiles));
+    RetainPtr supportedProfiles = dynamic_cf_cast<CFArrayRef>(CFDictionaryGetValue(capabilities.get(), PAL::kVTDecoderCodecCapability_SupportedProfiles));
     if (!supportedProfiles)
         return std::nullopt;
 
@@ -97,7 +95,7 @@ std::optional<PlatformMediaCapabilitiesInfo> validateAV1Parameters(const AV1Code
     if (!CFArrayContainsValue(supportedProfiles.get(), searchRange, cfProfile.get()))
         return std::nullopt;
 
-    RetainPtr perProfileSupport = dynamic_cf_cast<CFDictionaryRef>(CFDictionaryGetValue(capabilities.get(), kVTDecoderCodecCapability_PerProfileSupport));
+    RetainPtr perProfileSupport = dynamic_cf_cast<CFDictionaryRef>(CFDictionaryGetValue(capabilities.get(), PAL::kVTDecoderCodecCapability_PerProfileSupport));
     if (!perProfileSupport)
         return std::nullopt;
 
@@ -110,9 +108,9 @@ std::optional<PlatformMediaCapabilitiesInfo> validateAV1Parameters(const AV1Code
 
     info.supported = true;
 
-    info.powerEfficient = CFDictionaryGetValue(profileSupport.get(), kVTDecoderProfileCapability_IsHardwareAccelerated) == kCFBooleanTrue;
+    info.powerEfficient = CFDictionaryGetValue(profileSupport.get(), PAL::kVTDecoderProfileCapability_IsHardwareAccelerated) == kCFBooleanTrue;
 
-    if (RetainPtr cfMaxDecodeLevel = dynamic_cf_cast<CFNumberRef>(CFDictionaryGetValue(profileSupport.get(), kVTDecoderProfileCapability_MaxDecodeLevel))) {
+    if (RetainPtr cfMaxDecodeLevel = dynamic_cf_cast<CFNumberRef>(CFDictionaryGetValue(profileSupport.get(), PAL::kVTDecoderProfileCapability_MaxDecodeLevel))) {
         int16_t maxDecodeLevel = 0;
         if (!CFNumberGetValue(cfMaxDecodeLevel.get(), kCFNumberSInt16Type, &maxDecodeLevel))
             return std::nullopt;
@@ -121,7 +119,7 @@ std::optional<PlatformMediaCapabilitiesInfo> validateAV1Parameters(const AV1Code
             return std::nullopt;
     }
 
-    if (RetainPtr cfSupportedChromaSubsampling = dynamic_cf_cast<CFArrayRef>(CFDictionaryGetValue(profileSupport.get(), kVTDecoderCapability_ChromaSubsampling))) {
+    if (RetainPtr cfSupportedChromaSubsampling = dynamic_cf_cast<CFArrayRef>(CFDictionaryGetValue(profileSupport.get(), PAL::kVTDecoderCapability_ChromaSubsampling))) {
         auto supportedChromaSubsampling = makeVector(cfSupportedChromaSubsampling.get(), [](CFStringRef chromaSubsamplingString) {
             return parseInteger<uint8_t>(String(chromaSubsamplingString));
         });
@@ -147,7 +145,7 @@ std::optional<PlatformMediaCapabilitiesInfo> validateAV1Parameters(const AV1Code
             return std::nullopt;
     }
 
-    if (RetainPtr cfSupportedColorDepths = dynamic_cf_cast<CFArrayRef>(CFDictionaryGetValue(profileSupport.get(), kVTDecoderCapability_ColorDepth))) {
+    if (RetainPtr cfSupportedColorDepths = dynamic_cf_cast<CFArrayRef>(CFDictionaryGetValue(profileSupport.get(), PAL::kVTDecoderCapability_ColorDepth))) {
         auto supportedColorDepths = makeVector(cfSupportedColorDepths.get(), [](CFStringRef colorDepthString) {
             return parseInteger<uint8_t>(String(colorDepthString));
         });
@@ -155,7 +153,7 @@ std::optional<PlatformMediaCapabilitiesInfo> validateAV1Parameters(const AV1Code
             return std::nullopt;
     }
 
-    if (RetainPtr cfMaxPlaybackLevel = dynamic_cf_cast<CFNumberRef>(CFDictionaryGetValue(profileSupport.get(), kVTDecoderProfileCapability_MaxPlaybackLevel))) {
+    if (RetainPtr cfMaxPlaybackLevel = dynamic_cf_cast<CFNumberRef>(CFDictionaryGetValue(profileSupport.get(), PAL::kVTDecoderProfileCapability_MaxPlaybackLevel))) {
         int16_t maxPlaybackLevel = 0;
         if (!CFNumberGetValue(cfMaxPlaybackLevel.get(), kCFNumberSInt16Type, &maxPlaybackLevel))
             return std::nullopt;
@@ -163,8 +161,8 @@ std::optional<PlatformMediaCapabilitiesInfo> validateAV1Parameters(const AV1Code
         info.smooth = static_cast<int16_t>(record.level) <= maxPlaybackLevel;
     }
 
-    if (canLoad_VideoToolbox_kVTDecoderProfileCapability_MaxHDRPlaybackLevel() && isConfigurationRecordHDR(record)) {
-        if (RetainPtr cfMaxHDRPlaybackLevel = dynamic_cf_cast<CFNumberRef>(CFDictionaryGetValue(profileSupport.get(), kVTDecoderProfileCapability_MaxHDRPlaybackLevel))) {
+    if (isConfigurationRecordHDR(record)) {
+        if (RetainPtr cfMaxHDRPlaybackLevel = dynamic_cf_cast<CFNumberRef>(CFDictionaryGetValue(profileSupport.get(), PAL::kVTDecoderProfileCapability_MaxHDRPlaybackLevel))) {
             int16_t maxHDRPlaybackLevel = 0;
             if (!CFNumberGetValue(cfMaxHDRPlaybackLevel.get(), kCFNumberSInt16Type, &maxHDRPlaybackLevel))
                 return std::nullopt;
@@ -176,29 +174,56 @@ std::optional<PlatformMediaCapabilitiesInfo> validateAV1Parameters(const AV1Code
     return info;
 }
 
-static std::optional<bool> s_av1HardwareDecoderAvailable = { };
+static Lock s_av1HardwareDecoderAvailabilityLock;
+static std::optional<bool> s_av1HardwareDecoderAvailable WTF_GUARDED_BY_LOCK(s_av1HardwareDecoderAvailabilityLock) = { };
+static std::optional<bool> s_av1HardwareDecoderAvailableInProcess WTF_GUARDED_BY_LOCK(s_av1HardwareDecoderAvailabilityLock) = { };
+static std::optional<bool> s_av1HardwareDecoderAvailableOverride WTF_GUARDED_BY_LOCK(s_av1HardwareDecoderAvailabilityLock) = { };
+
 void setAV1HardwareDecoderAvailable(bool value)
 {
-    ASSERT(isMainThread());
-
+    Locker locker { s_av1HardwareDecoderAvailabilityLock };
     ASSERT(!s_av1HardwareDecoderAvailable || *s_av1HardwareDecoderAvailable == value);
     s_av1HardwareDecoderAvailable = value;
 }
 
+void setAV1HardwareDecoderAvailableOverrideForTesting(std::optional<bool> value)
+{
+    Locker locker { s_av1HardwareDecoderAvailabilityLock };
+    s_av1HardwareDecoderAvailableOverride = value;
+}
+
+static std::optional<bool> av1HardwareDecoderAvailableOverride()
+{
+    Locker locker { s_av1HardwareDecoderAvailabilityLock };
+    return s_av1HardwareDecoderAvailableOverride;
+}
+
+static std::optional<bool> deliveredAV1HardwareDecoderAvailable()
+{
+    Locker locker { s_av1HardwareDecoderAvailabilityLock };
+    return s_av1HardwareDecoderAvailable;
+}
+
 bool av1HardwareDecoderAvailable()
 {
-    ASSERT(isMainThread() || !!s_av1HardwareDecoderAvailable);
+    if (auto overridden = av1HardwareDecoderAvailableOverride())
+        return *overridden;
 
-    if (s_av1HardwareDecoderAvailable)
-        return *s_av1HardwareDecoderAvailable;
+    auto delivered = deliveredAV1HardwareDecoderAvailable();
+    if (!delivered && hasPlatformStrategies()) {
+        RELEASE_LOG_ERROR(Media, "AV1 hardware decoder availability unknown, ensuring codecs support is initialized");
+        platformStrategies()->mediaStrategy()->ensureCodecsSupportChecksInitialized();
+        delivered = deliveredAV1HardwareDecoderAvailable();
+    }
+
+    if (delivered)
+        return *delivered;
     return av1HardwareDecoderAvailableInProcess();
 }
 
-static std::optional<bool> s_av1HardwareDecoderAvailableInProcess = { };
 bool av1HardwareDecoderAvailableInProcess()
 {
-    ASSERT(isMainThread() || !!s_av1HardwareDecoderAvailableInProcess);
-
+    Locker locker { s_av1HardwareDecoderAvailabilityLock };
     if (!s_av1HardwareDecoderAvailableInProcess)
         s_av1HardwareDecoderAvailableInProcess = canLoad_VideoToolbox_VTIsHardwareDecodeSupported() && VTIsHardwareDecodeSupported('av01');
     return *s_av1HardwareDecoderAvailableInProcess;

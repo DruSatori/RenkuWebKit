@@ -10,8 +10,6 @@ Do NOT modify or remove this file.
 ------------------------------------------------------------------------
 Properties requiring vendor prefixes:
 None
-Property values requiring vendor prefixes:
-None
 ------------------------------------------------------------------------
 List of files:
 /LayoutTests/imported/w3c/web-platform-tests/url/IdnaTestV2-removed.any.js
@@ -34,6 +32,7 @@ List of files:
 /LayoutTests/imported/w3c/web-platform-tests/url/url-origin.any.js
 /LayoutTests/imported/w3c/web-platform-tests/url/url-searchparams.any.js
 /LayoutTests/imported/w3c/web-platform-tests/url/url-setters-a-area.window.js
+/LayoutTests/imported/w3c/web-platform-tests/url/url-setters-lone-surrogates.any.js
 /LayoutTests/imported/w3c/web-platform-tests/url/url-setters-stripping.any.js
 /LayoutTests/imported/w3c/web-platform-tests/url/url-setters.any.js
 /LayoutTests/imported/w3c/web-platform-tests/url/url-statics-canparse.any.js

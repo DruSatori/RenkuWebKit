@@ -37,6 +37,7 @@
 #include <WebCore/ScrollAnimator.h>
 #include <WebCore/TiledBacking.h>
 #include <WebCore/TransformationMatrix.h>
+#include <wtf/Borrow.h>
 #include <wtf/TZoneMallocInlines.h>
 
 namespace WebKit {
@@ -154,7 +155,7 @@ void PDFScrollingPresentationController::setupLayers(GraphicsLayer& scrolledCont
         m_contentsLayer = contentsLayer.copyRef();
         contentsLayer->setAnchorPoint({ });
         contentsLayer->setDrawsContent(true);
-        contentsLayer->setAcceleratesDrawing(!shouldUseInProcessBackingStore());
+        contentsLayer->setAcceleratesDrawing(true);
         scrolledContentsLayer.addChild(*contentsLayer);
 
         // This is the call that enables async rendering.
@@ -360,7 +361,7 @@ auto PDFScrollingPresentationController::layerCoveragesForRepaintPageCoverage(Re
 {
     Vector<LayerCoverage> result;
     FloatRect contentsRect;
-    for (auto& perPage : pageCoverage)
+    for (auto& perPage : borrow(pageCoverage))
         contentsRect.unite(m_plugin->convertUp(UnifiedPDFPlugin::CoordinateSpace::PDFPage, UnifiedPDFPlugin::CoordinateSpace::Contents, perPage.rectInPageLayoutCoordinates, perPage.pageIndex));
 
 #if ENABLE(PDFKIT_PAINTED_SELECTIONS)
@@ -424,11 +425,6 @@ std::optional<float> PDFScrollingPresentationController::customContentsScale(con
         return scaleForPagePreviews();
 
     return { };
-}
-
-bool PDFScrollingPresentationController::layerNeedsPlatformContext(const GraphicsLayer& layer) const
-{
-    return shouldUseInProcessBackingStore() && (&layer == m_contentsLayer || pageIndexForPageBackgroundLayer(layer));
 }
 
 #if ENABLE(RE_DYNAMIC_CONTENT_SCALING)

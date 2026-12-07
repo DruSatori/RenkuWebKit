@@ -32,10 +32,10 @@
 #include <WebCore/InlineLayoutState.h>
 #include <WebCore/InlineQuirks.h>
 #include <WebCore/LayoutIntegrationUtils.h>
+#include <WebCore/LayoutState.h>
 #include <wtf/TZoneMalloc.h>
 
-namespace WebCore {
-namespace Layout {
+namespace WebCore::Layout {
 
 class InlineDamage;
 class InlineContentCache;
@@ -49,7 +49,13 @@ struct InlineLayoutResult {
         PartialFromDamage // Display content represents part of the inline content starting from damaged line until damage stops -result of partial layout with damage that does not cover the entire inline content
     };
     Range range { Range::Full };
-    bool didDiscardContent { false };
+    // The display content is the line built while computing the maximum intrinsic width (see createDisplayContentForLineFromCachedContent).
+    bool isFromMaximumIntrinsicWidthLine { false };
+    struct LineClamp {
+        bool didDiscardContent { false };
+        bool contentFitsWithinMaximumLines { false }; // Without the (eagerly placed) block ellipsis, this inline content would fit within max-lines lines.
+    };
+    LineClamp lineClamp;
 
     WTF_MAKE_TZONE_ALLOCATED(InlineLayoutResult);
 };
@@ -92,17 +98,18 @@ private:
     InlineRect createDisplayContentForInlineContent(const LineBox&, const LineLayoutResult&, const ConstraintsForInlineContent&, InlineDisplay::Content&, bool canUseSimplifiedDisplayContentBuild = false);
     void updateLayoutStateWithLineLayoutResult(const LineLayoutResult&, const InlineRect& lineLogicalRect, const FloatingContext&);
     void updateBoxGeometryForPlacedFloats(const LineLayoutResult::PlacedFloatList&);
+    void moveFirstLetterWithFirstLine(const LineLayoutResult& firstLineLayoutResult);
     void resetBoxGeometriesForDiscardedContent(const InlineItemRange& discardedRange, const LineLayoutResult::SuspendedFloatList& suspendedFloats);
     bool createDisplayContentForLineFromCachedContent(const ConstraintsForInlineContent&, InlineLayoutResult&, bool mayUseSimplifiedDisplayContentBuild);
     bool createDisplayContentForEmptyInlineContent(const ConstraintsForInlineContent&, const InlineItemList&, InlineLayoutResult&);
-    void NODELETE initializeInlineLayoutState(const LayoutState&);
+    NODELETE void initializeInlineLayoutState(const LayoutState&);
     void rebuildInlineItemListIfNeeded(InlineDamage*);
 
     InlineContentCache& inlineContentCache() LIFETIME_BOUND { return m_inlineContentCache; }
 
 private:
-    const ElementBox& m_rootBlockContainer;
-    LayoutState& m_globalLayoutState;
+    const CheckedRef<const ElementBox> m_rootBlockContainer;
+    const CheckedRef<LayoutState> m_globalLayoutState;
     const FloatingContext m_floatingContext;
     const InlineFormattingUtils m_inlineFormattingUtils;
     const InlineQuirks m_inlineQuirks;
@@ -111,5 +118,4 @@ private:
     InlineLayoutState m_inlineLayoutState;
 };
 
-}
 }

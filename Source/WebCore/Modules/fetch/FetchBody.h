@@ -97,8 +97,8 @@ public:
     FetchBody createProxy(JSDOMGlobalObject&);
 
     bool hasReadableStream() const { return !!m_readableStream; }
-    const ReadableStream* readableStream() const { return m_readableStream.get(); }
-    ReadableStream* readableStream() { return m_readableStream.get(); }
+    const ReadableStream* readableStream() const LIFETIME_BOUND { return m_readableStream.get(); }
+    ReadableStream* readableStream() LIFETIME_BOUND { return m_readableStream.get(); }
     void setReadableStream(Ref<ReadableStream>&& stream)
     {
         ASSERT(!m_readableStream);
@@ -113,7 +113,7 @@ public:
     void convertReadableStreamToArrayBuffer(FetchBodyOwner&, CompletionHandler<void(std::optional<Exception>&&)>&&);
 
     Ref<ReadableStreamToSharedBufferSink> startPendingStreamUpload(ScriptExecutionContext&);
-    PendingStreamState* pendingStreamState() const { return m_pendingStreamState.get(); }
+    PendingStreamState* pendingStreamState() const LIFETIME_BOUND { return m_pendingStreamState.get(); }
     void cancelReadableStream();
 
     bool isBlob() const { return std::holds_alternative<Ref<Blob>>(m_data); }
@@ -125,10 +125,10 @@ private:
     explicit FetchBody(Ref<Blob>&& data) : m_data(WTF::move(data)) { }
     explicit FetchBody(Ref<ArrayBuffer>&& data) : m_data(WTF::move(data)) { }
     explicit FetchBody(Ref<ArrayBufferView>&& data) : m_data(WTF::move(data)) { }
-    explicit FetchBody(Ref<FormData>&& data) : m_data(WTF::move(data)) { }
+    explicit FetchBody(Ref<FormData>&& data, RefPtr<DOMFormData>&& source = { }) : m_data(WTF::move(data)), m_formDataSource(WTF::move(source)) { }
     explicit FetchBody(Ref<URLSearchParams>&& data) : m_data(WTF::move(data)) { }
     explicit FetchBody(Ref<ReadableStream>&& stream) : m_data(stream), m_readableStream(WTF::move(stream)) { }
-    explicit FetchBody(UniqueRef<FetchBodyConsumer>&& consumer) : m_consumer(consumer.moveToUniquePtr()) { }
+    explicit FetchBody(UniqueRef<FetchBodyConsumer>&& consumer, RefPtr<DOMFormData>&& source = { }) : m_consumer(consumer.moveToUniquePtr()), m_formDataSource(WTF::move(source)) { }
 
     void consume(FetchBodyOwner&, Ref<DeferredPromise>&&);
 
@@ -158,6 +158,7 @@ private:
     std::unique_ptr<FetchBodyConsumer> m_consumer;
     RefPtr<ReadableStream> m_readableStream;
     RefPtr<PendingStreamState> m_pendingStreamState;
+    RefPtr<DOMFormData> m_formDataSource;
 };
 
 struct FetchBodyWithType {

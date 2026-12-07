@@ -113,7 +113,7 @@ public:
 
     void dump(PrintStream&) const;
 
-    CacheableIdentifier NODELETE singleIdentifier() const;
+    NODELETE CacheableIdentifier singleIdentifier() const;
 
 private:
 #if ENABLE(DFG_JIT)

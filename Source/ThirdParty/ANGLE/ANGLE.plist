@@ -6,13 +6,13 @@
 		<key>OpenSourceProject</key>
 		<string>ANGLE</string>
 		<key>OpenSourceVersion</key>
-		<string>ef84704aca0595b7e3c5b165efc4de81bfaa83d5</string>
+		<string>44892ec14631e36b99a6604a4ce7ddd9e0793d71</string>
 		<key>OpenSourceWebsiteURL</key>
 		<string>http://code.google.com/p/angleproject/</string>
 		<key>OpenSourceSCM</key>
-		<string>git clone https://chromium.googlesource.com/angle/angle &amp;&amp; cd angle &amp;&amp; git checkout ef84704aca0595b7e3c5b165efc4de81bfaa83d5</string>
+		<string>git clone https://chromium.googlesource.com/angle/angle &amp;&amp; cd angle &amp;&amp; git checkout 44892ec14631e36b99a6604a4ce7ddd9e0793d71</string>
 		<key>OpenSourceImportDate</key>
-		<string>2026-07-13</string>
+		<string>2026-11-16</string>
 		<key>OpenSourceLicense</key>
 		<string>BSD</string>
 		<key>OpenSourceLicenseFile</key>

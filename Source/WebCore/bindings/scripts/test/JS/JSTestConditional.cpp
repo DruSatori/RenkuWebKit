@@ -135,11 +135,11 @@ template<> JSValue JSTestConditionalDOMConstructor::prototypeForStructure(JSC::V
 
 template<> void JSTestConditionalDOMConstructor::initializeProperties(VM& vm, JSDOMGlobalObject& globalObject)
 {
-    putDirect(vm, vm.propertyNames->length, jsNumber(0), JSC::PropertyAttribute::ReadOnly | JSC::PropertyAttribute::DontEnum);
+    putDirect(vm, JSC::Identifiers::lengthAtom(), jsNumber(0), JSC::PropertyAttribute::ReadOnly | JSC::PropertyAttribute::DontEnum);
     JSString* nameString = jsNontrivialString(vm, "TestConditional"_s);
     m_originalName.set(vm, this, nameString);
-    putDirect(vm, vm.propertyNames->name, nameString, JSC::PropertyAttribute::ReadOnly | JSC::PropertyAttribute::DontEnum);
-    putDirect(vm, vm.propertyNames->prototype, JSTestConditional::prototype(vm, globalObject), JSC::PropertyAttribute::ReadOnly | JSC::PropertyAttribute::DontEnum | JSC::PropertyAttribute::DontDelete);
+    putDirect(vm, JSC::Identifiers::nameAtom(), nameString, JSC::PropertyAttribute::ReadOnly | JSC::PropertyAttribute::DontEnum);
+    putDirect(vm, JSC::Identifiers::prototypeAtom(), JSTestConditional::prototype(vm, globalObject), JSC::PropertyAttribute::ReadOnly | JSC::PropertyAttribute::DontEnum | JSC::PropertyAttribute::DontDelete);
 }
 
 /* Hash table for prototype */
@@ -224,7 +224,7 @@ void JSTestConditionalPrototype::finishCreation(VM& vm)
 {
     Base::finishCreation(vm);
     reifyStaticProperties(vm, JSTestConditional::info(), JSTestConditionalPrototypeTableValues, *this);
-    WebCore::putDirectWithoutTransition(this, vm, vm.propertyNames->toStringTagSymbol, jsNontrivialString(vm, info()->className), JSC::PropertyAttribute::DontEnum | JSC::PropertyAttribute::ReadOnly);
+    WebCore::putDirectWithoutTransition(this, vm, JSC::Identifiers::toStringTagSymbol(), jsNontrivialString(vm, info()->className), JSC::PropertyAttribute::DontEnum | JSC::PropertyAttribute::ReadOnly);
 }
 
 const ClassInfo JSTestConditional::s_info = { "TestConditional"_s, &Base::s_info, nullptr, nullptr, CREATE_METHOD_TABLE(JSTestConditional) };
@@ -238,7 +238,7 @@ static_assert(!std::is_base_of<ActiveDOMObject, TestConditional>::value, "Interf
 
 JSTestConditional* JSTestConditional::create(JSC::Structure* structure, JSDOMGlobalObject* globalObject, Ref<TestConditional>&& impl)
 {
-    SUPPRESS_UNCOUNTED_LOCAL auto& vm = globalObject->vm();
+    auto& vm = globalObject->vm();
     JSTestConditional* ptr = new (NotNull, JSC::allocateCell<JSTestConditional>(vm)) JSTestConditional(structure, *globalObject, WTF::move(impl));
     ptr->finishCreation(vm);
     return ptr;
@@ -274,7 +274,7 @@ void JSTestConditional::destroy(JSC::JSCell* cell)
 
 JSC_DEFINE_CUSTOM_GETTER(jsTestConditionalConstructor, (JSGlobalObject* lexicalGlobalObject, EncodedJSValue thisValue, PropertyName))
 {
-    SUPPRESS_UNCOUNTED_LOCAL auto& vm = JSC::getVM(lexicalGlobalObject);
+    auto& vm = JSC::getVM(lexicalGlobalObject);
     auto throwScope = DECLARE_THROW_SCOPE(vm);
     auto* prototype = dynamicDowncast<JSTestConditionalPrototype>(JSValue::decode(thisValue));
     if (!prototype) [[unlikely]]
@@ -285,7 +285,7 @@ JSC_DEFINE_CUSTOM_GETTER(jsTestConditionalConstructor, (JSGlobalObject* lexicalG
 #if ENABLE(FOO)
 static inline JSValue jsTestConditional_fooEnabledGetter(JSGlobalObject& lexicalGlobalObject, JSTestConditional& thisObject)
 {
-    SUPPRESS_UNCOUNTED_LOCAL auto& vm = JSC::getVM(&lexicalGlobalObject);
+    auto& vm = JSC::getVM(&lexicalGlobalObject);
     auto throwScope = DECLARE_THROW_SCOPE(vm);
     SUPPRESS_UNCOUNTED_LOCAL auto& impl = thisObject.wrapped();
     RELEASE_AND_RETURN(throwScope, (toJS<IDLLong>(lexicalGlobalObject, throwScope, impl.fooEnabled())));
@@ -301,7 +301,7 @@ JSC_DEFINE_CUSTOM_GETTER(jsTestConditional_fooEnabled, (JSGlobalObject* lexicalG
 #if !ENABLE(FOO)
 static inline JSValue jsTestConditional_fooDisabledGetter(JSGlobalObject& lexicalGlobalObject, JSTestConditional& thisObject)
 {
-    SUPPRESS_UNCOUNTED_LOCAL auto& vm = JSC::getVM(&lexicalGlobalObject);
+    auto& vm = JSC::getVM(&lexicalGlobalObject);
     auto throwScope = DECLARE_THROW_SCOPE(vm);
     SUPPRESS_UNCOUNTED_LOCAL auto& impl = thisObject.wrapped();
     RELEASE_AND_RETURN(throwScope, (toJS<IDLLong>(lexicalGlobalObject, throwScope, impl.fooDisabled())));
@@ -317,7 +317,7 @@ JSC_DEFINE_CUSTOM_GETTER(jsTestConditional_fooDisabled, (JSGlobalObject* lexical
 #if ENABLE(BAR) || ENABLE(BAZ)
 static inline JSValue jsTestConditional_barOrBazEnabledGetter(JSGlobalObject& lexicalGlobalObject, JSTestConditional& thisObject)
 {
-    SUPPRESS_UNCOUNTED_LOCAL auto& vm = JSC::getVM(&lexicalGlobalObject);
+    auto& vm = JSC::getVM(&lexicalGlobalObject);
     auto throwScope = DECLARE_THROW_SCOPE(vm);
     SUPPRESS_UNCOUNTED_LOCAL auto& impl = thisObject.wrapped();
     RELEASE_AND_RETURN(throwScope, (toJS<IDLLong>(lexicalGlobalObject, throwScope, impl.barOrBazEnabled())));
@@ -333,7 +333,7 @@ JSC_DEFINE_CUSTOM_GETTER(jsTestConditional_barOrBazEnabled, (JSGlobalObject* lex
 #if !ENABLE(BAR) || ENABLE(FOO)
 static inline JSValue jsTestConditional_fooEnabledOrBarDisabledGetter(JSGlobalObject& lexicalGlobalObject, JSTestConditional& thisObject)
 {
-    SUPPRESS_UNCOUNTED_LOCAL auto& vm = JSC::getVM(&lexicalGlobalObject);
+    auto& vm = JSC::getVM(&lexicalGlobalObject);
     auto throwScope = DECLARE_THROW_SCOPE(vm);
     SUPPRESS_UNCOUNTED_LOCAL auto& impl = thisObject.wrapped();
     RELEASE_AND_RETURN(throwScope, (toJS<IDLLong>(lexicalGlobalObject, throwScope, impl.fooEnabledOrBarDisabled())));
@@ -349,7 +349,7 @@ JSC_DEFINE_CUSTOM_GETTER(jsTestConditional_fooEnabledOrBarDisabled, (JSGlobalObj
 #if !ENABLE(BAR) || !ENABLE(FOO)
 static inline JSValue jsTestConditional_fooOrBarBothDisabledGetter(JSGlobalObject& lexicalGlobalObject, JSTestConditional& thisObject)
 {
-    SUPPRESS_UNCOUNTED_LOCAL auto& vm = JSC::getVM(&lexicalGlobalObject);
+    auto& vm = JSC::getVM(&lexicalGlobalObject);
     auto throwScope = DECLARE_THROW_SCOPE(vm);
     SUPPRESS_UNCOUNTED_LOCAL auto& impl = thisObject.wrapped();
     RELEASE_AND_RETURN(throwScope, (toJS<IDLLong>(lexicalGlobalObject, throwScope, impl.fooOrBarBothDisabled())));
@@ -365,7 +365,7 @@ JSC_DEFINE_CUSTOM_GETTER(jsTestConditional_fooOrBarBothDisabled, (JSGlobalObject
 #if ENABLE(BAR) && ENABLE(FOO)
 static inline JSValue jsTestConditional_fooAndBarEnabledGetter(JSGlobalObject& lexicalGlobalObject, JSTestConditional& thisObject)
 {
-    SUPPRESS_UNCOUNTED_LOCAL auto& vm = JSC::getVM(&lexicalGlobalObject);
+    auto& vm = JSC::getVM(&lexicalGlobalObject);
     auto throwScope = DECLARE_THROW_SCOPE(vm);
     SUPPRESS_UNCOUNTED_LOCAL auto& impl = thisObject.wrapped();
     RELEASE_AND_RETURN(throwScope, (toJS<IDLLong>(lexicalGlobalObject, throwScope, impl.fooAndBarEnabled())));
@@ -381,7 +381,7 @@ JSC_DEFINE_CUSTOM_GETTER(jsTestConditional_fooAndBarEnabled, (JSGlobalObject* le
 #if !ENABLE(BAR) && ENABLE(FOO)
 static inline JSValue jsTestConditional_fooAndBarDisabledGetter(JSGlobalObject& lexicalGlobalObject, JSTestConditional& thisObject)
 {
-    SUPPRESS_UNCOUNTED_LOCAL auto& vm = JSC::getVM(&lexicalGlobalObject);
+    auto& vm = JSC::getVM(&lexicalGlobalObject);
     auto throwScope = DECLARE_THROW_SCOPE(vm);
     SUPPRESS_UNCOUNTED_LOCAL auto& impl = thisObject.wrapped();
     RELEASE_AND_RETURN(throwScope, (toJS<IDLLong>(lexicalGlobalObject, throwScope, impl.fooAndBarDisabled())));
@@ -397,7 +397,7 @@ JSC_DEFINE_CUSTOM_GETTER(jsTestConditional_fooAndBarDisabled, (JSGlobalObject* l
 #if !ENABLE(BAR) && !ENABLE(FOO)
 static inline JSValue jsTestConditional_fooAndBarBothDisabledGetter(JSGlobalObject& lexicalGlobalObject, JSTestConditional& thisObject)
 {
-    SUPPRESS_UNCOUNTED_LOCAL auto& vm = JSC::getVM(&lexicalGlobalObject);
+    auto& vm = JSC::getVM(&lexicalGlobalObject);
     auto throwScope = DECLARE_THROW_SCOPE(vm);
     SUPPRESS_UNCOUNTED_LOCAL auto& impl = thisObject.wrapped();
     RELEASE_AND_RETURN(throwScope, (toJS<IDLLong>(lexicalGlobalObject, throwScope, impl.fooAndBarBothDisabled())));
@@ -413,7 +413,7 @@ JSC_DEFINE_CUSTOM_GETTER(jsTestConditional_fooAndBarBothDisabled, (JSGlobalObjec
 #if (ENABLE(BAR) && ENABLE(BAZ)) || ENABLE(FOO)
 static inline JSValue jsTestConditional_fooOrBarAndBazGetter(JSGlobalObject& lexicalGlobalObject, JSTestConditional& thisObject)
 {
-    SUPPRESS_UNCOUNTED_LOCAL auto& vm = JSC::getVM(&lexicalGlobalObject);
+    auto& vm = JSC::getVM(&lexicalGlobalObject);
     auto throwScope = DECLARE_THROW_SCOPE(vm);
     SUPPRESS_UNCOUNTED_LOCAL auto& impl = thisObject.wrapped();
     RELEASE_AND_RETURN(throwScope, (toJS<IDLLong>(lexicalGlobalObject, throwScope, impl.fooOrBarAndBaz())));
@@ -429,7 +429,7 @@ JSC_DEFINE_CUSTOM_GETTER(jsTestConditional_fooOrBarAndBaz, (JSGlobalObject* lexi
 #if (ENABLE(BAR) && ENABLE(FOO)) || ENABLE(BAZ)
 static inline JSValue jsTestConditional_fooAndBarOrBazGetter(JSGlobalObject& lexicalGlobalObject, JSTestConditional& thisObject)
 {
-    SUPPRESS_UNCOUNTED_LOCAL auto& vm = JSC::getVM(&lexicalGlobalObject);
+    auto& vm = JSC::getVM(&lexicalGlobalObject);
     auto throwScope = DECLARE_THROW_SCOPE(vm);
     SUPPRESS_UNCOUNTED_LOCAL auto& impl = thisObject.wrapped();
     RELEASE_AND_RETURN(throwScope, (toJS<IDLLong>(lexicalGlobalObject, throwScope, impl.fooAndBarOrBaz())));
@@ -445,7 +445,7 @@ JSC_DEFINE_CUSTOM_GETTER(jsTestConditional_fooAndBarOrBaz, (JSGlobalObject* lexi
 #if (ENABLE(BAR) && !ENABLE(BAZ)) || ENABLE(FOO)
 static inline JSValue jsTestConditional_fooOrBarAndBazDisabledGetter(JSGlobalObject& lexicalGlobalObject, JSTestConditional& thisObject)
 {
-    SUPPRESS_UNCOUNTED_LOCAL auto& vm = JSC::getVM(&lexicalGlobalObject);
+    auto& vm = JSC::getVM(&lexicalGlobalObject);
     auto throwScope = DECLARE_THROW_SCOPE(vm);
     SUPPRESS_UNCOUNTED_LOCAL auto& impl = thisObject.wrapped();
     RELEASE_AND_RETURN(throwScope, (toJS<IDLLong>(lexicalGlobalObject, throwScope, impl.fooOrBarAndBazDisabled())));
@@ -461,7 +461,7 @@ JSC_DEFINE_CUSTOM_GETTER(jsTestConditional_fooOrBarAndBazDisabled, (JSGlobalObje
 #if (!ENABLE(BAR) && ENABLE(FOO)) || ENABLE(BAZ)
 static inline JSValue jsTestConditional_fooAndBarDisabledOrBazGetter(JSGlobalObject& lexicalGlobalObject, JSTestConditional& thisObject)
 {
-    SUPPRESS_UNCOUNTED_LOCAL auto& vm = JSC::getVM(&lexicalGlobalObject);
+    auto& vm = JSC::getVM(&lexicalGlobalObject);
     auto throwScope = DECLARE_THROW_SCOPE(vm);
     SUPPRESS_UNCOUNTED_LOCAL auto& impl = thisObject.wrapped();
     RELEASE_AND_RETURN(throwScope, (toJS<IDLLong>(lexicalGlobalObject, throwScope, impl.fooAndBarDisabledOrBaz())));
@@ -477,7 +477,7 @@ JSC_DEFINE_CUSTOM_GETTER(jsTestConditional_fooAndBarDisabledOrBaz, (JSGlobalObje
 #if (ENABLE(BAR) && ENABLE(BAZ)) || !ENABLE(FOO)
 static inline JSValue jsTestConditional_fooDisabledOrBarAndBazGetter(JSGlobalObject& lexicalGlobalObject, JSTestConditional& thisObject)
 {
-    SUPPRESS_UNCOUNTED_LOCAL auto& vm = JSC::getVM(&lexicalGlobalObject);
+    auto& vm = JSC::getVM(&lexicalGlobalObject);
     auto throwScope = DECLARE_THROW_SCOPE(vm);
     SUPPRESS_UNCOUNTED_LOCAL auto& impl = thisObject.wrapped();
     RELEASE_AND_RETURN(throwScope, (toJS<IDLLong>(lexicalGlobalObject, throwScope, impl.fooDisabledOrBarAndBaz())));
@@ -519,14 +519,14 @@ bool JSTestConditionalOwner::isReachableFromOpaqueRoots(JSC::Handle<JSC::Unknown
     return false;
 }
 
-void JSTestConditionalOwner::finalize(JSC::Handle<JSC::Unknown> handle, void* context)
+JSC::WeakHandleOwner::FinalizeResult JSTestConditionalOwner::finalize(JSC::Handle<JSC::Unknown> handle, void* context)
 {
     SUPPRESS_MEMORY_UNSAFE_CAST auto* jsTestConditional = static_cast<JSTestConditional*>(handle.slot()->asCell());
     auto& world = *static_cast<DOMWrapperWorld*>(context);
     SUPPRESS_UNCOUNTED_ARG uncacheWrapper(world, &jsTestConditional->wrapped(), jsTestConditional);
+    return FinalizeResult::KeepImpl;
 }
 
-WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 #if ENABLE(BINDING_INTEGRITY)
 #if PLATFORM(WIN)
 #pragma warning(disable: 4483)
@@ -542,7 +542,7 @@ static inline void verifyVTable(TestConditional* ptr)
 #if PLATFORM(WIN)
         void* expectedVTablePointer = __identifier("??_7TestConditional@WebCore@@6B@");
 #else
-        void* expectedVTablePointer = &_ZTVN7WebCore15TestConditionalE[2];
+        const void* expectedVTablePointer = itaniumVTableAddressPoint<2>(_ZTVN7WebCore15TestConditionalE);
 #endif
 
         // If you hit this assertion you either have a use after free bug, or
@@ -553,7 +553,6 @@ static inline void verifyVTable(TestConditional* ptr)
     }
 }
 #endif
-WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 
 JSC::JSValue toJSNewlyCreated(JSC::JSGlobalObject* lexicalGlobalObject, JSDOMGlobalObject* globalObject, Ref<TestConditional>&& impl)
 {

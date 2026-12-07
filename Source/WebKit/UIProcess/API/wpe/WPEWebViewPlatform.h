@@ -28,12 +28,16 @@
 #if ENABLE(WPE_PLATFORM)
 
 #include "RendererBufferDescription.h"
+#include "TouchActionPanFilter.h"
 #include "WPEWebView.h"
 #include <wpe/GRefPtrWPE.h>
 #include <wpe/wpe-platform.h>
 #include <wtf/HashMap.h>
 #include <wtf/Vector.h>
 #include <wtf/glib/GRefPtr.h>
+#if ENABLE(CONTEXT_MENUS)
+#include <wtf/RunLoop.h>
+#endif // ENABLE(CONTEXT_MENUS)
 
 namespace WebKit {
 class AcceleratedBackingStore;
@@ -57,18 +61,25 @@ public:
     void exitFullScreen();
     void didExitFullScreen();
     void requestExitFullScreen();
+    void closeFullScreen();
 #endif
 
 #if ENABLE(GAMEPAD)
     static WebKit::WebPageProxy* platformWebPageProxyForGamepadInput();
 #endif
 
-    Expected<Ref<WebKit::ViewSnapshot>, String> takeViewSnapshot(std::optional<WebCore::IntRect>&&);
+    std::expected<Ref<WebKit::ViewSnapshot>, String> takeViewSnapshot(std::optional<WebCore::IntRect>&&);
 
     void updateAcceleratedSurface(uint64_t);
     WebKit::RendererBufferDescription renderBufferDescription() const;
 
     void handleGesture(WPEEvent*);
+    void cancelGesture();
+    bool isTouchPanInProgress() const { return m_touchPanInProgress; }
+
+#if ENABLE(CONTEXT_MENUS)
+    void cancelLongPress();
+#endif // ENABLE(CONTEXT_MENUS)
 
 private:
     ViewPlatform(WPEDisplay*, const API::PageConfiguration&);
@@ -83,7 +94,7 @@ private:
     void toplevelStateChanged(WPEToplevelState previousState, WPEToplevelState);
 
 #if ENABLE(POINTER_LOCK)
-    void requestPointerLock() override;
+    bool requestPointerLock() override;
     void didLosePointerLock() override;
 #endif
 
@@ -94,16 +105,32 @@ private:
     void dispatchPendingNextPresentationUpdateCallbacks();
 
     gboolean handleEvent(WPEEvent*);
+    void simulateClick(double x, double y, WPEModifiers, guint button);
+#if ENABLE(CONTEXT_MENUS)
+    void handleLongPress();
+#endif // ENABLE(CONTEXT_MENUS)
 
     GRefPtr<WPEView> m_wpeView;
     RefPtr<WebKit::AcceleratedBackingStore> m_backingStore;
     uint32_t m_displayID { 0 };
     unsigned long m_bufferRenderedID { 0 };
     Vector<CompletionHandler<void()>> m_nextPresentationUpdateCallbacks;
-    HashMap<uint32_t, GRefPtr<WPEEvent>, IntHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> m_touchEvents;
+#if ENABLE(TOUCH_EVENTS)
+    HashMap<uint32_t, GRefPtr<WPEEvent>> m_touchEvents;
+#endif
+#if ENABLE(COORDINATED_TOUCH_EVENTS)
+    WebKit::TouchActionPanFilter m_touchActionPanFilter;
+#endif
 #if ENABLE(FULLSCREEN_API)
     bool m_viewWasAlreadyInFullScreen { false };
 #endif
+#if ENABLE(CONTEXT_MENUS)
+    RunLoop::Timer m_longPressTimeout;
+    bool m_longPressFired { false };
+    double m_longPressX { 0 };
+    double m_longPressY { 0 };
+#endif // ENABLE(CONTEXT_MENUS)
+    bool m_touchPanInProgress { false };
 };
 
 } // namespace WKWPE

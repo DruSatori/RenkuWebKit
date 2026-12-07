@@ -44,12 +44,12 @@ public:
     void request(NSDictionary *details, Ref<WebExtensionCallbackHandler>&&, NSString **outExceptionString);
     void remove(NSDictionary *details, Ref<WebExtensionCallbackHandler>&&, NSString **outExceptionString);
 
-    WebExtensionAPIEvent& onAdded();
-    WebExtensionAPIEvent& onRemoved();
+    WebExtensionAPIEvent& onAdded() LIFETIME_BOUND;
+    WebExtensionAPIEvent& onRemoved() LIFETIME_BOUND;
 
 private:
-    RefPtr<WebExtensionAPIEvent> m_onAdded;
-    RefPtr<WebExtensionAPIEvent> m_onRemoved;
+    const RefPtr<WebExtensionAPIEvent> m_onAdded;
+    const RefPtr<WebExtensionAPIEvent> m_onRemoved;
 
     bool parseDetailsDictionary(NSDictionary *, HashSet<String>& permissions, HashSet<String>& origins, NSString *callingAPIName, NSString **outExceptionString);
     bool verifyRequestedPermissions(HashSet<String>& permissions, HashSet<Ref<WebExtensionMatchPattern>>& matchPatterns, NSString *callingAPIName, NSString **outExceptionString);

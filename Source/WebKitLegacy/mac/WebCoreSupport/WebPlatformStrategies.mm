@@ -34,7 +34,6 @@
 #import <WebCore/Color.h>
 #import <WebCore/LocalFrame.h>
 #import <WebCore/MediaStrategy.h>
-#import <WebCore/NetworkStorageSession.h>
 #import <WebCore/Pasteboard.h>
 #import <WebCore/PasteboardItemInfo.h>
 #import <WebCore/PlatformPasteboard.h>
@@ -162,6 +161,13 @@ int64_t WebPlatformStrategies::setTypes(const Vector<String>& pasteboardTypes, c
 {
     return WebCore::PlatformPasteboard(pasteboardName).setTypes(pasteboardTypes);
 }
+
+#if PLATFORM(MAC)
+int64_t WebPlatformStrategies::setTypesForImageCopy(const Vector<String>& pasteboardTypes, WebCore::SharedBuffer*, const String&, const String& pasteboardName, const WebCore::PasteboardContext*)
+{
+    return WebCore::PlatformPasteboard(pasteboardName).setTypes(pasteboardTypes);
+}
+#endif
 
 int64_t WebPlatformStrategies::setBufferForType(WebCore::SharedBuffer* buffer, const String& pasteboardType, const String& pasteboardName, const WebCore::PasteboardContext*)
 {

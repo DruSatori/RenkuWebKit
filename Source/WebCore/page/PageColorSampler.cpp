@@ -26,6 +26,8 @@
 #include "config.h"
 #include "PageColorSampler.h"
 
+#include "BoxSides.h"
+#include "ColorBlending.h"
 #include "ColorHash.h"
 #include "ColorSerialization.h"
 #include "ContentfulPaintChecker.h"
@@ -42,6 +44,7 @@
 #include "IntPoint.h"
 #include "IntRect.h"
 #include "IntSize.h"
+#include "LayoutRect.h"
 #include "LocalFrame.h"
 #include "LocalFrameInlines.h"
 #include "LocalFrameView.h"
@@ -57,6 +60,7 @@
 #include "StyleComputedStyle+GettersInlines.h"
 #include "WebAnimation.h"
 #include <ranges>
+#include <wtf/Borrow.h>
 #include <wtf/HashCountedSet.h>
 #include <wtf/OptionSet.h>
 #include <wtf/Ref.h>
@@ -128,7 +132,7 @@ static std::optional<Lab<float>> sampleColor(Document& document, IntPoint&& loca
         SnapshotFlags::FastAndLowQualityFilters
     };
 
-    auto colorSpace = DestinationColorSpace::SRGB();
+    auto colorSpace = ColorSpace::SRGB();
 
     ASSERT(document.view());
     auto snapshot = snapshotFrameRect(protect(document.view()->frame()), IntRect(location, IntSize(1, 1)), { snapshotFlags, PixelFormat::BGRA8, colorSpace });
@@ -195,7 +199,7 @@ std::optional<Color> PageColorSampler::sampleTop(Page& page)
         return std::nullopt;
 
     // Don't attempt to hit test or sample if we don't have any content yet.
-    if (!frameView->isVisuallyNonEmpty() || !frameView->hasContentfulDescendants() || !ContentfulPaintChecker::qualifiesForContentfulPaint(*frameView))
+    if (!frameView->isVisuallyNonEmpty() || !frameView->hasContentfulDescendants() || !Paint::ContentfulPaintChecker::qualifiesForContentfulPaint(*frameView))
         return std::nullopt;
 
     // Decrease the width by one pixel so that the last sample is within bounds and not off-by-one.
@@ -290,23 +294,48 @@ std::optional<Color> PageColorSampler::sampleTop(Page& page)
 bool PageColorSampler::colorsAreSimilar(const Color& a, const Color& b)
 {
     static constexpr auto maxDistanceSquaredForSimilarColors = 36;
-    auto [redA, greenA, blueA, alphaA] = a.toResolvedColorComponentsInColorSpace(DestinationColorSpace::SRGB());
-    auto [redB, greenB, blueB, alphaB] = b.toResolvedColorComponentsInColorSpace(DestinationColorSpace::SRGB());
+    auto [redA, greenA, blueA, alphaA] = a.toResolvedColorComponentsInColorSpace(ColorSpace::SRGB());
+    auto [redB, greenB, blueB, alphaB] = b.toResolvedColorComponentsInColorSpace(ColorSpace::SRGB());
     auto distance = pow(255 * (redA - redB), 2) + pow(255 * (greenA - greenB), 2) + pow(255 * (blueA - blueB), 2);
     return distance <= maxDistanceSquaredForSimilarColors;
 }
 
-Variant<PredominantColorType, Color> PageColorSampler::predominantColor(Page& page, const LayoutRect& absoluteRect)
+LayoutRect PageColorSampler::fixedContainerSampleRect(const LayoutRect& rect, BoxSide side)
 {
-    RefPtr frame = page.localMainFrame();
-    if (!frame)
-        return PredominantColorType::None;
+    static constexpr auto sampleRectThickness = 2;
 
-    RefPtr view = frame->view();
+    switch (side) {
+    case BoxSide::Top:
+        return { rect.minXMinYCorner(), LayoutPoint { rect.maxX(), rect.y() + sampleRectThickness } };
+    case BoxSide::Left:
+        return { rect.minXMinYCorner(), LayoutPoint { rect.x() + sampleRectThickness, rect.maxY() } };
+    case BoxSide::Right:
+        return { LayoutPoint { rect.maxX() - sampleRectThickness, rect.y() }, rect.maxXMaxYCorner() };
+    case BoxSide::Bottom:
+        return { LayoutPoint { rect.x(), rect.maxY() - sampleRectThickness }, rect.maxXMaxYCorner() };
+    default:
+        ASSERT_NOT_REACHED();
+        return { };
+    }
+}
+
+Color PageColorSampler::finishedFixedContainerColor(const Color& color, bool isDimmingLayer, const Color& pageBackgroundColor)
+{
+    static constexpr auto minimumOpacityThresholdToClampToSolidColor = 0.75;
+
+    if (isDimmingLayer || color.alphaAsFloat() < minimumOpacityThresholdToClampToSolidColor)
+        return color.isOpaque() ? color : blendSourceOver(pageBackgroundColor, color);
+
+    return color.colorWithAlpha(1);
+}
+
+Variant<PredominantColorType, Color> PageColorSampler::predominantColor(LocalFrame& frame, const LayoutRect& absoluteRect)
+{
+    RefPtr view = frame.view();
     if (!view)
         return PredominantColorType::None;
 
-    RefPtr document = frame->document();
+    RefPtr document = frame.document();
     if (!document)
         return PredominantColorType::None;
 
@@ -318,8 +347,8 @@ Variant<PredominantColorType, Color> PageColorSampler::predominantColor(Page& pa
         SnapshotFlags::FixedAndStickyLayersOnly,
     };
 
-    auto colorSpace = DestinationColorSpace::SRGB();
-    auto snapshot = snapshotFrameRect(*frame, snappedIntRect(absoluteRect), { snapshotFlags, PixelFormat::BGRA8, colorSpace });
+    auto colorSpace = ColorSpace::SRGB();
+    auto snapshot = snapshotFrameRect(frame, snappedIntRect(absoluteRect), { snapshotFlags, PixelFormat::BGRA8, colorSpace });
     if (!snapshot)
         return PredominantColorType::None;
 
@@ -364,8 +393,7 @@ Variant<PredominantColorType, Color> PageColorSampler::predominantColor(Page& pa
     }
 
     using PairType = std::pair<Color, unsigned>;
-    Vector<PairType> colorsByDescendingFrequency;
-    colorsByDescendingFrequency.reserveInitialCapacity(colorDistribution.size());
+    Vector<PairType> colorsByDescendingFrequency(ReserveCapacityTag { }, colorDistribution.size());
     for (auto& [color, count] : colorDistribution)
         colorsByDescendingFrequency.append({ color, count });
 
@@ -375,7 +403,7 @@ Variant<PredominantColorType, Color> PageColorSampler::predominantColor(Page& pa
     unsigned mostFrequentColorCount = 0;
 
     // FIXME: This doesn't account for the case where a predominant color is not similar to the color with the highest frequency.
-    for (auto& [color, count] : colorsByDescendingFrequency) {
+    for (auto& [color, count] : borrow(colorsByDescendingFrequency)) {
         if (!mostFrequentColor) {
             mostFrequentColor = color;
             mostFrequentColorCount = count;

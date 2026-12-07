@@ -66,12 +66,12 @@ public:
 
     void constructTree(AtomHTMLToken&&);
 
-    bool NODELETE isParsingTemplateContents() const;
+    NODELETE bool isParsingTemplateContents() const;
     bool hasParserBlockingScriptWork() const;
 
     // Must be called to take the parser-blocking script before calling the parser again.
-    RefPtr<ScriptElement> NODELETE takeScriptToProcess(TextPosition& scriptStartPosition);
-    const ScriptElement* scriptToProcess() const { return m_scriptToProcess.get(); }
+    NODELETE RefPtr<ScriptElement> takeScriptToProcess(TextPosition& scriptStartPosition);
+    const ScriptElement* scriptToProcess() const LIFETIME_BOUND { return m_scriptToProcess.get(); }
 
     std::unique_ptr<CustomElementConstructionData> takeCustomElementConstructionData() { return WTF::move(m_customElementToConstruct); }
     void didCreateCustomOrFallbackElement(Ref<Element>&&, CustomElementConstructionData&);
@@ -79,7 +79,7 @@ public:
     // Done, close any open tags, etc.
     void finished();
 
-    bool NODELETE isOnStackOfOpenElements(Element&) const;
+    NODELETE bool isOnStackOfOpenElements(Element&) const;
 
 private:
     class ExternalCharacterTokenBuffer;
@@ -103,8 +103,6 @@ private:
         InTableBody,
         InRow,
         InCell,
-        InSelect,
-        InSelectInTable,
         AfterBody,
         InFrameset,
         AfterFrameset,
@@ -112,7 +110,7 @@ private:
         AfterAfterFrameset,
     };
 
-    bool NODELETE isParsingFragmentOrTemplateContents() const;
+    NODELETE bool isParsingFragmentOrTemplateContents() const;
 
 #if ENABLE(TELEPHONE_NUMBER_DETECTION) && PLATFORM(IOS_FAMILY)
     void insertPhoneNumberLink(const String&);
@@ -125,6 +123,7 @@ private:
     void processStartTag(AtomHTMLToken&&);
     void processEndTag(AtomHTMLToken&&);
     void processComment(AtomHTMLToken&&);
+    void processProcessingInstruction(AtomHTMLToken&&);
     void processCharacter(AtomHTMLToken&&);
     void processEndOfFile(AtomHTMLToken&&);
 
@@ -138,7 +137,7 @@ private:
     void processEndTagForInCell(AtomHTMLToken&&);
 
     void processHtmlStartTagForInBody(AtomHTMLToken&&);
-    bool NODELETE processBodyEndTagForInBody(AtomHTMLToken&&);
+    NODELETE bool processBodyEndTagForInBody(AtomHTMLToken&&);
     bool processTableEndTagForInTable();
     bool processCaptionEndTagForInCaption();
     bool processColgroupEndTagForInColumnGroup();
@@ -172,7 +171,9 @@ private:
     bool shouldProcessTokenInForeignContent(const AtomHTMLToken&);
     void processTokenInForeignContent(AtomHTMLToken&&);
 
-    HTMLStackItem& NODELETE adjustedCurrentStackItem() LIFETIME_BOUND;
+    NODELETE HTMLStackItem& adjustedCurrentStackItem() LIFETIME_BOUND;
+
+    ALWAYS_INLINE void updateTokenizerForAdjustedCurrentNode();
 
     void callTheAdoptionAgency(AtomHTMLToken&);
 
@@ -180,7 +181,7 @@ private:
 
     template <bool shouldClose(const HTMLStackItem&)> void processCloseWhenNestedTag(AtomHTMLToken&&);
 
-    void NODELETE parseError(const AtomHTMLToken&);
+    NODELETE void parseError(const AtomHTMLToken&);
 
     void resetInsertionModeAppropriately();
 
@@ -192,12 +193,13 @@ private:
 
     class FragmentParsingContext {
     public:
-        FragmentParsingContext();
-        FragmentParsingContext(DocumentFragment&, Element& contextElement);
+        NODELETE FragmentParsingContext();
+        NODELETE FragmentParsingContext(DocumentFragment&, Element& contextElement);
 
         DocumentFragment* fragment() const;
-        Element& NODELETE contextElement();
-        HTMLStackItem& NODELETE contextElementStackItem() LIFETIME_BOUND;
+        NODELETE Element& contextElement();
+        NODELETE HTMLStackItem& contextElementStackItem() LIFETIME_BOUND;
+        NODELETE bool contextElementIsTemplate() const;
 
     private:
         WeakPtr<DocumentFragment, WeakPtrImplWithEventTargetData> m_fragment;
@@ -227,7 +229,7 @@ private:
 
     bool m_framesetOk { true };
 
-#if ASSERT_ENABLED
+#if ASSERT_ENABLED || ENABLE(SECURITY_ASSERTIONS)
     bool m_destroyed { false };
     bool m_destructionProhibited { true };
 #endif
@@ -235,28 +237,28 @@ private:
 
 inline HTMLTreeBuilder::~HTMLTreeBuilder()
 {
-#if ASSERT_ENABLED
-    ASSERT(!m_destroyed);
-    ASSERT(!m_destructionProhibited);
+#if ASSERT_ENABLED || ENABLE(SECURITY_ASSERTIONS)
+    ASSERT_WITH_SECURITY_IMPLICATION(!m_destroyed);
+    ASSERT_WITH_SECURITY_IMPLICATION(!m_destructionProhibited);
     m_destroyed = true;
 #endif
 }
 
 inline void HTMLTreeBuilder::setShouldSkipLeadingNewline(bool shouldSkip)
 {
-    ASSERT(!m_destroyed);
+    ASSERT_WITH_SECURITY_IMPLICATION(!m_destroyed);
     m_shouldSkipLeadingNewline = shouldSkip;
 }
 
 inline bool HTMLTreeBuilder::isParsingFragment() const
 {
-    ASSERT(!m_destroyed);
+    ASSERT_WITH_SECURITY_IMPLICATION(!m_destroyed);
     return !!m_fragmentContext.fragment();
 }
 
 inline bool HTMLTreeBuilder::hasParserBlockingScriptWork() const
 {
-    ASSERT(!m_destroyed);
+    ASSERT_WITH_SECURITY_IMPLICATION(!m_destroyed);
     ASSERT(!(m_scriptToProcess && m_customElementToConstruct));
     return m_scriptToProcess || m_customElementToConstruct;
 }

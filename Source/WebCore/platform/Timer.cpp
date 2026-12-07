@@ -90,8 +90,8 @@ public:
         : m_pointer(pointer)
     { }
 
-    TimerHeapReference operator*() const;
-    Ref<ThreadTimerHeapItem>& NODELETE operator->() const { return *m_pointer; }
+    NODELETE TimerHeapReference operator*() const;
+    NODELETE Ref<ThreadTimerHeapItem>& operator->() const { return *m_pointer; }
 private:
     Ref<ThreadTimerHeapItem>* m_pointer;
 };
@@ -106,8 +106,8 @@ public:
         : m_reference(other.m_reference)
     { }
 
-    operator Ref<ThreadTimerHeapItem>&() const { return m_reference; }
-    TimerHeapPointer NODELETE operator&() const { return &m_reference; }
+    NODELETE operator Ref<ThreadTimerHeapItem>&() const { return m_reference; }
+    NODELETE TimerHeapPointer operator&() const { return &m_reference; }
     TimerHeapReference& operator=(TimerHeapReference&&);
     TimerHeapReference& operator=(Ref<ThreadTimerHeapItem>&&);
 
@@ -140,21 +140,21 @@ inline TimerHeapReference& TimerHeapReference::operator=(Ref<ThreadTimerHeapItem
     return *this;
 }
 
-inline void NODELETE TimerHeapReference::swap(TimerHeapReference& other)
+NODELETE inline void TimerHeapReference::swap(TimerHeapReference& other)
 {
     m_reference.swap(other.m_reference);
     updateHeapIndex();
     other.updateHeapIndex();
 }
 
-inline void NODELETE TimerHeapReference::updateHeapIndex()
+NODELETE inline void TimerHeapReference::updateHeapIndex()
 {
     auto& heap = m_reference->timerHeap();
     if (&m_reference >= heap.begin() && &m_reference < heap.end())
         m_reference->setHeapIndex(&m_reference - heap.begin());
 }
 
-inline void NODELETE swap(TimerHeapReference a, TimerHeapReference b)
+NODELETE inline void swap(TimerHeapReference a, TimerHeapReference b)
 {
     a.swap(b);
 }
@@ -178,22 +178,22 @@ public:
         ASSERT(m_index <= m_container.size());
     }
 
-    TimerHeapIterator& NODELETE operator++() { ++m_index; return *this; }
-    TimerHeapIterator NODELETE operator++(int) { return TimerHeapIterator(m_container, m_index++); }
+    NODELETE TimerHeapIterator& operator++() { ++m_index; return *this; }
+    NODELETE TimerHeapIterator operator++(int) { return TimerHeapIterator(m_container, m_index++); }
 
-    TimerHeapIterator& NODELETE operator--() { --m_index; return *this; }
-    TimerHeapIterator NODELETE operator--(int) { return TimerHeapIterator(m_container, m_index--); }
+    NODELETE TimerHeapIterator& operator--() { --m_index; return *this; }
+    NODELETE TimerHeapIterator operator--(int) { return TimerHeapIterator(m_container, m_index--); }
 
-    TimerHeapIterator& NODELETE operator+=(ptrdiff_t i) { m_index += i; return *this; }
-    TimerHeapIterator& NODELETE operator-=(ptrdiff_t i) { m_index -= i; return *this; }
+    NODELETE TimerHeapIterator& operator+=(ptrdiff_t i) { m_index += i; return *this; }
+    NODELETE TimerHeapIterator& operator-=(ptrdiff_t i) { m_index -= i; return *this; }
 
-    TimerHeapReference NODELETE operator[](ptrdiff_t i) const { return TimerHeapReference(m_container[m_index + i]); }
+    NODELETE TimerHeapReference operator[](ptrdiff_t i) const { return TimerHeapReference(m_container[m_index + i]); }
 
-    TimerHeapReference NODELETE operator*() const { return TimerHeapReference(m_container[m_index]); }
-    Ref<ThreadTimerHeapItem>& NODELETE operator->() const { return m_container[m_index]; }
+    NODELETE TimerHeapReference operator*() const { return TimerHeapReference(m_container[m_index]); }
+    NODELETE Ref<ThreadTimerHeapItem>& operator->() const { return m_container[m_index]; }
 
-    auto operator<=>(TimerHeapIterator other) const { ASSERT(hasSameContainerAs(other)); return m_index <=> other.m_index; }
-    bool NODELETE operator==(TimerHeapIterator other) const { ASSERT(hasSameContainerAs(other)); return m_index == other.m_index; }
+    NODELETE auto operator<=>(TimerHeapIterator other) const { ASSERT(hasSameContainerAs(other)); return m_index <=> other.m_index; }
+    NODELETE bool operator==(TimerHeapIterator other) const { ASSERT(hasSameContainerAs(other)); return m_index == other.m_index; }
 
 #if ASSERT_ENABLED
     bool hasSameContainerAs(TimerHeapIterator other) const
@@ -215,33 +215,33 @@ private:
     size_t m_index;
 };
 
-inline TimerHeapIterator NODELETE operator+(TimerHeapIterator a, size_t b) { return TimerHeapIterator(a.m_container, a.m_index + b); }
-inline TimerHeapIterator NODELETE operator+(size_t a, TimerHeapIterator b) { return TimerHeapIterator(b.m_container, a + b.m_index); }
+NODELETE inline TimerHeapIterator operator+(TimerHeapIterator a, size_t b) { return TimerHeapIterator(a.m_container, a.m_index + b); }
+NODELETE inline TimerHeapIterator operator+(size_t a, TimerHeapIterator b) { return TimerHeapIterator(b.m_container, a + b.m_index); }
 
-inline TimerHeapIterator NODELETE operator-(TimerHeapIterator a, size_t b) { return TimerHeapIterator(a.m_container, a.m_index - b); }
-inline ptrdiff_t NODELETE operator-(TimerHeapIterator a, TimerHeapIterator b) { ASSERT(a.hasSameContainerAs(b)); return static_cast<ptrdiff_t>(a.m_index) - static_cast<ptrdiff_t>(b.m_index); }
+NODELETE inline TimerHeapIterator operator-(TimerHeapIterator a, size_t b) { return TimerHeapIterator(a.m_container, a.m_index - b); }
+NODELETE inline ptrdiff_t operator-(TimerHeapIterator a, TimerHeapIterator b) { ASSERT(a.hasSameContainerAs(b)); return static_cast<ptrdiff_t>(a.m_index) - static_cast<ptrdiff_t>(b.m_index); }
 
 // ----------------
 
 class TimerHeapLessThanFunction {
 public:
-    static bool NODELETE compare(const TimerBase& a, const Ref<ThreadTimerHeapItem>& b)
+    NODELETE static bool compare(const TimerBase& a, const Ref<ThreadTimerHeapItem>& b)
     {
         return compare(a.m_heapItemWithBitfields.pointer()->time, a.m_heapItemWithBitfields.pointer()->insertionOrder, b->time, b->insertionOrder);
     }
 
-    static bool NODELETE compare(const Ref<ThreadTimerHeapItem>& a, const TimerBase& b)
+    NODELETE static bool compare(const Ref<ThreadTimerHeapItem>& a, const TimerBase& b)
     {
         return compare(a->time, a->insertionOrder, b.m_heapItemWithBitfields.pointer()->time, b.m_heapItemWithBitfields.pointer()->insertionOrder);
     }
 
-    bool operator()(const Ref<ThreadTimerHeapItem>& a, const Ref<ThreadTimerHeapItem>& b) const
+    NODELETE bool operator()(const Ref<ThreadTimerHeapItem>& a, const Ref<ThreadTimerHeapItem>& b) const
     {
         return compare(a->time, a->insertionOrder, b->time, b->insertionOrder);
     }
 
 private:
-    static bool NODELETE compare(MonotonicTime aTime, unsigned aOrder, MonotonicTime bTime, unsigned bOrder)
+    NODELETE static bool compare(MonotonicTime aTime, unsigned aOrder, MonotonicTime bTime, unsigned bOrder)
     {
         // The comparisons below are "backwards" because the heap puts the largest
         // element first and we want the lowest time to be the first one in the heap.
@@ -265,7 +265,7 @@ struct SameSizeAsTimer {
 #if CPU(ADDRESS32)
     uint8_t bitfields;
 #endif
-#if ASSERT_ENABLED
+#if ASSERT_ENABLED || ENABLE(SECURITY_ASSERTIONS)
     uint32_t threadID;
 #endif
 };
@@ -287,7 +287,7 @@ TimerBase::TimerBase()
 
 TimerBase::~TimerBase()
 {
-    ASSERT(canCurrentThreadIDAccessThreadLocalData(m_creationThreadID));
+    ASSERT_WITH_SECURITY_IMPLICATION(canCurrentThreadIDAccessThreadLocalData(m_creationThreadID));
     stop();
     ASSERT(!inHeap());
     if (auto* item = m_heapItemWithBitfields.pointer())
@@ -297,7 +297,7 @@ TimerBase::~TimerBase()
 
 void TimerBase::start(Seconds nextFireInterval, Seconds repeatInterval)
 {
-    ASSERT(canCurrentThreadIDAccessThreadLocalData(m_creationThreadID));
+    ASSERT_WITH_SECURITY_IMPLICATION(canCurrentThreadIDAccessThreadLocalData(m_creationThreadID));
 
     m_repeatInterval = repeatInterval;
     setNextFireTime(MonotonicTime::now() + nextFireInterval);
@@ -305,7 +305,7 @@ void TimerBase::start(Seconds nextFireInterval, Seconds repeatInterval)
 
 void TimerBase::stopSlowCase()
 {
-    ASSERT(canCurrentThreadIDAccessThreadLocalData(m_creationThreadID));
+    ASSERT_WITH_SECURITY_IMPLICATION(canCurrentThreadIDAccessThreadLocalData(m_creationThreadID));
 
     m_repeatInterval = 0_s;
     setNextFireTime(MonotonicTime { });
@@ -433,7 +433,7 @@ void TimerBase::heapDeleteNullMin(ThreadTimerHeap& heap)
     heap.removeLast();
 }
 
-static inline bool NODELETE parentHeapPropertyHolds(const TimerBase* current, const ThreadTimerHeap& heap, unsigned currentIndex)
+NODELETE static inline bool parentHeapPropertyHolds(const TimerBase* current, const ThreadTimerHeap& heap, unsigned currentIndex)
 {
     if (!currentIndex)
         return true;
@@ -441,7 +441,7 @@ static inline bool NODELETE parentHeapPropertyHolds(const TimerBase* current, co
     return TimerHeapLessThanFunction::compare(*current, heap[parentIndex]);
 }
 
-static inline bool NODELETE childHeapPropertyHolds(const TimerBase* current, const ThreadTimerHeap& heap, unsigned childIndex)
+NODELETE static inline bool childHeapPropertyHolds(const TimerBase* current, const ThreadTimerHeap& heap, unsigned childIndex)
 {
     if (childIndex >= heap.size())
         return true;
@@ -504,7 +504,7 @@ void TimerBase::setNextFireTime(MonotonicTime newTime)
 #if USE(WEB_THREAD)
     RELEASE_ASSERT(WebThreadIsLockedOrDisabledInMainOrWebThread());
 #endif
-    ASSERT(canCurrentThreadIDAccessThreadLocalData(m_creationThreadID));
+    ASSERT_WITH_SECURITY_IMPLICATION(canCurrentThreadIDAccessThreadLocalData(m_creationThreadID));
     bool timerHasBeenDeleted = m_unalignedNextFireTime.isNaN();
     RELEASE_ASSERT_WITH_SECURITY_IMPLICATION(!timerHasBeenDeleted);
 

@@ -54,6 +54,7 @@
 #include "TextResourceDecoder.h"
 #include "ThreadableLoader.h"
 #include <JavaScriptCore/ConsoleTypes.h>
+#include <wtf/Borrow.h>
 #include <wtf/SetForScope.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/text/MakeString.h>
@@ -69,7 +70,7 @@ inline EventSource::EventSource(ScriptExecutionContext& context, const URL& url,
     : ActiveDOMObject(&context)
     , m_url(url)
     , m_withCredentials(eventSourceInit.withCredentials)
-    , m_decoder(TextResourceDecoder::create("text/plain"_s, "UTF-8"_s))
+    , m_decoder(TextResourceDecoder::createUTF8())
 {
 }
 
@@ -117,8 +118,15 @@ void EventSource::connect()
     request.setHTTPMethod("GET"_s);
     request.setHTTPHeaderField(HTTPHeaderName::Accept, "text/event-stream"_s);
     request.setHTTPHeaderField(HTTPHeaderName::CacheControl, "no-cache"_s);
-    if (!m_lastEventId.isEmpty())
+    if (!m_lastEventId.isEmpty()) {
+#if PLATFORM(COCOA)
+        // CFNetwork sends header values as Latin-1 bytes, so pass the UTF-8 bytes as Latin-1 characters.
+        // Other network backends UTF-8 encode header values themselves.
+        request.setHTTPHeaderField(HTTPHeaderName::LastEventID, String(byteCast<Latin1Character>(makeUTF8CString(m_lastEventId).span())));
+#else
         request.setHTTPHeaderField(HTTPHeaderName::LastEventID, m_lastEventId);
+#endif
+    }
 
     RefPtr context = scriptExecutionContext();
 
@@ -202,7 +210,7 @@ bool EventSource::responseIsValid(const ResourceResponse& response) const
     if (!equalLettersIgnoringASCIICase(response.mimeType(), "text/event-stream"_s)) {
         auto message = makeString("EventSource's response has a MIME type (\""_s, response.mimeType(), "\") that is not \"text/event-stream\". Aborting the connection."_s);
         // FIXME: Console message would be better with a source code location; where would we get that?
-        protect(scriptExecutionContext())->addConsoleMessage(MessageSource::JS, MessageLevel::Error, WTF::move(message));
+        protect(scriptExecutionContext())->addConsoleMessage(MessageSource::Network, MessageLevel::Error, WTF::move(message));
         return false;
     }
 
@@ -212,7 +220,7 @@ bool EventSource::responseIsValid(const ResourceResponse& response) const
     if (!charset.isEmpty() && !equalLettersIgnoringASCIICase(charset, "utf-8"_s)) {
         auto message = makeString("EventSource's response has a charset (\""_s, charset, "\") that is not UTF-8. The response will be decoded as UTF-8."_s);
         // FIXME: Console message would be better with a source code location; where would we get that?
-        protect(scriptExecutionContext())->addConsoleMessage(MessageSource::JS, MessageLevel::Error, WTF::move(message));
+        protect(scriptExecutionContext())->addConsoleMessage(MessageSource::Network, MessageLevel::Error, WTF::move(message));
     }
 
     return true;
@@ -398,7 +406,8 @@ void EventSource::parseEventStreamLine(unsigned position, std::optional<unsigned
     if (fieldLength && !fieldLength.value())
         return;
 
-    StringView field { m_receiveBuffer.subspan(position, fieldLength ? fieldLength.value() : lineLength) };
+    Borrow receiveBuffer { m_receiveBuffer };
+    StringView field { receiveBuffer->subspan(position, fieldLength ? fieldLength.value() : lineLength) };
 
     unsigned step;
     if (!fieldLength)
@@ -411,12 +420,12 @@ void EventSource::parseEventStreamLine(unsigned position, std::optional<unsigned
     unsigned valueLength = lineLength - step;
 
     if (field == "data"_s) {
-        m_data.append(m_receiveBuffer.subspan(position, valueLength));
+        m_data.append(receiveBuffer->subspan(position, valueLength));
         m_data.append('\n');
     } else if (field == "event"_s)
         m_eventName = m_receiveBuffer.subspan(position, valueLength);
     else if (field == "id"_s) {
-        StringView parsedEventId = m_receiveBuffer.subspan(position, valueLength);
+        StringView parsedEventId = receiveBuffer->subspan(position, valueLength);
         constexpr char16_t nullCharacter = '\0';
         if (!parsedEventId.contains(nullCharacter))
             m_currentlyParsedEventId = parsedEventId.toString();
@@ -424,7 +433,7 @@ void EventSource::parseEventStreamLine(unsigned position, std::optional<unsigned
         if (!valueLength)
             m_reconnectDelay = defaultReconnectDelay;
         else {
-            if (auto reconnectDelay = parseInteger<uint64_t>(m_receiveBuffer.subspan(position, valueLength)))
+            if (auto reconnectDelay = parseInteger<uint64_t>(receiveBuffer->subspan(position, valueLength)))
                 m_reconnectDelay = *reconnectDelay;
         }
     }

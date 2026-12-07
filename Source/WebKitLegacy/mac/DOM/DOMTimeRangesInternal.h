@@ -24,9 +24,10 @@
  */
 
 #import <WebKitLegacy/DOMTimeRanges.h>
+#import <wtf/Compiler.h>
 
 namespace WebCore {
 class TimeRanges;
 }
 
-DOMTimeRanges *kit(WebCore::TimeRanges*);
+NODELETE DOMTimeRanges * kit(WebCore::TimeRanges*);

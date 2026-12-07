@@ -41,11 +41,11 @@
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
-namespace JSC { namespace B3 { namespace Air {
+namespace JSC::B3::Air {
 
 namespace {
 
-bool NODELETE hasPartialXmmRegUpdate(const Inst& inst)
+NODELETE bool hasPartialXmmRegUpdate(const Inst& inst)
 {
     switch (inst.kind.opcode) {
     case ConvertDoubleToFloat:
@@ -69,7 +69,7 @@ bool NODELETE hasPartialXmmRegUpdate(const Inst& inst)
     return false;
 }
 
-bool NODELETE isDependencyBreaking(const Inst& inst)
+NODELETE bool isDependencyBreaking(const Inst& inst)
 {
     // "xorps reg, reg" is used by the frontend to remove the dependency on its argument.
     switch (inst.kind.opcode) {
@@ -93,20 +93,20 @@ struct FPDefDistance {
             distance[i] = 255;
     }
 
-    void NODELETE reset(FPRReg reg)
+    NODELETE void reset(FPRReg reg)
     {
         unsigned index = MacroAssembler::fpRegisterIndex(reg);
         distance[index] = 255;
     }
 
-    void NODELETE add(FPRReg reg, unsigned registerDistance)
+    NODELETE void add(FPRReg reg, unsigned registerDistance)
     {
         unsigned index = MacroAssembler::fpRegisterIndex(reg);
         if (registerDistance < distance[index])
             distance[index] = static_cast<unsigned char>(registerDistance);
     }
 
-    bool NODELETE updateFromPrecessor(FPDefDistance& precessorDistance, unsigned constantOffset = 0)
+    NODELETE bool updateFromPrecessor(FPDefDistance& precessorDistance, unsigned constantOffset = 0)
     {
         bool changed = false;
         for (unsigned i = 0; i < MacroAssembler::numberOfFPRegisters(); ++i) {
@@ -246,7 +246,7 @@ void fixPartialRegisterStalls(Code& code)
     }
 }
 
-} } } // namespace JSC::B3::Air
+} // namespace JSC::B3::Air
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 

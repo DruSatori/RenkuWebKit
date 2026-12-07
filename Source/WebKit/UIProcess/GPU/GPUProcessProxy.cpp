@@ -76,6 +76,10 @@
 #include <wtf/cocoa/RuntimeApplicationChecksCocoa.h>
 #endif
 
+#if HAVE(SCREEN_CAPTURE_KIT)
+#include "DisplayCaptureSessionManager.h"
+#endif
+
 #if USE(GBM)
 #include "DRMMainDevice.h"
 #endif
@@ -94,7 +98,7 @@ namespace WebKit {
 using namespace WebCore;
 
 #if ENABLE(MEDIA_STREAM) && HAVE(AUDIT_TOKEN)
-static bool NODELETE shouldCreateAppleCameraServiceSandboxExtension()
+NODELETE static bool shouldCreateAppleCameraServiceSandboxExtension()
 {
 #if !PLATFORM(MAC) && !PLATFORM(MACCATALYST)
     return false;
@@ -106,13 +110,13 @@ static bool NODELETE shouldCreateAppleCameraServiceSandboxExtension()
 }
 #endif
 
-static WeakPtr<GPUProcessProxy>& NODELETE singleton()
+NODELETE static WeakPtr<GPUProcessProxy>& singleton()
 {
     static NeverDestroyed<WeakPtr<GPUProcessProxy>> singleton;
     return singleton;
 }
 
-static RefPtr<GPUProcessProxy>& NODELETE keptAliveGPUProcessProxy()
+NODELETE static RefPtr<GPUProcessProxy>& keptAliveGPUProcessProxy()
 {
     static MainRunLoopNeverDestroyed<RefPtr<GPUProcessProxy>> keptAliveGPUProcessProxy;
     return keptAliveGPUProcessProxy.get();
@@ -122,7 +126,7 @@ WTF_MAKE_TZONE_ALLOCATED_IMPL(GPUProcessProxy);
 
 void GPUProcessProxy::keepProcessAliveTemporarily()
 {
-    ASSERT(isMainRunLoop());
+    RELEASE_ASSERT(isMainRunLoop());
     static constexpr auto durationToKeepGPUProcessAliveAfterDestruction = 1_min;
 
     if (!singleton())
@@ -137,7 +141,7 @@ void GPUProcessProxy::keepProcessAliveTemporarily()
 
 Ref<GPUProcessProxy> GPUProcessProxy::getOrCreate()
 {
-    ASSERT(RunLoop::isMain());
+    RELEASE_ASSERT(RunLoop::isMain());
     if (auto& existingGPUProcess = singleton()) {
         ASSERT(existingGPUProcess->state() != State::Terminated);
         return *existingGPUProcess;
@@ -175,7 +179,7 @@ GPUProcessProxy::GPUProcessProxy()
 
     GPUProcessCreationParameters parameters;
     parameters.auxiliaryProcessParameters = auxiliaryProcessParameters();
-    parameters.securityFlags.replaceWith(SecurityFlagsController::singleton().securityFlags());
+    parameters.securityFlags.replaceWith(securityFlags());
     parameters.overrideLanguages = overrideLanguages();
 
 #if ENABLE(MEDIA_STREAM)
@@ -210,6 +214,11 @@ GPUProcessProxy::GPUProcessProxy()
     parameters.drmDevice = drmMainDevice();
 #endif
 
+#if ENABLE(VIDEO) || ENABLE(WEB_AUDIO)
+    if (RefPtr mediaSessionManagerProxy = RemoteMediaSessionManagerProxy::singletonIfCreated())
+        parameters.nowPlayingFallbackSession = mediaSessionManagerProxy->computeNowPlayingFallbackSession();
+#endif
+
 #if PLATFORM(COCOA)
     m_isMetalDebugDeviceEnabledForTesting = s_enableMetalDebugDeviceInNewGPUProcessesForTesting;
     m_isMetalShaderValidationEnabledForTesting = s_enableMetalShaderValidationInNewGPUProcessesForTesting;
@@ -230,7 +239,12 @@ GPUProcessProxy::GPUProcessProxy()
 #endif
 
     // Initialize the GPU process.
-    sendWithAsyncReply(Messages::GPUProcess::InitializeGPUProcess(WTF::move(parameters)), [initializationActivityAndGrant = initializationActivityAndGrant()] { });
+    sendWithAsyncReply(Messages::GPUProcess::InitializeGPUProcess(WTF::move(parameters)), [weakThis = WeakPtr { *this }, initializationActivityAndGrant = initializationActivityAndGrant()](IPC::Connection* connection) {
+        if (!connection)
+            return;
+        if (RefPtr protectedThis = weakThis)
+            protectedThis->beginResponsivenessChecks();
+    });
 
 #if HAVE(AUDIO_COMPONENT_SERVER_REGISTRATIONS) && ENABLE(AUDIO_COMPONENT_SERVER_REGISTRATIONS_IN_GPU_PROCESS)
     auto registrations = fetchAudioComponentServerRegistrations();
@@ -395,7 +409,7 @@ static inline bool addTCCDSandboxExtension(Vector<SandboxExtension::Handle>& ext
 }
 #endif
 
-void GPUProcessProxy::updateSandboxAccess(bool allowAudioCapture, bool allowVideoCapture, bool allowDisplayCapture)
+void GPUProcessProxy::updateSandboxAccess(OptionSet<CaptureSandboxAccess> access)
 {
     if (m_useMockCaptureDevices)
         return;
@@ -403,19 +417,19 @@ void GPUProcessProxy::updateSandboxAccess(bool allowAudioCapture, bool allowVide
 #if PLATFORM(COCOA)
     Vector<SandboxExtension::Handle> extensions;
 
-    if (allowVideoCapture && !m_hasSentCameraSandboxExtension && addCameraSandboxExtensions(extensions))
+    if (access.contains(CaptureSandboxAccess::Video) && !m_hasSentCameraSandboxExtension && addCameraSandboxExtensions(extensions))
         m_hasSentCameraSandboxExtension = true;
 
-    if (allowAudioCapture && !m_hasSentMicrophoneSandboxExtension && addMicrophoneSandboxExtension(extensions))
+    if (access.contains(CaptureSandboxAccess::Audio) && !m_hasSentMicrophoneSandboxExtension && addMicrophoneSandboxExtension(extensions))
         m_hasSentMicrophoneSandboxExtension = true;
 
 #if HAVE(SCREEN_CAPTURE_KIT)
-    if (allowDisplayCapture && !m_hasSentDisplayCaptureSandboxExtension && addDisplayCaptureSandboxExtension(protect(connection())->getAuditToken(), extensions))
+    if (access.contains(CaptureSandboxAccess::Display) && !m_hasSentDisplayCaptureSandboxExtension && addDisplayCaptureSandboxExtension(protect(connection())->getAuditToken(), extensions))
         m_hasSentDisplayCaptureSandboxExtension = true;
 #endif
 
 #if PLATFORM(IOS) || PLATFORM(VISION)
-    if ((allowAudioCapture || allowVideoCapture) && !m_hasSentTCCDSandboxExtension && addTCCDSandboxExtension(extensions))
+    if (access.containsAny({ CaptureSandboxAccess::Audio, CaptureSandboxAccess::Video }) && !m_hasSentTCCDSandboxExtension && addTCCDSandboxExtension(extensions))
         m_hasSentTCCDSandboxExtension = true;
 #endif // PLATFORM(IOS) || PLATFORM(VISION)
 
@@ -429,7 +443,14 @@ void GPUProcessProxy::updateCaptureAccess(bool allowAudioCapture, bool allowVide
     if (allowAudioCapture)
         m_lastPageUsingMicrophone = pageIdentifier;
 
-    updateSandboxAccess(allowAudioCapture, allowVideoCapture, allowDisplayCapture);
+    OptionSet<CaptureSandboxAccess> access;
+    if (allowAudioCapture)
+        access.add(CaptureSandboxAccess::Audio);
+    if (allowVideoCapture)
+        access.add(CaptureSandboxAccess::Video);
+    if (allowDisplayCapture)
+        access.add(CaptureSandboxAccess::Display);
+    updateSandboxAccess(access);
     sendWithAsyncReply(Messages::GPUProcess::UpdateCaptureAccess { allowAudioCapture, allowVideoCapture, allowDisplayCapture, willUseEchoCancellation, processID }, WTF::move(completionHandler));
 }
 
@@ -502,9 +523,35 @@ void GPUProcessProxy::promptForGetDisplayMedia(WebCore::DisplayCapturePromptType
     sendWithAsyncReply(Messages::GPUProcess::PromptForGetDisplayMedia { type }, WTF::move(completionHandler));
 }
 
+void GPUProcessProxy::selectWindowForCapture(uint32_t windowID, TabCaptureWindowIdentifier tabCaptureWindowIdentifier, TabCaptureWindowConsumerIdentifier consumerIdentifier, CompletionHandler<void(std::optional<WebCore::CaptureDevice>)>&& completionHandler)
+{
+    sendWithAsyncReply(Messages::GPUProcess::SelectWindowForCapture { windowID, tabCaptureWindowIdentifier, consumerIdentifier }, WTF::move(completionHandler));
+}
+
 void GPUProcessProxy::cancelGetDisplayMediaPrompt()
 {
     send(Messages::GPUProcess::CancelGetDisplayMediaPrompt { }, 0);
+}
+
+void GPUProcessProxy::tabCaptureMutedStateDidChange(TabCaptureWindowIdentifier identifier, TabCaptureWindowConsumerIdentifier consumerIdentifier, bool isMuted)
+{
+#if HAVE(WINDOW_CAPTURE)
+    DisplayCaptureSessionManager::singleton().tabCaptureMutedStateDidChange(identifier, consumerIdentifier, isMuted);
+#else
+    UNUSED_PARAM(identifier);
+    UNUSED_PARAM(consumerIdentifier);
+    UNUSED_PARAM(isMuted);
+#endif
+}
+
+void GPUProcessProxy::tabCaptureDidEnd(TabCaptureWindowIdentifier identifier, TabCaptureWindowConsumerIdentifier consumerIdentifier)
+{
+#if HAVE(WINDOW_CAPTURE)
+    DisplayCaptureSessionManager::singleton().tabCaptureDidEnd(identifier, consumerIdentifier);
+#else
+    UNUSED_PARAM(identifier);
+    UNUSED_PARAM(consumerIdentifier);
+#endif
 }
 #endif
 
@@ -549,7 +596,7 @@ void GPUProcessProxy::sharedPreferencesForWebProcessDidChange(WebProcessProxy& w
     sendWithAsyncReply(Messages::GPUProcess::SharedPreferencesForWebProcessDidChange { webProcessProxy.coreProcessIdentifier(), WTF::move(sharedPreferencesForWebProcess) }, WTF::move(completionHandler));
 }
 
-void GPUProcessProxy::securityFlagsDidChange(const SecurityFlags& securityFlags)
+void GPUProcessProxy::securityFlagsDidChange(const SecurityFlags::Storage& securityFlags)
 {
     send(Messages::GPUProcess::SecurityFlagsDidChange { securityFlags }, 0);
 }
@@ -583,6 +630,12 @@ void GPUProcessProxy::gpuProcessExited(ProcessTerminationReason reason)
     ExtensionCapabilityGranter::invalidateGrants(moveToVector(std::exchange(extensionCapabilityGrants(), { }).values()));
 #endif
 
+#if ENABLE(VIDEO) || ENABLE(WEB_AUDIO)
+    // The election dies with the process, and a replacement starts with no candidates, so it has no owner change
+    // to report. Retire the current owner here or its page keeps claiming the NowPlaying session forever.
+    nowPlayingOwnerDidChange(std::nullopt);
+#endif
+
     if (keptAliveGPUProcessProxy() == this)
         keptAliveGPUProcessProxy() = nullptr;
     if (singleton() == this)
@@ -613,6 +666,11 @@ void GPUProcessProxy::terminateForTesting()
 void GPUProcessProxy::webProcessConnectionCountForTesting(CompletionHandler<void(uint64_t)>&& completionHandler)
 {
     sendWithAsyncReply(Messages::GPUProcess::WebProcessConnectionCountForTesting(), WTF::move(completionHandler));
+}
+
+void GPUProcessProxy::runDisplayListDataTestsForTesting(Vector<Ref<WebCore::SharedBuffer>>&& webFonts, CompletionHandler<void(std::optional<Vector<String>>&&)>&& completionHandler)
+{
+    sendWithAsyncReply(Messages::GPUProcess::RunDisplayListDataTestsForTesting(WTF::move(webFonts)), WTF::move(completionHandler));
 }
 
 void GPUProcessProxy::didClose(IPC::Connection&)
@@ -652,8 +710,6 @@ void GPUProcessProxy::didFinishLaunching(ProcessLauncher* launcher, IPC::Connect
     if (RefPtr networkProcess = NetworkProcessProxy::defaultNetworkProcess())
         networkProcess->sendXPCEndpointToProcess(*this);
 #endif
-
-    beginResponsivenessChecks();
 
     for (auto& processPool : WebProcessPool::allProcessPools())
         processPool->gpuProcessDidFinishLaunching(processID());
@@ -776,6 +832,59 @@ void GPUProcessProxy::terminateWebProcess(WebCore::ProcessIdentifier webProcessI
         process->requestTermination(ProcessTerminationReason::RequestedByGPUProcess, invalidMessageName);
 }
 
+#if ENABLE(VIDEO) || ENABLE(WEB_AUDIO)
+static RefPtr<WebPageProxy> pageForNowPlayingOwner(const WebCore::QualifiedPageIdentifier& owner)
+{
+    RefPtr process = WebProcessProxy::processForIdentifier(owner.processIdentifier());
+    if (!process)
+        return nullptr;
+
+    // Under site isolation a page has a different WebCore::PageIdentifier in each of the processes hosting its
+    // frames, so the identifier only resolves within the process the GPU process saw it in.
+    for (Ref page : process->pages()) {
+        if (page->webPageIDInProcess(*process) == owner.object())
+            return page.ptr();
+    }
+    return nullptr;
+}
+
+void GPUProcessProxy::nowPlayingOwnerDidChange(std::optional<WebCore::QualifiedPageIdentifier> ownerPage)
+{
+    if (m_nowPlayingOwnerPage == ownerPage)
+        return;
+
+    if (auto previousOwnerPage = std::exchange(m_nowPlayingOwnerPage, ownerPage)) {
+        if (RefPtr page = pageForNowPlayingOwner(*previousOwnerPage))
+            page->hasActiveNowPlayingSessionChanged(false);
+    }
+
+    if (ownerPage) {
+        if (RefPtr page = pageForNowPlayingOwner(*ownerPage))
+            page->hasActiveNowPlayingSessionChanged(true);
+    }
+}
+
+void GPUProcessProxy::withdrawNowPlayingCandidatesForPage(WebPageProxy& page)
+{
+    Ref protectedPage { page };
+
+    bool wasOwner = false;
+    page.forEachWebContentProcess([&](auto& process, auto pageID) {
+        WebCore::QualifiedPageIdentifier identifier { pageID, process.coreProcessIdentifier() };
+        wasOwner |= m_nowPlayingOwnerPage == identifier;
+        send(Messages::GPUProcess::WithdrawNowPlayingCandidate(identifier), 0);
+    });
+
+    if (!wasOwner)
+        return;
+
+    // Forget the owner as well, so the election result that follows the withdrawal is reported rather than
+    // dropped as unchanged.
+    m_nowPlayingOwnerPage = std::nullopt;
+    protectedPage->hasActiveNowPlayingSessionChanged(false);
+}
+#endif
+
 #if HAVE(VISIBILITY_PROPAGATION_VIEW)
 void GPUProcessProxy::didCreateContextForVisibilityPropagation(WebPageProxyIdentifier webPageProxyID, WebCore::PageIdentifier pageID, LayerHostingContextID contextID)
 {
@@ -859,22 +968,62 @@ void GPUProcessProxy::voiceActivityDetected()
         page->voiceActivityDetected();
 }
 
-void GPUProcessProxy::startMonitoringCaptureDeviceRotation(PageIdentifier pageID, const String& persistentId)
+void GPUProcessProxy::startMonitoringCaptureDeviceRotation(PageIdentifier pageID, const String& persistentId, RotationMonitoringReason reason)
 {
     if (auto* page = WebProcessProxy::webPage(pageID))
-        page->startMonitoringCaptureDeviceRotation(persistentId);
+        page->startMonitoringCaptureDeviceRotation(persistentId, reason);
 }
 
-void GPUProcessProxy::stopMonitoringCaptureDeviceRotation(PageIdentifier pageID, const String& persistentId)
+void GPUProcessProxy::stopMonitoringCaptureDeviceRotation(PageIdentifier pageID, const String& persistentId, RotationMonitoringReason reason)
 {
     if (auto* page = WebProcessProxy::webPage(pageID))
-        page->stopMonitoringCaptureDeviceRotation(persistentId);
+        page->stopMonitoringCaptureDeviceRotation(persistentId, reason);
 }
 
 void GPUProcessProxy::rotationAngleForCaptureDeviceChanged(const String& persistentId, WebCore::VideoFrameRotation rotation)
 {
     send(Messages::GPUProcess::RotationAngleForCaptureDeviceChanged(persistentId, rotation), 0);
 }
+
+#if PLATFORM(COCOA)
+void GPUProcessProxy::startCapturePreview(std::optional<WebCore::CaptureDevice>&& videoDevice, std::optional<WebCore::CaptureDevice>&& audioDevice, WebCore::PageIdentifier pageIdentifier, WebCore::IntSize previewSize, WebCore::IntDegrees orientation, const WebCore::SecurityOriginData& origin, CompletionHandler<void(WebCore::HostingContext)>&& completionHandler)
+{
+    Vector<SandboxExtension::Handle> sandboxExtensions;
+    if (!m_useMockCaptureDevices) {
+        if (!m_capturePreviewSandboxAccess)
+            m_capturePreviewSandboxAccess = CapturePreviewSandboxAccess { pageIdentifier };
+
+        auto& access = *m_capturePreviewSandboxAccess;
+        if (access.page == pageIdentifier) {
+            if (videoDevice && !m_hasSentCameraSandboxExtension && !access.camera)
+                access.camera = addCameraSandboxExtensions(sandboxExtensions);
+            if (audioDevice && !m_hasSentMicrophoneSandboxExtension && !access.microphone)
+                access.microphone = addMicrophoneSandboxExtension(sandboxExtensions);
+#if PLATFORM(IOS) || PLATFORM(VISION)
+            if ((videoDevice || audioDevice) && !m_hasSentTCCDSandboxExtension && !access.tccd)
+                access.tccd = addTCCDSandboxExtension(sandboxExtensions);
+#endif
+        }
+    }
+
+    sendWithAsyncReply(Messages::GPUProcess::StartCapturePreview(WTF::move(videoDevice), WTF::move(audioDevice), pageIdentifier, previewSize, orientation, WTF::move(sandboxExtensions), applicationBundleIdentifier(), origin), WTF::move(completionHandler));
+}
+
+void GPUProcessProxy::capturePreviewAudioLevelChanged(WebCore::PageIdentifier pageIdentifier, float level)
+{
+    auto iterator = m_capturePreviewAudioLevelHandlers.find(pageIdentifier);
+    if (iterator != m_capturePreviewAudioLevelHandlers.end())
+        iterator->value(level);
+}
+
+void GPUProcessProxy::stopCapturePreview(WebCore::PageIdentifier pageIdentifier, CompletionHandler<void()>&& completionHandler)
+{
+    m_capturePreviewAudioLevelHandlers.remove(pageIdentifier);
+    if (m_capturePreviewSandboxAccess && m_capturePreviewSandboxAccess->page == pageIdentifier)
+        m_capturePreviewSandboxAccess = std::nullopt;
+    sendWithAsyncReply(Messages::GPUProcess::StopCapturePreview(pageIdentifier), WTF::move(completionHandler));
+}
+#endif // PLATFORM(COCOA)
 
 void GPUProcessProxy::microphoneMuteStatusChanged(bool isMuting)
 {
@@ -925,15 +1074,56 @@ void GPUProcessProxy::unregisterMemoryAttributionID(const String& attributionID,
 #endif
 #endif
 
-void GPUProcessProxy::sinkCompletedSnapshotToBitmap(RemoteSnapshotIdentifier identifier, const WebCore::FloatSize& size, WebCore::FrameIdentifier rootFrameIdentifier, CompletionHandler<void(std::optional<WebCore::ShareableBitmap::Handle>&&)>&& completionHandler)
+std::optional<IPC::Connection::AsyncReplyID> GPUProcessProxy::sinkCompletedSnapshotToBitmap(RemoteSnapshotIdentifier identifier, WebCore::FrameIdentifier rootFrameIdentifier, CompletionHandler<void(std::optional<WebCore::ShareableBitmap::Handle>&&)>&& completionHandler)
 {
-    sendWithAsyncReply(Messages::GPUProcess::SinkCompletedSnapshotToBitmap(identifier, size, rootFrameIdentifier), WTF::move(completionHandler));
+    return sendWithAsyncReply(Messages::GPUProcess::SinkCompletedSnapshotToBitmap(identifier, rootFrameIdentifier), WTF::move(completionHandler));
 }
 
 void GPUProcessProxy::releaseSnapshot(RemoteSnapshotIdentifier identifier)
 {
     send(Messages::GPUProcess::ReleaseSnapshot(identifier), 0);
 }
+
+void GPUProcessProxy::abandonSnapshotFrame(RemoteSnapshotIdentifier identifier, WebCore::FrameIdentifier frameIdentifier)
+{
+    send(Messages::GPUProcess::AbandonSnapshotFrame(identifier, frameIdentifier), 0);
+}
+
+void GPUProcessProxy::snapshotFrameWillBeDrawnByProcess(RemoteSnapshotIdentifier identifier, WebCore::FrameIdentifier frameIdentifier, WebCore::ProcessIdentifier processIdentifier)
+{
+    send(Messages::GPUProcess::SnapshotFrameWillBeDrawnByProcess(identifier, frameIdentifier, processIdentifier), 0);
+}
+
+void GPUProcessProxy::abandonSnapshotFramesOwnedBy(WebCore::ProcessIdentifier processIdentifier)
+{
+    send(Messages::GPUProcess::AbandonSnapshotFramesOwnedBy(processIdentifier), 0);
+}
+
+CompletionHandler<void(bool)> GPUProcessProxy::releaseSnapshotIfRootFails(RemoteSnapshotIdentifier identifier)
+{
+    return [weakThis = WeakPtr { *this }, identifier](bool success) {
+        RefPtr protectedThis = weakThis.get();
+        if (!success && protectedThis && protectedThis->hasConnection())
+            protectedThis->releaseSnapshot(identifier);
+    };
+}
+
+bool GPUProcessProxy::waitForSnapshot(RemoteSnapshotIdentifier identifier, Seconds timeout)
+{
+    // Synchronous rather than waiting for the sink's reply: a sync wait is what dispatches the
+    // messages, from any web process, that ask the remaining frames to record. Kept behind the sink,
+    // so that the sink's reply is sent first.
+    return sendSync(Messages::GPUProcess::WaitForSnapshot(identifier), 0, timeout, IPC::SendSyncOption::MaintainOrderingWithAsyncMessages).succeeded();
+}
+
+#if HAVE(IOSURFACE)
+
+void GPUProcessProxy::sinkCompletedSnapshotToIOSurface(RemoteSnapshotIdentifier identifier, float scale, const WebCore::ColorSpace& colorSpace, WebCore::FrameIdentifier rootFrameIdentifier, CompletionHandler<void(std::optional<ImageBufferBackendHandle>&&)>&& completionHandler)
+{
+    sendWithAsyncReply(Messages::GPUProcess::SinkCompletedSnapshotToIOSurface(identifier, scale, colorSpace, rootFrameIdentifier), WTF::move(completionHandler));
+}
+
+#endif
 
 } // namespace WebKit
 

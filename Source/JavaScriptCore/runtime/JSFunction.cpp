@@ -29,13 +29,11 @@
 #include "AsyncGeneratorPrototype.h"
 #include "BuiltinNames.h"
 #include "CallFrame.h"
-#include "CommonIdentifiers.h"
 #include "FunctionExecutableInlines.h"
 #include "GeneratorPrototype.h"
 #include "JSBoundFunction.h"
 #include "JSCInlines.h"
 #include "JSGlobalObject.h"
-#include "JSRemoteFunction.h"
 #include "ObjectConstructor.h"
 #include "ObjectPrototype.h"
 #include "PropertyNameArray.h"
@@ -95,6 +93,36 @@ JSFunction* JSFunction::create(VM& vm, JSGlobalObject*, FunctionExecutable* exec
     return result;
 }
 
+// A generator or async function body has no observable identity, so every call of a wrapper whose
+// scope is the body's scope can share one body function.
+JSFunction* JSFunction::createGeneratorBody(VM& vm, JSGlobalObject* globalObject, FunctionExecutable* executable, JSScope* scope, JSValue wrapper)
+{
+    ASSERT(isGeneratorOrAsyncFunctionBodyParseMode(executable->parseMode()));
+    auto* wrapperFunction = dynamicDowncast<JSFunction>(wrapper);
+    if (!wrapperFunction || wrapperFunction->scope() != scope)
+        return create(vm, globalObject, executable, scope);
+
+    if (JSFunction* body = wrapperFunction->cachedGeneratorBody(executable, scope))
+        return body;
+
+    JSFunction* body = create(vm, globalObject, executable, scope);
+    wrapperFunction->ensureRareData(vm)->setGeneratorBodyFunction(vm, body);
+    return body;
+}
+
+JSFunction* JSFunction::cachedGeneratorBody(FunctionExecutable* executable, JSScope* scope)
+{
+    if (this->scope() != scope)
+        return nullptr;
+    FunctionRareData* rareData = this->rareData();
+    if (!rareData)
+        return nullptr;
+    JSFunction* body = rareData->generatorBodyFunction();
+    if (!body || body->executable() != executable)
+        return nullptr;
+    return body;
+}
+
 JSFunction* JSFunction::create(VM& vm, JSGlobalObject* globalObject, unsigned length, const String& name, NativeFunction nativeFunction, ImplementationVisibility implementationVisibility, Intrinsic intrinsic, NativeFunction nativeConstructor, const DOMJIT::Signature* signature)
 {
     NativeExecutable* executable = vm.getHostFunction(nativeFunction, implementationVisibility, intrinsic, nativeConstructor, signature, length, name);
@@ -136,7 +164,7 @@ JSObject* JSFunction::prototypeForConstruction(VM& vm, JSGlobalObject* globalObj
     ASSERT(canUseAllocationProfiles());
     DeferTermination deferScope(vm);
     auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
-    JSValue prototype = get(globalObject, vm.propertyNames->prototype);
+    JSValue prototype = get(globalObject, Identifiers::prototypeAtom());
     scope.releaseAssertNoException();
     if (prototype.isObject()) [[likely]]
         return asObject(prototype);
@@ -195,7 +223,7 @@ String JSFunction::name(VM& vm)
         return executable->name();
     }
     const Identifier identifier = jsExecutable()->name();
-    if (identifier == vm.propertyNames->starDefaultPrivateName)
+    if (identifier == Identifiers::starDefaultPrivateName())
         return emptyString();
     return identifier.string();
 }
@@ -210,14 +238,14 @@ String JSFunction::nameWithoutGC(VM& vm)
         return executable->name();
     }
     const Identifier identifier = jsExecutable()->name();
-    if (identifier == vm.propertyNames->starDefaultPrivateName)
+    if (identifier == Identifiers::starDefaultPrivateName())
         return emptyString();
     return identifier.string();
 }
 
 String JSFunction::displayName(VM& vm)
 {
-    JSValue displayName = getDirect(vm, vm.propertyNames->displayName);
+    JSValue displayName = getDirect(vm, Identifiers::displayNameAtom());
     
     if (displayName && isJSString(displayName))
         return asString(displayName)->tryGetValue();
@@ -246,12 +274,6 @@ JSString* JSFunction::toString(JSGlobalObject* globalObject)
         JSBoundFunction* function = uncheckedDowncast<JSBoundFunction>(this);
         auto scope = DECLARE_THROW_SCOPE(vm);
         JSValue string = jsMakeNontrivialString(globalObject, "function "_s, function->nameString(vm), "() {\n    [native code]\n}"_s);
-        RETURN_IF_EXCEPTION(scope, nullptr);
-        return asString(string);
-    } else if (inherits<JSRemoteFunction>()) {
-        JSRemoteFunction* function = uncheckedDowncast<JSRemoteFunction>(this);
-        auto scope = DECLARE_THROW_SCOPE(vm);
-        JSValue string = jsMakeNontrivialString(globalObject, "function "_s, function->nameString(), "() {\n    [native code]\n}"_s);
         RETURN_IF_EXCEPTION(scope, nullptr);
         return asString(string);
     }
@@ -301,7 +323,7 @@ static inline JSObject* constructPrototypeObject(JSGlobalObject* globalObject, J
         return constructEmptyObject(globalObject, scopeGlobalObject->asyncGeneratorPrototype());
 
     JSObject* prototype = constructEmptyObject(globalObject, scopeGlobalObject->objectPrototype());
-    prototype->putDirect(vm, vm.propertyNames->constructor, thisObject, static_cast<unsigned>(PropertyAttribute::DontEnum));
+    prototype->putDirect(vm, Identifiers::constructorAtom(), thisObject, static_cast<unsigned>(PropertyAttribute::DontEnum));
     return prototype;
 }
 
@@ -312,7 +334,7 @@ bool JSFunction::getOwnPropertySlot(JSObject* object, JSGlobalObject* globalObje
 
     JSFunction* thisObject = uncheckedDowncast<JSFunction>(object);
 
-    if (propertyName == vm.propertyNames->prototype) {
+    if (propertyName == Identifiers::prototypeAtom()) {
         if (thisObject->mayHaveNonReifiedPrototype()) {
             unsigned attributes;
             PropertyOffset offset = thisObject->getDirectOffset(vm, propertyName, attributes);
@@ -320,7 +342,7 @@ bool JSFunction::getOwnPropertySlot(JSObject* object, JSGlobalObject* globalObje
                 // For class constructors, prototype object is initialized from bytecode via defineOwnProperty().
                 ASSERT(!thisObject->jsExecutable()->isClassConstructorFunction());
                 thisObject->putDirect(vm, propertyName, constructPrototypeObject(globalObject, thisObject), prototypeAttributesForNonClass);
-                offset = thisObject->getDirectOffset(vm, vm.propertyNames->prototype, attributes);
+                offset = thisObject->getDirectOffset(vm, Identifiers::prototypeAtom(), attributes);
                 ASSERT(isValidOffset(offset));
             }
             slot.setValue(thisObject, attributes, thisObject->getDirect(offset), offset);
@@ -341,36 +363,36 @@ void JSFunction::getOwnSpecialPropertyNames(JSObject* object, JSGlobalObject* gl
     auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
 
     if (mode == DontEnumPropertiesMode::Include) {
-        bool hasLength = thisObject->hasOwnProperty(globalObject, vm.propertyNames->length);
+        bool hasLength = thisObject->hasOwnProperty(globalObject, Identifiers::lengthAtom());
         if (scope.exception()) [[unlikely]] {
             hasLength = false;
             scope.clearException();
         }
         if (!thisObject->hasReifiedLength() || hasLength)
-            propertyNames.add(vm.propertyNames->length);
-        bool hasName = thisObject->hasOwnProperty(globalObject, vm.propertyNames->name);
+            propertyNames.add(Identifiers::lengthAtom());
+        bool hasName = thisObject->hasOwnProperty(globalObject, Identifiers::nameAtom());
         if (scope.exception()) [[unlikely]] {
             hasName = false;
             scope.clearException();
         }
         if (!thisObject->hasReifiedName() || hasName)
-            propertyNames.add(vm.propertyNames->name);
+            propertyNames.add(Identifiers::nameAtom());
         if (!thisObject->isHostOrBuiltinFunction() && thisObject->jsExecutable()->hasPrototypeProperty())
-            propertyNames.add(vm.propertyNames->prototype);
+            propertyNames.add(Identifiers::prototypeAtom());
     } else if (mode == DontEnumPropertiesMode::Exclude) {
         PropertyDescriptor descriptor;
 
-        thisObject->getOwnPropertyDescriptor(globalObject, vm.propertyNames->length, descriptor);
+        thisObject->getOwnPropertyDescriptor(globalObject, Identifiers::lengthAtom(), descriptor);
         if (scope.exception()) [[unlikely]]
             scope.clearException();
         else if (descriptor.enumerable())
-            propertyNames.add(vm.propertyNames->length);
+            propertyNames.add(Identifiers::lengthAtom());
 
-        thisObject->getOwnPropertyDescriptor(globalObject, vm.propertyNames->name, descriptor);
+        thisObject->getOwnPropertyDescriptor(globalObject, Identifiers::nameAtom(), descriptor);
         if (scope.exception()) [[unlikely]]
             scope.clearException();
         else if (descriptor.enumerable())
-            propertyNames.add(vm.propertyNames->name);
+            propertyNames.add(Identifiers::nameAtom());
     }
 }
 
@@ -381,7 +403,7 @@ bool JSFunction::put(JSCell* cell, JSGlobalObject* globalObject, PropertyName pr
 
     JSFunction* thisObject = uncheckedDowncast<JSFunction>(cell);
 
-    if (propertyName == vm.propertyNames->prototype) {
+    if (propertyName == Identifiers::prototypeAtom()) {
         slot.disableCaching();
         if (FunctionRareData* rareData = thisObject->rareData())
             rareData->clear("Store to prototype property of a function");
@@ -426,12 +448,12 @@ bool JSFunction::defineOwnProperty(JSObject* object, JSGlobalObject* globalObjec
     JSFunction* thisObject = uncheckedDowncast<JSFunction>(object);
 
 
-    if (propertyName == vm.propertyNames->prototype) {
+    if (propertyName == Identifiers::prototypeAtom()) {
         if (FunctionRareData* rareData = thisObject->rareData())
             rareData->clear("Store to prototype property of a function");
     }
 
-    if (propertyName == vm.propertyNames->prototype && thisObject->mayHaveNonReifiedPrototype()) {
+    if (propertyName == Identifiers::prototypeAtom() && thisObject->mayHaveNonReifiedPrototype()) {
         if (!isValidOffset(thisObject->getDirectOffset(vm, propertyName))) {
             if (thisObject->jsExecutable()->isClassConstructorFunction()) {
                 // Fast path for prototype object initialization from bytecode that avoids calling into getOwnPropertySlot().
@@ -463,7 +485,7 @@ String getCalculatedDisplayName(VM& vm, JSObject* object)
     Structure* structure = object->structure();
     unsigned attributes;
     // This function may be called when the mutator isn't running and we are lazily generating a stack trace.
-    PropertyOffset offset = structure->getConcurrently(vm.propertyNames->displayName.impl(), attributes);
+    PropertyOffset offset = structure->getConcurrently(Identifiers::displayNameAtom().impl(), attributes);
     if (offset != invalidOffset && !(attributes & (PropertyAttribute::Accessor | PropertyAttribute::CustomAccessorOrValue))) {
         JSValue displayName = object->getDirect(offset);
         if (displayName && displayName.isString())
@@ -521,7 +543,7 @@ void JSFunction::reifyLength(VM& vm)
     double length = originalLength(vm);
     JSValue initialValue = jsNumber(length);
     unsigned initialAttributes = PropertyAttribute::DontEnum | PropertyAttribute::ReadOnly;
-    const Identifier& identifier = vm.propertyNames->length;
+    const Identifier& identifier = Identifiers::lengthAtom();
     rareData->setHasReifiedLength();
     putDirect(vm, identifier, initialValue, initialAttributes);
 }
@@ -533,8 +555,8 @@ JSFunction::PropertyStatus JSFunction::reifyName(VM& vm, JSGlobalObject* globalO
     // https://tc39.github.io/ecma262/#sec-exports-runtime-semantics-evaluation
     // When the ident is "*default*", we need to set "default" for the ecma name.
     // This "*default*" name is never shown to users.
-    if (ecmaName == vm.propertyNames->starDefaultPrivateName)
-        name = vm.propertyNames->defaultKeyword.string();
+    if (ecmaName == Identifiers::starDefaultPrivateName())
+        name = Identifiers::defaultAtom().string();
     else
         name = ecmaName.string();
     return reifyName(vm, globalObject, name);
@@ -548,7 +570,7 @@ JSFunction::PropertyStatus JSFunction::reifyName(VM& vm, JSGlobalObject* globalO
     ASSERT(!hasReifiedName());
     ASSERT(!isHostFunction());
     unsigned initialAttributes = PropertyAttribute::DontEnum | PropertyAttribute::ReadOnly;
-    const Identifier& propID = vm.propertyNames->name;
+    const Identifier& propID = Identifiers::nameAtom();
 
     if (jsExecutable()->isGetter())
         name = makeNameWithOutOfMemoryCheck(globalObject, throwScope, "Getter "_s, "get "_s, name);
@@ -581,8 +603,8 @@ JSFunction::PropertyStatus JSFunction::reifyLazyPropertyIfNeeded(VM& vm, JSGloba
         // or if this is a JSBoundFunction (which tracks modifications differently).
         if (!structure()->didTransition() || this->inherits<JSBoundFunction>())
             return status;
-        bool isLengthProperty = propertyName == vm.propertyNames->length;
-        bool isNameProperty = propertyName == vm.propertyNames->name;
+        bool isLengthProperty = propertyName == Identifiers::lengthAtom();
+        bool isNameProperty = propertyName == Identifiers::nameAtom();
         if (!isLengthProperty && !isNameProperty)
             return status;
         FunctionRareData* rareData = ensureRareData(vm);
@@ -607,7 +629,7 @@ JSFunction::PropertyStatus JSFunction::reifyLazyPropertyForHostOrBuiltinIfNeeded
 
 JSFunction::PropertyStatus JSFunction::reifyLazyPrototypeIfNeeded(VM& vm, JSGlobalObject* globalObject, PropertyName propertyName)
 {
-    if (propertyName == vm.propertyNames->prototype && mayHaveNonReifiedPrototype()) {
+    if (propertyName == Identifiers::prototypeAtom() && mayHaveNonReifiedPrototype()) {
         if (!getDirect(vm, propertyName)) {
             // For class constructors, prototype object is initialized from bytecode via defineOwnProperty().
             ASSERT(!jsExecutable()->isClassConstructorFunction());
@@ -621,7 +643,7 @@ JSFunction::PropertyStatus JSFunction::reifyLazyPrototypeIfNeeded(VM& vm, JSGlob
 
 JSFunction::PropertyStatus JSFunction::reifyLazyLengthIfNeeded(VM& vm, JSGlobalObject*, PropertyName propertyName)
 {
-    if (propertyName == vm.propertyNames->length) {
+    if (propertyName == Identifiers::lengthAtom()) {
         if (!hasReifiedLength()) {
             reifyLength(vm);
             return PropertyStatus::Reified;
@@ -633,7 +655,7 @@ JSFunction::PropertyStatus JSFunction::reifyLazyLengthIfNeeded(VM& vm, JSGlobalO
 
 JSFunction::PropertyStatus JSFunction::reifyLazyNameIfNeeded(VM& vm, JSGlobalObject* globalObject, PropertyName propertyName)
 {
-    if (propertyName == vm.propertyNames->name) {
+    if (propertyName == Identifiers::nameAtom()) {
         if (!hasReifiedName())
             return reifyName(vm, globalObject);
         return PropertyStatus::Lazy;
@@ -645,7 +667,7 @@ JSFunction::PropertyStatus JSFunction::reifyLazyBoundNameIfNeeded(VM& vm, JSGlob
 {
     auto scope = DECLARE_THROW_SCOPE(vm);
 
-    const Identifier& nameIdent = vm.propertyNames->name;
+    const Identifier& nameIdent = Identifiers::nameAtom();
     if (propertyName != nameIdent)
         return PropertyStatus::Eager;
 
@@ -662,14 +684,6 @@ JSFunction::PropertyStatus JSFunction::reifyLazyBoundNameIfNeeded(VM& vm, JSGlob
         unsigned initialAttributes = PropertyAttribute::DontEnum | PropertyAttribute::ReadOnly;
         rareData->setHasReifiedName();
         putDirect(vm, nameIdent, string, initialAttributes);
-    } else if (this->inherits<JSRemoteFunction>()) {
-        FunctionRareData* rareData = this->ensureRareData(vm);
-        JSString* name = uncheckedDowncast<JSRemoteFunction>(this)->nameMayBeNull();
-        if (!name)
-            name = jsEmptyString(vm);
-        unsigned initialAttributes = PropertyAttribute::DontEnum | PropertyAttribute::ReadOnly;
-        rareData->setHasReifiedName();
-        putDirect(vm, nameIdent, name, initialAttributes);
     } else {
         ASSERT(isNonBoundHostFunction());
         FunctionRareData* rareData = this->ensureRareData(vm);

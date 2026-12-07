@@ -80,7 +80,7 @@ static Lock wrapperCacheLock;
 static CreateWrapperFunction createDOMWrapperFunction;
 static DisconnectWindowWrapperFunction disconnectWindowWrapperFunction;
 
-static HashMap<JSObject*, NSObject *>& NODELETE wrapperCache() WTF_REQUIRES_LOCK(wrapperCacheLock)
+NODELETE static HashMap<JSObject*, NSObject *>& wrapperCache() WTF_REQUIRES_LOCK(wrapperCacheLock)
 {
     static NeverDestroyed<HashMap<JSObject*, NSObject *>> map;
     return map;
@@ -236,7 +236,7 @@ void disconnectWindowWrapper(WebScriptObject *windowWrapper)
     ASSERT(imp);
 
     self = [super init];
-    _private = [[WebScriptObjectPrivate alloc] init];
+    _private = adoptNS([[WebScriptObjectPrivate alloc] init]);
     [self _setImp:imp originRootObject:WTF::move(originRootObject) rootObject:WTF::move(rootObject)];
     
     return self;
@@ -326,8 +326,6 @@ void disconnectWindowWrapper(WebScriptObject *windowWrapper)
     if (_private->originRootObject)
         _private->originRootObject->deref();
 
-    [_private release];
-
     [super dealloc];
 }
 
@@ -340,7 +338,7 @@ void disconnectWindowWrapper(WebScriptObject *windowWrapper)
 static void getListFromNSArray(JSC::JSGlobalObject* lexicalGlobalObject, NSArray *array, RootObject* rootObject, MarkedArgumentBuffer& aList)
 {
     for (id anObject in array)
-        aList.append(convertObjcValueToValue(lexicalGlobalObject, &anObject, ObjcObjectType, rootObject));
+        aList.append(convertObjcValueToValue(lexicalGlobalObject, anObject, rootObject));
 }
 
 - (id)callWebScriptMethod:(NSString *)name withArguments:(NSArray *)args
@@ -413,7 +411,7 @@ static void getListFromNSArray(JSC::JSGlobalObject* lexicalGlobalObject, NSArray
 
     JSObject* object = [self _imp];
     PutPropertySlot slot(object);
-    object->methodTable()->put(object, lexicalGlobalObject, Identifier::fromString(vm, String(key)), convertObjcValueToValue(lexicalGlobalObject, &value, ObjcObjectType, protect([self _rootObject])), slot);
+    object->methodTable()->put(object, lexicalGlobalObject, Identifier::fromString(vm, String(key)), convertObjcValueToValue(lexicalGlobalObject, value, protect([self _rootObject])), slot);
 
     if (scope.exception()) [[unlikely]] {
         addExceptionToConsole(lexicalGlobalObject);
@@ -426,7 +424,7 @@ static void getListFromNSArray(JSC::JSGlobalObject* lexicalGlobalObject, NSArray
     if (![self _isSafeScript])
         return nil;
 
-    id resultObj;
+    RetainPtr<id> resultObj;
     {
         auto globalObject = [self _rootObject]->globalObject();
         auto& vm = globalObject->vm();
@@ -453,7 +451,7 @@ static void getListFromNSArray(JSC::JSGlobalObject* lexicalGlobalObject, NSArray
     if ([resultObj isKindOfClass:[WebUndefined class]])
         resultObj = [super valueForKey:key];    // defaults to throwing an exception
 
-    return resultObj;
+    return resultObj.autorelease();
 }
 
 - (void)removeWebScriptKey:(NSString *)key
@@ -504,7 +502,7 @@ static void getListFromNSArray(JSC::JSGlobalObject* lexicalGlobalObject, NSArray
     JSC::JSGlobalObject* lexicalGlobalObject = [self _rootObject]->globalObject();
     JSLockHolder lock(lexicalGlobalObject);
 
-    return [(__bridge id)convertValueToObjcValue(lexicalGlobalObject, [self _imp], ObjcObjectType).objectValue description];
+    return [protect((__bridge id)convertValueToObjcValue(lexicalGlobalObject, [self _imp], ObjcObjectType).objectValue) description];
 }
 
 - (id)webScriptValueAtIndex:(unsigned)index
@@ -542,7 +540,7 @@ static void getListFromNSArray(JSC::JSGlobalObject* lexicalGlobalObject, NSArray
     auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
     JSC::JSGlobalObject* lexicalGlobalObject = globalObject;
 
-    [self _imp]->methodTable()->putByIndex([self _imp], lexicalGlobalObject, index, convertObjcValueToValue(lexicalGlobalObject, &value, ObjcObjectType, protect([self _rootObject])), false);
+    [self _imp]->methodTable()->putByIndex([self _imp], lexicalGlobalObject, index, convertObjcValueToValue(lexicalGlobalObject, value, protect([self _rootObject])), false);
 
     if (scope.exception()) [[unlikely]] {
         addExceptionToConsole(lexicalGlobalObject);

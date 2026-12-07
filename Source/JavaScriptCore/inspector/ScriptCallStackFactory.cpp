@@ -84,7 +84,7 @@ public:
     {
         AsyncStackTrace* parentStackTrace = nullptr;
         if (auto* debugger = m_globalObject->debugger()) {
-            if (auto* debuggerAgent = dynamicDowncast<InspectorDebuggerAgent>(debugger->client()))
+            if (CheckedPtr debuggerAgent = dynamicDowncast<InspectorDebuggerAgent>(debugger->client()))
                 parentStackTrace = debuggerAgent->currentParentStackTrace();
         }
 
@@ -148,9 +148,9 @@ static bool extractSourceInformationFromException(JSC::JSGlobalObject* globalObj
     auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
 
     // FIXME: <http://webkit.org/b/115087> Web Inspector: Should not need to evaluate JavaScript handling exceptions
-    JSValue lineValue = exceptionObject->getDirect(vm, Identifier::fromString(vm, "line"_s));
-    JSValue columnValue = exceptionObject->getDirect(vm, Identifier::fromString(vm, "column"_s));
-    JSValue sourceURLValue = exceptionObject->getDirect(vm, Identifier::fromString(vm, "sourceURL"_s));
+    JSValue lineValue = exceptionObject->getDirect(vm, Identifiers::lineAtom());
+    JSValue columnValue = exceptionObject->getDirect(vm, Identifiers::columnAtom());
+    JSValue sourceURLValue = exceptionObject->getDirect(vm, Identifiers::sourceURLAtom());
 
     bool result = false;
     if (lineValue && lineValue.isNumber()
@@ -172,7 +172,7 @@ static bool extractSourceInformationFromException(JSC::JSGlobalObject* globalObj
 Ref<ScriptCallStack> createScriptCallStackFromException(JSC::JSGlobalObject* globalObject, JSC::Exception* exception, size_t maxStackSize)
 {
     Vector<ScriptCallFrame> frames;
-    auto& stackTrace = exception->stack();
+    auto& stackTrace = exception->stackForReporting(globalObject->vm());
     VM& vm = globalObject->vm();
     for (size_t i = 0; i < stackTrace.size() && i < maxStackSize; i++) {
         auto lineColumn = stackTrace[i].computeLineAndColumn();
@@ -205,7 +205,7 @@ Ref<ScriptCallStack> createScriptCallStackFromException(JSC::JSGlobalObject* glo
 
     AsyncStackTrace* parentStackTrace = nullptr;
     if (auto* debugger = globalObject->debugger()) {
-        if (auto* debuggerAgent = dynamicDowncast<InspectorDebuggerAgent>(debugger->client()))
+        if (CheckedPtr debuggerAgent = dynamicDowncast<InspectorDebuggerAgent>(debugger->client()))
             parentStackTrace = debuggerAgent->currentParentStackTrace();
     }
     return ScriptCallStack::create(WTF::move(frames), stackTrace.size() > maxStackSize, parentStackTrace);

@@ -31,6 +31,7 @@
 #include "NetworkCacheCoders.h"
 #include <WebCore/DOMCacheEngine.h>
 #include <WebCore/ResourceResponse.h>
+#include <wtf/Borrow.h>
 #include <wtf/PageBlock.h>
 #include <wtf/RefCounted.h>
 #include <wtf/Scope.h>
@@ -38,6 +39,7 @@
 #include <wtf/persistence/PersistentDecoder.h>
 #include <wtf/persistence/PersistentEncoder.h>
 #include <wtf/text/MakeString.h>
+#include <wtf/text/StringToIntegerConversion.h>
 
 namespace WebKit {
 
@@ -46,9 +48,9 @@ static constexpr auto versionDirectoryPrefix = "Version "_s;
 static constexpr auto recordsDirectoryName = "Records"_s;
 static constexpr auto blobsDirectoryName = "Blobs"_s;
 static constexpr auto blobSuffix = "-blob"_s;
-static const unsigned currentVersion = 16;
+static const unsigned currentVersion = 19;
 
-std::span<const uint8_t> CacheStorageDiskStore::SafeFileData::span() const
+std::span<const uint8_t> CacheStorageDiskStore::SafeFileData::span() const LIFETIME_BOUND
 {
     return WTF::switchOn(data,
         [](const std::monostate&) { return std::span<const uint8_t> { }; },
@@ -76,7 +78,7 @@ CacheStorageDiskStore::SafeFileData CacheStorageDiskStore::SafeFileData::read(co
     bool canMapFile = true;
     if (!FileSystem::isSafeToUseMemoryMapForPath(filePath)) {
         canMapFile = FileSystem::makeSafeToUseMemoryMapForPath(filePath);
-        RELEASE_LOG_ERROR_IF(!canMapFile, CacheStorage, "CacheStorageDiskStore::SafeFileData::read fails to mark file %" SENSITIVE_LOG_STRING " as safe to use for mmap", filePath.utf8().data());
+        RELEASE_LOG_ERROR_IF(!canMapFile, CacheStorage, "CacheStorageDiskStore::SafeFileData::read fails to mark file %" SENSITIVE_LOG_STRING " as safe to use for mmap", makeUTF8CString(filePath));
     }
 
     // Try memory mapping first if it's safe to do so.
@@ -390,11 +392,23 @@ std::optional<CacheStorageRecord> CacheStorageDiskStore::readRecordFromFileData(
     return CacheStorageRecord { storedInfo->info, storedInfo->header.requestHeadersGuard, storedInfo->header.request, storedInfo->header.options, storedInfo->header.referrer, storedInfo->header.responseHeadersGuard, WTF::move(storedInfo->header.responseData), storedInfo->header.responseBodySize, WTF::move(*responseBody) };
 }
 
+static void deleteOldVersionDirectories(const String& path)
+{
+    for (auto& name : FileSystem::listDirectory(path)) {
+        if (!name.startsWith(versionDirectoryPrefix))
+            continue;
+        auto version = parseInteger<unsigned>(StringView { name }.substring(versionDirectoryPrefix.length()));
+        if (version && *version < currentVersion)
+            FileSystem::deleteNonEmptyDirectory(FileSystem::pathByAppendingComponent(path, name));
+    }
+}
+
 void CacheStorageDiskStore::readAllRecordInfosInternal(ReadAllRecordInfosCallback&& callback)
 {
-    m_ioQueue->dispatch([this, protectedThis = Ref { *this }, recordsDirectory = recordsDirectoryPath().isolatedCopy(), cacheName = m_cacheName.isolatedCopy(), salt = m_salt, callback = WTF::move(callback)]() mutable {
+    m_ioQueue->dispatch([this, protectedThis = Ref { *this }, path = m_path.isolatedCopy(), recordsDirectory = recordsDirectoryPath().isolatedCopy(), cacheName = m_cacheName.isolatedCopy(), salt = m_salt, callback = WTF::move(callback)] mutable {
+        deleteOldVersionDirectories(path);
         Vector<CacheStorageRecordInformation> recordInfos;
-        auto partitionNames = FileSystem::listDirectory(recordsDirectory);
+        const auto partitionNames = FileSystem::listDirectory(recordsDirectory);
         for (auto& partitionName : partitionNames) {
             auto partitionDirectoryPath = FileSystem::pathByAppendingComponent(recordsDirectory, partitionName);
             auto cacheDirectory = FileSystem::pathByAppendingComponent(partitionDirectoryPath, cacheName);
@@ -426,7 +440,7 @@ void CacheStorageDiskStore::readRecordsInternal(const Vector<CacheStorageRecordI
 {
     m_ioQueue->dispatch([this, protectedThis = Ref { *this }, directory = crossThreadCopy(recordsDirectoryPath()), recordInfos = crossThreadCopy(recordInfos), callback = WTF::move(callback)]() mutable {
         Vector<std::optional<CacheStorageRecord>> records;
-        for (auto& recordInfo : recordInfos) {
+        for (auto& recordInfo : borrow(recordInfos)) {
             auto recordFile = recordFilePathWithDirectory(directory, recordInfo.key());
             auto fileData = SafeFileData::read(recordFile);
             auto blobData = fileData ? SafeFileData::read(recordBlobFilePath(recordFile)) : SafeFileData { std::monostate() };
@@ -472,7 +486,7 @@ void CacheStorageDiskStore::deleteRecords(const Vector<CacheStorageRecordInforma
 
     m_ioQueue->dispatch([this, protectedThis = Ref { *this }, recordFiles = crossThreadCopy(WTF::move(recordFiles)), callback = WTF::move(callback)]() mutable {
         bool result = true;
-        for (auto recordFile : recordFiles) {
+        for (auto recordFile : borrow(recordFiles)) {
             FileSystem::deleteFile(recordBlobFilePath(recordFile));
             FileSystem::deleteFile(recordFile);
             // FIXME: we should probably stop writing and revert changes when result becomes false.
@@ -530,7 +544,7 @@ static Vector<uint8_t> encodeRecord(const NetworkCache::Key& key, const Vector<u
     encoder << currentVersion;
     encoder << key;
     encoder << WallTime { };
-    encoder << computeSHA1(headerData.span(), salt);
+    encoder << computeSHA1(borrow(headerData)->span(), salt);
     encoder << (uint64_t)headerData.size();
     encoder << bodyHash;
     encoder << (uint64_t)bodyData.size();
@@ -553,10 +567,10 @@ void CacheStorageDiskStore::writeRecords(Vector<CacheStorageRecord>&& records, W
     Vector<String> recordFiles;
     Vector<Vector<uint8_t>> recordDatas;
     Vector<Vector<uint8_t>> recordBlobDatas;
-    for (auto&& record : records) {
+    for (auto&& record : borrow(records)) {
         recordFiles.append(recordFilePath(record.info.key()));
         auto bodyData = encodeRecordBody(record.responseBody);
-        auto bodyHash = computeSHA1(bodyData.span(), m_salt);
+        auto bodyHash = computeSHA1(borrow(bodyData)->span(), m_salt);
         bool shouldCreateBlob = shouldStoreBodyAsBlob(bodyData);
         auto recordInfoKey = record.info.key();
         auto headerData = encodeRecordHeader(WTF::move(record));
@@ -572,8 +586,8 @@ void CacheStorageDiskStore::writeRecords(Vector<CacheStorageRecord>&& records, W
         // FIXME: we should probably stop writing and revert changes when result becomes false.
         for (size_t index = 0; index < recordFiles.size(); ++index) {
             auto recordFile = recordFiles[index];
-            auto recordData = recordDatas[index];
-            auto recordBlobData = recordBlobDatas[index];
+            const auto recordData = borrow(recordDatas)[index];
+            const auto recordBlobData = borrow(recordBlobDatas)[index];
             FileSystem::makeAllDirectories(FileSystem::parentPath(recordFile));
             if (!recordBlobData.isEmpty())  {
                 if (!FileSystem::overwriteEntireFile(recordBlobFilePath(recordFile), recordBlobData)) {

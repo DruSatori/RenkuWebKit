@@ -145,7 +145,7 @@ JSValue WaiterListManager::waitAsyncImpl(JSGlobalObject* globalObject, VM& vm, V
             list->addLast(listLocker, waiter);
 
             if (timeout != Seconds::infinity()) {
-                Ref<RunLoop::DispatchTimer> timer = RunLoop::currentSingleton().dispatchAfter(timeout, [this, ptr, waiter = waiter.copyRef()]() mutable {
+                Ref<RunLoop::DispatchTimer> timer = RunLoop::currentSingleton().scheduleTimer(timeout, [this, ptr, waiter = waiter.copyRef()]() mutable {
                     timeoutAsyncWaiter(ptr, WTF::move(waiter));
                 });
                 waiter->setTimer(listLocker, WTF::move(timer));
@@ -156,8 +156,8 @@ JSValue WaiterListManager::waitAsyncImpl(JSGlobalObject* globalObject, VM& vm, V
         }
     }
 
-    object->putDirect(vm, vm.propertyNames->async, jsBoolean(isAsync));
-    object->putDirect(vm, vm.propertyNames->value, value);
+    object->putDirect(vm, Identifiers::asyncAtom(), jsBoolean(isAsync));
+    object->putDirect(vm, Identifiers::valueAtom(), value);
     return object;
 }
 

@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2016-2022 Apple Inc. All rights reserved.
+ * Copyright (C) 2016-2026 Apple Inc. All rights reserved.
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions
@@ -38,16 +38,38 @@
 #import "_WKAutomationSession.h"
 #import <Carbon/Carbon.h>
 #import <Foundation/Foundation.h>
+#import <QuartzCore/QuartzCore.h>
 #import <WebCore/IntPoint.h>
 #import <WebCore/IntSize.h>
 #import <WebCore/PlatformEventFactoryMac.h>
 #import <WebCore/PlatformMouseEvent.h>
 #import <objc/runtime.h>
+#import <pal/spi/cocoa/QuartzCoreSPI.h>
 #import <pal/spi/mac/NSEventSPI.h>
+#import <wtf/RunLoop.h>
 #import <wtf/Scope.h>
+#import <wtf/cocoa/TypeCastsCocoa.h>
 
 namespace WebKit {
 using namespace WebCore;
+
+std::optional<WebAutomationSession::PlatformClientWindowState> WebAutomationSession::platformClientWindowStateForPage(WebPageProxy& page)
+{
+    RetainPtr window = page.platformWindow();
+    if (!window)
+        return std::nullopt;
+
+    auto state = [&] {
+        if (window.get().styleMask & NSWindowStyleMaskFullScreen)
+            return ClientWindowState::Fullscreen;
+        if (window.get().miniaturized)
+            return ClientWindowState::Minimized;
+        if (window.get().zoomed)
+            return ClientWindowState::Maximized;
+        return ClientWindowState::Normal;
+    }();
+    return PlatformClientWindowState { state, !!window.get().keyWindow };
+}
 
 #pragma mark Commands for 'PLATFORM(MAC)'
 
@@ -70,6 +92,31 @@ void WebAutomationSession::inspectBrowsingContext(const Inspector::Protocol::Aut
         if (enableAutoCapturing && *enableAutoCapturing)
             inspector->togglePageProfiling();
     }
+}
+
+#pragma mark Screenshot Support
+
+// The same as WebKitTestRunner's wait before its window snapshots.
+static constexpr Seconds windowServerDrawingTimeout = 250_ms;
+
+void WebAutomationSession::platformCallAfterWindowServerDrawsView(WebPageProxy& page, Function<void()>&& completionHandler)
+{
+    // Callers can be inside a layer tree commit (presentation update callbacks run there), and Core Animation
+    // only commits the layer changes after it, at the end of the run loop iteration. Leave the commit first,
+    // then commit the changes now.
+    RunLoop::mainSingleton().dispatch([page = Ref { page }, completionHandler = WTF::move(completionHandler)] mutable {
+        [CATransaction flush];
+
+        // A window server capture shows what the window server has drawn so far, which doesn't include
+        // committed changes that it hasn't rendered yet.
+        if (RetainPtr webView = page->cocoaView()) {
+            RetainPtr layerContext = [[webView layer] context];
+            if (layerContext && ![layerContext waitForRenderingWithTimeout:windowServerDrawingTimeout.seconds()])
+                RELEASE_LOG_ERROR(Automation, "platformCallAfterWindowServerDrawsView: timed out waiting for the window server to draw the web view");
+        }
+
+        completionHandler();
+    });
 }
 
 #pragma mark AppKit Event Simulation Support
@@ -132,7 +179,7 @@ void WebAutomationSession::markEventAsSynthesizedForAutomation(NSEvent *event)
 
 bool WebAutomationSession::wasEventSynthesizedForAutomation(NSEvent *event)
 {
-    RetainPtr<NSString> senderSessionIdentifier = objc_getAssociatedObject(event, &synthesizedAutomationEventAssociatedObjectKey);
+    RetainPtr senderSessionIdentifier = checked_objc_cast<NSString>(objc_getAssociatedObject(event, &synthesizedAutomationEventAssociatedObjectKey));
     if ([senderSessionIdentifier isEqualToString:m_sessionIdentifier.createNSString().get()])
         return true;
 
@@ -175,7 +222,7 @@ static WebCore::IntPoint viewportLocationToWindowLocation(WebCore::IntPoint loca
 
 #if ENABLE(WEBDRIVER_MOUSE_INTERACTIONS)
 
-static unsigned NODELETE nsEventButtonNumberFromAutomationMouseButton(MouseButton button)
+NODELETE static unsigned nsEventButtonNumberFromAutomationMouseButton(MouseButton button)
 {
     switch (button) {
     case MouseButton::Right:
@@ -191,12 +238,14 @@ static unsigned NODELETE nsEventButtonNumberFromAutomationMouseButton(MouseButto
     }
 }
 
-static WebMouseEventButton NODELETE automationMouseButtonToPlatformMouseButton(MouseButton button)
+NODELETE static WebMouseEventButton automationMouseButtonToPlatformMouseButton(MouseButton button)
 {
     switch (button) {
     case MouseButton::Left:   return WebMouseEventButton::Left;
     case MouseButton::Middle: return WebMouseEventButton::Middle;
     case MouseButton::Right:  return WebMouseEventButton::Right;
+    case MouseButton::Back:   return WebMouseEventButton::Back;
+    case MouseButton::Forward: return WebMouseEventButton::Forward;
     case MouseButton::None:   return WebMouseEventButton::None;
     default: RELEASE_ASSERT_NOT_REACHED();
     }
@@ -323,7 +372,7 @@ OptionSet<WebEventModifier> WebAutomationSession::platformWebModifiersFromRaw(We
 #endif // ENABLE(WEBDRIVER_MOUSE_INTERACTIONS)
 
 #if ENABLE(WEBDRIVER_KEYBOARD_INTERACTIONS)
-static bool NODELETE virtualKeyHasStickyModifier(VirtualKey key)
+NODELETE static bool virtualKeyHasStickyModifier(VirtualKey key)
 {
     // Returns whether the key's modifier flags should affect other events while pressed down.
     switch (key) {
@@ -433,25 +482,38 @@ static int keyCodeForCharKey(CharKey charKey)
     case 'm':
     case 'M':
         return kVK_ANSI_M;
+    // The shifted forms below assume a US layout, consistent with the punctuation pairs that
+    // follow. Pairing them means a character like '@' reports code "Digit2" rather than
+    // "Unidentified".
     case '1':
+    case '!':
         return kVK_ANSI_1;
     case '2':
+    case '@':
         return kVK_ANSI_2;
     case '3':
+    case '#':
         return kVK_ANSI_3;
     case '4':
+    case '$':
         return kVK_ANSI_4;
     case '5':
+    case '%':
         return kVK_ANSI_5;
     case '6':
+    case '^':
         return kVK_ANSI_6;
     case '7':
+    case '&':
         return kVK_ANSI_7;
     case '8':
+    case '*':
         return kVK_ANSI_8;
     case '9':
+    case '(':
         return kVK_ANSI_9;
     case '0':
+    case ')':
         return kVK_ANSI_0;
     case '=':
     case '+':
@@ -486,6 +548,11 @@ static int keyCodeForCharKey(CharKey charKey)
     case '`':
     case '~':
         return kVK_ANSI_Grave;
+    case ' ':
+        // A literal space must produce the same events as the 'space' virtual key (U+E00D).
+        // Without this it falls through to unknownKeyCode and the DOM reports code
+        // "Unidentified" for one and "Space" for the other.
+        return kVK_Space;
     }
 
     return unknownKeyCode;
@@ -522,7 +589,10 @@ static unsigned short keyCodeForVirtualKey(VirtualKey key)
     case VirtualKey::Tab:
         return kVK_Tab;
     case VirtualKey::Clear:
-        return kVK_ANSI_KeypadClear;
+        // The WebDriver 'clear' key has no physical equivalent on Apple keyboards, and is not
+        // the keypad's Clear/NumLock key. Emit no keyCode so the DOM reports an empty 'code'
+        // and DOM_KEY_LOCATION_STANDARD; the DOM 'key' still comes from the characters.
+        return unknownKeyCode;
     case VirtualKey::Enter:
         return kVK_ANSI_KeypadEnter;
     case VirtualKey::Pause:
@@ -534,44 +604,60 @@ static unsigned short keyCodeForVirtualKey(VirtualKey key)
         // According to the internet its functionality is similar to 'Escape'.
     case VirtualKey::Escape:
         return kVK_Escape;
+    // The '*Right' variants are the "right hand" keys from the WebDriver key table, which are the
+    // numeric keypad's navigation keys. They must use the keypad keyCodes so that the DOM reports
+    // code=Numpad* and location=DOM_KEY_LOCATION_NUMPAD, rather than aliasing the primary keys.
     case VirtualKey::PageUp:
-    case VirtualKey::PageUpRight:
         return kVK_PageUp;
+    case VirtualKey::PageUpRight:
+        return kVK_ANSI_Keypad9;
     case VirtualKey::PageDown:
-    case VirtualKey::PageDownRight:
         return kVK_PageDown;
+    case VirtualKey::PageDownRight:
+        return kVK_ANSI_Keypad3;
     case VirtualKey::End:
-    case VirtualKey::EndRight:
         return kVK_End;
+    case VirtualKey::EndRight:
+        return kVK_ANSI_Keypad1;
     case VirtualKey::Home:
-    case VirtualKey::HomeRight:
         return kVK_Home;
+    case VirtualKey::HomeRight:
+        return kVK_ANSI_Keypad7;
     case VirtualKey::LeftArrow:
-    case VirtualKey::LeftArrowRight:
         return kVK_LeftArrow;
+    case VirtualKey::LeftArrowRight:
+        return kVK_ANSI_Keypad4;
     case VirtualKey::UpArrow:
-    case VirtualKey::UpArrowRight:
         return kVK_UpArrow;
+    case VirtualKey::UpArrowRight:
+        return kVK_ANSI_Keypad8;
     case VirtualKey::RightArrow:
-    case VirtualKey::RightArrowRight:
         return kVK_RightArrow;
+    case VirtualKey::RightArrowRight:
+        return kVK_ANSI_Keypad6;
     case VirtualKey::DownArrow:
-    case VirtualKey::DownArrowRight:
         return kVK_DownArrow;
+    case VirtualKey::DownArrowRight:
+        return kVK_ANSI_Keypad2;
     case VirtualKey::Insert:
-    case VirtualKey::InsertRight:
         // The 'insert' key does not exist on Apple keyboards and has no keyCode.
         // The semantics are unclear so just abort and do nothing.
         return unknownKeyCode;
+    case VirtualKey::InsertRight:
+        return kVK_ANSI_Keypad0;
     case VirtualKey::Delete:
-    case VirtualKey::DeleteRight:
         return kVK_ForwardDelete;
+    case VirtualKey::DeleteRight:
+        return kVK_ANSI_KeypadDecimal;
     case VirtualKey::Space:
         return kVK_Space;
     case VirtualKey::Semicolon:
-        return kVK_ANSI_Semicolon;
+        // The WebDriver 'semicolon' key (U+E018) is not the primary keyboard's ';'. It has no
+        // physical equivalent here, so emit no keyCode and let the character supply the DOM 'key'.
+        return unknownKeyCode;
     case VirtualKey::Equals:
-        return kVK_ANSI_Equal;
+        // The WebDriver 'equals' key (U+E019) is the keypad's '=', not the primary keyboard's.
+        return kVK_ANSI_KeypadEquals;
     case VirtualKey::Return:
         return kVK_Return;
     case VirtualKey::NumberPad0:
@@ -601,12 +687,11 @@ static unsigned short keyCodeForVirtualKey(VirtualKey key)
     case VirtualKey::NumberPadSubtract:
         return kVK_ANSI_KeypadMinus;
     case VirtualKey::NumberPadSeparator:
-        // The 'Separator' key is only present on a few international keyboards.
-        // It is usually mapped to the same character as Decimal ('.' or ',').
-        [[fallthrough]];
+        // The 'Separator' key is only present on a few international keyboards. It is distinct
+        // from Decimal: the WebDriver key table expects key ',' and code 'NumpadComma'.
+        return kVK_JIS_KeypadComma;
     case VirtualKey::NumberPadDecimal:
         return kVK_ANSI_KeypadDecimal;
-        // FIXME: this might be locale-dependent. See the above comment.
     case VirtualKey::NumberPadDivide:
         return kVK_ANSI_KeypadDivide;
     case VirtualKey::Function1:
@@ -636,7 +721,7 @@ static unsigned short keyCodeForVirtualKey(VirtualKey key)
     }
 }
 
-static NSEventModifierFlags NODELETE eventModifierFlagsForVirtualKey(VirtualKey key)
+NODELETE static NSEventModifierFlags eventModifierFlagsForVirtualKey(VirtualKey key)
 {
     // Computes the modifiers changed by the virtual key when it is pressed or released.
     // The mapping from keys to modifiers is specified in the documentation for NSEvent.
@@ -672,12 +757,27 @@ static NSEventModifierFlags NODELETE eventModifierFlagsForVirtualKey(VirtualKey 
     case VirtualKey::UpArrow:
     case VirtualKey::RightArrow:
     case VirtualKey::DownArrow:
+        // Real hardware arrow keys set NSEventModifierFlagNumericPad on macOS, but WebCore's
+        // isKeypadEvent() turns that into DOM_KEY_LOCATION_NUMPAD. The primary arrows must report
+        // DOM_KEY_LOCATION_STANDARD, so only the keypad's own navigation keys set the flag below.
+        return NSEventModifierFlagFunction;
+
+    case VirtualKey::PageUpRight:
+    case VirtualKey::PageDownRight:
+    case VirtualKey::EndRight:
+    case VirtualKey::HomeRight:
+    case VirtualKey::LeftArrowRight:
+    case VirtualKey::UpArrowRight:
+    case VirtualKey::RightArrowRight:
+    case VirtualKey::DownArrowRight:
+    case VirtualKey::InsertRight:
+    case VirtualKey::DeleteRight:
         return NSEventModifierFlagNumericPad | NSEventModifierFlagFunction;
 
     case VirtualKey::Delete:
         return NSEventModifierFlagFunction;
 
-    case VirtualKey::Clear:
+    case VirtualKey::Equals:
     case VirtualKey::NumberPad0:
     case VirtualKey::NumberPad1:
     case VirtualKey::NumberPad2:
@@ -801,6 +901,11 @@ void WebAutomationSession::platformSimulateKeyboardInteraction(WebPageProxy& pag
     }
     }
 
+    // Several WebDriver keys have no equivalent on Apple keyboards, so their DOM 'key' and 'code'
+    // cannot be inferred from the key code above. Where the key table states them, attach them to
+    // the events so the web process reports those values instead of the derived ones.
+    setKeyIdentityForVirtualKeyIfNeeded(eventsToBeSent.get(), key);
+
     sendSynthesizedEventsToPage(page, eventsToBeSent.get());
 }
 
@@ -890,6 +995,7 @@ void WebAutomationSession::platformSimulateWheelInteraction(WebPageProxy& page, 
 {
     static constexpr auto scrollWheelCount = 2;
     auto cgScrollEvent = adoptCF(CGEventCreateScrollWheelEvent(nullptr, kCGScrollEventUnitPixel, scrollWheelCount, -delta.height(), -delta.width()));
+    CGEventSetFlags(cgScrollEvent.get(), static_cast<CGEventFlags>(WebEventFactory::toNSEventModifierFlags(kit(WebCore::modifiersForModifierFlags(m_currentModifiers)))));
 
     auto locationInWindow = viewportLocationToWindowLocation(locationInViewport, page);
     RetainPtr window = page.platformWindow();

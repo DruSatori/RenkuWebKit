@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2004, 2006, 2007, 2009 Apple Inc. All rights reserved.
+ * Copyright (C) 2004-2026 Apple Inc. All rights reserved.
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions
@@ -25,30 +25,66 @@
 
 #pragma once
 
-#include "RenderReplaced.h"
+#include <WebCore/RenderBlock.h>
+#include <WebCore/RenderReplaced.h>
+#include <wtf/HashMap.h>
+#include <wtf/WeakRef.h>
 
 namespace WebCore {
 
 class HTMLCanvasElement;
+struct CanvasElementSnapshot;
+
+namespace DisplayList {
+class RecorderImpl;
+}
+
+namespace Paint {
+class ReplacedHitTester;
+}
 
 class RenderHTMLCanvas final : public RenderReplaced {
     WTF_MAKE_TZONE_ALLOCATED(RenderHTMLCanvas);
     WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(RenderHTMLCanvas);
+    friend class Paint::ReplacedHitTester;
 public:
-    RenderHTMLCanvas(HTMLCanvasElement&, Style::ComputedStyle&&);
+    RenderHTMLCanvas(HTMLCanvasElement&, UniqueRef<Style::ComputedStyle>&&);
     virtual ~RenderHTMLCanvas();
 
-    HTMLCanvasElement& NODELETE canvasElement() const;
+    NODELETE HTMLCanvasElement& canvasElement() const;
 
     void canvasSizeChanged();
 
+    RenderBlock* innerRenderer() const { return m_innerRenderer.get(); }
+    NODELETE void setInnerRenderer(RenderBlock*);
+
+    bool hasDrawableContent() const;
+
+    DisplayList::RecorderImpl* canvasDrawableRecorder(RenderBox&, GraphicsContext&, const FloatSize& snapshotSize) const;
+    std::optional<CanvasElementSnapshot> canvasDrawableSnapshot(RenderBox&) const;
+
+    void requestPaintEventIfNeeded(const RenderElement& repaintedRenderer) const;
+
+    std::optional<TransformationMatrix> localToCanvasTransform(const Element&) const;
+
 private:
     void element() const = delete;
+
     bool requiresLayer() const override;
     ASCIILiteral renderName() const override { return "RenderHTMLCanvas"_s; }
+
+    NaturalDimensions zoomedNaturalDimensions() const final;
+
+    bool canHaveChildren() const override;
+
+    void layout() override;
     void paintReplaced(PaintInfo&, const LayoutPoint&) override;
+
     void intrinsicSizeChanged() override { canvasSizeChanged(); }
     void styleDidChange(Style::Difference, const Style::ComputedStyle* oldStyle) override;
+
+    SingleThreadWeakPtr<RenderBlock> m_innerRenderer;
+    mutable HashMap<SingleThreadWeakRef<RenderBox>, Ref<DisplayList::RecorderImpl>> m_canvasDrawableRecorderMap;
 };
 
 } // namespace WebCore

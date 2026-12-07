@@ -29,16 +29,14 @@
 #if ENABLE(GPU_PROCESS)
 
 #include "RemotePipelineLayoutMessages.h"
-#include "WebGPUConvertToBackingContext.h"
 #include <wtf/TZoneMallocInlines.h>
 
 namespace WebKit::WebGPU {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(RemotePipelineLayoutProxy);
 
-RemotePipelineLayoutProxy::RemotePipelineLayoutProxy(RemoteDeviceProxy& parent, ConvertToBackingContext& convertToBackingContext, WebGPUIdentifier identifier)
+RemotePipelineLayoutProxy::RemotePipelineLayoutProxy(RemoteDeviceProxy& parent, WebGPUPipelineLayoutIdentifier identifier)
     : m_backing(identifier)
-    , m_convertToBackingContext(convertToBackingContext)
     , m_parent(parent)
 {
 }
@@ -49,10 +47,16 @@ RemotePipelineLayoutProxy::~RemotePipelineLayoutProxy()
     UNUSED_VARIABLE(sendResult);
 }
 
-void RemotePipelineLayoutProxy::setLabelInternal(const String& label)
+void RemotePipelineLayoutProxy::setLabel(String&& label)
 {
-    auto sendResult = send(Messages::RemotePipelineLayout::SetLabel(label));
+    auto sendResult = send(Messages::RemotePipelineLayout::SetLabel(WTF::move(label)));
     UNUSED_VARIABLE(sendResult);
+}
+
+bool RemotePipelineLayoutProxy::isValid() const
+{
+    // The Web Process cannot know. RemoteGPU::isValid() answers it for tests.
+    RELEASE_ASSERT_NOT_REACHED();
 }
 
 } // namespace WebKit::WebGPU

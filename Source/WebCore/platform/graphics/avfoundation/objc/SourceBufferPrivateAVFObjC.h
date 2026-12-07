@@ -90,15 +90,15 @@ public:
 
     void didProvideContentKeyRequestIdentifierForTrackID(Ref<SharedBuffer>&&, TrackID);
 
-    bool NODELETE hasSelectedVideo() const;
+    NODELETE bool hasSelectedVideo() const;
 
     void videoTrackDidChangeSelected(TrackID, bool selected);
     void audioTrackDidChangeEnabled(TrackID, bool enabled);
 
-    FloatSize NODELETE naturalSize();
+    NODELETE FloatSize naturalSize();
     void flushAndReenqueueVideo();
 
-    bool NODELETE needsVideoLayer() const;
+    NODELETE bool needsVideoLayer() const;
 
 #if (ENABLE(ENCRYPTED_MEDIA) && HAVE(AVCONTENTKEYSESSION)) || ENABLE(LEGACY_ENCRYPTED_MEDIA)
     bool waitingForKey() const final { return m_waitingForKey; }
@@ -108,7 +108,7 @@ public:
     void flush();
 
     using TrackIdentifier = TracksRendererManager::TrackIdentifier;
-    std::optional<TrackIdentifier> NODELETE trackIdentifierFor(TrackID) const;
+    NODELETE std::optional<TrackIdentifier> trackIdentifierFor(TrackID) const;
 
     void setVideoRenderer(bool);
 
@@ -142,7 +142,7 @@ private:
     void notifyClientWhenReadyForMoreSamples(TrackID) final;
     bool canSetMinimumUpcomingPresentationTime(TrackID) const override;
     void setMinimumUpcomingPresentationTime(TrackID, const MediaTime&) override;
-    bool canSwitchToType(const ContentType&) final;
+    bool canSwitchToType(const MIMEType&) final;
 
     void configureParser(SourceBufferParser&);
     bool precheckInitializationSegment(const InitializationSegment&) final;
@@ -156,14 +156,14 @@ private:
     void appendCompleted(bool);
     void destroyRendererTracks();
 
-    bool NODELETE isEnabledVideoTrackID(TrackID) const;
-    bool NODELETE isTextTrack(TrackID) const;
+    NODELETE bool isEnabledVideoTrackID(TrackID) const;
+    NODELETE bool isTextTrack(TrackID) const;
 
-    bool NODELETE hasTrackIdentifierFor(TrackID) const;
+    NODELETE bool hasTrackIdentifierFor(TrackID) const;
     void removeTrackID(TrackID);
 
     RefPtr<MediaPlayerPrivateMediaSourceAVFObjC> player() const;
-    bool NODELETE canEnqueueSample(TrackID, const MediaSampleAVFObjC&);
+    NODELETE bool canEnqueueSample(TrackID, const MediaSampleAVFObjC&);
     bool trackIsBlocked(TrackID) const;
 
 #if ENABLE(ENCRYPTED_MEDIA) && HAVE(AVCONTENTKEYSESSION)
@@ -174,9 +174,13 @@ private:
 
     void maybeUpdateNeedsVideoLayer();
 
+#if (ENABLE(ENCRYPTED_MEDIA) && HAVE(AVCONTENTKEYSESSION)) || ENABLE(LEGACY_ENCRYPTED_MEDIA)
+    void setWaitingForKey(bool);
+#endif
+
     void ensureWeakOnDispatcher(Function<void(SourceBufferPrivateAVFObjC&)>&&);
     void callOnMainThreadWithPlayer(Function<void(MediaPlayerPrivateMediaSourceAVFObjC&)>&&);
-    AudioVideoRenderer& NODELETE renderer() const;
+    NODELETE AudioVideoRenderer& renderer() const;
 
     StdUnorderedMap<TrackID, RefPtr<VideoTrackPrivate>> m_videoTracks WTF_GUARDED_BY_CAPABILITY(m_dispatcher.get());
     StdUnorderedMap<TrackID, RefPtr<AudioTrackPrivate>> m_audioTracks WTF_GUARDED_BY_CAPABILITY(m_dispatcher.get());
@@ -194,7 +198,7 @@ private:
     const MediaSourceConfiguration m_configuration;
 
     std::optional<FloatSize> m_cachedSize WTF_GUARDED_BY_CAPABILITY(m_dispatcher.get());
-    std::atomic<bool> m_waitingForKey { true };
+    std::atomic<bool> m_waitingForKey { false };
     std::optional<TrackID> m_enabledVideoTrackID WTF_GUARDED_BY_CAPABILITY(m_dispatcher.get());
     std::optional<TrackID> m_protectedTrackID WTF_GUARDED_BY_CAPABILITY(m_dispatcher.get());
     RefPtr<AudioVideoRenderer> m_renderer WTF_GUARDED_BY_CAPABILITY(m_dispatcher.get()); // Never null except when detached.

@@ -35,7 +35,7 @@ OBJC_CLASS WKSLinearMediaPlayer;
 OBJC_CLASS WKSPlayableViewControllerHost;
 
 namespace WebCore {
-class PlaybackSessionInterfaceIOS;
+class PlaybackSessionInterfaceCocoa;
 }
 
 namespace WebKit {
@@ -44,16 +44,16 @@ class VideoPresentationInterfaceLMK final : public WebCore::VideoPresentationInt
     WTF_MAKE_TZONE_ALLOCATED(VideoPresentationInterfaceLMK);
     WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(VideoPresentationInterfaceLMK);
 public:
-    static Ref<VideoPresentationInterfaceLMK> create(WebCore::PlaybackSessionInterfaceIOS&);
+    static Ref<VideoPresentationInterfaceLMK> create(WebCore::PlaybackSessionInterfaceCocoa&);
 #if !RELEASE_LOG_DISABLED
-    ASCIILiteral logClassName() const { return "VideoPresentationInterfaceLMK"_s; };
+    ASCIILiteral logClassName() const final { return "VideoPresentationInterfaceLMK"_s; };
 #endif
     ~VideoPresentationInterfaceLMK();
 
     void captionsLayerBoundsChanged(const WebCore::FloatRect&);
 
 private:
-    VideoPresentationInterfaceLMK(WebCore::PlaybackSessionInterfaceIOS&);
+    VideoPresentationInterfaceLMK(WebCore::PlaybackSessionInterfaceCocoa&);
 
     bool pictureInPictureWasStartedWhenEnteringBackground() const final { return false; }
     bool mayAutomaticallyShowVideoPictureInPicture() const final { return false; }
@@ -82,9 +82,10 @@ private:
     AVPlayerViewController *avPlayerViewController() const final { return nullptr; }
     CALayer *captionsLayer() final;
     void setupCaptionsLayer(CALayer *parent, const WebCore::FloatSize&) final;
+    bool captionsLayerIsLaidOutExternally() const final { return true; }
     WKSPlayableViewControllerHost *playableViewController() final;
     void setSpatialImmersive(bool) final;
-    void swapFullscreenModesWith(VideoPresentationInterfaceIOS&) final;
+    void swapFullscreenModesWith(WebCore::VideoPresentationInterfaceCocoa&) final;
 
     WKSLinearMediaPlayer *linearMediaPlayer() const;
     void ensurePlayableViewController();

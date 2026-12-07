@@ -101,7 +101,7 @@ public:
     }
 
 #if ENABLE(MAC_GESTURE_EVENTS)
-    static PlatformWheelEvent createFromGesture(const PlatformGestureEvent&, double deltaY);
+    static PlatformWheelEvent createFromGesture(const PlatformGestureEvent&, double deltaY, std::optional<double> wheelTicksYOverride = std::nullopt);
 #endif
 
     PlatformWheelEvent copySwappingDirection() const
@@ -128,8 +128,21 @@ public:
         return copy;
     }
 
-    const IntPoint& position() const { return m_position; } // PlatformWindow coordinates.
-    const IntPoint& globalPosition() const { return m_globalPosition; } // Screen coordinates.
+    // Converts the deltas from view pixels to content pixels, including the unaccelerated ones rubber-banding uses.
+    PlatformWheelEvent copyScalingDeltas(float scale) const
+    {
+        PlatformWheelEvent copy = *this;
+        copy.m_deltaX /= scale;
+        copy.m_deltaY /= scale;
+#if PLATFORM(COCOA)
+        copy.m_unacceleratedScrollingDeltaX /= scale;
+        copy.m_unacceleratedScrollingDeltaY /= scale;
+#endif
+        return copy;
+    }
+
+    const IntPoint& position() const LIFETIME_BOUND { return m_position; } // PlatformWindow coordinates.
+    const IntPoint& globalPosition() const LIFETIME_BOUND { return m_globalPosition; } // Screen coordinates.
 
     float deltaX() const { return m_deltaX; }
     float deltaY() const { return m_deltaY; }
@@ -192,7 +205,7 @@ protected:
     PlatformWheelEventGranularity m_granularity { PlatformWheelEventGranularity::ScrollByPixelWheelEvent };
     bool m_directionInvertedFromDevice { false };
     bool m_hasPreciseScrollingDeltas { false };
-    MouseEventInputSource m_inputSource { MouseEventInputSource::UserDriven };
+    MouseEventInputSource m_inputSource { MouseEventInputSource::Default };
 
     IntPoint m_position;
     IntPoint m_globalPosition;

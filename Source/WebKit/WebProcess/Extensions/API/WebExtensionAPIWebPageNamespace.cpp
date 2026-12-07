@@ -52,7 +52,7 @@ bool WebExtensionAPIWebPageNamespace::isPropertyAllowed(const ASCIILiteral& name
 }
 
 #if PLATFORM(COCOA)
-WebExtensionAPIWebPageRuntime& WebExtensionAPIWebPageNamespace::runtime() const
+WebExtensionAPIWebPageRuntime& WebExtensionAPIWebPageNamespace::runtime() LIFETIME_BOUND
 {
     // Documentation: https://developer.mozilla.org/docs/Mozilla/Add-ons/WebExtensions/API/runtime
 
@@ -65,12 +65,12 @@ WebExtensionAPIWebPageRuntime& WebExtensionAPIWebPageNamespace::runtime() const
 }
 #endif
 
-WebExtensionAPITest& WebExtensionAPIWebPageNamespace::test()
+WebExtensionAPITest& WebExtensionAPIWebPageNamespace::test() LIFETIME_BOUND
 {
     // Documentation: None (Testing Only)
 
     if (!m_test)
-        m_test = WebExtensionAPITest::create(*this);
+        lazyInitialize(m_test, WebExtensionAPITest::create(*this));
 
     return *m_test;
 }

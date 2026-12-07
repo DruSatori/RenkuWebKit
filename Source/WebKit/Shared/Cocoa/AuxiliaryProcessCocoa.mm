@@ -37,6 +37,7 @@
 #import <algorithm>
 #import <mach/task.h>
 #import <objc/runtime.h>
+#import <pal/cocoa/SPIConstants.h>
 #import <pal/spi/cg/CoreGraphicsSPI.h>
 #import <pal/spi/cocoa/NSKeyedUnarchiverSPI.h>
 #import <pal/spi/cocoa/NotifySPI.h>
@@ -53,6 +54,7 @@
 #import <wtf/cocoa/RuntimeApplicationChecksCocoa.h>
 #import <wtf/cocoa/SoftLinking.h>
 #import <wtf/cocoa/SpanCocoa.h>
+#import <wtf/cocoa/TypeCastsCocoa.h>
 #import <wtf/darwin/DispatchExtras.h>
 #import <wtf/text/MakeString.h>
 
@@ -112,7 +114,7 @@ static void prewarmLogs()
     } };
 
     for (auto& log : logs) {
-        OSObjectPtr logHandle = adoptOSObject(os_log_create(log.first, log.second));
+        SUPPRESS_RETAINPTR_CTOR_ADOPT OSObjectPtr logHandle = adoptOSObject(os_log_create(log.first, log.second));
         bool enabled = os_log_type_enabled(logHandle.get(), OS_LOG_TYPE_ERROR);
         UNUSED_PARAM(enabled);
     }
@@ -167,7 +169,7 @@ static void registerLogClient(bool isDebugLoggingEnabled, std::unique_ptr<LogCli
             auto logString = spanConstCast<char>(unsafeSpan(messageString.get()));
             if (logString.size() >= logStringMaxSize)
                 logString = logString.first(logStringMaxSize - 1);
-            WebCore::logClient()->log(byteCast<uint8_t>(logChannel), byteCast<uint8_t>(logCategory), byteCast<uint8_t>(logString), type);
+            WebCore::logClient()->log(byteCast<char8_t>(logChannel), byteCast<char8_t>(logCategory), byteCast<char8_t>(logString), type);
         }
     }).get());
 
@@ -222,7 +224,7 @@ static void initializeTimerCoalescingPolicy()
 static void disableDowngradeToLayoutManager()
 {
     RetainPtr existingArguments = [[NSUserDefaults standardUserDefaults] volatileDomainForName:NSArgumentDomain];
-    RetainPtr newArguments = adoptNS([existingArguments mutableCopy]);
+    RetainPtr newArguments = checked_objc_cast<NSMutableDictionary>(adoptNS([existingArguments mutableCopy]));
     [newArguments setValue:@NO forKey:@"NSTextViewAllowsDowngradeToLayoutManager"];
     [[NSUserDefaults standardUserDefaults] setVolatileDomain:newArguments.get() forName:NSArgumentDomain];
 }
@@ -264,7 +266,7 @@ void AuxiliaryProcess::platformInitialize(const AuxiliaryProcessInitializationPa
 void AuxiliaryProcess::didReceiveInvalidMessage(IPC::Connection&, IPC::MessageName messageName, const Vector<uint32_t>& indicesOfObjectsFailingDecoding)
 {
     auto errorMessage = makeString("Received invalid message: '"_s, description(messageName), "' ("_s, messageName, ')');
-    logAndSetCrashLogMessage(errorMessage.utf8().data());
+    logAndSetCrashLogMessage(makeUTF8CString(errorMessage));
 
     ASSERT(indicesOfObjectsFailingDecoding.size() <= 6);
     auto index = [&](size_t i) -> int32_t {
@@ -408,7 +410,7 @@ void AuxiliaryProcess::handleAXPreferenceChange(const String& domain, const Stri
         return;
 #endif
 
-    if (domain == String(kAXSAccessibilityPreferenceDomain)) {
+    if (domain == String(PAL::kAXSAccessibilityPreferenceDomain)) {
 #if HAVE(UPDATE_WEB_ACCESSIBILITY_SETTINGS) && ENABLE(CFPREFS_DIRECT_MODE)
         if (WebKit::canLoad_libAccessibility__AXSUpdateWebAccessibilitySettings())
             WebKit::softLink_libAccessibility__AXSUpdateWebAccessibilitySettings();

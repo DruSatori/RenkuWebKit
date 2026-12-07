@@ -28,7 +28,6 @@
 
 #include "pas_aligned_allocation_result.h"
 #include "pas_alignment.h"
-#include "pas_allocation_mode.h"
 #include "pas_allocation_result.h"
 #include "pas_bitfit_page_config.h"
 #include "pas_bitvector.h"
@@ -41,7 +40,7 @@
 #include "pas_heap_ref.h"
 #include "pas_large_map_variant.h"
 #include "pas_heap_ref_kind.h"
-#include "pas_page_flags.h"
+#include "pas_memory_flavor.h"
 #include "pas_segregated_heap_lookup_kind.h"
 #include "pas_segregated_page_config.h"
 #include "pas_size_lookup_mode.h"
@@ -79,19 +78,17 @@ typedef void* (*pas_heap_config_prepare_to_enumerate)(pas_enumerator* enumerator
 typedef pas_allocation_result
 (*pas_heap_config_specialized_local_allocator_try_allocate_small_segregated_slow)(
     pas_local_allocator* allocator,
-    pas_allocation_mode allocation_mode,
     pas_allocator_counts* counts,
     pas_allocation_result_filter result_filter);
 typedef pas_allocation_result
 (*pas_heap_config_specialized_local_allocator_try_allocate_medium_segregated_with_free_bits)(
-    pas_local_allocator* allocator, pas_allocation_mode allocation_mode);
+    pas_local_allocator* allocator);
 typedef pas_allocation_result (*pas_heap_config_specialized_local_allocator_try_allocate_inline_cases)(
-    pas_local_allocator* allocator, pas_allocation_mode allocation_mode);
+    pas_local_allocator* allocator);
 typedef pas_allocation_result (*pas_heap_config_specialized_local_allocator_try_allocate_slow)(
     pas_local_allocator* allocator,
     size_t size,
     size_t alignment,
-    pas_allocation_mode allocation_mode,
     pas_allocator_counts* counts,
     pas_allocation_result_filter result_filter);
 typedef pas_allocation_result (*pas_heap_config_specialized_try_allocate_common_impl_slow)(
@@ -99,7 +96,6 @@ typedef pas_allocation_result (*pas_heap_config_specialized_try_allocate_common_
     pas_heap_ref_kind heap_ref_kind,
     size_t size,
     size_t alignment,
-    pas_allocation_mode allocation_mode,
     pas_heap_runtime_config* runtime_config,
     pas_allocator_counts* allocator_counts,
     pas_size_lookup_mode size_lookup_mode);
@@ -165,10 +161,10 @@ struct pas_heap_config {
     bool aligned_allocator_talks_to_sharing_pool;
     pas_deallocator deallocator;
 
-    /* Properties of memory managed by this heap (executability, whether libpas may mprotect it, etc.).
-       Carried by pas_virtual_range, pas_large_virtual_range, pas_commit_span, and pas_large_sharing_node
-       for adjacent ranges to be coalesced, the page_flags must match. */
-    pas_page_flags page_flags;
+    /* The flavor of all memory managed by this heap: how libpas maps it, and what libpas may do with it
+       (remap, mprotect, etc.). Carried by pas_virtual_range, pas_large_virtual_range, pas_commit_span, and
+       pas_large_sharing_node; ranges of different flavors are never coalesced. */
+    pas_memory_flavor memory_flavor;
 
     /* This points to things that are necessary for enumeration that are specific to the heap config. */
     void* root_data;
@@ -194,6 +190,14 @@ struct pas_heap_config {
     pas_large_map_variant large_map_variant;
 };
 
+/* Allocations from a heap may be MTE-tagged only if its memory has MTE tag storage. This is also used to
+   decide, when allocating through the system heap, whether we may receive MTE-tagged memory or must
+   request canonical (zero-tagged) memory. */
+static PAS_ALWAYS_INLINE bool pas_heap_config_allows_mte_tagging(pas_heap_config config)
+{
+    return pas_memory_flavor_needs_mte_tag_storage(config.memory_flavor);
+}
+
 /*
  * This is called on every heap_config at activation time,
  * always after activate_callback is called (if present).
@@ -205,11 +209,18 @@ pas_heap_config_assert_global_invariants(pas_heap_config config)
 {
     pas_heap_lock_assert_held();
 
+    PAS_ASSERT(!pas_memory_flavor_client_owns_permissions(config.memory_flavor) || !config.delegate_large_user_allocations);
+
     /*
-     * Heaps that want special attributes on their memory cannot
-     * be delegated to the system allocator.
+     * Objects can only be MTE-tagged if the heap's memory has tag storage.
      */
-    PAS_ASSERT(!pas_page_flags_client_owns_permissions(config.page_flags) || !config.delegate_large_user_allocations);
+    if (!pas_heap_config_allows_mte_tagging(config)) {
+        PAS_ASSERT(!config.small_segregated_config.base.allow_mte_tagging);
+        PAS_ASSERT(!config.medium_segregated_config.base.allow_mte_tagging);
+        PAS_ASSERT(!config.small_bitfit_config.base.allow_mte_tagging);
+        PAS_ASSERT(!config.medium_bitfit_config.base.allow_mte_tagging);
+        PAS_ASSERT(!config.marge_bitfit_config.base.allow_mte_tagging);
+    }
 }
 
 #define PAS_HEAP_CONFIG_SPECIALIZATIONS(lower_case_heap_config_name) \
@@ -229,23 +240,19 @@ pas_heap_config_assert_global_invariants(pas_heap_config config)
 #define PAS_HEAP_CONFIG_SPECIALIZATION_DECLARATIONS(lower_case_heap_config_name) \
     PAS_API pas_allocation_result \
     lower_case_heap_config_name ## _specialized_local_allocator_try_allocate_small_segregated_slow( \
-        pas_local_allocator* allocator, \
-        pas_allocation_mode allocation_mode, pas_allocator_counts* count, \
+        pas_local_allocator* allocator, pas_allocator_counts* count, \
         pas_allocation_result_filter result_filter); \
     PAS_API pas_allocation_result \
     lower_case_heap_config_name ## _specialized_local_allocator_try_allocate_medium_segregated_with_free_bits( \
-        pas_local_allocator* allocator, \
-        pas_allocation_mode allocation_mode); \
+        pas_local_allocator* allocator); \
     PAS_API pas_allocation_result \
     lower_case_heap_config_name ## _specialized_local_allocator_try_allocate_inline_cases( \
-        pas_local_allocator* allocator, \
-        pas_allocation_mode allocation_mode); \
+        pas_local_allocator* allocator); \
     PAS_API pas_allocation_result \
     lower_case_heap_config_name ## _specialized_local_allocator_try_allocate_slow( \
         pas_local_allocator* allocator, \
         size_t size, \
         size_t alignment, \
-        pas_allocation_mode allocation_mode, \
         pas_allocator_counts* counts, \
         pas_allocation_result_filter result_filter); \
     PAS_API pas_allocation_result \
@@ -254,7 +261,6 @@ pas_heap_config_assert_global_invariants(pas_heap_config config)
         pas_heap_ref_kind heap_ref_kind, \
         size_t size, \
         size_t alignment, \
-        pas_allocation_mode allocation_mode, \
         pas_heap_runtime_config* runtime_config, \
         pas_allocator_counts* allocator_counts, \
         pas_size_lookup_mode size_lookup_mode); \
@@ -336,6 +342,12 @@ static PAS_ALWAYS_INLINE size_t pas_heap_config_segregated_heap_min_align_shift(
         result = PAS_MIN(result, config.small_bitfit_config.base.min_align_shift);
     if (config.small_segregated_config.base.is_enabled)
         result = PAS_MIN(result, config.small_segregated_config.base.min_align_shift);
+    if (config.medium_segregated_config.base.is_enabled)
+        result = PAS_MIN(result, config.medium_segregated_config.base.min_align_shift);
+    if (config.medium_bitfit_config.base.is_enabled)
+        result = PAS_MIN(result, config.medium_bitfit_config.base.min_align_shift);
+    if (config.marge_bitfit_config.base.is_enabled)
+        result = PAS_MIN(result, config.marge_bitfit_config.base.min_align_shift);
     PAS_ASSERT(result != SIZE_MAX);
     return result;
 }

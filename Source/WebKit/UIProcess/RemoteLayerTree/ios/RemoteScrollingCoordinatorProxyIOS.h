@@ -31,6 +31,7 @@
 #include <wtf/TZoneMalloc.h>
 
 #if ENABLE(THREADED_ANIMATIONS)
+#import "RemoteAnimationVisibility.h"
 #import "RemoteMonotonicTimelineRegistry.h"
 #endif
 
@@ -48,11 +49,14 @@ class RemoteLayerTreeNode;
 
 class RemoteScrollingCoordinatorProxyIOS final : public RemoteScrollingCoordinatorProxy {
     WTF_MAKE_TZONE_ALLOCATED(RemoteScrollingCoordinatorProxyIOS);
-    WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(RemoteScrollingCoordinatorProxyIOS);
 public:
     explicit RemoteScrollingCoordinatorProxyIOS(WebPageProxy&);
 
     UIScrollView *scrollViewForScrollingNodeID(std::optional<WebCore::ScrollingNodeID>) const;
+
+#if ENABLE(GAZE_GLOW_FOR_INTERACTION_REGIONS)
+    Vector<RetainPtr<UIScrollView>> scrollViewsHidingInteractionRegions() const;
+#endif
 
     OptionSet<WebCore::TouchAction> activeTouchActionsForTouchIdentifier(unsigned touchIdentifier) const;
     void setTouchActionsForTouchIdentifier(OptionSet<WebCore::TouchAction>, unsigned);
@@ -76,11 +80,18 @@ public:
     void animationsWereAddedToNode(RemoteLayerTreeNode&) override WTF_IGNORES_THREAD_SAFETY_ANALYSIS;
     void animationsWereRemovedFromNode(RemoteLayerTreeNode&) override;
     void updateTimelinesRegistration(WebCore::ProcessIdentifier, const WebCore::AcceleratedTimelinesUpdate&, MonotonicTime) override;
+    void removeTimelines(WebCore::ProcessIdentifier) override;
     RefPtr<const RemoteAnimationTimeline> timeline(const TimelineID&) const override;
     HashSet<Ref<RemoteProgressBasedTimeline>> timelinesForScrollingNodeIDForTesting(WebCore::ScrollingNodeID) const override;
+    HashSet<Ref<RemoteMonotonicTimeline>> monotonicTimelinesForProcessForTesting(WebCore::ProcessIdentifier) const override;
     void progressBasedTimelinesWereUpdatedForNode(const WebCore::ScrollingTreeScrollingNode&) override;
     bool hasHighImpactMonotonicAnimations() const override;
+    bool hasVisibleMonotonicAnimations() const override;
+    void setAnimatedContentVisibilityNeedsUpdate() override { m_animationVisibility.setNeedsUpdate(); }
+    void updateAnimatedContentVisibilityIfNeeded() override;
 #endif
+
+    void viewportChangedViaDelegatedScrolling(const WebCore::FloatPoint& scrollPosition, const WebCore::FloatRect& layoutViewport, double scale, WebCore::DeferViewportConstrainedLayerRepositioning = WebCore::DeferViewportConstrainedLayerRepositioning::No) override;
 
     void displayDidRefresh(WebCore::PlatformDisplayID) override;
 
@@ -115,7 +126,8 @@ private:
 #if ENABLE(THREADED_ANIMATIONS)
     void updateTimeDependentAnimationStacks();
     void updateAnimationStacksDependentOnScrollingNode(const WebCore::ScrollingTreeScrollingNode&);
-    void updateAnimationStacks(NOESCAPE const Function<bool(const RemoteAnimationStack&)>&);
+    void updateAnimationStacks(NOESCAPE const Function<bool(WebCore::PlatformLayerIdentifier, const RemoteAnimationStack&)>&);
+    void animatedContentGeometryMayHaveChanged();
 #endif
 
     HashMap<unsigned, OptionSet<WebCore::TouchAction>> m_touchActionsByTouchIdentifier;
@@ -136,6 +148,7 @@ private:
 
 #if ENABLE(THREADED_ANIMATIONS)
     HashSet<WebCore::PlatformLayerIdentifier> m_animatedNodeLayerIDs;
+    RemoteAnimationVisibility m_animationVisibility;
     std::unique_ptr<RemoteMonotonicTimelineRegistry> m_monotonicTimelineRegistry;
 #endif
 };

@@ -29,8 +29,7 @@
 #include "CSSPrimitiveNumericTypes+ComputedStyleDependencies.h"
 #include "CSSPrimitiveNumericTypes+Serialization.h"
 
-namespace WebCore {
-namespace CSS {
+namespace WebCore::CSS {
 
 void Serialize<Ray>::operator()(StringBuilder& builder, const SerializationContext& context, const Ray& value)
 {
@@ -50,10 +49,9 @@ void Serialize<Ray>::operator()(StringBuilder& builder, const SerializationConte
     }
 
     if (value.position) {
-        builder.append(' ', nameLiteralForSerialization(CSSValueAt), ' ');
+        builder.append(' ', nameLiteralForSerialization(CSSValueID::At), ' ');
         serializationForCSS(builder, context, *value.position);
     }
 }
 
-} // namespace CSS
-} // namespace WebCore
+} // namespace WebCore::CSS

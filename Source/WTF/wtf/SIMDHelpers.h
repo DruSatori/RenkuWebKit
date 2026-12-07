@@ -115,10 +115,17 @@ constexpr simde_uint64x2_t splat64(uint64_t code)
     return simde_uint64x2_t { code, code };
 }
 
+constexpr simde_float64x2_t splatDouble(double value)
+{
+    return simde_float64x2_t { value, value };
+}
+
 template<typename LaneType>
 ALWAYS_INLINE constexpr decltype(auto) splat(LaneType lane)
 {
-    if constexpr (sizeof(LaneType) == sizeof(uint8_t))
+    if constexpr (std::is_same_v<LaneType, double>)
+        return splatDouble(lane);
+    else if constexpr (sizeof(LaneType) == sizeof(uint8_t))
         return splat8(static_cast<uint8_t>(lane));
     else if constexpr (sizeof(LaneType) == sizeof(uint16_t))
         return splat16(static_cast<uint16_t>(lane));
@@ -218,6 +225,11 @@ ALWAYS_INLINE void store4x(simde_uint32x4x4_t value, uint32_t* ptr)
 ALWAYS_INLINE void store4x(simde_uint64x2x4_t value, uint64_t* ptr)
 {
     return simde_vst4q_u64(ptr, value);
+}
+
+ALWAYS_INLINE uint64_t loadAndSaturateNarrowToU64(const uint16_t* ptr)
+{
+    return simde_vget_lane_u64(simde_vreinterpret_u64_u8(simde_vqmovn_u16(load(ptr))), 0);
 }
 
 ALWAYS_INLINE uint16_t sum(simde_uint8x16_t value)
@@ -432,6 +444,37 @@ ALWAYS_INLINE bool isNonZero(simde_uint64x2_t accumulated)
     return simde_vmaxvq_u32(simde_vreinterpretq_u32_u64(accumulated));
 #endif
 }
+
+// Packs a vector whose lanes are all ones or all zeros into a scalar, lowest lane first, with every
+// lane contributing bitsPerLaneInMask<LaneType> equal bits.
+#if CPU(X86_64)
+template<typename LaneType>
+inline constexpr unsigned bitsPerLaneInMask = sizeof(LaneType);
+
+ALWAYS_INLINE uint64_t laneMask(simde_uint8x16_t lanes)
+{
+    return static_cast<uint16_t>(simde_mm_movemask_epi8(simde_uint8x16_to_m128i(lanes)));
+}
+
+ALWAYS_INLINE uint64_t laneMask(simde_uint16x8_t lanes)
+{
+    return static_cast<uint16_t>(simde_mm_movemask_epi8(simde_uint16x8_to_m128i(lanes)));
+}
+#else
+template<typename LaneType>
+inline constexpr unsigned bitsPerLaneInMask = 4 * sizeof(LaneType);
+
+// Narrowing each 16-bit half with a right shift by 4 keeps 4 bits of every byte.
+ALWAYS_INLINE uint64_t laneMask(simde_uint8x16_t lanes)
+{
+    return simde_vget_lane_u64(simde_vreinterpret_u64_u8(simde_vshrn_n_u16(simde_vreinterpretq_u16_u8(lanes), 4)), 0);
+}
+
+ALWAYS_INLINE uint64_t laneMask(simde_uint16x8_t lanes)
+{
+    return simde_vget_lane_u64(simde_vreinterpret_u64_u8(simde_vshrn_n_u16(lanes, 4)), 0);
+}
+#endif
 
 ALWAYS_INLINE std::optional<uint8_t> findFirstNonZeroIndex(simde_uint8x16_t value)
 {
@@ -702,7 +745,7 @@ ALWAYS_INLINE simde_uint64x2_t greaterThanOrEqual(simde_uint64x2_t lhs, simde_ui
 }
 
 template<typename CharacterType, size_t threshold = SIMD::stride<CharacterType>>
-ALWAYS_INLINE const CharacterType* find(std::span<const CharacterType> span, const auto& vectorMatch, const auto& scalarMatch)
+ALWAYS_INLINE const CharacterType* find(std::span<const CharacterType> span, NOESCAPE const auto& vectorMatch, NOESCAPE const auto& scalarMatch)
 {
     constexpr size_t stride = SIMD::stride<CharacterType>;
     using UnsignedType = SameSizeUnsignedInteger<CharacterType>;
@@ -730,7 +773,7 @@ ALWAYS_INLINE const CharacterType* find(std::span<const CharacterType> span, con
 }
 
 template<typename CharacterType, size_t threshold = SIMD::stride<CharacterType>>
-ALWAYS_INLINE const CharacterType* reverseFind(std::span<const CharacterType> span, const auto& vectorMatch, const auto& scalarMatch)
+ALWAYS_INLINE const CharacterType* reverseFind(std::span<const CharacterType> span, NOESCAPE const auto& vectorMatch, NOESCAPE const auto& scalarMatch)
 {
     constexpr size_t stride = SIMD::stride<CharacterType>;
     using UnsignedType = SameSizeUnsignedInteger<CharacterType>;
@@ -763,7 +806,7 @@ ALWAYS_INLINE const CharacterType* reverseFind(std::span<const CharacterType> sp
 
 template<typename CharacterType, size_t threshold = SIMD::stride<CharacterType> * 2>
 requires(sizeof(CharacterType) == 2)
-ALWAYS_INLINE const CharacterType* findInterleaved(std::span<const CharacterType> span, const auto& vectorMatch, const auto& scalarMatch)
+ALWAYS_INLINE const CharacterType* findInterleaved(std::span<const CharacterType> span, NOESCAPE const auto& vectorMatch, NOESCAPE const auto& scalarMatch)
 {
     constexpr size_t stride = SIMD::stride<CharacterType> * 2;
     static_assert(threshold >= stride);
@@ -790,7 +833,7 @@ ALWAYS_INLINE const CharacterType* findInterleaved(std::span<const CharacterType
 }
 
 template<typename CharacterType, size_t threshold = SIMD::stride<CharacterType>>
-ALWAYS_INLINE size_t count(std::span<const CharacterType> span, const auto& vectorMatch, const auto& scalarMatch)
+ALWAYS_INLINE size_t count(std::span<const CharacterType> span, NOESCAPE const auto& vectorMatch, NOESCAPE const auto& scalarMatch)
 {
     constexpr size_t stride = SIMD::stride<CharacterType>;
     constexpr size_t bulkLoadCount = 4;
@@ -800,12 +843,22 @@ ALWAYS_INLINE size_t count(std::span<const CharacterType> span, const auto& vect
     const auto* end = std::to_address(span.end());
     size_t result = 0;
 
+    // Counting does not depend on the order of elements. So we do not need to de-interleave them as load4x does,
+    // which is very slow on x86_64 since simde emulates vld4 with scalar code.
+    auto load4xUnordered = [](const UnsignedType* ptr) ALWAYS_INLINE_LAMBDA {
+#if CPU(X86_64)
+        return decltype(SIMD::load4x(ptr)) { { SIMD::load(ptr), SIMD::load(ptr + stride), SIMD::load(ptr + 2 * stride), SIMD::load(ptr + 3 * stride) } };
+#else
+        return SIMD::load4x(ptr);
+#endif
+    };
+
     // Per max * 4 * stride iteration (If CharacterType is uint8_t, it is 16320 (255 * 64)).
     // We need to limit the each iteration up to std::numeric_limits<UnsignedType>::max() because count vector's lane will overflow.
     for (; cursor + (bulkLoadCount * stride * std::numeric_limits<UnsignedType>::max()) <= end;) {
         std::array<VectorType<UnsignedType>, bulkLoadCount> counts { };
         for (size_t iteration = 0; iteration < std::numeric_limits<UnsignedType>::max(); ++iteration) {
-            auto vectorx4 = SIMD::load4x(std::bit_cast<const UnsignedType*>(cursor));
+            auto vectorx4 = load4xUnordered(std::bit_cast<const UnsignedType*>(cursor));
             for (size_t i = 0; i < bulkLoadCount; ++i)
                 counts[i] = SIMD::sub(counts[i], vectorMatch(vectorx4.val[i]));
             cursor += (bulkLoadCount * stride);
@@ -820,7 +873,7 @@ ALWAYS_INLINE size_t count(std::span<const CharacterType> span, const auto& vect
     {
         std::array<VectorType<UnsignedType>, bulkLoadCount> counts { };
         for (; cursor + (bulkLoadCount * stride) <= end; cursor += (bulkLoadCount * stride)) {
-            auto vectorx4 = SIMD::load4x(std::bit_cast<const UnsignedType*>(cursor));
+            auto vectorx4 = load4xUnordered(std::bit_cast<const UnsignedType*>(cursor));
             for (size_t i = 0; i < bulkLoadCount; ++i)
                 counts[i] = SIMD::sub(counts[i], vectorMatch(vectorx4.val[i]));
         }

@@ -127,17 +127,29 @@ struct ScopeLabelInfo {
     bool isLoop;
 };
 
-ALWAYS_INLINE static bool isArguments(const VM& vm, const Identifier* ident)
+ALWAYS_INLINE static bool isArguments(UniquedStringImpl* ident)
 {
-    return vm.propertyNames->arguments == *ident;
+    return Identifiers::argumentsAtom().impl() == ident;
 }
-ALWAYS_INLINE static bool isEval(const VM& vm, const Identifier* ident)
+ALWAYS_INLINE static bool isEval(UniquedStringImpl* ident)
 {
-    return vm.propertyNames->eval == *ident;
+    return Identifiers::evalAtom().impl() == ident;
 }
-ALWAYS_INLINE static bool isEvalOrArgumentsIdentifier(const VM& vm, const Identifier* ident)
+ALWAYS_INLINE static bool isEvalOrArgumentsIdentifier(UniquedStringImpl* ident)
 {
-    return isEval(vm, ident) || isArguments(vm, ident);
+    return isEval(ident) || isArguments(ident);
+}
+ALWAYS_INLINE static bool isStrictModeReservedWord(UniquedStringImpl* ident)
+{
+    return Identifiers::implementsAtom().impl() == ident
+        || Identifiers::interfaceAtom().impl() == ident
+        || Identifiers::letAtom().impl() == ident
+        || Identifiers::packageAtom().impl() == ident
+        || Identifiers::privateAtom().impl() == ident
+        || Identifiers::protectedAtom().impl() == ident
+        || Identifiers::publicAtom().impl() == ident
+        || Identifiers::staticAtom().impl() == ident
+        || Identifiers::yieldAtom().impl() == ident;
 }
 ALWAYS_INLINE static bool isIdentifierOrKeyword(const JSToken& token)
 {
@@ -155,9 +167,8 @@ struct Scope {
     WTF_MAKE_NONCOPYABLE(Scope);
 
 public:
-    Scope(const VM& vm, Scope* containingScope, ImplementationVisibility implementationVisibility, LexicallyScopedFeatures lexicallyScopedFeatures, bool isFunction, bool isGeneratorFunction, bool isArrowFunction, bool isAsyncFunction, bool isStaticBlock)
-        : m_vm(vm)
-        , m_containingScope(containingScope)
+    Scope(Scope* containingScope, ImplementationVisibility implementationVisibility, LexicallyScopedFeatures lexicallyScopedFeatures, bool isFunction, bool isGeneratorFunction, bool isArrowFunction, bool isAsyncFunction, bool isStaticBlock)
+        : m_containingScope(containingScope)
         , m_isFunction(isFunction)
         , m_isGeneratorFunction(isGeneratorFunction)
         , m_isArrowFunction(isArrowFunction)
@@ -183,17 +194,18 @@ public:
 
     void startSwitch() { m_switchDepth++; }
     void endSwitch() { m_switchDepth--; }
+    bool isSwitchBlockScope() const { return !!m_switchDepth; }
     void startLoop() { m_loopDepth++; }
     void endLoop() { ASSERT(m_loopDepth); m_loopDepth--; }
     bool inLoop() { return !!m_loopDepth; }
     bool breakIsValid() { return m_loopDepth || m_switchDepth; }
     bool continueIsValid() { return m_loopDepth; }
 
-    void pushLabel(const Identifier* label, bool isLoop)
+    void pushLabel(UniquedStringImpl* label, bool isLoop)
     {
         if (!m_labels)
             m_labels = makeUnique<LabelStack>();
-        m_labels->append(ScopeLabelInfo { label->impl(), isLoop });
+        m_labels->append(ScopeLabelInfo { label, isLoop });
     }
 
     void popLabel()
@@ -203,12 +215,12 @@ public:
         m_labels->removeLast();
     }
 
-    ScopeLabelInfo* getLabel(const Identifier* label)
+    ScopeLabelInfo* getLabel(UniquedStringImpl* label)
     {
         if (!m_labels)
             return nullptr;
         for (int i = m_labels->size(); i > 0; i--) {
-            if (m_labels->at(i - 1).uid == label->impl())
+            if (m_labels->at(i - 1).uid == label)
                 return &m_labels->at(i - 1);
         }
         return nullptr;
@@ -331,7 +343,7 @@ public:
     bool usesEval() const { return m_usesEval; }
     bool usesImportMeta() const { return m_usesImportMeta; }
 
-    const UncheckedKeyHashSet<UniquedStringImpl*>& closedVariableCandidates() const LIFETIME_BOUND { return m_closedVariableCandidates; }
+    const HashSet<UniquedStringImpl*>& closedVariableCandidates() const LIFETIME_BOUND { return m_closedVariableCandidates; }
     VariableEnvironment& declaredVariables() LIFETIME_BOUND { return m_declaredVariables; }
     VariableEnvironment& lexicalVariables() LIFETIME_BOUND { return m_lexicalVariables; }
     void finalizeLexicalEnvironment()
@@ -365,65 +377,65 @@ public:
         }
     }
 
-    DeclarationResultMask declareCallee(const Identifier* ident)
+    DeclarationResultMask declareCallee(UniquedStringImpl* ident)
     {
-        auto addResult = m_declaredVariables.add(ident->impl());
+        auto addResult = m_declaredVariables.add(ident);
         // We want to track if callee is captured, but we don't want to act like it's a 'var'
         // because that would cause the BytecodeGenerator to emit bad code.
         addResult.iterator->value.clearIsVar();
 
         DeclarationResultMask result = DeclarationResult::Valid;
-        if (isEvalOrArgumentsIdentifier(m_vm, ident))
+        if (isEvalOrArgumentsIdentifier(ident))
             result |= DeclarationResult::InvalidStrictMode;
         return result;
     }
 
-    DeclarationResultMask declareVariable(const Identifier* ident)
+    DeclarationResultMask declareVariable(UniquedStringImpl* ident)
     {
         ASSERT(m_allowsVarDeclarations);
         DeclarationResultMask result = DeclarationResult::Valid;
-        bool isValidStrictMode = !isEvalOrArgumentsIdentifier(m_vm, ident);
+        bool isValidStrictMode = !isEvalOrArgumentsIdentifier(ident);
         m_isValidStrictMode = m_isValidStrictMode && isValidStrictMode;
-        auto addResult = m_declaredVariables.add(ident->impl());
+        auto addResult = m_declaredVariables.add(ident);
         addResult.iterator->value.setIsVar();
         if (!isValidStrictMode)
             result |= DeclarationResult::InvalidStrictMode;
         return result;
     }
 
-    DeclarationResultMask declareFunctionAsVar(const Identifier* ident)
+    DeclarationResultMask declareFunctionAsVar(UniquedStringImpl* ident)
     {
         ASSERT(m_allowsVarDeclarations);
         DeclarationResultMask result = DeclarationResult::Valid;
-        bool isValidStrictMode = !isEvalOrArgumentsIdentifier(m_vm, ident);
+        bool isValidStrictMode = !isEvalOrArgumentsIdentifier(ident);
         if (!isValidStrictMode)
             result |= DeclarationResult::InvalidStrictMode;
         m_isValidStrictMode = m_isValidStrictMode && isValidStrictMode;
 
-        auto addResult = m_declaredVariables.add(ident->impl());
+        auto addResult = m_declaredVariables.add(ident);
         addResult.iterator->value.setIsVar();
         addResult.iterator->value.setIsFunction();
 
-        if (m_lexicalVariables.contains(ident->impl()))
+        if (m_lexicalVariables.contains(ident))
             result |= DeclarationResult::InvalidDuplicateDeclaration;
         return result;
     }
 
-    DeclarationResultMask declareFunctionAsLet(const Identifier* ident, bool isFunctionDeclaration)
+    DeclarationResultMask declareFunctionAsLet(UniquedStringImpl* ident, bool isFunctionDeclaration)
     {
         ASSERT(m_allowsLexicalDeclarations);
         DeclarationResultMask result = DeclarationResult::Valid;
-        bool isValidStrictMode = !isEvalOrArgumentsIdentifier(m_vm, ident);
+        bool isValidStrictMode = !isEvalOrArgumentsIdentifier(ident);
         if (!isValidStrictMode)
             result |= DeclarationResult::InvalidStrictMode;
         m_isValidStrictMode = m_isValidStrictMode && isValidStrictMode;
 
-        auto addResult = m_lexicalVariables.add(ident->impl());
+        auto addResult = m_lexicalVariables.add(ident);
         if (!addResult.isNewEntry) {
             if (strictMode() || !addResult.iterator->value.isFunctionDeclaration() || !isFunctionDeclaration)
                 result |= DeclarationResult::InvalidDuplicateDeclaration;
         }
-        if (m_declaredVariables.contains(ident->impl()) || m_variablesBeingHoisted.contains(ident->impl()))
+        if (m_declaredVariables.contains(ident) || m_variablesBeingHoisted.contains(ident))
             result |= DeclarationResult::InvalidDuplicateDeclaration;
 
         addResult.iterator->value.setIsLet();
@@ -434,10 +446,10 @@ public:
         return result;
     }
 
-    void addVariableBeingHoisted(const Identifier* ident)
+    void addVariableBeingHoisted(UniquedStringImpl* ident)
     {
         ASSERT(!m_allowsVarDeclarations);
-        m_variablesBeingHoisted.add(ident->impl());
+        m_variablesBeingHoisted.add(ident);
     }
 
     enum class NeedsDuplicateDeclarationCheck : bool { No, Yes };
@@ -457,13 +469,13 @@ public:
     DeclarationStacks::FunctionStack takeFunctionDeclarations() { return WTF::move(m_functionDeclarations); }
     
 
-    DeclarationResultMask declareLexicalVariable(const Identifier* ident, bool isConstant, DeclarationImportType importType = DeclarationImportType::NotImported, bool isUsing = false, bool isAwaitUsing = false)
+    DeclarationResultMask declareLexicalVariable(UniquedStringImpl* ident, bool isConstant, DeclarationImportType importType = DeclarationImportType::NotImported, bool isUsing = false, bool isAwaitUsing = false)
     {
         ASSERT(m_allowsLexicalDeclarations);
         DeclarationResultMask result = DeclarationResult::Valid;
-        bool isValidStrictMode = !isEvalOrArgumentsIdentifier(m_vm, ident);
+        bool isValidStrictMode = !isEvalOrArgumentsIdentifier(ident);
         m_isValidStrictMode = m_isValidStrictMode && isValidStrictMode;
-        auto addResult = m_lexicalVariables.add(ident->impl());
+        auto addResult = m_lexicalVariables.add(ident);
         if (isConstant)
             addResult.iterator->value.setIsConst();
         else
@@ -480,7 +492,7 @@ public:
             addResult.iterator->value.setIsImportedNamespace();
         }
 
-        if (!addResult.isNewEntry || m_variablesBeingHoisted.contains(ident->impl()))
+        if (!addResult.isNewEntry || m_variablesBeingHoisted.contains(ident))
             result |= DeclarationResult::InvalidDuplicateDeclaration;
         if (!isValidStrictMode)
             result |= DeclarationResult::InvalidStrictMode;
@@ -490,13 +502,8 @@ public:
 
     ALWAYS_INLINE bool hasDeclaredGlobalArguments()
     {
-        const Identifier& ident = m_vm.propertyNames->arguments;
+        UniquedStringImpl* ident = Identifiers::argumentsAtom().impl();
         return hasLexicallyDeclaredVariable(ident) || hasDeclaredVariable(ident) || shadowsArguments();
-    }
-
-    ALWAYS_INLINE bool hasDeclaredVariable(const Identifier& ident)
-    {
-        return hasDeclaredVariable(ident.impl());
     }
 
     bool hasDeclaredVariable(const UniquedStringImpl* ident)
@@ -506,11 +513,6 @@ public:
             return false;
         VariableEnvironmentEntry entry = iter->value;
         return entry.isVar(); // The callee isn't a "var".
-    }
-
-    ALWAYS_INLINE bool hasLexicallyDeclaredVariable(const Identifier& ident)
-    {
-        return hasLexicallyDeclaredVariable(ident.impl());
     }
 
     bool hasLexicallyDeclaredVariable(const UniquedStringImpl* ident) const
@@ -523,16 +525,17 @@ public:
         return m_variablesBeingHoisted.contains(ident);
     }
 
-    bool hasPrivateName(const Identifier& ident)
+    bool hasPrivateName(UniquedStringImpl* ident)
     {
         return m_lexicalVariables.hasPrivateName(ident);
     }
 
-    DeclarationResultMask declarePrivateMethod(const Identifier& ident, ClassElementTag tag)
+    DeclarationResultMask declarePrivateMethod(UniquedStringImpl* ident, ClassElementTag tag)
     {
         ASSERT(m_allowsLexicalDeclarations);
         DeclarationResultMask result = DeclarationResult::Valid;
-        bool addResult = tag == ClassElementTag::Static ? m_lexicalVariables.declareStaticPrivateMethod(ident) : m_lexicalVariables.declarePrivateMethod(ident);
+        auto staticTraits = tag == ClassElementTag::Static ? PrivateNameEntry::Traits::IsStatic : PrivateNameEntry::Traits::None;
+        bool addResult = m_lexicalVariables.declarePrivateMethod(ident, staticTraits);
 
         if (!addResult) {
             result |= DeclarationResult::InvalidDuplicateDeclaration;
@@ -544,14 +547,15 @@ public:
 
     enum class PrivateAccessorType { Setter, Getter };
 
-    DeclarationResultMask declarePrivateAccessor(const Identifier& ident, ClassElementTag tag, PrivateAccessorType accessorType)
+    DeclarationResultMask declarePrivateAccessor(UniquedStringImpl* ident, ClassElementTag tag, PrivateAccessorType accessorType)
     {
         DeclarationResultMask result = DeclarationResult::Valid;
         VariableEnvironment::PrivateDeclarationResult addResult;
+        auto staticTraits = tag == ClassElementTag::Static ? PrivateNameEntry::Traits::IsStatic : PrivateNameEntry::Traits::None;
         if (accessorType == PrivateAccessorType::Setter)
-            addResult = tag == ClassElementTag::Static ? m_lexicalVariables.declareStaticPrivateSetter(ident) : m_lexicalVariables.declarePrivateSetter(ident);
+            addResult = m_lexicalVariables.declarePrivateSetter(RefPtr<UniquedStringImpl>(ident), staticTraits);
         else
-            addResult = tag == ClassElementTag::Static ? m_lexicalVariables.declareStaticPrivateGetter(ident) : m_lexicalVariables.declarePrivateGetter(ident);
+            addResult = m_lexicalVariables.declarePrivateGetter(RefPtr<UniquedStringImpl>(ident), staticTraits);
 
         if (addResult == VariableEnvironment::PrivateDeclarationResult::DuplicatedName)
             result |= DeclarationResult::InvalidDuplicateDeclaration;
@@ -562,38 +566,33 @@ public:
         return result;
     }
 
-    DeclarationResultMask declarePrivateSetter(const Identifier& ident, ClassElementTag tag)
+    DeclarationResultMask declarePrivateSetter(UniquedStringImpl* ident, ClassElementTag tag)
     {
         ASSERT(m_allowsLexicalDeclarations);
         return declarePrivateAccessor(ident, tag, PrivateAccessorType::Setter);
     }
 
-    DeclarationResultMask declarePrivateGetter(const Identifier& ident, ClassElementTag tag)
+    DeclarationResultMask declarePrivateGetter(UniquedStringImpl* ident, ClassElementTag tag)
     {
         ASSERT(m_allowsLexicalDeclarations);
         return declarePrivateAccessor(ident, tag, PrivateAccessorType::Getter);
     }
 
-    DeclarationResultMask declarePrivateField(const Identifier& ident)
+    DeclarationResultMask declarePrivateField(UniquedStringImpl* ident)
     {
         ASSERT(m_allowsLexicalDeclarations);
         DeclarationResultMask result = DeclarationResult::Valid;
-        auto addResult = m_lexicalVariables.declarePrivateField(ident);
+        auto addResult = m_lexicalVariables.declarePrivateField(RefPtr<UniquedStringImpl>(ident));
         if (!addResult.isNewEntry)
             result |= DeclarationResult::InvalidDuplicateDeclaration;
         return result;
     }
 
-    ALWAYS_INLINE bool hasDeclaredParameter(const Identifier& ident)
-    {
-        return hasDeclaredParameter(ident.impl());
-    }
-
-    bool hasDeclaredParameter(UniquedStringImpl* ident)
+    ALWAYS_INLINE bool hasDeclaredParameter(UniquedStringImpl* ident)
     {
         return m_declaredParameters.contains(ident) || hasDeclaredVariable(ident);
     }
-    
+
     void preventAllVariableDeclarations()
     {
         m_allowsVarDeclarations = false; 
@@ -603,18 +602,18 @@ public:
     bool allowsVarDeclarations() const { return m_allowsVarDeclarations; }
     bool allowsLexicalDeclarations() const { return m_allowsLexicalDeclarations; }
 
-    DeclarationResultMask declareParameter(const Identifier* ident)
+    DeclarationResultMask declareParameter(UniquedStringImpl* ident)
     {
         ASSERT(m_allowsVarDeclarations);
         DeclarationResultMask result = DeclarationResult::Valid;
-        bool isArgumentsIdent = isArguments(m_vm, ident);
-        auto addResult = m_declaredVariables.add(ident->impl());
+        bool isArgumentsIdent = isArguments(ident);
+        auto addResult = m_declaredVariables.add(ident);
         bool isDuplicateParameter = !addResult.isNewEntry && addResult.iterator->value.isParameter();
-        bool isValidStrictMode = !isDuplicateParameter && m_vm.propertyNames->eval != *ident && !isArgumentsIdent;
+        bool isValidStrictMode = !isDuplicateParameter && Identifiers::evalAtom().impl() != ident && !isArgumentsIdent && !isStrictModeReservedWord(ident);
         addResult.iterator->value.clearIsVar();
         addResult.iterator->value.setIsParameter();
         m_isValidStrictMode = m_isValidStrictMode && isValidStrictMode;
-        m_declaredParameters.add(ident->impl());
+        m_declaredParameters.add(ident);
         if (!isValidStrictMode)
             result |= DeclarationResult::InvalidStrictMode;
         if (isArgumentsIdent)
@@ -634,7 +633,7 @@ public:
         return false;
     }
     template <typename Func>
-    void forEachUsedVariable(const Func& func)
+    void forEachUsedVariable(NOESCAPE const Func& func)
     {
         for (const UniquedStringImplPtrSet& set : m_usedVariables) {
             for (UniquedStringImpl* impl : set) {
@@ -642,10 +641,6 @@ public:
                     return;
             }
         }
-    }
-    void useVariable(const Identifier* ident, bool isEval)
-    {
-        useVariable(ident->impl(), isEval);
     }
     void useVariable(UniquedStringImpl* impl, bool isEval)
     {
@@ -659,9 +654,9 @@ public:
         m_lastAddedUsedVariable = impl;
         m_usedVariables.last().add(impl);
     }
-    void usePrivateName(const Identifier& ident)
+    void usePrivateName(UniquedStringImpl* ident)
     {
-        useVariable(&ident, false);
+        useVariable(ident, false);
     }
 
     void setUsesImportMeta() { m_usesImportMeta = true; }
@@ -675,6 +670,19 @@ public:
     void revertToPreviousUsedVariables(size_t size)
     {
         m_usedVariables.resize(size);
+        m_lastAddedUsedVariable = nullptr;
+    }
+    void mergeIntoPreviousUsedVariables(size_t size)
+    {
+        ASSERT(size);
+        if (m_usedVariables.size() <= size)
+            return;
+        UniquedStringImplPtrSet& destinationSet = m_usedVariables[size - 1];
+        for (size_t index = size; index < m_usedVariables.size(); ++index) {
+            for (UniquedStringImpl* impl : m_usedVariables[index])
+                destinationSet.add(impl);
+        }
+        m_usedVariables.shrink(size);
         m_lastAddedUsedVariable = nullptr;
     }
 
@@ -727,7 +735,7 @@ public:
         if (m_usesEval)
             setInnerArrowFunctionUsesEval();
         
-        if (usedVariablesContains(m_vm.propertyNames->arguments.impl()))
+        if (usedVariablesContains(Identifiers::argumentsAtom().impl()))
             setInnerArrowFunctionUsesArguments();
     }
 
@@ -756,7 +764,7 @@ public:
             // If nestedScope is a non-arrow function and there is an "arguments" reference,
             // we need to filter it because it should not propagate out.
             UniquedStringImpl* argumentsIdentifierOrNull = nestedScope->isFunctionBoundary() && nestedScope->hasArguments() && !nestedScope->isArrowFunctionBoundary()
-                ? m_vm.propertyNames->arguments.impl() : nullptr;
+                ? Identifiers::argumentsAtom().impl() : nullptr;
             // We don't want a declared variable that is used in an inner scope to be thought of as captured if
             // that inner scope is both a lexical scope and not a function. Only inner functions and "catch"
             // statements can cause variables to be captured.
@@ -808,7 +816,7 @@ public:
             // that function's name. Note that we would only cause a syntax error if we had a let/const/class
             // variable with the same name.
             FunctionMetadataNode* metadata = iter.key;
-            auto* function = metadata->ident().impl();
+            auto* function = metadata->ident();
             if (!m_lexicalVariables.contains(function)) {
                 auto addResult = m_declaredVariables.add(function);
                 if (addResult.isNewEntry)
@@ -827,7 +835,7 @@ public:
         for (const auto& iter : m_sloppyModeFunctionHoistingCandidates) {
             FunctionMetadataNode* metadata = iter.key;
             bool needsCheck = iter.value == NeedsDuplicateDeclarationCheck::Yes;
-            if (!needsCheck || !m_lexicalVariables.contains(metadata->ident().impl()) || isSimpleCatchParameterScope())
+            if (!needsCheck || !m_lexicalVariables.contains(metadata->ident()) || isSimpleCatchParameterScope())
                 parentScope->addSloppyModeFunctionHoistingCandidate<NeedsDuplicateDeclarationCheck::Yes>(metadata);
         }
     }
@@ -1011,7 +1019,6 @@ private:
     }
 
     // Fields up to m_lexicalVariables are arranged to share a cache line.
-    const VM& m_vm;
     Scope* m_containingScope;
     DeclarationStacks::FunctionStack m_functionDeclarations;
     bool m_shadowsArguments : 1 { false };
@@ -1045,13 +1052,16 @@ private:
     bool m_asyncFunctionBodyDoesNotUseAwait : 1 { false };
     bool m_usesAwait : 1 { false };
     int m_loopDepth { 0 };
+    int m_switchDepth { 0 };
+    EvalContextType m_evalContextType { EvalContextType::None };
+    DerivedContextType m_derivedContextType { DerivedContextType::None };
     SuperBinding m_expectedSuperBinding { SuperBinding::NotNeeded };
     ImplementationVisibility m_implementationVisibility;
     LexicallyScopedFeatures m_lexicallyScopedFeatures;
     ConstructorKind m_constructorKind { ConstructorKind::None };
     InnerArrowFunctionCodeFeatures m_innerArrowFunctionFeatures { 0 };
-    UncheckedKeyHashMap<FunctionMetadataNode*, NeedsDuplicateDeclarationCheck> m_sloppyModeFunctionHoistingCandidates;
-    UncheckedKeyHashSet<UniquedStringImpl*> m_closedVariableCandidates;
+    HashMap<FunctionMetadataNode*, NeedsDuplicateDeclarationCheck> m_sloppyModeFunctionHoistingCandidates;
+    HashSet<UniquedStringImpl*> m_closedVariableCandidates;
 
     // offset 64 in release mode
     VariableEnvironment m_lexicalVariables;
@@ -1060,9 +1070,6 @@ private:
     UniquedStringImplPtrSet m_variablesBeingHoisted;
     typedef Vector<ScopeLabelInfo, 2> LabelStack;
     std::unique_ptr<LabelStack> m_labels;
-    int m_switchDepth { 0 };
-    EvalContextType m_evalContextType { EvalContextType::None };
-    DerivedContextType m_derivedContextType { DerivedContextType::None };
 
     UniquedStringImpl* m_lastAddedUsedVariable { nullptr };
     Vector<UniquedStringImplPtrSet, 6> m_usedVariables;
@@ -1096,7 +1103,6 @@ public:
 
     void overrideConstructorKindForTopLevelFunctionExpressions(ConstructorKind constructorKind) { m_constructorKindForTopLevelFunctionExpressions = constructorKind; }
 
-    JSTextPosition positionBeforeLastNewline() const { return m_lexer->positionBeforeLastNewline(); }
     JSTokenLocation locationBeforeLastToken() const { return m_lastTokenLocation; }
 
     struct CallOrApplyDepthScope {
@@ -1256,7 +1262,7 @@ private:
 
     ALWAYS_INLINE SourceParseMode sourceParseMode() const { return m_parseMode; }
     ALWAYS_INLINE FunctionMode functionMode() const { return m_functionMode; }
-    ALWAYS_INLINE bool isEvalOrArguments(const Identifier* ident) { return isEvalOrArgumentsIdentifier(m_vm, ident); }
+    ALWAYS_INLINE bool isEvalOrArguments(UniquedStringImpl* ident) { return isEvalOrArgumentsIdentifier(ident); }
 
     Scope* upperScope(int n)
     {
@@ -1356,7 +1362,7 @@ private:
             isAsyncFunction = parentScope->isAsyncFunction();
             isStaticBlock = parentScope->isStaticBlock();
         }
-        m_currentScope = &m_scopeStack.alloc(m_vm, parentScope, implementationVisibility, lexicallyScopedFeatures, isFunction, isGeneratorFunction, isArrowFunction, isAsyncFunction, isStaticBlock);
+        m_currentScope = &m_scopeStack.alloc(parentScope, implementationVisibility, lexicallyScopedFeatures, isFunction, isGeneratorFunction, isArrowFunction, isAsyncFunction, isStaticBlock);
         return m_currentScope;
     }
 
@@ -1430,12 +1436,12 @@ private:
         return popScopeInternal(scope, shouldTrackClosedVariables);
     }
 
-    NEVER_INLINE DeclarationResultMask declareHoistedVariable(const Identifier* ident)
+    NEVER_INLINE DeclarationResultMask declareHoistedVariable(UniquedStringImpl* ident)
     {
         Scope* scope = currentScope();
         while (true) {
             // Annex B.3.5 exempts `try {} catch (e) { var e; }` from being a syntax error.
-            if (scope->hasLexicallyDeclaredVariable(*ident) && !scope->isSimpleCatchParameterScope())
+            if (scope->hasLexicallyDeclaredVariable(ident) && !scope->isSimpleCatchParameterScope())
                 return DeclarationResult::InvalidDuplicateDeclaration;
 
             if (scope->allowsVarDeclarations())
@@ -1445,19 +1451,19 @@ private:
             scope = scope->containingScope();
         }
     }
-    
-    DeclarationResultMask declareVariable(const Identifier* ident, DeclarationType type = DeclarationType::VarDeclaration, DeclarationImportType importType = DeclarationImportType::NotImported)
+
+    DeclarationResultMask declareVariable(UniquedStringImpl* ident, DeclarationType type = DeclarationType::VarDeclaration, DeclarationImportType importType = DeclarationImportType::NotImported)
     {
         if (type == DeclarationType::VarDeclaration)
             return declareHoistedVariable(ident);
 
         ASSERT(type == DeclarationType::LetDeclaration || type == DeclarationType::ConstDeclaration || type == DeclarationType::UsingDeclaration || type == DeclarationType::AwaitUsingDeclaration);
         // Lexical variables declared at a top level scope that shadow arguments or vars are not allowed.
-        if (!m_lexer->isReparsingFunction() && m_statementDepth == 1 && (hasDeclaredParameter(*ident) || hasDeclaredVariable(*ident)))
+        if (!m_lexer->isReparsingFunction() && m_statementDepth == 1 && (hasDeclaredParameter(ident) || hasDeclaredVariable(ident)))
             return DeclarationResult::InvalidDuplicateDeclaration;
 
         Scope* scope = currentLexicalDeclarationScope();
-        if (scope->isCatchBlockScope() && scope->containingScope()->hasLexicallyDeclaredVariable(*ident))
+        if (scope->isCatchBlockScope() && scope->containingScope()->hasLexicallyDeclaredVariable(ident))
             return DeclarationResult::InvalidDuplicateDeclaration;
 
         bool isAwaitUsing = type == DeclarationType::AwaitUsingDeclaration;
@@ -1465,7 +1471,7 @@ private:
         return scope->declareLexicalVariable(ident, type == DeclarationType::ConstDeclaration || isUsing, importType, isUsing, isAwaitUsing);
     }
 
-    std::pair<DeclarationResultMask, Scope*> declareFunction(const Identifier* ident)
+    std::pair<DeclarationResultMask, Scope*> declareFunction(UniquedStringImpl* ident)
     {
         if (m_statementDepth == 1 && !currentScope()->isModuleCode()) {
             // Functions declared at the top-most scope (both in sloppy and strict mode) are declared as vars
@@ -1476,14 +1482,14 @@ private:
         }
 
         Scope* lexicalVariableScope = currentLexicalDeclarationScope();
-        if (lexicalVariableScope->isCatchBlockScope() && lexicalVariableScope->containingScope()->hasLexicallyDeclaredVariable(*ident))
+        if (lexicalVariableScope->isCatchBlockScope() && lexicalVariableScope->containingScope()->hasLexicallyDeclaredVariable(ident))
             return std::make_pair(DeclarationResult::InvalidDuplicateDeclaration, lexicalVariableScope);
 
         bool isFunctionDeclaration = m_parseMode == SourceParseMode::NormalFunctionMode;
         return std::make_pair(lexicalVariableScope->declareFunctionAsLet(ident, isFunctionDeclaration), lexicalVariableScope);
     }
 
-    NEVER_INLINE bool hasDeclaredVariable(const Identifier& ident)
+    NEVER_INLINE bool hasDeclaredVariable(UniquedStringImpl* ident)
     {
         Scope* scope = currentScope();
         while (!scope->allowsVarDeclarations())
@@ -1491,7 +1497,7 @@ private:
         return scope->hasDeclaredVariable(ident);
     }
 
-    NEVER_INLINE bool hasDeclaredParameter(const Identifier& ident)
+    NEVER_INLINE bool hasDeclaredParameter(UniquedStringImpl* ident)
     {
         // FIXME: hasDeclaredParameter() is not valid during reparsing of generator or async function bodies, because their formal
         // parameters are declared in a scope unavailable during reparsing. Note that it is redundant to call this function during
@@ -1510,8 +1516,8 @@ private:
         }
         return scope->hasDeclaredParameter(ident);
     }
-    
-    bool exportName(const Identifier& ident)
+
+    bool exportName(UniquedStringImpl* ident)
     {
         ASSERT(!currentScope()->containingScope());
         ASSERT(m_moduleScopeData);
@@ -1532,9 +1538,9 @@ private:
         VariableEnvironment varDeclarations;
         VariableEnvironment lexicalVariables;
         CodeFeatures features;
-        int numConstants;
+        unsigned usedPrivateNameCount;
     };
-    Expected<ParseInnerResult, String> parseInner(const Identifier&, ParsingContext, std::optional<int> functionConstructorParametersEndPosition, const FixedVector<UnlinkedFunctionExecutable::ClassElementDefinition>*, const PrivateNameEnvironment* parentScopePrivateNames);
+    std::expected<ParseInnerResult, String> parseInner(const Identifier&, ParsingContext, std::optional<int> functionConstructorParametersEndPosition, const FixedVector<UnlinkedFunctionExecutable::ClassElementDefinition>*, const PrivateNameEnvironment* parentScopePrivateNames);
 
     enum class FunctionParsePhase { Parameters, Body };
 
@@ -1545,9 +1551,9 @@ private:
         int returnStatementCount { 0 };
         int unaryTokenStackDepth { 0 };
         FunctionParsePhase functionParsePhase { FunctionParsePhase::Body };
-        const Identifier* lastIdentifier { nullptr };
-        const Identifier* lastFunctionName { nullptr };
-        const Identifier* lastPrivateName { nullptr };
+        UniquedStringImpl* lastIdentifier { nullptr };
+        UniquedStringImpl* lastFunctionName { nullptr };
+        UniquedStringImpl* lastPrivateName { nullptr };
         bool allowAwait { true };
         bool isParsingClassFieldInitializer { false };
         bool classFieldInitMasksAsync { false };
@@ -1555,9 +1561,7 @@ private:
 
     struct LexerState {
         int startOffset;
-        unsigned oldLineStartOffset;
         JSTokenLocation lastTokenLocation;
-        unsigned oldLineNumber;
         bool hasLineTerminatorBeforeToken;
         JSTokenType lastTokenType;
     };
@@ -1581,14 +1585,21 @@ private:
     {
         m_lastTokenLocation = m_token.location();
         m_lastTokenType = m_token.m_type;
-        m_token.m_type = m_lexer->lex(&m_token, lexerFlags, strictMode());
+        m_lexer->setHasLineTerminatorBeforeToken(false);
+        if (auto token = m_lexer->tryLexSingleCharacterToken(&m_token))
+            m_token.m_type = *token;
+        else
+            m_token.m_type = m_lexer->lexSlow(&m_token, lexerFlags, strictMode());
     }
 
     ALWAYS_INLINE void nextWithoutClearingLineTerminator(OptionSet<LexerFlags> lexerFlags = { })
     {
         m_lastTokenLocation = m_token.location();
         m_lastTokenType = m_token.m_type;
-        m_token.m_type = m_lexer->lexWithoutClearingLineTerminator(&m_token, lexerFlags, strictMode());
+        if (auto token = m_lexer->tryLexSingleCharacterToken(&m_token))
+            m_token.m_type = *token;
+        else
+            m_token.m_type = m_lexer->lexSlow(&m_token, lexerFlags, strictMode());
     }
 
     template <class TreeBuilder>
@@ -1636,10 +1647,10 @@ private:
 
         return false;
     }
-    
-    ALWAYS_INLINE bool matchContextualKeyword(const Identifier& identifier)
+
+    ALWAYS_INLINE bool matchContextualKeyword(UniquedStringImpl* identifier)
     {
-        return m_token.m_type == IDENT && *m_token.m_data.ident == identifier && !m_token.m_data.escaped;
+        return m_token.m_type == IDENT && m_token.m_data.ident == identifier && !m_token.m_data.escaped;
     }
 
     ALWAYS_INLINE bool matchIdentifierOrKeyword()
@@ -1657,24 +1668,9 @@ private:
         return m_token.m_startPosition;
     }
 
-    ALWAYS_INLINE int tokenLine()
-    {
-        return m_token.m_startPosition.line;
-    }
-    
-    ALWAYS_INLINE int tokenColumn()
-    {
-        return tokenStart() - tokenLineStart();
-    }
-
     ALWAYS_INLINE const JSTextPosition& tokenEndPosition()
     {
         return m_token.m_endPosition;
-    }
-    
-    ALWAYS_INLINE unsigned tokenLineStart()
-    {
-        return m_token.m_startPosition.lineStartOffset;
     }
     
     ALWAYS_INLINE JSTokenLocation tokenLocation()
@@ -1729,8 +1725,8 @@ private:
             return m_currentScope->containingScope()->isValidStrictMode();
         return true;
     }
-    DeclarationResultMask declareParameter(const Identifier* ident) { return currentScope()->declareParameter(ident); }
-    bool declareRestOrNormalParameter(const Identifier&, const Identifier**);
+    DeclarationResultMask declareParameter(UniquedStringImpl* ident) { return currentScope()->declareParameter(ident); }
+    bool declareRestOrNormalParameter(UniquedStringImpl*, UniquedStringImpl**);
 
     bool breakIsValid()
     {
@@ -1752,9 +1748,9 @@ private:
         }
         return true;
     }
-    void pushLabel(const Identifier* label, bool isLoop) { currentScope()->pushLabel(label, isLoop); }
+    void pushLabel(UniquedStringImpl* label, bool isLoop) { currentScope()->pushLabel(label, isLoop); }
     void popLabel(Scope* scope) { scope->popLabel(); }
-    ScopeLabelInfo* getLabel(const Identifier* label)
+    ScopeLabelInfo* getLabel(UniquedStringImpl* label)
     {
         Scope* current = currentScope();
         ScopeLabelInfo* result = nullptr;
@@ -1783,13 +1779,13 @@ private:
     }
 
     template <class TreeBuilder> TreeSourceElements parseSourceElements(TreeBuilder&, SourceElementsMode);
-    template <class TreeBuilder> TreeSourceElements parseGeneratorFunctionSourceElements(TreeBuilder&, const Identifier& name, SourceElementsMode);
-    template <class TreeBuilder> TreeSourceElements parseAsyncFunctionSourceElements(TreeBuilder&, const Identifier& calleeName, bool isArrowFunctionBodyExpression, SourceElementsMode);
-    template <class TreeBuilder> TreeSourceElements parseAsyncGeneratorFunctionSourceElements(TreeBuilder&, const Identifier& calleeName, bool isArrowFunctionBodyExpression, SourceElementsMode);
+    template <class TreeBuilder> TreeSourceElements parseGeneratorFunctionSourceElements(TreeBuilder&, UniquedStringImpl* name, SourceElementsMode);
+    template <class TreeBuilder> TreeSourceElements parseAsyncFunctionSourceElements(TreeBuilder&, UniquedStringImpl* calleeName, bool isArrowFunctionBodyExpression, SourceElementsMode);
+    template <class TreeBuilder> TreeSourceElements parseAsyncGeneratorFunctionSourceElements(TreeBuilder&, UniquedStringImpl* calleeName, bool isArrowFunctionBodyExpression, SourceElementsMode);
     template <class TreeBuilder> TreeSourceElements parseSingleFunction(TreeBuilder&, std::optional<int> functionConstructorParametersEndPosition);
     template <class TreeBuilder> TreeSourceElements parseClassFieldInitializerSourceElements(TreeBuilder&, const FixedVector<UnlinkedFunctionExecutable::ClassElementDefinition>&);
-    template <class TreeBuilder> TreeStatement parseStatementListItem(TreeBuilder&, const Identifier*& directive, unsigned* directiveLiteralLength);
-    template <class TreeBuilder> TreeStatement parseStatement(TreeBuilder&, const Identifier*& directive, unsigned* directiveLiteralLength = nullptr);
+    template <class TreeBuilder> TreeStatement parseStatementListItem(TreeBuilder&, UniquedStringImpl*& directive, unsigned* directiveLiteralLength);
+    template <class TreeBuilder> TreeStatement parseStatement(TreeBuilder&, UniquedStringImpl*& directive, unsigned* directiveLiteralLength = nullptr);
     enum class ExportType { Exported, NotExported };
     template <class TreeBuilder> TreeStatement parseClassDeclaration(TreeBuilder&, ExportType = ExportType::NotExported, DeclarationDefaultContext = DeclarationDefaultContext::Standard);
     enum class FunctionDeclarationType { Declaration, Statement };
@@ -1828,6 +1824,10 @@ private:
     template <class TreeBuilder> ALWAYS_INLINE TreeExpression tryParseArgumentsDotLengthForFastPath(TreeBuilder&);
     template <class TreeBuilder> ALWAYS_INLINE TreeExpression parsePrimaryExpression(TreeBuilder&);
     template <class TreeBuilder> ALWAYS_INLINE TreeExpression parseArrayLiteral(TreeBuilder&);
+    template <class TreeBuilder> ALWAYS_INLINE TreeExpression parseArrayElement(TreeBuilder&);
+    template <typename Functor> ALWAYS_INLINE void scanSimpleArrayElementsAfterComma(const Functor&);
+    template <class TreeBuilder> ALWAYS_INLINE void parseSimpleArrayElementsAfterComma(TreeBuilder&, typename TreeBuilder::ElementList& tail);
+    template <class TreeBuilder> ALWAYS_INLINE TreeExpression parseConstantArrayPrefix(TreeBuilder&, const JSTokenLocation&, typename TreeBuilder::ElementList& head, typename TreeBuilder::ElementList& tail);
     template <class TreeBuilder> ALWAYS_INLINE TreeExpression parseObjectLiteral(TreeBuilder&);
     template <class TreeBuilder> ALWAYS_INLINE TreeClassExpression parseClassExpression(TreeBuilder&);
     template <class TreeBuilder> ALWAYS_INLINE TreeExpression parseFunctionExpression(TreeBuilder&);
@@ -1835,22 +1835,22 @@ private:
     template <class TreeBuilder> ALWAYS_INLINE TreeArguments parseArguments(TreeBuilder&);
     template <class TreeBuilder> ALWAYS_INLINE TreeExpression parseArgument(TreeBuilder&, ArgumentType&);
     template <class TreeBuilder> TreeProperty parseProperty(TreeBuilder&);
-    template <class TreeBuilder> TreeExpression parsePropertyMethod(TreeBuilder& context, const Identifier* methodName, unsigned functionStart);
+    template <class TreeBuilder> TreeExpression parsePropertyMethod(TreeBuilder& context, UniquedStringImpl* methodName, unsigned functionStart);
     template <class TreeBuilder> TreeProperty parseGetterSetter(TreeBuilder&, PropertyNode::Type, unsigned getterOrSetterStartOffset, ConstructorKind, ClassElementTag);
-    template <class TreeBuilder> ALWAYS_INLINE TreeFunctionBody parseFunctionBody(TreeBuilder&, SyntaxChecker&, const JSTokenLocation&, int, unsigned functionStart, int functionNameStart, int parametersStart, ConstructorKind, SuperBinding, FunctionBodyType, unsigned);
+    template <class TreeBuilder> ALWAYS_INLINE TreeFunctionBody parseFunctionBody(TreeBuilder&, SyntaxChecker&, const JSTokenLocation&, unsigned functionStart, int functionNameStart, int parametersStart, ConstructorKind, SuperBinding, FunctionBodyType, unsigned);
     template <class TreeBuilder> ALWAYS_INLINE bool parseFormalParameters(TreeBuilder&, TreeFormalParameterList, bool isArrowFunction, bool isMethod, unsigned&);
     enum VarDeclarationListContext { ForLoopContext, VarDeclarationContext };
-    template <class TreeBuilder> TreeExpression parseVariableDeclarationList(TreeBuilder&, int& declarations, TreeDestructuringPattern& lastPattern, TreeExpression& lastInitializer, JSTextPosition& identStart, JSTextPosition& initStart, JSTextPosition& initEnd, VarDeclarationListContext, DeclarationType, ExportType, bool& forLoopConstDoesNotHaveInitializer);
+    template <class TreeBuilder> TreeExpression parseVariableDeclarationList(TreeBuilder&, int& declarations, TreeDestructuringPattern& lastPattern, TreeExpression& lastInitializer, JSTextPosition& identStart, JSTextPosition& initStart, JSTextPosition& initEnd, VarDeclarationListContext, DeclarationType, ExportType, bool& forLoopConstDoesNotHaveInitializer, bool isLetKeywordConsumed);
     template <class TreeBuilder> TreeSourceElements parseArrowFunctionSingleExpressionBodySourceElements(TreeBuilder&);
     template <class TreeBuilder> TreeExpression parseArrowFunctionExpression(TreeBuilder&, bool isAsync, const JSTokenLocation&);
-    template <class TreeBuilder> NEVER_INLINE TreeDestructuringPattern createBindingPattern(TreeBuilder&, DestructuringKind, ExportType, const Identifier&, const JSToken&, AssignmentContext, const Identifier** duplicateIdentifier);
+    template <class TreeBuilder> NEVER_INLINE TreeDestructuringPattern createBindingPattern(TreeBuilder&, DestructuringKind, ExportType, UniquedStringImpl*, const JSToken&, AssignmentContext, UniquedStringImpl** duplicateIdentifier);
     template <class TreeBuilder> NEVER_INLINE TreeDestructuringPattern createAssignmentElement(TreeBuilder&, TreeExpression&, const JSTextPosition&, const JSTextPosition&);
-    template <class TreeBuilder> NEVER_INLINE TreeDestructuringPattern parseObjectRestBindingOrAssignmentElement(TreeBuilder& context, DestructuringKind, ExportType, const Identifier** duplicateIdentifier, AssignmentContext bindingContext);
-    template <class TreeBuilder> NEVER_INLINE TreeDestructuringPattern parseBindingOrAssignmentElement(TreeBuilder& context, DestructuringKind, ExportType, const Identifier** duplicateIdentifier, bool* hasDestructuringPattern, AssignmentContext bindingContext, int depth);
+    template <class TreeBuilder> NEVER_INLINE TreeDestructuringPattern parseObjectRestBindingOrAssignmentElement(TreeBuilder& context, DestructuringKind, ExportType, UniquedStringImpl** duplicateIdentifier, AssignmentContext bindingContext);
+    template <class TreeBuilder> NEVER_INLINE TreeDestructuringPattern parseBindingOrAssignmentElement(TreeBuilder& context, DestructuringKind, ExportType, UniquedStringImpl** duplicateIdentifier, bool* hasDestructuringPattern, AssignmentContext bindingContext, int depth);
     template <class TreeBuilder> NEVER_INLINE TreeDestructuringPattern parseObjectRestAssignmentElement(TreeBuilder& context);
-    template <class TreeBuilder> NEVER_INLINE TreeDestructuringPattern parseAssignmentElement(TreeBuilder& context, DestructuringKind, ExportType, const Identifier** duplicateIdentifier, bool* hasDestructuringPattern, AssignmentContext bindingContext, int depth);
-    template <class TreeBuilder> NEVER_INLINE TreeDestructuringPattern parseObjectRestElement(TreeBuilder&, DestructuringKind, ExportType, const Identifier** duplicateIdentifier = nullptr, AssignmentContext = AssignmentContext::DeclarationStatement);
-    template <class TreeBuilder> NEVER_INLINE TreeDestructuringPattern parseDestructuringPattern(TreeBuilder&, DestructuringKind, ExportType, const Identifier** duplicateIdentifier = nullptr, bool* hasDestructuringPattern = nullptr, AssignmentContext = AssignmentContext::DeclarationStatement, int depth = 0);
+    template <class TreeBuilder> NEVER_INLINE TreeDestructuringPattern parseAssignmentElement(TreeBuilder& context, DestructuringKind, ExportType, UniquedStringImpl** duplicateIdentifier, bool* hasDestructuringPattern, AssignmentContext bindingContext, int depth);
+    template <class TreeBuilder> NEVER_INLINE TreeDestructuringPattern parseObjectRestElement(TreeBuilder&, DestructuringKind, ExportType, UniquedStringImpl** duplicateIdentifier = nullptr, AssignmentContext = AssignmentContext::DeclarationStatement);
+    template <class TreeBuilder> NEVER_INLINE TreeDestructuringPattern parseDestructuringPattern(TreeBuilder&, DestructuringKind, ExportType, UniquedStringImpl** duplicateIdentifier = nullptr, bool* hasDestructuringPattern = nullptr, AssignmentContext = AssignmentContext::DeclarationStatement, int depth = 0);
     template <class TreeBuilder> NEVER_INLINE TreeDestructuringPattern tryParseDestructuringPatternExpression(TreeBuilder&, AssignmentContext);
     template <class TreeBuilder> NEVER_INLINE TreeExpression parseDefaultValueForDestructuringPattern(TreeBuilder&);
     template <class TreeBuilder> TreeSourceElements parseModuleSourceElements(TreeBuilder&);
@@ -1859,10 +1859,10 @@ private:
     template <class TreeBuilder> typename TreeBuilder::ModuleName parseModuleName(TreeBuilder&);
     template <class TreeBuilder> typename TreeBuilder::ImportAttributesList parseImportAttributes(TreeBuilder&);
     template <class TreeBuilder> TreeStatement parseImportDeclaration(TreeBuilder&);
-    template <class TreeBuilder> typename TreeBuilder::ExportSpecifier parseExportSpecifier(TreeBuilder& context, Vector<std::pair<const Identifier*, const Identifier*>, 8>& maybeExportedLocalNames, bool& hasKeywordForLocalBindings, bool& hasReferencedModuleExportNames);
+    template <class TreeBuilder> typename TreeBuilder::ExportSpecifier parseExportSpecifier(TreeBuilder& context, Vector<std::pair<UniquedStringImpl*, UniquedStringImpl*>, 8>& maybeExportedLocalNames, bool& hasKeywordForLocalBindings, bool& hasReferencedModuleExportNames);
     template <class TreeBuilder> TreeStatement parseExportDeclaration(TreeBuilder&);
 
-    template <class TreeBuilder> ALWAYS_INLINE TreeExpression createResolveAndUseVariable(TreeBuilder&, const Identifier*, bool isEval, const JSTextPosition&, const JSTokenLocation&);
+    template <class TreeBuilder> ALWAYS_INLINE TreeExpression createResolveAndUseVariable(TreeBuilder&, UniquedStringImpl*, bool isEval, const JSTextPosition&, const JSTokenLocation&);
 
     enum class FunctionDefinitionType { Expression, Declaration, Method };
     template <class TreeBuilder> NEVER_INLINE bool parseFunctionInfo(TreeBuilder&, FunctionNameRequirements, bool nameIsInContainingScope, ConstructorKind, SuperBinding, unsigned functionStart, ParserFunctionInfo<TreeBuilder>&, FunctionDefinitionType, std::optional<int> functionConstructorParametersEndPosition = std::nullopt);
@@ -1881,8 +1881,8 @@ private:
 
     template <class TreeBuilder> ALWAYS_INLINE bool isSimpleAssignmentTarget(TreeBuilder&, TreeExpression, bool ignoreStrictCheck = false);
 
-    ALWAYS_INLINE int NODELETE isBinaryOperator(JSTokenType);
-    bool NODELETE allowAutomaticSemicolon();
+    NODELETE ALWAYS_INLINE int isBinaryOperator(JSTokenType);
+    NODELETE bool allowAutomaticSemicolon();
     
     bool autoSemiColon()
     {
@@ -1900,7 +1900,7 @@ private:
     
     JSTextPosition lastTokenEndPosition() const
     {
-        return JSTextPosition(m_lastTokenLocation.line, m_lastTokenLocation.endOffset, m_lastTokenLocation.lineStartOffset);
+        return JSTextPosition(m_lastTokenLocation.endOffset);
     }
 
     bool hasError() const
@@ -1917,7 +1917,7 @@ private:
     {
         if (token.m_type == LET)
             return true;
-        if (token.m_type == ESCAPED_KEYWORD && *token.m_data.ident == m_vm.propertyNames->letKeyword) [[unlikely]]
+        if (token.m_type == ESCAPED_KEYWORD && token.m_data.ident == Identifiers::letAtom().impl()) [[unlikely]]
             return true;
         return false;
     }
@@ -1936,7 +1936,7 @@ private:
     {
         if (token.m_type == AWAIT)
             return true;
-        if (token.m_type == ESCAPED_KEYWORD && *token.m_data.ident == m_vm.propertyNames->awaitKeyword) [[unlikely]]
+        if (token.m_type == ESCAPED_KEYWORD && token.m_data.ident == Identifiers::awaitAtom().impl()) [[unlikely]]
             return true;
         return false;
     }
@@ -1960,7 +1960,7 @@ private:
     {
         if (token.m_type == YIELD)
             return true;
-        if (token.m_type == ESCAPED_KEYWORD && *token.m_data.ident == m_vm.propertyNames->yieldKeyword) [[unlikely]]
+        if (token.m_type == ESCAPED_KEYWORD && token.m_data.ident == Identifiers::yieldAtom().impl()) [[unlikely]]
             return true;
         return false;
     }
@@ -1973,9 +1973,9 @@ private:
     bool matchAllowedEscapedContextualKeyword()
     {
         ASSERT(m_token.m_type == ESCAPED_KEYWORD);
-        return (*m_token.m_data.ident == m_vm.propertyNames->letKeyword && !strictMode())
-            || (*m_token.m_data.ident == m_vm.propertyNames->awaitKeyword && canUseIdentifierAwait())
-            || (*m_token.m_data.ident == m_vm.propertyNames->yieldKeyword && canUseIdentifierYield());
+        return (m_token.m_data.ident == Identifiers::letAtom().impl() && !strictMode())
+            || (m_token.m_data.ident == Identifiers::awaitAtom().impl() && canUseIdentifierAwait())
+            || (m_token.m_data.ident == Identifiers::yieldAtom().impl() && canUseIdentifierYield());
     }
 
     const char* disallowedIdentifierLetReason()
@@ -2008,7 +2008,7 @@ private:
 
     ALWAYS_INLINE bool isArgumentsIdentifier()
     {
-        return *m_token.m_data.ident == m_vm.propertyNames->arguments;
+        return m_token.m_data.ident == Identifiers::argumentsAtom().impl();
     }
 
     // If you're using this directly, you probably should be using
@@ -2036,30 +2036,24 @@ private:
     {
         LexerState result;
         result.startOffset = m_token.m_startPosition.offset;
-        result.oldLineStartOffset = m_token.m_startPosition.lineStartOffset;
         result.lastTokenLocation = m_lastTokenLocation;
-        result.oldLineNumber = m_token.m_startPosition.line;
         // Why is this reading from Lexer fine while we are re-lexing the same token?
         // This is because this flag is updated and indicating whether we have a line
         // terminator before the lexed token, and based on that, we already moved startOffset.
         // So getting this flag and setting it before lexing this token is right.
         result.hasLineTerminatorBeforeToken = m_lexer->hasLineTerminatorBeforeToken();
         result.lastTokenType = m_lastTokenType;
-        ASSERT(static_cast<unsigned>(result.startOffset) >= result.oldLineStartOffset);
         return result;
     }
 
     ALWAYS_INLINE void restoreLexerState(const LexerState& lexerState)
     {
         // setOffset clears lexer errors.
-        m_lexer->setOffset(lexerState.startOffset, lexerState.oldLineStartOffset);
-        m_lexer->setLineNumber(lexerState.oldLineNumber);
+        m_lexer->setOffset(lexerState.startOffset);
         m_lexer->setHasLineTerminatorBeforeToken(lexerState.hasLineTerminatorBeforeToken);
         m_lastTokenType = lexerState.lastTokenType;
         m_token.m_type = lexerState.lastTokenType;
-        m_token.m_startPosition.line = lexerState.lastTokenLocation.line;
         m_token.m_startPosition.offset = lexerState.lastTokenLocation.startOffset;
-        m_token.m_startPosition.lineStartOffset = lexerState.lastTokenLocation.lineStartOffset;
         m_token.m_endPosition.offset = lexerState.lastTokenLocation.endOffset;
         nextWithoutClearingLineTerminator();
     }
@@ -2117,44 +2111,47 @@ private:
         m_errorMessage = String();
     }
 
-    // Fields up to m_parserState are arranged according to access frequency and affinity;
+    // Fields up to m_seenArgumentsDotLength are grouped so that each group fills one cache line.
+    // The grouping follows measured co-access during parsing, not the order the code reads in, so
     // do not rearrange without careful analysis.
     VM& m_vm;
     JSToken m_token;
-    // offset 64
-    const SourceCode* m_source;
-    ParserArena m_parserArena;
-    // offset 128
-    std::unique_ptr<LexerType> m_lexer;
     JSTokenLocation m_lastTokenLocation;
     Scope* m_currentScope { nullptr };
+    // offset 64
+    const SourceCode* m_source;
+    std::unique_ptr<LexerType> m_lexer;
     String m_errorMessage;
     DebuggerParseData* m_debuggerParseData;
+    RefPtr<SourceProviderCache> m_functionCache;
+    RefPtr<ModuleScopeData> m_moduleScopeData;
     JSTokenType m_lastTokenType { ERRORTOK };
     int m_statementDepth;
     FunctionMode m_functionMode;
-    bool m_allowsIn;
     bool m_immediateParentAllowsFunctionDeclarationInStatement;
-    ImplementationVisibility m_implementationVisibility;
-    bool m_insideSwitchCaseBody { false };
-    // offset 192
+    bool m_parsingBuiltin;
+    bool m_isEvalContext;
+    // offset 128
     ParserState m_parserState;
+    bool m_allowsIn;
+    ImplementationVisibility m_implementationVisibility;
     SourceParseMode m_parseMode;
     ConstructorKind m_constructorKindForTopLevelFunctionExpressions { ConstructorKind::None };
     bool m_isInsideOrdinaryFunction;
     bool m_seenTaggedTemplateInNonReparsingFunctionMode { false };
-    bool m_seenPrivateNameUseInNonReparsingFunctionMode { false };
+    bool m_seenPrivateNameUse { false };
     bool m_seenArgumentsDotLength { false };
-    bool m_parsingBuiltin;
-    bool m_isEvalContext;
-
-    RefPtr<SourceProviderCache> m_functionCache;
+    // offset 192; too rarely touched for grouping to pay.
+    ParserArena m_parserArena;
     CallOrApplyDepthScope* m_callOrApplyDepthScope { nullptr };
-    RefPtr<ModuleScopeData> m_moduleScopeData;
     JSParserScriptMode m_scriptMode;
     SuperBinding m_superBinding;
     bool m_hasStackOverflow;
     ScopeStack m_scopeStack;
+    // Scratch buffers for parseConstantArrayPrefix, kept as members so one allocation serves every array literal
+    // in the source. They hold only numbers and null, which are not cells, so the GC does not need to see them.
+    Vector<JSValue> m_constantArrayValues;
+    Vector<unsigned> m_constantArrayInt32DoubleLiteralIndices;
 
     static void verifyLayout();
 };
@@ -2166,8 +2163,8 @@ inline void Parser<Lexer<Latin1Character>>::verifyLayout()
 {
 #if !ASSERT_ENABLED && !ASAN_ENABLED && CPU(ARM64) && CPU(ADDRESS64)
     static_assert(OBJECT_OFFSETOF(Parser<Lexer<Latin1Character>>, m_source) == JSC_CACHE_LINE_SIZE, LAYOUT_DRIFTED_ERROR);
-    static_assert(OBJECT_OFFSETOF(Parser<Lexer<Latin1Character>>, m_lexer) == 2 * JSC_CACHE_LINE_SIZE, LAYOUT_DRIFTED_ERROR);
-    static_assert(OBJECT_OFFSETOF(Parser<Lexer<Latin1Character>>, m_parserState) == 3 * JSC_CACHE_LINE_SIZE, LAYOUT_DRIFTED_ERROR);
+    static_assert(OBJECT_OFFSETOF(Parser<Lexer<Latin1Character>>, m_parserState) == 2 * JSC_CACHE_LINE_SIZE, LAYOUT_DRIFTED_ERROR);
+    static_assert(OBJECT_OFFSETOF(Parser<Lexer<Latin1Character>>, m_parserArena) == 3 * JSC_CACHE_LINE_SIZE, LAYOUT_DRIFTED_ERROR);
 #endif
 }
 
@@ -2176,8 +2173,8 @@ inline void Parser<Lexer<char16_t>>::verifyLayout()
 {
 #if !ASSERT_ENABLED && !ASAN_ENABLED && CPU(ARM64) && CPU(ADDRESS64)
     static_assert(OBJECT_OFFSETOF(Parser<Lexer<char16_t>>, m_source) == JSC_CACHE_LINE_SIZE, LAYOUT_DRIFTED_ERROR);
-    static_assert(OBJECT_OFFSETOF(Parser<Lexer<char16_t>>, m_lexer) == 2 * JSC_CACHE_LINE_SIZE, LAYOUT_DRIFTED_ERROR);
-    static_assert(OBJECT_OFFSETOF(Parser<Lexer<char16_t>>, m_parserState) == 3 * JSC_CACHE_LINE_SIZE, LAYOUT_DRIFTED_ERROR);
+    static_assert(OBJECT_OFFSETOF(Parser<Lexer<char16_t>>, m_parserState) == 2 * JSC_CACHE_LINE_SIZE, LAYOUT_DRIFTED_ERROR);
+    static_assert(OBJECT_OFFSETOF(Parser<Lexer<char16_t>>, m_parserArena) == 3 * JSC_CACHE_LINE_SIZE, LAYOUT_DRIFTED_ERROR);
 #endif
 }
 
@@ -2198,34 +2195,27 @@ std::unique_ptr<ParsedNode> Parser<LexerType>::parse(ParserError& error, const I
     errMsg = String();
 
     JSTokenLocation startLocation(tokenLocation());
-    ASSERT(m_source->startColumn() > OrdinalNumber::beforeFirst());
-    unsigned startColumn = m_source->startColumn().zeroBasedInt();
 
     auto parseResult = parseInner(calleeName, parsingContext, functionConstructorParametersEndPosition, classElementDefinitions, parentScopePrivateNames);
 
-    int lineNumber = m_lexer->lineNumber();
+    int errorOffset = m_lexer->currentOffset();
     bool lexError = m_lexer->sawError();
     String lexErrorMessage = lexError ? m_lexer->getErrorMessage() : String();
     ASSERT(lexErrorMessage.isNull() != lexError);
     m_lexer->clear();
 
     if (!parseResult || lexError) {
-        errLine = lineNumber;
+        errLine = static_cast<int>(m_source->provider()->documentLineColumnForOffset(errorOffset).line);
         errMsg = !lexErrorMessage.isNull() ? lexErrorMessage : parseResult.error();
     }
 
     std::unique_ptr<ParsedNode> result;
     if (parseResult) {
         JSTokenLocation endLocation;
-        endLocation.line = m_lexer->lineNumber();
-        endLocation.lineStartOffset = m_lexer->currentLineStartOffset();
         endLocation.startOffset = m_lexer->currentOffset();
-        unsigned endColumn = endLocation.startOffset - endLocation.lineStartOffset;
         result = makeUnique<ParsedNode>(m_parserArena,
                                     startLocation,
                                     endLocation,
-                                    startColumn,
-                                    endColumn,
                                     parseResult.value().sourceElements,
                                     WTF::move(parseResult.value().varDeclarations),
                                     WTF::move(parseResult.value().functionDeclarations),
@@ -2235,10 +2225,10 @@ std::unique_ptr<ParsedNode> Parser<LexerType>::parse(ParserError& error, const I
                                     parseResult.value().features,
                                     currentScope()->lexicallyScopedFeatures(),
                                     currentScope()->innerArrowFunctionFeatures(),
-                                    parseResult.value().numConstants,
                                     WTF::move(m_moduleScopeData));
-        result->setLoc(m_source->firstLine().oneBasedInt(), m_lexer->lineNumber(), m_lexer->currentOffset(), m_lexer->currentLineStartOffset());
+        result->setStartOffset(m_lexer->currentOffset());
         result->setEndOffset(m_lexer->currentOffset());
+        result->setUsedPrivateNameCount(parseResult.value().usedPrivateNameCount);
 
         if (!isFunctionParseMode(parseMode)) {
             m_source->provider()->setSourceURLDirective(m_lexer->sourceURLDirective());
@@ -2329,7 +2319,6 @@ std::unique_ptr<ParsedNode> parseRootNode(
     LexicallyScopedFeatures lexicallyScopedFeatures, JSParserScriptMode scriptMode, SourceParseMode parseMode,
     ParserError& error,
     ConstructorKind constructorKindForTopLevelFunctionExpressions = ConstructorKind::None,
-    JSTextPosition* positionBeforeLastNewline = nullptr,
     DebuggerParseData* debuggerParseData = nullptr)
 {
     static_assert(std::is_same_v<ParsedNode, ProgramNode> || std::is_same_v<ParsedNode, ModuleProgramNode>);
@@ -2347,10 +2336,7 @@ std::unique_ptr<ParsedNode> parseRootNode(
         Parser<Lexer<Latin1Character>> parser(vm, source, implementationVisibility, builtinMode, lexicallyScopedFeatures, scriptMode, parseMode, FunctionMode::None, SuperBinding::NotNeeded, ConstructorKind::None, DerivedContextType::None, isEvalNode, EvalContextType::None, debuggerParseData, isInsideOrdinaryFunction);
         parser.overrideConstructorKindForTopLevelFunctionExpressions(constructorKindForTopLevelFunctionExpressions);
         result = parser.parse<ParsedNode>(error, name, ParsingContext::Normal);
-        if (positionBeforeLastNewline)
-            *positionBeforeLastNewline = parser.positionBeforeLastNewline();
     } else {
-        ASSERT_WITH_MESSAGE(!positionBeforeLastNewline, "BuiltinExecutables should always use a 8-bit string");
         ASSERT_WITH_MESSAGE(constructorKindForTopLevelFunctionExpressions == ConstructorKind::None, "BuiltinExecutables' special constructors should always use a 8-bit string");
         Parser<Lexer<char16_t>> parser(vm, source, implementationVisibility, builtinMode, lexicallyScopedFeatures, scriptMode, parseMode, FunctionMode::None, SuperBinding::NotNeeded, ConstructorKind::None, DerivedContextType::None, isEvalNode, EvalContextType::None, debuggerParseData, isInsideOrdinaryFunction);
         result = parser.parse<ParsedNode>(error, name, ParsingContext::Normal);
@@ -2368,7 +2354,7 @@ std::unique_ptr<ParsedNode> parseRootNode(
     return result;
 }
 
-inline std::unique_ptr<ProgramNode> parseFunctionForFunctionConstructor(VM& vm, const SourceCode& source, LexicallyScopedFeatures lexicallyScopedFeatures, ParserError& error, JSTextPosition* positionBeforeLastNewline, std::optional<int> functionConstructorParametersEndPosition)
+inline std::unique_ptr<ProgramNode> parseFunctionForFunctionConstructor(VM& vm, const SourceCode& source, LexicallyScopedFeatures lexicallyScopedFeatures, ParserError& error, std::optional<int> functionConstructorParametersEndPosition)
 {
     ASSERT(!source.provider()->source().isNull());
 
@@ -2382,13 +2368,9 @@ inline std::unique_ptr<ProgramNode> parseFunctionForFunctionConstructor(VM& vm, 
     if (source.provider()->source().is8Bit()) {
         Parser<Lexer<Latin1Character>> parser(vm, source, ImplementationVisibility::Public, JSParserBuiltinMode::NotBuiltin, lexicallyScopedFeatures, JSParserScriptMode::Classic, SourceParseMode::ProgramMode, FunctionMode::None, SuperBinding::NotNeeded, ConstructorKind::None, DerivedContextType::None, isEvalNode, EvalContextType::None, nullptr);
         result = parser.parse<ProgramNode>(error, name, ParsingContext::FunctionConstructor, functionConstructorParametersEndPosition);
-        if (positionBeforeLastNewline)
-            *positionBeforeLastNewline = parser.positionBeforeLastNewline();
     } else {
         Parser<Lexer<char16_t>> parser(vm, source, ImplementationVisibility::Public, JSParserBuiltinMode::NotBuiltin, lexicallyScopedFeatures, JSParserScriptMode::Classic, SourceParseMode::ProgramMode, FunctionMode::None, SuperBinding::NotNeeded, ConstructorKind::None, DerivedContextType::None, isEvalNode, EvalContextType::None, nullptr);
         result = parser.parse<ProgramNode>(error, name, ParsingContext::FunctionConstructor, functionConstructorParametersEndPosition);
-        if (positionBeforeLastNewline)
-            *positionBeforeLastNewline = parser.positionBeforeLastNewline();
     }
 
     if (Options::countParseTimes()) [[unlikely]]

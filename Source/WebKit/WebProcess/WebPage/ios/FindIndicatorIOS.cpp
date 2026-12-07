@@ -46,6 +46,7 @@
 #include <WebCore/PathUtilities.h>
 #include <WebCore/Settings.h>
 #include <WebCore/TextIndicator.h>
+#include <wtf/Borrow.h>
 
 namespace WebKit {
 using namespace WebCore;
@@ -88,10 +89,10 @@ void FindIndicatorOverlayClientIOS::drawRect(PageOverlay& overlay, GraphicsConte
     Vector<Path> paths = PathUtilities::pathsWithShrinkWrappedRects(textRectsInBoundingRectCoordinates, findIndicatorRadius);
 
     context.setFillColor(highlightColor);
-    for (const auto& path : paths)
+    for (const auto& path : borrow(paths))
         context.fillPath(path);
 
-    context.drawImage(*indicatorImage, overlay.bounds());
+    context.drawNativeImage(*indicatorImage, overlay.bounds());
 }
 
 bool FindIndicatorIOS::update(WebCore::LocalFrame* selectedFrame, bool isShowingOverlay, bool shouldAnimate)
@@ -110,7 +111,7 @@ bool FindIndicatorIOS::update(WebCore::LocalFrame* selectedFrame, bool isShowing
         return false;
 
     m_findIndicatorOverlayClient = makeUnique<FindIndicatorOverlayClientIOS>(*selectedFrame, textIndicator.get());
-    m_findIndicatorRect = enclosingIntRect(textIndicator->selectionRectInRootViewCoordinates());
+    m_findIndicatorRect = enclosingIntRect(textIndicator->selectionRectInMainFrameViewCoordinates());
     m_findIndicatorOverlay = PageOverlay::create(*m_findIndicatorOverlayClient, PageOverlay::OverlayType::Document);
     Ref findIndicatorOverlay = *m_findIndicatorOverlay;
     protect(*m_webPage)->corePage()->pageOverlayController().installPageOverlay(findIndicatorOverlay, PageOverlay::FadeMode::DoNotFade);

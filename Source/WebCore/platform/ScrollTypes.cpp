@@ -60,6 +60,15 @@ TextStream& operator<<(TextStream& ts, ScrollClamping clamping)
     return ts;
 }
 
+TextStream& operator<<(TextStream& ts, ScrollAnimationCurve curve)
+{
+    switch (curve) {
+    case ScrollAnimationCurve::Default: ts << "default"_s; break;
+    case ScrollAnimationCurve::Spring: ts << "spring"_s; break;
+    }
+    return ts;
+}
+
 TextStream& operator<<(TextStream& ts, ScrollBehaviorForFixedElements behavior)
 {
     switch (behavior) {
@@ -151,6 +160,19 @@ TextStream& operator<<(TextStream& ts, OverflowAnchor behavior)
     return ts;
 }
 
+TextStream& operator<<(TextStream& ts, ScrollAxisLock behavior)
+{
+    switch (behavior) {
+    case ScrollAxisLock::Auto:
+        ts << 0;
+        break;
+    case ScrollAxisLock::None:
+        ts << 1;
+        break;
+    }
+    return ts;
+}
+
 TextStream& operator<<(TextStream& ts, ScrollDirection direction)
 {
     switch (direction) {
@@ -213,6 +235,7 @@ TextStream& operator<<(TextStream& ts, ScrollPositionChangeOptions options)
     ts.dumpProperty("snap point selection method"_s, options.snapPointSelectionMethod);
     ts.dumpProperty("original scroll delta"_s, options.originalScrollDelta ? *options.originalScrollDelta : FloatSize());
     ts.dumpProperty("interrupts animation"_s, options.interruptsAnimation == ScrollInterruptsAnimation::Yes);
+    ts.dumpProperty("animation curve"_s, options.animationCurve);
 
     return ts;
 }

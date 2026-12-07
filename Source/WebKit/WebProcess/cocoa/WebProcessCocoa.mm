@@ -73,6 +73,8 @@
 #import <WebCore/AXObjectCache.h>
 #import <WebCore/CPUMonitor.h>
 #import <WebCore/DisplayRefreshMonitorManager.h>
+#import <WebCore/DocumentView.h>
+#import <WebCore/FocusController.h>
 #import <WebCore/FontCache.h>
 #import <WebCore/FontCacheCoreText.h>
 #import <WebCore/FontCascade.h>
@@ -81,6 +83,7 @@
 #import <WebCore/IOSurface.h>
 #import <WebCore/Image.h>
 #import <WebCore/ImageDecoderCG.h>
+#import <WebCore/LocalFrame.h>
 #import <WebCore/LocalFrameView.h>
 #import <WebCore/LocalizedDeviceModel.h>
 #import <WebCore/LocalizedStrings.h>
@@ -88,6 +91,7 @@
 #import <WebCore/MainThreadSharedTimer.h>
 #import <WebCore/MemoryRelease.h>
 #import <WebCore/NSScrollerImpDetails.h>
+#import <WebCore/Page.h>
 #import <WebCore/PageGroup.h>
 #import <WebCore/PerformanceLogging.h>
 #import <WebCore/PictureInPictureSupport.h>
@@ -117,7 +121,10 @@
 #import <pal/spi/cocoa/pthreadSPI.h>
 #import <pal/spi/mac/NSApplicationSPI.h>
 #import <stdio.h>
+#import <wtf/AvailableMemory.h>
+#import <wtf/BlockObjCExceptions.h>
 #import <wtf/BlockPtr.h>
+#import <wtf/Borrow.h>
 #import <wtf/FileHandle.h>
 #import <wtf/FileSystem.h>
 #import <wtf/Language.h>
@@ -142,7 +149,6 @@
 #endif
 
 #if PLATFORM(IOS_FAMILY)
-#import "AccessibilityUtilitiesSPI.h"
 #import "UIKitSPI.h"
 #import <WebCore/RenderThemeIOS.h>
 #import <wtf/spi/darwin/MemoryStatusSPI.h>
@@ -184,6 +190,11 @@
 #import <WebCore/CaptionUserPreferencesMediaAF.h>
 #endif
 
+#if ENABLE(NOTIFY_BLOCKING)
+#import <notify.h>
+#endif
+
+
 #if ENABLE(DATA_DETECTION) && PLATFORM(IOS_FAMILY)
 #import <pal/spi/ios/DataDetectorsUISoftLink.h>
 #endif
@@ -205,6 +216,10 @@ SOFT_LINK_FRAMEWORK_IN_UMBRELLA(ApplicationServices, HIServices)
 SOFT_LINK_FUNCTION_MAY_FAIL_FOR_SOURCE(WebKit, HIServices, _AXSetAuditTokenIsAuthenticatedCallback, void, (AXAuditTokenIsAuthenticatedCallback callback), (callback))
 #endif
 
+#if USE(APPLE_INTERNAL_SDK) && __has_include(<WebKitAdditions/WebProcessCocoaAdditionsBefore.mm>)
+#import <WebKitAdditions/WebProcessCocoaAdditionsBefore.mm>
+#endif
+
 namespace WebKit {
 using namespace WebCore;
 
@@ -220,7 +235,7 @@ void WebProcess::platformSetCacheModel(CacheModel)
 void WebProcess::bindAccessibilityFrameWithData(WebCore::FrameIdentifier frameID, std::span<const uint8_t> data)
 {
     if (!m_accessibilityRemoteFrameTokenCache)
-        m_accessibilityRemoteFrameTokenCache = adoptNS([[NSMutableDictionary alloc] init]);
+        lazyInitialize(m_accessibilityRemoteFrameTokenCache, adoptNS([[NSMutableDictionary alloc] init]));
 
     auto frameInt = frameID.toUInt64();
     [m_accessibilityRemoteFrameTokenCache setObject:toNSData(data).get() forKey:@(frameInt)];
@@ -233,6 +248,13 @@ id WebProcess::accessibilityFocusedUIElement()
             RefPtr page = WebProcess::singleton().focusedWebPage();
             if (!page || !page->accessibilityRemoteObject())
                 return nil;
+#if PLATFORM(MAC)
+            RefPtr corePage = page->corePage();
+            if (RefPtr focusedFrame = corePage ? corePage->focusController().localFocusedFrame() : nullptr) {
+                Ref rootFrame = focusedFrame->rootFrame();
+                return [[protect(page->accessibilityRemoteObjectForFrame(*focusedFrame)) accessibilityRootObjectWrapper:rootFrame.ptr()] accessibilityFocusedUIElement];
+            }
+#endif
             return [protect(page->accessibilityRemoteObject()) accessibilityFocusedUIElement];
         }, Accessibility::InteractiveTimeout);
 
@@ -317,18 +339,42 @@ void WebProcess::setAllowAXAuthenticationForTesting(bool allow)
     allowAllAXAuthenticationForTesting = allow;
 }
 
-static Boolean isAXAuthenticatedCallback(audit_token_t auditToken)
+// The decision is opaque to WebKit: it's handed to HIServices, so WebKitAdditions defines its values.
+static uint32_t axAuthenticationDecision(bool allowed)
+{
+#if ENABLE(AX_ENHANCED_AUTHENTICATION)
+    return axAuthenticationDecisionForAllowedAdditions(allowed);
+#else
+    return allowed;
+#endif
+}
+
+static bool axAuthenticationDecisionIsAllowed(uint32_t decision)
+{
+#if ENABLE(AX_ENHANCED_AUTHENTICATION)
+    return axAuthenticationDecisionIsAllowedAdditions(decision);
+#else
+    return decision == axAuthenticationDecision(true);
+#endif
+}
+
+static uint32_t requestAXAuthenticationDecision(audit_token_t requester)
 {
     if (allowAllAXAuthenticationForTesting) [[unlikely]]
-        return true;
+        return axAuthenticationDecision(true);
 
-    bool authenticated = false;
+    uint32_t decision = axAuthenticationDecision(false);
     // IPC must be done on the main runloop, so dispatch it to avoid crashes when the secondary AX thread handles this callback.
-    callOnMainRunLoopAndWait([&authenticated, auditToken] {
-        auto sendResult = protect(WebProcess::singleton().parentProcessConnection())->sendSync(Messages::WebProcessProxy::IsAXAuthenticated(auditToken), 0);
-        std::tie(authenticated) = sendResult.takeReplyOr(false);
+    callOnMainRunLoopAndWait([&decision, requester] {
+        auto sendResult = protect(WebProcess::singleton().parentProcessConnection())->sendSync(Messages::WebProcessProxy::RequestAXAuthenticationDecision(requester), 0);
+        std::tie(decision) = sendResult.takeReplyOr(axAuthenticationDecision(false));
     });
-    return authenticated;
+    return decision;
+}
+
+static Boolean isAXAuthenticatedCallback(audit_token_t auditToken)
+{
+    return axAuthenticationDecisionIsAllowed(requestAXAuthenticationDecision(auditToken));
 }
 #endif
 
@@ -345,23 +391,27 @@ static void setVideoDecoderBehaviors(OptionSet<VideoDecoderBehavior> videoDecode
     if (!(PAL::isVideoToolboxFrameworkAvailable() && PAL::canLoad_VideoToolbox_VTRestrictVideoDecoders()))
         return;
 
-    Vector<CMVideoCodecType> allowedCodecTypeList;
+    const Vector allowedCodecTypeList = [&] {
+        Vector<CMVideoCodecType> allowedCodecTypeList;
 
-    if (videoDecoderBehavior.contains(VideoDecoderBehavior::EnableCommonVideoDecoders)) {
-        allowedCodecTypeList.append(kCMVideoCodecType_H263);
-        allowedCodecTypeList.append(kCMVideoCodecType_H264);
-        allowedCodecTypeList.append(kCMVideoCodecType_MPEG4Video);
-    }
+        if (videoDecoderBehavior.contains(VideoDecoderBehavior::EnableCommonVideoDecoders)) {
+            allowedCodecTypeList.append(kCMVideoCodecType_H263);
+            allowedCodecTypeList.append(kCMVideoCodecType_H264);
+            allowedCodecTypeList.append(kCMVideoCodecType_MPEG4Video);
+        }
 
-    if (videoDecoderBehavior.contains(VideoDecoderBehavior::EnableHEIC)) {
-        allowedCodecTypeList.append(kCMVideoCodecType_HEVC);
-        allowedCodecTypeList.append(kCMVideoCodecType_HEVCWithAlpha);
-    }
+        if (videoDecoderBehavior.contains(VideoDecoderBehavior::EnableHEIC)) {
+            allowedCodecTypeList.append(kCMVideoCodecType_HEVC);
+            allowedCodecTypeList.append(kCMVideoCodecType_HEVCWithAlpha);
+        }
 
 #if HAVE(AVIF)
-    if (videoDecoderBehavior.contains(VideoDecoderBehavior::EnableAVIF))
-        allowedCodecTypeList.append(kCMVideoCodecType_AV1);
+        if (videoDecoderBehavior.contains(VideoDecoderBehavior::EnableAVIF))
+            allowedCodecTypeList.append(kCMVideoCodecType_AV1);
 #endif
+
+        return allowedCodecTypeList;
+    }();
 
     unsigned flags = 0;
 
@@ -394,11 +444,18 @@ void WebProcess::platformInitializeWebProcess(WebProcessCreationParameters& para
 #endif
 
 #if ENABLE(NOTIFY_BLOCKING)
-    for (const auto& [name, state] : parameters.notifyState)
+    for (const auto& [name, state] : borrow(parameters.notifyState))
         setNotifyState(name, state);
 #endif
 
     RELEASE_LOG_FORWARDABLE(Process, PlatformInitializeWebProcess);
+
+    if (mach_port_t taskNamePort = MACH_PORT_NULL; task_name_for_pid(mach_task_self(), getpid(), &taskNamePort) == KERN_SUCCESS)
+        parentProcessConnection()->send(Messages::WebProcessProxy::SetTaskNamePort(MachSendRight::adopt(taskNamePort)), 0);
+
+#if PLATFORM(IOS_FAMILY) && ENABLE(UIPROCESS_PERIODIC_MEMORY_MONITOR)
+    parentProcessConnection()->send(Messages::WebProcessProxy::DidComputeAvailableMemory(WTF::availableMemory()), 0);
+#endif
 
 #if USE(EXTENSIONKIT)
     // Workaround for crash seen when running tests. See rdar://118186487.
@@ -586,6 +643,10 @@ void WebProcess::platformInitializeWebProcess(WebProcessCreationParameters& para
     scrollerStylePreferenceChanged(parameters.useOverlayScrollbars);
 #endif
 
+#if HAVE(TEXT_SCALE_FACTOR)
+    setTextScaleFactor(parameters.textScaleFactor);
+#endif
+
 #if PLATFORM(VISION)
     SandboxExtension::consumePermanently(parameters.metalCacheDirectoryExtensionHandles);
 #endif
@@ -612,7 +673,11 @@ void WebProcess::platformInitializeWebProcess(WebProcessCreationParameters& para
 #endif
 
 #if PLATFORM(MAC) || PLATFORM(MACCATALYST)
-    if (canLoad_HIServices__AXSetAuditTokenIsAuthenticatedCallback())
+    bool installedAuthenticationCallback = false;
+#if ENABLE(AX_ENHANCED_AUTHENTICATION)
+    installedAuthenticationCallback = installAXAuthenticationDecisionCallbackAdditions(requestAXAuthenticationDecision);
+#endif
+    if (!installedAuthenticationCallback && canLoad_HIServices__AXSetAuditTokenIsAuthenticatedCallback())
         softLink_HIServices__AXSetAuditTokenIsAuthenticatedCallback(isAXAuthenticatedCallback);
 #endif
 
@@ -678,7 +743,7 @@ void WebProcess::platformSetWebsiteDataStoreParameters(WebProcessDataStoreParame
 
     if (!parameters.javaScriptConfigurationDirectory.isEmpty()) {
         auto javaScriptConfigFile = makeString(parameters.javaScriptConfigurationDirectory, "/JSC.config"_s);
-        JSC::processConfigFile(javaScriptConfigFile.latin1().data(), "com.apple.WebKit.WebContent", m_uiProcessBundleIdentifier.latin1().data());
+        JSC::processConfigFile(makeUTF8CString(javaScriptConfigFile).data(), "com.apple.WebKit.WebContent"_s, makeUTF8CString(m_uiProcessBundleIdentifier));
     }
 }
 
@@ -689,6 +754,21 @@ void WebProcess::initializeProcessName(const AuxiliaryProcessInitializationParam
 #else
     UNUSED_PARAM(parameters);
 #endif
+}
+
+void WebProcess::blockIOKit()
+{
+#if HAVE(SANDBOX_STATE_FLAGS) && !ENABLE(WEBCONTENT_GPU_SANDBOX_EXTENSIONS_BLOCKING)
+    if (auto auditToken = auditTokenForSelf())
+        sandbox_enable_state_flag("BlockIOKitInWebContentSandbox", *auditToken);
+#endif
+    ProcessCapabilities::setHardwareAcceleratedDecodingDisabled(true);
+    ProcessCapabilities::setCanUseAcceleratedBuffers(false);
+    static bool disabled { false };
+    if (!std::exchange(disabled, true)) {
+        OSStatus ok = CGImageSourceDisableHardwareDecoding();
+        ASSERT_UNUSED(ok, ok == noErr);
+    }
 }
 
 std::optional<audit_token_t> WebProcess::auditTokenForSelf()
@@ -732,14 +812,14 @@ void WebProcess::updateProcessName(IsInProcessInitialization isInProcessInitiali
 #if ENABLE(SET_WEBCONTENT_PROCESS_INFORMATION_IN_NETWORK_PROCESS)
     // During WebProcess initialization, we are still able to talk to LaunchServices to set the process name so there is no need to go
     // via the NetworkProcess. Prewarmed WebProcesses also do not have a network process connection until they are actually used by
-    // a page.
+    // a page, and the print process never has one.
 
     String displayName = applicationName.get();
-    if (m_sessionID) {
+    if (m_sessionID && !m_isPrintProcess) {
         auto auditToken = auditTokenForSelf();
         if (!auditToken)
             return;
-        ensureNetworkProcessConnection().connection().send(Messages::NetworkConnectionToWebProcess::UpdateActivePages(displayName, { }, *auditToken), 0);
+        protect(ensureNetworkProcessConnection())->connection().send(Messages::NetworkConnectionToWebProcess::UpdateActivePages(displayName, { }, *auditToken), 0);
         return;
     }
 #if ENABLE(LAUNCHSERVICES_SANDBOX_EXTENSION_BLOCKING)
@@ -804,9 +884,11 @@ static void registerWithAccessibility()
     RetainPtr webProcessAXBundlePath = webProcessAccessibilityBundlePath();
     RetainPtr bundle = [NSBundle bundleWithPath:webProcessAXBundlePath.get()];
     error = nil;
-    if ([bundle loadAndReturnError:&error])
-        [[bundle principalClass] safeValueForKey:@"accessibilityInitializeBundle"];
-    else
+    if ([bundle loadAndReturnError:&error]) {
+        BEGIN_BLOCK_OBJC_EXCEPTIONS
+        [[bundle principalClass] valueForKey:@"accessibilityInitializeBundle"];
+        END_BLOCK_OBJC_EXCEPTIONS
+    } else
         LOG_ERROR("Failed to load accessibility bundle at %@: %@", webProcessAXBundlePath.get(), error);
 #endif
 }
@@ -1001,7 +1083,7 @@ void WebProcess::getProcessDisplayName(CompletionHandler<void(String&&)>&& compl
     auto auditToken = auditTokenForSelf();
     if (!auditToken)
         return completionHandler({ });
-    ensureNetworkProcessConnection().connection().sendWithAsyncReply(Messages::NetworkConnectionToWebProcess::GetProcessDisplayName(*auditToken), WTF::move(completionHandler));
+    protect(ensureNetworkProcessConnection())->connection().sendWithAsyncReply(Messages::NetworkConnectionToWebProcess::GetProcessDisplayName(*auditToken), WTF::move(completionHandler));
 #else
     completionHandler({ });
 #endif
@@ -1014,7 +1096,7 @@ void WebProcess::updateActivePages(const String& overrideDisplayName)
     auto auditToken = auditTokenForSelf();
     if (!auditToken)
         return;
-    ensureNetworkProcessConnection().connection().send(Messages::NetworkConnectionToWebProcess::UpdateActivePages(overrideDisplayName, activePagesOrigins(m_pageMap), *auditToken), 0);
+    protect(ensureNetworkProcessConnection())->connection().send(Messages::NetworkConnectionToWebProcess::UpdateActivePages(overrideDisplayName, activePagesOrigins(m_pageMap), *auditToken), 0);
 #else
     if (!overrideDisplayName) {
         RunLoop::mainSingleton().dispatch([activeOrigins = activePagesOrigins(m_pageMap)] {
@@ -1075,7 +1157,7 @@ void WebProcess::updateCPUMonitorState(CPUMonitorUpdateReason reason)
     }
 
     if (!m_cpuMonitor) {
-        m_cpuMonitor = makeUnique<CPUMonitor>(cpuMonitoringInterval, [weakThis = WeakPtr { *this }](double cpuUsage) {
+        lazyInitialize(m_cpuMonitor, makeUnique<CPUMonitor>(cpuMonitoringInterval, [weakThis = WeakPtr { *this }](double cpuUsage) {
             RefPtr protectedThis = weakThis.get();
             if (!protectedThis)
                 return;
@@ -1085,7 +1167,7 @@ void WebProcess::updateCPUMonitorState(CPUMonitorUpdateReason reason)
             else
                 WEBPROCESS_RELEASE_LOG_ERROR_WITH_THIS(protectedThis.get(), ProcessSuspension, "updateCPUMonitorState: WebProcess exceeded CPU limit of %.1f%% (was using %.1f%%) hasVisiblePages? %d", protectedThis->m_cpuLimit.value() * 100, cpuUsage * 100, protectedThis->hasVisibleWebPage());
             protect(protectedThis->parentProcessConnection())->send(Messages::WebProcessProxy::DidExceedCPULimit(), 0);
-        });
+        }));
     } else if (reason == CPUMonitorUpdateReason::VisibilityHasChanged) {
         // If the visibility has changed, stop the CPU monitor before setting its limit. This is needed because the CPU usage can vary wildly based on visibility and we would
         // not want to report that a process has exceeded its background CPU limit even though most of the CPU time was used while the process was visible.
@@ -1177,14 +1259,29 @@ void WebProcess::scrollerStylePreferenceChanged(bool useOverlayScrollbars)
     downcast<ScrollbarThemeMac>(theme).preferencesChanged();
     
     for (auto& page : m_pageMap.values()) {
-        if (RefPtr frameView = page->localMainFrameView())
-            frameView->scrollbarStyleDidChange();
+        RefPtr corePage = page->corePage();
+        if (!corePage)
+            continue;
+        corePage->forEachLocalFrame([](LocalFrame& frame) {
+            if (RefPtr frameView = frame.view())
+                frameView->scrollbarStyleDidChange();
+        });
     }
 
     NSScrollerStyle style = useOverlayScrollbars ? NSScrollerStyleOverlay : NSScrollerStyleLegacy;
     [NSScrollerImpPair _updateAllScrollerImpPairsForNewRecommendedScrollerStyle:style];
 }
 
+#endif
+
+#if HAVE(TEXT_SCALE_FACTOR)
+void WebProcess::setTextScaleFactor(std::optional<float> textScaleFactor)
+{
+    if (textScaleFactor == WebCore::textScaleFactor())
+        return;
+    WebCore::setTextScaleFactor(textScaleFactor);
+    Page::updateStyleForAllPagesAfterGlobalChangeInEnvironment();
+}
 #endif
 
 #if PLATFORM(IOS_FAMILY) && !PLATFORM(MACCATALYST)
@@ -1276,10 +1373,6 @@ void WebProcess::setMediaAccessibilityPreferredCaptionDisplayMode(WebCore::Capti
 
 void WebProcess::updatePageAccessibilitySettings()
 {
-#if ENABLE(ACCESSIBILITY_ANIMATION_CONTROL)
-    Image::setSystemAllowsAnimationControls(!imageAnimationEnabled());
-#endif
-
 #if ENABLE(ACCESSIBILITY_ANIMATION_CONTROL) || ENABLE(ACCESSIBILITY_VIDEO_AUTOPLAY_CONTROL) || ENABLE(ACCESSIBILITY_NON_BLINKING_CURSOR)
     for (auto& page : m_pageMap.values()) {
 #if ENABLE(ACCESSIBILITY_ANIMATION_CONTROL)
@@ -1361,7 +1454,7 @@ void WebProcess::dispatchSimulatedNotificationsForPreferenceChange(const String&
     }
 #endif
     if (key == captionProfilePreferenceKey())
-        CFNotificationCenterPostNotification(CFNotificationCenterGetLocalCenterSingleton(), kMAXCaptionAppearanceSettingsChangedNotification, nullptr, nullptr, true);
+        CFNotificationCenterPostNotification(CFNotificationCenterGetLocalCenterSingleton(), kMACaptionAppearanceSettingsChangedNotification, nullptr, nullptr, true);
 }
 
 void WebProcess::handlePreferenceChange(const String& domain, const String& key, id value)
@@ -1390,7 +1483,7 @@ void WebProcess::grantAccessToAssetServices(Vector<WebKit::SandboxExtensionHandl
 {
     if (m_assetServicesExtensions.size())
         return;
-    for (auto& handle : assetServicesHandles) {
+    for (auto& handle : borrow(assetServicesHandles)) {
         auto extension = SandboxExtension::create(WTF::move(handle));
         if (!extension)
             continue;
@@ -1401,7 +1494,7 @@ void WebProcess::grantAccessToAssetServices(Vector<WebKit::SandboxExtensionHandl
 
 void WebProcess::revokeAccessToAssetServices()
 {
-    for (auto extension : m_assetServicesExtensions)
+    for (auto extension : borrow(m_assetServicesExtensions))
         extension->revoke();
     m_assetServicesExtensions.clear();
 }
@@ -1427,6 +1520,9 @@ void WebProcess::switchFromStaticFontRegistryToUserFontRegistry(Vector<WebKit::S
 void WebProcess::setScreenProperties(WebCore::ScreenProperties&& properties)
 {
 #if HAVE(SUPPORT_HDR_DISPLAY)
+    // Contents formats for testing are only ever set in this process, so the UI process's properties never include them.
+    properties.screenContentsFormatsForTesting = WebCore::PlatformScreen::singleton()->screenContentsFormatsForTesting();
+
     auto propertiesWithStyleAffectingOnly = [](auto properties) {
         for (auto& value : properties.screenDataMap.values()) {
             value.suppressEDR = false;
@@ -1469,7 +1565,7 @@ void WebProcess::updatePageScreenProperties()
 
 void WebProcess::unblockServicesRequiredByAccessibility(Vector<SandboxExtension::Handle>&& handles)
 {
-    auto extensions = WTF::compactMap(WTF::move(handles), [](SandboxExtension::Handle&& handle) -> RefPtr<SandboxExtension> {
+    const Vector extensions = WTF::compactMap(WTF::move(handles), [](SandboxExtension::Handle&& handle) -> RefPtr<SandboxExtension> {
         auto extension = SandboxExtension::create(WTF::move(handle));
         if (extension)
             extension->consume();
@@ -1485,6 +1581,18 @@ void WebProcess::unblockServicesRequiredByAccessibility(Vector<SandboxExtension:
 void WebProcess::powerSourceDidChange(bool hasAC)
 {
     setSystemHasAC(hasAC);
+}
+
+void WebProcess::simulateMemoryPressureForTesting(bool isCritical)
+{
+    // End each simulation right away so that the next event is not ignored.
+    if (isCritical) {
+        MemoryPressureHandler::singleton().beginSimulatedMemoryPressure();
+        MemoryPressureHandler::singleton().endSimulatedMemoryPressure();
+    } else {
+        MemoryPressureHandler::singleton().beginSimulatedMemoryWarning();
+        MemoryPressureHandler::singleton().endSimulatedMemoryWarning();
+    }
 }
 
 void WebProcess::willWriteToPasteboardAsynchronously(const String& pasteboardName)
@@ -1560,7 +1668,7 @@ void WebProcess::postNotification(const String& message, std::optional<uint64_t>
 {
     if (state)
         setNotifyState(message, state.value());
-    notify_post(message.ascii().data());
+    notify_post(makeLossyASCIICString(message).data());
 }
 
 void WebProcess::postObserverNotification(const String& message)
@@ -1583,11 +1691,11 @@ void WebProcess::setNotifyState(const String& name, uint64_t state)
     int status = NOTIFY_STATUS_OK;
     if (auto maybeToken = m_notifyTokens.getOptional(name))
         token = maybeToken.value();
-    else if ((status = notify_register_check(name.ascii().data(), &token)) == NOTIFY_STATUS_OK)
+    else if ((status = notify_register_check(makeLossyASCIICString(name).data(), &token)) == NOTIFY_STATUS_OK)
         m_notifyTokens.set(name, token);
 
     if (token == NOTIFY_TOKEN_INVALID) {
-        WEBPROCESS_RELEASE_LOG_ERROR(Process, "setNotifyState: Couldn't create token for %" PUBLIC_LOG_STRING ": %d", name.ascii().data(), status);
+        WEBPROCESS_RELEASE_LOG_ERROR(Process, "setNotifyState: Couldn't create token for %" PUBLIC_LOG_STRING ": %d", makeUTF8CString(name), status);
         return;
     }
 
@@ -1599,7 +1707,7 @@ void WebProcess::getNotifyStateForTesting(const String& name, CompletionHandler<
     int token = NOTIFY_TOKEN_INVALID;
     uint64_t state = 0;
 
-    if (notify_register_check(name.ascii().data(), &token) != NOTIFY_STATUS_OK)
+    if (notify_register_check(makeLossyASCIICString(name).data(), &token) != NOTIFY_STATUS_OK)
         completionHandler(std::nullopt);
     else if (notify_get_state(token, &state) != NOTIFY_STATUS_OK)
         completionHandler(std::nullopt);
@@ -1615,7 +1723,7 @@ void WebProcess::getNotifyStateForTesting(const String& name, CompletionHandler<
 void WebProcess::registerAdditionalFonts(AdditionalFonts&& fonts)
 {
     RetainPtr<NSMutableArray> fontURLs = [NSMutableArray array];
-    for (auto& fontData : fonts.fontDataList) {
+    for (auto& fontData : borrow(fonts.fontDataList)) {
         SandboxExtension::consumePermanently(fontData.sandboxExtensionHandle);
 
         RetainPtr<CFURLRef> cfURL = fontData.fontURL.createCFURL();
@@ -1649,7 +1757,7 @@ void WebProcess::initializeAccessibility(Vector<SandboxExtension::Handle>&& hand
 #endif
 
     RELEASE_LOG(Process, "WebProcess::initializeAccessibility, pid = %d", getpid());
-    auto extensions = WTF::compactMap(WTF::move(handles), [](SandboxExtension::Handle&& handle) -> RefPtr<SandboxExtension> {
+    const Vector extensions = WTF::compactMap(WTF::move(handles), [](SandboxExtension::Handle&& handle) -> RefPtr<SandboxExtension> {
         auto extension = SandboxExtension::create(WTF::move(handle));
         if (extension)
             extension->consume();

@@ -51,7 +51,7 @@ namespace WebCore {
 WTF_MAKE_TZONE_ALLOCATED_IMPL(SVGPatternElement);
 
 inline SVGPatternElement::SVGPatternElement(const QualifiedName& tagName, Document& document)
-    : SVGElement(tagName, document, makeUniqueRef<PropertyRegistry>(*this))
+    : SVGElement(tagName, document, PropertyRegistry::singleton())
     , SVGFitToViewBox(this)
     , SVGTests(this)
     , SVGURIReference(this)
@@ -61,10 +61,10 @@ inline SVGPatternElement::SVGPatternElement(const QualifiedName& tagName, Docume
     static bool didRegistration = false;
     if (!didRegistration) [[unlikely]] {
         didRegistration = true;
-        PropertyRegistry::registerProperty<SVGNames::xAttr, &SVGPatternElement::m_x>();
-        PropertyRegistry::registerProperty<SVGNames::yAttr, &SVGPatternElement::m_y>();
-        PropertyRegistry::registerProperty<SVGNames::widthAttr, &SVGPatternElement::m_width>();
-        PropertyRegistry::registerProperty<SVGNames::heightAttr, &SVGPatternElement::m_height>();
+        PropertyRegistry::registerProperty<SVGNames::xAttr, &SVGPatternElement::m_x>(SVGLengthMode::Width);
+        PropertyRegistry::registerProperty<SVGNames::yAttr, &SVGPatternElement::m_y>(SVGLengthMode::Height);
+        PropertyRegistry::registerProperty<SVGNames::widthAttr, &SVGPatternElement::m_width>(SVGLengthMode::Width, SVGLengthNegativeValuesMode::Forbid);
+        PropertyRegistry::registerProperty<SVGNames::heightAttr, &SVGPatternElement::m_height>(SVGLengthMode::Height, SVGLengthNegativeValuesMode::Forbid);
         PropertyRegistry::registerProperty<SVGNames::patternUnitsAttr, SVGUnitTypes::SVGUnitType, &SVGPatternElement::m_patternUnits>();
         PropertyRegistry::registerProperty<SVGNames::patternContentUnitsAttr, SVGUnitTypes::SVGUnitType, &SVGPatternElement::m_patternContentUnits>();
         PropertyRegistry::registerProperty<SVGNames::patternTransformAttr, &SVGPatternElement::m_patternTransform>();
@@ -87,7 +87,7 @@ void SVGPatternElement::attributeChanged(const QualifiedName& name, const AtomSt
         protect(m_patternContentUnits)->parseBaseVal<SVGUnitTypes::SVGUnitType>(*this, newValue);
         break;
     case AttributeNames::patternTransformAttr: {
-        protect(m_patternTransform)->baseVal()->parse(newValue);
+        protect(protect(m_patternTransform)->baseVal())->parse(newValue);
         break;
     }
     case AttributeNames::xAttr:
@@ -145,18 +145,11 @@ void SVGPatternElement::childrenChanged(const ChildChange& change)
     updateSVGRendererForElementChange();
 }
 
-RenderPtr<RenderElement> SVGPatternElement::createElementRenderer(Style::ComputedStyle&& style, const RenderTreePosition&)
+RenderPtr<RenderElement> SVGPatternElement::createElementRenderer(UniqueRef<Style::ComputedStyle>&& style, const RenderTreePosition&)
 {
     if (document().settings().layerBasedSVGEngineEnabled())
         return createRenderer<RenderSVGResourcePattern>(*this, WTF::move(style));
     return createRenderer<LegacyRenderSVGResourcePattern>(*this, WTF::move(style));
-}
-
-bool SVGPatternElement::hasPatternTransformAttribute() const
-{
-    if (!attributeWithoutSynchronization(SVGNames::patternTransformAttr).isNull())
-        return true;
-    return !m_patternTransform->baseVal()->isEmpty();
 }
 
 bool SVGPatternElement::collectPatternAttributes(PatternAttributes& attributes)
@@ -222,8 +215,10 @@ void SVGPatternElement::collectOwnPatternAttributes(PatternAttributes& attribute
     if (!attributes.hasPatternContentUnits() && hasAttribute(SVGNames::patternContentUnitsAttr))
         attributes.setPatternContentUnits(patternContentUnits());
 
-    if (!attributes.hasPatternTransform() && hasPatternTransformAttribute())
-        attributes.setPatternTransform(patternTransform().concatenate().value_or(identity));
+    if (!attributes.hasPatternTransform()) {
+        if (auto transform = patternTransform().concatenate())
+            attributes.setPatternTransform(*transform);
+    }
 
     if (!attributes.hasPatternContentElement() && childElementCount())
         attributes.setPatternContentElement(this);

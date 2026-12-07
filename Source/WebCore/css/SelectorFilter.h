@@ -41,10 +41,9 @@ class SelectorFilter {
 public:
     void pushParent(Element* parent);
     void pushParentInitializingIfNeeded(Element& parent);
-    void NODELETE popParent();
-    void NODELETE popParentsUntil(Element* parent);
-    bool parentStackIsEmpty() const { return m_parentStack.isEmpty(); }
-    bool NODELETE parentStackIsConsistent(const ContainerNode* parentNode) const;
+    NODELETE void popParent();
+    NODELETE void popParentsUntil(Element* parent);
+    NODELETE bool parentStackIsConsistent(const ContainerNode* parentNode) const;
     void parentStackReserveInitialCapacity(size_t initialCapacity) { m_parentStack.reserveInitialCapacity(initialCapacity); }
 
     using Hashes = std::array<unsigned, 4>;
@@ -71,9 +70,9 @@ private:
     static Hashes chooseSelectorHashesForFilter(const CollectedSelectorHashes&);
 
     struct ParentStackFrame {
-        ParentStackFrame() : element(0) { }
+        ParentStackFrame() = default;
         ParentStackFrame(Element* element) : element(element) { }
-        Element* element;
+        const CheckedPtr<Element> element;
         Vector<unsigned, 4> identifierHashes;
     };
     Vector<ParentStackFrame, 20> m_parentStack;

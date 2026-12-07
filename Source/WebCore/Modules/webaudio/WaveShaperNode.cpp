@@ -33,6 +33,7 @@
 #include <JavaScriptCore/JSCInlines.h>
 #include <JavaScriptCore/TypedArrayInlines.h>
 #include <JavaScriptCore/TypedArrays.h>
+#include <wtf/Borrow.h>
 #include <wtf/MainThread.h>
 #include <wtf/TZoneMallocInlines.h>
 
@@ -44,7 +45,7 @@ ExceptionOr<Ref<WaveShaperNode>> WaveShaperNode::create(BaseAudioContext& contex
 {
     RefPtr<Float32Array> curve;
     if (options.curve) {
-        curve = Float32Array::tryCreate(options.curve->span());
+        curve = Float32Array::tryCreate(borrow(*options.curve)->span());
         if (!curve)
             return Exception { ExceptionCode::InvalidStateError, "Invalid curve parameter"_s };
     }
@@ -69,7 +70,7 @@ ExceptionOr<Ref<WaveShaperNode>> WaveShaperNode::create(BaseAudioContext& contex
 WaveShaperNode::WaveShaperNode(BaseAudioContext& context)
     : AudioBasicProcessorNode(context, NodeTypeWaveShaper)
 {
-    m_processor = makeUnique<WaveShaperProcessor>(context.sampleRate(), 1);
+    lazyInitialize(m_processor, makeUnique<WaveShaperProcessor>(context.sampleRate(), 1));
 
     initialize();
 }
@@ -83,7 +84,7 @@ ExceptionOr<void> WaveShaperNode::setCurveForBindings(RefPtr<Float32Array>&& cur
 
     // The specification states that we should maintain an internal copy of the curve so that
     // subsequent modifications of the contents of the array have no effect.
-    waveShaperProcessor()->setCurveForBindings(curve ? Vector<float>(curve->typedSpan()) : Vector<float>());
+    protect(waveShaperProcessor())->setCurveForBindings(curve ? Vector<float>(curve->typedSpan()) : Vector<float>());
     return { };
 }
 
@@ -96,10 +97,10 @@ RefPtr<Float32Array> WaveShaperNode::curveForBindings()
 
     // Make a clone of our internal array so that JS cannot modify our internal array
     // on the main thread while the audio thread is using it for rendering.
-    return Float32Array::create(curve.span());
+    return Float32Array::create(borrow(curve)->span());
 }
 
-static inline WaveShaperProcessor::OverSampleType NODELETE processorType(OverSampleType type)
+NODELETE static inline WaveShaperProcessor::OverSampleType processorType(OverSampleType type)
 {
     switch (type) {
     case OverSampleType::None:
@@ -120,7 +121,7 @@ void WaveShaperNode::setOversampleForBindings(OverSampleType type)
 
     // Synchronize with any graph changes or changes to channel configuration.
     Locker contextLocker { context().graphLock() };
-    waveShaperProcessor()->setOversampleForBindings(processorType(type));
+    protect(waveShaperProcessor())->setOversampleForBindings(processorType(type));
 }
 
 auto WaveShaperNode::oversampleForBindings() const -> OverSampleType

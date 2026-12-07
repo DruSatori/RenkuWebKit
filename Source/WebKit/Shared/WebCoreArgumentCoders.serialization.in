@@ -51,6 +51,8 @@ enum class WebCore::PermissionName : uint8_t {
     DisplayCapture,
     Geolocation,
     Gyroscope,
+    LocalNetwork,
+    LoopbackNetwork,
     Magnetometer,
     Microphone,
     Midi,
@@ -242,6 +244,7 @@ header: <WebCore/ScrollbarTrackCornerSystemImageMac.h>
 #endif // USE(APPKIT)
 
 header: <WebCore/ScrollTypes.h>
+enum class WebCore::ScrollAnimationCurve : bool;
 enum class WebCore::ScrollIsAnimated : bool;
 enum class WebCore::ScrollbarRevealBehavior : bool;
 
@@ -252,23 +255,25 @@ enum class WebCore::ScrollGranularity : uint8_t {
     Pixel
 };
 
-[AdditionalEncoder=StreamConnectionEncoder] class WebCore::TransformationMatrix {
-    double m11()
-    double m12()
-    double m13()
-    double m14()
-    double m21()
-    double m22()
-    double m23()
-    double m24()
-    double m31()
-    double m32()
-    double m33()
-    double m34()
-    double m41()
-    double m42()
-    double m43()
-    double m44()
+webkit_platform_headers: <WebCore/TransformationMatrix.h>
+
+[CustomHeader, Nested, AdditionalEncoder=StreamConnectionEncoder, WebKitPlatform] struct WebCore::TransformationMatrix::Translation2DIPCData {
+    double m41;
+    double m42;
+};
+
+[CustomHeader, Nested, AdditionalEncoder=StreamConnectionEncoder, WebKitPlatform] struct WebCore::TransformationMatrix::Translation3DIPCData {
+    double m41;
+    double m42;
+    double m43;
+};
+
+[CustomHeader, Nested, AdditionalEncoder=StreamConnectionEncoder, WebKitPlatform] struct WebCore::TransformationMatrix::FullIPCData {
+    std::array<double, 16> values;
+};
+
+[AdditionalEncoder=StreamConnectionEncoder, CreateUsing=fromIPCData, WebKitPlatform] class WebCore::TransformationMatrix {
+    Variant<std::monostate, WebCore::TransformationMatrix::Translation2DIPCData, WebCore::TransformationMatrix::Translation3DIPCData, WebCore::AffineTransform, WebCore::TransformationMatrix::FullIPCData> ipcData();
 }
 
 struct WebCore::CacheQueryOptions {
@@ -282,7 +287,14 @@ struct WebCore::CharacterRange {
     [Validator='!(CheckedUint64 { *location } + *length).hasOverflowed()'] uint64_t length
 }
 
-[AdditionalEncoder=StreamConnectionEncoder] class WebCore::AffineTransform {
+header: <WebCore/EmulationOverrides.h>
+[CustomHeader] struct Inspector::EmulationOverrides {
+    std::optional<String> emulatedMedia;
+}
+
+webkit_platform_headers: <WebCore/AffineTransform.h>
+
+[AdditionalEncoder=StreamConnectionEncoder, WebKitPlatform] class WebCore::AffineTransform {
     std::span<const double, 6> span();
 }
 
@@ -397,6 +409,19 @@ enum class WebCore::IndexedDB::RequestType : uint8_t {
     double initialVelocity()
 };
 
+#if ENABLE(COORDINATED_TOUCH_EVENTS)
+header: <WebCore/TouchAction.h>
+[OptionSet] enum class WebCore::TouchAction : uint8_t {
+    Auto,
+    None,
+    Manipulation,
+    PanX,
+    PanY,
+    PinchZoom
+};
+#endif
+
+header: <WebCore/ResourceLoadStatistics.h>
 [OptionSet] enum class WebCore::NavigatorAPIsAccessed : uint64_t {
     AppVersion,
     UserAgent,
@@ -438,6 +463,20 @@ enum class WebCore::ViewportFit : uint8_t {
     Auto,
     Contain,
     Cover,
+};
+
+enum class WebCore::ViewportFitEdge : uint8_t {
+    Contain,
+    ImplicitCover,
+    ExplicitCover,
+};
+
+header: <WebCore/ViewportArguments.h>
+[CustomHeader] struct WebCore::ViewportFitEdges {
+    WebCore::ViewportFitEdge top;
+    WebCore::ViewportFitEdge left;
+    WebCore::ViewportFitEdge bottom;
+    WebCore::ViewportFitEdge right;
 };
 
 enum class WebCore::InteractiveWidgetValue : uint8_t {
@@ -492,13 +531,35 @@ header: <WebCore/ElementTargetingTypes.h>
     WebCore::FloatRect boundsInClientCoordinates
     WebCore::PositionType positionType
     Vector<WebCore::FrameIdentifier> childFrameIdentifiers
+    Vector<WebCore::FrameIdentifier> remoteFrameIdentifiers
     HashSet<URL> mediaAndLinkURLs;
     bool isNearbyTarget
     bool isPseudoElement
     bool isInShadowTree
     bool isInVisibilityAdjustmentSubtree
     bool hasLargeReplacedDescendant
+    WebCore::FloatSize sizeInDocument
     bool hasAudibleMedia
+};
+
+header: <WebCore/ElementTargetingTypes.h>
+[CustomHeader] struct WebCore::TargetedTextMatch {
+    Vector<WebCore::TargetedElementInfo> targets
+};
+
+using WebCore::TargetedTextSearchItem = Variant<WebCore::TargetedTextMatch, WebCore::FrameIdentifier>;
+
+header: <WebCore/ElementTargetingTypes.h>
+[CustomHeader] struct WebCore::TargetedTextSearchResult {
+    HashMap<WebCore::FrameIdentifier, Vector<WebCore::TargetedTextSearchItem>> itemsByFrame
+    HashMap<WebCore::FrameIdentifier, Vector<WebCore::TargetedElementInfo>> targetsBySubframe
+};
+
+header: <WebCore/ElementTargetingTypes.h>
+[CustomHeader] struct WebCore::TargetedFrameContent {
+    bool hasAudibleMedia
+    Vector<WebCore::IntSize> largestReplacedContentSizes
+    HashSet<URL> mediaAndLinkURLs
 };
 
 header: <WebCore/RenderStyleConstants.h>
@@ -692,6 +753,7 @@ struct WebCore::ApplicationManifest {
 struct WebCore::RetrieveRecordsOptions {
     WebCore::ResourceRequest request;
     WebCore::CrossOriginEmbedderPolicy crossOriginEmbedderPolicy;
+    WebCore::DocumentIsolationPolicy documentIsolationPolicy;
     Ref<WebCore::SecurityOrigin> sourceOrigin;
     bool ignoreSearch;
     bool ignoreMethod;
@@ -996,7 +1058,7 @@ enum class WebCore::ContentSniffingPolicy : bool;
 enum class WebCore::ContentEncodingSniffingPolicy : bool;
 enum class WebCore::ClientCredentialPolicy : bool;
 enum class WebCore::ShouldRelaxThirdPartyCookieBlocking : bool;
-enum class WebCore::IsInitiatedByDedicatedWorker : bool;
+enum class WebCore::IsInitiatedByWorker : bool;
 
 enum class WebCore::PreflightPolicy : uint8_t {
     Consider,
@@ -1068,6 +1130,13 @@ header: <WebCore/RectCorners.h>
     WebCore::Color left();
 }
 
+[AdditionalEncoder=StreamConnectionEncoder, CustomHeader] class WebCore::RectEdges<WebCore::FloatPoint> {
+    WebCore::FloatPoint top();
+    WebCore::FloatPoint right();
+    WebCore::FloatPoint bottom();
+    WebCore::FloatPoint left();
+}
+
 [CustomHeader] class WebCore::RectEdges<WebCore::RubberBandingBehavior> {
     WebCore::RubberBandingBehavior top();
     WebCore::RubberBandingBehavior right();
@@ -1081,7 +1150,7 @@ header: <WebCore/RectCorners.h>
 
 header: <WebCore/PlatformPathImpl.h>
 [RefCounted, AdditionalEncoder=StreamConnectionEncoder, ConstructSubclass=PlatformPathImpl] class WebCore::PathImpl {
-    Vector<WebCore::PathSegment> segments();
+    [Const] Vector<WebCore::PathSegment> segments();
 }
 
 #if ENABLE(META_VIEWPORT)
@@ -1107,6 +1176,10 @@ struct WebCore::ViewportArguments {
     WebCore::ViewportFit viewportFit;
     bool widthWasExplicit;
     WebCore::InteractiveWidgetValue interactiveWidgetValue;
+    std::optional<WebCore::ViewportFit> viewportFitTop;
+    std::optional<WebCore::ViewportFit> viewportFitLeft;
+    std::optional<WebCore::ViewportFit> viewportFitBottom;
+    std::optional<WebCore::ViewportFit> viewportFitRight;
 };
 #endif // ENABLE(META_VIEWPORT)
 
@@ -1143,7 +1216,7 @@ header: <WebCore/ResourceRequest.h>
     Vector<String> m_responseContentDispositionEncodingFallbackArray;
     WebCore::ResourceRequestCachePolicy m_cachePolicy;
     WebCore::ResourceRequestBase::SameSiteDisposition m_sameSiteDisposition;
-    WebCore::ResourceLoadPriority m_priority;
+    WebCore::ResourceLoadPriority m_internalPriority;
     WebCore::ResourceRequestRequester m_requester;
     [BitField] bool m_allowCookies;
     [BitField] bool m_isTopSite;
@@ -1154,6 +1227,7 @@ header: <WebCore/ResourceRequest.h>
     [BitField] bool m_isPrivateTokenUsageByThirdPartyAllowed;
     [BitField] bool m_wasSchemeOptimisticallyUpgraded;
     WebCore::IPAddressSpace m_targetAddressSpace;
+    WebCore::ThirdPartyCookieBlockingDecision m_latchedThirdPartyCookieBlockingDecision;
 };
 
 #if USE(SOUP)
@@ -1215,11 +1289,11 @@ using WebCore::PlatformColorSpace = sk_sp<SkColorSpace>;
 #endif
 
 #if USE(CG) || USE(SKIA)
-[AdditionalEncoder=StreamConnectionEncoder] class WebCore::DestinationColorSpace {
+[AdditionalEncoder=StreamConnectionEncoder] class WebCore::ColorSpace {
     [Validator='*serializableColorSpace'] WebCore::PlatformColorSpace serializableColorSpace();
 };
 #else
-[AdditionalEncoder=StreamConnectionEncoder] class WebCore::DestinationColorSpace {
+[AdditionalEncoder=StreamConnectionEncoder] class WebCore::ColorSpace {
     WebCore::PlatformColorSpace serializableColorSpace();
 };
 #endif
@@ -1246,6 +1320,9 @@ struct WebCore::WindowFeatures {
 
     std::optional<bool> fullscreen;
     std::optional<bool> dialog;
+#if ENABLE(DOCUMENT_PIP)
+    bool isDocumentPictureInPicture;
+#endif
     std::optional<bool> noopener;
     [NotSerialized] std::optional<bool> noreferrer;
 
@@ -1294,6 +1371,7 @@ header: <WebCore/FileChooser.h>
 #if ENABLE(MEDIA_CAPTURE)
     WebCore::MediaCaptureType mediaCaptureType;
 #endif
+    WebCore::IntRect elementRectInMainFrameViewCoordinates;
 };
 
 header: <WebCore/TextChecking.h>
@@ -1336,24 +1414,37 @@ class WebCore::LayoutRect {
 using WebCore::ScrollPosition = WebCore::IntPoint;
 
 [RefCounted] class WebCore::RemoteFrameLayoutInfo {
-    WebCore::LayoutRect windowClipRectInParent();
     std::optional<WebCore::LayoutRect> visibleRectInParent();
+    WebCore::IntRect onScreenRectInChildView();
 #if PLATFORM(IOS_FAMILY)
-    std::optional<WebCore::LayoutRect> exposedContentRectInParent();
+    WebCore::FloatRect exposedContentRectInChildView();
 #endif
     bool ownerHasRenderer();
+    bool ownerIsFullyClipped();
     WebCore::TransformationMatrix childFrameOwnerToRootContentTransform();
     WebCore::TransformationMatrix absoluteToChildFrameOwnerLocalTransform();
-    float usedZoom();
+    float frameOwnerZoomFactor();
     WebCore::LayoutPoint contentBoxLocation();
     OptionSet<WebCore::FrameOwnerElementAppearance> ownerElementAppearance();
 };
 
 header: <WebCore/FrameGeometrySyncData.h>
 struct WebCore::FrameGeometrySyncData {
-    WebCore::LayoutRect layoutViewportRect;
     WebCore::IntSize contentsSize;
     HashMap<WebCore::FrameIdentifier, Ref<WebCore::RemoteFrameLayoutInfo>> childrenFrameLayoutInfo;
+};
+
+header: <WebCore/FrameGeometrySyncData.h>
+[CustomHeader] struct WebCore::FrameViewportInfo {
+    WebCore::LayoutRect layoutViewportRect;
+    WebCore::ScrollPosition scrollPosition;
+};
+
+header: <WebCore/FrameGeometrySyncData.h>
+[CustomHeader] struct WebCore::FrameGeometryUpdate {
+    WebCore::FrameIdentifier frameID;
+    std::optional<WebCore::FrameGeometrySyncData> geometry;
+    std::optional<WebCore::FrameViewportInfo> viewportInfo;
 };
 
 header: <WebCore/VP9Utilities.h>
@@ -1367,7 +1458,7 @@ class WebCore::BlobPart {
     Variant<Vector<uint8_t>, Ref<WebCore::SharedBuffer>, URL> m_dataOrURL;
 };
 
-[WebKitPlatform] enum class WebCore::ColorSpace : uint8_t {
+[WebKitPlatform] enum class WebCore::ColorSpaceName : uint8_t {
     A98RGB,
     DisplayP3,
     ExtendedA98RGB,
@@ -1376,6 +1467,9 @@ class WebCore::BlobPart {
     ExtendedLinearSRGB,
     ExtendedProPhotoRGB,
     ExtendedRec2020,
+    ExtendedRec2100HLG,
+    ExtendedRec2100Linear,
+    ExtendedRec2100PQ,
     ExtendedSRGB,
     HSL,
     HWB,
@@ -1399,7 +1493,7 @@ header: <WebCore/ColorTypes.h>
 
 header: <WebCore/Color.h>
 [CustomHeader, AdditionalEncoder=StreamConnectionEncoder, WebKitPlatform] struct WebCore::OutOfLineColorDataForIPC {
-    WebCore::ColorSpace colorSpace;
+    WebCore::ColorSpaceName colorSpace;
     float c1;
     float c2;
     float c3;
@@ -1475,14 +1569,13 @@ header: <WebCore/NetworkLoadInformation.h>
 
 [Nested] enum class WebCore::NetworkTransactionInformation::Type : bool
 
-class WebCore::ContentType {
-    String raw();
-    bool typeWasInferredFromExtension();
+[CreateUsing=parse] class WebCore::MIMEType {
+    String serialize();
 }
 
 struct WebCore::DateTimeChooserParameters {
     AtomString type;
-    WebCore::IntRect anchorRectInRootView;
+    WebCore::IntRect anchorRectInMainFrameView;
     AtomString locale;
     String currentValue;
     Vector<String> suggestionValues;
@@ -1505,7 +1598,7 @@ header: <WebCore/ScreenProperties.h>
 [CustomHeader] struct WebCore::ScreenData {
     WebCore::FloatRect screenAvailableRect;
     WebCore::FloatRect screenRect;
-    WebCore::DestinationColorSpace colorSpace;
+    WebCore::ColorSpace colorSpace;
     int screenDepth;
     int screenDepthPerComponent;
     bool screenSupportsExtendedColor;
@@ -1612,12 +1705,19 @@ struct WebCore::ClientOrigin {
     [Validator='!clientOrigin->isNull()'] WebCore::SecurityOriginData clientOrigin;
 };
 
+header: <WebCore/Page.h>
+[CustomHeader] struct WebCore::FindSelectionInFrame {
+    WebCore::FrameIdentifier frame;
+    int32_t indexInFrame;
+};
+
 enum class WebCore::AlphaPremultiplication : uint8_t {
     Premultiplied,
     Unpremultiplied
 };
 
 enum class WebCore::PixelFormat : uint8_t {
+    RGBX8,
     RGBA8,
     BGRX8,
     BGRA8,
@@ -1629,6 +1729,9 @@ enum class WebCore::PixelFormat : uint8_t {
 #endif
 #if ENABLE(PIXEL_FORMAT_RGBA16F)
     RGBA16F,
+#endif
+#if ENABLE(PIXEL_FORMAT_RGBA16)
+    RGBA16,
 #endif
 };
 
@@ -1644,7 +1747,7 @@ enum class WebCore::UseLosslessCompression : bool;
 [AdditionalEncoder=StreamConnectionEncoder] struct WebCore::PixelBufferFormat {
     WebCore::AlphaPremultiplication alphaFormat;
     WebCore::PixelFormat pixelFormat;
-    [Validator='colorSpace->usesRGBColorModel()'] WebCore::DestinationColorSpace colorSpace;
+    [Validator='colorSpace->usesRGBColorModel()'] WebCore::ColorSpace colorSpace;
 };
 
 [RefCounted] class WebCore::TextIndicator {
@@ -1659,10 +1762,6 @@ header: <WebCore/TextIndicator.h>
 
 header: <WebCore/FocusControllerTypes.h>
 [CustomHeader] enum class WebCore::ShouldFocusElement : bool;
-
-#if USE(SOUP)
-header: "ArgumentCodersGLib.h"
-#endif
 
 [Nested] struct WebCore::PasteboardCustomData::Entry {
     String type;
@@ -1707,14 +1806,14 @@ header: <WebCore/SharedMemory.h>
 
 header: <WebCore/TextIndicator.h>
 [CustomHeader] struct WebCore::TextIndicatorData {
-    WebCore::FloatRect selectionRectInRootViewCoordinates;
+    WebCore::FloatRect selectionRectInMainFrameViewCoordinates;
     WebCore::FloatRect textBoundingRectInRootViewCoordinates;
     WebCore::FloatRect contentImageWithoutSelectionRectInRootViewCoordinates;
     Vector<WebCore::FloatRect> textRectsInBoundingRectCoordinates;
     float contentImageScaleFactor;
-    RefPtr<WebCore::Image> contentImageWithHighlight;
-    RefPtr<WebCore::Image> contentImageWithoutSelection;
-    RefPtr<WebCore::Image> contentImage;
+    RefPtr<WebCore::NativeImage> contentImageWithHighlight;
+    RefPtr<WebCore::NativeImage> contentImageWithoutSelection;
+    RefPtr<WebCore::NativeImage> contentImage;
     WebCore::Color estimatedBackgroundColor;
     WebCore::TextIndicatorPresentationTransition presentationTransition;
     OptionSet<WebCore::TextIndicatorOption> options;
@@ -1758,10 +1857,24 @@ header: <WebCore/SearchPopupMenu.h>
 
 struct WebCore::EventTrackingRegions {
     WebCore::Region asynchronousDispatchRegion;
-    HashMap<WebCore::EventTrackingRegions::EventType, WebCore::Region, WTF::IntHash<WebCore::EventTrackingRegions::EventType>, WTF::StrongEnumHashTraits<WebCore::EventTrackingRegions::EventType>> eventSpecificSynchronousDispatchRegions;
+    HashMap<WebCore::EventTrackingRegions::EventType, WebCore::Region, WTF::IntHash<WebCore::EventTrackingRegions::EventType>> eventSpecificSynchronousDispatchRegions;
 };
 
 enum class WebCore::HasInsecureContent : bool
+
+header: <WebCore/ViewportProximityInfo.h>
+enum class WebCore::ViewportRelation : uint8_t {
+    Intersecting,
+    Offscreen,
+    ClippedByAncestor,
+};
+
+header: <WebCore/ViewportProximityInfo.h>
+struct WebCore::ViewportProximityInfo {
+    WebCore::ViewportRelation relation;
+    float viewportSizedDistance;
+    float viewportCoverage;
+}
 
 struct WebCore::TextManipulationItem {
     Markable<WebCore::FrameIdentifier> frameID;
@@ -1769,6 +1882,8 @@ struct WebCore::TextManipulationItem {
     bool isCrossSiteSubframe;
     Markable<WebCore::TextManipulationItemIdentifier> identifier;
     Vector<WebCore::TextManipulationToken> tokens;
+    std::optional<WebCore::ViewportProximityInfo> viewportProximityInfo;
+    std::optional<WebCore::FloatRect> mainFrameBoundingRect;
 }
 
 header: <WebCore/TextManipulationToken.h>
@@ -1838,6 +1953,13 @@ struct WebCore::DictationAlternative {
     WebCore::UserContentMatchParentFrame matchParentFrame();
     WebCore::UserStyleLevel level();
     std::optional<WebCore::PageIdentifier> pageID();
+    bool persistsAcrossDocuments();
+};
+
+header: <WebCore/ScrollTypes.h>
+[CustomHeader] enum class WebCore::ScrollRelativity : uint8_t {
+    Delta,
+    Absolute
 };
 
 header: <WebCore/ScrollTypes.h>
@@ -1915,12 +2037,14 @@ header: <WebCore/ScrollingCoordinatorTypes.h>
     WebCore::ScrollUpdateType updateType;
     WebCore::ScrollingLayerPositionAction updateLayerPositionAction;
     std::optional<WebCore::LayoutViewportOriginOrOverrideRect> layoutViewportOriginOrOverrideRect;
+    std::optional<WebCore::ScrollRelativity> scrollRelativity;
 };
 
 header: <WebCore/ScrollingCoordinatorTypes.h>
 [CustomHeader] struct WebCore::ScrollRequestResponseData {
     WebCore::ScrollRequestType requestType;
     Markable<WebCore::ScrollRequestIdentifier> responseIdentifier;
+    bool wasDiscarded;
 };
 
 header: <WebCore/ScrollingCoordinatorTypes.h>
@@ -1956,7 +2080,7 @@ header: <WebCore/KeyboardScroll.h>
 
 header: <WebCore/NotificationResources.h>
 [RefCounted] class WebCore::NotificationResources {
-    RefPtr<WebCore::Image> icon();
+    RefPtr<WebCore::NativeImage> icon();
 };
 
 [RefCounted] class WebCore::IdentityTransformOperation {
@@ -2043,12 +2167,39 @@ class WebCore::TransformOperations {
     float angleRadians;
 };
 
-[RefCounted, AdditionalEncoder=StreamConnectionEncoder] class WebCore::Gradient {
+[RefCounted=Const, AdditionalEncoder=StreamConnectionEncoder] class WebCore::Gradient {
     Variant<WebCore::Gradient::LinearData, WebCore::Gradient::RadialData, WebCore::Gradient::ConicData> data();
     WebCore::ColorInterpolationMethod colorInterpolationMethod();
     WebCore::GradientSpreadMethod spreadMethod();
     WebCore::GradientColorStops stops();
     bool isTransient();
+}
+
+header: <WebCore/FreeformGradient.h>
+[Nested, AdditionalEncoder=StreamConnectionEncoder] struct WebCore::FreeformGradient::Stop {
+    WebCore::FloatPoint position;
+    WebCore::Color color;
+    float weight;
+};
+
+[RefCounted, AdditionalEncoder=StreamConnectionEncoder, CreateUsing=tryCreate] class WebCore::FreeformGradient {
+    WebCore::ColorInterpolationMethod colorInterpolationMethod();
+    Vector<WebCore::FreeformGradient::Stop> stops();
+}
+
+header: <WebCore/MeshGradient.h>
+[Nested, AdditionalEncoder=StreamConnectionEncoder] struct WebCore::MeshGradient::Point {
+    WebCore::FloatPoint position;
+    WebCore::Color color;
+    WebCore::RectEdges<WebCore::FloatPoint> controlPoints;
+};
+
+[RefCounted, AdditionalEncoder=StreamConnectionEncoder, CreateUsing=tryCreate] class WebCore::MeshGradient {
+    WebCore::ColorInterpolationMethod colorInterpolationMethod();
+    unsigned rows();
+    unsigned columns();
+    Vector<WebCore::MeshGradient::Point> points();
+    WebCore::Color backgroundColor();
 }
 
 header: <WebCore/Pattern.h>
@@ -2121,6 +2272,9 @@ struct WebCore::PlatformMediaDecodingConfiguration : WebCore::PlatformMediaConfi
     std::optional<WebCore::PageIdentifier> pageIdentifier;
     bool canExposeVP9;
 };
+
+header: <WebCore/IncludesCredentials.h>
+enum class WebCore::IncludesCredentials : bool;
 
 header: <WebCore/ResourceResponseBase.h>
 enum class WebCore::UsedLegacyTLS : bool;
@@ -2312,6 +2466,7 @@ enum class WebCore::StyleAppearance : uint8_t {
 };
 
 header: <WebCore/ControlPart.h>
+header: <WebCore/ApplePayButtonPart.h>
 [RefCounted, AdditionalEncoder=StreamConnectionEncoder] class WebCore::ControlPart subclasses {
     WebCore::ButtonPart,
     WebCore::ColorWellPart,
@@ -2447,14 +2602,14 @@ header: <WebCore/SwitchPart.h>
 [RefCounted, AdditionalEncoder=StreamConnectionEncoder] class WebCore::FEBlend {
     WebCore::BlendMode blendMode();
 
-    WebCore::DestinationColorSpace operatingColorSpace();
+    WebCore::ColorSpace operatingColorSpace();
 };
 
 [RefCounted, AdditionalEncoder=StreamConnectionEncoder] class WebCore::FEColorMatrix {
     WebCore::ColorMatrixType type();
     [Validator='WebCore::FEColorMatrix::areValuesValidForType(*type, *values)'] Vector<float> values();
 
-    WebCore::DestinationColorSpace operatingColorSpace();
+    WebCore::ColorSpace operatingColorSpace();
 };
 
 header: <WebCore/FEComponentTransfer.h>
@@ -2474,7 +2629,7 @@ header: <WebCore/FEComponentTransfer.h>
     WebCore::ComponentTransferFunction blueFunction();
     WebCore::ComponentTransferFunction alphaFunction();
 
-    WebCore::DestinationColorSpace operatingColorSpace();
+    WebCore::ColorSpace operatingColorSpace();
 };
 
 [RefCounted, AdditionalEncoder=StreamConnectionEncoder] class WebCore::FEComposite {
@@ -2484,7 +2639,7 @@ header: <WebCore/FEComponentTransfer.h>
     float k3();
     float k4();
 
-    WebCore::DestinationColorSpace operatingColorSpace();
+    WebCore::ColorSpace operatingColorSpace();
 };
 
 [RefCounted, AdditionalEncoder=StreamConnectionEncoder] class WebCore::FEConvolveMatrix {
@@ -2497,7 +2652,7 @@ header: <WebCore/FEComponentTransfer.h>
     bool preserveAlpha();
     [Validator='kernelSize->unclampedArea() == kernel->size()'] Vector<float> kernel();
 
-    WebCore::DestinationColorSpace operatingColorSpace();
+    WebCore::ColorSpace operatingColorSpace();
 };
 
 [RefCounted, AdditionalEncoder=StreamConnectionEncoder] class WebCore::FEDiffuseLighting {
@@ -2508,7 +2663,7 @@ header: <WebCore/FEComponentTransfer.h>
     float kernelUnitLengthY();
     WebCore::LightSource lightSource();
 
-    WebCore::DestinationColorSpace operatingColorSpace();
+    WebCore::ColorSpace operatingColorSpace();
 };
 
 [RefCounted, AdditionalEncoder=StreamConnectionEncoder] class WebCore::FEDisplacementMap {
@@ -2516,7 +2671,7 @@ header: <WebCore/FEComponentTransfer.h>
     WebCore::ChannelSelectorType yChannelSelector();
     float scale();
 
-    WebCore::DestinationColorSpace operatingColorSpace();
+    WebCore::ColorSpace operatingColorSpace();
     bool in2IsTainted();
 };
 
@@ -2528,14 +2683,14 @@ header: <WebCore/FEComponentTransfer.h>
     WebCore::Color shadowColor();
     float shadowOpacity()
 
-    WebCore::DestinationColorSpace operatingColorSpace();
+    WebCore::ColorSpace operatingColorSpace();
 };
 
 [RefCounted, AdditionalEncoder=StreamConnectionEncoder] class WebCore::FEFlood {
     WebCore::Color floodColor();
     float floodOpacity();
 
-    WebCore::DestinationColorSpace operatingColorSpace();
+    WebCore::ColorSpace operatingColorSpace();
 };
 
 [RefCounted, AdditionalEncoder=StreamConnectionEncoder] class WebCore::FEGaussianBlur {
@@ -2543,19 +2698,18 @@ header: <WebCore/FEComponentTransfer.h>
     float stdDeviationY();
     WebCore::EdgeModeType edgeMode();
 
-    WebCore::DestinationColorSpace operatingColorSpace();
+    WebCore::ColorSpace operatingColorSpace();
 };
 
 [RefCounted, AdditionalEncoder=StreamConnectionEncoder] class WebCore::FEImage {
     WebCore::SourceImage sourceImage();
     WebCore::FloatRect sourceImageRect();
-    WebCore::SVGPreserveAspectRatioValue preserveAspectRatio();
 };
 
 [RefCounted, AdditionalEncoder=StreamConnectionEncoder] class WebCore::FEMerge {
     unsigned numberOfEffectInputs();
 
-    WebCore::DestinationColorSpace operatingColorSpace();
+    WebCore::ColorSpace operatingColorSpace();
 };
 
 [RefCounted, AdditionalEncoder=StreamConnectionEncoder] class WebCore::FEMorphology {
@@ -2563,18 +2717,18 @@ header: <WebCore/FEComponentTransfer.h>
     float radiusX();
     float radiusY();
 
-    WebCore::DestinationColorSpace operatingColorSpace();
+    WebCore::ColorSpace operatingColorSpace();
 };
 
 [RefCounted, AdditionalEncoder=StreamConnectionEncoder] class WebCore::FEOffset {
     float dx();
     float dy();
 
-    WebCore::DestinationColorSpace operatingColorSpace();
+    WebCore::ColorSpace operatingColorSpace();
 };
 
 [RefCounted, AdditionalEncoder=StreamConnectionEncoder] class WebCore::FETile {
-    WebCore::DestinationColorSpace operatingColorSpace();
+    WebCore::ColorSpace operatingColorSpace();
 }
 
 [RefCounted, AdditionalEncoder=StreamConnectionEncoder] class WebCore::FESpecularLighting {
@@ -2586,7 +2740,7 @@ header: <WebCore/FEComponentTransfer.h>
     float kernelUnitLengthY();
     WebCore::LightSource lightSource();
 
-    WebCore::DestinationColorSpace operatingColorSpace();
+    WebCore::ColorSpace operatingColorSpace();
 };
 
 [RefCounted, AdditionalEncoder=StreamConnectionEncoder] class WebCore::FETurbulence {
@@ -2597,15 +2751,15 @@ header: <WebCore/FEComponentTransfer.h>
     float seed();
     bool stitchTiles();
 
-    WebCore::DestinationColorSpace operatingColorSpace();
+    WebCore::ColorSpace operatingColorSpace();
 };
 
 [RefCounted, AdditionalEncoder=StreamConnectionEncoder] class WebCore::SourceAlpha {
-    WebCore::DestinationColorSpace operatingColorSpace();
+    WebCore::ColorSpace operatingColorSpace();
 }
 
 [RefCounted, AdditionalEncoder=StreamConnectionEncoder] class WebCore::SourceGraphic {
-    WebCore::DestinationColorSpace operatingColorSpace();
+    WebCore::ColorSpace operatingColorSpace();
 }
 
 [Nested, OptionSet] enum class WebCore::FilterEffectGeometry::Flags : uint8_t {
@@ -2627,11 +2781,6 @@ header: <WebCore/SVGFilterExpression.h>
     std::optional<WebCore::FilterEffectGeometry> geometry;
 };
 
-[AdditionalEncoder=StreamConnectionEncoder] class WebCore::SVGPreserveAspectRatioValue {
-    WebCore::SVGPreserveAspectRatioValue::SVGPreserveAspectRatioType m_align;
-    WebCore::SVGPreserveAspectRatioValue::SVGMeetOrSliceType m_meetOrSlice;
-};
-
 header: <WebCore/ModalContainerTypes.h>
 [CustomHeader] enum class WebCore::ModalContainerDecision : uint8_t {
     Show,
@@ -2644,6 +2793,13 @@ header: <WebCore/ModalContainerTypes.h>
     HasAudio,
     PlaybackWasPrevented,
     MediaIsMainContent,
+};
+
+header: <WebCore/ActivityState.h>
+enum class WebCore::ActivityStateForCPUSampling : uint8_t {
+    NonVisible,
+    VisibleNonActive,
+    VisibleAndActive
 };
 
 header: <WebCore/FocusDirection.h>
@@ -2770,11 +2926,29 @@ enum class WebCore::AutocapitalizeType : uint8_t {
     AllCharacters
 };
 
-enum class WebCore::CrossOriginEmbedderPolicyValue : bool
+enum class WebCore::CrossOriginEmbedderPolicyValue : uint8_t {
+    UnsafeNone,
+    RequireCORP,
+    Credentialless
+};
 
 struct WebCore::CrossOriginEmbedderPolicy {
     WebCore::CrossOriginEmbedderPolicyValue value;
     WebCore::CrossOriginEmbedderPolicyValue reportOnlyValue;
+    String reportingEndpoint;
+    String reportOnlyReportingEndpoint;
+};
+
+header: <WebCore/DocumentIsolationPolicy.h>
+enum class WebCore::DocumentIsolationPolicyValue : uint8_t {
+    None,
+    IsolateAndRequireCORP,
+    IsolateAndCredentialless
+};
+
+struct WebCore::DocumentIsolationPolicy {
+    WebCore::DocumentIsolationPolicyValue value;
+    WebCore::DocumentIsolationPolicyValue reportOnlyValue;
     String reportingEndpoint;
     String reportOnlyReportingEndpoint;
 };
@@ -2852,9 +3026,6 @@ header: <WebCore/ScrollingStateNode.h>
     FooterLayer
     BehaviorForFixedElements
     ObscuredContentInsets
-#if HAVE(NSREFRESHCONTROLLER)
-    TopScrollStretchForRefreshController
-#endif
     VisualViewportIsSmallerThanLayoutViewport
     AsyncFrameOrOverflowScrollingEnabled
     WheelEventGesturesBecomeNonBlocking
@@ -2874,6 +3045,7 @@ header: <WebCore/ScrollingStateNode.h>
 #    OverflowScrollingNode - Duplicate value
     KeyboardScrollData
     OverlayScrollbarsEnabled
+    InsetForLeftScrollbarSpace
     ChildNodes
 #    LayerHostingContextIdentifier - Duplicate value
 };
@@ -2889,6 +3061,7 @@ enum class WebCore::ScrollType : bool;
     WebCore::ScrollType scrollType;
     WebCore::ScrollClamping clamping;
     WebCore::ScrollbarRevealBehavior scrollbarRevealBehavior;
+    WebCore::ScrollAnimationCurve animationCurve;
 }
 
 using WebCore::ScrollRequestData = Vector<WebCore::RequestedScrollData, 2>;
@@ -3201,13 +3374,6 @@ class WebCore::SpeechRecognitionUpdate {
     Variant<std::monostate, WebCore::SpeechRecognitionError, Vector<WebCore::SpeechRecognitionResultData>> m_content;
 };
 
-#if USE(SYSTEM_PREVIEW)
-[RefCounted, AdditionalEncoder=StreamConnectionEncoder] class WebCore::ARKitBadgeSystemImage {
-    std::optional<WebCore::RenderingResourceIdentifier> imageIdentifier();
-    WebCore::FloatSize m_imageSize;
-};
-#endif
-
 [AdditionalEncoder=StreamConnectionEncoder] enum class WebCore::CompositeOperator : uint8_t {
     Clear,
     Copy,
@@ -3269,13 +3435,23 @@ class WebCore::SpeechRecognitionUpdate {
     Vector<WebCore::GradientColorStop, 2> stops();
 };
 
-header: <WebCore/ImageBuffer.h>
-[CustomHeader] struct WebCore::ImageBufferParameters {
+header: <WebCore/ImageBufferParameters.h>
+[CustomHeader, AdditionalEncoder=StreamConnectionEncoder] struct WebCore::ImageBufferParameters {
     WebCore::FloatSize logicalSize;
     float resolutionScale;
-    WebCore::DestinationColorSpace colorSpace
+    WebCore::ColorSpace colorSpace
     WebCore::ImageBufferFormat bufferFormat;
     WebCore::RenderingPurpose purpose;
+};
+
+using WebCore::ImageBufferTransferIdentifier = WTF::UUID;
+
+header: <WebCore/ImageBuffer.h>
+[CustomHeader, AdditionalEncoder=StreamConnectionEncoder] struct WebCore::ImageBufferTransferHandle {
+    WebCore::ImageBufferTransferIdentifier identifier;
+    WebCore::ImageBufferParameters parameters;
+    WebCore::RenderingMode renderingMode;
+    size_t memoryCost;
 };
 
 [RValue] class WebCore::ProcessIdentity {
@@ -3459,16 +3635,28 @@ header: <WebCore/ImageTypes.h>
     float headroom;
 };
 
-[AdditionalEncoder=StreamConnectionEncoder] struct WebCore::ImagePaintingOptions {
+#if ENABLE(ADAPTIVE_DARK_MODE)
+[AdditionalEncoder=StreamConnectionEncoder] enum class WebCore::InvertContent : uint8_t {
+    FromResource,
+    No,
+    Yes,
+    Forced
+};
+#endif
+
+[AdditionalEncoder=StreamConnectionEncoder] struct WebCore::RasterDrawingOptions {
     WebCore::CompositeOperator compositeOperator();
     WebCore::BlendMode blendMode();
-    WebCore::DecodingMode decodingMode();
     WebCore::ImageOrientation::Orientation orientation().orientation();
     WebCore::InterpolationQuality interpolationQuality();
+#if ENABLE(ADAPTIVE_DARK_MODE)
+    WebCore::InvertContent invertContent();
+#endif
     WebCore::DrawsHDRContent drawsHDRContent();
     WebCore::Headroom headroom();
     WebCore::PlatformDynamicRangeLimit dynamicRangeLimit();
 };
+
 
 [AdditionalEncoder=StreamConnectionEncoder] struct WebCore::FloatSegment {
     float begin;
@@ -3516,13 +3704,19 @@ struct WebCore::NavigationRequester {
     bool hasHadUserInteraction;
     bool parentOriginIsSameAsTopOrigin;
     std::optional<WebCore::ProcessIdentifier> processIdentifier;
+    bool isSecureContext;
+    bool localNetworkAllowedByPermissionsPolicy;
+    bool loopbackNetworkAllowedByPermissionsPolicy;
+    std::optional<WebCore::AgentClusterIdentifier> agentClusterIdentifier;
 };
 
 struct WebCore::PolicyContainer {
     WebCore::ContentSecurityPolicyResponseHeaders contentSecurityPolicyResponseHeaders;
     WebCore::CrossOriginEmbedderPolicy crossOriginEmbedderPolicy;
     WebCore::CrossOriginOpenerPolicy crossOriginOpenerPolicy;
+    WebCore::DocumentIsolationPolicy documentIsolationPolicy;
     WebCore::ReferrerPolicy referrerPolicy;
+    WebCore::IPAddressSpace ipAddressSpace;
 };
 
 [Nested] enum class WebCore::SubstituteData::SessionHistoryVisibility : bool
@@ -3558,6 +3752,7 @@ enum class WebCore::PrivacyStance : uint8_t {
     FailedUnreachable,
 };
 
+header: <WebCore/ThirdPartyCookieBlockingMode.h>
 enum class WebCore::ThirdPartyCookieBlockingMode : uint8_t {
     All,
     AllExceptBetweenAppBoundDomains,
@@ -3569,6 +3764,16 @@ enum class WebCore::ThirdPartyCookieBlockingMode : uint8_t {
     OnlyAccordingToPerDomainPolicy
 };
 
+header: <WebCore/ThirdPartyCookieBlockingMode.h>
+enum class WebCore::ThirdPartyCookieBlockingDecision : uint8_t {
+    None,
+    All,
+#if ENABLE(OPT_IN_PARTITIONED_COOKIES)
+    AllExceptPartitioned
+#endif
+};
+
+header: <WebCore/TrackingPreventionTypes.h>
 enum class WebCore::FirstPartyWebsiteDataRemovalMode : uint8_t {
     AllButCookies,
     None,
@@ -3946,6 +4151,17 @@ struct WebCore::ContentRuleListMatchedRule {
 
 #endif
 
+#if ENABLE(WK_WEB_EXTENSIONS) && ENABLE(CONTENT_EXTENSIONS)
+struct WebKit::WebExtensionContentRuleListBlockedLoadInfo {
+    std::optional<WebCore::FrameIdentifier> frameID;
+    std::optional<WebCore::FrameIdentifier> parentFrameID;
+    URL url;
+    String httpMethod;
+    WebKit::ResourceLoadInfo::Type type;
+    Vector<String> blockingContentRuleListIdentifiers;
+};
+#endif
+
 enum class WebCore::PolicyAction : uint8_t {
     Use,
     Download,
@@ -3992,6 +4208,7 @@ header: <WebCore/FrameLoaderTypes.h>
 enum class WebCore::NavigationResponseProcessSwapReason : uint8_t {
     COOP,
     EnhancedSecurity,
+    DocumentIsolationPolicy,
 };
 
 enum class WebCore::ShouldOpenExternalURLsPolicy : uint8_t {
@@ -4004,6 +4221,14 @@ enum class WebCore::NavigationUpgradeToHTTPSBehavior : uint8_t {
     Disabled,
     HTTPFallback,
     BasedOnPolicy
+};
+
+header: <WebCore/NavigationHistoryBehavior.h>
+enum class WebCore::NavigationHistoryBehavior : uint8_t {
+    Auto,
+    Push,
+    Replace,
+    Reload
 };
 
 header: <WebCore/NavigationScheduler.h>
@@ -4044,6 +4269,7 @@ enum class WebCore::AllowsContentJavaScript : bool
     ScriptTrackingPrivacy,
     FailClosedForAllHosts,
     StrictFailClosed,
+    OverrideHardwareConcurrency,
 };
 
 enum class WebCore::ViolationReportType : uint8_t {
@@ -4101,7 +4327,7 @@ struct WebCore::LinkIcon {
 };
 
 struct WebCore::CSSValueKey {
-    unsigned cssValueID;
+    WebCore::CSSValueID cssValueID;
     bool useDarkAppearance;
     bool useElevatedUserInterfaceLevel;
 };
@@ -4177,6 +4403,7 @@ struct WebCore::WorkerInitializationData {
     std::optional<WebCore::ScriptExecutionContextIdentifier> clientIdentifier;
     OptionSet<WebCore::AdvancedPrivacyProtections> advancedPrivacyProtections;
     String userAgent;
+    String navigatorPlatform;
     std::optional<bool> globalPrivacyControlEnabled;
 };
 
@@ -4265,7 +4492,7 @@ enum class WebCore::DisplayCapturePromptType : uint8_t {
 
 header: <JavaScriptCore/ArrayBuffer.h>
 [RefCounted, CustomHeader] class JSC::ArrayBuffer {
-    Vector<uint8_t> toVector();
+    [Const] Vector<uint8_t> toVector();
 }
 
 header: <JavaScriptCore/ArrayBuffer.h>
@@ -4624,6 +4851,7 @@ enum class WebCore::AcceleratedEffectCoordBox : uint8_t {
     MarginBox,
     PaddingBox,
     BorderBox,
+    HalfBorderBox,
     FillBox,
     StrokeBox,
     ViewBox
@@ -4907,6 +5135,9 @@ header: <WebCore/TextExtractionTypes.h>
 };
 
 header: <WebCore/TextExtractionTypes.h>
+[CustomHeader] enum class WebCore::TextExtraction::TextVisibility : bool;
+
+header: <WebCore/TextExtractionTypes.h>
 [CustomHeader] struct WebCore::TextExtraction::Interaction {
     WebCore::TextExtraction::Action action;
     String text;
@@ -4923,6 +5154,7 @@ header: <WebCore/TextExtractionTypes.h>
     String description;
     Vector<String> stringsToValidate;
     bool didFindTargetNode;
+    bool describesInteractionTarget;
 };
 
 header: <WebCore/TextExtractionTypes.h>
@@ -4940,12 +5172,15 @@ header: <WebCore/TextExtractionTypes.h>
     std::optional<WebCore::NodeIdentifier> contextMenuTargetNodeIdentifier;
     bool mergeParagraphs;
     bool skipNearlyTransparentContent;
+    bool detectTextWithUncertainVisibility;
     WebCore::TextExtraction::NodeIdentifierInclusion nodeIdentifierInclusion;
     OptionSet<WebCore::TextExtraction::EventListenerCategory> eventListenerCategories;
     bool includeAccessibilityAttributes;
     bool includeTextInAutoFilledControls;
     bool includeOffscreenPasswordFields;
     bool includeTagName;
+    bool includeSameOriginSubframes;
+    bool includeClippedContent;
 #if ENABLE(DATA_DETECTION)
     OptionSet<WebCore::DataDetectorType> dataDetectorTypes;
 #endif
@@ -4971,6 +5206,7 @@ header: <WebCore/TextExtractionTypes.h>
     std::optional<WebCore::CharacterRange> selectedRange;
     String content;
     std::optional<WebCore::TextExtraction::Editable> editable;
+    WebCore::TextExtraction::TextVisibility visibility;
 };
 
 header: <WebCore/TextExtractionTypes.h>
@@ -5065,6 +5301,15 @@ header: <WebCore/TextExtractionTypes.h>
 };
 
 header: <WebCore/TextExtractionTypes.h>
+[CustomHeader] enum class WebCore::TextExtraction::MediaType : bool;
+
+header: <WebCore/TextExtractionTypes.h>
+[CustomHeader] struct WebCore::TextExtraction::MediaItemData {
+    WebCore::TextExtraction::MediaType type;
+    bool hasControls;
+};
+
+header: <WebCore/TextExtractionTypes.h>
 [CustomHeader, OptionSet] enum class WebCore::TextExtraction::EventListenerCategory : uint8_t {
     Click,
     Hover,
@@ -5075,7 +5320,7 @@ header: <WebCore/TextExtractionTypes.h>
 
 header: <WebCore/TextExtractionTypes.h>
 [CustomHeader] struct WebCore::TextExtraction::Item {
-    Variant<WebCore::TextExtraction::ContainerType, WebCore::TextExtraction::TextItemData, WebCore::TextExtraction::ScrollableItemData, WebCore::TextExtraction::ImageItemData, WebCore::TextExtraction::SelectData, WebCore::TextExtraction::ContentEditableData, WebCore::TextExtraction::TextFormControlData, WebCore::TextExtraction::FormData, WebCore::TextExtraction::LinkItemData, WebCore::TextExtraction::IFrameData> data;
+    Variant<WebCore::TextExtraction::ContainerType, WebCore::TextExtraction::TextItemData, WebCore::TextExtraction::ScrollableItemData, WebCore::TextExtraction::ImageItemData, WebCore::TextExtraction::SelectData, WebCore::TextExtraction::ContentEditableData, WebCore::TextExtraction::TextFormControlData, WebCore::TextExtraction::FormData, WebCore::TextExtraction::LinkItemData, WebCore::TextExtraction::IFrameData, WebCore::TextExtraction::MediaItemData> data;
     WebCore::FloatRect rectInRootView;
     Vector<WebCore::TextExtraction::Item> children;
     String nodeName;
@@ -5092,6 +5337,8 @@ header: <WebCore/TextExtractionTypes.h>
     unsigned visualBlockContainerNumber;
     bool hasLineThrough;
     bool isVisuallyClickable;
+    bool isDisabled;
+    Vector<std::pair<String, String>> dataAttributeCandidates;
 };
 
 header: <WebCore/TextExtractionTypes.h>
@@ -5173,8 +5420,8 @@ header: <WebCore/WritingToolsTypes.h>
 };
 #endif
 
-header: <WebCore/WebGPUTextureFormat.h>
-enum class WebCore::WebGPU::TextureFormat : uint8_t {
+header: <WebGPU/WebGPUCpp.h>
+enum class ::WebGPU::TextureFormat : uint8_t {
     R8unorm,
     R8snorm,
     R8uint,
@@ -5278,17 +5525,21 @@ enum class WebCore::WebGPU::TextureFormat : uint8_t {
     Astc12x12UnormSRGB,
 };
 
-header: <WebCore/WebGPUTextureAspect.h>
-enum class WebCore::WebGPU::TextureAspect : uint8_t {
+header: <WebGPU/WebGPUCpp.h>
+enum class ::WebGPU::TextureAspect : uint8_t {
     All,
     StencilOnly,
     DepthOnly,
 };
 
-enum class WebCore::WebGPU::PowerPreference : bool
+header: <WebGPU/WebGPUCpp.h>
+enum class ::WebGPU::PowerPreference : bool
+
+header: <WebCore/WebGPUCppAPI.h>
+using ::WebGPU::PowerPreference = ::WebGPU::PowerPreference
 
 header: <WebCore/WebGPUPredefinedColorSpace.h>
-using WebCore::WebGPU::PredefinedColorSpace = WebCore::PredefinedColorSpace
+using WebCore::PredefinedColorSpace = WebCore::PredefinedColorSpace
 
 [RefCounted] class WebCore::Model {
     Ref<WebCore::SharedBuffer> data()
@@ -5387,6 +5638,13 @@ class WebCore::InspectorOverlayLabel {
     Vector<WebCore::InspectorOverlayLabel> labels;
 };
 
+[Nested] struct WebCore::InspectorOverlayHighlight::RulerData {
+    WebCore::FloatRect bounds;
+    Vector<WebCore::FloatRect> boundsForGuides;
+    [Validator='WebCore::InspectorOverlayHighlight::RulerData::isValidPageZoomFactor(*pageZoomFactor)'] float pageZoomFactor;
+    String fontFamily;
+};
+
 [Nested] enum class WebCore::InspectorOverlayHighlight::Type : uint8_t {
     None,
     Node,
@@ -5402,10 +5660,11 @@ header: <WebCore/InspectorOverlay.h>
     WebCore::Color borderColor;
     WebCore::Color marginColor;
     WebCore::InspectorOverlayHighlight::Type type;
+    bool usePageCoordinates;
     Vector<WebCore::FloatQuad> quads;
     Vector<WebCore::InspectorOverlayHighlight::GridHighlightOverlay> gridHighlightOverlays;
     Vector<WebCore::InspectorOverlayHighlight::FlexHighlightOverlay> flexHighlightOverlays;
-    bool usePageCoordinates;
+    std::optional<WebCore::InspectorOverlayHighlight::RulerData> rulerData;
 };
 
 #endif
@@ -5477,6 +5736,7 @@ header: <WebCore/InspectorFrontendClient.h>
 [Nested] enum class WebCore::InspectorFrontendClient::SaveMode : uint8_t {
     SingleFile,
     FileVariants,
+    MultipleFiles,
 };
 
 header: <WebCore/InspectorFrontendClient.h>
@@ -5618,10 +5878,10 @@ struct WebCore::MediaUsageInfo {
 }
 
 header: <WebCore/NowPlayingInfo.h>
-[CustomHeader] struct WebCore::NowPlayingInfoArtwork {
+[CustomHeader, CreateUsing=fromIPCData] struct WebCore::NowPlayingInfoArtwork {
     String src;
     String mimeType;
-    RefPtr<WebCore::Image> image;
+    RefPtr<WebCore::ShareableBitmap> shareableBitmap();
 }
 
 header: <WebCore/NowPlayingInfo.h>
@@ -5645,7 +5905,7 @@ struct WebCore::NowPlayingInfo {
     bool allowsNowPlayingControlsVisibility;
     bool isVideo;
 #if ENABLE(VIDEO)
-    WebCore::MediaPlayer::VideoFullscreenMode fullscreenMode;
+    WebCore::MediaPlayerEnums::VideoFullscreenMode fullscreenMode;
 #endif
 }
 
@@ -5689,6 +5949,7 @@ enum class WebCore::UserContentMatchParentFrame : uint8_t {
     WebCore::UserScriptInjectionTime injectionTime();
     WebCore::UserContentInjectedFrames injectedFrames();
     WebCore::UserContentMatchParentFrame matchParentFrame();
+    std::optional<WebCore::PageIdentifier> pageID();
 }
 
 enum class WebCore::WindRule : bool
@@ -5700,29 +5961,26 @@ class WebCore::ContentSecurityPolicyResponseHeaders {
     int httpStatusCode();
 };
 
-class WebCore::DragImage {
-    RefPtr<WebCore::TextIndicator> textIndicator();
-    std::optional<WebCore::Path> visiblePath();
-};
-
 struct WebCore::DragItem {
-    WebCore::DragImage image;
+    RefPtr<WebCore::TextIndicator> textIndicator;
+    std::optional<WebCore::Path> visiblePath;
     WebCore::FloatPoint imageAnchorPoint;
     std::optional<WebCore::DragSourceAction> sourceAction;
     std::optional<WebCore::FrameIdentifier> rootFrameID;
     WebCore::IntPoint eventPositionInContentCoordinates;
-    WebCore::IntPoint eventPositionInRootViewCoordinates;
+    WebCore::IntPoint eventPositionInMainFrameViewCoordinates;
     WebCore::IntPoint dragLocationInContentCoordinates;
     WebCore::IntPoint dragLocationInWindowCoordinates;
     String title;
     URL url;
-    WebCore::IntRect dragPreviewFrameInRootViewCoordinates;
+    WebCore::IntRect dragPreviewFrameInMainFrameViewCoordinates;
     bool containsSelection;
     WebCore::PromisedAttachmentInfo promisedAttachmentInfo;
 #if ENABLE(MODEL_PROCESS)
     Markable<WebCore::PlatformLayerIdentifier> modelLayerID;
 #endif
     [NotSerialized] WebCore::PasteboardWriterData data;
+    [NotSerialized] WebCore::DragImage image;
 };
 
 #if PLATFORM(COCOA)
@@ -5946,12 +6204,10 @@ enum class WebCore::InspectorBackendClientDeveloperPreference : uint8_t {
     NeedsSiteSpecificQuirks,
 };
 
+header: <WebCore/ApplePayLogoSystemImage.h>
 [AdditionalEncoder=StreamConnectionEncoder, RefCounted] class WebCore::SystemImage subclasses {
 #if ENABLE(APPLE_PAY)
     WebCore::ApplePayLogoSystemImage
-#endif
-#if USE(SYSTEM_PREVIEW)
-    WebCore::ARKitBadgeSystemImage
 #endif
 #if USE(APPKIT)
     WebCore::AppKitControlSystemImage
@@ -5976,6 +6232,10 @@ struct WebCore::SerializedScriptValueInternals {
 #endif
     uint64_t exposedMessagePortCount;
     std::optional<WebCore::NonSerializedDataToken> nonSerializedDataToken;
+    Vector<std::optional<WebCore::DetachedImageBitmap>> detachedImageBitmaps;
+#if ENABLE(OFFSCREEN_CANVAS_IN_WORKERS)
+    [Validator='std::ranges::all_of(*detachedOffscreenCanvases, [](auto& canvas) { return !!canvas; })'] Vector<std::unique_ptr<WebCore::DetachedOffscreenCanvas>> detachedOffscreenCanvases;
+#endif
     [NotSerialized] Vector<WebCore::FileSystemHandleKeepAlive> fileSystemHandleKeepAlives;
 #if ENABLE(WEB_CODECS)
     [NotSerialized] Vector<WebCore::WebCodecsVideoFrameData> serializedVideoFrames;
@@ -5993,9 +6253,7 @@ struct WebCore::SerializedScriptValueInternals {
     [NotSerialized] Vector<std::unique_ptr<WebCore::MediaStreamTrackHandle::DataHolder>> detachedMediaStreamTrackHandles;
 #endif
     [NotSerialized] std::unique_ptr<Vector<JSC::ArrayBufferContents>> sharedBufferContentsArray;
-    [NotSerialized] Vector<std::optional<WebCore::DetachedImageBitmap>> detachedImageBitmaps;
 #if ENABLE(OFFSCREEN_CANVAS_IN_WORKERS)
-    [NotSerialized] Vector<std::unique_ptr<WebCore::DetachedOffscreenCanvas>> detachedOffscreenCanvases;
     [NotSerialized] Vector<Ref<WebCore::OffscreenCanvas>> inMemoryOffscreenCanvases;
 #endif
     [NotSerialized] Vector<Ref<WebCore::MessagePort>> inMemoryMessagePorts;
@@ -6007,8 +6265,34 @@ struct WebCore::SerializedScriptValueInternals {
     [NotSerialized] uint64_t memoryCost;
 };
 
+#if ENABLE(OFFSCREEN_CANVAS)
+using WebCore::PlaceholderRenderingContextIdentifier = WTF::UUID;
+# Both are ProcessQualified<WTF::UUID>, whose coder is declared as ScriptExecutionContextIdentifier.
+using WebCore::RemotePlaceholderRenderingContextIdentifier = WebCore::ScriptExecutionContextIdentifier;
+#endif
+
+#if ENABLE(OFFSCREEN_CANVAS_IN_WORKERS)
+header: <WebCore/OffscreenCanvas.h>
+[CustomHeader] class WebCore::DetachedOffscreenCanvas {
+    WebCore::IntSize size();
+    bool originClean();
+    std::optional<WebCore::RemotePlaceholderRenderingContextIdentifier> placeholderIdentifier();
+    String inheritedLanguage();
+    WebCore::TextDirection inheritedDirection();
+};
+#endif
+
+header: <WebCore/ImageBitmap.h>
+[CustomHeader] class WebCore::DetachedImageBitmap {
+    std::optional<WebCore::ImageBufferTransferHandle> transferHandle();
+    bool originClean();
+    bool premultiplyAlpha();
+    bool forciblyPremultiplyAlpha();
+    WebCore::AlphaPremultiplication bufferAlphaFormat();
+};
+
 [RefCounted] class WebCore::SerializedScriptValue {
-    std::unique_ptr<WebCore::SerializedScriptValueInternals> m_internals;
+    [Validator='!!*m_internals'] std::unique_ptr<WebCore::SerializedScriptValueInternals> m_internals;
 };
 
 header: <WebCore/SharedBuffer.h>
@@ -6116,8 +6400,8 @@ header: <WebCore/AppleVisualEffect.h>
 #endif
 
 [CustomHeader, Nested] struct WebCore::Cursor::CustomCursorIPCData {
-    Ref<WebCore::Image> image;
-    [Validator='Ref { *image }->rect().contains(*hotSpot)'] WebCore::IntPoint hotSpot;
+    Ref<WebCore::ShareableBitmap> image;
+    [Validator='WebCore::IntRect({ }, (*image)->size()).contains(*hotSpot)'] WebCore::IntPoint hotSpot;
 #if ENABLE(MOUSE_CURSOR_SCALE)
     float scaleFactor;
 #endif
@@ -6133,8 +6417,8 @@ header: <WebCore/AppleVisualEffect.h>
     WebCore::SpotLightSource
 }
 
-header: <WebCore/Image.h>
-[RefCounted] class WebCore::Image {
+header: <WebCore/NativeImage.h>
+[RefCounted] class WebCore::NativeImage {
     RefPtr<WebCore::ShareableBitmap> toShareableBitmap();
 };
 
@@ -6259,8 +6543,8 @@ header: <WebCore/TextAttachmentForSerialization.h>
 #if ENABLE(MULTI_REPRESENTATION_HEIC)
 
 [CustomHeader] struct WebCore::MultiRepresentationHEICAttachmentSingleImage {
-    RefPtr<WebCore::Image> image;
-    WebCore::FloatSize size;
+    RefPtr<WebCore::NativeImage> image;
+    [Validator='WebCore::isValidMultiRepresentationHEICImageSize(*size)'] WebCore::FloatSize size;
 }
 
 [CustomHeader] struct WebCore::MultiRepresentationHEICAttachmentData {
@@ -6489,7 +6773,7 @@ header: <WebCore/ShareableGainMap.h>
 [CreateUsing=create] class WebCore::ShareableGainMap {
     RetainPtr<CFDataRef> m_metadata;
     Ref<WebCore::ShareableCVPixelBuffer> m_gainMapShareablePixelBuffer;
-    std::optional<WebCore::DestinationColorSpace> m_colorSpace;
+    std::optional<WebCore::ColorSpace> m_colorSpace;
 }
 
 #endif
@@ -6497,7 +6781,7 @@ header: <WebCore/ShareableGainMap.h>
 header: <WebCore/ShareableBitmap.h>
 [CustomHeader] class WebCore::ShareableBitmapConfiguration {
     [Validator='m_size->width() > 0 && m_size->height() > 0'] WebCore::IntSize m_size;
-    WebCore::DestinationColorSpace m_colorSpace;
+    WebCore::ColorSpace m_colorSpace;
     WebCore::PixelFormat m_pixelFormat;
     WebCore::Headroom m_baseImageHeadroom;
     bool m_isOpaque;
@@ -6677,6 +6961,8 @@ using WebCore::ServiceWorkerOrClientIdentifier = Variant<WebCore::ScriptExecutio
 
 enum class WebCore::RequiresClipToRect : bool
 
+enum class WebCore::ShouldDiscardAlpha : bool
+
 enum class WebCore::HighlightVisibility : bool
 
 #if OS(WINDOWS)
@@ -6687,26 +6973,6 @@ using ProcessID = pid_t;
 
 using WebCore::IntDegrees = int32_t;
 using WebCore::PageOverlay::PageOverlayID = uint64_t
-
-[Nested] enum class WebCore::SVGPreserveAspectRatioValue::SVGPreserveAspectRatioType : uint8_t {
-    SVG_PRESERVEASPECTRATIO_UNKNOWN,
-    SVG_PRESERVEASPECTRATIO_NONE,
-    SVG_PRESERVEASPECTRATIO_XMINYMIN,
-    SVG_PRESERVEASPECTRATIO_XMIDYMIN,
-    SVG_PRESERVEASPECTRATIO_XMAXYMIN,
-    SVG_PRESERVEASPECTRATIO_XMINYMID,
-    SVG_PRESERVEASPECTRATIO_XMIDYMID,
-    SVG_PRESERVEASPECTRATIO_XMAXYMID,
-    SVG_PRESERVEASPECTRATIO_XMINYMAX,
-    SVG_PRESERVEASPECTRATIO_XMIDYMAX,
-    SVG_PRESERVEASPECTRATIO_XMAXYMAX
-}
-
-[Nested] enum class WebCore::SVGPreserveAspectRatioValue::SVGMeetOrSliceType : uint8_t {
-    SVG_MEETORSLICE_UNKNOWN,
-    SVG_MEETORSLICE_MEET,
-    SVG_MEETORSLICE_SLICE
-}
 
 [WebKitPlatform] enum class WebCore::NotificationDirection : uint8_t {
     Auto,
@@ -6783,6 +7049,8 @@ struct WebCore::OwnerPermissionsPolicyData {
     Microphone,
     SpeakerSelection,
     DisplayCapture,
+    DeferredFetch,
+    DeferredFetchMinimal,
     Gamepad,
     Geolocation,
     Payment,
@@ -6804,14 +7072,17 @@ struct WebCore::OwnerPermissionsPolicyData {
 #endif
     PrivateToken,
     StorageAccess,
+    LocalNetwork,
+    LoopbackNetwork,
+    CrossOriginIsolated,
     Invalid
 };
 
 class WebCore::PermissionsPolicy {
     WebCore::PermissionsPolicy::InheritedPolicy inheritedPolicy()
 };
-using WebCore::PermissionsPolicy::InheritedPolicy = HashSet<WebCore::PermissionsPolicy::Feature, IntHash<WebCore::PermissionsPolicy::Feature>, WTF::StrongEnumHashTraits<WebCore::PermissionsPolicy::Feature>>;
-using WebCore::OwnerPermissionsPolicyData::PolicyDirective = HashMap<WebCore::PermissionsPolicy::Feature, WebCore::Allowlist, IntHash<WebCore::PermissionsPolicy::Feature>, WTF::StrongEnumHashTraits<WebCore::PermissionsPolicy::Feature>>;
+using WebCore::PermissionsPolicy::InheritedPolicy = HashSet<WebCore::PermissionsPolicy::Feature, IntHash<WebCore::PermissionsPolicy::Feature>>;
+using WebCore::OwnerPermissionsPolicyData::PolicyDirective = HashMap<WebCore::PermissionsPolicy::Feature, WebCore::Allowlist, IntHash<WebCore::PermissionsPolicy::Feature>>;
 
 #if PLATFORM(COCOA)
 header: <WebCore/ImageUtilities.h>
@@ -6950,11 +7221,56 @@ enum class WebCore::EncryptionBoxType : uint8_t {
 };
 
 header: <WebCore/TrackInfo.h>
+enum class WebCore::PlatformVideoFieldCount : uint8_t {
+    Progressive,
+    Interlaced
+};
+
+header: <WebCore/TrackInfo.h>
 enum class WebCore::PlatformVideoFieldDetail : uint8_t {
     TemporalTopFirst,
     TemporalBottomFirst,
     SpatialFirstLineEarly,
     SpatialFirstLineLate
+};
+
+header: <WebCore/AudioSampleFormat.h>
+enum class WebCore::AudioSampleFormat : int {
+    U8,
+    S16,
+    S32,
+    F32,
+    U8Planar,
+    S16Planar,
+    S32Planar,
+    F32Planar
+};
+
+header: <WebCore/VideoPixelFormat.h>
+enum class WebCore::VideoPixelFormat : int {
+    I420,
+    I420P10,
+    I420P12,
+    I420A,
+    I420AP10,
+    I420AP12,
+    I422,
+    I422P10,
+    I422P12,
+    I422A,
+    I422AP10,
+    I422AP12,
+    I444,
+    I444P10,
+    I444P12,
+    I444A,
+    I444AP10,
+    I444AP12,
+    NV12,
+    RGBA,
+    RGBX,
+    BGRA,
+    BGRX
 };
 
 using WebCore::TrackInfoAtomData = std::pair<WebCore::FourCC, Ref<WebCore::SharedBuffer>>;
@@ -6970,6 +7286,19 @@ header: <WebCore/TrackInfo.h>
 #endif
 };
 
+header: <WebCore/MediaChannelLayout.h>
+enum class WebCore::MediaChannelLayoutKind : uint8_t {
+    Positional,
+    Discrete,
+    Ambisonic,
+};
+
+header: <WebCore/MediaChannelLayout.h>
+[CustomHeader] struct WebCore::MediaChannelLayout {
+    WebCore::MediaChannelLayoutKind kind;
+    uint32_t mask;
+};
+
 header: <WebCore/TrackInfo.h>
 [CustomHeader] struct WebCore::AudioSpecificInfoData {
     uint32_t rate;
@@ -6978,6 +7307,8 @@ header: <WebCore/TrackInfo.h>
     uint8_t bitDepth;
 
     RefPtr<WebCore::SharedBuffer> cookieData;
+    std::optional<WebCore::AudioSampleFormat> sampleFormat;
+    std::optional<WebCore::MediaChannelLayout> channelLayout;
 };
 using WebCore::AudioInfoData = std::pair<WebCore::TrackInfoData, WebCore::AudioSpecificInfoData>;
 
@@ -6992,9 +7323,13 @@ header: <WebCore/TrackInfo.h>
     WebCore::FloatSize displaySize;
     uint8_t bitDepth;
     WebCore::PlatformVideoColorSpace colorSpace;
-    std::optional<uint8_t> fieldCount;
+    std::optional<WebCore::PlatformVideoFieldCount> fieldCount;
     std::optional<WebCore::PlatformVideoFieldDetail> fieldDetail;
     Vector<std::pair<WebCore::FourCC, Ref<WebCore::SharedBuffer>>> extensionAtoms;
+    std::optional<uint8_t> reorderQueueMaxSize;
+    std::optional<WebCore::VideoPixelFormat> pixelFormat;
+    bool hasSeparateAlphaStream;
+    std::optional<WebCore::AlphaPremultiplication> alphaChannelMode;
 
 #if PLATFORM(VISION)
     std::optional<WebCore::ImmersiveVideoMetadata> immersiveVideoMetadata;
@@ -7019,6 +7354,7 @@ header: <WebCore/MediaSamplesBlock.h>
     MediaTime duration;
     std::pair<MediaTime, MediaTime> trimInterval;
     RefPtr<WebCore::FragmentedSharedBuffer> data;
+    RefPtr<WebCore::SharedBuffer> alphaData;
     RefPtr<WebCore::SharedBuffer> hdrMetadata;
     std::optional<WebCore::PlatformMediaCapabilitiesHdrMetadataType> hdrMetadataType;
     uint32_t flags;
@@ -7054,13 +7390,33 @@ header: <WebCore/DocumentClasses.h>
 #if ENABLE(MODEL_PROCESS)
 header: <WebCore/StageModeOperations.h>
 enum class WebCore::StageModeOperation : bool;
+
+header: <WebCore/ModelPlayer.h>
+[CustomHeader] struct WebCore::ModelSceneGraphAsTextOptions {
+    bool includeAssetEntities;
+};
 #endif
 
 #if ENABLE(SPATIAL_PORTAL)
 header: <WebCore/PortalTransform.h>
-enum class WebCore::PortalTransformKind : uint8_t {
-    None,
-    Auto
+[CustomHeader] struct WebCore::UsedPortalTransform {
+    bool fitsContent;
+    WebCore::TransformationMatrix transformBeforeAuto;
+    WebCore::TransformationMatrix transformAfterAuto;
+};
+
+header: <WebCore/PortalTransform.h>
+[CustomHeader] struct WebCore::PortalHostedLayer {
+    WebCore::NodeIdentifier nodeID;
+    WebCore::NodeIdentifier rootNodeID;
+    WebCore::FloatRect quadRectInChildSpace;
+    WebCore::FloatPoint childOriginInPortal;
+    WebCore::FloatSize childSize;
+    WebCore::TransformationMatrix transform;
+    bool isOpaque;
+#if ENABLE(INTERACTION_REGIONS_IN_EVENT_REGION)
+    Vector<WebCore::InteractionRegion> interactionRegions;
+#endif
 };
 
 header: <WebCore/PortalAction.h>
@@ -7073,7 +7429,7 @@ enum class WebCore::PredominantColorType : uint8_t {
     Multiple
 };
 
-using WebCore::FixedContainerEdge = Variant<WebCore::PredominantColorType, WebCore::Color>;
+using WebCore::FixedContainerEdge = Variant<WebCore::PredominantColorType, WebCore::Color, WebCore::FrameIdentifier>;
 
 header: <WebCore/FixedContainerEdges.h>
 [Nested] class WebCore::RectEdges<WebCore::FixedContainerEdge> {
@@ -7094,16 +7450,14 @@ enum class WebCore::ShouldGoToHistoryItem : uint8_t {
     ItemUnknown
 };
 
+enum class WebCore::IsSecureContext : bool;
+
 struct WebCore::DocumentSecurityPolicy {
     WebCore::CrossOriginEmbedderPolicy crossOriginEmbedderPolicy;
     WebCore::CrossOriginOpenerPolicy crossOriginOpenerPolicy;
-};
-
-header: <WebCore/ProcessSwapDisposition.h>
-enum class WebCore::ProcessSwapDisposition : uint8_t {
-    None,
-    COOP,
-    Other
+    WebCore::IsSecureContext isSecureContext;
+    std::optional<WebCore::AgentClusterIdentifier> agentClusterIdentifier;
+    bool isSandboxedOrigin;
 };
 
 struct WebCore::MessageForTesting {
@@ -7127,27 +7481,27 @@ struct WebCore::FocusEventData {
     bool altKey;
 }
 
-header: <WebCore/AXObjectCache.h>
+header: <WebCore/AXAnnouncementTypes.h>
 [CustomHeader] enum class WebCore::NotifyPriority : uint8_t {
     Normal,
     High
 };
 
-header: <WebCore/AXObjectCache.h>
+header: <WebCore/AXAnnouncementTypes.h>
 [CustomHeader] enum class WebCore::InterruptBehavior : uint8_t {
     None,
     All,
     Pending
 };
 
-header: <WebCore/AXObjectCache.h>
+header: <WebCore/AXAnnouncementTypes.h>
 [CustomHeader] enum class WebCore::LiveRegionStatus : uint8_t {
     Off,
     Polite,
     Assertive
 };
 
-header: <WebCore/AXObjectCache.h>
+header: <WebCore/AXObjectTypes.h>
 [CustomHeader] enum class WebCore::AccessibilityMode : uint8_t {
     Off,
     MainThread,
@@ -7156,7 +7510,7 @@ header: <WebCore/AXObjectCache.h>
     OffWasAXThread
 };
 
-header: <WebCore/AXObjectCache.h>
+header: <WebCore/AXObjectTypes.h>
 [CustomHeader] struct WebCore::AXDebugInfo {
     WebCore::AccessibilityMode accessibilityMode;
     String liveTree;
@@ -7166,7 +7520,7 @@ header: <WebCore/AXObjectCache.h>
     uint64_t webProcessLocalTokenHash;
 };
 
-header: <WebCore/AXObjectCache.h>
+header: <WebCore/AXAnnouncementTypes.h>
 [CustomHeader] struct WebCore::AriaNotifyData {
     String message;
     WebCore::NotifyPriority priority;
@@ -7175,14 +7529,15 @@ header: <WebCore/AXObjectCache.h>
 };
 
 #if ENABLE(ACCESSIBILITY_LOCAL_FRAME)
-header: <WebCore/AXObjectCache.h>
+header: <WebCore/AXObjectTypes.h>
 [CustomHeader] struct WebCore::InheritedFrameState {
     bool isAXHidden;
     bool isInert;
     bool isRenderHidden;
+    String hostingFrameName;
 };
 
-header: <WebCore/AXObjectCache.h>
+header: <WebCore/AXObjectTypes.h>
 [CustomHeader] struct WebCore::AXFrameGeometry {
     WebCore::IntPoint screenPosition;
     WebCore::AffineTransform screenTransform;
@@ -7190,14 +7545,14 @@ header: <WebCore/AXObjectCache.h>
 #endif
 
 #if PLATFORM(COCOA)
-header: <WebCore/AXObjectCache.h>
+header: <WebCore/AXAnnouncementTypes.h>
 [CustomHeader] struct WebCore::LiveRegionAnnouncementData {
     WebCore::AttributedString message;
     WebCore::LiveRegionStatus status;
 };
 #endif
 
-header: <WebCore/AXObjectCache.h>
+header: <WebCore/AccessibilityRemoteToken.h>
 [CustomHeader] struct WebCore::AccessibilityRemoteToken {
 #if PLATFORM(MAC)
     Vector<uint8_t> bytes;
@@ -7206,6 +7561,86 @@ header: <WebCore/AXObjectCache.h>
     ProcessID pid;
 #endif
 }
+
+#if PLATFORM(MAC)
+header: <WebCore/AXTextStateChangeIntent.h>
+enum class WebCore::AXTextStateChangeType : uint8_t {
+    Unknown,
+    Edit,
+    SelectionMove,
+    SelectionExtend,
+    SelectionBoundary
+};
+
+header: <WebCore/AXTextStateChangeIntent.h>
+enum class WebCore::AXTextSelectionDirection : uint8_t {
+    Unknown,
+    Beginning,
+    End,
+    Previous,
+    Next,
+    Discontiguous
+};
+
+header: <WebCore/AXTextStateChangeIntent.h>
+enum class WebCore::AXTextSelectionGranularity : uint8_t {
+    Unknown,
+    Character,
+    Word,
+    Line,
+    Sentence,
+    Paragraph,
+    Page,
+    Document,
+    All
+};
+
+header: <WebCore/TextAffinity.h>
+enum class WebCore::Affinity : bool
+
+header: <WebCore/AXTextMarker.h>
+enum class WebCore::TextMarkerOrigin : uint16_t {
+    Unknown,
+    PreviousLineStart,
+    NextLineEnd,
+    NextWordStart,
+    NextWordEnd,
+    PreviousWordStart,
+    PreviousWordEnd,
+    PreviousSentenceStart,
+    NextSentenceEnd,
+    PreviousParagraphStart,
+    NextParagraphEnd,
+    Position,
+    StartTextMarkerForBounds,
+    EndTextMarkerForBounds
+};
+
+header: <WebCore/AXObjectTypes.h>
+[CustomHeader] struct WebCore::AXRemoteFrameTextMarker {
+    unsigned treeID;
+    unsigned objectID;
+    unsigned offset;
+    uint8_t anchorType;
+    unsigned characterStart;
+    unsigned characterOffset;
+    bool isRedacted;
+    WebCore::Affinity affinity;
+    WebCore::TextMarkerOrigin origin;
+};
+
+header: <WebCore/AXObjectTypes.h>
+[CustomHeader] struct WebCore::AXRemoteFrameSelectedTextChange {
+    WebCore::AXTextStateChangeType type;
+    WebCore::AXTextSelectionDirection direction;
+    WebCore::AXTextSelectionGranularity granularity;
+    bool focusChange;
+    bool isSynchronizing;
+    std::optional<WebCore::AXRemoteFrameTextMarker> selectionStart;
+    std::optional<WebCore::AXRemoteFrameTextMarker> selectionEnd;
+    std::optional<WebCore::AccessibilityRemoteToken> textChangeElement;
+};
+#endif
 
 header: <WebCore/AXCoreObject.h>
 enum class WebCore::AccessibilitySearchDirection : uint8_t {
@@ -7226,6 +7661,7 @@ enum class WebCore::AccessibilitySearchKey : uint8_t {
     DifferentType,
     FontChange,
     FontColorChange,
+    FormFieldWithError,
     Frame,
     Graphic,
     HeadingLevel1,
@@ -7341,9 +7777,16 @@ struct WebCore::FocusOptions {
     WebCore::FocusRemovalEventsMode removalEventsMode;
     WebCore::FocusTrigger trigger;
     WebCore::FocusVisibility visibility;
+    bool preventInputViewPresentation;
 };
 
 enum class WebKit::CommitTiming : bool;
+
+header: <WebCore/DevicePostureType.h>
+enum class WebCore::DevicePostureType : uint8_t {
+    Continuous,
+    Folded,
+};
 
 header: <WebCore/ResolvedCaptionDisplaySettingsOptions.h>
 [CustomHeader] enum class WebCore::ResolvedCaptionDisplaySettingsOptionsXPositionArea : uint8_t {
@@ -7394,11 +7837,69 @@ enum class WebCore::DOMPasteAccessPolicy : uint8_t {
 
 header: <WebCore/UserGestureIndicator.h>
 [CustomHeader] struct WebCore::UserGestureTokenData {
+    Markable<WTF::UUID> authorizationToken;
+    MonotonicTime startTime;
     WebCore::IsProcessingUserGesture isProcessingUserGesture;
     WebCore::UserGestureType userGestureType;
-    std::optional<WTF::UUID> authorizationToken;
     WebCore::CanRequestDOMPaste canRequestDOMPaste;
-    MonotonicTime startTime;
     WebCore::DOMPasteAccessPolicy domPasteAccessPolicy;
     WebCore::GestureScope scope;
+    bool removesTransientActivation;
+    Markable<WebCore::FrameIdentifier> frameID;
+    Markable<WebCore::ScriptExecutionContextIdentifier> documentID;
+};
+
+header: <WebCore/ViewportSegments.h>
+[CustomHeader] struct WebCore::ViewportSegments {
+    unsigned columns;
+    unsigned rows;
+    Vector<WebCore::FloatRect> segmentRects;
+};
+
+webkit_platform_headers: <WebCore/QuirkMatchPattern.h> <WebCore/QuirksData.h> <WebCore/QuirkTable.h>
+
+[WebKitPlatform] enum class WebCore::URLEnvironment : uint8_t {
+    SmallScreen,
+    Desktop,
+    TubularApp,
+    LensApp,
+    SafariWebApp,
+    HomeView,
+};
+
+[CustomHeader, WebKitPlatform] class WebCore::QuirkMatchPattern {
+    [Validator='WebCore::QuirkMatchPattern::parse(*string)'] String string()
+};
+
+[CustomHeader, WebKitPlatform] struct WebCore::QuirkStyleDeclaration {
+    String longhandProperty;
+    String value;
+};
+
+[CustomHeader, WebKitPlatform] struct WebCore::QuirkBehavior {
+    [Validator='*id != WebCore::QuirkBehaviorID::NumberOfIDs'] WebCore::QuirkBehaviorID id;
+    String script;
+    String userAgent;
+    String chromeCompatibilityVersion;
+    Vector<String> cookieNames;
+    String styleSheet;
+    Vector<WebCore::QuirkStyleDeclaration> styleOverride;
+    String elementSelector;
+    String documentSelector;
+    Vector<WebCore::QuirkStyleDeclaration> computedStyle;
+    Vector<WebCore::QuirkMatchPattern> secondaryURL;
+};
+
+[CustomHeader, WebKitPlatform] struct WebCore::Quirk {
+    Vector<WebCore::QuirkMatchPattern> matches;
+    Vector<WebCore::QuirkMatchPattern> embeddedMatches;
+    Vector<WebCore::QuirkMatchPattern> excludeMatches;
+    String queryContains;
+    String fragmentContains;
+    std::optional<WebCore::URLEnvironment> environment;
+    Vector<WebCore::QuirkBehavior> behaviors;
+};
+
+[CustomHeader, WebKitPlatform] struct WebCore::QuirkTable {
+    Vector<WebCore::Quirk> quirks;
 };

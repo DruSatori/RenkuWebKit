@@ -36,7 +36,7 @@
 #include <wtf/StdLibExtras.h>
 #include <wtf/text/ASCIILiteral.h>
 
-namespace JSC { namespace B3 {
+namespace JSC::B3 {
 
 class Procedure;
 
@@ -47,11 +47,11 @@ enum B3CompilationMode {
     AirMode
 };
 
-JS_EXPORT_PRIVATE bool NODELETE shouldDumpIR(Procedure&, B3CompilationMode);
-bool NODELETE shouldDumpIRAtEachPhase(B3CompilationMode);
-bool NODELETE shouldValidateIR();
-bool NODELETE shouldValidateIRAtEachPhase();
-bool NODELETE shouldSaveIRBeforePhase();
+NODELETE JS_EXPORT_PRIVATE bool shouldDumpIR(Procedure&, B3CompilationMode);
+NODELETE bool shouldDumpIRAtEachPhase(B3CompilationMode);
+NODELETE bool shouldValidateIR();
+NODELETE bool shouldValidateIRAtEachPhase();
+NODELETE bool shouldSaveIRBeforePhase();
 
 template<typename IntType>
 IntType chillDiv(IntType numerator, IntType denominator)
@@ -120,8 +120,8 @@ inline unsigned defaultOptLevel()
     return Options::defaultB3OptLevel();
 }
 
-GPRReg NODELETE extendedOffsetAddrRegister();
+NODELETE GPRReg extendedOffsetAddrRegister();
 
-} } // namespace JSC::B3
+} // namespace JSC::B3
 
 #endif // ENABLE(B3_JIT)

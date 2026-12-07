@@ -38,9 +38,10 @@
 #include "StylePrimitiveNumericOrKeyword+Blending.h"
 #include "StylePrimitiveNumericTypes+Blending.h"
 #include "StylePrimitiveNumericTypes+Evaluation.h"
+#include <wtf/TZoneMallocInlines.h>
+#include <wtf/UniqueRef.h>
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 // https://drafts.csswg.org/css-shapes-1/#typedef-shape-arc-command
 static FloatSize resolveArcCommandRadius(const ArcCommand::SizeOfEllipse& size, FloatSize boxSize, ZoomFactor zoom)
@@ -74,7 +75,7 @@ bool Shape::operator==(const Shape&) const = default;
 
 // MARK: - Control Point Evaluation
 
-template<typename ControlPoint> static ControlPointAnchor NODELETE evaluateControlPointAnchoring(const ControlPoint& value, ControlPointAnchor defaultValue)
+template<typename ControlPoint> NODELETE static ControlPointAnchor evaluateControlPointAnchoring(const ControlPoint& value, ControlPointAnchor defaultValue)
 {
     if (value.anchor)
         return *value.anchor;
@@ -115,6 +116,8 @@ template<typename ControlPoint> static FloatPoint resolveControlPoint(CommandAff
 // MARK: - ShapeSVGPathSource
 
 class ShapeSVGPathSource final : public SVGPathSource {
+    WTF_MAKE_TZONE_ALLOCATED_INLINE(ShapeSVGPathSource);
+    WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(ShapeSVGPathSource);
 public:
     explicit ShapeSVGPathSource(const Position& startPoint, const Shape& shape, const FloatSize& boxSize, ZoomFactor zoom)
         : m_start(startPoint)
@@ -317,16 +320,18 @@ private:
 // MARK: - ShapeConversionPathConsumer
 
 class ShapeConversionPathConsumer final : public SVGPathConsumer {
+    WTF_MAKE_TZONE_ALLOCATED_INLINE(ShapeConversionPathConsumer);
+    WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(ShapeConversionPathConsumer);
 public:
     ShapeConversionPathConsumer(Vector<ShapeCommand>& commands)
         : m_commands(commands)
     {
     }
 
-    const std::optional<Position>& NODELETE initialMove() const { return m_initialMove; }
+    NODELETE const std::optional<Position>& initialMove() const { return m_initialMove; }
 
 private:
-    static Position NODELETE toPosition(FloatPoint p)
+    NODELETE static Position toPosition(FloatPoint p)
     {
         return { p };
     }
@@ -336,7 +341,7 @@ private:
         return { CoordinatePair::value_type::Dimension { p.x() }, CoordinatePair::value_type::Dimension { p.y() } };
     }
 
-    static Position NODELETE absoluteOffsetPoint(FloatPoint p)
+    NODELETE static Position absoluteOffsetPoint(FloatPoint p)
     {
         return toPosition(p);
     }
@@ -357,7 +362,7 @@ private:
         RELEASE_ASSERT_NOT_REACHED();
     }
 
-    template<typename Command> static Variant<typename Command::To, typename Command::By> fromOffsetLength(float offset, PathCoordinateMode mode)
+    template<typename Command> NODELETE static Variant<typename Command::To, typename Command::By> fromOffsetLength(float offset, PathCoordinateMode mode)
     {
         switch (mode) {
         case AbsoluteCoordinates:
@@ -368,7 +373,7 @@ private:
         RELEASE_ASSERT_NOT_REACHED();
     }
 
-    static AbsoluteControlPoint NODELETE absoluteControlPoint(const FloatPoint& controlPoint)
+    NODELETE static AbsoluteControlPoint absoluteControlPoint(const FloatPoint& controlPoint)
     {
         return { toPosition(controlPoint), std::nullopt };
     }
@@ -630,10 +635,10 @@ auto Blending<ArcCommand>::blend(const ArcCommand& a, const ArcCommand& b, const
 WebCore::Path PathComputation<Shape>::operator()(const Shape& value, const FloatRect& boundingBox, ZoomFactor zoom)
 {
     // FIXME: We should do some caching here.
-    auto pathSource = ShapeSVGPathSource(value.startingPoint, value, boundingBox.size(), zoom);
+    auto pathSource = makeUniqueRef<ShapeSVGPathSource>(value.startingPoint, value, boundingBox.size(), zoom);
 
     WebCore::Path path;
-    SVGPathBuilder builder(path);
+    auto builder = makeUniqueRef<SVGPathBuilder>(path);
     SVGPathParser::parse(pathSource, builder);
 
     path.translate(toFloatSize(boundingBox.location()));
@@ -689,15 +694,15 @@ std::optional<Shape> makeShapeFromPath(const Path& path)
     // https://github.com/w3c/csswg-drafts/issues/10740
 
     CommaSeparatedVector<ShapeCommand>::Container shapeCommands;
-    ShapeConversionPathConsumer converter(shapeCommands);
-    SVGPathByteStreamSource source(path.data.byteStream);
+    auto converter = makeUniqueRef<ShapeConversionPathConsumer>(shapeCommands);
+    auto source = makeUniqueRef<SVGPathByteStreamSource>(path.data.byteStream);
 
     if (!SVGPathParser::parse(source, converter, UnalteredParsing))
         return { };
 
     return Shape {
         path.fillRule,
-        converter.initialMove().value_or(Position { 0_css_px, 0_css_px }),
+        converter->initialMove().value_or(Position { 0_css_px, 0_css_px }),
         Shape::Commands { WTF::move(shapeCommands) }
     };
 }
@@ -733,7 +738,7 @@ template<> struct Evaluation<SmoothCommand::To, AcceleratedEffectShapeFunction::
 template<> struct Evaluation<SmoothCommand::By, AcceleratedEffectShapeFunction::SmoothCommand::By> { AcceleratedEffectShapeFunction::SmoothCommand::By operator()(const SmoothCommand::By&, const FloatRect&, ZoomFactor); };
 
 template<> struct Evaluation<ArcCommand, AcceleratedEffectShapeFunction::ArcCommand> { AcceleratedEffectShapeFunction::ArcCommand operator()(const ArcCommand&, const FloatRect&, ZoomFactor); };
-template<> struct Evaluation<CloseCommand, AcceleratedEffectShapeFunction::CloseCommand> { AcceleratedEffectShapeFunction::CloseCommand operator()(const CloseCommand&, const FloatRect&, ZoomFactor); };
+template<> struct Evaluation<CloseCommand, AcceleratedEffectShapeFunction::CloseCommand> { NODELETE AcceleratedEffectShapeFunction::CloseCommand operator()(const CloseCommand&, const FloatRect&, ZoomFactor); };
 
 AcceleratedEffectShapeFunction::ControlPointAnchor Evaluation<ControlPointAnchor, AcceleratedEffectShapeFunction::ControlPointAnchor>::operator()(const ControlPointAnchor& value)
 {
@@ -973,5 +978,4 @@ AcceleratedEffectShapeFunction Evaluation<ShapeFunction, AcceleratedEffectShapeF
 
 #endif
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

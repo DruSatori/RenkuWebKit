@@ -31,8 +31,7 @@
 #include "StyleGridTrackSizingDirection.h"
 #include <algorithm>
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 static GridNamedLinesMap initializeImplicitNamedGridLines(const GridNamedAreaMap& namedGridAreas, GridTrackSizingDirection direction)
 {
@@ -59,8 +58,8 @@ static GridNamedLinesMap initializeImplicitNamedGridLines(const GridNamedAreaMap
 
 GridTemplateAreas::GridTemplateAreas(GridNamedAreaMap&& map)
     : map { WTF::move(map) }
-    , implicitNamedGridColumnLines { initializeImplicitNamedGridLines(map, GridTrackSizingDirection::Columns) }
-    , implicitNamedGridRowLines { initializeImplicitNamedGridLines(map, GridTrackSizingDirection::Rows) }
+    , implicitNamedGridColumnLines { initializeImplicitNamedGridLines(this->map, GridTrackSizingDirection::Columns) }
+    , implicitNamedGridRowLines { initializeImplicitNamedGridLines(this->map, GridTrackSizingDirection::Rows) }
 {
 }
 
@@ -75,7 +74,7 @@ GridTemplateAreas::GridTemplateAreas(const GridNamedAreaMap& map)
 
 auto CSSValueConversion<GridTemplateAreas>::operator()(BuilderState& state, const CSSValue& value) -> GridTemplateAreas
 {
-    if (isValueID(value, CSSValueNone))
+    if (isValueID(value, CSSValueID::None))
         return CSS::Keyword::None { };
 
     RefPtr gridTemplateAreasValue = requiredDowncast<CSSGridTemplateAreasValue>(state, value);
@@ -111,5 +110,4 @@ void Serialize<GridTemplateAreas>::operator()(StringBuilder& builder, const CSS:
     );
 }
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

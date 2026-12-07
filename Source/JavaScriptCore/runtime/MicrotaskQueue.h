@@ -38,10 +38,8 @@
 #include <wtf/VectorTraits.h>
 
 namespace JSC {
-class JSCell;
 class JSMicrotaskDispatcher;
 }
-WTF_ALLOW_COMPACT_POINTERS_TO_INCOMPLETE_TYPE(JSC::JSCell);
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
@@ -170,6 +168,25 @@ public:
         m_queue.append(WTF::move(task));
     }
 
+    bool canEnqueueWithoutExpanding() const { return m_queue.canAppendWithoutExpanding(); }
+
+    void prefetchUpcomingTaskArguments() const
+    {
+        static constexpr size_t distance = 16;
+        if (m_queue.size() <= distance)
+            return;
+        auto& task = *(m_queue.begin() + distance);
+        for (JSValue value : task.arguments().first<2>()) {
+            if (value && value.isCell())
+                __builtin_prefetch(value.asCell());
+        }
+    }
+
+    void enqueueWithoutExpanding(QueuedTask&& task)
+    {
+        m_queue.uncheckedAppend(WTF::move(task));
+    }
+
     bool isEmpty() const
     {
         return m_queue.isEmpty();
@@ -212,6 +229,18 @@ public:
 
     inline void enqueue(QueuedTask&&);
     JS_EXPORT_PRIVATE void enqueueSlow(QueuedTask&&);
+
+    bool canEnqueueWithoutSlowPath() const { return m_isScheduledToRun && m_queue.canEnqueueWithoutExpanding(); }
+    void enqueueFast(QueuedTask&& task)
+    {
+        ASSERT(canEnqueueWithoutSlowPath());
+        ASSERT(!task.isJSMicrotaskDispatcher());
+        m_queue.enqueueWithoutExpanding(WTF::move(task));
+    }
+
+    // Call from jobs whose cells were last touched a whole pass through the queue earlier, as when many promise
+    // chains interleave. Jobs whose cells are still in cache, such as async function resumption, should not.
+    void prefetchUpcomingJobs() const { m_queue.prefetchUpcomingTaskArguments(); }
 
     bool isEmpty() const
     {

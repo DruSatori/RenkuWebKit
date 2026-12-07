@@ -27,6 +27,7 @@
 #include "FilterImage.h"
 #include "FilterResults.h"
 #include "GeometryUtilities.h"
+#include "GraphicsContext.h"
 #include "Logging.h"
 #include "SVGFilterEffectGraph.h"
 #include "SVGFilterElement.h"
@@ -53,6 +54,9 @@ RefPtr<SVGFilterRenderer> SVGFilterRenderer::create(SVGElement *contextElement, 
     ASSERT(!effects.isEmpty());
     filter->setExpression(WTF::move(expression));
     filter->setEffects(WTF::move(effects));
+
+    if (destinationContext.colorSpace() != ColorSpace::SRGB())
+        preferredRenderingModes.remove(FilterRenderingMode::GraphicsContext);
 
     filter->setFilterRenderingModes(preferredRenderingModes);
 
@@ -89,9 +93,9 @@ static std::optional<std::tuple<SVGFilterEffectGraph, FilterEffectGeometryMap>> 
         return std::nullopt;
 
 #if USE(CAIRO)
-    const auto colorSpace = filterElement.colorInterpolation() == ColorInterpolation::LinearRGB ? DestinationColorSpace::LinearSRGB() : DestinationColorSpace::SRGB();
+    const auto colorSpace = filterElement.colorInterpolation() == ColorInterpolation::LinearRGB ? ColorSpace::LinearSRGB() : ColorSpace::SRGB();
 #else
-    const auto colorSpace = DestinationColorSpace::SRGB();
+    const auto colorSpace = ColorSpace::SRGB();
 #endif
 
     SVGFilterEffectGraph graph(SourceGraphic::create(colorSpace), SourceAlpha::create(colorSpace));
@@ -102,17 +106,25 @@ static std::optional<std::tuple<SVGFilterEffectGraph, FilterEffectGeometryMap>> 
         if (!inputs)
             return std::nullopt;
 
-        auto effect = effectElement->filterEffect(*inputs, destinationContext);
+        std::optional<FilterEffectGeometry> effectGeometry;
+        if (auto flags = effectElement->effectGeometryFlags())
+            effectGeometry = FilterEffectGeometry(SVGLengthContext::resolveRectangle(contextElement, effectElement.get(), filter.primitiveUnits(), filter.referenceBox()), flags);
+
+        FilterEffectPlacement placement;
+        if (effectElement->effectDependsOnPlacement()) {
+            ASSERT(inputs->isEmpty());
+            placement = { effectGeometry ? effectGeometry->primitiveSubregion(filter.filterRegion()) : filter.filterRegion(), filter.filterRegion(), filter.filterScale() };
+        }
+
+        auto effect = effectElement->filterEffect(*inputs, destinationContext, placement);
         if (!effect)
             return std::nullopt;
 
-        if (auto flags = effectElement->effectGeometryFlags()) {
-            auto effectBoundaries = SVGLengthContext::resolveRectangle(contextElement, effectElement.get(), filter.primitiveUnits(), filter.referenceBox());
-            effectGeometryMap.add(*effect, FilterEffectGeometry(effectBoundaries, flags));
-        }
+        if (effectGeometry)
+            effectGeometryMap.add(*effect, *effectGeometry);
 
         if (effectElement->colorInterpolation() == ColorInterpolation::LinearRGB)
-            effect->setOperatingColorSpace(DestinationColorSpace::LinearSRGB());
+            effect->setOperatingColorSpace(ColorSpace::LinearSRGB());
 
         graph.addNamedNode(AtomString { effectElement->result() }, { *effect });
         graph.setNodeInputs(*effect, WTF::move(*inputs));
@@ -260,19 +272,36 @@ FloatPoint3D SVGFilterRenderer::resolvedPoint3D(const FloatPoint3D& point) const
 
 OptionSet<FilterRenderingMode> SVGFilterRenderer::supportedFilterRenderingModes(OptionSet<FilterRenderingMode> preferredFilterRenderingModes) const
 {
-    OptionSet<FilterRenderingMode> modes = allFilterRenderingModes;
+    ASSERT(!m_expression.isEmpty());
+    ASSERT(isValidSVGFilterExpression(m_expression, m_effects));
 
-    for (auto& effect : m_effects) {
-        auto effectModes = effect->supportedFilterRenderingModes(preferredFilterRenderingModes);
+    Vector<OptionSet<FilterRenderingMode>> stack;
+
+    for (auto& term : m_expression) {
+        auto& effect = m_effects[term.index];
+
+        OptionSet<FilterRenderingMode> effectModes = preferredFilterRenderingModes;
+
+        // FIXME: rdar://193025821 CoreGraphics filters should be able to operate in the linearSRGB color space.
+        if (effect->operatingColorSpace() != ColorSpace::SRGB())
+            effectModes.remove(FilterRenderingMode::GraphicsContext);
+
+        for (unsigned i = 0; i < effect->numberOfEffectInputs(); ++i)
+            effectModes = effectModes & stack.takeLast();
+
+        effectModes = effect->supportedFilterRenderingModes(effectModes);
+
 #if !LOG_DISABLED
         if (preferredFilterRenderingModes.contains(FilterRenderingMode::Accelerated) && !effectModes.contains(FilterRenderingMode::Accelerated))
             LOG_WITH_STREAM(Filters, stream << "SVGFilterRenderer::supportedFilterRenderingModes: accelerated rendering not supported by " << effect.get());
 #endif
-        modes = modes & effectModes;
+
+        stack.append(effectModes);
     }
 
-    ASSERT(modes);
-    return modes;
+    ASSERT(stack.size() == 1);
+    ASSERT(stack.last());
+    return stack.takeLast();
 }
 
 FilterEffectVector SVGFilterRenderer::effectsOfType(FilterFunction::Type filterType) const
@@ -290,7 +319,7 @@ FilterEffectVector SVGFilterRenderer::effectsOfType(FilterFunction::Type filterT
 FilterResults& SVGFilterRenderer::ensureResults(NOESCAPE const FilterResultsCreator& resultsCreator)
 {
     if (!m_results)
-        m_results = resultsCreator();
+        lazyInitialize(m_results, resultsCreator());
     return *m_results;
 }
 
@@ -376,12 +405,25 @@ bool SVGFilterRenderer::isValidSVGFilterExpression(const SVGFilterExpression& ex
     if (expression.isEmpty() || effects.isEmpty())
         return false;
 
-    for (const auto& term : expression) {
+    unsigned depth = 0;
+
+    for (auto& term : expression) {
         if (term.index >= effects.size())
             return false;
+
+        auto& effect = effects[term.index];
+        auto numberOfEffectInputs = effect->numberOfEffectInputs();
+
+        // This stimulates popping the inputs from the stack.
+        if (depth < numberOfEffectInputs)
+            return false;
+        depth -= numberOfEffectInputs;
+
+        // This simulates pushing the result into the stack.
+        ++depth;
     }
 
-    return true;
+    return depth == 1;
 }
 
 FilterStyleVector SVGFilterRenderer::createFilterStyles(GraphicsContext& context, const Filter&, const FilterStyle& sourceStyle) const

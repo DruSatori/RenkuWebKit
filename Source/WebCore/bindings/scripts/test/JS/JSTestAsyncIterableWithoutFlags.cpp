@@ -100,11 +100,11 @@ template<> JSValue JSTestAsyncIterableWithoutFlagsDOMConstructor::prototypeForSt
 
 template<> void JSTestAsyncIterableWithoutFlagsDOMConstructor::initializeProperties(VM& vm, JSDOMGlobalObject& globalObject)
 {
-    putDirect(vm, vm.propertyNames->length, jsNumber(0), JSC::PropertyAttribute::ReadOnly | JSC::PropertyAttribute::DontEnum);
+    putDirect(vm, JSC::Identifiers::lengthAtom(), jsNumber(0), JSC::PropertyAttribute::ReadOnly | JSC::PropertyAttribute::DontEnum);
     JSString* nameString = jsNontrivialString(vm, "TestAsyncIterableWithoutFlags"_s);
     m_originalName.set(vm, this, nameString);
-    putDirect(vm, vm.propertyNames->name, nameString, JSC::PropertyAttribute::ReadOnly | JSC::PropertyAttribute::DontEnum);
-    putDirect(vm, vm.propertyNames->prototype, JSTestAsyncIterableWithoutFlags::prototype(vm, globalObject), JSC::PropertyAttribute::ReadOnly | JSC::PropertyAttribute::DontEnum | JSC::PropertyAttribute::DontDelete);
+    putDirect(vm, JSC::Identifiers::nameAtom(), nameString, JSC::PropertyAttribute::ReadOnly | JSC::PropertyAttribute::DontEnum);
+    putDirect(vm, JSC::Identifiers::prototypeAtom(), JSTestAsyncIterableWithoutFlags::prototype(vm, globalObject), JSC::PropertyAttribute::ReadOnly | JSC::PropertyAttribute::DontEnum | JSC::PropertyAttribute::DontDelete);
 }
 
 /* Hash table for prototype */
@@ -125,8 +125,8 @@ void JSTestAsyncIterableWithoutFlagsPrototype::finishCreation(VM& vm)
 {
     Base::finishCreation(vm);
     reifyStaticProperties(vm, JSTestAsyncIterableWithoutFlags::info(), JSTestAsyncIterableWithoutFlagsPrototypeTableValues, *this);
-    putDirect(vm, vm.propertyNames->asyncIteratorSymbol, WebCore::getDirect(this, vm, vm.propertyNames->builtinNames().valuesPublicName()), static_cast<unsigned>(JSC::PropertyAttribute::DontEnum));
-    WebCore::putDirectWithoutTransition(this, vm, vm.propertyNames->toStringTagSymbol, jsNontrivialString(vm, info()->className), JSC::PropertyAttribute::DontEnum | JSC::PropertyAttribute::ReadOnly);
+    putDirect(vm, JSC::Identifiers::asyncIteratorSymbol(), WebCore::getDirect(this, vm, JSC::Identifiers::valuesAtom()), static_cast<unsigned>(JSC::PropertyAttribute::DontEnum));
+    WebCore::putDirectWithoutTransition(this, vm, JSC::Identifiers::toStringTagSymbol(), jsNontrivialString(vm, info()->className), JSC::PropertyAttribute::DontEnum | JSC::PropertyAttribute::ReadOnly);
 }
 
 const ClassInfo JSTestAsyncIterableWithoutFlags::s_info = { "TestAsyncIterableWithoutFlags"_s, &Base::s_info, nullptr, nullptr, CREATE_METHOD_TABLE(JSTestAsyncIterableWithoutFlags) };
@@ -140,7 +140,7 @@ static_assert(!std::is_base_of<ActiveDOMObject, TestAsyncIterableWithoutFlags>::
 
 JSTestAsyncIterableWithoutFlags* JSTestAsyncIterableWithoutFlags::create(JSC::Structure* structure, JSDOMGlobalObject* globalObject, Ref<TestAsyncIterableWithoutFlags>&& impl)
 {
-    SUPPRESS_UNCOUNTED_LOCAL auto& vm = globalObject->vm();
+    auto& vm = globalObject->vm();
     JSTestAsyncIterableWithoutFlags* ptr = new (NotNull, JSC::allocateCell<JSTestAsyncIterableWithoutFlags>(vm)) JSTestAsyncIterableWithoutFlags(structure, *globalObject, WTF::move(impl));
     ptr->finishCreation(vm);
     return ptr;
@@ -176,7 +176,7 @@ void JSTestAsyncIterableWithoutFlags::destroy(JSC::JSCell* cell)
 
 JSC_DEFINE_CUSTOM_GETTER(jsTestAsyncIterableWithoutFlagsConstructor, (JSGlobalObject* lexicalGlobalObject, EncodedJSValue thisValue, PropertyName))
 {
-    SUPPRESS_UNCOUNTED_LOCAL auto& vm = JSC::getVM(lexicalGlobalObject);
+    auto& vm = JSC::getVM(lexicalGlobalObject);
     auto throwScope = DECLARE_THROW_SCOPE(vm);
     auto* prototype = dynamicDowncast<JSTestAsyncIterableWithoutFlagsPrototype>(JSValue::decode(thisValue));
     if (!prototype) [[unlikely]]
@@ -242,7 +242,7 @@ const JSC::ClassInfo TestAsyncIterableWithoutFlagsIteratorPrototype::s_info = { 
 
 static inline EncodedJSValue jsTestAsyncIterableWithoutFlagsPrototypeFunction_valuesCaller(JSGlobalObject* lexicalGlobalObject, CallFrame* callFrame, JSTestAsyncIterableWithoutFlags* thisObject)
 {
-    SUPPRESS_UNCOUNTED_LOCAL auto& vm = JSC::getVM(lexicalGlobalObject);
+    auto& vm = JSC::getVM(lexicalGlobalObject);
     auto throwScope = DECLARE_THROW_SCOPE(vm);
     UNUSED_PARAM(throwScope);
     UNUSED_PARAM(callFrame);
@@ -251,7 +251,7 @@ static inline EncodedJSValue jsTestAsyncIterableWithoutFlagsPrototypeFunction_va
 
 JSC_DEFINE_HOST_FUNCTION(jsTestAsyncIterableWithoutFlagsPrototypeFunction_values, (JSC::JSGlobalObject* lexicalGlobalObject, JSC::CallFrame* callFrame))
 {
-    return IDLOperation<JSTestAsyncIterableWithoutFlags>::call<jsTestAsyncIterableWithoutFlagsPrototypeFunction_valuesCaller>(*lexicalGlobalObject, *callFrame, "values");
+    return IDLOperation<JSTestAsyncIterableWithoutFlags>::call<jsTestAsyncIterableWithoutFlagsPrototypeFunction_valuesCaller>(*lexicalGlobalObject, *callFrame, "values"_s);
 }
 
 JSC_ANNOTATE_HOST_FUNCTION(TestAsyncIterableWithoutFlagsIteratorBaseOnPromiseSettled, TestAsyncIterableWithoutFlagsIteratorBase::onPromiseSettled);
@@ -286,14 +286,14 @@ bool JSTestAsyncIterableWithoutFlagsOwner::isReachableFromOpaqueRoots(JSC::Handl
     return false;
 }
 
-void JSTestAsyncIterableWithoutFlagsOwner::finalize(JSC::Handle<JSC::Unknown> handle, void* context)
+JSC::WeakHandleOwner::FinalizeResult JSTestAsyncIterableWithoutFlagsOwner::finalize(JSC::Handle<JSC::Unknown> handle, void* context)
 {
     SUPPRESS_MEMORY_UNSAFE_CAST auto* jsTestAsyncIterableWithoutFlags = static_cast<JSTestAsyncIterableWithoutFlags*>(handle.slot()->asCell());
     auto& world = *static_cast<DOMWrapperWorld*>(context);
     SUPPRESS_UNCOUNTED_ARG uncacheWrapper(world, &jsTestAsyncIterableWithoutFlags->wrapped(), jsTestAsyncIterableWithoutFlags);
+    return FinalizeResult::KeepImpl;
 }
 
-WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 #if ENABLE(BINDING_INTEGRITY)
 #if PLATFORM(WIN)
 #pragma warning(disable: 4483)
@@ -309,7 +309,7 @@ static inline void verifyVTable(TestAsyncIterableWithoutFlags* ptr)
 #if PLATFORM(WIN)
         void* expectedVTablePointer = __identifier("??_7TestAsyncIterableWithoutFlags@WebCore@@6B@");
 #else
-        void* expectedVTablePointer = &_ZTVN7WebCore29TestAsyncIterableWithoutFlagsE[2];
+        const void* expectedVTablePointer = itaniumVTableAddressPoint<2>(_ZTVN7WebCore29TestAsyncIterableWithoutFlagsE);
 #endif
 
         // If you hit this assertion you either have a use after free bug, or
@@ -320,7 +320,6 @@ static inline void verifyVTable(TestAsyncIterableWithoutFlags* ptr)
     }
 }
 #endif
-WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 
 JSC::JSValue toJSNewlyCreated(JSC::JSGlobalObject* lexicalGlobalObject, JSDOMGlobalObject* globalObject, Ref<TestAsyncIterableWithoutFlags>&& impl)
 {

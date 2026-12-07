@@ -67,7 +67,16 @@ RemoteMediaSessionProxy::~RemoteMediaSessionProxy()
 void RemoteMediaSessionProxy::updateState(const RemoteMediaSessionState& remoteState)
 {
     m_sessionState = remoteState;
-    downcast<RemoteMediaSessionClientProxy>(protect(client())).updateState(remoteState);
+    downcast<RemoteMediaSessionClientProxy>(protect(client()))->updateState(remoteState);
+}
+
+std::optional<WebCore::QualifiedMediaSessionIdentifier> RemoteMediaSessionProxy::qualifiedSessionIdentifier() const
+{
+    RefPtr process = m_process.get();
+    if (!process)
+        return std::nullopt;
+
+    return WebCore::QualifiedMediaSessionIdentifier { m_sessionState.sessionIdentifier, process->coreProcessIdentifier() };
 }
 
 void RemoteMediaSessionProxy::setState(WebCore::PlatformMediaSessionState state)

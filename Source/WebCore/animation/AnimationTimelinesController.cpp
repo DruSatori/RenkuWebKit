@@ -30,6 +30,7 @@
 #include "CSSAnimation.h"
 #include "CSSTransition.h"
 #include "ContainerNodeInlines.h"
+#include "CustomEffect.h"
 #include "DocumentEventLoop.h"
 #include "DocumentPage.h"
 #include "DocumentTimeline.h"
@@ -130,11 +131,15 @@ void AnimationTimelinesController::updateAnimationsAndSendEvents(ReducedResoluti
 
     m_frameRateAligner.beginUpdate(timestamp, previousTimelineFrameRate);
 
+    Ref document = this->document();
+    auto shouldDispatchProgressEvents = protect(document->settings())->webAnimationsCustomEffectsEnabled() ? WebAnimation::ShouldDispatchProgressEvent::Yes : WebAnimation::ShouldDispatchProgressEvent::No;
+
     // 1. Update the current time of all timelines associated with document passing now as the timestamp.
     ASSERT(m_updatedScrollTimelines.isEmpty());
     Vector<Ref<AnimationTimeline>> timelinesToUpdate;
     Vector<Ref<WebAnimation>> animationsToRemove;
     Vector<Ref<CSSTransition>> completedTransitions;
+    Vector<Ref<CustomEffect>> customEffects;
     for (auto& timeline : protectedTimelines) {
         auto shouldUpdateAnimationsAndSendEvents = timeline->documentWillUpdateAnimationsAndSendEvents();
         if (shouldUpdateAnimationsAndSendEvents == AnimationTimeline::ShouldUpdateAnimationsAndSendEvents::No)
@@ -174,7 +179,10 @@ void AnimationTimelinesController::updateAnimationsAndSendEvents(ReducedResoluti
 
             // This will notify the animation that timing has changed and will call automatically
             // schedule invalidation if required for this animation.
-            animation->tick();
+            animation->tick(shouldDispatchProgressEvents);
+
+            if (RefPtr customEffect = dynamicDowncast<CustomEffect>(animation->effect()))
+                customEffects.append(customEffect.releaseNonNull());
 
             if (!animation->isRelevant() && !animation->needsTick() && !isPendingTimelineAttachment(animation))
                 animationsToRemove.append(animation);
@@ -212,8 +220,12 @@ void AnimationTimelinesController::updateAnimationsAndSendEvents(ReducedResoluti
             documentTimeline->removeReplacedAnimations();
     }
 
+    // Unnumbered. Trigger all callbacks for custom effects associated to an animation
+    // updated as timelines were updated in step 1.
+    for (Ref customEffect : customEffects)
+        customEffect->triggerCallback();
+
     // 3. Perform a microtask checkpoint.
-    Ref document = this->document();
     protect(document->eventLoop())->performMicrotaskCheckpoint(document->vm());
 
     if (RefPtr documentTimeline = m_document->existingTimeline()) {
@@ -411,7 +423,7 @@ bool AnimationTimelinesController::isPendingTimelineAttachment(const WebAnimatio
 void AnimationTimelinesController::scheduleAcceleratedEffectStackUpdateForTarget(const Styleable& target)
 {
     if (!m_acceleratedEffectStackUpdater)
-        m_acceleratedEffectStackUpdater = makeUnique<AcceleratedEffectStackUpdater>();
+        lazyInitialize(m_acceleratedEffectStackUpdater, makeUnique<AcceleratedEffectStackUpdater>());
     m_acceleratedEffectStackUpdater->scheduleUpdateForTarget(target);
 
     if (RefPtr documentTimeline = m_document->existingTimeline())
@@ -423,7 +435,7 @@ Vector<GraphicsLayer::AcceleratedAnimationForTesting> AnimationTimelinesControll
 {
     CheckedPtr renderer = element.renderer();
     if (renderer && renderer->isComposited()) {
-        CheckedPtr compositedRenderer = downcast<RenderBoxModelObject>(renderer.get());
+        CheckedPtr compositedRenderer = downcast<RenderBoxModelObject>(renderer);
         if (RefPtr graphicsLayer = compositedRenderer->layer()->backing()->graphicsLayer())
             return graphicsLayer->acceleratedAnimationsForTesting();
     }

@@ -26,15 +26,16 @@
 #include "config.h"
 #include "TextIndicator.h"
 
-#include "BitmapImage.h"
 #include "ColorBlending.h"
 #include "ColorHash.h"
 #include "ContainerNodeInlines.h"
 #include "Document.h"
+#include "DocumentView.h"
 #include "Editing.h"
 #include "Editor.h"
 #include "Element.h"
 #include "ElementAncestorIteratorInlines.h"
+#include "FrameDestructionObserverInlines.h"
 #include "FrameSelection.h"
 #include "FrameSnapshotting.h"
 #include "GeometryUtilities.h"
@@ -44,9 +45,9 @@
 #include "IntRect.h"
 #include "LocalFrame.h"
 #include "LocalFrameInlines.h"
-#include "DocumentView.h"
 #include "LocalFrameView.h"
 #include "NodeTraversal.h"
+#include "PaintTextStyle.h"
 #include "Range.h"
 #include "RenderElement.h"
 #include "RenderLayer.h"
@@ -54,8 +55,7 @@
 #include "RenderText.h"
 #include "StyleComputedStyle+GettersInlines.h"
 #include "TextIterator.h"
-#include "TextPaintStyle.h"
-#include "FrameDestructionObserverInlines.h"
+#include <wtf/Borrow.h>
 
 #if PLATFORM(IOS_FAMILY)
 #include "SelectionGeometry.h"
@@ -200,7 +200,7 @@ static bool hasNonInlineOrReplacedElements(const SimpleRange& range)
 
 static SnapshotOptions snapshotOptionsForTextIndicatorOptions(OptionSet<TextIndicatorOption> options)
 {
-    SnapshotOptions snapshotOptions { { SnapshotFlags::PaintWithIntegralScaleFactor }, PixelFormat::BGRA8, DestinationColorSpace::SRGB() };
+    SnapshotOptions snapshotOptions { { SnapshotFlags::PaintWithIntegralScaleFactor }, PixelFormat::BGRA8, ColorSpace::SRGB() };
 
     if (!options.contains(TextIndicatorOption::PaintAllContent)) {
         if (options.contains(TextIndicatorOption::PaintBackgrounds))
@@ -225,13 +225,13 @@ static SnapshotOptions snapshotOptionsForTextIndicatorOptions(OptionSet<TextIndi
     return snapshotOptions;
 }
 
-static RefPtr<Image> takeSnapshot(LocalFrame& frame, IntRect rect, SnapshotOptions&& options, float& scaleFactor, const Vector<FloatRect>& clipRectsInDocumentCoordinates)
+static RefPtr<NativeImage> takeSnapshot(LocalFrame& frame, IntRect rect, SnapshotOptions&& options, float& scaleFactor, const Vector<FloatRect>& clipRectsInDocumentCoordinates)
 {
     auto buffer = snapshotFrameRectWithClip(frame, rect, clipRectsInDocumentCoordinates, WTF::move(options));
     if (!buffer)
         return nullptr;
     scaleFactor = buffer->resolutionScale();
-    return BitmapImage::create(ImageBuffer::sinkIntoNativeImage(WTF::move(buffer)));
+    return ImageBuffer::sinkIntoNativeImage(WTF::move(buffer));
 }
 
 static bool takeSnapshots(TextIndicatorData& data, LocalFrame& frame, IntRect snapshotRect, const Vector<FloatRect>& clipRectsInDocumentCoordinates)
@@ -241,7 +241,7 @@ static bool takeSnapshots(TextIndicatorData& data, LocalFrame& frame, IntRect sn
         return false;
 
     if (data.options.contains(TextIndicatorOption::IncludeSnapshotWithSelectionHighlight)) {
-        SnapshotOptions snapshotOptions { { }, PixelFormat::BGRA8, DestinationColorSpace::SRGB() };
+        SnapshotOptions snapshotOptions { { }, PixelFormat::BGRA8, ColorSpace::SRGB() };
         if (data.options.contains(TextIndicatorOption::SnapshotContentAt3xBaseScale))
             snapshotOptions.flags.add(SnapshotFlags::PaintWith3xBaseScale);
 
@@ -251,14 +251,14 @@ static bool takeSnapshots(TextIndicatorData& data, LocalFrame& frame, IntRect sn
     }
 
     if (data.options.contains(TextIndicatorOption::IncludeSnapshotOfAllVisibleContentWithoutSelection)) {
-        SnapshotOptions snapshotOptions { { SnapshotFlags::PaintEverythingExcludingSelection }, PixelFormat::BGRA8, DestinationColorSpace::SRGB() };
+        SnapshotOptions snapshotOptions { { SnapshotFlags::PaintEverythingExcludingSelection }, PixelFormat::BGRA8, ColorSpace::SRGB() };
         if (data.options.contains(TextIndicatorOption::SnapshotContentAt3xBaseScale))
             snapshotOptions.flags.add(SnapshotFlags::PaintWith3xBaseScale);
 
         float snapshotScaleFactor;
         auto visibleContentRect = protect(frame.view())->visibleContentRect();
         data.contentImageWithoutSelection = takeSnapshot(frame, visibleContentRect, WTF::move(snapshotOptions), snapshotScaleFactor, { });
-        data.contentImageWithoutSelectionRectInRootViewCoordinates = protect(frame.view())->contentsToRootView(visibleContentRect);
+        data.contentImageWithoutSelectionRectInRootViewCoordinates = protect(frame.view())->contentsToMainFrameView(visibleContentRect);
     }
     
     return true;
@@ -300,12 +300,12 @@ static bool hasAnyIllegibleColors(TextIndicatorData& data, const Color& backgrou
     bool hasOnlyLegibleTextColors = true;
     if (data.options.contains(TextIndicatorOption::RespectTextColor)) {
         for (auto& textColor : textColors) {
-            hasOnlyLegibleTextColors = textColorIsLegibleAgainstBackgroundColor(textColor, backgroundColor);
+            hasOnlyLegibleTextColors = Paint::textColorIsLegibleAgainstBackgroundColor(textColor, backgroundColor);
             if (!hasOnlyLegibleTextColors)
                 break;
         }
     } else
-        hasOnlyLegibleTextColors = textColorIsLegibleAgainstBackgroundColor(Color::black, backgroundColor);
+        hasOnlyLegibleTextColors = Paint::textColorIsLegibleAgainstBackgroundColor(Color::black, backgroundColor);
 
     return !hasOnlyLegibleTextColors || textColors.isEmpty();
 }
@@ -370,10 +370,10 @@ static bool initializeIndicator(TextIndicatorData& data, LocalFrame& frame, cons
     // Use the exposedContentRect/viewExposedRect instead of visibleContentRect to avoid creating a huge indicator for a large view inside a scroll view.
     IntRect contentsClipRect;
 #if PLATFORM(IOS_FAMILY)
-    contentsClipRect = enclosingIntRect(frameView->exposedContentRect());
+    contentsClipRect = enclosingIntRect(frameView->exposedContentRect().raw());
 #else
     if (auto viewExposedRect = frameView->viewExposedRect())
-        contentsClipRect = enclosingIntRect(*viewExposedRect);
+        contentsClipRect = enclosingIntRect(frameView->viewToContents(*viewExposedRect).raw());
     else
         contentsClipRect = frameView->visibleContentRect();
 #endif
@@ -387,7 +387,7 @@ static bool initializeIndicator(TextIndicatorData& data, LocalFrame& frame, cons
     FloatRect textBoundingRectInDocumentCoordinates;
     Vector<FloatRect> clippedTextRectsInDocumentCoordinates;
     Vector<FloatRect> textRectsInRootViewCoordinates;
-    for (const FloatRect& textRect : textRects) {
+    for (const FloatRect& textRect : borrow(textRects)) {
         FloatRect clippedTextRect;
         if (data.options.contains(TextIndicatorOption::DoNotClipToVisibleRect))
             clippedTextRect = textRect;
@@ -403,9 +403,9 @@ static bool initializeIndicator(TextIndicatorData& data, LocalFrame& frame, cons
         textRectInDocumentCoordinatesIncludingMargin.inflateY(margin.height());
         textBoundingRectInDocumentCoordinates.unite(textRectInDocumentCoordinatesIncludingMargin);
 
-        FloatRect textRectInRootViewCoordinates = protect(frame.view())->contentsToRootView(enclosingIntRect(textRectInDocumentCoordinatesIncludingMargin));
-        textRectsInRootViewCoordinates.append(textRectInRootViewCoordinates);
-        textBoundingRectInRootViewCoordinates.unite(textRectInRootViewCoordinates);
+        FloatRect textRectInMainFrameViewCoordinates = protect(frame.view())->contentsToMainFrameView(enclosingIntRect(textRectInDocumentCoordinatesIncludingMargin));
+        textRectsInRootViewCoordinates.append(textRectInMainFrameViewCoordinates);
+        textBoundingRectInRootViewCoordinates.unite(textRectInMainFrameViewCoordinates);
     }
 
     auto textRectsInBoundingRectCoordinates = textRectsInRootViewCoordinates.map([&](auto rect) {
@@ -417,7 +417,7 @@ static bool initializeIndicator(TextIndicatorData& data, LocalFrame& frame, cons
 
     // Store the selection rect in window coordinates, to be used subsequently
     // to determine if the indicator and selection still precisely overlap.
-    data.selectionRectInRootViewCoordinates = protect(frame.view())->contentsToRootView(enclosingIntRect(protect(frame.selection())->selectionBounds(FrameSelection::ClipToVisibleContent::No)));
+    data.selectionRectInMainFrameViewCoordinates = protect(frame.view())->contentsToMainFrameView(enclosingIntRect(protect(frame.selection())->selectionBounds(FrameSelection::ClipToVisibleContent::No)));
     data.textBoundingRectInRootViewCoordinates = textBoundingRectInRootViewCoordinates;
     data.textRectsInBoundingRectCoordinates = WTF::move(textRectsInBoundingRectCoordinates);
 

@@ -36,6 +36,8 @@
 #include <gio/gio.h>
 #include <optional>
 #include <wtf/SortedArrayMap.h>
+#include <wtf/glib/GLibExtras.h>
+#include <wtf/glib/GMallocString.h>
 #include <wtf/glib/GRefPtr.h>
 #include <wtf/glib/GUniquePtr.h>
 #include <wtf/glib/RunLoopSourcePriority.h>
@@ -94,11 +96,11 @@ void ResourceLoader::loadGResource()
 
         gsize dataSize;
         const auto* data = static_cast<const guchar*>(g_bytes_get_data(bytes.get(), &dataSize));
-        GUniquePtr<char> fileName(g_path_get_basename(url.path().utf8().data()));
+        GUniquePtr<char> fileName(g_path_get_basename(makeUTF8CString(url.path()).legacyCStringPointer()));
         auto contentTypeString = contentTypeLookUpForKnownResource(fileName.get());
         if (!contentTypeString) {
-            GUniquePtr<char> contentType(g_content_type_guess(fileName.get(), data, dataSize, nullptr));
-            contentTypeString = String::fromLatin1(contentType.get());
+            auto contentType = GMallocString::unsafeAdoptFromUTF8(g_content_type_guess(fileName.get(), data, dataSize, nullptr));
+            contentTypeString = String::fromUTF8(contentType.span());
         }
         ResourceResponse response { WTF::move(url), extractMIMETypeFromMediaType(*contentTypeString), static_cast<long long>(dataSize), extractCharsetFromMediaType(*contentTypeString).toString() };
         response.setHTTPStatusCode(200);
@@ -109,11 +111,11 @@ void ResourceLoader::loadGResource()
     }, protectedThis.leakRef()));
 
     g_task_set_priority(task.get(), RunLoopSourcePriority::AsyncIONetwork);
-    g_task_set_task_data(task.get(), g_strdup(m_request.url().string().utf8().data()), g_free);
+    g_task_set_task_data(task.get(), gStrdup(makeUTF8CString(m_request.url().string())), g_free);
     g_task_run_in_thread(task.get(), [](GTask* task, gpointer, gpointer taskData, GCancellable*) {
         URL url({ }, String::fromUTF8(static_cast<const char*>(taskData)));
         GError* error = nullptr;
-        GBytes* bytes = g_resources_lookup_data(url.protocolIs("webkit-pdfjs-viewer"_s) ? makeString("/org/webkit/pdfjs"_s, url.path()).utf8().data() : url.path().utf8().data(),
+        GBytes* bytes = g_resources_lookup_data(url.protocolIs("webkit-pdfjs-viewer"_s) ? makeUTF8CString(makeString("/org/webkit/pdfjs"_s, url.path())).legacyCStringPointer() : makeUTF8CString(url.path()).legacyCStringPointer(),
             G_RESOURCE_LOOKUP_FLAGS_NONE, &error);
         if (!bytes)
             g_task_return_error(task, error);

@@ -110,9 +110,9 @@ public:
 #endif
     };
 
-    JS_EXPORT_PRIVATE static void initializeWithOptionsCustomization(const ScopedLambda<void()>& optionsCustomizationCallback);
+    JS_EXPORT_PRIVATE static void initializeWithOptionsCustomization(NOESCAPE const ScopedLambda<void()>& optionsCustomizationCallback);
 
-    ALWAYS_INLINE static void initialize(const Invocable<void()> auto& optionsCustomizationCallback)
+    ALWAYS_INLINE static void initialize(NOESCAPE const Invocable<void()> auto& optionsCustomizationCallback)
     {
         SUPPRESS_FORWARD_DECL_ARG initializeWithOptionsCustomization(optionsCustomizationCallback);
     }
@@ -146,7 +146,7 @@ public: \
     FOR_EACH_JSC_OPTION(DECLARE_OPTION_ACCESSORS)
 #undef DECLARE_OPTION_ACCESSORS
 
-    static bool NODELETE isAvailable(ID, Availability);
+    NODELETE static bool isAvailable(ID, Availability);
     JS_EXPORT_PRIVATE static SandboxPolicy machExceptionHandlerSandboxPolicy;
 
 private:
@@ -170,10 +170,10 @@ private:
 
     static void setAllJITCodeValidations(bool);
 
-    static bool NODELETE defaultTCSMValue();
+    NODELETE static bool defaultTCSMValue();
     static unsigned computeNumberOfGCMarkers(unsigned maxNumberOfGCMarkers);
+    static unsigned defaultThreadPoolCapacity();
     static unsigned computeNumberOfWorkerThreads(int maxNumberOfWorkerThreads, int minimum = 1);
-    static int32_t computePriorityDeltaOfWorkerThreads(int32_t twoCorePriorityDelta, int32_t multiCorePriorityDelta);
     static constexpr bool jitEnabledByDefault() { return isAddress64Bit(); }
     // Haiku: libroot malloc doesn't scale across threads, so concurrent DFG compiles
     // slow everything down ~2x (RenkuOS-Swift notes/14). Re-enable once malloc scales.

@@ -64,9 +64,13 @@ public:
     double windowIdentifierNone() const { return WebExtensionWindowConstants::None; }
     double windowIdentifierCurrent() const { return WebExtensionWindowConstants::Current; }
 
-    WebExtensionAPIWindowsEvent& onCreated();
-    WebExtensionAPIWindowsEvent& onRemoved();
-    WebExtensionAPIWindowsEvent& onFocusChanged();
+    NODELETE NSDictionary *createType();
+    NODELETE NSDictionary *windowState();
+    NODELETE NSDictionary *windowType();
+
+    WebExtensionAPIWindowsEvent& onCreated() LIFETIME_BOUND;
+    WebExtensionAPIWindowsEvent& onRemoved() LIFETIME_BOUND;
+    WebExtensionAPIWindowsEvent& onFocusChanged() LIFETIME_BOUND;
 
 private:
     friend class WebExtensionAPITabs;
@@ -79,9 +83,9 @@ private:
     bool parseWindowCreateOptions(NSDictionary *, WebExtensionWindowParameters&, NSString *sourceKey, NSString **outExceptionString);
     static bool parseWindowUpdateOptions(NSDictionary *, WebExtensionWindowParameters&, NSString *sourceKey, NSString **outExceptionString);
 
-    RefPtr<WebExtensionAPIWindowsEvent> m_onCreated;
-    RefPtr<WebExtensionAPIWindowsEvent> m_onRemoved;
-    RefPtr<WebExtensionAPIWindowsEvent> m_onFocusChanged;
+    const RefPtr<WebExtensionAPIWindowsEvent> m_onCreated;
+    const RefPtr<WebExtensionAPIWindowsEvent> m_onRemoved;
+    const RefPtr<WebExtensionAPIWindowsEvent> m_onFocusChanged;
 #endif
 };
 

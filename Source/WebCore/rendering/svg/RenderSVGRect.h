@@ -38,10 +38,10 @@ class RenderSVGRect final : public RenderSVGShape {
     WTF_MAKE_TZONE_ALLOCATED(RenderSVGRect);
     WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(RenderSVGRect);
 public:
-    RenderSVGRect(SVGRectElement&, Style::ComputedStyle&&);
+    RenderSVGRect(SVGRectElement&, UniqueRef<Style::ComputedStyle>&&);
     virtual ~RenderSVGRect();
 
-    SVGRectElement& NODELETE rectElement() const;
+    NODELETE SVGRectElement& rectElement() const;
 
 private:
     void graphicsElement() const = delete;
@@ -57,8 +57,8 @@ private:
     bool shapeDependentFillContains(const FloatPoint&, const WindRule) const override;
 
 private:
-    bool NODELETE definitelyHasSimpleStroke() const;
-    bool NODELETE canUseStrokeHitTestFastPath() const;
+    NODELETE bool definitelyHasSimpleStroke() const;
+    NODELETE bool canUseStrokeHitTestFastPath() const;
 };
 
 } // namespace WebCore

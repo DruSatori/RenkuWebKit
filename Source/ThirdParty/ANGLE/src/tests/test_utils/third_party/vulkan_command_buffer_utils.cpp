@@ -28,6 +28,7 @@ samples utility functions
 
 #include <assert.h>
 #include <string.h>
+#include <array>
 #include <cstdlib>
 #include <iterator>
 
@@ -79,6 +80,10 @@ VkResult init_global_layer_properties(struct sample_info &info)
     uint32_t instance_layer_count;
     VkLayerProperties *vk_props = NULL;
     VkResult res;
+#if ANGLE_SHARED_LIBVULKAN
+    res = volkInitialize();
+    ASSERT(res == VK_SUCCESS);
+#endif  // ANGLE_SHARED_LIBVULKAN
 
     /*
      * It's possible, though very rare, that the number of
@@ -227,10 +232,6 @@ void init_instance_extension_names(struct sample_info &info)
 VkResult init_instance(struct sample_info &info, char const *const app_short_name)
 {
     VkResult res = VK_SUCCESS;
-#if ANGLE_SHARED_LIBVULKAN
-    res = volkInitialize();
-    ASSERT(res == VK_SUCCESS);
-#endif  // ANGLE_SHARED_LIBVULKAN
     VkApplicationInfo app_info  = {};
     app_info.sType              = VK_STRUCTURE_TYPE_APPLICATION_INFO;
     app_info.pNext              = NULL;
@@ -884,18 +885,18 @@ void init_swap_chain(struct sample_info &info, VkImageUsageFlags usageFlags)
     }
 
     // Find a supported composite alpha mode - one of these is guaranteed to be set
-    VkCompositeAlphaFlagBitsKHR compositeAlpha         = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
-    VkCompositeAlphaFlagBitsKHR compositeAlphaFlags[4] = {
+    VkCompositeAlphaFlagBitsKHR compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+    constexpr std::array<VkCompositeAlphaFlagBitsKHR, 4> compositeAlphaFlags = {
         VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR,
         VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR,
         VK_COMPOSITE_ALPHA_POST_MULTIPLIED_BIT_KHR,
         VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR,
     };
-    for (uint32_t i = 0; i < sizeof(compositeAlphaFlags); i++)
+    for (VkCompositeAlphaFlagBitsKHR flag : compositeAlphaFlags)
     {
-        if (surfCapabilities.supportedCompositeAlpha & ANGLE_UNSAFE_TODO(compositeAlphaFlags[i]))
+        if (surfCapabilities.supportedCompositeAlpha & flag)
         {
-            compositeAlpha = ANGLE_UNSAFE_TODO(compositeAlphaFlags[i]);
+            compositeAlpha = flag;
             break;
         }
     }

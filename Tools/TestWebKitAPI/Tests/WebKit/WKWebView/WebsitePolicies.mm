@@ -28,6 +28,7 @@
 #import "Helpers/DeprecatedGlobalValues.h"
 #import "Helpers/cocoa/HTTPServer.h"
 #import "Helpers/PlatformUtilities.h"
+#import "Helpers/cocoa/SiteIsolationTestUtilities.h"
 #import "Helpers/cocoa/TestCocoa.h"
 #import "Helpers/cocoa/TestNavigationDelegate.h"
 #import "Helpers/cocoa/TestProtocol.h"
@@ -941,6 +942,43 @@ TEST(WebpagePreferences, WebsitePoliciesPerDocumentAutoplayBehaviorQuirks)
     [webView _evaluateJavaScriptWithoutUserGesture:@"playVideo('video3')" completionHandler:nil];
     [webView waitForMessage:@"did-not-play-video3"];
 }
+
+TEST(WebpagePreferences, WebsitePoliciesAutoplayQuirksDoNotStartAudiblePlaybackWhenHidden)
+{
+    for (_WKWebsiteAutoplayQuirk quirk : { _WKWebsiteAutoplayQuirkPerDocumentAutoplayBehavior, _WKWebsiteAutoplayQuirkInheritedUserGestures }) {
+        auto* configuration = [WKWebViewConfiguration _test_configurationWithTestPlugInClassName:@"WebProcessPlugInWithInternals" configureJSCForTesting:YES];
+        configuration.preferences._needsSiteSpecificQuirks = YES;
+        RetainPtr webView = adoptNS([[TestWKWebView alloc] initWithFrame:NSMakeRect(0, 0, 800, 600) configuration:configuration]);
+
+        RetainPtr delegate = adoptNS([[AutoplayPoliciesDelegate alloc] init]);
+        [webView setNavigationDelegate:delegate.get()];
+        [delegate setAllowedAutoplayQuirksForURL:^_WKWebsiteAutoplayQuirk(NSURL *) {
+            return quirk;
+        }];
+        [delegate setAutoplayPolicyForURL:^(NSURL *) {
+            return _WKWebsiteAutoplayPolicyDeny;
+        }];
+
+        [webView loadRequest:[NSURLRequest requestWithURL:[NSBundle.test_resourcesBundle URLForResource:@"autoplaying-multiple-media-elements" withExtension:@"html"]]];
+        [webView waitForMessage:@"loaded"];
+
+        const NSPoint playButtonClickPoint = NSMakePoint(20, 580);
+        [webView mouseDownAtPoint:playButtonClickPoint simulatePressure:NO];
+        [webView mouseUpAtPoint:playButtonClickPoint];
+        [webView waitForMessage:@"did-play-video1"];
+
+        [webView objectByEvaluatingJavaScript:@"for (const id of ['video1', 'video2']) window.internals.setMediaElementGracePeriodForResumingPlaybackInBackground(document.getElementById(id), 0); document.getElementById('video1').pause(); window.internals.consumeTransientActivation();"];
+
+        [webView setVisibility:NO];
+        EXPECT_TRUE([[webView objectByEvaluatingJavaScript:@"document.hidden"] boolValue]);
+
+        [webView _evaluateJavaScriptWithoutUserGesture:@"playVideo('video1')" completionHandler:nil];
+        [webView waitForMessage:@"did-not-play-video1"];
+
+        [webView _evaluateJavaScriptWithoutUserGesture:@"playVideo('video2')" completionHandler:nil];
+        [webView waitForMessage:@"did-not-play-video2"];
+    }
+}
 #endif
 
 TEST(WebpagePreferences, WebsitePoliciesAutoplayQuirksAsyncPolicyDelegate)
@@ -1430,6 +1468,34 @@ TEST(WebpagePreferences, WebsitePoliciesCustomNavigatorPlatform)
     finishedNavigation = false;
 
     EXPECT_STREQ("Test Custom Platform", [[webView stringByEvaluatingJavaScript:@"navigator.platform"] UTF8String]);
+}
+
+TEST(WebpagePreferences, WebsitePoliciesCustomNavigatorPlatformInWorkers)
+{
+    TestWebKitAPI::HTTPServer server({
+        { "/index.html"_s, { "hello"_s } },
+        { "/worker.js"_s, { {{ "Content-Type"_s, "text/javascript"_s }}, "postMessage(navigator.platform);"_s } },
+        { "/nested.js"_s, { {{ "Content-Type"_s, "text/javascript"_s }}, "new Worker('worker.js').onmessage = event => postMessage(event.data);"_s } },
+        { "/shared.js"_s, { {{ "Content-Type"_s, "text/javascript"_s }}, "onconnect = event => event.ports[0].postMessage(navigator.platform);"_s } },
+    }, TestWebKitAPI::HTTPServer::Protocol::Http);
+
+    RetainPtr webView = adoptNS([[TestWKWebView alloc] initWithFrame:NSMakeRect(0, 0, 800, 600)]);
+    RetainPtr delegate = adoptNS([[CustomNavigatorPlatformDelegate alloc] init]);
+    [webView setNavigationDelegate:delegate];
+    [webView loadRequest:server.request("/index.html"_s)];
+    TestWebKitAPI::Util::run(&finishedNavigation);
+    finishedNavigation = false;
+
+    NSArray<NSString *> *platforms = [webView objectByCallingAsyncFunction:@""
+        "return await Promise.all(["
+        "    new Promise(resolve => new Worker('worker.js').onmessage = event => resolve(event.data)),"
+        "    new Promise(resolve => new Worker('nested.js').onmessage = event => resolve(event.data)),"
+        "    new Promise(resolve => new SharedWorker('shared.js').port.onmessage = event => resolve(event.data)),"
+        "]);" withArguments:@{ }];
+
+    EXPECT_EQ(platforms.count, 3U);
+    for (NSString *platform in platforms)
+        EXPECT_WK_STREQ("Test Custom Platform", platform);
 }
 
 #if PLATFORM(IOS_FAMILY)
@@ -1964,7 +2030,7 @@ TEST(WebpagePreferences, HttpPageContentBlockers)
     };
 
     TestWebKitAPI::HTTPServer server({
-        { "/index.html"_s, { 
+        { "/index.html"_s, {
             R"INDEX(<script>
                 window.results = [];
                 window.addEventListener('message', function(event) {
@@ -2428,3 +2494,53 @@ TEST(WebpagePreferences, GlobalPrivacyControlRequestHeaderInSubframe)
     EXPECT_TRUE(sawMainResourceRequest);
     EXPECT_TRUE(sawSubframeMainResourceRequest);
 }
+
+#if ENABLE(ADAPTIVE_DARK_MODE)
+
+@interface ForceDisableAXCustomColorModeDelegate : TestNavigationDelegate <WKNavigationDelegate, WKUIDelegatePrivate>
+@property BOOL forceDisable;
+@end
+
+@implementation ForceDisableAXCustomColorModeDelegate
+
+- (void)webView:(WKWebView *)webView decidePolicyForNavigationAction:(WKNavigationAction *)navigationAction preferences:(WKWebpagePreferences *)preferences decisionHandler:(void (^)(WKNavigationActionPolicy, WKWebpagePreferences *))decisionHandler
+{
+    RetainPtr websitePolicies = adoptNS([[WKWebpagePreferences alloc] init]);
+    [websitePolicies _setForceDisableAXCustomColorMode:_forceDisable];
+    decisionHandler(WKNavigationActionPolicyAllow, websitePolicies.get());
+}
+
+@end
+
+TEST(WebpagePreferences, ForceDisableAXCustomColorMode)
+{
+    TestWebKitAPI::HTTPServer server({
+        { "/index.html"_s, { "<script>alert(internals.isAXCustomColorModeActive())</script>"_s } },
+    });
+
+    RetainPtr configuration = [WKWebViewConfiguration _test_configurationWithTestPlugInClassName:@"WebProcessPlugInWithInternals" configureJSCForTesting:YES];
+    TestWebKitAPI::setFeatureEnabled(configuration, @"AXCustomColorModeEnabled", true);
+
+    RetainPtr delegate = adoptNS([[ForceDisableAXCustomColorModeDelegate alloc] init]);
+    [delegate setForceDisable:NO];
+
+    {
+        RetainPtr webView = adoptNS([[TestWKWebView alloc] initWithFrame:NSMakeRect(0, 0, 800, 600) configuration:configuration.get()]);
+        [webView setNavigationDelegate:delegate];
+        [webView loadRequest:server.requestWithLocalhost("/index.html"_s)];
+
+        EXPECT_WK_STREQ("true", [webView _test_waitForAlert]);
+    }
+
+    [delegate setForceDisable:YES];
+
+    {
+        RetainPtr webView = adoptNS([[TestWKWebView alloc] initWithFrame:NSMakeRect(0, 0, 800, 600) configuration:configuration.get()]);
+        [webView setNavigationDelegate:delegate];
+        [webView loadRequest:server.requestWithLocalhost("/index.html"_s)];
+
+        EXPECT_WK_STREQ("false", [webView _test_waitForAlert]);
+    }
+}
+
+#endif

@@ -29,6 +29,7 @@ from unittest.mock import patch
 
 from webkitbugspy import Tracker, bugzilla, github, radar
 from webkitbugspy import mocks as bmocks
+from webkitbugspy.mocks.radar import RadarModel
 from webkitcorepy import OutputCapture, testing
 from webkitcorepy.mocks import Environment
 from webkitcorepy.mocks import Terminal as MockTerminal
@@ -40,6 +41,33 @@ class TestPullRequest(unittest.TestCase):
     def test_representation(self):
         self.assertEqual('PR 123 | [scoping] Bug to fix', str(PullRequest(123, title='[scoping] Bug to fix')))
         self.assertEqual('PR 1234', str(PullRequest(1234)))
+
+    def test_title_for(self):
+        self.assertEqual('[scoping] Fix the bug', program.PullRequest.title_for([
+            Commit(hash='11aa76f9fc380e9fe06157595f95c7f9', message='[scoping] Fix the bug\nhttps://bugs.webkit.org/1234\n'),
+            Commit(hash='53ea230fcedbce327eb1c45a6ab65a88', message='[scoping] Fix the test\nhttps://bugs.webkit.org/1234\n'),
+        ]))
+
+    def test_title_for_common_prefix(self):
+        self.assertEqual('[scoping] Fix the', program.PullRequest.title_for([
+            Commit(hash='11aa76f9fc380e9fe06157595f95c7f9', message='[scoping] Fix the bug\nhttps://bugs.webkit.org/1234\n'),
+            Commit(hash='53ea230fcedbce327eb1c45a6ab65a88', message='[scoping] Fix the test\nhttps://bugs.webkit.org/1234\n'),
+        ], 'common-prefix'))
+
+    def test_title_for_common_prefix_parts(self):
+        self.assertEqual('[scoping] Bug to fix', program.PullRequest.title_for([
+            Commit(hash='11aa76f9fc380e9fe06157595f95c7f9', message='[scoping] Bug to fix (Part 2)\n'),
+            Commit(hash='53ea230fcedbce327eb1c45a6ab65a88', message='[scoping] Bug to fix (Part 1)\n'),
+        ], 'common-prefix'))
+
+    def test_title_for_common_prefix_none_shared(self):
+        self.assertEqual('Fix the bug', program.PullRequest.title_for([
+            Commit(hash='11aa76f9fc380e9fe06157595f95c7f9', message='Fix the bug\n'),
+            Commit(hash='53ea230fcedbce327eb1c45a6ab65a88', message='Add a test\n'),
+        ], 'common-prefix'))
+
+    def test_title_for_no_message(self):
+        self.assertEqual('???', program.PullRequest.title_for([Commit(hash='11aa76f9fc380e9fe06157595f95c7f9')]))
 
     def test_create_body_single_linked(self):
         self.assertEqual(
@@ -297,7 +325,7 @@ Reviewed by Tim Contributor.
 </pre>''',
         )
 
-    def test_parse_body_single(self):
+    def test_parse_body_with_comment_single(self):
         body, commits = PullRequest.parse_body('''Comment body
 
 ----------------------------------------------------------------------
@@ -633,6 +661,46 @@ No pre-PR checks to run""")
                 "https://github.example.com/WebKit/WebKit/pull/1\n",
             )
 
+    def _pull_request_title_style(self, args=(), config=None):
+        with mocks.remote.GitHub() as remote, mocks.local.Git(
+            self.path,
+            remote='https://{}'.format(remote.remote),
+            remotes=dict(fork='https://{}/Contributor/WebKit'.format(remote.hosts[0])),
+        ) as repo, patch('webkitbugspy.Tracker._trackers', []), OutputCapture():
+            if config:
+                repo.edit_config('webkitscmpy.title-style', config)
+            repo.staged['added.txt'] = 'added'
+            self.assertEqual(0, program.main(
+                args=('pull-request', '-i', 'pr-branch'),
+                path=self.path,
+            ))
+
+            repo.head = Commit(
+                hash='d05082bf6707252aef3472692598a587ed3fb213',
+                identifier='3.2@eng/pr-branch',
+                timestamp=repo.head.timestamp + 1,
+                author=repo.head.author,
+                message='[Testing] Creating more commits\n',
+            )
+            repo.commits['eng/pr-branch'].append(repo.head)
+            self.assertEqual(0, program.main(
+                args=('pull-request', '--no-history', *args),
+                path=self.path,
+            ))
+            return local.Git(self.path).remote().pull_requests.get(1).title
+
+    def test_github_title_style_default(self):
+        self.assertEqual(self._pull_request_title_style(), '[Testing] Creating more commits')
+
+    def test_github_title_style_config(self):
+        self.assertEqual(self._pull_request_title_style(config='common-prefix'), '[Testing] Creating')
+
+    def test_github_title_style_flag_overrides_config(self):
+        self.assertEqual(
+            self._pull_request_title_style(args=('--title-style', 'top-commit'), config='common-prefix'),
+            '[Testing] Creating more commits',
+        )
+
     def test_github_sticky_update_title_override(self):
         with mocks.remote.GitHub() as remote, mocks.local.Git(
             self.path,
@@ -846,6 +914,120 @@ No pre-PR checks to run""")
                 "Updating pull-request for 'eng/pr-branch'...",
             ],
         )
+
+    def test_github_reopen_defaults(self):
+        with mocks.remote.GitHub() as remote, mocks.local.Git(
+            self.path, remote='https://{}'.format(remote.remote),
+            remotes=dict(fork='https://{}/Contributor/WebKit'.format(remote.hosts[0])),
+        ) as repo, mocks.local.Svn(), patch('webkitbugspy.Tracker._trackers', []):
+            with OutputCapture():
+                repo.staged['added.txt'] = 'added'
+                self.assertEqual(0, program.main(
+                    args=('pull-request', '-i', 'pr-branch'),
+                    path=self.path,
+                ))
+
+            local.Git(self.path).remote().pull_requests.get(1).close()
+            self.assertFalse(local.Git(self.path).remote().pull_requests.get(1).opened)
+
+            # Automation cannot answer the "this pull-request is closed" prompt, it must not re-use the closed pull-request
+            with OutputCapture(level=logging.INFO) as captured:
+                repo.staged['added.txt'] = 'diff'
+                self.assertEqual(0, program.main(
+                    args=('pull-request', '-v', '--no-history', '--defaults'),
+                    path=self.path,
+                ))
+
+            self.assertFalse(local.Git(self.path).remote().pull_requests.get(1).opened)
+            self.assertTrue(local.Git(self.path).remote().pull_requests.get(2).opened)
+            self.assertEqual(local.Git(self.path).remote().pull_requests.get(2).head, 'eng/pr-branch')
+
+        self.assertEqual(
+            captured.stdout.getvalue(),
+            "Created 'PR 2 | [Testing] Amending commits'!\n"
+            "https://github.example.com/WebKit/WebKit/pull/2\n",
+        )
+        self.assertEqual(captured.stderr.getvalue(), '')
+        log = captured.root.log.getvalue().splitlines()
+        self.assertEqual(
+            [line for line in log if 'Mock process' not in line], [
+                'Amending commit...',
+                "Rebasing 'eng/pr-branch' on 'main'...",
+                "Rebased 'eng/pr-branch' on 'main!'",
+                'Running pre-PR checks...',
+                'No pre-PR checks to run',
+                'Checking if PR already exists...',
+                'PR #1 found.',
+                "Updating 'main' on 'https://github.example.com/Contributor/WebKit'",
+                "Pushing 'eng/pr-branch' to 'fork'...",
+                "Creating pull-request for 'eng/pr-branch'...",
+            ],
+        )
+
+    def test_github_reopen_closed(self):
+        with mocks.remote.GitHub() as remote, mocks.local.Git(
+            self.path, remote='https://{}'.format(remote.remote),
+            remotes=dict(fork='https://{}/Contributor/WebKit'.format(remote.hosts[0])),
+        ) as repo, mocks.local.Svn(), patch('webkitbugspy.Tracker._trackers', []):
+            with OutputCapture():
+                repo.staged['added.txt'] = 'added'
+                self.assertEqual(0, program.main(
+                    args=('pull-request', '-i', 'pr-branch'),
+                    path=self.path,
+                ))
+
+            local.Git(self.path).remote().pull_requests.get(1).close()
+            self.assertFalse(local.Git(self.path).remote().pull_requests.get(1).opened)
+
+            # '--reopen-closed' is how automation opts into re-using a closed pull-request
+            with OutputCapture(level=logging.INFO) as captured:
+                repo.staged['added.txt'] = 'diff'
+                self.assertEqual(0, program.main(
+                    args=('pull-request', '-v', '--no-history', '--defaults', '--reopen-closed'),
+                    path=self.path,
+                ))
+
+            self.assertTrue(local.Git(self.path).remote().pull_requests.get(1).opened)
+
+        self.assertEqual(
+            captured.stdout.getvalue(),
+            "Updated 'PR 1 | [Testing] Amending commits'!\n"
+            "https://github.example.com/WebKit/WebKit/pull/1\n",
+        )
+        self.assertEqual(captured.stderr.getvalue(), '')
+
+    def test_find_existing_pull_request_prefers_open(self):
+        with OutputCapture(), mocks.remote.GitHub() as remote, mocks.local.Git(
+            self.path, remote='https://{}'.format(remote.remote),
+            remotes=dict(fork='https://{}/Contributor/WebKit'.format(remote.hosts[0])),
+        ), mocks.local.Svn(), patch('webkitbugspy.Tracker._trackers', []):
+            # A closed pull-request later in iteration order must not hide an open one
+            remote.pull_requests = [dict(
+                number=1,
+                state='open',
+                title='[Testing] Existing commit',
+                user=dict(login='rreviewer'),
+                body='#### 06de5d56554e693db72313f4ca1fb969c30b8ccb\n<pre>\n[Testing] Existing commit\n</pre>',
+                head=dict(ref='eng/pr-branch'),
+                base=dict(ref='main'),
+                draft=False,
+            ), dict(
+                number=2,
+                state='closed',
+                title='[Testing] Abandoned commit',
+                user=dict(login='rreviewer'),
+                body='#### 16de5d56554e693db72313f4ca1fb969c30b8ccb\n<pre>\n[Testing] Abandoned commit\n</pre>',
+                head=dict(ref='eng/pr-branch'),
+                base=dict(ref='main'),
+                draft=False,
+            )]
+
+            repository = local.Git(self.path)
+            existing_pr = program.PullRequest.find_existing_pull_request(
+                repository, repository.remote(), branch='eng/pr-branch',
+            )
+            self.assertEqual(1, existing_pr.number)
+            self.assertTrue(existing_pr.opened)
 
     def test_github_substring_branch(self):
         # Test that a branch that is a substring of another branch doesn't match
@@ -2200,6 +2382,57 @@ No pre-PR checks to run""")
         self.assertEqual(0, result)
         self.assertEqual('Screen', substate)
 
+    def test_update_radar_failure(self):
+        commit_changes = RadarModel.commit_changes
+
+        def failing_commit_changes(model):
+            if model.substate == 'Review':
+                raise bmocks.Radar.exceptions.UnsuccessfulResponseException('Server error', code=503, reason='Service Unavailable')
+            return commit_changes(model)
+
+        issues = list(bmocks.ISSUES)
+        issues[0] = dict(bmocks.ISSUES[0], substate='Investigate')
+        with OutputCapture(level=logging.INFO) as captured, mocks.remote.GitHub(projects=bmocks.PROJECTS) as remote, bmocks.Bugzilla(
+            self.BUGZILLA.split('://')[-1],
+            projects=bmocks.PROJECTS, issues=bmocks.ISSUES,
+            environment=Environment(
+                BUGS_EXAMPLE_COM_USERNAME='tcontributor@example.com',
+                BUGS_EXAMPLE_COM_PASSWORD='password',
+            ),
+        ), bmocks.Radar(issues=issues), patch(
+            'webkitbugspy.Tracker._trackers', [
+                bugzilla.Tracker(self.BUGZILLA, radar_importer=bmocks.USERS['Radar WebKit Bug Importer']),
+                radar.Tracker(),
+            ],
+        ), patch.object(RadarModel, 'commit_changes', failing_commit_changes), mocks.local.Git(
+            self.path, remote='https://{}'.format(remote.remote),
+            remotes=dict(fork='https://{}/Contributor/WebKit'.format(remote.hosts[0])),
+        ) as repo, mocks.local.Svn():
+
+            repo.commits['eng/pr-branch'] = [
+                repo.commits[repo.default_branch][-1],
+                Commit(
+                    hash='06de5d56554e693db72313f4ca1fb969c30b8ccb',
+                    branch='eng/pr-branch',
+                    author=dict(name='Tim Contributor', emails=['tcontributor@example.com']),
+                    identifier="5.1@eng/pr-branch",
+                    timestamp=int(time.time()),
+                    message='[Testing] Existing commit\nbugs.example.com/show_bug.cgi?id=1\n<rdar://problem/1>\n',
+                )
+            ]
+            repo.head = repo.commits['eng/pr-branch'][-1]
+            self.assertEqual(0, program.main(args=('pull-request', '--no-history'), path=self.path))
+            radar_tracker = next(t for t in Tracker._trackers if isinstance(t, radar.Tracker))
+            self.assertEqual('Investigate', radar_tracker.issue(1).substate)
+
+        self.assertEqual(
+            captured.stdout.getvalue(),
+            "Created 'PR 1 | [Testing] Existing commit'!\n"
+            'Posted pull request link to https://bugs.example.com/show_bug.cgi?id=1\n'
+            'https://github.example.com/WebKit/WebKit/pull/1\n',
+        )
+        self.assertEqual(captured.stderr.getvalue(), 'Failed to update rdar://1:\nServer error\n')
+
     def test_no_update_issue(self):
         with OutputCapture(level=logging.INFO) as captured, mocks.remote.GitHub(projects=bmocks.PROJECTS) as remote, bmocks.Bugzilla(
             self.BUGZILLA.split('://')[-1],
@@ -2265,6 +2498,36 @@ No pre-PR checks to run""")
                 'Synced PR labels with issue component!',
             ],
         )
+
+    def test_no_update_issue_title(self):
+        with OutputCapture(level=logging.INFO) as captured, mocks.remote.GitHub(projects=bmocks.PROJECTS) as remote, bmocks.Bugzilla(
+            self.BUGZILLA.split('://')[-1],
+            projects=bmocks.PROJECTS, issues=bmocks.ISSUES,
+            environment=Environment(
+                BUGS_EXAMPLE_COM_USERNAME='tcontributor@example.com',
+                BUGS_EXAMPLE_COM_PASSWORD='password',
+            ),
+        ), patch(
+            'webkitbugspy.Tracker._trackers', [bugzilla.Tracker(self.BUGZILLA)],
+        ), mocks.local.Git(
+            self.path, remote='https://{}'.format(remote.remote),
+            remotes=dict(fork='https://{}/Contributor/WebKit'.format(remote.hosts[0])),
+        ) as repo, mocks.local.Svn(), MockTerminal.input('Example change without a bug'):
+
+            repo.staged['added.txt'] = 'added'
+            self.assertEqual(0, program.main(
+                args=('pull-request', '-v', '--no-history', '--no-issue'),
+                path=self.path,
+            ))
+
+        self.assertEqual(
+            captured.stdout.getvalue(),
+            "'main' is not a pull request branch, enter issue URL, Bugzilla ID, or name of new branch: \n"
+            "Created the local development branch 'eng/Example-change-without-a-bug'\n"
+            "Created 'PR 1 | Example change without a bug'!\n"
+            'https://github.example.com/WebKit/WebKit/pull/1\n',
+        )
+        self.assertEqual(captured.stderr.getvalue(), '')
 
     def test_bitbucket(self):
         with OutputCapture(level=logging.INFO) as captured, mocks.remote.BitBucket() as remote, mocks.local.Git(self.path, remote='ssh://git@{}/{}/{}.git'.format(

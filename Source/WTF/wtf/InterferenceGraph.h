@@ -94,7 +94,7 @@ public:
     }
 
     template <typename Functor>
-    void forEach(const Functor& functor)
+    void forEach(NOESCAPE const Functor& functor)
     {
         for (IndexType i = 0; i < m_numElements; ++i) {
             for (IndexType j = i + 1; j < m_numElements; ++j) {
@@ -110,8 +110,8 @@ public:
 
     void dumpMemoryUseInKB() const { dataLog(memoryUse() / 1024); }
 
-    struct Iterable {
-        struct iterator {
+    struct WTF_VIEW_TYPE Iterable {
+        struct WTF_VIEW_TYPE iterator {
             iterator& operator++()
             {
                 m_index = m_iterable.m_bitVector.findBit(m_index + 1, true);
@@ -202,7 +202,7 @@ public:
     }
 
     template <typename Functor>
-    void forEach(const Functor& functor)
+    void forEach(NOESCAPE const Functor& functor)
     {
         for (unsigned i = 0; i < m_vector.size() ; ++i) {
             for (IndexType j : m_vector[i])
@@ -222,7 +222,7 @@ public:
 
     void dumpMemoryUseInKB() const { dataLog(memoryUse() / 1024); }
 
-    struct Iterable {
+    struct WTF_VIEW_TYPE Iterable {
         using iterator = typename T::iterator;
         iterator begin() const { return m_set.begin(); }
         iterator end() const { return m_set.end(); }
@@ -261,7 +261,7 @@ public:
     void mayClear(IndexType u) { m_underlying.mayClear(u); }
     void setMaxIndex(unsigned n) { m_underlying.setMaxIndex(n); }
     template <typename Functor>
-    void forEach(const Functor& functor) { m_underlying.forEach(functor); }
+    void forEach(NOESCAPE const Functor& functor) { m_underlying.forEach(functor); }
     unsigned size() const { return m_underlying.size(); }
     unsigned memoryUse() const { return m_underlying.memoryUse(); }
     void dumpMemoryUseInKB() const { m_underlying.dumpMemoryUseInKB(); }
@@ -303,7 +303,7 @@ public:
     void mayClear(IndexType u) { m_underlying.mayClear(u); }
     void setMaxIndex(unsigned n) { m_underlying.setMaxIndex(n); }
     template <typename Functor>
-    void forEach(const Functor& functor) { m_underlying.forEach(functor); }
+    void forEach(NOESCAPE const Functor& functor) { m_underlying.forEach(functor); }
     unsigned size() const { return m_underlying.size(); }
     unsigned memoryUse() const { return m_underlying.memoryUse(); }
     void dumpMemoryUseInKB() const { m_underlying.dumpMemoryUseInKB(); }
@@ -368,7 +368,7 @@ public:
     }
 
     template <typename Functor>
-    void forEach(const Functor& functor)
+    void forEach(NOESCAPE const Functor& functor)
     {
         for (auto edge : m_set)
             functor(edge);
@@ -381,7 +381,7 @@ public:
     void dumpMemoryUseInKB() const { dataLog(memoryUse() / 1024); }
 
 private:
-    UncheckedKeyHashSet<InterferenceEdge> m_set;
+    HashSet<InterferenceEdge> m_set;
 };
 
 template <typename T, typename U>
@@ -431,7 +431,7 @@ public:
     }
 
     template <typename Functor>
-    void forEach(const Functor& functor)
+    void forEach(NOESCAPE const Functor& functor)
     {
         m_setA.forEach(functor);
     }
@@ -506,8 +506,8 @@ using SmallInterferenceGraph = InstrumentedInterferenceGraph<ReferenceInterferen
 using LargeInterferenceGraph = InstrumentedInterferenceGraph<ReferenceInterferenceGraph, DefaultLargeInterferenceGraph>;
 using HugeInterferenceGraph = InstrumentedInterferenceGraph<HugeReferenceInterferenceGraph, DefaultHugeInterferenceGraph>;
 
-using ReferenceIterableInterferenceGraph = UndirectedEdgesDuplicatingAdapter<InterferenceVector<UncheckedKeyHashSet<uint16_t, IntHash<uint16_t>, UnsignedWithZeroKeyHashTraits<uint16_t>>, uint16_t>>;
-using HugeReferenceIterableInterferenceGraph = UndirectedEdgesDuplicatingAdapter<InterferenceVector<UncheckedKeyHashSet<uint32_t, IntHash<uint32_t>, UnsignedWithZeroKeyHashTraits<uint32_t>>, uint32_t>>;
+using ReferenceIterableInterferenceGraph = UndirectedEdgesDuplicatingAdapter<InterferenceVector<HashSet<uint16_t>, uint16_t>>;
+using HugeReferenceIterableInterferenceGraph = UndirectedEdgesDuplicatingAdapter<InterferenceVector<HashSet<uint32_t>, uint32_t>>;
 
 using SmallIterableInterferenceGraph = InstrumentedIterableInterferenceGraph<ReferenceIterableInterferenceGraph, DefaultSmallIterableInterferenceGraph>;
 using LargeIterableInterferenceGraph = InstrumentedIterableInterferenceGraph<ReferenceIterableInterferenceGraph, DefaultLargeIterableInterferenceGraph>;

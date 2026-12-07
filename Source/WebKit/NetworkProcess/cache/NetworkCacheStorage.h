@@ -101,6 +101,7 @@ public:
     // This may call completion handler synchronously on failure.
     using RetrieveCompletionHandler = CompletionHandler<bool(Record&&, const Timings&)>;
     void retrieve(const Key&, unsigned priority, RetrieveCompletionHandler&&);
+    NODELETE bool mayContain(const Key&) const;
 
     using MappedBodyHandler = Function<void (const Data& mappedBody)>;
     void store(const Record&, MappedBodyHandler&&, bool storeBlobInMemoryCache = false);
@@ -108,6 +109,7 @@ public:
     void remove(const Key&);
     void remove(const Vector<Key>&, CompletionHandler<void()>&&);
     void clear(String&& type, WallTime modifiedSinceTime, CompletionHandler<void()>&&);
+    Vector<Key> pendingWriteKeys(const String& type, const std::optional<String>& partition) const;
 
     struct RecordInfo {
         size_t bodySize;
@@ -128,7 +130,7 @@ public:
 
     void setCapacity(size_t);
     size_t capacity() const { return m_capacity; }
-    size_t NODELETE approximateSize() const;
+    NODELETE size_t approximateSize() const;
 
     // Incrementing this number will delete all existing cache content for everyone. Do you really need to do it?
     static const unsigned version = 18;
@@ -180,18 +182,17 @@ private:
     void updateFileModificationTime(String&& path);
     void removeFromPendingWriteOperations(const Key&);
 
-    ConcurrentWorkQueue& ioQueue() { return m_ioQueue.get(); }
-    ConcurrentWorkQueue& backgroundIOQueue() { return m_backgroundIOQueue.get(); }
-    WorkQueue& serialBackgroundIOQueue() { return m_serialBackgroundIOQueue.get(); }
+    ConcurrentWorkQueue& ioQueue() LIFETIME_BOUND { return m_ioQueue.get(); }
+    ConcurrentWorkQueue& backgroundIOQueue() LIFETIME_BOUND { return m_backgroundIOQueue.get(); }
+    WorkQueue& serialBackgroundIOQueue() LIFETIME_BOUND { return m_serialBackgroundIOQueue.get(); }
 
-    bool NODELETE mayContain(const Key&) const;
-    bool NODELETE mayContainBlob(const Key&) const;
+    NODELETE bool mayContainBlob(const Key&) const;
 
     void addToRecordFilter(const Key&);
     void deleteFiles(const Key&);
 
     struct ReadOperationIsLowerPriority {
-        bool NODELETE operator()(const std::unique_ptr<ReadOperation>&, const std::unique_ptr<ReadOperation>&) const;
+        NODELETE bool operator()(const std::unique_ptr<ReadOperation>&, const std::unique_ptr<ReadOperation>&) const;
     };
 
     size_t estimateRecordsSize(unsigned recordCount, unsigned blobCount) const;

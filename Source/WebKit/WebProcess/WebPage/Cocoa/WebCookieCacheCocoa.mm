@@ -27,15 +27,15 @@
 #import "WebCookieCache.h"
 
 #import "NetworkProcessConnection.h"
+#import "NetworkStorageSession.h"
 #import "WebProcess.h"
-#import <WebCore/NetworkStorageSession.h>
 #import <wtf/text/MakeString.h>
 
 namespace WebKit {
 
 using namespace WebCore;
 
-NetworkStorageSession& WebCookieCache::inMemoryStorageSession()
+NetworkStorageSession& WebCookieCache::inMemoryStorageSession() LIFETIME_BOUND
 {
     if (!m_inMemoryStorageSession) {
         String sessionName = makeString("WebKitInProcessStorage-"_s, getCurrentProcessID());

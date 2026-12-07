@@ -33,12 +33,11 @@
 #include "StylePrimitiveNumericTypes+Conversions.h"
 #include "StylePrimitiveNumericTypes+Evaluation.h"
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 Blur Blur::passthroughForInterpolation()
 {
-    return { .value = CSSFilterFunctionDescriptor<CSSValueBlur>::initialValueForInterpolation };
+    return { .value = CSSFilterFunctionDescriptor<CSSValueID::Blur>::initialValueForInterpolation };
 }
 
 IntOutsets Blur::calculateOutsets(ZoomFactor zoom) const
@@ -58,7 +57,7 @@ auto ToStyle<CSS::Blur>::operator()(const CSS::Blur& value, const BuilderState& 
 {
     if (auto parameter = value.value)
         return { .value = toStyle(*parameter, state) };
-    return { .value = CSSFilterFunctionDescriptor<CSSValueBlur>::defaultValue };
+    return { .value = CSSFilterFunctionDescriptor<CSSValueID::Blur>::defaultValue };
 }
 
 // MARK: - Evaluation
@@ -76,5 +75,4 @@ auto ToPlatform<Blur>::operator()(const Blur& value, const Style::ComputedStyle&
     return BlurFilterOperation::create(Style::evaluate<float>(value, style.usedZoomForLength()));
 }
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

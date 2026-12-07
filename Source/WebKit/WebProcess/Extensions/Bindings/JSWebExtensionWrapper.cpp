@@ -29,7 +29,9 @@
 #if ENABLE(WK_WEB_EXTENSIONS)
 
 #include "JSWebExtensionWrappable.h"
+#include "Logging.h"
 #include "WebExtensionAPIRuntime.h"
+#include "WebExtensionUtilities.h"
 #include "WebFrame.h"
 #include "WebPage.h"
 #include <JavaScriptCore/APICast.h>
@@ -38,9 +40,11 @@
 #include <JavaScriptCore/JSClassRef.h>
 #include <JavaScriptCore/JSLock.h>
 #include <JavaScriptCore/JSObjectRef.h>
+#include <JavaScriptCore/JSStringRefCPP.h>
 #include <JavaScriptCore/JSWeakObjectMapRefPrivate.h>
 #include <WebCore/JSDOMExceptionHandling.h>
 #include <WebCore/JSDOMGlobalObject.h>
+#include <WebCore/SerializedScriptValue.h>
 
 namespace WebKit {
 
@@ -102,7 +106,7 @@ WebExtensionCallbackHandler::~WebExtensionCallbackHandler()
 JSValueRef WebExtensionCallbackHandler::callbackFunction() const
 {
     if (!m_globalContext || !m_callbackFunction)
-        return nil;
+        return nullptr;
 
     return m_callbackFunction;
 }
@@ -123,7 +127,7 @@ JSValueRef callWithArguments(JSObjectRef callbackFunction, JSRetainPtr<JSGlobalC
     if (exception) {
         JSC::JSLockHolder lock(globalObject->vm());
         auto exceptionValue = toJS(globalObject, exception);
-        RELEASE_LOG_ERROR(Extensions, "Uncaught exception in extension callback: %" PUBLIC_LOG_STRING, exceptionValue.toWTFString(globalObject).utf8().data());
+        RELEASE_LOG_ERROR(Extensions, "Uncaught exception in extension callback: %" PUBLIC_LOG_STRING, makeUTF8CString(exceptionValue.toWTFString(globalObject)));
         WebCore::reportException(globalObject, exceptionValue);
     }
 
@@ -136,18 +140,17 @@ void WebExtensionCallbackHandler::reportError(const String& message)
     if (!m_globalContext)
         return;
 
-    if (RefPtr runtime = m_runtime) {
-        runtime->reportError(message, *this);
+    if (m_runtime) {
+        m_runtime->reportError(message, *this);
         return;
     }
 
     if (!m_rejectFunction)
         return;
 
-    RELEASE_LOG_ERROR(Extensions, "Promise rejected: %" PUBLIC_LOG_STRING, message.utf8().data());
+    RELEASE_LOG_ERROR(Extensions, "Promise rejected: %" PUBLIC_LOG_STRING, makeUTF8CString(message));
 
-    // This is a safer cpp false positive (rdar://163760990).
-    SUPPRESS_UNCOUNTED_ARG JSValueRef messageValue = JSValueMakeString(m_globalContext.get(), toJSString(message).get());
+    JSValueRef messageValue = JSValueMakeString(m_globalContext.get(), toJSString(message).get());
     JSValueRef error = JSObjectMakeError(m_globalContext.get(), 1, &messageValue, nullptr);
 
     callWithArguments<1>(m_rejectFunction, m_globalContext, { error });
@@ -220,9 +223,11 @@ String toString(JSContextRef context, JSValueRef value, NullStringPolicy nullStr
         if (!JSValueIsString(context, value))
             return nullString();
 
-        JSRetainPtr string(Adopt, JSValueToStringCopy(context, value, 0));
+        RefPtr string = adoptRef(JSValueToStringCopy(context, value, 0));
         return toString(string.get());
     }
+
+    RELEASE_ASSERT_NOT_REACHED();
 }
 
 String toString(JSStringRef string)
@@ -230,9 +235,7 @@ String toString(JSStringRef string)
     if (!string)
         return nullString();
 
-    Vector<char> buffer(JSStringGetMaximumUTF8CStringSize(string));
-    JSStringGetUTF8CString(string, buffer.mutableSpan().data(), buffer.size());
-    return String::fromUTF8(buffer.span().data());
+    return String { utf8CString(string) };
 }
 
 JSValueRef toWindowObject(JSContextRef context, WebFrame& frame)
@@ -264,20 +267,25 @@ JSValueRef toJSValueRef(JSContextRef context, const String& string, NullOrEmptyS
         [[fallthrough]];
 
     case NullOrEmptyString::NullStringAsEmptyString:
-        if (JSRetainPtr stringRef = toJSString(string)) {
-            // This is a safer cpp false positive (rdar://163760990).
-            SUPPRESS_UNCOUNTED_ARG return JSValueMakeString(context, stringRef.get());
-        }
+        if (RefPtr stringRef = toJSString(string))
+            return JSValueMakeString(context, stringRef.get());
 
         return JSValueMakeNull(context);
     }
+}
+
+JSValueRef toJSValueRef(JSContextRef context, const URL& url, NullOrEmptyString nullOrEmptyString)
+{
+    ASSERT(context);
+
+    return toJSValueRef(context, url.string(), nullOrEmptyString);
 }
 
 JSObjectRef toJSError(JSContextRef context, const String& string)
 {
     ASSERT(context);
 
-    RELEASE_LOG_ERROR(Extensions, "Exception thrown: %" PUBLIC_LOG_STRING, string.utf8().data());
+    RELEASE_LOG_ERROR(Extensions, "Exception thrown: %" PUBLIC_LOG_STRING, makeUTF8CString(string));
 
     JSValueRef messageArgument = toJSValueRef(context, string, NullOrEmptyString::NullStringAsEmptyString);
 
@@ -291,9 +299,8 @@ JSValueRef deserializeJSONString(JSContextRef context, const String& jsonString)
     if (jsonString.isEmpty())
         return JSValueMakeNull(context);
 
-    if (JSRetainPtr string = toJSString(jsonString)) {
-        // This is a safer cpp false positive (rdar://163760990).
-        SUPPRESS_UNCOUNTED_ARG if (JSValueRef value = JSValueMakeFromJSONString(context, string.get()))
+    if (RefPtr string = toJSString(jsonString)) {
+        if (JSValueRef value = JSValueMakeFromJSONString(context, string.get()))
             return value;
     }
 
@@ -307,7 +314,7 @@ String serializeJSObject(JSContextRef context, JSValueRef value, JSValueRef* exc
     if (!value)
         return nullString();
 
-    JSRetainPtr string(Adopt, JSValueCreateJSONString(context, value, 0, exception));
+    RefPtr string = adoptRef(JSValueCreateJSONString(context, value, 0, exception));
 
     return toString(string.get());
 }
@@ -325,7 +332,7 @@ static JSValueRef fromJSONArray(JSContextRef context, const JSON::Array& array)
     for (Ref value : array)
         retArray.append(Protected(globalContext, fromJSON(context, value.get())));
 
-    auto rawValues = retArray.map([](const Protected<JSValueRef>& ptr) {
+    const Vector rawValues = retArray.map([](const Protected<JSValueRef>& ptr) {
         return ptr.get();
     });
 
@@ -344,9 +351,8 @@ static JSValueRef fromJSONObject(JSContextRef context, const JSON::Object& objec
 
     for (auto& key : object.keys()) {
         if (auto value = object.getValue(key)) {
-            JSRetainPtr jsKey = toJSString(key);
-            // This is a safer cpp false positive (rdar://163760990).
-            SUPPRESS_UNCOUNTED_ARG JSObjectSetProperty(context, result, jsKey.get(), fromJSON(context, value), 0, nullptr);
+            RefPtr jsKey = toJSString(key);
+            JSObjectSetProperty(context, result, jsKey.get(), fromJSON(context, value), 0, nullptr);
         }
     }
 
@@ -365,8 +371,7 @@ JSValueRef fromJSON(JSContextRef context, RefPtr<JSON::Value> value)
     case JSON::Value::Type::Boolean:
         return JSValueMakeBoolean(context, value->asBoolean().value());
     case JSON::Value::Type::String:
-        // This is a safer cpp false positive (rdar://163760990).
-        SUPPRESS_UNCOUNTED_ARG return JSValueMakeString(context, toJSString(value->asString()).get());
+        return JSValueMakeString(context, toJSString(value->asString()).get());
     case JSON::Value::Type::Integer:
     case JSON::Value::Type::Double:
         return JSValueMakeNumber(context, value->asDouble().value());
@@ -381,12 +386,76 @@ JSValueRef fromJSON(JSContextRef context, RefPtr<JSON::Value> value)
     return JSValueMakeUndefined(context);
 }
 
+JSValueRef fromMessageJSON(JSContextRef context, JSStringRef messageJSON)
+{
+    if (!context)
+        return nullptr;
+
+    if (!messageJSON)
+        return JSValueMakeUndefined(context);
+
+    JSValueRef value = JSValueMakeFromJSONString(context, messageJSON);
+    return value ?: JSValueMakeUndefined(context);
+}
+
+std::optional<WebExtensionMessage> serializeMessage(JSContextRef context, JSValueRef value, bool useStructuredClone, JSValueRef* exception)
+{
+    ASSERT(context);
+
+    if (!value)
+        return std::nullopt;
+
+    if (!useStructuredClone) {
+        auto json = serializeJSObject(context, value, exception);
+        if (json.isNull())
+            return std::nullopt;
+        return WebExtensionMessage { WTF::move(json) };
+    }
+
+    RefPtr serialized = WebCore::SerializedScriptValue::create(context, value, exception);
+    if (!serialized)
+        return std::nullopt;
+    return WebExtensionMessage { serialized.releaseNonNull() };
+}
+
+std::optional<WebExtensionMessage> serializeMessage(JSContextRef context, JSValueRef value, bool useStructuredClone, String& outExceptionString)
+{
+    JSValueRef exception = nullptr;
+
+    bool isUnsupportedValue = JSValueIsNull(context, value) || JSValueIsUndefined(context, value) || (JSValueIsObject(context, value) && JSObjectIsFunction(context, JSValueToObject(context, value, nullptr)));
+    if (!isUnsupportedValue) {
+        auto message = serializeMessage(context, value, useStructuredClone, &exception);
+        if (message && !exception)
+            return message;
+    }
+
+    outExceptionString = toErrorString(nullString(), "message"_s, useStructuredClone ? "a serializable value is expected"_s : "a JSON serializable value is expected"_s);
+    return std::nullopt;
+}
+
+JSValueRef WebExtensionMessage::toJSValue(JSContextRef context) const
+{
+    ASSERT(context);
+
+    if (auto json = this->json())
+        return fromMessageJSON(context, toJSString(*json).get());
+
+    RefPtr structuredClone = this->structuredClone();
+    if (!structuredClone)
+        return JSValueMakeUndefined(context);
+
+    JSValueRef exception = nullptr;
+    JSValueRef value = structuredClone->deserialize(context, &exception);
+
+    return value && !exception ? value : JSValueMakeUndefined(context);
+}
+
 JSValueRef fromArray(JSContextRef context, Vector<Protected<JSValueRef>>&& array)
 {
     if (!context)
         return nullptr;
 
-    auto rawValues = array.map([](const Protected<JSValueRef>& ptr) {
+    const Vector rawValues = array.map([](const Protected<JSValueRef>& ptr) {
         return ptr.get();
     });
 
@@ -423,15 +492,25 @@ JSValueRef fromObject(JSContextRef context, HashMap<String, Protected<JSValueRef
     auto result = JSObjectMake(context, nullptr, nullptr);
 
     for (auto& key : object.keys()) {
-        JSRetainPtr jsKey = toJSString(key);
-        // This is a safer cpp false positive (rdar://163760990).
-        SUPPRESS_UNCOUNTED_ARG JSObjectSetProperty(context, result, jsKey.get(), object.get(key).get(), 0, nullptr);
+        RefPtr jsKey = toJSString(key);
+        JSObjectSetProperty(context, result, jsKey.get(), object.get(key).get(), 0, nullptr);
     }
 
     return result;
 }
 
-static HashMap<JSGlobalContextRef, JSWeakObjectMapRef>& NODELETE wrapperCache()
+JSValueRef makeEnumObject(JSContextRef context, std::initializer_list<std::pair<ASCIILiteral, ASCIILiteral>> entries)
+{
+    auto globalContext = JSContextGetGlobalContext(context);
+
+    HashMap<String, Protected<JSValueRef>> object;
+    for (auto& [name, value] : entries)
+        object.add(String { name }, Protected(globalContext, JSValueMakeString(context, toJSString(value).get())));
+
+    return fromObject(context, WTF::move(object));
+}
+
+NODELETE static HashMap<JSGlobalContextRef, JSWeakObjectMapRef>& wrapperCache()
 {
     static NeverDestroyed<HashMap<JSGlobalContextRef, JSWeakObjectMapRef>> wrappers;
     return wrappers;
@@ -546,6 +625,16 @@ String toJSONString(JSContextRef context, JSValueRef value)
     return serializeJSObject(context, value, nullptr);
 }
 
+String toSortedJSONString(JSContextRef context, JSValueRef value)
+{
+    String data = toJSONString(context, value);
+    RefPtr<JSON::Value> json = JSON::Value::parseJSON(data);
+    if (!json)
+        return nullString();
+
+    return json->toJSONString(JSON::Value::KeyOrder::Sorted);
+}
+
 bool isFunction(JSContextRef context, JSValueRef value)
 {
     if (!context || !value || !JSValueIsObject(context, value))
@@ -564,17 +653,16 @@ bool isDictionary(JSContextRef context, JSValueRef value)
     if (isThenable(context, value))
         return false;
 
-    JSRetainPtr protoString = toJSString("__proto__"_s);
-    JSRetainPtr objectString = toJSString("Object"_s);
-    JSRetainPtr prototypeString = toJSString("prototype"_s);
+    RefPtr protoString = toJSString("__proto__"_s);
+    RefPtr objectString = toJSString("Object"_s);
+    RefPtr prototypeString = toJSString("prototype"_s);
 
     JSObjectRef thisObject = JSValueToObject(context, value, nullptr);
     JSObjectRef globalObject = JSContextGetGlobalObject(context);
 
-    // This is a safer cpp false positive (rdar://163760990).
-    SUPPRESS_UNCOUNTED_ARG JSValueRef protoObject = JSObjectGetProperty(context, thisObject, protoString.get(), nullptr);
-    SUPPRESS_UNCOUNTED_ARG JSObjectRef contextObject = JSValueToObject(context, JSObjectGetProperty(context, globalObject, objectString.get(), nullptr), nullptr);
-    SUPPRESS_UNCOUNTED_ARG JSValueRef prototypeObject = JSObjectGetProperty(context, contextObject, prototypeString.get(), nullptr);
+    JSValueRef protoObject = JSObjectGetProperty(context, thisObject, protoString.get(), nullptr);
+    JSObjectRef contextObject = JSValueToObject(context, JSObjectGetProperty(context, globalObject, objectString.get(), nullptr), nullptr);
+    JSValueRef prototypeObject = JSObjectGetProperty(context, contextObject, prototypeString.get(), nullptr);
 
     return JSValueIsStrictEqual(context, protoObject, prototypeObject);
 }
@@ -584,10 +672,9 @@ bool isRegularExpression(JSContextRef context, JSValueRef value)
     if (!context || !JSValueIsObject(context, value))
         return false;
 
-    JSRetainPtr regexpString = toJSString("RegExp"_s);
+    RefPtr regexpString = toJSString("RegExp"_s);
     JSObjectRef globalObject = JSContextGetGlobalObject(context);
-    // This is a safer cpp false positive (rdar://163760990).
-    SUPPRESS_UNCOUNTED_ARG JSObjectRef regexpValue = JSValueToObject(context, JSObjectGetProperty(context, globalObject, regexpString.get(), nullptr), nullptr);
+    JSObjectRef regexpValue = JSValueToObject(context, JSObjectGetProperty(context, globalObject, regexpString.get(), nullptr), nullptr);
 
     return JSValueIsInstanceOfConstructor(context, value, regexpValue, nullptr);
 }
@@ -597,10 +684,9 @@ bool isThenable(JSContextRef context, JSValueRef value)
     if (!context || !JSValueIsObject(context, value))
         return false;
 
-    JSRetainPtr thenableString = toJSString("then"_s);
+    RefPtr thenableString = toJSString("then"_s);
     JSObjectRef valueObject = JSValueToObject(context, value, nullptr);
-    // This is a safer cpp false positive (rdar://163760990).
-    SUPPRESS_UNCOUNTED_ARG JSValueRef thenableObject = JSObjectGetProperty(context, valueObject, thenableString.get(), nullptr);
+    JSValueRef thenableObject = JSObjectGetProperty(context, valueObject, thenableString.get(), nullptr);
 
     return isFunction(context, thenableObject);
 }
@@ -617,8 +703,7 @@ Vector<Protected<JSValueRef>> toVector<Protected<JSValueRef>>(JSContextRef conte
         return { };
 
     JSObjectRef object = JSValueToObject(context, value, nullptr);
-    // This is a safer cpp false positive (rdar://163760990).
-    SUPPRESS_UNCOUNTED_ARG int32_t length = JSValueToInt32(context, JSObjectGetProperty(context, object, toJSString("length"_s).get(), nullptr), nullptr);
+    int32_t length = JSValueToInt32(context, JSObjectGetProperty(context, object, toJSString("length"_s).get(), nullptr), nullptr);
     Vector<Protected<JSValueRef>> result;
 
     if (length >= 0) {
@@ -642,8 +727,7 @@ static RefPtr<JSON::Value> toJSONArray(JSContextRef context, JSValueRef value)
     if (!object)
         return nullptr;
 
-    // This is a safer cpp false positive (rdar://163760990).
-    SUPPRESS_UNCOUNTED_ARG size_t length = JSValueToInt32(context, JSObjectGetProperty(context, object, toJSString("length"_s).get(), nullptr), nullptr);
+    size_t length = JSValueToInt32(context, JSObjectGetProperty(context, object, toJSString("length"_s).get(), nullptr), nullptr);
     Ref result = JSON::Array::create();
 
     for (size_t i = 0; i < length; ++i) {
@@ -655,7 +739,7 @@ static RefPtr<JSON::Value> toJSONArray(JSContextRef context, JSValueRef value)
     return result;
 }
 
-RefPtr<JSON::Value> fromJSValue(JSContextRef context, JSValueRef value)
+RefPtr<JSON::Value> fromJSValue(JSContextRef context, JSValueRef value, NullValuePolicy nullPolicy, ValuePolicy valuePolicy)
 {
     switch (JSValueGetType(context, value)) {
     case kJSTypeBoolean:
@@ -667,7 +751,7 @@ RefPtr<JSON::Value> fromJSValue(JSContextRef context, JSValueRef value)
     case kJSTypeObject:
         if (JSValueIsArray(context, value))
             return toJSONArray(context, value);
-        return toJSONValue(context, value);
+        return toJSONValue(context, value, nullPolicy, valuePolicy);
     case kJSTypeNull:
         return JSON::Value::null();
     case kJSTypeUndefined:
@@ -698,12 +782,11 @@ RefPtr<JSON::Value> toJSONValue(JSContextRef context, JSValueRef value, NullValu
     Ref<JSON::Object> result = JSON::Object::create();
 
     for (size_t i = 0; i < propertyNameCount; ++i) {
-        JSRetainPtr propertyName = JSPropertyNameArrayGetNameAtIndex(propertyNames, i);
+        RefPtr propertyName = JSPropertyNameArrayGetNameAtIndex(propertyNames, i);
         if (!propertyName)
             continue;
 
-        // This is a safer cpp false positive (rdar://163760990).
-        SUPPRESS_UNCOUNTED_ARG JSValueRef item = JSObjectGetProperty(context, object, propertyName.get(), 0);
+        JSValueRef item = JSObjectGetProperty(context, object, propertyName.get(), 0);
 
         // Chrome does not include null values in dictionaries for web extensions.
         if (nullPolicy == NullValuePolicy::NotAllowed && JSValueIsNull(context, item))

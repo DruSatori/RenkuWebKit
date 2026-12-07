@@ -110,7 +110,7 @@ void FrameLoader::SubframeLoader::createFrameIfNecessary(HTMLFrameOwnerElement& 
         return;
     if (!canCreateSubFrame())
         return;
-    m_frame->loader().client().createFrame(frameName, ownerElement);
+    protect(m_frame->loader().client())->createFrame(frameName, ownerElement);
     if (!ownerElement.contentFrame())
         return;
 
@@ -284,9 +284,9 @@ LocalFrame* FrameLoader::SubframeLoader::loadOrRedirectSubframe(HTMLFrameOwnerEl
                 page->willChangeLocationInCompletelyLoadedSubframe();
         }
 
-        protect(frame->navigationScheduler())->scheduleLocationChange(initiatingDocument, protect(initiatingDocument->securityOrigin()), upgradedRequestURL, m_frame->loader().outgoingReferrer(), lockHistory, lockBackForwardList, NavigationHistoryBehavior::Auto, WTF::move(stopDelayingLoadEvent));
+        protect(frame->navigationScheduler())->scheduleLocationChange(initiatingDocument, protect(initiatingDocument->securityOrigin()), upgradedRequestURL, protect(m_frame->loader())->outgoingReferrer(), lockHistory, lockBackForwardList, NavigationHistoryBehavior::Auto, ReplaceIfNotCompletelyLoaded::No, WTF::move(stopDelayingLoadEvent));
     } else
-        frame = loadSubframe(ownerElement, upgradedRequestURL, frameName, m_frame->loader().outgoingReferrerURL());
+        frame = loadSubframe(ownerElement, upgradedRequestURL, frameName, protect(m_frame->loader())->outgoingReferrerURL());
 
     if (!frame)
         return nullptr;
@@ -313,9 +313,6 @@ RefPtr<LocalFrame> FrameLoader::SubframeLoader::loadSubframe(HTMLFrameOwnerEleme
     if (!SubframeLoadingDisabler::canLoadFrame(ownerElement))
         return nullptr;
 
-    if (!frame->page() || frame->page()->subframeCount() >= Page::maxNumberOfFrames)
-        return nullptr;
-
     if (!canCreateSubFrame())
         return nullptr;
 
@@ -328,9 +325,7 @@ RefPtr<LocalFrame> FrameLoader::SubframeLoader::loadSubframe(HTMLFrameOwnerEleme
         document->decrementLoadEventDelayCount();
         return nullptr;
     }
-    ReferrerPolicy policy = ownerElement.referrerPolicy();
-    if (policy == ReferrerPolicy::EmptyString)
-        policy = document->referrerPolicy();
+    auto policy = resolveEmptyReferrerPolicy(ownerElement.referrerPolicy(), document->referrerPolicy());
     // For any new (about:blank) browsing context, step 16 of
     // https://html.spec.whatwg.org/#creating-a-new-browsing-context requires
     // setting the referrer to "the serialization of creator's URL" — that is,
@@ -350,7 +345,7 @@ RefPtr<LocalFrame> FrameLoader::SubframeLoader::loadSubframe(HTMLFrameOwnerEleme
     if ((url.isAboutBlank() || url.isAboutSrcDoc()) && userContentProvider) {
         userContentProvider->userContentExtensionBackend().forEach([&] (const String& identifier, ContentExtensions::ContentExtension& extension) {
             if (RefPtr styleSheetContents = extension.globalDisplayNoneStyleSheet())
-                protect(subFrame->document())->extensionStyleSheets().maybeAddContentExtensionSheet(identifier, *styleSheetContents);
+                protect(protect(subFrame->document())->extensionStyleSheets())->maybeAddContentExtensionSheet(identifier, *styleSheetContents);
         });
     }
 #endif
@@ -358,7 +353,7 @@ RefPtr<LocalFrame> FrameLoader::SubframeLoader::loadSubframe(HTMLFrameOwnerEleme
     document->decrementLoadEventDelayCount();
 
     // The frame's onload handler may have removed it from the document.
-    if (!subFrame || !subFrame->tree().parent()) {
+    if (!subFrame->tree().parent()) {
         frame->loader().checkCallImplicitClose();
         return nullptr;
     }
@@ -428,7 +423,7 @@ bool FrameLoader::SubframeLoader::loadPlugin(HTMLPlugInElement& pluginElement, c
     if (document->ownerElement() && document->settings().useImageDocumentForSubframePDF())
         loadManually = false;
 
-    auto widget = m_frame->loader().client().createPlugin(pluginElement, url, paramNames, paramValues, mimeType, loadManually);
+    auto widget = protect(m_frame->loader().client())->createPlugin(pluginElement, url, paramNames, paramValues, mimeType, loadManually);
 
     // The call to createPlugin *may* cause this renderer to disappear from underneath.
     if (!renderer)

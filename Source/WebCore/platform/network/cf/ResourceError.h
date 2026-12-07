@@ -85,7 +85,7 @@ private:
 
     void platformLazyInit();
 
-    void NODELETE doPlatformIsolatedCopy(const ResourceError&);
+    NODELETE void doPlatformIsolatedCopy(const ResourceError&);
 
     mutable RetainPtr<NSError> m_platformError;
     bool m_dataIsUpToDate { true };

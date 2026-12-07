@@ -37,7 +37,7 @@
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
-namespace JSC { namespace Yarr {
+namespace JSC::Yarr {
 
 enum class CreateDisjunctionPurpose : uint8_t { NotForNextAlternative, ForNextAlternative };
 
@@ -137,7 +137,7 @@ private:
     };
 
     class NamedCaptureGroups {
-        typedef UncheckedKeyHashSet<String> GroupNameHashSet;
+        typedef HashSet<String> GroupNameHashSet;
 
     public:
         NamedCaptureGroups()
@@ -450,6 +450,7 @@ private:
         bool nestedClassEnd()
         {
             flushCachedCharacterIfNeeded();
+            m_processingEscape = false;
 
             if (m_inverted && m_mayContainStrings)
                 m_errorCode = ErrorCode::NegatedClassSetMayContainStrings;
@@ -548,6 +549,7 @@ private:
         void afterSetOperand()
         {
             flushCachedCharacterIfNeeded();
+            m_processingEscape = false;
             m_state = ClassSetConstructionState::AfterSetOperand;
         }
 
@@ -674,10 +676,9 @@ private:
                 if (!unionOpActive)
                     m_errorCode = ErrorCode::InvalidClassSetOperation;
 
-                if (ch == '-')
+                if (!processingEscape && ch == '-')
                     m_errorCode = ErrorCode::InvalidClassSetOperation;
                 else {
-                    m_delegate.atomCharacterClassAtom(m_character);
                     switchFromDefaultOpToUnionOpIfNeeded();
                     processCharacter();
                 }
@@ -2252,7 +2253,7 @@ private:
     bool m_kIdentityEscapeSeen { false };
     Vector<ParenthesesType, 16> m_parenthesesStack;
     NamedCaptureGroups m_namedCaptureGroups;
-    UncheckedKeyHashSet<String> m_forwardReferenceNames;
+    HashSet<String> m_forwardReferenceNames;
 
     static constexpr unsigned maxPatternSize = 1024 * 1024; // Derived by empirical testing of compile time in PCRE and WREC.
     static constexpr unsigned maxCapturesCount = (1 << 16) / 2; // Derived from V8's configuration.
@@ -2317,6 +2318,6 @@ ErrorCode parse(Delegate& delegate, const StringView pattern, CompileMode compil
     return Parser<Delegate, char16_t>(delegate, pattern.span16(), compileMode, backReferenceLimit, isNamedForwardReferenceAllowed, allowRegExpBufferBoundaries).parse();
 }
 
-} } // namespace JSC::Yarr
+} // namespace JSC::Yarr
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END

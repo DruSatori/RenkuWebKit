@@ -24,8 +24,11 @@
  */
 
 #include "config.h"
+#include "Logging.h"
 #include <wtf/FileSystem.h>
 #include <wtf/SoftLinking.h>
+#include <wtf/cocoa/RuntimeApplicationChecksCocoa.h>
+#include <wtf/posix/POSIXExtras.h>
 
 namespace WebKit {
 
@@ -46,12 +49,14 @@ void* WebKitSwiftLibrary(bool isOptional)
                 return library;
             auto webkitFrameworkDirectory = WTF::FileSystemImpl::parentPath(dliPath);
             auto dylibPath = WTF::FileSystemImpl::pathByAppendingComponent(webkitFrameworkDirectory, "Frameworks/libWebKitSwift.dylib"_s);
-            if ((library = dlopen(dylibPath.utf8().data(), RTLD_NOW)))
+            if ((library = posixDlopen(makeUTF8CString(dylibPath), RTLD_NOW)))
                 return library;
         }
 
         if (!isOptional)
             RELEASE_ASSERT_WITH_MESSAGE(library, "%s", dlerror());
+        else
+            RELEASE_LOG_ERROR(Process, "Failed to load libWebKitSwift.dylib: %s", dlerror());
         return library;
     }();
     return library;
@@ -74,18 +79,32 @@ SOFT_LINK_CLASS_FOR_SOURCE_OPTIONAL(WebKit, WebKitSwift, WKSLinearMediaSpatialVi
 SOFT_LINK_CLASS_FOR_SOURCE_OPTIONAL(WebKit, WebKitSwift, WKStageModeInteractionDriver)
 #endif
 SOFT_LINK_CLASS_FOR_SOURCE_OPTIONAL(WebKit, WebKitSwift, CredentialUpdaterShim)
+#if ENABLE(PHONE_NUMBER_POSSESSION)
+SOFT_LINK_CLASS_FOR_SOURCE_OPTIONAL(WebKit, WebKitSwift, WKPhoneNumberPossessionPlatformManager)
+#endif
 SOFT_LINK_CLASS_FOR_SOURCE_OPTIONAL(WebKit, WebKitSwift, WKMarketplaceKit)
-SOFT_LINK_CLASS_FOR_SOURCE_OPTIONAL(WebKit, WebKitSwift, WKIdentityDocumentRawRequestValidator);
+SOFT_LINK_CLASS_FOR_SOURCE_WITH_IS_OPTIONAL(WebKit, WebKitSwift, WKIdentityDocumentRawRequestValidator, isInBaseSystem());
 SOFT_LINK_CLASS_FOR_SOURCE_OPTIONAL(WebKit, WebKitSwift, WKISO18013Request);
 SOFT_LINK_CLASS_FOR_SOURCE_OPTIONAL(WebKit, WebKitSwift, WKIdentityDocumentPresentmentRawRequest);
 SOFT_LINK_CLASS_FOR_SOURCE_OPTIONAL(WebKit, WebKitSwift, WKIdentityDocumentPresentmentMobileDocumentElementInfo);
 SOFT_LINK_CLASS_FOR_SOURCE_OPTIONAL(WebKit, WebKitSwift, WKIdentityDocumentPresentmentMobileDocumentPresentmentRequest);
-SOFT_LINK_CLASS_FOR_SOURCE_OPTIONAL(WebKit, WebKitSwift, WKIdentityDocumentPresentmentController);
+SOFT_LINK_CLASS_FOR_SOURCE_WITH_IS_OPTIONAL(WebKit, WebKitSwift, WKIdentityDocumentPresentmentController, isInBaseSystem());
 SOFT_LINK_CLASS_FOR_SOURCE_OPTIONAL(WebKit, WebKitSwift, WKIdentityDocumentPresentmentMobileDocumentIndividualDocumentRequest);
 SOFT_LINK_CLASS_FOR_SOURCE_OPTIONAL(WebKit, WebKitSwift, WKIdentityDocumentPresentmentMobileDocumentRequest);
+SOFT_LINK_CLASS_FOR_SOURCE_OPTIONAL(WebKit, WebKitSwift, WKIdentityDocumentPresentmentOpenID4VPClaimPathComponent);
+SOFT_LINK_CLASS_FOR_SOURCE_OPTIONAL(WebKit, WebKitSwift, WKIdentityDocumentPresentmentOpenID4VPClaimValue);
+SOFT_LINK_CLASS_FOR_SOURCE_OPTIONAL(WebKit, WebKitSwift, WKIdentityDocumentPresentmentOpenID4VPClaimsQuery);
+SOFT_LINK_CLASS_FOR_SOURCE_OPTIONAL(WebKit, WebKitSwift, WKIdentityDocumentPresentmentOpenID4VPCredentialQuery);
+SOFT_LINK_CLASS_FOR_SOURCE_OPTIONAL(WebKit, WebKitSwift, WKIdentityDocumentPresentmentOpenID4VPCredentialSetQuery);
+SOFT_LINK_CLASS_FOR_SOURCE_OPTIONAL(WebKit, WebKitSwift, WKIdentityDocumentPresentmentOpenID4VPRequest);
+SOFT_LINK_CLASS_FOR_SOURCE_OPTIONAL(WebKit, WebKitSwift, WKIdentityDocumentPresentmentOpenID4VPTrustedAuthoritiesQuery);
+SOFT_LINK_CLASS_FOR_SOURCE_OPTIONAL(WebKit, WebKitSwift, WKIdentityDocumentPresentmentOpenID4VPVerifierIdentity);
 SOFT_LINK_CLASS_FOR_SOURCE_OPTIONAL(WebKit, WebKitSwift, WKIdentityDocumentPresentmentRequest);
 SOFT_LINK_CLASS_FOR_SOURCE_OPTIONAL(WebKit, WebKitSwift, WKIdentityDocumentPresentmentRequestAuthenticationCertificate);
 SOFT_LINK_CLASS_FOR_SOURCE_OPTIONAL(WebKit, WebKitSwift, WKTextAnimationManager)
+#if ENABLE(WEBXR) && (PLATFORM(MAC) || PLATFORM(VISION))
+SOFT_LINK_CLASS_FOR_SOURCE_OPTIONAL(WebKit, WebKitSwift, WKWebXRImmersiveSpaceHost)
+#endif
 
 // Model API - Main Classes
 SOFT_LINK_CLASS_FOR_SOURCE_OPTIONAL(WebKit, WebKitSwift, WKBridgeUSDConfiguration)

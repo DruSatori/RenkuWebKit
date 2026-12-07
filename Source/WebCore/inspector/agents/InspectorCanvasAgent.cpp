@@ -69,12 +69,12 @@
 #include "WebGLVertexArrayObject.h"
 #include <JavaScriptCore/ArrayBuffer.h>
 #include <JavaScriptCore/ArrayBufferView.h>
-#include <JavaScriptCore/IdentifiersFactory.h>
 #include <JavaScriptCore/InjectedScript.h>
 #include <JavaScriptCore/InjectedScriptManager.h>
 #include <JavaScriptCore/InspectorProtocolObjects.h>
 #include <JavaScriptCore/JSCInlines.h>
 #include <JavaScriptCore/TypedArrays.h>
+#include <wtf/CurrentThread.h>
 #include <wtf/HashMap.h>
 #include <wtf/HashSet.h>
 #include <wtf/Lock.h>
@@ -148,10 +148,12 @@ void InspectorCanvasAgent::internalEnable()
 
     Ref { m_instrumentingAgents.get() }->setEnabledCanvasAgent(this);
 
+    auto currentThreadUID = currentThreadID();
+
     {
         Locker locker { CanvasRenderingContext::instancesLock() };
         for (SUPPRESS_UNCOUNTED_ARG auto* context : CanvasRenderingContext::instances()) {
-            if (!context->isContextThread())
+            if (context->owningThreadUID() != currentThreadUID)
                 continue;
             if (!is<CanvasRenderingContext2D>(context)
                 && !is<ImageBitmapRenderingContext>(context)
@@ -165,7 +167,7 @@ void InspectorCanvasAgent::internalEnable()
             )
                 continue;
 
-            if (matchesCurrentContext(context->canvasBase().scriptExecutionContext()))
+            if (matchesCurrentContext(protect(protect(context->canvasBase())->scriptExecutionContext())))
                 bindCanvas(*context, false);
         }
     }
@@ -174,7 +176,7 @@ void InspectorCanvasAgent::internalEnable()
     {
         Locker locker { GPUDevice::instancesLock() };
         for (SUPPRESS_UNCOUNTED_ARG auto* device : GPUDevice::instances()) {
-            if (!device->isContextThread())
+            if (device->owningThreadUID() != currentThreadUID)
                 continue;
             RefPtr scriptExecutionContext = device->scriptExecutionContext();
             if (!scriptExecutionContext)
@@ -185,18 +187,19 @@ void InspectorCanvasAgent::internalEnable()
     }
     for (auto& device : devices) {
         if (device)
-            bindCanvas(*device, false);
+            bindCanvas(protect(*device), false);
     }
 
 #if ENABLE(WEBGL)
     {
         Locker locker { WebGLProgram::instancesLock() };
         for (SUPPRESS_UNCOUNTED_ARG auto& [program, contextWebGLBase] : WebGLProgram::instances()) {
-            if (!contextWebGLBase || !contextWebGLBase->isContextThread())
+            if (!contextWebGLBase || contextWebGLBase->owningThreadUID() != currentThreadUID)
                 continue;
 
-            if (matchesCurrentContext(contextWebGLBase->canvasBase().scriptExecutionContext()))
-                didCreateWebGLProgram(protect(*contextWebGLBase), protect(*program));
+            RefPtr context = contextWebGLBase;
+            if (matchesCurrentContext(protect(protect(context->canvasBase())->scriptExecutionContext())))
+                didCreateWebGLProgram(*context, protect(*program));
         }
     }
 #endif
@@ -205,7 +208,7 @@ void InspectorCanvasAgent::internalEnable()
     {
         Locker locker { GPUComputePipeline::instancesLock() };
         for (SUPPRESS_UNCOUNTED_ARG auto& [pipeline, device] : GPUComputePipeline::instances()) {
-            if (!device || !device->isContextThread())
+            if (!device || device->owningThreadUID() != currentThreadUID)
                 continue;
             RefPtr scriptExecutionContext = device->scriptExecutionContext();
             if (!scriptExecutionContext)
@@ -216,14 +219,14 @@ void InspectorCanvasAgent::internalEnable()
     }
     for (auto& [pipeline, device] : computePipelines) {
         if (pipeline && device)
-            didCreateWebGPUComputePipeline(*device, *pipeline);
+            didCreateWebGPUComputePipeline(protect(*device), protect(*pipeline));
     }
 
     Vector<std::pair<WeakPtr<GPURenderPipeline>, WeakPtr<GPUDevice, WeakPtrImplWithEventTargetData>>> renderPipelines;
     {
         Locker locker { GPURenderPipeline::instancesLock() };
         for (SUPPRESS_UNCOUNTED_ARG auto& [pipeline, device] : GPURenderPipeline::instances()) {
-            if (!device || !device->isContextThread())
+            if (!device || device->owningThreadUID() != currentThreadUID)
                 continue;
             RefPtr scriptExecutionContext = device->scriptExecutionContext();
             if (!scriptExecutionContext)
@@ -234,7 +237,7 @@ void InspectorCanvasAgent::internalEnable()
     }
     for (auto& [pipeline, device] : renderPipelines) {
         if (pipeline && device)
-            didCreateWebGPURenderPipeline(*device, *pipeline);
+            didCreateWebGPURenderPipeline(protect(*device), protect(*pipeline));
     }
 }
 
@@ -424,8 +427,8 @@ void InspectorCanvasAgent::didCreateCanvasRenderingContext(CanvasRenderingContex
 void InspectorCanvasAgent::didChangeCanvasSize(CanvasRenderingContext& context)
 {
     RefPtr<InspectorCanvas> inspectorCanvas;
-    if (WeakPtr gpuCanvasContext = dynamicDowncast<GPUCanvasContext>(context)) {
-        WeakPtr device = gpuCanvasContext->device();
+    if (RefPtr gpuCanvasContext = dynamicDowncast<GPUCanvasContext>(context)) {
+        RefPtr device = gpuCanvasContext->device();
         if (!device)
             return;
         inspectorCanvas = findInspectorCanvas(*device);
@@ -442,8 +445,8 @@ void InspectorCanvasAgent::didChangeCanvasSize(CanvasRenderingContext& context)
 void InspectorCanvasAgent::didChangeCanvasMemory(const CanvasRenderingContext& context)
 {
     RefPtr<InspectorCanvas> inspectorCanvas;
-    if (WeakPtr gpuCanvasContext = dynamicDowncast<GPUCanvasContext>(context)) {
-        WeakPtr device = gpuCanvasContext->device();
+    if (RefPtr gpuCanvasContext = dynamicDowncast<GPUCanvasContext>(context)) {
+        RefPtr device = gpuCanvasContext->device();
         if (!device)
             return;
         inspectorCanvas = findInspectorCanvas(*device);
@@ -455,6 +458,30 @@ void InspectorCanvasAgent::didChangeCanvasMemory(const CanvasRenderingContext& c
         return;
 
     m_frontendDispatcher->canvasMemoryChanged(inspectorCanvas->identifier(), inspectorCanvas->memoryCost());
+}
+
+void InspectorCanvasAgent::didChangeCSSCanvasClientNodes(CanvasBase& canvasBase)
+{
+    RefPtr context = canvasBase.renderingContext();
+    if (!context) {
+        ASSERT_NOT_REACHED();
+        return;
+    }
+
+    RefPtr<InspectorCanvas> inspectorCanvas;
+    if (RefPtr gpuCanvasContext = dynamicDowncast<GPUCanvasContext>(*context)) {
+        RefPtr device = gpuCanvasContext->device();
+        if (!device)
+            return;
+        inspectorCanvas = findInspectorCanvas(*device);
+    } else
+        inspectorCanvas = findInspectorCanvas(*context);
+
+    ASSERT(inspectorCanvas);
+    if (!inspectorCanvas)
+        return;
+
+    dispatchCSSCanvasClientNodesChanged(*inspectorCanvas);
 }
 
 void InspectorCanvasAgent::canvasContentsWillChange(CanvasBase& canvasBase, const FloatRect&)
@@ -561,14 +588,13 @@ void InspectorCanvasAgent::consoleStartRecordingCanvas(InspectorCanvas& inspecto
 {
     RecordingOptions recordingOptions;
     if (options) {
-        JSC::VM& vm = exec.vm();
-        if (JSC::JSValue optionSingleFrame = options->get(&exec, JSC::Identifier::fromString(vm, "singleFrame"_s)); !optionSingleFrame.isUndefined())
+        if (JSC::JSValue optionSingleFrame = options->get(&exec, JSC::Identifiers::singleFrameAtom()); !optionSingleFrame.isUndefined())
             recordingOptions.frameCount = optionSingleFrame.toBoolean(&exec) ? 1 : 0;
-        if (JSC::JSValue optionFrameCount = options->get(&exec, JSC::Identifier::fromString(vm, "frameCount"_s)); !optionFrameCount.isUndefined())
+        if (JSC::JSValue optionFrameCount = options->get(&exec, JSC::Identifiers::frameCountAtom()); !optionFrameCount.isUndefined())
             recordingOptions.frameCount = optionFrameCount.toNumber(&exec);
-        if (JSC::JSValue optionMemoryLimit = options->get(&exec, JSC::Identifier::fromString(vm, "memoryLimit"_s)); !optionMemoryLimit.isUndefined())
+        if (JSC::JSValue optionMemoryLimit = options->get(&exec, JSC::Identifiers::memoryLimitAtom()); !optionMemoryLimit.isUndefined())
             recordingOptions.memoryLimit = optionMemoryLimit.toNumber(&exec);
-        if (JSC::JSValue optionName = options->get(&exec, JSC::Identifier::fromString(vm, "name"_s)); !optionName.isUndefined())
+        if (JSC::JSValue optionName = options->get(&exec, JSC::Identifiers::nameAtom()); !optionName.isUndefined())
             recordingOptions.name = optionName.toWTFString(&exec);
     }
     startRecording(inspectorCanvas, Inspector::Protocol::Recording::Initiator::Console, WTF::move(recordingOptions));
@@ -665,6 +691,15 @@ void InspectorCanvasAgent::willDestroyWebGPUDevice(GPUDevice& device)
     unbindCanvas(*inspectorCanvas);
 }
 
+void InspectorCanvasAgent::didChangeWebGPUDeviceLabel(GPUDevice& device)
+{
+    RefPtr inspectorCanvas = findInspectorCanvas(device);
+    if (!inspectorCanvas)
+        return;
+
+    m_frontendDispatcher->canvasNameChanged(inspectorCanvas->identifier(), device.label());
+}
+
 void InspectorCanvasAgent::didChangeGPUDeviceClientNodes(GPUDevice& device)
 {
     RefPtr inspectorCanvas = findInspectorCanvas(device);
@@ -705,6 +740,15 @@ void InspectorCanvasAgent::willDestroyWebGPUComputePipeline(GPUComputePipeline& 
     unbindProgram(*inspectorProgram);
 }
 
+void InspectorCanvasAgent::didChangeWebGPUComputePipelineLabel(GPUComputePipeline& pipeline)
+{
+    RefPtr inspectorProgram = findInspectorProgram(pipeline);
+    if (!inspectorProgram)
+        return;
+
+    m_frontendDispatcher->programNameChanged(inspectorProgram->identifier(), pipeline.label());
+}
+
 void InspectorCanvasAgent::didCreateWebGPURenderPipeline(GPUDevice& device, GPURenderPipeline& pipeline)
 {
     auto inspectorCanvas = findInspectorCanvas(device);
@@ -725,6 +769,15 @@ void InspectorCanvasAgent::willDestroyWebGPURenderPipeline(GPURenderPipeline& pi
         return;
 
     unbindProgram(*inspectorProgram);
+}
+
+void InspectorCanvasAgent::didChangeWebGPURenderPipelineLabel(GPURenderPipeline& pipeline)
+{
+    RefPtr inspectorProgram = findInspectorProgram(pipeline);
+    if (!inspectorProgram)
+        return;
+
+    m_frontendDispatcher->programNameChanged(inspectorProgram->identifier(), pipeline.label());
 }
 
 bool InspectorCanvasAgent::isWebGPURenderPipelineDisabled(GPURenderPipeline& pipeline)
@@ -752,6 +805,8 @@ void InspectorCanvasAgent::recordAction(CanvasRenderingContext& canvasRenderingC
 
     auto inspectorCanvas = findInspectorCanvas(canvasRenderingContext);
     ASSERT(inspectorCanvas);
+    if (!inspectorCanvas)
+        return;
 
     scheduleRecordingCanvasFrame(*inspectorCanvas);
     inspectorCanvas->recordAction(WTF::move(name), WTF::move(arguments));
@@ -766,6 +821,8 @@ void InspectorCanvasAgent::recordAction(CanvasRenderingContext& canvasRenderingC
 
     RefPtr inspectorCanvas = findInspectorCanvas(canvasRenderingContext);
     ASSERT(inspectorCanvas);
+    if (!inspectorCanvas)
+        return;
 
     scheduleRecordingCanvasFrame(*inspectorCanvas);
     inspectorCanvas->recordAction(WTF::move(name), WTF::move(receiver), WTF::move(arguments));
@@ -841,7 +898,7 @@ void InspectorCanvasAgent::scheduleRecordingCanvasFrame(InspectorCanvas& inspect
     // Only enqueue one microtask for all actively recording canvases.
     if (m_recordingCanvasIdentifiers.isEmpty()) {
         if (RefPtr scriptExecutionContext = inspectorCanvas.scriptExecutionContext()) {
-            scriptExecutionContext->eventLoop().queueMicrotask(scriptExecutionContext->vm(), [weakThis = WeakPtr { *this }] {
+            protect(scriptExecutionContext->eventLoop())->queueMicrotask(scriptExecutionContext->vm(), [weakThis = WeakPtr { *this }] {
                 if (!weakThis)
                     return;
 
@@ -926,7 +983,7 @@ void InspectorCanvasAgent::reset()
         inspectorCanvas->setHasActiveInspectorCanvasCallTracer(false);
 
         if (RefPtr context = inspectorCanvas->canvasContext())
-            context->canvasBase().removeObserver(*this);
+            protect(context->canvasBase())->removeObserver(*this);
     }
 
     m_identifierToInspectorCanvas.clear();
@@ -942,12 +999,12 @@ void InspectorCanvasAgent::reset()
     m_recordingCanvasIdentifiers.clear();
 }
 
-InspectorCanvas& InspectorCanvasAgent::bindCanvas(CanvasRenderingContext& context, bool captureBacktrace)
+Ref<InspectorCanvas> InspectorCanvasAgent::bindCanvas(CanvasRenderingContext& context, bool captureBacktrace)
 {
     auto inspectorCanvas = InspectorCanvas::create(context);
     m_identifierToInspectorCanvas.set(inspectorCanvas->identifier(), inspectorCanvas.copyRef());
 
-    context.canvasBase().addObserver(*this);
+    protect(context.canvasBase())->addObserver(*this);
 
     m_frontendDispatcher->canvasAdded(buildObjectForCanvas(inspectorCanvas, captureBacktrace));
 
@@ -963,17 +1020,17 @@ InspectorCanvas& InspectorCanvasAgent::bindCanvas(CanvasRenderingContext& contex
     }
 #endif
 
-    return inspectorCanvas.unsafeGet();
+    return inspectorCanvas;
 }
 
-InspectorCanvas& InspectorCanvasAgent::bindCanvas(GPUDevice& device, bool captureBacktrace)
+Ref<InspectorCanvas> InspectorCanvasAgent::bindCanvas(GPUDevice& device, bool captureBacktrace)
 {
     auto inspectorCanvas = InspectorCanvas::create(device);
     m_identifierToInspectorCanvas.set(inspectorCanvas->identifier(), inspectorCanvas.copyRef());
 
     m_frontendDispatcher->canvasAdded(buildObjectForCanvas(inspectorCanvas, captureBacktrace));
 
-    return inspectorCanvas.unsafeGet();
+    return inspectorCanvas;
 }
 
 Ref<Inspector::Protocol::Canvas::Canvas> InspectorCanvasAgent::buildObjectForCanvas(InspectorCanvas& inspectorCanvas, bool captureBacktrace)
@@ -997,13 +1054,37 @@ void InspectorCanvasAgent::dispatchCanvasSizeChanged(InspectorCanvas& inspectorC
     m_frontendDispatcher->canvasSizeChanged(inspectorCanvas.identifier(), WTF::move(sizesPayload));
 }
 
+void InspectorCanvasAgent::dispatchNodesChanged(InspectorCanvas& inspectorCanvas)
+{
+    if (!m_pendingNodesChange.add(inspectorCanvas).isNewEntry)
+        return;
+
+    m_frontendDispatcher->nodesChanged(inspectorCanvas.identifier());
+}
+
+void InspectorCanvasAgent::dispatchCSSCanvasClientNodesChanged(InspectorCanvas& inspectorCanvas)
+{
+    if (!m_pendingCSSCanvasClientNodesChange.add(inspectorCanvas).isNewEntry)
+        return;
+
+    m_frontendDispatcher->cssCanvasClientNodesChanged(inspectorCanvas.identifier());
+}
+
+void InspectorCanvasAgent::dispatchCSSCanvasNamesChanged(InspectorCanvas& inspectorCanvas)
+{
+    Ref cssCanvasNames = JSON::ArrayOf<String>::create();
+    for (auto& cssCanvasName : inspectorCanvas.cssCanvasNames())
+        cssCanvasNames->addItem(cssCanvasName);
+    m_frontendDispatcher->cssCanvasNamesChanged(inspectorCanvas.identifier(), WTF::move(cssCanvasNames));
+}
+
 void InspectorCanvasAgent::unbindCanvas(InspectorCanvas& inspectorCanvas)
 {
     if (inspectorCanvas.hasActiveInspectorCanvasCallTracer())
         didFinishRecordingCanvasFrame(inspectorCanvas, true);
 
     if (RefPtr context = inspectorCanvas.canvasContext())
-        context->canvasBase().removeObserver(*this);
+        protect(context->canvasBase())->removeObserver(*this);
 
     Vector<InspectorShaderProgram*> programsToRemove;
     for (auto& inspectorProgram : m_identifierToInspectorProgram.values()) {

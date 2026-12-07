@@ -33,14 +33,14 @@ namespace WebCore {
 
 class HashMapStylePropertyMapReadOnly final : public MainThreadStylePropertyMapReadOnly {
 public:
-    static Ref<HashMapStylePropertyMapReadOnly> create(HashMap<AtomString, RefPtr<CSSValue>>&&);
+    NODELETE static Ref<HashMapStylePropertyMapReadOnly> create(HashMap<AtomString, RefPtr<CSSValue>>&&);
     ~HashMapStylePropertyMapReadOnly();
 
     Type type() const final { return Type::HashMap; }
     RefPtr<CSSValue> propertyValue(CSSPropertyID) const final;
-    String NODELETE shorthandPropertySerialization(CSSPropertyID) const final;
-    RefPtr<CSSValue> NODELETE customPropertyValue(const AtomString& property) const final;
-    unsigned NODELETE size() const final;
+    NODELETE String shorthandPropertySerialization(CSSPropertyID) const final;
+    NODELETE RefPtr<CSSValue> customPropertyValue(const AtomString& property) const final;
+    NODELETE unsigned size() const final;
     Vector<StylePropertyMapEntry> entries(ScriptExecutionContext*) const final;
 
 private:

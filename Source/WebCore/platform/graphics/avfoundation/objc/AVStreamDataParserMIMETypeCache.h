@@ -34,11 +34,11 @@
 
 namespace WebCore {
 
-class ContentType;
+class MIMEType;
 
 class WEBCORE_EXPORT AVStreamDataParserMIMETypeCache final : public MIMETypeCache {
 public:
-    static AVStreamDataParserMIMETypeCache& NODELETE singleton();
+    NODELETE static AVStreamDataParserMIMETypeCache& singleton();
 
     bool isAvailable() const final;
     MediaPlayerEnums::SupportsType canDecodeType(const String&) final;
@@ -48,7 +48,7 @@ private:
     friend NeverDestroyed<AVStreamDataParserMIMETypeCache>;
     AVStreamDataParserMIMETypeCache() = default;
 
-    bool canDecodeExtendedType(const ContentType&) final;
+    bool canDecodeExtendedType(const MIMEType&) final;
     void initializeCache(HashSet<String>&) final;
 };
 

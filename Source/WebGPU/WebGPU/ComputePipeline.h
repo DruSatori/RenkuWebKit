@@ -25,34 +25,36 @@
 
 #pragma once
 
+#if !__has_feature(objc_arc)
+#error This header requires ARC. Include it only from files compiled with -fobjc-arc.
+#endif
+
 #import "BindGroupLayout.h"
 #import "Pipeline.h"
 #import "PipelineLayout.h"
 
+#import <WebGPU/WebGPUCpp.h>
 #import <wtf/FastMalloc.h>
 #import <wtf/HashMap.h>
 #import <wtf/HashTraits.h>
 #import <wtf/Ref.h>
-#import <wtf/RefCountedAndCanMakeWeakPtr.h>
 #import <wtf/TZoneMalloc.h>
 #import <wtf/WeakPtr.h>
 
-struct WGPUComputePipelineImpl {
-};
 
-namespace WebGPU {
+namespace WebGPU::Metal {
 
 class BindGroupLayout;
 class Device;
 class PipelineLayout;
 
 // https://gpuweb.github.io/gpuweb/#gpucomputepipeline
-class ComputePipeline : public RefCountedAndCanMakeWeakPtr<ComputePipeline>, public WGPUComputePipelineImpl {
+class ComputePipeline final : public WebGPU::ComputePipeline {
     WTF_MAKE_TZONE_ALLOCATED(ComputePipeline);
 public:
-    static Ref<ComputePipeline> create(id<MTLComputePipelineState> computePipelineState, Ref<PipelineLayout>&& pipelineLayout, MTLSize threadsPerThreadgroup, BufferBindingSizesForPipeline&& minimumBufferSizes, uint64_t uniqueId, Device& device)
+    static Ref<ComputePipeline> create(id<MTLComputePipelineState> computePipelineState, Ref<PipelineLayout>&& pipelineLayout, MTLSize threadsPerThreadgroup, BufferBindingSizesForPipeline&& minimumBufferSizes, uint64_t uniqueId, uint64_t maxLinearIndexingWorkgroups, Device& device)
     {
-        return adoptRef(*new ComputePipeline(computePipelineState, WTF::move(pipelineLayout), threadsPerThreadgroup, WTF::move(minimumBufferSizes), uniqueId, device));
+        return adoptRef(*new ComputePipeline(computePipelineState, WTF::move(pipelineLayout), threadsPerThreadgroup, WTF::move(minimumBufferSizes), uniqueId, maxLinearIndexingWorkgroups, device));
     }
     static Ref<ComputePipeline> createInvalid(Device& device)
     {
@@ -61,10 +63,10 @@ public:
 
     ~ComputePipeline();
 
-    Ref<BindGroupLayout> getBindGroupLayout(uint32_t groupIndex);
-    void NODELETE setLabel(String&&);
+    Ref<WebGPU::BindGroupLayout> getBindGroupLayout(uint32_t groupIndex) final;
+    NODELETE void setLabel(String&&) final;
 
-    bool isValid() const { return m_computePipelineState && m_pipelineLayout->isValid(); }
+    bool isValid() const final { return m_computePipelineState && m_pipelineLayout->isValid(); }
 
     id<MTLComputePipelineState> computePipelineState() const { return m_computePipelineState; }
 
@@ -73,10 +75,18 @@ public:
 
     PipelineLayout& pipelineLayout() const { return m_pipelineLayout; }
 
-    const BufferBindingSizesForBindGroup* NODELETE minimumBufferSizes(uint32_t) const;
+    NODELETE const BufferBindingSizesForBindGroup* minimumBufferSizes(uint32_t) const;
     uint64_t uniqueId() const { return m_uniqueId; }
+    uint64_t maxLinearIndexingWorkgroups() const { return m_maxLinearIndexingWorkgroups; }
+    uint64_t requiredImmediateSlots() const { return m_requiredImmediateSlots; }
+    bool usesImmediates() const { return m_usesImmediates; }
+    void setImmediateInfo(uint64_t requiredImmediateSlots, bool usesImmediates)
+    {
+        m_requiredImmediateSlots = requiredImmediateSlots;
+        m_usesImmediates = usesImmediates;
+    }
 private:
-    ComputePipeline(id<MTLComputePipelineState>, Ref<PipelineLayout>&&, MTLSize, BufferBindingSizesForPipeline&&, uint64_t uniqueId, Device&);
+    ComputePipeline(id<MTLComputePipelineState>, Ref<PipelineLayout>&&, MTLSize, BufferBindingSizesForPipeline&&, uint64_t uniqueId, uint64_t maxLinearIndexingWorkgroups, Device&);
     ComputePipeline(Device&);
 
     const id<MTLComputePipelineState> m_computePipelineState { nil };
@@ -86,6 +96,9 @@ private:
     const Ref<PipelineLayout> m_pipelineLayout;
     const BufferBindingSizesForPipeline m_minimumBufferSizes;
     const uint64_t m_uniqueId { 0 };
+    const uint64_t m_maxLinearIndexingWorkgroups { std::numeric_limits<uint64_t>::max() };
+    uint64_t m_requiredImmediateSlots { 0 };
+    bool m_usesImmediates { false };
 };
 
-} // namespace WebGPU
+} // namespace WebGPU::Metal

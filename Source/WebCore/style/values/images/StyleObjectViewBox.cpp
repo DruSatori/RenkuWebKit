@@ -36,14 +36,13 @@
 #include "StylePrimitiveNumericTypes+Blending.h"
 #include "StylePrimitiveNumericTypes+Serialization.h"
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 // MARK: - Conversion
 
 auto CSSValueConversion<ObjectViewBox>::operator()(BuilderState& state, const CSSValue& value) -> ObjectViewBox
 {
-    if (isValueID(value, CSSValueNone))
+    if (isValueID(value, CSSValueID::None))
         return CSS::Keyword::None { };
 
     // <basic-shape-rect> variants (inset, rect, xywh) all resolve to InsetFunction
@@ -61,7 +60,7 @@ auto CSSValueConversion<ObjectViewBox>::operator()(BuilderState& state, const CS
 Ref<CSSValue> CSSValueCreation<ObjectViewBox>::operator()(CSSValuePool&, const ComputedStyle& style, const ObjectViewBox& value)
 {
     if (value.isNone())
-        return CSSKeywordValue::create(CSSValueNone);
+        return CSSKeywordValue::create(CSSValueID::None);
     return CSSBasicShapeValue::create(toCSS(BasicShape { *value.tryRect() }, style));
 }
 
@@ -96,5 +95,4 @@ auto Blending<ObjectViewBox>::blend(const ObjectViewBox& from, const ObjectViewB
     return { Style::blend(*from.tryRect(), *to.tryRect(), context) };
 }
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

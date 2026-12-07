@@ -12,7 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-
 #![no_std]
 
 #[doc(hidden)]
@@ -42,10 +41,14 @@ macro_rules! bssl_enum {
             fn try_from(value: $repr) -> Result<Self, Self::Error> {
                 $(
                     #[allow(non_upper_case_globals)]
+                    #[allow(clippy::unnecessary_cast)]
+                    #[allow(deprecated)]
                     const $item: $repr = $e;
                 )*
 
                 #[allow(non_upper_case_globals)]
+                #[allow(clippy::unnecessary_cast)]
+                #[allow(deprecated)]
                 match value {
                     $(
                         $item => ::core::result::Result::Ok(Self::$item),

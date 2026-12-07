@@ -29,14 +29,30 @@
 #include "AST.h"
 #include "ASTVisitor.h"
 #include "Constraints.h"
+#include "ContextProviderInlines.h"
 #include "WGSLShaderModule.h"
+#include <wtf/Borrow.h>
 #include <wtf/CheckedArithmetic.h>
 #include <wtf/MathExtras.h>
 #include <wtf/text/MakeString.h>
 
 namespace WGSL {
 
-class AttributeValidator : public AST::Visitor {
+struct BufferOrigin {
+    enum class Kind : uint8_t {
+        FixedSize,
+        OverrideSize,
+        Parameter,
+        UnsizedGlobal,
+    };
+    Kind kind;
+    unsigned value { 0 };
+    AST::Expression* overrideSizeExpr { nullptr };
+    AST::Variable* unsizedGlobalVar { nullptr };
+};
+
+class AttributeValidator : public AST::Visitor, private ContextProvider<std::optional<BufferOrigin>> {
+    using ContextScope = ContextProvider<std::optional<BufferOrigin>>::ContextScope;
 public:
     AttributeValidator(ShaderModule&);
 
@@ -55,6 +71,7 @@ public:
     void visit(AST::Continuing&) override;
     void visit(AST::SwitchStatement&) override;
     void visit(AST::IfStatement&) override;
+    void visit(AST::CallExpression&) override;
 
 private:
     bool parseBuiltin(AST::Function*, std::optional<Builtin>&, AST::Attribute&);
@@ -65,8 +82,12 @@ private:
 
     void validateInterpolation(const SourceSpan&, const std::optional<AST::Interpolation>&, const std::optional<unsigned>&);
     void validateInvariant(const SourceSpan&, const std::optional<Builtin>&, bool);
+    void validateBlendSrc(AST::Structure&);
 
-    void validateAlignment(const SourceSpan&, AddressSpace, const Type*);
+    void validateAlignment(const SourceSpan&, const Type*);
+    bool validateConstBufferViewCheck(std::optional<unsigned> fixedBufferSize, const ShaderModule::BufferViewCheck&);
+    bool propagateParamBufferViewChecks();
+    std::optional<BufferOrigin> resolveBufferOrigin(AST::Expression&) const;
 
     template<typename T>
     void update(const SourceSpan&, std::optional<T>&, const T&);
@@ -75,7 +96,18 @@ private:
     template<typename... Arguments>
     void error(const SourceSpan&, Arguments&&...);
 
+    struct BufferPointerCallEdge {
+        AST::Function* caller { nullptr };
+        AST::Function* callee { nullptr };
+        unsigned calleeParameterIndex { 0 };
+        BufferOrigin origin;
+    };
+
     AST::Function* m_currentFunction { nullptr };
+    Vector<AST::Function*> m_functions;
+    Vector<BufferPointerCallEdge> m_bufferPointerCallEdges;
+    HashMap<String, AST::Variable*> m_globalVarsByName;
+    HashMap<String, AST::Function*> m_functionsByName;
     ShaderModule& m_shaderModule;
     bool m_hasSizeOrAlignmentAttributes { false };
 };
@@ -87,7 +119,19 @@ AttributeValidator::AttributeValidator(ShaderModule& shaderModule)
 
 std::optional<FailedCheck> AttributeValidator::validate()
 {
+    for (auto& declaration : m_shaderModule.declarations()) {
+        if (auto* var = dynamicDowncast<AST::Variable>(declaration))
+            m_globalVarsByName.add(var->name().id(), var);
+        else if (auto* fn = dynamicDowncast<AST::Function>(declaration)) {
+            m_functions.append(fn);
+            m_functionsByName.add(fn->name().id(), fn);
+        }
+    }
+
     AST::Visitor::visit(m_shaderModule);
+
+    if (!hasError())
+        propagateParamBufferViewChecks();
 
     if (!hasError()) [[likely]]
         return std::nullopt;
@@ -196,7 +240,25 @@ void AttributeValidator::visit(AST::Function& function)
     }
 
     m_currentFunction = &function;
-    AST::Visitor::visit(function);
+    {
+        ContextScope functionScope(this);
+        for (unsigned i = 0; i < function.parameters().size(); ++i) {
+            auto& param = function.parameters()[i];
+            std::optional<BufferOrigin> origin;
+            if (const auto* ptr = param.typeName().inferredType() ? std::get_if<Types::Pointer>(param.typeName().inferredType()) : nullptr) {
+                if (const auto* bufType = std::get_if<Types::Buffer>(ptr->element)) {
+                    if (bufType->isCreationFixed())
+                        origin = BufferOrigin { BufferOrigin::Kind::FixedSize, std::get<unsigned>(bufType->size), nullptr, nullptr };
+                    else if (bufType->isOverrideSized())
+                        origin = BufferOrigin { BufferOrigin::Kind::OverrideSize, 0, std::get<AST::Expression*>(bufType->size), nullptr };
+                    else
+                        origin = BufferOrigin { BufferOrigin::Kind::Parameter, i, nullptr, nullptr };
+                }
+            }
+            introduceVariable(param.name(), origin);
+        }
+        AST::Visitor::visit(function);
+    }
     m_currentFunction = nullptr;
 }
 
@@ -245,6 +307,7 @@ void AttributeValidator::visit(AST::Variable& variable)
         case AddressSpace::Uniform:
             return true;
         case AddressSpace::Function:
+        case AddressSpace::Immediate:
         case AddressSpace::Private:
         case AddressSpace::Workgroup:
             return false;
@@ -342,31 +405,34 @@ void AttributeValidator::visit(AST::Variable& variable)
         return;
     }
 
-    if (isResource)
-        validateAlignment(variable.span(), *variable.addressSpace(), variable.storeType());
+    if (isResource || variable.addressSpace() == AddressSpace::Immediate)
+        validateAlignment(variable.span(), variable.storeType());
+    if (hasError()) [[unlikely]]
+        return;
+
+    if (auto* initializer = variable.maybeInitializer()) {
+        AST::Visitor::visit(*initializer);
+        if (hasError()) [[unlikely]]
+            return;
+        if (m_currentFunction) {
+            if (variable.flavor() == AST::VariableFlavor::Let && variable.storeType() && std::holds_alternative<Types::Pointer>(*variable.storeType()))
+                introduceVariable(variable.name(), resolveBufferOrigin(*initializer));
+            else
+                introduceVariable(variable.name(), std::nullopt);
+        }
+    } else if (m_currentFunction)
+        introduceVariable(variable.name(), std::nullopt);
 }
 
-void AttributeValidator::validateAlignment(const SourceSpan& span, AddressSpace addressSpace, const Type* type)
+void AttributeValidator::validateAlignment(const SourceSpan& span, const Type* type)
 {
-    const auto& requiredAlignment = [&](const Type* type) {
-        auto alignment = type->alignment();
-        if (addressSpace == AddressSpace::Uniform && (std::holds_alternative<Types::Array>(*type) || std::holds_alternative<Types::Struct>(*type)))
-            alignment = WTF::roundUpToMultipleOf(16, alignment);
-        return alignment;
-    };
-
     if (auto* arrayType = std::get_if<Types::Array>(type)) {
-        if (arrayType->stride() % requiredAlignment(arrayType->element)) [[unlikely]] {
-            error(span, "array must have a stride multiple of "_s, String::number(requiredAlignment(arrayType->element)), " bytes, but has a stride of "_s, String::number(arrayType->stride()), " bytes"_s);
+        if (arrayType->stride() % arrayType->element->alignment()) [[unlikely]] {
+            error(span, "array must have a stride multiple of "_s, String::number(arrayType->element->alignment()), " bytes, but has a stride of "_s, String::number(arrayType->stride()), " bytes"_s);
             return;
         }
 
-        if (addressSpace == AddressSpace::Uniform && (arrayType->stride() % 16)) [[unlikely]] {
-            error(span, "arrays in the uniform address space must have a stride multiple of 16 bytes, but has a stride of "_s, String::number(arrayType->stride()), " bytes"_s);
-            return;
-        }
-
-        validateAlignment(span, addressSpace, arrayType->element);
+        validateAlignment(span, arrayType->element);
         if (hasError()) [[unlikely]]
             return;
     }
@@ -378,32 +444,27 @@ void AttributeValidator::validateAlignment(const SourceSpan& span, AddressSpace 
             auto& member = structure.members()[i];
             auto* type = member.type().inferredType();
 
-            validateAlignment(member.span(), addressSpace, type);
+            validateAlignment(member.span(), type);
             if (hasError()) [[unlikely]]
                 return;
 
-            if (member.offset() % requiredAlignment(type)) [[unlikely]] {
-                error(member.span(), "offset of struct member "_s, structure.name(), "::"_s, member.name(), " must be a multiple of "_s, String::number(requiredAlignment(type)), " bytes, but its offset is "_s, String::number(member.offset()), " bytes"_s);
+            if (member.offset() % type->alignment()) [[unlikely]] {
+                error(member.span(), "offset of struct member "_s, structure.name(), "::"_s, member.name(), " must be a multiple of "_s, String::number(type->alignment()), " bytes, but its offset is "_s, String::number(member.offset()), " bytes"_s);
                 return;
             }
-
-            if (addressSpace == AddressSpace::Uniform && std::holds_alternative<Types::Struct>(*type) && (i + 1) < memberCount) {
-                auto& nextMember = structure.members()[i + 1];
-                auto spaceBetweenMembers = nextMember.offset() - member.offset();
-                auto minimumNumberOfBytes = WTF::roundUpToMultipleOf(16, type->size());
-                if (spaceBetweenMembers < minimumNumberOfBytes) [[unlikely]] {
-                    error(member.span(), "uniform address space requires that the number of bytes between "_s, structure.name(), "::"_s, member.name(), " and "_s, structure.name(), "::"_s, nextMember.name(), " must be at least "_s, String::number(minimumNumberOfBytes), " bytes, but it is "_s, String::number(spaceBetweenMembers), " bytes"_s);
-                    return;
-                }
-            }
         }
-
     }
 }
 
 void AttributeValidator::visit(AST::Structure& structure)
 {
     AST::Visitor::visit(structure);
+    if (hasError()) [[unlikely]]
+        return;
+
+    validateBlendSrc(structure);
+    if (hasError()) [[unlikely]]
+        return;
 
     structure.m_hasSizeOrAlignmentAttributes = std::exchange(m_hasSizeOrAlignmentAttributes, false);
 
@@ -493,6 +554,28 @@ void AttributeValidator::visit(AST::StructureMember& member)
         if (parseLocation(nullptr, member.m_location, attribute, member.type().inferredType()))
             continue;
 
+        if (auto* blendSrcAttribute = dynamicDowncast<AST::BlendSrcAttribute>(attribute)) {
+            if (!m_shaderModule.enabledExtensions().contains(Extension::DualSourceBlending)) [[unlikely]] {
+                error(attribute.span(), "@blend_src requires the 'dual_source_blending' extension to be enabled"_s);
+                return;
+            }
+
+            auto& constantValue = blendSrcAttribute->blendSrc().constantValue();
+            if (!constantValue) [[unlikely]] {
+                error(attribute.span(), "@blend_src constant value is missing"_s);
+                return;
+            }
+
+            auto blendSrcValue = constantValue->integerValue();
+            if (blendSrcValue < 0 || blendSrcValue > 1) [[unlikely]] {
+                error(attribute.span(), "@blend_src value must be either 0 or 1"_s);
+                return;
+            }
+
+            update(attribute.span(), member.m_blendSrc, static_cast<unsigned>(blendSrcValue));
+            continue;
+        }
+
         if (auto* sizeAttribute = dynamicDowncast<AST::SizeAttribute>(attribute)) {
             m_hasSizeOrAlignmentAttributes = true;
 
@@ -570,6 +653,49 @@ void AttributeValidator::visit(AST::StructureMember& member)
     AST::Visitor::visit(member);
 }
 
+void AttributeValidator::validateBlendSrc(AST::Structure& structure)
+{
+    // If any member of a structure uses @blend_src, the structure must contain exactly two members
+    // with a @location attribute: one with @location(0) @blend_src(0) and another with
+    // @location(0) @blend_src(1), and both must have the same type.
+    AST::StructureMember* blendSrc0 = nullptr;
+    AST::StructureMember* blendSrc1 = nullptr;
+    unsigned locationCount = 0;
+    for (auto& member : structure.members()) {
+        if (member.location())
+            ++locationCount;
+
+        auto blendSrc = member.blendSrc();
+        if (!blendSrc)
+            continue;
+
+        if (!member.location() || *member.location()) [[unlikely]] {
+            error(member.span(), "@blend_src can only be used on a structure member with @location(0)"_s);
+            return;
+        }
+
+        auto*& blendSrcMember = *blendSrc ? blendSrc1 : blendSrc0;
+        if (blendSrcMember) [[unlikely]] {
+            error(member.span(), "@blend_src("_s, *blendSrc, ") appears multiple times in structure '"_s, structure.name(), '\'');
+            return;
+        }
+        blendSrcMember = &member;
+    }
+
+    if (!blendSrc0 && !blendSrc1)
+        return;
+
+    if (!blendSrc0 || !blendSrc1 || locationCount != 2) [[unlikely]] {
+        error(structure.span(), "structure '"_s, structure.name(), "' uses @blend_src, so it must contain exactly two members with @location: @location(0) @blend_src(0) and @location(0) @blend_src(1)"_s);
+        return;
+    }
+
+    if (blendSrc0->type().inferredType() != blendSrc1->type().inferredType()) [[unlikely]] {
+        error(structure.span(), "the members with @blend_src(0) and @blend_src(1) in structure '"_s, structure.name(), "' must have the same type"_s);
+        return;
+    }
+}
+
 void AttributeValidator::visit(AST::CompoundStatement& statement)
 {
     for (auto& attribute : statement.attributes()) {
@@ -580,7 +706,233 @@ void AttributeValidator::visit(AST::CompoundStatement& statement)
         return;
     }
 
+    ContextScope blockScope(this);
     AST::Visitor::visit(statement);
+}
+
+static const Types::Buffer* extractBufferPointerType(AST::Expression& expr)
+{
+    if (auto* unary = dynamicDowncast<AST::UnaryExpression>(expr); unary && unary->operation() == AST::UnaryOperation::AddressOf) {
+        if (auto* ref = std::get_if<Types::Reference>(unary->expression().inferredType())) {
+            if (auto* buf = std::get_if<Types::Buffer>(ref->element))
+                return buf;
+        }
+    }
+    if (auto* ptr = std::get_if<Types::Pointer>(expr.inferredType()))
+        return std::get_if<Types::Buffer>(ptr->element);
+    return nullptr;
+}
+
+std::optional<BufferOrigin> AttributeValidator::resolveBufferOrigin(AST::Expression& expr) const
+{
+    AST::Expression* current = &expr;
+    while (true) {
+        if (auto* identity = dynamicDowncast<AST::IdentityExpression>(*current)) {
+            current = &identity->expression();
+            continue;
+        }
+        if (auto* unary = dynamicDowncast<AST::UnaryExpression>(*current); unary && unary->operation() == AST::UnaryOperation::AddressOf) {
+            AST::Expression* inner = &unary->expression();
+            while (auto* id = dynamicDowncast<AST::IdentityExpression>(*inner))
+                inner = &id->expression();
+            if (auto* deref = dynamicDowncast<AST::UnaryExpression>(*inner); deref && deref->operation() == AST::UnaryOperation::Dereference) {
+                current = &deref->expression();
+                continue;
+            }
+        }
+        break;
+    }
+
+    if (auto* ident = dynamicDowncast<AST::IdentifierExpression>(*current)) {
+        if (const auto* origin = readVariable(ident->identifier()))
+            return *origin;
+    }
+
+    const auto* bufType = extractBufferPointerType(*current);
+    if (!bufType)
+        return std::nullopt;
+
+    if (bufType->isCreationFixed())
+        return BufferOrigin { BufferOrigin::Kind::FixedSize, std::get<unsigned>(bufType->size), nullptr, nullptr };
+    if (bufType->isOverrideSized())
+        return BufferOrigin { BufferOrigin::Kind::OverrideSize, 0, std::get<AST::Expression*>(bufType->size), nullptr };
+
+    if (auto* unary = dynamicDowncast<AST::UnaryExpression>(*current); unary && unary->operation() == AST::UnaryOperation::AddressOf) {
+        AST::Expression* inner = &unary->expression();
+        while (auto* id = dynamicDowncast<AST::IdentityExpression>(*inner))
+            inner = &id->expression();
+        if (auto* ident = dynamicDowncast<AST::IdentifierExpression>(*inner)) {
+            if (auto globalIt = m_globalVarsByName.find(ident->identifier().id()); globalIt != m_globalVarsByName.end())
+                return BufferOrigin { BufferOrigin::Kind::UnsizedGlobal, 0, nullptr, globalIt->value };
+        }
+    }
+
+    return std::nullopt;
+}
+
+bool AttributeValidator::validateConstBufferViewCheck(std::optional<unsigned> fixedBufferSize, const ShaderModule::BufferViewCheck& check)
+{
+    std::optional<uint64_t> bufferSize = fixedBufferSize ? std::optional<uint64_t>(*fixedBufferSize) : std::nullopt;
+    std::optional<int64_t> rawOffset = (check.offsetExpr && check.offsetExpr->constantValue().has_value()) ? std::optional<int64_t>(check.offsetExpr->constantValue()->integerValue()) : std::nullopt;
+    std::optional<int64_t> rawSize = (check.isArrayView && check.sizeExpr && check.sizeExpr->constantValue().has_value()) ? std::optional<int64_t>(check.sizeExpr->constantValue()->integerValue()) : std::nullopt;
+
+    if (auto validationError = ShaderModule::validateBufferViewBounds(check, bufferSize, rawOffset, rawSize)) [[unlikely]] {
+        setError(WTF::move(*validationError));
+        return false;
+    }
+    return true;
+}
+
+bool AttributeValidator::propagateParamBufferViewChecks()
+{
+    if (m_bufferPointerCallEdges.isEmpty())
+        return true;
+
+    using EdgeKey = std::pair<const void*, unsigned>;
+    using ParamCheckKey = std::pair<std::pair<const void*, unsigned>, const void*>;
+    using ResolvedCheckKey = std::pair<std::pair<const void*, uint64_t>, std::pair<const void*, const void*>>;
+
+    Borrow bufferPointerCallEdges = m_bufferPointerCallEdges;
+    HashMap<EdgeKey, Vector<size_t>> incomingEdges;
+    for (size_t i = 0; i < bufferPointerCallEdges->size(); ++i) {
+        const auto& edge = bufferPointerCallEdges[i];
+        incomingEdges.add({ edge.callee, edge.calleeParameterIndex }, Vector<size_t> { }).iterator->value.append(i);
+    }
+
+    struct WorkItem {
+        AST::Function* function;
+        unsigned parameterIndex;
+        ShaderModule::BufferViewCheck check;
+    };
+    Vector<WorkItem> worklist;
+    HashSet<ParamCheckKey> seenParamChecks;
+    HashSet<ResolvedCheckKey> seenResolvedChecks;
+
+    for (AST::Function* fn : borrow(m_functions)) {
+        const auto* checks = m_shaderModule.paramBufferViewChecks(fn);
+        if (!checks)
+            continue;
+        for (const auto& paramCheck : borrow(*checks)) {
+            if (seenParamChecks.add({ { fn, paramCheck.parameterIndex }, paramCheck.check.offsetExpr }).isNewEntry)
+                worklist.append({ fn, paramCheck.parameterIndex, paramCheck.check });
+        }
+    }
+
+    for (size_t cursor = 0; cursor < worklist.size(); ++cursor) {
+        WorkItem item = worklist[cursor];
+        auto edgeIt = incomingEdges.find({ item.function, item.parameterIndex });
+        if (edgeIt == incomingEdges.end())
+            continue;
+        for (size_t edgeIndex : edgeIt->value) {
+            const auto& edge = bufferPointerCallEdges[edgeIndex];
+            switch (edge.origin.kind) {
+            case BufferOrigin::Kind::FixedSize:
+                if (!validateConstBufferViewCheck(edge.origin.value, item.check))
+                    return false;
+                if (seenResolvedChecks.add({ { edge.caller, edge.origin.value + 1ull }, { nullptr, item.check.offsetExpr } }).isNewEntry)
+                    m_shaderModule.addResolvedBufferViewCheck(edge.caller, { edge.origin.value, nullptr, item.check });
+                break;
+            case BufferOrigin::Kind::OverrideSize:
+                if (seenResolvedChecks.add({ { edge.caller, 0 }, { edge.origin.overrideSizeExpr, item.check.offsetExpr } }).isNewEntry)
+                    m_shaderModule.addResolvedBufferViewCheck(edge.caller, { std::nullopt, edge.origin.overrideSizeExpr, item.check });
+                break;
+            case BufferOrigin::Kind::Parameter:
+                if (seenParamChecks.add({ { edge.caller, edge.origin.value }, item.check.offsetExpr }).isNewEntry) {
+                    m_shaderModule.addParamBufferViewCheck(edge.caller, { edge.origin.value, item.check });
+                    worklist.append({ edge.caller, edge.origin.value, item.check });
+                }
+                break;
+            case BufferOrigin::Kind::UnsizedGlobal:
+                m_shaderModule.addUnsizedBufferMinSize(edge.caller, edge.origin.unsizedGlobalVar, item.check.minBytes);
+                break;
+            }
+        }
+    }
+
+    return true;
+}
+
+void AttributeValidator::visit(AST::CallExpression& call)
+{
+    AST::Visitor::visit(call);
+    if (hasError() || !m_currentFunction) [[unlikely]]
+        return;
+
+    if (call.isBufferViewCall()) {
+        auto& elaborated = downcast<AST::ElaboratedTypeExpression>(call.target());
+        bool isArrayView = call.isBufferArrayViewCall();
+        const Type* viewType = elaborated.arguments()[0].inferredType();
+
+        validateAlignment(call.span(), viewType);
+        if (hasError()) [[unlikely]]
+            return;
+
+        unsigned arrayOffset = 0;
+        uint64_t arrayStride = 0;
+        if (isArrayView) {
+            if (auto* arr = std::get_if<Types::Array>(viewType))
+                arrayStride = arr->stride();
+            else {
+                auto& st = std::get<Types::Struct>(*viewType);
+                auto& last = st.structure.members().last();
+                arrayOffset = last.offset();
+                arrayStride = std::get<Types::Array>(*last.type().inferredType()).stride();
+            }
+        }
+
+        ShaderModule::BufferViewCheck check {
+            .minBytes = viewType->minBufferViewSize(),
+            .requiredAlign = viewType->alignment(),
+            .arrayOffset = arrayOffset,
+            .arrayStride = arrayStride,
+            .isArrayView = isArrayView,
+            .offsetExpr = &call.arguments()[1],
+            .sizeExpr = isArrayView ? &call.arguments()[2] : nullptr,
+            .span = call.span(),
+        };
+
+        if (!validateConstBufferViewCheck(std::nullopt, check))
+            return;
+
+        auto origin = resolveBufferOrigin(call.arguments()[0]);
+        RELEASE_ASSERT(origin.has_value());
+        switch (origin->kind) {
+        case BufferOrigin::Kind::FixedSize:
+            if (!validateConstBufferViewCheck(origin->value, check))
+                return;
+            m_shaderModule.addResolvedBufferViewCheck(m_currentFunction, { origin->value, nullptr, check });
+            break;
+        case BufferOrigin::Kind::OverrideSize:
+            m_shaderModule.addResolvedBufferViewCheck(m_currentFunction, { std::nullopt, origin->overrideSizeExpr, check });
+            break;
+        case BufferOrigin::Kind::Parameter:
+            m_shaderModule.addResolvedBufferViewCheck(m_currentFunction, { std::nullopt, nullptr, check });
+            m_shaderModule.addParamBufferViewCheck(m_currentFunction, { origin->value, check });
+            break;
+        case BufferOrigin::Kind::UnsizedGlobal:
+            m_shaderModule.addResolvedBufferViewCheck(m_currentFunction, { std::nullopt, nullptr, check });
+            m_shaderModule.addUnsizedBufferMinSize(m_currentFunction, origin->unsizedGlobalVar, check.minBytes);
+            break;
+        }
+        return;
+    }
+
+    if (auto* identTarget = dynamicDowncast<AST::IdentifierExpression>(call.target())) {
+        if (auto fnIt = m_functionsByName.find(identTarget->identifier().id()); fnIt != m_functionsByName.end()) {
+            AST::Function* callee = fnIt->value;
+            for (unsigned argIndex = 0; argIndex < call.arguments().size(); ++argIndex) {
+                auto origin = resolveBufferOrigin(call.arguments()[argIndex]);
+                if (!origin)
+                    continue;
+                m_bufferPointerCallEdges.append(BufferPointerCallEdge {
+                    .caller = m_currentFunction,
+                    .callee = callee,
+                    .calleeParameterIndex = argIndex,
+                    .origin = *origin,
+                });
+            }
+        }
+    }
 }
 
 void AttributeValidator::visit(AST::ForStatement& statement)
@@ -593,6 +945,7 @@ void AttributeValidator::visit(AST::ForStatement& statement)
         return;
     }
 
+    ContextScope forScope(this);
     AST::Visitor::visit(statement);
 }
 
@@ -627,6 +980,7 @@ void AttributeValidator::visit(AST::LoopStatement& statement)
         return;
     }
 
+    ContextScope loopScope(this);
     AST::Visitor::visit(statement);
 }
 
@@ -640,6 +994,7 @@ void AttributeValidator::visit(AST::Continuing& continuing)
         return;
     }
 
+    ContextScope continuingScope(this);
     AST::Visitor::visit(continuing);
 }
 

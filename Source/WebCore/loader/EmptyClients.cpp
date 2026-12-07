@@ -67,7 +67,6 @@
 #include "LocalFrame.h"
 #include "LocalFrameLoaderClient.h"
 #include "ModalContainerTypes.h"
-#include "NetworkStorageSession.h"
 #include "Page.h"
 #include "PageConfiguration.h"
 #include "PaymentCoordinatorClient.h"
@@ -120,15 +119,15 @@ WTF_MAKE_TZONE_ALLOCATED_IMPL(EmptyCryptoClient);
 class UserMessageHandlerDescriptor;
 
 class EmptyBackForwardClient final : public BackForwardClient {
-    void NODELETE addItem(Ref<HistoryItem>&&) final { }
-    void NODELETE setChildItem(BackForwardFrameItemIdentifier, Ref<HistoryItem>&&) final { }
-    void NODELETE goToItem(HistoryItem&) final { }
-    Vector<Ref<HistoryItem>> NODELETE allItems(FrameIdentifier) { return { }; }
+    NODELETE void addItem(Ref<HistoryItem>&&) final { }
+    NODELETE void setChildItem(BackForwardFrameItemIdentifier, Ref<HistoryItem>&&) final { }
+    NODELETE void goToItem(HistoryItem&) final { }
+    NODELETE Vector<Ref<HistoryItem>> allItems(FrameIdentifier) { return { }; }
     RefPtr<HistoryItem> itemAtIndex(int, FrameIdentifier) final { return nullptr; }
-    unsigned NODELETE backListCount() const final { return 0; }
-    unsigned NODELETE forwardListCount() const final { return 0; }
-    bool NODELETE containsItem(const HistoryItem&) const final { return false; }
-    void NODELETE close() final { }
+    NODELETE unsigned backListCount() const final { return 0; }
+    NODELETE unsigned forwardListCount() const final { return 0; }
+    NODELETE bool containsItem(const HistoryItem&) const final { return false; }
+    NODELETE void close() final { }
 };
 
 #if ENABLE(CONTEXT_MENUS)
@@ -136,15 +135,15 @@ class EmptyBackForwardClient final : public BackForwardClient {
 class EmptyContextMenuClient final : public ContextMenuClient {
     WTF_MAKE_TZONE_ALLOCATED(EmptyContextMenuClient);
 
-    void NODELETE downloadURL(const URL&) final { }
-    void NODELETE searchWithGoogle(const LocalFrame*) final { }
-    void NODELETE lookUpInDictionary(LocalFrame*) final { }
-    bool NODELETE isSpeaking() const final { return false; }
-    void NODELETE speak(const String&) final { }
-    void NODELETE stopSpeaking() final { }
+    NODELETE void downloadURL(const URL&) final { }
+    NODELETE void searchWithGoogle(const LocalFrame*) final { }
+    NODELETE void lookUpInDictionary(LocalFrame*) final { }
+    NODELETE bool isSpeaking() const final { return false; }
+    NODELETE void speak(const String&) final { }
+    NODELETE void stopSpeaking() final { }
 
 #if HAVE(TRANSLATION_UI_SERVICES)
-    void NODELETE handleTranslation(const TranslationContextMenuInfo&) final { }
+    NODELETE void handleTranslation(const TranslationContextMenuInfo&) final { }
 #endif
 
 #if PLATFORM(GTK)
@@ -152,15 +151,15 @@ class EmptyContextMenuClient final : public ContextMenuClient {
 #endif
 
 #if USE(ACCESSIBILITY_CONTEXT_MENUS)
-    void NODELETE showContextMenu() final { }
+    NODELETE void showContextMenu() final { }
 #endif
 
 #if ENABLE(IMAGE_ANALYSIS)
-    bool NODELETE supportsLookUpInImages() final { return false; }
+    NODELETE bool supportsLookUpInImages() final { return false; }
 #endif
 
 #if ENABLE(IMAGE_ANALYSIS)
-    bool NODELETE supportsCopySubject() final { return false; }
+    NODELETE bool supportsCopySubject() final { return false; }
 #endif
 };
 
@@ -175,12 +174,12 @@ public:
         return adoptRef(*new EmptyDisplayRefreshMonitor(displayID));
     }
 
-    void NODELETE displayLinkFired(const DisplayUpdate&) final { }
-    bool NODELETE requestRefreshCallback() final { return false; }
-    void NODELETE stop() final { }
+    NODELETE void displayLinkFired(const DisplayUpdate&) final { }
+    NODELETE bool requestRefreshCallback() final { return false; }
+    NODELETE void stop() final { }
 
-    bool NODELETE startNotificationMechanism() final { return true; }
-    void NODELETE stopNotificationMechanism() final { }
+    NODELETE bool startNotificationMechanism() final { return true; }
+    NODELETE void stopNotificationMechanism() final { }
 
 private:
     explicit EmptyDisplayRefreshMonitor(PlatformDisplayID displayID)
@@ -191,7 +190,7 @@ private:
 
 class EmptyDisplayRefreshMonitorFactory final : public DisplayRefreshMonitorFactory {
 public:
-    static DisplayRefreshMonitorFactory* NODELETE sharedEmptyDisplayRefreshMonitorFactory()
+    NODELETE static DisplayRefreshMonitorFactory* sharedEmptyDisplayRefreshMonitorFactory()
     {
         static NeverDestroyed<EmptyDisplayRefreshMonitorFactory> emptyFactory;
         return &emptyFactory.get();
@@ -206,44 +205,44 @@ private:
 
 class EmptyDatabaseProvider final : public DatabaseProvider {
     struct EmptyIDBConnectionToServerDeletegate final : public IDBClient::IDBConnectionToServerDelegate, public RefCounted<EmptyIDBConnectionToServerDeletegate> {
-        static Ref<EmptyIDBConnectionToServerDeletegate> create() { return adoptRef(*new EmptyIDBConnectionToServerDeletegate); }
+        NODELETE static Ref<EmptyIDBConnectionToServerDeletegate> create() { return adoptRef(*new EmptyIDBConnectionToServerDeletegate); }
 
-        void NODELETE ref() const final { RefCounted::ref(); }
+        NODELETE void ref() const final { RefCounted::ref(); }
         void deref() const final { RefCounted::deref(); }
 
-        std::optional<IDBConnectionIdentifier> NODELETE identifier() const final { return std::nullopt; }
-        void NODELETE deleteDatabase(const IDBOpenRequestData&) final { }
-        void NODELETE openDatabase(const IDBOpenRequestData&) final { }
-        void NODELETE abortTransaction(const IDBResourceIdentifier&) final { }
-        void NODELETE commitTransaction(const IDBResourceIdentifier&, uint64_t) final { }
-        void NODELETE didFinishHandlingVersionChangeTransaction(IDBDatabaseConnectionIdentifier, const IDBResourceIdentifier&) final { }
-        void NODELETE createObjectStore(const IDBRequestData&, const IDBObjectStoreInfo&) final { }
-        void NODELETE deleteObjectStore(const IDBRequestData&, const String&) final { }
-        void NODELETE renameObjectStore(const IDBRequestData&, IDBObjectStoreIdentifier, const String&) final { }
-        void NODELETE clearObjectStore(const IDBRequestData&, IDBObjectStoreIdentifier) final { }
-        void NODELETE createIndex(const IDBRequestData&, const IDBIndexInfo&) final { }
-        void NODELETE deleteIndex(const IDBRequestData&, IDBObjectStoreIdentifier, const String&) final { }
-        void NODELETE renameIndex(const IDBRequestData&, IDBObjectStoreIdentifier, IDBIndexIdentifier, const String&) final { }
-        void NODELETE putOrAdd(const IDBRequestData&, const IDBKeyData&, const IDBValue&, const IndexIDToIndexKeyMap&, const IndexedDB::ObjectStoreOverwriteMode) final { }
-        void NODELETE getRecord(const IDBRequestData&, const IDBGetRecordData&) final { }
-        void NODELETE getAllRecords(const IDBRequestData&, const IDBGetAllRecordsData&) final { }
-        void NODELETE getCount(const IDBRequestData&, const IDBKeyRangeData&) final { }
-        void NODELETE deleteRecord(const IDBRequestData&, const IDBKeyRangeData&) final { }
-        void NODELETE openCursor(const IDBRequestData&, const IDBCursorInfo&) final { }
-        void NODELETE iterateCursor(const IDBRequestData&, const IDBIterateCursorData&) final { }
-        void NODELETE establishTransaction(IDBDatabaseConnectionIdentifier, const IDBTransactionInfo&) final { }
-        void NODELETE databaseConnectionPendingClose(IDBDatabaseConnectionIdentifier) final { }
-        void NODELETE databaseConnectionClosed(IDBDatabaseConnectionIdentifier) final { }
-        void NODELETE abortOpenAndUpgradeNeeded(IDBDatabaseConnectionIdentifier, const std::optional<IDBResourceIdentifier>&) final { }
-        void NODELETE didFireVersionChangeEvent(IDBDatabaseConnectionIdentifier, const IDBResourceIdentifier&, const IndexedDB::ConnectionClosedOnBehalfOfServer) final { }
-        void NODELETE openDBRequestCancelled(const IDBOpenRequestData&) final { }
-        void NODELETE getAllDatabaseNamesAndVersions(const IDBResourceIdentifier&, const ClientOrigin&) final { }
-        void NODELETE didGenerateIndexKeyForRecord(const IDBResourceIdentifier&, const IDBResourceIdentifier&, const IDBIndexInfo&, const IDBKeyData&, const IndexKey&, std::optional<int64_t>) { }
+        NODELETE std::optional<IDBConnectionIdentifier> identifier() const final { return std::nullopt; }
+        NODELETE void deleteDatabase(const IDBOpenRequestData&) final { }
+        NODELETE void openDatabase(const IDBOpenRequestData&) final { }
+        NODELETE void abortTransaction(const IDBResourceIdentifier&) final { }
+        NODELETE void commitTransaction(const IDBResourceIdentifier&, uint64_t) final { }
+        NODELETE void didFinishHandlingVersionChangeTransaction(IDBDatabaseConnectionIdentifier, const IDBResourceIdentifier&) final { }
+        NODELETE void createObjectStore(const IDBRequestData&, const IDBObjectStoreInfo&) final { }
+        NODELETE void deleteObjectStore(const IDBRequestData&, const String&) final { }
+        NODELETE void renameObjectStore(const IDBRequestData&, IDBObjectStoreIdentifier, const String&) final { }
+        NODELETE void clearObjectStore(const IDBRequestData&, IDBObjectStoreIdentifier) final { }
+        NODELETE void createIndex(const IDBRequestData&, const IDBIndexInfo&) final { }
+        NODELETE void deleteIndex(const IDBRequestData&, IDBObjectStoreIdentifier, const String&) final { }
+        NODELETE void renameIndex(const IDBRequestData&, IDBObjectStoreIdentifier, IDBIndexIdentifier, const String&) final { }
+        NODELETE void putOrAdd(const IDBRequestData&, const IDBKeyData&, const IDBValue&, const IndexIDToIndexKeyMap&, const IndexedDB::ObjectStoreOverwriteMode) final { }
+        NODELETE void getRecord(const IDBRequestData&, const IDBGetRecordData&) final { }
+        NODELETE void getAllRecords(const IDBRequestData&, const IDBGetAllRecordsData&) final { }
+        NODELETE void getCount(const IDBRequestData&, const IDBKeyRangeData&) final { }
+        NODELETE void deleteRecord(const IDBRequestData&, const IDBKeyRangeData&) final { }
+        NODELETE void openCursor(const IDBRequestData&, const IDBCursorInfo&) final { }
+        NODELETE void iterateCursor(const IDBRequestData&, const IDBIterateCursorData&) final { }
+        NODELETE void establishTransaction(IDBDatabaseConnectionIdentifier, const IDBTransactionInfo&) final { }
+        NODELETE void databaseConnectionPendingClose(IDBDatabaseConnectionIdentifier) final { }
+        NODELETE void databaseConnectionClosed(IDBDatabaseConnectionIdentifier) final { }
+        NODELETE void abortOpenAndUpgradeNeeded(IDBDatabaseConnectionIdentifier, const std::optional<IDBResourceIdentifier>&) final { }
+        NODELETE void didFireVersionChangeEvent(IDBDatabaseConnectionIdentifier, const IDBResourceIdentifier&, const IndexedDB::ConnectionClosedOnBehalfOfServer) final { }
+        NODELETE void openDBRequestCancelled(const IDBOpenRequestData&) final { }
+        NODELETE void getAllDatabaseNamesAndVersions(const IDBResourceIdentifier&, const ClientOrigin&) final { }
+        NODELETE void didGenerateIndexKeyForRecord(const IDBResourceIdentifier&, const IDBResourceIdentifier&, const IDBIndexInfo&, const IDBKeyData&, const IndexKey&, std::optional<int64_t>) { }
     private:
         EmptyIDBConnectionToServerDeletegate() = default;
     };
 
-    IDBClient::IDBConnectionToServer& idbConnectionToServerForSession(PAL::SessionID sessionID) final
+    Ref<IDBClient::IDBConnectionToServer> idbConnectionToServerForSession(PAL::SessionID sessionID) final
     {
         static NeverDestroyed<Ref<EmptyIDBConnectionToServerDeletegate>> emptyDelegate = EmptyIDBConnectionToServerDeletegate::create();
         static NeverDestroyed<Ref<IDBClient::IDBConnectionToServer>> emptyConnection = IDBClient::IDBConnectionToServer::create(emptyDelegate.get(), sessionID).leakRef();
@@ -255,12 +254,12 @@ class EmptyDiagnosticLoggingClient final : public DiagnosticLoggingClient {
     WTF_MAKE_TZONE_ALLOCATED(EmptyDiagnosticLoggingClient);
     WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(EmptyDiagnosticLoggingClient);
 
-    void NODELETE logDiagnosticMessage(const String&, const String&, ShouldSample) final { }
-    void NODELETE logDiagnosticMessageWithResult(const String&, const String&, DiagnosticLoggingResultType, ShouldSample) final { }
+    NODELETE void logDiagnosticMessage(const String&, const String&, ShouldSample) final { }
+    NODELETE void logDiagnosticMessageWithResult(const String&, const String&, DiagnosticLoggingResultType, ShouldSample) final { }
     void logDiagnosticMessageWithValue(const String&, const String&, double, unsigned, ShouldSample) final { }
-    void NODELETE logDiagnosticMessageWithEnhancedPrivacy(const String&, const String&, ShouldSample) final { }
-    void NODELETE logDiagnosticMessageWithValueDictionary(const String&, const String&, const ValueDictionary&, ShouldSample) final { }
-    void NODELETE logDiagnosticMessageWithDomain(const String&, DiagnosticLoggingDomain) final { };
+    NODELETE void logDiagnosticMessageWithEnhancedPrivacy(const String&, const String&, ShouldSample) final { }
+    NODELETE void logDiagnosticMessageWithValueDictionary(const String&, const String&, const ValueDictionary&, ShouldSample) final { }
+    NODELETE void logDiagnosticMessageWithDomain(const String&, DiagnosticLoggingDomain) final { };
 };
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(EmptyDiagnosticLoggingClient);
@@ -268,8 +267,8 @@ WTF_MAKE_TZONE_ALLOCATED_IMPL(EmptyDiagnosticLoggingClient);
 #if ENABLE(DRAG_SUPPORT)
 
 class EmptyDragClient final : public DragClient {
-    void NODELETE willPerformDragDestinationAction(DragDestinationAction, const DragData&) final { }
-    void NODELETE willPerformDragSourceAction(DragSourceAction, const IntPoint&, DataTransfer&) final { }
+    NODELETE void willPerformDragDestinationAction(DragDestinationAction, const DragData&) final { }
+    NODELETE void willPerformDragSourceAction(DragSourceAction, const IntPoint&, DataTransfer&) final { }
     OptionSet<DragSourceAction> dragSourceActionMaskForPoint(const IntPoint&) final { return { }; }
     void startDrag(DragItem, DataTransfer&, Frame&, const std::optional<NodeIdentifier>&) final { }
 };
@@ -280,68 +279,68 @@ class EmptyEditorClient final : public EditorClient {
     WTF_MAKE_TZONE_ALLOCATED(EmptyEditorClient);
     WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(EmptyEditorClient);
 private:
-    bool NODELETE shouldDeleteRange(const std::optional<SimpleRange>&) final { return false; }
-    bool NODELETE smartInsertDeleteEnabled() final { return false; }
-    bool NODELETE isSelectTrailingWhitespaceEnabled() const final { return false; }
-    bool NODELETE isContinuousSpellCheckingEnabled() final { return false; }
-    void NODELETE toggleContinuousSpellChecking() final { }
-    bool NODELETE isGrammarCheckingEnabled() final { return false; }
-    void NODELETE toggleGrammarChecking() final { }
-    int NODELETE spellCheckerDocumentTag() final { return -1; }
+    NODELETE bool shouldDeleteRange(const std::optional<SimpleRange>&) final { return false; }
+    NODELETE bool smartInsertDeleteEnabled() final { return false; }
+    NODELETE bool isSelectTrailingWhitespaceEnabled() const final { return false; }
+    NODELETE bool isContinuousSpellCheckingEnabled() final { return false; }
+    NODELETE void toggleContinuousSpellChecking() final { }
+    NODELETE bool isGrammarCheckingEnabled() final { return false; }
+    NODELETE void toggleGrammarChecking() final { }
+    NODELETE int spellCheckerDocumentTag() final { return -1; }
 
-    bool NODELETE shouldBeginEditing(const SimpleRange&) final { return false; }
-    bool NODELETE shouldEndEditing(const SimpleRange&) final { return false; }
-    bool NODELETE shouldInsertNode(Node&, const std::optional<SimpleRange>&, EditorInsertAction) final { return false; }
-    bool NODELETE shouldInsertText(const String&, const std::optional<SimpleRange>&, EditorInsertAction) final { return false; }
-    bool NODELETE shouldChangeSelectedRange(const std::optional<SimpleRange>&, const std::optional<SimpleRange>&, Affinity, bool) final { return false; }
+    NODELETE bool shouldBeginEditing(const SimpleRange&) final { return false; }
+    NODELETE bool shouldEndEditing(const SimpleRange&) final { return false; }
+    NODELETE bool shouldInsertNode(Node&, const std::optional<SimpleRange>&, EditorInsertAction) final { return false; }
+    NODELETE bool shouldInsertText(const String&, const std::optional<SimpleRange>&, EditorInsertAction) final { return false; }
+    NODELETE bool shouldChangeSelectedRange(const std::optional<SimpleRange>&, const std::optional<SimpleRange>&, Affinity, bool) final { return false; }
 
-    bool NODELETE shouldApplyStyle(const StyleProperties&, const std::optional<SimpleRange>&) final { return false; }
-    void NODELETE didApplyStyle() final { }
-    bool NODELETE shouldMoveRangeAfterDelete(const SimpleRange&, const SimpleRange&) final { return false; }
+    NODELETE bool shouldApplyStyle(const StyleProperties&, const std::optional<SimpleRange>&) final { return false; }
+    NODELETE void didApplyStyle() final { }
+    NODELETE bool shouldMoveRangeAfterDelete(const SimpleRange&, const SimpleRange&) final { return false; }
 
-    void NODELETE didBeginEditing() final { }
-    void NODELETE respondToChangedContents() final { }
-    void NODELETE respondToChangedSelection(LocalFrame*) final { }
-    void NODELETE updateEditorStateAfterLayoutIfEditabilityChanged() final { }
-    void NODELETE discardedComposition(const Document&) final { }
-    void NODELETE canceledComposition() final { }
-    void NODELETE didUpdateComposition() final { }
-    void NODELETE didEndEditing() final { }
-    void NODELETE didEndUserTriggeredSelectionChanges() final { }
-    void NODELETE willWriteSelectionToPasteboard(const std::optional<SimpleRange>&) final { }
-    void NODELETE didWriteSelectionToPasteboard() final { }
-    void NODELETE getClientPasteboardData(const std::optional<SimpleRange>&, Vector<std::pair<String, RefPtr<SharedBuffer>>>&) final { }
-    void NODELETE requestCandidatesForSelection(const VisibleSelection&) final { }
-    void NODELETE handleAcceptedCandidateWithSoftSpaces(TextCheckingResult) final { }
+    NODELETE void didBeginEditing() final { }
+    NODELETE void respondToChangedContents() final { }
+    NODELETE void respondToChangedSelection(LocalFrame*) final { }
+    NODELETE void updateEditorStateAfterLayoutIfEditabilityChanged() final { }
+    NODELETE void discardedComposition(const Document&) final { }
+    NODELETE void canceledComposition() final { }
+    NODELETE void didUpdateComposition() final { }
+    NODELETE void didEndEditing() final { }
+    NODELETE void didEndUserTriggeredSelectionChanges() final { }
+    NODELETE void willWriteSelectionToPasteboard(const std::optional<SimpleRange>&) final { }
+    NODELETE void didWriteSelectionToPasteboard() final { }
+    NODELETE void getClientPasteboardData(const std::optional<SimpleRange>&, Vector<std::pair<String, RefPtr<SharedBuffer>>>&) final { }
+    NODELETE void requestCandidatesForSelection(const VisibleSelection&) final { }
+    NODELETE void handleAcceptedCandidateWithSoftSpaces(const TextCheckingResult&) final { }
 
     void registerUndoStep(UndoStep&) final;
     void registerRedoStep(UndoStep&) final;
-    void NODELETE clearUndoRedoOperations() final { }
+    NODELETE void clearUndoRedoOperations() final { }
 
-    DOMPasteAccessResponse NODELETE requestDOMPasteAccess(DOMPasteAccessCategory, FrameIdentifier, const String&) final { return DOMPasteAccessResponse::DeniedForGesture; }
+    NODELETE DOMPasteAccessResponse requestDOMPasteAccess(DOMPasteAccessCategory, FrameIdentifier, const String&) final { return DOMPasteAccessResponse::DeniedForGesture; }
 #if PLATFORM(COCOA)
     HashMap<FrameIdentifier, AttributedString> collectAttributedStringsForRemoteFrames(FrameIdentifier, const Vector<FrameIdentifier>&) final { return { }; }
 #endif
 
-    bool NODELETE canCopyCut(LocalFrame*, bool defaultValue) const final { return defaultValue; }
-    bool NODELETE canPaste(LocalFrame*, bool defaultValue) const final { return defaultValue; }
-    bool NODELETE canUndo() const final { return false; }
-    bool NODELETE canRedo() const final { return false; }
+    NODELETE bool canCopyCut(LocalFrame*, bool defaultValue) const final { return defaultValue; }
+    NODELETE bool canPaste(LocalFrame*, bool defaultValue) const final { return defaultValue; }
+    NODELETE bool canUndo() const final { return false; }
+    NODELETE bool canRedo() const final { return false; }
 
-    void NODELETE undo() final { }
-    void NODELETE redo() final { }
+    NODELETE void undo() final { }
+    NODELETE void redo() final { }
 
-    void NODELETE handleKeyboardEvent(KeyboardEvent&) final { }
-    void NODELETE handleInputMethodKeydown(KeyboardEvent&) final { }
+    NODELETE void handleKeyboardEvent(KeyboardEvent&) final { }
+    NODELETE void handleInputMethodKeydown(KeyboardEvent&) final { }
 
-    void NODELETE textFieldDidBeginEditing(Element&) final { }
-    void NODELETE textFieldDidEndEditing(Element&) final { }
-    void NODELETE textDidChangeInTextField(Element&) final { }
-    bool NODELETE doTextFieldCommandFromEvent(Element&, KeyboardEvent*) final { return false; }
-    void NODELETE textWillBeDeletedInTextField(Element&) final { }
-    void NODELETE textDidChangeInTextArea(Element&) final { }
-    void NODELETE overflowScrollPositionChanged() final { }
-    void NODELETE subFrameScrollPositionChanged() final { }
+    NODELETE void textFieldDidBeginEditing(Element&) final { }
+    NODELETE void textFieldDidEndEditing(Element&) final { }
+    NODELETE void textDidChangeInTextField(Element&) final { }
+    NODELETE bool doTextFieldCommandFromEvent(Element&, KeyboardEvent*) final { return false; }
+    NODELETE void textWillBeDeletedInTextField(Element&) final { }
+    NODELETE void textDidChangeInTextArea(Element&) final { }
+    NODELETE void overflowScrollPositionChanged() final { }
+    NODELETE void subFrameScrollPositionChanged() final { }
 
 #if PLATFORM(IOS_FAMILY)
     void startDelayingAndCoalescingContentChangeNotifications() final { }
@@ -353,66 +352,66 @@ private:
     void updateStringForFind(const String&) final { }
 #endif
 
-    bool NODELETE performTwoStepDrop(DocumentFragment&, const SimpleRange&, bool) final { return false; }
+    NODELETE bool performTwoStepDrop(DocumentFragment&, const SimpleRange&, bool) final { return false; }
 
 #if PLATFORM(COCOA)
-    void NODELETE setInsertionPasteboard(const String&) final { };
+    NODELETE void setInsertionPasteboard(const String&) final { };
 #endif
 
 #if USE(APPKIT)
-    void NODELETE uppercaseWord() final { }
-    void NODELETE lowercaseWord() final { }
-    void NODELETE capitalizeWord() final { }
-    bool NODELETE canApplyCaseTransformations(const String&) final { return true; }
-    bool NODELETE canConvertToTraditionalChinese(const String&) final { return false; }
-    bool NODELETE canConvertToSimplifiedChinese(const String&) final { return false; }
-    void NODELETE convertToTraditionalChinese() final { }
-    void NODELETE convertToSimplifiedChinese() final { }
+    NODELETE void uppercaseWord() final { }
+    NODELETE void lowercaseWord() final { }
+    NODELETE void capitalizeWord() final { }
+    NODELETE bool canApplyCaseTransformations(const String&) final { return true; }
+    NODELETE bool canConvertToTraditionalChinese(const String&) final { return false; }
+    NODELETE bool canConvertToSimplifiedChinese(const String&) final { return false; }
+    NODELETE void convertToTraditionalChinese() final { }
+    NODELETE void convertToSimplifiedChinese() final { }
 #endif
 
 #if USE(AUTOMATIC_TEXT_REPLACEMENT)
-    void NODELETE showSubstitutionsPanel(bool) final { }
-    bool NODELETE substitutionsPanelIsShowing() final { return false; }
-    void NODELETE toggleSmartInsertDelete() final { }
-    bool NODELETE isAutomaticQuoteSubstitutionEnabled() final { return false; }
-    void NODELETE toggleAutomaticQuoteSubstitution() final { }
-    bool NODELETE isAutomaticLinkDetectionEnabled() final { return false; }
-    void NODELETE toggleAutomaticLinkDetection() final { }
-    bool NODELETE isAutomaticDashSubstitutionEnabled() final { return false; }
-    void NODELETE toggleAutomaticDashSubstitution() final { }
-    bool NODELETE isAutomaticTextReplacementEnabled() final { return false; }
-    void NODELETE toggleAutomaticTextReplacement() final { }
-    bool NODELETE isAutomaticSpellingCorrectionEnabled() final { return false; }
-    void NODELETE toggleAutomaticSpellingCorrection() final { }
-    bool NODELETE isSmartListsEnabled() final { return false; }
-    void NODELETE toggleSmartLists() { }
+    NODELETE void showSubstitutionsPanel(bool) final { }
+    NODELETE bool substitutionsPanelIsShowing() final { return false; }
+    NODELETE void toggleSmartInsertDelete() final { }
+    NODELETE bool isAutomaticQuoteSubstitutionEnabled() final { return false; }
+    NODELETE void toggleAutomaticQuoteSubstitution() final { }
+    NODELETE bool isAutomaticLinkDetectionEnabled() final { return false; }
+    NODELETE void toggleAutomaticLinkDetection() final { }
+    NODELETE bool isAutomaticDashSubstitutionEnabled() final { return false; }
+    NODELETE void toggleAutomaticDashSubstitution() final { }
+    NODELETE bool isAutomaticTextReplacementEnabled() final { return false; }
+    NODELETE void toggleAutomaticTextReplacement() final { }
+    NODELETE bool isAutomaticSpellingCorrectionEnabled() final { return false; }
+    NODELETE void toggleAutomaticSpellingCorrection() final { }
+    NODELETE bool isSmartListsEnabled() final { return false; }
+    NODELETE void toggleSmartLists() { }
 #endif
 
 #if PLATFORM(GTK)
     bool shouldShowUnicodeMenu() final { return false; }
 #endif
 
-    TextCheckerClient* NODELETE textChecker() final { return &m_textCheckerClient; }
+    NODELETE TextCheckerClient* textChecker() final { return &m_textCheckerClient; }
 
-    void NODELETE updateSpellingUIWithGrammarString(const String&, const GrammarDetail&) final { }
-    void NODELETE updateSpellingUIWithMisspelledWord(const String&) final { }
-    void NODELETE showSpellingUI(bool) final { }
-    bool NODELETE spellingUIIsShowing() final { return false; }
+    NODELETE void updateSpellingUIWithGrammarString(const String&, const GrammarDetail&) final { }
+    NODELETE void updateSpellingUIWithMisspelledWord(const String&) final { }
+    NODELETE void showSpellingUI(bool) final { }
+    NODELETE bool spellingUIIsShowing() final { return false; }
 
-    void NODELETE setInputMethodState(Element*) final { }
+    NODELETE void setInputMethodState(Element*) final { }
 
     class EmptyTextCheckerClient final : public TextCheckerClient {
-        bool NODELETE shouldEraseMarkersAfterChangeSelection(TextCheckingType) const final { return true; }
-        void NODELETE ignoreWordInSpellDocument(const String&) final { }
-        void NODELETE learnWord(const String&) final { }
-        void NODELETE checkSpellingOfString(StringView, int*, int*) final { }
-        void NODELETE checkGrammarOfString(StringView, Vector<GrammarDetail>&, int*, int*) final { }
+        NODELETE bool shouldEraseMarkersAfterChangeSelection(TextCheckingType) const final { return true; }
+        NODELETE void ignoreWordInSpellDocument(const String&) final { }
+        NODELETE void learnWord(const String&) final { }
+        NODELETE void checkSpellingOfString(StringView, int*, int*) final { }
+        NODELETE void checkGrammarOfString(StringView, Vector<GrammarDetail>&, int*, int*) final { }
 
 #if USE(UNIFIED_TEXT_CHECKING)
-        Vector<TextCheckingResult> NODELETE checkTextOfParagraph(StringView, OptionSet<TextCheckingType>, const VisibleSelection&) final { return Vector<TextCheckingResult>(); }
+        NODELETE Vector<TextCheckingResult> checkTextOfParagraph(StringView, OptionSet<TextCheckingType>, const VisibleSelection&) final { return { }; }
 #endif
 
-        void NODELETE getGuessesForWord(const String&, const String&, const VisibleSelection&, Vector<String>&) final { }
+        NODELETE void getGuessesForWord(const String&, const String&, const VisibleSelection&, Vector<String>&) final { }
         void requestCheckingOfString(TextCheckingRequest&, const VisibleSelection&) final;
         void requestExtendedCheckingOfString(TextCheckingRequest&, const VisibleSelection&) final;
     };
@@ -424,17 +423,17 @@ WTF_MAKE_TZONE_ALLOCATED_IMPL(EmptyEditorClient);
 
 class EmptyFrameNetworkingContext final : public FrameNetworkingContext {
 public:
-    static Ref<EmptyFrameNetworkingContext> create() { return adoptRef(*new EmptyFrameNetworkingContext); }
+    NODELETE static Ref<EmptyFrameNetworkingContext> create() { return adoptRef(*new EmptyFrameNetworkingContext); }
 
 private:
     EmptyFrameNetworkingContext();
 
-    bool NODELETE shouldClearReferrerOnHTTPSToHTTPRedirect() const { return true; }
-    NetworkStorageSession* NODELETE storageSession() const final { return nullptr; }
+    NODELETE bool shouldClearReferrerOnHTTPSToHTTPRedirect() const { return true; }
+    NODELETE CookieStorageSession* storageSession() const final { return nullptr; }
 
 #if PLATFORM(COCOA)
-    bool NODELETE localFileContentSniffingEnabled() const { return false; }
-    SchedulePairHashSet* NODELETE scheduledRunLoopPairs() const { return nullptr; }
+    NODELETE bool localFileContentSniffingEnabled() const { return false; }
+    NODELETE SchedulePairHashSet* scheduledRunLoopPairs() const { return nullptr; }
     RetainPtr<CFDataRef> sourceApplicationAuditData() const { return nullptr; };
 #endif
 
@@ -445,11 +444,11 @@ private:
 
 class EmptyInspectorBackendClient final : public InspectorBackendClient {
     WTF_MAKE_TZONE_ALLOCATED(EmptyInspectorBackendClient);
-    void NODELETE inspectedPageDestroyed() final { }
-    Inspector::FrontendChannel* NODELETE openLocalFrontend(PageInspectorController*) final { return nullptr; }
-    void NODELETE bringFrontendToFront() final { }
-    void NODELETE highlight() final { }
-    void NODELETE hideHighlight() final { }
+    NODELETE void inspectedPageDestroyed() final { }
+    NODELETE Inspector::FrontendChannel* openLocalFrontend(PageInspectorController*) final { return nullptr; }
+    NODELETE void bringFrontendToFront() final { }
+    NODELETE void highlight() final { }
+    NODELETE void hideHighlight() final { }
 };
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(EmptyInspectorBackendClient);
@@ -459,32 +458,32 @@ WTF_MAKE_TZONE_ALLOCATED_IMPL(EmptyInspectorBackendClient);
 class EmptyPaymentCoordinatorClient final : public PaymentCoordinatorClient, public RefCounted<EmptyPaymentCoordinatorClient> {
     WTF_MAKE_TZONE_ALLOCATED(EmptyPaymentCoordinatorClient);
 public:
-    static Ref<EmptyPaymentCoordinatorClient> create()
+    NODELETE static Ref<EmptyPaymentCoordinatorClient> create()
     {
         return adoptRef(*new EmptyPaymentCoordinatorClient);
     }
 
-    void NODELETE ref() const final { RefCounted::ref(); }
+    NODELETE void ref() const final { RefCounted::ref(); }
     void deref() const final { RefCounted::deref(); }
 
 private:
     EmptyPaymentCoordinatorClient() = default;
 
-    std::optional<String> NODELETE validatedPaymentNetwork(const String&) const final { return std::nullopt; }
-    bool NODELETE canMakePayments() final { return false; }
+    NODELETE std::optional<String> validatedPaymentNetwork(const String&) const final { return std::nullopt; }
+    NODELETE bool canMakePayments() final { return false; }
     void canMakePaymentsWithActiveCard(const String&, const String&, CompletionHandler<void(bool)>&& completionHandler) final { callOnMainThread([completionHandler = WTF::move(completionHandler)]() mutable { completionHandler(false); }); }
     void openPaymentSetup(const String&, const String&, CompletionHandler<void(bool)>&& completionHandler) final { callOnMainThread([completionHandler = WTF::move(completionHandler)]() mutable { completionHandler(false); }); }
-    bool NODELETE showPaymentUI(const URL&, const Vector<URL>&, const ApplePaySessionPaymentRequest&) final { return false; }
-    void NODELETE completeMerchantValidation(const PaymentMerchantSession&) final { }
-    void NODELETE completeShippingMethodSelection(std::optional<ApplePayShippingMethodUpdate>&&) final { }
-    void NODELETE completeShippingContactSelection(std::optional<ApplePayShippingContactUpdate>&&) final { }
-    void NODELETE completePaymentMethodSelection(std::optional<ApplePayPaymentMethodUpdate>&&) final { }
+    NODELETE bool showPaymentUI(const URL&, const Vector<URL>&, const ApplePaySessionPaymentRequest&) final { return false; }
+    NODELETE void completeMerchantValidation(const PaymentMerchantSession&) final { }
+    NODELETE void completeShippingMethodSelection(std::optional<ApplePayShippingMethodUpdate>&&) final { }
+    NODELETE void completeShippingContactSelection(std::optional<ApplePayShippingContactUpdate>&&) final { }
+    NODELETE void completePaymentMethodSelection(std::optional<ApplePayPaymentMethodUpdate>&&) final { }
 #if ENABLE(APPLE_PAY_COUPON_CODE)
-    void NODELETE completeCouponCodeChange(std::optional<ApplePayCouponCodeUpdate>&&) final { }
+    NODELETE void completeCouponCodeChange(std::optional<ApplePayCouponCodeUpdate>&&) final { }
 #endif
-    void NODELETE completePaymentSession(ApplePayPaymentAuthorizationResult&&) final { }
-    void NODELETE cancelPaymentSession() final { }
-    void NODELETE abortPaymentSession() final { }
+    NODELETE void completePaymentSession(ApplePayPaymentAuthorizationResult&&) final { }
+    NODELETE void cancelPaymentSession() final { }
+    NODELETE void abortPaymentSession() final { }
 };
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(EmptyPaymentCoordinatorClient);
@@ -495,12 +494,12 @@ WTF_MAKE_TZONE_ALLOCATED_IMPL(EmptyPaymentCoordinatorClient);
 class EmptyCredentialRequestCoordinatorClient final : public CredentialRequestCoordinatorClient {
     WTF_MAKE_TZONE_ALLOCATED(EmptyCredentialRequestCoordinatorClient);
 public:
-    static Ref<EmptyCredentialRequestCoordinatorClient> create()
+    NODELETE static Ref<EmptyCredentialRequestCoordinatorClient> create()
     {
         return adoptRef(*new EmptyCredentialRequestCoordinatorClient);
     }
 
-    void showDigitalCredentialsChooser(std::optional<FrameIdentifier>, DigitalCredentialsRawRequests&&, const DigitalCredentialsRequestData&, CompletionHandler<void(Expected<DigitalCredentialsResponseData, ExceptionData>&&)>&& completionHandler)
+    void showDigitalCredentialsChooser(std::optional<FrameIdentifier>, DigitalCredentialsRawRequests&&, const DigitalCredentialsRequestData&, CompletionHandler<void(std::expected<DigitalCredentialsResponseData, ExceptionData>&&)>&& completionHandler)
     {
         callOnMainThread([completionHandler = WTF::move(completionHandler)]() mutable {
             completionHandler(makeUnexpected(ExceptionData { ExceptionCode::NotSupportedError, "Empty client."_s }));
@@ -514,7 +513,7 @@ public:
         });
     }
 
-    ExceptionOr<Vector<ValidatedDigitalCredentialRequest>> validateAndParseDigitalCredentialRequests(const SecurityOrigin&, const Document&, const Vector<UnvalidatedDigitalCredentialRequest>&)
+    ExceptionOr<Vector<std::optional<ValidatedDigitalCredentialRequest>>> validateAndParseDigitalCredentialRequests(const SecurityOrigin&, const Document&, const Vector<UnvalidatedDigitalCredentialRequest>&)
     {
         return Exception { ExceptionCode::InvalidStateError };
     }
@@ -526,25 +525,25 @@ WTF_MAKE_TZONE_ALLOCATED_IMPL(EmptyCredentialRequestCoordinatorClient);
 #endif
 
 class EmptyPluginInfoProvider final : public PluginInfoProvider {
-    void NODELETE refreshPlugins() final { };
-    Vector<PluginInfo> NODELETE pluginInfo(Page&, std::optional<Vector<SupportedPluginIdentifier>>&) final { return { }; }
-    Vector<PluginInfo> NODELETE webVisiblePluginInfo(Page&, const URL&) final { return { }; }
+    NODELETE void refreshPlugins() final { };
+    NODELETE Vector<PluginInfo> pluginInfo(Page&, std::optional<Vector<SupportedPluginIdentifier>>&) final { return { }; }
+    NODELETE Vector<PluginInfo> webVisiblePluginInfo(Page&, const URL&) final { return { }; }
 };
 
 class EmptyPopupMenu : public PopupMenu {
 private:
-    void NODELETE show(const IntRect&, LocalFrameView&, int) final { }
-    void NODELETE hide() final { }
-    void NODELETE updateFromElement() final { }
-    void NODELETE disconnectClient() final { }
+    NODELETE void show(const IntRect&, LocalFrameView&, int) final { }
+    NODELETE void hide() final { }
+    NODELETE void updateFromElement() final { }
+    NODELETE void disconnectClient() final { }
 };
 
 class EmptyProgressTrackerClient final : public ProgressTrackerClient {
-    void NODELETE willChangeEstimatedProgress() final { }
-    void NODELETE didChangeEstimatedProgress() final { }
-    void NODELETE progressStarted(LocalFrame&) final { }
-    void NODELETE progressEstimateChanged(LocalFrame&) final { }
-    void NODELETE progressFinished(LocalFrame&) final { }
+    NODELETE void willChangeEstimatedProgress() final { }
+    NODELETE void didChangeEstimatedProgress() final { }
+    NODELETE void progressStarted(LocalFrame&) final { }
+    NODELETE void progressEstimateChanged(LocalFrame&) final { }
+    NODELETE void progressFinished(LocalFrame&) final { }
 };
 
 class EmptySearchPopupMenu : public SearchPopupMenu {
@@ -555,25 +554,25 @@ public:
     }
 
 private:
-    PopupMenu* NODELETE popupMenu() final { return m_popup.ptr(); }
-    void NODELETE saveRecentSearches(const AtomString&, const Vector<RecentSearch>&) final { }
-    void NODELETE loadRecentSearches(const AtomString&, Vector<RecentSearch>&) final { }
-    bool NODELETE enabled() final { return false; }
+    NODELETE PopupMenu* popupMenu() final { return m_popup.ptr(); }
+    NODELETE void saveRecentSearches(const AtomString&, const Vector<RecentSearch>&) final { }
+    NODELETE void loadRecentSearches(const AtomString&, Vector<RecentSearch>&) final { }
+    NODELETE bool enabled() final { return false; }
 
     const Ref<EmptyPopupMenu> m_popup;
 };
 
 class EmptyStorageNamespaceProvider final : public StorageNamespaceProvider {
     struct EmptyStorageArea : public StorageArea {
-        unsigned NODELETE length() final { return 0; }
-        String NODELETE key(unsigned) final { return { }; }
-        String NODELETE item(const String&) final { return { }; }
-        void NODELETE setItem(LocalFrame&, const String&, const String&, bool&) final { }
-        void NODELETE removeItem(LocalFrame&, const String&) final { }
-        void NODELETE clear(LocalFrame&) final { }
-        bool NODELETE contains(const String&) final { return false; }
-        StorageType NODELETE storageType() const final { return StorageType::Local; }
-        size_t NODELETE memoryBytesUsedByCache() final { return 0; }
+        NODELETE unsigned length() final { return 0; }
+        NODELETE String key(unsigned) final { return { }; }
+        NODELETE String item(const String&) final { return { }; }
+        NODELETE void setItem(LocalFrame&, const String&, const String&, bool&) final { }
+        NODELETE void removeItem(LocalFrame&, const String&) final { }
+        NODELETE void clear(LocalFrame&) final { }
+        NODELETE bool contains(const String&) final { return false; }
+        NODELETE StorageType storageType() const final { return StorageType::Local; }
+        NODELETE size_t memoryBytesUsedByCache() final { return 0; }
     };
 
     struct EmptyStorageNamespace final : public StorageNamespace {
@@ -582,13 +581,13 @@ class EmptyStorageNamespaceProvider final : public StorageNamespaceProvider {
         {
         }
 
-        const SecurityOrigin* NODELETE topLevelOrigin() const final { return nullptr; };
+        NODELETE const SecurityOrigin* topLevelOrigin() const final { return nullptr; };
 
     private:
         Ref<StorageArea> storageArea(const SecurityOrigin&) final { return adoptRef(*new EmptyStorageArea); }
         Ref<StorageNamespace> copy(Page&) final { return adoptRef(*new EmptyStorageNamespace { m_sessionID }); }
-        PAL::SessionID NODELETE sessionID() const final { return m_sessionID; }
-        void NODELETE setSessionIDForTesting(PAL::SessionID sessionID) final { m_sessionID = sessionID; };
+        NODELETE PAL::SessionID sessionID() const final { return m_sessionID; }
+        NODELETE void setSessionIDForTesting(PAL::SessionID sessionID) final { m_sessionID = sessionID; };
 
         PAL::SessionID m_sessionID;
     };
@@ -599,21 +598,21 @@ class EmptyStorageNamespaceProvider final : public StorageNamespaceProvider {
 };
 
 class EmptyUserContentProvider final : public UserContentProvider {
-    void NODELETE forEachUserScript(NOESCAPE const Function<void(DOMWrapperWorld&, const UserScript&)>&) const final { }
-    void NODELETE forEachUserStyleSheet(NOESCAPE const Function<void(const UserStyleSheet&)>&) const final { }
+    NODELETE void forEachUserScript(NOESCAPE const Function<void(DOMWrapperWorld&, const UserScript&)>&) const final { }
+    NODELETE void forEachUserStyleSheet(NOESCAPE const Function<void(const UserStyleSheet&)>&) const final { }
 #if ENABLE(USER_MESSAGE_HANDLERS)
-    void NODELETE forEachUserMessageHandler(NOESCAPE const Function<void(const UserMessageHandlerDescriptor&)>&) const final { }
+    NODELETE void forEachUserMessageHandler(NOESCAPE const Function<void(const UserMessageHandlerDescriptor&)>&) const final { }
 #endif
-    bool NODELETE hasBuffersForWorld(const DOMWrapperWorld&) const final { return false; }
-    WebKitBuffer* NODELETE buffer(const DOMWrapperWorld&, const String&) const final { return nullptr; }
+    NODELETE bool hasBuffersForWorld(const DOMWrapperWorld&) const final { return false; }
+    NODELETE WebKitBuffer* buffer(const DOMWrapperWorld&, const String&) const final { return nullptr; }
 #if ENABLE(CONTENT_EXTENSIONS)
-    const ContentExtensions::ContentExtensionsBackend& NODELETE userContentExtensionBackend() const final { static NeverDestroyed<ContentExtensions::ContentExtensionsBackend> backend; return backend.get(); };
+    NODELETE const ContentExtensions::ContentExtensionsBackend& userContentExtensionBackend() const final { static NeverDestroyed<ContentExtensions::ContentExtensionsBackend> backend; return backend.get(); };
 #endif
 };
 
 class EmptyVisitedLinkStore final : public VisitedLinkStore {
-    bool NODELETE isLinkVisited(Page&, SharedStringHash, const URL&, const AtomString&) final { return false; }
-    void NODELETE addVisitedLink(Page&, SharedStringHash) final { }
+    NODELETE bool isLinkVisited(Page&, SharedStringHash, const URL&, const AtomString&) final { return false; }
+    NODELETE void addVisitedLink(Page&, SharedStringHash) final { }
 };
 
 RefPtr<Page> EmptyChromeClient::createWindow(LocalFrame&, const String&, const WindowFeatures&, const NavigationAction&)
@@ -869,7 +868,7 @@ void EmptyFrameLoaderClient::dispatchDidReceiveTitle(const StringWithDirection&)
 {
 }
 
-void EmptyFrameLoaderClient::dispatchDidCommitLoad(std::optional<HasInsecureContent>, std::optional<UsedLegacyTLS>, std::optional<WasPrivateRelayed>)
+void EmptyFrameLoaderClient::dispatchDidCommitLoad(const std::optional<BackForwardCacheCommitData>&)
 {
 }
 
@@ -1080,6 +1079,11 @@ void EmptyFrameLoaderClient::dispatchEnqueueHistoryTraversalDelta(int)
 {
 }
 
+void EmptyFrameLoaderClient::dispatchEnqueueHistoryTraversalToItem(BackForwardFrameItemIdentifier, CompletionHandler<void(bool)>&& completionHandler)
+{
+    completionHandler(false);
+}
+
 void EmptyFrameLoaderClient::saveViewStateToItem(HistoryItem&)
 {
 }
@@ -1183,25 +1187,25 @@ Ref<FrameNetworkingContext> EmptyFrameLoaderClient::createNetworkingContext()
     return EmptyFrameNetworkingContext::create();
 }
 
-void EmptyFrameLoaderClient::sendH2Ping(const URL& url, CompletionHandler<void(Expected<Seconds, ResourceError>&&)>&& completionHandler)
+void EmptyFrameLoaderClient::sendH2Ping(const URL& url, CompletionHandler<void(std::expected<Seconds, ResourceError>&&)>&& completionHandler)
 {
     ASSERT_NOT_REACHED();
     completionHandler(makeUnexpected(internalError(url)));
 }
 
-void NODELETE EmptyEditorClient::EmptyTextCheckerClient::requestCheckingOfString(TextCheckingRequest&, const VisibleSelection&)
+NODELETE void EmptyEditorClient::EmptyTextCheckerClient::requestCheckingOfString(TextCheckingRequest&, const VisibleSelection&)
 {
 }
 
-void NODELETE EmptyEditorClient::EmptyTextCheckerClient::requestExtendedCheckingOfString(TextCheckingRequest&, const VisibleSelection&)
+NODELETE void EmptyEditorClient::EmptyTextCheckerClient::requestExtendedCheckingOfString(TextCheckingRequest&, const VisibleSelection&)
 {
 }
 
-void NODELETE EmptyEditorClient::registerUndoStep(UndoStep&)
+NODELETE void EmptyEditorClient::registerUndoStep(UndoStep&)
 {
 }
 
-void NODELETE EmptyEditorClient::registerRedoStep(UndoStep&)
+NODELETE void EmptyEditorClient::registerRedoStep(UndoStep&)
 {
 }
 
@@ -1221,21 +1225,21 @@ Ref<StorageNamespace> EmptyStorageNamespaceProvider::createTransientLocalStorage
 }
 
 class EmptyStorageSessionProvider final : public StorageSessionProvider {
-    NetworkStorageSession* NODELETE storageSession() const final { return nullptr; }
+    NODELETE CookieStorageSession* storageSession() const final { return nullptr; }
 };
 
 class EmptyBroadcastChannelRegistry final : public BroadcastChannelRegistry {
 public:
-    static Ref<EmptyBroadcastChannelRegistry> create()
+    NODELETE static Ref<EmptyBroadcastChannelRegistry> create()
     {
         return adoptRef(*new EmptyBroadcastChannelRegistry);
     }
 private:
     EmptyBroadcastChannelRegistry() = default;
 
-    void NODELETE registerChannel(const PartitionedSecurityOrigin&, const String&, BroadcastChannelIdentifier) final { }
-    void NODELETE unregisterChannel(const PartitionedSecurityOrigin&, const String&, BroadcastChannelIdentifier) final { }
-    void NODELETE postMessage(const PartitionedSecurityOrigin&, const String&, BroadcastChannelIdentifier, Ref<SerializedScriptValue>&&, CompletionHandler<void()>&&) final { }
+    NODELETE void registerChannel(const PartitionedSecurityOrigin&, const String&, BroadcastChannelIdentifier) final { }
+    NODELETE void unregisterChannel(const PartitionedSecurityOrigin&, const String&, BroadcastChannelIdentifier) final { }
+    NODELETE void postMessage(const PartitionedSecurityOrigin&, const String&, BroadcastChannelIdentifier, Ref<SerializedScriptValue>&&, CompletionHandler<void()>&&) final { }
 };
 
 class EmptyWebTransportSession final : public WebTransportSession, public ThreadSafeRefCountedAndCanMakeThreadSafeWeakPtr<EmptyWebTransportSession> {
@@ -1256,7 +1260,7 @@ public:
     void cancelReceiveStream(WebTransportStreamIdentifier, std::optional<WebTransportStreamErrorCode>) final { }
     void cancelSendStream(WebTransportStreamIdentifier, std::optional<WebTransportStreamErrorCode>) final { }
     void destroyStream(WebTransportStreamIdentifier, std::optional<WebTransportStreamErrorCode>) final { }
-    void terminate(WebTransportSessionErrorCode, CString&&) final { }
+    void terminate(WebTransportSessionErrorCode, UTF8CString&&) final { }
     void datagramIncomingMaxAgeUpdated(std::optional<double>) final { }
     void datagramOutgoingMaxAgeUpdated(std::optional<double>) final { }
     void incomingMaxBufferedDatagramsUpdated(uint32_t) final { }
@@ -1265,7 +1269,7 @@ public:
 
 class EmptySocketProvider final : public SocketProvider {
 public:
-    RefPtr<ThreadableWebSocketChannel> createWebSocketChannel(Document&, WebSocketChannelClient&, IsInitiatedByDedicatedWorker) final { return nullptr; }
+    RefPtr<ThreadableWebSocketChannel> createWebSocketChannel(ScriptExecutionContext&, WebSocketChannelClient&, IsInitiatedByWorker) final { return nullptr; }
 
     Ref<WebTransportSession> createWebTransportSession(ScriptExecutionContext&, WebTransportSessionClient&) { return adoptRef(*new EmptyWebTransportSession()); }
 };
@@ -1278,17 +1282,16 @@ Ref<SocketProvider> emptySocketProvider()
 
 class EmptyHistoryItemClient final : public HistoryItemClient {
 public:
-    static Ref<EmptyHistoryItemClient> create() { return adoptRef(*new EmptyHistoryItemClient); }
+    NODELETE static Ref<EmptyHistoryItemClient> create() { return adoptRef(*new EmptyHistoryItemClient); }
 private:
-    void NODELETE historyItemChanged(const HistoryItem&) { }
-    void NODELETE clearChildren(const HistoryItem&) const { }
+    NODELETE void historyItemChanged(const HistoryItem&) { }
+    NODELETE void clearChildren(const HistoryItem&) const { }
 };
 
 PageConfiguration pageConfigurationWithEmptyClients(std::optional<PageIdentifier> identifier, PAL::SessionID sessionID)
 {
     PageConfiguration pageConfiguration {
         identifier,
-        std::nullopt,
         sessionID,
         makeUniqueRef<EmptyEditorClient>(),
         emptySocketProvider(),

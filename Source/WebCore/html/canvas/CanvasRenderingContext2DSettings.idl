@@ -31,11 +31,6 @@ enum CanvasColorType {
 #endif
 };
 
-enum RenderingMode {
-    "Unaccelerated",
-    "Accelerated",
-};
-
 // https://html.spec.whatwg.org/multipage/canvas.html#canvasrenderingcontext2dsettings
 [
     JSGenerateToJSObject,
@@ -46,6 +41,7 @@ enum RenderingMode {
     boolean desynchronized = false;
     boolean willReadFrequently = false;
     [EnabledBySetting=CanvasColorSpaceEnabled] PredefinedColorSpace colorSpace = "srgb";
+    [EnabledBySetting=CanvasColorTypeEnabled] CanvasToneMapping toneMapping = {};
     [EnabledBySetting=CanvasColorTypeEnabled] CanvasColorType colorType = "unorm8";
     [EnabledBySetting=DOMTestingAPIsEnabled] RenderingMode renderingModeForTesting;
 };

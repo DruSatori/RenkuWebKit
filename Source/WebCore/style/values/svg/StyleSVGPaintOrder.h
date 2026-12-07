@@ -27,8 +27,7 @@
 #include <WebCore/StyleValueTypes.h>
 #include <wtf/EnumTraits.h>
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 enum class PaintType : uint8_t { Fill, Stroke, Markers };
 
@@ -50,7 +49,7 @@ struct SVGPaintOrder {
 
     constexpr bool isNormal() const { return m_type == Type::Normal; }
 
-    template<typename... F> constexpr decltype(auto) switchOn(F&&... f) const
+    template<typename... F> constexpr decltype(auto) switchOn(NOESCAPE F&&... f) const
     {
         auto visitor = WTF::makeVisitor(std::forward<F>(f)...);
 
@@ -105,9 +104,8 @@ private:
 
 // MARK: - Conversion
 
-template<> struct CSSValueConversion<SVGPaintOrder> { SVGPaintOrder NODELETE operator()(BuilderState&, const CSSValue&); };
+template<> struct CSSValueConversion<SVGPaintOrder> { NODELETE SVGPaintOrder operator()(BuilderState&, const CSSValue&); };
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style
 
 DEFINE_VARIANT_LIKE_CONFORMANCE(WebCore::Style::SVGPaintOrder)

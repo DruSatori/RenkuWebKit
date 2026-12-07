@@ -36,6 +36,7 @@
 #import "_WKErrorRecoveryAttempting.h"
 #import "_WKRemoteObjectInterfaceInternal.h"
 #import <objc/runtime.h>
+#import <wtf/Borrow.h>
 #import <wtf/ObjCRuntimeExtras.h>
 #import <wtf/RetainPtr.h>
 #import <wtf/Scope.h>
@@ -43,6 +44,7 @@
 #import <wtf/StdLibExtras.h>
 #import <wtf/cocoa/NSStringExtras.h>
 #import <wtf/cocoa/TypeCastsCocoa.h>
+#import <wtf/darwin/DarwinExtras.h>
 #import <wtf/spi/cocoa/SecuritySPI.h>
 #import <wtf/text/CString.h>
 
@@ -87,16 +89,12 @@ bool methodSignaturesAreCompatible(NSString *wire, NSString *local)
 - (NSString *)_typeString;
 @end
 
-@interface NSCoder ()
-- (BOOL)validateClassSupportsSecureCoding:(Class)objectClass;
-@end
-
 @implementation WKRemoteObjectEncoder {
     const RefPtr<API::Dictionary> _rootDictionary;
     RefPtr<API::Array> _objectStream;
 
     RefPtr<API::Dictionary> _currentDictionary;
-    HashSet<RetainPtr<NSObject>> _objectsBeingEncoded; // Used to detect cycles.
+    HashSet<RetainPtr<id>> _objectsBeingEncoded; // Used to detect cycles.
 }
 
 - (id)init
@@ -278,7 +276,8 @@ static void encodeInvocationArguments(WKRemoteObjectEncoder *encoder, NSInvocati
 
         // Objective-C object
         case '@': {
-            id value;
+            // This is an out-parameter of -getArgument:atIndex:; the argument is kept alive by the invocation.
+            SUPPRESS_UNRETAINED_LOCAL id value;
             [invocation getArgument:&value atIndex:i];
 
             @try {
@@ -398,7 +397,7 @@ static void encodeError(WKRemoteObjectEncoder *encoder, NSError *error)
             copy = adoptNS([error.userInfo mutableCopy]);
         [copy removeObjectForKey:clientCertificateKey];
     }
-    if (RetainPtr<NSArray> certificateChain = error.userInfo[peerCertificateKey]) {
+    if (RetainPtr certificateChain = dynamic_objc_cast<NSArray>(error.userInfo[peerCertificateKey])) {
         if (!copy)
             copy = adoptNS([error.userInfo mutableCopy]);
         copy.get()[peerCertificateKey] = transformCertificatesToData(certificateChain).get();
@@ -449,11 +448,11 @@ static RetainPtr<NSError> decodeError(WKRemoteObjectDecoder *decoder)
 {
     RetainPtr<NSError> error = decodeObjCObject(decoder, [NSError class]);
     RetainPtr<NSMutableDictionary> copy;
-    if (RetainPtr<NSArray> certificateChain = error.get().userInfo[peerCertificateKey]) {
+    if (RetainPtr certificateChain = dynamic_objc_cast<NSArray>(error.get().userInfo[peerCertificateKey])) {
         copy = adoptNS([error.get().userInfo mutableCopy]);
         copy.get()[peerCertificateKey] = transformDataToCertificates(certificateChain).get();
     }
-    if (RetainPtr<NSData> trust = error.get().userInfo[peerTrustKey]) {
+    if (RetainPtr trust = dynamic_objc_cast<NSData>(error.get().userInfo[peerTrustKey])) {
         if (!copy)
             copy = adoptNS([error.get().userInfo mutableCopy]);
         copy.get()[peerTrustKey] = bridge_id_cast(transformDataToTrust(trust).get());
@@ -492,19 +491,19 @@ static void encodeObject(WKRemoteObjectEncoder *encoder, id object)
 
     Ref { *encoder->_currentDictionary }->set(classNameKey, API::String::create(String::fromLatin1(class_getName(objectClass))));
 
-    if ([object isKindOfClass:[NSInvocation class]]) {
+    if (RetainPtr invocation = dynamic_objc_cast<NSInvocation>(object)) {
         // We have to special case NSInvocation since we don't want to encode the target.
-        encodeInvocation(encoder, object);
+        encodeInvocation(encoder, invocation);
         return;
     }
 
     if (objectClass == [NSString class] || objectClass == [NSMutableString class]) {
-        encodeString(encoder, object);
+        encodeString(encoder, checked_objc_cast<NSString>(object));
         return;
     }
 
     if (objectClass == [NSError class])
-        return encodeError(encoder, object);
+        return encodeError(encoder, checked_objc_cast<NSError>(object));
     
     [object encodeWithCoder:encoder];
 }
@@ -858,6 +857,37 @@ static void checkIfClassIsAllowed(WKRemoteObjectDecoder *decoder, Class objectCl
     crashWithClassName(objectClass);
 }
 
+static bool classOverridesSelector(Class objectClass, SEL selector)
+{
+    IMP implementation = class_getMethodImplementation(objectClass, selector);
+    if (!implementation)
+        return false;
+
+    RetainPtr<Class> superclass = class_getSuperclass(objectClass);
+    if (!superclass)
+        return true;
+
+    if (implementation != class_getMethodImplementation(superclass, selector))
+        return true;
+
+    return class_getInstanceMethod(objectClass, selector) != class_getInstanceMethod(superclass, selector);
+}
+
+// Matches -[NSCoder validateClassSupportsSecureCoding:].
+static bool classSupportsSecureCoding(Class objectClass)
+{
+    if (![objectClass conformsToProtocol:@protocol(NSSecureCoding)] || ![objectClass respondsToSelector:@selector(supportsSecureCoding)] || ![objectClass supportsSecureCoding])
+        return false;
+
+    // The first class in the hierarchy that implements -initWithCoder: must also implement +supportsSecureCoding.
+    for (RetainPtr<Class> currentClass = objectClass; currentClass; currentClass = class_getSuperclass(currentClass)) {
+        if (classOverridesSelector(currentClass, @selector(initWithCoder:)))
+            return classOverridesSelector(protect(object_getClass(currentClass)), @selector(supportsSecureCoding));
+    }
+
+    return true;
+}
+
 static void validateClass(WKRemoteObjectDecoder *decoder, Class objectClass)
 {
     ASSERT(objectClass);
@@ -869,7 +899,7 @@ static void validateClass(WKRemoteObjectDecoder *decoder, Class objectClass)
         return;
 
     @try {
-        if (![decoder validateClassSupportsSecureCoding:objectClass])
+        if (!classSupportsSecureCoding(objectClass))
             [NSException raise:NSInvalidUnarchiveOperationException format:@"Object of class \"%@\" does not support NSSecureCoding.", objectClass];
     } @catch(NSException *exception) {
         crashWithClassName(objectClass);
@@ -980,9 +1010,7 @@ static void decodeInvocationArguments(WKRemoteObjectDecoder *decoder, NSInvocati
             
         // Objective-C object
         case '@': {
-            auto& allowedClasses = allowedArgumentClasses[i - firstArgument];
-
-            RetainPtr value = decodeObjectFromObjectStream(decoder, allowedClasses);
+            RetainPtr value = decodeObjectFromObjectStream(decoder, borrow(allowedArgumentClasses)[i - firstArgument]);
             SUPPRESS_UNRETAINED_LOCAL id valueId = value.get();
             [invocation setArgument:&valueId atIndex:i];
 
@@ -1029,7 +1057,7 @@ static RetainPtr<NSInvocation> decodeInvocation(WKRemoteObjectDecoder *decoder)
         if (decoder->_replyToSelector)
             [NSException raise:NSInvalidUnarchiveOperationException format:@"%@: Expected reply block but received isReplyBlock false", decoder];
 
-        RetainPtr<NSString> selectorString = [decoder decodeObjectOfClass:[NSString class] forKey:selectorKey];
+        RetainPtr selectorString = dynamic_objc_cast<NSString>([decoder decodeObjectOfClass:[NSString class] forKey:selectorKey]);
         if (!selectorString)
             [NSException raise:NSInvalidUnarchiveOperationException format:@"Invocation had no selector"];
 
@@ -1041,7 +1069,7 @@ static RetainPtr<NSInvocation> decodeInvocation(WKRemoteObjectDecoder *decoder)
             [NSException raise:NSInvalidUnarchiveOperationException format:@"Selector \"%@\" is not defined in the local interface", selectorString.get()];
     }
 
-    RetainPtr<NSString> typeSignature = [decoder decodeObjectOfClass:[NSString class] forKey:typeStringKey];
+    RetainPtr typeSignature = dynamic_objc_cast<NSString>([decoder decodeObjectOfClass:[NSString class] forKey:typeStringKey]);
     if (!typeSignature)
         [NSException raise:NSInvalidUnarchiveOperationException format:@"Invocation had no type signature"];
 
@@ -1077,9 +1105,9 @@ static RetainPtr<id> decodeObject(WKRemoteObjectDecoder *decoder)
     if (!classNameString)
         [NSException raise:NSInvalidUnarchiveOperationException format:@"Class name missing"];
 
-    CString className = classNameString->string().utf8();
+    auto className = makeUTF8CString(classNameString->string());
 
-    RetainPtr<Class> objectClass = objc_lookUpClass(className.data());
+    RetainPtr<Class> objectClass = objcLookUpClass(className);
     if (!objectClass)
         crashWithClassName(className.span());
 

@@ -61,7 +61,6 @@
 #endif
 #include "ViewTransition.h"
 #include "ViewTransitionTypeSet.h"
-#include <wtf/GenericHashKey.h>
 #include <wtf/NeverDestroyed.h>
 
 namespace WebCore {
@@ -137,22 +136,22 @@ static inline void addStyleRelation(SelectorChecker::CheckingContext& checkingCo
     checkingContext.styleRelations.append({ element, type, value });
 }
 
-static inline bool NODELETE isFirstChildElement(const Element& element)
+NODELETE static inline bool isFirstChildElement(const Element& element)
 {
     return !ElementTraversal::previousSibling(element);
 }
 
-static inline bool NODELETE isLastChildElement(const Element& element)
+NODELETE static inline bool isLastChildElement(const Element& element)
 {
     return !ElementTraversal::nextSibling(element);
 }
 
-static inline bool NODELETE doesNotMatchDuringParsing(const SelectorChecker::CheckingContext& checkingContext, const Element& parentElement)
+NODELETE static inline bool doesNotMatchDuringParsing(const SelectorChecker::CheckingContext& checkingContext, const Element& parentElement)
 {
     return checkingContext.resolvingMode != SelectorChecker::Mode::QueryingRules && !parentElement.isFinishedParsingChildren();
 }
 
-static inline bool NODELETE isFirstOfType(const Element& element, const QualifiedName& type)
+NODELETE static inline bool isFirstOfType(const Element& element, const QualifiedName& type)
 {
     for (const Element* sibling = ElementTraversal::previousSibling(element); sibling; sibling = ElementTraversal::previousSibling(*sibling)) {
         if (sibling->hasTagName(type))
@@ -161,7 +160,7 @@ static inline bool NODELETE isFirstOfType(const Element& element, const Qualifie
     return true;
 }
 
-static inline bool NODELETE isLastOfType(const Element& element, const QualifiedName& type)
+NODELETE static inline bool isLastOfType(const Element& element, const QualifiedName& type)
 {
     for (const Element* sibling = ElementTraversal::nextSibling(element); sibling; sibling = ElementTraversal::nextSibling(*sibling)) {
         if (sibling->hasTagName(type))
@@ -170,7 +169,7 @@ static inline bool NODELETE isLastOfType(const Element& element, const Qualified
     return true;
 }
 
-static inline int NODELETE countElementsBefore(const Element& element)
+NODELETE static inline int countElementsBefore(const Element& element)
 {
     int count = 0;
     for (auto* sibling = ElementTraversal::previousSibling(element); sibling; sibling = ElementTraversal::previousSibling(*sibling)) {
@@ -184,7 +183,7 @@ static inline int NODELETE countElementsBefore(const Element& element)
     return count;
 }
 
-static inline int NODELETE countElementsOfTypeBefore(const Element& element, const QualifiedName& type)
+NODELETE static inline int countElementsOfTypeBefore(const Element& element, const QualifiedName& type)
 {
     int count = 0;
     for (const Element* sibling = ElementTraversal::previousSibling(element); sibling; sibling = ElementTraversal::previousSibling(*sibling)) {
@@ -194,7 +193,7 @@ static inline int NODELETE countElementsOfTypeBefore(const Element& element, con
     return count;
 }
 
-static inline int NODELETE countElementsAfter(const Element& element)
+NODELETE static inline int countElementsAfter(const Element& element)
 {
     int count = 0;
     for (const Element* sibling = ElementTraversal::nextSibling(element); sibling; sibling = ElementTraversal::nextSibling(*sibling))
@@ -202,7 +201,7 @@ static inline int NODELETE countElementsAfter(const Element& element)
     return count;
 }
 
-static inline int NODELETE countElementsOfTypeAfter(const Element& element, const QualifiedName& type)
+NODELETE static inline int countElementsOfTypeAfter(const Element& element, const QualifiedName& type)
 {
     int count = 0;
     for (const Element* sibling = ElementTraversal::nextSibling(element); sibling; sibling = ElementTraversal::nextSibling(*sibling)) {
@@ -309,7 +308,7 @@ inline static bool hasScrollbarPseudoElement(EnumSet<PseudoElementType> collecte
     return collectedPseudoElements.contains(PseudoElementType::WebKitResizer);
 }
 
-static SelectorChecker::LocalContext localContextForParent(const SelectorChecker::LocalContext& context)
+NODELETE static SelectorChecker::LocalContext localContextForParent(const SelectorChecker::LocalContext& context)
 {
     SelectorChecker::LocalContext updatedContext(context);
     // Disable :visited matching when we see the first link.
@@ -333,6 +332,33 @@ static SelectorChecker::LocalContext localContextForParent(const SelectorChecker
 
     updatedContext.element = context.element->parentElement();
     return updatedContext;
+}
+
+NODELETE static bool isScopeOnlyCompoundSelector(const CSSSelector& selector)
+{
+    if (selector.match() != CSSSelector::Match::PseudoClass || selector.precedingInComplexSelector())
+        return false;
+    switch (selector.pseudoClass()) {
+    case CSSSelector::PseudoClass::Scope:
+        return true;
+    case CSSSelector::PseudoClass::Is:
+    case CSSSelector::PseudoClass::Where:
+        for (auto& subselector : *selector.selectorList()) {
+            if (isScopeOnlyCompoundSelector(subselector))
+                return true;
+        }
+        return false;
+    default:
+        return false;
+    }
+}
+
+// A document scoping root is not an element, so the ancestor traversal never reaches it.
+NODELETE static bool matchesDocumentScopingRoot(const SelectorChecker::CheckingContext& checkingContext, const CSSSelector& selector, const ContainerNode* ancestor)
+{
+    return is<Document>(checkingContext.scope)
+        && ancestor == checkingContext.scope
+        && isScopeOnlyCompoundSelector(selector);
 }
 
 // Recursive check of selectors and combinators
@@ -392,6 +418,9 @@ SelectorChecker::MatchResult SelectorChecker::matchRecursively(CheckingContext& 
                 return MatchResult::fails(Match::SelectorFailsLocally);
 
             if (context.element->userAgentPart() != part)
+                return MatchResult::fails(Match::SelectorFailsLocally);
+
+            if (RefPtr select = dynamicDowncast<HTMLSelectElement>(root->host()); select && !select->supportsPickerPseudoElement())
                 return MatchResult::fails(Match::SelectorFailsLocally);
 
             break;
@@ -458,13 +487,18 @@ SelectorChecker::MatchResult SelectorChecker::matchRecursively(CheckingContext& 
             if (result.match == Match::SelectorMatches || result.match == Match::SelectorFailsCompletely)
                 return MatchResult::updateWithMatchType(result, matchType);
         }
+        if (matchesDocumentScopingRoot(checkingContext, *nextContext.selector, &context.element->treeScope().rootNode()))
+            return MatchResult::matches(matchType);
         return MatchResult::fails(Match::SelectorFailsCompletely);
 
     case CSSSelector::Relation::Child:
         {
             nextContext = localContextForParent(nextContext);
-            if (!nextContext.element)
+            if (!nextContext.element) {
+                if (matchesDocumentScopingRoot(checkingContext, *nextContext.selector, context.element->parentNode()))
+                    return MatchResult::matches(matchType);
                 return MatchResult::fails(Match::SelectorFailsCompletely);
+            }
             nextContext.firstSelectorOfTheFragment = nextContext.selector;
             EnumSet<PseudoElementType> ignoredPseudoElements;
             MatchResult result = matchRecursively(checkingContext, nextContext, ignoredPseudoElements);
@@ -567,6 +601,8 @@ SelectorChecker::MatchResult SelectorChecker::matchRecursively(CheckingContext& 
     }
     case CSSSelector::Relation::ShadowSlotted: {
         // We continue matching in the scope where this rule came from.
+        if (checkingContext.styleScopeOrdinal < Style::ScopeOrdinal::FirstSlot)
+            return MatchResult::fails(Match::SelectorFailsCompletely);
         auto slot = Style::assignedSlotForScopeOrdinal(protect(*context.element), checkingContext.styleScopeOrdinal);
         if (!slot)
             return MatchResult::fails(Match::SelectorFailsCompletely);
@@ -717,7 +753,7 @@ bool SelectorChecker::attributeSelectorMatches(const Element& element, const Qua
     return attributeValueMatches(Attribute(attributeName, attributeValue), selector.match(), selector.value(), caseSensitive);
 }
 
-static bool NODELETE canMatchHoverOrActiveInQuirksMode(const SelectorChecker::LocalContext& context)
+NODELETE static bool canMatchHoverOrActiveInQuirksMode(const SelectorChecker::LocalContext& context)
 {
     // For quirks mode, follow this: http://quirks.spec.whatwg.org/#the-:active-and-:hover-quirk
     // In quirks mode, a compound selector 'selector' that matches the following conditions must not match elements that would not also match the ':any-link' selector.
@@ -747,6 +783,7 @@ static bool NODELETE canMatchHoverOrActiveInQuirksMode(const SelectorChecker::Lo
         }
         case CSSSelector::Match::Id:
         case CSSSelector::Match::Class:
+        case CSSSelector::Match::ClassPrefix:
         case CSSSelector::Match::Exact:
         case CSSSelector::Match::Set:
         case CSSSelector::Match::List:
@@ -776,7 +813,7 @@ static bool NODELETE canMatchHoverOrActiveInQuirksMode(const SelectorChecker::Lo
     return false;
 }
 
-static inline bool NODELETE tagMatches(const Element& element, const CSSSelector& simpleSelector)
+NODELETE static inline bool tagMatches(const Element& element, const CSSSelector& simpleSelector)
 {
     const QualifiedName& tagQName = simpleSelector.tagQName();
 
@@ -791,20 +828,60 @@ static inline bool NODELETE tagMatches(const Element& element, const CSSSelector
     return namespaceURI == starAtom() || namespaceURI == element.namespaceURI();
 }
 
+static bool isSelectorListAllowedToMatchFeaturelessShadowHost(const CSSSelectorList*);
+
+// https://drafts.csswg.org/selectors-4/#featureless
+NODELETE static bool isSimpleSelectorAllowedToMatchFeaturelessShadowHost(const CSSSelector& selector)
+{
+    if (selector.match() == CSSSelector::Match::PseudoElement || selector.match() == CSSSelector::Match::HasScope)
+        return true;
+    if (selector.match() != CSSSelector::Match::PseudoClass)
+        return false;
+    if (selector.isHostPseudoClass() || selector.isScopePseudoClass())
+        return true;
+    switch (selector.pseudoClass()) {
+    case CSSSelector::PseudoClass::Is:
+    case CSSSelector::PseudoClass::Where:
+    case CSSSelector::PseudoClass::WebKitAny:
+    case CSSSelector::PseudoClass::Not:
+        return isSelectorListAllowedToMatchFeaturelessShadowHost(selector.selectorList());
+    default:
+        return false;
+    }
+}
+
+bool SelectorChecker::isCompoundSelectorAllowedToMatchFeaturelessShadowHost(const CSSSelector& firstInCompound)
+{
+    // :has() is allowed only if some other simple selector in its compound is.
+    bool hasAllowedSimpleSelector = false;
+    for (auto* simpleSelector = &firstInCompound; simpleSelector; simpleSelector = simpleSelector->followingInCompound()) {
+        if (simpleSelector->isHasPseudoClass())
+            continue;
+        if (!isSimpleSelectorAllowedToMatchFeaturelessShadowHost(*simpleSelector))
+            return false;
+        hasAllowedSimpleSelector = true;
+    }
+    return hasAllowedSimpleSelector;
+}
+
+NODELETE static bool isSelectorListAllowedToMatchFeaturelessShadowHost(const CSSSelectorList* selectorList)
+{
+    if (!selectorList)
+        return false;
+    for (auto& selector : *selectorList) {
+        if (SelectorChecker::isCompoundSelectorAllowedToMatchFeaturelessShadowHost(selector))
+            return true;
+    }
+    return false;
+}
+
 bool SelectorChecker::checkOne(CheckingContext& checkingContext, LocalContext& context, MatchType& matchType) const
 {
     CheckedRef element = *context.element;
     const CSSSelector& selector = *context.selector;
 
     if (context.mustMatchHostPseudoClass) {
-        // :host doesn't combine with anything except pseudo elements.
-        bool isPseudoElement = selector.match() == CSSSelector::Match::PseudoElement;
-        // FIXME: We do not support combining :host with :not() functional pseudoclass. Combination with functional pseudoclass has been allowed for the useful :is(:host) ; but combining with :not() doesn't sound useful like :host():not(:not(:host))
-        // https://bugs.webkit.org/show_bug.cgi?id=283062
-        bool isNotPseudoClass = selector.match() == CSSSelector::Match::PseudoClass && selector.pseudoClass() == CSSSelector::PseudoClass::Not;
-
-        // We can early return when we know it's neither :host, :scope (which can match when the scoping root is the shadow host), a compound :is(:host) , a pseudo-element, nor the implicit :has() scope sentinel anchored at the host.
-        if (!selector.isHostPseudoClass() && !isPseudoElement && !selector.isScopePseudoClass() && selector.match() != CSSSelector::Match::HasScope && (!selector.selectorList() || isNotPseudoClass))
+        if (!isSimpleSelectorAllowedToMatchFeaturelessShadowHost(selector) && !selector.isHasPseudoClass())
             return false;
     }
 
@@ -813,6 +890,13 @@ bool SelectorChecker::checkOne(CheckingContext& checkingContext, LocalContext& c
 
     if (selector.match() == CSSSelector::Match::Class)
         return element->hasClassName(selector.value());
+
+    if (selector.isEquivalentToClassSelector()) {
+        ASSERT(m_strictParsing);
+        return element->hasClassName(selector.value());
+    }
+    if (selector.match() == CSSSelector::Match::ClassPrefix)
+        return element->hasClassNamePrefix(selector.value());
 
     if (selector.match() == CSSSelector::Match::Id) {
         ASSERT(!selector.value().isNull());
@@ -861,6 +945,12 @@ bool SelectorChecker::checkOne(CheckingContext& checkingContext, LocalContext& c
         // Handle :not up front.
         if (selector.pseudoClass() == CSSSelector::PseudoClass::Not) {
             const CSSSelectorList* selectorList = selector.selectorList();
+
+            if (context.mustMatchHostPseudoClass) {
+                if (!isSelectorListAllowedToMatchFeaturelessShadowHost(selectorList))
+                    return false;
+                context.matchedHostPseudoClass = true;
+            }
 
             for (auto& subselector : *selectorList) {
                 LocalContext subcontext(context);
@@ -1288,6 +1378,9 @@ bool SelectorChecker::checkOne(CheckingContext& checkingContext, LocalContext& c
         case CSSSelector::PseudoClass::InternalSelectPopover:
             return matchesSelectPopoverPseudoClass(element);
 
+        case CSSSelector::PseudoClass::InternalSelectPreferredSizeOne:
+            return matchesSelectPreferredSizeOnePseudoClass(element);
+
         case CSSSelector::PseudoClass::InternalUsesMenulist:
             return matchesUsesMenulistPseudoClass(element);
 
@@ -1360,7 +1453,7 @@ bool SelectorChecker::checkOne(CheckingContext& checkingContext, LocalContext& c
             return matchRecursively(checkingContext, subcontext, ignoredPseudoElements).match == Match::SelectorMatches;
         }
         case CSSSelector::PseudoElement::Part: {
-            auto appendTranslatedPartNameToRuleScope = [&](auto& translatedPartNames, AtomString partName) {
+            auto appendTranslatedPartNameToRuleScope = [&](auto& translatedPartNames, const AtomString& partName) {
                 if (checkingContext.styleScopeOrdinal == Style::ScopeOrdinal::Element) {
                     translatedPartNames.append(partName);
                     return;
@@ -1399,13 +1492,6 @@ bool SelectorChecker::checkOne(CheckingContext& checkingContext, LocalContext& c
         }
 
         case CSSSelector::PseudoElement::Highlight:
-            // Always matches when not specifically requested so it gets added to the collectedPseudoElements.
-            if (!requestedPseudoElement)
-                return true;
-            if (requestedPseudoElement->type != PseudoElementType::Highlight || !selector.stringList())
-                return false;
-            return selector.stringList()->first() == requestedPseudoElement->nameOrPart;
-
         case CSSSelector::PseudoElement::ViewTransitionGroup:
         case CSSSelector::PseudoElement::ViewTransitionImagePair:
         case CSSSelector::PseudoElement::ViewTransitionOld:
@@ -1416,9 +1502,11 @@ bool SelectorChecker::checkOne(CheckingContext& checkingContext, LocalContext& c
             if (requestedPseudoElement->type != CSSSelector::stylePseudoElementTypeFor(selector.pseudoElement()) || !selector.stringList())
                 return false;
 
+            // universalPseudoElementNameAtom() means ::highlight(*) or ::view-transition-*(*), which matches any name.
             auto& list = *selector.stringList();
+            ASSERT(selector.pseudoElement() != CSSSelector::PseudoElement::Highlight || list.size() == 1);
             auto& name = list.first();
-            if (name != starAtom() && name != requestedPseudoElement->nameOrPart)
+            if (name != universalPseudoElementNameAtom() && name != requestedPseudoElement->nameOrPart)
                 return false;
 
             if (list.size() == 1)
@@ -1459,9 +1547,9 @@ bool SelectorChecker::matchSelectorList(CheckingContext& checkingContext, const 
 #if ENABLE(CSS_SELECTOR_JIT)
 static constexpr auto maximumCompiledHasArgumentSelectorsSize = 1024u;
 
-static HashMap<GenericHashKey<CSSSelectorList>, FixedVector<CompiledSelector>>& NODELETE compiledHasArgumentSelectorsMap()
+NODELETE static HashMap<CSSSelectorList, FixedVector<CompiledSelector>>& compiledHasArgumentSelectorsMap()
 {
-    static NeverDestroyed<HashMap<GenericHashKey<CSSSelectorList>, FixedVector<CompiledSelector>>> map;
+    static NeverDestroyed<HashMap<CSSSelectorList, FixedVector<CompiledSelector>>> map;
     return map;
 }
 #endif
@@ -1477,7 +1565,7 @@ void SelectorChecker::clearCompiledHasArgumentSelectors()
 // FIXME(https://bugs.webkit.org/show_bug.cgi?id=313164): The JIT doesn't generate the full set
 // of style relations needed for :has() invalidation with adjacent/sibling combinators. Skip JIT
 // for argument selectors containing these, or functional pseudo-classes that may nest them.
-static bool canJITCompileHasArgument(const CSSSelector& selector)
+NODELETE static bool canJITCompileHasArgument(const CSSSelector& selector)
 {
     for (auto* current = &selector; current; current = current->precedingInComplexSelector()) {
         auto relation = current->relation();
@@ -1520,7 +1608,7 @@ bool SelectorChecker::matchHasPseudoClass(CheckingContext& checkingContext, cons
         auto& [hashKey, compiledSelectors] = *result.iterator;
         // Iterate the cached copy: the JIT bakes pointers to selector data into compiled
         // code, and the cache outlives the originating CSSSelectorList.
-        auto& cachedSelectorList = hashKey.key();
+        auto& cachedSelectorList = hashKey;
 
         unsigned argIndex = 0;
         for (auto& hasSelector : cachedSelectorList) {

@@ -82,11 +82,13 @@
 #import <WebCore/SecurityOriginData.h>
 #import <WebCore/SerializedCryptoKeyWrap.h>
 #import <wtf/BlockPtr.h>
+#import <wtf/Borrow.h>
 #import <wtf/NeverDestroyed.h>
 #import <wtf/Scope.h>
 #import <wtf/TZoneMallocInlines.h>
 #import <wtf/URL.h>
 #import <wtf/WeakHashMap.h>
+#import <wtf/cf/TypeCastsCF.h>
 #import <wtf/cocoa/VectorCocoa.h>
 #import <wtf/text/MakeString.h>
 
@@ -109,7 +111,7 @@
 namespace WebKit {
 using namespace WebCore;
 
-static WeakHashMap<WebPageProxy, WeakPtr<NavigationState>>& NODELETE navigationStates()
+NODELETE static WeakHashMap<WebPageProxy, WeakPtr<NavigationState>>& navigationStates()
 {
     static NeverDestroyed<WeakHashMap<WebPageProxy, WeakPtr<NavigationState>>> navigationStates;
 
@@ -149,12 +151,12 @@ NavigationState::~NavigationState()
 
 void NavigationState::ref() const
 {
-    [m_webView.get() retain];
+    safeCFRetain(bridgeCFCast(m_webView.get()));
 }
 
 void NavigationState::deref() const
 {
-    [m_webView.get() release];
+    safeCFRelease(bridgeCFCast(m_webView.get()));
 }
 
 NavigationState* NavigationState::fromWebPage(WebPageProxy& webPageProxy)
@@ -466,11 +468,12 @@ static void interceptMarketplaceKitNavigation(Ref<API::NavigationAction>&& actio
     if (RefPtr sourceFrame = action->sourceFrame())
         sourceFrameID = sourceFrame->handle()->frameID();
 
-    auto addConsoleError = [sourceFrameID, url = action->request().url(), weakPage = WeakPtr { page }](const String& error) {
-        if (!sourceFrameID || !weakPage)
+    auto addConsoleError = [sourceFrameID, url = action->request().url(), weakPage = WeakPtr { page }](MessageSource source, const String& error) {
+        RefPtr page = weakPage;
+        if (!sourceFrameID || !page)
             return;
 
-        weakPage->addConsoleMessage(*sourceFrameID, MessageSource::Network, MessageLevel::Error, makeString("Can't handle MarketplaceKit link "_s, url.string(), " due to error: "_s, error));
+        page->addConsoleMessage(*sourceFrameID, source, MessageLevel::Error, makeString("Can't handle MarketplaceKit link "_s, url.string(), " due to error: "_s, error));
     };
 
     RefPtr mainFrame = page.mainFrame();
@@ -479,9 +482,9 @@ static void interceptMarketplaceKitNavigation(Ref<API::NavigationAction>&& actio
         RELEASE_LOG_ERROR(Loading, "NavigationState: can't handle MarketplaceKit navigation with shouldOpenExternalSchemes: %d, isProcessingUserGesture: %d, isRedirect: %d, requesterTopOriginIsNull: %d", action->shouldOpenExternalSchemes(), action->isProcessingUserGesture(), action->isRedirect(), topOrigin.isNull());
 
         if (!action->isProcessingUserGesture())
-            addConsoleError("must be activated via a user gesture"_s);
+            addConsoleError(MessageSource::Security, "must be activated via a user gesture"_s);
         else if (action->isRedirect())
-            addConsoleError("must be a direct link without a redirect"_s);
+            addConsoleError(MessageSource::Security, "must be a direct link without a redirect"_s);
 
         return;
     }
@@ -499,7 +502,7 @@ static void interceptMarketplaceKitNavigation(Ref<API::NavigationAction>&& actio
             return;
 
         ensureOnMainRunLoop([addConsoleError = WTF::move(addConsoleError), error = protect(error)] mutable {
-            addConsoleError([error description]);
+            addConsoleError(MessageSource::Other, [error description]);
         });
     }).get()];
 }
@@ -538,7 +541,7 @@ static void tryInterceptNavigation(Ref<API::NavigationAction>&& navigationAction
             referrerURL = URL { referrerString }.createNSURL();
 
         auto* localCompletionHandler = new WTF::Function<void (bool)>([navigationAction = WTF::move(navigationAction), weakPage = WeakPtr { page }, completionHandler = WTF::move(completionHandler)] (bool success) mutable {
-            ASSERT(RunLoop::isMain());
+            RELEASE_ASSERT(RunLoop::isMain());
             RELEASE_LOG(Loading, "tryInterceptNavigation: LSAppLink openWithURL completed, success=%d", success);
             RefPtr page = weakPage;
             if (!success && page) {
@@ -768,10 +771,11 @@ void NavigationState::NavigationClient::contentRuleListNotification(WebPageProxy
     RetainPtr<NSMutableArray<NSString *>> identifiers;
     RetainPtr<NSMutableArray<NSString *>> notifications;
 
-    for (const auto& pair : results.results) {
+    Borrow borrowedResults = results.results;
+    for (const auto& pair : borrowedResults) {
         const String& listIdentifier = pair.first;
         const auto& result = pair.second;
-        for (const String& notification : result.notifications) {
+        for (const String& notification : borrow(result.notifications)) {
             if (!identifiers)
                 identifiers = adoptNS([NSMutableArray new]);
             if (!notifications)
@@ -785,7 +789,7 @@ void NavigationState::NavigationClient::contentRuleListNotification(WebPageProxy
         [static_cast<id<WKNavigationDelegatePrivate>>(navigationDelegate) _webView:protect(m_navigationState)->webView().get() URL:url.createNSURL().get() contentRuleListIdentifiers:identifiers.get() notifications:notifications.get()];
 
     if (m_navigationState->m_navigationDelegateMethods.webViewContentRuleListWithIdentifierPerformedActionForURL) {
-        for (auto&& pair : WTF::move(results.results))
+        for (auto&& pair : borrowedResults)
             [static_cast<id<WKNavigationDelegatePrivate>>(navigationDelegate) _webView:protect(m_navigationState)->webView().get() contentRuleListWithIdentifier:pair.first.createNSString().get() performedAction:protect(wrapper(API::ContentRuleListAction::create(WTF::move(pair.second)).get())).get() forURL:url.createNSURL().get()];
     }
 }
@@ -979,7 +983,8 @@ void NavigationState::NavigationClient::didFailProvisionalNavigationWithError(We
 
     auto errorWithRecoveryAttempter = createErrorWithRecoveryAttempter(navigationState->webView().get(), frameInfo, protect(error.nsError()).get(), url);
 
-    if (frameInfo.isMainFrame) {
+    RefPtr frame = WebFrameProxy::webFrame(frameInfo.frameID);
+    if (frame && frame->isMainFrame()) {
         // FIXME: We should assert that navigation is not null here, but it's currently null for some navigations through the back/forward cache.
         if (navigationState->m_navigationDelegateMethods.webViewDidFailProvisionalNavigationWithError)
             [navigationDelegate webView:navigationState->webView().get() didFailProvisionalNavigation:protect(wrapper(navigation)).get() withError:errorWithRecoveryAttempter.get()];
@@ -1302,9 +1307,6 @@ static _WKProcessTerminationReason wkProcessTerminationReason(ProcessTermination
 
 bool NavigationState::NavigationClient::processDidTerminate(WebPageProxy& page, ProcessTerminationReason reason)
 {
-    if (reason == ProcessTerminationReason::NonMainFrameWebContentProcessCrash)
-        return true;
-
     RefPtr navigationState = m_navigationState.get();
     if (!navigationState)
         return false;
@@ -1480,7 +1482,7 @@ void NavigationState::NavigationClient::didFinishLoadForQuickLookDocumentInMainF
 #endif
 
 #if HAVE(APP_SSO)
-static SOAuthorizationLoadPolicy NODELETE soAuthorizationLoadPolicy(_WKSOAuthorizationLoadPolicy policy)
+NODELETE static SOAuthorizationLoadPolicy soAuthorizationLoadPolicy(_WKSOAuthorizationLoadPolicy policy)
 {
     switch (policy) {
     case _WKSOAuthorizationLoadPolicyAllow:
@@ -1492,7 +1494,7 @@ static SOAuthorizationLoadPolicy NODELETE soAuthorizationLoadPolicy(_WKSOAuthori
     return SOAuthorizationLoadPolicy::Allow;
 }
 
-static _WKSOAuthorizationLoadPolicy NODELETE wkSOAuthorizationLoadPolicy(SOAuthorizationLoadPolicy policy)
+NODELETE static _WKSOAuthorizationLoadPolicy wkSOAuthorizationLoadPolicy(SOAuthorizationLoadPolicy policy)
 {
     switch (policy) {
     case SOAuthorizationLoadPolicy::Allow:
@@ -1788,12 +1790,6 @@ void NavigationState::didChangeQualifiedServerTrust()
 
 void NavigationState::didSwapWebProcesses()
 {
-#if USE(RUNNINGBOARD)
-    // Transfer our background assertion from the old process to the new one.
-    auto webView = this->webView();
-    if (webView && protect(protect(*webView->_page)->pageLoadState())->isLoading())
-        webView->_page->takeNetworkActivity();
-#endif
 }
 
 void NavigationState::didGeneratePageLoadTiming(const WebPageLoadTiming& timing)

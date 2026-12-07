@@ -76,12 +76,12 @@ WTF_MAKE_TZONE_ALLOCATED_IMPL(VideoPresentationInterfaceLMK);
 
 VideoPresentationInterfaceLMK::~VideoPresentationInterfaceLMK() = default;
 
-Ref<VideoPresentationInterfaceLMK> VideoPresentationInterfaceLMK::create(WebCore::PlaybackSessionInterfaceIOS& playbackSessionInterface)
+Ref<VideoPresentationInterfaceLMK> VideoPresentationInterfaceLMK::create(WebCore::PlaybackSessionInterfaceCocoa& playbackSessionInterface)
 {
     return adoptRef(*new VideoPresentationInterfaceLMK(playbackSessionInterface));
 }
 
-VideoPresentationInterfaceLMK::VideoPresentationInterfaceLMK(WebCore::PlaybackSessionInterfaceIOS& playbackSessionInterface)
+VideoPresentationInterfaceLMK::VideoPresentationInterfaceLMK(WebCore::PlaybackSessionInterfaceCocoa& playbackSessionInterface)
     : VideoPresentationInterfaceIOS { playbackSessionInterface }
 {
 }
@@ -330,9 +330,9 @@ void VideoPresentationInterfaceLMK::ensurePlayableViewController()
         [m_playerViewController setPrefersAutoDimming:playbackSessionModel->prefersAutoDimming()];
 }
 
-void VideoPresentationInterfaceLMK::swapFullscreenModesWith(VideoPresentationInterfaceIOS& otherInterfaceIOS)
+void VideoPresentationInterfaceLMK::swapFullscreenModesWith(WebCore::VideoPresentationInterfaceCocoa& otherInterfaceCocoa)
 {
-    auto& otherInterface = static_cast<VideoPresentationInterfaceLMK&>(otherInterfaceIOS);
+    auto& otherInterface = static_cast<VideoPresentationInterfaceLMK&>(otherInterfaceCocoa);
     std::swap(m_playerViewController, otherInterface.m_playerViewController);
 
     auto currentMode = mode();

@@ -30,8 +30,6 @@
 
 #include "BufferIdentifierSet.h"
 #include "GPUConnectionToWebProcess.h"
-#include "ImageBufferRemoteDisplayListBackend.h"
-#include "ImageBufferRemotePDFDocumentBackend.h"
 #include "ImageBufferShareableBitmapBackend.h"
 #include "Logging.h"
 #include "PrepareBackingStoreBuffersData.h"
@@ -53,12 +51,12 @@
 #include <JavaScriptCore/TypedArrayInlines.h>
 #include <WebCore/FontCustomPlatformData.h>
 #include <WebCore/PixelFormat.h>
+#include <wtf/Borrow.h>
 #include <wtf/StdLibExtras.h>
 #include <wtf/text/TextStream.h>
 
 #if HAVE(IOSURFACE)
 #include "ImageBufferRemoteIOSurfaceBackend.h"
-#include "ImageBufferShareableMappedIOSurfaceBackend.h"
 #endif
 
 namespace WebKit {
@@ -105,8 +103,13 @@ RemoteRenderingBackendProxy::~RemoteRenderingBackendProxy()
 
 void RemoteRenderingBackendProxy::ensureGPUProcessConnection()
 {
-    if (m_connection)
+    if (m_connection && m_gpuProcessIPCConnection && m_gpuProcessIPCConnection->isValid())
         return;
+    if (m_connection) {
+        gpuProcessConnectionDidClose();
+        if (m_connection)
+            return;
+    }
     constexpr unsigned connectionBufferSizeLog2 = 21u;
     auto connectionPair = IPC::StreamClientConnection::create(connectionBufferSizeLog2, WebProcess::singleton().gpuProcessTimeoutDuration());
     if (!connectionPair)
@@ -122,6 +125,7 @@ void RemoteRenderingBackendProxy::ensureGPUProcessConnection()
         Ref gpuProcessConnection = WebProcess::singleton().ensureGPUProcessConnection();
         gpuProcessConnection->createRenderingBackend(m_identifier, WTF::move(serverHandle));
         m_gpuProcessConnection = gpuProcessConnection.get();
+        m_gpuProcessIPCConnection = &gpuProcessConnection->connection();
         m_sharedResourceCache = gpuProcessConnection->sharedResourceCache();
     });
 }
@@ -181,10 +185,29 @@ bool RemoteRenderingBackendProxy::isCurrent() const
     return dispatcher && dispatcher->isCurrent();
 }
 
+void RemoteRenderingBackendProxy::gpuProcessConnectionDidClose(IPC::Connection& connection)
+{
+    assertIsCurrent(*this);
+    if (m_gpuProcessIPCConnection != &connection)
+        return;
+    gpuProcessConnectionDidClose();
+}
+
 void RemoteRenderingBackendProxy::didClose(IPC::Connection&)
+{
+    gpuProcessConnectionDidClose();
+}
+
+void RemoteRenderingBackendProxy::gpuProcessConnectionDidClose()
 {
     if (!m_connection)
         return;
+    Ref protectedThis { *this };
+    if (RefPtr gpuProcessIPCConnection = m_gpuProcessIPCConnection) {
+        ensureOnMainRunLoop([gpuProcessIPCConnection = WTF::move(gpuProcessIPCConnection)] {
+            WebProcess::singleton().gpuProcessConnectionDidClose(*gpuProcessIPCConnection);
+        });
+    }
     disconnectGPUProcess();
     m_remoteResourceCacheProxy->disconnect();
 
@@ -208,7 +231,12 @@ void RemoteRenderingBackendProxy::didClose(IPC::Connection&)
             continue;
 
         auto useLosslessCompression = WebCore::UseLosslessCompression::No;
-        send(Messages::RemoteRenderingBackend::CreateImageBuffer(imageBuffer->logicalSize(), imageBuffer->renderingMode(), imageBuffer->renderingPurpose(), imageBuffer->resolutionScale(), imageBuffer->colorSpace(), { imageBuffer->pixelFormat(), useLosslessCompression }, identifier, imageBuffer->contextIdentifier()));
+        // Client-allocated backing store survived the GPU process, so hand the same
+        // surface back rather than allocating a replacement.
+        if (auto backingStore = imageBuffer->createBackingStoreHandleForGPUProcess())
+            send(Messages::RemoteRenderingBackend::CreateMappableImageBuffer(imageBuffer->logicalSize(), imageBuffer->renderingMode(), imageBuffer->renderingPurpose(), imageBuffer->resolutionScale(), imageBuffer->colorSpace(), { imageBuffer->pixelFormat(), useLosslessCompression }, WTF::move(*backingStore), identifier, imageBuffer->contextIdentifier()));
+        else
+            send(Messages::RemoteRenderingBackend::CreateImageBuffer(imageBuffer->logicalSize(), imageBuffer->renderingMode(), imageBuffer->renderingPurpose(), imageBuffer->resolutionScale(), imageBuffer->colorSpace(), { imageBuffer->pixelFormat(), useLosslessCompression }, identifier, imageBuffer->contextIdentifier()));
     }
     for (auto& [identifier, weakImageBufferSet] : m_imageBufferSets) {
         RefPtr imageBufferSet = weakImageBufferSet.get();
@@ -248,45 +276,42 @@ void RemoteRenderingBackendProxy::disconnectGPUProcess()
     m_connection = nullptr;
     m_isResponsive = false;
     m_gpuProcessConnection = nullptr;
+    m_gpuProcessIPCConnection = nullptr;
 }
 
-bool RemoteRenderingBackendProxy::canMapRemoteImageBufferBackendBackingStore()
+RefPtr<RemoteImageBufferProxy> RemoteRenderingBackendProxy::createImageBuffer(const FloatSize& size, RenderingMode renderingMode, RenderingPurpose purpose, float resolutionScale, const ColorSpace& colorSpace, ImageBufferFormat bufferFormat)
 {
-    // When DOM rendering happens in WebContent process, we need to paint 2D contexts
-    // into the tiles. In this case ImageBuffers should be created as mappable.
-    return !WebProcess::singleton().shouldUseRemoteRenderingFor(RenderingPurpose::DOM);
-}
+    // Whoever needs to touch the pixels allocates them. Backends this process maps or
+    // shares onward are allocated here and their handle travels with CreateImageBuffer;
+    // the rest are allocated by the GPU process and are opaque to us.
+    ImageBuffer::Parameters parameters { size, resolutionScale, colorSpace, bufferFormat, purpose };
+    ImageBufferCreationContext creationContext;
 
-RefPtr<RemoteImageBufferProxy> RemoteRenderingBackendProxy::createImageBuffer(const FloatSize& size, RenderingMode renderingMode, RenderingPurpose purpose, float resolutionScale, const DestinationColorSpace& colorSpace, ImageBufferFormat bufferFormat)
-{
     RefPtr<RemoteImageBufferProxy> imageBuffer;
     switch (renderingMode) {
     case RenderingMode::Accelerated:
 #if HAVE(IOSURFACE)
-        if (canMapRemoteImageBufferBackendBackingStore())
-            imageBuffer = RemoteImageBufferProxy::create<ImageBufferShareableMappedIOSurfaceBackend>(size, resolutionScale, colorSpace, bufferFormat, purpose, *this);
-        else
-            imageBuffer = RemoteImageBufferProxy::create<ImageBufferRemoteIOSurfaceBackend>(size, resolutionScale, colorSpace, bufferFormat, purpose, *this);
+        imageBuffer = RemoteImageBufferProxy::create<ImageBufferRemoteIOSurfaceBackend>(parameters, *this);
 #endif
         [[fallthrough]];
 
     case RenderingMode::Unaccelerated:
         if (!imageBuffer)
-            imageBuffer = RemoteImageBufferProxy::create<ImageBufferShareableBitmapBackend>(size, resolutionScale, colorSpace, bufferFormat, purpose, *this);
+            imageBuffer = RemoteImageBufferProxy::create<ImageBufferShareableBitmapBackend>(parameters, *this, creationContext);
         break;
 
     case RenderingMode::PDFDocument:
-        imageBuffer = RemoteImageBufferProxy::create<ImageBufferRemotePDFDocumentBackend>(size, resolutionScale, colorSpace, bufferFormat, purpose, *this);
-        break;
-
     case RenderingMode::DisplayList:
-        imageBuffer = RemoteImageBufferProxy::create<ImageBufferRemoteDisplayListBackend>(size, resolutionScale, colorSpace, bufferFormat, purpose, *this);
-        break;
+        // FIXME: PDFDocument and DisplayList are only meaningful for a GraphicsContext. Add a type-specific rendering mode, such as ImageBufferRenderingMode, so that they cannot be passed here.
+        RELEASE_ASSERT_NOT_REACHED();
     }
 
     if (imageBuffer) {
         auto identifier = imageBuffer->renderingResourceIdentifier();
-        send(Messages::RemoteRenderingBackend::CreateImageBuffer(imageBuffer->logicalSize(), imageBuffer->renderingMode(), imageBuffer->renderingPurpose(), imageBuffer->resolutionScale(), imageBuffer->colorSpace(), { imageBuffer->pixelFormat(), bufferFormat.useLosslessCompression }, identifier, imageBuffer->contextIdentifier()));
+        if (auto backingStore = imageBuffer->createBackingStoreHandleForGPUProcess())
+            send(Messages::RemoteRenderingBackend::CreateMappableImageBuffer(imageBuffer->logicalSize(), imageBuffer->renderingMode(), imageBuffer->renderingPurpose(), imageBuffer->resolutionScale(), imageBuffer->colorSpace(), { imageBuffer->pixelFormat(), bufferFormat.useLosslessCompression }, WTF::move(*backingStore), identifier, imageBuffer->contextIdentifier()));
+        else
+            send(Messages::RemoteRenderingBackend::CreateImageBuffer(imageBuffer->logicalSize(), imageBuffer->renderingMode(), imageBuffer->renderingPurpose(), imageBuffer->resolutionScale(), imageBuffer->colorSpace(), { imageBuffer->pixelFormat(), bufferFormat.useLosslessCompression }, identifier, imageBuffer->contextIdentifier()));
         auto addResult = m_imageBuffers.add(identifier, *imageBuffer);
         ASSERT_UNUSED(addResult, addResult.isNewEntry);
     }
@@ -324,14 +349,55 @@ std::unique_ptr<RemoteSerializedImageBufferProxy> RemoteRenderingBackendProxy::m
     auto identifier = imageBuffer.renderingResourceIdentifier();
     bool success = m_imageBuffers.remove(identifier);
     ASSERT_UNUSED(success, success);
-    std::unique_ptr result = makeUnique<RemoteSerializedImageBufferProxy>(imageBuffer.parameters(), imageBuffer.backendInfo(), *this);
+    // Backing store this process allocated travels with the serialized buffer. For
+    // anything else the pixels stay in the GPU process and the handle, if it is ever
+    // needed, is asked for after the buffer is re-materialised.
+    std::unique_ptr result = makeUnique<RemoteSerializedImageBufferProxy>(imageBuffer.parameters(), imageBuffer.renderingMode(), imageBuffer.memoryCost(), imageBuffer.takeBackendHandleForSerialization(), *this);
     send(Messages::RemoteRenderingBackend::MoveToSerializedBuffer(identifier, result->identifier()));
     return result;
 }
 
-Ref<RemoteImageBufferProxy> RemoteRenderingBackendProxy::moveToImageBuffer(RemoteSerializedImageBufferProxy& serialized)
+Ref<RemoteNativeImageProxy> RemoteRenderingBackendProxy::sinkIntoNativeImage(RemoteImageBufferProxy& imageBuffer)
 {
-    auto result = RemoteImageBufferProxy::create(serialized.parameters(), serialized.info(), *this);
+    auto identifier = imageBuffer.renderingResourceIdentifier();
+    bool success = m_imageBuffers.remove(identifier);
+    ASSERT_UNUSED(success, success);
+    bool hasAlpha = !pixelFormatIsOpaque(imageBuffer.pixelFormat());
+    Ref nativeImage = m_remoteResourceCacheProxy->createNativeImage(imageBuffer.backendSize(), imageBuffer.colorSpace().platformColorSpace(), hasAlpha);
+    send(Messages::RemoteRenderingBackend::SinkImageBufferIntoNativeImage(identifier, nativeImage->renderingResourceIdentifier()));
+    return nativeImage;
+}
+
+// The pixels exist in the GPU process, so this process cannot allocate a backing
+// store here: it either re-adopts the one it handed over, or stands in for the
+// GPU process's one with a backend that has no pixels of its own.
+static std::unique_ptr<ImageBufferBackend> createBackendForSerializedBuffer(const ImageBuffer::Parameters& parameters, RenderingMode renderingMode, std::optional<ImageBufferBackendHandle>&& handle)
+{
+    switch (renderingMode) {
+    case RenderingMode::Accelerated:
+#if HAVE(IOSURFACE)
+        if (!handle)
+            return ImageBufferRemoteIOSurfaceBackend::create(parameters);
+#endif
+        [[fallthrough]];
+    case RenderingMode::Unaccelerated:
+        if (handle && std::holds_alternative<ShareableBitmap::Handle>(*handle))
+            return ImageBufferShareableBitmapBackend::create(parameters, std::get<ShareableBitmap::Handle>(WTF::move(*handle)));
+        return nullptr;
+    case RenderingMode::PDFDocument:
+    case RenderingMode::DisplayList:
+        // FIXME: PDFDocument and DisplayList are only meaningful for a GraphicsContext. Add a type-specific rendering mode, such as ImageBufferRenderingMode, so that they cannot be passed here.
+        RELEASE_ASSERT_NOT_REACHED();
+    }
+    return nullptr;
+}
+
+RefPtr<RemoteImageBufferProxy> RemoteRenderingBackendProxy::moveToImageBuffer(RemoteSerializedImageBufferProxy& serialized)
+{
+    auto backend = createBackendForSerializedBuffer(serialized.parameters(), serialized.renderingMode(), serialized.takeBackendHandle());
+    if (!backend)
+        return nullptr;
+    Ref result = RemoteImageBufferProxy::createForSerializedBuffer(serialized.parameters(), WTF::move(backend), *this);
     auto resultIdentifier = result->renderingResourceIdentifier();
     auto addResult = m_imageBuffers.add(resultIdentifier, result);
     ASSERT_UNUSED(addResult, addResult.isNewEntry);
@@ -339,9 +405,42 @@ Ref<RemoteImageBufferProxy> RemoteRenderingBackendProxy::moveToImageBuffer(Remot
     return result;
 }
 
-UniqueRef<RemoteSnapshotRecorderProxy> RemoteRenderingBackendProxy::createSnapshotRecorder(RemoteSnapshotIdentifier snapshotIdentifier)
+std::optional<WebCore::ImageBufferTransferIdentifier> RemoteRenderingBackendProxy::moveSerializedBufferToTransferHeap(RemoteSerializedImageBufferProxy& serialized)
 {
-    auto recorder = makeUniqueRef<RemoteSnapshotRecorderProxy>(*this);
+    // Waited for, so that the buffer is already in place when the message naming it is sent: a
+    // recipient's claim then never has to wait for this process.
+    auto sendResult = sendSync(Messages::RemoteRenderingBackend::MoveSerializedBufferToTransferHeap(serialized.identifier()));
+    if (!sendResult.succeeded())
+        return std::nullopt;
+    auto [transferIdentifier] = sendResult.takeReply();
+    return transferIdentifier;
+}
+
+RefPtr<RemoteImageBufferProxy> RemoteRenderingBackendProxy::takeTransferredBuffer(const WebCore::ImageBufferTransferHandle& handle)
+{
+    // The pixels are in the GPU process and stay there, so this process never has a backing store
+    // of its own to re-adopt here.
+    auto backend = createBackendForSerializedBuffer(handle.parameters, handle.renderingMode, std::nullopt);
+    if (!backend)
+        return nullptr;
+    Ref result = RemoteImageBufferProxy::createForSerializedBuffer(handle.parameters, WTF::move(backend), *this);
+    auto resultIdentifier = result->renderingResourceIdentifier();
+    auto addResult = m_imageBuffers.add(resultIdentifier, result);
+    ASSERT_UNUSED(addResult, addResult.isNewEntry);
+    send(Messages::RemoteRenderingBackend::TakeTransferredBuffer(handle, resultIdentifier, result->contextIdentifier()));
+    return result;
+}
+
+void RemoteRenderingBackendProxy::createSnapshot(RemoteSnapshotIdentifier snapshotIdentifier, WebCore::FrameIdentifier rootFrameIdentifier, const WebCore::FloatSize& size)
+{
+    // Waited for, so that the snapshot exists before any frame hosted elsewhere is asked to record
+    // into it.
+    sendSync(Messages::RemoteRenderingBackend::CreateSnapshot(snapshotIdentifier, rootFrameIdentifier, size));
+}
+
+UniqueRef<RemoteSnapshotRecorderProxy> RemoteRenderingBackendProxy::createSnapshotRecorder(const FloatRect& initialClip, const FloatSize& scale, RemoteSnapshotIdentifier snapshotIdentifier, RenderingMode renderingMode)
+{
+    auto recorder = makeUniqueRef<RemoteSnapshotRecorderProxy>(initialClip, scale, renderingMode, *this);
     send(Messages::RemoteRenderingBackend::CreateSnapshotRecorder(recorder->identifier(), snapshotIdentifier));
     return recorder;
 }
@@ -454,8 +553,7 @@ void RemoteRenderingBackendProxy::releaseFont(RenderingResourceIdentifier identi
 
 void RemoteRenderingBackendProxy::cacheFontCustomPlatformData(Ref<const FontCustomPlatformData>&& customPlatformData)
 {
-    Ref<FontCustomPlatformData> data = adoptRef(const_cast<FontCustomPlatformData&>(customPlatformData.leakRef()));
-    send(Messages::RemoteRenderingBackend::CacheFontCustomPlatformData(data->serializedData()));
+    send(Messages::RemoteRenderingBackend::CacheFontCustomPlatformData(customPlatformData->serializedData()));
 }
 
 void RemoteRenderingBackendProxy::releaseFontCustomPlatformData(RenderingResourceIdentifier identifier)
@@ -465,7 +563,7 @@ void RemoteRenderingBackendProxy::releaseFontCustomPlatformData(RenderingResourc
     send(Messages::RemoteRenderingBackend::ReleaseFontCustomPlatformData(identifier));
 }
 
-void RemoteRenderingBackendProxy::cacheGradient(Ref<Gradient>&& gradient, RemoteGradientIdentifier identifier)
+void RemoteRenderingBackendProxy::cacheGradient(Ref<const Gradient>&& gradient, RemoteGradientIdentifier identifier)
 {
     send(Messages::RemoteRenderingBackend::CacheGradient(WTF::move(gradient), identifier));
 }
@@ -475,6 +573,30 @@ void RemoteRenderingBackendProxy::releaseGradient(RemoteGradientIdentifier ident
     if (!m_connection)
         return;
     send(Messages::RemoteRenderingBackend::ReleaseGradient(identifier));
+}
+
+void RemoteRenderingBackendProxy::cacheFreeformGradient(Ref<FreeformGradient>&& gradient, RemoteFreeformGradientIdentifier identifier)
+{
+    send(Messages::RemoteRenderingBackend::CacheFreeformGradient(WTF::move(gradient), identifier));
+}
+
+void RemoteRenderingBackendProxy::releaseFreeformGradient(RemoteFreeformGradientIdentifier identifier)
+{
+    if (!m_connection)
+        return;
+    send(Messages::RemoteRenderingBackend::ReleaseFreeformGradient(identifier));
+}
+
+void RemoteRenderingBackendProxy::cacheMeshGradient(Ref<MeshGradient>&& gradient, RemoteMeshGradientIdentifier identifier)
+{
+    send(Messages::RemoteRenderingBackend::CacheMeshGradient(WTF::move(gradient), identifier));
+}
+
+void RemoteRenderingBackendProxy::releaseMeshGradient(RemoteMeshGradientIdentifier identifier)
+{
+    if (!m_connection)
+        return;
+    send(Messages::RemoteRenderingBackend::ReleaseMeshGradient(identifier));
 }
 
 void RemoteRenderingBackendProxy::cacheFilter(Ref<Filter>&& filter)
@@ -527,18 +649,20 @@ void RemoteRenderingBackendProxy::endPreparingImageBufferSetsForDisplay()
     bool needsSync = false;
 
     auto inputData = WTF::map(m_bufferSetsToPrepare, [&](auto& perLayerData) {
+        Ref bufferSet = perLayerData.bufferSet;
+
         // If the front buffer might be volatile, then we have to wait for the callback
         // to find out we were able to copy pixels from it or if it had been discarded.
-        if (perLayerData.bufferSet->requestedVolatility().contains(BufferInSetType::Front))
+        if (bufferSet->requestedVolatility().contains(BufferInSetType::Front))
             needsSync = true;
 
         // Using the  will mark buffers as non-volatile and
         // we don't know exactly which. Assume they all are non-volatile.
-        perLayerData.bufferSet->clearVolatility();
-        perLayerData.bufferSet->willPrepareForDisplay();
+        bufferSet->clearVolatility();
+        bufferSet->willPrepareForDisplay();
 
         return ImageBufferSetPrepareBufferForDisplayInputData {
-            perLayerData.bufferSet->identifier(),
+            bufferSet->identifier(),
             perLayerData.dirtyRegion,
             perLayerData.supportsPartialRepaint,
             perLayerData.hasEmptyDirtyRegion,
@@ -551,7 +675,7 @@ void RemoteRenderingBackendProxy::endPreparingImageBufferSetsForDisplay()
     if (needsSync) {
         auto sendResult = sendSync(Messages::RemoteRenderingBackend::PrepareImageBufferSetsForDisplaySync(inputData));
         if (!sendResult.succeeded()) {
-            for (auto& bufferSetToPrepare : m_bufferSetsToPrepare)
+            for (auto& bufferSetToPrepare : borrow(m_bufferSetsToPrepare))
                 Ref { bufferSetToPrepare.bufferSet }->setNeedsDisplay();
         } else {
             auto [result] = sendResult.takeReply();
@@ -565,7 +689,7 @@ void RemoteRenderingBackendProxy::endPreparingImageBufferSetsForDisplay()
         send(Messages::RemoteRenderingBackend::PrepareImageBufferSetsForDisplay(inputData));
     }
 
-    m_bufferSetsToPrepare.clear();
+    m_bufferSetsToPrepare.shrink(0);
 }
 
 void RemoteRenderingBackendProxy::prepareImageBufferSetForDisplay(LayerPrepareBuffersData&& bufferSetToPrepare)
@@ -574,8 +698,9 @@ void RemoteRenderingBackendProxy::prepareImageBufferSetForDisplay(LayerPrepareBu
 }
 #endif
 
-void RemoteRenderingBackendProxy::markSurfacesVolatile(Vector<std::pair<Ref<RemoteImageBufferSetProxy>, OptionSet<BufferInSetType>>>&& bufferSets, CompletionHandler<void(bool)>&& completionHandler, bool forcePurge)
+void RemoteRenderingBackendProxy::markSurfacesVolatile(Vector<std::pair<Ref<RemoteImageBufferSetProxy>, OptionSet<BufferInSetType>>>&& bufferSetsMoveIn, CompletionHandler<void(bool)>&& completionHandler, bool forcePurge)
 {
+    const auto bufferSets = WTF::move(bufferSetsMoveIn);
     Vector<std::pair<ImageBufferSetIdentifier, OptionSet<BufferInSetType>>> identifiers;
     for (auto& pair : bufferSets) {
         identifiers.append(std::make_pair(pair.first->identifier(), pair.second));
@@ -595,7 +720,7 @@ void RemoteRenderingBackendProxy::didMarkLayersAsVolatile(MarkSurfacesAsVolatile
     if (!completionHandler)
         return;
 
-    for (auto& bufferSetIdentifierAndType : markedBufferSets) {
+    for (auto& bufferSetIdentifierAndType : borrow(markedBufferSets)) {
         RefPtr bufferSet = m_imageBufferSets.get(bufferSetIdentifierAndType.first).get();
         if (!bufferSet)
             continue;
@@ -606,12 +731,21 @@ void RemoteRenderingBackendProxy::didMarkLayersAsVolatile(MarkSurfacesAsVolatile
     completionHandler(didMarkAllLayersAsVolatile);
 }
 
-void RemoteRenderingBackendProxy::finalizeRenderingUpdate()
+void RemoteRenderingBackendProxy::finalizeRenderingUpdate(UsesRenderingUpdateBackpressure usesBackpressure)
 {
     if (!m_connection)
         return;
-    send(Messages::RemoteRenderingBackend::FinalizeRenderingUpdate(m_renderingUpdateID));
+
     m_renderingUpdateID.increment();
+
+    if (usesBackpressure == UsesRenderingUpdateBackpressure::Yes) {
+        send(Messages::RemoteRenderingBackend::FinalizeRenderingUpdate(m_renderingUpdateID));
+        return;
+    }
+
+    if (RefPtr connection = this->connection())
+        connection->flushBatch();
+    m_didRenderingUpdateID = m_renderingUpdateID;
 }
 
 void RemoteRenderingBackendProxy::didPaintLayers()
@@ -660,6 +794,12 @@ RefPtr<IPC::StreamClientConnection> RemoteRenderingBackendProxy::connection()
         return nullptr;
 
     return m_connection;
+}
+
+RefPtr<IPC::Connection> RemoteRenderingBackendProxy::gpuProcessIPCConnection()
+{
+    ensureGPUProcessConnection();
+    return m_gpuProcessIPCConnection;
 }
 
 RefPtr<RemoteImageBufferProxy> RemoteRenderingBackendProxy::cachedImageBuffer(const ImageBuffer& imageBuffer) const

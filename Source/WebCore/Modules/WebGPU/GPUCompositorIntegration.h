@@ -26,6 +26,8 @@
 #pragma once
 
 #include "WebGPUCompositorIntegration.h"
+#include "WebGPUDevice.h"
+#include <WebCore/WebGPUCppAPI.h>
 #include <optional>
 #include <wtf/MachSendRight.h>
 #include <wtf/Ref.h>
@@ -33,43 +35,41 @@
 #include <wtf/text/WTFString.h>
 
 namespace WebCore {
-namespace WebGPU {
-class Device;
-
-enum class TextureFormat : uint8_t;
-}
-
-class DestinationColorSpace;
-class ImageBuffer;
+class ColorSpace;
+class NativeImage;
+class VideoFrame;
 
 class GPUCompositorIntegration : public RefCountedAndCanMakeWeakPtr<GPUCompositorIntegration> {
 public:
-    static Ref<GPUCompositorIntegration> create(Ref<WebGPU::CompositorIntegration>&& backing)
+    static Ref<GPUCompositorIntegration> create(Ref<WebGPUCompositorIntegration>&& backing)
     {
         return adoptRef(*new GPUCompositorIntegration(WTF::move(backing)));
     }
 
 #if PLATFORM(COCOA)
-    Vector<MachSendRight> recreateRenderBuffers(int width, int height, WebCore::DestinationColorSpace&&, WebCore::AlphaPremultiplication, WebCore::WebGPU::TextureFormat, unsigned bufferCount, WebCore::WebGPU::Device&) const;
+    uint32_t recreateRenderBuffers(int width, int height, WebCore::ColorSpace&&, WebCore::AlphaPremultiplication, ::WebGPU::TextureFormat, ::WebGPU::Device&) const;
+    void prepareForDisplay(uint32_t frameIndex, CompletionHandler<void(MachSendRight&& displayBuffer, std::optional<uint32_t> replacedRenderBufferIndex)>&&);
 #endif
 
-    void prepareForDisplay(uint32_t frameIndex, CompletionHandler<void()>&&);
-
     Seconds lastFrameGPUCost() const { return m_backing->lastFrameGPUCost(); }
+    Seconds lastFramePresentStall() const { return m_backing->lastFramePresentStall(); }
 
-    WebGPU::CompositorIntegration& backing() { return m_backing; }
-    const WebGPU::CompositorIntegration& backing() const { return m_backing; }
+    WebGPUCompositorIntegration& backing() LIFETIME_BOUND { return m_backing; }
+    const WebGPUCompositorIntegration& backing() const LIFETIME_BOUND { return m_backing; }
 
-    void paintCompositedResultsToCanvas(WebCore::ImageBuffer&, uint32_t);
+    RefPtr<NativeImage> copyNativeImage(uint32_t bufferIndex);
+#if ENABLE(MEDIA_STREAM) || ENABLE(WEB_CODECS)
+    RefPtr<VideoFrame> copyVideoFrame(uint32_t bufferIndex);
+#endif
     void updateContentsHeadroom(float);
 
 private:
-    GPUCompositorIntegration(Ref<WebGPU::CompositorIntegration>&& backing)
+    GPUCompositorIntegration(Ref<WebGPUCompositorIntegration>&& backing)
         : m_backing(WTF::move(backing))
     {
     }
 
-    const Ref<WebGPU::CompositorIntegration> m_backing;
+    const Ref<WebGPUCompositorIntegration> m_backing;
 };
 
 }

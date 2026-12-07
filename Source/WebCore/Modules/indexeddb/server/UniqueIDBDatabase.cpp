@@ -45,11 +45,13 @@
 #include "UniqueIDBDatabaseConnection.h"
 #include "UniqueIDBDatabaseManager.h"
 #include <algorithm>
+#include <wtf/Borrow.h>
 #include <wtf/CompletionHandler.h>
 #include <wtf/Scope.h>
 #include <wtf/SetForScope.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/text/MakeString.h>
+#include <wtf/text/TextStream.h>
 
 namespace WebCore {
 using namespace JSC;
@@ -69,7 +71,7 @@ static inline uint64_t estimateSize(const IDBKeyData& keyData)
         break;
     }
     case IndexedDB::KeyType::Array:
-        for (auto& data : keyData.array())
+        for (auto& data : borrow(keyData.array()))
             size += estimateSize(data);
         break;
     default:
@@ -101,7 +103,7 @@ static inline uint64_t estimateSize(const IDBObjectStoreInfo& info, const IndexI
     return size;
 }
 
-static inline uint64_t NODELETE estimateSize(const IDBValue& value)
+NODELETE static inline uint64_t estimateSize(const IDBValue& value)
 {
     uint64_t size = 4;
     size += value.data().size();
@@ -143,19 +145,20 @@ static inline uint64_t estimateSize(const IDBObjectStoreInfo& info)
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(UniqueIDBDatabase);
 
-UniqueIDBDatabase::UniqueIDBDatabase(UniqueIDBDatabaseManager& manager, const IDBDatabaseIdentifier& identifier)
+UniqueIDBDatabase::UniqueIDBDatabase(WorkQueue& queue, UniqueIDBDatabaseManager& manager, const IDBDatabaseIdentifier& identifier)
     : m_manager(manager)
     , m_identifier(identifier)
+    , m_queue(queue)
 {
-    ASSERT(!isMainThread());
+    assertIsCurrent(m_queue);
 
-    LOG(IndexedDB, "UniqueIDBDatabase::UniqueIDBDatabase() (%p) %s", this, m_identifier.loggingString().utf8().data());
+    LOG_WITH_STREAM(IndexedDB, stream << "UniqueIDBDatabase::UniqueIDBDatabase() ("_s << this << ") "_s << m_identifier.loggingString());
 }
 
 UniqueIDBDatabase::~UniqueIDBDatabase()
 {
-    LOG(IndexedDB, "UniqueIDBDatabase::~UniqueIDBDatabase() (%p) %s", this, m_identifier.loggingString().utf8().data());
-    ASSERT(!isMainThread());
+    LOG_WITH_STREAM(IndexedDB, stream << "UniqueIDBDatabase::~UniqueIDBDatabase() ("_s << this << ") "_s << m_identifier.loggingString());
+    assertIsCurrent(m_queue);
     ASSERT(m_pendingOpenDBRequests.isEmpty());
     ASSERT(!m_currentOpenDBRequest);
     ASSERT(m_inProgressTransactions.isEmpty());
@@ -180,7 +183,7 @@ UniqueIDBDatabaseManager* UniqueIDBDatabase::manager()
 void UniqueIDBDatabase::openDatabaseConnection(IDBConnectionToClient& connection, const IDBOpenRequestData& requestData)
 {
     LOG(IndexedDB, "UniqueIDBDatabase::openDatabaseConnection");
-    ASSERT(!isMainThread());
+    releaseAssertIsCurrent(m_queue);
 
     m_pendingOpenDBRequests.add(ServerOpenDBRequest::create(connection, requestData));
 
@@ -242,7 +245,7 @@ void UniqueIDBDatabase::performCurrentOpenOperationAfterSpaceCheck(bool isGrante
             if (!backingStoreOpenError)
                 m_databaseInfo = makeUnique<IDBDatabaseInfo>(databaseInfo);
             else {
-                LOG_ERROR("Failed to get database info '%s'", backingStoreOpenError.message().utf8().data());
+                LOG_ERROR("Failed to get database info '%s'", makeUTF8CString(backingStoreOpenError.message()));
                 m_backingStore = nullptr;
             }
         }
@@ -283,10 +286,9 @@ void UniqueIDBDatabase::performCurrentOpenOperationAfterSpaceCheck(bool isGrante
     Ref connection = UniqueIDBDatabaseConnection::create(*this, *currentOpenDBRequest);
 
     if (requestedVersion == m_databaseInfo->version()) {
-        auto* rawConnection = &connection.get();
-        addOpenDatabaseConnection(WTF::move(connection));
+        addOpenDatabaseConnection(connection.copyRef());
 
-        auto result = IDBResultData::openDatabaseSuccess(currentOpenDBRequest->requestData().requestIdentifier(), *rawConnection);
+        auto result = IDBResultData::openDatabaseSuccess(currentOpenDBRequest->requestData().requestIdentifier(), connection);
         currentOpenDBRequest->didOpenDatabase(result);
         m_currentOpenDBRequest = nullptr;
         return;
@@ -308,7 +310,7 @@ void UniqueIDBDatabase::performCurrentOpenOperationAfterSpaceCheck(bool isGrante
 
 void UniqueIDBDatabase::performCurrentDeleteOperation()
 {
-    LOG(IndexedDB, "UniqueIDBDatabase::performCurrentDeleteOperation - %s", m_identifier.loggingString().utf8().data());
+    LOG_WITH_STREAM(IndexedDB, stream << "UniqueIDBDatabase::performCurrentDeleteOperation - "_s << m_identifier.loggingString());
 
     ASSERT(m_currentOpenDBRequest);
     ASSERT(m_currentOpenDBRequest->isDeleteRequest());
@@ -333,7 +335,7 @@ void UniqueIDBDatabase::performCurrentDeleteOperation()
 
 void UniqueIDBDatabase::deleteBackingStore()
 {
-    ASSERT(!isMainThread());
+    releaseAssertIsCurrent(m_queue);
     LOG(IndexedDB, "UniqueIDBDatabase::deleteBackingStore");
     
     auto backingStore = m_backingStore ? std::exchange(m_backingStore, nullptr) : CheckedRef { *m_manager }->createBackingStore(m_identifier);
@@ -374,7 +376,7 @@ void UniqueIDBDatabase::clearStalePendingOpenDBRequests()
 
 void UniqueIDBDatabase::handleDatabaseOperations()
 {
-    ASSERT(!isMainThread());
+    releaseAssertIsCurrent(m_queue);
     LOG(IndexedDB, "UniqueIDBDatabase::handleDatabaseOperations - There are %u pending", m_pendingOpenDBRequests.size());
 
     if (!m_currentOpenDBRequest && (m_versionChangeDatabaseConnection || m_versionChangeTransaction))
@@ -567,7 +569,7 @@ void UniqueIDBDatabase::didFireVersionChangeEvent(UniqueIDBDatabaseConnection& c
 
 void UniqueIDBDatabase::openDBRequestCancelled(const IDBResourceIdentifier& requestIdentifier)
 {
-    LOG(IndexedDB, "UniqueIDBDatabase::openDBRequestCancelled - %s", requestIdentifier.loggingString().utf8().data());
+    LOG_WITH_STREAM(IndexedDB, stream << "UniqueIDBDatabase::openDBRequestCancelled - "_s << requestIdentifier.loggingString());
 
     if (m_currentOpenDBRequest && m_currentOpenDBRequest->requestData().requestIdentifier() == requestIdentifier)
         m_currentOpenDBRequest = nullptr;
@@ -595,7 +597,7 @@ void UniqueIDBDatabase::addOpenDatabaseConnection(Ref<UniqueIDBDatabaseConnectio
 
 void UniqueIDBDatabase::createObjectStore(UniqueIDBDatabaseTransaction& transaction, const IDBObjectStoreInfo& info, ErrorCallback&& callback, SpaceCheckResult spaceCheckResult)
 {
-    ASSERT(!isMainThread());
+    releaseAssertIsCurrent(m_queue);
     LOG(IndexedDB, "UniqueIDBDatabase::createObjectStore");
 
     if (spaceCheckResult == SpaceCheckResult::Unknown) {
@@ -608,7 +610,7 @@ void UniqueIDBDatabase::createObjectStore(UniqueIDBDatabaseTransaction& transact
             CheckedPtr checkedThis = weakThis.get();
             if (!checkedThis || !weakTransaction)
                 return callback(IDBError { ExceptionCode::InvalidStateError, "Database or transaction is closed"_s });
-            checkedThis->createObjectStore(*weakTransaction, info, WTF::move(callback), granted ? SpaceCheckResult::Pass : SpaceCheckResult::Fail);
+            checkedThis->createObjectStore(protect(*weakTransaction), info, WTF::move(callback), granted ? SpaceCheckResult::Pass : SpaceCheckResult::Fail);
         });
         return;
     }
@@ -630,7 +632,7 @@ void UniqueIDBDatabase::createObjectStore(UniqueIDBDatabaseTransaction& transact
 
 void UniqueIDBDatabase::deleteObjectStore(UniqueIDBDatabaseTransaction& transaction, const String& objectStoreName, ErrorCallback&& callback, SpaceCheckResult spaceCheckResult)
 {
-    ASSERT(!isMainThread());
+    releaseAssertIsCurrent(m_queue);
     LOG(IndexedDB, "UniqueIDBDatabase::deleteObjectStore");
 
     if (spaceCheckResult == SpaceCheckResult::Unknown) {
@@ -643,7 +645,7 @@ void UniqueIDBDatabase::deleteObjectStore(UniqueIDBDatabaseTransaction& transact
             if (!checkedThis || !weakTransaction)
                 return callback(IDBError { ExceptionCode::InvalidStateError, "Database or transaction is closed"_s });
 
-            checkedThis->deleteObjectStore(*weakTransaction, objectStoreName, WTF::move(callback), granted ? SpaceCheckResult::Pass : SpaceCheckResult::Fail);
+            checkedThis->deleteObjectStore(protect(*weakTransaction), objectStoreName, WTF::move(callback), granted ? SpaceCheckResult::Pass : SpaceCheckResult::Fail);
         });
         return;
     }
@@ -667,7 +669,7 @@ void UniqueIDBDatabase::deleteObjectStore(UniqueIDBDatabaseTransaction& transact
 
 void UniqueIDBDatabase::renameObjectStore(UniqueIDBDatabaseTransaction& transaction, IDBObjectStoreIdentifier objectStoreIdentifier, const String& newName, ErrorCallback&& callback, SpaceCheckResult spaceCheckResult)
 {
-    ASSERT(!isMainThread());
+    releaseAssertIsCurrent(m_queue);
     LOG(IndexedDB, "UniqueIDBDatabase::renameObjectStore");
 
     if (spaceCheckResult == SpaceCheckResult::Unknown) {
@@ -681,7 +683,7 @@ void UniqueIDBDatabase::renameObjectStore(UniqueIDBDatabaseTransaction& transact
             if (!checkedThis || !weakTransaction)
                 return callback(IDBError { ExceptionCode::InvalidStateError, "Database or transaction is closed"_s });
 
-            checkedThis->renameObjectStore(*weakTransaction, objectStoreIdentifier, newName, WTF::move(callback), granted ? SpaceCheckResult::Pass : SpaceCheckResult::Fail);
+            checkedThis->renameObjectStore(protect(*weakTransaction), objectStoreIdentifier, newName, WTF::move(callback), granted ? SpaceCheckResult::Pass : SpaceCheckResult::Fail);
         });
         return;
     }
@@ -709,7 +711,7 @@ void UniqueIDBDatabase::renameObjectStore(UniqueIDBDatabaseTransaction& transact
 
 void UniqueIDBDatabase::clearObjectStore(UniqueIDBDatabaseTransaction& transaction, IDBObjectStoreIdentifier objectStoreIdentifier, ErrorCallback&& callback, SpaceCheckResult spaceCheckResult)
 {
-    ASSERT(!isMainThread());
+    releaseAssertIsCurrent(m_queue);
     LOG(IndexedDB, "UniqueIDBDatabase::clearObjectStore");
 
     if (spaceCheckResult == SpaceCheckResult::Unknown) {
@@ -722,7 +724,7 @@ void UniqueIDBDatabase::clearObjectStore(UniqueIDBDatabaseTransaction& transacti
             if (!checkedThis || !weakTransaction)
                 return callback(IDBError { ExceptionCode::InvalidStateError, "Database or transaction is closed"_s });
 
-            checkedThis->clearObjectStore(*weakTransaction, objectStoreIdentifier, WTF::move(callback), granted ? SpaceCheckResult::Pass : SpaceCheckResult::Fail);
+            checkedThis->clearObjectStore(protect(*weakTransaction), objectStoreIdentifier, WTF::move(callback), granted ? SpaceCheckResult::Pass : SpaceCheckResult::Fail);
         });
         return;
     }
@@ -737,7 +739,7 @@ void UniqueIDBDatabase::clearObjectStore(UniqueIDBDatabaseTransaction& transacti
 
 void UniqueIDBDatabase::createIndexAsync(UniqueIDBDatabaseTransaction& transaction, const IDBIndexInfo& indexInfo)
 {
-    ASSERT(!isMainThread());
+    releaseAssertIsCurrent(m_queue);
 
     CheckedPtr manager = m_manager.get();
     if (!manager)
@@ -828,7 +830,7 @@ void UniqueIDBDatabase::didCreateIndexAsyncForTransaction(UniqueIDBDatabaseTrans
 
 void UniqueIDBDatabase::deleteIndex(UniqueIDBDatabaseTransaction& transaction, IDBObjectStoreIdentifier objectStoreIdentifier, const String& indexName, ErrorCallback&& callback, SpaceCheckResult spaceCheckResult)
 {
-    ASSERT(!isMainThread());
+    releaseAssertIsCurrent(m_queue);
     LOG(IndexedDB, "UniqueIDBDatabase::deleteIndex");
 
     if (spaceCheckResult == SpaceCheckResult::Unknown) {
@@ -841,7 +843,7 @@ void UniqueIDBDatabase::deleteIndex(UniqueIDBDatabaseTransaction& transaction, I
             if (!checkedThis || !weakTransaction)
                 return callback(IDBError { ExceptionCode::InvalidStateError, "Database or transaction is closed"_s });
 
-            checkedThis->deleteIndex(*weakTransaction, objectStoreIdentifier, indexName, WTF::move(callback), granted ? SpaceCheckResult::Pass : SpaceCheckResult::Fail);
+            checkedThis->deleteIndex(protect(*weakTransaction), objectStoreIdentifier, indexName, WTF::move(callback), granted ? SpaceCheckResult::Pass : SpaceCheckResult::Fail);
         });
         return;
     }
@@ -872,7 +874,7 @@ void UniqueIDBDatabase::deleteIndex(UniqueIDBDatabaseTransaction& transaction, I
 
 void UniqueIDBDatabase::renameIndex(UniqueIDBDatabaseTransaction& transaction, IDBObjectStoreIdentifier objectStoreIdentifier, IDBIndexIdentifier indexIdentifier, const String& newName, ErrorCallback&& callback, SpaceCheckResult spaceCheckResult)
 {
-    ASSERT(!isMainThread());
+    releaseAssertIsCurrent(m_queue);
     LOG(IndexedDB, "UniqueIDBDatabase::renameIndex");
 
     if (spaceCheckResult == SpaceCheckResult::Unknown) {
@@ -886,7 +888,7 @@ void UniqueIDBDatabase::renameIndex(UniqueIDBDatabaseTransaction& transaction, I
             if (!checkedThis || !weakTransaction)
                 return callback(IDBError { ExceptionCode::InvalidStateError, "Database or transaction is closed"_s });
 
-            checkedThis->renameIndex(*weakTransaction, objectStoreIdentifier, indexIdentifier, newName, WTF::move(callback), granted ? SpaceCheckResult::Pass : SpaceCheckResult::Fail);
+            checkedThis->renameIndex(protect(*weakTransaction), objectStoreIdentifier, indexIdentifier, newName, WTF::move(callback), granted ? SpaceCheckResult::Pass : SpaceCheckResult::Fail);
         });
         return;
     }
@@ -920,7 +922,7 @@ void UniqueIDBDatabase::renameIndex(UniqueIDBDatabaseTransaction& transaction, I
 
 void UniqueIDBDatabase::putOrAdd(const IDBRequestData& requestData, const IDBKeyData& keyData, const IDBValue& value, const IndexIDToIndexKeyMap& indexKeys, IndexedDB::ObjectStoreOverwriteMode overwriteMode, KeyDataCallback&& callback)
 {
-    ASSERT(!isMainThread());
+    releaseAssertIsCurrent(m_queue);
     LOG(IndexedDB, "UniqueIDBDatabase::putOrAdd");
 
     ASSERT(m_databaseInfo);
@@ -992,7 +994,7 @@ void UniqueIDBDatabase::putOrAdd(const IDBRequestData& requestData, const IDBKey
 
 void UniqueIDBDatabase::putOrAddAfterSpaceCheck(const IDBRequestData& requestData, const IDBKeyData& keyData, const IDBValue& value, IndexedDB::ObjectStoreOverwriteMode overwriteMode, KeyDataCallback&& callback, bool isKeyGenerated, const IndexIDToIndexKeyMap& indexKeys, const IDBObjectStoreInfo& objectStoreInfo, SpaceCheckResult spaceCheckResult)
 {
-    ASSERT(!isMainThread());
+    releaseAssertIsCurrent(m_queue);
     ASSERT(m_databaseInfo);
 
     if (!m_backingStore)
@@ -1022,7 +1024,7 @@ void UniqueIDBDatabase::putOrAddAfterSpaceCheck(const IDBRequestData& requestDat
 
 void UniqueIDBDatabase::getRecord(const IDBRequestData& requestData, const IDBGetRecordData& getRecordData, GetResultCallback&& callback, SpaceCheckResult spaceCheckResult)
 {
-    ASSERT(!isMainThread());
+    releaseAssertIsCurrent(m_queue);
     LOG(IndexedDB, "UniqueIDBDatabase::getRecord");
 
     if (spaceCheckResult == SpaceCheckResult::Unknown) {
@@ -1058,7 +1060,7 @@ void UniqueIDBDatabase::getRecord(const IDBRequestData& requestData, const IDBGe
 
 void UniqueIDBDatabase::getAllRecords(const IDBRequestData& requestData, const IDBGetAllRecordsData& getAllRecordsData, GetAllResultsCallback&& callback, SpaceCheckResult spaceCheckResult)
 {
-    ASSERT(!isMainThread());
+    releaseAssertIsCurrent(m_queue);
     LOG(IndexedDB, "UniqueIDBDatabase::getAllRecords");
 
     if (spaceCheckResult == SpaceCheckResult::Unknown) {
@@ -1088,7 +1090,7 @@ void UniqueIDBDatabase::getAllRecords(const IDBRequestData& requestData, const I
 
 void UniqueIDBDatabase::getCount(const IDBRequestData& requestData, const IDBKeyRangeData& range, CountCallback&& callback, SpaceCheckResult spaceCheckResult)
 {
-    ASSERT(!isMainThread());
+    releaseAssertIsCurrent(m_queue);
     LOG(IndexedDB, "UniqueIDBDatabase::getCount");
 
     if (spaceCheckResult == SpaceCheckResult::Unknown) {
@@ -1118,7 +1120,7 @@ void UniqueIDBDatabase::getCount(const IDBRequestData& requestData, const IDBKey
 
 void UniqueIDBDatabase::deleteRecord(const IDBRequestData& requestData, const IDBKeyRangeData& keyRangeData, ErrorCallback&& callback, SpaceCheckResult spaceCheckResult)
 {
-    ASSERT(!isMainThread());
+    releaseAssertIsCurrent(m_queue);
     LOG(IndexedDB, "UniqueIDBDatabase::deleteRecord");
 
     if (spaceCheckResult == SpaceCheckResult::Unknown) {
@@ -1147,7 +1149,7 @@ void UniqueIDBDatabase::deleteRecord(const IDBRequestData& requestData, const ID
 
 void UniqueIDBDatabase::openCursor(const IDBRequestData& requestData, const IDBCursorInfo& info, GetResultCallback&& callback, SpaceCheckResult spaceCheckResult)
 {
-    ASSERT(!isMainThread());
+    releaseAssertIsCurrent(m_queue);
     LOG(IndexedDB, "UniqueIDBDatabase::openCursor");
 
     if (spaceCheckResult == SpaceCheckResult::Unknown) {
@@ -1177,7 +1179,7 @@ void UniqueIDBDatabase::openCursor(const IDBRequestData& requestData, const IDBC
 
 void UniqueIDBDatabase::iterateCursor(const IDBRequestData& requestData, const IDBIterateCursorData& data, GetResultCallback&& callback, SpaceCheckResult spaceCheckResult)
 {
-    ASSERT(!isMainThread());
+    releaseAssertIsCurrent(m_queue);
     LOG(IndexedDB, "UniqueIDBDatabase::iterateCursor");
 
     if (spaceCheckResult == SpaceCheckResult::Unknown) {
@@ -1208,8 +1210,8 @@ void UniqueIDBDatabase::iterateCursor(const IDBRequestData& requestData, const I
 
 void UniqueIDBDatabase::commitTransaction(UniqueIDBDatabaseTransaction& transaction, uint64_t handledRequestResultsCount, ErrorCallback&& callback, SpaceCheckResult spaceCheckResult)
 {
-    ASSERT(!isMainThread());
-    LOG(IndexedDB, "UniqueIDBDatabase::commitTransaction - %s", transaction.info().identifier().loggingString().utf8().data());
+    releaseAssertIsCurrent(m_queue);
+    LOG_WITH_STREAM(IndexedDB, stream << "UniqueIDBDatabase::commitTransaction - "_s << transaction.info().identifier().loggingString());
 
     if (spaceCheckResult == SpaceCheckResult::Unknown) {
         CheckedPtr manager = m_manager.get();
@@ -1221,7 +1223,7 @@ void UniqueIDBDatabase::commitTransaction(UniqueIDBDatabaseTransaction& transact
             if (!checkedThis || !weakTransaction)
                 return callback(IDBError { ExceptionCode::InvalidStateError, "Database or transaction is closed"_s });
 
-            checkedThis->commitTransaction(*weakTransaction, handledRequestResultsCount, WTF::move(callback), granted ? SpaceCheckResult::Pass : SpaceCheckResult::Fail);
+            checkedThis->commitTransaction(protect(*weakTransaction), handledRequestResultsCount, WTF::move(callback), granted ? SpaceCheckResult::Pass : SpaceCheckResult::Fail);
         });
         return;
     }
@@ -1264,8 +1266,8 @@ void UniqueIDBDatabase::commitTransaction(UniqueIDBDatabaseTransaction& transact
 
 void UniqueIDBDatabase::abortTransaction(UniqueIDBDatabaseTransaction& transaction, ErrorCallback&& callback, SpaceCheckResult spaceCheckResult)
 {
-    ASSERT(!isMainThread());
-    LOG(IndexedDB, "UniqueIDBDatabase::abortTransaction - %s", transaction.info().identifier().loggingString().utf8().data());
+    releaseAssertIsCurrent(m_queue);
+    LOG_WITH_STREAM(IndexedDB, stream << "UniqueIDBDatabase::abortTransaction - "_s << transaction.info().identifier().loggingString());
 
     if (spaceCheckResult == SpaceCheckResult::Unknown) {
         CheckedPtr manager = m_manager.get();
@@ -1277,7 +1279,7 @@ void UniqueIDBDatabase::abortTransaction(UniqueIDBDatabaseTransaction& transacti
             if (!checkedThis || !weakTransaction)
                 return callback(IDBError { ExceptionCode::InvalidStateError, "Database or transaction is closed"_s });
 
-            checkedThis->abortTransaction(*weakTransaction, WTF::move(callback), granted ? SpaceCheckResult::Pass : SpaceCheckResult::Fail);
+            checkedThis->abortTransaction(protect(*weakTransaction), WTF::move(callback), granted ? SpaceCheckResult::Pass : SpaceCheckResult::Fail);
         });
         return;
     }
@@ -1327,7 +1329,7 @@ void UniqueIDBDatabase::abortTransaction(UniqueIDBDatabaseTransaction& transacti
 
 void UniqueIDBDatabase::didFinishHandlingVersionChange(UniqueIDBDatabaseConnection& connection, const IDBResourceIdentifier& transactionIdentifier)
 {
-    ASSERT(!isMainThread());
+    releaseAssertIsCurrent(m_queue);
     LOG(IndexedDB, "UniqueIDBDatabase::didFinishHandlingVersionChange");
 
     ASSERT_UNUSED(transactionIdentifier, !m_versionChangeTransaction || m_versionChangeTransaction->info().identifier() == transactionIdentifier);
@@ -1342,8 +1344,8 @@ void UniqueIDBDatabase::didFinishHandlingVersionChange(UniqueIDBDatabaseConnecti
 
 void UniqueIDBDatabase::connectionClosedFromClient(UniqueIDBDatabaseConnection& connection)
 {
-    ASSERT(!isMainThread());
-    LOG(IndexedDB, "UniqueIDBDatabase::connectionClosedFromClient - %s (%" PRIu64 ")", connection.openRequestIdentifier().loggingString().utf8().data(), connection.identifier().toUInt64());
+    releaseAssertIsCurrent(m_queue);
+    LOG_WITH_STREAM(IndexedDB, stream << "UniqueIDBDatabase::connectionClosedFromClient - "_s << connection.openRequestIdentifier().loggingString() << " ("_s << connection.identifier().toUInt64() << ")"_s);
 
     Ref<UniqueIDBDatabaseConnection> protectedConnection(connection);
     m_openDatabaseConnections.remove(&connection);
@@ -1382,8 +1384,8 @@ bool UniqueIDBDatabase::isVersionChangeTransactionActive(const UniqueIDBDatabase
 
 void UniqueIDBDatabase::connectionClosedFromServer(UniqueIDBDatabaseConnection& connection)
 {
-    ASSERT(!isMainThread());
-    LOG(IndexedDB, "UniqueIDBDatabase::connectionClosedFromServer - %s (%" PRIu64 ")", connection.openRequestIdentifier().loggingString().utf8().data(), connection.identifier().toUInt64());
+    releaseAssertIsCurrent(m_queue);
+    LOG_WITH_STREAM(IndexedDB, stream << "UniqueIDBDatabase::connectionClosedFromServer - "_s << connection.openRequestIdentifier().loggingString() << " ("_s << connection.identifier().toUInt64() << ")"_s);
 
     protect(connection.connectionToClient())->didCloseFromServer(connection, IDBError::userDeleteError());
 
@@ -1392,7 +1394,7 @@ void UniqueIDBDatabase::connectionClosedFromServer(UniqueIDBDatabaseConnection& 
 
 void UniqueIDBDatabase::enqueueTransaction(Ref<UniqueIDBDatabaseTransaction>&& transaction)
 {
-    LOG(IndexedDB, "UniqueIDBDatabase::enqueueTransaction - %s", transaction->info().loggingString().utf8().data());
+    LOG_WITH_STREAM(IndexedDB, stream << "UniqueIDBDatabase::enqueueTransaction - "_s << transaction->info().loggingString());
 
     ASSERT(transaction->info().mode() != IDBTransactionMode::Versionchange);
 
@@ -1436,7 +1438,7 @@ void UniqueIDBDatabase::activateTransactionInBackingStore(UniqueIDBDatabaseTrans
     transaction.didActivateInBackingStore(error);
 }
 
-template<typename T> bool NODELETE scopesOverlap(const T& aScopes, const Vector<IDBObjectStoreIdentifier>& bScopes)
+template<typename T> NODELETE bool scopesOverlap(const T& aScopes, const Vector<IDBObjectStoreIdentifier>& bScopes)
 {
     for (auto scope : bScopes) {
         if (aScopes.contains(scope))
@@ -1525,7 +1527,7 @@ void UniqueIDBDatabase::transactionCompleted(RefPtr<UniqueIDBDatabaseTransaction
 {
     ASSERT(transaction);
     ASSERT(!m_inProgressTransactions.contains(transaction->info().identifier()));
-    ASSERT(!isMainThread());
+    releaseAssertIsCurrent(m_queue);
 
     for (auto objectStore : transaction->objectStoreIdentifiers()) {
         if (!transaction->isReadOnly()) {
@@ -1601,13 +1603,6 @@ void UniqueIDBDatabase::immediateClose()
     close();
 }
 
-bool UniqueIDBDatabase::hasActiveTransactions() const
-{
-    ASSERT(isMainThread());
-
-    return !m_inProgressTransactions.isEmpty();
-}
-
 void UniqueIDBDatabase::abortActiveTransactions()
 {
     for (auto& identifier : copyToVector(m_inProgressTransactions.keys())) {
@@ -1677,13 +1672,13 @@ UniqueIDBDatabase::DidAbortAnyTransaction UniqueIDBDatabase::abortInProgressTran
     }
 
     bool abortedAnyTransaction = false;
-    for (auto& transaction : transactionsToAbort) {
+    for (auto& transaction : borrow(transactionsToAbort)) {
         auto transactionIdentifier = transaction->info().identifier();
         auto takenTransaction = m_inProgressTransactions.take(transactionIdentifier);
         if (!takenTransaction)
             continue;
 
-        LOG(IndexedDB, "UniqueIDBDatabase::abortInProgressTransactionsOfSuspendedClientsIfNeeded - Aborting transaction %s of suspended client", transactionIdentifier.loggingString().utf8().data());
+        LOG_WITH_STREAM(IndexedDB, stream << "UniqueIDBDatabase::abortInProgressTransactionsOfSuspendedClientsIfNeeded - Aborting transaction "_s << transactionIdentifier.loggingString() << " of suspended client"_s);
 
         // Aborting a versionchange transaction must roll back the in-memory schema and clear the
         // version-change connection, matching the standard abort path, so an interrupted upgrade

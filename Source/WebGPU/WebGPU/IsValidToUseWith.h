@@ -25,7 +25,11 @@
 
 #pragma once
 
-namespace WebGPU {
+#if !__has_feature(objc_arc)
+#error This header requires ARC. Include it only from files compiled with -fobjc-arc.
+#endif
+
+namespace WebGPU::Metal {
 
 template <typename T, typename U>
 bool isValidToUseWith(const T& object, const U& targetObject)
@@ -68,4 +72,4 @@ bool isValidToUseWith(const Ref<T>& object, const U& targetObject)
 }
 
 
-} // namespace WebGPU
+} // namespace WebGPU::Metal

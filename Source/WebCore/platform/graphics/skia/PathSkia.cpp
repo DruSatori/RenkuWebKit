@@ -37,6 +37,7 @@ WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_BEGIN
 #include <skia/core/SkPathUtils.h>
 #include <skia/core/SkRRect.h>
 #include <skia/core/SkSurface.h>
+#include <skia/pathops/SkPathOps.h>
 WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_END
 
 #include <wtf/NeverDestroyed.h>
@@ -48,6 +49,7 @@ WTF_MAKE_TZONE_ALLOCATED_IMPL(PathSkia);
 Ref<PathSkia> PathSkia::create(std::span<const PathSegment> segments)
 {
     Ref pathSkia = adoptRef(*new PathSkia);
+    pathSkia->m_builder.incReserve(segments.size());
     for (auto& segment : segments)
         pathSkia->addSegment(segment);
     return pathSkia;
@@ -241,7 +243,7 @@ void PathSkia::addPath(const PathSkia& path, const AffineTransform& transform)
     resetPlatformPath();
 }
 
-bool PathSkia::applyElements(const PathElementApplier& applier) const
+bool PathSkia::applyElements(NOESCAPE const PathElementApplier& applier) const
 {
     WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN // GLib/Win port
 
@@ -383,6 +385,42 @@ FloatRect PathSkia::strokeBoundingRect(NOESCAPE const Function<void(GraphicsCont
     SkPathBuilder strokePath;
     skpathutils::FillPathWithPaint(*m_platformPath, paint, &strokePath, nullptr, SkMatrix::Scale(strokePrecision, strokePrecision));
     return strokePath.detach().computeTightBounds();
+}
+
+std::optional<Path> PathSkia::strokeOutline(NOESCAPE const Function<void(GraphicsContext&)>& strokeStyleApplier) const
+{
+    ensurePlatformPath();
+    auto surface = SkSurfaces::Null(1, 1);
+    GraphicsContextSkia graphicsContext(*surface->getCanvas(), RenderingMode::Unaccelerated, RenderingPurpose::Unspecified);
+    strokeStyleApplier(graphicsContext);
+
+    SkPaint paint = graphicsContext.createStrokePaint();
+    SkPathBuilder strokePath;
+    skpathutils::FillPathWithPaint(*m_platformPath, paint, &strokePath);
+    return Path { PathSkia::create(strokePath.detach()) };
+}
+
+std::optional<Path> PathSkia::combine(const PathSkia& other, PathBooleanOperation operation) const
+{
+    ensurePlatformPath();
+    other.ensurePlatformPath();
+
+    auto skiaOperation = [&] {
+        switch (operation) {
+        case PathBooleanOperation::Union:
+            return SkPathOp::kUnion_SkPathOp;
+        case PathBooleanOperation::Difference:
+            return SkPathOp::kDifference_SkPathOp;
+        }
+        ASSERT_NOT_REACHED();
+        return SkPathOp::kUnion_SkPathOp;
+    }();
+
+    auto result = Op(*m_platformPath, *other.m_platformPath, skiaOperation);
+    if (!result)
+        return std::nullopt;
+
+    return Path { PathSkia::create(WTF::move(*result)) };
 }
 
 } // namespace WebCore

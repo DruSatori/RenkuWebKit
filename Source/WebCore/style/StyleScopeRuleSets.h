@@ -30,12 +30,11 @@
 #include <wtf/OptionSet.h>
 #include <wtf/RefPtr.h>
 #include <wtf/Vector.h>
+#include <wtf/WeakRef.h>
 
 namespace WebCore {
 
-class CSSStyleRule;
 class CSSStyleSheet;
-class ExtensionStyleSheets;
 
 namespace MQ {
 class MediaQueryEvaluator;
@@ -88,9 +87,10 @@ public:
 
     bool isAuthorStyleDefined() const { return m_isAuthorStyleDefined; }
     RuleSet* userAgentMediaQueryStyle() const;
-    RuleSet* NODELETE dynamicViewTransitionsStyle() const;
+    NODELETE RuleSet* dynamicViewTransitionsStyle() const;
     RuleSet& authorStyle() const { return *m_authorStyle; }
     RuleSet* userStyle() const;
+    RuleSet* quirkStyle() const;
     RuleSet* styleForDeclarationOrigin(DeclarationOrigin);
 
     const RuleFeatureSet& features() const LIFETIME_BOUND;
@@ -113,15 +113,13 @@ public:
 
     void resetUserAgentMediaQueryStyle();
 
-    bool NODELETE hasViewportDependentMediaQueries() const;
-    bool NODELETE hasContainerQueries() const;
-    bool NODELETE hasScopeRules() const;
+    NODELETE bool hasViewportDependentMediaQueries() const;
+    NODELETE bool hasContainerQueries() const;
+    NODELETE bool hasScopeRules() const;
 
-    RefPtr<StyleRuleViewTransition> NODELETE viewTransitionRule() const;
+    RefPtr<StyleRuleViewTransition> viewTransitionRule() const;
 
     std::optional<DynamicMediaQueryEvaluationChanges> evaluateDynamicMediaQueryRules(const MQ::MediaQueryEvaluator&);
-
-    RuleFeatureSet& mutableFeatures() LIFETIME_BOUND;
 
     void setDynamicViewTransitionsStyle(RuleSet* ruleSet)
     {
@@ -141,8 +139,9 @@ private:
     mutable RefPtr<RuleSet> m_userAgentMediaQueryStyle;
     mutable RefPtr<RuleSet> m_dynamicViewTransitionsStyle;
     RefPtr<RuleSet> m_userStyle;
+    RefPtr<RuleSet> m_quirkStyle;
 
-    Resolver& m_styleResolver;
+    const SingleThreadWeakRef<Resolver> m_styleResolver;
     mutable RuleFeatureSet m_features;
     mutable HashMap<AtomString, std::unique_ptr<Vector<InvalidationRuleSet>>> m_idInvalidationRuleSets;
     mutable HashMap<AtomString, std::unique_ptr<Vector<InvalidationRuleSet>>> m_classInvalidationRuleSets;
@@ -165,14 +164,6 @@ private:
 };
 
 inline const RuleFeatureSet& ScopeRuleSets::features() const
-{
-    if (m_defaultStyleVersionOnFeatureCollection < UserAgentStyle::defaultStyleVersion)
-        collectFeatures();
-    return m_features;
-}
-
-// FIXME: There should be just the const version.
-inline RuleFeatureSet& ScopeRuleSets::mutableFeatures()
 {
     if (m_defaultStyleVersionOnFeatureCollection < UserAgentStyle::defaultStyleVersion)
         collectFeatures();

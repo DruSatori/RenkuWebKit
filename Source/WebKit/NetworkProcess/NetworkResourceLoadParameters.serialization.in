@@ -50,7 +50,6 @@ enum class WebKit::NavigatingToAppBoundDomain : bool;
     bool hadMainFrameMainResourcePrivateRelayed;
     bool allowPrivacyProxy;
     OptionSet<WebCore::AdvancedPrivacyProtections> advancedPrivacyProtections;
-    bool mayBlockNetworkRequest;
     uint64_t requiredCookiesVersion;
 
     Markable<WebCore::ResourceLoaderIdentifier> identifier;
@@ -63,8 +62,10 @@ enum class WebKit::NavigatingToAppBoundDomain : bool;
     std::optional<WebCore::ContentSecurityPolicyResponseHeaders> cspResponseHeaders;
     URL parentFrameURL;
     URL frameURL;
+    URL workerURL;
     WebCore::CrossOriginEmbedderPolicy parentCrossOriginEmbedderPolicy;
     WebCore::CrossOriginEmbedderPolicy crossOriginEmbedderPolicy;
+    WebCore::DocumentIsolationPolicy documentIsolationPolicy;
     WebCore::HTTPHeaderMap originalRequestHeaders;
     
     WebCore::PreflightPolicy preflightPolicy;
@@ -108,10 +109,16 @@ enum class WebKit::NavigatingToAppBoundDomain : bool;
     bool shouldRecordFrameLoadForStorageAccess;
 
     bool isInitiatorPrefetch;
-    bool isInitiatedByDedicatedWorker;
+    bool isInitiatedByWorker;
+    bool hasUnpartitionedStorageAccess;
     bool globalPrivacyControlEnabled;
     bool shouldConsiderEnhancedSecurityForInsecureResponse;
     MonotonicTime originalNavigationStartTime;
+
+    WebCore::IPAddressSpace clientAddressSpace;
+    bool clientIsSecureContext;
+    bool localNetworkAllowedByPermissionsPolicy;
+    bool loopbackNetworkAllowedByPermissionsPolicy;
 };
 
 using WebCore::FetchingWorkerIdentifier = Variant<std::monostate, WebCore::SharedWorkerIdentifier, WebCore::ServiceWorkerIdentifier>;

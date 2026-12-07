@@ -70,7 +70,7 @@ public:
     CompilationKind kind() const { return m_kind; }
     
     void addDescription(const CompiledBytecode&);
-    void addDescription(const OriginStack&, const CString& description);
+    void addDescription(const OriginStack&, const UTF8CString& description);
     ExecutionCounter* executionCounterFor(const OriginStack&);
     void addOSRExitSite(const Vector<CodePtr<JSInternalPtrTag>>& codeAddresses);
     OSRExit* addOSRExit(unsigned id, const OriginStack&, ExitKind, bool isWatchpoint);
@@ -87,14 +87,14 @@ private:
     Bytecodes* m_bytecodes;
     Vector<ProfiledBytecodes> m_profiledBytecodes;
     Vector<CompiledBytecode> m_descriptions;
-    UncheckedKeyHashMap<OriginStack, std::unique_ptr<ExecutionCounter>> m_counters;
+    HashMap<OriginStack, std::unique_ptr<ExecutionCounter>> m_counters;
     Vector<OSRExitSite> m_osrExitSites;
     SegmentedVector<OSRExit> m_osrExits;
     unsigned m_numInlinedGetByIds;
     unsigned m_numInlinedPutByIds;
     unsigned m_numInlinedCalls;
     JettisonReason m_jettisonReason;
-    CString m_additionalJettisonReason;
+    UTF8CString m_additionalJettisonReason;
     UID m_uid;
 };
 

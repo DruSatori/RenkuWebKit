@@ -23,15 +23,16 @@
  * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE. 
  */
 
+#if !__has_feature(objc_arc)
+#error This file requires ARC. Add the "-fobjc-arc" compiler flag for this file.
+#endif
+
 #import "config.h"
 #import <wtf/URL.h>
 
+#import <arpa/inet.h>
 #import <wtf/cf/CFURLExtras.h>
 #import <wtf/cocoa/TypeCastsCocoa.h>
-
-@interface NSString (WTFNSURLExtras)
-- (BOOL)_web_looksLikeIPAddress;
-@end
 
 namespace WTF {
 
@@ -60,7 +61,12 @@ NSURL *URL::emptyNSURL()
 
 bool URL::hostIsIPAddress(StringView host)
 {
-    return [host.createNSStringWithoutCopying().get() _web_looksLikeIPAddress];
+    if (host.isEmpty() || (host[0] != ':' && !isASCIIHexDigit(host[0])) || !host.containsOnlyASCII())
+        return false;
+
+    auto hostString = makeUTF8CString(host);
+    struct in6_addr address;
+    return inet_pton(AF_INET, hostString.legacyCStringPointer(), &address) == 1 || inet_pton(AF_INET6, hostString.legacyCStringPointer(), &address) == 1;
 }
 
 RetainPtr<id> makeNSArrayElement(const URL& vectorElement)
@@ -70,9 +76,9 @@ RetainPtr<id> makeNSArrayElement(const URL& vectorElement)
 
 std::optional<URL> makeVectorElement(const URL*, id arrayElement)
 {
-    if (![arrayElement isKindOfClass:NSURL.class])
-        return std::nullopt;
-    return { { arrayElement } };
+    if (auto *url = dynamic_objc_cast<NSURL>(arrayElement))
+        return { { url } };
+    return std::nullopt;
 }
 
 }

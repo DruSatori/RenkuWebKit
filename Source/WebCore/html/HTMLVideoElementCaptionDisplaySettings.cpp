@@ -82,25 +82,25 @@ static void parsePositionAreaString(const String& positionArea, ResolvedCaptionD
 
     using XPositionArea = ResolvedCaptionDisplaySettingsOptions::XPositionArea;
     switch (firstValue->valueID()) {
-    case CSSValueLeft:
-    case CSSValueSpanLeft:
-    case CSSValueXStart:
-    case CSSValueSpanXStart:
-    case CSSValueSelfXStart:
-    case CSSValueSpanSelfXStart:
+    case CSSValueID::Left:
+    case CSSValueID::SpanLeft:
+    case CSSValueID::XStart:
+    case CSSValueID::SpanXStart:
+    case CSSValueID::SelfXStart:
+    case CSSValueID::SpanSelfXStart:
         options.xPositionArea = XPositionArea::Left;
         break;
 
-    case CSSValueCenter:
+    case CSSValueID::Center:
         options.xPositionArea = XPositionArea::Center;
         break;
 
-    case CSSValueRight:
-    case CSSValueSpanRight:
-    case CSSValueXEnd:
-    case CSSValueSpanXEnd:
-    case CSSValueSelfXEnd:
-    case CSSValueSpanSelfXEnd:
+    case CSSValueID::Right:
+    case CSSValueID::SpanRight:
+    case CSSValueID::XEnd:
+    case CSSValueID::SpanXEnd:
+    case CSSValueID::SelfXEnd:
+    case CSSValueID::SpanSelfXEnd:
         options.xPositionArea = XPositionArea::Right;
         break;
 
@@ -110,25 +110,25 @@ static void parsePositionAreaString(const String& positionArea, ResolvedCaptionD
 
     using YPositionArea = ResolvedCaptionDisplaySettingsOptions::YPositionArea;
     switch (secondValue->valueID()) {
-    case CSSValueTop:
-    case CSSValueSpanTop:
-    case CSSValueYStart:
-    case CSSValueSpanYStart:
-    case CSSValueSelfYStart:
-    case CSSValueSpanSelfYStart:
+    case CSSValueID::Top:
+    case CSSValueID::SpanTop:
+    case CSSValueID::YStart:
+    case CSSValueID::SpanYStart:
+    case CSSValueID::SelfYStart:
+    case CSSValueID::SpanSelfYStart:
         options.yPositionArea = YPositionArea::Top;
         break;
 
-    case CSSValueCenter:
+    case CSSValueID::Center:
         options.yPositionArea = YPositionArea::Center;
         break;
 
-    case CSSValueBottom:
-    case CSSValueSpanBottom:
-    case CSSValueYEnd:
-    case CSSValueSpanYEnd:
-    case CSSValueSelfYEnd:
-    case CSSValueSpanSelfYEnd:
+    case CSSValueID::Bottom:
+    case CSSValueID::SpanBottom:
+    case CSSValueID::YEnd:
+    case CSSValueID::SpanYEnd:
+    case CSSValueID::SelfYEnd:
+    case CSSValueID::SpanSelfYEnd:
         options.yPositionArea = YPositionArea::Bottom;
         break;
 
@@ -148,7 +148,7 @@ void HTMLVideoElementCaptionDisplaySettings::showCaptionDisplaySettings(HTMLVide
     ResolvedCaptionDisplaySettingsOptions resolvedOptions;
     if (options) {
         if (RefPtr anchorElement = dynamicDowncast<Element>(options->anchorNode.get()))
-            resolvedOptions.anchorBounds = anchorElement->boundingBoxInRootViewCoordinates();
+            resolvedOptions.anchorBounds = anchorElement->boundingBoxInMainFrameViewCoordinates();
         if (!options->positionArea.isEmpty())
             parsePositionAreaString(options->positionArea, resolvedOptions);
     }
@@ -172,15 +172,15 @@ void HTMLVideoElementCaptionDisplaySettings::showCaptionDisplaySettings(HTMLVide
 
             if (RefPtr currentEvent = JSDOMWindowBase->currentEvent()) {
                 if (RefPtr mouseEvent = dynamicDowncast<MouseEvent>(currentEvent))
-                    return locationToRect(mouseEvent->locationInRootViewCoordinates());
+                    return locationToRect(mouseEvent->locationInMainFrameViewCoordinates());
 
 #if ENABLE(IOS_TOUCH_EVENTS) || ENABLE(TOUCH_EVENTS)
                 if (RefPtr touchEvent = dynamicDowncast<TouchEvent>(currentEvent))
-                    return locationToRect(touchEvent->locationInRootViewCoordinates());
+                    return locationToRect(touchEvent->locationInMainFrameViewCoordinates());
 #endif
 
                 if (RefPtr currentElement = downcast<Element>(currentEvent->currentTarget()))
-                    return currentElement->boundingBoxInRootViewCoordinates();
+                    return currentElement->boundingBoxInMainFrameViewCoordinates();
             }
 
             RefPtr frameView = frame->view();
@@ -189,7 +189,7 @@ void HTMLVideoElementCaptionDisplaySettings::showCaptionDisplaySettings(HTMLVide
 
             auto position = frame->eventHandler().lastKnownMousePosition();
             if (!position.isZero())
-                return locationToRect(position);
+                return locationToRect(frameView->contentsToMainFrameView(frameView->windowToContents(FloatPoint { position })));
 
             return std::nullopt;
         }();

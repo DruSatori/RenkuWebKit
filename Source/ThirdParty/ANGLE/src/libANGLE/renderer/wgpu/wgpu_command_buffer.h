@@ -12,6 +12,7 @@
 #include "libANGLE/renderer/wgpu/wgpu_utils.h"
 
 #include <webgpu/webgpu.h>
+#include <array>
 #include <unordered_set>
 
 namespace rx
@@ -55,7 +56,8 @@ ANGLE_ENABLE_STRUCT_PADDING_WARNINGS
 
 struct BeginOcclusionQueryCommand
 {
-    uint64_t pad;
+    uint32_t queryIndex;
+    uint32_t pad;
 };
 
 struct DrawCommand
@@ -235,6 +237,7 @@ class CommandBuffer
   public:
     CommandBuffer();
 
+    void beginOcclusionQuery(uint32_t queryIndex);
     void draw(uint32_t vertexCount,
               uint32_t instanceCount,
               uint32_t firstVertex,
@@ -244,6 +247,7 @@ class CommandBuffer
                      uint32_t firstIndex,
                      int32_t baseVertex,
                      uint32_t firstInstance);
+    void endOcclusionQuery();
     void setBindGroup(uint32_t groupIndex, BindGroupHandle bindGroup);
     void setBlendConstant(float r, float g, float b, float a);
     void setPipeline(RenderPipelineHandle pipeline);
@@ -270,7 +274,7 @@ class CommandBuffer
     struct CommandBlock
     {
         static constexpr size_t kCommandBlockDataSize = kCommandBlockSize - (sizeof(size_t) * 2);
-        uint8_t mData[kCommandBlockDataSize]          = {0};
+        std::array<uint8_t, kCommandBlockDataSize> mData = {0};
 
         size_t mCurrentPosition = 0;
 
@@ -286,7 +290,7 @@ class CommandBuffer
         template <typename T>
         T *getDataAtCurrentPositionAndReserveSpace(size_t space)
         {
-            T *data = reinterpret_cast<T *>(&ANGLE_UNSAFE_TODO(mData[mCurrentPosition]));
+            T *data = reinterpret_cast<T *>(&mData[mCurrentPosition]);
 
             ASSERT(mRemainingSize >= space);
             mCurrentPosition += space;

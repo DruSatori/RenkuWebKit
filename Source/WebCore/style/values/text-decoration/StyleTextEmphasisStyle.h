@@ -28,8 +28,7 @@
 #include <WebCore/StyleString.h>
 #include <WebCore/StyleValueTypes.h>
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 // <'text-emphasis-style'> = none | [ [ filled | open ] || [ dot | circle | double-circle | triangle | sesame ] ] | <string>
 // https://drafts.csswg.org/css-text-decor/#propdef-text-emphasis-style
@@ -38,7 +37,7 @@ struct TextEmphasisStyle {
         TextEmphasisFill fill { TextEmphasisFill::Filled };
         TextEmphasisMark mark;
 
-        template<typename... F> decltype(auto) switchOn(F&&... f) const
+        template<typename... F> decltype(auto) switchOn(NOESCAPE F&&... f) const
         {
             auto visitor = WTF::makeVisitor(std::forward<F>(f)...);
 
@@ -52,7 +51,7 @@ struct TextEmphasisStyle {
     struct CustomMark {
         AtomString value;
 
-        template<typename... F> decltype(auto) switchOn(F&&... f) const
+        template<typename... F> decltype(auto) switchOn(NOESCAPE F&&... f) const
         {
             auto visitor = WTF::makeVisitor(std::forward<F>(f)...);
             return visitor(String { value });
@@ -83,7 +82,7 @@ struct TextEmphasisStyle {
     // String representation of the mark.
     const AtomString& markString() const;
 
-    template<typename... F> decltype(auto) switchOn(F&&... f) const
+    template<typename... F> decltype(auto) switchOn(NOESCAPE F&&... f) const
     {
         return WTF::switchOn(value, std::forward<F>(f)...);
     }
@@ -95,8 +94,7 @@ struct TextEmphasisStyle {
 
 template<> struct CSSValueConversion<TextEmphasisStyle> { auto operator()(BuilderState&, const CSSValue&) -> TextEmphasisStyle; };
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style
 
 DEFINE_VARIANT_LIKE_CONFORMANCE(WebCore::Style::TextEmphasisStyle::Shape);
 DEFINE_VARIANT_LIKE_CONFORMANCE(WebCore::Style::TextEmphasisStyle::CustomMark);

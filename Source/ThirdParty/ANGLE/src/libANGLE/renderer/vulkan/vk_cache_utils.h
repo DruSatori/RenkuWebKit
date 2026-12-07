@@ -11,6 +11,7 @@
 #ifndef LIBANGLE_RENDERER_VULKAN_VK_CACHE_UTILS_H_
 #define LIBANGLE_RENDERER_VULKAN_VK_CACHE_UTILS_H_
 
+#include <array>
 #include <deque>
 #include "common/unsafe_buffers.h"
 
@@ -208,6 +209,7 @@ class alignas(4) RenderPassDesc final
     // Indicate that a color attachment should take its data from the resolve attachment initially.
     void packColorUnresolveAttachment(size_t colorIndexGL);
     void removeColorUnresolveAttachment(size_t colorIndexGL);
+    void resetColorUnresolveAttachments();
     // Indicate that a depth/stencil attachment should have a corresponding resolve attachment.
     void packDepthResolveAttachment();
     void packStencilResolveAttachment();
@@ -225,8 +227,8 @@ class alignas(4) RenderPassDesc final
     size_t hash() const;
 
     // Color attachments are in [0, colorAttachmentRange()), with possible gaps.
-    size_t colorAttachmentRange() const { return mColorAttachmentRange; }
-    size_t depthStencilAttachmentIndex() const { return colorAttachmentRange(); }
+    uint32_t colorAttachmentRange() const { return mColorAttachmentRange; }
+    uint32_t depthStencilAttachmentIndex() const { return colorAttachmentRange(); }
 
     bool isColorAttachmentEnabled(size_t colorIndexGL) const;
     bool hasYUVResolveAttachment() const { return mIsYUVResolve; }
@@ -510,7 +512,7 @@ static_assert(kPackedAttribDescSize == 4, "Size mismatch");
 
 struct PackedVertexInputAttributes final
 {
-    PackedAttribDesc attribs[gl::MAX_VERTEX_ATTRIBS];
+    std::array<PackedAttribDesc, gl::MAX_VERTEX_ATTRIBS> attribs;
 
     // Component type of the corresponding input in the program.  Used to adjust the format if
     // necessary.  Takes values from gl::ComponentType.
@@ -520,7 +522,7 @@ struct PackedVertexInputAttributes final
     // greater than MAX_USHORT should not be that helpful. Note that stride limits are
     // introduced in ES 3.1.
     // Dynamic in VK_EXT_extended_dynamic_state
-    uint16_t strides[gl::MAX_VERTEX_ATTRIBS];
+    std::array<uint16_t, gl::MAX_VERTEX_ATTRIBS> strides;
 };
 
 constexpr size_t kPackedVertexInputAttributesSize = sizeof(PackedVertexInputAttributes);
@@ -663,7 +665,7 @@ static_assert(kPackedColorBlendAttachmentStateSize == 4, "Size check failed");
 
 struct PackedColorBlendState final
 {
-    uint8_t colorWriteMaskBits[gl::IMPLEMENTATION_MAX_DRAW_BUFFERS / 2];
+    std::array<uint8_t, gl::IMPLEMENTATION_MAX_DRAW_BUFFERS / 2> colorWriteMaskBits;
     PackedColorBlendAttachmentState attachments[gl::IMPLEMENTATION_MAX_DRAW_BUFFERS];
 };
 
@@ -796,7 +798,7 @@ struct GraphicsPipelineFragmentOutputVulkanStructs
 
 ANGLE_ENABLE_STRUCT_PADDING_WARNINGS
 
-using GraphicsPipelineDynamicStateList = angle::FixedVector<VkDynamicState, 24>;
+using GraphicsPipelineDynamicStateList = angle::FixedVector<VkDynamicState, 42>;
 
 enum class PipelineRobustness
 {
@@ -973,7 +975,6 @@ class GraphicsPipelineDesc final
                                         bool rasterizerDiscardEnabled);
 
     // Multisample states
-    uint32_t getRasterizationSamples() const;
     void setRasterizationSamples(uint32_t rasterizationSamples);
     void updateRasterizationSamples(GraphicsPipelineTransitionBits *transition,
                                     uint32_t rasterizationSamples);
@@ -1013,11 +1014,6 @@ class GraphicsPipelineDesc final
     void setRenderPassColorAttachmentFormat(size_t colorIndexGL, angle::FormatID formatID);
 
     // Blend states
-    void setSingleBlend(uint32_t colorIndexGL,
-                        bool enabled,
-                        VkBlendOp op,
-                        VkBlendFactor srcFactor,
-                        VkBlendFactor dstFactor);
     void updateBlendEnabled(GraphicsPipelineTransitionBits *transition,
                             gl::DrawBufferMask blendEnabledMask);
     void updateBlendFuncs(GraphicsPipelineTransitionBits *transition,
@@ -2919,8 +2915,14 @@ class DescriptorSetCache final : angle::NonCopyable
 
     void clear() { mPayload.clear(); }
 
+    bool hasCachedDescriptorSet(const vk::DescriptorSetDesc &desc) const
+    {
+        return mPayload.find(desc) != mPayload.end();
+    }
+
     bool getDescriptorSet(const vk::DescriptorSetDesc &desc, T *descriptorSetOut) const
     {
+        ASSERT(descriptorSetOut);
         auto iter = mPayload.find(desc);
         if (iter != mPayload.end())
         {
@@ -2947,16 +2949,7 @@ class DescriptorSetCache final : angle::NonCopyable
         return false;
     }
 
-    bool eraseDescriptorSet(const vk::DescriptorSetDesc &desc)
-    {
-        auto iter = mPayload.find(desc);
-        if (iter != mPayload.end())
-        {
-            mPayload.erase(iter);
-            return true;
-        }
-        return false;
-    }
+    bool eraseDescriptorSet(const vk::DescriptorSetDesc &desc) { return mPayload.erase(desc) != 0; }
 
     size_t getTotalCacheSize() const { return mPayload.size(); }
 
@@ -3038,7 +3031,33 @@ class UpdateDescriptorSetsBuilder final : angle::NonCopyable
             mCurrentVector = mDescriptorInfos.begin();
             mTotalSize     = 0;
         }
-        T *allocate(uint32_t count);
+
+        T *allocate(uint32_t count)
+        {
+            size_t oldSize = mCurrentVector->size();
+            size_t newSize = oldSize + count;
+            if (newSize <= mCurrentVector->capacity())
+            {
+                (*mCurrentVector).resize(newSize);
+                mTotalSize += count;
+                return &(*mCurrentVector)[oldSize];
+            }
+
+            ++mCurrentVector;
+            // clear() always ensures we have a single element left.
+            ASSERT(mCurrentVector == mDescriptorInfos.end());
+
+            // We have reached capacity, grow the storage
+            mVectorCapacity = std::max(count, mVectorCapacity);
+            mDescriptorInfos.emplace_back();
+            mDescriptorInfos.back().reserve(mVectorCapacity);
+            mCurrentVector = mDescriptorInfos.end() - 1;
+
+            mCurrentVector->resize(count);
+            mTotalSize += count;
+
+            return &mCurrentVector->front();
+        }
 
         bool empty() const { return mTotalSize == 0; }
 

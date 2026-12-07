@@ -39,10 +39,9 @@
 #include "StyleRule.h"
 #include <wtf/MainThread.h>
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
-static bool NODELETE isSiblingOrSubject(MatchElement::Relation relation)
+NODELETE static bool isSiblingOrSubject(MatchElement::Relation relation)
 {
     switch (relation) {
     case MatchElement::Relation::Subject:
@@ -78,13 +77,64 @@ const CSSSelector& RuleAndSelector::selector() const
     return styleRule->selectorList().selectorAt(selectorIndex);
 }
 
+Ref<RuleFeatureSelectors> RuleFeatureSelectors::create(CSSSelectorList&& invalidationSelector, CSSSelectorList&& scopeSelector)
+{
+    return adoptRef(*new RuleFeatureSelectors(WTF::move(invalidationSelector), WTF::move(scopeSelector)));
+}
+
+RuleFeatureSelectors::RuleFeatureSelectors(CSSSelectorList&& invalidationSelector, CSSSelectorList&& scopeSelector)
+    : invalidationSelector(WTF::move(invalidationSelector))
+    , scopeSelector(WTF::move(scopeSelector))
+{
+}
+
 RuleFeature::RuleFeature(const RuleData& ruleData, MatchElement matchElement, IsNegation isNegation, CSSSelectorList&& invalidationSelector, CSSSelectorList&& scopeSelector)
     : RuleAndSelector(ruleData)
     , matchElement(matchElement)
     , isNegation(isNegation)
-    , invalidationSelector(WTF::move(invalidationSelector))
-    , scopeSelector(WTF::move(scopeSelector))
+    , m_selectors([&] -> Selectors {
+        // The accessors return a single complex selector.
+        ASSERT(invalidationSelector.size() <= 1);
+        ASSERT(scopeSelector.size() <= 1);
+
+        if (!invalidationSelector.isEmpty() && !scopeSelector.isEmpty())
+            return RuleFeatureSelectors::create(WTF::move(invalidationSelector), WTF::move(scopeSelector));
+        if (!invalidationSelector.isEmpty())
+            return RuleFeatureInvalidationSelector { WTF::move(invalidationSelector) };
+        if (!scopeSelector.isEmpty())
+            return RuleFeatureScopeSelector { WTF::move(scopeSelector) };
+        return std::monostate { };
+    }())
 {
+}
+
+// CompactVariant::switchOn() passes alternatives decoded into a temporary so only the heap allocated selectors may be referenced.
+const CSSSelector* RuleFeature::invalidationSelector() const
+{
+    return WTF::switchOn(m_selectors,
+        [](const RuleFeatureInvalidationSelector& selector) -> const CSSSelector* {
+            return &selector.selectorList.first();
+        },
+        [](const Ref<const RuleFeatureSelectors>& selectors) -> const CSSSelector* {
+            return &selectors->invalidationSelector.first();
+        },
+        [](const auto&) -> const CSSSelector* {
+            return nullptr;
+        });
+}
+
+const CSSSelector* RuleFeature::scopeSelector() const
+{
+    return WTF::switchOn(m_selectors,
+        [](const RuleFeatureScopeSelector& selector) -> const CSSSelector* {
+            return &selector.selectorList.first();
+        },
+        [](const Ref<const RuleFeatureSelectors>& selectors) -> const CSSSelector* {
+            return &selectors->scopeSelector.first();
+        },
+        [](const auto&) -> const CSSSelector* {
+            return nullptr;
+        });
 }
 
 SelectorDeduplicationKey::SelectorDeduplicationKey(const CSSSelector& selector)
@@ -145,7 +195,7 @@ static MatchElement::Relation computeNextRelation(MatchElement::Relation relatio
     return relation;
 };
 
-static MatchElement::HasRelation toHasRelation(MatchElement::Relation relation)
+NODELETE static MatchElement::HasRelation toHasRelation(MatchElement::Relation relation)
 {
     switch (relation) {
     case MatchElement::Relation::Parent:
@@ -181,12 +231,12 @@ MatchElement::HasRelation computeHasArgumentRelation(const CSSSelector& hasSelec
     return toHasRelation(relation);
 }
 
-static bool isSiblingCombinator(CSSSelector::Relation relation)
+NODELETE static bool isSiblingCombinator(CSSSelector::Relation relation)
 {
     return relation == CSSSelector::Relation::DirectAdjacent || relation == CSSSelector::Relation::IndirectAdjacent;
 }
 
-static bool compoundContainsHostPseudoClass(const CSSSelector& anySimpleInCompound)
+NODELETE static bool compoundContainsHostPseudoClass(const CSSSelector& anySimpleInCompound)
 {
     for (auto* simple = anySimpleInCompound.leftmostInCompound(); simple; simple = simple->followingInCompound()) {
         if (simple->match() == CSSSelector::Match::PseudoClass && simple->isHostPseudoClass())
@@ -237,7 +287,7 @@ static MatchElement computeSubSelectorMatchElement(MatchElement matchElement, co
 // Returns true if a combinator inside :is()/:not() within :has() can match elements outside the
 // :has() scope. We use this to decide if a nested entry can be associated with a scope selector
 // to bound invalidation traversal.
-static bool isHasScopeBreakingCombinator(CSSSelector::Relation relation, MatchElement::HasRelation hasRelation)
+NODELETE static bool isHasScopeBreakingCombinator(CSSSelector::Relation relation, MatchElement::HasRelation hasRelation)
 {
     if (relation == CSSSelector::Relation::DescendantSpace)
         return true;
@@ -347,7 +397,7 @@ void RuleFeatureSet::recursivelyCollectFeaturesFromSelector(SelectorFeatures& se
                 idsMatchingAncestorsInRules.add(selector->value());
             else if (matchElement.hasRelation || matchElement.relation != MatchElement::Relation::Subject)
                 selectorFeatures.ids.append({ selector, matchElement, context.isNegation, scopeSourcesForFeature() });
-        } else if (selector->match() == CSSSelector::Match::Class)
+        } else if (selector->match() == CSSSelector::Match::Class || selector->isEquivalentToClassSelector())
             selectorFeatures.classes.append({ selector, matchElement, context.isNegation, scopeSourcesForFeature() });
         else if (selector->isAttributeSelector()) {
             attributeLowercaseLocalNamesInRules.add(selector->attribute().localNameLowercase());
@@ -386,7 +436,7 @@ void RuleFeatureSet::recursivelyCollectFeaturesFromSelector(SelectorFeatures& se
                         subContext.outerCompoundSelectors.append(selector);
                 }
 
-                if (selector->match() == CSSSelector::Match::PseudoClass && selector->pseudoClass() == CSSSelector::PseudoClass::Has) {
+                if (selector->isHasPseudoClass()) {
                     subContext.hasPseudoClass = selector;
                     // If :has() is inside a :is()/:not() argument and the walk has crossed a
                     // combinator before reaching :has(), :has() sits in an ancestor compound
@@ -441,13 +491,13 @@ static PseudoClassInvalidationKey makePseudoClassInvalidationKey(CSSSelector::Ps
         if (simpleSelector->match() == CSSSelector::Match::Id)
             return makePseudoClassInvalidationKey(pseudoClass, InvalidationKeyType::Id, simpleSelector->value());
 
-        if (simpleSelector->match() == CSSSelector::Match::Class && className.isNull())
+        if ((simpleSelector->match() == CSSSelector::Match::Class || simpleSelector->isEquivalentToClassSelector()) && className.isNull())
             className = simpleSelector->value();
 
         if (simpleSelector->match() == CSSSelector::Match::Tag)
             tagName = simpleSelector->tagLowercaseLocalName();
 
-        if (simpleSelector->isAttributeSelector() && !unlikelyToHaveSelectorForAttribute(simpleSelector->attribute().localNameLowercase()))
+        if (simpleSelector->isAttributeSelector() && !simpleSelector->isEquivalentToClassSelector() && !unlikelyToHaveSelectorForAttribute(simpleSelector->attribute().localNameLowercase()))
             attributeName = simpleSelector->attribute().localNameLowercase();
     }
     if (!attributeName.isEmpty())
@@ -521,8 +571,6 @@ void RuleFeatureSet::collectFeatures(CollectionContext& collectionContext, const
                 scopeSelectorFromSources(scopeSources)
             });
 
-            setUsesRelation(matchElement.relation);
-
             if constexpr (!std::is_same_v<std::nullptr_t, HostAffectingNames>) {
                 if (matchElement.relation == MatchElement::Relation::Host)
                     hostAffectingNames->add(name);
@@ -549,7 +597,6 @@ void RuleFeatureSet::collectFeatures(CollectionContext& collectionContext, const
 
         if (matchElement.relation == MatchElement::Relation::Host)
             attributesAffectingHost.add(selector->attribute().localNameLowercase());
-        setUsesRelation(matchElement.relation);
     }
 
     for (auto& entry : selectorFeatures.pseudoClasses) {
@@ -569,8 +616,6 @@ void RuleFeatureSet::collectFeatures(CollectionContext& collectionContext, const
         if (matchElement.relation == MatchElement::Relation::Host)
             pseudoClassesAffectingHost.add(selector->pseudoClass());
         pseudoClasses.add(selector->pseudoClass());
-
-        setUsesRelation(matchElement.relation);
     }
 
     for (auto& entry : selectorFeatures.hasPseudoClasses) {
@@ -588,7 +633,6 @@ void RuleFeatureSet::collectFeatures(CollectionContext& collectionContext, const
             scopeSources.isEmpty() ? CSSSelectorList { } : CSSSelectorParser::makeHasScopeSelector(scopeSources)
         });
 
-        setUsesRelation(matchElement.relation);
         usesHasPseudoClass = true;
     }
 }
@@ -622,12 +666,6 @@ void RuleFeatureSet::add(const RuleFeatureSet& other)
     idsMatchingAncestorsInRules.addAll(other.idsMatchingAncestorsInRules);
     attributeLowercaseLocalNamesInRules.addAll(other.attributeLowercaseLocalNamesInRules);
     attributeLocalNamesInRules.addAll(other.attributeLocalNamesInRules);
-    for (auto& [name, affectsShadowTree] : other.substitutionAttributeNamesInRules) {
-        if (affectsShadowTree == AffectsShadowTree::Yes)
-            substitutionAttributeNamesInRules.set(name, AffectsShadowTree::Yes);
-        else
-            substitutionAttributeNamesInRules.add(name, AffectsShadowTree::No);
-    }
 
     auto addMap = [&](auto& map, auto& otherMap) {
         for (auto& keyValuePair : otherMap) {
@@ -651,24 +689,10 @@ void RuleFeatureSet::add(const RuleFeatureSet& other)
 
     addMap(hasPseudoClassRules, other.hasPseudoClassRules);
 
-    for (size_t i = 0; i < usedRelations.size(); ++i)
-        usedRelations[i] = usedRelations[i] || other.usedRelations[i];
-
     usesFirstLineRules = usesFirstLineRules || other.usesFirstLineRules;
     usesFirstLetterRules = usesFirstLetterRules || other.usesFirstLetterRules;
     hasStartingStyleRules = hasStartingStyleRules || other.hasStartingStyleRules;
     usesHasPseudoClass = usesHasPseudoClass || other.usesHasPseudoClass;
-}
-
-void RuleFeatureSet::registerSubstitutionAttribute(const AtomString& attributeName, AffectsShadowTree affectsShadowTree)
-{
-    auto lowercaseName = attributeName.convertToASCIILowercase();
-    if (affectsShadowTree == AffectsShadowTree::Yes)
-        substitutionAttributeNamesInRules.set(lowercaseName, AffectsShadowTree::Yes);
-    else
-        substitutionAttributeNamesInRules.add(lowercaseName, AffectsShadowTree::No);
-    attributeLowercaseLocalNamesInRules.add(attributeName);
-    attributeLocalNamesInRules.add(attributeName);
 }
 
 void RuleFeatureSet::clear()
@@ -679,7 +703,6 @@ void RuleFeatureSet::clear()
     idsMatchingAncestorsInRules.clear();
     attributeLowercaseLocalNamesInRules.clear();
     attributeLocalNamesInRules.clear();
-    substitutionAttributeNamesInRules.clear();
     idRules.clear();
     classRules.clear();
     hasPseudoClassRules.clear();
@@ -708,5 +731,4 @@ void RuleFeatureSet::shrinkToFit()
         rules->shrinkToFit();
 }
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

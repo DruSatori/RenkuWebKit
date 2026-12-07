@@ -33,12 +33,11 @@
 #include "StylePrimitiveNumericTypes+Conversions.h"
 #include "StylePrimitiveNumericTypes+Evaluation.h"
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 Sepia Sepia::passthroughForInterpolation()
 {
-    return { .value = CSSFilterFunctionDescriptor<CSSValueSepia>::initialValueForInterpolation };
+    return { .value = CSSFilterFunctionDescriptor<CSSValueID::Sepia>::initialValueForInterpolation };
 }
 
 bool Sepia::transformColor(SRGBA<float>& color) const
@@ -66,7 +65,7 @@ auto ToStyle<CSS::Sepia>::operator()(const CSS::Sepia& value, const BuilderState
             }
         ) };
     }
-    return { .value = CSSFilterFunctionDescriptor<CSSValueSepia>::defaultValue };
+    return { .value = CSSFilterFunctionDescriptor<CSSValueID::Sepia>::defaultValue };
 }
 
 // MARK: - Evaluation
@@ -84,5 +83,4 @@ auto ToPlatform<Sepia>::operator()(const Sepia& value) -> Ref<FilterOperation>
     return BasicColorMatrixFilterOperation::create(Style::evaluate<double>(value), filterFunctionOperationType<CSS::SepiaFunction::name>());
 }
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

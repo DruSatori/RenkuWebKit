@@ -32,21 +32,24 @@
 #import "Decoder.h"
 #import "Encoder.h"
 #import <WebCore/ApplePaySetupFeatureWebCore.h>
+#import <wtf/Borrow.h>
 
 #import <pal/cocoa/PassKitSoftLink.h>
 
 namespace WebKit {
 
-static RetainPtr<NSArray<PKPaymentSetupFeature *>> toPlatformFeatures(Vector<Ref<WebCore::ApplePaySetupFeature>>&& features)
+static RetainPtr<NSArray<PKPaymentSetupFeature *>> toPlatformFeatures(Vector<Ref<WebCore::ApplePaySetupFeature>>&& featuresMoveIn)
 {
+    const auto features = WTF::move(featuresMoveIn);
     RetainPtr platformFeatures = adoptNS([[NSMutableArray alloc] initWithCapacity:features.size()]);
     for (auto& feature : features)
         [platformFeatures addObject:RetainPtr { feature->platformFeature() }.get()];
     return platformFeatures;
 }
 
-static RetainPtr<NSArray<PKPaymentSetupFeature *>> toPlatformFeatures(Vector<RetainPtr<PKPaymentSetupFeature>>&& features)
+static RetainPtr<NSArray<PKPaymentSetupFeature *>> toPlatformFeatures(Vector<RetainPtr<PKPaymentSetupFeature>>&& featuresMoveIn)
 {
+    const auto features = WTF::move(featuresMoveIn);
     RetainPtr platformFeatures = adoptNS([[NSMutableArray alloc] initWithCapacity:features.size()]);
     for (auto& feature : features)
         [platformFeatures addObject:feature.get()];
@@ -70,8 +73,7 @@ PaymentSetupFeatures::PaymentSetupFeatures(RetainPtr<NSArray>&& platformFeatures
 
 PaymentSetupFeatures::operator Vector<Ref<WebCore::ApplePaySetupFeature>>() const
 {
-    Vector<Ref<WebCore::ApplePaySetupFeature>> features;
-    features.reserveInitialCapacity([m_platformFeatures count]);
+    Vector<Ref<WebCore::ApplePaySetupFeature>> features(ReserveCapacityTag { }, [m_platformFeatures count]);
     for (PKPaymentSetupFeature *platformFeature in m_platformFeatures.get()) {
         if (WebCore::ApplePaySetupFeature::supportsFeature(platformFeature))
             features.append(WebCore::ApplePaySetupFeature::create(platformFeature));

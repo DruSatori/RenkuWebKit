@@ -91,13 +91,13 @@ AutoInstall.set_directory(os.path.join(autoinstall_base, 'python-{}-{}'.format(s
 AutoInstall.register(Package('pylint', Version(2, 13, 9)))
 AutoInstall.register(
     Package("pytest", Version(8, 4, 2),
-            implicit_deps=["pluggy", "iniconfig"]
+            implicit_deps=["pluggy", "iniconfig", "pygments"]
             + (["exceptiongroup"] if sys.version_info < (3, 11) else []),
             aliases=["_pytest"],
             wheel=True,
             )
 )
-AutoInstall.register(Package('pytest_asyncio', Version(1, 1, 1), pypi_name='pytest-asyncio', implicit_deps=['pytest'] + (['backports.asyncio_runner'] if sys.version_info < (3, 11) else []), wheel=True))
+AutoInstall.register(Package('pytest_asyncio', Version(0, 19, 0), pypi_name='pytest-asyncio', implicit_deps=['pytest'], wheel=True))
 AutoInstall.register(Package('pytest_timeout', Version(2, 4, 0), pypi_name='pytest-timeout', implicit_deps=['pytest'], wheel=True))
 AutoInstall.register(Package('websockets', Version(12, 0), wheel=True))
 
@@ -125,6 +125,7 @@ AutoInstall.register(Package('mozterm', Version(1, 0, 0)))
 AutoInstall.register(Package('pluggy', Version(1, 5, 0)))
 AutoInstall.register(Package('pycodestyle', Version(2, 14, 0)))
 AutoInstall.register(Package('pyfakefs', Version(5, 10, 2)))
+AutoInstall.register(Package('pygments', Version(2, 17, 2), wheel=True))
 AutoInstall.register(Package('soupsieve', Version(2, 2, 1)))
 
 # aioquic (WPT WebTransport-over-HTTP/3 server) and its deps, pinned to what pip resolves for aioquic==1.2.0.
@@ -155,7 +156,7 @@ else:
 AutoInstall.register(Package('webkitscmpy', Version(4, 0, 0)), local=True)
 AutoInstall.register(Package('webkitbugspy', Version(0, 3, 1)), local=True)
 AutoInstall.register(Package('webkitexpectationspy', Version(1, 0, 0)), local=True)
-AutoInstall.register(Package('yaml', Version(6, 0, 3), pypi_name='PyYAML', wheel=True))
+AutoInstall.register(Package('yaml', Version(6, 0, 3), pypi_name='PyYAML', wheel=(sys.version_info < (3, 15))))
 
 import webkitscmpy
 

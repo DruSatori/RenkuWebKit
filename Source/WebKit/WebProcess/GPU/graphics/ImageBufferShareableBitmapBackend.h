@@ -61,18 +61,18 @@ class ImageBufferShareableBitmapBackend final : public ImageBufferShareableBitma
     WTF_MAKE_NONCOPYABLE(ImageBufferShareableBitmapBackend);
 
 public:
-    static WebCore::IntSize calculateSafeBackendSize(const Parameters&);
-    static unsigned calculateBytesPerRow(const Parameters&, const WebCore::IntSize& backendSize);
-    static size_t calculateMemoryCost(const Parameters&);
+    static WebCore::IntSize calculateSafeBackendSize(const WebCore::ImageBufferParameters&);
+    static unsigned calculateBytesPerRow(const WebCore::IntSize& backendSize, WebCore::PixelFormat, const WebCore::ColorSpace&);
 
-    static std::unique_ptr<ImageBufferShareableBitmapBackend> create(const Parameters&, const WebCore::ImageBufferCreationContext&);
-    static std::unique_ptr<ImageBufferShareableBitmapBackend> create(const Parameters&, WebCore::ShareableBitmap::Handle);
+    static std::unique_ptr<ImageBufferShareableBitmapBackend> create(const WebCore::ImageBufferParameters&, const WebCore::ImageBufferCreationContext&);
+    static std::unique_ptr<ImageBufferShareableBitmapBackend> create(const WebCore::ImageBufferParameters&, WebCore::ShareableBitmap::Handle);
 
-    ImageBufferShareableBitmapBackend(const Parameters&, Ref<WebCore::ShareableBitmap>&&, std::unique_ptr<WebCore::GraphicsContext>&&);
+    ImageBufferShareableBitmapBackend(const WebCore::ImageBufferParameters&, Ref<WebCore::ShareableBitmap>&&, std::unique_ptr<WebCore::GraphicsContext>&&);
     virtual ~ImageBufferShareableBitmapBackend();
 
+    size_t memoryCost() const final { return WebCore::ImageBufferBackend::calculateMemoryCost(size(), calculateBytesPerRow(size(), pixelFormat(), colorSpace())); }
     bool canMapBackingStore() const final;
-    WebCore::GraphicsContext& context() final { return *m_context; }
+    WebCore::GraphicsContext& context() final;
 
     std::optional<ImageBufferBackendHandle> createBackendHandle(WebCore::SharedMemory::Protection = WebCore::SharedMemory::Protection::ReadWrite) const final;
     RefPtr<WebCore::ShareableBitmap> bitmap() const final { return m_bitmap.ptr(); }
@@ -88,11 +88,14 @@ public:
     void putPixelBuffer(const WebCore::PixelBufferSourceView&, const WebCore::IntRect& srcRect, const WebCore::IntPoint& destPoint, WebCore::AlphaPremultiplication destFormat) final;
 
 private:
+    void adoptGraphicsContext(std::unique_ptr<WebCore::GraphicsContext>&&);
+
     unsigned bytesPerRow() const final;
     String debugDescription() const final;
 
     ImageBufferBackendSharing* toBackendSharing() final { return this; }
-    void releaseGraphicsContext() final { /* Do nothing. This is only relevant for IOSurface backends */ }
+    void releaseGraphicsContext() final;
+    bool hasGraphicsContext() const final { return !!m_context; }
 
     const Ref<WebCore::ShareableBitmap> m_bitmap;
     std::unique_ptr<WebCore::GraphicsContext> m_context;

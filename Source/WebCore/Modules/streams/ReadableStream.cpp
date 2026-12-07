@@ -78,7 +78,7 @@ static ExceptionOr<bool> isReadableByteSource(JSC::ThrowScope& throwScope, JSDOM
         return false;
 
     Ref vm = globalObject.vm();
-    auto typeValue = object->get(&globalObject, JSC::Identifier::fromString(vm, "type"_s));
+    auto typeValue = object->get(&globalObject, JSC::Identifiers::typeAtom());
     RETURN_IF_EXCEPTION(throwScope, Exception { ExceptionCode::ExistingExceptionError });
 
     if (typeValue.isUndefined())
@@ -178,7 +178,7 @@ class AsyncIteratorSource : public ReadableStreamSource, public RefCountedAndCan
 public:
     static Ref<AsyncIteratorSource> create(Ref<DOMAsyncIterator>&& iterator) { return adoptRef(*new AsyncIteratorSource(WTF::move(iterator))); }
 
-    void NODELETE ref() const { return RefCounted::ref(); }
+    NODELETE void ref() const { return RefCounted::ref(); }
     void deref() const { return RefCounted::deref(); }
 
 private:
@@ -187,8 +187,8 @@ private:
     {
     }
 
-    void NODELETE setActive() final { }
-    void NODELETE setInactive() final { }
+    NODELETE void setActive() final { }
+    NODELETE void setInactive() final { }
 
     void doStart() final { startFinished(); }
 
@@ -718,7 +718,7 @@ ReadableStream::Iterator::~Iterator() = default;
 
 class ReadableStreamIteratorReadRequest : public ReadableStreamReadRequest {
 public:
-    static Ref<ReadableStreamIteratorReadRequest> create(ReadableStreamDefaultReader& reader, Ref<DeferredPromise>&& promise) { return adoptRef(*new ReadableStreamIteratorReadRequest(reader,  WTF::move(promise))); }
+    NODELETE static Ref<ReadableStreamIteratorReadRequest> create(ReadableStreamDefaultReader& reader, Ref<DeferredPromise>&& promise) { return adoptRef(*new ReadableStreamIteratorReadRequest(reader,  WTF::move(promise))); }
 
     ~ReadableStreamIteratorReadRequest() = default;
 

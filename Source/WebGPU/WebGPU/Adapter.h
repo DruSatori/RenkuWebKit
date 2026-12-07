@@ -25,30 +25,33 @@
 
 #pragma once
 
+#if !__has_feature(objc_arc)
+#error This header requires ARC. Include it only from files compiled with -fobjc-arc.
+#endif
+
 #import "HardwareCapabilities.h"
 #import <Metal/Metal.h>
+#import <WebGPU/WebGPUCpp.h>
 #import <bmalloc/CompactAllocationMode.h>
+#import <expected>
 #import <wtf/Assertions.h>
 #import <wtf/CompletionHandler.h>
 #import <wtf/FastMalloc.h>
 #import <wtf/HashSet.h>
 #import <wtf/Ref.h>
-#import <wtf/RefCounted.h>
 #import <wtf/RefPtr.h>
 #import <wtf/TZoneMalloc.h>
 #import <wtf/ThreadSafeWeakPtr.h>
 #import <wtf/WeakPtr.h>
 
-struct WGPUAdapterImpl {
-};
 
-namespace WebGPU {
+namespace WebGPU::Metal {
 
 class Device;
 class Instance;
 
 // https://gpuweb.github.io/gpuweb/#gpuadapter
-class Adapter : public WGPUAdapterImpl, public RefCounted<Adapter> {
+class Adapter final : public WebGPU::Adapter {
     WTF_MAKE_TZONE_ALLOCATED(Adapter);
 public:
     static Ref<Adapter> create(id<MTLDevice> device, Instance& instance, bool xrCompatible, HardwareCapabilities&& capabilities)
@@ -62,17 +65,21 @@ public:
 
     ~Adapter();
 
-    size_t enumerateFeatures(WGPUFeatureName* features);
-    bool NODELETE getLimits(WGPUSupportedLimits&);
-    void getProperties(WGPUAdapterProperties&);
-    bool hasFeature(WGPUFeatureName);
-    void requestDevice(const WGPUDeviceDescriptor&, CompletionHandler<void(WGPURequestDeviceStatus, Ref<Device>&&, String&&)>&& callback);
+    Vector<WebGPU::FeatureName> features() const final;
+    const WebGPU::Limits& limits() const LIFETIME_BOUND final { return m_capabilities.limits; }
+    WebGPU::AdapterInfo info() final;
+    // The C API adapter info, which has members that WebGPU::AdapterInfo does not have.
+    bool hasFeature(WebGPU::FeatureName);
+    void requestDevice(const WebGPU::DeviceDescriptor&, CompletionHandler<void(std::expected<Ref<WebGPU::Device>, String>&&)>&&) final;
 
-    bool isValid() const { return m_device; }
+    void setLabel(String&&) final { }
+    bool isValid() const final { return m_device; }
+    id<MTLDevice> device() const { return m_device; }
     void makeInvalid() { m_device = nil; }
-    bool NODELETE isXRCompatible() const;
+    NODELETE bool isXRCompatible() const final;
 
-    RefPtr<Instance> instance() const { return m_instance.get(); }
+    RefPtr<WebGPU::Instance> instance() const final;
+    // The Metal instance, for the callers that need what only it has.
     ThreadSafeWeakPtr<Instance> weakInstance() const { return m_instance; }
 
 private:
@@ -87,4 +94,4 @@ private:
     bool m_xrCompatible { false };
 };
 
-} // namespace WebGPU
+} // namespace WebGPU::Metal

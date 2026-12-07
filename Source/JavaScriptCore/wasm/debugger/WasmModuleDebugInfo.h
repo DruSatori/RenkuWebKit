@@ -40,19 +40,20 @@
 #include <wtf/Vector.h>
 #include <wtf/text/WTFString.h>
 
-namespace JSC {
-namespace Wasm {
+namespace JSC::Wasm {
 
 struct Type;
 class FunctionCodeIndex;
 
 struct FunctionDebugInfo {
-    JS_EXPORT_PRIVATE UncheckedKeyHashSet<uint32_t>* NODELETE findNextInstructions(uint32_t offset);
+    NODELETE JS_EXPORT_PRIVATE HashSet<uint32_t>* findNextInstructions(uint32_t offset);
     void addNextInstruction(uint32_t offset, uint32_t nextInstruction);
+    void addInstructionStart(uint32_t offset) { instructionStarts.add(offset); }
     void addLocalType(Type);
 
-    using OffsetToNextInstructions = UncheckedKeyHashMap<uint32_t, UncheckedKeyHashSet<uint32_t>, DefaultHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>>;
+    using OffsetToNextInstructions = HashMap<uint32_t, HashSet<uint32_t>>;
     OffsetToNextInstructions offsetToNextInstructions;
+    HashSet<uint32_t> instructionStarts;
     Vector<Type> locals;
 };
 
@@ -60,28 +61,17 @@ struct ModuleDebugInfo {
     WTF_MAKE_TZONE_ALLOCATED(ModuleDebugInfo);
 
 public:
-    ModuleDebugInfo(ModuleInformation& moduleInfo)
-        : moduleInfo(moduleInfo)
-    {
-    }
+    ModuleDebugInfo() = default;
 
     void takeSource(Vector<uint8_t>&& source) { this->source = WTF::move(source); }
-    FunctionDebugInfo& ensureFunctionDebugInfo(FunctionCodeIndex);
 
-    // Lazily computed and cached; not thread-safe — must only be called from the debugger thread.
-    JS_EXPORT_PRIVATE String debugName() const;
-
-    Ref<ModuleInformation> moduleInfo;
-    uint32_t id { 0 };
     Vector<uint8_t> source;
-    using FunctionIndexToData = UncheckedKeyHashMap<size_t, FunctionDebugInfo, DefaultHash<size_t>, WTF::UnsignedWithZeroKeyHashTraits<size_t>>;
+    using FunctionIndexToData = HashMap<size_t, FunctionDebugInfo>;
     FunctionIndexToData functionIndexToData;
 
-private:
-    mutable std::optional<String> m_cachedDebugName;
+    mutable std::optional<String> cachedDeclaredName;
 };
 
-} // namespace Wasm
-} // namespace JSC
+} // namespace JSC::Wasm
 
 #endif // ENABLE(WEBASSEMBLY_DEBUGGER)

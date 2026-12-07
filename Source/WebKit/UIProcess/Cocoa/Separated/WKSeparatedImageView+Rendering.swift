@@ -24,7 +24,11 @@
 #if HAVE_CORE_ANIMATION_SEPARATED_LAYERS
 
 import os
+#if USE_APPLE_INTERNAL_SDK
 @_weakLinked @_spi(Private) @_spi(RealityKit) import RealityKit
+#else
+import RealityKit_SPI
+#endif
 @_weakLinked @_spi(Private) @_spi(ForUIKitOnly) import SwiftUI
 import WebKit_Internal
 
@@ -234,11 +238,18 @@ extension WKSeparatedImageView {
         return toggleView
     }
 
+    #if hasAttribute(diagnose)
+    @diagnose(DeprecatedDeclaration, as: ignored, reason: "Keeps UIScreen.displayLink for compatibility")
+    #endif
+    private func makeDisplayLink(for screen: UIScreen, target: DisplayLinkTarget) -> CADisplayLink? {
+        screen.displayLink(withTarget: target, selector: #selector(DisplayLinkTarget.handle(_:)))
+    }
+
     func nextDisplayLink() async {
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             let target = DisplayLinkTarget(continuation)
             guard let screen = window?.windowScene?.screen,
-                let link = screen.displayLink(withTarget: target, selector: #selector(DisplayLinkTarget.handle(_:)))
+                let link = makeDisplayLink(for: screen, target: target)
             else {
                 continuation.resume()
                 return

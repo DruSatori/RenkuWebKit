@@ -23,12 +23,10 @@
 #include "compiler/translator/tree_ops/MonomorphizeUnsupportedFunctions.h"
 #include "compiler/translator/tree_ops/PreTransformTextureCubeGradDerivatives.h"
 #include "compiler/translator/tree_ops/ReduceInterfaceBlocks.h"
-#include "compiler/translator/tree_ops/RemoveAtomicCounterBuiltins.h"
 #include "compiler/translator/tree_ops/RewriteArrayOfArrayOfOpaqueUniforms.h"
-#include "compiler/translator/tree_ops/RewriteAtomicCounters.h"
 #include "compiler/translator/tree_ops/RewriteDfdy.h"
 #include "compiler/translator/tree_ops/RewriteStructSamplers.h"
-#include "compiler/translator/tree_ops/SeparateStructFromUniformDeclarations.h"
+#include "compiler/translator/tree_ops/UseGeneratedNamesForAnonymousStructs.h"
 #include "compiler/translator/tree_ops/msl/AddExplicitTypeCasts.h"
 #include "compiler/translator/tree_ops/msl/ConvertUnsupportedConstructorsToFunctionCalls.h"
 #include "compiler/translator/tree_ops/msl/FixTypeConstructors.h"
@@ -345,11 +343,119 @@ void AddFragDepthEXTDeclaration(TCompiler &compiler, TIntermBlock &root, TSymbol
     return RunAtTheBeginningOfShader(&compiler, &root, block);
 }
 
+// Finds a scalar or vector float, int or uint fragment output that is not an inout, or an array of
+// them, and returns an lvalue for its last component (or its first element's last component).
+TIntermTyped *CreateFragmentOutputLastComponent(TIntermBlock &root)
+{
+    for (TIntermNode *node : *root.getSequence())
+    {
+        TIntermDeclaration *declaration = node->getAsDeclarationNode();
+        if (!declaration)
+        {
+            continue;
+        }
+        TIntermNode *declarator = declaration->getSequence()->front();
+        if (TIntermBinary *init = declarator->getAsBinaryNode())
+        {
+            declarator = init->getLeft();
+        }
+        TIntermSymbol *symbol = declarator->getAsSymbolNode();
+        if (!symbol)
+        {
+            continue;
+        }
+        const TType &type = symbol->variable().getType();
+        switch (type.getQualifier())
+        {
+            case EvqFragmentOut:
+            case EvqFragColor:
+            case EvqFragData:
+                break;
+            default:
+                continue;
+        }
+        const TBasicType basicType = type.getBasicType();
+        if ((basicType != EbtFloat && basicType != EbtInt && basicType != EbtUInt) ||
+            type.isMatrix() || type.isArrayOfArrays())
+        {
+            continue;
+        }
+        TIntermTyped *output = new TIntermSymbol(&symbol->variable());
+        if (type.isArray())
+        {
+            output = new TIntermBinary(EOpIndexDirect, output, CreateIndexNode(0));
+        }
+        if (type.isVector())
+        {
+            output = new TIntermSwizzle(output, {type.getNominalSize() - 1u});
+        }
+        return output;
+    }
+    return nullptr;
+}
+
+// Work around the driver not running helper invocations on shared triangle edges, which gives wrong
+// derivatives, by reading [[barycentric_coord]] in the shader such that the result depends on it:
+//
+//     if (ANGLEUseBarycentricCoordinatesForHelperInvocations)
+//         output.a += ANGLE_metal_BaryCoord.x < -1e30 ? 0.1 : 0.0;
+//
+// The condition is never true since barycentric coordinates of a covered pixel are finite and
+// close to [0, 1]. Unlike a [[sample_mask]] output, reading the coordinate does not disable the
+// hidden surface removal.
+[[nodiscard]] bool AddHelperBaryCoordRead(TCompiler &compiler,
+                                          TIntermBlock &root,
+                                          TSymbolTable &symbolTable)
+{
+    TIntermTyped *output = CreateFragmentOutputLastComponent(root);
+    if (!output)
+    {
+        return true;
+    }
+
+    // float3 ANGLE_metal_BaryCoord [[barycentric_coord]]
+    TVariable *angleBaryCoord =
+        new TVariable(&symbolTable, ImmutableString("metal_BaryCoord"),
+                      new TType(EbtFloat, EbpHigh, EvqBaryCoordInternal, 3), SymbolType::AngleInternal);
+    DeclareRightBeforeMain(root, *angleBaryCoord);
+
+    TIntermTyped *isFarOutside =
+        new TIntermBinary(EOpLessThan, new TIntermSwizzle(new TIntermSymbol(angleBaryCoord), {0}),
+                          CreateFloatNode(-1e30f, EbpHigh));
+    TIntermTyped *increment = nullptr;
+    switch (output->getBasicType())
+    {
+        case EbtInt:
+            increment = new TIntermTernary(isFarOutside, CreateIndexNode(1), CreateIndexNode(0));
+            break;
+        case EbtUInt:
+            increment = new TIntermTernary(isFarOutside, CreateUIntNode(1), CreateUIntNode(0));
+            break;
+        default:
+            increment = new TIntermTernary(isFarOutside, CreateFloatNode(0.1f, EbpHigh),
+                                           CreateFloatNode(0.0f, EbpHigh));
+            break;
+    }
+
+    TIntermBlock *addBlock = new TIntermBlock;
+    addBlock->appendStatement(new TIntermBinary(EOpAddAssign, output, increment));
+
+    TVariable *useBarycentricCoordinatesVar = new TVariable(
+        &symbolTable,
+        sh::ImmutableString(mtl::kUseBarycentricCoordinatesForHelperInvocationsConstName),
+        StaticType::Get<EbtBool, EbpUndefined, EvqSpecConst, 1, 1>(), SymbolType::AngleInternal);
+    TIntermBlock *block = new TIntermBlock;
+    block->appendStatement(
+        new TIntermIfElse(new TIntermSymbol(useBarycentricCoordinatesVar), addBlock, nullptr));
+    return RunAtTheEndOfShader(&compiler, &root, block, &symbolTable);
+}
+
 [[nodiscard]] bool AddSampleMaskDeclaration(TCompiler &compiler,
                                             TIntermBlock &root,
                                             TSymbolTable &symbolTable,
                                             const DriverUniformMetal *driverUniforms,
                                             bool includeEmulateAlphaToCoverage,
+                                            bool writeHelperSampleMask,
                                             bool usesSampleMask)
 {
     // uint32_t ANGLE_metal_SampleMask [[sample_mask]]
@@ -360,21 +466,12 @@ void AddFragDepthEXTDeclaration(TCompiler &compiler, TIntermBlock &root, TSymbol
 
     // Write all-enabled sample mask even for single-sampled rendering
     // when the shader uses derivatives to workaround a driver bug.
-    if (compiler.usesDerivatives())
+    if (writeHelperSampleMask)
     {
-        TIntermBlock *helperAssignBlock = new TIntermBlock;
-        helperAssignBlock->appendStatement(new TIntermBinary(
-            EOpAssign, new TIntermSymbol(angleSampleMask), CreateUIntNode(0xFFFFFFFFu)));
-
-        TVariable *writeHelperSampleMaskVar =
-            new TVariable(&symbolTable, sh::ImmutableString(mtl::kWriteHelperSampleMaskConstName),
-                          StaticType::Get<EbtBool, EbpUndefined, EvqSpecConst, 1, 1>(),
-                          SymbolType::AngleInternal);
-
         if (!RunAtTheBeginningOfShader(
                 &compiler, &root,
-                new TIntermIfElse(new TIntermSymbol(writeHelperSampleMaskVar), helperAssignBlock,
-                                  nullptr)))
+                new TIntermBinary(EOpAssign, new TIntermSymbol(angleSampleMask),
+                                  CreateUIntNode(0xFFFFFFFFu))))
         {
             return false;
         }
@@ -556,19 +653,8 @@ void AddFragDepthEXTDeclaration(TCompiler &compiler, TIntermBlock &root, TSymbol
         alphaBlock->appendStatement(new TIntermBinary(
             EOpBitwiseAndAssign, new TIntermSymbol(angleSampleMask), new TIntermSymbol(alphaMask)));
 
-        TIntermBlock *emulateAlphaToCoverageEnabledBlock = new TIntermBlock;
-        emulateAlphaToCoverageEnabledBlock->appendStatement(
+        block->appendStatement(
             new TIntermIfElse(driverUniforms->getAlphaToCoverage(), alphaBlock, nullptr));
-
-        TVariable *emulateAlphaToCoverageVar =
-            new TVariable(&symbolTable, sh::ImmutableString(mtl::kEmulateAlphaToCoverageConstName),
-                          StaticType::Get<EbtBool, EbpUndefined, EvqSpecConst, 1, 1>(),
-                          SymbolType::AngleInternal);
-        TIntermIfElse *useAlphaToCoverage =
-            new TIntermIfElse(new TIntermSymbol(emulateAlphaToCoverageVar),
-                              emulateAlphaToCoverageEnabledBlock, nullptr);
-
-        block->appendStatement(useAlphaToCoverage);
     }
 
     // Sample mask assignment is guarded by ANGLEMultisampledRendering specialization constant
@@ -878,7 +964,15 @@ bool TranslatorMSL::translateImpl(TInfoSinkBase &sink,
     TSymbolTable &symbolTable = getSymbolTable();
     IdGen idGen;
     ProgramPreludeConfig ppc(metalShaderTypeFromGLSL(getShaderType()));
-    ppc.usesDerivatives = usesDerivatives();
+    ppc.allowSamplerCompareGradient = compileOptions.metal.allowSamplerCompareGradient;
+    ppc.writeHelperSampleMask = compileOptions.metal.writeHelperSampleMask && usesDerivatives();
+
+    // The MSL generator prefers every struct to have a name, and is not bound by GLSL's requirement
+    // that anonymous structs match their (lack of) name between shader stages.
+    if (!UseGeneratedNamesForAnonymousStructs(this, root))
+    {
+        return false;
+    }
 
     if (!sh::AddDefaultReturnStatements(this, root))
     {
@@ -892,17 +986,11 @@ bool TranslatorMSL::translateImpl(TInfoSinkBase &sink,
 
     // Write out default uniforms into a uniform block assigned to a specific set/binding.
     int aggregateTypesUsedForUniforms = 0;
-    int atomicCounterCount            = 0;
     for (const auto &uniform : getUniforms())
     {
         if (uniform.isStruct() || uniform.isArrayOfArrays())
         {
             ++aggregateTypesUsedForUniforms;
-        }
-
-        if (uniform.active && gl::IsAtomicCounterType(uniform.type))
-        {
-            ++atomicCounterCount;
         }
     }
 
@@ -922,35 +1010,33 @@ bool TranslatorMSL::translateImpl(TInfoSinkBase &sink,
     // This has a few benefits:
     //
     // - It dramatically simplifies future transformations w.r.t to samplers in structs, array of
-    //   arrays of opaque types, atomic counters etc.
+    //   arrays of opaque types etc.
     // - Avoids the need for shader*ArrayDynamicIndexing Vulkan features.
     if (!compileOptions.useIR)
     {
         UnsupportedFunctionArgsBitSet args{UnsupportedFunctionArgs::StructContainingSamplers,
                                            UnsupportedFunctionArgs::ArrayOfArrayOfSamplerOrImage,
-                                           UnsupportedFunctionArgs::AtomicCounter,
                                            UnsupportedFunctionArgs::Image};
         if (!MonomorphizeUnsupportedFunctions(this, root, &getSymbolTable(), args))
         {
             return false;
         }
-    }
 
-    if (aggregateTypesUsedForUniforms > 0)
-    {
-        int removedUniformsCount;
-        if (!RewriteStructSamplers(this, root, &getSymbolTable(), &removedUniformsCount))
+        if (aggregateTypesUsedForUniforms > 0)
+        {
+            if (!RewriteStructSamplers(this, root, &getSymbolTable()))
+            {
+                return false;
+            }
+        }
+
+        // Replace array of array of opaque uniforms with a flattened array.  This is run after
+        // MonomorphizeUnsupportedFunctions and RewriteStructSamplers so that it's not possible for
+        // an array of array of opaque type to be partially subscripted and passed to a function.
+        if (!RewriteArrayOfArrayOfOpaqueUniforms(this, root, &getSymbolTable()))
         {
             return false;
         }
-    }
-
-    // Replace array of array of opaque uniforms with a flattened array.  This is run after
-    // MonomorphizeUnsupportedFunctions and RewriteStructSamplers so that it's not possible for an
-    // array of array of opaque type to be partially subscripted and passed to a function.
-    if (!RewriteArrayOfArrayOfOpaqueUniforms(this, root, &getSymbolTable()))
-    {
-        return false;
     }
 
     if (getShaderVersion() >= 300 ||
@@ -966,40 +1052,20 @@ bool TranslatorMSL::translateImpl(TInfoSinkBase &sink,
         }
     }
 
-    if (getShaderType() == GL_COMPUTE_SHADER)
+    ASSERT(getShaderType() != GL_COMPUTE_SHADER && "compute shaders not currently supported");
+
+    if (compileOptions.useIR)
     {
-        driverUniforms->addComputeDriverUniformsToShader(root, &getSymbolTable());
+        driverUniforms->findDeclarationAddedByIR(root);
     }
     else
     {
         driverUniforms->addGraphicsDriverUniformsToShader(root, &getSymbolTable());
     }
 
-    if (atomicCounterCount > 0)
+    if (!ReplaceGLDepthRangeWithDriverUniform(this, root, driverUniforms, &getSymbolTable()))
     {
-        const TIntermTyped *acbBufferOffsets = driverUniforms->getAcbBufferOffsets();
-        if (!RewriteAtomicCounters(this, root, &symbolTable, acbBufferOffsets, nullptr))
-        {
-            return false;
-        }
-    }
-    else if (getShaderVersion() >= 310)
-    {
-        // Vulkan doesn't support Atomic Storage as a Storage Class, but we've seen
-        // cases where builtins are using it even with no active atomic counters.
-        // This pass simply removes those builtins in that scenario.
-        if (!RemoveAtomicCounterBuiltins(this, root))
-        {
-            return false;
-        }
-    }
-
-    if (getShaderType() != GL_COMPUTE_SHADER)
-    {
-        if (!ReplaceGLDepthRangeWithDriverUniform(this, root, driverUniforms, &getSymbolTable()))
-        {
-            return false;
-        }
+        return false;
     }
 
     {
@@ -1197,8 +1263,7 @@ bool TranslatorMSL::translateImpl(TInfoSinkBase &sink,
             DeclareRightBeforeMain(*root, *BuiltInVariable::gl_PointCoord());
         }
 
-        if (usesFragCoord || compileOptions.emulateAlphaToCoverage ||
-            compileOptions.metal.generateShareableShaders)
+        if (usesFragCoord || compileOptions.emulateAlphaToCoverage)
         {
             if (!InsertFragCoordCorrection(this, compileOptions, root, GetMainSequence(root),
                                            &getSymbolTable(), driverUniforms))
@@ -1317,9 +1382,12 @@ bool TranslatorMSL::translateImpl(TInfoSinkBase &sink,
     {
         mValidateASTOptions.validateVariableReferences = false;
         if (!AddSampleMaskDeclaration(*this, *root, symbolTable, driverUniforms,
-                                      compileOptions.emulateAlphaToCoverage ||
-                                          compileOptions.metal.generateShareableShaders,
-                                      usesSampleMask))
+                                      compileOptions.emulateAlphaToCoverage,
+                                      ppc.writeHelperSampleMask, usesSampleMask))
+        {
+            return false;
+        }
+        if (usesDerivatives() && !AddHelperBaryCoordRead(*this, *root, symbolTable))
         {
             return false;
         }

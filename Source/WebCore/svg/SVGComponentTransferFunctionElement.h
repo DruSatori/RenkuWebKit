@@ -84,13 +84,13 @@ public:
     float exponent() const { return m_exponent->currentValue(); }
     float offset() const { return m_offset->currentValue(); }
 
-    SVGAnimatedEnumeration& typeAnimated() { return m_type; }
-    SVGAnimatedNumberList& tableValuesAnimated() { return m_tableValues; }
-    SVGAnimatedNumber& slopeAnimated() { return m_slope; }
-    SVGAnimatedNumber& interceptAnimated() { return m_intercept; }
-    SVGAnimatedNumber& amplitudeAnimated() { return m_amplitude; }
-    SVGAnimatedNumber& exponentAnimated() { return m_exponent; }
-    SVGAnimatedNumber& offsetAnimated() { return m_offset; }
+    SVGAnimatedEnumeration& typeAnimated() LIFETIME_BOUND { return m_type; }
+    SVGAnimatedNumberList& tableValuesAnimated() LIFETIME_BOUND { return m_tableValues; }
+    SVGAnimatedNumber& slopeAnimated() LIFETIME_BOUND { return m_slope; }
+    SVGAnimatedNumber& interceptAnimated() LIFETIME_BOUND { return m_intercept; }
+    SVGAnimatedNumber& amplitudeAnimated() LIFETIME_BOUND { return m_amplitude; }
+    SVGAnimatedNumber& exponentAnimated() LIFETIME_BOUND { return m_exponent; }
+    SVGAnimatedNumber& offsetAnimated() LIFETIME_BOUND { return m_offset; }
 
     using PropertyRegistry = SVGPropertyOwnerRegistry<SVGComponentTransferFunctionElement, SVGElement>;
 
@@ -103,12 +103,16 @@ protected:
     bool rendererIsNeeded(const Style::ComputedStyle&) override { return false; }
     
 private:
+    static constexpr float initialSlopeValue = 1;
+    static constexpr float initialAmplitudeValue = 1;
+    static constexpr float initialExponentValue = 1;
+
     const Ref<SVGAnimatedEnumeration> m_type { SVGAnimatedEnumeration::create(this, ComponentTransferType::FECOMPONENTTRANSFER_TYPE_IDENTITY) };
     const Ref<SVGAnimatedNumberList> m_tableValues { SVGAnimatedNumberList::create(this) };
-    const Ref<SVGAnimatedNumber> m_slope { SVGAnimatedNumber::create(this, 1) };
+    const Ref<SVGAnimatedNumber> m_slope { SVGAnimatedNumber::create(this, initialSlopeValue) };
     const Ref<SVGAnimatedNumber> m_intercept { SVGAnimatedNumber::create(this) };
-    const Ref<SVGAnimatedNumber> m_amplitude { SVGAnimatedNumber::create(this, 1) };
-    const Ref<SVGAnimatedNumber> m_exponent { SVGAnimatedNumber::create(this, 1) };
+    const Ref<SVGAnimatedNumber> m_amplitude { SVGAnimatedNumber::create(this, initialAmplitudeValue) };
+    const Ref<SVGAnimatedNumber> m_exponent { SVGAnimatedNumber::create(this, initialExponentValue) };
     const Ref<SVGAnimatedNumber> m_offset { SVGAnimatedNumber::create(this) };
 };
 

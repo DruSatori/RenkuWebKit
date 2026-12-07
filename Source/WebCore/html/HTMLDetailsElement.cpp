@@ -64,25 +64,62 @@ static const AtomString& summarySlotName()
 class DetailsSlotAssignment final : public NamedSlotAssignment {
 private:
     void hostChildElementDidChange(const Element&, ShadowRoot&) override;
-    const AtomString& NODELETE slotNameForHostChild(const Node&) const override;
+    // The assignment doesn't depend on the slot attribute.
+    void hostChildElementDidChangeSlotAttribute(Element&, const AtomString&, const AtomString&, ShadowRoot&) final { }
+    NODELETE const AtomString& slotNameForHostChild(const Node&) const override;
 };
 
 void DetailsSlotAssignment::hostChildElementDidChange(const Element& childElement, ShadowRoot& shadowRoot)
 {
-    if (is<HTMLSummaryElement>(childElement)) {
-        // Don't check whether this is the first summary element
-        // since we don't know the answer when this function is called inside Element::removedFrom.
-        didChangeSlot(summarySlotName(), shadowRoot);
+    Ref details = downcast<HTMLDetailsElement>(*shadowRoot.host());
+    bool isInserted = childElement.parentNode() == details.ptr();
 
-        if (RefPtr associatedDetails = dynamicDowncast<HTMLDetailsElement>(shadowRoot.host())) {
-            if (CheckedPtr cache = protect(associatedDetails->document())->existingAXObjectCache())
-                cache->onDetailsSummarySlotChange(*associatedDetails);
+    if (!is<HTMLSummaryElement>(childElement)) {
+        didChangeSlot(NamedSlotAssignment::defaultSlotName(), shadowRoot, RenderTreeUpdate::ByCaller);
+        if (isInserted)
+            didInsertSlottable(NamedSlotAssignment::defaultSlotName(), shadowRoot);
+        else
+            didRemoveSlottable(NamedSlotAssignment::defaultSlotName(), shadowRoot);
+        return;
+    }
+
+    auto previousFirstSummary = firstAssignedNodeBeforeChange(summarySlotName());
+
+    // Don't check whether this is the first summary element
+    // since we don't know the answer when this function is called inside Element::removedFrom.
+    didChangeSlot(summarySlotName(), shadowRoot, RenderTreeUpdate::ByCaller);
+
+    if (isInserted)
+        didInsertSlottable(slotNameForHostChild(childElement), shadowRoot);
+    else {
+        didRemoveSlottable(summarySlotName(), shadowRoot);
+        didRemoveSlottable(NamedSlotAssignment::defaultSlotName(), shadowRoot);
+    }
+
+    // The first summary is assigned to the summary slot. Rebuild the summaries the change moved between the slots.
+    // The changed summary itself is rebuilt by the insertion or removal.
+    auto reassign = [&](RefPtr<Element> summary, const AtomString& oldSlotName) {
+        if (summary && summary != &childElement && summary->parentNode() == details.ptr())
+            didReassignSlottable(*summary, oldSlotName, shadowRoot);
+    };
+    RefPtr firstSummary = childrenOfType<HTMLSummaryElement>(details).first();
+    if (previousFirstSummary) {
+        if (previousFirstSummary->get() != firstSummary.get()) {
+            reassign(dynamicDowncast<Element>(previousFirstSummary->get()), summarySlotName());
+            reassign(firstSummary, NamedSlotAssignment::defaultSlotName());
         }
-    } else
-        didChangeSlot(NamedSlotAssignment::defaultSlotName(), shadowRoot);
+    } else {
+        // The previous first summary is not known so rebuild both candidates.
+        reassign(firstSummary, NamedSlotAssignment::defaultSlotName());
+        if (firstSummary == &childElement)
+            reassign(Traversal<HTMLSummaryElement>::nextSibling(*firstSummary), summarySlotName());
+    }
+
+    if (CheckedPtr cache = protect(details->document())->existingAXObjectCache())
+        cache->onDetailsSummarySlotChange(details);
 }
 
-SUPPRESS_NODELETE const AtomString& NODELETE DetailsSlotAssignment::slotNameForHostChild(const Node& child) const
+NODELETE SUPPRESS_NODELETE const AtomString& DetailsSlotAssignment::slotNameForHostChild(const Node& child) const
 {
     Ref details = downcast<HTMLDetailsElement>(*child.parentNode());
 
@@ -130,10 +167,10 @@ void HTMLDetailsElement::didAddUserAgentShadowRoot(ShadowRoot& root)
     ScriptDisallowedScope::EventAllowedScope defaultSlotScope { defaultSlot };
     defaultSlot->setUserAgentPart(UserAgentParts::detailsContent());
     ASSERT(!hasAttributeWithoutSynchronization(openAttr));
-    defaultSlot->setInlineStyleProperty(CSSPropertyContentVisibility, CSSValueHidden);
-    defaultSlot->setInlineStyleProperty(CSSPropertyDisplay, CSSValueBlock);
+    defaultSlot->setInlineStyleProperty(CSSPropertyID::ContentVisibility, CSSValueID::Hidden);
+    defaultSlot->setInlineStyleProperty(CSSPropertyID::Display, CSSValueID::Block);
     root.appendChild(defaultSlot);
-    m_defaultSlot = WTF::move(defaultSlot);
+    lazyInitialize(m_defaultSlot, WTF::move(defaultSlot));
 
     static MainThreadNeverDestroyed<const String> stylesheet(StringImpl::createWithoutCopying(detailsElementShadowUserAgentStyleSheet));
     Ref style = HTMLStyleElement::create(document);
@@ -158,7 +195,7 @@ bool HTMLDetailsElement::isActiveSummary(const HTMLSummaryElement& summary) cons
 void HTMLDetailsElement::queueDetailsToggleEventTask(ToggleState oldState, ToggleState newState)
 {
     if (!m_toggleEventTask)
-        m_toggleEventTask = ToggleEventTask::create(*this);
+        lazyInitialize(m_toggleEventTask, ToggleEventTask::create(*this));
 
     RefPtr { m_toggleEventTask }->queue(oldState, newState, nullptr);
 }
@@ -175,7 +212,7 @@ void HTMLDetailsElement::attributeChanged(const QualifiedName& name, const AtomS
             Style::PseudoClassChangeInvalidation styleInvalidation(*this, CSSSelector::PseudoClass::Open, isOpen);
             m_isOpen = isOpen;
             if (!newValue.isNull()) {
-                defaultSlot->removeInlineStyleProperty(CSSPropertyContentVisibility);
+                defaultSlot->removeInlineStyleProperty(CSSPropertyID::ContentVisibility);
                 queueDetailsToggleEventTask(ToggleState::Closed, ToggleState::Open);
                 if (!attributeWithoutSynchronization(nameAttr).isEmpty()) {
                     ShouldNotFireMutationEventsScope scope(document());
@@ -183,7 +220,7 @@ void HTMLDetailsElement::attributeChanged(const QualifiedName& name, const AtomS
                         otherDetailsElement->removeAttribute(openAttr);
                 }
             } else {
-                defaultSlot->setInlineStyleProperty(CSSPropertyContentVisibility, CSSValueHidden);
+                defaultSlot->setInlineStyleProperty(CSSPropertyID::ContentVisibility, CSSValueID::Hidden);
                 queueDetailsToggleEventTask(ToggleState::Open, ToggleState::Closed);
             }
         }

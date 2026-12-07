@@ -35,11 +35,15 @@
 #include <WebCore/FrameLoaderTypes.h>
 #include <WebCore/GlobalFrameIdentifier.h>
 #include <WebCore/LayoutPoint.h>
+#include <WebCore/NavigateEventDispatchResult.h>
+#include <WebCore/NavigateEventIdentifier.h>
 #include <WebCore/NavigationRequester.h>
+#include <WebCore/PendingNavigateEventIdentifier.h>
 #include <WebCore/PrivateClickMeasurement.h>
 #include <WebCore/ResourceRequest.h>
 #include <WebCore/SecurityOrigin.h>
 #include <WebCore/UserGestureIndicator.h>
+#include <expected>
 #include <wtf/Forward.h>
 
 namespace WebCore {
@@ -52,6 +56,7 @@ class UIEventWithKeyState;
 
 enum class SyntheticClickType : uint8_t;
 enum class MouseButton : int8_t;
+enum class MouseButtonState : int8_t;
 enum class NavigationNavigationType : uint8_t;
 enum class PolicyAlreadyDecided : bool { No, Yes };
 
@@ -77,7 +82,7 @@ public:
     const std::optional<NavigationRequester>& requester() const LIFETIME_BOUND { return m_requester; }
 
     struct UIEventWithKeyStateData {
-        UIEventWithKeyStateData(const UIEventWithKeyState&);
+        NODELETE UIEventWithKeyStateData(const UIEventWithKeyState&);
 
         bool isTrusted;
         bool shiftKey;
@@ -90,7 +95,7 @@ public:
 
         LayoutPoint absoluteLocation;
         FloatPoint locationInRootViewCoordinates;
-        MouseButton button;
+        std::expected<MouseButton, MouseButtonState> button;
         SyntheticClickType syntheticClickType;
         bool buttonDown;
     };
@@ -115,18 +120,53 @@ public:
     bool openedByDOMWithOpener() const { return m_openedByDOMWithOpener; }
     void setOpenedByDOMWithOpener() { m_openedByDOMWithOpener = true; }
 
-    void NODELETE setSourceBackForwardItem(HistoryItem*);
+    NODELETE void setSourceBackForwardItem(HistoryItem*);
     const std::optional<BackForwardItemIdentifier>& sourceBackForwardItemIdentifier() const LIFETIME_BOUND { return m_sourceBackForwardItemIdentifier; }
 
-    const std::optional<PrivateClickMeasurement>& privateClickMeasurement() const { return m_privateClickMeasurement; };
+    const std::optional<PrivateClickMeasurement>& privateClickMeasurement() const LIFETIME_BOUND { return m_privateClickMeasurement; };
     void setPrivateClickMeasurement(PrivateClickMeasurement&& privateClickMeasurement) { m_privateClickMeasurement = privateClickMeasurement; };
 
 
     std::optional<NavigationNavigationType> navigationAPIType() const { return m_navigationAPIType; }
     void setNavigationAPIType(NavigationNavigationType navigationAPIType) { m_navigationAPIType = navigationAPIType; }
 
-    void setPendingDispatchNavigateEvent(std::function<bool()>&& function) { m_pendingDispatchNavigateEvent = WTF::move(function); }
-    std::function<bool()> takePendingDispatchNavigateEvent() { return std::exchange(m_pendingDispatchNavigateEvent, nullptr); }
+    // The NavigationHistoryBehavior which m_navigationAPIType was resolved from, so that a process taking
+    // over this navigation can resolve the navigation API type the same way.
+    NODELETE WEBCORE_EXPORT NavigationHistoryBehavior navigationHistoryBehavior() const;
+
+    using DispatchNavigateEventFunction = std::function<NavigateEventDispatchResult()>;
+
+    void setPendingDispatchNavigateEvent(DispatchNavigateEventFunction&& function)
+    {
+        m_pendingDispatchNavigateEvent = PendingNavigateEvent { PendingNavigateEventIdentifier::generate(), WTF::move(function) };
+    }
+
+    Markable<PendingNavigateEventIdentifier> pendingDispatchNavigateEventIdentifier() const
+    {
+        return m_pendingDispatchNavigateEvent ? Markable { m_pendingDispatchNavigateEvent->identifier } : std::nullopt;
+    }
+
+    DispatchNavigateEventFunction takePendingDispatchNavigateEvent(PendingNavigateEventIdentifier identifier)
+    {
+        if (!m_pendingDispatchNavigateEvent || m_pendingDispatchNavigateEvent->identifier != identifier)
+            return nullptr;
+        return takePendingDispatchNavigateEvent();
+    }
+
+    DispatchNavigateEventFunction takePendingDispatchNavigateEvent()
+    {
+        auto pendingDispatchNavigateEvent = std::exchange(m_pendingDispatchNavigateEvent, std::nullopt);
+        return pendingDispatchNavigateEvent ? WTF::move(pendingDispatchNavigateEvent->dispatch) : nullptr;
+    }
+
+    // Set when the navigate and beforeunload events ran ahead of the policy check; the identifier is null if the navigation had no navigate event to dispatch.
+    bool dispatchedEventsBeforeNavigationPolicy() const { return m_dispatchedEventsBeforeNavigationPolicy; }
+    Markable<NavigateEventIdentifier> navigateEventDispatchedBeforeNavigationPolicy() const { return m_navigateEventDispatchedBeforeNavigationPolicy; }
+    void setDispatchedEventsBeforeNavigationPolicy(Markable<NavigateEventIdentifier> navigateEventIdentifier)
+    {
+        m_dispatchedEventsBeforeNavigationPolicy = true;
+        m_navigateEventDispatchedBeforeNavigationPolicy = navigateEventIdentifier;
+    }
 
     // Whether UIProcess has already made the policy decision for this navigation.
     PolicyAlreadyDecided policyAlreadyDecided() const { return m_policyAlreadyDecided; }
@@ -142,13 +182,20 @@ private:
     RefPtr<UserGestureToken> m_userGestureToken { UserGestureIndicator::currentUserGesture() };
     std::optional<BackForwardItemIdentifier> m_sourceBackForwardItemIdentifier;
     std::optional<PrivateClickMeasurement> m_privateClickMeasurement;
-    std::function<bool()> m_pendingDispatchNavigateEvent;
 
-    NavigationType m_type;
+    struct PendingNavigateEvent {
+        PendingNavigateEventIdentifier identifier;
+        DispatchNavigateEventFunction dispatch;
+    };
+    std::optional<PendingNavigateEvent> m_pendingDispatchNavigateEvent;
+    Markable<NavigateEventIdentifier> m_navigateEventDispatchedBeforeNavigationPolicy;
+
+    NavigationType m_type { NavigationType::Other };
     std::optional<NavigationNavigationType> m_navigationAPIType;
 
     bool m_hasOpenedFrames { false };
     bool m_openedByDOMWithOpener { false };
+    bool m_dispatchedEventsBeforeNavigationPolicy { false };
     PolicyAlreadyDecided m_policyAlreadyDecided { PolicyAlreadyDecided::No };
 };
 

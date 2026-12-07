@@ -26,8 +26,7 @@
 
 #include <WebCore/StyleValueTypes.h>
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 // <'text-emphasis-position'> = [ over | under ] && [ right | left ]?@(default=right)
 // https://drafts.csswg.org/css-text-decor-4/#propdef-text-emphasis-position
@@ -58,7 +57,7 @@ struct TextEmphasisPosition {
     constexpr bool containsAll(EnumSet other) const { return m_value.containsAll(other.value); }
     constexpr bool containsOnly(EnumSet other) const { return m_value.containsOnly(other.value); }
 
-    template<typename... F> constexpr decltype(auto) switchOn(F&&... f) const
+    template<typename... F> constexpr decltype(auto) switchOn(NOESCAPE F&&... f) const
     {
         auto visitor = WTF::makeVisitor(std::forward<F>(f)...);
 
@@ -83,7 +82,6 @@ private:
 
 template<> struct CSSValueConversion<TextEmphasisPosition> { auto operator()(BuilderState&, const CSSValue&) -> TextEmphasisPosition; };
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style
 
 DEFINE_VARIANT_LIKE_CONFORMANCE(WebCore::Style::TextEmphasisPosition)

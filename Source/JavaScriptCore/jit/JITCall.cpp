@@ -30,6 +30,7 @@
 #include "JIT.h"
 
 #include "BaselineJITRegisters.h"
+#include "BytecodeGenerator.h"
 #include "BytecodeOperandsForCheckpoint.h"
 #include "CacheableIdentifierInlines.h"
 #include "CallFrameShuffler.h"
@@ -47,19 +48,19 @@ namespace JSC {
 
 void JIT::emit_op_ret(const JSInstruction* currentInstruction)
 {
-    static_assert(noOverlap(returnValueJSR, callFrameRegister));
+    static_assert(noOverlap(returnValueGPR, callFrameRegister));
 
     // Return the result in returnValueGPR.
     auto bytecode = currentInstruction->as<OpRet>();
-    emitGetVirtualRegister(bytecode.m_value, returnValueJSR);
+    emitGetVirtualRegister(bytecode.m_value, returnValueGPR);
     jumpThunk(CodeLocationLabel { vm().getCTIStub(CommonJITThunkID::ReturnFromBaseline).retaggedCode<NoPtrTag>() });
 }
 
 template<typename Op>
 void JIT::emitPutCallResult(const Op& bytecode)
 {
-    emitValueProfilingSite(bytecode, returnValueJSR);
-    emitPutVirtualRegister(destinationFor(bytecode, m_bytecodeIndex.checkpoint()).virtualRegister(), returnValueJSR);
+    emitValueProfilingSite(bytecode, returnValueGPR);
+    emitPutVirtualRegister(destinationFor(bytecode, m_bytecodeIndex.checkpoint()).virtualRegister(), returnValueGPR);
 }
 
 template<typename Op>
@@ -73,15 +74,26 @@ void JIT::compileSetupFrame(const Op& bytecode)
         int firstFreeRegister = bytecode.m_firstFree.offset(); // FIXME: Why is this a virtual register if we never use it as one...
         int firstVarArgOffset = bytecode.m_firstVarArg;
 
+        JumpList slowVarargs;
+        std::optional<Jump> fastVarargsDone;
+        // Fast path: when 'arguments' is a small dense Int32/Contiguous JSArray or the spread butterfly of
+        // f(...x), build the callee frame inline. See emitInlineVarargsFrameForContiguousArray.
+        if (!firstVarArgOffset) {
+            emitGetVirtualRegister(arguments, regT2);
+            move(TrustedImm32(-firstFreeRegister), regT1);
+            emitInlineVarargsFrameForContiguousArray(vm(), *this, regT2 /*array*/, regT1 /*numUsedSlots*/, regT5 /*resultFrame*/, regT0, regT3, regT4, slowVarargs);
+            fastVarargsDone = jump();
+        }
+        slowVarargs.link(this);
         {
             constexpr GPRReg globalObjectGPR = preferredArgumentGPR<S_JITOperation_GJZZ, 0>();
-            constexpr JSValueRegs argumentsJSR = preferredArgumentJSR<S_JITOperation_GJZZ, 1>();
+            constexpr GPRReg argumentsGPR = preferredArgumentGPR<S_JITOperation_GJZZ, 1>();
 
             S_JITOperation_GJZZ sizeOperation = operationSizeFrameForVarargs;
 
             loadGlobalObject(globalObjectGPR);
-            emitGetVirtualRegister(arguments, argumentsJSR);
-            callOperation(sizeOperation, globalObjectGPR, argumentsJSR, -firstFreeRegister, firstVarArgOffset);
+            emitGetVirtualRegister(arguments, argumentsGPR);
+            callOperation(sizeOperation, globalObjectGPR, argumentsGPR, -firstFreeRegister, firstVarArgOffset);
             move(TrustedImm32(-firstFreeRegister), regT1);
             emitSetVarargsFrame(*this, returnValueGPR, false, regT1, regT1);
         }
@@ -89,10 +101,51 @@ void JIT::compileSetupFrame(const Op& bytecode)
         addPtr(TrustedImm32(-static_cast<int32_t>(sizeof(CallerFrameAndPC) + WTF::roundUpToMultipleOf<stackAlignmentBytes()>(5 * sizeof(void*)))), regT1, stackPointerRegister);
 
         {
-            emitGetVirtualRegister(arguments, jsRegT32);
+            emitGetVirtualRegister(arguments, regT2);
             F_JITOperation_GFJZZ setupOperation = operationSetupVarargsFrame;
             loadGlobalObject(regT4);
-            callOperation(setupOperation, regT4, regT1, jsRegT32, firstVarArgOffset, regT0);
+            callOperation(setupOperation, regT4, regT1, regT2, firstVarArgOffset, regT0);
+            move(returnValueGPR, regT5);
+        }
+
+        if (fastVarargsDone)
+            fastVarargsDone->link(this);
+
+        // Profile the argument count.
+        load32(Address(regT5, CallFrameSlot::argumentCountIncludingThis * static_cast<int>(sizeof(Register)) + LowWordOffset), regT2);
+        move(TrustedImm32(CallLinkInfo::maxProfiledArgumentCountIncludingThisForVarargs), regT0);
+        moveConditionally32(Above, regT2, regT0, regT0, regT2, regT2);
+        materializePointerIntoMetadata(bytecode, Op::Metadata::offsetOfCallLinkInfo(), regT0);
+        load8(Address(regT0, CallLinkInfo::offsetOfMaxArgumentCountIncludingThisForVarargs()), regT1);
+        Jump notBiggest = branch32(Above, regT1, regT2);
+        store8(regT2, Address(regT0, CallLinkInfo::offsetOfMaxArgumentCountIncludingThisForVarargs()));
+        notBiggest.link(this);
+
+        // Initialize 'this'.
+        constexpr GPRReg thisGPR = regT0;
+        emitGetVirtualRegister(thisValue, thisGPR);
+        storeValue(thisGPR, Address(regT5, CallFrame::thisArgumentOffset() * static_cast<int>(sizeof(Register))));
+
+        addPtr(TrustedImm32(sizeof(CallerFrameAndPC)), regT5, stackPointerRegister);
+    } else if constexpr (opcodeID == op_call_varargs_with_spread) {
+        VirtualRegister thisValue = bytecode.m_thisValue;
+        int firstFreeRegister = bytecode.m_firstFree.offset();
+        int argvOffset = bytecode.m_argv.offset();
+        int argc = bytecode.m_argc;
+        const BitVector* bitVector = &m_unlinkedCodeBlock->bitVector(bytecode.m_bitVector);
+
+        {
+            loadGlobalObject(regT3);
+            callOperation(operationSizeFrameForVarargsWithSpread, regT3, argvOffset, argc, TrustedImmPtr(bitVector), -firstFreeRegister);
+            move(TrustedImm32(-firstFreeRegister), regT1);
+            emitSetVarargsFrame(*this, returnValueGPR, false, regT1, regT1);
+        }
+
+        addPtr(TrustedImm32(-static_cast<int32_t>(sizeof(CallerFrameAndPC) + WTF::roundUpToMultipleOf<stackAlignmentBytes()>(5 * sizeof(void*)))), regT1, stackPointerRegister);
+
+        {
+            loadGlobalObject(regT4);
+            callOperation(operationSetupVarargsFrameWithSpread, regT4, regT1, argvOffset, argc, TrustedImmPtr(bitVector), regT0);
             move(returnValueGPR, regT5);
         }
 
@@ -107,9 +160,9 @@ void JIT::compileSetupFrame(const Op& bytecode)
         notBiggest.link(this);
 
         // Initialize 'this'.
-        constexpr JSValueRegs thisJSR = jsRegT10;
-        emitGetVirtualRegister(thisValue, thisJSR);
-        storeValue(thisJSR, Address(regT5, CallFrame::thisArgumentOffset() * static_cast<int>(sizeof(Register))));
+        constexpr GPRReg thisGPR = regT0;
+        emitGetVirtualRegister(thisValue, thisGPR);
+        storeValue(thisGPR, Address(regT5, CallFrame::thisArgumentOffset() * static_cast<int>(sizeof(Register))));
 
         addPtr(TrustedImm32(sizeof(CallerFrameAndPC)), regT5, stackPointerRegister);
     } else {
@@ -120,11 +173,10 @@ void JIT::compileSetupFrame(const Op& bytecode)
 
         if constexpr (opcodeID == op_call || opcodeID == op_tail_call || opcodeID == op_iterator_open || opcodeID == op_call_ignore_result) {
             if (shouldEmitProfiling()) {
-                constexpr JSValueRegs tmpJSR = returnValueJSR;
-                constexpr GPRReg tmpGPR = tmpJSR.payloadGPR();
-                emitGetVirtualRegister(VirtualRegister(registerOffset + CallFrame::argumentOffsetIncludingThis(0)), tmpJSR);
-                Jump done = branchIfNotCell(tmpJSR);
-                load32(Address(tmpJSR.payloadGPR(), JSCell::structureIDOffset()), tmpGPR);
+                constexpr GPRReg tmpGPR = returnValueGPR;
+                emitGetVirtualRegister(VirtualRegister(registerOffset + CallFrame::argumentOffsetIncludingThis(0)), tmpGPR);
+                Jump done = branchIfNotCell(tmpGPR);
+                load32(Address(tmpGPR, JSCell::structureIDOffset()), tmpGPR);
                 store32ToMetadata(tmpGPR, bytecode, Op::Metadata::offsetOfArrayProfile() + ArrayProfile::offsetOfLastSeenStructureID());
                 done.link(this);
             }
@@ -144,7 +196,7 @@ template<>
 void JIT::compileCallDirectEval(const OpCallDirectEval& bytecode)
 {
     using BaselineJITRegisters::CallDirectEval::SlowPath::calleeFrameGPR;
-    using BaselineJITRegisters::CallDirectEval::SlowPath::thisValueJSR;
+    using BaselineJITRegisters::CallDirectEval::SlowPath::thisValueGPR;
     using BaselineJITRegisters::CallDirectEval::SlowPath::scopeGPR;
     using BaselineJITRegisters::CallDirectEval::SlowPath::codeBlockGPR;
     using BaselineJITRegisters::CallDirectEval::SlowPath::bytecodeIndexGPR;
@@ -154,12 +206,12 @@ void JIT::compileCallDirectEval(const OpCallDirectEval& bytecode)
 
     resetSP();
 
-    emitGetVirtualRegister(bytecode.m_thisValue, thisValueJSR);
+    emitGetVirtualRegister(bytecode.m_thisValue, thisValueGPR);
     emitGetVirtualRegister(bytecode.m_scope, scopeGPR);
     loadPtr(addressFor(CallFrameSlot::codeBlock), codeBlockGPR);
     move(TrustedImm32(m_bytecodeIndex.asBits()), bytecodeIndexGPR);
-    callOperation(selectCallDirectEvalOperation(bytecode.m_lexicallyScopedFeatures), calleeFrameGPR, scopeGPR, thisValueJSR, codeBlockGPR, bytecodeIndexGPR);
-    addSlowCase(branchIfEmpty(returnValueJSR));
+    callOperation(selectCallDirectEvalOperation(bytecode.m_lexicallyScopedFeatures), calleeFrameGPR, scopeGPR, thisValueGPR, codeBlockGPR, bytecodeIndexGPR);
+    addSlowCase(branchIfEmpty(returnValueGPR));
 
     setFastPathResumePoint();
     emitPutCallResult(bytecode);
@@ -174,8 +226,8 @@ void JIT::compileCallDirectEvalSlowCase(const JSInstruction* instruction, Vector
 
     addPtr(TrustedImm32(registerOffset * sizeof(Register) + sizeof(CallerFrameAndPC)), callFrameRegister, stackPointerRegister);
 
-    static_assert(noOverlap(BaselineJITRegisters::Call::calleeJSR, BaselineJITRegisters::Call::callLinkInfoGPR, regT3));
-    loadValue(Address(stackPointerRegister, sizeof(Register) * CallFrameSlot::callee - sizeof(CallerFrameAndPC)), BaselineJITRegisters::Call::calleeJSR);
+    static_assert(noOverlap(BaselineJITRegisters::Call::calleeGPR, BaselineJITRegisters::Call::callLinkInfoGPR, regT3));
+    loadValue(Address(stackPointerRegister, sizeof(Register) * CallFrameSlot::callee - sizeof(CallerFrameAndPC)), BaselineJITRegisters::Call::calleeGPR);
     materializePointerIntoMetadata(bytecode, OpCallDirectEval::Metadata::offsetOfCallLinkInfo(), BaselineJITRegisters::Call::callLinkInfoGPR);
     emitVirtualCallWithoutMovingGlobalObject(*m_vm, BaselineJITRegisters::Call::callLinkInfoGPR, CallMode::Regular);
     resetSP();
@@ -193,7 +245,7 @@ bool JIT::compileTailCall(const OpTailCall& bytecode, BaselineUnlinkedCallLinkIn
     CallLinkInfo::emitTailCallFastPath(*this, callLinkInfo, [&] {
         CallFrameShuffleData shuffleData = CallFrameShuffleData::createForBaselineOrLLIntTailCall(bytecode, m_unlinkedCodeBlock->numParameters());
         CallFrameShuffler shuffler { *this, shuffleData };
-        shuffler.setCalleeJSValueRegs(BaselineJITRegisters::Call::calleeJSR);
+        shuffler.setCalleeGPR(BaselineJITRegisters::Call::calleeGPR);
         shuffler.lockGPR(BaselineJITRegisters::Call::callLinkInfoGPR);
         shuffler.lockGPR(BaselineJITRegisters::Call::callTargetGPR);
         shuffler.prepareForTailCall();
@@ -239,8 +291,8 @@ void JIT::compileOpCall(const JSInstruction* instruction)
     uint32_t locationBits = CallSiteIndex(m_bytecodeIndex).bits();
     store32(TrustedImm32(locationBits), highWordFor(CallFrameSlot::argumentCountIncludingThis));
 
-    emitGetVirtualRegister(callee, BaselineJITRegisters::Call::calleeJSR);
-    storeValue(BaselineJITRegisters::Call::calleeJSR, calleeFrameSlot(CallFrameSlot::callee));
+    emitGetVirtualRegister(callee, BaselineJITRegisters::Call::calleeGPR);
+    storeValue(BaselineJITRegisters::Call::calleeGPR, calleeFrameSlot(CallFrameSlot::callee));
 
     if constexpr (Op::opcodeID == op_call_direct_eval) {
         compileCallDirectEval(bytecode);
@@ -265,7 +317,7 @@ void JIT::compileOpCall(const JSInstruction* instruction)
             CallLinkInfo::emitTailCallFastPath(*this, callLinkInfo, [&] {
                 emitRestoreCalleeSaves();
                 prepareForTailCallSlow(RegisterSet {
-                    BaselineJITRegisters::Call::calleeJSR.payloadGPR(),
+                    BaselineJITRegisters::Call::calleeGPR,
                     BaselineJITRegisters::Call::callLinkInfoGPR,
                     BaselineJITRegisters::Call::callTargetGPR,
                 });
@@ -308,6 +360,11 @@ void JIT::emit_op_call_direct_eval(const JSInstruction* currentInstruction)
 void JIT::emit_op_call_varargs(const JSInstruction* currentInstruction)
 {
     compileOpCall<OpCallVarargs>(currentInstruction);
+}
+
+void JIT::emit_op_call_varargs_with_spread(const JSInstruction* currentInstruction)
+{
+    compileOpCall<OpCallVarargsWithSpread>(currentInstruction);
 }
 
 void JIT::emit_op_tail_call_varargs(const JSInstruction* currentInstruction)
@@ -374,27 +431,27 @@ void JIT::emitIteratorOpenGeneric(const JSInstruction* instruction)
     compileOpCall<Op>(instruction);
     advanceToNextCheckpoint();
 
-    // call result (iterator) is in returnValueJSR
+    // call result (iterator) is in returnValueGPR
 
-    using BaselineJITRegisters::GetById::baseJSR;
-    using BaselineJITRegisters::GetById::resultJSR;
+    using BaselineJITRegisters::GetById::baseGPR;
+    using BaselineJITRegisters::GetById::resultGPR;
     using BaselineJITRegisters::GetById::propertyCacheGPR;
 
-    moveValueRegs(returnValueJSR, baseJSR);
+    move(returnValueGPR, baseGPR);
     auto [ propertyCache, propertyCacheIndex ] = addUnlinkedPropertyInlineCache();
     loadPropertyInlineCache(propertyCacheIndex, propertyCacheGPR);
 
-    emitJumpSlowCaseIfNotJSCell(baseJSR);
+    emitJumpSlowCaseIfNotJSCell(baseGPR);
 
-    addSlowCase(branchIfNotObject(baseJSR.payloadGPR()));
+    addSlowCase(branchIfNotObject(baseGPR));
 
-    static_assert(noOverlap(returnValueJSR, propertyCacheGPR));
+    static_assert(noOverlap(returnValueGPR, propertyCacheGPR));
 
-    const Identifier* ident = &vm().propertyNames->next;
+    const Identifier* ident = &Identifiers::nextAtom();
 
     JITGetByIdGenerator gen(
         nullptr, propertyCache, JITType::BaselineJIT, CodeOrigin(m_bytecodeIndex), CallSiteIndex(BytecodeIndex(m_bytecodeIndex.offset())), RegisterSet::stubUnavailableRegisters(),
-        CacheableIdentifier::createFromImmortalIdentifier(ident->impl()), baseJSR, resultJSR, propertyCacheGPR, AccessType::GetById, cacheType);
+        CacheableIdentifier::createFromImmortalIdentifier(ident->impl()), baseGPR, resultGPR, propertyCacheGPR, AccessType::GetById, cacheType);
 
     gen.generateDataICFastPath(*this);
     resetSP(); // We might OSR exit here, so we need to conservatively reset SP
@@ -402,8 +459,8 @@ void JIT::emitIteratorOpenGeneric(const JSInstruction* instruction)
     m_getByIds.append(gen);
 
     setFastPathResumePoint();
-    emitValueProfilingSite(bytecode, resultJSR);
-    emitPutVirtualRegister(bytecode.m_next, resultJSR);
+    emitValueProfilingSite(bytecode, resultGPR);
+    emitPutVirtualRegister(bytecode.m_next, resultGPR);
 
     fastCase.link(this);
 }
@@ -418,17 +475,17 @@ void JIT::emitSlowIteratorOpenGeneric(const JSInstruction*, Vector<SlowCaseEntry
 {
     linkAllSlowCasesUpToBytecodeIndex(m_slowCases, iter, m_bytecodeIndex.withCheckpoint(Op::numberOfCheckpoints));
 
-    using BaselineJITRegisters::GetById::baseJSR;
+    using BaselineJITRegisters::GetById::baseGPR;
     using BaselineJITRegisters::GetById::propertyCacheGPR;
 
     JumpList notObject;
-    notObject.append(branchIfNotCell(baseJSR));
-    notObject.append(branchIfNotObject(baseJSR.payloadGPR()));
+    notObject.append(branchIfNotCell(baseGPR));
+    notObject.append(branchIfNotObject(baseGPR));
 
     JITGetByIdGenerator& gen = m_getByIds[m_getByIdIndex++];
     gen.generateDataICSlowPath(*this);
     nearCallThunk(CodeLocationLabel { InlineCacheCompiler::generateSlowPathCode(vm(), gen.accessType()).retaggedCode<NoPtrTag>() });
-    static_assert(BaselineJITRegisters::GetById::resultJSR == returnValueJSR);
+    static_assert(BaselineJITRegisters::GetById::resultGPR == returnValueGPR);
     jump().linkTo(fastPathResumePoint(), this);
 
     notObject.link(this);
@@ -454,62 +511,153 @@ void JIT::emitSlow_op_async_iterator_open(const JSInstruction* instruction, Vect
 void JIT::emit_op_iterator_next(const JSInstruction* instruction)
 {
     auto bytecode = instruction->as<OpIteratorNext>();
-    using BaselineJITRegisters::GetById::baseJSR;
-    using BaselineJITRegisters::GetById::resultJSR;
-    using BaselineJITRegisters::GetById::propertyCacheGPR;
+    using BaselineJITRegisters::IteratorNext::baseGPR;
+    using BaselineJITRegisters::IteratorNext::resultGPR;
+    using BaselineJITRegisters::IteratorNext::propertyCacheGPR;
+    using BaselineJITRegisters::IteratorNext::nextGPR;
+    using BaselineJITRegisters::IteratorNext::indexGPR;
+    using BaselineJITRegisters::IteratorNext::arrayGPR;
+    using BaselineJITRegisters::IteratorNext::valueGPR;
+    using BaselineJITRegisters::IteratorNext::scratch1GPR;
+    using BaselineJITRegisters::IteratorNext::scratch2GPR;
 
-    constexpr JSValueRegs nextJSR = baseJSR; // Used as temporary register
-    emitGetVirtualRegister(bytecode.m_next, nextJSR);
+    emitGetVirtualRegister(bytecode.m_next, nextGPR);
     JumpList genericCases;
-    genericCases.append(branchIfNotCell(nextJSR));
-    genericCases.append(branchIfNotType(nextJSR.payloadGPR(), SentinelType));
+    Jump nextIsNotCell = branchIfNotCell(nextGPR);
+    genericCases.append(branchIfNotType(nextGPR, SentinelType));
 
     JumpList doneCases;
-#if CPU(ARM64) || CPU(X86_64)
-    loadGlobalObject(argumentGPR0);
-    emitGetVirtualRegister(bytecode.m_iterator, argumentGPR1);
-    emitGetVirtualRegister(bytecode.m_iterable, argumentGPR2);
-    materializePointerIntoMetadata(bytecode, 0, argumentGPR3);
-    callOperation(operationIteratorNextTryFast, argumentGPR0, argumentGPR1, argumentGPR2, argumentGPR3);
+    {
+        using BaselineJITRegisters::IteratorNext::TryFast::globalObjectGPR;
+        using BaselineJITRegisters::IteratorNext::TryFast::iteratorGPR;
+        using BaselineJITRegisters::IteratorNext::TryFast::iterableGPR;
+        using BaselineJITRegisters::IteratorNext::TryFast::metadataGPR;
+
+        loadGlobalObject(globalObjectGPR);
+        emitGetVirtualRegister(bytecode.m_iterator, iteratorGPR);
+        emitGetVirtualRegister(bytecode.m_iterable, iterableGPR);
+        materializePointerIntoMetadata(bytecode, 0, metadataGPR);
+        callOperation(operationIteratorNextTryFast, globalObjectGPR, iteratorGPR, iterableGPR, metadataGPR);
+    }
+    Label storeResult = label();
     emitPutVirtualRegister(bytecode.m_done, returnValueGPR);
     emitPutVirtualRegister(bytecode.m_value, returnValueGPR2);
-    doneCases.append(branchIfEmpty(JSValueRegs { returnValueGPR2 }));
-    emitValueProfilingSite(bytecode, JSValueRegs { returnValueGPR2 });
-#else
-    auto* tryFastFunction = ([&] () {
-        switch (instruction->width()) {
-        case Narrow: return iterator_next_try_fast_narrow;
-        case Wide16: return iterator_next_try_fast_wide16;
-        case Wide32: return iterator_next_try_fast_wide32;
-        default: RELEASE_ASSERT_NOT_REACHED();
-        }
-    })();
-    JITSlowPathCall slowPathCall(this, tryFastFunction);
-    slowPathCall.call();
-#endif
+    doneCases.append(branchIfEmpty(returnValueGPR2));
+    emitValueProfilingSite(bytecode, m_bytecodeIndex.withCheckpoint(OpIteratorNext::getValue), returnValueGPR2);
     doneCases.append(jump());
 
+    nextIsNotCell.link(this);
+    move(nextGPR, indexGPR);
+    emitGetVirtualRegister(bytecode.m_iterator, scratch1GPR);
+    Jump iteratorIsNotFastArraySentinel = branchPtr(NotEqual, scratch1GPR, TrustedImmPtr(vm().fastArraySentinel()));
+
+    JumpList slowCases;
+    slowCases.append(branchIfNotInt32(indexGPR));
+    emitGetVirtualRegister(bytecode.m_iterable, arrayGPR);
+    slowCases.append(branchIfNotCell(arrayGPR));
+    load8(Address(arrayGPR, JSCell::indexingTypeAndMiscOffset()), scratch1GPR);
+    and32(TrustedImm32(IndexingTypeMask), scratch1GPR);
+    Jump isInt32 = branch32(Equal, scratch1GPR, TrustedImm32(ArrayWithInt32));
+    slowCases.append(branch32(NotEqual, scratch1GPR, TrustedImm32(ArrayWithContiguous)));
+    isInt32.link(this);
+    loadPtr(Address(arrayGPR, JSObject::butterflyOffset()), scratch1GPR);
+    slowCases.append(branch32(AboveOrEqual, indexGPR, Address(scratch1GPR, Butterfly::offsetOfPublicLength())));
+    zeroExtend32ToWord(indexGPR, indexGPR);
+    load64(BaseIndex(scratch1GPR, indexGPR, TimesEight), valueGPR);
+    slowCases.append(branchIfEmpty(valueGPR));
+
+    emitArrayProfilingSiteWithCell(bytecode, OpIteratorNext::Metadata::offsetOfIterableProfile() + ArrayProfile::offsetOfLastSeenStructureID(), arrayGPR, scratch1GPR);
+    load16FromMetadata(bytecode, OpIteratorNext::Metadata::offsetOfIterationMetadata() + IterationModeMetadata::offsetOfSeenModes(), scratch1GPR);
+    or32(TrustedImm32(static_cast<uint16_t>(IterationMode::FastArray)), scratch1GPR);
+    store16ToMetadata(scratch1GPR, bytecode, OpIteratorNext::Metadata::offsetOfIterationMetadata() + IterationModeMetadata::offsetOfSeenModes());
+    emitPutVirtualRegister(bytecode.m_value, valueGPR);
+    emitValueProfilingSite(bytecode, m_bytecodeIndex.withCheckpoint(OpIteratorNext::getValue), valueGPR);
+    storeTrustedValue(jsBoolean(false), addressFor(bytecode.m_done));
+    add32(TrustedImm32(1), indexGPR);
+    boxInt32(indexGPR, indexGPR);
+    emitPutVirtualRegister(bytecode.m_next, indexGPR);
+    doneCases.append(jump());
+
+    slowCases.link(this);
+    {
+        using BaselineJITRegisters::IteratorNext::FastArray::globalObjectGPR;
+        using BaselineJITRegisters::IteratorNext::FastArray::iterableGPR;
+        using BaselineJITRegisters::IteratorNext::FastArray::indexInFrameGPR;
+        using BaselineJITRegisters::IteratorNext::FastArray::metadataGPR;
+
+        loadGlobalObject(globalObjectGPR);
+        emitGetVirtualRegister(bytecode.m_iterable, iterableGPR);
+        addPtr(TrustedImm32(bytecode.m_next.offset() * static_cast<int>(sizeof(Register))), callFrameRegister, indexInFrameGPR);
+        materializePointerIntoMetadata(bytecode, 0, metadataGPR);
+        callOperation(operationIteratorNextFastArray, globalObjectGPR, iterableGPR, indexInFrameGPR, metadataGPR);
+    }
+    jump().linkTo(storeResult, this);
+
+    iteratorIsNotFastArraySentinel.link(this);
+    genericCases.append(branchPtr(NotEqual, scratch1GPR, TrustedImmPtr(vm().fastStringSentinel())));
+
+    JumpList stringSlowCases;
+    emitGetVirtualRegister(bytecode.m_iterable, scratch1GPR);
+    loadPtr(Address(scratch1GPR, JSString::offsetOfValue()), scratch1GPR);
+    stringSlowCases.append(branchIfRopeStringImpl(scratch1GPR));
+    stringSlowCases.append(branch32(AboveOrEqual, indexGPR, Address(scratch1GPR, StringImpl::lengthMemoryOffset())));
+    loadPtr(Address(scratch1GPR, StringImpl::dataOffset()), valueGPR);
+    zeroExtend32ToWord(indexGPR, indexGPR);
+    Jump is16Bit = branchTest32(Zero, Address(scratch1GPR, StringImpl::flagsOffset()), TrustedImm32(StringImpl::flagIs8Bit()));
+    load8(BaseIndex(valueGPR, indexGPR, TimesOne), valueGPR);
+    Label haveCharacter = label();
+    move(TrustedImmPtr(vm().smallStrings.singleCharacterStrings()), scratch1GPR);
+    loadPtr(BaseIndex(scratch1GPR, valueGPR, ScalePtr), valueGPR);
+
+    load16FromMetadata(bytecode, OpIteratorNext::Metadata::offsetOfIterationMetadata() + IterationModeMetadata::offsetOfSeenModes(), scratch1GPR);
+    or32(TrustedImm32(static_cast<uint16_t>(IterationMode::FastString)), scratch1GPR);
+    store16ToMetadata(scratch1GPR, bytecode, OpIteratorNext::Metadata::offsetOfIterationMetadata() + IterationModeMetadata::offsetOfSeenModes());
+    emitPutVirtualRegister(bytecode.m_value, valueGPR);
+    emitValueProfilingSite(bytecode, m_bytecodeIndex.withCheckpoint(OpIteratorNext::getValue), valueGPR);
+    storeTrustedValue(jsBoolean(false), addressFor(bytecode.m_done));
+    add32(TrustedImm32(1), indexGPR);
+    boxInt32(indexGPR, indexGPR);
+    emitPutVirtualRegister(bytecode.m_next, indexGPR);
+    doneCases.append(jump());
+
+    is16Bit.link(this);
+    load16(BaseIndex(valueGPR, indexGPR, TimesTwo), valueGPR);
+    branch32(BelowOrEqual, valueGPR, TrustedImm32(maxSingleCharacterString)).linkTo(haveCharacter, this);
+
+    stringSlowCases.link(this);
+    {
+        using BaselineJITRegisters::IteratorNext::FastString::globalObjectGPR;
+        using BaselineJITRegisters::IteratorNext::FastString::iterableGPR;
+        using BaselineJITRegisters::IteratorNext::FastString::indexInFrameGPR;
+        using BaselineJITRegisters::IteratorNext::FastString::metadataGPR;
+
+        loadGlobalObject(globalObjectGPR);
+        emitGetVirtualRegister(bytecode.m_iterable, iterableGPR);
+        addPtr(TrustedImm32(bytecode.m_next.offset() * static_cast<int>(sizeof(Register))), callFrameRegister, indexInFrameGPR);
+        materializePointerIntoMetadata(bytecode, 0, metadataGPR);
+        callOperation(operationIteratorNextFastString, globalObjectGPR, iterableGPR, indexInFrameGPR, metadataGPR);
+    }
+    jump().linkTo(storeResult, this);
+
     genericCases.link(this);
-    load16FromMetadata(bytecode, OpIteratorNext::Metadata::offsetOfIterationMetadata() + IterationModeMetadata::offsetOfSeenModes(), regT0);
-    or32(TrustedImm32(static_cast<uint16_t>(IterationMode::Generic)), regT0);
-    store16ToMetadata(regT0, bytecode, OpIteratorNext::Metadata::offsetOfIterationMetadata() + IterationModeMetadata::offsetOfSeenModes());
+    load16FromMetadata(bytecode, OpIteratorNext::Metadata::offsetOfIterationMetadata() + IterationModeMetadata::offsetOfSeenModes(), scratch1GPR);
+    or32(TrustedImm32(static_cast<uint16_t>(IterationMode::Generic)), scratch1GPR);
+    store16ToMetadata(scratch1GPR, bytecode, OpIteratorNext::Metadata::offsetOfIterationMetadata() + IterationModeMetadata::offsetOfSeenModes());
     compileOpCall<OpIteratorNext>(instruction);
     advanceToNextCheckpoint();
 
     // call result ({ done, value } JSObject) in regT0
-    static_assert(noOverlap(resultJSR, propertyCacheGPR));
+    move(returnValueGPR, baseGPR);
 
-    moveValueRegs(returnValueJSR, baseJSR);
-
-    addSlowCase(branchIfNotCell(baseJSR));
-    addSlowCase(branchIfNotObject(baseJSR.payloadGPR()));
+    addSlowCase(branchIfNotCell(baseGPR));
+    addSlowCase(branchIfNotObject(baseGPR));
     {
         auto [ propertyCache, propertyCacheIndex ] = addUnlinkedPropertyInlineCache();
         loadPropertyInlineCache(propertyCacheIndex, propertyCacheGPR);
 
         JITGetByIdGenerator gen(
             nullptr, propertyCache, JITType::BaselineJIT, CodeOrigin(m_bytecodeIndex), CallSiteIndex(BytecodeIndex(m_bytecodeIndex.offset())), RegisterSet::stubUnavailableRegisters(),
-            CacheableIdentifier::createFromImmortalIdentifier(vm().propertyNames->done.impl()), baseJSR, resultJSR, propertyCacheGPR, AccessType::GetById, CacheType::GetByIdSelf);
+            CacheableIdentifier::createFromImmortalIdentifier(Identifiers::doneAtom().impl()), baseGPR, resultGPR, propertyCacheGPR, AccessType::GetById, CacheType::GetByIdSelf);
 
         gen.generateDataICFastPath(*this);
         resetSP(); // We might OSR exit here, so we need to conservatively reset SP
@@ -518,25 +666,21 @@ void JIT::emit_op_iterator_next(const JSInstruction* instruction)
 
         BytecodeIndex bytecodeIndex = m_bytecodeIndex;
         advanceToNextCheckpoint();
-        emitValueProfilingSite(bytecode, bytecodeIndex, resultJSR);
-        emitPutVirtualRegister(bytecode.m_done, resultJSR);
+        emitValueProfilingSite(bytecode, bytecodeIndex, resultGPR);
+        emitPutVirtualRegister(bytecode.m_done, resultGPR);
     }
 
     {
-        auto usedRegisters = RegisterSet(resultJSR);
-        ScratchRegisterAllocator scratchAllocator(usedRegisters);
-        GPRReg scratch1 = scratchAllocator.allocateScratchGPR();
-        GPRReg scratch2 = scratchAllocator.allocateScratchGPR();
         const bool shouldCheckMasqueradesAsUndefined = false;
-        JumpList iterationDone = branchIfTruthy(vm(), resultJSR, scratch1, scratch2, fpRegT0, fpRegT1, shouldCheckMasqueradesAsUndefined, CCallHelpers::LazyBaselineGlobalObject);
+        JumpList iterationDone = branchIfTruthy(vm(), resultGPR, scratch1GPR, scratch2GPR, fpRegT0, fpRegT1, shouldCheckMasqueradesAsUndefined, CCallHelpers::LazyBaselineGlobalObject);
 
-        emitGetVirtualRegister(bytecode.m_value, baseJSR);
+        emitGetVirtualRegister(bytecode.m_value, baseGPR);
         auto [ propertyCache, propertyCacheIndex ] = addUnlinkedPropertyInlineCache();
         loadPropertyInlineCache(propertyCacheIndex, propertyCacheGPR);
 
         JITGetByIdGenerator gen(
             nullptr, propertyCache, JITType::BaselineJIT, CodeOrigin(m_bytecodeIndex), CallSiteIndex(BytecodeIndex(m_bytecodeIndex.offset())), RegisterSet::stubUnavailableRegisters(),
-            CacheableIdentifier::createFromImmortalIdentifier(vm().propertyNames->value.impl()), baseJSR, resultJSR, propertyCacheGPR, AccessType::GetById, CacheType::GetByIdSelf);
+            CacheableIdentifier::createFromImmortalIdentifier(Identifiers::valueAtom().impl()), baseGPR, resultGPR, propertyCacheGPR, AccessType::GetById, CacheType::GetByIdSelf);
 
         gen.generateDataICFastPath(*this);
         resetSP(); // We might OSR exit here, so we need to conservatively reset SP
@@ -544,8 +688,8 @@ void JIT::emit_op_iterator_next(const JSInstruction* instruction)
         m_getByIds.append(gen);
 
         setFastPathResumePoint();
-        emitValueProfilingSite(bytecode, resultJSR);
-        emitPutVirtualRegister(bytecode.m_value, resultJSR);
+        emitValueProfilingSite(bytecode, resultGPR);
+        emitPutVirtualRegister(bytecode.m_value, resultGPR);
 
         iterationDone.link(this);
     }
@@ -553,10 +697,39 @@ void JIT::emit_op_iterator_next(const JSInstruction* instruction)
     doneCases.link(this);
 }
 
+void JIT::emit_op_iterator_close_check(const JSInstruction* instruction)
+{
+    auto bytecode = instruction->as<OpIteratorCloseCheck>();
+    unsigned target = jumpTarget(instruction, bytecode.m_targetLabel);
+    emitGetVirtualRegister(bytecode.m_iterator, regT0);
+    Jump iteratorIsNotFastArraySentinel = branchPtr(NotEqual, regT0, TrustedImmPtr(vm().fastArraySentinel()));
+    load8FromMetadata(bytecode, OpIteratorCloseCheck::Metadata::offsetOfSeenModes(), regT1);
+    or32(TrustedImm32(static_cast<uint8_t>(IterationMode::FastArray)), regT1);
+    store8ToMetadata(regT1, bytecode, OpIteratorCloseCheck::Metadata::offsetOfSeenModes());
+    loadGlobalObject(regT1);
+    addPtr(TrustedImm32(JSGlobalObject::offsetOfArrayIteratorProtocolWatchpointSet()), regT1);
+    addJump(branchIfInlineWatchpointSetIsStillValid(regT1), target);
+    Jump needsIterator = jump();
+
+    iteratorIsNotFastArraySentinel.link(this);
+    Jump fallThrough = branchPtr(NotEqual, regT0, TrustedImmPtr(vm().fastStringSentinel()));
+    load8FromMetadata(bytecode, OpIteratorCloseCheck::Metadata::offsetOfSeenModes(), regT1);
+    or32(TrustedImm32(static_cast<uint8_t>(IterationMode::FastString)), regT1);
+    store8ToMetadata(regT1, bytecode, OpIteratorCloseCheck::Metadata::offsetOfSeenModes());
+    loadGlobalObject(regT1);
+    addPtr(TrustedImm32(JSGlobalObject::offsetOfStringIteratorProtocolWatchpointSet()), regT1);
+    addJump(branchIfInlineWatchpointSetIsStillValid(regT1), target);
+
+    needsIterator.link(this);
+    JITSlowPathCall(this, slow_path_iterator_close_check).call();
+
+    fallThrough.link(this);
+}
+
 void JIT::emitSlow_op_iterator_next(const JSInstruction*, Vector<SlowCaseEntry>::iterator& iter)
 {
-    using BaselineJITRegisters::GetById::baseJSR;
-    using BaselineJITRegisters::GetById::resultJSR;
+    using BaselineJITRegisters::GetById::baseGPR;
+    using BaselineJITRegisters::GetById::resultGPR;
     using BaselineJITRegisters::GetById::propertyCacheGPR;
 
     // JIT will only get here with m_bytecodeIndex.checkpoint() == OpIteratorNext::getDone already but LOLJIT will call this on the first checkpoint.
@@ -570,7 +743,7 @@ void JIT::emitSlow_op_iterator_next(const JSInstruction*, Vector<SlowCaseEntry>:
         JITGetByIdGenerator& gen = m_getByIds[m_getByIdIndex++];
         gen.generateDataICSlowPath(*this);
         nearCallThunk(CodeLocationLabel { InlineCacheCompiler::generateSlowPathCode(vm(), gen.accessType()).retaggedCode<NoPtrTag>() });
-        static_assert(BaselineJITRegisters::GetById::resultJSR == returnValueJSR);
+        static_assert(BaselineJITRegisters::GetById::resultGPR == returnValueGPR);
         emitJumpSlowToHotForCheckpoint(jump());
     }
 
@@ -579,7 +752,7 @@ void JIT::emitSlow_op_iterator_next(const JSInstruction*, Vector<SlowCaseEntry>:
         JITGetByIdGenerator& gen = m_getByIds[m_getByIdIndex++];
         gen.generateDataICSlowPath(*this);
         nearCallThunk(CodeLocationLabel { InlineCacheCompiler::generateSlowPathCode(vm(), gen.accessType()).retaggedCode<NoPtrTag>() });
-        static_assert(BaselineJITRegisters::GetById::resultJSR == returnValueJSR);
+        static_assert(BaselineJITRegisters::GetById::resultGPR == returnValueGPR);
     }
 }
 
@@ -588,14 +761,14 @@ void JIT::emitSlow_op_iterator_next(const JSInstruction*, Vector<SlowCaseEntry>:
 void JIT::emit_op_async_iterator_next(const JSInstruction* instruction)
 {
     auto bytecode = instruction->as<OpAsyncIteratorNext>();
-    using BaselineJITRegisters::GetById::baseJSR;
-    using BaselineJITRegisters::GetById::resultJSR;
+    using BaselineJITRegisters::GetById::baseGPR;
+    using BaselineJITRegisters::GetById::resultGPR;
 
-    constexpr JSValueRegs nextJSR = baseJSR; // Used as temporary register
-    emitGetVirtualRegister(bytecode.m_next, nextJSR);
+    constexpr GPRReg nextGPR = baseGPR; // Used as temporary register
+    emitGetVirtualRegister(bytecode.m_next, nextGPR);
     JumpList genericCases;
-    genericCases.append(branchIfNotCell(nextJSR));
-    genericCases.append(branchIfNotType(nextJSR.payloadGPR(), SentinelType));
+    genericCases.append(branchIfNotCell(nextGPR));
+    genericCases.append(branchIfNotType(nextGPR, SentinelType));
 
     load16FromMetadata(bytecode, OpAsyncIteratorNext::Metadata::offsetOfIterationMetadata() + IterationModeMetadata::offsetOfSeenModes(), regT0);
     or32(TrustedImm32(static_cast<uint16_t>(IterationMode::FastAsyncGenerator)), regT0);
@@ -605,16 +778,16 @@ void JIT::emit_op_async_iterator_next(const JSInstruction* instruction)
     constexpr GPRReg globalObjectGPR = preferredArgumentGPR<SlowOperation, 0>();
     constexpr GPRReg iteratorGPR = preferredArgumentGPR<SlowOperation, 1>();
     constexpr GPRReg driverGPR = preferredArgumentGPR<SlowOperation, 2>();
-    constexpr JSValueRegs resumeValueJSR = preferredArgumentJSR<SlowOperation, 3>();
+    constexpr GPRReg resumeValueGPR = preferredArgumentGPR<SlowOperation, 3>();
     emitGetVirtualRegister(bytecode.m_iterator, iteratorGPR);
     emitGetVirtualRegister(bytecode.m_driver, driverGPR);
     if (bytecode.m_hasValue)
-        emitGetVirtualRegister(resumeValueOperandFor(bytecode), resumeValueJSR);
+        emitGetVirtualRegister(resumeValueOperandFor(bytecode), resumeValueGPR);
     else
-        moveValue(JSValue(), resumeValueJSR);
+        moveValue(JSValue(), resumeValueGPR);
     loadGlobalObject(globalObjectGPR);
-    callOperation(operationAsyncIteratorNextWithDriver, globalObjectGPR, iteratorGPR, driverGPR, resumeValueJSR, TrustedImmPtr(&vm().syncResumeCallCache()));
-    emitPutVirtualRegister(bytecode.m_dst, returnValueJSR);
+    callOperation(operationAsyncIteratorNextWithDriver, globalObjectGPR, iteratorGPR, driverGPR, resumeValueGPR, TrustedImmPtr(&vm().syncResumeCallCache()));
+    emitPutVirtualRegister(bytecode.m_dst, returnValueGPR);
     Jump doneCase = jump();
 
     genericCases.link(this);
@@ -637,9 +810,9 @@ void JIT::emit_op_instanceof(const JSInstruction* instruction)
     // 1. Get hasInstance.
     // 1.1 Check whether the constructor is an object.
     {
-        emitGetVirtualRegister(bytecode.m_constructor, GetById::baseJSR);
-        addSlowCase(branchIfNotCell(GetById::baseJSR));
-        addSlowCase(branchIfNotObject(GetById::baseJSR.payloadGPR()));
+        emitGetVirtualRegister(bytecode.m_constructor, GetById::baseGPR);
+        addSlowCase(branchIfNotCell(GetById::baseGPR));
+        addSlowCase(branchIfNotObject(GetById::baseGPR));
     }
 
     // 1.2 Get hasInstance from the constructor.
@@ -650,8 +823,8 @@ void JIT::emit_op_instanceof(const JSInstruction* instruction)
         JITGetByIdGenerator gen(
             nullptr, propertyCache, JITType::BaselineJIT, CodeOrigin(m_bytecodeIndex),
             CallSiteIndex(BytecodeIndex(m_bytecodeIndex.offset())), RegisterSet::stubUnavailableRegisters(),
-            CacheableIdentifier::createFromImmortalIdentifier(vm().propertyNames->hasInstanceSymbol.impl()),
-            GetById::baseJSR, GetById::resultJSR, GetById::propertyCacheGPR, AccessType::GetById, CacheType::GetByIdSelf);
+            CacheableIdentifier::createFromImmortalIdentifier(Identifiers::hasInstanceSymbol().impl()),
+            GetById::baseGPR, GetById::resultGPR, GetById::propertyCacheGPR, AccessType::GetById, CacheType::GetByIdSelf);
 
         gen.generateDataICFastPath(*this);
         resetSP(); // We might OSR exit here, so we need to conservatively reset SP
@@ -660,19 +833,19 @@ void JIT::emit_op_instanceof(const JSInstruction* instruction)
 
         BytecodeIndex bytecodeIndex = m_bytecodeIndex;
         advanceToNextCheckpoint();
-        emitValueProfilingSite(bytecode, bytecodeIndex, GetById::resultJSR);
+        emitValueProfilingSite(bytecode, bytecodeIndex, GetById::resultGPR);
     }
 
     // 2. Get prototype.
     // 2.1 Check whether the constructor has a custom hasInstance.
     {
-        shuffleJSRs<1>({ GetById::resultJSR }, { Instanceof::Custom::hasInstanceJSR });
+        shuffleRegisters<GPRReg, 1>({ GetById::resultGPR }, { Instanceof::Custom::hasInstanceGPR });
         loadGlobalObject(Instanceof::Custom::globalObjectGPR);
-        emitGetVirtualRegister(bytecode.m_value, Instanceof::Custom::valueJSR);
+        emitGetVirtualRegister(bytecode.m_value, Instanceof::Custom::valueGPR);
         emitGetVirtualRegister(bytecode.m_constructor, Instanceof::Custom::constructorGPR);
 
         addSlowCase(branchPtr(NotEqual,
-            Instanceof::Custom::hasInstanceJSR.payloadGPR(),
+            Instanceof::Custom::hasInstanceGPR,
             Address(Instanceof::Custom::globalObjectGPR, JSGlobalObject::offsetOfFunctionProtoHasInstanceSymbolFunction())));
         addSlowCase(branchTest8(Zero,
             Address(Instanceof::Custom::constructorGPR, JSCell::typeInfoFlagsOffset()),
@@ -681,13 +854,13 @@ void JIT::emit_op_instanceof(const JSInstruction* instruction)
 
     // 2.2 Check whether the value is an object.
     {
-        falseCases.append(branchIfNotCell(Instanceof::valueJSR));
-        falseCases.append(branchIfNotObject(Instanceof::valueJSR.payloadGPR()));
+        falseCases.append(branchIfNotCell(Instanceof::valueGPR));
+        falseCases.append(branchIfNotObject(Instanceof::valueGPR));
     }
 
     // 2.3 Get prototype from the constructor.
     {
-        emitGetVirtualRegister(bytecode.m_constructor, GetById::baseJSR);
+        emitGetVirtualRegister(bytecode.m_constructor, GetById::baseGPR);
 
         auto [ propertyCache, propertyCacheIndex ] = addUnlinkedPropertyInlineCache();
         loadPropertyInlineCache(propertyCacheIndex, GetById::propertyCacheGPR);
@@ -695,8 +868,8 @@ void JIT::emit_op_instanceof(const JSInstruction* instruction)
         JITGetByIdGenerator gen(
             nullptr, propertyCache, JITType::BaselineJIT, CodeOrigin(m_bytecodeIndex),
             CallSiteIndex(BytecodeIndex(m_bytecodeIndex.offset())), RegisterSet::stubUnavailableRegisters(),
-            CacheableIdentifier::createFromImmortalIdentifier(vm().propertyNames->prototype.impl()),
-            GetById::baseJSR, GetById::resultJSR, GetById::propertyCacheGPR, AccessType::GetById, CacheType::GetByIdSelf);
+            CacheableIdentifier::createFromImmortalIdentifier(Identifiers::prototypeAtom().impl()),
+            GetById::baseGPR, GetById::resultGPR, GetById::propertyCacheGPR, AccessType::GetById, CacheType::GetByIdSelf);
 
         gen.generateDataICFastPath(*this);
         resetSP(); // We might OSR exit here, so we need to conservatively reset SP
@@ -705,27 +878,27 @@ void JIT::emit_op_instanceof(const JSInstruction* instruction)
 
         BytecodeIndex bytecodeIndex = m_bytecodeIndex;
         advanceToNextCheckpoint();
-        emitValueProfilingSite(bytecode, bytecodeIndex, GetById::resultJSR);
+        emitValueProfilingSite(bytecode, bytecodeIndex, GetById::resultGPR);
     }
 
     // 3. Do value instanceof prototype.
     {
-        shuffleJSRs<1>({ GetById::resultJSR }, { Instanceof::protoJSR });
-        emitGetVirtualRegister(bytecode.m_value, Instanceof::valueJSR);
+        shuffleRegisters<GPRReg, 1>({ GetById::resultGPR }, { Instanceof::protoGPR });
+        emitGetVirtualRegister(bytecode.m_value, Instanceof::valueGPR);
 
         auto [propertyCache, propertyCacheIndex] = addUnlinkedPropertyInlineCache();
         loadPropertyInlineCache(propertyCacheIndex, Instanceof::propertyCacheGPR);
 
         // Check that proto are cells. baseVal must be a cell - this is checked by the get_by_id for Symbol.hasInstance.
-        emitJumpSlowCaseIfNotJSCell(Instanceof::valueJSR, bytecode.m_value);
-        addSlowCase(branchIfNotCell(Instanceof::protoJSR));
+        emitJumpSlowCaseIfNotJSCell(Instanceof::valueGPR, bytecode.m_value);
+        addSlowCase(branchIfNotCell(Instanceof::protoGPR));
 
         JITInstanceOfGenerator gen(
             nullptr, propertyCache, JITType::BaselineJIT, CodeOrigin(m_bytecodeIndex), CallSiteIndex(BytecodeIndex(m_bytecodeIndex.offset())),
             RegisterSet::stubUnavailableRegisters(),
-            Instanceof::resultJSR.payloadGPR(),
-            Instanceof::valueJSR.payloadGPR(),
-            Instanceof::protoJSR.payloadGPR(),
+            Instanceof::resultGPR,
+            Instanceof::valueGPR,
+            Instanceof::protoGPR,
             Instanceof::propertyCacheGPR);
 
         gen.generateDataICFastPath(*this);
@@ -737,10 +910,10 @@ void JIT::emit_op_instanceof(const JSInstruction* instruction)
     }
 
     falseCases.link(this);
-    moveTrustedValue(jsBoolean(false), Instanceof::resultJSR);
+    moveTrustedValue(jsBoolean(false), Instanceof::resultGPR);
 
     done.link(this);
-    emitPutVirtualRegister(bytecode.m_dst, Instanceof::resultJSR);
+    emitPutVirtualRegister(bytecode.m_dst, Instanceof::resultGPR);
 }
 
 void JIT::emitSlow_op_instanceof(const JSInstruction* instruction, Vector<SlowCaseEntry>::iterator& iter)
@@ -761,7 +934,7 @@ void JIT::emitSlow_op_instanceof(const JSInstruction* instruction, Vector<SlowCa
         JITGetByIdGenerator& gen = m_getByIds[m_getByIdIndex++];
         gen.generateDataICSlowPath(*this);
         nearCallThunk(CodeLocationLabel { InlineCacheCompiler::generateSlowPathCode(vm(), gen.accessType()).retaggedCode<NoPtrTag>() });
-        static_assert(GetById::resultJSR == returnValueJSR);
+        static_assert(GetById::resultGPR == returnValueGPR);
         emitJumpSlowToHotForCheckpoint(jump());
     }
 
@@ -772,11 +945,11 @@ void JIT::emitSlow_op_instanceof(const JSInstruction* instruction, Vector<SlowCa
         auto bytecode = instruction->as<OpInstanceof>();
         callOperation(operationInstanceOfCustom,
             Instanceof::Custom::globalObjectGPR,
-            Instanceof::Custom::valueJSR,
+            Instanceof::Custom::valueGPR,
             Instanceof::Custom::constructorGPR,
-            Instanceof::Custom::hasInstanceJSR);
-        boxBoolean(Instanceof::resultJSR.payloadGPR(), Instanceof::resultJSR);
-        emitPutVirtualRegister(bytecode.m_dst, Instanceof::resultJSR);
+            Instanceof::Custom::hasInstanceGPR);
+        boxBoolean(Instanceof::resultGPR, Instanceof::resultGPR);
+        emitPutVirtualRegister(bytecode.m_dst, Instanceof::resultGPR);
         done = jump();
     }
 
@@ -785,7 +958,7 @@ void JIT::emitSlow_op_instanceof(const JSInstruction* instruction, Vector<SlowCa
         JITGetByIdGenerator& gen = m_getByIds[m_getByIdIndex++];
         gen.generateDataICSlowPath(*this);
         nearCallThunk(CodeLocationLabel { InlineCacheCompiler::generateSlowPathCode(vm(), gen.accessType()).retaggedCode<NoPtrTag>() });
-        static_assert(GetById::resultJSR == returnValueJSR);
+        static_assert(GetById::resultGPR == returnValueGPR);
         emitJumpSlowToHotForCheckpoint(jump());
     }
 

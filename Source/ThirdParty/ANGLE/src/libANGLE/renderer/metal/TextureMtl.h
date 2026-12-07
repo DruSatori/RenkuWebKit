@@ -10,6 +10,7 @@
 #ifndef LIBANGLE_RENDERER_METAL_TEXTUREMTL_H_
 #define LIBANGLE_RENDERER_METAL_TEXTUREMTL_H_
 
+#include <array>
 #include <map>
 
 #include "common/PackedEnums.h"
@@ -43,7 +44,7 @@ class TextureMtl : public TextureImpl
     void onDestroy(const gl::Context *context) override;
 
     angle::Result setImage(const gl::Context *context,
-                           const gl::OwnImageIndex &ownIndex,
+                           const gl::ImageIndex &index,
                            GLenum internalFormat,
                            const gl::Extents &size,
                            GLenum format,
@@ -52,7 +53,7 @@ class TextureMtl : public TextureImpl
                            gl::Buffer *unpackBuffer,
                            const uint8_t *pixels) override;
     angle::Result setSubImage(const gl::Context *context,
-                              const gl::OwnImageIndex &ownIndex,
+                              const gl::ImageIndex &index,
                               const gl::Box &area,
                               GLenum format,
                               GLenum type,
@@ -61,14 +62,14 @@ class TextureMtl : public TextureImpl
                               const uint8_t *pixels) override;
 
     angle::Result setCompressedImage(const gl::Context *context,
-                                     const gl::OwnImageIndex &ownIndex,
+                                     const gl::ImageIndex &index,
                                      GLenum internalFormat,
                                      const gl::Extents &size,
                                      const gl::PixelUnpackState &unpack,
                                      size_t imageSize,
                                      const uint8_t *pixels) override;
     angle::Result setCompressedSubImage(const gl::Context *context,
-                                        const gl::OwnImageIndex &ownIndex,
+                                        const gl::ImageIndex &index,
                                         const gl::Box &area,
                                         GLenum format,
                                         const gl::PixelUnpackState &unpack,
@@ -76,29 +77,29 @@ class TextureMtl : public TextureImpl
                                         const uint8_t *pixels) override;
 
     angle::Result copyImage(const gl::Context *context,
-                            const gl::OwnImageIndex &ownIndex,
+                            const gl::ImageIndex &index,
                             const gl::Rectangle &sourceArea,
                             GLenum internalFormat,
                             gl::Framebuffer *source) override;
     angle::Result copySubImage(const gl::Context *context,
-                               const gl::OwnImageIndex &ownIndex,
+                               const gl::ImageIndex &index,
                                const gl::Offset &destOffset,
                                const gl::Rectangle &sourceArea,
                                gl::Framebuffer *source) override;
 
     angle::Result copyTexture(const gl::Context *context,
-                              const gl::OwnImageIndex &ownIndex,
+                              const gl::ImageIndex &index,
                               GLenum internalFormat,
                               GLenum type,
-                              gl::OwnLevel ownSourceLevel,
+                              gl::LevelIndex sourceLevel,
                               bool unpackFlipY,
                               bool unpackPremultiplyAlpha,
                               bool unpackUnmultiplyAlpha,
                               const gl::Texture *source) override;
     angle::Result copySubTexture(const gl::Context *context,
-                                 const gl::OwnImageIndex &ownIndex,
+                                 const gl::ImageIndex &index,
                                  const gl::Offset &destOffset,
-                                 gl::OwnLevel ownSourceLevel,
+                                 gl::LevelIndex sourceLevel,
                                  const gl::Box &sourceBox,
                                  bool unpackFlipY,
                                  bool unpackPremultiplyAlpha,
@@ -150,7 +151,7 @@ class TextureMtl : public TextureImpl
 
     angle::Result getAttachmentRenderTarget(const gl::Context *context,
                                             GLenum binding,
-                                            const gl::OwnImageIndex &ownImageIndex,
+                                            const gl::ImageIndex &imageIndex,
                                             GLsizei samples,
                                             FramebufferAttachmentRenderTarget **rtOut) override;
 
@@ -160,7 +161,7 @@ class TextureMtl : public TextureImpl
 
     angle::Result initializeContents(const gl::Context *context,
                                      GLenum binding,
-                                     const gl::OwnImageIndex &ownImageIndex) override;
+                                     const gl::ImageIndex &imageIndex) override;
 
     // The texture's data is initially initialized and stored in an array
     // of images through glTexImage*/glCopyTex* calls. During draw calls, the caller must make sure
@@ -308,6 +309,28 @@ class TextureMtl : public TextureImpl
                                     bool unpackUnmultiplyAlpha,
                                     const mtl::TextureRef &sourceTexture);
 
+    // Copies from a multiplanar NV12 source, converting it to RGB using the conversion and
+    // orientation captured at bind time.  Used when the copy source is a YUV IOSurface.
+    angle::Result copySubTextureYUV(const gl::Context *context,
+                                    const gl::ImageIndex &index,
+                                    const gl::Offset &destOffset,
+                                    const gl::InternalFormat &internalFormat,
+                                    const gl::Box &sourceBox,
+                                    bool unpackFlipY,
+                                    const mtl::TextureRef &sourceImage,
+                                    const TextureMtl &source);
+
+    // Draws the YUV source converted to RGB to the renderable `dstImage`.
+    static angle::Result copySubTextureWithDrawYUV(const gl::Context *context,
+                                                   const mtl::TextureRef &dstImage,
+                                                   const angle::Format &dstAngleFormat,
+                                                   bool dstLuminance,
+                                                   const gl::Offset &destOffset,
+                                                   const gl::Box &sourceBox,
+                                                   bool unpackFlipY,
+                                                   const mtl::TextureRef &sourceImage,
+                                                   const TextureMtl &source);
+
     // Copy data to texture's per array's slice/cube's face. NOTE: This function doesn't upload
     // data to 3D texture's z layer. Metal treats 3D texture's z layer & array texture's slice
     // differently. For array/cube texture, it is only possible to upload to one slice at a time.
@@ -343,6 +366,13 @@ class TextureMtl : public TextureImpl
     bool isImmutableOrPBuffer() const;
 
     egl::Surface *mBoundSurface = nullptr;
+    // Set when bound to a multiplanar YUV IOSurface: chroma plane, YCbCr->RGB matrix and
+    // EGL_IOSURFACE_ORIENTATION_ANGLE bits captured from the surface, consumed by
+    // copySubTextureWithDrawYUV.
+    bool mBoundToYUVSurface = false;
+    mtl::TextureRef mYUVChromaTexture;
+    std::array<float, 12> mYUVColorMatrix{};
+    EGLint mYUVOrientation = 0;
     class NativeTextureWrapper;
     class NativeTextureWrapperWithViewSupport;
     // The real texture used by Metal.

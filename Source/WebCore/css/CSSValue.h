@@ -43,8 +43,8 @@ class DeprecatedCSSOMValue;
 
 struct ComputedStyleDependencies;
 
-enum CSSPropertyID : uint16_t;
-enum CSSValueID : uint16_t;
+enum class CSSPropertyID : uint16_t;
+enum class CSSValueID : uint16_t;
 
 namespace CSS {
 struct SerializationContext;
@@ -64,12 +64,10 @@ public:
     void deref() const;
     bool hasOneRef() const { return m_refCount == refCountIncrement; }
     unsigned refCount() const { return m_refCount / refCountIncrement; }
-    bool hasAtLeastOneRef() const { return m_refCount; }
 
     WEBCORE_EXPORT String cssText(const CSS::SerializationContext&) const;
 
     bool isAppleColorFilterValue() const { return m_classType == ClassType::AppleColorFilter; }
-    bool isAttrValue() const { return m_classType == ClassType::Attr; }
     bool isBackgroundRepeatValue() const { return m_classType == ClassType::BackgroundRepeat; }
     bool isBasicShape() const { return m_classType == ClassType::BasicShape; }
     bool isBorderImageOutsetValue() const { return m_classType == ClassType::BorderImageOutset; }
@@ -78,6 +76,7 @@ public:
     bool isBorderImageSourceValue() const { return m_classType == ClassType::BorderImageSource; }
     bool isBorderImageWidthValue() const { return m_classType == ClassType::BorderImageWidth; }
     bool isBoxShadowPropertyValue() const { return m_classType == ClassType::BoxShadowProperty; }
+    bool isCalcSizeValue() const { return m_classType == ClassType::CalcSize; }
     bool isColorImageValue() const { return m_classType == ClassType::ColorImage; }
     bool isLightDarkImageValue() const { return m_classType == ClassType::LightDarkImage; }
     bool isCanvasValue() const { return m_classType == ClassType::Canvas; }
@@ -95,14 +94,17 @@ public:
     bool isEasingFunctionValue() const { return m_classType == ClassType::EasingFunction; }
     bool isFilterImageValue() const { return m_classType == ClassType::FilterImage; }
     bool isFilterValue() const { return m_classType == ClassType::Filter; }
+    bool isFlexWrapValue() const { return m_classType == ClassType::FlexWrap; }
     bool isFontFaceSrcLocalValue() const { return m_classType == ClassType::FontFaceSrcLocal; }
     bool isFontFaceSrcResourceValue() const { return m_classType == ClassType::FontFaceSrcResource; }
     bool isFontFamilyNameValue() const { return m_classType == ClassType::FontFamilyName; }
     bool isFontFeatureValue() const { return m_classType == ClassType::FontFeature; }
+    bool isFontPaletteValue() const { return m_classType == ClassType::FontPalette; }
     bool isFontStyleRangeValue() const { return m_classType == ClassType::FontStyleRange; }
     bool isFontStyleWithAngleValue() const { return m_classType == ClassType::FontStyleWithAngle; }
     bool isFontValue() const { return m_classType == ClassType::Font; }
     bool isFontVariationValue() const { return m_classType == ClassType::FontVariation; }
+    bool isFreeformGradientValue() const { return m_classType == ClassType::FreeformGradient; }
     bool isFunctionValue() const { return m_classType == ClassType::Function; }
     bool isGradientValue() const { return m_classType == ClassType::Gradient; }
     bool isGridAutoFlowValue() const { return m_classType == ClassType::GridAutoFlow; }
@@ -119,9 +121,13 @@ public:
     bool isMaskBorderSliceValue() const { return m_classType == ClassType::MaskBorderSlice; }
     bool isMaskBorderSourceValue() const { return m_classType == ClassType::MaskBorderSource; }
     bool isMaskBorderWidthValue() const { return m_classType == ClassType::MaskBorderWidth; }
+    bool isMeshGradientValue() const { return m_classType == ClassType::MeshGradient; }
     bool isNamedImageValue() const { return m_classType == ClassType::NamedImage; }
     bool isOffsetRotateValue() const { return m_classType == ClassType::OffsetRotate; }
     bool isPaintImageValue() const { return m_classType == ClassType::PaintImage; }
+#if ENABLE(SPATIAL_PORTAL)
+    bool isPinnedAnchorNameValue() const { return m_classType == ClassType::PinnedAnchorName; }
+#endif
     bool isPair() const { return m_classType == ClassType::ValuePair; }
     bool isParamValue() const { return m_classType == ClassType::Param; }
     bool isPath() const { return m_classType == ClassType::Path; }
@@ -135,6 +141,7 @@ public:
     bool isRayValue() const { return m_classType == ClassType::Ray; }
     bool isScrollValue() const { return m_classType == ClassType::Scroll; }
     bool isStringValue() const { return m_classType == ClassType::String; }
+    bool isSymbolsFunctionValue() const { return m_classType == ClassType::SymbolsFunction; }
     bool isTextShadowPropertyValue() const { return m_classType == ClassType::TextShadowProperty; }
     bool isTransformListValue() const { return m_classType == ClassType::TransformList; }
     bool isURL() const { return m_classType == ClassType::URL; }
@@ -145,7 +152,7 @@ public:
     bool isWebkitBoxReflectValue() const { return m_classType == ClassType::WebkitBoxReflect; }
 
     bool hasSubstitutionFunctions() const { return isSubstitutionValue() || isShorthandSubstitutionValue(); }
-    bool isImageGeneratorValue() const { return m_classType >= ClassType::Canvas && m_classType <= ClassType::Gradient; }
+    bool isImageGeneratorValue() const { return m_classType >= ClassType::Canvas && m_classType <= ClassType::FreeformGradient; }
     bool isImplicitInitialValue() const { return m_isImplicitInitialValue; }
     bool containsVector() const { return m_classType >= ClassType::ValueList; }
 
@@ -171,10 +178,6 @@ public:
 
     // Returns false if the hash is computed from the CSSValue pointer instead of the underlying values.
     bool addHash(Hasher&) const;
-
-    // https://www.w3.org/TR/css-values-4/#local-urls
-    // Empty URLs and fragment-only URLs should not be resolved relative to the base URL.
-    static bool NODELETE isCSSLocalURL(StringView relativeURL);
 
     enum StaticCSSValueTag { StaticCSSValue };
 
@@ -209,10 +212,11 @@ protected:
         Crossfade,
         FilterImage,
         Gradient,
+        MeshGradient,
+        FreeformGradient,
 
         // Other non-list classes.
         AppleColorFilter,
-        Attr,
         BackgroundRepeat,
         BasicShape,
         BorderImageOutset,
@@ -221,6 +225,7 @@ protected:
         BorderImageSource,
         BorderImageWidth,
         BoxShadowProperty,
+        CalcSize,
         Clip,
         Color,
 #if ENABLE(DARK_MODE_CSS)
@@ -232,11 +237,13 @@ protected:
         DynamicRangeLimit,
         EasingFunction,
         Filter,
+        FlexWrap,
         Font,
         FontFaceSrcLocal,
         FontFaceSrcResource,
         FontFamilyName,
         FontFeature,
+        FontPalette,
         FontStyleRange,
         FontStyleWithAngle,
         FontVariation,
@@ -255,6 +262,9 @@ protected:
         Param,
         Path,
         ShorthandSubstitution,
+#if ENABLE(SPATIAL_PORTAL)
+        PinnedAnchorName,
+#endif
         Position,
         PositionX,
         PositionY,
@@ -268,6 +278,7 @@ protected:
         ValuePair,
         String,
         Substitution,
+        SymbolsFunction,
         View,
         WebkitBoxReflect,
 
@@ -297,11 +308,11 @@ protected:
     ASCIILiteral separatorCSSText() const { return separatorCSSText(separator()); };
 
 private:
-    template<typename Visitor> constexpr decltype(auto) visitDerived(Visitor&&);
-    template<typename Visitor> constexpr decltype(auto) visitDerived(Visitor&&) const;
+    template<typename Visitor> constexpr decltype(auto) visitDerived(NOESCAPE const Visitor&);
+    template<typename Visitor> constexpr decltype(auto) visitDerived(NOESCAPE const Visitor&) const;
 
-    static inline bool NODELETE customTraverseSubresources(NOESCAPE const Function<bool(const CachedResource&)>&);
-    bool NODELETE addDerivedHash(Hasher&) const;
+    NODELETE static inline bool customTraverseSubresources(NOESCAPE const Function<bool(const CachedResource&)>&);
+    NODELETE bool addDerivedHash(Hasher&) const;
 
     mutable unsigned m_refCount { refCountIncrement };
 
@@ -335,31 +346,14 @@ IGNORE_GCC_WARNINGS_END
     m_refCount = tempRefCount;
 }
 
-template<typename CSSValueType>
-inline bool compareCSSValueVector(const Vector<Ref<CSSValueType>>& firstVector, const Vector<Ref<CSSValueType>>& secondVector)
-{
-    size_t size = firstVector.size();
-    if (size != secondVector.size())
-        return false;
-
-    for (size_t i = 0; i < size; ++i) {
-        auto& firstPtr = firstVector[i];
-        auto& secondPtr = secondVector[i];
-        if (firstPtr.ptr() == secondPtr.ptr() || firstPtr->equals(secondPtr))
-            continue;
-        return false;
-    }
-    return true;
-}
-
-template<typename CSSValueType>
-inline bool compareCSSValuePtr(const RefPtr<CSSValueType>& first, const RefPtr<CSSValueType>& second)
+template<typename ValueType>
+inline bool compareCSSValuePtr(const RefPtr<ValueType>& first, const RefPtr<ValueType>& second)
 {
     return first ? second && first->equals(*second) : !second;
 }
 
-template<typename CSSValueType>
-inline bool compareCSSValue(const Ref<CSSValueType>& first, const Ref<CSSValueType>& second)
+template<typename ValueType>
+inline bool compareCSSValue(const Ref<ValueType>& first, const Ref<ValueType>& second)
 {
     return first.get().equals(second);
 }

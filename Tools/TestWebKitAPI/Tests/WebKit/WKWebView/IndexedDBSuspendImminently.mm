@@ -28,7 +28,10 @@
 #import "Helpers/DeprecatedGlobalValues.h"
 #import "Helpers/PlatformUtilities.h"
 #import "Helpers/Test.h"
+#import "Helpers/cocoa/HTTPServer.h"
+#import "Helpers/cocoa/TestCocoa.h"
 #import "Helpers/cocoa/TestScriptMessageHandler.h"
+#import "TestNavigationDelegate.h"
 #import "TestURLSchemeHandler.h"
 #import <WebKit/WKProcessPoolPrivate.h>
 #import <WebKit/WKUserContentControllerPrivate.h>
@@ -216,8 +219,9 @@ TEST(IndexedDB, TransactionOfSuspendedProcessDoesNotBlockOtherProcesses)
         }; \
         </script>";
 
+    auto *dataStore = TestWebKitAPI::Util::temporaryPersistentDataStore();
     readyToContinue = false;
-    [[WKWebsiteDataStore defaultDataStore] removeDataOfTypes:[WKWebsiteDataStore allWebsiteDataTypes] modifiedSince:[NSDate distantPast] completionHandler:^() {
+    [dataStore removeDataOfTypes:[WKWebsiteDataStore allWebsiteDataTypes] modifiedSince:[NSDate distantPast] completionHandler:^() {
         readyToContinue = true;
     }];
     TestWebKitAPI::Util::run(&readyToContinue);
@@ -227,6 +231,7 @@ TEST(IndexedDB, TransactionOfSuspendedProcessDoesNotBlockOtherProcesses)
     RetainPtr firstHandler = adoptNS([TestScriptMessageHandler new]);
     RetainPtr firstConfiguration = adoptNS([[WKWebViewConfiguration alloc] init]);
     [firstConfiguration setProcessPool:adoptNS([[WKProcessPool alloc] init]).get()];
+    [firstConfiguration setWebsiteDataStore:dataStore];
     [[firstConfiguration userContentController] addScriptMessageHandler:firstHandler.get() name:@"testHandler"];
     RetainPtr firstWebView = adoptNS([[WKWebView alloc] initWithFrame:CGRectMake(0, 0, 800, 600) configuration:firstConfiguration.get()]);
     [firstWebView loadHTMLString:firstClientString baseURL:[NSURL URLWithString:@"http://webkit.org"]];
@@ -239,6 +244,7 @@ TEST(IndexedDB, TransactionOfSuspendedProcessDoesNotBlockOtherProcesses)
     RetainPtr secondHandler = adoptNS([TestScriptMessageHandler new]);
     RetainPtr secondConfiguration = adoptNS([[WKWebViewConfiguration alloc] init]);
     [secondConfiguration setProcessPool:adoptNS([[WKProcessPool alloc] init]).get()];
+    [secondConfiguration setWebsiteDataStore:dataStore];
     [[secondConfiguration userContentController] addScriptMessageHandler:secondHandler.get() name:@"testHandler"];
     RetainPtr secondWebView = adoptNS([[WKWebView alloc] initWithFrame:CGRectMake(0, 0, 800, 600) configuration:secondConfiguration.get()]);
     [secondWebView loadHTMLString:secondClientString baseURL:[NSURL URLWithString:@"http://webkit.org"]];
@@ -302,8 +308,9 @@ TEST(IndexedDB, ReadOnlyTransactionOfSuspendedProcessDoesNotBlockOtherProcesses)
         }; \
         </script>";
 
+    auto *dataStore = TestWebKitAPI::Util::temporaryPersistentDataStore();
     readyToContinue = false;
-    [[WKWebsiteDataStore defaultDataStore] removeDataOfTypes:[WKWebsiteDataStore allWebsiteDataTypes] modifiedSince:[NSDate distantPast] completionHandler:^() {
+    [dataStore removeDataOfTypes:[WKWebsiteDataStore allWebsiteDataTypes] modifiedSince:[NSDate distantPast] completionHandler:^() {
         readyToContinue = true;
     }];
     TestWebKitAPI::Util::run(&readyToContinue);
@@ -311,6 +318,7 @@ TEST(IndexedDB, ReadOnlyTransactionOfSuspendedProcessDoesNotBlockOtherProcesses)
     RetainPtr firstHandler = adoptNS([TestScriptMessageHandler new]);
     RetainPtr firstConfiguration = adoptNS([[WKWebViewConfiguration alloc] init]);
     [firstConfiguration setProcessPool:adoptNS([[WKProcessPool alloc] init]).get()];
+    [firstConfiguration setWebsiteDataStore:dataStore];
     [[firstConfiguration userContentController] addScriptMessageHandler:firstHandler.get() name:@"testHandler"];
     RetainPtr firstWebView = adoptNS([[WKWebView alloc] initWithFrame:CGRectMake(0, 0, 800, 600) configuration:firstConfiguration.get()]);
     [firstWebView loadHTMLString:firstClientString baseURL:[NSURL URLWithString:@"http://webkit.org"]];
@@ -324,6 +332,7 @@ TEST(IndexedDB, ReadOnlyTransactionOfSuspendedProcessDoesNotBlockOtherProcesses)
     RetainPtr secondHandler = adoptNS([TestScriptMessageHandler new]);
     RetainPtr secondConfiguration = adoptNS([[WKWebViewConfiguration alloc] init]);
     [secondConfiguration setProcessPool:adoptNS([[WKProcessPool alloc] init]).get()];
+    [secondConfiguration setWebsiteDataStore:dataStore];
     [[secondConfiguration userContentController] addScriptMessageHandler:secondHandler.get() name:@"testHandler"];
     RetainPtr secondWebView = adoptNS([[WKWebView alloc] initWithFrame:CGRectMake(0, 0, 800, 600) configuration:secondConfiguration.get()]);
     [secondWebView loadHTMLString:secondClientString baseURL:[NSURL URLWithString:@"http://webkit.org"]];
@@ -397,8 +406,9 @@ TEST(IndexedDB, UncontendedTransactionOfSuspendedProcessIsNotAborted)
         }; \
         </script>";
 
+    auto *dataStore = TestWebKitAPI::Util::temporaryPersistentDataStore();
     readyToContinue = false;
-    [[WKWebsiteDataStore defaultDataStore] removeDataOfTypes:[WKWebsiteDataStore allWebsiteDataTypes] modifiedSince:[NSDate distantPast] completionHandler:^() {
+    [dataStore removeDataOfTypes:[WKWebsiteDataStore allWebsiteDataTypes] modifiedSince:[NSDate distantPast] completionHandler:^() {
         readyToContinue = true;
     }];
     TestWebKitAPI::Util::run(&readyToContinue);
@@ -411,6 +421,7 @@ TEST(IndexedDB, UncontendedTransactionOfSuspendedProcessIsNotAborted)
     RetainPtr secondHandler = adoptNS([TestScriptMessageHandler new]);
     RetainPtr secondConfiguration = adoptNS([[WKWebViewConfiguration alloc] init]);
     [secondConfiguration setProcessPool:adoptNS([[WKProcessPool alloc] init]).get()];
+    [secondConfiguration setWebsiteDataStore:dataStore];
     [[secondConfiguration userContentController] addScriptMessageHandler:secondHandler.get() name:@"testHandler"];
     RetainPtr secondWebView = adoptNS([[WKWebView alloc] initWithFrame:CGRectMake(0, 0, 800, 600) configuration:secondConfiguration.get()]);
     [secondWebView loadHTMLString:secondClientString baseURL:[NSURL URLWithString:@"http://webkit.org"]];
@@ -420,6 +431,7 @@ TEST(IndexedDB, UncontendedTransactionOfSuspendedProcessIsNotAborted)
     RetainPtr firstHandler = adoptNS([TestScriptMessageHandler new]);
     RetainPtr firstConfiguration = adoptNS([[WKWebViewConfiguration alloc] init]);
     [firstConfiguration setProcessPool:adoptNS([[WKProcessPool alloc] init]).get()];
+    [firstConfiguration setWebsiteDataStore:dataStore];
     [[firstConfiguration userContentController] addScriptMessageHandler:firstHandler.get() name:@"testHandler"];
     RetainPtr firstWebView = adoptNS([[WKWebView alloc] initWithFrame:CGRectMake(0, 0, 800, 600) configuration:firstConfiguration.get()]);
     [firstWebView loadHTMLString:firstClientString baseURL:[NSURL URLWithString:@"http://webkit.org"]];
@@ -509,8 +521,9 @@ TEST(IndexedDB, AbortMultipleTransactionsOfSuspendedProcess)
         }; \
         </script>";
 
+    auto *dataStore = TestWebKitAPI::Util::temporaryPersistentDataStore();
     readyToContinue = false;
-    [[WKWebsiteDataStore defaultDataStore] removeDataOfTypes:[WKWebsiteDataStore allWebsiteDataTypes] modifiedSince:[NSDate distantPast] completionHandler:^() {
+    [dataStore removeDataOfTypes:[WKWebsiteDataStore allWebsiteDataTypes] modifiedSince:[NSDate distantPast] completionHandler:^() {
         readyToContinue = true;
     }];
     TestWebKitAPI::Util::run(&readyToContinue);
@@ -518,6 +531,7 @@ TEST(IndexedDB, AbortMultipleTransactionsOfSuspendedProcess)
     RetainPtr firstHandler = adoptNS([TestScriptMessageHandler new]);
     RetainPtr firstConfiguration = adoptNS([[WKWebViewConfiguration alloc] init]);
     [firstConfiguration setProcessPool:adoptNS([[WKProcessPool alloc] init]).get()];
+    [firstConfiguration setWebsiteDataStore:dataStore];
     [[firstConfiguration userContentController] addScriptMessageHandler:firstHandler.get() name:@"testHandler"];
     RetainPtr firstWebView = adoptNS([[WKWebView alloc] initWithFrame:CGRectMake(0, 0, 800, 600) configuration:firstConfiguration.get()]);
     [firstWebView loadHTMLString:firstClientString baseURL:[NSURL URLWithString:@"http://webkit.org"]];
@@ -528,6 +542,7 @@ TEST(IndexedDB, AbortMultipleTransactionsOfSuspendedProcess)
     RetainPtr secondHandler = adoptNS([TestScriptMessageHandler new]);
     RetainPtr secondConfiguration = adoptNS([[WKWebViewConfiguration alloc] init]);
     [secondConfiguration setProcessPool:adoptNS([[WKProcessPool alloc] init]).get()];
+    [secondConfiguration setWebsiteDataStore:dataStore];
     [[secondConfiguration userContentController] addScriptMessageHandler:secondHandler.get() name:@"testHandler"];
     RetainPtr secondWebView = adoptNS([[WKWebView alloc] initWithFrame:CGRectMake(0, 0, 800, 600) configuration:secondConfiguration.get()]);
     [secondWebView loadHTMLString:secondClientString baseURL:[NSURL URLWithString:@"http://webkit.org"]];
@@ -602,8 +617,9 @@ TEST(IndexedDB, ManyQueuedTransactionsOfSuspendedProcessAreDeferredNotAborted)
         }; \
         </script>";
 
+    auto *dataStore = TestWebKitAPI::Util::temporaryPersistentDataStore();
     readyToContinue = false;
-    [[WKWebsiteDataStore defaultDataStore] removeDataOfTypes:[WKWebsiteDataStore allWebsiteDataTypes] modifiedSince:[NSDate distantPast] completionHandler:^() {
+    [dataStore removeDataOfTypes:[WKWebsiteDataStore allWebsiteDataTypes] modifiedSince:[NSDate distantPast] completionHandler:^() {
         readyToContinue = true;
     }];
     TestWebKitAPI::Util::run(&readyToContinue);
@@ -611,12 +627,13 @@ TEST(IndexedDB, ManyQueuedTransactionsOfSuspendedProcessAreDeferredNotAborted)
     RetainPtr firstHandler = adoptNS([TestScriptMessageHandler new]);
     RetainPtr firstConfiguration = adoptNS([[WKWebViewConfiguration alloc] init]);
     [firstConfiguration setProcessPool:adoptNS([[WKProcessPool alloc] init]).get()];
+    [firstConfiguration setWebsiteDataStore:dataStore];
     [[firstConfiguration userContentController] addScriptMessageHandler:firstHandler.get() name:@"testHandler"];
     RetainPtr firstWebView = adoptNS([[WKWebView alloc] initWithFrame:CGRectMake(0, 0, 800, 600) configuration:firstConfiguration.get()]);
     [firstWebView loadHTMLString:firstClientString baseURL:[NSURL URLWithString:@"http://webkit.org"]];
     // This request is issued after every transaction, so its reply means the server has them all.
     EXPECT_WK_STREQ([firstHandler waitForMessage].body, @"first transactions queued");
-    pid_t networkProcessIdentifier = [[WKWebsiteDataStore defaultDataStore] _networkProcessIdentifier];
+    pid_t networkProcessIdentifier = [dataStore _networkProcessIdentifier];
     EXPECT_NE(networkProcessIdentifier, 0);
 
     [firstWebView _setThrottleStateForTesting:0];
@@ -624,6 +641,7 @@ TEST(IndexedDB, ManyQueuedTransactionsOfSuspendedProcessAreDeferredNotAborted)
     RetainPtr secondHandler = adoptNS([TestScriptMessageHandler new]);
     RetainPtr secondConfiguration = adoptNS([[WKWebViewConfiguration alloc] init]);
     [secondConfiguration setProcessPool:adoptNS([[WKProcessPool alloc] init]).get()];
+    [secondConfiguration setWebsiteDataStore:dataStore];
     [[secondConfiguration userContentController] addScriptMessageHandler:secondHandler.get() name:@"testHandler"];
     RetainPtr secondWebView = adoptNS([[WKWebView alloc] initWithFrame:CGRectMake(0, 0, 800, 600) configuration:secondConfiguration.get()]);
     [secondWebView loadHTMLString:secondClientString baseURL:[NSURL URLWithString:@"http://webkit.org"]];
@@ -632,7 +650,7 @@ TEST(IndexedDB, ManyQueuedTransactionsOfSuspendedProcessAreDeferredNotAborted)
     EXPECT_WK_STREQ([firstHandler waitForMessage].body, @"first transaction aborted");
 
     // The network process must not have crashed and relaunched.
-    EXPECT_EQ(networkProcessIdentifier, [[WKWebsiteDataStore defaultDataStore] _networkProcessIdentifier]);
+    EXPECT_EQ(networkProcessIdentifier, [dataStore _networkProcessIdentifier]);
 
     [firstWebView _setThrottleStateForTesting:2];
     EXPECT_WK_STREQ([firstHandler waitForMessage].body, @"queued transactions settled completed=99 aborted=0");
@@ -682,15 +700,24 @@ TEST(IndexedDB, TransactionOfSuspendedProcessIsNotAbortedByItsOwnQueuedTransacti
         }; \
         </script>";
 
+    auto *dataStore = TestWebKitAPI::Util::temporaryPersistentDataStore();
     readyToContinue = false;
-    [[WKWebsiteDataStore defaultDataStore] removeDataOfTypes:[WKWebsiteDataStore allWebsiteDataTypes] modifiedSince:[NSDate distantPast] completionHandler:^() {
+    [dataStore removeDataOfTypes:[WKWebsiteDataStore allWebsiteDataTypes] modifiedSince:[NSDate distantPast] completionHandler:^() {
         readyToContinue = true;
     }];
     TestWebKitAPI::Util::run(&readyToContinue);
 
+    // Keep another WebView's process (a separate WebView always uses a separate WebProcess) alive
+    // and foregrounded, so that network process won't be suspended and trigger transaction abort
+    // in a different path.
+    RetainPtr holderWebView = adoptNS([[WKWebView alloc] initWithFrame:CGRectMake(0, 0, 800, 600) configuration:adoptNS([[WKWebViewConfiguration alloc] init]).get()]);
+    [holderWebView loadHTMLString:@"<script></script>" baseURL:[NSURL URLWithString:@"http://webkit.org"]];
+    [holderWebView _test_waitForDidFinishNavigation];
+
     RetainPtr handler = adoptNS([TestScriptMessageHandler new]);
     RetainPtr configuration = adoptNS([[WKWebViewConfiguration alloc] init]);
     [configuration setProcessPool:adoptNS([[WKProcessPool alloc] init]).get()];
+    [configuration setWebsiteDataStore:dataStore];
     [[configuration userContentController] addScriptMessageHandler:handler.get() name:@"testHandler"];
     RetainPtr webView = adoptNS([[WKWebView alloc] initWithFrame:CGRectMake(0, 0, 800, 600) configuration:configuration.get()]);
     [webView loadHTMLString:clientString baseURL:[NSURL URLWithString:@"http://webkit.org"]];
@@ -764,8 +791,9 @@ TEST(IndexedDB, TransactionOfSuspendedProcessIsAbortedWhenAnotherSuspendedProces
         }; \
         </script>";
 
+    auto *dataStore = TestWebKitAPI::Util::temporaryPersistentDataStore();
     readyToContinue = false;
-    [[WKWebsiteDataStore defaultDataStore] removeDataOfTypes:[WKWebsiteDataStore allWebsiteDataTypes] modifiedSince:[NSDate distantPast] completionHandler:^() {
+    [dataStore removeDataOfTypes:[WKWebsiteDataStore allWebsiteDataTypes] modifiedSince:[NSDate distantPast] completionHandler:^() {
         readyToContinue = true;
     }];
     TestWebKitAPI::Util::run(&readyToContinue);
@@ -773,6 +801,7 @@ TEST(IndexedDB, TransactionOfSuspendedProcessIsAbortedWhenAnotherSuspendedProces
     RetainPtr holderHandler = adoptNS([TestScriptMessageHandler new]);
     RetainPtr holderConfiguration = adoptNS([[WKWebViewConfiguration alloc] init]);
     [holderConfiguration setProcessPool:adoptNS([[WKProcessPool alloc] init]).get()];
+    [holderConfiguration setWebsiteDataStore:dataStore];
     [[holderConfiguration userContentController] addScriptMessageHandler:holderHandler.get() name:@"testHandler"];
     RetainPtr holderWebView = adoptNS([[WKWebView alloc] initWithFrame:CGRectMake(0, 0, 800, 600) configuration:holderConfiguration.get()]);
     [holderWebView loadHTMLString:holderString baseURL:[NSURL URLWithString:@"http://webkit.org"]];
@@ -783,6 +812,7 @@ TEST(IndexedDB, TransactionOfSuspendedProcessIsAbortedWhenAnotherSuspendedProces
     RetainPtr waiterHandler = adoptNS([TestScriptMessageHandler new]);
     RetainPtr waiterConfiguration = adoptNS([[WKWebViewConfiguration alloc] init]);
     [waiterConfiguration setProcessPool:adoptNS([[WKProcessPool alloc] init]).get()];
+    [waiterConfiguration setWebsiteDataStore:dataStore];
     [[waiterConfiguration userContentController] addScriptMessageHandler:waiterHandler.get() name:@"testHandler"];
     RetainPtr waiterWebView = adoptNS([[WKWebView alloc] initWithFrame:CGRectMake(0, 0, 800, 600) configuration:waiterConfiguration.get()]);
     [waiterWebView loadHTMLString:waiterString baseURL:[NSURL URLWithString:@"http://webkit.org"]];
@@ -794,4 +824,88 @@ TEST(IndexedDB, TransactionOfSuspendedProcessIsAbortedWhenAnotherSuspendedProces
     [waiterWebView _setThrottleStateForTesting:2];
     EXPECT_WK_STREQ([waiterHandler waitForMessage].body, @"waiter transaction completed");
     EXPECT_WK_STREQ([holderHandler waitForMessage].body, @"holder transaction aborted");
+}
+
+enum class UsePageCache : bool { No, Yes };
+
+static void testTransactionAfterCrossSiteNavigationWithServiceWorker(UsePageCache usePageCache)
+{
+    static constexpr auto page = R"HTML(
+        <script>
+        function post(message)
+        {
+            window.webkit.messageHandlers.testHandler.postMessage(message);
+        }
+        const database = new Promise((resolve, reject) => {
+            const request = indexedDB.open("BackNavigationDatabase", 1);
+            request.onupgradeneeded = () => request.result.createObjectStore("store");
+            request.onsuccess = () => resolve(request.result);
+            request.onerror = () => reject(request.error);
+        });
+        async function transaction(value)
+        {
+            const connection = await database;
+            return new Promise((resolve, reject) => {
+                const transaction = connection.transaction("store", "readwrite");
+                const store = transaction.objectStore("store");
+                const request = value ? store.put(value, "key") : store.get("key");
+                transaction.oncomplete = () => resolve(request.result);
+                transaction.onabort = transaction.onerror = () => reject(transaction.error);
+            });
+        }
+        async function read()
+        {
+            await navigator.serviceWorker.register("/worker.js");
+            await navigator.serviceWorker.ready;
+            if (!navigator.serviceWorker.controller)
+                await new Promise(resolve => navigator.serviceWorker.addEventListener("controllerchange", resolve, { once: true }));
+            const value = await transaction();
+            post(value === undefined ? "empty" : value);
+        }
+        addEventListener("pageshow", () => read().catch(error => post(String(error))));
+        </script>
+    )HTML"_s;
+
+    TestWebKitAPI::HTTPServer server({
+        { "/"_s, { page } },
+        { "/worker.js"_s, { {{ "Content-Type"_s, "application/javascript"_s }}, "addEventListener('activate', event => event.waitUntil(clients.claim()));"_s } },
+        { "/other.html"_s, { "<p>Other site</p>"_s } },
+    });
+
+    RetainPtr processPoolConfiguration = adoptNS([[_WKProcessPoolConfiguration alloc] init]);
+    processPoolConfiguration.get().pageCacheEnabled = usePageCache == UsePageCache::Yes;
+    processPoolConfiguration.get().processSwapsOnNavigation = YES;
+
+    RetainPtr configuration = adoptNS([[WKWebViewConfiguration alloc] init]);
+    configuration.get().processPool = adoptNS([[WKProcessPool alloc] _initWithConfiguration:processPoolConfiguration.get()]).get();
+    configuration.get().websiteDataStore = [WKWebsiteDataStore nonPersistentDataStore];
+    RetainPtr handler = adoptNS([TestScriptMessageHandler new]);
+    [configuration.get().userContentController addScriptMessageHandler:handler.get() name:@"testHandler"];
+
+    RetainPtr navigationDelegate = adoptNS([TestNavigationDelegate new]);
+    RetainPtr webView = adoptNS([[WKWebView alloc] initWithFrame:CGRectMake(0, 0, 800, 600) configuration:configuration.get()]);
+    webView.get().navigationDelegate = navigationDelegate.get();
+    [webView loadRequest:server.request()];
+    EXPECT_WK_STREQ([handler waitForMessage].body, @"empty");
+
+    [webView evaluateJavaScript:@"transaction('TestValue').then(() => post('stored')).catch(error => post(String(error)))" completionHandler:nil];
+    EXPECT_WK_STREQ([handler waitForMessage].body, @"stored");
+    auto initialProcessIdentifier = [webView _webProcessIdentifier];
+
+    [webView loadRequest:server.requestWithLocalhost("/other.html"_s)];
+    [navigationDelegate waitForDidFinishNavigation];
+    EXPECT_NE(initialProcessIdentifier, [webView _webProcessIdentifier]);
+
+    [webView goBack];
+    EXPECT_WK_STREQ([handler waitForMessage].body, @"TestValue");
+}
+
+TEST(IndexedDB, TransactionAfterCrossSiteNavigationWithServiceWorker)
+{
+    testTransactionAfterCrossSiteNavigationWithServiceWorker(UsePageCache::Yes);
+}
+
+TEST(IndexedDB, TransactionAfterCrossSiteNavigationWithServiceWorkerWithoutPageCache)
+{
+    testTransactionAfterCrossSiteNavigationWithServiceWorker(UsePageCache::No);
 }

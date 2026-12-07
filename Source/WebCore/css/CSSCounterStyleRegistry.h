@@ -38,9 +38,10 @@ struct CounterStyle;
 }
 
 class StyleRuleCounterStyle;
-enum CSSValueID : uint16_t;
+enum class CSSValueID : uint16_t;
 
-using CounterStyleMap = HashMap<AtomString, Ref<CSSRegisteredCounterStyle>>;
+using NamedCounterStyleMap = HashMap<AtomString, Ref<CSSRegisteredCounterStyle>>;
+using SymbolsFunctionCounterStyleMap = Vector<std::pair<Style::SymbolsFunction, Ref<CSSRegisteredCounterStyle>>>;
 
 DECLARE_ALLOCATOR_WITH_HEAP_IDENTIFIER(CSSCounterStyleRegistry);
 class CSSCounterStyleRegistry {
@@ -51,6 +52,7 @@ public:
     static Ref<CSSRegisteredCounterStyle> decimalCounter();
 
     Ref<CSSRegisteredCounterStyle> resolvedCounterStyle(const Style::CounterStyle&);
+    Ref<CSSRegisteredCounterStyle> resolvedCounterStyle(const Style::SymbolsFunction&);
     void resolveReferencesIfNeeded();
 
     void addCounterStyle(const CSSCounterStyleDescriptors&);
@@ -61,21 +63,22 @@ public:
     bool hasAuthorCounterStyles() const { return !m_authorCounterStyles.isEmpty(); }
     void clearAuthorCounterStyles();
 
-    bool NODELETE operator==(const CSSCounterStyleRegistry&) const;
+    NODELETE bool operator==(const CSSCounterStyleRegistry&) const;
 
 private:
-    static CounterStyleMap& NODELETE userAgentCounterStyles();
+    NODELETE static NamedCounterStyleMap& userAgentCounterStyles();
 
     // If no map is passed on, user-agent counter styles map will be used
-    static void resolveFallbackReference(CSSRegisteredCounterStyle&, CounterStyleMap* = nullptr);
-    static void resolveExtendsReference(CSSRegisteredCounterStyle&, CounterStyleMap* = nullptr);
-    static void resolveExtendsReference(CSSRegisteredCounterStyle&, OrderedHashSet<CSSRegisteredCounterStyle*>&, CounterStyleMap* = nullptr);
+    static void resolveFallbackReference(CSSRegisteredCounterStyle&, NamedCounterStyleMap* = nullptr);
+    static void resolveExtendsReference(CSSRegisteredCounterStyle&, NamedCounterStyleMap* = nullptr);
+    static void resolveExtendsReference(CSSRegisteredCounterStyle&, OrderedHashSet<CSSRegisteredCounterStyle*>&, NamedCounterStyleMap* = nullptr);
 
-    static Ref<CSSRegisteredCounterStyle> counterStyle(const AtomString&, CounterStyleMap* = nullptr);
+    static Ref<CSSRegisteredCounterStyle> counterStyle(const AtomString&, NamedCounterStyleMap* = nullptr);
 
-    void NODELETE invalidate();
+    NODELETE void invalidate();
 
-    CounterStyleMap m_authorCounterStyles;
+    NamedCounterStyleMap m_authorCounterStyles;
+    SymbolsFunctionCounterStyleMap m_symbolsFunctionCounterStyles;
     bool m_hasUnresolvedReferences { true };
 };
 

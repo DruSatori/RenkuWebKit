@@ -35,28 +35,28 @@ namespace StringWrapperCFAllocator {
     DECLARE_ALLOCATOR_WITH_HEAP_IDENTIFIER_AND_EXPORT(StringWrapperCFAllocator, WTF_INTERNAL);
     DEFINE_ALLOCATOR_WITH_HEAP_IDENTIFIER(StringWrapperCFAllocator);
 
-    static RefPtr<StringImpl>& NODELETE currentString()
+    NODELETE static RefPtr<StringImpl>& currentString()
     {
         static NeverDestroyed<RefPtr<StringImpl>> currentString;
         return currentString;
     }
 
     struct StringImplWrapper {
-        RefPtr<StringImpl> m_stringImpl;
+        const RefPtr<StringImpl> m_stringImpl;
     };
 
-    static const void* NODELETE retain(const void* info)
+    NODELETE static const void* retain(const void* info)
     {
         return info;
     }
 
-    NO_RETURN_DUE_TO_ASSERT
-    static void NODELETE release(const void*)
+    NODELETE NO_RETURN_DUE_TO_ASSERT
+    static void release(const void*)
     {
         ASSERT_NOT_REACHED();
     }
 
-    static CFStringRef NODELETE copyDescription(const void*)
+    NODELETE static CFStringRef copyDescription(const void*)
     {
         return CFSTR("WTF::String-based allocator");
     }
@@ -91,7 +91,7 @@ namespace StringWrapperCFAllocator {
         }
     }
 
-    static CFIndex NODELETE preferredSize(CFIndex size, CFOptionFlags, void*)
+    NODELETE static CFIndex preferredSize(CFIndex size, CFOptionFlags, void*)
     {
         // FIXME: If FastMalloc provided a "good size" callback, we'd want to use it here.
         // Note that this optimization would help performance for strings created with the

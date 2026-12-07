@@ -47,11 +47,16 @@ class ImageBackingStore {
 public:
     static std::unique_ptr<ImageBackingStore> create(const IntSize& size, bool premultiplyAlpha = true)
     {
-        return std::unique_ptr<ImageBackingStore>(new ImageBackingStore(size, premultiplyAlpha));
+        auto backingStore = std::unique_ptr<ImageBackingStore>(new ImageBackingStore(size, premultiplyAlpha));
+        if (!backingStore->m_pixels)
+            return nullptr;
+        return backingStore;
     }
 
     static std::unique_ptr<ImageBackingStore> create(const ImageBackingStore& other)
     {
+        if (!other.m_pixels)
+            return nullptr;
         return std::unique_ptr<ImageBackingStore>(new ImageBackingStore(other));
     }
 
@@ -70,7 +75,7 @@ public:
 
         buffer.grow(bufferSize);
         m_pixels = FragmentedSharedBuffer::DataSegment::create(WTF::move(buffer));
-        m_pixelsSpan = spanReinterpretCast<uint32_t>(spanConstCast<uint8_t>(m_pixels->span()));
+        m_pixelsSpan = spanReinterpretCast<uint32_t>(spanConstCast<uint8_t>(protect(m_pixels)->span()));
         m_size = size;
         m_frameRect = IntRect(IntPoint(), m_size);
         clear();
@@ -162,15 +167,14 @@ public:
         if (!a)
             return;
 
-        auto pixel = asSRGBA(PackedColor::ARGB { destination }).resolved();
+        auto destinationColor = asSRGBA(PackedColor::ARGB { destination }).resolved();
 
-        if (a >= 255 || !pixel.alpha) {
+        if (a >= 255 || !destinationColor.alpha) {
             setPixel(destination, r, g, b, a);
             return;
         }
 
-        if (!m_premultiplyAlpha)
-            pixel = premultipliedFlooring(pixel).resolved();
+        auto pixel = (m_premultiplyAlpha ? Premultiplied { destinationColor } : premultipliedFlooring(destinationColor)).resolved();
 
         uint8_t d = 255 - a;
 
@@ -179,12 +183,9 @@ public:
         b = fastDivideBy255(b * a + pixel.blue * d);
         a += fastDivideBy255(d * pixel.alpha);
 
-        auto result = SRGBA<uint8_t> { r, g, b, a };
+        auto result = Premultiplied { SRGBA<uint8_t> { r, g, b, a }.resolved() };
 
-        if (!m_premultiplyAlpha)
-            result = unpremultiplied(result);
-
-        destination = PackedColor::ARGB { result }.value;
+        destination = m_premultiplyAlpha ? PackedColor::ARGB { result }.value : PackedColor::ARGB { unpremultiplied(result) }.value;
     }
 
     static bool isOverSize(const IntSize& size)
@@ -212,12 +213,13 @@ private:
 
     ImageBackingStore(const ImageBackingStore& other)
         : m_size(other.m_size)
+        , m_frameRect(other.m_frameRect)
         , m_premultiplyAlpha(other.m_premultiplyAlpha)
     {
         ASSERT(!m_size.isEmpty() && !isOverSize(m_size));
-        Vector<uint8_t> buffer(other.m_pixels->span());
+        Vector<uint8_t> buffer(protect(other.m_pixels)->span());
         m_pixels = FragmentedSharedBuffer::DataSegment::create(WTF::move(buffer));
-        m_pixelsSpan = spanReinterpretCast<uint32_t>(spanConstCast<uint8_t>(m_pixels->span()));
+        m_pixelsSpan = spanReinterpretCast<uint32_t>(spanConstCast<uint8_t>(protect(m_pixels)->span()));
     }
 
     bool inBounds(const IntPoint& point) const
@@ -238,7 +240,7 @@ private:
         auto result = SRGBA<uint8_t> { r, g, b, a };
 
         if (m_premultiplyAlpha && a < 255)
-            result = premultipliedFlooring(result);
+            return PackedColor::ARGB { premultipliedFlooring(result) }.value;
 
         return PackedColor::ARGB { result }.value;
     }

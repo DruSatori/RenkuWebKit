@@ -30,6 +30,7 @@
 
 #include "Logging.h"
 #include "RemoteGraphicsContextMessages.h"
+#include "RemoteResourceCache.h"
 #include "RemoteSnapshot.h"
 #include "RemoteSnapshotRecorderMessages.h"
 
@@ -40,12 +41,12 @@ using namespace WebCore;
 
 Ref<RemoteSnapshotRecorder> RemoteSnapshotRecorder::create(RemoteSnapshotRecorderIdentifier identifier, RemoteSnapshot& snapshot, RemoteRenderingBackend& renderingBackend)
 {
-    Ref instance = adoptRef(*new RemoteSnapshotRecorder(makeUniqueRef<DisplayList::RecorderImpl>(FloatSize { }), identifier, snapshot, renderingBackend));
+    Ref instance = adoptRef(*new RemoteSnapshotRecorder(DisplayList::RecorderImpl::create(FloatRect { }), identifier, snapshot, renderingBackend));
     instance->startListeningForIPC();
     return instance;
 }
 
-RemoteSnapshotRecorder::RemoteSnapshotRecorder(UniqueRef<DisplayList::RecorderImpl>&& recorder, RemoteSnapshotRecorderIdentifier identifier, RemoteSnapshot& snapshot, RemoteRenderingBackend& renderingBackend)
+RemoteSnapshotRecorder::RemoteSnapshotRecorder(Ref<DisplayList::RecorderImpl>&& recorder, RemoteSnapshotRecorderIdentifier identifier, RemoteSnapshot& snapshot, RemoteRenderingBackend& renderingBackend)
     : RemoteGraphicsContext(recorder, renderingBackend)
     , m_snapshot(snapshot)
     , m_recorder(WTF::move(recorder))
@@ -74,12 +75,32 @@ Ref<RemoteSnapshot> RemoteSnapshotRecorder::snapshot() const
 
 void RemoteSnapshotRecorder::drawSnapshotFrame(FrameIdentifier frameIdentifier)
 {
-    bool result = m_snapshot->addFrameReference(frameIdentifier);
-    MESSAGE_CHECK(result);
-    m_recorder->drawPlaceholder([snapshot = m_snapshot, frameIdentifier] (GraphicsContext& context) {
+    m_snapshot->addFrameReference(frameIdentifier);
+    m_recorder->drawPlaceholder([weakSnapshot = ThreadSafeWeakPtr { m_snapshot.get() }, frameIdentifier](GraphicsContext& context) {
+        RefPtr snapshot = weakSnapshot;
+        if (!snapshot)
+            return;
         bool result = snapshot->applyFrame(frameIdentifier, context);
         ASSERT_UNUSED(result, result); // Programming error, consistency checked with isComplete().
     });
+}
+
+void RemoteSnapshotRecorder::drawPDFPage(RenderingResourceIdentifier documentIdentifier, RefPtr<SharedBuffer>&& data, unsigned pageIndex, const FloatRect& pageRect, std::optional<RenderingResourceIdentifier> fallbackImageIdentifier)
+{
+    if (data) {
+        bool isNewDocument = m_pdfDocuments.add(documentIdentifier, SharedPDFDocument::create(data.releaseNonNull())).isNewEntry;
+        MESSAGE_CHECK(isNewDocument);
+    }
+    RefPtr document = m_pdfDocuments.get(documentIdentifier);
+    MESSAGE_CHECK(document);
+
+    std::optional<DisplayList::SourceNativeImage> fallbackImage;
+    if (fallbackImageIdentifier) {
+        RefPtr image = resourceCache().cachedNativeImage(*fallbackImageIdentifier);
+        MESSAGE_CHECK(image);
+        fallbackImage = DisplayList::SourceNativeImage { Ref<const NativeImage> { image.releaseNonNull() } };
+    }
+    m_recorder->drawPDFPage(document.releaseNonNull(), pageIndex, pageRect, WTF::move(fallbackImage));
 }
 
 }

@@ -30,7 +30,7 @@
 #include <wtf/PrintStream.h>
 #include <wtf/StdLibExtras.h>
 
-namespace JSC { namespace DFG {
+namespace JSC::DFG {
 
 // Entries in the NodeType enum (below) are composed of an id, a result type (possibly none)
 // and some additional informative flags (must generate, is constant, etc).
@@ -52,11 +52,10 @@ namespace JSC { namespace DFG {
 #define NodeMayOverflowInt32InDFG        0x00100
 #define NodeMayNegZeroInBaseline         0x00200
 #define NodeMayNegZeroInDFG              0x00400
-#define NodeMayHaveBigInt32Result        0x00800
 #define NodeMayHaveHeapBigIntResult      0x01000
 #define NodeMayHaveNonNumericResult      0x02000
-#define NodeBehaviorMask                 (NodeMayHaveDoubleResult | NodeMayOverflowInt52 | NodeMayOverflowInt32InBaseline | NodeMayOverflowInt32InDFG | NodeMayNegZeroInBaseline | NodeMayNegZeroInDFG | NodeMayHaveBigInt32Result | NodeMayHaveHeapBigIntResult | NodeMayHaveNonNumericResult)
-#define NodeMayHaveNonIntResult          (NodeMayHaveDoubleResult | NodeMayHaveNonNumericResult | NodeMayHaveBigInt32Result | NodeMayHaveHeapBigIntResult)
+#define NodeBehaviorMask                 (NodeMayHaveDoubleResult | NodeMayOverflowInt52 | NodeMayOverflowInt32InBaseline | NodeMayOverflowInt32InDFG | NodeMayNegZeroInBaseline | NodeMayNegZeroInDFG | NodeMayHaveHeapBigIntResult | NodeMayHaveNonNumericResult)
+#define NodeMayHaveNonIntResult          (NodeMayHaveDoubleResult | NodeMayHaveNonNumericResult | NodeMayHaveHeapBigIntResult)
 
 #define NodeBytecodeUseBottom            0x00000
 #define NodeBytecodeUsesAsNumber         0x04000 // The result of this computation may be used in a context that observes fractional, or bigger-than-int32, results.
@@ -165,19 +164,6 @@ static inline bool nodeCanSpeculateInt52(NodeFlags flags, RareCaseProfilingSourc
     return true;
 }
 
-static inline bool nodeMayHaveHeapBigInt(NodeFlags flags, RareCaseProfilingSource)
-{
-    return !!(flags & NodeMayHaveHeapBigIntResult);
-}
-
-static inline bool nodeCanSpeculateBigInt32(NodeFlags flags, RareCaseProfilingSource source)
-{
-    // We always attempt to produce BigInt32 as much as possible. If we see HeapBigInt, we observed overflow.
-    // FIXME: Extend this information by tiered profiling (from Baseline, DFG etc.).
-    // https://bugs.webkit.org/show_bug.cgi?id=211039
-    return !nodeMayHaveHeapBigInt(flags, source);
-}
-
 // FIXME: Get rid of this.
 // https://bugs.webkit.org/show_bug.cgi?id=131689
 static inline NodeFlags canonicalResultRepresentation(NodeFlags flags)
@@ -195,6 +181,6 @@ static inline NodeFlags canonicalResultRepresentation(NodeFlags flags)
 void dumpNodeFlags(PrintStream&, NodeFlags);
 MAKE_PRINT_ADAPTOR(NodeFlagsDump, NodeFlags, dumpNodeFlags);
 
-} } // namespace JSC::DFG
+} // namespace JSC::DFG
 
 #endif // ENABLE(DFG_JIT)

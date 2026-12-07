@@ -207,7 +207,7 @@ void WebPopupMenuProxyWin::showPopupMenu(const IntRect& rect, TextDirection, dou
     HWND hostWindow = m_webView->window();
 
     if (!m_scrollbar && visibleItems() < m_items.size()) {
-        m_scrollbar = Scrollbar::createNativeScrollbar(*this, ScrollbarOrientation::Vertical, ScrollbarWidth::Thin);
+        lazyInitialize(m_scrollbar, Scrollbar::createNativeScrollbar(*this, ScrollbarOrientation::Vertical, ScrollbarWidth::Thin));
         m_scrollbar->styleChanged();
     }
 
@@ -420,7 +420,7 @@ void WebPopupMenuProxyWin::calculatePositionAndSize(const IntRect& rect)
     // Adjust Width
     // Check that we need room for a scrollbar
     if (popupRect.height() < naturalHeight)
-        popupWidth += ScrollbarTheme::theme().scrollbarThickness(ScrollbarWidth::Thin);
+        popupWidth += ScrollbarTheme::theme().scrollbarThickness(ScrollbarTheme::theme().scrollbarStyle(), ScrollbarWidth::Thin);
     popupWidth *= intrinsicDeviceScaleFactor;
     int clientInsetLeftInDevicePixel = m_data.m_clientInsetLeft * intrinsicDeviceScaleFactor;
     int clientInsetRightInDevicePixel = m_data.m_clientInsetRight * intrinsicDeviceScaleFactor;

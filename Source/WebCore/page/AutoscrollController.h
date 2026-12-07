@@ -74,9 +74,9 @@ public:
     }
 
     AutoscrollController();
-    RenderBox* NODELETE autoscrollRenderer() const;
-    bool NODELETE autoscrollInProgress() const;
-    bool NODELETE panScrollInProgress() const;
+    NODELETE RenderBox* autoscrollRenderer() const;
+    NODELETE bool autoscrollInProgress() const;
+    NODELETE bool panScrollInProgress() const;
     bool startAutoscrollForSelection(RenderObject*);
     void stopAutoscrollTimer(bool rendererIsBeingDestroyed = false);
     void updateAutoscrollRenderer();

@@ -37,15 +37,15 @@ public:
 
     virtual ~CSSNamespaceRule();
 
-    AtomString NODELETE namespaceURI() const;
-    AtomString NODELETE prefix() const;
+    NODELETE AtomString namespaceURI() const;
+    NODELETE AtomString prefix() const;
 
 private:
     CSSNamespaceRule(StyleRuleNamespace&, CSSStyleSheet*);
 
     StyleRuleType styleRuleType() const final { return StyleRuleType::Namespace; }
     String cssText() const final;
-    void NODELETE reattach(StyleRuleBase&) final;
+    NODELETE void reattach(StyleRuleBase&) final;
 
     const Ref<StyleRuleNamespace> m_namespaceRule;
 };

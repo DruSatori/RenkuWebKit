@@ -80,7 +80,7 @@ void RemoteInspector::sendWebInspectorEvent(const String& event)
     if (!m_clientConnection)
         return;
 
-    send(m_clientConnection.value(), byteCast<uint8_t>(event.utf8().span()));
+    send(m_clientConnection.value(), utf8Bytes(event));
 }
 
 void RemoteInspector::start()
@@ -231,6 +231,9 @@ void RemoteInspector::setup(TargetID targetIdentifier)
     RemoteControllableTarget* target;
     {
         Locker locker { m_mutex };
+        if (m_targetConnectionMap.contains(targetIdentifier))
+            return;
+
         target = m_targetMap.get(targetIdentifier);
         if (!target)
             return;
@@ -360,6 +363,9 @@ void RemoteInspector::startAutomationSession(const Event& event)
         return;
 
     auto parsedMessageObject = parsedMessageValue->asObject();
+    if (!parsedMessageObject)
+        return;
+
     auto sessionID = parsedMessageObject->getString("sessionID"_s);
     if (!sessionID)
         return;

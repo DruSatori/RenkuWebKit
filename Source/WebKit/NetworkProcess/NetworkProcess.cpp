@@ -55,6 +55,7 @@
 #include "NetworkSession.h"
 #include "NetworkSessionCreationParameters.h"
 #include "NetworkStorageManager.h"
+#include "NetworkStorageSession.h"
 #include "PreconnectTask.h"
 #include "PrivateClickMeasurementPersistentStore.h"
 #include "ProcessAssertion.h"
@@ -86,8 +87,8 @@
 #include <WebCore/LogInitialization.h>
 #include <WebCore/MIMETypeRegistry.h>
 #include <WebCore/NetworkStateNotifier.h>
-#include <WebCore/NetworkStorageSession.h>
 #include <WebCore/NotificationData.h>
+#include <WebCore/NotificationResources.h>
 #include <WebCore/RegistrableDomain.h>
 #include <WebCore/ResourceRequest.h>
 #include <WebCore/SQLiteDatabase.h>
@@ -95,8 +96,10 @@
 #include <WebCore/SecurityOrigin.h>
 #include <WebCore/SecurityOriginData.h>
 #include <WebCore/SecurityPolicy.h>
+#include <WebCore/StorageAccessQuirks.h>
 #include <WebCore/UserContentURLPattern.h>
 #include <algorithm>
+#include <wtf/Borrow.h>
 #include <wtf/CallbackAggregator.h>
 #include <wtf/CryptographicallyRandomNumber.h>
 #include <wtf/NeverDestroyed.h>
@@ -111,6 +114,7 @@
 #include <wtf/WTFProcess.h>
 #include <wtf/text/AtomString.h>
 #include <wtf/text/MakeString.h>
+#include <wtf/text/TextStream.h>
 
 #if ENABLE(SEC_ITEM_SHIM)
 #include "SecItemShim.h"
@@ -143,7 +147,6 @@
 #include <WebCore/ParentalControlsURLFilter.h>
 #endif
 
-
 #if HAVE(BROWSERENGINEKIT_WEBCONTENTFILTER)
 #include "WebParentalControlsURLFilter.h"
 #endif
@@ -172,7 +175,7 @@ static void callExitSoon(IPC::Connection*)
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(NetworkProcess);
 
-NetworkProcess& NetworkProcess::singleton()
+SUPPRESS_NODELETE NetworkProcess& NetworkProcess::singleton()
 {
     static NeverDestroyed<Ref<NetworkProcess>> networkProcess = adoptRef(*new NetworkProcess);
     return networkProcess.get().get();
@@ -200,9 +203,6 @@ NetworkProcess::NetworkProcess()
 #if ENABLE(LEGACY_CUSTOM_PROTOCOL_MANAGER)
     addSupplementWithoutRefCountedCheck<LegacyCustomProtocolManager>();
 #endif
-#if PLATFORM(COCOA) && ENABLE(LEGACY_CUSTOM_PROTOCOL_MANAGER)
-    LegacyCustomProtocolManager::networkProcessCreated(*this);
-#endif
 
     NetworkStateNotifier::singleton().addListener([weakThis = WeakPtr { *this }](bool isOnLine) {
         if (!weakThis)
@@ -214,12 +214,143 @@ NetworkProcess::NetworkProcess()
 
 NetworkProcess::~NetworkProcess() = default;
 
-AuthenticationManager& NetworkProcess::authenticationManager()
+// https://fetch.spec.whatwg.org/#get-the-available-deferred-fetch-quota
+static constexpr uint64_t maximumDeferredFetchQuota = 640 * 1024;
+static constexpr uint64_t deferredFetchQuotaReservedForMinimal = 128 * 1024;
+static constexpr uint64_t normalDeferredFetchQuotaPool = maximumDeferredFetchQuota - deferredFetchQuotaReservedForMinimal;
+static constexpr uint64_t normalDeferredFetchReservation = 64 * 1024;
+static constexpr uint64_t minimalDeferredFetchReservation = 8 * 1024;
+static constexpr uint64_t perRequestOriginDeferredFetchQuota = 64 * 1024;
+
+std::pair<std::optional<WebCore::DeferredFetchIdentifier>, uint64_t> NetworkProcess::reserveDeferredFetchQuota(WebPageProxyIdentifier pageIdentifier, FrameIdentifier controlFrameIdentifier, const SecurityOriginData& reportingOrigin, uint64_t maximumQuota, bool isTopLevelControlFrame, uint64_t requestedBytes)
+{
+    if (!maximumQuota)
+        return { std::nullopt, 0 };
+
+    auto& page = m_deferredFetchQuotas.ensure(pageIdentifier, [] {
+        return DeferredFetchPageQuota { };
+    }).iterator->value;
+
+    // FIXME: The spec reserves a container's quota when the container navigates, and frees
+    // it on a same-origin or away navigation. We reserve on the first fetchLater() call from
+    // a control frame instead, so a container that never calls fetchLater() does not consume
+    // its parent's quota.
+    auto controlFrameIterator = page.controlFrames.find(controlFrameIdentifier);
+    if (controlFrameIterator == page.controlFrames.end()) {
+        // The control frame has no reservation yet, so take one from the pool its policy
+        // entitles it to. A container that cannot be given its full reservation gets
+        // nothing, which is also what caps the minimal pool at sixteen containers.
+        DeferredFetchControlFrameQuota reservation;
+        reservation.isTopLevel = isTopLevelControlFrame;
+        if (isTopLevelControlFrame) {
+            reservation.reservedBytes = std::min(maximumQuota, normalDeferredFetchQuotaPool);
+            if (maximumQuota > normalDeferredFetchQuotaPool) {
+                // deferred-fetch-minimal is disallowed, so nothing needs setting aside for
+                // containers and the whole 640 KiB is available here.
+                reservation.reservedBytes = std::min(maximumQuota, maximumDeferredFetchQuota - page.minimalPoolBytesReserved);
+            }
+        } else if (maximumQuota >= normalDeferredFetchReservation) {
+            if (page.normalPoolBytesReserved + normalDeferredFetchReservation > normalDeferredFetchQuotaPool)
+                return { std::nullopt, 0 };
+            reservation.reservedBytes = normalDeferredFetchReservation;
+            page.normalPoolBytesReserved += normalDeferredFetchReservation;
+        } else {
+            if (page.minimalPoolBytesReserved + minimalDeferredFetchReservation > deferredFetchQuotaReservedForMinimal)
+                return { std::nullopt, 0 };
+            reservation.reservedBytes = minimalDeferredFetchReservation;
+            reservation.isMinimal = true;
+            page.minimalPoolBytesReserved += minimalDeferredFetchReservation;
+        }
+        controlFrameIterator = page.controlFrames.add(controlFrameIdentifier, WTF::move(reservation)).iterator;
+    }
+
+    auto& controlFrame = controlFrameIterator->value;
+    // The top-level control frame draws from whatever the containers have not reserved.
+    auto reservedBytes = controlFrame.reservedBytes;
+    if (isTopLevelControlFrame) {
+        reservedBytes = reservedBytes > page.normalPoolBytesReserved ? reservedBytes - page.normalPoolBytesReserved : 0;
+        reservedBytes = std::min(reservedBytes, maximumQuota);
+    }
+
+    auto originBytesUsed = controlFrame.bytesUsedByOrigin.get(reportingOrigin);
+    auto availableForOrigin = originBytesUsed >= perRequestOriginDeferredFetchQuota ? 0 : perRequestOriginDeferredFetchQuota - originBytesUsed;
+    auto availableInReservation = controlFrame.totalBytesUsed >= reservedBytes ? 0 : reservedBytes - controlFrame.totalBytesUsed;
+    auto availableBytes = std::min(availableForOrigin, availableInReservation);
+    if (requestedBytes > availableBytes) {
+        releaseDeferredFetchControlFrameIfUnused(pageIdentifier, controlFrameIdentifier);
+        return { std::nullopt, availableBytes };
+    }
+
+    auto identifier = WebCore::DeferredFetchIdentifier::generate();
+    controlFrame.bytesUsedByOrigin.add(reportingOrigin, 0).iterator->value += requestedBytes;
+    controlFrame.totalBytesUsed += requestedBytes;
+    m_deferredFetchQuotaReservations.add(identifier, DeferredFetchQuotaReservation { pageIdentifier, controlFrameIdentifier, reportingOrigin, requestedBytes });
+    return { identifier, availableBytes };
+}
+
+void NetworkProcess::releaseDeferredFetchControlFrameIfUnused(WebPageProxyIdentifier pageIdentifier, FrameIdentifier controlFrameIdentifier)
+{
+    auto pageIterator = m_deferredFetchQuotas.find(pageIdentifier);
+    if (pageIterator == m_deferredFetchQuotas.end())
+        return;
+
+    auto& page = pageIterator->value;
+    auto controlFrameIterator = page.controlFrames.find(controlFrameIdentifier);
+    if (controlFrameIterator == page.controlFrames.end() || controlFrameIterator->value.totalBytesUsed)
+        return;
+
+    // Only a container took its reservation from one of the pools. The top-level control
+    // frame draws from what the containers have left, so it has nothing to give back.
+    auto& controlFrame = controlFrameIterator->value;
+    if (controlFrame.isMinimal) {
+        RELEASE_ASSERT(page.minimalPoolBytesReserved >= controlFrame.reservedBytes);
+        page.minimalPoolBytesReserved -= controlFrame.reservedBytes;
+    } else if (!controlFrame.isTopLevel) {
+        RELEASE_ASSERT(page.normalPoolBytesReserved >= controlFrame.reservedBytes);
+        page.normalPoolBytesReserved -= controlFrame.reservedBytes;
+    }
+    page.controlFrames.remove(controlFrameIterator);
+
+    if (page.controlFrames.isEmpty())
+        m_deferredFetchQuotas.remove(pageIterator);
+}
+
+void NetworkProcess::releaseDeferredFetchQuota(WebCore::DeferredFetchIdentifier identifier)
+{
+    auto reservationIterator = m_deferredFetchQuotaReservations.find(identifier);
+    if (reservationIterator == m_deferredFetchQuotaReservations.end())
+        return;
+    auto reservation = WTF::move(reservationIterator->value);
+    m_deferredFetchQuotaReservations.remove(reservationIterator);
+
+    auto pageIterator = m_deferredFetchQuotas.find(reservation.pageIdentifier);
+    if (pageIterator == m_deferredFetchQuotas.end())
+        return;
+
+    auto controlFrameIterator = pageIterator->value.controlFrames.find(reservation.controlFrameIdentifier);
+    if (controlFrameIterator == pageIterator->value.controlFrames.end())
+        return;
+
+    auto& controlFrame = controlFrameIterator->value;
+    auto originIterator = controlFrame.bytesUsedByOrigin.find(reservation.reportingOrigin);
+    if (originIterator != controlFrame.bytesUsedByOrigin.end()) {
+        RELEASE_ASSERT(originIterator->value >= reservation.bytes);
+        originIterator->value -= reservation.bytes;
+        if (!originIterator->value)
+            controlFrame.bytesUsedByOrigin.remove(originIterator);
+    }
+    RELEASE_ASSERT(controlFrame.totalBytesUsed >= reservation.bytes);
+    controlFrame.totalBytesUsed -= reservation.bytes;
+
+    releaseDeferredFetchControlFrameIfUnused(reservation.pageIdentifier, reservation.controlFrameIdentifier);
+}
+
+AuthenticationManager& NetworkProcess::authenticationManager() LIFETIME_BOUND
 {
     return *supplement<AuthenticationManager>();
 }
 
-DownloadManager& NetworkProcess::downloadManager()
+DownloadManager& NetworkProcess::downloadManager() LIFETIME_BOUND
 {
     return m_downloadManager;
 }
@@ -230,8 +361,12 @@ void NetworkProcess::removeNetworkConnectionToWebProcess(NetworkConnectionToWebP
     ASSERT(m_webProcessConnections.contains(connection.webProcessIdentifier()));
     m_webProcessConnections.remove(connection.webProcessIdentifier());
     m_allowedFirstPartiesForCookies.remove(connection.webProcessIdentifier());
+    m_allowedWebPageProxyIdentifiers.remove(connection.webProcessIdentifier());
+    m_authorizedDownloads.removeIf([webProcessIdentifier = connection.webProcessIdentifier()] (auto& entry) {
+        return entry.value == webProcessIdentifier;
+    });
     auto completionHandlers = m_webProcessConnectionCloseHandlers.take(connection.webProcessIdentifier());
-    for (auto& completionHandler : completionHandlers)
+    for (auto& completionHandler : borrow(completionHandlers))
         completionHandler();
 }
 
@@ -317,14 +452,14 @@ void NetworkProcess::initializeNetworkProcess(NetworkProcessCreationParameters&&
     CompletionHandlerCallingScope callCompletionHandler(WTF::move(completionHandler));
 
     applyProcessCreationParameters(WTF::move(parameters.auxiliaryProcessParameters));
-    m_securityFlags.replaceWith(parameters.securityFlags);
+    SecurityFlags::Storage::update(WTF::move(parameters.securityFlags));
 #if HAVE(SEC_KEY_PROXY)
     WTF::setProcessPrivileges({ ProcessPrivilege::CanAccessRawCookies });
 #else
     WTF::setProcessPrivileges({ ProcessPrivilege::CanAccessRawCookies, ProcessPrivilege::CanAccessCredentials });
 #endif
     WebCore::SQLiteDatabase::useFastMalloc();
-    WebCore::NetworkStorageSession::permitProcessToUseCookieAPI(true);
+    NetworkStorageSession::permitProcessToUseCookieAPI(true);
     platformInitializeNetworkProcess(parameters);
 
     WTF::Thread::setCurrentThreadIsUserInitiated();
@@ -354,21 +489,21 @@ void NetworkProcess::initializeNetworkProcess(NetworkProcessCreationParameters&&
     for (auto& supplement : m_supplements.values())
         supplement->initialize(parameters);
 
-    for (auto& scheme : parameters.urlSchemesRegisteredAsSecure)
+    for (auto& scheme : borrow(parameters.urlSchemesRegisteredAsSecure))
         registerURLSchemeAsSecure(scheme);
 
-    for (auto& scheme : parameters.urlSchemesRegisteredAsBypassingContentSecurityPolicy)
+    for (auto& scheme : borrow(parameters.urlSchemesRegisteredAsBypassingContentSecurityPolicy))
         registerURLSchemeAsBypassingContentSecurityPolicy(scheme);
 
-    for (auto& scheme : parameters.urlSchemesRegisteredAsLocal)
+    for (auto& scheme : borrow(parameters.urlSchemesRegisteredAsLocal))
         registerURLSchemeAsLocal(scheme);
 
 #if ENABLE(ALL_LEGACY_REGISTERED_SPECIAL_URL_SCHEMES)
-    for (auto& scheme : parameters.urlSchemesRegisteredAsNoAccess)
+    for (auto& scheme : borrow(parameters.urlSchemesRegisteredAsNoAccess))
         registerURLSchemeAsNoAccess(scheme);
 #endif
     
-    for (auto&& websiteDataStoreParameters : WTF::move(parameters.websiteDataStoreParameters))
+    for (auto&& websiteDataStoreParameters : borrow(parameters.websiteDataStoreParameters))
         addWebsiteDataStore(WTF::move(websiteDataStoreParameters));
 
     m_localhostAliasesForTesting = WTF::move(parameters.localhostAliasesForTesting);
@@ -406,15 +541,17 @@ void NetworkProcess::createNetworkConnectionToWebProcess(ProcessIdentifier ident
         return;
     }
 
-    auto& [currentLoadedWebArchive, currentDomains] = m_allowedFirstPartiesForCookies.ensure(identifier, [&] {
-        return std::make_pair(parameters.loadedWebArchive, HashSet<RegistrableDomain> { });
+    auto& allowedFirstParties = m_allowedFirstPartiesForCookies.ensure(identifier, [&] {
+        return AllowedFirstParties { parameters.loadedWebArchive, { }, { } };
     }).iterator->value;
     if (parameters.loadedWebArchive == LoadedWebArchive::Yes)
-        currentLoadedWebArchive = LoadedWebArchive::Yes;
-    for (auto& domain : parameters.allowedFirstPartiesForCookies)
-        currentDomains.add(domain);
+        allowedFirstParties.loadedWebArchive = LoadedWebArchive::Yes;
+    for (auto& site : parameters.allowedFirstPartiesForCookies) {
+        allowedFirstParties.domains.add(site.domain());
+        allowedFirstParties.sites.add(site);
+    }
 
-    auto newConnection = NetworkConnectionToWebProcess::create(*this, identifier, sessionID, WTF::move(parameters), WTF::move(connectionIdentifiers->server));
+    auto newConnection = NetworkConnectionToWebProcess::create(identifier, sessionID, WTF::move(parameters), WTF::move(connectionIdentifiers->server));
     Ref connection = newConnection;
 
     ASSERT(!m_webProcessConnections.contains(identifier));
@@ -440,6 +577,9 @@ void NetworkProcess::createNetworkConnectionToWebProcess(ProcessIdentifier ident
 
     m_pagesWithRelaxedThirdPartyCookieBlocking.addAll(parameters.pagesWithRelaxedThirdPartyCookieBlocking);
 
+    for (auto pageID : borrow(parameters.allowedWebPageProxyIdentifiers))
+        addAllowedWebPageProxyIdentifier(identifier, pageID, [] { });
+
     // Apply CORS-disabling patterns supplied by the UIProcess at connection-creation time. This covers the case
     // where _corsDisablingPatterns was set on a WebPageProxy before the NetworkProcess was launched, so no
     // SetCORSDisablingPatternsForPage IPC could reach this process.
@@ -450,10 +590,10 @@ void NetworkProcess::createNetworkConnectionToWebProcess(ProcessIdentifier ident
         std::optional<HashSet<WebCore::RegistrableDomain>> allowedSites = HashSet<WebCore::RegistrableDomain> { };
         auto iter = m_allowedFirstPartiesForCookies.find(identifier);
         if (iter != m_allowedFirstPartiesForCookies.end()) {
-            if (iter->value.first == LoadedWebArchive::Yes)
+            if (iter->value.loadedWebArchive == LoadedWebArchive::Yes)
                 allowedSites = std::nullopt; // All sites.
             else
-                allowedSites = iter->value.second;
+                allowedSites = iter->value.domains;
         }
         session->storageManager().startReceivingMessageFromConnection(connection->connection(), WTF::move(allowedSites), connection->sharedPreferencesForWebProcessValue());
     }
@@ -466,9 +606,9 @@ void NetworkProcess::sharedPreferencesForWebProcessDidChange(WebCore::ProcessIde
     completionHandler();
 }
 
-void NetworkProcess::securityFlagsDidChange(SecurityFlags&& securityFlags)
+void NetworkProcess::securityFlagsDidChange(SecurityFlags::Storage&& securityFlags)
 {
-    m_securityFlags.replaceWith(securityFlags);
+    SecurityFlags::Storage::update(WTF::move(securityFlags));
 }
 
 void NetworkProcess::isSecurityFlagEnabledForTesting(const String& flagName, CompletionHandler<void(std::optional<bool>)>&& completionHandler)
@@ -476,14 +616,31 @@ void NetworkProcess::isSecurityFlagEnabledForTesting(const String& flagName, Com
     completionHandler(securityFlags().isFlagEnabledNamedForTesting(flagName));
 }
 
-void NetworkProcess::addAllowedFirstPartyForCookies(WebCore::ProcessIdentifier processIdentifier, WebCore::RegistrableDomain&& firstPartyForCookies, LoadedWebArchive loadedWebArchive, CompletionHandler<void()>&& completionHandler)
+void NetworkProcess::addAllowedFirstPartyForCookies(WebCore::ProcessIdentifier processIdentifier, WebCore::Site&& firstPartyForCookies, LoadedWebArchive loadedWebArchive, CompletionHandler<void()>&& completionHandler)
 {
-    if (!HashSet<WebCore::RegistrableDomain>::isValidValue(firstPartyForCookies))
+    // Record every site that has a real scheme. Site::isEmpty() is not the test to use here: it reports the
+    // registrable domain, which RegistrableDomain sets to "nullOrigin" for any empty host, so it is true for a
+    // file: or custom-scheme first party as well as for an opaque one. Site::protocol() is empty only for the
+    // invalidProtocol sentinel an opaque origin collapses to, which is the one case worth dropping.
+    if (!firstPartyForCookies.protocol().isEmpty()) {
+        m_allowedFirstPartiesForCookies.ensure(processIdentifier, [] {
+            return AllowedFirstParties { };
+        }).iterator->value.sites.add(firstPartyForCookies);
+    }
+
+    addAllowedFirstPartyDomainForCookies(processIdentifier, WebCore::RegistrableDomain { firstPartyForCookies.domain() }, loadedWebArchive, WTF::move(completionHandler));
+}
+
+void NetworkProcess::addAllowedFirstPartyDomainForCookies(WebCore::ProcessIdentifier processIdentifier, WebCore::RegistrableDomain&& firstPartyForCookies, LoadedWebArchive loadedWebArchive, CompletionHandler<void()>&& completionHandler)
+{
+    if (firstPartyForCookies.string().isNull())
         return completionHandler();
 
-    auto& [currentLoadedWebArchive, currentDomains] = m_allowedFirstPartiesForCookies.ensure(processIdentifier, [] {
-        return std::make_pair(LoadedWebArchive::No, HashSet<RegistrableDomain> { });
+    auto& allowedFirstParties = m_allowedFirstPartiesForCookies.ensure(processIdentifier, [] {
+        return AllowedFirstParties { };
     }).iterator->value;
+    auto& currentLoadedWebArchive = allowedFirstParties.loadedWebArchive;
+    auto& currentDomains = allowedFirstParties.domains;
 
     auto updateConnectionAllowedSitesForStorage = [&](auto& allowedSites) {
         auto iter = m_webProcessConnections.find(processIdentifier);
@@ -504,47 +661,99 @@ void NetworkProcess::addAllowedFirstPartyForCookies(WebCore::ProcessIdentifier p
     completionHandler();
 }
 
-auto NetworkProcess::allowsFirstPartyForCookies(WebCore::ProcessIdentifier processIdentifier, const URL& firstParty) -> AllowCookieAccess
+bool NetworkProcess::allowsFirstPartyForCookies(WebCore::ProcessIdentifier processIdentifier, const URL& firstParty)
 {
-    auto allowCookieAccess = allowsFirstPartyForCookies(processIdentifier, RegistrableDomain { firstParty });
-    if (allowCookieAccess == NetworkProcess::AllowCookieAccess::Terminate) {
-        // FIXME: This should probably not be necessary. If about:blank is the first party for cookies,
-        // we should set it to be the inherited origin then remove this exception.
-        if (firstParty.isAboutBlank())
-            return AllowCookieAccess::Disallow;
-
-        if (firstParty.isNull())
-            return AllowCookieAccess::Disallow; // FIXME: This shouldn't be allowed.
-    }
-
-    return allowCookieAccess;
+    return allowsFirstPartyForCookies(processIdentifier, RegistrableDomain { firstParty });
 }
 
-auto NetworkProcess::allowsFirstPartyForCookies(WebCore::ProcessIdentifier processIdentifier, const RegistrableDomain& firstPartyDomain) -> AllowCookieAccess
+// This returns false only if the web process is not permitted to use the domain, which is a security violation.
+// An empty domain (such as about:blank) is permitted, but cookie use with it is disallowed.
+bool NetworkProcess::allowsFirstPartyForCookies(WebCore::ProcessIdentifier processIdentifier, const RegistrableDomain& firstPartyDomain)
 {
-    // FIXME: This shouldn't be needed but it is hit sometimes at least with PDFs.
-    auto terminateOrDisallow = firstPartyDomain.isEmpty() ? AllowCookieAccess::Disallow : AllowCookieAccess::Terminate;
-    if (!decltype(m_allowedFirstPartiesForCookies)::isValidKey(processIdentifier)) {
-        ASSERT_NOT_REACHED();
-        return terminateOrDisallow;
-    }
+    if (firstPartyDomain.isEmpty())
+        return true;
 
     auto iterator = m_allowedFirstPartiesForCookies.find(processIdentifier);
     if (iterator == m_allowedFirstPartiesForCookies.end()) {
         ASSERT_NOT_REACHED();
-        return terminateOrDisallow;
+        return false;
     }
 
-    if (iterator->value.first == LoadedWebArchive::Yes)
-        return AllowCookieAccess::Allow;
+    if (iterator->value.loadedWebArchive == LoadedWebArchive::Yes)
+        return true;
 
-    auto& set = iterator->value.second;
-    if (!std::remove_reference_t<decltype(set)>::isValidValue(firstPartyDomain)) {
-        ASSERT_NOT_REACHED();
-        return terminateOrDisallow;
-    }
+    auto& set = iterator->value.domains;
+    return set.contains(firstPartyDomain);
+}
 
-    return set.contains(firstPartyDomain) ? AllowCookieAccess::Allow : terminateOrDisallow;
+bool NetworkProcess::hostsDomain(WebCore::ProcessIdentifier processIdentifier, const RegistrableDomain& domain) const
+{
+    RefPtr connection = webProcessConnection(processIdentifier);
+    return connection && connection->hostsDomain(domain);
+}
+
+// Dropped when the connection does not exist yet: NetworkProcessConnectionParameters carries the current value.
+void NetworkProcess::setHostedDomains(WebCore::ProcessIdentifier processIdentifier, std::optional<HashSet<WebCore::RegistrableDomain>>&& domains)
+{
+    if (RefPtr connection = webProcessConnection(processIdentifier))
+        connection->setHostedDomains(WTF::move(domains));
+}
+
+bool NetworkProcess::allowsFirstPartySite(WebCore::ProcessIdentifier processIdentifier, const WebCore::Site& site) const
+{
+    auto iterator = m_allowedFirstPartiesForCookies.find(processIdentifier);
+    if (iterator == m_allowedFirstPartiesForCookies.end())
+        return false;
+
+    if (iterator->value.loadedWebArchive == LoadedWebArchive::Yes)
+        return true;
+
+    auto& sites = iterator->value.sites;
+    if (sites.contains(site))
+        return true;
+
+    // The web content process may upgrade an http navigation to https (HTTPS-by-default, content
+    // blocker make-https) after the UI process recorded the http site of the navigation request.
+    return site.protocol() == "https"_s && sites.contains(WebCore::Site { String { "http"_s }, WebCore::RegistrableDomain { site.domain() } });
+}
+
+void NetworkProcess::addAllowedWebPageProxyIdentifier(WebCore::ProcessIdentifier processIdentifier, WebPageProxyIdentifier pageID, CompletionHandler<void()>&& completionHandler)
+{
+    m_allowedWebPageProxyIdentifiers.ensure(processIdentifier, [] {
+        return HashSet<WebPageProxyIdentifier> { };
+    }).iterator->value.add(pageID);
+    completionHandler();
+}
+
+bool NetworkProcess::allowsWebPageProxyIdentifier(WebCore::ProcessIdentifier processIdentifier, std::optional<WebPageProxyIdentifier> pageID) const
+{
+    // A null identifier carries no page context (several endpoints accept std::optional<WebPageProxyIdentifier>), so
+    // there is nothing to validate; let it through and let the endpoint handle the absent page itself.
+    if (!pageID)
+        return true;
+    auto iterator = m_allowedWebPageProxyIdentifiers.find(processIdentifier);
+    if (iterator == m_allowedWebPageProxyIdentifiers.end())
+        return false;
+    return iterator->value.contains(*pageID);
+}
+
+void NetworkProcess::authorizeDownloadForWebProcess(WebCore::ProcessIdentifier processIdentifier, DownloadID downloadID, CompletionHandler<void()>&& completionHandler)
+{
+    m_authorizedDownloads.set(downloadID, processIdentifier);
+    completionHandler();
+}
+
+std::optional<WebCore::ProcessIdentifier> NetworkProcess::authorizedProcessForDownload(DownloadID downloadID) const
+{
+    auto iterator = m_authorizedDownloads.find(downloadID);
+    if (iterator == m_authorizedDownloads.end())
+        return std::nullopt;
+    return iterator->value;
+}
+
+void NetworkProcess::removeAuthorizedDownload(DownloadID downloadID)
+{
+    m_authorizedDownloads.remove(downloadID);
 }
 
 #if PLATFORM(COCOA)
@@ -623,9 +832,9 @@ void NetworkProcess::addStorageSession(PAL::SessionID sessionID, const WebsiteDa
     RetainPtr<CFURLStorageSessionRef> storageSession;
     auto cfIdentifier = makeString(identifierBase, ".PrivateBrowsing."_s, WTF::UUID::createVersion4()).createCFString();
     if (sessionID.isEphemeral())
-        storageSession = createPrivateStorageSession(cfIdentifier.get(), std::nullopt, WebCore::NetworkStorageSession::ShouldDisableCFURLCache::Yes);
+        storageSession = WebCore::createPrivateStorageSession(cfIdentifier.get(), std::nullopt, NetworkStorageSession::ShouldDisableCFURLCache::Yes);
     else if (sessionID != PAL::SessionID::defaultSessionID())
-        storageSession = WebCore::NetworkStorageSession::createCFStorageSessionForIdentifier(cfIdentifier.get(), WebCore::NetworkStorageSession::ShouldDisableCFURLCache::Yes);
+        storageSession = NetworkStorageSession::createCFStorageSessionForIdentifier(cfIdentifier.get(), NetworkStorageSession::ShouldDisableCFURLCache::Yes);
 
     if (NetworkStorageSession::processMayUseCookieAPI()) {
         ASSERT(hasProcessPrivilege(ProcessPrivilege::CanAccessRawCookies));
@@ -669,9 +878,12 @@ void NetworkProcess::addWebsiteDataStore(WebsiteDataStoreParameters&& parameters
 #if ENABLE(DECLARATIVE_WEB_PUSH)
     parameters.networkSessionParameters.webPushDaemonConnectionConfiguration.declarativeWebPushEnabled = parameters.networkSessionParameters.isDeclarativeWebPushEnabled;
 #endif
+#if ENABLE(WEB_PUSH_NOTIFICATIONS)
+    parameters.networkSessionParameters.webPushDaemonConnectionConfiguration.builtInNotificationsEnabled = parameters.networkSessionParameters.isBuiltInNotificationsEnabled;
+#endif
 
     auto& session = m_networkSessions.ensure(sessionID, [&]() {
-        return NetworkSession::create(*this, parameters.networkSessionParameters);
+        return NetworkSession::create(parameters.networkSessionParameters);
     }).iterator->value;
 
     if (m_isSuspended)
@@ -684,20 +896,20 @@ void NetworkProcess::forEachNetworkSession(NOESCAPE const Function<void(NetworkS
         functor(*session);
 }
 
-std::unique_ptr<WebCore::NetworkStorageSession> NetworkProcess::newTestingSession(PAL::SessionID sessionID)
+std::unique_ptr<NetworkStorageSession> NetworkProcess::newTestingSession(PAL::SessionID sessionID)
 {
 #if PLATFORM(COCOA)
     // Session name should be short enough for shared memory region name to be under the limit, otherwise sandbox rules won't work (see <rdar://problem/13642852>).
     auto session = WebCore::createPrivateStorageSession(makeString("WebKit Test-"_s, getCurrentProcessID()).createCFString().get(), std::nullopt, NetworkStorageSession::ShouldDisableCFURLCache::Yes);
     RetainPtr<CFHTTPCookieStorageRef> cookieStorage;
-    if (WebCore::NetworkStorageSession::processMayUseCookieAPI()) {
+    if (NetworkStorageSession::processMayUseCookieAPI()) {
         ASSERT(hasProcessPrivilege(ProcessPrivilege::CanAccessRawCookies));
         if (session)
             cookieStorage = adoptCF(_CFURLStorageSessionCopyCookieStorage(kCFAllocatorDefault, session.get()));
     }
-    return makeUnique<WebCore::NetworkStorageSession>(sessionID, WTF::move(session), WTF::move(cookieStorage));
+    return makeUnique<NetworkStorageSession>(sessionID, WTF::move(session), WTF::move(cookieStorage));
 #elif USE(CURL) || USE(SOUP)
-    return makeUnique<WebCore::NetworkStorageSession>(sessionID);
+    return makeUnique<NetworkStorageSession>(sessionID);
 #endif
 }
 
@@ -707,12 +919,12 @@ void NetworkProcess::cookieAcceptPolicyChanged(HTTPCookieAcceptPolicy newPolicy)
         connection->cookieAcceptPolicyChanged(newPolicy);
 }
 
-WebCore::NetworkStorageSession* NetworkProcess::storageSession(PAL::SessionID sessionID) const
+NetworkStorageSession* NetworkProcess::storageSession(PAL::SessionID sessionID) const
 {
     return m_networkStorageSessions.get(sessionID);
 }
 
-void NetworkProcess::forEachNetworkStorageSession(NOESCAPE const Function<void(WebCore::NetworkStorageSession&)>& functor)
+void NetworkProcess::forEachNetworkStorageSession(NOESCAPE const Function<void(NetworkStorageSession&)>& functor)
 {
     for (auto& storageSession : m_networkStorageSessions.values())
         functor(*storageSession);
@@ -720,24 +932,24 @@ void NetworkProcess::forEachNetworkStorageSession(NOESCAPE const Function<void(W
 
 NetworkSession* NetworkProcess::networkSession(PAL::SessionID sessionID) const
 {
-    ASSERT(RunLoop::isMain());
+    RELEASE_ASSERT(RunLoop::isMain());
     return m_networkSessions.get(sessionID);
 }
 
 void NetworkProcess::setSession(PAL::SessionID sessionID, std::unique_ptr<NetworkSession>&& session)
 {
-    ASSERT(RunLoop::isMain());
+    RELEASE_ASSERT(RunLoop::isMain());
     m_networkSessions.set(sessionID, WTF::move(session));
 }
 
 void NetworkProcess::destroySession(PAL::SessionID sessionID, CompletionHandler<void()>&& completionHandler)
 {
-    ASSERT(RunLoop::isMain());
+    RELEASE_ASSERT(RunLoop::isMain());
 
     if (auto session = m_networkSessions.take(sessionID)) {
         auto dataStoreIdentifier = session->dataStoreIdentifier();
         UNUSED_PARAM(dataStoreIdentifier);
-        RELEASE_LOG(Storage, "%p - NetworkProcess::destroySession sessionID=%" PRIu64 " identifier=%" PUBLIC_LOG_STRING, this, sessionID.toUInt64(), dataStoreIdentifier ? dataStoreIdentifier->toString().utf8().data() : "null"_s);
+        RELEASE_LOG(Storage, "%p - NetworkProcess::destroySession sessionID=%" PRIu64 " identifier=%" PUBLIC_LOG_STRING, this, sessionID.toUInt64(), dataStoreIdentifier ? makeUTF8CString(dataStoreIdentifier->toString()) : "null"_s);
         session->invalidateAndCancel();
         Ref storageManager = session->storageManager();
         m_closingStorageManagers.add(storageManager.copyRef());
@@ -755,10 +967,10 @@ void NetworkProcess::destroySession(PAL::SessionID sessionID, CompletionHandler<
 
 void NetworkProcess::ensureSessionWithDataStoreIdentifierRemoved(WTF::UUID identifier, CompletionHandler<void()>&& completionHandler)
 {
-    RELEASE_LOG(Storage, "%p - NetworkProcess::ensureSessionWithDataStoreIdentifierRemoved identifier=%" PUBLIC_LOG_STRING, this, identifier.toString().utf8().data());
+    RELEASE_LOG(Storage, "%p - NetworkProcess::ensureSessionWithDataStoreIdentifierRemoved identifier=%" PUBLIC_LOG_STRING, this, makeUTF8CString(identifier.toString()));
     for (auto& session : m_networkSessions.values()) {
         if (session->dataStoreIdentifier() == identifier)
-            RELEASE_LOG_ERROR(Storage, "NetworkProcess::ensureSessionWithDataStoreIdentifierRemoved session still exists for identifier %" PUBLIC_LOG_STRING, identifier.toString().utf8().data());
+            RELEASE_LOG_ERROR(Storage, "NetworkProcess::ensureSessionWithDataStoreIdentifierRemoved session still exists for identifier %" PUBLIC_LOG_STRING, makeUTF8CString(identifier.toString()));
     }
 
     completionHandler();
@@ -814,7 +1026,7 @@ void NetworkProcess::registrableDomainsExemptFromWebsiteDataDeletion(PAL::Sessio
     completionHandler({ });
 }
 
-void NetworkProcess::dumpResourceLoadStatistics(PAL::SessionID sessionID, CompletionHandler<void(String)>&& completionHandler)
+void NetworkProcess::dumpResourceLoadStatistics(PAL::SessionID sessionID, CompletionHandler<void(String&&)>&& completionHandler)
 {
     if (CheckedPtr session = networkSession(sessionID)) {
         if (RefPtr resourceLoadStatistics = session->resourceLoadStatistics())
@@ -1213,7 +1425,7 @@ void NetworkProcess::insertExpiredStatisticForTesting(PAL::SessionID sessionID, 
     }
 }
 
-void NetworkProcess::getAllStorageAccessEntries(PAL::SessionID sessionID, CompletionHandler<void(Vector<String> domains)>&& completionHandler)
+void NetworkProcess::getAllStorageAccessEntries(PAL::SessionID sessionID, CompletionHandler<void(Vector<String>&& domains)>&& completionHandler)
 {
     if (CheckedPtr networkStorageSession = storageSession(sessionID))
         completionHandler(networkStorageSession->getAllStorageAccessEntries());
@@ -1415,7 +1627,7 @@ void NetworkProcess::setTrackingPreventionEnabled(PAL::SessionID sessionID, bool
 
 void NetworkProcess::updateStorageAccessPromptQuirks(Vector<WebCore::OrganizationStorageAccessPromptQuirk>&& organizationStorageAccessPromptQuirks)
 {
-    NetworkStorageSession::updateStorageAccessPromptQuirks(WTF::move(organizationStorageAccessPromptQuirks));
+    WebCore::updateStorageAccessPromptQuirks(WTF::move(organizationStorageAccessPromptQuirks));
 }
 
 void NetworkProcess::setResourceLoadStatisticsLogTestingEvent(bool enabled)
@@ -1459,7 +1671,7 @@ void NetworkProcess::resetCacheMaxAgeCapForPrevalentResources(PAL::SessionID ses
     completionHandler();
 }
 
-void NetworkProcess::didCommitCrossSiteLoadWithDataTransfer(PAL::SessionID sessionID, RegistrableDomain&& fromDomain, RegistrableDomain&& toDomain, OptionSet<WebCore::CrossSiteNavigationDataTransfer::Flag> navigationDataTransfer, WebPageProxyIdentifier webPageProxyID, WebCore::PageIdentifier webPageID, DidFilterKnownLinkDecoration didFilterKnownLinkDecoration)
+void NetworkProcess::didCommitCrossSiteLoadWithDataTransfer(PAL::SessionID sessionID, RegistrableDomain&& fromDomain, RegistrableDomain&& toDomain, OptionSet<WebCore::CrossSiteNavigationDataTransfer::Flag> navigationDataTransfer, WebPageProxyIdentifier webPageProxyID, DidFilterKnownLinkDecoration didFilterKnownLinkDecoration)
 {
     ASSERT(!navigationDataTransfer.isEmpty());
 
@@ -1468,7 +1680,7 @@ void NetworkProcess::didCommitCrossSiteLoadWithDataTransfer(PAL::SessionID sessi
             return;
 
         if (navigationDataTransfer.contains(CrossSiteNavigationDataTransfer::Flag::DestinationLinkDecoration))
-            networkStorageSession->didCommitCrossSiteLoadWithDataTransferFromPrevalentResource(toDomain, webPageID);
+            networkStorageSession->didCommitCrossSiteLoadWithDataTransferFromPrevalentResource(toDomain, webPageProxyID);
 
         if (navigationDataTransfer.contains(CrossSiteNavigationDataTransfer::Flag::ReferrerLinkDecoration))
             protect(parentProcessConnection())->send(Messages::NetworkProcessProxy::DidCommitCrossSiteLoadWithDataTransferFromPrevalentResource(webPageProxyID), 0);
@@ -1482,6 +1694,12 @@ void NetworkProcess::didCommitCrossSiteLoadWithDataTransfer(PAL::SessionID sessi
         } else
             ASSERT_NOT_REACHED();
     }
+}
+
+void NetworkProcess::didCommitMainFrameNavigation(PAL::SessionID sessionID, WebPageProxyIdentifier webPageProxyID, RegistrableDomain&& committedDomain, RegistrableDomain&& previouslyCommittedDomain, WebCore::RestoredFromBackForwardCache restoredFromBackForwardCache)
+{
+    if (CheckedPtr networkStorageSession = storageSession(sessionID))
+        networkStorageSession->didCommitMainFrameNavigation(webPageProxyID, committedDomain, previouslyCommittedDomain, restoredFromBackForwardCache);
 }
 
 void NetworkProcess::setCrossSiteLoadWithLinkDecorationForTesting(PAL::SessionID sessionID, RegistrableDomain&& fromDomain, RegistrableDomain&& toDomain, DidFilterKnownLinkDecoration didFilterKnownLinkDecoration, CompletionHandler<void()>&& completionHandler)
@@ -1513,7 +1731,7 @@ void NetworkProcess::grantStorageAccessForTesting(PAL::SessionID sessionID, Vect
         return;
     }
     if (CheckedPtr networkStorageSession = storageSession(sessionID)) {
-        for (auto&& subFrameDomain : subFrameDomains)
+        for (auto&& subFrameDomain : borrow(subFrameDomains))
             networkStorageSession->grantCrossPageStorageAccess(WTF::move(topFrameDomain), WTF::move(subFrameDomain));
     } else
         ASSERT_NOT_REACHED();
@@ -1605,6 +1823,13 @@ void NetworkProcess::setShouldEnbleSameSiteStrictEnforcementForTesting(PAL::Sess
     completionHandler();
 }
 
+void NetworkProcess::setExemptAllowlistedCookiesFromITP(PAL::SessionID sessionID, bool exempt, CompletionHandler<void()>&& completionHandler)
+{
+    if (CheckedPtr session = networkSession(sessionID))
+        session->setExemptAllowlistedCookiesFromITP(exempt);
+    completionHandler();
+}
+
 void NetworkProcess::setFirstPartyWebsiteDataRemovalModeForTesting(PAL::SessionID sessionID, WebCore::FirstPartyWebsiteDataRemovalMode mode, CompletionHandler<void()>&& completionHandler)
 {
     if (CheckedPtr session = networkSession(sessionID)) {
@@ -1674,7 +1899,6 @@ bool NetworkProcess::isEnhancedSecurityLinksEnabled() const
 }
 #endif // HAVE(ENHANCED_SECURITY_LINKS)
 
-
 void NetworkProcess::notifyMediaStreamingActivity(bool activity)
 {
 #if PLATFORM(COCOA)
@@ -1730,6 +1954,12 @@ void NetworkProcess::setPrivateClickMeasurementDebugMode(PAL::SessionID sessionI
         session->setPrivateClickMeasurementDebugMode(enabled);
 }
 
+void NetworkProcess::setPrivateClickMeasurementPrivateRelayEnforcement(PAL::SessionID sessionID, bool enabled)
+{
+    if (CheckedPtr session = networkSession(sessionID))
+        session->setPrivateClickMeasurementPrivateRelayEnforcement(enabled);
+}
+
 void NetworkProcess::setShouldSendPrivateTokenIPCForTesting(PAL::SessionID sessionID, bool enabled) const
 {
     if (CheckedPtr session = networkSession(sessionID))
@@ -1744,12 +1974,12 @@ void NetworkProcess::setOptInCookiePartitioningEnabled(PAL::SessionID sessionID,
 }
 #endif
 
-void NetworkProcess::preconnectTo(PAL::SessionID sessionID, WebPageProxyIdentifier webPageProxyID, WebCore::PageIdentifier webPageID, WebCore::ResourceRequest&& request, WebCore::StoredCredentialsPolicy storedCredentialsPolicy, std::optional<NavigatingToAppBoundDomain> isNavigatingToAppBoundDomain, uint64_t requiredCookiesVersion)
+void NetworkProcess::preconnectTo(PAL::SessionID sessionID, WebPageProxyIdentifier webPageProxyID, WebCore::PageIdentifier webPageID, WebCore::ResourceRequest&& request, WebCore::StoredCredentialsPolicy storedCredentialsPolicy, std::optional<NavigatingToAppBoundDomain> isNavigatingToAppBoundDomain, OptionSet<WebCore::AdvancedPrivacyProtections> advancedPrivacyProtections, uint64_t requiredCookiesVersion)
 {
     auto url = request.url();
     auto userAgent = request.httpUserAgent();
 
-    LOG(Network, "(NetworkProcess) Preconnecting to URL %s (storedCredentialsPolicy %i)", url.string().utf8().data(), (int)storedCredentialsPolicy);
+    LOG_WITH_STREAM(Network, stream << "(NetworkProcess) Preconnecting to URL "_s << url.string() << " (storedCredentialsPolicy "_s << (int)storedCredentialsPolicy << ")"_s);
 
 #if ENABLE(SERVER_PRECONNECT)
 #if ENABLE(LEGACY_CUSTOM_PROTOCOL_MANAGER)
@@ -1769,6 +1999,7 @@ void NetworkProcess::preconnectTo(PAL::SessionID sessionID, WebPageProxyIdentifi
     parameters.storedCredentialsPolicy = storedCredentialsPolicy;
     parameters.shouldPreconnectOnly = PreconnectOnly::Yes;
     parameters.requiredCookiesVersion = requiredCookiesVersion;
+    parameters.advancedPrivacyProtections = advancedPrivacyProtections;
 
     NetworkLoadParameters parametersForAdditionalPreconnect = parameters;
 
@@ -1790,6 +2021,7 @@ void NetworkProcess::preconnectTo(PAL::SessionID sessionID, WebPageProxyIdentifi
     UNUSED_PARAM(url);
     UNUSED_PARAM(userAgent);
     UNUSED_PARAM(storedCredentialsPolicy);
+    UNUSED_PARAM(advancedPrivacyProtections);
 #endif
 }
 
@@ -1905,7 +2137,7 @@ void NetworkProcess::fetchWebsiteData(PAL::SessionID sessionID, OptionSet<Websit
 
     if (websiteDataTypes.contains(WebsiteDataType::PrivateClickMeasurements) && session) {
         session->privateClickMeasurement().fetchRegistrableDomains([callbackAggregator](auto&& domains) mutable {
-            for (auto& domain : domains) {
+            for (auto& domain : borrow(domains)) {
                 WebsiteData::Entry entry {
                     WebCore::SecurityOriginData::fromURL(URL { makeString("https://"_s, domain.string()) }),
                     WebsiteDataType::PrivateClickMeasurements,
@@ -2046,6 +2278,53 @@ void NetworkProcess::deleteWebsiteDataImpl(PAL::SessionID sessionID, OptionSet<W
         session->storageManager().deleteDataModifiedSince(websiteDataTypes, modifiedSince, [clearTasksHandler] { });
 }
 
+enum class CacheRecordsToDelete : bool { AllTypes, CompressionDictionariesOnly };
+
+static void deleteCacheRecordsForOrigin(NetworkCache::Cache& cache, const ClientOrigin& origin, CacheRecordsToDelete recordsToDelete, Ref<WTF::CallbackAggregator>&& clearTasksHandler)
+{
+    Vector<NetworkCache::Key> cacheKeysToDelete;
+    RegistrableDomain topDomain = RegistrableDomain::uncheckedCreateFromHost(origin.topOrigin.host());
+    String cachePartition = origin.clientOrigin == origin.topOrigin ? emptyString() : (topDomain.isEmpty() ? emptyString() : topDomain.string());
+    // A first-party origin has no partition of its own, so its traversal sees every origin's
+    // records; only whole-disk-cache removal is allowed to take them all.
+    bool shouldClearAllEntriesInPartition = origin.clientOrigin == origin.topOrigin && recordsToDelete == CacheRecordsToDelete::AllTypes;
+    auto matches = [shouldClearAllEntriesInPartition, clientOrigin = origin.clientOrigin](const std::optional<URL>& url) {
+        return shouldClearAllEntriesInPartition || (url && SecurityOriginData::fromURLWithoutStrictOpaqueness(*url) == clientOrigin);
+    };
+    // A dictionary is indexed when it is registered, before its record has been written, so the
+    // traversal below cannot see one that was registered moments ago. Take those now, and remove
+    // only what was registered by this point, since the same key is reused when a dictionary is
+    // registered again.
+    auto deletionTime = WallTime::now();
+    for (auto& key : cache.compressionDictionaryKeys(cachePartition)) {
+        if (matches(URL { key.identifier() }))
+            cacheKeysToDelete.append(key);
+    }
+    // Likewise, a resource stored moments ago may still be waiting to be written.
+    if (recordsToDelete == CacheRecordsToDelete::AllTypes) {
+        for (auto& key : cache.pendingKeys({ NetworkCache::RecordType::Resource }, cachePartition)) {
+            if (matches(URL { key.identifier() }))
+                cacheKeysToDelete.append(key);
+        }
+    }
+
+    auto recordHandler = [cache = Ref { cache }, clearTasksHandler = WTF::move(clearTasksHandler), shouldClearAllEntriesInPartition, matches = WTF::move(matches), cachePartition, deletionTime, cacheKeysToDelete = WTF::move(cacheKeysToDelete)](auto* traversalRecord) mutable {
+        if (traversalRecord) {
+            ASSERT_UNUSED(cachePartition, equalIgnoringNullity(traversalRecord->record.key.partition(), cachePartition));
+            if (shouldClearAllEntriesInPartition || matches(traversalRecord->url()))
+                cacheKeysToDelete.append(traversalRecord->record.key);
+            return;
+        }
+
+        cache->remove(cacheKeysToDelete, [clearTasksHandler] { }, deletionTime);
+    };
+
+    if (recordsToDelete == CacheRecordsToDelete::CompressionDictionariesOnly)
+        cache.traverseCompressionDictionaryRecords(cachePartition, WTF::move(recordHandler));
+    else
+        cache.traverseRecords(cachePartition, WTF::move(recordHandler));
+}
+
 void NetworkProcess::deleteWebsiteDataForOrigin(PAL::SessionID sessionID, OptionSet<WebsiteDataType> websiteDataTypes, const ClientOrigin& origin, CompletionHandler<void()>&& completionHandler)
 {
     auto clearTasksHandler = WTF::CallbackAggregator::create([completionHandler = WTF::move(completionHandler)]() mutable {
@@ -2058,31 +2337,17 @@ void NetworkProcess::deleteWebsiteDataForOrigin(PAL::SessionID sessionID, Option
     if (websiteDataTypes.contains(WebsiteDataType::Cookies)) {
         if (CheckedPtr networkStorageSession = storageSession(sessionID))
             networkStorageSession->deleteCookies(origin, [clearTasksHandler] { });
+
+        // Compression dictionaries are cleared along with cookies, see
+        // https://github.com/w3c/webappsec-clear-site-data/pull/94.
+        if (!websiteDataTypes.contains(WebsiteDataType::DiskCache) && !sessionID.isEphemeral() && session) {
+            if (RefPtr cache = session->cache())
+                deleteCacheRecordsForOrigin(*cache, origin, CacheRecordsToDelete::CompressionDictionariesOnly, clearTasksHandler.copyRef());
+        }
     }
     if (websiteDataTypes.contains(WebsiteDataType::DiskCache) && !sessionID.isEphemeral() && session) {
-        if (RefPtr cache = session->cache()) {
-            Vector<NetworkCache::Key> cacheKeysToDelete;
-            RegistrableDomain topDomain = RegistrableDomain::uncheckedCreateFromHost(origin.topOrigin.host());
-            String cachePartition = origin.clientOrigin == origin.topOrigin ? emptyString() : (topDomain.isEmpty() ? emptyString() : topDomain.string());
-            bool shouldClearAllEntriesInPartition = origin.clientOrigin == origin.topOrigin;
-            cache->traverseRecords(cachePartition, [cache, clearTasksHandler, shouldClearAllEntriesInPartition, origin = origin.clientOrigin, cachePartition, cacheKeysToDelete = WTF::move(cacheKeysToDelete)](auto* traversalRecord) mutable {
-                if (traversalRecord) {
-                    ASSERT_UNUSED(cachePartition, equalIgnoringNullity(traversalRecord->record.key.partition(), cachePartition));
-                    if (shouldClearAllEntriesInPartition) {
-                        cacheKeysToDelete.append(traversalRecord->record.key);
-                        return;
-                    }
-
-                    auto url = NetworkCache::Entry::decodeStorageRecordResponseURL(traversalRecord->record);
-                    if (url && SecurityOriginData::fromURLWithoutStrictOpaqueness(*url) == origin)
-                        cacheKeysToDelete.append(traversalRecord->record.key);
-                    return;
-                }
-
-                cache->remove(cacheKeysToDelete, [clearTasksHandler] { });
-                return;
-            });
-        }
+        if (RefPtr cache = session->cache())
+            deleteCacheRecordsForOrigin(*cache, origin, CacheRecordsToDelete::AllTypes, clearTasksHandler.copyRef());
     }
     if (NetworkStorageManager::canHandleTypes(websiteDataTypes) && session)
         session->storageManager().deleteData(websiteDataTypes, origin, [clearTasksHandler] { });
@@ -2102,9 +2367,10 @@ void NetworkProcess::deleteWebsiteDataForOrigins(PAL::SessionID sessionID, Optio
     RELEASE_LOG(Storage, "NetworkProcess::deleteWebsiteDataForOrigins started to delete data for session %" PRIu64, sessionID.toUInt64());
     CheckedPtr session = networkSession(sessionID);
 
+    Borrow borrowedCookieHostNames = cookieHostNames;
     if (websiteDataTypes.contains(WebsiteDataType::Cookies)) {
         if (CheckedPtr networkStorageSession = storageSession(sessionID))
-            networkStorageSession->deleteCookiesForHostnames(cookieHostNames, [clearTasksHandler] { });
+            networkStorageSession->deleteCookiesForHostnames(borrowedCookieHostNames->span(), [clearTasksHandler] { });
     }
 
 #if PLATFORM(COCOA) || USE(SOUP)
@@ -2121,15 +2387,16 @@ void NetworkProcess::deleteWebsiteDataForOrigins(PAL::SessionID sessionID, Optio
     }
 #endif
 
+    Borrow borrowedOriginDatas = originDatas;
     if (websiteDataTypes.contains(WebsiteDataType::PrivateClickMeasurements) && session) {
-        for (auto& originData : originDatas)
+        for (auto& originData : borrowedOriginDatas)
             session->clearPrivateClickMeasurementForRegistrableDomain(RegistrableDomain::uncheckedCreateFromHost(originData.host()), [clearTasksHandler] { });
     }
 
     bool clearServiceWorkers = websiteDataTypes.contains(WebsiteDataType::DOMCache) || websiteDataTypes.contains(WebsiteDataType::ServiceWorkerRegistrations);
     if (clearServiceWorkers && !sessionID.isEphemeral() && session) {
         Ref server = session->ensureSWServer();
-        for (auto& originData : originDatas) {
+        for (auto& originData : borrowedOriginDatas) {
             server->clear(originData, [clearTasksHandler] { });
 
 #if ENABLE(WEB_PUSH_NOTIFICATIONS)
@@ -2148,15 +2415,16 @@ void NetworkProcess::deleteWebsiteDataForOrigins(PAL::SessionID sessionID, Optio
 
     if (websiteDataTypes.contains(WebsiteDataType::Credentials)) {
         if (CheckedPtr storage = storageSession(sessionID)) {
-            for (auto& originData : originDatas)
+            for (auto& originData : borrowedOriginDatas)
                 storage->credentialStorage().removeCredentialsWithOrigin(originData);
         }
         if (session)
             session->removeCredentialsForOrigins(originDatas);
     }
 
+    Borrow borrowedRegistrableDomains = registrableDomains;
     if (websiteDataTypes.contains(WebsiteDataType::ResourceLoadStatistics) && session) {
-        for (auto& domain : registrableDomains) {
+        for (auto& domain : borrowedRegistrableDomains) {
             if (RefPtr resourceLoadStatistics = session->resourceLoadStatistics())
                 resourceLoadStatistics->removeDataForDomain(domain, [clearTasksHandler] { });
         }
@@ -2167,13 +2435,13 @@ void NetworkProcess::deleteWebsiteDataForOrigins(PAL::SessionID sessionID, Optio
 
     if (session) {
         HashSet<WebCore::RegistrableDomain> domainsToDeleteNetworkDataFor;
-        for (auto& originData : originDatas)
+        for (auto& originData : borrowedOriginDatas)
             domainsToDeleteNetworkDataFor.add(WebCore::RegistrableDomain::uncheckedCreateFromHost(originData.host()));
-        for (auto& cookieHostName : cookieHostNames)
+        for (auto& cookieHostName : borrowedCookieHostNames)
             domainsToDeleteNetworkDataFor.add(WebCore::RegistrableDomain::uncheckedCreateFromHost(cookieHostName));
-        for (auto& cacheHostName : HSTSCacheHostNames)
+        for (auto& cacheHostName : borrow(HSTSCacheHostNames))
             domainsToDeleteNetworkDataFor.add(WebCore::RegistrableDomain::uncheckedCreateFromHost(cacheHostName));
-        for (auto& domain : registrableDomains)
+        for (auto& domain : borrowedRegistrableDomains)
             domainsToDeleteNetworkDataFor.add(domain);
 
         session->removeNetworkWebsiteData(std::nullopt, WTF::move(domainsToDeleteNetworkDataFor), [clearTasksHandler] { });
@@ -2241,24 +2509,22 @@ void NetworkProcess::deleteAndRestrictWebsiteDataForRegistrableDomains(PAL::Sess
     if (websiteDataTypes.contains(WebsiteDataType::Cookies)) {
         if (CheckedPtr networkStorageSession = storageSession(sessionID)) {
             HashSet<String> hostNamesWithCookies;
-            Vector<String> hostnamesWithCookiesToDelete;
-            Vector<String> hostnamesWithCookiesToDeleteAllButHttpOnly;
-            Vector<String> hostnamesWithScriptWrittenCookiesToDelete;
-
             networkStorageSession->getHostnamesWithCookies(hostNamesWithCookies);
 
-            hostnamesWithCookiesToDelete = filterForRegistrableDomains(domains.domainsToDeleteAllCookiesFor, hostNamesWithCookies);
-            networkStorageSession->deleteCookiesForHostnames(hostnamesWithCookiesToDelete, WebCore::IncludeHttpOnlyCookies::Yes, ScriptWrittenCookiesOnly::No, [callbackAggregator] { });
+            const auto hostnamesWithCookiesToDelete = filterForRegistrableDomains(domains.domainsToDeleteAllCookiesFor, hostNamesWithCookies);
+            networkStorageSession->deleteCookiesForHostnames(hostnamesWithCookiesToDelete, WebCore::IncludeHttpOnlyCookies::Yes, ScriptWrittenCookiesOnly::No, ExemptAllowlistedCookies::Yes, [callbackAggregator] { });
 
 #if ENABLE(JS_COOKIE_CHECKING)
-            hostnamesWithScriptWrittenCookiesToDelete = filterForRegistrableDomains(domains.domainsToDeleteAllScriptWrittenStorageFor, hostNamesWithCookies);
-            networkStorageSession->deleteCookiesForHostnames(hostnamesWithScriptWrittenCookiesToDelete, WebCore::IncludeHttpOnlyCookies::No, ScriptWrittenCookiesOnly::Yes, [callbackAggregator] { });
+            const auto hostnamesWithScriptWrittenCookiesToDelete = filterForRegistrableDomains(domains.domainsToDeleteAllScriptWrittenStorageFor, hostNamesWithCookies);
+            networkStorageSession->deleteCookiesForHostnames(hostnamesWithScriptWrittenCookiesToDelete, WebCore::IncludeHttpOnlyCookies::No, ScriptWrittenCookiesOnly::Yes, ExemptAllowlistedCookies::Yes, [callbackAggregator] { });
+#else
+            const Vector<String> hostnamesWithScriptWrittenCookiesToDelete;
 #endif
             for (const auto& host : hostnamesWithCookiesToDelete)
                 callbackAggregator->m_domains.add(RegistrableDomain::uncheckedCreateFromHost(host));
 
-            hostnamesWithCookiesToDeleteAllButHttpOnly = filterForRegistrableDomains(domains.domainsToDeleteAllButHttpOnlyCookiesFor, hostNamesWithCookies);
-            networkStorageSession->deleteCookiesForHostnames(hostnamesWithCookiesToDeleteAllButHttpOnly, WebCore::IncludeHttpOnlyCookies::No, ScriptWrittenCookiesOnly::No, [callbackAggregator] { });
+            const auto hostnamesWithCookiesToDeleteAllButHttpOnly = filterForRegistrableDomains(domains.domainsToDeleteAllButHttpOnlyCookiesFor, hostNamesWithCookies);
+            networkStorageSession->deleteCookiesForHostnames(hostnamesWithCookiesToDeleteAllButHttpOnly, WebCore::IncludeHttpOnlyCookies::No, ScriptWrittenCookiesOnly::No, ExemptAllowlistedCookies::Yes, [callbackAggregator] { });
 
             for (const auto& host : hostnamesWithCookiesToDeleteAllButHttpOnly)
                 callbackAggregator->m_domains.add(RegistrableDomain::uncheckedCreateFromHost(host));
@@ -2266,11 +2532,10 @@ void NetworkProcess::deleteAndRestrictWebsiteDataForRegistrableDomains(PAL::Sess
         }
     }
 
-    Vector<String> hostnamesWithHSTSToDelete;
 #if PLATFORM(COCOA) || USE(SOUP)
     if (websiteDataTypes.contains(WebsiteDataType::HSTSCache)) {
         hostNamesWithHSTSCache = this->hostNamesWithHSTSCache(sessionID);
-        hostnamesWithHSTSToDelete = filterForRegistrableDomains(domainsToDeleteAllScriptWrittenStorageFor, hostNamesWithHSTSCache);
+        const auto hostnamesWithHSTSToDelete = filterForRegistrableDomains(domainsToDeleteAllScriptWrittenStorageFor, hostNamesWithHSTSCache);
 
         for (const auto& host : hostnamesWithHSTSToDelete)
             callbackAggregator->m_domains.add(RegistrableDomain::uncheckedCreateFromHost(host));
@@ -2291,7 +2556,7 @@ void NetworkProcess::deleteAndRestrictWebsiteDataForRegistrableDomains(PAL::Sess
     if (websiteDataTypes.contains(WebsiteDataType::Credentials)) {
         if (CheckedPtr session = storageSession(sessionID)) {
             auto origins = session->credentialStorage().originsWithCredentials();
-            auto originsToDelete = filterForRegistrableDomains(origins, domainsToDeleteAllScriptWrittenStorageFor, callbackAggregator->m_domains);
+            const auto originsToDelete = filterForRegistrableDomains(origins, domainsToDeleteAllScriptWrittenStorageFor, callbackAggregator->m_domains);
             for (auto& origin : originsToDelete)
                 session->credentialStorage().removeCredentialsWithOrigin(origin);
         }
@@ -2385,7 +2650,7 @@ void NetworkProcess::registrableDomainsWithWebsiteData(PAL::SessionID sessionID,
                 for (const auto& hostnameWithHSTS : websiteData.hostNamesWithHSTSCache)
                     domains.add(RegistrableDomain::uncheckedCreateFromHost(hostnameWithHSTS));
 
-                for (const auto& entry : websiteData.entries)
+                for (const auto& entry : borrow(websiteData.entries))
                     domains.add(RegistrableDomain::uncheckedCreateFromHost(entry.origin.host()));
 
                 completionHandler(WTF::move(domains));
@@ -2459,9 +2724,9 @@ void NetworkProcess::closeITPDatabase(PAL::SessionID sessionID, CompletionHandle
     completionHandler();
 }
 
-void NetworkProcess::downloadRequest(PAL::SessionID sessionID, DownloadID downloadID, const ResourceRequest& request, const std::optional<WebCore::SecurityOriginData>& topOrigin, std::optional<NavigatingToAppBoundDomain> isNavigatingToAppBoundDomain, const String& suggestedFilename)
+void NetworkProcess::downloadRequest(PAL::SessionID sessionID, DownloadID downloadID, const ResourceRequest& request, const std::optional<WebCore::SecurityOriginData>& topOrigin, std::optional<NavigatingToAppBoundDomain> isNavigatingToAppBoundDomain, OptionSet<WebCore::AdvancedPrivacyProtections> advancedPrivacyProtections, const String& suggestedFilename)
 {
-    protect(downloadManager())->startDownload(sessionID, downloadID, request, topOrigin, isNavigatingToAppBoundDomain, suggestedFilename);
+    protect(downloadManager())->startDownload(sessionID, downloadID, request, topOrigin, isNavigatingToAppBoundDomain, advancedPrivacyProtections, suggestedFilename);
 }
 
 void NetworkProcess::resumeDownload(PAL::SessionID sessionID, DownloadID downloadID, std::span<const uint8_t> resumeData, const String& path, WebKit::SandboxExtensionHandle&& sandboxExtensionHandle, CallDownloadDidStart callDownloadDidStart, std::span<const uint8_t> activityAccessToken)
@@ -2491,6 +2756,22 @@ void NetworkProcess::publishDownloadProgress(DownloadID downloadID, const URL& u
 void NetworkProcess::findPendingDownloadLocation(NetworkDataTask& networkDataTask, ResponseCompletionHandler&& completionHandler, const ResourceResponse& response)
 {
     String suggestedFilename = networkDataTask.suggestedFilename();
+
+    // Some downloads might already have a destination.
+    // e.g. A download the client attempted to resume, but we decided to force it to restart instead.
+    // Skip the destination deciding callback in those cases.
+    if (!networkDataTask.pendingDownloadLocation().isEmpty()) {
+        auto downloadID = *networkDataTask.pendingDownloadID();
+        Ref protectedTask = networkDataTask;
+        completionHandler(PolicyAction::Download);
+        if (protectedTask->state() == NetworkDataTask::State::Canceling || protectedTask->state() == NetworkDataTask::State::Completed)
+            return;
+        CheckedRef downloadManager = this->downloadManager();
+        if (downloadManager->download(downloadID))
+            return;
+        downloadManager->downloadDestinationDecided(downloadID, WTF::move(protectedTask));
+        return;
+    }
 
     RefPtr connection = downloadProxyConnection();
     if (!connection) {
@@ -2641,6 +2922,15 @@ void NetworkProcess::runningOrTerminatingServiceWorkerCountForTesting(PAL::Sessi
     completionHandler(session->ensureSWServer().runningOrTerminatingCount());
 }
 
+void NetworkProcess::loadersAwaitingWebProcessTransferCountForTesting(PAL::SessionID sessionID, CompletionHandler<void(uint64_t)>&& completionHandler) const
+{
+    CheckedPtr session = networkSession(sessionID);
+    if (!session)
+        return completionHandler(0);
+
+    completionHandler(session->loadersAwaitingWebProcessTransferCount());
+}
+
 void NetworkProcess::isStorageSuspendedForTesting(PAL::SessionID sessionID, CompletionHandler<void(bool)>&& completionHandler)
 {
     CheckedPtr session = networkSession(sessionID);
@@ -2648,6 +2938,20 @@ void NetworkProcess::isStorageSuspendedForTesting(PAL::SessionID sessionID, Comp
         return completionHandler(true);
 
     completionHandler(session->storageManager().isSuspended());
+}
+
+void NetworkProcess::canPrefetchDNSForTesting(PAL::SessionID sessionID, CompletionHandler<void(bool)>&& completionHandler)
+{
+    CheckedPtr session = networkSession(sessionID);
+    if (!session)
+        return completionHandler(true);
+
+    completionHandler(session->canPrefetchDNS());
+}
+
+void NetworkProcess::prefetchedDNSHostnameCountForTesting(CompletionHandler<void(uint64_t)>&& completionHandler) const
+{
+    completionHandler(WebCore::prefetchedHostnameCountForTesting());
 }
 
 void NetworkProcess::prepareToSuspend(bool isSuspensionImminent, MonotonicTime estimatedSuspendTime, CompletionHandler<void()>&& completionHandler)
@@ -2714,10 +3018,12 @@ void NetworkProcess::systemDidWake()
 }
 #endif
 
+#if USE(SOUP)
 void NetworkProcess::prefetchDNS(const String& hostname)
 {
     WebCore::prefetchDNS(hostname);
 }
+#endif
 
 void NetworkProcess::registerURLSchemeAsSecure(const String& scheme) const
 {
@@ -2922,6 +3228,18 @@ void NetworkProcess::getPendingPushMessages(PAL::SessionID sessionID, Completion
     callback({ });
 }
 
+void NetworkProcess::getPendingNotificationClicks(PAL::SessionID sessionID, CompletionHandler<void(Vector<WebCore::NotificationData>&&)>&& callback)
+{
+    if (CheckedPtr session = networkSession(sessionID)) {
+        RELEASE_LOG(Push, "NetworkProcess getting pending notification clicks for session ID %" PRIu64, sessionID.toUInt64());
+        session->notificationManager().getPendingNotificationClicks(WTF::move(callback));
+        return;
+    }
+
+    RELEASE_LOG(Push, "NetworkProcess could not find session for ID %" PRIu64 " to get pending notification clicks", sessionID.toUInt64());
+    callback({ });
+}
+
 void NetworkProcess::processPushMessage(PAL::SessionID sessionID, WebPushMessage&& pushMessage, PushPermissionState permissionState, bool builtInNotficationsEnabled, CompletionHandler<void(bool, std::optional<WebCore::NotificationPayload>&&)>&& callback)
 {
     if (CheckedPtr session = networkSession(sessionID)) {
@@ -2929,7 +3247,7 @@ void NetworkProcess::processPushMessage(PAL::SessionID sessionID, WebPushMessage
         auto origin = SecurityOriginData::fromURL(pushMessage.registrationURL);
 
         if (permissionState == PushPermissionState::Prompt) {
-            RELEASE_LOG(Push, "Push message from %" SENSITIVE_LOG_STRING " won't be processed since permission is in the prompt state; removing push subscription", origin.toString().utf8().data());
+            RELEASE_LOG(Push, "Push message from %" SENSITIVE_LOG_STRING " won't be processed since permission is in the prompt state; removing push subscription", makeUTF8CString(origin.toString()));
             session->notificationManager().removePushSubscriptionsForOrigin(SecurityOriginData { origin }, [callback = WTF::move(callback)](auto&&) mutable {
                 callback(false, std::nullopt);
             });
@@ -2937,7 +3255,7 @@ void NetworkProcess::processPushMessage(PAL::SessionID sessionID, WebPushMessage
         }
 
         if (permissionState == PushPermissionState::Denied) {
-            RELEASE_LOG(Push, "Push message from %" SENSITIVE_LOG_STRING " won't be processed since permission is in the denied state", origin.toString().utf8().data());
+            RELEASE_LOG(Push, "Push message from %" SENSITIVE_LOG_STRING " won't be processed since permission is in the denied state", makeUTF8CString(origin.toString()));
             // FIXME: move topic to ignore list in webpushd if permission is denied.
             callback(false, std::nullopt);
             return;
@@ -2951,7 +3269,7 @@ void NetworkProcess::processPushMessage(PAL::SessionID sessionID, WebPushMessage
             if (!builtInNotficationsEnabled &&!isDeclarative && !result) {
                 if (CheckedPtr session = networkSession(sessionID)) {
                     session->notificationManager().incrementSilentPushCount(WTF::move(origin), [scope = WTF::move(scope), callback = WTF::move(callback), result](unsigned newSilentPushCount) mutable {
-                        RELEASE_LOG_ERROR(Push, "Push message for scope %" SENSITIVE_LOG_STRING " not handled properly; new silent push count: %u", scope.utf8().data(), newSilentPushCount);
+                        RELEASE_LOG_ERROR(Push, "Push message for scope %" SENSITIVE_LOG_STRING " not handled properly; new silent push count: %u", makeUTF8CString(scope), newSilentPushCount);
                         callback(result, std::nullopt);
                     });
                     return;
@@ -2978,12 +3296,31 @@ void NetworkProcess::getPendingPushMessages(PAL::SessionID, CompletionHandler<vo
     callback({ });
 }
 
+void NetworkProcess::getPendingNotificationClicks(PAL::SessionID, CompletionHandler<void(Vector<WebCore::NotificationData>&&)>&& callback)
+{
+    callback({ });
+}
+
 void NetworkProcess::processPushMessage(PAL::SessionID, WebPushMessage&&, PushPermissionState, bool, CompletionHandler<void(bool, std::optional<WebCore::NotificationPayload>&&)>&& callback)
 {
     callback(false, std::nullopt);
 }
 
 #endif // ENABLE(WEB_PUSH_NOTIFICATIONS)
+
+void NetworkProcess::showDeclarativePushNotification(PAL::SessionID sessionID, NotificationData&& notificationData, CompletionHandler<void()>&& callback)
+{
+#if ENABLE(WEB_PUSH_NOTIFICATIONS)
+    if (CheckedPtr session = networkSession(sessionID)) {
+        session->notificationManager().showNotification(notificationData, nullptr, WTF::move(callback));
+        return;
+    }
+#else
+    UNUSED_PARAM(sessionID);
+    UNUSED_PARAM(notificationData);
+#endif
+    callback();
+}
 
 void NetworkProcess::setPushAndNotificationsEnabledForOrigin(PAL::SessionID sessionID, const SecurityOriginData& origin, bool enabled, CompletionHandler<void()>&& callback)
 {
@@ -3035,10 +3372,10 @@ void NetworkProcess::getAppBadgeForTesting(PAL::SessionID sessionID, CompletionH
 
 #if ENABLE(INSPECTOR_NETWORK_THROTTLING)
 
-void NetworkProcess::setEmulatedConditions(PAL::SessionID sessionID, std::optional<int64_t>&& bytesPerSecondLimit)
+void NetworkProcess::setEmulatedConditions(PAL::SessionID sessionID, std::optional<uint64_t> bandwidthBytesPerSecond, Seconds latency)
 {
     if (CheckedPtr session = networkSession(sessionID))
-        session->setEmulatedConditions(WTF::move(bytesPerSecondLimit));
+        session->setEmulatedConditions(bandwidthBytesPerSecond, latency);
 }
 
 #endif // ENABLE(INSPECTOR_NETWORK_THROTTLING)
@@ -3080,7 +3417,7 @@ void NetworkProcess::simulatePrivateClickMeasurementConversion(PAL::SessionID se
         session->simulatePrivateClickMeasurementConversion(priority, triggerData, sourceURL, destinationURL);
 }
 
-void NetworkProcess::dumpPrivateClickMeasurement(PAL::SessionID sessionID, CompletionHandler<void(String)>&& completionHandler)
+void NetworkProcess::dumpPrivateClickMeasurement(PAL::SessionID sessionID, CompletionHandler<void(String&&)>&& completionHandler)
 {
     if (CheckedPtr session = networkSession(sessionID))
         return session->dumpPrivateClickMeasurement(WTF::move(completionHandler));
@@ -3167,7 +3504,6 @@ void NetworkProcess::setPrivateClickMeasurementEphemeralMeasurementForTesting(PA
     
     completionHandler();
 }
-
 
 void NetworkProcess::setPrivateClickMeasurementTokenPublicKeyURLForTesting(PAL::SessionID sessionID, URL&& url, CompletionHandler<void()>&& completionHandler)
 {
@@ -3399,8 +3735,9 @@ void NetworkProcess::setCORSDisablingPatternsForPage(WebCore::ProcessIdentifier 
     m_extensionCORSDisablingPatterns.set(pageIdentifier, WTF::move(parsedPatterns));
 }
 
-void NetworkProcess::recordMessagePortTransferDestinationsForSiteIsolation(Vector<WebCore::MessagePortIdentifier>&& ports, WebCore::ProcessIdentifier destination, CompletionHandler<void()>&& completionHandler)
+void NetworkProcess::recordMessagePortTransferDestinationsForSiteIsolation(Vector<WebCore::MessagePortIdentifier>&& portsMoveIn, WebCore::ProcessIdentifier destination, CompletionHandler<void()>&& completionHandler)
 {
+    const auto ports = WTF::move(portsMoveIn);
     for (auto& port : ports)
         m_messagePortChannelRegistry.recordPendingTransferDestination(port, destination);
     completionHandler();
@@ -3426,11 +3763,11 @@ void NetworkProcess::clearAppPrivacyReportTestingData(PAL::SessionID sessionID, 
 #endif
 
 #if ENABLE(WEB_RTC)
-RTCDataChannelRemoteManagerProxy& NetworkProcess::rtcDataChannelProxy()
+RTCDataChannelRemoteManagerProxy& NetworkProcess::rtcDataChannelProxy() LIFETIME_BOUND
 {
     ASSERT(isMainRunLoop());
     if (!m_rtcDataChannelProxy)
-        m_rtcDataChannelProxy = RTCDataChannelRemoteManagerProxy::create(*this);
+        lazyInitialize(m_rtcDataChannelProxy, RTCDataChannelRemoteManagerProxy::create());
     return *m_rtcDataChannelProxy;
 }
 #endif
@@ -3443,6 +3780,9 @@ void NetworkProcess::addWebPageNetworkParameters(PAL::SessionID sessionID, WebPa
 
 void NetworkProcess::removeWebPageNetworkParameters(PAL::SessionID sessionID, WebPageProxyIdentifier pageID)
 {
+    if (CheckedPtr storageSession = this->storageSession(sessionID))
+        storageSession->clearPageSpecificDataForResourceLoadStatistics(pageID);
+
     CheckedPtr session = networkSession(sessionID);
     if (!session)
         return;
@@ -3456,6 +3796,10 @@ void NetworkProcess::removeWebPageNetworkParameters(PAL::SessionID sessionID, We
     }
 
     m_pagesWithRelaxedThirdPartyCookieBlocking.remove(pageID);
+
+    // Not removing pageID from m_allowedWebPageProxyIdentifiers: a web process can still have page-scoped loads in
+    // flight after teardown, and dropping the grant would cancel them. Entries are cleared when the connection goes
+    // away, and a stale identifier grants nothing as long as everything keyed by pageID is revoked above.
 }
 
 void NetworkProcess::countNonDefaultSessionSets(PAL::SessionID sessionID, CompletionHandler<void(uint64_t)>&& completionHandler)
@@ -3466,8 +3810,9 @@ void NetworkProcess::countNonDefaultSessionSets(PAL::SessionID sessionID, Comple
 
 void NetworkProcess::allowFilesAccessFromWebProcess(WebCore::ProcessIdentifier processID, const Vector<String>& paths, CompletionHandler<void()>&& completionHandler)
 {
+    Borrow borrowedPaths = paths;
     if (RefPtr connection = webProcessConnection(processID)) {
-        for (auto& path : paths)
+        for (auto& path : borrowedPaths)
             connection->allowAccessToFile(path);
     } else {
         // If web process is not launched yet, buffer the grant so it can be applied
@@ -3475,7 +3820,7 @@ void NetworkProcess::allowFilesAccessFromWebProcess(WebCore::ProcessIdentifier p
         auto& pendingPaths = m_pendingAllowedFilePathsByProcess.ensure(processID, [] {
             return HashSet<String> { };
         }).iterator->value;
-        for (auto& path : paths)
+        for (auto& path : borrowedPaths)
             pendingPaths.add(path);
     }
     completionHandler();
@@ -3597,6 +3942,11 @@ void NetworkProcess::resetResourceMonitorThrottlerForTesting(PAL::SessionID sess
         session->clearResourceMonitorThrottlerData(WTF::move(completionHandler));
     else
         completionHandler();
+}
+
+void NetworkProcess::setTrackingPreventionContentRuleList(std::optional<WebCompiledContentRuleListData>&& ruleListData)
+{
+    protect(networkContentRuleListManager())->setTrackingPreventionContentRuleList(WTF::move(ruleListData));
 }
 #endif
 

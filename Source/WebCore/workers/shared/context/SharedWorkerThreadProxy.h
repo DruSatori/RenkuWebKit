@@ -52,11 +52,11 @@ public:
     template<typename... Args> static Ref<SharedWorkerThreadProxy> create(Args&&... args) { return adoptRef(*new SharedWorkerThreadProxy(std::forward<Args>(args)...)); }
     WEBCORE_EXPORT ~SharedWorkerThreadProxy();
 
-    static RefPtr<SharedWorkerThreadProxy> byIdentifier(ScriptExecutionContextIdentifier);
-    WEBCORE_EXPORT static bool NODELETE hasInstances();
+    NODELETE static RefPtr<SharedWorkerThreadProxy> byIdentifier(ScriptExecutionContextIdentifier);
+    NODELETE WEBCORE_EXPORT static bool hasInstances();
 
-    SharedWorkerIdentifier NODELETE identifier() const;
-    SharedWorkerThread& thread() { return m_workerThread; }
+    NODELETE SharedWorkerIdentifier identifier() const;
+    SharedWorkerThread& thread() LIFETIME_BOUND { return m_workerThread; }
 
     bool isTerminatingOrTerminated() const { return m_isTerminatingOrTerminated; }
     void setAsTerminatingOrTerminated() { m_isTerminatingOrTerminated = true; }
@@ -104,7 +104,7 @@ private:
     ScriptExecutionContextIdentifier m_contextIdentifier;
     const Ref<SharedWorkerThread> m_workerThread;
     WeakRef<CacheStorageProvider> m_cacheStorageProvider;
-    RefPtr<CacheStorageConnection> m_cacheStorageConnection;
+    const RefPtr<CacheStorageConnection> m_cacheStorageConnection;
     bool m_isTerminatingOrTerminated { false };
     ClientOrigin m_clientOrigin;
 };

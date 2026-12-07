@@ -34,18 +34,12 @@ namespace WebCore {
 
 inline void SVGElement::detachAllProperties()
 {
-    propertyRegistry().detachAllProperties();
+    propertyRegistry().detachAllProperties(*this);
 }
 
 inline void SVGElement::setAnimatedSVGAttributesAreDirty()
 {
     ensureUniqueElementData().setAnimatedSVGAttributesAreDirty(true);
-}
-
-inline void SVGElement::setPresentationalHintStyleIsDirty()
-{
-    ensureUniqueElementData().setPresentationalHintStyleIsDirty(true);
-    invalidateStyle();
 }
 
 inline AtomString SVGElement::className() const

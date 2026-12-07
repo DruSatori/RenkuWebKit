@@ -34,6 +34,7 @@
 #include "WebPushDaemonConstants.h"
 #include "WebPushMessage.h"
 #include <WebCore/ExceptionData.h>
+#include <WebCore/NotificationData.h>
 #include <WebCore/PushPermissionState.h>
 #include <WebCore/PushSubscriptionData.h>
 #include <WebCore/Timer.h>
@@ -99,10 +100,10 @@ public:
     void injectEncryptedPushMessageForTesting(PushClientConnection&, const String&, CompletionHandler<void(bool)>&&);
     void getPendingPushMessage(PushClientConnection&, CompletionHandler<void(const std::optional<WebKit::WebPushMessage>&)>&& replySender);
     void getPendingPushMessages(PushClientConnection&, CompletionHandler<void(const Vector<WebKit::WebPushMessage>&)>&& replySender);
-    void getPushTopicsForTesting(PushClientConnection&, CompletionHandler<void(Vector<String>, Vector<String>)>&&);
-    void subscribeToPushService(PushClientConnection&, const URL& scopeURL, const Vector<uint8_t>& applicationServerKey, CompletionHandler<void(const Expected<WebCore::PushSubscriptionData, WebCore::ExceptionData>&)>&& replySender);
-    void unsubscribeFromPushService(PushClientConnection&, const URL& scopeURL, std::optional<WebCore::PushSubscriptionIdentifier>, CompletionHandler<void(const Expected<bool, WebCore::ExceptionData>&)>&& replySender);
-    void getPushSubscription(PushClientConnection&, const URL& scopeURL, CompletionHandler<void(const Expected<std::optional<WebCore::PushSubscriptionData>, WebCore::ExceptionData>&)>&& replySender);
+    void getPushTopicsForTesting(PushClientConnection&, CompletionHandler<void(Vector<String>&&, Vector<String>&&)>&&);
+    void subscribeToPushService(PushClientConnection&, const URL& scopeURL, const Vector<uint8_t>& applicationServerKey, CompletionHandler<void(const std::expected<WebCore::PushSubscriptionData, WebCore::ExceptionData>&)>&& replySender);
+    void unsubscribeFromPushService(PushClientConnection&, const URL& scopeURL, std::optional<WebCore::PushSubscriptionIdentifier>, CompletionHandler<void(const std::expected<bool, WebCore::ExceptionData>&)>&& replySender);
+    void getPushSubscription(PushClientConnection&, const URL& scopeURL, CompletionHandler<void(const std::expected<std::optional<WebCore::PushSubscriptionData>, WebCore::ExceptionData>&)>&& replySender);
     void incrementSilentPushCount(PushClientConnection&, const WebCore::SecurityOriginData&, CompletionHandler<void(unsigned)>&&);
     void removeAllPushSubscriptions(PushClientConnection&, CompletionHandler<void(unsigned)>&&);
     void removePushSubscriptionsForOrigin(PushClientConnection&, const WebCore::SecurityOriginData&, CompletionHandler<void(unsigned)>&&);
@@ -112,7 +113,7 @@ public:
 #if HAVE(FULL_FEATURED_USER_NOTIFICATIONS)
     void showNotification(PushClientConnection&, const WebCore::NotificationData&, RefPtr<WebCore::NotificationResources>, CompletionHandler<void()>&&);
     void showNotification(const WebCore::PushSubscriptionSetIdentifier&, const WebCore::NotificationData&, RefPtr<WebCore::NotificationResources>, std::optional<unsigned long long> appBadge, CompletionHandler<void()>&&);
-    void getNotifications(PushClientConnection&, const URL& registrationURL, const String& tag, CompletionHandler<void(Expected<Vector<WebCore::NotificationData>, WebCore::ExceptionData>&&)>&&);
+    void getNotifications(PushClientConnection&, const URL& registrationURL, const String& tag, CompletionHandler<void(std::expected<Vector<WebCore::NotificationData>, WebCore::ExceptionData>&&)>&&);
     void cancelNotification(PushClientConnection&, WebCore::SecurityOriginData&&, const WTF::UUID& notificationID);
 
     void getPushPermissionState(PushClientConnection&, const WebCore::SecurityOriginData&, CompletionHandler<void(WebCore::PushPermissionState)>&&);
@@ -122,7 +123,19 @@ public:
     void setAppBadge(PushClientConnection&, WebCore::SecurityOriginData&&, std::optional<uint64_t>);
     void getAppBadgeForTesting(PushClientConnection&, CompletionHandler<void(std::optional<uint64_t>)>&&);
 
+#if PLATFORM(MAC) && HAVE(FULL_FEATURED_USER_NOTIFICATIONS)
+    void getWebCenterNotificationsForTesting(PushClientConnection&, CompletionHandler<void(Vector<String>&&)>&&);
+    void setWebCenterNotificationsDisabledForTesting(PushClientConnection&, const String& centerIdentifier, bool disabled, CompletionHandler<void()>&&);
+    void getWebCenterBundlesDirectoryForTesting(PushClientConnection&, CompletionHandler<void(String&&)>&&);
+#endif
+
     void setProtocolVersionForTesting(PushClientConnection&, unsigned, CompletionHandler<void()>&&);
+
+    // Queues a click on a persistent notification for the client app identified by the subscription set,
+    // and wakes that app so it pulls the click with getPendingNotificationClicks. Returns whether the click was queued.
+    bool enqueueNotificationClick(const WebCore::PushSubscriptionSetIdentifier&, WebCore::NotificationData&&);
+    void getPendingNotificationClicks(PushClientConnection&, CompletionHandler<void(Vector<WebCore::NotificationData>&&)>&&);
+    void injectNotificationClickForTesting(PushClientConnection&, WebCore::NotificationData&&, CompletionHandler<void(bool)>&&);
 
     void setServiceWorkerOriginIsBeingInspected(const WebCore::SecurityOriginData&, bool isInspected);
 
@@ -130,6 +143,11 @@ private:
     WebPushDaemon();
 
     void notifyClientPushMessageIsAvailable(const WebCore::PushSubscriptionSetIdentifier&);
+#if PLATFORM(MAC)
+    enum class ShouldActivateClient : bool { No, Yes };
+    void launchClientToProcessPendingWork(const WebCore::PushSubscriptionSetIdentifier&, ShouldActivateClient);
+#endif
+    void releaseIncomingPushTransactionIfIdle();
 
     void setPushService(RefPtr<PushService>&&);
     void runAfterStartingPushService(Function<void()>&&);
@@ -139,10 +157,15 @@ private:
     void releaseIncomingPushTransaction();
     void incomingPushTransactionTimerFired();
 
-    Seconds NODELETE silentPushTimeout() const;
+    NODELETE Seconds silentPushTimeout() const;
     void rescheduleSilentPushTimer();
     void silentPushTimerFired();
     void didShowNotification(const WebCore::PushSubscriptionSetIdentifier&, const String& scope);
+
+#if PLATFORM(MAC) && HAVE(FULL_FEATURED_USER_NOTIFICATIONS)
+    void showNotificationOnWebCenter(PushClientConnection&, const WebCore::PushSubscriptionSetIdentifier&, const WebCore::NotificationData&, CompletionHandler<void()>&&);
+    String webCenterBundlesDirectory() const;
+#endif
 
 #if PLATFORM(IOS)
     void updateSubscriptionSetState();
@@ -162,6 +185,12 @@ private:
     };
     Deque<PendingPushMessage> m_pendingPushMessages;
 
+    struct PendingNotificationClick {
+        WebCore::PushSubscriptionSetIdentifier identifier;
+        WebCore::NotificationData notificationData;
+    };
+    Deque<PendingNotificationClick> m_pendingNotificationClicks;
+
     WebCore::Timer m_incomingPushTransactionTimer;
     OSObjectPtr<os_transaction_t> m_incomingPushTransaction;
 
@@ -180,8 +209,8 @@ private:
 #endif // HAVE(FULL_FEATURED_USER_NOTIFICATIONS)
 
 #if PLATFORM(IOS)
-    RetainPtr<FBSOpenApplicationService> m_openService;
-    std::unique_ptr<WebClipCache> m_webClipCache;
+    const RetainPtr<FBSOpenApplicationService> m_openService;
+    const std::unique_ptr<WebClipCache> m_webClipCache;
     String m_webClipCachePath;
 #endif
 

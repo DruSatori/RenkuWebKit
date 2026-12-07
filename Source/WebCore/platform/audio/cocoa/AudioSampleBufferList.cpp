@@ -108,10 +108,10 @@ void AudioSampleBufferList::applyGain(float gain)
     applyGain(m_bufferList.get(), gain, m_internalFormat.format());
 }
 
-static void mixBuffers(WebAudioBufferList& destinationBuffer, const AudioBufferList& sourceBuffer, AudioStreamDescription::PCMFormat format, size_t frameCount)
+static void mixBuffers(AudioBufferList& destinationBuffer, const AudioBufferList& sourceBuffer, AudioStreamDescription::PCMFormat format, size_t frameCount)
 {
     auto sourceBufferSpan = span(sourceBuffer);
-    auto destinationBufferSpan = span(*destinationBuffer.list());
+    auto destinationBufferSpan = span(destinationBuffer);
     for (auto [source, destination] : zippedRange(sourceBufferSpan, destinationBufferSpan)) {
         switch (format) {
         case AudioStreamDescription::Int16: {
@@ -235,6 +235,17 @@ OSStatus AudioSampleBufferList::mixFrom(const AudioBufferList& source, size_t fr
     return 0;
 }
 
+OSStatus AudioSampleBufferList::mixTo(AudioBufferList& buffer, size_t frameCount)
+{
+    if (frameCount > m_sampleCount)
+        return kAudio_ParamError;
+    if (buffer.mNumberBuffers > m_bufferList->bufferCount())
+        return kAudio_ParamError;
+
+    mixBuffers(buffer, bufferList(), m_internalFormat.format(), frameCount);
+    return 0;
+}
+
 void AudioSampleBufferList::reset()
 {
     m_sampleCount = 0;
@@ -264,7 +275,7 @@ struct AudioConverterFromABLContext {
 
 static const OSStatus kRanOutOfInputDataStatus = '!mor';
 
-static OSStatus NODELETE audioConverterFromABLCallback(AudioConverterRef, UInt32* ioNumberDataPackets, AudioBufferList* ioData, AudioStreamPacketDescription**, void* inRefCon)
+NODELETE static OSStatus audioConverterFromABLCallback(AudioConverterRef, UInt32* ioNumberDataPackets, AudioBufferList* ioData, AudioStreamPacketDescription**, void* inRefCon)
 {
     if (!ioNumberDataPackets || !ioData || !inRefCon) {
         LOG_ERROR("AudioSampleBufferList::audioConverterCallback() invalid input to AudioConverterInput");
@@ -297,7 +308,7 @@ OSStatus AudioSampleBufferList::copyFrom(const AudioBufferList& source, size_t f
     AudioStreamBasicDescription inputFormat;
     UInt32 propertyDataSize = sizeof(inputFormat);
     PAL::AudioConverterGetProperty(converter, kAudioConverterCurrentInputStreamDescription, &propertyDataSize, &inputFormat);
-    ASSERT(frameCount <= span(source)[0].mDataByteSize / inputFormat.mBytesPerPacket);
+    ASSERT_WITH_SECURITY_IMPLICATION(frameCount <= span(source)[0].mDataByteSize / inputFormat.mBytesPerPacket);
 
     AudioConverterFromABLContext context { source, frameCount, inputFormat.mBytesPerPacket };
 

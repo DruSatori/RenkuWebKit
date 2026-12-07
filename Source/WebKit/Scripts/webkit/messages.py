@@ -26,8 +26,10 @@ import re
 import sys
 
 from webkit.opaque_ipc_types import opaque_ipc_types
+from webkit.untrusted_origins import unwrap_if_untrusted, unwrap_untrusted
 from webkit import parser
-from webkit.model import BUILTIN_ATTRIBUTE, SYNCHRONOUS_ATTRIBUTE, ALLOWEDWHENWAITINGFORSYNCREPLY_ATTRIBUTE, ALLOWEDWHENWAITINGFORSYNCREPLYDURINGUNBOUNDEDIPC_ATTRIBUTE, MAINTHREADCALLBACK_ATTRIBUTE, ANYTHREADCALLBACK_ATTRIBUTE, STREAM_ATTRIBUTE, CALL_WITH_REPLY_ID_ATTRIBUTE, MessageReceiver, Message
+from webkit import swift_types
+from webkit.model import BUILTIN_ATTRIBUTE, SYNCHRONOUS_ATTRIBUTE, ALLOWEDWHENWAITINGFORSYNCREPLY_ATTRIBUTE, ALLOWEDWHENWAITINGFORSYNCREPLYDURINGUNBOUNDEDIPC_ATTRIBUTE, MAINTHREADCALLBACK_ATTRIBUTE, ANYTHREADCALLBACK_ATTRIBUTE, STREAM_ATTRIBUTE, CALL_WITH_REPLY_ID_ATTRIBUTE, NOT_USING_IPC_CONNECTION_ATTRIBUTE, WANTS_DISPATCH_MESSAGE_ATTRIBUTE, WANTS_ASYNC_DISPATCH_MESSAGE_ATTRIBUTE, MessageReceiver, Message
 
 _license_header = """/*
  * Copyright (C) 2021-2023 Apple Inc. All rights reserved.
@@ -54,14 +56,11 @@ _license_header = """/*
  */
 """
 
-WANTS_DISPATCH_MESSAGE_ATTRIBUTE = 'WantsDispatchMessage'
-WANTS_ASYNC_DISPATCH_MESSAGE_ATTRIBUTE = 'WantsAsyncDispatchMessage'
 NOT_STREAM_ENCODABLE_ATTRIBUTE = 'NotStreamEncodable'
 NOT_STREAM_ENCODABLE_REPLY_ATTRIBUTE = 'NotStreamEncodableReply'
 STREAM_BATCHED_ATTRIBUTE = 'StreamBatched'
 CAN_DISPATCH_OUT_OF_ORDER_ATTRIBUTE = 'CanDispatchOutOfOrder'
 REPLY_CAN_DISPATCH_OUT_OF_ORDER_ATTRIBUTE = 'ReplyCanDispatchOutOfOrder'
-NOT_USING_IPC_CONNECTION_ATTRIBUTE = 'NotUsingIPCConnection'
 
 PROCESS_NAMES = ["UI", "Networking", "GPU", "WebContent", "Model"]
 
@@ -98,9 +97,19 @@ class MessageEnumerator(object):
         assert(all([message.has_attribute(SYNCHRONOUS_ATTRIBUTE) == is_synchronous for message in self.messages]))
         return is_synchronous
 
+    def has_async_reply(self):
+        def message_has_async_reply(message):
+            return (not message.is_async_reply
+                    and message.reply_parameters is not None
+                    and not message.has_attribute(SYNCHRONOUS_ATTRIBUTE)
+                    and not self.receiver.has_attribute(NOT_USING_IPC_CONNECTION_ATTRIBUTE))
+        has_async_reply = message_has_async_reply(self.messages[0])
+        assert (all([message_has_async_reply(message) == has_async_reply for message in self.messages]))
+        return has_async_reply
+
     @classmethod
     def sort_key(cls, obj):
-        return obj.synchronous(), receiver_enumerator_order_key(obj.receiver.name), str(obj)
+        return obj.synchronous(), obj.has_async_reply(), receiver_enumerator_order_key(obj.receiver.name), str(obj)
 
 
 def get_message_enumerators(receivers):
@@ -154,6 +163,7 @@ def types_that_must_be_moved():
         'std::optional<WebKit::SharedVideoFrame>',
         'Vector<WebCore::SharedMemory::Handle>',
         'WebKit::WebGPU::ExternalTextureDescriptor',
+        'WebKit::WebGPU::ImageCopyExternalImageVideoSource',
         'WebCore::GraphicsContextGL::ExternalImageSource',
         'WebCore::GraphicsContextGL::ExternalSyncSource',
         'WebCore::ProcessIdentity',
@@ -169,6 +179,7 @@ def types_that_must_be_moved():
         'std::optional<Vector<WebKit::SandboxExtensionHandle>>',
         'WebKit::NetworkSessionCreationParameters',
         'WebKit::FullScreenMediaDetails',
+        'WebKit::ImmersiveElementDetails',
         'WebKit::GPUProcessCreationParameters',
         'WebKit::ModelProcessCreationParameters',
         'WebKit::NetworkProcessCreationParameters',
@@ -184,6 +195,7 @@ def types_that_must_be_moved():
         'WebKit::WebIDBResult',
         'WebKit::LoadParameters',
         'WebKit::AdditionalFonts',
+        'WebKit::DisplayListData',
         'WebCore::ShareableBitmapHandle',
         'WebCore::ShareableResourceHandle',
         'WebCore::ShareableSpatialImage',
@@ -207,7 +219,36 @@ def types_that_must_be_moved():
         'HashMap<WebKit::ImageBufferSetIdentifier, std::unique_ptr<WebKit::BufferSetBackendHandle>>',
         'WebCore::DMABufBufferAttributes',
         'std::optional<WebCore::DMABufBufferAttributes>',
+        'WebCore::DocumentSyncSerializationData',
+        'WebCore::FrameTreeSyncSerializationData',
     ]
+
+
+def split_template_arguments(arguments):
+    result = []
+    depth = 0
+    start = 0
+    for index, character in enumerate(arguments):
+        if character == '<':
+            depth += 1
+        elif character == '>':
+            depth -= 1
+        elif character == ',' and depth == 0:
+            result.append(arguments[start:index].strip())
+            start = index + 1
+    result.append(arguments[start:].strip())
+    return result
+
+
+def type_must_be_moved(type):
+    if type in types_that_must_be_moved():
+        return True
+
+    variant_match = re.match(r'^Variant<(.*)>$', type)
+    if variant_match:
+        return any(type_must_be_moved(argument) for argument in split_template_arguments(variant_match.group(1)))
+
+    return False
 
 
 builtin_types = frozenset([
@@ -226,7 +267,10 @@ builtin_types = frozenset([
     'WebCore::TrackID',
 ])
 
+
 def function_parameter_type(type, kind, for_reply=False):
+    type = unwrap_if_untrusted(type)
+
     # Don't use references for built-in types.
     if type in builtin_types:
         return type
@@ -234,22 +278,24 @@ def function_parameter_type(type, kind, for_reply=False):
     if kind.startswith('enum:'):
         return type
 
-    if type in types_that_must_be_moved() or for_reply:
+    if type_must_be_moved(type) or for_reply:
         return '%s&&' % type
 
     return 'const %s&' % type
 
 
 def function_parameter_requires_suppress_forward_decl(type, kind, for_reply=False):
+    type = unwrap_if_untrusted(type)
     return not (
         type in builtin_types or
         kind.startswith('enum:') or
-        type in types_that_cannot_be_forward_declared()
+        type in types_that_cannot_be_forward_declared() or
+        type_must_be_moved(type)
     )
 
 
 def arguments_constructor_name(type, name):
-    if type in types_that_must_be_moved():
+    if type_must_be_moved(unwrap_if_untrusted(type)):
         return 'WTF::move(%s)' % name
 
     return name
@@ -263,7 +309,7 @@ def message_to_struct_declaration(receiver, message):
     result.append('public:\n')
     result.append('    using Arguments = std::tuple<%s>;\n' % ', '.join([parameter.type for parameter in message.parameters]))
     result.append('\n')
-    result.append('    static IPC::MessageName name() { return IPC::MessageName::%s_%s; }\n' % (receiver.name, message.name))
+    result.append('    static constexpr IPC::MessageName name() { return IPC::MessageName::%s_%s; }\n' % (receiver.name, message.name))
     result.append('    static constexpr bool isSync = %s;\n' % ('false', 'true')[message.reply_parameters is not None and message.has_attribute(SYNCHRONOUS_ATTRIBUTE)])
     result.append('    static constexpr bool canDispatchOutOfOrder = %s;\n' % ('false', 'true')[message.has_attribute(CAN_DISPATCH_OUT_OF_ORDER_ATTRIBUTE)])
     result.append('    static constexpr bool replyCanDispatchOutOfOrder = %s;\n' % ('false', 'true')[message.reply_parameters is not None and message.has_attribute(REPLY_CAN_DISPATCH_OUT_OF_ORDER_ATTRIBUTE)])
@@ -328,15 +374,15 @@ def message_to_struct_declaration(receiver, message):
         if message.is_async_reply:
             # Extract original message name (remove 'Reply' suffix)
             original_message_name = message.name[:-5] if message.name.endswith('Reply') else message.name
-            if not opaque_ipc_types.reply_webcontent_dispatchable(receiver.name, original_message_name, parameter.name, parameter.type):
+            if not opaque_ipc_types.reply_webcontent_dispatchable(receiver.name, original_message_name, parameter.name, unwrap_if_untrusted(parameter.type)):
                 result.append('        ASSERT(!isInWebProcess());\n')
         else:
-            if not opaque_ipc_types.webcontent_dispatchable(receiver.name, message.name, parameter.name, parameter.type):
+            if not opaque_ipc_types.webcontent_dispatchable(receiver.name, message.name, parameter.name, unwrap_if_untrusted(parameter.type)):
                 result.append('        ASSERT(!isInWebProcess());\n')
         result.append('        ')
         if requires_suppress_forward_decl[i]:
             result.append('SUPPRESS_FORWARD_DECL_ARG ')
-        if parameter.type in types_that_must_be_moved():
+        if type_must_be_moved(unwrap_if_untrusted(parameter.type)):
             result.append('encoder << WTF::move(m_%s);\n' % parameter.name)
         else:
             result.append('encoder << m_%s;\n' % parameter.name)
@@ -380,16 +426,46 @@ def atomic_object_identifier(type):
         'WebKit::RemoteRenderingBackendIdentifier',
         'WebKit::RemoteGraphicsContextIdentifier',
         'WebKit::RemoteGradientIdentifier',
+        'WebKit::RemoteFreeformGradientIdentifier',
+        'WebKit::RemoteMeshGradientIdentifier',
         'WebKit::RemoteDisplayListIdentifier',
         'WebKit::RemoteDisplayListRecorderIdentifier',
         'WebKit::RemoteMediaResourceIdentifier',
         'WebKit::RemotePathImplIdentifier',
         'WebKit::RemoteSerializedImageBufferIdentifier',
-        'WebKit::RemoteSnapshotIdentifier',
         'WebKit::RemoteSnapshotRecorderIdentifier',
         'WebKit::RemoteVideoFrameIdentifier',
+        'WebKit::RendererBufferIdentifier',
         'WebKit::StorageAreaIdentifier',
         'WebKit::WebGPUIdentifier',
+        'WebKit::WebGPUAdapterIdentifier',
+        'WebKit::WebGPUBindGroupIdentifier',
+        'WebKit::WebGPUBindGroupLayoutIdentifier',
+        'WebKit::WebGPUBufferIdentifier',
+        'WebKit::WebGPUCommandBufferIdentifier',
+        'WebKit::WebGPUCommandEncoderIdentifier',
+        'WebKit::WebGPUCompositorIntegrationIdentifier',
+        'WebKit::WebGPUComputePassEncoderIdentifier',
+        'WebKit::WebGPUComputePipelineIdentifier',
+        'WebKit::WebGPUDeviceIdentifier',
+        'WebKit::WebGPUExternalTextureIdentifier',
+        'WebKit::WebGPUPipelineLayoutIdentifier',
+        'WebKit::WebGPUPresentationContextIdentifier',
+        'WebKit::WebGPUQuerySetIdentifier',
+        'WebKit::WebGPUQueueIdentifier',
+        'WebKit::WebGPURenderBundleIdentifier',
+        'WebKit::WebGPURenderBundleEncoderIdentifier',
+        'WebKit::WebGPURenderPassEncoderIdentifier',
+        'WebKit::WebGPURenderPipelineIdentifier',
+        'WebKit::WebGPUSamplerIdentifier',
+        'WebKit::WebGPUShaderModuleIdentifier',
+        'WebKit::WebGPUTextureIdentifier',
+        'WebKit::WebGPUTextureViewIdentifier',
+        'WebKit::WebGPUXRBindingIdentifier',
+        'WebKit::WebGPUXRProjectionLayerIdentifier',
+        'WebKit::WebGPUXRSubImageIdentifier',
+        'WebKit::WebGPUXRViewIdentifier',
+        'WebKit::RemoteGPUIdentifier',
         'WebKit::RemoteRenderingBackendIdentifier',
         'WebKit::RemoteGraphicsContextGLIdentifier',
         'WebKit::VideoEncoderIdentifier',
@@ -430,6 +506,7 @@ def serialized_identifiers():
     # FIXME: This can be derived from *.serialization.in files.
     return [
         'IPC::AsyncReplyID',
+        'WebCore::AgentClusterIdentifier',
         'WebCore::AttributedStringTextListID',
         'WebCore::AttributedStringTextTableBlockID',
         'WebCore::AttributedStringTextTableID',
@@ -438,8 +515,10 @@ def serialized_identifiers():
         'WebCore::BackgroundFetchRecordIdentifier',
         'WebCore::BrowsingContextGroupIdentifier',
         'WebCore::DOMCacheIdentifierID',
+        'WebCore::DebuggerPauseSessionIdentifier',
         'WebCore::DictationContext',
         'WebCore::NodeIdentifier',
+        'WebCore::DeferredFetchIdentifier',
         'WebCore::FetchIdentifier',
         'WebCore::FileSystemHandleIdentifier',
         'WebCore::FileSystemSyncAccessHandleIdentifier',
@@ -458,9 +537,11 @@ def serialized_identifiers():
         'WebCore::MediaSessionIdentifier',
         'WebCore::ModelPlayerIdentifier',
         'WebCore::MediaUniqueIdentifier',
-        'WebCore::NavigationIdentifier',
+        'WebCore::NavigationIdentifierID',
         'WebCore::OpaqueOriginIdentifier',
+        'WebCore::PendingNavigateEventIdentifier',
         'WebCore::PageIdentifier',
+        'WebCore::PlaceholderFrameIdentifier',
         'WebCore::PlatformLayerIdentifierID',
         'WebCore::PlaybackTargetClientContextID',
         'WebCore::NonSerializedDataIdentifier',
@@ -519,10 +600,11 @@ def serialized_identifiers():
         'WebKit::MessageBatchIdentifier',
         'WebKit::NetworkResourceLoadIdentifier',
         'WebKit::NonProcessQualifiedContentWorldIdentifier',
+        'WebKit::NonProcessQualifiedRealmIdentifier',
         'WebKit::PDFPluginIdentifier',
         'WebKit::PageGroupIdentifier',
+        'WebKit::PolicyListenerIdentifier',
         'WebKit::QuotaIncreaseRequestIdentifier',
-        'WebKit::RealmIdentifier',
         'WebKit::RemoteAudioDestinationIdentifier',
         'WebKit::RemoteAudioHardwareListenerIdentifier',
         'WebKit::RemoteAudioVideoRendererIdentifier',
@@ -530,7 +612,10 @@ def serialized_identifiers():
         'WebKit::RemoteCDMInstanceIdentifier',
         'WebKit::RemoteCDMInstanceSessionIdentifier',
         'WebKit::RemoteGraphicsContextIdentifier',
+        'WebKit::RemoteGPUIdentifier',
         'WebKit::RemoteGradientIdentifier',
+        'WebKit::RemoteFreeformGradientIdentifier',
+        'WebKit::RemoteMeshGradientIdentifier',
         'WebKit::RemoteDisplayListIdentifier',
         'WebKit::RemoteDisplayListRecorderIdentifier',
         'WebKit::RemoteLegacyCDMIdentifier',
@@ -540,10 +625,10 @@ def serialized_identifiers():
         'WebKit::RemotePathImplIdentifier',
         'WebKit::RemoteRemoteCommandListenerIdentifier',
         'WebKit::RemoteSerializedImageBufferIdentifier',
-        'WebKit::RemoteSnapshotIdentifier',
         'WebKit::RemoteSnapshotRecorderIdentifier',
         'WebKit::RemoteVideoFrameIdentifier',
         'WebKit::RemoteRenderingBackendIdentifier',
+        'WebKit::RendererBufferIdentifier',
         'WebKit::RenderingUpdateID',
         'WebKit::RetrieveRecordResponseBodyCallbackIdentifier',
         'WebKit::SampleBufferDisplayLayerIdentifier',
@@ -553,6 +638,8 @@ def serialized_identifiers():
         'WebKit::StorageAreaImplIdentifier',
         'WebKit::StorageAreaMapIdentifier',
         'WebKit::StorageNamespaceIdentifier',
+        'WebKit::TabCaptureWindowConsumerIdentifier',
+        'WebKit::TabCaptureWindowIdentifier',
         'WebKit::TapIdentifier',
         'WebKit::TextCheckerRequestID',
         'WebKit::UserContentControllerIdentifier',
@@ -567,7 +654,34 @@ def serialized_identifiers():
         'WebKit::WebExtensionPortChannelIdentifier',
         'WebKit::WebExtensionTabIdentifier',
         'WebKit::WebExtensionWindowIdentifier',
+        'WebKit::WebGPUAdapterIdentifier',
+        'WebKit::WebGPUBindGroupIdentifier',
+        'WebKit::WebGPUBindGroupLayoutIdentifier',
+        'WebKit::WebGPUBufferIdentifier',
+        'WebKit::WebGPUCommandBufferIdentifier',
+        'WebKit::WebGPUCommandEncoderIdentifier',
+        'WebKit::WebGPUCompositorIntegrationIdentifier',
+        'WebKit::WebGPUComputePassEncoderIdentifier',
+        'WebKit::WebGPUComputePipelineIdentifier',
+        'WebKit::WebGPUDeviceIdentifier',
+        'WebKit::WebGPUExternalTextureIdentifier',
         'WebKit::WebGPUIdentifier',
+        'WebKit::WebGPUPipelineLayoutIdentifier',
+        'WebKit::WebGPUPresentationContextIdentifier',
+        'WebKit::WebGPUQuerySetIdentifier',
+        'WebKit::WebGPUQueueIdentifier',
+        'WebKit::WebGPURenderBundleEncoderIdentifier',
+        'WebKit::WebGPURenderBundleIdentifier',
+        'WebKit::WebGPURenderPassEncoderIdentifier',
+        'WebKit::WebGPURenderPipelineIdentifier',
+        'WebKit::WebGPUSamplerIdentifier',
+        'WebKit::WebGPUShaderModuleIdentifier',
+        'WebKit::WebGPUTextureIdentifier',
+        'WebKit::WebGPUTextureViewIdentifier',
+        'WebKit::WebGPUXRBindingIdentifier',
+        'WebKit::WebGPUXRProjectionLayerIdentifier',
+        'WebKit::WebGPUXRSubImageIdentifier',
+        'WebKit::WebGPUXRViewIdentifier',
         'WebKit::WebPageProxyIdentifier',
         'WebKit::WebTransportSessionIdentifier',
         'WebKit::WebURLSchemeHandlerIdentifier',
@@ -589,12 +703,24 @@ def types_that_cannot_be_forward_declared():
         'Inspector::ExtensionTabID',
         'Inspector::FrameResource',
         'Inspector::FrameResourceData',
+        'Inspector::InitiatorCallFrame',
+        'Inspector::InitiatorData',
+        'Inspector::InspectorURLPattern',
+        'Inspector::InterceptPattern',
+        'Inspector::NetworkInterceptOwner',
+        'Inspector::NetworkInterception',
+        'Inspector::NetworkInterceptionAction',
+        'Inspector::NetworkInterceptionErrorType',
+        'Inspector::NetworkInterceptionPhase',
+        'Inspector::NetworkInterceptionResolution',
+        'Inspector::RequestExtras',
         'Inspector::ResourceType',
         'Inspector::SearchMatch',
         'Inspector::SearchResult',
         'MachSendRight',
         'MediaTime',
         'WebCore::NowPlayingCandidateState',
+        'PlatformXR::AnchorIdentifier',
         'PlatformXR::CompositionLayerType',
         'PlatformXR::DeviceLayer',
         'PlatformXR::ReferenceSpaceType',
@@ -602,6 +728,8 @@ def types_that_cannot_be_forward_declared():
         'PlatformXR::HitTestSource',
         'PlatformXR::LayerHandle',
         'PlatformXR::LayerLayout',
+        'PlatformXR::Pose',
+        'PlatformXR::LayerUpdateMode',
         'PlatformXR::SessionFeature',
         'PlatformXR::SessionMode',
         'PlatformXR::TransientInputHitTestOptions',
@@ -610,15 +738,16 @@ def types_that_cannot_be_forward_declared():
         'String',
         'WebCore::BackForwardFrameItemIdentifier',
         'WebCore::BackForwardItemIdentifier',
+        'WebCore::ColorSpace',
         'WebCore::ControlStyle',
         'WebCore::DOMCacheIdentifier',
         'WebCore::DOMCacheEngine::CacheIdentifierOrError',
         'WebCore::DOMCacheEngine::RemoveCacheIdentifierOrError',
-        'WebCore::DestinationColorSpace',
         'WebCore::DiagnosticLoggingDomain',
         'WebCore::DictationContext',
         'WebCore::DragApplicationFlags',
         'WebCore::DragEventTargetData',
+        'WebCore::FetchOptionsDestination',
         'WebCore::FileSystemHandleGlobalIdentifier',
         'WebCore::FloatBoxExtent',
         'WebCore::GCGLExtension',
@@ -631,6 +760,7 @@ def types_that_cannot_be_forward_declared():
         'WebCore::HostingContext',
         'WebCore::IDBKeyPath',
         'WebCore::IntDegrees',
+        'WebCore::InteractiveModelElementHitTestResult',
         'WebCore::IndexIDToIndexKeyMap',
         'WebCore::JSHandleIdentifier',
         'WebCore::MediaAccessDenialReason',
@@ -639,18 +769,26 @@ def types_that_cannot_be_forward_declared():
         'WebCore::MediaSessionRestrictions',
         'WebCore::ModalContainerControlType',
         'WebCore::NativeImageReference',
+        'WebCore::NavigationIdentifier',
         'WebCore::NotificationPayload',
         'WebCore::PathArc',
+        'WebCore::PathArcColorThickness',
         'WebCore::PathClosedArc',
         'WebCore::PathDataBezierCurve',
         'WebCore::PathDataLine',
         'WebCore::PathDataLineColorThickness',
         'WebCore::PathDataQuadCurve',
         'WebCore::PatternParameters',
+        'WebCore::ImageBufferTransferIdentifier',
+        'WebCore::PlaceholderFrameIdentifier',
+        'WebCore::PlaceholderRenderingContextIdentifier',
+        'WebCore::RemotePlaceholderRenderingContextIdentifier',
         'WebCore::PlatformLayerIdentifier',
         'WebCore::PlatformMediaError',
         'WebCore::PlaybackTargetClientContextIdentifier',
         'WebCore::PointerID',
+        'WebCore::QualifiedMediaSessionIdentifier',
+        'WebCore::QualifiedPageIdentifier',
         'WebCore::RTCDataChannelIdentifier',
         'WebCore::ReferrerPolicy',
         'WebCore::RenderingMode',
@@ -668,6 +806,7 @@ def types_that_cannot_be_forward_declared():
         'WebCore::TextDrawingModeFlags',
         'WebCore::TrackID',
         'WebCore::TransferredMessagePort',
+        'WebCore::UnvalidatedDigitalCredentialRequest',
         'WebCore::UserGestureTokenIdentifier',
         'WebCore::WebLockIdentifier',
         'WebKit::ActivityStateChangeID',
@@ -681,22 +820,32 @@ def types_that_cannot_be_forward_declared():
         'WebKit::FileSystemSyncAccessHandleInfo',
         'WebKit::FocusedElementInformation',
         'WebKit::GPUProcessConnectionInfo',
+        'WebKit::IPCTesterChoice',
+        'WebKit::IPCTesterColor',
+        'WebKit::IPCTesterVariant',
         'WebKit::ImageBufferSetIdentifier',
+        'WebKit::ImmersiveElementDetails',
         'WebKit::LayerHostingContextID',
         'WebKit::LegacyCustomProtocolID',
         'WebKit::PlaybackSessionContextIdentifier',
+        'WebKit::RealmIdentifier',
         'WebKit::RemoteMediaResourceLoaderIdentifier',
         'WebKit::RemoteNativeImageReadReference',
         'WebKit::RemoteNativeImageReference',
         'WebKit::RemoteNativeImageWriteReference',
+        'WebKit::RemoteSnapshotIdentifier',
         'WebKit::RemoteVideoFrameReadReference',
+        'WebKit::RemoteVideoFrameReference',
         'WebKit::RemoteVideoFrameWriteReference',
+        'WebKit::RendererBufferIdentifier',
         'WebKit::RenderingUpdateID',
         'WebKit::TextCheckerRequestID',
         'WebKit::TransactionID',
         'WebKit::WCContentBufferIdentifier',
         'WebKit::WCLayerTreeHostIdentifier',
         'WebKit::WebExtensionActionClickBehavior',
+        'WebKit::WebExtensionBookmarkChanges',
+        'WebKit::WebExtensionBookmarkParameters',
         'WebKit::WebExtensionCommandParameters',
         'WebKit::WebExtensionContentWorldType',
         'WebKit::WebExtensionDataType',
@@ -726,6 +875,7 @@ def conditions_for_header(header):
         '"DataDetectionResult.h"': ["PLATFORM(COCOA)"],
         '"DynamicViewportSizeUpdate.h"': ["PLATFORM(IOS_FAMILY)"],
         '"RendererBufferFormat.h"': ["PLATFORM(GTK)", "PLATFORM(WPE)"],
+        '"RendererBufferIdentifier.h"': ["PLATFORM(GTK)", "PLATFORM(WPE)"],
         '"GestureTypes.h"': ["PLATFORM(COCOA)"],
         '"InputMethodState.h"': ["PLATFORM(GTK)", "PLATFORM(WPE)"],
         '"MediaPlaybackTargetContextSerialized.h"': ["ENABLE(WIRELESS_PLAYBACK_TARGET)"],
@@ -738,6 +888,7 @@ def conditions_for_header(header):
         '"RemoteLegacyCDMIdentifier.h"': ["ENABLE(GPU_PROCESS) && ENABLE(LEGACY_ENCRYPTED_MEDIA)"],
         '"RemoteLegacyCDMSessionIdentifier.h"': ["ENABLE(GPU_PROCESS) && ENABLE(LEGACY_ENCRYPTED_MEDIA)"],
         '"RemoteMediaResourceLoaderIdentifier.h"': ["ENABLE(GPU_PROCESS) && ENABLE(VIDEO)"],
+        '"RevealItem.h"': ["ENABLE(REVEAL)"],
         '"SoupCookiePersistentStorageType.h"': ["USE(SOUP)"],
         '"SharedCARingBuffer.h"': ["PLATFORM(COCOA)"],
         '"UserMessage.h"': ["USE(GLIB)"],
@@ -788,6 +939,13 @@ def forward_declarations_and_headers(receiver):
     for parameter in receiver.iterparameters():
         kind = parameter.kind
         type = parameter.type
+
+        # The message class deals in the wrapped type, so forward declare that; the
+        # wrapper's own header is still needed for the Arguments tuple.
+        unwrapped_type = unwrap_untrusted(type)
+        if unwrapped_type:
+            headers.update(headers_for_type(type))
+            type = unwrapped_type
 
         if type.startswith('std::optional<') and type.endswith('>'):
             type = type[14: len(type) - 1]
@@ -851,6 +1009,63 @@ def message_to_completion_handler_using_declaration(receiver, message):
     return 'using %s = WTF::RefCountable<Messages::%s::%s::Reply>;' % (completion_handler_name, receiver.name, message.name)
 
 
+# Messages whose Swift handlers reply through a C++ completion handler. A message that takes Swift
+# types encodes its reply itself.
+def messages_with_completion_handlers(receiver):
+    return [x for x in receiver.messages if x.reply_parameters is not None and not receiver.takes_swift_types(x)]
+
+
+def messages_with_distinct_reply_types(receiver):
+    seen = set()
+    result = []
+    for message in messages_with_completion_handlers(receiver):
+        key = tuple(parameter.type for parameter in message.reply_parameters)
+        if key in seen:
+            continue
+        seen.add(key)
+        result.append(message)
+    return result
+
+
+def message_to_complete_with_default_reply_declaration(receiver, message):
+    return 'void completeWithDefaultReply(%sCompletionHandler&);' % message.name
+
+
+def message_to_complete_with_default_reply_definition(receiver, message):
+    return '\n'.join([
+        'void completeWithDefaultReply(%sCompletionHandler& completionHandler)' % message.name,
+        '{',
+        '    IPC::Connection::cancelReply<Messages::%s::%s>(*completionHandler);' % (receiver.name, message.name),
+        '}',
+    ])
+
+
+# The C++ type of a message's reply if it is a single primitive, which Swift passes through complete().
+def swift_primitive_reply_type(message):
+    reply_parameters = message.reply_parameters or []
+    if len(reply_parameters) != 1:
+        return None
+    cpp_type = _strip_cpp_type_decorations(reply_parameters[0].type)
+    return cpp_type if _swift_primitive_type_name(cpp_type) else None
+
+
+def messages_with_distinct_primitive_reply_types(receiver):
+    return [x for x in messages_with_distinct_reply_types(receiver) if swift_primitive_reply_type(x)]
+
+
+def message_to_complete_declaration(receiver, message):
+    return 'void complete(%sCompletionHandler&, %s);' % (message.name, swift_primitive_reply_type(message))
+
+
+def message_to_complete_definition(receiver, message):
+    return '\n'.join([
+        'void complete(%sCompletionHandler& completionHandler, %s reply)' % (message.name, swift_primitive_reply_type(message)),
+        '{',
+        '    (*completionHandler)(reply);',
+        '}',
+    ])
+
+
 def generate_messages_header(receiver):
     result = []
 
@@ -884,7 +1099,7 @@ def generate_messages_header(receiver):
         else:
             result.append('class ' + forwarder_class + ': public RefCounted<' + forwarder_class + '>, public IPC::MessageReceiver {\n')
         result.append('public:\n')
-        result.append('    static Ref<' + forwarder_class + '> createFromWeak(' + handler_namespace + '::' + weak_ref_class + '* _Nonnull handler)\n')
+        result.append('    static Ref<' + forwarder_class + '> createFromWeak(' + handler_namespace + '::' + weak_ref_class + '* WTF_NONNULL handler)\n')
         result.append('    {\n')
         result.append('        return adoptRef(*new ' + forwarder_class + '(handler));\n')
         result.append('    }\n')
@@ -902,15 +1117,26 @@ def generate_messages_header(receiver):
             result.append('    void ref() const final { RefCounted::ref(); }\n')
             result.append('    void deref() const final { RefCounted::deref(); }\n')
         result.append('private:\n')
-        result.append('    ' + forwarder_class + '(' + handler_namespace + '::' + weak_ref_class + '* _Nonnull);\n')
+        result.append('    ' + forwarder_class + '(' + handler_namespace + '::' + weak_ref_class + '* WTF_NONNULL);\n')
         result.append('    std::unique_ptr<' + handler_namespace + '::' + class_name + '> getMessageTarget();\n')
         result.append('    std::unique_ptr<' + handler_namespace + '::' + weak_ref_class + '> m_handler;\n')
-        result.append('} SWIFT_SHARED_REFERENCE(.ref, .deref);\n\n')
+        result.append('} DERIVED_CLASS_SWIFT_SHARED_REFERENCE(.ref, .deref);\n\n')
         result.append('}\n')
         result.append('\n')
         result.append('using %s = Ref<WebKit::%s>;\n' % (ref_forwarder_class, forwarder_class))
         result.append('\n')
     if_swift_enabled(receiver, result, append_message_forwarder_class_for_swift, None)
+
+    def append_swift_type_aliases(result):
+        aliases = swift_type_aliases(receiver)
+        for namespace in sorted(aliases):
+            result.append('namespace %s {\n' % namespace)
+            for alias in sorted(aliases[namespace]):
+                result.append('using %s = %s;\n' % (alias, aliases[namespace][alias]))
+            result.append('}\n')
+            result.append('\n')
+    if swift_type_aliases(receiver):
+        if_swift_enabled(receiver, result, append_swift_type_aliases, None)
 
     result.append('namespace Messages {\nnamespace %s {\n' % receiver.name)
     result.append('\n')
@@ -934,10 +1160,17 @@ def generate_messages_header(receiver):
     result.append('} // namespace %s\n} // namespace Messages\n' % receiver.name)
 
     def append_completion_handler_types_for_swift(result):
+        reply_messages = messages_with_completion_handlers(receiver)
         result.append('\n')
         result.append('namespace CompletionHandlers {\nnamespace %s {\n' % receiver.name)
-        result.append('\n'.join([message_to_completion_handler_using_declaration(receiver, x) for x in receiver.messages if x.reply_parameters is not None]))
+        result.append('\n'.join([message_to_completion_handler_using_declaration(receiver, x) for x in reply_messages]))
         result.append('\n')
+        if reply_messages:
+            result.append('\n')
+            result.append('\n\n'.join([message_to_complete_with_default_reply_declaration(receiver, x) for x in messages_with_distinct_reply_types(receiver)]))
+            result.append('\n')
+            for message in messages_with_distinct_primitive_reply_types(receiver):
+                result.append('\n%s\n' % message_to_complete_declaration(receiver, message))
         result.append('} // namespace %s\n} // namespace CompletionHandlers\n' % receiver.name)
         result.append('\n')
     if_swift_enabled(receiver, result, append_completion_handler_types_for_swift, None)
@@ -948,12 +1181,160 @@ def generate_messages_header(receiver):
     return ''.join(result)
 
 
-def handler_function(receiver, message):
+_SWIFT_WRAPPER_TEMPLATES = ('Ref', 'RefPtr', 'Vector')
+
+
+class UnmappableSwiftType(Exception):
+    pass
+
+
+# The Swift spelling of a builtin_types entry, derived rather than tabulated. Entries that are not
+# primitives at all (WebCore::TrackID) fall through to the namespaced rule.
+def _swift_primitive_type_name(cpp_type):
+    if cpp_type not in builtin_types:
+        return None
+    if cpp_type == 'size_t':
+        return 'Int'
+    if cpp_type in ('bool', 'float', 'double'):
+        return cpp_type.capitalize()
+    match = re.match(r'^(u?)int(\d+)_t$', cpp_type)
+    return '%sInt%s' % ('U' if match.group(1) else '', match.group(2)) if match else None
+
+
+def _strip_cpp_type_decorations(cpp_type):
+    return re.sub(r'^(?:const\s+|struct\s+|class\s+|enum\s+)+', '', cpp_type.strip()).rstrip('&').strip()
+
+
+def swift_type_name(cpp_type):
+    cpp_type = _strip_cpp_type_decorations(cpp_type)
+
+    primitive = _swift_primitive_type_name(cpp_type)
+    if primitive:
+        return primitive
+
+    match = re.match(r'^(%s)<(.+)>$' % '|'.join(_SWIFT_WRAPPER_TEMPLATES), cpp_type)
+    if match:
+        # Ref<WebKit::FrameState> -> WebKit.RefFrameState, matching the alias declared for Swift.
+        inner_name = swift_type_name(match.group(2))
+        if '.' not in inner_name:
+            raise UnmappableSwiftType("Cannot derive the Swift name of '%s': '%s' has no namespace to "
+                                      "hang the alias off." % (cpp_type, match.group(2)))
+        namespace, inner = inner_name.rsplit('.', 1)
+        return '%s.%s%s' % (namespace, match.group(1), inner)
+
+    match = re.match(r'^([A-Za-z_][A-Za-z_0-9]*)::([A-Za-z_][A-Za-z_0-9]*)$', cpp_type)
+    if match:
+        return '%s.%s' % (match.group(1), match.group(2))
+
+    # .messages.in namespaces everything except WTF, which it writes unqualified: String, URL,
+    # Seconds and so on. A non-WTF unqualified typedef would produce a Swift compile error naming
+    # the type, rather than anything silent.
+    if re.match(r'^[A-Za-z_][A-Za-z_0-9]*$', cpp_type):
+        return 'WTF.%s' % cpp_type
+
+    raise UnmappableSwiftType(
+        "Cannot derive the Swift name of '%s'. Either give it an alias following the existing "
+        "convention (Ref<NS::T> as NS::RefT) or teach swift_type_name() about it." % cpp_type)
+
+
+def _cpp_type_with_qualified_templates(cpp_type):
+    cpp_type = _strip_cpp_type_decorations(cpp_type)
+    match = re.match(r'^(%s)<(.+)>$' % '|'.join(_SWIFT_WRAPPER_TEMPLATES), cpp_type)
+    if match:
+        return 'WTF::%s<%s>' % (match.group(1), _cpp_type_with_qualified_templates(match.group(2)))
+    return cpp_type
+
+
+# Swift cannot spell Ref<WebKit::FrameState>, so it names an alias instead. Emit the aliases the
+# generated Swift needs rather than expecting them to be declared - and kept in step - by hand.
+def swift_type_alias(cpp_type):
+    cpp_type = _strip_cpp_type_decorations(cpp_type)
+    if not re.match(r'^(%s)<' % '|'.join(_SWIFT_WRAPPER_TEMPLATES), cpp_type):
+        return None
+    try:
+        namespace, alias = swift_type_name(cpp_type).split('.', 1)
+    except UnmappableSwiftType:
+        return None
+    return (namespace, alias, _cpp_type_with_qualified_templates(cpp_type))
+
+
+def swift_type_aliases(receiver):
+    aliases = {}
+    for message in receiver.messages:
+        if message.is_async_reply or receiver.takes_swift_types(message):
+            continue
+        for parameter in list(message.parameters) + list(message.reply_parameters or []):
+            alias = swift_type_alias(parameter.type)
+            if alias:
+                aliases.setdefault(alias[0], {})[alias[1]] = alias[2]
+    return aliases
+
+
+# The generated trampoline that catches a failed message check on behalf of a throwing Swift handler.
+# It lives on <Receiver>WeakRef because Swift does not export extension members to C++ and a
+# generator cannot add members to the hand-written receiver class.
+def swift_trampoline_function(receiver, message):
+    return '%sWeakRef::dispatch%s' % (receiver.name, message.name)
+
+
+# The object the generated C++ dispatches through, and the function it calls on it.
+def swift_dispatch_target_and_function(receiver, message):
+    if generates_swift_trampoline(receiver, message):
+        return ('m_handler.get()', swift_trampoline_function(receiver, message))
+    return ('target.get()', handler_function(receiver, message))
+
+
+# How a Swift handler's return value is handed to the C++ completion handler. C++ reply types are
+# moved into the handler. A primitive reply goes through complete(), whose parameter is spelled with
+# the reply's typedef: Swift maps uint64_t to UInt64 by name, but the completion handler itself is a
+# template instantiation, whose parameter has the canonical type, and that is unsigned long (UInt)
+# on Linux but unsigned long long (UInt64) on Darwin.
+def swift_reply_completion_call(receiver, message, reply_variable):
+    reply_parameters = message.reply_parameters or []
+    if not reply_parameters:
+        return 'completionHandler.pointee()'
+    if len(reply_parameters) > 1:
+        raise UnmappableSwiftType("Cannot derive a Swift reply for '%s': multi-value replies would need "
+                                  "a tuple return, which is not implemented." % message.name)
+    if swift_primitive_reply_type(message):
+        return 'CompletionHandlers.%s.complete(completionHandler, %s)' % (receiver.name, reply_variable)
+    return 'completionHandler.pointee(consuming: %s)' % reply_variable
+
+
+# How the Invocation of a message that takes Swift types encodes the handler's return value: the value
+# itself for a single reply, or each element of the tuple returned for several.
+def swift_reply_encoding_statements(message, reply_variable, encoder):
+    reply_parameters = message.reply_parameters or []
+    if len(reply_parameters) == 1:
+        return ['%s.encode(%s, to: %s)' % (swift_types.swift_coder(reply_parameters[0].type), reply_variable, encoder)]
+    return ['%s.encode(%s.%d, to: %s)' % (swift_types.swift_coder(parameter.type), reply_variable, index, encoder) for index, parameter in enumerate(reply_parameters)]
+
+
+def generates_swift_trampoline(receiver, message):
+    return bool(receiver.swift_receiver or receiver.swift_receiver_build_enabled_by) and not message.is_async_reply
+
+
+# The HandleMessage.h function that dispatches a message whose Swift receiver decodes the arguments.
+def swift_types_dispatch_function(message):
+    if message.has_attribute(SYNCHRONOUS_ATTRIBUTE):
+        return 'handleSwiftMessageSynchronous'
+    if message.reply_parameters is not None:
+        return 'handleSwiftMessageAsync'
+    return 'handleSwiftMessage'
+
+
+def handler_function_name(message):
     if message.name.startswith('URL'):
-        return '%s::%s' % (receiver.name, 'url' + message.name[3:])
+        return 'url' + message.name[3:]
     if message.name.startswith('GPU'):
-        return '%s::%s' % (receiver.name, 'gpu' + message.name[3:])
-    return '%s::%s' % (receiver.receiver_name if receiver.receiver_name else receiver.name, message.name[0].lower() + message.name[1:])
+        return 'gpu' + message.name[3:]
+    return message.name[0].lower() + message.name[1:]
+
+
+def handler_function(receiver, message):
+    if message.name.startswith('URL') or message.name.startswith('GPU'):
+        return '%s::%s' % (receiver.name, handler_function_name(message))
+    return '%s::%s' % (receiver.receiver_name if receiver.receiver_name else receiver.name, handler_function_name(message))
 
 def generate_enabled_by(receiver, enabled_by, enabled_by_conjunction):
     conjunction = ' %s ' % (enabled_by_conjunction or '&&')
@@ -969,15 +1350,20 @@ def generate_runtime_enablement(receiver, message):
 
 
 def async_message_statement(receiver, message):
-    def append_with_dispatch_function_args_and_particular_target_name(receiver, result, pattern, target_name):
+    def append_with_dispatch_function_args_and_particular_target_name(receiver, result, pattern, target_name, dispatched_function):
         if receiver.has_attribute(NOT_USING_IPC_CONNECTION_ATTRIBUTE) and message.reply_parameters is not None and not message.has_attribute(SYNCHRONOUS_ATTRIBUTE):
-            dispatch_function_args = ['decoder', 'WTF::move(replyHandler)', target_name, '&%s' % handler_function(receiver, message)]
+            dispatch_function_args = ['decoder', 'WTF::move(replyHandler)', target_name, '&%s' % dispatched_function]
         else:
-            dispatch_function_args = ['decoder', target_name, '&%s' % handler_function(receiver, message)]
+            dispatch_function_args = ['decoder', target_name, '&%s' % dispatched_function]
         result.append(pattern % (', '.join(dispatch_function_args)))
 
-    def append_with_dispatch_function_args(receiver, result, pattern):
-        if_swift_enabled(receiver, result, lambda x: append_with_dispatch_function_args_and_particular_target_name(receiver, x, pattern, 'target.get()'), lambda x: append_with_dispatch_function_args_and_particular_target_name(receiver, x, pattern, 'this'))
+    def append_with_dispatch_function_args(receiver, result):
+        pattern = '        IPC::%s<Messages::%s::%s>(%s%%s);\n' % (dispatch_function, receiver.name, message.name, connection)
+        swift_pattern = pattern
+        if receiver.takes_swift_types(message):
+            swift_pattern = '        IPC::%s<Messages::%s::%s>(%s%%s);\n' % (swift_types_dispatch_function(message), receiver.name, message.name, connection)
+        swift_target, swift_function = swift_dispatch_target_and_function(receiver, message)
+        if_swift_enabled(receiver, result, lambda x: append_with_dispatch_function_args_and_particular_target_name(receiver, x, swift_pattern, swift_target, swift_function), lambda x: append_with_dispatch_function_args_and_particular_target_name(receiver, x, pattern, 'this', handler_function(receiver, message)))
 
     dispatch_function = 'handleMessage'
     if message.reply_parameters is not None and not message.has_attribute(SYNCHRONOUS_ATTRIBUTE):
@@ -1013,12 +1399,12 @@ def async_message_statement(receiver, message):
             result.append('            decoder.markInvalid();\n')
             result.append('            return;\n')
             result.append('        }\n')
-        append_with_dispatch_function_args(receiver, result, '        IPC::%s<Messages::%s::%s>(%s%%s);\n' % (dispatch_function, receiver.name, message.name, connection))
+        append_with_dispatch_function_args(receiver, result)
         result.append('        return;\n')
         result.append('    }\n')
     else:
         result.append('    if (decoder.messageName() == Messages::%s::%s::name()) {\n' % (receiver.name, message.name))
-        append_with_dispatch_function_args(receiver, result, '        IPC::%s<Messages::%s::%s>(%s%%s);\n' % (dispatch_function, receiver.name, message.name, connection))
+        append_with_dispatch_function_args(receiver, result)
         result.append('        return;\n')
         result.append('    }\n')
     return result
@@ -1050,10 +1436,12 @@ def sync_message_statement(receiver, message):
     else:
         result.append('    if (decoder.messageName() == Messages::%s::%s::name()) {\n' % (receiver.name, message.name))
 
-    def append_call_with_target_name(result, target_name):
-        result.append('        IPC::%s<Messages::%s::%s>(connection, decoder%s, %s, &%s);\n' % (dispatch_function, receiver.name, message.name, maybe_reply_encoder, target_name, handler_function(receiver, message)))
+    def append_call_with_target_name(result, dispatch_function, target_name, dispatched_function):
+        result.append('        IPC::%s<Messages::%s::%s>(connection, decoder%s, %s, &%s);\n' % (dispatch_function, receiver.name, message.name, maybe_reply_encoder, target_name, dispatched_function))
 
-    if_swift_enabled(receiver, result, lambda x: append_call_with_target_name(x, 'target.get()'), lambda x: append_call_with_target_name(x, 'this'), )
+    swift_dispatch_function = swift_types_dispatch_function(message) if receiver.takes_swift_types(message) else dispatch_function
+    swift_target, swift_function = swift_dispatch_target_and_function(receiver, message)
+    if_swift_enabled(receiver, result, lambda x: append_call_with_target_name(x, swift_dispatch_function, swift_target, swift_function), lambda x: append_call_with_target_name(x, dispatch_function, 'this', handler_function(receiver, message)), )
     result.append('        return;\n')
     result.append('    }\n')
     return result
@@ -1064,9 +1452,8 @@ def class_template_headers(template_string):
 
     class_template_types = {
         'WebCore::RectEdges': {'headers': ['<WebCore/RectEdges.h>'], 'argument_coder_headers': ['"ArgumentCoders.h"']},
-        'Expected': {'headers': ['<wtf/Expected.h>'], 'argument_coder_headers': ['"ArgumentCoders.h"']},
+        'std::expected': {'headers': ['<expected>'], 'argument_coder_headers': ['"ArgumentCoders.h"']},
         'HashCountedSet': {'headers': ['<wtf/HashCountedSet.h>'], 'argument_coder_headers': ['"ArgumentCoders.h"']},
-        'UncheckedKeyHashMap': {'headers': ['<wtf/HashMap.h>'], 'argument_coder_headers': ['"ArgumentCoders.h"']},
         'HashMap': {'headers': ['<wtf/HashMap.h>'], 'argument_coder_headers': ['"ArgumentCoders.h"']},
         'HashSet': {'headers': ['<wtf/HashSet.h>'], 'argument_coder_headers': ['"ArgumentCoders.h"']},
         'KeyValuePair': {'headers': ['<wtf/KeyValuePair.h>'], 'argument_coder_headers': ['"ArgumentCoders.h"']},
@@ -1080,9 +1467,11 @@ def class_template_headers(template_string):
         'std::tuple': {'headers': ['<tuple>'], 'argument_coder_headers': ['"ArgumentCoders.h"']},
         'Variant': {'headers': ['<wtf/Variant.h>'], 'argument_coder_headers': ['"ArgumentCoders.h"']},
         'IPC::ArrayReferenceTuple': {'headers': ['"ArrayReferenceTuple.h"'], 'argument_coder_headers': ['"ArgumentCoders.h"']},
+        'IPC::Untrusted': {'headers': ['"Untrusted.h"'], 'argument_coder_headers': ['"Untrusted.h"']},
         'Ref': {'headers': ['<wtf/Ref.h>'], 'argument_coder_headers': ['"ArgumentCoders.h"']},
         'RefPtr': {'headers': ['<wtf/RefCounted.h>'], 'argument_coder_headers': ['"ArgumentCoders.h"']},
         'RetainPtr': {'headers': ['<wtf/RetainPtr.h>'], 'argument_coder_headers': []},
+        'UniqueRef': {'headers': ['<wtf/UniqueRef.h>'], 'argument_coder_headers': ['"ArgumentCoders.h"']},
         'WebCore::ProcessQualified': {'headers': ['<WebCore/ProcessQualified.h>'], 'argument_coder_headers': ['"ArgumentCoders.h"']},
         'std::unique_ptr': {'headers': ['<memory>'], 'argument_coder_headers': ['"ArgumentCoders.h"']},
         'FixedVector': {'headers': ['<wtf/FixedVector.h>'], 'argument_coder_headers': ['"ArgumentCoders.h"']},
@@ -1137,13 +1526,25 @@ def headers_for_type(type, for_implementation_file=False):
         'CVPixelBufferRef': ['<WebCore/CVUtilities.h>'],
         'GCGLint': ['<WebCore/GraphicsTypesGL.h>'],
         'GenericPromise::Result': ['<wtf/NativePromise.h>'],
+        'Inspector::EmulationOverrides': ['<WebCore/EmulationOverrides.h>'],
         'Inspector::ExtensionAppearance': ['"InspectorExtensionTypes.h"'],
         'Inspector::ExtensionError': ['"InspectorExtensionTypes.h"'],
         'Inspector::ExtensionTabID': ['"InspectorExtensionTypes.h"'],
         'Inspector::FrameResource': ['<WebCore/InspectorResourceUtilities.h>'],
         'Inspector::FrameResourceData': ['<WebCore/InspectorResourceUtilities.h>'],
         'Inspector::FrontendChannel::ConnectionType': ['<JavaScriptCore/InspectorFrontendChannel.h>'],
+        'Inspector::InitiatorCallFrame': ['<WebCore/InspectorResourceUtilities.h>'],
+        'Inspector::InitiatorData': ['<WebCore/InspectorResourceUtilities.h>'],
         'Inspector::InspectorTargetType': ['<JavaScriptCore/InspectorTarget.h>'],
+        'Inspector::InspectorURLPattern': ['<WebCore/NetworkInterception.h>'],
+        'Inspector::InterceptPattern': ['<WebCore/NetworkInterception.h>'],
+        'Inspector::NetworkInterceptOwner': ['<WebCore/NetworkInterception.h>'],
+        'Inspector::NetworkInterception': ['<WebCore/NetworkInterception.h>'],
+        'Inspector::NetworkInterceptionAction': ['<WebCore/NetworkInterception.h>'],
+        'Inspector::NetworkInterceptionErrorType': ['<WebCore/NetworkInterception.h>'],
+        'Inspector::NetworkInterceptionPhase': ['<WebCore/NetworkInterception.h>'],
+        'Inspector::NetworkInterceptionResolution': ['<WebCore/NetworkInterception.h>'],
+        'Inspector::RequestExtras': ['<WebCore/InspectorResourceUtilities.h>'],
         'Inspector::ResourceType': ['<WebCore/InspectorResourceType.h>'],
         'Inspector::SearchMatch': ['<WebCore/InspectorResourceUtilities.h>'],
         'Inspector::SearchResult': ['<WebCore/InspectorResourceUtilities.h>'],
@@ -1161,6 +1562,7 @@ def headers_for_type(type, for_implementation_file=False):
         'MonotonicTime': ['<wtf/MonotonicTime.h>'],
         'PAL::SessionID': ['<pal/SessionID.h>'],
         'PAL::UserInterfaceIdiom': ['<pal/system/ios/UserInterfaceIdiom.h>'],
+        'PlatformXR::AnchorIdentifier': ['<WebCore/PlatformXR.h>'],
         'PlatformXR::CompositionLayerType': ['<WebCore/PlatformXR.h>'],
         'PlatformXR::DeviceLayer': ['<WebCore/PlatformXR.h>'],
         'PlatformXR::FrameData': ['<WebCore/PlatformXR.h>'],
@@ -1169,6 +1571,8 @@ def headers_for_type(type, for_implementation_file=False):
         'PlatformXR::LayerHandle': ['<WebCore/PlatformXR.h>'],
         'PlatformXR::LayerInfo': ['<WebCore/PlatformXR.h>'],
         'PlatformXR::LayerLayout': ['<WebCore/PlatformXR.h>'],
+        'PlatformXR::Pose': ['<WebCore/PlatformXR.h>'],
+        'PlatformXR::LayerUpdateMode': ['<WebCore/PlatformXR.h>'],
         'PlatformXR::Layout': ['<WebCore/PlatformXR.h>'],
         'PlatformXR::RateMapDescription': ['<WebCore/PlatformXR.h>'],
         'PlatformXR::ReferenceSpaceType': ['<WebCore/PlatformXR.h>'],
@@ -1185,14 +1589,15 @@ def headers_for_type(type, for_implementation_file=False):
         'WTF::GenericPromise::Result': ['<wtf/NativePromise.h>'],
         'WTF::UUID': ['<wtf/UUID.h>'],
         'WallTime': ['<wtf/WallTime.h>'],
-        'WebCore::AXDebugInfo': ['<WebCore/AXObjectCache.h>'],
-        'WebCore::AccessibilityMode': ['<WebCore/AXObjectCache.h>'],
-        'WebCore::AccessibilityRemoteToken': ['<WebCore/AXObjectCache.h>'],
+        'WebCore::AXDebugInfo': ['<WebCore/AXObjectTypes.h>'],
+        'WebCore::ActivityStateForCPUSampling': ['<WebCore/ActivityState.h>'],
+        'WebCore::AccessibilityMode': ['<WebCore/AXObjectTypes.h>'],
+        'WebCore::AccessibilityRemoteToken': ['<WebCore/AccessibilityRemoteToken.h>'],
         'WebCore::AccessibilitySearchCriteriaIPC': ['<WebCore/AXSearchManager.h>'],
-        'WebCore::AriaNotifyData': ['<WebCore/AXObjectCache.h>'],
-        'WebCore::LiveRegionAnnouncementData': ['<WebCore/AXObjectCache.h>'],
+        'WebCore::AriaNotifyData': ['<WebCore/AXAnnouncementTypes.h>'],
+        'WebCore::LiveRegionAnnouncementData': ['<WebCore/AXAnnouncementTypes.h>'],
         'WebCore::AlternativeTextType': ['<WebCore/AlternativeTextClient.h>'],
-        'WebCore::ApplyTrackingPrevention': ['<WebCore/NetworkStorageSession.h>'],
+        'WebCore::ApplyTrackingPrevention': ['<WebCore/TrackingPreventionTypes.h>'],
         'WebCore::AttachmentAssociatedElementType': ['<WebCore/AttachmentAssociatedElement.h>'],
         'WebCore::AttributedStringTextListID': ['<WebCore/AttributedString.h>'],
         'WebCore::AttributedStringTextTableID': ['<WebCore/AttributedString.h>'],
@@ -1211,6 +1616,7 @@ def headers_for_type(type, for_implementation_file=False):
         'WebCore::BackForwardItemIdentifierID': ['"GeneratedSerializers.h"'],
         'WebCore::BackForwardItemIdentifier': ['<WebCore/ProcessQualified.h>', '<WebCore/BackForwardItemIdentifier.h>', '<wtf/ObjectIdentifier.h>'],
         'WebCore::BlendMode': ['<WebCore/GraphicsTypes.h>'],
+        'WebCore::BlockPresentationIntent': ['<WebCore/FontAttributes.h>'],
         'WebCore::BrowsingContextGroupSwitchDecision': ['<WebCore/FrameLoaderTypes.h>'],
         'WebCore::NavigationResponseProcessSwapReason': ['<WebCore/FrameLoaderTypes.h>'],
         'WebCore::CaptionUserPreferencesDisplayMode': ['<WebCore/CaptionUserPreferences.h>'],
@@ -1244,6 +1650,7 @@ def headers_for_type(type, for_implementation_file=False):
         'WebModel::UpdateTextureDescriptor': ['"ModelTypes.h"'],
         'WebModel::UpdateMaterialDescriptor': ['"ModelTypes.h"'],
         'WebModel::TypedResourceId': ['"ModelTypes.h"'],
+        'WebModel::PortalContentSource': ['"ModelTypes.h"'],
         'WebModel::MeshPart': ['"ModelTypes.h"'],
         'WebModel::VertexAttributeFormat': ['"ModelTypes.h"'],
         'WebModel::VertexLayout': ['"ModelTypes.h"'],
@@ -1272,15 +1679,18 @@ def headers_for_type(type, for_implementation_file=False):
         'WebCore::FontInternalAttributes': ['<WebCore/Font.h>'],
         'WebCore::FileChooserSettings': ['<WebCore/FileChooser.h>'],
         'WebCore::FillLightMode': ['<WebCore/FillLightMode.h>'],
+        'WebCore::FindSelectionInFrame': ['<WebCore/Page.h>'],
         'WebCore::FileSystemHandleGlobalIdentifier': ['<WebCore/FileSystemHandleGlobalIdentifier.h>'],
-        'WebCore::FirstPartyWebsiteDataRemovalMode': ['<WebCore/NetworkStorageSession.h>'],
+        'WebCore::FirstPartyWebsiteDataRemovalMode': ['<WebCore/TrackingPreventionTypes.h>'],
         'WebCore::FontChanges': ['<WebCore/FontAttributeChanges.h>'],
         'WebCore::FontPlatformDataAttributes': ['<WebCore/FontPlatformData.h>'],
         'WebCore::FontCustomPlatformSerializedData': ['<WebCore/FontCustomPlatformData.h>'],
         'WebCore::FontSmoothingMode': ['<WebCore/GraphicsTypes.h>'],
         'WebCore::FoundElementInRemoteFrame': ['<WebCore/FocusControllerTypes.h>'],
         'WebCore::FragmentedSharedBuffer': ['<WebCore/SharedBuffer.h>'],
-        'WebCore::AXFrameGeometry': ['<WebCore/AXObjectCache.h>'],
+        'WebCore::AXFrameGeometry': ['<WebCore/AXObjectTypes.h>'],
+        'WebCore::FrameGeometryUpdate': ['<WebCore/FrameGeometrySyncData.h>'],
+        'WebCore::AXRemoteFrameSelectedTextChange': ['<WebCore/AXObjectTypes.h>'],
         'WebCore::FrameIdentifierID': ['"GeneratedSerializers.h"'],
         'WebCore::FrameLoadType': ['<WebCore/FrameLoaderTypes.h>'],
         'WebCore::FrameTreeSyncSerializationData': ['<WebCore/FrameTreeSyncData.h>'],
@@ -1301,6 +1711,7 @@ def headers_for_type(type, for_implementation_file=False):
         'WebCore::GraphicsContextGLFlipY': ['<WebCore/GraphicsContextGL.h>'],
         'WebCore::GraphicsContextGLSimulatedEventForTesting': ['<WebCore/GraphicsContextGL.h>'],
         'WebCore::GraphicsContextGLSurfaceBuffer': ['<WebCore/GraphicsContextGL.h>'],
+        'WebCore::GraphicsContextGLVideoUploadRecord': ['<WebCore/GraphicsContextGL.h>'],
         'WebCore::GraphicsDropShadow': ['<WebCore/GraphicsStyle.h>'],
         'WebCore::GraphicsLayerKeyframeValueList': ['<WebCore/GraphicsLayerKeyframeValueList.h>'],
         'WebCore::HasAvailableTargets': ['<WebCore/MediaSessionHelperIOS.h>'],
@@ -1311,6 +1722,7 @@ def headers_for_type(type, for_implementation_file=False):
         'WebCore::HighlightVisibility': ['<WebCore/HighlightVisibility.h>'],
         'WebCore::IFrameUnloadReason': ['<WebCore/LocalFrameLoaderClient.h>'],
         'WebCore::InterpolationQuality': ['<WebCore/GraphicsTypes.h>'],
+        'WebCore::ImageBufferTransferHandle': ['<WebCore/ImageBuffer.h>'],
         'WebCore::ImageBufferParameters': ['<WebCore/ImageBuffer.h>'],
         'WebCore::ImageDecoderFrameInfo': ['<WebCore/ImageDecoder.h>'],
         'WebCore::ImageDecodingError': ['<WebCore/ImageUtilities.h>'],
@@ -1318,12 +1730,14 @@ def headers_for_type(type, for_implementation_file=False):
         'WebCore::IncludeSecureCookies': ['<WebCore/CookieJar.h>'],
         'WebCore::IndexIDToIndexKeyMap': ['<WebCore/IndexKey.h>'],
         'WebCore::IndexedDB::ObjectStoreOverwriteMode': ['<WebCore/IndexedDB.h>'],
-        'WebCore::InheritedFrameState': ['<WebCore/AXObjectCache.h>'],
+        'WebCore::InheritedFrameState': ['<WebCore/AXObjectTypes.h>'],
         'WebCore::InputMode': ['<WebCore/InputMode.h>'],
         'WebCore::InspectorBackendClientDeveloperPreference': ['<WebCore/InspectorBackendClient.h>'],
         'WebCore::InspectorFrontendClientAppearance': ['<WebCore/InspectorFrontendClient.h>'],
+        'WebCore::InspectorFrontendClient::SaveMode': ['<WebCore/InspectorFrontendClient.h>'],
         'WebCore::InspectorFrontendClientSaveData': ['<WebCore/InspectorFrontendClient.h>'],
         'WebCore::InspectorOverlayHighlight': ['<WebCore/InspectorOverlay.h>'],
+        'WebCore::InteractiveModelElementHitTestResult': ['<WebCore/InteractiveModelElementHitTestResult.h>'],
         'WebCore::IsLoggedIn': ['<WebCore/IsLoggedIn.h>'],
         'WebCore::IDBResourceObjectIdentifier': ['<WebCore/IDBResourceIdentifier.h>'],
         'WebCore::ISOWebVTTCue': ['<WebCore/ISOVTTCue.h>'],
@@ -1335,11 +1749,16 @@ def headers_for_type(type, for_implementation_file=False):
         'WebCore::LineJoin': ['<WebCore/GraphicsTypes.h>'],
         'WebCore::PackedColor::RGBA': ['<WebCore/ColorTypes.h>'],
         'WebCore::PaginationMode': ['<WebCore/Pagination.h>'],
+        'WebCore::ImageBufferTransferIdentifier': ['<WebCore/ImageBufferTransferIdentifier.h>'],
+        'WebCore::PlaceholderRenderingContextIdentifier': ['<WebCore/PlaceholderRenderingContextIdentifier.h>'],
+        'WebCore::RemotePlaceholderRenderingContextIdentifier': ['<WebCore/PlaceholderRenderingContextIdentifier.h>'],
         'WebCore::PlatformLayerIdentifierID': ['"GeneratedSerializers.h"'],
         'WebCore::PlatformMediaSessionRemoteControlCommandType': ['<WebCore/PlatformMediaSession.h>'],
         'WebCore::PlatformMediaSessionRemoteCommandArgument': ['<WebCore/PlatformMediaSession.h>'],
         'WebCore::PlayingToAutomotiveHeadUnit': ['<WebCore/MediaSessionHelperIOS.h>'],
         'WebCore::PlaybackSessionModelExternalPlaybackTargetType': ['<WebCore/PlaybackSessionModel.h>'],
+        'WebCore::QualifiedMediaSessionIdentifier': ['<WebCore/ProcessQualified.h>', '<WebCore/MediaSessionIdentifier.h>', '<wtf/ObjectIdentifier.h>'],
+        'WebCore::QualifiedPageIdentifier': ['<WebCore/ProcessQualified.h>', '<WebCore/PageIdentifier.h>', '<wtf/ObjectIdentifier.h>'],
         'WebCore::LockBackForwardList': ['<WebCore/FrameLoaderTypes.h>'],
         'WebCore::MediaPlaybackTargetMockState': ['<WebCore/MediaPlaybackTargetMock.h>'],
         'WebCore::MediaPlayerBufferingPolicy': ['<WebCore/MediaPlayerEnums.h>'],
@@ -1368,7 +1787,10 @@ def headers_for_type(type, for_implementation_file=False):
         'WebCore::MessagePortChannelProvider::HasActivity': ['<WebCore/MessagePortChannelProvider.h>'],
         'WebCore::ModalContainerControlType': ['<WebCore/ModalContainerTypes.h>'],
         'WebCore::ModalContainerDecision': ['<WebCore/ModalContainerTypes.h>'],
+        'WebCore::ModelSceneGraphAsTextOptions': ['<WebCore/ModelPlayer.h>'],
         'WebCore::MouseEventPolicy': ['<WebCore/DocumentLoader.h>'],
+        'WebCore::NavigationIdentifierID': ['"GeneratedSerializers.h"'],
+        'WebCore::NavigationIdentifier': ['<WebCore/ProcessQualified.h>', '<WebCore/NavigationIdentifier.h>', '<wtf/ObjectIdentifier.h>'],
         'WebCore::NetworkTransactionInformation': ['<WebCore/NetworkLoadInformation.h>'],
         'WebCore::NavigationUpgradeToHTTPSBehavior': ['<WebCore/FrameLoaderTypes.h>'],
         'WebCore::NowPlayingMetadata': ['<WebCore/NowPlayingInfo.h>'],
@@ -1380,6 +1802,7 @@ def headers_for_type(type, for_implementation_file=False):
         'WebCore::PasteboardURL': ['<WebCore/Pasteboard.h>'],
         'WebCore::PasteboardWebContent': ['<WebCore/Pasteboard.h>'],
         'WebCore::PathArc': ['<WebCore/PathSegmentData.h>'],
+        'WebCore::PathArcColorThickness': ['<WebCore/PathSegmentData.h>'],
         'WebCore::PathClosedArc': ['<WebCore/PathSegmentData.h>'],
         'WebCore::PathDataBezierCurve': ['<WebCore/PathSegmentData.h>'],
         'WebCore::PathDataLine': ['<WebCore/PathSegmentData.h>'],
@@ -1397,7 +1820,7 @@ def headers_for_type(type, for_implementation_file=False):
         'WebCore::PluginInfo': ['<WebCore/PluginData.h>'],
         'WebCore::PolicyAction': ['<WebCore/FrameLoaderTypes.h>'],
         'WebCore::PortalActionKind': ['<WebCore/PortalAction.h>'],
-        'WebCore::PortalTransformKind': ['<WebCore/PortalTransform.h>'],
+        'WebCore::PortalHostedLayer': ['<WebCore/PortalTransform.h>'],
         'WebCore::NonSerializedDataIdentifier': ['<WebCore/NonSerializedDataIdentifier.h>'],
         'WebCore::PreserveResolution': ['<WebCore/ImageBufferBackend.h>'],
         'WebCore::ProcessIdentifier': ['<WebCore/ProcessIdentifier.h>'],
@@ -1413,10 +1836,10 @@ def headers_for_type(type, for_implementation_file=False):
         'WebCore::RenderingPurpose': ['<WebCore/RenderingMode.h>'],
         'WebCore::RequestStorageAccessResult': ['<WebCore/DocumentStorageAccess.h>'],
         'WebCore::RequiresClipToRect': ['<WebCore/GraphicsContext.h>'],
-        'WebCore::RequiresScriptTrackingPrivacy': ['<WebCore/NetworkStorageSession.h>'],
+        'WebCore::RequiresScriptTrackingPrivacy': ['<WebCore/TrackingPreventionTypes.h>'],
         'WebCore::RouteSharingPolicy': ['<WebCore/AudioSession.h>'],
         'WebCore::RubberBandingBehavior': ['<WebCore/ScrollTypes.h>'],
-        'WebCore::SameSiteStrictEnforcementEnabled': ['<WebCore/NetworkStorageSession.h>'],
+        'WebCore::SameSiteStrictEnforcementEnabled': ['<WebCore/TrackingPreventionTypes.h>'],
         'WebCore::SamplesRendererTrackIdentifier':  ['<WebCore/AudioVideoRenderer.h>'],
         'WebCore::ScriptExecutionContextIdentifier': ['<WebCore/ProcessQualified.h>', '<WebCore/ScriptExecutionContextIdentifier.h>', '<wtf/ObjectIdentifier.h>'],
         'WebCore::ScriptTrackingPrivacyFlag': ['<WebCore/ScriptTrackingPrivacyCategory.h>'],
@@ -1424,8 +1847,10 @@ def headers_for_type(type, for_implementation_file=False):
         'WebCore::ScheduleLocationChangeResult': ['<WebCore/NavigationScheduler.h>'],
         'WebCore::ScrollUpdate': ['<WebCore/ScrollingCoordinatorTypes.h>'],
         'WebCore::ScrollRequestIdentifier': ['<WebCore/ScrollingCoordinatorTypes.h>'],
+        'WebCore::ScrollRectToVisibleOptions': ['<WebCore/RenderLayer.h>'],
         'WebCore::ScrollbarMode': ['<WebCore/ScrollTypes.h>'],
         'WebCore::ScrollbarOverlayStyle': ['<WebCore/ScrollTypes.h>'],
+        'WebCore::ScrollbarStyle': ['<WebCore/ScrollTypes.h>'],
         'WebCore::ScrollDirection': ['<WebCore/ScrollTypes.h>'],
         'WebCore::ScrollIsAnimated': ['<WebCore/ScrollTypes.h>'],
         'WebCore::ScrollGranularity': ['<WebCore/ScrollTypes.h>'],
@@ -1453,6 +1878,7 @@ def headers_for_type(type, for_implementation_file=False):
         'WebCore::SharedWorkerObjectIdentifierID': ['"GeneratedSerializers.h"'],
         'WebCore::ShareDataWithParsedURL': ['<WebCore/ShareData.h>'],
         'WebCore::ShouldContinuePolicyCheck': ['<WebCore/FrameLoaderTypes.h>'],
+        'WebCore::ShouldDiscardAlpha': ['<WebCore/GraphicsContext.h>'],
         'WebCore::ShouldFocusElement': ['<WebCore/FocusControllerTypes.h>'],
         'WebCore::ShouldGoToHistoryItem': ['<WebCore/LocalFrameLoaderClient.h>'],
         'WebCore::ShouldNotifyWhenResolved': ['<WebCore/ServiceWorkerTypes.h>'],
@@ -1472,6 +1898,8 @@ def headers_for_type(type, for_implementation_file=False):
         'WebCore::TargetedElementAdjustment': ['<WebCore/ElementTargetingTypes.h>'],
         'WebCore::TargetedElementInfo': ['<WebCore/ElementTargetingTypes.h>'],
         'WebCore::TargetedElementRequest': ['<WebCore/ElementTargetingTypes.h>'],
+        'WebCore::TargetedFrameContent': ['<WebCore/ElementTargetingTypes.h>'],
+        'WebCore::TargetedTextSearchResult': ['<WebCore/ElementTargetingTypes.h>'],
         'WebCore::TextAnimationData': ['<WebCore/TextAnimationTypes.h>'],
         'WebCore::TextAnimationRunMode': ['<WebCore/TextAnimationTypes.h>'],
         'WebCore::TextAnimationType': ['<WebCore/TextAnimationTypes.h>'],
@@ -1486,7 +1914,7 @@ def headers_for_type(type, for_implementation_file=False):
         'WebCore::TextIndicatorLifetime': ['<WebCore/TextIndicator.h>'],
         'WebCore::TextManipulationControllerManipulationResult': ['<WebCore/TextManipulationControllerManipulationFailure.h>'],
         'WebCore::TextManipulationTokenIdentifier': ['<WebCore/TextManipulationToken.h>'],
-        'WebCore::ThirdPartyCookieBlockingMode': ['<WebCore/NetworkStorageSession.h>'],
+        'WebCore::ThirdPartyCookieBlockingMode': ['<WebCore/ThirdPartyCookieBlockingMode.h>'],
         'WebCore::TrackID': ['<WebCore/TrackBase.h>'],
         'WebCore::TrackInfo::TrackType': ['<WebCore/TrackInfo.h>'],
         'WebCore::TrackInfoTrackType': ['<WebCore/TrackInfo.h>'],
@@ -1508,58 +1936,12 @@ def headers_for_type(type, for_implementation_file=False):
         'WebCore::WritingTools::TextSuggestion::ID': ['<WebCore/WritingToolsTypes.h>'],
         'WebCore::WritingTools::TextSuggestionState': ['<WebCore/WritingToolsTypes.h>'],
         'WebCore::UsedLegacyTLS': ['<WebCore/ResourceResponseBase.h>'],
+        'WebCore::UsedPortalTransform': ['<WebCore/PortalTransform.h>'],
         'WebCore::VideoFrameRotation': ['<WebCore/VideoFrame.h>'],
+        'WebCore::GPUVideoEncoderFrameInfo': ['<WebCore/GPUVideoEncoder.h>'],
         'WebCore::VideoPlaybackQualityMetrics': ['<WebCore/VideoPlaybackQualityMetrics.h>'],
         'WebCore::VideoPresetData': ['<WebCore/VideoPreset.h>'],
         'WebCore::JSHandleIdentifier': ['<WebCore/WebKitJSHandle.h>'],
-        'WebCore::WebGPU::AddressMode': ['<WebCore/WebGPUAddressMode.h>'],
-        'WebCore::WebGPU::BlendFactor': ['<WebCore/WebGPUBlendFactor.h>'],
-        'WebCore::WebGPU::BlendOperation': ['<WebCore/WebGPUBlendOperation.h>'],
-        'WebCore::WebGPU::BufferBindingType': ['<WebCore/WebGPUBufferBindingType.h>'],
-        'WebCore::WebGPU::BufferDynamicOffset': ['<WebCore/WebGPUIntegralTypes.h>'],
-        'WebCore::WebGPU::BufferUsageFlags': ['<WebCore/WebGPUBufferUsage.h>'],
-        'WebCore::WebGPU::CanvasAlphaMode': ['<WebCore/WebGPUCanvasAlphaMode.h>'],
-        'WebCore::WebGPU::CanvasToneMappingMode': ['<WebCore/WebGPUCanvasToneMappingMode.h>'],
-        'WebCore::WebGPU::ColorWriteFlags': ['<WebCore/WebGPUColorWrite.h>'],
-        'WebCore::WebGPU::CompareFunction': ['<WebCore/WebGPUCompareFunction.h>'],
-        'WebCore::WebGPU::CompilationMessageType': ['<WebCore/WebGPUCompilationMessageType.h>'],
-        'WebCore::WebGPU::CullMode': ['<WebCore/WebGPUCullMode.h>'],
-        'WebCore::WebGPU::DepthBias': ['<WebCore/WebGPUIntegralTypes.h>'],
-        'WebCore::WebGPU::DeviceLostReason': ['<WebCore/WebGPUDeviceLostReason.h>'],
-        'WebCore::WebGPU::ErrorFilter': ['<WebCore/WebGPUErrorFilter.h>'],
-        'WebCore::WebGPU::FeatureName': ['<WebCore/WebGPUFeatureName.h>'],
-        'WebCore::WebGPU::FilterMode': ['<WebCore/WebGPUFilterMode.h>'],
-        'WebCore::WebGPU::FlagsConstant': ['<WebCore/WebGPUIntegralTypes.h>'],
-        'WebCore::WebGPU::FrontFace': ['<WebCore/WebGPUFrontFace.h>'],
-        'WebCore::WebGPU::Index32': ['<WebCore/WebGPUIntegralTypes.h>'],
-        'WebCore::WebGPU::IndexFormat': ['<WebCore/WebGPUIndexFormat.h>'],
-        'WebCore::WebGPU::IntegerCoordinate': ['<WebCore/WebGPUIntegralTypes.h>'],
-        'WebCore::WebGPU::LoadOp': ['<WebCore/WebGPULoadOp.h>'],
-        'WebCore::WebGPU::MapModeFlags': ['<WebCore/WebGPUMapMode.h>'],
-        'WebCore::WebGPU::PipelineStatisticName': ['<WebCore/WebGPUPipelineStatisticName.h>'],
-        'WebCore::WebGPU::PowerPreference': ['<WebCore/WebGPUPowerPreference.h>'],
-        'WebCore::WebGPU::PredefinedColorSpace': ['<WebCore/WebGPUPredefinedColorSpace.h>'],
-        'WebCore::WebGPU::PrimitiveTopology': ['<WebCore/WebGPUPrimitiveTopology.h>'],
-        'WebCore::WebGPU::QueryType': ['<WebCore/WebGPUQueryType.h>'],
-        'WebCore::WebGPU::SampleMask': ['<WebCore/WebGPUIntegralTypes.h>'],
-        'WebCore::WebGPU::SamplerBindingType': ['<WebCore/WebGPUSamplerBindingType.h>'],
-        'WebCore::WebGPU::ShaderStageFlags': ['<WebCore/WebGPUShaderStage.h>'],
-        'WebCore::WebGPU::SignedOffset32': ['<WebCore/WebGPUIntegralTypes.h>'],
-        'WebCore::WebGPU::Size32': ['<WebCore/WebGPUIntegralTypes.h>'],
-        'WebCore::WebGPU::Size64': ['<WebCore/WebGPUIntegralTypes.h>'],
-        'WebCore::WebGPU::StencilOperation': ['<WebCore/WebGPUStencilOperation.h>'],
-        'WebCore::WebGPU::StencilValue': ['<WebCore/WebGPUIntegralTypes.h>'],
-        'WebCore::WebGPU::StorageTextureAccess': ['<WebCore/WebGPUStorageTextureAccess.h>'],
-        'WebCore::WebGPU::StoreOp': ['<WebCore/WebGPUStoreOp.h>'],
-        'WebCore::WebGPU::TextureAspect': ['<WebCore/WebGPUTextureAspect.h>'],
-        'WebCore::WebGPU::TextureDimension': ['<WebCore/WebGPUTextureDimension.h>'],
-        'WebCore::WebGPU::TextureFormat': ['<WebCore/WebGPUTextureFormat.h>'],
-        'WebCore::WebGPU::TextureSampleType': ['<WebCore/WebGPUTextureSampleType.h>'],
-        'WebCore::WebGPU::TextureUsageFlags': ['<WebCore/WebGPUTextureUsage.h>'],
-        'WebCore::WebGPU::TextureViewDimension': ['<WebCore/WebGPUTextureViewDimension.h>'],
-        'WebCore::WebGPU::VertexFormat': ['<WebCore/WebGPUVertexFormat.h>'],
-        'WebCore::WebGPU::VertexStepMode': ['<WebCore/WebGPUVertexStepMode.h>'],
-        'WebCore::WebGPU::XREye': ['<WebCore/WebGPUXREye.h>'],
         'WebCore::WebLockIdentifierID': ['"GeneratedSerializers.h"'],
         'WebCore::WheelEventProcessingSteps': ['<WebCore/ScrollingCoordinatorTypes.h>'],
         'WebCore::WheelEventTestMonitorDeferReason': ['<WebCore/WheelEventTestMonitor.h>'],
@@ -1572,13 +1954,16 @@ def headers_for_type(type, for_implementation_file=False):
         'WebKit::AllowOverwrite': ['"DownloadID.h"'],
         'WebKit::AppPrivacyReportTestingData': ['"AppPrivacyReport.h"'],
         'WebKit::AuthenticationChallengeIdentifier': ['"IdentifierTypes.h"'],
+        'WebKit::BackForwardItemIdentifiers': ['"SessionState.h"'],
         'WebKit::BufferInSetType': ['"BufferIdentifierSet.h"'],
         'WebKit::BufferSetBackendHandle': ['"BufferAndBackendInfo.h"'],
         'WebKit::CallDownloadDidStart': ['"DownloadManager.h"'],
+        'WebKit::CompletesDoubleClick': ['"GestureTypes.h"'],
         'WebKit::ConsumerSharedCARingBufferHandle': ['"SharedCARingBuffer.h"'],
         'WebKit::ContentWorldIdentifier': ['"ContentWorldShared.h"'],
         'WebKit::ContentWorldData': ['"ContentWorldData.h"'],
         'WebKit::ContentWorldOption': ['"ContentWorldShared.h"'],
+        'WebKit::DidCacheOutgoingDocument': ['"SessionState.h"'],
         'WebKit::DocumentEditingContextRequest': ['"DocumentEditingContext.h"'],
         'WebKit::DragEventForwardingData': ['"DragEventForwardingData.h"'],
         'WebKit::DragOperationResult': ['"DragEventForwardingData.h"'],
@@ -1586,21 +1971,33 @@ def headers_for_type(type, for_implementation_file=False):
         'WebKit::FindDecorationStyle': ['"WebFindOptions.h"'],
         'WebKit::FindOptions': ['"WebFindOptions.h"'],
         'WebKit::FrameState': ['"SessionState.h"'],
+        'WebKit::FrameTraversalResult': ['"GoToBackForwardItemParameters.h"'],
         'WebKit::GestureRecognizerState': ['"GestureTypes.h"'],
         'WebKit::GestureType': ['"GestureTypes.h"'],
+        'WebKit::IPCTesterChoice': ['"IPCTesterPayload.h"'],
+        'WebKit::IPCTesterColor': ['"IPCTesterPayload.h"'],
+        'WebKit::IPCTesterFlag': ['"IPCTesterPayload.h"'],
+        'WebKit::IPCTesterInner': ['"IPCTesterPayload.h"'],
+        'WebKit::IPCTesterNode': ['"IPCTesterPayload.h"'],
+        'WebKit::IPCTesterPayload': ['"IPCTesterPayload.h"'],
+        'WebKit::IPCTesterVariant': ['"IPCTesterPayload.h"'],
         'WebKit::InputType': ['"FocusedElementInformation.h"'],
         'WebKit::JSObjectID': ['"JavaScriptEvaluationResult.h"'],
         'WebKit::SnapshotOption': ['"ImageOptions.h"'],
         'WebKit::LastNavigationWasAppInitiated': ['"AppPrivacyReport.h"'],
         'WebKit::LayerHostingContextID': ['"LayerHostingContext.h"'],
         'WebKit::MessageBatchIdentifier': ['"NetworkConnectionToWebProcess.h"'],
+        'WebKit::NavigationResponseForProcessSwap': ['"NavigationResponseProcessSwap.h"'],
+        'WebKit::NavigationResponseWithoutProcessSwap': ['"NavigationResponseProcessSwap.h"'],
         'WebKit::NetworkActivityTracker::CompletionCode': ['"NetworkActivityTracker.h"'],
         'WebKit::PageGroupIdentifier': ['"IdentifierTypes.h"'],
         'WebKit::PDFAccessibilityDisplayModeState': ['"PDFAccessibilityDisplayModeState.h"'],
         'WebKit::PDFPluginDisplayMode': ['"PDFDisplayMode.h"'],
+        'WebKit::PolicyListenerIdentifier': ['"PolicyListenerIdentifier.h"'],
         'WebKit::RealmIdentifier': ['"IdentifierTypes.h"'],
         'WebKit::PaymentSetupConfiguration': ['"PaymentSetupConfigurationWebKit.h"'],
         'WebKit::PaymentSetupFeatures': ['"ApplePayPaymentSetupFeaturesWebKit.h"'],
+        'WebKit::PrepareSelectionForContextMenuResult': ['"RevealItem.h"'],
         'WebKit::ImageBufferSetPrepareBufferForDisplayInputData': ['"PrepareBackingStoreBuffersData.h"'],
         'WebKit::ImageBufferSetPrepareBufferForDisplayOutputData': ['"PrepareBackingStoreBuffersData.h"'],
         'WebKit::WebRTCNetwork::EcnMarking': ['"RTCNetwork.h"'],
@@ -1609,14 +2006,17 @@ def headers_for_type(type, for_implementation_file=False):
         'WebKit::ReloadFromOrigin': ['"WebExtensionTab.h"'],
         'WebKit::RemoteLayerBackingStoreProperties': ['"RemoteLayerBackingStore.h"'],
         'WebKit::RemoteVideoFrameReadReference': ['"RemoteVideoFrameIdentifier.h"'],
+        'WebKit::RemoteVideoFrameReference': ['"RemoteVideoFrameIdentifier.h"'],
         'WebKit::RemoteVideoFrameWriteReference': ['"RemoteVideoFrameIdentifier.h"'],
         'WebKit::RemoteNativeImageReference': ['"RemoteNativeImageIdentifier.h"'],
         'WebKit::RemoteNativeImageReadReference': ['"RemoteNativeImageIdentifier.h"'],
+        'WebKit::RemoteGPUIdentifier': ['"WebGPUIdentifier.h"'],
         'WebKit::RemoteNativeImageWriteReference': ['"RemoteNativeImageIdentifier.h"'],
         'WebKit::RespectSelectionAnchor': ['"GestureTypes.h"'],
         'WebKit::SandboxExtensionHandle': ['"SandboxExtension.h"'],
         'WebKit::ScriptTrackingPrivacyHost': ['"ScriptTrackingPrivacyFilter.h"'],
         'WebKit::ScriptTrackingPrivacyRules': ['"ScriptTrackingPrivacyFilter.h"'],
+        'WebKit::SelectionExtentAnchor': ['"GestureTypes.h"'],
         'WebKit::SelectionFlags': ['"GestureTypes.h"'],
         'WebKit::SelectionTouch': ['"GestureTypes.h"'],
         'WebKit::SelectWithGestureResult': ['"GestureTypes.h"'],
@@ -1626,7 +2026,8 @@ def headers_for_type(type, for_implementation_file=False):
         'WebKit::TextInteractionSource': ['"GestureTypes.h"'],
         'WebKit::WebEventType': ['"WebEvent.h"'],
         'WebKit::WebEventInputSource': ['"WebEvent.h"'],
-        'WebKit::WebExtensionContextInstallReason': ['"WebExtensionContext.h"'],
+        'WebKit::WebExtensionContextInstallReason': ['"WebExtensionContextParameters.h"'],
+        'WebKit::WebExtensionContextWindowIsClosing': ['"WebExtensionContextParameters.h"'],
         'WebKit::WebExtensionCookieFilterParameters': ['"WebExtensionCookieParameters.h"'],
         'WebKit::WebExtensionError': ['"WebExtensionError.h"'],
         'WebKit::WebExtensionSidebarSide': ['"WebExtensionSidebarParameters.h"'],
@@ -1651,27 +2052,22 @@ def headers_for_type(type, for_implementation_file=False):
         'WebKit::WebGPU::ComputePassDescriptor': ['"WebGPUComputePassDescriptor.h"'],
         'WebKit::WebGPU::ComputePassTimestampWrites': ['"WebGPUComputePassTimestampWrites.h"'],
         'WebKit::WebGPU::ComputePipelineDescriptor': ['"WebGPUComputePipelineDescriptor.h"'],
-        'WebKit::WebGPU::ConvertFromBackingContext': ['"WebGPUConvertFromBackingContext.h"'],
-        'WebKit::WebGPU::ConvertToBackingContext': ['"WebGPUConvertToBackingContext.h"'],
         'WebKit::WebGPU::DepthStencilState': ['"WebGPUDepthStencilState.h"'],
         'WebKit::WebGPU::DeviceDescriptor': ['"WebGPUDeviceDescriptor.h"'],
-        'WebKit::WebGPU::Error': ['"WebGPUError.h"'],
         'WebKit::WebGPU::Extent3D': ['"WebGPUExtent3D.h"'],
         'WebKit::WebGPU::ExternalTextureBindingLayout': ['"WebGPUExternalTextureBindingLayout.h"'],
         'WebKit::WebGPU::ExternalTextureDescriptor': ['"WebGPUExternalTextureDescriptor.h"'],
         'WebKit::WebGPU::FragmentState': ['"WebGPUFragmentState.h"'],
-        'WebKit::WebGPU::Identifier': ['"WebGPUIdentifier.h"'],
         'WebKit::WebGPU::ImageCopyBuffer': ['"WebGPUImageCopyBuffer.h"'],
         'WebKit::WebGPU::ImageCopyExternalImage': ['"WebGPUImageCopyExternalImage.h"'],
+        'WebKit::WebGPU::ImageCopyExternalImageVideoSource': ['"WebGPUImageCopyExternalImage.h"'],
         'WebKit::WebGPU::ImageCopyTexture': ['"WebGPUImageCopyTexture.h"'],
         'WebKit::WebGPU::ImageCopyTextureTagged': ['"WebGPUImageCopyTextureTagged.h"'],
         'WebKit::WebGPU::ImageDataLayout': ['"WebGPUImageDataLayout.h"'],
-        'WebKit::WebGPU::InternalError': ['"WebGPUInternalError.h"'],
         'WebKit::WebGPU::MultisampleState': ['"WebGPUMultisampleState.h"'],
         'WebKit::WebGPU::ObjectDescriptorBase': ['"WebGPUObjectDescriptorBase.h"'],
         'WebKit::WebGPU::Origin2D': ['"WebGPUOrigin2D.h"'],
         'WebKit::WebGPU::Origin3D': ['"WebGPUOrigin3D.h"'],
-        'WebKit::WebGPU::OutOfMemoryError': ['"WebGPUOutOfMemoryError.h"'],
         'WebKit::WebGPU::PipelineDescriptorBase': ['"WebGPUPipelineDescriptorBase.h"'],
         'WebKit::WebGPU::PipelineLayoutDescriptor': ['"WebGPUPipelineLayoutDescriptor.h"'],
         'WebKit::WebGPU::PresentationContextDescriptor': ['"WebGPUPresentationContextDescriptor.h"'],
@@ -1692,16 +2088,41 @@ def headers_for_type(type, for_implementation_file=False):
         'WebKit::WebGPU::ShaderModuleDescriptor': ['"WebGPUShaderModuleDescriptor.h"'],
         'WebKit::WebGPU::StencilFaceState': ['"WebGPUStencilFaceState.h"'],
         'WebKit::WebGPU::StorageTextureBindingLayout': ['"WebGPUStorageTextureBindingLayout.h"'],
-        'WebKit::WebGPU::SupportedFeatures': ['"WebGPUSupportedFeatures.h"'],
         'WebKit::WebGPU::SupportedLimits': ['"WebGPUSupportedLimits.h"'],
         'WebKit::WebGPU::TextureBindingLayout': ['"WebGPUTextureBindingLayout.h"'],
         'WebKit::WebGPU::TextureDescriptor': ['"WebGPUTextureDescriptor.h"'],
         'WebKit::WebGPU::TextureViewDescriptor': ['"WebGPUTextureViewDescriptor.h"'],
-        'WebKit::WebGPU::ValidationError': ['"WebGPUValidationError.h"'],
         'WebKit::WebGPU::VertexAttribute': ['"WebGPUVertexAttribute.h"'],
         'WebKit::WebGPU::VertexBufferLayout': ['"WebGPUVertexBufferLayout.h"'],
         'WebKit::WebGPU::VertexState': ['"WebGPUVertexState.h"'],
         'WebKit::WebGPU::XREye': ['"WebGPUXREye.h"'],
+        'WebKit::WebGPUAdapterIdentifier': ['"WebGPUIdentifier.h"'],
+        'WebKit::WebGPUBindGroupIdentifier': ['"WebGPUIdentifier.h"'],
+        'WebKit::WebGPUBindGroupLayoutIdentifier': ['"WebGPUIdentifier.h"'],
+        'WebKit::WebGPUBufferIdentifier': ['"WebGPUIdentifier.h"'],
+        'WebKit::WebGPUCommandBufferIdentifier': ['"WebGPUIdentifier.h"'],
+        'WebKit::WebGPUCommandEncoderIdentifier': ['"WebGPUIdentifier.h"'],
+        'WebKit::WebGPUCompositorIntegrationIdentifier': ['"WebGPUIdentifier.h"'],
+        'WebKit::WebGPUComputePassEncoderIdentifier': ['"WebGPUIdentifier.h"'],
+        'WebKit::WebGPUComputePipelineIdentifier': ['"WebGPUIdentifier.h"'],
+        'WebKit::WebGPUDeviceIdentifier': ['"WebGPUIdentifier.h"'],
+        'WebKit::WebGPUExternalTextureIdentifier': ['"WebGPUIdentifier.h"'],
+        'WebKit::WebGPUPipelineLayoutIdentifier': ['"WebGPUIdentifier.h"'],
+        'WebKit::WebGPUPresentationContextIdentifier': ['"WebGPUIdentifier.h"'],
+        'WebKit::WebGPUQuerySetIdentifier': ['"WebGPUIdentifier.h"'],
+        'WebKit::WebGPUQueueIdentifier': ['"WebGPUIdentifier.h"'],
+        'WebKit::WebGPURenderBundleIdentifier': ['"WebGPUIdentifier.h"'],
+        'WebKit::WebGPURenderBundleEncoderIdentifier': ['"WebGPUIdentifier.h"'],
+        'WebKit::WebGPURenderPassEncoderIdentifier': ['"WebGPUIdentifier.h"'],
+        'WebKit::WebGPURenderPipelineIdentifier': ['"WebGPUIdentifier.h"'],
+        'WebKit::WebGPUSamplerIdentifier': ['"WebGPUIdentifier.h"'],
+        'WebKit::WebGPUShaderModuleIdentifier': ['"WebGPUIdentifier.h"'],
+        'WebKit::WebGPUTextureIdentifier': ['"WebGPUIdentifier.h"'],
+        'WebKit::WebGPUTextureViewIdentifier': ['"WebGPUIdentifier.h"'],
+        'WebKit::WebGPUXRBindingIdentifier': ['"WebGPUIdentifier.h"'],
+        'WebKit::WebGPUXRProjectionLayerIdentifier': ['"WebGPUIdentifier.h"'],
+        'WebKit::WebGPUXRSubImageIdentifier': ['"WebGPUIdentifier.h"'],
+        'WebKit::WebGPUXRViewIdentifier': ['"WebGPUIdentifier.h"'],
         'WebKit::WebJSBufferData': ['"WebUserContentControllerDataTypes.h"'],
         'WebKit::WebMouseEventSyntheticClickType': ['"WebMouseEvent.h"'],
         'WebKit::WebPushD::PushMessageForTesting': ['"PushMessageForTesting.h"'],
@@ -1714,7 +2135,6 @@ def headers_for_type(type, for_implementation_file=False):
         'WebKit::WebUserStyleSheetData': ['"WebUserContentControllerDataTypes.h"'],
         'WTF::UnixFileDescriptor': ['<wtf/unix/UnixFileDescriptor.h>'],
         'WTF::SystemMemoryPressureStatus': ['<wtf/MemoryPressureHandler.h>'],
-        'webrtc::WebKitEncodedFrameInfo': ['"RTCWebKitEncodedFrameInfo.h"'],
     }
 
     headers = []
@@ -1726,6 +2146,11 @@ def headers_for_type(type, for_implementation_file=False):
             type = type[6:]
         if type in special_cases:
             headers += special_cases[type]
+            continue
+
+        # The C++ API of WebGPU, which cannot be forward declared piecemeal.
+        if type.startswith('::WebGPU::'):
+            headers.append('<WebCore/WebGPUCppAPI.h>')
             continue
 
         if not for_implementation_file and type not in types_that_cannot_be_forward_declared():
@@ -1944,8 +2369,8 @@ def generate_message_handler(receiver):
     if receiver.has_attribute(STREAM_ATTRIBUTE):
         append_with_potentially_swiftified_classname(receiver, result, 'void %s::didReceiveStreamMessage(IPC::StreamServerConnection& connection, IPC::Decoder& decoder)\n')
         result.append('{\n')
-        assert(not receiver.has_attribute(WANTS_DISPATCH_MESSAGE_ATTRIBUTE))
-        assert(not receiver.has_attribute(WANTS_ASYNC_DISPATCH_MESSAGE_ATTRIBUTE))
+        assert not receiver.has_attribute(WANTS_DISPATCH_MESSAGE_ATTRIBUTE)
+        assert not receiver.has_attribute(WANTS_ASYNC_DISPATCH_MESSAGE_ATTRIBUTE)
         result += generate_target_and_enabled_by_statements(receiver, receiver.messages)
         result += async_message_statements
         result += sync_message_statements
@@ -1997,34 +2422,6 @@ def generate_message_handler(receiver):
             result.append('    decoder.markInvalid();\n')
         result.append('}\n')
 
-    if receiver.wants_send_cancel_reply:
-        result.append('\n')
-        result.append('void %s::sendCancelReply(IPC::Connection& connection, IPC::Decoder& decoder)\n' % (receiver.name))
-        result.append('{\n')
-        result.append('    ASSERT(decoder.messageReceiverName() == IPC::ReceiverName::%s);\n' % (receiver.name))
-        result.append('    switch (decoder.messageName()) {\n')
-        for message in receiver.messages:
-            if message.reply_parameters is None or message.has_attribute(SYNCHRONOUS_ATTRIBUTE):
-                continue
-            result.append('    case IPC::MessageName::%s_%s: {\n' % (receiver.name, message.name))
-            result.append('        auto arguments = decoder.decode<typename Messages::%s::%s::Arguments>();\n' % (receiver.name, message.name))
-            result.append('        if (!arguments) [[unlikely]]\n')
-            result.append('            return;\n')
-            result.append('        auto replyID = decoder.decode<IPC::AsyncReplyID>();\n')
-            result.append('        if (!replyID) [[unlikely]]\n')
-            result.append('            return;\n')
-            result.append('        connection.sendAsyncReply<Messages::%s::%s>(*replyID\n' % (receiver.name, message.name))
-            for parameter in message.reply_parameters:
-                result.append('            , IPC::AsyncReplyError<%s>::create()\n' % (parameter.type))
-            result.append('        );\n')
-            result.append('        return;\n')
-            result.append('    }\n')
-        result.append('    default:\n')
-        result.append('        // No reply to send.\n')
-        result.append('        return;\n')
-        result.append('    }\n')
-        result.append('}\n')
-
     def append_swift_message_forwarder_methods(result):
         class_name = receiver.name
         weak_ref_class = class_name + 'WeakRef'
@@ -2032,14 +2429,14 @@ def generate_message_handler(receiver):
 
         result.append('\n')
         # Workaround for rdar://163107752
-        result.append('static std::unique_ptr<%s> make%sWeakRefUniquePtr(%s* _Nonnull handler)\n' % (weak_ref_class, class_name, weak_ref_class))
+        result.append('static std::unique_ptr<%s> make%sWeakRefUniquePtr(%s* WTF_NONNULL handler)\n' % (weak_ref_class, class_name, weak_ref_class))
         result.append('{\n')
         result.append('    auto newRef = _impl::_impl_%s::makeRetained(handler);\n' % (weak_ref_class))
         result.append('    return WTF::makeUniqueWithoutFastMallocCheck<%s>(newRef);\n' % (weak_ref_class))
         result.append('}\n')
         result.append('\n')
 
-        result.append('%s::%s(%s* _Nonnull target)\n' % (forwarder_class, forwarder_class, weak_ref_class))
+        result.append('%s::%s(%s* WTF_NONNULL target)\n' % (forwarder_class, forwarder_class, weak_ref_class))
         result.append('    : m_handler(make%sWeakRefUniquePtr(target))\n' % (class_name))
         result.append('{\n')
         result.append('}\n')
@@ -2063,6 +2460,19 @@ def generate_message_handler(receiver):
 
     result.append('\n')
     result.append('} // namespace WebKit\n')
+
+    def append_complete_with_default_reply_definitions(result):
+        reply_messages = messages_with_completion_handlers(receiver)
+        if not reply_messages:
+            return
+        result.append('\n')
+        result.append('namespace CompletionHandlers {\nnamespace %s {\n\n' % receiver.name)
+        result.append('\n\n'.join([message_to_complete_with_default_reply_definition(receiver, x) for x in messages_with_distinct_reply_types(receiver)]))
+        for message in messages_with_distinct_primitive_reply_types(receiver):
+            result.append('\n\n%s' % message_to_complete_definition(receiver, message))
+        result.append('\n\n')
+        result.append('} // namespace %s\n} // namespace CompletionHandlers\n' % receiver.name)
+    if_swift_enabled(receiver, result, append_complete_with_default_reply_definitions, None)
 
     result.append('\n')
     result.append('#if ENABLE(IPC_TESTING_API)\n')
@@ -2148,7 +2558,9 @@ def generate_swift_message_handler(receiver):
     if receiver.swift_receiver_build_enabled_by:
         result.append('#if ENABLE_%s\n' % (receiver.swift_receiver_build_enabled_by))
 
-    result.append('final class %s {\n' % (weak_ref_class))
+    result.append('// Safety: target is only written in init, assumeIsolated asserts the main thread, and weak loads are atomic in the Swift runtime\n')
+    result.append('@_expose(Cxx)\n')
+    result.append('final class %s: @unchecked Sendable {\n' % (weak_ref_class))
     result.append('    private weak var target: %s?\n' % (class_name))
     result.append('    init(target: %s) {\n' % (class_name))
     result.append('        self.target = target\n')
@@ -2159,6 +2571,131 @@ def generate_swift_message_handler(receiver):
     result.append('    func getMessageTarget() -> %s? {\n' % (class_name))
     result.append('        target\n')
     result.append('    }\n')
+
+    # A Swift handler cannot throw across the C++ boundary - swiftc will not represent a throwing
+    # function in C++ at all - so IPC dispatch is pointed at one of these instead. Each catches a
+    # failed message check on the handler's behalf, and supplies the reply if the message has one.
+    for message in receiver.messages:
+        if not generates_swift_trampoline(receiver, message):
+            continue
+
+        connection_type = 'IPC.StreamServerConnection' if receiver.has_attribute(STREAM_ATTRIBUTE) else 'IPC.Connection'
+        # A message that takes Swift types is decoded here, from a decoder C++ lends for the duration of
+        # this call, and its reply is encoded by the Invocation. Returning false tells C++ that the
+        # arguments were malformed.
+        takes_swift_types = receiver.takes_swift_types(message)
+        has_reply = message.reply_parameters is not None
+        # `sending` rather than marking these types Sendable: C++ hands each value to dispatch and
+        # does not use it again, which is a far narrower claim than the type being safe to share.
+        parameters = ['connection: sending %s' % connection_type]
+        arguments = ['connection: connection']
+        decoded_parameters = []
+        for parameter in message.parameters:
+            if takes_swift_types:
+                decoded_parameters.append((parameter.name,) + swift_types.swift_type_and_coder(parameter.type))
+            else:
+                parameters.append('%s: sending %s' % (parameter.name, swift_type_name(parameter.type)))
+            arguments.append('%s: %s' % (parameter.name, parameter.name))
+        if takes_swift_types:
+            parameters.append('decoder: inout IPC.SwiftDecoder')
+            if has_reply:
+                parameters.append('replyEncoder: sending IPC.SwiftReplyEncoder')
+        elif has_reply:
+            parameters.append('completionHandler: sending CompletionHandlers.%s.%sCompletionHandler' % (receiver.name, message.name))
+
+        # Any handler may be async: .messages.in cannot say, and even a Synchronous reply may be sent
+        # after dispatch returns, since handleMessageSynchronous moves the reply encoder into the
+        # completion handler. Handlers are isolated to the main actor, so dispatch enters it with
+        # assumeIsolated, which also asserts that IPC really did dispatch us on the main thread, and
+        # runs the handler in a Task which starts inline, so it stays in order with C++-handled
+        # messages, and which inherits that isolation, so it stays on the main thread. The work
+        # lives in an async method rather than the Task's closure: a typed `catch` inside the closure
+        # widens to `any Error`, and spelling the type makes the closure throwing, which
+        # -Werror NoUseUnstructuredThrowingTask rejects.
+        # FIXME(rdar://189495426): store arguments in an Invocation class to work around Windows tail
+        # call problem.
+        invocation_class = '%sInvocation' % message.name
+        if takes_swift_types:
+            stored = ['target: %s' % class_name, 'connection: %s' % connection_type]
+            stored += ['%s: %s' % (name, swift_type) for name, swift_type, _ in decoded_parameters]
+            if has_reply:
+                stored.append('replyEncoder: IPC.SwiftReplyEncoder')
+        else:
+            stored = ['target: %s' % class_name] + [p.replace(': sending ', ': ') for p in parameters]
+        stored_names = [p.split(':')[0] for p in stored]
+
+        result.append('\n')
+        result.append('    @used\n')
+        result.append('    func dispatch%s(\n' % message.name)
+        result.append(',\n'.join(['        %s' % parameter for parameter in parameters]))
+        result.append('\n    ) -> Bool {\n' if takes_swift_types else '\n    ) {\n')
+        if decoded_parameters:
+            for name, swift_type, _ in decoded_parameters:
+                result.append('        let %s: %s\n' % (name, swift_type))
+            result.append('        do {\n')
+            for name, _, coder in decoded_parameters:
+                result.append('            %s = try %s.decode(from: &decoder)\n' % (name, coder))
+            result.append('        } catch {\n')
+            result.append('            return false\n')
+            result.append('        }\n')
+        result.append('        MainActor.assumeIsolated {\n')
+        result.append('            guard let target else {\n')
+        result.append('                return\n')
+        result.append('            }\n')
+        result.append('            Task.immediateOnMainActor {\n')
+        result.append('                await %s(\n' % invocation_class)
+        result.append(',\n'.join(['                    %s: %s' % (name, name) for name in stored_names]))
+        result.append('\n                )\n')
+        result.append('                .run()\n')
+        result.append('            }\n')
+        result.append('        }\n')
+        if takes_swift_types:
+            result.append('        return true\n')
+        result.append('    }\n')
+
+        result.append('\n')
+        result.append('    private final class %s {\n' % invocation_class)
+        for parameter in stored:
+            result.append('        private let %s\n' % parameter)
+        result.append('\n')
+        result.append('        init(\n')
+        result.append(',\n'.join(['            %s' % parameter for parameter in stored]))
+        result.append('\n        ) {\n')
+        for name in stored_names:
+            result.append('            self.%s = %s\n' % (name, name))
+        result.append('        }\n')
+        result.append('\n')
+        result.append('        @MainActor\n')
+        result.append('        func run() async {\n')
+        base = '            '
+        result.append('%sdo {\n' % base)
+        assignment = 'let reply = ' if message.reply_parameters else ''
+        call = ['%stry await mayThrowInvalidMessage(' % assignment]
+        call.append('    target.%s(' % handler_function_name(message))
+        call.append(',\n'.join(['        %s' % argument for argument in arguments]))
+        call.append('    )')
+        call.append(')')
+        for line in call:
+            result.append('\n'.join(['%s    %s' % (base, part) for part in line.split('\n')]))
+            result.append('\n')
+        reply_statements = []
+        cancel_statements = []
+        if takes_swift_types and has_reply:
+            reply_statements = swift_reply_encoding_statements(message, 'reply', 'replyEncoder') + ['replyEncoder.send()']
+            cancel_statements = ['replyEncoder.cancel()']
+        elif has_reply:
+            reply_statements = [swift_reply_completion_call(receiver, message, 'reply')]
+            cancel_statements = ['CompletionHandlers.%s.completeWithDefaultReply(completionHandler)' % receiver.name]
+        for statement in reply_statements:
+            result.append('%s    %s\n' % (base, statement))
+        result.append('%s} catch {\n' % base)
+        result.append('%s    markMessageInvalid(error, on: connection)\n' % base)
+        for statement in cancel_statements:
+            result.append('%s    %s\n' % (base, statement))
+        result.append('%s}\n' % base)
+        result.append('        }\n')
+        result.append('    }\n')
+
     result.append('}\n')
     result.append('\n')
     result.append('extension WebKit.%s {\n' % (message_forwarder_class))
@@ -2214,8 +2751,14 @@ def generate_message_names_header(receivers):
 
     result.append('enum class MessageName : uint16_t {\n')
     message_enumerators = get_message_enumerators(receivers)
+    has_any_async_reply = any(e.has_async_reply() for e in message_enumerators)
     seen_synchronous = False
-    for (condition, synchronous), enumerators in itertools.groupby(message_enumerators, lambda e: (e.condition(), e.synchronous())):
+    seen_async_reply = False
+    for (condition, synchronous, has_async_reply), enumerators in itertools.groupby(message_enumerators, lambda e: (e.condition(), e.synchronous(), e.has_async_reply())):
+        if not synchronous and has_async_reply and not seen_async_reply:
+            result.append('    FirstAsyncWithReply,\n')
+            result.append('    LastAsyncWithoutReply = FirstAsyncWithReply - 1,\n')
+            seen_async_reply = True
         if synchronous and not seen_synchronous:
             result.append('    FirstSynchronous,\n')
             result.append('    LastAsynchronous = FirstSynchronous - 1,\n')
@@ -2255,7 +2798,7 @@ def generate_message_names_header(receivers):
         result.append('    return Detail::messageDescriptions[static_cast<size_t>(messageName)].%s;\n' % fname)
         result.append('}\n')
         result.append('\n')
-    result.append('inline bool isAsyncReply(MessageName messageName)\n')
+    result.append('inline bool messageIsReplyToAsyncWithReply(MessageName messageName)\n')
     result.append('{\n')
     result.append('    messageName = std::min(messageName, MessageName::Last);\n')
     result.append('    return Detail::messageDescriptions[static_cast<size_t>(messageName)].isAsyncReply;\n')
@@ -2268,6 +2811,17 @@ def generate_message_names_header(receivers):
     else:
         result.append('    UNUSED_PARAM(name);\n')
         result.append('    return false;\n')
+    result.append('}\n')
+    result.append('\n')
+    result.append('constexpr bool messageIsAsyncWithReply(MessageName name)\n')
+    result.append('{\n')
+    if not has_any_async_reply:
+        result.append('    UNUSED_PARAM(name);\n')
+        result.append('    return false;\n')
+    elif seen_synchronous:
+        result.append('    return name >= MessageName::FirstAsyncWithReply && name < MessageName::FirstSynchronous;\n')
+    else:
+        result.append('    return name >= MessageName::FirstAsyncWithReply && name <= MessageName::Last;\n')
     result.append('}\n')
     result.append('\n')
     result.append('ASCIILiteral processLiteral(ProcessName);\n')

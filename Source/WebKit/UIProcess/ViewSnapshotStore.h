@@ -50,7 +50,6 @@
 WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_BEGIN
 #include <skia/core/SkImage.h>
 WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_END
-#include <wtf/Expected.h>
 #endif
 
 namespace WebKit {
@@ -79,7 +78,7 @@ public:
     ~ViewSnapshot();
 
     void clearImage();
-    bool NODELETE hasImage() const;
+    NODELETE bool hasImage() const;
 
 #if HAVE(IOSURFACE)
     id asLayerContents();
@@ -175,7 +174,7 @@ public:
     ViewSnapshotStore();
     ~ViewSnapshotStore();
 
-    static ViewSnapshotStore& NODELETE singleton();
+    NODELETE static ViewSnapshotStore& singleton();
 
     void recordSnapshot(WebPageProxy&, WebBackForwardListItem&);
 

@@ -39,7 +39,6 @@
 #import "CDMSessionAVFoundationObjC.h"
 #import "CVUtilities.h"
 #import "ColorSpaceCG.h"
-#import "ContentTypeUtilities.h"
 #import "Cookie.h"
 #import "FloatConversion.h"
 #import "FourCC.h"
@@ -50,6 +49,7 @@
 #import "InbandMetadataTextTrackPrivateAVF.h"
 #import "InbandTextTrackPrivateAVFObjC.h"
 #import "Logging.h"
+#import "MIMETypeUtilities.h"
 #import "MediaPlaybackTargetCocoa.h"
 #import "MediaPlaybackTargetMock.h"
 #import "MediaSelectionGroupAVFObjC.h"
@@ -66,7 +66,7 @@
 #import "QueuedVideoOutput.h"
 #import "ScriptDisallowedScope.h"
 #import "SecurityOrigin.h"
-#import "SerializedPlatformDataCueMac.h"
+#import "SerializedPlatformDataCueCocoa.h"
 #import "SpatialAudioExperienceHelper.h"
 #import "TextTrack.h"
 #import "TextTrackRepresentation.h"
@@ -100,9 +100,9 @@
 #import <objc/runtime.h>
 #import <pal/avfoundation/MediaTimeAVFoundation.h>
 #import <pal/avfoundation/OutputContext.h>
+#import <pal/cocoa/SPIConstants.h>
 #import <pal/spi/cocoa/AVFoundationSPI.h>
 #import <pal/spi/cocoa/QuartzCoreSPI.h>
-#import <pal/text/TextCodecUTF8.h>
 #import <wtf/BlockObjCExceptions.h>
 #import <wtf/BlockPtr.h>
 #import <wtf/CompletionHandler.h>
@@ -111,6 +111,7 @@
 #import <wtf/ListHashSet.h>
 #import <wtf/NativePromise.h>
 #import <wtf/NeverDestroyed.h>
+#import <wtf/ObjCRuntimeExtras.h>
 #import <wtf/RuntimeApplicationChecks.h>
 #import <wtf/darwin/DispatchOSObject.h>
 #import <wtf/TZoneMallocInlines.h>
@@ -146,7 +147,7 @@
 #if USE(APPLE_INTERNAL_SDK) && __has_include(<WebKitAdditions/AVPlayerAdditions.mm>)
 #import <WebKitAdditions/AVPlayerAdditions.mm>
 #else
-static void setPlayerScreenReserved(AVPlayer *, bool) { }
+NODELETE static void setPlayerScreenReserved(AVPlayer *, bool) { }
 #endif
 #endif
 
@@ -165,32 +166,11 @@ static void setPlayerScreenReserved(AVPlayer *, bool) { }
 @property (assign, nonatomic) BOOL preventsAutomaticBackgroundingDuringVideoPlayback;
 @end
 
-#if HAVE(AVPLAYER_PARTICIPATESINAUDIOSESSION)
-@interface AVPlayer (Staging_168303606)
-- (void)setParticipatesInAudioSession:(BOOL)participates completionHandler:(nullable void (^)(void))completionHandler;
-- (void)setDisconnectedFromSystemAudio:(BOOL)disconnected completionHandler:(nullable void (^)(void))completionHandler;
-@end
-#endif
-
 #import <pal/cf/CoreMediaSoftLink.h>
 #import <pal/cocoa/AVFoundationSoftLink.h>
 
 SOFT_LINK_FRAMEWORK(MediaToolbox)
 SOFT_LINK_OPTIONAL(MediaToolbox, MTEnableCaption2015Behavior, Boolean, (), ())
-
-#if PLATFORM(IOS_FAMILY)
-
-#if HAVE(MEDIAEXPERIENCE_AVSYSTEMCONTROLLER)
-SOFT_LINK_PRIVATE_FRAMEWORK(MediaExperience)
-SOFT_LINK_CONSTANT(MediaExperience, AVController_RouteDescriptionKey_RouteCurrentlyPicked, NSString *)
-SOFT_LINK_CONSTANT(MediaExperience, AVController_RouteDescriptionKey_RouteName, NSString *)
-SOFT_LINK_CONSTANT(MediaExperience, AVController_RouteDescriptionKey_AVAudioRouteName, NSString *)
-#define AVController_RouteDescriptionKey_RouteCurrentlyPicked getAVController_RouteDescriptionKey_RouteCurrentlyPickedSingleton()
-#define AVController_RouteDescriptionKey_RouteName getAVController_RouteDescriptionKey_RouteNameSingleton()
-#define AVController_RouteDescriptionKey_AVAudioRouteName getAVController_RouteDescriptionKey_AVAudioRouteNameSingleton()
-#endif // HAVE(MEDIAEXPERIENCE_AVSYSTEMCONTROLLER)
-
-#endif // PLATFORM(IOS_FAMILY)
 
 using namespace WebCore;
 
@@ -256,12 +236,12 @@ struct LogArgument<AVPlayerTimeControlStatus> {
 
 namespace WebCore {
 
-static NSArray *assetMetadataKeyNames();
-static NSArray *itemKVOProperties();
-static NSArray *assetTrackMetadataKeyNames();
-static NSArray *playerKVOProperties();
+static NSArray *assetMetadataKeyNamesSingleton();
+static NSArray *itemKVOPropertiesSingleton();
+static NSArray *assetTrackMetadataKeyNamesSingleton();
+static NSArray *playerKVOPropertiesSingleton();
 
-static dispatch_queue_t globalLoaderDelegateQueue()
+static dispatch_queue_t globalLoaderDelegateQueueSingleton()
 {
     static NeverDestroyed<OSObjectPtr<dispatch_queue_t>> globalQueue = adoptOSObject(dispatch_queue_create("WebCoreAVFLoaderDelegate queue", serialQueueWithAutoreleasePoolAttrSingleton()));
     return globalQueue.get().get();
@@ -405,7 +385,7 @@ void MediaPlayerPrivateAVFoundationObjC::clearMediaCache(const String& path, Wal
         if (![fileAttributes[NSURLIsRegularFileKey] boolValue])
             continue;
 
-        if (toSystemClockTime(fileAttributes[NSURLContentModificationDateKey]) <= modifiedSince)
+        if (toSystemClockTime(dynamic_objc_cast<NSDate>(fileAttributes[NSURLContentModificationDateKey])) <= modifiedSince)
             continue;
 
         [urlsToDelete addObject:fileURL];
@@ -443,6 +423,7 @@ MediaPlayerPrivateAVFoundationObjC::MediaPlayerPrivateAVFoundationObjC(MediaPlay
     m_muted = player.muted();
     m_volume = player.volume();
     m_isVideoPlayer = player.isVideoPlayer();
+    m_suppressesAudioRendering = m_isVideoPlayer;
 
 #if HAVE(SPATIAL_TRACKING_LABEL)
     m_defaultSpatialTrackingLabel = player.defaultSpatialTrackingLabel();
@@ -481,17 +462,18 @@ void MediaPlayerPrivateAVFoundationObjC::cancelLoad()
 
     // Remove all KVO observers BEFORE disconnecting the observer object.
     if (m_avPlayerItem) {
-        for (NSString *keyName in itemKVOProperties())
+        for (NSString *keyName in itemKVOPropertiesSingleton())
             [m_avPlayerItem removeObserver:m_objcObserver.get() forKeyPath:keyName];
     }
 
     if (m_avPlayer) {
-        for (NSString *keyName in playerKVOProperties())
+        for (NSString *keyName in playerKVOPropertiesSingleton())
             [m_avPlayer removeObserver:m_objcObserver.get() forKeyPath:keyName];
         setShouldObserveTimeControlStatus(false);
     }
 
-    for (AVPlayerItemTrack *track in m_cachedTracks.get())
+    // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
+    for (SUPPRESS_UNRETAINED_LOCAL AVPlayerItemTrack *track in m_cachedTracks.get())
         [track removeObserver:m_objcObserver.get() forKeyPath:@"enabled"];
 
     [m_objcObserver disconnect];
@@ -584,6 +566,11 @@ bool MediaPlayerPrivateAVFoundationObjC::hasLayerRenderer() const
     return m_haveBeenAskedToCreateLayer;
 }
 
+bool MediaPlayerPrivateAVFoundationObjC::hasVideoInlineLayer() const
+{
+    return !!m_videoLayerManager->videoInlineLayer();
+}
+
 bool MediaPlayerPrivateAVFoundationObjC::hasContextRenderer() const
 {
     return m_videoOutput || m_imageGenerator;
@@ -601,7 +588,7 @@ void MediaPlayerPrivateAVFoundationObjC::createImageGenerator()
     if (!m_avAsset || m_imageGenerator)
         return;
 
-    m_imageGenerator = [PAL::getAVAssetImageGeneratorClassSingleton() assetImageGeneratorWithAsset:m_avAsset];
+    m_imageGenerator = checked_objc_cast<AVAssetImageGenerator>([PAL::getAVAssetImageGeneratorClassSingleton() assetImageGeneratorWithAsset:m_avAsset]);
 
     [m_imageGenerator setApertureMode:AVAssetImageGeneratorApertureModeCleanAperture];
     [m_imageGenerator setAppliesPreferredTrackTransform:YES];
@@ -914,8 +901,6 @@ void MediaPlayerPrivateAVFoundationObjC::createAVAssetForURL(const URL& url, Ret
     if (PAL::canLoad_AVFoundation_AVURLAssetUseClientURLLoadingExclusively())
         [options setObject:@YES forKey:AVURLAssetUseClientURLLoadingExclusively];
 #if PLATFORM(IOS_FAMILY)
-    else if (PAL::canLoad_AVFoundation_AVURLAssetRequiresCustomURLLoadingKey())
-        [options setObject:@YES forKey:AVURLAssetRequiresCustomURLLoadingKey];
     // FIXME: rdar://problem/20354688
     String identifier = player->sourceApplicationIdentifier();
     if (!identifier.isEmpty())
@@ -930,7 +915,7 @@ void MediaPlayerPrivateAVFoundationObjC::createAVAssetForURL(const URL& url, Ret
 
     if (!type.isEmpty() && !player->contentMIMETypeWasInferredFromExtension()) {
         // FIXME: Remove that check once AVFoundation allows it (rdar://163119790). This should also not be restricted to blobs.
-        if (type == "application/ogg"_s && url.protocolIsBlob())
+        if (type == "application/ogg"_s)
             type = "audio/ogg"_s;
 
         auto codecs = player->contentTypeCodecs();
@@ -1024,7 +1009,7 @@ void MediaPlayerPrivateAVFoundationObjC::createAVAssetForURL(const URL& url, Ret
     }
 
     AVAssetResourceLoader *resourceLoader = [m_avAsset resourceLoader];
-    [resourceLoader setDelegate:m_loaderDelegate.get() queue:globalLoaderDelegateQueue()];
+    [resourceLoader setDelegate:m_loaderDelegate.get() queue:globalLoaderDelegateQueueSingleton()];
 
     resourceLoader.URLSession = (NSURLSession *)adoptNS([[WebCoreNSURLSession alloc] initWithResourceLoader:m_mediaResourceLoader delegate:resourceLoader.URLSessionDataDelegate delegateQueue:resourceLoader.URLSessionDataDelegateQueue]).get();
 
@@ -1087,7 +1072,7 @@ void MediaPlayerPrivateAVFoundationObjC::createAVPlayer()
     ALWAYS_LOG(LOGIDENTIFIER);
 
     m_avPlayer = adoptNS([PAL::allocAVPlayerInstance() init]);
-    for (NSString *keyName in playerKVOProperties())
+    for (NSString *keyName in playerKVOPropertiesSingleton())
         [m_avPlayer addObserver:m_objcObserver.get() forKeyPath:keyName options:NSKeyValueObservingOptionNew context:(void *)MediaPlayerAVFoundationObservationContextPlayer];
     m_automaticallyWaitsToMinimizeStalling = [m_avPlayer automaticallyWaitsToMinimizeStalling];
 
@@ -1095,7 +1080,7 @@ void MediaPlayerPrivateAVFoundationObjC::createAVPlayer()
 
     m_avPlayer.get().appliesMediaSelectionCriteriaAutomatically = NO;
 #if HAVE(AVPLAYER_VIDEORANGEOVERRIDE)
-    m_avPlayer.get().videoRangeOverride = convertDynamicRangeModeEnumToAVVideoRange(player->preferredDynamicRangeMode());
+    m_avPlayer.get().videoRangeOverride = protect(convertDynamicRangeModeEnumToAVVideoRange(player->preferredDynamicRangeMode()));
 #endif
 
     if ([m_videoLayer respondsToSelector:@selector(setToneMapToStandardDynamicRange:)])
@@ -1127,10 +1112,10 @@ void MediaPlayerPrivateAVFoundationObjC::createAVPlayer()
         [m_avPlayer setMuted:m_muted];
 
     if (m_isVideoPlayer)
-        [m_avPlayer _setSuppressesAudioRendering:!m_isAudible];
+        [m_avPlayer _setSuppressesAudioRendering:m_suppressesAudioRendering];
 
-#if HAVE(AVPLAYER_PARTICIPATESINAUDIOSESSION)
-    setParticipatesInAudioSession(m_isAudible);
+#if HAVE(AVPLAYER_DISCONNECTEDFROMSYSTEMAUDIO)
+    [m_avPlayer setDisconnectedFromSystemAudio:!m_isAudible completionHandler:nil];
 #endif
 
 #if HAVE(SPATIAL_TRACKING_LABEL)
@@ -1203,7 +1188,7 @@ void MediaPlayerPrivateAVFoundationObjC::createAVPlayerItem()
 
     [[NSNotificationCenter defaultCenter] addObserver:m_objcObserver selector:@selector(didEnd:) name:AVPlayerItemDidPlayToEndTimeNotification object:m_avPlayerItem.get()];
 
-    for (NSString *keyName in itemKVOProperties()) {
+    for (NSString *keyName in itemKVOPropertiesSingleton()) {
         NSKeyValueObservingOptions options = NSKeyValueObservingOptionNew | NSKeyValueObservingOptionPrior;
         if ([keyName isEqualToString:@"duration"])
             options |= NSKeyValueObservingOptionInitial;
@@ -1237,7 +1222,7 @@ ALLOW_NEW_API_WITHOUT_GUARDS_END
 #if ENABLE(WEB_AUDIO) && USE(MEDIATOOLBOX)
     if (RefPtr provider = m_provider) {
         provider->setPlayerItem(m_avPlayerItem.get());
-        provider->setAudioTrack(firstEnabledAudibleTrack());
+        provider->setAudioTrack(protect(firstEnabledAudibleTrack()));
         if (auto player = this->player()) {
             provider->setPreservesPitch(player->preservesPitch());
             provider->setVolume(player->volume());
@@ -1282,12 +1267,12 @@ void MediaPlayerPrivateAVFoundationObjC::beginLoadingMetadata()
     OSObjectPtr<dispatch_group_t> metadataLoadingGroup = adoptOSObject(dispatch_group_create());
     dispatch_group_enter(metadataLoadingGroup.get());
     ThreadSafeWeakPtr weakThis { *this };
-    [m_avAsset loadValuesAsynchronouslyForKeys:assetMetadataKeyNames() completionHandler:^{
+    [m_avAsset loadValuesAsynchronouslyForKeys:assetMetadataKeyNamesSingleton() completionHandler:^{
         callOnMainThread([weakThis, metadataLoadingGroup] {
             if (RefPtr protectedThis = weakThis.get(); protectedThis && [protectedThis->m_avAsset statusOfValueForKey:@"tracks" error:nil] == AVKeyValueStatusLoaded) {
                 for (AVAssetTrack *track in [protectedThis->m_avAsset tracks]) {
                     dispatch_group_enter(metadataLoadingGroup.get());
-                    [track loadValuesAsynchronouslyForKeys:assetTrackMetadataKeyNames() completionHandler:^{
+                    [track loadValuesAsynchronouslyForKeys:assetTrackMetadataKeyNamesSingleton() completionHandler:^{
                         dispatch_group_leave(metadataLoadingGroup.get());
                     }];
                 }
@@ -1323,7 +1308,7 @@ MediaPlayerPrivateAVFoundation::ItemStatus MediaPlayerPrivateAVFoundationObjC::p
     return MediaPlayerPrivateAVFoundation::MediaPlayerAVPlayerItemStatusReadyToPlay;
 }
 
-PlatformLayer* MediaPlayerPrivateAVFoundationObjC::platformLayer() const
+PlatformLayer* MediaPlayerPrivateAVFoundationObjC::platformLayer()
 {
     return m_videoLayerManager->videoInlineLayer();
 }
@@ -1396,32 +1381,6 @@ NSArray *MediaPlayerPrivateAVFoundationObjC::timedMetadata() const
     if (m_currentMetaData)
         return m_currentMetaData.get();
     return nil;
-}
-
-String MediaPlayerPrivateAVFoundationObjC::accessLog() const
-{
-    if (!m_avPlayerItem)
-        return emptyString();
-
-ALLOW_DEPRECATED_DECLARATIONS_BEGIN
-    AVPlayerItemAccessLog *log = [m_avPlayerItem accessLog];
-ALLOW_DEPRECATED_DECLARATIONS_END
-    RetainPtr<NSString> logString = adoptNS([[NSString alloc] initWithData:[log extendedLogData] encoding:[log extendedLogDataStringEncoding]]);
-
-    return logString.get();
-}
-
-String MediaPlayerPrivateAVFoundationObjC::errorLog() const
-{
-    if (!m_avPlayerItem)
-        return emptyString();
-
-ALLOW_DEPRECATED_DECLARATIONS_BEGIN
-    AVPlayerItemErrorLog *log = [m_avPlayerItem errorLog];
-ALLOW_DEPRECATED_DECLARATIONS_END
-    RetainPtr<NSString> logString = adoptNS([[NSString alloc] initWithData:[log extendedLogData] encoding:[log extendedLogDataStringEncoding]]);
-
-    return logString.get();
 }
 
 void MediaPlayerPrivateAVFoundationObjC::sceneIdentifierDidChange()
@@ -1805,7 +1764,8 @@ MediaTime MediaPlayerPrivateAVFoundationObjC::platformMinTimeSeekable() const
 
     MediaTime minTimeSeekable = MediaTime::positiveInfiniteTime();
     bool hasValidRange = false;
-    for (NSValue *thisRangeValue in m_cachedSeekableRanges.get()) {
+    // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
+    for (SUPPRESS_UNRETAINED_LOCAL NSValue *thisRangeValue in m_cachedSeekableRanges.get()) {
         CMTimeRange timeRange = [thisRangeValue CMTimeRangeValue];
         if (!CMTIMERANGE_IS_VALID(timeRange) || CMTIMERANGE_IS_EMPTY(timeRange))
             continue;
@@ -1829,7 +1789,8 @@ MediaTime MediaPlayerPrivateAVFoundationObjC::platformMaxTimeSeekable() const
         return duration();
 
     MediaTime maxTimeSeekable;
-    for (NSValue *thisRangeValue in m_cachedSeekableRanges.get()) {
+    // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
+    for (SUPPRESS_UNRETAINED_LOCAL NSValue *thisRangeValue in m_cachedSeekableRanges.get()) {
         CMTimeRange timeRange = [thisRangeValue CMTimeRangeValue];
         if (!CMTIMERANGE_IS_VALID(timeRange) || CMTIMERANGE_IS_EMPTY(timeRange))
             continue;
@@ -1856,7 +1817,8 @@ unsigned long long MediaPlayerPrivateAVFoundationObjC::totalBytes() const
     if (m_cachedTotalBytes)
         return m_cachedTotalBytes;
 
-    for (AVPlayerItemTrack *thisTrack in m_cachedTracks.get())
+    // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
+    for (SUPPRESS_UNRETAINED_LOCAL AVPlayerItemTrack *thisTrack in m_cachedTracks.get())
         m_cachedTotalBytes += [[thisTrack assetTrack] totalSampleDataLength];
 
     return m_cachedTotalBytes;
@@ -1968,7 +1930,7 @@ MediaPlayerPrivateAVFoundation::AssetStatus MediaPlayerPrivateAVFoundationObjC::
     if (!m_cachedAssetIsLoaded) {
         NSError *error = nil;
         auto status = [&] {
-            for (NSString *keyName in assetMetadataKeyNames()) {
+            for (NSString *keyName in assetMetadataKeyNamesSingleton()) {
                 AVKeyValueStatus keyStatus = [m_avAsset statusOfValueForKey:keyName error:&error];
 
                 if (error)
@@ -2101,14 +2063,17 @@ MediaPlayer::SupportsType MediaPlayerPrivateAVFoundationObjC::supportsTypeAndCod
         return MediaPlayer::SupportsType::IsNotSupported;
 #endif
 
-    if (!contentTypeMeetsContainerAndCodecTypeRequirements(parameters.type, parameters.allowedMediaContainerTypes, parameters.allowedMediaCodecTypes))
+    if (!parameters.type)
         return MediaPlayer::SupportsType::IsNotSupported;
 
-    auto supported = AVAssetMIMETypeCache::singleton().canDecodeType(parameters.type.raw());
+    if (!mimeTypeMeetsContainerAndCodecTypeRequirements(*parameters.type, parameters.allowedMediaContainerTypes, parameters.allowedMediaCodecTypes))
+        return MediaPlayer::SupportsType::IsNotSupported;
+
+    auto supported = AVAssetMIMETypeCache::singleton().canDecodeType(parameters.type->serialize());
     if (supported != MediaPlayer::SupportsType::IsSupported)
         return supported;
 
-    if (!contentTypeMeetsHardwareDecodeRequirements(parameters.type, parameters.contentTypesRequiringHardwareSupport))
+    if (!mimeTypeMeetsHardwareDecodeRequirements(*parameters.type, parameters.contentTypesRequiringHardwareSupport))
         return MediaPlayer::SupportsType::IsNotSupported;
 
     return MediaPlayer::SupportsType::IsSupported;
@@ -2218,7 +2183,7 @@ bool MediaPlayerPrivateAVFoundationObjC::shouldWaitForLoadingOfResource(AVAssetR
 #if ENABLE(LEGACY_ENCRYPTED_MEDIA)
     if (scheme == "clearkey"_s) {
         String keyID = [[[avRequest request] URL] resourceSpecifier];
-        auto encodedKeyId = PAL::TextCodecUTF8::encodeUTF8(keyID);
+        auto encodedKeyId = utf8Bytes(keyID);
         auto initData = SharedBuffer::create(WTF::move(encodedKeyId));
 
         auto keyData = player->cachedKeyForKeyId(keyID);
@@ -2316,32 +2281,56 @@ void MediaPlayerPrivateAVFoundationObjC::updateVideoLayerGravity(ShouldAnimate s
 
 void MediaPlayerPrivateAVFoundationObjC::updateIsAudible()
 {
+    // HLS can recreate its tracks while loading, briefly reporting that it
+    // does not have audio. Suppressing audio rendering (or disconnecting from
+    // system audio) in response perturbs AVFoundation's timebase, causing it
+    // to seek into a still-unbuffered range. This leads to AVFoundation
+    // restarting the loading process, recreating its tracks again and causing
+    // a cycle. Break this cycle by waiting for HaveFutureData before
+    // suppressing or disconnecting audio. This ensures that any timebase
+    // perturbation in response to audio suppression occurs within a buffered
+    // range.
+    if (!hasAudio() && readyState() < MediaPlayer::ReadyState::HaveFutureData)
+        return;
+
     bool isAudible = hasAudio() && !m_muted && m_volume;
-    if (m_isAudible == isAudible)
+    bool isAudibleChanged = m_isAudible != isAudible;
+
+    bool suppressesAudioRendering = !isAudible && (!hasAudio() || hasVideo());
+    bool suppressesAudioRenderingChanged = m_suppressesAudioRendering != suppressesAudioRendering;
+
+    if (!isAudibleChanged && !suppressesAudioRenderingChanged)
         return;
 
     // Only change the state of suppressesAudioRendering and
-    // participatesInAudioSession when playback is paused, to
+    // disconnectedFromSystemAudio when playback is paused, to
     // avoid the reconfiguring of video playback that AVFoundation
     // performs when these properties are changed. However,
     // ignore this check if becoming audible to ensure audio
     // rendering starts immediately. This method will be called
     // again by timeControlStatusDidChange().
-    if (!isAudible && m_cachedTimeControlStatus == AVPlayerTimeControlStatusPlaying)
+    if (suppressesAudioRendering && m_cachedTimeControlStatus == AVPlayerTimeControlStatusPlaying)
         return;
 
-    ALWAYS_LOG(LOGIDENTIFIER, isAudible);
+    ALWAYS_LOG(LOGIDENTIFIER, isAudible, "suppressesAudioRendering = ", suppressesAudioRendering);
     m_isAudible = isAudible;
+    m_suppressesAudioRendering = suppressesAudioRendering;
 
     if (!m_avPlayer)
         return;
 
-    if (m_isVideoPlayer)
-        [m_avPlayer _setSuppressesAudioRendering:!m_isAudible];
+    if (m_isVideoPlayer && suppressesAudioRenderingChanged)
+        [m_avPlayer _setSuppressesAudioRendering:m_suppressesAudioRendering];
 
-#if HAVE(AVPLAYER_PARTICIPATESINAUDIOSESSION)
-    setParticipatesInAudioSession(m_isAudible);
+#if HAVE(AVPLAYER_DISCONNECTEDFROMSYSTEMAUDIO)
+    if (isAudibleChanged)
+        [m_avPlayer setDisconnectedFromSystemAudio:!m_isAudible completionHandler:nil];
 #endif
+}
+
+void MediaPlayerPrivateAVFoundationObjC::setHasAudioForTesting(bool hasAudio)
+{
+    setHasAudio(hasAudio);
 }
 
 void MediaPlayerPrivateAVFoundationObjC::metadataLoaded()
@@ -2407,7 +2396,8 @@ void MediaPlayerPrivateAVFoundationObjC::tracksChanged()
         bool hasVideo = false;
         bool hasAudio = false;
         bool hasMetaData = false;
-        for (AVPlayerItemTrack *track in m_cachedTracks.get()) {
+        // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
+        for (SUPPRESS_UNRETAINED_LOCAL AVPlayerItemTrack *track in m_cachedTracks.get()) {
             if ([track isEnabled]) {
                 AVAssetTrack *assetTrack = [track assetTrack];
                 NSString *mediaType = [assetTrack mediaType];
@@ -2467,7 +2457,7 @@ void MediaPlayerPrivateAVFoundationObjC::tracksChanged()
 
 #if ENABLE(WEB_AUDIO) && USE(MEDIATOOLBOX)
     if (RefPtr provider = m_provider)
-        provider->setAudioTrack(firstEnabledAudibleTrack());
+        provider->setAudioTrack(protect(firstEnabledAudibleTrack()));
 #endif
 
     setDelayCharacteristicsChangedNotification(false);
@@ -2509,7 +2499,7 @@ void determineChangedTracksFromNewTracksAndOldItems(NSArray* tracks, NSString* t
 
     for (auto& oldItem : oldItems) {
         if (oldItem->playerItemTrack())
-            [oldTracks addObject:oldItem->playerItemTrack()];
+            [oldTracks addObject:protect(oldItem->playerItemTrack())];
     }
 
     // Find the added & removed AVPlayerItemTracks:
@@ -2524,13 +2514,14 @@ void determineChangedTracksFromNewTracksAndOldItems(NSArray* tracks, NSString* t
     ItemVector addedItems;
     ItemVector removedItems;
     for (auto& oldItem : oldItems) {
-        if (oldItem->playerItemTrack() && [removedTracks containsObject:oldItem->playerItemTrack()])
+        if (RetainPtr track = oldItem->playerItemTrack(); track && [removedTracks containsObject:track])
             removedItems.append(oldItem);
         else
             replacementItems.append(oldItem);
     }
 
-    for (AVPlayerItemTrack* track in addedTracks.get())
+    // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
+    for (SUPPRESS_UNRETAINED_LOCAL AVPlayerItemTrack* track in addedTracks.get())
         addedItems.append(itemFactory(track));
 
     replacementItems.appendVector(addedItems);
@@ -2616,7 +2607,7 @@ void MediaPlayerPrivateAVFoundationObjC::updateAudioTracks()
     Vector<String> characteristics = player->preferredAudioCharacteristics();
     if (!m_audibleGroup) {
         if (RetainPtr<AVMediaSelectionGroup> group = safeMediaSelectionGroupForAudibleMedia())
-            m_audibleGroup = MediaSelectionGroupAVFObjC::create(m_avPlayerItem.get(), group.get(), characteristics);
+            lazyInitialize(m_audibleGroup, MediaSelectionGroupAVFObjC::create(m_avPlayerItem.get(), group.get(), characteristics));
     }
 
     if (m_audibleGroup)
@@ -2642,7 +2633,7 @@ void MediaPlayerPrivateAVFoundationObjC::updateVideoTracks()
 
     if (!m_visualGroup) {
         if (RetainPtr<AVMediaSelectionGroup> group = safeMediaSelectionGroupForVisualMedia())
-            m_visualGroup = MediaSelectionGroupAVFObjC::create(m_avPlayerItem.get(), group.get(), Vector<String>());
+            lazyInitialize(m_visualGroup, MediaSelectionGroupAVFObjC::create(m_avPlayerItem.get(), group.get(), Vector<String>()));
     }
 
     if (m_visualGroup)
@@ -2676,7 +2667,7 @@ AudioSourceProvider* MediaPlayerPrivateAVFoundationObjC::audioSourceProvider()
     if (!m_provider) {
         RefPtr provider = AudioSourceProviderAVFObjC::create(m_avPlayerItem.get());
         m_provider = provider;
-        provider->setAudioTrack(firstEnabledAudibleTrack());
+        provider->setAudioTrack(protect(firstEnabledAudibleTrack()));
     }
     return m_provider.get();
 }
@@ -2852,7 +2843,7 @@ void MediaPlayerPrivateAVFoundationObjC::updateLastImage(NOESCAPE UpdateCompleti
 
     if (!m_pixelBufferConformer) {
         NSDictionary *attributes = @{ (__bridge NSString *)kCVPixelBufferPixelFormatTypeKey: @(kCVPixelFormatType_32BGRA) };
-        m_pixelBufferConformer = makeUnique<PixelBufferConformerCV>((__bridge CFDictionaryRef)attributes);
+        lazyInitialize(m_pixelBufferConformer, makeUnique<PixelBufferConformerCV>((__bridge CFDictionaryRef)attributes));
     }
 
     MonotonicTime start = MonotonicTime::now();
@@ -2906,12 +2897,12 @@ RefPtr<NativeImage> MediaPlayerPrivateAVFoundationObjC::nativeImageForCurrentTim
     return returnValue;
 }
 
-DestinationColorSpace MediaPlayerPrivateAVFoundationObjC::colorSpace()
+ColorSpace MediaPlayerPrivateAVFoundationObjC::colorSpace()
 {
-    DestinationColorSpace colorSpace = DestinationColorSpace::SRGB();
+    ColorSpace colorSpace = ColorSpace::SRGB();
     updateLastImage([&] {
         if (m_lastPixelBuffer)
-            colorSpace = DestinationColorSpace(createCGColorSpaceForCVPixelBuffer(m_lastPixelBuffer.get()));
+            colorSpace = ColorSpace(createCGColorSpaceForCVPixelBuffer(m_lastPixelBuffer.get()));
     });
     return colorSpace;
 }
@@ -3068,7 +3059,7 @@ void MediaPlayerPrivateAVFoundationObjC::attemptToDecryptWithInstance(CDMInstanc
     if (!instanceSession)
         return;
 
-    [instanceSession->contentKeySession() addContentKeyRecipient:m_avAsset.get()];
+    [protect(instanceSession->contentKeySession()) addContentKeyRecipient:m_avAsset.get()];
 
     auto keyURIToRequestMap = WTF::move(m_keyURIToRequestMap);
     for (auto& request : keyURIToRequestMap.values()) {
@@ -3183,7 +3174,7 @@ void MediaPlayerPrivateAVFoundationObjC::processMediaSelectionOptions()
     // but set the selected legible track to nil so text tracks will not be automatically configured.
     if (!m_textTracks.size()) {
         @try {
-            [m_avPlayerItem selectMediaOption:nil inMediaSelectionGroup:safeMediaSelectionGroupForLegibleMedia()];
+            [m_avPlayerItem selectMediaOption:nil inMediaSelectionGroup:legibleGroup];
         } @catch(NSException *exception) {
             ERROR_LOG(LOGIDENTIFIER, "exception thrown from -selectMediaOption:inMediaSelectionGroup: ", exception.name, ", reason : ", exception.reason);
         }
@@ -3239,7 +3230,7 @@ void MediaPlayerPrivateAVFoundationObjC::processMetadataTrack()
         return;
 
     Ref metadataTrack = InbandMetadataTextTrackPrivateAVF::create(InbandTextTrackPrivate::Kind::Metadata, m_currentTextTrackID++, InbandTextTrackPrivate::CueFormat::Data);
-    m_metadataTrack = metadataTrack.copyRef();
+    lazyInitialize(m_metadataTrack, metadataTrack.copyRef());
     metadataTrack->setInBandMetadataTrackDispatchType("com.apple.streaming"_s);
     if (auto player = this->player())
         player->addTextTrack(metadataTrack);
@@ -3283,13 +3274,13 @@ ALLOW_DEPRECATED_DECLARATIONS_BEGIN
 ALLOW_DEPRECATED_DECLARATIONS_END
         else if (track->textTrackCategory() == InbandTextTrackPrivateAVF::OutOfBand) {
             @try {
-                [m_avPlayerItem selectMediaOption:downcast<OutOfBandTextTrackPrivateAVF>(track)->mediaSelectionOption() inMediaSelectionGroup:safeMediaSelectionGroupForLegibleMedia()];
+                [m_avPlayerItem selectMediaOption:protect(downcast<OutOfBandTextTrackPrivateAVF>(track)->mediaSelectionOption()) inMediaSelectionGroup:protect(safeMediaSelectionGroupForLegibleMedia())];
             } @catch(NSException *exception) {
                 ERROR_LOG(LOGIDENTIFIER, "exception thrown from -selectMediaOption:inMediaSelectionGroup: ", exception.name, ", reason : ", exception.reason);
             }
         } else {
             @try {
-                [m_avPlayerItem selectMediaOption:downcast<InbandTextTrackPrivateAVFObjC>(track)->mediaSelectionOption() inMediaSelectionGroup:safeMediaSelectionGroupForLegibleMedia()];
+                [m_avPlayerItem selectMediaOption:protect(downcast<InbandTextTrackPrivateAVFObjC>(track)->mediaSelectionOption()) inMediaSelectionGroup:protect(safeMediaSelectionGroupForLegibleMedia())];
             } @catch(NSException *exception) {
                 ERROR_LOG(LOGIDENTIFIER, "exception thrown from -selectMediaOption:inMediaSelectionGroup: ", exception.name, ", reason : ", exception.reason);
             }
@@ -3301,7 +3292,7 @@ ALLOW_DEPRECATED_DECLARATIONS_END
     m_currentTextTrack = { };
 
     @try {
-        [m_avPlayerItem selectMediaOption:0 inMediaSelectionGroup:safeMediaSelectionGroupForLegibleMedia()];
+        [m_avPlayerItem selectMediaOption:0 inMediaSelectionGroup:protect(safeMediaSelectionGroupForLegibleMedia())];
     } @catch(NSException *exception) {
         ERROR_LOG(LOGIDENTIFIER, "exception thrown from -selectMediaOption:inMediaSelectionGroup: ", exception.name, ", reason : ", exception.reason);
     }
@@ -3374,18 +3365,20 @@ bool MediaPlayerPrivateAVFoundationObjC::hasAudio() const
 
 bool MediaPlayerPrivateAVFoundationObjC::isCurrentPlaybackTargetWireless() const
 {
-    bool wirelessTarget = false;
+    RefPtr playbackTarget = m_playbackTarget;
 
-#if !PLATFORM(IOS_FAMILY) || ENABLE(WIRELESS_PLAYBACK_MEDIA_PLAYER)
-    if (RefPtr playbackTarget = m_playbackTarget) {
-        if (playbackTarget->targetType() == MediaPlaybackTarget::Type::AVOutputContext)
-            wirelessTarget = m_avPlayer && m_avPlayer.get().externalPlaybackActive;
-        else
-            wirelessTarget = m_shouldPlayToPlaybackTarget && playbackTarget->hasActiveRoute();
+#if !PLATFORM(IOS_FAMILY)
+    if (!playbackTarget) {
+        INFO_LOG(LOGIDENTIFIER, false);
+        return false;
     }
-#else
-    wirelessTarget = m_avPlayer && m_avPlayer.get().externalPlaybackActive;
 #endif
+
+    bool wirelessTarget;
+    if (playbackTarget && playbackTarget->targetType() != MediaPlaybackTarget::Type::AVOutputContext)
+        wirelessTarget = m_shouldPlayToPlaybackTarget && playbackTarget->hasActiveRoute();
+    else
+        wirelessTarget = [m_avPlayer isExternalPlaybackActive];
 
     INFO_LOG(LOGIDENTIFIER, wirelessTarget);
 
@@ -3436,13 +3429,14 @@ static RetainPtr<NSString> externalDeviceDisplayNameForPlayer(AVPlayer *player)
         return nil;
 
     RetainPtr<NSString> displayName = nil;
-    for (NSDictionary *pickableRoute in (__bridge NSArray *)pickableRoutes.get()) {
-        if (![pickableRoute[AVController_RouteDescriptionKey_RouteCurrentlyPicked] boolValue])
+    // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
+    for (SUPPRESS_UNRETAINED_LOCAL NSDictionary *pickableRoute in (__bridge NSArray *)pickableRoutes.get()) {
+        if (![pickableRoute[PAL::AVController_RouteDescriptionKey_RouteCurrentlyPicked] boolValue])
             continue;
 
-        displayName = pickableRoute[AVController_RouteDescriptionKey_RouteName];
+        displayName = pickableRoute[PAL::AVController_RouteDescriptionKey_RouteName];
 
-        NSString *routeName = pickableRoute[AVController_RouteDescriptionKey_AVAudioRouteName];
+        NSString *routeName = pickableRoute[PAL::AVController_RouteDescriptionKey_AVAudioRouteName];
         if (![routeName isEqualToString:@"Speaker"] && ![routeName isEqualToString:@"HDMIOutput"])
             break;
 
@@ -3451,11 +3445,12 @@ static RetainPtr<NSString> externalDeviceDisplayNameForPlayer(AVPlayer *player)
 
         // In cases where a route with that name already exists, prefix the name with the model.
         BOOL includeLocalizedDeviceModelName = NO;
-        for (NSDictionary *otherRoute in (__bridge NSArray *)pickableRoutes.get()) {
+        // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
+        for (SUPPRESS_UNRETAINED_LOCAL NSDictionary *otherRoute in (__bridge NSArray *)pickableRoutes.get()) {
             if (otherRoute == pickableRoute)
                 continue;
 
-            if ([otherRoute[AVController_RouteDescriptionKey_RouteName] rangeOfString:displayName.get()].location != NSNotFound) {
+            if ([otherRoute[PAL::AVController_RouteDescriptionKey_RouteName] rangeOfString:displayName.get()].location != NSNotFound) {
                 includeLocalizedDeviceModelName = YES;
                 break;
             }
@@ -3482,22 +3477,17 @@ String MediaPlayerPrivateAVFoundationObjC::wirelessPlaybackTargetName() const
     if (!m_avPlayer)
         return emptyString();
 
-    String wirelessTargetName;
+    RefPtr playbackTarget = m_playbackTarget;
 
-#if !PLATFORM(IOS_FAMILY) || ENABLE(WIRELESS_PLAYBACK_MEDIA_PLAYER)
-    if (RefPtr playbackTarget = m_playbackTarget) {
-#if HAVE(MEDIAEXPERIENCE_AVSYSTEMCONTROLLER)
-        if (playbackTarget->targetType() == MediaPlaybackTarget::Type::AVOutputContext)
-            wirelessTargetName = externalDeviceDisplayNameForPlayer(m_avPlayer.get()).get();
-        else
-#endif
-            wirelessTargetName = playbackTarget->deviceName();
-    }
+#if PLATFORM(IOS_FAMILY)
+    if (!playbackTarget || playbackTarget->targetType() == MediaPlaybackTarget::Type::AVOutputContext)
+        return externalDeviceDisplayNameForPlayer(m_avPlayer.get()).get();
 #else
-    wirelessTargetName = externalDeviceDisplayNameForPlayer(m_avPlayer.get()).get();
+    if (!playbackTarget)
+        return { };
 #endif
 
-    return wirelessTargetName;
+    return playbackTarget->deviceName();
 }
 
 bool MediaPlayerPrivateAVFoundationObjC::wirelessVideoPlaybackDisabled() const
@@ -3820,14 +3810,16 @@ void MediaPlayerPrivateAVFoundationObjC::metadataDidArrive(const RetainPtr<NSArr
 
     // Set the duration of all incomplete cues before adding new ones.
     MediaTime earliestStartTime = MediaTime::positiveInfiniteTime();
-    for (AVMetadataItem *item in m_currentMetaData.get()) {
+    // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
+    for (SUPPRESS_UNRETAINED_LOCAL AVMetadataItem *item in m_currentMetaData.get()) {
         MediaTime start = std::max(PAL::toMediaTime(item.time), MediaTime::zeroTime());
         if (start < earliestStartTime)
             earliestStartTime = start;
     }
     metadataTrack->updatePendingCueEndTimes(earliestStartTime);
 
-    for (AVMetadataItem *item in m_currentMetaData.get()) {
+    // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
+    for (SUPPRESS_UNRETAINED_LOCAL AVMetadataItem *item in m_currentMetaData.get()) {
         MediaTime start;
         if (CMTIME_IS_VALID(item.time))
             start = std::max(PAL::toMediaTime(item.time), MediaTime::zeroTime());
@@ -3848,7 +3840,8 @@ void MediaPlayerPrivateAVFoundationObjC::metadataDidArrive(const RetainPtr<NSArr
 
 void MediaPlayerPrivateAVFoundationObjC::tracksDidChange(const RetainPtr<NSArray>& tracks)
 {
-    for (AVPlayerItemTrack *track in m_cachedTracks.get())
+    // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
+    for (SUPPRESS_UNRETAINED_LOCAL AVPlayerItemTrack *track in m_cachedTracks.get())
         [track removeObserver:m_objcObserver.get() forKeyPath:@"enabled"];
 
     NSArray *assetTracks = [m_avAsset tracks];
@@ -3875,7 +3868,8 @@ void MediaPlayerPrivateAVFoundationObjC::tracksDidChange(const RetainPtr<NSArray
         return YES;
     }]];
 
-    for (AVPlayerItemTrack *track in m_cachedTracks.get())
+    // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
+    for (SUPPRESS_UNRETAINED_LOCAL AVPlayerItemTrack *track in m_cachedTracks.get())
         [track addObserver:m_objcObserver.get() forKeyPath:@"enabled" options:NSKeyValueObservingOptionNew context:(void *)MediaPlayerAVFoundationObservationContextPlayerItemTrack];
 
     m_cachedTotalBytes = 0;
@@ -4080,7 +4074,7 @@ void MediaPlayerPrivateAVFoundationObjC::setPreferredDynamicRangeMode(DynamicRan
 {
 #if HAVE(AVPLAYER_VIDEORANGEOVERRIDE)
     if (m_avPlayer)
-        m_avPlayer.get().videoRangeOverride = convertDynamicRangeModeEnumToAVVideoRange(mode);
+        m_avPlayer.get().videoRangeOverride = RetainPtr { convertDynamicRangeModeEnumToAVVideoRange(mode) };
 #else
     UNUSED_PARAM(mode);
 #endif
@@ -4268,7 +4262,7 @@ Ref<WebCoreAVFResourceLoader> MediaPlayerPrivateAVFoundationObjC::ensureAVFResou
     return addResult.iterator->value;
 }
 
-void MediaPlayerPrivateAVFoundationObjC::forEachResourceLoader(Function<void(WebCoreAVFResourceLoader&)>&& callable) const
+void MediaPlayerPrivateAVFoundationObjC::forEachResourceLoader(NOESCAPE const Function<void(WebCoreAVFResourceLoader&)>& callable) const
 {
     auto resourceLoaders = [&] {
         Locker locker { m_resourceLoaderMapLock };
@@ -4295,16 +4289,6 @@ RefPtr<WebCoreAVFResourceLoader> MediaPlayerPrivateAVFoundationObjC::takeResourc
     Locker locker { m_resourceLoaderMapLock };
     return m_resourceLoaderMap.take(key);
 }
-
-#if HAVE(AVPLAYER_PARTICIPATESINAUDIOSESSION)
-void MediaPlayerPrivateAVFoundationObjC::setParticipatesInAudioSession(bool participatesInAudioSession)
-{
-    if ([m_avPlayer respondsToSelector:@selector(setDisconnectedFromSystemAudio:completionHandler:)])
-        [m_avPlayer setDisconnectedFromSystemAudio:!participatesInAudioSession completionHandler:nil];
-    else
-        [m_avPlayer setParticipatesInAudioSession:participatesInAudioSession completionHandler:nil];
-}
-#endif
 
 void MediaPlayerPrivateAVFoundationObjC::updateLayerAttachment()
 {
@@ -4348,9 +4332,9 @@ void MediaPlayerPrivateAVFoundationObjC::screenReservedChanged(bool reserved)
 #endif
 
 
-NSArray* assetMetadataKeyNames()
+NSArray* assetMetadataKeyNamesSingleton()
 {
-    static NSArray* keys = [[NSArray alloc] initWithObjects:
+    static NeverDestroyed<RetainPtr<NSArray>> keys = adoptNS([[NSArray alloc] initWithObjects:
         @"duration",
         @"naturalSize",
         @"preferredTransform",
@@ -4362,13 +4346,13 @@ NSArray* assetMetadataKeyNames()
         @"availableMediaCharacteristicsWithMediaSelectionOptions",
         @"availableChapterLocales",
         @"variants",
-    nil];
-    return keys;
+    nil]);
+    return keys.get();
 }
 
-NSArray* itemKVOProperties()
+NSArray* itemKVOPropertiesSingleton()
 {
-    static NSArray* keys = [[NSArray alloc] initWithObjects:
+    static NeverDestroyed<RetainPtr<NSArray>> keys = adoptNS([[NSArray alloc] initWithObjects:
         @"presentationSize",
         @"status",
         @"asset",
@@ -4383,19 +4367,19 @@ NSArray* itemKVOProperties()
         @"hasEnabledVideo",
         @"canPlayFastForward",
         @"canPlayFastReverse",
-    nil];
-    return keys;
+    nil]);
+    return keys.get();
 }
 
-NSArray* assetTrackMetadataKeyNames()
+NSArray* assetTrackMetadataKeyNamesSingleton()
 {
-    static NSArray* keys = [[NSArray alloc] initWithObjects:@"totalSampleDataLength", @"mediaType", @"enabled", @"preferredTransform", @"naturalSize", @"formatDescriptions", nil];
-    return keys;
+    static NeverDestroyed<RetainPtr<NSArray>> keys = adoptNS([[NSArray alloc] initWithObjects:@"totalSampleDataLength", @"mediaType", @"enabled", @"preferredTransform", @"naturalSize", @"formatDescriptions", nil]);
+    return keys.get();
 }
 
-NSArray* playerKVOProperties()
+NSArray* playerKVOPropertiesSingleton()
 {
-    static NSArray* keys = [[NSArray alloc] initWithObjects:
+    static NeverDestroyed<RetainPtr<NSArray>> keys = adoptNS([[NSArray alloc] initWithObjects:
         @"rate",
 #if ENABLE(WIRELESS_PLAYBACK_TARGET)
         @"externalPlaybackActive",
@@ -4404,8 +4388,8 @@ NSArray* playerKVOProperties()
 #if ENABLE(LEGACY_ENCRYPTED_MEDIA) || ENABLE(ENCRYPTED_MEDIA)
         @"outputObscuredDueToInsufficientExternalProtection",
 #endif
-    nil];
-    return keys;
+    nil]);
+    return keys.get();
 }
 } // namespace WebCore
 
@@ -4482,9 +4466,9 @@ NSArray* playerKVOProperties()
         // -liveUpdateInterval and -seekableTimeRangesLastModifiedTime are not KVO observable, but may also hang when queried.
         // Query their values here on a background thread, and pass to the main thread for caching.
         id newValue = [change valueForKey:NSKeyValueChangeNewKey];
-        auto seekableTimeRanges = RetainPtr<NSArray> { newValue };
+        RetainPtr seekableTimeRanges = dynamic_objc_cast<NSArray>(newValue);
 
-        protect(m_backgroundQueue)->dispatch([seekableTimeRanges = WTF::move(seekableTimeRanges), playerItem = RetainPtr<AVPlayerItem> { object }, queueTaskOnEventLoopWithPlayer] mutable {
+        protect(m_backgroundQueue)->dispatch([seekableTimeRanges = WTF::move(seekableTimeRanges), playerItem = RetainPtr<AVPlayerItem> { checked_objc_cast<AVPlayerItem>(object) }, queueTaskOnEventLoopWithPlayer] mutable {
             auto seekableTimeRangesLastModifiedTime = [playerItem seekableTimeRangesLastModifiedTime];
             auto liveUpdateInterval = [playerItem liveUpdateInterval];
             queueTaskOnEventLoopWithPlayer([seekableTimeRanges = WTF::move(seekableTimeRanges), seekableTimeRangesLastModifiedTime, liveUpdateInterval](auto& player) mutable {
@@ -4531,16 +4515,16 @@ NSArray* playerKVOProperties()
                 player.setAsset(RetainPtr<id>(newValue));
                 shouldLogValue = false;
             } else if ([keyPath isEqualToString:@"loadedTimeRanges"])
-                player.loadedTimeRangesDidChange(RetainPtr<NSArray>(newValue));
+                player.loadedTimeRangesDidChange(dynamic_objc_cast<NSArray>(newValue));
             else if ([keyPath isEqualToString:@"tracks"]) {
-                player.tracksDidChange(RetainPtr<NSArray>(newValue));
+                player.tracksDidChange(dynamic_objc_cast<NSArray>(newValue));
                 shouldLogValue = false;
             } else if ([keyPath isEqualToString:@"hasEnabledAudio"])
                 player.hasEnabledAudioDidChange([newValue boolValue]);
             else if ([keyPath isEqualToString:@"hasEnabledVideo"])
                 player.hasEnabledVideoDidChange([newValue boolValue]);
             else if ([keyPath isEqualToString:@"presentationSize"])
-                player.presentationSizeDidChange(FloatSize([newValue sizeValue]));
+                player.presentationSizeDidChange(FloatSize(nsValueAs<CGSize>(dynamic_objc_cast<NSValue>(newValue))));
             else if ([keyPath isEqualToString:@"duration"])
                 player.durationDidChange(PAL::toMediaTime([newValue CMTimeValue]));
             else if ([keyPath isEqualToString:@"canPlayFastReverse"])
@@ -4612,7 +4596,7 @@ NSArray* playerKVOProperties()
 
 - (void)metadataOutput:(AVPlayerItemMetadataOutput *)output didOutputTimedMetadataGroups:(NSArray<AVTimedMetadataGroup *> *)metadataGroups fromPlayerItemTrack:(AVPlayerItemTrack *)track
 {
-    ASSERT(isMainThread());
+    RELEASE_ASSERT(isMainThread());
     UNUSED_PARAM(output);
     UNUSED_PARAM(track);
 
@@ -4631,7 +4615,7 @@ NSArray* playerKVOProperties()
 
 - (void)metadataCollector:(AVPlayerItemMetadataCollector *)metadataCollector didCollectDateRangeMetadataGroups:(NSArray<AVDateRangeMetadataGroup *> *)metadataGroups indexesOfNewGroups:(NSIndexSet *)indexesOfNewGroups indexesOfModifiedGroups:(NSIndexSet *)indexesOfModifiedGroups
 {
-    ASSERT(isMainThread());
+    RELEASE_ASSERT(isMainThread());
     UNUSED_PARAM(metadataCollector);
     UNUSED_PARAM(indexesOfNewGroups);
     UNUSED_PARAM(indexesOfModifiedGroups);

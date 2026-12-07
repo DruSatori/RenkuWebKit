@@ -72,6 +72,7 @@
 #include <WebCore/ColorCocoa.h>
 #include <WebCore/ContainerNodeInlines.h>
 #include <WebCore/DataDetectorElementInfo.h>
+#include <WebCore/DevicePostureType.h>
 #include <WebCore/DictionaryLookup.h>
 #include <WebCore/DictionaryPopupInfo.h>
 #include <WebCore/DocumentView.h>
@@ -113,10 +114,12 @@
 #include <WebCore/Settings.h>
 #include <WebCore/ShadowRoot.h>
 #include <WebCore/StyleColorOptions.h>
+#include <WebCore/TranslationContextMenuInfo.h>
 #include <WebCore/VoidCallback.h>
 #include <WebCore/WheelEventDeltaFilter.h>
 #include <algorithm>
 #include <pal/spi/cg/CoreGraphicsSPI.h>
+#include <wtf/Borrow.h>
 #include <wtf/Scope.h>
 #include <wtf/SetForScope.h>
 #include <wtf/TZoneMallocInlines.h>
@@ -127,7 +130,7 @@
 #include <wtf/text/StringToIntegerConversion.h>
 #include <wtf/text/TextStream.h>
 
-#include "PDFKitSoftLink.h"
+#include <pal/cocoa/PDFKitSoftLink.h>
 
 #if PLATFORM(IOS_FAMILY)
 @interface NSObject (AXPriv)
@@ -239,7 +242,16 @@ UnifiedPDFPlugin::UnifiedPDFPlugin(HTMLPlugInElement& element)
     annotationContainer->appendChild(annotationStyleElement);
     installAnnotationContainer();
 
-    setDisplayMode(PDFPluginDisplayMode::SinglePageContinuous);
+    auto initialDisplayMode = PDFPluginDisplayMode::SinglePageContinuous;
+#if PLATFORM(IOS_FAMILY)
+    if (isFullMainFramePlugin()) {
+        if (RefPtr frame = m_frame.get()) {
+            if (RefPtr webPage = frame->page())
+                initialDisplayMode = webPage->initialPDFDisplayMode();
+        }
+    }
+#endif
+    setDisplayMode(initialDisplayMode);
 
     lazyInitialize(m_accessibilityDocumentObject, adoptNS([[WKAccessibilityPDFDocumentObject alloc] initWithPDFDocument:m_pdfDocument andElement:&element]));
     [m_accessibilityDocumentObject setPDFPlugin:this];
@@ -252,7 +264,7 @@ UnifiedPDFPlugin::UnifiedPDFPlugin(HTMLPlugInElement& element)
 
     if (shouldSizeToFitContent()) {
         if (RefPtr frameView = frame->coreLocalFrame()->view())
-            m_prohibitScrollingDueToContentSizeChanges = frameView->prohibitScrollingWhenChangingContentSizeForScope();
+            lazyInitialize(m_prohibitScrollingDueToContentSizeChanges, frameView->prohibitScrollingWhenChangingContentSizeForScope());
     }
 }
 
@@ -276,7 +288,7 @@ void UnifiedPDFPlugin::installAnnotationContainer()
         existingShadowRoot->removeChildren();
 
     Ref shadowRoot = element->ensureUserAgentShadowRoot();
-    m_shadowRoot = shadowRoot.copyRef();
+    lazyInitialize(m_shadowRoot, shadowRoot.copyRef());
     shadowRoot->appendChild(*annotationContainer);
     if (auto* renderer = dynamicDowncast<RenderEmbeddedObject>(element->renderer()))
         renderer->setHasShadowContent();
@@ -434,7 +446,7 @@ void UnifiedPDFPlugin::sizeToFitContentsIfNeeded()
 
     auto size = contentsSize();
     Ref pluginElement = m_view->pluginElement();
-    pluginElement->setInlineStyleProperty(CSSPropertyHeight, size.height(), CSSUnitType::Px);
+    pluginElement->setInlineStyleProperty(CSSPropertyID::Height, size.height(), CSSUnitType::Px);
 }
 
 void UnifiedPDFPlugin::incrementalLoadingDidProgress()
@@ -465,13 +477,13 @@ void UnifiedPDFPlugin::enableDataDetection()
 #endif
 }
 
-void UnifiedPDFPlugin::handleClickForDataDetectionResult(const DataDetectorElementInfo& dataDetectorElementInfo, const IntPoint& clickPointInPluginSpace)
+void UnifiedPDFPlugin::handleClickForDataDetectionResult(const DataDetectorElementInfo& dataDetectorElementInfo, const IntPoint& clickPointInMainFrameView)
 {
     RefPtr page = this->page();
     if (!page)
         return;
 
-    page->chrome().client().handleClickForDataDetectionResult(dataDetectorElementInfo, clickPointInPluginSpace);
+    page->chrome().client().handleClickForDataDetectionResult(dataDetectorElementInfo, clickPointInMainFrameView);
 }
 
 bool UnifiedPDFPlugin::canShowDataDetectorHighlightOverlays() const
@@ -620,7 +632,7 @@ void UnifiedPDFPlugin::ensureLayers()
     RefPtr scrollContainerLayer = m_scrollContainerLayer;
     if (!scrollContainerLayer) {
         scrollContainerLayer = createGraphicsLayer("UnifiedPDFPlugin scroll container"_s, GraphicsLayer::Type::ScrollContainer);
-        m_scrollContainerLayer = scrollContainerLayer.copyRef();
+        lazyInitialize(m_scrollContainerLayer, Ref { *scrollContainerLayer });
         scrollContainerLayer->setAnchorPoint({ });
         scrollContainerLayer->setMasksToBounds(true);
         rootLayer->addChild(*scrollContainerLayer);
@@ -629,14 +641,14 @@ void UnifiedPDFPlugin::ensureLayers()
     RefPtr scrolledContentsLayer = m_scrolledContentsLayer;
     if (!scrolledContentsLayer) {
         scrolledContentsLayer = createGraphicsLayer("UnifiedPDFPlugin scrolled contents"_s, GraphicsLayer::Type::ScrolledContents);
-        m_scrolledContentsLayer = scrolledContentsLayer.copyRef();
+        lazyInitialize(m_scrolledContentsLayer, Ref { *scrolledContentsLayer });
         scrolledContentsLayer->setAnchorPoint({ });
         scrollContainerLayer->addChild(*scrolledContentsLayer);
     }
 
     if (!m_overflowControlsContainer) {
         RefPtr overflowControlsContainer = createGraphicsLayer("Overflow controls container"_s, GraphicsLayer::Type::Normal);
-        m_overflowControlsContainer = overflowControlsContainer.copyRef();
+        lazyInitialize(m_overflowControlsContainer, Ref { *overflowControlsContainer });
         overflowControlsContainer->setAnchorPoint({ });
         rootLayer->addChild(*overflowControlsContainer);
     }
@@ -707,9 +719,8 @@ void UnifiedPDFPlugin::createScrollingNodeIfNecessary()
     m_scrollingNodeID = scrollingCoordinator->uniqueScrollingNodeID();
     scrollingCoordinator->createNode(m_frame->coreLocalFrame()->rootFrame().frameID(), ScrollingNodeType::PluginScrolling, *m_scrollingNodeID);
 
-    RefPtr scrollContainerLayer = m_scrollContainerLayer;
 #if ENABLE(SCROLLING_THREAD)
-    scrollContainerLayer->setScrollingNodeID(*m_scrollingNodeID);
+    m_scrollContainerLayer->setScrollingNodeID(*m_scrollingNodeID);
 
     if (RefPtr layer = layerForHorizontalScrollbar())
         layer->setScrollingNodeID(*m_scrollingNodeID);
@@ -727,7 +738,7 @@ void UnifiedPDFPlugin::createScrollingNodeIfNecessary()
 
     WebCore::ScrollingCoordinator::NodeLayers nodeLayers;
     nodeLayers.layer = m_rootLayer.get();
-    nodeLayers.scrollContainerLayer = scrollContainerLayer.get();
+    nodeLayers.scrollContainerLayer = m_scrollContainerLayer.get();
     nodeLayers.scrolledContentsLayer = m_scrolledContentsLayer.get();
     nodeLayers.horizontalScrollbarLayer = layerForHorizontalScrollbar();
     nodeLayers.verticalScrollbarLayer = layerForVerticalScrollbar();
@@ -741,12 +752,11 @@ void UnifiedPDFPlugin::updateLayerHierarchy()
 
     // The protect(graphicsLayer())'s position is set in RenderLayerBacking::updateAfterWidgetResize().
     protect(graphicsLayer())->setSize(size());
-    protect(m_overflowControlsContainer)->setSize(size());
+    m_overflowControlsContainer->setSize(size());
 
     auto scrollContainerRect = availableContentsRect();
-    Ref scrollContainerLayer = *m_scrollContainerLayer;
-    scrollContainerLayer->setPosition(scrollContainerRect.location());
-    scrollContainerLayer->setSize(scrollContainerRect.size());
+    m_scrollContainerLayer->setPosition(scrollContainerRect.location());
+    m_scrollContainerLayer->setSize(scrollContainerRect.size());
 
     protect(m_presentationController)->updateLayersOnLayoutChange(documentSize(), centeringOffset(), m_scaleFactor);
     updateSnapOffsets();
@@ -777,11 +787,11 @@ void UnifiedPDFPlugin::didChangeSettings()
     if (RefPtr rootLayer = m_rootLayer)
         propagateSettingsToLayer(*rootLayer);
 
-    if (RefPtr scrollContainerLayer = m_scrollContainerLayer)
-        propagateSettingsToLayer(*scrollContainerLayer);
+    if (m_scrollContainerLayer)
+        propagateSettingsToLayer(*m_scrollContainerLayer);
 
-    if (RefPtr scrolledContentsLayer = m_scrolledContentsLayer)
-        propagateSettingsToLayer(*scrolledContentsLayer);
+    if (m_scrolledContentsLayer)
+        propagateSettingsToLayer(*m_scrolledContentsLayer);
 
     if (RefPtr layerForHorizontalScrollbar = m_layerForHorizontalScrollbar)
         propagateSettingsToLayer(*layerForHorizontalScrollbar);
@@ -793,7 +803,10 @@ void UnifiedPDFPlugin::didChangeSettings()
         propagateSettingsToLayer(*layerForScrollCorner);
 
     protect(m_presentationController)->updateDebugBorders(showDebugBorders, showRepaintCounter);
+}
 
+void UnifiedPDFPlugin::updateAccessibilityDisplayModeEligibility()
+{
     auto defaultDisplayModeState = defaultAccessibilityDisplayModeStateForCurrentSettings();
     auto isEligible = defaultDisplayModeState != PDFAccessibilityDisplayModeState::Ineligible;
     auto wasEligible = m_accessibilityDisplayModeState != PDFAccessibilityDisplayModeState::Ineligible;
@@ -806,10 +819,13 @@ void UnifiedPDFPlugin::setAccessibilityDisplayModeState(PDFAccessibilityDisplayM
     if (m_accessibilityDisplayModeState == state)
         return;
 
+    auto previousDisplayMode = accessibilityDisplayMode();
     m_accessibilityDisplayModeState = state;
 
-    RefPtr presentationController = m_presentationController;
-    presentationController->updateForAccessibilityDisplayModeChange();
+    if (accessibilityDisplayMode() != previousDisplayMode) {
+        RefPtr presentationController = m_presentationController;
+        presentationController->updateForAccessibilityDisplayModeChange();
+    }
 
     if (RefPtr rootLayer = m_rootLayer)
         rootLayer->setBackgroundColor(pluginBackgroundColor());
@@ -933,6 +949,19 @@ void UnifiedPDFPlugin::paintContents(const GraphicsLayer& layer, GraphicsContext
     ASSERT_NOT_REACHED();
 }
 
+static void drawPDFPage(GraphicsContext& context, PDFPage *page, FloatPoint pageOrigin, PDFAccessibilityDisplayMode displayMode)
+{
+    GraphicsContextStateSaver stateSaver(context);
+    // Translate the context to the bottom of pageBounds and flip, so that PDFKit operates
+    // from this page's drawing origin.
+    context.translate(pageOrigin);
+    context.scale({ 1, -1 });
+
+    RetainPtr platformContext = context.platformContext();
+    applyPDFContentAXColorAdjustment(platformContext.get(), page, displayMode);
+    [page drawWithBox:kPDFDisplayBoxCropBox toContext:platformContext.get()];
+}
+
 void UnifiedPDFPlugin::paintPDFContent(const WebCore::GraphicsLayer* layer, GraphicsContext& context, const FloatRect& clipRect, const std::optional<PDFLayoutRow>& row, AsyncPDFRenderer* asyncRenderer)
 {
     if (visibleOrDocumentSizeIsEmpty())
@@ -958,7 +987,7 @@ void UnifiedPDFPlugin::paintPDFContent(const WebCore::GraphicsLayer* layer, Grap
     auto pageCoverage = presentationController->pageCoverageAndScalesForContentsRect(clipRect, row, tilingScaleFactor);
     auto documentScale = pageCoverage.pdfDocumentScale;
 
-    for (auto& pageInfo : pageCoverage.pages) {
+    for (auto& pageInfo : borrow(pageCoverage.pages)) {
         auto page = m_documentLayout.pageAtIndex(pageInfo.pageIndex);
         if (!page)
             continue;
@@ -993,20 +1022,20 @@ void UnifiedPDFPlugin::paintPDFContent(const WebCore::GraphicsLayer* layer, Grap
         context.scale(documentScale);
         context.clip(pageDestinationRect);
 
-        if (!asyncRenderer)
+        if (!asyncRenderer) {
             context.fillRect(pageDestinationRect, pdfPageBackgroundColor(displayMode));
 
-        // Translate the context to the bottom of pageBounds and flip, so that PDFKit operates
-        // from this page's drawing origin.
+            LOG_WITH_STREAM(PDF, stream << "UnifiedPDFPlugin: painting PDF page " << pageInfo.pageIndex << " into rect " << pageDestinationRect << " with clip " << clipRect);
+
+            if (context.hasPlatformContext())
+                drawPDFPage(context, page.get(), pageDestinationRect.minXMaxYCorner(), displayMode);
+            else
+                drawPageIntoRecordingContext(context, page.get(), pageInfo.pageIndex, pageDestinationRect, displayMode);
+        }
+
+        // Translate the context to the bottom of pageBounds and flip, to match PDFKit's page coordinate space.
         context.translate(pageDestinationRect.minXMaxYCorner());
         context.scale({ 1, -1 });
-
-        if (!asyncRenderer) {
-            LOG_WITH_STREAM(PDF, stream << "UnifiedPDFPlugin: painting PDF page " << pageInfo.pageIndex << " into rect " << pageDestinationRect << " with clip " << clipRect);
-            RetainPtr platformContext = context.platformContext();
-            applyPDFContentAXColorAdjustment(platformContext, page.get(), displayMode);
-            [page drawWithBox:kPDFDisplayBoxCropBox toContext:platformContext];
-        }
 
         if constexpr (hasFullAnnotationSupport) {
             if (currentPageHasAnnotation) {
@@ -1018,6 +1047,34 @@ void UnifiedPDFPlugin::paintPDFContent(const WebCore::GraphicsLayer* layer, Grap
             }
         }
     }
+}
+
+void UnifiedPDFPlugin::drawPageIntoRecordingContext(GraphicsContext& context, PDFPage *page, PDFDocumentLayout::PageIndex pageIndex, const FloatRect& pageRect, PDFAccessibilityDisplayMode displayMode)
+{
+    // Recording contexts (e.g. for remote snapshotting) have no platform context for PDFKit to draw into,
+    // so render into a local (non-remote) buffer first.
+    RefPtr pageBuffer = context.createAlignedImageBuffer(pageRect.size(), context.colorSpace(), RenderingMethod::Local);
+    if (!pageBuffer)
+        return;
+    drawPDFPage(pageBuffer->context(), page, { 0, pageRect.height() }, displayMode);
+
+#if ENABLE(GPU_PROCESS)
+    RefPtr webPage = this->webPage();
+    if (webPage && displayMode == PDFAccessibilityDisplayMode::None) {
+        bool recorded = webPage->recordPDFPageIntoRemoteSnapshot(context, identifier(), [&] -> RefPtr<SharedBuffer> {
+            RetainPtr data = liveData();
+            if (!data)
+                return nullptr;
+            return SharedBuffer::create(data.get());
+        }, static_cast<unsigned>(pageIndex), pageRect, *pageBuffer);
+        if (recorded)
+            return;
+    }
+#else
+    UNUSED_PARAM(pageIndex);
+#endif
+
+    context.drawImageBuffer(*pageBuffer, pageRect);
 }
 
 bool UnifiedPDFPlugin::hasSelection() const
@@ -1043,7 +1100,7 @@ void UnifiedPDFPlugin::paintPDFSelection(const GraphicsLayer* layer, GraphicsCon
         auto& renderTheme = renderer ? renderer->theme() : RenderTheme::singleton();
         OptionSet<StyleColorOptions> styleColorOptions;
         if (renderer)
-            styleColorOptions = renderer->styleColorOptions() - WebCore::StyleColorOptions::UseDarkAppearance;
+            styleColorOptions = renderer->styleColorOptions(StyleColorOptionsPurpose::Rendering) - WebCore::StyleColorOptions::UseDarkAppearance;
         auto selectionColor = isVisibleAndActive ? renderTheme.activeSelectionBackgroundColor(styleColorOptions) : renderTheme.inactiveSelectionBackgroundColor(styleColorOptions);
         return blendSourceOver(pdfPageBackgroundColor(displayMode), selectionColor);
     }();
@@ -1054,7 +1111,7 @@ void UnifiedPDFPlugin::paintPDFSelection(const GraphicsLayer* layer, GraphicsCon
 
     auto pageCoverage = presentationController->pageCoverageAndScalesForContentsRect(clipRect, row, tilingScaleFactor);
     auto documentScale = pageCoverage.pdfDocumentScale;
-    for (auto& pageInfo : pageCoverage.pages) {
+    for (auto& pageInfo : borrow(pageCoverage.pages)) {
         auto page = m_documentLayout.pageAtIndex(pageInfo.pageIndex);
         if (!page)
             continue;
@@ -1098,7 +1155,7 @@ void UnifiedPDFPlugin::paintPDFSelection(const GraphicsLayer* layer, GraphicsCon
 static const WebCore::Color textAnnotationHoverColor()
 {
     static constexpr auto textAnnotationHoverAlpha = 0.12;
-    static NeverDestroyed color = RenderTheme::singleton().systemColor(CSSValueAppleSystemBlue, { }).colorWithAlpha(textAnnotationHoverAlpha);
+    static NeverDestroyed color = RenderTheme::singleton().systemColor(CSSValueID::AppleSystemBlue, { }).colorWithAlpha(textAnnotationHoverAlpha);
     return color.get();
 }
 
@@ -1424,7 +1481,7 @@ void UnifiedPDFPlugin::deviceOrPageScaleFactorChanged(CheckForMagnificationGestu
 IntRect UnifiedPDFPlugin::availableContentsRect() const
 {
     auto availableRect = IntRect({ }, size());
-    if (ScrollbarTheme::theme().usesOverlayScrollbars())
+    if (usesOverlayScrollbars())
         return availableRect;
 
     int verticalScrollbarSpace = 0;
@@ -1449,8 +1506,10 @@ void UnifiedPDFPlugin::updateLayout(AdjustScaleAfterLayout shouldAdjustScale, st
     auto layoutSize = availableContentsRect().size();
     auto autoSizeMode = shouldUpdateAutoSizeScaleOverride.value_or(m_didLayoutWithValidDocument ? m_shouldUpdateAutoSizeScale : ShouldUpdateAutoSizeScale::Yes);
 
-    if (RefPtr corePage = page())
-        m_documentLayout.setShouldLeftAlignTrailingTwoUpPage(corePage->settings().twoUpPDFTrailingPageLeftAlignmentEnabled());
+    bool shouldLeftAlignTrailingTwoUpPage = false;
+    if (RefPtr webPage = this->webPage())
+        shouldLeftAlignTrailingTwoUpPage = webPage->devicePostureType() != WebCore::DevicePostureType::Continuous;
+    m_documentLayout.setShouldLeftAlignTrailingTwoUpPage(shouldLeftAlignTrailingTwoUpPage);
 
     Ref presentationController = *m_presentationController;
     auto computeAnchoringInfo = [&] {
@@ -1584,9 +1643,9 @@ void UnifiedPDFPlugin::releaseMemory()
 void UnifiedPDFPlugin::didChangeScrollOffset()
 {
     if (this->currentScrollType() == ScrollType::User)
-        protect(m_scrollContainerLayer)->syncBoundsOrigin(IntPoint(m_scrollOffset));
+        m_scrollContainerLayer->syncBoundsOrigin(IntPoint(m_scrollOffset));
     else
-        protect(m_scrollContainerLayer)->setBoundsOrigin(IntPoint(m_scrollOffset));
+        m_scrollContainerLayer->setBoundsOrigin(IntPoint(m_scrollOffset));
 
 #if PLATFORM(MAC)
     if (RefPtr activeAnnotation = m_activeAnnotation)
@@ -1643,13 +1702,13 @@ bool UnifiedPDFPlugin::updateOverflowControlsLayers(bool needsHorizontalScrollba
             layer->setAllowsBackingStoreDetaching(false);
             layer->setAllowsTiling(false);
             layer->setDrawsContent(true);
-            layer->setAcceleratesDrawing(!shouldUseInProcessBackingStore());
+            layer->setAcceleratesDrawing(true);
 
 #if ENABLE(SCROLLING_THREAD)
             layer->setScrollingNodeID(m_scrollingNodeID);
 #endif
 
-            protect(m_overflowControlsContainer)->addChild(*layer);
+            m_overflowControlsContainer->addChild(*layer);
         } else
             GraphicsLayer::unparentAndClear(layer);
 
@@ -1697,7 +1756,7 @@ void UnifiedPDFPlugin::positionOverflowControlsLayers()
         layer->setPosition(cornerRect.location());
         layer->setSize(cornerRect.size());
         layer->setDrawsContent(!cornerRect.isEmpty());
-        layer->setAcceleratesDrawing(!shouldUseInProcessBackingStore());
+        layer->setAcceleratesDrawing(true);
     }
 }
 
@@ -1864,14 +1923,13 @@ void UnifiedPDFPlugin::updateScrollingExtents()
     if (!renderer)
         return;
 
-    RefPtr scrollContainerLayer = m_scrollContainerLayer;
-    if (!scrollContainerLayer)
+    if (!m_scrollContainerLayer)
         return;
 
     EventRegion eventRegion;
     auto eventRegionContext = eventRegion.makeContext();
-    eventRegionContext.unite(FloatRoundedRect(FloatRect({ }, size())), *renderer, protect(renderer->style()).get());
-    scrollContainerLayer->setEventRegion(WTF::move(eventRegion));
+    eventRegionContext->unite(FloatRoundedRect(FloatRect({ }, size())), *renderer, protect(renderer->style()).get());
+    m_scrollContainerLayer->setEventRegion(WTF::move(eventRegion));
 }
 
 bool UnifiedPDFPlugin::requestScrollToPosition(const ScrollPosition& position, const ScrollPositionChangeOptions& options)
@@ -2096,7 +2154,7 @@ auto UnifiedPDFPlugin::pdfElementTypesForPagePoint(const IntPoint& pointInPDFPag
 
 #pragma mark Events
 
-static bool NODELETE isContextMenuEvent(const auto& event)
+NODELETE static bool isContextMenuEvent(const auto& event)
 {
 #if PLATFORM(MAC)
     return event.menuTypeForEvent();
@@ -2145,8 +2203,7 @@ bool UnifiedPDFPlugin::handleMouseEvent(const WebCore::PlatformMouseEvent& event
     switch (mouseEventType) {
     case WebCore::PlatformEventType::MouseMoved:
         mouseMovedInContentArea();
-        switch (mouseEventButton) {
-        case WebCore::MouseButton::None: {
+        if (!mouseEventButton) {
             auto altKeyIsActive = event.altKey() ? AltKeyIsActive::Yes : AltKeyIsActive::No;
             auto pdfElementTypes = pdfElementTypesForPluginPoint(lastKnownMousePositionInView());
             notifyCursorChanged(toWebCoreCursorType(pdfElementTypes, altKeyIsActive));
@@ -2160,7 +2217,8 @@ bool UnifiedPDFPlugin::handleMouseEvent(const WebCore::PlatformMouseEvent& event
 
             return true;
         }
-        case WebCore::MouseButton::Left: {
+
+        if (*mouseEventButton == WebCore::MouseButton::Left) {
             if (RetainPtr trackedAnnotation = m_annotationTrackingState.trackedAnnotation()) {
                 RetainPtr annotationUnderMouse = annotationForRootViewPoint(flooredIntPoint(event.position()));
                 updateTrackedAnnotation(annotationUnderMouse.get());
@@ -2172,12 +2230,10 @@ bool UnifiedPDFPlugin::handleMouseEvent(const WebCore::PlatformMouseEvent& event
 
             return true;
         }
-        default:
-            return false;
-        }
+
+        return false;
     case WebCore::PlatformEventType::MousePressed:
-        switch (mouseEventButton) {
-        case WebCore::MouseButton::Left: {
+        if (mouseEventButton == WebCore::MouseButton::Left) {
             if (RetainPtr<PDFAnnotation> annotation = annotationForRootViewPoint(flooredIntPoint(event.position()))) {
                 if ([annotation isReadOnly]
                     && annotationIsWidgetOfType(annotation.get(), { WidgetType::Button, WidgetType::Text, WidgetType::Choice }))
@@ -2202,12 +2258,10 @@ bool UnifiedPDFPlugin::handleMouseEvent(const WebCore::PlatformMouseEvent& event
             beginTrackingSelection(pageIndex, pointInPageSpace, event);
             return false;
         }
-        default:
-            return false;
-        }
+
+        return false;
     case WebCore::PlatformEventType::MouseReleased:
-        switch (mouseEventButton) {
-        case WebCore::MouseButton::Left:
+        if (mouseEventButton == WebCore::MouseButton::Left) {
             if (RetainPtr trackedAnnotation = m_annotationTrackingState.trackedAnnotation(); trackedAnnotation && !annotationIsWidgetOfType(trackedAnnotation.get(), WidgetType::Text)) {
                 RetainPtr annotationUnderMouse = annotationForRootViewPoint(flooredIntPoint(event.position()));
                 finishTrackingAnnotation(annotationUnderMouse.get(), mouseEventType, mouseEventButton);
@@ -2216,7 +2270,7 @@ bool UnifiedPDFPlugin::handleMouseEvent(const WebCore::PlatformMouseEvent& event
                     if (!frame || !frame->coreLocalFrame())
                         return true;
 #if USE(UICONTEXTMENU)
-                    if (RefPtr webPage = frame->page(); webPage && webPage->hasActiveContextMenuInteraction())
+                    if (RefPtr webPage = protect(frame)->page(); webPage && webPage->hasActiveContextMenuInteraction())
                         return false;
 #endif
                     auto immediateActionStage = frame->coreLocalFrame()->eventHandler().immediateActionStage();
@@ -2233,9 +2287,9 @@ bool UnifiedPDFPlugin::handleMouseEvent(const WebCore::PlatformMouseEvent& event
             }
 
             return false;
-        default:
-            return false;
         }
+
+        return false;
     default:
         return false;
     }
@@ -2295,12 +2349,14 @@ PlatformWheelEvent UnifiedPDFPlugin::wheelEventCopyWithVelocity(const PlatformWh
 bool UnifiedPDFPlugin::handleContextMenuEvent(const WebMouseEvent& event)
 {
 #if ENABLE(CONTEXT_MENUS)
+    ASSERT(isContextMenuEvent(event));
+
     RefPtr frame = m_frame.get();
     RefPtr webPage = frame ? frame->page() : nullptr;
     if (!webPage)
         return false;
 
-    auto contextMenu = createContextMenu(event);
+    auto contextMenu = createContextMenu(flooredIntPoint(event.position()), event.inputSource());
     if (!contextMenu)
         return false;
 
@@ -2366,7 +2422,7 @@ void UnifiedPDFPlugin::repaintAnnotationsForFormField(NSString *fieldName)
 #endif
 }
 
-void UnifiedPDFPlugin::startTrackingAnnotation(RetainPtr<PDFAnnotation>&& annotation, WebCore::PlatformEventType mouseEventType, WebCore::MouseButton mouseEventButton)
+void UnifiedPDFPlugin::startTrackingAnnotation(RetainPtr<PDFAnnotation>&& annotation, WebCore::PlatformEventType mouseEventType, std::expected<WebCore::MouseButton, WebCore::MouseButtonState> mouseEventButton)
 {
     auto repaintRequirements = m_annotationTrackingState.startAnnotationTracking(WTF::move(annotation), mouseEventType, mouseEventButton);
     setNeedsRepaintForAnnotation(protect(m_annotationTrackingState.trackedAnnotation()).get(), repaintRequirements);
@@ -2389,7 +2445,7 @@ void UnifiedPDFPlugin::updateTrackedAnnotation(PDFAnnotation *annotationUnderMou
     setNeedsRepaintForAnnotation(currentTrackedAnnotation.get(), repaintRequirements);
 }
 
-void UnifiedPDFPlugin::finishTrackingAnnotation(PDFAnnotation *annotationUnderMouse, WebCore::PlatformEventType mouseEventType, WebCore::MouseButton mouseEventButton, RepaintRequirements repaintRequirements)
+void UnifiedPDFPlugin::finishTrackingAnnotation(PDFAnnotation *annotationUnderMouse, WebCore::PlatformEventType mouseEventType, std::expected<WebCore::MouseButton, WebCore::MouseButtonState> mouseEventButton, RepaintRequirements repaintRequirements)
 {
     // AnnotationTrackingState::finishAnnotationTracking() will clear this, so hold on to it.
     RetainPtr previouslyTrackedAnnotation = m_annotationTrackingState.trackedAnnotation();
@@ -2401,7 +2457,7 @@ void UnifiedPDFPlugin::finishTrackingAnnotation(PDFAnnotation *annotationUnderMo
 
 void UnifiedPDFPlugin::revealPDFDestination(PDFDestination *destination)
 {
-    auto unspecifiedValue = get_PDFKit_kPDFDestinationUnspecifiedValueSingleton();
+    auto unspecifiedValue = PAL::get_PDFKit_kPDFDestinationUnspecifiedValueSingleton();
 
     auto pageIndex = [m_pdfDocument indexForPage:[destination page]];
     auto pointInPDFPageSpace = [destination point];
@@ -2550,6 +2606,8 @@ ContextMenuAction UnifiedPDFPlugin::contextMenuActionFromTag(ContextMenuItemTag 
         return ContextMenuItemTagCopy;
     case ContextMenuItemTag::CopyLink:
         return ContextMenuItemTagCopyLinkToClipboard;
+    case ContextMenuItemTag::Translate:
+        return ContextMenuItemTagTranslate;
     case ContextMenuItemTag::DictionaryLookup:
         return ContextMenuItemTagLookUpInDictionary;
     case ContextMenuItemTag::Invalid:
@@ -2585,6 +2643,7 @@ auto UnifiedPDFPlugin::toContextMenuItemTag(int tagValue) -> ContextMenuItemTag
     static constexpr std::array regularContextMenuItemTags {
         ContextMenuItemTag::AutoSize,
         ContextMenuItemTag::WebSearch,
+        ContextMenuItemTag::Translate,
         ContextMenuItemTag::DictionaryLookup,
         ContextMenuItemTag::Copy,
         ContextMenuItemTag::CopyLink,
@@ -2605,19 +2664,11 @@ auto UnifiedPDFPlugin::toContextMenuItemTag(int tagValue) -> ContextMenuItemTag
     return isKnownContextMenuItemTag ? static_cast<ContextMenuItemTag>(tagValue) : ContextMenuItemTag::Unknown;
 }
 
-std::optional<PDFContextMenu> UnifiedPDFPlugin::createContextMenu(const WebMouseEvent& contextMenuEvent) const
+std::optional<PDFContextMenu> UnifiedPDFPlugin::createContextMenu(const IntPoint& contextMenuEventRootViewPoint, WebEventInputSource inputSource) const
 {
-    ASSERT(isContextMenuEvent(contextMenuEvent));
-
-    RefPtr frame = m_frame.get();
-    if (!frame || !frame->coreLocalFrame())
+    RefPtr page = this->page();
+    if (!page)
         return std::nullopt;
-
-    RefPtr frameView = frame->coreLocalFrame()->view();
-    if (!frameView)
-        return std::nullopt;
-
-    auto contextMenuEventRootViewPoint = flooredIntPoint(contextMenuEvent.position());
 
     Vector<PDFContextMenuItem> menuItems;
 
@@ -2625,9 +2676,8 @@ std::optional<PDFContextMenu> UnifiedPDFPlugin::createContextMenu(const WebMouse
         menuItems.append(item);
     };
 
-    if ([m_pdfDocument allowsCopying] && hasSelection()) {
-        bool shouldPresentLookupAndSearchOptions = !isInBaseSystem();
-        menuItems.appendVector(selectionContextMenuItems(contextMenuEventRootViewPoint, shouldPresentLookupAndSearchOptions));
+    if (hasSelection()) {
+        menuItems.appendVector(selectionContextMenuItems(contextMenuEventRootViewPoint));
         addSeparator();
     }
 
@@ -2653,14 +2703,29 @@ std::optional<PDFContextMenu> UnifiedPDFPlugin::createContextMenu(const WebMouse
     auto contextMenuEventDocumentPoint = convertDown<FloatPoint>(CoordinateSpace::Plugin, CoordinateSpace::PDFDocumentLayout, contextMenuEventPluginPoint);
     menuItems.appendVector(navigationContextMenuItemsForPageAtIndex(protect(m_presentationController)->nearestPageIndexForDocumentPoint(contextMenuEventDocumentPoint)));
 
-    auto contextMenuPoint = frameView->contentsToScreen(IntRect(frameView->windowToContents(contextMenuEventRootViewPoint), IntSize())).location();
+    // Chrome::rootViewToScreen() expects main frame view coordinates.
+    auto contextMenuPointInMainFrameView = convertFromRootViewToMainFrameView(FloatPoint { contextMenuEventRootViewPoint });
+    auto contextMenuPoint = page->chrome().rootViewToScreen(roundedIntPoint(contextMenuPointInMainFrameView));
 
     return PDFContextMenu {
         contextMenuPoint,
         WTF::move(menuItems),
         WTF::move(openInDefaultViewerTag),
-        contextMenuEvent.inputSource()
+        inputSource
     };
+}
+
+Vector<String> UnifiedPDFPlugin::contextMenuItemTitlesForTesting(const IntPoint& contextMenuEventRootViewPoint) const
+{
+    auto contextMenu = createContextMenu(contextMenuEventRootViewPoint, WebEventInputSource::Default);
+    if (!contextMenu)
+        return { };
+
+    return WTF::compactMap(contextMenu->items, [](auto& item) -> std::optional<String> {
+        if (item.separator == ContextMenuItemIsSeparator::Yes)
+            return std::nullopt;
+        return item.title;
+    });
 }
 
 bool UnifiedPDFPlugin::isDisplayModeContextMenuItemTag(ContextMenuItemTag tag) const
@@ -2677,6 +2742,8 @@ String UnifiedPDFPlugin::titleForContextMenuItemTag(ContextMenuItemTag tag) cons
         return contextMenuItemPDFAutoSize();
     case ContextMenuItemTag::WebSearch:
         return contextMenuItemTagSearchWeb();
+    case ContextMenuItemTag::Translate:
+        return contextMenuItemTagTranslate(selectionString());
     case ContextMenuItemTag::DictionaryLookup:
         return contextMenuItemTagLookUpInDictionary(selectionString());
     case ContextMenuItemTag::Copy:
@@ -2739,23 +2806,29 @@ PDFContextMenuItem UnifiedPDFPlugin::separatorContextMenuItem() const
     return { { }, 0, std::to_underlying(ContextMenuItemTag::Invalid), ContextMenuItemTagNoAction, ContextMenuItemEnablement::Disabled, ContextMenuItemHasAction::No, ContextMenuItemIsSeparator::Yes };
 }
 
-Vector<PDFContextMenuItem> UnifiedPDFPlugin::selectionContextMenuItems(const IntPoint& contextMenuEventRootViewPoint, bool shouldPresentLookupAndSearchOptions) const
+Vector<PDFContextMenuItem> UnifiedPDFPlugin::selectionContextMenuItems(const IntPoint& contextMenuEventRootViewPoint) const
 {
-    if (![m_pdfDocument allowsCopying] || !hasSelection())
-        return { };
+    Vector<PDFContextMenuItem> items;
+    if (!hasSelection())
+        return items;
 
-    Vector<PDFContextMenuItem> items { contextMenuItem(ContextMenuItemTag::Copy) };
+    bool allowsCopying = [m_pdfDocument allowsCopying];
+    if (allowsCopying)
+        items.append(contextMenuItem(ContextMenuItemTag::Copy));
 
-    if (shouldPresentLookupAndSearchOptions) {
+    bool shouldPresentTextServiceOptions = !isInBaseSystem();
+    if (shouldPresentTextServiceOptions) {
         items.insertVector(0, Vector<PDFContextMenuItem> {
             contextMenuItem(ContextMenuItemTag::DictionaryLookup),
-            separatorContextMenuItem(),
+            contextMenuItem(ContextMenuItemTag::Translate),
             contextMenuItem(ContextMenuItemTag::WebSearch),
             separatorContextMenuItem(),
         });
     }
 
-    if (RetainPtr annotation = annotationForRootViewPoint(contextMenuEventRootViewPoint); annotation && annotationIsExternalLink(annotation.get()))
+    RetainPtr annotation = annotationForRootViewPoint(contextMenuEventRootViewPoint);
+    bool externalLinkUnderContextMenu = annotation && annotationIsExternalLink(annotation);
+    if (allowsCopying && externalLinkUnderContextMenu)
         items.append(contextMenuItem(ContextMenuItemTag::CopyLink));
 
     return items;
@@ -2810,7 +2883,11 @@ void UnifiedPDFPlugin::performContextMenuAction(ContextMenuItemTag tag, const In
     case ContextMenuItemTag::WebSearch:
         performWebSearch(selectionString());
         break;
-    case ContextMenuItemTag::DictionaryLookup: {
+    case ContextMenuItemTag::Translate: {
+        RetainPtr selection = m_currentSelection;
+        showTranslationUIForSelection(selection);
+        break;
+    } case ContextMenuItemTag::DictionaryLookup: {
         RetainPtr selection = m_currentSelection;
         showDefinitionForSelection(selection.get());
         break;
@@ -2913,7 +2990,7 @@ void UnifiedPDFPlugin::performContextMenuAction(ContextMenuItemTag tag, const In
 void UnifiedPDFPlugin::performCopyLinkOperation(const IntPoint& contextMenuEventRootViewPoint) const
 {
     if (![m_pdfDocument allowsCopying]) {
-        [[NSNotificationCenter defaultCenter] postNotificationName:get_PDFKit_PDFViewCopyPermissionNotificationSingleton() object:nil];
+        [[NSNotificationCenter defaultCenter] postNotificationName:PAL::get_PDFKit_PDFViewCopyPermissionNotificationSingleton() object:nil];
         return;
     }
 
@@ -2966,8 +3043,11 @@ bool UnifiedPDFPlugin::isEditingCommandEnabled(const String& commandName)
     if (equalLettersIgnoringASCIICase(commandName, "selectall"_s))
         return true;
 
-    if (equalLettersIgnoringASCIICase(commandName, "copy"_s) || equalLettersIgnoringASCIICase(commandName, "takefindstringfromselection"_s))
+    if (equalLettersIgnoringASCIICase(commandName, "takefindstringfromselection"_s))
         return hasSelection();
+
+    if (equalLettersIgnoringASCIICase(commandName, "copy"_s))
+        return hasSelection() && [m_pdfDocument allowsCopying];
 
     return false;
 }
@@ -2992,7 +3072,7 @@ bool UnifiedPDFPlugin::performCopyEditingOperation() const
         return false;
 
     if (![m_pdfDocument allowsCopying]) {
-        [[NSNotificationCenter defaultCenter] postNotificationName:get_PDFKit_PDFViewCopyPermissionNotificationSingleton() object:nil];
+        [[NSNotificationCenter defaultCenter] postNotificationName:PAL::get_PDFKit_PDFViewCopyPermissionNotificationSingleton() object:nil];
         return false;
     }
 
@@ -3088,7 +3168,7 @@ void UnifiedPDFPlugin::extendCurrentSelectionIfNeeded()
 
 static bool shouldNotTrackSelectionForEvent(const WebCore::PlatformMouseEvent& event)
 {
-    return event.inputSource() == WebCore::MouseEventInputSource::Automation && event.syntheticClickType() != WebCore::SyntheticClickType::NoTap;
+    return event.inputSource() == WebCore::MouseEventInputSource::Touch && event.syntheticClickType() != WebCore::SyntheticClickType::NoTap;
 }
 
 void UnifiedPDFPlugin::beginTrackingSelection(PDFDocumentLayout::PageIndex pageIndex, const WebCore::FloatPoint& pagePoint, const WebCore::PlatformMouseEvent& event)
@@ -3324,7 +3404,8 @@ PDFPluginTextExtractionContent UnifiedPDFPlugin::textExtractionContent() const
 
             searchOffset = offset + linkText.length();
 
-            links.append(PDFPluginTextExtractionLink { WTF::move(url), CharacterRange { pageTextStart + offset, linkText.length() }, pageToRootView([annotation bounds], page) });
+            auto rectInMainFrameView = convertFromRootViewToMainFrameView(pageToRootView([annotation bounds], page));
+            links.append(PDFPluginTextExtractionLink { WTF::move(url), CharacterRange { pageTextStart + offset, linkText.length() }, rectInMainFrameView });
         }
     }
 
@@ -3335,7 +3416,7 @@ String UnifiedPDFPlugin::selectionString() const
 {
     if (!hasSelection())
         return { };
-    return m_currentSelection.get().string;
+    return [m_currentSelection string];
 }
 
 std::pair<String, String> UnifiedPDFPlugin::stringsBeforeAndAfterSelection(int characterCount) const
@@ -3467,7 +3548,8 @@ void UnifiedPDFPlugin::continueAutoscroll()
 #if PLATFORM(MAC)
     if (RefPtr page = this->page()) {
         auto frame = toUserSpaceForPrimaryScreen(screenRectForDisplay(page->chrome().displayID()));
-        auto screenPoint = toUserSpaceForPrimaryScreen(page->chrome().rootViewToScreen(convertFromPluginToRootView(lastKnownMousePositionInPluginSpace)));
+        auto mousePositionInMainFrameView = convertFromRootViewToMainFrameView(FloatPoint { convertFromPluginToRootView(lastKnownMousePositionInPluginSpace) });
+        auto screenPoint = toUserSpaceForPrimaryScreen(page->chrome().rootViewToScreen(roundedIntPoint(mousePositionInMainFrameView)));
         auto scrollAdjustmentBasedOnScreenBoundaries = EventHandler::autoscrollAdjustmentFactorForScreenBoundaries(screenPoint, frame);
         scrollDelta += scrollAdjustmentBasedOnScreenBoundaries;
     }
@@ -3503,7 +3585,7 @@ void UnifiedPDFPlugin::scrollWithDelta(const IntSize& scrollDelta)
 
 #pragma mark -
 
-static NSStringCompareOptions NODELETE compareOptionsForFindOptions(WebCore::FindOptions options)
+NODELETE static NSStringCompareOptions compareOptionsForFindOptions(WebCore::FindOptions options)
 {
     bool searchForward = !options.contains(FindOption::Backwards);
     bool isCaseSensitive = !options.contains(FindOption::CaseInsensitive);
@@ -3543,7 +3625,7 @@ bool UnifiedPDFPlugin::findString(const String& target, WebCore::FindOptions opt
         RetainPtr nsTarget = target.createNSString();
         RetainPtr foundSelection = [m_pdfDocument findString:nsTarget.get() fromSelection:m_currentSelection.get() withOptions:compareOptions];
         if (!foundSelection && wrapSearch) {
-            RetainPtr emptySelection = adoptNS([allocPDFSelectionInstance() initWithDocument:m_pdfDocument.get()]);
+            RetainPtr emptySelection = adoptNS([PAL::allocPDFSelectionInstance() initWithDocument:m_pdfDocument.get()]);
             foundSelection = [m_pdfDocument findString:nsTarget.get() fromSelection:emptySelection.get() withOptions:compareOptions];
         }
         return foundSelection;
@@ -3654,7 +3736,7 @@ Vector<WebCore::FloatRect> UnifiedPDFPlugin::rectsForTextMatchesInRect(const Vec
     auto lastCoveredPage = std::ranges::max(coveredPages);
 
     PDFPageCoverage findMatchRects;
-    for (auto& match : matches) {
+    for (auto& match : borrow(matches)) {
         if (match.startPage > lastCoveredPage || firstCoveredPage > match.endPage)
             continue;
 
@@ -3683,7 +3765,7 @@ Vector<WebCore::FloatRect> UnifiedPDFPlugin::visibleRectsForFindMatchRects(const
     if (!visibleRow)
         rectsInPluginCoordinates.reserveCapacity(findMatchRects.size());
 
-    for (auto& perPageInfo : findMatchRects) {
+    for (auto& perPageInfo : borrow(findMatchRects)) {
         if (visibleRow && !visibleRow->containsPage(perPageInfo.pageIndex))
             continue;
 
@@ -3766,7 +3848,7 @@ RefPtr<TextIndicator> UnifiedPDFPlugin::textIndicatorForPageRect(FloatRect pageR
     auto rectInRootViewCoordinates = convertFromPluginToRootView(encloseRectToDevicePixels(rectInPluginCoordinates, deviceScaleFactor));
     auto bufferSize = rectInRootViewCoordinates.size().scaled(mainFrameScaleForTextIndicator);
 
-    auto buffer { ImageBuffer::create(bufferSize, RenderingMode::Unaccelerated, RenderingPurpose::ShareableSnapshot, deviceScaleFactor, DestinationColorSpace::SRGB(), PixelFormat::BGRA8) };
+    auto buffer { ImageBuffer::create(bufferSize, RenderingMode::Unaccelerated, RenderingPurpose::ShareableSnapshot, deviceScaleFactor, ColorSpace::SRGB(), PixelFormat::BGRA8) };
     if (!buffer)
         return { };
 
@@ -3785,14 +3867,17 @@ RefPtr<TextIndicator> UnifiedPDFPlugin::textIndicatorForPageRect(FloatRect pageR
     if (highlightColor)
         context.fillRect({ { 0, 0 }, bufferSize }, *highlightColor, CompositeOperator::SourceOver, BlendMode::Multiply);
 
+    // Like TextIndicator::createWithRange(), the rects are relative to the main frame's view.
+    auto rectInMainFrameViewCoordinates = convertFromRootViewToMainFrameView(rectInRootViewCoordinates);
+
     RefPtr textIndicator = TextIndicator::create();
-    textIndicator->setContentImage(BitmapImage::create(ImageBuffer::sinkIntoNativeImage(WTF::move(buffer))));
+    textIndicator->setContentImage(ImageBuffer::sinkIntoNativeImage(WTF::move(buffer)).get());
     textIndicator->setContentImageScaleFactor(deviceScaleFactor);
     textIndicator->setContentImageWithoutSelection(protect(textIndicator->contentImage()).get());
-    textIndicator->setContentImageWithoutSelectionRectInRootViewCoordinates(rectInRootViewCoordinates);
-    textIndicator->setSelectionRectInRootViewCoordinates(rectInRootViewCoordinates);
-    textIndicator->setTextBoundingRectInRootViewCoordinates(rectInRootViewCoordinates);
-    textIndicator->setTextRectsInBoundingRectCoordinates({ { { 0, 0, }, rectInRootViewCoordinates.size() } });
+    textIndicator->setContentImageWithoutSelectionRectInRootViewCoordinates(rectInMainFrameViewCoordinates);
+    textIndicator->setSelectionRectInMainFrameViewCoordinates(rectInMainFrameViewCoordinates);
+    textIndicator->setTextBoundingRectInRootViewCoordinates(rectInMainFrameViewCoordinates);
+    textIndicator->setTextRectsInBoundingRectCoordinates({ { { 0, 0, }, rectInMainFrameViewCoordinates.size() } });
 
     return textIndicator;
 }
@@ -3854,7 +3939,7 @@ WebCore::DictionaryPopupInfo UnifiedPDFPlugin::dictionaryPopupInfoForSelection(P
         return selection.attributedString;
     }();
 
-    dictionaryPopupInfo.origin = rectForSelectionInRootView(selection).location();
+    dictionaryPopupInfo.origin = convertFromRootViewToMainFrameView(rectForSelectionInRootView(selection).location());
 #if ENABLE(LEGACY_PDFKIT_PLUGIN)
     dictionaryPopupInfo.platformData.attributedString = WebCore::AttributedString::fromNSAttributedString(nsAttributedString.get());
 #else
@@ -3890,8 +3975,7 @@ bool UnifiedPDFPlugin::showDefinitionForSelection(PDFSelection *selection)
     if (!page)
         return false;
 
-    auto dictionaryPopupInfo = dictionaryPopupInfoForSelection(selection, TextIndicatorPresentationTransition::Bounce);
-    page->send(Messages::WebPageProxy::DidPerformDictionaryLookup(dictionaryPopupInfo));
+    page->send(Messages::WebPageProxy::DidPerformDictionaryLookup(dictionaryPopupInfoForSelection(selection, TextIndicatorPresentationTransition::Bounce)));
     return true;
 }
 
@@ -3949,6 +4033,25 @@ std::pair<String, RetainPtr<PDFSelection>> UnifiedPDFPlugin::textForImmediateAct
     return { { }, wordSelection };
 }
 
+#if HAVE(TRANSLATION_UI_SERVICES) && ENABLE(CONTEXT_MENUS)
+void UnifiedPDFPlugin::showTranslationUIForSelection(PDFSelection *selection)
+{
+    RefPtr frame = m_frame.get();
+    if (!frame)
+        return;
+
+    RefPtr page = frame->page();
+    if (!page)
+        return;
+
+    auto rectForSelectionInMainFrameView = convertFromRootViewToMainFrameView(rectForSelectionInRootView(selection));
+    auto pluginFrameInRootView = convertFromPluginToRootView(IntRect { IntPoint { }, size() });
+    auto pluginLocationInMainFrameView = convertFromRootViewToMainFrameView(FloatPoint { pluginFrameInRootView.location() });
+    TranslationContextMenuInfo info { selection.string, WebCore::IntRect { rectForSelectionInMainFrameView }, roundedIntPoint(pluginLocationInMainFrameView) };
+    protect(page)->send(Messages::WebPageProxy::HandleContextMenuTranslation { info });
+}
+#endif
+
 #if PLATFORM(MAC)
 void UnifiedPDFPlugin::accessibilityScrollToPage(PDFDocumentLayout::PageIndex pageIndex)
 {
@@ -3970,10 +4073,11 @@ IntPoint UnifiedPDFPlugin::convertFromPluginToScreenForAccessibility(const IntPo
     Ref protectedThis { *this };
     return WebCore::Accessibility::retrieveValueFromMainThread<IntPoint>([&protectedThis, pointInPluginCoordinate] () -> IntPoint {
         auto pointInRootView = protectedThis->convertFromPluginToRootView(pointInPluginCoordinate);
+        auto pointInMainFrameView = protectedThis->convertFromRootViewToMainFrameView(FloatPoint { pointInRootView });
         RefPtr page = protectedThis->page();
         if (!page)
             return { };
-        return page->chrome().rootViewToScreen(IntPoint(pointInRootView));
+        return page->chrome().rootViewToScreen(roundedIntPoint(pointInMainFrameView));
     });
 }
 
@@ -3983,11 +4087,11 @@ FloatRect UnifiedPDFPlugin::convertFromPDFPageToScreenForAccessibility(const Flo
 {
     Ref protectedThis { *this };
     return WebCore::Accessibility::retrieveValueFromMainThread<FloatRect>([&protectedThis, rectInPageCoordinates, pageIndex] -> FloatRect {
-        auto rectInPluginCoordinates = protectedThis->pageToRootView(rectInPageCoordinates, pageIndex);
+        auto rectInMainFrameView = protectedThis->convertFromRootViewToMainFrameView(protectedThis->pageToRootView(rectInPageCoordinates, pageIndex));
         RefPtr page = protectedThis->page();
         if (!page)
             return { };
-        return page->chrome().rootViewToScreen(enclosingIntRect(rectInPluginCoordinates));
+        return page->chrome().rootViewToScreen(enclosingIntRect(rectInMainFrameView));
     });
 }
 
@@ -4012,7 +4116,8 @@ id UnifiedPDFPlugin::accessibilityHitTestInPageForIOS(WebCore::FloatPoint point)
     if (!corePage)
         return nil;
 
-    auto [page, pointInPage] = rootViewToPage(corePage->chrome().screenToRootView(WebCore::IntPoint(point)));
+    auto pointInMainFrameView = corePage->chrome().screenToRootView(WebCore::IntPoint(point));
+    auto [page, pointInPage] = rootViewToPage(convertFromMainFrameViewToRootView(pointInMainFrameView));
     if ([page respondsToSelector:@selector(accessibilityHitTest:withPlugin:)])
         return [page accessibilityHitTest:point withPlugin:m_accessibilityDocumentObject.get()];
     return nil;
@@ -4190,7 +4295,7 @@ static RetainPtr<PDFAnnotation> findFirstTextAnnotationStartingAtIndex(const Ret
         return annotationIsWidgetOfType(annotation, WidgetType::Text) && ![annotation isReadOnly] && [annotation shouldDisplay];
     }];
 
-    return searchResult != NSNotFound ? [annotations objectAtIndex:searchResult] : nullptr;
+    return searchResult != NSNotFound ? checked_objc_cast<PDFAnnotation>([annotations objectAtIndex:searchResult]) : nullptr;
 }
 
 RetainPtr<PDFAnnotation> UnifiedPDFPlugin::nextTextAnnotation(AnnotationSearchDirection searchDirection) const
@@ -4380,7 +4485,7 @@ void UnifiedPDFPlugin::handlePDFActionForAnnotation(PDFAnnotation *annotation, P
 }
 #endif
 
-RepaintRequirements AnnotationTrackingState::startAnnotationTracking(RetainPtr<PDFAnnotation>&& annotation, WebCore::PlatformEventType mouseEventType, WebCore::MouseButton mouseEventButton)
+RepaintRequirements AnnotationTrackingState::startAnnotationTracking(RetainPtr<PDFAnnotation>&& annotation, WebCore::PlatformEventType mouseEventType, std::expected<WebCore::MouseButton, WebCore::MouseButtonState> mouseEventButton)
 {
     ASSERT(!m_trackedAnnotation);
     m_trackedAnnotation = WTF::move(annotation);
@@ -4392,7 +4497,7 @@ RepaintRequirements AnnotationTrackingState::startAnnotationTracking(RetainPtr<P
         repaintRequirements.add(UnifiedPDFPlugin::repaintRequirementsForAnnotation(m_trackedAnnotation.get()));
     }
 
-    if (mouseEventType == WebCore::PlatformEventType::MouseMoved && mouseEventButton == WebCore::MouseButton::None) {
+    if (mouseEventType == WebCore::PlatformEventType::MouseMoved && !mouseEventButton) {
         if (!m_isBeingHovered)
             repaintRequirements.add(RepaintRequirement::HoverOverlay);
 
@@ -4402,7 +4507,7 @@ RepaintRequirements AnnotationTrackingState::startAnnotationTracking(RetainPtr<P
     return repaintRequirements;
 }
 
-RepaintRequirements AnnotationTrackingState::finishAnnotationTracking(PDFAnnotation *annotationUnderMouse, WebCore::PlatformEventType mouseEventType, WebCore::MouseButton mouseEventButton)
+RepaintRequirements AnnotationTrackingState::finishAnnotationTracking(PDFAnnotation *annotationUnderMouse, WebCore::PlatformEventType mouseEventType, std::expected<WebCore::MouseButton, WebCore::MouseButtonState> mouseEventButton)
 {
     ASSERT(m_trackedAnnotation);
     auto repaintRequirements = RepaintRequirements { };
@@ -4459,6 +4564,8 @@ void UnifiedPDFPlugin::installDataDetectorOverlay(PageOverlay& overlay)
     if (!webPage)
         return;
 
+    Ref rootFrame { frame->coreLocalFrame()->rootFrame() };
+    overlay.setAssociatedFrame(rootFrame);
     webPage->corePage()->pageOverlayController().installPageOverlay(overlay, PageOverlay::FadeMode::DoNotFade);
 }
 
@@ -4473,6 +4580,15 @@ void UnifiedPDFPlugin::uninstallDataDetectorOverlay(PageOverlay& overlay)
         return;
 
     webPage->corePage()->pageOverlayController().uninstallPageOverlay(overlay, PageOverlay::FadeMode::DoNotFade);
+}
+
+IntRect UnifiedPDFPlugin::rectForSelectionInRootViewContentsSpace(PDFSelection *selection) const
+{
+    RefPtr rootView { this->rootView() };
+    if (!rootView)
+        return { };
+
+    return rootView->rootViewToContents(roundedIntRect(rectForSelectionInRootView(selection)));
 }
 
 #endif
@@ -4705,23 +4821,47 @@ void UnifiedPDFPlugin::resetInitialSelection()
     m_initialSelectionStart = { nil, { } };
 }
 
-SelectionEndpoint UnifiedPDFPlugin::extendInitialSelection(FloatPoint pointInRootView, TextGranularity granularity)
+SelectionEndpoint UnifiedPDFPlugin::extendInitialSelection(FloatPoint pointInRootView, TextGranularity granularity, SelectionExtentAnchor anchor)
 {
 #if HAVE(PDFDOCUMENT_SELECTION_WITH_GRANULARITY)
+    // The previous gesture's initial selection must not outlive this one, even if this update bails out early.
+    if (anchor == SelectionExtentAnchor::CurrentSelection)
+        resetInitialSelection();
+
     auto [page, pointInPage] = rootViewToPage(pointInRootView);
     if (!page)
         return SelectionEndpoint::Start;
+
+    if (anchor == SelectionExtentAnchor::CurrentSelection) {
+        auto anchorEndpoint = currentSelectionEndpointToPreserveWhenExtendedTo(pointInPage, page.get());
+        m_initialSelectionStart = anchorEndpoint.first ? anchorEndpoint : PageAndPoint { page, pointInPage };
+    }
 
     auto [startPage, startPointInPage] = m_initialSelectionStart;
     if (!startPage)
         return SelectionEndpoint::Start;
 
-    RetainPtr newSelection = selectionAtPoint(pointInPage, page.get(), granularity);
-    if (isEmpty(newSelection.get()))
-        return SelectionEndpoint::Start;
+    RetainPtr extentSelection = selectionAtPoint(pointInPage, page.get(), granularity);
+    RetainPtr<PDFSelection> newSelection;
 
-    [newSelection addSelection:m_initialSelection.get()];
-    // The selection at this point only includes the initial selection, and the new hit-tested selection, and may be discontiguous.
+    if (m_initialSelection) {
+        if (isEmpty(extentSelection.get()))
+            return SelectionEndpoint::Start;
+
+        newSelection = WTF::move(extentSelection);
+        // The selection at this point only includes the initial selection, and the new hit-tested selection, and may be discontiguous.
+        [newSelection addSelection:m_initialSelection.get()];
+    } else {
+        newSelection = selectionBetweenPoints(startPointInPage, startPage.get(), pointInPage, page.get());
+
+        if (isEmpty(newSelection.get()))
+            newSelection = WTF::move(extentSelection);
+        else if (!isEmpty(extentSelection.get()))
+            [newSelection addSelection:extentSelection.get()];
+
+        if (isEmpty(newSelection.get()))
+            return SelectionEndpoint::Start;
+    }
 
     auto [newStartPage, newStartPointInPage] = selectionCaretPointInPage(newSelection.get(), SelectionEndpoint::Start);
     if (!newStartPage)
@@ -4742,6 +4882,7 @@ SelectionEndpoint UnifiedPDFPlugin::extendInitialSelection(FloatPoint pointInRoo
 #else
     UNUSED_PARAM(granularity);
     UNUSED_PARAM(pointInRootView);
+    UNUSED_PARAM(anchor);
 #endif
     return SelectionEndpoint::Start;
 }
@@ -4766,6 +4907,28 @@ CursorContext UnifiedPDFPlugin::cursorContext(FloatPoint pointInRootView) const
     UNUSED_PARAM(pointInRootView);
 #endif
     return context;
+}
+
+bool UnifiedPDFPlugin::hasSelectableTextAtPoint(FloatPoint pointInRootView) const
+{
+#if HAVE(PDFDOCUMENT_SELECTION_WITH_GRANULARITY)
+    auto [page, pointInPage] = rootViewToPage(pointInRootView);
+    if (!page)
+        return false;
+
+    if (RetainPtr annotation = [page annotationAtPoint:pointInPage]) {
+        if (annotationIsLinkWithDestination(annotation)
+            || annotationIsOfType(annotation, AnnotationType::Text)
+            || (![annotation isReadOnly] && annotationIsWidgetOfType(annotation, WidgetType::Button)))
+            return false;
+    }
+
+    RetainPtr word = selectionAtPoint(pointInPage, page, TextGranularity::WordGranularity);
+    return FloatRect { [word boundsForPage:page] }.contains(pointInPage);
+#else
+    UNUSED_PARAM(pointInRootView);
+    return false;
+#endif
 }
 
 #if PLATFORM(IOS_FAMILY)
@@ -4871,12 +5034,12 @@ bool UnifiedPDFPlugin::platformPopulateEditorStateIfNeeded(EditorState& state) c
 
     auto selectedString = String { [selection string] };
     state.postLayoutData = EditorState::PostLayoutData { };
+    state.postLayoutData->selectedTextLength = selectedString.length();
+    state.postLayoutData->canCopy = !selectedString.isEmpty() && [m_pdfDocument allowsCopying];
 #if PLATFORM(IOS_FAMILY)
     state.postLayoutData->isStableStateUpdate = true;
     state.postLayoutData->wordAtSelection = WTF::move(selectedString);
 #endif
-    state.postLayoutData->selectedTextLength = selectedString.length();
-    state.postLayoutData->canCopy = !selectedString.isEmpty();
 
     state.visualData = EditorState::VisualData { };
     state.visualData->rootFrameID = rootFrameID;
@@ -4921,6 +5084,28 @@ PDFSelection *UnifiedPDFPlugin::selectionAtPoint(FloatPoint pointInPage, PDFPage
             return PDFSelectionGranularityCharacter;
         }
     }()];
+}
+
+auto UnifiedPDFPlugin::currentSelectionEndpointToPreserveWhenExtendedTo(FloatPoint pointInPage, PDFPage *page) const -> PageAndPoint
+{
+    auto start = selectionCaretPointInPage(SelectionEndpoint::Start);
+    auto end = selectionCaretPointInPage(SelectionEndpoint::End);
+    if (!start.first || !end.first)
+        return { nil, { } };
+
+    RetainPtr pdfDocument = this->pdfDocument();
+    auto extentPageIndex = [pdfDocument indexForPage:page];
+    if (extentPageIndex < [pdfDocument indexForPage:start.first.get()])
+        return end;
+    if (extentPageIndex > [pdfDocument indexForPage:end.first.get()])
+        return start;
+
+    auto distanceInCharacters = [this](const PageAndPoint& from, const PageAndPoint& to) -> NSUInteger {
+        return [[protect(selectionBetweenPoints(from.second, from.first.get(), to.second, to.first.get())) string] length];
+    };
+
+    PageAndPoint extent { page, pointInPage };
+    return distanceInCharacters(start, extent) <= distanceInCharacters(extent, end) ? end : start;
 }
 
 #endif // HAVE(PDFDOCUMENT_SELECTION_WITH_GRANULARITY)
@@ -4995,7 +5180,7 @@ void UnifiedPDFPlugin::handleSyntheticClick(PlatformMouseEvent&& event)
 {
 #if HAVE(PDFDOCUMENT_SELECTION_WITH_GRANULARITY)
     auto handledMouseEvent = false;
-    if (event.inputSource() == WebCore::MouseEventInputSource::Automation)
+    if (event.inputSource() == WebCore::MouseEventInputSource::Touch)
         handledMouseEvent = handleMouseEvent(event);
 
     if (event.type() == WebCore::PlatformEventType::MousePressed)
@@ -5097,16 +5282,6 @@ FloatRect UnifiedPDFPlugin::absoluteBoundingRectForSmartMagnificationAtPoint(Flo
     return pageToRootView(pageColumnFrame, pageIndex);
 }
 
-bool UnifiedPDFPlugin::shouldUseInProcessBackingStore() const
-{
-    return false;
-}
-
-bool UnifiedPDFPlugin::layerNeedsPlatformContext(const GraphicsLayer& layer) const
-{
-    return shouldUseInProcessBackingStore() && (&layer == layerForHorizontalScrollbar() || &layer == layerForVerticalScrollbar() || &layer == layerForScrollCorner());
-}
-
 bool UnifiedPDFPlugin::delegatesScrollingToMainFrame() const
 {
     return !handlesPageScaleFactor() && isFullFramePlugin() && scrollingMode() == DelegatedScrollingMode::DelegatedToNativeScrollView;
@@ -5114,6 +5289,8 @@ bool UnifiedPDFPlugin::delegatesScrollingToMainFrame() const
 
 void UnifiedPDFPlugin::effectiveAppearanceDidChange()
 {
+    updateAccessibilityDisplayModeEligibility();
+
     if (!isFullMainFramePlugin())
         return;
 

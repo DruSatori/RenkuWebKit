@@ -26,7 +26,12 @@
 #include "config.h"
 #include "WebPreferencesDefaultValues.h"
 
+#include <WebCore/SettingsBase.h>
 #include <wtf/text/WTFString.h>
+
+#if PLATFORM(APPLETV)
+#include <pal/system/ios/Device.h>
+#endif
 
 #if PLATFORM(COCOA)
 #include "DefaultWebBrowserChecks.h"
@@ -78,8 +83,8 @@ bool defaultShouldPrintBackgrounds()
 
 SUPPRESS_NODELETE bool defaultVideoFullscreenRequiresElementFullscreen()
 {
-#if USE(APPLE_INTERNAL_SDK)
-    if (videoFullscreenRequiresElementFullscreenFromAdditions())
+#if PLATFORM(APPLETV)
+    if (PAL::deviceClassIsHomeView())
         return true;
 #endif
 
@@ -241,6 +246,16 @@ bool defaultShowModalDialogEnabled()
 #endif
 }
 
+bool defaultUnloadEventEnabled()
+{
+#if PLATFORM(COCOA)
+    static bool newSDK = linkedOnOrAfterSDKWithBehavior(SDKAlignedBehavior::NoUnloadEvent);
+    return !newSDK;
+#else
+    return true;
+#endif
+}
+
 #if ENABLE(GAMEPAD)
 bool defaultGamepadVibrationActuatorEnabled()
 {
@@ -283,6 +298,16 @@ SUPPRESS_NODELETE bool defaultShouldEnableScreenOrientationAPI()
 #endif
 }
 
+SUPPRESS_NODELETE unsigned defaultMaximumNestedInlineFormattingContextCount()
+{
+#if PLATFORM(IOS)
+    // Mail renders messages from clients that nest markup pathologically, in processes with small stacks.
+    if (WTF::IOSApplication::isMaild() || WTF::IOSApplication::isMobileMail())
+        return 100;
+#endif
+    return WebCore::SettingsBase::defaultMaximumRenderTreeDepth;
+}
+
 #if USE(LIBWEBRTC)
 bool defaultPeerConnectionEnabledAvailable()
 {
@@ -312,36 +337,12 @@ bool defaultPopoverAttributeEnabled()
 
 bool defaultUseGPUProcessForDOMRenderingEnabled()
 {
-#if ENABLE(GPU_PROCESS_BY_DEFAULT) && ENABLE(GPU_PROCESS_DOM_RENDERING_BY_DEFAULT)
-#if PLATFORM(MAC)
-    static bool haveSufficientCores = WTF::numberOfPhysicalProcessorCores() >= 4;
-    return haveSufficientCores;
-#else
-    return true;
-#endif
-#endif
-
 #if USE(GRAPHICS_LAYER_WC)
     return true;
 #endif
 
     return false;
 }
-
-#if ENABLE(WEB_PUSH_NOTIFICATIONS)
-bool defaultBuiltInNotificationsEnabled()
-{
-#if defined(DEPRECATED_GLOBAL_SETTINGS_BUILT_IN_NOTIFICATIONS_ENABLED_ADDITIONS)
-    DEPRECATED_GLOBAL_SETTINGS_BUILT_IN_NOTIFICATIONS_ENABLED_ADDITIONS;
-#endif
-
-#if defined(WEB_PREFERENCES_BUILT_IN_NOTIFICATIONS_ENABLED_ADDITIONS)
-    WEB_PREFERENCES_BUILT_IN_NOTIFICATIONS_ENABLED_ADDITIONS;
-#endif
-
-    return false;
-}
-#endif
 
 #if ENABLE(DEVICE_ORIENTATION)
 SUPPRESS_NODELETE bool defaultDeviceOrientationPermissionAPIEnabled()
@@ -354,17 +355,17 @@ SUPPRESS_NODELETE bool defaultDeviceOrientationPermissionAPIEnabled()
 }
 #endif
 
-#if ENABLE(REQUIRES_PAGE_VISIBILITY_FOR_NOW_PLAYING)
+#if PLATFORM(APPLETV)
 bool defaultRequiresPageVisibilityForVideoToBeNowPlaying()
 {
-#if USE(APPLE_INTERNAL_SDK)
-    if (requiresPageVisibilityForVideoToBeNowPlayingFromAdditions())
-        return true;
-#endif
-
-    return false;
+    return PAL::deviceClassIsHomeView();
 }
 #endif
+
+bool defaultRequiresUserGestureToStartAudiblePlaybackWhenHidden()
+{
+    return true;
+}
 
 bool defaultCookieStoreAPIEnabled()
 {
@@ -374,6 +375,17 @@ bool defaultCookieStoreAPIEnabled()
     return false;
 #endif
 }
+
+#if !PLATFORM(COCOA)
+bool defaultCompressionDictionaryEnabled()
+{
+#if HAVE(SOUP_COMPRESSION_DICTIONARY_SUPPORT)
+    return true;
+#else
+    return false;
+#endif
+}
+#endif
 
 #if ENABLE(CONTENT_EXTENSIONS)
 bool defaultIFrameResourceMonitoringEnabled()
@@ -392,6 +404,22 @@ bool defaultSearchInputResultsAttributeEnabled()
     static bool result = !isFullWebBrowserOrRunningTest()
         && !linkedOnOrAfterSDKWithBehavior(SDKAlignedBehavior::DisableNonStandardSearchInputResultsAttribute);
     return result;
+#else
+    return false;
+#endif
+}
+
+bool defaultSiteIsolationEnabled()
+{
+#if ENABLE(SITE_ISOLATION_BY_DEFAULT)
+#if PLATFORM(MAC)
+    if (WTF::MacApplication::isSafariWebApp())
+        return true;
+#elif PLATFORM(IOS_FAMILY)
+    if (WTF::IOSApplication::isAppleWebApp())
+        return true;
+#endif
+    return isFullWebBrowserOrRunningTest();
 #else
     return false;
 #endif
@@ -418,7 +446,7 @@ bool defaultRTCEncodedStreamsQuirkEnabled()
 }
 
 #if PLATFORM(COCOA)
-static bool isSafariOrWebApp()
+bool isSafariOrWebApp()
 {
 #if PLATFORM(MAC)
     return WTF::MacApplication::isSafari();
@@ -431,7 +459,7 @@ static bool isSafariOrWebApp()
 bool defaultMutationEventsEnabled()
 {
 #if PLATFORM(COCOA)
-    return (WTF::CocoaApplication::isAppleApplication() && !isSafariOrWebApp()) || !linkedOnOrAfterSDKWithBehavior(SDKAlignedBehavior::MutationEventsDisabledByDefault);
+    return (WTF::CocoaApplication::isAppleApplication() && !isSafariOrWebApp() && !isRunningTest(applicationBundleIdentifier())) || !linkedOnOrAfterSDKWithBehavior(SDKAlignedBehavior::MutationEventsDisabledByDefault);
 #else
     return false;
 #endif
@@ -539,8 +567,39 @@ bool defaultShouldEnableScreenCapture()
 
 bool defaultWebTransportEnabled()
 {
-#if HAVE(WEBTRANSPORT)
+#if HAVE(WEBTRANSPORT_WITHOUT_SOFT_LINKING)
     return true;
+#elif HAVE(WEBTRANSPORT)
+    // WebTransport implementations before the availability of all these
+    // functions were experimental and so incomplete that we shouldn't expose
+    // them to the web. This makes it so TahoeE+ has WebTransport, even if a
+    // TahoeA SDK was used to build WebKit.
+    static bool hasEverythingNeeded =
+        canLoad_Network_nw_parameters_create_webtransport_http()
+        && canLoad_Network_nw_protocol_copy_webtransport_definition()
+        && canLoad_Network_nw_webtransport_create_options()
+        && canLoad_Network_nw_webtransport_options_set_is_unidirectional()
+        && canLoad_Network_nw_webtransport_options_set_is_datagram()
+        && canLoad_Network_nw_webtransport_options_add_connect_request_header()
+        && canLoad_Network_nw_webtransport_options_set_allow_joining_before_ready()
+        && canLoad_Network_nw_webtransport_options_set_initial_max_streams_uni()
+        && canLoad_Network_nw_webtransport_options_set_initial_max_streams_bidi()
+        && canLoad_Network_nw_webtransport_metadata_get_is_peer_initiated()
+        && canLoad_Network_nw_webtransport_metadata_get_is_unidirectional()
+        && canLoad_Network_nw_webtransport_metadata_get_session_error_code()
+        && canLoad_Network_nw_webtransport_metadata_set_session_error_code()
+        && canLoad_Network_nw_webtransport_metadata_get_session_error_message()
+        && canLoad_Network_nw_webtransport_metadata_set_session_error_message()
+        && canLoad_Network_nw_webtransport_metadata_get_session_closed()
+        && canLoad_Network_nw_webtransport_metadata_set_remote_drain_handler()
+        && canLoad_Network_nw_webtransport_metadata_copy_connect_response()
+        && canLoad_Network_nw_webtransport_metadata_get_transport_mode()
+        && canLoad_Network_nw_webtransport_metadata_set_remote_receive_error_handler()
+        && canLoad_Network_nw_webtransport_metadata_set_remote_send_error_handler()
+        && canLoad_Network_nw_connection_abort_reads()
+        && canLoad_Network_nw_connection_abort_writes()
+        && canLoad_Network_nw_http_fields_access_value_by_name();
+    return hasEverythingNeeded;
 #else
     return false;
 #endif

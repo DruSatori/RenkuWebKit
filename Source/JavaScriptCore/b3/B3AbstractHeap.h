@@ -161,14 +161,10 @@ private:
     size_t m_elementSize;
     std::array<AbstractHeap, 16> m_smallIndices;
 
-    struct WithoutZeroOrOneHashTraits : HashTraits<ptrdiff_t> {
-        static void constructDeletedValue(ptrdiff_t& slot) { slot = 1; }
-        static bool isDeletedValue(ptrdiff_t value) { return value == 1; }
-    };
-    typedef UncheckedKeyHashMap<ptrdiff_t, std::unique_ptr<AbstractHeap>, WTF::IntHash<ptrdiff_t>, WithoutZeroOrOneHashTraits> MapType;
+    using MapType = HashMap<ptrdiff_t, std::unique_ptr<AbstractHeap>>;
 
     MapType m_largeIndices;
-    Vector<CString, 16> m_largeIndexNames;
+    Vector<ASCIICString, 16> m_largeIndexNames;
 };
 
 // A numbered abstract heap is like an indexed abstract heap, except that you

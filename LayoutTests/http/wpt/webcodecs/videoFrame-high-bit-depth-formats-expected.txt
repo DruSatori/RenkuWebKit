@@ -1,0 +1,8 @@
+
+PASS I420P10 can be constructed
+PASS I420P12 can be constructed
+PASS I422P10 can be constructed
+PASS I422P12 can be constructed
+PASS I444P10 can be constructed
+PASS I444P12 can be constructed
+

@@ -109,7 +109,7 @@ void WebInspectorUIProxy::showSavePanelForSingleFile(HWND parentWindow, Vector<W
         if (!fileHandle)
             return;
 
-        auto content = saveDatas[0].content.utf8();
+        auto content = makeUTF8CString(saveDatas[0].content);
         auto contentSize = content.length();
         auto bytesWritten = fileHandle.write(byteCast<uint8_t>(content.span()));
         if (bytesWritten != contentSize) {
@@ -264,6 +264,8 @@ RefPtr<WebPageProxy> WebInspectorUIProxy::platformCreateFrontendPage()
     preferences->setDeveloperExtrasEnabled(true);
     preferences->setLogsPageMessagesToSystemConsoleEnabled(true);
 #endif
+    // The Find banner and Search sidebar use the legacy results=N attribute for recent searches.
+    preferences->setSearchInputResultsAttributeEnabled(true);
     preferences->setJavaScriptRuntimeFlags({ });
     auto pageGroup = WebPageGroup::create(WebKit::defaultInspectorPageGroupIdentifierForPage(protect(inspectedPage()).get()));
     auto pageConfiguration = API::PageConfiguration::create();
@@ -489,7 +491,7 @@ void WebInspectorUIProxy::platformShowCertificate(const WebCore::CertificateInfo
     notImplemented();
 }
 
-void WebInspectorUIProxy::platformSave(Vector<WebCore::InspectorFrontendClient::SaveData>&& saveDatas, bool /* forceSaveAs */)
+void WebInspectorUIProxy::platformSave(WebCore::InspectorFrontendClient::SaveMode, Vector<WebCore::InspectorFrontendClient::SaveData>&& saveDatas, bool /* forceSaveAs */)
 {
     // Currently, file saving is only possible with SaveMode::SingleFile.
     // This is determined in WebInspectorUI::canSave().

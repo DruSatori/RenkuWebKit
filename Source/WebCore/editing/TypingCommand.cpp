@@ -35,6 +35,7 @@
 #include "Editing.h"
 #include "Editor.h"
 #include "Element.h"
+#include "EventHandler.h"
 #include "FrameDestructionObserverInlines.h"
 #include "HTMLElement.h"
 #include "HTMLNames.h"
@@ -48,10 +49,13 @@
 #include "PositionInlines.h"
 #include "Range.h"
 #include "RenderElement.h"
+#include "ScrollableArea.h"
 #include "StaticRange.h"
 #include "TextEvent.h"
 #include "TextIterator.h"
 #include "VisibleUnits.h"
+
+#include <wtf/text/TextStream.h>
 
 namespace WebCore {
 
@@ -85,7 +89,23 @@ private:
     const String& m_text;
 };
 
-static inline EditAction NODELETE editActionForTypingCommand(TypingCommand::Type command, TextGranularity granularity, TypingCommand::TextCompositionType compositionType, bool isAutocompletion)
+// Typing moves content between DOM nodes (e.g. splitting a text node keeps the trailing content in the original node),
+// which scroll anchoring would take for the anchor node moving.
+class ScrollAnchoringSuppressionForTyping {
+public:
+    explicit ScrollAnchoringSuppressionForTyping(const VisibleSelection& selection)
+    {
+        RefPtr node = selection.anchor().containerNode();
+        RefPtr frame = node ? node->document().frame() : nullptr;
+        if (CheckedPtr scrollableArea = frame ? protect(frame->eventHandler())->enclosingScrollableArea(node.get()) : nullptr)
+            m_suppressionScope.emplace(*scrollableArea);
+    }
+
+private:
+    std::optional<ScrollAnchoringSuppressionScope> m_suppressionScope;
+};
+
+NODELETE static inline EditAction editActionForTypingCommand(TypingCommand::Type command, TextGranularity granularity, TypingCommand::TextCompositionType compositionType, bool isAutocompletion)
 {
     if (compositionType == TypingCommand::TextCompositionType::Pending) {
         if (command == TypingCommand::Type::InsertText)
@@ -131,7 +151,7 @@ static inline EditAction NODELETE editActionForTypingCommand(TypingCommand::Type
     }
 }
 
-static inline bool NODELETE editActionIsDeleteByTyping(EditAction action)
+NODELETE static inline bool editActionIsDeleteByTyping(EditAction action)
 {
     switch (action) {
     case EditAction::TypingDeleteSelection:
@@ -172,6 +192,7 @@ void TypingCommand::deleteSelection(Ref<Document>&& document, OptionSet<Option> 
     if (!document->selection().isRange())
         return;
 
+    ScrollAnchoringSuppressionForTyping scrollAnchoringSuppression { document->selection().selection() };
     if (RefPtr<TypingCommand> lastTypingCommand = lastTypingCommandIfStillOpenForTyping(document)) {
         lastTypingCommand->setIsAutocompletion(options.contains(Option::IsAutocompletion));
         lastTypingCommand->setCompositionType(compositionType);
@@ -185,6 +206,7 @@ void TypingCommand::deleteSelection(Ref<Document>&& document, OptionSet<Option> 
 
 void TypingCommand::deleteKeyPressed(Ref<Document>&& document, OptionSet<Option> options, TextGranularity granularity)
 {
+    ScrollAnchoringSuppressionForTyping scrollAnchoringSuppression { document->selection().selection() };
     if (granularity == TextGranularity::CharacterGranularity) {
         if (RefPtr<TypingCommand> lastTypingCommand = lastTypingCommandIfStillOpenForTyping(document)) {
             updateSelectionIfDifferentFromCurrentSelection(lastTypingCommand.get(), document);
@@ -201,6 +223,7 @@ void TypingCommand::deleteKeyPressed(Ref<Document>&& document, OptionSet<Option>
 
 void TypingCommand::forwardDeleteKeyPressed(Ref<Document>&& document, OptionSet<Option> options, TextGranularity granularity)
 {
+    ScrollAnchoringSuppressionForTyping scrollAnchoringSuppression { document->selection().selection() };
     // FIXME: Forward delete in TextEdit appears to open and close a new typing command.
     if (granularity == TextGranularity::CharacterGranularity) {
         if (RefPtr<TypingCommand> lastTypingCommand = lastTypingCommandIfStillOpenForTyping(document)) {
@@ -238,11 +261,13 @@ void TypingCommand::insertText(Ref<Document>&& document, const String& text, Eve
 // FIXME: We shouldn't need to take selectionForInsertion. It should be identical to FrameSelection's current selection.
 void TypingCommand::insertText(Ref<Document>&& document, const String& text, Event* triggeringEvent, const VisibleSelection& selectionForInsertion, OptionSet<Option> options, TextCompositionType compositionType)
 {
-    LOG(Editing, "TypingCommand::insertText (text %s)", text.utf8().data());
+    LOG_WITH_STREAM(Editing, stream << "TypingCommand::insertText (text "_s << text << ")"_s);
 
     VisibleSelection currentSelection = document->selection().selection();
 
     String newText = dispatchBeforeTextInsertedEvent(text, selectionForInsertion, compositionType == TextCompositionType::Pending);
+
+    ScrollAnchoringSuppressionForTyping scrollAnchoringSuppression { selectionForInsertion };
 
     bool triggeringEventIsUntrusted = triggeringEvent && !triggeringEvent->isTrusted();
 
@@ -277,6 +302,7 @@ void TypingCommand::insertText(Ref<Document>&& document, const String& text, Eve
 
 void TypingCommand::insertLineBreak(Ref<Document>&& document, OptionSet<Option> options)
 {
+    ScrollAnchoringSuppressionForTyping scrollAnchoringSuppression { document->selection().selection() };
     if (RefPtr lastTypingCommand = lastTypingCommandIfStillOpenForTyping(document)) {
         lastTypingCommand->setIsAutocompletion(options.contains(Option::IsAutocompletion));
         lastTypingCommand->setCompositionType(TextCompositionType::None);
@@ -290,6 +316,7 @@ void TypingCommand::insertLineBreak(Ref<Document>&& document, OptionSet<Option> 
 
 void TypingCommand::insertParagraphSeparatorInQuotedContent(Ref<Document>&& document)
 {
+    ScrollAnchoringSuppressionForTyping scrollAnchoringSuppression { document->selection().selection() };
     if (RefPtr lastTypingCommand = lastTypingCommandIfStillOpenForTyping(document)) {
         lastTypingCommand->setIsAutocompletion(false);
         lastTypingCommand->setCompositionType(TextCompositionType::None);
@@ -302,6 +329,7 @@ void TypingCommand::insertParagraphSeparatorInQuotedContent(Ref<Document>&& docu
 
 void TypingCommand::insertParagraphSeparator(Ref<Document>&& document, OptionSet<Option> options)
 {
+    ScrollAnchoringSuppressionForTyping scrollAnchoringSuppression { document->selection().selection() };
     if (RefPtr lastTypingCommand = lastTypingCommandIfStillOpenForTyping(document)) {
         lastTypingCommand->setIsAutocompletion(options.contains(Option::IsAutocompletion));
         lastTypingCommand->setCompositionType(TextCompositionType::None);
@@ -342,15 +370,24 @@ void TypingCommand::ensureLastEditCommandHasCurrentSelectionIfOpenForMoreTyping(
 }
 #endif
 
-void TypingCommand::postTextStateChangeNotificationForDeletion(const VisibleSelection& selection)
+String TypingCommand::recordDeletionForAccessibility(const VisibleSelection& selection)
 {
     if (!AXObjectCache::accessibilityEnabled())
-        return;
-    postTextStateChangeNotification(AXTextEditType::Delete, AccessibilityObject::stringForVisiblePositionRange(selection), selection.start());
+        return { };
+
     VisiblePositionIndexRange range;
     range.startIndex.value = indexForVisiblePosition(selection.visibleStart(), range.startIndex.scope);
     range.endIndex.value = indexForVisiblePosition(selection.visibleEnd(), range.endIndex.scope);
     protect(composition())->setRangeDeletedByUnapply(range);
+    return AccessibilityObject::stringForVisiblePositionRange(selection);
+}
+
+void TypingCommand::postTextStateChangeNotificationForDeletion(const String& deletedText)
+{
+    if (deletedText.isEmpty())
+        return;
+
+    postTextStateChangeNotification(AXTextEditType::Delete, deletedText);
 }
 
 bool TypingCommand::willApplyCommand()
@@ -447,17 +484,18 @@ void TypingCommand::didApplyCommand()
 
 void TypingCommand::markMisspellingsAfterTyping(Type commandType)
 {
+    Ref editor = protect(document())->editor();
 #if PLATFORM(MAC)
-    if (!document().editor().isContinuousSpellCheckingEnabled()
-        && !document().editor().isAutomaticQuoteSubstitutionEnabled()
-        && !document().editor().isAutomaticLinkDetectionEnabled()
-        && !document().editor().isAutomaticDashSubstitutionEnabled()
-        && !document().editor().isAutomaticTextReplacementEnabled())
+    if (!editor->isContinuousSpellCheckingEnabled()
+        && !editor->isAutomaticQuoteSubstitutionEnabled()
+        && !editor->isAutomaticLinkDetectionEnabled()
+        && !editor->isAutomaticDashSubstitutionEnabled()
+        && !editor->isAutomaticTextReplacementEnabled())
             return;
-    if (document().editor().isHandlingAcceptedCandidate())
+    if (editor->isHandlingAcceptedCandidate())
         return;
 #else
-    if (!protect(document())->editor().isContinuousSpellCheckingEnabled())
+    if (!editor->isContinuousSpellCheckingEnabled())
         return;
 #endif
     // Take a look at the selection that results after typing and determine whether we need to spellcheck. 
@@ -476,9 +514,9 @@ void TypingCommand::markMisspellingsAfterTyping(Type commandType)
             if (range && (commandType == TypingCommand::Type::InsertText || commandType == TypingCommand::Type::InsertLineBreak || commandType == TypingCommand::Type::InsertParagraphSeparator || commandType == TypingCommand::Type::InsertParagraphSeparatorInQuotedContent))
                 trimmedPreviousWord = plainText(*range).trim(deprecatedIsSpaceOrNewline);
             auto allowTextReplacement = !trimmedPreviousWord.isEmpty() && !triggeringEventIsUntrusted() ? AllowTextReplacement::Yes : AllowTextReplacement::No;
-            document().editor().markMisspellingsAfterTypingToWord(p1, endingSelection(), allowTextReplacement);
+            editor->markMisspellingsAfterTypingToWord(p1, endingSelection(), allowTextReplacement);
         } else if (commandType == TypingCommand::Type::InsertText)
-            document().editor().startAlternativeTextUITimer();
+            editor->startAlternativeTextUITimer();
 #else
         UNUSED_PARAM(commandType);
         // If this bug gets fixed, this PLATFORM(IOS_FAMILY) code could be removed:
@@ -493,7 +531,7 @@ void TypingCommand::markMisspellingsAfterTyping(Type commandType)
         VisiblePosition p1 = startOfWord(previous, startWordSide);
         VisiblePosition p2 = startOfWord(start, startWordSide);
         if (p1 != p2)
-            protect(document())->editor().markMisspellingsAfterTypingToWord(p1, endingSelection(), AllowTextReplacement::No);
+            editor->markMisspellingsAfterTypingToWord(p1, endingSelection(), AllowTextReplacement::No);
 #endif // !PLATFORM(IOS_FAMILY)
     }
 }
@@ -508,27 +546,29 @@ bool TypingCommand::willAddTypingToOpenCommand(Type commandType, TextGranularity
     if (!shouldDeferWillApplyCommandUntilAddingTypingCommand())
         return true;
 
+    Ref editor = protect(document())->editor();
     if (!range || isEditingTextAreaOrTextInput())
-        return protect(document())->editor().willApplyEditing(*this, CompositeEditCommand::targetRangesForBindings());
+        return editor->willApplyEditing(*this, CompositeEditCommand::targetRangesForBindings());
 
-    return protect(document())->editor().willApplyEditing(*this, { FillWith { }, 1, StaticRange::create(*range) });
+    return editor->willApplyEditing(*this, { FillWith { }, 1, StaticRange::create(*range) });
 }
 
 void TypingCommand::typingAddedToOpenCommand(Type commandTypeForAddedTyping)
 {
-    RefPtr protectedFrame = document().frame();
+    Ref document = this->document();
+    RefPtr protectedFrame = document->frame();
 
     updatePreservesTypingStyle(commandTypeForAddedTyping);
 
 #if PLATFORM(COCOA)
-    protect(document())->editor().appliedEditing(*this);
+    protect(document->editor())->appliedEditing(*this);
     // Since the spellchecking code may also perform corrections and other replacements, it should happen after the typing changes.
     if (!m_shouldPreventSpellChecking)
         markMisspellingsAfterTyping(commandTypeForAddedTyping);
 #else
     // The old spellchecking code requires that checking be done first, to prevent issues like that in 6864072, where <doesn't> is marked as misspelled.
     markMisspellingsAfterTyping(commandTypeForAddedTyping);
-    document().editor().appliedEditing(*this);
+    protect(document->editor())->appliedEditing(*this);
 #endif
 }
 
@@ -545,11 +585,11 @@ void TypingCommand::insertText(const String& text, bool selectInsertedText)
 
 void TypingCommand::insertTextAndNotifyAccessibility(const String& text, bool selectInsertedText)
 {
-    LOG(Editing, "TypingCommand %p insertTextAndNotifyAccessibility (text %s, selectInsertedText %d)", this, text.utf8().data(), selectInsertedText);
+    LOG_WITH_STREAM(Editing, stream << "TypingCommand "_s << this << " insertTextAndNotifyAccessibility (text "_s << text << ", selectInsertedText "_s << selectInsertedText << ")"_s);
 
     AccessibilityReplacedText replacedText(document().selection().selection());
     insertText(text, selectInsertedText);
-    replacedText.postTextStateChangeNotification(document().existingAXObjectCache(), AXTextEditType::Typing, text, document().selection().selection());
+    replacedText.postTextStateChangeNotification(protect(document().existingAXObjectCache()), AXTextEditType::Typing, text, document().selection().selection());
     protect(composition())->setRangeDeletedByUnapply(replacedText.replacedRange());
 }
 
@@ -588,7 +628,7 @@ void TypingCommand::insertLineBreakAndNotifyAccessibility()
 {
     AccessibilityReplacedText replacedText(document().selection().selection());
     insertLineBreak();
-    replacedText.postTextStateChangeNotification(document().existingAXObjectCache(), AXTextEditType::Typing, "\n"_s, document().selection().selection());
+    replacedText.postTextStateChangeNotification(protect(document().existingAXObjectCache()), AXTextEditType::Typing, "\n"_s, document().selection().selection());
     protect(composition())->setRangeDeletedByUnapply(replacedText.replacedRange());
 }
 
@@ -608,7 +648,7 @@ void TypingCommand::insertParagraphSeparatorAndNotifyAccessibility()
 {
     AccessibilityReplacedText replacedText(document().selection().selection());
     insertParagraphSeparator();
-    replacedText.postTextStateChangeNotification(document().existingAXObjectCache(), AXTextEditType::Typing, "\n"_s, document().selection().selection());
+    replacedText.postTextStateChangeNotification(protect(document().existingAXObjectCache()), AXTextEditType::Typing, "\n"_s, document().selection().selection());
     protect(composition())->setRangeDeletedByUnapply(replacedText.replacedRange());
 }
 
@@ -632,7 +672,7 @@ void TypingCommand::insertParagraphSeparatorInQuotedContentAndNotifyAccessibilit
 {
     AccessibilityReplacedText replacedText(document().selection().selection());
     insertParagraphSeparatorInQuotedContent();
-    replacedText.postTextStateChangeNotification(document().existingAXObjectCache(), AXTextEditType::Typing, "\n"_s, document().selection().selection());
+    replacedText.postTextStateChangeNotification(protect(document().existingAXObjectCache()), AXTextEditType::Typing, "\n"_s, document().selection().selection());
     protect(composition())->setRangeDeletedByUnapply(replacedText.replacedRange());
 }
 
@@ -659,9 +699,10 @@ bool TypingCommand::makeEditableRootEmpty()
 
 void TypingCommand::deleteKeyPressed(TextGranularity granularity, bool shouldAddToKillRing)
 {
-    RefPtr protectedFrame = document().frame();
+    Ref document = this->document();
+    RefPtr protectedFrame = document->frame();
 
-    protect(document())->editor().updateMarkersForWordsAffectedByEditing(false);
+    protect(document->editor())->updateMarkersForWordsAffectedByEditing(false);
 
     if (performSmartListUndo(granularity))
         return;
@@ -691,7 +732,7 @@ void TypingCommand::deleteKeyPressed(TextGranularity granularity, bool shouldAdd
             selection->modify(FrameSelection::Alteration::Extend, SelectionDirection::Backward, TextGranularity::CharacterGranularity);
 
         const VisiblePosition& visibleStart = endingSelection().visibleStart();
-        const VisiblePosition& previousPosition = visibleStart.previous(CannotCrossEditingBoundary);
+        const VisiblePosition& previousPosition = visibleStart.previous(EditingBoundaryCrossingRule::CannotCross);
         RefPtr enclosingTableCell = enclosingNodeOfType(visibleStart.deepEquivalent(), &isTableCell);
         RefPtr enclosingTableCellForPreviousPosition = enclosingNodeOfType(previousPosition.deepEquivalent(), &isTableCell);
         if (previousPosition.isNull() || enclosingTableCell != enclosingTableCellForPreviousPosition) {
@@ -707,7 +748,7 @@ void TypingCommand::deleteKeyPressed(TextGranularity granularity, bool shouldAdd
         if (previousPosition.isNull()) {
             // When there are no visible positions in the editing root, delete its entire contents.
             // FIXME: Dispatch a `beforeinput` event here and bail if preventDefault() was invoked.
-            if (visibleStart.next(CannotCrossEditingBoundary).isNull() && makeEditableRootEmpty()) {
+            if (visibleStart.next(EditingBoundaryCrossingRule::CannotCross).isNull() && makeEditableRootEmpty()) {
                 typingAddedToOpenCommand(Type::DeleteKey);
                 return;
             }
@@ -718,7 +759,7 @@ void TypingCommand::deleteKeyPressed(TextGranularity granularity, bool shouldAdd
             return;
 
         // If the caret is at the start of a paragraph after a table, move content into the last table cell.
-        if (isStartOfParagraph(visibleStart) && isFirstPositionAfterTable(visibleStart.previous(CannotCrossEditingBoundary))) {
+        if (isStartOfParagraph(visibleStart) && isFirstPositionAfterTable(visibleStart.previous(EditingBoundaryCrossingRule::CannotCross))) {
             // Unless the caret is just before a table.  We don't want to move a table into the last table cell.
             if (isLastPositionBeforeTable(visibleStart))
                 return;
@@ -753,23 +794,23 @@ void TypingCommand::deleteKeyPressed(TextGranularity granularity, bool shouldAdd
 #if PLATFORM(IOS_FAMILY)
         // Workaround for this bug:
         // <rdar://problem/4653755> UIKit text widgets should use WebKit editing API to manipulate text
-        setEndingSelection(document().selection().selection());
-        closeTyping(document());
+        setEndingSelection(document->selection().selection());
+        closeTyping(document);
 #endif
         return;
     }
 
-    if (selectionToDelete.isCaret() || !document().selection().shouldDeleteSelection(selectionToDelete))
+    if (selectionToDelete.isCaret() || !document->selection().shouldDeleteSelection(selectionToDelete))
         return;
 
     if (!willAddTypingToOpenCommand(Type::DeleteKey, granularity, { }, selectionToDelete.firstRange()))
         return;
 
     if (shouldAddToKillRing)
-        protect(document())->editor().addRangeToKillRing(*selectionToDelete.toNormalizedRange(), Editor::KillRingInsertionMode::PrependText);
+        protect(document->editor())->addRangeToKillRing(*selectionToDelete.toNormalizedRange(), Editor::KillRingInsertionMode::PrependText);
 
-    // Post the accessibility notification before actually deleting the content while selectionToDelete is still valid
-    postTextStateChangeNotificationForDeletion(selectionToDelete);
+    // Capture what's about to be deleted while selectionToDelete is still valid.
+    auto deletedText = recordDeletionForAccessibility(selectionToDelete);
 
     // Make undo select everything that has been deleted, unless an undo will undo more than just this deletion.
     // FIXME: This behaves like TextEdit except for the case where you open with text insertion and then delete
@@ -779,6 +820,7 @@ void TypingCommand::deleteKeyPressed(TextGranularity granularity, bool shouldAdd
     CompositeEditCommand::deleteSelection(selectionToDelete, m_smartDelete, /* mergeBlocksAfterDelete*/ true, /* replace*/ false, expandForSpecialElements, /*sanitizeMarkup*/ true);
     setSmartDelete(false);
     typingAddedToOpenCommand(Type::DeleteKey);
+    postTextStateChangeNotificationForDeletion(deletedText);
 }
 
 bool TypingCommand::performSmartListUndo(TextGranularity granularity)
@@ -794,7 +836,7 @@ bool TypingCommand::performSmartListUndo(TextGranularity granularity)
     if (!endingSelection().isCaret())
         return false;
 
-    RefPtr secondItem = enclosingListChild(endingSelection().base().anchorNode());
+    RefPtr secondItem = enclosingListChild(protect(endingSelection().base().anchorNode()));
     if (!secondItem || secondItem->parentNode() != listElement.get())
         return false;
 
@@ -823,9 +865,10 @@ bool TypingCommand::performSmartListUndo(TextGranularity granularity)
 
 void TypingCommand::forwardDeleteKeyPressed(TextGranularity granularity, bool shouldAddToKillRing)
 {
-    RefPtr protectedFrame = document().frame();
+    Ref document = this->document();
+    RefPtr protectedFrame = document->frame();
 
-    protect(document())->editor().updateMarkersForWordsAffectedByEditing(false);
+    protect(document->editor())->updateMarkersForWordsAffectedByEditing(false);
 
     VisibleSelection selectionToDelete;
     VisibleSelection selectionAfterUndo;
@@ -857,7 +900,7 @@ void TypingCommand::forwardDeleteKeyPressed(TextGranularity granularity, bool sh
         if (enclosingTableCell && visibleEnd == lastPositionInNode(*enclosingTableCell))
             return;
         if (visibleEnd == endOfParagraph(visibleEnd))
-            downstreamEnd = visibleEnd.next(CannotCrossEditingBoundary).deepEquivalent().downstream();
+            downstreamEnd = visibleEnd.next(EditingBoundaryCrossingRule::CannotCross).deepEquivalent().downstream();
         // When deleting tables: Select the table first, then perform the deletion
         if (downstreamEnd.containerNode() && downstreamEnd.containerNode()->renderer() && downstreamEnd.containerNode()->renderer()->isRenderTable()
             && downstreamEnd.computeOffsetInContainerNode() <= caretMinOffset(*protect(downstreamEnd.containerNode()))) {
@@ -897,28 +940,30 @@ void TypingCommand::forwardDeleteKeyPressed(TextGranularity granularity, bool sh
 #if PLATFORM(IOS_FAMILY)
         // Workaround for this bug:
         // <rdar://problem/4653755> UIKit text widgets should use WebKit editing API to manipulate text
-        setEndingSelection(document().selection().selection());
-        closeTyping(document());
+        setEndingSelection(document->selection().selection());
+        closeTyping(document);
 #endif
         return;
     }
     
-    if (selectionToDelete.isCaret() || !document().selection().shouldDeleteSelection(selectionToDelete))
+    if (selectionToDelete.isCaret() || !document->selection().shouldDeleteSelection(selectionToDelete))
         return;
 
     if (!willAddTypingToOpenCommand(Type::ForwardDeleteKey, granularity, { }, selectionToDelete.firstRange()))
         return;
 
-    // Post the accessibility notification before actually deleting the content while selectionToDelete is still valid
-    postTextStateChangeNotificationForDeletion(selectionToDelete);
+    // Capture what's about to be deleted while selectionToDelete is still valid; the notification is
+    // posted below, once the deletion is done.
+    auto deletedText = recordDeletionForAccessibility(selectionToDelete);
 
     if (shouldAddToKillRing)
-        protect(document())->editor().addRangeToKillRing(*selectionToDelete.toNormalizedRange(), Editor::KillRingInsertionMode::AppendText);
+        protect(document->editor())->addRangeToKillRing(*selectionToDelete.toNormalizedRange(), Editor::KillRingInsertionMode::AppendText);
     // make undo select what was deleted
     setStartingSelection(selectionAfterUndo);
     CompositeEditCommand::deleteSelection(selectionToDelete, m_smartDelete, /* mergeBlocksAfterDelete*/ true, /* replace*/ false, expandForSpecialElements, /*sanitizeMarkup*/ true);
     setSmartDelete(false);
     typingAddedToOpenCommand(Type::ForwardDeleteKey);
+    postTextStateChangeNotificationForDeletion(deletedText);
 }
 
 void TypingCommand::deleteSelection(bool smartDelete)
@@ -932,20 +977,11 @@ void TypingCommand::deleteSelection(bool smartDelete)
 }
 
 #if PLATFORM(IOS_FAMILY)
-class FriendlyEditCommand : public EditCommand {
-public:
-    void setEndingSelection(const VisibleSelection& selection)
-    {
-        EditCommand::setEndingSelection(selection);
-    }
-};
-
 void TypingCommand::setEndingSelectionOnLastInsertCommand(const VisibleSelection& selection)
 {
     if (!m_commands.isEmpty()) {
-        RefPtr lastCommand = m_commands.last().get();
-        if (lastCommand->isInsertTextCommand())
-            static_cast<FriendlyEditCommand*>(lastCommand.get())->setEndingSelection(selection);
+        if (RefPtr lastCommand = dynamicDowncast<InsertTextCommand>(m_commands.last()))
+            lastCommand->setEndingSelection(selection);
     }
 }
 #endif

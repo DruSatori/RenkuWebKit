@@ -37,8 +37,7 @@
 #include "StyleBuilderChecking.h"
 #include "StylePrimitiveNumericTypes+Blending.h"
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 // MARK: - Conversion
 
@@ -46,7 +45,7 @@ auto CSSValueConversion<SVGPathData>::operator()(BuilderState& state, const CSSV
 {
     if (auto* keywordValue = dynamicDowncast<CSSKeywordValue>(value)) {
         switch (keywordValue->valueID()) {
-        case CSSValueNone:
+        case CSSValueID::None:
             return CSS::Keyword::None { };
         default:
             state.setCurrentPropertyInvalidAtComputedValueTime();
@@ -97,5 +96,4 @@ auto Blending<SVGPathData>::blend(const SVGPathData& a, const SVGPathData& b, co
     return Style::blend(*a.tryPath(), *b.tryPath(), context);
 }
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

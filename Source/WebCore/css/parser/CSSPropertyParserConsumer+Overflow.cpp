@@ -34,12 +34,11 @@
 #include "CSSValueKeywords.h"
 #include "CSSValueList.h"
 
-namespace WebCore {
-namespace CSSPropertyParserHelpers {
+namespace WebCore::CSSPropertyParserHelpers {
 
 RefPtr<CSSValue> consumeOverflowClipMargin(CSSParserTokenRange& range, CSS::PropertyParserState& state)
 {
-    // <'overflow-clip-margin'> = <visual-box> || <length [0,∞]>
+    // <'overflow-clip-margin'> = <visual-box> || <length>
     // https://drafts.csswg.org/css-overflow/#overflow-clip-margin
     RefPtr<CSSValue> visualBox;
     auto tryConsumeVisualBox = [&visualBox](CSSParserTokenRange& range) -> bool {
@@ -52,7 +51,7 @@ RefPtr<CSSValue> consumeOverflowClipMargin(CSSParserTokenRange& range, CSS::Prop
     RefPtr<CSSPrimitiveValue> length;
     auto tryConsumeLength = [&length](CSSParserTokenRange& range, CSS::PropertyParserState& state) -> bool {
         auto consumeLength = [](CSSParserTokenRange& range, CSS::PropertyParserState& state) -> RefPtr<CSSPrimitiveValue> {
-            return CSSPrimitiveValueResolver<CSS::Length<CSS::Nonnegative>>::consumeAndResolve(range, state);
+            return CSSPrimitiveValueResolver<CSS::Length<CSS::All, float>>::consumeAndResolve(range, state);
         };
         if (length)
             return false;
@@ -71,7 +70,7 @@ RefPtr<CSSValue> consumeOverflowClipMargin(CSSParserTokenRange& range, CSS::Prop
 
     CSSValueListBuilder list;
     // Default value is padding-box
-    if (visualBox && !isValueID(visualBox, CSSValuePaddingBox))
+    if (visualBox && !isValueID(visualBox, CSSValueID::PaddingBox))
         list.append(visualBox.releaseNonNull());
 
     // Default value is 0px
@@ -87,5 +86,4 @@ RefPtr<CSSValue> consumeOverflowClipMargin(CSSParserTokenRange& range, CSS::Prop
     return CSSValueList::createSpaceSeparated(WTF::move(list));
 }
 
-} // namespace CSSPropertyParserHelpers
-} // namespace WebCore
+} // namespace WebCore::CSSPropertyParserHelpers

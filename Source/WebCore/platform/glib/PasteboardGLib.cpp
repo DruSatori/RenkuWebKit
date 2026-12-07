@@ -25,7 +25,6 @@
 #include "Color.h"
 #include "CommonAtomStrings.h"
 #include "DragData.h"
-#include "Image.h"
 #include "MIMETypeRegistry.h"
 #include "NotImplemented.h"
 #include "PasteboardStrategy.h"
@@ -127,6 +126,8 @@ void Pasteboard::writeString(const String& type, const String& data)
     switch (selectionDataTypeFromHTMLClipboardType(type)) {
     case ClipboardDataTypeURIList:
     case ClipboardDataTypeURL:
+        if (URL { data }.protocolIsFile())
+            break;
         m_selectionData->setURIList(data);
         break;
     case ClipboardDataTypeMarkup:
@@ -150,9 +151,7 @@ void Pasteboard::writePlainText(const String& text, SmartReplaceOption smartRepl
     } else {
         SelectionData data;
         data.setText(text);
-#if PLATFORM(GTK)
         data.setCanSmartReplace(smartReplaceOption == CanSmartReplace);
-#endif
         platformStrategies()->pasteboardStrategy()->writeToClipboard(m_name, WTF::move(data));
     }
 }
@@ -175,7 +174,7 @@ void Pasteboard::writeTrustworthyWebURLsPboardType(const PasteboardURL&)
     notImplemented();
 }
 
-void Pasteboard::write(const PasteboardImage& pasteboardImage)
+void Pasteboard::write(PasteboardImage&& pasteboardImage)
 {
     if (m_selectionData) {
         m_selectionData->clearAll();
@@ -183,14 +182,12 @@ void Pasteboard::write(const PasteboardImage& pasteboardImage)
             m_selectionData->setURL(pasteboardImage.url.url, pasteboardImage.url.title);
             m_selectionData->setMarkup(pasteboardImage.url.markup);
         }
-        m_selectionData->setImage(pasteboardImage.image.get());
+        m_selectionData->setImage(WTF::move(pasteboardImage.bitmap));
     } else {
         SelectionData data;
-        if (!pasteboardImage.url.url.isEmpty()) {
-            data.setURL(pasteboardImage.url.url, pasteboardImage.url.title);
+        if (!pasteboardImage.url.markup.isEmpty())
             data.setMarkup(pasteboardImage.url.markup);
-        }
-        data.setImage(pasteboardImage.image.get());
+        data.setImage(WTF::move(pasteboardImage.bitmap));
         platformStrategies()->pasteboardStrategy()->writeToClipboard(m_name, WTF::move(data));
     }
 }
@@ -213,9 +210,7 @@ void Pasteboard::write(const PasteboardWebContent& pasteboardContent)
         SelectionData data;
         data.setText(pasteboardContent.text);
         data.setMarkup(pasteboardContent.markup);
-#if PLATFORM(GTK)
         data.setCanSmartReplace(pasteboardContent.canSmartCopyOrDelete);
-#endif
         PasteboardCustomData customData;
         customData.setOrigin(pasteboardContent.contentOrigin);
         data.setCustomData(customData.createSharedBuffer());
@@ -261,7 +256,7 @@ void Pasteboard::clear(const String& type)
 }
 
 #if ENABLE(DRAG_SUPPORT)
-void Pasteboard::setDragImage(DragImage, const IntPoint&)
+void Pasteboard::setDragImage(DragImage&&, const IntPoint&)
 {
 }
 #endif
@@ -484,8 +479,13 @@ String Pasteboard::readStringInCustomData(const String& type)
 
 Pasteboard::FileContentState Pasteboard::fileContentState()
 {
-    if (m_selectionData)
-        return m_selectionData->filenames().isEmpty() ? FileContentState::NoFileOrImageData : FileContentState::MayContainFilePaths;
+    if (m_selectionData) {
+        if (!m_selectionData->filenames().isEmpty())
+            return FileContentState::MayContainFilePaths;
+        if (m_selectionData->hasImage())
+            return FileContentState::InMemoryImage;
+        return FileContentState::NoFileOrImageData;
+    }
 
     auto types = platformStrategies()->pasteboardStrategy()->types(m_name);
     if (types.contains("text/uri-list"_s)) {
@@ -497,7 +497,7 @@ Pasteboard::FileContentState Pasteboard::fileContentState()
     auto result = types.findIf([](const String& type) {
         return MIMETypeRegistry::isSupportedImageMIMEType(type);
     });
-    return result == notFound ? FileContentState::NoFileOrImageData : FileContentState::MayContainFilePaths;
+    return result == notFound ? FileContentState::NoFileOrImageData : FileContentState::InMemoryImage;
 }
 
 void Pasteboard::writeMarkup(const String&)
@@ -518,7 +518,13 @@ void Pasteboard::writeCustomData(const Vector<PasteboardCustomData>& data, Paste
         return;
     }
 
-    m_changeCount = platformStrategies()->pasteboardStrategy()->writeCustomData(data, m_name, context());
+    auto sanitizedData = data;
+    for (auto& customData : sanitizedData) {
+        if (URL { customData.readString("text/uri-list"_s) }.protocolIsFile())
+            customData.clear("text/uri-list"_s);
+    }
+
+    m_changeCount = platformStrategies()->pasteboardStrategy()->writeCustomData(sanitizedData, m_name, context());
 }
 
 void Pasteboard::write(const Color&)

@@ -47,8 +47,8 @@ public:
         TYPE_RESERVED = 255
     };
 
-    unsigned short NODELETE type() const;
-    unsigned short NODELETE redirectCount() const;
+    NODELETE unsigned short type() const;
+    NODELETE unsigned short redirectCount() const;
 
 private:
     explicit PerformanceNavigation(LocalDOMWindow*);

@@ -8,6 +8,7 @@
 #include "common/unsafe_buffers.h"
 
 #include <iostream>
+#include <string_view>
 #include <variant>
 
 #include "GLSLANG/ShaderLang.h"
@@ -31,7 +32,6 @@
 #include "compiler/translator/tree_ops/RewriteArrayOfArrayOfOpaqueUniforms.h"
 #include "compiler/translator/tree_ops/RewriteStructSamplers.h"
 #include "compiler/translator/tree_ops/SeparateDeclarations.h"
-#include "compiler/translator/tree_ops/SeparateStructFromUniformDeclarations.h"
 #include "compiler/translator/tree_ops/wgsl/EmulateMutableFunctionParams.h"
 #include "compiler/translator/tree_ops/wgsl/PullExpressionsIntoFunctions.h"
 #include "compiler/translator/tree_ops/wgsl/RewriteMixedTypeMathExprs.h"
@@ -39,8 +39,10 @@
 #include "compiler/translator/tree_util/BuiltIn_autogen.h"
 #include "compiler/translator/tree_util/DriverUniform.h"
 #include "compiler/translator/tree_util/FindMain.h"
+#include "compiler/translator/tree_util/FindSymbolNode.h"
 #include "compiler/translator/tree_util/IntermNode_util.h"
 #include "compiler/translator/tree_util/IntermTraverse.h"
+#include "compiler/translator/tree_util/ReplaceVariable.h"
 #include "compiler/translator/tree_util/RunAtTheEndOfShader.h"
 #include "compiler/translator/util.h"
 #include "compiler/translator/wgsl/OutputUniformBlocks.h"
@@ -88,6 +90,18 @@ struct OperatorInfo
 
     bool IsSymbolicOperator() const { return opName && !std::isalnum(opName[0]); }
 };
+
+// Returns the address space of a pointer to the value modified by an assignment, increment or
+// decrement node.
+WgslPointerAddressSpace GetAddressSpaceOfModifiedValue(TIntermNode *assignmentOrIncrement)
+{
+    if (TIntermUnary *unary = assignmentOrIncrement->getAsUnaryNode())
+    {
+        return GetWgslAddressSpaceForPointer(unary->getOperand());
+    }
+    ASSERT(assignmentOrIncrement->getAsBinaryNode());
+    return GetWgslAddressSpaceForPointer(assignmentOrIncrement->getAsBinaryNode()->getLeft());
+}
 
 // When emitting a list of statements, this determines whether a semicolon follows the statement.
 bool RequiresSemicolonTerminator(TIntermNode &node)
@@ -146,12 +160,12 @@ class OutputWGSLTraverser : public TIntermTraverser
 {
   public:
     OutputWGSLTraverser(TInfoSinkBase *sink,
-                        const ShBuiltInResources &resources,
                         RewritePipelineVarOutput *rewritePipelineVarOutput,
                         UniformBlockMetadata *uniformBlockMetadata,
                         WGSLGenerationMetadataForUniforms *arrayElementTypesInUniforms,
                         const TUnorderedSet<TSymbolUniqueId> *overloadedFunctions,
-                        WGSLProgramPrelude *prelude);
+                        WGSLProgramPrelude *prelude,
+                        GLenum shaderType);
     ~OutputWGSLTraverser() override;
 
   protected:
@@ -181,7 +195,6 @@ class OutputWGSLTraverser : public TIntermTraverser
         EmitTypeConfig typeConfig;
         bool isParameter                                     = false;
         std::optional<WgslPointerAddressSpace> emitAsPointer = std::nullopt;
-        bool disableStructSpecifier                          = false;
         bool isDeclaration                                   = false;
         bool isGlobalScope                                   = false;
     };
@@ -224,12 +237,12 @@ class OutputWGSLTraverser : public TIntermTraverser
     bool emulateDoWhileLoop(TIntermLoop *);
 
     TInfoSinkBase &mSink;
-    const ShBuiltInResources &mResources;
     const RewritePipelineVarOutput *mRewritePipelineVarOutput;
     const UniformBlockMetadata *mUniformBlockMetadata;
     WGSLGenerationMetadataForUniforms *mWGSLGenerationMetadataForUniforms;
     const TUnorderedSet<TSymbolUniqueId> *mOverloadedFunctions;
     WGSLProgramPrelude *mPrelude;
+    const GLenum mShaderType;
 
     int mIndentLevel        = -1;
     int mLastIndentationPos = -1;
@@ -239,20 +252,20 @@ class OutputWGSLTraverser : public TIntermTraverser
 
 OutputWGSLTraverser::OutputWGSLTraverser(
     TInfoSinkBase *sink,
-    const ShBuiltInResources &resources,
     RewritePipelineVarOutput *rewritePipelineVarOutput,
     UniformBlockMetadata *uniformBlockMetadata,
     WGSLGenerationMetadataForUniforms *wgslGenerationMetadataForUniforms,
     const TUnorderedSet<TSymbolUniqueId> *overloadedFunctions,
-    WGSLProgramPrelude *prelude)
+    WGSLProgramPrelude *prelude,
+    GLenum shaderType)
     : TIntermTraverser(true, false, false),
       mSink(*sink),
-      mResources(resources),
       mRewritePipelineVarOutput(rewritePipelineVarOutput),
       mUniformBlockMetadata(uniformBlockMetadata),
       mWGSLGenerationMetadataForUniforms(wgslGenerationMetadataForUniforms),
       mOverloadedFunctions(overloadedFunctions),
-      mPrelude(prelude)
+      mPrelude(prelude),
+      mShaderType(shaderType)
 {}
 
 OutputWGSLTraverser::~OutputWGSLTraverser() = default;
@@ -278,7 +291,7 @@ void OutputWGSLTraverser::groupedTraverse(TIntermNode &node)
 
 void OutputWGSLTraverser::emitNameOf(const VarDecl &decl)
 {
-    WriteNameOf(mSink, decl.symbolType, decl.symbolName, mResources.UserVariableNamePrefix);
+    WriteNameOf(mSink, decl.symbolType, decl.symbolName, kUserVariableNamePrefix);
 }
 
 void OutputWGSLTraverser::emitIndentation()
@@ -338,12 +351,12 @@ void OutputWGSLTraverser::visitSymbol(TIntermSymbol *symbolNode)
         if (mRewritePipelineVarOutput->IsInputVar(var.uniqueId()))
         {
             mSink << kBuiltinInputStructName << ".";
-            WriteNameOf(mSink, var, mResources.UserVariableNamePrefix);
+            WriteNameOf(mSink, var, kUserVariableNamePrefix);
         }
         else if (mRewritePipelineVarOutput->IsOutputVar(var.uniqueId()))
         {
             mSink << kBuiltinOutputStructName << ".";
-            WriteNameOf(mSink, var, mResources.UserVariableNamePrefix);
+            WriteNameOf(mSink, var, kUserVariableNamePrefix);
         }
         else
         {
@@ -359,7 +372,7 @@ void OutputWGSLTraverser::visitSymbol(TIntermSymbol *symbolNode)
             {
                 mSink << "(*";
             }
-            WriteNameOf(mSink, var, mResources.UserVariableNamePrefix);
+            WriteNameOf(mSink, var, kUserVariableNamePrefix);
             if (needsDereference)
             {
                 mSink << ")";
@@ -553,13 +566,16 @@ OperatorInfo OutputWGSLTraverser::useOperatorAndGetInfo(TIntermNode *current,
         case TOperator::EOpVectorTimesMatrixAssign:
         case TOperator::EOpMatrixTimesScalarAssign:
         case TOperator::EOpMatrixTimesMatrixAssign:
-            if (isStatement(current))
+            // WGSL defines / and /= for scalars and vectors only, so a matrix /= is a function.
+            if (isStatement(current) && !(op == TOperator::EOpDivAssign && argType0->isMatrix()))
             {
                 return {GetOperatorString(op)};
             }
             else
             {
-                return OperatorInfo{nullptr, mPrelude->assign(*argType0, *argType1, op)};
+                return OperatorInfo{nullptr,
+                                    mPrelude->assign(*argType0, *argType1, op,
+                                                     GetAddressSpaceOfModifiedValue(current))};
             }
 
         case TOperator::EOpAdd:
@@ -569,6 +585,11 @@ OperatorInfo OutputWGSLTraverser::useOperatorAndGetInfo(TIntermNode *current,
         case TOperator::EOpMul:
             return {"*"};
         case TOperator::EOpDiv:
+            ASSERT(argType0->isMatrix() == argType1->isMatrix());
+            if (argType0->isMatrix() && argType1->isMatrix())
+            {
+                return OperatorInfo{nullptr, mPrelude->matrixDivide(*argType0)};
+            }
             return {"/"};
         // TODO(anglebug.com/42267100): Works different from GLSL for negative numbers.
         // https://github.com/gpuweb/gpuweb/discussions/2204#:~:text=not%20WGSL%3B%20etc.-,Inconsistent%20mod/%25%20operator,-At%20first%20glance
@@ -615,6 +636,12 @@ OperatorInfo OutputWGSLTraverser::useOperatorAndGetInfo(TIntermNode *current,
         case TOperator::EOpLogicalAnd:
             return {"&&"};
         case TOperator::EOpNegative:
+            if (argType0->isMatrix())
+            {
+                // WGSL defines unary - for scalars and vectors only, so scale by -1.
+                return OperatorInfo{
+                    "", WGSLWrapperFunction{ImmutableString("(-1.0f * "), ImmutableString(")")}};
+            }
             return {"-"};
         case TOperator::EOpPositive:
             return {""};
@@ -638,7 +665,8 @@ OperatorInfo OutputWGSLTraverser::useOperatorAndGetInfo(TIntermNode *current,
             }
             else
             {
-                return OperatorInfo{"", mPrelude->postIncrement(*argType0)};
+                return OperatorInfo{
+                    "", mPrelude->postIncrement(*argType0, GetAddressSpaceOfModifiedValue(current))};
             }
         case TOperator::EOpPostDecrement:
             if (isStatement(current) && argType0->isScalarInt())
@@ -647,7 +675,8 @@ OperatorInfo OutputWGSLTraverser::useOperatorAndGetInfo(TIntermNode *current,
             }
             else
             {
-                return OperatorInfo{"", mPrelude->postDecrement(*argType0)};
+                return OperatorInfo{
+                    "", mPrelude->postDecrement(*argType0, GetAddressSpaceOfModifiedValue(current))};
             }
         // NOTE: ++ and -- can only be postfix unary operators in WGSL. If the current expression is
         // a statement and is a scalar integer, just use the postfix operator, otherwise use a
@@ -659,7 +688,8 @@ OperatorInfo OutputWGSLTraverser::useOperatorAndGetInfo(TIntermNode *current,
             }
             else
             {
-                return OperatorInfo{"", mPrelude->preIncrement(*argType0)};
+                return OperatorInfo{
+                    "", mPrelude->preIncrement(*argType0, GetAddressSpaceOfModifiedValue(current))};
             }
         case TOperator::EOpPreDecrement:
             if (isStatement(current) && argType0->isScalarInt())
@@ -668,7 +698,8 @@ OperatorInfo OutputWGSLTraverser::useOperatorAndGetInfo(TIntermNode *current,
             }
             else
             {
-                return OperatorInfo{"", mPrelude->preDecrement(*argType0)};
+                return OperatorInfo{
+                    "", mPrelude->preDecrement(*argType0, GetAddressSpaceOfModifiedValue(current))};
             }
         case TOperator::EOpVectorTimesScalar:
             return {"*"};
@@ -685,8 +716,8 @@ OperatorInfo OutputWGSLTraverser::useOperatorAndGetInfo(TIntermNode *current,
         case TOperator::EOpNotEqualComponentWise:
             return {"!="};
 
-        // TODO(anglebug.com/42267100): structs, matrices, and arrays are not comparable with WGSL's
-        // == or !=. Comparing vectors results in a component-wise comparison returning a boolean
+        // TODO(anglebug.com/42267100): arrays and structs containing arrays are not compared yet.
+        // Comparing vectors results in a component-wise comparison returning a boolean
         // vector, which is different from GLSL (which use equal(vec, vec) for component-wise
         // comparison)
         case TOperator::EOpEqual:
@@ -700,8 +731,12 @@ OperatorInfo OutputWGSLTraverser::useOperatorAndGetInfo(TIntermNode *current,
                 (argType0->isMatrix() && argType1->isMatrix()))
 
             {
-                UNIMPLEMENTED();
-                return {"TODO_operator"};
+                if (argType0->isArray() || argType0->isStructureContainingArrays())
+                {
+                    UNIMPLEMENTED();
+                    return {"TODO_operator"};
+                }
+                return OperatorInfo{nullptr, mPrelude->equal(*argType0)};
             }
 
             return {"=="};
@@ -716,8 +751,12 @@ OperatorInfo OutputWGSLTraverser::useOperatorAndGetInfo(TIntermNode *current,
                 (argType0->isArray() && argType1->isArray()) ||
                 (argType0->isMatrix() && argType1->isMatrix()))
             {
-                UNIMPLEMENTED();
-                return {"TODO_operator"};
+                if (argType0->isArray() || argType0->isStructureContainingArrays())
+                {
+                    UNIMPLEMENTED();
+                    return {"TODO_operator"};
+                }
+                return OperatorInfo{nullptr, mPrelude->notEqual(*argType0)};
             }
 
             return {"!="};
@@ -1267,7 +1306,7 @@ void OutputWGSLTraverser::emitStructIndexNoUnwrapping(TIntermBinary *binaryNode)
 
     groupedTraverse(leftNode);
     mSink << ".";
-    WriteNameOf(mSink, getDirectField(leftNode, rightNode), mResources.UserVariableNamePrefix);
+    WriteNameOf(mSink, getDirectField(leftNode, rightNode), kUserVariableNamePrefix);
 }
 
 bool OutputWGSLTraverser::visitBinary(Visit, TIntermBinary *binaryNode)
@@ -1544,7 +1583,7 @@ void OutputWGSLTraverser::emitFunctionName(const TFunction &func)
     {
         mSink << "ANGLEfunc" << func.uniqueId().get();
     }
-    WriteNameOf(mSink, func, mResources.UserVariableNamePrefix);
+    WriteNameOf(mSink, func, kUserVariableNamePrefix);
 }
 
 void OutputWGSLTraverser::emitFunctionSignature(const TFunction &func)
@@ -1579,7 +1618,10 @@ void OutputWGSLTraverser::emitFunctionParameter(const TFunction &func, const TVa
     // they are mutated.
     EmitVariableDeclarationConfig evdConfig;
     evdConfig.isParameter = true;
-    emitVariableDeclaration({param.symbolType(), param.name(), param.getType()}, evdConfig);
+    // WGSL requires a name, so use the one name() generates for a nameless parameter.
+    const SymbolType symbolType =
+        param.symbolType() == SymbolType::Empty ? SymbolType::AngleInternal : param.symbolType();
+    emitVariableDeclaration({symbolType, param.name(), param.getType()}, evdConfig);
 }
 
 void OutputWGSLTraverser::visitFunctionPrototype(TIntermFunctionPrototype *funcProtoNode)
@@ -1636,10 +1678,10 @@ void OutputWGSLTraverser::emitTextureBuiltin(const TOperator op, const TIntermSe
     ImmutableString wgslTextureVarName("");
     ImmutableString wgslSamplerVarName("");
 
-    constexpr char k2DCoordsSwizzle[] = ".xy";
-    constexpr char k3DCoordsSwizzle[] = ".xyz";
+    constexpr std::string_view k2DCoordsSwizzle = ".xy";
+    constexpr std::string_view k3DCoordsSwizzle = ".xyz";
 
-    constexpr char kPossibleElems[] = "xyzw";
+    constexpr std::string_view kPossibleElems = "xyzw";
 
     // MonomorphizeUnsupportedFunctions() and RewriteStructSamplers() ensure that this is a
     // reference to the global sampler.
@@ -1655,7 +1697,8 @@ void OutputWGSLTraverser::emitTextureBuiltin(const TOperator op, const TIntermSe
     TBasicType samplerType = samplerNode->getType().getBasicType();
     ASSERT(IsSampler(samplerType));
 
-    bool isProj = false;
+    bool isProj       = false;
+    bool useLevelZero = false;
 
     auto setWgslTextureVarName = [&]() {
         wgslTextureVarName =
@@ -1668,8 +1711,9 @@ void OutputWGSLTraverser::emitTextureBuiltin(const TOperator op, const TIntermSe
     };
 
     auto setTextureSampleFunctionNameFromBias = [&]() {
-        // TODO(anglebug.com/389145696): these are incorrect translations in vertex shaders, where
-        // they should probably use textureLoad() (and textureDimensions()).
+        // Vertex shaders can't compute an implicit LOD, so use an explicit LOD of 0.
+        const bool isFragmentShader = mShaderType == GL_FRAGMENT_SHADER;
+        ASSERT(isFragmentShader || biasIndex == 0);
         if (IsShadowSampler(samplerType))
         {
             if (biasIndex != 0)
@@ -1681,12 +1725,18 @@ void OutputWGSLTraverser::emitTextureBuiltin(const TOperator op, const TIntermSe
             }
             else
             {
-                wgslFunctionName = ImmutableString("textureSampleCompare");
+                wgslFunctionName = ImmutableString(isFragmentShader ? "textureSampleCompare"
+                                                                    : "textureSampleCompareLevel");
             }
         }
         else
         {
-            if (biasIndex == 0)
+            if (!isFragmentShader)
+            {
+                wgslFunctionName = ImmutableString("textureSampleLevel");
+                useLevelZero     = true;
+            }
+            else if (biasIndex == 0)
             {
                 wgslFunctionName = ImmutableString("textureSample");
             }
@@ -1868,8 +1918,8 @@ void OutputWGSLTraverser::emitTextureBuiltin(const TOperator op, const TIntermSe
             ASSERT(pIndex == 1);
             const uint8_t vecSize = args[pIndex]->getAsTyped()->getNominalSize();
             ASSERT(vecSize == 3 || vecSize == 4);
-            projectionDivisionSwizzle = BuildConcatenatedImmutableString(
-                '.', ANGLE_UNSAFE_TODO(kPossibleElems[vecSize - 1]));
+            projectionDivisionSwizzle =
+                BuildConcatenatedImmutableString('.', kPossibleElems[vecSize - 1]);
         }
 
         // If sampling from an array, set the swizzle that extracts the array layer number from the
@@ -1894,18 +1944,17 @@ void OutputWGSLTraverser::emitTextureBuiltin(const TOperator op, const TIntermSe
                 elemIndex = 3;
             }
 
-            depthRefSwizzle =
-                BuildConcatenatedImmutableString('.', ANGLE_UNSAFE_TODO(kPossibleElems[elemIndex]));
+            depthRefSwizzle = BuildConcatenatedImmutableString('.', kPossibleElems[elemIndex]);
         }
 
         // Finally, set the swizzle for extracting coordinates from the p vector.
         if (IsSampler2D(samplerType) || IsSampler2DArray(samplerType))
         {
-            coordsSwizzle = ImmutableString(k2DCoordsSwizzle);
+            coordsSwizzle = ImmutableString(k2DCoordsSwizzle.data(), k2DCoordsSwizzle.size());
         }
         else if (IsSampler3D(samplerType) || IsSamplerCube(samplerType))
         {
-            coordsSwizzle = ImmutableString(k3DCoordsSwizzle);
+            coordsSwizzle = ImmutableString(k3DCoordsSwizzle.data(), k3DCoordsSwizzle.size());
         }
     }
 
@@ -1988,6 +2037,10 @@ void OutputWGSLTraverser::emitTextureBuiltin(const TOperator op, const TIntermSe
     {
         mSink << ", ";
         args[lodIndex]->traverse(this);
+    }
+    else if (useLevelZero)
+    {
+        mSink << ", 0.0f";
     }
 
     if (dpdxIndex != 0)
@@ -2272,7 +2325,6 @@ void OutputWGSLTraverser::emitStructDeclaration(const TType &type)
         EmitVariableDeclarationConfig evdConfig;
         evdConfig.typeConfig.addressSpace =
             isInUniformAddressSpace ? WgslAddressSpace::Uniform : WgslAddressSpace::NonUniform;
-        evdConfig.disableStructSpecifier = true;
         emitVariableDeclaration({field->symbolType(), field->name(), *fieldType}, evdConfig);
         mSink << ",\n";
     }
@@ -2293,8 +2345,7 @@ void OutputWGSLTraverser::emitVariableDeclaration(const VarDecl &decl,
         return;
     }
 
-    if (basicType == TBasicType::EbtStruct && decl.type.isStructSpecifier() &&
-        !evdConfig.disableStructSpecifier)
+    if (basicType == TBasicType::EbtStruct && decl.type.isStructSpecifier())
     {
         // TODO(anglebug.com/42267100): in WGSL structs probably can't be declared in
         // function parameters or in uniform declarations or in variable declarations, or
@@ -2366,7 +2417,7 @@ void OutputWGSLTraverser::emitVariableDeclaration(const VarDecl &decl,
               << ", ";
     }
 
-    WriteWgslType(mSink, mResources, decl.type, evdConfig.typeConfig);
+    WriteWgslType(mSink, decl.type, evdConfig.typeConfig);
 
     if (isOutParam || evdConfig.emitAsPointer)
     {
@@ -2419,8 +2470,8 @@ bool OutputWGSLTraverser::visitDeclaration(Visit, TIntermDeclaration *declNode)
             {
                 mIsActuallyOfPointerType.insert(leftSymbolNode->uniqueId());
 
-                evdConfig.emitAsPointer = GetWgslAddressSpaceForPointer(
-                    FindRootVariable(valueNode->getAsAggregate()->getChildNode(0))->getType());
+                evdConfig.emitAsPointer =
+                    GetWgslAddressSpaceForPointer(valueNode->getAsAggregate()->getChildNode(0));
             }
         }
 
@@ -2620,12 +2671,12 @@ void OutputWGSLTraverser::visitPreprocessorDirective(TIntermPreprocessorDirectiv
 
 void OutputWGSLTraverser::emitBareTypeName(const TType &type)
 {
-    WriteWgslBareTypeName(mSink, mResources, type, {});
+    WriteWgslBareTypeName(mSink, type, {});
 }
 
 void OutputWGSLTraverser::emitType(const TType &type)
 {
-    WriteWgslType(mSink, mResources, type, {});
+    WriteWgslType(mSink, type, {});
 }
 
 // Unlike Vulkan having auto viewport flipping extension, in WGPU we have to flip gl_Position.y
@@ -2696,6 +2747,54 @@ bool AppendVertexShaderDepthCorrectionToMain(TCompiler *compiler,
     return RunAtTheEndOfShader(compiler, root, ifCall, &compiler->getSymbolTable());
 }
 
+// WebGPU's @builtin(position) is in framebuffer coordinates, with the origin at the upper left
+// corner, and the backend renders the default framebuffer upside down relative to GL so that its
+// origin is at the lower left corner. This operation flips gl_FragCoord.y for flipped framebuffers.
+// It replaces gl_FragCoord with a variable that is set at the start of main():
+//
+//     ANGLE_flippedFragCoord = vec4((gl_FragCoord.xy - pivot) * flipXY + pivot, gl_FragCoord.zw)
+//
+// where pivot is half the render area and flipXY is the driver uniforms' fragment flip.
+[[nodiscard]] bool InsertFragCoordCorrection(TCompiler *compiler,
+                                             TIntermBlock *root,
+                                             const DriverUniform *driverUniforms)
+{
+    TSymbolTable *symbolTable  = &compiler->getSymbolTable();
+    const TVariable *fragCoord = static_cast<const TVariable *>(
+        symbolTable->findBuiltIn(ImmutableString("gl_FragCoord"), compiler->getShaderVersion()));
+
+    TVariable *flippedFragCoord =
+        new TVariable(symbolTable, ImmutableString("ANGLE_flippedFragCoord"),
+                      StaticType::GetBasic<EbtFloat, EbpHigh, 4>(), SymbolType::AngleInternal);
+    DeclareGlobalVariable(root, flippedFragCoord);
+    if (!ReplaceVariable(compiler, root, fragCoord, flippedFragCoord))
+    {
+        return false;
+    }
+
+    TIntermTyped *flipXY = driverUniforms->getFlipXY(symbolTable, DriverUniformFlip::Fragment);
+    TIntermTyped *pivot  = driverUniforms->getHalfRenderArea();
+
+    TIntermSwizzle *fragCoordXY = new TIntermSwizzle(new TIntermSymbol(fragCoord), {0, 1});
+    TIntermSwizzle *fragCoordZW = new TIntermSwizzle(new TIntermSymbol(fragCoord), {2, 3});
+
+    // Create the expression "(gl_FragCoord.xy - pivot) * flipXY + pivot"
+    TIntermBinary *removePivot = new TIntermBinary(EOpSub, fragCoordXY, pivot);
+    TIntermBinary *flippedXY   = new TIntermBinary(EOpMul, removePivot, flipXY);
+    TIntermBinary *plusPivot   = new TIntermBinary(EOpAdd, flippedXY, pivot->deepCopy());
+
+    TIntermSequence args = {plusPivot, fragCoordZW};
+    TIntermTyped *flippedValue =
+        TIntermAggregate::CreateConstructor(*StaticType::GetBasic<EbtFloat, EbpHigh, 4>(), &args);
+    TIntermBinary *assignment =
+        new TIntermBinary(EOpAssign, new TIntermSymbol(flippedFragCoord), flippedValue);
+
+    TIntermSequence *mainSequence = FindMain(root)->getBody()->getSequence();
+    mainSequence->insert(mainSequence->begin(), assignment);
+
+    return compiler->validateAST(root);
+}
+
 }  // namespace
 
 TranslatorWGSL::TranslatorWGSL(sh::GLenum type, ShShaderSpec spec, ShShaderOutput output)
@@ -2737,9 +2836,16 @@ bool TranslatorWGSL::preTranslateTreeModifications(TIntermBlock *root,
 
     // TODO(anglebug.com/42267100): just use the struct mode to avoid a rewrite of the interface
     // block by ReduceInterfaceBlocks into a struct.
-    DriverUniform driverUniforms(DriverUniformMode::InterfaceBlock);
+    DriverUniform driverUniforms(DriverUniformMode::InterfaceBlock, SH_WGSL_OUTPUT);
     ASSERT(getShaderType() != GL_COMPUTE_SHADER);
-    driverUniforms.addGraphicsDriverUniformsToShader(root, &getSymbolTable());
+    if (compileOptions.useIR)
+    {
+        driverUniforms.findDeclarationAddedByIR(root);
+    }
+    else
+    {
+        driverUniforms.addGraphicsDriverUniformsToShader(root, &getSymbolTable());
+    }
 
     if (getShaderType() == GL_VERTEX_SHADER)
     {
@@ -2753,6 +2859,15 @@ bool TranslatorWGSL::preTranslateTreeModifications(TIntermBlock *root,
         }
 
         if (!AppendVertexShaderDepthCorrectionToMain(this, root, &driverUniforms))
+        {
+            return false;
+        }
+    }
+
+    if (getShaderType() == GL_FRAGMENT_SHADER &&
+        FindSymbolNode(root, BuiltInVariable::gl_FragCoord()->name()) != nullptr)
+    {
+        if (!InsertFragCoordCorrection(this, root, &driverUniforms))
         {
             return false;
         }
@@ -2778,6 +2893,15 @@ bool TranslatorWGSL::preTranslateTreeModifications(TIntermBlock *root,
         if (!MonomorphizeUnsupportedFunctions(this, root, &getSymbolTable(), args))
         {
             return false;
+        }
+
+        if (aggregateTypesUsedForUniforms > 0)
+        {
+            // Requires MonomorphizeUnsupportedFunctions() to have been run already.
+            if (!RewriteStructSamplers(this, root, &getSymbolTable()))
+            {
+                return false;
+            }
         }
     }
     else
@@ -2810,22 +2934,6 @@ bool TranslatorWGSL::preTranslateTreeModifications(TIntermBlock *root,
 
         // Replace root's sequence with |replacement|.
         root->replaceAllChildren(std::move(replacement));
-    }
-
-    if (aggregateTypesUsedForUniforms > 0)
-    {
-        if (!SeparateStructFromUniformDeclarations(this, root, &getSymbolTable()))
-        {
-            return false;
-        }
-
-        int removedUniformsCount;
-
-        // Requires MonomorphizeUnsupportedFunctions() to have been run already.
-        if (!RewriteStructSamplers(this, root, &getSymbolTable(), &removedUniformsCount))
-        {
-            return false;
-        }
     }
 
     // Replace array of array of opaque uniforms with a flattened array.  This is run after
@@ -2868,6 +2976,7 @@ bool TranslatorWGSL::translate(TIntermBlock *root,
                                const ShCompileOptions &compileOptions,
                                PerformanceDiagnostics *perfDiagnostics)
 {
+    ASSERT(!compileOptions.useIR);
     // TODO(https://issues.angleproject.org/issues/42264589#comment3): remove this, as it is
     // deprecated.
     mValidateASTOptions.validateNoRawFunctionCalls = false;
@@ -2935,14 +3044,14 @@ bool TranslatorWGSL::translate(TIntermBlock *root,
 
     // Generate the body of the WGSL including the GLSL main() function.
     TInfoSinkBase traverserOutput;
-    OutputWGSLTraverser traverser(&traverserOutput, getResources(), &rewritePipelineVarOutput,
+    OutputWGSLTraverser traverser(&traverserOutput, &rewritePipelineVarOutput,
                                   &uniformBlockMetadata, &wgslGenerationMetadataForUniforms,
-                                  &overloadedFunctions, &prelude);
+                                  &overloadedFunctions, &prelude, getShaderType());
     root->traverse(&traverser);
 
     // The makeup of the prelude is determined by the traverser, and then must be outputted near the
     // top of the program.
-    prelude.outputPrelude(sink, getResources());
+    prelude.outputPrelude(sink);
 
     // Start writing the output structs that will be referred to by the `traverser`'s output.'
     if (!rewritePipelineVarOutput.OutputStructs(sink))
@@ -2958,15 +3067,14 @@ bool TranslatorWGSL::translate(TIntermBlock *root,
     }
 
     sink << "\n";
-    OutputUniformWrapperStructsAndConversions(sink, getResources(),
-                                              wgslGenerationMetadataForUniforms);
+    OutputUniformWrapperStructsAndConversions(sink, wgslGenerationMetadataForUniforms);
 
     // The traverser output needs to be in the code after uniform wrapper structs are emitted above,
     // since the traverser code references the wrapper struct types.
     sink << traverserOutput.str();
 
     // Write the actual WGSL main function, wgslMain(), which calls the GLSL main function.
-    if (!rewritePipelineVarOutput.OutputMainFunction(sink, getUserVariableNamePrefix()))
+    if (!rewritePipelineVarOutput.OutputMainFunction(sink))
     {
         ANGLE_LOG(ERR) << "Failed to output WGSL main function";
         return false;

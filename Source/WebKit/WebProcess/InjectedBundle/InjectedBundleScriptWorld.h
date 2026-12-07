@@ -49,23 +49,23 @@ public:
     static Ref<InjectedBundleScriptWorld> create(ContentWorldIdentifier, const String& name, Type = Type::Internal);
     static Ref<InjectedBundleScriptWorld> getOrCreate(WebCore::DOMWrapperWorld&);
     static RefPtr<InjectedBundleScriptWorld> get(const WebCore::DOMWrapperWorld&);
-    static InjectedBundleScriptWorld* NODELETE find(const String&);
+    NODELETE static InjectedBundleScriptWorld* find(const String&);
     static InjectedBundleScriptWorld& normalWorldSingleton();
 
     virtual ~InjectedBundleScriptWorld();
 
-    const WebCore::DOMWrapperWorld& NODELETE coreWorld() const;
-    WebCore::DOMWrapperWorld& NODELETE coreWorld();
+    NODELETE const WebCore::DOMWrapperWorld& coreWorld() const LIFETIME_BOUND;
+    NODELETE WebCore::DOMWrapperWorld& coreWorld() LIFETIME_BOUND;
 
     void clearWrappers();
-    void NODELETE setAllowAutofill();
-    void NODELETE setAllowElementUserInfo();
-    void NODELETE makeAllShadowRootsOpen();
-    void NODELETE exposeClosedShadowRootsForExtensions();
-    void NODELETE disableOverrideBuiltinsBehavior();
-    void NODELETE setAllowJSHandleCreation();
-    void NODELETE setAllowNodeSnapshotCreation();
-    void NODELETE setAllowPostingLegacySynchronousMessages();
+    NODELETE void setAllowAutofill();
+    NODELETE void setAllowElementUserInfo();
+    NODELETE void makeAllShadowRootsOpen();
+    NODELETE void exposeClosedShadowRootsForExtensions();
+    NODELETE void disableOverrideBuiltinsBehavior();
+    NODELETE void setAllowJSHandleCreation();
+    NODELETE void setAllowNodeSnapshotCreation();
+    NODELETE void setAllowPostingLegacySynchronousMessages();
 
     ContentWorldIdentifier identifier() const { return m_identifier; }
     const String& name() const LIFETIME_BOUND { return m_name; }

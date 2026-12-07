@@ -51,7 +51,7 @@ public:
     USING_CAN_MAKE_WEAKPTR(HTMLElement);
 
     void scheduleErrorEvent();
-    void NODELETE cancelPendingErrorEvent();
+    NODELETE void cancelPendingErrorEvent();
 
     const MQ::MediaQueryList& parsedMediaAttribute(Document&) const;
 
@@ -60,11 +60,11 @@ private:
     
     NeedsPostConnectionSteps insertionSteps(InsertionType, ContainerNode&) final;
     void removingSteps(RemovalType, ContainerNode&) final;
-    void movingSteps(IsSubtreeRoot, ContainerNode&) final;
+    void movingSteps(MovingType, ContainerNode&) final;
     void didMoveToNewDocument(Document& oldDocument, Document& newDocument) final;
 
-    bool NODELETE isURLAttribute(const Attribute&) const final;
-    bool NODELETE attributeContainsURL(const Attribute&) const final;
+    NODELETE bool isURLAttribute(const Attribute&) const final;
+    NODELETE bool attributeContainsURL(const Attribute&) const final;
     Attribute replaceURLsInAttributeValue(const Attribute&, const CSS::SerializationContext&) const override;
     void addCandidateSubresourceURLs(OrderedHashSet<URL>&) const override;
 

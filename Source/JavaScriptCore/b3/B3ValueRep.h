@@ -146,7 +146,7 @@ public:
         switch (location.kind()) {
         case Wasm::ValueLocation::Kind::GPRRegister:
             m_kind = Register;
-            u.reg = location.jsr().payloadGPR();
+            u.reg = location.gpr();
             break;
         case Wasm::ValueLocation::Kind::FPRRegister:
             m_kind = Register;
@@ -288,9 +288,9 @@ public:
     }
 
 
-    void NODELETE addUsedRegistersTo(bool isSIMDContext, RegisterSet&) const;
+    NODELETE void addUsedRegistersTo(bool isSIMDContext, RegisterSet&) const;
     
-    RegisterSet NODELETE usedRegisters(bool isSIMDContext) const;
+    NODELETE RegisterSet usedRegisters(bool isSIMDContext) const;
 
     // Get the used registers for a vector of ValueReps.
     template<typename VectorType>

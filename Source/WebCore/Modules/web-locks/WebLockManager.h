@@ -73,7 +73,7 @@ private:
 
     // ActiveDOMObject.
     void stop() final;
-    bool NODELETE virtualHasPendingActivity() const final;
+    NODELETE bool virtualHasPendingActivity() const final;
     void suspend(ReasonForSuspension) final;
 
     class MainThreadBridge;

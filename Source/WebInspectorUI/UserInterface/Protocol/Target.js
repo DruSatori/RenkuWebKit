@@ -25,7 +25,7 @@
 
 WI.Target = class Target extends WI.Object
 {
-    constructor(parentTarget, identifier, name, type, connection, {isPaused, isProvisional} = {})
+    constructor(parentTarget, identifier, name, type, connection, {isPaused, isProvisional, processIdentifier} = {})
     {
         console.assert(parentTarget === null || parentTarget instanceof WI.Target);
         console.assert(!isPaused || parentTarget.hasCommand("Target.setPauseOnStart"));
@@ -38,6 +38,7 @@ WI.Target = class Target extends WI.Object
         this._connection = connection;
         this._isPaused = !!isPaused;
         this._isProvisional = !!isProvisional;
+        this._processIdentifier = processIdentifier || null;
         this._executionContext = null;
         this._mainResource = null;
         this._resourceCollection = new WI.ResourceCollection;
@@ -56,9 +57,8 @@ WI.Target = class Target extends WI.Object
         this._connection.target = this;
 
         // Agents we always expect in every target.
-        if (this.type !== WI.TargetType.Frame) {
-            // FIXME: <https://webkit.org/b/298910> Add Runtime support for FrameTarget.
-            // FIXME: <https://webkit.org/b/298909> Add Debugger support for FrameTarget.
+        // COMPATIBILITY (macOS 26.4, iOS 26.4): Frame targets existed, but no domain supported them yet.
+        if (this.type !== WI.TargetType.Frame || !isEmptyObject(this._agents)) {
             console.assert(this.hasDomain("Target") || this.hasDomain("Runtime"));
             console.assert(this.hasDomain("Target") || this.hasDomain("Debugger"));
         }
@@ -205,7 +205,13 @@ WI.Target = class Target extends WI.Object
     set identifier(identifier) { this._identifier = identifier; }
 
     get name() { return this._name; }
-    set name(name) { this._name = name; }
+    set name(name)
+    {
+        if (this._name === name)
+            return;
+        this._name = name;
+        this.dispatchEventToListeners(WI.Target.Event.NameChanged);
+    }
 
     get type() { return this._type; }
     get connection() { return this._connection; }
@@ -217,6 +223,7 @@ WI.Target = class Target extends WI.Object
     get isProvisional() { return this._isProvisional; }
     get isPaused() { return this._isPaused; }
     get isDestroyed() { return this._isDestroyed; }
+    get processIdentifier() { return this._processIdentifier; }
 
     get displayName() { return this._name; }
 
@@ -264,6 +271,11 @@ WI.Target = class Target extends WI.Object
     destroy()
     {
         this._isDestroyed = true;
+        this._connection.close();
+
+        this._mainResource?.releaseDisplayName();
+        for (let resource of this._resourceCollection)
+            resource.releaseDisplayName();
     }
 
     hasDomain(domainName)
@@ -297,6 +309,7 @@ WI.Target = class Target extends WI.Object
 
 WI.Target.Event = {
     MainResourceAdded: "target-main-resource-added",
+    NameChanged: "target-name-changed",
     ResourceAdded: "target-resource-added",
     ScriptAdded: "target-script-added",
 };

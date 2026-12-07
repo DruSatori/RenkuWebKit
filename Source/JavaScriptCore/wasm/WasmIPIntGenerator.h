@@ -30,7 +30,6 @@
 #if ENABLE(WEBASSEMBLY)
 
 #include <JavaScriptCore/WasmCallingConvention.h>
-#include <wtf/Expected.h>
 #include <wtf/text/WTFString.h>
 
 namespace JSC { namespace Wasm {
@@ -39,7 +38,7 @@ class FunctionIPIntMetadataGenerator;
 struct ModuleInformation;
 struct FunctionDebugInfo;
 
-Expected<std::unique_ptr<FunctionIPIntMetadataGenerator>, String> parseAndCompileMetadata(std::span<const uint8_t>, const RTT&, ModuleInformation&, FunctionCodeIndex functionIndex);
+std::expected<std::unique_ptr<FunctionIPIntMetadataGenerator>, String> parseAndCompileMetadata(std::span<const uint8_t>, const RTT&, ModuleInformation&, FunctionCodeIndex functionIndex);
 JS_EXPORT_PRIVATE void parseForDebugInfo(std::span<const uint8_t>, const RTT&, ModuleInformation&, FunctionCodeIndex, FunctionDebugInfo&);
 
 } // namespace JSC::Wasm
@@ -79,6 +78,12 @@ static_assert(sizeof(IPIntLocal) == LOCAL_SIZE);
 
 struct InstructionLengthMetadata {
     uint8_t length; // 1B for length of current instruction
+};
+// IPInt consumes this with one loadbAndAdvance, which hard-codes both the offset and the size.
+static_assert(sizeof(InstructionLengthMetadata) == 1);
+
+struct LoopMetadata {
+    int32_t tierUpIncrement; // 4B added to the tier-up counter each time the loop header executes, filled in at the loop's end
 };
 
 struct BlockMetadata {
@@ -343,6 +348,10 @@ struct StructNewDefaultMetadata {
 
 struct StructGetSetMetadata {
     uint32_t fieldIndex;
+    // Byte offset of the field from the start of the JSWebAssemblyStruct, and the width (4 or 8) of a
+    // field the interpreter accesses inline. A width of 0 takes the C++ slow path.
+    uint32_t fieldOffset;
+    uint8_t inlineAccessSize;
     uint8_t length;
 };
 
@@ -371,6 +380,8 @@ struct ArrayNewElemMetadata {
 
 struct ArrayGetSetMetadata {
     uint32_t type;
+    // Element width (4 or 8) of an array the interpreter accesses inline. A width of 0 takes the C++ slow path.
+    uint8_t inlineAccessSize;
     uint8_t length;
 };
 
@@ -387,6 +398,7 @@ struct ArrayInitElemMetadata {
 struct RefTestCastMetadata {
     int32_t toHeapType;
     uint8_t length;
+    uint8_t allowNull;
 };
 
 #pragma pack()

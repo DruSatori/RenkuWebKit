@@ -31,15 +31,14 @@
 #include "StyleCustomIdent.h"
 #include "StyleValueTypes+CSSValueConversion.h"
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 // MARK: - Conversion
 
 auto CSSValueConversion<SingleAnimationName>::operator()(BuilderState& state, const CSSValue& value) -> SingleAnimationName
 {
     if (RefPtr keywordValue = dynamicDowncast<CSSKeywordValue>(value)) {
-        if (keywordValue->valueID() == CSSValueNone)
+        if (keywordValue->valueID() == CSSValueID::None)
             return SingleAnimationName { CSS::Keyword::None { } };
 
         state.setCurrentPropertyInvalidAtComputedValueTime();
@@ -49,5 +48,4 @@ auto CSSValueConversion<SingleAnimationName>::operator()(BuilderState& state, co
     return toStyleFromCSSValue<ScopedName>(state, value);
 }
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

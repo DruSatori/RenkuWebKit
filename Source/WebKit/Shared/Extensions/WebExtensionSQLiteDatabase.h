@@ -87,8 +87,8 @@ public:
     int close();
 
     sqlite3* sqlite3Handle() const LIFETIME_BOUND { return m_db; };
-    void NODELETE assertQueue();
-    WorkQueue& queue() const { return m_queue; };
+    NODELETE void assertQueue();
+    WorkQueue& queue() const LIFETIME_BOUND { return m_queue; };
 
 private:
     WebExtensionSQLiteDatabase(const URL&, Ref<WorkQueue>&&);
@@ -99,7 +99,7 @@ private:
     sqlite3* m_db { nullptr };
     URL m_url;
 
-    CString m_lastErrorMessage;
+    UTF8CString m_lastErrorMessage;
 
     const Ref<WorkQueue> m_queue;
 };

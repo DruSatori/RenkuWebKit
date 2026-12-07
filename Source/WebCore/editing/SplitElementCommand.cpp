@@ -31,6 +31,7 @@
 #include "ElementInlines.h"
 #include "HTMLNames.h"
 #include <wtf/Assertions.h>
+#include <wtf/Borrow.h>
 
 namespace WebCore {
 
@@ -62,13 +63,13 @@ void SplitElementCommand::executeApply()
     // Delete id attribute from the second element because the same id cannot be used for more than one element
     element2->removeAttribute(HTMLNames::idAttr);
 
-    for (auto& child : children)
+    for (auto& child : borrow(children))
         element1->appendChild(child);
 }
     
 void SplitElementCommand::doApply()
 {
-    m_element1 = m_element2->cloneElementWithoutChildren(document(), nullptr);
+    lazyInitialize(m_element1, m_element2->cloneElementWithoutChildren(document(), nullptr));
     
     executeApply();
 }
@@ -86,7 +87,7 @@ void SplitElementCommand::doUnapply()
 
     RefPtr<Node> refChild = element2->firstChild();
 
-    for (auto& child : children)
+    for (auto& child : borrow(children))
         element2->insertBefore(child, refChild.copyRef());
 
     // Recover the id attribute of the original element.
@@ -108,7 +109,7 @@ void SplitElementCommand::doReapply()
 #ifndef NDEBUG
 void SplitElementCommand::getNodesInCommand(NodeSet& nodes)
 {
-    addNodeAndDescendants(protect(m_element1).get(), nodes);
+    addNodeAndDescendants(m_element1.get(), nodes);
     addNodeAndDescendants(m_element2.ptr(), nodes);
     addNodeAndDescendants(protect(m_atChild).ptr(), nodes);
 }

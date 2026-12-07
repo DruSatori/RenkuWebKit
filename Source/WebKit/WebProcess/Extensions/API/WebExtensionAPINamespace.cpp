@@ -98,13 +98,10 @@ bool WebExtensionAPINamespace::isPropertyAllowed(const ASCIILiteral& name, WebPa
         return false;
 #endif
 
-    if (name == "notifications"_s) {
-        // FIXME: <rdar://problem/57202210> Add support for browser.notifications.
-        // Notifications are currently only available in test mode as an empty stub.
-        if (!extensionContext->inTestingMode())
-            return false;
-        goto finish;
-    }
+#if ENABLE(WK_WEB_EXTENSIONS_NOTIFICATIONS)
+    if (name == "notifications"_s)
+        return (extensionContext->inTestingMode() || (page && page->corePage() && page->corePage()->settings().webExtensionNotificationsEnabled())) && extensionContext->hasPermission("notifications"_s);
+#endif
 
     if (name == "pageAction"_s)
         return !extensionContext->supportsManifestVersion(3) && doesDictionaryExist(extensionContext->manifest(), "page_action"_s);
@@ -122,96 +119,105 @@ bool WebExtensionAPINamespace::isPropertyAllowed(const ASCIILiteral& name, WebPa
     if (name == "storage"_s)
         return extensionContext->hasPermission(name) || extensionContext->hasPermission("unlimitedStorage"_s);
 
-    if (name == "dom"_s || name == "extension"_s || name == "i18n"_s || name == "permissions"_s || name == "runtime"_s || name == "tabs"_s || name == "windows"_s)
+    if (name == "dom"_s || name == "extension"_s || name == "extensionTypes"_s || name == "i18n"_s || name == "permissions"_s || name == "runtime"_s || name == "tabs"_s || name == "windows"_s)
         return true;
 
-finish:
     // The rest of the property names marked dynamic in WebExtensionAPINamespace.idl match permission names.
     // Check for the permission to determine if the property is allowed to be accessed.
     return extensionContext->hasPermission(name);
 }
 
 #if PLATFORM(COCOA)
-WebExtensionAPIAction& WebExtensionAPINamespace::action()
+WebExtensionAPIAction& WebExtensionAPINamespace::action() LIFETIME_BOUND
 {
     // Documentation: https://developer.mozilla.org/docs/Mozilla/Add-ons/WebExtensions/API/action
 
     if (!m_action)
-        m_action = WebExtensionAPIAction::create(*this);
+        lazyInitialize(m_action, WebExtensionAPIAction::create(*this));
 
     return *m_action;
 }
 #endif
 
-WebExtensionAPIAlarms& WebExtensionAPINamespace::alarms()
+WebExtensionAPIAlarms& WebExtensionAPINamespace::alarms() LIFETIME_BOUND
 {
     // Documentation: https://developer.mozilla.org/docs/Mozilla/Add-ons/WebExtensions/API/alarms
 
     if (!m_alarms)
-        m_alarms = WebExtensionAPIAlarms::create(*this);
+        lazyInitialize(m_alarms, WebExtensionAPIAlarms::create(*this));
 
     return *m_alarms;
 }
 
+WebExtensionAPIExtensionTypes& WebExtensionAPINamespace::extensionTypes() LIFETIME_BOUND
+{
+    // Documentation: https://developer.mozilla.org/docs/Mozilla/Add-ons/WebExtensions/API/extensionTypes
+
+    if (!m_extensionTypes)
+        lazyInitialize(m_extensionTypes, WebExtensionAPIExtensionTypes::create(*this));
+
+    return *m_extensionTypes;
+}
+
 #if PLATFORM(COCOA)
-WebExtensionAPICommands& WebExtensionAPINamespace::commands()
+WebExtensionAPICommands& WebExtensionAPINamespace::commands() LIFETIME_BOUND
 {
     // Documentation: https://developer.mozilla.org/docs/Mozilla/Add-ons/WebExtensions/API/commands
 
     if (!m_commands)
-        m_commands = WebExtensionAPICommands::create(*this);
+        lazyInitialize(m_commands, WebExtensionAPICommands::create(*this));
 
     return *m_commands;
 }
 
-WebExtensionAPICookies& WebExtensionAPINamespace::cookies()
+WebExtensionAPICookies& WebExtensionAPINamespace::cookies() LIFETIME_BOUND
 {
     // Documentation: https://developer.mozilla.org/docs/Mozilla/Add-ons/WebExtensions/API/cookies
 
     if (!m_cookies)
-        m_cookies = WebExtensionAPICookies::create(*this);
+        lazyInitialize(m_cookies, WebExtensionAPICookies::create(*this));
 
     return *m_cookies;
 }
 
-WebExtensionAPIDeclarativeNetRequest& WebExtensionAPINamespace::declarativeNetRequest()
+WebExtensionAPIDeclarativeNetRequest& WebExtensionAPINamespace::declarativeNetRequest() LIFETIME_BOUND
 {
     // Documentation: https://developer.mozilla.org/docs/Mozilla/Add-ons/WebExtensions/API/declarativeNetRequest
 
     if (!m_declarativeNetRequest)
-        m_declarativeNetRequest = WebExtensionAPIDeclarativeNetRequest::create(*this);
+        lazyInitialize(m_declarativeNetRequest, WebExtensionAPIDeclarativeNetRequest::create(*this));
 
     return *m_declarativeNetRequest;
 }
 
 #if ENABLE(INSPECTOR_EXTENSIONS)
-WebExtensionAPIDevTools& WebExtensionAPINamespace::devtools()
+WebExtensionAPIDevTools& WebExtensionAPINamespace::devtools() LIFETIME_BOUND
 {
     // Documentation: https://developer.mozilla.org/docs/Mozilla/Add-ons/WebExtensions/API/devtools
 
     if (!m_devtools)
-        m_devtools = WebExtensionAPIDevTools::create(*this);
+        lazyInitialize(m_devtools, WebExtensionAPIDevTools::create(*this));
 
     return *m_devtools;
 }
 #endif // ENABLE(INSPECTOR_EXTENSIONS)
 
-WebExtensionAPIDOM& WebExtensionAPINamespace::dom()
+WebExtensionAPIDOM& WebExtensionAPINamespace::dom() LIFETIME_BOUND
 {
     // Documentation: https://developer.mozilla.org/docs/Mozilla/Add-ons/WebExtensions/API/dom
 
     if (!m_dom)
-        m_dom = WebExtensionAPIDOM::create(*this);
+        lazyInitialize(m_dom, WebExtensionAPIDOM::create(*this));
 
     return *m_dom;
 }
 
-WebExtensionAPIExtension& WebExtensionAPINamespace::extension()
+WebExtensionAPIExtension& WebExtensionAPINamespace::extension() LIFETIME_BOUND
 {
     // Documentation: https://developer.mozilla.org/docs/Mozilla/Add-ons/WebExtensions/API/extension
 
     if (!m_extension)
-        m_extension = WebExtensionAPIExtension::create(*this);
+        lazyInitialize(m_extension, WebExtensionAPIExtension::create(*this));
 
     return *m_extension;
 }
@@ -221,54 +227,56 @@ WebExtensionAPILocalization& WebExtensionAPINamespace::i18n()
     // Documentation: https://developer.mozilla.org/docs/Mozilla/Add-ons/WebExtensions/API/i18n
 
     if (!m_i18n)
-        m_i18n = WebExtensionAPILocalization::create(*this);
+        lazyInitialize(m_i18n, WebExtensionAPILocalization::create(*this));
 
     return *m_i18n;
 }
 
-WebExtensionAPIMenus& WebExtensionAPINamespace::menus()
+WebExtensionAPIMenus& WebExtensionAPINamespace::menus() LIFETIME_BOUND
 {
     // Documentation: https://developer.mozilla.org/docs/Mozilla/Add-ons/WebExtensions/API/menus
 
     if (!m_menus)
-        m_menus = WebExtensionAPIMenus::create(*this);
+        lazyInitialize(m_menus, WebExtensionAPIMenus::create(*this));
 
     return *m_menus;
 }
 
 #if ENABLE(WK_WEB_EXTENSIONS_OFFSCREEN)
-WebExtensionAPIOffscreen& WebExtensionAPINamespace::offscreen()
+WebExtensionAPIOffscreen& WebExtensionAPINamespace::offscreen() LIFETIME_BOUND
 {
     // Documentation: https://developer.chrome.com/docs/extensions/reference/api/offscreen
 
     if (!m_offscreen)
-        m_offscreen = WebExtensionAPIOffscreen::create(*this);
+        lazyInitialize(m_offscreen, WebExtensionAPIOffscreen::create(*this));
 
     return *m_offscreen;
 }
 #endif
 
-WebExtensionAPINotifications& WebExtensionAPINamespace::notifications()
+WebExtensionAPINotifications& WebExtensionAPINamespace::notifications() LIFETIME_BOUND
 {
     // Documentation: https://developer.mozilla.org/docs/Mozilla/Add-ons/WebExtensions/API/notifications
 
     if (!m_notifications)
-        m_notifications = WebExtensionAPINotifications::create(*this);
+        lazyInitialize(m_notifications, WebExtensionAPINotifications::create(*this));
 
     return *m_notifications;
 }
 
-WebExtensionAPIPermissions& WebExtensionAPINamespace::permissions()
+WebExtensionAPIPermissions& WebExtensionAPINamespace::permissions() LIFETIME_BOUND
 {
     // Documentation: https://developer.mozilla.org/docs/Mozilla/Add-ons/WebExtensions/API/permissions
 
     if (!m_permissions)
-        m_permissions = WebExtensionAPIPermissions::create(*this);
+        lazyInitialize(m_permissions, WebExtensionAPIPermissions::create(*this));
 
     return *m_permissions;
 }
 
-WebExtensionAPIRuntime& WebExtensionAPINamespace::runtime() const
+#endif // PLATFORM(COCOA)
+
+WebExtensionAPIRuntime& WebExtensionAPINamespace::runtime()
 {
     // Documentation: https://developer.mozilla.org/docs/Mozilla/Add-ons/WebExtensions/API/runtime
 
@@ -280,112 +288,116 @@ WebExtensionAPIRuntime& WebExtensionAPINamespace::runtime() const
     return *m_runtime;
 }
 
-WebExtensionAPIScripting& WebExtensionAPINamespace::scripting()
+#if PLATFORM(COCOA)
+WebExtensionAPIScripting& WebExtensionAPINamespace::scripting() LIFETIME_BOUND
 {
     // Documentation: https://developer.mozilla.org/docs/Mozilla/Add-ons/WebExtensions/API/scripting
 
     if (!m_scripting)
-        m_scripting = WebExtensionAPIScripting::create(*this);
+        lazyInitialize(m_scripting, WebExtensionAPIScripting::create(*this));
 
     return *m_scripting;
 }
 
 #if ENABLE(WK_WEB_EXTENSIONS_SIDEBAR)
-WebExtensionAPISidePanel& WebExtensionAPINamespace::sidePanel()
+WebExtensionAPISidePanel& WebExtensionAPINamespace::sidePanel() LIFETIME_BOUND
 {
     // Documentation: https://developer.chrome.com/docs/extensions/reference/api/sidePanel
 
     if (!m_sidePanel)
-        m_sidePanel = WebExtensionAPISidePanel::create(*this);
+        lazyInitialize(m_sidePanel, WebExtensionAPISidePanel::create(*this));
 
     return *m_sidePanel;
 }
 
-WebExtensionAPISidebarAction& WebExtensionAPINamespace::sidebarAction()
+WebExtensionAPISidebarAction& WebExtensionAPINamespace::sidebarAction() LIFETIME_BOUND
 {
     // Documentation: https://developer.mozilla.org/docs/Mozilla/Add-ons/WebExtensions/API/sidebarAction
 
     if (!m_sidebarAction)
-        m_sidebarAction = WebExtensionAPISidebarAction::create(*this);
+        lazyInitialize(m_sidebarAction, WebExtensionAPISidebarAction::create(*this));
 
     return *m_sidebarAction;
 }
 #endif
 
 #if ENABLE(WK_WEB_EXTENSIONS_BOOKMARKS)
-WebExtensionAPIBookmarks& WebExtensionAPINamespace::bookmarks()
+WebExtensionAPIBookmarks& WebExtensionAPINamespace::bookmarks() LIFETIME_BOUND
 {
     // Documentation: https://developer.mozilla.org/docs/Mozilla/Add-ons/WebExtensions/API/bookmarks
 
     if (!m_bookmarks)
-        m_bookmarks = WebExtensionAPIBookmarks::create(*this);
+        lazyInitialize(m_bookmarks, WebExtensionAPIBookmarks::create(*this));
 
     return *m_bookmarks;
 }
 #endif
 
-WebExtensionAPIStorage& WebExtensionAPINamespace::storage()
+#endif // PLATFORM(COCOA)
+
+WebExtensionAPIStorage& WebExtensionAPINamespace::storage() LIFETIME_BOUND
 {
     // Documentation: https://developer.mozilla.org/docs/Mozilla/Add-ons/WebExtensions/API/storage
 
     if (!m_storage)
-        m_storage = WebExtensionAPIStorage::create(*this);
+        lazyInitialize(m_storage, WebExtensionAPIStorage::create(*this));
 
     return *m_storage;
 }
 
-WebExtensionAPITabs& WebExtensionAPINamespace::tabs()
+#if PLATFORM(COCOA)
+WebExtensionAPITabs& WebExtensionAPINamespace::tabs() LIFETIME_BOUND
 {
     // Documentation: https://developer.mozilla.org/docs/Mozilla/Add-ons/WebExtensions/API/tabs
 
     if (!m_tabs)
-        m_tabs = WebExtensionAPITabs::create(*this);
+        lazyInitialize(m_tabs, WebExtensionAPITabs::create(*this));
 
     return *m_tabs;
 }
 #endif
 
-WebExtensionAPITest& WebExtensionAPINamespace::test()
+WebExtensionAPITest& WebExtensionAPINamespace::test() LIFETIME_BOUND
 {
     // Documentation: None (Testing Only)
 
     if (!m_test)
-        m_test = WebExtensionAPITest::create(*this);
+        lazyInitialize(m_test, WebExtensionAPITest::create(*this));
 
     return *m_test;
 }
 
 #if PLATFORM(COCOA)
-WebExtensionAPIWindows& WebExtensionAPINamespace::windows()
+WebExtensionAPIWindows& WebExtensionAPINamespace::windows() LIFETIME_BOUND
 {
     // Documentation: https://developer.mozilla.org/docs/Mozilla/Add-ons/WebExtensions/API/windows
 
     if (!m_windows)
-        m_windows = WebExtensionAPIWindows::create(*this);
+        lazyInitialize(m_windows, WebExtensionAPIWindows::create(*this));
 
     return *m_windows;
 }
 
-WebExtensionAPIWebNavigation& WebExtensionAPINamespace::webNavigation()
+WebExtensionAPIWebNavigation& WebExtensionAPINamespace::webNavigation() LIFETIME_BOUND
 {
     // Documentation: https://developer.mozilla.org/docs/Mozilla/Add-ons/WebExtensions/API/webNavigation
 
     if (!m_webNavigation)
-        m_webNavigation = WebExtensionAPIWebNavigation::create(*this);
+        lazyInitialize(m_webNavigation, WebExtensionAPIWebNavigation::create(*this));
 
     return *m_webNavigation;
 }
 
-WebExtensionAPIWebRequest& WebExtensionAPINamespace::webRequest()
+WebExtensionAPIWebRequest& WebExtensionAPINamespace::webRequest() LIFETIME_BOUND
 {
     // Documentation: https://developer.mozilla.org/docs/Mozilla/Add-ons/WebExtensions/API/webRequest
 
     if (!m_webRequest)
-        m_webRequest = WebExtensionAPIWebRequest::create(*this);
+        lazyInitialize(m_webRequest, WebExtensionAPIWebRequest::create(*this));
 
     return *m_webRequest;
 }
-#endif
+#endif // PLATFORM(COCOA)
 
 } // namespace WebKit
 

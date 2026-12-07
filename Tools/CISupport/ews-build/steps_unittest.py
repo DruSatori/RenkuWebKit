@@ -30,13 +30,13 @@ import shutil
 import sys
 import tempfile
 import time
-from typing import Any, Generator
+from typing import Any, Callable, Generator, Iterable, Optional
 from unittest import skip as skipTest
 from unittest.mock import call, create_autospec, patch
 
 from buildbot.process import properties
 from buildbot.process import remotetransfer
-from buildbot.process.results import SUCCESS, FAILURE, WARNINGS, SKIPPED, RETRY
+from buildbot.process.results import SUCCESS, FAILURE, WARNINGS, SKIPPED, RETRY, CANCELLED
 from buildbot.test.fake.fakebuild import FakeBuild
 from buildbot.test.reactor import TestReactorMixin
 from buildbot.test.steps import Expect, ExpectShell
@@ -48,9 +48,9 @@ from twisted.trial import unittest
 
 from Shared.steps import *
 
-from . import send_email
+from . import relevance, send_email
 from .layout_test_failures import LayoutTestFailures
-from .results_db import FlakyVerdict
+from .results_db import EWSPayload, EWSRowDetails, FlakyVerdict
 from .steps import *
 
 # Workaround for https://github.com/buildbot/buildbot/issues/4669
@@ -64,14 +64,12 @@ REAL_FILTER_RESULTS_USING_RESULTS_DB = FindUnexpectedStaticAnalyzerResults.filte
 REAL_WRITE_UNEXPECTED_RESULTS_FILE_TO_MASTER = FindUnexpectedStaticAnalyzerResults.write_unexpected_results_file_to_master
 
 # Prevent unit-tests from talking to live bugzilla and github servers
-BugzillaMixin.fetch_data_from_url_with_authentication_bugzilla = lambda x, y: None
 GitHubMixin.fetch_data_from_url_with_authentication_github = lambda x, y: None
 
 # Prevent unit tests from having huge amounts of logging from alembic.
 logging.getLogger('alembic.runtime.migration').setLevel(logging.WARNING)
 
 SCAN_BUILD_OUTPUT_DIR = 'scan-build-output'
-LLVM_DIR = 'llvm-project'
 
 
 def expectedFailure(f):
@@ -153,18 +151,22 @@ class BuildStepMixinAdditions(BuildStepMixin, TestReactorMixin):
         self._expected_local_commands = []
         self.setup_test_reactor()
 
-        # Test steps report to the results database as they run, so stub the one network call they
-        # make rather than each step that makes it.
+        # Test steps report to the results database as they run, so stub the network calls they make
+        # rather than each step that makes it.
         self.results_db_reports = []
 
-        def record_report_ews(suite=None, results=None, flaky_type=None, commits=None, configuration=None, details=None, timestamp=None, logger=None):
+        def record_report_ews(payload: EWSPayload, logger: Optional[Callable[[str], None]] = None) -> defer.Deferred:
+            # details is recorded as the blob that would be uploaded, so assertions can subscript it.
             self.results_db_reports.append(dict(
-                suite=suite, results=results, flaky_type=flaky_type, commits=commits,
-                configuration=configuration, details=details, timestamp=timestamp,
+                suite=payload.suite, results=payload.results, flaky_type=payload.flaky_type,
+                commits=payload.commits, configuration=payload.configuration,
+                details=payload.details.to_json(), timestamp=payload.timestamp,
             ))
             return defer.succeed(True)
 
         self.patch(ResultsDatabase, 'report_ews', record_report_ews)
+        self.patch(ResultsDatabase, 'flaky_verdicts_for', classmethod(
+            lambda cls, tests, **kwargs: defer.succeed(({test: FlakyVerdict() for test in tests}, ''))))
 
         self._temp_directory = tempfile.mkdtemp()
         os.chdir(self._temp_directory)
@@ -648,6 +650,12 @@ Failed 1/40 test programs. 10/630 subtests failed.''')
         self.expect_outcome(result=FAILURE, state_string='Failed webkitperl tests')
         return self.run_step()
 
+    def test_flunks_build_on_failure(self):
+        # A webkitperl-tests failure must flunk the whole build so the PR
+        # goes red. Prior refactors silently flipped these off; keep them pinned.
+        self.assertTrue(RunWebKitPerlTests.flunkOnFailure)
+        self.assertTrue(RunWebKitPerlTests.haltOnFailure)
+
 
 class TestRunWebKitPyTests(BuildStepMixinAdditions, unittest.TestCase):
     def setUp(self):
@@ -959,6 +967,42 @@ class TestRunSharedUnitTests(BuildStepMixinAdditions, unittest.TestCase):
         return self.run_step()
 
 
+class TestRunBuiltProductArchiveUnitTests(BuildStepMixinAdditions, unittest.TestCase):
+    def setUp(self):
+        self.longMessage = True
+        return self.setup_test_build_step()
+
+    def tearDown(self):
+        return self.tear_down_test_build_step()
+
+    def test_success(self):
+        self.setup_step(RunBuiltProductArchiveUnitTests())
+        self.expectRemoteCommands(
+            ExpectShell(workdir='build/Tools/CISupport',
+                        timeout=120,
+                        log_environ=False,
+                        command=['python3', './run-tests', 'built_product_archive_unittest'],
+                        )
+            .exit(0),
+        )
+        self.expect_outcome(result=SUCCESS, state_string='Passed built-product-archive unit tests')
+        return self.run_step()
+
+    def test_failure(self):
+        self.setup_step(RunBuiltProductArchiveUnitTests())
+        self.expectRemoteCommands(
+            ExpectShell(workdir='build/Tools/CISupport',
+                        timeout=120,
+                        log_environ=False,
+                        command=['python3', './run-tests', 'built_product_archive_unittest'],
+                        )
+            .log('stdio', stdout='FAIL: test_windows_archive_includes_swift_runtime_libraries (built_product_archive_unittest.ArchiveBuiltProductTest)')
+            .exit(1),
+        )
+        self.expect_outcome(result=FAILURE, state_string='Failed built-product-archive unit tests')
+        return self.run_step()
+
+
 class TestKillOldProcesses(BuildStepMixinAdditions, unittest.TestCase):
     def setUp(self):
         self.longMessage = True
@@ -1084,7 +1128,7 @@ class TestCleanBuild(BuildStepMixinAdditions, unittest.TestCase):
         self.setProperty('fullPlatform', 'ios-11')
         self.setProperty('configuration', 'release')
         self.expectRemoteCommands(
-            ExpectShell(workdir='wkdir',
+            ExpectShell(log_environ=False, workdir='wkdir',
                         command=['python3', 'Tools/CISupport/clean-build', '--platform=ios-11', '--release'],
                         )
             .exit(0),
@@ -1097,7 +1141,7 @@ class TestCleanBuild(BuildStepMixinAdditions, unittest.TestCase):
         self.setProperty('fullPlatform', 'ios-simulator-11')
         self.setProperty('configuration', 'debug')
         self.expectRemoteCommands(
-            ExpectShell(workdir='wkdir',
+            ExpectShell(log_environ=False, workdir='wkdir',
                         command=['python3', 'Tools/CISupport/clean-build', '--platform=ios-simulator-11', '--debug'],
                         )
             .log('stdio', stdout='Unexpected error.')
@@ -1308,6 +1352,75 @@ class TestCompileWebKit(BuildStepMixinAdditions, unittest.TestCase):
         self.expect_outcome(result=SUCCESS, state_string='Compiled WebKit')
         return self.run_step()
 
+    def test_skip_for_change_without_build_inputs(self):
+        # DetermineChangeRelevance sets build_relevant on the merge queue.
+        self.setup_step(CompileWebKit(skipUpload=True))
+        self.setProperty('platform', 'mac')
+        self.setProperty('fullPlatform', 'mac-tahoe')
+        self.setProperty('configuration', 'release')
+        self.setProperty('build_relevant', False)
+        self.expect_outcome(result=SKIPPED, state_string='Skipped compiling WebKit')
+        return self.run_step()
+
+    def test_success_for_change_with_build_inputs(self):
+        self.setup_step(CompileWebKit(skipUpload=True))
+        self.setProperty('platform', 'mac')
+        self.setProperty('fullPlatform', 'mac-tahoe')
+        self.setProperty('configuration', 'release')
+        self.setProperty('build_relevant', True)
+        self.expectRemoteCommands(
+            ExpectShell(workdir='wkdir',
+                        timeout=3600,
+                        log_environ=False,
+                        command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', 'perl Tools/Scripts/build-webkit --release -hideShellScriptEnvironment WK_VALIDATE_DEPENDENCIES=YES WK_ENABLE_SLOW_BUILD_VERIFICATION=YES 2>&1 | perl Tools/Scripts/filter-build-webkit -logfile build-log.txt'],
+                        )
+            .exit(0),
+        )
+        self.expect_outcome(result=SUCCESS, state_string='Compiled WebKit')
+        return self.run_step()
+
+    def test_success_cmake_mac(self):
+        self.setup_step(CompileWebKit())
+        self.setProperty('platform', 'mac')
+        self.setProperty('fullPlatform', 'mac-tahoe')
+        self.setProperty('configuration', 'debug')
+        self.setProperty('architecture', 'arm64')
+        self.setProperty('additionalArguments', ['--cmake'])
+        self.setProperty('builddir', 'BuildDir')
+        self.expectRemoteCommands(
+            ExpectShell(workdir='wkdir',
+                        timeout=3600,
+                        log_environ=False,
+                        env={'PATH': '/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:/Applications/CMake.app/Contents/bin/:BuildDir'},
+                        command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', 'perl Tools/Scripts/build-webkit --debug --cmake --architecture "arm64" 2>&1 | perl Tools/Scripts/filter-build-webkit -logfile build-log.txt'],
+                        )
+            .exit(0),
+        )
+        self.expect_outcome(result=SUCCESS, state_string='Compiled WebKit')
+        return self.run_step()
+
+    def test_success_cmake_mac_build_only(self):
+        self.setup_step(CompileWebKit())
+        self.setProperty('platform', 'mac')
+        self.setProperty('fullPlatform', 'mac-tahoe')
+        self.setProperty('configuration', 'release')
+        self.setProperty('architecture', 'arm64')
+        self.setProperty('buildOnly', True)
+        self.setProperty('deployment_target', '15.0')
+        self.setProperty('additionalArguments', ['--cmake'])
+        self.setProperty('builddir', 'BuildDir')
+        self.expectRemoteCommands(
+            ExpectShell(workdir='wkdir',
+                        timeout=3600,
+                        log_environ=False,
+                        env={'PATH': '/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:/Applications/CMake.app/Contents/bin/:BuildDir'},
+                        command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', 'perl Tools/Scripts/build-webkit --release --cmake --architecture "arm64" --dsym --cmakeargs="-DCMAKE_C_FLAGS=-gline-tables-only -DCMAKE_CXX_FLAGS=-gline-tables-only -DCMAKE_OBJC_FLAGS=-gline-tables-only -DCMAKE_OBJCXX_FLAGS=-gline-tables-only -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0" 2>&1 | perl Tools/Scripts/filter-build-webkit -logfile build-log.txt'],
+                        )
+            .exit(0),
+        )
+        self.expect_outcome(result=SUCCESS, state_string='Compiled WebKit')
+        return self.run_step()
+
     def test_success_architecture(self):
         self.setup_step(CompileWebKit())
         self.setProperty('platform', 'mac')
@@ -1391,6 +1504,47 @@ class TestCompileWebKit(BuildStepMixinAdditions, unittest.TestCase):
         )
         self.expect_outcome(result=FAILURE, state_string='Failed to compile WebKit')
         return self.run_step()
+
+    @defer.inlineCallbacks
+    def test_failure_adds_errors_log(self):
+        self.setup_step(CompileWebKit())
+        self.setProperty('platform', 'mac')
+        self.setProperty('fullPlatform', 'mac-sequoia')
+        self.setProperty('configuration', 'debug')
+        self.expectRemoteCommands(
+            ExpectShell(workdir='wkdir',
+                        timeout=3600,
+                        log_environ=False,
+                        command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', 'perl Tools/Scripts/build-webkit --debug -hideShellScriptEnvironment WK_VALIDATE_DEPENDENCIES=YES WK_ENABLE_SLOW_BUILD_VERIFICATION=YES 2>&1 | perl Tools/Scripts/filter-build-webkit -logfile build-log.txt'],
+                        )
+            .log('stdio', stdout='Compiling A.cpp\nA.cpp:1:1: error: no member named foo\nB.cpp:2:2: error: bar\n2 errors generated.\n')
+            .exit(2),
+        )
+        self.expect_outcome(result=FAILURE, state_string='Failed to compile WebKit')
+        yield self.run_step()
+        self.assertEqual(
+            self.get_nth_step(0).logs['errors'].stdout,
+            'Compiling A.cpp\nA.cpp:1:1: error: no member named foo\nB.cpp:2:2: error: bar\n',
+        )
+
+    @defer.inlineCallbacks
+    def test_success_has_no_errors_log(self):
+        self.setup_step(CompileWebKit())
+        self.setProperty('platform', 'gtk')
+        self.setProperty('fullPlatform', 'gtk')
+        self.setProperty('configuration', 'release')
+        self.expectRemoteCommands(
+            ExpectShell(workdir='wkdir',
+                        timeout=3600,
+                        log_environ=False,
+                        command=['perl', 'Tools/Scripts/build-webkit', '--release', '--gtk'],
+                        )
+            .log('stdio', stdout='Compiling A.cpp\nCompiling B.cpp\n')
+            .exit(0),
+        )
+        self.expect_outcome(result=SUCCESS, state_string='Compiled WebKit')
+        yield self.run_step()
+        self.assertNotIn('errors', self.get_nth_step(0).logs)
 
 
 class TestCompileWebKitWithoutChange(BuildStepMixinAdditions, unittest.TestCase):
@@ -1482,6 +1636,93 @@ class TestAnalyzeCompileWebKitResults(BuildStepMixinAdditions, unittest.TestCase
         self.setProperty('github.base.ref', 'safari-7614-branch')
         self.expect_outcome(result=FAILURE, state_string='Unable to build WebKit without PR, please check manually (failure)')
         return self.run_step()
+
+    def setup_step_with_error_logs(self, error_logs, without_change_result=SUCCESS, jsc_only=False):
+        compile_step = CompileJSC() if jsc_only else CompileWebKit()
+        compile_without_change_step = CompileJSCWithoutChange() if jsc_only else CompileWebKitWithoutChange()
+        previous_steps = [
+            mock_step(compile_step, results=FAILURE),
+            mock_step(compile_without_change_step, results=without_change_result),
+        ]
+        previous_steps[0].name = compile_step.name
+        previous_steps[1].name = compile_without_change_step.name
+        self.setup_step(AnalyzeCompileWebKitResults(), previous_steps=previous_steps)
+        if jsc_only:
+            self.setProperty('group', 'jsc')
+            self.setProperty('platform', 'mac')
+        self.setProperty('github.number', '1234')
+        self.setProperty('github.head.sha', '7496f8ecc4cc8011f19c8cc1bc7b18fe4a88ad5c')
+        self.setProperty('workername', 'ews193')
+
+        def get_results(step, name):
+            step.error_logs[name] = error_logs.get(name)
+            return defer.succeed(None)
+
+        self.finished = []
+        self.steps_added = []
+        self.patch(AnalyzeCompileWebKitResults, 'getResults', get_results)
+        self.patch(self.build, 'buildFinished', lambda text, results: self.finished.append((text, results)))
+        self.patch(self.build, 'addStepsAfterCurrentStep', lambda steps: self.steps_added.extend(steps))
+
+    @defer.inlineCallbacks
+    def test_disk_full_in_build_with_change_is_retried(self):
+        self.setup_step_with_error_logs({
+            CompileWebKit.name: "error: unable to open output file 'WebKitBuild/SwiftExplicitPrecompiledModules/WebCore_Private.pcm': 'No space left on device'",
+        })
+        self.expect_outcome(result=FAILURE, state_string='Ran out of disk space, retrying build (failure)')
+        yield self.run_step()
+        self.assertEqual(self.finished, [(['Ran out of disk space, retrying build'], RETRY)])
+        self.assertEqual(self.steps_added, [])
+        self.build.workerforbuilder.worker.putInQuarantine.assert_called_once_with()
+        self.assertEqual(len(self._emails_list), 1)
+        self.assertIn('Subject: ews193 ran out of disk space while building WebKit', self._emails_list[0])
+
+    @defer.inlineCallbacks
+    def test_disk_full_in_build_without_change_is_retried(self):
+        self.setup_step_with_error_logs({
+            CompileWebKit.name: 'error: no member named isListMarker',
+            CompileWebKitWithoutChange.name: 'error: CAS operation failed: No space left on device',
+        }, without_change_result=FAILURE)
+        self.setProperty('github.base.ref', 'safari-7614-branch')
+        self.expect_outcome(result=FAILURE, state_string='Ran out of disk space, retrying build (failure)')
+        yield self.run_step()
+        self.assertEqual(self.finished, [(['Ran out of disk space, retrying build'], RETRY)])
+
+    @defer.inlineCallbacks
+    def test_disk_full_in_jsc_build_is_retried(self):
+        self.setup_step_with_error_logs({CompileJSC.name: 'error: CAS operation failed: No space left on device'}, jsc_only=True)
+        self.expect_outcome(result=FAILURE, state_string='Ran out of disk space, retrying build (failure)')
+        yield self.run_step()
+        self.assertEqual(self.finished, [(['Ran out of disk space, retrying build'], RETRY)])
+
+    @defer.inlineCallbacks
+    def test_disk_full_in_successful_build_without_change_still_blocks_pull_request(self):
+        self.setup_step_with_error_logs({
+            CompileWebKit.name: 'error: no member named isListMarker',
+            CompileWebKitWithoutChange.name: 'error: CAS operation failed: No space left on device',
+        })
+        self.expect_outcome(result=FAILURE, state_string='Hash 7496f8ec for PR 1234 does not build (failure)')
+        yield self.run_step()
+        self.assertEqual(self.finished, [])
+        self.assertEqual([step.name for step in self.steps_added], [BlockPullRequest.name])
+        self.build.workerforbuilder.worker.putInQuarantine.assert_not_called()
+
+    @defer.inlineCallbacks
+    def test_disk_full_text_in_quoted_source_still_blocks_pull_request(self):
+        self.setup_step_with_error_logs({
+            CompileWebKit.name: "status.cc:42:5: error: use of undeclared identifier 'kNoSpace'\n    return \"No space left on device\";",
+        })
+        self.expect_outcome(result=FAILURE, state_string='Hash 7496f8ec for PR 1234 does not build (failure)')
+        yield self.run_step()
+        self.assertEqual([step.name for step in self.steps_added], [BlockPullRequest.name])
+
+    @defer.inlineCallbacks
+    def test_compile_errors_without_disk_full_still_block_pull_request(self):
+        self.setup_step_with_error_logs({CompileWebKit.name: 'error: no member named isListMarker'})
+        self.expect_outcome(result=FAILURE, state_string='Hash 7496f8ec for PR 1234 does not build (failure)')
+        yield self.run_step()
+        self.assertEqual(self.finished, [])
+        self.assertEqual([step.name for step in self.steps_added], [BlockPullRequest.name])
 
     def test_filter_logs_containing_error(self):
         logs = 'In file included from WebCore/unified-sources/UnifiedSource263.cpp:4:\nImageBufferIOSurfaceBackend.cpp:108:30: error: definition of implicitly declared destructor'
@@ -1594,6 +1835,16 @@ class TestRunJavaScriptCoreTests(BuildStepMixinAdditions, unittest.TestCase):
         self.jsc_single_stress_test_failure = '''{"allDFGTestsPassed":true,"allMasmTestsPassed":true,"allB3TestsPassed":true,"allAirTestsPassed":true,"stressTestFailures":["stress/switch-on-char-llint-rope.js.dfg-eager"],"allApiTestsPassed":true}\n'''
         self.jsc_multiple_stress_test_failures = '''{"allDFGTestsPassed":true,"allMasmTestsPassed":true,"allB3TestsPassed":true,"allAirTestsPassed":true,"stressTestFailures":["stress/switch-on-char-llint-rope.js.dfg-eager","stress/switch-on-char-llint-rope.js.dfg-eager-no-cjit-validate","stress/switch-on-char-llint-rope.js.eager-jettison-no-cjit","stress/switch-on-char-llint-rope.js.ftl-eager","stress/switch-on-char-llint-rope.js.ftl-eager-no-cjit","stress/switch-on-char-llint-rope.js.ftl-eager-no-cjit-b3o1","stress/switch-on-char-llint-rope.js.ftl-no-cjit-b3o0","stress/switch-on-char-llint-rope.js.ftl-no-cjit-no-inline-validate","stress/switch-on-char-llint-rope.js.ftl-no-cjit-no-put-stack-validate","stress/switch-on-char-llint-rope.js.ftl-no-cjit-small-pool","stress/switch-on-char-llint-rope.js.ftl-no-cjit-validate-sampling-profiler","stress/switch-on-char-llint-rope.js.no-cjit-collect-continuously","stress/switch-on-char-llint-rope.js.no-cjit-validate-phases","stress/switch-on-char-llint-rope.js.no-ftl"],"allApiTestsPassed":true}\n'''
         self.jsc_passed_with_flaky = '''{"allDFGTestsPassed":true,"allMasmTestsPassed":true,"allB3TestsPassed":true,"allAirTestsPassed":true,"stressTestFailures":[],"flakyAndPassed":{"stress/switch-on-char-llint-rope.js.default":{"P":"7","T":"10"}},"allApiTestsPassed":true}\n'''
+        self.jsc_stress_test_failure_with_results = '''{"allDFGTestsPassed":true,"allMasmTestsPassed":true,"allB3TestsPassed":true,"allAirTestsPassed":true,"stressTestFailures":["stress/weakset-gc.js"],"allApiTestsPassed":true,"results":{"stress/weakset-gc.js":{"report":"REGRESSION","expected":"PASS","actual":"FAIL"}}}\n'''
+        self.jsc_too_many_stress_test_failures_with_results = json.dumps({
+            'allDFGTestsPassed': True,
+            'allMasmTestsPassed': True,
+            'allB3TestsPassed': True,
+            'allAirTestsPassed': True,
+            'allApiTestsPassed': True,
+            'stressTestFailures': [f'stress/test-{i}.js' for i in range(RunJavaScriptCoreTests.FAILURE_THRESHOLD + 1)],
+            'results': {'stress/test-0.js': {'report': 'REGRESSION', 'expected': 'PASS', 'actual': 'FAIL'}},
+        }) + '\n'
         return self.setup_test_build_step()
 
     def tearDown(self):
@@ -1768,6 +2019,136 @@ class TestRunJavaScriptCoreTests(BuildStepMixinAdditions, unittest.TestCase):
         self.expect_property(self.prefix + 'binary_test_failures', None)
         return rc
 
+    def test_stress_test_failure_with_results(self) -> defer.Deferred:
+        self.configureStep(platform='mac', fullPlatform='mac-highsierra', configuration='release')
+        self.expectRemoteCommands(
+            ExpectShell(workdir='wkdir',
+                        log_environ=False,
+                        timeout=1 * 60 * 60,
+                        logfiles={'json': self.jsonFileName},
+                        command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', f'perl Tools/Scripts/run-javascriptcore-tests --no-build --no-fail-fast --json-output={self.jsonFileName} --release --treat-failing-as-flaky=0.6,10,200 --max-timeout 800 2>&1 | Tools/Scripts/filter-test-logs jsc'],
+                        )
+            .exit(2)
+            .log('json', stdout=self.jsc_stress_test_failure_with_results),
+        )
+        self.expect_outcome(result=FAILURE, state_string='Found 1 jsc stress test failure: stress/weakset-gc.js')
+        rc = self.run_step()
+        self.expect_property(self.prefix + 'stress_test_failures', ['stress/weakset-gc.js'])
+        self.expect_property(self.prefix + 'results', {'stress/weakset-gc.js': {'report': 'REGRESSION', 'expected': 'PASS', 'actual': 'FAIL'}})
+        return rc
+
+    def test_too_many_stress_test_failures_does_not_set_results(self) -> defer.Deferred:
+        self.configureStep(platform='mac', fullPlatform='mac-highsierra', configuration='release')
+        self.expectRemoteCommands(
+            ExpectShell(workdir='wkdir',
+                        log_environ=False,
+                        timeout=1 * 60 * 60,
+                        logfiles={'json': self.jsonFileName},
+                        command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', f'perl Tools/Scripts/run-javascriptcore-tests --no-build --no-fail-fast --json-output={self.jsonFileName} --release --treat-failing-as-flaky=0.6,10,200 --max-timeout 800 2>&1 | Tools/Scripts/filter-test-logs jsc'],
+                        )
+            .exit(2)
+            .log('json', stdout=self.jsc_too_many_stress_test_failures_with_results),
+        )
+        self.expect_outcome(result=FAILURE, state_string='Found 1001 jsc stress test failures: stress/test-0.js, stress/test-1.js, stress/test-2.js, stress/test-3.js, stress/test-4.js ...')
+        rc = self.run_step()
+        self.expect_no_property(self.prefix + 'results')
+        return rc
+
+
+class TestRunJavaScriptCoreTestsResultsDBIgnoreBranch(BuildStepMixinAdditions, unittest.TestCase):
+    def setUp(self) -> defer.Deferred:
+        self.longMessage = True
+        return self.setup_test_build_step()
+
+    def tearDown(self) -> defer.Deferred:
+        return self.tear_down_test_build_step()
+
+    def _configure(self) -> RunJavaScriptCoreTests:
+        self.setup_step(RunJavaScriptCoreTests())
+        step = self.get_nth_step(0)
+        step.countFailures = lambda: 0
+        self.setProperty('platform', 'mac')
+        self.setProperty('fullPlatform', 'mac-highsierra')
+        self.setProperty('configuration', 'release')
+        self.steps_added = []
+        self.patch(self.build, 'addStepsAfterCurrentStep', lambda steps: self.steps_added.append(steps))
+        return step
+
+    class _FailedCmd:
+        def results(self) -> int:
+            return FAILURE
+
+    def test_flaky_verdict_takes_the_ignore_branch(self) -> None:
+        step = self._configure()
+        step.stressTestFailures_filtered = []
+        step.binaryFailures_filtered = []
+        step.pre_existing_flakes_in_results_db = {'stress/flaky.js': 'CleanTree'}
+
+        rc = step.evaluateCommand(self._FailedCmd())
+
+        self.assertEqual(rc, WARNINGS)
+        self.assertEqual(self.getProperty('build_summary'), 'Ignored pre-existing flakes: stress/flaky.js')
+        self.assertEqual(self.build.results, SUCCESS)
+        self.assertEqual(self.steps_added, [])
+
+    def test_pre_existing_failure_still_takes_the_ignore_branch(self) -> None:
+        # Regression guard: the message used to be hand-built here ("Ignored pre-existing failure: ...")
+        # and now comes from the shared results_db_ignore_message() helper, which pluralizes
+        # "failures".
+        step = self._configure()
+        step.stressTestFailures_filtered = []
+        step.binaryFailures_filtered = []
+        step.pre_existing_failures_in_results_db = ['stress/pre-existing.js']
+
+        rc = step.evaluateCommand(self._FailedCmd())
+
+        self.assertEqual(rc, WARNINGS)
+        self.assertEqual(self.getProperty('build_summary'), 'Ignored pre-existing failures: stress/pre-existing.js')
+        self.assertEqual(self.build.results, SUCCESS)
+        self.assertEqual(self.steps_added, [])
+
+    def test_unexcused_flaky_verdict_takes_the_normal_failure_path(self) -> None:
+        # A flaky verdict outside INCLUDED_FLAKY_VERDICTS leaves stressTestFailures_filtered
+        # non-empty, so the ignore branch must not fire even though pre_existing_flakes_in_results_db
+        # is populated.
+        step = self._configure()
+        step.stressTestFailures_filtered = ['stress/flaky.js']
+        step.binaryFailures_filtered = []
+        step.pre_existing_flakes_in_results_db = {'stress/flaky.js': 'BetweenBuilds'}
+
+        rc = step.evaluateCommand(self._FailedCmd())
+
+        self.assertEqual(rc, FAILURE)
+        self.assertEqual(len(self.steps_added), 1)
+        step_names = [added.name for added in self.steps_added[0] if hasattr(added, 'name')]
+        self.assertIn(RunJSCTestsWithoutChange.name, step_names)
+        self.assertIn(AnalyzeJSCTestsResults.name, step_names)
+
+    def test_getResultSummary_reports_the_ignore_message_instead_of_the_raw_failures(self) -> None:
+        step = self._configure()
+        step.results = WARNINGS
+        step.stressTestFailures = ['stress/flaky.js']
+        step.stressTestFailures_filtered = []
+        step.binaryFailures = []
+        step.binaryFailures_filtered = []
+        step.pre_existing_flakes_in_results_db = {'stress/flaky.js': 'CleanTree'}
+
+        summary = step.getResultSummary()
+
+        self.assertEqual(summary, {'step': 'Ignored pre-existing flakes: stress/flaky.js'})
+
+    def test_getResultSummary_still_reports_raw_failures_when_not_excused(self) -> None:
+        step = self._configure()
+        step.results = FAILURE
+        step.stressTestFailures = ['stress/flaky.js']
+        step.stressTestFailures_filtered = ['stress/flaky.js']
+        step.binaryFailures = []
+        step.binaryFailures_filtered = []
+
+        summary = step.getResultSummary()
+
+        self.assertEqual(summary, {'step': 'Found 1 jsc stress test failure: stress/flaky.js'})
+
 
 class TestRunJSCTestsWithoutChange(BuildStepMixinAdditions, unittest.TestCase):
     def setUp(self):
@@ -1811,6 +2192,64 @@ class TestRunJSCTestsWithoutChange(BuildStepMixinAdditions, unittest.TestCase):
         )
         self.expect_outcome(result=FAILURE, state_string='jscore-tests (failure)')
         return self.run_step()
+
+    def test_a_clean_tree_failure_does_not_clobber_the_with_change_filtered_properties(self) -> defer.Deferred:
+        self.setup_step(RunJSCTestsWithoutChange())
+        self.setProperty('fullPlatform', 'jsc-only')
+        self.setProperty('configuration', 'debug')
+        self.setProperty('jsc_stress_test_failures_filtered', ['stress/force-error.js.bytecode-cache'])
+        self.setProperty('jsc_binary_failures_filtered', ['testapi'])
+        step = self.get_nth_step(0)
+        step._addToLog = lambda logName, message: defer.succeed(None)
+
+        def fake_filter(stress_test_failures: list, binary_failures: list) -> defer.Deferred:
+            step.stressTestFailures_filtered = ['stress/weakset-gc.js']
+            step.binaryFailures_filtered = ['testb3']
+            return defer.succeed(None)
+
+        step.filter_failures_using_results_db = fake_filter
+        self.expectRemoteCommands(
+            ExpectShell(workdir='wkdir',
+                        log_environ=False,
+                        command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', f'perl Tools/Scripts/run-javascriptcore-tests --no-build --no-fail-fast --json-output={self.jsonFileName} --debug --treat-failing-as-flaky=0.6,10,200 --max-timeout 800 2>&1 | Tools/Scripts/filter-test-logs jsc'],
+                        logfiles={'json': self.jsonFileName},
+                        timeout=1 * 60 * 60,
+                        )
+            .log('json', stdout='''{"allDFGTestsPassed":true,"allMasmTestsPassed":true,"allB3TestsPassed":false,"allAirTestsPassed":true,"allApiTestsPassed":true,"stressTestFailures":["stress/weakset-gc.js"]}\n''')
+            .exit(2),
+        )
+        self.expect_outcome(result=FAILURE, state_string='Found 1 jsc stress test failure: stress/weakset-gc.js, JSC test binary failure: testb3')
+        rc = self.run_step()
+        self.expect_property('jsc_stress_test_failures_filtered', ['stress/force-error.js.bytecode-cache'])
+        self.expect_property('jsc_binary_failures_filtered', ['testapi'])
+        self.expect_property('jsc_clean_tree_stress_test_failures_filtered', ['stress/weakset-gc.js'])
+        self.expect_property('jsc_clean_tree_binary_failures_filtered', ['testb3'])
+        return rc
+
+    @defer.inlineCallbacks
+    def test_does_not_excuse_a_flaky_verdict(self) -> Generator[Any, Any, None]:
+        # AnalyzeJSCTestsResults deliberately ignores the clean-tree run's own filtered/results-db
+        # properties (see test_pre_existing_flaky_stress_failure_is_not_blamed_on_the_author), so a
+        # clean-tree flaky verdict must never remove a failure from stressTestFailures_filtered.
+        self.setup_step(RunJSCTestsWithoutChange())
+        step = self.get_nth_step(0)
+        self.assertEqual(step.INCLUDED_FLAKY_VERDICTS, ())
+        self.setProperty('fullPlatform', 'jsc-only')
+        self.setProperty('configuration', 'debug')
+        self.setProperty('platform', 'mac')
+        step._addToLog = lambda logName, message: defer.succeed(None)
+        self.patch(ResultsDatabase, 'is_test_pre_existing_failure', classmethod(
+            lambda cls, test, **kwargs: defer.succeed({
+                'is_existing_failure': False, 'pass_rate': 100, 'raw_data': {}, 'logs': '', 'request_failed': False,
+            })))
+        self.patch(ResultsDatabase, 'has_commit', classmethod(lambda cls, commit=None: defer.succeed(False)))
+        self.patch(ResultsDatabase, 'flaky_verdicts_for', classmethod(lambda cls, tests, **kwargs: defer.succeed((
+            {test: FlakyVerdict(flaky_type='CleanTree') for test in tests}, ''))))
+
+        yield step.filter_failures_using_results_db(['stress/flaky.js'], [])
+
+        self.assertEqual(step.stressTestFailures_filtered, ['stress/flaky.js'])
+        self.assertEqual(step.pre_existing_flakes_in_results_db, {'stress/flaky.js': 'CleanTree'})
 
 
 class TestAnalyzeJSCTestsResults(BuildStepMixinAdditions, unittest.TestCase):
@@ -1917,6 +2356,224 @@ class TestAnalyzeJSCTestsResults(BuildStepMixinAdditions, unittest.TestCase):
         self.setProperty('clean_tree_run_status', SUCCESS)
         self.expect_outcome(result=FAILURE, state_string='Found unexpected failure with change (failure)')
         return self.run_step()
+
+    def test_pre_existing_flaky_stress_failure_is_not_blamed_on_the_author(self) -> None:
+        # The flaky test failed with the change and passed on the clean tree, so subtracting the
+        # clean-tree failures cannot explain it away; only the results-db filtering can.
+        self.configureStep()
+        self.setProperty('jsc_stress_test_failures', ['stress/dfg-osr-entry-hoisted-clobber.js.default', 'stress/force-error.js.bytecode-cache'])
+        self.setProperty('jsc_stress_test_failures_filtered', ['stress/force-error.js.bytecode-cache'])
+        self.setProperty('jsc_clean_tree_stress_test_failures', ['stress/force-error.js.bytecode-cache'])
+        self.expect_outcome(result=SUCCESS, state_string='Passed JSC tests')
+        return self.run_step()
+
+    def test_pre_existing_flaky_binary_failure_is_not_blamed_on_the_author(self) -> None:
+        self.configureStep()
+        self.setProperty('jsc_binary_failures', ['testapi', 'testdfg'])
+        self.setProperty('jsc_binary_failures_filtered', ['testdfg'])
+        self.setProperty('jsc_clean_tree_binary_failures', ['testdfg'])
+        self.expect_outcome(result=SUCCESS, state_string='Passed JSC tests')
+        return self.run_step()
+
+    def test_new_failure_is_still_reported_when_the_filtered_lists_are_set(self) -> None:
+        self.configureStep()
+        self.setProperty('jsc_stress_test_failures', ['stress/dfg-osr-entry-hoisted-clobber.js.default', 'stress/force-error.js.bytecode-cache'])
+        self.setProperty('jsc_stress_test_failures_filtered', ['stress/force-error.js.bytecode-cache'])
+        self.expect_outcome(result=FAILURE, state_string='Found 1 new JSC stress test failure: stress/force-error.js.bytecode-cache (failure)')
+        return self.run_step()
+
+    def test_raw_failures_are_used_when_the_filtered_properties_are_absent(self) -> None:
+        # RunJavaScriptCoreTests only sets the filtered properties for builds against the default
+        # branch, so the raw lists still have to drive the verdict on every other branch.
+        self.configureStep()
+        self.setProperty('jsc_stress_test_failures', ['stress/dfg-osr-entry-hoisted-clobber.js.default'])
+        self.setProperty('jsc_binary_failures', ['testapi'])
+        self.expect_outcome(result=FAILURE, state_string='Found 1 new JSC binary failure: testapi, Found 1 new JSC stress test failure: stress/dfg-osr-entry-hoisted-clobber.js.default (failure)')
+        return self.run_step()
+
+
+class TestFilterJSCTestFailuresUsingResultsDB(BuildStepMixinAdditions, unittest.TestCase):
+    def setUp(self) -> defer.Deferred:
+        self.longMessage = True
+        self.queried = []
+        self.flake_queries = []
+        return self.setup_test_build_step()
+
+    def tearDown(self) -> defer.Deferred:
+        return self.tear_down_test_build_step()
+
+    def patch_flaky_verdicts(self, verdicts: dict) -> None:
+        def fake_flaky_verdicts_for(cls, tests: list, **kwargs) -> defer.Deferred:
+            self.flake_queries.append((list(tests), kwargs))
+            return defer.succeed(({test: verdicts.get(test, FlakyVerdict()) for test in tests}, ''))
+
+        self.patch(ResultsDatabase, 'flaky_verdicts_for', classmethod(fake_flaky_verdicts_for))
+
+    def configureStep(self, pre_existing: set) -> RunJavaScriptCoreTests:
+        self.setup_step(RunJavaScriptCoreTests())
+        step = self.get_nth_step(0)
+        step._addToLog = lambda logName, message: defer.succeed(None)
+        self.setProperty('platform', 'mac')
+        self.setProperty('configuration', 'release')
+
+        def fake_is_pre_existing(cls, test: str, **kwargs) -> defer.Deferred:
+            self.queried.append(test)
+            return defer.succeed({
+                'is_existing_failure': test in pre_existing,
+                'pass_rate': 0 if test in pre_existing else 100,
+                'raw_data': {},
+                'logs': '',
+                'request_failed': False,
+            })
+
+        self.patch(ResultsDatabase, 'is_test_pre_existing_failure', classmethod(fake_is_pre_existing))
+        self.patch(ResultsDatabase, 'has_commit', classmethod(lambda cls, commit=None: defer.succeed(False)))
+        self.patch_flaky_verdicts({})
+        return step
+
+    @defer.inlineCallbacks
+    def test_pre_existing_failure_after_an_unexplained_one_is_still_filtered(self) -> None:
+        # The lists have to be complete, since AnalyzeJSCTestsResults decides what to blame on the
+        # author from them; an early exit on the first unexplained failure would truncate them.
+        step = self.configureStep({'stress/dfg-osr-entry-hoisted-clobber.js.default', 'testapi'})
+        yield step.filter_failures_using_results_db(
+            ['stress/force-error.js.bytecode-cache', 'stress/dfg-osr-entry-hoisted-clobber.js.default'],
+            ['testdfg', 'testapi'],
+        )
+        self.assertEqual(step.stressTestFailures_filtered, ['stress/force-error.js.bytecode-cache'])
+        self.assertEqual(step.binaryFailures_filtered, ['testdfg'])
+        self.assertEqual(sorted(step.pre_existing_failures_in_results_db), ['stress/dfg-osr-entry-hoisted-clobber.js.default', 'testapi'])
+
+    @defer.inlineCallbacks
+    def test_caps_the_number_of_results_db_queries(self) -> None:
+        cap = RunJavaScriptCoreTests.MAX_FAILURES_TO_CHECK_RESULTS_DB
+        stress_test_failures = [f'stress/force-error.js.ftl-no-cjit-{i}' for i in range(cap + 10)]
+        binary_failures = ['testmasm', 'testair', 'testb3', 'testdfg', 'testapi', 'testLibJSCTools']
+        step = self.configureStep(set(stress_test_failures) | set(binary_failures))
+        yield step.filter_failures_using_results_db(stress_test_failures, binary_failures)
+        self.assertEqual(self.queried, stress_test_failures[:cap] + binary_failures)
+
+    @defer.inlineCallbacks
+    def test_a_verdict_in_the_included_set_removes_the_failure(self) -> Generator[Any, Any, None]:
+        step = self.configureStep(set())
+        logs = []
+        step._addToLog = lambda logName, message: logs.append(message) or defer.succeed(None)
+        self.patch_flaky_verdicts({'stress/force-error.js.bytecode-cache': FlakyVerdict(flaky_type='CleanTree', pr_numbers={12345})})
+
+        yield step.filter_failures_using_results_db(['stress/force-error.js.bytecode-cache'], ['testapi'])
+
+        self.assertEqual(step.stressTestFailures_filtered, [])
+        self.assertEqual(step.binaryFailures_filtered, ['testapi'])
+        self.assertEqual(step.pre_existing_flakes_in_results_db, {'stress/force-error.js.bytecode-cache': 'CleanTree'})
+        self.assertEqual(step.pre_existing_failures_in_results_db, [])
+        self.assertIn("\nstress/force-error.js.bytecode-cache: pre-existing-flake=CleanTree: {'pr_numbers': [12345]}\n", logs)
+        self.assertIn('\nIgnored 1 flaky test(s): stress/force-error.js.bytecode-cache\n', logs)
+        self.assertNotIn('\nWould have ignored 1 flaky test(s): stress/force-error.js.bytecode-cache\n', logs)
+
+    @defer.inlineCallbacks
+    def test_a_verdict_outside_the_included_set_is_recorded_without_ignoring_the_failure(self) -> Generator[Any, Any, None]:
+        step = self.configureStep(set())
+        step.INCLUDED_FLAKY_VERDICTS = frozenset({'CleanTree'})
+        logs = []
+        step._addToLog = lambda logName, message: logs.append(message) or defer.succeed(None)
+        self.patch_flaky_verdicts({'stress/force-error.js.bytecode-cache': FlakyVerdict(flaky_type='BetweenBuilds', pr_numbers={12345})})
+
+        yield step.filter_failures_using_results_db(['stress/force-error.js.bytecode-cache'], ['testapi'])
+
+        self.assertEqual(step.stressTestFailures_filtered, ['stress/force-error.js.bytecode-cache'])
+        self.assertEqual(step.binaryFailures_filtered, ['testapi'])
+        self.assertEqual(step.pre_existing_flakes_in_results_db, {'stress/force-error.js.bytecode-cache': 'BetweenBuilds'})
+        self.assertEqual(step.pre_existing_failures_in_results_db, [])
+        self.assertIn("\nstress/force-error.js.bytecode-cache: pre-existing-flake=BetweenBuilds: {'pr_numbers': [12345]}\n", logs)
+        self.assertIn('\nWould have ignored 1 flaky test(s): stress/force-error.js.bytecode-cache\n', logs)
+        self.assertNotIn('\nIgnored 1 flaky test(s): stress/force-error.js.bytecode-cache\n', logs)
+
+    @defer.inlineCallbacks
+    def test_a_between_builds_verdict_with_no_intra_build_evidence_is_not_excused(self) -> Generator[Any, Any, None]:
+        step = self.configureStep(set())
+        logs = []
+        step._addToLog = lambda logName, message: logs.append(message) or defer.succeed(None)
+        self.patch_flaky_verdicts({'stress/force-error.js.bytecode-cache': FlakyVerdict(flaky_type='BetweenBuilds', pr_numbers={12345})})
+
+        yield step.filter_failures_using_results_db(['stress/force-error.js.bytecode-cache'], ['testapi'])
+
+        self.assertEqual(step.stressTestFailures_filtered, ['stress/force-error.js.bytecode-cache'])
+        self.assertEqual(step.binaryFailures_filtered, ['testapi'])
+        self.assertEqual(step.pre_existing_flakes_in_results_db, {'stress/force-error.js.bytecode-cache': 'BetweenBuilds'})
+        self.assertEqual(step.unsupported_flakes_in_results_db, ['stress/force-error.js.bytecode-cache'])
+        self.assertIn("\nstress/force-error.js.bytecode-cache: pre-existing-flake=BetweenBuilds: {'pr_numbers': [12345]}\n", logs)
+        self.assertIn('\nWould have ignored 1 flaky test(s): stress/force-error.js.bytecode-cache\n', logs)
+        self.assertNotIn('\nIgnored 1 flaky test(s): stress/force-error.js.bytecode-cache\n', logs)
+
+    @defer.inlineCallbacks
+    def test_a_pre_existing_failure_is_not_asked_for_a_flake_verdict(self) -> Generator[Any, Any, None]:
+        step = self.configureStep({'stress/dfg-osr-entry-hoisted-clobber.js.default', 'testapi'})
+
+        yield step.filter_failures_using_results_db(
+            ['stress/force-error.js.bytecode-cache', 'stress/dfg-osr-entry-hoisted-clobber.js.default'],
+            ['testdfg', 'testapi'],
+        )
+
+        self.assertEqual([tests for tests, _ in self.flake_queries], [['stress/force-error.js.bytecode-cache']])
+
+    @defer.inlineCallbacks
+    def test_binary_failures_are_never_asked_for_a_flake_verdict(self) -> Generator[Any, Any, None]:
+        step = self.configureStep(set())
+
+        yield step.filter_failures_using_results_db(
+            ['stress/force-error.js.bytecode-cache', 'stress/dfg-osr-entry-hoisted-clobber.js.default'],
+            ['testdfg', 'testapi'],
+        )
+
+        self.assertEqual(self.queried, [
+            'stress/force-error.js.bytecode-cache', 'stress/dfg-osr-entry-hoisted-clobber.js.default',
+            'testdfg', 'testapi',
+        ])
+        self.assertEqual(len(self.flake_queries), 1)
+        tests, kwargs = self.flake_queries[0]
+        self.assertEqual(tests, sorted([
+            'stress/force-error.js.bytecode-cache', 'stress/dfg-osr-entry-hoisted-clobber.js.default',
+        ]))
+        self.assertEqual(kwargs, {
+            'configuration': {'platform': 'mac', 'style': 'release'}, 'suite': 'javascriptcore-tests',
+            'authors': [], 'pr_number': None,
+        })
+
+    @defer.inlineCallbacks
+    def test_the_jsc_read_forwards_the_change_identity(self) -> Generator[Any, Any, None]:
+        step = self.configureStep(set())
+        self.setProperty('owners', ['jappleseed'])
+        self.setProperty('github.number', 42)
+
+        yield step.filter_failures_using_results_db(['stress/force-error.js.bytecode-cache'], ['testapi'])
+
+        self.assertEqual(len(self.flake_queries), 1)
+        _, kwargs = self.flake_queries[0]
+        self.assertEqual((kwargs['authors'], kwargs['pr_number']), (['jappleseed'], 42))
+
+    @defer.inlineCallbacks
+    def test_caps_the_number_of_flake_verdict_queries(self) -> Generator[Any, Any, None]:
+        cap = RunJavaScriptCoreTests.MAX_FAILURES_TO_CHECK_RESULTS_DB
+        stress_test_failures = [f'stress/force-error.js.ftl-no-cjit-{i}' for i in range(cap + 10)]
+        step = self.configureStep(set())
+
+        yield step.filter_failures_using_results_db(stress_test_failures, [])
+
+        self.assertEqual(len(self.flake_queries), 1)
+        tests, _ = self.flake_queries[0]
+        self.assertEqual(tests, sorted(stress_test_failures[:cap]))
+
+    @defer.inlineCallbacks
+    def test_a_failed_verdict_query_is_recorded_as_unknown(self) -> Generator[Any, Any, None]:
+        step = self.configureStep(set())
+        self.patch_flaky_verdicts({'stress/force-error.js.bytecode-cache': FlakyVerdict(request_failed=True)})
+
+        yield step.filter_failures_using_results_db(['stress/force-error.js.bytecode-cache'], ['testapi'])
+
+        self.assertEqual(step.unknown_flakes_in_results_db, ['stress/force-error.js.bytecode-cache'])
+        self.assertEqual(step.pre_existing_flakes_in_results_db, {})
+        self.assertEqual(step.stressTestFailures_filtered, ['stress/force-error.js.bytecode-cache'])
+        self.assertEqual(step.binaryFailures_filtered, ['testapi'])
 
 
 class TestRunWebKitTests(BuildStepMixinAdditions, unittest.TestCase):
@@ -2035,6 +2692,77 @@ ts","version":4,"num_passes":42158,"pixel_tests_enabled":false,"date":"11:28AM o
         self.setProperty('configuration', 'debug')
         self.setProperty('passed_mac_wk2', True)
         self.expect_outcome(result=SKIPPED, state_string='Skipped layout-tests')
+        return self.run_step()
+
+    def test_skip_for_change_without_build_inputs_on_merge_queue(self):
+        # Nothing was built, and CheckStatusOnEWSQueues didn't run, so passed_mac_wk2 isn't set.
+        self.configureStep()
+        self.setProperty('buildername', 'Merge-Queue')
+        self.setProperty('fullPlatform', 'mac')
+        self.setProperty('configuration', 'debug')
+        self.setProperty('build_relevant', False)
+        self.expect_outcome(result=SKIPPED, state_string='Skipped layout-tests')
+        return self.run_step()
+
+    def test_skip_for_change_without_build_inputs_even_when_mac_wk2_has_not_passed_on_merge_queue(self):
+        self.configureStep()
+        self.setProperty('buildername', 'Merge-Queue')
+        self.setProperty('fullPlatform', 'mac')
+        self.setProperty('configuration', 'debug')
+        self.setProperty('build_relevant', False)
+        self.setProperty('passed_mac_wk2', None)
+        self.expect_outcome(result=SKIPPED, state_string='Skipped layout-tests')
+        return self.run_step()
+
+    def test_skip_for_mac_wk2_passed_change_with_build_inputs_on_merge_queue(self):
+        self.configureStep()
+        self.setProperty('buildername', 'Merge-Queue')
+        self.setProperty('fullPlatform', 'mac')
+        self.setProperty('configuration', 'debug')
+        self.setProperty('build_relevant', True)
+        self.setProperty('passed_mac_wk2', True)
+        self.expect_outcome(result=SKIPPED, state_string='Skipped layout-tests')
+        return self.run_step()
+
+    def test_success_on_merge_queue_for_change_mac_wk2_skipped(self):
+        # A pull request labeled skip-ews is reported as skipped by mac-wk2, so the merge queue is its only test run.
+        self.configureStep()
+        self.setProperty('buildername', 'Merge-Queue')
+        self.setProperty('platform', 'mac')
+        self.setProperty('fullPlatform', 'mac-sequoia')
+        self.setProperty('configuration', 'release')
+        self.setProperty('build_relevant', True)
+        self.setProperty('passed_mac_wk2', None)
+        self.expectRemoteCommands(
+            ExpectShell(workdir='wkdir',
+                        logfiles={'json': self.jsonFileName},
+                        log_environ=False,
+                        timeout=19800,
+                        command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', 'python3 Tools/Scripts/run-webkit-tests --no-build --no-show-results --no-new-test-results --clobber-old-results --release --results-directory layout-test-results --debug-rwt-logging --exit-after-n-failures 60 --skip-failing-tests 2>&1 | Tools/Scripts/filter-test-logs layout'],
+                        )
+            .exit(0),
+        )
+        self.expect_outcome(result=SUCCESS, state_string='Passed layout tests')
+        return self.run_step()
+
+    def test_success_on_merge_queue_for_change_mac_wk2_failed(self):
+        self.configureStep()
+        self.setProperty('buildername', 'Merge-Queue')
+        self.setProperty('platform', 'mac')
+        self.setProperty('fullPlatform', 'mac-sequoia')
+        self.setProperty('configuration', 'release')
+        self.setProperty('build_relevant', True)
+        self.setProperty('passed_mac_wk2', False)
+        self.expectRemoteCommands(
+            ExpectShell(workdir='wkdir',
+                        logfiles={'json': self.jsonFileName},
+                        log_environ=False,
+                        timeout=19800,
+                        command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', 'python3 Tools/Scripts/run-webkit-tests --no-build --no-show-results --no-new-test-results --clobber-old-results --release --results-directory layout-test-results --debug-rwt-logging --exit-after-n-failures 60 --skip-failing-tests 2>&1 | Tools/Scripts/filter-test-logs layout'],
+                        )
+            .exit(0),
+        )
+        self.expect_outcome(result=SUCCESS, state_string='Passed layout tests')
         return self.run_step()
 
     def test_parse_results_json_regression(self):
@@ -2204,6 +2932,39 @@ ts","version":4,"num_passes":42158,"pixel_tests_enabled":false,"date":"11:28AM o
         self.expect_outcome(result=FAILURE, state_string='layout-tests (failure)')
         return self.run_step()
 
+    def test_failure_with_failed_results_upload(self):
+        # When the upload to the results server fails, run-webkit-tests exits with -1 (255), but it still prints the results.
+        self.configureStep()
+        self.setProperty('fullPlatform', 'ios-simulator')
+        self.setProperty('configuration', 'release')
+        self.expectRemoteCommands(
+            ExpectShell(workdir='wkdir',
+                        logfiles={'json': self.jsonFileName},
+                        log_environ=False,
+                        timeout=19800,
+                        command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', 'python3 Tools/Scripts/run-webkit-tests --no-build --no-show-results --no-new-test-results --clobber-old-results --release --results-directory layout-test-results --debug-rwt-logging --exit-after-n-failures 60 --skip-failing-tests 2>&1 | Tools/Scripts/filter-test-logs layout'],
+                        )
+            .log('stdio', stdout='''=> Results: 2/5 tests passed (40.0%)
+
+Unexpected flakiness: text-only failures (1)
+  failures/flaky/text.html [ Pass Failure ]
+
+
+Regressions: Unexpected crashes (1)
+  failures/unexpected/crash.html [ Crash ]
+
+Regressions: Unexpected image and text failures (1)
+  failures/unexpected/text-image-checksum.html [ Failure ]
+
+------------------------------------------------------------------------------
+
+Failed to upload test results to https://results.webkit.org (1 failed), exiting with status -1.
+''')
+            .exit(255),
+        )
+        self.expect_outcome(result=FAILURE, state_string='1 flakes 2 failures results upload failed')
+        return self.run_step()
+
     def test_failure_no_failure_limits(self):
         self.configureStep()
         self.setProperty('fullPlatform', 'ios-simulator')
@@ -2368,6 +3129,22 @@ class TestRunWebKitTestsInStressMode(BuildStepMixinAdditions, unittest.TestCase)
         self.setup_step(RunWebKitTestsInStressMode())
         self.property_exceed_failure_limit = 'first_results_exceed_failure_limit'
         self.property_failures = 'first_run_failures'
+
+    def test_failure_blocks_pull_request(self):
+        self.configureStep()
+        next_steps = []
+        self.patch(self.build, 'addStepsAfterCurrentStep', lambda s: next_steps.extend(s))
+        self.patch(RunWebKitTestsInStressMode, 'evaluateResult', lambda s, r: r)
+        self.get_nth_step(0).evaluateCommand(FAILURE)
+        self.assertTrue(BlockPullRequest() in next_steps)
+
+    def test_success_does_not_block_pull_request(self):
+        self.configureStep()
+        next_steps = []
+        self.patch(self.build, 'addStepsAfterCurrentStep', lambda s: next_steps.extend(s))
+        self.patch(RunWebKitTestsInStressMode, 'evaluateResult', lambda s, r: r)
+        self.get_nth_step(0).evaluateCommand(SUCCESS)
+        self.assertFalse(BlockPullRequest() in next_steps)
 
     @defer.inlineCallbacks
     def test_stress_mode_does_not_label_the_build(self) -> None:
@@ -2555,6 +3332,14 @@ class TestRunWebKitTestsInSiteIsolationMode(BuildStepMixinAdditions, unittest.Te
         self.property_exceed_failure_limit = 'first_results_exceed_failure_limit'
         self.property_failures = 'first_run_failures'
 
+    def test_failure_does_not_block_pull_request(self):
+        self.configureStep()
+        next_steps = []
+        self.patch(self.build, 'addStepsAfterCurrentStep', lambda s: next_steps.extend(s))
+        self.patch(RunWebKitTestsInSiteIsolationMode, 'evaluateResult', lambda s, r: r)
+        self.get_nth_step(0).evaluateCommand(FAILURE)
+        self.assertFalse(BlockPullRequest() in next_steps)
+
     def test_success(self):
         self.configureStep()
         self.setProperty('fullPlatform', 'ios-simulator')
@@ -2661,6 +3446,33 @@ class TestRunWebKitTestsWithoutChange(BuildStepMixinAdditions, unittest.TestCase
         with current_hostname(EWS_BUILD_HOSTNAMES[0]):
             return self.run_step()
 
+    def test_passing_with_failed_results_upload(self):
+        self.configureStep()
+        self.setProperty('fullPlatform', 'ios-simulator')
+        self.setProperty('configuration', 'release')
+        self.expectRemoteCommands(
+            ExpectShell(workdir='wkdir',
+                        logfiles={'json': self.jsonFileName},
+                        log_environ=False,
+                        timeout=19800,
+                        command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', f'python3 Tools/Scripts/run-webkit-tests --no-build --no-show-results --no-new-test-results --clobber-old-results --release --results-directory layout-test-results --debug-rwt-logging --exit-after-n-failures 60 --skip-failing-tests --builder-name iOS-13-Simulator-WK2-Tests-EWS --build-number 123 --buildbot-worker ews126 --buildbot-master {EWS_BUILD_HOSTNAMES[0]} --report https://results.webkit.org/ 2>&1 | Tools/Scripts/filter-test-logs layout'],
+                        env={'RESULTS_SERVER_API_KEY': 'test-api-key'},
+                        )
+            .log('stdio', stdout='''=> Results: 2/2 tests passed (100.0%)
+
+=> Tests to be fixed (0):
+
+=> Tests that will only be fixed if they crash (WONTFIX) (0):
+
+
+Failed to upload test results to https://results.webkit.org/ (1 failed), exiting with status -1.
+''')
+            .exit(255),
+        )
+        self.expect_outcome(result=FAILURE, state_string='results upload failed')
+        with current_hostname(EWS_BUILD_HOSTNAMES[0]):
+            return self.run_step()
+
     def test_run_subtest_tests_success(self):
         self.configureStep()
         self.setProperty('fullPlatform', 'ios-simulator')
@@ -2750,14 +3562,14 @@ class TestRunWebKitTestsWithoutChange(BuildStepMixinAdditions, unittest.TestCase
         self.configureStep()
         self.setProperty('fullPlatform', 'ios-simulator')
         self.setProperty('configuration', 'release')
-        self.setProperty('first_run_failures', ['test-was-skipped-patch-removed-expectation-but-still-fails.html'])
-        self.setProperty('second_run_failures', ['test-was-skipped-patch-removed-expectation-but-still-fails.html'])
+        self.setProperty('first_run_failures', ['test-was-skipped-change-removed-expectation-but-still-fails.html'])
+        self.setProperty('second_run_failures', ['test-was-skipped-change-removed-expectation-but-still-fails.html'])
         self.expectRemoteCommands(
             ExpectShell(workdir='wkdir',
                         logfiles={'json': self.jsonFileName},
                         log_environ=False,
                         timeout=19800,
-                        command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', f'python3 Tools/Scripts/run-webkit-tests --no-build --no-show-results --no-new-test-results --clobber-old-results --release --results-directory layout-test-results --debug-rwt-logging --exit-after-n-failures 60 --skip-failing-tests --builder-name iOS-13-Simulator-WK2-Tests-EWS --build-number 123 --buildbot-worker ews126 --buildbot-master {EWS_BUILD_HOSTNAMES[0]} --report https://results.webkit.org/ --skipped=always test-was-skipped-patch-removed-expectation-but-still-fails.html 2>&1 | Tools/Scripts/filter-test-logs layout'],
+                        command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', f'python3 Tools/Scripts/run-webkit-tests --no-build --no-show-results --no-new-test-results --clobber-old-results --release --results-directory layout-test-results --debug-rwt-logging --exit-after-n-failures 60 --skip-failing-tests --builder-name iOS-13-Simulator-WK2-Tests-EWS --build-number 123 --buildbot-worker ews126 --buildbot-master {EWS_BUILD_HOSTNAMES[0]} --report https://results.webkit.org/ --skipped=always test-was-skipped-change-removed-expectation-but-still-fails.html 2>&1 | Tools/Scripts/filter-test-logs layout'],
                         env={'RESULTS_SERVER_API_KEY': 'test-api-key'},
                         )
             .exit(0),
@@ -2770,14 +3582,14 @@ class TestRunWebKitTestsWithoutChange(BuildStepMixinAdditions, unittest.TestCase
         self.configureStep()
         self.setProperty('fullPlatform', 'ios-simulator')
         self.setProperty('configuration', 'release')
-        self.setProperty('first_run_failures', ['test-fails-withpatch1.html', 'test-pre-existent-failure1.html'])
-        self.setProperty('second_run_failures', ['test-fails-withpatch2.html', 'test-pre-existent-failure2.html'])
+        self.setProperty('first_run_failures', ['test-fails-withchange1.html', 'test-pre-existent-failure1.html'])
+        self.setProperty('second_run_failures', ['test-fails-withchange2.html', 'test-pre-existent-failure2.html'])
         self.expectRemoteCommands(
             ExpectShell(workdir='wkdir',
                         logfiles={'json': self.jsonFileName},
                         log_environ=False,
                         timeout=19800,
-                        command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', f'python3 Tools/Scripts/run-webkit-tests --no-build --no-show-results --no-new-test-results --clobber-old-results --release --results-directory layout-test-results --debug-rwt-logging --exit-after-n-failures 60 --skip-failing-tests --builder-name iOS-13-Simulator-WK2-Tests-EWS --build-number 123 --buildbot-worker ews126 --buildbot-master {EWS_BUILD_HOSTNAMES[0]} --report https://results.webkit.org/ --skipped=always test-fails-withpatch1.html test-fails-withpatch2.html test-pre-existent-failure1.html test-pre-existent-failure2.html 2>&1 | Tools/Scripts/filter-test-logs layout'],
+                        command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', f'python3 Tools/Scripts/run-webkit-tests --no-build --no-show-results --no-new-test-results --clobber-old-results --release --results-directory layout-test-results --debug-rwt-logging --exit-after-n-failures 60 --skip-failing-tests --builder-name iOS-13-Simulator-WK2-Tests-EWS --build-number 123 --buildbot-worker ews126 --buildbot-master {EWS_BUILD_HOSTNAMES[0]} --report https://results.webkit.org/ --skipped=always test-fails-withchange1.html test-fails-withchange2.html test-pre-existent-failure1.html test-pre-existent-failure2.html 2>&1 | Tools/Scripts/filter-test-logs layout'],
                         env={'RESULTS_SERVER_API_KEY': 'test-api-key'},
                         )
             .log('stdio', stdout='2 failures found.')
@@ -2824,8 +3636,37 @@ class TestRunWebKitTestsWithoutChange(BuildStepMixinAdditions, unittest.TestCase
             .exit(2),
         )
         self.expect_outcome(result=FAILURE, state_string='layout-tests (failure)')
+        self.expect_no_property('clean_tree_run_results')
         with current_hostname(EWS_BUILD_HOSTNAMES[0]):
             return self.run_step()
+
+    def test_sets_clean_tree_run_results(self):
+        self.configureStep()
+        self.setProperty('fullPlatform', 'ios-simulator')
+        self.setProperty('configuration', 'release')
+        results_json = '''ADD_RESULTS({"tests":{"fast":{"flaky.html":{"report":"FLAKY","expected":"PASS","actual":"TIMEOUT PASS"},"failing.html":{"report":"REGRESSION","expected":"PASS","actual":"TEXT"}}},"interrupted":false});'''
+        self.expectRemoteCommands(
+            ExpectShell(workdir='wkdir',
+                        logfiles={'json': self.jsonFileName},
+                        log_environ=False,
+                        timeout=19800,
+                        command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', f'python3 Tools/Scripts/run-webkit-tests --no-build --no-show-results --no-new-test-results --clobber-old-results --release --results-directory layout-test-results --debug-rwt-logging --exit-after-n-failures 60 --skip-failing-tests --builder-name iOS-13-Simulator-WK2-Tests-EWS --build-number 123 --buildbot-worker ews126 --buildbot-master {EWS_BUILD_HOSTNAMES[0]} --report https://results.webkit.org/ 2>&1 | Tools/Scripts/filter-test-logs layout'],
+                        env={'RESULTS_SERVER_API_KEY': 'test-api-key'}
+                        )
+            .log('stdio', stdout='1 failures found.')
+            .log('json', stdout=results_json)
+            .exit(2),
+        )
+        self.expect_outcome(result=FAILURE, state_string='layout-tests (failure)')
+        with current_hostname(EWS_BUILD_HOSTNAMES[0]):
+            rc = self.run_step()
+        self.expect_property(self.property_failures, ['fast/failing.html'])
+        self.expect_property('clean_tree_run_flakies', ['fast/flaky.html'])
+        self.expect_property('clean_tree_run_results', {
+            'fast/flaky.html': {'report': 'FLAKY', 'expected': 'PASS', 'actual': 'TIMEOUT PASS'},
+            'fast/failing.html': {'report': 'REGRESSION', 'expected': 'PASS', 'actual': 'TEXT'},
+        })
+        return rc
 
 
 class TestRunWebKitTestsEWSSiteIsolation(BuildStepMixinAdditions, unittest.TestCase):
@@ -3048,18 +3889,105 @@ class TestAnalyzeLayoutTestsResults(BuildStepMixinAdditions, unittest.TestCase):
     def tearDown(self):
         return self.tear_down_test_build_step()
 
-    def configureStep(self):
+    def configureStep(self, results_db_failures=(), results_db_flakes=()):
         self.setup_step(AnalyzeLayoutTestsResults())
         self.setProperty('first_results_exceed_failure_limit', False)
         self.setProperty('second_results_exceed_failure_limit', False)
         self.setProperty('clean_tree_results_exceed_failure_limit', False)
         self.setProperty('clean_tree_run_failures', [])
 
+        self.results_db_queries = []
+
+        def fake_is_pre_existing(cls, test, **kwargs):
+            self.results_db_queries.append(test)
+            return defer.succeed({
+                'is_existing_failure': test in results_db_failures,
+                'pass_rate': 0 if test in results_db_failures else 100,
+                'raw_data': {},
+                'logs': '',
+                'request_failed': False,
+            })
+
+        self.patch(ResultsDatabase, 'is_test_pre_existing_failure', classmethod(fake_is_pre_existing))
+        self.patch(ResultsDatabase, 'has_commit', classmethod(lambda cls, commit=None: defer.succeed(False)))
+        self.patch(ResultsDatabase, 'flaky_verdicts_for', classmethod(lambda cls, tests, **kwargs: defer.succeed((
+            {test: FlakyVerdict(flaky_type='CleanTree', intra_build_evidence=True) if test in results_db_flakes else FlakyVerdict() for test in tests}, ''))))
+
     def test_failure_introduced_by_change(self):
         self.configureStep()
         self.setProperty('first_run_failures', ["jquery/offset.html"])
         self.setProperty('second_run_failures', ["jquery/offset.html"])
         self.expect_outcome(result=FAILURE, state_string='Found 1 new test failure: jquery/offset.html (failure)')
+        return self.run_step()
+
+    def setFlakyOnCleanTree(self, test, actual='TIMEOUT PASS'):
+        self.setProperty('clean_tree_run_flakies', [test])
+        self.setProperty('clean_tree_run_results', {test: {'actual': actual, 'expected': 'PASS', 'report': 'FLAKY'}})
+
+    def setResultsWithChange(self, first_run_results, second_run_results):
+        self.setProperty('first_run_results', {test: {'actual': actual, 'expected': 'PASS', 'report': 'REGRESSION'} for test, actual in first_run_results.items()})
+        self.setProperty('second_run_results', {test: {'actual': actual, 'expected': 'PASS', 'report': 'REGRESSION'} for test, actual in second_run_results.items()})
+
+    def test_consistent_failure_flaky_on_clean_tree_same_type(self):
+        self.configureStep()
+        self.setProperty('first_run_failures', ['fast/flaky.html'])
+        self.setProperty('second_run_failures', ['fast/flaky.html'])
+        self.setResultsWithChange({'fast/flaky.html': 'TIMEOUT'}, {'fast/flaky.html': 'TIMEOUT'})
+        self.setFlakyOnCleanTree('fast/flaky.html')
+        self.expect_outcome(result=SUCCESS, state_string='Passed layout tests')
+        self.expect_property('build_summary', ' Found test flaky on the clean tree: fast/flaky.html')
+        return self.run_step()
+
+    def test_consistent_failure_flaky_on_clean_tree_different_type(self):
+        self.configureStep()
+        self.setProperty('first_run_failures', ['fast/flaky.html'])
+        self.setProperty('second_run_failures', ['fast/flaky.html'])
+        self.setResultsWithChange({'fast/flaky.html': 'CRASH'}, {'fast/flaky.html': 'CRASH'})
+        self.setFlakyOnCleanTree('fast/flaky.html')
+        self.expect_outcome(result=FAILURE, state_string='Found 1 new test failure: fast/flaky.html (failure)')
+        self.expect_property('build_finish_summary', 'Found 1 new test failure: fast/flaky.html')
+        return self.run_step()
+
+    def test_consistent_failure_flaky_on_clean_tree_missing_results(self):
+        self.configureStep()
+        self.setProperty('first_run_failures', ['fast/flaky.html'])
+        self.setProperty('second_run_failures', ['fast/flaky.html'])
+        self.setResultsWithChange({'fast/flaky.html': 'TIMEOUT'}, {'fast/flaky.html': 'TIMEOUT'})
+        self.setProperty('clean_tree_run_flakies', ['fast/flaky.html'])
+        self.expect_outcome(result=FAILURE, state_string='Found 1 new test failure: fast/flaky.html (failure)')
+        return self.run_step()
+
+    def test_partial_excuse(self):
+        self.configureStep()
+        self.setProperty('first_run_failures', ['fast/flaky.html', 'fast/broken.html'])
+        self.setProperty('second_run_failures', ['fast/flaky.html', 'fast/broken.html'])
+        self.setResultsWithChange(
+            {'fast/flaky.html': 'TIMEOUT', 'fast/broken.html': 'TEXT'},
+            {'fast/flaky.html': 'TIMEOUT', 'fast/broken.html': 'TEXT'},
+        )
+        self.setFlakyOnCleanTree('fast/flaky.html')
+        self.expect_outcome(result=FAILURE, state_string='Found 1 new test failure: fast/broken.html (failure)')
+        self.expect_property('build_finish_summary', 'Found 1 new test failure: fast/broken.html')
+        return self.run_step()
+
+    def test_inconsistent_runs_with_consistent_failure_flaky_on_clean_tree(self):
+        self.configureStep()
+        self.setProperty('first_run_failures', ['fast/flaky.html', 'fast/other.html'])
+        self.setProperty('second_run_failures', ['fast/flaky.html'])
+        self.setResultsWithChange({'fast/flaky.html': 'TIMEOUT', 'fast/other.html': 'TEXT'}, {'fast/flaky.html': 'TIMEOUT'})
+        self.setFlakyOnCleanTree('fast/flaky.html')
+        self.expect_outcome(result=SUCCESS, state_string='Passed layout tests')
+        self.expect_property('build_summary', ' Found flaky test: fast/other.html Found test flaky on the clean tree: fast/flaky.html')
+        return self.run_step()
+
+    def test_consistent_failure_flaky_on_clean_tree_types_differ_between_runs(self):
+        self.configureStep()
+        self.setProperty('first_run_failures', ['fast/flaky.html'])
+        self.setProperty('second_run_failures', ['fast/flaky.html'])
+        self.setResultsWithChange({'fast/flaky.html': 'TEXT'}, {'fast/flaky.html': 'TIMEOUT'})
+        self.setFlakyOnCleanTree('fast/flaky.html', actual='TIMEOUT PASS')
+        self.expect_outcome(result=FAILURE, state_string='Found 1 new test failure: fast/flaky.html (failure)')
+        self.expect_property('build_finish_summary', 'Found 1 new test failure: fast/flaky.html')
         return self.run_step()
 
     def test_failure_on_clean_tree(self):
@@ -3191,7 +4119,7 @@ class TestAnalyzeLayoutTestsResults(BuildStepMixinAdditions, unittest.TestCase):
         self.setProperty('second_results_exceed_failure_limit', True)
         self.setProperty('second_run_failures', [f'test{i}' for i in range(0, 30)])
         self.setProperty('clean_tree_run_failures', [f'test{i}' for i in range(0, 27)])
-        self.expect_outcome(result=RETRY, state_string='Unable to confirm if test failures are introduced by change, retrying build (retry)')
+        self.expect_outcome(result=FAILURE, state_string='Failure limit exceeded. Found at least 3 new test failures: test27 test28 test29 (failure)')
         return self.run_step()
 
     def test_clean_tree_has_some_failures(self):
@@ -3201,7 +4129,168 @@ class TestAnalyzeLayoutTestsResults(BuildStepMixinAdditions, unittest.TestCase):
         self.setProperty('second_results_exceed_failure_limit', True)
         self.setProperty('second_run_failures', [f'test{i}' for i in range(0, 30)])
         self.setProperty('clean_tree_run_failures', [f'test{i}' for i in range(0, 10)])
-        self.expect_outcome(result=FAILURE, state_string='Found 30 new test failures: test0 test1 test10 test11 test12 test13 test14 test15 test16 test17 ... (failure)')
+        self.expect_outcome(result=FAILURE, state_string='Failure limit exceeded. Found at least 20 new test failures: test10 test11 test12 test13 test14 test15 test16 test17 test18 test19 ... (failure)')
+        return self.run_step()
+
+    def test_both_runs_exceed_failure_limit_with_failures_that_are_flaky_on_clean_tree(self):
+        # A test that leaves WebKitTestRunner in a bad state fails the tests after it in every run.
+        # Without the change, those pass on retry.
+        self.configureStep()
+        self.setProperty('first_results_exceed_failure_limit', True)
+        self.setProperty('first_run_failures', [f'test{i}' for i in range(0, 30)])
+        self.setProperty('second_results_exceed_failure_limit', True)
+        self.setProperty('second_run_failures', [f'test{i}' for i in range(0, 30)])
+        self.setProperty('clean_tree_run_failures', [f'test{i}' for i in range(0, 5)])
+        self.setProperty('clean_tree_run_flakies', [f'test{i}' for i in range(5, 30)])
+        self.expect_outcome(result=RETRY, state_string='Unable to confirm if test failures are introduced by change, retrying build (retry)')
+        return self.run_step()
+
+    def test_both_runs_exceed_failure_limit_blames_only_tests_failing_in_both(self):
+        self.configureStep()
+        self.setProperty('first_results_exceed_failure_limit', True)
+        self.setProperty('first_run_failures', [f'test{i}' for i in range(0, 30)])
+        self.setProperty('second_results_exceed_failure_limit', True)
+        self.setProperty('second_run_failures', [f'test{i}' for i in range(25, 55)])
+        self.expect_outcome(result=FAILURE, state_string='Failure limit exceeded. Found at least 5 new test failures: test25 test26 test27 test28 test29 (failure)')
+        return self.run_step()
+
+    def test_both_runs_exceed_failure_limit_without_common_failures(self):
+        self.configureStep()
+        self.setProperty('first_results_exceed_failure_limit', True)
+        self.setProperty('first_run_failures', [f'test{i}' for i in range(0, 30)])
+        self.setProperty('second_results_exceed_failure_limit', True)
+        self.setProperty('second_run_failures', [f'test{i}' for i in range(30, 60)])
+        self.expect_outcome(result=RETRY, state_string='Unable to confirm if test failures are introduced by change, retrying build (retry)')
+        return self.run_step()
+
+    def test_both_runs_exceed_failure_limit_with_failures_known_to_results_db(self):
+        self.configureStep(results_db_failures={'test0', 'test1'}, results_db_flakes={'test2'})
+        self.setProperty('first_results_exceed_failure_limit', True)
+        self.setProperty('first_run_failures', ['test0', 'test1', 'test2'])
+        self.setProperty('second_results_exceed_failure_limit', True)
+        self.setProperty('second_run_failures', ['test0', 'test1', 'test2'])
+        self.expect_outcome(result=RETRY, state_string='Unable to confirm if test failures are introduced by change, retrying build (retry)')
+        return self.run_step()
+
+    def test_both_runs_exceed_failure_limit_with_new_failure_and_failures_known_to_results_db(self):
+        self.configureStep(results_db_failures={'test0'}, results_db_flakes={'test1'})
+        self.setProperty('first_results_exceed_failure_limit', True)
+        self.setProperty('first_run_failures', ['test0', 'test1', 'test2'])
+        self.setProperty('second_results_exceed_failure_limit', True)
+        self.setProperty('second_run_failures', ['test0', 'test1', 'test2'])
+        self.expect_outcome(result=FAILURE, state_string='Failure limit exceeded. Found at least 1 new test failure: test2 (failure)')
+        return self.run_step()
+
+    def test_both_runs_exceed_failure_limit_does_not_excuse_modified_tests(self):
+        # The results database only knows the test without the change.
+        self.configureStep(results_db_failures={'test0'})
+        self.setProperty('modified_tests', ['LayoutTests/test0'])
+        self.setProperty('first_results_exceed_failure_limit', True)
+        self.setProperty('first_run_failures', ['test0'])
+        self.setProperty('second_results_exceed_failure_limit', True)
+        self.setProperty('second_run_failures', ['test0'])
+        self.expect_outcome(result=FAILURE, state_string='Failure limit exceeded. Found at least 1 new test failure: test0 (failure)')
+        return self.run_step()
+
+    def test_both_runs_exceed_failure_limit_on_other_branch_does_not_consult_results_db(self):
+        self.configureStep(results_db_failures={'test0'})
+        self.setProperty('github.base.ref', 'safari-7620-branch')
+        self.setProperty('first_results_exceed_failure_limit', True)
+        self.setProperty('first_run_failures', ['test0'])
+        self.setProperty('second_results_exceed_failure_limit', True)
+        self.setProperty('second_run_failures', ['test0'])
+        self.expect_outcome(result=FAILURE, state_string='Failure limit exceeded. Found at least 1 new test failure: test0 (failure)')
+        rc = self.run_step()
+        self.assertEqual(self.results_db_queries, [])
+        return rc
+
+    def test_one_run_exceeds_failure_limit_does_not_consult_results_db_again(self):
+        # The run that completed already filtered its failures through the results database.
+        self.configureStep(results_db_failures={'test2'})
+        self.setProperty('first_results_exceed_failure_limit', True)
+        self.setProperty('first_run_failures', [f'test{i}' for i in range(0, 30)])
+        self.setProperty('second_run_failures', ['test2'])
+        self.setProperty('second_run_failures_filtered', [])
+        self.expect_outcome(result=RETRY, state_string='Unable to confirm if test failures are introduced by change, retrying build (retry)')
+        rc = self.run_step()
+        self.assertEqual(self.results_db_queries, [])
+        return rc
+
+    def test_both_runs_exceed_failure_limit_checks_every_common_failure_with_results_db(self):
+        failures = [f'test{i}' for i in range(0, 60)]
+        self.configureStep(results_db_failures=set(failures))
+        self.setProperty('first_results_exceed_failure_limit', True)
+        self.setProperty('first_run_failures', failures)
+        self.setProperty('second_results_exceed_failure_limit', True)
+        self.setProperty('second_run_failures', failures)
+        self.expect_outcome(result=RETRY, state_string='Unable to confirm if test failures are introduced by change, retrying build (retry)')
+        rc = self.run_step()
+        self.assertEqual(sorted(self.results_db_queries), sorted(failures))
+        return rc
+
+    def test_all_runs_exceed_failure_limit(self):
+        self.configureStep()
+        self.setProperty('first_results_exceed_failure_limit', True)
+        self.setProperty('first_run_failures', [f'test{i}' for i in range(0, 30)])
+        self.setProperty('second_results_exceed_failure_limit', True)
+        self.setProperty('second_run_failures', [f'test{i}' for i in range(0, 30)])
+        self.setProperty('clean_tree_results_exceed_failure_limit', True)
+        self.setProperty('clean_tree_run_failures', [f'test{i}' for i in range(30, 60)])
+        self.expect_outcome(result=RETRY, state_string='Unable to confirm if test failures are introduced by change, retrying build (retry)')
+        return self.run_step()
+
+    def test_first_run_exceed_failure_limit_with_failure_that_is_flaky_on_clean_tree(self):
+        self.configureStep()
+        self.setProperty('first_results_exceed_failure_limit', True)
+        self.setProperty('first_run_failures', [f'test{i}' for i in range(0, 30)])
+        self.setProperty('second_run_failures', ['test1'])
+        self.setProperty('clean_tree_run_flakies', ['test1'])
+        self.expect_outcome(result=RETRY, state_string='Unable to confirm if test failures are introduced by change, retrying build (retry)')
+        return self.run_step()
+
+    def test_first_run_exceed_failure_limit_with_new_failure_in_second_run(self):
+        self.configureStep()
+        self.setProperty('first_results_exceed_failure_limit', True)
+        self.setProperty('first_run_failures', [f'test{i}' for i in range(0, 30)])
+        self.setProperty('second_run_failures', ['test1', 'test2'])
+        self.setProperty('clean_tree_run_flakies', ['test1'])
+        self.expect_outcome(result=FAILURE, state_string='Found 1 new test failure: test2 (failure)')
+        return self.run_step()
+
+    def test_first_run_exceed_failure_limit_with_failure_only_in_second_run(self):
+        # The first run may have exited before reaching the test, and run-webkit-tests reports a crash
+        # even if the test passes on retry, so one failing run doesn't identify a regression.
+        self.configureStep()
+        self.setProperty('first_results_exceed_failure_limit', True)
+        self.setProperty('first_run_failures', [f'test{i}' for i in range(0, 30)])
+        self.setProperty('second_run_failures', ['test40'])
+        self.expect_outcome(result=RETRY, state_string='Unable to confirm if test failures are introduced by change, retrying build (retry)')
+        return self.run_step()
+
+    def test_second_run_exceed_failure_limit_with_failure_only_in_first_run(self):
+        self.configureStep()
+        self.setProperty('first_run_failures', ['test40'])
+        self.setProperty('second_results_exceed_failure_limit', True)
+        self.setProperty('second_run_failures', [f'test{i}' for i in range(0, 30)])
+        self.expect_outcome(result=RETRY, state_string='Unable to confirm if test failures are introduced by change, retrying build (retry)')
+        return self.run_step()
+
+    def test_second_run_exceed_failure_limit_with_failure_that_is_flaky_on_clean_tree(self):
+        self.configureStep()
+        self.setProperty('first_run_failures', ['test1'])
+        self.setProperty('second_results_exceed_failure_limit', True)
+        self.setProperty('second_run_failures', [f'test{i}' for i in range(0, 30)])
+        self.setProperty('clean_tree_run_flakies', ['test1'])
+        self.expect_outcome(result=RETRY, state_string='Unable to confirm if test failures are introduced by change, retrying build (retry)')
+        return self.run_step()
+
+    def test_second_run_exceed_failure_limit_with_new_failure_in_first_run(self):
+        self.configureStep()
+        self.setProperty('first_run_failures', ['test1', 'test2'])
+        self.setProperty('second_results_exceed_failure_limit', True)
+        self.setProperty('second_run_failures', [f'test{i}' for i in range(0, 30)])
+        self.setProperty('clean_tree_run_failures', ['test1'])
+        self.expect_outcome(result=FAILURE, state_string='Found 1 new test failure: test2 (failure)')
         return self.run_step()
 
     def test_clean_tree_has_lot_of_failures_and_no_new_failure(self):
@@ -3221,7 +4310,7 @@ class TestAnalyzeLayoutTestsResults(BuildStepMixinAdditions, unittest.TestCase):
         self.setProperty('first_run_failures', [f'test{i}' for i in range(0, 300)])
         self.setProperty('second_results_exceed_failure_limit', True)
         self.setProperty('second_run_failures', [f'test{i}' for i in range(0, 300)])
-        failure_message = 'Found 300 new test failures: test0 test1 test10 test100 test101 test102 test103 test104 test105 test106 ...'
+        failure_message = 'Failure limit exceeded. Found at least 300 new test failures: test0 test1 test10 test100 test101 test102 test103 test104 test105 test106 ...'
         self.expect_outcome(result=FAILURE, state_string=failure_message + ' (failure)')
         rc = self.run_step()
         self.expect_property('comment_text', failure_message)
@@ -3343,7 +4432,7 @@ class TestFilterLayoutTestFailuresUsingResultsDB(BuildStepMixinAdditions, unitte
         step = self._configure(pre_existing)
         yield step.filter_failures_using_results_db(failing_tests)
         self.assertEqual(step.failing_tests_filtered, ['real.html'])
-        self.assertEqual(sorted(step.preexisting_failures_in_results_db), ['flaky1.html', 'flaky2.html'])
+        self.assertEqual(sorted(step.pre_existing_failures_in_results_db), ['flaky1.html', 'flaky2.html'])
 
     def test_pre_existing_after_real_failure_still_stripped(self):
         # Regression guard: a pre-existing failure listed after a non-pre-existing one must still be
@@ -3374,9 +4463,9 @@ class TestFilterLayoutTestFailuresUsingResultsDB(BuildStepMixinAdditions, unitte
         yield step.filter_failures_using_results_db(['real.html', 'flaky.html'])
 
         self.assertEqual(step.failing_tests_filtered, ['real.html'])
-        self.assertEqual(step.flaky_failures_in_results_db, {'flaky.html': 'DirtyTree'})
-        self.assertEqual(step.preexisting_failures_in_results_db, [])
-        self.assertEqual(step.results_db_ignore_message(), 'Ignored flaky tests: flaky.html based on results-db')
+        self.assertEqual(step.pre_existing_flakes_in_results_db, {'flaky.html': 'DirtyTree'})
+        self.assertEqual(step.pre_existing_failures_in_results_db, [])
+        self.assertEqual(step.results_db_ignore_message(), 'Ignored pre-existing flakes: flaky.html')
 
     @defer.inlineCallbacks
     def test_a_verdict_outside_the_included_set_is_recorded_without_ignoring_the_failure(self) -> Generator[Any, Any, None]:
@@ -3393,7 +4482,24 @@ class TestFilterLayoutTestFailuresUsingResultsDB(BuildStepMixinAdditions, unitte
         yield step.filter_failures_using_results_db(['real.html', 'flaky.html'])
 
         self.assertEqual(step.failing_tests_filtered, ['real.html', 'flaky.html'])
-        self.assertEqual(step.flaky_failures_in_results_db, {'flaky.html': 'BetweenBuilds'})
+        self.assertEqual(step.pre_existing_flakes_in_results_db, {'flaky.html': 'BetweenBuilds'})
+
+    @defer.inlineCallbacks
+    def test_a_between_builds_verdict_with_no_intra_build_evidence_is_not_excused(self) -> Generator[Any, Any, None]:
+        step = self._configure(set())
+        self.patch(ResultsDatabase, 'flaky_verdicts_for', classmethod(
+            lambda cls, tests, **kwargs: defer.succeed(({
+                test: (
+                    FlakyVerdict(flaky_type='BetweenBuilds')
+                    if test == 'flaky.html' else FlakyVerdict()
+                ) for test in tests
+            }, ''))))
+
+        yield step.filter_failures_using_results_db(['real.html', 'flaky.html'])
+
+        self.assertEqual(step.failing_tests_filtered, ['real.html', 'flaky.html'])
+        self.assertEqual(step.pre_existing_flakes_in_results_db, {'flaky.html': 'BetweenBuilds'})
+        self.assertEqual(step.unsupported_flakes_in_results_db, ['flaky.html'])
 
     @defer.inlineCallbacks
     def test_a_test_with_no_verdict_is_not_treated_as_sound(self):
@@ -3406,7 +4512,7 @@ class TestFilterLayoutTestFailuresUsingResultsDB(BuildStepMixinAdditions, unitte
         yield step.filter_failures_using_results_db(['real.html'])
 
         self.assertEqual(step.failing_tests_filtered, ['real.html'])
-        self.assertEqual(step.flaky_failures_in_results_db, {})
+        self.assertEqual(step.pre_existing_flakes_in_results_db, {})
 
     @defer.inlineCallbacks
     def test_the_ignore_message_covers_both_categories(self):
@@ -3424,7 +4530,7 @@ class TestFilterLayoutTestFailuresUsingResultsDB(BuildStepMixinAdditions, unitte
         self.assertEqual(step.failing_tests_filtered, [])
         self.assertEqual(
             step.results_db_ignore_message(),
-            'Ignored pre-existing failures: pre-existing.html; flaky tests: flaky.html based on results-db',
+            'Ignored pre-existing failures: pre-existing.html\nIgnored pre-existing flakes: flaky.html',
         )
 
     @defer.inlineCallbacks
@@ -3432,12 +4538,31 @@ class TestFilterLayoutTestFailuresUsingResultsDB(BuildStepMixinAdditions, unitte
         # buildbot overwrites build.results after the step that ignored the failures, so the verdict
         # has to be restored here. Driven by a property rather than the summary's wording.
         self.setup_step(SetBuildSummary())
-        self.setProperty('build_summary', 'Ignored flaky tests: flaky.html based on results-db')
+        self.setProperty('build_summary', 'Ignored pre-existing flakes: flaky.html')
         self.setProperty('force_build_success', True)
         self.build.results = FAILURE
         self.expect_outcome(result=SUCCESS)
         yield self.run_step()
         self.assertEqual(self.build.results, SUCCESS)
+
+    @defer.inlineCallbacks
+    def test_set_build_summary_fails_a_build_with_stress_mode_failures(self):
+        self.setup_step(SetBuildSummary())
+        self.setProperty('build_summary', RunWebKitTestsInStressMode.FAILURE_MSG_IN_STRESS_MODE)
+        self.setProperty('force_build_success', True)
+        self.build.results = SUCCESS
+        self.expect_outcome(result=SUCCESS)
+        yield self.run_step()
+        self.assertEqual(self.build.results, FAILURE)
+
+    @defer.inlineCallbacks
+    def test_set_build_summary_keeps_a_cancelled_build_cancelled(self):
+        self.setup_step(SetBuildSummary())
+        self.setProperty('build_summary', 'Passed layout tests')
+        self.build.results = CANCELLED
+        self.expect_outcome(result=SUCCESS)
+        yield self.run_step()
+        self.assertEqual(self.build.results, CANCELLED)
 
     def test_ignoring_every_failure_sets_the_property_set_build_summary_reads(self):
         # The other half of the wiring: nothing else tells SetBuildSummary to keep this build green.
@@ -3449,8 +4574,8 @@ class TestFilterLayoutTestFailuresUsingResultsDB(BuildStepMixinAdditions, unitte
         step._addToLog = lambda logName, message: defer.succeed(None)
         step.incorrectLayoutLines = []
         step.failing_tests_filtered = []
-        step.preexisting_failures_in_results_db = ['pre-existing.html']
-        step.flaky_failures_in_results_db = ['flaky.html']
+        step.pre_existing_failures_in_results_db = ['pre-existing.html']
+        step.pre_existing_flakes_in_results_db = ['flaky.html']
         self.patch(self.build, 'addStepsAfterCurrentStep', lambda steps: None)
 
         self.assertEqual(step.evaluateCommand(Cmd()), WARNINGS)
@@ -3490,6 +4615,180 @@ class TestFilterLayoutTestFailuresUsingResultsDB(BuildStepMixinAdditions, unitte
             {'platform': 'mac', 'style': 'release', 'flavor': 'wk2'},
         )
 
+    def test_a_flavor_override_takes_precedence_over_the_flavor_property(self):
+        # A step running more than one driver queries each driver's results under its own flavor.
+        self.setup_step(RunWebKitTests())
+        step = self.get_nth_step(0)
+        self.setProperty('platform', 'mac')
+        self.setProperty('configuration', 'release')
+        self.setProperty('flavor', 'wk2')
+        with step.overriding_results_db_flavor('wk1'):
+            self.assertEqual(step.results_db_query_configuration()['flavor'], 'wk1')
+            with step.overriding_results_db_flavor(None):
+                self.assertEqual(step.results_db_query_configuration()['flavor'], 'wk2')
+            self.assertEqual(step.results_db_query_configuration()['flavor'], 'wk1')
+        self.assertEqual(step.results_db_query_configuration()['flavor'], 'wk2')
+        self.assertIsNone(step.results_db_flavor_override)
+
+    @defer.inlineCallbacks
+    def test_flaky_verdicts_are_returned_without_being_recorded_on_the_step(self):
+        self.setup_step(RunWebKitTests())
+        step = self.get_nth_step(0)
+        step._addToLog = lambda logName, message: defer.succeed(None)
+        self.patch(ResultsDatabase, 'flaky_verdicts_for', classmethod(lambda cls, tests, **kwargs: defer.succeed((
+            {'flaky.html': FlakyVerdict(flaky_type=ResultsDatabase.DIRTY_TREE_VERDICT, intra_build_evidence=True)}, ''))))
+
+        verdicts = yield step.flaky_verdicts_using_results_db({'flaky.html', 'unknown.html'})
+        self.assertEqual(verdicts.flaky, {'flaky.html': ResultsDatabase.DIRTY_TREE_VERDICT})
+        self.assertEqual(verdicts.unknown, ['unknown.html'])
+        self.assertEqual(verdicts.excused, {'flaky.html'})
+        self.assertEqual(step.pre_existing_flakes_in_results_db, {})
+        self.assertIsNone(self.getProperty('results-db_first_run_flaky'))
+
+    def test_glib_queries_include_the_architecture(self):
+        self.setup_step(RunWebKitTests())
+        self.setProperty('platform', 'wpe')
+        self.setProperty('configuration', 'release')
+        self.setProperty('flavor', 'wk2')
+        self.setProperty('architecture', 'x86_64')
+        self.assertEqual(
+            self.get_nth_step(0).results_db_query_configuration(),
+            {'platform': 'WPE', 'style': 'release', 'flavor': 'wk2', 'architecture': 'x86_64'},
+        )
+
+    def test_glib_queries_prefer_the_machine_architecture(self):
+        # Queues without architectures in config.json only know it from the worker.
+        self.setup_step(RunWebKitTests())
+        self.setProperty('platform', 'gtk')
+        self.setProperty('configuration', 'release')
+        self.setProperty('machine_architecture', 'arm64')
+        self.assertEqual(
+            self.get_nth_step(0).results_db_query_configuration(),
+            {'platform': 'GTK', 'style': 'release', 'architecture': 'arm64'},
+        )
+
+    def test_glib_queries_skip_a_multi_architecture_value(self):
+        self.setup_step(RunWebKitTests())
+        self.setProperty('platform', 'wpe')
+        self.setProperty('configuration', 'release')
+        self.setProperty('architecture', 'x86_64 arm64')
+        self.assertEqual(
+            self.get_nth_step(0).results_db_query_configuration(),
+            {'platform': 'WPE', 'style': 'release'},
+        )
+
+    def test_mac_queries_include_the_intel_architecture(self):
+        # Most mac history is arm64, so a failure seen only on x86_64 has a high pooled pass rate.
+        self.setup_step(RunWebKitTests())
+        self.setProperty('platform', 'mac')
+        self.setProperty('configuration', 'release')
+        self.setProperty('flavor', 'wk2')
+        self.setProperty('machine_architecture', 'x86_64')
+        self.assertEqual(
+            self.get_nth_step(0).results_db_query_configuration(),
+            {'platform': 'mac', 'style': 'release', 'flavor': 'wk2', 'architecture': 'x86_64'},
+        )
+
+    def test_mac_queries_include_the_apple_silicon_architecture(self):
+        self.setup_step(RunWebKitTests())
+        self.setProperty('platform', 'mac')
+        self.setProperty('configuration', 'release')
+        self.setProperty('flavor', 'wk2')
+        self.setProperty('machine_architecture', 'arm64')
+        self.assertEqual(
+            self.get_nth_step(0).results_db_query_configuration(),
+            {'platform': 'mac', 'style': 'release', 'flavor': 'wk2', 'architecture': 'arm64'},
+        )
+
+    def test_mac_queries_pool_architectures_when_the_architecture_is_unknown(self):
+        self.setup_step(RunWebKitTests())
+        self.setProperty('platform', 'mac')
+        self.setProperty('configuration', 'release')
+        self.setProperty('flavor', 'wk2')
+        self.assertEqual(
+            self.get_nth_step(0).results_db_query_configuration(),
+            {'platform': 'mac', 'style': 'release', 'flavor': 'wk2'},
+        )
+
+    def test_mac_queries_skip_a_multi_architecture_value(self):
+        # The build queue's config.json lists both architectures, which says nothing about this worker.
+        self.setup_step(RunWebKitTests())
+        self.setProperty('platform', 'mac')
+        self.setProperty('configuration', 'release')
+        self.setProperty('flavor', 'wk2')
+        self.setProperty('architecture', 'x86_64 arm64')
+        self.assertEqual(
+            self.get_nth_step(0).results_db_query_configuration(),
+            {'platform': 'mac', 'style': 'release', 'flavor': 'wk2'},
+        )
+
+    @defer.inlineCallbacks
+    def test_mac_flaky_query_uses_the_same_architecture(self):
+        # EWS rows carry the worker's architecture, so the flaky-window query is scoped the same way.
+        configurations = []
+
+        def fake_flaky_verdicts_for(cls, tests, configuration=None, **kwargs):
+            configurations.append(configuration)
+            return defer.succeed(({test: FlakyVerdict() for test in tests}, ''))
+
+        self.setup_step(RunWebKitTests())
+        step = self.get_nth_step(0)
+        step._addToLog = lambda logName, message: defer.succeed(None)
+        self.setProperty('platform', 'mac')
+        self.setProperty('configuration', 'release')
+        self.setProperty('flavor', 'wk2')
+        self.setProperty('machine_architecture', 'x86_64')
+        self.patch(ResultsDatabase, 'flaky_verdicts_for', classmethod(fake_flaky_verdicts_for))
+
+        yield step.pre_existing_flakes_using_results_db({'flaky.html'})
+        self.assertEqual(configurations, [{'platform': 'mac', 'style': 'release', 'flavor': 'wk2', 'architecture': 'x86_64'}])
+
+    def _configure_architecture_fallback(self, platform, has_results_for_architecture):
+        # Records each pre-existing query's configuration; the architecture-specific one has results only if asked.
+        configurations = []
+        step = self._configure(pre_existing=set())
+        self.setProperty('platform', platform)
+        self.setProperty('configuration', 'release')
+        self.setProperty('flavor', 'wk2')
+        self.setProperty('machine_architecture', 'x86_64')
+
+        def fake_is_pre_existing(cls, test, configuration=None, **kwargs):
+            configurations.append(configuration)
+            if 'architecture' in configuration and not has_results_for_architecture:
+                return defer.succeed({'is_existing_failure': False, 'pass_rate': 'Unknown', 'raw_data': {}, 'logs': '', 'request_failed': True})
+            return defer.succeed({'is_existing_failure': True, 'pass_rate': 0, 'raw_data': {}, 'logs': '', 'request_failed': False})
+
+        self.patch(ResultsDatabase, 'is_test_pre_existing_failure', classmethod(fake_is_pre_existing))
+        return step, configurations
+
+    @defer.inlineCallbacks
+    def test_mac_queries_across_architectures_when_the_architecture_has_no_results(self):
+        # Intel results reach the results database after Apple Silicon ones, so a recent commit can have none yet.
+        step, configurations = self._configure_architecture_fallback('mac', has_results_for_architecture=False)
+        yield step.filter_failures_using_results_db(['failing.html'])
+        self.assertEqual(configurations, [
+            {'platform': 'mac', 'style': 'release', 'flavor': 'wk2', 'architecture': 'x86_64'},
+            {'platform': 'mac', 'style': 'release', 'flavor': 'wk2'},
+        ])
+        self.assertEqual(step.pre_existing_failures_in_results_db, ['failing.html'])
+        self.assertEqual(step.failing_tests_filtered, [])
+
+    @defer.inlineCallbacks
+    def test_mac_does_not_query_across_architectures_when_the_architecture_has_results(self):
+        step, configurations = self._configure_architecture_fallback('mac', has_results_for_architecture=True)
+        yield step.filter_failures_using_results_db(['failing.html'])
+        self.assertEqual(configurations, [{'platform': 'mac', 'style': 'release', 'flavor': 'wk2', 'architecture': 'x86_64'}])
+        self.assertEqual(step.pre_existing_failures_in_results_db, ['failing.html'])
+
+    @defer.inlineCallbacks
+    def test_gtk_does_not_query_across_architectures_when_the_architecture_has_no_results(self):
+        # GTK and WPE query per architecture so that another architecture's failures never excuse this one's.
+        step, configurations = self._configure_architecture_fallback('gtk', has_results_for_architecture=False)
+        yield step.filter_failures_using_results_db(['failing.html'])
+        self.assertEqual(configurations, [{'platform': 'GTK', 'style': 'release', 'flavor': 'wk2', 'architecture': 'x86_64'}])
+        self.assertEqual(step.pre_existing_failures_in_results_db, [])
+        self.assertEqual(step.failing_tests_filtered, ['failing.html'])
+
     def test_site_isolation_queries_keep_their_platform(self) -> None:
         # mac has its own site-isolation post-commit queue, so dropping the platform here would
         # fold another platform's history for the same test into the verdict.
@@ -3525,6 +4824,570 @@ class TestFilterLayoutTestFailuresUsingResultsDB(BuildStepMixinAdditions, unitte
         failing_tests = [f'test{i}.html' for i in range(cap + 10)]
         yield step.filter_failures_using_results_db(failing_tests)
         self.assertEqual(len(queried), cap)
+
+    @defer.inlineCallbacks
+    def test_a_test_whose_expectations_this_change_modifies_is_not_excused_as_pre_existing(self):
+        # Removing an expectation claims the test passes now, which the database cannot vouch for.
+        step = self._configure({'ungardened.html', 'unrelated.html'})
+        self.setProperty('modified_tests', ['LayoutTests/ungardened.html'])
+
+        yield step.filter_failures_using_results_db(['ungardened.html', 'unrelated.html'])
+
+        self.assertEqual(step.failing_tests_filtered, ['ungardened.html'])
+        self.assertEqual(step.pre_existing_failures_in_results_db, ['unrelated.html'])
+        self.assertEqual(step.tests_modified_by_change, ['ungardened.html'])
+
+    @defer.inlineCallbacks
+    def test_a_test_this_change_modifies_is_not_excused_as_a_known_flake(self):
+        step = self._configure(set())
+        self.setProperty('modified_tests', ['LayoutTests/modified.html'])
+        self.patch(ResultsDatabase, 'flaky_verdicts_for', classmethod(
+            lambda cls, tests, **kwargs: defer.succeed((
+                {test: FlakyVerdict(flaky_type='DirtyTree', build_urls={'https://build.webkit.org/'}) for test in tests}, ''))))
+
+        yield step.filter_failures_using_results_db(['modified.html', 'flaky.html'])
+
+        # flaky.html is excused by its verdict, modified.html is never queried at all.
+        self.assertEqual(step.failing_tests_filtered, ['modified.html'])
+        self.assertEqual(step.pre_existing_flakes_in_results_db, {'flaky.html': 'DirtyTree'})
+
+    @defer.inlineCallbacks
+    def test_results_db_is_not_queried_for_tests_this_change_modifies(self):
+        queried = []
+
+        def fake_is_pre_existing(cls, test, **kwargs):
+            queried.append(test)
+            return defer.succeed({
+                'is_existing_failure': True, 'pass_rate': 0, 'raw_data': {}, 'logs': '', 'request_failed': False,
+            })
+
+        step = self._configure(set())
+        self.patch(ResultsDatabase, 'is_test_pre_existing_failure', classmethod(fake_is_pre_existing))
+        self.setProperty('modified_tests', ['LayoutTests/modified.html'])
+
+        yield step.filter_failures_using_results_db(['modified.html', 'other.html'])
+
+        self.assertEqual(queried, ['other.html'])
+
+    @defer.inlineCallbacks
+    def test_modified_tests_are_matched_without_the_layouttests_prefix(self):
+        # FindModifiedLayoutTests stores 'LayoutTests/foo.html'; failures are reported as 'foo.html'.
+        step = self._configure({'ipc/invalid-message-to-web-process-crash.html'})
+        self.setProperty('modified_tests', ['LayoutTests/ipc/invalid-message-to-web-process-crash.html'])
+
+        yield step.filter_failures_using_results_db(['ipc/invalid-message-to-web-process-crash.html'])
+
+        self.assertEqual(step.failing_tests_filtered, ['ipc/invalid-message-to-web-process-crash.html'])
+        self.assertEqual(step.pre_existing_failures_in_results_db, [])
+
+    @defer.inlineCallbacks
+    def test_tests_this_change_does_not_touch_are_still_excused(self):
+        # Over-reach guard: modified_tests must not stop unrelated failures being ignored.
+        step = self._configure({'unrelated.html'})
+        self.setProperty('modified_tests', ['LayoutTests/modified.html'])
+
+        yield step.filter_failures_using_results_db(['unrelated.html'])
+
+        self.assertEqual(step.failing_tests_filtered, [])
+        self.assertEqual(step.pre_existing_failures_in_results_db, ['unrelated.html'])
+        self.assertEqual(step.tests_modified_by_change, [])
+
+    @defer.inlineCallbacks
+    def test_without_modified_tests_every_failure_is_still_checked(self):
+        step = self._configure({'pre-existing.html'})
+
+        yield step.filter_failures_using_results_db(['pre-existing.html', 'real.html'])
+
+        self.assertEqual(step.failing_tests_filtered, ['real.html'])
+        self.assertEqual(step.pre_existing_failures_in_results_db, ['pre-existing.html'])
+        self.assertEqual(step.tests_modified_by_change, [])
+
+
+class TestLayoutTestsOnQueuesRunningBothDrivers(BuildStepMixinAdditions, unittest.TestCase):
+    """
+    The mac WK2 queues pass `-2 -1`, so run-webkit-tests runs WebKitTestRunner and then DumpRenderTree,
+    writing the WK1 results to layout-test-results/wk1/full_results.json.
+    """
+
+    WK1_TEST = 'platform/mac/fast/AppleScript/001.html'
+    WK2_TEST = 'fast/forms/input-text.html'
+    JSON = 'layout-test-results/full_results.json'
+    WK1_JSON = 'layout-test-results/wk1/full_results.json'
+    RUN_COMMAND = 'python3 Tools/Scripts/run-webkit-tests --no-build --no-show-results --no-new-test-results --clobber-old-results --release --results-directory layout-test-results --debug-rwt-logging --exit-after-n-failures 60 --skip-failing-tests {} 2>&1 | Tools/Scripts/filter-test-logs layout'
+
+    # FIXME: Several test classes replace filter_failures_using_results_db on RunWebKitTests and its
+    # subclasses with a stub, and never restore it. These tests need the real one, so they capture it
+    # at import, before any of those run, and patch it back for each test. Those classes should use
+    # self.patch() instead.
+    real_filter_failures_using_results_db = staticmethod(RunWebKitTests.filter_failures_using_results_db)
+
+    def setUp(self):
+        self.longMessage = True
+        self.queried = []
+        return self.setup_test_build_step()
+
+    def tearDown(self):
+        return self.tear_down_test_build_step()
+
+    @staticmethod
+    def results_json(failures=(), interrupted=False):
+        tests = {}
+        for test in failures:
+            node = tests
+            *directories, name = test.split('/')
+            for directory in directories:
+                node = node.setdefault(directory, {})
+            node[name] = {'report': 'REGRESSION', 'expected': 'PASS', 'actual': 'TEXT'}
+        return 'ADD_RESULTS({});'.format(json.dumps({'tests': tests, 'interrupted': interrupted}))
+
+    def configureStep(self, step, pre_existing=(), additional_arguments=('-2', '-1')):
+        self.setup_step(step)
+        self.patch(RunWebKitTests, 'filter_failures_using_results_db', self.real_filter_failures_using_results_db)
+        self.patch(ReRunWebKitTests, 'filter_failures_using_results_db', self.real_filter_failures_using_results_db)
+        self.setProperty('platform', 'mac')
+        self.setProperty('fullPlatform', 'mac-sequoia')
+        self.setProperty('configuration', 'release')
+        if additional_arguments is not None:
+            self.setProperty('additionalArguments', list(additional_arguments))
+
+        def fake_is_pre_existing(cls, test, configuration=None, **kwargs):
+            self.queried.append((test, configuration.get('flavor')))
+            return defer.succeed({
+                'is_existing_failure': test in pre_existing,
+                'pass_rate': 0 if test in pre_existing else 100,
+                'raw_data': {}, 'logs': '', 'request_failed': False,
+            })
+
+        self.patch(ResultsDatabase, 'is_test_pre_existing_failure', classmethod(fake_is_pre_existing))
+        self.patch(ResultsDatabase, 'has_commit', classmethod(lambda cls, commit=None: defer.succeed(False)))
+        self.next_steps = []
+        self.patch(self.build, 'addStepsAfterCurrentStep', lambda steps: self.next_steps.extend(steps))
+
+    def expect_layout_tests(self, wk2_failures=(), wk1_failures=(), wk1_interrupted=False, wk2_interrupted=False, arguments='-2 -1', command=None, **kwargs):
+        expected = ExpectShell(
+            workdir='wkdir',
+            logfiles={'json': self.JSON, 'json-wk1': self.WK1_JSON},
+            log_environ=False,
+            timeout=19800,
+            command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', command or self.RUN_COMMAND.format(arguments)],
+            **kwargs,
+        )
+        expected.log('json', stdout=self.results_json(wk2_failures, interrupted=wk2_interrupted))
+        expected.log('json-wk1', stdout=self.results_json(wk1_failures, interrupted=wk1_interrupted))
+        failures = len(wk2_failures) + len(wk1_failures)
+        if failures:
+            expected.log('stdio', stdout=f'Regressions: Unexpected text-only failures ({failures})\n')
+        self.expectRemoteCommands(expected.exit(1 if failures else 0))
+
+    def scheduled(self, step_class):
+        return any(isinstance(step, step_class) for step in self.next_steps)
+
+    @defer.inlineCallbacks
+    def test_a_pre_existing_wk1_failure_is_excused_without_a_rerun(self):
+        self.configureStep(RunWebKitTests(), pre_existing={self.WK1_TEST})
+        self.expect_layout_tests(wk1_failures=[self.WK1_TEST])
+        self.expect_outcome(result=WARNINGS, state_string='Ignored 1 pre-existing failure(s)')
+        yield self.run_step()
+
+        self.assertEqual(self.queried, [(self.WK1_TEST, 'wk1')])
+        self.assertEqual(self.getProperty('first_run_failures'), [])
+        self.assertEqual(self.getProperty('first_run_wk1_failures'), [self.WK1_TEST])
+        self.assertEqual(self.getProperty('first_run_wk1_failures_filtered'), [])
+        self.assertEqual(self.getProperty('results-db_first_run_wk1_pre_existing'), [self.WK1_TEST])
+        self.assertEqual(self.getProperty('build_summary'), f'Ignored pre-existing failures: {self.WK1_TEST} (WK1)')
+        self.assertTrue(self.getProperty('force_build_success'))
+        self.assertFalse(self.scheduled(ReRunWebKitTests))
+
+    @defer.inlineCallbacks
+    def test_a_new_wk1_failure_is_rerun(self):
+        self.configureStep(RunWebKitTests())
+        self.expect_layout_tests(wk1_failures=[self.WK1_TEST])
+        self.expect_outcome(result=FAILURE, state_string='1 failures')
+        yield self.run_step()
+
+        self.assertEqual(self.queried, [(self.WK1_TEST, 'wk1')])
+        self.assertEqual(self.getProperty('first_run_wk1_failures'), [self.WK1_TEST])
+        self.assertEqual(self.getProperty('first_run_wk1_failures_filtered'), [self.WK1_TEST])
+        self.assertTrue(self.scheduled(ReRunWebKitTests))
+        # The build stays labelled wk2, the wk1 queries do not leak into later ones.
+        self.assertEqual(self.getProperty('flavor'), 'wk2')
+        self.assertEqual(self.get_nth_step(0).results_db_query_configuration()['flavor'], 'wk2')
+
+    @defer.inlineCallbacks
+    def test_each_driver_queries_its_own_flavor(self):
+        self.configureStep(RunWebKitTests(), pre_existing={self.WK2_TEST})
+        self.expect_layout_tests(wk2_failures=[self.WK2_TEST], wk1_failures=[self.WK1_TEST])
+        self.expect_outcome(result=FAILURE, state_string='2 failures')
+        yield self.run_step()
+
+        self.assertEqual(self.queried, [(self.WK2_TEST, 'wk2'), (self.WK1_TEST, 'wk1')])
+        self.assertEqual(self.getProperty('first_run_failures_filtered'), [])
+        self.assertEqual(self.getProperty('first_run_wk1_failures_filtered'), [self.WK1_TEST])
+        self.assertEqual(self.getProperty('results-db_first_run_pre_existing'), [self.WK2_TEST])
+        self.assertEqual(self.getProperty('results-db_first_run_wk1_pre_existing'), [])
+        # The unexcused WK1 failure keeps the step from being excused.
+        self.assertTrue(self.scheduled(ReRunWebKitTests))
+
+    @defer.inlineCallbacks
+    def test_wk1_flakiness_verdicts_are_kept_apart_from_the_wk2_ones(self):
+        flaky_queries = []
+
+        def fake_flaky_verdicts_for(cls, tests, configuration=None, **kwargs):
+            flaky_queries.append((sorted(tests), configuration.get('flavor')))
+            return defer.succeed(({
+                test: FlakyVerdict(flaky_type=ResultsDatabase.DIRTY_TREE_VERDICT, intra_build_evidence=True) for test in tests if test == self.WK1_TEST
+            }, ''))
+
+        self.configureStep(RunWebKitTests())
+        self.patch(ResultsDatabase, 'flaky_verdicts_for', classmethod(fake_flaky_verdicts_for))
+        self.expect_layout_tests(wk2_failures=[self.WK2_TEST], wk1_failures=[self.WK1_TEST])
+        self.expect_outcome(result=FAILURE, state_string='2 failures')
+        yield self.run_step()
+
+        step = self.get_nth_step(0)
+        self.assertEqual(flaky_queries, [([self.WK2_TEST], 'wk2'), ([self.WK1_TEST], 'wk1')])
+        self.assertEqual(self.getProperty('results-db_first_run_flaky'), {})
+        self.assertEqual(self.getProperty('results-db_first_run_wk1_flaky'), {self.WK1_TEST: ResultsDatabase.DIRTY_TREE_VERDICT})
+        self.assertEqual(self.getProperty('results-db_first_run_wk1_flaky_unknown'), [])
+        self.assertEqual(self.getProperty('first_run_failures_filtered'), [self.WK2_TEST])
+        self.assertEqual(self.getProperty('first_run_wk1_failures_filtered'), [])
+        self.assertEqual(step.pre_existing_flakes_in_results_db, {})
+        self.assertEqual(step.failing_tests_filtered, [self.WK2_TEST])
+        self.assertEqual(step.results_db_ignored_tests(), ([], [f'{self.WK1_TEST} (WK1)']))
+        # The unexcused WK2 failure keeps the step from being excused.
+        self.assertTrue(self.scheduled(ReRunWebKitTests))
+
+    @defer.inlineCallbacks
+    def test_pre_existing_failures_under_both_drivers_are_excused(self):
+        self.configureStep(RunWebKitTests(), pre_existing={self.WK2_TEST, self.WK1_TEST})
+        self.expect_layout_tests(wk2_failures=[self.WK2_TEST], wk1_failures=[self.WK1_TEST])
+        self.expect_outcome(result=WARNINGS, state_string='Ignored 2 pre-existing failure(s)')
+        yield self.run_step()
+
+        self.assertEqual(self.getProperty('build_summary'), f'Ignored pre-existing failures: {self.WK2_TEST}, {self.WK1_TEST} (WK1)')
+        self.assertFalse(self.scheduled(ReRunWebKitTests))
+
+    @defer.inlineCallbacks
+    def test_wk1_failures_left_unchecked_are_not_excused(self):
+        # The WK1 run hit the failure limit, so its failures were never checked against results-db.
+        self.configureStep(RunWebKitTests(), pre_existing={self.WK2_TEST})
+        self.expect_layout_tests(wk2_failures=[self.WK2_TEST], wk1_failures=[self.WK1_TEST], wk1_interrupted=True)
+        self.expect_outcome(result=FAILURE, state_string='2 failures')
+        yield self.run_step()
+
+        self.assertEqual(self.queried, [(self.WK2_TEST, 'wk2')])
+        self.assertTrue(self.getProperty('first_results_wk1_exceed_failure_limit'))
+        self.assertIsNone(self.getProperty('first_run_wk1_failures_filtered'))
+        self.assertTrue(self.scheduled(ReRunWebKitTests))
+
+    @defer.inlineCallbacks
+    def test_a_test_failing_under_wk2_and_passing_under_wk1(self):
+        self.configureStep(RunWebKitTests())
+        self.expect_layout_tests(wk2_failures=[self.WK2_TEST])
+        self.expect_outcome(result=FAILURE, state_string='1 failures')
+        yield self.run_step()
+
+        self.assertEqual(self.getProperty('first_run_failures'), [self.WK2_TEST])
+        self.assertEqual(self.getProperty('first_run_wk1_failures'), [])
+        self.assertEqual(self.queried, [(self.WK2_TEST, 'wk2')])
+
+    @defer.inlineCallbacks
+    def test_a_queue_without_wk1_reads_only_the_wk2_results(self):
+        self.configureStep(RunWebKitTests(), additional_arguments=['-2'])
+        self.expectRemoteCommands(
+            ExpectShell(workdir='wkdir',
+                        logfiles={'json': self.JSON},
+                        log_environ=False,
+                        timeout=19800,
+                        command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', self.RUN_COMMAND.format('-2')])
+            .log('json', stdout=self.results_json([self.WK2_TEST]))
+            .exit(1),
+        )
+        self.expect_outcome(result=FAILURE, state_string='layout-tests (failure)')
+        yield self.run_step()
+
+        self.assertEqual(self.getProperty('first_run_failures'), [self.WK2_TEST])
+        self.assertIsNone(self.getProperty('first_run_wk1_failures'))
+        self.assertIsNone(self.getProperty('first_results_wk1_exceed_failure_limit'))
+        self.assertTrue(self.scheduled(ReRunWebKitTests))
+
+    def test_only_a_run_of_both_drivers_reads_the_wk1_results(self):
+        self.setup_step(RunWebKitTests())
+        step = self.get_nth_step(0)
+        for additional_arguments, driver, expected in (
+            (['-2', '-1'], None, True),
+            (['--webkit-test-runner', '--dump-render-tree'], None, True),
+            (['-1'], 'WebKitTestRunner', True),
+            (['-1'], None, False),
+            (['-1'], 'DumpRenderTree', False),
+            (['-2'], None, False),
+            (['--exclude-tests', 'imported/w3c/web-platform-tests'], None, False),
+            (None, None, False),
+        ):
+            self.setProperty('additionalArguments', additional_arguments)
+            step.layout_test_driver = driver
+            self.assertEqual(step.runs_wk1_in_subdirectory(), expected, (additional_arguments, driver))
+
+    def test_stress_mode_does_not_read_the_wk1_results(self):
+        # It ignores additionalArguments, so it never runs both drivers.
+        self.setup_step(RunWebKitTestsInStressMode())
+        self.setProperty('additionalArguments', ['-2', '-1'])
+        self.assertFalse(self.get_nth_step(0).runs_wk1_in_subdirectory())
+
+    @defer.inlineCallbacks
+    def test_a_consistent_wk1_failure_is_rerun_on_the_clean_tree(self):
+        self.configureStep(ReRunWebKitTests())
+        self.setProperty('first_run_failures', [])
+        self.setProperty('first_run_wk1_failures', [self.WK1_TEST])
+        self.expect_layout_tests(wk1_failures=[self.WK1_TEST])
+        self.expect_outcome(result=FAILURE, state_string='1 failures')
+        yield self.run_step()
+
+        self.assertEqual(self.getProperty('second_run_wk1_failures'), [self.WK1_TEST])
+        self.assertEqual(self.getProperty('second_run_wk1_failures_filtered'), [self.WK1_TEST])
+        self.assertTrue(self.scheduled(RunWebKitTestsWithoutChange))
+
+    @defer.inlineCallbacks
+    def test_a_missing_wk1_json_is_logged(self):
+        # The WK2 run stopped at the failure limit, so run-webkit-tests never started DumpRenderTree.
+        self.configureStep(RunWebKitTests())
+        expected = ExpectShell(
+            workdir='wkdir',
+            logfiles={'json': self.JSON, 'json-wk1': self.WK1_JSON},
+            log_environ=False,
+            timeout=19800,
+            command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', self.RUN_COMMAND.format('-2 -1')],
+        )
+        expected.log('json', stdout=self.results_json([self.WK2_TEST], interrupted=True))
+        expected.log('stdio', stdout='Regressions: Unexpected text-only failures (1)\n')
+        self.expectRemoteCommands(expected.exit(1))
+        self.expect_outcome(result=FAILURE, state_string='1 failures')
+        yield self.run_step()
+
+        self.assertIsNone(self.getProperty('first_run_wk1_failures'))
+        self.assertIn('No WK1 results for first_run: wk1/full_results.json is missing or unreadable', self.get_nth_step(0).logs['json-wk1'].stdout)
+
+    @defer.inlineCallbacks
+    def test_wk1_runs_past_the_failure_limit_are_not_compared(self):
+        self.configureStep(ReRunWebKitTests())
+        self.setProperty('first_run_failures', [])
+        self.setProperty('first_run_wk1_failures', [self.WK1_TEST])
+        self.setProperty('first_results_wk1_exceed_failure_limit', True)
+        self.expect_layout_tests(wk1_failures=[self.WK1_TEST])
+        self.expect_outcome(result=FAILURE, state_string='1 failures')
+        yield self.run_step()
+
+        step = self.get_nth_step(0)
+        self.assertIn('A WK1 run exceeded the failure limit, so the two WK1 runs are not comparable', step.logs[step.results_db_log_name].stdout)
+
+    @defer.inlineCallbacks
+    def test_wk1_failures_that_do_not_reproduce_are_flaky(self):
+        other_wk1_test = 'platform/mac/fast/AppleScript/array.html'
+        self.configureStep(ReRunWebKitTests())
+        self.setProperty('first_run_failures', [])
+        self.setProperty('first_run_wk1_failures', [self.WK1_TEST])
+        self.expect_layout_tests(wk1_failures=[other_wk1_test])
+        self.expect_outcome(result=WARNINGS, state_string='1 failures')
+        yield self.run_step()
+
+        self.assertEqual(self.getProperty('build_summary'), f'Found flaky tests in re-run: {self.WK1_TEST} (WK1), {other_wk1_test} (WK1)')
+        self.assertFalse(self.scheduled(RunWebKitTestsWithoutChange))
+
+    @defer.inlineCallbacks
+    def test_the_same_test_failing_under_different_drivers_is_not_consistent(self):
+        self.configureStep(ReRunWebKitTests())
+        self.setProperty('first_run_failures', [self.WK2_TEST])
+        self.expect_layout_tests(wk1_failures=[self.WK2_TEST])
+        self.expect_outcome(result=WARNINGS, state_string='1 failures')
+        yield self.run_step()
+
+        self.assertEqual(self.getProperty('build_summary'), f'Found flaky tests in re-run: {self.WK2_TEST}, {self.WK2_TEST} (WK1)')
+
+    def clean_tree_command(self, arguments, tests):
+        return (
+            'python3 Tools/Scripts/run-webkit-tests --no-build --no-show-results --no-new-test-results --clobber-old-results --release '
+            '--results-directory layout-test-results --debug-rwt-logging --exit-after-n-failures 60 --skip-failing-tests '
+            f'{arguments} --builder-name macOS-Sequoia-Release-WK2-Tests-EWS --build-number 123 --buildbot-worker ews126 '
+            f'--buildbot-master {EWS_BUILD_HOSTNAMES[0]} --report https://results.webkit.org/ --skipped=always {tests} '
+            '2>&1 | Tools/Scripts/filter-test-logs layout'
+        )
+
+    def configure_clean_tree(self):
+        os.environ['RESULTS_SERVER_API_KEY'] = 'test-api-key'
+        self.configureStep(RunWebKitTestsWithoutChange())
+        self.setProperty('buildername', 'macOS-Sequoia-Release-WK2-Tests-EWS')
+        self.setProperty('buildnumber', '123')
+        self.setProperty('workername', 'ews126')
+
+    @defer.inlineCallbacks
+    def test_the_clean_tree_runs_wk1_only_failures(self):
+        self.configure_clean_tree()
+        self.setProperty('first_run_wk1_failures', [self.WK1_TEST])
+        self.setProperty('first_run_wk1_failures_filtered', [self.WK1_TEST])
+        self.setProperty('second_run_wk1_failures', [self.WK1_TEST])
+        self.expect_layout_tests(
+            wk1_failures=[self.WK1_TEST],
+            command=self.clean_tree_command('-2 -1', self.WK1_TEST),
+            env={'RESULTS_SERVER_API_KEY': 'test-api-key'},
+        )
+        self.expect_outcome(result=FAILURE, state_string='1 failures')
+        with current_hostname(EWS_BUILD_HOSTNAMES[0]):
+            yield self.run_step()
+
+        self.assertEqual(self.getProperty('clean_tree_run_wk1_failures'), [self.WK1_TEST])
+        self.assertTrue(self.scheduled(AnalyzeLayoutTestsResults))
+
+    @defer.inlineCallbacks
+    def test_the_clean_tree_runs_failures_of_both_drivers(self):
+        # Each test runs under both drivers.
+        self.configure_clean_tree()
+        self.setProperty('first_run_failures', [self.WK2_TEST])
+        self.setProperty('first_run_failures_filtered', [self.WK2_TEST])
+        self.setProperty('first_run_wk1_failures', [self.WK1_TEST, 'pre-existing.html'])
+        self.setProperty('first_run_wk1_failures_filtered', [self.WK1_TEST])
+        self.setProperty('second_run_failures', [self.WK2_TEST])
+        self.setProperty('second_run_wk1_failures', [self.WK1_TEST])
+        self.expect_layout_tests(
+            command=self.clean_tree_command('-2 -1', f'{self.WK2_TEST} {self.WK1_TEST}'),
+            env={'RESULTS_SERVER_API_KEY': 'test-api-key'},
+        )
+        self.expect_outcome(result=SUCCESS, state_string='layout-tests')
+        with current_hostname(EWS_BUILD_HOSTNAMES[0]):
+            yield self.run_step()
+
+        self.assertEqual(self.getProperty('clean_tree_run_failures'), [])
+        self.assertEqual(self.getProperty('clean_tree_run_wk1_failures'), [])
+
+    def configure_analysis(self, first_run=(), second_run=(), clean_tree=(), first_run_wk1=(), second_run_wk1=(), clean_tree_wk1=()):
+        self.setup_step(AnalyzeLayoutTestsResults())
+        self.stdio = []
+        step = self.get_nth_step(0)
+        add_to_log = step._addToLog
+
+        def record_stdio(log_name, message):
+            if log_name == 'stdio':
+                self.stdio.append(message)
+            return add_to_log(log_name, message)
+        step._addToLog = record_stdio
+        self.setProperty('platform', 'mac')
+        self.setProperty('configuration', 'release')
+        self.setProperty('flavor', 'wk2')
+        self.setProperty('os_version', '15.5')
+        self.setProperty('architecture', 'arm64')
+        self.setProperty('first_results_exceed_failure_limit', False)
+        self.setProperty('second_results_exceed_failure_limit', False)
+        self.setProperty('clean_tree_results_exceed_failure_limit', False)
+        self.setProperty('first_run_failures', list(first_run))
+        self.setProperty('second_run_failures', list(second_run))
+        self.setProperty('clean_tree_run_failures', list(clean_tree))
+        for name, tests in (('first_run_wk1', first_run_wk1), ('second_run_wk1', second_run_wk1), ('clean_tree_run_wk1', clean_tree_wk1)):
+            if tests is not None:
+                self.setProperty(f'{name}_failures', list(tests))
+        results = {test: {'actual': 'TEXT', 'expected': 'PASS'} for test in set(first_run) | set(second_run) | set(first_run_wk1) | set(second_run_wk1 or [])}
+        for name in ('first_run_results', 'second_run_results', 'first_run_wk1_results', 'second_run_wk1_results'):
+            self.setProperty(name, results)
+
+    @defer.inlineCallbacks
+    def test_a_new_wk1_failure_is_blamed_with_the_wk1_label(self):
+        self.configure_analysis(first_run_wk1=[self.WK1_TEST], second_run_wk1=[self.WK1_TEST])
+        self.expect_outcome(result=FAILURE, state_string=f'Found 1 new test failure: {self.WK1_TEST} (WK1) (failure)')
+        yield self.run_step()
+
+        self.assertEqual(self.getProperty('new_failures_introduced_by_change'), [])
+        self.assertEqual(self.getProperty('new_wk1_failures_introduced_by_change'), [self.WK1_TEST])
+        self.assertEqual([(report['configuration']['flavor'], list(report['results'])) for report in self.results_db_reports], [('wk1', [self.WK1_TEST])])
+
+    @defer.inlineCallbacks
+    def test_a_wk1_failure_is_only_explained_by_a_wk1_clean_tree_failure(self):
+        self.configure_analysis(first_run_wk1=[self.WK1_TEST], second_run_wk1=[self.WK1_TEST], clean_tree=[self.WK1_TEST])
+        self.expect_outcome(result=FAILURE, state_string=f'Found 1 new test failure: {self.WK1_TEST} (WK1) (failure)')
+        yield self.run_step()
+
+    @defer.inlineCallbacks
+    def test_a_wk1_failure_on_the_clean_tree_is_pre_existing(self):
+        self.configure_analysis(first_run_wk1=[self.WK1_TEST], second_run_wk1=[self.WK1_TEST], clean_tree_wk1=[self.WK1_TEST])
+        self.expect_outcome(result=SUCCESS, state_string='Passed layout tests')
+        yield self.run_step()
+
+        self.assertEqual(self.getProperty('build_summary'), f'Found 1 pre-existing test failure: {self.WK1_TEST} (WK1)')
+
+    @defer.inlineCallbacks
+    def test_a_wk2_failure_is_not_explained_by_a_wk1_clean_tree_failure(self):
+        self.configure_analysis(first_run=[self.WK2_TEST], second_run=[self.WK2_TEST], clean_tree_wk1=[self.WK2_TEST])
+        self.expect_outcome(result=FAILURE, state_string=f'Found 1 new test failure: {self.WK2_TEST} (failure)')
+        yield self.run_step()
+
+        self.assertEqual(self.getProperty('new_failures_introduced_by_change'), [self.WK2_TEST])
+        self.assertIsNone(self.getProperty('new_wk1_failures_introduced_by_change'))
+
+    @defer.inlineCallbacks
+    def test_new_and_pre_existing_failures_under_both_drivers(self):
+        self.configure_analysis(
+            first_run=[self.WK2_TEST], second_run=[self.WK2_TEST],
+            first_run_wk1=[self.WK1_TEST, self.WK2_TEST], second_run_wk1=[self.WK1_TEST, self.WK2_TEST], clean_tree_wk1=[self.WK2_TEST],
+        )
+        self.expect_outcome(result=FAILURE, state_string=f'Found 2 new test failures: {self.WK2_TEST} {self.WK1_TEST} (WK1) (failure)')
+        yield self.run_step()
+
+        self.assertEqual(self.getProperty('new_failures_introduced_by_change'), [self.WK2_TEST])
+        self.assertEqual(self.getProperty('new_wk1_failures_introduced_by_change'), [self.WK1_TEST])
+        self.assertEqual(
+            sorted((report['configuration']['flavor'], list(report['results'])) for report in self.results_db_reports),
+            [('wk1', [self.WK1_TEST]), ('wk2', [self.WK2_TEST])],
+        )
+
+    @defer.inlineCallbacks
+    def test_wk1_failures_are_not_blamed_without_wk1_clean_tree_results(self):
+        self.configure_analysis(
+            first_run=[self.WK2_TEST], second_run=[self.WK2_TEST],
+            first_run_wk1=[self.WK1_TEST], second_run_wk1=[self.WK1_TEST], clean_tree_wk1=None,
+        )
+        self.expect_outcome(result=FAILURE, state_string=f'Found 1 new test failure: {self.WK2_TEST} (failure)')
+        yield self.run_step()
+
+        self.assertEqual(self.stdio, [
+            'The clean tree run produced no WK1 results, so these WK1 failures are left out of the analysis instead of being blamed on the change: '
+            f'{self.WK1_TEST}\n',
+        ])
+        self.assertIsNone(self.getProperty('new_wk1_failures_introduced_by_change'))
+
+    @defer.inlineCallbacks
+    def test_wk1_failures_excused_by_results_db_need_no_wk1_clean_tree_results(self):
+        # The clean tree only runs the failures results-db did not excuse, so it has no WK1 results to report.
+        self.configure_analysis(
+            first_run=[self.WK2_TEST], second_run=[self.WK2_TEST],
+            first_run_wk1=[self.WK1_TEST], second_run_wk1=[self.WK1_TEST], clean_tree_wk1=None,
+        )
+        self.setProperty('first_run_wk1_failures_filtered', [])
+        self.setProperty('second_run_wk1_failures_filtered', [])
+        self.expect_outcome(result=FAILURE, state_string=f'Found 1 new test failure: {self.WK2_TEST} (failure)')
+        yield self.run_step()
+
+        self.assertEqual(self.stdio, [])
+        self.assertIsNone(self.getProperty('new_wk1_failures_introduced_by_change'))
+
+    @defer.inlineCallbacks
+    def test_only_wk1_failures_without_wk1_clean_tree_results(self):
+        # With the WK1 failures left out, nothing is left to analyze; the build is handled like runs
+        # that listed no failing tests.
+        self.configure_analysis(first_run_wk1=[self.WK1_TEST], second_run_wk1=[self.WK1_TEST], clean_tree_wk1=None)
+        self.setProperty('clean_tree_run_status', SUCCESS)
+        self.expect_outcome(result=FAILURE, state_string='Found unexpected failure with change (failure)')
+        yield self.run_step()
+
+        self.assertEqual(self.stdio, [
+            'The clean tree run produced no WK1 results, so these WK1 failures are left out of the analysis instead of being blamed on the change: '
+            f'{self.WK1_TEST}\n'
+            'No other test failed with the change, so the runs with the change are handled as if they had reported no failing tests.\n',
+        ])
+        self.assertIsNone(self.getProperty('new_wk1_failures_introduced_by_change'))
+
+    def test_wk1_tags_round_trip(self):
+        tagged = {self.WK2_TEST} | tag_wk1_tests([self.WK1_TEST, self.WK2_TEST])
+        self.assertEqual(tagged, {self.WK2_TEST, f'{self.WK1_TEST} (WK1)', f'{self.WK2_TEST} (WK1)'})
+        self.assertEqual(split_wk1_tagged_tests(tagged), ({self.WK2_TEST}, {self.WK1_TEST, self.WK2_TEST}))
+        self.assertEqual(strip_wk1_tag(f'{self.WK1_TEST} (WK1)'), self.WK1_TEST)
+        self.assertEqual(strip_wk1_tag(self.WK2_TEST), self.WK2_TEST)
 
 
 class TestRunWebKitTestsRedTree(BuildStepMixinAdditions, unittest.TestCase):
@@ -3581,7 +5444,7 @@ class TestRunWebKitTestsRedTree(BuildStepMixinAdditions, unittest.TestCase):
         self.assertFalse(self.getProperty('first_results_exceed_failure_limit'))
         return rc
 
-    def test_last_try_unexpected_failure_without_list_of_failing_tests_then_schedule_update_libs_and_test_without_patch(self):
+    def test_last_try_unexpected_failure_without_list_of_failing_tests_then_schedule_update_libs_and_test_without_change(self):
         self.configureStep()
         self.setProperty('first_run_failures', [])
         self.setProperty('first_run_flakies', [])
@@ -3607,6 +5470,71 @@ class TestRunWebKitTestsRedTree(BuildStepMixinAdditions, unittest.TestCase):
         self.assertFalse(InstallWpeDependencies() in next_steps)
         self.assertFalse(RunWebKitTestsWithoutChangeRedTree() in next_steps)
         self.assertTrue(AnalyzeLayoutTestsResultsRedTree() in next_steps)
+
+    def test_failures_all_pre_existing_in_results_db_then_pass_without_repeating(self):
+        self.configureStep()
+        pre_existing = ['fast/css/pre-existing1.html', 'fast/css/pre-existing2.html']
+        self.setProperty('first_run_failures', pre_existing)
+        self.setProperty('first_run_flakies', [])
+        self.setProperty('results-db_first_run_pre_existing', pre_existing)
+        step = self.get_nth_step(0)
+        step.pre_existing_failures_in_results_db = pre_existing
+        next_steps = []
+        self.patch(self.build, 'addStepsAfterCurrentStep', lambda s: next_steps.extend(s))
+        self.patch(RunWebKitTestsRedTree, 'evaluateResult', lambda s, r: r)
+        self.assertEqual(step.evaluateCommand(FAILURE), WARNINGS)
+        self.assertFalse(RunWebKitTestsRepeatFailuresRedTree() in next_steps)
+        self.assertFalse(AnalyzeLayoutTestsResultsRedTree() in next_steps)
+        self.assertFalse(RunWebKitTestsWithoutChangeRedTree() in next_steps)
+        self.assertTrue(ArchiveTestResults() in next_steps)
+        self.assertEqual(self.getProperty('build_summary'), 'Ignored pre-existing failures: fast/css/pre-existing1.html, fast/css/pre-existing2.html')
+        self.assertTrue(self.getProperty('force_build_success'))
+
+    def test_failures_all_pre_existing_in_results_db_keep_stress_mode_failure(self):
+        self.configureStep()
+        self.setProperty('first_run_failures', ['fast/css/pre-existing.html'])
+        self.setProperty('first_run_flakies', [])
+        self.setProperty('results-db_first_run_pre_existing', ['fast/css/pre-existing.html'])
+        self.setProperty('build_summary', RunWebKitTestsInStressMode.FAILURE_MSG_IN_STRESS_MODE)
+        step = self.get_nth_step(0)
+        step.pre_existing_failures_in_results_db = ['fast/css/pre-existing.html']
+        self.patch(self.build, 'addStepsAfterCurrentStep', lambda s: None)
+        self.patch(RunWebKitTestsRedTree, 'evaluateResult', lambda s, r: r)
+        step.evaluateCommand(FAILURE)
+        self.assertEqual(self.getProperty('build_summary'), RunWebKitTestsInStressMode.FAILURE_MSG_IN_STRESS_MODE)
+
+    def test_success_keep_stress_mode_failure(self):
+        self.configureStep()
+        self.setProperty('first_run_failures', [])
+        self.setProperty('first_run_flakies', [])
+        self.setProperty('build_summary', RunWebKitTestsInStressMode.FAILURE_MSG_IN_STRESS_MODE)
+        self.patch(self.build, 'addStepsAfterCurrentStep', lambda s: None)
+        self.patch(RunWebKitTestsRedTree, 'evaluateResult', lambda s, r: r)
+        self.get_nth_step(0).evaluateCommand(SUCCESS)
+        self.assertEqual(self.getProperty('build_summary'), RunWebKitTestsInStressMode.FAILURE_MSG_IN_STRESS_MODE)
+
+    def test_failures_all_pre_existing_in_results_db_with_flakies_then_go_to_analyze_results(self):
+        self.configureStep()
+        self.setProperty('first_run_failures', ['fast/css/pre-existing.html'])
+        self.setProperty('first_run_flakies', ['fast/css/flaky1.html'])
+        self.setProperty('results-db_first_run_pre_existing', ['fast/css/pre-existing.html'])
+        next_steps = []
+        self.patch(self.build, 'addStepsAfterCurrentStep', lambda s: next_steps.extend(s))
+        self.patch(RunWebKitTestsRedTree, 'evaluateResult', lambda s, r: r)
+        self.get_nth_step(0).evaluateCommand(FAILURE)
+        self.assertFalse(RunWebKitTestsRepeatFailuresRedTree() in next_steps)
+        self.assertTrue(AnalyzeLayoutTestsResultsRedTree() in next_steps)
+
+    def test_failures_partly_pre_existing_in_results_db_then_repeat_failures(self):
+        self.configureStep()
+        self.setProperty('first_run_failures', ['fast/css/pre-existing.html', 'fast/css/test1.html'])
+        self.setProperty('first_run_flakies', [])
+        self.setProperty('results-db_first_run_pre_existing', ['fast/css/pre-existing.html'])
+        next_steps = []
+        self.patch(self.build, 'addStepsAfterCurrentStep', lambda s: next_steps.extend(s))
+        self.patch(RunWebKitTestsRedTree, 'evaluateResult', lambda s, r: r)
+        self.assertEqual(self.get_nth_step(0).evaluateCommand(FAILURE), FAILURE)
+        self.assertTrue(RunWebKitTestsRepeatFailuresRedTree() in next_steps)
 
 
 class TestReportToResultsDB(BuildStepMixinAdditions, unittest.TestCase):
@@ -3671,6 +5599,37 @@ class TestReportToResultsDB(BuildStepMixinAdditions, unittest.TestCase):
         self.assertEqual(details['pr_number'], 12345)
         self.assertEqual(details['commit_hash'], 'abc123')
         self.assertEqual(details['build_url'], 'http://localhost:8080/#/builders/1/builds/13')
+
+    API_FLAKE = {'TestWebKitAPI.Suite.Flaky': dict(expected='PASS', actual='FAIL', time=900)}
+
+    @defer.inlineCallbacks
+    def api_flake_reports(self, StepClass):
+        step = self.configureStep(StepClass)
+        step.log_observer_json = TestLayoutTestStepsReportAsTheyRun.FakeLogObserver(json.dumps({'Failed': [], 'flaky_results': self.API_FLAKE}))
+        yield step.parse_and_set_failures()
+        return [(report['suite'], report['flaky_type'], report['details']['stage'], report['results']) for report in self.results_db_reports]
+
+    @defer.inlineCallbacks
+    def test_run_api_tests_reports_its_retry_flakes_as_the_first_run(self):
+        reports = yield self.api_flake_reports(RunAPITests)
+        self.assertEqual(reports, [('api-tests', 'WithinStepDirtyTree', 'first-run', self.API_FLAKE)])
+
+    @defer.inlineCallbacks
+    def test_rerun_api_tests_reports_its_retry_flakes_as_the_second_run(self):
+        reports = yield self.api_flake_reports(ReRunAPITests)
+        self.assertEqual(reports, [('api-tests', 'WithinStepDirtyTree', 'second-run', self.API_FLAKE)])
+
+    @defer.inlineCallbacks
+    def test_run_api_tests_without_change_reports_its_retry_flakes_as_the_clean_tree(self):
+        reports = yield self.api_flake_reports(RunAPITestsWithoutChange)
+        self.assertEqual(reports, [('api-tests', 'WithinStepCleanTree', 'clean-tree', self.API_FLAKE)])
+
+    @defer.inlineCallbacks
+    def test_run_api_tests_reports_nothing_without_flakes(self):
+        step = self.configureStep(RunAPITests)
+        step.log_observer_json = TestLayoutTestStepsReportAsTheyRun.FakeLogObserver(json.dumps({'Failed': []}))
+        yield step.parse_and_set_failures()
+        self.assertEqual(self.results_db_reports, [])
 
     @defer.inlineCallbacks
     def test_reports_the_commit_ews_tested(self):
@@ -3806,7 +5765,7 @@ class TestReportToResultsDB(BuildStepMixinAdditions, unittest.TestCase):
     @defer.inlineCallbacks
     def test_an_unreachable_results_database_does_not_fail_the_step(self):
         # Reporting runs inside the steps whose verdict gates the pull request.
-        def explode(**kwargs):
+        def explode(*args: Any, **kwargs: Any) -> None:
             raise RuntimeError('results.webkit.org is unreachable')
 
         step = self.configureStep()
@@ -3852,6 +5811,752 @@ class TestReportToResultsDB(BuildStepMixinAdditions, unittest.TestCase):
         )
 
 
+class TestAPITestFlakinessReadUsingResultsDB(BuildStepMixinAdditions, unittest.TestCase):
+    """The earliest the read can happen is ReRunAPITests, which is where the build's only derivable
+    evidence, BetweenStepsDirtyTree, has just been reported. AnalyzeAPITestsResults reads again for
+    the failures the clean-tree run did not explain."""
+
+    def setUp(self) -> defer.Deferred:
+        self.longMessage = True
+        return self.setup_test_build_step()
+
+    def tearDown(self) -> defer.Deferred:
+        return self.tear_down_test_build_step()
+
+    def configureStep(self, first_run: list, second_run: list, clean_tree: list) -> AnalyzeAPITestsResults:
+        self.setup_step(AnalyzeAPITestsResults())
+        self.setProperty('platform', 'mac')
+        self.setProperty('configuration', 'release')
+        self.setProperty('fullPlatform', 'mac-sonoma')
+        self.setProperty('os_version', '14.6.1')
+        self.setProperty('architecture', 'arm64')
+        self.setProperty('got_revision', 'def456')
+        self.setProperty('commit_timestamp', 1599000000)
+        self.setProperty('api_first_run_failures', first_run)
+        self.setProperty('api_second_run_failures', second_run)
+        self.setProperty('api_clean_tree_run_failures', clean_tree)
+        self.setProperty('api_first_run_results', {test: {'actual': 'FAIL'} for test in first_run})
+        self.setProperty('api_second_run_results', {test: {'actual': 'FAIL'} for test in second_run})
+        step = self.get_nth_step(0)
+        step._addToLog = lambda logName, message: defer.succeed(None)
+        return step
+
+    @staticmethod
+    def fake_verdicts(verdicts: dict, queried: Optional[list] = None) -> classmethod:
+        def flaky_verdicts_for(
+            cls, tests: list, configuration: Optional[dict] = None, suite: Optional[str] = None,
+            authors: Optional[Iterable] = None, pr_number: Optional[int] = None,
+        ) -> defer.Deferred:
+            if queried is not None:
+                queried.append((sorted(tests), configuration, suite, authors, pr_number))
+            return defer.succeed(({test: verdicts.get(test, FlakyVerdict()) for test in tests}, ''))
+        return classmethod(flaky_verdicts_for)
+
+    @defer.inlineCallbacks
+    def test_a_verdict_outside_the_included_set_changes_nothing(self) -> Generator[Any, Any, None]:
+        step = self.configureStep(['suite.flaky'], ['suite.flaky'], [])
+        step.INCLUDED_FLAKY_VERDICTS = frozenset({'DirtyTree'})
+        self.patch(ResultsDatabase, 'flaky_verdicts_for', self.fake_verdicts(
+            {'suite.flaky': FlakyVerdict(flaky_type='BetweenBuilds', build_urls={'https://build.webkit.org/#/builders/1/builds/11'})}))
+
+        result = yield step.run()
+
+        self.assertEqual(result, FAILURE)
+        self.assertEqual(self.build.text, ['Found 1 new API test failure: suite.flaky'])
+        self.assertEqual(self.getProperty('new_api_failures_introduced_by_change'), ['suite.flaky'])
+        self.assertEqual(self.getProperty('results-db_api_flaky'), {'suite.flaky': 'BetweenBuilds'})
+        self.assertEqual([sorted(report['results']) for report in self.results_db_reports], [['suite.flaky']])
+
+    @defer.inlineCallbacks
+    def test_an_included_verdict_removes_the_failure(self) -> Generator[Any, Any, None]:
+        step = self.configureStep(['suite.flaky'], ['suite.flaky'], [])
+        self.patch(ResultsDatabase, 'flaky_verdicts_for', self.fake_verdicts(
+            {'suite.flaky': FlakyVerdict(flaky_type='DirtyTree')}))
+
+        result = yield step.run()
+
+        self.assertEqual(result, SUCCESS)
+        self.assertIsNone(self.getProperty('new_api_failures_introduced_by_change'))
+        self.assertEqual([sorted(report['results']) for report in self.results_db_reports], [['suite.flaky']])
+
+    @defer.inlineCallbacks
+    def test_an_excused_build_names_the_ignored_test_in_the_summary(self) -> Generator[Any, Any, None]:
+        step = self.configureStep(['suite.flaky'], ['suite.flaky'], [])
+        self.patch(ResultsDatabase, 'flaky_verdicts_for', self.fake_verdicts(
+            {'suite.flaky': FlakyVerdict(flaky_type='DirtyTree')}))
+
+        result = yield step.run()
+
+        self.assertEqual(result, SUCCESS)
+        self.assertEqual(self.getProperty('build_summary'), 'Ignored pre-existing flakes: suite.flaky')
+        self.assertIn('Ignored pre-existing flakes: suite.flaky', self.build.text[0])
+
+    @defer.inlineCallbacks
+    def test_a_clean_tree_only_build_sets_no_build_summary(self) -> Generator[Any, Any, None]:
+        step = self.configureStep(['suite.pre_existing'], ['suite.pre_existing'], ['suite.pre_existing'])
+        self.patch(ResultsDatabase, 'flaky_verdicts_for', self.fake_verdicts({}))
+
+        result = yield step.run()
+
+        self.assertEqual(result, SUCCESS)
+        self.assertIsNone(self.getProperty('build_summary'))
+
+    @defer.inlineCallbacks
+    def test_only_the_failures_the_clean_tree_did_not_explain_are_queried(self) -> Generator[Any, Any, None]:
+        queried = []
+        step = self.configureStep(
+            ['suite.new', 'suite.pre_existing'], ['suite.new', 'suite.pre_existing'], ['suite.pre_existing'],
+        )
+        self.patch(ResultsDatabase, 'flaky_verdicts_for', self.fake_verdicts({}, queried))
+
+        yield step.run()
+
+        self.assertEqual(queried, [(['suite.new'], {'platform': 'mac', 'style': 'release', 'architecture': 'arm64'}, 'api-tests', [], None)])
+
+    @defer.inlineCallbacks
+    def test_a_test_flaky_only_between_builds_without_intra_build_evidence_is_unsupported(self) -> Generator[Any, Any, None]:
+        step = self.configureStep(['suite.a', 'suite.b'], ['suite.a', 'suite.b'], [])
+        self.patch(ResultsDatabase, 'flaky_verdicts_for', self.fake_verdicts({
+            'suite.a': FlakyVerdict(flaky_type='BetweenBuilds'),
+            'suite.b': FlakyVerdict(flaky_type='BetweenBuilds', intra_build_evidence=True),
+        }))
+
+        result = yield step.run()
+
+        self.assertEqual(self.getProperty('results-db_api_flaky_unsupported'), ['suite.a'])
+        self.assertEqual(result, FAILURE)
+        self.assertEqual(self.getProperty('new_api_failures_introduced_by_change'), ['suite.a'])
+
+    @defer.inlineCallbacks
+    def test_a_failed_request_is_recorded_as_unknown(self) -> Generator[Any, Any, None]:
+        step = self.configureStep(['suite.new'], ['suite.new'], [])
+        self.patch(ResultsDatabase, 'flaky_verdicts_for', classmethod(
+            lambda cls, tests, **kwargs: defer.succeed(({test: FlakyVerdict(request_failed=True) for test in tests}, ''))))
+
+        result = yield step.run()
+
+        self.assertEqual(result, FAILURE)
+        self.assertEqual(self.getProperty('results-db_api_flaky_unknown'), ['suite.new'])
+        self.assertEqual(self.getProperty('results-db_api_flaky'), {})
+
+    @defer.inlineCallbacks
+    def test_caps_the_number_of_results_db_queries(self) -> Generator[Any, Any, None]:
+        queried = []
+        cap = AnalyzeAPITestsResults.MAX_FAILURES_TO_CHECK_RESULTS_DB
+        failures = [f'suite.test{index}' for index in range(cap + 10)]
+        step = self.configureStep(failures, failures, [])
+        self.patch(ResultsDatabase, 'flaky_verdicts_for', self.fake_verdicts({}, queried))
+
+        yield step.run()
+
+        self.assertEqual([len(tests) for tests, _, _, _, _ in queried], [cap])
+
+    @defer.inlineCallbacks
+    def test_the_api_read_forwards_the_change_identity(self) -> Generator[Any, Any, None]:
+        queried = []
+        step = self.configureStep(['suite.new'], ['suite.new'], [])
+        self.setProperty('owners', ['jappleseed'])
+        self.setProperty('github.number', 42)
+        self.patch(ResultsDatabase, 'flaky_verdicts_for', self.fake_verdicts({}, queried))
+
+        yield step.run()
+
+        self.assertEqual([(authors, pr_number) for _, _, _, authors, pr_number in queried], [(['jappleseed'], 42)])
+
+
+class TestReRunAPITestsExcusesKnownFlakes(BuildStepMixinAdditions, unittest.TestCase):
+    """The revert, the rebuild without the change, the clean-tree run and the analyze step exist to
+    decide the failures that survived both dirty runs, so a results-db verdict for every one of them
+    makes all four unnecessary."""
+
+    LADDER = [
+        RevertAppliedChanges(), CleanWorkingDirectory(), ValidateChange(verifyPRClosed=False, addURLs=False),
+        CompileWebKitWithoutChange(retry_build_on_failure=True), ValidateChange(verifyPRClosed=False, addURLs=False),
+        KillOldProcesses(), RunAPITestsWithoutChange(), AnalyzeAPITestsResults(),
+    ]
+    PARALLEL_SAFETY = [FindModifiedAPITests(skipBuildIfNoResult=False), FilterAPITestsForPlatform(), RunAPITestsParallelSafety()]
+
+    def setUp(self) -> defer.Deferred:
+        self.longMessage = True
+        return self.setup_test_build_step()
+
+    def tearDown(self) -> defer.Deferred:
+        return self.tear_down_test_build_step()
+
+    def configureStep(self, first_run: list, second_run: list, filtered: bool = True) -> ReRunAPITests:
+        self.setup_step(ReRunAPITests())
+        self.setProperty('platform', 'mac')
+        self.setProperty('configuration', 'release')
+        self.setProperty('fullPlatform', 'mac-sonoma')
+        self.setProperty('os_version', '14.6.1')
+        self.setProperty('architecture', 'arm64')
+        self.setProperty('api_first_run_failures', first_run)
+        self.setProperty('api_second_run_failures', second_run)
+        if filtered:
+            self.setProperty('api_first_run_failures_filtered', first_run)
+            self.setProperty('api_second_run_failures_filtered', second_run)
+        step = self.get_nth_step(0)
+        step._addToLog = lambda logName, message: defer.succeed(None)
+        return step
+
+    @defer.inlineCallbacks
+    def test_a_verdict_for_every_candidate_skips_the_revert_and_the_clean_tree_run(self) -> Generator[Any, Any, None]:
+        step = self.configureStep(['suite.flaky'], ['suite.flaky'])
+        self.patch(ResultsDatabase, 'flaky_verdicts_for', TestAPITestFlakinessReadUsingResultsDB.fake_verdicts(
+            {'suite.flaky': FlakyVerdict(flaky_type='DirtyTree')}))
+
+        yield step.doOnFailure()
+
+        self.assertEqual(step.steps_to_add, self.PARALLEL_SAFETY)
+        self.assertEqual(step.build.results, SUCCESS)
+        self.assertEqual(self.getProperty('build_summary'), 'Ignored pre-existing flakes: suite.flaky')
+        self.assertEqual(self.getProperty('force_build_success'), True)
+        self.assertEqual(step.descriptionDone, 'Ignored pre-existing flakes: suite.flaky')
+
+    @defer.inlineCallbacks
+    def test_a_pull_request_against_a_branch_still_queues_the_whole_ladder(self) -> Generator[Any, Any, None]:
+        step = self.configureStep(['suite.flaky'], ['suite.flaky'])
+        self.patch(ResultsDatabase, 'flaky_verdicts_for', TestAPITestFlakinessReadUsingResultsDB.fake_verdicts(
+            {'suite.flaky': FlakyVerdict(flaky_type='DirtyTree')}))
+        self.setProperty('github.base.ref', 'safari-7620-branch')
+
+        yield step.doOnFailure()
+
+        self.assertEqual(step.steps_to_add, self.LADDER)
+        self.assertIsNone(self.getProperty('build_summary'))
+        self.assertIsNone(self.getProperty('force_build_success'))
+
+    @defer.inlineCallbacks
+    def test_one_candidate_without_a_verdict_queues_the_whole_ladder(self) -> Generator[Any, Any, None]:
+        step = self.configureStep(['suite.flaky', 'suite.new'], ['suite.flaky', 'suite.new'])
+        self.patch(ResultsDatabase, 'flaky_verdicts_for', TestAPITestFlakinessReadUsingResultsDB.fake_verdicts(
+            {'suite.flaky': FlakyVerdict(flaky_type='DirtyTree')}))
+
+        yield step.doOnFailure()
+
+        self.assertEqual(step.steps_to_add, self.LADDER)
+        self.assertIsNone(self.getProperty('build_summary'))
+        self.assertIsNone(self.getProperty('force_build_success'))
+
+    @defer.inlineCallbacks
+    def test_a_verdict_the_analyze_step_would_not_excuse_queues_the_ladder(self) -> Generator[Any, Any, None]:
+        # BetweenBuilds without intra-build evidence is the bucket the analyze step shadows rather
+        # than ignores, so the early exit must not act on it either.
+        step = self.configureStep(['suite.flaky'], ['suite.flaky'])
+        self.patch(ResultsDatabase, 'flaky_verdicts_for', TestAPITestFlakinessReadUsingResultsDB.fake_verdicts(
+            {'suite.flaky': FlakyVerdict(flaky_type='BetweenBuilds')}))
+
+        yield step.doOnFailure()
+
+        self.assertEqual(step.steps_to_add, self.LADDER)
+        self.assertEqual(self.getProperty('results-db_api_flaky_unsupported'), ['suite.flaky'])
+
+    @defer.inlineCallbacks
+    def test_a_failed_request_queues_the_ladder(self) -> Generator[Any, Any, None]:
+        step = self.configureStep(['suite.flaky'], ['suite.flaky'])
+        self.patch(ResultsDatabase, 'flaky_verdicts_for', classmethod(
+            lambda cls, tests, **kwargs: defer.succeed(({test: FlakyVerdict(request_failed=True) for test in tests}, ''))))
+
+        yield step.doOnFailure()
+
+        self.assertEqual(step.steps_to_add, self.LADDER)
+        self.assertEqual(self.getProperty('results-db_api_flaky_unknown'), ['suite.flaky'])
+
+    @defer.inlineCallbacks
+    def test_only_the_failures_of_both_dirty_runs_are_candidates(self) -> Generator[Any, Any, None]:
+        queried = []
+        step = self.configureStep(['suite.both', 'suite.first_only'], ['suite.both', 'suite.second_only'])
+        self.patch(ResultsDatabase, 'flaky_verdicts_for', TestAPITestFlakinessReadUsingResultsDB.fake_verdicts(
+            {'suite.both': FlakyVerdict(flaky_type='DirtyTree')}, queried))
+
+        yield step.doOnFailure()
+
+        self.assertEqual(queried, [(['suite.both'], {'platform': 'mac', 'style': 'release', 'architecture': 'arm64'}, 'api-tests', [], None)])
+        self.assertEqual(step.steps_to_add, self.PARALLEL_SAFETY)
+
+    @defer.inlineCallbacks
+    def test_a_pre_existing_failure_filtered_out_of_a_run_is_not_a_candidate(self) -> Generator[Any, Any, None]:
+        queried = []
+        step = self.configureStep(['suite.flaky', 'suite.pre_existing'], ['suite.flaky', 'suite.pre_existing'], filtered=False)
+        self.setProperty('api_first_run_failures_filtered', ['suite.flaky'])
+        self.setProperty('api_second_run_failures_filtered', ['suite.flaky'])
+        self.patch(ResultsDatabase, 'flaky_verdicts_for', TestAPITestFlakinessReadUsingResultsDB.fake_verdicts(
+            {'suite.flaky': FlakyVerdict(flaky_type='DirtyTree')}, queried))
+
+        yield step.doOnFailure()
+
+        self.assertEqual([tests for tests, _, _, _, _ in queried], [['suite.flaky']])
+        self.assertEqual(step.steps_to_add, self.PARALLEL_SAFETY)
+
+    @defer.inlineCallbacks
+    def test_an_unparsed_run_queries_nothing_and_retries_the_build(self) -> Generator[Any, Any, None]:
+        queried = []
+        step = self.configureStep(['suite.flaky'], [], filtered=False)
+        self.patch(ResultsDatabase, 'flaky_verdicts_for', TestAPITestFlakinessReadUsingResultsDB.fake_verdicts({}, queried))
+
+        yield step.doOnFailure()
+
+        self.assertEqual(queried, [])
+        self.assertEqual(step.steps_to_add, [])
+        self.assertEqual(step.build.results, RETRY)
+
+    @defer.inlineCallbacks
+    def test_the_early_read_forwards_the_change_identity(self) -> Generator[Any, Any, None]:
+        queried = []
+        step = self.configureStep(['suite.flaky'], ['suite.flaky'])
+        self.setProperty('owners', ['jappleseed'])
+        self.setProperty('github.number', 42)
+        self.patch(ResultsDatabase, 'flaky_verdicts_for', TestAPITestFlakinessReadUsingResultsDB.fake_verdicts({}, queried))
+
+        yield step.doOnFailure()
+
+        self.assertEqual([(authors, pr_number) for _, _, _, authors, pr_number in queried], [(['jappleseed'], 42)])
+
+    @defer.inlineCallbacks
+    def test_a_gtk_build_still_installs_its_dependencies_before_the_rebuild(self) -> Generator[Any, Any, None]:
+        step = self.configureStep(['suite.new'], ['suite.new'])
+        self.setProperty('platform', 'gtk')
+        self.patch(ResultsDatabase, 'flaky_verdicts_for', TestAPITestFlakinessReadUsingResultsDB.fake_verdicts({}))
+
+        yield step.doOnFailure()
+
+        self.assertEqual(step.steps_to_add, [
+            RevertAppliedChanges(), CleanWorkingDirectory(), ValidateChange(verifyPRClosed=False, addURLs=False), InstallGtkDependencies(),
+            CompileWebKitWithoutChange(retry_build_on_failure=True), ValidateChange(verifyPRClosed=False, addURLs=False), KillOldProcesses(), RunAPITestsWithoutChange(),
+            AnalyzeAPITestsResults(),
+        ])
+
+    @defer.inlineCallbacks
+    def test_a_whole_step_run_excuses_its_failure_and_queues_nothing(self) -> Generator[Any, Any, None]:
+        step = self.configureStep(['suite.flaky'], [], filtered=False)
+        self.setProperty('api_first_run_failures_filtered', ['suite.flaky'])
+        self.patch(ResultsDatabase, 'is_test_pre_existing_failure', classmethod(
+            lambda cls, test, **kwargs: defer.succeed({'is_existing_failure': False, 'pass_rate': 0.98, 'raw_data': '', 'logs': ''})))
+        self.patch(ResultsDatabase, 'flaky_verdicts_for', TestAPITestFlakinessReadUsingResultsDB.fake_verdicts(
+            {'suite.flaky': FlakyVerdict(flaky_type='DirtyTree')}))
+        self.expectRemoteCommands(
+            ExpectShell(workdir='wkdir',
+                        log_environ=False,
+                        command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', f'python3 Tools/Scripts/run-api-tests --timestamps --no-build --release --verbose --json-output=api_test_results.json --exit-after-n-failures 60 --skip-failing-tests --retry-failures 2>&1 | Tools/Scripts/filter-test-logs api'],
+                        logfiles={'json': 'api_test_results.json'},
+                        timeout=20 * 60,
+                        )
+            .log('json', stdout='{"Failed":[{"name":"suite.flaky"}],"Timedout":[],"Crashed":[],"results":{"suite.flaky":{"actual":"FAIL"}}}')
+            .log('stdio', stdout='Ran 2 tests of 2 with 1 successful')
+            .exit(1),
+        )
+        self.expect_outcome(result=FAILURE, state_string='1 api test failed or timed out')
+
+        yield self.run_step()
+
+        self.assertEqual([queued for queued in step.steps_to_add if queued in self.LADDER], [])
+        self.assertEqual(self.getProperty('build_summary'), 'Ignored pre-existing flakes: suite.flaky')
+        self.assertEqual(self.getProperty('force_build_success'), True)
+
+    @defer.inlineCallbacks
+    def test_the_early_exit_reports_the_candidates_to_the_results_db(self) -> Generator[Any, Any, None]:
+        # AnalyzeAPITestsResults never runs on this path, so nothing else reports the intersection
+        # failures the build is about to excuse; a pre-existing BetweenStepsDirtyTree report is
+        # seeded here to prove the two stay disjoint rather than being merged or deduplicated.
+        step = self.configureStep(['suite.flaky'], ['suite.flaky'])
+        self.setProperty('api_first_run_results', {'suite.flaky': {'actual': 'FAIL'}})
+        self.setProperty('api_second_run_results', {'suite.flaky': {'actual': 'CRASH'}})
+        self.patch(ResultsDatabase, 'flaky_verdicts_for', TestAPITestFlakinessReadUsingResultsDB.fake_verdicts(
+            {'suite.flaky': FlakyVerdict(flaky_type='DirtyTree')}))
+        between_steps_report = {'suite.betweensteps': {'actual': 'FAIL'}}
+        self.results_db_reports.append(dict(between_steps_report))
+
+        yield step.doOnFailure()
+
+        self.assertEqual(len(self.results_db_reports), 2)
+        self.assertEqual(self.results_db_reports[0], between_steps_report)
+        report = self.results_db_reports[1]
+        self.assertIsNone(report['flaky_type'])
+        self.assertEqual(report['results'], {
+            'suite.flaky': {'actual': 'FAIL CRASH', 'actual_by_run': {'first-run': 'FAIL', 'second-run': 'CRASH'}},
+        })
+
+    @defer.inlineCallbacks
+    def test_the_ladder_path_leaves_the_between_steps_report_untouched(self) -> Generator[Any, Any, None]:
+        # The ladder still hands the decision to AnalyzeAPITestsResults, so doOnFailure must not add
+        # its own report here; a pre-existing BetweenStepsDirtyTree report is seeded to prove it is
+        # left exactly as parse_and_set_failures left it, on this path too.
+        step = self.configureStep(['suite.flaky', 'suite.new'], ['suite.flaky', 'suite.new'])
+        self.setProperty('api_first_run_results', {'suite.flaky': {'actual': 'FAIL'}, 'suite.new': {'actual': 'FAIL'}})
+        self.setProperty('api_second_run_results', {'suite.flaky': {'actual': 'FAIL'}, 'suite.new': {'actual': 'FAIL'}})
+        self.patch(ResultsDatabase, 'flaky_verdicts_for', TestAPITestFlakinessReadUsingResultsDB.fake_verdicts(
+            {'suite.flaky': FlakyVerdict(flaky_type='DirtyTree')}))
+        between_steps_report = {'suite.betweensteps': {'actual': 'FAIL'}}
+        self.results_db_reports.append(dict(between_steps_report))
+
+        yield step.doOnFailure()
+
+        self.assertEqual(step.steps_to_add, self.LADDER)
+        self.assertEqual(self.results_db_reports, [between_steps_report])
+
+    @defer.inlineCallbacks
+    def test_a_cap_hit_run_queues_the_whole_ladder(self) -> Generator[Any, Any, None]:
+        # A cap-truncated run produces a nondeterministic subset of the real failures, so the
+        # intersection of the two dirty runs cannot be trusted as a "consistent failures" signal.
+        # Mirror the layout-tests guard at ReRunWebKitTests.evaluateCommand.
+        step = self.configureStep(['suite.flaky'], ['suite.flaky'])
+        self.setProperty('api_first_run_exceeded_failure_limit', True)
+        self.patch(ResultsDatabase, 'flaky_verdicts_for', TestAPITestFlakinessReadUsingResultsDB.fake_verdicts(
+            {'suite.flaky': FlakyVerdict(flaky_type='DirtyTree')}))
+
+        yield step.doOnFailure()
+
+        self.assertEqual(step.steps_to_add, self.LADDER)
+        self.assertIsNone(self.getProperty('build_summary'))
+        self.assertIsNone(self.getProperty('force_build_success'))
+
+    @defer.inlineCallbacks
+    def test_more_than_ten_disagreeing_tests_queues_the_whole_ladder(self) -> Generator[Any, Any, None]:
+        # 11 tests in the symmetric difference means the two runs disagree too much to be a
+        # trustworthy flakiness signal, even sub-cap. Mirror the num_flaky_failures <= 10 guard
+        # at ReRunWebKitTests.evaluateCommand:4560.
+        first_only = [f'suite.only_first_{i}' for i in range(6)]
+        second_only = [f'suite.only_second_{i}' for i in range(5)]
+        step = self.configureStep(['suite.flaky'] + first_only, ['suite.flaky'] + second_only)
+        self.patch(ResultsDatabase, 'flaky_verdicts_for', TestAPITestFlakinessReadUsingResultsDB.fake_verdicts(
+            {'suite.flaky': FlakyVerdict(flaky_type='DirtyTree')}))
+
+        yield step.doOnFailure()
+
+        self.assertEqual(step.steps_to_add, self.LADDER)
+        self.assertIsNone(self.getProperty('build_summary'))
+        self.assertIsNone(self.getProperty('force_build_success'))
+
+
+class TestReRunAPITestsSkipsCleanTreeWithoutRepeatedFailures(BuildStepMixinAdditions, unittest.TestCase):
+    """A test that fails in only one of the two runs with the change is flaky, so there is no need
+    to rebuild without the change and run the clean tree."""
+
+    LADDER = TestReRunAPITestsExcusesKnownFlakes.LADDER
+    PARALLEL_SAFETY = TestReRunAPITestsExcusesKnownFlakes.PARALLEL_SAFETY
+
+    def setUp(self) -> defer.Deferred:
+        self.longMessage = True
+        return self.setup_test_build_step()
+
+    def tearDown(self) -> defer.Deferred:
+        return self.tear_down_test_build_step()
+
+    configureStep = TestReRunAPITestsExcusesKnownFlakes.configureStep
+
+    @defer.inlineCallbacks
+    def test_disjoint_failures_skip_the_revert_and_the_clean_tree_run(self) -> Generator[Any, Any, None]:
+        queried = []
+        step = self.configureStep(['suite.first'], ['suite.second'])
+        self.patch(ResultsDatabase, 'flaky_verdicts_for', TestAPITestFlakinessReadUsingResultsDB.fake_verdicts({}, queried))
+
+        yield step.doOnFailure()
+
+        self.assertEqual(queried, [])
+        self.assertEqual(step.steps_to_add, self.PARALLEL_SAFETY)
+        self.assertEqual(step.build.results, SUCCESS)
+        self.assertEqual(self.getProperty('build_summary'), 'Found flaky tests: suite.first, suite.second')
+        self.assertEqual(self.getProperty('force_build_success'), True)
+        self.assertEqual(step.descriptionDone, 'Found flaky tests: suite.first, suite.second')
+
+    @defer.inlineCallbacks
+    def test_a_pull_request_against_a_branch_also_skips_the_clean_tree_run(self) -> Generator[Any, Any, None]:
+        step = self.configureStep(['suite.first'], ['suite.second'])
+        self.setProperty('github.base.ref', 'safari-7620-branch')
+
+        yield step.doOnFailure()
+
+        self.assertEqual(step.steps_to_add, self.PARALLEL_SAFETY)
+        self.assertEqual(self.getProperty('build_summary'), 'Found flaky tests: suite.first, suite.second')
+
+    @defer.inlineCallbacks
+    def test_a_failure_excused_in_one_run_does_not_count_as_repeated(self) -> Generator[Any, Any, None]:
+        step = self.configureStep(['suite.flaky', 'suite.pre_existing'], ['suite.pre_existing', 'suite.other'], filtered=False)
+        self.setProperty('api_first_run_failures_filtered', ['suite.flaky'])
+        self.setProperty('api_second_run_failures_filtered', ['suite.other'])
+
+        yield step.doOnFailure()
+
+        self.assertEqual(step.steps_to_add, self.PARALLEL_SAFETY)
+        self.assertEqual(self.getProperty('build_summary'), 'Found flaky tests: suite.flaky, suite.other')
+
+    @defer.inlineCallbacks
+    def test_the_summary_lists_at_most_ten_tests(self) -> Generator[Any, Any, None]:
+        first_run = [f'suite.first{index:02}' for index in range(5)]
+        second_run = [f'suite.second{index:02}' for index in range(5)]
+        step = self.configureStep(first_run, second_run)
+
+        yield step.doOnFailure()
+
+        self.assertEqual(self.getProperty('build_summary'), f"Found flaky tests: {', '.join(first_run + second_run)}")
+
+    @defer.inlineCallbacks
+    def test_a_run_that_exceeded_the_failure_limit_queues_the_ladder(self) -> Generator[Any, Any, None]:
+        step = self.configureStep(['suite.first'], ['suite.second'])
+        self.setProperty('api_second_run_exceeded_failure_limit', True)
+        self.patch(ResultsDatabase, 'flaky_verdicts_for', TestAPITestFlakinessReadUsingResultsDB.fake_verdicts({}))
+
+        yield step.doOnFailure()
+
+        self.assertEqual(step.steps_to_add, self.LADDER)
+        self.assertIsNone(self.getProperty('build_summary'))
+
+    @defer.inlineCallbacks
+    def test_more_than_ten_disjoint_failures_queues_the_ladder(self) -> Generator[Any, Any, None]:
+        # 11+ tests failing in only one of the two runs signals environmental noise, not real
+        # flakiness. Mirror the num_flaky_failures <= 10 guard at
+        # ReRunWebKitTests.evaluateCommand:4560.
+        first_only = [f'suite.first_{i}' for i in range(6)]
+        second_only = [f'suite.second_{i}' for i in range(5)]
+        step = self.configureStep(first_only, second_only)
+        self.patch(ResultsDatabase, 'flaky_verdicts_for', TestAPITestFlakinessReadUsingResultsDB.fake_verdicts({}))
+
+        yield step.doOnFailure()
+
+        self.assertEqual(step.steps_to_add, self.LADDER)
+        self.assertIsNone(self.getProperty('build_summary'))
+
+
+class TestReRunAPITestsRunsWithoutResults(BuildStepMixinAdditions, unittest.TestCase):
+    """A run that fails without parseable results cannot be compared with the other one, so
+    AnalyzeAPITestsResults retries the build whatever the clean-tree run finds."""
+
+    def setUp(self) -> defer.Deferred:
+        self.longMessage = True
+        return self.setup_test_build_step()
+
+    def tearDown(self) -> defer.Deferred:
+        return self.tear_down_test_build_step()
+
+    configureStep = TestReRunAPITestsExcusesKnownFlakes.configureStep
+
+    @defer.inlineCallbacks
+    def test_a_first_run_without_results_retries_the_build(self) -> Generator[Any, Any, None]:
+        step = self.configureStep([], ['suite.second'], filtered=False)
+
+        yield step.doOnFailure()
+
+        self.assertEqual(step.steps_to_add, [])
+        self.assertEqual(step.build.results, RETRY)
+        self.assertEqual(step.build.text, ['Unable to parse API test results'])
+
+    @defer.inlineCallbacks
+    def test_a_second_run_without_results_retries_the_build(self) -> Generator[Any, Any, None]:
+        step = self.configureStep(['suite.first'], [], filtered=False)
+
+        yield step.doOnFailure()
+
+        self.assertEqual(step.steps_to_add, [])
+        self.assertEqual(step.build.results, RETRY)
+        self.assertEqual(step.build.text, ['Unable to parse API test results'])
+        self.assertIsNone(self.getProperty('build_summary'))
+
+    def passing_re_run(self, first_run: list) -> defer.Deferred:
+        self.configureStep(first_run, [], filtered=False)
+        self.expectRemoteCommands(
+            ExpectShell(workdir='wkdir',
+                        log_environ=False,
+                        command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', 'python3 Tools/Scripts/run-api-tests --timestamps --no-build --release --verbose --json-output=api_test_results.json --exit-after-n-failures 60 --skip-failing-tests --retry-failures 2>&1 | Tools/Scripts/filter-test-logs api'],
+                        logfiles={'json': 'api_test_results.json'},
+                        timeout=20 * 60,
+                        )
+            .log('json', stdout='{"Failed":[],"Timedout":[],"Crashed":[]}')
+            .log('stdio', stdout='Ran 2 tests of 2 with 2 successful')
+            .exit(0),
+        )
+
+    def test_a_re_run_passing_after_a_first_run_with_failures_reports_them_as_flaky(self):
+        self.passing_re_run(['suite.first'])
+        self.expect_outcome(result=SUCCESS, state_string='re-run-api-tests')
+        self.expect_property('build_summary', 'Found flaky test: suite.first')
+        return self.run_step()
+
+    def test_a_re_run_passing_after_a_first_run_without_results_says_so(self):
+        self.passing_re_run([])
+        self.expect_outcome(result=SUCCESS, state_string='re-run-api-tests')
+        self.expect_property('build_summary', 'Passed API tests on re-run, the first run produced no results')
+        return self.run_step()
+
+
+class TestAPITestStepsReportAsTheyRun(BuildStepMixinAdditions, unittest.TestCase):
+    """Every exit of AnalyzeAPITestsResults ends the build, so a step queued after it never runs."""
+
+    SECOND_RUN_JSON = '{"Failed":[{"name":"suite.b"},{"name":"suite.both"}],"Timedout":[],"Crashed":[],"results":{"suite.b":{"actual":"FAIL"},"suite.both":{"actual":"FAIL"}}}'
+
+    def setUp(self):
+        self.longMessage = True
+        return self.setup_test_build_step()
+
+    def tearDown(self):
+        return self.tear_down_test_build_step()
+
+    def configureStep(self, StepClass):
+        self.setup_step(StepClass())
+        self.setProperty('platform', 'mac')
+        self.setProperty('fullPlatform', 'mac-sonoma')
+        self.setProperty('os_version', '14.6.1')
+        self.setProperty('configuration', 'release')
+        self.setProperty('architecture', 'arm64')
+        self.setProperty('got_revision', 'def456')
+        self.setProperty('commit_timestamp', 1599000000)
+        step = self.get_nth_step(0)
+        step._addToLog = lambda logName, message: defer.succeed(None)
+        return step
+
+    def reported(self):
+        return [
+            (report['flaky_type'], sorted(report['results']), report['suite'])
+            for report in self.results_db_reports
+        ]
+
+    @defer.inlineCallbacks
+    def test_api_properties_do_not_collide_with_the_layout_ones(self):
+        # Both suites run in one build for API-Tests-* queues, and the names were byte for byte
+        # identical, so an unprefixed API run would overwrite the layout run's failures.
+        step = self.configureStep(RunAPITests)
+        step.log_observer_json = TestLayoutTestStepsReportAsTheyRun.FakeLogObserver(self.SECOND_RUN_JSON)
+
+        yield step.parse_and_set_failures()
+
+        self.assertEqual(self.getProperty('api_first_run_failures'), ['suite.b', 'suite.both'])
+        self.assertIsNone(self.getProperty('first_run_failures'))
+        self.assertIsNone(self.getProperty('first_run_results'))
+
+    @defer.inlineCallbacks
+    def test_the_rerun_reports_what_differed_from_the_first_run(self):
+        step = self.configureStep(ReRunAPITests)
+        step.log_observer_json = TestLayoutTestStepsReportAsTheyRun.FakeLogObserver(self.SECOND_RUN_JSON)
+        self.setProperty('api_first_run_failures', ['suite.a', 'suite.both'])
+        self.setProperty('api_first_run_results', {'suite.a': dict(actual='FAIL'), 'suite.both': dict(actual='FAIL')})
+
+        yield step.parse_and_set_failures()
+
+        # suite.both failed both runs, so it is a consistent failure rather than flakiness.
+        self.assertEqual(self.reported(), [('BetweenStepsDirtyTree', ['suite.a', 'suite.b'], 'api-tests')])
+
+    @defer.inlineCallbacks
+    def test_the_rerun_skips_the_between_steps_report_when_a_run_hit_the_cap(self):
+        # A cap-truncated run makes the two runs non-comparable, so writing the symmetric
+        # difference as flake evidence would poison results-db. Mirror the layout-tests guard at
+        # ReRunWebKitTests.runCommand:4627-4633.
+        step = self.configureStep(ReRunAPITests)
+        step.log_observer_json = TestLayoutTestStepsReportAsTheyRun.FakeLogObserver(self.SECOND_RUN_JSON)
+        self.setProperty('api_first_run_failures', ['suite.a', 'suite.both'])
+        self.setProperty('api_first_run_results', {'suite.a': dict(actual='FAIL'), 'suite.both': dict(actual='FAIL')})
+        self.setProperty('api_first_run_exceeded_failure_limit', True)
+
+        yield step.parse_and_set_failures()
+
+        self.assertEqual(self.reported(), [])
+
+    @defer.inlineCallbacks
+    def test_the_analyze_step_reports_the_failures_it_attributes_to_the_change(self):
+        step = self.configureStep(AnalyzeAPITestsResults)
+        self.setProperty('api_first_run_failures', ['suite.new'])
+        self.setProperty('api_second_run_failures', ['suite.new'])
+        self.setProperty('api_clean_tree_run_failures', [])
+        self.setProperty('api_first_run_results', {'suite.new': dict(actual='FAIL')})
+        self.setProperty('api_second_run_results', {'suite.new': dict(actual='TIMEOUT')})
+
+        yield step.run()
+
+        # No flaky_type: a failure attributed to the change is not flakiness.
+        self.assertEqual(self.reported(), [(None, ['suite.new'], 'api-tests')])
+        self.assertEqual(
+            self.results_db_reports[0]['results']['suite.new']['actual_by_run'],
+            {'first-run': 'FAIL', 'second-run': 'TIMEOUT'},
+        )
+
+
+class TestJSCTestStepsReportAsTheyRun(BuildStepMixinAdditions, unittest.TestCase):
+    """AnalyzeJSCTestsResults ends the build on every exit, so a step queued after it never runs."""
+
+    JSC_JSON = '{"allDFGTestsPassed":true,"allMasmTestsPassed":true,"allB3TestsPassed":true,"allAirTestsPassed":true,"allApiTestsPassed":true,"stressTestFailures":["stress/broken.js"],"flaky":{"stress/flaky.js":{"P":"7","T":"10","S":1},"stress/broken.js":{"P":"1","T":"10","S":0}},"results":{"stress/broken.js":{"actual":"FAIL","flakiness_num_passes":1,"flakiness_num_tries":10},"stress/flaky.js":{"actual":"PASS","flakiness_num_passes":7,"flakiness_num_tries":10}}}'
+
+    def setUp(self):
+        self.longMessage = True
+        return self.setup_test_build_step()
+
+    def tearDown(self):
+        return self.tear_down_test_build_step()
+
+    def configureStep(self, StepClass):
+        self.setup_step(StepClass())
+        self.setProperty('platform', 'mac')
+        self.setProperty('fullPlatform', 'mac-sonoma')
+        self.setProperty('os_version', '14.6.1')
+        self.setProperty('configuration', 'release')
+        self.setProperty('architecture', 'arm64')
+        self.setProperty('got_revision', 'def456')
+        self.setProperty('commit_timestamp', 1599000000)
+        step = self.get_nth_step(0)
+        step._addToLog = lambda logName, message: defer.succeed(None)
+        return step
+
+    def configureRunStep(self, StepClass):
+        step = self.configureStep(StepClass)
+        step.log_observer_json = TestLayoutTestStepsReportAsTheyRun.FakeLogObserver(self.JSC_JSON)
+
+        def fake_filter(stress_test_failures, binary_failures):
+            step.stressTestFailures_filtered = list(stress_test_failures)
+            step.binaryFailures_filtered = list(binary_failures)
+            step.pre_existing_failures_in_results_db = []
+            return defer.succeed(None)
+
+        step.filter_failures_using_results_db = fake_filter
+        self.patch(shell.Test, 'runCommand', lambda *args, **kwargs: defer.succeed(None))
+        return step
+
+    def reported(self):
+        return [
+            (report['flaky_type'], (report['details'] or {}).get('stage'), sorted(report['results']))
+            for report in self.results_db_reports
+        ]
+
+    @defer.inlineCallbacks
+    def test_reports_only_stress_tests_that_were_retried_and_then_passed(self):
+        # The runner retries stress tests itself, so a test it retried and that still failed is a
+        # failure, not evidence of flakiness. stress/broken.js never passed ("S":0).
+        step = self.configureRunStep(RunJavaScriptCoreTests)
+        yield step.runCommand(['run-javascriptcore-tests'])
+
+        self.assertEqual(self.reported(), [('WithinStepDirtyTree', 'with-change', ['stress/flaky.js'])])
+        self.assertEqual(self.results_db_reports[0]['suite'], 'javascriptcore-tests')
+
+    @defer.inlineCallbacks
+    def test_the_clean_tree_jsc_run_reports_its_flakes_as_clean_tree(self):
+        step = self.configureRunStep(RunJSCTestsWithoutChange)
+        yield step.runCommand(['run-javascriptcore-tests'])
+
+        self.assertEqual(self.reported(), [('WithinStepCleanTree', 'clean-tree', ['stress/flaky.js'])])
+
+    @defer.inlineCallbacks
+    def test_the_analyze_step_reports_stress_failures_the_clean_tree_did_not_have(self):
+        step = self.configureStep(AnalyzeJSCTestsResults)
+        step.new_stress_failures_to_display = 'stress/a.js'
+        step.new_binary_failures_to_display = ''
+        self.setProperty('jsc_results', {
+            'stress/a.js': dict(actual='FAIL'),
+            'stress/b.js': dict(actual='FAIL'),
+        })
+        yield step.report_failure(set(), {'stress/a.js'})
+
+        # No flaky_type: a failure attributed to the change is not flakiness.
+        self.assertEqual(self.reported(), [(None, None, ['stress/a.js'])])
+
+    @defer.inlineCallbacks
+    def test_an_over_threshold_summary_is_not_reported_as_a_test(self):
+        # Past FAILURE_THRESHOLD the step records a summary line in place of the test names, and
+        # that line is not a test.
+        step = self.configureStep(AnalyzeJSCTestsResults)
+        step.new_stress_failures_to_display = 'Too many failures: 1500 jsc tests failed'
+        step.new_binary_failures_to_display = ''
+        self.setProperty('jsc_results', {'stress/a.js': dict(actual='FAIL')})
+        yield step.report_failure(set(), {'Too many failures: 1500 jsc tests failed'})
+
+        self.assertEqual(self.results_db_reports, [])
+
+
 class TestLayoutTestStepsReportAsTheyRun(BuildStepMixinAdditions, unittest.TestCase):
     """Each report has to leave the step that derived it: the analyze steps end the build outright,
     so anything queued behind them never runs."""
@@ -3859,6 +6564,7 @@ class TestLayoutTestStepsReportAsTheyRun(BuildStepMixinAdditions, unittest.TestC
     FLAKY = '{"tests":{"fast":{"flaky.html":{"report":"FLAKY","expected":"PASS","actual":"TIMEOUT PASS"}}},"num_regressions":0,"interrupted":false,"num_flaky":1,"version":4}'
     FLAKY_AND_REGRESSED = '{"tests":{"fast":{"flaky.html":{"report":"FLAKY","expected":"PASS","actual":"TIMEOUT PASS"},"b.html":{"report":"REGRESSION","expected":"PASS","actual":"TEXT"},"both.html":{"report":"REGRESSION","expected":"PASS","actual":"TEXT"}}},"num_regressions":2,"interrupted":false,"num_flaky":1,"version":4}'
     TRUNCATED = '{"tests":{"fast":{"flaky.html":{"report":"FLAKY","expected":"PASS","actual":"TIMEOUT PASS"},"b.html":{"report":"REGRESSION","expected":"PASS","actual":"TEXT"},"both.html":{"report":"REGRESSION","expected":"PASS","actual":"TEXT"}}},"num_regressions":2,"interrupted":true,"num_flaky":1,"version":4}'
+    THREE_REGRESSIONS = '{"tests":{"fast":{"flaky.html":{"report":"FLAKY","expected":"PASS","actual":"TIMEOUT PASS"},"b.html":{"report":"REGRESSION","expected":"PASS","actual":"TEXT"},"both.html":{"report":"REGRESSION","expected":"PASS","actual":"TEXT"},"c.html":{"report":"REGRESSION","expected":"PASS","actual":"TEXT"}}},"num_regressions":3,"interrupted":false,"num_flaky":1,"version":4}'
 
     class FakeLogObserver(object):
         def __init__(self, stdout=''):
@@ -3898,7 +6604,7 @@ class TestLayoutTestStepsReportAsTheyRun(BuildStepMixinAdditions, unittest.TestC
 
         def fake_filter(failing_tests):
             step.failing_tests_filtered = list(failing_tests)
-            step.preexisting_failures_in_results_db = []
+            step.pre_existing_failures_in_results_db = []
             return defer.succeed(None)
 
         step.filter_failures_using_results_db = fake_filter
@@ -3932,24 +6638,55 @@ class TestLayoutTestStepsReportAsTheyRun(BuildStepMixinAdditions, unittest.TestC
         )
 
     @defer.inlineCallbacks
-    def test_the_first_run_exports_the_verdicts_it_relied_on(self):
-        step = self.configureStep(RunWebKitTests, self.FLAKY_AND_REGRESSED)
+    def test_the_first_run_exports_the_verdicts_it_relied_on(self) -> Generator[Any, Any, None]:
+        # A dashboard outside this tree ingests these four names literally, so a real run of the
+        # filter has to write every one of them under the first-run prefix.
+        step = self.configureStep(RunWebKitTests, self.THREE_REGRESSIONS)
+        del step.filter_failures_using_results_db
+        self.patch(ResultsDatabase, 'has_commit', classmethod(lambda cls, commit=None: defer.succeed(False)))
+        self.patch(ResultsDatabase, 'is_test_pre_existing_failure', classmethod(
+            lambda cls, test, **kwargs: defer.succeed({
+                'is_existing_failure': test == 'fast/b.html',
+                'pass_rate': 0 if test == 'fast/b.html' else 100,
+                'raw_data': {}, 'logs': '', 'request_failed': False,
+            })))
+        self.patch(ResultsDatabase, 'flaky_verdicts_for', classmethod(lambda cls, tests, **kwargs: defer.succeed((
+            {
+                'fast/both.html': FlakyVerdict(flaky_type='BetweenBuilds'),
+                'fast/c.html': FlakyVerdict(request_failed=True),
+            }, ''))))
 
-        def fake_filter(failing_tests):
-            step.failing_tests_filtered = list(failing_tests)
-            step.preexisting_failures_in_results_db = ['fast/b.html']
-            step.flaky_failures_in_results_db = {'fast/both.html': 'CleanTree'}
-            step.unsupported_flakes_in_results_db = ['fast/both.html']
-            step.unknown_flakes_in_results_db = ['fast/a.html']
-            return defer.succeed(None)
-
-        step.filter_failures_using_results_db = fake_filter
         yield step.runCommand(['run-webkit-tests'])
 
-        self.assertEqual(self.getProperty('results-db_first_run_flaky'), {'fast/both.html': 'CleanTree'})
         self.assertEqual(self.getProperty('results-db_first_run_pre_existing'), ['fast/b.html'])
+        self.assertEqual(self.getProperty('results-db_first_run_flaky'), {'fast/both.html': 'BetweenBuilds'})
         self.assertEqual(self.getProperty('results-db_first_run_flaky_unsupported'), ['fast/both.html'])
-        self.assertEqual(self.getProperty('results-db_first_run_flaky_unknown'), ['fast/a.html'])
+        self.assertEqual(self.getProperty('results-db_first_run_flaky_unknown'), ['fast/c.html'])
+
+    @defer.inlineCallbacks
+    def test_the_rerun_exports_the_verdicts_it_relied_on_under_its_own_prefix(self) -> Generator[Any, Any, None]:
+        # The same four names the dashboard ingests, written by the re-run under second_run_.
+        step = self.configureStep(ReRunWebKitTests, self.THREE_REGRESSIONS)
+        del step.filter_failures_using_results_db
+        self.patch(ResultsDatabase, 'has_commit', classmethod(lambda cls, commit=None: defer.succeed(False)))
+        self.patch(ResultsDatabase, 'is_test_pre_existing_failure', classmethod(
+            lambda cls, test, **kwargs: defer.succeed({
+                'is_existing_failure': test == 'fast/b.html',
+                'pass_rate': 0 if test == 'fast/b.html' else 100,
+                'raw_data': {}, 'logs': '', 'request_failed': False,
+            })))
+        self.patch(ResultsDatabase, 'flaky_verdicts_for', classmethod(lambda cls, tests, **kwargs: defer.succeed((
+            {
+                'fast/both.html': FlakyVerdict(flaky_type='BetweenBuilds'),
+                'fast/c.html': FlakyVerdict(request_failed=True),
+            }, ''))))
+
+        yield step.runCommand(['run-webkit-tests'])
+
+        self.assertEqual(self.getProperty('results-db_second_run_pre_existing'), ['fast/b.html'])
+        self.assertEqual(self.getProperty('results-db_second_run_flaky'), {'fast/both.html': 'BetweenBuilds'})
+        self.assertEqual(self.getProperty('results-db_second_run_flaky_unsupported'), ['fast/both.html'])
+        self.assertEqual(self.getProperty('results-db_second_run_flaky_unknown'), ['fast/c.html'])
 
     @defer.inlineCallbacks
     def test_the_rerun_reports_its_flakes_and_what_differed_from_the_first_run(self):
@@ -4088,6 +6825,24 @@ class TestRunWebKitTestsRepeatFailuresRedTree(BuildStepMixinAdditions, unittest.
         self.expect_outcome(result=SUCCESS, state_string='layout-tests')
         return self.run_step()
 
+    def test_skips_failures_pre_existing_in_results_db(self):
+        self.configureStep()
+        self.setProperty('first_run_failures', ['fast/css/test1.html', 'fast/css/pre-existing.html', 'fast/svg/test3.svg'])
+        self.setProperty('first_run_flakies', [])
+        self.setProperty('results-db_first_run_pre_existing', ['fast/css/pre-existing.html'])
+        self.expectRemoteCommands(
+            ExpectShell(workdir='wkdir',
+                        logfiles={'json': self.jsonFileName},
+                        log_environ=False,
+                        max_time=18000,
+                        timeout=19800,
+                        command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', 'python3 Tools/Scripts/run-webkit-tests --no-build --no-show-results --no-new-test-results --clobber-old-results --release --wpe --results-directory layout-test-results --debug-rwt-logging --skip-failing-tests --fully-parallel --repeat-each=10 fast/css/test1.html fast/svg/test3.svg 2>&1 | Tools/Scripts/filter-test-logs layout']
+                        )
+            .exit(0),
+        )
+        self.expect_outcome(result=SUCCESS, state_string='layout-tests')
+        return self.run_step()
+
     def test_success_tests_names_with_shell_conflictive_chars(self):
         self.configureStep()
         first_run_failures = ['imported/w3c/web-platform-tests/html/dom/idlharness.https.html?exclude=(Document|Window|HTML.*)',
@@ -4148,7 +6903,7 @@ class TestRunWebKitTestsRepeatFailuresRedTree(BuildStepMixinAdditions, unittest.
         self.assertTrue(self.getProperty('with_change_repeat_failures_results_exceed_failure_limit'))
         return rc
 
-    def test_last_run_with_patch_ends_with_list_of_failing_tests_then_schedule_update_libs_and_test_without_patch(self):
+    def test_last_run_with_change_ends_with_list_of_failing_tests_then_schedule_update_libs_and_test_without_change(self):
         self.configureStep()
         self.setProperty('with_change_repeat_failures_results_nonflaky_failures', ['fake/should/not/happen/failure1.html', 'imported/fake/failure2.html'])
         self.setProperty('with_change_repeat_failures_results_flakies', [])
@@ -4162,7 +6917,7 @@ class TestRunWebKitTestsRepeatFailuresRedTree(BuildStepMixinAdditions, unittest.
         self.assertTrue(RunWebKitTestsRepeatFailuresWithoutChangeRedTree() in next_steps)
         self.assertFalse(AnalyzeLayoutTestsResultsRedTree() in next_steps)
 
-    def test_last_run_with_patch_ends_with_no_failing_tests_then_go_to_analyze(self):
+    def test_last_run_with_change_ends_with_no_failing_tests_then_go_to_analyze(self):
         self.configureStep()
         self.setProperty('with_change_repeat_failures_results_nonflaky_failures', [])
         self.setProperty('with_change_repeat_failures_results_flakies', ['fake/should/not/happen/flaky1.html', 'imported/fake/flaky2.html'])
@@ -4235,6 +6990,25 @@ class TestRunWebKitTestsRepeatFailuresWithoutChangeRedTree(BuildStepMixinAdditio
                         max_time=10800,
                         timeout=19800,
                         command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', 'python3 Tools/Scripts/run-webkit-tests --no-build --no-show-results --no-new-test-results --clobber-old-results --release --wpe --results-directory layout-test-results --debug-rwt-logging --skip-failing-tests --fully-parallel --repeat-each=10 --skipped=always fast/css/test1.html fast/svg/test3.svg imported/test/test2.html 2>&1 | Tools/Scripts/filter-test-logs layout']
+                        )
+            .exit(0),
+        )
+        self.expect_outcome(result=SUCCESS, state_string='layout-tests')
+        return self.run_step()
+
+    def test_step_with_change_did_timeout_skips_failures_pre_existing_in_results_db(self):
+        self.configureStep()
+        self.setProperty('first_run_failures', ['fast/css/test1.html', 'fast/css/pre-existing.html'])
+        self.setProperty('first_run_flakies', [])
+        self.setProperty('results-db_first_run_pre_existing', ['fast/css/pre-existing.html'])
+        self.setProperty('with_change_repeat_failures_timedout', True)
+        self.expectRemoteCommands(
+            ExpectShell(workdir='wkdir',
+                        logfiles={'json': self.jsonFileName},
+                        log_environ=False,
+                        max_time=10800,
+                        timeout=19800,
+                        command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', 'python3 Tools/Scripts/run-webkit-tests --no-build --no-show-results --no-new-test-results --clobber-old-results --release --wpe --results-directory layout-test-results --debug-rwt-logging --skip-failing-tests --fully-parallel --repeat-each=10 --skipped=always fast/css/test1.html 2>&1 | Tools/Scripts/filter-test-logs layout']
                         )
             .exit(0),
         )
@@ -4369,6 +7143,21 @@ class TestAnalyzeLayoutTestsResultsRedTree(BuildStepMixinAdditions, unittest.Tes
         self.assertTrue('preexisting-test/pre-existent/failure.html' in self._emails_list[1])
         return step_result
 
+    def test_pre_existent_failures_keep_stress_mode_failure(self):
+        self.configureStep()
+        self.configureCommonProperties()
+        self.setProperty('build_summary', RunWebKitTestsInStressMode.FAILURE_MSG_IN_STRESS_MODE)
+        self.setProperty('first_run_failures', ["test/pre-existent/failure.html"])
+        self.setProperty('first_run_flakies', [])
+        self.setProperty('with_change_repeat_failures_results_nonflaky_failures', ["test/pre-existent/failure.html"])
+        self.setProperty('with_change_repeat_failures_results_flakies', [])
+        self.setProperty('without_change_repeat_failures_results_nonflaky_failures', ["test/pre-existent/failure.html"])
+        self.setProperty('without_change_repeat_failures_results_flakies', [])
+        self.expect_outcome(result=SUCCESS, state_string='Passed layout tests')
+        step_result = self.run_step()
+        self.assertEqual(self.getProperty('build_summary'), RunWebKitTestsInStressMode.FAILURE_MSG_IN_STRESS_MODE)
+        return step_result
+
     def test_pre_existent_flakies(self):
         self.configureStep()
         self.configureCommonProperties()
@@ -4385,6 +7174,19 @@ class TestAnalyzeLayoutTestsResultsRedTree(BuildStepMixinAdditions, unittest.Tes
         self.assertTrue('Subject: Info about 3 flaky failures' in self._emails_list[0])
         for flaky_test in ["test/pre-existent/flaky1.html", "test/pre-existent/flaky2.html", "test/pre-existent/flaky3.html"]:
             self.assertTrue(f'Test name: <a href="https://github.com/WebKit/WebKit/blob/main/LayoutTests/{flaky_test}">{flaky_test}</a>' in self._emails_list[0])
+        return step_result
+
+    def test_failures_pre_existing_in_results_db_with_only_flakies(self):
+        self.configureStep()
+        self.configureCommonProperties()
+        self.setProperty('first_run_failures', ['test/pre-existent/failure.html'])
+        self.setProperty('first_run_flakies', ['test/flaky1.html'])
+        self.setProperty('results-db_first_run_pre_existing', ['test/pre-existent/failure.html'])
+        self.expect_outcome(result=SUCCESS, state_string='Passed layout tests')
+        step_result = self.run_step()
+        self.assertEqual(len(self._emails_list), 1)
+        self.assertTrue('Subject: Info about 1 flaky failure ' in self._emails_list[0])
+        self.assertFalse('test/pre-existent/failure.html' in self._emails_list[0])
         return step_result
 
     def test_first_step_gives_unexpected_failure_and_clean_tree_pass_last_try(self):
@@ -4554,6 +7356,18 @@ class TestAnalyzeLayoutTestsResultsRedTree(BuildStepMixinAdditions, unittest.Tes
         for failed_test in ['test/failure1.html', 'test/failure2.html']:
             self.assertTrue(failed_test in self._emails_list[1])
         return step_result
+
+    def test_step_retry_with_change_timeouts_skips_failures_pre_existing_in_results_db(self):
+        self.configureStep()
+        self.configureCommonProperties()
+        self.setProperty('first_run_failures', ["test/failure1.html", "test/pre-existent/failure.html"])
+        self.setProperty('first_run_flakies', [])
+        self.setProperty('results-db_first_run_pre_existing', ["test/pre-existent/failure.html"])
+        self.setProperty('with_change_repeat_failures_timedout', True)
+        self.setProperty('without_change_repeat_failures_results_nonflaky_failures', [])
+        self.setProperty('without_change_repeat_failures_results_flakies', [])
+        self.expect_outcome(result=FAILURE, state_string='Found 1 new test failure: test/failure1.html (failure)')
+        return self.run_step()
 
     def test_step_retry_with_change_unexpected_error(self):
         self.configureStep()
@@ -4931,7 +7745,14 @@ class TestCheckOutPullRequest(BuildStepMixinAdditions, unittest.TestCase):
                 timeout=600,
                 log_environ=False,
                 env=self.ENV,
-                command=['git', 'cherry-pick', '--allow-empty', 'HEAD..remotes/Contributor/eng/pull-request-branch'],
+                command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', 'commits=$(git rev-list --reverse HEAD..remotes/Contributor/eng/pull-request-branch) && for commit in $commits; do git cherry-pick --allow-empty "$commit" || { git rev-parse -q --verify CHERRY_PICK_HEAD && git diff-index --quiet HEAD -- && git cherry-pick --abort; } || exit 1; done'],
+            ).exit(0),
+            ExpectShell(
+                workdir='wkdir',
+                timeout=600,
+                log_environ=False,
+                env=self.ENV,
+                command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', 'test "$(git rev-parse HEAD)" != "$(git rev-parse remotes/origin/main)"'],
             ).exit(0)
         )
         self.expect_outcome(result=SUCCESS, state_string='Checked out pull request')
@@ -4988,7 +7809,14 @@ class TestCheckOutPullRequest(BuildStepMixinAdditions, unittest.TestCase):
                 timeout=600,
                 log_environ=False,
                 env=self.ENV,
-                command=['git', 'cherry-pick', '--allow-empty', 'HEAD..remotes/Contributor-apple/eng/pull-request-branch']
+                command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', 'commits=$(git rev-list --reverse HEAD..remotes/Contributor-apple/eng/pull-request-branch) && for commit in $commits; do git cherry-pick --allow-empty "$commit" || { git rev-parse -q --verify CHERRY_PICK_HEAD && git diff-index --quiet HEAD -- && git cherry-pick --abort; } || exit 1; done'],
+            ).exit(0),
+            ExpectShell(
+                workdir='wkdir',
+                timeout=600,
+                log_environ=False,
+                env=self.ENV,
+                command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', 'test "$(git rev-parse HEAD)" != "$(git rev-parse remotes/apple/main)"'],
             ).exit(0)
         )
         self.expect_outcome(result=SUCCESS, state_string='Checked out pull request')
@@ -5045,7 +7873,14 @@ class TestCheckOutPullRequest(BuildStepMixinAdditions, unittest.TestCase):
                 timeout=600,
                 log_environ=False,
                 env=self.ENV,
-                command=['git', 'cherry-pick', '--allow-empty', 'HEAD..remotes/WebKit-integration/integration/ci/1234'],
+                command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', 'commits=$(git rev-list --reverse HEAD..remotes/WebKit-integration/integration/ci/1234) && for commit in $commits; do git cherry-pick --allow-empty "$commit" || { git rev-parse -q --verify CHERRY_PICK_HEAD && git diff-index --quiet HEAD -- && git cherry-pick --abort; } || exit 1; done'],
+            ).exit(0),
+            ExpectShell(
+                workdir='wkdir',
+                timeout=600,
+                log_environ=False,
+                env=self.ENV,
+                command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', 'test "$(git rev-parse HEAD)" != "$(git rev-parse remotes/origin/main)"'],
             ).exit(0),
         )
         self.expect_outcome(result=SUCCESS, state_string='Checked out pull request')
@@ -5102,7 +7937,14 @@ class TestCheckOutPullRequest(BuildStepMixinAdditions, unittest.TestCase):
                 timeout=600,
                 log_environ=False,
                 env=self.ENV,
-                command=['git', 'cherry-pick', '--allow-empty', 'HEAD..remotes/Contributor/eng/pull-request-branch'],
+                command=['bash', '--posix', '-o', 'pipefail', '-c', 'commits=$(git rev-list --reverse HEAD..remotes/Contributor/eng/pull-request-branch) && for commit in $commits; do git cherry-pick --allow-empty "$commit" || { git rev-parse -q --verify CHERRY_PICK_HEAD && git diff-index --quiet HEAD -- && git cherry-pick --abort; } || exit 1; done'],
+            ).exit(0),
+            ExpectShell(
+                workdir='wkdir',
+                timeout=600,
+                log_environ=False,
+                env=self.ENV,
+                command=['bash', '--posix', '-o', 'pipefail', '-c', 'test "$(git rev-parse HEAD)" != "$(git rev-parse remotes/origin/main)"'],
             ).exit(0),
         )
         self.expect_outcome(result=SUCCESS, state_string='Checked out pull request')
@@ -5142,6 +7984,75 @@ class TestCheckOutPullRequest(BuildStepMixinAdditions, unittest.TestCase):
         )
         self.expect_outcome(result=FAILURE, state_string='Failed to checkout and rebase branch from PR 1234')
         return self.run_step()
+
+    @defer.inlineCallbacks
+    def test_changes_already_landed_merge_queue(self):
+        steps_added = []
+        self.setup_step(CheckOutPullRequest())
+        self.patch(self.build, 'addStepsAfterCurrentStep', lambda steps: steps_added.extend(steps))
+        self.setProperty('buildername', 'Merge-Queue')
+        self.setProperty('github.number', '1234')
+        self.setProperty('github.head.repo.full_name', 'Contributor/WebKit')
+        self.setProperty('github.head.ref', 'eng/pull-request-branch')
+        self.setProperty('github.base.ref', 'main')
+        self.setProperty('github.base.sha', 'aaebef7312238f3ad1d25e8894916a1aaea45ba1')
+        self.setProperty('got_revision', '59dab0396721db221c264aad3c0cea37ef0d297b')
+        self.expectRemoteCommands(
+            ExpectShell(
+                workdir='wkdir',
+                timeout=600,
+                log_environ=False,
+                env=self.ENV,
+                command=['git', 'config', 'credential.helper', '!echo_credentials() { sleep 1; echo "username=${GIT_USER}"; echo "password=${GIT_PASSWORD}"; }; echo_credentials'],
+            ).exit(0),
+            ExpectShell(
+                workdir='wkdir',
+                timeout=600,
+                log_environ=False,
+                env=self.ENV,
+                command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', 'git remote add Contributor https://github.com/Contributor/WebKit.git || true'],
+            ).exit(0),
+            ExpectShell(
+                workdir='wkdir',
+                timeout=600,
+                log_environ=False,
+                env=self.ENV,
+                command=['git', 'remote', 'set-url', 'Contributor', 'https://github.com/Contributor/WebKit.git'],
+            ).exit(0),
+            ExpectShell(
+                workdir='wkdir',
+                timeout=600,
+                log_environ=False,
+                env=self.ENV,
+                command=['git', 'fetch', 'Contributor', 'eng/pull-request-branch'],
+            ).exit(0),
+            ExpectShell(
+                workdir='wkdir',
+                timeout=600,
+                log_environ=False,
+                env=self.ENV,
+                command=['git', 'checkout', '--progress', '-B', 'eng/pull-request-branch'],
+            ).exit(0),
+            ExpectShell(
+                workdir='wkdir',
+                timeout=600,
+                log_environ=False,
+                env=self.ENV,
+                command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', 'commits=$(git rev-list --reverse HEAD..remotes/Contributor/eng/pull-request-branch) && for commit in $commits; do git cherry-pick --allow-empty "$commit" || { git rev-parse -q --verify CHERRY_PICK_HEAD && git diff-index --quiet HEAD -- && git cherry-pick --abort; } || exit 1; done'],
+            ).exit(0),
+            ExpectShell(
+                workdir='wkdir',
+                timeout=600,
+                log_environ=False,
+                env=self.ENV,
+                command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', 'test "$(git rev-parse HEAD)" != "$(git rev-parse remotes/origin/main)"'],
+            ).exit(1),
+        )
+        self.expect_outcome(result=FAILURE, state_string='Changes in PR 1234 have already landed on main')
+        yield self.run_step()
+        self.expect_property('comment_text', 'Changes in PR #1234 have already landed on main, blocking PR #1234. Update the pull request to contain only unlanded changes, or close it.')
+        self.expect_property('build_finish_summary', 'Changes in PR 1234 have already landed on main')
+        self.assertEqual([step.name for step in steps_added], ['leave-comment', 'block-pull-request'])
 
     def test_skipped(self):
         self.setup_step(CheckOutPullRequest())
@@ -5225,27 +8136,6 @@ class TestRevertAppliedChanges(BuildStepMixinAdditions, unittest.TestCase):
         self.expect_outcome(result=FAILURE, state_string='Reverted applied changes (failure)')
         return self.run_step()
 
-    def test_patch(self):
-        self.setup_step(RevertAppliedChanges())
-        self.setProperty('got_revision', 'b2db8d1da7b74b5ddf075e301370e64d914eef7c')
-        self.expect_hidden(False)
-        self.expectRemoteCommands(
-            ExpectShell(
-                workdir='wkdir',
-                log_environ=False,
-                timeout=5 * 60,
-                command=['git', 'clean', '-f', '-d'],
-            ).exit(0),
-            ExpectShell(
-                workdir='wkdir',
-                log_environ=False,
-                timeout=5 * 60,
-                command=['git', 'checkout', '--progress', 'b2db8d1da7b74b5ddf075e301370e64d914eef7c'],
-            ).exit(0),
-        )
-        self.expect_outcome(result=SUCCESS, state_string='Reverted applied changes')
-        return self.run_step()
-
     def test_glib_cleanup(self):
         self.setup_step(RevertAppliedChanges())
         self.setProperty('got_revision', 'b2db8d1da7b74b5ddf075e301370e64d914eef7c')
@@ -5285,195 +8175,130 @@ class TestCheckChangeRelevance(BuildStepMixinAdditions, unittest.TestCase):
     def tearDown(self):
         return self.tear_down_test_build_step()
 
-    @skipTest("This should be expectedFailure, except https://github.com/twisted/twisted/issues/10969")
-    def test_relevant_jsc_patch(self):
-        file_names = ['JSTests/', 'Source/JavaScriptCore/', 'Source/WTF/', 'Source/bmalloc/', 'Makefile', 'Makefile.shared',
-                      'Source/Makefile', 'Source/Makefile.shared', 'Tools/Scripts/build-webkit', 'Tools/Scripts/build-jsc',
-                      'Tools/Scripts/jsc-stress-test-helpers/', 'Tools/Scripts/run-jsc', 'Tools/Scripts/run-jsc-benchmarks',
-                      'Tools/Scripts/run-jsc-stress-tests', 'Tools/Scripts/run-javascriptcore-tests', 'Tools/Scripts/run-layout-jsc',
-                      'Tools/Scripts/update-javascriptcore-test-results', 'Tools/Scripts/webkitdirs.pm',
-                      'Source/cmake/OptionsJSCOnly.cmake']
-
-        self.setup_step(CheckChangeRelevance())
-        self.setProperty('buildername', 'JSC-Tests-EWS')
+    def test_relevant_change(self):
+        CheckChangeRelevance._get_changed_files = lambda x: b'+++ docs/a.md\n+++ Source/WebCore/dom/Node.cpp'
+        self.setup_step(CheckChangeRelevance(relevance.BUILD))
         self.assertEqual(CheckChangeRelevance.haltOnFailure, True)
         self.assertEqual(CheckChangeRelevance.flunkOnFailure, True)
-        for file_name in file_names:
-            CheckChangeRelevance._get_patch = lambda x: f'Sample patch; file: {file_name}'
-            self.expect_outcome(result=SUCCESS, state_string='Patch contains relevant changes')
-            rc = self.run_step()
-        return rc
-
-    @skipTest("This should be expectedFailure, except https://github.com/twisted/twisted/issues/10969")
-    def test_relevant_jsc_arm64_patch(self):
-        file_names = ['JSTests/', 'Source/JavaScriptCore/', 'Source/WTF/', 'Source/bmalloc/', 'Makefile', 'Makefile.shared',
-                      'Source/Makefile', 'Source/Makefile.shared', 'Tools/Scripts/build-webkit', 'Tools/Scripts/build-jsc',
-                      'Tools/Scripts/jsc-stress-test-helpers/', 'Tools/Scripts/run-jsc', 'Tools/Scripts/run-jsc-benchmarks',
-                      'Tools/Scripts/run-jsc-stress-tests', 'Tools/Scripts/run-javascriptcore-tests', 'Tools/Scripts/run-layout-jsc',
-                      'Tools/Scripts/update-javascriptcore-test-results', 'Tools/Scripts/webkitdirs.pm',
-                      'Source/cmake/OptionsJSCOnly.cmake']
-
-        self.setup_step(CheckChangeRelevance())
-        self.setProperty('buildername', 'JSC-Tests-arm64-EWS')
-        self.assertEqual(CheckChangeRelevance.haltOnFailure, True)
-        self.assertEqual(CheckChangeRelevance.flunkOnFailure, True)
-        for file_name in file_names:
-            CheckChangeRelevance._get_patch = lambda x: f'Sample patch; file: {file_name}'
-            self.expect_outcome(result=SUCCESS, state_string='Patch contains relevant changes')
-            rc = self.run_step()
-        return rc
-
-    def test_relevant_wk1_patch(self):
-        file_names = ['Source/WebKitLegacy', 'Source/WebCore', 'Source/WebInspectorUI', 'Source/WebDriver', 'Source/WTF',
-                      'Source/bmalloc', 'Source/JavaScriptCore', 'Source/ThirdParty', 'LayoutTests', 'Tools']
-
-        self.setup_step(CheckChangeRelevance())
-        self.setProperty('buildername', 'macOS-Catalina-Release-WK1-Tests-EWS')
-        for file_name in file_names:
-            CheckChangeRelevance._get_patch = lambda x: f'Sample patch; file: {file_name}'
-            self.expect_outcome(result=SUCCESS, state_string='Patch contains relevant changes')
-            rc = self.run_step()
-        return rc
-
-    @expectedFailure
-    def test_relevant_monterey_builder_patch(self):
-        file_names = ['Source/xyz', 'Tools/abc']
-        self.setup_step(CheckChangeRelevance())
-        self.setProperty('buildername', 'macOS-Monterey-Release-Build-EWS')
-        for file_name in file_names:
-            CheckChangeRelevance._get_patch = lambda x: f'Sample patch; file: {file_name}'
-            self.expect_outcome(result=SUCCESS, state_string='Patch contains relevant changes')
-            rc = self.run_step()
-        return rc
-
-    def test_relevant_wk1_patch(self):
-        CheckChangeRelevance._get_patch = lambda x: b'Sample patch; file: Source/WebKitLegacy'
-        self.setup_step(CheckChangeRelevance())
-        self.setProperty('buildername', 'macOS-Monterey-Release-WK1-Tests-EWS')
-        self.expect_outcome(result=SUCCESS, state_string='Patch contains relevant changes')
+        self.expect_outcome(result=SUCCESS, state_string='Pull request contains relevant changes')
         return self.run_step()
 
-    @skipTest("This should be expectedFailure, except https://github.com/twisted/twisted/issues/10969")
-    def test_relevant_webkitpy_patch(self):
-        file_names = ['Tools/Scripts/webkitpy', 'Tools/Scripts/libraries', 'Tools/Scripts/commit-log-editor']
-        self.setup_step(CheckChangeRelevance())
-        self.setProperty('buildername', 'WebKitPy-Tests-EWS')
-        for file_name in file_names:
-            CheckChangeRelevance._get_patch = lambda x: f'Sample patch; file: {file_name}'
-            self.expect_outcome(result=SUCCESS, state_string='Patch contains relevant changes')
-            rc = self.run_step()
-        return rc
-
-    @skipTest("This should be expectedFailure, except https://github.com/twisted/twisted/issues/10969")
-    def test_relevant_services_patch(self):
-        file_names = ['Tools/CISupport/build-webkit-org', 'Tools/CISupport/ews-build', 'Tools/CISupport/Shared',
-                      'Tools/Scripts/libraries/resultsdbpy', 'Tools/Scripts/libraries/webkitcorepy', 'Tools/Scripts/libraries/webkitscmpy']
-        self.setup_step(CheckChangeRelevance())
-        self.setProperty('buildername', 'Services-EWS')
-        for file_name in file_names:
-            CheckChangeRelevance._get_patch = lambda x: f'Sample patch; file: {file_name}'
-            self.expect_outcome(result=SUCCESS, state_string='Patch contains relevant changes')
-            rc = self.run_step()
-        return rc
-
-    @skipTest("This should be expectedFailure, except https://github.com/twisted/twisted/issues/10969")
-    def test_relevant_services_pull_request(self):
-        file_names = ['Tools/CISupport/build-webkit-org', 'Tools/CISupport/ews-build', 'Tools/CISupport/Shared',
-                      'Tools/Scripts/libraries/resultsdbpy', 'Tools/Scripts/libraries/webkitcorepy', 'Tools/Scripts/libraries/webkitscmpy']
-        self.setup_step(CheckChangeRelevance())
-        self.setProperty('buildername', 'Services-EWS')
+    def test_irrelevant_change(self):
+        CheckChangeRelevance._get_changed_files = lambda x: b'+++ docs/porting-webkit.md\n+++ docs/images/diagram.png'
+        self.setup_step(CheckChangeRelevance(relevance.BUILD))
         self.setProperty('github.number', 1234)
-        for file_name in file_names:
-            CheckChangeRelevance._get_patch = lambda x: file_name
-            self.expect_outcome(result=SUCCESS, state_string='Pull request contains relevant changes')
-            rc = self.run_step()
-        return rc
+        self.expect_outcome(result=FAILURE, state_string="Pull request doesn't have relevant changes")
+        return self.run_step()
 
-    @skipTest("This should be expectedFailure, except https://github.com/twisted/twisted/issues/10969")
-    def test_relevant_safer_cpp_pull_request(self):
-        file_names = ['Tools/CISupport/Shared/download-and-install-build-tools', 'Tools/Scripts/build-and-analyze', 'Source/WebKit']
-        self.setup_step(CheckChangeRelevance())
-        self.setProperty('buildername', 'Safer-CPP-Checks-EWS')
-        self.setProperty('github.number', 1234)
-        for file_name in file_names:
-            CheckChangeRelevance._get_patch = lambda x: file_name
-            self.expect_outcome(result=SUCCESS, state_string='Pull request contains relevant changes')
-            rc = self.run_step()
-        return rc
+    def test_no_change(self):
+        # Force builds don't have a change.
+        CheckChangeRelevance._get_changed_files = lambda x: None
+        self.setup_step(CheckChangeRelevance(relevance.JSC))
+        self.expect_outcome(result=SUCCESS, state_string='Pull request contains relevant changes')
+        return self.run_step()
 
-    @expectedFailure
-    def test_relevant_safer_cpp_pull_request(self):
-        file_names = ['Tools/CISupport/safer-cpp-llvm-version', 'Tools/CISupport/safer-cpp-swift-version']
-        self.setup_step(CheckChangeRelevance())
-        self.setProperty('buildername', 'Safer-CPP-Checks-EWS')
-        self.setProperty('github.number', 1234)
-        for file_name in file_names:
-            CheckChangeRelevance._get_patch = lambda x: file_name
-            self.expect_outcome(result=SUCCESS, state_string='Pull request contains relevant changes')
-            rc = self.run_step()
-        return rc
 
-    @expectedFailure
-    def test_relevant_bindings_tests_patch(self):
-        file_names = ['Source/WebCore', 'Tools']
-        self.setup_step(CheckChangeRelevance())
-        self.setProperty('buildername', 'Bindings-Tests-EWS')
-        for file_name in file_names:
-            CheckChangeRelevance._get_patch = lambda x: f'Sample patch; file: {file_name}'
-            self.expect_outcome(result=SUCCESS, state_string='Patch contains relevant changes')
-            rc = self.run_step()
-        return rc
+class TestDetermineChangeRelevance(BuildStepMixinAdditions, unittest.TestCase):
+    def setUp(self):
+        self.longMessage = True
+        return self.setup_test_build_step()
 
-    @expectedFailure
-    def test_relevant_bindings_tests_pull_request(self):
-        file_names = ['Source/WebCore', 'Tools']
-        self.setup_step(CheckChangeRelevance())
-        self.setProperty('buildername', 'Bindings-Tests-EWS')
-        self.setProperty('github.number', 1234)
-        for file_name in file_names:
-            CheckChangeRelevance._get_patch = lambda x: file_name
-            self.expect_outcome(result=SUCCESS, state_string='Pull request contains relevant changes')
-            rc = self.run_step()
-        return rc
+    def tearDown(self):
+        return self.tear_down_test_build_step()
 
-    @skipTest("This should be expectedFailure, except https://github.com/twisted/twisted/issues/10969")
-    def test_queues_without_relevance_info(self):
-        CheckChangeRelevance._get_patch = lambda x: 'Sample patch'
-        queues = ['Commit-Queue', 'Style-EWS', 'GTK-Build-EWS', 'GTK-WK2-Tests-EWS',
-                  'iOS-13-Build-EWS', 'iOS-13-Simulator-Build-EWS', 'iOS-13-Simulator-WK2-Tests-EWS',
-                  'macOS-Catalina-Release-Build-EWS', 'macOS-Catalina-Release-WK2-Tests-EWS', 'macOS-Catalina-Debug-Build-EWS',
-                  'PlayStation-Build-EWS', 'Win-Build-EWS', 'WPE-Build-EWS', 'WebKitPerl-Tests-EWS', 'GTK-GTK3-GCC-Build-EWS']
-        for queue in queues:
-            self.setup_step(CheckChangeRelevance())
-            self.setProperty('buildername', queue)
-            self.expect_outcome(result=SUCCESS, state_string='Patch contains relevant changes')
-            rc = self.run_step()
-        return rc
+    def configureStep(self, changed_files, rule=relevance.BUILD):
+        self.patch(DetermineChangeRelevance, '_get_changed_files', lambda step: changed_files)
+        self.setup_step(DetermineChangeRelevance(rule))
+        self.builds_finished = []
+        self.patch(self.build, 'buildFinished', lambda text, results: self.builds_finished.append((text, results)))
 
-    @skipTest("This should be expectedFailure, except https://github.com/twisted/twisted/issues/10969")
-    def test_non_relevant_patch_on_various_queues(self):
-        CheckChangeRelevance._get_patch = lambda x: 'Sample patch'
-        queues = ['Bindings-Tests-EWS', 'JSC-Tests-EWS', 'macOS-Monterey-Release-Build-EWS',
-                  'macOS-Catalina-Debug-WK1-Tests-EWS', 'macOS-Safer-CPP-Checks-EWS', 'Services-EWS', 'WebKitPy-Tests-EWS']
-        for queue in queues:
-            self.setup_step(CheckChangeRelevance())
-            self.setProperty('buildername', queue)
-            self.expect_outcome(result=FAILURE, state_string='Patch doesn\'t have relevant changes')
-            rc = self.run_step()
-        return rc
+    def test_does_not_stop_the_build_on_failure(self):
+        self.assertEqual(DetermineChangeRelevance.haltOnFailure, False)
+        self.assertEqual(DetermineChangeRelevance.flunkOnFailure, False)
 
-    @skipTest("This should be expectedFailure, except https://github.com/twisted/twisted/issues/10969")
-    def test_non_relevant_pull_request_on_various_queues(self):
-        CheckChangeRelevance._get_patch = lambda x: '\n'
-        queues = ['Bindings-Tests-EWS', 'JSC-Tests-EWS', 'macOS-Monterey-Release-Build-EWS',
-                  'macOS-Catalina-Debug-WK1-Tests-EWS', 'macOS-Safer-CPP-Checks-EWS', 'Services-EWS', 'WebKitPy-Tests-EWS']
-        for queue in queues:
-            self.setup_step(CheckChangeRelevance())
-            self.setProperty('buildername', queue)
-            self.setProperty('github.number', 1234)
-            self.expect_outcome(result=FAILURE, state_string='Pull request doesn\'t have relevant changes')
-            rc = self.run_step()
-        return rc
+    @defer.inlineCallbacks
+    def test_change_without_build_inputs(self):
+        self.configureStep(b'+++ docs/foo.md')
+        self.expect_outcome(result=SKIPPED, state_string='Pull request has no relevant changes')
+        self.expect_property('build_relevant', False)
+        yield self.run_step()
+        # The merge queue still has to land the change.
+        self.assertEqual(self.builds_finished, [])
+
+    @defer.inlineCallbacks
+    def test_change_to_ews_without_build_inputs(self):
+        self.configureStep(b'+++ Tools/CISupport/ews-build/relevance.py\n+++ Tools/CISupport/ews-build/steps.py')
+        self.expect_outcome(result=SKIPPED, state_string='Pull request has no relevant changes')
+        self.expect_property('build_relevant', False)
+        yield self.run_step()
+        self.assertEqual(self.builds_finished, [])
+
+    @defer.inlineCallbacks
+    def test_change_to_websites_and_docs_without_build_inputs(self):
+        self.configureStep(b'+++ Websites/webkit.org/index.html\n+++ docs/porting-webkit.md\n+++ Tools/README.md')
+        self.expect_outcome(result=SKIPPED, state_string='Pull request has no relevant changes')
+        self.expect_property('build_relevant', False)
+        yield self.run_step()
+        self.assertEqual(self.builds_finished, [])
+
+    @defer.inlineCallbacks
+    def test_change_with_build_inputs(self):
+        self.configureStep(b'+++ Source/WebCore/dom/Node.cpp')
+        self.expect_outcome(result=SUCCESS, state_string='Pull request contains relevant changes')
+        self.expect_property('build_relevant', True)
+        yield self.run_step()
+        self.assertEqual(self.builds_finished, [])
+
+    @defer.inlineCallbacks
+    def test_change_for_another_port(self):
+        self.configureStep(b'+++ Source/WebCore/platform/graphics/gstreamer/GStreamerCommon.cpp', relevance.narrowed_to_platform(relevance.BUILD, 'mac-sequoia'))
+        self.expect_outcome(result=SKIPPED, state_string='Pull request has no relevant changes')
+        self.expect_property('build_relevant', False)
+        yield self.run_step()
+        self.assertEqual(self.builds_finished, [])
+
+    @defer.inlineCallbacks
+    def test_change_for_this_port(self):
+        self.configureStep(b'+++ Source/WebCore/platform/mac/ScrollbarThemeMac.mm', relevance.narrowed_to_platform(relevance.BUILD, 'mac-sequoia'))
+        self.expect_outcome(result=SUCCESS, state_string='Pull request contains relevant changes')
+        self.expect_property('build_relevant', True)
+        yield self.run_step()
+        self.assertEqual(self.builds_finished, [])
+
+    @defer.inlineCallbacks
+    def test_change_with_and_without_build_inputs(self):
+        self.configureStep(b'+++ docs/foo.md\n+++ Source/WebCore/dom/Node.cpp')
+        self.expect_outcome(result=SUCCESS, state_string='Pull request contains relevant changes')
+        self.expect_property('build_relevant', True)
+        yield self.run_step()
+        self.assertEqual(self.builds_finished, [])
+
+    @defer.inlineCallbacks
+    def test_removed_file(self):
+        # A rename only lists the new path, so a removed file may have been a build input.
+        self.configureStep(b'--- docs/foo.md')
+        self.expect_outcome(result=SUCCESS, state_string='Pull request contains relevant changes')
+        self.expect_property('build_relevant', True)
+        yield self.run_step()
+        self.assertEqual(self.builds_finished, [])
+
+    @defer.inlineCallbacks
+    def test_no_change(self):
+        # Force builds don't have a change.
+        self.configureStep(None)
+        self.expect_outcome(result=SUCCESS, state_string='Pull request contains relevant changes')
+        self.expect_property('build_relevant', True)
+        yield self.run_step()
+        self.assertEqual(self.builds_finished, [])
+
+    @defer.inlineCallbacks
+    def test_no_files(self):
+        # Repositories that aren't public redact the list of files.
+        self.configureStep(b'')
+        self.expect_outcome(result=SUCCESS, state_string='Pull request contains relevant changes')
+        self.expect_property('build_relevant', True)
+        yield self.run_step()
+        self.assertEqual(self.builds_finished, [])
 
 
 class TestGetTestExpectationsBaseline(BuildStepMixinAdditions, unittest.TestCase):
@@ -5488,7 +8313,7 @@ class TestGetTestExpectationsBaseline(BuildStepMixinAdditions, unittest.TestCase
         self.setup_step(GetTestExpectationsBaseline())
         self.setProperty('configuration', 'debug')
         self.expectRemoteCommands(
-            ExpectShell(workdir='wkdir', log_environ=True, command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', 'python3 Tools/Scripts/run-webkit-tests --print-expectations --debug > base-expectations.txt']).exit(0)
+            ExpectShell(workdir='wkdir', log_environ=False, command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', 'python3 Tools/Scripts/run-webkit-tests --print-expectations --debug > base-expectations.txt']).exit(0)
         )
         self.expect_outcome(result=SUCCESS, state_string='Found baseline expectations for layout tests')
         return self.run_step()
@@ -5498,7 +8323,7 @@ class TestGetTestExpectationsBaseline(BuildStepMixinAdditions, unittest.TestCase
         self.setProperty('configuration', 'release')
         self.setProperty('additionalArguments', ["--child-processes=6", "--exclude-tests", "imported/w3c/web-platform-tests"])
         self.expectRemoteCommands(
-            ExpectShell(workdir='wkdir', log_environ=True, command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', 'python3 Tools/Scripts/run-webkit-tests --print-expectations --release --child-processes=6 --exclude-tests imported/w3c/web-platform-tests > base-expectations.txt']).exit(0)
+            ExpectShell(workdir='wkdir', log_environ=False, command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', 'python3 Tools/Scripts/run-webkit-tests --print-expectations --release --child-processes=6 --exclude-tests imported/w3c/web-platform-tests > base-expectations.txt']).exit(0)
         )
         self.expect_outcome(result=SUCCESS, state_string='Found baseline expectations for layout tests')
         return self.run_step()
@@ -5517,12 +8342,12 @@ class TestGetUpdatedTestExpectations(BuildStepMixinAdditions, unittest.TestCase)
         self.setProperty('configuration', 'debug')
         self.expectRemoteCommands(
             ExpectShell(workdir='wkdir',
-                        log_environ=True,
+                        log_environ=False,
                         command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', 'python3 Tools/Scripts/run-webkit-tests --print-expectations --debug > new-expectations.txt'],
                         )
             .exit(0),
-            ExpectShell(workdir='wkdir', command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', "perl -p -i -e 's/\\].*/\\]/' base-expectations.txt"]).exit(0),
-            ExpectShell(workdir='wkdir', command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', "perl -p -i -e 's/\\].*/\\]/' new-expectations.txt"]).exit(0),
+            ExpectShell(log_environ=False, workdir='wkdir', command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', "perl -p -i -e 's/\\].*/\\]/' base-expectations.txt"]).exit(0),
+            ExpectShell(log_environ=False, workdir='wkdir', command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', "perl -p -i -e 's/\\].*/\\]/' new-expectations.txt"]).exit(0),
         )
         self.expect_outcome(result=SUCCESS, state_string='Found updated expectations for layout tests')
         rc = self.run_step()
@@ -5534,12 +8359,12 @@ class TestGetUpdatedTestExpectations(BuildStepMixinAdditions, unittest.TestCase)
         self.setProperty('additionalArguments', ["--child-processes=6", "--exclude-tests", "imported/w3c/web-platform-tests"])
         self.expectRemoteCommands(
             ExpectShell(workdir='wkdir',
-                        log_environ=True,
+                        log_environ=False,
                         command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', 'python3 Tools/Scripts/run-webkit-tests --print-expectations --release --child-processes=6 --exclude-tests imported/w3c/web-platform-tests > new-expectations.txt'],
                         )
             .exit(0),
-            ExpectShell(workdir='wkdir', command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', "perl -p -i -e 's/\\].*/\\]/' base-expectations.txt"]).exit(0),
-            ExpectShell(workdir='wkdir', command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', "perl -p -i -e 's/\\].*/\\]/' new-expectations.txt"]).exit(0),
+            ExpectShell(log_environ=False, workdir='wkdir', command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', "perl -p -i -e 's/\\].*/\\]/' base-expectations.txt"]).exit(0),
+            ExpectShell(log_environ=False, workdir='wkdir', command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', "perl -p -i -e 's/\\].*/\\]/' new-expectations.txt"]).exit(0),
         )
         self.expect_outcome(result=SUCCESS, state_string='Found updated expectations for layout tests')
         rc = self.run_step()
@@ -5558,8 +8383,8 @@ class TestFindModifiedLayoutTests(BuildStepMixinAdditions, unittest.TestCase):
         self.setup_step(FindModifiedLayoutTests())
         self.assertEqual(FindModifiedLayoutTests.haltOnFailure, True)
         self.assertEqual(FindModifiedLayoutTests.flunkOnFailure, True)
-        FindModifiedLayoutTests._get_patch = lambda x: b'+++ LayoutTests/http/tests/events/device-orientation-motion-insecure-context.html'
-        self.expect_outcome(result=SUCCESS, state_string='Patch contains relevant changes')
+        FindModifiedLayoutTests._get_changed_files = lambda x: b'+++ LayoutTests/http/tests/events/device-orientation-motion-insecure-context.html'
+        self.expect_outcome(result=SUCCESS, state_string='Pull request contains relevant changes')
         self.expectRemoteCommands(
             ExpectShell(workdir='wkdir', log_environ=False, command=['bash', '-c', 'diff -u -w base-expectations.txt new-expectations.txt | grep "^+[^+]" | grep -v "\\[.SKIP.\\]" | head -n 1000 || true']).exit(0)
         )
@@ -5571,8 +8396,8 @@ class TestFindModifiedLayoutTests(BuildStepMixinAdditions, unittest.TestCase):
         self.setup_step(FindModifiedLayoutTests())
         self.assertEqual(FindModifiedLayoutTests.haltOnFailure, True)
         self.assertEqual(FindModifiedLayoutTests.flunkOnFailure, True)
-        FindModifiedLayoutTests._get_patch = lambda x: b'+++ LayoutTests/svg/filters/feConvolveMatrix-clipped.svg'
-        self.expect_outcome(result=SUCCESS, state_string='Patch contains relevant changes')
+        FindModifiedLayoutTests._get_changed_files = lambda x: b'+++ LayoutTests/svg/filters/feConvolveMatrix-clipped.svg'
+        self.expect_outcome(result=SUCCESS, state_string='Pull request contains relevant changes')
         self.expectRemoteCommands(
             ExpectShell(workdir='wkdir', log_environ=False, command=['bash', '-c', 'diff -u -w base-expectations.txt new-expectations.txt | grep "^+[^+]" | grep -v "\\[.SKIP.\\]" | head -n 1000 || true']).exit(0)
         )
@@ -5584,8 +8409,8 @@ class TestFindModifiedLayoutTests(BuildStepMixinAdditions, unittest.TestCase):
         self.setup_step(FindModifiedLayoutTests())
         self.assertEqual(FindModifiedLayoutTests.haltOnFailure, True)
         self.assertEqual(FindModifiedLayoutTests.flunkOnFailure, True)
-        FindModifiedLayoutTests._get_patch = lambda x: b'+++ LayoutTests/fast/table/037.xml'
-        self.expect_outcome(result=SUCCESS, state_string='Patch contains relevant changes')
+        FindModifiedLayoutTests._get_changed_files = lambda x: b'+++ LayoutTests/fast/table/037.xml'
+        self.expect_outcome(result=SUCCESS, state_string='Pull request contains relevant changes')
         self.expectRemoteCommands(
             ExpectShell(workdir='wkdir', log_environ=False, command=['bash', '-c', 'diff -u -w base-expectations.txt new-expectations.txt | grep "^+[^+]" | grep -v "\\[.SKIP.\\]" | head -n 1000 || true']).exit(0)
         )
@@ -5597,8 +8422,8 @@ class TestFindModifiedLayoutTests(BuildStepMixinAdditions, unittest.TestCase):
     def test_ignore_certain_directories(self):
         self.setup_step(FindModifiedLayoutTests())
         dir_names = ['reference', 'reftest', 'resources', 'support', 'script-tests', 'tools']
-        FindModifiedLayoutTests._get_patch = lambda x: f'+++ LayoutTests/reference/test-name.html'.encode('utf-8')
-        self.expect_outcome(result=SKIPPED, state_string='Patch doesn\'t have relevant changes')
+        FindModifiedLayoutTests._get_changed_files = lambda x: f'+++ LayoutTests/reference/test-name.html'.encode('utf-8')
+        self.expect_outcome(result=SKIPPED, state_string='Pull request doesn\'t have relevant changes')
         self.expectRemoteCommands(
             ExpectShell(workdir='wkdir', log_environ=False, command=['bash', '-c', 'diff -u -w base-expectations.txt new-expectations.txt | grep "^+[^+]" | grep -v "\\[.SKIP.\\]" | head -n 1000 || true']).exit(0)
         )
@@ -5610,8 +8435,8 @@ class TestFindModifiedLayoutTests(BuildStepMixinAdditions, unittest.TestCase):
     def test_ignore_certain_directories_svg(self):
         self.setup_step(FindModifiedLayoutTests())
         dir_names = ['reference', 'reftest', 'resources', 'support', 'script-tests', 'tools']
-        FindModifiedLayoutTests._get_patch = lambda x: f'+++ LayoutTests/reference/test-name.svg'.encode('utf-8')
-        self.expect_outcome(result=SKIPPED, state_string='Patch doesn\'t have relevant changes')
+        FindModifiedLayoutTests._get_changed_files = lambda x: f'+++ LayoutTests/reference/test-name.svg'.encode('utf-8')
+        self.expect_outcome(result=SKIPPED, state_string='Pull request doesn\'t have relevant changes')
         self.expectRemoteCommands(
             ExpectShell(workdir='wkdir', log_environ=False, command=['bash', '-c', 'diff -u -w base-expectations.txt new-expectations.txt | grep "^+[^+]" | grep -v "\\[.SKIP.\\]" | head -n 1000 || true']).exit(0)
         )
@@ -5623,8 +8448,8 @@ class TestFindModifiedLayoutTests(BuildStepMixinAdditions, unittest.TestCase):
     def test_ignore_certain_directories_xml(self):
         self.setup_step(FindModifiedLayoutTests())
         dir_names = ['reference', 'reftest', 'resources', 'support', 'script-tests', 'tools']
-        FindModifiedLayoutTests._get_patch = lambda x: f'+++ LayoutTests/reference/test-name.xml'.encode('utf-8')
-        self.expect_outcome(result=SKIPPED, state_string='Patch doesn\'t have relevant changes')
+        FindModifiedLayoutTests._get_changed_files = lambda x: f'+++ LayoutTests/reference/test-name.xml'.encode('utf-8')
+        self.expect_outcome(result=SKIPPED, state_string='Pull request doesn\'t have relevant changes')
         self.expectRemoteCommands(
             ExpectShell(workdir='wkdir', log_environ=False, command=['bash', '-c', 'diff -u -w base-expectations.txt new-expectations.txt | grep "^+[^+]" | grep -v "\\[.SKIP.\\]" | head -n 1000 || true']).exit(0)
         )
@@ -5635,8 +8460,8 @@ class TestFindModifiedLayoutTests(BuildStepMixinAdditions, unittest.TestCase):
     @expectedFailure
     def test_ignore_certain_suffixes(self):
         self.setup_step(FindModifiedLayoutTests())
-        FindModifiedLayoutTests._get_patch = lambda x: f'+++ LayoutTests/http/tests/events/device-motion-expected-mismatch.html'.encode('utf-8')
-        self.expect_outcome(result=SKIPPED, state_string='Patch doesn\'t have relevant changes')
+        FindModifiedLayoutTests._get_changed_files = lambda x: f'+++ LayoutTests/http/tests/events/device-motion-expected-mismatch.html'.encode('utf-8')
+        self.expect_outcome(result=SKIPPED, state_string='Pull request doesn\'t have relevant changes')
         self.expectRemoteCommands(
             ExpectShell(workdir='wkdir', log_environ=False, command=['bash', '-c', 'diff -u -w base-expectations.txt new-expectations.txt | grep "^+[^+]" | grep -v "\\[.SKIP.\\]" | head -n 1000 || true']).exit(0)
         )
@@ -5647,8 +8472,8 @@ class TestFindModifiedLayoutTests(BuildStepMixinAdditions, unittest.TestCase):
     @expectedFailure
     def test_ignore_non_layout_test_in_html_directory(self):
         self.setup_step(FindModifiedLayoutTests())
-        FindModifiedLayoutTests._get_patch = lambda x: '+++ LayoutTests/html/test.txt'.encode('utf-8')
-        self.expect_outcome(result=SKIPPED, state_string='Patch doesn\'t have relevant changes')
+        FindModifiedLayoutTests._get_changed_files = lambda x: '+++ LayoutTests/html/test.txt'.encode('utf-8')
+        self.expect_outcome(result=SKIPPED, state_string='Pull request doesn\'t have relevant changes')
         self.expectRemoteCommands(
             ExpectShell(workdir='wkdir', log_environ=False, command=['bash', '-c', 'diff -u -w base-expectations.txt new-expectations.txt | grep "^+[^+]" | grep -v "\\[.SKIP.\\]" | head -n 1000 || true']).exit(0)
         )
@@ -5657,10 +8482,10 @@ class TestFindModifiedLayoutTests(BuildStepMixinAdditions, unittest.TestCase):
         return rc
 
     @expectedFailure
-    def test_non_relevant_patch(self):
+    def test_non_relevant_change(self):
         self.setup_step(FindModifiedLayoutTests())
-        FindModifiedLayoutTests._get_patch = lambda x: b'Sample patch which does not modify any layout test'
-        self.expect_outcome(result=SKIPPED, state_string='Patch doesn\'t have relevant changes')
+        FindModifiedLayoutTests._get_changed_files = lambda x: b'Sample change which does not modify any layout test'
+        self.expect_outcome(result=SKIPPED, state_string='Pull request doesn\'t have relevant changes')
         self.expectRemoteCommands(
             ExpectShell(workdir='wkdir', log_environ=False, command=['bash', '-c', 'diff -u -w base-expectations.txt new-expectations.txt | grep "^+[^+]" | grep -v "\\[.SKIP.\\]" | head -n 1000 || true']).exit(0)
         )
@@ -5669,10 +8494,10 @@ class TestFindModifiedLayoutTests(BuildStepMixinAdditions, unittest.TestCase):
         return rc
 
     @expectedFailure
-    def test_non_accessible_patch(self):
+    def test_non_accessible_change(self):
         self.setup_step(FindModifiedLayoutTests())
-        FindModifiedLayoutTests._get_patch = lambda x: b''
-        self.expect_outcome(result=WARNINGS, state_string='Patch could not be accessed')
+        FindModifiedLayoutTests._get_changed_files = lambda x: b''
+        self.expect_outcome(result=WARNINGS, state_string='Pull request could not be accessed')
         self.expectRemoteCommands(
             ExpectShell(workdir='wkdir', log_environ=False, command=['bash', '-c', 'diff -u -w base-expectations.txt new-expectations.txt | grep "^+[^+]" | grep -v "\\[.SKIP.\\]" | head -n 1000 || true']).exit(0)
         )
@@ -6071,6 +8896,23 @@ class TestGenerateS3URL(BuildStepMixinAdditions, unittest.TestCase):
         with current_hostname('something-other-than-steps.EWS_BUILD_HOSTNAME'):
             return self.run_step()
 
+    def test_missing_change_id(self):
+        self.setup_step(GenerateS3URL('mac-highsierra-x86_64-release'))
+        mock_generate = create_autospec(generate_s3_url.generateS3URL, side_effect=TypeError('boom'))
+        self.patch(generate_s3_url, 'generateS3URL', mock_generate)
+        self.expect_outcome(result=FAILURE, state_string='Failed to generate S3 URL')
+        with current_hostname(EWS_BUILD_HOSTNAMES[0]):
+            d = self.run_step()
+
+        def check(_):
+            mock_generate.assert_called_once_with(
+                'ews-archives.webkit.org', 'mac-highsierra-x86_64-release', None,
+                additions=None, extension='zip', content_type=None,
+            )
+            self.assertEqual(self.build.s3url, '')
+        d.addCallback(check)
+        return d
+
 
 class TestTransferToS3(BuildStepMixinAdditions, unittest.TestCase):
     def setUp(self):
@@ -6196,6 +9038,57 @@ exit 1''')
         with current_hostname(EWS_BUILD_HOSTNAMES[0]):
             return self.run_step()
 
+    @defer.inlineCallbacks
+    def test_failure_retries_with_new_url(self):
+        generate_step = GenerateS3URL('wpe-x86_64-release', extension='txt', additions='12', content_type='text/plain')
+        self.setup_step(UploadFileToS3('build-log.txt', links={'compile-webkit': 'Full build log'}, content_type='text/plain'), previous_steps=[generate_step])
+        self.build.s3url = 'https://test-s3-url'
+        steps_added = []
+        self.patch(self.build, 'addStepsAfterCurrentStep', lambda steps: steps_added.extend(steps))
+        self.expectRemoteCommands(
+            ExpectShell(workdir='wkdir',
+                        env=dict(UPLOAD_URL='https://test-s3-url'),
+                        log_environ=False,
+                        command=['python3', 'Tools/Scripts/upload-file-to-url', '--filename', 'build-log.txt', '--content-type', 'text/plain'],
+                        timeout=1860,
+                        )
+            .exit(255),
+        )
+        self.expect_outcome(result=WARNINGS, state_string='Failed to upload build-log.txt to S3 (attempt 1 of 3), retrying')
+        with current_hostname(EWS_BUILD_HOSTNAMES[0]):
+            yield self.run_step()
+
+        self.assertEqual([step.name for step in steps_added], ['generate-s3-url', 'upload-file-to-s3'])
+        new_generate_step, new_upload_step = steps_added
+        self.assertEqual(
+            (new_generate_step.identifier, new_generate_step.extension, new_generate_step.additions, new_generate_step.content_type),
+            ('wpe-x86_64-release', 'txt', '12', 'text/plain'),
+        )
+        self.assertEqual(
+            (new_upload_step.file, new_upload_step.links, new_upload_step.content_type, new_upload_step.attempt),
+            ('build-log.txt', {'compile-webkit': 'Full build log'}, 'text/plain', 2),
+        )
+
+    @defer.inlineCallbacks
+    def test_failure_after_max_attempts(self):
+        self.setup_step(UploadFileToS3('WebKitBuild/release.zip', attempt=UploadFileToS3.MAX_ATTEMPTS), previous_steps=[GenerateS3URL('wpe-x86_64-release')])
+        self.build.s3url = 'https://test-s3-url'
+        steps_added = []
+        self.patch(self.build, 'addStepsAfterCurrentStep', lambda steps: steps_added.extend(steps))
+        self.expectRemoteCommands(
+            ExpectShell(workdir='wkdir',
+                        env=dict(UPLOAD_URL='https://test-s3-url'),
+                        log_environ=False,
+                        command=['python3', 'Tools/Scripts/upload-file-to-url', '--filename', 'WebKitBuild/release.zip'],
+                        timeout=1860,
+                        )
+            .exit(255),
+        )
+        self.expect_outcome(result=FAILURE, state_string='Failed to upload WebKitBuild/release.zip to S3. Please inform an admin.')
+        with current_hostname(EWS_BUILD_HOSTNAMES[0]):
+            yield self.run_step()
+        self.assertEqual(steps_added, [])
+
     def test_skipped(self):
         self.configureStep()
         self.expect_outcome(result=SKIPPED, state_string='Skipped upload to S3')
@@ -6221,7 +9114,7 @@ class TestRunAPITests(BuildStepMixinAdditions, unittest.TestCase):
         self.expectRemoteCommands(
             ExpectShell(workdir='wkdir',
                         log_environ=False,
-                        command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', f'python3 Tools/Scripts/run-api-tests --timestamps --no-build --release --verbose --json-output={self.jsonFileName} 2>&1 | Tools/Scripts/filter-test-logs api'],
+                        command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', f'python3 Tools/Scripts/run-api-tests --timestamps --no-build --release --verbose --json-output={self.jsonFileName} --exit-after-n-failures 60 --skip-failing-tests --retry-failures 2>&1 | Tools/Scripts/filter-test-logs api'],
                         logfiles={'json': self.jsonFileName},
                         timeout=20 * 60
                         )
@@ -6241,6 +9134,26 @@ All tests successfully passed!
         self.expect_outcome(result=SUCCESS, state_string='run-api-tests')
         return self.run_step()
 
+    def test_success_no_failure_limits_does_not_retry(self):
+        self.setup_step(RunAPITests())
+        self.setProperty('fullPlatform', 'mac-catalina')
+        self.setProperty('platform', 'mac')
+        self.setProperty('configuration', 'release')
+        self.setProperty('github_labels', ['no-failure-limits'])
+
+        self.expectRemoteCommands(
+            ExpectShell(workdir='wkdir',
+                        log_environ=False,
+                        command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', f'python3 Tools/Scripts/run-api-tests --timestamps --no-build --release --verbose --json-output={self.jsonFileName} 2>&1 | Tools/Scripts/filter-test-logs api'],
+                        logfiles={'json': self.jsonFileName},
+                        timeout=20 * 60
+                        )
+            .log('stdio', stdout='Ran 1888 tests of 1888 with 1888 successful\n')
+            .exit(0),
+        )
+        self.expect_outcome(result=SUCCESS, state_string='run-api-tests')
+        return self.run_step()
+
     def test_success_ios_simulator(self):
         self.setup_step(RunAPITests())
         self.setProperty('fullPlatform', 'ios-simulator-11')
@@ -6250,7 +9163,7 @@ All tests successfully passed!
         self.expectRemoteCommands(
             ExpectShell(workdir='wkdir',
                         log_environ=False,
-                        command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', f'python3 Tools/Scripts/run-api-tests --timestamps --no-build --debug --verbose --json-output={self.jsonFileName} --ios-simulator 2>&1 | Tools/Scripts/filter-test-logs api'],
+                        command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', f'python3 Tools/Scripts/run-api-tests --timestamps --no-build --debug --verbose --json-output={self.jsonFileName} --ios-simulator --exit-after-n-failures 60 --skip-failing-tests --retry-failures 2>&1 | Tools/Scripts/filter-test-logs api'],
                         logfiles={'json': self.jsonFileName},
                         timeout=20 * 60
                         )
@@ -6347,7 +9260,7 @@ Ran 1316 tests of 1318 with 1316 successful
         self.expectRemoteCommands(
             ExpectShell(workdir='wkdir',
                         log_environ=False,
-                        command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', f'python3 Tools/Scripts/run-api-tests --timestamps --no-build --debug --verbose --json-output={self.jsonFileName} 2>&1 | Tools/Scripts/filter-test-logs api'],
+                        command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', f'python3 Tools/Scripts/run-api-tests --timestamps --no-build --debug --verbose --json-output={self.jsonFileName} --exit-after-n-failures 60 --skip-failing-tests --retry-failures 2>&1 | Tools/Scripts/filter-test-logs api'],
                         logfiles={'json': self.jsonFileName},
                         timeout=20 * 60
                         )
@@ -6390,7 +9303,7 @@ Testing completed, Exit status: 3
         self.expectRemoteCommands(
             ExpectShell(workdir='wkdir',
                         log_environ=False,
-                        command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', f'python3 Tools/Scripts/run-api-tests --timestamps --no-build --debug --verbose --json-output={self.jsonFileName} 2>&1 | Tools/Scripts/filter-test-logs api'],
+                        command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', f'python3 Tools/Scripts/run-api-tests --timestamps --no-build --debug --verbose --json-output={self.jsonFileName} --exit-after-n-failures 60 --skip-failing-tests --retry-failures 2>&1 | Tools/Scripts/filter-test-logs api'],
                         logfiles={'json': self.jsonFileName},
                         timeout=20 * 60
                         )
@@ -6447,7 +9360,7 @@ Testing completed, Exit status: 3
         self.expectRemoteCommands(
             ExpectShell(workdir='wkdir',
                         log_environ=False,
-                        command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', f'python3 Tools/Scripts/run-api-tests --timestamps --no-build --debug --verbose --json-output={self.jsonFileName} 2>&1 | Tools/Scripts/filter-test-logs api'],
+                        command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', f'python3 Tools/Scripts/run-api-tests --timestamps --no-build --debug --verbose --json-output={self.jsonFileName} --exit-after-n-failures 60 --skip-failing-tests --retry-failures 2>&1 | Tools/Scripts/filter-test-logs api'],
                         logfiles={'json': self.jsonFileName},
                         timeout=20 * 60
                         )
@@ -6466,7 +9379,7 @@ Testing completed, Exit status: 3
         self.expectRemoteCommands(
             ExpectShell(workdir='wkdir',
                         log_environ=False,
-                        command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', f'python3 Tools/Scripts/run-api-tests --timestamps --no-build --debug --verbose --json-output={self.jsonFileName} 2>&1 | Tools/Scripts/filter-test-logs api'],
+                        command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', f'python3 Tools/Scripts/run-api-tests --timestamps --no-build --debug --verbose --json-output={self.jsonFileName} --exit-after-n-failures 60 --skip-failing-tests --retry-failures 2>&1 | Tools/Scripts/filter-test-logs api'],
                         logfiles={'json': self.jsonFileName},
                         timeout=20 * 60
                         )
@@ -6496,7 +9409,7 @@ All tests successfully passed!
         self.expectRemoteCommands(
             ExpectShell(workdir='wkdir',
                         log_environ=False,
-                        command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', f'python3 Tools/Scripts/run-api-tests --timestamps --no-build --debug --verbose --json-output={self.jsonFileName} 2>&1 | Tools/Scripts/filter-test-logs api'],
+                        command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', f'python3 Tools/Scripts/run-api-tests --timestamps --no-build --debug --verbose --json-output={self.jsonFileName} --exit-after-n-failures 60 --skip-failing-tests --retry-failures 2>&1 | Tools/Scripts/filter-test-logs api'],
                         logfiles={'json': self.jsonFileName},
                         timeout=20 * 60
                         )
@@ -6529,7 +9442,7 @@ Expected failures (not blocking):
         self.expectRemoteCommands(
             ExpectShell(workdir='wkdir',
                         log_environ=False,
-                        command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', f'python3 Tools/Scripts/run-api-tests --timestamps --no-build --debug --verbose --json-output={self.jsonFileName} 2>&1 | Tools/Scripts/filter-test-logs api'],
+                        command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', f'python3 Tools/Scripts/run-api-tests --timestamps --no-build --debug --verbose --json-output={self.jsonFileName} --exit-after-n-failures 60 --skip-failing-tests --retry-failures 2>&1 | Tools/Scripts/filter-test-logs api'],
                         logfiles={'json': self.jsonFileName},
                         timeout=20 * 60
                         )
@@ -6571,13 +9484,13 @@ class TestRunAPITestsWithoutChange(BuildStepMixinAdditions, unittest.TestCase):
         self.setProperty('buildername', 'API-Tests-macOS-EWS')
         self.setProperty('buildnumber', '11525')
         self.setProperty('workername', 'ews155')
-        self.setProperty('first_run_failures', ['suite.test1', 'suite.test2', 'suite.test3'])
-        self.setProperty('second_run_failures', ['suite.test3', 'suite.test4', 'suite.test5'])
+        self.setProperty('api_first_run_failures', ['suite.test1', 'suite.test2', 'suite.test3'])
+        self.setProperty('api_second_run_failures', ['suite.test3', 'suite.test4', 'suite.test5'])
 
         self.expectRemoteCommands(
             ExpectShell(workdir='wkdir',
                         log_environ=False,
-                        command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', f'python3 Tools/Scripts/run-api-tests --timestamps --no-build --release --verbose --json-output={self.jsonFileName} suite.test1 suite.test2 suite.test3 suite.test4 suite.test5 2>&1 | Tools/Scripts/filter-test-logs api'],
+                        command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', f'python3 Tools/Scripts/run-api-tests --timestamps --no-build --release --verbose --json-output={self.jsonFileName} --skip-failing-tests --retry-failures suite.test1 suite.test2 suite.test3 suite.test4 suite.test5 2>&1 | Tools/Scripts/filter-test-logs api'],
                         logfiles={'json': self.jsonFileName},
                         timeout=20 * 60
                         )
@@ -6605,13 +9518,13 @@ All tests successfully passed!
         self.setProperty('buildername', 'API-Tests-macOS-EWS')
         self.setProperty('buildnumber', '11525')
         self.setProperty('workername', 'ews155')
-        self.setProperty('first_run_failures', ['suite.test1(foo:)', 'suite.test2'])
-        self.setProperty('second_run_failures', ['suite.test1(foo:)', 'suite.test3'])
+        self.setProperty('api_first_run_failures', ['suite.test1(foo:)', 'suite.test2'])
+        self.setProperty('api_second_run_failures', ['suite.test1(foo:)', 'suite.test3'])
 
         self.expectRemoteCommands(
             ExpectShell(workdir='wkdir',
                         log_environ=False,
-                        command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', f'python3 Tools/Scripts/run-api-tests --timestamps --no-build --release --verbose --json-output={self.jsonFileName} \'suite.test1(foo:)\' suite.test2 suite.test3 2>&1 | Tools/Scripts/filter-test-logs api'],
+                        command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', f'python3 Tools/Scripts/run-api-tests --timestamps --no-build --release --verbose --json-output={self.jsonFileName} --skip-failing-tests --retry-failures \'suite.test1(foo:)\' suite.test2 suite.test3 2>&1 | Tools/Scripts/filter-test-logs api'],
                         logfiles={'json': self.jsonFileName},
                         timeout=20 * 60
                         )
@@ -6639,13 +9552,13 @@ All tests successfully passed!
         self.setProperty('buildername', 'API-Tests-iOS-EWS')
         self.setProperty('buildnumber', '123')
         self.setProperty('workername', 'ews156')
-        self.setProperty('first_run_failures', ['suite.test-one-failure1'])
-        self.setProperty('second_run_failures', ['suite.test-one-failure2'])
+        self.setProperty('api_first_run_failures', ['suite.test-one-failure1'])
+        self.setProperty('api_second_run_failures', ['suite.test-one-failure2'])
 
         self.expectRemoteCommands(
             ExpectShell(workdir='wkdir',
                         log_environ=False,
-                        command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', f'python3 Tools/Scripts/run-api-tests --timestamps --no-build --debug --verbose --json-output={self.jsonFileName} suite.test-one-failure1 suite.test-one-failure2 2>&1 | Tools/Scripts/filter-test-logs api'],
+                        command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', f'python3 Tools/Scripts/run-api-tests --timestamps --no-build --debug --verbose --json-output={self.jsonFileName} --skip-failing-tests --retry-failures suite.test-one-failure1 suite.test-one-failure2 2>&1 | Tools/Scripts/filter-test-logs api'],
                         logfiles={'json': self.jsonFileName},
                         timeout=20 * 60
                         )
@@ -6763,6 +9676,30 @@ Ran 1296 tests of 1298 with 1293 successful
         self.expect_outcome(result=FAILURE, state_string='3 api tests failed or timed out')
         return self.run_step()
 
+    def test_glib_failures_run_whole_test_programs(self):
+        self.setup_step(RunAPITestsWithoutChange())
+        self.setProperty('fullPlatform', 'gtk')
+        self.setProperty('platform', 'gtk')
+        self.setProperty('configuration', 'release')
+        self.setProperty('buildername', 'API-Tests-GTK-EWS')
+        self.setProperty('buildnumber', '164882')
+        self.setProperty('workername', 'igalia14-gtk-wk2-ews')
+        self.setProperty('api_first_run_failures', ['TestWebsiteData:/webkit/WebKitWebsiteData/compression-dictionary', 'TestWTF.WTF_DateMath.calculateLocalTimeOffset'])
+        self.setProperty('api_second_run_failures', ['TestWebsiteData:/webkit/WebKitWebsiteData/compression-dictionary', 'TestWebsiteData:/webkit/WebKitWebsiteData/sizes'])
+
+        self.expectRemoteCommands(
+            ExpectShell(workdir='wkdir',
+                        log_environ=False,
+                        command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', f'python3 Tools/Scripts/run-gtk-tests --release --json-output={self.jsonFileName} TestWTF.WTF_DateMath.calculateLocalTimeOffset TestWebsiteData 2>&1 | Tools/Scripts/filter-test-logs api'],
+                        logfiles={'json': self.jsonFileName},
+                        timeout=20 * 60
+                        )
+            .log('stdio', stdout='Ran 12 tests of 12 with 12 successful\n')
+            .exit(0),
+        )
+        self.expect_outcome(result=SUCCESS, state_string='run-api-tests-without-change')
+        return self.run_step()
+
 
 class TestAnalyzeAPITestsResults(BuildStepMixinAdditions, unittest.TestCase):
     def setUp(self):
@@ -6774,28 +9711,28 @@ class TestAnalyzeAPITestsResults(BuildStepMixinAdditions, unittest.TestCase):
 
     def configureStep(self):
         self.setup_step(AnalyzeAPITestsResults())
-        self.setProperty('clean_tree_run_failures', [])
+        self.setProperty('api_clean_tree_run_failures', [])
 
     def test_new_failure_introduced_by_change(self):
         self.configureStep()
-        self.setProperty('first_run_failures', ['suite.test1'])
-        self.setProperty('second_run_failures', ['suite.test1'])
+        self.setProperty('api_first_run_failures', ['suite.test1'])
+        self.setProperty('api_second_run_failures', ['suite.test1'])
         self.expect_outcome(result=FAILURE, state_string='Found 1 new API test failure: suite.test1 (failure)')
         return self.run_step()
 
     def test_pre_existing_failure_on_clean_tree(self):
         self.configureStep()
-        self.setProperty('first_run_failures', ['suite.test1'])
-        self.setProperty('second_run_failures', ['suite.test1'])
-        self.setProperty('clean_tree_run_failures', ['suite.test1'])
+        self.setProperty('api_first_run_failures', ['suite.test1'])
+        self.setProperty('api_second_run_failures', ['suite.test1'])
+        self.setProperty('api_clean_tree_run_failures', ['suite.test1'])
         self.expect_outcome(result=SUCCESS, state_string='Passed API tests')
         return self.run_step()
 
     def test_flaky_failure(self):
         # test1 and test2 fail in different runs (never both), so they are flaky, not new failures.
         self.configureStep()
-        self.setProperty('first_run_failures', ['suite.test1'])
-        self.setProperty('second_run_failures', ['suite.test2'])
+        self.setProperty('api_first_run_failures', ['suite.test1'])
+        self.setProperty('api_second_run_failures', ['suite.test2'])
         self.expect_outcome(result=SUCCESS, state_string='Passed API tests')
         return self.run_step()
 
@@ -6803,8 +9740,8 @@ class TestAnalyzeAPITestsResults(BuildStepMixinAdditions, unittest.TestCase):
         # This step runs only after both runs failed, so empty failure lists mean the results could
         # not be parsed (an infrastructure issue), which should retry.
         self.configureStep()
-        self.setProperty('first_run_failures', [])
-        self.setProperty('second_run_failures', [])
+        self.setProperty('api_first_run_failures', [])
+        self.setProperty('api_second_run_failures', [])
         self.expect_outcome(result=RETRY, state_string='analyze-api-tests-results (retry)')
         return self.run_step()
 
@@ -6817,7 +9754,7 @@ class TestAnalyzeAPITestsResults(BuildStepMixinAdditions, unittest.TestCase):
 
     def test_retry_when_second_run_results_missing(self):
         self.configureStep()
-        self.setProperty('first_run_failures', ['suite.test1'])
+        self.setProperty('api_first_run_failures', ['suite.test1'])
         self.expect_outcome(result=RETRY, state_string='analyze-api-tests-results (retry)')
         return self.run_step()
 
@@ -6825,42 +9762,257 @@ class TestAnalyzeAPITestsResults(BuildStepMixinAdditions, unittest.TestCase):
         # A pre-existing flaky failure fails in both runs but passes on the clean tree. It is stripped
         # from the *_filtered lists by results-db, so it must not be reported as a new failure.
         self.configureStep()
-        self.setProperty('first_run_failures', ['suite.MultipleAccounts', 'suite.real_failure'])
-        self.setProperty('second_run_failures', ['suite.MultipleAccounts', 'suite.real_failure'])
-        self.setProperty('first_run_failures_filtered', ['suite.real_failure'])
-        self.setProperty('second_run_failures_filtered', ['suite.real_failure'])
-        self.setProperty('clean_tree_run_failures', ['suite.real_failure'])
+        self.setProperty('api_first_run_failures', ['suite.MultipleAccounts', 'suite.real_failure'])
+        self.setProperty('api_second_run_failures', ['suite.MultipleAccounts', 'suite.real_failure'])
+        self.setProperty('api_first_run_failures_filtered', ['suite.real_failure'])
+        self.setProperty('api_second_run_failures_filtered', ['suite.real_failure'])
+        self.setProperty('api_clean_tree_run_failures', ['suite.real_failure'])
         self.expect_outcome(result=SUCCESS, state_string='Passed API tests')
         return self.run_step()
 
     def test_new_failure_still_reported_with_filtered_lists(self):
         # A genuinely new failure remains in the *_filtered lists, so it must still be reported.
         self.configureStep()
-        self.setProperty('first_run_failures', ['suite.MultipleAccounts', 'suite.real_failure'])
-        self.setProperty('second_run_failures', ['suite.MultipleAccounts', 'suite.real_failure'])
-        self.setProperty('first_run_failures_filtered', ['suite.real_failure'])
-        self.setProperty('second_run_failures_filtered', ['suite.real_failure'])
-        self.setProperty('clean_tree_run_failures', [])
+        self.setProperty('api_first_run_failures', ['suite.MultipleAccounts', 'suite.real_failure'])
+        self.setProperty('api_second_run_failures', ['suite.MultipleAccounts', 'suite.real_failure'])
+        self.setProperty('api_first_run_failures_filtered', ['suite.real_failure'])
+        self.setProperty('api_second_run_failures_filtered', ['suite.real_failure'])
+        self.setProperty('api_clean_tree_run_failures', [])
         self.expect_outcome(result=FAILURE, state_string='Found 1 new API test failure: suite.real_failure (failure)')
         return self.run_step()
 
     def test_all_failures_pre_existing_filtered_lists_empty(self):
         # If every failure was pre-existing, both *_filtered lists are empty and the build passes.
         self.configureStep()
-        self.setProperty('first_run_failures', ['suite.MultipleAccounts'])
-        self.setProperty('second_run_failures', ['suite.MultipleAccounts'])
-        self.setProperty('first_run_failures_filtered', [])
-        self.setProperty('second_run_failures_filtered', [])
-        self.setProperty('clean_tree_run_failures', [])
+        self.setProperty('api_first_run_failures', ['suite.MultipleAccounts'])
+        self.setProperty('api_second_run_failures', ['suite.MultipleAccounts'])
+        self.setProperty('api_first_run_failures_filtered', [])
+        self.setProperty('api_second_run_failures_filtered', [])
+        self.setProperty('api_clean_tree_run_failures', [])
         self.expect_outcome(result=SUCCESS, state_string='Passed API tests')
         return self.run_step()
 
     def test_falls_back_to_unfiltered_when_filtered_absent(self):
         # When the *_filtered properties are absent, behavior degrades to the unfiltered lists.
         self.configureStep()
-        self.setProperty('first_run_failures', ['suite.test1'])
-        self.setProperty('second_run_failures', ['suite.test1'])
+        self.setProperty('api_first_run_failures', ['suite.test1'])
+        self.setProperty('api_second_run_failures', ['suite.test1'])
         self.expect_outcome(result=FAILURE, state_string='Found 1 new API test failure: suite.test1 (failure)')
+        return self.run_step()
+
+    def test_exceeded_limit_appends_note_to_message(self):
+        self.configureStep()
+        self.setProperty('api_first_run_failures', ['suite.test1'])
+        self.setProperty('api_second_run_failures', ['suite.test1'])
+        self.setProperty('api_first_run_exceeded_failure_limit', True)
+        self.expect_outcome(result=FAILURE, state_string='Found 1 new API test failure (failure limit exceeded): suite.test1 (failure)')
+        return self.run_step()
+
+    def test_exceeded_limit_on_second_run_also_triggers_union_path(self):
+        self.configureStep()
+        self.setProperty('api_first_run_failures', ['suite.test1'])
+        self.setProperty('api_second_run_failures', ['suite.test1'])
+        self.setProperty('api_second_run_exceeded_failure_limit', True)
+        self.expect_outcome(result=FAILURE, state_string='Found 1 new API test failure (failure limit exceeded): suite.test1 (failure)')
+        return self.run_step()
+
+    def test_exceeded_limit_disjoint_runs_still_reports_failures(self):
+        # Without the cap-hit branch these disjoint failures would look flaky and pass.
+        self.configureStep()
+        self.setProperty('api_first_run_failures', ['suite.only_first'])
+        self.setProperty('api_second_run_failures', ['suite.only_second'])
+        self.setProperty('api_first_run_exceeded_failure_limit', True)
+        self.expect_outcome(result=FAILURE)
+        return self.run_step()
+
+    def test_exceeded_limit_pre_existing_failures_still_filtered(self):
+        self.configureStep()
+        self.setProperty('api_first_run_failures', ['suite.pre_existing'])
+        self.setProperty('api_second_run_failures', ['suite.pre_existing'])
+        self.setProperty('api_clean_tree_run_failures', ['suite.pre_existing'])
+        self.setProperty('api_first_run_exceeded_failure_limit', True)
+        self.expect_outcome(result=SUCCESS, state_string='Passed API tests')
+        return self.run_step()
+
+
+def webdriver_results(*results):
+    return json.dumps({'results': [
+        {'test': test, 'status': status, 'message': None, 'subtests': [{'name': name, 'status': subtest_status, 'message': None} for name, subtest_status in subtests]}
+        for test, status, subtests in results
+    ]})
+
+
+class WebDriverTestsMixin(BuildStepMixinAdditions):
+    jsonFileName = 'webdriver_tests.json'
+    STATUS = 'imported/w3c/webdriver/tests/bidi/session/status/status.py'
+    NAVIGATE = 'imported/w3c/webdriver/tests/classic/navigate_to/navigate.py'
+
+    def setUp(self):
+        self.longMessage = True
+        return self.setup_test_build_step()
+
+    def tearDown(self):
+        return self.tear_down_test_build_step()
+
+    def configure_step(self, step):
+        self.setup_step(step)
+        self.setProperty('fullPlatform', 'mac-tahoe')
+        self.setProperty('platform', 'mac')
+        self.setProperty('configuration', 'debug')
+        self.added_steps = []
+        self.patch(self.build, 'addStepsAfterCurrentStep', lambda steps: self.added_steps.extend(steps))
+
+    def expect_run(self, tests='', json_output=None, exit_code=0):
+        expectation = ExpectShell(
+            workdir='wkdir',
+            log_environ=False,
+            command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', f'python3 Tools/Scripts/run-webdriver-tests --verbose --debug --json-output={self.jsonFileName}{tests} 2>&1 | Tools/Scripts/filter-test-logs webdriver'],
+            logfiles={'json': self.jsonFileName},
+            timeout=90 * 60,
+            max_time=3 * 60 * 60,
+            sigterm_time=30,
+        )
+        if json_output is not None:
+            expectation = expectation.log('json', stdout=json_output)
+        self.expectRemoteCommands(expectation.exit(exit_code))
+
+    def added_step_names(self):
+        return [type(step).__name__ for step in self.added_steps if type(step).__name__ not in ('GenerateS3URL', 'UploadFileToS3')]
+
+
+class TestRunWebDriverTests(WebDriverTestsMixin, unittest.TestCase):
+    @defer.inlineCallbacks
+    def test_success(self):
+        self.configure_step(RunWebDriverTests())
+        self.expect_run(json_output=webdriver_results((self.STATUS, 'OK', [('test_status', 'PASS')])))
+        self.expect_outcome(result=SUCCESS, state_string='Passed WebDriver tests')
+        self.expect_property('webdriver_first_run_failures', [])
+        self.expect_property('build_summary', 'Passed WebDriver tests')
+        yield self.run_step()
+        self.assertEqual(self.added_step_names(), [])
+
+    def test_expected_results_are_not_failures(self):
+        self.configure_step(RunWebDriverTests())
+        self.expect_run(json_output=webdriver_results((self.STATUS, 'OK', [('test_one', 'XFAIL'), ('test_two', 'XPASS'), ('test_three', 'SKIP')])))
+        self.expect_outcome(result=SUCCESS, state_string='Passed WebDriver tests')
+        return self.run_step()
+
+    @defer.inlineCallbacks
+    def test_failures_are_run_again(self):
+        self.configure_step(RunWebDriverTests())
+        self.expect_run(json_output=webdriver_results(
+            (self.STATUS, 'OK', [('test_status', 'FAIL'), ('test_other', 'PASS')]),
+            (self.NAVIGATE, 'ERROR', []),
+        ), exit_code=1)
+        self.expect_outcome(result=FAILURE, state_string=f'2 WebDriver test failures: {self.STATUS}::test_status, {self.NAVIGATE}')
+        self.expect_property('webdriver_first_run_failures', [f'{self.STATUS}::test_status', self.NAVIGATE])
+        yield self.run_step()
+        self.assertEqual(self.added_step_names(), ['ValidateChange', 'KillOldProcesses', 'ReRunWebDriverTests'])
+
+    def test_failures_found_when_the_exit_code_wraps(self):
+        self.configure_step(RunWebDriverTests())
+        self.expect_run(json_output=webdriver_results((self.STATUS, 'OK', [('test_status', 'TIMEOUT')])), exit_code=0)
+        self.expect_outcome(result=FAILURE, state_string=f'1 WebDriver test failure: {self.STATUS}::test_status')
+        return self.run_step()
+
+    @defer.inlineCallbacks
+    def test_no_results(self):
+        self.configure_step(RunWebDriverTests())
+        self.expect_run(exit_code=1)
+        self.expect_outcome(result=FAILURE, state_string='run-webdriver-tests produced no results')
+        self.expect_property('build_summary', 'run-webdriver-tests produced no results')
+        yield self.run_step()
+        self.assertEqual(self.added_step_names(), [])
+
+    @defer.inlineCallbacks
+    def test_error_without_failures(self):
+        self.configure_step(RunWebDriverTests())
+        self.expect_run(json_output=webdriver_results((self.STATUS, 'OK', [('test_status', 'PASS')])), exit_code=1)
+        self.expect_outcome(result=FAILURE, state_string='run-webdriver-tests failed without reporting a test failure')
+        self.expect_property('build_summary', 'run-webdriver-tests failed without reporting a test failure')
+        yield self.run_step()
+        self.assertEqual(self.added_step_names(), [])
+
+
+class TestReRunWebDriverTests(WebDriverTestsMixin, unittest.TestCase):
+    def configure_rerun(self):
+        self.configure_step(ReRunWebDriverTests())
+        self.setProperty('webdriver_first_run_failures', [f'{self.STATUS}::test_one', f'{self.STATUS}::test_two', f'{self.NAVIGATE}::test_basic'])
+
+    @defer.inlineCallbacks
+    def test_flaky_failures_pass(self):
+        self.configure_rerun()
+        self.expect_run(tests=f' {self.STATUS} {self.NAVIGATE}', json_output=webdriver_results((self.STATUS, 'OK', [('test_one', 'PASS')])))
+        self.expect_outcome(result=SUCCESS, state_string=f'Found flaky tests: {self.STATUS}::test_one, {self.STATUS}::test_two, {self.NAVIGATE}::test_basic')
+        self.expect_property('force_build_success', True)
+        yield self.run_step()
+        self.assertEqual(self.added_step_names(), [])
+
+    @defer.inlineCallbacks
+    def test_repeated_failures_run_without_change(self):
+        self.configure_rerun()
+        self.setProperty('rebuild_without_change_on_builder', True)
+        self.expect_run(tests=f' {self.STATUS} {self.NAVIGATE}', json_output=webdriver_results((self.STATUS, 'OK', [('test_one', 'FAIL')])), exit_code=1)
+        self.expect_outcome(result=FAILURE, state_string=f'1 WebDriver test failure: {self.STATUS}::test_one')
+        yield self.run_step()
+        self.assertEqual(self.added_step_names(), [
+            'RevertAppliedChanges', 'CleanWorkingDirectory', 'ValidateChange', 'DownloadBuiltProduct', 'ExtractBuiltProduct',
+            'ValidateChange', 'KillOldProcesses', 'RunWebDriverTestsWithoutChange', 'AnalyzeWebDriverTestsResults',
+        ])
+
+    @defer.inlineCallbacks
+    def test_repeated_failures_compile_without_change(self):
+        self.configure_rerun()
+        self.expect_run(tests=f' {self.STATUS} {self.NAVIGATE}', json_output=webdriver_results((self.STATUS, 'OK', [('test_one', 'FAIL')])), exit_code=1)
+        self.expect_outcome(result=FAILURE, state_string=f'1 WebDriver test failure: {self.STATUS}::test_one')
+        yield self.run_step()
+        self.assertIn('CompileWebKitWithoutChange', self.added_step_names())
+        self.assertNotIn('DownloadBuiltProduct', self.added_step_names())
+
+
+class TestRunWebDriverTestsWithoutChange(WebDriverTestsMixin, unittest.TestCase):
+    @defer.inlineCallbacks
+    def test_runs_files_failing_in_both_runs(self):
+        self.configure_step(RunWebDriverTestsWithoutChange())
+        self.setProperty('webdriver_first_run_failures', [f'{self.STATUS}::test_one', f'{self.NAVIGATE}::test_basic'])
+        self.setProperty('webdriver_second_run_failures', [f'{self.STATUS}::test_one'])
+        self.expect_run(tests=f' {self.STATUS}', json_output=webdriver_results((self.STATUS, 'OK', [('test_one', 'FAIL')])), exit_code=1)
+        self.expect_outcome(result=FAILURE, state_string=f'1 WebDriver test failure: {self.STATUS}::test_one')
+        self.expect_property('webdriver_clean_tree_run_failures', [f'{self.STATUS}::test_one'])
+        yield self.run_step()
+        self.assertEqual(self.added_step_names(), [])
+
+
+class TestAnalyzeWebDriverTestsResults(BuildStepMixinAdditions, unittest.TestCase):
+    def setUp(self):
+        self.longMessage = True
+        return self.setup_test_build_step()
+
+    def tearDown(self):
+        return self.tear_down_test_build_step()
+
+    def configure_step(self, clean_tree_failures):
+        self.setup_step(AnalyzeWebDriverTestsResults())
+        self.setProperty('webdriver_first_run_failures', ['a.py::test_one', 'b.py::test_two', 'c.py::test_flaky'])
+        self.setProperty('webdriver_second_run_failures', ['a.py::test_one', 'b.py::test_two'])
+        if clean_tree_failures is not None:
+            self.setProperty('webdriver_clean_tree_run_failures', clean_tree_failures)
+
+    def test_new_failure(self):
+        self.configure_step(['b.py::test_two'])
+        self.expect_outcome(result=FAILURE, state_string='Found 1 new WebDriver test failure: a.py::test_one')
+        self.expect_property('build_summary', 'Found 1 new WebDriver test failure: a.py::test_one')
+        return self.run_step()
+
+    def test_no_results_without_change(self):
+        self.configure_step(None)
+        self.expect_outcome(result=FAILURE, state_string='Unable to run the WebDriver tests without the change')
+        return self.run_step()
+
+    def test_only_pre_existing_failures(self):
+        self.configure_step(['a.py::test_one', 'b.py::test_two'])
+        self.expect_outcome(result=SUCCESS, state_string='Passed WebDriver tests; ignored pre-existing failures: a.py::test_one, b.py::test_two')
+        self.expect_property('force_build_success', True)
         return self.run_step()
 
 
@@ -6896,7 +10048,7 @@ class TestFilterAPITestFailuresUsingResultsDB(BuildStepMixinAdditions, unittest.
         step = self._configure(pre_existing)
         yield step.filter_api_test_failures_using_results_db(failing_tests)
         self.assertEqual(step.failing_tests_filtered, ['suite.real_failure'])
-        self.assertEqual(sorted(step.preexisting_failures_in_results_db), ['suite.AlsoFlaky', 'suite.MultipleAccounts'])
+        self.assertEqual(sorted(step.pre_existing_failures_in_results_db), ['suite.AlsoFlaky', 'suite.MultipleAccounts'])
 
     def test_pre_existing_after_real_failure_still_stripped(self):
         # Regression guard: a pre-existing failure listed after a non-pre-existing one must still be
@@ -6916,6 +10068,19 @@ class TestFilterAPITestFailuresUsingResultsDB(BuildStepMixinAdditions, unittest.
         return self._check_order(
             ['suite.AlsoFlaky', 'suite.MultipleAccounts', 'suite.real_failure'],
             {'suite.MultipleAccounts', 'suite.AlsoFlaky'},
+        )
+
+    @defer.inlineCallbacks
+    def test_the_ignore_message_names_the_pre_existing_failures(self) -> Generator[Any, Any, None]:
+        # The step used to hand-build this sentence in the singular; the shared helper pluralizes
+        # "failures".
+        step = self._configure({'suite.MultipleAccounts'})
+
+        yield step.filter_api_test_failures_using_results_db(['suite.MultipleAccounts'])
+
+        self.assertEqual(
+            step.results_db_ignore_message(),
+            'Ignored pre-existing failures: suite.MultipleAccounts',
         )
 
     @defer.inlineCallbacks
@@ -6989,7 +10154,7 @@ class TestRunAPITestsParallelSafety(BuildStepMixinAdditions, unittest.TestCase):
         self.expectRemoteCommands(
             ExpectShell(workdir='wkdir',
                         log_environ=False,
-                        command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', f'python3 Tools/Scripts/run-api-tests --timestamps --no-build --debug --verbose --json-output={self.jsonFileName} --test-parallel-safety TestWebKitAPI.TestName 2>&1 | Tools/Scripts/filter-test-logs api'],
+                        command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', f'python3 Tools/Scripts/run-api-tests --timestamps --no-build --debug --verbose --json-output={self.jsonFileName} --skip-failing-tests --skip-blocklisted --test-parallel-safety TestWebKitAPI.TestName 2>&1 | Tools/Scripts/filter-test-logs api'],
                         logfiles={'json': self.jsonFileName},
                         timeout=20 * 60
                         )
@@ -7014,7 +10179,7 @@ All tests successfully passed!
         self.expectRemoteCommands(
             ExpectShell(workdir='wkdir',
                         log_environ=False,
-                        command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', f'python3 Tools/Scripts/run-api-tests --timestamps --no-build --debug --verbose --json-output={self.jsonFileName} --ios-simulator --test-parallel-safety TestWebKitAPI.TestName 2>&1 | Tools/Scripts/filter-test-logs api'],
+                        command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', f'python3 Tools/Scripts/run-api-tests --timestamps --no-build --debug --verbose --json-output={self.jsonFileName} --skip-failing-tests --ios-simulator --skip-blocklisted --test-parallel-safety TestWebKitAPI.TestName 2>&1 | Tools/Scripts/filter-test-logs api'],
                         logfiles={'json': self.jsonFileName},
                         timeout=20 * 60
                         )
@@ -7039,7 +10204,7 @@ All tests successfully passed!
         self.expectRemoteCommands(
             ExpectShell(workdir='wkdir',
                         log_environ=False,
-                        command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', f'python3 Tools/Scripts/run-api-tests --timestamps --no-build --release --verbose --json-output={self.jsonFileName} --test-parallel-safety TestWebKitAPI.TestName 2>&1 | Tools/Scripts/filter-test-logs api'],
+                        command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', f'python3 Tools/Scripts/run-api-tests --timestamps --no-build --release --verbose --json-output={self.jsonFileName} --skip-failing-tests --skip-blocklisted --test-parallel-safety TestWebKitAPI.TestName 2>&1 | Tools/Scripts/filter-test-logs api'],
                         logfiles={'json': self.jsonFileName},
                         timeout=20 * 60
                         )
@@ -7071,7 +10236,7 @@ Testing completed, Exit status: 3
         self.expectRemoteCommands(
             ExpectShell(workdir='wkdir',
                         log_environ=False,
-                        command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', f'python3 Tools/Scripts/run-api-tests --timestamps --no-build --debug --verbose --json-output={self.jsonFileName} --test-parallel-safety TestWebKitAPI.Test1 --test-parallel-safety TestWebKitAPI.Test2 2>&1 | Tools/Scripts/filter-test-logs api'],
+                        command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', f'python3 Tools/Scripts/run-api-tests --timestamps --no-build --debug --verbose --json-output={self.jsonFileName} --skip-failing-tests --skip-blocklisted --test-parallel-safety TestWebKitAPI.Test1 --test-parallel-safety TestWebKitAPI.Test2 2>&1 | Tools/Scripts/filter-test-logs api'],
                         logfiles={'json': self.jsonFileName},
                         timeout=20 * 60
                         )
@@ -7085,6 +10250,440 @@ All tests successfully passed!
             .exit(0),
         )
         self.expect_outcome(result=SUCCESS, state_string='Passed parallel safety for 2 test(s)')
+        return self.run_step()
+
+
+class TestAPITestParallelSafetyScheduling(BuildStepMixinAdditions, unittest.TestCase):
+    PARALLEL_SAFETY = TestReRunAPITestsExcusesKnownFlakes.PARALLEL_SAFETY
+    COMMAND = ['/bin/bash', '--posix', '-o', 'pipefail', '-c', 'python3 Tools/Scripts/run-api-tests --timestamps --no-build --release --verbose --json-output=api_test_results.json --exit-after-n-failures 60 --skip-failing-tests --retry-failures 2>&1 | Tools/Scripts/filter-test-logs api']
+
+    def setUp(self):
+        self.longMessage = True
+        return self.setup_test_build_step()
+
+    def tearDown(self):
+        return self.tear_down_test_build_step()
+
+    def configure(self, step, platform='mac'):
+        self.setup_step(step)
+        self.setProperty('fullPlatform', 'mac-sonoma' if platform == 'mac' else platform)
+        self.setProperty('platform', platform)
+        self.setProperty('configuration', 'release')
+        self.steps_added = []
+        self.patch(self.build, 'addStepsAfterCurrentStep', lambda steps: self.steps_added.extend(steps))
+        return self.get_nth_step(0)
+
+    def test_the_first_run_schedules_parallel_safety(self):
+        step = self.configure(RunAPITests())
+        step.add_parallel_safety_steps()
+        self.assertEqual(step.steps_to_add, self.PARALLEL_SAFETY)
+
+    def test_the_re_run_schedules_parallel_safety(self):
+        step = self.configure(ReRunAPITests())
+        step.add_parallel_safety_steps()
+        self.assertEqual(step.steps_to_add, self.PARALLEL_SAFETY)
+
+    def test_the_run_without_the_change_does_not_schedule_parallel_safety(self):
+        step = self.configure(RunAPITestsWithoutChange())
+        step.add_parallel_safety_steps()
+        self.assertEqual(step.steps_to_add, [])
+
+    def test_the_parallel_safety_run_does_not_schedule_itself(self):
+        step = self.configure(RunAPITestsParallelSafety())
+        step.add_parallel_safety_steps()
+        self.assertEqual(step.steps_to_add, [])
+
+    def test_unsupported_platforms_do_not_schedule_parallel_safety(self):
+        step = self.configure(RunAPITests(), platform='gtk')
+        step.add_parallel_safety_steps()
+        self.assertEqual(step.steps_to_add, [])
+
+    @defer.inlineCallbacks
+    def test_a_passing_first_run_schedules_parallel_safety(self):
+        self.configure(RunAPITests())
+        self.expectRemoteCommands(
+            ExpectShell(workdir='wkdir', log_environ=False, command=self.COMMAND, logfiles={'json': 'api_test_results.json'}, timeout=20 * 60)
+            .log('stdio', stdout='worker/0 TestWebKitAPI.Suite.Passes Passed\nRan 1 tests of 1 with 1 successful\n------------------------------\nAll tests successfully passed!\n')
+            .exit(0),
+        )
+        self.expect_outcome(result=SUCCESS, state_string='run-api-tests')
+        yield self.run_step()
+        self.assertEqual(self.steps_added[-3:], self.PARALLEL_SAFETY)
+
+    @defer.inlineCallbacks
+    def test_a_first_run_with_only_pre_existing_failures_schedules_parallel_safety(self):
+        step = self.configure(RunAPITests())
+
+        def filter_failures(failing_tests):
+            step.failing_tests_filtered = []
+            step.pre_existing_failures_in_results_db = list(failing_tests)
+            return defer.succeed(None)
+        step.filter_api_test_failures_using_results_db = filter_failures
+
+        self.expectRemoteCommands(
+            ExpectShell(workdir='wkdir', log_environ=False, command=self.COMMAND, logfiles={'json': 'api_test_results.json'}, timeout=20 * 60)
+            .log('stdio', stdout='worker/0 TestWebKitAPI.Suite.PreExisting Failed\nRan 1 tests of 1 with 0 successful\n------------------------------\nTest suite failed\n')
+            .log('json', stdout='{"Failed": [{"name": "TestWebKitAPI.Suite.PreExisting"}]}')
+            .exit(1),
+        )
+        self.expect_outcome(result=FAILURE, state_string='1 api test failed or timed out')
+        yield self.run_step()
+        self.assertEqual(self.build.results, SUCCESS)
+        self.assertEqual(self.steps_added[-3:], self.PARALLEL_SAFETY)
+
+
+class TestRunAPITestsParallelSafetyFailureSummary(BuildStepMixinAdditions, unittest.TestCase):
+    def setUp(self):
+        self.longMessage = True
+        return self.setup_test_build_step()
+
+    def tearDown(self):
+        return self.tear_down_test_build_step()
+
+    @defer.inlineCallbacks
+    def test_a_failure_fails_the_build_after_the_api_test_runs_passed(self):
+        self.setup_step(RunAPITestsParallelSafety())
+        self.setProperty('fullPlatform', 'mac-sonoma')
+        self.setProperty('platform', 'mac')
+        self.setProperty('configuration', 'release')
+        self.setProperty('modified_api_tests', ['TestWebKitAPI.Suite.Unsafe'])
+        self.setProperty('build_summary', 'Passed API tests')
+        self.setProperty('force_build_success', True)
+        self.expectRemoteCommands(
+            ExpectShell(workdir='wkdir', log_environ=False,
+                        command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', 'python3 Tools/Scripts/run-api-tests --timestamps --no-build --release --verbose --json-output=api_test_results.json --skip-failing-tests --skip-blocklisted --test-parallel-safety TestWebKitAPI.Suite.Unsafe 2>&1 | Tools/Scripts/filter-test-logs api'],
+                        logfiles={'json': 'api_test_results.json'}, timeout=20 * 60)
+            .log('stdio', stdout='worker/0 TestWebKitAPI.Suite.Unsafe Failed\nRan 1 tests of 1 with 0 successful\n------------------------------\nTest suite failed\n')
+            .log('json', stdout='{"Failed": [{"name": "TestWebKitAPI.Suite.Unsafe"}]}')
+            .exit(1),
+        )
+        self.expect_outcome(result=FAILURE, state_string='1 parallel safety test failed')
+        yield self.run_step()
+        self.assertEqual(self.getProperty('build_summary'), 'Found 1 API test that failed when run in parallel: TestWebKitAPI.Suite.Unsafe. Fix it or add it to Tools/Scripts/webkitpy/api_tests/blocklist.txt')
+        self.assertEqual(self.getProperty('force_build_success'), False)
+        self.assertEqual(self.build.results, FAILURE)
+
+    def test_the_run_uses_the_queue_s_arguments(self):
+        self.setup_step(RunAPITestsParallelSafety())
+        self.setProperty('fullPlatform', 'ios-simulator-27')
+        self.setProperty('platform', 'ios')
+        self.setProperty('configuration', 'release')
+        self.setProperty('additionalArguments', ['--child-processes=5'])
+        self.setProperty('modified_api_tests', ['TestWebKitAPI.Suite.Test'])
+        self.expectRemoteCommands(
+            ExpectShell(workdir='wkdir', log_environ=False,
+                        command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', 'python3 Tools/Scripts/run-api-tests --timestamps --no-build --release --verbose --json-output=api_test_results.json --skip-failing-tests --ios-simulator --child-processes=5 --skip-blocklisted --test-parallel-safety TestWebKitAPI.Suite.Test 2>&1 | Tools/Scripts/filter-test-logs api'],
+                        logfiles={'json': 'api_test_results.json'}, timeout=20 * 60)
+            .log('stdio', stdout='worker/0 TestWebKitAPI.Suite.Test Passed\nRan 1 tests of 1 with 1 successful\n------------------------------\nAll tests successfully passed!\n')
+            .exit(0),
+        )
+        self.expect_outcome(result=SUCCESS, state_string='Passed parallel safety for 1 test(s)')
+        return self.run_step()
+
+    def test_swift_test_names_are_quoted_for_the_shell(self):
+        self.setup_step(RunAPITestsParallelSafety())
+        self.setProperty('fullPlatform', 'mac-sonoma')
+        self.setProperty('platform', 'mac')
+        self.setProperty('configuration', 'release')
+        self.setProperty('modified_api_tests', ['TestWebKitAPI.ExampleTests/basicTest()'])
+        self.expectRemoteCommands(
+            ExpectShell(workdir='wkdir', log_environ=False,
+                        command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', "python3 Tools/Scripts/run-api-tests --timestamps --no-build --release --verbose --json-output=api_test_results.json --skip-failing-tests --skip-blocklisted --test-parallel-safety 'TestWebKitAPI.ExampleTests/basicTest()' 2>&1 | Tools/Scripts/filter-test-logs api"],
+                        logfiles={'json': 'api_test_results.json'}, timeout=20 * 60)
+            .log('stdio', stdout='worker/0 TestWebKitAPI.ExampleTests/basicTest() Passed\nRan 1 tests of 1 with 1 successful\n------------------------------\nAll tests successfully passed!\n')
+            .exit(0),
+        )
+        self.expect_outcome(result=SUCCESS, state_string='Passed parallel safety for 1 test(s)')
+        return self.run_step()
+
+    @defer.inlineCallbacks
+    def test_a_run_without_parsed_failures_leaves_the_summary_alone(self):
+        self.setup_step(RunAPITestsParallelSafety())
+        self.setProperty('fullPlatform', 'mac-sonoma')
+        self.setProperty('platform', 'mac')
+        self.setProperty('configuration', 'release')
+        self.setProperty('modified_api_tests', ['TestWebKitAPI.Suite.Test'])
+        self.setProperty('build_summary', 'Passed API tests')
+        self.expectRemoteCommands(
+            ExpectShell(workdir='wkdir', log_environ=False,
+                        command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', 'python3 Tools/Scripts/run-api-tests --timestamps --no-build --release --verbose --json-output=api_test_results.json --skip-failing-tests --skip-blocklisted --test-parallel-safety TestWebKitAPI.Suite.Test 2>&1 | Tools/Scripts/filter-test-logs api'],
+                        logfiles={'json': 'api_test_results.json'}, timeout=20 * 60)
+            .log('stdio', stdout='Traceback (most recent call last):\n')
+            .exit(2),
+        )
+        self.expect_outcome(result=FAILURE, state_string='run-api-tests-parallel-safety (failure)')
+        yield self.run_step()
+        self.assertEqual(self.getProperty('build_summary'), 'Passed API tests')
+
+
+class TestFindModifiedAPITestsParsing(unittest.TestCase):
+    CPP = '''#include "config.h"
+
+TEST(WTF_Vector, Basic)
+{
+    EXPECT_TRUE(true);
+}
+
+TEST_F(SuiteFixture,
+    MultiLine)
+{
+}
+'''
+    SWIFT = '''struct ExampleTests {
+    @Test
+    func first() {
+        let html = """
+            class Decoy extends HTMLElement {}
+            """
+    }
+
+    @Test(.enabled(if: true)) func second(value: Int) {
+    }
+}
+'''
+
+    def test_cpp_test_spans(self):
+        self.assertEqual(FindModifiedAPITests._test_spans_from_content(self.CPP), [('WTF_Vector', 'Basic', 3, 7), ('SuiteFixture', 'MultiLine', 8, 11)])
+
+    def test_swift_test_spans_ignore_string_literals(self):
+        self.assertEqual(FindModifiedAPITests._test_spans_from_content(self.SWIFT, swift=True), [('ExampleTests', 'first', 2, 8), ('ExampleTests', 'second', 9, 11)])
+
+    def test_changed_line_ranges(self):
+        self.assertEqual(FindModifiedAPITests._changed_line_ranges('@@ -3,0 +4,2 @@\n+a\n+b\n@@ -10 +12 @@\n-c\n+d\n@@ -5,2 +4,0 @@\n'), [(4, 5), (12, 12), (4, 4)])
+
+    def test_binary_for_test_path(self):
+        self.assertEqual(FindModifiedAPITests._get_binary_for_test_path('Tools/TestWebKitAPI/Tests/IPC/ArgumentCoderTests.cpp'), 'TestIPC')
+        self.assertEqual(FindModifiedAPITests._get_binary_for_test_path('Tools/TestWebKitAPI/Tests/WebGPU/UncapturedErrorCallbackTests.cpp'), 'TestWGSL')
+        self.assertEqual(FindModifiedAPITests._get_binary_for_test_path('Tools/TestWebKitAPI/Tests/WTF/Vector.cpp'), 'TestWTF')
+        self.assertEqual(FindModifiedAPITests._get_binary_for_test_path('Tools/TestWebKitAPI/Tests/WebKit/WKWebView/PasteHTML.mm'), 'TestWebKitAPI')
+
+    def test_touched_cpp_tests_come_first(self):
+        tests = FindModifiedAPITests._tests_in_file('Tools/TestWebKitAPI/Tests/WTF/Vector.cpp', self.CPP, '@@ -9 +9 @@\n')
+        self.assertEqual(tests, [
+            {'file': 'Tools/TestWebKitAPI/Tests/WTF/Vector.cpp', 'test': 'TestWTF.SuiteFixture.MultiLine', 'touched': True},
+            {'file': 'Tools/TestWebKitAPI/Tests/WTF/Vector.cpp', 'test': 'TestWTF.WTF_Vector.Basic', 'touched': False},
+        ])
+
+    def test_swift_tests_name_their_suite_and_function(self):
+        tests = FindModifiedAPITests._tests_in_file('Tools/TestWebKitAPI/Tests/WebKit/ExampleTests.swift', self.SWIFT, '@@ -0,0 +9,3 @@\n')
+        self.assertEqual(tests[0], {'file': 'Tools/TestWebKitAPI/Tests/WebKit/ExampleTests.swift', 'test': 'TestWebKitAPI.ExampleTests/second()', 'touched': True, 'swift': ['ExampleTests', 'second']})
+        self.assertFalse(tests[1]['touched'])
+
+
+class TestFilterAPITestsForPlatformSelection(BuildStepMixinAdditions, unittest.TestCase):
+    AVAILABLE = ['TestWTF.WTF_Vector.Basic', 'TestWebKitAPI.URLExtras.Basic', 'TestWebKitAPI.ExampleTests/second(value:)', 'TestWebKitAPI.Outer/ExampleTests/first()']
+
+    def setUp(self):
+        self.longMessage = True
+        return self.setup_test_build_step()
+
+    def tearDown(self):
+        return self.tear_down_test_build_step()
+
+    def test_the_binary_comes_from_the_available_tests(self):
+        index = FilterAPITestsForPlatform.index_available_tests(self.AVAILABLE)
+        self.assertEqual(FilterAPITestsForPlatform.available_test_names({'test': 'TestWebKitAPI.WTF_Vector.Basic'}, index), ['TestWTF.WTF_Vector.Basic'])
+        self.assertEqual(FilterAPITestsForPlatform.available_test_names({'test': 'TestWTF.URLExtras.Basic'}, index), ['TestWebKitAPI.URLExtras.Basic'])
+        self.assertEqual(FilterAPITestsForPlatform.available_test_names({'test': 'TestWebKitAPI.Missing.Test'}, index), [])
+
+    def test_swift_tests_match_their_suite_and_function(self):
+        index = FilterAPITestsForPlatform.index_available_tests(self.AVAILABLE)
+        self.assertEqual(FilterAPITestsForPlatform.available_test_names({'test': 'TestWebKitAPI.ExampleTests/second()', 'swift': ['ExampleTests', 'second']}, index), ['TestWebKitAPI.ExampleTests/second(value:)'])
+        self.assertEqual(FilterAPITestsForPlatform.available_test_names({'test': 'TestWebKitAPI.ExampleTests/first()', 'swift': ['ExampleTests', 'first']}, index), ['TestWebKitAPI.Outer/ExampleTests/first()'])
+        self.assertEqual(FilterAPITestsForPlatform.available_test_names({'test': 'TestWebKitAPI.OtherTests/first()', 'swift': ['OtherTests', 'first']}, index), [])
+
+    def test_round_robin(self):
+        tests_by_file = {'a.mm': ['A1', 'A2', 'A3'], 'b.mm': ['B1']}
+        self.assertEqual(FilterAPITestsForPlatform.round_robin(tests_by_file, 3, set()), ['A1', 'B1', 'A2'])
+        self.assertEqual(FilterAPITestsForPlatform.round_robin(tests_by_file, 3, {'A1'}), ['B1', 'A2', 'A3'])
+
+    def test_the_change_s_own_tests_are_selected_first(self):
+        self.setup_step(FilterAPITestsForPlatform())
+        self.setProperty('platform', 'ios')
+        self.setProperty('fullPlatform', 'ios-simulator-27')
+        self.setProperty('configuration', 'release')
+        self.setProperty('modified_api_tests', [
+            {'file': 'Tools/TestWebKitAPI/Tests/WebKit/A.mm', 'test': 'TestWebKitAPI.Suite.A1', 'touched': False},
+            {'file': 'Tools/TestWebKitAPI/Tests/WebKit/A.mm', 'test': 'TestWebKitAPI.Suite.A2', 'touched': False},
+            {'file': 'Tools/TestWebKitAPI/Tests/WTF/B.cpp', 'test': 'TestWebKitAPI.WTF_Suite.B1', 'touched': True},
+        ])
+        self.expectRemoteCommands(
+            ExpectShell(workdir='wkdir', log_environ=False, timeout=120, command=['python3', 'Tools/Scripts/run-api-tests', '--dump', '--skip-blocklisted', '--release', '--ios-simulator'])
+            .log('stdio', stdout='TestWebKitAPI.Suite.A1\nTestWebKitAPI.Suite.A2\nTestWTF.WTF_Suite.B1\n')
+            .exit(0),
+        )
+        self.expect_outcome(result=SUCCESS, state_string='2 test(s) available on platform')
+        self.expect_property('modified_api_tests', ['TestWTF.WTF_Suite.B1', 'TestWebKitAPI.Suite.A1'])
+        return self.run_step()
+
+    def test_ios_checks_one_test_per_simulator_but_one(self):
+        self.setup_step(FilterAPITestsForPlatform())
+        self.setProperty('platform', 'ios')
+        self.setProperty('fullPlatform', 'ios-simulator-27')
+        self.setProperty('configuration', 'release')
+        self.setProperty('additionalArguments', ['--child-processes=5'])
+        self.setProperty('modified_api_tests', [{'file': 'Tools/TestWebKitAPI/Tests/WebKit/A.mm', 'test': f'TestWebKitAPI.Suite.A{index}', 'touched': True} for index in range(6)])
+        self.expectRemoteCommands(
+            ExpectShell(workdir='wkdir', log_environ=False, timeout=120, command=['python3', 'Tools/Scripts/run-api-tests', '--dump', '--skip-blocklisted', '--release', '--ios-simulator'])
+            .log('stdio', stdout=''.join(f'TestWebKitAPI.Suite.A{index}\n' for index in range(6)))
+            .exit(0),
+        )
+        self.expect_outcome(result=SUCCESS, state_string='4 test(s) available on platform')
+        self.expect_property('modified_api_tests', [f'TestWebKitAPI.Suite.A{index}' for index in range(4)])
+        return self.run_step()
+
+    def test_child_processes(self):
+        self.assertEqual(FilterAPITestsForPlatform.child_processes(['--child-processes=5']), 5)
+        self.assertEqual(FilterAPITestsForPlatform.child_processes(None), FilterAPITestsForPlatform.DEFAULT_IOS_SIMULATORS)
+
+
+class TestFindChangedAPITests(BuildStepMixinAdditions, unittest.TestCase):
+    def setUp(self):
+        self.longMessage = True
+        return self.setup_test_build_step()
+
+    def tearDown(self):
+        return self.tear_down_test_build_step()
+
+    def configureStep(self, stdout, exit_code=0):
+        self.setup_step(FindChangedAPITests())
+        self.setProperty('platform', 'gtk')
+        self.setProperty('configuration', 'release')
+        self.expectRemoteCommands(
+            ExpectShell(workdir='wkdir',
+                        log_environ=False,
+                        command=['python3', 'Tools/Scripts/run-gtk-tests', '--release', '--changed-since', 'remotes/origin/main', '-l'],
+                        timeout=5 * 60,
+                        )
+            .log('stdio', stdout=stdout)
+            .exit(exit_code),
+        )
+
+    def test_changed_tests(self):
+        self.configureStep('''Tests changed since remotes/origin/main:
+    TestLoaderClient (Tools/TestWebKitAPI/Tests/WebKit/WKWebView/glib/TestLoaderClient.cpp)
+    TestWTF:WTF_Vector.Basic (Tools/TestWebKitAPI/glib/TestExpectations.json)
+''')
+        self.expect_outcome(result=SUCCESS, state_string='Found 2 changed API test(s)')
+        self.expect_property('changed_api_tests', {
+            'TestLoaderClient': 'Tools/TestWebKitAPI/Tests/WebKit/WKWebView/glib/TestLoaderClient.cpp',
+            'TestWTF:WTF_Vector.Basic': 'Tools/TestWebKitAPI/glib/TestExpectations.json',
+        })
+        return self.run_step()
+
+    def test_no_changed_tests(self):
+        self.configureStep('No tests changed since remotes/origin/main.\n')
+        self.expect_outcome(result=SKIPPED, state_string='No API tests changed')
+        self.expect_property('changed_api_tests', {})
+        return self.run_step()
+
+    def test_failure_does_not_select_tests(self):
+        self.configureStep('Traceback (most recent call last):\n', exit_code=1)
+        self.expect_outcome(result=WARNINGS, state_string='Unable to find changed API tests')
+        self.expect_property('changed_api_tests', {})
+        return self.run_step()
+
+
+class TestRunAPITestsInStressMode(BuildStepMixinAdditions, unittest.TestCase):
+    EXPECTATIONS = 'Tools/TestWebKitAPI/glib/TestExpectations.json'
+    SOURCE = 'Tools/TestWebKitAPI/Tests/WebKit/WKWebView/glib/TestLoaderClient.cpp'
+
+    def setUp(self):
+        self.longMessage = True
+        self.jsonFileName = 'api_test_results.json'
+        return self.setup_test_build_step()
+
+    def tearDown(self):
+        return self.tear_down_test_build_step()
+
+    def configureStep(self, changed_tests, failures=None, pre_existing=(), flaky=(), flaky_verdict=FlakyVerdict(flaky_type='DirtyTree', build_urls={'https://ews-build.webkit.org/#/builders/21/builds/1'}), queried=None):
+        self.setup_step(RunAPITestsInStressMode())
+        self.setProperty('platform', 'gtk')
+        self.setProperty('configuration', 'release')
+        self.setProperty('changed_api_tests', changed_tests)
+
+        def fake_is_pre_existing(cls, test, **kwargs):
+            if queried is not None:
+                queried.append(test)
+            return defer.succeed({'is_existing_failure': test in pre_existing, 'pass_rate': 0 if test in pre_existing else 100, 'raw_data': {}, 'logs': '', 'request_failed': False})
+
+        self.patch(ResultsDatabase, 'is_test_pre_existing_failure', classmethod(fake_is_pre_existing))
+        self.patch(ResultsDatabase, 'has_commit', classmethod(lambda cls, commit=None: defer.succeed(False)))
+        self.patch(ResultsDatabase, 'flaky_verdicts_for', TestAPITestFlakinessReadUsingResultsDB.fake_verdicts(
+            {test: flaky_verdict for test in flaky}, queried))
+
+        tests = ' '.join(sorted(changed_tests))
+        json_output = json.dumps({'Failed': [{'name': failure, 'output': None} for failure in failures or []], 'Crashed': [], 'Timedout': []}) if failures is not None else ''
+        self.expectRemoteCommands(
+            ExpectShell(workdir='wkdir',
+                        log_environ=False,
+                        command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', f'python3 Tools/Scripts/run-gtk-tests --release --json-output={self.jsonFileName} --repeat-each 20 {tests} 2>&1 | Tools/Scripts/filter-test-logs api'],
+                        logfiles={'json': self.jsonFileName},
+                        timeout=20 * 60,
+                        )
+            .log('json', stdout=json_output)
+            .exit(1 if failures or failures is None else 0),
+        )
+
+    def test_skipped_without_changed_tests(self):
+        self.setup_step(RunAPITestsInStressMode())
+        self.setProperty('platform', 'gtk')
+        self.setProperty('configuration', 'release')
+        self.expect_outcome(result=SKIPPED)
+        return self.run_step()
+
+    def test_passing_changed_tests(self):
+        self.configureStep({'TestLoaderClient': self.SOURCE, 'TestWTF:WTF_Vector.Basic': self.EXPECTATIONS}, failures=[])
+        self.expect_outcome(result=SUCCESS, state_string='Passed 2 changed API test(s) 20 times')
+        return self.run_step()
+
+    def test_a_new_failure_fails_the_build(self):
+        self.configureStep({'TestLoaderClient': self.SOURCE}, failures=['TestLoaderClient:/webkit/WebKitWebView/title'])
+        self.expect_outcome(result=FAILURE, state_string='Found test failures in stress mode: TestLoaderClient:/webkit/WebKitWebView/title')
+        self.expect_property('build_summary', 'Found test failures in stress mode: TestLoaderClient:/webkit/WebKitWebView/title')
+        return self.run_step()
+
+    def test_a_known_flake_in_a_changed_test_program_is_excused(self):
+        self.configureStep({'TestLoaderClient': self.SOURCE}, failures=['TestLoaderClient:/webkit/WebKitWebView/title'], flaky=['TestLoaderClient:/webkit/WebKitWebView/title'])
+        self.expect_outcome(result=SUCCESS, state_string='Ignored pre-existing flakes: TestLoaderClient:/webkit/WebKitWebView/title')
+        d = self.run_step()
+        d.addCallback(lambda _: self.assertIsNone(self.getProperty('build_summary')))
+        return d
+
+    def test_a_flake_without_within_build_evidence_is_not_excused(self):
+        test = 'TestLoaderClient:/webkit/WebKitWebView/title'
+        self.configureStep({'TestLoaderClient': self.SOURCE}, failures=[test], flaky=[test], flaky_verdict=FlakyVerdict(flaky_type='BetweenBuilds', build_urls={'https://ews-build.webkit.org/#/builders/21/builds/1'}))
+        self.expect_outcome(result=FAILURE, state_string=f'Found test failures in stress mode: {test}')
+        return self.run_step()
+
+    def test_a_pre_existing_failure_in_a_changed_test_program_is_excused(self):
+        self.configureStep({'TestLoaderClient': self.SOURCE}, failures=['TestLoaderClient:/webkit/WebKitWebView/title'], pre_existing=['TestLoaderClient:/webkit/WebKitWebView/title'])
+        self.expect_outcome(result=SUCCESS, state_string='Ignored pre-existing failures: TestLoaderClient:/webkit/WebKitWebView/title')
+        return self.run_step()
+
+    def test_a_test_with_a_changed_expectation_is_never_excused(self):
+        queried = []
+        test = 'TestLoaderClient:/webkit/WebKitWebView/title'
+        self.configureStep({test: self.EXPECTATIONS}, failures=[test], pre_existing=[test], flaky=[test], queried=queried)
+        self.expect_outcome(result=FAILURE, state_string=f'Found test failures in stress mode: {test}')
+        d = self.run_step()
+        d.addCallback(lambda _: self.assertEqual(queried, []))
+        return d
+
+    def test_a_google_test_with_a_changed_expectation_is_never_excused(self):
+        self.configureStep({'TestWTF:WTF_Vector.Basic': self.EXPECTATIONS}, failures=['TestWTF.WTF_Vector.Basic'], flaky=['TestWTF.WTF_Vector.Basic'])
+        self.expect_outcome(result=FAILURE, state_string='Found test failures in stress mode: TestWTF.WTF_Vector.Basic')
+        return self.run_step()
+
+    def test_a_changed_test_program_expectation_covers_its_test_cases(self):
+        self.configureStep({'TestLoaderClient': self.EXPECTATIONS}, failures=['TestLoaderClient:/webkit/WebKitWebView/title'], flaky=['TestLoaderClient:/webkit/WebKitWebView/title'])
+        self.expect_outcome(result=FAILURE, state_string='Found test failures in stress mode: TestLoaderClient:/webkit/WebKitWebView/title')
+        return self.run_step()
+
+    def test_a_run_without_results_fails_the_build(self):
+        self.configureStep({'TestLoaderClient': self.SOURCE}, failures=None)
+        self.expect_outcome(result=FAILURE, state_string='Found test failures in stress mode, but its results could not be parsed')
+        self.expect_property('build_summary', 'Found test failures in stress mode, but its results could not be parsed')
         return self.run_step()
 
 
@@ -7421,6 +11020,17 @@ Build version 15F31d''')
         self.assertIn('Error: OS/SDK version mismatch, please inform an admin.', self.build.text)
         return rc
 
+    def test_success_ios_minor_version_mismatch(self):
+        self.setup_step(PrintConfiguration())
+        self.setProperty('buildername', 'Apple-iOS-17-Simulator-Release-WK2-Tests')
+        self.setProperty('platform', 'ios-simulator-17')
+        self.setProperty('os_version_builder', '14.6')
+        self.setProperty('xcode_version_builder', '15.3')
+
+        self.expectRemoteCommands(*self.ios_remote_commands)
+        self.expect_outcome(result=SUCCESS, state_string='OS: Sonoma (14.5), Xcode: 15.4')
+        return self.run_step()
+
     def test_success_webkitpy(self):
         self.setup_step(PrintConfiguration())
         self.setProperty('platform', '*')
@@ -7487,6 +11097,23 @@ BuildVersion:	23F79'''),
         self.expect_outcome(result=SUCCESS, state_string='Printed configuration')
         return self.run_step()
 
+    @defer.inlineCallbacks
+    def test_success_win(self):
+        # The resultsdb rejects a configuration without a version, and the Windows post-commit
+        # testers report the major.minor.build that `ver` prints before the revision.
+        self.setup_step(PrintConfiguration())
+        self.setProperty('platform', 'win')
+        self.expectRemoteCommands(
+            ExpectShell(command=['hostname'], workdir='wkdir', timeout=60, log_environ=False).exit(0)
+            .log('stdio', stdout='win-bot-004\r\n'),
+            ExpectShell(command=['cmd', '/c', 'ver'], workdir='wkdir', timeout=60, log_environ=False).exit(0)
+            .log('stdio', stdout='\r\nMicrosoft Windows [Version 10.0.26100.4652]\r\n'),
+        )
+        self.expect_outcome(result=SUCCESS, state_string='OS: Win10 (10.0.26100)')
+        yield self.run_step()
+        self.assertEqual(self.getProperty('os_version'), '10.0.26100')
+        self.assertEqual(self.getProperty('os_name'), 'Win10')
+
     def test_failure(self):
         self.setup_step(PrintConfiguration())
         self.setProperty('platform', 'ios-12')
@@ -7547,7 +11174,6 @@ class TestCleanGitRepo(BuildStepMixinAdditions, unittest.TestCase):
         return [
             *stale_commands,
             ExpectShell(command=[shell, '--posix', '-o', 'pipefail', '-c', f'git rebase --abort || {exit_0}'], workdir='wkdir', timeout=300, log_environ=False).exit(0).log('stdio', stdout=''),
-            ExpectShell(command=[shell, '--posix', '-o', 'pipefail', '-c', f'git am --abort || {exit_0}'], workdir='wkdir', timeout=300, log_environ=False).exit(0).log('stdio', stdout=''),
             ExpectShell(command=[shell, '--posix', '-o', 'pipefail', '-c', f'git cherry-pick --abort || {exit_0}'], workdir='wkdir', timeout=300, log_environ=False).exit(0).log('stdio', stdout=''),
             ExpectShell(command=['git', 'clean', '-f', '-d'], workdir='wkdir', timeout=300, log_environ=False).exit(0).log('stdio', stdout=''),
             ExpectShell(command=[shell, '--posix', '-o', 'pipefail', '-c', f'git switch --progress -d --discard-changes {remote}/{branch} || git switch --progress -d --discard-changes {branch} || git switch --progress -d --discard-changes'], workdir='wkdir', timeout=300, log_environ=False).exit(switch_exit).log('stdio', stdout='' if switch_exit else 'HEAD is now at 57015967fef9'),
@@ -7646,17 +11272,6 @@ class TestValidateChange(BuildStepMixinAdditions, unittest.TestCase):
     def tearDown(self):
         return self.tear_down_test_build_step()
 
-    def get_patch(self, title='Patch', obsolete=0):
-        return json.loads('''{{"bug_id": 224460,
-                     "creator":"reviewer@apple.com",
-                     "data": "patch-contents",
-                     "file_name":"bug-224460-20210412192105.patch",
-                     "flags": [{{"creation_date" : "2021-04-12T23:21:06Z", "id": 445872, "modification_date": "2021-04-12T23:55:36Z", "name": "review", "setter": "ap@webkit.org", "status": "+", "type_id": 1}}],
-                     "id": 425806,
-                     "is_obsolete": {},
-                     "is_patch": 1,
-                     "summary": "{}"}}'''.format(obsolete, title))
-
     def get_pr(self, pr_number, title='Sample pull request', closed=False, labels=None, draft=False):
         return dict(
             number=pr_number,
@@ -7692,7 +11307,7 @@ class TestValidateChange(BuildStepMixinAdditions, unittest.TestCase):
 
 
     def test_success_pr(self):
-        self.setup_step(ValidateChange(verifyBugClosed=False))
+        self.setup_step(ValidateChange(verifyPRClosed=False))
         ValidateChange.get_pr_json = lambda x, pull_request, repository_url=None, retry=None: self.get_pr(pr_number=pull_request)
         self.setProperty('github.number', '1234')
         self.setProperty('repository', 'https://github.com/WebKit/WebKit')
@@ -7702,7 +11317,7 @@ class TestValidateChange(BuildStepMixinAdditions, unittest.TestCase):
         return rc
 
     def test_success_pr_blocked(self):
-        self.setup_step(ValidateChange(verifyBugClosed=False))
+        self.setup_step(ValidateChange(verifyPRClosed=False))
         ValidateChange.get_pr_json = lambda x, pull_request, repository_url=None, retry=None: self.get_pr(pr_number=pull_request, labels=['merging-blocked'])
         self.setProperty('github.number', '1234')
         self.setProperty('repository', 'https://github.com/WebKit/WebKit')
@@ -7713,7 +11328,7 @@ class TestValidateChange(BuildStepMixinAdditions, unittest.TestCase):
 
 
     def test_obsolete_pr(self):
-        self.setup_step(ValidateChange(verifyBugClosed=False))
+        self.setup_step(ValidateChange(verifyPRClosed=False))
         ValidateChange.get_pr_json = lambda x, pull_request, repository_url=None, retry=None: self.get_pr(pr_number=pull_request)
         self.setProperty('github.number', '1234')
         self.setProperty('repository', 'https://github.com/WebKit/WebKit')
@@ -7723,7 +11338,7 @@ class TestValidateChange(BuildStepMixinAdditions, unittest.TestCase):
         return rc
 
     def test_deleted_pr(self):
-        self.setup_step(ValidateChange(verifyBugClosed=True))
+        self.setup_step(ValidateChange(verifyPRClosed=True))
         ValidateChange.get_pr_json = lambda x, pull_request, repository_url=None, retry=None: False
         self.setProperty('github.number', '1234')
         self.setProperty('repository', 'https://github.com/WebKit/WebKit')
@@ -7785,7 +11400,7 @@ class TestValidateChange(BuildStepMixinAdditions, unittest.TestCase):
 
 
     def test_skipped_branch(self):
-        self.setup_step(ValidateChange(verifyBugClosed=False, branches=[r'main']))
+        self.setup_step(ValidateChange(verifyPRClosed=False, branches=[r'main']))
         ValidateChange.get_pr_json = lambda x, pull_request, repository_url=None, retry=None: self.get_pr(pr_number=pull_request)
         self.setProperty('github.number', '1234')
         self.setProperty('repository', 'https://github.com/WebKit/WebKit')
@@ -7797,7 +11412,7 @@ class TestValidateChange(BuildStepMixinAdditions, unittest.TestCase):
         return rc
 
     def test_excluded_branch(self):
-        self.setup_step(ValidateChange(verifyBugClosed=False, excluded_branches=[r'webkitglib/\d+\.\d+']))
+        self.setup_step(ValidateChange(verifyPRClosed=False, excluded_branches=[r'webkitglib/\d+\.\d+']))
         ValidateChange.get_pr_json = lambda x, pull_request, repository_url=None, retry=None: self.get_pr(pr_number=pull_request)
         self.setProperty('github.number', '1234')
         self.setProperty('repository', 'https://github.com/WebKit/WebKit')
@@ -7809,7 +11424,7 @@ class TestValidateChange(BuildStepMixinAdditions, unittest.TestCase):
         return rc
 
     def test_allowed_branch_not_in_excluded(self):
-        self.setup_step(ValidateChange(verifyBugClosed=False, excluded_branches=[r'webkitglib/\d+\.\d+']))
+        self.setup_step(ValidateChange(verifyPRClosed=False, excluded_branches=[r'webkitglib/\d+\.\d+']))
         ValidateChange.get_pr_json = lambda x, pull_request, repository_url=None, retry=None: self.get_pr(pr_number=pull_request)
         self.setProperty('github.number', '1234')
         self.setProperty('repository', 'https://github.com/WebKit/WebKit')
@@ -7819,6 +11434,71 @@ class TestValidateChange(BuildStepMixinAdditions, unittest.TestCase):
         self.expect_outcome(result=SUCCESS, state_string='Validated change')
         rc = self.run_step()
         return rc
+
+    def test_feature_branch(self):
+        self.setup_step(ValidateChange(verifyPRClosed=False))
+        ValidateChange.get_pr_json = lambda x, pull_request, repository_url=None, retry=None: self.get_pr(pr_number=pull_request)
+        self.setProperty('github.number', '1234')
+        self.setProperty('repository', 'https://github.com/WebKit/WebKit')
+        self.setProperty('github.head.sha', '7496f8ecc4cc8011f19c8cc1bc7b18fe4a88ad5c')
+        self.setProperty('github.base.ref', 'swift-adoption-experiments')
+
+        self.expect_outcome(result=FAILURE, state_string="Skipping as PR 1234 targets the 'swift-adoption-experiments' feature branch")
+        rc = self.run_step()
+        return rc
+
+    def test_feature_branch_allowed(self):
+        self.setup_step(ValidateChange(verifyPRClosed=False, excludeFeatureBranches=False))
+        ValidateChange.get_pr_json = lambda x, pull_request, repository_url=None, retry=None: self.get_pr(pr_number=pull_request)
+        self.setProperty('github.number', '1234')
+        self.setProperty('repository', 'https://github.com/WebKit/WebKit')
+        self.setProperty('github.head.sha', '7496f8ecc4cc8011f19c8cc1bc7b18fe4a88ad5c')
+        self.setProperty('github.base.ref', 'swift-adoption-experiments')
+
+        self.expect_outcome(result=SUCCESS, state_string='Validated change')
+        rc = self.run_step()
+        return rc
+
+    def test_feature_branch_allowed_by_earlier_validation(self):
+        self.setup_step(ValidateChange(verifyPRClosed=False, addURLs=False))
+        ValidateChange.get_pr_json = lambda x, pull_request, repository_url=None, retry=None: self.get_pr(pr_number=pull_request)
+        self.setProperty('github.number', '1234')
+        self.setProperty('repository', 'https://github.com/WebKit/WebKit')
+        self.setProperty('github.head.sha', '7496f8ecc4cc8011f19c8cc1bc7b18fe4a88ad5c')
+        self.setProperty('github.base.ref', 'swift-adoption-experiments')
+        self.setProperty('exclude_feature_branches', False)
+
+        self.expect_outcome(result=SUCCESS, state_string='Validated change')
+        rc = self.run_step()
+        return rc
+
+    def test_feature_branch_prefix(self):
+        self.setup_step(ValidateChange(verifyPRClosed=False))
+        ValidateChange.get_pr_json = lambda x, pull_request, repository_url=None, retry=None: self.get_pr(pr_number=pull_request)
+        self.setProperty('github.number', '1234')
+        self.setProperty('repository', 'https://github.com/WebKit/WebKit')
+        self.setProperty('github.head.sha', '7496f8ecc4cc8011f19c8cc1bc7b18fe4a88ad5c')
+        self.setProperty('github.base.ref', 'feature/new-thing')
+
+        self.expect_outcome(result=FAILURE, state_string="Skipping as PR 1234 targets the 'feature/new-thing' feature branch")
+        rc = self.run_step()
+        return rc
+
+
+class TestIsFeatureBranch(unittest.TestCase):
+    def test_feature_branches(self):
+        self.assertTrue(is_feature_branch('swift-adoption-experiments'))
+        self.assertTrue(is_feature_branch('feature/new-thing'))
+        self.assertTrue(is_feature_branch('feature/nested/new-thing'))
+
+    def test_not_feature_branches(self):
+        self.assertFalse(is_feature_branch('main'))
+        self.assertFalse(is_feature_branch('swift-adoption'))
+        self.assertFalse(is_feature_branch('swift-adoption-experiments-2'))
+        self.assertFalse(is_feature_branch('feature/'))
+        self.assertFalse(is_feature_branch('eng/feature/new-thing'))
+        self.assertFalse(is_feature_branch('safari-7621-branch'))
+        self.assertFalse(is_feature_branch(None))
 
 
 class TestRetrievePRDataFromLabel(BuildStepMixinAdditions, unittest.TestCase):
@@ -7836,30 +11516,29 @@ class TestRetrievePRDataFromLabel(BuildStepMixinAdditions, unittest.TestCase):
                 {'title': 'Fix `test-webkitpy webkitflaskpy`', 'number': 17412, 'commits':
                     {'nodes': [{'commit': {'commitUrl': 'https://github.com/WebKit/WebKit/commit/582fb8b4f85cc9f385c0e0809170cadc48c7fed5', 'status': {'state': 'SUCCESS', 'contexts': [
                         {'context': 'api-gtk', 'state': 'SUCCESS'},
-                        {'context': 'api-ios', 'state': 'SUCCESS'},
+                        {'context': 'api-ios-cmake', 'state': 'SUCCESS'},
                         {'context': 'api-mac', 'state': 'SUCCESS'},
-                        {'context': 'api-mac-debug', 'state': 'SUCCESS'},
+                        {'context': 'api-mac-cmake-debug', 'state': 'SUCCESS'},
                         {'context': 'bindings', 'state': 'SUCCESS'},
                         {'context': 'gtk', 'state': 'SUCCESS'},
                         {'context': 'gtk-wk2', 'state': 'SUCCESS'},
                         {'context': 'ios', 'state': 'SUCCESS'},
-                        {'context': 'ios-sim', 'state': 'SUCCESS'},
-                        {'context': 'ios-wk2', 'state': 'SUCCESS'},
-                        {'context': 'ios-wk2-wpt', 'state': 'SUCCESS'},
+                        {'context': 'ios-sim-cmake', 'state': 'SUCCESS'},
+                        {'context': 'ios-cmake-wk2', 'state': 'SUCCESS'},
+                        {'context': 'ios-cmake-wk2-wpt', 'state': 'SUCCESS'},
                         {'context': 'jsc-x86-64', 'state': 'SUCCESS'},
                         {'context': 'jsc-arm64', 'state': 'SUCCESS'},
                         {'context': 'jsc-armv7', 'state': 'SUCCESS'},
                         {'context': 'jsc-i386', 'state': 'SUCCESS'},
                         {'context': 'mac', 'state': 'SUCCESS'},
-                        {'context': 'mac-AS-debug', 'state': 'SUCCESS'},
-                        {'context': 'mac-AS-debug-wk2', 'state': 'SUCCESS'},
+                        {'context': 'mac-cmake-debug', 'state': 'SUCCESS'},
+                        {'context': 'mac-cmake-debug-wk2', 'state': 'SUCCESS'},
                         {'context': 'mac-wk1', 'state': 'SUCCESS'},
                         {'context': 'mac-wk2', 'state': 'SUCCESS'},
                         {'context': 'mac-wk2-stress', 'state': 'SUCCESS'},
                         {'context': 'services', 'state': 'SUCCESS'},
                         {'context': 'style', 'state': 'SUCCESS'},
                         {'context': 'tv', 'state': 'SUCCESS'},
-                        {'context': 'tv-sim', 'state': 'SUCCESS'},
                         {'context': 'vision', 'state': 'SUCCESS'},
                         {'context': 'vision-sim', 'state': 'SUCCESS'},
                         {'context': 'watch', 'state': 'SUCCESS'},
@@ -7889,25 +11568,24 @@ class TestRetrievePRDataFromLabel(BuildStepMixinAdditions, unittest.TestCase):
                     {'nodes': [{'commit': {'commitUrl': 'https://github.com/WebKit/WebKit/commit/b12b5ee6709e3ce6a9019342a12eded04975af18', 'status': {'state': 'FAILURE', 'contexts': [
                         {'context': 'style', 'state': 'FAILURE'},
                         {'context': 'api-gtk', 'state': 'SUCCESS'},
-                        {'context': 'api-ios', 'state': 'SUCCESS'},
+                        {'context': 'api-ios-cmake', 'state': 'SUCCESS'},
                         {'context': 'api-mac', 'state': 'SUCCESS'},
                         {'context': 'bindings', 'state': 'SUCCESS'},
                         {'context': 'gtk', 'state': 'SUCCESS'},
                         {'context': 'ios', 'state': 'SUCCESS'},
-                        {'context': 'ios-sim', 'state': 'SUCCESS'},
-                        {'context': 'ios-wk2', 'state': 'SUCCESS'},
+                        {'context': 'ios-sim-cmake', 'state': 'SUCCESS'},
+                        {'context': 'ios-cmake-wk2', 'state': 'SUCCESS'},
                         {'context': 'jsc-x86-64', 'state': 'SUCCESS'},
                         {'context': 'jsc-arm64', 'state': 'SUCCESS'},
                         {'context': 'jsc-armv7', 'state': 'SUCCESS'},
                         {'context': 'jsc-i386', 'state': 'SUCCESS'},
                         {'context': 'mac', 'state': 'SUCCESS'},
-                        {'context': 'mac-AS-debug', 'state': 'SUCCESS'},
+                        {'context': 'mac-cmake-debug', 'state': 'SUCCESS'},
                         {'context': 'mac-wk1', 'state': 'SUCCESS'},
                         {'context': 'mac-wk2', 'state': 'SUCCESS'},
                         {'context': 'mac-wk2-stress', 'state': 'SUCCESS'},
                         {'context': 'services', 'state': 'SUCCESS'},
                         {'context': 'tv', 'state': 'SUCCESS'},
-                        {'context': 'tv-sim', 'state': 'SUCCESS'},
                         {'context': 'watch', 'state': 'SUCCESS'},
                         {'context': 'watch-sim', 'state': 'SUCCESS'},
                         {'context': 'webkitperl', 'state': 'SUCCESS'},
@@ -7920,11 +11598,11 @@ class TestRetrievePRDataFromLabel(BuildStepMixinAdditions, unittest.TestCase):
                         {'context': 'bindings', 'state': 'SUCCESS'},
                         {'context': 'gtk', 'state': 'SUCCESS'},
                         {'context': 'ios', 'state': 'SUCCESS'},
-                        {'context': 'ios-sim', 'state': 'SUCCESS'},
+                        {'context': 'ios-sim-cmake', 'state': 'SUCCESS'},
                         {'context': 'jsc-arm64', 'state': 'SUCCESS'},
                         {'context': 'jsc-armv7', 'state': 'SUCCESS'},
                         {'context': 'jsc-i386', 'state': 'SUCCESS'},
-                        {'context': 'mac-AS-debug', 'state': 'SUCCESS'},
+                        {'context': 'mac-cmake-debug', 'state': 'SUCCESS'},
                         {'context': 'services', 'state': 'SUCCESS'},
                         {'context': 'style', 'state': 'SUCCESS'},
                         {'context': 'tv', 'state': 'SUCCESS'},
@@ -7949,29 +11627,28 @@ class TestRetrievePRDataFromLabel(BuildStepMixinAdditions, unittest.TestCase):
                     {'nodes': [{'commit': {'commitUrl': 'https://github.com/WebKit/WebKit/commit/582fb8b4f85cc9f385c0e0809170cadc48c7fed5',
                         'status': {'state': 'SUCCESS', 'contexts': [
                             {'context': 'api-gtk', 'state': 'SUCCESS'},
-                            {'context': 'api-ios', 'state': 'SUCCESS'},
+                            {'context': 'api-ios-cmake', 'state': 'SUCCESS'},
                             {'context': 'api-mac', 'state': 'SUCCESS'},
                             {'context': 'bindings', 'state': 'SUCCESS'},
                             {'context': 'gtk', 'state': 'SUCCESS'},
                             {'context': 'gtk-wk2', 'state': 'SUCCESS'},
                             {'context': 'ios', 'state': 'SUCCESS'},
-                            {'context': 'ios-sim', 'state': 'SUCCESS'},
-                            {'context': 'ios-wk2', 'state': 'SUCCESS'},
-                            {'context': 'ios-wk2-wpt', 'state': 'SUCCESS'},
+                            {'context': 'ios-sim-cmake', 'state': 'SUCCESS'},
+                            {'context': 'ios-cmake-wk2', 'state': 'SUCCESS'},
+                            {'context': 'ios-cmake-wk2-wpt', 'state': 'SUCCESS'},
                             {'context': 'jsc-x86-64', 'state': 'SUCCESS'},
                             {'context': 'jsc-arm64', 'state': 'SUCCESS'},
                             {'context': 'jsc-armv7', 'state': 'SUCCESS'},
                             {'context': 'jsc-i386', 'state': 'SUCCESS'},
                             {'context': 'mac', 'state': 'SUCCESS'},
-                            {'context': 'mac-AS-debug', 'state': 'SUCCESS'},
-                            {'context': 'mac-AS-debug-wk2', 'state': 'SUCCESS'},
+                            {'context': 'mac-cmake-debug', 'state': 'SUCCESS'},
+                            {'context': 'mac-cmake-debug-wk2', 'state': 'SUCCESS'},
                             {'context': 'mac-wk1', 'state': 'SUCCESS'},
                             {'context': 'mac-wk2', 'state': 'SUCCESS'},
                             {'context': 'mac-wk2-stress', 'state': 'SUCCESS'},
                             {'context': 'services', 'state': 'SUCCESS'},
                             {'context': 'style', 'state': 'SUCCESS'},
                             {'context': 'tv', 'state': 'SUCCESS'},
-                            {'context': 'tv-sim', 'state': 'SUCCESS'},
                             {'context': 'watch', 'state': 'SUCCESS'},
                             {'context': 'watch-sim', 'state': 'SUCCESS'},
                             {'context': 'webkitperl', 'state': 'SUCCESS'},
@@ -7999,25 +11676,24 @@ class TestRetrievePRDataFromLabel(BuildStepMixinAdditions, unittest.TestCase):
                     {'nodes': [{'commit': {'commitUrl': 'https://github.com/WebKit/WebKit/commit/b12b5ee6709e3ce6a9019342a12eded04975af18', 'status': {'state': 'FAILURE', 'contexts': [
                         {'context': 'style', 'state': 'FAILURE'},
                         {'context': 'api-gtk', 'state': 'SUCCESS'},
-                        {'context': 'api-ios', 'state': 'SUCCESS'},
+                        {'context': 'api-ios-cmake', 'state': 'SUCCESS'},
                         {'context': 'api-mac', 'state': 'SUCCESS'},
                         {'context': 'bindings', 'state': 'SUCCESS'},
                         {'context': 'gtk', 'state': 'SUCCESS'},
                         {'context': 'ios', 'state': 'SUCCESS'},
-                        {'context': 'ios-sim', 'state': 'SUCCESS'},
-                        {'context': 'ios-wk2', 'state': 'SUCCESS'},
+                        {'context': 'ios-sim-cmake', 'state': 'SUCCESS'},
+                        {'context': 'ios-cmake-wk2', 'state': 'SUCCESS'},
                         {'context': 'jsc-x86-64', 'state': 'SUCCESS'},
                         {'context': 'jsc-arm64', 'state': 'SUCCESS'},
                         {'context': 'jsc-armv7', 'state': 'SUCCESS'},
                         {'context': 'jsc-i386', 'state': 'SUCCESS'},
                         {'context': 'mac', 'state': 'SUCCESS'},
-                        {'context': 'mac-AS-debug', 'state': 'SUCCESS'},
+                        {'context': 'mac-cmake-debug', 'state': 'SUCCESS'},
                         {'context': 'mac-wk1', 'state': 'SUCCESS'},
                         {'context': 'mac-wk2', 'state': 'SUCCESS'},
                         {'context': 'mac-wk2-stress', 'state': 'SUCCESS'},
                         {'context': 'services', 'state': 'SUCCESS'},
                         {'context': 'tv', 'state': 'SUCCESS'},
-                        {'context': 'tv-sim', 'state': 'SUCCESS'},
                         {'context': 'watch', 'state': 'SUCCESS'},
                         {'context': 'watch-sim', 'state': 'SUCCESS'},
                         {'context': 'webkitperl', 'state': 'SUCCESS'},
@@ -8030,11 +11706,11 @@ class TestRetrievePRDataFromLabel(BuildStepMixinAdditions, unittest.TestCase):
                         {'context': 'bindings', 'state': 'SUCCESS'},
                         {'context': 'gtk', 'state': 'SUCCESS'},
                         {'context': 'ios', 'state': 'SUCCESS'},
-                        {'context': 'ios-sim', 'state': 'SUCCESS'},
+                        {'context': 'ios-sim-cmake', 'state': 'SUCCESS'},
                         {'context': 'jsc-arm64', 'state': 'SUCCESS'},
                         {'context': 'jsc-armv7', 'state': 'SUCCESS'},
                         {'context': 'jsc-i386', 'state': 'SUCCESS'},
-                        {'context': 'mac-AS-debug', 'state': 'SUCCESS'},
+                        {'context': 'mac-cmake-debug', 'state': 'SUCCESS'},
                         {'context': 'services', 'state': 'SUCCESS'},
                         {'context': 'style', 'state': 'SUCCESS'},
                         {'context': 'tv', 'state': 'SUCCESS'},
@@ -8394,7 +12070,7 @@ class TestValidateCommitterAndReviewer(BuildStepMixinAdditions, unittest.TestCas
         self.setProperty('remote', 'apple')
         self.expect_hidden(False)
         self.assertEqual(ValidateCommitterAndReviewer.haltOnFailure, False)
-        self.expect_outcome(result=FAILURE, state_string="Landing changes on 'apple' remote requires validation from @webkit-bug-bridge")
+        self.expect_outcome(result=FAILURE, state_string="Landing changes on 'apple' remote requires validation from @webkit-bug-bridge, @rjepstein, @JonWBedard, @ryanhaddad, @mogey or @ik128484")
         return self.run_step()
 
 
@@ -8430,19 +12106,140 @@ class TestCheckStatusOnEWSQueues(BuildStepMixinAdditions, unittest.TestCase):
         self.expect_property('passed_mac_wk2', None)
         return rc
 
+    def test_mac_wk2_skipped(self):
+        # mac-wk2 also reports skipped for a pull request labeled skip-ews, which the merge queue must still test.
+        self.setup_step(CheckStatusOnEWSQueues())
+        self.patch(CheckStatusOnEWSQueues, 'get_change_status', lambda cls, change_id, queue: SKIPPED)
+        self.setProperty('build_relevant', True)
+        self.expect_outcome(result=SUCCESS, state_string="mac-wk2 tests haven't completed")
+        self.expect_property('passed_mac_wk2', None)
+        return self.run_step()
 
-class TestPushCommitToWebKitRepo(BuildStepMixinAdditions, unittest.TestCase):
+    @defer.inlineCallbacks
+    def test_skip_for_change_without_build_inputs(self):
+        queues_checked = []
+        self.patch(CheckStatusOnEWSQueues, 'get_change_status', lambda cls, change_id, queue: queues_checked.append(queue))
+        self.setup_step(CheckStatusOnEWSQueues())
+        self.setProperty('github.head.sha', '7496f8ecc4cc8011f19c8cc1bc7b18fe4a88a')
+        self.setProperty('build_relevant', False)
+        self.expect_outcome(result=SKIPPED, state_string='Skipped checking change status on other queues')
+        self.expect_no_property('passed_mac_wk2')
+        yield self.run_step()
+        self.assertEqual(queues_checked, [])
+
+
+class TestAcquireLandingLock(BuildStepMixinAdditions, unittest.TestCase):
+    class OtherBuild:
+        def __init__(self, buildnumber, pr_number, finished=False):
+            self.properties = {'buildername': 'Unsafe-Merge-Queue', 'buildnumber': buildnumber, 'github.number': pr_number}
+            self.finished = finished
+
+        def getProperty(self, name, default=None):
+            return self.properties.get(name, default)
+
     def setUp(self):
         self.longMessage = True
-        GitHub.credentials = lambda user=None: ('webkit-commit-queue', 'password')
+        self.patch(AcquireLandingLock, 'holder', None)
+        self.patch(AcquireLandingLock, 'waiting', [])
         return self.setup_test_build_step()
 
     def tearDown(self):
         return self.tear_down_test_build_step()
 
+    def setup_step(self, step, *args, **kwargs):
+        super().setup_step(step, *args, **kwargs)
+        self.build.finished = False
+
+    def test_free(self):
+        self.setup_step(AcquireLandingLock())
+        self.expect_outcome(result=SUCCESS, state_string='Acquired landing lock')
+        rc = self.run_step()
+        self.assertIs(AcquireLandingLock.holder, self.build)
+        self.assertEqual(AcquireLandingLock.waiting, [])
+        return rc
+
+    def test_holder_finished(self):
+        AcquireLandingLock.holder = self.OtherBuild(31229, 81947, finished=True)
+        self.setup_step(AcquireLandingLock())
+        self.expect_outcome(result=SUCCESS, state_string='Acquired landing lock')
+        rc = self.run_step()
+        self.assertIs(AcquireLandingLock.holder, self.build)
+        return rc
+
+    @defer.inlineCallbacks
+    def test_waits_for_holder(self):
+        other = self.OtherBuild(31229, 81947)
+        AcquireLandingLock.holder = other
+        self.setup_step(AcquireLandingLock())
+        self.expect_outcome(result=SUCCESS, state_string='Acquired landing lock')
+        self.expect_log_file('stdio', 'Waiting for Unsafe-Merge-Queue build 31229 (PR #81947) to land.\nAcquired the landing lock after 0 seconds.\n')
+
+        def other_build_lands(*args, **kwargs):
+            AcquireLandingLock.release(other)
+            return defer.succeed(None)
+
+        with patch('twisted.internet.task.deferLater', other_build_lands):
+            yield self.run_step()
+        self.assertIs(AcquireLandingLock.holder, self.build)
+        self.assertEqual(AcquireLandingLock.waiting, [])
+
+    @defer.inlineCallbacks
+    def test_waits_for_earlier_waiter(self):
+        earlier = self.OtherBuild(31229, 81947)
+        later = self.OtherBuild(31231, 81949)
+        AcquireLandingLock.waiting = [earlier]
+        self.setup_step(AcquireLandingLock())
+        self.expect_outcome(result=SUCCESS, state_string='Acquired landing lock')
+        self.expect_log_file('stdio', 'Waiting for Unsafe-Merge-Queue build 31229 (PR #81947) to land.\nAcquired the landing lock after 0 seconds.\n')
+
+        def earlier_build_finishes(*args, **kwargs):
+            AcquireLandingLock.waiting.append(later)
+            earlier.finished = True
+            return defer.succeed(None)
+
+        with patch('twisted.internet.task.deferLater', earlier_build_finishes):
+            yield self.run_step()
+        self.assertIs(AcquireLandingLock.holder, self.build)
+        self.assertEqual(AcquireLandingLock.waiting, [earlier, later])
+        self.assertIs(AcquireLandingLock.blocker(later), self.build)
+
+    @defer.inlineCallbacks
+    def test_interrupted_while_waiting(self):
+        other = self.OtherBuild(31229, 81947)
+        AcquireLandingLock.holder = other
+        self.setup_step(AcquireLandingLock())
+        self.expect_outcome(result=CANCELLED, state_string='Stopped waiting for landing lock')
+        with patch('twisted.internet.task.deferLater', lambda *_, **__: defer.Deferred()):
+            d = self.run_step()
+            yield self.get_nth_step(0).interrupt('stopped')
+            yield d
+        self.assertIs(AcquireLandingLock.holder, other)
+        self.assertEqual(AcquireLandingLock.waiting, [])
+
+    def test_release_by_other_build(self):
+        other = self.OtherBuild(31229, 81947)
+        AcquireLandingLock.holder = other
+        AcquireLandingLock.release(self.OtherBuild(31231, 81949))
+        self.assertIs(AcquireLandingLock.holder, other)
+        AcquireLandingLock.release(other)
+        self.assertIsNone(AcquireLandingLock.holder)
+
+
+class TestPushCommitToWebKitRepo(BuildStepMixinAdditions, unittest.TestCase):
+    def setUp(self):
+        self.longMessage = True
+        GitHub.credentials = lambda user=None: ('webkit-commit-queue', 'password')
+        self.patch(AcquireLandingLock, 'holder', None)
+        return self.setup_test_build_step()
+
+    def tearDown(self):
+        return self.tear_down_test_build_step()
+
+    @defer.inlineCallbacks
     def test_success(self):
         self.setup_step(PushCommitToWebKitRepo())
         self.setProperty('remote', 'origin')
+        AcquireLandingLock.holder = self.build
         self.expectRemoteCommands(
             ExpectShell(workdir='wkdir',
                         timeout=300,
@@ -8451,12 +12248,51 @@ class TestPushCommitToWebKitRepo(BuildStepMixinAdditions, unittest.TestCase):
                         command=['git', 'push', 'origin', 'HEAD:main'])
             .log('stdio', stdout=' 4c3bac1de151...b94dc426b331 \n')
             .exit(0),
+            ExpectShell(workdir='wkdir',
+                        timeout=300,
+                        log_environ=False,
+                        env=dict(GIT_USER='webkit-commit-queue', GIT_PASSWORD='password'),
+                        command=['git', 'rev-parse', 'HEAD'])
+            .stdout('b94dc426b3318b6b5c0b2f2f0f6c3d9c7e8a1b2c\n')
+            .exit(0),
         )
         self.expect_outcome(result=SUCCESS, state_string='')
+        self.expect_property('landed_hash', 'b94dc426b3318b6b5c0b2f2f0f6c3d9c7e8a1b2c')
         with current_hostname(EWS_BUILD_HOSTNAMES[0]):
-            rc = self.run_step()
-        self.expect_property('landed_hash', 'b94dc426b331')
-        return rc
+            yield self.run_step()
+        self.assertIsNone(AcquireLandingLock.holder)
+
+    @defer.inlineCallbacks
+    def test_success_already_pushed(self):
+        self.setup_step(PushCommitToWebKitRepo())
+        self.setProperty('github.number', '1234')
+        self.setProperty('remote', 'origin')
+        self.setProperty('retry_count', 1)
+        AcquireLandingLock.holder = self.build
+        next_steps = []
+        self.patch(self.build, 'addStepsAfterCurrentStep', lambda steps: next_steps.extend(steps))
+        self.expectRemoteCommands(
+            ExpectShell(workdir='wkdir',
+                        timeout=300,
+                        log_environ=False,
+                        env=dict(GIT_USER='webkit-commit-queue', GIT_PASSWORD='password'),
+                        command=['git', 'push', 'origin', 'HEAD:main'])
+            .log('stdio', stderr='Everything up-to-date\n')
+            .exit(0),
+            ExpectShell(workdir='wkdir',
+                        timeout=300,
+                        log_environ=False,
+                        env=dict(GIT_USER='webkit-commit-queue', GIT_PASSWORD='password'),
+                        command=['git', 'rev-parse', 'HEAD'])
+            .stdout('b94dc426b3318b6b5c0b2f2f0f6c3d9c7e8a1b2c\n')
+            .exit(0),
+        )
+        self.expect_outcome(result=SUCCESS, state_string='')
+        self.expect_property('landed_hash', 'b94dc426b3318b6b5c0b2f2f0f6c3d9c7e8a1b2c')
+        with current_hostname(EWS_BUILD_HOSTNAMES[0]):
+            yield self.run_step()
+        self.assertIsNone(AcquireLandingLock.holder)
+        self.assertEqual([step.name for step in next_steps], ['determine-landed-identifier', 'leave-comment', 'remove-labels-from-pull-request', 'close-bugzilla-bug'])
 
     @expectedFailure
     def test_failure_retry(self):
@@ -8479,12 +12315,13 @@ class TestPushCommitToWebKitRepo(BuildStepMixinAdditions, unittest.TestCase):
         self.expect_property('landed_hash', None)
         return rc
 
-
+    @defer.inlineCallbacks
     def test_failure_pr(self):
         self.setup_step(PushCommitToWebKitRepo())
         self.setProperty('github.number', '1234')
         self.setProperty('remote', 'origin')
         self.setProperty('retry_count', PushCommitToWebKitRepo.MAX_RETRY)
+        AcquireLandingLock.holder = self.build
         self.expectRemoteCommands(
             ExpectShell(workdir='wkdir',
                         timeout=300,
@@ -8495,11 +12332,111 @@ class TestPushCommitToWebKitRepo(BuildStepMixinAdditions, unittest.TestCase):
             .exit(2),
         )
         self.expect_outcome(result=FAILURE, state_string='Failed to push commit to Webkit repository')
-        with current_hostname(EWS_BUILD_HOSTNAMES[0]):
-            rc = self.run_step()
         self.expect_property('build_finish_summary', 'Failed to commit to WebKit repository')
         self.expect_property('comment_text', 'merge-queue failed to commit PR to repository. To retry, remove any blocking labels and re-apply merge-queue label')
-        return rc
+        with current_hostname(EWS_BUILD_HOSTNAMES[0]):
+            yield self.run_step()
+        self.assertIsNone(AcquireLandingLock.holder)
+
+    @defer.inlineCallbacks
+    def test_failure_pr_retry(self):
+        self.setup_step(PushCommitToWebKitRepo())
+        self.setProperty('github.number', '1234')
+        self.setProperty('remote', 'origin')
+        AcquireLandingLock.holder = self.build
+        next_steps = []
+        self.patch(self.build, 'addStepsAfterCurrentStep', lambda steps: next_steps.extend(steps))
+        self.expectRemoteCommands(
+            ExpectShell(workdir='wkdir',
+                        timeout=300,
+                        log_environ=False,
+                        env=dict(GIT_USER='webkit-commit-queue', GIT_PASSWORD='password'),
+                        command=['git', 'push', 'origin', 'HEAD:main'])
+            .log('stdio', stdout='remote: Internal Server Error\n')
+            .exit(1),
+        )
+        self.expect_outcome(result=FAILURE, state_string='Failed to push commit to Webkit repository')
+        self.expect_property('retry_count', 1)
+        with current_hostname(EWS_BUILD_HOSTNAMES[0]):
+            yield self.run_step()
+        self.assertEqual([step.name for step in next_steps], ['wait', 'push-commit-to-webkit-repo'])
+        self.assertEqual(next_steps[0].duration, PushCommitToWebKitRepo.RETRY_DELAY)
+        self.assertIs(AcquireLandingLock.holder, self.build)
+
+    def test_failure_pr_retry_clears_build_summary(self):
+        self.setup_step(PushCommitToWebKitRepo())
+        self.setProperty('github.number', '1234')
+        self.setProperty('remote', 'origin')
+        self.setProperty('build_summary', 'Ignored pre-existing failure: test.html')
+        self.expectRemoteCommands(
+            ExpectShell(workdir='wkdir',
+                        timeout=300,
+                        log_environ=False,
+                        env=dict(GIT_USER='webkit-commit-queue', GIT_PASSWORD='password'),
+                        command=['git', 'push', 'origin', 'HEAD:main'])
+            .log('stdio', stdout='Unexpected failure')
+            .exit(2),
+        )
+        self.expect_outcome(result=FAILURE, state_string='Failed to push commit to Webkit repository')
+        self.expect_property('retry_count', 1)
+        self.expect_property('build_summary', '')
+        with current_hostname(EWS_BUILD_HOSTNAMES[0]):
+            return self.run_step()
+
+
+class TestBlockPullRequest(BuildStepMixinAdditions, unittest.TestCase):
+    ORIGINAL_SHA = '7e3d2544765cd24e1e00607501a81e89fe5ed152'
+    PUSHED_SHA = '5115b9c4eb5a501dac86f86ec13fc45b8b71515b'
+    UPDATED_SHA = 'f9d8a141822ec3edd8980175a8acd10093f5afea'
+
+    def setUp(self):
+        self.longMessage = True
+        self.label_changes = []
+        self.patch(BlockPullRequest, 'remove_labels', lambda step, pr_number, labels=None, repository_url=None: self.label_changes.append(('remove', pr_number, labels)) or True)
+        self.patch(BlockPullRequest, 'add_label', lambda step, pr_number, label, repository_url=None: self.label_changes.append(('add', pr_number, label)) or True)
+        return self.setup_test_build_step()
+
+    def tearDown(self):
+        return self.tear_down_test_build_step()
+
+    def configure_step(self, pr_head_sha, pushed_head_sha=None):
+        self.patch(BlockPullRequest, 'get_pr_json', lambda step, pr_number, repository_url=None, retry=0: {'number': int(pr_number), 'head': {'sha': pr_head_sha}})
+        self.setup_step(BlockPullRequest())
+        self.setProperty('github.number', '1234')
+        self.setProperty('github.head.sha', self.ORIGINAL_SHA)
+        if pushed_head_sha:
+            self.setProperty('pushed_head_sha', pushed_head_sha)
+
+    def expect_blocked(self):
+        self.assertEqual(self.label_changes, [
+            ('remove', '1234', [GitHub.MERGE_QUEUE_LABEL, GitHub.UNSAFE_MERGE_QUEUE_LABEL, GitHub.REQUEST_MERGE_QUEUE_LABEL]),
+            ('add', '1234', GitHub.BLOCKED_LABEL),
+        ])
+
+    @defer.inlineCallbacks
+    def test_success(self):
+        self.configure_step(self.ORIGINAL_SHA)
+        self.expect_outcome(result=SUCCESS, state_string="Added 'merging-blocked' label to pull request")
+        with current_hostname(EWS_BUILD_HOSTNAMES[0]):
+            yield self.run_step()
+        self.expect_blocked()
+
+    @defer.inlineCallbacks
+    def test_success_after_pushing_to_pull_request_branch(self):
+        self.configure_step(self.PUSHED_SHA, pushed_head_sha=self.PUSHED_SHA)
+        self.expect_outcome(result=SUCCESS, state_string="Added 'merging-blocked' label to pull request")
+        with current_hostname(EWS_BUILD_HOSTNAMES[0]):
+            yield self.run_step()
+        self.expect_blocked()
+
+    @defer.inlineCallbacks
+    def test_skipped_pull_request_updated(self):
+        self.configure_step(self.UPDATED_SHA, pushed_head_sha=self.PUSHED_SHA)
+        self.expect_outcome(result=SKIPPED, state_string='finished (skipped)')
+        self.expect_log_file('stdio', f'Skipping this step as hash {self.UPDATED_SHA} is outdated.\n')
+        with current_hostname(EWS_BUILD_HOSTNAMES[0]):
+            yield self.run_step()
+        self.assertEqual(self.label_changes, [])
 
 
 class TestDetermineLabelOwner(BuildStepMixinAdditions, unittest.TestCase):
@@ -8659,7 +12596,7 @@ class TestDetermineLandedIdentifier(BuildStepMixinAdditions, unittest.TestCase):
     def test_success_pr(self):
         with self.mock_commits_webkit_org(), self.mock_sleep():
             self.setup_step(DetermineLandedIdentifier())
-            self.setProperty('landed_hash', '14dbf1155cf5')
+            self.setProperty('landed_hash', '14dbf1155cf5d6a7b8c9d0e1f2a3b4c5d6e7f809')
             self.setProperty('github.number', '1234')
             self.expectRemoteCommands(
                 ExpectShell(workdir='wkdir',
@@ -8670,11 +12607,10 @@ class TestDetermineLandedIdentifier(BuildStepMixinAdditions, unittest.TestCase):
                 .exit(0),
             )
             self.expect_outcome(result=SUCCESS, state_string='Identifier: 220797@main')
+            self.expect_property('comment_text', 'Committed 220797@main (14dbf1155cf5): <https://commits.webkit.org/220797@main>\n\nReviewed commits have been landed. Closing PR #1234 and removing active labels.')
+            self.expect_property('build_summary', 'Committed 220797@main')
             with current_hostname(EWS_BUILD_HOSTNAMES[0]):
                 yield self.run_step()
-
-        self.expect_property('comment_text', 'Committed 220797@main (14dbf1155cf5): <https://commits.webkit.org/220797@main>\n\nReviewed commits have been landed. Closing PR #1234 and removing active labels.')
-        self.expect_property('build_summary', 'Committed 220797@main')
 
     @defer.inlineCallbacks
     def test_success_gardening_pr(self):
@@ -8723,7 +12659,7 @@ class TestDetermineLandedIdentifier(BuildStepMixinAdditions, unittest.TestCase):
     def test_pr_no_identifier(self):
         with self.mock_commits_webkit_org(), self.mock_sleep():
             self.setup_step(DetermineLandedIdentifier())
-            self.setProperty('landed_hash', '5dc27962b4c5')
+            self.setProperty('landed_hash', '5dc27962b4c5a1b2c3d4e5f60718293a4b5c6d7e')
             self.setProperty('github.number', '1234')
             self.expectRemoteCommands(
                 ExpectShell(workdir='wkdir',
@@ -8734,11 +12670,75 @@ class TestDetermineLandedIdentifier(BuildStepMixinAdditions, unittest.TestCase):
                 .exit(1),
             )
             self.expect_outcome(result=FAILURE, state_string='Failed to determine identifier')
+            self.expect_property('comment_text', 'Committed ? (5dc27962b4c5): <https://commits.webkit.org/5dc27962b4c5a1b2c3d4e5f60718293a4b5c6d7e>\n\nReviewed commits have been landed. Closing PR #1234 and removing active labels.')
+            self.expect_property('build_summary', 'Committed 5dc27962b4c5')
             with current_hostname(EWS_BUILD_HOSTNAMES[0]):
                 yield self.run_step()
 
-        self.expect_property('comment_text', 'Committed ? (5dc27962b4c5): <https://commits.webkit.org/5dc27962b4c5>\n\nReviewed commits have been landed. Closing PR #1234 and removing active labels.')
-        self.expect_property('build_summary', 'Committed 5dc27962b4c5')
+
+class TestConfigureBuild(BuildStepMixinAdditions, unittest.TestCase):
+    HASH = '7496f8ec5a3ba2ee4b6f5e9e2e0f8b9c0d1e2f3a'
+
+    def setUp(self):
+        self.longMessage = True
+        return self.setup_test_build_step()
+
+    def tearDown(self):
+        return self.tear_down_test_build_step()
+
+    def configureStep(self):
+        self.setup_step(ConfigureBuild(
+            platform='mac-sequoia', configuration='release', architectures=['arm64'],
+            buildOnly=False, triggers=None, remotes=None, additionalArguments=None,
+        ))
+
+    def test_pull_request(self):
+        self.configureStep()
+        self.setProperty('github.number', 1234)
+        self.setProperty('github.head.sha', self.HASH)
+        self.setProperty('project', 'WebKit/WebKit')
+        self.expect_outcome(result=SUCCESS, state_string='Configured build')
+        rc = self.run_step()
+        self.expect_property('change_id', '7496f8ec')
+        self.expect_property('remote', 'origin')
+        self.expect_property('sensitive', False)
+        return rc
+
+    def test_pull_request_against_secret_remote(self):
+        self.configureStep()
+        self.setProperty('github.number', 1234)
+        self.setProperty('github.head.sha', self.HASH)
+        self.setProperty('project', 'WebKit/WebKit-security')
+        self.expect_outcome(result=SUCCESS, state_string='Configured build')
+        rc = self.run_step()
+        self.expect_property('change_id', '7496f8ec')
+        self.expect_property('remote', 'security')
+        self.expect_property('sensitive', True)
+        return rc
+
+    def test_no_pull_request(self):
+        self.configureStep()
+        self.expect_outcome(result=SUCCESS, state_string='Configured build')
+        rc = self.run_step()
+        self.expect_property('change_id', None)
+        return rc
+
+    def test_pull_request_without_hash(self):
+        self.configureStep()
+        self.setProperty('github.number', 1234)
+        self.setProperty('project', 'WebKit/WebKit')
+        self.assertEqual(ConfigureBuild.haltOnFailure, True)
+        self.expect_outcome(result=FAILURE, state_string='Failed to determine change_id (failure)')
+        return self.run_step()
+
+    def test_pull_request_without_pr_details(self):
+        self.configureStep()
+        self.patch(ConfigureBuild, 'add_pr_details', lambda self: defer.succeed(None))
+        self.setProperty('github.number', 1234)
+        self.setProperty('github.head.sha', self.HASH)
+        self.setProperty('project', 'WebKit/WebKit')
+        self.expect_outcome(result=FAILURE, state_string='Failed to determine change_id (failure)')
+        return self.run_step()
 
 
 class TestCheckOutSource(BuildStepMixinAdditions, unittest.TestCase):
@@ -9493,6 +13493,26 @@ class TestMapBranchAlias(BuildStepMixinAdditions, unittest.TestCase):
         self.setProperty('github.number', '1234')
         self.expect_outcome(result=SKIPPED, state_string='finished (skipped)')
         return self.run_step()
+
+    def test_feature_branch(self):
+        self.setup_step(MapBranchAlias())
+        self.setProperty('remote', 'origin')
+        self.setProperty('github.base.ref', 'swift-adoption-experiments')
+        self.setProperty('github.number', '1234')
+        self.expect_outcome(result=SKIPPED, state_string='finished (skipped)')
+        rc = self.run_step()
+        self.expect_property('github.base.ref', 'swift-adoption-experiments')
+        return rc
+
+    def test_feature_branch_prefix(self):
+        self.setup_step(MapBranchAlias())
+        self.setProperty('remote', 'origin')
+        self.setProperty('github.base.ref', 'feature/new-thing')
+        self.setProperty('github.number', '1234')
+        self.expect_outcome(result=SKIPPED, state_string='finished (skipped)')
+        rc = self.run_step()
+        self.expect_property('github.base.ref', 'feature/new-thing')
+        return rc
 
     def test_prod_branch(self):
         self.setup_step(MapBranchAlias())
@@ -10393,6 +14413,13 @@ class TestCanonicalize(BuildStepMixinAdditions, unittest.TestCase):
                 timeout=300,
                 log_environ=False,
                 env=self.ENV,
+                command=['git', 'checkout', '--progress', 'eng/pull-request-branch'],
+            ).exit(0),
+            ExpectShell(
+                workdir='wkdir',
+                timeout=300,
+                log_environ=False,
+                env=self.ENV,
                 command=['git', 'pull', 'origin', 'main', '--rebase'],
             ).exit(0),
             ExpectShell(
@@ -10400,7 +14427,76 @@ class TestCanonicalize(BuildStepMixinAdditions, unittest.TestCase):
                 timeout=300,
                 log_environ=False,
                 env=self.ENV,
+                command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', 'test "$(git rev-list --count FETCH_HEAD..HEAD)" -eq 1'],
+            ).exit(0),
+            ExpectShell(
+                workdir='wkdir',
+                timeout=300,
+                log_environ=False,
+                env=self.ENV,
                 command=['git', 'branch', '-f', 'main', 'eng/pull-request-branch'],
+            ).exit(0),
+            ExpectShell(
+                workdir='wkdir',
+                timeout=300,
+                log_environ=False,
+                env=self.ENV,
+                command=['git', 'checkout', '--progress', 'main'],
+            ).exit(0),
+            ExpectShell(
+                workdir='wkdir',
+                timeout=300,
+                log_environ=False,
+                env=self.ENV,
+                command=['python3', 'Tools/Scripts/git-webkit', 'canonicalize', '-n', '1'],
+            ).exit(0),
+            ExpectShell(workdir='wkdir',
+                        log_environ=False,
+                        env=self.ENV,
+                        timeout=300,
+                        command=[
+                            'git', 'filter-branch', '-f',
+                            '--env-filter', "GIT_AUTHOR_DATE='{date}';GIT_COMMITTER_DATE='{date}';GIT_COMMITTER_NAME='WebKit Committer';GIT_COMMITTER_EMAIL='committer@webkit.org'".format(date=date),
+                            'HEAD...HEAD~1',
+                        ],
+                        ).exit(0),
+        )
+        self.expect_outcome(result=SUCCESS, state_string='Canonicalized commit')
+        return self.run_step()
+
+    def test_success_no_head_ref(self):
+        self.setup_step(Canonicalize())
+        self.setProperty('github.number', '1234')
+        self.setProperty('github.base.ref', 'main')
+        self.setProperty('owners', ['webkit-commit-queue'])
+        self.setProperty('remote', 'origin')
+
+        gmtoffset = int(time.localtime().tm_gmtoff * 100 / (60 * 60))
+        fixed_time = int(time.time())
+        date = f'{int(time.time())} {gmtoffset}'
+        time.time = lambda: fixed_time
+
+        self.expectRemoteCommands(
+            ExpectShell(
+                workdir='wkdir',
+                timeout=300,
+                log_environ=False,
+                env=self.ENV,
+                command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', 'rm .git/identifiers.json || true'],
+            ).exit(0),
+            ExpectShell(
+                workdir='wkdir',
+                timeout=300,
+                log_environ=False,
+                env=self.ENV,
+                command=['git', 'pull', 'origin', 'main', '--rebase'],
+            ).exit(0),
+            ExpectShell(
+                workdir='wkdir',
+                timeout=300,
+                log_environ=False,
+                env=self.ENV,
+                command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', 'test "$(git rev-list --count FETCH_HEAD..HEAD)" -eq 1'],
             ).exit(0),
             ExpectShell(
                 workdir='wkdir',
@@ -10457,7 +14553,21 @@ class TestCanonicalize(BuildStepMixinAdditions, unittest.TestCase):
                 timeout=300,
                 log_environ=False,
                 env=self.ENV,
+                command=['git', 'checkout', '--progress', 'eng/pull-request-branch'],
+            ).exit(0),
+            ExpectShell(
+                workdir='wkdir',
+                timeout=300,
+                log_environ=False,
+                env=self.ENV,
                 command=['git', 'pull', 'origin', 'main', '--rebase'],
+            ).exit(0),
+            ExpectShell(
+                workdir='wkdir',
+                timeout=300,
+                log_environ=False,
+                env=self.ENV,
+                command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', 'test "$(git rev-list --count FETCH_HEAD..HEAD)" -eq 4'],
             ).exit(0),
             ExpectShell(
                 workdir='wkdir',
@@ -10520,7 +14630,21 @@ class TestCanonicalize(BuildStepMixinAdditions, unittest.TestCase):
                 timeout=300,
                 log_environ=False,
                 env=self.ENV,
+                command=['git', 'checkout', '--progress', 'eng/pull-request-branch'],
+            ).exit(0),
+            ExpectShell(
+                workdir='wkdir',
+                timeout=300,
+                log_environ=False,
+                env=self.ENV,
                 command=['git', 'pull', 'security', 'safari-000-branch', '--rebase'],
+            ).exit(0),
+            ExpectShell(
+                workdir='wkdir',
+                timeout=300,
+                log_environ=False,
+                env=self.ENV,
+                command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', 'test "$(git rev-list --count FETCH_HEAD..HEAD)" -eq 1'],
             ).exit(0),
             ExpectShell(
                 workdir='wkdir',
@@ -10620,7 +14744,21 @@ class TestCanonicalize(BuildStepMixinAdditions, unittest.TestCase):
                 timeout=300,
                 log_environ=False,
                 env=self.ENV,
+                command=['git', 'checkout', '--progress', 'eng/pull-request-branch'],
+            ).exit(0),
+            ExpectShell(
+                workdir='wkdir',
+                timeout=300,
+                log_environ=False,
+                env=self.ENV,
                 command=['git', 'pull', 'origin', 'main', '--rebase'],
+            ).exit(0),
+            ExpectShell(
+                workdir='wkdir',
+                timeout=300,
+                log_environ=False,
+                env=self.ENV,
+                command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', 'test "$(git rev-list --count FETCH_HEAD..HEAD)" -eq 1'],
             ).exit(0),
             ExpectShell(
                 workdir='wkdir',
@@ -10645,6 +14783,86 @@ class TestCanonicalize(BuildStepMixinAdditions, unittest.TestCase):
             ).exit(1),
         )
         self.expect_outcome(result=FAILURE, state_string='Failed to canonicalize commit')
+        return self.run_step()
+
+    def test_failure_rebase_conflict(self):
+        self.setup_step(Canonicalize())
+        self.setProperty('github.number', '1234')
+        self.setProperty('github.base.ref', 'main')
+        self.setProperty('github.head.ref', 'eng/pull-request-branch')
+        self.setProperty('owners', ['webkit-commit-queue'])
+        self.setProperty('remote', 'origin')
+        self.setProperty('build_summary', 'Ignored pre-existing failure: test.html')
+
+        self.expectRemoteCommands(
+            ExpectShell(
+                workdir='wkdir',
+                timeout=300,
+                log_environ=False,
+                env=self.ENV,
+                command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', 'rm .git/identifiers.json || true'],
+            ).exit(0),
+            ExpectShell(
+                workdir='wkdir',
+                timeout=300,
+                log_environ=False,
+                env=self.ENV,
+                command=['git', 'checkout', '--progress', 'eng/pull-request-branch'],
+            ).exit(0),
+            ExpectShell(
+                workdir='wkdir',
+                timeout=300,
+                log_environ=False,
+                env=self.ENV,
+                command=['git', 'pull', 'origin', 'main', '--rebase'],
+            ).exit(1)
+            .log('stdio', stdout='CONFLICT (content): Merge conflict in Source/WebCore/platform/ScrollingEffectsController.h\n'),
+        )
+        self.expect_outcome(result=FAILURE, state_string='Failed to canonicalize commit')
+        self.expect_property('build_summary', '')
+        return self.run_step()
+
+    def test_failure_changes_already_landed(self):
+        self.setup_step(Canonicalize())
+        self.setProperty('github.number', '1234')
+        self.setProperty('github.base.ref', 'main')
+        self.setProperty('github.head.ref', 'eng/pull-request-branch')
+        self.setProperty('owners', ['webkit-commit-queue'])
+        self.setProperty('remote', 'origin')
+
+        self.expectRemoteCommands(
+            ExpectShell(
+                workdir='wkdir',
+                timeout=300,
+                log_environ=False,
+                env=self.ENV,
+                command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', 'rm .git/identifiers.json || true'],
+            ).exit(0),
+            ExpectShell(
+                workdir='wkdir',
+                timeout=300,
+                log_environ=False,
+                env=self.ENV,
+                command=['git', 'checkout', '--progress', 'eng/pull-request-branch'],
+            ).exit(0),
+            ExpectShell(
+                workdir='wkdir',
+                timeout=300,
+                log_environ=False,
+                env=self.ENV,
+                command=['git', 'pull', 'origin', 'main', '--rebase'],
+            ).exit(0),
+            ExpectShell(
+                workdir='wkdir',
+                timeout=300,
+                log_environ=False,
+                env=self.ENV,
+                command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', 'test "$(git rev-list --count FETCH_HEAD..HEAD)" -eq 1'],
+            ).exit(1),
+        )
+        self.expect_outcome(result=FAILURE, state_string='Changes already landed on main')
+        self.expect_property('build_finish_summary', 'Changes already landed on main')
+        self.expect_property('comment_text', 'Commits in PR #1234 were dropped when rebasing onto main because their changes have already landed, blocking PR #1234. Update the pull request to contain only unlanded changes, or close it.')
         return self.run_step()
 
 
@@ -10673,10 +14891,46 @@ class TestPushPullRequestBranch(BuildStepMixinAdditions, unittest.TestCase):
                         timeout=300,
                         env=dict(GIT_USER='webkit-commit-queue', GIT_PASSWORD='password'),
                         command=['git', 'push', '-f', 'Contributor', 'HEAD:eng/pull-request-branch'])
-            .exit(0)
-            .log('stdio', stdout='To https://github.com/Contributor/WebKit.git\n37b7da95723b...9e2cb83b07b6 eng/pull-request-branch -> eng/pull-request-branch (forced update)\n'),
+            .log('stdio', stdout='To https://github.com/Contributor/WebKit.git\n + 37b7da95723b...9e2cb83b07b6 HEAD -> eng/pull-request-branch (forced update)\n')
+            .exit(0),
+            ExpectShell(workdir='wkdir',
+                        log_environ=False,
+                        timeout=300,
+                        env=dict(GIT_USER='webkit-commit-queue', GIT_PASSWORD='password'),
+                        command=['git', 'rev-parse', 'HEAD'])
+            .stdout('9e2cb83b07b6a1f5d1e1d8c8e2f9b1c1a0d4e5f6\n')
+            .exit(0),
         )
         self.expect_outcome(result=SUCCESS, state_string='Pushed to pull request branch')
+        self.expect_property('pushed_head_sha', '9e2cb83b07b6a1f5d1e1d8c8e2f9b1c1a0d4e5f6')
+        with current_hostname(EWS_BUILD_HOSTNAMES[0]):
+            return self.run_step()
+
+    def test_success_already_pushed(self):
+        GitHub.credentials = lambda user=None: ('webkit-commit-queue', 'password')
+        self.setup_step(PushPullRequestBranch())
+        self.setProperty('github.number', '1234')
+        self.setProperty('github.head.repo.full_name', 'Contributor/WebKit')
+        self.setProperty('github.head.ref', 'eng/pull-request-branch')
+        self.setProperty('push_pull_request_branch_retry_count', 1)
+        self.expectRemoteCommands(
+            ExpectShell(workdir='wkdir',
+                        log_environ=False,
+                        timeout=300,
+                        env=dict(GIT_USER='webkit-commit-queue', GIT_PASSWORD='password'),
+                        command=['git', 'push', '-f', 'Contributor', 'HEAD:eng/pull-request-branch'])
+            .log('stdio', stderr='Everything up-to-date\n')
+            .exit(0),
+            ExpectShell(workdir='wkdir',
+                        log_environ=False,
+                        timeout=300,
+                        env=dict(GIT_USER='webkit-commit-queue', GIT_PASSWORD='password'),
+                        command=['git', 'rev-parse', 'HEAD'])
+            .stdout('9e2cb83b07b6a1f5d1e1d8c8e2f9b1c1a0d4e5f6\n')
+            .exit(0),
+        )
+        self.expect_outcome(result=SUCCESS, state_string='Pushed to pull request branch')
+        self.expect_property('pushed_head_sha', '9e2cb83b07b6a1f5d1e1d8c8e2f9b1c1a0d4e5f6')
         with current_hostname(EWS_BUILD_HOSTNAMES[0]):
             return self.run_step()
 
@@ -10693,10 +14947,18 @@ class TestPushPullRequestBranch(BuildStepMixinAdditions, unittest.TestCase):
                         timeout=300,
                         env=dict(GIT_USER='webkit-commit-queue', GIT_PASSWORD='password'),
                         command=['git', 'push', '-f', 'Contributor-apple', 'HEAD:eng/pull-request-branch'])
-            .exit(0)
-            .log('stdio', stdout='To https://github.com/Contributor/WebKit.git\n37b7da95723b...9e2cb83b07b6 eng/pull-request-branch -> eng/pull-request-branch (forced update)\n'),
+            .log('stdio', stdout='To https://github.com/Contributor/WebKit.git\n + 37b7da95723b...9e2cb83b07b6 HEAD -> eng/pull-request-branch (forced update)\n')
+            .exit(0),
+            ExpectShell(workdir='wkdir',
+                        log_environ=False,
+                        timeout=300,
+                        env=dict(GIT_USER='webkit-commit-queue', GIT_PASSWORD='password'),
+                        command=['git', 'rev-parse', 'HEAD'])
+            .stdout('9e2cb83b07b6a1f5d1e1d8c8e2f9b1c1a0d4e5f6\n')
+            .exit(0),
         )
         self.expect_outcome(result=SUCCESS, state_string='Pushed to pull request branch')
+        self.expect_property('pushed_head_sha', '9e2cb83b07b6a1f5d1e1d8c8e2f9b1c1a0d4e5f6')
         with current_hostname(EWS_BUILD_HOSTNAMES[0]):
             return self.run_step()
 
@@ -10713,33 +14975,62 @@ class TestPushPullRequestBranch(BuildStepMixinAdditions, unittest.TestCase):
                         timeout=300,
                         env=dict(GIT_USER='webkit-commit-queue', GIT_PASSWORD='password'),
                         command=['git', 'push', '-f', 'WebKit-integration', 'HEAD:integration/ci/1234'])
-            .exit(0)
-            .log('stdio', stdout='To https://github.com/Contributor/WebKit.git\n37b7da95723b...9e2cb83b07b6 eng/pull-request-branch -> eng/pull-request-branch (forced update)\n'),
+            .log('stdio', stdout='To https://github.com/WebKit/WebKit-integration.git\n + 37b7da95723b...9e2cb83b07b6 HEAD -> integration/ci/1234 (forced update)\n')
+            .exit(0),
+            ExpectShell(workdir='wkdir',
+                        log_environ=False,
+                        timeout=300,
+                        env=dict(GIT_USER='webkit-commit-queue', GIT_PASSWORD='password'),
+                        command=['git', 'rev-parse', 'HEAD'])
+            .stdout('9e2cb83b07b6a1f5d1e1d8c8e2f9b1c1a0d4e5f6\n')
+            .exit(0),
         )
         self.expect_outcome(result=SUCCESS, state_string='Pushed to pull request branch')
+        self.expect_property('pushed_head_sha', '9e2cb83b07b6a1f5d1e1d8c8e2f9b1c1a0d4e5f6')
         with current_hostname(EWS_BUILD_HOSTNAMES[0]):
             return self.run_step()
 
-    def test_failure(self):
+    def configure_failure(self, retry_count):
         GitHub.credentials = lambda user=None: ('webkit-commit-queue', 'password')
         self.setup_step(PushPullRequestBranch())
         self.setProperty('github.number', '1234')
         self.setProperty('github.head.repo.full_name', 'Contributor/WebKit')
         self.setProperty('github.head.ref', 'eng/pull-request-branch')
         self.setProperty('build_summary', 'Test summary.')
+        self.setProperty('push_pull_request_branch_retry_count', retry_count)
+        self.next_steps = []
+        self.patch(self.build, 'addStepsAfterCurrentStep', lambda steps: self.next_steps.extend(steps))
         self.expectRemoteCommands(
             ExpectShell(workdir='wkdir',
                         log_environ=False,
                         timeout=300,
                         env=dict(GIT_USER='webkit-commit-queue', GIT_PASSWORD='password'),
                         command=['git', 'push', '-f', 'Contributor', 'HEAD:eng/pull-request-branch'])
-            .exit(1)
-            .log('stdio', stdout="fatal: could not read Username for 'https://github.com': Device not configured\n"),
+            .log('stdio', stdout='remote: fatal error in commit_refs\n')
+            .exit(1),
         )
         self.expect_outcome(result=FAILURE, state_string='Failed to push to pull request branch')
-        with current_hostname(EWS_BUILD_HOSTNAMES[0]):
-            return self.run_step()
+        self.expect_no_property('pushed_head_sha')
         self.expect_property('build_summary', '')
+
+    @defer.inlineCallbacks
+    def test_failure_retry(self):
+        self.configure_failure(retry_count=0)
+        self.expect_property('push_pull_request_branch_retry_count', 1)
+        with current_hostname(EWS_BUILD_HOSTNAMES[0]):
+            yield self.run_step()
+        self.assertFalse(self.get_nth_step(0).haltOnFailure)
+        self.assertEqual([step.name for step in self.next_steps], ['wait', 'push-pull-request-branch'])
+        self.assertEqual(self.next_steps[0].duration, PushPullRequestBranch.RETRY_DELAY)
+
+    @defer.inlineCallbacks
+    def test_failure(self):
+        self.configure_failure(retry_count=PushPullRequestBranch.MAX_RETRY)
+        self.expect_property('push_pull_request_branch_retry_count', PushPullRequestBranch.MAX_RETRY)
+        with current_hostname(EWS_BUILD_HOSTNAMES[0]):
+            yield self.run_step()
+        self.assertTrue(self.get_nth_step(0).haltOnFailure)
+        self.assertEqual(self.next_steps, [])
 
 
 class TestUpdatePullRequest(BuildStepMixinAdditions, unittest.TestCase):
@@ -11170,6 +15461,11 @@ class TestBuildSwift(BuildStepMixinAdditions, unittest.TestCase):
             ExpectShell(workdir=SWIFT_DIR,
                         log_environ=False,
                         timeout=1200,
+                        command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', f'rm -rf webkit/{SWIFT_DIR}/swift-nightly-install webkit/{SWIFT_DIR}/swift-nightly-symroot'])
+            .exit(0),
+            ExpectShell(workdir=SWIFT_DIR,
+                        log_environ=False,
+                        timeout=1200,
                         command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', 'rm -rf "$(getconf DARWIN_USER_CACHE_DIR)org.llvm.clang"'])
             .exit(0),
             ExpectShell(workdir=SWIFT_DIR,
@@ -11208,6 +15504,11 @@ class TestBuildSwift(BuildStepMixinAdditions, unittest.TestCase):
             ExpectShell(workdir=SWIFT_DIR,
                         log_environ=False,
                         timeout=1200,
+                        command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', f'rm -rf webkit/{SWIFT_DIR}/swift-nightly-install webkit/{SWIFT_DIR}/swift-nightly-symroot'])
+            .exit(0),
+            ExpectShell(workdir=SWIFT_DIR,
+                        log_environ=False,
+                        timeout=1200,
                         command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', 'rm -rf "$(getconf DARWIN_USER_CACHE_DIR)org.llvm.clang"'])
             .exit(0),
             ExpectShell(workdir=SWIFT_DIR,
@@ -11233,6 +15534,44 @@ class TestBuildSwift(BuildStepMixinAdditions, unittest.TestCase):
                         log_environ=False,
                         timeout=1200,
                         command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', 'rm -rf ../build'])
+            .exit(0),
+            ExpectShell(workdir=SWIFT_DIR,
+                        log_environ=False,
+                        timeout=1200,
+                        command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', f'rm -rf webkit/{SWIFT_DIR}/swift-nightly-install webkit/{SWIFT_DIR}/swift-nightly-symroot'])
+            .exit(0),
+            ExpectShell(workdir=SWIFT_DIR,
+                        log_environ=False,
+                        timeout=1200,
+                        command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', 'rm -rf "$(getconf DARWIN_USER_CACHE_DIR)org.llvm.clang"'])
+            .exit(0),
+            ExpectShell(workdir=SWIFT_DIR,
+                        log_environ=False,
+                        timeout=1200,
+                        command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', 'rm -rf /Users/buildbot/Library/Developer/Xcode/DerivedData'])
+            .exit(0),
+            ExpectShell(workdir=SWIFT_DIR,
+                        log_environ=False,
+                        timeout=1200,
+                        command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', self.expectedShellCommand()])
+            .exit(1),
+        )
+        self.expect_outcome(result=WARNINGS, state_string='Failed to update swift, using previous checkout')
+        return self.run_step()
+
+    def test_failure_with_previous_toolchain_without_tag(self):
+        self.configureStep()
+        self.setProperty('has_swift_toolchain', True)
+        self.expectRemoteCommands(
+            ExpectShell(workdir=SWIFT_DIR,
+                        log_environ=False,
+                        timeout=1200,
+                        command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', 'rm -rf ../build'])
+            .exit(0),
+            ExpectShell(workdir=SWIFT_DIR,
+                        log_environ=False,
+                        timeout=1200,
+                        command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', f'rm -rf webkit/{SWIFT_DIR}/swift-nightly-install webkit/{SWIFT_DIR}/swift-nightly-symroot'])
             .exit(0),
             ExpectShell(workdir=SWIFT_DIR,
                         log_environ=False,
@@ -11265,6 +15604,11 @@ class TestBuildSwift(BuildStepMixinAdditions, unittest.TestCase):
             ExpectShell(workdir=SWIFT_DIR,
                         log_environ=False,
                         timeout=1200,
+                        command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', f'rm -rf webkit/{SWIFT_DIR}/swift-nightly-install webkit/{SWIFT_DIR}/swift-nightly-symroot'])
+            .exit(0),
+            ExpectShell(workdir=SWIFT_DIR,
+                        log_environ=False,
+                        timeout=1200,
                         command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', 'rm -rf "$(getconf DARWIN_USER_CACHE_DIR)org.llvm.clang"'])
             .exit(0),
             ExpectShell(workdir=SWIFT_DIR,
@@ -11284,8 +15628,8 @@ class TestBuildSwift(BuildStepMixinAdditions, unittest.TestCase):
 
 class TestScanBuild(BuildStepMixinAdditions, unittest.TestCase):
     WORK_DIR = 'wkdir'
-    EXPECTED_BUILD_COMMAND = ['/bin/bash', '--posix', '-o', 'pipefail', '-c', f'Tools/Scripts/build-and-analyze --output-dir wkdir/build/{SCAN_BUILD_OUTPUT_DIR} --configuration release --only-smart-pointers --toolchains=org.webkit.swift --swift-conditions=SWIFT_WEBKIT_TOOLCHAIN --scan-build-path=../llvm-project/clang/tools/scan-build/bin/scan-build --sdkroot=macosx 2>&1 | python3 Tools/Scripts/filter-test-logs scan-build --output build-log.txt']
-    EXPECTED_IOS_BUILD_COMMAND = ['/bin/bash', '--posix', '-o', 'pipefail', '-c', f'Tools/Scripts/build-and-analyze --output-dir wkdir/build/{SCAN_BUILD_OUTPUT_DIR} --configuration release --only-smart-pointers --toolchains=org.webkit.swift --swift-conditions=SWIFT_WEBKIT_TOOLCHAIN --scan-build-path=../llvm-project/clang/tools/scan-build/bin/scan-build --sdkroot=iphonesimulator 2>&1 | python3 Tools/Scripts/filter-test-logs scan-build --output build-log.txt']
+    EXPECTED_BUILD_COMMAND = ['/bin/bash', '--posix', '-o', 'pipefail', '-c', f'Tools/Scripts/build-and-analyze --output-dir wkdir/build/{SCAN_BUILD_OUTPUT_DIR} --configuration release --only-smart-pointers --toolchains=org.webkit.swift --swift-conditions=SWIFT_WEBKIT_TOOLCHAIN --scan-build-path=../swift-project/llvm-project/clang/tools/scan-build/bin/scan-build --sdkroot=macosx 2>&1 | python3 Tools/Scripts/filter-test-logs scan-build --output build-log.txt']
+    EXPECTED_IOS_BUILD_COMMAND = ['/bin/bash', '--posix', '-o', 'pipefail', '-c', f'Tools/Scripts/build-and-analyze --output-dir wkdir/build/{SCAN_BUILD_OUTPUT_DIR} --configuration release --only-smart-pointers --toolchains=org.webkit.swift --swift-conditions=SWIFT_WEBKIT_TOOLCHAIN --scan-build-path=../swift-project/llvm-project/clang/tools/scan-build/bin/scan-build --sdkroot=iphonesimulator 2>&1 | python3 Tools/Scripts/filter-test-logs scan-build --output build-log.txt']
 
     def setUp(self):
         return self.setup_test_build_step()
@@ -11322,7 +15666,7 @@ class TestScanBuild(BuildStepMixinAdditions, unittest.TestCase):
         expected_steps = [
             GenerateS3URL('mac-tahoe-arm64-release-scan-build', extension='txt', content_type='text/plain'),
             UploadFileToS3('build-log.txt', links={'scan-build': 'Full build log'}, content_type='text/plain'),
-            ValidateChange(verifyBugClosed=False, addURLs=False),
+            ValidateChange(verifyPRClosed=False, addURLs=False),
             RevertAppliedChanges(exclude=['new*', 'scan-build-output*']),
             ScanBuildWithoutChange(analyze_safercpp_results=False)
         ]
@@ -11447,7 +15791,7 @@ class TestScanBuild(BuildStepMixinAdditions, unittest.TestCase):
 
 class TestScanBuildWithoutChange(BuildStepMixinAdditions, unittest.TestCase):
     WORK_DIR = 'wkdir'
-    EXPECTED_BUILD_COMMAND = ['/bin/bash', '--posix', '-o', 'pipefail', '-c', f'Tools/Scripts/build-and-analyze --output-dir wkdir/build/{SCAN_BUILD_OUTPUT_DIR}-baseline --configuration release --only-smart-pointers --toolchains=org.webkit.swift --swift-conditions=SWIFT_WEBKIT_TOOLCHAIN --scan-build-path=../llvm-project/clang/tools/scan-build/bin/scan-build --sdkroot=macosx 2>&1 | python3 Tools/Scripts/filter-test-logs scan-build --output build-log.txt']
+    EXPECTED_BUILD_COMMAND = ['/bin/bash', '--posix', '-o', 'pipefail', '-c', f'Tools/Scripts/build-and-analyze --output-dir wkdir/build/{SCAN_BUILD_OUTPUT_DIR}-baseline --configuration release --only-smart-pointers --toolchains=org.webkit.swift --swift-conditions=SWIFT_WEBKIT_TOOLCHAIN --scan-build-path=../swift-project/llvm-project/clang/tools/scan-build/bin/scan-build --sdkroot=macosx 2>&1 | python3 Tools/Scripts/filter-test-logs scan-build --output build-log.txt']
 
     def setUp(self):
         self.maxDiff = None
@@ -11622,6 +15966,143 @@ index 8a2d2375b8d2..f7ebc3b11b94 100644
         self.expect_property('user_removed_tests', ['WebCore/inspector/agents/worker/WorkerAuditAgent.h/NoUncountedMemberChecker'])
         return rc
 
+    def test_expectations_file_removed(self):
+        self.configureStep()
+        self.setProperty('builddir', 'wkdir')
+        self.setProperty('buildnumber', 1234)
+
+        commit_diff = '''
+diff --git a/Source/WebCore/SaferCPPExpectations/NoUncountedMemberCheckerExpectations b/Source/WebCore/SaferCPPExpectations/NoUncountedMemberCheckerExpectations
+deleted file mode 100644
+index 8a2d2375b8d2..000000000000
+--- a/Source/WebCore/SaferCPPExpectations/NoUncountedMemberCheckerExpectations
++++ /dev/null
+@@ -1,3 +0,0 @@
+-inspector/InspectorStyleSheet.cpp
+-loader/appcache/ApplicationCacheStorage.cpp
+'''
+        self.expectRemoteCommands(
+            ExpectShell(workdir='wkdir',
+                        log_environ=False,
+                        command=['git', 'diff', 'HEAD~1', '--', '*Expectations'])
+            .log('stdio', stdout=commit_diff)
+            .exit(0),
+        )
+        self.expect_outcome(result=SUCCESS, state_string='Found modified expectations')
+        rc = self.run_step()
+        self.expect_property('user_added_tests', [])
+        self.expect_property('user_removed_tests', [
+            'WebCore/inspector/InspectorStyleSheet.cpp/NoUncountedMemberChecker',
+            'WebCore/loader/appcache/ApplicationCacheStorage.cpp/NoUncountedMemberChecker',
+        ])
+        return rc
+
+    def test_retag_to_other_platform_on_macos(self):
+        self.configureStep()
+        self.setProperty('builddir', 'wkdir')
+        self.setProperty('buildnumber', 1234)
+        self.setProperty('platform', 'mac')
+
+        commit_diff = '''
+diff --git a/Source/WebCore/SaferCPPExpectations/UncountedLambdaCapturesCheckerExpectations b/Source/WebCore/SaferCPPExpectations/UncountedLambdaCapturesCheckerExpectations
+--- a/Source/WebCore/SaferCPPExpectations/UncountedLambdaCapturesCheckerExpectations
++++ b/Source/WebCore/SaferCPPExpectations/UncountedLambdaCapturesCheckerExpectations
+-Modules/cache/DOMCache.cpp
++[ macOS ] Modules/cache/DOMCache.cpp
+-workers/WorkerOrWorkletThread.cpp
++[ macOS ] workers/WorkerOrWorkletThread.cpp
+'''
+        self.expectRemoteCommands(
+            ExpectShell(workdir='wkdir',
+                        log_environ=False,
+                        command=['git', 'diff', 'HEAD~1', '--', '*Expectations'])
+            .log('stdio', stdout=commit_diff)
+            .exit(0),
+        )
+        self.expect_outcome(result=SUCCESS, state_string='No modified expectations')
+        rc = self.run_step()
+        self.expect_property('user_added_tests', [])
+        self.expect_property('user_removed_tests', [])
+        return rc
+
+    def test_retag_to_other_platform_on_ios(self):
+        self.configureStep()
+        self.setProperty('builddir', 'wkdir')
+        self.setProperty('buildnumber', 1234)
+        self.setProperty('platform', 'ios')
+
+        commit_diff = '''
+diff --git a/Source/WebCore/SaferCPPExpectations/UncountedLambdaCapturesCheckerExpectations b/Source/WebCore/SaferCPPExpectations/UncountedLambdaCapturesCheckerExpectations
+--- a/Source/WebCore/SaferCPPExpectations/UncountedLambdaCapturesCheckerExpectations
++++ b/Source/WebCore/SaferCPPExpectations/UncountedLambdaCapturesCheckerExpectations
+-Modules/cache/DOMCache.cpp
++[ macOS ] Modules/cache/DOMCache.cpp
+-workers/WorkerOrWorkletThread.cpp
++[ macOS ] workers/WorkerOrWorkletThread.cpp
+'''
+        self.expectRemoteCommands(
+            ExpectShell(workdir='wkdir',
+                        log_environ=False,
+                        command=['git', 'diff', 'HEAD~1', '--', '*Expectations'])
+            .log('stdio', stdout=commit_diff)
+            .exit(0),
+        )
+        self.expect_outcome(result=SUCCESS, state_string='Found modified expectations')
+        rc = self.run_step()
+        self.expect_property('user_added_tests', [])
+        self.expect_property('user_removed_tests', ['WebCore/Modules/cache/DOMCache.cpp/UncountedLambdaCapturesChecker', 'WebCore/workers/WorkerOrWorkletThread.cpp/UncountedLambdaCapturesChecker'])
+        return rc
+
+    def test_tagged_removal(self):
+        self.configureStep()
+        self.setProperty('builddir', 'wkdir')
+        self.setProperty('buildnumber', 1234)
+        self.setProperty('platform', 'mac')
+
+        commit_diff = '''
+diff --git a/Source/WebCore/SaferCPPExpectations/UncountedLambdaCapturesCheckerExpectations b/Source/WebCore/SaferCPPExpectations/UncountedLambdaCapturesCheckerExpectations
+--- a/Source/WebCore/SaferCPPExpectations/UncountedLambdaCapturesCheckerExpectations
++++ b/Source/WebCore/SaferCPPExpectations/UncountedLambdaCapturesCheckerExpectations
+-[ Mac ] testing/MockMediaSessionCoordinator.cpp
+'''
+        self.expectRemoteCommands(
+            ExpectShell(workdir='wkdir',
+                        log_environ=False,
+                        command=['git', 'diff', 'HEAD~1', '--', '*Expectations'])
+            .log('stdio', stdout=commit_diff)
+            .exit(0),
+        )
+        self.expect_outcome(result=SUCCESS, state_string='Found modified expectations')
+        rc = self.run_step()
+        self.expect_property('user_added_tests', [])
+        self.expect_property('user_removed_tests', ['WebCore/testing/MockMediaSessionCoordinator.cpp/UncountedLambdaCapturesChecker'])
+        return rc
+
+    def test_other_platform_tag_ignored(self):
+        self.configureStep()
+        self.setProperty('builddir', 'wkdir')
+        self.setProperty('buildnumber', 1234)
+        self.setProperty('platform', 'mac')
+
+        commit_diff = '''
+diff --git a/Source/WebCore/SaferCPPExpectations/UncountedLambdaCapturesCheckerExpectations b/Source/WebCore/SaferCPPExpectations/UncountedLambdaCapturesCheckerExpectations
+--- a/Source/WebCore/SaferCPPExpectations/UncountedLambdaCapturesCheckerExpectations
++++ b/Source/WebCore/SaferCPPExpectations/UncountedLambdaCapturesCheckerExpectations
+-[ iOS ] loader/ios/LegacyPreviewLoader.mm
+'''
+        self.expectRemoteCommands(
+            ExpectShell(workdir='wkdir',
+                        log_environ=False,
+                        command=['git', 'diff', 'HEAD~1', '--', '*Expectations'])
+            .log('stdio', stdout=commit_diff)
+            .exit(0),
+        )
+        self.expect_outcome(result=SUCCESS, state_string='No modified expectations')
+        rc = self.run_step()
+        self.expect_property('user_added_tests', [])
+        self.expect_property('user_removed_tests', [])
+        return rc
+
     @expectedFailure
     def test_unmodified(self):
         self.configureStep()
@@ -11663,7 +16144,7 @@ index 8a2d2375b8d2..f7ebc3b11b94 100644
 
 
 class TestFindUnexpectedStaticAnalyzerResults(BuildStepMixinAdditions, unittest.TestCase):
-    command = ['python3', 'Tools/Scripts/compare-static-analysis-results', 'wkdir/build/new', '--build-output', SCAN_BUILD_OUTPUT_DIR, '--archived-dir', 'wkdir/build/baseline', '--scan-build-path', '../llvm-project/clang/tools/scan-build/bin/scan-build']
+    command = ['python3', 'Tools/Scripts/compare-static-analysis-results', 'wkdir/build/new', '--build-output', SCAN_BUILD_OUTPUT_DIR, '--archived-dir', 'wkdir/build/baseline', '--scan-build-path', '../swift-project/llvm-project/clang/tools/scan-build/bin/scan-build']
     upload_options = ['--builder-name', 'Safer-CPP-Checks', '--build-number', 1234, '--buildbot-worker', 'ews123', '--buildbot-master', EWS_BUILD_HOSTNAMES[0], '--report', 'https://results.webkit.org/']
     configuration = ['--architecture', 'arm64', '--platform', 'mac', '--version', '14.6.1', '--version-name', 'Sonoma', '--style', 'release', '--sdk', '23G93']
     jsonFileName = f'{SCAN_BUILD_OUTPUT_DIR}/unexpected_results.json'
@@ -11680,7 +16161,7 @@ class TestFindUnexpectedStaticAnalyzerResults(BuildStepMixinAdditions, unittest.
             self.setup_step(FindUnexpectedStaticAnalyzerResults(was_filtered=was_filtered))
         else:
             self.setup_step(FindUnexpectedStaticAnalyzerResultsWithoutChange(was_filtered=was_filtered))
-        FindUnexpectedStaticAnalyzerResults._get_patch = lambda x: b'Test patch 123'
+        FindUnexpectedStaticAnalyzerResults._get_changed_files = lambda x: b'Test change 123'
         FindUnexpectedStaticAnalyzerResults.decode_results_data = lambda self: {'passes': {'project': {'checker': ['filename']}}, 'failures': {'project': {'checker': ['filename2']}}}
         self.setProperty('builddir', 'wkdir')
         self.setProperty('buildnumber', 1234)
@@ -11751,7 +16232,7 @@ class TestFindUnexpectedStaticAnalyzerResults(BuildStepMixinAdditions, unittest.
         self.expect_outcome(result=SUCCESS, state_string='19 new issues 3 fixed files')
         with current_hostname(EWS_BUILD_HOSTNAMES[0]):
             rc = self.run_step()
-        self.assertEqual([ValidateChange(verifyBugClosed=False, addURLs=False), RevertAppliedChanges(exclude=['new*', 'scan-build-output*']), ScanBuildWithoutChange()], next_steps)
+        self.assertEqual([ValidateChange(verifyPRClosed=False, addURLs=False), RevertAppliedChanges(exclude=['new*', 'scan-build-output*']), ScanBuildWithoutChange()], next_steps)
         return rc
 
     @expectedFailure
@@ -11840,7 +16321,7 @@ class TestFindUnexpectedStaticAnalyzerResults(BuildStepMixinAdditions, unittest.
         self.expect_outcome(result=SUCCESS, state_string='1 new issue 2 fixed files')
         with current_hostname(EWS_BUILD_HOSTNAMES[0]):
             return self.run_step()
-        self.assertEqual([ValidateChange(verifyBugClosed=False, addURLs=False), RevertAppliedChanges(exclude=['new*', 'scan-build-output*']), ScanBuildWithoutChange()], next_steps)
+        self.assertEqual([ValidateChange(verifyPRClosed=False, addURLs=False), RevertAppliedChanges(exclude=['new*', 'scan-build-output*']), ScanBuildWithoutChange()], next_steps)
         return rc
 
     @expectedFailure
@@ -11925,7 +16406,7 @@ class TestFindUnexpectedStaticAnalyzerResults(BuildStepMixinAdditions, unittest.
         self.expect_outcome(result=SUCCESS, state_string='1 new issue 1 failing file ')
         with current_hostname(EWS_BUILD_HOSTNAMES[0]):
             yield self.run_step()
-        self.assertEqual([ValidateChange(verifyBugClosed=False, addURLs=False), RevertAppliedChanges(exclude=['new*', 'scan-build-output*']), ScanBuildWithoutChange()], next_steps)
+        self.assertEqual([ValidateChange(verifyPRClosed=False, addURLs=False), RevertAppliedChanges(exclude=['new*', 'scan-build-output*']), ScanBuildWithoutChange()], next_steps)
 
     @defer.inlineCallbacks
     def test_no_results_db_data_for_failures_escalates_despite_empty_passes(self):
@@ -11938,7 +16419,7 @@ class TestFindUnexpectedStaticAnalyzerResults(BuildStepMixinAdditions, unittest.
         self.expect_outcome(result=SUCCESS, state_string='1 new issue 1 failing file ')
         with current_hostname(EWS_BUILD_HOSTNAMES[0]):
             yield self.run_step()
-        self.assertEqual([ValidateChange(verifyBugClosed=False, addURLs=False), RevertAppliedChanges(exclude=['new*', 'scan-build-output*']), ScanBuildWithoutChange()], next_steps)
+        self.assertEqual([ValidateChange(verifyPRClosed=False, addURLs=False), RevertAppliedChanges(exclude=['new*', 'scan-build-output*']), ScanBuildWithoutChange()], next_steps)
 
     @defer.inlineCallbacks
     def test_pre_existing_failure_is_filtered_without_rebuilding(self):
@@ -12046,7 +16527,7 @@ class TestGenerateSaferCPPResultsIndex(BuildStepMixinAdditions, unittest.TestCas
         self.expectRemoteCommands(
             ExpectShell(workdir='wkdir',
                         log_environ=False,
-                        command=['python3', 'Tools/Scripts/compare-static-analysis-results', 'wkdir/build/new', '--build-output', SCAN_BUILD_OUTPUT_DIR, '--scan-build-path', '../llvm-project/clang/tools/scan-build/bin/scan-build', '--generate-results-only'])
+                        command=['python3', 'Tools/Scripts/compare-static-analysis-results', 'wkdir/build/new', '--build-output', SCAN_BUILD_OUTPUT_DIR, '--scan-build-path', '../swift-project/llvm-project/clang/tools/scan-build/bin/scan-build', '--generate-results-only'])
             .log('stdio', stdout='scan-build: 1 bug found\n')
             .exit(0),
         )
@@ -12382,7 +16863,7 @@ class TestTrigger(BuildStepMixinAdditions, unittest.TestCase):
 
 
 class TestResultsDatabaseFailureHandling(unittest.TestCase):
-    def _mock_twisted_request(self, response):
+    def _mock_twisted_request(self, response: Optional['TwistedAdditions.Response']) -> Any:
         return patch('ews-build.results_db.TwistedAdditions.request', lambda *args, **kwargs: defer.succeed(response))
 
     def _ok_response(self, payload):
@@ -12407,6 +16888,51 @@ class TestResultsDatabaseFailureHandling(unittest.TestCase):
             result = yield ResultsDatabase.make_request('results-summary', suite='layout-tests', test='foo')
         self.assertIsNone(result)
 
+    def _mock_twisted_request_sequence(self, responses):
+        calls = []
+
+        def fake_request(url, *args, **kwargs):
+            calls.append(url)
+            return defer.succeed(responses[len(calls) - 1])
+        return patch('ews-build.results_db.TwistedAdditions.request', fake_request), calls
+
+    @defer.inlineCallbacks
+    def test_make_request_retries_once_on_no_response(self):
+        mock, calls = self._mock_twisted_request_sequence([None, self._ok_response({'pass': 100})])
+        logs = []
+        with mock:
+            result = yield ResultsDatabase.make_request('results-summary', suite='layout-tests', test='foo', logger=logs.append)
+        self.assertEqual(result, {'pass': 100})
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(logs, [f'Retrying {ResultsDatabase.HOSTNAME}/api/results-summary/layout-tests/foo\n'])
+
+    @defer.inlineCallbacks
+    def test_make_request_gives_up_after_one_retry(self):
+        mock, calls = self._mock_twisted_request_sequence([None, None])
+        with mock:
+            result = yield ResultsDatabase.make_request('results-summary', suite='layout-tests', test='foo')
+        self.assertIsNone(result)
+        self.assertEqual(len(calls), 2)
+
+    @defer.inlineCallbacks
+    def test_make_request_timeout(self):
+        timeouts = []
+
+        def fake_request(url, *args, **kwargs):
+            timeouts.append(kwargs.get('timeout'))
+            return defer.succeed(self._ok_response({}))
+        with patch('ews-build.results_db.TwistedAdditions.request', fake_request):
+            yield ResultsDatabase.make_request('results-summary', suite='layout-tests', test='foo')
+        self.assertEqual(timeouts, [20])
+
+    @defer.inlineCallbacks
+    def test_make_request_does_not_retry_on_non_200(self):
+        mock, calls = self._mock_twisted_request_sequence([TwistedAdditions.Response(status_code=500)])
+        with mock:
+            result = yield ResultsDatabase.make_request('results-summary', suite='layout-tests', test='foo')
+        self.assertIsNone(result)
+        self.assertEqual(len(calls), 1)
+
     @defer.inlineCallbacks
     def test_make_request_returns_payload_on_success(self):
         with self._mock_twisted_request(self._ok_response({'pass': 95})):
@@ -12422,9 +16948,11 @@ class TestResultsDatabaseFailureHandling(unittest.TestCase):
         logs = []
         with self._mock_twisted_request(response):
             reported = yield ResultsDatabase.report_ews(
-                suite='layout-tests', results=self.REPORTED_RESULTS, flaky_type=flaky_type,
-                configuration=self.COMPLETE_CONFIGURATION, commits=self.REPORTED_COMMITS,
-                timestamp=1600000000, details={'stage': 'first-run'},
+                EWSPayload(
+                    suite='layout-tests', results=self.REPORTED_RESULTS, flaky_type=flaky_type,
+                    configuration=self.COMPLETE_CONFIGURATION, commits=self.REPORTED_COMMITS,
+                    timestamp=1600000000, details=EWSRowDetails(stage='first-run'),
+                ),
                 logger=lambda log: logs.append(log),
             )
         return (reported, ''.join(logs))
@@ -12445,10 +16973,8 @@ class TestResultsDatabaseFailureHandling(unittest.TestCase):
                 'status': 'ok', 'tests': ['fast/a.html', 'fast/b.html'],
             }))
         self.assertTrue(reported)
-        self.assertIn('"api_key": "<redacted>"', logs)
+        self.assertNotIn('api_key', logs)
         self.assertNotIn('super-secret', logs)
-        self.assertIn('"suite": "layout-tests"', logs)
-        self.assertIn('(200):', logs)
 
     @defer.inlineCallbacks
     def test_report_ews_logs_the_tests_the_server_stored(self):
@@ -12541,6 +17067,9 @@ if __name__ == '__main__':
 
 
 class TestIsTestFlakyClassifier(unittest.TestCase):
+    SUBMITTER = 'issacroy'
+    TEST = 'layout/test.html'
+
     def _response(self, rows=None):
         # rows=None simulates the find endpoint's 404 (no results for this test in that table).
         if rows is None:
@@ -12548,13 +17077,26 @@ class TestIsTestFlakyClassifier(unittest.TestCase):
         payload = [{'test': 'layout/test.html', 'configuration': {}, 'results': rows}]
         return TwistedAdditions.Response(status_code=200, content=json.dumps(payload).encode('utf-8'))
 
-    def _flaky_row(self, flaky_type, build_url=None, pr_number=None, authors=None):
+    def _submitter_of(self, build: Optional[int]) -> list:
+        return [f'author-of-{build}'] if build is not None else []
+
+    def _flaky_row(
+        self, flaky_type: Optional[str], build: Optional[int] = None,
+        pr_number: Optional[int] = None, authors: Optional[list] = None,
+    ) -> dict:
         return {'flaky_type': flaky_type, 'details': {
-            'build_url': build_url, 'pr_number': pr_number, 'authors': authors or [],
+            'build_url': self._builder_url(build) if build is not None else None,
+            'pr_number': pr_number,
+            'authors': self._submitter_of(build) if authors is None else authors,
         }}
 
-    def _failed_row(self, pr_number=None, authors=None, build_url=None):
-        return {'details': {'pr_number': pr_number, 'authors': authors or [], 'build_url': build_url}}
+    def _failed_row(
+        self, build: Optional[int] = None, pr_number: Optional[int] = None, authors: Optional[list] = None,
+    ) -> dict:
+        return {'details': {
+            'build_url': self._builder_url(build) if build is not None else None,
+            'pr_number': pr_number, 'authors': authors or [],
+        }}
 
     def _mock(self, flaky_response, failed_response):
         # The flaky table is asked first, then the failed one; route on which table was requested.
@@ -12563,124 +17105,258 @@ class TestIsTestFlakyClassifier(unittest.TestCase):
             return defer.succeed(flaky_response if params.get('flaky') == 'true' else failed_response)
         return patch('ews-build.results_db.TwistedAdditions.request', fake_request)
 
+    def _builder_url(self, build: int) -> str:
+        return f'https://ews-build.webkit.org/#/builders/72/builds/{build}'
+
+    @defer.inlineCallbacks
+    def _verdicts_for(
+        self, flaky_rows: Optional[list] = None, failed_rows: Optional[list] = None,
+        authors: tuple = (SUBMITTER,), pr_number: Optional[int] = None,
+    ) -> Generator[Any, Any, tuple]:
+        with self._mock(self._response(rows=flaky_rows), self._response(rows=failed_rows)):
+            verdicts, logs = yield ResultsDatabase.flaky_verdicts_for(
+                [self.TEST], suite='layout-tests', authors=list(authors), pr_number=pr_number,
+            )
+        return (verdicts, logs)
+
     @defer.inlineCallbacks
     def test_a_clean_tree_flake_is_flaky(self):
-        flaky = self._response(rows=[self._flaky_row('WithinStepCleanTree', build_url='https://build/1/builds/7')])
-        with self._mock(flaky, self._response()):
-            verdicts, _ = yield ResultsDatabase.flaky_verdicts_for(['layout/test.html'], suite='layout-tests')
-            result = verdicts['layout/test.html']
-            self.assertEqual(result.flaky_type, 'CleanTree')
-            self.assertEqual(result.build_urls, {'https://build/1/builds/7'})
+        rows = [self._flaky_row('WithinStepCleanTree', 7), self._flaky_row('WithinStepCleanTree', 8)]
+        verdicts, _ = yield self._verdicts_for(rows, authors=())
+        result = verdicts[self.TEST]
+        self.assertEqual(result.flaky_type, 'CleanTree')
+        self.assertEqual(result.build_urls, {self._builder_url(7), self._builder_url(8)})
+
+    @defer.inlineCallbacks
+    def test_a_single_build_of_clean_tree_evidence_does_not_convict(self) -> Generator[Any, Any, None]:
+        # GTK-WK2-Tests-EWS build 153043 excused a crash on evidence from build 153004, the same pull
+        # request by the same author, and the test then failed 9 of 14 runs on main after it landed.
+        rows = [self._flaky_row('WithinStepCleanTree', 153004, 72787, [self.SUBMITTER])]
+        verdicts, logs = yield self._verdicts_for(rows)
+        self.assertFalse(verdicts[self.TEST].is_flaky)
+        self.assertIn('layout/test.html: 1 clean-tree row(s) come from 1 build(s) and 1 author(s), fewer than the 2 build(s) and 2 author(s) the clean-tree rule needs', logs)
+        self.assertNotIn("recorded by this change's own author(s)", logs)
+
+    @defer.inlineCallbacks
+    def test_clean_tree_own_pull_request_and_author_row_still_counts_toward_the_threshold(self) -> Generator[Any, Any, None]:
+        rows = [
+            self._flaky_row('WithinStepCleanTree', 153004, 72787, [self.SUBMITTER]),
+            self._flaky_row('WithinStepCleanTree', 152980, 72701, ['aperturedev']),
+        ]
+        verdicts, logs = yield self._verdicts_for(rows, pr_number=72787)
+        result = verdicts[self.TEST]
+        self.assertEqual(result.flaky_type, 'CleanTree')
+        self.assertEqual(result.authors, {self.SUBMITTER, 'aperturedev'})
+        self.assertEqual(result.pr_numbers, {72787, 72701})
+        self.assertEqual(result.build_urls, {self._builder_url(153004), self._builder_url(152980)})
+        self.assertNotIn("recorded by this change's own pull request", logs)
+        self.assertNotIn("recorded by this change's own author(s)", logs)
+
+    @defer.inlineCallbacks
+    def test_a_clean_tree_row_the_change_wrote_itself_is_within_build_evidence(self) -> Generator[Any, Any, None]:
+        failed = [self._failed_row(pr_number=n, authors=[author]) for n, author in enumerate(['alice', 'bob', 'alice'], start=1)]
+        own = [self._flaky_row('WithinStepCleanTree', 153004, 72787, ['webkit-commit-queue'])]
+        verdicts, logs = yield self._verdicts_for(own, failed, pr_number=72787)
+        self.assertEqual(verdicts[self.TEST].flaky_type, 'BetweenBuilds')
+        self.assertTrue(verdicts[self.TEST].intra_build_evidence)
+        self.assertNotIn('BetweenBuilds with no within-build flakiness recorded', logs)
+
+    @defer.inlineCallbacks
+    def test_clean_tree_rows_sharing_one_build_do_not_convict(self) -> Generator[Any, Any, None]:
+        rows = [
+            self._flaky_row('WithinStepCleanTree', 153004, 72787, ['aperturedev']),
+            self._flaky_row('WithinStepCleanTree', 153004, 72701, ['jsmith-webkit']),
+            self._flaky_row('WithinStepCleanTree', 153004, 72650, ['dpettifer']),
+        ]
+        verdicts, logs = yield self._verdicts_for(rows, authors=())
+        self.assertFalse(verdicts[self.TEST].is_flaky)
+        self.assertIn('layout/test.html: 3 clean-tree row(s) come from 1 build(s) and 3 author(s), fewer than the 2 build(s) and 2 author(s) the clean-tree rule needs', logs)
+
+    @defer.inlineCallbacks
+    def test_clean_tree_rows_from_one_author_do_not_convict(self) -> Generator[Any, Any, None]:
+        # These four builds are a real escape, not a hypothetical: one author's own stack.
+        rows = [
+            self._flaky_row('WithinStepCleanTree', build, pr, ['alanbaradlay'])
+            for build, pr in ((156322, 74305), (156323, 74304), (156325, 74303), (156326, 74302))
+        ]
+        verdicts, logs = yield self._verdicts_for(rows, authors=())
+        self.assertFalse(verdicts[self.TEST].is_flaky)
+        self.assertIn('layout/test.html: 4 clean-tree row(s) come from 4 build(s) and 1 author(s), fewer than the 2 build(s) and 2 author(s) the clean-tree rule needs', logs)
+
+    @defer.inlineCallbacks
+    def test_a_single_build_of_clean_tree_evidence_falls_through_to_the_dirty_tree_rule(self) -> Generator[Any, Any, None]:
+        rows = [
+            self._flaky_row('WithinStepCleanTree', 153004, 72787, [self.SUBMITTER]),
+            self._flaky_row('WithinStepDirtyTree', 152980, 72701, ['aperturedev']),
+            self._flaky_row('WithinStepDirtyTree', 152950, 72650, ['jsmith-webkit']),
+        ]
+        verdicts, logs = yield self._verdicts_for(rows)
+        result = verdicts[self.TEST]
+        self.assertEqual(result.flaky_type, 'DirtyTree')
+        self.assertEqual(result.pr_numbers, {72701, 72650})
+        self.assertIn('layout/test.html: 1 clean-tree row(s) come from 1 build(s) and 1 author(s), fewer than the 2 build(s) and 2 author(s) the clean-tree rule needs', logs)
+
+    @defer.inlineCallbacks
+    def test_clean_tree_evidence_below_its_threshold_does_not_fill_the_dirty_tree_quota(self) -> Generator[Any, Any, None]:
+        rows = [
+            self._flaky_row('WithinStepCleanTree', 1, 101, ['alice']),
+            self._flaky_row('WithinStepDirtyTree', 2, 102, ['bob']),
+        ]
+        verdicts, _ = yield self._verdicts_for(rows, authors=())
+        self.assertFalse(verdicts[self.TEST].is_flaky)
+
+    @defer.inlineCallbacks
+    def test_the_dirty_tree_rule_does_not_count_the_change_s_own_author(self) -> Generator[Any, Any, None]:
+        rows = [
+            self._flaky_row('WithinStepDirtyTree', 153004, 72787, [self.SUBMITTER]),
+            self._flaky_row('WithinStepDirtyTree', 152980, 72701, ['aperturedev']),
+        ]
+        verdicts, logs = yield self._verdicts_for(rows)
+        self.assertFalse(verdicts[self.TEST].is_flaky)
+        self.assertIn("layout/test.html: Ignored 1 WithinStepDirtyTree row(s) recorded by this change's own author(s)", logs)
+
+    @defer.inlineCallbacks
+    def test_the_dirty_tree_rule_does_not_count_the_change_s_own_pull_request(self) -> Generator[Any, Any, None]:
+        rows = [
+            self._flaky_row('WithinStepDirtyTree', 153004, 72787, ['webkit-commit-queue']),
+            self._flaky_row('BetweenStepsDirtyTree', 152980, 72701, ['aperturedev', 'jsmith-webkit']),
+        ]
+        verdicts, logs = yield self._verdicts_for(rows, pr_number=72787)
+        self.assertFalse(verdicts[self.TEST].is_flaky)
+        self.assertIn("layout/test.html: Ignored 1 WithinStepDirtyTree row(s) recorded by this change's own pull request (#72787)", logs)
+
+    @defer.inlineCallbacks
+    def test_the_dirty_tree_rule_convicts_when_the_submitter_wrote_none_of_the_rows(self) -> Generator[Any, Any, None]:
+        rows = [
+            self._flaky_row('WithinStepDirtyTree', 152980, 72701, ['aperturedev']),
+            self._flaky_row('BetweenStepsDirtyTree', 152950, 72650, ['jsmith-webkit']),
+        ]
+        verdicts, logs = yield self._verdicts_for(rows)
+        result = verdicts[self.TEST]
+        self.assertEqual(result.flaky_type, 'DirtyTree')
+        self.assertEqual(result.pr_numbers, {72701, 72650})
+        self.assertEqual(result.authors, {'aperturedev', 'jsmith-webkit'})
+        self.assertNotIn("recorded by this change's own author(s)", logs)
+
+    @defer.inlineCallbacks
+    def test_the_dirty_tree_rule_with_every_row_written_by_the_submitter(self) -> Generator[Any, Any, None]:
+        rows = [
+            self._flaky_row('WithinStepDirtyTree', build, 72787, [self.SUBMITTER])
+            for build in (153004, 153043)
+        ]
+        verdicts, logs = yield self._verdicts_for(rows)
+        self.assertEqual(verdicts[self.TEST], FlakyVerdict())
+        self.assertIsNone(verdicts[self.TEST].flaky_type)
+        self.assertIn("layout/test.html: Ignored 2 WithinStepDirtyTree row(s) recorded by this change's own author(s)", logs)
 
     @defer.inlineCallbacks
     def test_two_dirty_tree_pull_requests_is_flaky(self):
         rows = [
-            self._flaky_row('WithinStepDirtyTree', build_url=f'https://build/1/builds/{n}', pr_number=n, authors=[author])
+            self._flaky_row('WithinStepDirtyTree', n, n, [author])
             for n, author in enumerate(['alice', 'bob'], start=1)
         ]
-        with self._mock(self._response(rows=rows), self._response()):
-            verdicts, _ = yield ResultsDatabase.flaky_verdicts_for(['layout/test.html'], suite='layout-tests')
-            result = verdicts['layout/test.html']
-            self.assertEqual(result.flaky_type, 'DirtyTree')
-            self.assertEqual(result.pr_numbers, {1, 2})
-            self.assertEqual(result.authors, {'alice', 'bob'})
-            self.assertEqual(result.build_urls, {'https://build/1/builds/1', 'https://build/1/builds/2'})
+        verdicts, _ = yield self._verdicts_for(rows, authors=())
+        result = verdicts[self.TEST]
+        self.assertEqual(result.flaky_type, 'DirtyTree')
+        self.assertEqual(result.pr_numbers, {1, 2})
+        self.assertEqual(result.authors, {'alice', 'bob'})
+        self.assertEqual(result.build_urls, {self._builder_url(1), self._builder_url(2)})
 
     @defer.inlineCallbacks
     def test_retrying_one_pull_request_does_not_excuse_its_own_failure(self):
         # build_url carries the build number, so an EWS retry is a distinct build.
         rows = [
-            self._flaky_row('WithinStepDirtyTree', build_url=f'https://build/1/builds/{n}', pr_number=99, authors=['alice'])
+            self._flaky_row('WithinStepDirtyTree', n, 99, ['alice'])
             for n in range(1, 6)
         ]
-        with self._mock(self._response(rows=rows), self._response()):
-            verdicts, _ = yield ResultsDatabase.flaky_verdicts_for(['layout/test.html'], suite='layout-tests')
-            self.assertFalse(verdicts['layout/test.html'].is_flaky)
+        verdicts, _ = yield self._verdicts_for(rows, authors=())
+        self.assertFalse(verdicts[self.TEST].is_flaky)
 
     @defer.inlineCallbacks
     def test_a_missing_pull_request_is_not_a_second_pull_request(self):
         rows = [
-            self._flaky_row('WithinStepDirtyTree', build_url='https://build/1/builds/1', pr_number=1, authors=['alice']),
-            self._flaky_row('WithinStepDirtyTree', build_url='https://build/1/builds/2', authors=['bob']),
+            self._flaky_row('WithinStepDirtyTree', 1, 1, ['alice']),
+            self._flaky_row('WithinStepDirtyTree', 2, authors=['bob']),
         ]
-        with self._mock(self._response(rows=rows), self._response()):
-            verdicts, _ = yield ResultsDatabase.flaky_verdicts_for(['layout/test.html'], suite='layout-tests')
-            self.assertFalse(verdicts['layout/test.html'].is_flaky)
+        verdicts, _ = yield self._verdicts_for(rows, authors=())
+        self.assertFalse(verdicts[self.TEST].is_flaky)
 
     @defer.inlineCallbacks
     def test_a_single_author_across_two_pull_requests_is_not_flaky(self) -> Generator[Any, Any, None]:
         # A stack of pull requests is one author's work, so the parent commit's own regression must
         # not excuse itself: a build's first run writes rows its own re-run then reads.
         rows = [
-            self._flaky_row('WithinStepDirtyTree', build_url=f'https://build/1/builds/{n}', pr_number=n, authors=['alice'])
+            self._flaky_row('WithinStepDirtyTree', n, n, ['alice'])
             for n in range(1, 4)
         ]
-        with self._mock(self._response(rows=rows), self._response()):
-            verdicts, _ = yield ResultsDatabase.flaky_verdicts_for(['layout/test.html'], suite='layout-tests')
-            self.assertFalse(verdicts['layout/test.html'].is_flaky)
+        verdicts, _ = yield self._verdicts_for(rows, authors=())
+        self.assertFalse(verdicts[self.TEST].is_flaky)
 
     @defer.inlineCallbacks
     def test_dirty_tree_pull_requests_with_no_author_not_flaky(self):
         rows = [
-            self._flaky_row('WithinStepDirtyTree', build_url=f'https://build/1/builds/{n}', pr_number=n)
+            self._flaky_row('WithinStepDirtyTree', n, n, authors=[])
             for n in range(1, 4)
         ]
-        with self._mock(self._response(rows=rows), self._response()):
-            verdicts, _ = yield ResultsDatabase.flaky_verdicts_for(['layout/test.html'], suite='layout-tests')
-            self.assertFalse(verdicts['layout/test.html'].is_flaky)
+        verdicts, _ = yield self._verdicts_for(rows, authors=())
+        self.assertFalse(verdicts[self.TEST].is_flaky)
 
     @defer.inlineCallbacks
     def test_a_row_recording_no_flakiness_at_all_is_ignored(self):
         # flaky_type is required in the flaky table, so a null means malformed data.
         rows = [
-            self._flaky_row(None, build_url='https://build/1/builds/1'),
-            self._flaky_row('SomethingNewerReports', build_url='https://build/1/builds/2'),
+            self._flaky_row(None, 1),
+            self._flaky_row('SomethingNewerReports', 2),
         ]
-        with self._mock(self._response(rows=rows), self._response()):
-            verdicts, logs = yield ResultsDatabase.flaky_verdicts_for(['layout/test.html'], suite='layout-tests')
+        verdicts, logs = yield self._verdicts_for(rows, authors=())
 
-        self.assertFalse(verdicts['layout/test.html'].is_flaky)
+        self.assertFalse(verdicts[self.TEST].is_flaky)
         self.assertIn('SomethingNewerReports', logs)
 
     @defer.inlineCallbacks
     def test_flakiness_recorded_under_an_unknown_name_is_reported(self):
         # A results database holding a value this EWS does not know counts the row for nothing, which
         # is what deploying the two halves out of order looks like.
-        rows = [self._flaky_row('SomethingNewerReports', build_url='https://build/1/builds/7')]
-        with self._mock(self._response(rows=rows), self._response()):
-            verdicts, logs = yield ResultsDatabase.flaky_verdicts_for(['layout/test.html'], suite='layout-tests')
+        rows = [self._flaky_row('SomethingNewerReports', 7)]
+        verdicts, logs = yield self._verdicts_for(rows, authors=())
 
-        self.assertFalse(verdicts['layout/test.html'].is_flaky)
+        self.assertFalse(verdicts[self.TEST].is_flaky)
         self.assertIn('SomethingNewerReports', logs)
+
+    @defer.inlineCallbacks
+    def test_a_flake_row_with_no_flaky_type_logs_its_own_line(self) -> Generator[Any, Any, None]:
+        rows = [self._flaky_row(None, 1)]
+        verdicts, logs = yield self._verdicts_for(rows, authors=())
+
+        self.assertFalse(verdicts[self.TEST].is_flaky)
+        self.assertIn('layout/test.html: Ignored 1 flake row(s) that carried no flaky_type', logs)
+        self.assertNotIn('Ignored flakiness recorded as Failed', logs)
 
     @defer.inlineCallbacks
     def test_dirty_tree_same_build_deduped_not_flaky(self):
         rows = [
-            self._flaky_row('WithinStepDirtyTree', build_url='https://build/1/builds/42', pr_number=7, authors=['alice'])
+            self._flaky_row('WithinStepDirtyTree', 42, 7, ['alice'])
             for _ in range(3)
         ]
-        with self._mock(self._response(rows=rows), self._response()):
-            verdicts, _ = yield ResultsDatabase.flaky_verdicts_for(['layout/test.html'], suite='layout-tests')
-            result = verdicts['layout/test.html']
-            self.assertFalse(result.is_flaky)
+        verdicts, _ = yield self._verdicts_for(rows, authors=())
+        result = verdicts[self.TEST]
+        self.assertFalse(result.is_flaky)
 
     @defer.inlineCallbacks
     def test_a_verdict_records_whether_any_build_saw_the_flakiness(self):
         failed = [self._failed_row(pr_number=n, authors=[a]) for n, a in enumerate(['alice', 'bob', 'alice'], start=1)]
-        with self._mock(self._response(), self._response(rows=failed)):
-            verdicts, _ = yield ResultsDatabase.flaky_verdicts_for(['layout/test.html'], suite='layout-tests')
-        self.assertFalse(verdicts['layout/test.html'].intra_build_evidence)
+        verdicts, _ = yield self._verdicts_for(failed_rows=failed, authors=())
+        self.assertFalse(verdicts[self.TEST].intra_build_evidence)
 
-        short_of_a_verdict = [self._flaky_row('WithinStepDirtyTree', build_url='https://build/1/builds/1', pr_number=9)]
-        with self._mock(self._response(rows=short_of_a_verdict), self._response(rows=failed)):
-            verdicts, _ = yield ResultsDatabase.flaky_verdicts_for(['layout/test.html'], suite='layout-tests')
-        self.assertTrue(verdicts['layout/test.html'].intra_build_evidence)
+        short_of_a_verdict = [self._flaky_row('WithinStepDirtyTree', 1, 9)]
+        verdicts, _ = yield self._verdicts_for(short_of_a_verdict, failed, authors=())
+        self.assertTrue(verdicts[self.TEST].intra_build_evidence)
 
     @defer.inlineCallbacks
     def test_a_conviction_keeps_its_evidence_when_a_later_query_fails(self):
         convicted = [{'test': 'a.html', 'configuration': {}, 'results': [
-            self._flaky_row('WithinStepDirtyTree', build_url='https://build/1/builds/1', pr_number=1, authors=['alice']),
-            self._flaky_row('WithinStepDirtyTree', build_url='https://build/1/builds/2', pr_number=2, authors=['bob']),
+            self._flaky_row('WithinStepDirtyTree', 1, 1, ['alice']),
+            self._flaky_row('WithinStepDirtyTree', 2, 2, ['bob']),
         ]}]
         flaky = TwistedAdditions.Response(status_code=200, content=json.dumps(convicted).encode('utf-8'))
 
@@ -12703,35 +17379,48 @@ class TestIsTestFlakyClassifier(unittest.TestCase):
             for n, author in enumerate(['alice', 'bob', 'alice'], start=1)
         ]
 
-        with self._mock(self._response(), self._response(rows=failed)):
-            verdicts, logs = yield ResultsDatabase.flaky_verdicts_for(['layout/test.html'], suite='layout-tests')
-        self.assertEqual(verdicts['layout/test.html'].flaky_type, 'BetweenBuilds')
+        verdicts, logs = yield self._verdicts_for(failed_rows=failed, authors=())
+        self.assertEqual(verdicts[self.TEST].flaky_type, 'BetweenBuilds')
         self.assertIn('BetweenBuilds with no within-build flakiness recorded', logs)
-        self.assertIn('layout/test.html', logs)
+        self.assertIn(self.TEST, logs)
 
         # One dirty-tree row is short of a verdict on its own, but it is still an inconsistency
         # some build observed, so this conviction is not the between-builds rule acting alone.
-        short_of_a_verdict = [self._flaky_row('WithinStepDirtyTree', build_url='https://build/1/builds/1', pr_number=9)]
-        with self._mock(self._response(rows=short_of_a_verdict), self._response(rows=failed)):
-            verdicts, logs = yield ResultsDatabase.flaky_verdicts_for(['layout/test.html'], suite='layout-tests')
-        self.assertEqual(verdicts['layout/test.html'].flaky_type, 'BetweenBuilds')
+        short_of_a_verdict = [self._flaky_row('WithinStepDirtyTree', 1, 9)]
+        verdicts, logs = yield self._verdicts_for(short_of_a_verdict, failed, authors=())
+        self.assertEqual(verdicts[self.TEST].flaky_type, 'BetweenBuilds')
+        self.assertNotIn('BetweenBuilds with no within-build flakiness recorded', logs)
+
+    @defer.inlineCallbacks
+    def test_a_within_build_row_the_change_wrote_itself_is_not_within_build_evidence(self) -> Generator[Any, Any, None]:
+        failed = [self._failed_row(pr_number=n, authors=[author]) for n, author in enumerate(['alice', 'bob', 'alice'], start=1)]
+        own = [self._flaky_row('WithinStepDirtyTree', 153004, 72787, ['webkit-commit-queue'])]
+        verdicts, logs = yield self._verdicts_for(own, failed, pr_number=72787)
+        self.assertEqual(verdicts[self.TEST].flaky_type, 'BetweenBuilds')
+        self.assertFalse(verdicts[self.TEST].intra_build_evidence)
+        self.assertIn('BetweenBuilds with no within-build flakiness recorded', logs)
+
+    @defer.inlineCallbacks
+    def test_a_within_build_row_from_another_pull_request_is_within_build_evidence(self) -> Generator[Any, Any, None]:
+        failed = [self._failed_row(pr_number=n, authors=[author]) for n, author in enumerate(['alice', 'bob', 'alice'], start=1)]
+        elsewhere = [self._flaky_row('WithinStepDirtyTree', 152980, 72701, ['aperturedev'])]
+        verdicts, logs = yield self._verdicts_for(elsewhere, failed, pr_number=72787)
+        self.assertEqual(verdicts[self.TEST].flaky_type, 'BetweenBuilds')
+        self.assertTrue(verdicts[self.TEST].intra_build_evidence)
         self.assertNotIn('BetweenBuilds with no within-build flakiness recorded', logs)
 
     @defer.inlineCallbacks
     def test_between_builds_three_prs_two_authors_is_flaky(self):
         rows = [
-            self._failed_row(pr_number=1, authors=['alice'], build_url='https://build/1/builds/1'),
-            self._failed_row(pr_number=2, authors=['bob'], build_url='https://build/1/builds/2'),
-            self._failed_row(pr_number=3, authors=['alice'], build_url='https://build/1/builds/3'),
+            self._failed_row(1, 1, ['alice']),
+            self._failed_row(2, 2, ['bob']),
+            self._failed_row(3, 3, ['alice']),
         ]
-        with self._mock(self._response(), self._response(rows=rows)):
-            verdicts, _ = yield ResultsDatabase.flaky_verdicts_for(['layout/test.html'], suite='layout-tests')
-            result = verdicts['layout/test.html']
-            self.assertEqual(result.flaky_type, 'BetweenBuilds')
-            self.assertEqual(result.pr_numbers, {1, 2, 3})
-            self.assertEqual(result.build_urls, {
-                'https://build/1/builds/1', 'https://build/1/builds/2', 'https://build/1/builds/3',
-            })
+        verdicts, _ = yield self._verdicts_for(failed_rows=rows, authors=())
+        result = verdicts[self.TEST]
+        self.assertEqual(result.flaky_type, 'BetweenBuilds')
+        self.assertEqual(result.pr_numbers, {1, 2, 3})
+        self.assertEqual(result.build_urls, {self._builder_url(1), self._builder_url(2), self._builder_url(3)})
 
     @defer.inlineCallbacks
     def test_between_builds_too_few_prs_not_flaky(self):
@@ -12739,26 +17428,123 @@ class TestIsTestFlakyClassifier(unittest.TestCase):
             self._failed_row(pr_number=1, authors=['alice']),
             self._failed_row(pr_number=2, authors=['bob']),
         ]
-        with self._mock(self._response(), self._response(rows=rows)):
-            verdicts, _ = yield ResultsDatabase.flaky_verdicts_for(['layout/test.html'], suite='layout-tests')
-            result = verdicts['layout/test.html']
-            self.assertFalse(result.is_flaky)
+        verdicts, _ = yield self._verdicts_for(failed_rows=rows, authors=())
+        result = verdicts[self.TEST]
+        self.assertFalse(result.is_flaky)
 
     @defer.inlineCallbacks
     def test_between_builds_single_author_not_flaky(self):
         # 3 PRs but all from one author-set -> fails the >=2 distinct author-sets floor.
         rows = [self._failed_row(pr_number=n, authors=['alice']) for n in range(1, 4)]
-        with self._mock(self._response(), self._response(rows=rows)):
-            verdicts, _ = yield ResultsDatabase.flaky_verdicts_for(['layout/test.html'], suite='layout-tests')
-            result = verdicts['layout/test.html']
-            self.assertFalse(result.is_flaky)
+        verdicts, _ = yield self._verdicts_for(failed_rows=rows, authors=())
+        result = verdicts[self.TEST]
+        self.assertFalse(result.is_flaky)
+
+    @defer.inlineCallbacks
+    def test_between_builds_does_not_count_the_change_s_own_pull_request(self) -> Generator[Any, Any, None]:
+        rows = [
+            self._failed_row(153004, 72787, ['webkit-commit-queue']),
+            self._failed_row(152980, 72701, ['aperturedev']),
+            self._failed_row(152950, 72650, ['jsmith-webkit']),
+        ]
+        verdicts, logs = yield self._verdicts_for(failed_rows=rows, pr_number=72787)
+        self.assertFalse(verdicts[self.TEST].is_flaky)
+        self.assertIn("layout/test.html: Ignored 1 Failed row(s) recorded by this change's own pull request (#72787)", logs)
+
+    @defer.inlineCallbacks
+    def test_the_change_s_own_pull_request_does_not_fill_the_between_builds_quota(self) -> Generator[Any, Any, None]:
+        rows = [
+            self._failed_row(153004, 72787, ['webkit-commit-queue']),
+            self._failed_row(153043, 72787, ['webkit-commit-queue']),
+            self._failed_row(152980, 72701, ['aperturedev']),
+            self._failed_row(152950, 72650, ['jsmith-webkit']),
+        ]
+        verdicts, logs = yield self._verdicts_for(failed_rows=rows, pr_number=72787)
+        result = verdicts[self.TEST]
+        self.assertFalse(result.is_flaky)
+        self.assertIn("layout/test.html: Ignored 2 Failed row(s) recorded by this change's own pull request (#72787)", logs)
+
+    @defer.inlineCallbacks
+    def test_the_two_rejection_reasons_are_reported_separately(self) -> Generator[Any, Any, None]:
+        rows = [
+            self._failed_row(153004, 72787, ['webkit-commit-queue']),
+            self._failed_row(152901, 72602, [self.SUBMITTER]),
+            self._failed_row(152980, 72701, ['aperturedev']),
+        ]
+        verdicts, logs = yield self._verdicts_for(failed_rows=rows, pr_number=72787)
+        self.assertFalse(verdicts[self.TEST].is_flaky)
+        self.assertIn("layout/test.html: Ignored 1 Failed row(s) recorded by this change's own pull request (#72787)", logs)
+        self.assertIn("layout/test.html: Ignored 1 Failed row(s) recorded by this change's own author(s)", logs)
+
+    @defer.inlineCallbacks
+    def test_between_builds_does_not_count_the_change_s_own_author(self) -> Generator[Any, Any, None]:
+        rows = [
+            self._failed_row(153004, 72787, [self.SUBMITTER]),
+        ] + [
+            self._failed_row(build, pr, ['aperturedev'])
+            for pr, build in ((72701, 152980), (72650, 152950), (72602, 152901))
+        ]
+        verdicts, logs = yield self._verdicts_for(failed_rows=rows)
+        self.assertFalse(verdicts[self.TEST].is_flaky)
+        self.assertIn("layout/test.html: Ignored 1 Failed row(s) recorded by this change's own author(s)", logs)
+
+    @defer.inlineCallbacks
+    def test_between_builds_convicts_when_the_submitter_wrote_none_of_the_rows(self) -> Generator[Any, Any, None]:
+        rows = [
+            self._failed_row(152980, 72701, ['aperturedev']),
+            self._failed_row(152950, 72650, ['jsmith-webkit']),
+            self._failed_row(152901, 72602, ['aperturedev']),
+        ]
+        verdicts, logs = yield self._verdicts_for(failed_rows=rows)
+        result = verdicts[self.TEST]
+        self.assertEqual(result.flaky_type, 'BetweenBuilds')
+        self.assertEqual(result.pr_numbers, {72701, 72650, 72602})
+        self.assertEqual(result.authors, {'aperturedev', 'jsmith-webkit'})
+        self.assertNotIn("recorded by this change's own author(s)", logs)
+
+    @defer.inlineCallbacks
+    def test_between_builds_still_reports_rows_recording_no_author(self) -> Generator[Any, Any, None]:
+        rows = [
+            self._failed_row(build, pr)
+            for pr, build in ((72701, 152980), (72650, 152950), (72602, 152901))
+        ]
+        verdicts, logs = yield self._verdicts_for(failed_rows=rows)
+        self.assertFalse(verdicts[self.TEST].is_flaky)
+        self.assertIn('layout/test.html: 3 row(s) record no author, so the between-builds rule saw 0 of the 2 it needs', logs)
+        self.assertIn('across 3 pull request(s)', logs)
+        self.assertNotIn("recorded by this change's own author(s)", logs)
+
+    @defer.inlineCallbacks
+    def test_between_builds_with_every_row_written_by_the_submitter(self) -> Generator[Any, Any, None]:
+        rows = [
+            self._failed_row(build, 72787, [self.SUBMITTER])
+            for build in (153004, 153043)
+        ]
+        verdicts, logs = yield self._verdicts_for(failed_rows=rows)
+        self.assertEqual(verdicts[self.TEST], FlakyVerdict())
+        self.assertIsNone(verdicts[self.TEST].flaky_type)
+        self.assertIn("layout/test.html: Ignored 2 Failed row(s) recorded by this change's own author(s)", logs)
+
+    @defer.inlineCallbacks
+    def test_between_builds_counts_a_row_the_submitter_co_authored(self) -> Generator[Any, Any, None]:
+        rows = [
+            self._failed_row(153004, 72787, ['aperturedev', self.SUBMITTER]),
+            self._failed_row(152980, 72701, ['jsmith-webkit']),
+            self._failed_row(152950, 72650, ['dpettifer']),
+            self._failed_row(152870, 72590, [self.SUBMITTER]),
+        ]
+        verdicts, logs = yield self._verdicts_for(failed_rows=rows)
+        result = verdicts[self.TEST]
+        self.assertEqual(result.flaky_type, 'BetweenBuilds')
+        self.assertEqual(result.pr_numbers, {72787, 72701, 72650})
+        self.assertEqual(result.authors, {'aperturedev', 'issacroy', 'jsmith-webkit', 'dpettifer'})
+        self.assertIn("layout/test.html: Ignored 1 Failed row(s) recorded by this change's own author(s)", logs)
 
     @defer.inlineCallbacks
     def test_no_history_not_flaky(self):
-        with self._mock(self._response(), self._response()):
-            verdicts, _ = yield ResultsDatabase.flaky_verdicts_for(['layout/test.html'], suite='layout-tests')
-            result = verdicts['layout/test.html']
-            self.assertFalse(result.is_flaky)
+        verdicts, _ = yield self._verdicts_for(authors=())
+        result = verdicts[self.TEST]
+        self.assertFalse(result.is_flaky)
 
     @defer.inlineCallbacks
     def test_a_body_that_is_not_a_list_of_entries_is_a_failed_query(self):
@@ -12792,7 +17578,7 @@ class TestIsTestFlakyClassifier(unittest.TestCase):
     def test_an_entry_naming_no_test_is_a_failed_query(self):
         # A results database predating the batched endpoint answers without naming the test. Matching
         # nothing, those entries would otherwise be dropped and every test would read as not flaky.
-        payload = [{'configuration': {}, 'results': [self._flaky_row('WithinStepCleanTree', build_url='build/1')]}]
+        payload = [{'configuration': {}, 'results': [self._flaky_row('WithinStepCleanTree', 1)]}]
         nameless = TwistedAdditions.Response(status_code=200, content=json.dumps(payload).encode('utf-8'))
         with self._mock(nameless, self._response()):
             verdicts, logs = yield ResultsDatabase.flaky_verdicts_for(['a.html'], suite='layout-tests')
@@ -12806,8 +17592,12 @@ class TestIsTestFlakyClassifier(unittest.TestCase):
         # Two of the three are convicted by the first table. Dropping them from the list while
         # iterating it would skip the one in between, which would then read as not flaky.
         rows = [
-            {'test': 'a.html', 'configuration': {}, 'results': [self._flaky_row('WithinStepCleanTree', build_url='build/1')]},
-            {'test': 'b.html', 'configuration': {}, 'results': [self._flaky_row('WithinStepCleanTree', build_url='build/2')]},
+            {'test': 'a.html', 'configuration': {}, 'results': [
+                self._flaky_row('WithinStepCleanTree', 1), self._flaky_row('WithinStepCleanTree', 2),
+            ]},
+            {'test': 'b.html', 'configuration': {}, 'results': [
+                self._flaky_row('WithinStepCleanTree', 3), self._flaky_row('WithinStepCleanTree', 4),
+            ]},
         ]
         flaky = TwistedAdditions.Response(status_code=200, content=json.dumps(rows).encode('utf-8'))
         with self._mock(flaky, self._response()):
@@ -12829,8 +17619,10 @@ class TestIsTestFlakyClassifier(unittest.TestCase):
             captured.append(params)
             asked = params['tests']
             rows = [
-                {'test': test, 'configuration': {}, 'results': [self._flaky_row('WithinStepCleanTree', build_url=f'build/{test}')]}
-                for test in asked
+                {'test': test, 'configuration': {}, 'results': [
+                    self._flaky_row('WithinStepCleanTree', n), self._flaky_row('WithinStepCleanTree', n + 1000),
+                ]}
+                for n, test in enumerate(asked, start=1)
             ] if params.get('flaky') == 'true' else []
             if not rows:
                 return defer.succeed(TwistedAdditions.Response(status_code=404))
@@ -12859,7 +17651,9 @@ class TestIsTestFlakyClassifier(unittest.TestCase):
             if params.get('flaky') != 'true' or len(answered) == 1:
                 return defer.succeed(TwistedAdditions.Response(status_code=404))
             rows = [
-                {'test': test, 'configuration': {}, 'results': [self._flaky_row('WithinStepCleanTree', build_url='build/1')]}
+                {'test': test, 'configuration': {}, 'results': [
+                    self._flaky_row('WithinStepCleanTree', 1), self._flaky_row('WithinStepCleanTree', 2),
+                ]}
                 for test in params['tests']
             ]
             return defer.succeed(TwistedAdditions.Response(status_code=200, content=json.dumps(rows).encode('utf-8')))

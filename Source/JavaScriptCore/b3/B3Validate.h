@@ -27,12 +27,14 @@
 
 #if ENABLE(B3_JIT)
 
-namespace JSC { namespace B3 {
+#include <wtf/text/UTF8CStringView.h>
+
+namespace JSC::B3 {
 
 class Procedure;
 
-JS_EXPORT_PRIVATE void validate(Procedure&, const char* dumpBefore = nullptr);
+JS_EXPORT_PRIVATE void validate(Procedure&, UTF8CStringView dumpBefore = { });
 
-} } // namespace JSC::B3
+} // namespace JSC::B3
 
 #endif // ENABLE(B3_JIT)

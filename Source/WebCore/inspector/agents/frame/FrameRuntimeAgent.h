@@ -43,10 +43,13 @@ class DOMWrapperWorld;
 class LocalFrame;
 class SecurityOrigin;
 
-class FrameRuntimeAgent final : public Inspector::InspectorRuntimeAgent {
+class FrameRuntimeAgent final : public Inspector::InspectorRuntimeAgent, public CanMakeCheckedPtr<FrameRuntimeAgent> {
     WTF_MAKE_NONCOPYABLE(FrameRuntimeAgent);
     WTF_MAKE_TZONE_ALLOCATED(FrameRuntimeAgent);
+    WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(FrameRuntimeAgent);
 public:
+    OVERRIDE_ABSTRACT_CAN_MAKE_CHECKEDPTR(CanMakeCheckedPtr);
+
     FrameRuntimeAgent(FrameAgentContext&);
     ~FrameRuntimeAgent();
 
@@ -63,6 +66,7 @@ private:
     Inspector::InjectedScript injectedScriptForEval(Inspector::Protocol::ErrorString&, std::optional<Inspector::Protocol::Runtime::ExecutionContextId>&&) override;
     void muteConsole() override;
     void unmuteConsole() override;
+    bool vmOutlivesInspectedTarget() const override { return true; }
     void reportExecutionContextCreation();
     void notifyContextCreated(JSC::JSGlobalObject*, const DOMWrapperWorld&, SecurityOrigin* = nullptr);
     String frameIdForProtocol() const;

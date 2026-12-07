@@ -34,7 +34,7 @@
 #include <wtf/BubbleSort.h>
 #include <wtf/Deque.h>
 
-namespace JSC { namespace B3 { namespace Air {
+namespace JSC::B3::Air {
 
 namespace {
 
@@ -45,17 +45,17 @@ public:
     {
     }
 
-    bool NODELETE isEmpty() const
+    NODELETE bool isEmpty() const
     {
         return blocks.isEmpty();
     }
 
-    size_t NODELETE size() const
+    NODELETE size_t size() const
     {
         return blocks.size();
     }
 
-    BasicBlock* NODELETE pop(IndexSet<BasicBlock*>& done)
+    NODELETE BasicBlock* pop(IndexSet<BasicBlock*>& done)
     {
         if (startNewChain) {
             startNewChain = false;
@@ -65,7 +65,7 @@ public:
         return popChain(done);
     }
 
-    void NODELETE markStartNewChain()
+    NODELETE void markStartNewChain()
     {
         startNewChain = true;
     }
@@ -75,7 +75,7 @@ public:
         blocks.append(block);
     }
 
-    BasicBlock* NODELETE popChain(IndexSet<BasicBlock*>& done)
+    NODELETE BasicBlock* popChain(IndexSet<BasicBlock*>& done)
     {
         // Take the last added successor to continue the chain.
         // This transforms a jump into a fallthrough.
@@ -89,7 +89,7 @@ public:
         return nullptr;
     }
 
-    BasicBlock* NODELETE popNewChain(IndexSet<BasicBlock*>& done)
+    NODELETE BasicBlock* popNewChain(IndexSet<BasicBlock*>& done)
     {
         // Take the oldest added successor to start a new chain.
         // We prefer this,
@@ -449,6 +449,6 @@ void optimizeBlockOrder(Code& code)
     }
 }
 
-} } } // namespace JSC::B3::Air
+} // namespace JSC::B3::Air
 
 #endif // ENABLE(B3_JIT)

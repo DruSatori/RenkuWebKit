@@ -27,8 +27,9 @@
 #import "_WKProcessPoolConfigurationInternal.h"
 
 #import "LegacyGlobalSettings.h"
-#import <WebCore/WebCoreObjCExtras.h>
+#import "WKObject.h"
 #import <objc/runtime.h>
+#import <wtf/Borrow.h>
 #import <wtf/RetainPtr.h>
 #import <wtf/cocoa/VectorCocoa.h>
 
@@ -47,11 +48,10 @@ ALLOW_DEPRECATED_IMPLEMENTATIONS_END
     return self;
 }
 
+WK_OBJECT_DEALLOC_ON_MAIN_THREAD(_WKProcessPoolConfiguration);
+
 - (void)dealloc
 {
-    if (WebCoreObjCScheduleDeallocateOnMainRunLoop(_WKProcessPoolConfiguration.class, self))
-        return;
-
     SUPPRESS_UNRETAINED_ARG _processPoolConfiguration->~ProcessPoolConfiguration();
 
     [super dealloc];
@@ -145,14 +145,13 @@ ALLOW_DEPRECATED_IMPLEMENTATIONS_END
         return @[ ];
 
     return createNSArray(paths, [] (auto& path) {
-        return [NSURL fileURLWithFileSystemRepresentation:path.utf8().data() isDirectory:NO relativeToURL:nil];
+        return [NSURL fileURLWithFileSystemRepresentation:makeUTF8CString(path).legacyCStringPointer() isDirectory:NO relativeToURL:nil];
     }).autorelease();
 }
 
 - (void)setAdditionalReadAccessAllowedURLs:(NSArray<NSURL *> *)additionalReadAccessAllowedURLs
 {
-    Vector<String> paths;
-    paths.reserveInitialCapacity(additionalReadAccessAllowedURLs.count);
+    Vector<String> paths(ReserveCapacityTag { }, additionalReadAccessAllowedURLs.count);
     for (NSURL *url in additionalReadAccessAllowedURLs) {
         if (!url.isFileURL)
             [NSException raise:NSInvalidArgumentException format:@"%@ is not a file URL", url];
@@ -348,7 +347,7 @@ ALLOW_DEPRECATED_IMPLEMENTATIONS_END
 
 - (id)copyWithZone:(NSZone *)zone
 {
-    return [wrapper(protect(*_processPoolConfiguration)->copy()) retain];
+    return wrapper(protect(*_processPoolConfiguration)->copy()).leakRef();
 }
 
 - (NSString *)customWebContentServiceBundleIdentifier
@@ -390,11 +389,21 @@ ALLOW_DEPRECATED_IMPLEMENTATIONS_END
     return _processPoolConfiguration->memoryFootprintPollIntervalForTesting().seconds();
 }
 
+- (void)setMemoryLimitForTesting:(size_t)limit
+{
+    _processPoolConfiguration->setMemoryLimitForTesting(limit);
+}
+
+- (size_t)memoryLimitForTesting
+{
+    return _processPoolConfiguration->memoryLimitForTesting();
+}
+
 - (NSArray<NSNumber *> *)memoryFootprintNotificationThresholds
 {
     const auto& thresholds = _processPoolConfiguration->memoryFootprintNotificationThresholds();
     RetainPtr result = adoptNS([[NSMutableArray alloc] initWithCapacity: thresholds.size()]);
-    for (auto& threshold : thresholds)
+    for (auto& threshold : borrow(thresholds))
         [result addObject:@(threshold)];
     return result.autorelease();
 }

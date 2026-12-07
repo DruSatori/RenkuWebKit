@@ -26,8 +26,7 @@
 #include "StyleRule.h"
 #include <wtf/CompactRefPtrTuple.h>
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 enum class MatchBasedOnRuleHash : unsigned {
     None,
@@ -55,13 +54,19 @@ public:
     }
 
 #if ENABLE(CSS_SELECTOR_JIT)
-    CompiledSelector& compiledSelector() const { return styleRule().compiledSelectorForListIndex(m_selectorListIndex); }
+    CompiledSelector& compiledSelector() const
+    {
+        if (!styleRule().hasCompiledSelectors()) [[unlikely]]
+            protect(styleRule())->ensureCompiledSelectors();
+        return styleRule().compiledSelectorForListIndex(m_selectorListIndex);
+    }
 #endif
     
     unsigned selectorIndex() const { return m_styleRuleWithSelectorIndex.type(); }
     unsigned selectorListIndex() const { return m_selectorListIndex; }
 
     bool canMatchPseudoElement() const { return m_canMatchPseudoElement; }
+    PseudoElementBoxGeneration pseudoElementBoxGeneration() const { return static_cast<PseudoElementBoxGeneration>(m_pseudoElementBoxGeneration); }
     MatchBasedOnRuleHash matchBasedOnRuleHash() const { return static_cast<MatchBasedOnRuleHash>(m_matchBasedOnRuleHash); }
     unsigned linkMatchType() const { return m_linkMatchType; }
     void setLinkMatchType(unsigned value) { m_linkMatchType = value; }
@@ -84,13 +89,13 @@ private:
     unsigned m_propertyAllowlist : 3;
     unsigned m_isStartingStyle : 1;
     unsigned m_isEnabled : 1;
+    unsigned m_pseudoElementBoxGeneration : 1;
     // If we have more rules than 2^bitcount here we'll get confused about rule order.
     unsigned m_position : 21;
     SelectorFilter::Hashes m_descendantSelectorIdentifierHashes;
 };
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style
 
 namespace WTF {
 

@@ -48,7 +48,7 @@
 #include <cstdlib>
 #include <wtf/text/StringBuilder.h>
 
-namespace JSC { namespace DFG {
+namespace JSC::DFG {
 
 class StrengthReductionPhase : public Phase {
     static constexpr bool verbose = false;
@@ -81,7 +81,7 @@ public:
     }
 
 private:
-    static bool NODELETE foldPurifyNaN(Edge& edge)
+    NODELETE static bool foldPurifyNaN(Edge& edge)
     {
         if (edge->op() == PurifyNaN) {
             edge = edge->child1();
@@ -90,7 +90,7 @@ private:
         return false;
     }
 
-    static bool NODELETE foldPurifyNaNOnBinary(Node* node)
+    NODELETE static bool foldPurifyNaNOnBinary(Node* node)
     {
         bool result = false;
         if (node->isBinaryUseKind(DoubleRepUse)) {
@@ -100,11 +100,48 @@ private:
         return result;
     }
 
-    static bool NODELETE foldPurifyNaNOnUnary(Node* node)
+    NODELETE static bool foldPurifyNaNOnUnary(Node* node)
     {
         if (node->child1().useKind() == DoubleRepUse)
             return foldPurifyNaN(node->child1());
         return false;
+    }
+
+    // Only the CPS run, which directly follows BackwardsPropagation, can trust use flags. Later phases,
+    // starting with ConstantFolding, insert arithmetic without them, which would look truncatable.
+    bool hasBytecodeUseFlags() const
+    {
+        return m_graph.m_form != SSA;
+    }
+
+    bool relaxArithMode(Arith::Mode relaxedMode)
+    {
+        ASSERT(relaxedMode == Arith::Unchecked || relaxedMode == Arith::CheckOverflow);
+        Arith::Mode mode = m_node->arithMode();
+        if (mode != Arith::CheckOverflowAndNegativeZero && !(mode == Arith::CheckOverflow && relaxedMode == Arith::Unchecked))
+            return false;
+        m_node->setArithMode(relaxedMode);
+        m_changed = true;
+        return true;
+    }
+
+    void relaxDivOrModArithMode()
+    {
+        if (!hasBytecodeUseFlags())
+            return;
+        bool isInt32Operation = m_node->isBinaryInt32UseKind();
+        bool isInt52Operation = m_node->isBinaryUseKind(Int52RepUse);
+        if (!isInt32Operation && !isInt52Operation)
+            return;
+
+        // Even on integer operands, div and mod can produce fractions, NaN, and -0, so truncation
+        // alone does not make an unchecked result correct.
+        NodeFlags flags = m_node->arithNodeFlags();
+        if ((isInt52Operation || bytecodeCanTruncateInteger(flags)) && bytecodeCanIgnoreNaNAndInfinity(flags) && bytecodeCanIgnoreNegativeZero(flags)) {
+            if (relaxArithMode(Arith::Unchecked))
+                m_node->clearFlags(NodeMustGenerate);
+        } else if (bytecodeCanIgnoreNegativeZero(flags))
+            relaxArithMode(Arith::CheckOverflow);
     }
 
     void handleNode()
@@ -112,7 +149,6 @@ private:
         switch (m_node->op()) {
         case Branch:
         case PurifyNaN:
-        case DoubleAsInt32:
         case ValueToInt32:
         case GlobalIsNaN:
         case NumberIsNaN:
@@ -128,10 +164,42 @@ private:
         case ArithFloor:
         case ArithCeil:
         case ArithTrunc:
+        case ArithSign:
         case ArithSqrt:
-        case ArithAbs:
-        case ArithNegate:
         case ArithUnary: {
+            if (foldPurifyNaNOnUnary(m_node))
+                m_changed = true;
+            break;
+        }
+
+        case DoubleAsInt32: {
+            if (hasBytecodeUseFlags() && bytecodeCanIgnoreNegativeZero(m_node->arithNodeFlags()))
+                relaxArithMode(Arith::CheckOverflow);
+            if (foldPurifyNaNOnUnary(m_node))
+                m_changed = true;
+            break;
+        }
+
+        case ArithAbs: {
+            if (hasBytecodeUseFlags() && isInt32(m_node->child1().useKind()) && bytecodeCanTruncateInteger(m_node->arithNodeFlags())) {
+                if (relaxArithMode(Arith::Unchecked))
+                    m_node->clearFlags(NodeMustGenerate);
+            }
+            if (foldPurifyNaNOnUnary(m_node))
+                m_changed = true;
+            break;
+        }
+
+        case ArithNegate: {
+            if (hasBytecodeUseFlags()) {
+                NodeFlags flags = m_node->arithNodeFlags();
+                UseKind useKind = m_node->child1().useKind();
+                if (isInt32(useKind) && bytecodeCanTruncateInteger(flags)) {
+                    if (relaxArithMode(Arith::Unchecked))
+                        m_node->clearFlags(NodeMustGenerate);
+                } else if ((isInt32(useKind) || useKind == Int52RepUse) && bytecodeCanIgnoreNegativeZero(flags))
+                    relaxArithMode(Arith::CheckOverflow);
+            }
             if (foldPurifyNaNOnUnary(m_node))
                 m_changed = true;
             break;
@@ -185,10 +253,14 @@ private:
             break;
             
         case ArithAdd:
+            if (hasBytecodeUseFlags() && m_node->isBinaryInt32UseKind() && bytecodeCanTruncateInteger(m_node->arithNodeFlags())) {
+                if (relaxArithMode(Arith::Unchecked))
+                    m_node->clearFlags(NodeMustGenerate);
+            }
             handleCommutativity();
             if (foldPurifyNaNOnBinary(m_node))
                 m_changed = true;
-            
+
             if (m_node->child2()->isInt32Constant() && !m_node->child2()->asInt32()) {
                 convertToIdentityOverChild1();
                 break;
@@ -199,13 +271,23 @@ private:
         case ValueBitOr:
         case ValueBitAnd:
         case ValueBitXor: {
-            // FIXME: we should maybe support the case where one operand is always HeapBigInt and the other is always BigInt32?
-            if (m_node->binaryUseKind() == AnyBigIntUse || m_node->binaryUseKind() == BigInt32Use || m_node->binaryUseKind() == HeapBigIntUse)
+            if (m_node->binaryUseKind() == HeapBigIntUse)
                 handleCommutativity();
             break;
         }
 
         case ArithMul: {
+            if (hasBytecodeUseFlags()) {
+                NodeFlags flags = m_node->arithNodeFlags();
+                bool canTruncate = bytecodeCanTruncateInteger(flags) && m_graph.mulProductIsExact(m_node);
+                if (m_node->isBinaryInt32UseKind() && canTruncate) {
+                    if (relaxArithMode(Arith::Unchecked))
+                        m_node->clearFlags(NodeMustGenerate);
+                } else if ((m_node->isBinaryInt32UseKind() || m_node->isBinaryUseKind(Int52RepUse))
+                    && (bytecodeCanIgnoreNegativeZero(flags) || m_node->child1().node() == m_node->child2().node()))
+                    relaxArithMode(Arith::CheckOverflow);
+            }
+
             handleCommutativity();
             if (foldPurifyNaNOnBinary(m_node))
                 m_changed = true;
@@ -239,6 +321,11 @@ private:
             break;
         }
         case ArithSub: {
+            if (hasBytecodeUseFlags() && m_node->isBinaryInt32UseKind() && bytecodeCanTruncateInteger(m_node->arithNodeFlags())) {
+                if (relaxArithMode(Arith::Unchecked))
+                    m_node->clearFlags(NodeMustGenerate);
+            }
+
             if (foldPurifyNaNOnBinary(m_node))
                 m_changed = true;
 
@@ -279,6 +366,8 @@ private:
             break;
 
         case ArithMod: {
+            relaxDivOrModArithMode();
+
             if (foldPurifyNaNOnBinary(m_node))
                 m_changed = true;
 
@@ -315,6 +404,8 @@ private:
         }
 
         case ArithDiv: {
+            relaxDivOrModArithMode();
+
             if (foldPurifyNaNOnBinary(m_node))
                 m_changed = true;
 
@@ -334,6 +425,28 @@ private:
                     break;
                 }
             }
+            break;
+        }
+
+        case NewTypedArray:
+        case NewTypedArrayBuffer: {
+            if (!(m_node->flags() & NodeMustGenerate))
+                break;
+            if (m_node->child1().useKind() != Int32Use && m_node->child1().useKind() != Int52RepUse)
+                break;
+            if (!m_node->child1()->isAnyIntConstant())
+                break;
+
+            // Only a length that cannot throw a RangeError lets an unused allocation be removed.
+            int64_t length = m_node->child1()->asAnyInt();
+            if (length < 0)
+                break;
+            size_t elementByteSize = m_node->op() == NewTypedArray ? elementSize(m_node->typedArrayType()) : 1;
+            if (static_cast<uint64_t>(length) > MAX_ARRAY_BUFFER_SIZE / elementByteSize)
+                break;
+
+            m_node->clearFlags(NodeMustGenerate);
+            m_changed = true;
             break;
         }
 
@@ -518,7 +631,7 @@ private:
                 break;
             }
 
-            if (m_node->binaryUseKind() == BigInt32Use || m_node->binaryUseKind() == HeapBigIntUse || m_node->binaryUseKind() == AnyBigIntUse)
+            if (m_node->binaryUseKind() == HeapBigIntUse)
                 handleCommutativity();
 
             break;
@@ -538,10 +651,10 @@ private:
                     if (!string2)
                         break;
 
-                    StringBuilder builder;
+                    StringBuilder builder(OverflowPolicy::RecordOverflow);
                     builder.append(string1);
                     builder.append(string2);
-                    if (!builder.hasOverflowed()) {
+                    if (!builder.hasOverflowed()) [[likely]] {
                         LazyJSValue value = LazyJSValue::newString(m_graph, builder.toString());
                         auto* constant = m_insertionSet.insertNode(m_nodeIndex, SpecNone, LazyJSConstant, m_node->origin, OpInfo(m_graph.m_lazyJSValues.add(value)));
                         m_node->child2().setNode(constant);
@@ -563,11 +676,11 @@ private:
             if (!string1)
                 break;
 
-            StringBuilder builder;
+            StringBuilder builder(OverflowPolicy::RecordOverflow);
             builder.append(string0);
             builder.append(string1);
             if (!m_node->child3()) {
-                if (!builder.hasOverflowed()) {
+                if (!builder.hasOverflowed()) [[likely]] {
                     convertToLazyJSValue(m_node, LazyJSValue::newString(m_graph, builder.toString()));
                     m_changed = true;
                 }
@@ -576,7 +689,7 @@ private:
 
             String string2 = m_node->child3()->tryGetString(m_graph);
             if (!string2) {
-                if (!builder.hasOverflowed()) {
+                if (!builder.hasOverflowed()) [[likely]] {
                     LazyJSValue value = LazyJSValue::newString(m_graph, builder.toString());
                     auto* constant = m_insertionSet.insertNode(m_nodeIndex, SpecNone, LazyJSConstant, m_node->origin, OpInfo(m_graph.m_lazyJSValues.add(value)));
                     m_node->child1().setNode(constant);
@@ -588,7 +701,7 @@ private:
             }
 
             builder.append(string2);
-            if (!builder.hasOverflowed()) {
+            if (!builder.hasOverflowed()) [[likely]] {
                 convertToLazyJSValue(m_node, LazyJSValue::newString(m_graph, builder.toString()));
                 m_changed = true;
             }
@@ -684,12 +797,10 @@ private:
                 }
             }
             if (m_node->arrayMode().type() == Array::String) {
-                bool changed = false;
                 while (m_node->child1()->op() == ResolveRope) {
-                    m_node->child1() = m_node->child1()->child1();
-                    changed = true;
+                    m_node->child1().setNode(m_node->child1()->child1().node());
+                    m_changed = true;
                 }
-                m_changed = changed;
                 break;
             }
             break;
@@ -728,6 +839,9 @@ private:
 
             auto* regExp = vm().regExpCache()->lookup(vm(), pattern, flags.value());
             if (!regExp)
+                break;
+
+            if (!regExp->isValid())
                 break;
 
             m_node->convertToNewRegExp(m_graph.freezeStrong(regExp), m_insertionSet.insertConstantForUse(m_nodeIndex, m_node->origin, jsNumber(0), UntypedUse));
@@ -998,9 +1112,9 @@ private:
                         unsigned vectorLength =
                             Butterfly::optimalContiguousVectorLength(structure, publicLength);
 
-                        UniquedStringImpl* indexUID = vm().propertyNames->index.impl();
-                        UniquedStringImpl* inputUID = vm().propertyNames->input.impl();
-                        UniquedStringImpl* groupsUID = vm().propertyNames->groups.impl();
+                        UniquedStringImpl* indexUID = Identifiers::indexAtom().impl();
+                        UniquedStringImpl* inputUID = Identifiers::inputAtom().impl();
+                        UniquedStringImpl* groupsUID = Identifiers::groupsAtom().impl();
                         unsigned indexIndex = m_graph.identifiers().ensure(indexUID);
                         unsigned inputIndex = m_graph.identifiers().ensure(inputUID);
                         unsigned groupsIndex = m_graph.identifiers().ensure(groupsUID);
@@ -1147,9 +1261,6 @@ private:
                 if (regExp->globalOrSticky())
                     return false;
 
-                if (regExp->eitherUnicode())
-                    return false;
-
                 auto jitCodeBlock = regExp->getRegExpJITCodeBlock();
                 if (!jitCodeBlock)
                     return false;
@@ -1167,7 +1278,7 @@ private:
                 unsigned alignedFrameSize = WTF::roundUpToMultipleOf<stackAlignmentBytes()>(inlineCodeStats8Bit.stackSize());
 
                 if (alignedFrameSize)
-                    m_graph.m_parameterSlots = std::max(m_graph.m_parameterSlots, argumentCountForStackSize(alignedFrameSize));
+                    m_graph.m_parameterSlots = std::max<unsigned>(m_graph.m_parameterSlots, alignedFrameSize / sizeof(Register));
 
                 NodeOrigin origin = m_node->origin;
                 m_insertionSet.insertNode(m_nodeIndex, SpecNone, Check, origin, m_node->children.justChecks());
@@ -1269,7 +1380,7 @@ private:
                 break;
             }
 
-            StringBuilder builder;
+            StringBuilder builder(OverflowPolicy::RecordOverflow);
 
             unsigned lastIndex = 0;
             unsigned startPosition = 0;
@@ -1300,11 +1411,8 @@ private:
                 unsigned replLen = replace.length();
                 if (lastIndex < result.start || replLen) {
                     builder.appendSubstring(string, lastIndex, result.start - lastIndex);
-                    if (replLen) {
-                        StringBuilder replacement;
-                        substituteBackreferences(replacement, replace, string, ovector.span().data(), regExp);
-                        builder.append(replacement);
-                    }
+                    if (replLen)
+                        substituteBackreferences(builder, replace, string, ovector.span().data(), regExp);
                 }
 
                 lastIndex = result.end;
@@ -1325,6 +1433,13 @@ private:
             if (!ok)
                 break;
 
+            bool isUnchanged = !lastIndex && builder.isEmpty();
+            if (!isUnchanged) {
+                builder.appendSubstring(string, lastIndex);
+                if (builder.hasOverflowed()) [[unlikely]]
+                    break;
+            }
+
             // We are committed at this point.
             m_changed = true;
 
@@ -1344,12 +1459,10 @@ private:
                 origin = origin.withInvalidExit();
             }
 
-            if (!lastIndex && builder.isEmpty())
+            if (isUnchanged)
                 m_node->convertToIdentityOn(stringNode);
-            else {
-                builder.appendSubstring(string, lastIndex);
+            else
                 m_node->convertToLazyJSConstant(m_graph, LazyJSValue::newString(m_graph, builder.toString()));
-            }
 
             m_node->origin = origin;
             break;
@@ -1596,7 +1709,7 @@ private:
         case GetByValMegamorphic: {
             Edge& baseEdge = m_graph.child(m_node, 0);
             Edge& keyEdge = m_graph.child(m_node, 1);
-            if (baseEdge.useKind() == ObjectUse && m_node->arrayMode().type() == Array::Generic) {
+            if ((baseEdge.useKind() == ObjectUse || (m_node->op() == GetByValMegamorphic && baseEdge.useKind() == CellUse)) && m_node->arrayMode().type() == Array::Generic) {
                 if (keyEdge->op() == MakeRope) {
                     keyEdge->setOp(MakeAtomString);
                     m_changed = true;
@@ -1803,6 +1916,17 @@ private:
         case Construct:
         case TailCallInlinedCaller:
         case TailCall: {
+            if (m_node->op() != Construct) {
+                while (true) {
+                    Node* boundFunction = m_graph.varArgChild(m_node, 0).node();
+                    if (!boundFunction->hasNumberOfBoundArguments() || boundFunction->numberOfBoundArguments())
+                        break;
+                    m_graph.varArgChild(m_node, 0) = Edge(m_graph.child(boundFunction, 0).node());
+                    m_graph.varArgChild(m_node, 1) = Edge(m_graph.child(boundFunction, 1).node());
+                    m_changed = true;
+                }
+            }
+
             ExecutableBase* executable = nullptr;
             Edge callee = m_graph.varArgChild(m_node, 0);
             CallVariant callVariant;
@@ -1820,11 +1944,6 @@ private:
 
             if (m_graph.m_plan.isUnlinked())
                 break;
-
-            if (m_graph.m_plan.isFTL()) {
-                if (Options::useHandlerICInFTL())
-                    break;
-            }
 
 #if ENABLE(WEBASSEMBLY)
             // FIXME: Support wasm IC.
@@ -2137,6 +2256,6 @@ bool performStrengthReduction(Graph& graph)
     return runPhase<StrengthReductionPhase>(graph);
 }
 
-} } // namespace JSC::DFG
+} // namespace JSC::DFG
 
 #endif // ENABLE(DFG_JIT)

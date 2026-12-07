@@ -35,12 +35,12 @@ unsigned g_numberOfOSRExitFuzzChecks;
 
 } // namespace DFG
 
-unsigned NODELETE numberOfStaticOSRExitFuzzChecks()
+NODELETE unsigned numberOfStaticOSRExitFuzzChecks()
 {
     return DFG::g_numberOfStaticOSRExitFuzzChecks;
 }
 
-unsigned NODELETE numberOfOSRExitFuzzChecks()
+NODELETE unsigned numberOfOSRExitFuzzChecks()
 {
     return DFG::g_numberOfOSRExitFuzzChecks;
 }

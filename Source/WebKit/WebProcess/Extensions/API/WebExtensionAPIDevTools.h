@@ -40,15 +40,15 @@ class WebExtensionAPIDevTools : public WebExtensionAPIObject, public JSWebExtens
 
 public:
 #if PLATFORM(COCOA)
-    WebExtensionAPIDevToolsInspectedWindow& inspectedWindow();
-    WebExtensionAPIDevToolsNetwork& network();
-    WebExtensionAPIDevToolsPanels& panels();
+    WebExtensionAPIDevToolsInspectedWindow& inspectedWindow() LIFETIME_BOUND;
+    WebExtensionAPIDevToolsNetwork& network() LIFETIME_BOUND;
+    WebExtensionAPIDevToolsPanels& panels() LIFETIME_BOUND;
 #endif
 
 private:
-    RefPtr<WebExtensionAPIDevToolsInspectedWindow> m_inspectedWindow;
-    RefPtr<WebExtensionAPIDevToolsNetwork> m_network;
-    RefPtr<WebExtensionAPIDevToolsPanels> m_panels;
+    const RefPtr<WebExtensionAPIDevToolsInspectedWindow> m_inspectedWindow;
+    const RefPtr<WebExtensionAPIDevToolsNetwork> m_network;
+    const RefPtr<WebExtensionAPIDevToolsPanels> m_panels;
 };
 
 } // namespace WebKit

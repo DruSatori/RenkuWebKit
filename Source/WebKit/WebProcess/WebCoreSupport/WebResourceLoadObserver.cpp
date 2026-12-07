@@ -39,6 +39,8 @@
 #include <WebCore/LocalFrameInlines.h>
 #include <WebCore/LocalFrameLoaderClient.h>
 #include <WebCore/Settings.h>
+#include <WebCore/StorageAccessQuirks.h>
+#include <wtf/Borrow.h>
 #include <wtf/text/MakeString.h>
 
 namespace WebKit {
@@ -84,8 +86,9 @@ void WebResourceLoadObserver::requestStorageAccessUnderOpener(const RegistrableD
     if (domainInNeedOfStorageAccess != openerDomain
         && !openerDocument.hasRequestedPageSpecificStorageAccessWithUserInteraction(domainInNeedOfStorageAccess)
         && !openerUrl.isAboutBlank()) {
-        Ref { WebProcess::singleton().ensureNetworkProcessConnection().connection() }->send(Messages::NetworkConnectionToWebProcess::RequestStorageAccessUnderOpener(domainInNeedOfStorageAccess, openerPage.identifier(), openerDomain), 0);
-        
+        Ref { WebProcess::singleton().ensureNetworkProcessConnection().connection() }->send(Messages::NetworkConnectionToWebProcess::RequestStorageAccessUnderOpener(domainInNeedOfStorageAccess, openerPage.webPageProxyIdentifier(), openerDomain), 0);
+
+        // Also update the opener's state locally so it doesn't have to wait for the round trip through the network and UI processes.
         openerPage.addDomainWithPageLevelStorageAccess(openerDomain, domainInNeedOfStorageAccess);
 
         // Remember user interaction-based requests since they don't need to be repeated.
@@ -93,7 +96,7 @@ void WebResourceLoadObserver::requestStorageAccessUnderOpener(const RegistrableD
     }
 }
     
-ResourceLoadStatistics& WebResourceLoadObserver::ensureResourceStatisticsForRegistrableDomain(const RegistrableDomain& domain)
+ResourceLoadStatistics& WebResourceLoadObserver::ensureResourceStatisticsForRegistrableDomain(const RegistrableDomain& domain) LIFETIME_BOUND
 {
     RELEASE_ASSERT(!isEphemeral());
 
@@ -403,13 +406,13 @@ void WebResourceLoadObserver::logUserInteractionWithReducedTimeResolution(const 
                 RefPtr webPage = WebPage::fromCorePage(*protect(protect(mainFrameDocument)->page()));
                 RELEASE_LOG_FORWARDABLE(SiteIsolation, WebResourceLoadObserverLogUserInteractionWithReducedTimeResolutionWithRemoteFrame, openerWebPage ? openerWebPage->identifier().toUInt64() : 0);
                 if (webPage && openerWebPage) {
-                    if (auto openerURL = webPage->mainFrameOpenerURL(); !openerURL.isEmpty()) {
+                    if (auto openerURL = webPage->mainFrameOpenerURL(); !openerURL.isEmpty() && !openerURL.isAboutBlank()) {
                         RegistrableDomain openerDomain { openerURL };
                         if (topFrameDomain != openerDomain && !mainFrameDocument->hasRequestedPageSpecificStorageAccessWithUserInteraction(topFrameDomain)) {
                             openerWebPage->addDomainWithPageLevelStorageAccess(openerDomain, topFrameDomain);
                             // FIXME: this message and the message in requestStorageAccessUnderOpener should instead be sent from the UI process. See rdar://183732418.
                             Ref connection = WebProcess::singleton().ensureNetworkProcessConnection().connection();
-                            connection->send(Messages::NetworkConnectionToWebProcess::RequestStorageAccessUnderOpener(topFrameDomain, openerWebPage->identifier(), openerDomain), 0);
+                            connection->send(Messages::NetworkConnectionToWebProcess::RequestStorageAccessUnderOpener(topFrameDomain, openerWebPage->webPageProxyIdentifier(), openerDomain), 0);
                             mainFrameDocument->setHasRequestedPageSpecificStorageAccessWithUserInteraction(topFrameDomain);
                         }
                     }
@@ -438,8 +441,8 @@ void WebResourceLoadObserver::logUserInteractionWithReducedTimeResolution(const 
         auto escapedURL = escapeForJSON(url.string());
         auto escapedDomain = escapeForJSON(topFrameDomain.string());
 
-        LOCAL_LOG("{ \"url\": \"%" PUBLIC_LOG_STRING "\",", escapedURL.utf8().data());
-        LOCAL_LOG("  \"domain\" : \"%" PUBLIC_LOG_STRING "\",", escapedDomain.utf8().data());
+        LOCAL_LOG("{ \"url\": \"%" PUBLIC_LOG_STRING "\",", makeUTF8CString(escapedURL));
+        LOCAL_LOG("  \"domain\" : \"%" PUBLIC_LOG_STRING "\",", makeUTF8CString(escapedDomain));
         LOCAL_LOG("  \"until\" : %f }", newTime.secondsSinceEpoch().seconds());
 
 #undef LOCAL_LOG
@@ -476,13 +479,13 @@ bool WebResourceLoadObserver::hasCrossPageStorageAccess(const SubFrameDomain& su
 void WebResourceLoadObserver::setDomainsWithCrossPageStorageAccess(HashMap<TopFrameDomain, Vector<SubFrameDomain>>&& domains, CompletionHandler<void()>&& completionHandler)
 {
     for (const auto& [topDomain, subResourceDomains] : domains) {
-        for (auto& subResourceDomain : subResourceDomains) {
+        for (auto& subResourceDomain : borrow(subResourceDomains)) {
             m_domainsWithCrossPageStorageAccess.ensure(topDomain, [] {
                 return HashSet<RegistrableDomain> { };
             }).iterator->value.add(subResourceDomain);
 
             // Some sites have quirks where multiple login domains require storage access.
-            if (auto additionalLoginDomain = WebCore::NetworkStorageSession::findAdditionalLoginDomain(topDomain, subResourceDomain)) {
+            if (auto additionalLoginDomain = WebCore::findAdditionalLoginDomain(topDomain, subResourceDomain)) {
                 m_domainsWithCrossPageStorageAccess.ensure(topDomain, [] {
                     return HashSet<RegistrableDomain> { };
                 }).iterator->value.add(*additionalLoginDomain);

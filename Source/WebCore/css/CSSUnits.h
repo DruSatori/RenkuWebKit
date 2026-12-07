@@ -147,6 +147,7 @@ enum class CSSUnitCategory : uint8_t {
     AbsoluteLength,
     FontRelativeLength,
     ViewportPercentageLength,
+    ContainerPercentageLength,
     Angle,
     Time,
     Frequency,
@@ -155,11 +156,11 @@ enum class CSSUnitCategory : uint8_t {
     Other
 };
 
-CSSUnitCategory NODELETE unitCategory(CSSUnitType);
-CSSUnitType NODELETE canonicalUnitTypeForCategory(CSSUnitCategory);
-CSSUnitType NODELETE canonicalUnitTypeForUnitType(CSSUnitType);
-std::optional<double> NODELETE conversionToCanonicalUnitsScaleFactor(CSSUnitType);
-bool NODELETE conversionToCanonicalUnitRequiresConversionData(CSSUnitType);
+NODELETE CSSUnitCategory unitCategory(CSSUnitType);
+NODELETE CSSUnitType canonicalUnitTypeForCategory(CSSUnitCategory);
+NODELETE CSSUnitType canonicalUnitTypeForUnitType(CSSUnitType);
+NODELETE std::optional<double> conversionToCanonicalUnitsScaleFactor(CSSUnitType);
+NODELETE bool conversionToCanonicalUnitRequiresConversionData(CSSUnitType);
 ASCIILiteral unitTypeString(CSSUnitType);
 
 WTF::TextStream& operator<<(WTF::TextStream&, CSSUnitCategory);

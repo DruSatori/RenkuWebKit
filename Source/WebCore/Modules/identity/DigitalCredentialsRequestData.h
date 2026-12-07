@@ -25,24 +25,25 @@
 
 #pragma once
 
-#include <WebCore/DigitalCredentialsMobileDocumentRequestData.h>
-#include <WebCore/MobileDocumentRequest.h>
+#include <WebCore/DigitalCredentialsProtocols.h>
+#include <WebCore/DigitalCredentialsSecurityOriginData.h>
 #include <WebCore/UnvalidatedDigitalCredentialRequest.h>
-#include <WebCore/ValidatedMobileDocumentRequest.h>
 #include <wtf/Variant.h>
 #include <wtf/Vector.h>
 
 namespace WebCore {
 
-using DigitalCredentialRequestTypes = MobileDocumentRequest;
-using ValidatedDigitalCredentialRequest = ValidatedMobileDocumentRequest;
+struct DigitalCredentialsRequestData : DigitalCredentialsSecurityOriginData {
+    Vector<ValidatedDigitalCredentialRequest> requests;
+};
 
-using DigitalCredentialsRequestData = Variant<
-    DigitalCredentialsMobileDocumentRequestData
->;
+inline bool isWithinOpenID4VPRequestCountLimit(const Vector<ValidatedDigitalCredentialRequest>& requests)
+{
+    return std::ranges::count_if(requests, [](auto& request) {
+        return std::holds_alternative<ValidatedOpenID4VPRequest>(request);
+    }) <= static_cast<std::ptrdiff_t>(maxOpenID4VPRequestCount);
+}
 
-using DigitalCredentialsRawRequests = Variant<
-    Vector<UnvalidatedDigitalCredentialRequest>
-    >;
+using DigitalCredentialsRawRequests = Vector<UnvalidatedDigitalCredentialRequest>;
 
 } // namespace WebCore

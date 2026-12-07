@@ -26,6 +26,7 @@
 #include <WebCore/CachedResourceHandle.h>
 #include <WebCore/DragActions.h>
 #include <WebCore/DragImage.h>
+#include <WebCore/ImageRenditionOptions.h>
 #include <wtf/CheckedRef.h>
 #include <wtf/RefCountedAndCanMakeWeakPtr.h>
 #include <wtf/text/WTFString.h>
@@ -58,7 +59,7 @@ public:
     String dropEffect() const;
     void setDropEffect(const String&);
 
-    String NODELETE effectAllowed() const;
+    NODELETE String effectAllowed() const;
     void setEffectAllowed(const String&);
 
     DataTransferItemList& items(Document&);
@@ -80,14 +81,14 @@ public:
 
     void makeInvalidForSecurity() { m_storeMode = StoreMode::Invalid; }
 
-    bool NODELETE canReadTypes() const;
-    bool NODELETE canReadData() const;
-    bool NODELETE canWriteData() const;
+    NODELETE bool canReadTypes() const;
+    NODELETE bool canReadData() const;
+    NODELETE bool canWriteData() const;
 
     bool hasFileOfType(const String&);
     bool hasStringOfType(Document&, const String&);
 
-    Pasteboard& pasteboard() { return *m_pasteboard; }
+    Pasteboard& pasteboard() LIFETIME_BOUND { return *m_pasteboard; }
     void commitToPasteboard(Pasteboard&);
 
 #if ENABLE(DRAG_SUPPORT)
@@ -104,12 +105,12 @@ public:
     void setDestinationOperationMask(OptionSet<DragOperation>);
 
     void setDragHasStarted() { m_shouldUpdateDragImage = true; }
-    DragImageRef createDragImage(const Document*, IntPoint& dragLocation) const;
+    std::pair<DragImage, IntPoint> createDragImage(const Document*) const;
     void updateDragImage(const Document*);
-    RefPtr<Element> NODELETE dragImageElement() const;
+    NODELETE RefPtr<Element> dragImageElement() const;
 
     void moveDragState(Ref<DataTransfer>&&);
-    bool NODELETE hasDragImage() const;
+    NODELETE bool hasDragImage() const;
 
     IntPoint dragLocation() const { return m_dragLocation; }
 #endif
@@ -121,15 +122,7 @@ private:
     enum class Type { CopyAndPaste, DragAndDropData, DragAndDropFiles, InputEvent };
     DataTransfer(StoreMode, std::unique_ptr<Pasteboard>, Type = Type::CopyAndPaste, String&& effectAllowed = "uninitialized"_s);
 
-    bool allowsFileAccess() const
-    {
-#if PLATFORM(COCOA)
-        return !forDrag() || forFileDrag();
-#else
-        // Check https://webkit.org/b/271957 before allowing file access for your port.
-        return false;
-#endif
-    }
+    NODELETE bool allowsFileAccess() const;
 
 #if ENABLE(DRAG_SUPPORT)
     bool forDrag() const { return m_type == Type::DragAndDropData || m_type == Type::DragAndDropFiles; }
@@ -146,22 +139,24 @@ private:
     Vector<String> types(Document&, AddFilesType) const;
     Vector<Ref<File>> filesFromPasteboardAndItemList(ScriptExecutionContext*) const;
 
-    String m_originIdentifier;
     StoreMode m_storeMode;
-    std::unique_ptr<Pasteboard> m_pasteboard;
+    String m_originIdentifier;
+    const std::unique_ptr<Pasteboard> m_pasteboard;
     const std::unique_ptr<DataTransferItemList> m_itemList;
 
     mutable RefPtr<FileList> m_fileList;
 
 #if ENABLE(DRAG_SUPPORT)
-    Type m_type;
     String m_dropEffect;
     String m_effectAllowed;
-    bool m_shouldUpdateDragImage;
-    IntPoint m_dragLocation;
     CachedResourceHandle<CachedImage> m_dragImage;
+    float m_dragImageDensity { 1 };
+    ImageRenditionOptions m_dragImageRendition;
     RefPtr<Element> m_dragImageElement;
     RefPtr<DragImageLoader> m_dragImageLoader;
+    IntPoint m_dragLocation;
+    Type m_type;
+    bool m_shouldUpdateDragImage;
 #endif
 };
 

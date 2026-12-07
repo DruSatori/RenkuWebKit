@@ -35,23 +35,27 @@ namespace WebKit {
 
 class FrameState;
 class WebBackForwardListItem;
+class WebPageProxy;
+class WebProcessProxy;
 
 class WebBackForwardListFrameItem : public RefCountedAndCanMakeWeakPtr<WebBackForwardListFrameItem> {
 public:
     static Ref<WebBackForwardListFrameItem> create(WebBackForwardListItem&, WebBackForwardListFrameItem* parentItem, Ref<FrameState>&&);
     ~WebBackForwardListFrameItem();
 
-    static WebBackForwardListFrameItem* NODELETE itemForID(WebCore::BackForwardItemIdentifier, WebCore::BackForwardFrameItemIdentifier);
+    NODELETE static WebBackForwardListFrameItem* itemForID(WebCore::BackForwardItemIdentifier, WebCore::BackForwardFrameItemIdentifier);
 
-    FrameState& frameState() const { return m_frameState; }
+    FrameState& frameState() const LIFETIME_BOUND { return m_frameState; }
     void updateFrameStatePayload(Ref<FrameState>&&);
 
     Ref<FrameState> copyFrameState();
     Ref<FrameState> copyFrameStateWithChildren();
+    Ref<FrameState> copyFrameStateForReplacingDocument(const URL&);
+    Ref<FrameState> copyFrameStateWithChildrenForProcess(WebPageProxy&, WebProcessProxy&);
 
-    std::optional<WebCore::FrameIdentifier> NODELETE frameID() const;
+    NODELETE std::optional<WebCore::FrameIdentifier> frameID() const;
     WebCore::BackForwardFrameItemIdentifier identifier() const { return m_identifier; }
-    const String& NODELETE url() const LIFETIME_BOUND;
+    NODELETE const String& url() const LIFETIME_BOUND;
 
     WebBackForwardListFrameItem* parent() const { return m_parent; }
     void setParent(WebBackForwardListFrameItem* parent) { m_parent = parent; }
@@ -59,19 +63,21 @@ public:
 
     Ref<WebBackForwardListFrameItem> rootFrame();
     Ref<WebBackForwardListFrameItem> mainFrame();
-    WebBackForwardListFrameItem* NODELETE childItemForFrameID(WebCore::FrameIdentifier);
-    WebBackForwardListFrameItem* NODELETE childItemForFrameName(const String& frameName);
-    WebBackForwardListFrameItem* NODELETE childItemAtIndex(uint64_t);
-    const Vector<Ref<WebBackForwardListFrameItem>>& children() const { return m_children; }
+    NODELETE WebBackForwardListFrameItem* childItemForFrameID(WebCore::FrameIdentifier);
+    NODELETE WebBackForwardListFrameItem* childItemForFrameItemID(WebCore::BackForwardFrameItemIdentifier);
+    NODELETE WebBackForwardListFrameItem* childItemForFrameName(const String& frameName);
+    NODELETE WebBackForwardListFrameItem* childItemAtIndex(uint64_t);
+    const Vector<Ref<WebBackForwardListFrameItem>>& children() const LIFETIME_BOUND { return m_children; }
+    NODELETE bool containsItemSequenceNumber(int64_t) const;
 
-    WebBackForwardListItem* NODELETE backForwardListItem() const;
+    NODELETE WebBackForwardListItem* backForwardListItem() const;
 
     void setChild(Ref<FrameState>&&);
     void clearChildren() { m_children.clear(); }
 
-    void NODELETE updateFrameID(WebCore::FrameIdentifier);
+    NODELETE void updateFrameID(WebCore::FrameIdentifier);
 
-    void NODELETE setWasRestoredFromSession();
+    NODELETE void setWasRestoredFromSession();
 
     String loggingString();
 
@@ -79,8 +85,9 @@ private:
     WebBackForwardListFrameItem(WebBackForwardListItem&, WebBackForwardListFrameItem* parentItem, Ref<FrameState>&&);
 
     String loggingStringAtIndent(size_t);
+    size_t insertionIndexForChild(std::optional<WebCore::FrameIdentifier>) const;
 
-    static HashMap<std::pair<WebCore::BackForwardFrameItemIdentifier, WebCore::BackForwardItemIdentifier>, WeakRef<WebBackForwardListFrameItem>>& NODELETE allItems();
+    NODELETE static HashMap<std::pair<WebCore::BackForwardFrameItemIdentifier, WebCore::BackForwardItemIdentifier>, WeakRef<WebBackForwardListFrameItem>>& allItems();
 
     WeakPtr<WebBackForwardListItem> m_backForwardListItem;
     const WebCore::BackForwardFrameItemIdentifier m_identifier;
@@ -88,10 +95,11 @@ private:
     WeakPtr<WebBackForwardListFrameItem> m_parent;
     Vector<Ref<WebBackForwardListFrameItem>> m_children;
 
-} SWIFT_SHARED_REFERENCE(refWebBackForwardListFrameItem, derefWebBackForwardListFrameItem) SWIFT_RETURNED_AS_UNRETAINED_BY_DEFAULT;
+} DERIVED_CLASS_SWIFT_SHARED_REFERENCE(refWebBackForwardListFrameItem, derefWebBackForwardListFrameItem);
 
 } // namespace WebKit
 
+#if !ENABLE(SWIFT_BASE_CLASS_ANNOTATIONS)
 inline void refWebBackForwardListFrameItem(WebKit::WebBackForwardListFrameItem* obj)
 {
     obj->ref();
@@ -101,3 +109,4 @@ inline void derefWebBackForwardListFrameItem(WebKit::WebBackForwardListFrameItem
 {
     obj->deref();
 }
+#endif

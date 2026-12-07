@@ -1,7 +1,7 @@
 /*
  * Copyright (C) 2004, 2005, 2006, 2008 Nikolas Zimmermann <zimmermann@kde.org>
  * Copyright (C) 2004, 2005, 2006, 2007 Rob Buis <buis@kde.org>
- * Copyright (C) 2018-2024 Apple Inc. All rights reserved.
+ * Copyright (C) 2018-2026 Apple Inc. All rights reserved.
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Library General Public
@@ -52,13 +52,13 @@ public:
     SVGUnitTypes::SVGUnitType patternContentUnits() const { return m_patternContentUnits->currentValue<SVGUnitTypes::SVGUnitType>(); }
     const SVGTransformList& patternTransform() const LIFETIME_BOUND { return m_patternTransform->currentValue(); }
 
-    SVGAnimatedLength& xAnimated() { return m_x; }
-    SVGAnimatedLength& yAnimated() { return m_y; }
-    SVGAnimatedLength& widthAnimated() { return m_width; }
-    SVGAnimatedLength& heightAnimated() { return m_height; }
-    SVGAnimatedEnumeration& patternUnitsAnimated() { return m_patternUnits; }
-    SVGAnimatedEnumeration& patternContentUnitsAnimated() { return m_patternContentUnits; }
-    SVGAnimatedTransformList& patternTransformAnimated() { return m_patternTransform; }
+    SVGAnimatedLength& xAnimated() LIFETIME_BOUND { return m_x; }
+    SVGAnimatedLength& yAnimated() LIFETIME_BOUND { return m_y; }
+    SVGAnimatedLength& widthAnimated() LIFETIME_BOUND { return m_width; }
+    SVGAnimatedLength& heightAnimated() LIFETIME_BOUND { return m_height; }
+    SVGAnimatedEnumeration& patternUnitsAnimated() LIFETIME_BOUND { return m_patternUnits; }
+    SVGAnimatedEnumeration& patternContentUnitsAnimated() LIFETIME_BOUND { return m_patternContentUnits; }
+    SVGAnimatedTransformList& patternTransformAnimated() LIFETIME_BOUND { return m_patternTransform; }
 
 private:
     SVGPatternElement(const QualifiedName&, Document&);
@@ -69,11 +69,8 @@ private:
     void svgAttributeChanged(const QualifiedName&) final;
     void childrenChanged(const ChildChange&) final;
 
-    RenderPtr<RenderElement> createElementRenderer(Style::ComputedStyle&&, const RenderTreePosition&) final;
+    RenderPtr<RenderElement> createElementRenderer(UniqueRef<Style::ComputedStyle>&&, const RenderTreePosition&) final;
 
-    bool hasPatternTransformAttribute() const;
-
-    bool isValid() const final { return SVGTests::isValid(); }
     bool needsPendingResourceHandling() const final { return false; }
     bool selfHasRelativeLengths() const final { return true; }
     bool supportsFocus() const final { return false; }

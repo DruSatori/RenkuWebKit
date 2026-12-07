@@ -196,7 +196,7 @@ bool ViewGestureController::isNavigationSwipeGestureRecognizer(UIGestureRecogniz
 void ViewGestureController::installSwipeHandler(UIView *gestureRecognizerView, UIView *swipingView)
 {
     ASSERT(!m_swipeInteractiveTransitionDelegate);
-    m_swipeInteractiveTransitionDelegate = adoptNS([[WKSwipeTransitionController alloc] initWithViewGestureController:this gestureRecognizerView:gestureRecognizerView]);
+    lazyInitialize(m_swipeInteractiveTransitionDelegate, adoptNS([[WKSwipeTransitionController alloc] initWithViewGestureController:this gestureRecognizerView:gestureRecognizerView]));
     m_liveSwipeView = swipingView;
 }
 
@@ -232,7 +232,7 @@ void ViewGestureController::beginSwipeGesture(_UINavigationInteractiveTransition
     // swiping forward will have the correct snapshot.
     if (m_webPageProxyForBackForwardListForCurrentSwipe != page.get()) {
         if (RefPtr currentViewHistoryItem = page->backForwardList().currentItem())
-            protect(backForwardList.currentItem())->setSnapshot(currentViewHistoryItem->snapshot());
+            backForwardList.currentItem()->setSnapshot(currentViewHistoryItem->snapshot());
     }
 
     RetainPtr liveSwipeView = m_liveSwipeView.get();
@@ -281,8 +281,10 @@ void ViewGestureController::beginSwipeGesture(_UINavigationInteractiveTransition
             return true;
         }();
 
-        if (canUseSnapshot)
+        if (canUseSnapshot) {
             [m_snapshotView layer].contents = protect(snapshot->asLayerContents()).get();
+            m_isShowingSwipeSnapshotImage = true;
+        }
 
         WebCore::Color coreColor = snapshot->backgroundColor();
         if (coreColor.isValid())
@@ -494,6 +496,7 @@ void ViewGestureController::resetState()
 {
     [m_snapshotView removeFromSuperview];
     m_snapshotView = nullptr;
+    m_isShowingSwipeSnapshotImage = false;
     
     m_snapshotRemovalTargetRenderTreeSize = 0;
 

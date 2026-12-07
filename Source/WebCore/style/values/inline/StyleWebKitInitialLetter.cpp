@@ -30,15 +30,14 @@
 #include "StyleBuilderChecking.h"
 #include "StylePrimitiveNumericTypes+CSSValueConversion.h"
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 // MARK: - Conversion
 
 auto CSSValueConversion<WebkitInitialLetter>::operator()(BuilderState& state, const CSSValue& value) -> WebkitInitialLetter
 {
     if (RefPtr keywordValue = dynamicDowncast<CSSKeywordValue>(value)) {
-        if (keywordValue->valueID() == CSSValueNormal)
+        if (keywordValue->valueID() == CSSValueID::Normal)
             return CSS::Keyword::Normal { };
 
         state.setCurrentPropertyInvalidAtComputedValueTime();
@@ -61,5 +60,4 @@ auto CSSValueConversion<WebkitInitialLetter>::operator()(BuilderState& state, co
     };
 }
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

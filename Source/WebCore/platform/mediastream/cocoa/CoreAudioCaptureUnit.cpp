@@ -72,7 +72,7 @@ void CoreAudioCaptureUnit::AudioUnitDeallocator::operator()(AudioUnit unit) cons
     PAL::AudioComponentInstanceDispose(unit);
 }
 
-static Expected<CoreAudioCaptureUnit::StoredAudioUnit, OSStatus> createAudioUnit(bool shouldUseVPIO)
+static std::expected<CoreAudioCaptureUnit::StoredAudioUnit, OSStatus> createAudioUnit(bool shouldUseVPIO)
 {
     OSType unitSubType = kAudioUnitSubType_VoiceProcessingIO;
     if (!shouldUseVPIO) {
@@ -97,7 +97,7 @@ static Expected<CoreAudioCaptureUnit::StoredAudioUnit, OSStatus> createAudioUnit
     if (name) {
         String ioUnitName = name;
         CFRelease(name);
-        RELEASE_LOG(WebRTC, "CoreAudioCaptureInternalUnit created \"%" PRIVATE_LOG_STRING "\" component", ioUnitName.utf8().data());
+        RELEASE_LOG(WebRTC, "CoreAudioCaptureInternalUnit created \"%" PRIVATE_LOG_STRING "\" component", makeUTF8CString(ioUnitName));
     }
 #endif
 
@@ -111,7 +111,7 @@ static Expected<CoreAudioCaptureUnit::StoredAudioUnit, OSStatus> createAudioUnit
     return CoreAudioCaptureUnit::StoredAudioUnit(ioUnit);
 }
 
-Expected<UniqueRef<CoreAudioCaptureUnit::InternalUnit>, OSStatus> CoreAudioCaptureInternalUnit::create(bool shouldUseVPIO)
+std::expected<UniqueRef<CoreAudioCaptureUnit::InternalUnit>, OSStatus> CoreAudioCaptureInternalUnit::create(bool shouldUseVPIO)
 {
 #if PLATFORM(MAC)
     if (shouldUseVPIO) {
@@ -224,9 +224,9 @@ Ref<CoreAudioCaptureUnit> CoreAudioCaptureUnit::createNonVPIOUnit()
     return adoptRef(*new CoreAudioCaptureUnit(CanEnableEchoCancellation::No));
 }
 
-static WeakHashSet<CoreAudioCaptureUnit>& NODELETE allCoreAudioCaptureUnits()
+NODELETE static WeakHashSet<CoreAudioCaptureUnit>& allCoreAudioCaptureUnits()
 {
-    ASSERT(isMainThread());
+    RELEASE_ASSERT(isMainThread());
 
     static NeverDestroyed<WeakHashSet<CoreAudioCaptureUnit>> units;
     return units;
@@ -244,14 +244,14 @@ bool CoreAudioCaptureUnit::isAnyUnitCapturing()
     return isAnyUnitCapturingExceptFor(nullptr);
 }
 
-void CoreAudioCaptureUnit::forEach(NOESCAPE Function<void(CoreAudioCaptureUnit&)>&& callback)
+void CoreAudioCaptureUnit::forEach(NOESCAPE const Function<void(CoreAudioCaptureUnit&)>& callback)
 {
-    allCoreAudioCaptureUnits().forEach(WTF::move(callback));
+    allCoreAudioCaptureUnits().forEach(callback);
 }
 
-static Function<void(CoreAudioCaptureUnit&)>& coreAudioCaptureNewUnitCallback()
+NODELETE static Function<void(CoreAudioCaptureUnit&)>& coreAudioCaptureNewUnitCallback()
 {
-    ASSERT(isMainThread());
+    RELEASE_ASSERT(isMainThread());
 
     static NeverDestroyed<Function<void(CoreAudioCaptureUnit&)>> callback;
     return callback.get();
@@ -723,7 +723,7 @@ OSStatus CoreAudioCaptureUnit::startInternal()
     m_microphoneProcsCalled = 0;
     m_microphoneProcsCalledLastTime = 0;
     if (!m_verifyCapturingTimer)
-        m_verifyCapturingTimer = makeUnique<Timer>(*this, &CoreAudioCaptureUnit::verifyIsCapturing);
+        lazyInitialize(m_verifyCapturingTimer, makeUnique<Timer>(*this, &CoreAudioCaptureUnit::verifyIsCapturing));
     m_verifyCapturingTimer->startRepeating(m_ioUnit->verifyCaptureInterval(!m_microphoneProcsCalledLastTime || isProducingMicrophoneSamples()));
 
     updateVoiceActivityDetection();
@@ -741,7 +741,7 @@ void CoreAudioCaptureUnit::isProducingMicrophoneSamplesChanged()
         return;
 
     if (!m_verifyCapturingTimer)
-        m_verifyCapturingTimer = makeUnique<Timer>(*this, &CoreAudioCaptureUnit::verifyIsCapturing);
+        lazyInitialize(m_verifyCapturingTimer, makeUnique<Timer>(*this, &CoreAudioCaptureUnit::verifyIsCapturing));
     m_verifyCapturingTimer->startRepeating(m_ioUnit->verifyCaptureInterval(!m_microphoneProcsCalledLastTime || isProducingMicrophoneSamples()));
 }
 
@@ -755,7 +755,7 @@ void CoreAudioCaptureUnit::updateMutedState(SyncUpdate syncUpdate)
         static constexpr Seconds mutedStateDelay = 500_ms;
 
         if (!m_updateMutedStateTimer)
-            m_updateMutedStateTimer = makeUnique<Timer>(*this, &CoreAudioCaptureUnit::updateMutedStateTimerFired);
+            lazyInitialize(m_updateMutedStateTimer, makeUnique<Timer>(*this, &CoreAudioCaptureUnit::updateMutedStateTimerFired));
         m_updateMutedStateTimer->startOneShot(mutedStateDelay);
         return;
     }
@@ -829,8 +829,8 @@ void CoreAudioCaptureUnit::prewarmAudioUnitCreation(CompletionHandler<void()>&& 
     m_audioUnitCreationWarmupPromise = invokeAsync(WorkQueue::create("CoreAudioCaptureUnit AudioUnit creation"_s, WorkQueue::QOS::UserInitiated).get(), [] {
         return createAudioUnit(true);
     })->whenSettled(RunLoop::mainSingleton(), [weakThis = WeakPtr { *this }, callback = WTF::move(callback)] (auto&& vpioUnitOrError) mutable {
-        if (weakThis && vpioUnitOrError.has_value())
-            weakThis->setStoredVPIOUnit(WTF::move(vpioUnitOrError.value()));
+        if (RefPtr protectedThis = weakThis; protectedThis && vpioUnitOrError.has_value())
+            protectedThis->setStoredVPIOUnit(WTF::move(vpioUnitOrError.value()));
         callback();
         return GenericNonExclusivePromise::createAndResolve();
     });

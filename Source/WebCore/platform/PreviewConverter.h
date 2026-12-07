@@ -82,6 +82,8 @@ public:
     void finishUpdating();
     void updateMainResource();
 
+    void receivedTemporaryFileURL(URL&&);
+
     bool hasClient(PreviewConverterClient&) const;
     void addClient(PreviewConverterClient&);
     void removeClient(PreviewConverterClient&);
@@ -97,7 +99,7 @@ private:
     ResourceResponse platformPreviewResponse() const;
     bool isPlatformPasswordError(const ResourceError&) const;
 
-    template<typename T> void iterateClients(T&& callback);
+    template<typename T> void iterateClients(NOESCAPE T&& callback);
     void appendFromBuffer(const FragmentedSharedBuffer&);
     void didAddClient(PreviewConverterClient&);
     void didFailConvertingWithError(const ResourceError&);
@@ -105,8 +107,9 @@ private:
     void replayToClient(PreviewConverterClient&);
 
     void platformAppend(const SharedBufferDataView&);
-    void platformFailedAppending();
-    void platformFinishedAppending();
+    void platformFailedUpdating();
+    void platformFinishedUpdating();
+    void platformReceivedTemporaryFileURL(URL&&);
     void platformUnlockWithPassword(const String&);
 
     // PreviewPlatformDelegate
@@ -132,7 +135,7 @@ private:
     size_t m_lengthAppended { 0 };
 
 #if USE(QUICK_LOOK)
-    RetainPtr<WebPreviewConverterDelegate> m_platformDelegate;
+    const RetainPtr<WebPreviewConverterDelegate> m_platformDelegate;
     RetainPtr<QLPreviewConverter> m_platformConverter;
 #endif
 };

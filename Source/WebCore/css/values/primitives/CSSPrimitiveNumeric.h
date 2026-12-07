@@ -34,8 +34,7 @@
 #include <wtf/Brigand.h>
 #include <wtf/EnumTraits.h>
 
-namespace WebCore {
-namespace CSS {
+namespace WebCore::CSS {
 
 // MARK: - Primitive Numeric (Raw + UnevaluatedCalc)
 
@@ -130,7 +129,7 @@ template<NumericRaw RawType> struct PrimitiveNumeric {
             return isRaw();
     }
 
-    template<typename... F> decltype(auto) switchOn(F&&... f) const
+    template<typename... F> decltype(auto) switchOn(NOESCAPE F&&... f) const
     {
         auto visitor = WTF::makeVisitor(std::forward<F>(f)...);
 
@@ -344,8 +343,7 @@ auto rangeExpandingCast(T&& value) -> ReplacingRange<T, newRange>
     );
 }
 
-} // namespace CSS
-} // namespace WebCore
+} // namespace WebCore::CSS
 
 namespace WTF {
 

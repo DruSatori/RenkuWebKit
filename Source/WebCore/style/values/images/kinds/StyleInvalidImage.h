@@ -28,29 +28,19 @@
 
 #include "StyleGeneratedImage.h"
 
-namespace WebCore {
-
-class CSSInvalidImageValue;
-
-namespace Style {
+namespace WebCore::Style {
 
 class InvalidImage final : public GeneratedImage {
 public:
-    static Ref<InvalidImage> create();
+    NODELETE static Ref<InvalidImage> create();
 
     virtual ~InvalidImage();
 
     bool operator==(const Image&) const final { return false; }
     bool equals(const InvalidImage&) const { return false; }
-    bool canRender(const RenderElement*, float) const final { return false; }
-
-    static constexpr bool isFixedSize = true;
+    bool canRender(const RenderElement*) const final { return false; }
 
 protected:
-    void didAddClient(RenderElement&) final { }
-    void didRemoveClient(RenderElement&) final { }
-
-    FloatSize fixedSize(const RenderElement&) const final { return { }; }
 
 private:
     InvalidImage();
@@ -58,13 +48,18 @@ private:
     bool isPending() const final { return false; }
     void load(CachedResourceLoader&, const ResourceLoaderOptions&) final;
     bool knownToBeOpaque(const RenderElement&) const { return false; }
+    bool canDraw(const RenderElement&) const final { return false; }
+    bool containsCurrentColor() const final { return false; }
+    bool canDrawAtSize(const RenderElement&, const FloatSize&) const final { return false; }
 
-    RefPtr<WebCore::Image> image(const RenderElement*, const FloatSize&, const GraphicsContext& destinationContext, bool isForFirstLine) const final;
+    ImageDrawResult draw(GraphicsContext&, const RenderElement&, const ImageDrawDescriptor&, const FloatRect& destination, const FloatRect& source, bool isForFirstLine) const final;
+    ImageDrawResult drawAsPattern(GraphicsContext&, const RenderElement&, const ImageDrawDescriptor&, const FloatRect& destination, const FloatRect& tile, const AffineTransform&, const FloatPoint& phase, const FloatSize& spacing, bool isForFirstLine) const final;
+    ImageDrawResult drawTiled(GraphicsContext&, const RenderElement&, const ImageDrawDescriptor&, const FloatRect& destination, const FloatPoint& phase, const FloatSize& tileSize, const FloatSize& spacing, bool isForFirstLine) const final;
+    ImageDrawResult drawNinePiece(GraphicsContext&, const RenderElement&, const ImageDrawDescriptor&, const NinePieceGeometry&) const final;
     Ref<CSSValue> computedStyleValue(const Style::ComputedStyle&) const;
     Ref<DeprecatedCSSOMValue> computedStyleDeprecatedCSSOMValue(CSSValuePool&, const Style::ComputedStyle&, CSSStyleDeclaration&) const final;
 };
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style
 
 SPECIALIZE_TYPE_TRAITS_STYLE_IMAGE(InvalidImage, isInvalidImage)

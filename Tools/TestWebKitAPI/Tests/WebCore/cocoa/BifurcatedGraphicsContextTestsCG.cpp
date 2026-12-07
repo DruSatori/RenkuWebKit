@@ -28,14 +28,15 @@
 #if USE(CG)
 
 #include <WebCore/BifurcatedGraphicsContext.h>
-#include <WebCore/DestinationColorSpace.h>
+#include <WebCore/ColorSpace.h>
 #include <WebCore/DisplayList.h>
 #include <WebCore/DisplayListItems.h>
 #include <WebCore/DisplayListRecorderImpl.h>
 #include <WebCore/FontCascade.h>
 #include <WebCore/FontSelector.h>
-#include <WebCore/GradientImage.h>
 #include <WebCore/GraphicsContextCG.h>
+#include <WebCore/ImageBuffer.h>
+#include <WebCore/NativeImage.h>
 #include <WebCore/TextRun.h>
 #include <numbers>
 
@@ -49,11 +50,11 @@ constexpr CGFloat contextHeight = 1;
 
 TEST(BifurcatedGraphicsContextTests, Basic)
 {
-    auto colorSpace = DestinationColorSpace::SRGB();
+    auto colorSpace = ColorSpace::SRGB();
     RetainPtr primaryCGContext = adoptCF(CGBitmapContextCreate(nullptr, contextWidth, contextHeight, 8, 4 * contextWidth, colorSpace.platformColorSpace(), kCGImageAlphaPremultipliedLast));
 
     GraphicsContextCG primaryContext(primaryCGContext.get());
-    RecorderImpl secondaryContext({ }, FloatRect(0, 0, contextWidth, contextHeight), { });
+    Ref secondaryContext = RecorderImpl::create({ }, FloatRect(0, 0, contextWidth, contextHeight), { });
 
     BifurcatedGraphicsContext ctx(primaryContext, secondaryContext);
 
@@ -65,7 +66,7 @@ TEST(BifurcatedGraphicsContextTests, Basic)
     EXPECT_EQ(primaryData[0], 255);
     EXPECT_EQ(primaryData[1], 0);
     EXPECT_EQ(primaryData[2], 0);
-    Ref displayList = secondaryContext.takeDisplayList();
+    Ref displayList = secondaryContext->takeDisplayList();
     // The secondary context should have a red FillRectWithColor.
     EXPECT_FALSE(displayList->items().empty());
     bool sawFillRect = false;
@@ -83,14 +84,14 @@ TEST(BifurcatedGraphicsContextTests, Basic)
 
 TEST(BifurcatedGraphicsContextTests, Text)
 {
-    RecorderImpl primaryContext({ }, FloatRect(0, 0, contextWidth, contextHeight), { });
-    RecorderImpl secondaryContext({ }, FloatRect(0, 0, contextWidth, contextHeight), { });
+    Ref primaryContext = RecorderImpl::create({ }, FloatRect(0, 0, contextWidth, contextHeight), { });
+    Ref secondaryContext = RecorderImpl::create({ }, FloatRect(0, 0, contextWidth, contextHeight), { });
 
     BifurcatedGraphicsContext ctx(primaryContext, secondaryContext);
 
     FontCascadeDescription description;
     description.setOneFamily("Times"_s);
-    description.setComputedSize(80);
+    description.setUsedSize(80);
     FontCascade font(WTF::move(description));
     font.update();
 
@@ -110,13 +111,24 @@ TEST(BifurcatedGraphicsContextTests, Text)
     };
 
     // Ensure that both contexts have text painting commands.
-    runTest(primaryContext.takeDisplayList());
-    runTest(secondaryContext.takeDisplayList());
+    runTest(primaryContext->takeDisplayList());
+    runTest(secondaryContext->takeDisplayList());
 }
 
-TEST(BifurcatedGraphicsContextTests, DrawTiledGradientImage)
+static RefPtr<NativeImage> createRedImage()
 {
-    auto colorSpace = DestinationColorSpace::SRGB();
+    auto imageBuffer = ImageBuffer::create({ 1, 1 }, RenderingMode::Unaccelerated, RenderingPurpose::Unspecified, 1, ColorSpace::SRGB(), PixelFormat::BGRA8);
+    if (!imageBuffer)
+        return nullptr;
+
+    imageBuffer->context().fillRect(FloatRect { 0, 0, 1, 1 }, Color::red);
+
+    return imageBuffer->copyNativeImage();
+}
+
+TEST(BifurcatedGraphicsContextTests, DrawPattern)
+{
+    auto colorSpace = ColorSpace::SRGB();
     RetainPtr primaryCGContext = adoptCF(CGBitmapContextCreate(nullptr, contextWidth, contextHeight, 8, 4 * contextWidth, colorSpace.platformColorSpace(), kCGImageAlphaPremultipliedLast));
     RetainPtr secondaryCGContext = adoptCF(CGBitmapContextCreate(nullptr, contextWidth, contextHeight, 8, 4 * contextWidth, colorSpace.platformColorSpace(), kCGImageAlphaPremultipliedLast));
 
@@ -124,12 +136,10 @@ TEST(BifurcatedGraphicsContextTests, DrawTiledGradientImage)
     GraphicsContextCG secondaryContext(secondaryCGContext.get());
     BifurcatedGraphicsContext ctx(primaryContext, secondaryContext);
 
-    auto gradient = Gradient::create(Gradient::LinearData { { 0, 0 }, { 1, 1 } }, { ColorInterpolationMethod::SRGB { }, AlphaPremultiplication::Unpremultiplied });
-    gradient->addColorStop({ 0, Color::red });
+    auto redImage = createRedImage();
+    ASSERT_TRUE(redImage);
 
-    auto gradientImage = GradientImage::create(gradient, FloatSize { 1, 1 });
-
-    ctx.drawTiledImage(gradientImage.get(), FloatRect { 0, 0, 100, 100 }, FloatRect { 0, 0, 1, 1 }, FloatSize { 1, 1 }, Image::RepeatTile, Image::RepeatTile);
+    ctx.drawPattern(*redImage, FloatRect { 0, 0, 100, 100 }, FloatRect { 0, 0, 1, 1 }, AffineTransform { }, FloatPoint { }, FloatSize { });
 
     // The primary context should be red.
     CGContextFlush(primaryCGContext.get());
@@ -146,9 +156,9 @@ TEST(BifurcatedGraphicsContextTests, DrawTiledGradientImage)
     EXPECT_EQ(secondaryData[2], 0);
 }
 
-TEST(BifurcatedGraphicsContextTests, DrawGradientImage)
+TEST(BifurcatedGraphicsContextTests, DrawImage)
 {
-    auto colorSpace = DestinationColorSpace::SRGB();
+    auto colorSpace = ColorSpace::SRGB();
     RetainPtr primaryCGContext = adoptCF(CGBitmapContextCreate(nullptr, contextWidth, contextHeight, 8, 4 * contextWidth, colorSpace.platformColorSpace(), kCGImageAlphaPremultipliedLast));
     RetainPtr secondaryCGContext = adoptCF(CGBitmapContextCreate(nullptr, contextWidth, contextHeight, 8, 4 * contextWidth, colorSpace.platformColorSpace(), kCGImageAlphaPremultipliedLast));
 
@@ -156,12 +166,10 @@ TEST(BifurcatedGraphicsContextTests, DrawGradientImage)
     GraphicsContextCG secondaryContext(secondaryCGContext.get());
     BifurcatedGraphicsContext ctx(primaryContext, secondaryContext);
 
-    auto gradient = Gradient::create(Gradient::LinearData { { 0, 0 }, { 1, 1 } }, { ColorInterpolationMethod::SRGB { }, AlphaPremultiplication::Unpremultiplied });
-    gradient->addColorStop({ 0, Color::red });
+    auto redImage = createRedImage();
+    ASSERT_TRUE(redImage);
 
-    auto gradientImage = GradientImage::create(gradient, FloatSize { 1, 1 });
-
-    ctx.drawImage(gradientImage.get(), FloatRect { 0, 0, 100, 100 }, FloatRect { 0, 0, 1, 1 });
+    ctx.drawNativeImage(*redImage, FloatRect { 0, 0, 100, 100 }, FloatRect { 0, 0, 1, 1 });
 
     // The primary context should be red.
     CGContextFlush(primaryCGContext.get());
@@ -180,11 +188,11 @@ TEST(BifurcatedGraphicsContextTests, DrawGradientImage)
 
 TEST(BifurcatedGraphicsContextTests, Borders)
 {
-    auto colorSpace = DestinationColorSpace::SRGB();
+    auto colorSpace = ColorSpace::SRGB();
     RetainPtr primaryCGContext = adoptCF(CGBitmapContextCreate(nullptr, contextWidth, contextHeight, 8, 4 * contextWidth, colorSpace.platformColorSpace(), kCGImageAlphaPremultipliedLast));
 
     GraphicsContextCG primaryContext(primaryCGContext.get());
-    RecorderImpl secondaryContext({ }, FloatRect(0, 0, contextWidth, contextHeight), { });
+    Ref secondaryContext = RecorderImpl::create({ }, FloatRect(0, 0, contextWidth, contextHeight), { });
 
     BifurcatedGraphicsContext ctx(primaryContext, secondaryContext);
 
@@ -204,13 +212,13 @@ TEST(BifurcatedGraphicsContextTests, Borders)
 
 TEST(BifurcatedGraphicsContextTests, TransformedClip)
 {
-    auto colorSpace = DestinationColorSpace::SRGB();
+    auto colorSpace = ColorSpace::SRGB();
     RetainPtr primaryCGContext = adoptCF(CGBitmapContextCreate(nullptr, 100, 100, 8, 4 * 100, colorSpace.platformColorSpace(), kCGImageAlphaPremultipliedLast));
 
     GraphicsContextCG primaryContextCG(primaryCGContext.get());
     GraphicsContext& primaryContext = primaryContextCG;
 
-    RecorderImpl secondaryContextDL({ }, FloatRect(0, 0, 100, 100), { });
+    Ref secondaryContextDL = RecorderImpl::create({ }, FloatRect(0, 0, 100, 100), { });
     GraphicsContext& secondaryContext = secondaryContextDL;
 
     BifurcatedGraphicsContext ctx(primaryContext, secondaryContext);
@@ -262,13 +270,13 @@ TEST(BifurcatedGraphicsContextTests, TransformedClip)
 
 TEST(BifurcatedGraphicsContextTests, ApplyDeviceScaleFactor)
 {
-    auto colorSpace = DestinationColorSpace::SRGB();
+    auto colorSpace = ColorSpace::SRGB();
     RetainPtr primaryCGContext = adoptCF(CGBitmapContextCreate(nullptr, 100, 100, 8, 4 * 100, colorSpace.platformColorSpace(), kCGImageAlphaPremultipliedLast));
 
     GraphicsContextCG primaryContextCG(primaryCGContext.get());
     GraphicsContext& primaryContext = primaryContextCG;
 
-    RecorderImpl secondaryContextDL({ }, FloatRect(0, 0, 100, 100), { });
+    Ref secondaryContextDL = RecorderImpl::create({ }, FloatRect(0, 0, 100, 100), { });
     GraphicsContext& secondaryContext = secondaryContextDL;
 
     BifurcatedGraphicsContext ctx(primaryContext, secondaryContext);
@@ -285,31 +293,32 @@ TEST(BifurcatedGraphicsContextTests, ApplyDeviceScaleFactor)
     EXPECT_EQ(primaryCTM.yScale(), 2);
 }
 
-TEST(BifurcatedGraphicsContextTests, ClipToImageBuffer)
+TEST(BifurcatedGraphicsContextTests, ClipToNativeImage)
 {
-    RecorderImpl primaryContext({ }, FloatRect(0, 0, contextWidth, contextHeight), { });
-    RecorderImpl secondaryContext({ }, FloatRect(0, 0, contextWidth, contextHeight), { });
+    Ref primaryContext = RecorderImpl::create({ }, FloatRect(0, 0, contextWidth, contextHeight), { });
+    Ref secondaryContext = RecorderImpl::create({ }, FloatRect(0, 0, contextWidth, contextHeight), { });
 
     BifurcatedGraphicsContext ctx(primaryContext, secondaryContext);
 
-    auto imageBuffer = ImageBuffer::create({ 100, 100 }, RenderingMode::Unaccelerated, RenderingPurpose::Unspecified, 1, DestinationColorSpace::SRGB(), PixelFormat::BGRA8);
-    ctx.clipToImageBuffer(*imageBuffer, { 0, 0, 100, 100 });
+    auto imageBuffer = ImageBuffer::create({ 100, 100 }, RenderingMode::Unaccelerated, RenderingPurpose::Unspecified, 1, ColorSpace::SRGB(), PixelFormat::BGRA8);
+    RefPtr nativeImage = imageBuffer->copyNativeImage();
+    ASSERT_TRUE(nativeImage);
+    ctx.clipToNativeImage(*nativeImage, { 0, 0, 100, 100 });
 
-    auto runTest = [&] (const DisplayList& displayList) {
-        EXPECT_FALSE(displayList.items().empty());
-        bool sawClipToImageBuffer = false;
-
+    auto runTest = [&](const DisplayList& displayList) {
+        unsigned clipCount = 0;
         for (auto& item : displayList.items()) {
-            if (std::holds_alternative<ClipToImageBuffer>(item))
-                sawClipToImageBuffer = true;
+            if (auto* clip = std::get_if<ClipToNativeImage>(&item)) {
+                EXPECT_EQ(&clip->nativeImage(), nativeImage.get());
+                ++clipCount;
+            }
         }
-
-        EXPECT_TRUE(sawClipToImageBuffer);
+        EXPECT_EQ(clipCount, 1u);
     };
 
-    // Ensure that both contexts have clip-to-image-buffer commands.
-    runTest(primaryContext.takeDisplayList());
-    runTest(secondaryContext.takeDisplayList());
+    // Ensure that both contexts have clip-to-native-image commands with the same image.
+    runTest(primaryContext->takeDisplayList());
+    runTest(secondaryContext->takeDisplayList());
 }
 
 } // namespace TestWebKitAPI

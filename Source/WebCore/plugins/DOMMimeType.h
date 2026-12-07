@@ -31,13 +31,13 @@ class Navigator;
 
 class DOMMimeType : public RefCounted<DOMMimeType> {
 public:
-    static Ref<DOMMimeType> create(Navigator&, const MimeClassInfo&, DOMPlugin&);
+    NODELETE static Ref<DOMMimeType> create(Navigator&, const MimeClassInfo&, DOMPlugin&);
     ~DOMMimeType();
 
-    AtomString NODELETE type() const;
+    NODELETE AtomString type() const;
     String suffixes() const;
-    String NODELETE description() const;
-    RefPtr<DOMPlugin> NODELETE enabledPlugin() const;
+    NODELETE String description() const;
+    NODELETE RefPtr<DOMPlugin> enabledPlugin() const;
 
     Navigator* navigator() { return m_navigator.get(); }
 

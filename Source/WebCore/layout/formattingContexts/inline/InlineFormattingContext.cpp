@@ -44,29 +44,29 @@
 #include "InlineTextItem.h"
 #include "IntrinsicWidthHandler.h"
 #include "LayoutBox.h"
-#include "LayoutContext.h"
 #include "LayoutDescendantIterator.h"
 #include "LayoutElementBox.h"
 #include "LayoutInitialContainingBlock.h"
 #include "LayoutInlineTextBox.h"
 #include "LayoutIntegrationUtils.h"
 #include "LayoutState.h"
+#include "LineClampUpdater.h"
 #include "Logging.h"
 #include "RangeBasedLineBuilder.h"
+#include "RenderBox.h"
 #include "StyleComputedStyle+GettersInlines.h"
 #include "TextOnlySimpleLineBuilder.h"
 #include "TextUtil.h"
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/text/TextStream.h>
 
-namespace WebCore {
-namespace Layout {
+namespace WebCore::Layout {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(InlineContentCache);
 WTF_MAKE_TZONE_ALLOCATED_IMPL(InlineFormattingContext);
 WTF_MAKE_TZONE_ALLOCATED_IMPL(InlineLayoutResult);
 
-static std::optional<InlineItemRange> NODELETE partialRangeForDamage(const InlineItemList& inlineItemList, const InlineDamage& lineDamage)
+NODELETE static std::optional<InlineItemRange> partialRangeForDamage(const InlineItemList& inlineItemList, const InlineDamage& lineDamage)
 {
     auto layoutStartPosition = lineDamage.layoutStartPosition()->inlineItemPosition;
     if (layoutStartPosition.index >= inlineItemList.size()) {
@@ -81,8 +81,11 @@ static std::optional<InlineItemRange> NODELETE partialRangeForDamage(const Inlin
     return InlineItemRange { layoutStartPosition, { inlineItemList.size(), 0 } };
 }
 
-static bool NODELETE isEmptyInlineContent(const InlineItemList& inlineItemList)
+NODELETE static bool isEmptyInlineContent(const InlineItemList& inlineItemList)
 {
+    if (inlineItemList.isEmpty())
+        return true;
+
     // Very common, pseudo before/after empty content.
     if (inlineItemList.size() != 1)
         return false;
@@ -94,13 +97,15 @@ static bool NODELETE isEmptyInlineContent(const InlineItemList& inlineItemList)
 InlineFormattingContext::InlineFormattingContext(const ElementBox& rootBlockContainer, LayoutState& globalLayoutState, BlockLayoutState& parentBlockLayoutState)
     : m_rootBlockContainer(rootBlockContainer)
     , m_globalLayoutState(globalLayoutState)
-    , m_floatingContext(rootBlockContainer, globalLayoutState, parentBlockLayoutState.placedFloats())
+    , m_floatingContext(rootBlockContainer, parentBlockLayoutState.placedFloats(), { }, { })
     , m_inlineFormattingUtils(*this)
     , m_inlineQuirks(*this)
     , m_integrationUtils(globalLayoutState)
     , m_inlineContentCache(globalLayoutState.inlineContentCache(rootBlockContainer))
     , m_inlineLayoutState(parentBlockLayoutState)
 {
+    // The placed floats are the root's own, so the root's top-left is their origin, and the inline directions match.
+    ASSERT(&parentBlockLayoutState.placedFloats().blockFormattingContextRoot() == &rootBlockContainer);
     initializeInlineLayoutState(globalLayoutState);
 }
 
@@ -114,7 +119,8 @@ std::unique_ptr<InlineLayoutResult> InlineFormattingContext::layout(const Constr
         return { };
     }
 
-    if (!root().hasInFlowChild() && !root().hasOutOfFlowChild()) {
+    auto hasOutsideMarker = !layoutState().outsideMarkerLayoutBounds().isEmpty();
+    if (!root().hasInFlowChild() && !root().hasOutOfFlowChild() && !hasOutsideMarker) {
         // Float only content does not support partial layout.
         ASSERT(!InlineInvalidation::mayOnlyNeedPartialLayout(lineDamage));
         layoutFloatContentOnly(constraints);
@@ -123,6 +129,13 @@ std::unique_ptr<InlineLayoutResult> InlineFormattingContext::layout(const Constr
 
     auto& inlineItems = inlineContentCache().inlineItems();
     auto& inlineItemList = inlineItems.content();
+    if (inlineItemList.isEmpty() && hasOutsideMarker) {
+        auto layoutResult = makeUniqueRef<InlineLayoutResult>();
+        createDisplayContentForEmptyInlineContent(constraints, inlineItemList, layoutResult.get());
+        layoutResult->range = InlineLayoutResult::Range::Full;
+        return layoutResult.moveToUniquePtr();
+    }
+
     auto needsLayoutRange = [&]() -> InlineItemRange {
         if (!InlineInvalidation::mayOnlyNeedPartialLayout(lineDamage))
             return { { }, { inlineItemList.size(), { } } };
@@ -159,18 +172,20 @@ std::unique_ptr<InlineLayoutResult> InlineFormattingContext::layout(const Constr
     // FIXME: This needs partial support when line-clamped content has nested blocks.
     inlineLayoutState.setLineCountWithInlineContentIncludingNestedBlocks(inlineLayoutState.lineCount());
 
-    auto textWrapStyle = root().style().textWrapStyle();
-    if (root().style().textWrapMode() == TextWrapMode::Wrap && (textWrapStyle == TextWrapStyle::Balance || textWrapStyle == TextWrapStyle::Pretty)) {
+    auto lineClamp = inlineLayoutState.parentBlockLayoutState().lineClamp();
+    auto isStableTextWrap = lineClamp && lineClamp->isStableTextWrap;
+    if (!isStableTextWrap && InlineContentConstrainer::constrainsContent(root().style())) {
         auto constrainer = InlineContentConstrainer { *this, inlineItemList, constraints.horizontal() };
-        auto constrainedLineWidths = constrainer.computeParagraphLevelConstraints(textWrapStyle);
-        if (constrainedLineWidths)
-            inlineLayoutState.setAvailableLineWidthOverride({ *constrainedLineWidths });
+        if (auto constrainedLineWidths = constrainer.computeParagraphLevelConstraints(root().style().textWrapStyle())) {
+            inlineLayoutState.setAvailableLineWidthOverride({ WTF::move(*constrainedLineWidths) });
+            inlineLayoutState.setContentFitsWithinMaximumLinesWithoutLineWidthOverride(constrainer.contentFitsWithinMaximumLines());
+        }
     }
 
-    if (TextOnlySimpleLineBuilder::isEligibleForSimplifiedTextOnlyInlineLayoutByContent(inlineItems, inlineLayoutState.placedFloats()) && TextOnlySimpleLineBuilder::isEligibleForSimplifiedInlineLayoutByStyle(root())) {
+    if (TextOnlySimpleLineBuilder::isEligibleForSimplifiedTextOnlyInlineLayoutByContent(inlineItems, inlineLayoutState) && TextOnlySimpleLineBuilder::isEligibleForSimplifiedInlineLayoutByStyle(root())) {
         auto simplifiedLineBuilder = makeUniqueRef<TextOnlySimpleLineBuilder>(*this, root(), constraints.horizontal(), inlineItemList);
         auto shouldUseSimplifiedDisplayContentBuild = [&] {
-            if (lineDamage || !m_globalLayoutState.inStandardsMode() || inlineLayoutState.parentBlockLayoutState().lineClamp())
+            if (lineDamage || !m_globalLayoutState->inStandardsMode() || inlineLayoutState.parentBlockLayoutState().lineClamp())
                 return false;
             return TextOnlySimpleLineBuilder::isEligibleForSimplifiedDisplayBuild(root());
         };
@@ -273,7 +288,7 @@ LayoutUnit InlineFormattingContext::maximumContentSize(InlineDamage* lineDamage)
     return ceiledLayoutUnit(maximumContentSize);
 }
 
-static bool mayExitFromPartialLayout(const InlineDamage& lineDamage, size_t lineIndex, const InlineDisplay::Boxes& newContent)
+NODELETE static bool mayExitFromPartialLayout(const InlineDamage& lineDamage, size_t lineIndex, const InlineDisplay::Boxes& newContent)
 {
     if (lineDamage.layoutStartPosition()->lineIndex == lineIndex) {
         // Never stop at the damaged line. Adding trailing overflowing content could easily produce the
@@ -284,7 +299,7 @@ static bool mayExitFromPartialLayout(const InlineDamage& lineDamage, size_t line
     return trailingContentFromPreviousLayout ? (!newContent.isEmpty() && *trailingContentFromPreviousLayout == newContent.last()) : false;
 }
 
-static inline void handleAfterSideMargin(BlockLayoutState::MarginState& marginState, InlineDisplay::Content& displayContent)
+NODELETE static inline void handleAfterSideMargin(BlockLayoutState::MarginState& marginState, InlineDisplay::Content& displayContent)
 {
     if (!InlineDisplayLineBuilder::hasTrailingLineWithBlockContent(displayContent.lines))
         marginState.canCollapseMarginAfterWithChildren = false;
@@ -315,10 +330,13 @@ UniqueRef<InlineLayoutResult> InlineFormattingContext::lineLayout(AbstractLineBu
     while (true) {
 
         auto lineInitialRect = InlineRect { lineLogicalTop, constraints.horizontal().logicalLeft, constraints.horizontal().logicalWidth, formattingUtils().initialLineHeight(!previousLine.has_value()) };
-        auto lineInput = LineInput { { leadingInlineItemPosition, needsLayoutRange.end }, lineInitialRect };
+        auto lineInput = LineInput { { leadingInlineItemPosition, needsLayoutRange.end }, lineInitialRect, formattingUtils().blockEllipsisForLine() };
         auto lineIndex = previousLine ? (previousLine->lineIndex + 1lu) : 0lu;
 
         auto lineLayoutResult = lineBuilder.layoutInlineContent(lineInput, previousLine, isFirstFormattedLineCandidate);
+        // Either this line is the clamped line (it has the block ellipsis) or we are coming back from a block (block-in-inline) that took the clamp point.
+        if (lineLayoutResult.blockEllipsis || (lineLayoutResult.isBlockContent() && formattingUtils().shouldDiscardRemainingContentInBlockDirection()))
+            layoutResult->lineClamp.contentFitsWithinMaximumLines = lineLayoutResult.isLastLineWithoutBlockEllipsis || layoutState().contentFitsWithinMaximumLinesWithoutLineWidthOverride();
         auto hasContentfulInFlowContent = lineLayoutResult.hasContentfulInFlowContent();
 
         auto canUseSimplifiedDisplayContentBuild = mayUseSimplifiedDisplayContentBuild && hasContentfulInFlowContent;
@@ -326,6 +344,8 @@ UniqueRef<InlineLayoutResult> InlineFormattingContext::lineLayout(AbstractLineBu
         auto lineLogicalRect = createDisplayContentForInlineContent(lineBox, lineLayoutResult, constraints, layoutResult->displayContent, canUseSimplifiedDisplayContentBuild);
         if (!canUseSimplifiedDisplayContentBuild) {
             updateBoxGeometryForPlacedFloats(lineLayoutResult.floatContent.placedFloats);
+            if (isFirstFormattedLineCandidate)
+                moveFirstLetterWithFirstLine(lineLayoutResult);
             updateLayoutStateWithLineLayoutResult(lineLayoutResult, lineLogicalRect, floatingContext);
         }
         if (hasContentfulInFlowContent) {
@@ -334,7 +354,7 @@ UniqueRef<InlineLayoutResult> InlineFormattingContext::lineLayout(AbstractLineBu
         }
 
         auto lineContentEnd = lineLayoutResult.inlineItemRange.end;
-        leadingInlineItemPosition = InlineFormattingUtils::leadingInlineItemPositionForNextLine(lineContentEnd, previousLineEnd, !lineLayoutResult.floatContent.hasIntrusiveFloat.isEmpty() || !lineLayoutResult.floatContent.placedFloats.isEmpty(), needsLayoutRange.end);
+        leadingInlineItemPosition = InlineFormattingUtils::leadingInlineItemPositionForNextLine(lineLayoutResult, previousLineEnd, needsLayoutRange.end);
 
         auto isEndOfContent = leadingInlineItemPosition == needsLayoutRange.end && lineLayoutResult.floatContent.suspendedFloats.isEmpty();
         if (isEndOfContent) {
@@ -350,7 +370,7 @@ UniqueRef<InlineLayoutResult> InlineFormattingContext::lineLayout(AbstractLineBu
         if (formattingUtils().shouldDiscardRemainingContentInBlockDirection()) {
             resetBoxGeometriesForDiscardedContent({ leadingInlineItemPosition, needsLayoutRange.end }, lineLayoutResult.floatContent.suspendedFloats);
             layoutResult->range = !isPartialLayout ? InlineLayoutResult::Range::Full : InlineLayoutResult::Range::FullFromDamage;
-            layoutResult->didDiscardContent = true;
+            layoutResult->lineClamp.didDiscardContent = true;
             break;
         }
 
@@ -372,7 +392,7 @@ void InlineFormattingContext::layoutFloatContentOnly(const ConstraintsForInlineC
     auto floatingContext = this->floatingContext();
     auto& placedFloats = layoutState().placedFloats();
 
-    InlineItemsBuilder { inlineContentCache, root(), m_globalLayoutState.securityOrigin() }.build({ });
+    InlineItemsBuilder { inlineContentCache, root(), m_globalLayoutState->securityOrigin() }.build({ });
 
     for (auto& inlineItem : inlineContentCache.inlineItems().content()) {
         if (inlineItem.isFloat()) {
@@ -385,9 +405,10 @@ void InlineFormattingContext::layoutFloatContentOnly(const ConstraintsForInlineC
             staticPosition.move(floatBoxGeometry.marginStart(), floatBoxGeometry.marginBefore());
             floatBoxGeometry.setTopLeft(staticPosition);
 
-            auto floatBoxTopLeft = floatingContext.positionForFloat(floatBox, floatBoxGeometry, constraints.horizontal());
+            auto containingBlock = FloatingContext::ContainingBlock { { }, constraints.horizontal() };
+            auto floatBoxTopLeft = floatingContext.positionForFloat(floatBox, floatBoxGeometry, containingBlock);
             floatBoxGeometry.setTopLeft(floatBoxTopLeft);
-            placedFloats.add(floatingContext.makeFloatItem(floatBox, floatBoxGeometry));
+            placedFloats.add(floatingContext.makeFloatItem(floatBox, floatBoxGeometry, containingBlock.borderBoxTopLeft));
             continue;
         }
         ASSERT_NOT_REACHED();
@@ -408,18 +429,29 @@ void InlineFormattingContext::updateLayoutStateWithLineLayoutResult(const LineLa
     }
 
     lineLayoutResult.endsWithHyphen() ? layoutState.incrementSuccessiveHyphenatedLineCount() : layoutState.resetSuccessiveHyphenatedLineCount();
-    layoutState.setFirstLineStartTrimForInitialLetter(lineLayoutResult.firstLineStartTrim);
+}
+
+void InlineFormattingContext::moveFirstLetterWithFirstLine(const LineLayoutResult& firstLineLayoutResult)
+{
+    // text-box-trim moved the first formatted line's content up (see LineBoxBuilder::applyTextBoxTrimOnLineBoxIfNeeded()), and the first letter goes with it.
+    // A first letter that the content after it does not fit next to is on a line of its own, before the first formatted line.
+    auto trim = LayoutUnit { firstLineLayoutResult.firstLineStartTrim };
+    if (!trim)
+        return;
+    auto& placedFloats = layoutState().placedFloats();
+    for (size_t index = 0; index < placedFloats.list().size(); ++index) {
+        auto& floatItem = placedFloats.list()[index];
+        if (!floatItem.isInFormattingContextOf(root()) || floatItem.layoutBox().style().pseudoElementType() != PseudoElementType::FirstLetter)
+            continue;
+        geometryForBox(protect(floatItem.layoutBox())).moveVertically(-trim);
+        placedFloats.moveOnBlockAxis(index, -trim);
+    }
 }
 
 void InlineFormattingContext::updateBoxGeometryForPlacedFloats(const LineLayoutResult::PlacedFloatList& placedFloats)
 {
     for (auto& floatItem : placedFloats) {
-        if (!floatItem.layoutBox()) {
-            ASSERT_NOT_REACHED();
-            // We should not be placing intrusive floats coming from parent BFC.
-            continue;
-        }
-        auto& boxGeometry = geometryForBox(*floatItem.layoutBox());
+        auto& boxGeometry = geometryForBox(protect(floatItem.layoutBox()));
         auto usedGeometry = floatItem.boxGeometry();
         boxGeometry.setTopLeft(BoxGeometry::borderBoxTopLeft(usedGeometry));
         // Adopt trimmed inline direction margin.
@@ -457,8 +489,9 @@ InlineRect InlineFormattingContext::createDisplayContentForInlineContent(const L
     // When a block line is clamped, its content gets clamped and not this line itself.
     if (!lineLayoutResult.isBlockContent()) {
         auto isLegacyLineClamp = lineClamp && lineClamp->isLegacy;
-        auto truncationPolicy = InlineFormattingUtils::lineEndingTruncationPolicy(root().style(), numberOfLinesWithInlineContent, numberOfVisibleLinesAllowed, lineLayoutResult.hasContentfulInFlowContent());
-        ellipsis = InlineDisplayLineBuilder::applyEllipsisIfNeeded(truncationPolicy, displayLine, boxes.mutableSpan(), isLegacyLineClamp);
+        CheckedRef styleForTruncation = root().isAnonymous() ? IntegrationUtils::firstNonAnonymousAncestorStyle(root()) : root().style();
+        auto truncationPolicy = InlineFormattingUtils::lineEndingTruncationPolicy(styleForTruncation, numberOfLinesWithInlineContent, numberOfVisibleLinesAllowed, lineLayoutResult.hasContentfulInFlowContent());
+        ellipsis = InlineDisplayLineBuilder::placeTrailingEllipsisIfNeeded(truncationPolicy, styleForTruncation, lineLayoutResult.blockEllipsis, displayLine, boxes.mutableSpan(), isLegacyLineClamp);
         if (ellipsis) {
             displayLine.setHasEllipsis();
             auto lineHasLegacyLineClamp = isLegacyLineClamp && truncationPolicy == LineEndingTruncationPolicy::WhenContentOverflowsInBlockDirection;
@@ -472,7 +505,7 @@ InlineRect InlineFormattingContext::createDisplayContentForInlineContent(const L
     if (ellipsis)
         displayContent.setEllipsisOnTrailingLine(WTF::move(*ellipsis));
     inlineLayoutState.setLineCountWithInlineContentIncludingNestedBlocks(numberOfLinesWithInlineContent);
-    return InlineFormattingUtils::flipVisualRectToLogicalForWritingMode(displayContent.lines.last().lineBoxRect(), root().writingMode());
+    return InlineFormattingUtils::flipPhysicalRectToLogicalForWritingMode(displayContent.lines.last().lineBoxRect(), root().writingMode());
 }
 
 void InlineFormattingContext::resetBoxGeometriesForDiscardedContent(const InlineItemRange& discardedRange, const LineLayoutResult::SuspendedFloatList& suspendedFloats)
@@ -480,17 +513,29 @@ void InlineFormattingContext::resetBoxGeometriesForDiscardedContent(const Inline
     if (discardedRange.isEmpty() && suspendedFloats.isEmpty())
         return;
 
+    auto setIsForcedHidden = [](auto& box) {
+        if (CheckedPtr renderer = dynamicDowncast<RenderElement>(box.rendererForIntegration()))
+            LineClampUpdater::setIsForcedHidden(*renderer, true);
+    };
+
     auto& inlineItemList = inlineContentCache().inlineItems().content();
     for (auto index = discardedRange.startIndex(); index < discardedRange.endIndex(); ++index) {
         auto& inlineItem = inlineItemList[index];
         auto hasBoxGeometry = inlineItem.isAtomicInlineBox() || inlineItem.isFloat() || inlineItem.isHardLineBreak() || inlineItem.isInlineBoxStart() || inlineItem.isOutOfFlow();
         if (!hasBoxGeometry)
             continue;
-        geometryForBox(inlineItem.layoutBox()).reset();
+        geometryForBox(protect(inlineItem.layoutBox())).reset();
+        // Floats, atomic inline-level boxes and inline boxes that start after the clamp point are invisible boxes, and so is "any absolutely
+        // positioned box which has an invisible box within its containing block chain" (see LineClampUpdater::setIsForcedHidden).
+        // https://drafts.csswg.org/css-overflow-4/#line-clamp-containers
+        if (inlineItem.isFloat() || inlineItem.isAtomicInlineBox() || inlineItem.isInlineBoxStart())
+            setIsForcedHidden(protect(inlineItem.layoutBox()).get());
     }
 
-    for (CheckedPtr floatBox : suspendedFloats)
+    for (CheckedPtr floatBox : suspendedFloats) {
         geometryForBox(*floatBox).reset();
+        setIsForcedHidden(*floatBox);
+    }
 }
 
 bool InlineFormattingContext::createDisplayContentForLineFromCachedContent(const ConstraintsForInlineContent& constraints, InlineLayoutResult& layoutResult, bool mayUseSimplifiedDisplayContentBuild)
@@ -498,6 +543,10 @@ bool InlineFormattingContext::createDisplayContentForLineFromCachedContent(const
     auto& inlineContentCache = this->inlineContentCache();
 
     if (!inlineContentCache.maximumIntrinsicWidthLineContent() || !inlineContentCache.maximumContentSize())
+        return false;
+
+    // The cached line was built without making room for the block ellipsis.
+    if (formattingUtils().blockEllipsisForLine())
         return false;
 
     auto horizontalAvailableSpace = constraints.horizontal().logicalWidth;
@@ -537,11 +586,12 @@ bool InlineFormattingContext::createDisplayContentForLineFromCachedContent(const
     lineContent.lineGeometry.logicalTopLeft = logicalTopLeft;
     lineContent.lineGeometry.logicalWidth = constraints.horizontal().logicalWidth;
     lineContent.lineGeometry.initialLogicalTopLeft = logicalTopLeft;
-    lineContent.contentGeometry.logicalLeft = InlineFormattingUtils::horizontalAlignmentOffset(root().style(), lineContent.contentGeometry.logicalWidth, lineContent.lineGeometry.logicalWidth, lineContent.hangingContent.logicalWidth, true);
+    lineContent.contentGeometry.logicalLeft = InlineFormattingUtils::horizontalAlignmentOffset(protect(root().style()), lineContent.contentGeometry.logicalWidth, lineContent.lineGeometry.logicalWidth, lineContent.hangingContent.logicalWidth, true);
 
     auto canUseSimplifiedDisplayContentBuild = mayUseSimplifiedDisplayContentBuild && lineContent.hasContentfulInFlowContent();
     auto lineBox = canUseSimplifiedDisplayContentBuild ? LineBoxBuilder { *this, lineContent }.buildForRootInlineBoxOnly({ }) : LineBoxBuilder { *this, lineContent }.build({ });
     createDisplayContentForInlineContent(lineBox, lineContent, constraints, layoutResult.displayContent, canUseSimplifiedDisplayContentBuild);
+    layoutResult.isFromMaximumIntrinsicWidthLine = true;
     return true;
 }
 
@@ -568,8 +618,12 @@ void InlineFormattingContext::initializeInlineLayoutState(const LayoutState& glo
     inlineLayoutState.setShouldNotSynthesizeInlineBlockBaseline();
     if (globalLayoutState.inStandardsMode())
         inlineLayoutState.setInStandardsMode();
+    if (globalLayoutState.inQuirksMode())
+        inlineLayoutState.setInQuirksMode();
     if (globalLayoutState.isTextShapingAcrossInlineBoxesEnabled())
         inlineLayoutState.setShouldShapeTextAcrossInlineBoxes();
+    if (globalLayoutState.isAlignmentBaselineOnInlineBoxesEnabled())
+        inlineLayoutState.setShouldUseAlignmentBaseline();
 }
 
 #if ASSERT_ENABLED
@@ -595,13 +649,13 @@ static inline bool isOkToAccessBoxGeometry(const Box& layoutBox, const ElementBo
 const BoxGeometry& InlineFormattingContext::geometryForBox(const Box& layoutBox, std::optional<EscapeReason> escapeReason) const
 {
     ASSERT_UNUSED(escapeReason, isOkToAccessBoxGeometry(layoutBox, root(), escapeReason));
-    return m_globalLayoutState.geometryForBox(layoutBox);
+    return m_globalLayoutState->geometryForBox(layoutBox);
 }
 
 BoxGeometry& InlineFormattingContext::geometryForBox(const Box& layoutBox)
 {
     ASSERT(isOkToAccessBoxGeometry(layoutBox, root(), { }));
-    return m_globalLayoutState.ensureGeometryForBox(layoutBox);
+    return m_globalLayoutState->ensureGeometryForBox(layoutBox);
 }
 
 void InlineFormattingContext::rebuildInlineItemListIfNeeded(InlineDamage* lineDamage)
@@ -631,12 +685,10 @@ void InlineFormattingContext::rebuildInlineItemListIfNeeded(InlineDamage* lineDa
         // Unsupported damage. Need to run full build/layout.
         return { };
     };
-    InlineItemsBuilder { inlineContentCache, root(), m_globalLayoutState.securityOrigin() }.build(startPositionForInlineItemsBuilding());
+    InlineItemsBuilder { inlineContentCache, root(), m_globalLayoutState->securityOrigin() }.build(startPositionForInlineItemsBuilding());
     if (lineDamage)
         lineDamage->setInlineItemListClean();
     inlineContentCache.clearMaximumIntrinsicWidthLineContent();
 }
 
 }
-}
-

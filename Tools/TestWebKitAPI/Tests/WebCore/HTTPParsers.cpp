@@ -96,7 +96,7 @@ TEST(RFC8941, ParseItemStructuredFieldValue)
     EXPECT_TRUE(!!result);
     auto* itemString = std::get_if<RFC8941::Token>(&result->first);
     EXPECT_TRUE(!!itemString);
-    EXPECT_STREQ("unsafe-none", itemString->string().utf8().data());
+    EXPECT_EQ("unsafe-none"_s, itemString->string());
 
     // Invalid Token BareItem.
     result = RFC8941::parseItemStructuredFieldValue("same-site unsafe-allow-outgoing"_s);
@@ -107,29 +107,29 @@ TEST(RFC8941, ParseItemStructuredFieldValue)
     EXPECT_TRUE(!!result);
     itemString = std::get_if<RFC8941::Token>(&result->first);
     EXPECT_TRUE(!!itemString);
-    EXPECT_STREQ("same-origin-allow-popups", itemString->string().utf8().data());
+    EXPECT_EQ("same-origin-allow-popups"_s, itemString->string());
     EXPECT_EQ(result->second.map().size(), 1U);
     auto* parameterValueString = result->second.getIf<String>("report-to"_s);
     EXPECT_TRUE(!!parameterValueString);
-    EXPECT_STREQ("http://example.com", parameterValueString->utf8().data());
+    EXPECT_EQ("http://example.com"_s, *parameterValueString);
 
     // Token parameter value.
     result = RFC8941::parseItemStructuredFieldValue("same-origin-allow-popups; report-to=*"_s);
     EXPECT_TRUE(!!result);
     itemString = std::get_if<RFC8941::Token>(&result->first);
     EXPECT_TRUE(!!itemString);
-    EXPECT_STREQ("same-origin-allow-popups", itemString->string().utf8().data());
+    EXPECT_EQ("same-origin-allow-popups"_s, itemString->string());
     EXPECT_EQ(result->second.map().size(), 1U);
     auto* parameterValueToken = result->second.getIf<RFC8941::Token>("report-to"_s);
     EXPECT_TRUE(!!parameterValueToken);
-    EXPECT_STREQ("*", parameterValueToken->string().utf8().data());
+    EXPECT_EQ("*"_s, parameterValueToken->string());
 
     // True boolean parameter value.
     result = RFC8941::parseItemStructuredFieldValue("same-origin-allow-popups; should-report=?1"_s);
     EXPECT_TRUE(!!result);
     itemString = std::get_if<RFC8941::Token>(&result->first);
     EXPECT_TRUE(!!itemString);
-    EXPECT_STREQ("same-origin-allow-popups", itemString->string().utf8().data());
+    EXPECT_EQ("same-origin-allow-popups"_s, itemString->string());
     EXPECT_EQ(result->second.map().size(), 1U);
     auto* parameterValueBoolean = result->second.getIf<bool>("should-report"_s);
     EXPECT_TRUE(!!parameterValueToken);
@@ -140,7 +140,7 @@ TEST(RFC8941, ParseItemStructuredFieldValue)
     EXPECT_TRUE(!!result);
     itemString = std::get_if<RFC8941::Token>(&result->first);
     EXPECT_TRUE(!!itemString);
-    EXPECT_STREQ("same-origin-allow-popups", itemString->string().utf8().data());
+    EXPECT_EQ("same-origin-allow-popups"_s, itemString->string());
     EXPECT_EQ(result->second.map().size(), 1U);
     parameterValueBoolean = result->second.getIf<bool>("should-report"_s);
     EXPECT_TRUE(!!parameterValueToken);
@@ -155,14 +155,14 @@ TEST(RFC8941, ParseItemStructuredFieldValue)
     EXPECT_TRUE(!!result);
     itemString = std::get_if<RFC8941::Token>(&result->first);
     EXPECT_TRUE(!!itemString);
-    EXPECT_STREQ("same-origin-allow-popups", itemString->string().utf8().data());
+    EXPECT_EQ("same-origin-allow-popups"_s, itemString->string());
     EXPECT_EQ(result->second.map().size(), 2U);
     parameterValueBoolean = result->second.getIf<bool>("should-report"_s);
     EXPECT_TRUE(!!parameterValueToken);
     EXPECT_TRUE(*parameterValueBoolean);
     parameterValueString = result->second.getIf<String>("report-to"_s);
     EXPECT_TRUE(!!parameterValueString);
-    EXPECT_STREQ("http://example.com", parameterValueString->utf8().data());
+    EXPECT_EQ("http://example.com"_s, *parameterValueString);
 
     // Integer BareItem tests.
     result = RFC8941::parseItemStructuredFieldValue("42"_s);
@@ -405,7 +405,7 @@ TEST(RFC8941, ParseItemStructuredFieldValue)
     EXPECT_TRUE(!!result);
     auto* token = std::get_if<RFC8941::Token>(&result->first);
     EXPECT_TRUE(!!token);
-    EXPECT_STREQ("token", token->string().utf8().data());
+    EXPECT_EQ("token"_s, token->string());
     EXPECT_EQ(result->second.map().size(), 1U);
     auto* paramIntValue = result->second.getIf<int64_t>("count"_s);
     EXPECT_TRUE(!!paramIntValue);
@@ -434,11 +434,11 @@ TEST(RFC8941, ParseItemStructuredFieldValue)
     EXPECT_TRUE(!!result);
     auto* stringValue = std::get_if<String>(&result->first);
     EXPECT_TRUE(!!stringValue);
-    EXPECT_STREQ("b", stringValue->utf8().data());
+    EXPECT_EQ("b"_s, *stringValue);
     EXPECT_EQ(result->second.map().size(), 2U);
     auto* paramTokenValue = result->second.getIf<RFC8941::Token>("a"_s);
     EXPECT_TRUE(!!paramTokenValue);
-    EXPECT_STREQ("c", paramTokenValue->string().utf8().data());
+    EXPECT_EQ("c"_s, paramTokenValue->string());
     auto* paramIntValue2 = result->second.getIf<int64_t>("c"_s);
     EXPECT_TRUE(!!paramIntValue2);
     EXPECT_EQ(*paramIntValue2, 2);
@@ -466,7 +466,7 @@ TEST(RFC8941, ParseDictionaryStructuredFieldValue)
     EXPECT_TRUE(!!bareItem);
     auto* endpointURLString = std::get_if<String>(bareItem);
     EXPECT_TRUE(!!endpointURLString);
-    EXPECT_STREQ("https://www.example.com/reporting/report.py?reportID=46ecac28-6d27-4763-a692-bcc588054716", endpointURLString->utf8().data());
+    EXPECT_EQ("https://www.example.com/reporting/report.py?reportID=46ecac28-6d27-4763-a692-bcc588054716"_s, *endpointURLString);
 
     result = RFC8941::parseDictionaryStructuredFieldValue("default=\"https://www.example.com/reporting/report.py?reportID=46ecac28-6d27-4763-a692-bcc588054716\", report-only=\"https://www.example.com/reporting/report.py?reportID=46ecac28-6d27-4763-a692-bcc588054717\""_s);
     EXPECT_TRUE(!!result);
@@ -477,13 +477,13 @@ TEST(RFC8941, ParseDictionaryStructuredFieldValue)
     EXPECT_TRUE(!!bareItem);
     endpointURLString = std::get_if<String>(bareItem);
     EXPECT_TRUE(!!endpointURLString);
-    EXPECT_STREQ("https://www.example.com/reporting/report.py?reportID=46ecac28-6d27-4763-a692-bcc588054716", endpointURLString->utf8().data());
+    EXPECT_EQ("https://www.example.com/reporting/report.py?reportID=46ecac28-6d27-4763-a692-bcc588054716"_s, *endpointURLString);
     valueAndParameters = result->get("report-only"_s);
     bareItem = std::get_if<RFC8941::BareItem>(&valueAndParameters.first);
     EXPECT_TRUE(!!bareItem);
     endpointURLString = std::get_if<String>(bareItem);
     EXPECT_TRUE(!!endpointURLString);
-    EXPECT_STREQ("https://www.example.com/reporting/report.py?reportID=46ecac28-6d27-4763-a692-bcc588054717", endpointURLString->utf8().data());
+    EXPECT_EQ("https://www.example.com/reporting/report.py?reportID=46ecac28-6d27-4763-a692-bcc588054717"_s, *endpointURLString);
 
     result = RFC8941::parseDictionaryStructuredFieldValue("geolocation=(self \"https://example.com\"), camera=()"_s);
     EXPECT_TRUE(!!result);
@@ -496,11 +496,11 @@ TEST(RFC8941, ParseDictionaryStructuredFieldValue)
     EXPECT_TRUE(valueList->at(0).second.map().isEmpty());
     auto* token = std::get_if<RFC8941::Token>(&valueList->at(0).first);
     EXPECT_TRUE(!!token);
-    EXPECT_STREQ("self", token->string().utf8().data());
+    EXPECT_EQ("self"_s, token->string());
     EXPECT_TRUE(valueList->at(1).second.map().isEmpty());
     auto* urlString = std::get_if<String>(&valueList->at(1).first);
     EXPECT_TRUE(!!urlString);
-    EXPECT_STREQ("https://example.com", urlString->utf8().data());
+    EXPECT_EQ("https://example.com"_s, *urlString);
     EXPECT_TRUE(result->contains("camera"_s));
     valueAndParameters = result->get("camera"_s);
     valueList = std::get_if<RFC8941::InnerList>(&valueAndParameters.first);
@@ -552,6 +552,119 @@ TEST(RFC8941, ParseDictionaryStructuredFieldValue)
     intValue = std::get_if<int64_t>(bareItem);
     EXPECT_TRUE(!!intValue);
     EXPECT_EQ(*intValue, -10);
+
+    // A key may begin with "*" per RFC 9651 section 4.2.3.3 (key = ( lcalpha / "*" ) *(...)).
+    result = RFC8941::parseDictionaryStructuredFieldValue("*foo=1"_s);
+    EXPECT_TRUE(!!result);
+    EXPECT_EQ(result->size(), 1U);
+    EXPECT_TRUE(result->contains("*foo"_s));
+    valueAndParameters = result->get("*foo"_s);
+    bareItem = std::get_if<RFC8941::BareItem>(&valueAndParameters.first);
+    EXPECT_TRUE(!!bareItem);
+    intValue = std::get_if<int64_t>(bareItem);
+    EXPECT_TRUE(!!intValue);
+    EXPECT_EQ(*intValue, 1);
+
+    // A "*"-initial parameter key must also be accepted.
+    result = RFC8941::parseDictionaryStructuredFieldValue("count=42; *note=?1"_s);
+    EXPECT_TRUE(!!result);
+    EXPECT_TRUE(result->contains("count"_s));
+    valueAndParameters = result->get("count"_s);
+    EXPECT_EQ(valueAndParameters.second.map().size(), 1U);
+    auto* paramBoolean = valueAndParameters.second.getIf<bool>("*note"_s);
+    EXPECT_TRUE(!!paramBoolean);
+    EXPECT_TRUE(*paramBoolean);
+}
+
+TEST(HTTPParsers, RequestHeaderAppendDelimiter)
+{
+    static constexpr std::pair<ASCIILiteral, ASCIILiteral> appendableHeaders[] {
+        { "Accept"_s, ", "_s },
+        { "Accept-Encoding"_s, ", "_s },
+        { "Accept-Language"_s, ", "_s },
+        { "Access-Control-Request-Headers"_s, ", "_s },
+        { "Cache-Control"_s, ", "_s },
+        { "Connection"_s, ", "_s },
+        { "Content-Language"_s, ", "_s },
+        { "Cookie"_s, "; "_s },
+        { "Forwarded"_s, ", "_s },
+        { "If-Match"_s, ", "_s },
+        { "If-None-Match"_s, ", "_s },
+        { "Keep-Alive"_s, ", "_s },
+        { "Range"_s, ", "_s },
+        { "TE"_s, ", "_s },
+        { "Trailer"_s, ""_s },
+        { "Transfer-Encoding"_s, ", "_s },
+        { "Upgrade"_s, ", "_s },
+        { "User-Agent"_s, " "_s },
+        { "Via"_s, ", "_s },
+        { "Want-Digest"_s, ", "_s },
+        { "X-Forwarded-For"_s, ", "_s }
+    };
+
+    for (auto& [name, delimiter] : appendableHeaders) {
+        auto result = requestHeaderAppendDelimiter(String { name });
+        EXPECT_TRUE(result.has_value());
+        EXPECT_STREQ(result.value_or("missing"_s).characters(), delimiter.characters());
+    }
+
+    EXPECT_STREQ(requestHeaderAppendDelimiter("accept-language"_s)->characters(), ", ");
+    EXPECT_STREQ(requestHeaderAppendDelimiter("X-FORWARDED-FOR"_s)->characters(), ", ");
+
+    EXPECT_FALSE(requestHeaderAppendDelimiter("Content-Type"_s).has_value());
+    EXPECT_FALSE(requestHeaderAppendDelimiter("Authorization"_s).has_value());
+    EXPECT_FALSE(requestHeaderAppendDelimiter("X-Custom"_s).has_value());
+    EXPECT_FALSE(requestHeaderAppendDelimiter(" Accept"_s).has_value());
+    EXPECT_FALSE(requestHeaderAppendDelimiter(emptyString()).has_value());
+}
+
+TEST(HTTPParsers, RequestHeaderUnsafeToModify)
+{
+    for (auto name : { "Available-Dictionary"_s, "Content-Length"_s, "Cookie2"_s, "Host"_s, "Keep-Alive"_s, "Set-Cookie"_s, "TE"_s, "Trailer"_s, "Transfer-Encoding"_s, "Upgrade"_s })
+        EXPECT_TRUE(isRequestHeaderUnsafeToModify(String { name }, "1"_s));
+
+    EXPECT_TRUE(isRequestHeaderUnsafeToModify("host"_s, "example.com"_s));
+    EXPECT_TRUE(isRequestHeaderUnsafeToModify("CONTENT-LENGTH"_s, "0"_s));
+    EXPECT_TRUE(isRequestHeaderUnsafeToModify("Proxy-Authorization"_s, "Basic abc"_s));
+    EXPECT_TRUE(isRequestHeaderUnsafeToModify("proxy-connection"_s, "close"_s));
+    EXPECT_TRUE(isRequestHeaderUnsafeToModify("Proxy-"_s, "1"_s));
+
+    for (auto name : { "Accept"_s, "Authorization"_s, "Cookie"_s, "Origin"_s, "Referer"_s, "User-Agent"_s, "Via"_s, "Sec-GPC"_s, "X-Request-Id"_s, "Proxy"_s, "X-Proxy-Id"_s })
+        EXPECT_FALSE(isRequestHeaderUnsafeToModify(String { name }, "1"_s));
+
+    EXPECT_FALSE(isRequestHeaderUnsafeToModify(emptyString(), "1"_s));
+}
+
+TEST(HTTPParsers, RequestHeaderUnsafeToModifyValues)
+{
+    // Connection only allows close and keep-alive.
+    EXPECT_FALSE(isRequestHeaderUnsafeToModify("Connection"_s, "close"_s));
+    EXPECT_FALSE(isRequestHeaderUnsafeToModify("Connection"_s, "keep-alive"_s));
+    EXPECT_FALSE(isRequestHeaderUnsafeToModify("connection"_s, "Close, Keep-Alive"_s));
+    EXPECT_FALSE(isRequestHeaderUnsafeToModify("Connection"_s, ""_s));
+    EXPECT_TRUE(isRequestHeaderUnsafeToModify("Connection"_s, "upgrade"_s));
+    EXPECT_TRUE(isRequestHeaderUnsafeToModify("Connection"_s, "close, X-Secret"_s));
+    EXPECT_TRUE(isRequestHeaderUnsafeToModify("Connection"_s, "Authorization"_s));
+
+    // Accept-Encoding can't use shared dictionary encodings or a wildcard.
+    EXPECT_FALSE(isRequestHeaderUnsafeToModify("Accept-Encoding"_s, "gzip, deflate, br"_s));
+    EXPECT_FALSE(isRequestHeaderUnsafeToModify("Accept-Encoding"_s, "gzip;q=1.0, identity; q=0.5"_s));
+    EXPECT_FALSE(isRequestHeaderUnsafeToModify("Accept-Encoding"_s, ""_s));
+    EXPECT_TRUE(isRequestHeaderUnsafeToModify("Accept-Encoding"_s, "*"_s));
+    EXPECT_TRUE(isRequestHeaderUnsafeToModify("Accept-Encoding"_s, "identity;q=1, *;q=0"_s));
+    EXPECT_TRUE(isRequestHeaderUnsafeToModify("accept-encoding"_s, "gzip, DCB"_s));
+    EXPECT_TRUE(isRequestHeaderUnsafeToModify("Accept-Encoding"_s, "dcz;q=0.9, gzip"_s));
+
+    // Method override headers can't name a forbidden method.
+    EXPECT_FALSE(isRequestHeaderUnsafeToModify("X-HTTP-Method-Override"_s, "PUT"_s));
+    EXPECT_FALSE(isRequestHeaderUnsafeToModify("X-Method-Override"_s, "patch, delete"_s));
+    EXPECT_TRUE(isRequestHeaderUnsafeToModify("X-HTTP-Method-Override"_s, "TRACE"_s));
+    EXPECT_TRUE(isRequestHeaderUnsafeToModify("x-http-method"_s, "get, connect"_s));
+    EXPECT_TRUE(isRequestHeaderUnsafeToModify("X-Method-Override"_s, "Track"_s));
+
+    // The same values are fine on other headers.
+    EXPECT_FALSE(isRequestHeaderUnsafeToModify("X-Custom"_s, "TRACE"_s));
+    EXPECT_FALSE(isRequestHeaderUnsafeToModify("Accept"_s, "*"_s));
 }
 
 } // namespace TestWebKitAPI

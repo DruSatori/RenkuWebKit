@@ -27,19 +27,14 @@
 #import "Helpers/cocoa/HTTPServer.h"
 
 #import "Helpers/Utilities.h"
+#import "Helpers/cocoa/HTTPServer/HTTPServerBridging.h"
 #import "Helpers/cocoa/NetworkSPI.h"
 #import <WebKit/WKWebsiteDataStorePrivate.h>
 #import <WebKit/_WKWebsiteDataStoreConfiguration.h>
 #import <wtf/BlockPtr.h>
-#import <wtf/CallbackAggregator.h>
 #import <wtf/CompletionHandler.h>
 #import <wtf/RetainPtr.h>
 #import <wtf/StdLibExtras.h>
-#import <wtf/WeakPtr.h>
-#import <wtf/darwin/DispatchExtras.h>
-#import <wtf/text/Base64.h>
-#import <wtf/text/MakeString.h>
-#import <wtf/text/ParsingUtilities.h>
 #import <wtf/text/StringBuilder.h>
 #import <wtf/text/WTFString.h>
 
@@ -53,193 +48,41 @@ static HashMap<String, HTTPResponse> makeRequestMap(std::initializer_list<std::p
     return map;
 }
 
-HTTPServer::RequestData::RequestData(HashMap<String, HTTPResponse>&& responses)
-    : requestMap(WTF::move(responses))
+static RetainPtr<NSDictionary<NSString *, NSString *>> toNSDictionary(const HashMap<String, String>& map)
 {
+    RetainPtr result = adoptNS([[NSMutableDictionary alloc] initWithCapacity:map.size()]);
+    for (auto& pair : map)
+        [result setObject:pair.value.createNSString() forKey:pair.key.createNSString()];
+    return result;
 }
 
-static RetainPtr<nw_protocol_definition_t> proxyDefinition(HTTPServer::Protocol protocol)
+static RetainPtr<NSArray<NSArray<NSString *> *>> toNSHeaderFields(const Vector<WTF::KeyValuePair<String, String>>& headerFields)
 {
-    return adoptNS(nw_framer_create_definition("HttpsProxy", NW_FRAMER_CREATE_FLAGS_DEFAULT, [protocol] (nw_framer_t framer) -> nw_framer_start_result_t {
-
-        __block enum class State {
-            WillRequestCredentials,
-            DidRequestCredentials,
-            WillNotRequestCredentials,
-            PassThrough
-        } state { protocol == HTTPServer::Protocol::HttpsProxyWithAuthentication ? State::WillRequestCredentials : State::WillNotRequestCredentials };
-
-        nw_framer_set_input_handler(framer, ^size_t(nw_framer_t framer) {
-            __block RetainPtr<nw_framer_t> retainedFramer = framer;
-            nw_framer_pass_through_output(framer);
-            nw_framer_parse_input(framer, 1, std::numeric_limits<uint32_t>::max(), nullptr, ^size_t(uint8_t* buffer, size_t bufferLength, bool isComplete) {
-                switch (state) {
-                case State::WillRequestCredentials: {
-                    const char* challengeResponse =
-                        "HTTP/1.1 407 Proxy Authentication Required\r\n"
-                        "Proxy-Authenticate: Basic realm=\"testrealm\"\r\n"
-                        "Content-Length: 0\r\n"
-                        "\r\n";
-                    OSObjectPtr response = adoptOSObject(dispatch_data_create(challengeResponse, strlen(challengeResponse), nullptr, nullptr));
-                    nw_framer_write_output_data(retainedFramer.get(), response.get());
-                    state = State::DidRequestCredentials;
-                    break;
-                }
-                case State::DidRequestCredentials:
-                    EXPECT_TRUE(strnstr(byteCast<char>(buffer), "Proxy-Authorization: Basic dGVzdHVzZXI6dGVzdHBhc3N3b3Jk\r\n", bufferLength));
-                    [[fallthrough]];
-                case State::WillNotRequestCredentials: {
-                    const char* negotiationResponse = ""
-                        "HTTP/1.1 200 Connection Established\r\n"
-                        "Connection: close\r\n\r\n";
-                    OSObjectPtr response = adoptOSObject(dispatch_data_create(negotiationResponse, strlen(negotiationResponse), nullptr, nullptr));
-                    nw_framer_write_output_data(retainedFramer.get(), response.get());
-                    nw_framer_mark_ready(retainedFramer.get());
-                    state = State::PassThrough;
-                    break;
-                }
-                case State::PassThrough:
-                    nw_framer_deliver_input_no_copy(retainedFramer.get(), bufferLength, adoptNS(nw_framer_message_create(retainedFramer.get())).get(), isComplete);
-                    return 0;
-                }
-                return bufferLength;
-            });
-            return 0;
-        });
-        return nw_framer_start_result_will_mark_ready;
-    }));
+    RetainPtr result = adoptNS([[NSMutableArray alloc] initWithCapacity:headerFields.size()]);
+    for (auto& field : headerFields)
+        [result addObject:@[field.key.createNSString().get(), field.value.createNSString().get()]];
+    return result;
 }
 
-static bool shouldDisableTLS(HTTPServer::Protocol protocol)
+static RetainPtr<HTTPResponseDataBridge> toHTTPResponseDataBridge(const HTTPResponse& response)
 {
-    switch (protocol) {
-    case HTTPServer::Protocol::Http:
-    case HTTPServer::Protocol::HttpsProxy:
-    case HTTPServer::Protocol::HttpsProxyWithAuthentication:
-        return true;
-    case HTTPServer::Protocol::Https:
-    case HTTPServer::Protocol::HttpsWithLegacyTLS:
-    case HTTPServer::Protocol::Http2Raw:
-    case HTTPServer::Protocol::Http2:
-    case HTTPServer::Protocol::Http3:
-        return false;
-    }
-}
-
-#if HAVE(NETWORK_FRAMEWORK_HTTP_MESSAGING)
-
-static void attachHTTPMessagingListener(nw_parameters_t parameters)
-{
-    nw_parameters_set_server_mode(parameters, true);
-    nw_parameters_set_attach_protocol_listener(parameters, true);
-    RetainPtr stack = adoptNS(nw_parameters_copy_default_protocol_stack(parameters));
-    RetainPtr httpOptions = adoptNS(nw_http_messaging_create_options());
-    nw_protocol_stack_prepend_application_protocol(stack.get(), httpOptions.get());
-}
-
-static RetainPtr<nw_parameters_t> quicListenerParameters(HTTPServer::CertificateVerifier&& verifier, RetainPtr<SecIdentityRef>&& testIdentity, std::optional<uint16_t> port)
-{
-    RetainPtr identity = adoptNS(sec_identity_create(testIdentity.get()));
-    auto configureQuicConnection = [verifier = WTF::move(verifier), identity = WTF::move(identity)] (nw_protocol_options_t quicConnectionOptions) mutable {
-        RetainPtr options = adoptNS(nw_quic_connection_copy_sec_protocol_options(quicConnectionOptions));
-        sec_protocol_options_set_local_identity(options.get(), identity.get());
-        if (verifier) {
-            sec_protocol_options_set_peer_authentication_required(options.get(), true);
-            sec_protocol_options_set_verify_block(options.get(), makeBlockPtr([verifier = WTF::move(verifier)](sec_protocol_metadata_t metadata, sec_trust_t trust, sec_protocol_verify_complete_t completion) {
-                verifier(metadata, trust, completion);
-            }).get(), mainDispatchQueueSingleton());
-        }
-        sec_protocol_options_add_transport_specific_application_protocol(options.get(), "h3", sec_protocol_transport_quic);
-    };
-
-    RetainPtr parameters = adoptNS(nw_parameters_create_quic_stream(^(nw_protocol_options_t options) {
-        nw_quic_stream_set_is_unidirectional(options, true);
-    }, makeBlockPtr(WTF::move(configureQuicConnection)).get()));
-    if (port)
-        nw_parameters_set_local_endpoint(parameters.get(), nw_endpoint_create_host("::", makeString(*port).utf8().data()));
-    attachHTTPMessagingListener(parameters.get());
-    return parameters;
-}
-
-#endif // HAVE(NETWORK_FRAMEWORK_HTTP_MESSAGING)
-
-RetainPtr<nw_parameters_t> HTTPServer::listenerParameters(Protocol protocol, CertificateVerifier&& verifier, RetainPtr<SecIdentityRef>&& customTestIdentity, std::optional<uint16_t> port)
-{
-    if (protocol != Protocol::Http && !customTestIdentity)
-        customTestIdentity = testIdentity();
-
-#if HAVE(NETWORK_FRAMEWORK_HTTP_MESSAGING)
-    if (protocol == Protocol::Http3)
-        return quicListenerParameters(WTF::move(verifier), WTF::move(customTestIdentity), port);
-#endif
-
-    auto configureTLS = [protocol, verifier = WTF::move(verifier), testIdentity = WTF::move(customTestIdentity)] (nw_protocol_options_t protocolOptions) mutable {
-        RetainPtr options = adoptNS(nw_tls_copy_sec_protocol_options(protocolOptions));
-        RetainPtr identity = adoptNS(sec_identity_create(testIdentity.get()));
-        sec_protocol_options_set_local_identity(options.get(), identity.get());
-        if (protocol == Protocol::HttpsWithLegacyTLS) {
-#if ENABLE(TLS_1_2_DEFAULT_MINIMUM)
-            sec_protocol_options_set_min_tls_protocol_version(options.get(), tls_protocol_version_TLSv10);
-#endif
-            sec_protocol_options_set_max_tls_protocol_version(options.get(), tls_protocol_version_TLSv10);
-        }
-        if (verifier) {
-            sec_protocol_options_set_peer_authentication_required(options.get(), true);
-            sec_protocol_options_set_verify_block(options.get(), makeBlockPtr([verifier = WTF::move(verifier)](sec_protocol_metadata_t metadata, sec_trust_t trust, sec_protocol_verify_complete_t completion) {
-                verifier(metadata, trust, completion);
-            }).get(), mainDispatchQueueSingleton());
-        }
-        if (protocol == Protocol::Http2Raw || protocol == Protocol::Http2)
-            sec_protocol_options_add_tls_application_protocol(options.get(), "h2");
-    };
-
-    auto configureTLSBlock = shouldDisableTLS(protocol) ? makeBlockPtr(NW_PARAMETERS_DISABLE_PROTOCOL) : makeBlockPtr(WTF::move(configureTLS));
-    RetainPtr parameters = adoptNS(nw_parameters_create_secure_tcp(configureTLSBlock.get(), NW_PARAMETERS_DEFAULT_CONFIGURATION));
-    if (port)
-        nw_parameters_set_local_endpoint(parameters.get(), nw_endpoint_create_host("::", makeString(*port).utf8().data()));
-
-    if (protocol == Protocol::HttpsProxy || protocol == Protocol::HttpsProxyWithAuthentication) {
-        RetainPtr stack = adoptNS(nw_parameters_copy_default_protocol_stack(parameters.get()));
-        RetainPtr options = adoptNS(nw_framer_create_options(proxyDefinition(protocol).get()));
-        nw_protocol_stack_prepend_application_protocol(stack.get(), options.get());
-
-        RetainPtr tlsOptions = adoptNS(nw_tls_create_options());
-        configureTLS(tlsOptions.get());
-        nw_protocol_stack_prepend_application_protocol(stack.get(), tlsOptions.get());
-    }
-
-#if HAVE(NETWORK_FRAMEWORK_HTTP_MESSAGING)
-    if (protocol == Protocol::Http2)
-        attachHTTPMessagingListener(parameters.get());
-#endif
-
-    return parameters;
+    return adoptNS([[HTTPResponseDataBridge alloc] initWithStatusCode:response.statusCode headerFields:toNSHeaderFields(response.headerFields) body:toNSData(response.body.span()) behavior:static_cast<HTTPResponseBehaviorBridge>(response.behavior) shouldRespondWith304:response.shouldRespondWith304ToConditionalRequests headerFieldsFor304:toNSDictionary(response.headerFieldsFor304)]);
 }
 
 void HTTPServer::startListening(CompletionHandler<void()>&& completionHandler)
 {
-    nw_listener_set_state_changed_handler(m_listener.get(), makeBlockPtr([completionHandler = WTF::move(completionHandler)](nw_listener_state_t state, nw_error_t error) mutable {
-        ASSERT_UNUSED(error, !error);
-        if (state == nw_listener_state_ready)
-            completionHandler();
-    }).get());
-    nw_listener_start(m_listener.get());
+    [m_serverBridge startListeningWithCompletionHandler:makeBlockPtr([completionHandler = WTF::move(completionHandler)](NSError *error) mutable {
+        RELEASE_ASSERT(!error);
+        completionHandler();
+    }).get()];
 }
 
 void HTTPServer::cancel(CompletionHandler<void()>&& completionHandler)
 {
-    nw_listener_set_state_changed_handler(m_listener.get(), makeBlockPtr([this, weakThis = WeakPtr { *this }, completionHandler = WTF::move(completionHandler)](nw_listener_state_t state, nw_error_t error) mutable {
-        ASSERT_UNUSED(error, !error);
-
-        if (!weakThis)
-            return;
-
-        if (state == nw_listener_state_cancelled) {
-            m_listener = nullptr;
-            terminateAllConnections(WTF::move(completionHandler));
-        }
-    }).get());
-    nw_listener_cancel(m_listener.get());
+    // The Swift implementation terminates its own connections as part of cancelling.
+    [m_serverBridge cancelWithCompletionHandler:makeBlockPtr([completionHandler = WTF::move(completionHandler)] mutable {
+        completionHandler();
+    }).get()];
 }
 
 void HTTPServer::cancel() {
@@ -252,9 +95,9 @@ void HTTPServer::cancel() {
 
 void HTTPServer::terminateAllConnections(CompletionHandler<void()>&& completionHandler)
 {
-    auto aggregator = CallbackAggregator::create(WTF::move(completionHandler));
-    for (auto& connection : std::exchange(m_requestData->connections, { }))
-        connection.terminate([aggregator] { });
+    [m_serverBridge terminateAllConnectionsWithCompletionHandler:makeBlockPtr([completionHandler = WTF::move(completionHandler)] mutable {
+        completionHandler();
+    }).get()];
 }
 
 HTTPServer::HTTPServer(
@@ -277,24 +120,16 @@ HTTPServer::HTTPServer(
     std::optional<uint16_t> port,
     DeferListening deferListening
 )
-    : m_requestData(adoptRef(*new RequestData(WTF::move(responses))))
-    , m_listener(adoptNS(nw_listener_create(listenerParameters(protocol, WTF::move(verifier), identity, port).get())))
-    , m_protocol(protocol)
+    : m_protocol(protocol)
 {
-    nw_listener_set_queue(m_listener.get(), mainDispatchQueueSingleton());
-    nw_listener_set_new_connection_handler(m_listener.get(), makeBlockPtr([requestData = m_requestData, protocol](nw_connection_t connection) {
-        requestData->connections.append(Connection(connection));
-        nw_connection_set_queue(connection, mainDispatchQueueSingleton());
-        nw_connection_start(connection);
-        if (protocol == Protocol::Http2 || protocol == Protocol::Http3) {
-#if HAVE(NETWORK_FRAMEWORK_HTTP_MESSAGING)
-            respondToHTTPMessagingRequests(Connection(connection), requestData);
-#else
-            RELEASE_ASSERT_NOT_REACHED();
-#endif
-        } else
-            respondToRequests(Connection(connection), requestData);
-    }).get());
+    RetainPtr<NSMutableDictionary<NSString *, HTTPResponseDataBridge *>> routes = adoptNS([[NSMutableDictionary alloc] initWithCapacity:responses.size()]);
+    for (auto& pair : responses)
+        [routes setObject:toHTTPResponseDataBridge(pair.value) forKey:pair.key.createNSString()];
+
+    auto verifierBlock = verifier ? makeBlockPtr([verifier = WTF::move(verifier)](sec_protocol_metadata_t metadata, sec_trust_t trust, sec_protocol_verify_complete_t complete) mutable {
+        verifier(metadata, trust, complete);
+    }) : nil;
+    m_serverBridge = adoptNS([[HTTPServerBridge alloc] initWithRoutes:routes protocol:static_cast<HTTPServerProtocolBridge>(protocol) port:port.value_or(0) identity:identity certificateVerifier:verifierBlock.get()]);
 
     if (deferListening == DeferListening::No) {
         bool done = false;
@@ -306,17 +141,11 @@ HTTPServer::HTTPServer(
 }
 
 HTTPServer::HTTPServer(Function<void(Connection)>&& connectionHandler, Protocol protocol)
-    : m_requestData(adoptRef(*new RequestData({ })))
-    , m_listener(adoptNS(nw_listener_create(listenerParameters(protocol, nullptr, nullptr, { }).get())))
-    , m_protocol(protocol)
+    : m_protocol(protocol)
 {
-    nw_listener_set_queue(m_listener.get(), mainDispatchQueueSingleton());
-    nw_listener_set_new_connection_handler(m_listener.get(), makeBlockPtr([requestData = m_requestData, connectionHandler = WTF::move(connectionHandler)] (nw_connection_t connection) {
-        requestData->connections.append(Connection(connection));
-        nw_connection_set_queue(connection, mainDispatchQueueSingleton());
-        nw_connection_start(connection);
+    m_serverBridge = adoptNS([[HTTPServerBridge alloc] initWithProtocol:static_cast<HTTPServerProtocolBridge>(protocol) connectionHandler:makeBlockPtr([connectionHandler = WTF::move(connectionHandler)](nw_connection_t connection) mutable {
         connectionHandler(Connection(connection));
-    }).get());
+    }).get()]);
 
     bool done = false;
     startListening([&] {
@@ -326,17 +155,12 @@ HTTPServer::HTTPServer(Function<void(Connection)>&& connectionHandler, Protocol 
 }
 
 HTTPServer::HTTPServer(UseCoroutines, Function<ConnectionTask(Connection)>&& connectionHandler, Protocol protocol)
-    : m_requestData(adoptRef(*new RequestData({ })))
-    , m_listener(adoptNS(nw_listener_create(listenerParameters(protocol, nullptr, nullptr, { }).get())))
-    , m_protocol(protocol)
+    : m_protocol(protocol)
 {
-    nw_listener_set_queue(m_listener.get(), mainDispatchQueueSingleton());
-    nw_listener_set_new_connection_handler(m_listener.get(), makeBlockPtr([requestData = m_requestData, connectionHandler = WTF::move(connectionHandler)] (nw_connection_t connection) {
-        requestData->connections.append(Connection(connection));
-        nw_connection_set_queue(connection, mainDispatchQueueSingleton());
-        nw_connection_start(connection);
-        requestData->coroutineHandles.append(connectionHandler(Connection(connection)).handle);
-    }).get());
+    m_serverBridge = adoptNS([[HTTPServerBridge alloc] initWithProtocol:static_cast<HTTPServerProtocolBridge>(protocol) connectionHandler:makeBlockPtr([coroutineHandles = Vector<CoroutineHandle<ConnectionTask::promise_type>> { }, connectionHandler = WTF::move(connectionHandler)](nw_connection_t connection) mutable {
+        // The coroutine handle has to outlive this call, so it stays on the C++ side.
+        coroutineHandles.append(connectionHandler(Connection(connection)).handle);
+    }).get()]);
 
     bool done = false;
     startListening([&] {
@@ -347,14 +171,12 @@ HTTPServer::HTTPServer(UseCoroutines, Function<ConnectionTask(Connection)>&& con
 
 void HTTPServer::addResponse(String&& path, HTTPResponse&& response)
 {
-    RELEASE_ASSERT(!m_requestData->requestMap.contains(path));
-    m_requestData->requestMap.add(WTF::move(path), WTF::move(response));
+    [m_serverBridge addResponse:toHTTPResponseDataBridge(response).get() forPath:path.createNSString()];
 }
 
 void HTTPServer::setResponse(String&& path, HTTPResponse&& response)
 {
-    ASSERT(m_requestData->requestMap.contains(path));
-    m_requestData->requestMap.set(WTF::move(path), WTF::move(response));
+    [m_serverBridge setResponse:toHTTPResponseDataBridge(response).get() forPath:path.createNSString()];
 }
 
 void HTTPServer::respondWithChallengeThenOK(Connection connection)
@@ -392,22 +214,22 @@ void HTTPServer::respondWithOK(Connection connection)
 
 size_t HTTPServer::totalConnections() const
 {
-    return m_requestData->connections.size();
+    return [m_serverBridge totalConnections];
 }
 
 size_t HTTPServer::totalRequests() const
 {
-    return m_requestData->requestCount;
+    return [m_serverBridge totalRequests];
 }
 
 String HTTPServer::lastRequestCookies() const
 {
-    return m_requestData->lastRequestCookies;
+    return [m_serverBridge lastRequestCookies];
 }
 
 bool HTTPServer::sawAuthorizationHeader() const
 {
-    return m_requestData->sawAuthorizationHeader;
+    return [m_serverBridge sawAuthorizationHeader];
 }
 
 static ASCIILiteral statusText(unsigned statusCode)
@@ -419,6 +241,8 @@ static ASCIILiteral statusText(unsigned statusCode)
         return "OK"_s;
     case 204:
         return "No Content"_s;
+    case 205:
+        return "Reset Content"_s;
     case 301:
         return "Moved Permanently"_s;
     case 302:
@@ -443,24 +267,11 @@ static ASCIILiteral statusText(unsigned statusCode)
 static Vector<uint8_t> toUTF8Vector(const String& string)
 {
     Vector<uint8_t> result;
-    std::ignore = string.tryGetUTF8([&](std::span<const char8_t> utf8) {
+    std::ignore = tryGetUTF8([&](std::span<const char8_t> utf8) {
         result.append(byteCast<uint8_t>(utf8));
         return true;
-    });
+    }, string);
     return result;
-}
-
-static Vector<uint8_t> serialize304Response(const HashMap<String, String>& headerFields)
-{
-    constexpr int statusCode = 304;
-
-    StringBuilder responseBuilder;
-    responseBuilder.append("HTTP/1.1 "_s, statusCode, ' ', statusText(statusCode), "\r\n"_s);
-    for (auto& pair : headerFields)
-        responseBuilder.append(pair.key, ": "_s, pair.value, "\r\n"_s);
-    responseBuilder.append("\r\n"_s);
-
-    return toUTF8Vector(responseBuilder.toString());
 }
 
 String HTTPServer::parsePath(const Vector<char>& request)
@@ -478,7 +289,7 @@ String HTTPServer::parsePath(const Vector<char>& request)
         pathPrefixLength = postPathPrefix.length();
     ASSERT_WITH_MESSAGE(pathPrefixLength, "HTTPServer assumes request is GET or POST");
     size_t pathLength = pathEnd - pathPrefixLength;
-    return request.subspan(pathPrefixLength, pathLength);
+    return String::fromUTF8(request.subspan(pathPrefixLength, pathLength));
 }
 
 static String parseHeaderValue(const Vector<char>& characters, ASCIILiteral headerPrefix)
@@ -486,7 +297,7 @@ static String parseHeaderValue(const Vector<char>& characters, ASCIILiteral head
     if (!characters.size())
         return { };
 
-    String request { characters.span() };
+    String request = String::fromLatin1(characters.span());
     size_t valueStart = request.find(headerPrefix);
     if (valueStart == notFound)
         return { };
@@ -504,114 +315,16 @@ String HTTPServer::parseCookies(const Vector<char>& characters)
     return parseHeaderValue(characters, "Cookie: "_s);
 }
 
-String HTTPServer::parseAuthorization(const Vector<char>& characters)
-{
-    return parseHeaderValue(characters, "Authorization: "_s);
-}
-
 String HTTPServer::parseBody(const Vector<char>& request)
 {
     auto headerEndBytes = "\r\n\r\n"_s;
     size_t headerEnd = find(request.span(), headerEndBytes.span()) + strlen(headerEndBytes);
-    return request.subspan(headerEnd);
+    return String::fromUTF8(request.subspan(headerEnd));
 }
-
-static bool isConditionalRequest(std::span<const char> request)
-{
-    auto endOfHeaders = find(request, "\r\n\r\n"_span);
-    if (endOfHeaders == notFound)
-        return false;
-    auto headers = request.first(endOfHeaders);
-    constexpr auto newLine = "\r\n"_span;
-    while (!headers.empty()) {
-        if (spanHasPrefixIgnoringASCIICase(headers, "If-None-Match:"_span))
-            return true;
-        size_t endOfLine = find(headers, newLine);
-        if (endOfLine == notFound)
-            return false;
-        skip(headers, endOfLine + newLine.size());
-    }
-    return false;
-}
-
-void HTTPServer::respondToRequests(Connection connection, Ref<RequestData> requestData)
-{
-    connection.receiveHTTPRequest([connection, requestData] (Vector<char>&& request) mutable {
-        if (!request.size())
-            return;
-
-        requestData->requestCount++;
-        requestData->lastRequestCookies = parseCookies(request);
-        if (!parseAuthorization(request).isEmpty())
-            requestData->sawAuthorizationHeader = true;
-
-        auto path = parsePath(request);
-        ASSERT_WITH_MESSAGE(requestData->requestMap.contains(path), "This HTTPServer does not know how to respond to a request for %s", path.utf8().data());
-
-        auto response = requestData->requestMap.get(path);
-        if (response.shouldRespondWith304ToConditionalRequests) {
-            if (isConditionalRequest(request.span())) {
-                return connection.send(serialize304Response(response.headerFieldsFor304), [connection, requestData] {
-                    respondToRequests(connection, requestData);
-                });
-            }
-        }
-
-        switch (response.behavior) {
-        case HTTPResponse::Behavior::TerminateConnectionAfterReceivingRequest:
-            return connection.terminate();
-        case HTTPResponse::Behavior::SendResponseNormally:
-            return connection.send(response.serialize(), [connection, requestData] {
-                respondToRequests(connection, requestData);
-            });
-        case HTTPResponse::Behavior::NeverSendResponse:
-            return respondToRequests(connection, requestData);
-        }
-    });
-}
-
-#if HAVE(NETWORK_FRAMEWORK_HTTP_MESSAGING)
-
-// Each HTTP/2 stream (i.e. each request) arrives as its own one-shot pseudo-connection via
-// nw_parameters_set_attach_protocol_listener(); unlike respondToRequests(), this must not recurse
-// to await a second message on the same Connection, since a second request never arrives here.
-void HTTPServer::respondToHTTPMessagingRequests(Connection connection, Ref<RequestData> requestData)
-{
-    connection.receiveHTTPMessagingRequest([connection, requestData] (HTTPRequestData&& request) mutable {
-        // receiveHTTPMessagingRequest() leaves an empty (null-path) HTTPRequestData on error/reset before any data arrives.
-        if (request.path.isNull())
-            return;
-
-        requestData->requestCount++;
-        // HTTP/2 requires lowercase header field names on the wire (RFC 7540 8.1.2).
-        requestData->lastRequestCookies = request.headerFields.get("cookie"_s);
-        if (!request.headerFields.get("authorization"_s).isEmpty())
-            requestData->sawAuthorizationHeader = true;
-
-        ASSERT_WITH_MESSAGE(requestData->requestMap.contains(request.path), "This HTTPServer does not know how to respond to a request for %s", request.path.utf8().data());
-
-        auto response = requestData->requestMap.get(request.path);
-        if (response.shouldRespondWith304ToConditionalRequests) {
-            if (request.headerFields.contains("if-none-match"_s))
-                return connection.sendHTTPMessagingResponse(HTTPResponse(304, WTF::move(response.headerFieldsFor304)));
-        }
-
-        switch (response.behavior) {
-        case HTTPResponse::Behavior::TerminateConnectionAfterReceivingRequest:
-            return connection.terminate();
-        case HTTPResponse::Behavior::SendResponseNormally:
-            return connection.sendHTTPMessagingResponse(response);
-        case HTTPResponse::Behavior::NeverSendResponse:
-            return;
-        }
-    });
-}
-
-#endif // HAVE(NETWORK_FRAMEWORK_HTTP_MESSAGING)
 
 uint16_t HTTPServer::port() const
 {
-    return nw_listener_get_port(m_listener.get());
+    return [m_serverBridge port];
 }
 
 const char* HTTPServer::scheme() const
@@ -630,6 +343,7 @@ const char* HTTPServer::scheme() const
         break;
     case Protocol::HttpsProxy:
     case Protocol::HttpsProxyWithAuthentication:
+    case Protocol::Http2Proxy:
         RELEASE_ASSERT_NOT_REACHED();
     }
     return scheme;
@@ -673,197 +387,10 @@ Vector<uint8_t> HTTPResponse::serialize(IncludeContentLength includeContentLengt
     for (auto& pair : headerFields)
         responseBuilder.append(pair.key, ": "_s, pair.value, "\r\n"_s);
     responseBuilder.append("\r\n"_s);
-    
+
     auto bytesToSend = toUTF8Vector(responseBuilder.toString());
     bytesToSend.appendVector(body);
     return bytesToSend;
 }
 
-void H2::Connection::send(Frame&& frame, CompletionHandler<void()>&& completionHandler) const
-{
-    auto frameType = frame.type();
-    auto sendFrame = [tlsConnection = m_tlsConnection, frame = WTF::move(frame), completionHandler = WTF::move(completionHandler)] () mutable {
-        // https://http2.github.io/http2-spec/#rfc.section.4.1
-        Vector<uint8_t> bytes;
-        constexpr size_t frameHeaderLength = 9;
-        bytes.reserveInitialCapacity(frameHeaderLength + frame.payload().size());
-        bytes.append(frame.payload().size() >> 16);
-        bytes.append(frame.payload().size() >> 8);
-        bytes.append(frame.payload().size() >> 0);
-        bytes.append(static_cast<uint8_t>(frame.type()));
-        bytes.append(frame.flags());
-        bytes.append(frame.streamID() >> 24);
-        bytes.append(frame.streamID() >> 16);
-        bytes.append(frame.streamID() >> 8);
-        bytes.append(frame.streamID() >> 0);
-        bytes.appendVector(frame.payload());
-        tlsConnection.send(WTF::move(bytes), WTF::move(completionHandler));
-    };
-
-    if (m_sendServerConnectionPreface && frameType != Frame::Type::Settings) {
-        // https://http2.github.io/http2-spec/#rfc.section.3.5
-        m_sendServerConnectionPreface = false;
-        send(Frame(Frame::Type::Settings, 0, 0, { }), WTF::move(sendFrame));
-    } else
-        sendFrame();
-}
-
-void H2::Connection::receive(CompletionHandler<void(Frame&&)>&& completionHandler) const
-{
-    if (m_expectClientConnectionPreface) {
-        // https://http2.github.io/http2-spec/#rfc.section.3.5
-        constexpr size_t clientConnectionPrefaceLength = 24;
-        if (m_receiveBuffer.size() < clientConnectionPrefaceLength) {
-            m_tlsConnection.receiveBytes([this, protectedThis = Ref { *this }, completionHandler = WTF::move(completionHandler)] (Vector<uint8_t>&& bytes) mutable {
-                m_receiveBuffer.appendVector(bytes);
-                receive(WTF::move(completionHandler));
-            });
-            return;
-        }
-        ASSERT(spanHasPrefix(m_receiveBuffer.span(), "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"_span));
-        m_receiveBuffer.removeAt(0, clientConnectionPrefaceLength);
-        m_expectClientConnectionPreface = false;
-        return receive(WTF::move(completionHandler));
-    }
-
-    // https://http2.github.io/http2-spec/#rfc.section.4.1
-    constexpr size_t frameHeaderLength = 9;
-    if (m_receiveBuffer.size() >= frameHeaderLength) {
-        uint32_t payloadLength = (static_cast<uint32_t>(m_receiveBuffer[0]) << 16)
-            + (static_cast<uint32_t>(m_receiveBuffer[1]) << 8)
-            + (static_cast<uint32_t>(m_receiveBuffer[2]) << 0);
-        if (m_receiveBuffer.size() >= frameHeaderLength + payloadLength) {
-            auto type = static_cast<Frame::Type>(m_receiveBuffer[3]);
-            auto flags = m_receiveBuffer[4];
-            auto streamID = (static_cast<uint32_t>(m_receiveBuffer[5]) << 24)
-                + (static_cast<uint32_t>(m_receiveBuffer[6]) << 16)
-                + (static_cast<uint32_t>(m_receiveBuffer[7]) << 8)
-                + (static_cast<uint32_t>(m_receiveBuffer[8]) << 0);
-            Vector<uint8_t> payload;
-            payload.append(m_receiveBuffer.subspan(frameHeaderLength, payloadLength));
-            m_receiveBuffer.removeAt(0, frameHeaderLength + payloadLength);
-            return completionHandler(Frame(type, flags, streamID, WTF::move(payload)));
-        }
-    }
-    
-    m_tlsConnection.receiveBytes([this, protectedThis = Ref { *this }, completionHandler = WTF::move(completionHandler)] (Vector<uint8_t>&& bytes) mutable {
-        m_receiveBuffer.appendVector(bytes);
-        receive(WTF::move(completionHandler));
-    });
-}
-
-Vector<uint8_t> HTTPServer::testCertificate()
-{
-    // Certificate and private key were generated by running this command:
-    // openssl req -x509 -newkey rsa:4096 -keyout key.pem -out cert.pem -days 365 -nodes
-    // and entering this information:
-    /*
-     Country Name (2 letter code) []:US
-     State or Province Name (full name) []:New Mexico
-     Locality Name (eg, city) []:Santa Fe
-     Organization Name (eg, company) []:Self
-     Organizational Unit Name (eg, section) []:Myself
-     Common Name (eg, fully qualified host name) []:Me
-     Email Address []:me@example.com
-     */
-    
-    String pemEncodedCertificate(""
-    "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"
-    "3vjZD3y9kZk7mre9XHwkI8MdK5s="_s);
-    
-    auto decodedCertificate = base64Decode(pemEncodedCertificate);
-    return WTF::move(*decodedCertificate);
-}
-
-Vector<uint8_t> HTTPServer::testPrivateKey()
-{
-    String pemEncodedPrivateKey(""
-    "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"
-    "qJfU8bbdbu2pi47Y4FdJK0HLffl5Rw=="_s);
-
-    auto decodedPrivateKey = base64Decode(pemEncodedPrivateKey);
-    return WTF::move(*decodedPrivateKey);
-}
-
 } // namespace TestWebKitAPI
-
-void hashMapSet(HashMap<WTF::String, TestWebKitAPI::HTTPResponse>& map, WTF::String&& key, TestWebKitAPI::HTTPResponse&& value)
-{
-    map.set(WTF::move(key), WTF::move(value));
-}

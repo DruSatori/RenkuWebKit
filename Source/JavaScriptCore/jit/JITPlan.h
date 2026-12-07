@@ -40,7 +40,7 @@ namespace JSC {
 
 class AbstractSlotVisitor;
 class CodeBlock;
-class JITWorklistThread;
+class JITWorkerSlot;
 class VM;
 
 class JITPlan : public ThreadSafeRefCounted<JITPlan> {
@@ -52,7 +52,7 @@ public:
 
     VM* vm() const { return m_vm; }
     CodeBlock* codeBlock() const { return m_codeBlock; }
-    JITWorklistThread* thread() const { return m_thread.get(); }
+    JITWorkerSlot* workerSlot() const { return m_workerSlot.get(); }
 
     JITCompilationMode mode() const { return m_mode; }
 
@@ -62,7 +62,7 @@ public:
     bool isUnlinked() const { return ::JSC::isUnlinked(m_mode); }
 
     enum class Tier { Baseline = 0, DFG = 1, FTL = 2, Count = 3 };
-    Tier NODELETE tier() const;
+    NODELETE Tier tier() const;
     JITType jitType() const
     {
         switch (tier()) {
@@ -79,7 +79,7 @@ public:
 
     JITCompilationKey key();
 
-    void compileInThread(JITWorklistThread*);
+    void compileInThread(JITWorkerSlot*);
 
     virtual size_t codeSize() const = 0;
 
@@ -96,8 +96,8 @@ public:
     virtual bool iterateCodeBlocksForGC(AbstractSlotVisitor&, NOESCAPE const Function<void(CodeBlock*)>&);
     virtual bool checkLivenessAndVisitChildren(AbstractSlotVisitor&);
 
-    bool NODELETE isInSafepoint() const;
-    bool NODELETE safepointKeepsDependenciesLive() const;
+    NODELETE bool isInSafepoint() const;
+    NODELETE bool safepointKeepsDependenciesLive() const;
 
     template<typename Functor>
     void addMainThreadFinalizationTask(const Functor& functor)
@@ -109,7 +109,7 @@ public:
 
     enum class SignpostDetail { None, Canceled };
 
-    CString signpostMessage();
+    UTF8CString signpostMessage();
 
     void beginSignpost()
     {
@@ -124,8 +124,8 @@ public:
     }
 
 protected:
-    bool NODELETE computeCompileTimes() const;
-    bool NODELETE reportCompileTimes() const;
+    NODELETE bool computeCompileTimes() const;
+    NODELETE bool reportCompileTimes() const;
 
     enum CompilationPath { FailPath, BaselinePath, DFGPath, FTLPath, CancelPath };
     virtual CompilationPath compileInThreadImpl() = 0;
@@ -138,9 +138,9 @@ protected:
     MonotonicTime m_timeBeforeFTL;
     VM* m_vm;
     CodeBlock* m_codeBlock;
-    CheckedPtr<JITWorklistThread> m_thread;
+    CheckedPtr<JITWorkerSlot> m_workerSlot;
     Vector<Ref<SharedTask<void()>>> m_mainThreadFinalizationTasks;
-    CString m_signpostMessage; // Non-null iff Options::useCompilerSignpost()
+    UTF8CString m_signpostMessage; // Non-null iff Options::useCompilerSignpost()
 };
 
 } // namespace JSC

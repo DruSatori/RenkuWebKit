@@ -26,6 +26,7 @@
 #include "config.h"
 #include "LocalFrameViewLayoutContext.h"
 
+#include "ContainerNodeInlines.h"
 #include "DebugPageOverlays.h"
 #include "Document.h"
 #include "DocumentEnums.h"
@@ -33,7 +34,6 @@
 #include "FrameInlines.h"
 #include "InspectorInstrumentation.h"
 #include "LayoutBoxGeometry.h"
-#include "LayoutContext.h"
 #include "LayoutDisallowedScope.h"
 #include "LayoutIntegrationInlineContent.h"
 #include "LayoutIntegrationLineLayout.h"
@@ -61,6 +61,7 @@
 #include "Settings.h"
 #include "StyleComputedStyle+GettersInlines.h"
 #include "StyleDocumentScope.h"
+#include <wtf/Borrow.h>
 #include <wtf/SetForScope.h>
 #include <wtf/SystemTracing.h>
 #include <wtf/TZoneMallocInlines.h>
@@ -88,7 +89,7 @@ public :
                 if (renderer.needsLayout())
                     return true;
                 if (auto* renderBlockFlow = dynamicDowncast<RenderBlockFlow>(renderer); renderBlockFlow && renderBlockFlow->inlineLayout())
-                    return renderBlockFlow->inlineLayout()->hasDetachedContent();
+                    return renderBlockFlow->inlineLayout()->hasTruncatedDisplayContent();
                 return false;
             };
 
@@ -101,8 +102,17 @@ public :
 
         checkAndReportNeedsLayoutError(m_renderView);
 
-        for (auto* descendant = m_renderView.firstChild(); descendant; descendant = descendant->nextInPreOrder(&m_renderView))
+        // Style-interleaved layout doesn't lay out the content of query containers with unresolved descendants (see RenderBlock::layout()).
+        Ref document = m_renderView.document();
+        CheckedRef styleScope = document->styleScope();
+        for (auto* descendant = m_renderView.firstChild(); descendant;) {
             checkAndReportNeedsLayoutError(*descendant);
+            if (styleScope->isQueryContainerWithUnresolvedDescendants(dynamicDowncast<Element>(descendant->node()))) {
+                descendant = descendant->nextInPreOrderAfterChildren(&m_renderView);
+                continue;
+            }
+            descendant = descendant->nextInPreOrder(&m_renderView);
+        }
     }
 
 private:
@@ -163,7 +173,7 @@ void LocalFrameViewLayoutContext::setSubtreeScrollbarChangesState(std::optional<
 UpdateScrollInfoAfterLayoutTransaction& LocalFrameViewLayoutContext::updateScrollInfoAfterLayoutTransaction()
 {
     if (!m_updateScrollInfoAfterLayoutTransaction)
-        m_updateScrollInfoAfterLayoutTransaction = makeUnique<UpdateScrollInfoAfterLayoutTransaction>();
+        lazyInitialize(m_updateScrollInfoAfterLayoutTransaction, makeUnique<UpdateScrollInfoAfterLayoutTransaction>());
     return *m_updateScrollInfoAfterLayoutTransaction;
 }
 
@@ -179,7 +189,7 @@ void LocalFrameViewLayoutContext::layout(bool canDeferUpdateLayerPositions)
         return;
 
     Style::DocumentScope::LayoutDependencyUpdateContext layoutDependencyUpdateContext;
-    while (document() && document()->styleScope().invalidateForLayoutDependencies(layoutDependencyUpdateContext)) {
+    while (document() && protect(document()->styleScope())->invalidateForLayoutDependencies(layoutDependencyUpdateContext)) {
         protect(document())->updateStyleIfNeeded();
 
         if (!needsLayout())
@@ -200,16 +210,18 @@ void LocalFrameViewLayoutContext::interleavedLayout()
 
     performLayout(false);
 
+    RenderBlock::restoreLayoutBitsAfterInterleavedLayout();
+
     Style::DocumentScope::LayoutDependencyUpdateContext layoutDependencyUpdateContext;
-    document()->styleScope().invalidateForLayoutDependencies(layoutDependencyUpdateContext);
+    protect(document()->styleScope())->invalidateForLayoutDependencies(layoutDependencyUpdateContext);
 }
 
 void LocalFrameViewLayoutContext::performLayout(bool canDeferUpdateLayerPositions)
 {
     Ref frame = this->frame();
     RELEASE_ASSERT_WITH_SECURITY_IMPLICATION(!document()->inRenderTreeUpdate());
-    ASSERT(LayoutDisallowedScope::isLayoutAllowed());
-    ASSERT(!view().isPainting());
+    ASSERT_WITH_SECURITY_IMPLICATION(LayoutDisallowedScope::isLayoutAllowed());
+    ASSERT_WITH_SECURITY_IMPLICATION(!view().isPainting());
     ASSERT(frame->view() == &view());
     ASSERT(document());
     ASSERT(document()->backForwardCacheState() == Document::NotInBackForwardCache
@@ -255,7 +267,7 @@ void LocalFrameViewLayoutContext::performLayout(bool canDeferUpdateLayerPosition
             return;
 
         layoutRoot = subtreeLayoutRoot() ? subtreeLayoutRoot() : renderView();
-        m_needsFullRepaint = is<RenderView>(layoutRoot) && (m_firstLayout || renderView()->printing());
+        m_needsFullRepaint = is<RenderView>(layoutRoot) && (m_firstLayout || protect(renderView())->printing());
 
         LOG_WITH_STREAM(Layout, stream << "LocalFrameView " << &view() << " layout " << m_layoutUpdateCount << " - subtree root " << subtreeLayoutRoot() << ", needsFullRepaint " << m_needsFullRepaint);
 
@@ -268,19 +280,18 @@ void LocalFrameViewLayoutContext::performLayout(bool canDeferUpdateLayerPosition
         TraceScope tracingScope(RenderTreeLayoutStart, RenderTreeLayoutEnd);
         SetForScope layoutPhase(m_layoutPhase, LayoutPhase::InRenderTreeLayout);
         ScriptDisallowedScope::InMainThread scriptDisallowedScope;
-        SubtreeLayoutStateMaintainer subtreeLayoutStateMaintainer(subtreeLayoutRoot());
-        RenderView::RepaintRegionAccumulator repaintRegionAccumulator(renderView());
+        SubtreeLayoutStateMaintainer subtreeLayoutStateMaintainer(protect(subtreeLayoutRoot()));
+        RenderView::RepaintRegionAccumulator repaintRegionAccumulator(protect(renderView()));
 #ifndef NDEBUG
         RenderTreeNeedsLayoutChecker checker(*renderView());
 #endif
-        layoutRoot->layout();
-#if ENABLE(TEXT_AUTOSIZING)
+        protect(layoutRoot)->layout();
         {
             CheckedPtr renderView = this->renderView();
             auto state = renderView ? renderView->textAutosizingState() : RenderView::TextAutosizingState::Normal;
             switch (state) {
             case RenderView::TextAutosizingState::Normal:
-                applyTextSizingIfNeeded(*layoutRoot.get());
+                applyTextSizingIfNeeded(protect(*layoutRoot));
                 break;
             case RenderView::TextAutosizingState::ResetScheduled: {
                 renderView->resetTextAutosizing();
@@ -299,11 +310,10 @@ void LocalFrameViewLayoutContext::performLayout(bool canDeferUpdateLayerPosition
                 break;
             }
         }
-#endif
-        layoutRoot->absoluteQuads(layoutAreas);
+        protect(layoutRoot)->absoluteQuads(layoutAreas);
 
         clearSubtreeLayoutRoot();
-        ASSERT(m_percentHeightIgnoreList.isEmptyIgnoringNullReferences());
+        ASSERT(m_percentHeightIgnoreList.computeIsEmpty());
 
 #if !LOG_DISABLED && ENABLE(TREE_DEBUGGING)
         auto layoutLogEnabled = [] {
@@ -316,7 +326,7 @@ void LocalFrameViewLayoutContext::performLayout(bool canDeferUpdateLayerPosition
     {
         SetForScope layoutPhase(m_layoutPhase, LayoutPhase::InViewSizeAdjust);
         ScriptDisallowedScope::InMainThread scriptDisallowedScope;
-        if (is<RenderView>(layoutRoot) && !renderView()->printing()) {
+        if (is<RenderView>(layoutRoot) && !protect(renderView())->printing()) {
             // This is to protect m_needsFullRepaint's value when layout() is getting re-entered through adjustViewSize().
             SetForScope needsFullRepaint(m_needsFullRepaint);
             protect(view())->adjustViewSize();
@@ -329,12 +339,12 @@ void LocalFrameViewLayoutContext::performLayout(bool canDeferUpdateLayerPosition
     {
         SetForScope layoutPhase(m_layoutPhase, LayoutPhase::InPostLayout);
         if (m_needsFullRepaint)
-            renderView()->repaintRootContents();
+            protect(renderView())->repaintRootContents();
         ASSERT(!layoutRoot->needsLayout());
         protect(view())->didLayout(layoutRoot, canDeferUpdateLayerPositions);
         runOrScheduleAsynchronousTasks(canDeferUpdateLayerPositions);
     }
-    InspectorInstrumentation::didLayout(frame, *layoutRoot, layoutAreas);
+    InspectorInstrumentation::didLayout(frame, *protect(layoutRoot), layoutAreas);
     DebugPageOverlays::didLayout(frame);
 }
 
@@ -415,11 +425,11 @@ void LocalFrameViewLayoutContext::flushUpdateLayerPositions()
     if (!view)
         return;
 
-    auto repaintRectEnvironment = RepaintRectEnvironment { view->page().deviceScaleFactor(), document()->printing(), protect(this->view())->useFixedLayout() };
+    auto repaintRectEnvironment = RepaintRectEnvironment { view->page().deviceScaleFactor(), protect(document())->printing(), protect(this->view())->useFixedLayout() };
     bool environmentChanged = repaintRectEnvironment != m_lastRepaintRectEnvironment;
 
     auto updateLayerPositions = *std::exchange(m_pendingUpdateLayerPositions, std::nullopt);
-    view->layer()->updateLayerPositionsAfterLayout(updateLayerPositions.needsFullRepaint, environmentChanged);
+    protect(view->layer())->updateLayerPositionsAfterLayout(updateLayerPositions.needsFullRepaint, environmentChanged);
 
     m_renderLayerPositionUpdateCount++;
     m_lastRepaintRectEnvironment = WTF::move(repaintRectEnvironment);
@@ -435,14 +445,14 @@ bool LocalFrameViewLayoutContext::updateCompositingLayersAfterStyleChange()
     if (needsLayout() || isInLayout())
         return false;
 
-    auto repaintRectEnvironment = RepaintRectEnvironment { view->page().deviceScaleFactor(), document()->printing(), protect(this->view())->useFixedLayout() };
+    auto repaintRectEnvironment = RepaintRectEnvironment { view->page().deviceScaleFactor(), protect(document())->printing(), protect(this->view())->useFixedLayout() };
     bool environmentChanged = repaintRectEnvironment != m_lastRepaintRectEnvironment;
 
-    view->layer()->updateLayerPositionsAfterStyleChange(environmentChanged);
+    protect(view->layer())->updateLayerPositionsAfterStyleChange(environmentChanged);
 
     m_lastRepaintRectEnvironment = WTF::move(repaintRectEnvironment);
 
-    return view->compositor().didRecalcStyleWithNoPendingLayout();
+    return protect(view->compositor())->didRecalcStyleWithNoPendingLayout();
 }
 
 void LocalFrameViewLayoutContext::markForUpdateLayerPositionsAfterSVGTransformChange()
@@ -475,7 +485,7 @@ void LocalFrameViewLayoutContext::addPendingSVGTransformAttributeUpdate(RenderLa
     // force a layout pass every animation frame. The flush runs the position update inline,
     // keeping needsLayout() false.
     if (wasEmpty)
-        view->page().scheduleRenderingUpdate({ RenderingUpdateStep::LayerFlush });
+        protect(view->page())->scheduleRenderingUpdate({ RenderingUpdateStep::LayerFlush });
 }
 
 void LocalFrameViewLayoutContext::flushPendingSVGTransformAttributeUpdatesIfNeeded()
@@ -490,7 +500,7 @@ void LocalFrameViewLayoutContext::flushPendingSVGTransformAttributeUpdatesIfNeed
     auto pending = std::exchange(m_pendingSVGTransformAttributeUpdates, { });
     HashSet<const RenderObject*> pendingSet;
     pendingSet.reserveInitialCapacity(pending.size());
-    for (auto& weakRenderer : pending) {
+    for (auto& weakRenderer : borrow(pending)) {
         if (CheckedPtr renderer = weakRenderer.get()) {
             renderer->setIsInPendingSVGTransformAttributeUpdates(false);
             pendingSet.add(renderer.get());
@@ -502,7 +512,7 @@ void LocalFrameViewLayoutContext::flushPendingSVGTransformAttributeUpdatesIfNeed
     // container happens once per parent in Pass 3, not once per child.
     auto childRectInParentSpace = [](const RenderSVGModelObject& shape) -> LayoutRect {
         auto localRect = shape.visualOverflowRectEquivalent();
-        auto transform = shape.localTransform();
+        auto transform = shape.nominalTransform();
         auto rect = transform.isIdentity() ? localRect : enclosingLayoutRect(transform.mapRect(FloatRect { localRect }));
         rect.move(shape.locationOffsetEquivalent());
         return rect;
@@ -523,10 +533,9 @@ void LocalFrameViewLayoutContext::flushPendingSVGTransformAttributeUpdatesIfNeed
         SingleThreadWeakPtr<const RenderLayerModelObject> repaintContainer;
         LayoutRect oldRect;
     };
-    Vector<FastRecord> fastRecords;
+    Vector<FastRecord> fastRecords(ReserveCapacityTag { }, pending.size());
     Vector<SlowRecord> slowRecords;
-    fastRecords.reserveInitialCapacity(pending.size());
-    for (auto& weakRenderer : pending) {
+    for (auto& weakRenderer : borrow(pending)) {
         CheckedPtr renderer = weakRenderer.get();
         if (!renderer || renderer->renderTreeBeingDestroyed())
             continue;
@@ -556,7 +565,7 @@ void LocalFrameViewLayoutContext::flushPendingSVGTransformAttributeUpdatesIfNeed
 
     // Pass 2: apply the queued transform change to each renderer.
     bool anyWorkDone = false;
-    for (auto& weakRenderer : pending) {
+    for (auto& weakRenderer : borrow(pending)) {
         CheckedPtr renderer = weakRenderer.get();
         if (!renderer || renderer->renderTreeBeingDestroyed())
             continue;
@@ -590,7 +599,7 @@ void LocalFrameViewLayoutContext::flushPendingSVGTransformAttributeUpdatesIfNeed
     // Fast path: union each moved child's old and new rect in its parent's space, grouped by parent,
     // then map each parent's single union to its repaint container once (the only walk on this path).
     HashMap<const RenderLayerModelObject*, std::pair<const RenderLayerModelObject*, LayoutRect>> unionByParent;
-    for (auto& record : fastRecords) {
+    for (auto& record : borrow(fastRecords)) {
         CheckedPtr renderer = record.renderer.get();
         if (!renderer || renderer->renderTreeBeingDestroyed())
             continue;
@@ -610,11 +619,13 @@ void LocalFrameViewLayoutContext::flushPendingSVGTransformAttributeUpdatesIfNeed
             addResult.iterator->value.second.unite(rect);
     }
     // Map each parent-space union to its repaint container, once per parent.
-    for (auto& [parent, containerAndRect] : unionByParent)
-        addToContainer(containerAndRect.first, parent->computeRectForRepaint(containerAndRect.second, containerAndRect.first));
+    for (auto& entry : unionByParent) {
+        CheckedPtr container = entry.value.first;
+        addToContainer(container, protect(entry.key)->computeRectForRepaint(entry.value.second, container));
+    }
 
     // Slow path: exact per-renderer mapping for the cases the fast path skipped.
-    for (auto& record : slowRecords) {
+    for (auto& record : borrow(slowRecords)) {
         CheckedPtr renderer = record.renderer.get();
         if (!renderer || renderer->renderTreeBeingDestroyed())
             continue;
@@ -624,8 +635,8 @@ void LocalFrameViewLayoutContext::flushPendingSVGTransformAttributeUpdatesIfNeed
         addToContainer(repaintContainer.get(), rect);
     }
 
-    for (auto& [container, unionRect] : unionByContainer)
-        container->repaintUsingContainer(SingleThreadWeakPtr<const RenderLayerModelObject> { container }, unionRect);
+    for (auto& entry : unionByContainer)
+        protect(entry.key)->repaintUsingContainer(SingleThreadWeakPtr<const RenderLayerModelObject> { entry.key }, entry.value);
 
     if (!anyWorkDone)
         return;
@@ -645,7 +656,7 @@ void LocalFrameViewLayoutContext::updateCompositingLayersAfterLayout()
     if (!renderView)
         return;
 
-    renderView->compositor().updateCompositingLayers(CompositingUpdateType::AfterLayout);
+    protect(renderView->compositor())->updateCompositingLayers(CompositingUpdateType::AfterLayout);
     m_updateCompositingLayersIsPending = false;
 }
 
@@ -686,7 +697,7 @@ bool LocalFrameViewLayoutContext::needsLayoutInternal() const
     // This can return true in cases where the document does not have a body yet.
     // Document::shouldScheduleLayout takes care of preventing us from scheduling
     // layout in that case.
-    auto* renderView = this->renderView();
+    CheckedPtr renderView = this->renderView();
     return isLayoutPending()
         || (renderView && renderView->needsLayout())
         || subtreeLayoutRoot()
@@ -745,7 +756,7 @@ void LocalFrameViewLayoutContext::scheduleLayout()
 #endif
 
     ASSERT(renderView());
-    InspectorInstrumentation::didScheduleLayout(*renderView());
+    InspectorInstrumentation::didScheduleLayout(protect(*renderView()));
 
     m_layoutTimer.startOneShot(0_s);
 }
@@ -837,7 +848,7 @@ RenderElement* LocalFrameViewLayoutContext::subtreeLayoutRoot() const
 void LocalFrameViewLayoutContext::convertSubtreeLayoutToFullLayout()
 {
     ASSERT(subtreeLayoutRoot());
-    subtreeLayoutRoot()->markContainingBlocksForLayout(renderView());
+    protect(subtreeLayoutRoot())->markContainingBlocksForLayout(protect(renderView()));
     clearSubtreeLayoutRoot();
 }
 
@@ -860,15 +871,15 @@ bool LocalFrameViewLayoutContext::canPerformLayout() const
     return true;
 }
 
-#if ENABLE(TEXT_AUTOSIZING)
 void LocalFrameViewLayoutContext::applyTextSizingIfNeeded(RenderElement& layoutRoot)
 {
     ASSERT(document());
-    if (protect(document())->quirks().shouldIgnoreTextAutoSizing())
+    Ref document = *this->document();
+    if (document->quirks().shouldIgnoreTextAutoSizing())
         return;
     Ref settings = layoutRoot.settings();
     bool idempotentMode = settings->textAutosizingUsesIdempotentMode();
-    if (!settings->textAutosizingEnabled() || idempotentMode || renderView()->printing())
+    if (!document->textAutosizingEnabled() || idempotentMode || protect(renderView())->printing())
         return;
     auto minimumZoomFontSize = settings->minimumZoomFontSize();
     if (!idempotentMode && !minimumZoomFontSize)
@@ -878,13 +889,12 @@ void LocalFrameViewLayoutContext::applyTextSizingIfNeeded(RenderElement& layoutR
         textAutosizingWidth = overrideWidth;
     if (!idempotentMode && !textAutosizingWidth)
         return;
-    layoutRoot.adjustComputedFontSizesOnBlocks(minimumZoomFontSize, textAutosizingWidth);
+    layoutRoot.adjustFontSizesOnBlocks(minimumZoomFontSize, textAutosizingWidth);
     if (!layoutRoot.needsLayout())
         return;
     LOG(TextAutosizing, "Text Autosizing: minimumZoomFontSize=%.2f textAutosizingWidth=%.2f", minimumZoomFontSize, textAutosizingWidth);
     layoutRoot.layout();
 }
-#endif
 
 void LocalFrameViewLayoutContext::updateStyleForLayout()
 {
@@ -995,8 +1005,12 @@ void LocalFrameViewLayoutContext::popLayoutState()
         return;
 
     auto currentLineClamp = layoutState()->legacyLineClamp();
+    auto remainingLineClamp = layoutState()->lineClamp();
 
     m_layoutStateStack.removeLast();
+
+    if (auto* layoutState = this->layoutState())
+        layoutState->setLineClamp(remainingLineClamp);
 
     if (currentLineClamp) {
         // Propagates the current line clamp state to the parent.
@@ -1010,7 +1024,7 @@ void LocalFrameViewLayoutContext::popLayoutState()
 bool LocalFrameViewLayoutContext::DetachedRendererList::append(RenderPtr<RenderObject>&& detachedRenderer)
 {
     ASSERT(!detachedRenderer->parent());
-    ASSERT(!detachedRenderer->beingDestroyed());
+    ASSERT_WITH_SECURITY_IMPLICATION(!detachedRenderer->beingDestroyed());
 
     if (detachedRenderer->renderTreeBeingDestroyed())
         return false;
@@ -1054,13 +1068,13 @@ void LocalFrameViewLayoutContext::deleteDetachedInlineContentNow() const
     m_detachedInlineContent.clear();
 }
 
-void LocalFrameViewLayoutContext::setBoxNeedsTransformUpdateAfterContainerLayout(RenderBox& box, RenderBlock& container)
+void LocalFrameViewLayoutContext::setBoxNeedsTransformUpdateAfterContainerLayout(RenderBox& box, RenderBoxModelObject& container)
 {
     auto it = m_containersWithDescendantsNeedingTransformUpdate.ensure(container, [] { return Vector<SingleThreadWeakPtr<RenderBox>>({ }); });
     it.iterator->value.append(WeakPtr { box });
 }
 
-Vector<SingleThreadWeakPtr<RenderBox>> LocalFrameViewLayoutContext::takeBoxesNeedingTransformUpdateAfterContainerLayout(RenderBlock& container)
+Vector<SingleThreadWeakPtr<RenderBox>> LocalFrameViewLayoutContext::takeBoxesNeedingTransformUpdateAfterContainerLayout(RenderBoxModelObject& container)
 {
     return m_containersWithDescendantsNeedingTransformUpdate.take(container);
 }
@@ -1080,19 +1094,35 @@ bool LocalFrameViewLayoutContext::isPercentHeightResolveDisabledFor(const Render
     return m_percentHeightIgnoreList.contains(flexItem);
 }
 
-void LocalFrameViewLayoutContext::addIntrinsicLogicalHeightComputationFor(const RenderBox& box)
+void LocalFrameViewLayoutContext::addOrthogonalIntrinsicContributionLayout(const RenderBox& box)
 {
-    m_intrinsicLogicalHeightComputationList.add(box);
+    m_boxesInOrthogonalIntrinsicContributionLayout.add(box);
 }
 
-void LocalFrameViewLayoutContext::removeIntrinsicLogicalHeightComputationFor(const RenderBox& box)
+void LocalFrameViewLayoutContext::removeOrthogonalIntrinsicContributionLayout(const RenderBox& box)
 {
-    m_intrinsicLogicalHeightComputationList.remove(box);
+    m_boxesInOrthogonalIntrinsicContributionLayout.remove(box);
 }
 
-bool LocalFrameViewLayoutContext::isComputingIntrinsicLogicalHeightFor(const RenderBox& box) const
+bool LocalFrameViewLayoutContext::isInOrthogonalIntrinsicContributionLayout(const RenderBox& box) const
 {
-    return m_intrinsicLogicalHeightComputationList.contains(box);
+    return m_boxesInOrthogonalIntrinsicContributionLayout.contains(box);
+}
+
+void LocalFrameViewLayoutContext::addIntrinsicLogicalWidthComputationFor(const RenderBox& box)
+{
+    ASSERT(!m_intrinsicLogicalWidthComputationList.contains(box));
+    m_intrinsicLogicalWidthComputationList.add(box);
+}
+
+void LocalFrameViewLayoutContext::removeIntrinsicLogicalWidthComputationFor(const RenderBox& box)
+{
+    m_intrinsicLogicalWidthComputationList.remove(box);
+}
+
+bool LocalFrameViewLayoutContext::isComputingIntrinsicLogicalWidthFor(const RenderBox& box) const
+{
+    return m_intrinsicLogicalWidthComputationList.contains(box);
 }
 
 #ifndef NDEBUG
@@ -1126,7 +1156,7 @@ AnchorScrollAdjuster::Diff LocalFrameViewLayoutContext::registerAnchorScrollAdju
     }
 
     recaptureDiffers = m_anchorScrollAdjusters[index].recaptureDiffers(scrollAdjuster);
-    m_anchorScrollAdjusters[index] = WTF::move(scrollAdjuster);
+    borrow(m_anchorScrollAdjusters)[index] = WTF::move(scrollAdjuster);
     return recaptureDiffers ? AnchorScrollAdjuster::SnapshotsDiffer : AnchorScrollAdjuster::SnapshotsMatch;
 }
 
@@ -1139,17 +1169,17 @@ void LocalFrameViewLayoutContext::unregisterAnchorScrollAdjusterFor(const Render
         return item.anchored() == &anchored;
     }));
 
-    if (anchored.layer()) {
+    if (CheckedPtr layer = anchored.layer()) {
         if (clearAnchorScrollAdjustment)
-            anchored.layer()->clearAnchorScrollAdjustment();
+            layer->clearAnchorScrollAdjustment();
         else
-            anchored.layer()->setAnchorScrollAdjustment(LayoutSize { });
+            layer->setAnchorScrollAdjustment(LayoutSize { });
     }
 }
 
 void LocalFrameViewLayoutContext::invalidateAnchorDependenciesForScroller(const RenderBox& scroller)
 {
-    for (auto& adjuster : m_anchorScrollAdjusters)
+    for (auto& adjuster : borrow(m_anchorScrollAdjusters))
         adjuster.invalidateForScroller(scroller);
 }
 
@@ -1161,11 +1191,11 @@ void LocalFrameViewLayoutContext::removeScrollerFromAnchorScrollAdjusters(const 
         // Collect the anchored boxes to unregister first: unregisterAnchorScrollAdjusterFor()
         // mutates m_anchorScrollAdjusters, which would invalidate this iteration.
         Vector<CheckedPtr<RenderBox>> anchoredToUnregister;
-        for (auto& adjuster : m_anchorScrollAdjusters) {
+        for (auto& adjuster : borrow(m_anchorScrollAdjusters)) {
             if (adjuster.invalidateForScroller(scroller))
                 anchoredToUnregister.append(adjuster.anchored());
         }
-        for (auto& anchored : anchoredToUnregister)
+        for (auto& anchored : borrow(anchoredToUnregister))
             unregisterAnchorScrollAdjusterFor(*anchored);
     }
 }
@@ -1190,18 +1220,18 @@ Document* LocalFrameViewLayoutContext::document() const
     return frame().document();
 }
 
-ListItemExcludedMarkerScope::ListItemExcludedMarkerScope(LocalFrameViewLayoutContext& layoutContext, RenderListMarker& excludedMarker)
+ListItemOutsideMarkerScope::ListItemOutsideMarkerScope(LocalFrameViewLayoutContext& layoutContext, RenderListItem& listItem)
     : m_layoutContext(layoutContext)
 {
     // Nested list items lay out inside their ancestor's layout, so this is a stack: an ancestor stays in it while
     // its descendant list item lays out, because the line that descendant produces may well be the ancestor's
     // first formatted line too, and then it has to align both markers.
-    layoutContext.m_excludedMarkers.append(excludedMarker);
+    layoutContext.m_listItemsWithOutsideMarker.append(listItem);
 }
 
-ListItemExcludedMarkerScope::~ListItemExcludedMarkerScope()
+ListItemOutsideMarkerScope::~ListItemOutsideMarkerScope()
 {
-    m_layoutContext->m_excludedMarkers.removeLast();
+    m_layoutContext->m_listItemsWithOutsideMarker.removeLast();
 }
 
 } // namespace WebCore

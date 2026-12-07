@@ -35,11 +35,11 @@ namespace WebCore {
 
 class WebGLUniformLocation final : public RefCounted<WebGLUniformLocation> {
 public:
-    static Ref<WebGLUniformLocation> create(WebGLProgram&, GCGLint location);
-    RefPtr<WebGLProgram> NODELETE program() const;
-    GCGLint NODELETE location() const;
-    std::optional<GCGLenum> NODELETE type() const;
-    void NODELETE setType(GCGLenum);
+    NODELETE static Ref<WebGLUniformLocation> create(WebGLProgram&, GCGLint location);
+    NODELETE RefPtr<WebGLProgram> program() const;
+    NODELETE GCGLint location() const;
+    NODELETE std::optional<GCGLenum> type() const;
+    NODELETE void setType(GCGLenum);
 
 private:
     WebGLUniformLocation(WebGLProgram&, GCGLint location);

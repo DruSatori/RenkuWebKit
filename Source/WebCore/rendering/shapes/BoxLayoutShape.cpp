@@ -30,8 +30,10 @@
 #include "config.h"
 #include "BoxLayoutShape.h"
 
-#include "BorderShape.h"
+#include "BorderShapePainter.h"
+#include "PolygonLayoutShape.h"
 #include "RenderBoxInlines.h"
+#include "RenderElementInlines.h"
 #include <wtf/MathExtras.h>
 
 namespace WebCore {
@@ -63,38 +65,89 @@ static inline LayoutRoundedRect::Radii computeMarginBoxShapeRadii(const LayoutRo
         computeMarginBoxShapeRadius(radii.bottomRight(), LayoutSize(renderer.marginRight(), renderer.marginBottom())));
 }
 
-LayoutRoundedRect computeRoundedRectForBoxShape(CSSBoxType box, const RenderBox& renderer)
+LayoutRoundedRect BoxShapeGeometry::roundedRect() const
+{
+    return edge == Edge::Inner ? borderShape.deprecatedInnerRoundedRect() : borderShape.deprecatedRoundedRect();
+}
+
+Vector<FloatPoint> BoxShapeGeometry::contour() const
+{
+    return edge == Edge::Inner ? borderShape.innerShapeAsPolygon() : borderShape.outerShapeAsPolygon();
+}
+
+static BoxShapeGeometry computeHalfBorderBoxGeometry(const RenderBox& renderer)
+{
+    auto borderShape = Paint::BorderShapePainter::shapeForBorderRect(renderer.usedStyle(), renderer.borderBoxRect());
+    auto& borderWidths = borderShape.borderWidths();
+    auto halfTop = borderWidths.top() / 2;
+    auto halfRight = borderWidths.right() / 2;
+    auto halfBottom = borderWidths.bottom() / 2;
+    auto halfLeft = borderWidths.left() / 2;
+
+    auto borderRect = borderShape.borderRect();
+    LayoutRect halfRect { borderRect.x() + halfLeft, borderRect.y() + halfTop, borderRect.width() - halfLeft - halfRight, borderRect.height() - halfTop - halfBottom };
+    RectEdges<LayoutUnit> halfWidths { halfTop, halfRight, halfBottom, halfLeft };
+
+    if (!borderShape.hasNonZeroRadii())
+        return { Paint::BorderShapePainter { halfRect, halfWidths }, BoxShapeGeometry::Edge::Outer };
+
+    // The radius at the half-border-box edge is midway between the outer and inner (padding edge) radii.
+    // FIXME: css-shapes-1 does not define the corner radii for half-border-box; this follows the
+    // padding-box rule. See https://github.com/w3c/csswg-drafts/issues/14794.
+    auto shrinkRadius = [](const LayoutSize& radius, LayoutUnit halfHorizontal, LayoutUnit halfVertical) {
+        return LayoutSize { std::max(0_lu, radius.width() - halfHorizontal), std::max(0_lu, radius.height() - halfVertical) };
+    };
+    auto& outerRadii = borderShape.radii();
+    LayoutRoundedRect::Radii radii {
+        shrinkRadius(outerRadii.topLeft(), halfLeft, halfTop),
+        shrinkRadius(outerRadii.topRight(), halfRight, halfTop),
+        shrinkRadius(outerRadii.bottomLeft(), halfLeft, halfBottom),
+        shrinkRadius(outerRadii.bottomRight(), halfRight, halfBottom)
+    };
+    auto cornerCurvatures = borderShape.cornerCurvatures();
+    radii.scale(Paint::BorderShapePainter::constrainedRadiiScale(halfRect, radii, cornerCurvatures));
+    if (!radii.areRenderableInRect(halfRect))
+        radii.makeRenderableInRect(halfRect);
+    return { Paint::BorderShapePainter { halfRect, halfWidths, radii, cornerCurvatures }, BoxShapeGeometry::Edge::Outer };
+}
+
+BoxShapeGeometry computeGeometryForBoxShape(CSSBoxType box, const RenderBox& renderer)
 {
     CheckedRef style = renderer.style();
     switch (box) {
     case CSSBoxType::MarginBox: {
-        if (!style->border().hasBorderRadius())
-            return LayoutRoundedRect(renderer.marginBoxRect(), LayoutRoundedRect::Radii());
-
         auto marginBox = renderer.marginBoxRect();
-        auto borderShape = BorderShape::shapeForBorderRect(style, renderer.borderBoxRect());
-        LayoutRoundedRect::Radii radii = computeMarginBoxShapeRadii(borderShape.radii(), renderer);
-        radii.scale(calcBorderRadiiConstraintScaleFor(marginBox, radii));
-        return LayoutRoundedRect(marginBox, radii);
+        if (!renderer.usedStyle().hasBorderRadius())
+            return { Paint::BorderShapePainter { marginBox, { } }, BoxShapeGeometry::Edge::Outer };
+
+        auto borderShape = Paint::BorderShapePainter::shapeForBorderRect(renderer.usedStyle(), renderer.borderBoxRect());
+        auto cornerCurvatures = borderShape.cornerCurvatures();
+        auto radii = computeMarginBoxShapeRadii(borderShape.radii(), renderer);
+        // Expanding the radii for the margins can push concave corners into each other, so re-run the
+        // opposite-corner constraint rather than just the adjacent-corner one.
+        radii.scale(Paint::BorderShapePainter::constrainedRadiiScale(marginBox, radii, cornerCurvatures));
+        if (!radii.areRenderableInRect(marginBox))
+            radii.makeRenderableInRect(marginBox);
+        return { Paint::BorderShapePainter { marginBox, { }, radii, cornerCurvatures }, BoxShapeGeometry::Edge::Outer };
     }
+    case CSSBoxType::HalfBorderBox:
+        return computeHalfBorderBoxGeometry(renderer);
     case CSSBoxType::PaddingBox:
-        return BorderShape::shapeForBorderRect(style, renderer.borderBoxRect()).deprecatedInnerRoundedRect();
+        return { Paint::BorderShapePainter::shapeForBorderRect(renderer.usedStyle(), renderer.borderBoxRect()), BoxShapeGeometry::Edge::Inner };
     // fill-box compute to content-box for HTML elements.
     case CSSBoxType::FillBox:
-    case CSSBoxType::ContentBox: {
-        auto borderShape = renderer.borderShapeForContentClipping(renderer.borderBoxRect());
-        return borderShape.deprecatedInnerRoundedRect();
-    }
+    case CSSBoxType::ContentBox:
+        return { renderer.borderShapeForContentClipping(renderer.borderBoxRect()), BoxShapeGeometry::Edge::Inner };
     // stroke-box, view-box compute to border-box for HTML elements.
     case CSSBoxType::BorderBox:
     case CSSBoxType::StrokeBox:
     case CSSBoxType::ViewBox:
     case CSSBoxType::BoxMissing:
-        return BorderShape::shapeForBorderRect(style, renderer.borderBoxRect()).deprecatedRoundedRect();
+        return { Paint::BorderShapePainter::shapeForBorderRect(renderer.usedStyle(), renderer.borderBoxRect()), BoxShapeGeometry::Edge::Outer };
     }
 
     ASSERT_NOT_REACHED();
-    return BorderShape::shapeForBorderRect(style, renderer.borderBoxRect()).deprecatedRoundedRect();
+    return { Paint::BorderShapePainter::shapeForBorderRect(renderer.usedStyle(), renderer.borderBoxRect()), BoxShapeGeometry::Edge::Outer };
 }
 
 LayoutRect BoxLayoutShape::shapeMarginLogicalBoundingBox() const
@@ -128,6 +181,22 @@ LineSegment BoxLayoutShape::getExcludedInterval(LayoutUnit logicalTop, LayoutUni
     float y1 = logicalTop;
     float y2 = logicalTop + logicalHeight;
     const FloatRect& rect = marginBounds.rect();
+
+    if (!m_contour.isEmpty()) {
+        FloatShapeInterval excludedInterval;
+        for (size_t index = 0; index < m_contour.size(); ++index) {
+            auto vertex = m_contour[index];
+            // Corner shapes can result in some degenerate contours, e.g. notch with border-radius: 50%.
+            // The infinitely thin arm still needs to be taken into account.
+            if (!shapeMargin() && vertex.y() >= y1 && vertex.y() <= y2)
+                excludedInterval.unite({ vertex.x(), vertex.x() });
+            uniteEdgeExcludedInterval(excludedInterval, vertex, m_contour[(index + 1) % m_contour.size()], y1, y2, shapeMargin());
+        }
+
+        if (excludedInterval.isUndefined())
+            return LineSegment();
+        return LineSegment(excludedInterval.x1(), excludedInterval.x2());
+    }
 
     if (!marginBounds.hasNonZeroRadii())
         return LineSegment(rect.x(), rect.maxX());

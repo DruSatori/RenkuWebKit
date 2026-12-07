@@ -28,7 +28,7 @@
 #include <WebCore/ImageObserver.h>
 #include <WebCore/IntRect.h>
 #include <WebCore/LayoutSize.h>
-#include <WebCore/SVGImageCache.h>
+#include <WebCore/StyleLinkParameters.h>
 #include <wtf/HashMap.h>
 #include <wtf/HashSet.h>
 
@@ -39,8 +39,6 @@ class CachedResourceLoader;
 class WeakPtrImplWithEventTargetData;
 class MemoryCache;
 class NativeImage;
-class RenderElement;
-class RenderObject;
 class SecurityOrigin;
 
 class CachedImage final : public CachedResource {
@@ -52,37 +50,22 @@ public:
     virtual ~CachedImage();
 
     WEBCORE_EXPORT Image* image() const; // Returns the nullImage() if the image is not available yet.
-    WEBCORE_EXPORT Image* imageForRenderer(const RenderObject*); // Returns the nullImage() if the image is not available yet.
     bool hasImage() const { return m_image.get(); }
-    bool currentFrameKnownToBeOpaque(const RenderElement*);
-    bool currentFrameIsComplete(const RenderElement*);
+    bool currentFrameKnownToBeOpaque() const;
+    bool currentFrameIsComplete() const;
 
-    std::pair<WeakPtr<Image>, float> brokenImage(float deviceScaleFactor) const; // Returns an image and the image's resolution scale factor.
-    bool NODELETE willPaintBrokenImage() const;
+    static std::pair<WeakPtr<BitmapImage>, float> brokenImage(float deviceScaleFactor); // Returns an image and the image's resolution scale factor.
+    NODELETE bool willPaintBrokenImage() const;
 
-    bool canRender(const RenderElement* renderer, float multiplier) { return !errorOccurred() && !imageSizeForRenderer(renderer, multiplier).isEmpty(); }
+    bool canRender() const { return !errorOccurred() && m_image && protect(m_image)->hasSomethingToDraw(); }
 
     void setAllowsOrientationOverride(bool b) { m_allowsOrientationOverride = b; }
     bool allowsOrientationOverride() const { return m_allowsOrientationOverride; }
 
-    void setContainerContextForClient(const CachedImageClient&, const LayoutSize&, float, const URL&);
-    bool usesImageContainerSize() const { return m_image && m_image->usesContainerSize(); }
-    bool imageHasNaturalAspectRatio() const { return m_image && m_image->hasNaturalAspectRatio(); }
-    bool imageHasRelativeWidth() const { return m_image && m_image->hasRelativeWidth(); }
-    bool imageHasRelativeHeight() const { return m_image && m_image->hasRelativeHeight(); }
-
     void updateBuffer(const FragmentedSharedBuffer&) override;
     void finishLoading(const FragmentedSharedBuffer*, const NetworkLoadMetrics&) override;
 
-    enum SizeType {
-        UsedSize,
-        IntrinsicSize
-    };
-    WEBCORE_EXPORT FloatSize imageSizeForRenderer(const RenderElement*) const;
-    // This method takes a zoom multiplier that can be used to increase the natural size of the image by the zoom.
-    LayoutSize imageSizeForRenderer(const RenderElement*, float multiplier, SizeType = UsedSize, float density = 1.0f) const;
-    LayoutSize unclampedImageSizeForRenderer(const RenderElement*, float multiplier, SizeType = UsedSize, float density = 1.0f) const;
-    void computeIntrinsicDimensions(float& intrinsicWidth, float& intrinsicHeight, FloatSize& intrinsicRatio);
+    NaturalDimensions naturalDimensions(ImageOrientation = ImageOrientation::Orientation::FromImage) const;
 
     bool hasHDRContent() const;
 
@@ -90,13 +73,14 @@ public:
     RevalidationDecision makeRevalidationDecision(CachePolicy) const override;
     void load(CachedResourceLoader&) override;
 
-    bool NODELETE isOriginClean(SecurityOrigin*);
+    NODELETE bool isOriginClean(SecurityOrigin*);
 
-    bool NODELETE isClientWaitingForAsyncDecoding(const CachedImageClient&) const;
+    NODELETE bool isClientWaitingForAsyncDecoding(const CachedImageClient&) const;
     void addClientWaitingForAsyncDecoding(CachedImageClient&);
     void removeAllClientsWaitingForAsyncDecoding();
 
-    bool hasRendererClients() const;
+    // Whether any client shows the image at all, visible or not.
+    bool hasClientShowingImage() const;
 
     void setForceUpdateImageDataEnabledForTesting(bool enabled) { m_forceUpdateImageDataEnabledForTesting =  enabled; }
 
@@ -104,18 +88,18 @@ public:
     bool canSkipRevalidation(const CachedResourceLoader&, const CachedResourceRequest&) const;
 
     bool isVisibleInViewport(const Document&) const;
-    bool allowsAnimation(const Image&) const;
 
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
-    std::optional<bool> axCustomColorModeShouldAdjust() const { return m_axCustomColorModeShouldAdjust; }
-    void setAXCustomColorModeShouldAdjust(bool value) { m_axCustomColorModeShouldAdjust = value; }
-    NativeImage* axCustomColorModeAdjustedTile(const FloatSize& forSize) const;
-    void setAXCustomColorModeAdjustedTile(RefPtr<NativeImage>&&, const FloatSize&);
-#endif
+    bool allowsAnimation(const Image&) const;
+    bool isAnimated() const;
+    void startAnimation();
+    void stopAnimation();
+    void clearAnimationOverride();
+    void resetAnimation();
+
+    String filenameExtension() const;
+    String accessibilityDescription() const;
 
 private:
-    FloatSize internalImageSizeForRenderer(const RenderElement*, float multiplier, SizeType, float density) const;
-
     void clear();
 
     void setBodyDataFrom(const CachedResource&) final;
@@ -156,10 +140,10 @@ private:
         explicit CachedImageObserver(CachedImage&);
 
         // ImageObserver API
-        URL sourceUrl() const override { return !m_cachedImages.isEmptyIgnoringNullReferences() ? (*m_cachedImages.begin()).url() : URL(); }
-        String mimeType() const override { return !m_cachedImages.isEmptyIgnoringNullReferences() ? (*m_cachedImages.begin()).mimeType() : emptyString(); }
-        unsigned numberOfClients() const override { return !m_cachedImages.isEmptyIgnoringNullReferences() ? (*m_cachedImages.begin()).numberOfClients() : 0; }
-        long long expectedContentLength() const override { return !m_cachedImages.isEmptyIgnoringNullReferences() ? (*m_cachedImages.begin()).expectedContentLength() : 0; }
+        URL sourceUrl() const override { return !m_cachedImages.computeIsEmpty() ? protect(*m_cachedImages.begin())->url() : URL(); }
+        String mimeType() const override { return !m_cachedImages.computeIsEmpty() ? protect(*m_cachedImages.begin())->mimeType() : emptyString(); }
+        unsigned numberOfClients() const override { return !m_cachedImages.computeIsEmpty() ? protect(*m_cachedImages.begin())->numberOfClients() : 0; }
+        long long expectedContentLength() const override { return !m_cachedImages.computeIsEmpty() ? protect(*m_cachedImages.begin())->expectedContentLength() : 0; }
 
         void encodedDataStatusChanged(const Image&, EncodedDataStatus) final;
         void decodedSizeChanged(const Image&, long long delta) final;
@@ -172,8 +156,7 @@ private:
         void scheduleRenderingUpdate(const Image&) final;
 
         bool allowsAnimation(const Image&) const final;
-        const Settings* settings() final { return !m_cachedImages.isEmptyIgnoringNullReferences() ? (*m_cachedImages.begin()).m_settings.get() : nullptr; }
-        bool useSystemDarkAppearance() const final { return !m_cachedImages.isEmptyIgnoringNullReferences() && m_cachedImages.begin()->useSystemDarkAppearance(); }
+        const Settings* settings() final { return !m_cachedImages.computeIsEmpty() ? (*m_cachedImages.begin()).m_settings.get() : nullptr; }
 
         WeakHashSet<CachedImage> m_cachedImages;
     };
@@ -186,32 +169,15 @@ private:
     void changedInRect(const Image&, const IntRect*);
     void imageContentChanged(const Image&);
     void scheduleRenderingUpdate(const Image&);
-    bool useSystemDarkAppearance() const;
 
     void updateBufferInternal(const FragmentedSharedBuffer&);
 
     void didReplaceSharedBufferContents() override;
 
-    struct ContainerContext {
-        LayoutSize containerSize;
-        float containerZoom;
-        URL imageURL;
-    };
-
-    using ContainerContextRequests = HashMap<SingleThreadWeakRef<const CachedImageClient>, ContainerContext>;
-    ContainerContextRequests m_pendingContainerContextRequests;
-
     SingleThreadWeakHashSet<CachedImageClient> m_clientsWaitingForAsyncDecoding;
 
     RefPtr<CachedImageObserver> m_imageObserver;
     RefPtr<Image> m_image;
-    std::unique_ptr<SVGImageCache> m_svgImageCache;
-
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
-    std::optional<bool> m_axCustomColorModeShouldAdjust;
-    RefPtr<NativeImage> m_axCustomColorModeAdjustedTile;
-    FloatSize m_axCustomColorModeAdjustedTileSize;
-#endif
 
     MonotonicTime m_lastUpdateImageDataTime;
 

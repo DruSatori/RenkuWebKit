@@ -26,8 +26,7 @@
 
 #include <WebCore/CSSPrimitiveNumeric.h>
 
-namespace WebCore {
-namespace CSS {
+namespace WebCore::CSS {
 
 // MARK: Primitive Numeric or Keyword
 
@@ -176,7 +175,7 @@ template<Numeric NumericType, SpecificKeyword... Ks> struct PrimitiveNumericOrKe
             return isKeyword<T>();
     }
 
-    template<typename... F> decltype(auto) switchOn(F&&... f) const
+    template<typename... F> decltype(auto) switchOn(NOESCAPE F&&... f) const
     {
         return m_data.visit(WTF::makeVisitor(std::forward<F>(f)...));
     }
@@ -204,8 +203,7 @@ private:
     Data m_data;
 };
 
-} // namespace CSS
-} // namespace WebCore
+} // namespace WebCore::CSS
 
 namespace WTF {
 

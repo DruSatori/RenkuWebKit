@@ -31,12 +31,15 @@ set_source_files_properties(
     src/libpas/iso_test_heap.c
     src/libpas/iso_test_heap_config.c
     src/libpas/jit_heap.c
+    src/libpas/marked_block_heap.c
+    src/libpas/marked_block_heap_config.c
     src/libpas/minalign32_heap.c
     src/libpas/minalign32_heap_config.c
     src/libpas/pagesize64k_heap.c
     src/libpas/pagesize64k_heap_config.c
     src/libpas/pas_bitfit_page_config_kind.c
     src/libpas/pas_heap_config_kind.c
+    src/libpas/pas_prefault_supply.c
     src/libpas/pas_segregated_page_config_kind.c
     src/libpas/thingy_heap.c
     src/libpas/thingy_heap_config.c

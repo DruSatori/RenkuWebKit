@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2012, 2013, 2016 Apple Inc. All rights reserved.
+ * Copyright (C) 2012, 2013, 2016, 2026 Apple Inc. All rights reserved.
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions
@@ -39,7 +39,7 @@ DECLARE_ALLOCATOR_WITH_HEAP_IDENTIFIER(FastBitVector);
 
 inline constexpr size_t fastBitVectorArrayLength(size_t numBits) { return (numBits + 31) / 32; }
 
-class FastBitVectorWordView {
+class WTF_VIEW_TYPE FastBitVectorWordView {
     WTF_DEPRECATED_MAKE_FAST_ALLOCATED(FastBitVectorWordView);
 public:
     typedef FastBitVectorWordView ViewType;
@@ -87,7 +87,7 @@ public:
             FastBitVectorMalloc::free(m_words);
     }
     
-    FastBitVectorWordView view() const { return FastBitVectorWordView(m_words, m_numBits); }
+    FastBitVectorWordView view() const LIFETIME_BOUND { return FastBitVectorWordView(m_words, m_numBits); }
     
     FastBitVectorWordOwner& operator=(const FastBitVectorWordOwner& other)
     {
@@ -140,8 +140,8 @@ public:
     uint32_t word(size_t index) const { return words()[index]; }
     uint32_t& word(size_t index) LIFETIME_BOUND { return words()[index]; }
 
-    std::span<uint32_t> words() { return unsafeMakeSpan(m_words, arrayLength()); }
-    std::span<const uint32_t> words() const { return unsafeMakeSpan(m_words, arrayLength()); }
+    std::span<uint32_t> words() LIFETIME_BOUND { return unsafeMakeSpan(m_words, arrayLength()); }
+    std::span<const uint32_t> words() const LIFETIME_BOUND { return unsafeMakeSpan(m_words, arrayLength()); }
 
 private:
     WTF_EXPORT_PRIVATE void setEqualsSlow(const FastBitVectorWordOwner& other);
@@ -152,7 +152,7 @@ private:
 };
 
 template<typename Left, typename Right>
-class FastBitVectorAndWords {
+class WTF_VIEW_TYPE FastBitVectorAndWords {
     WTF_DEPRECATED_MAKE_FAST_ALLOCATED(FastBitVectorAndWords);
 public:
     typedef FastBitVectorAndWords ViewType;
@@ -182,7 +182,7 @@ private:
 };
     
 template<typename Left, typename Right>
-class FastBitVectorOrWords {
+class WTF_VIEW_TYPE FastBitVectorOrWords {
     WTF_DEPRECATED_MAKE_FAST_ALLOCATED(FastBitVectorOrWords);
 public:
     typedef FastBitVectorOrWords ViewType;
@@ -212,7 +212,7 @@ private:
 };
     
 template<typename View>
-class FastBitVectorNotWords {
+class WTF_VIEW_TYPE FastBitVectorNotWords {
     WTF_DEPRECATED_MAKE_FAST_ALLOCATED(FastBitVectorNotWords);
 public:
     typedef FastBitVectorNotWords ViewType;
@@ -320,7 +320,7 @@ public:
     }
     
     template<typename Func>
-    ALWAYS_INLINE void forEachSetBit(const Func& func) const
+    ALWAYS_INLINE void forEachSetBit(NOESCAPE const Func& func) const
     {
         size_t n = arrayLength();
         for (size_t i = 0; i < n; ++i) {
@@ -336,13 +336,13 @@ public:
     }
     
     template<typename Func>
-    ALWAYS_INLINE void forEachClearBit(const Func& func) const
+    ALWAYS_INLINE void forEachClearBit(NOESCAPE const Func& func) const
     {
         (~*this).forEachSetBit(func);
     }
     
     template<typename Func>
-    void forEachBit(bool value, const Func& func) const
+    void forEachBit(bool value, NOESCAPE const Func& func) const
     {
         if (value)
             forEachSetBit(func);
@@ -417,7 +417,7 @@ private:
     Words m_words;
 };
 
-class FastBitReference {
+class WTF_VIEW_TYPE FastBitReference {
     WTF_DEPRECATED_MAKE_FAST_ALLOCATED(FastBitReference);
 public:
     FastBitReference() = default;
@@ -444,6 +444,34 @@ public:
 
     FastBitReference& operator|=(bool value) { return value ? *this = value : *this; }
     FastBitReference& operator&=(bool value) { return value ? *this : *this = value; }
+
+    template<MemoryOrder order = MemoryOrder::SeqCst>
+    bool concurrentGet() const
+    {
+        return !!(atomicLoad<order>(m_word) & m_mask);
+    }
+
+    template<MemoryOrder order = MemoryOrder::SeqCst>
+    void concurrentSet(bool value)
+    {
+        if (value)
+            atomicExchangeOr<order>(m_word, m_mask);
+        else
+            atomicExchangeAnd<order>(m_word, ~m_mask);
+    }
+
+    // These return the previous value of the bit.
+    template<MemoryOrder order = MemoryOrder::SeqCst>
+    bool concurrentTestAndSet()
+    {
+        return !!(atomicExchangeOr<order>(m_word, m_mask) & m_mask);
+    }
+
+    template<MemoryOrder order = MemoryOrder::SeqCst>
+    bool concurrentTestAndClear()
+    {
+        return !!(atomicExchangeAnd<order>(m_word, ~m_mask) & m_mask);
+    }
 
 private:
     uint32_t* m_word { nullptr };
@@ -505,7 +533,7 @@ public:
     void fill(bool value) { value ? setAll() : clearAll(); }
     void grow(size_t newSize) { resize(newSize); }
 
-    WTF_EXPORT_PRIVATE void NODELETE clearRange(size_t begin, size_t end);
+    NODELETE WTF_EXPORT_PRIVATE void clearRange(size_t begin, size_t end);
 
     // Returns true if the contents of this bitvector changed.
     template<typename OtherWords>
@@ -542,19 +570,19 @@ public:
     {
         return atImpl(index);
     }
-    
+
     bool operator[](size_t index) const
     {
         return atImpl(index);
     }
     
-    FastBitReference at(size_t index)
+    FastBitReference at(size_t index) LIFETIME_BOUND
     {
         RELEASE_ASSERT(index < numBits());
         return FastBitReference(&m_words.word(index >> 5), 1 << (index & 31));
     }
     
-    FastBitReference operator[](size_t index)
+    FastBitReference operator[](size_t index) LIFETIME_BOUND
     {
         return at(index);
     }

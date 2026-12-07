@@ -26,22 +26,20 @@
 #include "config.h"
 #include "CorpseExportsTrie.h"
 
-#if (OS(MACOS) || USE(APPLE_INTERNAL_SDK)) && !PLATFORM(MACCATALYST) && !PLATFORM(IOS_FAMILY_SIMULATOR)
+#if ENABLE(LIB_JSC_TOOLS) && OS(DARWIN)
 
 #include <mach-o/loader.h>
 #include <optional>
 
-namespace JSC {
-namespace Corpse {
+namespace JSC::Corpse {
 
 // The bits that Mach-O defines in an exports trie terminal's flags.
 constexpr uint64_t knownExportFlagBits = EXPORT_SYMBOL_FLAGS_KIND_MASK
     | EXPORT_SYMBOL_FLAGS_WEAK_DEFINITION
     | EXPORT_SYMBOL_FLAGS_REEXPORT
-    | EXPORT_SYMBOL_FLAGS_STUB_AND_RESOLVER
-    | EXPORT_SYMBOL_FLAGS_STATIC_RESOLVER;
+    | EXPORT_SYMBOL_FLAGS_STUB_AND_RESOLVER;
 
-Expected<ExportsTrie::Export, ExportsTrie::Failure> ExportsTrie::lookUp(std::span<const uint8_t> trie, std::string_view name)
+std::expected<ExportsTrie::Export, ExportsTrie::Failure> ExportsTrie::lookUp(std::span<const uint8_t> trie, std::string_view name)
 {
     size_t nodeOffset = 0;
     std::string_view remaining = name;
@@ -138,7 +136,6 @@ Expected<ExportsTrie::Export, ExportsTrie::Failure> ExportsTrie::lookUp(std::spa
     return makeUnexpected(Failure::Malformed);
 }
 
-} // namespace Corpse
-} // namespace JSC
+} // namespace JSC::Corpse
 
-#endif // (OS(MACOS) || USE(APPLE_INTERNAL_SDK)) && !PLATFORM(MACCATALYST) && !PLATFORM(IOS_FAMILY_SIMULATOR)
+#endif // ENABLE(LIB_JSC_TOOLS) && OS(DARWIN)

@@ -33,7 +33,6 @@
 #import "BaseBoardSPI.h"
 #import "CompletionHandlerCallChecker.h"
 #import "NetworkProcessProxy.h"
-#import "RestrictedOpenerType.h"
 #import "SecurityFlagsController.h"
 #import "ShouldGrandfatherStatistics.h"
 #import "UserNotificationsSPI.h"
@@ -58,6 +57,7 @@
 #import "_WKWebPushActionInternal.h"
 #import "_WKWebsiteDataStoreConfigurationInternal.h"
 #import "_WKWebsiteDataStoreDelegate.h"
+#import <Network/Network.h>
 #import <WebCore/Credential.h>
 #import <WebCore/RegistrableDomain.h>
 #import <WebCore/ResourceResponse.h>
@@ -66,6 +66,7 @@
 #import <WebCore/WebCoreObjCExtras.h>
 #import <WebCore/WebCorePersistentCoders.h>
 #import <wtf/BlockPtr.h>
+#import <wtf/Borrow.h>
 #import <wtf/CallbackAggregator.h>
 #import <wtf/TZoneMallocInlines.h>
 #import <wtf/URL.h>
@@ -73,14 +74,12 @@
 #import <wtf/WeakObjCPtr.h>
 #import <wtf/cocoa/RuntimeApplicationChecksCocoa.h>
 #import <wtf/cocoa/SpanCocoa.h>
+#import <wtf/cocoa/TypeCastsCocoa.h>
 #import <wtf/cocoa/VectorCocoa.h>
 #import <wtf/darwin/DispatchExtras.h>
 #import <wtf/persistence/PersistentDecoder.h>
 #import <wtf/persistence/PersistentEncoder.h>
-
-#if HAVE(NW_PROXY_CONFIG)
-#import <Network/Network.h>
-#endif
+#import <wtf/text/CString.h>
 
 #if PLATFORM(IOS_FAMILY)
 #import "UIKitSPI.h"
@@ -260,7 +259,7 @@ private:
         auto delegateCompletionHandler = makeBlockPtr([completionHandler = WTF::move(completionHandler)] (NSArray<NSDictionary *> *notifications) mutable {
             Vector<WebCore::NotificationData> notificationDatas;
             for (id notificationDictionary in notifications) {
-                auto notification = WebCore::NotificationData::fromDictionary(notificationDictionary);
+                auto notification = WebCore::NotificationData::fromDictionary(dynamic_objc_cast<NSDictionary>(notificationDictionary));
                 RELEASE_ASSERT_WITH_MESSAGE(notification, "getDisplayedNotificationsForWorkerOrigin: Invalid notification dictionary passed back to WebKit");
                 notificationDatas.append(*notification);
             }
@@ -542,7 +541,7 @@ static Vector<WebKit::WebsiteDataRecord> toWebsiteDataRecords(NSArray *dataRecor
 
     auto uuid = WTF::UUID::fromNSUUID(identifier);
     if (!uuid || !uuid->isValid())
-        [NSException raise:NSInvalidArgumentException format:@"Identifier (%s) is invalid for data store", String([identifier UUIDString]).utf8().data()];
+        [NSException raise:NSInvalidArgumentException format:@"Identifier (%@) is invalid for data store", identifier.UUIDString];
 
     return wrapper(WebKit::WebsiteDataStore::dataStoreForIdentifier(*uuid)).autorelease();
 }
@@ -557,7 +556,6 @@ static Vector<WebKit::WebsiteDataRecord> toWebsiteDataRecords(NSArray *dataRecor
     [self _fetchAllIdentifiers:completionHandler];
 }
 
-#if HAVE(NW_PROXY_CONFIG)
 - (void)setProxyConfigurations:(NSArray<nw_proxy_config_t> *)proxyConfigurations
 {
     _proxyConfigurations = adoptNS([proxyConfigurations copy]);
@@ -567,14 +565,14 @@ static Vector<WebKit::WebsiteDataRecord> toWebsiteDataRecords(NSArray *dataRecor
     }
 
     Vector<std::pair<Vector<uint8_t>, std::optional<WTF::UUID>>> configDataVector;
-    for (nw_proxy_config_t proxyConfig in proxyConfigurations) {
+    // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
+    for (SUPPRESS_UNRETAINED_LOCAL nw_proxy_config_t proxyConfig in _proxyConfigurations.get()) {
         RetainPtr<NSData> agentData = adoptNS((NSData *)nw_proxy_config_copy_agent_data(proxyConfig));
 
         uuid_t proxyIdentifier;
         nw_proxy_config_get_identifier(proxyConfig, proxyIdentifier);
 
-        WTF::UUID uuid { std::span<const uint8_t, 16> { proxyIdentifier } };
-        configDataVector.append({ makeVector(agentData.get()), uuid.isValid() ? std::optional { uuid } : std::nullopt });
+        configDataVector.append({ makeVector(agentData.get()), WTF::UUID::tryCreate(proxyIdentifier) });
     }
 
     protect(*_websiteDataStore)->setProxyConfigData(WTF::move(configDataVector));
@@ -584,8 +582,6 @@ static Vector<WebKit::WebsiteDataRecord> toWebsiteDataRecords(NSArray *dataRecor
 {
     return _proxyConfigurations.get();
 }
-
-#endif // HAVE(NW_PROXY_CONFIG)
 
 #pragma mark WKObject protocol implementation
 
@@ -601,7 +597,8 @@ struct WKWebsiteData {
 - (void)fetchDataOfTypes:(NSSet<NSString *> *)dataTypes completionHandler:(void(^)(NSData *, NSError *))completionHandler
 {
     Vector<WebKit::WebsiteDataType> dataTypesToEncode;
-    for (NSString *dataType in dataTypes) {
+    // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
+    for (SUPPRESS_UNRETAINED_LOCAL NSString *dataType in dataTypes) {
         if ([dataType isEqualToString:WKWebsiteDataTypeLocalStorage]) {
             dataTypesToEncode.append(WebKit::WebsiteDataType::LocalStorage);
             continue;
@@ -624,7 +621,7 @@ struct WKWebsiteData {
         encoder << currentWKWebsiteDataSerializationVersion;
         encoder << dataTypesToEncode;
 
-        for (auto& dataTypeToEncode : dataTypesToEncode) {
+        for (auto& dataTypeToEncode : borrow(dataTypesToEncode)) {
             switch (dataTypeToEncode) {
             case WebKit::WebsiteDataType::LocalStorage:
                 if (!data->localStorage) {
@@ -685,7 +682,7 @@ struct WKWebsiteData {
             completionHandler(nullptr);
     });
 
-    for (auto& encodedDataType : *encodedDataTypes) {
+    for (auto& encodedDataType : borrow(*encodedDataTypes)) {
         switch (encodedDataType) {
         case WebKit::WebsiteDataType::LocalStorage: {
             std::optional<HashMap<WebCore::ClientOrigin, HashMap<String, String>>> localStorage;
@@ -755,10 +752,10 @@ struct WKWebsiteData {
     auto completionHandlerCopy = makeBlockPtr(completionHandler);
     WebKit::WebsiteDataStore::fetchAllDataStoreIdentifiers([completionHandlerCopy](auto&& identifiers) {
         auto result = adoptNS([[NSMutableArray alloc] initWithCapacity:identifiers.size()]);
-        for (auto identifier : identifiers)
+        for (auto identifier : borrow(identifiers))
             [result addObject:identifier.createNSUUID().get()];
 
-        completionHandlerCopy(result.autorelease());
+        completionHandlerCopy(result.get());
     });
 }
 
@@ -837,6 +834,11 @@ struct WKWebsiteData {
 - (void)_setPrivateClickMeasurementDebugModeEnabled:(BOOL)enabled
 {
     protect(*_websiteDataStore)->setPrivateClickMeasurementDebugMode(enabled);
+}
+
+- (void)_setPrivateClickMeasurementPrivateRelayEnforcementEnabled:(BOOL)enabled
+{
+    protect(*_websiteDataStore)->setPrivateClickMeasurementPrivateRelayEnforcement(enabled);
 }
 
 - (BOOL)_storageSiteValidationEnabled
@@ -1120,6 +1122,11 @@ struct WKWebsiteData {
     });
 }
 
+- (void)_setLinkDecorationFilteringDataForTesting:(NSArray<NSString *> *)queryParameters completionHandler:(void (^)(void))completionHandler
+{
+    protect(*_websiteDataStore)->setLinkDecorationFilteringDataForTesting(makeVector<String>(queryParameters), makeBlockPtr(completionHandler));
+}
+
 - (void)_setPrivateTokenIPCForTesting:(bool)enabled
 {
     protect(*_websiteDataStore)->setPrivateTokenIPCForTesting(enabled);
@@ -1138,7 +1145,7 @@ struct WKWebsiteData {
 
 - (_WKWebsiteDataStoreConfiguration *)_configuration
 {
-    return wrapper(_websiteDataStore->configuration().copy()).autorelease();
+    return wrapper(protect(_websiteDataStore->configuration())->copy()).autorelease();
 }
 
 + (WKNotificationManagerRef)_sharedServiceWorkerNotificationManager
@@ -1171,7 +1178,7 @@ struct WKWebsiteData {
         completionHandler(wrapper(API::Array::create(WTF::move(apiDomains))).get());
     });
 #else
-    completionHandler({ });
+    completionHandler(nil);
 #endif
 }
 
@@ -1185,7 +1192,7 @@ struct WKWebsiteData {
         completionHandler(wrapper(API::Array::create(WTF::move(apiSchemes))).get());
     });
 #else
-    completionHandler({ });
+    completionHandler(nil);
 #endif
 }
 
@@ -1298,7 +1305,7 @@ struct WKWebsiteData {
 
     protect(protect(*_websiteDataStore)->networkProcess())->getPendingPushMessages(_websiteDataStore->sessionID(), [completionHandler = makeBlockPtr(completionHandler)] (const Vector<WebKit::WebPushMessage>& messages) {
         auto result = adoptNS([[NSMutableArray alloc] initWithCapacity:messages.size()]);
-        for (auto& message : messages)
+        for (auto& message : borrow(messages))
             [result addObject:message.toDictionary().get()];
 
         RELEASE_LOG(Push, "Giving application %zu pending push messages", messages.size());
@@ -1321,7 +1328,21 @@ struct WKWebsiteData {
     });
 }
 
--(void)_processWebCorePersistentNotificationClick:(const WebCore::NotificationData&)constNotificationData completionHandler:(void(^)(bool))completionHandler
+- (void)_processPendingWebPushWorkWithCompletionHandler:(void(^)(void))completionHandler
+{
+    RELEASE_LOG(Push, "Getting pending notification clicks");
+
+    protect(protect(*_websiteDataStore)->networkProcess())->getPendingNotificationClicks(_websiteDataStore->sessionID(), [protectedSelf = retainPtr(self), completionHandler = makeBlockPtr(completionHandler)](Vector<WebCore::NotificationData>&& notifications) mutable {
+        RELEASE_LOG(Push, "Processing %zu pending notification clicks", notifications.size());
+
+        Ref aggregator = CallbackAggregator::create(WTF::move(completionHandler));
+
+        for (auto& notificationData : borrow(notifications))
+            [protectedSelf _processWebCorePersistentNotificationClick:notificationData completionHandler:makeBlockPtr([aggregator](bool) { }).get()];
+    });
+}
+
+- (void)_processWebCorePersistentNotificationClick:(const WebCore::NotificationData&)constNotificationData completionHandler:(void(^)(bool))completionHandler
 {
     WebCore::NotificationData notificationData = constNotificationData;
 
@@ -1335,7 +1356,7 @@ struct WKWebsiteData {
     }
 #endif
 
-    RELEASE_LOG(Push, "Sending persistent notification click from origin %" SENSITIVE_LOG_STRING " to network process to handle", notificationData.originString.utf8().data());
+    RELEASE_LOG(Push, "Sending persistent notification click from origin %" SENSITIVE_LOG_STRING " to network process to handle", makeUTF8CString(notificationData.originString));
 
     notificationData.sourceSession = _websiteDataStore->sessionID();
     protect(protect(*_websiteDataStore)->networkProcess())->processNotificationEvent(notificationData, WebCore::NotificationEventType::Click, [completionHandler = makeBlockPtr(completionHandler)] (bool wasProcessed) {
@@ -1358,7 +1379,7 @@ struct WKWebsiteData {
 
 -(void)_processWebCorePersistentNotificationClose:(const WebCore::NotificationData&)notificationData completionHandler:(void(^)(bool))completionHandler
 {
-    RELEASE_LOG(Push, "Sending persistent notification close from origin %" SENSITIVE_LOG_STRING " to network process to handle", notificationData.originString.utf8().data());
+    RELEASE_LOG(Push, "Sending persistent notification close from origin %" SENSITIVE_LOG_STRING " to network process to handle", makeUTF8CString(notificationData.originString));
 
     protect(protect(*_websiteDataStore)->networkProcess())->processNotificationEvent(notificationData, WebCore::NotificationEventType::Close, [completionHandler = makeBlockPtr(completionHandler)] (bool wasProcessed) {
         RELEASE_LOG(Push, "Notification close event processing complete. Callback result: %d", wasProcessed);
@@ -1384,14 +1405,15 @@ struct WKWebsiteData {
         auto result = adoptNS([[NSMutableArray alloc] initWithCapacity:identifiers.size()]);
         for (auto identifier : identifiers)
             [result addObject:identifier.createNSString().get()];
-        completionHandler(result.autorelease());
+        completionHandler(result.get());
     });
 }
 
 -(void)_getBackgroundFetchState:(NSString *) identifier completionHandler:(void(^)(NSDictionary *state))completionHandler
 {
     protect(protect(*_websiteDataStore)->networkProcess())->getBackgroundFetchState(_websiteDataStore->sessionID(), identifier, [completionHandler = makeBlockPtr(completionHandler)] (auto state) {
-        completionHandler(state ? state->toDictionary() : nil);
+        RetainPtr dictionary = state ? state->toDictionary() : nil;
+        completionHandler(dictionary.get());
     });
 }
 
@@ -1506,11 +1528,6 @@ struct WKWebsiteData {
     });
 }
 
-- (void)_setRestrictedOpenerTypeForTesting:(_WKRestrictedOpenerType)openerType forDomain:(NSString *)domain
-{
-    protect(*_websiteDataStore)->setRestrictedOpenerTypeForDomainForTesting(WebCore::RegistrableDomain::fromRawString(domain), static_cast<WebKit::RestrictedOpenerType>(openerType));
-}
-
 -(void)_getAppBadgeForTesting:(void(^)(NSNumber *))completionHandler
 {
     protect(*_websiteDataStore)->getAppBadgeForTesting([completionHandlerCopy = makeBlockPtr(completionHandler)] (std::optional<uint64_t> badge) {
@@ -1528,13 +1545,33 @@ struct WKWebsiteData {
 #endif // ENGINEERING_BUILD
 }
 
++ (void)_requestDisabledSecurityFlagsForTesting
+{
+#if defined(ENGINEERING_BUILD) && ENGINEERING_BUILD
+    WebKit::SecurityFlagsController::singleton().requestRemoteListForTesting();
+#endif // ENGINEERING_BUILD
+}
+
 - (void)_isSecurityFlagEnabledInNetworkProcessForTesting:(NSString *)flagName completionHandler:(void(^)(NSNumber *))completionHandler
 {
 #if defined(ENGINEERING_BUILD) && ENGINEERING_BUILD
     protect(protect(*_websiteDataStore)->networkProcess())->isSecurityFlagEnabledForTesting(flagName, [completionHandlerCopy = makeBlockPtr(completionHandler)] (std::optional<bool> enabled) {
         completionHandlerCopy(enabled ? [NSNumber numberWithBool:*enabled] : nil);
     });
+#else
+    UNUSED_PARAM(flagName);
+    completionHandler(nil);
 #endif // ENGINEERING_BUILD
+}
+
++ (NSNumber *)_isSecurityFlagEnabledInUIProcessForTesting:(NSString *)flagName
+{
+#if defined(ENGINEERING_BUILD) && ENGINEERING_BUILD
+    auto name = String { flagName };
+    if (auto enabled = WebKit::securityFlags().isFlagEnabledNamedForTesting(name))
+        return [NSNumber numberWithBool:*enabled];
+#endif // ENGINEERING_BUILD
+    return nil;
 }
 
 + (void)_setWebPushActionHandler:(WKWebsiteDataStore *(^)(_WKWebPushAction *))handler
@@ -1616,6 +1653,14 @@ struct WKWebsiteData {
     });
 }
 
+- (void)_loadersAwaitingWebProcessTransferCountForTesting:(void(^)(NSUInteger))completionHandler
+{
+    auto completionHandlerCopy = makeBlockPtr(completionHandler);
+    protect(*_websiteDataStore)->loadersAwaitingWebProcessTransferCountForTesting([completionHandlerCopy = WTF::move(completionHandlerCopy)](auto result) {
+        completionHandlerCopy(result);
+    });
+}
+
 - (void)_fetchDataOfTypes:(NSSet<NSString *> *)dataTypes completionHandler:(void(^)(NSData *))completionHandler
 {
     completionHandler(nullptr);
@@ -1630,6 +1675,22 @@ struct WKWebsiteData {
 {
     auto completionHandlerCopy = makeBlockPtr(completionHandler);
     protect(*_websiteDataStore)->isStorageSuspendedForTesting([completionHandlerCopy = WTF::move(completionHandlerCopy)](auto result) {
+        completionHandlerCopy(result);
+    });
+}
+
+- (void)_canPrefetchDNSForTesting:(void(^)(BOOL))completionHandler
+{
+    auto completionHandlerCopy = makeBlockPtr(completionHandler);
+    protect(*_websiteDataStore)->canPrefetchDNSForTesting([completionHandlerCopy = WTF::move(completionHandlerCopy)](auto result) {
+        completionHandlerCopy(result);
+    });
+}
+
+- (void)_prefetchedDNSHostnameCountForTesting:(void(^)(NSUInteger))completionHandler
+{
+    auto completionHandlerCopy = makeBlockPtr(completionHandler);
+    protect(*_websiteDataStore)->prefetchedDNSHostnameCountForTesting([completionHandlerCopy = WTF::move(completionHandlerCopy)](uint64_t result) {
         completionHandlerCopy(result);
     });
 }
@@ -1710,8 +1771,8 @@ struct WKWebsiteData {
 {
     RetainPtr unhandled = adoptNS([[NSMutableSet alloc] init]);
 
-    for (BSAction *action in applicationActions) {
-        NSDictionary *object = [action.info objectForSetting:WebKit::WebPushD::pushActionSetting];
+    for (RetainPtr action : makeVector<RetainPtr<BSAction>>(applicationActions.allObjects)) {
+        NSDictionary *object = [action.get().info objectForSetting:WebKit::WebPushD::pushActionSetting];
         _WKWebPushAction *pushAction = [_WKWebPushAction webPushActionWithDictionary:object];
         if (!pushAction) {
             [unhandled addObject:action];
@@ -1721,11 +1782,11 @@ struct WKWebsiteData {
         RetainPtr dataStoreForPushAction = _webPushActionHandler.get()(pushAction);
         if (dataStoreForPushAction) {
             [dataStoreForPushAction _handleWebPushAction:pushAction];
-            if (action.canSendResponse)
+            if (action.get().canSendResponse)
                 [action sendResponse:BSActionResponse.response];
         } else {
             RELEASE_LOG_ERROR(Push, "Unable to handle a _WKWebPushAction: Client did not return a valid WKWebsiteDataStore");
-            if (action.canSendResponse)
+            if (action.get().canSendResponse)
                 [action sendResponse:[BSActionResponse responseForError:adoptNS([[NSError alloc] initWithDomain:WKErrorDomain code:WKErrorUnknown userInfo:nil]).get()]];
         }
     }

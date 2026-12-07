@@ -85,14 +85,14 @@ namespace JSC {
             return m_provider->hash();
         }
 
-        StringView view() const
+        StringView view() const LIFETIME_BOUND_FOR_SWIFT
         {
             if (!m_provider)
                 return StringView();
             return m_provider->getRange(m_startOffset, m_endOffset);
         }
         
-        CString toUTF8() const;
+        UTF8CString toUTF8() const;
         
         bool isNull() const { return !m_provider; }
         int startOffset() const { return m_startOffset; }

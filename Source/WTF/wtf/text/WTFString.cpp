@@ -35,7 +35,6 @@
 #include <wtf/text/MakeString.h>
 #include <wtf/text/StringBuilder.h>
 #include <wtf/text/StringToIntegerConversion.h>
-#include <wtf/unicode/UTF8Conversion.h>
 
 namespace WTF {
 
@@ -57,7 +56,7 @@ String::String(std::span<const char8_t> characters)
 {
 }
 
-// Construct a string with Latin-1 data.
+// Construct a string with Latin-1 data. Intentionally private; `char` carries no encoding.
 String::String(std::span<const char> characters)
     : m_impl(characters.data() ? RefPtr { StringImpl::create(byteCast<Latin1Character>(characters)) } : nullptr)
 {
@@ -78,14 +77,7 @@ char32_t String::codePointAt(unsigned i) const
 
 String makeStringByJoining(std::span<const String> strings, const String& separator)
 {
-    StringBuilder builder;
-    for (const auto& string : strings) {
-        if (builder.isEmpty())
-            builder.append(string);
-        else
-            builder.append(separator, string);
-    }
-    return builder.toString();
+    return makeString(interleave(strings, separator));
 }
 
 String makeStringByRemoving(const String& string, unsigned position, unsigned lengthToRemove)
@@ -137,6 +129,11 @@ String String::convertToLowercaseWithoutLocaleStartingAtFailingIndex8Bit(unsigne
     SUPPRESS_UNCOUNTED_ARG return m_impl ? m_impl->convertToLowercaseWithoutLocaleStartingAtFailingIndex8Bit(failingIndex) : String { };
 }
 
+String String::convertToLowercaseWithoutLocaleStartingAtFailingIndex16Bit(unsigned failingIndex) const
+{
+    SUPPRESS_UNCOUNTED_ARG return m_impl ? m_impl->convertToLowercaseWithoutLocaleStartingAtFailingIndex16Bit(failingIndex) : String { };
+}
+
 String String::convertToUppercaseWithoutLocale() const
 {
     // FIXME: Should this function, and the many others like it, be inlined?
@@ -160,6 +157,11 @@ String String::convertToUppercaseWithoutLocaleStartingAtFailingIndex8Bit(unsigne
     SUPPRESS_UNCOUNTED_ARG return m_impl ? m_impl->convertToUppercaseWithoutLocaleStartingAtFailingIndex8Bit(failingIndex) : String { };
 }
 
+String String::convertToUppercaseWithoutLocaleStartingAtFailingIndex16Bit(unsigned failingIndex) const
+{
+    SUPPRESS_UNCOUNTED_ARG return m_impl ? m_impl->convertToUppercaseWithoutLocaleStartingAtFailingIndex16Bit(failingIndex) : String { };
+}
+
 String String::trim(CodeUnitMatchFunction predicate) const
 {
     // FIXME: Should this function, and the many others like it, be inlined?
@@ -178,7 +180,7 @@ String String::foldCase() const
     SUPPRESS_UNCOUNTED_ARG return m_impl ? m_impl->foldCase() : String { };
 }
 
-Expected<Vector<char16_t>, UTF8ConversionError> String::charactersWithoutNullTermination() const
+std::expected<Vector<char16_t>, UTF8ConversionError> String::charactersWithoutNullTermination() const
 {
     Vector<char16_t> result;
     if (!m_impl)
@@ -195,7 +197,7 @@ Expected<Vector<char16_t>, UTF8ConversionError> String::charactersWithoutNullTer
     return result;
 }
 
-Expected<Vector<char16_t>, UTF8ConversionError> String::charactersWithNullTermination() const
+std::expected<Vector<char16_t>, UTF8ConversionError> String::charactersWithNullTermination() const
 {
     auto result = charactersWithoutNullTermination();
     if (result)
@@ -302,8 +304,8 @@ String String::isolatedCopy() &&
 
 bool String::isSafeToSendToAnotherThread() const
 {
-    // AtomStrings are not safe to send between threads, as ~StringImpl()
-    // will try to remove them from the wrong AtomStringTable.
+    // An atom is not exclusively owned even when it has a single reference: any thread can get a new reference to it
+    // by atomizing the same characters through the shared atom string table.
     return isEmpty() || (m_impl->hasOneRef() && !m_impl->isAtom());
 }
 
@@ -382,79 +384,6 @@ Vector<String> String::splitAllowingEmptyEntries(StringView separator) const
     return splitInternal<true>(separator);
 }
 
-CString String::ascii() const
-{
-    // Printable ASCII characters 32..127 and the null character are
-    // preserved, characters outside of this range are converted to '?'.
-
-    if (isEmpty()) {
-        std::span<char> characterBuffer;
-        return CString::newUninitialized(0, characterBuffer);
-    }
-
-    if (this->is8Bit()) {
-        auto characters = this->span8();
-
-        std::span<char> characterBuffer;
-        CString result = CString::newUninitialized(characters.size(), characterBuffer);
-
-        size_t characterBufferIndex = 0;
-        for (auto character : characters)
-            characterBuffer[characterBufferIndex++] = character && (character < 0x20 || character > 0x7f) ? '?' : byteCast<char>(character);
-
-        return result;        
-    }
-
-    auto characters = span16();
-    std::span<char> characterBuffer;
-    CString result = CString::newUninitialized(characters.size(), characterBuffer);
-
-    size_t characterBufferIndex = 0;
-    for (auto character : characters)
-        characterBuffer[characterBufferIndex++] = character && (character < 0x20 || character > 0x7f) ? '?' : static_cast<char>(character);
-
-    return result;
-}
-
-CString String::latin1() const
-{
-    // Basic Latin1 (ISO) encoding - Unicode characters 0..255 are
-    // preserved, characters outside of this range are converted to '?'.
-
-    if (isEmpty())
-        return ""_span;
-
-    if (is8Bit())
-        return CString(this->span8());
-
-    auto characters = this->span16();
-    std::span<char> characterBuffer;
-    CString result = CString::newUninitialized(characters.size(), characterBuffer);
-
-    size_t characterBufferIndex = 0;
-    for (auto character : characters)
-        characterBuffer[characterBufferIndex++] = !isLatin1(character) ? '?' : character;
-
-    return result;
-}
-
-Expected<CString, UTF8ConversionError> String::tryGetUTF8(ConversionMode mode) const
-{
-    SUPPRESS_UNCOUNTED_ARG return m_impl ? m_impl->tryGetUTF8(mode) : CString { ""_span };
-}
-
-Expected<CString, UTF8ConversionError> String::tryGetUTF8() const
-{
-    return tryGetUTF8(LenientConversion);
-}
-
-CString String::utf8(ConversionMode mode) const
-{
-    Expected<CString, UTF8ConversionError> expectedString = tryGetUTF8(mode);
-    RELEASE_ASSERT(expectedString);
-    return expectedString.value();
-}
-
 String String::make8Bit(std::span<const char16_t> source)
 {
     std::span<Latin1Character> destination;
@@ -480,25 +409,7 @@ String String::fromUTF8(std::span<const char8_t> codeUnits)
 
 String String::fromUTF8ReplacingInvalidSequences(std::span<const char8_t> string)
 {
-    if (!string.data())
-        return { };
-
-    RELEASE_ASSERT(string.size() <= String::MaxLength);
-
-    if (string.empty())
-        return emptyString();
-
-    if (charactersAreAllASCII(string))
-        return StringImpl::create(byteCast<Latin1Character>(string));
-
-    Vector<char16_t, 1024> buffer(string.size());
-
-    auto result = Unicode::convertReplacingInvalidSequences(string, buffer.mutableSpan());
-    if (result.code != Unicode::ConversionResultCode::Success)
-        return { };
-
-    RELEASE_ASSERT_WITH_SECURITY_IMPLICATION(result.buffer.size() <= string.size());
-    return StringImpl::create(result.buffer);
+    return StringImpl::createReplacingInvalidSequences(string);
 }
 
 String String::fromUTF8WithLatin1Fallback(std::span<const char8_t> string)
@@ -577,7 +488,7 @@ double charactersToFixedDouble(std::span<const char16_t> data, bool* ok)
     return toDoubleType<char16_t, TrailingJunkPolicy::Disallow, WhitespacePolicy::Preserve, ParseMode::Fixed>(data, ok, parsedLength);
 }
 
-static inline float doubleToFloatCheckingOverflow(double number, bool* isValid)
+NODELETE static inline float doubleToFloatCheckingOverflow(double number, bool* isValid)
 {
     float result = static_cast<float>(number);
     if (isValid && *isValid && std::isfinite(number) && !std::isfinite(result))
@@ -652,8 +563,7 @@ Vector<char> asciiDebug(StringImpl* impl)
             buffer.append('\\', 'u', hex(ch, 4));
         }
     }
-    CString narrowString = buffer.toString().ascii();
-    return { narrowString.spanIncludingNullTerminator() };
+    return { makeLossyASCIICString(buffer.toString()).spanIncludingNullTerminator() };
 }
 
 Vector<char> asciiDebug(String& string)

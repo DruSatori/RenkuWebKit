@@ -31,9 +31,12 @@
 #include "WebPageProxy.h"
 #include "WebPreferencesKeys.h"
 #include "WebProcessPool.h"
+#include "WebsiteDataStore.h"
+#include <WebCore/CrossOriginEmbedderPolicy.h>
 #include <WebCore/DeprecatedGlobalSettings.h>
 #include <WebCore/LibWebRTCProvider.h>
 #include <WebCore/StorageBlockingPolicy.h>
+#include <wtf/Borrow.h>
 #include <wtf/NeverDestroyed.h>
 #include <wtf/ThreadingPrimitives.h>
 
@@ -43,11 +46,11 @@
 
 namespace WebKit {
 
-static bool forceSiteIsolationAlwaysOnForTesting;
+static std::optional<bool> defaultSiteIsolationEnabledOverride;
 
-bool WebPreferences::forcedSiteIsolationAlwaysOnForTesting()
+std::optional<bool> WebPreferences::defaultSiteIsolationEnabledOverrideForTesting()
 {
-    return WebKit::forceSiteIsolationAlwaysOnForTesting;
+    return defaultSiteIsolationEnabledOverride;
 }
 
 Ref<WebPreferences> WebPreferences::create(const String& identifier, const String& keyPrefix, const String& globalDebugKeyPrefix)
@@ -69,10 +72,14 @@ WebPreferences::WebPreferences(const String& identifier, const String& keyPrefix
     , m_keyPrefix(keyPrefix)
     , m_globalDebugKeyPrefix(globalDebugKeyPrefix)
 {
+    // Set this before platformInitializeStore() so debug defaults can override it. The copy constructor
+    // does not set it, so that a copy keeps the value the client set on the original.
+    m_store.setBoolValueForKey(WebPreferencesKey::siteIsolationEnabledKey(), defaultSiteIsolationEnabled());
+
     platformInitializeStore();
 
-    if (WebKit::forceSiteIsolationAlwaysOnForTesting)
-        setSiteIsolationEnabled(true);
+    if (defaultSiteIsolationEnabledOverride)
+        setSiteIsolationEnabled(*defaultSiteIsolationEnabledOverride);
 }
 
 WebPreferences::WebPreferences(const WebPreferences& other)
@@ -82,26 +89,35 @@ WebPreferences::WebPreferences(const WebPreferences& other)
     , m_store(other.m_store)
 {
     platformInitializeStore();
-
-    if (WebKit::forceSiteIsolationAlwaysOnForTesting)
-        setSiteIsolationEnabled(true);
 }
 
 WebPreferences::~WebPreferences()
 {
-    ASSERT(m_pages.isEmptyIgnoringNullReferences());
+    ASSERT(m_pages.computeIsEmpty());
 }
 
-void WebPreferences::forceSiteIsolationAlwaysOnForTesting()
+void WebPreferences::setDefaultSiteIsolationEnabledOverrideForTesting(bool enabled)
 {
-    WebKit::forceSiteIsolationAlwaysOnForTesting = true;
+    defaultSiteIsolationEnabledOverride = enabled;
+}
+
+bool WebPreferences::shouldUseUIProcessForBackForwardItemLoading() const
+{
+    // Site Isolation spreads a page's frames across Web processes, so no single Web process can
+    // coordinate a back/forward traversal by itself; the UI process must always drive it.
+    return useUIProcessForBackForwardItemLoading() || siteIsolationEnabled();
+}
+
+WebCore::CredentiallessSupport WebPreferences::credentiallessSupport() const
+{
+    return WebCore::credentiallessSupport(crossOriginEmbedderPolicyCredentiallessEnabled());
 }
 
 const Vector<RefPtr<API::Object>>& WebPreferences::experimentalFeatures()
 {
     static auto experimentalFeatures = NeverDestroyed([]() {
         Vector<RefPtr<API::Object>> result;
-        for (auto& object : features()) {
+        for (auto& object : borrow(features())) {
             API::FeatureStatus status = downcast<API::Feature>(object)->status();
             if (status == API::FeatureStatus::Developer || status == API::FeatureStatus::Testable || status == API::FeatureStatus::Preview || status == API::FeatureStatus::Stable)
                 result.append(object);
@@ -115,7 +131,7 @@ const Vector<RefPtr<API::Object>>& WebPreferences::internalDebugFeatures()
 {
     static auto internalDebugFeatures = NeverDestroyed([]() {
         Vector<RefPtr<API::Object>> result;
-        for (auto& object : features()) {
+        for (auto& object : borrow(features())) {
             API::FeatureStatus status = downcast<API::Feature>(object)->status();
             if (status == API::FeatureStatus::Unstable || status == API::FeatureStatus::Internal)
                 result.append(object);
@@ -213,6 +229,12 @@ void WebPreferences::updateBoolValueForKey(const String& key, bool value, bool e
             page->configuration().processPool().configuration().setProcessSwapsOnNavigation(value);
 
         return;
+    }
+
+    if (key == WebPreferencesKey::exemptAllowlistedCookiesFromItpKey()) {
+        WebsiteDataStore::forEachWebsiteDataStore([value](WebsiteDataStore& dataStore) {
+            dataStore.setExemptAllowlistedCookiesFromITP(value);
+        });
     }
 
     update(); // FIXME: Only send over the changed key and value.

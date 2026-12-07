@@ -38,13 +38,13 @@ class WebExtensionAPIDevToolsExtensionPanel : public WebExtensionAPIObject, publ
 
 public:
 #if PLATFORM(COCOA)
-    WebExtensionAPIEvent& onShown();
-    WebExtensionAPIEvent& onHidden();
+    WebExtensionAPIEvent& onShown() LIFETIME_BOUND;
+    WebExtensionAPIEvent& onHidden() LIFETIME_BOUND;
 #endif
 
 private:
-    RefPtr<WebExtensionAPIEvent> m_onShown;
-    RefPtr<WebExtensionAPIEvent> m_onHidden;
+    const RefPtr<WebExtensionAPIEvent> m_onShown;
+    const RefPtr<WebExtensionAPIEvent> m_onHidden;
 };
 
 } // namespace WebKit

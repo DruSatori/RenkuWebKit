@@ -31,6 +31,7 @@
 #include "WebExtensionAPIEvent.h"
 #include "WebExtensionAPIObject.h"
 
+OBJC_CLASS NSArray;
 OBJC_CLASS NSDictionary;
 OBJC_CLASS NSString;
 
@@ -49,13 +50,15 @@ public:
 
     void getAllCookieStores(Ref<WebExtensionCallbackHandler>&&);
 
-    WebExtensionAPIEvent& onChanged();
+    NODELETE NSDictionary *sameSiteStatus();
+
+    WebExtensionAPIEvent& onChanged() LIFETIME_BOUND;
 
 private:
     using ParsedDetails = std::tuple<std::optional<PAL::SessionID>, String, URL>;
     static std::optional<ParsedDetails> parseCookieDetails(NSDictionary *details, NSArray *requiredKeys, NSString **outExceptionString);
 
-    RefPtr<WebExtensionAPIEvent> m_onChanged;
+    const RefPtr<WebExtensionAPIEvent> m_onChanged;
 #endif
 };
 

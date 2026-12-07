@@ -30,8 +30,7 @@
 #include <wtf/CheckedArithmetic.h>
 #include <wtf/text/TextStream.h>
 
-namespace WebCore {
-namespace CSSCalc {
+namespace WebCore::CSSCalc {
 
 std::optional<Type> Type::add(Type type1, Type type2)
 {
@@ -153,7 +152,7 @@ std::optional<Type> Type::multiply(Type type1, Type type2)
 }
 
 // https://drafts.css-houdini.org/css-typed-om-1/#cssnumericvalue-invert-a-type
-Type Type::invert(Type type)
+std::optional<Type> Type::invert(Type type)
 {
     // To invert a type `type`, perform the following steps:
 
@@ -162,8 +161,12 @@ Type Type::invert(Type type)
     result.percentHint = type.percentHint;
 
     // 2. For each unit → exponent of type, set result[unit] to (-1 * exponent).
-    for (auto unit : Type::allBaseTypes())
-        result[unit] = -1 * type[unit];
+    for (auto unit : Type::allBaseTypes()) {
+        if (type[unit] == std::numeric_limits<Exponent>::min())
+            return std::nullopt;
+
+        result[unit] = -type[unit];
+    }
 
     // 3. Return result.
     return result;
@@ -417,7 +420,7 @@ static ASCIILiteral literal(BaseType baseType)
     case BaseType::Length: return "length"_s;
     case BaseType::Angle: return "angle"_s;
     case BaseType::Time: return "time"_s;
-    case BaseType::Frequency: return "trequency"_s;
+    case BaseType::Frequency: return "frequency"_s;
     case BaseType::Resolution: return "resolution"_s;
     case BaseType::Flex: return "flex"_s;
     case BaseType::Percent: return "percent"_s;
@@ -469,5 +472,4 @@ TextStream& operator<<(TextStream& ts, Type type)
     return ts << "CSSCalc::Type [ px="_s << type.length << " deg="_s << type.angle << " s="_s << type.time << " hz="_s << type.frequency << " dppx="_s << type.resolution << " fr="_s << type.flex << " %="_s << type.percent << " hint="_s << type.percentHint << " ]"_s;
 }
 
-} // namespace CSSCalc
-} // namespace WebCore
+} // namespace WebCore::CSSCalc

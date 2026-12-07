@@ -38,20 +38,30 @@
 #include "JSWebXRHitTestSource.h"
 #include "JSWebXRReferenceSpace.h"
 #include "JSWebXRTransientInputHitTestSource.h"
+#include "LocalDOMWindow.h"
 #include "Page.h"
+#include "Performance.h"
 #include "PlatformXR.h"
 #include "SecurityOrigin.h"
 #include "WebCoreOpaqueRoot.h"
 #include "WebXRBoundedReferenceSpace.h"
 #include "WebXRFrame.h"
 #include "WebXRHitTestSource.h"
+#include "WebXRPlane.h"
 #include "WebXRTransientInputHitTestSource.h"
+#include "WebXRWebGLLayer.h"
+#include "XRCompositionLayer.h"
 #include "XRFrameRequestCallback.h"
+#if ENABLE(WEBXR_ANCHORS)
+#include "JSWebXRAnchor.h"
+#include "WebXRAnchor.h"
+#endif
 #include "XRGPUProjectionLayerInit.h"
 #include "XRHitTestOptionsInit.h"
 #include "XRRenderStateInit.h"
 #include "XRSessionEvent.h"
 #include "XRTransientInputHitTestOptionsInit.h"
+#include <wtf/HashSet.h>
 #include <wtf/RefPtr.h>
 #include <wtf/SystemTracing.h>
 #include <wtf/TZoneMallocInlines.h>
@@ -75,12 +85,12 @@ WebXRSession::WebXRSession(Document& document, XRSessionMode mode, PlatformXR::D
     , m_requestedFeatures(WTF::move(requestedFeatures))
     , m_activeRenderState(WebXRRenderState::create(mode))
     , m_viewerReferenceSpace(WebXRReferenceSpace::create(document, *this, XRReferenceSpaceType::Viewer))
-    , m_timeOrigin(MonotonicTime::now())
-    , m_views(device.views(mode))
+    , m_views(device.views(mode).map([](auto& viewData) {
+        return View { viewData, UnderlyingView::create() };
+    }))
 {
     device.setTrackingAndRenderingClient(*this);
-    if (!m_requestedFeatures.contains(PlatformXR::SessionFeature::WebGPU))
-        device.initializeTrackingAndRendering(document.securityOrigin().data(), mode, m_requestedFeatures, std::nullopt);
+    device.initializeTrackingAndRendering(document.securityOrigin().data(), mode, m_requestedFeatures, std::nullopt);
 
     // https://immersive-web.github.io/webxr/#ref-for-dom-xrreferencespacetype-viewer%E2%91%A2
     // Every session MUST support viewer XRReferenceSpaces.
@@ -151,7 +161,7 @@ ExceptionOr<void> WebXRSession::updateRenderState(const XRRenderStateInit& newSt
 
     // 3. If newState's baseLayer was created with an XRSession other than session,
     //    throw an InvalidStateError and abort these steps.
-    if (newState.baseLayer && newState.baseLayer.value() && newState.baseLayer.value()->session() != this)
+    if (newState.baseLayer && newState.baseLayer.value() && protect(newState.baseLayer.value())->session() != this)
         return Exception { ExceptionCode::InvalidStateError };
 
     // 4. If newState's inlineVerticalFieldOfView is set and session is an immersive session,
@@ -170,7 +180,7 @@ ExceptionOr<void> WebXRSession::updateRenderState(const XRRenderStateInit& newSt
     // 7. Let activeState be session's active render state.
     // 8. If session's pending render state is null, set it to a copy of activeState.
     if (!m_pendingRenderState)
-        m_pendingRenderState = m_activeRenderState->clone();
+        m_pendingRenderState = protect(m_activeRenderState)->clone();
 
     if (newState.passthroughFullyObscured)
         m_pendingRenderState->setPassthroughFullyObscured(newState.passthroughFullyObscured.value());
@@ -189,12 +199,19 @@ ExceptionOr<void> WebXRSession::updateRenderState(const XRRenderStateInit& newSt
         m_pendingRenderState->setInlineVerticalFieldOfView(newState.inlineVerticalFieldOfView.value());
 
     // 12. If newState's baseLayer is set, set session's pending render state's baseLayer to newState's baseLayer.
-    if (newState.baseLayer)
-        m_pendingRenderState->setBaseLayer(newState.baseLayer->get());
+    if (newState.baseLayer) {
+        RefPtr baseLayer = newState.baseLayer->get();
+        protect(m_pendingRenderState)->setBaseLayer(baseLayer.get());
+    }
     // https://www.w3.org/TR/webxrlayers-1/#updaterenderstatechanges
 #if ENABLE(WEBXR_LAYERS)
     else if (newState.layers) {
-        if (!m_requestedFeatures.contains(PlatformXR::SessionFeature::Layers) && newState.layers->size() > 1)
+        for (auto& layer : *newState.layers) {
+            if (layer->isDestroyed())
+                return Exception { ExceptionCode::InvalidStateError, "Cannot set a destroyed layer in the layers list."_s };
+        }
+
+        if (!areLayersEnabled() && newState.layers->size() > 1)
             return Exception { ExceptionCode::NotSupportedError, "Cannot set layers when the Layers feature is not enabled for this session."_s };
 
         auto maxLayers = maxRenderLayers();
@@ -202,7 +219,7 @@ ExceptionOr<void> WebXRSession::updateRenderState(const XRRenderStateInit& newSt
             return Exception { ExceptionCode::NotSupportedError, makeString("Cannot set more layers than the session's maxRenderLayers limit of "_s, maxLayers) };
 
         if (!m_pendingRenderState)
-            m_pendingRenderState = m_activeRenderState->clone();
+            m_pendingRenderState = protect(m_activeRenderState)->clone();
 
         for (size_t i = 0; i < newState.layers->size(); ++i) {
             const Ref layer = newState.layers->at(i);
@@ -210,12 +227,15 @@ ExceptionOr<void> WebXRSession::updateRenderState(const XRRenderStateInit& newSt
             if (i != newState.layers->reverseFind(layer))
                 return Exception { ExceptionCode::TypeError, "Cannot set the same XRLayer instance multiple times in the layers array."_s };
 
-            if (layer->isWebXRWebGLLayer() && downcast<WebXRWebGLLayer>(layer.get()).session() != this)
+            if (auto* compositionLayer = dynamicDowncast<XRCompositionLayer>(layer); compositionLayer && compositionLayer->session() != this)
+                return Exception { ExceptionCode::TypeError, "XRCompositionLayer's session does not match the XRSession."_s };
+
+            if (auto* webGLLayer = dynamicDowncast<WebXRWebGLLayer>(layer); webGLLayer && webGLLayer->session() != this)
                 return Exception { ExceptionCode::TypeError, "XRWebGLLayer's session does not match the XRSession."_s };
         }
 
-        m_pendingRenderState->setBaseLayer(nullptr);
-        m_pendingRenderState->setLayers(*newState.layers);
+        protect(m_pendingRenderState)->setBaseLayer(nullptr);
+        protect(m_pendingRenderState)->setLayers(*newState.layers);
     }
 #endif
 
@@ -272,23 +292,24 @@ void WebXRSession::requestReferenceSpace(XRReferenceSpaceType type, RequestRefer
 
     // 1. Let promise be a new Promise.
     // 2. Run the following steps in parallel:
-    scriptExecutionContext()->postTask([this, weakThis = WeakPtr { *this }, promise = WTF::move(promise), type](auto&) mutable {
-        if (!weakThis)
+    protect(scriptExecutionContext())->postTask([weakThis = WeakPtr { *this }, promise = WTF::move(promise), type](auto&) mutable {
+        RefPtr protectedThis = weakThis;
+        if (!protectedThis)
             return;
         // 2.1. If the result of running reference space is supported for type and session is false, queue a task to reject promise
         // with a NotSupportedError and abort these steps.
-        if (!referenceSpaceIsSupported(type)) {
-            queueTaskKeepingObjectAlive(*this, TaskSource::WebXR, [promise = WTF::move(promise)](auto&) mutable {
+        if (!protectedThis->referenceSpaceIsSupported(type)) {
+            queueTaskKeepingObjectAlive(*protectedThis, TaskSource::WebXR, [promise = WTF::move(promise)](auto&) mutable {
                 promise.reject(Exception { ExceptionCode::NotSupportedError });
             });
             return;
         }
         // 2.2. Set up any platform resources required to track reference spaces of type type.
-        if (RefPtr device = m_device)
+        if (RefPtr device = protectedThis->m_device)
             device->initializeReferenceSpace(type);
 
         // 2.3. Queue a task to run the following steps:
-        queueTaskKeepingObjectAlive(*this, TaskSource::WebXR, [type, promise = WTF::move(promise)](auto& session) mutable {
+        queueTaskKeepingObjectAlive(*protectedThis, TaskSource::WebXR, [type, promise = WTF::move(promise)](auto& session) mutable {
             if (!session.scriptExecutionContext()) {
                 promise.reject(Exception { ExceptionCode::InvalidStateError });
                 return;
@@ -373,10 +394,13 @@ IntSize WebXRSession::recommendedWebGLFramebufferResolution() const
 // https://immersive-web.github.io/webxr/#view-viewport-modifiable
 bool WebXRSession::supportsViewportScaling() const
 {
-    RefPtr device { m_device };
-    ASSERT(device);
-    // Only immersive sessions support viewport scaling.
-    return isImmersive(m_mode) && device && device->supportsViewportScaling();
+    if (!m_activeRenderState)
+        return false;
+    if (RefPtr baseLayer = m_activeRenderState->baseLayer())
+        return baseLayer->supportsViewportScaling();
+    return m_activeRenderState->layers().containsIf([](auto& layer) {
+        return layer->supportsViewportScaling();
+    });
 }
 
 bool WebXRSession::isPositionEmulated() const
@@ -403,6 +427,9 @@ void WebXRSession::shutdown(InitiatedBySystem initiatedBySystem)
     // 2. Set session's ended value to true.
     m_ended = true;
 
+    for (auto& callback : std::exchange(m_renderingInitializedCallbacks, { }))
+        callback(false);
+
     // 3. If the active immersive session is equal to session, set the active immersive session to null.
     // 4. Remove session from the list of inline sessions.
     for (WeakPtr listener : m_sessionListeners) {
@@ -412,6 +439,13 @@ void WebXRSession::shutdown(InitiatedBySystem initiatedBySystem)
     m_sessionListeners.clear();
 
     m_inputSources->clear();
+#if ENABLE(WEBXR_ANCHORS)
+    for (auto& anchor : copyToVector(m_activeAnchors.values()))
+        anchor->deleteAnchor();
+#endif
+#if ENABLE(WEBXR_PLANE_DETECTION)
+    invalidateDetectedPlanes();
+#endif
 
     RefPtr device { m_device };
     if (initiatedBySystem == InitiatedBySystem::Yes) {
@@ -490,6 +524,12 @@ ExceptionOr<void> WebXRSession::end(EndPromise&& promise)
 
 void WebXRSession::stop()
 {
+    Ref protectedThis { *this };
+    shutdown(InitiatedBySystem::No);
+
+    // A device that reports shutdown completion asynchronously must not call back into a session whose document is gone.
+    if (RefPtr device = m_device)
+        device->setTrackingAndRenderingClient(nullptr);
 }
 
 void WebXRSession::sessionDidInitializeInputSources(Vector<PlatformXR::FrameData::InputSource>&& inputSources)
@@ -503,7 +543,7 @@ void WebXRSession::sessionDidInitializeInputSources(Vector<PlatformXR::FrameData
         //  2. Let sources be any existing input sources attached to session.
         //  3. If sources is non-empty, perform the following steps:
         if (!inputSources.isEmpty()) {
-            auto timestamp = (MonotonicTime::now() - session.m_timeOrigin).milliseconds();
+            auto timestamp = MonotonicTime::now();
             //  3.1. Set session's list of active XR input sources to sources.
             //  3.2. Fire an XRInputSourcesChangeEvent named inputsourceschange on session with added set to sources.
             //  Note: 3.1 and 3.2 steps are handled inside the update() call.
@@ -538,6 +578,21 @@ void WebXRSession::updateSessionVisibilityState(PlatformXR::VisibilityState visi
 void WebXRSession::sessionDidInitializeRendering(uint32_t width, uint32_t height, uint32_t arrayLength)
 {
     m_initialRenderingDimensions = InitialRenderingDimensions { width, height, arrayLength };
+    for (auto& callback : std::exchange(m_renderingInitializedCallbacks, { }))
+        callback(true);
+}
+
+void WebXRSession::whenRenderingInitialized(CompletionHandler<void(bool)>&& callback)
+{
+    if (m_initialRenderingDimensions) {
+        callback(true);
+        return;
+    }
+    if (m_ended) {
+        callback(false);
+        return;
+    }
+    m_renderingInitializedCallbacks.append(WTF::move(callback));
 }
 
 void WebXRSession::applyPendingRenderState()
@@ -582,10 +637,10 @@ void WebXRSession::applyPendingRenderState()
     // 6.8 Set activeState’s composition enabled and output canvas as follows:
     if (m_mode == XRSessionMode::Inline && is<WebXRWebGLLayer>(baseLayer) && !baseLayer->isCompositionEnabled()) {
         m_activeRenderState->setCompositionEnabled(false);
-        m_activeRenderState->setOutputCanvas(baseLayer->canvas());
+        protect(m_activeRenderState)->setOutputCanvas(protect(baseLayer->canvas()).get());
     } else {
         m_activeRenderState->setCompositionEnabled(true);
-        m_activeRenderState->setOutputCanvas(nullptr);
+        protect(m_activeRenderState)->setOutputCanvas(nullptr);
     }
 
     m_requestData = {
@@ -598,8 +653,10 @@ void WebXRSession::applyPendingRenderState()
         if (baseLayer->isCompositionEnabled())
             m_requestData->activeLayerHandles.append(baseLayer->layerHandle());
     } else {
-        for (Ref layer : m_activeRenderState->layers())
-            m_requestData->activeLayerHandles.append(layer->layerHandle());
+        for (Ref layer : m_activeRenderState->layers()) {
+            if (!layer->isDestroyed())
+                m_requestData->activeLayerHandles.append(layer->layerHandle());
+        }
     }
 }
 
@@ -621,6 +678,13 @@ void WebXRSession::minimalUpdateRendering()
     }
 }
 
+DOMHighResTimeStamp WebXRSession::relativeTimeFromTimeOrigin(MonotonicTime time) const
+{
+    RefPtr document = downcast<Document>(scriptExecutionContext());
+    RefPtr window = document ? document->window() : nullptr;
+    return window ? protect(window->performance())->relativeTimeFromTimeOriginInReducedResolution(time) : 0;
+}
+
 // https://immersive-web.github.io/webxr/#should-be-rendered
 bool WebXRSession::frameShouldBeRendered() const
 {
@@ -637,7 +701,7 @@ bool WebXRSession::frameShouldBeRendered() const
 
 void WebXRSession::requestFrameIfNeeded()
 {
-    ASSERT(isMainThread());
+    RELEASE_ASSERT(isMainThread());
 
     if (m_ended)
         return;
@@ -652,9 +716,9 @@ void WebXRSession::requestFrameIfNeeded()
     if (!device)
         return;
     m_isDeviceFrameRequestPending = true;
-    device->requestFrame(WTF::move(m_requestData), [this, protectedThis = protect(*this)](auto&& frameData) {
-        m_isDeviceFrameRequestPending = false;
-        onFrame(WTF::move(frameData));
+    device->requestFrame(WTF::move(m_requestData), [protectedThis = protect(*this)](auto&& frameData) {
+        protectedThis->m_isDeviceFrameRequestPending = false;
+        protectedThis->onFrame(WTF::move(frameData));
     });
     m_requestData.reset();
 }
@@ -682,9 +746,74 @@ void WebXRSession::cleanupInactiveHitTestSources()
 
 #endif
 
+#if ENABLE(WEBXR_PLANE_DETECTION)
+
+// https://immersive-web.github.io/plane-detection/#update-planes
+void WebXRSession::updateDetectedPlanes(DOMHighResTimeStamp time)
+{
+    if (!m_requestedFeatures.contains(PlatformXR::SessionFeature::PlaneDetection))
+        return;
+
+    RefPtr document = dynamicDowncast<Document>(scriptExecutionContext());
+    if (!document)
+        return;
+
+    if (!m_frameData.detectedPlanes)
+        return;
+
+    HashSet<uint64_t> currentIds;
+    for (auto& platformPlane : *m_frameData.detectedPlanes) {
+        currentIds.add(platformPlane.id);
+        auto it = m_detectedPlanes.find(platformPlane.id);
+        if (it != m_detectedPlanes.end())
+            it->value->update(platformPlane, time);
+        else
+            m_detectedPlanes.add(platformPlane.id, WebXRPlane::create(*document, *this, platformPlane, time));
+    }
+
+    m_detectedPlanes.removeIf([&](auto& entry) {
+        if (currentIds.contains(entry.key))
+            return false;
+        entry.value->invalidate();
+        return true;
+    });
+}
+
+void WebXRSession::invalidateDetectedPlanes()
+{
+    for (auto& plane : m_detectedPlanes.values())
+        plane->invalidate();
+    m_detectedPlanes.clear();
+}
+
+Vector<Ref<WebXRPlane>> WebXRSession::detectedPlanes() const
+{
+    return copyToVector(m_detectedPlanes.values());
+}
+
+// https://immersive-web.github.io/plane-detection/#dom-xrsession-initiateroomcapture
+void WebXRSession::initiateRoomCapture(DOMPromiseDeferred<void>&& promise)
+{
+    if (m_ended || m_roomCaptureCompleted) {
+        promise.reject(Exception { ExceptionCode::InvalidStateError });
+        return;
+    }
+    if (!m_requestedFeatures.contains(PlatformXR::SessionFeature::PlaneDetection)) {
+        promise.reject(Exception { ExceptionCode::NotSupportedError });
+        return;
+    }
+
+    // FIXME: The only existing implementation (OpenXR), does not have the room capture concept, so complete immediately.
+    // Other implementations might do differently. Update accordingly.
+    m_roomCaptureCompleted = true;
+    promise.resolve();
+}
+
+#endif
+
 void WebXRSession::onFrame(PlatformXR::FrameData&& frameData)
 {
-    ASSERT(isMainThread());
+    RELEASE_ASSERT(isMainThread());
 
     if (m_ended)
         return;
@@ -703,7 +832,8 @@ void WebXRSession::onFrame(PlatformXR::FrameData&& frameData)
 
         session.m_frameData = WTF::move(frameData);
         //  1.Let now be the current high resolution time.
-        auto now = (MonotonicTime::now() - session.m_timeOrigin).milliseconds();
+        auto now = MonotonicTime::now();
+        auto nowTimestamp = session.relativeTimeFromTimeOrigin(now);
 
         Ref frame = WebXRFrame::create(session, WebXRFrame::IsAnimationFrame::Yes);
         //  2.Let frame be session’s animation frame.
@@ -715,13 +845,17 @@ void WebXRSession::onFrame(PlatformXR::FrameData&& frameData)
         // FIXME: implement.
 
         // FIXME: I moved step 7 before 6 because of https://github.com/immersive-web/webxr/issues/1164
-        // 7.If session’s pending render state is not null, apply the pending render state.
+        // Render state updates requested while a frame is running are applied at the end of it, so only updates requested between frames are still pending here.
         if (session.m_pendingRenderState)
             session.applyPendingRenderState();
 
 #if ENABLE(WEBXR_HIT_TEST)
         // Cancel hit test sources that are not referenced by the application.
         session.cleanupInactiveHitTestSources();
+#endif
+
+#if ENABLE(WEBXR_PLANE_DETECTION)
+        session.updateDetectedPlanes(nowTimestamp);
 #endif
 
         // 6. If the frame should be rendered for session:
@@ -732,8 +866,10 @@ void WebXRSession::onFrame(PlatformXR::FrameData&& frameData)
                     session.m_activeRenderState->baseLayer()->startFrame(session.m_frameData);
 #if ENABLE(WEBXR_LAYERS)
                 else if (session.m_activeRenderState->layers().size()) {
-                    for (Ref layer : session.m_activeRenderState->layers())
-                        layer->startFrame(session.m_frameData);
+                    for (Ref layer : session.m_activeRenderState->layers()) {
+                        if (!layer->isDestroyed())
+                            layer->startFrame(session.m_frameData);
+                    }
                 }
 #endif
             }
@@ -758,7 +894,7 @@ void WebXRSession::onFrame(PlatformXR::FrameData&& frameData)
                     continue;
                 callback->setFiredOrCancelled();
                 //  6.7.Invoke the Web IDL callback function for entry, passing now and frame as the arguments
-                callback->invoke(now, frame.get());
+                callback->invoke(nowTimestamp, frame.get());
 
                 //  6.8.If an exception is thrown, report the exception.
             }
@@ -773,8 +909,13 @@ void WebXRSession::onFrame(PlatformXR::FrameData&& frameData)
             // If the session is ended, m_animationFrame->setActive false is set in shutdown().
             frame->setActive(false);
 
-            if (session.m_ended)
+            if (session.m_ended) {
+                if (isImmersive(session.m_mode)) {
+                    if (RefPtr baseLayer = session.m_activeRenderState->baseLayer())
+                        baseLayer->abortFrame();
+                }
                 return;
+            }
 
             // Submit current frame layers to the device.
             Vector<PlatformXR::DeviceLayer> frameLayers;
@@ -782,14 +923,19 @@ void WebXRSession::onFrame(PlatformXR::FrameData&& frameData)
                 frameLayers.append(session.m_activeRenderState->baseLayer()->endFrame());
 #if ENABLE(WEBXR_LAYERS)
             else if (!session.m_activeRenderState->layers().isEmpty()) {
-                for (Ref layer : session.m_activeRenderState->layers())
-                    frameLayers.append(layer->endFrame());
+                for (Ref layer : session.m_activeRenderState->layers()) {
+                    if (!layer->isDestroyed())
+                        frameLayers.append(layer->endFrame());
+                }
             }
 #endif
 
             if (RefPtr device = session.m_device)
                 device->submitFrame(WTF::move(frameLayers));
         }
+
+        if (session.m_pendingRenderState)
+            session.applyPendingRenderState();
 
         session.requestFrameIfNeeded();
     });
@@ -960,12 +1106,75 @@ void WebXRSession::addSessionListener(const WebXRSessionListener& listener)
 }
 
 #if ENABLE(WEBXR_LAYERS)
+bool WebXRSession::areLayersEnabled() const
+{
+    return m_requestedFeatures.contains(PlatformXR::SessionFeature::Layers);
+}
+
 unsigned WebXRSession::maxRenderLayers() const
 {
+    if (!areLayersEnabled())
+        return 1;
+
     RefPtr device { m_device };
     return device ? device->maxRenderLayers() : 0;
 }
+
+void WebXRSession::layerDestroyed(const XRCompositionLayer& layer)
+{
+    auto handle = layer.layerHandle();
+
+    if (RefPtr device = this->device())
+        device->deleteLayer(handle);
+
+    auto containsLayer = [handle](const WebXRRenderState& state) {
+        return state.layers().containsIf([handle](auto& stateLayer) {
+            return stateLayer->layerHandle() == handle;
+        });
+    };
+
+    // https://www.w3.org/TR/webxrlayers-1/#dom-xrcompositionlayer-destroy steps 5 to 8.
+    if (!m_pendingRenderState) {
+        if (!containsLayer(*protect(m_activeRenderState)))
+            return;
+        m_pendingRenderState = protect(m_activeRenderState)->clone();
+    }
+
+    if (!containsLayer(*protect(m_pendingRenderState)))
+        return;
+
+    auto layers = m_pendingRenderState->layers();
+    layers.removeAllMatching([handle](auto& stateLayer) {
+        return stateLayer->layerHandle() == handle;
+    });
+    protect(m_pendingRenderState)->setLayers(layers);
+}
 #endif
+
+#if ENABLE(WEBXR_ANCHORS)
+
+void WebXRSession::addAnchor(Ref<WebXRAnchor>&& anchor)
+{
+    m_activeAnchors.set(anchor->identifier(), RefPtr<WebXRAnchor>(WTF::move(anchor)));
+}
+
+RefPtr<WebXRAnchor> WebXRSession::anchor(PlatformXR::AnchorIdentifier identifier) const
+{
+    auto it = m_activeAnchors.find(identifier);
+    if (it == m_activeAnchors.end())
+        return nullptr;
+    return it->value;
+}
+
+void WebXRSession::deleteAnchor(PlatformXR::AnchorIdentifier identifier)
+{
+    m_activeAnchors.remove(identifier);
+
+    if (RefPtr device = this->device())
+        device->deleteAnchor(identifier);
+}
+
+#endif // ENABLE(WEBXR_ANCHORS)
 
 WebCoreOpaqueRoot root(WebXRSession* session)
 {

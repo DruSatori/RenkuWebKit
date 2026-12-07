@@ -56,6 +56,7 @@
 #include <wtf/Identified.h>
 #include <wtf/LoggerHelper.h>
 #include <wtf/Observer.h>
+#include <wtf/Stopwatch.h>
 #include <wtf/WallTime.h>
 #include <wtf/WeakPtr.h>
 
@@ -69,7 +70,6 @@
 
 namespace WTF {
 class MachSendRight;
-class Stopwatch;
 }
 
 namespace JSC {
@@ -116,6 +116,7 @@ class SleepDisabler;
 class SourceBuffer;
 class SpeechSynthesis;
 class TextTrackList;
+class TrackOpaqueRoot;
 class TimeRanges;
 class VideoPlaybackQuality;
 class VideoTrackList;
@@ -134,7 +135,7 @@ template<typename, typename> class PODInterval;
 class RemotePlayback;
 #endif
 
-using CueInterval = PODInterval<MediaTime, TextTrackCue*>;
+using CueInterval = PODInterval<MediaTime, CheckedPtr<TextTrackCue>>;
 using CueList = Vector<CueInterval>;
 using PlatformDisplayID = uint32_t;
 
@@ -161,6 +162,8 @@ public:
 
     virtual void captionTracksChanged() { }
     virtual void captionsEnabledChanged() { }
+
+    virtual void seekableRangesChanged() { }
 
 #if ENABLE(VIDEO_PRESENTATION_MODE)
     virtual void hasObjectViewBoxChanged(bool) { }
@@ -201,14 +204,16 @@ public:
     void ref() const final { HTMLElement::ref(); }
     void deref() const final { HTMLElement::deref(); }
 
-    MediaPlayer* player() const { return m_player.get(); }
+    TrackOpaqueRoot& trackOpaqueRoot() LIFETIME_BOUND { return m_trackOpaqueRoot; }
+
+    MediaPlayer* player() const LIFETIME_BOUND { return m_player.get(); }
     WEBCORE_EXPORT std::optional<MediaPlayerIdentifier> playerIdentifier() const;
 
     virtual bool isVideo() const { return false; }
     bool hasVideo() const override { return false; }
     WEBCORE_EXPORT bool hasAudio() const override;
 
-    WEBCORE_EXPORT static HashSet<WeakRef<HTMLMediaElement>>& NODELETE allMediaElements();
+    NODELETE WEBCORE_EXPORT static HashSet<WeakRef<HTMLMediaElement>>& allMediaElements();
 
     WEBCORE_EXPORT void rewind(double timeDelta);
     WEBCORE_EXPORT void returnToRealtime() override;
@@ -223,14 +228,14 @@ public:
     bool doesHaveAttribute(const AtomString&, AtomString* value = nullptr) const override;
 
     PlatformLayer* platformLayer() const;
-    bool NODELETE isVideoLayerInline();
+    NODELETE bool isVideoLayerInline();
     void setPreparedToReturnVideoLayerToInline(bool);
     void waitForPreparedForInlineThen(Function<void()>&& completionHandler);
 #if ENABLE(VIDEO_PRESENTATION_MODE)
     RetainPtr<PlatformLayer> createVideoFullscreenLayer();
     WEBCORE_EXPORT void setVideoFullscreenLayer(PlatformLayer*, Function<void()>&& completionHandler = [] { });
 #ifdef __OBJC__
-    PlatformLayer* videoFullscreenLayer() const { return m_videoFullscreenLayer.get(); }
+    PlatformLayer* videoFullscreenLayer() const LIFETIME_BOUND { return m_videoFullscreenLayer.get(); }
 #endif
     virtual void setVideoFullscreenFrame(const FloatRect&);
     void setVideoFullscreenGravity(MediaPlayer::VideoGravity);
@@ -249,9 +254,9 @@ public:
     void handlePlaybackPositionChanged();
     void notifyAboutPlaying(PlayPromiseVector&&);
     void durationChanged();
-    
+
     MediaPlayer::MovieLoadType movieLoadType() const;
-    
+
     bool inActiveDocument() const { return m_inActiveDocument; }
 
     std::optional<MediaSessionGroupIdentifier> mediaSessionGroupIdentifier() const final;
@@ -260,7 +265,7 @@ public:
 
 // DOM API
 // error state
-    WEBCORE_EXPORT MediaError* NODELETE error() const;
+    NODELETE WEBCORE_EXPORT MediaError* error() const;
 
     const URL& currentSrc() const LIFETIME_BOUND { return m_currentSrc; }
 
@@ -271,7 +276,7 @@ public:
 
 // network state
     using HTMLMediaElementEnums::NetworkState;
-    WEBCORE_EXPORT NetworkState NODELETE networkState() const;
+    NODELETE WEBCORE_EXPORT NetworkState networkState() const;
 
     WEBCORE_EXPORT String preload() const;
     WEBCORE_EXPORT void setPreload(const AtomString&);
@@ -280,10 +285,14 @@ public:
     WEBCORE_EXPORT void load();
     WEBCORE_EXPORT String canPlayType(const String& mimeType) const;
 
+    void lazyLoadIntersectionCallbackInvoked(bool isIntersecting);
+
+    enum class LoadingValues : bool { Lazy, Eager };
+
 // ready state
     using HTMLMediaElementEnums::ReadyState;
     ReadyState readyState() const override;
-    WEBCORE_EXPORT bool NODELETE seeking() const;
+    NODELETE WEBCORE_EXPORT bool seeking() const;
     void setSeeking(bool);
 
 // playback state
@@ -301,7 +310,7 @@ public:
     WEBCORE_EXPORT double playbackRate() const override;
     void setPlaybackRate(double) override;
     double reportedPlaybackRate() const { return m_reportedPlaybackRate; }
-    WEBCORE_EXPORT bool NODELETE preservesPitch() const;
+    NODELETE WEBCORE_EXPORT bool preservesPitch() const;
     WEBCORE_EXPORT void setPreservesPitch(bool);
 
     WEBCORE_EXPORT double mediaPlayerCurrentTime() const;
@@ -319,10 +328,10 @@ public:
     double seekableTimeRangesLastModifiedTime() const;
     double liveUpdateInterval() const;
     WEBCORE_EXPORT bool ended() const;
-    bool NODELETE autoplay() const;
+    NODELETE bool autoplay() const;
     bool isAutoplaying() const { return m_autoplaying; }
     bool wasInterruptedForInvisibleAutoplay() const { return m_wasInterruptedForInvisibleAutoplay; }
-    bool NODELETE loop() const;
+    NODELETE bool loop() const;
     void setLoop(bool b);
 
     void play(DOMPromiseDeferred<void>&&);
@@ -341,7 +350,7 @@ public:
 
     using HTMLMediaElementEnums::BufferingPolicy;
     WEBCORE_EXPORT void setBufferingPolicy(BufferingPolicy);
-    WEBCORE_EXPORT BufferingPolicy NODELETE bufferingPolicy() const;
+    NODELETE WEBCORE_EXPORT BufferingPolicy bufferingPolicy() const;
     WEBCORE_EXPORT void purgeBufferedDataIfPossible();
 
 #if ENABLE(MEDIA_STATISTICS)
@@ -358,14 +367,14 @@ public:
 #endif
 
 #if ENABLE(LEGACY_ENCRYPTED_MEDIA)
-    WebKitMediaKeys* webkitKeys() const { return m_webKitMediaKeys.get(); }
+    WebKitMediaKeys* webkitKeys() const LIFETIME_BOUND { return m_webKitMediaKeys.get(); }
     void webkitSetMediaKeys(WebKitMediaKeys*);
 
     void keyAdded();
 #endif
 
 #if ENABLE(ENCRYPTED_MEDIA)
-    MediaKeys* NODELETE mediaKeys() const;
+    NODELETE MediaKeys* mediaKeys() const;
 
     void setMediaKeys(MediaKeys*, Ref<DeferredPromise>&&);
 #endif
@@ -397,7 +406,7 @@ public:
 
     WEBCORE_EXPORT bool canPlay() const override;
 
-    bool shouldForceControlsDisplay() const;
+    WEBCORE_EXPORT bool shouldForceControlsDisplay() const;
 
     ExceptionOr<Ref<TextTrack>> addTextTrack(const AtomString& kind, const AtomString& label, const AtomString& language);
     ExceptionOr<void> removeTextTrack(TextTrack&);
@@ -405,9 +414,9 @@ public:
     AudioTrackList& ensureAudioTracks();
     TextTrackList& ensureTextTracks();
     VideoTrackList& ensureVideoTracks();
-    AudioTrackList* audioTracks() const { return m_audioTracks.get(); }
-    TextTrackList* textTracks() const { return m_textTracks.get(); }
-    VideoTrackList* videoTracks() const { return m_videoTracks.get(); }
+    AudioTrackList* audioTracks() const LIFETIME_BOUND { return m_audioTracks.get(); }
+    TextTrackList* textTracks() const LIFETIME_BOUND { return m_textTracks.get(); }
+    VideoTrackList* videoTracks() const LIFETIME_BOUND { return m_videoTracks.get(); }
 
     CueList currentlyActiveCues() const;
 
@@ -464,7 +473,7 @@ public:
 
     // TextTrackClient
     void textTrackKindChanged(TextTrack&) final;
-    void textTrackModeChanged(TextTrack&) final;
+    void textTrackModeChanged(TextTrack&, TextTrack::ModeChangeType) final;
     void textTrackLabelChanged(TextTrack&) final;
     void textTrackLanguageChanged(TextTrack&) final;
     void textTrackAddCues(TextTrack&, const TextTrackCueList&) final;
@@ -483,7 +492,7 @@ public:
 
     void setTextTrackRepresentataionBounds(const IntRect&);
     void setRequiresTextTrackRepresentation(bool);
-    bool NODELETE requiresTextTrackRepresentation() const;
+    NODELETE bool requiresTextTrackRepresentation() const;
     void setTextTrackRepresentation(TextTrackRepresentation*);
     void syncTextTrackBounds();
 
@@ -491,6 +500,9 @@ public:
     using HTMLMediaElementEnums::TextTrackVisibilityCheckType;
     void textTrackReadyStateChanged(TextTrack*);
     void updateTextTrackRepresentationImageIfNeeded();
+#if PLATFORM(IOS_FAMILY)
+    void displayedCaptionsDidChange(Vector<String>&&);
+#endif
 
     WEBCORE_EXPORT void showCaptionDisplaySettingsPreview();
     WEBCORE_EXPORT void hideCaptionDisplaySettingsPreview();
@@ -507,7 +519,7 @@ public:
     void setShouldPlayToPlaybackTarget(bool) override;
     void playbackTargetPickerWasDismissed() override;
     bool hasWirelessPlaybackTargetAlternative() const;
-    bool NODELETE isWirelessPlaybackTargetDisabled() const;
+    NODELETE bool isWirelessPlaybackTargetDisabled() const;
     void isWirelessPlaybackTargetDisabledChanged();
     bool hasTargetAvailabilityListeners();
     bool hasEnabledTargetAvailabilityListeners();
@@ -533,7 +545,7 @@ public:
 
     bool didPassCORSAccessCheck() const { return m_player && protect(player())->didPassCORSAccessCheck(); }
     bool taintsOrigin(const SecurityOrigin&) const;
-    
+
     WEBCORE_EXPORT bool isFullscreen() const override;
     WEBCORE_EXPORT bool isInFullscreenOrPictureInPicture() const;
     bool isStandardFullscreen() const;
@@ -551,7 +563,7 @@ public:
 
 #if ENABLE(FULLSCREEN_API)
     void documentFullscreenChanged(bool isChildOfElementFullscreen);
-    WEBCORE_EXPORT bool NODELETE isChildOfElementFullscreen() const;
+    NODELETE WEBCORE_EXPORT bool isChildOfElementFullscreen() const;
 #endif
 
     bool hasClosedCaptions() const override;
@@ -563,7 +575,7 @@ public:
 
     // Media cache management.
     WEBCORE_EXPORT static void setMediaCacheDirectory(const String&);
-    WEBCORE_EXPORT static const String& NODELETE mediaCacheDirectory();
+    NODELETE WEBCORE_EXPORT static const String& mediaCacheDirectory();
     WEBCORE_EXPORT static HashSet<SecurityOriginData> originsInMediaCache(const String&);
     WEBCORE_EXPORT static void clearMediaCache(const String&, WallTime modifiedSince = { });
     WEBCORE_EXPORT static void clearMediaCacheForOrigins(const String&, const HashSet<SecurityOriginData>&);
@@ -571,7 +583,7 @@ public:
     bool isPlaying() const final { return m_playing; }
 
 #if ENABLE(WEB_AUDIO)
-    MediaElementAudioSourceNode* NODELETE audioSourceNode();
+    NODELETE MediaElementAudioSourceNode* audioSourceNode();
     void setAudioSourceNode(MediaElementAudioSourceNode*);
 
     AudioSourceProvider* audioSourceProvider();
@@ -580,10 +592,10 @@ public:
     using HTMLMediaElementEnums::InvalidURLAction;
     bool isSafeToLoadURL(const URL&, InvalidURLAction, bool shouldLog = true) const;
 
-    const String& NODELETE mediaGroup() const;
+    NODELETE const String& mediaGroup() const;
     void setMediaGroup(const String&);
 
-    MediaController* NODELETE controller() const;
+    NODELETE MediaController* controller() const;
     void setController(RefPtr<MediaController>&&);
 
     MediaController* controllerForBindings() const { return controller(); }
@@ -599,15 +611,15 @@ public:
     Ref<VideoPlaybackQuality> getVideoPlaybackQuality() const;
 
     MediaPlayer::Preload preloadValue() const { return m_preload; }
-    MediaPlayer::Preload NODELETE effectivePreloadValue() const;
-    MediaElementSession* mediaSessionIfExists() const { return m_mediaSession.get(); }
+    NODELETE MediaPlayer::Preload effectivePreloadValue() const;
+    MediaElementSession* mediaSessionIfExists() const LIFETIME_BOUND { return m_mediaSession.get(); }
     WEBCORE_EXPORT MediaElementSession& mediaSession() const;
 
     void pageScaleFactorChanged();
     void userInterfaceLayoutDirectionChanged();
     WEBCORE_EXPORT void setMediaControlsMaximumRightContainerButtonCountOverride(size_t);
     WEBCORE_EXPORT void setMediaControlsHidePlaybackRates(bool);
-    MediaControlsHost* mediaControlsHost() { return m_mediaControlsHost.get(); }
+    MediaControlsHost* mediaControlsHost() LIFETIME_BOUND { return m_mediaControlsHost.get(); }
 
     bool isDisablingSleep() const { return m_sleepDisabler.get(); }
 
@@ -625,10 +637,20 @@ public:
     inline RenderMedia* renderer() const; // Defined in RenderMediaInlines.h.
 
     void resetPlaybackSessionState();
-    WEBCORE_EXPORT bool NODELETE isVisibleInViewport() const;
-    virtual bool isIntersectingViewport() const { return false; }
+
+    NODELETE WEBCORE_EXPORT bool isVisibleInViewport() const;
+    bool isIntersectingViewport() const { return m_isIntersectingViewport; }
+
+    // <video> tracks viewport intersection for its whole lifetime to drive accelerated
+    // rendering teardown (311380@main). <audio> is observed only while a lazy load is parked
+    // or its controls are deferred, and detaches once neither is pending.
+    virtual bool tracksViewportIntersection() const { return false; }
     WEBCORE_EXPORT ViewportVisibility viewportVisibility() const;
-    bool NODELETE hasEverNotifiedAboutPlaying() const;
+
+    bool hasDeferredMediaControls() const { return m_controlsState == ControlsState::Deferred; }
+    WEBCORE_EXPORT void scheduleEnsureDeferredMediaControls();
+
+    NODELETE bool hasEverNotifiedAboutPlaying() const;
     void setShouldDelayLoadEvent(bool);
 
     bool hasEverHadAudio() const { return m_hasEverHadAudio; }
@@ -641,7 +663,7 @@ public:
     void isVisibleInViewportChanged();
     void updateRateChangeRestrictions();
 
-    WEBCORE_EXPORT const MediaResourceLoader* NODELETE lastMediaResourceLoaderForTesting() const;
+    NODELETE WEBCORE_EXPORT const MediaResourceLoader* lastMediaResourceLoaderForTesting() const;
 
 #if ENABLE(MEDIA_STREAM)
     void mediaStreamCaptureStarted();
@@ -674,7 +696,7 @@ public:
     enum class AutoplayEventPlaybackState { None, PreventedAutoplay, StartedWithUserGesture, StartedWithoutUserGesture };
 
 #if ENABLE(WIRELESS_PLAYBACK_TARGET)
-    RemotePlayback& remote() { return m_remote; }
+    RemotePlayback& remote() LIFETIME_BOUND { return m_remote; }
     void remoteHasAvailabilityCallbacksChanged();
 #endif
 
@@ -683,7 +705,7 @@ public:
     void applicationWillResignActive();
     void applicationDidBecomeActive();
 
-    MediaUniqueIdentifier NODELETE mediaUniqueIdentifier() const;
+    NODELETE MediaUniqueIdentifier mediaUniqueIdentifier() const;
     String mediaSessionTitle() const;
     String sourceApplicationIdentifier() const;
 
@@ -709,7 +731,7 @@ public:
     void setShowingStats(bool);
 
     enum class SpeechSynthesisState : uint8_t { None, Speaking, CompletingExtendedDescription, Paused };
-    TextTrackCue* cueBeingSpoken() const { return m_cueBeingSpoken.get(); }
+    TextTrackCue* cueBeingSpoken() const LIFETIME_BOUND { return m_cueBeingSpoken.get(); }
 #if ENABLE(SPEECH_SYNTHESIS)
     WEBCORE_EXPORT SpeechSynthesis& speechSynthesis();
 #endif
@@ -720,7 +742,7 @@ public:
     WEBCORE_EXPORT Ref<HostingContextPromise> requestHostingContext();
     WEBCORE_EXPORT WebCore::HostingContext layerHostingContext();
     WEBCORE_EXPORT WebCore::FloatSize naturalSize();
-    WEBCORE_EXPORT WebCore::FloatSize NODELETE videoLayerSize() const;
+    NODELETE WEBCORE_EXPORT WebCore::FloatSize videoLayerSize() const;
     void setVideoLayerSizeFenced(const FloatSize&, WTF::MachSendRightAnnotated&&);
     void updateMediaState();
 
@@ -773,15 +795,20 @@ public:
     void mediaSessionCaptionTracksChanged();
     void mediaSessionCaptionsEnabledChanged();
 
+    void seekableRangesChanged();
+
 protected:
     HTMLMediaElement(const QualifiedName&, Document&, bool createdByParser);
     virtual ~HTMLMediaElement();
+
+    virtual void runLazyLoadResumptionSteps();
+    virtual void viewportIntersectionChanged() { }
 
     void removeAllEventListeners() final;
 
     void attributeChanged(const QualifiedName&, const AtomString& oldValue, const AtomString& newValue, AttributeModificationReason) override;
     void finishParsingChildren() override;
-    bool NODELETE isURLAttribute(const Attribute&) const override;
+    NODELETE bool isURLAttribute(const Attribute&) const override;
     void willAttachRenderers() override;
     void didAttachRenderers() override;
     void willDetachRenderers() override;
@@ -791,7 +818,7 @@ protected:
 
     bool isMediaElement() const final { return true; }
 
-    RenderPtr<RenderElement> createElementRenderer(Style::ComputedStyle&&, const RenderTreePosition&) override;
+    RenderPtr<RenderElement> createElementRenderer(UniqueRef<Style::ComputedStyle>&&, const RenderTreePosition&) override;
     bool isReplaced(const Style::ComputedStyle* = nullptr) const override { return true; }
 
     SecurityOriginData documentSecurityOrigin() const final;
@@ -845,19 +872,26 @@ protected:
     void stop() override;
     void suspend(ReasonForSuspension) override;
 
+    void configureMediaControls();
+
 private:
     friend class Internals;
 
     void createMediaPlayer();
 
+#if ENABLE(VIDEO_PRESENTATION_MODE)
+    void updatePlayerVideoFullscreenLayer(MediaPlayer&);
+#endif
+
     bool supportsFocus() const override;
+    void dispatchFocusEvent(RefPtr<Element>&& oldFocusedElement, const FocusOptions&) final;
     bool rendererIsNeeded(const Style::ComputedStyle&) override;
     bool childShouldCreateRenderer(const Node&) const override;
     NeedsPostConnectionSteps insertionSteps(InsertionType, ContainerNode&) override;
     void postConnectionSteps() override;
     void removingSteps(RemovalType, ContainerNode&) override;
     void didRecalcStyle(OptionSet<Style::Change>) override;
-    bool canStartSelection() const override { return false; } 
+    bool canStartSelection() const override { return false; }
     bool isInteractiveContent() const override;
 
     void willStopBeingFullscreenElement() override;
@@ -868,7 +902,7 @@ private:
 
     void stopWithoutDestroyingMediaPlayer();
     void contextDestroyed() override;
-    
+
     void setReadyState(MediaPlayer::ReadyState);
     void setNetworkState(MediaPlayer::NetworkState);
 
@@ -942,7 +976,7 @@ private:
     bool mediaPlayerIsVideoFullscreenStandby() const final { return m_videoFullscreenStandby; }
     bool mediaPlayerShouldDisableSleep() const final { return shouldDisableSleep() == SleepType::Display; }
     bool mediaPlayerShouldCheckHardwareSupport() const final;
-    const Vector<ContentType>& mediaContentTypesRequiringHardwareSupport() const final;
+    const Vector<MIMEType>& mediaContentTypesRequiringHardwareSupport() const final;
     const std::optional<Vector<String>>& allowedMediaContainerTypes() const final;
     const std::optional<Vector<String>>& allowedMediaCodecTypes() const final;
     const std::optional<Vector<FourCC>>& allowedMediaVideoCodecIDs() const final;
@@ -950,6 +984,7 @@ private:
     const std::optional<Vector<FourCC>>& allowedMediaCaptionFormatTypes() const final;
 
     void mediaPlayerBufferedTimeRangesChanged() final;
+    void mediaPlayerSeekableTimeRangesChanged() final;
 
     bool mediaPlayerShouldDisableHDR() const final { return shouldDisableHDR(); }
 
@@ -967,8 +1002,8 @@ private:
     void startPlaybackProgressTimer();
     void startProgressEventTimer();
     void stopPeriodicTimers();
-    void cancelPendingTasks();
-    void closeTaskQueues();
+    NODELETE void cancelPendingTasks();
+    NODELETE void closeTaskQueues();
 
     void seek(const MediaTime&);
     void seekInternal(const MediaTime&);
@@ -976,14 +1011,22 @@ private:
     void finishSeek();
     void clearSeeking();
     void addPlayedRange(const MediaTime& start, const MediaTime& end);
-    
+
     void scheduleTimeupdateEvent(bool periodicEvent);
     virtual void scheduleResizeEvent(const FloatSize&) { }
     virtual void scheduleResizeEventIfSizeChanged(const FloatSize&) { }
 
     void selectMediaResource();
+    void queueSelectMediaResourceTask();
+
+    bool shouldLazyLoadMediaResource() const;
+    bool deferMediaResourceLoadIfNeeded();
+    bool isMediaResourceLoadDeferred() const { return m_lazyLoadState == LazyLoadState::Deferred; }
+    bool shouldObserveViewportIntersection() const { return tracksViewportIntersection() || isMediaResourceLoadDeferred() || hasDeferredMediaControls(); }
+    void clearLazyLoadState();
+    void resumeDeferredMediaResourceLoad();
     void queueLoadMediaResourceTask();
-    void loadResource(const URL&, const ContentType&);
+    void loadResource(const URL&, const std::optional<MIMEType>&, MIMETypeWasInferredFromExtension = MIMETypeWasInferredFromExtension::No);
     void scheduleNextSourceChild();
     void loadNextSourceChild();
     enum class ShouldDestroyMediaPlayer : bool { No, Yes };
@@ -995,10 +1038,10 @@ private:
     void waitForSourceChange();
     void prepareToPlay();
 
-    URL selectNextSourceChild(ContentType*, InvalidURLAction);
+    URL selectNextSourceChild(std::optional<MIMEType>*, InvalidURLAction);
 
-    bool NODELETE ignoreTrackDisplayUpdateRequests() const;
-    void NODELETE beginIgnoringTrackDisplayUpdateRequests();
+    NODELETE bool ignoreTrackDisplayUpdateRequests() const;
+    NODELETE void beginIgnoringTrackDisplayUpdateRequests();
     void endIgnoringTrackDisplayUpdateRequests();
 
     void updateActiveTextTrackCues(const MediaTime&);
@@ -1018,7 +1061,7 @@ private:
     void markCaptionAndSubtitleTracksAsUnconfigured(ReconfigureMode);
     CaptionUserPreferences::CaptionDisplayMode captionDisplayMode();
 
-    bool NODELETE textTracksAreReady() const;
+    NODELETE bool textTracksAreReady() const;
     void configureTextTrackDisplay(TextTrackVisibilityCheckType = CheckTextTrackVisibility);
     void updateTextTrackDisplay();
 
@@ -1026,6 +1069,8 @@ private:
     void playInternal();
     void pauseInternal(bool dispatchPauseEvent = true);
     void completePlayInternal();
+
+    void playIfPermitted(MediaElementSession::ForAutoplay);
 
     enum class IsExplicitLoad : bool { No, Yes };
     void prepareForLoad(IsExplicitLoad = IsExplicitLoad::No);
@@ -1046,7 +1091,7 @@ private:
     bool pausedForUserInteraction() const;
     bool couldPlayIfEnoughData() const;
     void dispatchPlayPauseEventsIfNeedsQuirks();
-    Expected<void, MediaPlaybackDenialExplanation> canTransitionFromAutoplayToPlay() const;
+    std::expected<void, MediaPlaybackDenialExplanation> canTransitionFromAutoplayToPlay() const;
 
     void setAutoplayEventPlaybackState(AutoplayEventPlaybackState);
     void userDidInterfereWithAutoplay();
@@ -1063,12 +1108,16 @@ private:
 
     void mediaCanStart(Document&) final;
 
-    void NODELETE invalidateOfficialPlaybackPosition();
+    NODELETE void invalidateOfficialPlaybackPosition();
 
-    void configureMediaControls();
+    bool deferMediaControlsIfNeeded();
+    void cancelDeferredMediaControls();
+    void ensureMediaControlsStyleSheets();
+    WEBCORE_EXPORT void ensureDeferredMediaControls();
 
     void prepareMediaFragmentURI();
     void applyMediaFragmentURI();
+    void selectTracksForFragment();
 
     void changeNetworkStateFromLoadingToIdle();
 
@@ -1120,7 +1169,7 @@ private:
     void routingContextUIDDidChange(const AudioSession&) final;
 #endif
 
-    bool NODELETE hasMediaSource() const;
+    NODELETE bool hasMediaSource() const;
     bool hasManagedMediaSource() const;
 
     bool processingUserGestureForMedia() const;
@@ -1180,7 +1229,7 @@ private:
     };
     void applyConfiguration(const RemotePlaybackConfiguration&);
 
-    bool NODELETE videoUsesElementFullscreen() const;
+    NODELETE bool videoUsesElementFullscreen() const;
 
 #if !RELEASE_LOG_DISABLED
     uint64_t mediaPlayerLogIdentifier() final { return logIdentifier(); }
@@ -1191,8 +1240,8 @@ private:
     WEBCORE_EXPORT PlatformDynamicRangeLimit computePlayerDynamicRangeLimit() const;
     void updatePlayerDynamicRangeLimit() const;
 
-    bool NODELETE shouldLogWatchtimeEvent() const;
-    bool NODELETE isWatchtimeTimerActive() const;
+    NODELETE bool shouldLogWatchtimeEvent() const;
+    NODELETE bool isWatchtimeTimerActive() const;
     void startWatchtimeTimer();
     void pauseWatchtimeTimer();
     void fireAndRestartWatchtimeTimer();
@@ -1241,10 +1290,16 @@ private:
     TaskCancellationGroup m_resourceSelectionTaskCancellationGroup;
     TaskCancellationGroup m_updateShouldAutoplayTaskCancellationGroup;
     TaskCancellationGroup m_updateAcceleratedRenderingStateTaskCancellationGroup;
+#if PLATFORM(IOS_FAMILY)
+    TaskCancellationGroup m_displayedCaptionsTaskCancellationGroup;
+    Vector<String> m_pendingDisplayedCaptions;
+    Vector<String> m_lastDisplayedCaptions;
+#endif
     RefPtr<TimeRanges> m_playedTimeRanges;
     TaskCancellationGroup m_asyncEventsCancellationGroup;
     TaskCancellationGroup m_periodicTimeupdateCancellationGroup;
     TaskCancellationGroup m_volumeRevertTaskCancellationGroup;
+    TaskCancellationGroup m_ensureDeferredMediaControlsTaskCancellationGroup;
 
     const Ref<NativePromiseRequest> m_beginPlaybackRequest;
     PlayPromiseVector m_pendingPlayPromises;
@@ -1278,7 +1333,7 @@ private:
     double m_volume { 1 };
     bool m_volumeInitialized { false };
     MediaTime m_lastSeekTime;
-    
+
     MonotonicTime m_previousProgressTime { MonotonicTime::infinity() };
     double m_playbackStartedTime { 0 };
 
@@ -1288,10 +1343,16 @@ private:
 
     // The last time a timeupdate event was sent in movie time.
     MediaTime m_lastTimeUpdateEventMovieTime;
-    
+
     // Loading state.
     enum LoadState { WaitingForSource, LoadingFromSrcAttr, LoadingFromSourceElement };
     LoadState m_loadState { WaitingForSource };
+
+    enum class LazyLoadState : uint8_t { NotDeferred, Deferred, ResumedFromDeferred };
+    LazyLoadState m_lazyLoadState { LazyLoadState::NotDeferred };
+
+    bool m_isIntersectingViewport { false };
+    bool m_hasMediaControlsStyleSheets { false };
     RefPtr<HTMLSourceElement> m_currentSourceNode;
     RefPtr<HTMLSourceElement> m_nextChildNodeToConsider;
 
@@ -1329,6 +1390,7 @@ private:
 
     MediaTime m_fragmentStartTime;
     MediaTime m_fragmentEndTime;
+    Vector<String> m_fragmentTrackIdentifiers;
 
     using PendingActionFlags = unsigned;
     PendingActionFlags m_pendingActionFlags { 0 };
@@ -1397,7 +1459,7 @@ private:
 
     IntRect m_textTrackRepresentationBounds;
 
-    enum class ControlsState : uint8_t { None, Initializing, Ready, PartiallyDeinitialized };
+    enum class ControlsState : uint8_t { None, Initializing, Ready, PartiallyDeinitialized, Deferred };
     friend String convertEnumerationToString(HTMLMediaElement::ControlsState enumerationValue);
     ControlsState m_controlsState { ControlsState::None };
 
@@ -1410,13 +1472,14 @@ private:
 
     std::optional<CaptionUserPreferences::CaptionDisplayMode> m_captionDisplayMode;
 
+    const Ref<TrackOpaqueRoot> m_trackOpaqueRoot;
     const RefPtr<AudioTrackList> m_audioTracks;
     const RefPtr<TextTrackList> m_textTracks;
     const RefPtr<VideoTrackList> m_videoTracks;
     Vector<Ref<TextTrack>> m_textTracksWhenResourceSelectionBegan;
 
     struct CueData;
-    std::unique_ptr<CueData> m_cueData;
+    const std::unique_ptr<CueData> m_cueData;
 
     RefPtr<TextTrack> m_findCaptionTrack;
     std::optional<TextTrack::Mode> m_findCaptionTrackPreviousMode;
@@ -1448,7 +1511,6 @@ private:
     RefPtr<Blob> m_blob;
     URLKeepingBlobAlive m_blobURLForReading;
     std::optional<MediaProvider> m_mediaProvider;
-    const Ref<WTF::Observer<WebCoreOpaqueRoot()>> m_opaqueRootProvider;
 
 #if ENABLE(LEGACY_ENCRYPTED_MEDIA)
     RefPtr<WebKitMediaKeys> m_webKitMediaKeys;

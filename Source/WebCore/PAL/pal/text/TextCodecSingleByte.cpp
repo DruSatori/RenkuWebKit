@@ -223,7 +223,7 @@ static SingleByteEncodeTable tableForEncoding(TextCodecSingleByte::Encoding enco
     RELEASE_ASSERT_NOT_REACHED();
 }
 
-static const SingleByteDecodeTable& NODELETE tableForDecoding(TextCodecSingleByte::Encoding encoding)
+NODELETE static const SingleByteDecodeTable& tableForDecoding(TextCodecSingleByte::Encoding encoding)
 {
     switch (encoding) {
     case TextCodecSingleByte::Encoding::ISO_8859_3:
@@ -251,11 +251,10 @@ static const SingleByteDecodeTable& NODELETE tableForDecoding(TextCodecSingleByt
 }
 
 // https://encoding.spec.whatwg.org/#single-byte-encoder
-static Vector<uint8_t> encode(const SingleByteEncodeTable& table, StringView string, Function<void(char32_t, Vector<uint8_t>&)>&& unencodableHandler)
+static Vector<uint8_t> encode(const SingleByteEncodeTable& table, StringView string, NOESCAPE const Function<void(char32_t, Vector<uint8_t>&)>& unencodableHandler)
 {
     // FIXME: Consider adding an ASCII fast path like the one in TextCodecLatin1::decode.
-    Vector<uint8_t> result;
-    result.reserveInitialCapacity(string.length());
+    Vector<uint8_t> result(ReserveCapacityTag { }, string.length());
     for (auto codePoint : string.codePoints()) {
         if (isASCII(codePoint)) {
             result.append(codePoint);
@@ -278,7 +277,7 @@ static String decode(const SingleByteDecodeTable& table, std::span<const uint8_t
     result.reserveCapacity(bytes.size());
     auto parseByte = [&] (uint8_t byte) {
         if (isASCII(byte)) {
-            result.append(byte);
+            result.append(byteCast<Latin1Character>(byte));
             return;
         }
         char16_t codePoint = table[byte - 0x80];

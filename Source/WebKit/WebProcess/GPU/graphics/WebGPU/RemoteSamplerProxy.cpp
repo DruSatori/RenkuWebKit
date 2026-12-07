@@ -29,16 +29,14 @@
 #if ENABLE(GPU_PROCESS)
 
 #include "RemoteSamplerMessages.h"
-#include "WebGPUConvertToBackingContext.h"
 #include <wtf/TZoneMallocInlines.h>
 
 namespace WebKit::WebGPU {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(RemoteSamplerProxy);
 
-RemoteSamplerProxy::RemoteSamplerProxy(RemoteDeviceProxy& parent, ConvertToBackingContext& convertToBackingContext, WebGPUIdentifier identifier)
+RemoteSamplerProxy::RemoteSamplerProxy(RemoteDeviceProxy& parent, WebGPUSamplerIdentifier identifier)
     : m_backing(identifier)
-    , m_convertToBackingContext(convertToBackingContext)
     , m_parent(parent)
 {
 }
@@ -49,10 +47,16 @@ RemoteSamplerProxy::~RemoteSamplerProxy()
     UNUSED_VARIABLE(sendResult);
 }
 
-void RemoteSamplerProxy::setLabelInternal(const String& label)
+void RemoteSamplerProxy::setLabel(String&& label)
 {
-    auto sendResult = send(Messages::RemoteSampler::SetLabel(label));
+    auto sendResult = send(Messages::RemoteSampler::SetLabel(WTF::move(label)));
     UNUSED_VARIABLE(sendResult);
+}
+
+bool RemoteSamplerProxy::isValid() const
+{
+    // The Web Process cannot know. RemoteGPU::isValid() answers it for tests.
+    RELEASE_ASSERT_NOT_REACHED();
 }
 
 } // namespace WebKit::WebGPU

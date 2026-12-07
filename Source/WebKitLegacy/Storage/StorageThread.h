@@ -37,7 +37,7 @@ namespace WebCore {
 class StorageAreaSync;
 class StorageTask;
 
-class StorageThread final : public CanMakeCheckedPtr<StorageThread> {
+class StorageThread final : public CanMakeThreadSafeCheckedPtr<StorageThread> {
     WTF_MAKE_NONCOPYABLE(StorageThread);
     WTF_DEPRECATED_MAKE_FAST_ALLOCATED(StorageThread);
     WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(StorageThread);
@@ -50,6 +50,13 @@ public:
     void terminate();
 
     void dispatch(Function<void ()>&&);
+
+    // Only call from a task dispatched to this thread.
+    void assertIsCurrent() const
+    {
+        ASSERT(m_thread);
+        WTF::assertIsCurrent(*m_thread);
+    }
 
     static void releaseFastMallocFreeMemoryInAllThreads();
 

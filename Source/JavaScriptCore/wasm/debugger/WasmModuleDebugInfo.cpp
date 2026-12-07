@@ -31,7 +31,6 @@
 #include "Options.h"
 #include "WasmIPIntGenerator.h"
 #include "WasmModuleInformation.h"
-#include "WasmVirtualAddress.h"
 #include <wtf/DataLog.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/URL.h>
@@ -39,18 +38,15 @@
 #include <wtf/text/StringBuilder.h>
 
 // Forward declaration to ensure proper linkage
-namespace JSC {
-namespace Wasm {
+namespace JSC::Wasm {
 void parseForDebugInfo(std::span<const uint8_t>, const RTT&, ModuleInformation&, FunctionCodeIndex, FunctionDebugInfo&);
 }
-}
 
-namespace JSC {
-namespace Wasm {
+namespace JSC::Wasm {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(ModuleDebugInfo);
 
-UncheckedKeyHashSet<uint32_t>* FunctionDebugInfo::findNextInstructions(uint32_t offset)
+HashSet<uint32_t>* FunctionDebugInfo::findNextInstructions(uint32_t offset)
 {
     auto itr = offsetToNextInstructions.find(offset);
     return itr == offsetToNextInstructions.end() ? nullptr : &itr->value;
@@ -59,7 +55,7 @@ UncheckedKeyHashSet<uint32_t>* FunctionDebugInfo::findNextInstructions(uint32_t 
 void FunctionDebugInfo::addNextInstruction(uint32_t offset, uint32_t nextInstruction)
 {
     dataLogLnIf(Options::verboseWasmDebugger(), "[ModuleDebugInfo] addNextInstruction offset:", RawHex(offset), " nextInstruction:", RawHex(nextInstruction));
-    offsetToNextInstructions.add(offset, UncheckedKeyHashSet<uint32_t>()).iterator->value.add(nextInstruction);
+    offsetToNextInstructions.add(offset, HashSet<uint32_t>()).iterator->value.add(nextInstruction);
 }
 
 void FunctionDebugInfo::addLocalType(Type type)
@@ -68,63 +64,6 @@ void FunctionDebugInfo::addLocalType(Type type)
     locals.append(type);
 }
 
-FunctionDebugInfo& ModuleDebugInfo::ensureFunctionDebugInfo(FunctionCodeIndex functionIndex)
-{
-    RELEASE_ASSERT(functionIndex < moduleInfo->functions.size());
-
-    auto iterator = functionIndexToData.find(functionIndex);
-    if (iterator != functionIndexToData.end())
-        return iterator->value;
-
-    dataLogLnIf(Options::verboseWasmDebugger(), "[ModuleDebugInfo] Lazy collection for function ", functionIndex);
-    const auto& function = moduleInfo->functions[functionIndex];
-    FunctionSpaceIndex spaceIndex = moduleInfo->toSpaceIndex(functionIndex);
-    Ref rtt = moduleInfo->rtt(spaceIndex);
-    auto& info = functionIndexToData.add(functionIndex, FunctionDebugInfo()).iterator->value;
-    auto functionData = source.subspan(function.start, function.data.size());
-
-    parseForDebugInfo(functionData, rtt.get(), moduleInfo, functionIndex, info);
-    dataLogLnIf(Options::verboseWasmDebugger(), "[ModuleDebugInfo] Debug info collection completed for function ", functionIndex, " with ", info.offsetToNextInstructions.size(), " instruction mappings and ", info.locals.size(), " locals");
-    return info;
-}
-
-String ModuleDebugInfo::debugName() const
-{
-    if (m_cachedDebugName)
-        return *m_cachedDebugName;
-
-    StringBuilder result;
-
-    if (!moduleInfo->sourceURL.isEmpty()) {
-        // LLDB normalizes "//" -> "/" in library names (FileSpec treats them as paths),
-        // so we strip the URL scheme and store only "host/path" to avoid mangling.
-        auto sourceURL = makeString(moduleInfo->sourceURL);
-        URL url { sourceURL };
-        if (url.isValid() && !url.host().isEmpty())
-            result.append(makeString(url.host(), url.path()));
-        else
-            result.append(sourceURL);
-    }
-
-    const auto& rawName = moduleInfo->nameSection().moduleName;
-    if (!rawName.isEmpty()) {
-        if (!result.isEmpty())
-            result.append(':');
-        result.append(rawName.span());
-    }
-
-    if (!result.isEmpty())
-        m_cachedDebugName = result.toString();
-    else {
-        // Fallback for modules with neither a name section nor a source URL.
-        m_cachedDebugName = makeString("0x"_s, VirtualAddress::createModule(id).hex(), ".wasm"_s);
-    }
-
-    dataLogLnIf(Options::verboseWasmDebugger(), "[ModuleDebugInfo][debugName] ", *m_cachedDebugName);
-    return *m_cachedDebugName;
-}
-
-} // namespace Wasm
-} // namespace JSC
+} // namespace JSC::Wasm
 
 #endif // ENABLE(WEBASSEMBLY_DEBUGGER)

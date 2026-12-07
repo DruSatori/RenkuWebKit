@@ -43,14 +43,15 @@
 #import <wtf/StdLibExtras.h>
 #import <wtf/TZoneMallocInlines.h>
 #import <wtf/darwin/DispatchExtras.h>
+#import <wtf/text/CString.h>
 
 namespace WebPushTool {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(Connection);
 
-Ref<Connection> Connection::create(PreferTestService preferTestService, String bundleIdentifier, String pushPartition)
+Ref<Connection> Connection::create(PreferTestService preferTestService, String&& bundleIdentifier, String&& pushPartition)
 {
-    return adoptRef(*new Connection(preferTestService, bundleIdentifier, pushPartition));
+    return adoptRef(*new Connection(preferTestService, WTF::move(bundleIdentifier), WTF::move(pushPartition)));
 }
 
 static mach_port_t maybeConnectToService(const char* serviceName)
@@ -69,9 +70,9 @@ static mach_port_t maybeConnectToService(const char* serviceName)
     return MACH_PORT_NULL;
 }
 
-Connection::Connection(PreferTestService preferTestService, String bundleIdentifier, String pushPartition)
-    : m_bundleIdentifier(bundleIdentifier)
-    , m_pushPartition(pushPartition)
+Connection::Connection(PreferTestService preferTestService, String&& bundleIdentifier, String&& pushPartition)
+    : m_bundleIdentifier(WTF::move(bundleIdentifier))
+    , m_pushPartition(WTF::move(pushPartition))
 {
     if (preferTestService == PreferTestService::Yes)
         m_serviceName = "org.webkit.webpushtestdaemon.service"_s;
@@ -81,12 +82,11 @@ Connection::Connection(PreferTestService preferTestService, String bundleIdentif
 
 void Connection::connectToService(WaitForServiceToExist waitForServiceToExist)
 {
-    // FIXME: This is a false positive. <rdar://164843889>
-    SUPPRESS_RETAINPTR_CTOR_ADOPT m_connection = adoptOSObject(xpc_connection_create_mach_service(m_serviceName, mainDispatchQueueSingleton(), 0));
+    m_connection = adoptOSObject(xpc_connection_create_mach_service(m_serviceName, mainDispatchQueueSingleton(), 0));
 
     xpc_connection_set_event_handler(m_connection.get(), [](xpc_object_t event) {
         if (event == XPC_ERROR_CONNECTION_INVALID || event == XPC_ERROR_CONNECTION_INTERRUPTED) {
-            SAFE_FPRINTF(stderr, "Unexpected XPC connection issue: %s\n", String(event.debugDescription).utf8());
+            SAFE_FPRINTF(stderr, "Unexpected XPC connection issue: %s\n", UTF8CString { event.debugDescription });
             return;
         }
 
@@ -111,7 +111,7 @@ void Connection::connectToService(WaitForServiceToExist waitForServiceToExist)
     sendAuditToken();
 }
 
-void Connection::sendPushMessage(PushMessageForTesting&& message, CompletionHandler<void(String)>&& completionHandler)
+void Connection::sendPushMessage(PushMessageForTesting&& message, CompletionHandler<void(String&&)>&& completionHandler)
 {
     printf("Injecting push message\n");
 
@@ -127,7 +127,7 @@ void Connection::getPushPermissionState(const String& scope, CompletionHandler<v
 
 void Connection::requestPushPermission(const String& scope, CompletionHandler<void(bool)>&& completionHandler)
 {
-    SAFE_PRINTF("Request push permission state for %s\n", scope.utf8());
+    SAFE_PRINTF("Request push permission state for %s\n", makeUTF8CString(scope));
 
     sendWithAsyncReplyWithoutUsingIPCConnection(Messages::PushClientConnection::RequestPushPermission(WebCore::SecurityOriginData::fromURL(URL { scope })), WTF::move(completionHandler));
 }
@@ -157,8 +157,7 @@ void Connection::sendAuditToken()
 static OSObjectPtr<xpc_object_t> messageDictionaryFromEncoder(UniqueRef<IPC::Encoder>&& encoder)
 {
     auto xpcData = WebKit::encoderToXPCData(WTF::move(encoder));
-    // FIXME: This is a false positive. <rdar://164843889>
-    SUPPRESS_RETAINPTR_CTOR_ADOPT auto dictionary = adoptOSObject(xpc_dictionary_create(nullptr, nullptr, 0));
+    OSObjectPtr dictionary = adoptOSObject(xpc_dictionary_create(nullptr, nullptr, 0));
     xpc_dictionary_set_uint64(dictionary.get(), WebKit::WebPushD::protocolVersionKey, WebKit::WebPushD::protocolVersionValue);
     xpc_dictionary_set_value(dictionary.get(), WebKit::WebPushD::protocolEncodedMessageKey, xpcData.get());
 

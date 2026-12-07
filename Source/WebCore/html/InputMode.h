@@ -46,14 +46,14 @@ const AtomString& stringForInputMode(InputMode);
 
 namespace InputModeNames {
 
-const AtomString& NODELETE none();
-const AtomString& NODELETE text();
-const AtomString& NODELETE tel();
-const AtomString& NODELETE url();
-const AtomString& NODELETE email();
+NODELETE const AtomString& none();
+NODELETE const AtomString& text();
+NODELETE const AtomString& tel();
+NODELETE const AtomString& url();
+NODELETE const AtomString& email();
 const AtomString& numeric();
 const AtomString& decimal();
-const AtomString& NODELETE search();
+NODELETE const AtomString& search();
 
 } // namespace InputModeNames
 

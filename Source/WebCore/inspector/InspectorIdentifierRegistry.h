@@ -58,8 +58,13 @@ public:
 
     virtual WebCore::Frame* frameForId(const Protocol::Network::FrameId&) = 0;
     WEBCORE_EXPORT virtual Protocol::Network::FrameId frameId(const WebCore::Frame*) = 0;
-    virtual Protocol::Network::LoaderId loaderId(WebCore::DocumentLoader*) = 0;
-    virtual WebCore::LocalFrame* assertFrame(Protocol::ErrorString&, const Protocol::Network::FrameId&) = 0;
+    WEBCORE_EXPORT Protocol::Network::LoaderId loaderId(WebCore::DocumentLoader*);
+    virtual RefPtr<WebCore::LocalFrame> assertFrame(Protocol::ErrorString&, const Protocol::Network::FrameId&) = 0;
+
+    // Assigning an ID is what makes frameForId() / assertFrame() able to resolve a frame, so a
+    // caller that reports the frame to the frontend over a channel that computes the ID elsewhere
+    // must still register it here for commands served in this process to work.
+    void registerFrame(const WebCore::Frame& frame) { frameId(&frame); }
 
     // Called when a frame is detached; returns the protocol ID that was assigned.
     // Callers must ensure takeFrame is called via InspectorInstrumentation::frameDetached
@@ -67,7 +72,7 @@ public:
     // but the reverse map (identifier-to-frame) would retain stale entries without this call.
     virtual Protocol::Network::FrameId takeFrame(const WebCore::Frame&) = 0;
     // Called when a document loader is detached; returns the protocol ID that was assigned.
-    virtual Protocol::Network::LoaderId takeLoader(WebCore::DocumentLoader&) = 0;
+    Protocol::Network::LoaderId takeLoader(WebCore::DocumentLoader&);
 
     // Protocol ID helpers for Site Isolation. These produce type-prefixed strings that
     // encode the ProcessIdentifier, so both UIProcess and WebContent process can
@@ -89,6 +94,8 @@ public:
     {
         return makeString("frame-"_s, processID.toUInt64(), '.', frameID.toUInt64());
     }
+
+    static String protocolFrameId(const WebCore::Frame&);
 
     // FIXME: <https://webkit.org/b/310164> Callers that receive FrameIdentifier via IPC
     // without a separate ProcessIdentifier should be updated to pass one explicitly.
@@ -135,6 +142,36 @@ public:
         };
     }
 
+    // A WebSocket's requestId. WebSocket channel identifiers are minted from a counter separate from
+    // ResourceLoaderIdentifier, so they take their own prefix to stay distinct from load requestIds
+    // reported by the same process.
+    static inline String protocolWebSocketRequestId(WebCore::ProcessIdentifier pid, uint64_t channelID)
+    {
+        return makeString("websocket-"_s, pid.toUInt64(), '.', channelID);
+    }
+
+    // Reverse-parse a WebSocket requestId ("websocket-processID.channelID") into its components.
+    static inline std::optional<std::pair<WebCore::ProcessIdentifier, uint64_t>> parseProtocolWebSocketRequestId(const String& requestId)
+    {
+        if (!requestId.startsWith("websocket-"_s))
+            return std::nullopt;
+
+        auto rest = StringView(requestId).substring(10); // skip "websocket-"
+        auto dotIndex = rest.find('.');
+        if (dotIndex == notFound)
+            return std::nullopt;
+
+        auto pidValue = parseInteger<uint64_t>(rest.left(dotIndex));
+        if (!pidValue || !WebCore::ProcessIdentifier::isValidIdentifier(*pidValue))
+            return std::nullopt;
+
+        auto channelValue = parseInteger<uint64_t>(rest.substring(dotIndex + 1));
+        if (!channelValue || !*channelValue)
+            return std::nullopt;
+
+        return std::pair { ObjectIdentifier<WebCore::ProcessIdentifierType>(*pidValue), *channelValue };
+    }
+
     // Reverse-parse a protocol frameId string back into its components (hosting process, frame).
     // Returns nullopt if the string doesn't match the expected "frame-processID.frameID" format,
     // if either segment isn't a valid uint64, or -- crucially -- if the frame segment isn't a
@@ -169,10 +206,15 @@ public:
             WebCore::FrameIdentifier(*frameValue)
         };
     }
+
+private:
+    // FIXME: DocumentLoader should use a smart pointer key (CheckedPtr or RefPtr).
+    // It currently holds raw DocumentLoader* which prevents making loaderId/takeLoader
+    // parameters const. See webkit.org/b/310162 for follow-up.
+    HashMap<WebCore::DocumentLoader*, String> m_loaderToIdentifier;
 };
 
-// Default implementation using IdentifiersFactory sequential counters.
-// This is the pre-Site-Isolation behavior where IDs are opaque strings
+// Default implementation. IDs are opaque process-qualified strings
 // with no relationship to FrameIdentifier values.
 class LegacyIdentifierRegistry final : public IdentifierRegistry {
     WTF_MAKE_TZONE_ALLOCATED(LegacyIdentifierRegistry);
@@ -183,19 +225,13 @@ public:
     // IdentifierRegistry
     WebCore::Frame* frameForId(const Protocol::Network::FrameId&) final;
     WEBCORE_EXPORT Protocol::Network::FrameId frameId(const WebCore::Frame*) final;
-    Protocol::Network::LoaderId loaderId(WebCore::DocumentLoader*) final;
-    WebCore::LocalFrame* assertFrame(Protocol::ErrorString&, const Protocol::Network::FrameId&) final;
+    RefPtr<WebCore::LocalFrame> assertFrame(Protocol::ErrorString&, const Protocol::Network::FrameId&) final;
     Protocol::Network::FrameId takeFrame(const WebCore::Frame&) final;
-    Protocol::Network::LoaderId takeLoader(WebCore::DocumentLoader&) final;
 
 private:
     LegacyIdentifierRegistry();
     WeakHashMap<WebCore::Frame, String> m_frameToIdentifier;
     MemoryCompactRobinHoodHashMap<String, WeakPtr<WebCore::Frame>> m_identifierToFrame;
-    // FIXME: DocumentLoader should use a smart pointer key (CheckedPtr or RefPtr).
-    // It currently holds raw DocumentLoader* which prevents making loaderId/takeLoader
-    // parameters const. See webkit.org/b/310162 for follow-up.
-    HashMap<WebCore::DocumentLoader*, String> m_loaderToIdentifier;
 };
 
 // Deterministic implementation for Site Isolation. Produces type-prefixed IDs
@@ -210,19 +246,14 @@ public:
     // IdentifierRegistry
     WebCore::Frame* frameForId(const Protocol::Network::FrameId&) final;
     WEBCORE_EXPORT Protocol::Network::FrameId frameId(const WebCore::Frame*) final;
-    Protocol::Network::LoaderId loaderId(WebCore::DocumentLoader*) final;
-    WebCore::LocalFrame* assertFrame(Protocol::ErrorString&, const Protocol::Network::FrameId&) final;
+    RefPtr<WebCore::LocalFrame> assertFrame(Protocol::ErrorString&, const Protocol::Network::FrameId&) final;
     Protocol::Network::FrameId takeFrame(const WebCore::Frame&) final;
-    Protocol::Network::LoaderId takeLoader(WebCore::DocumentLoader&) final;
 
 private:
     BackendIdentifierRegistry();
 
     // Reverse map for frameForId() lookups. Populated by frameId().
     MemoryCompactRobinHoodHashMap<String, WeakPtr<WebCore::Frame>> m_identifierToFrame;
-    // FIXME: DocumentLoader should use a smart pointer key (CheckedPtr or RefPtr).
-    // See webkit.org/b/310162 for follow-up.
-    HashMap<WebCore::DocumentLoader*, String> m_loaderToIdentifier;
 };
 
 } // namespace Inspector

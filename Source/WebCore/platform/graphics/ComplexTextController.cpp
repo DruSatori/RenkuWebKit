@@ -48,8 +48,6 @@
 
 namespace WebCore {
 
-WTF_MAKE_TZONE_ALLOCATED_IMPL(ComplexTextController);
-
 class TextLayout {
     WTF_MAKE_TZONE_ALLOCATED_INLINE(TextLayout);
 public:
@@ -62,18 +60,18 @@ public:
     TextLayout(RenderText& text, const FontCascade& fontCascade, float xPos)
         : m_fontCascade(fontCascade)
         , m_run(constructTextRun(text, xPos))
-        , m_controller(makeUniqueRef<ComplexTextController>(m_fontCascade, m_run, true))
+        , m_controller(m_fontCascade, m_run, true)
     {
     }
 
     float width(unsigned from, unsigned len, SingleThreadWeakHashSet<const Font>* fallbackFonts)
     {
-        m_controller->advance(from, 0, GlyphIterationStyle::ByWholeGlyphs, fallbackFonts);
-        float beforeWidth = m_controller->runWidthSoFar();
+        m_controller.advance(from, 0, GlyphIterationStyle::ByWholeGlyphs, fallbackFonts);
+        float beforeWidth = m_controller.runWidthSoFar();
         if (m_fontCascade.wordSpacing() && from && FontCascade::treatAsSpace(m_run[from]))
             beforeWidth += m_fontCascade.wordSpacing();
-        m_controller->advance(from + len, 0, GlyphIterationStyle::ByWholeGlyphs, fallbackFonts);
-        float afterWidth = m_controller->runWidthSoFar();
+        m_controller.advance(from + len, 0, GlyphIterationStyle::ByWholeGlyphs, fallbackFonts);
+        float afterWidth = m_controller.runWidthSoFar();
         return afterWidth - beforeWidth;
     }
 
@@ -85,10 +83,11 @@ private:
         return run;
     }
 
-    // ComplexTextController has only references to its FontCascade and TextRun so they must be kept alive here.
+    // ComplexTextController only holds a reference to its FontCascade, so m_fontCascade must be
+    // declared before m_controller to outlive it.
     FontCascade m_fontCascade;
     TextRun m_run;
-    const UniqueRef<ComplexTextController> m_controller;
+    ComplexTextController m_controller;
 };
 
 void TextLayoutDeleter::operator()(TextLayout* layout) const
@@ -108,7 +107,7 @@ void ComplexTextController::computeExpansionOpportunity()
     if (!m_expansion)
         m_expansionPerOpportunity = 0;
     else {
-        unsigned expansionOpportunityCount = FontCascade::expansionOpportunityCount(m_run->text(), m_run->ltr() ? TextDirection::LTR : TextDirection::RTL, m_run->expansionBehavior()).first;
+        unsigned expansionOpportunityCount = FontCascade::expansionOpportunityCount(m_run.text(), m_run.ltr() ? TextDirection::LTR : TextDirection::RTL, m_run.expansionBehavior()).first;
 
         if (!expansionOpportunityCount)
             m_expansionPerOpportunity = 0;
@@ -168,14 +167,20 @@ std::pair<float, float> ComplexTextController::enclosingGlyphBoundsForTextRun(co
         Ref font = complexTextRun->font();
         auto glyphs = complexTextRun->glyphs();
         ASSERT(glyphs.size() == complexTextRun->glyphCount());
+        auto origins = complexTextRun->glyphOrigins();
 
 #if USE(CORE_TEXT) || USE(SKIA)
         auto glyphBounds = font->boundsForGlyphs(glyphs);
-        for (auto& bounds : glyphBounds) {
-#else
-        for (auto& glyph : glyphs) {
-            auto bounds = font->boundsForGlyph(glyph);
 #endif
+        for (size_t glyphIndex = 0; glyphIndex < glyphs.size(); ++glyphIndex) {
+#if USE(CORE_TEXT) || USE(SKIA)
+            auto bounds = glyphBounds[glyphIndex];
+#else
+            auto bounds = font->boundsForGlyph(glyphs[glyphIndex]);
+#endif
+            // Same as in adjustGlyphsAndAdvances(): glyph origins have y pointing up.
+            if (!origins.empty())
+                bounds.move(0, -origins[glyphIndex].y());
             enclosingAscent = std::min(enclosingAscent.value_or(bounds.y()), bounds.y());
             enclosingDescent = std::max(enclosingDescent.value_or(bounds.maxY()), bounds.maxY());
         }
@@ -192,16 +197,16 @@ Vector<float> ComplexTextController::glyphAdvancesForTextRun(const FontCascade& 
     for (size_t runIndex = 0; runIndex < textController.m_complexTextRuns.size(); ++runIndex)
         numberOfCharacters += textController.m_complexTextRuns[runIndex]->stringLength();
 
-    Vector<float> resolvedAdavances(numberOfCharacters);
+    Vector<float> resolvedAdvances(FillWith { }, numberOfCharacters, 0);
     size_t offset = 0;
     for (auto runIndex = textController.m_complexTextRuns.size(); runIndex--;) {
         auto complexRun = textController.m_complexTextRuns[runIndex];
         auto advances = complexRun->baseAdvances();
         for (size_t index = 0; index < advances.size(); ++index)
-            resolvedAdavances[offset + complexRun->indexAt(index)] += advances[index].width();
+            resolvedAdvances[offset + complexRun->indexAt(index)] += advances[index].width();
         offset += complexRun->stringLength();
     }
-    return resolvedAdavances;
+    return resolvedAdvances;
 }
 
 void ComplexTextController::finishConstruction()
@@ -230,10 +235,10 @@ void ComplexTextController::finishConstruction()
 unsigned ComplexTextController::offsetForPosition(float h, bool includePartialGlyphs)
 {
     if (h >= m_totalAdvance.width())
-        return m_run->ltr() ? m_end : 0;
+        return m_run.ltr() ? m_end : 0;
 
     if (h < 0)
-        return m_run->ltr() ? 0 : m_end;
+        return m_run.ltr() ? 0 : m_end;
 
     float x = h;
 
@@ -245,11 +250,11 @@ unsigned ComplexTextController::offsetForPosition(float h, bool includePartialGl
         for (unsigned j = 0; j < complexTextRun->glyphCount(); ++j) {
             unsigned index = offsetIntoAdjustedGlyphs + j;
             float adjustedAdvance = m_adjustedBaseAdvances[index].width();
-            bool hit = m_run->ltr() ? x < adjustedAdvance : (x <= adjustedAdvance && adjustedAdvance);
+            bool hit = m_run.ltr() ? x < adjustedAdvance : (x <= adjustedAdvance && adjustedAdvance);
             if (hit) {
                 unsigned hitGlyphStart = complexTextRun->indexAt(j);
                 unsigned hitGlyphEnd;
-                if (m_run->ltr())
+                if (m_run.ltr())
                     hitGlyphEnd = std::max(hitGlyphStart, j + 1 < complexTextRun->glyphCount() ? complexTextRun->indexAt(j + 1) : complexTextRun->indexEnd());
                 else
                     hitGlyphEnd = std::max(hitGlyphStart, j > 0 ? complexTextRun->indexAt(j - 1) : complexTextRun->indexEnd());
@@ -257,7 +262,7 @@ unsigned ComplexTextController::offsetForPosition(float h, bool includePartialGl
                 // FIXME: Instead of dividing the glyph's advance equally between the characters, this
                 // could use the glyph's "ligature carets". This is available in CoreText via CTFontGetLigatureCaretPositions().
                 unsigned hitIndex;
-                if (m_run->ltr())
+                if (m_run.ltr())
                     hitIndex = hitGlyphStart + (hitGlyphEnd - hitGlyphStart) * (x / adjustedAdvance);
                 else {
                     if (hitGlyphStart == hitGlyphEnd)
@@ -305,11 +310,11 @@ unsigned ComplexTextController::offsetForPosition(float h, bool includePartialGl
                     }
                 } else {
                     clusterWidth = adjustedAdvance / (hitGlyphEnd - hitGlyphStart);
-                    x -=  clusterWidth * (m_run->ltr() ? hitIndex - hitGlyphStart : hitGlyphEnd - hitIndex - 1);
+                    x -=  clusterWidth * (m_run.ltr() ? hitIndex - hitGlyphStart : hitGlyphEnd - hitIndex - 1);
                 }
                 if (x <= clusterWidth / 2)
-                    return complexTextRun->stringLocation() + (m_run->ltr() ? clusterStart : clusterEnd);
-                return complexTextRun->stringLocation() + (m_run->ltr() ? clusterEnd : clusterStart);
+                    return complexTextRun->stringLocation() + (m_run.ltr() ? clusterStart : clusterEnd);
+                return complexTextRun->stringLocation() + (m_run.ltr() ? clusterEnd : clusterStart);
             }
             x -= adjustedAdvance;
         }
@@ -327,10 +332,10 @@ void ComplexTextController::advanceByCombiningCharacterSequence(const CachedText
 
     std::array<char16_t, 2> buffer;
     unsigned bufferLength = 1;
-    buffer[0] = m_run.get()[currentIndex];
+    buffer[0] = m_run[currentIndex];
     buffer[1] = 0;
     if (remainingCharacters >= 2) {
-        buffer[1] = m_run.get()[currentIndex + 1];
+        buffer[1] = m_run[currentIndex + 1];
         bufferLength = 2;
     }
 
@@ -350,27 +355,27 @@ void ComplexTextController::advanceByCombiningCharacterSequence(const CachedText
 
 void ComplexTextController::collectComplexTextRuns()
 {
-    if (!m_end || !m_fontCascade->size())
+    if (!m_end || !m_fontCascade.size())
         return;
 
     // We break up glyph run generation for the string by Font.
 
     std::span<const char16_t> baseOfString = [&] {
         // We need a 16-bit string to pass to Core Text.
-        if (!m_run->is8Bit())
-            return m_run->span16();
-        String stringConvertedTo16Bit = m_run->textAsString();
+        if (!m_run.is8Bit())
+            return m_run.span16();
+        String stringConvertedTo16Bit = m_run.textAsString();
         stringConvertedTo16Bit.convertTo16Bit();
         auto characters = stringConvertedTo16Bit.span16();
         m_stringsFor8BitRuns.append(WTF::move(stringConvertedTo16Bit));
         return characters;
     }();
 
-    auto fontVariantCaps = m_fontCascade->fontDescription().variantCaps();
-    bool dontSynthesizeSmallCaps = !m_fontCascade->fontDescription().hasAutoFontSynthesisSmallCaps();
+    auto fontVariantCaps = m_fontCascade.fontDescription().variantCaps();
+    bool dontSynthesizeSmallCaps = !m_fontCascade.fontDescription().hasAutoFontSynthesisSmallCaps();
     bool engageAllSmallCapsProcessing = fontVariantCaps == FontVariantCaps::AllSmall || fontVariantCaps == FontVariantCaps::AllPetite;
     bool engageSmallCapsProcessing = engageAllSmallCapsProcessing || fontVariantCaps == FontVariantCaps::Small || fontVariantCaps == FontVariantCaps::Petite;
-    auto shouldProcessTextSpacingTrim = !m_fontCascade->textSpacingTrim().isSpaceAll();
+    auto shouldProcessTextSpacingTrim = !m_fontCascade.textSpacingTrim().isSpaceAll();
 
     if (engageAllSmallCapsProcessing || engageSmallCapsProcessing)
         m_smallCapsBuffer.resize(m_end);
@@ -384,29 +389,45 @@ void ComplexTextController::collectComplexTextRuns()
     RefPtr<const Font> smallSynthesizedFont;
     RefPtr<const Font> halfWidthFont;
 
-    CachedTextBreakIterator graphemeClusterIterator(m_run->text(), { }, TextBreakIterator::CharacterMode { }, m_fontCascade->fontDescription().computedLocale());
+    CachedTextBreakIterator graphemeClusterIterator(m_run.text(), { }, TextBreakIterator::CharacterMode { }, m_fontCascade.fontDescription().usedLocale());
 
     char32_t baseCharacter;
     advanceByCombiningCharacterSequence(graphemeClusterIterator, currentIndex, baseCharacter);
 
+    // The clusters of the current font run that font selection matched by their precomposed character.
+    Vector<PrecomposedCluster> precomposedClusters;
+    std::optional<char32_t> clusterPrecomposedCharacter;
+
     // We don't perform font fallback on the capitalized characters when small caps is synthesized.
     // We may want to change this code to do so in the future; if we do, then the logic in initiateFontLoadingByAccessingGlyphDataIfApplicable()
     // would need to be updated accordingly too.
-    nextFont = m_fontCascade->fontForCombiningCharacterSequence(baseOfString.first(currentIndex));
+    nextFont = m_fontCascade.fontForCombiningCharacterSequence(baseOfString.first(currentIndex), clusterPrecomposedCharacter);
 
     if (shouldProcessTextSpacingTrim && nextFont && !nextFont->isSystemFontFallbackPlaceholder()) {
         TextSpacing::CharactersData charactersData = { .currentCharacter = baseCharacter, .currentCharacterClass = TextSpacing::characterClass(baseCharacter) };
-        halfWidthFont = TextSpacing::getHalfWidthFontIfNeeded(*nextFont, m_fontCascade->textSpacingTrim(), charactersData);
+        halfWidthFont = TextSpacing::getHalfWidthFontIfNeeded(*nextFont, m_fontCascade.textSpacingTrim(), charactersData);
         nextFont = halfWidthFont ? halfWidthFont : nextFont;
     }
 
     bool isSmallCaps = false;
     bool nextIsSmallCaps = false;
 
+    // A small caps cluster is shaped capitalized, so it needs the capitalized cluster's precomposed character.
+    // When the font lacks one, the cluster is not shaped as small caps, and keeps the character font selection matched.
+    auto adjustPrecomposedCharacterForSmallCaps = [&](unsigned clusterStart, unsigned clusterEnd) {
+        if (!clusterPrecomposedCharacter || !nextIsSmallCaps)
+            return;
+        auto capitalizedCharacter = StringView { m_smallCapsBuffer.subspan(clusterStart, clusterEnd - clusterStart) }.precomposedCharacter();
+        if (capitalizedCharacter && smallSynthesizedFont->supportsCodePoint(*capitalizedCharacter))
+            clusterPrecomposedCharacter = capitalizedCharacter;
+        else
+            nextIsSmallCaps = false;
+    };
+
     auto capitalizedBase = capitalized(baseCharacter);
     if (shouldSynthesizeSmallCaps(dontSynthesizeSmallCaps, nextFont.get(), baseCharacter, capitalizedBase, fontVariantCaps, engageAllSmallCapsProcessing)) {
         synthesizedFont = nextFont->noSynthesizableFeaturesFont();
-        smallSynthesizedFont = synthesizedFont->smallCapsFont(m_fontCascade->fontDescription());
+        smallSynthesizedFont = synthesizedFont->smallCapsFont(m_fontCascade.fontDescription());
         char32_t characterToWrite = capitalizedBase ? capitalizedBase.value() : baseOfString[0];
         unsigned characterIndex = 0;
         U16_APPEND_UNSAFE(m_smallCapsBuffer, characterIndex, characterToWrite);
@@ -414,6 +435,10 @@ void ComplexTextController::collectComplexTextRuns()
             m_smallCapsBuffer[i] = baseOfString[i];
         nextIsSmallCaps = true;
     }
+
+    adjustPrecomposedCharacterForSmallCaps(0, currentIndex);
+    if (clusterPrecomposedCharacter)
+        precomposedClusters.append({ 0, currentIndex, *clusterPrecomposedCharacter });
 
     while (currentIndex < m_end) {
         font = nextFont.get();
@@ -439,11 +464,11 @@ void ComplexTextController::collectComplexTextRuns()
             }
         }
 
-        nextFont = m_fontCascade->fontForCombiningCharacterSequence(baseOfString.subspan(previousIndex, currentIndex - previousIndex));
+        nextFont = m_fontCascade.fontForCombiningCharacterSequence(baseOfString.subspan(previousIndex, currentIndex - previousIndex), clusterPrecomposedCharacter);
 
         if (shouldProcessTextSpacingTrim && nextFont && !nextFont->isSystemFontFallbackPlaceholder()) {
             TextSpacing::CharactersData charactersData = { .currentCharacter = baseCharacter, .currentCharacterClass = TextSpacing::characterClass(baseCharacter) };
-            halfWidthFont = TextSpacing::getHalfWidthFontIfNeeded(*nextFont, m_fontCascade->textSpacingTrim(), charactersData);
+            halfWidthFont = TextSpacing::getHalfWidthFontIfNeeded(*nextFont, m_fontCascade.textSpacingTrim(), charactersData);
             nextFont = halfWidthFont ? halfWidthFont : nextFont;
         }
 
@@ -451,11 +476,14 @@ void ComplexTextController::collectComplexTextRuns()
         if (!synthesizedFont && shouldSynthesizeSmallCaps(dontSynthesizeSmallCaps, nextFont.get(), baseCharacter, capitalizedBase, fontVariantCaps, engageAllSmallCapsProcessing)) {
             // Rather than synthesize each character individually, we should synthesize the entire "run" if any character requires synthesis.
             synthesizedFont = nextFont->noSynthesizableFeaturesFont();
-            smallSynthesizedFont = synthesizedFont->smallCapsFont(m_fontCascade->fontDescription());
+            smallSynthesizedFont = synthesizedFont->smallCapsFont(m_fontCascade.fontDescription());
             nextIsSmallCaps = true;
             currentIndex = indexOfFontTransition;
+            precomposedClusters.clear();
             continue;
         }
+
+        adjustPrecomposedCharacterForSmallCaps(previousIndex, currentIndex);
 
         if (nextFont != font || nextIsSmallCaps != isSmallCaps) {
             unsigned itemLength = previousIndex - indexOfFontTransition;
@@ -463,11 +491,11 @@ void ComplexTextController::collectComplexTextRuns()
                 unsigned itemStart = indexOfFontTransition;
                 if (synthesizedFont) {
                     if (isSmallCaps)
-                        collectComplexTextRunsForCharacters(m_smallCapsBuffer.subspan(itemStart, itemLength), itemStart, smallSynthesizedFont.get());
+                        collectComplexTextRunsForCharacters(m_smallCapsBuffer.subspan(itemStart, itemLength), itemStart, smallSynthesizedFont.get(), precomposedClusters);
                     else
-                        collectComplexTextRunsForCharacters(baseOfString.subspan(itemStart, itemLength), itemStart, synthesizedFont.get());
+                        collectComplexTextRunsForCharacters(baseOfString.subspan(itemStart, itemLength), itemStart, synthesizedFont.get(), precomposedClusters);
                 } else
-                    collectComplexTextRunsForCharacters(baseOfString.subspan(itemStart, itemLength), itemStart, font.get());
+                    collectComplexTextRunsForCharacters(baseOfString.subspan(itemStart, itemLength), itemStart, font.get(), precomposedClusters);
                 if (nextFont != font) {
                     synthesizedFont = nullptr;
                     smallSynthesizedFont = nullptr;
@@ -476,6 +504,9 @@ void ComplexTextController::collectComplexTextRuns()
             }
             indexOfFontTransition = previousIndex;
         }
+
+        if (clusterPrecomposedCharacter)
+            precomposedClusters.append({ previousIndex, currentIndex, *clusterPrecomposedCharacter });
     }
 
     ASSERT(m_end >= indexOfFontTransition);
@@ -484,15 +515,55 @@ void ComplexTextController::collectComplexTextRuns()
         unsigned itemStart = indexOfFontTransition;
         if (synthesizedFont) {
             if (nextIsSmallCaps)
-                collectComplexTextRunsForCharacters(m_smallCapsBuffer.subspan(itemStart, itemLength), itemStart, smallSynthesizedFont.get());
+                collectComplexTextRunsForCharacters(m_smallCapsBuffer.subspan(itemStart, itemLength), itemStart, smallSynthesizedFont.get(), precomposedClusters);
             else
-                collectComplexTextRunsForCharacters(baseOfString.subspan(itemStart, itemLength), itemStart, synthesizedFont.get());
+                collectComplexTextRunsForCharacters(baseOfString.subspan(itemStart, itemLength), itemStart, synthesizedFont.get(), precomposedClusters);
         } else
-            collectComplexTextRunsForCharacters(baseOfString.subspan(itemStart, itemLength), itemStart, nextFont.get());
+            collectComplexTextRunsForCharacters(baseOfString.subspan(itemStart, itemLength), itemStart, nextFont.get(), precomposedClusters);
     }
 
-    if (!m_run->ltr())
+    if (!m_run.ltr())
         m_complexTextRuns.reverse();
+}
+
+void ComplexTextController::collectComplexTextRunsForCharacters(std::span<const char16_t> characters, unsigned stringLocation, const Font* font, Vector<PrecomposedCluster>& precomposedClusters)
+{
+    if (precomposedClusters.isEmpty()) {
+        collectComplexTextRunsForCharacters(characters, stringLocation, font);
+        return;
+    }
+
+    ASSERT(font);
+    Vector<char16_t, 64> charactersToShape;
+    Vector<unsigned, 64> originalIndices;
+    unsigned offset = 0;
+    auto appendUnchanged = [&](unsigned end) {
+        charactersToShape.append(characters.subspan(offset, end - offset));
+        originalIndices.appendUsingFunctor(end - offset, [&](size_t i) {
+            return offset + i;
+        });
+        offset = end;
+    };
+
+    for (auto& cluster : precomposedClusters) {
+        unsigned clusterStart = cluster.start - stringLocation;
+        unsigned clusterEnd = cluster.end - stringLocation;
+        appendUnchanged(clusterStart);
+
+        std::array<char16_t, 2> codeUnits;
+        unsigned codeUnitCount = 0;
+        U16_APPEND_UNSAFE(codeUnits, codeUnitCount, cluster.character);
+        charactersToShape.append(std::span { codeUnits }.first(codeUnitCount));
+        originalIndices.appendUsingFunctor(codeUnitCount, [&](size_t) {
+            return clusterStart;
+        });
+        offset = clusterEnd;
+    }
+    appendUnchanged(characters.size());
+    originalIndices.append(characters.size());
+    precomposedClusters.clear();
+
+    collectComplexTextRunsForCharacters(characters, stringLocation, font, charactersToShape.span(), originalIndices.span());
 }
 
 unsigned ComplexTextController::ComplexTextRun::indexAt(unsigned i) const
@@ -598,7 +669,7 @@ void ComplexTextController::advance(unsigned offset, GlyphBuffer* glyphBuffer, G
         unsigned glyphCount = complexTextRun->glyphCount();
         unsigned glyphIndexIntoCurrentRun = ltr ? m_glyphInCurrentRun : glyphCount - 1 - m_glyphInCurrentRun;
         unsigned glyphIndexIntoComplexTextController = indexOfLeftmostGlyphInCurrentRun + glyphIndexIntoCurrentRun;
-        if (fallbackFonts && &complexTextRun->font() != &m_fontCascade->primaryFont())
+        if (fallbackFonts && &complexTextRun->font() != &m_fontCascade.primaryFont())
             fallbackFonts->add(protect(complexTextRun->font()));
 
         // We must store the initial advance for the first glyph we are going to draw.
@@ -645,7 +716,7 @@ void ComplexTextController::advance(unsigned offset, GlyphBuffer* glyphBuffer, G
                     setHeight(paintAdvance, height(paintAdvance) - glyphOrigin(glyphIndexIntoComplexTextController + 1).y() + m_complexTextRuns[currentRunIndex + 1]->initialAdvance().height());
                 }
                 setHeight(paintAdvance, -height(paintAdvance)); // Increasing y points down
-                glyphBuffer->add(m_adjustedGlyphs[glyphIndexIntoComplexTextController], protect(complexTextRun->font()), paintAdvance, complexTextRun->indexAt(m_glyphInCurrentRun) + complexTextRun->stringLocation(), FloatPoint(textAutoSpaceSpacing, 0));
+                glyphBuffer->add(m_adjustedGlyphs[glyphIndexIntoComplexTextController], protect(complexTextRun->font()), paintAdvance, glyphStartOffset + complexTextRun->stringLocation(), FloatPoint(textAutoSpaceSpacing, 0));
             }
 
             unsigned oldCharacterInCurrentGlyph = m_characterInCurrentGlyph;
@@ -670,7 +741,7 @@ void ComplexTextController::advance(unsigned offset, GlyphBuffer* glyphBuffer, G
     }
 }
 
-static inline std::pair<bool, bool> NODELETE expansionLocation(bool ideograph, bool treatAsSpace, bool ltr, bool isAfterExpansion, bool forbidLeftExpansion, bool forbidRightExpansion, bool forceLeftExpansion, bool forceRightExpansion)
+NODELETE static inline std::pair<bool, bool> expansionLocation(bool ideograph, bool treatAsSpace, bool ltr, bool isAfterExpansion, bool forbidLeftExpansion, bool forbidRightExpansion, bool forceLeftExpansion, bool forceRightExpansion)
 {
     bool expandLeft = ideograph;
     bool expandRight = ideograph;
@@ -697,13 +768,13 @@ static inline std::pair<bool, bool> NODELETE expansionLocation(bool ideograph, b
 
 void ComplexTextController::adjustGlyphsAndAdvances()
 {
-    bool afterExpansion = m_run->expansionBehavior().left == ExpansionBehavior::Behavior::Forbid;
+    bool afterExpansion = m_run.expansionBehavior().left == ExpansionBehavior::Behavior::Forbid;
     size_t runCount = m_complexTextRuns.size();
-    bool hasExtraSpacing = (m_fontCascade->letterSpacing() || m_fontCascade->wordSpacing() || m_expansion) && !m_run->spacingDisabled();
-    bool runForcesLeftExpansion = m_run->expansionBehavior().left == ExpansionBehavior::Behavior::Force;
-    bool runForcesRightExpansion = m_run->expansionBehavior().right == ExpansionBehavior::Behavior::Force;
-    bool runForbidsLeftExpansion = m_run->expansionBehavior().left == ExpansionBehavior::Behavior::Forbid;
-    bool runForbidsRightExpansion = m_run->expansionBehavior().right == ExpansionBehavior::Behavior::Forbid;
+    bool hasExtraSpacing = (m_fontCascade.letterSpacing() || m_fontCascade.wordSpacing() || m_expansion) && !m_run.spacingDisabled();
+    bool runForcesLeftExpansion = m_run.expansionBehavior().left == ExpansionBehavior::Behavior::Force;
+    bool runForcesRightExpansion = m_run.expansionBehavior().right == ExpansionBehavior::Behavior::Force;
+    bool runForbidsLeftExpansion = m_run.expansionBehavior().left == ExpansionBehavior::Behavior::Forbid;
+    bool runForbidsRightExpansion = m_run.expansionBehavior().right == ExpansionBehavior::Behavior::Forbid;
 
     TextSpacing::CharacterClass previousCharacterClass = m_textSpacingState.lastCharacterClassFromPreviousRun;
     // We are iterating in glyph order, not string order. Compare this to WidthIterator::advanceInternal()
@@ -715,19 +786,23 @@ void ComplexTextController::adjustGlyphsAndAdvances()
         bool runIsLTR = complexTextRun->isLTR();
         if (!runIsLTR)
             m_isLTROnly = false;
+        // Adjusting a cluster base's advance moves the pen its marks are positioned against. CoreText emits glyphs
+        // in visual order, so only an LTR cluster's marks follow their base and are affected by that.
+        bool shouldCompensateMarkOrigins = runIsLTR;
 
         auto glyphs = complexTextRun->glyphs();
         auto advances = complexTextRun->baseAdvances();
+        auto origins = complexTextRun->glyphOrigins();
 
-        // Lower in this function, synthetic bold is blanket-applied to everything, so no need to double-apply it here.
-        float spaceWidth = font->spaceWidth(Font::SyntheticBoldInclusion::Exclude);
+        float spaceWidth = font->spaceWidth();
         auto charactersSpan = complexTextRun->characters();
         FloatPoint glyphOrigin;
-        unsigned previousCharacterIndex = m_run->ltr() ? std::numeric_limits<unsigned>::min() : std::numeric_limits<unsigned>::max();
+        unsigned previousCharacterIndex = m_run.ltr() ? std::numeric_limits<unsigned>::min() : std::numeric_limits<unsigned>::max();
         bool isMonotonic = true;
-        // What the cluster's base owes the origins of the marks that follow it; zero until a base is emitted.
+        // The compensation a cluster's base records for the origins of the marks that follow it; zero until a
+        // base is emitted.
         // FIXME: Handle a cluster CoreText split across two runs, whose base is the previous run's last glyph.
-        float originCompensationOwedToMarks = 0;
+        float pendingMarkOriginCompensation = 0;
 
 #if USE(CORE_TEXT) || USE(SKIA)
         auto boundsForGlyphs = font->boundsForGlyphs(glyphs);
@@ -735,7 +810,7 @@ void ComplexTextController::adjustGlyphsAndAdvances()
 
         for (unsigned glyphIndex = 0; glyphIndex < glyphCount; glyphIndex++) {
             unsigned characterIndex = complexTextRun->indexAt(glyphIndex);
-            if (m_run->ltr()) {
+            if (m_run.ltr()) {
                 if (characterIndex < previousCharacterIndex)
                     isMonotonic = false;
             } else {
@@ -745,16 +820,24 @@ void ComplexTextController::adjustGlyphsAndAdvances()
             char16_t character = charactersSpan[characterIndex];
 
             bool treatAsSpace = FontCascade::treatAsSpace(character);
-            bool isTabWithTabStops = character == tabCharacter && m_run->allowTabs();
-            // Every treatAsSpace() character but a tab with tab stops takes the font's space width below, moving the
-            // pen its marks are positioned against. CoreText emits glyphs in visual order, so only an LTR cluster's
-            // marks follow their base and are affected by that.
-            bool shouldCompensateMarkOrigins = treatAsSpace && !isTabWithTabStops && runIsLTR;
+            bool isTabWithTabStops = character == tabCharacter && m_run.allowTabs();
             CGGlyph glyph = glyphs[glyphIndex];
             FloatSize advance = treatAsSpace ? FloatSize(spaceWidth, advances[glyphIndex].height()) : advances[glyphIndex];
 
+            // Adjusting a cluster base's advance also moves the pen used to position its combining marks. We
+            // need to compensate for that pen movement when positioning the marks. Most adjustments need this
+            // compensation, but three do not and are tracked here so they can be subtracted out when computing
+            // the final adjustment:
+            //   - the run's initial advance, minus the first glyph's origin. advance() subtracts that same
+            //     combination again when it converts layout advances into paint advances, so no further
+            //     adjustment is needed.
+            //   - left expansion on the run's first glyph, for the same reason: it adjusts the run's initial advance.
+            //   - text-autospace, which is also added to this glyph's own origin, so the base and its marks
+            //     shift together and keep their relative positions.
+            float advanceAdjustmentExcludedFromMarkCompensation = 0;
+
             if (isTabWithTabStops) {
-                advance.setWidth(m_fontCascade->tabWidth(font.get(), m_run->tabSize(), m_run->xPos() + m_totalAdvance.width(), Font::SyntheticBoldInclusion::Exclude));
+                advance.setWidth(m_fontCascade.tabWidth(font.get(), m_run.tabSize(), m_run.xPos() + m_totalAdvance.width()));
                 // Like simple text path in WidthIterator::applyCSSVisibilityRules,
                 // make tabCharacter glyph invisible after advancing.
                 glyph = deletedGlyph;
@@ -779,7 +862,9 @@ void ComplexTextController::adjustGlyphsAndAdvances()
             // https://www.w3.org/TR/css-text-3/#white-space-processing
             // "Control characters (Unicode category Cc)—other than tabs (U+0009), line feeds (U+000A), carriage returns (U+000D) and sequences that form a segment break—must be rendered as a visible glyph"
             // Also, we're omitting Null (U+0000) from this set because Chrome and Firefox do so and it's needed for compat. See https://github.com/w3c/csswg-drafts/pull/6983.
-            if (character != newlineCharacter && character != carriageReturn && character != noBreakSpace && character != tabCharacter && character != nullCharacter && isControlCharacter(character)) {
+            // treatAsSpace() already covers the tab and line feed called out above; space and no-break space are
+            // not control characters, so excluding them here costs nothing.
+            if (!treatAsSpace && character != carriageReturn && character != nullCharacter && isControlCharacter(character)) {
                 // Let's assume that .notdef is visible.
                 glyph = 0;
 #if USE(CORE_TEXT) || USE(SKIA)
@@ -788,54 +873,64 @@ void ComplexTextController::adjustGlyphsAndAdvances()
                 advance.setWidth(font->widthForGlyph(glyph));
             }
 
+            // Like WidthIterator::applyHorizontalGlyphStretch(), stretch the shaped advance before any spacing is added.
+            if (m_run.horizontalGlyphStretch() != 1 && character != tabCharacter)
+                advance.setWidth(advance.width() * m_run.horizontalGlyphStretch());
+
             if (!glyphIndex) {
                 advance.expand(complexTextRun->initialAdvance().width(), complexTextRun->initialAdvance().height());
-                if (auto origins = complexTextRun->glyphOrigins(); !origins.empty())
+                advanceAdjustmentExcludedFromMarkCompensation = complexTextRun->initialAdvance().width();
+                if (!origins.empty()) {
                     advance.expand(-origins[0].x(), -origins[0].y());
+                    advanceAdjustmentExcludedFromMarkCompensation -= origins[0].x();
+                }
             }
-
-            // Only embolden glyphs that advance the pen, like the "zero width lurkers" guard below.
-            if (advance.width())
-                advance.expand(font->syntheticBoldOffset(), 0);
 
             if (hasExtraSpacing) {
                 // If we're a glyph with an advance, add in letter-spacing.
                 // That way we weed out zero width lurkers. This behavior matches the fast text code path.
                 if (advance.width())
-                    advance.expand(m_fontCascade->letterSpacing(), 0);
+                    advance.expand(m_fontCascade.letterSpacing(), 0);
 
                 unsigned characterIndexInRun = characterIndex + complexTextRun->stringLocation();
                 bool isFirstCharacter = !(characterIndex + complexTextRun->stringLocation());
-                bool isLastCharacter = characterIndexInRun + 1 == m_run->length()
-                    || (U16_IS_LEAD(character) && characterIndexInRun + 2 == m_run->length() && characterIndex + 2 == charactersSpan.size() && U16_IS_TRAIL(charactersSpan[characterIndex + 1]));
+                bool isLastCharacter = characterIndexInRun + 1 == m_run.length()
+                    || (U16_IS_LEAD(character) && characterIndexInRun + 2 == m_run.length() && characterIndex + 2 == charactersSpan.size() && U16_IS_TRAIL(charactersSpan[characterIndex + 1]));
 
-                bool forceLeftExpansion = false; // On the left, regardless of m_run->ltr()
-                bool forceRightExpansion = false; // On the right, regardless of m_run->ltr()
+                bool forceLeftExpansion = false; // On the left, regardless of m_run.ltr()
+                bool forceRightExpansion = false; // On the right, regardless of m_run.ltr()
                 bool forbidLeftExpansion = false;
                 bool forbidRightExpansion = false;
                 if (runForcesLeftExpansion)
-                    forceLeftExpansion = m_run->ltr() ? isFirstCharacter : isLastCharacter;
+                    forceLeftExpansion = m_run.ltr() ? isFirstCharacter : isLastCharacter;
                 if (runForcesRightExpansion)
-                    forceRightExpansion = m_run->ltr() ? isLastCharacter : isFirstCharacter;
+                    forceRightExpansion = m_run.ltr() ? isLastCharacter : isFirstCharacter;
                 if (runForbidsLeftExpansion)
-                    forbidLeftExpansion = m_run->ltr() ? isFirstCharacter : isLastCharacter;
+                    forbidLeftExpansion = m_run.ltr() ? isFirstCharacter : isLastCharacter;
                 if (runForbidsRightExpansion)
-                    forbidRightExpansion = m_run->ltr() ? isLastCharacter : isFirstCharacter;
+                    forbidRightExpansion = m_run.ltr() ? isLastCharacter : isFirstCharacter;
                 // Handle justification and word-spacing.
                 bool ideograph = FontCascade::canExpandAroundIdeographsInComplexText() && FontCascade::isCJKIdeographOrSymbol(character);
                 if (treatAsSpace || ideograph || forceLeftExpansion || forceRightExpansion) {
                     // Distribute the run's total expansion evenly over all expansion opportunities in the run.
                     if (m_expansion) {
-                        auto [expandLeft, expandRight] = expansionLocation(ideograph, treatAsSpace, m_run->ltr(), afterExpansion, forbidLeftExpansion, forbidRightExpansion, forceLeftExpansion, forceRightExpansion);
+                        auto [expandLeft, expandRight] = expansionLocation(ideograph, treatAsSpace, m_run.ltr(), afterExpansion, forbidLeftExpansion, forbidRightExpansion, forceLeftExpansion, forceRightExpansion);
                         if (expandLeft) {
                             m_expansion -= m_expansionPerOpportunity;
                             // Increase previous width
                             if (m_adjustedBaseAdvances.isEmpty()) {
                                 advance.expand(m_expansionPerOpportunity, 0);
                                 complexTextRun->growInitialAdvanceHorizontally(m_expansionPerOpportunity);
+                                // This went into the run's initial advance, so like the rest of it, it leaves the
+                                // origins of this glyph's marks alone.
+                                advanceAdjustmentExcludedFromMarkCompensation += m_expansionPerOpportunity;
                             } else {
+                                // This widens a glyph already emitted, moving this glyph and everything after it.
+                                // If this glyph is one of that glyph's marks, it needs the compensation.
                                 m_adjustedBaseAdvances.last().expand(m_expansionPerOpportunity, 0);
                                 m_totalAdvance.expand(m_expansionPerOpportunity, 0);
+                                if (shouldCompensateMarkOrigins)
+                                    pendingMarkOriginCompensation -= m_expansionPerOpportunity;
                             }
                         }
                         if (expandRight) {
@@ -846,29 +941,31 @@ void ComplexTextController::adjustGlyphsAndAdvances()
                     } else
                         afterExpansion = false;
 
-                    // Account for word-spacing.
-                    if (treatAsSpace && (character != '\t' || !m_run->allowTabs()) && (characterIndex > 0 || runIndex > 0 || character == noBreakSpace) && m_fontCascade->wordSpacing())
-                        advance.expand(m_fontCascade->wordSpacing(), 0);
+                    // Account for word-spacing. Test for it first: it is rare, and the rest of these checks are not free.
+                    if (m_fontCascade.wordSpacing() && treatAsSpace && (character != '\t' || !m_run.allowTabs()) && (characterIndex > 0 || runIndex > 0 || character == noBreakSpace))
+                        advance.expand(m_fontCascade.wordSpacing(), 0);
                 } else
                     afterExpansion = false;
             }
 
-            const auto& textAutoSpace =  m_fontCascade->textAutospace();
+            const auto& textAutoSpace =  m_fontCascade.textAutospace();
             float textAutoSpaceSpacing = 0;
-            auto characterClass = TextSpacing::CharacterClass::Undefined;
-            // Since we are iterating through glyphs here we skip combining marks, since we just care about the grapheme cluster base for text-autospace.
-            if (!textAutoSpace.isNoAutospace() && !isCombiningMark(character)) {
-                characterClass = TextSpacing::characterClass(character);
-                if (textAutoSpace.shouldApplySpacing(previousCharacterClass, characterClass)) {
-                    textAutoSpaceSpacing = complexTextRun->textAutospaceSize();
-                    advance.expand(textAutoSpaceSpacing, 0);
+            if (!textAutoSpace.isNoAutospace()) {
+                // Since we are iterating through glyphs here we skip combining marks, since we just care about the grapheme cluster base for text-autospace.
+                if (!isCombiningMark(character)) {
+                    auto characterClass = TextSpacing::characterClass(character);
+                    if (textAutoSpace.shouldApplySpacing(previousCharacterClass, characterClass)) {
+                        textAutoSpaceSpacing = complexTextRun->textAutospaceSize();
+                        advance.expand(textAutoSpaceSpacing, 0);
+                        // This is added to this glyph's own origin below too, so it moves the whole cluster.
+                        advanceAdjustmentExcludedFromMarkCompensation += textAutoSpaceSpacing;
+                    }
+
+                    previousCharacterClass = characterClass;
                 }
 
-                previousCharacterClass = characterClass;
-            }
-
-            if (!textAutoSpace.isNoAutospace())
                 m_textAutoSpaceSpacings.append(textAutoSpaceSpacing);
+            }
 
             m_totalAdvance += advance;
 
@@ -888,15 +985,16 @@ void ComplexTextController::adjustGlyphsAndAdvances()
             m_adjustedBaseAdvances.append(advance);
             // A glyph that advances the pen is a cluster base and keeps its own origin; the zero-advance glyphs
             // after it are its marks, and take the compensation their base recorded.
-            float originCompensation = originCompensationOwedToMarks;
+            float originCompensation = pendingMarkOriginCompensation;
             if (advances[glyphIndex].width()) {
                 originCompensation = 0;
-                // CoreText guarantees only the sum of a cluster's base advances and glyph origins, so adding the
-                // difference back to the marks' origins moves the cluster as a whole.
-                // FIXME: Compensate the synthetic bold, letter-spacing, expansion and word-spacing adjustments too.
-                originCompensationOwedToMarks = shouldCompensateMarkOrigins ? advances[glyphIndex].width() - spaceWidth : 0;
+                // CoreText guarantees only the sum of a cluster's base advances and glyph origins, so the marks
+                // can be moved back by adjusting their origins. The compensation is everything that changed this
+                // base's advance, less the excluded part above -- negated, to undo it.
+                float advanceAdjustment = (advance.width() - advances[glyphIndex].width()) - advanceAdjustmentExcludedFromMarkCompensation;
+                pendingMarkOriginCompensation = shouldCompensateMarkOrigins ? -advanceAdjustment : 0;
             }
-            if (auto origins = complexTextRun->glyphOrigins(); !origins.empty()) {
+            if (!origins.empty()) {
                 ASSERT(m_glyphOrigins.size() < m_adjustedBaseAdvances.size());
                 m_glyphOrigins.grow(m_adjustedBaseAdvances.size());
                 m_glyphOrigins[m_glyphOrigins.size() - 1] = origins[glyphIndex] + FloatSize(textAutoSpaceSpacing + originCompensation, 0);
@@ -909,6 +1007,11 @@ void ComplexTextController::adjustGlyphsAndAdvances()
 #else
             auto glyphBounds = font->boundsForGlyph(glyph);
 #endif
+            // Shaping places combining marks through their glyph origins, which advance() applies when painting.
+            // Glyph origins have y pointing up and glyph bounds have y pointing down.
+            // FIXME: Apply the origin's x as well, so marks moved sideways get the right horizontal bounds.
+            if (!origins.empty())
+                glyphBounds.move(0, -origins[glyphIndex].y());
             glyphBounds.move(glyphOrigin.x(), glyphOrigin.y());
             m_minGlyphBoundingBoxX = std::min(m_minGlyphBoundingBoxX, glyphBounds.x());
             m_maxGlyphBoundingBoxX = std::max(m_maxGlyphBoundingBoxX, glyphBounds.maxX());
@@ -954,8 +1057,7 @@ ComplexTextController::ComplexTextRun::ComplexTextRun(const Font& font, std::spa
 
     // Synthesize a run of missing glyphs.
     m_glyphs.fill(0, m_glyphCount);
-    // Synthetic bold will be handled later in adjustGlyphsAndAdvances().
-    m_baseAdvances.fill(FloatSize(protect(font)->widthForGlyph(0, Font::SyntheticBoldInclusion::Exclude), 0), m_glyphCount);
+    m_baseAdvances.fill(FloatSize(protect(font)->widthForGlyph(0), 0), m_glyphCount);
 }
 
 ComplexTextController::ComplexTextRun::ComplexTextRun(const Vector<FloatSize>& advances, const Vector<FloatPoint>& origins, const Vector<Glyph>& glyphs, const Vector<unsigned>& stringIndices, FloatSize initialAdvance, const Font& font, std::span<const char16_t> characters, unsigned stringLocation, unsigned indexBegin, unsigned indexEnd, bool ltr)

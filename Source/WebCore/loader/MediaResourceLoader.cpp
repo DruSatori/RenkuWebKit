@@ -31,7 +31,6 @@
 
 #include "CachedRawResource.h"
 #include "CachedResourceRequest.h"
-#include "ContentType.h"
 #include "CrossOriginAccessControl.h"
 #include "DocumentQuirks.h"
 #include "DocumentResourceLoader.h"
@@ -41,12 +40,15 @@
 #include "HTTPHeaderNames.h"
 #include "InspectorInstrumentation.h"
 #include "LocalFrameLoaderClient.h"
+#include "MIMEType.h"
+#include "MIMETypeRegistry.h"
 #include "NodeInlinesLight.h"
 #include "OriginAccessPatterns.h"
 #include "SecurityOrigin.h"
 #include "Settings.h"
 #include <JavaScriptCore/RegularExpression.h>
 #include <WebCore/HTTPStatusCodes.h>
+#include <wtf/Borrow.h>
 #include <wtf/NeverDestroyed.h>
 #include <wtf/SortedArrayMap.h>
 #include <wtf/TZoneMallocInlines.h>
@@ -77,7 +79,7 @@ MediaResourceLoader::~MediaResourceLoader()
 {
     assertIsMainThread();
 
-    ASSERT(m_resources.isEmptyIgnoringNullReferences());
+    ASSERT(m_resources.computeIsEmpty());
 }
 
 void MediaResourceLoader::contextDestroyed()
@@ -89,7 +91,7 @@ void MediaResourceLoader::contextDestroyed()
     m_element = nullptr;
 }
 
-void MediaResourceLoader::sendH2Ping(const URL& url, CompletionHandler<void(Expected<Seconds, ResourceError>&&)>&& completionHandler)
+void MediaResourceLoader::sendH2Ping(const URL& url, CompletionHandler<void(std::expected<Seconds, ResourceError>&&)>&& completionHandler)
 {
     assertIsMainThread();
 
@@ -220,7 +222,9 @@ Vector<ResourceResponse> MediaResourceLoader::responsesForTesting() const
 
 static bool isManifestMIMEType(const URL& url, const String& mimeType)
 {
-    static constexpr SortedArraySet staticManifestMIMETypesSet { WTF::toArray<ComparableLettersLiteral>({
+    ASSERT(mimeType == mimeType.convertToASCIILowercase());
+
+    static constexpr SortedArraySet staticManifestMIMETypesSet { WTF::toArray<ComparableASCIILiteral>({
         "application/json"_s,
         "application/vnd.apple.mpegurl"_s,
         "application/vnd.apple.steering-list"_s,
@@ -229,8 +233,10 @@ static bool isManifestMIMEType(const URL& url, const String& mimeType)
         "audio/x-mpegurl"_s
     }) };
 
-    if (mimeType.isEmpty() || equalLettersIgnoringASCIICase(mimeType, "application/octet-stream"_s))
-        return staticManifestMIMETypesSet.contains(ContentType::fromURL(url).containerType());
+    if (mimeType.isEmpty() || mimeType == "application/octet-stream"_s) {
+        auto inferredMIMEType = MIMETypeRegistry::mediaMIMETypeForURL(url);
+        return inferredMIMEType && staticManifestMIMETypesSet.contains(inferredMIMEType->essence());
+    }
 
     return staticManifestMIMETypesSet.contains(mimeType);
 }
@@ -259,7 +265,8 @@ bool MediaResourceLoader::verifyMediaResponse(const URL& requestURL, const Resou
 
     auto& validationInformation = ensureResult.iterator->value;
 
-    if (!protect(validationInformation.origin)->isOpaque() && !validationInformation.origin->canRequest(response.url(), OriginAccessPatternsForWebProcess::singleton()))
+    RefPtr origin = validationInformation.origin;
+    if (!origin->isOpaque() && !origin->canRequest(response.url(), OriginAccessPatternsForWebProcess::singleton()))
         validationInformation.origin = SecurityOrigin::createOpaque();
     if (response.tainting() == ResourceResponse::Tainting::Opaque)
         validationInformation.usedOpaqueResponse = true;
@@ -432,7 +439,7 @@ void MediaResource::dataReceived(CachedResource& resource, const SharedBuffer& b
 
         m_partialPlaylistLine = lines.takeLast();
 
-        for (auto& line : lines)
+        for (auto& line : borrow(lines))
             sendPartialPlaylistLine(line);
         return;
     }

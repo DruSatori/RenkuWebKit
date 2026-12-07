@@ -235,12 +235,11 @@
 #include "IDBKeyPath.h"
 #if USE(CG)
 #include "IOSurfacePool.h"
-#include "IOSurfacePoolIdentifier.h"
 #endif
 #include "ImageBuffer.h"
 #include "ImageBufferAllocator.h"
 #include "ImageBufferBackend.h"
-#include "ImageBufferBackendParameters.h"
+#include "ImageBufferParameters.h"
 #include "ImageData.h"
 #include "ImageDataArray.h"
 #include "ImageDataPixelFormat.h"
@@ -309,7 +308,6 @@
 #include "MediaProducer.h"
 #include "MediaPromiseTypes.h"
 #include "MediaQuery.h"
-#include "MediaQueryParserContext.h"
 #include "MediaSessionIdentifier.h"
 #include "MediaSessionManagerInterface.h"
 #include "MediaUniqueIdentifier.h"

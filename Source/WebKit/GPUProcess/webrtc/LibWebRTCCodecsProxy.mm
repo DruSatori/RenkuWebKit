@@ -37,6 +37,7 @@
 #import "RemoteVideoFrameIdentifier.h"
 #import "RemoteVideoFrameObjectHeap.h"
 #import "SharedVideoFrame.h"
+#import <WebCore/CMUtilities.h>
 #import <WebCore/CVUtilities.h>
 #import <WebCore/FrameRateMonitor.h>
 #import <WebCore/HEVCUtilitiesCocoa.h>
@@ -51,7 +52,6 @@
 WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_BEGIN
 
 #include <webrtc/webkit_sdk/WebKit/WebKitDecoder.h>
-#include <webrtc/webkit_sdk/WebKit/WebKitEncoder.h>
 
 WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_END
 
@@ -65,6 +65,7 @@ namespace WebKit {
 using namespace WebCore;
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(LibWebRTCCodecsProxy);
+WTF_MAKE_STRUCT_TZONE_ALLOCATED_IMPL(LibWebRTCCodecsProxy::Encoder);
 
 Ref<LibWebRTCCodecsProxy> LibWebRTCCodecsProxy::create(GPUConnectionToWebProcess& webProcessConnection, SharedPreferencesForWebProcess& sharedPreferencesForWebProcess)
 {
@@ -105,9 +106,8 @@ void LibWebRTCCodecsProxy::stopListeningForIPC(Ref<LibWebRTCCodecsProxy>&& refFr
         decoders.clear();
         auto encoders = std::exchange(protectedThis->m_encoders, { });
         for (auto& encoder : encoders.values()) {
-            webrtc::releaseLocalEncoder(encoder.webrtcEncoder);
-            while (!encoder.encodingCallbacks.isEmpty())
-                encoder.encodingCallbacks.takeFirst()(false);
+            while (!encoder->encodingCallbacks.isEmpty())
+                encoder->encodingCallbacks.takeFirst()(false);
         }
     });
 }
@@ -117,7 +117,7 @@ void LibWebRTCCodecsProxy::initialize()
     m_connection->addWorkQueueMessageReceiver(Messages::LibWebRTCCodecsProxy::messageReceiverName(), m_queue, *this);
 }
 
-auto LibWebRTCCodecsProxy::createDecoderCallback(VideoDecoderIdentifier identifier, bool useRemoteFrames, bool enableAdditionalLogging)
+auto LibWebRTCCodecsProxy::createDecoderCallback(VideoDecoderIdentifier identifier, bool useRemoteFrames, bool enableAdditionalLogging, WebCore::VideoFrameRotation rotation, bool isMirrored)
 {
     RefPtr<RemoteVideoFrameObjectHeap> videoFrameObjectHeap;
     if (useRemoteFrames)
@@ -132,7 +132,7 @@ auto LibWebRTCCodecsProxy::createDecoderCallback(VideoDecoderIdentifier identifi
             });
         });
     }
-    return [weakThis = ThreadSafeWeakPtr { *this }, identifier, connection = m_connection, resourceOwner = m_resourceOwner, videoFrameObjectHeap = WTF::move(videoFrameObjectHeap), frameRateMonitor = WTF::move(frameRateMonitor)] (CVPixelBufferRef pixelBuffer, int64_t timeStamp, int64_t timeStampNs, bool isReordered) mutable {
+    return [weakThis = ThreadSafeWeakPtr { *this }, identifier, rotation, isMirrored, connection = m_connection, resourceOwner = m_resourceOwner, videoFrameObjectHeap = WTF::move(videoFrameObjectHeap), frameRateMonitor = WTF::move(frameRateMonitor)](CVPixelBufferRef pixelBuffer, int64_t timeStamp, int64_t timeStampNs, bool isReordered) mutable {
         RefPtr protectedThis = weakThis.get();
         auto scope = makeScopeExit([&, pixelBuffer = retainPtr(pixelBuffer)] {
             if (!protectedThis)
@@ -152,7 +152,7 @@ auto LibWebRTCCodecsProxy::createDecoderCallback(VideoDecoderIdentifier identifi
         if (frameRateMonitor)
             frameRateMonitor->update();
 
-        auto videoFrame = WebCore::VideoFrameCV::create(MediaTime(timeStampNs, 1), false, WebCore::VideoFrame::Rotation::None, pixelBuffer);
+        auto videoFrame = WebCore::VideoFrameCV::create(MediaTime(timeStampNs, 1), isMirrored, rotation, pixelBuffer);
         if (resourceOwner)
             videoFrame->setOwnershipIdentity(resourceOwner);
         if (!videoFrameObjectHeap) {
@@ -160,14 +160,15 @@ auto LibWebRTCCodecsProxy::createDecoderCallback(VideoDecoderIdentifier identifi
             return;
         }
 
-        auto properties = videoFrameObjectHeap->add(WTF::move(videoFrame));
-        connection->send(Messages::LibWebRTCCodecs::CompletedDecoding { identifier, timeStamp, timeStampNs, WTF::move(properties) }, 0);
+        auto properties = RemoteVideoFrameProxy::properties(videoFrame);
+        auto reference = videoFrameObjectHeap->add(WTF::move(videoFrame));
+        connection->send(Messages::LibWebRTCCodecs::CompletedDecoding { identifier, timeStamp, timeStampNs, reference, WTF::move(properties) }, 0);
     };
 }
 
-std::unique_ptr<WebCore::WebRTCVideoDecoder> LibWebRTCCodecsProxy::createLocalDecoder(VideoDecoderIdentifier identifier, WebCore::VideoCodecType codecType, bool useRemoteFrames, bool enableAdditionalLogging, std::optional<WebCore::PlatformVideoColorSpace>&& colorSpaceOverride)
+std::unique_ptr<WebCore::GPUVideoDecoder> LibWebRTCCodecsProxy::createLocalDecoder(VideoDecoderIdentifier identifier, bool useRemoteFrames, bool enableAdditionalLogging, std::optional<WebCore::PlatformVideoColorSpace>&& colorSpaceOverride, WebCore::VideoFrameRotation rotation, bool isMirrored)
 {
-    return WebRTCVideoDecoder::create(codecType, makeBlockPtr(createDecoderCallback(identifier, useRemoteFrames, enableAdditionalLogging)).get(), WTF::move(colorSpaceOverride));
+    return GPUVideoDecoder::create(makeBlockPtr(createDecoderCallback(identifier, useRemoteFrames, enableAdditionalLogging, rotation, isMirrored)).get(), Ref { workQueue() }, WTF::move(colorSpaceOverride));
 }
 
 static bool validateCodecString(WebCore::VideoCodecType codecType, const String& codecString)
@@ -197,7 +198,7 @@ static bool validateCodecString(WebCore::VideoCodecType codecType, const String&
     return true;
 }
 
-void LibWebRTCCodecsProxy::createDecoder(VideoDecoderIdentifier identifier, WebCore::VideoCodecType codecType, const String& codecString, bool useRemoteFrames, bool enableAdditionalLogging, std::optional<WebCore::PlatformVideoColorSpace>&& colorSpaceOverride, CompletionHandler<void(bool)>&& callback)
+void LibWebRTCCodecsProxy::createDecoder(VideoDecoderIdentifier identifier, WebCore::VideoCodecType codecType, const String& codecString, bool useRemoteFrames, bool enableAdditionalLogging, std::optional<WebCore::PlatformVideoColorSpace>&& colorSpaceOverride, WebCore::VideoFrameRotation rotation, bool isMirrored, CompletionHandler<void(bool)>&& callback)
 {
     assertIsCurrent(workQueue());
 
@@ -208,7 +209,7 @@ void LibWebRTCCodecsProxy::createDecoder(VideoDecoderIdentifier identifier, WebC
         return;
     }
 
-    auto decoder = createLocalDecoder(identifier, codecType, useRemoteFrames, enableAdditionalLogging, WTF::move(colorSpaceOverride));
+    auto decoder = createLocalDecoder(identifier, useRemoteFrames, enableAdditionalLogging, WTF::move(colorSpaceOverride), rotation, isMirrored);
     if (!decoder) {
         callback(false);
         return;
@@ -256,11 +257,16 @@ void LibWebRTCCodecsProxy::flushDecoder(VideoDecoderIdentifier identifier, Compl
     });
 }
 
-void LibWebRTCCodecsProxy::setDecoderFormatDescription(VideoDecoderIdentifier identifier, std::span<const uint8_t> data, uint16_t width, uint16_t height)
+void LibWebRTCCodecsProxy::setDecoderVideoInfo(VideoDecoderIdentifier identifier, Ref<WebCore::VideoInfo>&& videoInfo, CompletionHandler<void(bool)>&& callback)
 {
-    doDecoderTask(identifier, [&](auto& decoder) {
-        decoder.webrtcDecoder->setFormat(data, width, height);
-    });
+    assertIsCurrent(workQueue());
+    auto iterator = m_decoders.find(identifier);
+    if (iterator == m_decoders.end()) {
+        callback(false);
+        return;
+    }
+
+    callback(iterator->value.webrtcDecoder->setVideoInfo(WTF::move(videoInfo)));
 }
 
 void LibWebRTCCodecsProxy::setDecoderColorSpaceOverride(VideoDecoderIdentifier identifier, std::optional<WebCore::PlatformVideoColorSpace>&& colorSpaceOverride)
@@ -272,7 +278,7 @@ void LibWebRTCCodecsProxy::setDecoderColorSpaceOverride(VideoDecoderIdentifier i
 
 void LibWebRTCCodecsProxy::decodeFrame(VideoDecoderIdentifier identifier, int64_t timeStamp, std::span<const uint8_t> data, CompletionHandler<void(bool)>&& callback) WTF_IGNORES_THREAD_SAFETY_ANALYSIS
 {
-    doDecoderTask(identifier, [identifier, connection = Ref { m_connection }, timeStamp, data, callback = WTF::move(callback)] (auto& decoder) mutable {
+    doDecoderTask(identifier, [identifier, connection = Ref { m_connection }, timeStamp, data, callback = WTF::move(callback)](auto& decoder) mutable {
         if (decoder.frameRateMonitor)
             decoder.frameRateMonitor->update();
         if (decoder.webrtcDecoder->decodeFrame(timeStamp, data)) {
@@ -284,14 +290,7 @@ void LibWebRTCCodecsProxy::decodeFrame(VideoDecoderIdentifier identifier, int64_
     });
 }
 
-void LibWebRTCCodecsProxy::setFrameSize(VideoDecoderIdentifier identifier, uint16_t width, uint16_t height) WTF_IGNORES_THREAD_SAFETY_ANALYSIS
-{
-    doDecoderTask(identifier, [&](auto& decoder) {
-        decoder.webrtcDecoder->setFrameSize(width, height);
-    });
-}
-
-void LibWebRTCCodecsProxy::doDecoderTask(VideoDecoderIdentifier identifier, NOESCAPE Function<void(Decoder&)>&& task)
+void LibWebRTCCodecsProxy::doDecoderTask(VideoDecoderIdentifier identifier, NOESCAPE const Function<void(Decoder&)>& task)
 {
     assertIsCurrent(workQueue());
     auto iterator = m_decoders.find(identifier);
@@ -337,61 +336,56 @@ static bool validateEncoderConfiguration(WebCore::VideoCodecType codecType, cons
     return true;
 }
 
-void LibWebRTCCodecsProxy::createEncoder(VideoEncoderIdentifier identifier, WebCore::VideoCodecType codecType, const String& codecString, const Vector<std::pair<String, String>>& parameters, bool useLowLatency, bool useAnnexB, VideoEncoderScalabilityMode scalabilityMode, CompletionHandler<void(bool)>&& callback)
+static constexpr int maximumEncoderDimension = 16384;
+
+static bool validateEncoderSize(WebCore::IntSize size)
+{
+    return size.width() >= 0 && size.height() >= 0 && size.width() <= maximumEncoderDimension && size.height() <= maximumEncoderDimension;
+}
+
+void LibWebRTCCodecsProxy::createEncoder(VideoEncoderIdentifier identifier, WebCore::VideoCodecType codecType, const String& codecString, const Vector<std::pair<String, String>>& parameters, bool useLowLatency, bool useAnnexB, VideoEncoderScalabilityMode scalabilityMode, WebCore::IntSize size, CompletionHandler<void(bool)>&& callback)
 {
     assertIsCurrent(workQueue());
 
     MESSAGE_CHECK_COMPLETION(!m_encoders.contains(identifier), callback(false));
-
-    std::map<std::string, std::string> rtcParameters;
-    for (auto& parameter : parameters)
-        rtcParameters.emplace(parameter.first.utf8().data(), parameter.second.utf8().data());
 
     if (codecType != WebCore::VideoCodecType::H264 && codecType != WebCore::VideoCodecType::H265) {
         callback(false);
         return;
     }
 
-    if (!validateEncoderConfiguration(codecType, codecString, useLowLatency, scalabilityMode)) {
+    if (!validateEncoderConfiguration(codecType, codecString, useLowLatency, scalabilityMode) || !validateEncoderSize(size)) {
         callback(false);
         return;
     }
 
-    auto errorBlock = makeBlockPtr([weakThis = ThreadSafeWeakPtr { *this }, queue = m_queue, identifier](bool result) {
+    auto errorBlock = [weakThis = ThreadSafeWeakPtr { *this }, identifier](bool result) {
         if (RefPtr protectedThis = weakThis.get())
             protectedThis->notifyEncoderResult(identifier, result);
-    });
-    auto newFrameBlock = makeBlockPtr([weakThis = ThreadSafeWeakPtr { *this }, queue = m_queue, connection = m_connection, identifier](const uint8_t* buffer, size_t size, const webrtc::WebKitEncodedFrameInfo& info) {
-        connection->send(Messages::LibWebRTCCodecs::CompletedEncoding { identifier, unsafeMakeSpan(buffer, size), info }, 0);
+    };
+    auto newFrameBlock = [weakThis = ThreadSafeWeakPtr { *this }, connection = m_connection, identifier](std::span<const uint8_t> buffer, const WebCore::GPUVideoEncoderFrameInfo& frameInfo) {
+        connection->send(Messages::LibWebRTCCodecs::CompletedEncoding { identifier, buffer, frameInfo }, 0);
         if (RefPtr protectedThis = weakThis.get())
             protectedThis->notifyEncoderResult(identifier, true);
-    });
-    auto newConfigurationBlock = makeBlockPtr([connection = m_connection, identifier](const uint8_t* buffer, size_t size) {
-        // Current encoders are limited to this configuration. We might want in the future to let encoders notify which colorSpace they are selecting.
-        PlatformVideoColorSpace colorSpace { .primaries = PlatformVideoColorPrimaries::Bt709, .transfer = PlatformVideoTransferCharacteristics::Iec6196621, .matrix = PlatformVideoMatrixCoefficients::Bt709, .fullRange = true };
-        connection->send(Messages::LibWebRTCCodecs::SetEncodingConfiguration { identifier, unsafeMakeSpan(buffer, size), colorSpace }, 0);
-    });
+    };
+    auto newConfigurationBlock = [connection = m_connection, identifier](std::span<const uint8_t> buffer, const PlatformVideoColorSpace& encoderColorSpace) {
+        connection->send(Messages::LibWebRTCCodecs::SetEncodingConfiguration { identifier, buffer, encoderColorSpace }, 0);
+    };
 
-    webrtc::LocalEncoderScalabilityMode rtcScalabilityMode;
-    switch (scalabilityMode) {
-    case VideoEncoderScalabilityMode::L1T1:
-        rtcScalabilityMode = webrtc::LocalEncoderScalabilityMode::L1T1;
-        break;
-    case VideoEncoderScalabilityMode::L1T2:
-        rtcScalabilityMode = webrtc::LocalEncoderScalabilityMode::L1T2;
-        break;
-    case VideoEncoderScalabilityMode::L1T3:
-        callback(false);
-        return;
-    }
-    auto* encoder = webrtc::createLocalEncoder(webrtc::SdpVideoFormat { codecType == WebCore::VideoCodecType::H264 ? "H264" : "H265", rtcParameters }, useAnnexB, rtcScalabilityMode, newFrameBlock.get(), newConfigurationBlock.get(), errorBlock.get());
+    auto encoder = WebCore::GPUVideoEncoder::create({
+        .codecType = codecType,
+        .useAnnexB = useAnnexB,
+        .scalabilityMode = scalabilityMode,
+        .isLowLatencyEnabled = useLowLatency,
+        .size = size,
+        .queue = workQueue()
+    }, parameters, WTF::move(newFrameBlock), WTF::move(newConfigurationBlock), WTF::move(errorBlock));
     if (!encoder) {
         callback(false);
         return;
     }
 
-    webrtc::setLocalEncoderLowLatency(encoder, useLowLatency);
-    auto result = m_encoders.add(identifier, Encoder { encoder, makeUnique<SharedVideoFrameReader>(Ref { m_videoFrameObjectHeap }, m_resourceOwner), { }, codecType, useLowLatency });
+    auto result = m_encoders.add(identifier, makeUniqueRef<Encoder>(encoder.releaseNonNull(), makeUniqueRef<SharedVideoFrameReader>(Ref { m_videoFrameObjectHeap }, m_resourceOwner), Deque<CompletionHandler<void(bool)>> { }, codecType, useLowLatency));
     ASSERT_UNUSED(result, result.isNewEntry || IPC::isTestingIPC());
     m_hasEncodersOrDecoders = true;
     callback(true);
@@ -401,12 +395,10 @@ void LibWebRTCCodecsProxy::releaseEncoder(VideoEncoderIdentifier identifier)
 {
     assertIsCurrent(workQueue());
     auto encoder = m_encoders.take(identifier);
-    if (!encoder.webrtcEncoder)
+    if (!encoder)
         return;
 
-    webrtc::releaseLocalEncoder(encoder.webrtcEncoder);
-
-    m_queue->dispatch([encodingCallbacks = WTF::move(encoder.encodingCallbacks)] () mutable {
+    m_queue->dispatch([encodingCallbacks = WTF::move(encoder->encodingCallbacks)] () mutable {
         while (!encodingCallbacks.isEmpty())
             encodingCallbacks.takeFirst()(-2);
     });
@@ -414,7 +406,7 @@ void LibWebRTCCodecsProxy::releaseEncoder(VideoEncoderIdentifier identifier)
     m_hasEncodersOrDecoders = !m_encoders.isEmpty() || !m_decoders.isEmpty();
 }
 
-static bool NODELETE validateEncoderInitializationData(WebCore::VideoCodecType codecType, bool useLowLatency, size_t width, size_t height)
+NODELETE static bool validateEncoderInitializationData(WebCore::VideoCodecType codecType, bool useLowLatency, size_t width, size_t height)
 {
     switch (codecType) {
     case WebCore::VideoCodecType::H264:
@@ -441,7 +433,7 @@ void LibWebRTCCodecsProxy::initializeEncoder(VideoEncoderIdentifier identifier, 
         encoder->isInvalid = true;
         return;
     }
-    webrtc::initializeLocalEncoder(encoder->webrtcEncoder, width, height, startBitrate, maxBitrate, minBitrate, maxFramerate);
+    encoder->gpuEncoder->initialize(width, height, startBitrate, maxBitrate, minBitrate, maxFramerate);
 }
 
 LibWebRTCCodecsProxy::Encoder* LibWebRTCCodecsProxy::findEncoder(VideoEncoderIdentifier identifier)
@@ -449,23 +441,7 @@ LibWebRTCCodecsProxy::Encoder* LibWebRTCCodecsProxy::findEncoder(VideoEncoderIde
     auto iterator = m_encoders.find(identifier);
     if (iterator == m_encoders.end())
         return nullptr;
-    return &iterator->value;
-}
-
-static inline webrtc::VideoRotation NODELETE toWebRTCVideoRotation(WebCore::VideoFrame::Rotation rotation)
-{
-    switch (rotation) {
-    case WebCore::VideoFrame::Rotation::None:
-        return webrtc::kVideoRotation_0;
-    case WebCore::VideoFrame::Rotation::UpsideDown:
-        return webrtc::kVideoRotation_180;
-    case WebCore::VideoFrame::Rotation::Right:
-        return webrtc::kVideoRotation_90;
-    case WebCore::VideoFrame::Rotation::Left:
-        return webrtc::kVideoRotation_270;
-    }
-    ASSERT_NOT_REACHED();
-    return webrtc::kVideoRotation_0;
+    return iterator->value.ptr();
 }
 
 void LibWebRTCCodecsProxy::encodeFrame(VideoEncoderIdentifier identifier, SharedVideoFrame&& sharedVideoFrame, int64_t timeStamp, std::optional<uint64_t> duration, bool shouldEncodeAsKeyFrame, CompletionHandler<void(bool)>&& callback)
@@ -487,10 +463,16 @@ void LibWebRTCCodecsProxy::encodeFrame(VideoEncoderIdentifier identifier, Shared
     }
 
     if (CVPixelBufferGetPixelFormatType(pixelBuffer.get()) == kCVPixelFormatType_32BGRA) {
-        if (!m_pixelBufferConformer) {
-            m_pixelBufferConformer = makeUnique<WebCore::PixelBufferConformerCV>((__bridge CFDictionaryRef)@{ (__bridge NSString *)kCVPixelBufferPixelFormatTypeKey: @(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange) });
-        }
+        sharedVideoFrame.colorSpace = srgbAsBT709YUVColorSpace();
+        if (!m_pixelBufferConformer)
+            lazyInitialize(m_pixelBufferConformer, makeUnique<WebCore::PixelBufferConformerCV>((__bridge CFDictionaryRef)@{ (__bridge NSString *)kCVPixelBufferPixelFormatTypeKey: @(kCVPixelFormatType_420YpCbCr8BiPlanarFullRange) }));
         pixelBuffer = m_pixelBufferConformer->convert(pixelBuffer.get());
+        if (!pixelBuffer) {
+            callback(false);
+            return;
+        }
+    } else if (auto pixelFormat = PixelBufferConverter::pixelFormatWithoutAlpha(CVPixelBufferGetPixelFormatType(pixelBuffer))) {
+        pixelBuffer = encoder->pixelBufferConverter.convert(pixelBuffer, *pixelFormat);
         if (!pixelBuffer) {
             callback(false);
             return;
@@ -498,8 +480,9 @@ void LibWebRTCCodecsProxy::encodeFrame(VideoEncoderIdentifier identifier, Shared
     }
 
 #if !PLATFORM(MACCATALYST)
+    attachColorSpaceToPixelBuffer(sharedVideoFrame.colorSpace, pixelBuffer);
     encoder->encodingCallbacks.append(WTF::move(callback));
-    webrtc::encodeLocalEncoderFrame(encoder->webrtcEncoder, pixelBuffer.get(), Seconds(sharedVideoFrame.time.toDouble()).nanoseconds(), timeStamp, duration, toWebRTCVideoRotation(sharedVideoFrame.rotation), shouldEncodeAsKeyFrame);
+    encoder->gpuEncoder->encodeFrame(pixelBuffer.get(), Seconds(sharedVideoFrame.time.toDouble()).nanoseconds(), timeStamp, duration, sharedVideoFrame.rotation, sharedVideoFrame.mirrored, shouldEncodeAsKeyFrame);
 #else
     callback(false);
 #endif
@@ -539,7 +522,7 @@ void LibWebRTCCodecsProxy::flushEncoder(VideoEncoderIdentifier identifier, Compl
 {
     assertIsCurrent(workQueue());
     if (auto* encoder = findEncoder(identifier))
-        webrtc::flushLocalEncoder(encoder->webrtcEncoder);
+        encoder->gpuEncoder->flush();
     // FIXME: It would be nice to ASSERT that when executing callback, the encoding task deque is empty.
     m_queue->dispatch(WTF::move(callback));
 }
@@ -555,7 +538,7 @@ void LibWebRTCCodecsProxy::setEncodeRates(VideoEncoderIdentifier identifier, uin
     if (!encoder)
         return;
 
-    webrtc::setLocalEncoderRates(encoder->webrtcEncoder, bitRate, frameRate);
+    encoder->gpuEncoder->setRates(bitRate, frameRate);
 }
 
 void LibWebRTCCodecsProxy::setSharedVideoFrameSemaphore(VideoEncoderIdentifier identifier, IPC::Semaphore&& semaphore)

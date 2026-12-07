@@ -1,6 +1,9 @@
 # FIXME: Remove once source files are fixed. https://bugs.webkit.org/show_bug.cgi?id=312034
 WEBKIT_ADD_TARGET_CXX_FLAGS(WebKitLegacy -Wno-unused-parameter)
 
+# Unlike other parts of the WebKit stack, WKL's Objective-C API isn't annotated for export.
+target_compile_options(WebKitLegacy PRIVATE "$<$<COMPILE_LANGUAGE:OBJC,OBJCXX>:-fvisibility=default>")
+
 WEBKIT_ADD_PREFIX_HEADER(WebKitLegacy WebKitLegacyPrefix.h PREFIX_LANGUAGES CXX OBJC OBJCXX)
 
 find_library(UIKIT_LIBRARY UIKit)
@@ -8,15 +11,15 @@ find_library(APPLICATIONSERVICES_LIBRARY ApplicationServices)
 find_library(QUARTZ_LIBRARY Quartz)
 find_library(SECURITYINTERFACE_LIBRARY SecurityInterface)
 
-list(APPEND WebKitLegacy_PRIVATE_LIBRARIES
-    PAL
-)
 if (WEBKIT_SDK_IS_IOS_FAMILY)
     list(APPEND WebKitLegacy_PRIVATE_LIBRARIES ${UIKIT_LIBRARY})
 endif ()
-if (WEBKIT_SDK_IS_MACOS)
+if (WEBKIT_PLATFORM_MAC)
     list(APPEND WebKitLegacy_PRIVATE_LIBRARIES ${SECURITYINTERFACE_LIBRARY})
 endif ()
+
+# FIXME: Unset for production-style CMake builds.
+list(APPEND WebKitLegacy_PRIVATE_DEFINITIONS ENABLE_WEBKIT_UNSET_DYLD_FRAMEWORK_PATH)
 
 list(APPEND WebKitLegacy_PRIVATE_INCLUDE_DIRECTORIES
     "${PAL_FRAMEWORK_HEADERS_DIR}"
@@ -47,33 +50,32 @@ list(APPEND WebKitLegacy_PRIVATE_INCLUDE_DIRECTORIES
 
 list(APPEND WebKitLegacy_UNIFIED_SOURCE_LIST_FILES
     SourcesCocoa.txt
+    SourcesCMakeCocoa.txt
 )
-# FIXME: Test building on iOS and then enable on iOS.
-if (NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
+if (WEBKIT_PLATFORM_MAC)
     list(APPEND WebKitLegacy_UNIFIED_SOURCE_LIST_FILES
-        SourcesCMakeCocoa.txt
+        SourcesCMakeMac.txt
     )
 endif ()
 WEBKIT_COMPUTE_SOURCES(WebKitLegacy)
 
 list(APPEND WebKitLegacy_SOURCES
-    WebCoreSupport/LegacySocketProvider.cpp
     WebCoreSupport/LegacyWebPageDebuggable.cpp
     WebCoreSupport/LegacyWebPageInspectorController.cpp
     WebCoreSupport/WebCryptoClient.mm
 
     cf/WebCoreSupport/WebInspectorClientCF.cpp
 
-    mac/DefaultDelegates/WebDefaultEditingDelegate.m
+    mac/DefaultDelegates/WebDefaultEditingDelegate.mm
 
-    mac/Misc/WebKitErrors.m
+    mac/Misc/WebKitErrors.mm
     mac/Misc/WebKitLogging.m
     mac/Misc/WebKitStatistics.m
-    mac/Misc/WebNSDictionaryExtras.m
+    mac/Misc/WebNSDictionaryExtras.mm
     mac/Misc/WebNSURLRequestExtras.m
 
-    mac/WebView/WebFeature.m
-    mac/WebView/WebFormDelegate.m
+    mac/WebView/WebFeature.mm
+    mac/WebView/WebFormDelegate.mm
 )
 
 # Preferences codegen.
@@ -83,12 +85,12 @@ set(WebKitLegacy_WEB_PREFERENCES_TEMPLATES
     ${WEBKITLEGACY_DIR}/mac/Scripts/PreferencesTemplates/WebPreferencesExperimentalFeatures.mm.erb
     ${WEBKITLEGACY_DIR}/mac/Scripts/PreferencesTemplates/WebPreferencesDefinitions.h.erb
 )
-set(WebKitLegacy_WEB_PREFERENCES ${WTF_SCRIPTS_DIR}/Preferences/UnifiedWebPreferences.yaml)
+set(WebKitLegacy_WEB_PREFERENCES ${WTF_SCRIPTS_DIR}/Preferences/UnifiedWebPreferences.yaml ${WEB_PREFERENCES_ADDITIONS})
 set_source_files_properties(${WebKitLegacy_WEB_PREFERENCES} PROPERTIES GENERATED TRUE)
 
 add_custom_command(
     OUTPUT ${WebKitLegacy_DERIVED_SOURCES_DIR}/WebViewPreferencesChangedGenerated.mm ${WebKitLegacy_DERIVED_SOURCES_DIR}/WebPreferencesInternalFeatures.mm ${WebKitLegacy_DERIVED_SOURCES_DIR}/WebPreferencesExperimentalFeatures.mm ${WebKitLegacy_DERIVED_SOURCES_DIR}/WebPreferencesDefinitions.h
-    DEPENDS ${WebKitLegacy_WEB_PREFERENCES_TEMPLATES} ${WebKitLegacy_WEB_PREFERENCES} WTF_CopyPreferences
+    DEPENDS ${WebKitLegacy_WEB_PREFERENCES_TEMPLATES} ${WebKitLegacy_WEB_PREFERENCES} WTF_CopyPreferences ${WEBKITADDITIONS_HEADERS_DEPENDENCIES}
     COMMAND ${Ruby_EXECUTABLE} ${WTF_SCRIPTS_DIR}/GeneratePreferences.rb --frontend WebKitLegacy --outputDir "${WebKitLegacy_DERIVED_SOURCES_DIR}" --template "$<JOIN:${WebKitLegacy_WEB_PREFERENCES_TEMPLATES},;--template;>" ${WebKitLegacy_WEB_PREFERENCES}
     COMMAND_EXPAND_LISTS
     VERBATIM
@@ -107,30 +109,23 @@ list(APPEND WebKitLegacy_SOURCES
     ${WebKitLegacy_DERIVED_SOURCES_DIR}/WebPreferencesExperimentalFeatures.mm
 )
 
-if (WEBKIT_SDK_IS_MACOS)
+if (WEBKIT_PLATFORM_MAC)
 list(APPEND WebKitLegacy_SOURCES
-    mac/History/WebURLsWithTitles.m
-
-    mac/Misc/WebNSControlExtras.m
     mac/Misc/WebNSEventExtras.m
-    mac/Misc/WebNSImageExtras.m
-    mac/Misc/WebNSPrintOperationExtras.m
-    mac/Misc/WebNSViewExtras.m
     mac/Misc/WebNSWindowExtras.m
 
-    mac/Panels/WebAuthenticationPanel.m
-    mac/Panels/WebPanelAuthenticationHandler.m
+    mac/Panels/WebPanelAuthenticationHandler.mm
 
-    mac/WebCoreSupport/WebJavaScriptTextInputPanel.m
+    mac/WebCoreSupport/WebJavaScriptTextInputPanel.mm
 )
 endif ()
 
 if (WEBKIT_SDK_IS_IOS_FAMILY)
 list(APPEND WebKitLegacy_SOURCES
-    ios/DefaultDelegates/WebDefaultFormDelegate.m
-    ios/DefaultDelegates/WebDefaultFrameLoadDelegate.m
-    ios/DefaultDelegates/WebDefaultResourceLoadDelegate.m
-    ios/DefaultDelegates/WebDefaultUIKitDelegate.m
+    ios/DefaultDelegates/WebDefaultFormDelegate.mm
+    ios/DefaultDelegates/WebDefaultFrameLoadDelegate.mm
+    ios/DefaultDelegates/WebDefaultResourceLoadDelegate.mm
+    ios/DefaultDelegates/WebDefaultUIKitDelegate.mm
 
     ios/Misc/WebGeolocationCoreLocationProvider.mm
     ios/Misc/WebGeolocationProviderIOS.mm
@@ -152,90 +147,18 @@ list(APPEND WebKitLegacy_SOURCES
     ios/WebView/WebPDFViewIOS.mm
     ios/WebView/WebPDFViewPlaceholder.mm
     ios/WebView/WebPlainWhiteView.mm
-
-    mac/DefaultDelegates/WebDefaultPolicyDelegate.mm
-    mac/DefaultDelegates/WebDefaultUIDelegate.mm
-
-    mac/WebView/WebPDFDocumentExtras.mm
-
-    mac/History/BackForwardList.mm
-    mac/History/BinaryPropertyList.cpp
-    mac/History/HistoryPropertyList.mm
-    mac/History/WebHistory.mm
-    mac/History/WebHistoryItem.mm
-
-    mac/Misc/WebCache.mm
-    mac/Misc/WebCoreStatistics.mm
-    mac/Misc/WebDownload.mm
-    mac/Misc/WebElementDictionary.mm
-    mac/Misc/WebKitLogInitialization.mm
-    mac/Misc/WebKitNSStringExtras.mm
-    mac/Misc/WebKitVersionChecks.mm
-    mac/Misc/WebLocalizableStrings.mm
-    mac/Misc/WebLocalizableStringsInternal.mm
-    mac/Misc/WebNSDataExtras.mm
-    mac/Misc/WebNSFileManagerExtras.mm
-    mac/Misc/WebNSObjectExtras.mm
-    mac/Misc/WebNSURLExtras.mm
-    mac/Misc/WebNSUserDefaultsExtras.mm
-    mac/Misc/WebUserContentURLPattern.mm
-
-    mac/Plugins/WebPluginPackage.mm
-
-    mac/Storage/WebDatabaseManager.mm
-    mac/Storage/WebDatabaseManagerClient.mm
-    mac/Storage/WebDatabaseProvider.mm
-    mac/Storage/WebDatabaseQuotaManager.mm
-    mac/Storage/WebStorageManager.mm
-    mac/Storage/WebStorageTrackerClient.mm
-
-    mac/WebCoreSupport/LegacyHistoryItemClient.mm
-    mac/WebCoreSupport/WebAlternativeTextClient.mm
-    mac/WebCoreSupport/WebChromeClient.mm
-    mac/WebCoreSupport/WebContextMenuClient.mm
-    mac/WebCoreSupport/WebDragClient.mm
-    mac/WebCoreSupport/WebEditorClient.mm
-    mac/WebCoreSupport/WebFrameNetworkingContext.mm
-    mac/WebCoreSupport/WebGeolocationClient.mm
-    mac/WebCoreSupport/WebKitFullScreenListener.mm
-    mac/WebCoreSupport/WebMediaKeySystemClient.mm
-    mac/WebCoreSupport/WebNotificationClient.mm
-    mac/WebCoreSupport/WebOpenPanelResultListener.mm
-    mac/WebCoreSupport/WebPaymentCoordinatorClient.mm
-    mac/WebCoreSupport/WebPlatformStrategies.mm
-    mac/WebCoreSupport/WebPluginInfoProvider.mm
-    mac/WebCoreSupport/WebProgressTrackerClient.mm
-    mac/WebCoreSupport/WebSecurityOrigin.mm
-    mac/WebCoreSupport/WebSelectionServiceController.mm
-    mac/WebCoreSupport/WebValidationMessageClient.mm
-    mac/WebCoreSupport/WebVisitedLinkStore.mm
-
-    mac/WebInspector/WebInspectorFrontend.mm
-    mac/WebInspector/WebNodeHighlight.mm
-    mac/WebInspector/WebNodeHighlightView.mm
-    mac/WebInspector/WebNodeHighlighter.mm
-
-    mac/WebView/WebArchive.mm
-    mac/WebView/WebDelegateImplementationCaching.mm
-    mac/WebView/WebDeviceOrientation.mm
-    mac/WebView/WebDeviceOrientationProviderMock.mm
-    mac/WebView/WebDocumentLoaderMac.mm
-    mac/WebView/WebGeolocationPosition.mm
-    mac/WebView/WebHTMLRepresentation.mm
-    mac/WebView/WebIndicateLayer.mm
-    mac/WebView/WebMediaPlaybackTargetPicker.mm
-    mac/WebView/WebNavigationData.mm
-    mac/WebView/WebNotification.mm
-    mac/WebView/WebPolicyDelegate.mm
-    mac/WebView/WebPreferences.mm
-    mac/WebView/WebPreferencesDefaultValues.mm
-    mac/WebView/WebResource.mm
-    mac/WebView/WebTextIterator.mm
-    mac/WebView/WebViewData.mm
 )
 endif ()
 
 set(WebKitLegacy_OUTPUT_NAME WebKitLegacy)
+
+# Used to substitute placeholders in Info.plist.
+set(BUNDLE_VERSION "${MACOSX_FRAMEWORK_BUNDLE_VERSION}")
+set(SHORT_VERSION_STRING "${MACOSX_FRAMEWORK_SHORT_VERSION_STRING}")
+set(PRODUCT_NAME "WebKitLegacy")
+set(PRODUCT_BUNDLE_IDENTIFIER "com.apple.WebKitLegacy")
+
+WEBKIT_PROCESS_INFO_PLIST(${WEBKITLEGACY_DIR}/mac/Info.plist ${CMAKE_CURRENT_BINARY_DIR}/WebKitLegacy-Info.plist TARGET WebKitLegacy)
 
 # Platform-specific configuration, selected by the target SDK.
 if (WEBKIT_SDK_IS_IOS_FAMILY)
@@ -243,25 +166,20 @@ if (WEBKIT_SDK_IS_IOS_FAMILY)
 target_compile_options(WebKitLegacy PRIVATE
     "$<$<COMPILE_LANGUAGE:OBJC>:-std=gnu99>")
 
-set(BUNDLE_VERSION "${MACOSX_FRAMEWORK_BUNDLE_VERSION}")
-set(SHORT_VERSION_STRING "${WEBKIT_MAC_VERSION}")
-set(PRODUCT_NAME "WebKitLegacy")
-set(PRODUCT_BUNDLE_IDENTIFIER "com.apple.WebKitLegacy")
-configure_file(${WEBKITLEGACY_DIR}/mac/Info.plist ${CMAKE_CURRENT_BINARY_DIR}/WebKitLegacy-Info.plist)
-execute_process(COMMAND plutil -insert MinimumOSVersion -string "${CMAKE_OSX_DEPLOYMENT_TARGET}" ${CMAKE_CURRENT_BINARY_DIR}/WebKitLegacy-Info.plist)
-execute_process(COMMAND plutil -insert UIDeviceFamily -json "[1,2]" ${CMAKE_CURRENT_BINARY_DIR}/WebKitLegacy-Info.plist)
-
-set(WebKitLegacy_POST_BUILD_COMMAND
-    ${CMAKE_COMMAND} -E copy ${CMAKE_CURRENT_BINARY_DIR}/WebKitLegacy-Info.plist
-        ${CMAKE_LIBRARY_OUTPUT_DIRECTORY}/WebKitLegacy.framework/Info.plist
-)
 set_target_properties(WebKitLegacy PROPERTIES
     INSTALL_NAME_DIR "${WebKitLegacy_INSTALL_NAME_DIR}"
 )
 
 target_link_options(WebKitLegacy PRIVATE
-    -exported_symbols_list ${WEBKITLEGACY_DIR}/WebKitLegacy-iOS.exp
+    "LINKER:-exported_symbols_list,${WEBKITLEGACY_DIR}/WebKitLegacy-iOS.exp"
 )
+# WebEventRegion.mm is compiled only with ENABLE(IOS_TOUCH_EVENTS), which
+# requires the internal SDK.
+if (ENABLE_IOS_TOUCH_EVENTS)
+    target_link_options(WebKitLegacy PRIVATE
+        "LINKER:-exported_symbols_list,${WEBKITLEGACY_DIR}/WebKitLegacy-iOS-touch-events.exp"
+    )
+endif ()
 
 # FIXME: Generate this list dynamically (from `tapi reexport` against the
 # migrated WebCore headers + ios/WebKit.iOS.exp + mac/WebKit.exp) instead of
@@ -275,7 +193,6 @@ target_link_options(WebKitLegacy PRIVATE
 
 list(APPEND WebKitLegacy_PRIVATE_LIBRARIES
     "-F${CMAKE_LIBRARY_OUTPUT_DIRECTORY}"
-    "-framework SecurityInterface"
     "-framework WebCore"
 )
 add_dependencies(WebKitLegacy WebCore)
@@ -1067,6 +984,9 @@ set(_wkl_excluded_for_ios
     WebWindowAnimation.h
 )
 
+# The foreach below stages these postprocessed; a plain copy would replace them.
+list(REMOVE_ITEM WebKitLegacy_PUBLIC_FRAMEWORK_HEADERS ${WebKitLegacy_LEGACY_FORWARDING_HEADERS_FILES})
+
 # Apply the same exclusion to WebKitLegacy_PUBLIC_FRAMEWORK_HEADERS so
 # WEBKIT_COPY_FILES doesn't stage them. Also drop ${WEBCORE_DIR} entries: the
 # foreach below stages forwarding stubs instead.
@@ -1099,10 +1019,15 @@ file(MAKE_DIRECTORY "${_wkl_migrate_tmp_dir}")
 
 # unifdef flags mirror Source/WebKitLegacy/scripts/postprocess-header-rule.
 # WK_PLATFORM_NAME = iphonesimulator | iphoneos. CMAKE_OSX_SYSROOT distinguishes.
-if (CMAKE_OSX_SYSROOT MATCHES "[Ss]imulator")
-    set(_wkl_unifdef_args -B -DTARGET_OS_IPHONE=1 -DTARGET_OS_SIMULATOR=1 -DUSE_APPLE_INTERNAL_SDK=1)
+if (USE_APPLE_INTERNAL_SDK)
+    set(_wkl_use_apple_internal_sdk 1)
 else ()
-    set(_wkl_unifdef_args -B -DTARGET_OS_IPHONE=1 -DTARGET_OS_SIMULATOR=0 -DUSE_APPLE_INTERNAL_SDK=1)
+    set(_wkl_use_apple_internal_sdk 0)
+endif ()
+if (CMAKE_OSX_SYSROOT MATCHES "[Ss]imulator")
+    set(_wkl_unifdef_args -B -DTARGET_OS_IPHONE=1 -DTARGET_OS_SIMULATOR=1 -DUSE_APPLE_INTERNAL_SDK=${_wkl_use_apple_internal_sdk})
+else ()
+    set(_wkl_unifdef_args -B -DTARGET_OS_IPHONE=1 -DTARGET_OS_SIMULATOR=0 -DUSE_APPLE_INTERNAL_SDK=${_wkl_use_apple_internal_sdk})
 endif ()
 # ENABLE_TOUCH_EVENTS / ENABLE_IOS_GESTURE_EVENTS: postprocess uses 0 / 1
 # depending on the env value being non-empty. Mirror via cmake variable check.
@@ -1178,6 +1103,9 @@ foreach (_file ${WebKitLegacy_LEGACY_FORWARDING_HEADERS_FILES})
 endforeach ()
 
 set(_wkl_fw "${CMAKE_LIBRARY_OUTPUT_DIRECTORY}/WebKitLegacy.framework")
+if (WEBKIT_SDK_IS_MACOS)
+    string(APPEND _wkl_fw "/Versions/A")
+endif ()
 file(MAKE_DIRECTORY "${_wkl_fw}")
 file(MAKE_DIRECTORY "${_wkl_fw}/Modules")
 
@@ -1186,8 +1114,6 @@ if (NOT EXISTS "${_wkl_fw}/PrivateHeaders")
                      "${_wkl_fw}/PrivateHeaders" SYMBOLIC)
 endif ()
 
-configure_file(${WEBKITLEGACY_DIR}/Modules/WebKitLegacy.modulemap
-               ${_wkl_fw}/Modules/module.modulemap COPYONLY)
 set(_wkl_modulemap_body "")
 foreach (_file ${WebKitLegacy_LEGACY_FORWARDING_HEADERS_FILES})
     get_filename_component(_name "${_file}" NAME)
@@ -1197,11 +1123,18 @@ foreach (_file ${WebKitLegacy_LEGACY_FORWARDING_HEADERS_FILES})
     string(APPEND _wkl_modulemap_body "    header \"${_name}\"\n")
 endforeach ()
 string(APPEND _wkl_modulemap_body "    header \"WorkAround173516139.h\"\n")
-file(WRITE ${_wkl_fw}/Modules/module.private.modulemap
+set(_wkl_private_modulemap_staged ${CMAKE_CURRENT_BINARY_DIR}/WebKitLegacy-module.private.modulemap)
+file(CONFIGURE OUTPUT ${_wkl_private_modulemap_staged} @ONLY CONTENT
 "framework module WebKitLegacy [system] {
 ${_wkl_modulemap_body}    export *
 }
 ")
+WEBKIT_COPY_MODULE_MAPS(WebKitLegacy_CopyModules ${_wkl_fw}/Modules STAMP
+    PUBLIC ${WEBKITLEGACY_DIR}/Modules/WebKitLegacy.modulemap
+    PRIVATE ${_wkl_private_modulemap_staged})
+add_dependencies(WebKitLegacy WebKitLegacy_CopyModules)
+list(APPEND WebKitLegacy_INTERFACE_DEPENDENCIES WebKitLegacy_CopyModules)
+unset(_wkl_private_modulemap_staged)
 unset(_wkl_modulemap_body)
 configure_file(${WEBKITLEGACY_DIR}/Modules/WorkAround173516139.h
                ${WebKitLegacy_FRAMEWORK_HEADERS_DIR}/WebKitLegacy/WorkAround173516139.h
@@ -1259,6 +1192,31 @@ endif ()
 
 add_definitions(-iframework ${QUARTZ_LIBRARY}/Frameworks)
 add_definitions(-iframework ${APPLICATIONSERVICES_LIBRARY}/Versions/Current/Frameworks)
+
+if (WebKitLegacy_INSTALL_NAME_DIR)
+    set_target_properties(WebKitLegacy PROPERTIES
+        INSTALL_NAME_DIR "${WebKitLegacy_INSTALL_NAME_DIR}"
+    )
+endif ()
+
+set(WebKitLegacy_XIBS
+    ${WEBKITLEGACY_DIR}/en.lproj/WebJavaScriptTextInputPanel.xib
+    ${WEBKITLEGACY_DIR}/mac/Panels/en.lproj/WebAuthenticationPanel.xib
+)
+set(_wkl_localized_resources_dir ${CMAKE_LIBRARY_OUTPUT_DIRECTORY}/WebKitLegacy.framework/Versions/A/Resources/en.lproj)
+foreach (_xib IN LISTS WebKitLegacy_XIBS)
+    get_filename_component(_nib_name ${_xib} NAME_WE)
+    set(_nib ${_wkl_localized_resources_dir}/${_nib_name}.nib)
+    add_custom_command(OUTPUT ${_nib}
+        COMMAND ${CMAKE_COMMAND} -E make_directory ${_wkl_localized_resources_dir}
+        COMMAND ibtool --compile ${_nib} ${_xib}
+        DEPENDS ${_xib}
+        VERBATIM)
+    list(APPEND WebKitLegacy_NIBS ${_nib})
+endforeach ()
+add_custom_target(WebKitLegacy_CompileXIBs DEPENDS ${WebKitLegacy_NIBS})
+add_dependencies(WebKitLegacy WebKitLegacy_CompileXIBs)
+WEBKIT_ADD_CODE_SIGN_INPUTS(WebKitLegacy ${WebKitLegacy_NIBS})
 
 
 # WebKit reexports WebKitLegacy, so the legacy ObjC API is part of WebKit's
@@ -1519,19 +1477,26 @@ set(WebKitLegacy_FORWARDED_PRIVATE_HEADERS
 # Make the above also available from <WebKitLegacy/X.h> imports.
 set(WebKitLegacy_PRIVATE_FRAMEWORK_HEADERS
     ${WebKitLegacy_FORWARDED_PUBLIC_HEADERS}
-    ${WebKitLegacy_FORWARDED_PRIVATE_HEADERS})
+    ${WebKitLegacy_FORWARDED_PRIVATE_HEADERS}
+)
 
-list(APPEND WebKitLegacy_INTERFACE_DEPENDENCIES WebKitLegacy_ForwardHeaders WebKitLegacy_ForwardPrivateHeaders)
+list(APPEND WebKitLegacy_INTERFACE_DEPENDENCIES WebKitLegacy_ForwardHeaders WebKitLegacy_ForwardPrivateHeaders WebKitLegacy_CopyPrivateHeaders)
 
 WEBKIT_COPY_FILES(WebKitLegacy_ForwardHeaders
     DESTINATION ${WebKit_HEADERS_DIR}
     FILES ${WebKitLegacy_FORWARDED_PUBLIC_HEADERS}
-    COMMAND ${PERL_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/forward-headers-cmake.pl
+    COMMAND ${PERL_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/forward-headers-cmake.pl --webkit
     FLATTENED
 )
 WEBKIT_COPY_FILES(WebKitLegacy_ForwardPrivateHeaders
     DESTINATION ${WebKit_PRIVATE_HEADERS_DIR}
     FILES ${WebKitLegacy_FORWARDED_PRIVATE_HEADERS}
+    COMMAND ${PERL_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/forward-headers-cmake.pl --webkit
+    FLATTENED
+)
+WEBKIT_COPY_FILES(WebKitLegacy_CopyPrivateHeaders
+    DESTINATION ${WebKitLegacy_HEADERS_DIR}
+    FILES ${WebKitLegacy_PRIVATE_FRAMEWORK_HEADERS}
     COMMAND ${PERL_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/forward-headers-cmake.pl
     FLATTENED
 )

@@ -33,7 +33,6 @@ namespace WebCore {
 namespace Style {
 
 inline ComputedStyleBase::ComputedStyleBase(ComputedStyleBase&&) = default;
-inline ComputedStyleBase& ComputedStyleBase::operator=(ComputedStyleBase&&) = default;
 
 inline ComputedStyleBase::ComputedStyleBase(CreateDefaultStyleTag)
     : m_nonInheritedData(NonInheritedData::create())
@@ -63,29 +62,34 @@ inline ComputedStyleBase::ComputedStyleBase(CreateDefaultStyleTag)
     m_inheritedFlags.pointerEvents = static_cast<unsigned>(ComputedStyle::initialPointerEvents());
     m_inheritedFlags.insideLink = static_cast<unsigned>(InsideLink::NotInside);
     m_inheritedFlags.isZoomed = 0;
-#if ENABLE(TEXT_AUTOSIZING)
     m_inheritedFlags.autosizeStatus = 0;
-#endif
 
     m_nonInheritedFlags.display = ComputedStyle::initialDisplay().toRaw();
     m_nonInheritedFlags.originalDisplay = ComputedStyle::initialDisplay().toRaw();
     m_nonInheritedFlags.overflowX = static_cast<unsigned>(ComputedStyle::initialOverflowX());
     m_nonInheritedFlags.overflowY = static_cast<unsigned>(ComputedStyle::initialOverflowY());
-    m_nonInheritedFlags.clear = static_cast<unsigned>(ComputedStyle::initialClear());
     m_nonInheritedFlags.position = static_cast<unsigned>(ComputedStyle::initialPosition());
-    m_nonInheritedFlags.unicodeBidi = static_cast<unsigned>(ComputedStyle::initialUnicodeBidi());
     m_nonInheritedFlags.floating = static_cast<unsigned>(ComputedStyle::initialFloating());
+    m_nonInheritedFlags.clear = static_cast<unsigned>(ComputedStyle::initialClear());
+    m_nonInheritedFlags.boxSizing = static_cast<unsigned>(ComputedStyle::initialBoxSizing());
+    m_nonInheritedFlags.unicodeBidi = static_cast<unsigned>(ComputedStyle::initialUnicodeBidi());
     m_nonInheritedFlags.textDecorationLine = ComputedStyle::initialTextDecorationLine().toRaw();
     m_nonInheritedFlags.usesViewportUnits = false;
     m_nonInheritedFlags.isContainerDependent = false;
     m_nonInheritedFlags.useTreeCountingFunctions = false;
     m_nonInheritedFlags.hasExplicitlyInheritedProperties = false;
+    m_nonInheritedFlags.hasAuthorHighlightColors = false;
     m_nonInheritedFlags.disallowsFastPathInheritance = false;
+    m_nonInheritedFlags.hasZeroEffectiveBorderWidths = true;
+    m_nonInheritedFlags.hasZeroPadding = true;
+    m_nonInheritedFlags.borderRadiusPercentageBasis = static_cast<unsigned>(ComputedStyle::initialBorderRadiusPercentageBasis());
     m_nonInheritedFlags.firstChildState = false;
     m_nonInheritedFlags.lastChildState = false;
     m_nonInheritedFlags.isLink = false;
     m_nonInheritedFlags.pseudoElementType = 0;
     m_nonInheritedFlags.pseudoBits = 0;
+    m_nonInheritedFlags.pseudoElementBoxGeneration = std::to_underlying(PseudoElementBoxGeneration::Normal);
+    m_nonInheritedFlags.useSVGZoomRulesForLength = false;
 
     static_assert((sizeof(InheritedFlags) <= 8), "InheritedFlags does not grow");
     static_assert((sizeof(NonInheritedFlags) <= 12), "NonInheritedFlags does not grow");
@@ -101,15 +105,26 @@ inline ComputedStyleBase::ComputedStyleBase(const ComputedStyleBase& other, Clon
 {
 }
 
-inline ComputedStyleBase::ComputedStyleBase(ComputedStyleBase& a, ComputedStyleBase&& b)
-    : m_nonInheritedFlags(std::exchange(a.m_nonInheritedFlags, b.m_nonInheritedFlags))
-    , m_inheritedFlags(std::exchange(a.m_inheritedFlags, b.m_inheritedFlags))
-    , m_nonInheritedData(a.m_nonInheritedData.replace(WTF::move(b.m_nonInheritedData)))
-    , m_inheritedRareData(a.m_inheritedRareData.replace(WTF::move(b.m_inheritedRareData)))
-    , m_inheritedData(a.m_inheritedData.replace(WTF::move(b.m_inheritedData)))
-    , m_svgData(a.m_svgData.replace(WTF::move(b.m_svgData)))
-    , m_pseudoElementStyles(std::exchange(a.m_pseudoElementStyles, WTF::move(b.m_pseudoElementStyles)))
+inline void ComputedStyleBase::swapData(ComputedStyleBase& other)
 {
+    std::swap(m_nonInheritedFlags, other.m_nonInheritedFlags);
+    std::swap(m_inheritedFlags, other.m_inheritedFlags);
+    std::swap(m_nonInheritedData, other.m_nonInheritedData);
+    std::swap(m_inheritedRareData, other.m_inheritedRareData);
+    std::swap(m_inheritedData, other.m_inheritedData);
+    std::swap(m_svgData, other.m_svgData);
+    std::swap(m_pseudoElementStyles, other.m_pseudoElementStyles);
+}
+
+inline void ComputedStyleBase::cloneDataFrom(const ComputedStyleBase& other)
+{
+    m_nonInheritedFlags = other.m_nonInheritedFlags;
+    m_inheritedFlags = other.m_inheritedFlags;
+    m_nonInheritedData = other.m_nonInheritedData;
+    m_inheritedRareData = other.m_inheritedRareData;
+    m_inheritedData = other.m_inheritedData;
+    m_svgData = other.m_svgData;
+    m_pseudoElementStyles.clear();
 }
 
 inline void ComputedStyleBase::NonInheritedFlags::copyNonInheritedFrom(const NonInheritedFlags& other)
@@ -119,16 +134,21 @@ inline void ComputedStyleBase::NonInheritedFlags::copyNonInheritedFrom(const Non
     originalDisplay = other.originalDisplay;
     overflowX = other.overflowX;
     overflowY = other.overflowY;
-    clear = other.clear;
     position = other.position;
-    unicodeBidi = other.unicodeBidi;
     floating = other.floating;
+    clear = other.clear;
+    boxSizing = other.boxSizing;
+    unicodeBidi = other.unicodeBidi;
     textDecorationLine = other.textDecorationLine;
     usesViewportUnits = other.usesViewportUnits;
     isContainerDependent = other.isContainerDependent;
     useTreeCountingFunctions = other.useTreeCountingFunctions;
     hasExplicitlyInheritedProperties = other.hasExplicitlyInheritedProperties;
+    hasAuthorHighlightColors = other.hasAuthorHighlightColors;
     disallowsFastPathInheritance = other.disallowsFastPathInheritance;
+    hasZeroEffectiveBorderWidths = other.hasZeroEffectiveBorderWidths;
+    hasZeroPadding = other.hasZeroPadding;
+    borderRadiusPercentageBasis = other.borderRadiusPercentageBasis;
 }
 
 } // namespace Style

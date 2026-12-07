@@ -61,22 +61,22 @@ public:
     ~SQLiteIDBCursor();
 
     const IDBResourceIdentifier& identifier() const LIFETIME_BOUND { return m_cursorIdentifier; }
-    SQLiteIDBTransaction* NODELETE transaction() const;
+    NODELETE SQLiteIDBTransaction* transaction() const;
 
     IDBObjectStoreIdentifier objectStoreID() const { return m_objectStoreID; }
-    int64_t NODELETE currentRecordRowID() const;
+    NODELETE int64_t currentRecordRowID() const;
 
-    const IDBKeyData& NODELETE currentKey() const;
-    const IDBKeyData& NODELETE currentPrimaryKey() const;
-    const IDBValue& NODELETE currentValue() const;
+    NODELETE const IDBKeyData& currentKey() const;
+    NODELETE const IDBKeyData& currentPrimaryKey() const;
+    NODELETE const IDBValue& currentValue() const;
 
     bool advance(uint64_t count);
     bool iterate(const IDBKeyData& targetKey, const IDBKeyData& targetPrimaryKey);
     bool prefetchOneRecord();
     bool prefetch();
 
-    bool NODELETE didComplete() const;
-    bool NODELETE didError() const;
+    NODELETE bool didComplete() const;
+    NODELETE bool didError() const;
 
     void objectStoreRecordsChanged();
 
@@ -118,7 +118,7 @@ private:
 
     bool isDirectionNext() const { return m_cursorDirection == IndexedDB::CursorDirection::Next || m_cursorDirection == IndexedDB::CursorDirection::Nextunique; }
 
-    void NODELETE increaseCountToPrefetch();
+    NODELETE void increaseCountToPrefetch();
 
     uint64_t boundIDValue() const;
 
@@ -138,7 +138,7 @@ private:
     uint64_t m_fetchedRecordsSize { 0 };
     IDBKeyData m_currentKeyForUniqueness;
 
-    std::unique_ptr<SQLiteStatement> m_preIndexStatement;
+    const std::unique_ptr<SQLiteStatement> m_preIndexStatement;
     std::unique_ptr<SQLiteStatement> m_statement;
     std::unique_ptr<SQLiteStatement> m_cachedObjectStoreStatement;
 

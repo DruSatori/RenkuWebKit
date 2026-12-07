@@ -40,6 +40,7 @@
 #include "RenderBoxInlines.h"
 #include "RenderBoxModelObjectInlines.h"
 #include "RenderElement.h"
+#include "RenderElementInlines.h"
 #include "RenderIterator.h"
 #include "RenderObjectInlines.h"
 #include "Settings.h"
@@ -53,12 +54,12 @@ using namespace MathMLNames;
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(RenderMathMLToken);
 
-RenderMathMLToken::RenderMathMLToken(Type type, MathMLTokenElement& element, Style::ComputedStyle&& style)
+RenderMathMLToken::RenderMathMLToken(Type type, MathMLTokenElement& element, UniqueRef<Style::ComputedStyle>&& style)
     : RenderMathMLBlock(type, element, WTF::move(style))
 {
 }
 
-RenderMathMLToken::RenderMathMLToken(Type type, Document& document, Style::ComputedStyle&& style)
+RenderMathMLToken::RenderMathMLToken(Type type, Document& document, UniqueRef<Style::ComputedStyle>&& style)
     : RenderMathMLBlock(type, document, WTF::move(style))
 {
 }
@@ -67,7 +68,7 @@ RenderMathMLToken::~RenderMathMLToken() = default;
 
 MathMLTokenElement& RenderMathMLToken::element()
 {
-    return static_cast<MathMLTokenElement&>(nodeForNonAnonymous());
+    return downcast<MathMLTokenElement>(nodeForNonAnonymous());
 }
 
 void RenderMathMLToken::updateTokenContent()
@@ -76,7 +77,7 @@ void RenderMathMLToken::updateTokenContent()
     setMathVariantGlyphDirty();
 }
 
-void RenderMathMLToken::computeIntrinsicLogicalWidthContributions()
+std::pair<LayoutUnit, LayoutUnit> RenderMathMLToken::computeIntrinsicLogicalWidthContributions()
 {
     ASSERT(hasInvalidContentLogicalWidths());
 
@@ -89,15 +90,12 @@ void RenderMathMLToken::computeIntrinsicLogicalWidthContributions()
     if (m_mathVariantCodePoint) {
         auto mathVariantGlyph = style().fontCascade().glyphDataForCharacter(m_mathVariantCodePoint.value(), m_mathVariantIsMirrored);
         if (mathVariantGlyph.font) {
-            m_maxContentLogicalWidthContribution = protect(mathVariantGlyph.font)->widthForGlyph(mathVariantGlyph.glyph);
-            m_minContentLogicalWidthContribution = m_maxContentLogicalWidthContribution;
-            adjustContentLogicalWidthsForBorderAndPadding();
-            clearContentLogicalWidthsInvalidation();
-            return;
+            LayoutUnit glyphWidth { protect(mathVariantGlyph.font)->widthForGlyph(mathVariantGlyph.glyph) };
+            return { glyphWidth, glyphWidth };
         }
     }
 
-    RenderMathMLBlock::computeIntrinsicLogicalWidthContributions();
+    return RenderMathMLBlock::computeIntrinsicLogicalWidthContributions();
 }
 
 void RenderMathMLToken::updateMathVariantGlyph()
@@ -170,6 +168,8 @@ void RenderMathMLToken::layoutBlock(RelayoutChildren relayoutChildren, LayoutUni
 
     layoutFloatingChildren();
 
+    auto previousSize = borderBoxSize();
+
     GlyphData mathVariantGlyph;
     if (m_mathVariantCodePoint)
         mathVariantGlyph = style().fontCascade().glyphDataForCharacter(m_mathVariantCodePoint.value(), m_mathVariantIsMirrored);
@@ -189,45 +189,14 @@ void RenderMathMLToken::layoutBlock(RelayoutChildren relayoutChildren, LayoutUni
 
     updateLogicalHeight();
 
-    layoutOutOfFlowBoxes(relayoutChildren);
+    layoutOutOfFlowBoxes(borderBoxSize() != previousSize ? RelayoutChildren::Yes : relayoutChildren);
 }
 
-void RenderMathMLToken::paint(PaintInfo& info, const LayoutPoint& paintOffset)
+bool RenderMathMLToken::hasMathVariantGlyph() const
 {
-    RenderMathMLBlock::paint(info, paintOffset);
-
-    // FIXME: Instead of using DrawGlyph, we may consider using the more general TextPainter so that we can apply mathvariant to strings with an arbitrary number of characters and preserve advanced CSS effects (text-shadow, etc).
-    if (info.context().paintingDisabled() || info.phase != PaintPhase::Foreground || style().usedVisibility() != Visibility::Visible || !m_mathVariantCodePoint)
-        return;
-
-    auto mathVariantGlyph = style().fontCascade().glyphDataForCharacter(m_mathVariantCodePoint.value(), m_mathVariantIsMirrored);
-    if (!mathVariantGlyph.font)
-        return;
-
-    GraphicsContextStateSaver stateSaver(info.context());
-    info.context().setFillColor(style().visitedDependentTextFillColorApplyingColorFilter());
-
-    auto glyphAscent = -protect(mathVariantGlyph.font)->boundsForGlyph(mathVariantGlyph.glyph).y();
-    // FIXME: If we're just drawing a single glyph, why do we need to compute an advance?
-    auto advance = makeGlyphBufferAdvance(protect(mathVariantGlyph.font)->widthForGlyph(mathVariantGlyph.glyph));
-    auto location = paintOffset + this->location() + LayoutPoint { borderLeft() + paddingLeft(), glyphAscent + borderAndPaddingBefore() };
-    if (style().writingMode().isHorizontal())
-        location.setY(roundToDevicePixel(LayoutUnit { location.y() }, protect(document())->deviceScaleFactor()));
-    else
-        location.setX(roundToDevicePixel(LayoutUnit { location.x() }, protect(document())->deviceScaleFactor()));
-
-    info.context().drawGlyphs(protect(*mathVariantGlyph.font), singleElementSpan(mathVariantGlyph.glyph), singleElementSpan(advance), location, style().fontCascade().fontDescription().usedFontSmoothing());
-}
-
-void RenderMathMLToken::paintChildren(PaintInfo& paintInfo, const LayoutPoint& paintOffset, PaintInfo& paintInfoForChild, bool usePrintRect)
-{
-    if (m_mathVariantCodePoint) {
-        auto mathVariantGlyph = style().fontCascade().glyphDataForCharacter(m_mathVariantCodePoint.value(), m_mathVariantIsMirrored);
-        if (mathVariantGlyph.font)
-            return;
-    }
-
-    RenderMathMLBlock::paintChildren(paintInfo, paintOffset, paintInfoForChild, usePrintRect);
+    if (!m_mathVariantCodePoint)
+        return false;
+    return style().fontCascade().glyphDataForCharacter(m_mathVariantCodePoint.value(), m_mathVariantIsMirrored).font;
 }
 
 }

@@ -24,10 +24,12 @@
 
 #include <WebCore/BoxExtents.h>
 #include <WebCore/HitTestRequest.h>
+#include <WebCore/LayoutElementBox.h>
 #include <WebCore/RenderObject.h>
 #include <WebCore/RenderPtr.h>
 #include <WebCore/StyleComputedStyle.h>
 #include <WebCore/StyleDifference.h>
+#include <WebCore/VisibleInViewportState.h>
 #include <wtf/CheckedRef.h>
 #include <wtf/MonotonicTime.h>
 #include <wtf/Packed.h>
@@ -37,10 +39,12 @@ namespace WebCore {
 class ContainerNode;
 class BlendingKeyframes;
 class GraphicsLayerAnimation;
+class ImageAnimationTimeline;
 class ReferencedSVGResources;
 class RenderBlock;
 class RenderTreeBuilder;
 class SVGElement;
+class UsedStyle;
 struct ImageOrientation;
 
 struct MarginRect {
@@ -48,21 +52,47 @@ struct MarginRect {
     LayoutRect anchorRect;
 };
 
-namespace Layout {
-class ElementBox;
-}
-
 namespace Style {
 class ComputedStyle;
 class Image;
 struct Content;
 }
 
-class RenderElement : public RenderObject {
+class RenderElement : public RenderObject, private Layout::ElementBox {
     WTF_MAKE_TZONE_ALLOCATED(RenderElement);
     WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(RenderElement);
 public:
     virtual ~RenderElement();
+
+    // RenderObject functions that the layout box base also has.
+    using RenderObject::firstLineUsedStyle;
+    using RenderObject::isAnonymous;
+    using RenderObject::isDescendantOf;
+    using RenderObject::isFloatingOrOutOfFlowPositioned;
+    using RenderObject::isImage;
+    using RenderObject::isInFlow;
+    using RenderObject::isInFlowPositioned;
+    using RenderObject::isInlineBox;
+    using RenderObject::isOutOfFlowPositioned;
+    using RenderObject::isPositioned;
+    using RenderObject::isRelativelyPositioned;
+    using RenderObject::nextInFlowSibling;
+    using RenderObject::nextSibling;
+    using RenderObject::parent;
+    using RenderObject::previousInFlowSibling;
+    using RenderObject::previousSibling;
+    using RenderObject::usedStyle;
+
+    // CheckedPtr to the renderer uses the RenderObject counter, CheckedPtr to the layout box the box counter. Deletion checks both.
+    using RenderObject::checkedPtrCount;
+    using RenderObject::decrementCheckedPtrCount;
+    using RenderObject::incrementCheckedPtrCount;
+    ALWAYS_INLINE uint32_t checkedPtrCountWithoutThreadCheck() const { return RenderObject::checkedPtrCountWithoutThreadCheck() + Layout::ElementBox::checkedPtrCountWithoutThreadCheck(); }
+    void setDidBeginCheckedPtrDeletion()
+    {
+        RenderObject::setDidBeginCheckedPtrDeletion();
+        Layout::ElementBox::setDidBeginCheckedPtrDeletion();
+    }
 
     static bool isContentDataSupported(const Style::Content&);
 
@@ -72,23 +102,24 @@ public:
         TableOrTablePart    = 1 << 2,
         DeprecatedFlexBox   = 1 << 3
     };
-    static RenderPtr<RenderElement> createFor(Element&, Style::ComputedStyle&&, OptionSet<ConstructBlockLevelRendererFor> = { });
+    static RenderPtr<RenderElement> createFor(Element&, UniqueRef<Style::ComputedStyle>&&, OptionSet<ConstructBlockLevelRendererFor> = { });
 
     bool hasInitializedStyle() const { return m_hasInitializedStyle; }
 
-    const Style::ComputedStyle& style() const LIFETIME_BOUND { return m_style; }
-    const Style::ComputedStyle* parentStyle() const LIFETIME_BOUND { return !m_parent ? nullptr : &m_parent->style(); }
-    const Style::ComputedStyle& firstLineStyle() const LIFETIME_BOUND;
+    const Style::ComputedStyle& style() const LIFETIME_BOUND { return Layout::ElementBox::style(); }
+    const Style::ComputedStyle* parentStyle() const LIFETIME_BOUND { return !RenderObject::m_parent ? nullptr : &RenderObject::m_parent->style(); }
+    NODELETE const Style::ComputedStyle& firstLineStyle() const LIFETIME_BOUND;
 
     // FIXME: Style shouldn't be mutated.
-    Style::ComputedStyle& mutableStyle() LIFETIME_BOUND { return m_style; }
+    Style::ComputedStyle& mutableStyle() LIFETIME_BOUND { return Layout::ElementBox::mutableStyle(); }
 
     void initializeStyle();
 
     // Calling with minimalStyleDifference > Style::DifferenceResult::Equal indicates that
     // out-of-band state (e.g. animations) requires that styleDidChange processing
     // continue even if the style isn't different from the current style.
-    void setStyle(Style::ComputedStyle&&, Style::DifferenceResult minimalStyleDifference = Style::DifferenceResult::Equal);
+    // Returns the previous style.
+    UniqueRef<Style::ComputedStyle> setStyle(UniqueRef<Style::ComputedStyle>&&, Style::DifferenceResult minimalStyleDifference = Style::DifferenceResult::Equal);
 
     // Resolves and caches the style for a lazily-resolved pseudo-element.
     const Style::ComputedStyle* lazyPseudoElementStyle(const Style::PseudoElementIdentifier&, const Style::ComputedStyle* parentStyle = nullptr) const LIFETIME_BOUND;
@@ -104,13 +135,18 @@ public:
     RenderObject* firstInFlowChild() const;
     RenderObject* lastInFlowChild() const;
 
-    Layout::ElementBox* NODELETE layoutBox();
-    const Layout::ElementBox* NODELETE layoutBox() const;
+    // The layout box is part of the renderer.
+    ALWAYS_INLINE Layout::ElementBox& layoutBox() LIFETIME_BOUND { return *this; }
+    ALWAYS_INLINE const Layout::ElementBox& layoutBox() const LIFETIME_BOUND { return *this; }
+    // Every ElementBox except the initial containing block is the base of a RenderElement.
+    ALWAYS_INLINE static RenderElement& fromLayoutBox(Layout::ElementBox& box) { SUPPRESS_MEMORY_UNSAFE_CAST return static_cast<RenderElement&>(box); }
+    ALWAYS_INLINE static const RenderElement& fromLayoutBox(const Layout::ElementBox& box) { SUPPRESS_MEMORY_UNSAFE_CAST return static_cast<const RenderElement&>(box); }
 
     // Note that even if these 2 "canContain" functions return true for a particular renderer, it does not necessarily mean the renderer is the containing block (see containingBlockForAbsolute(Fixed)Position).
     inline bool canContainFixedPositionObjects(const Style::ComputedStyle* styleToUse = nullptr) const; // Defined in RenderElementStyleInlines.h.
     inline bool canContainAbsolutelyPositionedObjects(const Style::ComputedStyle* styleToUse = nullptr) const; // Defined in RenderElementStyleInlines.h.
     bool canEstablishContainingBlockWithTransform() const;
+    RenderBlock* nearestNonAnonymousContainingBlockIncludingSelf() const;
 
     inline bool shouldApplyLayoutContainment() const; // Defined in RenderElementStyleInlines.h
     inline bool shouldApplySizeContainment() const; // Defined in RenderElementStyleInlines.h
@@ -139,7 +175,7 @@ public:
     // The following functions are used when the render tree hierarchy changes to make sure layers get
     // properly added and removed. Since containership can be implemented by any subclass, and since a hierarchy
     // can contain a mixture of boxes and other object types, these functions need to be in the base class.
-    RenderLayer* NODELETE layerParent() const;
+    NODELETE RenderLayer* layerParent() const;
     RenderLayer* layerNextSibling(RenderLayer& parentLayer) const;
     void removeLayers();
     void moveLayers(RenderLayer& newParent);
@@ -149,24 +185,20 @@ public:
     // positive (never cleared once set); never a false negative — set on every
     // createLayer and on every attach of a subtree that already has the bit.
     bool mayHaveLayerInSubtree() const { return m_mayHaveLayerInSubtree; }
-    void setMayHaveLayerInSubtreeIncludingAncestors();
+    NODELETE void setMayHaveLayerInSubtreeIncludingAncestors();
 
-    virtual void dirtyLineFromChangedChild() { }
+    // Never cleared, so it may be a false positive - just like the mayHaveLayerInSubtree() logic.
+    bool mayHaveNonScalingStrokeInSubtree() const { return m_mayHaveNonScalingStrokeInSubtree; }
+    NODELETE void setMayHaveNonScalingStrokeInSubtreeIncludingAncestors();
 
-    void setChildNeedsLayout(MarkingBehavior = MarkingBehavior::MarkContainingBlockChain);
+    void setChildNeedsLayout(MarkingBehavior = MarkingBehavior::ContainingBlockChain);
     void setOutOfFlowChildNeedsStaticPositionLayout();
-    void NODELETE clearChildNeedsLayout();
+    NODELETE void clearChildNeedsLayout();
     void setNeedsOutOfFlowMovementLayout(const Style::ComputedStyle* oldStyle);
     void setNeedsLayoutForStyleDifference(Style::Difference, const Style::ComputedStyle* oldStyle);
     void setNeedsLayoutForOverflowChange();
+    void setContainingBlockNeedsLayoutForOverflowChange();
 
-    // paintOffset is the offset from the origin of the GraphicsContext at which to paint the current object.
-    virtual void paint(PaintInfo&, const LayoutPoint& paintOffset) = 0;
-
-    // inline-block elements paint all phases atomically. This function ensures that. Certain other elements
-    // (grid items, flex items) require this behavior as well, and this function exists as a helper for them.
-    // It is expected that the caller will call this function independent of the value of paintInfo.phase.
-    void paintAsInlineBlock(PaintInfo&, const LayoutPoint&);
 
     // Recursive function that computes the size and position of this object and all its descendants.
     virtual void layout();
@@ -190,7 +222,7 @@ public:
     // Returns true if this renderer requires a new stacking context.
     static bool createsGroupForStyle(const Style::ComputedStyle&); // Defined in RenderElementStyleInlines.h.
     static bool createsGroupForStyleExcludingClipPathAndMask(const Style::ComputedStyle&); // Defined in RenderElementStyleInlines.h.
-    bool createsGroup() const { return createsGroupForStyle(style()); }
+    inline bool createsGroup() const; // Defined in RenderElementStyleInlines.h.
 
     inline bool isTransparent() const; // FIXME: This function is incorrectly named. It's isNotOpaque, sometimes called hasOpacity, not isEntirelyTransparent. Defined in RenderElementStyleInlines.h.
     inline float opacity() const; // Defined in RenderElementStyleInlines.h.
@@ -203,14 +235,14 @@ public:
     inline bool hasClipOrNonVisibleOverflow() const; // Defined in RenderElementStyleInlines.h.
     inline bool hasClipPath() const; // Defined in RenderElementStyleInlines.h.
     inline bool hasHiddenBackface() const; // Defined in RenderElementStyleInlines.h.
-    bool NODELETE hasViewTransitionName() const;
-    bool NODELETE isViewTransitionRoot() const;
-    bool NODELETE requiresRenderingConsolidationForViewTransition() const;
+    NODELETE bool hasViewTransitionName() const;
+    NODELETE bool isViewTransitionRoot() const;
+    NODELETE bool requiresRenderingConsolidationForViewTransition() const;
     bool hasOutlineAnnotation() const;
     inline bool hasOutline() const; // Defined in RenderElementStyleInlines.h.
-    bool NODELETE hasSelfPaintingLayer() const;
+    NODELETE bool hasSelfPaintingLayer() const;
 
-    bool NODELETE checkForRepaintDuringLayout() const;
+    NODELETE bool checkForRepaintDuringLayout() const;
 
     // absoluteAnchorRect() is conceptually similar to absoluteBoundingBoxRect(), but is intended for scrolling to an
     // anchor. For inline renderers, this gets the logical top left of the first leaf child and the logical bottom
@@ -240,16 +272,28 @@ public:
     void setVisibleInViewportState(VisibleInViewportState);
     virtual void visibleInViewportStateChanged();
 
-    bool didContibuteToVisuallyNonEmptyPixelCount() const { return m_didContributeToVisuallyNonEmptyPixelCount; }
-    void setDidContibuteToVisuallyNonEmptyPixelCount() { m_didContributeToVisuallyNonEmptyPixelCount = true; }
+    bool didContributeToVisuallyNonEmptyPixelCount() const { return m_didContributeToVisuallyNonEmptyPixelCount; }
+    void setDidContributeToVisuallyNonEmptyPixelCount() { m_didContributeToVisuallyNonEmptyPixelCount = true; }
 
     bool scrollAnchoringSuppressionStyleChanged() const { return m_scrollAnchoringSuppressionStyleChanged; }
     void setScrollAnchoringSuppressionStyleChanged(bool b) { m_scrollAnchoringSuppressionStyleChanged = b; }
 
+    // An invisible box of a line-clamp container (css-overflow-4). Its used visibility is hidden.
+    bool isForceHiddenByLineClamp() const { return lineClampState() == LineClampState::ForceHidden; }
+    void setIsForceHiddenByLineClamp(bool isHidden) { setLineClampState(isHidden ? LineClampState::ForceHidden : LineClampState::None); }
+    // A float of a line-clamp container (css-overflow-4), clipped to the container's block-end content edge.
+    bool isClippedByLineClamp() const { return lineClampState() == LineClampState::Clipped; }
+    void setIsClippedByLineClamp(bool isClipped) { setLineClampState(isClipped ? LineClampState::Clipped : LineClampState::None); }
+
     bool allowsAnimation() const final;
-    bool repaintForPausedImageAnimationsIfNeeded(const IntRect& visibleRect, CachedImage&);
+    Ref<ImageAnimationTimeline> imageAnimationTimeline() const;
+    bool repaintForPausedImageAnimationsIfNeeded(const IntRect& visibleRect);
     bool hasPausedImageAnimations() const { return m_hasPausedImageAnimations; }
     void setHasPausedImageAnimations(bool b) { m_hasPausedImageAnimations = b; }
+
+    virtual void forEachStyleImage(NOESCAPE const ScopedLambda<void(Style::Image&)>&);
+
+    void didStartShowingImage(const Style::Image&);
 
 #if HAVE(SUPPORT_HDR_DISPLAY)
     bool hasHDRImages() const { return m_hasHDRImages; }
@@ -259,12 +303,13 @@ public:
     bool hasCounterNodeMap() const { return m_hasCounterNodeMap; }
     void setHasCounterNodeMap(bool f) { m_hasCounterNodeMap = f; }
 
-#if ENABLE(TEXT_AUTOSIZING)
-    void adjustComputedFontSizesOnBlocks(float size, float visibleWidth);
+    void adjustFontSizesOnBlocks(float size, float visibleWidth);
     WEBCORE_EXPORT void resetTextAutosizing();
-#endif
 
-    WEBCORE_EXPORT ImageOrientation imageOrientation() const;
+    NODELETE WEBCORE_EXPORT ImageOrientation imageOrientation() const;
+
+    virtual std::optional<FloatSize> usedImageSize() const { return std::nullopt; }
+    inline std::optional<FloatSize> usedZoomedImageSize() const; // Defined in RenderElementInlines.h
 
     void removeFromRenderFragmentedFlow();
     virtual void resetEnclosingFragmentedFlowAndChildInfoIncludingDescendants(RenderFragmentedFlow*);
@@ -279,7 +324,7 @@ public:
     RenderObject* attachRendererInternal(RenderPtr<RenderObject> child, RenderObject* beforeChild);
     RenderPtr<RenderObject> detachRendererInternal(RenderObject&);
 
-    virtual bool startAnimation(double /* timeOffset */, const GraphicsLayerAnimation&, const BlendingKeyframes&) { return false; }
+    virtual bool startAnimation(double /* timeOffset */, const GraphicsLayerAnimation&, const BlendingKeyframes&, const IntOutsets& /* filterAnimationOutsets */) { return false; }
     virtual void animationPaused(double /* timeOffset */, const BlendingKeyframes&) { }
     virtual void animationFinished(const BlendingKeyframes&) { }
     virtual void transformRelatedPropertyDidChange() { }
@@ -291,17 +336,16 @@ public:
     // https://www.w3.org/TR/css-transforms-1/#reference-box
     virtual FloatRect referenceBoxRect(CSSBoxType) const;
 
-    virtual void suspendAnimations(MonotonicTime = MonotonicTime()) { }
     std::unique_ptr<Style::ComputedStyle> animatedStyle();
 
     SingleThreadWeakPtr<RenderBlockFlow> pseudoElementRenderer(PseudoElementType) const;
     void setPseudoElementRenderer(PseudoElementType, RenderBlockFlow&);
 
     ReferencedSVGResources& ensureReferencedSVGResources();
-    ReferencedSVGResources* referencedSVGResources() const;
+    NODELETE ReferencedSVGResources* referencedSVGResources() const;
 
-    Overflow NODELETE effectiveOverflowX() const;
-    Overflow NODELETE effectiveOverflowY() const;
+    NODELETE Overflow effectiveOverflowX() const;
+    NODELETE Overflow effectiveOverflowY() const;
     inline Overflow effectiveOverflowInlineDirection() const;
     inline Overflow effectiveOverflowBlockDirection() const;
     virtual bool overflowChangesMayAffectLayout() const { return false; }
@@ -311,12 +355,10 @@ public:
     bool isDeprecatedFlexItem() const { return !isInline() && !isFloatingOrOutOfFlowPositioned() && parent() && parent()->isRenderDeprecatedFlexibleBox(); }
     bool isFlexItemIncludingDeprecated() const { return !isInline() && !isFloatingOrOutOfFlowPositioned() && parent() && parent()->isFlexibleBoxIncludingDeprecated(); }
 
-    virtual LayoutRect paintRectToClipOutFromBorder(const LayoutRect&) { return { }; }
-
     void establishesTopLayerWillChange();
     void establishesTopLayerDidChange();
 
-    static void markRendererDirtyAfterTopLayerChange(RenderElement* renderer, RenderBlock* containingBlockBeforeStyleResolution);
+    static void markRendererDirtyAfterTopLayerChange(RenderElement* renderer, RenderBoxModelObject* containingBlockBeforeStyleResolution);
 
     void clearNeedsLayoutForSkippedContent();
 
@@ -329,7 +371,7 @@ public:
     bool isInPendingSVGTransformAttributeUpdates() const { return m_isInPendingSVGTransformAttributeUpdates; }
     void setIsInPendingSVGTransformAttributeUpdates(bool b) { m_isInPendingSVGTransformAttributeUpdates = b; }
 
-    bool isAnonymousBlock() const;
+    NODELETE bool isAnonymousBlock() const;
     inline bool shouldSkipForPercentageResolution() const;
     inline bool isBlockBox() const;
     inline bool isBlockLevelBox() const;
@@ -348,22 +390,24 @@ public:
 
     inline bool hasPotentiallyScrollableOverflow() const;
 
-    inline bool NODELETE isBeforeContent() const;
-    inline bool NODELETE isAfterContent() const;
-    inline bool NODELETE isBeforeOrAfterContent() const;
-    static bool NODELETE isBeforeContent(const RenderElement*);
-    static bool NODELETE isAfterContent(const RenderElement*);
-    static bool NODELETE isBeforeOrAfterContent(const RenderElement*);
+    NODELETE inline bool isBeforeContent() const;
+    NODELETE inline bool isAfterContent() const;
+    NODELETE inline bool isBeforeOrAfterContent() const;
+    NODELETE static bool isBeforeContent(const RenderElement*);
+    NODELETE static bool isAfterContent(const RenderElement*);
+    NODELETE static bool isBeforeOrAfterContent(const RenderElement*);
 
     WritingMode writingMode() const { return style().writingMode(); }
 
     bool addReferencedSVGResourceIfNeeded(SVGElement&, const AtomString&);
 
-protected:
-    RenderElement(Type, Element&, Style::ComputedStyle&&, OptionSet<TypeFlag>, TypeSpecificFlags);
-    RenderElement(Type, Document&, Style::ComputedStyle&&, OptionSet<TypeFlag>, TypeSpecificFlags);
+    void scheduleRenderingUpdateForImage(const Style::Image&) override final;
 
-    bool NODELETE layerCreationAllowedForSubtree() const;
+protected:
+    RenderElement(Type, Element&, UniqueRef<Style::ComputedStyle>&&, OptionSet<TypeFlag>, TypeSpecificFlags);
+    RenderElement(Type, Document&, UniqueRef<Style::ComputedStyle>&&, OptionSet<TypeFlag>, TypeSpecificFlags);
+
+    NODELETE bool layerCreationAllowedForSubtree() const;
 
     enum class StylePropagationType {
         AllChildren,
@@ -381,7 +425,7 @@ protected:
     void insertedIntoTree() override;
     void willBeRemovedFromTree() override;
     void willBeDestroyed() override;
-    void notifyFinished(CachedResource&, const NetworkLoadMetrics&, LoadWillContinueInAnotherProcess) override;
+    void imageFinishedLoading(const Style::Image&) override;
 
     void pushOntoGeometryMap(RenderGeometryMap&, const RenderLayerModelObject* repaintContainer, RenderElement* container, bool containerSkipped) const;
 
@@ -397,7 +441,6 @@ protected:
     void setRenderBlockFlowLineLayoutPath(unsigned u) { m_renderBlockFlowLineLayoutPath = u; }
     unsigned renderBlockFlowLineLayoutPath() const { return m_renderBlockFlowLineLayoutPath; }
 
-    void paintOutline(PaintInfo&, const LayoutRect&);
     void updateOutlineAutoAncestor(bool hasOutlineAuto);
 
     void removeFromRenderFragmentedFlowIncludingDescendants(bool shouldUpdateState);
@@ -409,7 +452,7 @@ protected:
     inline bool shouldApplySizeOrStyleContainment(bool) const;
 
 private:
-    RenderElement(Type, ContainerNode&, Style::ComputedStyle&&, OptionSet<TypeFlag>, TypeSpecificFlags);
+    RenderElement(Type, ContainerNode&, UniqueRef<Style::ComputedStyle>&&, OptionSet<TypeFlag>, TypeSpecificFlags);
     void node() const = delete;
     void nonPseudoNode() const = delete;
     void isRenderText() const = delete;
@@ -418,9 +461,13 @@ private:
     RenderObject* firstChildSlow() const final { return firstChild(); }
     RenderObject* lastChildSlow() const final { return lastChild(); }
 
+    enum class LineClampState : uint8_t { None, ForceHidden, Clipped };
+    LineClampState lineClampState() const { return static_cast<LineClampState>(m_lineClampState); }
+    void setLineClampState(LineClampState state) { m_lineClampState = static_cast<unsigned>(state); }
+
     inline bool mayContainOutOfFlowPositionedObjects(const Style::ComputedStyle* styleToUse = nullptr) const; // Defined in RenderElementStyleInlines.h.
 
-    RenderElement* NODELETE rendererForPseudoStyleAcrossShadowBoundary() const;
+    NODELETE RenderElement* rendererForPseudoStyleAcrossShadowBoundary() const;
 
     // Called when an object that was floating or positioned becomes a normal flow object
     // again.  We have to make sure the render tree updates as needed to accommodate the new
@@ -435,18 +482,17 @@ private:
 
     Style::Difference adjustStyleDifference(Style::Difference) const;
 
-    bool canDestroyDecodedData() const final { return !isVisibleInViewport(); }
-    bool useSystemDarkAppearance() const final;
-    VisibleInViewportState imageFrameAvailable(CachedImage&, ImageAnimatingState, const IntRect* changeRect) final;
-    VisibleInViewportState imageVisibleInViewport(const Document&) const final;
-    void didRemoveCachedImageClient(CachedImage&) final;
-    void imageContentChanged(CachedImage&) final;
-    void scheduleRenderingUpdateForImage(CachedImage&) final;
+    void imageFrameAvailable(const Style::Image&) override final;
+    void imageContentChanged(const Style::Image&) override final;
+    void imageAnimationPaused(const Style::Image&) override final;
+    bool isShowingImageVisibly() const override final { return isVisibleInViewport(); }
+    bool isShowingImageVisiblyInDocument(const Document&) const override final;
 
     bool getLeadingCorner(FloatPoint& output, bool& insideFixed) const;
     bool getTrailingCorner(FloatPoint& output, bool& insideFixed) const;
+    FloatRect strokeBoundingBoxInLocalCoordinates() const;
 
-    void NODELETE clearSubtreeLayoutRootIfNeeded() const;
+    void clearSubtreeLayoutRootIfNeeded() const;
     
     bool shouldWillChangeCreateStackingContext() const;
     void issueRepaintForOutlineAuto(float outlineSize);
@@ -481,12 +527,12 @@ private:
     unsigned m_didContributeToVisuallyNonEmptyPixelCount : 1 { false };
     unsigned m_scrollAnchoringSuppressionStyleChanged : 1 { false };
     unsigned m_isInPendingSVGTransformAttributeUpdates : 1 { false };
-    // 11 bits free.
-
-    Style::ComputedStyle m_style;
+    unsigned m_mayHaveNonScalingStrokeInSubtree : 1 { false };
+    unsigned m_lineClampState : 2 { static_cast<unsigned>(LineClampState::None) };
+    // 8 bits free.
 };
 
-WEBCORE_EXPORT float opacity(const RenderElement&);
+NODELETE WEBCORE_EXPORT float opacity(const RenderElement&);
 
 inline void RenderElement::setChildNeedsLayout(MarkingBehavior markParents)
 {
@@ -494,7 +540,7 @@ inline void RenderElement::setChildNeedsLayout(MarkingBehavior markParents)
     if (normalChildNeedsLayout())
         return;
     setNormalChildNeedsLayoutBit(true);
-    if (markParents == MarkingBehavior::MarkContainingBlockChain)
+    if (markParents == MarkingBehavior::ContainingBlockChain)
         scheduleLayout(markContainingBlocksForLayout());
 }
 
@@ -505,9 +551,9 @@ inline bool RenderElement::canEstablishContainingBlockWithTransform() const
 
 inline RenderObject* RenderElement::firstInFlowChild() const
 {
-    if (CheckedPtr firstChild = this->firstChild()) {
+    if (auto* firstChild = this->firstChild()) {
         if (firstChild->isInFlow())
-            return firstChild.unsafeGet();
+            return firstChild;
         return firstChild->nextInFlowSibling();
     }
     return nullptr;
@@ -515,9 +561,9 @@ inline RenderObject* RenderElement::firstInFlowChild() const
 
 inline RenderObject* RenderElement::lastInFlowChild() const
 {
-    if (CheckedPtr lastChild = this->lastChild()) {
+    if (auto* lastChild = this->lastChild()) {
         if (lastChild->isInFlow())
-            return lastChild.unsafeGet();
+            return lastChild;
         return lastChild->previousInFlowSibling();
     }
     return nullptr;
@@ -531,3 +577,52 @@ inline RenderElement* RenderObject::parent() const
 } // namespace WebCore
 
 SPECIALIZE_TYPE_TRAITS_RENDER_OBJECT(RenderElement, isRenderElement())
+
+namespace WebCore::Layout {
+
+inline bool isExcludedFromLayoutBoxNavigation(const RenderObject& renderer)
+{
+    return renderer.isOutsideListMarker();
+}
+
+inline RenderElement* ElementBox::rendererForIntegration() const
+{
+    if (isInitialContainingBlock()) [[unlikely]]
+        return nullptr;
+    return &RenderElement::fromLayoutBox(const_cast<ElementBox&>(*this));
+}
+
+inline const ElementBox& Box::parent() const
+{
+    SUPPRESS_UNCHECKED_LOCAL auto* parent = RenderObject::fromLayoutBox(*this).parent();
+    if (!parent) [[unlikely]]
+        return parentForRendererWithoutParent();
+    return parent->layoutBox();
+}
+
+inline const Box* ElementBox::firstChild() const
+{
+    if (isInitialContainingBlock()) [[unlikely]]
+        return &initialContainingBlockChild();
+    for (SUPPRESS_UNCHECKED_LOCAL auto* child = RenderElement::fromLayoutBox(*this).firstChild(); child; child = child->nextSibling()) {
+        if (!isExcludedFromLayoutBoxNavigation(*child)) [[likely]]
+            return &child->layoutBox();
+    }
+    return nullptr;
+}
+
+inline const Box* ElementBox::lastChild() const
+{
+    if (isInitialContainingBlock()) [[unlikely]]
+        return &initialContainingBlockChild();
+    for (SUPPRESS_UNCHECKED_LOCAL auto* child = RenderElement::fromLayoutBox(*this).lastChild(); child; child = child->previousSibling()) {
+        if (!isExcludedFromLayoutBoxNavigation(*child)) [[likely]]
+            return &child->layoutBox();
+    }
+    return nullptr;
+}
+
+} // namespace WebCore::Layout
+
+// For RenderObject::layoutBox() and fromLayoutBox(), which need both RenderElement and RenderText.
+#include <WebCore/RenderText.h>

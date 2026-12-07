@@ -34,7 +34,7 @@
 #include <wtf/FilePrintStream.h>
 #include <wtf/TZoneMallocInlines.h>
 
-namespace JSC { namespace Profiler {
+namespace JSC::Profiler {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(Database);
 
@@ -67,7 +67,7 @@ Bytecodes* Database::ensureBytecodesFor(const AbstractLocker&, CodeBlock* codeBl
 {
     codeBlock = codeBlock->baselineAlternative();
     
-    UncheckedKeyHashMap<CodeBlock*, Bytecodes*>::iterator iter = m_bytecodesMap.find(codeBlock);
+    HashMap<CodeBlock*, Bytecodes*>::iterator iter = m_bytecodesMap.find(codeBlock);
     if (iter != m_bytecodesMap.end())
         return iter->value;
     
@@ -118,16 +118,16 @@ Ref<JSON::Value> Database::toJSON() const
     return result;
 }
 
-bool Database::save(const char* filename) const
+bool Database::save(const UTF8CString& filename) const
 {
-    auto out = FilePrintStream::open(filename, "w");
+    auto out = FilePrintStream::open(filename, "w"_s);
     if (!out)
         return false;
     out->print(toJSON().get());
     return true;
 }
 
-void Database::registerToSaveAtExit(const char* filename)
+void Database::registerToSaveAtExit(const UTF8CString& filename)
 {
     m_atExitSaveFilename = filename;
     
@@ -138,7 +138,7 @@ void Database::registerToSaveAtExit(const char* filename)
     m_shouldSaveAtExit = true;
 }
 
-void Database::logEvent(CodeBlock* codeBlock, const char* summary, const CString& detail)
+void Database::logEvent(CodeBlock* codeBlock, const char* summary, const UTF8CString& detail)
 {
     Locker locker { m_lock };
     
@@ -177,7 +177,7 @@ void Database::removeDatabaseFromAtExit()
 void Database::performAtExitSave() const
 {
     JSLockHolder lock(m_vm);
-    save(m_atExitSaveFilename.data());
+    save(m_atExitSaveFilename);
 }
 
 Database* Database::removeFirstAtExitDatabase()
@@ -198,5 +198,4 @@ void Database::atExitCallback()
         database->performAtExitSave();
 }
 
-} } // namespace JSC::Profiler
-
+} // namespace JSC::Profiler

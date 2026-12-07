@@ -31,7 +31,7 @@
 #include "DFGValidate.h"
 #include "JSCJSValueInlines.h"
 
-namespace JSC { namespace DFG {
+namespace JSC::DFG {
 
 void Phase::validate()
 {
@@ -43,7 +43,7 @@ void Phase::beginPhase()
     if (Options::verboseValidationFailure()) {
         StringPrintStream out;
         m_graph.dump(out);
-        m_graphDumpBeforePhase = out.toCString();
+        m_graphDumpBeforePhase = out.toUTF8CString();
     }
 
     dataLogIf(shouldDumpGraphAtEachPhase(m_graph),
@@ -59,6 +59,6 @@ void Phase::endPhase()
     validate();
 }
 
-} } // namespace JSC::DFG
+} // namespace JSC::DFG
 
 #endif // ENABLE(DFG_JIT)

@@ -33,8 +33,7 @@
 #include "StylePrimitiveNumericTypes+Blending.h"
 #include <wtf/text/TextStream.h>
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 #if ENABLE(THREADED_ANIMATIONS)
 
@@ -53,7 +52,7 @@ auto CSSValueConversion<OffsetAnchor>::operator()(BuilderState& state, const CSS
 {
     if (auto* keywordValue = dynamicDowncast<CSSKeywordValue>(value)) {
         switch (keywordValue->valueID()) {
-        case CSSValueAuto:
+        case CSSValueID::Auto:
             return CSS::Keyword::Auto { };
         default:
             state.setCurrentPropertyInvalidAtComputedValueTime();
@@ -109,5 +108,4 @@ auto Evaluation<OffsetAnchor, AcceleratedEffectOffsetAnchor>::operator()(const O
 
 #endif
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

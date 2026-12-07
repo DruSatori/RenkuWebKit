@@ -70,7 +70,7 @@ protected:
         m_resource = nullptr;
     }
 
-    CachedResource* ownedResource() { return m_resource.get(); }
+    CachedResource* ownedResource() LIFETIME_BOUND { return m_resource.get(); }
 
 private:
     SingleThreadWeakPtr<LinkLoader> m_loader;
@@ -120,11 +120,10 @@ private:
         addResource(*this);
     }
 
-    void setCSSStyleSheet(const String&, const URL&, ASCIILiteral, const CachedCSSStyleSheet* resource) final
+    void setCSSStyleSheet(const String&, const URL&, ASCIILiteral, const CachedCSSStyleSheet& resource) final
     {
-        ASSERT(resource);
-        ASSERT(ownedResource() == resource);
-        triggerEvents(*resource);
+        ASSERT(ownedResource() == &resource);
+        triggerEvents(resource);
     }
 
     void clear() final { clearResource(*this); }

@@ -25,11 +25,10 @@
 
 #pragma once
 
+#include "InlineDisplayBoxInlines.h"
 #include "InlineIteratorBox.h"
-#include "InlineIteratorBoxModernPathInlines.h"
 
-namespace WebCore {
-namespace InlineIterator {
+namespace WebCore::InlineIterator {
 
 inline float Box::logicalBottom() const { return logicalRectIgnoringInlineDirection().maxY(); }
 inline float Box::logicalHeight() const { return logicalRectIgnoringInlineDirection().height(); }
@@ -38,19 +37,17 @@ inline float Box::logicalRightIgnoringInlineDirection() const { return logicalRe
 inline float Box::logicalTop() const { return logicalRectIgnoringInlineDirection().y(); }
 inline float Box::logicalWidth() const { return logicalRectIgnoringInlineDirection().width(); }
 
-inline float Box::logicalLeft() const { return isHorizontal() ? visualRect().x() : visualRect().y(); }
+inline float Box::logicalLeft() const { return isHorizontal() ? physicalRect().x() : physicalRect().y(); }
 inline float Box::logicalRight() const { return logicalLeft() + logicalWidth(); }
 
 inline bool Box::isHorizontal() const
 {
-    return WTF::switchOn(m_pathVariant, [](auto& path) {
-        return path.isHorizontal();
-    });
+    return displayBox().isHorizontal();
 }
 
 inline FloatRect Box::logicalRectIgnoringInlineDirection() const
 {
-    auto rect = this->visualRectIgnoringBlockDirection();
+    auto rect = this->blockStartRelativePhysicalRect();
     return isHorizontal() ? rect : rect.transposedRect();
 }
 
@@ -79,33 +76,4 @@ inline LeafBoxIterator Box::nextLogicalLeftwardOnLineIgnoringLineBreak() const
         ? nextLineLeftwardOnLineIgnoringLineBreak() : nextLineRightwardOnLineIgnoringLineBreak();
 }
 
-inline LeafBoxIterator& LeafBoxIterator::traverseLogicalRightwardOnLine()
-{
-    return m_box.writingMode().isLogicalLeftLineLeft()
-        ? traverseLineRightwardOnLine()
-        : traverseLineLeftwardOnLine();
-}
-
-inline LeafBoxIterator& LeafBoxIterator::traverseLogicalLeftwardOnLine()
-{
-    return m_box.writingMode().isLogicalLeftLineLeft()
-        ? traverseLineLeftwardOnLine()
-        : traverseLineRightwardOnLine();
-}
-
-inline LeafBoxIterator& LeafBoxIterator::traverseLogicalRightwardOnLineIgnoringLineBreak()
-{
-    return m_box.writingMode().isLogicalLeftLineLeft()
-        ? traverseLineRightwardOnLineIgnoringLineBreak()
-        : traverseLineLeftwardOnLineIgnoringLineBreak();
-}
-
-inline LeafBoxIterator& LeafBoxIterator::traverseLogicalLeftwardOnLineIgnoringLineBreak()
-{
-    return m_box.writingMode().isLogicalLeftLineLeft()
-        ? traverseLineLeftwardOnLineIgnoringLineBreak()
-        : traverseLineRightwardOnLineIgnoringLineBreak();
-}
-
-}
 }

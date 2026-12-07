@@ -117,11 +117,11 @@ end
 # lshifti tmp, bar
 #
 
-def riscSanitizeShift(operand, list)
+def riscSanitizeShift(operand, list, mask = 31)
     return operand if operand.immediate?
     
     tmp = Tmp.new(operand.codeOrigin, :gpr)
-    list << Instruction.new(operand.codeOrigin, "andi", [operand, Immediate.new(operand.codeOrigin, 31), tmp])
+    list << Instruction.new(operand.codeOrigin, "andi", [operand, Immediate.new(operand.codeOrigin, mask), tmp])
     tmp
 end
 
@@ -131,11 +131,19 @@ def riscLowerShiftOps(list)
         | node |
         if node.is_a? Instruction
             case node.opcode
-            when "lshifti", "rshifti", "urshifti", "lshiftp", "rshiftp", "urshiftp"
+            when "lshifti", "rshifti", "urshifti", "lshiftp", "rshiftp", "urshiftp", "lshiftq", "rshiftq", "urshiftq"
+                mask = case node.opcode
+                       when /q$/
+                           63
+                       when /p$/
+                           $currentSettings["ADDRESS64"] ? 63 : 31
+                       else
+                           31
+                       end
                 if node.operands.size == 2
-                    newList << Instruction.new(node.codeOrigin, node.opcode, [riscSanitizeShift(node.operands[0], newList), node.operands[1]], node.annotation)
+                    newList << Instruction.new(node.codeOrigin, node.opcode, [riscSanitizeShift(node.operands[0], newList, mask), node.operands[1]], node.annotation)
                 else
-                    newList << Instruction.new(node.codeOrigin, node.opcode, [node.operands[0], riscSanitizeShift(node.operands[1], newList), node.operands[2]], node.annotation)
+                    newList << Instruction.new(node.codeOrigin, node.opcode, [node.operands[0], riscSanitizeShift(node.operands[1], newList, mask), node.operands[2]], node.annotation)
                     raise "Wrong number of operands for shift at #{node.codeOriginString}" unless node.operands.size == 3
                 end
             else
@@ -370,7 +378,7 @@ class Immediate
     end
 end
 
-def riscLowerMalformedImmediates(list, validImmediates, validLogicalImmediates)
+def riscLowerMalformedImmediates(list, validImmediates, validLogicalImmediates, validLogicalImmediates32 = validLogicalImmediates)
     newList = []
     list.each {
         | node |
@@ -396,14 +404,30 @@ def riscLowerMalformedImmediates(list, validImmediates, validLogicalImmediates)
                     newList << node.riscLowerMalformedImmediatesRecurse(newList, validImmediates)
                 end
             when "muli", "mulp", "mulq"
-                if node.operands[0].is_a? Immediate
+                # A multiply by 2^n for n at or beyond the operand width is a defined truncation to
+                # zero, but the equivalent shift is not encodable, so leave those to the move below.
+                shiftWidth = node.opcode == "muli" ? 32 : 64
+                if node.operands[0].is_a? Immediate and (2..3).include? node.operands.size and
+                        node.operands[0].value > 1 and isPowerOfTwo(node.operands[0].value) and
+                        Math.log2(node.operands[0].value) < shiftWidth
+                    shift = Immediate.new(node.codeOrigin, Math.log2(node.operands[0].value).to_i)
+                    shiftOperands = node.operands.size == 2 \
+                        ? [shift, node.operands[1]] \
+                        : [node.operands[1], shift, node.operands[2]]
+                    newList << Instruction.new(node.codeOrigin, "lshift" + node.opcode[-1, 1],
+                                               shiftOperands, annotation)
+                elsif node.operands[0].is_a? Immediate
                     tmp = Tmp.new(codeOrigin, :gpr)
                     newList << Instruction.new(node.codeOrigin, "move", [node.operands[0], tmp], annotation)
                     newList << Instruction.new(node.codeOrigin, node.opcode, [tmp] + node.operands[1..-1])
                 else
                     newList << node.riscLowerMalformedImmediatesRecurse(newList, validImmediates)
                 end
-            when "ori", "orh", "orp", "oris", "xori", "xorp", "andi", "andp"
+            when "ori", "orh", "oris", "xori", "andi"
+                newList << node.riscLowerMalformedImmediatesRecurse(newList, validLogicalImmediates32)
+            when "orp", "xorp", "andp"
+                newList << node.riscLowerMalformedImmediatesRecurse(newList, $currentSettings["ADDRESS64"] ? validLogicalImmediates : validLogicalImmediates32)
+            when "orq", "xorq", "andq"
                 newList << node.riscLowerMalformedImmediatesRecurse(newList, validLogicalImmediates)
             else
                 newList << node.riscLowerMalformedImmediatesRecurse(newList, validImmediates)
@@ -651,14 +675,19 @@ end
 # cieq tmp, 0, t2
 #
 
-def riscLowerTest(list)
-    def emit(newList, andOpcode, branchOpcode, node)
+def riscLowerTest(list, &backendFilter)
+    def emit(newList, andOpcode, branchOpcode, node, backendFilter)
         if node.operands.size == 2
             newList << Instruction.new(node.codeOrigin, branchOpcode, [node.operands[0], Immediate.new(node.codeOrigin, 0), node.operands[1]])
             return
         end
 
         raise "Incorrect number of operands at #{codeOriginString}" unless node.operands.size == 3
+
+        if backendFilter and backendFilter.call(node)
+            newList << node
+            return
+        end
 
         if node.operands[0].immediate? and node.operands[0].value == -1
             newList << Instruction.new(node.codeOrigin, branchOpcode, [node.operands[1], Immediate.new(node.codeOrigin, 0), node.operands[2]])
@@ -681,53 +710,53 @@ def riscLowerTest(list)
         if node.is_a? Instruction
             case node.opcode
             when "btis"
-                emit(newList, "andi", "bilt", node)
+                emit(newList, "andi", "bilt", node, backendFilter)
             when "btiz"
-                emit(newList, "andi", "bieq", node)
+                emit(newList, "andi", "bieq", node, backendFilter)
             when "btinz"
-                emit(newList, "andi", "bineq", node)
+                emit(newList, "andi", "bineq", node, backendFilter)
             when "btps"
-                emit(newList, "andp", "bplt", node)
+                emit(newList, "andp", "bplt", node, backendFilter)
             when "btpz"
-                emit(newList, "andp", "bpeq", node)
+                emit(newList, "andp", "bpeq", node, backendFilter)
             when "btpnz"
-                emit(newList, "andp", "bpneq", node)
+                emit(newList, "andp", "bpneq", node, backendFilter)
             when "btqs"
-                emit(newList, "andq", "bqlt", node)
+                emit(newList, "andq", "bqlt", node, backendFilter)
             when "btqz"
-                emit(newList, "andq", "bqeq", node)
+                emit(newList, "andq", "bqeq", node, backendFilter)
             when "btqnz"
-                emit(newList, "andq", "bqneq", node)
+                emit(newList, "andq", "bqneq", node, backendFilter)
             when "btbs"
-                emit(newList, "andi", "bblt", node)
+                emit(newList, "andi", "bblt", node, backendFilter)
             when "btbz"
-                emit(newList, "andi", "bbeq", node)
+                emit(newList, "andi", "bbeq", node, backendFilter)
             when "btbnz"
-                emit(newList, "andi", "bbneq", node)
+                emit(newList, "andi", "bbneq", node, backendFilter)
             when "tis"
-                emit(newList, "andi", "cilt", node)
+                emit(newList, "andi", "cilt", node, backendFilter)
             when "tiz"
-                emit(newList, "andi", "cieq", node)
+                emit(newList, "andi", "cieq", node, backendFilter)
             when "tinz"
-                emit(newList, "andi", "cineq", node)
+                emit(newList, "andi", "cineq", node, backendFilter)
             when "tps"
-                emit(newList, "andp", "cplt", node)
+                emit(newList, "andp", "cplt", node, backendFilter)
             when "tpz"
-                emit(newList, "andp", "cpeq", node)
+                emit(newList, "andp", "cpeq", node, backendFilter)
             when "tpnz"
-                emit(newList, "andp", "cpneq", node)
+                emit(newList, "andp", "cpneq", node, backendFilter)
             when "tqs"
-                emit(newList, "andq", "cqlt", node)
+                emit(newList, "andq", "cqlt", node, backendFilter)
             when "tqz"
-                emit(newList, "andq", "cqeq", node)
+                emit(newList, "andq", "cqeq", node, backendFilter)
             when "tqnz"
-                emit(newList, "andq", "cqneq", node)
+                emit(newList, "andq", "cqneq", node, backendFilter)
             when "tbs"
-                emit(newList, "andi", "cblt", node)
+                emit(newList, "andi", "cblt", node, backendFilter)
             when "tbz"
-                emit(newList, "andi", "cbeq", node)
+                emit(newList, "andi", "cbeq", node, backendFilter)
             when "tbnz"
-                emit(newList, "andi", "cbneq", node)
+                emit(newList, "andi", "cbneq", node, backendFilter)
             else
                 newList << node
             end

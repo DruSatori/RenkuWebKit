@@ -29,6 +29,7 @@
 #include "BuiltinNames.h"
 #include "ClonedArguments.h"
 #include "ExecutableBaseInlines.h"
+#include "IndexingTypeInlines.h"
 #include "JSCInlines.h"
 #include "JSMapIterator.h"
 #include "JSSet.h"
@@ -41,6 +42,14 @@
 
 #include "VMInlines.h"
 
+namespace JSC {
+
+static JSC_DECLARE_HOST_FUNCTION(callArrayConstructor);
+static JSC_DECLARE_HOST_FUNCTION(constructWithArrayConstructor);
+static JSC_DECLARE_HOST_FUNCTION(arrayConstructorOf);
+
+} // namespace JSC
+
 #include "ArrayConstructor.lut.h"
 
 namespace JSC {
@@ -52,12 +61,11 @@ const ClassInfo ArrayConstructor::s_info = { "Function"_s, &InternalFunction::s_
 /* Source for ArrayConstructor.lut.h
 @begin arrayConstructorTable
   from      JSBuiltin                   DontEnum|Function 1
+  fromAsync JSBuiltin                   DontEnum|Function 1
+  isArray   arrayConstructorIsArray     DontEnum|Function 1 ArrayIsArrayIntrinsic
+  of        arrayConstructorOf          DontEnum|Function 0 ArrayConstructorOfIntrinsic
 @end
 */
-
-static JSC_DECLARE_HOST_FUNCTION(callArrayConstructor);
-static JSC_DECLARE_HOST_FUNCTION(constructWithArrayConstructor);
-static JSC_DECLARE_HOST_FUNCTION(arrayConstructorOf);
 
 ArrayConstructor::ArrayConstructor(VM& vm, Structure* structure)
     : InternalFunction(vm, structure, callArrayConstructor, constructWithArrayConstructor)
@@ -66,14 +74,11 @@ ArrayConstructor::ArrayConstructor(VM& vm, Structure* structure)
 
 void ArrayConstructor::finishCreation(VM& vm, JSGlobalObject* globalObject, ArrayPrototype* arrayPrototype)
 {
-    Base::finishCreation(vm, 1, vm.propertyNames->Array.string(), PropertyAdditionMode::WithoutStructureTransition);
-    putDirectWithoutTransition(vm, vm.propertyNames->prototype, arrayPrototype, PropertyAttribute::DontEnum | PropertyAttribute::DontDelete | PropertyAttribute::ReadOnly);
-    putDirectNonIndexAccessorWithoutTransition(vm, vm.propertyNames->speciesSymbol, globalObject->arraySpeciesGetterSetter(), PropertyAttribute::Accessor | PropertyAttribute::ReadOnly | PropertyAttribute::DontEnum);
-    JSC_NATIVE_INTRINSIC_FUNCTION_WITHOUT_TRANSITION(vm.propertyNames->of, arrayConstructorOf, static_cast<unsigned>(PropertyAttribute::DontEnum), 0, ImplementationVisibility::Public, ArrayConstructorOfIntrinsic);
-    JSC_NATIVE_INTRINSIC_FUNCTION_WITHOUT_TRANSITION(vm.propertyNames->isArray, arrayConstructorIsArray, static_cast<unsigned>(PropertyAttribute::DontEnum), 1, ImplementationVisibility::Public, ArrayIsArrayIntrinsic);
+    Base::finishCreation(vm, 1, Identifiers::ArrayAtom().string(), PropertyAdditionMode::WithoutStructureTransition);
+    putDirectWithoutTransition(vm, Identifiers::prototypeAtom(), arrayPrototype, PropertyAttribute::DontEnum | PropertyAttribute::DontDelete | PropertyAttribute::ReadOnly);
+    putDirectNonIndexAccessorWithoutTransition(vm, Identifiers::speciesSymbol(), globalObject->arraySpeciesGetterSetter(), PropertyAttribute::Accessor | PropertyAttribute::ReadOnly | PropertyAttribute::DontEnum);
 
-    JSC_BUILTIN_FUNCTION_WITHOUT_TRANSITION(vm.propertyNames->builtinNames().fromPrivateName(), arrayConstructorFromCodeGenerator, static_cast<unsigned>(PropertyAttribute::DontEnum));
-    JSC_BUILTIN_FUNCTION_WITHOUT_TRANSITION(vm.propertyNames->builtinNames().fromAsyncPublicName(), arrayConstructorFromAsyncCodeGenerator, static_cast<unsigned>(PropertyAttribute::DontEnum));
+    JSC_BUILTIN_FUNCTION_WITHOUT_TRANSITION(Identifiers::fromPrivateName(), arrayConstructorFromCodeGenerator, static_cast<unsigned>(PropertyAttribute::DontEnum));
 }
 
 // ------------------------------ Functions ---------------------------
@@ -87,6 +92,15 @@ JSArray* constructArrayWithSizeQuirk(JSGlobalObject* globalObject, ArrayAllocati
     
     uint32_t n = length.toUInt32(globalObject);
     if (n != length.toNumber(globalObject)) {
+        if (newTarget && newTarget != globalObject->arrayConstructor()) {
+            JSObject* target = asObject(newTarget);
+            JSValue prototype = target->get(globalObject, Identifiers::prototypeAtom());
+            RETURN_IF_EXCEPTION(scope, nullptr);
+            if (!prototype.isObject()) {
+                getFunctionRealm(globalObject, target);
+                RETURN_IF_EXCEPTION(scope, nullptr);
+            }
+        }
         throwException(globalObject, scope, createRangeError(globalObject, ArrayInvalidLengthError));
         return nullptr;
     }
@@ -251,17 +265,17 @@ JSC_DEFINE_HOST_FUNCTION(arrayConstructorOf, (JSGlobalObject* globalObject, Call
     return JSValue::encode(result);
 }
 
-static ALWAYS_INLINE unsigned NODELETE getArgumentsLength(ScopedArguments* arguments)
+NODELETE static ALWAYS_INLINE unsigned getArgumentsLength(ScopedArguments* arguments)
 {
     return arguments->internalLength();
 }
 
-static ALWAYS_INLINE unsigned NODELETE getArgumentsLength(DirectArguments* arguments)
+NODELETE static ALWAYS_INLINE unsigned getArgumentsLength(DirectArguments* arguments)
 {
     return arguments->internalLength();
 }
 
-static ALWAYS_INLINE unsigned NODELETE getArgumentsLength(ClonedArguments* arguments)
+NODELETE static ALWAYS_INLINE unsigned getArgumentsLength(ClonedArguments* arguments)
 {
     ASSERT(arguments->isIteratorProtocolFastAndNonObservable());
     JSValue lengthValue = arguments->getDirect(clonedArgumentsLengthPropertyOffset);
@@ -270,7 +284,7 @@ static ALWAYS_INLINE unsigned NODELETE getArgumentsLength(ClonedArguments* argum
 }
 
 template<typename Arguments>
-static ALWAYS_INLINE void forEachArgumentsElement(JSGlobalObject* globalObject, Arguments* arguments, unsigned length, const Invocable<void(JSValue, unsigned)> auto& func)
+static ALWAYS_INLINE void forEachArgumentsElement(JSGlobalObject* globalObject, Arguments* arguments, unsigned length, NOESCAPE const Invocable<void(JSValue, unsigned)> auto& func)
 {
     auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
     unsigned i;

@@ -27,7 +27,6 @@
 #import "WKBackForwardListItemInternal.h"
 
 #import "WKNSURLExtras.h"
-#import <WebCore/WebCoreObjCExtras.h>
 #import <wtf/AlignedStorage.h>
 
 @implementation WKBackForwardListItem {
@@ -36,11 +35,10 @@
 
 WK_OBJECT_DISABLE_DISABLE_KVC_IVAR_ACCESS;
 
+WK_OBJECT_DEALLOC_ON_MAIN_THREAD(WKBackForwardListItem);
+
 - (void)dealloc
 {
-    if (WebCoreObjCScheduleDeallocateOnMainRunLoop(WKBackForwardListItem.class, self))
-        return;
-
     protect(*_item)->~WebBackForwardListItem();
 
     [super dealloc];
@@ -72,10 +70,8 @@ WK_OBJECT_DISABLE_DISABLE_KVC_IVAR_ACCESS;
 
 - (CGImageRef)_copySnapshotForTesting CF_RETURNS_RETAINED
 {
-    if (RefPtr snapshot = _item->snapshot()) {
-        // FIXME(rdar://162218496): SaferCPP should notice that our API is a copy.
-        SUPPRESS_RETAINPTR_CTOR_ADOPT return snapshot->asImageForTesting().leakRef();
-    }
+    if (RefPtr snapshot = _item->snapshot())
+        return snapshot->asImageForTesting().leakRef();
     return nullptr;
 }
 

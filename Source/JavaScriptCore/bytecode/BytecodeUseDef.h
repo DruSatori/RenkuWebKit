@@ -32,23 +32,29 @@
 
 namespace JSC {
 
-void computeUsesForBytecodeIndexImpl(const JSInstruction*, Checkpoint, const ScopedLambda<void(VirtualRegister)>&);
-void computeDefsForBytecodeIndexImpl(unsigned, const JSInstruction*, Checkpoint, const ScopedLambda<void(VirtualRegister)>&);
+void computeUsesForBytecodeIndexImpl(const JSInstruction*, Checkpoint, NOESCAPE const ScopedLambda<void(VirtualRegister)>&, NOESCAPE const ScopedLambda<const BitVector&(unsigned)>&);
+void computeDefsForBytecodeIndexImpl(unsigned, const JSInstruction*, Checkpoint, NOESCAPE const ScopedLambda<void(VirtualRegister)>&, NOESCAPE const ScopedLambda<const BitVector&(unsigned)>&);
 
 template<typename Block, typename Functor>
-void computeUsesForBytecodeIndex(Block* codeBlock, const JSInstruction* instruction, Checkpoint checkpoint, const Functor& functor)
+void computeUsesForBytecodeIndex(Block* codeBlock, const JSInstruction* instruction, Checkpoint checkpoint, NOESCAPE const Functor& functor)
 {
     OpcodeID opcodeID = instruction->opcodeID();
     if (opcodeID != op_enter && codeBlock->wasCompiledWithDebuggingOpcodes() && codeBlock->scopeRegister().isValid())
         functor(codeBlock->scopeRegister());
 
-    computeUsesForBytecodeIndexImpl(instruction, checkpoint, functor);
+    auto bitVector = [&](unsigned index) -> const BitVector& {
+        return codeBlock->bitVector(index);
+    };
+    computeUsesForBytecodeIndexImpl(instruction, checkpoint, functor, bitVector);
 }
 
 template<typename Block, typename Functor>
-void computeDefsForBytecodeIndex(Block* codeBlock, const JSInstruction* instruction, Checkpoint checkpoint, const Functor& functor)
+void computeDefsForBytecodeIndex(Block* codeBlock, const JSInstruction* instruction, Checkpoint checkpoint, NOESCAPE const Functor& functor)
 {
-    computeDefsForBytecodeIndexImpl(codeBlock->numVars(), instruction, checkpoint, functor);
+    auto bitVector = [&](unsigned index) -> const BitVector& {
+        return codeBlock->bitVector(index);
+    };
+    computeDefsForBytecodeIndexImpl(codeBlock->numVars(), instruction, checkpoint, functor, bitVector);
 }
 
 #undef CALL_FUNCTOR

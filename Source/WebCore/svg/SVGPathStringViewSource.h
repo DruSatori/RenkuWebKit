@@ -27,6 +27,8 @@
 namespace WebCore {
 
 class SVGPathStringViewSource final : public SVGPathSource {
+    WTF_MAKE_TZONE_ALLOCATED(SVGPathStringViewSource);
+    WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(SVGPathStringViewSource);
 public:
     explicit SVGPathStringViewSource(StringView);
 
@@ -46,7 +48,7 @@ private:
     std::optional<CurveToQuadraticSmoothSegment> parseCurveToQuadraticSmoothSegment(FloatPoint) final;
     std::optional<ArcToSegment> parseArcToSegment(FloatPoint) final;
 
-    template<typename Function> decltype(auto) NODELETE parse(Function&&);
+    template<typename Function> NODELETE decltype(auto) parse(NOESCAPE const Function&);
 
     bool m_is8BitSource { false };
     union {

@@ -41,6 +41,7 @@ class AudioTrack;
 class AudioTrackList;
 class ContextMenuItem;
 class DOMPromise;
+class DOMRect;
 class Element;
 class WeakPtrImplWithEventTargetData;
 class HTMLElement;
@@ -68,7 +69,7 @@ public:
     ~MediaControlsHost();
 
 #if ENABLE(MEDIA_SESSION)
-    WEBCORE_EXPORT void NODELETE ref() const final;
+    NODELETE WEBCORE_EXPORT void ref() const final;
     WEBCORE_EXPORT void deref() const final;
 #else
     WEBCORE_EXPORT void ref() const;
@@ -97,22 +98,24 @@ public:
     void setSelectedTextTrack(TextTrack*);
     Element* textTrackContainer();
     void updateTextTrackContainer();
-    TextTrackRepresentation* NODELETE textTrackRepresentation() const;
+    NODELETE TextTrackRepresentation* textTrackRepresentation() const;
     bool allowsInlineMediaPlayback() const;
     bool supportsFullscreen() const;
-    bool NODELETE isVideoLayerInline() const;
-    bool NODELETE isInMediaDocument() const;
+    NODELETE bool isVideoLayerInline() const;
+    NODELETE bool isInMediaDocument() const;
     bool userGestureRequired() const;
     bool shouldForceControlsDisplay() const;
     bool supportsSeeking() const;
-    bool NODELETE inWindowFullscreen() const;
+    NODELETE bool inWindowFullscreen() const;
     bool supportsRewind() const;
     bool needsChromeMediaControlsPseudoElement() const;
-    bool isMediaControlsMacInlineSizeSpecsEnabled() const;
-    bool spatialVideoRenderingEnabled() const;
+    NODELETE bool isMediaControlsMacInlineSizeSpecsEnabled() const;
+    NODELETE bool spatialVideoRenderingEnabled() const;
     String spatialVideoProjectionKind() const;
     std::optional<int32_t> spatialVideoHorizontalFieldOfView() const;
-    bool NODELETE isAVExperienceControllerFullscreenEnabled() const;
+    void spatialCameraDidMove(double yaw, double pitch, double fieldOfView);
+    void setSpatialVideoRendererActive(bool);
+    NODELETE bool isAVExperienceControllerFullscreenEnabled() const;
 
     void captionPreferencesChanged();
     enum class ForceUpdate : bool { No, Yes };
@@ -128,16 +131,16 @@ public:
     enum class DeviceType { None, Airplay, Tvout };
     DeviceType externalDeviceType() const;
 
-    bool NODELETE controlsDependOnPageScaleFactor() const;
+    NODELETE bool controlsDependOnPageScaleFactor() const;
     void setControlsDependOnPageScaleFactor(bool v);
 
     static String generateUUID();
 
-    Vector<String, 2> shadowRootStyleSheets() const;
     static String base64StringForIconNameAndType(const String& iconName, const String& iconType);
 
 #if ENABLE(MEDIA_CONTROLS_CONTEXT_MENUS)
     Vector<MediaControlsContextMenuItem> mediaControlsContextMenuItemsForBindings(String&& optionsJSONString);
+    Ref<DOMRect> mediaControlsContextMenuAnchorRectForBindings(HTMLElement&);
     bool showMediaControlsContextMenu(HTMLElement&, String&& optionsJSONString, Ref<VoidCallback>&&);
     void showCaptionDisplaySettingsPreview();
     void hideCaptionDisplaySettingsPreview();
@@ -199,7 +202,7 @@ private:
 #endif
 
     WeakRef<HTMLMediaElement> m_mediaElement;
-    RefPtr<MediaControlTextTrackContainerElement> m_textTrackContainer;
+    const RefPtr<MediaControlTextTrackContainerElement> m_textTrackContainer;
     RefPtr<TextTrack> m_previouslySelectedTextTrack;
 
 #if ENABLE(MEDIA_CONTROLS_CONTEXT_MENUS)

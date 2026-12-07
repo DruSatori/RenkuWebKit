@@ -55,7 +55,7 @@ unsigned requestedIterationCount;
     } while (false)
 
 template<typename Callback>
-NEVER_INLINE void benchmarkImpl(const char* name, unsigned iterationCount, const Callback& callback)
+NEVER_INLINE void benchmarkImpl(const char* name, unsigned iterationCount, NOESCAPE const Callback& callback)
 {
     if (nameFilter && WTF::findIgnoringASCIICaseWithoutLength(name, nameFilter) == WTF::notFound)
         return;
@@ -100,8 +100,8 @@ int main(int argc, char** argv) WTF_IGNORES_THREAD_SAFETY_ANALYSIS
         JSGlobalObject* globalObject =
             JSGlobalObject::create(vm, JSGlobalObject::createStructure(vm, jsNull()));
 
-        Identifier identF = Identifier::fromString(vm, "f"_s);
-        Identifier identG = Identifier::fromString(vm, "g"_s);
+        Identifier identF = Identifiers::fAtom();
+        Identifier identG = Identifiers::gAtom();
 
         Structure* objectStructure =
             JSFinalObject::createStructure(vm, globalObject, globalObject->objectPrototype(), 2);

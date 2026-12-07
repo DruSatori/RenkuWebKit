@@ -33,6 +33,7 @@
 #include <wtf/HashCountedSet.h>
 #include <wtf/HashSet.h>
 #include <wtf/HashTraits.h>
+#include <wtf/Hasher.h>
 #include <wtf/Lock.h>
 #include <wtf/RetainPtr.h>
 #include <wtf/RunLoop.h>
@@ -57,28 +58,22 @@ public:
     };
 
     struct CacheEntryTraits : HashTraits<CacheEntry> {
-        typedef HashTraits<RetainPtr<CGImageRef>> ImageTraits;
-
         static const bool emptyValueIsZero = true;
 
         static const bool hasIsEmptyValueFunction = true;
         static bool isEmptyValue(const CacheEntry& value) { return !value.image; }
-
-        static void constructDeletedValue(CacheEntry& slot) { ImageTraits::constructDeletedValue(slot.image); }
-        static bool isDeletedValue(const CacheEntry& value) { return ImageTraits::isDeletedValue(value.image); }
     };
 
     struct CacheHash {
-        static unsigned NODELETE hash(CGImageRef image, const FloatRect& rect)
+        NODELETE static unsigned hash(CGImageRef image, const FloatRect& rect)
         {
-            return pairIntHash(PtrHash<CGImageRef>::hash(image),
-                (static_cast<unsigned>(rect.x()) << 16) | static_cast<unsigned>(rect.y()));
+            return computeHash(image, rect.x(), rect.y(), rect.width(), rect.height());
         }
         static unsigned hash(const CacheEntry& key)
         {
             return hash(key.image.get(), key.rect);
         }
-        static bool NODELETE equal(const CacheEntry& a, const CacheEntry& b)
+        NODELETE static bool equal(const CacheEntry& a, const CacheEntry& b)
         {
             return a.image == b.image && a.rect == b.rect;
         }
@@ -109,9 +104,8 @@ private:
     CacheHashSet m_cache WTF_GUARDED_BY_LOCK(m_lock);
     RunLoop::Timer m_timer WTF_GUARDED_BY_LOCK(m_lock);
 
-    static CGSubimageCacheWithTimer& subimageCache();
-    static bool NODELETE subimageCacheExists();
-    static CGSubimageCacheWithTimer* s_cache;
+    static CGSubimageCacheWithTimer& subimageCacheSingleton();
+    NODELETE static bool subimageCacheExists();
 };
 
 #endif // CACHE_SUBIMAGES

@@ -35,7 +35,7 @@
 #include "CCallHelpers.h"
 #include <wtf/TZoneMallocInlines.h>
 
-namespace JSC { namespace B3 {
+namespace JSC::B3 {
 
 WTF_MAKE_SEQUESTERED_ARENA_ALLOCATED_IMPL(CheckSpecial);
 
@@ -45,7 +45,7 @@ using GenerationContext = Air::GenerationContext;
 
 namespace {
 
-unsigned NODELETE numB3Args(Kind kind)
+NODELETE unsigned numB3Args(Kind kind)
 {
     switch (kind.opcode()) {
     case CheckAdd:
@@ -60,12 +60,12 @@ unsigned NODELETE numB3Args(Kind kind)
     }
 }
 
-unsigned NODELETE numB3Args(Value* value)
+NODELETE unsigned numB3Args(Value* value)
 {
     return numB3Args(value->kind());
 }
 
-unsigned NODELETE numB3Args(Inst& inst)
+NODELETE unsigned numB3Args(Inst& inst)
 {
     return numB3Args(inst.origin);
 }
@@ -110,7 +110,7 @@ Inst CheckSpecial::hiddenBranch(const Inst& inst) const
     return hiddenBranch;
 }
 
-void CheckSpecial::forEachArg(Inst& inst, const ScopedLambda<Inst::EachArgCallback>& callback)
+void CheckSpecial::forEachArg(Inst& inst, NOESCAPE const ScopedLambda<Inst::EachArgCallback>& callback)
 {
     using namespace Air;
     std::optional<Width> optionalDefArgWidth;
@@ -280,6 +280,6 @@ void CheckSpecial::deepDumpImpl(PrintStream& out) const
     out.print("B3::CheckValue lowered to ", m_checkKind, " with ", m_numCheckArgs, " args.");
 }
 
-} } // namespace JSC::B3
+} // namespace JSC::B3
 
 #endif // ENABLE(B3_JIT)

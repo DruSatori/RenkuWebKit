@@ -35,6 +35,7 @@
 #include <wtf/Lock.h>
 #include <wtf/NeverDestroyed.h>
 #include <wtf/ThreadSafeWeakHashSet.h>
+#include <wtf/WeakHashCountedSet.h>
 #include <wtf/WeakHashMap.h>
 #include <wtf/WeakHashSet.h>
 #include <wtf/WeakListHashSet.h>
@@ -88,6 +89,7 @@ public:
 template<typename T> using CanMakeWeakPtr = WTF::CanMakeWeakPtr<T, WeakPtrFactoryInitialization::Lazy, WeakPtrImplWithCounter>;
 template<typename T, typename U> using WeakHashMap = WTF::WeakHashMap<T, U, WeakPtrImplWithCounter>;
 template<typename T> using WeakHashSet = WTF::WeakHashSet<T, WeakPtrImplWithCounter>;
+template<typename T> using WeakHashCountedSet = WTF::WeakHashCountedSet<T, WeakPtrImplWithCounter>;
 template<typename T> using WeakListHashSet = WTF::WeakListHashSet<T, WeakPtrImplWithCounter>;
 template<typename T> using WeakPtr = WTF::WeakPtr<T, WeakPtrImplWithCounter>;
 template<typename T> using WeakRef = WTF::WeakRef<T, WeakPtrImplWithCounter>;
@@ -392,6 +394,62 @@ TEST(WTF_WeakPtr, DerivedConstructAndAssignConst)
         EXPECT_EQ(baseWeakPtr.get(), &derived);
         EXPECT_EQ(derivedWeakPtr.get(), &derived);
     }
+}
+
+class WeakPtrCastBase : public RefCounted<WeakPtrCastBase>, public CanMakeWeakPtr<WeakPtrCastBase> {
+public:
+    static Ref<WeakPtrCastBase> create() { return adoptRef(*new WeakPtrCastBase); }
+
+    virtual ~WeakPtrCastBase() = default;
+    virtual bool isWeakPtrCastDerived() const { return false; }
+
+protected:
+    WeakPtrCastBase() = default;
+};
+
+class WeakPtrCastDerived final : public WeakPtrCastBase {
+public:
+    static Ref<WeakPtrCastDerived> create() { return adoptRef(*new WeakPtrCastDerived); }
+
+private:
+    WeakPtrCastDerived() = default;
+    bool isWeakPtrCastDerived() const final { return true; }
+};
+
+} // namespace TestWebKitAPI
+
+SPECIALIZE_TYPE_TRAITS_BEGIN(TestWebKitAPI::WeakPtrCastDerived)
+    static bool isType(const TestWebKitAPI::WeakPtrCastBase& object) { return object.isWeakPtrCastDerived(); }
+SPECIALIZE_TYPE_TRAITS_END()
+
+namespace TestWebKitAPI {
+
+TEST(WTF_WeakPtr, DowncastAndDynamicDowncast)
+{
+    RefPtr<WeakPtrCastBase> derived = WeakPtrCastDerived::create();
+    Ref base = WeakPtrCastBase::create();
+
+    WeakRef<WeakPtrCastBase> weakRef { *derived };
+    EXPECT_EQ(&downcast<WeakPtrCastDerived>(weakRef), derived.get());
+    EXPECT_EQ(&downcast<WeakPtrCastDerived>(std::as_const(weakRef)), derived.get());
+    EXPECT_EQ(dynamicDowncast<WeakPtrCastDerived>(weakRef), derived.get());
+    EXPECT_EQ(dynamicDowncast<WeakPtrCastDerived>(std::as_const(weakRef)), derived.get());
+    EXPECT_EQ(downcast<WeakPtrCastDerived>(WeakRef<WeakPtrCastBase> { *derived }).ptr(), derived.get());
+    EXPECT_EQ(dynamicDowncast<WeakPtrCastDerived>(WTF::move(weakRef)).get(), derived.get());
+
+    WeakPtr<WeakPtrCastBase> weakPtr { *derived };
+    EXPECT_EQ(downcast<WeakPtrCastDerived>(weakPtr), derived.get());
+    EXPECT_EQ(downcast<WeakPtrCastDerived>(std::as_const(weakPtr)), derived.get());
+    EXPECT_EQ(dynamicDowncast<WeakPtrCastDerived>(weakPtr)->weakCount(), 1U);
+    EXPECT_EQ(dynamicDowncast<WeakPtrCastDerived>(std::as_const(weakPtr)), derived.get());
+    EXPECT_EQ(downcast<WeakPtrCastDerived>(WeakPtr<WeakPtrCastBase> { *derived }).get(), derived.get());
+    EXPECT_NULL(dynamicDowncast<WeakPtrCastDerived>(WeakPtr<WeakPtrCastBase> { base.get() }).get());
+
+    WeakPtr<WeakPtrCastDerived> weakDerived = dynamicDowncast<WeakPtrCastDerived>(WTF::move(weakPtr));
+    EXPECT_EQ(derived->weakCount(), 1U);
+    EXPECT_EQ(weakDerived.get(), derived.get());
+    derived = nullptr;
+    EXPECT_NULL(weakDerived.get());
 }
 
 class BaseObjectWithRefAndWeakPtr : public RefCounted<BaseObjectWithRefAndWeakPtr>, public CanMakeWeakPtr<BaseObjectWithRefAndWeakPtr> {
@@ -823,7 +881,7 @@ TEST(WTF_WeakPtr, WeakHashSetExpansion)
     }
 }
 
-TEST(WTF_WeakPtr, WeakHashSetisEmptyIgnoringNullReferences)
+TEST(WTF_WeakPtr, WeakHashSetComputeIsEmpty)
 {
     {
         WeakHashSet<Base> weakHashSet;
@@ -831,10 +889,10 @@ TEST(WTF_WeakPtr, WeakHashSetisEmptyIgnoringNullReferences)
             Base object;
             EXPECT_EQ(s_baseWeakReferences, 0u);
             weakHashSet.add(object);
-            EXPECT_FALSE(weakHashSet.isEmptyIgnoringNullReferences());
+            EXPECT_FALSE(weakHashSet.computeIsEmpty());
         }
         EXPECT_EQ(s_baseWeakReferences, 1u);
-        EXPECT_TRUE(weakHashSet.isEmptyIgnoringNullReferences());
+        EXPECT_TRUE(weakHashSet.computeIsEmpty());
     }
 
     {
@@ -846,12 +904,12 @@ TEST(WTF_WeakPtr, WeakHashSetisEmptyIgnoringNullReferences)
         {
             Base object2;
             weakHashSet.add(object2);
-            EXPECT_FALSE(weakHashSet.isEmptyIgnoringNullReferences());
+            EXPECT_FALSE(weakHashSet.computeIsEmpty());
         }
         EXPECT_EQ(s_baseWeakReferences, 2u);
-        EXPECT_FALSE(weakHashSet.isEmptyIgnoringNullReferences());
+        EXPECT_FALSE(weakHashSet.computeIsEmpty());
         weakHashSet.remove(object1);
-        EXPECT_TRUE(weakHashSet.isEmptyIgnoringNullReferences());
+        EXPECT_TRUE(weakHashSet.computeIsEmpty());
     }
 
     {
@@ -867,9 +925,9 @@ TEST(WTF_WeakPtr, WeakHashSetisEmptyIgnoringNullReferences)
 
         EXPECT_EQ(s_baseWeakReferences, objects.size() + 1);
         EXPECT_EQ(computeSizeOfWeakHashSet(weakHashSet), objects.size() + 1);
-        EXPECT_FALSE(weakHashSet.isEmptyIgnoringNullReferences());
+        EXPECT_FALSE(weakHashSet.computeIsEmpty());
         firstObject = nullptr;
-        EXPECT_FALSE(weakHashSet.isEmptyIgnoringNullReferences());
+        EXPECT_FALSE(std::as_const(weakHashSet).computeIsEmpty());
         EXPECT_EQ(s_baseWeakReferences, objects.size() + 1);
         EXPECT_EQ(computeSizeOfWeakHashSet(weakHashSet), objects.size());
     }
@@ -887,10 +945,10 @@ TEST(WTF_WeakPtr, WeakHashSetComputeSize)
             EXPECT_EQ(weakHashSet.computeSize(), 1u);
             weakHashSet.checkConsistency();
         }
-        EXPECT_TRUE(weakHashSet.isEmptyIgnoringNullReferences());
+        EXPECT_TRUE(weakHashSet.computeIsEmpty());
         EXPECT_EQ(weakHashSet.computeSize(), 0u);
         EXPECT_EQ(s_baseWeakReferences, 0u);
-        EXPECT_TRUE(weakHashSet.isEmptyIgnoringNullReferences());
+        EXPECT_TRUE(weakHashSet.computeIsEmpty());
         weakHashSet.checkConsistency();
     }
 
@@ -1281,17 +1339,17 @@ TEST(WTF_WeakPtr, WeakHashMapConstObjects)
         EXPECT_EQ(s_baseWeakReferences, 1u);
         EXPECT_EQ(computeSizeOfWeakHashMap(weakHashMap), 1u);
         EXPECT_TRUE(weakHashMap.contains(object));
-        EXPECT_STREQ(weakHashMap.get(object).utf8().data(), "hello");
+        EXPECT_EQ(weakHashMap.get(object), "hello"_s);
         weakHashMap.checkConsistency();
         weakHashMap.add(object, "world"_s);
         EXPECT_TRUE(weakHashMap.contains(object));
-        EXPECT_STREQ(weakHashMap.get(object).utf8().data(), "hello");
+        EXPECT_EQ(weakHashMap.get(object), "hello"_s);
         EXPECT_EQ(s_baseWeakReferences, 1u);
         EXPECT_EQ(computeSizeOfWeakHashMap(weakHashMap), 1u);
         weakHashMap.checkConsistency();
         weakHashMap.set(object, "WebKit"_s);
         EXPECT_TRUE(weakHashMap.contains(object));
-        EXPECT_STREQ(weakHashMap.get(object).utf8().data(), "WebKit");
+        EXPECT_EQ(weakHashMap.get(object), "WebKit"_s);
         EXPECT_EQ(s_baseWeakReferences, 1u);
         EXPECT_EQ(computeSizeOfWeakHashMap(weakHashMap), 1u);
         weakHashMap.checkConsistency();
@@ -1351,6 +1409,36 @@ TEST(WTF_WeakPtr, WeakHashMapRemoveIterator)
         weakHashMap.remove(it);
         weakHashMap.checkConsistency();
     }
+}
+
+static_assert(std::forward_iterator<WeakHashMap<Base, int>::iterator>);
+static_assert(std::forward_iterator<WeakHashMap<Base, int>::const_iterator>);
+static_assert(std::ranges::forward_range<WeakHashMap<Base, int>>);
+static_assert(std::ranges::forward_range<const WeakHashMap<Base, int>>);
+static_assert(std::ranges::forward_range<WeakHashCountedSet<Base>>);
+static_assert(std::ranges::forward_range<const WeakHashCountedSet<Base>>);
+
+TEST(WTF_WeakPtr, WeakHashMapRanges)
+{
+    WeakHashMap<Base, int> weakHashMap;
+    Base object1;
+    Base object2;
+    weakHashMap.add(object1, 1);
+    weakHashMap.add(object2, 2);
+
+    auto projectValue = [](const auto& entry) { return entry.value; };
+    EXPECT_TRUE(std::ranges::any_of(weakHashMap, [](int value) { return value == 2; }, projectValue));
+    EXPECT_FALSE(std::ranges::any_of(std::as_const(weakHashMap), [](int value) { return value == 3; }, projectValue));
+    EXPECT_EQ(std::ranges::distance(weakHashMap), 2);
+
+    WeakHashCountedSet<Base> weakHashCountedSet;
+    weakHashCountedSet.add(object1);
+    weakHashCountedSet.add(object1);
+    weakHashCountedSet.add(object2);
+
+    auto projectKey = [](const auto& entry) -> const Base& { return entry.key; };
+    EXPECT_TRUE(std::ranges::any_of(std::as_const(weakHashCountedSet), [&](const Base& base) { return &base == &object2; }, projectKey));
+    EXPECT_TRUE(std::ranges::all_of(std::as_const(weakHashCountedSet), [](unsigned count) { return count > 0; }, projectValue));
 }
 
 TEST(WTF_WeakPtr, WeakHashMapExpansion)
@@ -1443,7 +1531,7 @@ TEST(WTF_WeakPtr, WeakHashMapExpansion)
     }
 }
 
-TEST(WTF_WeakPtr, WeakHashMapIsEmptyIgnoringNullReferences)
+TEST(WTF_WeakPtr, WeakHashMapComputeIsEmpty)
 {
     {
         WeakHashMap<Base, int> weakHashMap;
@@ -1451,25 +1539,25 @@ TEST(WTF_WeakPtr, WeakHashMapIsEmptyIgnoringNullReferences)
             Base object;
             EXPECT_EQ(s_baseWeakReferences, 0u);
             EXPECT_FALSE(weakHashMap.hasNullReferences());
-            EXPECT_TRUE(weakHashMap.isEmptyIgnoringNullReferences());
+            EXPECT_TRUE(weakHashMap.computeIsEmpty());
             weakHashMap.add(object, 1);
             EXPECT_EQ(s_baseWeakReferences, 1u);
             EXPECT_FALSE(weakHashMap.hasNullReferences());
-            EXPECT_FALSE(weakHashMap.isEmptyIgnoringNullReferences());
+            EXPECT_FALSE(weakHashMap.computeIsEmpty());
             weakHashMap.checkConsistency();
             weakHashMap.set(object, 2);
             EXPECT_EQ(s_baseWeakReferences, 1u);
             EXPECT_FALSE(weakHashMap.hasNullReferences());
-            EXPECT_FALSE(weakHashMap.isEmptyIgnoringNullReferences());
+            EXPECT_FALSE(weakHashMap.computeIsEmpty());
             weakHashMap.checkConsistency();
             weakHashMap.add(object, 3);
             EXPECT_EQ(s_baseWeakReferences, 1u);
             EXPECT_FALSE(weakHashMap.hasNullReferences());
-            EXPECT_FALSE(weakHashMap.isEmptyIgnoringNullReferences());
+            EXPECT_FALSE(weakHashMap.computeIsEmpty());
             weakHashMap.checkConsistency();
         }
         EXPECT_TRUE(weakHashMap.hasNullReferences());
-        EXPECT_TRUE(weakHashMap.isEmptyIgnoringNullReferences());
+        EXPECT_TRUE(weakHashMap.computeIsEmpty());
         EXPECT_EQ(s_baseWeakReferences, 0u);
         EXPECT_FALSE(weakHashMap.hasNullReferences());
         weakHashMap.checkConsistency();
@@ -1480,27 +1568,27 @@ TEST(WTF_WeakPtr, WeakHashMapIsEmptyIgnoringNullReferences)
         Base object1;
         EXPECT_EQ(s_baseWeakReferences, 0u);
         EXPECT_FALSE(weakHashMap.hasNullReferences());
-        EXPECT_TRUE(weakHashMap.isEmptyIgnoringNullReferences());
+        EXPECT_TRUE(weakHashMap.computeIsEmpty());
         weakHashMap.checkConsistency();
         weakHashMap.add(object1, 100);
         EXPECT_EQ(s_baseWeakReferences, 1u);
         EXPECT_FALSE(weakHashMap.hasNullReferences());
-        EXPECT_FALSE(weakHashMap.isEmptyIgnoringNullReferences());
+        EXPECT_FALSE(weakHashMap.computeIsEmpty());
         weakHashMap.checkConsistency();
         {
             Base object2;
             weakHashMap.add(object2, 200);
             EXPECT_EQ(s_baseWeakReferences, 2u);
             EXPECT_FALSE(weakHashMap.hasNullReferences());
-            EXPECT_FALSE(weakHashMap.isEmptyIgnoringNullReferences());
+            EXPECT_FALSE(weakHashMap.computeIsEmpty());
             weakHashMap.checkConsistency();
         }
         EXPECT_EQ(s_baseWeakReferences, 2u);
         EXPECT_TRUE(weakHashMap.hasNullReferences());
-        EXPECT_FALSE(weakHashMap.isEmptyIgnoringNullReferences());
+        EXPECT_FALSE(weakHashMap.computeIsEmpty());
         weakHashMap.checkConsistency();
         weakHashMap.remove(object1);
-        EXPECT_TRUE(weakHashMap.isEmptyIgnoringNullReferences());
+        EXPECT_TRUE(weakHashMap.computeIsEmpty());
         weakHashMap.checkConsistency();
     }
 
@@ -1520,18 +1608,18 @@ TEST(WTF_WeakPtr, WeakHashMapIsEmptyIgnoringNullReferences)
         EXPECT_EQ(s_baseWeakReferences, objects.size() + 1);
         EXPECT_EQ(computeSizeOfWeakHashMap(weakHashMap), objects.size() + 1);
         EXPECT_FALSE(weakHashMap.hasNullReferences());
-        EXPECT_FALSE(weakHashMap.isEmptyIgnoringNullReferences());
+        EXPECT_FALSE(weakHashMap.computeIsEmpty());
         firstObject = nullptr;
         EXPECT_TRUE(weakHashMap.hasNullReferences());
-        EXPECT_FALSE(weakHashMap.isEmptyIgnoringNullReferences());
+        EXPECT_FALSE(std::as_const(weakHashMap).computeIsEmpty());
         EXPECT_EQ(s_baseWeakReferences, objects.size() + 1);
         EXPECT_EQ(computeSizeOfWeakHashMap(weakHashMap), objects.size());
         objects.clear();
         EXPECT_TRUE(weakHashMap.hasNullReferences());
-        EXPECT_TRUE(weakHashMap.isEmptyIgnoringNullReferences());
+        EXPECT_TRUE(weakHashMap.computeIsEmpty());
         weakHashMap.clear();
         EXPECT_FALSE(weakHashMap.hasNullReferences());
-        EXPECT_TRUE(weakHashMap.isEmptyIgnoringNullReferences());
+        EXPECT_TRUE(weakHashMap.computeIsEmpty());
     }
 }
 
@@ -1996,7 +2084,7 @@ TEST(WTF_WeakPtr, WeakHashMapAmortizedCleanup)
         EXPECT_EQ(ValueObject::s_count, 28u);
         EXPECT_TRUE(weakHashMap.hasNullReferences());
 
-        EXPECT_TRUE(weakHashMap.isEmptyIgnoringNullReferences());
+        EXPECT_TRUE(weakHashMap.computeIsEmpty());
         weakHashMap.checkConsistency();
         EXPECT_EQ(s_baseWeakReferences, 0u);
         EXPECT_EQ(ValueObject::s_count, 0u);
@@ -2008,8 +2096,7 @@ TEST(WTF_WeakPtr, WeakHashMap_iterator_destruction)
 {
     constexpr unsigned objectCount = 10;
     WeakHashMap<Base, unsigned> weakHashMap;
-    Vector<std::unique_ptr<Base>> objects;
-    objects.reserveInitialCapacity(objectCount);
+    Vector<std::unique_ptr<Base>> objects(ReserveCapacityTag { }, objectCount);
     for (unsigned i = 0; i < objectCount; ++i) {
         auto object = makeUnique<Base>();
         weakHashMap.add(*object, i);
@@ -2265,6 +2352,39 @@ TEST(WTF_WeakPtr, WeakListHashSetRemoveIf)
     EXPECT_EQ(s_baseWeakReferences, 0u);
 }
 
+TEST(WTF_WeakPtr, WeakListHashSetComputeIsEmptyConst)
+{
+    // Unlike computeIsEmpty(), computeIsEmpty() const must be a pure read
+    // that does not invalidate pointers / iterators / views.
+    WeakListHashSet<Base> weakListHashSet;
+    {
+        Base object1;
+        Base object2;
+        weakListHashSet.add(object1);
+        weakListHashSet.add(object2);
+        EXPECT_EQ(s_baseWeakReferences, 2u);
+        EXPECT_FALSE(std::as_const(weakListHashSet).computeIsEmpty());
+    }
+
+    // The set is now non-empty but contains only null references.
+    EXPECT_EQ(s_baseWeakReferences, 2u);
+    unsigned capacityBeforeQuery = weakListHashSet.capacity();
+    EXPECT_GT(capacityBeforeQuery, 0u);
+
+    // Querying it must not tear it down, however many times it is queried.
+    EXPECT_TRUE(std::as_const(weakListHashSet).computeIsEmpty());
+    EXPECT_EQ(weakListHashSet.capacity(), capacityBeforeQuery);
+    EXPECT_EQ(s_baseWeakReferences, 2u);
+    EXPECT_TRUE(std::as_const(weakListHashSet).computeIsEmpty());
+    EXPECT_EQ(weakListHashSet.capacity(), capacityBeforeQuery);
+    EXPECT_EQ(s_baseWeakReferences, 2u);
+
+    // Non-const computeIsEmpty still reclaims the dead entries.
+    EXPECT_TRUE(weakListHashSet.computeIsEmpty());
+    EXPECT_EQ(s_baseWeakReferences, 0u);
+    EXPECT_EQ(weakListHashSet.capacity(), 0u);
+}
+
 TEST(WTF_WeakPtr, WeakListHashSetRemoveIterator)
 {
     WeakListHashSet<Base> weakListHashSet;
@@ -2366,7 +2486,7 @@ TEST(WTF_WeakPtr, WeakListHashSetExpansion)
     }
 }
 
-TEST(WTF_WeakPtr, WeakListHashSetIsEmptyIgnoringNullReferences)
+TEST(WTF_WeakPtr, WeakListHashSetComputeIsEmpty)
 {
     {
         WeakListHashSet<Base> weakListHashSet;
@@ -2374,15 +2494,15 @@ TEST(WTF_WeakPtr, WeakListHashSetIsEmptyIgnoringNullReferences)
             Base object;
             EXPECT_EQ(s_baseWeakReferences, 0u);
             EXPECT_FALSE(weakListHashSet.hasNullReferences());
-            EXPECT_TRUE(weakListHashSet.isEmptyIgnoringNullReferences());
+            EXPECT_TRUE(weakListHashSet.computeIsEmpty());
             weakListHashSet.add(object);
             EXPECT_EQ(s_baseWeakReferences, 1u);
             EXPECT_FALSE(weakListHashSet.hasNullReferences());
-            EXPECT_FALSE(weakListHashSet.isEmptyIgnoringNullReferences());
+            EXPECT_FALSE(weakListHashSet.computeIsEmpty());
             weakListHashSet.checkConsistency();
         }
         EXPECT_TRUE(weakListHashSet.hasNullReferences());
-        EXPECT_TRUE(weakListHashSet.isEmptyIgnoringNullReferences());
+        EXPECT_TRUE(weakListHashSet.computeIsEmpty());
         EXPECT_EQ(s_baseWeakReferences, 0u);
         EXPECT_FALSE(weakListHashSet.hasNullReferences());
         weakListHashSet.checkConsistency();
@@ -2393,27 +2513,27 @@ TEST(WTF_WeakPtr, WeakListHashSetIsEmptyIgnoringNullReferences)
         Base object1;
         EXPECT_EQ(s_baseWeakReferences, 0u);
         EXPECT_FALSE(weakListHashSet.hasNullReferences());
-        EXPECT_TRUE(weakListHashSet.isEmptyIgnoringNullReferences());
+        EXPECT_TRUE(weakListHashSet.computeIsEmpty());
         weakListHashSet.checkConsistency();
         weakListHashSet.add(object1);
         EXPECT_EQ(s_baseWeakReferences, 1u);
         EXPECT_FALSE(weakListHashSet.hasNullReferences());
-        EXPECT_FALSE(weakListHashSet.isEmptyIgnoringNullReferences());
+        EXPECT_FALSE(weakListHashSet.computeIsEmpty());
         weakListHashSet.checkConsistency();
         {
             Base object2;
             weakListHashSet.add(object2);
             EXPECT_EQ(s_baseWeakReferences, 2u);
             EXPECT_FALSE(weakListHashSet.hasNullReferences());
-            EXPECT_FALSE(weakListHashSet.isEmptyIgnoringNullReferences());
+            EXPECT_FALSE(weakListHashSet.computeIsEmpty());
             weakListHashSet.checkConsistency();
         }
         EXPECT_EQ(s_baseWeakReferences, 2u);
         EXPECT_TRUE(weakListHashSet.hasNullReferences());
-        EXPECT_FALSE(weakListHashSet.isEmptyIgnoringNullReferences());
+        EXPECT_FALSE(weakListHashSet.computeIsEmpty());
         weakListHashSet.checkConsistency();
         weakListHashSet.remove(object1);
-        EXPECT_TRUE(weakListHashSet.isEmptyIgnoringNullReferences());
+        EXPECT_TRUE(weakListHashSet.computeIsEmpty());
         weakListHashSet.checkConsistency();
     }
 }
@@ -2740,6 +2860,40 @@ TEST(WTF_WeakPtr, WeakListHashSetPrependOrMoveToFirst)
     }
 }
 
+TEST(WTF_WeakPtr, WeakListHashSetConstIteratorAccess)
+{
+    WeakListHashSet<Base> weakListHashSet;
+    Base object;
+    weakListHashSet.add(object);
+
+    const auto& constSet = weakListHashSet;
+    const auto it = constSet.begin();
+    EXPECT_EQ(&object, it.get());
+    EXPECT_EQ(&object, &*it);
+    EXPECT_EQ(&object, it.operator->());
+
+    const auto foundIt = constSet.find(object);
+    EXPECT_EQ(&object, foundIt.get());
+}
+
+static_assert(std::forward_iterator<WeakListHashSet<Base>::iterator>);
+static_assert(std::forward_iterator<WeakListHashSet<Base>::const_iterator>);
+static_assert(std::ranges::forward_range<WeakListHashSet<Base>>);
+static_assert(std::ranges::forward_range<const WeakListHashSet<Base>>);
+static_assert(std::ranges::forward_range<const WeakHashSet<Base>>);
+
+TEST(WTF_WeakPtr, WeakListHashSetRanges)
+{
+    WeakListHashSet<Base> weakListHashSet;
+    Base object1;
+    Base object2;
+    weakListHashSet.add(object1);
+    weakListHashSet.add(object2);
+
+    EXPECT_EQ(std::ranges::find_if(weakListHashSet, [&](const Base& base) { return &base == &object2; }).get(), &object2);
+    EXPECT_EQ(std::ranges::distance(std::as_const(weakListHashSet)), 2);
+}
+
 TEST(WTF_WeakPtr, WeakListHashSetInsertBefore)
 {
     {
@@ -2878,8 +3032,8 @@ TEST(WTF_WeakPtr, MultipleInheritance)
         EXPECT_TRUE(derived.meowCalled());
         EXPECT_TRUE(derived.woofCalled());
     }
-    EXPECT_TRUE(base1Set.isEmptyIgnoringNullReferences());
-    EXPECT_TRUE(base2Set.isEmptyIgnoringNullReferences());
+    EXPECT_TRUE(base1Set.computeIsEmpty());
+    EXPECT_TRUE(base2Set.computeIsEmpty());
 }
 
 struct ThreadSafeInstanceCounter : public ThreadSafeRefCountedAndCanMakeThreadSafeWeakPtr<ThreadSafeInstanceCounter> {
@@ -2899,8 +3053,7 @@ TEST(WTF_ThreadSafeWeakPtr, ThreadSafety)
     std::atomic<size_t> readyThreads { 0 };
     EXPECT_EQ(ThreadSafeInstanceCounter::instanceCount, 1u);
     std::array<std::thread, 3> threads { std::thread { [&, counter] () mutable {
-        Vector<RefPtr<ThreadSafeInstanceCounter>> strongReferences;
-        strongReferences.reserveInitialCapacity(101);
+        Vector<RefPtr<ThreadSafeInstanceCounter>> strongReferences(ReserveCapacityTag { }, 101);
         readyThreads++;
         while (readyThreads < 3) { }
         for (size_t i = 0; i < 100; i++) {
@@ -2910,8 +3063,7 @@ TEST(WTF_ThreadSafeWeakPtr, ThreadSafety)
         }
         counter = nullptr;
     } }, std::thread { [&, counter] () mutable {
-        Vector<ThreadSafeWeakPtr<ThreadSafeInstanceCounter>> weakReferences;
-        weakReferences.reserveInitialCapacity(101);
+        Vector<ThreadSafeWeakPtr<ThreadSafeInstanceCounter>> weakReferences(ReserveCapacityTag { }, 101);
         readyThreads++;
         while (readyThreads < 3) { }
         for (size_t i = 0; i < 100; i++) {
@@ -2921,10 +3073,8 @@ TEST(WTF_ThreadSafeWeakPtr, ThreadSafety)
         }
         counter = nullptr;
     } }, std::thread { [&, counter] () mutable {
-        Vector<RefPtr<ThreadSafeInstanceCounter>> strongReferences;
-        Vector<ThreadSafeWeakPtr<ThreadSafeInstanceCounter>> weakReferences;
-        strongReferences.reserveInitialCapacity(51);
-        weakReferences.reserveInitialCapacity(51);
+        Vector<RefPtr<ThreadSafeInstanceCounter>> strongReferences(ReserveCapacityTag { }, 51);
+        Vector<ThreadSafeWeakPtr<ThreadSafeInstanceCounter>> weakReferences(ReserveCapacityTag { }, 51);
         readyThreads++;
         while (readyThreads < 3) { }
         for (size_t i = 0; i < 50; i++) {
@@ -2967,8 +3117,7 @@ TEST(WTF_ThreadSafeWeakPtr, ThreadSafeWeakHashSet)
     EXPECT_EQ(ThreadSafeInstanceCounter::instanceCount, 1u);
 
     std::array<std::thread, 3> threads { std::thread { [&] () mutable {
-        Vector<Ref<ThreadSafeInstanceCounter>> strongReferences;
-        strongReferences.reserveInitialCapacity(100);
+        Vector<Ref<ThreadSafeInstanceCounter>> strongReferences(ReserveCapacityTag { }, 100);
         for (size_t i = 0; i < 100; i++)
             strongReferences.append(adoptRef(*new ThreadSafeInstanceCounter));
         readyThreads++;
@@ -2990,8 +3139,7 @@ TEST(WTF_ThreadSafeWeakPtr, ThreadSafeWeakHashSet)
             EXPECT_TRUE(foundFirst);
         }
     } }, std::thread { [&] () mutable {
-        Vector<Ref<ThreadSafeInstanceCounter>> strongReferences;
-        strongReferences.reserveInitialCapacity(101);
+        Vector<Ref<ThreadSafeInstanceCounter>> strongReferences(ReserveCapacityTag { }, 101);
         for (size_t i = 0; i < 101; i++)
             strongReferences.append(adoptRef(*new ThreadSafeInstanceCounter));
         readyThreads++;
@@ -3019,10 +3167,10 @@ TEST(WTF_ThreadSafeWeakPtr, ThreadSafeWeakHashSet)
 
     EXPECT_EQ(ThreadSafeInstanceCounter::instanceCount, 1u);
     EXPECT_TRUE(set.contains(*first));
-    EXPECT_FALSE(set.isEmptyIgnoringNullReferences());
+    EXPECT_FALSE(set.computeIsEmpty());
     set.clear();
     EXPECT_FALSE(set.contains(*first));
-    EXPECT_TRUE(set.isEmptyIgnoringNullReferences());
+    EXPECT_TRUE(set.computeIsEmpty());
     first = nullptr;
     EXPECT_EQ(ThreadSafeInstanceCounter::instanceCount, 0u);
 }
@@ -3217,8 +3365,8 @@ TEST(WTF_ThreadSafeWeakPtr, MultipleInheritance)
         EXPECT_TRUE(catDog->meowed);
         EXPECT_TRUE(catDog->barked);
     }
-    EXPECT_TRUE(dogs.isEmptyIgnoringNullReferences());
-    EXPECT_TRUE(cats.isEmptyIgnoringNullReferences());
+    EXPECT_TRUE(dogs.computeIsEmpty());
+    EXPECT_TRUE(cats.computeIsEmpty());
 
     RefPtr keepCat = adoptRef(new CatDog);
     RefPtr<Cat> cat(keepCat.get());
@@ -3268,14 +3416,79 @@ Struct::~Struct()
 TEST(WTF_ThreadSafeWeakPtr, RemoveInDestructor)
 {
     for (size_t i = 0; i < 100; i++) {
-        Vector<Ref<Struct>> vector;
-        vector.reserveInitialCapacity(i);
+        Vector<Ref<Struct>> vector(ReserveCapacityTag { }, i);
         ThreadSafeWeakHashSet<Struct> set;
         for (size_t j = 0; j < i; j++) {
             vector.append(adoptRef(*new Struct()));
             set.add(vector.last().get());
         }
     }
+}
+
+struct RefsSelfDuringDestruction : public ThreadSafeRefCountedAndCanMakeThreadSafeWeakPtr<RefsSelfDuringDestruction> {
+    RefsSelfDuringDestruction() { ++instanceCount; }
+    ~RefsSelfDuringDestruction()
+    {
+        refCountAtDestruction = refCount();
+        {
+            Ref protectedThis { *this };
+            RefPtr anotherProtectedThis = this;
+            refCountWhileProtected = refCount();
+        }
+        refCountAfterProtection = refCount();
+        if (weakPtr)
+            weakPtrWasNullDuringDestruction = !weakPtr->get();
+        --instanceCount;
+    }
+
+    static void reset()
+    {
+        instanceCount = 0;
+        refCountAtDestruction = 0;
+        refCountWhileProtected = 0;
+        refCountAfterProtection = 0;
+        weakPtrWasNullDuringDestruction = false;
+        weakPtr = nullptr;
+    }
+
+    static inline int instanceCount { 0 };
+    static inline unsigned refCountAtDestruction { 0 };
+    static inline unsigned refCountWhileProtected { 0 };
+    static inline unsigned refCountAfterProtection { 0 };
+    static inline bool weakPtrWasNullDuringDestruction { false };
+    static inline ThreadSafeWeakPtr<RefsSelfDuringDestruction>* weakPtr { nullptr };
+};
+
+TEST(WTF_ThreadSafeWeakPtr, RefDuringDestructionStrongOnly)
+{
+    RefsSelfDuringDestruction::reset();
+    RefPtr object = adoptRef(*new RefsSelfDuringDestruction);
+    EXPECT_EQ(RefsSelfDuringDestruction::instanceCount, 1);
+
+    object = nullptr;
+    EXPECT_EQ(RefsSelfDuringDestruction::instanceCount, 0);
+    EXPECT_EQ(RefsSelfDuringDestruction::refCountAtDestruction, 1u);
+    EXPECT_EQ(RefsSelfDuringDestruction::refCountWhileProtected, 3u);
+    EXPECT_EQ(RefsSelfDuringDestruction::refCountAfterProtection, 1u);
+}
+
+TEST(WTF_ThreadSafeWeakPtr, RefDuringDestructionWithControlBlock)
+{
+    RefsSelfDuringDestruction::reset();
+    RefPtr object = adoptRef(*new RefsSelfDuringDestruction);
+    ThreadSafeWeakPtr<RefsSelfDuringDestruction> weakObject { *object };
+    RefsSelfDuringDestruction::weakPtr = &weakObject;
+    EXPECT_EQ(RefsSelfDuringDestruction::instanceCount, 1);
+
+    object = nullptr;
+    EXPECT_EQ(RefsSelfDuringDestruction::instanceCount, 0);
+    EXPECT_EQ(RefsSelfDuringDestruction::refCountAtDestruction, 1u);
+    EXPECT_EQ(RefsSelfDuringDestruction::refCountWhileProtected, 3u);
+    EXPECT_EQ(RefsSelfDuringDestruction::refCountAfterProtection, 1u);
+    EXPECT_TRUE(RefsSelfDuringDestruction::weakPtrWasNullDuringDestruction);
+    EXPECT_NULL(weakObject.get());
+
+    RefsSelfDuringDestruction::reset();
 }
 
 // The four tests below reproduce races in ThreadSafeWeakPtr and ThreadSafeWeakHashSet. Each runs
@@ -3389,96 +3602,6 @@ TEST(WTF_ThreadSafeWeakPtr, ControlBlockFreedUnderReader)
     testControlBlockFreedUnderReader(GuardWithLock::Yes);
 }
 
-TEST(WTF_ThreadSafeWeakPtr, GetRacingWithLastWeakReferenceRelease)
-{
-    constexpr unsigned iterations = 200000;
-
-    ThreadSafeWeakPtr<ThreadSafeInstanceCounter> sharedWeak;
-    std::atomic<bool> writerFinished { false };
-    std::atomic<uint64_t> resolvedCount { 0 };
-    std::atomic<uint64_t> readAttempts { 0 };
-    std::atomic<unsigned> readyThreads { 0 };
-
-    // Counts assignments published by the writer. The reader serves rounds rather than latching a
-    // generation, so it cannot miss the one the writer is in and spin against a handle that is
-    // already empty.
-    std::atomic<uint64_t> generation { 0 };
-
-    std::atomic<bool> objectAlive { false };
-    std::atomic<uint64_t> resolvedWhileLagging { 0 };
-    std::atomic<uint64_t> resolvedWhileAlive { 0 };
-    std::atomic<uint64_t> resolvedInWindow { 0 };
-    std::atomic<uint64_t> laggingAttempts { 0 };
-
-    std::thread reader { [&] {
-        readyThreads++;
-        while (readyThreads < 3) { }
-        for (uint64_t roundsServed = 0; ; ++roundsServed) {
-            while (generation.load(std::memory_order_acquire) == roundsServed) {
-                if (writerFinished.load(std::memory_order_relaxed))
-                    return;
-            }
-            readAttempts.fetch_add(1, std::memory_order_relaxed);
-            bool lagging = generation.load(std::memory_order_acquire) != roundsServed + 1;
-            if (lagging)
-                laggingAttempts.fetch_add(1, std::memory_order_relaxed);
-            bool aliveBefore = objectAlive.load(std::memory_order_acquire);
-            // Racing the writer's `sharedWeak = nullptr` below, which frees the control block this
-            // get() is about to read.
-            if (RefPtr strong = sharedWeak.get()) {
-                bool aliveAfter = objectAlive.load(std::memory_order_acquire);
-                bool staleRound = generation.load(std::memory_order_acquire) != roundsServed + 1;
-                resolvedCount.fetch_add(1, std::memory_order_relaxed);
-                if (lagging)
-                    resolvedWhileLagging.fetch_add(1, std::memory_order_relaxed);
-                if (aliveBefore || aliveAfter)
-                    resolvedWhileAlive.fetch_add(1, std::memory_order_relaxed);
-                if (!lagging && !staleRound && !aliveBefore && !aliveAfter)
-                    resolvedInWindow.fetch_add(1, std::memory_order_relaxed);
-            }
-        }
-    } };
-
-    // Recycles control blocks so that one freed under the reader is likely to be reused, rather than
-    // left untouched where reading it would look harmless.
-    std::thread allocationChurn { [&] {
-        readyThreads++;
-        while (readyThreads < 3) { }
-        while (!writerFinished.load(std::memory_order_relaxed)) {
-            Ref object = adoptRef(*new ThreadSafeInstanceCounter);
-            // Forces a control block into existence, so this churns the same allocations.
-            ThreadSafeWeakPtr weak { object.get() };
-        }
-    } };
-
-    readyThreads++;
-    while (readyThreads < 3) { }
-
-    for (unsigned i = 0; i < iterations; ++i) {
-        {
-            Ref victim = adoptRef(*new ThreadSafeInstanceCounter);
-            objectAlive.store(true, std::memory_order_release);
-            sharedWeak = victim.get();
-        }
-        objectAlive.store(false, std::memory_order_release);
-        // The object is already destroyed, so sharedWeak holds the block's last weak reference and
-        // the assignment below is the one that frees it. Publishing first is what puts the reader's
-        // get() and that release in the same window.
-        generation.fetch_add(1, std::memory_order_release);
-        sharedWeak = nullptr;
-    }
-
-    writerFinished.store(true, std::memory_order_relaxed);
-    generation.fetch_add(1, std::memory_order_release);
-    reader.join();
-    allocationChurn.join();
-
-    EXPECT_GT(readAttempts.load(), 0u);
-    EXPECT_EQ(resolvedInWindow.load(), 0u);
-    EXPECT_NULL(sharedWeak.get());
-    EXPECT_EQ(ThreadSafeInstanceCounter::instanceCount, 0u);
-}
-
 static void testDoubleWeakDeref(GuardWithLock guard)
 {
     constexpr unsigned balanceIterations = 200000;
@@ -3559,7 +3682,7 @@ static void testDoubleWeakDeref(GuardWithLock guard)
             while (workersDone.load(std::memory_order_acquire) < 2) { }
 
             // Drives amortizedCleanupIfNeeded() -> objectHasStartedDeletion() over the buckets.
-            EXPECT_TRUE(set.isEmptyIgnoringNullReferences());
+            EXPECT_TRUE(set.computeIsEmpty());
         }
 
         finished.store(true, std::memory_order_release);

@@ -215,8 +215,7 @@ public:
         return m_set.onlyStructure();
     }
 
-    template<typename Functor>
-    void forEach(const Functor& functor) const
+    void forEach(NOESCAPE const Invocable<void(const RegisteredStructure&)> auto& functor) const
     {
         ASSERT(!isTop());
         m_set.forEach(functor);
@@ -246,8 +245,8 @@ public:
     bool overlaps(const RegisteredStructureSet& other) const;
     bool overlaps(const StructureAbstractValue& other) const;
 
-    bool NODELETE isSubClassOf(const ClassInfo*) const;
-    bool NODELETE isNotSubClassOf(const ClassInfo*) const;
+    NODELETE bool isSubClassOf(const ClassInfo*) const;
+    NODELETE bool isNotSubClassOf(const ClassInfo*) const;
     
     void validateReferences(const TrackedReferences&) const;
     
@@ -261,7 +260,7 @@ private:
     void filterClassInfoSlow(const ClassInfo*);
     bool mergeSlow(const StructureAbstractValue& other);
     
-    bool NODELETE equalsSlow(const StructureAbstractValue& other) const;
+    NODELETE bool equalsSlow(const StructureAbstractValue& other) const;
     
     void makeTopWhenThin()
     {

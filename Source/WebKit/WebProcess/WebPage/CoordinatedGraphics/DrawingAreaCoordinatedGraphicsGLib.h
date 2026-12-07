@@ -50,6 +50,10 @@ public:
 
     void fillGLInformation(RenderProcessInfo&&, CompletionHandler<void(RenderProcessInfo&&)>&&);
 
+#if ENABLE(IPC_TESTING_API)
+    uint64_t surfaceIDForTesting() const;
+#endif
+
 private:
     DrawingAreaCoordinatedGraphics(WebPage&, const WebPageCreationParameters&);
 
@@ -77,6 +81,8 @@ private:
 
     bool shouldUseTiledBackingForFrameView(const WebCore::LocalFrameView&) const override;
 
+    void adoptLayersFromDrawingArea(DrawingArea&) override;
+
     bool supportsAsyncScrolling() const override;
     void registerScrollingTree() override;
     void unregisterScrollingTree() override;
@@ -96,12 +102,13 @@ private:
     void dispatchAfterEnsuringDrawing(IPC::AsyncReplyID) override;
     void dispatchPendingCallbacksAfterEnsuringDrawing() override;
 
-#if ENABLE(DAMAGE_TRACKING)
+#if ENABLE(DAMAGE_TESTING)
     void resetDamageHistoryForTesting() override;
-    void foreachRegionInDamageHistoryForTesting(Function<void(const WebCore::Region&)>&&) const override;
+    void foreachRegionInDamageHistoryForTesting(NOESCAPE const Function<void(const WebCore::Region&)>&) const override;
 #endif
 
 #if PLATFORM(GTK)
+    void didDiscardBackingStore() override;
     void adjustTransientZoom(double scale, WebCore::FloatPoint origin) override;
     void commitTransientZoom(double scale, WebCore::FloatPoint origin, CompletionHandler<void()>&&) override;
 #endif
@@ -136,3 +143,5 @@ private:
 };
 
 } // namespace WebKit
+
+SPECIALIZE_TYPE_TRAITS_DRAWING_AREA(DrawingAreaCoordinatedGraphics, DrawingAreaType::CoordinatedGraphics)

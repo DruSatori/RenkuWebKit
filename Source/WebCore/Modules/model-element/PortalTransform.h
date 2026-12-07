@@ -27,13 +27,57 @@
 
 #if ENABLE(SPATIAL_PORTAL)
 
-#include <cstdint>
+#include <WebCore/FloatRect.h>
+#include <WebCore/NodeIdentifier.h>
+#include <WebCore/TransformationMatrix.h>
+#include <wtf/WeakPtr.h>
+
+#if ENABLE(INTERACTION_REGIONS_IN_EVENT_REGION)
+#include <WebCore/InteractionRegion.h>
+#include <wtf/Vector.h>
+#endif
 
 namespace WebCore {
 
-enum class PortalTransformKind : uint8_t {
-    None,
-    Auto,
+class GraphicsLayer;
+
+struct UsedPortalTransform {
+    bool fitsContent { true };
+    TransformationMatrix transformBeforeAuto { };
+    TransformationMatrix transformAfterAuto { };
+
+    TransformationMatrix contentTransform() const { return transformBeforeAuto * transformAfterAuto; }
+    bool hasContentTransform() const { return !transformBeforeAuto.isIdentity() || !transformAfterAuto.isIdentity(); }
+
+    bool operator==(const UsedPortalTransform&) const = default;
+};
+
+struct PortalPromotedChild {
+    NodeIdentifier nodeID;
+    NodeIdentifier rootNodeID;
+    WeakPtr<GraphicsLayer> layer;
+    FloatRect quadRectInChildSpace;
+    FloatPoint childOriginInPortal;
+    // The border box of the promoted child, whose center goes on the anchor when the child is anchored to a model.
+    FloatSize childSize;
+    TransformationMatrix transform;
+};
+
+// A PortalPromotedChild as a portal scene in another process places it; its contents are shared separately.
+struct PortalHostedLayer {
+    NodeIdentifier nodeID;
+    NodeIdentifier rootNodeID;
+    FloatRect quadRectInChildSpace;
+    FloatPoint childOriginInPortal;
+    FloatSize childSize;
+    TransformationMatrix transform;
+    bool isOpaque { false };
+#if ENABLE(INTERACTION_REGIONS_IN_EVENT_REGION)
+    // In the coordinates of the layer, for the scene to light up where the user looks.
+    Vector<InteractionRegion> interactionRegions;
+#endif
+
+    bool operator==(const PortalHostedLayer&) const = default;
 };
 
 } // namespace WebCore

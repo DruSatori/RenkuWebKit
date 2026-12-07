@@ -26,8 +26,7 @@
 
 #include <WebCore/CSSValueTypes.h>
 
-namespace WebCore {
-namespace CSS {
+namespace WebCore::CSS {
 
 // <'grid-auto-flow'> = normal | [ [ row | column ] || dense ]
 // FIXME: `normal` is not specified in the link below. Figure out where `normal` comes from and add link.
@@ -53,7 +52,7 @@ struct GridAutoFlow {
 
     void setDirection(Direction direction) { m_direction = static_cast<uint8_t>(direction); }
 
-    template<typename... F> decltype(auto) switchOn(F&&...) const;
+    template<typename... F> decltype(auto) switchOn(NOESCAPE F&&...) const;
 
     constexpr bool operator==(const GridAutoFlow&) const = default;
 
@@ -62,7 +61,7 @@ private:
     PREFERRED_TYPE(Packing) uint8_t m_packing : 1 { static_cast<uint8_t>(Packing::Sparse) };
 };
 
-template<typename... F> decltype(auto) GridAutoFlow::switchOn(F&&... f) const
+template<typename... F> decltype(auto) GridAutoFlow::switchOn(NOESCAPE F&&... f) const
 {
     auto visitor = WTF::makeVisitor(std::forward<F>(f)...);
 
@@ -96,7 +95,6 @@ template<typename... F> decltype(auto) GridAutoFlow::switchOn(F&&... f) const
 // Customization is needed to return CSSGridAutoFlowValue.
 template<> struct CSSValueCreation<GridAutoFlow> { Ref<CSSValue> operator()(CSSValuePool&, const GridAutoFlow&); };
 
-} // namespace CSS
-} // namespace WebCore
+} // namespace WebCore::CSS
 
 DEFINE_VARIANT_LIKE_CONFORMANCE(WebCore::CSS::GridAutoFlow)

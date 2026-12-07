@@ -40,10 +40,6 @@
 #include <wtf/Lock.h>
 #include <wtf/TZoneMalloc.h>
 
-#if !ENABLE(LIBPAS_JIT_HEAP)
-#include <wtf/MetaAllocator.h>
-#endif
-
 #if OS(DARWIN)
 #include <libkern/OSCacheControl.h>
 #include <sys/mman.h>
@@ -63,23 +59,21 @@ class ExecutableAllocatorBase {
     WTF_FORBID_HEAP_ALLOCATION;
     WTF_MAKE_NONCOPYABLE(ExecutableAllocatorBase);
 public:
-    bool NODELETE isValid() const { return false; }
+    NODELETE bool isValid() const { return false; }
 
-    static bool NODELETE underMemoryPressure() { return false; }
+    NODELETE static bool underMemoryPressure() { return false; }
 
-    static double NODELETE memoryPressureMultiplier(size_t) { return 1.0; }
-
-    static void dumpProfile() { }
+    NODELETE static double memoryPressureMultiplier(size_t) { return 1.0; }
 
     RefPtr<ExecutableMemoryHandle> allocate(size_t, JITCompilationEffort) { return nullptr; }
 
-    static void NODELETE disableJIT() { };
+    NODELETE static void disableJIT() { };
     
     bool isValidExecutableMemory(const AbstractLocker&, void*) { return false; }
 
-    static size_t NODELETE committedByteCount() { return 0; }
+    NODELETE static size_t committedByteCount() { return 0; }
 
-    Lock& NODELETE getLock() const WTF_RETURNS_LOCK(m_lock)
+    NODELETE Lock& getLock() const WTF_RETURNS_LOCK(m_lock)
     {
         return m_lock;
     }
@@ -94,8 +88,8 @@ private:
 
 #if ENABLE(JIT)
 
-JS_EXPORT_PRIVATE void* NODELETE startOfFixedExecutableMemoryPoolImpl();
-JS_EXPORT_PRIVATE void* NODELETE endOfFixedExecutableMemoryPoolImpl();
+NODELETE JS_EXPORT_PRIVATE void* startOfFixedExecutableMemoryPoolImpl();
+NODELETE JS_EXPORT_PRIVATE void* endOfFixedExecutableMemoryPoolImpl();
 
 template<typename T = void*>
 T startOfFixedExecutableMemoryPool()
@@ -325,8 +319,8 @@ class ExecutableAllocator : private ExecutableAllocatorBase {
 public:
     using Base = ExecutableAllocatorBase;
 
-    JS_EXPORT_PRIVATE static ExecutableAllocator& NODELETE singleton();
-    static void NODELETE initialize();
+    NODELETE JS_EXPORT_PRIVATE static ExecutableAllocator& singleton();
+    NODELETE static void initialize();
     static void initializeUnderlyingAllocator();
 
     bool isValid() const;
@@ -334,13 +328,7 @@ public:
     static bool underMemoryPressure();
     
     static double memoryPressureMultiplier(size_t addedMemoryUsage);
-    
-#if ENABLE(META_ALLOCATOR_PROFILE)
-    static void dumpProfile();
-#else
-    static void dumpProfile() { }
-#endif
-    
+
     JS_EXPORT_PRIVATE static void disableJIT();
 
     RefPtr<ExecutableMemoryHandle> allocate(size_t sizeInBytes, JITCompilationEffort);

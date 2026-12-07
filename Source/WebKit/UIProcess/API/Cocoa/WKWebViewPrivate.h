@@ -102,6 +102,18 @@ typedef NS_ENUM(NSUInteger, _WKDragInteractionPolicy) {
     _WKDragInteractionPolicyAlwaysDisable
 } WK_API_AVAILABLE(ios(11.0));
 
+typedef NS_ENUM(NSInteger, _WKEffectivePageAppearance) {
+    _WKEffectivePageAppearanceUnknown,
+    _WKEffectivePageAppearanceLight,
+    _WKEffectivePageAppearanceDark,
+} WK_API_AVAILABLE(ios(WK_IOS_TBA), visionos(WK_XROS_TBA));
+
+typedef NS_ENUM(NSInteger, _WKContentInversion) {
+    _WKContentInversionSystem,
+    _WKContentInversionInverted,
+    _WKContentInversionNotInverted,
+} WK_API_AVAILABLE(ios(WK_IOS_TBA), visionos(WK_XROS_TBA));
+
 #else
 #import <WebKit/WKBase.h>
 #endif
@@ -135,6 +147,8 @@ typedef NS_ENUM(NSInteger, _WKImmediateActionType) {
 @class _WKHitTestResult;
 @class _WKInspector;
 @class _WKJSHandle;
+@class _WKMediaCapturePermissionPromptConfiguration;
+@class _WKMediaCapturePermissionPromptResult;
 @class _WKRemoteObjectRegistry;
 @class _WKSafeBrowsingWarning;
 @class _WKSessionState;
@@ -149,6 +163,7 @@ typedef NS_ENUM(NSInteger, _WKImmediateActionType) {
 @class _WKTextManipulationItem;
 @class _WKTextRun;
 @class _WKThumbnailView;
+@class _WKViewportFitEdges;
 @class _WKWebViewPrintFormatter;
 
 #if TARGET_OS_IPHONE
@@ -241,7 +256,6 @@ for this property.
 
 - (void)_frames:(void (^)(_WKFrameTreeNode *))completionHandler WK_API_AVAILABLE(macos(11.0), ios(14.0));
 - (void)_frameTrees:(void (^)(NSSet<_WKFrameTreeNode *> *))completionHandler WK_API_AVAILABLE(macos(14.0), ios(17.0));
-- (void)_frameTreesInBackForwardCacheAtIndex:(NSInteger)relativeIndex completionHandler:(void (^)(NSSet<_WKFrameTreeNode *> *))completionHandler WK_API_AVAILABLE(macos(27.0), ios(27.0));
 - (void)_frameInfoFromHandle:(_WKFrameHandle *)handle completionHandler:(void (^)(WKFrameInfo *))completionHandler WK_API_AVAILABLE(macos(15.4), ios(18.4));
 
 // FIXME: Remove these once nobody is using them.
@@ -332,12 +346,39 @@ for this property.
 - (void)_showSafeBrowsingWarningWithURL:(NSURL *)url title:(NSString *)title warning:(NSString *)warning details:(NSAttributedString *)details completionHandler:(void(^)(BOOL))completionHandler WK_API_DEPRECATED_WITH_REPLACEMENT("-_showSafeBrowsingWarningWithURL:title:warning:detailsWithLinks:completionHandler:", macos(10.14.4, 10.15.4), ios(12.2, 13.2));
 - (void)_showSafeBrowsingWarningWithURL:(NSURL *)url title:(NSString *)title warning:(NSString *)warning detailsWithLinks:(NSAttributedString *)details completionHandler:(void(^)(BOOL, NSURL *))completionHandler WK_API_AVAILABLE(macos(10.15.4), ios(13.2));
 
+/*! @abstract Shows WebKit's capture permission prompt for the current getUserMedia request and
+ reports what the user did. When the capture preview preference is on, the prompt also has device
+ menus and a live preview.
+ @discussion Call this only from within
+ -webView:requestMediaCapturePermissionForOrigin:initiatedByFrame:type:decisionHandler:, then answer
+ that decision handler with WKPermissionDecisionGrant or WKPermissionDecisionDeny. The outcome is
+ advisory: the application has the final say through its own decision handler. Answering
+ WKPermissionDecisionGrant captures from the device the user chose in the prompt.
+
+ configuration may be nil for WebKit's unmodified prompt. If no capture request is being decided the
+ completion handler is called synchronously, with a dismissed outcome, because there is nothing for the
+ user to answer.
+
+ An action that denies does not make the denial persistent. WebKit forgets a denial when the main frame
+ loads a new document, and ignores it for a request made in response to a user gesture, so an
+ application offering a "never for this website" action must record that itself and answer
+ WKPermissionDecisionDeny for later requests.
+ */
+- (void)_showMediaCapturePermissionPromptWithConfiguration:(_WKMediaCapturePermissionPromptConfiguration *)configuration completionHandler:(void (^)(_WKMediaCapturePermissionPromptResult *result))completionHandler WK_API_AVAILABLE(macos(WK_MAC_TBA), ios(WK_IOS_TBA));
+
 - (void)_doAfterNextPresentationUpdate:(void (^)(void))updateBlock WK_API_AVAILABLE(macos(10.12), ios(10.0));
 - (void)_doAfterNextPresentationUpdateWithoutWaitingForPainting:(void (^)(void))updateBlock WK_API_AVAILABLE(macos(10.12.4), ios(10.3));
 
 - (void)_doAfterNextVisibleContentRectUpdate:(void (^)(void))updateBlock WK_API_AVAILABLE(macos(13.0), ios(16.0));
 
 - (void)_executeEditCommand:(NSString *)command argument:(NSString *)argument completion:(void (^)(BOOL))completion WK_API_AVAILABLE(macos(10.13.4), ios(11.3));
+
+// Makes the blocks in the selection the kind of block that the innermost intent describes, as one undoable edit.
+// A list item, or a paragraph in one, makes them its list. A code block becomes <pre><code>, with its language hint
+// as a language-* class. Leaving a list, a code block or a block quote removes it. A block quote wraps the selected
+// blocks, keeping them as they are, and does nothing to quoted blocks. A thematic break inserts a horizontal rule after
+// the selected paragraphs. Table intents and list items outside a list are ignored.
+- (void)_applyBlockPresentationIntent:(NSPresentationIntent *)intent WK_API_AVAILABLE(macos(WK_MAC_TBA), ios(WK_IOS_TBA), visionos(WK_XROS_TBA));
 
 - (void)_isJITEnabled:(void(^)(BOOL))completionHandler WK_API_AVAILABLE(macos(10.14.4), ios(12.2));
 - (void)_isEnhancedSecurityEnabled:(void(^)(BOOL))completionHandler WK_API_AVAILABLE(macos(26.4), ios(26.4), visionos(26.4));
@@ -456,7 +497,6 @@ for this property.
 
 - (void)_nowPlayingMediaTitleAndArtist:(void (^)(NSString *, NSString *))completionHandler;
 
-- (void)_convertPoint:(CGPoint)point fromFrame:(WKFrameInfo *)frame toMainFrameCoordinates:(void (^)(CGPoint, NSError *error))completionHandler WK_API_AVAILABLE(macos(26.0), ios(26.0), visionos(26.0));
 - (void)_convertRect:(CGRect)rect fromFrame:(WKFrameInfo *)frame toMainFrameCoordinates:(void (^)(CGRect, NSError *error))completionHandler WK_API_AVAILABLE(macos(26.0), ios(26.0), visionos(26.0));
 
 @property (nonatomic, setter=_setStatusBarIsVisible:) BOOL _statusBarIsVisible WK_API_AVAILABLE(macos(26.4), ios(26.4), visionos(26.4));
@@ -652,6 +692,9 @@ typedef NS_OPTIONS(NSUInteger, _WKWebViewDataType) {
 
 @property (nonatomic, setter=_setShouldSuppressTopColorExtensionView:) BOOL _shouldSuppressTopColorExtensionView WK_API_AVAILABLE(macos(26.0), ios(26.0));
 
+// Only _WKRectEdgeLeft and _WKRectEdgeRight are supported; other edges are ignored. Defaults to _WKRectEdgeLeft | _WKRectEdgeRight.
+@property (nonatomic, setter=_setSystemBackgroundColorExtensionEnabledEdges:) _WKRectEdge _systemBackgroundColorExtensionEnabledEdges WK_API_AVAILABLE(macos(27.0), ios(27.0), visionos(27.0));
+
 @property (nonatomic, setter=_setShouldSuppressFormValidationBubble:) BOOL _shouldSuppressFormValidationBubble WK_API_AVAILABLE(ios(27.0), visionos(27.0));
 
 #if TARGET_OS_OSX
@@ -673,6 +716,10 @@ typedef NS_OPTIONS(NSUInteger, _WKWebViewDataType) {
 #endif
 
 - (void)_filterExtractedString:(NSString *)string options:(_WKTextExtractionFilterOptions)options completionHandler:(void(^)(NSString *))completionHandler WK_API_AVAILABLE(macos(27.0), ios(27.0), visionos(27.0));
+
+#if 0 // API_WEBKIT_ADDITIONS_REPLACEMENT
+#import <WebKitAdditions/WKWebViewPrivateAdditions.h>
+#endif
 
 @end
 
@@ -738,6 +785,9 @@ typedef NS_OPTIONS(NSUInteger, _WKWebViewDataType) {
 @property (nonatomic, readonly) BOOL _safeAreaShouldAffectObscuredInsets WK_API_AVAILABLE(ios(11.0));
 @property (nonatomic, setter=_setObscuredInsetEdgesAffectedBySafeArea:) UIRectEdge _obscuredInsetEdgesAffectedBySafeArea WK_API_AVAILABLE(ios(11.0));
 
+// The viewport-fit the main frame's document asked for at each edge. This property is key-value observable.
+@property (nonatomic, readonly) _WKViewportFitEdges *_viewportFitEdges WK_API_AVAILABLE(ios(WK_IOS_TBA), visionos(WK_XROS_TBA));
+
 // Indicates if the page uses touch-action to disallow panning.
 // Whether or not a pan will actually occur depends on many other factors.
 - (BOOL)_allowsTouchPanningAtPoint:(CGPoint)point WK_API_AVAILABLE(ios(26.4), visionos(26.4));
@@ -755,7 +805,9 @@ typedef NS_OPTIONS(NSUInteger, _WKWebViewDataType) {
 @property (nonatomic, readonly) NSData *_dataForDisplayedPDF WK_API_DEPRECATED_WITH_REPLACEMENT("-_getMainResourceDataWithCompletionHandler:", ios(8.0, 26.0), visionos(1.0, 26.0));
 @property (nonatomic, readonly) NSString *_suggestedFilenameForDisplayedPDF WK_API_DEPRECATED("No longer supported.", ios(8.0, 26.0), visionos(1.0, 26.0));
 
+#if !TARGET_OS_TV
 @property (nonatomic, readonly) _WKWebViewPrintFormatter *_webViewPrintFormatter;
+#endif
 
 @property (nonatomic, setter=_setDragInteractionPolicy:) _WKDragInteractionPolicy _dragInteractionPolicy WK_API_AVAILABLE(ios(11.0));
 @property (nonatomic, readonly) BOOL _shouldAvoidResizingWhenInputViewBoundsChange WK_API_AVAILABLE(ios(13.0));
@@ -819,6 +871,17 @@ typedef NS_OPTIONS(NSUInteger, _WKWebViewDataType) {
 
 - (void)_accessibilityRetrieveSpeakSelectionContent WK_API_AVAILABLE(ios(11.0));
 - (void)_accessibilityDidGetSpeakSelectionContent:(NSString *)content WK_API_AVAILABLE(ios(11.0));
+
+// Whether the page as currently displayed is light or dark, including any color transformations WebKit
+// applies to it. Without more specific information, based on whether white or black text has the higher
+// WCAG 2 contrast ratio against the page's background color, and Unknown when the page doesn't paint an
+// opaque background color, including when the web view is transparent or its background doesn't extend
+// beyond the page. Key-value observable.
+@property (nonatomic, readonly) _WKEffectivePageAppearance _effectivePageAppearance WK_API_AVAILABLE(ios(WK_IOS_TBA), visionos(WK_XROS_TBA));
+
+// Tells the page whether the client is color-inverting its content, which determines whether the inverted-colors media
+// feature matches. System, the default, defers to UIAccessibilityIsInvertColorsEnabled().
+@property (nonatomic, setter=_setContentInversionForAccessibility:) _WKContentInversion _contentInversionForAccessibility WK_API_AVAILABLE(ios(WK_IOS_TBA), visionos(WK_XROS_TBA));
 
 - (UIView *)_fullScreenPlaceholderView WK_API_AVAILABLE(ios(12.0));
 

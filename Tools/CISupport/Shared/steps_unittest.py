@@ -34,10 +34,10 @@ from twisted.internet import error, reactor
 from twisted.python import failure, log
 from twisted.trial import unittest
 
+from . import generate_s3_url
 from .steps import *
 
 CURRENT_HOSTNAME = socket.gethostname().strip()
-LLVM_DIR = 'llvm-project'
 SWIFT_DIR = 'swift-project/swift'
 
 # Workaround for https://github.com/buildbot/buildbot/issues/4669
@@ -184,151 +184,6 @@ class BuildStepMixinAdditions(BuildStepMixin, TestReactorMixin):
         return deferred_result
 
 
-class TestPrintClangVersion(BuildStepMixinAdditions, unittest.TestCase):
-    def setUp(self):
-        self.longMessage = True
-        return self.setup_test_build_step()
-
-    def tearDown(self):
-        return self.tear_down_test_build_step()
-
-    def configureStep(self):
-        self.setup_step(PrintClangVersion())
-
-    def test_success(self):
-        self.configureStep()
-        self.expectRemoteCommands(
-            ExpectShell(workdir=LLVM_DIR,
-                        log_environ=False,
-                        timeout=60,
-                        command=['./build/bin/clang', '--version'])
-            .log('stdio', stdout='clang version 17.0.6 (https://github.com/rniwa/llvm-project.git 34715c1b2049d8aa738ade79f003ed4b82259a89) Target: arm64-apple-darwin23.5.0\nThread model: posix\nInstalledDir: /Volumes/Data/worker/macOS-Sonoma-Safer-CPP-Checks-EWS/llvm-project/./build/bin')
-            .exit(0),
-        )
-        self.expect_outcome(result=SUCCESS, state_string='clang version 17.0.6 (https://github.com/rniwa/llvm-project.git 34715c1b2049d8aa738ade79f003ed4b82259a89)')
-        rc = self.run_step()
-        self.expect_property('current_llvm_revision', '34715c1b2049d8aa738ade79f003ed4b82259a89')
-        return rc
-
-    @expectedFailure
-    def test_failure(self):
-        self.configureStep()
-        self.expectRemoteCommands(
-            ExpectShell(workdir=LLVM_DIR,
-                        log_environ=False,
-                        timeout=60,
-                        command=['./build/bin/clang', '--version'])
-            .log('stdio', stdout='No such file or directory\n')
-            .exit(0),
-        )
-        self.expect_outcome(result=SUCCESS, state_string='Clang executable does not exist')
-        rc = self.run_step()
-        self.expect_property('current_llvm_revision', None)
-        return rc
-
-
-class TestGetLLVMVersion(BuildStepMixinAdditions, unittest.TestCase):
-    def setUp(self):
-        self.longMessage = True
-        return self.setup_test_build_step()
-
-    def tearDown(self):
-        return self.tear_down_test_build_step()
-
-    def configureStep(self):
-        self.setup_step(GetLLVMVersion())
-
-    def test_success(self):
-        self.configureStep()
-        self.expectRemoteCommands(
-            ExpectShell(workdir='wkdir',
-                        log_environ=False,
-                        timeout=60,
-                        command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', 'cat Tools/CISupport/safer-cpp-llvm-version'])
-            .log('stdio', stdout='34715c1b2049d8aa738ade79f003ed4b82259a89\n')
-            .exit(0),
-        )
-        self.expect_outcome(result=SUCCESS, state_string='Canonical LLVM version: 34715c1b2049d8aa738ade79f003ed4b82259a89')
-        rc = self.run_step()
-        self.expect_property('canonical_llvm_revision', '34715c1b2049d8aa738ade79f003ed4b82259a89')
-        return rc
-
-
-class TestCheckoutLLVMProject(BuildStepMixinAdditions, unittest.TestCase):
-    def setUp(self):
-        self.longMessage = True
-        return self.setup_test_build_step()
-
-    def tearDown(self):
-        return self.tear_down_test_build_step()
-
-    def configureStep(self):
-        self.setup_step(CheckOutLLVMProject())
-        self.setProperty('canonical_llvm_revision', '123456')
-
-    def test_skipped(self):
-        self.configureStep()
-        self.setProperty('current_llvm_revision', '123456')
-        self.expect_outcome(result=SKIPPED, state_string='llvm-project is already up to date')
-        return self.run_step()
-
-
-class TestUpdateClang(BuildStepMixinAdditions, unittest.TestCase):
-    ENV = {'PATH': '/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:/Applications/CMake.app/Contents/bin/:BuildDir'}
-
-    def setUp(self):
-        self.longMessage = True
-        return self.setup_test_build_step()
-
-    def tearDown(self):
-        return self.tear_down_test_build_step()
-
-    def configureStep(self):
-        self.setup_step(UpdateClang())
-        self.setProperty('builddir', 'BuildDir')
-        self.setProperty('canonical_llvm_revision', '123456')
-
-    def test_success(self):
-        self.configureStep()
-        self.expectRemoteCommands(
-            ExpectShell(workdir=LLVM_DIR,
-                        log_environ=True,
-                        timeout=1200,
-                        env=self.ENV,
-                        command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', 'rm -r build-new; mkdir build-new']).exit(0),
-            ExpectShell(workdir=LLVM_DIR,
-                        log_environ=True,
-                        timeout=1200,
-                        env=self.ENV,
-                        command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', 'cd build-new; xcrun cmake -DLLVM_ENABLE_PROJECTS=clang -DCMAKE_BUILD_TYPE=Release -G Ninja ../llvm -DCMAKE_MAKE_PROGRAM=$(xcrun --sdk macosx --find ninja)']).exit(0),
-            ExpectShell(workdir=LLVM_DIR,
-                        log_environ=True,
-                        timeout=1200,
-                        env=self.ENV,
-                        command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', 'cd build-new; ninja clang']).exit(0),
-            ExpectShell(workdir=LLVM_DIR,
-                        log_environ=True,
-                        timeout=1200,
-                        env=self.ENV,
-                        command=['rm', '-r', '../build/WebKitBuild']).exit(0),
-        )
-        self.expect_outcome(result=SUCCESS, state_string='Successfully updated clang')
-        return self.run_step()
-
-    def test_skipped(self):
-        self.configureStep()
-        self.setProperty('current_llvm_revision', '123456')
-        self.expect_outcome(result=SKIPPED, state_string='Clang is already up to date')
-        self.run_step()
-
-    def test_use_previous_build(self):
-        self.configureStep()
-        self.setProperty('canonical_llvm_revision', '')
-        self.setProperty('current_llvm_revision', '123456')
-        self.expect_outcome(result=WARNINGS, state_string='Could not find canonical revision, using previous build')
-        self.run_step()
-
-
 class TestInstallCMake(BuildStepMixinAdditions, unittest.TestCase):
     ENV = {'PATH': '/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:/Applications/CMake.app/Contents/bin/'}
 
@@ -346,7 +201,7 @@ class TestInstallCMake(BuildStepMixinAdditions, unittest.TestCase):
         self.configureStep()
         self.expectRemoteCommands(
             ExpectShell(workdir='wkdir',
-                        log_environ=True,
+                        log_environ=False,
                         timeout=1200,
                         env=self.ENV,
                         command=['python3', 'Tools/CISupport/Shared/download-and-install-build-tools', 'cmake'])
@@ -360,7 +215,7 @@ class TestInstallCMake(BuildStepMixinAdditions, unittest.TestCase):
         self.configureStep()
         self.expectRemoteCommands(
             ExpectShell(workdir='wkdir',
-                        log_environ=True,
+                        log_environ=False,
                         timeout=1200,
                         env=self.ENV,
                         command=['python3', 'Tools/CISupport/Shared/download-and-install-build-tools', 'cmake'])
@@ -374,7 +229,7 @@ class TestInstallCMake(BuildStepMixinAdditions, unittest.TestCase):
         self.configureStep()
         self.expectRemoteCommands(
             ExpectShell(workdir='wkdir',
-                        log_environ=True,
+                        log_environ=False,
                         timeout=1200,
                         env=self.ENV,
                         command=['python3', 'Tools/CISupport/Shared/download-and-install-build-tools', 'cmake'])
@@ -403,7 +258,7 @@ class TestInstallNinja(BuildStepMixinAdditions, unittest.TestCase):
         self.configureStep()
         self.expectRemoteCommands(
             ExpectShell(workdir='wkdir',
-                        log_environ=True,
+                        log_environ=False,
                         timeout=1200,
                         env=self.ENV,
                         command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', 'cd ../; python3 build/Tools/CISupport/Shared/download-and-install-build-tools ninja'])
@@ -417,7 +272,7 @@ class TestInstallNinja(BuildStepMixinAdditions, unittest.TestCase):
         self.configureStep()
         self.expectRemoteCommands(
             ExpectShell(workdir='wkdir',
-                        log_environ=True,
+                        log_environ=False,
                         timeout=1200,
                         env=self.ENV,
                         command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', 'cd ../; python3 build/Tools/CISupport/Shared/download-and-install-build-tools ninja'])
@@ -431,7 +286,7 @@ class TestInstallNinja(BuildStepMixinAdditions, unittest.TestCase):
         self.configureStep()
         self.expectRemoteCommands(
             ExpectShell(workdir='wkdir',
-                        log_environ=True,
+                        log_environ=False,
                         timeout=1200,
                         env=self.ENV,
                         command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', 'cd ../; python3 build/Tools/CISupport/Shared/download-and-install-build-tools ninja'])
@@ -461,8 +316,8 @@ class TestPrintSwiftVersion(BuildStepMixinAdditions, unittest.TestCase):
             ExpectShell(workdir=SWIFT_DIR,
                         log_environ=False,
                         timeout=1200,
-                        command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', 'git describe --tags'])
-            .log('stdio', stdout='swift-6.3-DEVELOPMENT-SNAPSHOT\n')
+                        command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', f'test -f {toolchain_path}/{SWIFT_TOOLCHAIN_TAG_FILE} && echo "Installed Swift tag: $(cat {toolchain_path}/{SWIFT_TOOLCHAIN_TAG_FILE})" || echo "Installed Swift tag is unknown"'])
+            .log('stdio', stdout='Installed Swift tag: swift-6.3-DEVELOPMENT-SNAPSHOT\n')
             .exit(0),
             ExpectShell(workdir=SWIFT_DIR,
                         log_environ=False,
@@ -483,16 +338,16 @@ class TestPrintSwiftVersion(BuildStepMixinAdditions, unittest.TestCase):
         self.expect_property('has_swift_toolchain', True)
         return rc
 
-    def test_no_git_repository(self):
+    def test_no_swift_toolchain(self):
         self.configureStep()
         toolchain_path = f'{USER_TOOLCHAINS_DIR}/{SWIFT_TOOLCHAIN_NAME}.xctoolchain'
         self.expectRemoteCommands(
             ExpectShell(workdir=SWIFT_DIR,
                         log_environ=False,
                         timeout=1200,
-                        command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', 'git describe --tags'])
-            .log('stdio', stdout='fatal: not a git repository\n')
-            .exit(1),
+                        command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', f'test -f {toolchain_path}/{SWIFT_TOOLCHAIN_TAG_FILE} && echo "Installed Swift tag: $(cat {toolchain_path}/{SWIFT_TOOLCHAIN_TAG_FILE})" || echo "Installed Swift tag is unknown"'])
+            .log('stdio', stdout='Installed Swift tag is unknown\n')
+            .exit(0),
             ExpectShell(workdir=SWIFT_DIR,
                         log_environ=False,
                         timeout=1200,
@@ -509,32 +364,32 @@ class TestPrintSwiftVersion(BuildStepMixinAdditions, unittest.TestCase):
         self.expect_outcome(result=SUCCESS, state_string='Swift toolchain does not exist')
         return self.run_step()
 
-    def test_no_swift_toolchain(self):
+    def test_toolchain_without_tag_file(self):
         self.configureStep()
         toolchain_path = f'{USER_TOOLCHAINS_DIR}/{SWIFT_TOOLCHAIN_NAME}.xctoolchain'
         self.expectRemoteCommands(
             ExpectShell(workdir=SWIFT_DIR,
                         log_environ=False,
                         timeout=1200,
-                        command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', 'git describe --tags'])
-            .log('stdio', stdout='swift-6.3-DEVELOPMENT-SNAPSHOT\n')
+                        command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', f'test -f {toolchain_path}/{SWIFT_TOOLCHAIN_TAG_FILE} && echo "Installed Swift tag: $(cat {toolchain_path}/{SWIFT_TOOLCHAIN_TAG_FILE})" || echo "Installed Swift tag is unknown"'])
+            .log('stdio', stdout='Installed Swift tag is unknown\n')
             .exit(0),
             ExpectShell(workdir=SWIFT_DIR,
                         log_environ=False,
                         timeout=1200,
                         command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', f'test -d {toolchain_path} && echo "Toolchain exists at {toolchain_path}" || echo "Toolchain does not exist"'])
-            .log('stdio', stdout='Toolchain does not exist\n')
+            .log('stdio', stdout=f'Toolchain exists at {toolchain_path}\n')
             .exit(0),
             ExpectShell(workdir=SWIFT_DIR,
                         log_environ=False,
                         timeout=1200,
                         command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', f'{toolchain_path}/usr/bin/swift --version'])
-            .log('stdio', stdout='No such file or directory\n')
-            .exit(1),
+            .log('stdio', stdout='Swift version 6.0.3 (swift-6.0.3-RELEASE)\nTarget: arm64-apple-macosx26.0\n')
+            .exit(0),
         )
-        self.expect_outcome(result=SUCCESS, state_string='Swift toolchain does not exist')
+        self.expect_outcome(result=SUCCESS, state_string='Current Swift tag is unknown (toolchain installed)')
         rc = self.run_step()
-        self.expect_property('current_swift_tag', 'swift-6.3-DEVELOPMENT-SNAPSHOT')
+        self.expect_property('has_swift_toolchain', True)
         return rc
 
 
@@ -625,6 +480,7 @@ class TestCheckOutSwiftProject(BuildStepMixinAdditions, unittest.TestCase):
     def test_skipped_already_up_to_date(self):
         self.configureStep()
         self.setProperty('current_swift_tag', 'swift-6.3-DEVELOPMENT-SNAPSHOT')
+        self.setProperty('has_swift_toolchain', True)
         self.expect_outcome(result=SKIPPED, state_string='swift-project is already up to date')
         return self.run_step()
 
@@ -656,12 +512,26 @@ class TestUpdateSwiftCheckouts(BuildStepMixinAdditions, unittest.TestCase):
     def test_skipped_already_up_to_date(self):
         self.configureStep()
         self.setProperty('current_swift_tag', 'swift-6.3-DEVELOPMENT-SNAPSHOT')
+        self.setProperty('has_swift_toolchain', True)
         self.expect_outcome(result=SKIPPED, state_string='Swift checkout is already up to date')
         return self.run_step()
 
     def test_failure_with_previous_checkout(self):
         self.configureStep()
         self.setProperty('current_swift_tag', 'swift-6.4-DEVELOPMENT-SNAPSHOT')
+        self.setProperty('has_swift_toolchain', True)
+        self.expectRemoteCommands(
+            ExpectShell(workdir=SWIFT_DIR,
+                        log_environ=False,
+                        timeout=1800,
+                        command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', 'utils/update-checkout --tag swift-6.3-DEVELOPMENT-SNAPSHOT --clone --skip-repository boringssl'])
+            .exit(1),
+        )
+        self.expect_outcome(result=WARNINGS, state_string='Failed to update swift, using previous checkout')
+        return self.run_step()
+
+    def test_failure_with_previous_toolchain_without_tag(self):
+        self.configureStep()
         self.setProperty('has_swift_toolchain', True)
         self.expectRemoteCommands(
             ExpectShell(workdir=SWIFT_DIR,
@@ -719,6 +589,7 @@ class TestInstallSwiftToolchain(BuildStepMixinAdditions, unittest.TestCase):
     def configureStep(self):
         self.setup_step(InstallSwiftToolchain())
         self.setProperty('builddir', '/Volumes/Data/worker/test-builder')
+        self.setProperty('canonical_swift_tag', 'swift-6.3-DEVELOPMENT-SNAPSHOT')
 
     def test_success(self):
         self.configureStep()
@@ -741,6 +612,11 @@ class TestInstallSwiftToolchain(BuildStepMixinAdditions, unittest.TestCase):
                         log_environ=False,
                         timeout=600,
                         command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', f'cp -a {source} {dest}'])
+            .exit(0),
+            ExpectShell(workdir='wkdir',
+                        log_environ=False,
+                        timeout=600,
+                        command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', f'echo swift-6.3-DEVELOPMENT-SNAPSHOT > {dest}/{SWIFT_TOOLCHAIN_TAG_FILE}'])
             .exit(0),
         )
         self.expect_outcome(result=SUCCESS, state_string=f'Installed {SWIFT_TOOLCHAIN_NAME} toolchain')
@@ -882,6 +758,17 @@ class TestInstallMetalToolchain(BuildStepMixinAdditions, unittest.TestCase):
         )
         self.expect_outcome(result=SUCCESS, state_string='Installed metal toolchain')
         return self.run_step()
+
+
+class TestGenerateS3URL(unittest.TestCase):
+    def test_revision_of_none(self):
+        with self.assertRaises(TypeError):
+            generate_s3_url.generateS3URL('ews-archives.webkit.org', 'mac-sequoia-arm64-release', None)
+
+    def test_invalid_revision(self):
+        for revision in ['', 'None']:
+            with self.assertRaises(ValueError):
+                generate_s3_url.generateS3URL('ews-archives.webkit.org', 'mac-sequoia-arm64-release', revision)
 
 
 if __name__ == '__main__':

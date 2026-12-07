@@ -39,10 +39,12 @@
 
 namespace JSC {
 class CachedBitVector;
+class LLIntOffsetsExtractor;
 }
 
 namespace WTF {
 
+class FastBitVector;
 class FixedBitVector;
 
 // This is a space-efficient, resizeable bitvector class. In the common case it
@@ -87,6 +89,8 @@ public:
     {
         (*this) = other;
     }
+
+    WTF_EXPORT_PRIVATE explicit BitVector(const FastBitVector&);
 
     BitVector(BitVector&& other)
         : m_bitsOrPointer(std::exchange(other.m_bitsOrPointer, makeInlineBits(0)))
@@ -299,10 +303,10 @@ public:
     // If the lambda returns an IterationStatus, we use it. The lambda can also return
     // void, in which case, we'll iterate every set bit.
     template<typename Func>
-    constexpr ALWAYS_INLINE void forEachSetBit(const Func&) const;
+    constexpr ALWAYS_INLINE void forEachSetBit(NOESCAPE const Func&) const;
 
     template<typename Func>
-    constexpr ALWAYS_INLINE void forEachSetBit(size_t startIndex, const Func&) const;
+    constexpr ALWAYS_INLINE void forEachSetBit(size_t startIndex, NOESCAPE const Func&) const;
     
     WTF_EXPORT_PRIVATE void dump(PrintStream& out) const;
     
@@ -344,7 +348,7 @@ public:
         return IntHash<uintptr_t>::hash(value);
     }
     
-    class iterator {
+    class WTF_VIEW_TYPE iterator {
         WTF_DEPRECATED_MAKE_FAST_ALLOCATED(iterator);
     public:
         iterator() = default;
@@ -401,6 +405,7 @@ public:
 
 private:
     friend class JSC::CachedBitVector;
+    friend class JSC::LLIntOffsetsExtractor;
     friend class FixedBitVector;
 
     static constexpr unsigned bitsInPointer()
@@ -506,15 +511,15 @@ private:
     
     WTF_EXPORT_PRIVATE void mergeSlow(const BitVector& other);
     WTF_EXPORT_PRIVATE void filterSlow(const BitVector& other);
-    WTF_EXPORT_PRIVATE void excludeSlow(const BitVector& other);
+    NODELETE WTF_EXPORT_PRIVATE void excludeSlow(const BitVector& other);
     
-    WTF_EXPORT_PRIVATE size_t NODELETE bitCountSlow() const;
+    NODELETE WTF_EXPORT_PRIVATE size_t bitCountSlow() const;
     WTF_EXPORT_PRIVATE bool isEmptySlow() const;
     
     WTF_EXPORT_PRIVATE bool equalsSlowCase(const BitVector& other) const;
     bool equalsSlowCaseFast(const BitVector& other) const;
-    bool equalsSlowCaseSimple(const BitVector& other) const;
-    WTF_EXPORT_PRIVATE uintptr_t NODELETE hashSlowCase() const;
+    NODELETE bool equalsSlowCaseSimple(const BitVector& other) const;
+    NODELETE WTF_EXPORT_PRIVATE uintptr_t hashSlowCase() const;
     
     std::span<uintptr_t> words() LIFETIME_BOUND
     {
@@ -537,7 +542,7 @@ private:
 };
 
 template<typename Func>
-ALWAYS_INLINE constexpr void BitVector::forEachSetBit(const Func& func) const
+ALWAYS_INLINE constexpr void BitVector::forEachSetBit(NOESCAPE const Func& func) const
 {
     const uintptr_t copiedInline = cleanseInlineBits(m_bitsOrPointer);
     auto words = isInline() ? singleElementSpan(copiedInline) : outOfLineBits()->wordsSpan();
@@ -545,7 +550,7 @@ ALWAYS_INLINE constexpr void BitVector::forEachSetBit(const Func& func) const
 }
 
 template<typename Func>
-ALWAYS_INLINE constexpr void BitVector::forEachSetBit(size_t startIndex, const Func& func) const
+ALWAYS_INLINE constexpr void BitVector::forEachSetBit(size_t startIndex, NOESCAPE const Func& func) const
 {
     const uintptr_t copiedInline = cleanseInlineBits(m_bitsOrPointer);
     auto words = isInline() ? singleElementSpan(copiedInline) : outOfLineBits()->wordsSpan();

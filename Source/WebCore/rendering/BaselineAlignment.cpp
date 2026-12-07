@@ -27,6 +27,7 @@
 #include "BaselineAlignment.h"
 
 #include "BaselineAlignmentInlines.h"
+#include "FontMetrics.h"
 #include "RenderBox.h"
 #include "RenderBoxModelObjectInlines.h"
 #include "StyleComputedStyle+GettersInlines.h"
@@ -91,6 +92,38 @@ size_t BaselineAlignmentState::sharedGroupIndex(WritingMode alignmentSubjectWrit
     return const_cast<BaselineAlignmentState*>(this)->findCompatibleSharedGroup(alignmentSubjectWritingMode, preference);
 }
 
+float BaselineAlignment::baselineOffsetFromAlphabeticBaseline(AlignmentBaseline baseline, const FontMetrics& fontMetrics)
+{
+    auto ascent = fontMetrics.ascent();
+    auto descent = fontMetrics.descent();
+
+    // Note: http://wiki.apache.org/xmlgraphics-fop/LineLayout/AlignmentHandling
+    switch (baseline) {
+    case AlignmentBaseline::BeforeEdge:
+    case AlignmentBaseline::TextBeforeEdge:
+    case AlignmentBaseline::TextTop:
+        return ascent;
+    case AlignmentBaseline::Middle:
+        return fontMetrics.xHeight().value_or(0.f) / 2;
+    case AlignmentBaseline::Central:
+        return (ascent - descent) / 2;
+    case AlignmentBaseline::AfterEdge:
+    case AlignmentBaseline::TextAfterEdge:
+    case AlignmentBaseline::TextBottom:
+    case AlignmentBaseline::Ideographic:
+        return -descent;
+    case AlignmentBaseline::Baseline:
+    case AlignmentBaseline::Alphabetic:
+        return 0;
+    case AlignmentBaseline::Hanging:
+        return ascent * 8 / 10.f;
+    case AlignmentBaseline::Mathematical:
+        return ascent / 2;
+    }
+    ASSERT_NOT_REACHED();
+    return 0;
+}
+
 FontBaseline BaselineAlignment::dominantBaseline(WritingMode writingMode)
 {
     // https://drafts.csswg.org/css-inline-3/#alignment-baseline-property
@@ -98,20 +131,20 @@ FontBaseline BaselineAlignment::dominantBaseline(WritingMode writingMode)
     return writingMode.prefersCentralBaseline() ? FontBaseline::Central : FontBaseline::Alphabetic;
 }
 
-LayoutUnit BaselineAlignment::synthesizedBaseline(const RenderBox& box, FontBaseline baselineType, WritingMode writingModeForSynthesis, LineDirection lineDirection, BaselineSynthesisEdge edge)
+LayoutUnit BaselineAlignment::synthesizedBaseline(const RenderBox& box, FontBaseline baselineType, WritingMode writingModeForSynthesis, BoxAxis lineDirection, BaselineSynthesisEdge edge)
 {
-    auto boxSize = lineDirection == LineDirection::Horizontal ? box.borderBoxHeight() : box.borderBoxWidth();
+    auto boxSize = lineDirection == BoxAxis::Horizontal ? box.borderBoxHeight() : box.borderBoxWidth();
     if (edge == BaselineSynthesisEdge::ContentBox)
-        boxSize -= lineDirection == LineDirection::Horizontal ? box.verticalBorderAndPaddingExtent() : box.horizontalBorderAndPaddingExtent();
+        boxSize -= lineDirection == BoxAxis::Horizontal ? box.verticalBorderAndPaddingExtent() : box.horizontalBorderAndPaddingExtent();
     else if (edge == BaselineSynthesisEdge::MarginBox)
-        boxSize += lineDirection == LineDirection::Horizontal ? box.verticalMarginExtent() : box.horizontalMarginExtent();
+        boxSize += lineDirection == BoxAxis::Horizontal ? box.verticalMarginExtent() : box.horizontalMarginExtent();
 
     if (baselineType == FontBaseline::Alphabetic) {
         // When synthesizing the alphabetic baseline for a box we are determining the distance
         // to the line-under edge. For a box with vertical-lr writing mode the location
         // of the line-under edge should be the same as the box's block-start edge. For
         // vertical-rl writing mode we need the box's size since they are on opposiate sides.
-        auto shouldTreatAsHorizontal = lineDirection == LineDirection::Horizontal || writingModeForSynthesis.computedWritingMode() == StyleWritingMode::VerticalRl;
+        auto shouldTreatAsHorizontal = lineDirection == BoxAxis::Horizontal || writingModeForSynthesis.computedWritingMode() == StyleWritingMode::VerticalRl;
         return shouldTreatAsHorizontal ? boxSize : LayoutUnit();
     }
     return boxSize / 2;

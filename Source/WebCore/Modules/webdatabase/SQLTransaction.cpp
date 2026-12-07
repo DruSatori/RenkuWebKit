@@ -80,7 +80,7 @@ ExceptionOr<void> SQLTransaction::executeSql(const String& sqlStatement, std::op
         return Exception { ExceptionCode::InvalidStateError };
 
     int permissions = DatabaseAuthorizer::ReadWriteMask;
-    if (!protect(m_database)->databaseContext().allowDatabaseAccess())
+    if (!protect(protect(m_database)->databaseContext())->allowDatabaseAccess())
         permissions |= DatabaseAuthorizer::NoAccessMask;
     else if (m_readOnly)
         permissions |= DatabaseAuthorizer::ReadOnlyMask;
@@ -111,7 +111,7 @@ void SQLTransaction::performNextStep()
 
 void SQLTransaction::performPendingCallback()
 {
-    ASSERT(isMainThread());
+    RELEASE_ASSERT(isMainThread());
     LOG(StorageAPI, "Callback %s\n", debugStepName(m_nextStep).characters());
 
     ASSERT(m_nextStep == &SQLTransaction::deliverTransactionCallback
@@ -133,12 +133,12 @@ void SQLTransaction::notifyDatabaseThreadIsShuttingDown()
 
 void SQLTransaction::callErrorCallbackDueToInterruption()
 {
-    ASSERT(isMainThread());
+    RELEASE_ASSERT(isMainThread());
     auto errorCallback = m_errorCallbackWrapper.unwrap();
     if (!errorCallback)
         return;
 
-    protect(protect(m_database)->document().eventLoop())->queueTask(TaskSource::Networking, [errorCallback = WTF::move(errorCallback)]() mutable {
+    protect(protect(protect(m_database)->document())->eventLoop())->queueTask(TaskSource::Networking, [errorCallback = WTF::move(errorCallback)]() mutable {
         errorCallback->invoke(SQLError::create(SQLError::DATABASE_ERR, "the database was closed"_s));
     });
 }
@@ -412,7 +412,7 @@ void SQLTransaction::deliverTransactionErrorCallback()
     // error to have occurred in this transaction.
     RefPtr<SQLTransactionErrorCallback> errorCallback = m_errorCallbackWrapper.unwrap();
     if (errorCallback) {
-        protect(protect(m_database)->document().eventLoop())->queueTask(TaskSource::Networking, [errorCallback = WTF::move(errorCallback), transactionError = m_transactionError]() mutable {
+        protect(protect(protect(m_database)->document())->eventLoop())->queueTask(TaskSource::Networking, [errorCallback = WTF::move(errorCallback), transactionError = m_transactionError]() mutable {
             errorCallback->invoke(*transactionError);
         });
     }
@@ -463,7 +463,7 @@ void SQLTransaction::deliverSuccessCallback()
     // Spec 4.3.2.8: Deliver success callback.
     RefPtr<VoidCallback> successCallback = m_successCallbackWrapper.unwrap();
     if (successCallback) {
-        protect(protect(m_database)->document().eventLoop())->queueTask(TaskSource::Networking, [successCallback = WTF::move(successCallback)]() mutable {
+        protect(protect(protect(m_database)->document())->eventLoop())->queueTask(TaskSource::Networking, [successCallback = WTF::move(successCallback)]() mutable {
             successCallback->invoke();
         });
     }

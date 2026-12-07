@@ -30,8 +30,7 @@
 #include "StyleCustomIdent.h"
 #include "StyleGeneratedImage.h"
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 class NamedImage final : public GeneratedImage {
 public:
@@ -42,9 +41,7 @@ public:
     virtual ~NamedImage();
 
     bool operator==(const Image&) const final;
-    bool NODELETE equals(const NamedImage&) const;
-
-    static constexpr bool isFixedSize = false;
+    NODELETE bool equals(const NamedImage&) const;
 
 private:
     explicit NamedImage(CustomIdent&&);
@@ -53,17 +50,15 @@ private:
     Ref<DeprecatedCSSOMValue> computedStyleDeprecatedCSSOMValue(CSSValuePool&, const Style::ComputedStyle&, CSSStyleDeclaration&) const final;
     bool isPending() const final;
     void load(CachedResourceLoader&, const ResourceLoaderOptions&) final;
-    RefPtr<WebCore::Image> image(const RenderElement*, const FloatSize&, const GraphicsContext& destinationContext, bool isForFirstLine) const final;
+    ImageDrawResult draw(GraphicsContext&, const RenderElement&, const ImageDrawDescriptor&, const FloatRect& destination, const FloatRect& source, bool isForFirstLine) const final;
+    ImageDrawResult drawAsPattern(GraphicsContext&, const RenderElement&, const ImageDrawDescriptor&, const FloatRect& destination, const FloatRect& tile, const AffineTransform&, const FloatPoint& phase, const FloatSize& spacing, bool isForFirstLine) const final;
     bool knownToBeOpaque(const RenderElement&) const final;
-    FloatSize fixedSize(const RenderElement&) const final;
-    void didAddClient(RenderElement&) final { }
-    void didRemoveClient(RenderElement&) final { }
+    bool containsCurrentColor() const final { return false; }
 
     CustomIdent m_name;
 };
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style
 
 SPECIALIZE_TYPE_TRAITS_STYLE_IMAGE(NamedImage, isNamedImage)
 

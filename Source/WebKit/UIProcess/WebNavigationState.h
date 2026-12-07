@@ -27,6 +27,7 @@
 
 #include <WebCore/NavigationIdentifier.h>
 #include <WebCore/ProcessIdentifier.h>
+#include <wtf/Function.h>
 #include <wtf/HashMap.h>
 #include <wtf/Ref.h>
 #include <wtf/TZoneMalloc.h>
@@ -55,11 +56,11 @@ public:
     explicit WebNavigationState(WebPageProxy&);
     ~WebNavigationState();
 
-    void NODELETE ref() const;
+    NODELETE void ref() const;
     void deref() const;
 
-    Ref<API::Navigation> createBackForwardNavigation(WebCore::ProcessIdentifier, Ref<WebBackForwardListFrameItem>&& targetFrameItem, RefPtr<WebBackForwardListItem>&& currentItem, WebCore::FrameLoadType);
-    Ref<API::Navigation> createLoadRequestNavigation(WebCore::ProcessIdentifier, WebCore::ResourceRequest&&, RefPtr<WebBackForwardListItem>&& currentItem);
+    Ref<API::Navigation> createBackForwardNavigation(WebCore::ProcessIdentifier, Ref<WebBackForwardListFrameItem>&& targetFrameItem, RefPtr<WebBackForwardListItem>&& currentItem, WebCore::FrameLoadType, std::optional<WebCore::NavigationIdentifier> = std::nullopt);
+    Ref<API::Navigation> createLoadRequestNavigation(WebCore::ProcessIdentifier, WebCore::ResourceRequest&&, RefPtr<WebBackForwardListItem>&& currentItem, std::optional<WebCore::NavigationIdentifier> = std::nullopt);
     Ref<API::Navigation> createReloadNavigation(WebCore::ProcessIdentifier, RefPtr<WebBackForwardListItem>&& currentAndTargetItem);
     Ref<API::Navigation> createLoadDataNavigation(WebCore::ProcessIdentifier, std::unique_ptr<API::SubstituteData>&&);
     Ref<API::Navigation> createSimulatedLoadWithDataNavigation(WebCore::ProcessIdentifier, WebCore::ResourceRequest&&, std::unique_ptr<API::SubstituteData>&&, RefPtr<WebBackForwardListItem>&& currentItem);
@@ -67,6 +68,7 @@ public:
     bool hasNavigation(WebCore::NavigationIdentifier navigationID) const { return m_navigations.contains(navigationID); }
     API::Navigation* navigation(WebCore::NavigationIdentifier);
     RefPtr<API::Navigation> takeNavigation(WebCore::NavigationIdentifier);
+    RefPtr<API::Navigation> findNavigation(NOESCAPE const Function<bool(API::Navigation&)>&) const;
     void didDestroyNavigation(WebCore::ProcessIdentifier, WebCore::NavigationIdentifier);
     void clearAllNavigations();
 

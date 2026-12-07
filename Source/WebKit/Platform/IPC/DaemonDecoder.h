@@ -29,7 +29,7 @@
 
 namespace WebKit::Daemon {
 
-class Decoder {
+class WTF_VIEW_TYPE Decoder {
 public:
     Decoder(std::span<const uint8_t> buffer)
         : m_buffer(buffer) { }
@@ -51,7 +51,7 @@ public:
     template<typename T>
     [[nodiscard]] bool bufferIsLargeEnoughToContain(size_t numElements) const
     {
-        static_assert(std::is_arithmetic<T>::value, "Type T must have a fixed, known encoded size!");
+        static_assert(std::is_arithmetic_v<T> || std::is_same_v<T, Latin1Character>, "Type T must have a fixed, known encoded size!");
 
         if (numElements > std::numeric_limits<size_t>::max() / sizeof(T))
             return false;
@@ -60,10 +60,10 @@ public:
     }
 
     [[nodiscard]] bool decodeFixedLengthData(std::span<uint8_t> data);
-    std::span<const uint8_t> NODELETE decodeFixedLengthReference(size_t);
+    NODELETE std::span<const uint8_t> decodeFixedLengthReference(size_t);
 
 private:
-    [[nodiscard]] bool NODELETE bufferIsLargeEnoughToContainBytes(size_t) const;
+    NODELETE [[nodiscard]] bool bufferIsLargeEnoughToContainBytes(size_t) const;
 
     std::span<const uint8_t> m_buffer;
     size_t m_bufferPosition { 0 };

@@ -30,6 +30,7 @@
 #include "GPUQueueDescriptor.h"
 #include "WebGPUDeviceDescriptor.h"
 #include <cstdint>
+#include <wtf/Borrow.h>
 #include <wtf/HashMap.h>
 #include <wtf/KeyValuePair.h>
 #include <wtf/RefPtr.h>
@@ -38,19 +39,27 @@
 namespace WebCore {
 
 struct GPUDeviceDescriptor : public GPUObjectDescriptorBase {
-    WebGPU::DeviceDescriptor convertToBacking() const
+    WebGPUDeviceDescriptor convertToBacking() const
     {
+        // An entry whose value is explicitly undefined requests nothing, so drop it rather than
+        // letting the backing layer reject it as an unsupported limit.
+        Vector<KeyValuePair<String, uint64_t>> specifiedLimits(ReserveCapacityTag { }, requiredLimits.size());
+        for (auto& requiredLimit : borrow(requiredLimits)) {
+            if (auto* value = std::get_if<uint64_t>(&requiredLimit.value))
+                specifiedLimits.append({ requiredLimit.key, *value });
+        }
+
         return {
             { label },
             requiredFeatures.map([](const auto& requiredFeature) {
                 return WebCore::convertToBacking(requiredFeature);
             }),
-            requiredLimits,
+            WTF::move(specifiedLimits),
         };
     }
 
     Vector<GPUFeatureName> requiredFeatures;
-    Vector<KeyValuePair<String, uint64_t>> requiredLimits;
+    Vector<KeyValuePair<String, Variant<uint64_t, std::monostate>>> requiredLimits;
     GPUQueueDescriptor defaultQueue;
 };
 

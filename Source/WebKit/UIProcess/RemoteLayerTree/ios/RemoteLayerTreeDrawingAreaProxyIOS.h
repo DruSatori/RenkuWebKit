@@ -43,9 +43,7 @@ public:
 
     bool isRemoteLayerTreeDrawingAreaProxyIOS() const final { return true; }
 
-    void scheduleDisplayRefreshCallbacksForMonotonicAnimations();
-    void pauseDisplayRefreshCallbacksForMonotonicAnimations();
-    void highImpactMonotonicAnimationsWereRemoved();
+    void updateDisplayRefreshCallbacksForMonotonicAnimations();
 
     void startForcedDisplayRefreshWindow(Seconds interval, Seconds duration);
 
@@ -56,12 +54,13 @@ private:
 
     WebCore::DelegatedScrollingMode delegatedScrollingMode() const override;
 
-    std::unique_ptr<RemoteScrollingCoordinatorProxy> createScrollingCoordinatorProxy() const override;
+    Ref<RemoteScrollingCoordinatorProxy> createScrollingCoordinatorProxy() const override;
 
     void setPreferredFramesPerSecond(IPC::Connection&, WebCore::FramesPerSecond) override;
     void scheduleDisplayRefreshCallbacks() override;
     void pauseDisplayRefreshCallbacks() override;
     void scheduleDisplayLinkAndSetFrameRate();
+    bool wantsHighFrameRate() const;
     void pauseDisplayLinkIfNeeded();
 
     void didRefreshDisplay() override;
@@ -75,7 +74,7 @@ private:
 
     WKDisplayLinkHandler *displayLinkHandler();
 
-    RetainPtr<WKDisplayLinkHandler> m_displayLinkHandler;
+    const RetainPtr<WKDisplayLinkHandler> m_displayLinkHandler;
 
     bool m_needsDisplayRefreshCallbacksForMonotonicAnimations { false };
     bool m_hasHighImpactMonotonicAnimations { false };

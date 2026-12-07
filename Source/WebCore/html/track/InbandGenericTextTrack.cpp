@@ -33,6 +33,7 @@
 #include "InbandTextTrackPrivate.h"
 #include "Logging.h"
 #include "ScriptExecutionContext.h"
+#include "StyleSheetContents.h"
 #include "TextTrackCueList.h"
 #include "TextTrackList.h"
 #include "VTTRegionList.h"
@@ -191,7 +192,7 @@ WebVTTParser& InbandGenericTextTrack::parser()
 {
     ASSERT(is<Document>(scriptExecutionContext()));
     if (!m_webVTTParser)
-        m_webVTTParser = makeUnique<WebVTTParser>(static_cast<WebVTTParserClient&>(*this), Ref { downcast<Document>(*scriptExecutionContext()) });
+        lazyInitialize(m_webVTTParser, makeUnique<WebVTTParser>(static_cast<WebVTTParserClient&>(*this), Ref { downcast<Document>(*scriptExecutionContext()) }));
     return *m_webVTTParser;
 }
 
@@ -270,7 +271,7 @@ void InbandGenericTextTrack::newRegionsParsed()
 
 void InbandGenericTextTrack::newStyleSheetsParsed()
 {
-    m_styleSheets = parser().takeStyleSheets();
+    addStyleSheets(parser().takeStyleSheets());
 }
 
 void InbandGenericTextTrack::fileFailedToParse()

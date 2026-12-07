@@ -30,7 +30,7 @@
 
 #include "ContentExtensionError.h"
 #include "ResourceRequest.h"
-#include <JavaScriptCore/JSRetainPtr.h>
+#include <JavaScriptCore/JSStringRefCPP.h>
 #include <JavaScriptCore/JavaScript.h>
 #include <wtf/CrossThreadCopier.h>
 #include <wtf/StdLibExtras.h>
@@ -38,6 +38,7 @@
 #include <wtf/URLParser.h>
 #include <wtf/text/MakeString.h>
 #include <wtf/text/StringToIntegerConversion.h>
+#include <wtf/unicode/UTF8Conversion.h>
 
 namespace WebCore::ContentExtensions {
 
@@ -48,12 +49,21 @@ static void append(Vector<uint8_t>& vector, size_t length)
     vector.append(asByteSpan(integer));
 }
 
-static void append(Vector<uint8_t>& vector, const CString& string)
+static void appendUTF8(Vector<uint8_t>& vector, StringView string, size_t length)
 {
-    vector.append(string.span());
+    auto offset = vector.size();
+    vector.grow(offset + length);
+    auto buffer = byteCast<char8_t>(vector.mutableSpan().subspan(offset));
+    auto result = string.is8Bit() ? WTF::Unicode::convert(string.span8(), buffer) : WTF::Unicode::convertReplacingUnpairedSurrogates(string.span16(), buffer);
+    RELEASE_ASSERT(result.code == WTF::Unicode::ConversionResultCode::Success && result.buffer.size() == length);
 }
 
-static size_t NODELETE deserializeLength(std::span<const uint8_t> span, size_t offset)
+static void appendUTF8(Vector<uint8_t>& vector, StringView string)
+{
+    appendUTF8(vector, string, utf8Length(string));
+}
+
+NODELETE static size_t deserializeLength(std::span<const uint8_t> span, size_t offset)
 {
     return reinterpretCastSpanStartTo<const uint32_t>(span.subspan(offset));
 }
@@ -64,7 +74,7 @@ static String deserializeUTF8String(std::span<const uint8_t> span, size_t offset
     return String::fromUTF8(span.subspan(offset, length));
 }
 
-static void NODELETE writeLengthToVectorAtOffset(Vector<uint8_t>& vector, size_t offset)
+NODELETE static void writeLengthToVectorAtOffset(Vector<uint8_t>& vector, size_t offset)
 {
     auto length = vector.size() - offset;
     RELEASE_ASSERT(length <= std::numeric_limits<uint32_t>::max());
@@ -73,17 +83,16 @@ static void NODELETE writeLengthToVectorAtOffset(Vector<uint8_t>& vector, size_t
     reinterpretCastSpanStartTo<uint32_t>(vector.mutableSpan().subspan(offset)) = integer;
 }
 
-Expected<ModifyHeadersAction, std::error_code> ModifyHeadersAction::parse(const JSON::Object& modifyHeaders)
+std::expected<ModifyHeadersAction, std::error_code> ModifyHeadersAction::parse(const JSON::Object& modifyHeaders)
 {
-    auto parseHeaders = [] (const JSON::Object& modifyHeaders, ASCIILiteral arrayName) -> Expected<Vector<ModifyHeaderInfo>, std::error_code> {
+    auto parseHeaders = [] (const JSON::Object& modifyHeaders, ASCIILiteral arrayName) -> std::expected<Vector<ModifyHeaderInfo>, std::error_code> {
         auto value = modifyHeaders.getValue(arrayName);
         if (!value)
             return { };
         auto array = value->asArray();
         if (!array)
             return makeUnexpected(ContentExtensionError::JSONModifyHeadersNotArray);
-        Vector<ModifyHeaderInfo> vector;
-        vector.reserveInitialCapacity(array->length());
+        Vector<ModifyHeaderInfo> vector(ReserveCapacityTag { }, array->length());
         for (auto& value : *array) {
             auto info = ModifyHeaderInfo::parse(value.get());
             if (!info)
@@ -196,7 +205,7 @@ void ModifyHeadersAction::ModifyHeaderInfo::applyToRequest(ResourceRequest& requ
     }), operation);
 }
 
-auto ModifyHeadersAction::ModifyHeaderInfo::parse(const JSON::Value& infoValue) -> Expected<ModifyHeaderInfo, std::error_code>
+auto ModifyHeadersAction::ModifyHeaderInfo::parse(const JSON::Value& infoValue) -> std::expected<ModifyHeaderInfo, std::error_code>
 {
     auto object = infoValue.asObject();
     if (!object)
@@ -243,12 +252,12 @@ void ModifyHeadersAction::ModifyHeaderInfo::serialize(Vector<uint8_t>& vector) c
     append(vector, 0);
     vector.append(operation.index());
     WTF::visit(WTF::makeVisitor([&] (const RemoveOperation& operation) {
-        append(vector, operation.header.utf8());
+        appendUTF8(vector, operation.header);
     }, [&] (const auto& operation) {
-        auto valueUTF8 = operation.value.utf8();
-        append(vector, valueUTF8.length());
-        append(vector, operation.header.utf8());
-        append(vector, valueUTF8);
+        auto valueLength = utf8Length(operation.value);
+        append(vector, valueLength);
+        appendUTF8(vector, operation.header);
+        appendUTF8(vector, operation.value, valueLength);
     }), operation);
     writeLengthToVectorAtOffset(vector, beginIndex);
 }
@@ -283,26 +292,51 @@ size_t ModifyHeadersAction::ModifyHeaderInfo::serializedLength(std::span<const u
     return deserializeLength(span, 0);
 }
 
-Expected<RedirectAction, std::error_code> RedirectAction::parse(const JSON::Object& redirectObject, const String& urlFilter)
+RedirectAction::RedirectAction(ActionVariant&& action, uint32_t priority)
+    : hashTableType(HashTableType::Full)
+    , action(WTF::move(action))
+    , priority(priority)
+{
+}
+
+bool RedirectAction::onlyRemovesQueryParameters() const
+{
+    auto* transform = std::get_if<URLTransformAction>(&action);
+    if (!transform)
+        return false;
+
+    if (!transform->fragment.isNull() || !transform->host.isNull() || !transform->password.isNull() || !transform->path.isNull())
+        return false;
+
+    if (transform->port || !transform->scheme.isNull() || !transform->username.isNull())
+        return false;
+
+    auto* queryTransform = std::get_if<URLTransformAction::QueryTransform>(&transform->queryTransform);
+    return queryTransform && queryTransform->addOrReplaceParams.isEmpty() && !queryTransform->removeParams.isEmpty();
+}
+
+std::expected<RedirectAction, std::error_code> RedirectAction::parse(const JSON::Object& redirectObject, const String& urlFilter)
 {
     auto redirect = redirectObject.getObject("redirect"_s);
     if (!redirect)
         return makeUnexpected(ContentExtensionError::JSONRedirectMissing);
 
+    auto priority = static_cast<uint32_t>(std::max(redirectObject.getInteger("priority"_s).value_or(0), 0));
+
     if (auto extensionPath = redirect->getString("extension-path"_s); !!extensionPath) {
         if (!extensionPath.startsWith('/'))
             return makeUnexpected(ContentExtensionError::JSONRedirectExtensionPathDoesNotStartWithSlash);
-        return RedirectAction { ExtensionPathAction { WTF::move(extensionPath) } };
+        return RedirectAction { ExtensionPathAction { WTF::move(extensionPath) }, priority };
     }
 
     if (auto regexSubstitution = redirect->getString("regex-substitution"_s); !!regexSubstitution)
-        return RedirectAction { RegexSubstitutionAction { WTF::move(regexSubstitution), urlFilter } };
+        return RedirectAction { RegexSubstitutionAction { WTF::move(regexSubstitution), urlFilter }, priority };
 
     if (auto transform = redirect->getObject("transform"_s)) {
         auto parsedTransform = URLTransformAction::parse(*transform);
         if (!parsedTransform)
             return makeUnexpected(parsedTransform.error());
-        return RedirectAction { WTF::move(*parsedTransform) };
+        return RedirectAction { WTF::move(*parsedTransform), priority };
     }
 
     if (auto urlString = redirect->getString("url"_s); !!urlString) {
@@ -311,7 +345,7 @@ Expected<RedirectAction, std::error_code> RedirectAction::parse(const JSON::Obje
             return makeUnexpected(ContentExtensionError::JSONRedirectURLInvalid);
         if (url.protocolIsJavaScript())
             return makeUnexpected(ContentExtensionError::JSONRedirectToJavaScriptURL);
-        return RedirectAction { URLAction { WTF::move(urlString) } };
+        return RedirectAction { URLAction { WTF::move(urlString) }, priority };
     }
 
     return makeUnexpected(ContentExtensionError::JSONRedirectInvalidType);
@@ -319,38 +353,40 @@ Expected<RedirectAction, std::error_code> RedirectAction::parse(const JSON::Obje
 
 RedirectAction RedirectAction::isolatedCopy() const &
 {
-    return { crossThreadCopy(action) };
+    return { crossThreadCopy(action), priority };
 }
 
 RedirectAction RedirectAction::isolatedCopy() &&
 {
-    return { crossThreadCopy(WTF::move(action)) };
+    return { crossThreadCopy(WTF::move(action)), priority };
 }
 
 void RedirectAction::serialize(Vector<uint8_t>& vector) const
 {
     auto beginIndex = vector.size();
     append(vector, 0);
+    append(vector, priority);
     vector.append(action.index());
     WTF::visit(WTF::makeVisitor([&](const ExtensionPathAction& action) {
-        append(vector, action.extensionPath.utf8());
+        appendUTF8(vector, action.extensionPath);
     }, [&](const RegexSubstitutionAction& action) {
         action.serialize(vector);
     }, [&](const URLTransformAction& action) {
         action.serialize(vector);
     }, [&](const URLAction& action) {
-        append(vector, action.url.utf8());
+        appendUTF8(vector, action.url);
     }), action);
     writeLengthToVectorAtOffset(vector, beginIndex);
 }
 
 RedirectAction RedirectAction::deserialize(std::span<const uint8_t> span)
 {
-    constexpr auto headerSize = sizeof(uint32_t) + sizeof(uint8_t);
+    constexpr auto headerSize = sizeof(uint32_t) * 2 + sizeof(uint8_t);
     auto stringLength = deserializeLength(span, 0) - headerSize;
     RELEASE_ASSERT(span.size() >= headerSize);
+    uint32_t priority = deserializeLength(span, sizeof(uint32_t));
     return { [&] () -> ActionVariant {
-        switch (span[sizeof(uint32_t)]) {
+        switch (span[sizeof(uint32_t) * 2]) {
         case WTF::alternativeIndexV<ExtensionPathAction, ActionVariant>:
             return ExtensionPathAction { deserializeUTF8String(span, headerSize, stringLength) };
         case WTF::alternativeIndexV<RegexSubstitutionAction, ActionVariant>:
@@ -361,7 +397,7 @@ RedirectAction RedirectAction::deserialize(std::span<const uint8_t> span)
             return URLAction { deserializeUTF8String(span, headerSize, stringLength) };
         }
         RELEASE_ASSERT_NOT_REACHED();
-    }() };
+    }(), priority };
 }
 
 size_t RedirectAction::serializedLength(std::span<const uint8_t> span)
@@ -393,17 +429,17 @@ void RedirectAction::modifyURL(URL& originalURL, const URL& extensionBaseURL)
 
 void RedirectAction::RegexSubstitutionAction::serialize(Vector<uint8_t>& vector) const
 {
-    auto regexSubstitutionUTF8 = regexSubstitution.utf8();
-    auto regexFilterUTF8 = regexFilter.utf8();
+    auto regexSubstitutionLength = utf8Length(regexSubstitution);
+    auto regexFilterLength = utf8Length(regexFilter);
     vector.reserveCapacity(vector.size()
         + sizeof(uint32_t)
         + sizeof(uint32_t)
-        + regexSubstitutionUTF8.length()
-        + regexFilterUTF8.length());
-    append(vector, regexSubstitutionUTF8.length());
-    append(vector, regexFilterUTF8.length());
-    append(vector, regexSubstitutionUTF8);
-    append(vector, regexFilterUTF8);
+        + regexSubstitutionLength
+        + regexFilterLength);
+    append(vector, regexSubstitutionLength);
+    append(vector, regexFilterLength);
+    appendUTF8(vector, regexSubstitution, regexSubstitutionLength);
+    appendUTF8(vector, regexFilter, regexFilterLength);
 }
 
 auto RedirectAction::RegexSubstitutionAction::deserialize(std::span<const uint8_t> span) -> RegexSubstitutionAction
@@ -414,16 +450,6 @@ auto RedirectAction::RegexSubstitutionAction::deserialize(std::span<const uint8_
     auto regexSubstitution = deserializeUTF8String(span, headerSize, regexSubstitutionLength);
     auto regexFilter = deserializeUTF8String(span, headerSize + regexSubstitutionLength, regexFilterLength);
     return { WTF::move(regexSubstitution), WTF::move(regexFilter) };
-}
-
-static JSRetainPtr<JSStringRef> makeJSString(ASCIILiteral literal)
-{
-    return adopt(JSStringCreateWithUTF8CString(literal));
-}
-
-static JSRetainPtr<JSStringRef> makeJSString(const String& string)
-{
-    return adopt(JSStringCreateWithUTF8CString(string.utf8().data()));
 }
 
 void RedirectAction::RegexSubstitutionAction::applyToURL(URL& url) const
@@ -439,25 +465,22 @@ void RedirectAction::RegexSubstitutionAction::applyToURL(URL& url) const
         return JSValueToObject(context, value, nullptr);
     };
     auto getProperty = [&] (JSValueRef value, ASCIILiteral name) {
-        return JSObjectGetProperty(context, toObject(value), makeJSString(name).get(), nullptr);
+        return JSObjectGetProperty(context, toObject(value), createJSString(name).get(), nullptr);
     };
     auto getArrayValue = [&] (JSValueRef value, size_t index) {
         return JSObjectGetPropertyAtIndex(context, toObject(value), index, nullptr);
     };
     auto valueToWTFString = [&] (JSValueRef value) {
-        auto string = adopt(JSValueToStringCopy(context, value, nullptr));
-        size_t bufferSize = JSStringGetMaximumUTF8CStringSize(string.get());
-        Vector<char> buffer(bufferSize);
-        JSStringGetUTF8CString(string.get(), buffer.mutableSpan().data(), buffer.size());
-        return String::fromUTF8(buffer.span().data());
+        RefPtr string = adoptRef(JSValueToStringCopy(context, value, nullptr));
+        return String { utf8CString(string.get()) };
     };
 
     // Effectively execute this JavaScript:
     // const regexp = new RegExp(regexFilter);
     // const result = url.match(regexp);
-    JSValueRef regexFilterValue = JSValueMakeString(context, makeJSString(regexFilter).get());
+    JSValueRef regexFilterValue = JSValueMakeString(context, createJSString(regexFilter).get());
     JSObjectRef regexp = JSObjectMakeRegExp(context, 1, &regexFilterValue, nullptr);
-    JSValueRef urlValue = JSValueMakeString(context, makeJSString(url.string()).get());
+    JSValueRef urlValue = JSValueMakeString(context, createJSString(url.string()).get());
     JSObjectRef matchFunction = JSValueToObject(context, getProperty(urlValue, "match"_s), nullptr);
     JSValueRef result = JSObjectCallAsFunction(context, matchFunction, toObject(urlValue), 1, &regexp, nullptr);
     if (!JSValueIsArray(context, result))
@@ -473,7 +496,7 @@ void RedirectAction::RegexSubstitutionAction::applyToURL(URL& url) const
         url = WTF::move(replacementURL);
 }
 
-auto RedirectAction::URLTransformAction::parse(const JSON::Object& transform) -> Expected<URLTransformAction, std::error_code>
+auto RedirectAction::URLTransformAction::parse(const JSON::Object& transform) -> std::expected<URLTransformAction, std::error_code>
 {
     URLTransformAction action;
     if (auto fragment = transform.getString("fragment"_s); !!fragment) {
@@ -541,25 +564,25 @@ void RedirectAction::URLTransformAction::serialize(Vector<uint8_t>& vector) cons
     uint8_t hasScheme = !!scheme;
     uint8_t hasUsername = !!username;
     auto* queryString = std::get_if<String>(&queryTransform);
-    auto queryStringUTF8 = queryString ? queryString->utf8() : CString();
+    auto queryStringLength = queryString ? utf8Length(*queryString) : 0;
     uint8_t hasQuery = !queryString || !!*queryString;
 
-    auto fragmentUTF8 = fragment.utf8();
-    auto hostUTF8 = host.utf8();
-    auto passwordUTF8 = password.utf8();
-    auto pathUTF8 = path.utf8();
-    auto schemeUTF8 = scheme.utf8();
-    auto usernameUTF8 = username.utf8();
+    auto fragmentLength = utf8Length(fragment);
+    auto hostLength = utf8Length(host);
+    auto passwordLength = utf8Length(password);
+    auto pathLength = utf8Length(path);
+    auto schemeLength = utf8Length(scheme);
+    auto usernameLength = utf8Length(username);
 
     vector.reserveCapacity(vector.size() + sizeof(uint32_t) + sizeof(uint8_t)
-        + (hasFragment ? sizeof(uint32_t) + fragmentUTF8.length() : 0)
-        + (hasHost ? sizeof(uint32_t) + hostUTF8.length() : 0)
-        + (hasPassword ? sizeof(uint32_t) + passwordUTF8.length() : 0)
-        + (hasPath ? sizeof(uint32_t) + pathUTF8.length() : 0)
-        + (hasScheme ? sizeof(uint32_t) + schemeUTF8.length() : 0)
-        + (hasUsername ? sizeof(uint32_t) + usernameUTF8.length() : 0)
+        + (hasFragment ? sizeof(uint32_t) + fragmentLength : 0)
+        + (hasHost ? sizeof(uint32_t) + hostLength : 0)
+        + (hasPassword ? sizeof(uint32_t) + passwordLength : 0)
+        + (hasPath ? sizeof(uint32_t) + pathLength : 0)
+        + (hasScheme ? sizeof(uint32_t) + schemeLength : 0)
+        + (hasUsername ? sizeof(uint32_t) + usernameLength : 0)
         + (hasPort ? 1 + (*port ? sizeof(uint16_t) : 0) : 0)
-        + (hasQuery ? 1 + (queryString ? sizeof(uint32_t) + queryStringUTF8.length() : 0) : 0));
+        + (hasQuery ? 1 + (queryString ? sizeof(uint32_t) + queryStringLength : 0) : 0));
 
     auto beginIndex = vector.size();
     append(vector, 0);
@@ -573,22 +596,22 @@ void RedirectAction::URLTransformAction::serialize(Vector<uint8_t>& vector) cons
         | hasUsername << 1
         | hasQuery << 0
     );
-    auto appendLengthAndString = [&] (const CString& string) {
-        append(vector, string.length());
-        append(vector, string);
+    auto appendLengthAndString = [&](const String& string, size_t length) {
+        append(vector, length);
+        appendUTF8(vector, string, length);
     };
     if (hasFragment)
-        appendLengthAndString(fragmentUTF8);
+        appendLengthAndString(fragment, fragmentLength);
     if (hasHost)
-        appendLengthAndString(hostUTF8);
+        appendLengthAndString(host, hostLength);
     if (hasPassword)
-        appendLengthAndString(passwordUTF8);
+        appendLengthAndString(password, passwordLength);
     if (hasPath)
-        appendLengthAndString(pathUTF8);
+        appendLengthAndString(path, pathLength);
     if (hasScheme)
-        appendLengthAndString(schemeUTF8);
+        appendLengthAndString(scheme, schemeLength);
     if (hasUsername)
-        appendLengthAndString(usernameUTF8);
+        appendLengthAndString(username, usernameLength);
     if (hasPort) {
         vector.append(!!*port);
         if (*port)
@@ -596,9 +619,8 @@ void RedirectAction::URLTransformAction::serialize(Vector<uint8_t>& vector) cons
     }
     if (hasQuery) {
         vector.append(queryTransform.index());
-        WTF::visit(WTF::makeVisitor([&](const String&) {
-            append(vector, queryStringUTF8.length());
-            append(vector, queryStringUTF8);
+        WTF::visit(WTF::makeVisitor([&](const String& string) {
+            appendLengthAndString(string, queryStringLength);
         }, [&](const QueryTransform& transform) {
             transform.serialize(vector);
         }), queryTransform);
@@ -674,7 +696,7 @@ size_t RedirectAction::URLTransformAction::serializedLength(std::span<const uint
     return deserializeLength(span, 0);
 }
 
-auto RedirectAction::URLTransformAction::QueryTransform::parse(const JSON::Object& queryTransform) -> Expected<QueryTransform, std::error_code>
+auto RedirectAction::URLTransformAction::QueryTransform::parse(const JSON::Object& queryTransform) -> std::expected<QueryTransform, std::error_code>
 {
     QueryTransform parsedQueryTransform;
 
@@ -682,8 +704,7 @@ auto RedirectAction::URLTransformAction::QueryTransform::parse(const JSON::Objec
         auto removeParametersArray = removeParametersValue->asArray();
         if (!removeParametersArray)
             return makeUnexpected(ContentExtensionError::JSONRemoveParametersNotStringArray);
-        Vector<String> removeParametersVector;
-        removeParametersVector.reserveInitialCapacity(removeParametersArray->length());
+        Vector<String> removeParametersVector(ReserveCapacityTag { }, removeParametersArray->length());
         for (auto& parameter : *removeParametersArray) {
             if (parameter.get().type() != JSON::Value::Type::String)
                 return makeUnexpected(ContentExtensionError::JSONRemoveParametersNotStringArray);
@@ -696,8 +717,7 @@ auto RedirectAction::URLTransformAction::QueryTransform::parse(const JSON::Objec
         auto addOrReplaceParametersArray = addOrReplaceParametersValue->asArray();
         if (!addOrReplaceParametersArray)
             return makeUnexpected(ContentExtensionError::JSONAddOrReplaceParametersNotArray);
-        Vector<QueryKeyValue> keyValues;
-        keyValues.reserveInitialCapacity(addOrReplaceParametersArray->length());
+        Vector<QueryKeyValue> keyValues(ReserveCapacityTag { }, addOrReplaceParametersArray->length());
         for (auto& queryKeyValue : *addOrReplaceParametersArray) {
             auto keyValue = QueryKeyValue::parse(queryKeyValue.get());
             if (!keyValue)
@@ -821,9 +841,9 @@ void RedirectAction::URLTransformAction::QueryTransform::serialize(Vector<uint8_
         queryKeyValue.serialize(vector);
     writeLengthToVectorAtOffset(vector, keyValueBeginIndex);
     for (auto& string : removeParams) {
-        auto utf8 = string.utf8();
-        append(vector, utf8.length());
-        append(vector, utf8);
+        auto length = utf8Length(string);
+        append(vector, length);
+        appendUTF8(vector, string, length);
     }
     writeLengthToVectorAtOffset(vector, beginIndex);
 }
@@ -856,7 +876,7 @@ size_t RedirectAction::URLTransformAction::QueryTransform::serializedLength(std:
     return deserializeLength(span, 0);
 }
 
-auto RedirectAction::URLTransformAction::QueryTransform::QueryKeyValue::parse(const JSON::Value& keyValueValue) -> Expected<QueryKeyValue, std::error_code>
+auto RedirectAction::URLTransformAction::QueryTransform::QueryKeyValue::parse(const JSON::Value& keyValueValue) -> std::expected<QueryKeyValue, std::error_code>
 {
     auto keyValue = keyValueValue.asObject();
     if (!keyValue)
@@ -880,17 +900,15 @@ auto RedirectAction::URLTransformAction::QueryTransform::QueryKeyValue::parse(co
 void RedirectAction::URLTransformAction::QueryTransform::QueryKeyValue::serialize(Vector<uint8_t>& vector) const
 {
     constexpr auto headerLength = sizeof(uint32_t) + sizeof(uint32_t) + sizeof(bool);
-    // FIXME: All these allocations and copies aren't strictly necessary.
-    // We would need a way to query exactly what the UTF-8 encoded length would be to remove them, though.
-    auto keyUTF8 = key.utf8();
-    auto valueUTF8 = value.utf8();
-    auto serializedLength = headerLength + keyUTF8.length() + valueUTF8.length();
+    auto keyLength = utf8Length(key);
+    auto valueLength = utf8Length(value);
+    auto serializedLength = headerLength + keyLength + valueLength;
     vector.reserveCapacity(vector.size() + serializedLength);
     append(vector, serializedLength);
-    append(vector, keyUTF8.length());
+    append(vector, keyLength);
     vector.append(replaceOnly);
-    append(vector, keyUTF8);
-    append(vector, valueUTF8);
+    appendUTF8(vector, key, keyLength);
+    appendUTF8(vector, value, valueLength);
 }
 
 auto RedirectAction::URLTransformAction::QueryTransform::QueryKeyValue::deserialize(std::span<const uint8_t> span) -> QueryKeyValue

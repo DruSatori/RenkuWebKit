@@ -33,6 +33,7 @@
 #import "PrivateClickMeasurementManagerInterface.h"
 #import "PrivateClickMeasurementXPCUtilities.h"
 #import <Foundation/Foundation.h>
+#import <pal/cocoa/SPIConstants.h>
 #import <pal/spi/cf/CFUtilitiesSPI.h>
 #import <wtf/CompletionHandler.h>
 #import <wtf/FileSystem.h>
@@ -53,8 +54,7 @@ static CompletionHandler<void(PCM::EncodedMessage&&)> replySender(PCM::MessageTy
     if (!PCM::messageTypeSendsReply(messageType))
         return nullptr;
     return [request = WTF::move(request)] (PCM::EncodedMessage&& message) {
-        // FIXME: This is a false positive. <rdar://164843889>
-        SUPPRESS_RETAINPTR_CTOR_ADOPT auto reply = adoptOSObject(xpc_dictionary_create_reply(request.get()));
+        SUPPRESS_RETAINPTR_CTOR_ADOPT OSObjectPtr reply = adoptOSObject(xpc_dictionary_create_reply(request.get()));
         PCM::addVersionAndEncodedMessageToDictionary(WTF::move(message), reply.get());
         xpc_connection_send_message(OSObjectPtr<xpc_connection_t> { xpc_dictionary_get_remote_connection(request.get()) }.get(), reply.get());
     };
@@ -82,8 +82,7 @@ ALLOW_DEPRECATED_DECLARATIONS_BEGIN
     xpc_activity_register("com.apple.webkit.adattributiond.activity", XPC_ACTIVITY_CHECK_IN, ^(xpc_activity_t activity) {
         if (xpc_activity_get_state(activity) == XPC_ACTIVITY_STATE_CHECK_IN) {
             NSLog(@"Activity checking in");
-            // FIXME: This is a false positive. <rdar://164843889>
-            SUPPRESS_RETAINPTR_CTOR_ADOPT auto criteria = adoptOSObject(xpc_activity_copy_criteria(activity));
+            SUPPRESS_RETAINPTR_CTOR_ADOPT OSObjectPtr criteria = adoptOSObject(xpc_activity_copy_criteria(activity));
 
             // These values should align with values from com.apple.webkit.adattributiond.plist
             constexpr auto oneHourSeconds = 3600;
@@ -92,8 +91,8 @@ ALLOW_DEPRECATED_DECLARATIONS_BEGIN
             xpc_dictionary_set_uint64(criteria.get(), XPC_ACTIVITY_GRACE_PERIOD, oneHourSeconds);
             xpc_dictionary_set_string(criteria.get(), XPC_ACTIVITY_PRIORITY, XPC_ACTIVITY_PRIORITY_MAINTENANCE);
             xpc_dictionary_set_bool(criteria.get(), XPC_ACTIVITY_ALLOW_BATTERY, true);
-            xpc_dictionary_set_uint64(criteria.get(), XPC_ACTIVITY_RANDOM_INITIAL_DELAY, oneDaySeconds);
-            xpc_dictionary_set_bool(criteria.get(), XPC_ACTIVITY_REQUIRE_NETWORK_CONNECTIVITY, true);
+            xpc_dictionary_set_uint64(criteria.get(), PAL::XPC_ACTIVITY_RANDOM_INITIAL_DELAY, oneDaySeconds);
+            xpc_dictionary_set_bool(criteria.get(), PAL::XPC_ACTIVITY_REQUIRE_NETWORK_CONNECTIVITY, true);
             xpc_dictionary_set_bool(criteria.get(), XPC_ACTIVITY_REPEATING, true);
 
             xpc_activity_set_criteria(activity, criteria.get());
@@ -108,7 +107,7 @@ ALLOW_DEPRECATED_DECLARATIONS_END
     });
 }
 
-static void NODELETE enterSandbox()
+NODELETE static void enterSandbox()
 {
 #if PLATFORM(MAC)
     // FIXME: Enter a sandbox here. We should only need read/write access to our database and network access and nothing else.

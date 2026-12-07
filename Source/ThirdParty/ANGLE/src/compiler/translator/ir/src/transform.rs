@@ -1,6 +1,7 @@
 // Copyright 2024 The ANGLE Project Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
+pub mod add_driver_uniforms;
 pub mod astify;
 pub mod broadcast_fragcolor;
 pub mod clamp_frag_depth;
@@ -9,12 +10,17 @@ pub mod dead_code_eliminate;
 pub mod dealias;
 pub mod emulate_instanced_multiview;
 pub mod emulate_multi_draw;
+pub mod ensure_loop_forward_progress;
+pub mod expand_fragment_outputs_to_vec4;
+pub mod gather_default_uniforms;
 pub mod initialize_uninitialized_variables;
 pub mod localized_workarounds;
 pub mod monomorphize_unsupported_functions;
 pub mod propagate_precision;
 pub mod remove_unused_framebuffer_fetch;
+pub mod rewrite_array_of_array_of_opaque_uniforms;
 pub mod rewrite_pixel_local_storage;
+pub mod rewrite_struct_samplers;
 pub mod scalarize_vec_and_mat_constructor_args;
 pub mod sort_uniforms;
 
@@ -28,16 +34,16 @@ pub mod glsl_common {}
 #[cfg(angle_enable_hlsl)]
 pub mod hlsl {}
 #[cfg(angle_enable_msl)]
-pub mod msl {
-    pub mod ensure_loop_forward_progress;
-}
+pub mod msl {}
 #[cfg(angle_enable_spirv)]
 pub mod spirv {
     pub mod pass1;
     mod vertex_instance_id;
 }
 #[cfg(angle_enable_wgsl)]
-pub mod wgsl {}
+pub mod wgsl {
+    pub mod rewrite_uniform_layouts;
+}
 
 // Helper macro to run a transformation and automatically validate the IR afterwards
 macro_rules! run {

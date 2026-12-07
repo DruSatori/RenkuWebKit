@@ -32,11 +32,10 @@
 #include "JSDOMBinding.h"
 #include "Node.h"
 
-namespace WebCore { namespace DOMJIT {
+namespace WebCore::DOMJIT {
 
 using JSC::CCallHelpers;
 using JSC::GPRReg;
-using JSC::JSValueRegs;
 using JSC::MacroAssembler;
 
 void loadDocument(MacroAssembler& jit, GPRReg node, GPRReg output)
@@ -50,6 +49,6 @@ void loadDocumentElement(MacroAssembler& jit, GPRReg document, GPRReg output)
     jit.loadPtr(CCallHelpers::Address(document, Document::documentElementMemoryOffset()), output);
 }
 
-} }
+}
 
 #endif

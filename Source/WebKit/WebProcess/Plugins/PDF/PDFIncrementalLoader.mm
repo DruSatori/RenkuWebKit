@@ -34,6 +34,7 @@
 #import <WebCore/HTTPStatusCodes.h>
 #import <WebCore/NetscapePlugInStreamLoader.h>
 #import <WebCore/SharedBuffer.h>
+#import <pal/cocoa/SPIConstants.h>
 #import <pal/spi/cg/CoreGraphicsSPI.h>
 #import <wtf/Borrow.h>
 #import <wtf/CallbackAggregator.h>
@@ -46,7 +47,7 @@
 #import <wtf/TZoneMallocInlines.h>
 #import <wtf/text/MakeString.h>
 
-#import "PDFKitSoftLink.h"
+#import <pal/cocoa/PDFKitSoftLink.h>
 
 namespace WebKit {
 using namespace WebCore;
@@ -67,8 +68,8 @@ public:
     {
     }
 
-    NetscapePlugInStreamLoader* NODELETE streamLoader() { return m_streamLoader; }
-    void NODELETE setStreamLoader(NetscapePlugInStreamLoader& loader) { m_streamLoader = loader; }
+    NODELETE NetscapePlugInStreamLoader* streamLoader() { return m_streamLoader; }
+    NODELETE void setStreamLoader(NetscapePlugInStreamLoader& loader) { m_streamLoader = loader; }
     void clearStreamLoader();
     void addData(std::span<const uint8_t> data) { m_accumulatedData.append(data); }
 
@@ -77,10 +78,10 @@ public:
     bool completeIfPossible(PDFIncrementalLoader&);
     void completeUnconditionally(PDFIncrementalLoader&);
 
-    uint64_t NODELETE position() const { return m_position; }
-    size_t NODELETE count() const { return m_count; }
+    NODELETE uint64_t position() const { return m_position; }
+    NODELETE size_t count() const { return m_count; }
 
-    const Vector<uint8_t>& NODELETE accumulatedData() const { return m_accumulatedData; };
+    NODELETE const Vector<uint8_t>& accumulatedData() const { return m_accumulatedData; };
 
 private:
     uint64_t m_position { 0 };
@@ -444,7 +445,7 @@ size_t PDFIncrementalLoader::getResourceBytesAtPositionAfterLoadingComplete(std:
 
 void PDFIncrementalLoader::getResourceBytesAtPosition(size_t count, off_t position, DataRequestCompletionHandler&& completionHandler)
 {
-    ASSERT(isMainRunLoop());
+    RELEASE_ASSERT(isMainRunLoop());
     ASSERT(position >= 0);
 
     RefPtr plugin = m_plugin.get();
@@ -739,7 +740,7 @@ void PDFIncrementalLoader::dataProviderGetByteRanges(CFMutableArrayRef buffers, 
             protectedLoader->getResourceBytesAtPosition(ranges[i].length, ranges[i].location, [i, &dataResults, dataSemaphore, callbackAggregator](std::span<const uint8_t> bytes) {
                 if (dataSemaphore->wasSignaled())
                     return;
-                dataResults[i] = adoptCF(CFDataCreate(kCFAllocatorDefault, bytes.data(), bytes.size()));
+                borrow(dataResults)[i] = adoptCF(CFDataCreate(kCFAllocatorDefault, bytes.data(), bytes.size()));
             });
         }
     });
@@ -751,7 +752,7 @@ void PDFIncrementalLoader::dataProviderGetByteRanges(CFMutableArrayRef buffers, 
     incrementalLoaderLog(makeString("PDF data provider finished receiving the requested "_s, ranges.size(), " byte ranges"_s));
 #endif
 
-    for (auto& result : dataResults) {
+    for (auto& result : borrow(dataResults)) {
         if (!result)
             result = adoptCF(CFDataCreate(kCFAllocatorDefault, 0, 0));
         CFArrayAppendValue(buffers, result.get());
@@ -797,9 +798,9 @@ void PDFIncrementalLoader::threadEntry(Ref<PDFIncrementalLoader>&& loader)
     // Balanced by a deref inside of the dataProviderReleaseInfoCallback
     ref();
 
-    RetainPtr dataProvider = adoptCF(CGDataProviderCreateMultiRangeDirectAccess(this, kCGDataProviderIndeterminateSize, &dataProviderCallbacks));
-    CGDataProviderSetProperty(dataProvider.get(), kCGDataProviderHasHighLatency, kCFBooleanTrue);
-    m_backgroundThreadDocument = adoptNS([allocPDFDocumentInstance() initWithProvider:dataProvider.get()]);
+    RetainPtr dataProvider = adoptCF(CGDataProviderCreateMultiRangeDirectAccess(this, PAL::kCGDataProviderIndeterminateSize, &dataProviderCallbacks));
+    CGDataProviderSetProperty(dataProvider.get(), PAL::kCGDataProviderHasHighLatency, kCFBooleanTrue);
+    m_backgroundThreadDocument = adoptNS([PAL::allocPDFDocumentInstance() initWithProvider:dataProvider.get()]);
 
     // [PDFDocument initWithProvider:] will return nil in cases where the PDF is non-linearized.
     // In those cases we'll just keep buffering the entire PDF on the main thread.

@@ -50,22 +50,27 @@ static RetainPtr<NSDictionary> dictionaryForWebKitSecureCodingTypeFromWKKeyedCod
     return dictionaryForWebKitSecureCodingTypeFromWKKeyedCoder(object);
 }
 
-template<typename T> static RetainPtr<NSDictionary> dictionaryFromVector(const Vector<std::pair<String, RetainPtr<T>>>& vector)
+#if ENABLE(DATA_DETECTION)
+template<typename T> RetainPtr<NSDictionary> dictionaryFromVector(const Vector<std::pair<String, RetainPtr<T>>>& vector)
 {
     NSMutableDictionary *dictionary = [NSMutableDictionary dictionaryWithCapacity:vector.size()];
     for (auto& pair : vector)
         dictionary[pair.first] = pair.second;
     return dictionary;
 }
+#endif // ENABLE(DATA_DETECTION)
 
-template<typename T> static RetainPtr<NSDictionary> dictionaryFromOptionalVector(const std::optional<Vector<std::pair<String, RetainPtr<T>>>>& vector)
+#if ENABLE(DATA_DETECTION)
+template<typename T> RetainPtr<NSDictionary> dictionaryFromOptionalVector(const std::optional<Vector<std::pair<String, RetainPtr<T>>>>& vector)
 {
     if (!vector)
         return nil;
     return dictionaryFromVector<T>(*vector);
 }
+#endif // ENABLE(DATA_DETECTION)
 
-template<typename T> static Vector<std::pair<String, RetainPtr<T>>> vectorFromDictionary(NSDictionary *dictionary)
+#if ENABLE(DATA_DETECTION)
+template<typename T> Vector<std::pair<String, RetainPtr<T>>> vectorFromDictionary(NSDictionary *dictionary)
 {
     if (![dictionary isKindOfClass:NSDictionary.class])
         return { };
@@ -76,29 +81,37 @@ template<typename T> static Vector<std::pair<String, RetainPtr<T>>> vectorFromDi
     }];
     return result;
 }
+#endif // ENABLE(DATA_DETECTION)
 
-template<typename T> static std::optional<Vector<std::pair<String, RetainPtr<T>>>> optionalVectorFromDictionary(NSDictionary *dictionary)
+#if ENABLE(DATA_DETECTION)
+template<typename T> std::optional<Vector<std::pair<String, RetainPtr<T>>>> optionalVectorFromDictionary(NSDictionary *dictionary)
 {
     if (![dictionary isKindOfClass:NSDictionary.class])
         return std::nullopt;
     return vectorFromDictionary<T>(dictionary);
 }
+#endif // ENABLE(DATA_DETECTION)
 
-template<typename T> static RetainPtr<NSArray> arrayFromVector(const Vector<RetainPtr<T>>& vector)
+#if ENABLE(DATA_DETECTION)
+template<typename T> RetainPtr<NSArray> arrayFromVector(const Vector<RetainPtr<T>>& vector)
 {
     return createNSArray(vector, [] (auto& t) {
         return t.get();
     });
 }
+#endif // ENABLE(DATA_DETECTION)
 
-template<typename T> static RetainPtr<NSArray> arrayFromOptionalVector(const std::optional<Vector<RetainPtr<T>>>& vector)
+#if ENABLE(DATA_DETECTION)
+template<typename T> RetainPtr<NSArray> arrayFromOptionalVector(const std::optional<Vector<RetainPtr<T>>>& vector)
 {
     if (!vector)
         return nil;
     return arrayFromVector<T>(*vector);
 }
+#endif // ENABLE(DATA_DETECTION)
 
-template<typename T> static Vector<RetainPtr<T>> vectorFromArray(NSArray *array)
+#if ENABLE(DATA_DETECTION)
+template<typename T> Vector<RetainPtr<T>> vectorFromArray(NSArray *array)
 {
     if (![array isKindOfClass:NSArray.class])
         return { };
@@ -109,13 +122,16 @@ template<typename T> static Vector<RetainPtr<T>> vectorFromArray(NSArray *array)
     }
     return result;
 }
+#endif // ENABLE(DATA_DETECTION)
 
-template<typename T> static std::optional<Vector<RetainPtr<T>>> optionalVectorFromArray(NSArray *array)
+#if ENABLE(DATA_DETECTION)
+template<typename T> std::optional<Vector<RetainPtr<T>>> optionalVectorFromArray(NSArray *array)
 {
     if (![array isKindOfClass:NSArray.class])
         return std::nullopt;
     return vectorFromArray<T>(array);
 }
+#endif // ENABLE(DATA_DETECTION)
 
 #if USE(AVFOUNDATION)
 CoreIPCAVOutputContext::CoreIPCAVOutputContext(

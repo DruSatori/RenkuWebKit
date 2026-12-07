@@ -34,6 +34,7 @@
 #include "SVGMarkerData.h"
 #include "SVGPaintServerCache.h"
 #include <memory>
+#include <wtf/UniqueRef.h>
 #include <wtf/Vector.h>
 
 namespace WebCore {
@@ -46,7 +47,7 @@ class RenderSVGShape : public RenderSVGModelObject {
     WTF_MAKE_TZONE_ALLOCATED(RenderSVGShape);
     WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(RenderSVGShape);
 public:
-    friend FloatRect SVGRenderSupport::calculateApproximateStrokeBoundingBox(const RenderElement&);
+    friend FloatRect SVGRenderSupport::calculateApproximateStrokeBoundingBox(const RenderElement&, StrokeBoundingBoxPurpose);
 
     enum class ShapeType : uint8_t {
         Empty,
@@ -62,7 +63,7 @@ public:
         GlobalCoordinateSpace,
         LocalCoordinateSpace
     };
-    RenderSVGShape(Type, SVGGraphicsElement&, Style::ComputedStyle&&);
+    RenderSVGShape(Type, SVGGraphicsElement&, UniqueRef<Style::ComputedStyle>&&);
     virtual ~RenderSVGShape();
 
     inline SVGGraphicsElement& graphicsElement() const;
@@ -102,7 +103,9 @@ public:
 
     void applyTransform(TransformationMatrix&, const Style::ComputedStyle&, const FloatRect& boundingBox, OptionSet<Style::TransformResolverOption>) const final;
 
-    AffineTransform nonScalingStrokeTransform() const;
+    AffineTransform computeNonScalingStrokeTransform() const;
+
+    void invalidateNonScalingStrokeCaches();
 
 protected:
     void element() const = delete;
@@ -110,26 +113,30 @@ protected:
     Path& ensurePath() LIFETIME_BOUND;
 
     virtual void updateShapeFromElement() = 0;
-    virtual bool NODELETE isEmpty() const;
+    NODELETE virtual bool isEmpty() const;
     virtual bool shapeDependentStrokeContains(const FloatPoint&, PointCoordinateSpace = GlobalCoordinateSpace);
     virtual bool shapeDependentFillContains(const FloatPoint&, const WindRule) const;
     float strokeWidth() const;
     float strokeWidthForMarkerUnits() const;
 
     inline bool hasNonScalingStroke() const;
-    Path* nonScalingStrokePath(const Path*, const AffineTransform&) const;
+    Path nonScalingStrokePath(const Path&, const AffineTransform&) const;
 
     virtual FloatRect adjustStrokeBoundingBoxForZeroLengthLinecaps(RepaintRectCalculation, FloatRect strokeBoundingBox) const { return strokeBoundingBox; }
+
+    void styleDidChange(Style::Difference, const Style::ComputedStyle* oldStyle) override;
 
 private:
     // Hit-detection separated for the fill and the stroke
     bool fillContains(const FloatPoint&, bool requiresFill = true, const WindRule fillRule = WindRule::NonZero);
     bool strokeContains(const FloatPoint&, bool requiresStroke = true);
+    FloatRect hitTestStrokeBoundingBox() const;
 
     bool canHaveChildren() const final { return false; }
     ASCIILiteral renderName() const override { return "RenderSVGShape"_s; }
 
     void layout() final;
+    void updateFromStyle() final;
     void paint(PaintInfo&, const LayoutPoint&) final;
 
     bool nodeAtPoint(const HitTestRequest&, HitTestResult&, const HitTestLocation& locationInContainer, const LayoutPoint& accumulatedOffset, HitTestAction) override;
@@ -145,11 +152,9 @@ private:
     void strokeShape(const Style::ComputedStyle&, GraphicsContext&);
     void fillStrokeMarkers(PaintInfo&);
 
-    SVGPaintServerCache* svgPaintServerCache() const final { return &m_svgPaintServerCache; }
+    SVGPaintServerCache* svgPaintServerCache() const LIFETIME_BOUND final { return m_svgPaintServerCache.ptr(); }
 
     virtual void drawMarkers(PaintInfo&) { }
-
-    void styleWillChange(Style::Difference, const Style::ComputedStyle& newStyle) override;
 
     FloatRect calculateApproximateStrokeBoundingBox() const;
 
@@ -157,6 +162,7 @@ protected:
     FloatRect m_fillBoundingBox;
     mutable Markable<FloatRect> m_strokeBoundingBox;
     mutable Markable<FloatRect> m_approximateStrokeBoundingBox;
+    mutable Markable<FloatRect> m_hitTestStrokeBoundingBox;
 private:
     bool m_needsShapeUpdate { true };
     mutable bool m_fillRequiresClip : 1 { true };
@@ -164,7 +170,7 @@ protected:
     ShapeType m_shapeType : 3 { ShapeType::Empty };
 private:
     std::unique_ptr<Path> m_path;
-    mutable SVGPaintServerCache m_svgPaintServerCache;
+    const UniqueRef<SVGPaintServerCache> m_svgPaintServerCache { makeUniqueRef<SVGPaintServerCache>() };
 };
 
 } // namespace WebCore

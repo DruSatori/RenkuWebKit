@@ -27,6 +27,7 @@
 #include "ProcessActivityGroup.h"
 
 #include "WebProcessProxy.h"
+#include <algorithm>
 
 namespace WebKit {
 
@@ -45,11 +46,15 @@ ProcessActivityGroup::ProcessActivityGroup(ProcessActivityGroupContext& context,
     , m_timeout(timeout)
 {
     auto processes = context.activityTargets();
-    for (Ref process : processes)
-        m_activities.add(process->coreProcessIdentifier(), createActivity(process));
+    for (Ref process : processes) {
+        m_activities.ensure(process->coreProcessIdentifier(), [&] {
+            return createActivity(process);
+        });
+    }
 
     context.addProcessActivityGroup(*this);
 
+    m_startTime = MonotonicTime::now();
     if (m_timeout)
         m_timer.startOneShot(*m_timeout);
 }
@@ -73,12 +78,50 @@ void ProcessActivityGroup::addActivityForTarget(WebProcessProxy& target)
         // The timer has fired, so we should not add new activities.
         return;
     }
-    m_activities.set(target.coreProcessIdentifier(), createActivity(target));
+
+    auto identifier = target.coreProcessIdentifier();
+    if (auto it = m_activities.find(identifier); it != m_activities.end() && it->value->isValid())
+        return;
+    m_activities.set(identifier, createActivity(target));
 }
 
-void ProcessActivityGroup::removeActivityForTarget(WebProcessProxy& target)
+bool ProcessActivityGroup::isValid() const
 {
-    m_activities.remove(target.coreProcessIdentifier());
+    if (m_activities.isEmpty())
+        return false;
+    return std::ranges::all_of(m_activities.values(), [](auto& activity) {
+        return activity->isValid();
+    });
+}
+
+void ProcessActivityGroup::setTimeout(Seconds timeout)
+{
+    if (!m_timeout || *m_timeout == timeout)
+        return;
+
+    m_timeout = timeout;
+    if (!m_timer.isActive())
+        return;
+
+    Seconds elapsed = MonotonicTime::now() - m_startTime;
+    if (elapsed >= timeout) {
+        m_timer.stop();
+        activityTimedOut();
+        return;
+    }
+    m_timer.startOneShot(timeout - elapsed);
+}
+
+void ProcessActivityGroup::updateTargets(const Vector<Ref<WebProcessProxy>>& targets)
+{
+    HashSet<WebCore::ProcessIdentifier> identifiers;
+    for (Ref target : targets)
+        identifiers.add(target->coreProcessIdentifier());
+    m_activities.removeIf([&](auto& entry) {
+        return !identifiers.contains(entry.key);
+    });
+    for (Ref target : targets)
+        addActivityForTarget(target);
 }
 
 void ProcessActivityGroup::activityTimedOut()
@@ -92,6 +135,11 @@ ProcessActivityGroupContext::~ProcessActivityGroupContext() = default;
 Ref<ProcessActivityGroup> ProcessActivityGroupContext::foregroundProcessActivityGroup(ASCIILiteral name, std::optional<Seconds> timeout)
 {
     return ProcessActivityGroup::create(*this, name, ProcessThrottlerActivityType::Foreground, timeout);
+}
+
+Ref<ProcessActivityGroup> ProcessActivityGroupContext::backgroundProcessActivityGroup(ASCIILiteral name, std::optional<Seconds> timeout)
+{
+    return ProcessActivityGroup::create(*this, name, ProcessThrottlerActivityType::Background, timeout);
 }
 
 Vector<Ref<WebProcessProxy>> ProcessActivityGroupContext::activityTargets()
@@ -116,10 +164,11 @@ void ProcessActivityGroupContext::didAddActivityTarget(WebProcessProxy& target)
     });
 }
 
-void ProcessActivityGroupContext::didRemoveActivityTarget(WebProcessProxy& target)
+void ProcessActivityGroupContext::activityTargetsDidChange()
 {
+    auto targets = activityTargets();
     m_processActivityGroups.forEach([&](auto& activityGroup) {
-        activityGroup.removeActivityForTarget(target);
+        activityGroup.updateTargets(targets);
     });
 }
 

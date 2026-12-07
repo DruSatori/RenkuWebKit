@@ -32,7 +32,7 @@
 #include <wtf/StringPrintStream.h>
 #include <wtf/TZoneMallocInlines.h>
 
-namespace JSC { namespace B3 { namespace Air {
+namespace JSC::B3::Air {
 
 const char* const Special::dumpPrefix = "&";
 
@@ -42,11 +42,11 @@ Special::Special() = default;
 
 Special::~Special() = default;
 
-CString Special::name() const
+UTF8CString Special::name() const
 {
     StringPrintStream out;
     dumpImpl(out);
-    return out.toCString();
+    return out.toUTF8CString();
 }
 
 std::optional<unsigned> Special::shouldTryAliasingDef(Inst&)
@@ -83,6 +83,6 @@ void Special::deepDump(PrintStream& out) const
     deepDumpImpl(out);
 }
 
-} } } // namespace JSC::B3::Air
+} // namespace JSC::B3::Air
 
 #endif // ENABLE(B3_JIT)

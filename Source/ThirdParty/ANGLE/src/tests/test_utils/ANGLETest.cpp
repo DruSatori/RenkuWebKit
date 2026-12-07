@@ -194,8 +194,9 @@ bool ShouldAlwaysForceNewDisplay(const PlatformParameters &params)
 bool ShouldAlwaysForceNewWindow(const PlatformParameters &params)
 {
     // The WebGPU underlying vulkan and D3D swap chain appears to fail to get a new image after
-    // swapping when rapidly creating new swap chains for an existing window.
-    if (params.isWebGPU())
+    // swapping when rapidly creating new swap chains for an existing window. The Metal swap chain
+    // does not, and a new window for every test makes the tests four times slower.
+    if (params.isWebGPU() && !IsApple())
     {
         return true;
     }
@@ -872,10 +873,27 @@ void ANGLETestBase::ANGLETestSetUp()
     if (mFixture->eglWindow->getClientMajorVersion() != mCurrentParams->majorVersion ||
         mFixture->eglWindow->getClientMinorVersion() != mCurrentParams->minorVersion)
     {
-        WARN() << "Requested Context version does not match the version created. Requested: "
-               << mCurrentParams->majorVersion << "." << mCurrentParams->minorVersion
-               << ", Actual: " << mFixture->eglWindow->getClientMajorVersion() << "."
-               << mFixture->eglWindow->getClientMinorVersion();
+        std::stringstream versionComparison;
+        versionComparison << "(Requested: " << mCurrentParams->majorVersion << "."
+                          << mCurrentParams->minorVersion
+                          << ", Actual: " << mFixture->eglWindow->getClientMajorVersion() << "."
+                          << mFixture->eglWindow->getClientMinorVersion() << ")";
+
+        if (mCurrentParams->isDisableRequested(Feature::EnableCreateContextBackwardsCompatible))
+        {
+            INFO() << "Extension EGL_ANGLE_create_context_backwards_compatible is disabled. "
+                   << versionComparison.str();
+        }
+        else if (!IsEGLClientExtensionEnabled("EGL_ANGLE_create_context_backwards_compatible"))
+        {
+            INFO() << "Extension EGL_ANGLE_create_context_backwards_compatible is not supported. "
+                   << versionComparison.str();
+        }
+        else
+        {
+            WARN() << "Requested context version does not match the version created. "
+                   << versionComparison.str();
+        }
     }
 
     if (needSwap)
@@ -1016,9 +1034,9 @@ void ANGLETestBase::ANGLETestTearDown()
 
 void ANGLETestBase::ReleaseFixtures()
 {
-    for (auto it = gFixtures.begin(); it != gFixtures.end(); it++)
+    for (auto &entry : gFixtures)
     {
-        TestFixture &fixture = it->second;
+        TestFixture &fixture = entry.second;
         if (fixture.eglWindow != nullptr)
         {
             fixture.eglWindow->destroyGL();
@@ -1546,9 +1564,8 @@ void ANGLETestBase::checkD3D11SDKLayersMessages()
                                             EGL_D3D11_DEVICE_ANGLE, &device));
     ID3D11Device *d3d11Device = reinterpret_cast<ID3D11Device *>(device);
 
-    ID3D11InfoQueue *infoQueue = nullptr;
-    HRESULT hr =
-        d3d11Device->QueryInterface(__uuidof(infoQueue), reinterpret_cast<void **>(&infoQueue));
+    angle::ComPtr<ID3D11InfoQueue> infoQueue;
+    HRESULT hr = d3d11Device->QueryInterface(IID_PPV_ARGS(&infoQueue));
     if (SUCCEEDED(hr))
     {
         UINT64 numStoredD3DDebugMessages =
@@ -1579,8 +1596,6 @@ void ANGLETestBase::checkD3D11SDKLayersMessages()
                    << " D3D11 SDK Layers message(s) detected! Test Failed.\n";
         }
     }
-
-    SafeRelease(infoQueue);
 #endif  // defined(ANGLE_ENABLE_D3D11)
 }
 
@@ -1743,6 +1758,13 @@ int ANGLETestBase::getClientMinorVersion() const
     return getGLWindow()->getClientMinorVersion();
 }
 
+bool ANGLETestBase::isAtLeastClientVersion(int major, int minor) const
+{
+    return getGLWindow()->getClientMajorVersion() > major ||
+           (getGLWindow()->getClientMajorVersion() == major &&
+            getGLWindow()->getClientMinorVersion() >= minor);
+}
+
 EGLWindow *ANGLETestBase::getEGLWindow() const
 {
     return mFixture->eglWindow;
@@ -1782,6 +1804,53 @@ void ANGLETestBase::ignoreD3D11SDKLayersWarnings()
 {
     // Some tests may need to disable the D3D11 SDK Layers Warnings checks
     mIgnoreD3D11SDKLayersWarnings = true;
+}
+
+angle::VulkanPerfCounters ANGLETestBase::getPerfCounters()
+{
+    ASSERT(IsVulkan());
+    if (mPerfCounterIndexMap.empty())
+    {
+        mPerfCounterIndexMap = BuildCounterNameToIndexMap();
+    }
+
+    std::vector<angle::PerfMonitorTriplet> perfResults = GetPerfMonitorTriplets();
+
+    auto getPerfCounterValue = [&](const char *name, GLuint64 *counterOut) {
+        auto iter = mPerfCounterIndexMap.find(name);
+        ASSERT(iter != mPerfCounterIndexMap.end());
+        GLuint counterIndex = iter->second;
+
+        for (const angle::PerfMonitorTriplet &triplet : perfResults)
+        {
+            ASSERT(triplet.group == 0);
+            if (triplet.counter == counterIndex)
+            {
+                *counterOut = triplet.value;
+                return;
+            }
+        }
+
+        // Additional logs for b/382094011
+        std::cerr << "GetPerfCounterValue missing counter: " << name << "; index: " << counterIndex
+                  << "; triplets: " << std::endl;
+        for (const angle::PerfMonitorTriplet &triplet : perfResults)
+        {
+            std::cerr << triplet.counter << " " << triplet.value << std::endl;
+        }
+
+        ASSERT(false);
+    };
+
+    angle::VulkanPerfCounters counters = {};
+
+#define ANGLE_UNPACK_PERF_COUNTER(COUNTER) getPerfCounterValue(#COUNTER, &counters.COUNTER);
+
+    ANGLE_VK_PERF_COUNTERS_X(ANGLE_UNPACK_PERF_COUNTER)
+
+#undef ANGLE_UNPACK_PERF_COUNTER
+
+    return counters;
 }
 
 ANGLETestBase::ScopedIgnorePlatformMessages::ScopedIgnorePlatformMessages()

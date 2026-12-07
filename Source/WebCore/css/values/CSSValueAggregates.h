@@ -44,7 +44,7 @@
 
 namespace WebCore {
 
-enum class SerializationSeparatorType : uint8_t { None, Space, Comma, Slash };
+enum class SerializationSeparatorType : uint8_t { None, Space, Comma, Slash, Semicolon };
 enum class SerializationCoalescingType : uint8_t { None, Minimal };
 
 // Types that specialize TreatAsTupleLike or TreatAsRangeLike can specialize this to
@@ -55,6 +55,7 @@ template<SerializationSeparatorType> inline constexpr ASCIILiteral Serialization
 template<> inline constexpr ASCIILiteral SerializationSeparatorStringForType<SerializationSeparatorType::Space> = " "_s;
 template<> inline constexpr ASCIILiteral SerializationSeparatorStringForType<SerializationSeparatorType::Comma> = ", "_s;
 template<> inline constexpr ASCIILiteral SerializationSeparatorStringForType<SerializationSeparatorType::Slash> = " / "_s;
+template<> inline constexpr ASCIILiteral SerializationSeparatorStringForType<SerializationSeparatorType::Semicolon> = "; "_s;
 
 template<typename T> inline constexpr ASCIILiteral SerializationSeparatorString = SerializationSeparatorStringForType<SerializationSeparator<T>>;
 
@@ -263,10 +264,10 @@ struct SpaceSeparatedEnumSet {
     }
 
     template<typename SizedRange, typename Mapper>
-    static SpaceSeparatedEnumSet map(SizedRange&& range, NOESCAPE Mapper&& mapper)
+    static SpaceSeparatedEnumSet map(SizedRange&& range, NOESCAPE const Mapper& mapper)
     {
         Container result;
-        for (auto& value : range)
+        for (Ref value : range)
             result.add(mapper(value));
         return result;
     }
@@ -348,10 +349,10 @@ struct CommaSeparatedEnumSet {
     }
 
     template<typename SizedRange, typename Mapper>
-    static CommaSeparatedEnumSet map(SizedRange&& range, NOESCAPE Mapper&& mapper)
+    static CommaSeparatedEnumSet map(SizedRange&& range, NOESCAPE const Mapper& mapper)
     {
         Container result;
-        for (auto&& value : range)
+        for (Ref value : range)
             result.add(mapper(value));
         return result;
     }
@@ -431,10 +432,10 @@ struct SpaceSeparatedOrderedHashSet {
     }
 
     template<typename SizedRange, typename Mapper>
-    static SpaceSeparatedOrderedHashSet map(SizedRange&& range, NOESCAPE Mapper&& mapper)
+    static SpaceSeparatedOrderedHashSet map(SizedRange&& range, NOESCAPE const Mapper& mapper)
     {
         Container result;
-        for (auto&& value : range)
+        for (Ref value : range)
             result.add(mapper(value));
         return result;
     }
@@ -474,11 +475,11 @@ struct CommaSeparatedOrderedHashSet {
     }
 
     template<typename SizedRange, typename Mapper>
-    static CommaSeparatedOrderedHashSet map(SizedRange&& range, NOESCAPE Mapper&& mapper)
+    static CommaSeparatedOrderedHashSet map(SizedRange&& range, NOESCAPE const Mapper& mapper)
     {
         Container result;
-        for (auto&& value : range)
-            result.add(mapper(value));
+        for (Ref value : range)
+            result.add(mapper(value.get()));
         return result;
     }
 
@@ -519,9 +520,9 @@ template<typename T, size_t inlineCapacity = 0> struct SpaceSeparatedVector {
     }
 
     template<typename SizedRange, typename Mapper>
-    static SpaceSeparatedVector map(SizedRange&& range, NOESCAPE Mapper&& mapper)
+    static SpaceSeparatedVector map(SizedRange&& range, NOESCAPE const Mapper& mapper)
     {
-        return WTF::map<inlineCapacity>(std::forward<SizedRange>(range), std::forward<Mapper>(mapper));
+        return WTF::map<inlineCapacity>(std::forward<SizedRange>(range), mapper);
     }
 
     iterator begin() LIFETIME_BOUND { return value.begin(); }
@@ -541,7 +542,7 @@ template<typename T, size_t inlineCapacity = 0> struct SpaceSeparatedVector {
     bool contains(const auto& x) const { return value.contains(x); }
     bool containsIf(NOESCAPE const Invocable<bool(const value_type&)> auto& f) const { return value.containsIf(f); }
 
-    template<typename F> decltype(auto) map(F&& functor) const { return value.map(std::forward<F>(functor)); }
+    template<typename F> decltype(auto) map(NOESCAPE const F& functor) const { return value.map(functor); }
 
     bool operator==(const SpaceSeparatedVector&) const = default;
 
@@ -573,9 +574,9 @@ template<typename T, size_t inlineCapacity = 0> struct CommaSeparatedVector {
     }
 
     template<typename SizedRange, typename Mapper>
-    static CommaSeparatedVector map(SizedRange&& range, NOESCAPE Mapper&& mapper)
+    static CommaSeparatedVector map(SizedRange&& range, NOESCAPE const Mapper& mapper)
     {
-        return WTF::map<inlineCapacity>(std::forward<SizedRange>(range), std::forward<Mapper>(mapper));
+        return WTF::map<inlineCapacity>(std::forward<SizedRange>(range), mapper);
     }
 
     iterator begin() LIFETIME_BOUND { return value.begin(); }
@@ -595,7 +596,7 @@ template<typename T, size_t inlineCapacity = 0> struct CommaSeparatedVector {
     bool contains(const auto& x) const { return value.contains(x); }
     bool containsIf(NOESCAPE const Invocable<bool(const value_type&)> auto& f) const { return value.containsIf(f); }
 
-    template<typename F> decltype(auto) map(F&& functor) const { return value.map(std::forward<F>(functor)); }
+    template<typename F> decltype(auto) map(NOESCAPE const F& functor) const { return value.map(functor); }
 
     bool operator==(const CommaSeparatedVector&) const = default;
 
@@ -604,6 +605,114 @@ template<typename T, size_t inlineCapacity = 0> struct CommaSeparatedVector {
 
 template<typename T, size_t N> inline constexpr auto TreatAsRangeLike<CommaSeparatedVector<T, N>> = true;
 template<typename T, size_t N> inline constexpr auto SerializationSeparator<CommaSeparatedVector<T, N>> = SerializationSeparatorType::Comma;
+
+// Wraps a variable number of elements of a single type, semantically marking them as serializing as "slash separated".
+template<typename T, size_t inlineCapacity = 0> struct SlashSeparatedVector {
+    using Container = WTF::Vector<T, inlineCapacity>;
+    using iterator = typename Container::iterator;
+    using reverse_iterator = typename Container::reverse_iterator;
+    using const_iterator = typename Container::const_iterator;
+    using const_reverse_iterator = typename Container::const_reverse_iterator;
+    using value_type = typename Container::value_type;
+
+    SlashSeparatedVector() = default;
+
+    SlashSeparatedVector(std::initializer_list<T> initializerList)
+        : value { initializerList }
+    {
+    }
+
+    SlashSeparatedVector(Container&& value)
+        : value { WTF::move(value) }
+    {
+    }
+
+    template<typename SizedRange, typename Mapper>
+    static SlashSeparatedVector map(SizedRange&& range, NOESCAPE const Mapper& mapper)
+    {
+        return WTF::map<inlineCapacity>(std::forward<SizedRange>(range), mapper);
+    }
+
+    iterator begin() LIFETIME_BOUND { return value.begin(); }
+    iterator end() LIFETIME_BOUND { return value.end(); }
+    reverse_iterator rbegin() LIFETIME_BOUND { return value.rbegin(); }
+    reverse_iterator rend() LIFETIME_BOUND { return value.rend(); }
+
+    const_iterator begin() const LIFETIME_BOUND { return value.begin(); }
+    const_iterator end() const LIFETIME_BOUND { return value.end(); }
+    const_reverse_iterator rbegin() const LIFETIME_BOUND { return value.rbegin(); }
+    const_reverse_iterator rend() const LIFETIME_BOUND { return value.rend(); }
+
+    bool isEmpty() const { return value.isEmpty(); }
+    size_t size() const { return value.size(); }
+    const T& operator[](size_t i) const LIFETIME_BOUND { return value[i]; }
+
+    bool contains(const auto& x) const { return value.contains(x); }
+    bool containsIf(NOESCAPE const Invocable<bool(const value_type&)> auto& f) const { return value.containsIf(f); }
+
+    template<typename F> decltype(auto) map(NOESCAPE const F& functor) const { return value.map(functor); }
+
+    bool operator==(const SlashSeparatedVector&) const = default;
+
+    Container value;
+};
+
+template<typename T, size_t N> inline constexpr auto TreatAsRangeLike<SlashSeparatedVector<T, N>> = true;
+template<typename T, size_t N> inline constexpr auto SerializationSeparator<SlashSeparatedVector<T, N>> = SerializationSeparatorType::Slash;
+
+// Wraps a variable number of elements of a single type, semantically marking them as serializing as "semicolon separated".
+template<typename T, size_t inlineCapacity = 0> struct SemicolonSeparatedVector {
+    using Container = WTF::Vector<T, inlineCapacity>;
+    using iterator = typename Container::iterator;
+    using reverse_iterator = typename Container::reverse_iterator;
+    using const_iterator = typename Container::const_iterator;
+    using const_reverse_iterator = typename Container::const_reverse_iterator;
+    using value_type = typename Container::value_type;
+
+    SemicolonSeparatedVector() = default;
+
+    SemicolonSeparatedVector(std::initializer_list<T> initializerList)
+        : value { initializerList }
+    {
+    }
+
+    SemicolonSeparatedVector(Container&& value)
+        : value { WTF::move(value) }
+    {
+    }
+
+    template<typename SizedRange, typename Mapper>
+    static SemicolonSeparatedVector map(SizedRange&& range, NOESCAPE const Mapper& mapper)
+    {
+        return WTF::map<inlineCapacity>(std::forward<SizedRange>(range), mapper);
+    }
+
+    iterator begin() LIFETIME_BOUND { return value.begin(); }
+    iterator end() LIFETIME_BOUND { return value.end(); }
+    reverse_iterator rbegin() LIFETIME_BOUND { return value.rbegin(); }
+    reverse_iterator rend() LIFETIME_BOUND { return value.rend(); }
+
+    const_iterator begin() const LIFETIME_BOUND { return value.begin(); }
+    const_iterator end() const LIFETIME_BOUND { return value.end(); }
+    const_reverse_iterator rbegin() const LIFETIME_BOUND { return value.rbegin(); }
+    const_reverse_iterator rend() const LIFETIME_BOUND { return value.rend(); }
+
+    bool isEmpty() const { return value.isEmpty(); }
+    size_t size() const { return value.size(); }
+    const T& operator[](size_t i) const LIFETIME_BOUND { return value[i]; }
+
+    bool contains(const auto& x) const { return value.contains(x); }
+    bool containsIf(NOESCAPE const Invocable<bool(const value_type&)> auto& f) const { return value.containsIf(f); }
+
+    template<typename F> decltype(auto) map(NOESCAPE const F& functor) const { return value.map(functor); }
+
+    bool operator==(const SemicolonSeparatedVector&) const = default;
+
+    Container value;
+};
+
+template<typename T, size_t N> inline constexpr auto TreatAsRangeLike<SemicolonSeparatedVector<T, N>> = true;
+template<typename T, size_t N> inline constexpr auto SerializationSeparator<SemicolonSeparatedVector<T, N>> = SerializationSeparatorType::Semicolon;
 
 // Wraps a variable (though known at construction) number of elements of a single type, semantically marking them as serializing as "space separated".
 template<typename T> struct SpaceSeparatedFixedVector {
@@ -632,15 +741,15 @@ template<typename T> struct SpaceSeparatedFixedVector {
     }
 
     template<typename SizedRange, typename Mapper>
-    static SpaceSeparatedFixedVector map(SizedRange&& range, NOESCAPE Mapper&& mapper)
+    static SpaceSeparatedFixedVector map(SizedRange&& range, NOESCAPE const Mapper& mapper)
     {
-        return Container::map(std::forward<SizedRange>(range), std::forward<Mapper>(mapper));
+        return Container::map(std::forward<SizedRange>(range), mapper);
     }
 
     template<std::invocable<size_t> Generator>
-    static SpaceSeparatedFixedVector createWithSizeFromGenerator(size_t size, NOESCAPE Generator&& generator)
+    static SpaceSeparatedFixedVector createWithSizeFromGenerator(size_t size, NOESCAPE const Generator& generator)
     {
-        return Container::createWithSizeFromGenerator(size, std::forward<Generator>(generator));
+        return Container::createWithSizeFromGenerator(size, generator);
     }
 
     iterator begin() LIFETIME_BOUND { return value.begin(); }
@@ -700,15 +809,15 @@ template<typename T> struct CommaSeparatedFixedVector {
     }
 
     template<typename SizedRange, typename Mapper>
-    static CommaSeparatedFixedVector map(SizedRange&& range, NOESCAPE Mapper&& mapper)
+    static CommaSeparatedFixedVector map(SizedRange&& range, NOESCAPE const Mapper& mapper)
     {
-        return Container::map(std::forward<SizedRange>(range), std::forward<Mapper>(mapper));
+        return Container::map(std::forward<SizedRange>(range), mapper);
     }
 
     template<std::invocable<size_t> Generator>
-    static CommaSeparatedFixedVector createWithSizeFromGenerator(size_t size, NOESCAPE Generator&& generator)
+    static CommaSeparatedFixedVector createWithSizeFromGenerator(size_t size, NOESCAPE const Generator& generator)
     {
-        return Container::createWithSizeFromGenerator(size, std::forward<Generator>(generator));
+        return Container::createWithSizeFromGenerator(size, generator);
     }
 
     iterator begin() LIFETIME_BOUND { return value.begin(); }
@@ -766,16 +875,16 @@ template<typename T> struct SpaceSeparatedRefCountedFixedVector {
     }
 
     template<typename SizedRange, typename Mapper>
-    static SpaceSeparatedRefCountedFixedVector map(SizedRange&& range, NOESCAPE Mapper&& mapper)
+    static SpaceSeparatedRefCountedFixedVector map(SizedRange&& range, NOESCAPE const Mapper& mapper)
     {
         auto size = range.size();
-        return Container::map(size, std::forward<SizedRange>(range), std::forward<Mapper>(mapper));
+        return Container::map(size, std::forward<SizedRange>(range), mapper);
     }
 
     template<std::invocable<size_t> Generator>
-    static SpaceSeparatedRefCountedFixedVector createWithSizeFromGenerator(size_t size, NOESCAPE Generator&& generator)
+    static SpaceSeparatedRefCountedFixedVector createWithSizeFromGenerator(size_t size, NOESCAPE const Generator& generator)
     {
-        return Container::createWithSizeFromGenerator(size, std::forward<Generator>(generator));
+        return Container::createWithSizeFromGenerator(size, generator);
     }
 
     iterator begin() LIFETIME_BOUND { return value->begin(); }
@@ -831,16 +940,16 @@ template<typename T> struct CommaSeparatedRefCountedFixedVector {
     }
 
     template<typename SizedRange, typename Mapper>
-    static CommaSeparatedRefCountedFixedVector map(SizedRange&& range, NOESCAPE Mapper&& mapper)
+    static CommaSeparatedRefCountedFixedVector map(SizedRange&& range, NOESCAPE const Mapper& mapper)
     {
         auto size = range.size();
-        return Container::map(size, std::forward<SizedRange>(range), std::forward<Mapper>(mapper));
+        return Container::map(size, std::forward<SizedRange>(range), mapper);
     }
 
     template<std::invocable<size_t> Generator>
-    static CommaSeparatedRefCountedFixedVector createWithSizeFromGenerator(size_t size, NOESCAPE Generator&& generator)
+    static CommaSeparatedRefCountedFixedVector createWithSizeFromGenerator(size_t size, NOESCAPE const Generator& generator)
     {
-        return Container::createWithSizeFromGenerator(size, std::forward<Generator>(generator));
+        return Container::createWithSizeFromGenerator(size, generator);
     }
 
     iterator begin() LIFETIME_BOUND { return value->begin(); }
@@ -871,11 +980,15 @@ template<typename T> struct CommaSeparatedRefCountedFixedVector {
 template<typename T> inline constexpr auto TreatAsRangeLike<CommaSeparatedRefCountedFixedVector<T>> = true;
 template<typename T> inline constexpr auto SerializationSeparator<CommaSeparatedRefCountedFixedVector<T>> = SerializationSeparatorType::Comma;
 
-// Wraps a `markable` type and enforces the invariant that it is either created with a non-empty value or the provided keyword.
+// Pass as the `Traits` of `ValueOrKeyword` to store the value in a `std::optional` even when the type has `MarkableTraits`.
+struct ValueOrKeywordForcesStdOptional { };
+
+// Wraps a type (in a `Markable` when `Traits` allows, otherwise a `std::optional`) and enforces the invariant that it is either created with a non-empty value or the provided keyword.
 template<typename T, typename K, typename Traits = MarkableTraits<T>> struct ValueOrKeyword {
     using Base = ValueOrKeyword<T, K, Traits>;
     using Value = T;
     using Keyword = K;
+    using Storage = std::conditional_t<MarkableTraitsFor<Traits, T>, Markable<Value, Traits>, std::optional<Value>>;
 
     constexpr ValueOrKeyword(Keyword)
     {
@@ -896,7 +1009,7 @@ template<typename T, typename K, typename Traits = MarkableTraits<T>> struct Val
         else if constexpr (std::same_as<U, Value>)   return isValue();
     }
 
-    template<typename... F> constexpr decltype(auto) switchOn(F&&... f) const
+    template<typename... F> constexpr decltype(auto) switchOn(NOESCAPE F&&... f) const
     {
         auto visitor = WTF::makeVisitor(std::forward<F>(f)...);
 
@@ -913,7 +1026,7 @@ protected:
     {
     }
 
-    Markable<Value, Traits> m_value { };
+    Storage m_value { };
 };
 
 template<typename T, typename K, typename Traits> inline constexpr auto TreatAsVariantLike<ValueOrKeyword<T, K, Traits>> = true;
@@ -966,7 +1079,7 @@ template<typename T> struct ListOrNone {
     bool isList() const { return !m_value.isEmpty(); }
     const List* tryList() const LIFETIME_BOUND { return isList() ? &m_value : nullptr; }
 
-    template<typename... F> decltype(auto) switchOn(F&&... f) const
+    template<typename... F> decltype(auto) switchOn(NOESCAPE F&&... f) const
     {
         auto visitor = WTF::makeVisitor(std::forward<F>(f)...);
 
@@ -1198,7 +1311,7 @@ template<typename Derived, typename T, typename K> struct EnumSetOrKeywordBase {
     constexpr bool isEnumSet() const { return !m_value.isEmpty(); }
     constexpr const EnumSet* tryEnumSet() const { return isEnumSet() ? &m_value : nullptr; }
 
-    template<typename... F> constexpr decltype(auto) switchOn(F&&... f) const
+    template<typename... F> constexpr decltype(auto) switchOn(NOESCAPE F&&... f) const
     {
         auto visitor = WTF::makeVisitor(std::forward<F>(f)...);
 
@@ -1235,19 +1348,19 @@ template<typename T, size_t N> struct SpaceSeparatedArray {
 
     constexpr bool operator==(const SpaceSeparatedArray<T, N>&) const = default;
 
-    template<typename F> bool anyOf(F&& functor) const
+    template<typename F> bool anyOf(NOESCAPE const F& functor) const
     {
-        return std::ranges::any_of(value, std::forward<F>(functor));
+        return std::ranges::any_of(value, functor);
     }
 
-    template<typename F> bool allOf(F&& functor) const
+    template<typename F> bool allOf(NOESCAPE const F& functor) const
     {
-        return std::ranges::all_of(value, std::forward<F>(functor));
+        return std::ranges::all_of(value, functor);
     }
 
-    template<typename F> bool noneOf(F&& functor) const
+    template<typename F> bool noneOf(NOESCAPE const F& functor) const
     {
-        return std::ranges::none_of(value, std::forward<F>(functor));
+        return std::ranges::none_of(value, functor);
     }
 
     std::array<T, N> value;
@@ -1301,19 +1414,19 @@ template<typename T> struct MinimallySerializingSpaceSeparatedPair {
     constexpr void transpose() { WebCore::transpose(value); }
     constexpr MinimallySerializingSpaceSeparatedPair<T> transposed() const { return WebCore::transposed(value); }
 
-    template<typename F> bool anyOf(F&& functor) const
+    template<typename F> bool anyOf(NOESCAPE const F& functor) const
     {
-        return value.allOf(std::forward<F>(functor));
+        return value.anyOf(functor);
     }
 
-    template<typename F> bool allOf(F&& functor) const
+    template<typename F> bool allOf(NOESCAPE const F& functor) const
     {
-        return value.allOf(std::forward<F>(functor));
+        return value.allOf(functor);
     }
 
-    template<typename F> bool noneOf(F&& functor) const
+    template<typename F> bool noneOf(NOESCAPE const F& functor) const
     {
-        return value.noneOf(std::forward<F>(functor));
+        return value.noneOf(functor);
     }
 
     SpaceSeparatedPair<T> value;
@@ -1347,19 +1460,19 @@ template<typename T, size_t N> struct CommaSeparatedArray {
 
     constexpr bool operator==(const CommaSeparatedArray<T, N>&) const = default;
 
-    template<typename F> bool anyOf(F&& functor) const
+    template<typename F> bool anyOf(NOESCAPE const F& functor) const
     {
-        return std::ranges::any_of(value, std::forward<F>(functor));
+        return std::ranges::any_of(value, functor);
     }
 
-    template<typename F> bool allOf(F&& functor) const
+    template<typename F> bool allOf(NOESCAPE const F& functor) const
     {
-        return std::ranges::all_of(value, std::forward<F>(functor));
+        return std::ranges::all_of(value, functor);
     }
 
-    template<typename F> bool noneOf(F&& functor) const
+    template<typename F> bool noneOf(NOESCAPE const F& functor) const
     {
-        return std::ranges::none_of(value, std::forward<F>(functor));
+        return std::ranges::none_of(value, functor);
     }
 
     std::array<T, N> value;
@@ -1500,19 +1613,19 @@ template<typename T> struct SpaceSeparatedPoint {
     constexpr void transpose() { WebCore::transpose(value); }
     constexpr SpaceSeparatedPoint<T> transposed() const { return WebCore::transposed(value); }
 
-    template<typename F> bool anyOf(F&& functor) const
+    template<typename F> bool anyOf(NOESCAPE const F& functor) const
     {
-        return value.allOf(std::forward<F>(functor));
+        return value.anyOf(functor);
     }
 
-    template<typename F> bool allOf(F&& functor) const
+    template<typename F> bool allOf(NOESCAPE const F& functor) const
     {
-        return value.allOf(std::forward<F>(functor));
+        return value.allOf(functor);
     }
 
-    template<typename F> bool noneOf(F&& functor) const
+    template<typename F> bool noneOf(NOESCAPE const F& functor) const
     {
-        return value.noneOf(std::forward<F>(functor));
+        return value.noneOf(functor);
     }
 
     SpaceSeparatedPair<T> value;
@@ -1549,19 +1662,19 @@ template<typename T> struct SpaceSeparatedSize {
     constexpr void transpose() { WebCore::transpose(value); }
     constexpr SpaceSeparatedSize<T> transposed() const { return WebCore::transposed(value); }
 
-    template<typename F> bool anyOf(F&& functor) const
+    template<typename F> bool anyOf(NOESCAPE const F& functor) const
     {
-        return value.allOf(std::forward<F>(functor));
+        return value.anyOf(functor);
     }
 
-    template<typename F> bool allOf(F&& functor) const
+    template<typename F> bool allOf(NOESCAPE const F& functor) const
     {
-        return value.allOf(std::forward<F>(functor));
+        return value.allOf(functor);
     }
 
-    template<typename F> bool noneOf(F&& functor) const
+    template<typename F> bool noneOf(NOESCAPE const F& functor) const
     {
-        return value.noneOf(std::forward<F>(functor));
+        return value.noneOf(functor);
     }
 
     SpaceSeparatedPair<T> value;
@@ -1603,19 +1716,19 @@ template<typename T> struct MinimallySerializingSpaceSeparatedPoint {
     constexpr void transpose() { WebCore::transpose(value); }
     constexpr MinimallySerializingSpaceSeparatedPoint<T> transposed() const { return WebCore::transposed(value); }
 
-    template<typename F> bool anyOf(F&& functor) const
+    template<typename F> bool anyOf(NOESCAPE const F& functor) const
     {
-        return value.allOf(std::forward<F>(functor));
+        return value.anyOf(functor);
     }
 
-    template<typename F> bool allOf(F&& functor) const
+    template<typename F> bool allOf(NOESCAPE const F& functor) const
     {
-        return value.allOf(std::forward<F>(functor));
+        return value.allOf(functor);
     }
 
-    template<typename F> bool noneOf(F&& functor) const
+    template<typename F> bool noneOf(NOESCAPE const F& functor) const
     {
-        return value.noneOf(std::forward<F>(functor));
+        return value.noneOf(functor);
     }
 
     SpaceSeparatedPair<T> value;
@@ -1658,19 +1771,19 @@ template<typename T> struct MinimallySerializingSpaceSeparatedSize {
     constexpr void transpose() { WebCore::transpose(value); }
     constexpr MinimallySerializingSpaceSeparatedSize<T> transposed() const { return WebCore::transposed(value); }
 
-    template<typename F> bool anyOf(F&& functor) const
+    template<typename F> bool anyOf(NOESCAPE const F& functor) const
     {
-        return value.allOf(std::forward<F>(functor));
+        return value.anyOf(functor);
     }
 
-    template<typename F> bool allOf(F&& functor) const
+    template<typename F> bool allOf(NOESCAPE const F& functor) const
     {
-        return value.allOf(std::forward<F>(functor));
+        return value.allOf(functor);
     }
 
-    template<typename F> bool noneOf(F&& functor) const
+    template<typename F> bool noneOf(NOESCAPE const F& functor) const
     {
-        return value.noneOf(std::forward<F>(functor));
+        return value.noneOf(functor);
     }
 
     SpaceSeparatedPair<T> value;
@@ -1807,6 +1920,43 @@ template<size_t I, typename T> decltype(auto) get(const MinimallySerializingSpac
 template<typename T> inline constexpr auto TreatAsTupleLike<MinimallySerializingSpaceSeparatedRectEdges<T>> = true;
 template<typename T> inline constexpr auto SerializationSeparator<MinimallySerializingSpaceSeparatedRectEdges<T>> = SerializationSeparatorType::Space;
 template<typename T> inline constexpr auto SerializationCoalescing<MinimallySerializingSpaceSeparatedRectEdges<T>> = SerializationCoalescingType::Minimal;
+
+template<typename T> struct MinimallySerializingSlashSeparatedRectEdges : RectEdges<T> {
+    using value_type = T;
+
+    constexpr MinimallySerializingSlashSeparatedRectEdges(T value)
+        : RectEdges<T> { value, value, value, value }
+    {
+    }
+
+    constexpr MinimallySerializingSlashSeparatedRectEdges(T top, T right, T bottom, T left)
+        : RectEdges<T> { WTF::move(top), WTF::move(right), WTF::move(bottom), WTF::move(left) }
+    {
+    }
+
+    constexpr MinimallySerializingSlashSeparatedRectEdges(RectEdges<T>&& rectEdges)
+        : RectEdges<T> { WTF::move(rectEdges) }
+    {
+    }
+
+    constexpr bool operator==(const MinimallySerializingSlashSeparatedRectEdges<T>&) const = default;
+};
+
+template<size_t I, typename T> decltype(auto) get(const MinimallySerializingSlashSeparatedRectEdges<T>& value)
+{
+    if constexpr (!I)
+        return value.top();
+    else if constexpr (I == 1)
+        return value.right();
+    else if constexpr (I == 2)
+        return value.bottom();
+    else if constexpr (I == 3)
+        return value.left();
+}
+
+template<typename T> inline constexpr auto TreatAsTupleLike<MinimallySerializingSlashSeparatedRectEdges<T>> = true;
+template<typename T> inline constexpr auto SerializationSeparator<MinimallySerializingSlashSeparatedRectEdges<T>> = SerializationSeparatorType::Slash;
+template<typename T> inline constexpr auto SerializationCoalescing<MinimallySerializingSlashSeparatedRectEdges<T>> = SerializationCoalescingType::Minimal;
 
 template<typename T> struct MinimallySerializingSpaceSeparatedRectCorners : RectCorners<T> {
     using value_type = T;
@@ -2071,13 +2221,6 @@ template<typename T> TextStream& operator<<(TextStream& ts, const MinimallySeria
     return ts;
 }
 
-// Helper for using `Markable<>` with `RangeLike` types where an empty range can represent `Markable::emptyValue`.
-template<typename RangeLike>
-struct NonEmptyRangeLikeMarkableTraits {
-    static bool isEmptyValue(const RangeLike& value) { return value.isEmpty(); }
-    static RangeLike emptyValue() { return RangeLike { }; }
-};
-
 } // namespace WebCore
 
 namespace std {
@@ -2162,6 +2305,12 @@ public:
 
 template<typename T> class tuple_size<WebCore::MinimallySerializingSpaceSeparatedRectEdges<T>> : public std::integral_constant<size_t, 4> { };
 template<size_t I, typename T> class tuple_element<I, WebCore::MinimallySerializingSpaceSeparatedRectEdges<T>> {
+public:
+    using type = T;
+};
+
+template<typename T> class tuple_size<WebCore::MinimallySerializingSlashSeparatedRectEdges<T>> : public std::integral_constant<size_t, 4> { };
+template<size_t I, typename T> class tuple_element<I, WebCore::MinimallySerializingSlashSeparatedRectEdges<T>> {
 public:
     using type = T;
 };

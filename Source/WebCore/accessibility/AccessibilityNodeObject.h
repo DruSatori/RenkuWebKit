@@ -48,7 +48,7 @@ class Node;
 
 class AccessibilityNodeObject : public AccessibilityObject {
 public:
-    static Ref<AccessibilityNodeObject> create(AXID, Node*, AXObjectCache&);
+    NODELETE static Ref<AccessibilityNodeObject> create(AXID, Node*, AXObjectCache&);
     virtual ~AccessibilityNodeObject();
 
     void init() override;
@@ -64,12 +64,13 @@ public:
     bool isOrderedList() const final;
     bool isDescriptionList() const final;
     bool isMultiSelectable() const override;
-    bool NODELETE isNativeImage() const;
+    NODELETE bool isNativeImage() const;
     bool isSecureField() const final;
     bool isSearchField() const final;
 
     bool isChecked() const final;
     bool isEnabled() const override;
+    RefPtr<HTMLOptGroupElement> optGroupForLabel() const;
     bool isIndeterminate() const override;
     bool isPressed() const final;
     bool isRequired() const final;
@@ -81,8 +82,9 @@ public:
     Vector<String> determineDropEffects() const final;
 
     bool canSetSelectedAttribute() const override;
+    void setSelected(bool) final;
 
-    Node* NODELETE node() const final { return m_node.get(); }
+    NODELETE Node* node() const final { return m_node.get(); }
     Document* document() const override;
     LocalFrameView* documentFrameView() const override;
 
@@ -118,7 +120,7 @@ public:
 
     // Start table-row-related methods.
     // FIXME: this method (and all references) should be renamed to something more accurate, like "containingTable".
-    AccessibilityObject* parentTable() const final;
+    RefPtr<AXCoreObject> parentTable() const final;
     void setRowIndex(unsigned);
     unsigned rowIndex() const final { return hasRareData() ? rareData()->rowIndex() : 0; }
 
@@ -127,9 +129,9 @@ public:
     String axRowIndexText() const final;
 
     AccessibilityChildrenVector disclosedRows() final;
-    AccessibilityObject* disclosedByRow() const final;
+    RefPtr<AXCoreObject> disclosedByRow() const final;
 
-    AXCoreObject* parentTableIfExposedTableRow() const final;
+    RefPtr<AXCoreObject> parentTableIfExposedTableRow() const final;
     bool isExposedTableRow() const final { return parentTableIfExposedTableRow(); }
     bool isTableRow() const final;
     // End table-row-related methods.
@@ -138,7 +140,7 @@ public:
     bool isTableCell() const final;
     bool isARIAGridCell() const;
     bool isExposedTableCell() const final;
-    AccessibilityObject* parentTableIfTableCell() const final;
+    RefPtr<AXCoreObject> parentTableIfTableCell() const final;
     bool isTableHeaderCell() const;
     bool isColumnHeader() const final;
     bool isRowHeader() const final;
@@ -147,8 +149,8 @@ public:
     String axColumnIndexText() const final;
     unsigned colSpan() const;
     unsigned rowSpan() const;
-    void NODELETE incrementEffectiveRowSpan();
-    void NODELETE resetEffectiveRowSpan();
+    NODELETE void incrementEffectiveRowSpan();
+    NODELETE void resetEffectiveRowSpan();
     void setAXColIndexFromRow(int);
     void setColumnIndex(unsigned);
 #if USE(ATSPI)
@@ -206,8 +208,8 @@ public:
 
     void setIsExpanded(bool) final;
 
-    Element* actionElement() const override;
-    Element* anchorElement() const override;
+    RefPtr<Element> actionElement() const override;
+    RefPtr<Element> anchorElement() const override;
     RefPtr<Element> popoverTargetElement() const final;
     RefPtr<Element> commandForElement() const final;
     CommandType commandType() const final;
@@ -217,7 +219,6 @@ public:
     virtual void changeValueByPercent(float percentChange);
 
     AccessibilityObject* firstChild() const override;
-    AccessibilityObject* lastChild() const override;
     AccessibilityObject* previousSibling() const override;
     AccessibilityObject* nextSibling() const override;
     AccessibilityObject* parentObject() const override;
@@ -304,7 +305,7 @@ protected:
     bool isLabelable() const;
     AccessibilityObject* controlForLabelElement() const final;
     String textAsLabelFor(const AccessibilityObject&) const;
-    String textForLabelElements(Vector<Ref<HTMLElement>>&&) const;
+    String textForLabelElements(Vector<Ref<HTMLElement>>&&, DescendIntoContainers = DescendIntoContainers::No) const;
     HTMLLabelElement* labelElementContainer() const;
 
     Vector<Ref<Element>> ariaLabeledByElements() const;
@@ -323,7 +324,7 @@ protected:
     void addTableChildrenAndCellSlots();
 
     // Start of table-cell-related methods.
-    AccessibilityNodeObject* parentRow() const;
+    RefPtr<AccessibilityNodeObject> parentRow() const;
     // End of table-cell-related methods.
 
     bool isValidTree() const;

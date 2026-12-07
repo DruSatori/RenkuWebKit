@@ -45,15 +45,14 @@ public:
     ScratchRegisterAllocator(const RegisterSet& usedRegisters);
     ~ScratchRegisterAllocator();
 
-    void NODELETE lock(GPRReg);
+    NODELETE void lock(GPRReg);
     void lock(FPRReg);
-    void lock(JSValueRegs);
     
     template<typename BankInfo>
-    typename BankInfo::RegisterType NODELETE allocateScratch();
+    NODELETE typename BankInfo::RegisterType allocateScratch();
     
-    GPRReg NODELETE allocateScratchGPR();
-    FPRReg NODELETE allocateScratchFPR();
+    NODELETE GPRReg allocateScratchGPR();
+    NODELETE FPRReg allocateScratchFPR();
     
     bool didReuseRegisters() const
     {

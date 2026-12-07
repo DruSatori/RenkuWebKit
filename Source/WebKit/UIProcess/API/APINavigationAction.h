@@ -26,6 +26,7 @@
 #pragma once
 
 #include "APIFrameInfo.h"
+#include "APIJSHandle.h"
 #include "APINavigation.h"
 #include "APIObject.h"
 #include "APIUserInitiatedAction.h"
@@ -43,11 +44,15 @@ public:
         return adoptRef(*new NavigationAction(std::forward<Args>(args)...));
     }
 
-    FrameInfo* sourceFrame() const { return m_sourceFrame.get(); }
-    FrameInfo* targetFrame() const { return m_targetFrame.get(); }
+    FrameInfo* sourceFrame() const LIFETIME_BOUND_EXCEPT_FOR_SWIFT { return m_sourceFrame.get(); }
+    FrameInfo* targetFrame() const LIFETIME_BOUND_EXCEPT_FOR_SWIFT { return m_targetFrame.get(); }
     const WTF::String& targetFrameName() const LIFETIME_BOUND { return m_targetFrameName; }
 
     const WebCore::ResourceRequest& request() const LIFETIME_BOUND { return m_request; }
+    // FIXME: (rdar://193738426) Remove once Swift can call request(), which returns a reference, without unsafe.
+    WebCore::ResourceRequest requestCopy() const { return m_request; }
+    WTF::URL requestURLCopy() const { return m_request.url(); }
+    bool requestIsPOST() const { return m_request.httpMethod() == "POST"_s; }
     const WTF::URL& originalURL() const LIFETIME_BOUND { return !m_originalURL.isNull() ? m_originalURL : m_request.url(); }
 
     WebCore::NavigationType navigationType() const { return m_navigationActionData.navigationType; }
@@ -57,6 +62,8 @@ public:
 #if PLATFORM(MAC) || HAVE(UIKIT_WITH_MOUSE_SUPPORT)
     const std::optional<WebKit::WebHitTestResultData>& webHitTestResultData() const LIFETIME_BOUND { return m_navigationActionData.webHitTestResultData; }
 #endif
+    JSHandle* hitTestJSHandle() const LIFETIME_BOUND { return m_hitTestJSHandle.get(); }
+    void setHitTestJSHandle(RefPtr<JSHandle>&& handle) { m_hitTestJSHandle = WTF::move(handle); }
     WebCore::FloatPoint clickLocationInRootViewCoordinates() const { return m_navigationActionData.clickLocationInRootViewCoordinates; }
     bool canHandleRequest() const { return m_navigationActionData.canHandleRequest; }
     bool shouldOpenExternalSchemes() const { return m_navigationActionData.shouldOpenExternalURLsPolicy == WebCore::ShouldOpenExternalURLsPolicy::ShouldAllow || m_navigationActionData.shouldOpenExternalURLsPolicy == WebCore::ShouldOpenExternalURLsPolicy::ShouldAllowExternalSchemesButNotAppLinks; }
@@ -69,9 +76,9 @@ public:
 
     bool isProcessingUserGesture() const { return m_userInitiatedAction; }
     bool isProcessingUnconsumedUserGesture() const { return m_userInitiatedAction && !m_userInitiatedAction->consumed(); }
-    UserInitiatedAction* userInitiatedAction() const { return m_userInitiatedAction.get(); }
+    UserInitiatedAction* userInitiatedAction() const LIFETIME_BOUND { return m_userInitiatedAction.get(); }
 
-    Navigation* mainFrameNavigation() const { return m_mainFrameNavigation.get(); }
+    Navigation* mainFrameNavigation() const LIFETIME_BOUND { return m_mainFrameNavigation.get(); }
 
 #if HAVE(APP_SSO)
     bool shouldPerformSOAuthorization() { return m_shouldPerformSOAuthorization; }
@@ -101,8 +108,8 @@ private:
     {
     }
 
-    RefPtr<FrameInfo> m_sourceFrame;
-    RefPtr<FrameInfo> m_targetFrame;
+    const RefPtr<FrameInfo> m_sourceFrame;
+    const RefPtr<FrameInfo> m_targetFrame;
     WTF::String m_targetFrameName;
 
     WebCore::ResourceRequest m_request;
@@ -113,10 +120,11 @@ private:
     bool m_shouldPerformSOAuthorization { true };
 #endif
 
-    RefPtr<UserInitiatedAction> m_userInitiatedAction;
+    const RefPtr<UserInitiatedAction> m_userInitiatedAction;
 
     const WebKit::NavigationActionData m_navigationActionData;
-    RefPtr<Navigation> m_mainFrameNavigation;
+    RefPtr<JSHandle> m_hitTestJSHandle;
+    const RefPtr<Navigation> m_mainFrameNavigation;
     std::optional<WebCore::FrameIdentifier> m_mainFrameIDBeforeNavigationDecision;
 };
 

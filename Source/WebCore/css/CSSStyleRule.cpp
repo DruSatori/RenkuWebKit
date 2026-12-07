@@ -34,6 +34,7 @@
 #include "MutableStyleProperties.h"
 #include "RuleSet.h"
 #include "StyleProperties.h"
+#include "StylePropertiesInlines.h"
 #include "StyleRule.h"
 #include "StyleSheetContents.h"
 #include <wtf/NeverDestroyed.h>
@@ -42,7 +43,7 @@
 namespace WebCore {
 
 typedef HashMap<const CSSStyleRule*, String> SelectorTextCache;
-static SelectorTextCache& NODELETE selectorTextCache()
+NODELETE static SelectorTextCache& selectorTextCache()
 {
     static NeverDestroyed<SelectorTextCache> cache;
     return cache;
@@ -69,6 +70,11 @@ CSSStyleRule::~CSSStyleRule()
     if (m_propertiesCSSOMWrapper)
         m_propertiesCSSOMWrapper->clearParentRule();
 
+    for (auto& wrapper : m_childRuleCSSOMWrappers) {
+        if (wrapper)
+            wrapper->setParentRule(nullptr);
+    }
+
     if (hasCachedSelectorText()) {
         selectorTextCache().remove(this);
         setHasCachedSelectorText(false);
@@ -78,7 +84,7 @@ CSSStyleRule::~CSSStyleRule()
 CSSStyleProperties& CSSStyleRule::style()
 {
     if (!m_propertiesCSSOMWrapper)
-        m_propertiesCSSOMWrapper = StyleRuleCSSStyleProperties::create(protect(protect(m_styleRule)->mutableProperties()), protect(*this));
+        lazyInitialize(m_propertiesCSSOMWrapper, StyleRuleCSSStyleProperties::create(protect(protect(m_styleRule)->mutableProperties()), protect(*this)));
     return *m_propertiesCSSOMWrapper;
 }
 
@@ -149,7 +155,7 @@ Vector<Ref<StyleRuleBase>> CSSStyleRule::nestedRules() const
 // https://w3c.github.io/csswg-drafts/cssom-1/#serialize-a-css-rule
 String CSSStyleRule::cssText() const
 {
-    auto declarationsString = protect(m_styleRule)->properties().asText(CSS::defaultSerializationContext());
+    auto declarationsString = protect(protect(m_styleRule)->properties())->asText(CSS::defaultSerializationContext());
     StringBuilder declarations;
     StringBuilder rules;
     declarations.append(declarationsString);
@@ -172,7 +178,7 @@ String CSSStyleRule::cssText(const CSS::SerializationContext& context) const
     StringBuilder declarations;
     StringBuilder rules;
 
-    auto declarationsString = protect(m_styleRule)->properties().asText(context);
+    auto declarationsString = protect(protect(m_styleRule)->properties())->asText(context);
     declarations.append(declarationsString);
 
     cssTextForRulesWithReplacementURLs(rules, context);
@@ -226,7 +232,7 @@ void CSSStyleRule::reattach(StyleRuleBase& rule)
         m_styleRule = downcast<StyleRule>(rule);
         
     if (m_propertiesCSSOMWrapper)
-        protect(m_propertiesCSSOMWrapper)->reattach(protect(protect(m_styleRule)->mutableProperties()));
+        m_propertiesCSSOMWrapper->reattach(protect(protect(m_styleRule)->mutableProperties()));
 }
 
 ExceptionOr<unsigned> CSSStyleRule::insertRule(const String& ruleString, unsigned index)
@@ -239,7 +245,7 @@ ExceptionOr<unsigned> CSSStyleRule::insertRule(const String& ruleString, unsigne
     RefPtr styleSheet = parentStyleSheet();
     RefPtr newRule = CSSParser::parseRule(ruleString, parserContext(), styleSheet ? protect(styleSheet->contents()).ptr() : nullptr, CSSParser::AllowedRules::ImportRules, CSSParserEnum::NestedContextType::Style);
     if (!newRule) {
-        newRule = CSSParser::parseNestedDeclarations(parserContext(), ruleString);
+        newRule = CSSParser::parseNestedDeclarations(ruleString, parserContext());
         if (!newRule)
             return Exception { ExceptionCode::SyntaxError };
     }
@@ -261,6 +267,8 @@ ExceptionOr<unsigned> CSSStyleRule::insertRule(const String& ruleString, unsigne
         m_styleRule = *styleRuleWithNesting;
     }
 
+    if (styleSheet)
+        protect(styleSheet->contents())->adoptScopeRules(*newRule);
     downcast<StyleRuleWithNesting>(m_styleRule.get()).nestedRules().insert(index, newRule.releaseNonNull());
     m_childRuleCSSOMWrappers.insert(index, RefPtr<CSSRule>());
     return index;
@@ -301,16 +309,18 @@ CSSRule* CSSStyleRule::item(unsigned index) const
     ASSERT(m_childRuleCSSOMWrappers.size() == nestedRules().size());
 
     auto& rule = m_childRuleCSSOMWrappers[index];
-    if (!rule)
+    if (!rule) {
         rule = protect(nestedRules()[index])->createCSSOMWrapper(const_cast<CSSStyleRule&>(*this));
+    }
 
     return rule.get();
 }
 
 CSSRuleList& CSSStyleRule::cssRules() const
 {
-    if (!m_ruleListCSSOMWrapper)
+    if (!m_ruleListCSSOMWrapper) {
         lazyInitialize(m_ruleListCSSOMWrapper, makeUniqueWithoutRefCountedCheck<LiveCSSRuleList<CSSStyleRule>>(const_cast<CSSStyleRule&>(*this)));
+    }
 
     return *m_ruleListCSSOMWrapper;
 }

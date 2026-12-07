@@ -25,6 +25,8 @@
 
 #pragma once
 
+#include "WebPageProxyIdentifier.h"
+#include <WebCore/BackForwardFrameItemIdentifier.h>
 #include <WebCore/ProcessIdentifier.h>
 #include <pal/SessionID.h>
 #include <wtf/Forward.h>
@@ -35,6 +37,7 @@
 
 namespace WebKit {
 
+class BrowsingContextGroup;
 class SuspendedPageProxy;
 class WebBackForwardCacheEntry;
 class WebBackForwardListItem;
@@ -48,7 +51,7 @@ public:
     explicit WebBackForwardCache(WebProcessPool&);
     ~WebBackForwardCache();
 
-    void NODELETE ref() const;
+    NODELETE void ref() const;
     void deref() const;
 
     void setCapacity(WebProcessPool&, unsigned);
@@ -60,12 +63,14 @@ public:
     void removeEntriesForProcess(WebProcessProxy&);
     void removeEntriesForPage(WebPageProxy&);
     void removeEntriesForPageAndProcess(WebPageProxy&, WebProcessProxy&);
+    void removeEntriesForPageAndBrowsingContextGroup(WebPageProxy&, BrowsingContextGroup&);
     void removeEntriesForSession(PAL::SessionID);
 
     void addEntry(WebBackForwardListItem&, Ref<SuspendedPageProxy>&&);
     void addEntry(WebBackForwardListItem&, WebCore::ProcessIdentifier);
     void removeEntry(WebBackForwardListItem&);
     void removeEntry(SuspendedPageProxy&);
+    void removeEntriesForFrameItem(WebPageProxyIdentifier, WebCore::BackForwardFrameItemIdentifier);
     Ref<SuspendedPageProxy> takeSuspendedPage(WebBackForwardListItem&);
 
 private:
@@ -77,10 +82,11 @@ private:
     WeakRef<WebProcessPool> m_processPool;
     unsigned m_capacity { 0 };
     WeakListHashSet<WebBackForwardListItem> m_itemsWithCachedPage;
-} SWIFT_SHARED_REFERENCE(refWebBackForwardCache, derefWebBackForwardCache) SWIFT_RETURNED_AS_UNRETAINED_BY_DEFAULT;
+} DERIVED_CLASS_SWIFT_SHARED_REFERENCE(refWebBackForwardCache, derefWebBackForwardCache);
 
 } // namespace WebKit
 
+#if !ENABLE(SWIFT_BASE_CLASS_ANNOTATIONS)
 inline void refWebBackForwardCache(WebKit::WebBackForwardCache* WTF_NONNULL obj)
 {
     obj->ref();
@@ -90,3 +96,4 @@ inline void derefWebBackForwardCache(WebKit::WebBackForwardCache* WTF_NONNULL ob
 {
     obj->deref();
 }
+#endif

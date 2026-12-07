@@ -30,8 +30,9 @@
 #include <WebCore/Color.h>
 #include <wtf/Forward.h>
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
+
+class ResolvedColors;
 
 struct Color;
 struct ColorResolutionState;
@@ -46,7 +47,7 @@ struct ResolvedColor {
 
 Color toStyleColor(const CSS::ResolvedColor&, ColorResolutionState&);
 
-inline WebCore::Color resolveColor(const ResolvedColor& absoluteColor, const WebCore::Color&)
+inline WebCore::Color resolveColor(const ResolvedColor& absoluteColor, const ResolvedColors&)
 {
     return absoluteColor.color;
 }
@@ -61,5 +62,4 @@ WTF::String serializationForCSSTokenization(const CSS::SerializationContext&, co
 
 WTF::TextStream& operator<<(WTF::TextStream&, const ResolvedColor&);
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

@@ -28,6 +28,7 @@
 #include "SMILTimeContainer.h"
 
 #include "DocumentPage.h"
+#include "ElementAncestorIteratorInlines.h"
 #include "ElementIterator.h"
 #include "Page.h"
 #include "SVGElementTypeHelpers.h"
@@ -110,6 +111,15 @@ bool SMILTimeContainer::isPaused() const
     return !!m_pauseTime;
 }
 
+bool SMILTimeContainer::hasAnimations() const
+{
+    for (auto& animations : m_scheduledAnimations.values()) {
+        if (!animations.isEmpty())
+            return true;
+    }
+    return false;
+}
+
 bool SMILTimeContainer::isStarted() const
 {
     return !!m_beginTime;
@@ -130,12 +140,14 @@ void SMILTimeContainer::begin()
     // In this case pass on 'seekToTime=true' to updateAnimations().
     m_beginTime = m_resumeTime = now - m_presetStartTime;
     updateAnimations(SMILTime(m_presetStartTime), m_presetStartTime ? true : false);
-    m_presetStartTime = 0_s;
 
     if (m_pauseTime) {
         m_pauseTime = now;
+        m_accumulatedActiveTime = m_presetStartTime;
         m_timer.stop();
     }
+
+    m_presetStartTime = 0_s;
 }
 
 void SMILTimeContainer::pause()
@@ -163,7 +175,8 @@ void SMILTimeContainer::resume()
 
 void SMILTimeContainer::setElapsed(SMILTime time)
 {
-    ASSERT(Page::nonUtilityPageCount());
+    // SVG images reset their timelines when their documents go away (see CachedImage::allClientsRemoved()), and a
+    // document can outlive every page in its process. Without a page, there's nothing to update.
     if (!Page::nonUtilityPageCount())
         return;
 
@@ -172,6 +185,8 @@ void SMILTimeContainer::setElapsed(SMILTime time)
         m_presetStartTime = Seconds(time.value());
         return;
     }
+
+    bool isRewind = time < elapsed();
 
     if (m_beginTime)
         m_timer.stop();
@@ -186,7 +201,9 @@ void SMILTimeContainer::setElapsed(SMILTime time)
     } else
         m_accumulatedActiveTime = 0_s;
 
-    processScheduledAnimations([](auto& animation) {
+    processScheduledAnimations([&](auto& animation) {
+        if (isRewind)
+            animation.clearInstanceTimesForRewind(time);
         animation.reset();
     });
 
@@ -228,7 +245,7 @@ void SMILTimeContainer::updateDocumentOrderIndexes()
 
 struct PriorityCompare {
     PriorityCompare(SMILTime elapsed) : m_elapsed(elapsed) {}
-    bool NODELETE operator()(auto& a, auto& b)
+    NODELETE bool operator()(auto& a, auto& b)
     {
         // FIXME: This should also consider possible timing relations between the elements.
         SMILTime aBegin = a->intervalBegin();
@@ -283,6 +300,15 @@ void SMILTimeContainer::updateAnimations(SMILTime elapsed, bool seekToTime)
     Vector<Ref<SVGSMILElement>> animationsToApply;
     SMILTime earliestFireTime = SMILTime::unresolved();
 
+    // https://w3c.github.io/svgwg/svg2-draft/struct.html#ConditionalProcessing
+    auto isDisabledByConditionalProcessing = [](const SVGSMILElement& animation) {
+        for (Ref element : lineageOfType<SVGElement>(animation)) {
+            if (!element->isValid())
+                return true;
+        }
+        return false;
+    };
+
     for (auto& animations : scheduledAnimations) {
         // Advance every animation's current interval to `elapsed` before sorting. An animation
         // whose interval only restarts at (or before) the current time -- e.g. a sync-base
@@ -303,6 +329,9 @@ void SMILTimeContainer::updateAnimations(SMILTime elapsed, bool seekToTime)
             ASSERT(animation->timeContainer() == this);
             ASSERT(animation->targetElement());
             ASSERT(animation->hasValidAttributeName());
+
+            if (isDisabledByConditionalProcessing(animation))
+                continue;
 
             // Results are accumulated to the first animation that animates and contributes to a particular element/attribute pair.
             if (!firstAnimation) {

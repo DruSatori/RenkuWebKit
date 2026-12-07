@@ -28,14 +28,13 @@
 #include "StyleBuilderChecking.h"
 #include "StyleKeyword+CSSValueConversion.h"
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 auto CSSValueConversion<ScrollSnapType>::operator()(BuilderState& state, const CSSValue& value) -> ScrollSnapType
 {
     if (auto* keywordValue = dynamicDowncast<CSSKeywordValue>(value)) {
         switch (keywordValue->valueID()) {
-        case CSSValueNone:
+        case CSSValueID::None:
             return CSS::Keyword::None { };
         default:
             return toStyleFromCSSValue<ScrollSnapAxis>(state, *keywordValue);
@@ -53,5 +52,4 @@ auto CSSValueConversion<ScrollSnapType>::operator()(BuilderState& state, const C
     return { axis, toStyleFromCSSValue<ScrollSnapStrictness>(state, list->item(1)) };
 }
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

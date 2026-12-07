@@ -45,7 +45,7 @@ public:
         return document;
     }
 
-    WEBCORE_EXPORT HTMLImageElement* NODELETE imageElement() const;
+    NODELETE WEBCORE_EXPORT HTMLImageElement* imageElement() const;
 
     void updateDuringParsing();
     void finishedParsing();

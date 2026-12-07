@@ -90,7 +90,7 @@ std::optional<FloatPoint> findSegmentLineIntersection(const FloatPoint& segmentS
     return intersection;
 }
 
-IntRect unionRect(const Vector<IntRect>& rects)
+IntRect unionRect(std::span<const IntRect> rects)
 {
     IntRect result;
     for (auto& rect : rects)
@@ -98,7 +98,7 @@ IntRect unionRect(const Vector<IntRect>& rects)
     return result;
 }
 
-IntRect unionRectIgnoringZeroRects(const Vector<IntRect>& rects)
+IntRect unionRectIgnoringZeroRects(std::span<const IntRect> rects)
 {
     IntRect result;
     for (auto& rect : rects)
@@ -106,7 +106,7 @@ IntRect unionRectIgnoringZeroRects(const Vector<IntRect>& rects)
     return result;
 }
 
-FloatRect unionRect(const Vector<FloatRect>& rects)
+FloatRect unionRect(std::span<const FloatRect> rects)
 {
     FloatRect result;
     for (auto& rect : rects)
@@ -114,7 +114,7 @@ FloatRect unionRect(const Vector<FloatRect>& rects)
     return result;
 }
 
-FloatRect unionRectIgnoringZeroRects(const Vector<FloatRect>& rects)
+FloatRect unionRectIgnoringZeroRects(std::span<const FloatRect> rects)
 {
     FloatRect result;
     for (auto& rect : rects)
@@ -260,7 +260,7 @@ float signedDistanceToLine(const FloatPoint& point, const FloatPoint& lineStart,
     return dotProduct(point - lineStart, (lineEnd - lineStart).perpendicular());
 }
 
-static float NODELETE angleBetweenVectors(const FloatSize& u, const FloatSize& v)
+NODELETE static float angleBetweenVectors(const FloatSize& u, const FloatSize& v)
 {
     auto magnitudes = u.diagonalLength() * v.diagonalLength();
     return magnitudes ? acos(clampTo<float>(dotProduct(u, v) / magnitudes, -1, 1)) : 0;
@@ -397,7 +397,7 @@ double lengthOfRayIntersectionWithBoundingBox(const FloatRect& boundingRect, con
 }
 
 // Get the side of box the ray intersects with
-static BoxSide NODELETE intersectionSide(const FloatRect& boundingRect, const std::pair<const FloatPoint&, float> ray)
+NODELETE static BoxSide intersectionSide(const FloatRect& boundingRect, const std::pair<const FloatPoint&, float> ray)
 {
     auto position = ray.first;
     auto angleInRadians = deg2rad(ray.second);

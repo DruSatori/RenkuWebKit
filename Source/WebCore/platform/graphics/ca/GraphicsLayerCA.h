@@ -52,7 +52,6 @@ class FrameProcessIndicators;
 class GraphicsLayerAnimationValue;
 class GraphicsLayerKeyframeValueList;
 class HTMLVideoElement;
-class Image;
 class NativeImage;
 class TransformState;
 
@@ -71,11 +70,13 @@ public:
     WEBCORE_EXPORT void setName(const String&) override;
     WEBCORE_EXPORT String debugName() const override;
 
-    WEBCORE_EXPORT std::optional<PlatformLayerIdentifier> primaryLayerID() const override;
+    NODELETE WEBCORE_EXPORT std::optional<PlatformLayerIdentifier> primaryLayerID() const override;
+    WEBCORE_EXPORT std::optional<PlatformLayerIdentifier> backdropLayerID() const override;
     WEBCORE_EXPORT std::optional<PlatformLayerIdentifier> layerIDIgnoringStructuralLayer() const final;
 
     WEBCORE_EXPORT PlatformLayer* platformLayer() const override;
     PlatformCALayer* platformCALayer() const { return primaryLayer(); }
+    PlatformCALayer* platformCALayerIgnoringStructuralLayer() const LIFETIME_BOUND { return m_layer.get(); }
 
     WEBCORE_EXPORT bool setChildren(Vector<Ref<GraphicsLayer>>&&) override;
     WEBCORE_EXPORT void addChild(Ref<GraphicsLayer>&&) override;
@@ -136,6 +137,7 @@ public:
 
     WEBCORE_EXPORT bool setFilters(const FilterOperations&) override;
     virtual bool filtersCanBeComposited(const FilterOperations&);
+    WEBCORE_EXPORT void setFilterSamplingOutsets(const IntOutsets&) override;
 
     WEBCORE_EXPORT bool setBackdropFilters(const FilterOperations&) override;
     WEBCORE_EXPORT void setBackdropFiltersRect(const FloatRoundedRect&) override;
@@ -163,14 +165,11 @@ public:
     WEBCORE_EXPORT void setScrollingNodeID(std::optional<ScrollingNodeID>) override;
 #endif
 
-    WEBCORE_EXPORT void suspendAnimations(MonotonicTime) override;
-    WEBCORE_EXPORT void resumeAnimations() override;
-
     WEBCORE_EXPORT bool addAnimation(const GraphicsLayerKeyframeValueList&, const GraphicsLayerAnimation*, const String& animationName, double timeOffset) override;
     WEBCORE_EXPORT void pauseAnimation(const String& animationName, double timeOffset) override;
     WEBCORE_EXPORT void removeAnimation(const String& animationName, std::optional<AnimatedProperty>) override;
     WEBCORE_EXPORT void transformRelatedPropertyDidChange() override;
-    WEBCORE_EXPORT void setContentsToImage(Image*) override;
+    WEBCORE_EXPORT void setContentsToNativeImage(NativeImage*) override;
     WEBCORE_EXPORT void setContentsToImageBuffer(ImageBuffer*) override;
 #if PLATFORM(IOS_FAMILY)
     WEBCORE_EXPORT PlatformLayer* contentsLayerForMedia() const override;
@@ -196,13 +195,14 @@ public:
     WEBCORE_EXPORT void setContentsMagnificationFilter(ScalingFilter) override;
 
     bool usesContentsLayer() const override { return m_contentsLayerPurpose != ContentsLayerPurpose::None; }
+    bool hasContentsDisplayDelegate() const override { return !!m_contentsDisplayDelegate; }
     
     WEBCORE_EXPORT void setShowDebugBorder(bool) override;
     WEBCORE_EXPORT void setShowRepaintCounter(bool) override;
 
     WEBCORE_EXPORT void setDebugBackgroundColor(const Color&) override;
     WEBCORE_EXPORT void setDebugBorder(const Color&, float borderWidth) override;
-    WEBCORE_EXPORT void setShowFrameProcessBorders(bool, unsigned frameDepth = 0) override;
+    WEBCORE_EXPORT void setShowFrameProcessBorders(bool, unsigned frameDepth, FrameIdentifier) override;
 
     WEBCORE_EXPORT void setCustomAppearance(CustomAppearance) override;
 
@@ -221,7 +221,11 @@ public:
         bool ancestorHasTransformAnimation { false };
         bool ancestorStartedOrEndedTransformAnimation { false };
         bool ancestorWithTransformAnimationIntersectsCoverageRect { false };
+        bool ancestorIsNonAxisAligned { false };
         bool backdropRootIsOpaque { false };
+#if ENABLE(THREADED_ANIMATIONS)
+        std::optional<MonotonicTime> renderingUpdateTimestamp;
+#endif
     };
     bool needsCommit(const CommitState&);
     void recursiveCommitChanges(CommitState&, const TransformState&, float pageScaleFactor = 1, const FloatPoint& positionRelativeToBase = FloatPoint(), bool affectedByPageScale = false);
@@ -248,6 +252,12 @@ public:
     WEBCORE_EXPORT void purgeBackBufferForTesting() override;
 
     WEBCORE_EXPORT void setShadowPath(const Path&) override;
+
+    WEBCORE_EXPORT void setHidesFromScreenCapture(bool) override;
+
+#if ENABLE(SPATIAL_PORTAL)
+    WEBCORE_EXPORT void setIsHostedInSpatialPortalScene(bool) override;
+#endif
 
 private:
     friend class FrameProcessIndicators;
@@ -283,7 +293,6 @@ private:
     WEBCORE_EXPORT bool platformCALayerUseGiantTiles() const override;
     WEBCORE_EXPORT bool platformCALayerCSSUnprefixedBackdropFilterEnabled() const override;
     WEBCORE_EXPORT void platformCALayerLogFilledVisibleFreshTile(unsigned) override;
-    WEBCORE_EXPORT bool platformCALayerNeedsPlatformContext(const PlatformCALayer*) const override;
     bool platformCALayerShouldPaintUsingCompositeCopy() const override { return shouldPaintUsingCompositeCopy(); }
 
 #if ENABLE(RE_DYNAMIC_CONTENT_SCALING)
@@ -301,6 +310,7 @@ private:
 #endif
 
     WEBCORE_EXPORT void setAllowsBackingStoreDetaching(bool) override;
+    WEBCORE_EXPORT void setAnimationExtent(std::optional<FloatRect>) override;
     bool allowsBackingStoreDetaching() const override { return m_allowsBackingStoreDetaching; }
 
     WEBCORE_EXPORT String displayListAsText(OptionSet<DisplayList::AsTextFlag>) const override;
@@ -333,11 +343,13 @@ private:
     virtual Ref<PlatformCAAnimation> createPlatformCAAnimation(PlatformCAAnimation::AnimationType, const String& keyPath);
 
     virtual void setLayerContentsToImageBuffer(PlatformCALayer&, ImageBuffer*) { }
+    // Overridden for images whose pixels are not in this process, which have no platform image.
+    virtual void setLayerContentsToNativeImage(PlatformCALayer&, NativeImage&);
 
-    PlatformCALayer* primaryLayer() const { return m_structuralLayer.get() ? m_structuralLayer.get() : m_layer.get(); }
-    PlatformCALayer* NODELETE hostLayerForSublayers() const;
-    PlatformCALayer* NODELETE layerForSuperlayer() const;
-    PlatformCALayer* NODELETE animatedLayer(AnimatedProperty) const;
+    PlatformCALayer* primaryLayer() const LIFETIME_BOUND { return m_structuralLayer.get() ? m_structuralLayer.get() : m_layer.get(); }
+    NODELETE PlatformCALayer* hostLayerForSublayers() const;
+    NODELETE PlatformCALayer* layerForSuperlayer() const;
+    NODELETE PlatformCALayer* animatedLayer(AnimatedProperty) const;
 
     WEBCORE_EXPORT void setTileCoverage(TileCoverage) override;
 
@@ -345,8 +357,8 @@ private:
     static bool isReplicatedRootClone(const CloneID& cloneID) { return cloneID[0U] & 1; }
 
     using LayerMap = HashMap<CloneID, Ref<PlatformCALayer>>;
-    LayerMap* NODELETE primaryLayerClones() const;
-    LayerMap* NODELETE animatedLayerClones(AnimatedProperty) const;
+    NODELETE LayerMap* primaryLayerClones() const;
+    NODELETE LayerMap* animatedLayerClones(AnimatedProperty) const;
     static void clearClones(LayerMap&);
 
     bool createAnimationFromKeyframes(const GraphicsLayerKeyframeValueList&, const GraphicsLayerAnimation*, const String& animationName, Seconds timeOffset, bool keyframesShouldUseAnimationWideTimingFunction);
@@ -359,7 +371,7 @@ private:
     Ref<PlatformCAAnimation> createSpringAnimation(const GraphicsLayerAnimation*, const String&, bool additive, bool keyframesShouldUseAnimationWideTimingFunction);
     void setupAnimation(PlatformCAAnimation*, const GraphicsLayerAnimation*, bool additive, bool keyframesShouldUseAnimationWideTimingFunction);
     
-    const TimingFunction& timingFunctionForAnimationValue(const GraphicsLayerAnimationValue&, const GraphicsLayerAnimation&, bool keyframesShouldUseAnimationWideTimingFunction);
+    Ref<const TimingFunction> timingFunctionForAnimationValue(const GraphicsLayerAnimationValue&, const GraphicsLayerAnimation&, bool keyframesShouldUseAnimationWideTimingFunction);
     
     bool setAnimationEndpoints(const GraphicsLayerKeyframeValueList&, const GraphicsLayerAnimation*, PlatformCAAnimation*);
     bool setAnimationKeyframes(const GraphicsLayerKeyframeValueList&, const GraphicsLayerAnimation*, PlatformCAAnimation*, bool keyframesShouldUseAnimationWideTimingFunction);
@@ -387,7 +399,7 @@ private:
     bool requiresTiledLayer(float pageScaleFactor) const;
     void changeLayerTypeTo(PlatformCALayer::LayerType);
     void setupContentsLayer(PlatformCALayer*, CompositingCoordinatesOrientation = defaultContentsOrientation);
-    PlatformCALayer* contentsLayer() const { return m_contentsLayer.get(); }
+    PlatformCALayer* contentsLayer() const LIFETIME_BOUND { return m_contentsLayer.get(); }
 
     void updateClippingStrategy(PlatformCALayer&, RefPtr<PlatformCALayer>& shapeMaskLayer, const FloatRoundedRect&, const Path& shapePath);
 
@@ -401,7 +413,7 @@ private:
     ASCIILiteral purposeNameForInnerLayer(PlatformCALayer&) const;
 
     void computePixelAlignment(float contentsScale, const FloatPoint& positionRelativeToBase,
-        FloatPoint& position, FloatPoint3D& anchorPoint, FloatSize& alignmentOffset) const;
+        FloatPoint& position, FloatSize&, FloatPoint3D& anchorPoint, FloatSize& alignmentOffset) const;
 
     TransformationMatrix layerTransform(const FloatPoint& position, const TransformationMatrix* customTransform = nullptr) const;
     TransformationMatrix transformByApplyingAnchorPoint(const TransformationMatrix&) const;
@@ -416,8 +428,11 @@ private:
         TransformationMatrix animatingTransform;
     };
     
-    VisibleAndCoverageRects computeVisibleAndCoverageRect(TransformState&, bool accumulateTransform, ComputeVisibleRectFlags = RespectAnimatingTransforms) const;
+    VisibleAndCoverageRects computeVisibleAndCoverageRect(TransformState&, bool accumulateTransform, ComputeVisibleRectFlags = RespectAnimatingTransforms, const TransformationMatrix* animatingTransform = nullptr) const;
     bool adjustCoverageRect(VisibleAndCoverageRects&, const FloatRect& oldVisibleRect) const;
+#if ENABLE(THREADED_ANIMATIONS)
+    bool adjustCoverageRectForTransformAnimations(VisibleAndCoverageRects&, const TransformState&, bool accumulateTransform, const CommitState&);
+#endif
 
     const FloatRect& visibleRect() const LIFETIME_BOUND { return m_visibleRect; }
     const FloatRect& coverageRect() const LIFETIME_BOUND { return m_coverageRect; }
@@ -497,7 +512,7 @@ private:
 
     bool hasCloneLayers() const { return !!m_layerClones; }
     void removeCloneLayers();
-    FloatPoint NODELETE positionForCloneRootLayer() const;
+    NODELETE FloatPoint positionForCloneRootLayer() const;
 
     // All these "update" methods will be called inside a BEGIN_BLOCK_OBJC_EXCEPTIONS/END_BLOCK_OBJC_EXCEPTIONS block.
     void updateNames();
@@ -507,6 +522,7 @@ private:
     void updateChildrenTransform();
     void updateMasksToBounds();
     void updateContentsVisibility();
+    void updatePrimaryLayerHidden();
     void updateContentsOpaque(float pageScaleFactor);
     void updateBackfaceVisibility();
     bool updateStructuralLayer();
@@ -534,6 +550,7 @@ private:
     void updateTiles();
     void updateRootRelativeScale();
     void updateContentsScale(float pageScaleFactor);
+    void updateAntialiasesEdges(CommitState&, float pageScaleFactor);
     void updateCustomAppearance();
 
     void updateOpacityOnLayer();
@@ -542,6 +559,8 @@ private:
     void updateBackdropFiltersRect();
     void updateBackdropRoot();
     void updateShadowPath();
+
+    void updateHidesFromScreenCapture();
 
     void updateBlendMode();
 
@@ -572,7 +591,7 @@ private:
 #endif
     };
     bool ensureStructuralLayer(StructuralLayerPurpose);
-    StructuralLayerPurpose structuralLayerPurpose() const;
+    NODELETE StructuralLayerPurpose structuralLayerPurpose() const;
 
     // This represents the animation of a single property. There may be multiple transform animations for
     // a single transition or keyframe animation, so index is used to distinguish these.
@@ -686,13 +705,17 @@ private:
         TonemappingEnabledChanged               = 1LLU << 48,
 #endif
         ShadowPathChanged                       = 1LLU << 49,
+        HidesFromScreenCaptureChanged           = 1LLU << 50,
+#if ENABLE(SPATIAL_PORTAL)
+        HostedInSpatialPortalSceneChanged       = 1LLU << 51,
+#endif
     };
     typedef uint64_t LayerChangeFlags;
     static ASCIILiteral layerChangeAsString(LayerChange);
     static void dumpLayerChangeFlags(TextStream&, LayerChangeFlags);
-    void NODELETE addUncommittedChanges(LayerChangeFlags);
+    NODELETE void addUncommittedChanges(LayerChangeFlags);
     bool hasDescendantsWithUncommittedChanges() const { return m_hasDescendantsWithUncommittedChanges; }
-    void NODELETE setHasDescendantsWithUncommittedChanges(bool);
+    NODELETE void setHasDescendantsWithUncommittedChanges(bool);
     enum ScheduleFlushOrNot { ScheduleFlush, DontScheduleFlush };
     void noteLayerPropertyChanged(LayerChangeFlags, ScheduleFlushOrNot = ScheduleFlush);
     void noteSublayersChanged(ScheduleFlushOrNot = ScheduleFlush);
@@ -710,7 +733,7 @@ private:
     RefPtr<PlatformCALayer> m_layer; // The main layer
     RefPtr<PlatformCALayer> m_structuralLayer; // A layer used for structural reasons, like preserves-3d or replica-flattening. Is the parent of m_layer.
     RefPtr<PlatformCALayer> m_contentsClippingLayer; // A layer used to clip inner content
-    RefPtr<PlatformCALayer> m_shapeMaskLayer; // Used to clip with non-trivial corner radii.
+    const RefPtr<PlatformCALayer> m_shapeMaskLayer; // Used to clip with non-trivial corner radii.
     RefPtr<PlatformCALayer> m_backdropClippingLayer; // Used to clip the backdrop layer with corner radii.
     RefPtr<PlatformCALayer> m_contentsLayer; // A layer used for inner content, like image and video
     RefPtr<PlatformCALayer> m_contentsShapeMaskLayer; // Used to clip the content layer with non-trivial corner radii.
@@ -732,12 +755,15 @@ private:
     std::unique_ptr<LayerClones> m_layerClones;
 
 #ifdef VISIBLE_TILE_WASH
-    RefPtr<PlatformCALayer> m_visibleTileWashLayer;
+    const RefPtr<PlatformCALayer> m_visibleTileWashLayer;
 #endif
     std::unique_ptr<FrameProcessIndicators> m_frameProcessIndicators;
     FloatRect m_visibleRect;
     FloatRect m_previousCommittedVisibleRect;
     FloatRect m_coverageRect; // Area for which we should maintain backing store, in the coordinate space of this layer.
+#if ENABLE(THREADED_ANIMATIONS)
+    Vector<FloatRect> m_rectsForTransformAnimationTileCoverage; // Areas for which we should have tiles converage, in the coordinate space of this layer.
+#endif
     FloatSize m_sizeAtLastCoverageRectUpdate;
     FloatSize m_pixelAlignmentOffset;
 

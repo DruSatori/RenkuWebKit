@@ -38,9 +38,11 @@
 #include "IntSize.h"
 #include "MediaImage.h"
 #include "MediaMetadataInit.h"
+#include "MediaSessionArtworkSizing.h"
 #include "NodeInlinesLight.h"
 #include "SpaceSplitString.h"
 #include <ranges>
+#include <wtf/Borrow.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/URL.h>
 #include <wtf/text/StringToIntegerConversion.h>
@@ -133,7 +135,7 @@ void MediaMetadata::resetMediaSession()
 {
     m_session.clear();
     m_artworkLoader = nullptr;
-    m_artworkImage = nullptr;
+    m_artworkImage = std::nullopt;
 }
 
 void MediaMetadata::setTitle(const String& title)
@@ -163,11 +165,11 @@ void MediaMetadata::setAlbum(const String& album)
     metadataUpdated();
 }
 
-ExceptionOr<void> MediaMetadata::setArtwork(ScriptExecutionContext& context, Vector<MediaImage>&& artwork)
+ExceptionOr<void> MediaMetadata::setArtwork(ScriptExecutionContext& context, Vector<MediaImage>&& artworkMoveIn)
 {
+    const auto artwork = WTF::move(artworkMoveIn);
     ASSERT(!m_defaultImages.size());
-    Vector<MediaImage> resolvedArtwork;
-    resolvedArtwork.reserveInitialCapacity(artwork.size());
+    Vector<MediaImage> resolvedArtwork(ReserveCapacityTag { }, artwork.size());
     for (auto& image : artwork) {
         auto resolvedSrc = context.parseURL(image.src);
         if (!resolvedSrc.isValid())
@@ -187,10 +189,11 @@ ExceptionOr<void> MediaMetadata::setArtwork(ScriptExecutionContext& context, Vec
 // A score of 0 is for images smaller than the minimum size
 // A score of 1 indicates an image of ideal size with an aspect ratio of 1 (square)
 // The closer to the ideal size, the higher the score.
-static float imageDimensionsScore(int width, int height, int minimumSize, int idealSize)
+NODELETE static float imageDimensionsScore(IntSize size)
 {
+    constexpr double minimumSize = MediaSessionArtworkSizing::minimumSize.maxDimension();
+    constexpr double idealSize = MediaSessionArtworkSizing::idealSize.maxDimension();
 
-    IntSize size { width, height };
     if (size.isEmpty())
         return -1;
 
@@ -210,15 +213,13 @@ static float imageDimensionsScore(int width, int height, int minimumSize, int id
 
 void MediaMetadata::refreshArtworkImage()
 {
-    static_assert(s_minimumSize < s_idealSize);
-
     m_artworkLoader = nullptr;
 
     if (!m_session)
         return;
 
     m_artworkImageSrc = String();
-    m_artworkImage = nullptr;
+    m_artworkImage = std::nullopt;
 
     size_t numArtworks = m_defaultImages.size() ? m_defaultImages.size() : m_metadata.artwork.size();
     if (!numArtworks)
@@ -232,7 +233,7 @@ void MediaMetadata::refreshArtworkImage()
             if (sizes.isEmpty())
                 return { };
             if (equalIgnoringASCIICase(sizes, "any"_s))
-                return { s_idealSize, s_idealSize }; // We prefer image tagged with "any" size.
+                return IntSize { MediaSessionArtworkSizing::idealSize }; // We prefer image tagged with "any" size.
             IntSize size;
             for (auto element : StringView(sizes).split(' ')) {
                 if (element.isEmpty())
@@ -251,7 +252,7 @@ void MediaMetadata::refreshArtworkImage()
             }
             return size;
         }(m_metadata.artwork[index].sizes);
-        return { imageDimensionsScore(size.width(), size.height(), s_minimumSize, s_idealSize), m_metadata.artwork[index].src };
+        return { imageDimensionsScore(size), m_metadata.artwork[index].src };
     });
 
     std::ranges::sort(artworks, std::ranges::greater { }, &Pair::score);
@@ -269,21 +270,26 @@ void MediaMetadata::tryNextArtworkImage(uint32_t index, Vector<Pair>&& artworks)
         return;
 
     String artworkImageSrc = artworks[index].src;
+    auto rendition = ImageRenditionOptions::forDocument(*document);
+    rendition.setImageURL(*document, document->parseURL(artworkImageSrc));
 
-    m_artworkLoader = ArtworkImageLoader::create(*document, artworkImageSrc, [weakThis = WeakPtr { *this }, index, artworkImageSrc, artworks = WTF::move(artworks)](Image* image) mutable {
+    m_artworkLoader = ArtworkImageLoader::create(*document, artworkImageSrc, [weakThis = WeakPtr { *this }, index, artworkImageSrc, rendition = WTF::move(rendition), artworks = WTF::move(artworks)](Image* image) mutable {
         RefPtr strongThis = weakThis;
         if (!strongThis)
             return;
-        if (image && image->data() && image->width() && image->height()) {
-            IntSize size { int(image->width()), int(image->height()) };
-            float imageScore = imageDimensionsScore(size.width(), size.height(), s_minimumSize, s_idealSize);
-            if (!index || (strongThis->m_artworkImage && (imageDimensionsScore(protect(strongThis->m_artworkImage)->width(), protect(strongThis->m_artworkImage)->height(), s_minimumSize, s_idealSize) < imageScore))) {
+        auto concreteObjectSize = image ? MediaSessionArtworkSizing { }.resolve(image->naturalDimensions()) : ConcreteObjectSize::zero();
+        if (image && image->data() && !concreteObjectSize.isEmpty()) {
+            auto size = flooredIntSize(concreteObjectSize.size());
+            float imageScore = imageDimensionsScore(size);
+            auto& currentArtwork = strongThis->m_artworkImage;
+            auto artworkSize = currentArtwork ? currentArtwork->descriptor.concreteObjectSize.size() : FloatSize { };
+            if (!index || (currentArtwork && (imageDimensionsScore(flooredIntSize(artworkSize)) < imageScore))) {
                 strongThis->m_artworkImageSrc = artworkImageSrc;
-                strongThis->setArtworkImage(image);
+                strongThis->setArtworkImage(DrawableImage { Ref { *image }, ImageDrawDescriptor { concreteObjectSize, rendition } });
                 strongThis->metadataUpdated();
             }
             // If selection from `sizes` attribute yielded a valid image, or we have downloaded an image bigger than the ideal size we stop.
-            if (artworks[index].score >= 0 || size.maxDimension() >= s_idealSize)
+            if (artworks[index].score >= 0 || size.maxDimension() >= MediaSessionArtworkSizing::idealSize.maxDimension())
                 return;
         }
 
@@ -293,9 +299,9 @@ void MediaMetadata::tryNextArtworkImage(uint32_t index, Vector<Pair>&& artworks)
     protect(m_artworkLoader)->requestImageResource();
 }
 
-void MediaMetadata::setArtworkImage(Image* image)
+void MediaMetadata::setArtworkImage(std::optional<DrawableImage>&& image)
 {
-    m_artworkImage = image;
+    m_artworkImage = WTF::move(image);
 }
 
 #if ENABLE(MEDIA_SESSION_PLAYLIST)

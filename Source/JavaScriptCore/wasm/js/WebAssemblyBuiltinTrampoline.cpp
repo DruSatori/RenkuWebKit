@@ -32,8 +32,7 @@
 #include "WasmBinding.h"
 #include "WasmOperations.h"
 
-namespace JSC {
-namespace Wasm {
+namespace JSC::Wasm {
 
 using JIT = CCallHelpers;
 
@@ -43,7 +42,7 @@ using JIT = CCallHelpers;
 //
 // IMPORTANT: Any changes to the trampoline here should be replicated in its static counterparts in InPlaceInterpreter.asm.
 
-Expected<MacroAssemblerCodeRef<WasmEntryPtrTag>, BindingFailure> generateWasmBuiltinTrampoline(const WebAssemblyBuiltin& builtin)
+std::expected<MacroAssemblerCodeRef<WasmEntryPtrTag>, BindingFailure> generateWasmBuiltinTrampoline(const WebAssemblyBuiltin& builtin)
 {
     auto scratch = GPRInfo::regT5;
     size_t arity = builtin.signature().numParams();
@@ -99,8 +98,6 @@ Expected<MacroAssemblerCodeRef<WasmEntryPtrTag>, BindingFailure> generateWasmBui
     return FINALIZE_WASM_CODE(patchBuffer, WasmEntryPtrTag, nullptr, "WebAssemblyBuiltinThunk [%s]", builtin.name());
 }
 
-
-} // namespace Wasm
-} // namespace JSC
+} // namespace JSC::Wasm
 
 #endif // ENABLE(WEBASSEMBLY) && ENABLE(JIT)

@@ -31,6 +31,7 @@
 #include "Logging.h"
 #include <WebCore/AnimationFrameRate.h>
 #include <WebCore/Scrollbar.h>
+#include <wtf/Borrow.h>
 #include <wtf/SystemTracing.h>
 #include <wtf/TZoneMallocInlines.h>
 
@@ -102,7 +103,7 @@ bool MomentumEventDispatcher::handleWheelEvent(WebCore::PageIdentifier pageIdent
 
         if (pageIdentifierChanged || eventShouldInterruptGesture) {
             RELEASE_LOG(ScrollAnimations, "MomentumEventDispatcher interrupting synthetic momentum phase");
-            didEndMomentumPhase();
+            didEndMomentumPhase(WebWheelEvent::MomentumEndType::Interrupted);
         }
     }
 
@@ -162,7 +163,7 @@ static float appKitScrollMultiplierForEvent(const WebWheelEvent& event)
     return multiplier;
 }
 
-void MomentumEventDispatcher::dispatchSyntheticMomentumEvent(WebWheelEvent::Phase phase, WebCore::FloatSize delta)
+void MomentumEventDispatcher::dispatchSyntheticMomentumEvent(WebWheelEvent::Phase phase, WebCore::FloatSize delta, WebWheelEvent::MomentumEndType momentumEndType)
 {
     tracePoint(SyntheticMomentumEvent, std::to_underlying(phase), std::abs(delta.width()), std::abs(delta.height()));
 
@@ -191,7 +192,7 @@ void MomentumEventDispatcher::dispatchSyntheticMomentumEvent(WebWheelEvent::Phas
         .unacceleratedScrollingDelta = delta,
         .ioHIDEventTimestamp = time,
         .rawPlatformDelta = { },
-        .momentumEndType = WebWheelEvent::MomentumEndType::Unknown,
+        .momentumEndType = momentumEndType,
         .inputSource = initiatingEvent->inputSource(),
     });
 
@@ -212,7 +213,7 @@ void MomentumEventDispatcher::didStartMomentumPhase(WebCore::PageIdentifier page
     tracePoint(SyntheticMomentumStart);
 
     m_currentGesture.active = true;
-    m_currentGesture.momentumCurve = event.inputSource() == WebEventInputSource::Automation ? MomentumCurve::Simple : MomentumCurve::Default;
+    m_currentGesture.momentumCurve = event.inputSource() == WebEventInputSource::Touch ? MomentumCurve::Simple : MomentumCurve::Default;
     m_currentGesture.pageIdentifier = pageIdentifier;
     m_currentGesture.initiatingEvent = &event;
     m_currentGesture.currentOffset = { };
@@ -236,11 +237,11 @@ void MomentumEventDispatcher::didStartMomentumPhase(WebCore::PageIdentifier page
     dispatchSyntheticMomentumEvent(WebWheelEvent::Phase::Began, event.delta());
 }
 
-void MomentumEventDispatcher::didEndMomentumPhase()
+void MomentumEventDispatcher::didEndMomentumPhase(WebWheelEvent::MomentumEndType momentumEndType)
 {
     ASSERT(m_currentGesture.active);
 
-    dispatchSyntheticMomentumEvent(WebWheelEvent::Phase::Ended, { });
+    dispatchSyntheticMomentumEvent(WebWheelEvent::Phase::Ended, { }, momentumEndType);
 
     m_client->didEndSyntheticMomentumScrolling();
 
@@ -260,7 +261,7 @@ void MomentumEventDispatcher::setScrollingAccelerationCurve(WebCore::PageIdentif
 #if ENABLE(MOMENTUM_EVENT_DISPATCHER_TEMPORARY_LOGGING)
     WTF::TextStream stream(WTF::TextStream::LineMode::SingleLine);
     stream << curve;
-    RELEASE_LOG(ScrollAnimations, "MomentumEventDispatcher set curve %" PUBLIC_LOG_STRING, stream.release().utf8().data());
+    RELEASE_LOG(ScrollAnimations, "MomentumEventDispatcher set curve %" PUBLIC_LOG_STRING, makeUTF8CString(stream.release()));
 #endif
 
     Locker locker { m_accelerationCurvesLock };
@@ -369,7 +370,7 @@ void MomentumEventDispatcher::displayDidRefresh(WebCore::PlatformDisplayID displ
 #if ENABLE(MOMENTUM_EVENT_DISPATCHER_TEMPORARY_LOGGING)
         RELEASE_LOG(ScrollAnimations, "MomentumEventDispatcher completed synthetic momentum phase");
 #endif
-        didEndMomentumPhase();
+        didEndMomentumPhase(WebWheelEvent::MomentumEndType::Natural);
         return;
     }
 
@@ -491,10 +492,11 @@ void MomentumEventDispatcher::equalizeTailGaps()
         if (!firstZeroIndex[axis])
             return;
 
-        if (deltas[axis][0] > 0)
-            std::sort(deltas[axis].begin(), std::next(deltas[axis].begin(), firstZeroIndex[axis]), std::greater());
+        Borrow borrowedDeltas = deltas[axis];
+        if (borrowedDeltas[0] > 0)
+            std::sort(borrowedDeltas->begin(), std::next(borrowedDeltas->begin(), firstZeroIndex[axis]), std::greater());
         else
-            std::sort(deltas[axis].begin(), std::next(deltas[axis].begin(), firstZeroIndex[axis]));
+            std::sort(borrowedDeltas->begin(), std::next(borrowedDeltas->begin(), firstZeroIndex[axis]));
     };
 
     sortDeltas(Horizontal);
@@ -550,7 +552,7 @@ void MomentumEventDispatcher::equalizeTailGaps()
     table.shrink(finalTableSize);
 }
 
-static float NODELETE interpolate(float a, float b, float t)
+NODELETE static float interpolate(float a, float b, float t)
 {
     return a + t * (b - a);
 }
@@ -587,7 +589,7 @@ static float momentumDecayRate(WebCore::FloatSize delta, Seconds frameInterval)
     return std::pow(alpha, (frameInterval.seconds() / 0.008f));
 }
 
-static constexpr float NODELETE fromFixedPoint(float value)
+NODELETE static constexpr float fromFixedPoint(float value)
 {
     return value / 65536.0f;
 }

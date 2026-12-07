@@ -34,6 +34,7 @@
 #include "FrameLoaderClient.h"
 #include "HTMLFrameOwnerElement.h"
 #include "HTMLIFrameElement.h"
+#include "InspectorInstrumentation.h"
 #include "LocalDOMWindow.h"
 #include "LocalFrameView.h"
 #include "NavigationScheduler.h"
@@ -47,10 +48,15 @@
 #include "ScrollingCoordinator.h"
 #include "Settings.h"
 #include "WindowProxy.h"
+#include <ranges>
 #include <wtf/Assertions.h>
 #include <wtf/NeverDestroyed.h>
 
 namespace WebCore {
+
+static_assert(std::ranges::viewable_range<FrameAncestorRange<Frame>>);
+static_assert(std::ranges::viewable_range<FrameAncestorRange<LocalFrame>>);
+static_assert(std::ranges::viewable_range<FrameAncestorRange<RemoteFrame>>);
 
 #if ASSERT_ENABLED
 class FrameLifetimeVerifier {
@@ -79,8 +85,24 @@ public:
         }
     }
 
+    void frameExistsOnlyForCachedPages(LocalFrame& frame)
+    {
+        auto it = m_map.find(frame.frameID());
+        ASSERT(it != m_map.end());
+        ASSERT(it->value.first == &frame);
+        if (it->value.second)
+            it->value.first = nullptr;
+        else
+            m_map.remove(it);
+
+        m_framesExistingOnlyForCachedPages.add(frame);
+    }
+
     void frameDestroyed(Frame& frame)
     {
+        if (m_framesExistingOnlyForCachedPages.remove(frame))
+            return;
+
         auto it = m_map.find(frame.frameID());
         ASSERT(it != m_map.end());
         auto& pair = it->value;
@@ -110,6 +132,7 @@ public:
     }
 private:
     HashMap<FrameIdentifier, std::pair<WeakPtr<LocalFrame>, WeakPtr<RemoteFrame>>> m_map;
+    WeakHashSet<Frame> m_framesExistingOnlyForCachedPages;
 };
 #endif
 
@@ -159,18 +182,14 @@ void Frame::detachFromPage()
 {
     if (isRootFrame()) {
         if (RefPtr page = m_page.get()) {
-            // WebPage::suspendWithFrameItem may have already removed this frame from
+            // CachedFrame construtor may have already removed this frame from
             // Page::rootFrames(), so there is no need to remove it again.
             if (page->rootFrames().contains(downcast<LocalFrame>(*this)))
                 page->removeRootFrame(downcast<LocalFrame>(*this));
-            if (RefPtr scrollingCoordinator = page->scrollingCoordinator())
+            // Its FrameIdentifier belongs to the frame that replaced it.
+            if (RefPtr scrollingCoordinator = page->scrollingCoordinator(); scrollingCoordinator && !downcast<LocalFrame>(*this).existsOnlyForCachedPages())
                 scrollingCoordinator->rootFrameWasRemoved(frameID());
         }
-    }
-
-    if (m_frameType == FrameType::Remote) {
-        if (RefPtr page = m_page.get())
-            page->didDetachRemoteFrame();
     }
 
     m_page = nullptr;
@@ -254,6 +273,11 @@ bool Frame::isRootFrameIdentifier(FrameIdentifier identifier)
 {
     return FrameLifetimeVerifier::singleton().isRootFrameIdentifier(identifier);
 }
+
+void Frame::frameExistsOnlyForCachedPages(LocalFrame& frame)
+{
+    FrameLifetimeVerifier::singleton().frameExistsOnlyForCachedPages(frame);
+}
 #endif
 
 void Frame::updateOpener(Frame& newOpener, NotifyUIProcess notifyUIProcess)
@@ -279,8 +303,6 @@ void Frame::disownOpener(NotifyUIProcess notifyUIProcess)
     }
 
     m_opener = nullptr;
-
-    reinitializeDocumentSecurityContext();
 }
 
 void Frame::setOpenerForWebKitLegacy(Frame* frame)
@@ -300,7 +322,7 @@ void Frame::detachFromAllOpenedFrames()
 
 bool Frame::hasOpenedFrames() const
 {
-    return !m_openedFrames.isEmptyIgnoringNullReferences();
+    return !m_openedFrames.computeIsEmpty();
 }
 
 void Frame::setOwnerElement(HTMLFrameOwnerElement* element)
@@ -309,6 +331,7 @@ void Frame::setOwnerElement(HTMLFrameOwnerElement* element)
     if (element) {
         element->clearContentFrame();
         element->setContentFrame(*this);
+        InspectorInstrumentation::frameOwnerContentFrameChanged(protect(element->document()), *element);
     }
     updateScrollingMode();
 }
@@ -351,15 +374,29 @@ void Frame::stopForBackForwardCache()
     }
 }
 
+static void updateLocalChildrenFrameOwnerZoom(Frame& frame)
+{
+    for (RefPtr child = frame.tree().firstChild(); child; child = child->tree().nextSibling()) {
+        if (RefPtr localChild = dynamicDowncast<LocalFrame>(child))
+            localChild->frameOwnerZoomDidChange();
+    }
+}
+
 void Frame::updateFrameTreeSyncData(Ref<FrameTreeSyncData>&& data)
 {
     m_frameTreeSyncData = WTF::move(data);
+    updateLocalChildrenFrameOwnerZoom(*this);
+    if (RefPtr remoteFrame = dynamicDowncast<RemoteFrame>(*this))
+        remoteFrame->updateViewScrollPositionFromFrameTreeSyncData();
 }
 
 void Frame::updateFrameTreeSyncData(const FrameTreeSyncSerializationData& data)
 {
-    if (static_cast<FrameTreeSyncDataType>(data.value.index()) != FrameTreeSyncDataType::FrameGeometry) {
+    auto dataType = static_cast<FrameTreeSyncDataType>(data.value.index());
+    if (dataType != FrameTreeSyncDataType::FrameGeometry) {
         protect(frameTreeSyncData())->update(data);
+        if (RefPtr remoteFrame = dynamicDowncast<RemoteFrame>(*this); remoteFrame && dataType == FrameTreeSyncDataType::FrameViewportInfo)
+            remoteFrame->updateViewScrollPositionFromFrameTreeSyncData();
         return;
     }
 
@@ -388,6 +425,7 @@ void Frame::updateFrameTreeSyncData(const FrameTreeSyncSerializationData& data)
     protect(frameTreeSyncData())->update(data);
 
     invalidateChildFrameForDarkAppearanceChange(oldChildrenFrameLayoutMap, m_frameTreeSyncData->frameGeometry.childrenFrameLayoutInfo);
+    updateLocalChildrenFrameOwnerZoom(*this);
 }
 
 bool Frame::frameCanCreatePaymentSession() const
@@ -421,25 +459,9 @@ float Frame::frameScaleFactor() const
 {
     RefPtr page = this->page();
 
-    if (!page)
+    if (!page || !isMainFrame())
         return 1.0;
 
-    // https://github.com/w3c/csswg-drafts/issues/9644
-    // Check if this frame's owner element (iframe) has CSS zoom applied.
-    if (!isMainFrame()) {
-        auto rootZoom = 1.0;
-
-        // FIXME: maybe pageZoomFactor should be available in remote frames?
-        if (auto* localMainFrame = dynamicDowncast<LocalFrame>(mainFrame()))
-            rootZoom = localMainFrame->pageZoomFactor();
-
-        if (RefPtr parentFrame = tree().parent())
-            rootZoom = parentFrame->usedZoomForChild(*this) / rootZoom;
-
-        return rootZoom;
-    }
-
-    // Main frame is scaled with respect to the container.
     if (page->delegatesScaling())
         return 1;
 

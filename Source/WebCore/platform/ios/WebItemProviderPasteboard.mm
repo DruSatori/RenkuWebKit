@@ -118,7 +118,7 @@ static BOOL typeConformsToTypes(NSString *type, NSArray *conformsToTypes)
             continue;
         }
 
-        if (typeConformsToTypes(identifier, Pasteboard::supportedFileUploadPasteboardTypes()))
+        if (typeConformsToTypes(identifier, protect(Pasteboard::supportedFileUploadPasteboardTypes())))
             [types addObject:identifier];
     }
 
@@ -268,6 +268,8 @@ static BOOL typeConformsToTypes(NSString *type, NSArray *conformsToTypes)
 @interface WebItemProviderRegistrationInfoList ()
 {
     RetainPtr<NSMutableArray> _representations;
+    RetainPtr<NSString> _suggestedName;
+    RetainPtr<NSData> _teamData;
 }
 @end
 
@@ -284,11 +286,24 @@ static BOOL typeConformsToTypes(NSString *type, NSArray *conformsToTypes)
     return self;
 }
 
-- (void)dealloc
+- (NSString *)suggestedName
 {
-    [_suggestedName release];
-    [_teamData release];
-    [super dealloc];
+    return _suggestedName;
+}
+
+- (void)setSuggestedName:(NSString *)suggestedName
+{
+    _suggestedName = adoptNS([suggestedName copy]);
+}
+
+- (NSData *)teamData
+{
+    return _teamData;
+}
+
+- (void)setTeamData:(NSData *)teamData
+{
+    _teamData = adoptNS([teamData copy]);
 }
 
 - (void)addData:(NSData *)data forType:(NSString *)typeIdentifier
@@ -352,7 +367,8 @@ static UIPreferredPresentationStyle uiPreferredPresentationStyle(WebPreferredPre
         return nil;
 
     auto itemProvider = adoptNS([NSItemProvider new]);
-    for (id<WebItemProviderRegistrar> representation in _representations.get())
+    // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
+    for (SUPPRESS_UNRETAINED_LOCAL id<WebItemProviderRegistrar> representation in _representations.get())
         [representation registerItemProvider:itemProvider.get()];
     [itemProvider setSuggestedName:self.suggestedName];
 #if !PLATFORM(MACCATALYST)
@@ -532,7 +548,8 @@ static UIPreferredPresentationStyle uiPreferredPresentationStyle(WebPreferredPre
 {
     NSMutableSet<NSString *> *allTypes = [NSMutableSet set];
     NSMutableArray<NSString *> *allTypesInOrder = [NSMutableArray array];
-    for (NSItemProvider *provider in _itemProviders.get()) {
+    // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
+    for (SUPPRESS_UNRETAINED_LOCAL NSItemProvider *provider in _itemProviders.get()) {
         for (NSString *typeIdentifier in provider.registeredTypeIdentifiers) {
             if ([allTypes containsObject:typeIdentifier])
                 continue;
@@ -551,17 +568,17 @@ static UIPreferredPresentationStyle uiPreferredPresentationStyle(WebPreferredPre
 
 - (void)setItemProviders:(NSArray<__kindof NSItemProvider *> *)itemProviders dropSession:(id<UIDropSession>)dropSession
 {
-    itemProviders = itemProviders ?: @[ ];
-    if (_itemProviders == itemProviders || [_itemProviders isEqualToArray:itemProviders])
+    RetainPtr providers = itemProviders ?: @[ ];
+    if (_itemProviders == providers || [_itemProviders isEqualToArray:providers])
         return;
 
     if (dropSession != _dropSession || !dropSession)
         _changeCount++;
 
     _dropSession = dropSession;
-    _itemProviders = adoptNS(itemProviders.copy);
+    _itemProviders = adoptNS([providers copy]);
 
-    if (!itemProviders.count)
+    if (![providers count])
         _loadResults = { };
 }
 
@@ -582,8 +599,8 @@ static UIPreferredPresentationStyle uiPreferredPresentationStyle(WebPreferredPre
         return nil;
     }
 
-    WebItemProviderLoadResult *loadResult = _loadResults[index].get();
-    for (NSString *loadedType in loadResult.loadedTypeIdentifiers) {
+    RetainPtr loadResult = _loadResults[index];
+    for (NSString *loadedType in [loadResult loadedTypeIdentifiers]) {
         if (!typeConformsToType(loadedType, typeIdentifier))
             continue;
 
@@ -606,7 +623,7 @@ static UIPreferredPresentationStyle uiPreferredPresentationStyle(WebPreferredPre
 
     auto values = adoptNS([[NSMutableArray alloc] init]);
     RetainPtr<WebItemProviderPasteboard> retainedSelf = self;
-    [itemSet enumerateIndexesUsingBlock:[retainedSelf, pasteboardType, values] (NSUInteger index, BOOL *) {
+    [itemSet enumerateIndexesUsingBlock:[retainedSelf, pasteboardType = protect(pasteboardType), values] (NSUInteger index, BOOL *) {
         NSItemProvider *provider = [retainedSelf itemProviderAtIndex:index];
         if (!provider)
             return;
@@ -622,12 +639,13 @@ static NSArray<Class<NSItemProviderReading>> *allLoadableClasses()
     return @[ [PAL::getUIColorClassSingleton() class], [PAL::getUIImageClassSingleton() class], [NSURL class], [NSString class], [NSAttributedString class] ];
 }
 
-static Class classForTypeIdentifier(NSString *typeIdentifier, NSString *&outTypeIdentifierToLoad)
+static Class classForTypeIdentifier(NSString *typeIdentifier, RetainPtr<NSString>& outTypeIdentifierToLoad)
 {
     outTypeIdentifierToLoad = typeIdentifier;
 
     // First, try to load a platform NSItemProviderReading-conformant object as-is.
-    for (Class<NSItemProviderReading> loadableClass in allLoadableClasses()) {
+    // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
+    for (SUPPRESS_UNRETAINED_LOCAL Class<NSItemProviderReading> loadableClass in allLoadableClasses()) {
         if ([[loadableClass readableTypeIdentifiersForItemProvider] containsObject:typeIdentifier])
             return loadableClass;
     }
@@ -650,13 +668,13 @@ static Class classForTypeIdentifier(NSString *typeIdentifier, NSString *&outType
 
     auto values = adoptNS([[NSMutableArray alloc] init]);
     RetainPtr<WebItemProviderPasteboard> retainedSelf = self;
-    [itemSet enumerateIndexesUsingBlock:[retainedSelf, pasteboardType, values] (NSUInteger index, BOOL *) {
+    [itemSet enumerateIndexesUsingBlock:[retainedSelf, pasteboardType = protect(pasteboardType), values] (NSUInteger index, BOOL *) {
         NSItemProvider *provider = [retainedSelf itemProviderAtIndex:index];
         if (!provider)
             return;
 
-        NSString *typeIdentifierToLoad;
-        Class readableClass = classForTypeIdentifier(pasteboardType, typeIdentifierToLoad);
+        RetainPtr<NSString> typeIdentifierToLoad;
+        RetainPtr readableClass = classForTypeIdentifier(pasteboardType, typeIdentifierToLoad);
         if (!readableClass)
             return;
 
@@ -712,7 +730,8 @@ static Class classForTypeIdentifier(NSString *typeIdentifier, NSString *&outType
 - (NSInteger)numberOfFiles
 {
     NSInteger numberOfFiles = 0;
-    for (NSItemProvider *itemProvider in _itemProviders.get()) {
+    // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
+    for (SUPPRESS_UNRETAINED_LOCAL NSItemProvider *itemProvider in _itemProviders.get()) {
 #if !PLATFORM(MACCATALYST)
         // First, check if the source has explicitly indicated that this item should or should not be treated as an attachment.
         if (itemProvider.preferredPresentationStyle == UIPreferredPresentationStyleInline)
@@ -734,13 +753,13 @@ static NSURL *linkTemporaryItemProviderFilesToDropStagingDirectory(NSURL *url, N
 {
     using WebCore::LogDragAndDrop;
 
-    static NSString *defaultDropFolderName = @"folder";
-    static NSString *defaultDropFileName = @"file";
-    static NSString *droppedDataDirectoryPrefix = @"dropped-data";
+    static NSString * const defaultDropFolderName = @"folder";
+    static NSString * const defaultDropFileName = @"file";
+    static NSString * const droppedDataDirectoryPrefix = @"dropped-data";
     if (!url)
         return nil;
 
-    NSString *temporaryDropDataDirectory = FileSystem::createTemporaryDirectory(droppedDataDirectoryPrefix);
+    RetainPtr temporaryDropDataDirectory = FileSystem::createTemporaryDirectory(droppedDataDirectoryPrefix);
     if (!temporaryDropDataDirectory)
         return nil;
 
@@ -752,9 +771,8 @@ static NSURL *linkTemporaryItemProviderFilesToDropStagingDirectory(NSURL *url, N
     if (!suggestedName.length)
         suggestedName = url.lastPathComponent;
 
-    auto fallbackName = isFolder ? defaultDropFolderName : defaultDropFileName;
     if (!suggestedName.length)
-        suggestedName = fallbackName;
+        suggestedName = isFolder ? defaultDropFolderName : defaultDropFileName;
 
     auto urlExtension = url.pathExtension;
     if (!urlExtension.length)
@@ -765,7 +783,7 @@ static NSURL *linkTemporaryItemProviderFilesToDropStagingDirectory(NSURL *url, N
 
     if (!suggestedName.length) {
         RELEASE_LOG_FAULT(DragAndDrop, "Unable to append appropriate file extension to suggested name");
-        suggestedName = fallbackName;
+        suggestedName = isFolder ? defaultDropFolderName : defaultDropFileName;
     }
 
     destination = [NSURL fileURLWithPath:[temporaryDropDataDirectory stringByAppendingPathComponent:suggestedName]];
@@ -775,8 +793,8 @@ static NSURL *linkTemporaryItemProviderFilesToDropStagingDirectory(NSURL *url, N
 - (NSArray<NSString *> *)typeIdentifiersToLoad:(NSItemProvider *)itemProvider
 {
     auto typesToLoad = adoptNS([[NSMutableOrderedSet alloc] init]);
-    NSString *highestFidelitySupportedType = nil;
-    NSString *highestFidelityContentType = nil;
+    RetainPtr<NSString> highestFidelitySupportedType;
+    RetainPtr<NSString> highestFidelityContentType;
 
     NSArray<NSString *> *registeredTypeIdentifiers = itemProvider.registeredTypeIdentifiers;
     BOOL containsFile = itemProvider.web_containsFileURLAndFileUploadContent;
@@ -806,7 +824,7 @@ static NSURL *linkTemporaryItemProviderFilesToDropStagingDirectory(NSURL *url, N
 
     // For compatibility with DataTransfer APIs, additionally load web-exposed types. Since this is the only chance to
     // fault in any data at all, we need to load up front any information that the page may ask for later down the line.
-    NSString *customPasteboardDataUTI = @(PasteboardCustomData::cocoaType().characters());
+    RetainPtr customPasteboardDataUTI = @(PasteboardCustomData::cocoaType().characters());
     for (NSString *registeredTypeIdentifier in registeredTypeIdentifiers) {
         RetainPtr utType = [UTType typeWithIdentifier:registeredTypeIdentifier];
         if ([registeredTypeIdentifier isEqualToString:highestFidelityContentType]
@@ -836,7 +854,8 @@ static NSURL *linkTemporaryItemProviderFilesToDropStagingDirectory(NSURL *url, N
     // First, figure out which item providers we want to try and load files from.
     BOOL foundAnyDataToLoad = NO;
     RetainPtr<WebItemProviderPasteboard> protectedSelf = self;
-    for (NSItemProvider *itemProvider in _itemProviders.get()) {
+    // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
+    for (SUPPRESS_UNRETAINED_LOCAL NSItemProvider *itemProvider in _itemProviders.get()) {
         NSArray<NSString *> *typeIdentifiersToLoad = [protectedSelf typeIdentifiersToLoad:itemProvider];
         foundAnyDataToLoad |= typeIdentifiersToLoad.count;
         [loadResults addObject:[WebItemProviderLoadResult loadResultWithItemProvider:itemProvider typesToLoad:typeIdentifiersToLoad]];
@@ -858,7 +877,7 @@ static NSURL *linkTemporaryItemProviderFilesToDropStagingDirectory(NSURL *url, N
                 // After executing this completion block, UIKit removes the file at the given URL. However, we need this data to persist longer for the web content process.
                 // To address this, we hard link the given URL to a new temporary file in the temporary directory. This follows the same flow as regular file upload, in
                 // WKFileUploadPanel.mm. The temporary files are cleaned up by the system at a later time.
-                if (NSURL *destination = linkTemporaryItemProviderFilesToDropStagingDirectory(url, [protectedLoadResult itemProvider].suggestedName, protectedTypeToLoad.get())) {
+                if (RetainPtr destination = linkTemporaryItemProviderFilesToDropStagingDirectory(url, [protectedLoadResult itemProvider].suggestedName, protectedTypeToLoad.get())) {
                     [setFileURLsLock lock];
                     [protectedLoadResult setFileURL:destination forType:protectedTypeToLoad.get()];
                     [setFileURLsLock unlock];

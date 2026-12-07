@@ -71,6 +71,7 @@
 #import "VisibleSelection.h"
 #import "WebContentReader.h"
 #import <pal/spi/cocoa/NSAttributedStringSPI.h>
+#import <wtf/Borrow.h>
 #import <wtf/TZoneMallocInlines.h>
 
 #if ENABLE(MULTI_REPRESENTATION_HEIC)
@@ -135,25 +136,22 @@ static String preferredFilenameForElement(const HTMLImageElement& element)
 
 static RetainPtr<NSFileWrapper> fileWrapperForElement(const HTMLImageElement& element)
 {
-    if (RefPtr cachedImage = element.cachedImage()) {
-        if (RefPtr sharedBuffer = cachedImage->resourceBuffer()) {
-            RetainPtr wrapper = adoptNS([[NSFileWrapper alloc] initRegularFileWithContents:sharedBuffer->makeContiguous()->createNSData().get()]);
-            [wrapper setPreferredFilename:preferredFilenameForElement(element).createNSString().get()];
-            return wrapper;
-        }
+    RefPtr cachedImage = element.cachedImage();
+    if (!cachedImage || cachedImage->errorOccurred()) {
+        if (CheckedPtr renderImage = dynamicDowncast<RenderImage>(element.renderer()))
+            cachedImage = renderImage->cachedImage();
     }
 
-    CheckedPtr renderer = element.renderer();
-    if (CheckedPtr renderImage = dynamicDowncast<RenderImage>(renderer)) {
-        RefPtr image = renderImage->cachedImage();
-        if (image && !image->errorOccurred()) {
-            RetainPtr<NSFileWrapper> wrapper = adoptNS([[NSFileWrapper alloc] initRegularFileWithContents:(__bridge NSData *)protect(image->imageForRenderer(renderer))->adapter().tiffRepresentation()]);
-            [wrapper setPreferredFilename:@"image.tiff"];
-            return wrapper;
-        }
-    }
+    if (!cachedImage || cachedImage->errorOccurred())
+        return nil;
 
-    return nil;
+    RefPtr sharedBuffer = cachedImage->resourceBuffer();
+    if (!sharedBuffer)
+        return nil;
+
+    RetainPtr wrapper = adoptNS([[NSFileWrapper alloc] initRegularFileWithContents:sharedBuffer->makeContiguous()->createNSData().get()]);
+    [wrapper setPreferredFilename:preferredFilenameForElement(element).createNSString().get()];
+    return wrapper;
 }
 
 static RetainPtr<NSFileWrapper> fileWrapperForElement(const HTMLAttachmentElement& element)
@@ -178,7 +176,7 @@ static RetainPtr<NSAttributedString> attributedStringWithAttachmentForFileWrappe
         return adoptNS([[NSAttributedString alloc] initWithString:@" "]).autorelease();
 
     RetainPtr attachment = adoptNS([[PlatformNSTextAttachment alloc] initWithFileWrapper:fileWrapper]);
-    return [NSAttributedString attributedStringWithAttachment:attachment.get()];
+    return [NSAttributedString attributedStringWithAttachment:checked_objc_cast<NSTextAttachment>(attachment.get())];
 }
 
 static RetainPtr<NSAttributedString> attributedStringWithAttachmentForElement(const HTMLImageElement& element)
@@ -258,7 +256,7 @@ static bool hasAncestorQualifyingForWritingToolsPreservation(Element* ancestor, 
 }
 #endif // ENABLE(WRITING_TOOLS)
 
-static RefPtr<Element> enclosingElement(const Node& node, ElementCache<RefPtr<Element>>& cache, Function<bool(Element *)>&& predicate)
+static RefPtr<Element> enclosingElement(const Node& node, ElementCache<RefPtr<Element>>& cache, NOESCAPE const Function<bool(Element*)>& predicate)
 {
     Vector<Ref<Element>> ancestors;
     RefPtr<Element> result;
@@ -277,7 +275,7 @@ static RefPtr<Element> enclosingElement(const Node& node, ElementCache<RefPtr<El
         ancestors.append(ancestor);
     }
 
-    for (auto& ancestor : ancestors)
+    for (auto& ancestor : borrow(ancestors))
         cache.add(ancestor.get(), result);
 
     return result;
@@ -370,15 +368,15 @@ static void updateAttributes(const Node* node, const Style::ComputedStyle& style
     else
         [attributes removeObjectForKey:NSStrikethroughStyleAttributeName];
 
-    CheckedRef fontCascade = style.fontCascade();
-    if (auto ctFont = fontCascade->primaryFont().ctFont())
-        [attributes setObject:(__bridge PlatformFont *)ctFont forKey:NSFontAttributeName];
+    auto& fontCascade = style.fontCascade();
+    if (RetainPtr ctFont = fontCascade.primaryFont().ctFont())
+        [attributes setObject:(__bridge PlatformFont *)ctFont.get() forKey:NSFontAttributeName];
     else {
-        auto size = fontCascade->primaryFont().platformData().size();
+        auto size = fontCascade.primaryFont().platformData().size();
 #if PLATFORM(IOS_FAMILY)
         PlatformFont *platformFont = [PlatformFontClass systemFontOfSize:size];
 #else
-        PlatformFont *platformFont = [[NSFontManager sharedFontManager] convertFont:WebDefaultFont() toSize:size];
+        RetainPtr platformFont = [[NSFontManager sharedFontManager] convertFont:protect(WebDefaultFont()) toSize:size];
 #endif
         [attributes setObject:platformFont forKey:NSFontAttributeName];
     }
@@ -424,7 +422,7 @@ static void updateAttributes(const Node* node, const Style::ComputedStyle& style
     else
         [attributes removeObjectForKey:NSForegroundColorAttributeName];
 
-    auto backgroundColor = style.visitedDependentBackgroundColorApplyingColorFilter();
+    auto backgroundColor = style.visitedDependentUsedBackgroundColorApplyingColorFilter();
     if (backgroundColor.isVisible())
         [attributes setObject:cocoaColor(backgroundColor).get() forKey:NSBackgroundColorAttributeName];
     else
@@ -496,8 +494,9 @@ static AttributedString editingAttributedStringInternal(const SimpleRange& range
             node = it.range().start.container.ptr();
         CheckedPtr renderer = node->renderer();
 
+        // updateAttributes() reads non-inherited properties like the background color. For text these are its parent's.
         if (renderer)
-            updateAttributes(node.get(), protect(renderer->style()), includedElements, elementQualifiesForWritingToolsPreservationCache, enclosingLinkCache, enclosingListCache, attributes.get(), textListsForListElements, clientPreservedNodes);
+            updateAttributes(node.get(), protect(is<RenderText>(*renderer) ? renderer->parent()->style() : renderer->style()), includedElements, elementQualifiesForWritingToolsPreservationCache, enclosingLinkCache, enclosingListCache, attributes.get(), textListsForListElements, clientPreservedNodes);
         else if (!includedElements.contains(IncludedElement::NonRenderedContent))
             continue;
 

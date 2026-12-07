@@ -33,15 +33,17 @@
 #include "YarrCanonicalize.h"
 #include "YarrParser.h"
 #include <limits>
+#include <mutex>
 #include <wtf/BitSet.h>
 #include <wtf/DataLog.h>
+#include <wtf/NeverDestroyed.h>
 #include <wtf/StackCheck.h>
 #include <wtf/TriState.h>
 #include <wtf/Vector.h>
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
-namespace JSC { namespace Yarr {
+namespace JSC::Yarr {
 
 #include "RegExpJitTables.h"
 
@@ -70,7 +72,7 @@ public:
         m_invertedStrings = false;
     }
 
-    void NODELETE combiningSetOp(CharacterClassSetOp setOp)
+    NODELETE void combiningSetOp(CharacterClassSetOp setOp)
     {
         ASSERT(m_setOp == CharacterClassSetOp::Default || m_setOp == setOp);
         m_setOp = setOp;
@@ -455,12 +457,12 @@ public:
         nonLatin1OpSorted(rhsSortedMatches32, rhsRanges32);
     }
 
-    bool NODELETE hasInvertedStrings()
+    NODELETE bool hasInvertedStrings()
     {
         return m_invertedStrings;
     }
 
-    static ALWAYS_INLINE int NODELETE compareUTF32Strings(const Vector<char32_t>& a, const Vector<char32_t>& b)
+    NODELETE static ALWAYS_INLINE int compareUTF32Strings(const Vector<char32_t>& a, const Vector<char32_t>& b)
     {
         // Longer strings before shorter.
         if (a.size() > b.size())
@@ -509,7 +511,7 @@ public:
         return characterClass;
     }
 
-    void NODELETE setIsCaseInsensitive(bool ignoreCase)
+    NODELETE void setIsCaseInsensitive(bool ignoreCase)
     {
         m_isCaseInsensitive = ignoreCase;
     }
@@ -1155,12 +1157,12 @@ private:
         return widths;
     }
 
-    bool NODELETE anyCharacter()
+    NODELETE bool anyCharacter()
     {
         return m_anyCharacter;
     }
 
-    bool NODELETE isUnionSetOp() { return m_setOp == CharacterClassSetOp::Default || m_setOp == CharacterClassSetOp::Union; }
+    NODELETE bool isUnionSetOp() { return m_setOp == CharacterClassSetOp::Default || m_setOp == CharacterClassSetOp::Union; }
 
     bool m_isCaseInsensitive : 1;
     bool m_anyCharacter : 1;
@@ -1185,7 +1187,29 @@ static std::unique_ptr<CharacterClass> invertedCharacterClass(const CharacterCla
     return constructor.charClass();
 }
 
-CharacterClass* YarrPattern::unicodeCharacterClassFor(BuiltInCharacterClassID unicodeClassID, bool ignoreCase, bool invert)
+template<std::unique_ptr<CharacterClass> (*create)()>
+const CharacterClass* YarrPattern::sharedCharacterClass()
+{
+    static LazyNeverDestroyed<std::unique_ptr<CharacterClass>> characterClass;
+    static std::once_flag onceFlag;
+    std::call_once(onceFlag, [] {
+        characterClass.construct(create());
+    });
+    return characterClass->get();
+}
+
+const CharacterClass* YarrPattern::anyCharacterClass() { return sharedCharacterClass<anycharCreate>(); }
+const CharacterClass* YarrPattern::newlineCharacterClass() { return sharedCharacterClass<newlineCreate>(); }
+const CharacterClass* YarrPattern::digitsCharacterClass() { return sharedCharacterClass<digitsCreate>(); }
+const CharacterClass* YarrPattern::spacesCharacterClass() { return sharedCharacterClass<spacesCreate>(); }
+const CharacterClass* YarrPattern::wordcharCharacterClass() { return sharedCharacterClass<wordcharCreate>(); }
+const CharacterClass* YarrPattern::wordUnicodeIgnoreCaseCharCharacterClass() { return sharedCharacterClass<wordUnicodeIgnoreCaseCharCreate>(); }
+const CharacterClass* YarrPattern::nondigitsCharacterClass() { return sharedCharacterClass<nondigitsCreate>(); }
+const CharacterClass* YarrPattern::nonspacesCharacterClass() { return sharedCharacterClass<nonspacesCreate>(); }
+const CharacterClass* YarrPattern::nonwordcharCharacterClass() { return sharedCharacterClass<nonwordcharCreate>(); }
+const CharacterClass* YarrPattern::nonwordUnicodeIgnoreCaseCharCharacterClass() { return sharedCharacterClass<nonwordUnicodeIgnoreCaseCharCreate>(); }
+
+const CharacterClass* YarrPattern::unicodeCharacterClassFor(BuiltInCharacterClassID unicodeClassID, bool ignoreCase, bool invert)
 {
     ASSERT(unicodeClassID >= BuiltInCharacterClassID::BaseUnicodePropertyID);
 
@@ -1230,12 +1254,12 @@ class YarrPatternConstructor {
             return &m_alternative->m_terms[m_termIndex];
         }
 
-        bool NODELETE hasNamedGroup()
+        NODELETE bool hasNamedGroup()
         {
             return !m_namedGroup.isNull();
         }
 
-        const String NODELETE namedGroup()
+        NODELETE const String namedGroup()
         {
             return m_namedGroup;
         }
@@ -1317,12 +1341,7 @@ public:
                 if (namedGroupIndicesIter == m_pattern.m_namedGroupToParenIndices.end())
                     continue;
 
-                unsigned namedGroupSubpatternId = namedGroupIndicesIter->value.last();
-                if (namedGroupSubpatternId == term->backReferenceSubpatternId) {
-                    term->backReferenceSubpatternId = 0;
-                    continue;
-                }
-                term->backReferenceSubpatternId = namedGroupSubpatternId;
+                term->backReferenceSubpatternId = namedGroupIndicesIter->value.last();
                 term->convertToNamedBackreference();
                 m_pattern.m_containsBackreferences = true;
             } else if (term->backReferenceSubpatternId && term->backReferenceSubpatternId <= m_pattern.m_numSubpatterns) {
@@ -1414,7 +1433,7 @@ public:
                 m_alternative->m_terms.append(PatternTerm(m_pattern.newlineCharacterClass(), true, m_flags, parenthesisMatchDirection()));
             break;
         default: {
-            CharacterClass* characterClass = m_pattern.unicodeCharacterClassFor(classID, ignoreCase(), invert);
+            const CharacterClass* characterClass = m_pattern.unicodeCharacterClassFor(classID, ignoreCase(), invert);
             if (characterClass->hasStrings()) {
                 atomParenthesesSubpatternBegin(false);
                 unsigned alternativeCount = 0;
@@ -1447,7 +1466,7 @@ public:
         }
     }
 
-    void NODELETE atomCharacterClassBegin(bool invert = false)
+    NODELETE void atomCharacterClassBegin(bool invert = false)
     {
         m_invertCharacterClass = invert;
 
@@ -1486,7 +1505,7 @@ public:
             break;
         
         default: {
-            CharacterClass* characterClass = m_pattern.unicodeCharacterClassFor(classID, ignoreCase(), invert);
+            const CharacterClass* characterClass = m_pattern.unicodeCharacterClassFor(classID, ignoreCase(), invert);
             if (!invert)
                 m_currentCharacterClassConstructor->append(characterClass);
             else
@@ -1500,7 +1519,7 @@ public:
         m_currentCharacterClassConstructor->atomClassStringDisjunction(utf32Strings);
     }
 
-    void NODELETE atomCharacterClassSetOp(CharacterClassSetOp setOp)
+    NODELETE void atomCharacterClassSetOp(CharacterClassSetOp setOp)
     {
         m_currentCharacterClassConstructor->combiningSetOp(setOp);
     }
@@ -1674,6 +1693,26 @@ public:
 
         if (shouldTryConvertingForwardReferencesToBackreferences && parenthesisMatchDirection() == Forward)
             tryConvertingForwardReferencesToBackreferences();
+
+        if (lastTerm.matchDirection() == Backward && parenthesisMatchDirection() == Forward)
+            putTermsInMatchOrder(lastTerm.parentheses.disjunction);
+    }
+
+    void putTermsInMatchOrder(PatternDisjunction* disjunction)
+    {
+        if (!isSafeToRecurse()) [[unlikely]] {
+            m_error = ErrorCode::TooManyDisjunctions;
+            return;
+        }
+
+        for (auto& alternative : disjunction->m_alternatives) {
+            ASSERT(alternative->matchDirection() == Backward);
+            alternative->m_terms.reverse();
+            for (auto& term : alternative->m_terms) {
+                if ((term.type == PatternTerm::Type::ParenthesesSubpattern || term.type == PatternTerm::Type::ParentheticalAssertion) && term.matchDirection() == Backward)
+                    putTermsInMatchOrder(term.parentheses.disjunction);
+            }
+        }
     }
 
     void atomBackReference(unsigned subpatternId)
@@ -1749,10 +1788,6 @@ public:
         m_alternative->m_terms.append(PatternTerm::NamedForwardReference(m_flags));
         PatternTerm& term = m_alternative->lastTerm();
         term.m_matchDirection = parenthesisMatchDirection();
-        // We record the current subpatternId, which we use when we try to convert to a back reference.
-        // To convert this forward reference to a back reference, the patternId for the named groups must be greater than the
-        // subpatternId we save here. We'll change it then.
-        term.backReferenceSubpatternId = m_pattern.m_numSubpatterns;
         m_forwardReferencesInLookbehind.append(UnresolvedForwardReference(m_alternative, m_alternative->lastTermIndex(), subpatternName));
     }
 
@@ -1822,8 +1857,7 @@ public:
     // std::nullopt when one of those has to be matched, i.e. this alternative cannot match at all.
     std::optional<Vector<PatternTerm>> copyTerms(PatternAlternative* alternative, bool filterStartsWithBOL)
     {
-        Vector<PatternTerm> copiedTerms;
-        copiedTerms.reserveInitialCapacity(alternative->m_terms.size());
+        Vector<PatternTerm> copiedTerms(ReserveCapacityTag { }, alternative->m_terms.size());
         for (auto& term : alternative->m_terms) {
             if (auto copied = copyTerm(term, filterStartsWithBOL)) {
                 copiedTerms.append(WTF::move(*copied));
@@ -1947,12 +1981,12 @@ public:
         m_alternative = m_alternative->m_parent->addNewAlternative(m_pattern.m_numSubpatterns, parenthesisMatchDirection());
     }
 
-    inline bool NODELETE abortedDueToError() const
+    NODELETE inline bool abortedDueToError() const
     {
         return hasError(m_error);
     }
 
-    inline ErrorCode NODELETE abortErrorCode() const
+    NODELETE inline ErrorCode abortErrorCode() const
     {
         return m_error;
     }
@@ -2079,7 +2113,7 @@ public:
                 break;
 
             case PatternTerm::Type::ParentheticalAssertion: {
-                unsigned disjunctionInitialInputPosition = (term.matchDirection() == Forward) ? currentInputPosition.value() : 0;
+                unsigned disjunctionInitialInputPosition = (term.matchDirection() == Forward && alternative->matchDirection() == Forward) ? currentInputPosition.value() : 0;
                 term.inputPosition = currentInputPosition;
                 term.frameLocation = currentCallFrameSize;
                 currentCallFrameSize += YarrStackSpaceForBackTrackInfoParentheticalAssertion;
@@ -2586,7 +2620,7 @@ public:
         if (m_pattern.sticky())
             return;
 
-        CharacterClass* dotCharacterClass = dotAll() ? m_pattern.anyCharacterClass() : m_pattern.newlineCharacterClass();
+        const CharacterClass* dotCharacterClass = dotAll() ? m_pattern.anyCharacterClass() : m_pattern.newlineCharacterClass();
         PatternAlternative* alternative = alternatives[0].get();
         Vector<PatternTerm>& terms = alternative->m_terms;
         if (terms.size() >= 3) {
@@ -2765,123 +2799,70 @@ public:
             return false;
         };
 
-        auto tryExtractSpaces = [&]() -> bool {
-            PatternDisjunction* disjunction = m_pattern.m_body;
-            auto& alternatives = disjunction->m_alternatives;
-            if (alternatives.size() != 1)
-                return false;
+        auto spacesPatternOf = [&](PatternAlternative* alternative) -> SpecificPattern {
+            auto& terms = alternative->m_terms;
+            if (terms.isEmpty())
+                return SpecificPattern::None;
 
-            auto* alternative = alternatives[0].get();
-            if (alternative->m_terms.isEmpty())
-                return false;
+            auto isSpaces = [&](const PatternTerm& term, unsigned inputPosition, QuantifierType quantityType, unsigned minCount, unsigned maxCount) {
+                return !term.invert()
+                    && term.type == PatternTerm::Type::CharacterClass
+                    && term.characterClass == m_pattern.spacesCharacterClass()
+                    && term.inputPosition == inputPosition
+                    && term.quantityType == quantityType
+                    && term.quantityMinCount == minCount
+                    && term.quantityMaxCount == maxCount;
+            };
 
-            if (m_pattern.m_containsBOL) {
-                auto& termFirst = alternative->m_terms.first();
-                if (termFirst.invert() || termFirst.type != PatternTerm::Type::AssertionBOL)
-                    return false;
-
-                if (alternative->m_terms.size() == 2) {
-                    // ^\s*
-                    auto& term1 = alternative->m_terms[1];
-                    if (term1.invert() || term1.type != PatternTerm::Type::CharacterClass || term1.characterClass != m_pattern.spacesCharacterClass())
-                        return false;
-                    if (term1.inputPosition)
-                        return false;
-                    if (term1.quantityType != QuantifierType::Greedy)
-                        return false;
-                    if (term1.quantityMinCount)
-                        return false;
-                    if (term1.quantityMaxCount != quantifyInfinite)
-                        return false;
-
-                    m_pattern.m_specificPattern = SpecificPattern::LeadingSpacesStar;
-                    return true;
-                }
-
-                if (alternative->m_terms.size() == 3) {
-                    // ^\s+
-                    auto& term1 = alternative->m_terms[1];
-                    if (term1.invert() || term1.type != PatternTerm::Type::CharacterClass || term1.characterClass != m_pattern.spacesCharacterClass())
-                        return false;
-                    if (term1.inputPosition)
-                        return false;
-                    if (term1.quantityType != QuantifierType::FixedCount)
-                        return false;
-                    if (term1.quantityMinCount != 1)
-                        return false;
-                    if (term1.quantityMaxCount != 1)
-                        return false;
-
-                    auto& term2 = alternative->m_terms[2];
-                    if (term2.invert() || term2.type != PatternTerm::Type::CharacterClass || term2.characterClass != m_pattern.spacesCharacterClass())
-                        return false;
-                    if (term2.inputPosition != 1)
-                        return false;
-                    if (term2.quantityType != QuantifierType::Greedy)
-                        return false;
-                    if (term2.quantityMinCount)
-                        return false;
-                    if (term2.quantityMaxCount != quantifyInfinite)
-                        return false;
-
-                    m_pattern.m_specificPattern = SpecificPattern::LeadingSpacesPlus;
-                    return true;
-                }
-                return false;
+            auto& termFirst = terms.first();
+            if (!termFirst.invert() && termFirst.type == PatternTerm::Type::AssertionBOL) {
+                // ^\s*
+                if (terms.size() == 2 && isSpaces(terms[1], 0, QuantifierType::Greedy, 0, quantifyInfinite))
+                    return SpecificPattern::LeadingSpacesStar;
+                // ^\s+
+                if (terms.size() == 3 && isSpaces(terms[1], 0, QuantifierType::FixedCount, 1, 1) && isSpaces(terms[2], 1, QuantifierType::Greedy, 0, quantifyInfinite))
+                    return SpecificPattern::LeadingSpacesPlus;
+                return SpecificPattern::None;
             }
 
-            auto& termLast = alternative->m_terms.last();
+            auto& termLast = terms.last();
             if (termLast.invert() || termLast.type != PatternTerm::Type::AssertionEOL)
+                return SpecificPattern::None;
+            // \s*$
+            if (terms.size() == 2 && isSpaces(terms[0], 0, QuantifierType::Greedy, 0, quantifyInfinite))
+                return SpecificPattern::TrailingSpacesStar;
+            // \s+$
+            if (terms.size() == 3 && isSpaces(terms[0], 0, QuantifierType::FixedCount, 1, 1) && isSpaces(terms[1], 1, QuantifierType::Greedy, 0, quantifyInfinite))
+                return SpecificPattern::TrailingSpacesPlus;
+            return SpecificPattern::None;
+        };
+
+        auto tryExtractSpaces = [&] -> bool {
+            auto& alternatives = m_pattern.m_body->m_alternatives;
+            if (alternatives.size() == 1) {
+                auto specificPattern = spacesPatternOf(alternatives[0].get());
+                if (specificPattern == SpecificPattern::None)
+                    return false;
+                m_pattern.m_specificPattern = specificPattern;
+                return true;
+            }
+
+            // optimizeBOL() appends a copy of every alternative that does not start with ^, so ^\s*|\s*$
+            // arrives here as the three alternatives ^\s*, \s*$, and \s*$.
+            if (alternatives.size() != 3)
                 return false;
-
-            if (alternative->m_terms.size() == 2) {
-                // \s*$
-                auto& term0 = alternative->m_terms[0];
-                if (term0.invert() || term0.type != PatternTerm::Type::CharacterClass || term0.characterClass != m_pattern.spacesCharacterClass())
-                    return false;
-                if (term0.inputPosition)
-                    return false;
-                if (term0.quantityType != QuantifierType::Greedy)
-                    return false;
-                if (term0.quantityMinCount)
-                    return false;
-                if (term0.quantityMaxCount != quantifyInfinite)
-                    return false;
-
-                m_pattern.m_specificPattern = SpecificPattern::TrailingSpacesStar;
+            auto leading = spacesPatternOf(alternatives[0].get());
+            auto trailing = spacesPatternOf(alternatives[1].get());
+            if (spacesPatternOf(alternatives[2].get()) != trailing)
+                return false;
+            if (leading == SpecificPattern::LeadingSpacesStar && trailing == SpecificPattern::TrailingSpacesStar) {
+                m_pattern.m_specificPattern = SpecificPattern::LeadingOrTrailingSpacesStar;
                 return true;
             }
-
-            if (alternative->m_terms.size() == 3) {
-                // \s+$
-                auto& term0 = alternative->m_terms[0];
-                if (term0.invert() || term0.type != PatternTerm::Type::CharacterClass || term0.characterClass != m_pattern.spacesCharacterClass())
-                    return false;
-                if (term0.inputPosition)
-                    return false;
-                if (term0.quantityType != QuantifierType::FixedCount)
-                    return false;
-                if (term0.quantityMinCount != 1)
-                    return false;
-                if (term0.quantityMaxCount != 1)
-                    return false;
-
-                auto& term1 = alternative->m_terms[1];
-                if (term1.invert() || term1.type != PatternTerm::Type::CharacterClass || term1.characterClass != m_pattern.spacesCharacterClass())
-                    return false;
-                if (term1.inputPosition != 1)
-                    return false;
-                if (term1.quantityType != QuantifierType::Greedy)
-                    return false;
-                if (term1.quantityMinCount)
-                    return false;
-                if (term1.quantityMaxCount != quantifyInfinite)
-                    return false;
-
-                m_pattern.m_specificPattern = SpecificPattern::TrailingSpacesPlus;
+            if (leading == SpecificPattern::LeadingSpacesPlus && trailing == SpecificPattern::TrailingSpacesPlus) {
+                m_pattern.m_specificPattern = SpecificPattern::LeadingOrTrailingSpacesPlus;
                 return true;
             }
-
             return false;
         };
 
@@ -2953,6 +2934,42 @@ public:
             return false;
         };
 
+        auto tryExtractOptionalCRThenLF = [&] -> bool {
+            // Detect patterns: \r?\n
+            // These patterns match LF (\n) and CRLF (\r\n)
+
+            auto& alternatives = m_pattern.m_body->m_alternatives;
+            if (alternatives.size() != 1)
+                return false;
+
+            auto* alternative = alternatives[0].get();
+            if (alternative->m_terms.size() != 2)
+                return false;
+
+            auto& term0 = alternative->m_terms[0];
+            if (term0.type != PatternTerm::Type::PatternCharacter)
+                return false;
+            if (term0.patternCharacter != '\r')
+                return false;
+            if (term0.quantityType != QuantifierType::Greedy)
+                return false;
+            if (term0.quantityMinCount || term0.quantityMaxCount != 1)
+                return false;
+
+            auto& term1 = alternative->m_terms[1];
+            if (term1.type != PatternTerm::Type::PatternCharacter)
+                return false;
+            if (term1.patternCharacter != '\n')
+                return false;
+            if (term1.quantityType != QuantifierType::FixedCount)
+                return false;
+            if (term1.quantityMinCount != 1 || term1.quantityMaxCount != 1)
+                return false;
+
+            m_pattern.m_specificPattern = SpecificPattern::OptionalCRThenLF;
+            return true;
+        };
+
         if (tryExtractAtom())
             return;
 
@@ -2964,9 +2981,12 @@ public:
 
         if (tryExtractNewlines())
             return;
+
+        if (tryExtractOptionalCRThenLF())
+            return;
     }
 
-    ErrorCode NODELETE error() { return m_error; }
+    NODELETE ErrorCode error() { return m_error; }
 
 private:
     class ParenthesisContext {
@@ -2981,7 +3001,7 @@ private:
             {
             }
 
-            void NODELETE restore(bool& isModifier, bool& invert, MatchDirection& matchDirection, OptionSet<Flags>& flags)
+            NODELETE void restore(bool& isModifier, bool& invert, MatchDirection& matchDirection, OptionSet<Flags>& flags)
             {
                 isModifier = m_isModifier;
                 invert = m_invert;
@@ -3012,7 +3032,7 @@ private:
             m_isModifier = false;
         }
 
-        void NODELETE pop()
+        NODELETE void pop()
         {
             ASSERT(m_stackDepth > 0);
 
@@ -3027,17 +3047,17 @@ private:
             }
         }
 
-        void NODELETE setModifier(bool isMod)
+        NODELETE void setModifier(bool isMod)
         {
             m_isModifier = isMod;
         }
 
-        bool NODELETE isModifier() const
+        NODELETE bool isModifier() const
         {
             return m_isModifier;
         }
 
-        void NODELETE setInvert(bool invert)
+        NODELETE void setInvert(bool invert)
         {
             m_invert = invert;
         }
@@ -3057,12 +3077,12 @@ private:
             return m_matchDirection;
         }
 
-        void NODELETE setFlags(OptionSet<Flags> flags)
+        NODELETE void setFlags(OptionSet<Flags> flags)
         {
             m_flags = flags;
         }
 
-        OptionSet<Flags> NODELETE flags() const
+        NODELETE OptionSet<Flags> flags() const
         {
             return m_flags;
         }
@@ -3092,27 +3112,27 @@ private:
         m_parenthesisContext.push();
     }
 
-    void NODELETE popParenthesisContext()
+    NODELETE void popParenthesisContext()
     {
         m_parenthesisContext.pop();
     }
 
-    void NODELETE setParenthesisInvert(bool invert)
+    NODELETE void setParenthesisInvert(bool invert)
     {
         m_parenthesisContext.setInvert(invert);
     }
 
-    bool NODELETE parenthesisInvert() const
+    NODELETE bool parenthesisInvert() const
     {
         return m_parenthesisContext.invert();
     }
 
-    void NODELETE setParenthesisMatchDirection(MatchDirection matchDirection)
+    NODELETE void setParenthesisMatchDirection(MatchDirection matchDirection)
     {
         m_parenthesisContext.setMatchDirection(matchDirection);
     }
 
-    MatchDirection NODELETE parenthesisMatchDirection() const
+    NODELETE MatchDirection parenthesisMatchDirection() const
     {
         return m_parenthesisContext.matchDirection();
     }
@@ -3220,7 +3240,7 @@ void dumpChar32(PrintStream& out, char32_t c)
         out.printf("0x%04x", c);
 }
 
-void dumpCharacterClass(PrintStream& out, YarrPattern* pattern, CharacterClass* characterClass)
+void dumpCharacterClass(PrintStream& out, YarrPattern* pattern, const CharacterClass* characterClass)
 {
     if (pattern) {
         if (characterClass == pattern->anyCharacterClass()) {
@@ -3637,6 +3657,56 @@ std::optional<char16_t> CharacterClass::hasSharedLeadSurrogate() const
     return commonLeadSurrogate;
 }
 
+CharacterClassBitTable::CharacterClassBitTable(const CharacterClass& characterClass)
+{
+    constexpr unsigned bitsPerWord = 1 << wordShift;
+    static_assert(!(maxLimit % bitsPerWord));
+    static_assert((maxLimit >> wordShift) <= std::numeric_limits<uint16_t>::max());
+
+    Vector<uint64_t> bits(FillWith { }, maxLimit >> wordShift, 0);
+    auto addRange = [&](char32_t begin, char32_t end) {
+        if (begin >= maxLimit)
+            return;
+        end = std::min<char32_t>(end, maxLimit - 1);
+        unsigned firstWord = begin >> wordShift;
+        unsigned lastWord = end >> wordShift;
+        for (unsigned word = firstWord; word <= lastWord; ++word) {
+            uint64_t mask = ~0ULL;
+            if (word == firstWord)
+                mask &= ~0ULL << (begin % bitsPerWord);
+            if (word == lastWord)
+                mask &= ~0ULL >> (bitsPerWord - 1 - end % bitsPerWord);
+            bits[word] |= mask;
+        }
+    };
+    for (auto character : characterClass.m_matches8)
+        addRange(character, character);
+    for (auto range : characterClass.m_ranges8)
+        addRange(range.begin, range.end);
+    for (auto character : characterClass.m_matches32)
+        addRange(character, character);
+    for (auto range : characterClass.m_ranges32)
+        addRange(range.begin, range.end);
+    while (!bits.isEmpty() && !bits.last())
+        bits.removeLast();
+
+    Vector<uint64_t> uniqueWords(ReserveCapacityTag { }, bits.size());
+    for (size_t i = 0; i < bits.size(); ++i) {
+        if (!i || bits[i] != bits[i - 1])
+            uniqueWords.append(bits[i]);
+    }
+    std::ranges::sort(uniqueWords);
+    removeRepeatedElements(uniqueWords);
+
+    uint16_t wordIndex = 0;
+    m_wordIndices = FixedVector<uint16_t>::createWithSizeFromGenerator(bits.size(), [&](size_t i) {
+        if (!i || bits[i] != bits[i - 1])
+            wordIndex = std::ranges::lower_bound(uniqueWords, bits[i]) - uniqueWords.begin();
+        return wordIndex;
+    });
+    m_words = FixedVector<uint64_t>(WTF::move(uniqueWords));
+}
+
 class FirstCharacterBitmapBuilder {
 public:
     explicit FirstCharacterBitmapBuilder(WTF::BitSet<256>& bitmap)
@@ -3826,6 +3896,6 @@ std::optional<WTF::BitSet<256>> computeFirstCharacterBitmap(StringView patternSt
     return bitmap;
 }
 
-} } // namespace JSC::Yarr
+} // namespace JSC::Yarr
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END

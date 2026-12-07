@@ -25,6 +25,7 @@
 
 #include "config.h"
 
+#include <array>
 #include <chrono>
 #include <thread>
 
@@ -36,15 +37,15 @@
 
 namespace TestWebKitAPI {
 
-static char const* textItem(size_t index)
+static ASCIILiteral textItem(size_t index)
 {
-    static char const* items[] = { "first", "second", "third", "fourth", "fifth", "sixth" };
-    return index < sizeof(items) / sizeof(items[0]) ? items[index] : nullptr;
+    static constexpr std::array items { "first"_s, "second"_s, "third"_s, "fourth"_s, "fifth"_s, "sixth"_s };
+    return index < items.size() ? items[index] : nullptr;
 }
 
-static CString toUpper(const CString& lower)
+static ASCIICString toUpper(const ASCIICString& lower)
 {
-    CString upper = lower;
+    ASCIICString upper = lower;
     for (auto& character : upper.mutableSpan())
         character = toASCIIUpper(character);
     return upper;
@@ -54,8 +55,8 @@ template <size_t BufferSize>
 class ToUpperConverter {
 public:
     ToUpperConverter()
-        : m_lowerQueue(SynchronizedFixedQueue<CString, BufferSize>::create())
-        , m_upperQueue(SynchronizedFixedQueue<CString, BufferSize>::create())
+        : m_lowerQueue(SynchronizedFixedQueue<ASCIICString, BufferSize>::create())
+        , m_upperQueue(SynchronizedFixedQueue<ASCIICString, BufferSize>::create())
     {
     }
 
@@ -79,10 +80,10 @@ public:
             return;
 
         produceQueue()->dispatch([this] {
-            CString lower;
-            while (m_lowerQueue->dequeue(lower)) {
-                m_upperQueue->enqueue(toUpper(lower));
-                EXPECT_TRUE(lower == textItem(m_produceCount++));
+            ASCIICString lower;
+            while (auto lower = m_lowerQueue->dequeue()) {
+                m_upperQueue->enqueue(toUpper(*lower));
+                EXPECT_TRUE(*lower == textItem(m_produceCount++));
                 std::this_thread::sleep_for(std::chrono::milliseconds(10));
             }
             m_produceCloseSemaphore.signal();
@@ -95,15 +96,14 @@ public:
             return;
 
         consumeQueue()->dispatch([this] {
-            CString upper;
-            while (m_upperQueue->dequeue(upper)) {
-                EXPECT_TRUE(upper == toUpper(textItem(m_consumeCount++)));
+            while (auto upper = m_upperQueue->dequeue()) {
+                EXPECT_TRUE(*upper == toUpper(textItem(m_consumeCount++)));
                 std::this_thread::sleep_for(std::chrono::milliseconds(50));
             }
             m_consumeCloseSemaphore.signal();
         });
     }
-    
+
     void start()
     {
         startProducing();
@@ -136,7 +136,7 @@ public:
         stopConsuming();
     }
 
-    void enqueueLower(const CString& lower)
+    void enqueueLower(const ASCIICString& lower)
     {
         m_lowerQueue->enqueue(lower);
     }
@@ -148,8 +148,8 @@ public:
     const std::atomic<size_t>& consumeCount() const { return m_consumeCount; }
 
 private:
-    Ref<SynchronizedFixedQueue<CString, BufferSize>> m_lowerQueue;
-    Ref<SynchronizedFixedQueue<CString, BufferSize>> m_upperQueue;
+    Ref<SynchronizedFixedQueue<ASCIICString, BufferSize>> m_lowerQueue;
+    Ref<SynchronizedFixedQueue<ASCIICString, BufferSize>> m_upperQueue;
     RefPtr<WorkQueue> m_produceQueue;
     RefPtr<WorkQueue> m_consumeQueue;
     BinarySemaphore m_produceCloseSemaphore;
@@ -180,10 +180,8 @@ TEST(WTF_SynchronizedFixedQueue, ProduceOnly)
     EXPECT_TRUE(converter.isProducing() && !converter.isConsuming());
 
     size_t count = 0;
-    while (char const* item = textItem(count)) {
+    for (auto item = textItem(0); !item.isNull(); item = textItem(++count)) {
         converter.enqueueLower(item);
-        ++count;
-        
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
     while (converter.produceCount() < count)
@@ -215,10 +213,8 @@ TEST(WTF_SynchronizedFixedQueue, Limits)
     EXPECT_TRUE(converter.isProducing() && converter.isConsuming());
 
     size_t count = 0;
-    while (char const* item = textItem(count)) {
+    for (auto item = textItem(0); !item.isNull(); item = textItem(++count)) {
         converter.enqueueLower(item);
-        ++count;
-
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
     while (converter.consumeCount() < count)
@@ -229,6 +225,68 @@ TEST(WTF_SynchronizedFixedQueue, Limits)
     
     EXPECT_EQ(converter.produceCount(), count);
     EXPECT_EQ(converter.consumeCount(), count);
+}
+
+TEST(WTF_SynchronizedFixedQueue, RemoveAllMatching)
+{
+    auto queue = SynchronizedFixedQueue<int, 8U>::create();
+
+    // Removing from an empty queue removes nothing.
+    EXPECT_EQ(queue->removeAllMatching([](int) {
+        return true;
+    }), 0U);
+
+    for (int i = 1; i <= 6; ++i)
+        EXPECT_TRUE(queue->enqueue(i));
+
+    // No match.
+    EXPECT_EQ(queue->removeAllMatching([](int value) {
+        return value > 100;
+    }), 0U);
+
+    // Remove the even items; the order of the remaining items is preserved.
+    EXPECT_EQ(queue->removeAllMatching([](int value) {
+        return !(value % 2);
+    }), 3U);
+
+    EXPECT_EQ(queue->dequeue(), 1);
+    EXPECT_EQ(queue->dequeue(), 3);
+    EXPECT_EQ(queue->dequeue(), 5);
+
+    // Remove everything.
+    for (int i = 0; i < 4; ++i)
+        EXPECT_TRUE(queue->enqueue(i));
+    EXPECT_EQ(queue->removeAllMatching([](int) {
+        return true;
+    }), 4U);
+
+    // The queue is still usable.
+    EXPECT_TRUE(queue->enqueue(42));
+    EXPECT_EQ(queue->dequeue(), 42);
+}
+
+TEST(WTF_SynchronizedFixedQueue, RemoveAllMatchingWakesBlockedEnqueue)
+{
+    auto queue = SynchronizedFixedQueue<int, 2U>::create();
+    EXPECT_TRUE(queue->enqueue(1));
+    EXPECT_TRUE(queue->enqueue(2));
+
+    BinarySemaphore enqueued;
+    auto workQueue = WorkQueue::create("org.webkit.Enqueue"_s);
+    workQueue->dispatch([queue, &enqueued] {
+        // The queue is full, so this blocks until removeAllMatching() makes room.
+        EXPECT_TRUE(queue->enqueue(3));
+        enqueued.signal();
+    });
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    EXPECT_EQ(queue->removeAllMatching([](int value) {
+        return value == 1;
+    }), 1U);
+    enqueued.wait();
+
+    EXPECT_EQ(queue->dequeue(), 2);
+    EXPECT_EQ(queue->dequeue(), 3);
 }
 
 }

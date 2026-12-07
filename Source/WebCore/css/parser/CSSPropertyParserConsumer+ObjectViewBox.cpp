@@ -32,19 +32,17 @@
 #include "CSSPropertyParserState.h"
 #include "CSSValueKeywords.h"
 
-namespace WebCore {
-namespace CSSPropertyParserHelpers {
+namespace WebCore::CSSPropertyParserHelpers {
 
 RefPtr<CSSValue> consumeObjectViewBox(CSSParserTokenRange& range, CSS::PropertyParserState& state)
 {
     // <'object-view-box'> = none | <basic-shape-rect>
     // https://drafts.csswg.org/css-images-5/#the-object-view-box
 
-    if (range.peek().id() == CSSValueNone)
+    if (range.peek().id() == CSSValueID::None)
         return consumeIdent(range);
 
     return consumeBasicShapeRect(range, state);
 }
 
-} // namespace CSSPropertyParserHelpers
-} // namespace WebCore
+} // namespace WebCore::CSSPropertyParserHelpers

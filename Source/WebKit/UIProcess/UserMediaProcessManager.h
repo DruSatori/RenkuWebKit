@@ -34,7 +34,7 @@ class WebProcessProxy;
 
 class UserMediaProcessManager : public WebCore::RealtimeMediaSourceCenterObserver {
 public:
-    static UserMediaProcessManager& NODELETE singleton();
+    NODELETE static UserMediaProcessManager& singleton();
 
     UserMediaProcessManager();
 
@@ -42,7 +42,7 @@ public:
     void ref() const { ASSERT(this == &singleton()); }
     void deref() const { ASSERT(this == &singleton()); }
 
-    bool NODELETE willCreateMediaStream(UserMediaPermissionRequestManagerProxy&, const UserMediaPermissionRequestProxy&);
+    NODELETE bool willCreateMediaStream(UserMediaPermissionRequestManagerProxy&, const UserMediaPermissionRequestProxy&);
 
     void revokeSandboxExtensionsIfNeeded(WebProcessProxy&);
 

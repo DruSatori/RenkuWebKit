@@ -45,10 +45,10 @@ public:
     using PropertyRegistry = SVGPropertyOwnerRegistry<SVGGeometryElement, SVGGraphicsElement>;
 
     float pathLength() const { return m_pathLength->currentValue(); }
-    SVGAnimatedNumber& pathLengthAnimated() { return m_pathLength; }
+    SVGAnimatedNumber& pathLengthAnimated() LIFETIME_BOUND { return m_pathLength; }
 
 protected:
-    SVGGeometryElement(const QualifiedName&, Document&, UniqueRef<SVGPropertyRegistry>&&);
+    SVGGeometryElement(const QualifiedName&, Document&, const SVGPropertyRegistry&);
 
     void attributeChanged(const QualifiedName&, const AtomString& oldValue, const AtomString& newValue, AttributeModificationReason) override;
     void svgAttributeChanged(const QualifiedName&) override;

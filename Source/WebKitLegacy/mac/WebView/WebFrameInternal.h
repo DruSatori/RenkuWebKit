@@ -70,10 +70,10 @@ enum class WebRangeIsRelativeTo : uint8_t {
     Paragraph,
 };
 
-WebCore::LocalFrame* core(WebFrame *);
+NODELETE WebCore::LocalFrame* core(WebFrame *);
 WebFrame *kit(WebCore::LocalFrame *);
 
-WebCore::Page* core(WebView *);
+NODELETE WebCore::Page* core(WebView *);
 WebView *kit(WebCore::Page*);
 
 WebCore::EditableLinkBehavior core(WebKitEditableLinkBehavior);
@@ -100,6 +100,12 @@ WebView *getWebView(WebFrame *webFrame);
     BOOL isCommitting;
 #endif
     WeakPtr<LegacyWebPageInspectorController> webPageInspectorController;
+}
+@end
+
+@interface WebFrame () {
+@package
+    RetainPtr<WebFramePrivate> _private;
 }
 @end
 

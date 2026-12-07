@@ -35,8 +35,7 @@
 #include "StylePrimitiveNumericTypes+CSSValueConversion.h"
 #include "SystemFontDatabase.h"
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 // MARK: - Conversion
 
@@ -44,14 +43,14 @@ auto CSSValueConversion<FontWeight>::operator()(BuilderState& state, const CSSVa
 {
     if (auto* keywordValue = dynamicDowncast<CSSKeywordValue>(value)) {
         switch (auto valueID = keywordValue->valueID(); valueID) {
-        case CSSValueInvalid:
-        case CSSValueNormal:
+        case CSSValueID::Invalid:
+        case CSSValueID::Normal:
             return CSS::Keyword::Normal { };
-        case CSSValueBold:
+        case CSSValueID::Bold:
             return CSS::Keyword::Bold { };
-        case CSSValueBolder:
+        case CSSValueID::Bolder:
             return FontCascadeDescription::bolderWeight(state.parentStyle().fontDescription().weight());
-        case CSSValueLighter:
+        case CSSValueID::Lighter:
             return FontCascadeDescription::lighterWeight(state.parentStyle().fontDescription().weight());
         default:
             if (CSSPropertyParserHelpers::isSystemFontShorthand(valueID))
@@ -72,5 +71,4 @@ auto Blending<FontWeight>::blend(const FontWeight& a, const FontWeight& b, const
     return Style::blend(a.number(), b.number(), context);
 }
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

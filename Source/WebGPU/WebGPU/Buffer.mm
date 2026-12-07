@@ -27,8 +27,11 @@
 #import "Buffer.h"
 
 #import "APIConversions.h"
+#import "BindGroup.h"
 #import "CommandBuffer.h"
 #import "Device.h"
+#import "RenderBundle.h"
+#import "RenderBundleEncoder.h"
 
 #import <wtf/Borrow.h>
 #import <wtf/CheckedArithmetic.h>
@@ -38,12 +41,11 @@
 #if ENABLE(WEBGPU_SWIFT)
 #import "CxxBridging.h"
 #import <WebGPU/CxxBridgingPublic.h>
-#import <WebGPU/WGPUTextureImpl.h>
 #import <WebGPU/WebGPU.h>
 #import "WebGPUSwift-Generated.h"
 #endif
 
-namespace WebGPU {
+namespace WebGPU::Metal {
 
 template <typename T>
 static inline auto span(id<MTLBuffer> buffer)
@@ -58,7 +60,12 @@ static inline auto span(id<MTLBuffer> buffer, uint64_t byteOffset)
     return unsafeMakeSpan(static_cast<T*>(static_cast<void*>(byteSpan.data())), (byteOffset < buffer.length) ? (buffer.length - byteOffset) / sizeof(T) : 0);
 }
 
-static bool NODELETE validateDescriptor(const Device& device, const WGPUBufferDescriptor& descriptor)
+// The usages a mappable buffer may have. Constants, so that the NODELETE functions below do not
+// construct OptionSets from initializer lists.
+static constexpr OptionSet<WebGPU::BufferUsage> mapReadBufferUsages { WebGPU::BufferUsage::CopyDestination, WebGPU::BufferUsage::MapRead };
+static constexpr OptionSet<WebGPU::BufferUsage> mapWriteBufferUsages { WebGPU::BufferUsage::CopySource, WebGPU::BufferUsage::MapWrite };
+
+NODELETE static bool validateDescriptor(const Device& device, const WebGPU::BufferDescriptor& descriptor)
 {
     UNUSED_PARAM(device);
 
@@ -69,13 +76,13 @@ static bool NODELETE validateDescriptor(const Device& device, const WGPUBufferDe
 
     // FIXME: "If any of the bits of descriptor’s usage aren’t present in this device’s [[allowed buffer usages]] return false."
 
-    if ((descriptor.usage & WGPUBufferUsage_MapRead) && (descriptor.usage & WGPUBufferUsage_MapWrite))
+    if (descriptor.usage.contains(WebGPU::BufferUsage::MapRead) && descriptor.usage.contains(WebGPU::BufferUsage::MapWrite))
         return false;
 
     return true;
 }
 
-static bool NODELETE validateCreateBuffer(const Device& device, const WGPUBufferDescriptor& descriptor)
+NODELETE static bool validateCreateBuffer(const Device& device, const WebGPU::BufferDescriptor& descriptor)
 {
     if (!device.isValid())
         return false;
@@ -84,17 +91,13 @@ static bool NODELETE validateCreateBuffer(const Device& device, const WGPUBuffer
         return false;
 
     auto usage = descriptor.usage;
-    if (!usage)
+    if (usage.isEmpty() || usage.contains(WebGPU::BufferUsage::Invalid))
         return false;
 
-    constexpr auto allUsages = (WGPUBufferUsage_MapRead | WGPUBufferUsage_MapWrite | WGPUBufferUsage_CopySrc | WGPUBufferUsage_CopyDst | WGPUBufferUsage_Index | WGPUBufferUsage_Vertex | WGPUBufferUsage_Uniform | WGPUBufferUsage_Storage | WGPUBufferUsage_Indirect | WGPUBufferUsage_QueryResolve);
-    if (!(usage & allUsages) || usage > allUsages)
+    if (usage.contains(WebGPU::BufferUsage::MapRead) && !usage.containsOnly(mapReadBufferUsages))
         return false;
 
-    if ((usage & WGPUBufferUsage_MapRead) && (usage & ~WGPUBufferUsage_CopyDst & ~WGPUBufferUsage_MapRead))
-        return false;
-
-    if ((usage & WGPUBufferUsage_MapWrite) && (usage & ~WGPUBufferUsage_CopySrc & ~WGPUBufferUsage_MapWrite))
+    if (usage.contains(WebGPU::BufferUsage::MapWrite) && !usage.containsOnly(mapWriteBufferUsages))
         return false;
 
     if (descriptor.mappedAtCreation && (descriptor.size % 4))
@@ -106,13 +109,13 @@ static bool NODELETE validateCreateBuffer(const Device& device, const WGPUBuffer
     return true;
 }
 
-static MTLStorageMode NODELETE storageMode(bool deviceHasUnifiedMemory, WGPUBufferUsageFlags usage, bool mappedAtCreation)
+NODELETE static MTLStorageMode storageMode(bool deviceHasUnifiedMemory, OptionSet<WebGPU::BufferUsage> usage, bool mappedAtCreation)
 {
     if (deviceHasUnifiedMemory)
         return MTLStorageModeShared;
 #if PLATFORM(MAC) || PLATFORM(MACCATALYST)
     ALLOW_DEPRECATED_DECLARATIONS_BEGIN
-    if (usage & (WGPUBufferUsage_MapRead | WGPUBufferUsage_MapWrite | WGPUBufferUsage_Index))
+    if (usage.contains(WebGPU::BufferUsage::MapRead) || usage.contains(WebGPU::BufferUsage::MapWrite) || usage.contains(WebGPU::BufferUsage::Index))
         return MTLStorageModeManaged;
     if (mappedAtCreation)
         return MTLStorageModeManaged;
@@ -138,7 +141,19 @@ id<MTLBuffer> Device::safeCreateBuffer(NSUInteger length, bool skipAttribution) 
     return safeCreateBuffer(length, MTLStorageModeShared, skipAttribution);
 }
 
-Ref<Buffer> Device::createBuffer(const WGPUBufferDescriptor& descriptor)
+id<MTLBuffer> Device::zeroBuffer(NSUInteger length) const
+{
+    constexpr NSUInteger minCachedZeroBufferSize = 64 * KB;
+    constexpr NSUInteger maxCachedZeroBufferSize = static_cast<NSUInteger>(largeBufferSize);
+    if (length > maxCachedZeroBufferSize)
+        return safeCreateBuffer(length, MTLStorageModeShared);
+
+    if (!m_zeroBuffer || m_zeroBuffer.length < length)
+        m_zeroBuffer = safeCreateBuffer(std::max(length, minCachedZeroBufferSize), MTLStorageModeShared);
+    return m_zeroBuffer;
+}
+
+RefPtr<WebGPU::Buffer> Device::createBuffer(const WebGPU::BufferDescriptor& descriptor)
 {
     if (!isValid())
         return Buffer::createInvalid(*this);
@@ -153,7 +168,7 @@ Ref<Buffer> Device::createBuffer(const WGPUBufferDescriptor& descriptor)
 
     // FIXME(PERFORMANCE): Consider write-combining CPU cache mode.
     // FIXME(PERFORMANCE): Consider implementing hazard tracking ourself.
-    MTLStorageMode storageMode = WebGPU::storageMode(hasUnifiedMemory(), descriptor.usage, descriptor.mappedAtCreation);
+    MTLStorageMode storageMode = WebGPU::Metal::storageMode(hasUnifiedMemory(), descriptor.usage, descriptor.mappedAtCreation);
     auto buffer = safeCreateBuffer(static_cast<NSUInteger>(descriptor.size), storageMode);
     if (!buffer) {
         generateAnOutOfMemoryError("Allocation failure."_s);
@@ -161,7 +176,7 @@ Ref<Buffer> Device::createBuffer(const WGPUBufferDescriptor& descriptor)
         return Buffer::createInvalid(*this);
     }
 
-    buffer.label = fromAPI(descriptor.label).createNSString().get();
+    buffer.label = descriptor.label.createNSString().get();
 
     auto initialMapState = Buffer::State::Unmapped;
     auto initialMappingRange = Buffer::MappingRange {
@@ -183,7 +198,7 @@ Ref<Buffer> Device::createBuffer(const WGPUBufferDescriptor& descriptor)
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(Buffer);
 
-Buffer::Buffer(id<MTLBuffer> buffer, uint64_t initialSize, WGPUBufferUsageFlags usage, State initialState, MappingRange initialMappingRange, Device& device)
+Buffer::Buffer(id<MTLBuffer> buffer, uint64_t initialSize, OptionSet<WebGPU::BufferUsage> usage, State initialState, MappingRange initialMappingRange, Device& device)
     : m_buffer(buffer)
     , m_initialSize(initialSize)
     , m_usage(usage)
@@ -226,13 +241,15 @@ void Buffer::setCommandEncoder(CommandEncoder& commandEncoder, bool mayModifyBuf
 {
     UNUSED_PARAM(mayModifyBuffer);
     bool isNewEntry = commandEncoder.trackEncoderForBuffer(*this, m_commandEncoders);
+    if (isNewEntry) {
 #if !CPU(X86_64)
-    if (m_device->isShaderValidationEnabled())
+        if (m_device->isShaderValidationEnabled())
 #endif
-        commandEncoder.addBuffer(m_buffer);
+            commandEncoder.addBuffer(m_buffer);
 
-    if (m_state != State::Unmapped && isNewEntry)
-        commandEncoder.incrementBufferMapCount();
+        if (m_state != State::Unmapped)
+            commandEncoder.incrementBufferMapCount();
+    }
     if (isDestroyed())
         commandEncoder.makeSubmitInvalid();
 }
@@ -252,9 +269,40 @@ void Buffer::destroy()
     m_device->makeSubmitInvalidClearingEncoders(m_commandEncoders);
     m_device->removeBufferFromCache(m_buffer.gpuAddress);
     m_buffer = m_device->placeholderBuffer();
+
+    for (Ref bindGroup : m_bindGroups.values())
+        bindGroup->releaseDestroyedResources();
+    m_bindGroups.clear();
+    for (Ref renderBundle : m_renderBundles.values())
+        renderBundle->releaseDestroyedResources();
+    m_renderBundles.clear();
+}
+
+void Buffer::addResourceHolder(const BindGroup& bindGroup) const
+{
+    if (isDestroyed())
+        return;
+
+    m_bindGroups.add(bindGroup);
+}
+
+void Buffer::addResourceHolder(const RenderBundle& renderBundle) const
+{
+    if (isDestroyed())
+        return;
+
+    m_renderBundles.add(renderBundle);
 }
 
 bool Buffer::validateGetMappedRange(size_t offset, size_t rangeSize) const
+{
+    if (!validateMappedRangeBounds(offset, rangeSize))
+        return false;
+
+    return !m_mappedRanges.overlaps({ offset, offset + rangeSize });
+}
+
+bool Buffer::validateMappedRangeBounds(size_t offset, size_t rangeSize) const
 {
     if (m_state == State::Destroyed)
         return false;
@@ -275,13 +323,10 @@ bool Buffer::validateGetMappedRange(size_t offset, size_t rangeSize) const
     if (endOffset.hasOverflowed() || endOffset.value() > m_mappingRange.endOffset)
         return false;
 
-    if (m_mappedRanges.overlaps({ offset, endOffset }))
-        return false;
-
     return true;
 }
 
-static size_t NODELETE computeRangeSize(uint64_t size, size_t offset)
+NODELETE static uint64_t computeRangeSize(uint64_t size, uint64_t offset)
 {
     auto result = checkedDifference<uint64_t>(size, offset);
     if (result.hasOverflowed())
@@ -289,20 +334,36 @@ static size_t NODELETE computeRangeSize(uint64_t size, size_t offset)
     return result.value();
 }
 
-std::span<uint8_t> Buffer::getMappedRange(size_t offset, size_t size)
+// The offset and size of a mapped range as size_t. std::nullopt when either does not fit in size_t
+// (32-bit platforms): no buffer is that large, so such a range is out of bounds.
+NODELETE static std::optional<std::pair<size_t, size_t>> mappedRangeOffsetAndSize(uint64_t bufferSize, uint64_t offset, std::optional<uint64_t> size)
 {
+    uint64_t rangeSize = size ? *size : computeRangeSize(bufferSize, offset);
+    if (!isInBounds<size_t>(offset) || !isInBounds<size_t>(rangeSize))
+        return std::nullopt;
+    return std::pair { static_cast<size_t>(offset), static_cast<size_t>(rangeSize) };
+}
+
+void Buffer::getMappedRange(uint64_t offset, std::optional<uint64_t> size, NOESCAPE const Function<void(std::span<uint8_t>)>& callback)
+{
+    callback(getMappedRangeSpan(offset, size));
+}
+
+std::span<uint8_t> Buffer::getMappedRangeSpan(uint64_t apiOffset, std::optional<uint64_t> size)
+{
+    // https://gpuweb.github.io/gpuweb/#dom-gpubuffer-getmappedrange
+    auto offsetAndSize = mappedRangeOffsetAndSize(initialSize(), apiOffset, size);
+    if (!offsetAndSize)
+        return std::span<uint8_t> { };
+    auto [offset, rangeSize] = *offsetAndSize;
+
 #if ENABLE(WEBGPU_SWIFT)
     if (isWebGPUSwiftEnabled())
-        return bufferGetMappedRange(this, offset, size);
+        return bufferGetMappedRange(this, offset, rangeSize);
 #endif
 
-    // https://gpuweb.github.io/gpuweb/#dom-gpubuffer-getmappedrange
     if (!isValid())
         return std::span<uint8_t> { };
-
-    auto rangeSize = size;
-    if (size == WGPU_WHOLE_MAP_SIZE)
-        rangeSize = computeRangeSize(this->currentSize(), offset);
 
     if (!validateGetMappedRange(offset, rangeSize))
         return std::span<uint8_t> { };
@@ -312,7 +373,15 @@ std::span<uint8_t> Buffer::getMappedRange(size_t offset, size_t size)
 
     if (!m_buffer.contents)
         return { };
-    return getBufferContents().subspan(offset);
+    return getBufferContents().subspan(offset, rangeSize);
+}
+
+std::span<uint8_t> Buffer::persistentMappedRange(uint64_t offset, std::optional<uint64_t> size)
+{
+    size_t rangeSize = size ? *size : computeRangeSize(initialSize(), offset);
+    if (!isValid() || !validateMappedRangeBounds(offset, rangeSize) || !m_buffer.contents)
+        return { };
+    return getBufferContents().subspan(offset, rangeSize);
 }
 
 std::span<uint8_t> Buffer::getBufferContents()
@@ -320,8 +389,14 @@ std::span<uint8_t> Buffer::getBufferContents()
     return span<uint8_t>(m_buffer);
 }
 
-void Buffer::bufferCopy(std::span<const uint8_t> data, size_t offset)
+void Buffer::copyFrom(std::span<const uint8_t> data, size_t offset)
 {
+#if CPU(X86_64) && (PLATFORM(MAC) || PLATFORM(MACCATALYST))
+    // Track ranges written via copyFrom (such as mappedAtCreation buffers flushed from the WebProcess
+    // without calling getMappedRange in the GPUProcess) so unmap() flushes MTLStorageModeManaged memory.
+    m_mappedRanges.add({ offset, offset + data.size() });
+    m_mappedRanges.compact();
+#endif
 #if ENABLE(WEBGPU_SWIFT)
     bufferCopyFrom(this, data, offset);
 #else
@@ -330,7 +405,7 @@ void Buffer::bufferCopy(std::span<const uint8_t> data, size_t offset)
 #endif
 }
 
-NSString *Buffer::errorValidatingMapAsync(WGPUMapModeFlags mode, size_t offset, size_t rangeSize) const
+NSString *Buffer::errorValidatingMapAsync(OptionSet<WebGPU::MapMode> mode, size_t offset, size_t rangeSize) const
 {
 #define ERROR_STRING(x) (@"GPUBuffer.mapAsync: " x)
     if (!isValid())
@@ -349,34 +424,35 @@ NSString *Buffer::errorValidatingMapAsync(WGPUMapModeFlags mode, size_t offset, 
     if (m_state != State::Unmapped)
         return ERROR_STRING(@"state != Unmapped");
 
-    auto readWriteModeFlags = mode & (WGPUMapMode_Read | WGPUMapMode_Write);
-    if (readWriteModeFlags != WGPUMapMode_Read && readWriteModeFlags != WGPUMapMode_Write)
+    if (mode != WebGPU::MapMode::Read && mode != WebGPU::MapMode::Write)
         return ERROR_STRING(@"readWriteModeFlags != Read && readWriteModeFlags != Write");
 
-    if ((mode & WGPUMapMode_Read) && !(m_usage & WGPUBufferUsage_MapRead))
+    if (mode.contains(WebGPU::MapMode::Read) && !m_usage.contains(WebGPU::BufferUsage::MapRead))
         return ERROR_STRING(@"(mode & Read) && !(usage & Read)");
 
-    if ((mode & WGPUMapMode_Write) && !(m_usage & WGPUBufferUsage_MapWrite))
+    if (mode.contains(WebGPU::MapMode::Write) && !m_usage.contains(WebGPU::BufferUsage::MapWrite))
         return ERROR_STRING(@"(mode & Write) && !(usage & Write)");
 
 #undef ERROR_STRING
     return nil;
 }
 
-void Buffer::mapAsync(WGPUMapModeFlags mode, size_t offset, size_t size, CompletionHandler<void(WGPUBufferMapAsyncStatus)>&& callback)
+void Buffer::mapAsync(OptionSet<WebGPU::MapMode> mode, uint64_t apiOffset, std::optional<uint64_t> size, CompletionHandler<void(bool)>&& callback)
 {
     // https://gpuweb.github.io/gpuweb/#dom-gpubuffer-mapasync
 
-    auto rangeSize = size;
-    if (size == WGPU_WHOLE_MAP_SIZE)
-        rangeSize = computeRangeSize(currentSize(), offset);
+    auto offsetAndSize = mappedRangeOffsetAndSize(initialSize(), apiOffset, size);
 
     Ref device = m_device;
+    if (device->isLost() || device->isDestroyed()) {
+        callback(false);
+        return;
+    }
 
-    if (NSString* error = errorValidatingMapAsync(mode, offset, rangeSize)) {
+    if (NSString* error = offsetAndSize ? errorValidatingMapAsync(mode, offsetAndSize->first, offsetAndSize->second) : @"GPUBuffer.mapAsync: offset and rangeSize overflowed") {
         device->generateAValidationError(error);
 
-        callback(WGPUBufferMapAsyncStatus_ValidationError);
+        callback(false);
         return;
     }
 
@@ -385,7 +461,7 @@ void Buffer::mapAsync(WGPUMapModeFlags mode, size_t offset, size_t size, Complet
 
     m_mapMode = mode;
 
-    device->getQueue()->onSubmittedWorkDone([protectedThis = protect(*this), offset, rangeSize, callback = WTF::move(callback)](WGPUQueueWorkDoneStatus status) mutable {
+    device->getQueue()->onSubmittedWorkDone(CompletionHandler<void(bool)> { [protectedThis = protect(*this), offset = offsetAndSize->first, rangeSize = offsetAndSize->second, callback = WTF::move(callback)](bool success) mutable {
         if (protectedThis->m_state == State::MappingPending) {
             protectedThis->setState(State::Mapped);
 
@@ -394,25 +470,8 @@ void Buffer::mapAsync(WGPUMapModeFlags mode, size_t offset, size_t size, Complet
             protectedThis->m_mappedRanges = MappedRanges();
         }
 
-        switch (status) {
-        case WGPUQueueWorkDoneStatus_Success:
-            callback(WGPUBufferMapAsyncStatus_Success);
-            return;
-        case WGPUQueueWorkDoneStatus_Error:
-            callback(WGPUBufferMapAsyncStatus_ValidationError);
-            return;
-        case WGPUQueueWorkDoneStatus_Unknown:
-            callback(WGPUBufferMapAsyncStatus_Unknown);
-            return;
-        case WGPUQueueWorkDoneStatus_DeviceLost:
-            callback(WGPUBufferMapAsyncStatus_DeviceLost);
-            return;
-        case WGPUQueueWorkDoneStatus_Force32:
-            ASSERT_NOT_REACHED();
-            callback(WGPUBufferMapAsyncStatus_ValidationError);
-            return;
-        }
-    });
+        callback(success);
+    } });
 }
 
 bool Buffer::validateUnmap() const
@@ -434,7 +493,6 @@ void Buffer::unmap()
         return;
 
     decrementBufferMapCount();
-    m_maxUnsignedIndex = m_maxUshortIndex = 0;
     indirectBufferInvalidated();
 
 #if CPU(X86_64) && (PLATFORM(MAC) || PLATFORM(MACCATALYST))
@@ -459,14 +517,25 @@ void Buffer::setLabel(String&& label)
     m_buffer.label = label.createNSString().get();
 }
 
-void Buffer::generateAValidationError(String&& message)
-{
-    m_device->generateAValidationError(WTF::move(message));
-}
-
 uint64_t Buffer::initialSize() const
 {
     return m_initialSize;
+}
+
+WebGPU::BufferMapState Buffer::mapState() const
+{
+    // https://gpuweb.github.io/gpuweb/#dom-gpubuffer-mapstate
+    switch (m_state) {
+    case State::Mapped:
+    case State::MappedAtCreation:
+        return WebGPU::BufferMapState::Mapped;
+    case State::MappingPending:
+        return WebGPU::BufferMapState::Pending;
+    case State::Unmapped:
+    case State::Destroyed:
+        return WebGPU::BufferMapState::Unmapped;
+    }
+    RELEASE_ASSERT_NOT_REACHED();
 }
 
 uint64_t Buffer::currentSize() const
@@ -479,27 +548,39 @@ bool Buffer::isValid() const
     return isDestroyed() || m_buffer;
 }
 
-static DrawIndexCacheContainerKey makeKey(uint32_t firstIndex, uint32_t indexCount, MTLIndexType indexType, uint32_t primitiveOffset, id<MTLIndirectCommandBuffer> icb)
+static DrawIndexCacheContainerKey makeKey(uint32_t firstIndex, uint32_t indexCount, int32_t baseVertex, MTLIndexType indexType, uint32_t primitiveOffset, id<MTLIndirectCommandBuffer> icb)
 {
-    return { firstIndex, indexCount, primitiveOffset | static_cast<uint32_t>(indexType << 1), static_cast<uint32_t>(icb.gpuResourceID._impl & 0xffffffff), static_cast<uint32_t>((icb.gpuResourceID._impl >> 32) & 0xffffffff) };
+    // For non-negative baseVertex, the value-side comparison (cached effectiveMinVertexCount <= new
+    // effectiveMinVertexCount) is sufficient because index values are unsigned and the lower bound
+    // is trivially zero. A negative baseVertex additionally constrains indices to be >= -baseVertex,
+    // which the cached value does not capture, so it must be part of the key.
+    return { firstIndex, indexCount, primitiveOffset | static_cast<uint32_t>(indexType << 1), static_cast<uint32_t>(icb.gpuResourceID._impl & 0xffffffff), static_cast<uint32_t>((icb.gpuResourceID._impl >> 32) & 0xffffffff), static_cast<uint32_t>(std::min(baseVertex, 0)) };
 }
 
-std::optional<DrawIndexCacheContainerIterator> Buffer::canSkipDrawIndexedValidation(uint32_t firstIndex, uint32_t indexCount, uint32_t vertexCount, MTLIndexType indexType, uint32_t primitiveOffset, id<MTLIndirectCommandBuffer> icb) const
+std::optional<DrawIndexCacheContainerIterator> Buffer::canSkipDrawIndexedValidation(uint32_t firstIndex, uint32_t indexCount, uint32_t vertexCount, int32_t baseVertex, MTLIndexType indexType, uint32_t primitiveOffset, id<MTLIndirectCommandBuffer> icb) const
 {
-    auto containerIt = m_drawIndexedCache.find(makeKey(firstIndex, indexCount, indexType, primitiveOffset, icb));
+    if (hasPendingRecordedIndexWrite())
+        return std::nullopt;
+
+    auto containerIt = m_drawIndexedCache.find(makeKey(firstIndex, indexCount, baseVertex, indexType, primitiveOffset, icb));
     if (containerIt != m_drawIndexedCache.end() && containerIt->value.indexContentsGeneration == m_indexContentsGeneration && containerIt->value.vertexCount <= vertexCount)
         return containerIt;
 
     return std::nullopt;
 }
 
-void Buffer::drawIndexedValidated(uint32_t firstIndex, uint32_t indexCount, uint32_t vertexCount, MTLIndexType indexType, uint32_t primitiveOffset, uint64_t validationGeneration, id<MTLIndirectCommandBuffer> icb)
+void Buffer::drawIndexedValidated(uint32_t firstIndex, uint32_t indexCount, uint32_t vertexCount, int32_t baseVertex, MTLIndexType indexType, uint32_t primitiveOffset, uint64_t validationGeneration, id<MTLIndirectCommandBuffer> icb)
 {
+    if (hasPendingRecordedIndexWrite())
+        return;
+
     constexpr auto maxCacheSize = 1000000;
     if (m_drawIndexedCache.size() > maxCacheSize)
-        m_drawIndexedCache.clear();
+        invalidateDrawIndexedCache();
 
-    m_drawIndexedCache.set(makeKey(firstIndex, indexCount, indexType, primitiveOffset, icb), DrawIndexValidationCacheEntry { vertexCount, validationGeneration });
+    m_drawIndexedCache.set(makeKey(firstIndex, indexCount, baseVertex, indexType, primitiveOffset, icb), DrawIndexValidationCacheEntry { vertexCount, validationGeneration });
+
+    m_minValidatedVertexCount = std::min(m_minValidatedVertexCount, vertexCount);
 }
 
 template <typename T>
@@ -517,40 +598,142 @@ static bool verifyIndexBufferData(id<MTLBuffer> buffer, uint32_t firstIndex, uin
     return true;
 }
 
+// Mirrors what vsUshortIndexClamp()/vsUintIndexClamp() enforce on the GPU, over every index the clamp
+// dispatch could have read: the dispatch's index count is itself clamped to the index buffer's length, and
+// each fetched index is offset by primitiveRestart and saturating-added to baseVertex before the bounds
+// comparison. Scanning the whole buffer rather than [indexStart, indexStart + indexCount) keeps this a
+// superset of what the shader reads, since the baked slot holds an already-clamped index count while the
+// indirect arguments still hold the values the page asked for.
+template <typename T>
+static bool verifyClampedIndirectIndexBufferData(id<MTLBuffer> buffer, uint64_t indexBufferOffsetInBytes, uint32_t vertexCount, uint32_t primitiveRestart, int32_t baseVertex)
+{
+    auto indexData = span<T>(buffer, indexBufferOffsetInBytes);
+    if (indexData.empty())
+        return false;
+
+    auto vertexCountBound = static_cast<uint64_t>(vertexCount) + primitiveRestart;
+    for (auto indexValue : indexData) {
+        uint32_t vertexIndex = primitiveRestart + static_cast<uint32_t>(indexValue);
+        auto shiftedVertexIndex = std::min<uint64_t>(static_cast<uint64_t>(vertexIndex) + static_cast<uint32_t>(baseVertex), UINT32_MAX);
+        if (shiftedVertexIndex >= vertexCountBound)
+            return false;
+    }
+
+    return true;
+}
+
+id<MTLBuffer> Buffer::snapshotRangeBeforeClear(Queue& queue, NSUInteger offset, NSUInteger size)
+{
+    if (offset >= m_buffer.length)
+        return nil;
+
+    size = std::min<NSUInteger>(size, m_buffer.length - offset);
+    if (!size)
+        return nil;
+
+    id<MTLBuffer> snapshot = m_device->safeCreateBuffer(size, MTLStorageModePrivate);
+    if (!snapshot)
+        return nil;
+
+    queue.copyBuffer(m_buffer, offset, snapshot, 0, size);
+    return snapshot;
+}
+
+void Buffer::restoreSnapshotAfterCommit(CommandBuffer& commandBuffer, Queue& queue, id<MTLBuffer> snapshot, NSUInteger offset)
+{
+    commandBuffer.addPostCommitHandler([queue = protect(queue), snapshot, offset, protectedThis = protect(*this)](id<MTLCommandBuffer> mtlCommandBuffer) mutable {
+        [mtlCommandBuffer waitUntilCompleted];
+        protectedThis->m_clearedForCommandBuffer = 0;
+        if (!snapshot)
+            return;
+
+        protectedThis->indirectBufferInvalidated();
+        if (protectedThis->isDestroyed())
+            return;
+
+        queue->copyBuffer(snapshot, 0, protectedThis->m_buffer, offset, snapshot.length);
+        queue->finalizeBlitCommandEncoder();
+    });
+}
+
+void Buffer::clearIndexBufferForCommandBuffer(CommandBuffer& commandBuffer)
+{
+    auto commandBufferIdentity = reinterpret_cast<uintptr_t>(commandBuffer.commandBuffer());
+    if (commandBufferIdentity && m_clearedForCommandBuffer == commandBufferIdentity)
+        return;
+    m_clearedForCommandBuffer = commandBufferIdentity;
+    Ref queue = m_device->getQueue();
+    id<MTLBuffer> priorData = snapshotRangeBeforeClear(queue, 0, m_buffer.length);
+
+    queue->clearBuffer(m_buffer);
+    queue->finalizeBlitCommandEncoder();
+#if PLATFORM(MAC) || PLATFORM(MACCATALYST)
+    ALLOW_DEPRECATED_DECLARATIONS_BEGIN
+    if (m_buffer.storageMode == MTLStorageModeManaged)
+        [m_buffer didModifyRange:NSMakeRange(0, m_buffer.length)];
+    ALLOW_DEPRECATED_DECLARATIONS_END
+#endif
+    restoreSnapshotAfterCommit(commandBuffer, queue, priorData, 0);
+}
+
 void Buffer::takeSlowIndexValidationPath(CommandBuffer& commandBuffer, uint32_t firstIndex, uint32_t indexCount, MTLIndexType indexType, uint32_t primitiveOffset, uint32_t vertexCount)
 {
     WTFLogAlways("WARNING: Severe performance penalty due to encoding drawIndexed calls out of order with submission"); // NOLINT
     Ref queue = m_device->getQueue();
     queue->waitForAllCommitedWorkToComplete();
     queue->synchronizeResourceAndWait(m_buffer);
+    if (vertexCount == RenderBundleEncoder::invalidVertexInstanceCount)
+        vertexCount -= primitiveOffset;
     bool verified = false;
     if (indexType == MTLIndexTypeUInt16)
         verified = verifyIndexBufferData<uint16_t>(m_buffer, firstIndex, indexCount, vertexCount, primitiveOffset);
     else
         verified = verifyIndexBufferData<uint32_t>(m_buffer, firstIndex, indexCount, vertexCount, primitiveOffset);
 
-    if (!verified) {
-        SUPPRESS_UNCOUNTED_ARG Vector<uint8_t> priorData = borrow(*this)->getBufferContents();
+    if (!verified)
+        clearIndexBufferForCommandBuffer(commandBuffer);
+}
 
-        queue->clearBuffer(m_buffer);
-        queue->finalizeBlitCommandEncoder();
-#if PLATFORM(MAC) || PLATFORM(MACCATALYST)
-        ALLOW_DEPRECATED_DECLARATIONS_BEGIN
-        if (m_buffer.storageMode == MTLStorageModeManaged)
-            [m_buffer didModifyRange:NSMakeRange(0, m_buffer.length)];
-        ALLOW_DEPRECATED_DECLARATIONS_END
-#endif
-        commandBuffer.addPostCommitHandler([queue, priorData = WTF::move(priorData), protectedThis = protect(*this)](id<MTLCommandBuffer> mtlCommandBuffer) mutable {
-            [mtlCommandBuffer waitUntilCompleted];
-            queue->writeBuffer(*protectedThis.ptr(), 0, priorData.mutableSpan());
-        });
+void Buffer::takeSlowBundleIndirectDrawValidationPath(CommandBuffer& commandBuffer, const ReusedIndirectIndexedDraw& draw)
+{
+    WTFLogAlways("WARNING: Severe performance penalty due to writing an index buffer used by a render bundle's indirect draw out of order with submission"); // NOLINT
+    Ref queue = m_device->getQueue();
+    queue->waitForAllCommitedWorkToComplete();
+    queue->synchronizeResourceAndWait(m_buffer);
+
+    RefPtr indirectBuffer = draw.indirectBuffer;
+    // The baked slot holds the baseVertex the clamp shader saw, so the arguments are only a usable stand-in
+    // for it while nothing has rewritten them since. Anything else falls back to clearing unconditionally.
+    id<MTLBuffer> indirectMTLBuffer = indirectBuffer && !indirectBuffer->isDestroyed() && indirectBuffer->contentsGeneration() == draw.indirectGeneration ? indirectBuffer->buffer() : nil;
+    if (indirectMTLBuffer)
+        queue->synchronizeResourceAndWait(indirectMTLBuffer);
+
+    bool verified = false;
+    if (indirectMTLBuffer && indirectMTLBuffer.length >= draw.indirectOffset + sizeof(MTLDrawIndexedPrimitivesIndirectArguments)) {
+        auto argumentsSpan = span<MTLDrawIndexedPrimitivesIndirectArguments>(indirectMTLBuffer, draw.indirectOffset);
+        if (argumentsSpan.data() && argumentsSpan.size()) {
+            auto primitiveOffset = draw.primitiveType == MTLPrimitiveTypeLineStrip || draw.primitiveType == MTLPrimitiveTypeTriangleStrip ? 1u : 0u;
+            auto vertexCount = draw.minVertexCount == RenderBundleEncoder::invalidVertexInstanceCount ? draw.minVertexCount - primitiveOffset : draw.minVertexCount;
+            auto baseVertex = argumentsSpan.data()->baseVertex;
+            verified = draw.indexType == MTLIndexTypeUInt16
+                ? verifyClampedIndirectIndexBufferData<uint16_t>(m_buffer, draw.indexBufferOffset, vertexCount, primitiveOffset, baseVertex)
+                : verifyClampedIndirectIndexBufferData<uint32_t>(m_buffer, draw.indexBufferOffset, vertexCount, primitiveOffset, baseVertex);
+        }
     }
+
+    if (!verified)
+        clearIndexBufferForCommandBuffer(commandBuffer);
 }
 
 void Buffer::skippedDrawIndexedValidation(CommandEncoder& commandEncoder, DrawIndexCacheContainerIterator it)
 {
     CommandEncoder::trackEncoder(commandEncoder, m_skippedValidationCommandEncoders);
     commandEncoder.skippedDrawIndexedValidation(m_buffer.gpuAddress, it);
+}
+
+void Buffer::skippedBundleIndirectDrawValidation(CommandEncoder& commandEncoder, ReusedIndirectIndexedDraw&& draw)
+{
+    commandEncoder.skippedBundleIndirectDrawValidation(m_buffer.gpuAddress, WTF::move(draw));
 }
 
 bool Buffer::didReadOOB(id<MTLIndirectCommandBuffer> icb) const
@@ -566,22 +749,27 @@ void Buffer::didReadOOB(uint32_t v, id<MTLIndirectCommandBuffer> icb)
 
 void Buffer::indirectBufferInvalidated(CommandEncoder& commandEncoder)
 {
-    m_maxUnsignedIndex = m_maxUshortIndex = 0;
+    if (!m_usage.containsAny({ WebGPU::BufferUsage::Indirect, WebGPU::BufferUsage::Index }))
+        return;
+
     indirectBufferInvalidated();
 
-    commandEncoder.addOnCommitHandler([weakThis = ThreadSafeWeakPtr { *this }, weakCommandEncoder = WeakPtr { commandEncoder }](CommandBuffer&, CommandEncoder&) {
-        if (!weakThis.get() || !weakCommandEncoder)
+    if (!m_pendingIndexWriteCommandEncoders.add(commandEncoder.uniqueId()).isNewEntry)
+        return;
+
+    commandEncoder.addOnCommitHandler([weakThis = ThreadSafeWeakPtr { *this }, weakCommandEncoder = ThreadSafeWeakPtr { commandEncoder }](CommandBuffer&, CommandEncoder&) {
+        if (!weakThis.get() || !weakCommandEncoder.get())
             return true;
 
         RefPtr protectedThis = weakThis.get();
-        protectedThis->m_maxUnsignedIndex = protectedThis->m_maxUshortIndex = 0;
         RefPtr commandEncoder = weakCommandEncoder.get();
+        protectedThis->m_pendingIndexWriteCommandEncoders.remove(commandEncoder->uniqueId());
         protectedThis->indirectBufferInvalidated(commandEncoder.get());
         return true;
     });
 }
 
-static size_t computeSize(HashSet<uint64_t, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>>& encoders, Device& device)
+static size_t computeSize(HashSet<uint64_t>& encoders, Device& device)
 {
     encoders.removeIf([&](uint64_t encoderId) {
         return !device.commandEncoderFromIdentifier(encoderId);
@@ -589,28 +777,47 @@ static size_t computeSize(HashSet<uint64_t, DefaultHash<uint64_t>, WTF::Unsigned
     return encoders.size();
 }
 
-bool Buffer::needsIndexValidation(uint32_t maxUnsignedIndex, uint16_t maxUshortIndex)
+bool Buffer::hasPendingRecordedIndexWrite() const
 {
-    const bool needsUpdate = maxUnsignedIndex > m_maxUnsignedIndex || maxUshortIndex > m_maxUshortIndex;
-    m_maxUnsignedIndex = std::max(m_maxUnsignedIndex, maxUnsignedIndex);
-    m_maxUshortIndex = std::max(m_maxUshortIndex, maxUshortIndex);
-
-    return needsUpdate;
+    return computeSize(m_pendingIndexWriteCommandEncoders, m_device.get());
 }
 
-void Buffer::indirectBufferInvalidated(CommandEncoder* commandEncoder)
+bool Buffer::needsIndexValidation(uint32_t maxUnsignedIndex, uint16_t maxUshortIndex)
 {
-    if (!(m_usage & (WGPUBufferUsage_Indirect | WGPUBufferUsage_Index)))
-        return;
+    // Nothing has been validated since the last invalidation, so there is no cached verdict whose
+    // assumptions a write could break.
+    if (m_drawIndexedCache.isEmpty())
+        return true;
 
+    // Every live cache entry was proven against a vertex count of at least m_minValidatedVertexCount,
+    // and the clamp shader accepts an index only if it is below the vertex count it was proven
+    // against. A write whose largest value stays below that bound therefore cannot make any cached
+    // draw fetch out of bounds no matter where in the buffer it lands, so the cached verdicts may be
+    // kept. Both interpretations are checked because the cache is shared across index types.
+    // Anything else has to be revalidated.
+    return maxUnsignedIndex >= m_minValidatedVertexCount || maxUshortIndex >= m_minValidatedVertexCount;
+}
+
+void Buffer::invalidateDrawIndexedCache(CommandEncoder* commandEncoder)
+{
     if (auto currentSize = computeSize(m_skippedValidationCommandEncoders, m_device.get())) {
         bool validationNotNeeded = currentSize == 1 && commandEncoder && commandEncoder == m_device->commandEncoderFromIdentifier(*m_skippedValidationCommandEncoders.begin().get());
         if (!validationNotNeeded)
             m_mustTakeSlowIndexValidationPath = true;
     }
 
-    m_gpuResourceMap.clear();
     m_drawIndexedCache.clear();
+    m_minValidatedVertexCount = UINT32_MAX;
+}
+
+void Buffer::indirectBufferInvalidated(CommandEncoder* commandEncoder)
+{
+    if (!m_usage.containsAny({ WebGPU::BufferUsage::Indirect, WebGPU::BufferUsage::Index }))
+        return;
+
+    invalidateDrawIndexedCache(commandEncoder);
+
+    m_gpuResourceMap.clear();
     ++m_contentsGeneration;
     ++m_indexContentsGeneration;
     m_indexValueUpperBoundUint = UINT32_MAX;
@@ -629,103 +836,4 @@ void Buffer::clearMustTakeSlowIndexValidationPath()
     m_mustTakeSlowIndexValidationPath = false;
 }
 
-} // namespace WebGPU
-
-#pragma mark WGPU Stubs
-
-void NODELETE wgpuBufferReference(WGPUBuffer buffer)
-{
-    WebGPU::fromAPI(buffer).ref();
-}
-
-void wgpuBufferRelease(WGPUBuffer buffer)
-{
-    WebGPU::fromAPI(buffer).deref();
-}
-
-void wgpuBufferDestroy(WGPUBuffer buffer)
-{
-    protect(WebGPU::fromAPI(buffer))->destroy();
-}
-
-WGPUBufferMapState wgpuBufferGetMapState(WGPUBuffer buffer)
-{
-    switch (protect(WebGPU::fromAPI(buffer))->state()) {
-    case WebGPU::Buffer::State::Mapped:
-        return WGPUBufferMapState_Mapped;
-    case WebGPU::Buffer::State::MappedAtCreation:
-        return WGPUBufferMapState_Mapped;
-    case WebGPU::Buffer::State::MappingPending:
-        return WGPUBufferMapState_Pending;
-    case WebGPU::Buffer::State::Unmapped:
-        return WGPUBufferMapState_Unmapped;
-    case WebGPU::Buffer::State::Destroyed:
-        return WGPUBufferMapState_Unmapped;
-    }
-}
-
-std::span<uint8_t> wgpuBufferGetMappedRange(WGPUBuffer buffer, size_t offset, size_t size)
-{
-    return protect(WebGPU::fromAPI(buffer))->getMappedRange(offset, size);
-}
-
-std::span<uint8_t> wgpuBufferGetBufferContents(WGPUBuffer buffer)
-{
-    return protect(WebGPU::fromAPI(buffer))->getBufferContents();
-}
-
-uint64_t wgpuBufferGetInitialSize(WGPUBuffer buffer)
-{
-    return WebGPU::fromAPI(buffer).initialSize();
-}
-
-uint64_t wgpuBufferGetCurrentSize(WGPUBuffer buffer)
-{
-    return protect(WebGPU::fromAPI(buffer))->currentSize();
-}
-
-void wgpuBufferMapAsync(WGPUBuffer buffer, WGPUMapModeFlags mode, size_t offset, size_t size, WGPUBufferMapCallback callback, void* userdata)
-{
-    protect(WebGPU::fromAPI(buffer))->mapAsync(mode, offset, size, [callback, userdata](WGPUBufferMapAsyncStatus status) {
-        callback(status, userdata);
-    });
-}
-
-void wgpuBufferMapAsyncWithBlock(WGPUBuffer buffer, WGPUMapModeFlags mode, size_t offset, size_t size, WGPUBufferMapBlockCallback callback)
-{
-    protect(WebGPU::fromAPI(buffer))->mapAsync(mode, offset, size, [callback = WebGPU::fromAPI(WTF::move(callback))](WGPUBufferMapAsyncStatus status) {
-        callback(status);
-    });
-}
-
-void wgpuBufferUnmap(WGPUBuffer buffer)
-{
-    protect(WebGPU::fromAPI(buffer))->unmap();
-}
-
-void wgpuBufferGenerateAValidationError(WGPUBuffer buffer)
-{
-    protect(WebGPU::fromAPI(buffer))->generateAValidationError("Buffer state was not unmapped"_s);
-}
-
-void wgpuBufferSetLabel(WGPUBuffer buffer, const char* label)
-{
-    protect(WebGPU::fromAPI(buffer))->setLabel(WebGPU::fromAPI(label));
-}
-
-WGPUBufferUsageFlags wgpuBufferGetUsage(WGPUBuffer buffer)
-{
-    return WebGPU::fromAPI(buffer).usage();
-}
-
-void NODELETE wgpuBufferCopy(WGPUBuffer buffer, std::span<const uint8_t> data, size_t offset)
-{
-#if ENABLE(WEBGPU_SWIFT)
-    protect(WebGPU::fromAPI(buffer))->bufferCopy(data, offset);
-#else
-    UNUSED_PARAM(buffer);
-    UNUSED_PARAM(data);
-    UNUSED_PARAM(offset);
-
-#endif
-}
+} // namespace WebGPU::Metal

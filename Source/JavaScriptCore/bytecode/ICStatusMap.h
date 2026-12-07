@@ -50,12 +50,12 @@ struct ICStatus {
     DeleteByStatus* deleteStatus { nullptr };
 };
 
-typedef UncheckedKeyHashMap<CodeOrigin, ICStatus, CodeOriginApproximateHash> ICStatusMap;
+typedef HashMap<CodeOrigin, ICStatus, CodeOriginApproximateHash> ICStatusMap;
 
 struct ICStatusContext {
     ICStatus get(CodeOrigin) const;
-    bool NODELETE isInlined(CodeOrigin) const;
-    ExitingInlineKind NODELETE inlineKind(CodeOrigin) const;
+    bool isInlined(CodeOrigin) const;
+    ExitingInlineKind inlineKind(CodeOrigin) const;
     
     InlineCallFrame* inlineCallFrame { nullptr };
     CodeBlock* optimizedCodeBlock { nullptr };

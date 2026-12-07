@@ -64,11 +64,11 @@ public:
 
     void setSelected(bool) override;
 
-    AVPlayerItemTrack* NODELETE playerItemTrack();
+    NODELETE AVPlayerItemTrack* playerItemTrack();
 
-    AVAssetTrack* NODELETE assetTrack();
+    NODELETE AVAssetTrack* assetTrack();
 
-    MediaSelectionOptionAVFObjC* NODELETE mediaSelectionOption();
+    NODELETE MediaSelectionOptionAVFObjC* mediaSelectionOption();
 
 private:
     friend class MediaPlayerPrivateAVFoundationObjC;

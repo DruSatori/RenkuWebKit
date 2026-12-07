@@ -86,6 +86,7 @@ class GenMetalTraverser : public TIntermTraverser
                       IdGen &idGen,
                       const PipelineStructs &pipelineStructs,
                       SymbolEnv &symbolEnv,
+                      const ProgramPreludeConfig &ppc,
                       const ShCompileOptions &compileOptions);
 
     void visitSymbol(TIntermSymbol *) override;
@@ -139,6 +140,7 @@ class GenMetalTraverser : public TIntermTraverser
 
     void emitNameOf(const TField &object);
     void emitNameOf(const TSymbol &object);
+    void emitNameOf(const TVariable &object);
     void emitBlockNameOf(const TSymbol &object);
     void emitNameOf(const VarDecl &object);
 
@@ -184,17 +186,13 @@ class GenMetalTraverser : public TIntermTraverser
 
     void emitSingleConstant(const TConstantUnion *const constUnion);
 
-    void emitForwardProgressStore();
-    void emitForwardProgressSignal();
-    bool shouldEnsureForwardProgress() const { return mForwardProgressStoreNestingCount >= 0; }
-
   private:
     Sink &mOut;
     const TCompiler &mCompiler;
     const PipelineStructs &mPipelineStructs;
     SymbolEnv &mSymbolEnv;
     IdGen &mIdGen;
-    int mForwardProgressStoreNestingCount = -1;  // Negative means forward progress is not ensured.
+    const ShCompileOptions &mCompileOptions;
     int mIndentLevel                  = -1;
     int mLastIndentationPos           = -1;
     int mOpenPointerParenCount        = 0;
@@ -209,45 +207,8 @@ class GenMetalTraverser : public TIntermTraverser
     size_t mDriverUniformsBindingIndex     = 0;
     size_t mUBOArgumentBufferBindingIndex  = 0;
     bool mRasterOrderGroupsSupported       = false;
-    friend class ScopedForwardProgressStore;
+    bool mWriteHelperSampleMask            = false;
 };
-
-class ScopedForwardProgressStore
-{
-  public:
-    ScopedForwardProgressStore(GenMetalTraverser &traverser);
-    ~ScopedForwardProgressStore();
-
-  private:
-    GenMetalTraverser &mTraverser;
-};
-
-ScopedForwardProgressStore::ScopedForwardProgressStore(GenMetalTraverser &traverser)
-    : mTraverser(traverser)
-{
-    if (mTraverser.shouldEnsureForwardProgress())
-    {
-        if (mTraverser.mForwardProgressStoreNestingCount == 0)
-        {
-            mTraverser.emitOpenBrace();
-            mTraverser.emitForwardProgressStore();
-        }
-        ++mTraverser.mForwardProgressStoreNestingCount;
-    }
-}
-
-ScopedForwardProgressStore::~ScopedForwardProgressStore()
-{
-    if (mTraverser.shouldEnsureForwardProgress())
-    {
-        --mTraverser.mForwardProgressStoreNestingCount;
-        if (mTraverser.mForwardProgressStoreNestingCount == 0)
-        {
-            mTraverser.emitCloseBrace();
-        }
-    }
-}
-
 }  // anonymous namespace
 
 GenMetalTraverser::~GenMetalTraverser()
@@ -262,6 +223,7 @@ GenMetalTraverser::GenMetalTraverser(const TCompiler &compiler,
                                      IdGen &idGen,
                                      const PipelineStructs &pipelineStructs,
                                      SymbolEnv &symbolEnv,
+                                     const ProgramPreludeConfig &ppc,
                                      const ShCompileOptions &compileOptions)
     : TIntermTraverser(true, false, false),
       mOut(out),
@@ -269,17 +231,14 @@ GenMetalTraverser::GenMetalTraverser(const TCompiler &compiler,
       mPipelineStructs(pipelineStructs),
       mSymbolEnv(symbolEnv),
       mIdGen(idGen),
+      mCompileOptions(compileOptions),
       mMainUniformBufferIndex(compileOptions.metal.defaultUniformsBindingIndex),
       mDriverUniformsBindingIndex(compileOptions.metal.driverUniformsBindingIndex),
       mUBOArgumentBufferBindingIndex(compileOptions.metal.UBOArgumentBufferBindingIndex),
       mRasterOrderGroupsSupported(compileOptions.pls.fragmentSyncType ==
-                                  ShFragmentSynchronizationType::RasterOrderGroups_Metal)
-{
-    if (compileOptions.metal.injectAsmStatementIntoLoopBodies)
-    {
-        mForwardProgressStoreNestingCount = 0;
-    }
-}
+                                  ShFragmentSynchronizationType::RasterOrderGroups_Metal),
+      mWriteHelperSampleMask(ppc.writeHelperSampleMask)
+{}
 
 void GenMetalTraverser::emitIndentation()
 {
@@ -328,9 +287,19 @@ static const char *GetOperatorString(TOperator op,
         case TOperator::EOpInitialize:
             return "=";
         case TOperator::EOpAddAssign:
-            return resultType.isSignedInt() ? "ANGLE_addAssignInt" : "+=";
+            return resultType.isSignedInt() ? "ANGLE_addInt" : "+=";
         case TOperator::EOpSubAssign:
-            return resultType.isSignedInt() ? "ANGLE_subAssignInt" : "-=";
+            return resultType.isSignedInt() ? "ANGLE_subInt" : "-=";
+        case TOperator::EOpMulAssign:
+            return resultType.isSignedInt() ? "ANGLE_imul" : "*=";
+        case TOperator::EOpDivAssign:
+            return IsInteger(resultType.getBasicType()) ? "ANGLE_div" : "/=";
+        case TOperator::EOpIModAssign:
+            return "ANGLE_imod";
+        case TOperator::EOpBitShiftLeftAssign:
+            return resultType.isSignedInt() ? "ANGLE_ilshift" : "ANGLE_ulshift";
+        case TOperator::EOpBitShiftRightAssign:
+            return "ANGLE_rshift";
         case TOperator::EOpBitwiseAndAssign:
             return "&=";
         case TOperator::EOpBitwiseXorAssign:
@@ -341,6 +310,16 @@ static const char *GetOperatorString(TOperator op,
             return resultType.isSignedInt() ? "ANGLE_addInt" : "+";
         case TOperator::EOpSub:
             return resultType.isSignedInt() ? "ANGLE_subInt" : "-";
+        case TOperator::EOpMul:
+            return resultType.isSignedInt() ? "ANGLE_imul" : "*";
+        case TOperator::EOpDiv:
+            return IsInteger(resultType.getBasicType()) ? "ANGLE_div" : "/";
+        case TOperator::EOpIMod:
+            return "ANGLE_imod";
+        case TOperator::EOpBitShiftLeft:
+            return resultType.isSignedInt() ? "ANGLE_ilshift" : "ANGLE_ulshift";
+        case TOperator::EOpBitShiftRight:
+            return "ANGLE_rshift";
         case TOperator::EOpBitwiseAnd:
             return "&";
         case TOperator::EOpBitwiseXor:
@@ -371,7 +350,12 @@ static const char *GetOperatorString(TOperator op,
         case TOperator::EOpLogicalAnd:
             return "&&";
         case TOperator::EOpNegative:
-            return resultType.isSignedInt() ? "ANGLE_negateInt" : "-";
+            // Matrices have an operator- overload in the program prelude.
+            if (argType0->isMatrix())
+            {
+                return "-";
+            }
+            return resultType.isSignedInt() ? "ANGLE_negInt" : "-";
         case TOperator::EOpPositive:
             if (argType0->isMatrix())
             {
@@ -392,12 +376,16 @@ static const char *GetOperatorString(TOperator op,
             return resultType.isSignedInt() ? "ANGLE_preIncrementInt" : "++";
         case TOperator::EOpPreDecrement:
             return resultType.isSignedInt() ? "ANGLE_preDecrementInt" : "--";
+        case TOperator::EOpVectorTimesScalarAssign:
+            return resultType.isSignedInt() ? "ANGLE_imul" : "*=";
         case TOperator::EOpVectorTimesMatrixAssign:
             return "*=";
         case TOperator::EOpMatrixTimesScalarAssign:
             return "*=";
         case TOperator::EOpMatrixTimesMatrixAssign:
             return "*=";
+        case TOperator::EOpVectorTimesScalar:
+            return resultType.isSignedInt() ? "ANGLE_imul" : "*";
         case TOperator::EOpVectorTimesMatrix:
             return "*";
         case TOperator::EOpMatrixTimesVector:
@@ -410,32 +398,6 @@ static const char *GetOperatorString(TOperator op,
             return "==";
         case TOperator::EOpNotEqualComponentWise:
             return "!=";
-
-        case TOperator::EOpBitShiftRight:
-        case TOperator::EOpBitShiftRightAssign:
-            // TODO: Check logical vs arithmetic shifting.
-            return "ANGLE_rshift";
-
-        case TOperator::EOpBitShiftLeft:
-        case TOperator::EOpBitShiftLeftAssign:
-            // TODO: Check logical vs arithmetic shifting.
-            return resultType.isSignedInt() ? "ANGLE_ilshift" : "ANGLE_ulshift";
-
-        case TOperator::EOpMulAssign:
-        case TOperator::EOpMul:
-        case TOperator::EOpVectorTimesScalarAssign:
-        case TOperator::EOpVectorTimesScalar:
-            return resultType.isSignedInt() ? "ANGLE_imul" : "*";
-
-        case TOperator::EOpDiv:
-        case TOperator::EOpDivAssign:
-            return (resultType.isSignedInt() || resultType.getBasicType() == EbtUInt) ? "ANGLE_div"
-                                                                                      : "/";
-
-        case TOperator::EOpIMod:
-        case TOperator::EOpIModAssign:
-            return (resultType.isSignedInt() || resultType.getBasicType() == EbtUInt) ? "ANGLE_imod"
-                                                                                      : "%";
 
         case TOperator::EOpEqual:
             if ((argType0->getStruct() && argType1->getStruct()) &&
@@ -833,6 +795,20 @@ static bool Parenthesize(TIntermNode &node)
             case TOperator::EOpInitialize:
                 return AsSpecificBinaryNode(*binaryNode->getRight(), TOperator::EOpComma);
 
+            case TOperator::EOpAddAssign:
+            case TOperator::EOpSubAssign:
+            case TOperator::EOpMulAssign:
+            case TOperator::EOpDivAssign:
+            case TOperator::EOpIModAssign:
+            case TOperator::EOpBitShiftLeftAssign:
+            case TOperator::EOpBitShiftRightAssign:
+            case TOperator::EOpVectorTimesScalarAssign:
+                // A compound assignment binds less tightly than any operator that can enclose it,
+                // both in its symbolic form `a += b` and when it is emulated and emitted as an
+                // assignment `a = ANGLE_addInt(a, b)`. The latter form has an alphanumeric operator
+                // string, so it cannot be detected with IsSymbolicOperator().
+                return true;
+
             default:
             {
                 const TType &resultType = binaryNode->getType();
@@ -920,6 +896,14 @@ void GenMetalTraverser::emitPostQualifier(const EmitVariableDeclarationConfig &e
             }
             break;
 
+        case TQualifier::EvqBaryCoordInternal:
+            if (evdConfig.isMainParameter)
+            {
+                mOut << " [[barycentric_coord, function_constant("
+                     << sh::mtl::kUseBarycentricCoordinatesForHelperInvocationsConstName << ")]]";
+            }
+            break;
+
         default:
             break;
     }
@@ -935,17 +919,7 @@ void GenMetalTraverser::emitPostQualifier(const EmitVariableDeclarationConfig &e
 
 void GenMetalTraverser::emitLoopBody(TIntermBlock *bodyNode)
 {
-    const bool emitForwardProgress = shouldEnsureForwardProgress();
-    if (emitForwardProgress)
-    {
-        emitOpenBrace();
-        emitForwardProgressSignal();
-    }
     bodyNode->traverse(this);
-    if (emitForwardProgress)
-    {
-        emitCloseBrace();
-    }
 }
 
 static void EmitName(Sink &out, const Name &name, char userSymbolPrefix)
@@ -960,26 +934,43 @@ static void EmitName(Sink &out, const Name &name, char userSymbolPrefix)
 
 void GenMetalTraverser::emitNameOf(const TField &object)
 {
-    EmitName(mOut, Name(object), mCompiler.getUserVariableNamePrefix());
+    EmitName(mOut, Name(object), kUserVariableNamePrefix);
 }
 
 void GenMetalTraverser::emitNameOf(const TSymbol &object)
 {
+    ASSERT(mRenamedSymbols.find(&object) == mRenamedSymbols.end());
+    EmitName(mOut, Name(object), kUserVariableNamePrefix);
+}
+
+void GenMetalTraverser::emitNameOf(const TVariable &object)
+{
     auto it = mRenamedSymbols.find(&object);
     if (it == mRenamedSymbols.end())
     {
-        EmitName(mOut, Name(object), mCompiler.getUserVariableNamePrefix());
+        // If this is a private variable and we're not interested in retaining debug info, use a
+        // temp name.
+        if (!mCompileOptions.outputDebugInfo && object.symbolType() == SymbolType::UserDefined &&
+            IsPrivate(object.getType().getQualifier()))
+        {
+            EmitName(mOut, Name(object.getTempName(), SymbolType::AngleInternal),
+                     kUserVariableNamePrefix);
+        }
+        else
+        {
+            EmitName(mOut, Name(object), kUserVariableNamePrefix);
+        }
     }
     else
     {
-        EmitName(mOut, it->second, mCompiler.getUserVariableNamePrefix());
+        EmitName(mOut, it->second, kUserVariableNamePrefix);
     }
 }
 
 void GenMetalTraverser::emitBlockNameOf(const TSymbol &object)
 {
     ASSERT(mRenamedSymbols.find(&object) == mRenamedSymbols.end());
-    EmitName(mOut, Name(object), mCompiler.getUserBlockNamePrefix());
+    EmitName(mOut, Name(object), kUserBlockNamePrefix);
 }
 
 void GenMetalTraverser::emitNameOf(const VarDecl &object)
@@ -1048,8 +1039,7 @@ void GenMetalTraverser::emitBareTypeName(const TType &type, const EmitTypeConfig
             {
                 if (etConfig.evdConfig && etConfig.evdConfig->isMainParameter)
                 {
-                    EmitName(mOut, GetTextureTypeName(basicType),
-                             mCompiler.getUserVariableNamePrefix());
+                    EmitName(mOut, GetTextureTypeName(basicType), kUserVariableNamePrefix);
                 }
                 else
                 {
@@ -1345,8 +1335,15 @@ void GenMetalTraverser::emitFieldDeclaration(const TField &field,
         case TQualifier::EvqSampleMask:
             if (field.symbolType() == SymbolType::AngleInternal)
             {
-                mOut << " [[sample_mask, function_constant("
-                     << sh::mtl::kSampleMaskWriteEnabledConstName << ")]]";
+                if (mWriteHelperSampleMask)
+                {
+                    mOut << " [[sample_mask]]";
+                }
+                else
+                {
+                    mOut << " [[sample_mask, function_constant("
+                         << sh::mtl::kSampleMaskWriteEnabledConstName << ")]]";
+                }
             }
             break;
 
@@ -1877,16 +1874,24 @@ bool GenMetalTraverser::visitBinary(Visit, TIntermBinary *binaryNode)
         }
         break;
 
-        case TOperator::EOpDivAssign:
-        case TOperator::EOpIModAssign:
-        case TOperator::EOpBitShiftRightAssign:
-        case TOperator::EOpBitShiftLeftAssign:
         case TOperator::EOpAddAssign:
         case TOperator::EOpSubAssign:
         case TOperator::EOpMulAssign:
+        case TOperator::EOpDivAssign:
+        case TOperator::EOpIModAssign:
+        case TOperator::EOpBitShiftLeftAssign:
+        case TOperator::EOpBitShiftRightAssign:
         case TOperator::EOpVectorTimesScalarAssign:
-            leftNode.traverse(this);
-            mOut << " = ";
+            // Operators that are emulated with a function do not assign to the left hand side, so
+            // decompose e.g. `a %= b` into `a = ANGLE_imod(a, b)`. The left hand side can be
+            // emitted twice because SeparateCompoundExpressions has already hoisted out any side
+            // effects.
+            if (!IsSymbolicOperator(op, binaryNode->getType(), &leftNode.getType(),
+                                    &rightNode.getType()))
+            {
+                groupedTraverse(leftNode);
+                mOut << " = ";
+            }
             [[fallthrough]];
 
         default:
@@ -2323,6 +2328,13 @@ bool GenMetalTraverser::visitAggregate(Visit, TIntermAggregate *aggregateNode)
             emitType(retType, etConfig);
             emitArgList("{", "}");
         }
+        else if (IsFloatToIntegerConstructor(*aggregateNode))
+        {
+            mOut << "ANGLE_ftoi<";
+            emitType(retType, etConfig);
+            mOut << ">";
+            emitArgList("(", ")");
+        }
         else
         {
             bool isFtoi = [&]() {
@@ -2441,7 +2453,7 @@ bool GenMetalTraverser::visitAggregate(Visit, TIntermAggregate *aggregateNode)
                     const TFunction &func = *aggregateNode->getFunction();
                     auto it               = mFuncToName.find(func.name());
                     ASSERT(it != mFuncToName.end());
-                    EmitName(mOut, it->second, mCompiler.getUserVariableNamePrefix());
+                    EmitName(mOut, it->second, kUserVariableNamePrefix);
                     emitArgList("(", ")");
                     return false;
                 }
@@ -2472,26 +2484,6 @@ void GenMetalTraverser::emitCloseBrace()
     --mIndentLevel;
     emitIndentation();
     mOut << "}";
-}
-
-void GenMetalTraverser::emitForwardProgressStore()
-{
-    // https://eel.is/c++draft/intro.progress
-    // "The implementation may assume that any thread will eventually do one of the following:""
-    //  - ...
-    //  - "perform an access through a volatile glvalue"
-    // Emit a volatile variable which all loops in the stack will access.
-    emitIndentation();
-    mOut << "volatile bool ANGLE_p;\n";
-}
-
-void GenMetalTraverser::emitForwardProgressSignal()
-{
-    // Emit a read though the volatile variable. This marks the loop as making forward progress even
-    // if the compiler can otherwise analyze it to be infinite. This ensures that the loop
-    // has defined behavior.
-    emitIndentation();
-    mOut << "(void) ANGLE_p;\n";
 }
 
 static bool RequiresSemicolonTerminator(TIntermNode &node)
@@ -2695,8 +2687,6 @@ bool GenMetalTraverser::visitForLoop(TIntermLoop *loopNode)
     TIntermTyped *condNode = loopNode->getCondition();
     TIntermTyped *exprNode = loopNode->getExpression();
 
-    ScopedForwardProgressStore scopedProgress(*this);
-
     mOut << "for (";
 
     if (initNode)
@@ -2739,7 +2729,6 @@ bool GenMetalTraverser::visitWhileLoop(TIntermLoop *loopNode)
     ASSERT(condNode);
     ASSERT(!initNode && !exprNode);
 
-    ScopedForwardProgressStore scopedProgress(*this);
     emitIndentation();
     mOut << "while (";
     condNode->traverse(this);
@@ -2759,7 +2748,6 @@ bool GenMetalTraverser::visitDoWhileLoop(TIntermLoop *loopNode)
     ASSERT(condNode);
     ASSERT(!initNode && !exprNode);
 
-    ScopedForwardProgressStore scopedProgress(*this);
     emitIndentation();
     mOut << "do\n";
     emitLoopBody(loopNode->getBody());
@@ -2904,7 +2892,7 @@ bool sh::EmitMetal(TCompiler &compiler,
 #else
         TInfoSinkBase &outWrapper = out;
 #endif
-        GenMetalTraverser gen(compiler, outWrapper, idGen, pipelineStructs, symbolEnv,
+        GenMetalTraverser gen(compiler, outWrapper, idGen, pipelineStructs, symbolEnv, ppc,
                               compileOptions);
         root.traverse(&gen);
     }

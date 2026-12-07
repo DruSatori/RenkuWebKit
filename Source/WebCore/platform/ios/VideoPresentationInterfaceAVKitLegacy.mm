@@ -28,6 +28,8 @@
 
 #if PLATFORM(IOS_FAMILY) && HAVE(AVKIT)
 
+#import "CallToActionLabel.h"
+#import "LocalizedStrings.h"
 #import "Logging.h"
 #import "PictureInPictureSupport.h"
 #import "PlaybackSessionInterfaceAVKitLegacy.h"
@@ -245,6 +247,16 @@ IGNORE_WARNINGS_END
 
 #endif // HAVE(PIP_CONTROLLER)
 
+#if ENABLE(MEDIA_SESSION_CALL_TO_ACTION)
+// On iOS, AVPlayerViewController is the AVPictureInPictureController's delegate and forwards to this delegate.
+// FIXME: The -playerViewController:didTapCallToAction: name is an assumption until AVKit publishes the forwarder.
+- (void)playerViewController:(AVPlayerViewController *)playerViewController didTapCallToAction:(id)callToAction
+{
+    if (auto fullscreenInterface = self.fullscreenInterface)
+        fullscreenInterface->didTapCallToAction();
+}
+#endif
+
 @end
 
 #if HAVE(PIP_CONTROLLER)
@@ -354,6 +366,9 @@ NS_ASSUME_NONNULL_BEGIN
 - (BOOL)playerViewControllerShouldHandleDoneButtonTap:(AVPlayerViewController *)playerViewController;
 #endif
 - (void)setWebKitOverrideRouteSharingPolicy:(NSUInteger)routeSharingPolicy routingContextUID:(NSString *)routingContextUID;
+#if ENABLE(MEDIA_SESSION_CALL_TO_ACTION)
+- (void)setCallToActionTitle:(nullable NSString *)title;
+#endif
 #if !RELEASE_LOG_DISABLED
 @property (readonly, nonatomic) uint64_t logIdentifier;
 @property (readonly, nonatomic) const Logger* loggerPtr;
@@ -386,7 +401,7 @@ NS_ASSUME_NONNULL_END
     _fullscreenInterface = ThreadSafeWeakPtr { *interface };
 
     _playerLayerView = adoptNS([WebCore::allocWebAVPlayerLayerViewInstance() init]);
-    RetainPtr playerLayer = (WebAVPlayerLayer *)[_playerLayerView playerLayer];
+    RetainPtr playerLayer = [_playerLayerView webPlayerLayer];
     if (interface)
         [playerLayer setPresentationModel:interface->videoPresentationModel().get()];
 
@@ -478,7 +493,7 @@ NS_ASSUME_NONNULL_END
     if (!_delegate)
         return YES;
 
-    return [_delegate playerViewController:playerViewController shouldExitFullScreenWithReason:AVPlayerViewControllerExitFullScreenReasonDoneButtonTapped];
+    return [protect(_delegate) playerViewController:playerViewController shouldExitFullScreenWithReason:AVPlayerViewControllerExitFullScreenReasonDoneButtonTapped];
 }
 #endif
 
@@ -628,6 +643,18 @@ static const NSTimeInterval startPictureInPictureTimeInterval = 5.0;
 #endif
 }
 
+#if ENABLE(MEDIA_SESSION_CALL_TO_ACTION)
+- (void)setCallToActionTitle:(NSString *)title
+{
+    // FIXME: The AVKit call-to-action API does not exist yet, so nothing is sent to AVKit. Temporarily, pretend the user tapped the call-to-action button as soon as it is set.
+    OBJC_ALWAYS_LOG(OBJC_LOGIDENTIFIER, "AVKit call to action API is not available yet, ignoring title ", String(title));
+    if (auto fullscreenInterface = _fullscreenInterface.get(); fullscreenInterface && title) {
+        OBJC_ALWAYS_LOG(OBJC_LOGIDENTIFIER, "Simulating a tap on the call to action");
+        fullscreenInterface->didTapCallToAction();
+    }
+}
+#endif
+
 - (BOOL)isPictureInPicturePossible
 {
 #if PLATFORM(WATCHOS) || PLATFORM(APPLETV)
@@ -770,12 +797,12 @@ namespace WebCore {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(VideoPresentationInterfaceAVKitLegacy);
 
-Ref<VideoPresentationInterfaceAVKitLegacy> VideoPresentationInterfaceAVKitLegacy::create(PlaybackSessionInterfaceIOS& playbackSessionInterface)
+Ref<VideoPresentationInterfaceAVKitLegacy> VideoPresentationInterfaceAVKitLegacy::create(PlaybackSessionInterfaceCocoa& playbackSessionInterface)
 {
     return adoptRef(*new VideoPresentationInterfaceAVKitLegacy(playbackSessionInterface));
 }
 
-VideoPresentationInterfaceAVKitLegacy::VideoPresentationInterfaceAVKitLegacy(PlaybackSessionInterfaceIOS& playbackSessionInterface)
+VideoPresentationInterfaceAVKitLegacy::VideoPresentationInterfaceAVKitLegacy(PlaybackSessionInterfaceCocoa& playbackSessionInterface)
     : VideoPresentationInterfaceIOS(playbackSessionInterface)
     , m_playerViewControllerDelegate(adoptNS([[WebAVPlayerViewControllerDelegate alloc] init]))
 {
@@ -784,9 +811,9 @@ VideoPresentationInterfaceAVKitLegacy::VideoPresentationInterfaceAVKitLegacy(Pla
 
 VideoPresentationInterfaceAVKitLegacy::~VideoPresentationInterfaceAVKitLegacy()
 {
-    WebAVPlayerController* playerController = this->playerController();
-    if (playerController && playerController.externalPlaybackActive)
-        externalPlaybackChanged(false, PlaybackSessionModel::ExternalPlaybackTargetType::TargetTypeNone, emptyString());
+    RetainPtr playerController = this->playerController();
+    if (playerController && [playerController isExternalPlaybackActive])
+        externalPlaybackChanged(false, PlaybackSessionModel::ExternalPlaybackTargetType::TargetTypeNone, emptyString(), emptyString());
 }
 
 UIViewController *VideoPresentationInterfaceAVKitLegacy::playerViewController() const
@@ -801,15 +828,17 @@ AVPlayerViewController *VideoPresentationInterfaceAVKitLegacy::avPlayerViewContr
 
 void VideoPresentationInterfaceAVKitLegacy::setupFullscreen(const FloatRect& initialRect, const FloatSize& videoDimensions, UIView* parentView, HTMLMediaElementEnums::VideoFullscreenMode mode, bool allowsPictureInPicturePlayback, bool standby, bool blocksReturnToFullscreenFromPictureInPicture)
 {
-    [playerController() setContentDimensions:videoDimensions];
+    [protect(playerController()) setContentDimensions:videoDimensions];
     VideoPresentationInterfaceIOS::setupFullscreen(initialRect, videoDimensions, parentView, mode, allowsPictureInPicturePlayback, standby, blocksReturnToFullscreenFromPictureInPicture);
-    if (fullscreenPlayerLayer().captionsLayer != captionsLayer())
-        fullscreenPlayerLayer().captionsLayer = captionsLayer();
+    RetainPtr fullscreenPlayerLayer = this->fullscreenPlayerLayer();
+    RetainPtr captionsLayer = this->captionsLayer();
+    if (captionsLayer != [fullscreenPlayerLayer captionsLayer])
+        [fullscreenPlayerLayer setCaptionsLayer:captionsLayer];
 }
 
 WebAVPlayerLayer *VideoPresentationInterfaceAVKitLegacy::fullscreenPlayerLayer() const
 {
-    return (WebAVPlayerLayer *)[m_playerViewController playerLayerView].playerLayer;
+    return [[m_playerViewController playerLayerView] webPlayerLayer];
 }
 
 void VideoPresentationInterfaceAVKitLegacy::updateRouteSharingPolicy()
@@ -820,8 +849,9 @@ void VideoPresentationInterfaceAVKitLegacy::updateRouteSharingPolicy()
 
 void VideoPresentationInterfaceAVKitLegacy::hasVideoChanged(bool hasVideo)
 {
-    [playerController() setHasEnabledVideo:hasVideo];
-    [playerController() setHasVideo:hasVideo];
+    RetainPtr playerController = this->playerController();
+    [playerController setHasEnabledVideo:hasVideo];
+    [playerController setHasVideo:hasVideo];
 }
 
 bool VideoPresentationInterfaceAVKitLegacy::pictureInPictureWasStartedWhenEnteringBackground() const
@@ -840,7 +870,7 @@ void VideoPresentationInterfaceAVKitLegacy::setPlayerIdentifier(std::optional<Me
 
 bool VideoPresentationInterfaceAVKitLegacy::mayAutomaticallyShowVideoPictureInPicture() const
 {
-    return [playerController() isPlaying] && (m_standby || m_currentMode.isFullscreen()) && supportsPictureInPicture();
+    return [protect(playerController()) isPlaying] && (m_standby || m_currentMode.isFullscreen()) && supportsPictureInPicture();
 }
 
 void VideoPresentationInterfaceAVKitLegacy::setupPlayerViewController()
@@ -848,13 +878,17 @@ void VideoPresentationInterfaceAVKitLegacy::setupPlayerViewController()
     if (!m_playerViewController)
         m_playerViewController = adoptNS([[WebAVPlayerViewController alloc] initWithFullscreenInterface:this]);
 
+    RetainPtr playerController = this->playerController();
     [m_playerViewController setShowsPlaybackControls:NO];
-    [m_playerViewController setPlayerController:(AVPlayerController *)playerController()];
+    [m_playerViewController setPlayerController:(AVPlayerController *)playerController.get()];
     [m_playerViewController setDelegate:m_playerViewControllerDelegate.get()];
     [m_playerViewController setAllowsPictureInPicturePlayback:m_allowsPictureInPicturePlayback];
-    [playerController() setAllowsPictureInPicture:m_allowsPictureInPicturePlayback];
+    [playerController setAllowsPictureInPicture:m_allowsPictureInPicturePlayback];
     if (!m_routingContextUID.isEmpty())
         [m_playerViewController setWebKitOverrideRouteSharingPolicy:(NSUInteger)m_routeSharingPolicy routingContextUID:m_routingContextUID.createNSString().get()];
+#if ENABLE(MEDIA_SESSION_CALL_TO_ACTION)
+    callToActionChanged(m_callToActionLabel);
+#endif
 
     if (!m_currentMode.hasPictureInPicture() && !m_changingStandbyOnly) {
         ALWAYS_LOG_IF_POSSIBLE(LOGIDENTIFIER, "Moving videoView to fullscreen WebAVPlayerLayerView");
@@ -874,6 +908,23 @@ void VideoPresentationInterfaceAVKitLegacy::invalidatePlayerViewController()
     [m_playerViewController setPlayerController:nil];
     m_playerViewController = nil;
 }
+
+#if ENABLE(MEDIA_SESSION_CALL_TO_ACTION)
+void VideoPresentationInterfaceAVKitLegacy::callToActionChanged(std::optional<CallToActionLabel> label)
+{
+    m_callToActionLabel = label;
+    RetainPtr title = label ? callToActionLabelTitle(*label).createNSString() : nil;
+    ALWAYS_LOG_IF_POSSIBLE(LOGIDENTIFIER, "label: ", label);
+    [m_playerViewController setCallToActionTitle:title.get()];
+}
+
+void VideoPresentationInterfaceAVKitLegacy::didTapCallToAction()
+{
+    ALWAYS_LOG_IF_POSSIBLE(LOGIDENTIFIER);
+    if (CheckedPtr model = playbackSessionModel())
+        model->triggerCallToAction();
+}
+#endif
 
 void VideoPresentationInterfaceAVKitLegacy::presentFullscreen(bool animated, Function<void(BOOL, NSError *)>&& completionHandler)
 {
@@ -897,7 +948,7 @@ void VideoPresentationInterfaceAVKitLegacy::stopPictureInPicture()
 
 bool VideoPresentationInterfaceAVKitLegacy::isPlayingVideoInPictureInPicture() const
 {
-    return hasMode(WebCore::HTMLMediaElementEnums::VideoFullscreenModePictureInPicture) && [playerController() isPlaying];
+    return hasMode(WebCore::HTMLMediaElementEnums::VideoFullscreenModePictureInPicture) && [protect(playerController()) isPlaying];
 }
 
 void VideoPresentationInterfaceAVKitLegacy::setAllowsPictureInPicturePlayback(bool allowsPictureInPicturePlayback)
@@ -912,12 +963,12 @@ void VideoPresentationInterfaceAVKitLegacy::setShowsPlaybackControls(bool showsP
 
 void VideoPresentationInterfaceAVKitLegacy::setContentDimensions(const FloatSize& contentDimensions)
 {
-    [playerController() setContentDimensions:contentDimensions];
+    [protect(playerController()) setContentDimensions:contentDimensions];
 }
 
 bool VideoPresentationInterfaceAVKitLegacy::isExternalPlaybackActive() const
 {
-    return [playerController() isExternalPlaybackActive];
+    return [protect(playerController()) isExternalPlaybackActive];
 }
 
 bool VideoPresentationInterfaceAVKitLegacy::willRenderToLayer() const
@@ -927,12 +978,12 @@ bool VideoPresentationInterfaceAVKitLegacy::willRenderToLayer() const
 
 void VideoPresentationInterfaceAVKitLegacy::transferVideoViewToFullscreen()
 {
-    [playerLayerView() transferVideoViewTo:[m_playerViewController playerLayerView]];
+    [protect(playerLayerView()) transferVideoViewTo:[m_playerViewController playerLayerView]];
 }
 
 void VideoPresentationInterfaceAVKitLegacy::returnVideoView()
 {
-    [[m_playerViewController playerLayerView] transferVideoViewTo:playerLayerView()];
+    [[m_playerViewController playerLayerView] transferVideoViewTo:protect(playerLayerView())];
 }
 
 static std::optional<bool> isPictureInPictureSupported;
@@ -957,9 +1008,11 @@ void VideoPresentationInterfaceAVKitLegacy::setupCaptionsLayer(CALayer *, const 
 {
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    [captionsLayer() removeFromSuperlayer];
-    fullscreenPlayerLayer().captionsLayer = captionsLayer();
-    [fullscreenPlayerLayer() layoutSublayers];
+    RetainPtr captionsLayer = this->captionsLayer();
+    RetainPtr fullscreenPlayerLayer = this->fullscreenPlayerLayer();
+    [captionsLayer removeFromSuperlayer];
+    [fullscreenPlayerLayer setCaptionsLayer:captionsLayer];
+    [fullscreenPlayerLayer layoutSublayers];
     [CATransaction commit];
 }
 

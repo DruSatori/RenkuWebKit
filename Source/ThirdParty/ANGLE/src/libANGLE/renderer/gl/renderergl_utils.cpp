@@ -67,10 +67,9 @@ bool IsMesa(const FunctionsGL *functions, std::array<int, 3> *version)
         return false;
     }
 
-    int *data = version->data();
-    ANGLE_UNSAFE_TODO(data[0] = data[1] = data[2] = 0);
-    ANGLE_UNSAFE_TODO(
-        std::sscanf(nativeVersionString.c_str() + pos, "Mesa %d.%d.%d", data, data + 1, data + 2));
+    version->fill(0);
+    ANGLE_UNSAFE_TODO(std::sscanf(nativeVersionString.c_str() + pos, "Mesa %d.%d.%d",
+                                  &(*version)[0], &(*version)[1], &(*version)[2]));
 
     return true;
 }
@@ -164,6 +163,12 @@ bool IsAdreno5xx(const FunctionsGL *functions)
     return number != 0 && number >= 500 && number < 600;
 }
 
+bool IsAdreno6xxOrOlder(const FunctionsGL *functions)
+{
+    int number = getAdrenoNumber(functions);
+    return number != 0 && number < 700;
+}
+
 bool IsMaliT8xxOrOlder(const FunctionsGL *functions)
 {
     int number = getMaliTNumber(functions);
@@ -174,6 +179,12 @@ bool IsMaliG31OrOlder(const FunctionsGL *functions)
 {
     int number = getMaliGNumber(functions);
     return number != 0 && number <= 31;
+}
+
+bool IsMaliG52OrG72OrOlder(const FunctionsGL *functions)
+{
+    int number = getMaliGNumber(functions);
+    return number == 31 || number == 51 || number == 71 || number == 52 || number == 72;
 }
 
 bool IsMaliG72OrG76OrG51(const FunctionsGL *functions)
@@ -644,15 +655,15 @@ static gl::TextureCaps GenerateTextureFormatCaps(const FunctionsGL *functions,
             functions->getInternalformativ(GL_RENDERBUFFER, queryInternalFormat, GL_SAMPLES,
                                            static_cast<GLsizei>(samples.size()), &samples[0]);
 
-            for (size_t sampleIndex = 0; sampleIndex < samples.size(); sampleIndex++)
+            for (int sample : samples)
             {
-                if (features.limitMaxMSAASamplesTo4.enabled && samples[sampleIndex] > 4)
+                if (features.limitMaxMSAASamplesTo4.enabled && sample > 4)
                 {
                     continue;
                 }
 
                 // Supporting MSAA=1 is not required on OpenGL for non-conformant drivers.
-                if (features.disableMSAASampleCount1.enabled && samples[sampleIndex] == 1)
+                if (features.disableMSAASampleCount1.enabled && sample == 1)
                 {
                     continue;
                 }
@@ -666,25 +677,25 @@ static gl::TextureCaps GenerateTextureFormatCaps(const FunctionsGL *functions,
                 {
                     ASSERT(functions->getError() == GL_NO_ERROR);
                     functions->getInternalformatSampleivNV(GL_RENDERBUFFER, queryInternalFormat,
-                                                           samples[sampleIndex], GL_CONFORMANT_NV,
-                                                           1, &conformant);
+                                                           sample, GL_CONFORMANT_NV, 1,
+                                                           &conformant);
                     // getInternalFormatSampleivNV does not work for all formats on NVIDIA Shield TV
                     // drivers. Assume that formats with large sample counts are non-conformant in
                     // case the query generates an error.
                     if (functions->getError() != GL_NO_ERROR)
                     {
-                        conformant = (samples[sampleIndex] <= 8) ? GL_TRUE : GL_FALSE;
+                        conformant = (sample <= 8) ? GL_TRUE : GL_FALSE;
                     }
                 }
                 if (conformant == GL_TRUE)
                 {
-                    if (gl::isPow2(samples[sampleIndex]))
+                    if (gl::isPow2(sample))
                     {
-                        textureCaps.sampleCounts.insert(samples[sampleIndex]);
+                        textureCaps.sampleCounts.insert(sample);
                     }
                     else
                     {
-                        WARN() << "Skipping unexpected sample count " << samples[sampleIndex]
+                        WARN() << "Skipping unexpected sample count " << sample
                                << " for internal format " << gl::FmtHex(queryInternalFormat) << ".";
                     }
                 }
@@ -723,9 +734,9 @@ static GLint QuerySingleIndexGLInt(const FunctionsGL *functions, GLenum name, GL
 
 static GLint QueryGLIntRange(const FunctionsGL *functions, GLenum name, size_t index)
 {
-    GLint result[2] = {};
-    functions->getIntegerv(name, result);
-    return ANGLE_UNSAFE_TODO(result[index]);
+    std::array<GLint, 2> result = {};
+    functions->getIntegerv(name, result.data());
+    return result[index];
 }
 
 static GLint64 QuerySingleGLInt64(const FunctionsGL *functions, GLenum name)
@@ -756,9 +767,9 @@ static GLfloat QuerySingleGLFloat(const FunctionsGL *functions, GLenum name)
 
 static GLfloat QueryGLFloatRange(const FunctionsGL *functions, GLenum name, size_t index)
 {
-    GLfloat result[2] = {};
-    functions->getFloatv(name, result);
-    return ANGLE_UNSAFE_TODO(result[index]);
+    std::array<GLfloat, 2> result = {};
+    functions->getFloatv(name, result.data());
+    return result[index];
 }
 
 static gl::TypePrecision QueryTypePrecision(const FunctionsGL *functions,
@@ -1116,9 +1127,7 @@ void GenerateCaps(const FunctionsGL *functions,
     }
 
     // Table 6.33, implementation dependent aggregate shader limits
-    if (functions->isAtLeastGL(gl::Version(3, 1)) ||
-        functions->hasGLExtension("GL_ARB_uniform_buffer_object") ||
-        functions->isAtLeastGLES(gl::Version(3, 0)))
+    if (nativegl::SupportsUniformBufferObjects(functions))
     {
         caps->maxShaderUniformBlocks[gl::ShaderType::Vertex] =
             QuerySingleGLInt(functions, GL_MAX_VERTEX_UNIFORM_BLOCKS);
@@ -1184,9 +1193,7 @@ void GenerateCaps(const FunctionsGL *functions,
         QuerySingleGLInt(functions, GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS);
 
     // Table 6.34, implementation dependent transform feedback limits
-    if (functions->isAtLeastGL(gl::Version(4, 0)) ||
-        functions->hasGLExtension("GL_ARB_transform_feedback2") ||
-        functions->isAtLeastGLES(gl::Version(3, 0)))
+    if (nativegl::SupportsTransformFeedback(functions))
     {
         caps->maxTransformFeedbackInterleavedComponents =
             QuerySingleGLInt(functions, GL_MAX_TRANSFORM_FEEDBACK_INTERLEAVED_COMPONENTS);
@@ -1227,9 +1234,7 @@ void GenerateCaps(const FunctionsGL *functions,
     // GL_ARB_gpu_shader5)
 
     // Check if sampler objects are supported
-    if (!functions->isAtLeastGL(gl::Version(3, 3)) &&
-        !functions->hasGLExtension("GL_ARB_sampler_objects") &&
-        !functions->isAtLeastGLES(gl::Version(3, 0)))
+    if (!nativegl::SupportsSamplerObjects(functions))
     {
         // Can't support ES3 without sampler objects
         LimitVersion(maxSupportedESVersion, gl::Version(2, 0));
@@ -1291,8 +1296,7 @@ void GenerateCaps(const FunctionsGL *functions,
         LimitVersion(maxSupportedESVersion, gl::Version(3, 0));
     }
 
-    if (functions->isAtLeastGL(gl::Version(3, 2)) || functions->isAtLeastGLES(gl::Version(3, 1)) ||
-        functions->hasGLExtension("GL_ARB_texture_multisample"))
+    if (nativegl::SupportsSampleMask(functions))
     {
         caps->maxSampleMaskWords = QuerySingleGLInt(functions, GL_MAX_SAMPLE_MASK_WORDS);
         caps->maxColorTextureSamples =
@@ -1307,8 +1311,7 @@ void GenerateCaps(const FunctionsGL *functions,
         LimitVersion(maxSupportedESVersion, gl::Version(3, 0));
     }
 
-    if (functions->isAtLeastGL(gl::Version(4, 3)) || functions->isAtLeastGLES(gl::Version(3, 1)) ||
-        functions->hasGLExtension("GL_ARB_vertex_attrib_binding"))
+    if (nativegl::SupportsVertexAttributeBindings(functions))
     {
         caps->maxVertexAttribRelativeOffset =
             QuerySingleGLInt(functions, GL_MAX_VERTEX_ATTRIB_RELATIVE_OFFSET);
@@ -1484,11 +1487,7 @@ void GenerateCaps(const FunctionsGL *functions,
     }
 
     // GL_OES_texture_cube_map_array
-    if (functions->isAtLeastGL(gl::Version(4, 0)) ||
-        functions->hasGLESExtension("GL_OES_texture_cube_map_array") ||
-        functions->hasGLESExtension("GL_EXT_texture_cube_map_array") ||
-        functions->hasGLExtension("GL_ARB_texture_cube_map_array") ||
-        functions->isAtLeastGLES(gl::Version(3, 2)))
+    if (nativegl::SupportsCubeMapArrayTextures(functions))
     {
         extensions->textureCubeMapArrayOES = true;
         extensions->textureCubeMapArrayEXT = true;
@@ -1528,11 +1527,7 @@ void GenerateCaps(const FunctionsGL *functions,
     extensions->readFormatBgraEXT   = functions->isAtLeastGL(gl::Version(1, 2)) ||
                                     functions->hasGLExtension("GL_EXT_bgra") ||
                                     functions->hasGLESExtension("GL_EXT_read_format_bgra");
-    extensions->pixelBufferObjectNV = functions->isAtLeastGL(gl::Version(2, 1)) ||
-                                      functions->isAtLeastGLES(gl::Version(3, 0)) ||
-                                      functions->hasGLExtension("GL_ARB_pixel_buffer_object") ||
-                                      functions->hasGLExtension("GL_EXT_pixel_buffer_object") ||
-                                      functions->hasGLESExtension("GL_NV_pixel_buffer_object");
+    extensions->pixelBufferObjectNV = nativegl::SupportsPixelBufferObjects(functions);
     extensions->mapbufferOES = functions->isAtLeastGL(gl::Version(1, 5)) ||
                                functions->isAtLeastGLES(gl::Version(3, 0)) ||
                                functions->hasGLESExtension("GL_OES_mapbuffer");
@@ -1547,14 +1542,8 @@ void GenerateCaps(const FunctionsGL *functions,
     extensions->drawBuffersEXT = functions->isAtLeastGL(gl::Version(2, 0)) ||
                                  functions->hasGLExtension("ARB_draw_buffers") ||
                                  functions->hasGLESExtension("GL_EXT_draw_buffers");
-    extensions->drawBuffersIndexedEXT =
-        !features.disableDrawBuffersIndexed.enabled &&
-        (functions->isAtLeastGL(gl::Version(4, 0)) ||
-         (functions->hasGLExtension("GL_EXT_draw_buffers2") &&
-          functions->hasGLExtension("GL_ARB_draw_buffers_blend")) ||
-         functions->isAtLeastGLES(gl::Version(3, 2)) ||
-         functions->hasGLESExtension("GL_OES_draw_buffers_indexed") ||
-         functions->hasGLESExtension("GL_EXT_draw_buffers_indexed"));
+    extensions->drawBuffersIndexedEXT = !features.disableDrawBuffersIndexed.enabled &&
+                                        nativegl::SupportsDrawBuffersIndexed(functions);
     extensions->drawBuffersIndexedOES = extensions->drawBuffersIndexedEXT;
     extensions->textureStorageEXT     = functions->standard == STANDARD_GL_DESKTOP ||
                                     functions->hasGLESExtension("GL_EXT_texture_storage");
@@ -1598,30 +1587,10 @@ void GenerateCaps(const FunctionsGL *functions,
     extensions->conservativeDepthEXT = functions->isAtLeastGL(gl::Version(4, 2)) ||
                                        functions->hasGLExtension("GL_ARB_conservative_depth") ||
                                        functions->hasGLESExtension("GL_EXT_conservative_depth");
-    extensions->depthClampEXT = functions->isAtLeastGL(gl::Version(3, 2)) ||
-                                functions->hasGLExtension("GL_ARB_depth_clamp") ||
-                                functions->hasGLESExtension("GL_EXT_depth_clamp");
-    extensions->polygonOffsetClampEXT = functions->hasExtension("GL_EXT_polygon_offset_clamp");
+    extensions->depthClampEXT         = nativegl::SupportsDepthClamp(functions);
+    extensions->polygonOffsetClampEXT = nativegl::SupportsPolygonOffsetClamp(functions);
 
-    if (functions->standard == STANDARD_GL_DESKTOP)
-    {
-        extensions->polygonModeNV = true;
-    }
-    else if (functions->hasGLESExtension("GL_NV_polygon_mode"))
-    {
-        // Some drivers expose the extension string without supporting its caps.
-        ANGLE_GL_CLEAR_ERRORS(functions);
-        functions->isEnabled(GL_POLYGON_OFFSET_LINE_NV);
-        if (functions->getError() != GL_NO_ERROR)
-        {
-            WARN() << "Not enabling GL_NV_polygon_mode because "
-                      "its native driver support is incomplete.";
-        }
-        else
-        {
-            extensions->polygonModeNV = true;
-        }
-    }
+    extensions->polygonModeNV    = nativegl::SupportsPolygonMode(functions);
     extensions->polygonModeANGLE = extensions->polygonModeNV;
 
     // This functionality is provided by Shader Model 5 and should be available in GLSL 4.00
@@ -1683,28 +1652,16 @@ void GenerateCaps(const FunctionsGL *functions,
     extensions->textureShadowLodEXT = functions->hasExtension("GL_EXT_texture_shadow_lod");
 
     extensions->multiDrawIndirectEXT = true;
-    extensions->instancedArraysANGLE = functions->isAtLeastGL(gl::Version(3, 1)) ||
-                                       (functions->hasGLExtension("GL_ARB_instanced_arrays") &&
-                                        (functions->hasGLExtension("GL_ARB_draw_instanced") ||
-                                         functions->hasGLExtension("GL_EXT_draw_instanced"))) ||
-                                       functions->isAtLeastGLES(gl::Version(3, 0)) ||
-                                       functions->hasGLESExtension("GL_EXT_instanced_arrays");
+    extensions->instancedArraysANGLE = nativegl::SupportsInstancing(functions);
     extensions->instancedArraysEXT = extensions->instancedArraysANGLE;
-    extensions->unpackSubimageEXT  = functions->standard == STANDARD_GL_DESKTOP ||
-                                    functions->isAtLeastGLES(gl::Version(3, 0)) ||
-                                    functions->hasGLESExtension("GL_EXT_unpack_subimage");
+    extensions->unpackSubimageEXT  = nativegl::SupportsUnpackSubImage(functions);
     // Some drivers do not support this extension in ESSL 3.00, so ESSL 3.10 is required on ES.
     extensions->shaderNoperspectiveInterpolationNV =
         functions->isAtLeastGL(gl::Version(3, 0)) ||
         (functions->isAtLeastGLES(gl::Version(3, 1)) &&
          functions->hasGLESExtension("GL_NV_shader_noperspective_interpolation"));
-    extensions->packSubimageNV = functions->standard == STANDARD_GL_DESKTOP ||
-                                 functions->isAtLeastGLES(gl::Version(3, 0)) ||
-                                 functions->hasGLESExtension("GL_NV_pack_subimage");
-    extensions->vertexArrayObjectOES = functions->isAtLeastGL(gl::Version(3, 0)) ||
-                                       functions->hasGLExtension("GL_ARB_vertex_array_object") ||
-                                       functions->isAtLeastGLES(gl::Version(3, 0)) ||
-                                       functions->hasGLESExtension("GL_OES_vertex_array_object");
+    extensions->packSubimageNV       = nativegl::SupportsPackSubImage(functions);
+    extensions->vertexArrayObjectOES = nativegl::SupportsVertexArrayObjects(functions);
     extensions->debugMarkerEXT = functions->isAtLeastGL(gl::Version(4, 3)) ||
                                  functions->hasGLExtension("GL_KHR_debug") ||
                                  functions->hasGLExtension("GL_EXT_debug_marker") ||
@@ -1738,16 +1695,7 @@ void GenerateCaps(const FunctionsGL *functions,
         }
     }
 
-    // the EXT_multisample_compatibility is written against ES3.1 but can apply
-    // to earlier versions so therefore we're only checking for the extension string
-    // and not the specific GLES version.
-    extensions->multisampleCompatibilityEXT =
-        functions->isAtLeastGL(gl::Version(1, 3)) ||
-        functions->hasGLESExtension("GL_EXT_multisample_compatibility");
-
-    extensions->framebufferMixedSamplesCHROMIUM =
-        functions->hasGLExtension("GL_NV_framebuffer_mixed_samples") ||
-        functions->hasGLESExtension("GL_NV_framebuffer_mixed_samples");
+    extensions->multisampleCompatibilityEXT = nativegl::SupportsMultisampleComatibility(functions);
 
     extensions->robustnessEXT = functions->isAtLeastGL(gl::Version(4, 5)) ||
                                 functions->hasGLExtension("GL_KHR_robustness") ||
@@ -1769,85 +1717,89 @@ void GenerateCaps(const FunctionsGL *functions,
                                         functions->hasGLExtension("GL_ARB_stencil_texturing") ||
                                         functions->isAtLeastGLES(gl::Version(3, 1));
 
-    if (features.supportsShaderFramebufferFetchEXT.enabled && extensions->drawBuffersIndexedAny())
+    if (!features.disablePixelLocalStorage.enabled)
     {
-        // We can support PLS natively, probably in tiled memory.
-        extensions->shaderPixelLocalStorageANGLE         = true;
-        extensions->shaderPixelLocalStorageCoherentANGLE = true;
-        plsOptions->type             = ShPixelLocalStorageType::FramebufferFetch;
-        plsOptions->fragmentSyncType = ShFragmentSynchronizationType::Automatic;
-        plsOptions->supportsNoncoherent =
-            features.supportsShaderFramebufferFetchNonCoherentEXT.enabled;
-    }
-    else
-    {
-        bool hasFragmentShaderImageLoadStore = false;
-        if (functions->isAtLeastGL(gl::Version(4, 2)) ||
-            functions->hasGLExtension("GL_ARB_shader_image_load_store"))
+        if (features.supportsShaderFramebufferFetchEXT.enabled &&
+            extensions->drawBuffersIndexedAny())
         {
-            // [ANGLE_shader_pixel_local_storage] "New Implementation Dependent State":
-            // MAX_PIXEL_LOCAL_STORAGE_PLANES_ANGLE must be at least 4.
-            //
-            // MAX_FRAGMENT_IMAGE_UNIFORMS is at least 8 on Desktop Core and ARB.
-            hasFragmentShaderImageLoadStore = true;
-        }
-        else if (functions->isAtLeastGLES(gl::Version(3, 1)))
-        {
-            // [ANGLE_shader_pixel_local_storage] "New Implementation Dependent State":
-            // MAX_PIXEL_LOCAL_STORAGE_PLANES_ANGLE must be at least 4.
-            //
-            // ES 3.1, Table 20.44: MAX_FRAGMENT_IMAGE_UNIFORMS can be 0.
-            hasFragmentShaderImageLoadStore =
-                caps->maxShaderImageUniforms[gl::ShaderType::Fragment] >= 4;
-        }
-        if (hasFragmentShaderImageLoadStore &&
-            (features.supportsFragmentShaderInterlockNV.enabled ||
-             features.supportsFragmentShaderOrderingINTEL.enabled ||
-             features.supportsFragmentShaderInterlockARB.enabled))
-        {
-            // If shader image load/store can be coherent, prefer it over
-            // EXT_shader_framebuffer_fetch_non_coherent.
+            // We can support PLS natively, probably in tiled memory.
             extensions->shaderPixelLocalStorageANGLE         = true;
             extensions->shaderPixelLocalStorageCoherentANGLE = true;
-            plsOptions->type = ShPixelLocalStorageType::ImageLoadStore;
-            // Prefer vendor-specific extensions first. The PixelLocalStorageTest.Coherency test
-            // doesn't always pass on Intel when we use the ARB extension.
-            if (features.supportsFragmentShaderInterlockNV.enabled)
-            {
-                plsOptions->fragmentSyncType =
-                    ShFragmentSynchronizationType::FragmentShaderInterlock_NV_GL;
-            }
-            else if (features.supportsFragmentShaderOrderingINTEL.enabled)
-            {
-                plsOptions->fragmentSyncType =
-                    ShFragmentSynchronizationType::FragmentShaderOrdering_INTEL_GL;
-            }
-            else
-            {
-                ASSERT(features.supportsFragmentShaderInterlockARB.enabled);
-                plsOptions->fragmentSyncType =
-                    ShFragmentSynchronizationType::FragmentShaderInterlock_ARB_GL;
-            }
-            // OpenGL ES only allows read/write access to "r32*" images.
-            plsOptions->supportsNativeRGBA8ImageFormats =
-                functions->standard != StandardGL::STANDARD_GL_ES;
+            plsOptions->type             = ShPixelLocalStorageType::FramebufferFetch;
+            plsOptions->fragmentSyncType = ShFragmentSynchronizationType::Automatic;
+            plsOptions->supportsNoncoherent =
+                features.supportsShaderFramebufferFetchNonCoherentEXT.enabled;
         }
-        else if (features.supportsShaderFramebufferFetchNonCoherentEXT.enabled)
+        else
         {
-            ASSERT(plsOptions->fragmentSyncType == ShFragmentSynchronizationType::NotSupported);
-            extensions->shaderPixelLocalStorageANGLE = true;
-            plsOptions->type                         = ShPixelLocalStorageType::FramebufferFetch;
+            bool hasFragmentShaderImageLoadStore = false;
+            if (functions->isAtLeastGL(gl::Version(4, 2)) ||
+                functions->hasGLExtension("GL_ARB_shader_image_load_store"))
+            {
+                // [ANGLE_shader_pixel_local_storage] "New Implementation Dependent State":
+                // MAX_PIXEL_LOCAL_STORAGE_PLANES_ANGLE must be at least 4.
+                //
+                // MAX_FRAGMENT_IMAGE_UNIFORMS is at least 8 on Desktop Core and ARB.
+                hasFragmentShaderImageLoadStore = true;
+            }
+            else if (functions->isAtLeastGLES(gl::Version(3, 1)))
+            {
+                // [ANGLE_shader_pixel_local_storage] "New Implementation Dependent State":
+                // MAX_PIXEL_LOCAL_STORAGE_PLANES_ANGLE must be at least 4.
+                //
+                // ES 3.1, Table 20.44: MAX_FRAGMENT_IMAGE_UNIFORMS can be 0.
+                hasFragmentShaderImageLoadStore =
+                    caps->maxShaderImageUniforms[gl::ShaderType::Fragment] >= 4;
+            }
+            if (hasFragmentShaderImageLoadStore &&
+                (features.supportsFragmentShaderInterlockNV.enabled ||
+                 features.supportsFragmentShaderOrderingINTEL.enabled ||
+                 features.supportsFragmentShaderInterlockARB.enabled))
+            {
+                // If shader image load/store can be coherent, prefer it over
+                // EXT_shader_framebuffer_fetch_non_coherent.
+                extensions->shaderPixelLocalStorageANGLE         = true;
+                extensions->shaderPixelLocalStorageCoherentANGLE = true;
+                plsOptions->type = ShPixelLocalStorageType::ImageLoadStore;
+                // Prefer vendor-specific extensions first. The PixelLocalStorageTest.Coherency test
+                // doesn't always pass on Intel when we use the ARB extension.
+                if (features.supportsFragmentShaderInterlockNV.enabled)
+                {
+                    plsOptions->fragmentSyncType =
+                        ShFragmentSynchronizationType::FragmentShaderInterlock_NV_GL;
+                }
+                else if (features.supportsFragmentShaderOrderingINTEL.enabled)
+                {
+                    plsOptions->fragmentSyncType =
+                        ShFragmentSynchronizationType::FragmentShaderOrdering_INTEL_GL;
+                }
+                else
+                {
+                    ASSERT(features.supportsFragmentShaderInterlockARB.enabled);
+                    plsOptions->fragmentSyncType =
+                        ShFragmentSynchronizationType::FragmentShaderInterlock_ARB_GL;
+                }
+                // OpenGL ES only allows read/write access to "r32*" images.
+                plsOptions->supportsNativeRGBA8ImageFormats =
+                    functions->standard != StandardGL::STANDARD_GL_ES;
+            }
+            else if (features.supportsShaderFramebufferFetchNonCoherentEXT.enabled)
+            {
+                ASSERT(plsOptions->fragmentSyncType == ShFragmentSynchronizationType::NotSupported);
+                extensions->shaderPixelLocalStorageANGLE = true;
+                plsOptions->type = ShPixelLocalStorageType::FramebufferFetch;
+            }
+            else if (hasFragmentShaderImageLoadStore)
+            {
+                ASSERT(plsOptions->fragmentSyncType == ShFragmentSynchronizationType::NotSupported);
+                extensions->shaderPixelLocalStorageANGLE = true;
+                plsOptions->type                         = ShPixelLocalStorageType::ImageLoadStore;
+                // OpenGL ES only allows read/write access to "r32*" images.
+                plsOptions->supportsNativeRGBA8ImageFormats =
+                    functions->standard != StandardGL::STANDARD_GL_ES;
+            }
+            plsOptions->supportsNoncoherent = true;
         }
-        else if (hasFragmentShaderImageLoadStore)
-        {
-            ASSERT(plsOptions->fragmentSyncType == ShFragmentSynchronizationType::NotSupported);
-            extensions->shaderPixelLocalStorageANGLE = true;
-            plsOptions->type                         = ShPixelLocalStorageType::ImageLoadStore;
-            // OpenGL ES only allows read/write access to "r32*" images.
-            plsOptions->supportsNativeRGBA8ImageFormats =
-                functions->standard != StandardGL::STANDARD_GL_ES;
-        }
-        plsOptions->supportsNoncoherent = true;
     }
 
     // EXT_shader_framebuffer_fetch.
@@ -1866,27 +1818,23 @@ void GenerateCaps(const FunctionsGL *functions,
 
     extensions->copyTextureCHROMIUM = true;
 
-    // Note that OES_texture_storage_multisample_2d_array support could be extended down to GL 3.2
-    // if we emulated texStorage* API on top of texImage*.
     extensions->textureStorageMultisample2dArrayOES =
-        functions->isAtLeastGL(gl::Version(4, 3)) ||
-        functions->hasGLExtension("GL_ARB_texture_storage_multisample") ||
-        functions->hasGLESExtension("GL_OES_texture_storage_multisample_2d_array");
+        nativegl::Supports2DMultisampleArrayTextures(functions);
 
     extensions->multiviewMultisampleANGLE =
         extensions->textureStorageMultisample2dArrayOES && extensions->multiviewOVR;
 
-    extensions->textureMultisampleANGLE = functions->isAtLeastGL(gl::Version(3, 2)) ||
-                                          functions->hasGLExtension("GL_ARB_texture_multisample") ||
-                                          functions->isAtLeastGLES(gl::Version(3, 1));
+    extensions->textureMultisampleANGLE = nativegl::Supports2DMultisampleTextures(functions);
 
     extensions->textureSRGBDecodeEXT = functions->hasGLExtension("GL_EXT_texture_sRGB_decode") ||
                                        functions->hasGLESExtension("GL_EXT_texture_sRGB_decode");
 
-    // ANGLE treats ETC1 as ETC2 for ES 3.0 and higher because it becomes a core format, and they
-    // are backwards compatible.
+    // ETC1 is a strict subset of ETC2 and the GL backend does not emulate ETC2 formats.
+    // This extension is exposed only if its functionality can be supported by the native driver.
     extensions->compressedETC1RGB8SubTextureEXT =
-        extensions->compressedETC2RGB8TextureOES || functions->isAtLeastGLES(gl::Version(3, 0)) ||
+        functions->isAtLeastGL(gl::Version(4, 3)) ||
+        functions->hasGLExtension("GL_ARB_ES3_compatibility") ||
+        functions->isAtLeastGLES(gl::Version(3, 0)) ||
         functions->hasGLESExtension("GL_EXT_compressed_ETC1_RGB8_sub_texture");
 
 #if ANGLE_ENABLE_CGL
@@ -1900,11 +1848,8 @@ void GenerateCaps(const FunctionsGL *functions,
     }
 #endif
 
-    extensions->sRGBWriteControlEXT = !features.srgbBlendingBroken.enabled &&
-                                      (functions->isAtLeastGL(gl::Version(3, 0)) ||
-                                       functions->hasGLExtension("GL_EXT_framebuffer_sRGB") ||
-                                       functions->hasGLExtension("GL_ARB_framebuffer_sRGB") ||
-                                       functions->hasGLESExtension("GL_EXT_sRGB_write_control"));
+    extensions->sRGBWriteControlEXT =
+        !features.srgbBlendingBroken.enabled && nativegl::SupportsSRGBWriteControl(functions);
 
     if (features.bgraTexImageFormatsBroken.enabled)
     {
@@ -1921,8 +1866,7 @@ void GenerateCaps(const FunctionsGL *functions,
 
     extensions->translatedShaderSourceANGLE = true;
 
-    if (functions->isAtLeastGL(gl::Version(3, 1)) ||
-        functions->hasGLExtension("GL_ARB_texture_rectangle"))
+    if (nativegl::SupportsRectangleTextures(functions))
     {
         extensions->textureRectangleANGLE = true;
         caps->maxRectangleTextureSize =
@@ -2077,13 +2021,9 @@ void GenerateCaps(const FunctionsGL *functions,
         extensions->sRGBEXT = false;
     }
 
-    extensions->provokingVertexANGLE = functions->hasGLExtension("GL_ARB_provoking_vertex") ||
-                                       functions->hasGLExtension("GL_EXT_provoking_vertex") ||
-                                       functions->isAtLeastGL(gl::Version(3, 2));
+    extensions->provokingVertexANGLE = nativegl::SupportsProvokingVertex(functions);
 
-    extensions->texture3DOES               = functions->isAtLeastGL(gl::Version(1, 2)) ||
-                               functions->isAtLeastGLES(gl::Version(3, 0)) ||
-                               functions->hasGLESExtension("GL_OES_texture_3D");
+    extensions->texture3DOES = nativegl::Supports3DTextures(functions);
 
     extensions->memoryObjectEXT = functions->hasGLExtension("GL_EXT_memory_object") ||
                                   functions->hasGLESExtension("GL_EXT_memory_object");
@@ -2100,10 +2040,7 @@ void GenerateCaps(const FunctionsGL *functions,
                                 functions->hasGLESExtension("GL_EXT_gpu_shader5") ||
                                 functions->hasGLESExtension("GL_OES_gpu_shader5");
     extensions->gpuShader5OES     = extensions->gpuShader5EXT;
-    extensions->shaderIoBlocksOES = functions->isAtLeastGL(gl::Version(3, 2)) ||
-                                    functions->isAtLeastGLES(gl::Version(3, 2)) ||
-                                    functions->hasGLESExtension("GL_OES_shader_io_blocks") ||
-                                    functions->hasGLESExtension("GL_EXT_shader_io_blocks");
+    extensions->shaderIoBlocksOES = nativegl::SupportsShaderIOBlocks(functions);
     extensions->shaderIoBlocksEXT = extensions->shaderIoBlocksOES;
 
     extensions->shadowSamplersEXT = functions->isAtLeastGL(gl::Version(2, 0)) ||
@@ -2112,9 +2049,7 @@ void GenerateCaps(const FunctionsGL *functions,
 
     if (!features.disableClipControl.enabled)
     {
-        extensions->clipControlEXT = functions->isAtLeastGL(gl::Version(4, 5)) ||
-                                     functions->hasGLExtension("GL_ARB_clip_control") ||
-                                     functions->hasGLESExtension("GL_EXT_clip_control");
+        extensions->clipControlEXT = nativegl::SupportsClipControl(functions);
     }
 
     if (features.disableRenderSnorm.enabled)
@@ -2142,13 +2077,7 @@ void GenerateCaps(const FunctionsGL *functions,
         }
     }
 
-    // GL_EXT_clip_cull_distance spec requires shader interface blocks to support
-    // built-in array redeclarations on OpenGL ES.
-    extensions->clipCullDistanceEXT =
-        functions->isAtLeastGL(gl::Version(4, 5)) ||
-        (functions->isAtLeastGL(gl::Version(3, 0)) &&
-         functions->hasGLExtension("GL_ARB_cull_distance")) ||
-        (extensions->shaderIoBlocksEXT && functions->hasGLESExtension("GL_EXT_clip_cull_distance"));
+    extensions->clipCullDistanceEXT = nativegl::SupportsClipCullDistance(functions);
     if (extensions->clipCullDistanceEXT)
     {
         caps->maxClipDistances = QuerySingleGLInt(functions, GL_MAX_CLIP_DISTANCES_EXT);
@@ -2187,10 +2116,7 @@ void GenerateCaps(const FunctionsGL *functions,
     }
 
     // GL_OES_texture_buffer
-    if (functions->isAtLeastGL(gl::Version(4, 3)) || functions->isAtLeastGLES(gl::Version(3, 2)) ||
-        functions->hasGLESExtension("GL_OES_texture_buffer") ||
-        functions->hasGLESExtension("GL_EXT_texture_buffer") ||
-        functions->hasGLExtension("GL_ARB_texture_buffer_object"))
+    if (nativegl::SupportsTextureBufferObjects(functions))
     {
         caps->maxTextureBufferSize = QuerySingleGLInt(functions, GL_MAX_TEXTURE_BUFFER_SIZE);
         caps->textureBufferOffsetAlignment =
@@ -2216,7 +2142,7 @@ void GenerateCaps(const FunctionsGL *functions,
                                             functions->maxShaderCompilerThreadsARB != nullptr);
 
     // GL_ANGLE_logic_op
-    extensions->logicOpANGLE = functions->isAtLeastGL(gl::Version(2, 0));
+    extensions->logicOpANGLE = nativegl::SupportsLogicOp(functions);
 
     // GL_EXT_clear_texture
     extensions->clearTextureEXT = !features.disableClearTexture.enabled &&
@@ -2236,10 +2162,7 @@ void GenerateCaps(const FunctionsGL *functions,
          functions->hasGLESExtension("GL_KHR_blend_equation_advanced"));
     extensions->blendEquationAdvancedCoherentKHR =
         !features.disableBlendEquationAdvanced.enabled &&
-        (functions->hasGLExtension("GL_NV_blend_equation_advanced_coherent") ||
-         functions->hasGLExtension("GL_KHR_blend_equation_advanced_coherent") ||
-         functions->isAtLeastGLES(gl::Version(3, 2)) ||
-         functions->hasGLESExtension("GL_KHR_blend_equation_advanced_coherent"));
+        nativegl::SupportsBlendEquationAdvancedCoherent(functions);
 
     // Check if the driver clamps constant blend color
     if (IsQualcomm(GetVendorID(functions)))
@@ -2261,6 +2184,17 @@ void GenerateCaps(const FunctionsGL *functions,
     if (features.limitMaxBufferSizeTo1gb.enabled)
     {
         limitations->maxBufferBytes = 1 << 30;
+    }
+
+    if (features.roundUp3dTextureSizeToPOTForLimit.enabled)
+    {
+        limitations->roundUp3DTextureSizeToPOTForLimit = true;
+    }
+
+    if (features.limitMaxTextureImageUnitsTo13.enabled)
+    {
+        caps->maxShaderTextureImageUnits[gl::ShaderType::Fragment] =
+            std::min(caps->maxShaderTextureImageUnits[gl::ShaderType::Fragment], 13);
     }
 }
 
@@ -2341,6 +2275,7 @@ void InitializeFeatures(const FunctionsGL *functions, angle::FeaturesGL *feature
     bool hasAMD          = systemInfo.hasAMDGPU();
     bool isMali          = IsARM(vendor);
     bool isHuaweiMaleoon = IsHuaweiMaleoon(functions);
+    bool isPowerVR       = IsPowerVR(vendor);
 
     std::array<int, 3> mesaVersion = {0, 0, 0};
     bool isMesa                    = IsMesa(functions, &mesaVersion);
@@ -2408,8 +2343,7 @@ void InitializeFeatures(const FunctionsGL *functions, angle::FeaturesGL *feature
     // PBO's cmem mapping. Route through readPixelsRowByRow so Mali only ever
     // sees PACK_ROW_LENGTH=0. Also apply to Imagination GPUs which crash on
     // the new test. crbug.com/529867799
-    ANGLE_FEATURE_CONDITION(features, packLargeRowLengthSeparatelyPackBuffer,
-                            isMali || IsPowerVR(vendor));
+    ANGLE_FEATURE_CONDITION(features, packLargeRowLengthSeparatelyPackBuffer, isMali || isPowerVR);
 
     std::array<int, 2> powerVRVersion = {0, 0};
     bool isPowerVRDriver =
@@ -2472,6 +2406,8 @@ void InitializeFeatures(const FunctionsGL *functions, angle::FeaturesGL *feature
     ANGLE_FEATURE_CONDITION(features, disableMSAASampleCount1, isHuaweiMaleoon);
     ANGLE_FEATURE_CONDITION(features, limitMax3dArrayTextureSizeTo1024,
                             isIntelLinuxLessThanKernelVersion5);
+    ANGLE_FEATURE_CONDITION(features, roundUp3dTextureSizeToPOTForLimit,
+                            isPowerVRDriver && powerVRVersion < (std::array<int, 2>{26, 2}));
 
     ANGLE_FEATURE_CONDITION(features, allowClearForRobustResourceInit, IsApple());
 
@@ -2491,8 +2427,23 @@ void InitializeFeatures(const FunctionsGL *functions, angle::FeaturesGL *feature
     ANGLE_FEATURE_CONDITION(features, resetTexImage2DBaseLevel,
                             IsApple() && isIntel && GetMacOSVersion() >= OSVersion(10, 12, 4));
 
+    ANGLE_FEATURE_CONDITION(features, virtualizeBaseLevelAndMipchain, isPowerVR);
+
+    // Related to virtualizeBaseLevelAndMipchain workaround
+    ANGLE_FEATURE_CONDITION(features, copyImageSubData3DFailsOnTailMipLevels, isPowerVR);
+
+    // Related to virtualizeBaseLevelAndMipchain workaround
+    ANGLE_FEATURE_CONDITION(features, readback3DDepthStencilPbosDuringUpload, isPowerVR);
+
+    // Related to virtualizeBaseLevelAndMipchain workaround
+    ANGLE_FEATURE_CONDITION(features, useScratchTextureForConvertingCopySubImage, isPowerVR);
+
+    ANGLE_FEATURE_CONDITION(features, recreateTextureOnTexImage3dDepthIncrease,
+                            isQualcomm && IsAndroid());
+
     ANGLE_FEATURE_CONDITION(features, adjustSrcDstRegionForBlitFramebuffer,
-                            IsLinux() || (IsAndroid() && isNvidia) || (IsWindows() && isNvidia) ||
+                            IsLinux() || (IsAndroid() && (isNvidia || isMali)) ||
+                                (IsWindows() && isNvidia) ||
                                 (IsApple() && functions->standard == STANDARD_GL_ES));
 
     ANGLE_FEATURE_CONDITION(features, clipSrcRegionForBlitFramebuffer,
@@ -2597,7 +2548,7 @@ void InitializeFeatures(const FunctionsGL *functions, angle::FeaturesGL *feature
     // XWayland defaults to a 1hz refresh rate when the "surface is not visible", which sometimes
     // causes issues in Chrome. To get around this, default to a 30Hz refresh rate if we see bogus
     // from the driver.
-    ANGLE_FEATURE_CONDITION(features, clampMscRate, IsLinux() && IsWayland());
+    ANGLE_FEATURE_CONDITION(features, clampMscRate, IsLinux() && IsXWayland());
 
     ANGLE_FEATURE_CONDITION(features, bindTransformFeedbackBufferBeforeBindBufferRange, IsApple());
 
@@ -2641,7 +2592,7 @@ void InitializeFeatures(const FunctionsGL *functions, angle::FeaturesGL *feature
     // Several drivers are buggy with context switching. It needs to unbind fbo before context
     // switching to workadround the driver issues.
     ANGLE_FEATURE_CONDITION(features, unbindFBOBeforeSwitchingContext,
-                            IsPowerVR(vendor) || (IsWindows() && isNvidia));
+                            isPowerVR || (IsWindows() && isNvidia));
 
     // http://crbug.com/1181068 and http://crbug.com/783979
     ANGLE_FEATURE_CONDITION(features, flushOnFramebufferChange,
@@ -2706,6 +2657,10 @@ void InitializeFeatures(const FunctionsGL *functions, angle::FeaturesGL *feature
     // https://anglebug.com/42266740
     ANGLE_FEATURE_CONDITION(features, explicitFragmentLocations, isQualcomm);
 
+    // https://crbug.com/576783756
+    ANGLE_FEATURE_CONDITION(features, disablePixelLocalStorage,
+                            IsMaliT8xxOrOlder(functions) || IsMaliG52OrG72OrOlder(functions));
+
     // Desktop GLSL-only fragment synchronization extensions. These are injected internally by the
     // compiler to make pixel local storage coherent.
     // https://anglebug.com/40096838
@@ -2734,6 +2689,19 @@ void InitializeFeatures(const FunctionsGL *functions, angle::FeaturesGL *feature
 
     // https://crbug.com/1356053
     ANGLE_FEATURE_CONDITION(features, bindCompleteFramebufferForTimerQueries, isMali);
+
+    // http://crbug.com/534468209
+    ANGLE_FEATURE_CONDITION(features, flushQueriesBeforeDeletingOrUnbindingFbo, isMali);
+
+    // http://crbug.com/546252753
+    ANGLE_FEATURE_CONDITION(features, finishBeforeBlitFramebufferMultiAttachment, isMali);
+
+    // http://crbug.com/550489336
+    ANGLE_FEATURE_CONDITION(features, doubleClearForRobustInit,
+                            isMali || IsAdreno6xxOrOlder(functions));
+
+    // http://crbug.com/558870371
+    ANGLE_FEATURE_CONDITION(features, deferGlDeleteBuffers, isMali);
 
     // https://crbug.com/40264674
     ANGLE_FEATURE_CONDITION(features, disableClipControl, IsMaliG72OrG76OrG51(functions));
@@ -2788,12 +2756,10 @@ void InitializeFeatures(const FunctionsGL *functions, angle::FeaturesGL *feature
     ANGLE_FEATURE_CONDITION(features, dontInvalidateIncompleteFBOs,
                             !isMesa && isQualcomm && qualcommVersion < 881);
 
-    // glGenerateMipmap may silently fail on mesa, leaving mips that are expected to be recreated to
-    // match the base level in their original shape, hidden from ANGLE and its validation.
-    ANGLE_FEATURE_CONDITION(features, recreateMipmapLevelsBeforeGenerate, isMesa);
-
-    // http://crbug.com/498828605
-    ANGLE_FEATURE_CONDITION(features, expandFragmentOutputsToVec4, isAMD && isMesa);
+    // glGenerateMipmap may silently fail on mesa or mali. The failure mode is different on each
+    // driver, but in both cases ensuring that the full mip chain is explicitly defined prior to
+    // mipmap generation avoids the problem.
+    ANGLE_FEATURE_CONDITION(features, recreateMipmapLevelsBeforeGenerate, isMesa || isMali);
 
     // https://github.com/flutter/flutter/issues/47164
     // https://github.com/flutter/flutter/issues/47804
@@ -2823,17 +2789,70 @@ void InitializeFeatures(const FunctionsGL *functions, angle::FeaturesGL *feature
 
     // IMG GL drivers crash in glClearTexImage on various format/type combinations such as packed
     // types, LUMA and depth stencil.
-    ANGLE_FEATURE_CONDITION(features, disableClearTexImageForRobustInit, IsPowerVR(vendor));
+    ANGLE_FEATURE_CONDITION(features, disableClearTexImageForRobustInit, isPowerVR);
 
     // Disable EXT_clear_texture entirely on IMG as a speculative fix for driver crashes.
-    ANGLE_FEATURE_CONDITION(features, disableClearTexture, IsPowerVR(vendor));
+    ANGLE_FEATURE_CONDITION(features, disableClearTexture, isPowerVR);
+
+    // Forces a flush before generating a mipmap, which avoids bad states in the IMG driver.
+    ANGLE_FEATURE_CONDITION(features, flushBeforeGenerateMipmap, isPowerVR);
 
     // IMG GL drivers crash while compiling shaders with more than the limit of uniform blocks.
-    ANGLE_FEATURE_CONDITION(features, validateMaxPerStageUniformBlocksAtCompileTime,
-                            IsPowerVR(vendor));
+    ANGLE_FEATURE_CONDITION(features, validateMaxPerStageUniformBlocksAtCompileTime, isPowerVR);
+
+    // Some drivers have compilation issues when shaders declare too many varyings.
+    // crbug.com/529991907, crbug.com/569367111
+    ANGLE_FEATURE_CONDITION(features, limitVaryingsAtCompileTime, isPowerVR);
+
+    // PowerVR GL drivers use 16-bit integers to index and serialize global variable and struct
+    // member info maps, wrapping at 65536 entries. crbug.com/583945831
+    ANGLE_FEATURE_CONDITION(features, limitShaderVariableFieldsAtCompileTime, isPowerVR);
+
+    // crbug.com/529509587 -- IMG GLSL frontend OOB-writes during semantic analysis of a struct
+    // constructor whose array-typed member receives a constant array-constructor argument with a
+    // precision mismatch.  The workaround avoids all complex expressions, not just constant arrays
+    // just in case.
+    ANGLE_FEATURE_CONDITION(features, avoidComplexExpressionsInStructConstructor, isPowerVR);
+
+    // http://crbug.com/499602793
+    ANGLE_FEATURE_CONDITION(features, reattachTextureToFboAfterLayerIncrease,
+                            isPowerVR && IsAndroid());
+
+    // crbug.com/553172761
+    ANGLE_FEATURE_CONDITION(features, useTexSubImageForClientDataNpotUploads, isPowerVR);
+
+    ANGLE_FEATURE_CONDITION(features, recreateFboOnAttachmentRespecification, isPowerVR);
+
+    // https://crbug.com/549347571 -- IMG drivers may return incorrect data when reading pixels back
+    // from a framebuffer that has multiple color attachments.
+    ANGLE_FEATURE_CONDITION(features, readPixelsViaSingleAttachmentFramebuffer, isPowerVR);
+
+    // Reject renderbuffer allocations with GL_OUT_OF_MEMORY if they would cause
+    // integer wraparound during size computation inside the driver.
+    // https://crbug.com/546644426
+    ANGLE_FEATURE_CONDITION(features, rejectRenderbufferStorageWrappingDriverSize, isPowerVR);
+
+    // Clamp GL_MAX_TEXTURE_IMAGE_UNITS to 13 so programs exceeding 13 active fragment samplers
+    // fail linking before reaching the IMG driver.
+    // https://crbug.com/577781532
+    ANGLE_FEATURE_CONDITION(features, limitMaxTextureImageUnitsTo13, isPowerVR);
 
     // Mac Intel drivers are unable to allocate buffers larger than ~1gb
     ANGLE_FEATURE_CONDITION(features, limitMaxBufferSizeTo1gb, isApple && isIntel);
+
+    // Force a finish before copying from a framebuffer that has the destination texture attached.
+    // Avoids an IMG driver bug if the source still has pending rendering.
+    // https://crbug.com/552672183
+    ANGLE_FEATURE_CONDITION(features, finishBeforeSameTextureCopy, IsPowerVR(vendor));
+
+    // Force a flush before switching away from a non-default draw framebuffer to avoid stale
+    // cross-framebuffer attachment state in IMG drivers.
+    // https://crbug.com/584036299
+    ANGLE_FEATURE_CONDITION(features, flushBeforeDrawFramebufferChange, isPowerVR);
+
+    // Default to state validation disabled. It is extremely costly and should only be enabled
+    // explicitly when debugging.
+    ANGLE_FEATURE_CONDITION(features, validateState, false);
 }
 
 void InitializeFrontendFeatures(const FunctionsGL *functions, angle::FrontendFeatures *features)
@@ -2841,6 +2860,7 @@ void InitializeFrontendFeatures(const FunctionsGL *functions, angle::FrontendFea
     VendorID vendor = GetVendorID(functions);
     bool isQualcomm = IsQualcomm(vendor);
     bool isMali     = IsARM(vendor);
+    bool isPowerVR  = IsPowerVR(vendor);
 
     std::array<int, 3> mesaVersion = {0, 0, 0};
     bool isMesa                    = IsMesa(functions, &mesaVersion);
@@ -2848,7 +2868,7 @@ void InitializeFrontendFeatures(const FunctionsGL *functions, angle::FrontendFea
     // Program binaries don't contain transform feedback varyings on multiple vendors' GPUs.
     // https://crbug.com/442879525 for the latest example on Imagination / PowerVR.
     ANGLE_FEATURE_CONDITION(features, disableProgramCachingForTransformFeedback,
-                            (!isMesa && isQualcomm) || IsPowerVR(vendor) || isMali);
+                            (!isMesa && isQualcomm) || isPowerVR || isMali);
     // https://crbug.com/480992
     // Disable shader program cache to workaround PowerVR Rogue issues.
     ANGLE_FEATURE_CONDITION(features, disableProgramBinary, IsPowerVrRogue(functions));
@@ -2903,6 +2923,36 @@ bool SupportsVertexArrayObjects(const FunctionsGL *functions)
            functions->isAtLeastGL(gl::Version(3, 0)) ||
            functions->hasGLExtension("GL_ARB_vertex_array_object");
 }
+bool SupportsVertexAttributeBindings(const FunctionsGL *functions)
+{
+    return functions->isAtLeastGL(gl::Version(4, 3)) ||
+           functions->isAtLeastGLES(gl::Version(3, 1)) ||
+           functions->hasGLExtension("GL_ARB_vertex_attrib_binding");
+}
+
+bool SupportsTextureBufferObjects(const FunctionsGL *functions)
+{
+    return functions->isAtLeastGL(gl::Version(4, 3)) ||
+           functions->isAtLeastGLES(gl::Version(3, 2)) ||
+           functions->hasGLESExtension("GL_OES_texture_buffer") ||
+           functions->hasGLESExtension("GL_EXT_texture_buffer") ||
+           functions->hasGLExtension("GL_ARB_texture_buffer_object");
+}
+
+bool SupportsPixelBufferObjects(const FunctionsGL *functions)
+{
+    return functions->isAtLeastGL(gl::Version(2, 1)) ||
+           functions->isAtLeastGLES(gl::Version(3, 0)) ||
+           functions->hasGLExtension("GL_ARB_pixel_buffer_object") ||
+           functions->hasGLExtension("GL_EXT_pixel_buffer_object") ||
+           functions->hasGLESExtension("GL_NV_pixel_buffer_object");
+}
+bool SupportsSamplerObjects(const FunctionsGL *functions)
+{
+    return functions->isAtLeastGLES(gl::Version(3, 0)) ||
+           functions->isAtLeastGL(gl::Version(3, 3)) ||
+           functions->hasGLExtension("ARB_sampler_objects");
+}
 
 bool CanUseDefaultVertexArrayObject(const FunctionsGL *functions)
 {
@@ -2913,6 +2963,32 @@ bool CanUseClientSideArrays(const FunctionsGL *functions, GLuint vao)
 {
     // Can use client arrays on GLES or GL compatability profile only on the default VAO
     return CanUseDefaultVertexArrayObject(functions) && vao == 0;
+}
+
+bool SupportsSettingCubemapSeamless(const FunctionsGL *functions)
+{
+    return functions->isAtLeastGL(gl::Version(3, 2));
+}
+bool SupportsLogicOp(const FunctionsGL *functions)
+{
+    return functions->isAtLeastGL(gl::Version(2, 0));
+}
+
+bool SupportsProvokingVertex(const FunctionsGL *functions)
+{
+    return functions->hasGLExtension("GL_ARB_provoking_vertex") ||
+           functions->hasGLExtension("GL_EXT_provoking_vertex") ||
+           functions->isAtLeastGL(gl::Version(3, 2));
+}
+
+bool SupportsPrimitiveRestartFixedIndex(const FunctionsGL *functions)
+{
+    return functions->isAtLeastGLES(gl::Version(3, 0)) || functions->isAtLeastGL(gl::Version(4, 3));
+}
+
+bool SupportsPrimitiveRestart(const FunctionsGL *functions)
+{
+    return functions->isAtLeastGL(gl::Version(3, 1));
 }
 
 bool SupportsCompute(const FunctionsGL *functions)
@@ -2926,13 +3002,221 @@ bool SupportsCompute(const FunctionsGL *functions)
              functions->hasGLExtension("GL_ARB_compute_shader") &&
              functions->hasGLExtension("GL_ARB_shader_storage_buffer_object")));
 }
+bool SupportsCubeMapArrayTextures(const FunctionsGL *functions)
+{
+    return functions->isAtLeastGL(gl::Version(4, 0)) ||
+           functions->hasGLESExtension("GL_OES_texture_cube_map_array") ||
+           functions->hasGLESExtension("GL_EXT_texture_cube_map_array") ||
+           functions->hasGLExtension("GL_ARB_texture_cube_map_array") ||
+           functions->isAtLeastGLES(gl::Version(3, 2));
+}
 
+bool SupportsRectangleTextures(const FunctionsGL *functions)
+{
+    return functions->isAtLeastGL(gl::Version(3, 1)) ||
+           functions->hasGLExtension("GL_ARB_texture_rectangle");
+}
+bool SupportsExternalTextures(const FunctionsGL *functions)
+{
+    return functions->hasGLESExtension("GL_OES_EGL_image_external");
+}
+
+bool Supports3DTextures(const FunctionsGL *functions)
+{
+    return functions->isAtLeastGL(gl::Version(1, 2)) ||
+           functions->isAtLeastGLES(gl::Version(3, 0)) ||
+           functions->hasGLESExtension("GL_OES_texture_3D");
+}
+bool Supports2DArrayTextures(const FunctionsGL *functions)
+{
+    return functions->isAtLeastGLES(gl::Version(3, 0)) || functions->isAtLeastGL(gl::Version(3, 0));
+}
+
+bool Supports2DMultisampleTextures(const FunctionsGL *functions)
+{
+    return functions->isAtLeastGL(gl::Version(3, 2)) ||
+           functions->hasGLExtension("GL_ARB_texture_multisample") ||
+           functions->isAtLeastGLES(gl::Version(3, 1));
+}
+bool Supports2DMultisampleArrayTextures(const FunctionsGL *functions)
+{
+    // Note that OES_texture_storage_multisample_2d_array support could be extended down to GL 3.2
+    // if we emulated texStorage* API on top of texImage*.
+    return functions->isAtLeastGL(gl::Version(4, 3)) ||
+           functions->hasGLExtension("GL_ARB_texture_storage_multisample") ||
+           functions->hasGLESExtension("GL_OES_texture_storage_multisample_2d_array");
+}
 bool SupportsOcclusionQueries(const FunctionsGL *functions)
 {
     return functions->isAtLeastGL(gl::Version(1, 5)) ||
            functions->hasGLExtension("GL_ARB_occlusion_query2") ||
            functions->isAtLeastGLES(gl::Version(3, 0)) ||
            functions->hasGLESExtension("GL_EXT_occlusion_query_boolean");
+}
+bool SupportsTransformFeedback(const FunctionsGL *functions)
+{
+    return functions->isAtLeastGL(gl::Version(4, 0)) ||
+           functions->hasGLExtension("GL_ARB_transform_feedback2") ||
+           functions->isAtLeastGLES(gl::Version(3, 0));
+}
+bool SupportsUniformBufferObjects(const FunctionsGL *functions)
+{
+    return functions->isAtLeastGL(gl::Version(3, 1)) ||
+           functions->hasGLExtension("GL_ARB_uniform_buffer_object") ||
+           functions->isAtLeastGLES(gl::Version(3, 0));
+}
+bool SupportsCopyReadWriteBufferObjects(const FunctionsGL *functions)
+{
+    return functions->isAtLeastGLES(gl::Version(3, 0)) || functions->isAtLeastGL(gl::Version(4, 2));
+}
+bool SupportsDrawIndirect(const FunctionsGL *functions)
+{
+    return functions->isAtLeastGLES(gl::Version(3, 1)) ||
+           functions->isAtLeastGL(gl::Version(4, 0)) ||
+           functions->hasGLExtension("GL_ARB_draw_indirect");
+}
+bool SupportsSeparateFramebufferBindings(const FunctionsGL *functions)
+{
+    // Note: GL 3.2 is required for desktop GL
+    return functions->standard == STANDARD_GL_DESKTOP ||
+           functions->isAtLeastGLES(gl::Version(3, 0));
+}
+
+bool SupportsUnpackSubImage(const FunctionsGL *functions)
+{
+    return functions->standard == STANDARD_GL_DESKTOP ||
+           functions->isAtLeastGLES(gl::Version(3, 0)) ||
+           functions->hasGLESExtension("GL_EXT_unpack_subimage");
+}
+
+bool SupportsPackSubImage(const FunctionsGL *functions)
+{
+    return functions->standard == STANDARD_GL_DESKTOP ||
+           functions->isAtLeastGLES(gl::Version(3, 0)) ||
+           functions->hasGLESExtension("GL_NV_pack_subimage");
+}
+bool Supports3DUnpackParameters(const FunctionsGL *functions)
+{
+    return functions->isAtLeastGLES(gl::Version(3, 0)) || functions->isAtLeastGL(gl::Version(1, 2));
+}
+
+bool SupportsClipControl(const FunctionsGL *functions)
+{
+    return functions->isAtLeastGL(gl::Version(4, 5)) ||
+           functions->hasGLExtension("GL_ARB_clip_control") ||
+           functions->hasGLESExtension("GL_EXT_clip_control");
+}
+
+bool SupportsDrawBuffersIndexed(const FunctionsGL *functions)
+{
+    return functions->isAtLeastGL(gl::Version(4, 0)) ||
+           (functions->hasGLExtension("GL_EXT_draw_buffers2") &&
+            functions->hasGLExtension("GL_ARB_draw_buffers_blend")) ||
+           functions->isAtLeastGLES(gl::Version(3, 2)) ||
+           functions->hasGLESExtension("GL_OES_draw_buffers_indexed") ||
+           functions->hasGLESExtension("GL_EXT_draw_buffers_indexed");
+}
+
+bool SupportsBlendEquationAdvancedCoherent(const FunctionsGL *functions)
+{
+    return functions->hasGLExtension("GL_NV_blend_equation_advanced_coherent") ||
+           functions->hasGLExtension("GL_KHR_blend_equation_advanced_coherent") ||
+           functions->isAtLeastGLES(gl::Version(3, 2)) ||
+           functions->hasGLESExtension("GL_KHR_blend_equation_advanced_coherent");
+}
+
+bool SupportsPolygonMode(const FunctionsGL *functions)
+{
+    if (functions->standard == STANDARD_GL_DESKTOP)
+    {
+        return true;
+    }
+
+    if (functions->hasGLESExtension("GL_NV_polygon_mode"))
+    {
+        // Some GLES drivers expose the extension string without supporting its caps.
+        // Try the extension-specific state query to check support.
+        ANGLE_GL_CLEAR_ERRORS(functions);
+        functions->isEnabled(GL_POLYGON_OFFSET_LINE_NV);
+        if (functions->getError() == GL_NO_ERROR)
+        {
+            return true;
+        }
+        WARN() << "Not enabling GL_NV_polygon_mode because "
+                  "its native driver support is incomplete.";
+    }
+
+    return false;
+}
+
+bool SupportsPolygonOffsetClamp(const FunctionsGL *functions)
+{
+    return functions->hasExtension("GL_EXT_polygon_offset_clamp");
+}
+
+bool SupportsDepthClamp(const FunctionsGL *functions)
+{
+    return functions->isAtLeastGL(gl::Version(3, 2)) ||
+           functions->hasGLExtension("GL_ARB_depth_clamp") ||
+           functions->hasGLESExtension("GL_EXT_depth_clamp");
+}
+
+bool SupportsSRGBWriteControl(const FunctionsGL *functions)
+{
+    return functions->isAtLeastGL(gl::Version(3, 0)) ||
+           functions->hasGLExtension("GL_EXT_framebuffer_sRGB") ||
+           functions->hasGLExtension("GL_ARB_framebuffer_sRGB") ||
+           functions->hasGLESExtension("GL_EXT_sRGB_write_control");
+}
+
+bool SupportsMultisampleComatibility(const FunctionsGL *functions)
+{
+    // the EXT_multisample_compatibility is written against ES3.1 but can apply
+    // to earlier versions so therefore we're only checking for the extension string
+    // and not the specific GLES version.
+    return functions->isAtLeastGL(gl::Version(1, 3)) ||
+           functions->hasGLESExtension("GL_EXT_multisample_compatibility");
+}
+
+bool SupportsShaderIOBlocks(const FunctionsGL *functions)
+{
+    return functions->isAtLeastGL(gl::Version(3, 2)) ||
+           functions->isAtLeastGLES(gl::Version(3, 2)) ||
+           functions->hasGLESExtension("GL_OES_shader_io_blocks") ||
+           functions->hasGLESExtension("GL_EXT_shader_io_blocks");
+}
+
+bool SupportsClipCullDistance(const FunctionsGL *functions)
+{
+    // GL_EXT_clip_cull_distance spec requires shader interface blocks to support
+    // built-in array redeclarations on OpenGL ES.
+    return functions->isAtLeastGL(gl::Version(4, 5)) ||
+           (functions->isAtLeastGL(gl::Version(3, 0)) &&
+            functions->hasGLExtension("GL_ARB_cull_distance")) ||
+           (SupportsShaderIOBlocks(functions) &&
+            functions->hasGLESExtension("GL_EXT_clip_cull_distance"));
+}
+
+bool SupportsSampleMask(const FunctionsGL *functions)
+{
+    return functions->isAtLeastGL(gl::Version(3, 2)) ||
+           functions->isAtLeastGLES(gl::Version(3, 1)) ||
+           functions->hasGLExtension("GL_ARB_texture_multisample");
+}
+
+bool SupportsRasterizerDiscard(const FunctionsGL *functions)
+{
+    return functions->isAtLeastGLES(gl::Version(3, 0)) || functions->isAtLeastGL(gl::Version(3, 0));
+}
+
+bool SupportsInstancing(const FunctionsGL *functions)
+{
+    return functions->isAtLeastGL(gl::Version(3, 1)) ||
+           (functions->hasGLExtension("GL_ARB_instanced_arrays") &&
+            (functions->hasGLExtension("GL_ARB_draw_instanced") ||
+             functions->hasGLExtension("GL_EXT_draw_instanced"))) ||
+           functions->isAtLeastGLES(gl::Version(3, 0)) ||
+           functions->hasGLESExtension("GL_EXT_instanced_arrays");
 }
 
 bool SupportsNativeRendering(const FunctionsGL *functions,
@@ -2993,6 +3277,36 @@ bool UseTexImage3D(gl::TextureType textureType)
            textureType == gl::TextureType::CubeMapArray;
 }
 
+bool SupportsTextureType(const FunctionsGL *functions, gl::TextureType type)
+{
+    switch (type)
+    {
+        case gl::TextureType::_2D:
+            return true;
+        case gl::TextureType::_2DArray:
+            return Supports2DArrayTextures(functions);
+        case gl::TextureType::_2DMultisample:
+            return Supports2DMultisampleTextures(functions);
+        case gl::TextureType::_2DMultisampleArray:
+            return Supports2DMultisampleArrayTextures(functions);
+        case gl::TextureType::_3D:
+            return nativegl::Supports3DTextures(functions);
+        case gl::TextureType::External:
+            return nativegl::SupportsExternalTextures(functions);
+        case gl::TextureType::Rectangle:
+            return nativegl::SupportsRectangleTextures(functions);
+        case gl::TextureType::CubeMap:
+            return true;
+        case gl::TextureType::CubeMapArray:
+            return nativegl::SupportsCubeMapArrayTextures(functions);
+        case gl::TextureType::Buffer:
+            return nativegl::SupportsTextureBufferObjects(functions);
+        default:
+            UNREACHABLE();
+            return false;
+    }
+}
+
 GLenum GetTextureBindingQuery(gl::TextureType textureType)
 {
     switch (textureType)
@@ -3033,7 +3347,103 @@ GLenum GetTextureBindingTarget(gl::TextureTarget textureTarget)
     return ToGLenum(textureTarget);
 }
 
-GLenum GetBufferBindingQuery(gl::BufferBinding bufferBinding)
+bool SupportsBufferBinding(const FunctionsGL *functions, gl::BufferBinding type)
+{
+    switch (type)
+    {
+        case gl::BufferBinding::Array:
+            return true;
+        case gl::BufferBinding::AtomicCounter:
+            return SupportsCompute(functions);
+        case gl::BufferBinding::CopyRead:
+            return SupportsCopyReadWriteBufferObjects(functions);
+        case gl::BufferBinding::CopyWrite:
+            return SupportsCopyReadWriteBufferObjects(functions);
+        case gl::BufferBinding::DispatchIndirect:
+            return SupportsCompute(functions);
+        case gl::BufferBinding::DrawIndirect:
+            return SupportsDrawIndirect(functions);
+        case gl::BufferBinding::ElementArray:
+            return true;
+        case gl::BufferBinding::PixelPack:
+            return SupportsPixelBufferObjects(functions);
+        case gl::BufferBinding::PixelUnpack:
+            return SupportsPixelBufferObjects(functions);
+        case gl::BufferBinding::ShaderStorage:
+            return SupportsCompute(functions);
+        case gl::BufferBinding::TransformFeedback:
+            return SupportsTransformFeedback(functions);
+        case gl::BufferBinding::Uniform:
+            return SupportsUniformBufferObjects(functions);
+        case gl::BufferBinding::Texture:
+            return SupportsTextureBufferObjects(functions);
+        default:
+            UNREACHABLE();
+            return 0;
+    }
+}
+
+BufferBindingQuery GetBufferBindingQuery(gl::BufferBinding bufferBinding)
+{
+    BufferBindingQuery query;
+    switch (bufferBinding)
+    {
+        case gl::BufferBinding::Array:
+            query.bindingQuery = GL_ARRAY_BUFFER_BINDING;
+            break;
+        case gl::BufferBinding::AtomicCounter:
+            query.bindingQuery = GL_ATOMIC_COUNTER_BUFFER_BINDING;
+            query.startQuery   = GL_ATOMIC_COUNTER_BUFFER_START;
+            query.sizeQuery    = GL_ATOMIC_COUNTER_BUFFER_SIZE;
+            break;
+        case gl::BufferBinding::CopyRead:
+            query.bindingQuery = GL_COPY_READ_BUFFER_BINDING;
+            break;
+        case gl::BufferBinding::CopyWrite:
+            query.bindingQuery = GL_COPY_WRITE_BUFFER_BINDING;
+            break;
+        case gl::BufferBinding::DispatchIndirect:
+            query.bindingQuery = GL_DISPATCH_INDIRECT_BUFFER_BINDING;
+            break;
+        case gl::BufferBinding::DrawIndirect:
+            query.bindingQuery = GL_DRAW_INDIRECT_BUFFER_BINDING;
+            break;
+        case gl::BufferBinding::ElementArray:
+            query.bindingQuery = GL_ELEMENT_ARRAY_BUFFER_BINDING;
+            break;
+        case gl::BufferBinding::PixelPack:
+            query.bindingQuery = GL_PIXEL_PACK_BUFFER_BINDING;
+            break;
+        case gl::BufferBinding::PixelUnpack:
+            query.bindingQuery = GL_PIXEL_UNPACK_BUFFER_BINDING;
+            break;
+        case gl::BufferBinding::ShaderStorage:
+            query.bindingQuery = GL_SHADER_STORAGE_BUFFER_BINDING;
+            query.startQuery   = GL_SHADER_STORAGE_BUFFER_START;
+            query.sizeQuery    = GL_SHADER_STORAGE_BUFFER_SIZE;
+            break;
+        case gl::BufferBinding::TransformFeedback:
+            query.bindingQuery = GL_TRANSFORM_FEEDBACK_BUFFER_BINDING;
+            query.startQuery   = GL_TRANSFORM_FEEDBACK_BUFFER_START;
+            query.sizeQuery    = GL_TRANSFORM_FEEDBACK_BUFFER_SIZE;
+            break;
+        case gl::BufferBinding::Uniform:
+            query.bindingQuery = GL_UNIFORM_BUFFER_BINDING;
+            query.startQuery   = GL_UNIFORM_BUFFER_START;
+            query.sizeQuery    = GL_UNIFORM_BUFFER_SIZE;
+            break;
+        case gl::BufferBinding::Texture:
+            query.bindingQuery = GL_TEXTURE_BUFFER_BINDING;
+            break;
+        default:
+            UNREACHABLE();
+            break;
+    }
+
+    return query;
+}
+
+GLenum GetBufferBindingStartQuery(gl::BufferBinding bufferBinding)
 {
     switch (bufferBinding)
     {

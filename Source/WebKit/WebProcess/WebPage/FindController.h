@@ -29,14 +29,19 @@
 #include "WebFindOptions.h"
 #include <WebCore/CueMatch.h>
 #include <WebCore/FindOptions.h>
+#include <WebCore/FloatRect.h>
 #include <WebCore/FrameIdentifier.h>
 #include <WebCore/IntRect.h>
+#include <WebCore/Page.h>
 #include <WebCore/PageOverlay.h>
+#include <WebCore/PlatformLayerIdentifier.h>
+#include <WebCore/ScriptExecutionContextIdentifier.h>
 #include <WebCore/ShareableBitmap.h>
 #include <WebCore/SimpleRange.h>
 #include <WebCore/VisibleSelection.h>
 #include <wtf/CompletionHandler.h>
 #include <wtf/Forward.h>
+#include <wtf/HashMap.h>
 #include <wtf/Noncopyable.h>
 #include <wtf/TZoneMalloc.h>
 #include <wtf/Variant.h>
@@ -52,6 +57,7 @@ namespace WebKit {
 
 class CallbackID;
 class PluginView;
+class RemoteLayerTreeTransaction;
 class WebPage;
 
 #if ENABLE(VIDEO)
@@ -71,12 +77,14 @@ public:
     virtual ~FindController();
 
     void findString(const String&, OptionSet<FindOptions>, unsigned maxMatchCount, CompletionHandler<void(std::optional<WebCore::FrameIdentifier>, Vector<WebCore::IntRect>&&, uint32_t, int32_t, bool)>&&);
+    void countStringMatchesByFrame(const String&, OptionSet<FindOptions>, unsigned maxMatchCount, CompletionHandler<void(Vector<std::pair<WebCore::FrameIdentifier, uint32_t>>&&)>&&);
     void selectLastFoundRange(const String&, OptionSet<FindOptions>, unsigned maxMatchCount, CompletionHandler<void(std::optional<WebCore::FrameIdentifier>, Vector<WebCore::IntRect>&&, int32_t, bool)>&&);
 #if ENABLE(IMAGE_ANALYSIS)
     void findStringIncludingImages(const String&, OptionSet<FindOptions>, unsigned maxMatchCount, CompletionHandler<void(std::optional<WebCore::FrameIdentifier>, Vector<WebCore::IntRect>&&, uint32_t, int32_t, bool)>&&);
 #endif
-    void findStringMatches(const String&, OptionSet<FindOptions>, unsigned maxMatchCount, CompletionHandler<void(Vector<Vector<WebCore::IntRect>>, int32_t)>&&);
-    void getImageForFindMatch(uint32_t matchIndex);
+    void scheduleFindUIUpdateAfterFindingAllMatches(bool found, const String&, OptionSet<FindOptions>, unsigned maxMatchCount, bool shouldUpdateFindIndicator = true);
+    void findStringMatches(const String&, OptionSet<FindOptions>, unsigned maxMatchCount, CompletionHandler<void(Vector<std::pair<WebCore::FrameIdentifier, Vector<Vector<WebCore::IntRect>>>>&&, std::optional<WebCore::FindSelectionInFrame>)>&&);
+    void getImageForFindMatch(uint32_t matchIndex, CompletionHandler<void(std::optional<WebCore::ImageBufferParameters>&&, std::optional<WebCore::ShareableBitmapHandle>&&)>&&);
     void selectFindMatch(uint32_t matchIndex);
     void indicateFindMatch(uint32_t matchIndex);
     void hideFindUI();
@@ -84,7 +92,7 @@ public:
     uint32_t replaceMatches(const Vector<uint32_t>& matchIndices, const String& replacementText, bool selectionOnly);
 
     void hideFindIndicator();
-    void NODELETE resetMatchIndex();
+    NODELETE void resetMatchIndex();
     void showFindIndicatorInSelection();
 
     bool isShowingOverlay() const { return m_findIndicator && m_findIndicator->isShowing() && m_findPageOverlay; }
@@ -93,6 +101,11 @@ public:
     void didInvalidateFindRects();
 
     void redraw();
+
+#if PLATFORM(MAC)
+    void updateMatchRectsIfNeeded();
+    void willCommitLayerTree(RemoteLayerTreeTransaction&, WebCore::LocalFrame& rootFrame);
+#endif
 
 private:
     // PageOverlayClient.
@@ -103,7 +116,7 @@ private:
 
     Vector<WebCore::FloatRect> rectsForTextMatchesInRect(WebCore::IntRect clipRect);
 
-    void updateFindUIAfterFindingAllMatches(bool found, const String&, OptionSet<FindOptions>, unsigned maxMatchCount);
+    void updateFindUIAfterFindingAllMatches(bool found, const String&, OptionSet<FindOptions>, unsigned maxMatchCount, bool shouldUpdateFindIndicator);
     void updateFindUIAfterIncrementalFind(bool found, const String&, OptionSet<FindOptions>, unsigned maxMatchCount, unsigned cueMatchCount, WebCore::DidWrap, std::optional<WebCore::FrameIdentifier>, CompletionHandler<void(std::optional<WebCore::FrameIdentifier>, Vector<WebCore::IntRect>&&, uint32_t, int32_t, bool)>&&);
 
     enum class ShouldReuseLastFoundRange : bool { No, Yes };
@@ -113,15 +126,40 @@ private:
     void updateFindIndicatorIfNeeded(bool found, OptionSet<FindOptions>, bool shouldShowOverlay);
     unsigned markMatches(const String&, OptionSet<FindOptions>, unsigned maxMatchCount, unsigned cueMatchCount);
     unsigned getMatchCount(const String&, OptionSet<FindOptions>, unsigned maxMatchCount, unsigned cueMatchCount);
-    void NODELETE updateMatchIndex(unsigned matchCount, OptionSet<FindOptions>);
+    NODELETE void updateMatchIndex(unsigned matchCount, OptionSet<FindOptions>);
     void didScrollAffectingFindIndicatorPosition();
 
     RefPtr<WebCore::LocalFrame> frameWithSelection(WebCore::Page*);
+    std::optional<int32_t> indexOfSelectedMatchInFrame(const String&, OptionSet<FindOptions>);
 
     std::optional<WebCore::FrameIdentifier> applyFindMatch(const FindMatch&, OptionSet<FindOptions>);
 
 #if ENABLE(PDF_PLUGIN)
     PluginView* mainFramePlugIn();
+#endif
+
+#if PLATFORM(MAC)
+    struct MatchRectsFrameState {
+        WebCore::FrameIdentifier frameID;
+        std::optional<WebCore::ScriptExecutionContextIdentifier> documentID;
+        WebCore::IntPoint scrollPosition;
+        WebCore::IntPoint viewOrigin;
+        WebCore::IntRect clipRect;
+
+        bool operator==(const MatchRectsFrameState&) const = default;
+    };
+
+    struct RootMatchRects {
+        Vector<WebCore::FloatRect> rects;
+        Vector<MatchRectsFrameState> frameStatesUsedForRects;
+        std::optional<WebCore::IntRect> visibleContentRectUsedForTruncation;
+        Markable<WebCore::PlatformLayerIdentifier> rootContentsLayerIDWithSentRects;
+        bool needsSend { false };
+    };
+
+    bool shouldSendMatchRects() const;
+    void clearMatchRects();
+    static Vector<MatchRectsFrameState> matchRectsFrameStates(WebCore::LocalFrame& rootFrame);
 #endif
 
     const WeakPtr<WebPage> m_webPage;
@@ -130,7 +168,13 @@ private:
     Vector<WebCore::SimpleRange> m_findMatches;
     std::optional<FindMatch> m_lastFoundRange;
     bool m_lastFoundRangeDidWrap { false };
-    std::unique_ptr<FindIndicator> m_findIndicator;
+    const std::unique_ptr<FindIndicator> m_findIndicator;
+    String m_previousFindString;
+    bool m_lastFindDidRequestOverlay { false };
+#if PLATFORM(MAC)
+    bool m_matchRectsNeedUpdate { false };
+    HashMap<WebCore::FrameIdentifier, RootMatchRects> m_matchRectsByRoot;
+#endif
 };
 
 } // namespace WebKit

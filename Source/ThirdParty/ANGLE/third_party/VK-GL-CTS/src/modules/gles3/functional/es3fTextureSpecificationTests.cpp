@@ -34,6 +34,7 @@
 #include "gluStrUtil.hpp"
 #include "gluTexture.hpp"
 #include "gluTextureUtil.hpp"
+#include "gluObjectWrapper.hpp"
 #include "sglrContextUtil.hpp"
 #include "sglrContextWrapper.hpp"
 #include "sglrGLContext.hpp"
@@ -46,6 +47,17 @@
 #include "es3fFboTestUtil.hpp"
 
 #include "glwEnums.hpp"
+#include "glwFunctions.hpp"
+#include "gluContextInfo.hpp"
+#include "gluObjectWrapper.hpp"
+#include "gluPixelTransfer.hpp"
+#include "gluRenderContext.hpp"
+#include "gluShaderProgram.hpp"
+#include "tcuRGBA.hpp"
+#include "tcuSurface.hpp"
+#include "tcuRenderTarget.hpp"
+#include "deMemory.h"
+#include "deMath.h"
 
 namespace deqp
 {
@@ -422,15 +434,24 @@ void TextureCubeSpecCase::verifyTexture(sglr::GLContext &gles3Context, sglr::Ref
                 renderTex(dst, shaderID, levelSize, levelSize);
             }
 
-            const float threshold = 0.02f;
-            string faceStr        = de::toString((tcu::CubeFace)face);
-            string levelStr       = de::toString(levelNdx);
-            string name           = string("Level") + levelStr;
-            string desc           = string("Level ") + levelStr + ", face " + faceStr;
-            bool isFaceOk =
-                tcu::fuzzyCompare(m_testCtx.getLog(), name.c_str(), desc.c_str(), reference, result, threshold,
-                                  levelNdx == 0 ? tcu::COMPARE_LOG_RESULT : tcu::COMPARE_LOG_ON_ERROR);
+            int alphaBits = m_context.getRenderTarget().getPixelFormat().alphaBits;
+            tcu::Vec4 threshold(0.02f, 0.02f, 0.02f, (alphaBits == 2) ? 0.35f : 0.02f);
+            string faceStr  = de::toString((tcu::CubeFace)face);
+            string levelStr = de::toString(levelNdx);
+            string desc     = string("Level_") + levelStr + "_" + faceStr;
 
+            /* Crop away edges of the image to handle issues with cubemap LOD handling causing possible
+             * differences in boundaries and corners of the cubemap.
+             */
+            const unsigned pad                  = 1;
+            tcu::ConstPixelBufferAccess cropRef = tcu::getSubregion(
+                reference.getAccess(), pad, pad, reference.getWidth() - (pad * 2), reference.getHeight() - (pad * 2));
+            tcu::ConstPixelBufferAccess cropRes = tcu::getSubregion(
+                result.getAccess(), pad, pad, reference.getWidth() - (pad * 2), reference.getHeight() - (pad * 2));
+
+            bool isFaceOk = tcu::floatThresholdCompare(
+                m_testCtx.getLog(), desc.c_str(), "Image Comparison", cropRef, cropRes, threshold,
+                levelNdx == 0 ? tcu::COMPARE_LOG_RESULT : tcu::COMPARE_LOG_ON_ERROR);
             if (!isFaceOk)
             {
                 m_testCtx.setTestResult(QP_TEST_RESULT_FAIL, "Image comparison failed");
@@ -1953,9 +1974,9 @@ protected:
     void createTexture(void)
     {
         const tcu::RenderTarget &renderTarget = TestCase::m_context.getRenderContext().getRenderTarget();
-        bool targetHasRGB = renderTarget.getPixelFormat().redBits > 0 && renderTarget.getPixelFormat().greenBits > 0 &&
-                            renderTarget.getPixelFormat().blueBits > 0;
-        bool targetHasAlpha    = renderTarget.getPixelFormat().alphaBits > 0;
+        const tcu::PixelFormat &pixelFormat   = renderTarget.getPixelFormat();
+        bool targetHasRGB      = pixelFormat.redBits > 0 && pixelFormat.greenBits > 0 && pixelFormat.blueBits > 0;
+        bool targetHasAlpha    = pixelFormat.alphaBits > 0;
         tcu::TextureFormat fmt = mapGLUnsizedInternalFormat(m_internalFormat);
         bool texHasRGB         = fmt.order != tcu::TextureFormat::A;
         bool texHasAlpha       = fmt.order == tcu::TextureFormat::RGBA || fmt.order == tcu::TextureFormat::LA ||
@@ -1967,6 +1988,10 @@ protected:
 
         if ((texHasRGB && !targetHasRGB) || (texHasAlpha && !targetHasAlpha))
             throw tcu::NotSupportedError("Copying from current framebuffer is not supported", "", __FILE__, __LINE__);
+
+        if ((pixelFormat.redBits == 10) && (pixelFormat.greenBits == 10) && (pixelFormat.blueBits == 10) &&
+            (pixelFormat.alphaBits == 2 || pixelFormat.alphaBits == 0))
+            throw tcu::NotSupportedError("Copy from 1010102 in GLES not supported, skipping ", "", __FILE__, __LINE__);
 
         // Fill render target with gradient.
         shader.setGradient(*getCurrentContext(), shaderID, Vec4(0.0f), Vec4(1.0f));
@@ -2004,9 +2029,9 @@ protected:
     void createTexture(void)
     {
         const tcu::RenderTarget &renderTarget = TestCase::m_context.getRenderContext().getRenderTarget();
-        bool targetHasRGB = renderTarget.getPixelFormat().redBits > 0 && renderTarget.getPixelFormat().greenBits > 0 &&
-                            renderTarget.getPixelFormat().blueBits > 0;
-        bool targetHasAlpha    = renderTarget.getPixelFormat().alphaBits > 0;
+        const tcu::PixelFormat &pixelFormat   = renderTarget.getPixelFormat();
+        bool targetHasRGB      = pixelFormat.redBits > 0 && pixelFormat.greenBits > 0 && pixelFormat.blueBits > 0;
+        bool targetHasAlpha    = pixelFormat.alphaBits > 0;
         tcu::TextureFormat fmt = mapGLUnsizedInternalFormat(m_internalFormat);
         bool texHasRGB         = fmt.order != tcu::TextureFormat::A;
         bool texHasAlpha       = fmt.order == tcu::TextureFormat::RGBA || fmt.order == tcu::TextureFormat::LA ||
@@ -2018,6 +2043,10 @@ protected:
 
         if ((texHasRGB && !targetHasRGB) || (texHasAlpha && !targetHasAlpha))
             throw tcu::NotSupportedError("Copying from current framebuffer is not supported", "", __FILE__, __LINE__);
+
+        if ((pixelFormat.redBits == 10) && (pixelFormat.greenBits == 10) && (pixelFormat.blueBits == 10) &&
+            (pixelFormat.alphaBits == 2 || pixelFormat.alphaBits == 0))
+            throw tcu::NotSupportedError("Copy from 1010102 in GLES not supported, skipping ", "", __FILE__, __LINE__);
 
         // Fill render target with gradient.
         shader.setGradient(*getCurrentContext(), shaderID, Vec4(0.0f), Vec4(1.0f));
@@ -2060,9 +2089,9 @@ protected:
     void createTexture(void)
     {
         const tcu::RenderTarget &renderTarget = TestCase::m_context.getRenderContext().getRenderTarget();
-        bool targetHasRGB = renderTarget.getPixelFormat().redBits > 0 && renderTarget.getPixelFormat().greenBits > 0 &&
-                            renderTarget.getPixelFormat().blueBits > 0;
-        bool targetHasAlpha    = renderTarget.getPixelFormat().alphaBits > 0;
+        const tcu::PixelFormat &pixelFormat   = renderTarget.getPixelFormat();
+        bool targetHasRGB      = pixelFormat.redBits > 0 && pixelFormat.greenBits > 0 && pixelFormat.blueBits > 0;
+        bool targetHasAlpha    = pixelFormat.alphaBits > 0;
         tcu::TextureFormat fmt = glu::mapGLTransferFormat(m_format, m_dataType);
         bool texHasRGB         = fmt.order != tcu::TextureFormat::A;
         bool texHasAlpha       = fmt.order == tcu::TextureFormat::RGBA || fmt.order == tcu::TextureFormat::LA ||
@@ -2075,6 +2104,10 @@ protected:
 
         if ((texHasRGB && !targetHasRGB) || (texHasAlpha && !targetHasAlpha))
             throw tcu::NotSupportedError("Copying from current framebuffer is not supported", "", __FILE__, __LINE__);
+
+        if ((pixelFormat.redBits == 10) && (pixelFormat.greenBits == 10) && (pixelFormat.blueBits == 10) &&
+            (pixelFormat.alphaBits == 2 || pixelFormat.alphaBits == 0))
+            throw tcu::NotSupportedError("Copy from 1010102 in GLES not supported, skipping ", "", __FILE__, __LINE__);
 
         glGenTextures(1, &tex);
         glBindTexture(GL_TEXTURE_2D, tex);
@@ -2140,9 +2173,9 @@ protected:
     void createTexture(void)
     {
         const tcu::RenderTarget &renderTarget = TestCase::m_context.getRenderContext().getRenderTarget();
-        bool targetHasRGB = renderTarget.getPixelFormat().redBits > 0 && renderTarget.getPixelFormat().greenBits > 0 &&
-                            renderTarget.getPixelFormat().blueBits > 0;
-        bool targetHasAlpha    = renderTarget.getPixelFormat().alphaBits > 0;
+        const tcu::PixelFormat &pixelFormat   = renderTarget.getPixelFormat();
+        bool targetHasRGB      = pixelFormat.redBits > 0 && pixelFormat.greenBits > 0 && pixelFormat.blueBits > 0;
+        bool targetHasAlpha    = pixelFormat.alphaBits > 0;
         tcu::TextureFormat fmt = glu::mapGLTransferFormat(m_format, m_dataType);
         bool texHasRGB         = fmt.order != tcu::TextureFormat::A;
         bool texHasAlpha       = fmt.order == tcu::TextureFormat::RGBA || fmt.order == tcu::TextureFormat::LA ||
@@ -2155,6 +2188,10 @@ protected:
 
         if ((texHasRGB && !targetHasRGB) || (texHasAlpha && !targetHasAlpha))
             throw tcu::NotSupportedError("Copying from current framebuffer is not supported", "", __FILE__, __LINE__);
+
+        if ((pixelFormat.redBits == 10) && (pixelFormat.greenBits == 10) && (pixelFormat.blueBits == 10) &&
+            (pixelFormat.alphaBits == 2 || pixelFormat.alphaBits == 0))
+            throw tcu::NotSupportedError("Copy from 1010102 in GLES not supported, skipping ", "", __FILE__, __LINE__);
 
         glGenTextures(1, &tex);
         glBindTexture(GL_TEXTURE_CUBE_MAP, tex);
@@ -3531,6 +3568,278 @@ public:
     const uint32_t m_internalFormat;
 };
 
+// Verify FBO attachment completeness and rendering after texture respecification
+class TexImage3DFboRespecificationCase : public TestCase
+{
+public:
+    TexImage3DFboRespecificationCase(Context &context, const char *name, const char *desc, int width, int height,
+                                     int initialDepth, int reallocDepth, bool unbindFboBeforeRespecify)
+        : TestCase(context, name, desc)
+        , m_width(width)
+        , m_height(height)
+        , m_initialDepth(initialDepth)
+        , m_reallocDepth(reallocDepth)
+        , m_unbindFboBeforeRespecify(unbindFboBeforeRespecify)
+    {
+    }
+
+    ~TexImage3DFboRespecificationCase(void)
+    {
+    }
+
+    IterateResult iterate(void)
+    {
+        const glw::Functions &gl         = m_context.getRenderContext().getFunctions();
+        const glw::GLenum internalFormat = GL_RGBA8;
+
+        glw::GLint maxLayers = 0;
+        gl.getIntegerv(GL_MAX_ARRAY_TEXTURE_LAYERS, &maxLayers);
+        if (m_initialDepth > maxLayers || m_reallocDepth > maxLayers)
+        {
+            tcu::TestLog &log = m_testCtx.getLog();
+            log << tcu::TestLog::Message << "Texture layer count exceeds GL_MAX_ARRAY_TEXTURE_LAYERS (" << maxLayers
+                << "), skipping." << tcu::TestLog::EndMessage;
+            m_testCtx.setTestResult(QP_TEST_RESULT_NOT_SUPPORTED, "Array texture layers not supported");
+            return STOP;
+        }
+
+        glu::Texture tex(gl);
+        glu::Framebuffer fbo(gl);
+        const int reclaimBufferCount = 1000;
+        glu::BufferVector reclaimBuffers(gl, reclaimBufferCount);
+
+        gl.bindTexture(GL_TEXTURE_2D_ARRAY, *tex);
+        gl.texImage3D(GL_TEXTURE_2D_ARRAY, 0, internalFormat, m_width, m_height, m_initialDepth, 0, GL_RGBA,
+                      GL_UNSIGNED_BYTE, nullptr);
+        GLU_EXPECT_NO_ERROR(gl.getError(), "Initial glTexImage3D failed");
+
+        gl.bindFramebuffer(GL_FRAMEBUFFER, *fbo);
+        gl.framebufferTextureLayer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, *tex, 0, 0);
+        GLU_EXPECT_NO_ERROR(gl.getError(), "glFramebufferTextureLayer failed");
+
+        TCU_CHECK(gl.checkFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+
+        gl.clearColor(1.0f, 0.0f, 0.0f, 1.0f);
+        gl.clear(GL_COLOR_BUFFER_BIT);
+        gl.finish();
+        GLU_EXPECT_NO_ERROR(gl.getError(), "Initial glClear failed");
+
+        if (m_unbindFboBeforeRespecify)
+        {
+            // Unbind FBO prior to re-specifying texture data.
+            gl.bindFramebuffer(GL_FRAMEBUFFER, 0);
+        }
+
+        // Respecify texture backing memory with an altered layer count (within GLES 3.0 min spec limit of 256).
+        gl.texImage3D(GL_TEXTURE_2D_ARRAY, 0, internalFormat, m_width, m_height, m_reallocDepth, 0, GL_RGBA,
+                      GL_UNSIGNED_BYTE, nullptr);
+        GLU_EXPECT_NO_ERROR(gl.getError(), "Second glTexImage3D failed");
+
+        // Allocate additional buffer objects to exercise heap memory reuse and verify attachment state integrity.
+        // 4864 bytes targets driver internal surface allocation slab size to ensure freed texture
+        // backing memory is reclaimed and stale attachment references are detected.
+        const int allocSizeInBytes = 4864;
+        vector<uint8_t> reclaimData(allocSizeInBytes, 0x41);
+        for (int i = 0; i < reclaimBufferCount; i++)
+        {
+            gl.bindBuffer(GL_ARRAY_BUFFER, reclaimBuffers[i]);
+            gl.bufferData(GL_ARRAY_BUFFER, allocSizeInBytes, reclaimData.data(), GL_STATIC_DRAW);
+        }
+        GLU_EXPECT_NO_ERROR(gl.getError(), "Buffer allocation failed");
+
+        // Rebind FBO (if unbound) and verify framebuffer completeness and clear operation after texture respecification.
+        if (m_unbindFboBeforeRespecify)
+        {
+            gl.bindFramebuffer(GL_FRAMEBUFFER, *fbo);
+        }
+
+        glw::GLenum status = gl.checkFramebufferStatus(GL_FRAMEBUFFER);
+        if (status != GL_FRAMEBUFFER_COMPLETE)
+        {
+            m_testCtx.setTestResult(QP_TEST_RESULT_FAIL, "FBO became incomplete after respecifying texture");
+            return STOP;
+        }
+
+        gl.clearColor(0.0f, 1.0f, 0.0f, 1.0f);
+        gl.clear(GL_COLOR_BUFFER_BIT);
+        gl.finish();
+        GLU_EXPECT_NO_ERROR(gl.getError(), "glClear after texture respecification failed");
+
+        uint8_t pixel[4] = {0, 0, 0, 0};
+        gl.readPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel);
+        GLU_EXPECT_NO_ERROR(gl.getError(), "glReadPixels failed");
+        if (pixel[0] != 0 || pixel[1] != 255 || pixel[2] != 0 || pixel[3] != 255)
+        {
+            m_testCtx.getLog() << tcu::TestLog::Message << "Expected green pixel (0, 255, 0, 255), got ("
+                               << (int)pixel[0] << ", " << (int)pixel[1] << ", " << (int)pixel[2] << ", "
+                               << (int)pixel[3] << ")" << tcu::TestLog::EndMessage;
+            m_testCtx.setTestResult(QP_TEST_RESULT_FAIL, "Cleared pixel value did not match expected green color");
+            return STOP;
+        }
+
+        m_testCtx.setTestResult(QP_TEST_RESULT_PASS, "Pass");
+        return STOP;
+    }
+
+private:
+    int m_width;
+    int m_height;
+    int m_initialDepth;
+    int m_reallocDepth;
+    bool m_unbindFboBeforeRespecify;
+};
+
+class ASTCCompressedSubImageWithBaseLevelCase : public TestCase
+{
+public:
+    ASTCCompressedSubImageWithBaseLevelCase(Context &context, const char *name, const char *description)
+        : TestCase(context, name, description)
+    {
+    }
+
+    void init(void)
+    {
+        // Check for GLES 3.2+ where ASTC LDR is core, or extension support.
+        const auto &ctxType = m_context.getRenderContext().getType();
+        const bool isGLES32 =
+            ctxType.getMajorVersion() > 3 || (ctxType.getMajorVersion() == 3 && ctxType.getMinorVersion() >= 2);
+        const bool hasExt = m_context.getContextInfo().isExtensionSupported("GL_KHR_texture_compression_astc_ldr") ||
+                            m_context.getContextInfo().isExtensionSupported("GL_OES_texture_compression_astc");
+        if (!isGLES32 && !hasExt)
+        {
+            throw tcu::NotSupportedError("ASTC LDR not supported");
+        }
+    }
+
+    IterateResult iterate(void)
+    {
+        const glu::RenderContext &renderCtx = m_context.getRenderContext();
+        const glw::Functions &gl            = renderCtx.getFunctions();
+        tcu::TestLog &log                   = m_testCtx.getLog();
+
+        const char *vtxShader = "#version 300 es\n"
+                                "out vec2 uv;\n"
+                                "void main()\n"
+                                "{\n"
+                                "    vec2 p = vec2(gl_VertexID & 1, gl_VertexID >> 1);\n"
+                                "    uv = p;\n"
+                                "    gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);\n"
+                                "}\n";
+
+        const char *fragShader = "#version 300 es\n"
+                                 "precision highp float;\n"
+                                 "uniform sampler2D t;\n"
+                                 "in vec2 uv;\n"
+                                 "out vec4 c;\n"
+                                 "void main()\n"
+                                 "{\n"
+                                 "    c = texture(t, uv);\n"
+                                 "}\n";
+
+        glu::ShaderProgram program(renderCtx, glu::makeVtxFragSources(vtxShader, fragShader));
+        if (!program.isOk())
+        {
+            log << program;
+            m_testCtx.setTestResult(QP_TEST_RESULT_FAIL, "Failed to compile shader");
+            return STOP;
+        }
+
+        gl.useProgram(program.getProgram());
+        glw::GLint texLoc = gl.getUniformLocation(program.getProgram(), "t");
+        gl.uniform1i(texLoc, 0);
+
+        // 8x5 ASTC format.
+        glw::GLenum format        = GL_COMPRESSED_RGBA_ASTC_8x5_KHR;
+        const glw::GLsizei width  = 8;
+        const glw::GLsizei height = 160;
+        const glw::GLsizei levels = 5;
+
+        // Void-extent blocks for ASTC:
+        // Format: 0xFC, 0xFD, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, R_lo, R_hi, G_lo, G_hi, B_lo, B_hi, A_lo, A_hi
+        static const uint8_t blockRed[16]   = {0xFC, 0xFD, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+                                               0xFF, 0xFF, 0x00, 0x00, 0x00, 0x00, 0xFF, 0xFF};
+        static const uint8_t blockGreen[16] = {0xFC, 0xFD, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+                                               0x00, 0x00, 0xFF, 0xFF, 0x00, 0x00, 0xFF, 0xFF};
+
+        // Level 4: 1x10 pixels. 8x5 blocks. Padded: 8x10. Blocks: 1x2 = 2 (32 bytes)
+        uint8_t dataRed[32];
+        deMemcpy(dataRed, blockRed, 16);
+        deMemcpy(&dataRed[16], blockRed, 16);
+
+        // Level 3: 1x20 pixels. 8x5 blocks. Padded: 8x20. Blocks: 1x4 = 4 (64 bytes)
+        uint8_t dataGreen[64];
+        for (int i = 0; i < 4; ++i)
+            deMemcpy(&dataGreen[i * 16], blockGreen, 16);
+
+        glu::Texture tex(gl);
+        gl.bindTexture(GL_TEXTURE_2D, *tex);
+        gl.texStorage2D(GL_TEXTURE_2D, levels, format, width, height);
+
+        gl.texParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        gl.texParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+
+        glu::VertexArray vao(gl);
+        gl.bindVertexArray(*vao);
+
+        const int targetW = renderCtx.getRenderTarget().getWidth();
+        const int targetH = renderCtx.getRenderTarget().getHeight();
+        GLU_CHECK_GLW_CALL(gl, viewport(0, 0, targetW, targetH));
+
+        // Reviewer suggested lambda to clean up drawing and pixel validation
+        auto verifyLevelColor = [&](const tcu::RGBA &expected, const char *name) -> bool
+        {
+            // 1. Clear with Blue so a failed/dropped draw doesn't read stale red/green
+            GLU_CHECK_GLW_CALL(gl, clearColor(0.0f, 0.0f, 1.0f, 1.0f));
+            GLU_CHECK_GLW_CALL(gl, clear(GL_COLOR_BUFFER_BIT));
+
+            // 2. Draw
+            GLU_CHECK_GLW_CALL(gl, drawArrays(GL_TRIANGLE_STRIP, 0, 4));
+
+            // 3. Readback & sample center pixel (avoid corner (0,0) edge artifacts)
+            tcu::Surface surface(targetW, targetH);
+            glu::readPixels(renderCtx, 0, 0, surface.getAccess());
+            const tcu::RGBA pix = surface.getPixel(targetW / 2, targetH / 2);
+
+            const int tol = 4;
+            const bool ok = (de::abs(pix.getRed() - expected.getRed()) <= tol) &&
+                            (de::abs(pix.getGreen() - expected.getGreen()) <= tol) &&
+                            (de::abs(pix.getBlue() - expected.getBlue()) <= tol) &&
+                            (de::abs(pix.getAlpha() - expected.getAlpha()) <= tol);
+
+            if (!ok)
+            {
+                log << TestLog::Message << name << " failed. Expected: " << expected << ", Got: " << pix
+                    << TestLog::EndMessage;
+                log << TestLog::Image("Result", "Rendered Framebuffer", surface);
+            }
+            return ok;
+        };
+
+        // Upload Level 4 and verify
+        GLU_CHECK_GLW_CALL(gl, texParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 4));
+        GLU_CHECK_GLW_CALL(gl, compressedTexSubImage2D(GL_TEXTURE_2D, 4, 0, 0, 1, 10, format, 32, dataRed));
+
+        if (!verifyLevelColor(tcu::RGBA::red(), "Level 4 (BASE_LEVEL=4)"))
+        {
+            m_testCtx.setTestResult(QP_TEST_RESULT_FAIL, "Level 4 ASTC subimage base level sampling failed");
+            return STOP;
+        }
+
+        // Upload Level 3 and verify
+        GLU_CHECK_GLW_CALL(gl, texParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 3));
+        GLU_CHECK_GLW_CALL(gl, compressedTexSubImage2D(GL_TEXTURE_2D, 3, 0, 0, 1, 20, format, 64, dataGreen));
+
+        if (!verifyLevelColor(tcu::RGBA::green(), "Level 3 (BASE_LEVEL=3)"))
+        {
+            m_testCtx.setTestResult(QP_TEST_RESULT_FAIL, "Level 3 ASTC subimage base level sampling failed");
+            return STOP;
+        }
+
+        m_testCtx.setTestResult(QP_TEST_RESULT_PASS, "Pass");
+        return STOP;
+    }
+};
+
 TextureSpecificationTests::TextureSpecificationTests(Context &context)
     : TestCaseGroup(context, "specification", "Texture Specification Tests")
 {
@@ -3539,6 +3848,189 @@ TextureSpecificationTests::TextureSpecificationTests(Context &context)
 TextureSpecificationTests::~TextureSpecificationTests(void)
 {
 }
+
+// TexStorage2D with BASE_LEVEL increase and FBO attachment case (strictly GLES 3.0 core minimum requirements)
+class TexStorage2DBaseLevelFboCase : public TestCase
+{
+public:
+    TexStorage2DBaseLevelFboCase(Context &context, const char *name, const char *desc, int width, int height,
+                                 int numLevels, int newBaseLevel, int numIterations = 32)
+        : TestCase(context, name, desc)
+        , m_width(width)
+        , m_height(height)
+        , m_numLevels(numLevels)
+        , m_newBaseLevel(newBaseLevel)
+        , m_numIterations(numIterations)
+    {
+        DE_ASSERT(m_newBaseLevel > 1 && m_newBaseLevel < m_numLevels);
+    }
+
+    IterateResult iterate(void)
+    {
+        const glw::Functions &gl         = m_context.getRenderContext().getFunctions();
+        tcu::TestLog &log                = m_testCtx.getLog();
+        const glw::GLenum internalFormat = GL_RGBA8;
+
+        log << tcu::TestLog::Message << "Testing glTexStorage2D with size " << m_width << "x" << m_height << ", "
+            << m_numLevels << " levels, format " << glu::getTextureFormatStr(internalFormat)
+            << " and BASE_LEVEL increase to " << m_newBaseLevel << " across " << m_numIterations << " iterations."
+            << tcu::TestLog::EndMessage;
+
+        int maxTexSize = 0;
+        gl.getIntegerv(GL_MAX_TEXTURE_SIZE, &maxTexSize);
+        if (m_width > maxTexSize || m_height > maxTexSize)
+        {
+            log << tcu::TestLog::Message << "Texture dimension exceeds GL_MAX_TEXTURE_SIZE (" << maxTexSize
+                << "), skipping." << tcu::TestLog::EndMessage;
+            m_testCtx.setTestResult(QP_TEST_RESULT_NOT_SUPPORTED, "Texture size not supported");
+            return STOP;
+        }
+
+        glu::TransferFormat transferFmt = glu::getTransferFormat(glu::mapGLInternalFormat(internalFormat));
+        int subW                        = de::min(de::max(1, m_width >> 1), 200);
+        int subH                        = de::min(de::max(1, m_height >> 1), 200);
+        int pixelSize                   = glu::mapGLInternalFormat(internalFormat).getPixelSize();
+        std::vector<uint8_t> dummyData(subW * subH * pixelSize, 0x55);
+
+        for (int iter = 0; iter < m_numIterations; ++iter)
+        {
+            glu::Texture tex(gl);
+            glu::Framebuffer fbo(gl);
+
+            gl.bindTexture(GL_TEXTURE_2D, *tex);
+            gl.texStorage2D(GL_TEXTURE_2D, m_numLevels, internalFormat, m_width, m_height);
+            gl.texParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+            gl.texParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            GLU_EXPECT_NO_ERROR(gl.getError(), "glTexStorage2D failed");
+
+            gl.bindFramebuffer(GL_FRAMEBUFFER, *fbo);
+            gl.framebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, *tex, m_newBaseLevel);
+            GLU_EXPECT_NO_ERROR(gl.getError(), "glFramebufferTexture2D failed");
+            TCU_CHECK(gl.checkFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+
+            // 1. Initial clear of FBO attachment (mip level m_newBaseLevel) while GL_TEXTURE_BASE_LEVEL is 0
+            gl.texParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 0);
+            gl.clearColor(0.25f, 0.5f, 0.75f, 1.0f);
+            gl.clear(GL_COLOR_BUFFER_BIT);
+            GLU_EXPECT_NO_ERROR(gl.getError(), "glClear at BASE_LEVEL 0 failed");
+
+            // 2. Increase GL_TEXTURE_BASE_LEVEL to m_newBaseLevel and clear FBO attachment again
+            gl.texParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, m_newBaseLevel);
+            gl.clearColor(1.0f, 0.0f, 0.0f, 1.0f);
+            gl.clear(GL_COLOR_BUFFER_BIT);
+            GLU_EXPECT_NO_ERROR(gl.getError(), "glClear at increased BASE_LEVEL failed");
+
+            // 3. Sub-image update on mip level 1
+            // We update mip level 1 specifically to test updating a mip level that is lower than the new BASE_LEVEL.
+            gl.texSubImage2D(GL_TEXTURE_2D, 1, 0, 0, subW, subH, transferFmt.format, transferFmt.dataType,
+                             dummyData.data());
+            GLU_EXPECT_NO_ERROR(gl.getError(), "glTexSubImage2D failed");
+
+            // 4. Cleanup
+            gl.bindFramebuffer(GL_FRAMEBUFFER, 0);
+            GLU_EXPECT_NO_ERROR(gl.getError(), "Cleanup failed");
+        }
+
+        gl.finish();
+
+        m_testCtx.setTestResult(QP_TEST_RESULT_PASS, "Pass");
+        return STOP;
+    }
+
+private:
+    int m_width;
+    int m_height;
+    int m_numLevels;
+    int m_newBaseLevel;
+    int m_numIterations;
+};
+
+// TexStorage2D with non-zero BASE_LEVEL mipmap generation and sub-image update case
+class TexStorage2DGenerateMipmapSubImageCase : public TestCase
+{
+public:
+    TexStorage2DGenerateMipmapSubImageCase(Context &context, const char *name, const char *desc, int width, int height,
+                                           int numLevels, int baseLevel, int updateLevel, int updateWidth,
+                                           int updateHeight)
+        : TestCase(context, name, desc)
+        , m_width(width)
+        , m_height(height)
+        , m_numLevels(numLevels)
+        , m_baseLevel(baseLevel)
+        , m_updateLevel(updateLevel)
+        , m_updateWidth(updateWidth)
+        , m_updateHeight(updateHeight)
+    {
+    }
+
+    IterateResult iterate(void)
+    {
+        const glw::Functions &gl         = m_context.getRenderContext().getFunctions();
+        tcu::TestLog &log                = m_testCtx.getLog();
+        const glw::GLenum internalFormat = GL_RGBA8;
+
+        log << tcu::TestLog::Message << "Testing glTexStorage2D with size " << m_width << "x" << m_height << ", "
+            << m_numLevels << " levels, format " << glu::getTextureFormatStr(internalFormat)
+            << ", glGenerateMipmap with BASE_LEVEL " << m_baseLevel << ", followed by glTexSubImage2D at level "
+            << m_updateLevel << "." << tcu::TestLog::EndMessage;
+
+        glw::GLint maxTexSize = 0;
+        gl.getIntegerv(GL_MAX_TEXTURE_SIZE, &maxTexSize);
+        if (m_width > maxTexSize || m_height > maxTexSize)
+        {
+            log << tcu::TestLog::Message << "Texture dimension exceeds GL_MAX_TEXTURE_SIZE (" << maxTexSize
+                << "), skipping." << tcu::TestLog::EndMessage;
+            m_testCtx.setTestResult(QP_TEST_RESULT_NOT_SUPPORTED, "Texture size not supported");
+            return STOP;
+        }
+
+        glu::TransferFormat transferFmt = glu::getTransferFormat(glu::mapGLInternalFormat(internalFormat));
+        int pixelSize                   = glu::mapGLInternalFormat(internalFormat).getPixelSize();
+        std::vector<uint8_t> dummyData(m_updateWidth * m_updateHeight * pixelSize, 0x55);
+
+        glu::Texture tex(gl);
+        glu::Framebuffer fbo(gl);
+
+        gl.bindTexture(GL_TEXTURE_2D, *tex);
+        gl.texStorage2D(GL_TEXTURE_2D, m_numLevels, internalFormat, m_width, m_height);
+        GLU_EXPECT_NO_ERROR(gl.getError(), "glTexStorage2D failed");
+
+        // Attach to framebuffer and clear to establish texture residency
+        gl.bindFramebuffer(GL_FRAMEBUFFER, *fbo);
+        gl.framebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, *tex, 0);
+        GLU_EXPECT_NO_ERROR(gl.getError(), "glFramebufferTexture2D failed");
+        TCU_CHECK(gl.checkFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+
+        gl.clear(GL_COLOR_BUFFER_BIT);
+        gl.finish();
+        GLU_EXPECT_NO_ERROR(gl.getError(), "glClear failed");
+
+        // Set BASE_LEVEL and generate mipmaps
+        gl.texParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, m_baseLevel);
+        gl.generateMipmap(GL_TEXTURE_2D);
+        gl.finish();
+        GLU_EXPECT_NO_ERROR(gl.getError(), "glGenerateMipmap failed");
+
+        // Reset BASE_LEVEL and update sub-image data
+        gl.texParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 0);
+        gl.texSubImage2D(GL_TEXTURE_2D, m_updateLevel, 0, 0, m_updateWidth, m_updateHeight, transferFmt.format,
+                         transferFmt.dataType, dummyData.data());
+        gl.finish();
+        GLU_EXPECT_NO_ERROR(gl.getError(), "glTexSubImage2D failed");
+
+        m_testCtx.setTestResult(QP_TEST_RESULT_PASS, "Pass");
+        return STOP;
+    }
+
+private:
+    int m_width;
+    int m_height;
+    int m_numLevels;
+    int m_baseLevel;
+    int m_updateLevel;
+    int m_updateWidth;
+    int m_updateHeight;
+};
 
 void TextureSpecificationTests::init(void)
 {
@@ -3997,6 +4489,10 @@ void TextureSpecificationTests::init(void)
             basicTexSubImageGroup->addChild(
                 new BasicTexSubImageCubeCase(m_context, (string(fmtName) + "_cube").c_str(), "", format, texCubeSize));
         }
+
+        basicTexSubImageGroup->addChild(new ASTCCompressedSubImageWithBaseLevelCase(
+            m_context, "astc_subimage_base_level",
+            "Test ASTC compressed sub-image update with TEXTURE_BASE_LEVEL > 0"));
     }
 
     // TexSubImage2D to empty texture.
@@ -4437,6 +4933,32 @@ void TextureSpecificationTests::init(void)
         }
     }
 
+    // glTexImage3D() FBO attachment respecification tests.
+    {
+        tcu::TestCaseGroup *const fboRespecifyGroup = new tcu::TestCaseGroup(
+            m_testCtx, "teximage3d_fbo_respecify", "glTexImage3D() FBO attachment respecification");
+        addChild(fboRespecifyGroup);
+
+        fboRespecifyGroup->addChild(new TexImage3DFboRespecificationCase(
+            m_context, "rgba8_64x64_1_to_64_layers_unbound_fbo",
+            "Respecify 2D array texture attached to unbound FBO from 1 to 64 layers", 64, 64, 1, 64, true));
+        fboRespecifyGroup->addChild(new TexImage3DFboRespecificationCase(
+            m_context, "rgba8_64x64_1_to_64_layers_bound_fbo",
+            "Respecify 2D array texture attached to bound FBO from 1 to 64 layers", 64, 64, 1, 64, false));
+        fboRespecifyGroup->addChild(new TexImage3DFboRespecificationCase(
+            m_context, "rgba8_64x64_1_to_128_layers_unbound_fbo",
+            "Respecify 2D array texture attached to unbound FBO from 1 to 128 layers", 64, 64, 1, 128, true));
+        fboRespecifyGroup->addChild(new TexImage3DFboRespecificationCase(
+            m_context, "rgba8_64x64_1_to_128_layers_bound_fbo",
+            "Respecify 2D array texture attached to bound FBO from 1 to 128 layers", 64, 64, 1, 128, false));
+        fboRespecifyGroup->addChild(new TexImage3DFboRespecificationCase(
+            m_context, "rgba8_64x64_64_to_1_layers_unbound_fbo",
+            "Respecify 2D array texture attached to unbound FBO from 64 to 1 layers", 64, 64, 64, 1, true));
+        fboRespecifyGroup->addChild(new TexImage3DFboRespecificationCase(
+            m_context, "rgba8_64x64_64_to_1_layers_bound_fbo",
+            "Respecify 2D array texture attached to bound FBO from 64 to 1 layers", 64, 64, 64, 1, false));
+    }
+
     // Basic TexSubImage3D usage.
     {
         tcu::TestCaseGroup *basicTexSubImageGroup =
@@ -4701,6 +5223,55 @@ void TextureSpecificationTests::init(void)
                           "_levels";
 
             sizeGroup->addChild(new BasicTexStorageCubeCase(m_context, name.c_str(), "", format, size, levels));
+        }
+
+        // Base level increase on immutable textures (strictly GLES 3.0 core minimum requirements: GL_RGBA8 and dimensions <= 2048).
+        {
+            tcu::TestCaseGroup *baseLevelGroup =
+                new tcu::TestCaseGroup(m_testCtx, "base_level", "glTexStorage2D() with BASE_LEVEL increase");
+            texStorageGroup->addChild(baseLevelGroup);
+
+            static const struct
+            {
+                int width;
+                int height;
+                int levels;
+                int newBaseLevel;
+            } baseLevelCases[] = {{2047, 3, 5, 3},     {2047, 1, 5, 3},  {1537, 3, 5, 3},
+                                  {1023, 1023, 10, 5}, {511, 511, 6, 3}, {257, 257, 6, 3}};
+
+            for (int ndx = 0; ndx < DE_LENGTH_OF_ARRAY(baseLevelCases); ndx++)
+            {
+                int width        = baseLevelCases[ndx].width;
+                int height       = baseLevelCases[ndx].height;
+                int levels       = baseLevelCases[ndx].levels;
+                int newBaseLevel = baseLevelCases[ndx].newBaseLevel;
+                std::string name = std::string("rgba8_") + de::toString(width) + "x" + de::toString(height) +
+                                   "_level_" + de::toString(newBaseLevel);
+                std::string desc = std::string("BASE_LEVEL ") + de::toString(newBaseLevel) + " on " +
+                                   de::toString(width) + "x" + de::toString(height) + " RGBA8";
+
+                baseLevelGroup->addChild(new TexStorage2DBaseLevelFboCase(m_context, name.c_str(), desc.c_str(), width,
+                                                                          height, levels, newBaseLevel));
+            }
+        }
+
+        // Mipmap generation with non-zero BASE_LEVEL and sub-image updates on immutable textures.
+        {
+            tcu::TestCaseGroup *genMipmapGroup = new tcu::TestCaseGroup(
+                m_testCtx, "generate_mipmap", "glTexStorage2D() with non-zero BASE_LEVEL glGenerateMipmap()");
+            texStorageGroup->addChild(genMipmapGroup);
+
+            genMipmapGroup->addChild(new TexStorage2DGenerateMipmapSubImageCase(
+                m_context, "rgba8_3x64_base_5_sub_level_2",
+                "BASE_LEVEL 5 glGenerateMipmap and level 2 glTexSubImage2D on 3x64 RGBA8", 3, 64, 7, 5, 2, 1, 16));
+            genMipmapGroup->addChild(new TexStorage2DGenerateMipmapSubImageCase(
+                m_context, "rgba8_3x256_base_7_sub_level_3",
+                "BASE_LEVEL 7 glGenerateMipmap and level 3 glTexSubImage2D on 3x256 RGBA8", 3, 256, 9, 7, 3, 1, 32));
+            genMipmapGroup->addChild(new TexStorage2DGenerateMipmapSubImageCase(
+                m_context, "rgba8_3x2048_base_10_sub_level_1",
+                "BASE_LEVEL 10 glGenerateMipmap and level 1 glTexSubImage2D on 3x2048 RGBA8", 3, 2048, 12, 10, 1, 1,
+                1024));
         }
     }
 

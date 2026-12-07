@@ -38,7 +38,7 @@
 #include <wtf/Vector.h>
 #include <wtf/text/WTFString.h>
 
-namespace JSC { namespace Wasm {
+namespace JSC::Wasm {
 
 struct FunctionData;
 struct ModuleInformation;
@@ -98,7 +98,7 @@ private:
 
     State parseModuleHeader(Vector<uint8_t>&&);
     State parseSectionID(Vector<uint8_t>&&);
-    State NODELETE parseSectionSize(uint32_t);
+    NODELETE State parseSectionSize(uint32_t);
     State parseSectionPayload(Vector<uint8_t>&&);
 
     State parseCodeSectionSize(uint32_t);
@@ -106,7 +106,7 @@ private:
     State parseFunctionPayload(Vector<uint8_t>&&);
 
     std::optional<Vector<uint8_t>> consume(std::span<const uint8_t> bytes, size_t&, size_t);
-    Expected<uint32_t, State> consumeVarUInt32(std::span<const uint8_t> bytes, size_t&, IsEndOfStream);
+    std::expected<uint32_t, State> consumeVarUInt32(std::span<const uint8_t> bytes, size_t&, IsEndOfStream);
 
     void moveToStateIfNotFailed(State);
     template <typename ...Args> [[nodiscard]] NEVER_INLINE State fail(Args...);
@@ -142,7 +142,6 @@ private:
 #endif
 };
 
-
-} } // namespace JSC::Wasm
+} // namespace JSC::Wasm
 
 #endif // ENABLE(WEBASSEMBLY)

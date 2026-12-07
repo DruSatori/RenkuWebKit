@@ -50,13 +50,14 @@ struct MatchedRule {
 class ElementRuleCollector {
 public:
     ElementRuleCollector(const Element&, const ScopeRuleSets&, SelectorMatchingState*, SelectorChecker::Mode = SelectorChecker::Mode::ResolvingStyle);
-    ElementRuleCollector(const Element&, const RuleSet& authorStyle, SelectorMatchingState*, SelectorChecker::Mode = SelectorChecker::Mode::ResolvingStyle);
+    ElementRuleCollector(const Element&, Ref<const RuleSet>&& authorStyle, SelectorMatchingState*, SelectorChecker::Mode = SelectorChecker::Mode::ResolvingStyle);
 
     void setIncludeEmptyRules(bool value) { m_shouldIncludeEmptyRules = value; }
 
     void matchAllRules(bool matchAuthorAndUserStyles, bool includeSMILProperties);
     void matchUARules();
     void matchAuthorRules();
+    void matchQuirkRules();
     void matchUserRules();
 
     bool matchesAnyAuthorRules();
@@ -65,20 +66,21 @@ public:
     void setMedium(const MQ::MediaQueryEvaluator& medium) { m_isPrintStyle = medium.isPrintMedia(); }
 
 
-    const MatchResult& NODELETE matchResult() const;
-    Ref<MatchResult> NODELETE releaseMatchResult();
+    NODELETE const MatchResult& matchResult() const;
+    NODELETE Ref<MatchResult> releaseMatchResult();
 
-    const Vector<Ref<const StyleRule>>& NODELETE matchedRuleList() const;
+    NODELETE const Vector<Ref<const StyleRule>>& matchedRuleList() const;
 
     void clearMatchedRules();
 
     EnumSet<PseudoElementType> matchedPseudoElements() const { return m_matchedPseudoElements; }
+    PseudoElementBoxGeneration pseudoElementBoxGeneration() const { return m_pseudoElementBoxGeneration; }
     const Relations& styleRelations() const LIFETIME_BOUND { return m_styleRelations; }
 
     void addAuthorKeyframeRules(const StyleRuleKeyframe&);
 
 private:
-    void addElementStyleProperties(const StyleProperties*, CascadeLayerPriority, IsCacheable = IsCacheable::Yes, FromStyleAttribute = FromStyleAttribute::No);
+    void addElementStyleProperties(RefPtr<const StyleProperties>&&, CascadeLayerPriority, IsCacheable = IsCacheable::Yes, FromStyleAttribute = FromStyleAttribute::No);
 
     void matchUARules(const RuleSet&);
 
@@ -91,39 +93,43 @@ private:
     void matchPartPseudoElementRules(DeclarationOrigin);
     void matchPartPseudoElementRulesForScope(const Element& partMatchingElement, DeclarationOrigin);
 
-    void collectMatchingUserAgentPartRules(const MatchRequest&);
+    void collectMatchingUserAgentPartRules(const RuleSet&, const MatchRequest&);
+#if ENABLE(VIDEO)
+    void matchWebVTTEmbeddedStyleRules();
+#endif
 
     void collectMatchingRules(DeclarationOrigin);
-    void collectMatchingRules(const MatchRequest&);
-    void collectMatchingRulesForList(const RuleSet::RuleDataVector*, const MatchRequest&);
-    void collectMatchingRulesForList(const RuleSet::RuleDataVector&, const MatchRequest&);
-    void collectMatchingRulesForListSlow(const RuleSet::RuleDataVector&, const MatchRequest&);
-    bool NODELETE isFirstMatchModeAndHasMatchedAnyRules() const;
+    void collectMatchingRules(const RuleSet&, const MatchRequest&);
+    void collectMatchingRulesForList(const RuleSet::RuleDataVector*, const RuleSet&, const MatchRequest&);
+    void collectMatchingRulesForList(const RuleSet::RuleDataVector&, const RuleSet&, const MatchRequest&);
+    void collectMatchingRulesForListSlow(const RuleSet::RuleDataVector&, const RuleSet&, const MatchRequest&);
+    NODELETE bool isFirstMatchModeAndHasMatchedAnyRules() const;
     struct ScopingRootWithDistance {
         RefPtr<const ContainerNode> scopingRoot;
         unsigned distance { std::numeric_limits<unsigned>::max() };
         bool matchesVisited { false };
     };
     bool ruleMatches(const RuleData&, unsigned& specificity, ScopeOrdinal, const ScopingRootWithDistance* = nullptr);
-    bool containerQueriesMatch(const RuleData&, const MatchRequest&);
-    std::pair<bool, std::optional<Vector<ScopingRootWithDistance>>> scopeRulesMatch(const RuleData&, const MatchRequest&);
+    bool containerQueriesMatch(const RuleData&, const RuleSet&, const MatchRequest&);
+    std::pair<bool, std::optional<Vector<ScopingRootWithDistance>>> scopeRulesMatch(const RuleData&, const RuleSet&, const MatchRequest&);
 
     void sortMatchedRules();
 
-    Vector<MatchedProperties>& NODELETE declarationsForOrigin(DeclarationOrigin);
+    NODELETE Vector<MatchedProperties>& declarationsForOrigin(DeclarationOrigin);
     void sortAndTransferMatchedRules(DeclarationOrigin);
     void transferMatchedRules(DeclarationOrigin, std::optional<ScopeOrdinal> forScope = { });
 
-    void addMatchedRule(const RuleData&, unsigned specificity, unsigned scopingRootDistance, const MatchRequest&);
+    void addMatchedRule(const RuleData&, unsigned specificity, unsigned scopingRootDistance, const RuleSet&, const MatchRequest&);
     void addMatchedProperties(MatchedProperties&&, DeclarationOrigin);
 
     const Element& element() const { return m_element.get(); }
 
     const Ref<const Element> m_element;
-    Ref<const RuleSet> m_authorStyle;
-    RefPtr<const RuleSet> m_userStyle;
-    RefPtr<const RuleSet> m_userAgentMediaQueryStyle;
-    RefPtr<const RuleSet> m_dynamicViewTransitionsStyle;
+    const Ref<const RuleSet> m_authorStyle;
+    const RefPtr<const RuleSet> m_userStyle;
+    const RefPtr<const RuleSet> m_quirkStyle;
+    const RefPtr<const RuleSet> m_userAgentMediaQueryStyle;
+    const RefPtr<const RuleSet> m_dynamicViewTransitionsStyle;
     SelectorMatchingState* m_selectorMatchingState;
 
     bool m_shouldIncludeEmptyRules { false };
@@ -139,20 +145,21 @@ private:
     Ref<MatchResult> m_result;
     Relations m_styleRelations;
     EnumSet<PseudoElementType> m_matchedPseudoElements;
+    PseudoElementBoxGeneration m_pseudoElementBoxGeneration { PseudoElementBoxGeneration::NoGeneratedContent };
 };
 
-ALWAYS_INLINE void ElementRuleCollector::collectMatchingRulesForList(const RuleSet::RuleDataVector* rules, const MatchRequest& matchRequest)
+ALWAYS_INLINE void ElementRuleCollector::collectMatchingRulesForList(const RuleSet::RuleDataVector* rules, const RuleSet& ruleSet, const MatchRequest& matchRequest)
 {
     if (!rules || rules->isEmpty())
         return;
-    collectMatchingRulesForListSlow(*rules, matchRequest);
+    collectMatchingRulesForListSlow(*rules, ruleSet, matchRequest);
 }
 
-ALWAYS_INLINE void ElementRuleCollector::collectMatchingRulesForList(const RuleSet::RuleDataVector& rules, const MatchRequest& matchRequest)
+ALWAYS_INLINE void ElementRuleCollector::collectMatchingRulesForList(const RuleSet::RuleDataVector& rules, const RuleSet& ruleSet, const MatchRequest& matchRequest)
 {
     if (rules.isEmpty())
         return;
-    collectMatchingRulesForListSlow(rules, matchRequest);
+    collectMatchingRulesForListSlow(rules, ruleSet, matchRequest);
 }
 
 }

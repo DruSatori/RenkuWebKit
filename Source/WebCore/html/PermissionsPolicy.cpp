@@ -55,6 +55,10 @@ static ASCIILiteral toFeatureNameForLogging(PermissionsPolicy::Feature feature)
         return "SpeakerSelection"_s;
     case PermissionsPolicy::Feature::DisplayCapture:
         return "DisplayCapture"_s;
+    case PermissionsPolicy::Feature::DeferredFetch:
+        return "DeferredFetch"_s;
+    case PermissionsPolicy::Feature::DeferredFetchMinimal:
+        return "DeferredFetchMinimal"_s;
     case PermissionsPolicy::Feature::Gamepad:
         return "Gamepad"_s;
     case PermissionsPolicy::Feature::Geolocation:
@@ -91,6 +95,12 @@ static ASCIILiteral toFeatureNameForLogging(PermissionsPolicy::Feature feature)
         return "PrivateToken"_s;
     case PermissionsPolicy::Feature::StorageAccess:
         return "StorageAccess"_s;
+    case PermissionsPolicy::Feature::LocalNetwork:
+        return "LocalNetwork"_s;
+    case PermissionsPolicy::Feature::LoopbackNetwork:
+        return "LoopbackNetwork"_s;
+    case PermissionsPolicy::Feature::CrossOriginIsolated:
+        return "CrossOriginIsolated"_s;
     case PermissionsPolicy::Feature::Invalid:
         return "Invalid"_s;
     }
@@ -110,6 +120,8 @@ static std::pair<PermissionsPolicy::Feature, StringView> readFeatureIdentifier(S
     constexpr auto microphoneToken { "microphone"_s };
     constexpr auto speakerSelectionToken { "speaker-selection"_s };
     constexpr auto displayCaptureToken { "display-capture"_s };
+    constexpr auto deferredFetchToken { "deferred-fetch"_s };
+    constexpr auto deferredFetchMinimalToken { "deferred-fetch-minimal"_s };
     constexpr auto gamepadToken { "gamepad"_s };
     constexpr auto geolocationToken { "geolocation"_s };
     constexpr auto paymentToken { "payment"_s };
@@ -131,6 +143,9 @@ static std::pair<PermissionsPolicy::Feature, StringView> readFeatureIdentifier(S
 #endif
     constexpr auto privateTokenToken { "private-token"_s };
     constexpr auto storageAccessToken { "storage-access"_s };
+    constexpr auto localNetworkToken { "local-network"_s };
+    constexpr auto loopbackNetworkToken { "loopback-network"_s };
+    constexpr auto crossOriginIsolatedToken { "cross-origin-isolated"_s };
 
     if (value.startsWith(cameraToken)) {
         feature = PermissionsPolicy::Feature::Camera;
@@ -144,6 +159,12 @@ static std::pair<PermissionsPolicy::Feature, StringView> readFeatureIdentifier(S
     } else if (value.startsWith(displayCaptureToken)) {
         feature = PermissionsPolicy::Feature::DisplayCapture;
         remainingValue = value.substring(displayCaptureToken.length());
+    } else if (value.startsWith(deferredFetchMinimalToken)) {
+        feature = PermissionsPolicy::Feature::DeferredFetchMinimal;
+        remainingValue = value.substring(deferredFetchMinimalToken.length());
+    } else if (value.startsWith(deferredFetchToken)) {
+        feature = PermissionsPolicy::Feature::DeferredFetch;
+        remainingValue = value.substring(deferredFetchToken.length());
     } else if (value.startsWith(gamepadToken)) {
         feature = PermissionsPolicy::Feature::Gamepad;
         remainingValue = value.substring(gamepadToken.length());
@@ -195,6 +216,15 @@ static std::pair<PermissionsPolicy::Feature, StringView> readFeatureIdentifier(S
     } else if (value.startsWith(storageAccessToken)) {
         feature = PermissionsPolicy::Feature::StorageAccess;
         remainingValue = value.substring(storageAccessToken.length());
+    } else if (value.startsWith(loopbackNetworkToken)) {
+        feature = PermissionsPolicy::Feature::LoopbackNetwork;
+        remainingValue = value.substring(loopbackNetworkToken.length());
+    } else if (value.startsWith(localNetworkToken)) {
+        feature = PermissionsPolicy::Feature::LocalNetwork;
+        remainingValue = value.substring(localNetworkToken.length());
+    } else if (value.startsWith(crossOriginIsolatedToken)) {
+        feature = PermissionsPolicy::Feature::CrossOriginIsolated;
+        remainingValue = value.substring(crossOriginIsolatedToken.length());
     }
 
     // FIXME: webkit.org/b/274159.
@@ -209,6 +239,7 @@ static std::pair<PermissionsPolicy::Feature, StringView> readFeatureIdentifier(S
 static ASCIILiteral defaultAllowlistValue(PermissionsPolicy::Feature feature)
 {
     switch (feature) {
+    case PermissionsPolicy::Feature::DeferredFetchMinimal:
     case PermissionsPolicy::Feature::Gamepad:
     case PermissionsPolicy::Feature::SyncXHR:
     case PermissionsPolicy::Feature::StorageAccess:
@@ -217,6 +248,7 @@ static ASCIILiteral defaultAllowlistValue(PermissionsPolicy::Feature feature)
     case PermissionsPolicy::Feature::Microphone:
     case PermissionsPolicy::Feature::SpeakerSelection:
     case PermissionsPolicy::Feature::DisplayCapture:
+    case PermissionsPolicy::Feature::DeferredFetch:
     case PermissionsPolicy::Feature::Geolocation:
     case PermissionsPolicy::Feature::Payment:
     case PermissionsPolicy::Feature::ScreenWakeLock:
@@ -235,6 +267,9 @@ static ASCIILiteral defaultAllowlistValue(PermissionsPolicy::Feature feature)
     case PermissionsPolicy::Feature::XRSpatialTracking:
 #endif
     case PermissionsPolicy::Feature::PrivateToken:
+    case PermissionsPolicy::Feature::LocalNetwork:
+    case PermissionsPolicy::Feature::LoopbackNetwork:
+    case PermissionsPolicy::Feature::CrossOriginIsolated:
         return "'self'"_s;
     case PermissionsPolicy::Feature::Invalid:
         return "'none'"_s;
@@ -312,7 +347,7 @@ static bool computeFeatureEnabled(PermissionsPolicy::Feature feature, const Docu
     // FIXME: Spec suggests generating violation report for Reporting API but we only add log now.
     if (!enabled && shouldReportViolation == PermissionsPolicy::ShouldReportViolation::Yes) {
         if (RefPtr window = document.window())
-            window->printErrorMessage(makeString("Permission policy '"_s, toFeatureNameForLogging(feature), "' check failed for document with origin '"_s, origin.toString(), "'."_s));
+            window->printErrorMessage(makeString("Permission policy '"_s, toFeatureNameForLogging(feature), "' check failed for document with origin '"_s, origin.toString(), "'."_s), MessageSource::Security);
     }
 
     return enabled;
@@ -380,7 +415,7 @@ PermissionsPolicy::PolicyDirective PermissionsPolicy::processPermissionsPolicyAt
 }
 
 // https://w3c.github.io/webappsec-permissions-policy/#algo-get-feature-value-for-origin
-static bool NODELETE featureValueForOrigin(PermissionsPolicy::Feature feature, const PermissionsPolicy& documentPermissionsPolicy, const SecurityOriginData&)
+NODELETE static bool featureValueForOrigin(PermissionsPolicy::Feature feature, const PermissionsPolicy& documentPermissionsPolicy, const SecurityOriginData&)
 {
     // Declared policy is not implemented yet, so origin is unused.
     return documentPermissionsPolicy.inheritedPolicyValueForFeature(feature);

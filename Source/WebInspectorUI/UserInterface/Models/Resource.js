@@ -26,7 +26,7 @@
 
 WI.Resource = class Resource extends WI.SourceCode
 {
-    constructor(url, {mimeType, type, loaderIdentifier, targetId, requestIdentifier, requestMethod, requestHeaders, requestData, requestSentTimestamp, requestSentWalltime, referrerPolicy, integrity, initiatorStackTrace, initiatorSourceCodeLocation, initiatorNode} = {})
+    constructor(url, {mimeType, type, loaderIdentifier, targetId, requestIdentifier, requestMethod, requestHeaders, requestData, requestSentTimestamp, requestSentWalltime, referrerPolicy, integrity, initiatorStackTrace, initiatorSourceCodeLocation, initiatorNode, redirects} = {})
     {
         console.assert(url);
         console.assert(!initiatorStackTrace || initiatorStackTrace instanceof WI.StackTrace, initiatorStackTrace);
@@ -41,7 +41,7 @@ WI.Resource = class Resource extends WI.SourceCode
         }
 
         this._mimeType = mimeType;
-        this._mimeTypeComponents = null;
+        this._cachedMimeTypeComponents = null;
         this._type = Resource.resolvedType(type, mimeType);
         this._loaderIdentifier = loaderIdentifier || null;
         this._requestIdentifier = requestIdentifier || null;
@@ -82,7 +82,7 @@ WI.Resource = class Resource extends WI.SourceCode
         this._connectionIdentifier = null;
         this._isProxyConnection = false;
         this._target = targetId ? WI.targetManager.targetForIdentifier(targetId) : WI.mainTarget;
-        this._redirects = [];
+        this._redirects = redirects ? Array.from(redirects) : [];
         this._referrerPolicy = referrerPolicy ?? null;
         this._integrity = integrity ?? null;
 
@@ -182,7 +182,7 @@ WI.Resource = class Resource extends WI.SourceCode
         case WI.Resource.Type.Other:
             return WI.UIString("Other");
         default:
-            console.error("Unknown resource type", type);
+            console.assert(false, type);
             return null;
         }
     }
@@ -285,7 +285,7 @@ WI.Resource = class Resource extends WI.SourceCode
         case InspectorBackend.Enum.Network.ResponseSource.InspectorOverride:
             return WI.Resource.ResponseSource.InspectorOverride;
         default:
-            console.error("Unknown response source type", source);
+            console.assert(false, source);
             return WI.Resource.ResponseSource.Unknown;
         }
     }
@@ -300,7 +300,7 @@ WI.Resource = class Resource extends WI.SourceCode
         case InspectorBackend.Enum.Network.MetricsPriority.High:
             return WI.Resource.NetworkPriority.High;
         default:
-            console.error("Unknown metrics priority", priority);
+            console.assert(false, priority);
             return WI.Resource.NetworkPriority.Unknown;
         }
     }
@@ -391,7 +391,7 @@ WI.Resource = class Resource extends WI.SourceCode
 
     get displayName()
     {
-        return this.scripts.find((script) => script.customName)?.customName || WI.displayNameForURL(this._url, this.urlComponents);
+        return this.scripts.find((script) => script.customName)?.customName || this.displayNameWithAffix();
     }
 
     get displayURL()
@@ -411,9 +411,9 @@ WI.Resource = class Resource extends WI.SourceCode
 
     get mimeTypeComponents()
     {
-        if (!this._mimeTypeComponents)
-            this._mimeTypeComponents = parseMIMEType(this._mimeType);
-        return this._mimeTypeComponents;
+        if (!this._cachedMimeTypeComponents)
+            this._cachedMimeTypeComponents = parseMIMEType(this._mimeType);
+        return this._cachedMimeTypeComponents;
     }
 
     get syntheticMIMEType()
@@ -450,12 +450,19 @@ WI.Resource = class Resource extends WI.SourceCode
     {
         let revision = this.currentRevision;
         let blobContent = revision.blobContent;
-        if (blobContent)
-            return URL.createObjectURL(blobContent)
+        if (blobContent) {
+            let objectURL = URL.createObjectURL(blobContent);
+
+            let url = objectURL;
+            let fragment = this.urlComponents.fragment;
+            if (fragment)
+                url += "#" + fragment;
+
+            return {url, objectURL};
+        }
 
         // If content is not available, fallback to using original URL.
-        // The client may try to revoke it, but nothing will happen.
-        return this._url;
+        return {url: this._url, objectURL: null};
     }
 
     isMainResource()
@@ -712,16 +719,17 @@ WI.Resource = class Resource extends WI.SourceCode
         this._requestHeaders = request.headers || {};
         this._requestCookies = null;
         this._requestMethod = request.method || null;
-        this._redirects.push(new WI.Redirect(oldURL, oldMethod, oldHeaders, response.status, response.statusText, response.headers, elapsedTime));
+        this._redirects.push(new WI.Redirect(oldURL, oldMethod, oldHeaders, response.status, response.statusText, response.headers, elapsedTime, walltime));
         this._referrerPolicy = request.referrerPolicy ?? null;
         this._integrity = request.integrity ?? null;
 
         this.dispatchEventToListeners(WI.Resource.Event.RedirectsDidChange);
 
-        if (oldURL !== request.url) {
+        if (oldURL !== this._url) {
             // Delete the URL components so the URL is re-parsed the next time it is requested.
             this._urlComponents = null;
 
+            this.urlDidChange();
             this.dispatchEventToListeners(WI.Resource.Event.URLDidChange, {oldURL});
         }
 
@@ -738,6 +746,52 @@ WI.Resource = class Resource extends WI.SourceCode
     {
         let requestDataContentType = this.requestDataContentType;
         return requestDataContentType && requestDataContentType.match(/^application\/x-www-form-urlencoded\s*(;.*)?$/i);
+    }
+
+    // Correct a placeholder URL, and the resource type inferred from it, once the real ones are known. Under
+    // Site Isolation the page target can only describe an out-of-process frame's main resource by the
+    // frame's security origin, so the URL starts out with no path. This is the same load, so replacing the
+    // resource would double-count it everywhere.
+    //
+    // FIXME: <https://webkit.org/b/324918> Once Page and Network fully move to the WebPage target, there is
+    // no longer a placeholder to correct, and this method can be deleted.
+    updateInitialPlaceholderURL(url, {mimeType, loaderIdentifier} = {})
+    {
+        console.assert(url, "Tried to correct a placeholder URL without a real one.", this);
+        if (!url)
+            return;
+
+        let oldURL = this._url;
+        let oldMIMEType = this._mimeType;
+        let oldType = this._type;
+
+        this._url = url;
+
+        if (mimeType)
+            this._mimeType = mimeType;
+
+        this._type = Resource.resolvedType(undefined, this._mimeType);
+
+        if (loaderIdentifier)
+            this._loaderIdentifier = loaderIdentifier;
+
+        if (oldURL !== this._url) {
+            // Delete the URL components so the URL is re-parsed the next time it is requested.
+            this._urlComponents = null;
+
+            this.urlDidChange();
+            this.dispatchEventToListeners(WI.Resource.Event.URLDidChange, {oldURL});
+        }
+
+        if (oldMIMEType !== this._mimeType) {
+            // Delete the MIME-type components so the MIME-type is re-parsed the next time it is requested.
+            this._cachedMimeTypeComponents = null;
+
+            this.dispatchEventToListeners(WI.Resource.Event.MIMETypeDidChange, {oldMIMEType});
+        }
+
+        if (oldType !== this._type)
+            this.dispatchEventToListeners(WI.Resource.Event.TypeDidChange, {oldType});
     }
 
     updateForResponse(url, mimeType, type, responseHeaders, statusCode, statusText, elapsedTime, timingData, source, security)
@@ -782,25 +836,26 @@ WI.Resource = class Resource extends WI.SourceCode
             this._estimatedResponseHeadersSize += name.length + this._responseHeaders[name].length + headerPad;
 
         if (!this._cached) {
-            if (statusCode === 304 || (this._responseSource === WI.Resource.ResponseSource.MemoryCache || this._responseSource === WI.Resource.ResponseSource.DiskCache))
+            if (this._statusCode === 304 || (this._responseSource === WI.Resource.ResponseSource.MemoryCache || this._responseSource === WI.Resource.ResponseSource.DiskCache))
                 this.markAsCached();
         }
 
-        if (oldURL !== url) {
+        if (oldURL !== this._url) {
             // Delete the URL components so the URL is re-parsed the next time it is requested.
             this._urlComponents = null;
 
+            this.urlDidChange();
             this.dispatchEventToListeners(WI.Resource.Event.URLDidChange, {oldURL});
         }
 
-        if (oldMIMEType !== mimeType) {
+        if (oldMIMEType !== this._mimeType) {
             // Delete the MIME-type components so the MIME-type is re-parsed the next time it is requested.
-            this._mimeTypeComponents = null;
+            this._cachedMimeTypeComponents = null;
 
             this.dispatchEventToListeners(WI.Resource.Event.MIMETypeDidChange, {oldMIMEType});
         }
 
-        if (oldType !== type)
+        if (oldType !== this._type)
             this.dispatchEventToListeners(WI.Resource.Event.TypeDidChange, {oldType});
 
         console.assert(isNaN(this._estimatedSize));
@@ -808,7 +863,7 @@ WI.Resource = class Resource extends WI.SourceCode
 
         // The transferSize becomes 0 when status is 304 or Content-Length is available, so
         // notify listeners of that change.
-        if (statusCode === 304 || this._responseHeaders.valueForCaseInsensitiveKey("Content-Length"))
+        if (this._statusCode === 304 || this._responseHeaders.valueForCaseInsensitiveKey("Content-Length"))
             this.dispatchEventToListeners(WI.Resource.Event.TransferSizeDidChange);
 
         this.dispatchEventToListeners(WI.Resource.Event.ResponseReceived);
@@ -890,14 +945,8 @@ WI.Resource = class Resource extends WI.SourceCode
             // If we have the requestIdentifier we can get the actual response for this specific resource.
             // Otherwise the content will be cached resource data, which might not exist anymore.
             if (this._requestIdentifier) {
-                // Under Site Isolation the backend target's Network agent owns the response data for
-                // cross-process requestIds that the resource's own target can't resolve; route there.
-                // Gated on enabledNetworkForSiteIsolation rather than hasDomain("Network") alone, which
-                // is statically true on the backend target even when no Network agent is enabled on it.
-                let networkTarget = this._target;
-                if (WI.networkManager.enabledNetworkForSiteIsolation && WI.backendTarget && WI.backendTarget !== this._target && WI.backendTarget.hasDomain("Network"))
-                    networkTarget = WI.backendTarget;
-                return networkTarget.NetworkAgent.getResponseBody(this._requestIdentifier);
+                let target = WI.networkManager.networkTargetForCommand(this._target, "Network.getResponseBody");
+                return target.NetworkAgent.getResponseBody(this._requestIdentifier);
             }
 
             // There is no request identifier or frame to request content from.
@@ -1030,7 +1079,8 @@ WI.Resource = class Resource extends WI.SourceCode
 
         // Event handler for the image "load" event.
         function imageDidLoad() {
-            URL.revokeObjectURL(objectURL);
+            if (objectURL)
+                URL.revokeObjectURL(objectURL);
 
             // Cache the image metrics.
             this._imageSize = {
@@ -1053,8 +1103,10 @@ WI.Resource = class Resource extends WI.SourceCode
 
         // Set the image source using an object URL once we've obtained its data.
         this.requestContent().then((content) => {
-            objectURL = image.src = content.sourceCode.createObjectURL();
-            if (!objectURL)
+            let url;
+            ({url, objectURL} = content.sourceCode.createObjectURL());
+            image.src = url;
+            if (!url)
                 requestContentFailure.call(this);
         }, requestContentFailure.bind(this));
     }
@@ -1067,12 +1119,21 @@ WI.Resource = class Resource extends WI.SourceCode
         if (this._failed)
             return this._requestContentFailure();
 
-        if (!this._finishThenRequestContentPromise) {
-            this._finishThenRequestContentPromise = new Promise((resolve, reject) => {
-                this.singleFireEventListener(WI.Resource.Event.LoadingDidFinish, resolve, this);
-                this.singleFireEventListener(WI.Resource.Event.LoadingDidFail, reject, this);
-            }).then(this.requestContent.bind(this));
-        }
+        this._finishThenRequestContentPromise ||= (async () => {
+            let {promise, resolve, reject} = Promise.withResolvers();
+
+            this.addEventListener(WI.Resource.Event.LoadingDidFinish, resolve, this);
+            using removeLoadingDidFinishListener = new ScopeExit(() => {
+                this.removeEventListener(WI.Resource.Event.LoadingDidFinish, resolve, this);
+            });
+
+            this.addEventListener(WI.Resource.Event.LoadingDidFail, reject, this);
+            using removeLoadingDidFailListener = new ScopeExit(() => {
+                this.removeEventListener(WI.Resource.Event.LoadingDidFail, reject, this);
+            });
+
+            await promise;
+        })().then(this.requestContent.bind(this));
 
         return this._finishThenRequestContentPromise;
     }
@@ -1182,16 +1243,12 @@ WI.Resource = class Resource extends WI.SourceCode
         let errorString = WI.UIString("Unable to show certificate for \u201C%s\u201D").format(this.url);
 
         try {
-            // The Network domain (ProxyingNetworkAgent) lives on the backend target under Site
-            // Isolation, not the resource's own (page) target; route there like requestContentFromBackend.
-            let webPageTarget = this._target;
-            if (WI.networkManager.networkEnabledOnBackendTarget && WI.backendTarget && WI.backendTarget !== this._target && WI.backendTarget.hasDomain("Network"))
-                webPageTarget = WI.backendTarget;
-            let {serializedCertificate} = await webPageTarget.NetworkAgent.getSerializedCertificate(this._requestIdentifier);
+            let target = WI.networkManager.networkTargetForCommand(this._target, "Network.getSerializedCertificate");
+            let {serializedCertificate} = await target.NetworkAgent.getSerializedCertificate(this._requestIdentifier);
             if (InspectorFrontendHost.showCertificate(serializedCertificate))
                 return;
         } catch (e) {
-            console.error(e);
+            WI.reportInternalError(e);
             throw errorString;
         }
 

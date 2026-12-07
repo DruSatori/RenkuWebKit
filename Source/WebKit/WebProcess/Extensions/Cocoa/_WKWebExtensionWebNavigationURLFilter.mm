@@ -33,8 +33,8 @@
 #if ENABLE(WK_WEB_EXTENSIONS)
 
 #import "WebExtensionUtilities.h"
-#import <WebKit/WebNSURLExtras.h>
 #import <wtf/RetainPtr.h>
+#import <wtf/cocoa/NSURLExtras.h>
 #import <wtf/cocoa/TypeCastsCocoa.h>
 #import <wtf/text/MakeString.h>
 
@@ -148,15 +148,15 @@ static NSString * const portsKey = @"ports";
         break;
 
     case PredicateTypeURLMatches:
-    case PredicateTypeOriginAndPathMatches:
-        ASSERT([rawValue isKindOfClass:NSString.class]);
-
-        if (!(_value = [NSRegularExpression regularExpressionWithPattern:rawValue options:0 error:nil])) {
-            *outErrorMessage = toErrorString(nullString(), originAndPathMatchesKey, makeString("'"_s, String(rawValue), "' is not a valid regular expression"_s)).createNSString().autorelease();
+    case PredicateTypeOriginAndPathMatches: {
+        NSString *pattern = checked_objc_cast<NSString>(rawValue);
+        if (!(_value = [NSRegularExpression regularExpressionWithPattern:pattern options:0 error:nil])) {
+            *outErrorMessage = toErrorString(nullString(), originAndPathMatchesKey, makeString("'"_s, String(pattern), "' is not a valid regular expression"_s)).createNSString().autorelease();
             return nil;
         }
 
         break;
+    }
 
     case PredicateTypeSchemes:
         ASSERT([rawValue isKindOfClass:[NSArray class]]);
@@ -174,7 +174,7 @@ static NSString * const portsKey = @"ports";
         NSUInteger count = dynamic_objc_cast<NSArray>(rawValue).count;
         for (NSUInteger i = 0; i < count; ++i) {
             id portOrRange = rawValue[i];
-            if (!validateObject(portOrRange, adoptNS([[NSString alloc] initWithFormat:@"%@[%lu]", portsKey, i]).get(), expectedPortOrRangeTypes, outErrorMessage))
+            if (!validateObject(dynamic_objc_cast<NSObject>(portOrRange), adoptNS([[NSString alloc] initWithFormat:@"%@[%lu]", portsKey, i]).get(), expectedPortOrRangeTypes, outErrorMessage))
                 return nil;
 
             if (NSNumber *number = dynamic_objc_cast<NSNumber>(portOrRange)) {
@@ -218,6 +218,11 @@ static NSString * const portsKey = @"ports";
     return self;
 }
 
+static NSString *absoluteStringWithoutFragment(NSURL *url)
+{
+    return WTF::URLByTruncatingOneCharacterBeforeComponent(url, kCFURLComponentFragment).absoluteString;
+}
+
 - (BOOL)matchesURL:(NSURL *)url
 {
     NSString *stringValue = _value;
@@ -252,11 +257,11 @@ static NSString * const portsKey = @"ports";
     case PredicateTypeQuerySuffix:
         return [url.query hasSuffix:stringValue];
     case PredicateTypeURLContains:
-        return [url._webkit_URLByRemovingFragment.absoluteString containsString:stringValue];
+        return [absoluteStringWithoutFragment(url) containsString:stringValue];
     case PredicateTypeURLEquals:
-        return [url._webkit_URLByRemovingFragment.absoluteString isEqualToString:stringValue];
+        return [absoluteStringWithoutFragment(url) isEqualToString:stringValue];
     case PredicateTypeURLMatches: {
-        NSString *stringForMatching = url._webkit_URLByRemovingFragment.absoluteString;
+        NSString *stringForMatching = absoluteStringWithoutFragment(url);
         return [regexValue rangeOfFirstMatchInString:stringForMatching options:0 range:NSMakeRange(0, stringForMatching.length)].location != NSNotFound;
     }
     case PredicateTypeOriginAndPathMatches: {
@@ -267,9 +272,9 @@ static NSString * const portsKey = @"ports";
         return [regexValue rangeOfFirstMatchInString:stringForMatching options:0 range:NSMakeRange(0, stringForMatching.length)].location != NSNotFound;
     }
     case PredicateTypeURLPrefix:
-        return [url._webkit_URLByRemovingFragment.absoluteString hasPrefix:stringValue];
+        return [absoluteStringWithoutFragment(url) hasPrefix:stringValue];
     case PredicateTypeURLSuffix:
-        return [url._webkit_URLByRemovingFragment.absoluteString hasSuffix:stringValue];
+        return [absoluteStringWithoutFragment(url) hasSuffix:stringValue];
     case PredicateTypeSchemes:
         return [stringArrayValue containsObject:url.scheme];
     case PredicateTypePorts:

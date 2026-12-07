@@ -58,12 +58,12 @@ public:
     void setWindow(JSC::VM&, JSDOMGlobalObject&);
     void setWindow(DOMWindow&);
 
-    WindowProxy* NODELETE windowProxy() const;
+    NODELETE WindowProxy* windowProxy() const;
 
-    DOMWindow& NODELETE wrapped() const;
-    static WindowProxy* NODELETE toWrapped(JSC::VM&, JSC::JSValue);
+    NODELETE DOMWindow& wrapped() const;
+    NODELETE static WindowProxy* toWrapped(JSC::VM&, JSC::JSValue);
 
-    DOMWrapperWorld& world() { return m_world; }
+    DOMWrapperWorld& world() LIFETIME_BOUND { return m_world; }
 
     void attachDebugger(JSC::Debugger*);
 
@@ -74,7 +74,7 @@ private:
     JSWindowProxy(JSC::VM&, JSC::Structure&, DOMWrapperWorld&);
     ~JSWindowProxy();
     void finishCreation(JSC::VM&, DOMWindow&);
-    static JSC::GCClient::IsoSubspace* NODELETE subspaceForImpl(JSC::VM&);
+    NODELETE static JSC::GCClient::IsoSubspace* subspaceForImpl(JSC::VM&);
 
     const Ref<DOMWrapperWorld> m_world;
 };

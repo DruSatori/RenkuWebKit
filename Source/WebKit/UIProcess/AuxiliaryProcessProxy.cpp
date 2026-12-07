@@ -40,13 +40,13 @@
 #include <algorithm>
 #include <array>
 #include <ranges>
+#include <wtf/Borrow.h>
 #include <wtf/RunLoop.h>
 #include <wtf/Scope.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/text/MakeString.h>
 
 #if PLATFORM(COCOA)
-#include "CoreIPCSecureCoding.h"
 #include "SandboxUtilities.h"
 #include <sys/sysctl.h>
 #include <wtf/cf/TypeCastsCF.h>
@@ -91,13 +91,13 @@ private:
     RefPtr<ProcessThrottler::Activity> m_activity;
 };
 
-static HashMap<IPC::Connection::UniqueID, WeakPtr<AuxiliaryProcessProxy>>& NODELETE connectionToProcessMap()
+NODELETE static HashMap<IPC::Connection::UniqueID, WeakPtr<AuxiliaryProcessProxy>>& connectionToProcessMap()
 {
     static MainRunLoopNeverDestroyed<HashMap<IPC::Connection::UniqueID, WeakPtr<AuxiliaryProcessProxy>>> map;
     return map.get();
 }
 
-static Seconds NODELETE adjustedTimeoutForThermalState(Seconds timeout)
+NODELETE static Seconds adjustedTimeoutForThermalState(Seconds timeout)
 {
 #if PLATFORM(VISION)
     return WebCore::ThermalMitigationNotifier::isThermalMitigationEnabled() ? (timeout * 20) : timeout;
@@ -150,10 +150,11 @@ void AuxiliaryProcessProxy::populateOverrideLanguagesLaunchOptions(ProcessLaunch
     }
     if (!overrideLanguages.isEmpty()) {
         StringBuilder languageString;
-        for (size_t i = 0; i < overrideLanguages.size(); ++i) {
+        Borrow borrowedLanguages = overrideLanguages;
+        for (size_t i = 0; i < borrowedLanguages->size(); ++i) {
             if (i)
                 languageString.append(',');
-            languageString.append(overrideLanguages[i]);
+            languageString.append(borrowedLanguages[i]);
         }
         LOG_WITH_STREAM(Language, stream << "Setting WebProcess's launch OverrideLanguages to " << languageString);
         launchOptions.extraInitializationData.add<HashTranslatorASCIILiteral>("OverrideLanguages"_s, languageString.toString());
@@ -418,7 +419,7 @@ bool AuxiliaryProcessProxy::dispatchSyncMessage(IPC::Connection& connection, IPC
 void AuxiliaryProcessProxy::didFinishLaunching(ProcessLauncher* launcher, IPC::Connection::Identifier&& connectionIdentifier)
 {
     ASSERT(!m_connection);
-    ASSERT(isMainRunLoop());
+    RELEASE_ASSERT(isMainRunLoop());
 
     auto launchTime = MonotonicTime::now() - m_processStart;
     if (launchTime > 1_s)
@@ -498,7 +499,7 @@ void AuxiliaryProcessProxy::wakeUpTemporarilyForIPC()
 
 void AuxiliaryProcessProxy::replyToPendingMessages()
 {
-    ASSERT(isMainRunLoop());
+    RELEASE_ASSERT(isMainRunLoop());
     for (auto&& message : std::exchange(m_pendingMessages, { })) {
         WTF::switchOn(message.asyncReplyHandler,
             [](std::monostate&) { },
@@ -570,7 +571,11 @@ void AuxiliaryProcessProxy::connectionWillOpen(IPC::Connection&)
 
 void AuxiliaryProcessProxy::logInvalidMessage(IPC::Connection& connection, IPC::MessageName messageName)
 {
-    RELEASE_LOG_FAULT_WITH_PAYLOAD(IPC, "Received an invalid message %s from WebContent process with PID %d", description(messageName), processID());
+    RELEASE_LOG_FAULT_WITH_PAYLOAD(IPC, "Received an invalid message %s from %s process with PID %d", description(messageName), processName(), processID());
+#if ASAN_ENABLED
+    // Also log to stderr so test harnesses can attribute the resulting termination.
+    WTFLogAlways("Killing %s for invalid message %s with PID %d", processName().characters(), IPC::description(messageName).characters(), processID());
+#endif
 }
 
 bool AuxiliaryProcessProxy::platformIsBeingDebugged() const
@@ -653,16 +658,11 @@ AuxiliaryProcessCreationParameters AuxiliaryProcessProxy::auxiliaryProcessParame
     parameters.webKitLoggingChannels = UIProcess::webKitLogLevelString();
 #endif
 
-#if PLATFORM(COCOA)
-    auto* exemptClassNames = SecureCoding::classNamesExemptFromSecureCodingCrash();
-    if (exemptClassNames)
-        parameters.classNamesExemptFromSecureCodingCrash = WTF::makeUnique<HashSet<String>>(*exemptClassNames);
-#endif
-
 #if ENABLE(CORE_IPC_SIGNPOSTS)
     parameters.shouldEnableIPCSignposts = IPC::Connection::signpostsEnabled();
     parameters.shouldEnableStreamingIPCSignposts = IPC::StreamClientConnection::signpostsEnabled();
 #endif
+    parameters.shouldEnableIPCSendOnCallingThread = IPC::Connection::sendOnCallingThreadEnabled();
 
     return parameters;
 }
@@ -741,8 +741,7 @@ void AuxiliaryProcessProxy::didChangeThrottleState(ProcessThrottleState state)
 
     if (!isNowSuspended && !m_messagesToSendOnResume.isEmpty()) {
         using PairType = std::pair<unsigned, std::unique_ptr<IPC::Encoder>>;
-        Vector<PairType> indexMessagePairs;
-        indexMessagePairs.reserveInitialCapacity(m_messagesToSendOnResume.size());
+        Vector<PairType> indexMessagePairs(ReserveCapacityTag { }, m_messagesToSendOnResume.size());
 
         for (auto& indexMessagePair : m_messagesToSendOnResume.values())
             indexMessagePairs.append(WTF::move(indexMessagePair));
@@ -750,7 +749,7 @@ void AuxiliaryProcessProxy::didChangeThrottleState(ProcessThrottleState state)
         // Send messages in the order that they were enqueued after coalescing.
         std::ranges::sort(indexMessagePairs, { }, &PairType::first);
 
-        for (auto& indexMessagePair : indexMessagePairs) {
+        for (auto& indexMessagePair : borrow(indexMessagePairs)) {
             auto& encoder = indexMessagePair.second;
             LOG(ProcessSuspension, "%p - AuxiliaryProcessProxy::didChangeThrottleState: sending deferred message %s to destination %" PRIu64 " in pid %i because it resumed", this, description(encoder->messageName()).characters(), encoder->destinationID(), processID());
             sendMessage(makeUniqueRefFromNonNullUniquePtr(WTF::move(encoder)), { });

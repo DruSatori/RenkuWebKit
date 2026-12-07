@@ -25,41 +25,47 @@
 
 #pragma once
 
+#if !__has_feature(objc_arc)
+#error This header requires ARC. Include it only from files compiled with -fobjc-arc.
+#endif
+
 #import <WebGPU/WebGPU.h>
-#import <WebGPU/WebGPUExt.h>
+#import <WebGPU/WebGPUCpp.h>
+#import <wtf/Box.h>
 #import <wtf/CompletionHandler.h>
+#import <wtf/Condition.h>
 #import <wtf/Deque.h>
 #import <wtf/FastMalloc.h>
 #import <wtf/HashMap.h>
+#import <wtf/HashSet.h>
 #import <wtf/Lock.h>
 #import <wtf/MachSendRight.h>
 #import <wtf/Ref.h>
 #import <wtf/TZoneMalloc.h>
-#import <wtf/ThreadSafeRefCounted.h>
 #import <wtf/ThreadSafeWeakPtr.h>
 #import <wtf/ThreadSafetyAnalysis.h>
+#import <wtf/WTFSemaphore.h>
 #import <wtf/WeakObjCPtr.h>
 #import <wtf/WeakPtr.h>
 
-struct WGPUInstanceImpl {
-};
 
 namespace WTF {
 class MachSendRight;
 }
 
-namespace WebGPU {
+namespace WebGPU::Metal {
 
 class Adapter;
+class CommandBuffer;
 class Device;
 class PresentationContext;
 class Texture;
 
 // https://gpuweb.github.io/gpuweb/#gpu
-class Instance : public WGPUInstanceImpl, public ThreadSafeRefCountedAndCanMakeThreadSafeWeakPtr<Instance> {
+class Instance final : public WebGPU::Instance {
     WTF_MAKE_TZONE_ALLOCATED(Instance);
 public:
-    static Ref<Instance> create(const WGPUInstanceDescriptor&);
+    static Ref<Instance> create(WebGPU::InstanceDescriptor&&);
     static Ref<Instance> createInvalid()
     {
         return adoptRef(*new Instance());
@@ -67,34 +73,47 @@ public:
 
     virtual ~Instance();
 
-    Ref<PresentationContext> createSurface(const WGPUSurfaceDescriptor&);
-    void processEvents();
-    void requestAdapter(const WGPURequestAdapterOptions&, CompletionHandler<void(WGPURequestAdapterStatus, Ref<Adapter>&&, String&&)>&& callback);
+    // The completion handlers run on Metal threads, or through the scheduleWork of the instance.
+    WebGPU::DispatchEventsResult dispatchEvents(Seconds) final { return WebGPU::DispatchEventsResult::NotNeeded; }
+    void requestAdapter(const WebGPU::RequestAdapterOptions&, CompletionHandler<void(RefPtr<WebGPU::Adapter>&&)>&&) final;
+    RefPtr<WebGPU::PresentationContext> createPresentationContext(const WebGPU::PresentationContextDescriptor&) final;
 
-    bool isValid() const { return m_isValid; }
+    void setLabel(String&&) final { }
+    bool isValid() const final { return m_isValid; }
+    void destroy() final;
     void retainDevice(Device&, id<MTLCommandBuffer>);
+    void retainCommandBuffer(CommandBuffer&, id<MTLCommandBuffer>);
+    void releaseCompletedCommandBuffers();
+    void waitForCommandBufferCompletions();
 
     // This can be called on a background thread.
     using WorkItem = Function<void()>;
     void scheduleWork(WorkItem&&);
-    const std::optional<const MachSendRight>& NODELETE webProcessID() const;
+    NODELETE const std::optional<const MachSendRight>& webProcessID() const;
     id<MTLDevice> device() const;
 
+    // Every asynchronous compile signals the semaphore once its Metal completion handler no longer
+    // holds the instance. See callOnWebGPUThread().
+    Box<Semaphore> didStartAsyncCompile()
+    {
+        ++m_startedAsyncCompileCount;
+        return m_asyncCompileCompletions;
+    }
+
 private:
-    Instance(WGPUScheduleWorkBlock, const WTF::MachSendRight* webProcessResourceOwner);
+    Instance(Function<void(WorkItem&&)>&& scheduleWork, const WTF::MachSendRight* webProcessResourceOwner);
     explicit Instance();
 
-    // This can be called on a background thread.
-    void defaultScheduleWork(WGPUWorkItem&&);
-
-    // This can be used on a background thread.
-    Deque<WGPUWorkItem> m_pendingWork WTF_GUARDED_BY_LOCK(m_lock);
     using CommandBufferContainer = Vector<WeakObjCPtr<id<MTLCommandBuffer>>>;
-    HashMap<Ref<Device>, CommandBufferContainer> retainedDeviceInstances WTF_GUARDED_BY_LOCK(m_lock);
+    HashMap<Ref<Device>, CommandBufferContainer> retainedDeviceInstances;
+    Vector<std::pair<Ref<CommandBuffer>, WeakObjCPtr<id<MTLCommandBuffer>>>> m_retainedCommandBufferInstances;
     const std::optional<const MachSendRight> m_webProcessID;
-    const WGPUScheduleWorkBlock m_scheduleWorkBlock;
-    Lock m_lock;
+    // Null when the work runs on the thread that schedules it.
+    const Function<void(WorkItem&&)> m_scheduleWork;
+    const Box<Semaphore> m_asyncCompileCompletions { Box<Semaphore>::create(0) };
+    // The asynchronous compiles started since destroy() last waited for them.
+    uint64_t m_startedAsyncCompileCount { 0 };
     bool m_isValid { true };
 };
 
-} // namespace WebGPU
+} // namespace WebGPU::Metal

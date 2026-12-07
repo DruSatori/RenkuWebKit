@@ -39,7 +39,7 @@ namespace WebCore {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(RenderSVGEllipse);
 
-RenderSVGEllipse::RenderSVGEllipse(SVGGraphicsElement& element, Style::ComputedStyle&& style)
+RenderSVGEllipse::RenderSVGEllipse(SVGGraphicsElement& element, UniqueRef<Style::ComputedStyle>&& style)
     : RenderSVGShape(Type::SVGEllipse, element, WTF::move(style))
 {
 }
@@ -55,6 +55,7 @@ void RenderSVGEllipse::updateShapeFromElement()
     m_fillBoundingBox = FloatRect();
     m_strokeBoundingBox = std::nullopt;
     m_approximateStrokeBoundingBox = std::nullopt;
+    m_hitTestStrokeBoundingBox = std::nullopt;
     m_center = FloatPoint();
     m_radii = FloatSize();
 

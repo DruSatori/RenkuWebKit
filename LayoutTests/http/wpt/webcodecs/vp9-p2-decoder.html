@@ -43,7 +43,6 @@ promise_test(async (test) => {
 
     const decoder = new VideoDecoder({
         output: frame => {
-           test.add_cleanup(() => frame.close());
            resolve(frame);
         },
         error: e => reject(e),
@@ -62,8 +61,14 @@ promise_test(async (test) => {
     decoder.decode(chunk);
 
     const decodedFrame = await decoderPromise;
-    assert_equals(decodedFrame.format, null);
-    return promise_rejects_dom(test, 'NotSupportedError', decodedFrame.copyTo(new Uint8Array(1)));
+    assert_equals(decodedFrame.format, "I420P10");
+
+    const rgba = new Uint8Array(decodedFrame.allocationSize({format: "RGBA"}));
+
+    promise_test(async t => {
+        t.add_cleanup(() => decodedFrame.close());
+        await decodedFrame.copyTo(rgba, {format: "RGBA"});
+    }, "copyTo with RGBA works on an I420P10 VideoFrame");
 }, "Test copyTo on different contexts");
 </script>
 </body>

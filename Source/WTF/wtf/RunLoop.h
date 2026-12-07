@@ -51,6 +51,8 @@
 
 #if USE(GLIB_EVENT_LOOP)
 #include <wtf/OptionCountedSet.h>
+#include <wtf/TZoneMalloc.h>
+#include <wtf/ThreadSafeWeakPtr.h>
 #include <wtf/glib/GRefPtr.h>
 #endif
 
@@ -100,16 +102,16 @@ public:
     WTF_EXPORT_PRIVATE static void initializeWeb();
 #endif
 
-    WTF_EXPORT_PRIVATE static RunLoop& currentSingleton();
-    WTF_EXPORT_PRIVATE static RunLoop& NODELETE mainSingleton();
+    NODELETE WTF_EXPORT_PRIVATE static RunLoop& currentSingleton();
+    NODELETE WTF_EXPORT_PRIVATE static RunLoop& mainSingleton();
 #if USE(WEB_THREAD)
     WTF_EXPORT_PRIVATE static RunLoop& webSingleton();
     WTF_EXPORT_PRIVATE static RunLoop* webIfExists();
 #endif
     WTF_EXPORT_PRIVATE static Ref<RunLoop> create(ASCIILiteral threadName, ThreadType = ThreadType::Unknown, ThreadQOS = ThreadQOS::UserInitiated);
 
-    static bool isMain() { return mainSingleton().isCurrent(); }
-    WTF_EXPORT_PRIVATE bool isCurrent() const final;
+    NODELETE static bool isMain() { return mainSingleton().isCurrent(); }
+    NODELETE WTF_EXPORT_PRIVATE bool isCurrent() const final;
     WTF_EXPORT_PRIVATE ~RunLoop() final;
 
     WTF_EXPORT_PRIVATE void dispatch(Function<void()>&&) final;
@@ -120,6 +122,10 @@ public:
     WTF_EXPORT_PRIVATE static void run();
     WTF_EXPORT_PRIVATE void stop();
     WTF_EXPORT_PRIVATE void wakeUp();
+
+#if USE(COCOA_EVENT_LOOP)
+    mach_port_t wakeUpPortForTesting() const { return m_wakeUpPort; }
+#endif
 
     WTF_EXPORT_PRIVATE void suspendFunctionDispatchForCurrentCycle();
 
@@ -311,7 +317,9 @@ public:
         Function<void()> m_function;
     };
 
-    WTF_EXPORT_PRIVATE Ref<RunLoop::DispatchTimer> dispatchAfter(Seconds, Function<void()>&&);
+    WTF_EXPORT_PRIVATE Ref<RunLoop::DispatchTimer> scheduleTimer(Seconds, Function<void()>&&);
+
+    void dispatchAfter(Seconds delay, Function<void()>&& function) final { scheduleTimer(delay, WTF::move(function)); }
 
     WTF_EXPORT_PRIVATE String listActiveTimersForLogging() const;
 
@@ -323,6 +331,12 @@ private:
 
     void performWork();
 
+#if USE(GLIB_EVENT_LOOP) || USE(WINDOWS_EVENT_LOOP)
+    // If libdispatch is loaded, drains its main queue from this run loop, as CFRunLoop does on Cocoa.
+    // Swift concurrency enqueues main actor jobs there, so they never run otherwise.
+    void drainDispatchMainQueue();
+#endif
+
     void registerTimer(TimerBase&);
     void unregisterTimer(TimerBase&);
 
@@ -331,7 +345,7 @@ private:
 #else
     mutable Lock m_registeredTimerLock;
 #endif
-    HashSet<TimerBase *> m_registeredTimers;
+    HashSet<TimerBase *> m_registeredTimers WTF_GUARDED_BY_LOCK(m_registeredTimerLock);
 
     Deque<Function<void()>> m_currentIteration;
 
@@ -363,6 +377,8 @@ private:
     static void performWork(void*);
     const RetainPtr<CFRunLoopRef> m_runLoop;
     const RetainPtr<CFRunLoopSourceRef> m_runLoopSource;
+    RetainPtr<CFRunLoopSourceRef> m_wakeUpPortSource;
+    mach_port_t m_wakeUpPort { MACH_PORT_NULL };
 #elif USE(GLIB_EVENT_LOOP)
     void notifyEvent(Event, const char*);
     void notifyActivity(Activity);
@@ -430,16 +446,95 @@ private:
 #endif
 };
 
-inline void assertIsCurrent(const RunLoop& runLoop) WTF_ASSERTS_ACQUIRED_CAPABILITY(runLoop)
-{
-    UNUSED_PARAM(runLoop);
-    ASSERT_WITH_SECURITY_IMPLICATION(runLoop.isCurrent());
-}
+#if USE(GLIB_EVENT_LOOP)
 
-// Like assertIsCurrent(), but enforced in release builds too. Used by RunLoop::Timer::stop() and the
-// destructor, where running off the run loop's thread while the timer is active is a cross-thread
-// use-after-free, so it must crash even when debug assertions are disabled.
-inline void releaseAssertIsCurrent(const RunLoop& runLoop) WTF_ASSERTS_ACQUIRED_CAPABILITY(runLoop)
+// Activity observers (used to implement WebCore::RunLoopObserver)
+//
+// This must be defined here rather than in its own header: RunLoop refers to it
+// through Ref<>, and the Swift C++ interop importer requires the definition of a
+// reference counted type to be reachable from every module which mentions it.
+class ActivityObserver : public ThreadSafeRefCounted<ActivityObserver> {
+    WTF_MAKE_TZONE_ALLOCATED(ActivityObserver);
+public:
+    using Callback = std::function<void()>;
+
+    static Ref<ActivityObserver> create(Ref<RunLoop>&& runLoop, bool isRepeating, uint8_t order, OptionSet<RunLoop::Activity> activities, Callback&& callback)
+    {
+        return adoptRef(*new ActivityObserver(WTF::move(runLoop), isRepeating, order, activities, WTF::move(callback)));
+    }
+
+    ~ActivityObserver()
+    {
+        ASSERT(!m_callback);
+    }
+
+    void start()
+    {
+        if (ASSERT_ENABLED) {
+            Locker lock { m_callbackLock };
+            ASSERT(m_callback);
+        }
+        if (auto runLoop = m_runLoop.get())
+            runLoop->observeActivity(*this);
+    }
+
+    void stop()
+    {
+        {
+            Locker lock { m_callbackLock };
+            if (!m_callback)
+                return;
+
+            m_callback = nullptr;
+        }
+
+        if (auto runLoop = m_runLoop.get())
+            runLoop->unobserveActivity(*this);
+    }
+
+    uint8_t order() const { return m_order; }
+    OptionSet<RunLoop::Activity> activities() const { return m_activities; }
+
+    void notify()
+    {
+        Callback callback;
+        {
+            Locker lock { m_callbackLock };
+            if (!m_callback)
+                return;
+
+            callback = m_callback;
+        }
+
+        callback();
+
+        if (!m_isRepeating)
+            stop();
+    }
+
+private:
+    ActivityObserver(Ref<RunLoop>&& runLoop, bool isRepeating, uint8_t order, OptionSet<RunLoop::Activity> activities, Callback&& callback)
+        : m_runLoop(WTF::move(runLoop))
+        , m_isRepeating(isRepeating)
+        , m_order(order)
+        , m_activities(activities)
+        , m_callback(WTF::move(callback))
+    {
+        ASSERT(m_callback);
+    }
+
+private:
+    ThreadSafeWeakPtr<RunLoop> m_runLoop;
+    bool m_isRepeating { false };
+    uint8_t m_order { 0 };
+    OptionSet<RunLoop::Activity> m_activities;
+    mutable Lock m_callbackLock;
+    Callback m_callback WTF_GUARDED_BY_LOCK(m_callbackLock);
+};
+
+#endif // USE(GLIB_EVENT_LOOP)
+
+inline void assertIsCurrent(const RunLoop& runLoop) WTF_ASSERTS_ACQUIRED_CAPABILITY(runLoop)
 {
     RELEASE_ASSERT(runLoop.isCurrent());
 }
@@ -451,5 +546,8 @@ WTF_EXPORT_PRIVATE void callOnRunLoop(RunLoop&, Function<void()>&&);
 using WTF::RunLoop;
 using WTF::RunLoopMode;
 using WTF::assertIsCurrent;
-using WTF::releaseAssertIsCurrent;
 using WTF::callOnRunLoop;
+
+#if USE(GLIB_EVENT_LOOP)
+using WTF::ActivityObserver;
+#endif

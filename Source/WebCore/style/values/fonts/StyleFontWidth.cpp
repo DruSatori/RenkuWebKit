@@ -32,8 +32,7 @@
 #include "StylePrimitiveNumericTypes+Blending.h"
 #include "StylePrimitiveNumericTypes+CSSValueConversion.h"
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 // MARK: - Conversion
 
@@ -41,24 +40,24 @@ auto CSSValueConversion<FontWidth>::operator()(BuilderState& state, const CSSVal
 {
     if (RefPtr keywordValue = dynamicDowncast<CSSKeywordValue>(value)) {
         switch (auto valueID = keywordValue->valueID(); valueID) {
-        case CSSValueInvalid:
-        case CSSValueUltraCondensed:
+        case CSSValueID::Invalid:
+        case CSSValueID::UltraCondensed:
             return CSS::Keyword::UltraCondensed { };
-        case CSSValueExtraCondensed:
+        case CSSValueID::ExtraCondensed:
             return CSS::Keyword::ExtraCondensed { };
-        case CSSValueCondensed:
+        case CSSValueID::Condensed:
             return CSS::Keyword::Condensed { };
-        case CSSValueSemiCondensed:
+        case CSSValueID::SemiCondensed:
             return CSS::Keyword::SemiCondensed { };
-        case CSSValueNormal:
+        case CSSValueID::Normal:
             return CSS::Keyword::Normal { };
-        case CSSValueSemiExpanded:
+        case CSSValueID::SemiExpanded:
             return CSS::Keyword::SemiExpanded { };
-        case CSSValueExpanded:
+        case CSSValueID::Expanded:
             return CSS::Keyword::Expanded { };
-        case CSSValueExtraExpanded:
+        case CSSValueID::ExtraExpanded:
             return CSS::Keyword::ExtraExpanded { };
-        case CSSValueUltraExpanded:
+        case CSSValueID::UltraExpanded:
             return CSS::Keyword::UltraExpanded { };
         default:
             if (CSSPropertyParserHelpers::isSystemFontShorthand(valueID))
@@ -79,5 +78,4 @@ auto Blending<FontWidth>::blend(const FontWidth& a, const FontWidth& b, const Bl
     return Style::blend(a.percentage(), b.percentage(), context);
 }
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

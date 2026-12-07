@@ -148,8 +148,8 @@ public:
     // Double two-finger tap on trackpad.
     void smartMagnify();
 
-#if ENABLE(MAC_GESTURE_EVENTS)
-    // Gesture events.
+#if PLATFORM(MAC)
+    // Pinch-to-zoom on a trackpad.
     void scaleGestureStart(double scale);
     void scaleGestureChange(double scale);
     void scaleGestureEnd(double scale);
@@ -183,7 +183,7 @@ private:
     WKEventMouseButton m_clickButton { kWKEventMouseButtonNoButton };
 #if PLATFORM(COCOA)
     int m_eventNumber { 0 };
-    WTF::HashMap<WebCore::MouseButton, bool, WTF::IntHash<WebCore::MouseButton>, WTF::StrongEnumHashTraits<WebCore::MouseButton>> m_mouseButtonsCurrentlyDown;
+    WTF::HashMap<WebCore::MouseButton, bool, WTF::IntHash<WebCore::MouseButton>> m_mouseButtonsCurrentlyDown;
     unsigned m_lastButtonDown { 0 };
 #else
     unsigned m_mouseButtonsCurrentlyDown { 0 };

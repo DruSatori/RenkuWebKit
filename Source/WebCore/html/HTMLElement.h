@@ -28,15 +28,18 @@
 namespace WebCore {
 
 class ElementInternals;
+class FloatQuad;
 class FormListedElement;
 class FormAssociatedElement;
 class HTMLButtonElement;
 class HTMLFormElement;
 class VisibleSelection;
 
-struct SRGBADescriptor;
-template<typename, typename> struct BoundedGammaEncoded;
-template<typename T> using SRGBA = BoundedGammaEncoded<T, SRGBADescriptor>;
+enum class TransferFunctionMode : uint8_t;
+struct SRGBPrimaries;
+template<typename, TransferFunctionMode> struct SRGBTransferFunction;
+template<typename, typename, template<typename, TransferFunctionMode> typename> struct BoundedGammaEncoded;
+template<typename T> using SRGBA = BoundedGammaEncoded<T, SRGBPrimaries, SRGBTransferFunction>;
 
 struct SimpleRange;
 struct TextRecognitionResult;
@@ -45,6 +48,7 @@ enum class AutocapitalizeType : uint8_t;
 enum class EnterKeyHint : uint8_t;
 enum class InputMode : uint8_t;
 enum class PageIsEditable : bool;
+enum class PopoverVisibilityState : bool;
 enum class SelectionRenderingBehavior : bool;
 enum class ToggleState : bool;
 
@@ -55,14 +59,17 @@ class HTMLElement : public StyledElement {
     WTF_MAKE_TZONE_ALLOCATED(HTMLElement);
     WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(HTMLElement);
 public:
-    static Ref<HTMLElement> create(const QualifiedName& tagName, Document&);
+    NODELETE static Ref<HTMLElement> create(const QualifiedName& tagName, Document&);
 
     WEBCORE_EXPORT String title() const final;
 
     WEBCORE_EXPORT ExceptionOr<void> setInnerText(String&&);
     WEBCORE_EXPORT ExceptionOr<void> setOuterText(String&&);
 
-    virtual bool NODELETE hasCustomFocusLogic() const;
+    enum class IncludeAltText : bool { No, Yes };
+    static String htmlAwareTextContent(const Element&, IncludeAltText);
+
+    NODELETE virtual bool hasCustomFocusLogic() const;
     bool supportsFocus() const override;
 
     WEBCORE_EXPORT String contentEditable() const;
@@ -95,7 +102,6 @@ public:
     virtual bool isDataListButtonElement() const { return false; }
     virtual bool isSelectFallbackButtonElement() const { return false; }
     virtual bool isSelectPopoverElement() const { return false; }
-    virtual void popoverWasHidden() { }
 
     bool willRespondToMouseMoveEvents() const override;
     bool willRespondToMouseClickEventsWithEditability(Editability) const override;
@@ -104,7 +110,7 @@ public:
     virtual bool isLabelable() const { return false; }
     WEBCORE_EXPORT RefPtr<NodeList> labels();
 
-    virtual FormAssociatedElement* NODELETE asFormAssociatedElement();
+    NODELETE virtual FormAssociatedElement* asFormAssociatedElement();
 
     virtual bool isInteractiveContent() const { return false; }
 
@@ -113,7 +119,7 @@ public:
     static const AtomString& eventNameForEventHandlerAttribute(const QualifiedName& attributeName);
 
     // Only some element types can be disabled: https://html.spec.whatwg.org/multipage/scripting.html#concept-element-disabled
-    bool NODELETE canBeActuallyDisabled() const;
+    NODELETE bool canBeActuallyDisabled() const;
     virtual bool isActuallyDisabled() const;
 
 #if ENABLE(AUTOCAPITALIZE)
@@ -156,14 +162,14 @@ public:
     ExceptionOr<void> hidePopoverInternal(FocusPreviousElement, FireEvents, HTMLElement* = nullptr);
     ExceptionOr<bool> togglePopover(Variant<WebCore::HTMLElement::TogglePopoverOptions, bool>);
 
-    const AtomString& NODELETE popover() const;
+    NODELETE const AtomString& popover() const;
     void setPopover(const AtomString& value);
     void popoverAttributeChanged(const AtomString& value);
 
     bool isValidCommandType(const CommandType) override;
     bool handleCommandInternal(HTMLButtonElement& invoker, const CommandType&) override;
 
-    static SelectionRenderingBehavior selectionRenderingBehavior(const Node*);
+    static SelectionRenderingBehavior selectionRenderingBehavior(const Node*, const FloatQuad&);
 
 protected:
     HTMLElement(const QualifiedName& tagName, Document&, OptionSet<TypeFlag> = { });
@@ -195,8 +201,11 @@ protected:
 
     virtual void effectiveSpellcheckAttributeChanged(bool);
 
+    virtual void setPopoverVisibilityState(PopoverVisibilityState);
+    virtual void popoverWasHidden() { }
+
     using EventHandlerNameMap = HashMap<AtomString, AtomString>;
-    static const AtomString& NODELETE eventNameForEventHandlerAttribute(const QualifiedName& attributeName, const EventHandlerNameMap&);
+    NODELETE static const AtomString& eventNameForEventHandlerAttribute(const QualifiedName& attributeName, const EventHandlerNameMap&);
 
 private:
     HTMLElement(ClangVTableWorkaroundTag, const QualifiedName&, Document&);

@@ -26,13 +26,13 @@
 #pragma once
 
 #include <WebCore/LayoutUnits.h>
+#include <wtf/text/AtomString.h>
 
-namespace WebCore {
-namespace Layout {
+namespace WebCore::Layout {
 
 class InlineItem;
 
-using InlineBoxBoundaryTextSpacings = WTF::HashMap<size_t, float, DefaultHash<size_t>, WTF::UnsignedWithZeroKeyHashTraits<size_t>>;
+using InlineBoxBoundaryTextSpacings = WTF::HashMap<size_t, float>;
 using TrimmableTextSpacings = InlineBoxBoundaryTextSpacings;
 
 struct TextSpacingContext {
@@ -51,6 +51,13 @@ enum class LineEndingTruncationPolicy : uint8_t {
     NoTruncation,
     WhenContentOverflowsInInlineDirection,
     WhenContentOverflowsInBlockDirection
+};
+
+struct BlockOverflowEllipsis {
+    AtomString text;
+    // The space the ellipsis takes on the line, and the trailing punctuation that hangs past the end of the line.
+    InlineLayoutUnit logicalWidth { 0.f };
+    InlineLayoutUnit hangingWidth { 0.f };
 };
 
 struct ExpansionInfo {
@@ -104,5 +111,4 @@ inline InlineItemRange::InlineItemRange(size_t startIndex, size_t endIndex)
 {
 }
 
-}
 }

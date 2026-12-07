@@ -52,6 +52,9 @@ enum ProcessSuppressionDisabledCounterType { };
 using ProcessSuppressionDisabledCounter = RefCounter<ProcessSuppressionDisabledCounterType>;
 using ProcessSuppressionDisabledToken = ProcessSuppressionDisabledCounter::Token;
 
+enum PrintProcessUseCounterType { };
+using PrintProcessUseCounter = RefCounter<PrintProcessUseCounterType>;
+
 enum class IsQuietActivity : bool { No, Yes };
 enum class IsSuspensionImminent : bool { No, Yes };
 enum class ProcessThrottleState : uint8_t { Suspended, Background, Foreground };
@@ -65,7 +68,7 @@ public:
 
     ~ProcessThrottlerActivity()
     {
-        ASSERT(isMainRunLoop());
+        RELEASE_ASSERT(isMainRunLoop());
         if (isValid())
             invalidate(ForceEnableActivityLogging::No);
     }
@@ -117,7 +120,7 @@ public:
 
     using Activity = ProcessThrottlerActivity;
 
-    void NODELETE ref() const;
+    NODELETE void ref() const;
     void deref() const;
 
     using ForegroundActivity = Activity;
@@ -127,14 +130,14 @@ public:
     Ref<Activity> backgroundActivity(ASCIILiteral name);
     Ref<Activity> quietBackgroundActivity(ASCIILiteral name);
 
-    static bool NODELETE isValidBackgroundActivity(const Activity*);
-    static bool NODELETE isValidForegroundActivity(const Activity*);
+    NODELETE static bool isValidBackgroundActivity(const Activity*);
+    NODELETE static bool isValidForegroundActivity(const Activity*);
 
     using TimedActivity = ProcessThrottlerTimedActivity;
 
     void didConnectToProcess(AuxiliaryProcessProxy&);
     void didDisconnectFromProcess();
-    bool shouldBeRunnable() const { return !m_foregroundActivities.isEmptyIgnoringNullReferences() || !m_backgroundActivities.isEmptyIgnoringNullReferences(); }
+    bool shouldBeRunnable() const { return !m_foregroundActivities.computeIsEmpty() || !m_backgroundActivities.computeIsEmpty(); }
     void setAllowsActivities(bool);
     void setShouldDropNearSuspendedAssertionAfterDelay(bool);
     void setShouldTakeNearSuspendedAssertion(bool);
@@ -142,6 +145,7 @@ public:
     ProcessThrottleState currentState() const { return m_state; }
     bool isHoldingNearSuspendedAssertion() const { return m_assertion && m_assertion->type() == ProcessAssertionType::NearSuspended; }
     std::optional<ProcessAssertionType> assertionTypeForTesting() const { return m_assertion ? std::optional { m_assertion->type() } : std::nullopt; }
+    bool isDropNearSuspendedAssertionTimerActiveForTesting() const { return m_dropNearSuspendedAssertionTimer.isActive(); }
 
     void setShouldBackgroundActivitiesUseIdleJetsamBand(bool);
 
@@ -151,7 +155,7 @@ private:
     friend class ProcessThrottlerActivity;
     friend WTF::TextStream& operator<<(WTF::TextStream&, const ProcessThrottler&);
 
-    ProcessThrottleState NODELETE expectedThrottleState();
+    NODELETE ProcessThrottleState expectedThrottleState();
     void updateThrottleStateIfNeeded(ASCIILiteral);
     void updateThrottleStateNow();
     void setThrottleState(ProcessThrottleState);
@@ -166,7 +170,7 @@ private:
     void removeActivity(Activity&);
     void invalidateAllActivities();
     String assertionName(ProcessAssertionType) const;
-    ProcessAssertionType NODELETE assertionTypeForState(ProcessThrottleState);
+    NODELETE ProcessAssertionType assertionTypeForState(ProcessThrottleState);
 
     void uiAssertionWillExpireImminently();
     void assertionWasInvalidated();
@@ -187,7 +191,11 @@ private:
     WeakHashSet<Activity> m_foregroundActivities;
     WeakHashSet<Activity> m_backgroundActivities;
     std::optional<uint64_t> m_pendingRequestToSuspendID;
+#if USE(RUNNINGBOARD)
     ProcessThrottleState m_state { ProcessThrottleState::Suspended };
+#else
+    ProcessThrottleState m_state { ProcessThrottleState::Foreground };
+#endif
     bool m_shouldDropNearSuspendedAssertionAfterDelay { false };
     const bool m_shouldTakeUIBackgroundAssertion { false };
     bool m_shouldTakeNearSuspendedAssertion { true };

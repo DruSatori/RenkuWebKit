@@ -27,7 +27,9 @@
 #include "WebKitPrivate.h"
 #include "WebKitWebExtensionPrivate.h"
 #include <WebCore/platform/LegacySchemeRegistry.h>
+#include <glib/gi18n.h>
 #include <wtf/URLParser.h>
+#include <wtf/glib/GLibExtras.h>
 #include <wtf/glib/GWeakPtr.h>
 #include <wtf/glib/WTFGType.h>
 
@@ -52,9 +54,9 @@ struct _WebKitWebExtensionContextPrivate {
 #if ENABLE(WK_WEB_EXTENSIONS)
     RefPtr<WebKit::WebExtensionContext> context;
     GWeakPtr<WebKitWebExtension> extension;
-    CString baseURI;
-    CString optionsPageURI;
-    CString overrideNewTabPageURI;
+    UTF8CString baseURI;
+    UTF8CString optionsPageURI;
+    UTF8CString overrideNewTabPageURI;
 #endif
 };
 
@@ -225,7 +227,7 @@ static gboolean webkitWebExtensionContextInitableInit(GInitable* initable, GCanc
         for (Ref internalError : context->errors()) {
             if (internalError->domain() == WEBKIT_CONTEXT_ERROR_DOMAIN) {
                 g_set_error_literal(error, webkit_web_extension_context_error_quark(),
-                    toWebKitWebExtensionContextError(internalError->errorCode()), internalError->localizedDescription().utf8().data());
+                    toWebKitWebExtensionContextError(internalError->errorCode()), makeUTF8CString(internalError->localizedDescription()).legacyCStringPointer());
                 return FALSE;
             }
         }
@@ -251,6 +253,13 @@ void webkitWebExtensionContextSetWebExtension(WebKitWebExtensionContext* context
     ASSERT(WEBKIT_IS_WEB_EXTENSION_CONTEXT(context));
 
     context->priv->extension.reset(extension);
+}
+
+RefPtr<WebKit::WebExtensionContext> webkitWebExtensionContextToImpl(WebKitWebExtensionContext* context)
+{
+    ASSERT(WEBKIT_IS_WEB_EXTENSION_CONTEXT(context));
+
+    return context->priv->context;
 }
 
 /**
@@ -305,14 +314,14 @@ const gchar* webkit_web_extension_context_get_base_uri(WebKitWebExtensionContext
     g_return_val_if_fail(context->priv->extension, nullptr);
 
     WebKitWebExtensionContextPrivate* priv = context->priv;
-    if (!priv->baseURI.isNull())
-        return priv->baseURI.data();
+    if (!priv->baseURI.isNull() && (priv->baseURI == priv->context->baseURL()))
+        return priv->baseURI.legacyCStringPointer();
 
     auto baseURI = priv->context->baseURL();
     g_return_val_if_fail(!baseURI.isEmpty(), nullptr);
 
-    priv->baseURI = baseURI.string().utf8();
-    return priv->baseURI.data();
+    priv->baseURI = makeUTF8CString(baseURI.string());
+    return priv->baseURI.legacyCStringPointer();
 }
 
 /**
@@ -336,7 +345,7 @@ void webkit_web_extension_context_set_base_uri(WebKitWebExtensionContext* contex
     g_return_if_fail(baseURL.isValid());
     g_return_if_fail(WTF::URLParser::maybeCanonicalizeScheme(baseURL.protocol()));
     g_return_if_fail(WebKit::WebExtensionMatchPattern::extensionSchemes().contains(baseURL.protocol().toStringWithoutCopying()));
-    g_return_if_fail(WebCore::LegacySchemeRegistry::isBuiltinScheme(baseURL.protocol().toStringWithoutCopying()));
+    g_return_if_fail(!WebCore::LegacySchemeRegistry::isBuiltinScheme(baseURL.protocol().toStringWithoutCopying()));
     g_return_if_fail(baseURL.path().isEmpty() || baseURL.path() == "/");
 
     WebKitWebExtensionContextPrivate* priv = context->priv;
@@ -363,15 +372,15 @@ const gchar* webkit_web_extension_context_get_options_page_uri(WebKitWebExtensio
     g_return_val_if_fail(context->priv->extension, nullptr);
 
     WebKitWebExtensionContextPrivate* priv = context->priv;
-    if (!priv->optionsPageURI.isNull())
-        return priv->optionsPageURI.data();
+    if (!priv->optionsPageURI.isNull() && (priv->optionsPageURI == priv->context->optionsPageURL()))
+        return priv->optionsPageURI.legacyCStringPointer();
 
     auto optionsPageURI = priv->context->optionsPageURL();
     if (optionsPageURI.isEmpty())
         return nullptr;
 
-    priv->optionsPageURI = optionsPageURI.string().utf8();
-    return priv->optionsPageURI.data();
+    priv->optionsPageURI = makeUTF8CString(optionsPageURI.string());
+    return priv->optionsPageURI.legacyCStringPointer();
 }
 
 /**
@@ -439,15 +448,78 @@ const gchar* webkit_web_extension_context_get_override_new_tab_page_uri(WebKitWe
     g_return_val_if_fail(context->priv->extension, nullptr);
 
     WebKitWebExtensionContextPrivate* priv = context->priv;
-    if (!priv->overrideNewTabPageURI.isNull())
-        return priv->overrideNewTabPageURI.data();
+    if (!priv->overrideNewTabPageURI.isNull() && (priv->overrideNewTabPageURI == priv->context->overrideNewTabPageURL()))
+        return priv->overrideNewTabPageURI.legacyCStringPointer();
 
     auto overrideNewTabPageURI = priv->context->overrideNewTabPageURL();
     if (overrideNewTabPageURI.isEmpty())
         return nullptr;
 
-    priv->overrideNewTabPageURI = overrideNewTabPageURI.string().utf8();
-    return priv->overrideNewTabPageURI.data();
+    priv->overrideNewTabPageURI = makeUTF8CString(overrideNewTabPageURI.string());
+    return priv->overrideNewTabPageURI.legacyCStringPointer();
+}
+
+/**
+ * webkit_web_extension_context_load_background_content:
+ * @context: a [class@WebExtensionContext]
+ * @cancellable: (allow-none): a #GCancellable or %NULL to ignore
+ * @callback: (scope async): a #GAsyncReadyCallback to call when the request is satisfied
+ * @user_data: the data to pass to callback function
+ *
+ * Asynchronously loads the background content if needed for the extension.
+ * 
+ * This method forces the loading of the background content for the extension that will otherwise be loaded on-demand during specific events.
+ * It is useful when the app requires the background content to be loaded for other reasons.
+ * 
+ * When the operation is finished, or if the background content is already loaded, @callback will be called. 
+ * 
+ * You can then call [method@WebExtensionContext.load_background_content_finish] to get the result of the operation.
+ * 
+ * Since: 2.56
+ */
+void webkit_web_extension_context_load_background_content(WebKitWebExtensionContext* context, GCancellable* cancellable, GAsyncReadyCallback callback, gpointer userData)
+{
+    g_return_if_fail(WEBKIT_IS_WEB_EXTENSION_CONTEXT(context));
+    g_return_if_fail(context->priv->extension);
+
+    GRefPtr<GTask> task = adoptGRef(g_task_new(context, cancellable, callback, userData));
+    if (!context->priv->context->isLoaded()) {
+        auto errorStr = _("Extension context is not loaded");
+        g_task_return_new_error(task.get(), webkit_web_extension_context_error_quark(),
+            WEBKIT_WEB_EXTENSION_CONTEXT_ERROR_NOT_LOADED, "%s", errorStr);
+        return;
+    }
+
+    context->priv->context->loadBackgroundContent([task = WTF::move(task)](RefPtr<API::Error> error) {
+        if (error) {
+            SAFE_G_TASK_RETURN_NEW_ERROR(task.get(), webkit_web_extension_context_error_quark(),
+                toWebKitWebExtensionContextError(error->errorCode()), "%s", makeUTF8CString(error->localizedDescription()));
+        } else
+            g_task_return_boolean(task.get(), TRUE);
+    });
+}
+
+/**
+ * webkit_web_extension_context_load_background_content_finish:
+ * @context: a [class@WebExtensionContext]
+ * @result: a #GAsyncResult
+ * @error: return location for error or %NULL to ignore
+ *
+ * Finish an asynchronous operation started with [method@WebExtensionContext.load_background_content].
+ * 
+ * An error will occur if the extension does not have any background content to load or loading fails.
+ * 
+ * Returns: %TRUE if the background content was loaded or %FALSE in case of error.
+ * 
+ * Since: 2.56
+ */
+gboolean webkit_web_extension_context_load_background_content_finish(WebKitWebExtensionContext* context, GAsyncResult* result, GError** error)
+{
+    g_return_val_if_fail(WEBKIT_IS_WEB_EXTENSION_CONTEXT(context), FALSE);
+    g_return_val_if_fail(context->priv->extension, FALSE);
+    g_return_val_if_fail(g_task_is_valid(result, context), FALSE);
+
+    return g_task_propagate_boolean(G_TASK(result), error);
 }
 
 #else // ENABLE(WK_WEB_EXTENSIONS)
@@ -495,6 +567,20 @@ gboolean webkit_web_extension_context_has_injected_content_for_uri(WebKitWebExte
 const gchar* webkit_web_extension_context_get_override_new_tab_page_uri(WebKitWebExtensionContext* context)
 {
     return "";
+}
+
+void webkit_web_extension_context_load_background_content(WebKitWebExtensionContext* context, GCancellable* cancellable, GAsyncReadyCallback callback, gpointer userData)
+{
+    GRefPtr<GTask> task = adoptGRef(g_task_new(context, cancellable, callback, userData));
+        auto errorStr = _("Unsupported");
+        g_task_return_new_error(task.get(), webkit_web_extension_context_error_quark(),
+            WEBKIT_WEB_EXTENSION_CONTEXT_ERROR_UNKNOWN, "%s", errorStr);
+    return;
+}
+
+gboolean webkit_web_extension_context_load_background_content_finish(WebKitWebExtensionContext* context, GAsyncResult* result, GError** error)
+{
+    return FALSE;
 }
 
 #endif // ENABLE(WK_WEB_EXTENSIONS)

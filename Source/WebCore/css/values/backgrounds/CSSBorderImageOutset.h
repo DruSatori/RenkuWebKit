@@ -27,8 +27,7 @@
 
 #include "CSSPrimitiveNumericTypes.h"
 
-namespace WebCore {
-namespace CSS {
+namespace WebCore::CSS {
 
 // <border-image-outset-value> = <length [0,∞]> | <number [0,∞]>
 struct BorderImageOutsetValue {
@@ -38,7 +37,7 @@ struct BorderImageOutsetValue {
     BorderImageOutsetValue(Length length) : m_value { length } { }
     BorderImageOutsetValue(Number number) : m_value { number } { }
 
-    template<typename... F> decltype(auto) switchOn(F&&... f) const
+    template<typename... F> decltype(auto) switchOn(NOESCAPE F&&... f) const
     {
         return WTF::switchOn(m_value, std::forward<F>(f)...);
     }
@@ -77,8 +76,7 @@ DEFINE_TYPE_WRAPPER_GET(BorderImageOutset, values);
 
 template<> struct CSSValueCreation<BorderImageOutset> { auto operator()(CSSValuePool&, const BorderImageOutset&) -> Ref<CSSValue>; };
 
-} // namespace CSS
-} // namespace WebCore
+} // namespace WebCore::CSS
 
 DEFINE_TUPLE_LIKE_CONFORMANCE_FOR_TYPE_WRAPPER(WebCore::CSS::BorderImageOutset)
 DEFINE_VARIANT_LIKE_CONFORMANCE(WebCore::CSS::BorderImageOutsetValue)

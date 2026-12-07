@@ -110,8 +110,6 @@ set(JavaScriptCore_OBJECT_LUT_SOURCES
     runtime/RegExpPrototype.cpp
     runtime/RegExpStringIteratorPrototype.cpp
     runtime/SetPrototype.cpp
-    runtime/ShadowRealmObject.cpp
-    runtime/ShadowRealmPrototype.cpp
     runtime/StringConstructor.cpp
     runtime/StringPrototype.cpp
     runtime/SymbolConstructor.cpp
@@ -186,19 +184,69 @@ endif ()
 
 set(JavaScriptCore_SCRIPTS_SOURCES_DIR "${JAVASCRIPTCORE_DIR}/Scripts")
 
-# Globbing relies on the fact that generator-specific file names are prefixed with their directory.
 # Top-level scripts should have a file extension, since they are invoked during the build.
 
-set(JavaScriptCore_SCRIPTS_SOURCES_PATHS
-    ${JavaScriptCore_SCRIPTS_SOURCES_DIR}/*.pl
-    ${JavaScriptCore_SCRIPTS_SOURCES_DIR}/*.py
-    ${JavaScriptCore_SCRIPTS_SOURCES_DIR}/wkbuiltins/builtins*.py
+set(JavaScriptCore_SCRIPTS_SOURCES
+    ${JavaScriptCore_SCRIPTS_SOURCES_DIR}/UpdateContents.py
+    ${JavaScriptCore_SCRIPTS_SOURCES_DIR}/cssmin.py
+    ${JavaScriptCore_SCRIPTS_SOURCES_DIR}/generate-combined-inspector-json.py
+    ${JavaScriptCore_SCRIPTS_SOURCES_DIR}/generate-js-builtins.py
+    ${JavaScriptCore_SCRIPTS_SOURCES_DIR}/inline-and-minify-stylesheets-and-scripts.py
+    ${JavaScriptCore_SCRIPTS_SOURCES_DIR}/jsmin.py
+    ${JavaScriptCore_SCRIPTS_SOURCES_DIR}/lazywriter.py
+    ${JavaScriptCore_SCRIPTS_SOURCES_DIR}/make-js-file-arrays.py
+    ${JavaScriptCore_SCRIPTS_SOURCES_DIR}/xxd.pl
+    ${JavaScriptCore_SCRIPTS_SOURCES_DIR}/wkbuiltins/builtins_generate_combined_header.py
+    ${JavaScriptCore_SCRIPTS_SOURCES_DIR}/wkbuiltins/builtins_generate_combined_implementation.py
+    ${JavaScriptCore_SCRIPTS_SOURCES_DIR}/wkbuiltins/builtins_generate_internals_wrapper_header.py
+    ${JavaScriptCore_SCRIPTS_SOURCES_DIR}/wkbuiltins/builtins_generate_internals_wrapper_implementation.py
+    ${JavaScriptCore_SCRIPTS_SOURCES_DIR}/wkbuiltins/builtins_generate_separate_header.py
+    ${JavaScriptCore_SCRIPTS_SOURCES_DIR}/wkbuiltins/builtins_generate_separate_implementation.py
+    ${JavaScriptCore_SCRIPTS_SOURCES_DIR}/wkbuiltins/builtins_generate_wrapper_header.py
+    ${JavaScriptCore_SCRIPTS_SOURCES_DIR}/wkbuiltins/builtins_generate_wrapper_implementation.py
+    ${JavaScriptCore_SCRIPTS_SOURCES_DIR}/wkbuiltins/builtins_generator.py
+    ${JavaScriptCore_SCRIPTS_SOURCES_DIR}/wkbuiltins/builtins_model.py
+    ${JavaScriptCore_SCRIPTS_SOURCES_DIR}/wkbuiltins/builtins_templates.py
     ${JavaScriptCore_SCRIPTS_SOURCES_DIR}/wkbuiltins/wkbuiltins.py
 )
 
-# The directory flattening performed below mirrors what the Mac port does with private headers.
+# JavaScriptCore_SCRIPTS_DIR is the framework's PrivateHeaders here, which is where
+# clients above WebKit look for the inspector protocol generator.
+if (USE_FRAMEWORK_BUNDLES)
+    list(APPEND JavaScriptCore_SCRIPTS_SOURCES
+        ${JAVASCRIPTCORE_DIR}/inspector/scripts/generate-inspector-protocol-bindings.py
+        ${JAVASCRIPTCORE_DIR}/inspector/scripts/codegen/cpp_generator.py
+        ${JAVASCRIPTCORE_DIR}/inspector/scripts/codegen/cpp_generator_templates.py
+        ${JAVASCRIPTCORE_DIR}/inspector/scripts/codegen/generate_cpp_alternate_backend_dispatcher_header.py
+        ${JAVASCRIPTCORE_DIR}/inspector/scripts/codegen/generate_cpp_backend_dispatcher_header.py
+        ${JAVASCRIPTCORE_DIR}/inspector/scripts/codegen/generate_cpp_backend_dispatcher_implementation.py
+        ${JAVASCRIPTCORE_DIR}/inspector/scripts/codegen/generate_cpp_frontend_dispatcher_header.py
+        ${JAVASCRIPTCORE_DIR}/inspector/scripts/codegen/generate_cpp_frontend_dispatcher_implementation.py
+        ${JAVASCRIPTCORE_DIR}/inspector/scripts/codegen/generate_cpp_protocol_types_header.py
+        ${JAVASCRIPTCORE_DIR}/inspector/scripts/codegen/generate_cpp_protocol_types_implementation.py
+        ${JAVASCRIPTCORE_DIR}/inspector/scripts/codegen/generate_js_backend_commands.py
+        ${JAVASCRIPTCORE_DIR}/inspector/scripts/codegen/generate_objc_backend_dispatcher_header.py
+        ${JAVASCRIPTCORE_DIR}/inspector/scripts/codegen/generate_objc_backend_dispatcher_implementation.py
+        ${JAVASCRIPTCORE_DIR}/inspector/scripts/codegen/generate_objc_configuration_header.py
+        ${JAVASCRIPTCORE_DIR}/inspector/scripts/codegen/generate_objc_configuration_implementation.py
+        ${JAVASCRIPTCORE_DIR}/inspector/scripts/codegen/generate_objc_frontend_dispatcher_implementation.py
+        ${JAVASCRIPTCORE_DIR}/inspector/scripts/codegen/generate_objc_header.py
+        ${JAVASCRIPTCORE_DIR}/inspector/scripts/codegen/generate_objc_internal_header.py
+        ${JAVASCRIPTCORE_DIR}/inspector/scripts/codegen/generate_objc_protocol_type_conversions_header.py
+        ${JAVASCRIPTCORE_DIR}/inspector/scripts/codegen/generate_objc_protocol_type_conversions_implementation.py
+        ${JAVASCRIPTCORE_DIR}/inspector/scripts/codegen/generate_objc_protocol_types_implementation.py
+        ${JAVASCRIPTCORE_DIR}/inspector/scripts/codegen/generator.py
+        ${JAVASCRIPTCORE_DIR}/inspector/scripts/codegen/generator_templates.py
+        ${JAVASCRIPTCORE_DIR}/inspector/scripts/codegen/models.py
+        ${JAVASCRIPTCORE_DIR}/inspector/scripts/codegen/objc_generator.py
+        ${JAVASCRIPTCORE_DIR}/inspector/scripts/codegen/objc_generator_templates.py
+    )
+endif ()
 
-file(GLOB JavaScriptCore_SCRIPTS_SOURCES ${JavaScriptCore_SCRIPTS_SOURCES_PATHS})
+# WebInspectorUI reads InspectorBackendCommands.js from JavaScriptCore_SCRIPTS_DIR.
+list(APPEND JavaScriptCore_SCRIPTS_SOURCES ${JavaScriptCore_DERIVED_SOURCES_DIR}/inspector/InspectorBackendCommands.js)
+
+# The directory flattening performed below mirrors what the Mac port does with private headers.
 
 foreach (_file ${JavaScriptCore_SCRIPTS_SOURCES})
     get_filename_component(_script "${_file}" NAME)
@@ -288,8 +336,8 @@ add_custom_target(Bytecodes DEPENDS "${JavaScriptCore_DERIVED_SOURCES_DIR}/Bytec
 add_custom_command(
     OUTPUT ${JavaScriptCore_DERIVED_SOURCES_DIR}/JSCWebPreferenceOptions.h
     MAIN_DEPENDENCY ${JAVASCRIPTCORE_DIR}/Scripts/PreferencesTemplates/JSCWebPreferenceOptions.h.erb
-    DEPENDS ${WTF_SCRIPTS_DIR}/GeneratePreferences.rb ${WTF_SCRIPTS_DIR}/Preferences/UnifiedWebPreferences.yaml WTF_CopyPreferences
-    COMMAND ${Ruby_EXECUTABLE} ${WTF_SCRIPTS_DIR}/GeneratePreferences.rb --frontend JavaScriptCore --outputDir "${JavaScriptCore_DERIVED_SOURCES_DIR}" --template ${JAVASCRIPTCORE_DIR}/Scripts/PreferencesTemplates/JSCWebPreferenceOptions.h.erb ${WTF_SCRIPTS_DIR}/Preferences/UnifiedWebPreferences.yaml
+    DEPENDS ${WTF_SCRIPTS_DIR}/GeneratePreferences.rb ${WTF_SCRIPTS_DIR}/Preferences/UnifiedWebPreferences.yaml WTF_CopyPreferences ${WEB_PREFERENCES_ADDITIONS} ${WEBKITADDITIONS_HEADERS_DEPENDENCIES}
+    COMMAND ${Ruby_EXECUTABLE} ${WTF_SCRIPTS_DIR}/GeneratePreferences.rb --frontend JavaScriptCore --outputDir "${JavaScriptCore_DERIVED_SOURCES_DIR}" --template ${JAVASCRIPTCORE_DIR}/Scripts/PreferencesTemplates/JSCWebPreferenceOptions.h.erb ${WTF_SCRIPTS_DIR}/Preferences/UnifiedWebPreferences.yaml ${WEB_PREFERENCES_ADDITIONS}
     VERBATIM)
 add_custom_target(JSCWebPreferenceOptions DEPENDS "${JavaScriptCore_DERIVED_SOURCES_DIR}/JSCWebPreferenceOptions.h")
 
@@ -385,7 +433,6 @@ set(JavaScriptCore_BUILTINS_SOURCES
     ${JAVASCRIPTCORE_DIR}/builtins/ProxyHelpers.js
     ${JAVASCRIPTCORE_DIR}/builtins/ReflectObject.js
     ${JAVASCRIPTCORE_DIR}/builtins/SetPrototype.js
-    ${JAVASCRIPTCORE_DIR}/builtins/ShadowRealmPrototype.js
     ${JAVASCRIPTCORE_DIR}/builtins/TypedArrayConstructor.js
     ${JAVASCRIPTCORE_DIR}/builtins/TypedArrayPrototype.js
     ${JAVASCRIPTCORE_DIR}/builtins/WrapForValidIteratorPrototype.js
@@ -428,7 +475,9 @@ set(LLIntSettingsExtractor_DEPENDENCIES
     WTF_CopyHeaders
     bmalloc_CopyHeaders
 )
+# Only used for local analysis; skip the normal post-link steps.
 set_property(TARGET LLIntSettingsExtractor PROPERTY SKIP_CODESIGN YES)
+set_property(TARGET LLIntSettingsExtractor PROPERTY SKIP_DSYM YES)
 WEBKIT_EXECUTABLE(LLIntSettingsExtractor)
 
 # LLIntSettingsExtractor target needs to have a direct or indirect
@@ -456,7 +505,9 @@ set(LLIntOffsetsExtractor_DEPENDENCIES
     WTF_CopyHeaders
     bmalloc_CopyHeaders
 )
+# Only used for local analysis; skip the normal post-link steps.
 set_property(TARGET LLIntOffsetsExtractor PROPERTY SKIP_CODESIGN YES)
+set_property(TARGET LLIntOffsetsExtractor PROPERTY SKIP_DSYM YES)
 WEBKIT_EXECUTABLE(LLIntOffsetsExtractor)
 
 # The build system will execute asm.rb every time LLIntOffsetsExtractor's mtime is newer than
@@ -582,7 +633,9 @@ set(JavaScriptCore_PRIVATE_FRAMEWORK_HEADERS
     API/JSScriptRefPrivate.h
     API/JSStringRef.h
     API/JSStringRefCF.h
+    API/JSStringRefCPP.h
     API/JSStringRefPrivate.h
+    API/JSStringRefPtr.h
     API/JSTypedArray.h
     API/JSValue.h
     API/JSValueInternal.h
@@ -800,6 +853,8 @@ set(JavaScriptCore_PRIVATE_FRAMEWORK_HEADERS
     heap/CellContainerInlines.h
     heap/CellState.h
     heap/CollectionScope.h
+    heap/Collector.h
+    heap/CollectorInlines.h
     heap/CollectorPhase.h
     heap/CompleteSubspace.h
     heap/CompleteSubspaceInlines.h
@@ -840,6 +895,7 @@ set(JavaScriptCore_PRIVATE_FRAMEWORK_HEADERS
     heap/HeapInlines.h
     heap/HeapIterationScope.h
     heap/HeapObserver.h
+    heap/HeapProfiler.h
     heap/HeapSnapshotBuilder.h
     heap/IncrementalSweeper.h
     heap/IsoCellSet.h
@@ -984,7 +1040,6 @@ set(JavaScriptCore_PRIVATE_FRAMEWORK_HEADERS
     jit/ScratchRegisterAllocator.h
     jit/Snippet.h
     jit/SnippetParams.h
-    jit/SnippetReg.h
     jit/SnippetSlowPathCalls.h
     jit/SpillRegistersMode.h
     jit/TagRegistersMode.h
@@ -1011,11 +1066,12 @@ set(JavaScriptCore_PRIVATE_FRAMEWORK_HEADERS
     parser/ParserModes.h
     parser/ParserTokens.h
     parser/ResultType.h
+    parser/SourceCharacters.h
     parser/SourceCode.h
     parser/SourceProvider.h
     parser/SourceProviderCache.h
     parser/SourceProviderCacheItem.h
-    parser/SourceTaintedOrigin.h
+    parser/SourceTaintedness.h
     parser/UnlinkedSourceCode.h
     parser/VariableEnvironment.h
     parser/VariableEnvironmentInlines.h
@@ -1085,7 +1141,6 @@ set(JavaScriptCore_PRIVATE_FRAMEWORK_HEADERS
     runtime/CloneSerializerBase.h
     runtime/ClonedArguments.h
     runtime/CodeSpecializationKind.h
-    runtime/CommonIdentifiers.h
     runtime/CompilationResult.h
     runtime/Completion.h
     runtime/Concurrency.h
@@ -1104,7 +1159,6 @@ set(JavaScriptCore_PRIVATE_FRAMEWORK_HEADERS
     runtime/DOMAnnotation.h
     runtime/DataView.h
     runtime/DateInstance.h
-    runtime/DateInstanceCache.h
     runtime/DeferredWorkTimer.h
     runtime/DeferTermination.h
     runtime/DefinePropertyAttributes.h
@@ -1163,13 +1217,14 @@ set(JavaScriptCore_PRIVATE_FRAMEWORK_HEADERS
     runtime/GlobalObjectMethodTable.h
     runtime/HashMapHelper.h
     runtime/HasOwnPropertyCache.h
+    runtime/HasOwnPropertyCacheInlines.h
     runtime/ISO8601.h
     runtime/Identifier.h
     runtime/IdentifierInlines.h
+    runtime/Identifiers.h
     runtime/ImplementationVisibility.h
     runtime/ImportMap.h
     runtime/IndexingHeader.h
-    runtime/IndexingHeaderInlines.h
     runtime/IndexingType.h
     runtime/IndexingTypeInlines.h
     runtime/IndirectEvalExecutable.h
@@ -1263,7 +1318,7 @@ set(JavaScriptCore_PRIVATE_FRAMEWORK_HEADERS
     runtime/JSModuleNamespaceObject.h
     runtime/JSModuleRecord.h
     runtime/JSNativeStdFunction.h
-    runtime/JSONAtomStringCache.h
+    runtime/JSONCache.h
     runtime/JSObject.h
     runtime/JSObjectInlines.h
     runtime/JSONObject.h
@@ -1272,7 +1327,6 @@ set(JavaScriptCore_PRIVATE_FRAMEWORK_HEADERS
     runtime/JSPromise.h
     runtime/JSPromiseConstructor.h
     runtime/JSPropertyNameEnumerator.h
-    runtime/JSRemoteFunction.h
     runtime/JSRunLoopTimer.h
     runtime/JSScope.h
     runtime/JSScopeInlines.h
@@ -1335,6 +1389,7 @@ set(JavaScriptCore_PRIVATE_FRAMEWORK_HEADERS
     runtime/NativeCalleeRegistry.h
     runtime/NativeExecutable.h
     runtime/NativeFunction.h
+    runtime/NonLatin1SingleCharacterStringCache.h
     runtime/NullGetterFunction.h
     runtime/NullSetterFunction.h
     runtime/NumberObject.h
@@ -1367,7 +1422,6 @@ set(JavaScriptCore_PRIVATE_FRAMEWORK_HEADERS
     runtime/PrototypeKey.h
     runtime/ProxyConstructor.h
     runtime/ProxyObject.h
-    runtime/ProxyRevoke.h
     runtime/PureNaN.h
     runtime/PutDirectIndexMode.h
     runtime/PutPropertySlot.h
@@ -1393,9 +1447,6 @@ set(JavaScriptCore_PRIVATE_FRAMEWORK_HEADERS
     runtime/ScriptExecutable.h
     runtime/ScriptFetchParameters.h
     runtime/ScriptFetcher.h
-    runtime/ShadowRealmConstructor.h
-    runtime/ShadowRealmObject.h
-    runtime/ShadowRealmPrototype.h
     runtime/SideDataRepository.h
     runtime/SimpleTypedArrayController.h
     runtime/SlowPathFunction.h
@@ -1584,6 +1635,7 @@ set(JavaScriptCore_PRIVATE_FRAMEWORK_HEADERS
     wasm/js/JSWebAssemblyMemory.h
     wasm/js/JSWebAssemblyModule.h
     wasm/js/JSWebAssemblyStreamingContext.h
+    wasm/js/JSWebAssemblySuspendingWrapper.h
     wasm/js/WebAssemblyPromising.h
     wasm/js/WebAssemblySuspending.h
     wasm/js/JSWebAssemblyTable.h
@@ -1617,9 +1669,7 @@ if (USE_INSPECTOR_SOCKET_SERVER)
     )
 endif ()
 
-# The corpse memory-analysis support is built on Mach task and corpse APIs, so
-# its headers have no content off Darwin and there is nothing to build or export.
-if (APPLE)
+if (ENABLE_JAVASCRIPTCORE_TOOLS)
     list(APPEND JavaScriptCore_PRIVATE_INCLUDE_DIRECTORIES
         "${JAVASCRIPTCORE_DIR}/corpse"
     )
@@ -1629,10 +1679,14 @@ if (APPLE)
         corpse/CorpseClient.h
         corpse/CorpseError.h
         corpse/CorpseExportsTrie.h
+        corpse/CorpseMemory.h
+        corpse/CorpseMemoryPtr.h
+        corpse/CorpseMemorySpan.h
         corpse/CorpseProcess.h
         corpse/CorpseRegion.h
         corpse/CorpseSnapshot.h
         corpse/CorpseSymbol.h
+        corpse/CorpseTaskHandle.h
         corpse/CorpseThread.h
     )
 endif ()
@@ -1739,11 +1793,16 @@ set(JavaScriptCore_INSPECTOR_DOMAINS
     ${JAVASCRIPTCORE_DIR}/inspector/protocol/Worker.json
 )
 
+set(_platform_defines_file_arg)
+if (WEBKIT_PLATFORM_FEATURE_DEFINES_FILE)
+    set(_platform_defines_file_arg --defines-file ${WEBKIT_PLATFORM_FEATURE_DEFINES_FILE})
+endif ()
+
 add_custom_command(
-    OUTPUT ${JavaScriptCore_DERIVED_SOURCES_DIR}/CombinedDomains.json
+    OUTPUT ${JavaScriptCore_SCRIPTS_DIR}/CombinedDomains.json
     MAIN_DEPENDENCY ${JavaScriptCore_SCRIPTS_DIR}/generate-combined-inspector-json.py
-    DEPENDS ${JavaScriptCore_INSPECTOR_DOMAINS}
-    COMMAND ${PYTHON_EXECUTABLE} ${JavaScriptCore_SCRIPTS_DIR}/generate-combined-inspector-json.py ${JavaScriptCore_INSPECTOR_DOMAINS} "${FEATURE_DEFINES_WITH_SPACE_SEPARATOR}" > ${JavaScriptCore_DERIVED_SOURCES_DIR}/CombinedDomains.json
+    DEPENDS ${JavaScriptCore_INSPECTOR_DOMAINS} ${WEBKIT_PLATFORM_FEATURE_DEFINES_FILE}
+    COMMAND ${PYTHON_EXECUTABLE} ${JavaScriptCore_SCRIPTS_DIR}/generate-combined-inspector-json.py ${_platform_defines_file_arg} ${JavaScriptCore_INSPECTOR_DOMAINS} "${FEATURE_DEFINES_WITH_SPACE_SEPARATOR}" > ${JavaScriptCore_SCRIPTS_DIR}/CombinedDomains.json
     VERBATIM)
 
 # Inspector Backend Dispatchers, Frontend Dispatchers, Type Builders
@@ -1757,9 +1816,9 @@ add_custom_command(
            ${JavaScriptCore_DERIVED_SOURCES_DIR}/inspector/InspectorProtocolObjects.cpp
            ${JavaScriptCore_DERIVED_SOURCES_DIR}/inspector/InspectorProtocolObjects.h
            ${JavaScriptCore_DERIVED_SOURCES_DIR}/inspector/InspectorBackendCommands.js
-    MAIN_DEPENDENCY ${JavaScriptCore_DERIVED_SOURCES_DIR}/CombinedDomains.json
+    MAIN_DEPENDENCY ${JavaScriptCore_SCRIPTS_DIR}/CombinedDomains.json
     DEPENDS ${JavaScriptCore_INSPECTOR_PROTOCOL_SCRIPTS}
-    COMMAND ${PYTHON_EXECUTABLE} ${JavaScriptCore_INSPECTOR_SCRIPTS_DIR}/generate-inspector-protocol-bindings.py --outputDir "${JavaScriptCore_DERIVED_SOURCES_DIR}/inspector" --framework JavaScriptCore ${JavaScriptCore_DERIVED_SOURCES_DIR}/CombinedDomains.json
+    COMMAND ${PYTHON_EXECUTABLE} ${JavaScriptCore_INSPECTOR_SCRIPTS_DIR}/generate-inspector-protocol-bindings.py --outputDir "${JavaScriptCore_DERIVED_SOURCES_DIR}/inspector" --framework JavaScriptCore ${JavaScriptCore_SCRIPTS_DIR}/CombinedDomains.json
     VERBATIM)
 
 set(JavaScriptCore_INTERFACE_LIBRARIES JavaScriptCore)
@@ -1776,7 +1835,6 @@ endif ()
 
 WEBKIT_FRAMEWORK_DECLARE(JavaScriptCore)
 WEBKIT_INCLUDE_CONFIG_FILES_IF_EXISTS()
-WEBKIT_ADD_TARGET_THREAD_SAFETY_WARNINGS(JavaScriptCore)
 WEBKIT_ADD_TARGET_UNSAFE_BUFFER_WARNINGS(JavaScriptCore)
 
 if (COMPILER_IS_GCC_OR_CLANG)
@@ -1805,6 +1863,13 @@ WEBKIT_SYMLINK_FILES(JavaScriptCore_CopyPrivateHeaders
     FILES ${JavaScriptCore_PRIVATE_FRAMEWORK_HEADERS}
     FLATTENED
 )
+if (APPLE)
+    # JavaScriptCore_Private.modulemap's umbrella is PrivateHeaders.
+    WEBKIT_ADD_UMBRELLA_INVALIDATION_HEADER(JavaScriptCore_CopyPrivateHeaders
+        DESTINATION ${JavaScriptCore_PRIVATE_HEADERS_DIR}
+        FILES ${JavaScriptCore_PRIVATE_FRAMEWORK_HEADERS}
+    )
+endif ()
 
 add_dependencies(JavaScriptCore_CopyPrivateHeaders Bytecodes JSCBuiltins JSCWebPreferenceOptions)
 
@@ -1890,14 +1955,13 @@ add_custom_target(JavaScriptCoreSharedScripts DEPENDS ${JavaScriptCore_SCRIPTS})
 add_dependencies(JavaScriptCore JavaScriptCoreSharedScripts ${JavaScriptCore_EXTRA_DEPENDENCIES})
 add_dependencies(JavaScriptCoreSharedScripts JSCBuiltins)
 
-# The corpse code is part of JavaScriptCoreTools, which ships as a static library used
-# only by tools for assisting in the development of JavaScriptCore and WebKit. This code
-# is not needed for JavaScriptCore and WebKit functionality as a browser engine. The
-# corpse code rely on Mach APIs which are only available on Apple platforms.
-if (APPLE)
-  add_subdirectory(corpse)
+if (ENABLE_JAVASCRIPTCORE_TOOLS)
+    # The corpse code is part of JavaScriptCoreTools, which ships as a static library used
+    # only by tools for assisting in the development of JavaScriptCore and WebKit. This code
+    # is not needed for JavaScriptCore and WebKit functionality as a browser engine.
+    add_subdirectory(corpse)
 endif ()
 
 if (ENABLE_JAVASCRIPT_SHELL)
-  add_subdirectory(shell)
+    add_subdirectory(shell)
 endif ()

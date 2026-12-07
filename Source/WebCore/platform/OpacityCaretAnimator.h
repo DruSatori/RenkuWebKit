@@ -59,7 +59,7 @@ private:
 
     void setBlinkingSuspended(bool) final;
 
-    Seconds NODELETE keyframeTimeDelta() const;
+    NODELETE Seconds keyframeTimeDelta() const;
     LayoutRect caretRepaintRectForLocalRect(LayoutRect) const final;
 
     MonotonicTime m_lastTimeCaretOpacityWasToggled;

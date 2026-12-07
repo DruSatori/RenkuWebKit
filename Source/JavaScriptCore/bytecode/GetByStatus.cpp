@@ -38,6 +38,7 @@
 #include "ModuleNamespaceAccessCase.h"
 #include "PropertyInlineCache.h"
 #include "PropertyNameInlines.h"
+#include <wtf/Borrow.h>
 #include <wtf/ListDump.h>
 
 namespace JSC {
@@ -56,7 +57,6 @@ void GetByStatus::shrinkToFit()
 
 GetByStatus GetByStatus::computeFromLLInt(CodeBlock* profiledBlock, BytecodeIndex bytecodeIndex)
 {
-    VM& vm = profiledBlock->vm();
     
     auto instruction = profiledBlock->instructions().at(bytecodeIndex.offset());
 
@@ -83,7 +83,7 @@ GetByStatus GetByStatus::computeFromLLInt(CodeBlock* profiledBlock, BytecodeInde
             return GetByStatus(NoInformation, false);
         structureID = metadata.m_modeMetadata.defaultMode.structureID;
 
-        identifier = &vm.propertyNames->length;
+        identifier = &Identifiers::lengthAtom();
         break;
     }
 
@@ -109,7 +109,7 @@ GetByStatus GetByStatus::computeFromLLInt(CodeBlock* profiledBlock, BytecodeInde
         if (metadata.m_modeMetadata.mode != GetByIdMode::Default)
             return GetByStatus(NoInformation, false);
         structureID = metadata.m_modeMetadata.defaultMode.structureID;
-        identifier = &vm.propertyNames->next;
+        identifier = &Identifiers::nextAtom();
         break;
     }
 
@@ -121,7 +121,7 @@ GetByStatus GetByStatus::computeFromLLInt(CodeBlock* profiledBlock, BytecodeInde
         if (metadata.m_modeMetadata.mode != GetByIdMode::Default)
             return GetByStatus(NoInformation, false);
         structureID = metadata.m_modeMetadata.defaultMode.structureID;
-        identifier = &vm.propertyNames->next;
+        identifier = &Identifiers::nextAtom();
         break;
     }
 
@@ -131,13 +131,13 @@ GetByStatus GetByStatus::computeFromLLInt(CodeBlock* profiledBlock, BytecodeInde
             if (metadata.m_doneModeMetadata.mode != GetByIdMode::Default)
                 return GetByStatus(NoInformation, false);
             structureID = metadata.m_doneModeMetadata.defaultMode.structureID;
-            identifier = &vm.propertyNames->done;
+            identifier = &Identifiers::doneAtom();
         } else {
             ASSERT(bytecodeIndex.checkpoint() == OpIteratorNext::getValue);
             if (metadata.m_valueModeMetadata.mode != GetByIdMode::Default)
                 return GetByStatus(NoInformation, false);
             structureID = metadata.m_valueModeMetadata.defaultMode.structureID;
-            identifier = &vm.propertyNames->value;
+            identifier = &Identifiers::valueAtom();
         }
         break;
     }
@@ -149,13 +149,13 @@ GetByStatus GetByStatus::computeFromLLInt(CodeBlock* profiledBlock, BytecodeInde
             if (metadata.m_hasInstanceModeMetadata.mode != GetByIdMode::Default)
                 return GetByStatus(NoInformation, false);
             structureID = metadata.m_hasInstanceModeMetadata.defaultMode.structureID;
-            identifier = &vm.propertyNames->hasInstanceSymbol;
+            identifier = &Identifiers::hasInstanceSymbol();
             break;
         case OpInstanceof::getPrototype:
             if (metadata.m_prototypeModeMetadata.mode != GetByIdMode::Default)
                 return GetByStatus(NoInformation, false);
             structureID = metadata.m_prototypeModeMetadata.defaultMode.structureID;
-            identifier = &vm.propertyNames->prototype;
+            identifier = &Identifiers::prototypeAtom();
             break;
         default:
             RELEASE_ASSERT_NOT_REACHED();
@@ -504,7 +504,7 @@ GetByStatus GetByStatus::computeFor(JSGlobalObject* globalObject, const Structur
         return GetByStatus(LikelyTakesSlowPath);
 
     VM& vm = globalObject->vm();
-    auto attempToFold = [&]() -> std::optional<GetByStatus> {
+    auto attemptToFold = [&] -> std::optional<GetByStatus> {
         Structure* structure = set.onlyStructure();
         if (!structure)
             return std::nullopt;
@@ -582,6 +582,12 @@ GetByStatus GetByStatus::computeFor(JSGlobalObject* globalObject, const Structur
             if (currentStructure->hasPolyProto())
                 return std::nullopt;
 
+            // We need to check the non-reified static property table here because getConcurrently won't
+            // see it and because generateConditions starts running its functor at the prototype and
+            // skips the head structure.
+            if (currentStructure->hasNonReifiedStaticProperty(identifier.uid()))
+                return std::nullopt;
+
             JSValue value = currentStructure->prototypeForLookup(globalObject);
             if (!value)
                 return std::nullopt;
@@ -596,7 +602,7 @@ GetByStatus GetByStatus::computeFor(JSGlobalObject* globalObject, const Structur
     // We should do a prototype walk searching for the property only if this
     // is a normal access. Don't consult proto for for direct accesses.
     if (mode == GetByStatus::LookupMode::Normal) {
-        if (auto result = attempToFold())
+        if (auto result = attemptToFold())
             return result.value();
     }
 
@@ -856,7 +862,7 @@ void GetByStatus::dump(PrintStream& out) const
         out.print("ObservedSlowPathAndMakesCalls");
         break;
     }
-    out.print(", ", listDump(m_variants), ", seenInJIT = ", m_wasSeenInJIT, ")");
+    out.print(", ", listDump(borrow(m_variants)), ", seenInJIT = ", m_wasSeenInJIT, ")");
 }
 
 } // namespace JSC

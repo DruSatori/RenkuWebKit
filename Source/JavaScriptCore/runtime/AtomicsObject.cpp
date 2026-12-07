@@ -40,20 +40,20 @@ namespace JSC {
 STATIC_ASSERT_IS_TRIVIALLY_DESTRUCTIBLE(AtomicsObject);
 
 #define FOR_EACH_ATOMICS_FUNC(macro)                                    \
-    macro(add, Add, 3)                                                  \
-    macro(and, And, 3)                                                  \
-    macro(compareExchange, CompareExchange, 4)                          \
-    macro(exchange, Exchange, 3)                                        \
-    macro(isLockFree, IsLockFree, 1)                                    \
-    macro(load, Load, 2)                                                \
-    macro(notify, Notify, 3)                                            \
-    macro(or, Or, 3)                                                    \
-    macro(store, Store, 3)                                              \
-    macro(sub, Sub, 3)                                                  \
-    macro(wait, Wait, 4)                                                \
-    macro(xor, Xor, 3)
+    macro(addAtom, Add, 3)                                              \
+    macro(andAtom, And, 3)                                              \
+    macro(compareExchangeAtom, CompareExchange, 4)                      \
+    macro(exchangeAtom, Exchange, 3)                                    \
+    macro(isLockFreeAtom, IsLockFree, 1)                                \
+    macro(loadAtom, Load, 2)                                            \
+    macro(notifyAtom, Notify, 3)                                        \
+    macro(orAtom, Or, 3)                                                \
+    macro(storeAtom, Store, 3)                                          \
+    macro(subAtom, Sub, 3)                                              \
+    macro(waitAtom, Wait, 4)                                            \
+    macro(xorAtom, Xor, 3)
 
-#define DECLARE_FUNC_PROTO(lowerName, upperName, count)  \
+#define DECLARE_FUNC_PROTO(identName, upperName, count)  \
     static JSC_DECLARE_HOST_FUNCTION(atomicsFunc ## upperName);
 FOR_EACH_ATOMICS_FUNC(DECLARE_FUNC_PROTO)
 #undef DECLARE_FUNC_PROTO
@@ -85,22 +85,22 @@ void AtomicsObject::finishCreation(VM& vm, JSGlobalObject* globalObject)
     Base::finishCreation(vm);
     ASSERT(inherits(info()));
     
-#define PUT_DIRECT_NATIVE_FUNC(lowerName, upperName, count) \
-    putDirectNativeFunctionWithoutTransition(vm, globalObject, Identifier::fromString(vm, #lowerName ""_s), count, atomicsFunc ## upperName, ImplementationVisibility::Public, Atomics ## upperName ## Intrinsic, static_cast<unsigned>(PropertyAttribute::DontEnum));
+#define PUT_DIRECT_NATIVE_FUNC(identName, upperName, count) \
+    putDirectNativeFunctionWithoutTransition(vm, globalObject, Identifiers::identName(), count, atomicsFunc ## upperName, ImplementationVisibility::Public, Atomics ## upperName ## Intrinsic, static_cast<unsigned>(PropertyAttribute::DontEnum));
     FOR_EACH_ATOMICS_FUNC(PUT_DIRECT_NATIVE_FUNC)
 #undef PUT_DIRECT_NATIVE_FUNC
 
-    JSC_NATIVE_INTRINSIC_FUNCTION_WITHOUT_TRANSITION("pause"_s, atomicsFuncPause, static_cast<unsigned>(PropertyAttribute::DontEnum), 0, ImplementationVisibility::Public, AtomicsPauseIntrinsic);
+    JSC_NATIVE_INTRINSIC_FUNCTION_WITHOUT_TRANSITION(Identifiers::pauseAtom(), atomicsFuncPause, static_cast<unsigned>(PropertyAttribute::DontEnum), 0, ImplementationVisibility::Public, AtomicsPauseIntrinsic);
 
     if (vm.vmType == VM::VMType::Default)
-        JSC_NATIVE_INTRINSIC_FUNCTION_WITHOUT_TRANSITION("waitAsync"_s, atomicsFuncWaitAsync, static_cast<unsigned>(PropertyAttribute::DontEnum), 4, ImplementationVisibility::Public, AtomicsWaitAsyncIntrinsic);
+        JSC_NATIVE_INTRINSIC_FUNCTION_WITHOUT_TRANSITION(Identifiers::waitAsyncAtom(), atomicsFuncWaitAsync, static_cast<unsigned>(PropertyAttribute::DontEnum), 4, ImplementationVisibility::Public, AtomicsWaitAsyncIntrinsic);
     JSC_TO_STRING_TAG_WITHOUT_TRANSITION();
 }
 
 namespace {
 
 template<typename Adaptor, typename Func>
-EncodedJSValue atomicReadModifyWriteCase(JSGlobalObject* globalObject, VM& vm, const JSValue* args, JSArrayBufferView* typedArrayView, uint64_t accessIndex, const Func& func)
+EncodedJSValue atomicReadModifyWriteCase(JSGlobalObject* globalObject, VM& vm, const JSValue* args, JSArrayBufferView* typedArrayView, uint64_t accessIndex, NOESCAPE const Func& func)
 {
     auto scope = DECLARE_THROW_SCOPE(vm);
 
@@ -179,7 +179,7 @@ inline JSArrayBufferView* validateIntegerTypedArray(JSGlobalObject* globalObject
 }
 
 template<typename Func>
-EncodedJSValue atomicReadModifyWrite(JSGlobalObject* globalObject, VM& vm, const JSValue* args, const Func& func)
+EncodedJSValue atomicReadModifyWrite(JSGlobalObject* globalObject, VM& vm, const JSValue* args, NOESCAPE const Func& func)
 {
     auto scope = DECLARE_THROW_SCOPE(vm);
 
@@ -214,7 +214,7 @@ EncodedJSValue atomicReadModifyWrite(JSGlobalObject* globalObject, VM& vm, const
 }
 
 template<typename Func>
-EncodedJSValue atomicReadModifyWrite(JSGlobalObject* globalObject, CallFrame* callFrame, const Func& func)
+EncodedJSValue atomicReadModifyWrite(JSGlobalObject* globalObject, CallFrame* callFrame, NOESCAPE const Func& func)
 {
     JSValue args[2 + Func::numExtraArgs];
     for (unsigned i = 2 + Func::numExtraArgs; i--;)
@@ -226,7 +226,7 @@ struct AddFunc {
     static constexpr unsigned numExtraArgs = 1;
     
     template<typename T>
-    T NODELETE operator()(T* ptr, const T* args) const
+    NODELETE T operator()(T* ptr, const T* args) const
     {
         return WTF::atomicExchangeAdd(ptr, args[0]);
     }
@@ -236,7 +236,7 @@ struct AndFunc {
     static constexpr unsigned numExtraArgs = 1;
     
     template<typename T>
-    T NODELETE operator()(T* ptr, const T* args) const
+    NODELETE T operator()(T* ptr, const T* args) const
     {
         return WTF::atomicExchangeAnd(ptr, args[0]);
     }
@@ -246,7 +246,7 @@ struct CompareExchangeFunc {
     static constexpr unsigned numExtraArgs = 2;
     
     template<typename T>
-    T NODELETE operator()(T* ptr, const T* args) const
+    NODELETE T operator()(T* ptr, const T* args) const
     {
         T expected = args[0];
         T newValue = args[1];
@@ -258,7 +258,7 @@ struct ExchangeFunc {
     static constexpr unsigned numExtraArgs = 1;
     
     template<typename T>
-    T NODELETE operator()(T* ptr, const T* args) const
+    NODELETE T operator()(T* ptr, const T* args) const
     {
         return WTF::atomicExchange(ptr, args[0]);
     }
@@ -278,7 +278,7 @@ struct OrFunc {
     static constexpr unsigned numExtraArgs = 1;
     
     template<typename T>
-    T NODELETE operator()(T* ptr, const T* args) const
+    NODELETE T operator()(T* ptr, const T* args) const
     {
         return WTF::atomicExchangeOr(ptr, args[0]);
     }
@@ -288,7 +288,7 @@ struct SubFunc {
     static constexpr unsigned numExtraArgs = 1;
     
     template<typename T>
-    T NODELETE operator()(T* ptr, const T* args) const
+    NODELETE T operator()(T* ptr, const T* args) const
     {
         return WTF::atomicExchangeSub(ptr, args[0]);
     }
@@ -298,7 +298,7 @@ struct XorFunc {
     static constexpr unsigned numExtraArgs = 1;
     
     template<typename T>
-    T NODELETE operator()(T* ptr, const T* args) const
+    NODELETE T operator()(T* ptr, const T* args) const
     {
         return WTF::atomicExchangeXor(ptr, args[0]);
     }
@@ -309,21 +309,16 @@ EncodedJSValue isLockFree(JSGlobalObject* globalObject, JSValue arg)
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
-    int32_t size = arg.toInt32(globalObject);
-    RETURN_IF_EXCEPTION(scope, JSValue::encode(jsUndefined()));
-    
-    bool result;
-    switch (size) {
-    case 1:
-    case 2:
-    case 4:
-    case 8:
-        result = true;
-        break;
-    default:
-        result = false;
-        break;
+    if (arg.isInt32()) [[likely]] {
+        int32_t size = arg.asInt32();
+        bool result = size == 1 || size == 2 || size == 4 || size == 8;
+        return JSValue::encode(jsBoolean(result));
     }
+
+    double size = arg.toIntegerOrInfinity(globalObject);
+    RETURN_IF_EXCEPTION(scope, JSValue::encode(jsUndefined()));
+
+    bool result = size == 1 || size == 2 || size == 4 || size == 8;
     return JSValue::encode(jsBoolean(result));
 }
 

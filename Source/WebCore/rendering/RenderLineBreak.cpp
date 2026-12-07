@@ -30,14 +30,12 @@
 #include "InlineIteratorLineBox.h"
 #include "InlineIteratorSVGTextBox.h"
 #include "InlineRunAndOffset.h"
-#include "LineSelection.h"
-#include "LogicalSelectionOffsetCachesInlines.h"
-#include "RenderBlock.h"
+#include "LayoutIntegrationLineLayout.h"
+#include "RenderBlockInlines.h"
 #include "RenderBoxModelObjectInlines.h"
 #include "RenderObjectInlines.h"
 #include "RenderView.h"
 #include "SVGElementTypeHelpers.h"
-#include "SVGInlineTextBox.h"
 #include "SelectionGeometry.h"
 #include "VisiblePosition.h"
 #include <wtf/TZoneMallocInlines.h>
@@ -46,7 +44,7 @@ namespace WebCore {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(RenderLineBreak);
 
-RenderLineBreak::RenderLineBreak(HTMLElement& element, Style::ComputedStyle&& style)
+RenderLineBreak::RenderLineBreak(HTMLElement& element, UniqueRef<Style::ComputedStyle>&& style)
     : RenderBoxModelObject(Type::LineBreak, element, WTF::move(style), { }, is<HTMLWBRElement>(element) ? OptionSet<LineBreakFlag> { LineBreakFlag::IsWBR } : OptionSet<LineBreakFlag> { })
 {
     ASSERT(isRenderLineBreak());
@@ -80,28 +78,15 @@ IntRect RenderLineBreak::linesBoundingBox() const
     if (!run)
         return { };
 
-    return enclosingIntRect(run->visualRectIgnoringBlockDirection());
+    return enclosingIntRect(run->blockStartRelativePhysicalRect());
 }
 
-void RenderLineBreak::boundingRects(Vector<LayoutRect>& rects, const LayoutPoint& accumulatedOffset) const
+Vector<FloatRect> RenderLineBreak::localBorderBoxRects() const
 {
     auto box = InlineIterator::boxFor(*this);
     if (!box)
-        return;
-
-    auto rect = LayoutRect { box->visualRectIgnoringBlockDirection() };
-    rect.moveBy(accumulatedOffset);
-    rects.append(rect);
-}
-
-void RenderLineBreak::absoluteQuads(Vector<FloatQuad>& quads, bool* wasFixed) const
-{
-    auto box = InlineIterator::boxFor(*this);
-    if (!box)
-        return;
-
-    auto rect = box->visualRectIgnoringBlockDirection();
-    quads.append(localToAbsoluteQuad(FloatRect(rect.location(), rect.size()), MapCoordinatesMode::UseTransforms, wasFixed));
+        return { };
+    return { box->blockStartRelativePhysicalRect() };
 }
 
 void RenderLineBreak::updateFromStyle()
@@ -117,24 +102,23 @@ void RenderLineBreak::collectSelectionGeometries(Vector<SelectionGeometry>& rect
         return;
     auto lineBox = run->lineBox();
 
-    auto lineSelectionRect = LineSelection::logicalRect(*lineBox);
-    LayoutRect rect = IntRect(run->logicalLeftIgnoringInlineDirection(), lineSelectionRect.y(), 0, lineSelectionRect.height());
-    if (!lineBox->isHorizontal())
+    auto lineRect = lineBox.contentAreaLogicalRectAdjustedForAdjacentLineBoxes();
+    LayoutRect rect = IntRect(run->logicalLeftIgnoringInlineDirection(), lineRect.y(), 0, lineRect.height());
+    if (!lineBox.isHorizontal())
         rect = rect.transposedRect();
 
-    if (lineBox->isFirstAfterPageBreak()) {
+    if (lineBox.isFirstAfterPageBreak()) {
         if (run->isHorizontal())
-            rect.shiftYEdgeTo(lineBox->logicalTop());
+            rect.shiftYEdgeTo(lineBox.logicalTop());
         else
-            rect.shiftXEdgeTo(lineBox->logicalTop());
+            rect.shiftXEdgeTo(lineBox.logicalTop());
     }
 
-    // FIXME: Out-of-flow positioned line breaks do not follow normal containing block chain.
-    CheckedPtr containingBlock = RenderObject::containingBlockForPositionType(PositionType::Static, *this);
+    // Selection extents span the lines of the block that establishes our inline formatting context.
+    CheckedRef formattingContextRoot = LayoutIntegration::LineLayout::containing(*this)->flow();
     // Map rect, extended left to leftOffset, and right to rightOffset, through transforms to get minX and maxX.
-    LogicalSelectionOffsetCaches cache(*containingBlock);
-    LayoutUnit leftOffset = containingBlock->logicalLeftSelectionOffset(*containingBlock, LayoutUnit(run->logicalTop()), cache);
-    LayoutUnit rightOffset = containingBlock->logicalRightSelectionOffset(*containingBlock, LayoutUnit(run->logicalTop()), cache);
+    LayoutUnit leftOffset = formattingContextRoot->logicalLeftOffsetForLine(LayoutUnit(run->logicalTop()));
+    LayoutUnit rightOffset = formattingContextRoot->logicalRightOffsetForLine(LayoutUnit(run->logicalTop()));
     LayoutRect extentsRect = rect;
     if (run->isHorizontal()) {
         extentsRect.setX(leftOffset);
@@ -151,9 +135,9 @@ void RenderLineBreak::collectSelectionGeometries(Vector<SelectionGeometry>& rect
 
     bool isFixed = false;
     auto absoluteQuad = localToAbsoluteQuad(FloatRect(rect), MapCoordinatesMode::UseTransforms, &isFixed);
-    bool boxIsHorizontal = !is<InlineIterator::SVGTextBoxIterator>(run) ? run->isHorizontal() : !writingMode().isVertical();
+    bool boxIsHorizontal = !run->isSVGText() ? run->isHorizontal() : !writingMode().isVertical();
 
-    rects.append(SelectionGeometry(absoluteQuad, HTMLElement::selectionRenderingBehavior(WTF::protect(element())), run->direction(), extentsRect.x(), extentsRect.maxX(), extentsRect.maxY(), 0, run->isLineBreak(), isFirstOnLine, isLastOnLine, false, false, boxIsHorizontal, isFixed, view().pageNumberForBlockProgressionOffset(absoluteQuad.enclosingBoundingBox().x())));
+    rects.append(SelectionGeometry(absoluteQuad, HTMLElement::selectionRenderingBehavior(WTF::protect(element()).get(), absoluteQuad), run->direction(), extentsRect.x(), extentsRect.maxX(), extentsRect.maxY(), 0, run->isLineBreak(), isFirstOnLine, isLastOnLine, false, false, boxIsHorizontal, isFixed, view().pageNumberForBlockProgressionOffset(absoluteQuad.enclosingBoundingBox().x())));
 }
 
 } // namespace WebCore

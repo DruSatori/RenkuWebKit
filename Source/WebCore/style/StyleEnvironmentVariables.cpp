@@ -31,9 +31,16 @@
 #include "CSSParserTokenRange.h"
 #include "CSSVariableData.h"
 #include "DocumentPage.h"
+#include "ElementInlines.h"
+#include "Settings.h"
 #include "StyleCustomProperty.h"
+#include "StyleDocumentScope.h"
+#include "StyleLinkParameters.h"
+#include "StyleScope.h"
+#include "ViewportSegments.h"
 #include <wtf/NeverDestroyed.h>
 #include <wtf/TZoneMallocInlines.h>
+#include <wtf/ZippedRange.h>
 
 namespace WebCore {
 namespace Style {
@@ -45,11 +52,39 @@ EnvironmentVariables::EnvironmentVariables(Document& document)
 {
 }
 
-const EnvironmentVariables::Values& EnvironmentVariables::values() const
+const EnvironmentVariables::Values& EnvironmentVariables::userAgentDefinedValues() const
 {
-    if (!m_values)
+    if (!m_values) {
         const_cast<EnvironmentVariables&>(*this).buildValues();
+    }
     return *m_values;
+}
+
+RefPtr<const CustomProperty> EnvironmentVariables::valueForName(const AtomString& name, std::span<const unsigned> indices) const
+{
+    if (indices.empty()) {
+        if (auto value = m_linkParameterValues.get(name))
+            return value;
+    }
+
+    auto it = userAgentDefinedValues().find(name);
+    if (it == userAgentDefinedValues().end())
+        return nullptr;
+
+    // The number of indices must match the variable's dimensions, and each index must be in bounds.
+    auto& variable = it->value;
+    if (indices.size() != variable.dimensions.size())
+        return nullptr;
+
+    size_t flatIndex = 0;
+    for (auto [index, dimension] : zippedRange(indices, variable.dimensions)) {
+        if (index >= dimension)
+            return nullptr;
+        flatIndex = flatIndex * dimension + index;
+    }
+
+    ASSERT(flatIndex < variable.values.size());
+    return variable.values[flatIndex].ptr();
 }
 
 const AtomString& EnvironmentVariables::nameForVariable(UADefinedVariable variable) const
@@ -94,7 +129,30 @@ void EnvironmentVariables::setValueForVariable(UADefinedVariable variable, Ref<C
         buildValues();
 
     auto& name = nameForVariable(variable);
-    m_values->set(name, CustomProperty::createForVariableData(name, WTF::move(data)));
+    m_values->set(name, Variable { { }, { CustomProperty::createForVariableData(name, WTF::move(data)) } });
+}
+
+void EnvironmentVariables::setLinkParameters(const LinkParameters& parameters)
+{
+    m_linkParameterValues.clear();
+
+    for (auto& parameter : parameters) {
+        auto& name = parameter->spec.name();
+        auto set = [&](Ref<CSSVariableData>&& value) {
+            m_linkParameterValues.set(name, CustomProperty::createForVariableData(name, WTF::move(value)));
+        };
+
+        WTF::switchOn(parameter->resolved,
+            [&](LinkParameter::Unresolved) { set(parameter->value.value.copyRef()); },
+            [](LinkParameter::Invalid) { },
+            [&](const Ref<CSSVariableData>& resolved) { set(resolved.copyRef()); }
+        );
+    }
+
+    Ref<Document> document = m_document.get();
+    document->styleScope().invalidateMatchedDeclarationsCache();
+    if (RefPtr documentElement = document->documentElement())
+        documentElement->invalidateStyleForSubtree();
 }
 
 void EnvironmentVariables::buildValues()
@@ -103,6 +161,7 @@ void EnvironmentVariables::buildValues()
 
     updateSafeAreaInsetVariables();
     updateFullscreenVariables();
+    updateViewportSegmentVariables();
 }
 
 static Ref<CSSVariableData> variableDataForPositivePixelLength(float lengthInPx)
@@ -167,6 +226,67 @@ void EnvironmentVariables::didChangeFullscreenInsets()
 void EnvironmentVariables::setFullscreenAutoHideDuration(Seconds duration)
 {
     setValueForVariable(UADefinedVariable::FullscreenAutoHideDuration, variableDataForPositiveDuration(duration));
+    protect(m_document)->invalidateMatchedPropertiesCacheAndForceStyleRecalc();
+}
+
+void EnvironmentVariables::updateViewportSegmentVariables()
+{
+    if (!m_values)
+        return;
+
+    struct ViewportSegmentVariable {
+        ASCIILiteral name;
+        float (*length)(const FloatRect&);
+    };
+    static constexpr std::array viewportSegmentVariables {
+        ViewportSegmentVariable { "viewport-segment-width"_s, [](const FloatRect& rect) { return rect.width(); } },
+        ViewportSegmentVariable { "viewport-segment-height"_s, [](const FloatRect& rect) { return rect.height(); } },
+        ViewportSegmentVariable { "viewport-segment-top"_s, [](const FloatRect& rect) { return rect.y(); } },
+        ViewportSegmentVariable { "viewport-segment-right"_s, [](const FloatRect& rect) { return rect.maxX(); } },
+        ViewportSegmentVariable { "viewport-segment-bottom"_s, [](const FloatRect& rect) { return rect.maxY(); } },
+        ViewportSegmentVariable { "viewport-segment-left"_s, [](const FloatRect& rect) { return rect.x(); } },
+    };
+
+    for (auto& variable : viewportSegmentVariables)
+        m_values->remove(AtomString { variable.name });
+
+    if (!m_document->settings().viewportSegmentsAPIEnabled())
+        return;
+
+    RefPtr page = m_document->page();
+    if (!page)
+        return;
+
+    const auto& segments = page->viewportSegments();
+
+    // Not segmented; env() variables are undefined.
+    if (segments.columns == 1 && segments.rows == 1)
+        return;
+
+    // The segments come from the UI process; ignore them if they are inconsistent.
+    if (segments.segmentRects.size() != static_cast<size_t>(segments.columns) * segments.rows)
+        return;
+
+    // https://drafts.csswg.org/css-env-1/#viewport-segments
+    // The variables are two-dimensional, indexed by column then row, e.g. env(viewport-segment-top 1 0).
+    for (auto& [literal, length] : viewportSegmentVariables) {
+        AtomString name { literal };
+        Variable variable { { segments.columns, segments.rows }, { } };
+        variable.values.reserveInitialCapacity(segments.segmentRects.size());
+        for (unsigned x = 0; x < segments.columns; ++x) {
+            for (unsigned y = 0; y < segments.rows; ++y) {
+                // segmentRects is row-major.
+                auto& rect = segments.segmentRects[y * segments.columns + x];
+                variable.values.append(CustomProperty::createForVariableData(name, variableDataForPositivePixelLength(length(rect))));
+            }
+        }
+        m_values->set(WTF::move(name), WTF::move(variable));
+    }
+}
+
+void EnvironmentVariables::didChangeViewportSegments()
+{
+    updateViewportSegmentVariables();
     protect(m_document)->invalidateMatchedPropertiesCacheAndForceStyleRecalc();
 }
 

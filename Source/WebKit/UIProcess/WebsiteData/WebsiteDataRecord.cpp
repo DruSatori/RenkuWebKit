@@ -32,6 +32,7 @@
 #include <wtf/CrossThreadCopier.h>
 
 #if PLATFORM(COCOA)
+#import <pal/cocoa/SPIConstants.h>
 #import <pal/spi/cf/CFNetworkSPI.h>
 #endif
 
@@ -45,7 +46,7 @@ namespace WebKit {
 String WebsiteDataRecord::displayNameForCookieHostName(const String& hostName)
 {
 #if PLATFORM(COCOA)
-    if (hostName == String(kCFHTTPCookieLocalFileDomain))
+    if (hostName == String(PAL::kCFHTTPCookieLocalFileDomain))
         return displayNameForLocalFiles();
 #else
     if (hostName == "localhost"_s)
@@ -106,7 +107,7 @@ void WebsiteDataRecord::addResourceLoadStatisticsRegistrableDomain(const WebCore
     resourceLoadStatisticsRegistrableDomains.add(domain);
 }
 
-static inline bool NODELETE hostIsInDomain(StringView host, StringView domain)
+NODELETE static inline bool hostIsInDomain(StringView host, StringView domain)
 {
     if (!host.endsWithIgnoringASCIICase(domain))
         return false;

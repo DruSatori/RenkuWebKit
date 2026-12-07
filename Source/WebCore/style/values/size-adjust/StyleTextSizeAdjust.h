@@ -21,11 +21,12 @@
 
 #pragma once
 
-#if ENABLE(TEXT_AUTOSIZING)
-
 #include <WebCore/StylePrimitiveNumericTypes.h>
 
 namespace WebCore {
+
+class Document;
+
 namespace Style {
 
 // <'-webkit-text-size-adjust'> = auto | none | <percentage [0,∞]>
@@ -56,7 +57,10 @@ struct TextSizeAdjust {
 
     constexpr std::optional<float> tryPercentage() const { return isPercentage() ? std::optional { percentage() } : std::nullopt; }
 
-    template<typename... F> decltype(auto) switchOn(F&&... f) const
+    // The multiplier text autosizing applies to the used font size, if any.
+    std::optional<float> usedFontSizeMultiplier(const Document&) const;
+
+    template<typename... F> decltype(auto) switchOn(NOESCAPE F&&... f) const
     {
         auto visitor = WTF::makeVisitor(std::forward<F>(f)...);
 
@@ -85,5 +89,3 @@ template<> struct CSSValueConversion<TextSizeAdjust> { auto operator()(BuilderSt
 } // namespace WebCore
 
 DEFINE_VARIANT_LIKE_CONFORMANCE(WebCore::Style::TextSizeAdjust)
-
-#endif // ENABLE(TEXT_AUTOSIZING)

@@ -84,7 +84,7 @@ protected:
         : m_size(size)
     {
         static_assert(std::is_final_v<Derived>);
-        ASSERT(static_cast<size_t>(std::distance(first, last)) == size);
+        ASSERT_WITH_SECURITY_IMPLICATION(static_cast<size_t>(std::distance(first, last)) == size);
         std::uninitialized_copy(first, last, begin());
     }
 
@@ -209,8 +209,9 @@ public:
 
 protected:
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
-    pointer data() LIFETIME_BOUND { return std::bit_cast<T*>(std::bit_cast<uint8_t*>(static_cast<Derived*>(this)) + offsetOfData()); }
-    const_pointer data() const LIFETIME_BOUND { return std::bit_cast<const T*>(std::bit_cast<const uint8_t*>(static_cast<const Derived*>(this)) + offsetOfData()); }
+    // Derived derives from TrailingArray (CRTP), so this is always a Derived.
+    pointer data() LIFETIME_BOUND { SUPPRESS_MEMORY_UNSAFE_CAST return std::bit_cast<T*>(std::bit_cast<uint8_t*>(static_cast<Derived*>(this)) + offsetOfData()); }
+    const_pointer data() const LIFETIME_BOUND { SUPPRESS_MEMORY_UNSAFE_CAST return std::bit_cast<const T*>(std::bit_cast<const uint8_t*>(static_cast<const Derived*>(this)) + offsetOfData()); }
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 
     unsigned m_size { 0 };

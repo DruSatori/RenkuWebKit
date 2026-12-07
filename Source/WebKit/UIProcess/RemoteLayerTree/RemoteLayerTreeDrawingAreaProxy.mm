@@ -34,6 +34,7 @@
 #import "ProcessThrottler.h"
 #import "RemoteLayerTreeCommitBundle.h"
 #import "RemoteLayerTreeDrawingAreaProxyMessages.h"
+#import "RemoteLayerTreeMirror.h"
 #import "RemotePageDrawingAreaProxy.h"
 #import "RemotePageProxy.h"
 #import "RemoteScrollingCoordinatorProxy.h"
@@ -56,6 +57,7 @@
 #import <WebCore/ScrollView.h>
 #import <WebCore/WebActionDisablingCALayerDelegate.h>
 #import <pal/spi/cocoa/QuartzCoreSPI.h>
+#import <wtf/Borrow.h>
 #import <wtf/CallbackAggregator.h>
 #import <wtf/MachSendRight.h>
 #import <wtf/StdLibExtras.h>
@@ -98,7 +100,7 @@ WTF_MAKE_TZONE_ALLOCATED_IMPL(RemoteLayerTreeDrawingAreaProxy);
 
 RemoteLayerTreeDrawingAreaProxy::RemoteLayerTreeDrawingAreaProxy(WebPageProxy& pageProxy, WebProcessProxy& webProcessProxy)
     : DrawingAreaProxy(pageProxy, webProcessProxy)
-    , m_remoteLayerTreeHost(makeUnique<RemoteLayerTreeHost>(*this))
+    , m_remoteLayerTreeHost(makeUnique<RemoteLayerTreeHost>(*this, RemoteLayerTreeHost::Role::Primary))
     , m_webPageProxyProcessState(webProcessProxy)
 {
     // We don't want to pool surfaces in the UI process.
@@ -112,7 +114,11 @@ RemoteLayerTreeDrawingAreaProxy::RemoteLayerTreeDrawingAreaProxy(WebPageProxy& p
         initializeSlowFrameIndicator();
 }
 
-RemoteLayerTreeDrawingAreaProxy::~RemoteLayerTreeDrawingAreaProxy() = default;
+RemoteLayerTreeDrawingAreaProxy::~RemoteLayerTreeDrawingAreaProxy()
+{
+    if (m_mirrorInvalidationProducer)
+        m_mirrorInvalidationProducer->resolve();
+}
 
 std::span<IPC::ReceiverName> RemoteLayerTreeDrawingAreaProxy::messageReceiverNames() const
 {
@@ -122,17 +128,39 @@ std::span<IPC::ReceiverName> RemoteLayerTreeDrawingAreaProxy::messageReceiverNam
 
 void RemoteLayerTreeDrawingAreaProxy::addRemotePageDrawingAreaProxy(RemotePageDrawingAreaProxy& proxy)
 {
-    m_remotePageProcessState.add(proxy.process().coreProcessIdentifier(), ProcessState(proxy.process()));
+    auto processIdentifier = proxy.process().coreProcessIdentifier();
+    if (m_remoteLayerTreeHost) {
+        RefPtr scrollingCoordinator = page() ? page()->scrollingCoordinatorProxy() : nullptr;
+        if (scrollingCoordinator)
+            scrollingCoordinator->willCommitLayerAndScrollingTrees();
+        m_remoteLayerTreeHost->removeLayersFromProcess(processIdentifier);
+        if (scrollingCoordinator)
+            scrollingCoordinator->didCommitLayerAndScrollingTrees();
+    }
+    m_remotePageProcessState.add(processIdentifier, ProcessState(proxy.process(), proxy.webPageID()));
 }
 
 void RemoteLayerTreeDrawingAreaProxy::removeRemotePageDrawingAreaProxy(RemotePageDrawingAreaProxy& proxy)
 {
     ASSERT(m_remotePageProcessState.contains(proxy.process().coreProcessIdentifier()));
     m_remotePageProcessState.remove(proxy.process().coreProcessIdentifier());
+
+    // The process may outlive its part in this page.
+    if (m_remoteLayerTreeHost)
+        m_remoteLayerTreeHost->removeDisplayOnlyImagesForProcess(proxy.process().coreProcessIdentifier());
+
+    if (proxy.process().hasConnection())
+        flushOutstandingPresentationUpdateCallbacks(protect(proxy.process().connection()));
+
+    if (m_mirror) {
+        m_mirror->processDidLeavePage(proxy.process().coreProcessIdentifier());
+        completeMirrorAttachIfReady();
+    }
 }
 
-ProcessState::ProcessState(WebProcessProxy& webProcess)
-    : nextLayerTreeTransactionID(TransactionID(TransactionIdentifier(), webProcess.coreProcessIdentifier()).next())
+ProcessState::ProcessState(WebProcessProxy& webProcess, std::optional<WebCore::PageIdentifier> webPageID)
+    : webPageID(webPageID)
+    , nextLayerTreeTransactionID(TransactionID(TransactionIdentifier(), webProcess.coreProcessIdentifier()).next())
 {
     pendingCommits.insert(0, { nextLayerTreeTransactionID, PendingCommitMessage::NotifyPendingCommitLayerTree, CommitDelayState::IntentionallyDeferred });
     nextLayerTreeTransactionID.increment();
@@ -149,7 +177,7 @@ void RemoteLayerTreeDrawingAreaProxy::sizeDidChange()
     RefPtr page = this->page();
     if (!page || !page->hasRunningProcess())
         return;
-    if (CheckedPtr scrollingCoordinator = page->scrollingCoordinatorProxy())
+    if (RefPtr scrollingCoordinator = page->scrollingCoordinatorProxy())
         scrollingCoordinator->viewSizeDidChange();
 
     if (m_isWaitingForDidUpdateGeometry)
@@ -159,11 +187,10 @@ void RemoteLayerTreeDrawingAreaProxy::sizeDidChange()
 
 TransactionID RemoteLayerTreeDrawingAreaProxy::nextMainFrameLayerTreeTransactionID() const
 {
-    for (int i = m_webPageProxyProcessState.pendingCommits.size() - 1; i >= 0; i--) {
-        if (m_webPageProxyProcessState.pendingCommits[i].pendingMessage > PendingCommitMessage::NotifyPendingCommitLayerTree)
-            return m_webPageProxyProcessState.pendingCommits[i].transactionID;
-    }
-    return lastCommittedMainFrameLayerTreeTransactionID();
+    auto& state = m_webPageProxyProcessState;
+    if (!state.pendingCommits.isEmpty() && state.pendingCommits[0].pendingMessage == PendingCommitMessage::NotifyPendingCommitLayerTree)
+        return state.pendingCommits[0].transactionID;
+    return state.nextLayerTreeTransactionID;
 }
 
 TransactionID RemoteLayerTreeDrawingAreaProxy::lastCommittedMainFrameLayerTreeTransactionID() const
@@ -176,22 +203,31 @@ void RemoteLayerTreeDrawingAreaProxy::remotePageProcessDidTerminate(WebCore::Pro
     if (!m_remoteLayerTreeHost)
         return;
 
-    if (CheckedPtr scrollingCoordinator = page() ? page()->scrollingCoordinatorProxy() : nullptr) {
+    m_remoteLayerTreeHost->removeDisplayOnlyImagesForProcess(processIdentifier);
+
+    if (RefPtr scrollingCoordinator = page() ? page()->scrollingCoordinatorProxy() : nullptr) {
         scrollingCoordinator->willCommitLayerAndScrollingTrees();
+#if ENABLE(THREADED_ANIMATIONS)
+        scrollingCoordinator->removeTimelines(processIdentifier);
+#endif
         m_remoteLayerTreeHost->remotePageProcessDidTerminate(processIdentifier);
+        if (m_mirror)
+            m_mirror->processDidTerminate(processIdentifier);
         scrollingCoordinator->didCommitLayerAndScrollingTrees();
     }
+
+    completeMirrorAttachIfReady();
 }
 
 void RemoteLayerTreeDrawingAreaProxy::viewWillStartLiveResize()
 {
-    if (CheckedPtr scrollingCoordinator = page() ? page()->scrollingCoordinatorProxy() : nullptr)
+    if (RefPtr scrollingCoordinator = page() ? page()->scrollingCoordinatorProxy() : nullptr)
         scrollingCoordinator->viewWillStartLiveResize();
 }
 
 void RemoteLayerTreeDrawingAreaProxy::viewWillEndLiveResize()
 {
-    if (CheckedPtr scrollingCoordinator = page() ? page()->scrollingCoordinatorProxy() : nullptr)
+    if (RefPtr scrollingCoordinator = page() ? page()->scrollingCoordinatorProxy() : nullptr)
         scrollingCoordinator->viewWillEndLiveResize();
 }
 
@@ -242,7 +278,7 @@ void RemoteLayerTreeDrawingAreaProxy::sendUpdateGeometry()
     });
 }
 
-ProcessState& RemoteLayerTreeDrawingAreaProxy::processStateForConnection(IPC::Connection& connection)
+ProcessState& RemoteLayerTreeDrawingAreaProxy::processStateForConnection(IPC::Connection& connection) LIFETIME_BOUND
 {
     for (auto& [key, value] : m_remotePageProcessState) {
         RefPtr webProcess = WebProcessProxy::processForIdentifier(key);
@@ -254,7 +290,7 @@ ProcessState& RemoteLayerTreeDrawingAreaProxy::processStateForConnection(IPC::Co
     return m_webPageProxyProcessState;
 }
 
-void RemoteLayerTreeDrawingAreaProxy::forEachProcessState(NOESCAPE Function<void(ProcessState&, WebProcessProxy&)>&& callback)
+void RemoteLayerTreeDrawingAreaProxy::forEachProcessState(NOESCAPE const Function<void(ProcessState&, WebProcessProxy&)>& callback)
 {
     callback(m_webPageProxyProcessState, webProcessProxy());
     for (auto& [key, value] : m_remotePageProcessState) {
@@ -264,7 +300,7 @@ void RemoteLayerTreeDrawingAreaProxy::forEachProcessState(NOESCAPE Function<void
     }
 }
 
-const ProcessState& RemoteLayerTreeDrawingAreaProxy::processStateForIdentifier(WebCore::ProcessIdentifier identifier) const
+const ProcessState& RemoteLayerTreeDrawingAreaProxy::processStateForIdentifier(WebCore::ProcessIdentifier identifier) const LIFETIME_BOUND
 {
     if (webProcessProxy().coreProcessIdentifier() == identifier)
         return m_webPageProxyProcessState;
@@ -282,10 +318,23 @@ IPC::Connection* RemoteLayerTreeDrawingAreaProxy::connectionForIdentifier(WebCor
     return nullptr;
 }
 
-void RemoteLayerTreeDrawingAreaProxy::notifyPendingCommitLayerTree(IPC::Connection& connection, std::optional<TransactionID> transactionID)
+bool RemoteLayerTreeDrawingAreaProxy::isFromPreviousWebPage(const ProcessState& state, WebCore::PageIdentifier webPageID, ASCIILiteral messageName) const
+{
+    if (!state.webPageID || *state.webPageID == webPageID)
+        return false;
+
+    RELEASE_LOG(RemoteLayerTree, "RemoteLayerTreeDrawingAreaProxy(%" PRIu64 ")::%" PUBLIC_LOG_STRING ": ignoring message from previous WebPage %" PRIu64 " (current WebPage %" PRIu64 ")",
+        identifier().toUInt64(), messageName.characters(), webPageID.toUInt64(), state.webPageID->toUInt64());
+    return true;
+}
+
+void RemoteLayerTreeDrawingAreaProxy::notifyPendingCommitLayerTree(IPC::Connection& connection, std::optional<TransactionID> transactionID, WebCore::PageIdentifier webPageID)
 {
     ProcessState& state = processStateForConnection(connection);
     LOG_WITH_STREAM(RemoteLayerTree, stream << "RemoteLayerTreeDrawingAreaProxy::notifyPendingCommitLayerTree " << transactionID << " old state: " << state.pendingCommits);
+    if (isFromPreviousWebPage(state, webPageID, "notifyPendingCommitLayerTree"_s))
+        return;
+
     if (transactionID) {
         if (state.pendingCommits.isEmpty()) {
             // The very first commit is initiated by WebContent, all others get
@@ -308,16 +357,22 @@ void RemoteLayerTreeDrawingAreaProxy::notifyPendingCommitLayerTree(IPC::Connecti
         maybePauseDisplayRefreshCallbacks();
 
 #if ENABLE(ASYNC_SCROLLING)
-        if (RefPtr page = this->page())
-            protect(page->scrollingCoordinatorProxy())->applyScrollingTreeLayerPositionsAfterCommit();
+        if (RefPtr page = this->page()) {
+            if (RefPtr scrollingCoordinatorProxy = page->scrollingCoordinatorProxy()) {
+                scrollingCoordinatorProxy->applyScrollingTreeLayerPositionsAfterCommit();
+                scrollingCoordinatorProxy->flushMainThreadTransactionIfNeeded();
+            }
+        }
 #endif
     }
 }
 
-void RemoteLayerTreeDrawingAreaProxy::notifyFlushingLayerTree(IPC::Connection& connection, TransactionID transactionID)
+void RemoteLayerTreeDrawingAreaProxy::notifyFlushingLayerTree(IPC::Connection& connection, TransactionID transactionID, WebCore::PageIdentifier webPageID)
 {
     ProcessState& state = processStateForConnection(connection);
     LOG_WITH_STREAM(RemoteLayerTree, stream << "RemoteLayerTreeDrawingAreaProxy::notifyFlushingLayerTree " << transactionID << " old state: " << state.pendingCommits);
+    if (isFromPreviousWebPage(state, webPageID, "notifyFlushingLayerTree"_s))
+        return;
 
     MESSAGE_CHECK_BASE(state.pendingCommits[0].pendingMessage == PendingCommitMessage::NotifyFlushingLayerTree && state.pendingCommits[0].transactionID == transactionID, connection);
     state.pendingCommits[0].pendingMessage = PendingCommitMessage::CommitLayerTree;
@@ -328,7 +383,7 @@ void RemoteLayerTreeDrawingAreaProxy::notifyFlushingLayerTree(IPC::Connection& c
     }
 }
 
-void RemoteLayerTreeDrawingAreaProxy::commitLayerTree(IPC::Connection& connection, const RemoteLayerTreeCommitBundle& bundle, HashMap<ImageBufferSetIdentifier, std::unique_ptr<BufferSetBackendHandle>>&& handlesMap)
+void RemoteLayerTreeDrawingAreaProxy::commitLayerTree(IPC::Connection& connection, const RemoteLayerTreeCommitBundle& bundle, RemoteLayerTreeFullState&& fullState, HashMap<ImageBufferSetIdentifier, std::unique_ptr<BufferSetBackendHandle>>&& handlesMap)
 {
     {
         ProcessState& state = processStateForConnection(connection);
@@ -337,6 +392,8 @@ void RemoteLayerTreeDrawingAreaProxy::commitLayerTree(IPC::Connection& connectio
         if (bundle.mainFrameData)
             LOG_WITH_STREAM(RemoteLayerTree, stream << "RemoteLayerTreeDrawingAreaProxy::commitLayerTree main frame data: " << bundle.mainFrameData->description());
         LOG_WITH_STREAM(RemoteLayerTree, stream << "RemoteLayerTreeDrawingAreaProxy::commitLayerTree bundle data: " << bundle.description());
+        if (isFromPreviousWebPage(state, bundle.webPageID, "commitLayerTree"_s))
+            return;
         MESSAGE_CHECK_BASE(state.pendingCommits.size(), connection);
         MESSAGE_CHECK_BASE(state.pendingCommits.last().pendingMessage == PendingCommitMessage::CommitLayerTree, connection);
         MESSAGE_CHECK_BASE(state.pendingCommits.last().transactionID == bundle.transactionID, connection);
@@ -346,12 +403,18 @@ void RemoteLayerTreeDrawingAreaProxy::commitLayerTree(IPC::Connection& connectio
     if (bundle.mainFrameData)
         MESSAGE_CHECK_BASE(webProcessProxy().hasConnection(connection), connection);
 
+    for (auto& transaction : borrow(bundle.transactions)) {
+        if (auto& findOverlayData = transaction.first->findOverlayData())
+            MESSAGE_CHECK_BASE(findOverlayData->rootContentsLayerID.processIdentifier() == WebProcessProxy::fromConnection(connection)->coreProcessIdentifier(), connection);
+    }
+
     // The `sendRights` vector must have __block scope to be captured by
     // the commit handler block below without the need to copy it.
     __block Vector<MachSendRight, 16> sendRights;
-    for (auto& transaction : bundle.transactions) {
+    Borrow borrowedTransactions = bundle.transactions;
+    for (auto& transaction : borrowedTransactions) {
         // commitLayerTreeTransaction consumes the incoming buffers, so we need to grab them first.
-        CheckedRef removeLayerTreeTransaction = transaction.first;
+        CheckedRef removeLayerTreeTransaction = transaction.first.get();
         for (auto& [layerID, properties] : removeLayerTreeTransaction->changedLayerProperties()) {
             auto* backingStoreProperties = properties->backingStoreOrProperties.properties.get();
             if (!backingStoreProperties)
@@ -387,12 +450,14 @@ void RemoteLayerTreeDrawingAreaProxy::commitLayerTree(IPC::Connection& connectio
         }
     }
 
+    Borrow borrowedCallbackIDs = bundle.pageData.callbackIDs;
+
     if (bundle.mainFrameData) {
         m_activityStateChangeID = bundle.mainFrameData->activityStateChangeID;
 
         // Process any callbacks for unhiding content early, so that we
         // set the root node during the same CA transaction.
-        for (auto& callbackID : bundle.pageData.callbackIDs) {
+        for (auto& callbackID : borrowedCallbackIDs) {
             if (callbackID == m_replyForUnhidingContent) {
                 RELEASE_LOG(RemoteLayerTree, "RemoteLayerTreeDrawingAreaProxy(%" PRIu64 ")::hideContentUntilPendingUpdate completed", identifier().toUInt64());
                 m_replyForUnhidingContent = std::nullopt;
@@ -406,18 +471,24 @@ void RemoteLayerTreeDrawingAreaProxy::commitLayerTree(IPC::Connection& connectio
             page->didReachLayoutMilestone(milestones, WallTime::now());
     }
 
+    for (auto& [frameID, edges] : borrow(bundle.fixedContainerEdges))
+        page->didReceiveFixedContainerEdges(connection, frameID, edges);
+
     WeakPtr weakThis { *this };
 
-    for (auto& transaction : bundle.transactions) {
-        commitLayerTreeTransaction(connection, CheckedRef { transaction.first }.get(), transaction.second,  transaction.first.remoteContextHostedIdentifier() ? std::nullopt : bundle.mainFrameData, bundle.pageData, bundle.transactionID);
+    for (auto& transaction : borrowedTransactions) {
+        commitLayerTreeTransaction(connection, CheckedRef { transaction.first.get() }.get(), transaction.second,  transaction.first->remoteContextHostedIdentifier() ? std::nullopt : bundle.mainFrameData, bundle.pageData, bundle.transactionID);
         if (!weakThis)
             return;
     }
 
-    if (CheckedPtr scrollingCoordinatorProxy = page->scrollingCoordinatorProxy())
+    if (!fullState.isEmpty())
+        didReceiveMirrorFullState(connection, *page, fullState, !!bundle.mainFrameData);
+
+    if (RefPtr scrollingCoordinatorProxy = page->scrollingCoordinatorProxy())
         scrollingCoordinatorProxy->establishLayerTreeScrollingRelations(connection);
 
-    for (auto& callbackID : bundle.pageData.callbackIDs) {
+    for (auto& callbackID : borrowedCallbackIDs) {
         removeOutstandingPresentationUpdateCallback(connection, callbackID);
         if (auto callback = connection.takeAsyncReplyHandler(callbackID))
             callback(nullptr, nullptr);
@@ -452,6 +523,9 @@ void RemoteLayerTreeDrawingAreaProxy::commitLayerTree(IPC::Connection& connectio
 
     updateSlowFrameIndicator();
     scheduleDisplayRefreshCallbacks();
+
+    if (RefPtr scrollingCoordinatorProxy = page->scrollingCoordinatorProxy())
+        scrollingCoordinatorProxy->flushMainThreadTransactionIfNeeded();
 }
 
 #if ENABLE(TOUCH_EVENT_REGIONS)
@@ -483,7 +557,7 @@ void RemoteLayerTreeDrawingAreaProxy::commitLayerTreeTransaction(IPC::Connection
     if (!page)
         return;
 
-    if (CheckedPtr scrollingCoordinatorProxy = page->scrollingCoordinatorProxy()) {
+    if (RefPtr scrollingCoordinatorProxy = page->scrollingCoordinatorProxy()) {
         ScrollRequestData requestedScroll;
 
         auto commitLayerAndScrollingTrees = [&] {
@@ -499,6 +573,10 @@ void RemoteLayerTreeDrawingAreaProxy::commitLayerTreeTransaction(IPC::Connection
                 } else
                     m_remoteLayerTreeHost->detachRootLayer();
             }
+
+            if (m_mirror)
+                m_mirror->didCommitTransactionToPrimaryTree(connection, layerTreeTransaction, mainFrameData, transactionID, *m_remoteLayerTreeHost);
+
             requestedScroll = scrollingCoordinatorProxy->commitScrollingTreeState(connection, scrollingTreeTransaction, layerTreeTransaction.remoteContextHostedIdentifier());
         };
 
@@ -552,10 +630,43 @@ void RemoteLayerTreeDrawingAreaProxy::commitLayerTreeTransaction(IPC::Connection
     page->layerTreeCommitComplete();
 }
 
-void RemoteLayerTreeDrawingAreaProxy::asyncSetLayerContents(WebCore::PlatformLayerIdentifier layerID, RemoteLayerBackingStoreProperties&& properties)
+void RemoteLayerTreeDrawingAreaProxy::asyncSetLayerContents(IPC::Connection& connection, WebCore::PlatformLayerIdentifier layerID, RemoteLayerBackingStoreProperties&& properties)
 {
+    MESSAGE_CHECK_BASE(layerID.processIdentifier() == WebProcessProxy::fromConnection(connection)->coreProcessIdentifier(), connection);
     m_remoteLayerTreeHost->asyncSetLayerContents(layerID, WTF::move(properties));
 }
+
+void RemoteLayerTreeDrawingAreaProxy::setLayerContentsFromAnotherProcess(WebCore::PlatformLayerIdentifier layerID, RemoteLayerBackingStoreProperties&& properties)
+{
+    m_remoteLayerTreeHost->asyncSetLayerContents(layerID, WTF::move(properties));
+
+    if (m_mirror)
+        m_mirror->didSetLayerContentsInPrimaryTree(layerID, *m_remoteLayerTreeHost);
+}
+
+bool RemoteLayerTreeDrawingAreaProxy::startDisplayOnlyImage(RemoteSnapshotIdentifier image)
+{
+    return m_remoteLayerTreeHost && m_remoteLayerTreeHost->startDisplayOnlyImage(image);
+}
+
+bool RemoteLayerTreeDrawingAreaProxy::completeDisplayOnlyImage(RemoteSnapshotIdentifier image, ImageBufferBackendHandle&& handle)
+{
+    return m_remoteLayerTreeHost && m_remoteLayerTreeHost->completeDisplayOnlyImage(image, WTF::move(handle));
+}
+
+void RemoteLayerTreeDrawingAreaProxy::releaseDisplayOnlyImage(RemoteSnapshotIdentifier image)
+{
+    if (m_remoteLayerTreeHost)
+        m_remoteLayerTreeHost->releaseDisplayOnlyImage(image);
+}
+
+#if ENABLE(GAZE_GLOW_FOR_INTERACTION_REGIONS)
+void RemoteLayerTreeDrawingAreaProxy::updateDeferredInteractionRegions()
+{
+    if (m_remoteLayerTreeHost)
+        m_remoteLayerTreeHost->updateDeferredInteractionRegions();
+}
+#endif
 
 void RemoteLayerTreeDrawingAreaProxy::acceleratedAnimationDidStart(WebCore::PlatformLayerIdentifier layerID, const String& key, MonotonicTime startTime)
 {
@@ -670,10 +781,9 @@ void RemoteLayerTreeDrawingAreaProxy::updateDebugIndicator(IntSize contentsSize,
 
 void RemoteLayerTreeDrawingAreaProxy::initializeDebugIndicator()
 {
-    m_debugIndicatorLayerTreeHost = makeUnique<RemoteLayerTreeHost>(*this);
-    m_debugIndicatorLayerTreeHost->setIsDebugLayerTreeHost(true);
+    lazyInitialize(m_debugIndicatorLayerTreeHost, makeUnique<RemoteLayerTreeHost>(*this, RemoteLayerTreeHost::Role::DebugIndicator));
 
-    m_tileMapHostLayer = adoptNS([[CALayer alloc] init]);
+    lazyInitialize(m_tileMapHostLayer, adoptNS([[CALayer alloc] init]));
     [m_tileMapHostLayer setName:@"Tile map host"];
     [m_tileMapHostLayer setDelegate:[WebActionDisablingCALayerDelegate shared]];
     [m_tileMapHostLayer setAnchorPoint:CGPointZero];
@@ -692,7 +802,7 @@ void RemoteLayerTreeDrawingAreaProxy::initializeDebugIndicator()
         [m_tileMapHostLayer setBorderColor:borderColor.get()];
     }
     
-    m_exposedRectIndicatorLayer = adoptNS([[CALayer alloc] init]);
+    lazyInitialize(m_exposedRectIndicatorLayer, adoptNS([[CALayer alloc] init]));
     [m_exposedRectIndicatorLayer setDelegate:[WebActionDisablingCALayerDelegate shared]];
     [m_exposedRectIndicatorLayer setAnchorPoint:CGPointZero];
 
@@ -703,9 +813,97 @@ void RemoteLayerTreeDrawingAreaProxy::initializeDebugIndicator()
     }
 }
 
+Ref<MirrorLayerTreePromise> RemoteLayerTreeDrawingAreaProxy::enableMirrorLayerTree()
+{
+#if PLATFORM(MAC)
+    RefPtr page = this->page();
+    if (!page || !page->hasRunningProcess() || !m_remoteLayerTreeHost)
+        return MirrorLayerTreePromise::createAndReject();
+
+    if (m_mirror) {
+        RELEASE_LOG_ERROR(RemoteLayerTree, "RemoteLayerTreeDrawingAreaProxy(%" PRIu64 ")::enableMirrorLayerTree - there is already a mirror", identifier().toUInt64());
+        return MirrorLayerTreePromise::createAndReject();
+    }
+
+    m_mirror = makeUnique<RemoteLayerTreeMirror>(*this);
+    m_mirrorAttachProducer.emplace();
+    Ref promise = m_mirrorAttachProducer->promise();
+
+    forEachProcessState([&](auto& state, auto& webProcess) {
+        if (!webProcess.hasConnection())
+            return;
+
+        if (&state != &m_webPageProxyProcessState && !state.committedLayerTreeTransactionID)
+            return;
+
+        m_mirror->willRequestFullState(webProcess.coreProcessIdentifier());
+
+        if (std::exchange(state.hasPendingFullStateRequest, true))
+            return;
+        protect(webProcess.connection())->send(Messages::DrawingArea::BuildFullLayerTreeState(), identifier());
+    });
+
+    RELEASE_LOG(RemoteLayerTree, "RemoteLayerTreeDrawingAreaProxy(%" PRIu64 ")::enableMirrorLayerTree", identifier().toUInt64());
+    completeMirrorAttachIfReady();
+    return promise;
+#else
+    return MirrorLayerTreePromise::createAndReject();
+#endif
+}
+
+void RemoteLayerTreeDrawingAreaProxy::didReceiveMirrorFullState(IPC::Connection& connection, WebPageProxy& page, const RemoteLayerTreeFullState& fullState, bool hasMainFrame)
+{
+    ASSERT(processStateForConnection(connection).hasPendingFullStateRequest);
+    processStateForConnection(connection).hasPendingFullStateRequest = false;
+
+    if (!m_mirror || !m_remoteLayerTreeHost)
+        return;
+
+    m_mirror->didReceiveFullState(connection, WebProcessProxy::fromConnection(connection)->coreProcessIdentifier(), fullState, hasMainFrame, *m_remoteLayerTreeHost);
+
+    completeMirrorAttachIfReady();
+}
+
+void RemoteLayerTreeDrawingAreaProxy::completeMirrorAttachIfReady()
+{
+    if (!m_mirror || m_mirror->isWaitingForFullStates() || !m_mirrorAttachProducer)
+        return;
+
+    if (!m_mirror->host().rootLayer()) {
+        RELEASE_LOG_ERROR(RemoteLayerTree, "RemoteLayerTreeDrawingAreaProxy(%" PRIu64 ")::completeMirrorAttachIfReady - no root layer after applying the full states", identifier().toUInt64());
+        disableMirrorLayerTree();
+        return;
+    }
+
+    m_mirrorInvalidationProducer.emplace();
+    std::exchange(m_mirrorAttachProducer, std::nullopt)->resolve(MirrorLayerTree { m_mirror->layer(), m_mirrorInvalidationProducer->promise() });
+}
+
+void RemoteLayerTreeDrawingAreaProxy::disableMirrorLayerTree()
+{
+    if (m_mirror)
+        RELEASE_LOG(RemoteLayerTree, "RemoteLayerTreeDrawingAreaProxy(%" PRIu64 ")::disableMirrorLayerTree", identifier().toUInt64());
+
+    m_mirror = nullptr;
+    m_mirrorAttachProducer = std::nullopt;
+    if (auto invalidationProducer = std::exchange(m_mirrorInvalidationProducer, std::nullopt))
+        invalidationProducer->resolve();
+}
+
+bool RemoteLayerTreeDrawingAreaProxy::isMirrorLayer(CALayer *layer) const
+{
+    return layer && m_mirror && m_mirror->layer() == layer;
+}
+
+void RemoteLayerTreeDrawingAreaProxy::mirrorLayerWasParented()
+{
+    if (m_mirror && m_remoteLayerTreeHost)
+        m_mirror->copyAnimationsFromPrimaryTree(*m_remoteLayerTreeHost);
+}
+
 void RemoteLayerTreeDrawingAreaProxy::initializeSlowFrameIndicator()
 {
-    m_slowFrameIndicatorLayer= adoptNS([[_WKSlowFrameHUDLayer alloc] initWithDrawingArea:this]);
+    lazyInitialize(m_slowFrameIndicatorLayer, adoptNS([[_WKSlowFrameHUDLayer alloc] initWithDrawingArea:this]));
     [m_slowFrameIndicatorLayer setName:@"Slow frame indicator"];
     [m_slowFrameIndicatorLayer setDelegate:[WebActionDisablingCALayerDelegate shared]];
     [m_slowFrameIndicatorLayer setAnchorPoint:CGPointZero];
@@ -822,8 +1020,10 @@ IPC::Error RemoteLayerTreeDrawingAreaProxy::didRefreshDisplay(ProcessState& stat
     LOG_WITH_STREAM(RemoteLayerTree, stream << "RemoteLayerTreeDrawingAreaProxy::didRefreshDisplay new state " << state.pendingCommits);
 
     if (&state == &m_webPageProxyProcessState) {
-        if (RefPtr page = this->page())
-            protect(page->scrollingCoordinatorProxy())->sendScrollingTreeNodeUpdate();
+        if (RefPtr page = this->page()) {
+            if (RefPtr scrollingCoordinatorProxy = page->scrollingCoordinatorProxy())
+                scrollingCoordinatorProxy->sendScrollingTreeNodeUpdate();
+        }
     }
 
     // Waiting for CA to commit is insufficient, because the render server can still be
@@ -948,28 +1148,45 @@ void RemoteLayerTreeDrawingAreaProxy::sizeToContentAutoSizeMaximumSizeDidChange(
 }
 
 #if ENABLE(THREADED_ANIMATIONS)
+bool RemoteLayerTreeDrawingAreaProxy::schedulesUpdatesForMonotonicAnimationsForTesting() const
+{
+    if (RefPtr page = this->page()) {
+        if (RefPtr scrollingCoordinatorProxy = page->scrollingCoordinatorProxy())
+            return scrollingCoordinatorProxy->hasVisibleMonotonicAnimations();
+    }
+    return false;
+}
+
 void RemoteLayerTreeDrawingAreaProxy::animationsWereAddedToNode(RemoteLayerTreeNode& node)
 {
-    if (RefPtr page = this->page())
-        protect(page->scrollingCoordinatorProxy())->animationsWereAddedToNode(node);
+    if (RefPtr page = this->page()) {
+        if (RefPtr scrollingCoordinatorProxy = page->scrollingCoordinatorProxy())
+            scrollingCoordinatorProxy->animationsWereAddedToNode(node);
+    }
 }
 
 void RemoteLayerTreeDrawingAreaProxy::animationsWereRemovedFromNode(RemoteLayerTreeNode& node)
 {
-    if (RefPtr page = this->page())
-        protect(page->scrollingCoordinatorProxy())->animationsWereRemovedFromNode(node);
+    if (RefPtr page = this->page()) {
+        if (RefPtr scrollingCoordinatorProxy = page->scrollingCoordinatorProxy())
+            scrollingCoordinatorProxy->animationsWereRemovedFromNode(node);
+    }
 }
 
 void RemoteLayerTreeDrawingAreaProxy::updateTimelinesRegistration(WebCore::ProcessIdentifier processIdentifier, const WebCore::AcceleratedTimelinesUpdate& timelinesUpdate, MonotonicTime now)
 {
-    if (RefPtr page = this->page())
-        protect(page->scrollingCoordinatorProxy())->updateTimelinesRegistration(processIdentifier, timelinesUpdate, now);
+    if (RefPtr page = this->page()) {
+        if (RefPtr scrollingCoordinatorProxy = page->scrollingCoordinatorProxy())
+            scrollingCoordinatorProxy->updateTimelinesRegistration(processIdentifier, timelinesUpdate, now);
+    }
 }
 
 RefPtr<const RemoteAnimationTimeline> RemoteLayerTreeDrawingAreaProxy::timeline(const TimelineID& timelineID) const
 {
-    if (RefPtr page = this->page())
-        return protect(page->scrollingCoordinatorProxy())->timeline(timelineID);
+    if (RefPtr page = this->page()) {
+        if (RefPtr scrollingCoordinatorProxy = page->scrollingCoordinatorProxy())
+            return scrollingCoordinatorProxy->timeline(timelineID);
+    }
     return nullptr;
 }
 

@@ -41,7 +41,7 @@ class Navigator;
 class NavigatorCredentials final : public Supplement<Navigator> {
     WTF_MAKE_TZONE_ALLOCATED(NavigatorCredentials);
 public:
-    NavigatorCredentials();
+    NODELETE NavigatorCredentials();
     virtual ~NavigatorCredentials();
 
     static CredentialsContainer* credentials(Navigator&);
@@ -53,7 +53,7 @@ private:
     static ASCIILiteral supplementName() { return "NavigatorCredentials"_s; }
     bool isNavigatorCredentials() const final { return true; }
 
-    RefPtr<CredentialsContainer> m_credentialsContainer;
+    const RefPtr<CredentialsContainer> m_credentialsContainer;
 };
 
 } // namespace WebCore

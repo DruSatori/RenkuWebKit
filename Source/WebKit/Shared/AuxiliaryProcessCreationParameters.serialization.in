@@ -24,10 +24,10 @@ struct WebKit::AuxiliaryProcessCreationParameters {
     String wtfLoggingChannels;
     String webCoreLoggingChannels;
     String webKitLoggingChannels;
-    std::unique_ptr<HashSet<String>> classNamesExemptFromSecureCodingCrash;
 
 #if ENABLE(CORE_IPC_SIGNPOSTS)
     bool shouldEnableIPCSignposts;
     bool shouldEnableStreamingIPCSignposts;
 #endif
+    bool shouldEnableIPCSendOnCallingThread;
 };

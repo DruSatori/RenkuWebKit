@@ -38,10 +38,6 @@
 #import <wtf/SystemTracing.h>
 #import <wtf/text/TextStream.h>
 
-#if USE(APPLE_INTERNAL_SDK)
-#import <WebKitAdditions/ScrollingEffectsControllerAdditions.mm>
-#endif
-
 #if PLATFORM(MAC)
 
 namespace WebCore {
@@ -96,7 +92,7 @@ void ScrollingEffectsController::stopAllTimers()
 #endif
 }
 
-static ScrollEventAxis NODELETE dominantAxisFavoringVertical(FloatSize delta)
+NODELETE static ScrollEventAxis dominantAxisFavoringVertical(FloatSize delta)
 {
     if (std::abs(delta.height()) >= std::abs(delta.width()))
         return ScrollEventAxis::Vertical;
@@ -104,7 +100,7 @@ static ScrollEventAxis NODELETE dominantAxisFavoringVertical(FloatSize delta)
     return ScrollEventAxis::Horizontal;
 }
 
-static FloatSize NODELETE deltaAlignedToAxis(FloatSize delta, ScrollEventAxis axis)
+NODELETE static FloatSize deltaAlignedToAxis(FloatSize delta, ScrollEventAxis axis)
 {
     switch (axis) {
     case ScrollEventAxis::Horizontal: return FloatSize { delta.width(), 0 };
@@ -114,7 +110,7 @@ static FloatSize NODELETE deltaAlignedToAxis(FloatSize delta, ScrollEventAxis ax
     return { };
 }
 
-static FloatSize NODELETE deltaAlignedToDominantAxis(FloatSize delta)
+NODELETE static FloatSize deltaAlignedToDominantAxis(FloatSize delta)
 {
     auto dominantAxis = dominantAxisFavoringVertical(delta);
     return deltaAlignedToAxis(delta, dominantAxis);
@@ -141,7 +137,7 @@ FloatSize ScrollingEffectsController::deltaAlignedToPredominantGestureAxis(Monot
     return deltaAlignedToAxis(delta, dominantAxisFavoringVertical(m_cumulativeGestureDelta));
 }
 
-static std::optional<BoxSide> NODELETE affectedSideOnDominantAxis(FloatSize delta)
+NODELETE static std::optional<BoxSide> affectedSideOnDominantAxis(FloatSize delta)
 {
     auto dominantAxis = dominantAxisFavoringVertical(delta);
     return ScrollableArea::targetSideForScrollDelta(delta, dominantAxis);
@@ -155,6 +151,24 @@ static FloatSize hyperbolicReboundDeltaForElasticDelta(IntSize stretchAmount, fl
     return { static_cast<float>(width), static_cast<float>(height) };
 }
 #endif
+
+void ScrollingEffectsController::handleWheelEventDuringSpringAnimation(const PlatformWheelEvent& wheelEvent)
+{
+    if (!isSpringAnimationRunning())
+        return;
+
+    // Ignore the rest of a momentum scroll, which would otherwise fight the spring animation, and keep scrolling once it finishes.
+    if (wheelEvent.isMomentumEvent()) {
+        m_ignoreMomentumScrolls = true;
+        m_momentumScrollInProgress = false;
+        return;
+    }
+
+    // Spring animations last long enough that the user may want to take over before they finish, either by touching
+    // the trackpad (as with momentum scrolling) or by scrolling.
+    if (wheelEvent.isGestureStart() || wheelEvent.isNonGestureEvent())
+        stopSpringAnimation();
+}
 
 bool ScrollingEffectsController::handleWheelEvent(const PlatformWheelEvent& wheelEvent)
 {
@@ -173,12 +187,14 @@ bool ScrollingEffectsController::handleWheelEvent(const PlatformWheelEvent& whee
 
     if (wheelEvent.phase() == PlatformWheelEventPhase::Began) {
         // FIXME: Trying to decide if a gesture is horizontal or vertical at the "began" phase is very error-prone.
-        auto horizontalSide = ScrollableArea::targetSideForScrollDelta(-rawDelta, ScrollEventAxis::Horizontal);
-        if (horizontalSide && m_client.isPinnedOnSide(*horizontalSide) && !shouldRubberBandOnSide(*horizontalSide, rawDelta))
-            return false;
+        auto sideCanScrollOrStretch = [&](std::optional<BoxSide> side) {
+            return side && (!m_client.isPinnedOnSide(*side) || shouldRubberBandOnSide(*side, rawDelta));
+        };
 
+        auto horizontalSide = ScrollableArea::targetSideForScrollDelta(-rawDelta, ScrollEventAxis::Horizontal);
         auto verticalSide = ScrollableArea::targetSideForScrollDelta(-rawDelta, ScrollEventAxis::Vertical);
-        if (verticalSide && m_client.isPinnedOnSide(*verticalSide) && !shouldRubberBandOnSide(*verticalSide, rawDelta))
+
+        if ((horizontalSide || verticalSide) && !sideCanScrollOrStretch(horizontalSide) && !sideCanScrollOrStretch(verticalSide))
             return false;
 
         m_momentumScrollInProgress = false;
@@ -192,7 +208,7 @@ bool ScrollingEffectsController::handleWheelEvent(const PlatformWheelEvent& whee
 #if HAVE(APPKIT_GESTURES_SUPPORT)
         const auto viewportSize = m_client.scrollExtents().viewportSize;
         m_gestureBeganAtTop = m_client.edgePinnedState().top();
-        m_rubberbandHyperbolicCoefficient = rubberBandHyperbolicCoefficient(wheelEvent);
+        m_rubberbandHyperbolicCoefficient = wheelEvent.inputSource() == MouseEventInputSource::Touch ? NSScrollingBehaviorHyperbolicCoefficientTouch : NSScrollingBehaviorHyperbolicCoefficientTrackpad;
         m_stretchScrollForce = hyperbolicReboundDeltaForElasticDelta(stretchAmount, m_rubberbandHyperbolicCoefficient, viewportSize);
 #else
         m_stretchScrollForce.setWidth(reboundDeltaForElasticDelta(stretchAmount.width()));
@@ -206,7 +222,7 @@ bool ScrollingEffectsController::handleWheelEvent(const PlatformWheelEvent& whee
 
     if (wheelEvent.phase() == PlatformWheelEventPhase::Ended) {
         // FIXME: This triggers the rubberband timer even when we don't start rubberbanding.
-        startRubberBandAnimationIfNecessary();
+        startRubberBandAnimationIfNecessary(wheelEvent);
         updateRubberBandingState();
         return true;
     }
@@ -236,8 +252,8 @@ bool ScrollingEffectsController::handleWheelEvent(const PlatformWheelEvent& whee
     delta += eventDelta;
 
     if (wheelEvent.isGestureEvent()) {
-        // Automation events are already directionally locked upstream in WKAppKitGestureController.
-        auto alreadyDirectionallyLocked = wheelEvent.inputSource() == MouseEventInputSource::Automation;
+        // Events from the touch screen are already directionally locked upstream in WKAppKitGestureController.
+        auto alreadyDirectionallyLocked = wheelEvent.inputSource() == MouseEventInputSource::Touch;
 
         // FIXME: This axis locking replicates what WheelEventDeltaFilter does. We should apply that to events in all phases, and remove axis locking here (webkit.org/b/231207).
         if (!alreadyDirectionallyLocked)
@@ -248,9 +264,7 @@ bool ScrollingEffectsController::handleWheelEvent(const PlatformWheelEvent& whee
 
 #if HAVE(OS_SIGNPOST)
     if (momentumPhase == PlatformWheelEventPhase::Began)
-WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
         SUPPRESS_UNRETAINED_ARG os_signpost_interval_begin(WTFSignpostLogHandle(), OS_SIGNPOST_ID_EXCLUSIVE, "Momentum scroll", "isAnimation=YES");
-WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 #endif
 
     if (!m_momentumScrollInProgress && (momentumPhase == PlatformWheelEventPhase::Began || momentumPhase == PlatformWheelEventPhase::Changed))
@@ -285,7 +299,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
                 if (canStartAnimation && m_lastMomentumScrollTimestamp) {
                     m_ignoreMomentumScrolls = true;
                     m_momentumScrollInProgress = false;
-                    startRubberBandAnimationIfNecessary();
+                    startRubberBandAnimationIfNecessary(wheelEvent);
                 }
             }
         } else {
@@ -298,9 +312,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 
     if (m_momentumScrollInProgress && momentumPhase == PlatformWheelEventPhase::Ended) {
 #if HAVE(OS_SIGNPOST)
-WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
         SUPPRESS_UNRETAINED_ARG os_signpost_interval_end(WTFSignpostLogHandle(), OS_SIGNPOST_ID_EXCLUSIVE, "Momentum scroll");
-WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 #endif
         m_momentumScrollInProgress = false;
         m_ignoreMomentumScrolls = false;
@@ -323,9 +335,14 @@ void ScrollingEffectsController::clampDeltaForAllowedAxes(const PlatformWheelEve
 
 bool ScrollingEffectsController::modifyScrollDeltaForStretching(const PlatformWheelEvent& wheelEvent, FloatSize& delta, bool isHorizontallyStretched, bool isVerticallyStretched)
 {
+    bool allowsDiagonalRubberbanding = wheelEvent.inputSource() == MouseEventInputSource::Touch;
+
     auto affectedSide = affectedSideOnDominantAxis(delta);
+    auto horizontalSide = ScrollableArea::targetSideForScrollDelta(delta, ScrollEventAxis::Horizontal);
+    auto verticalSide = ScrollableArea::targetSideForScrollDelta(delta, ScrollEventAxis::Vertical);
+
     if (isVerticallyStretched) {
-        if (!isHorizontallyStretched && affectedSide && m_client.isPinnedOnSide(*affectedSide)) {
+        if (!allowsDiagonalRubberbanding && !isHorizontallyStretched && affectedSide && m_client.isPinnedOnSide(*affectedSide)) {
             // Stretching only in the vertical.
             if (delta.height() && (std::abs(delta.width() / delta.height()) < rubberbandDirectionLockStretchRatio))
                 delta.setWidth(0);
@@ -341,7 +358,7 @@ bool ScrollingEffectsController::modifyScrollDeltaForStretching(const PlatformWh
 
     if (isHorizontallyStretched) {
         // Stretching only in the horizontal.
-        if (affectedSide && m_client.isPinnedOnSide(*affectedSide)) {
+        if (!allowsDiagonalRubberbanding && affectedSide && m_client.isPinnedOnSide(*affectedSide)) {
             if (delta.width() && (std::abs(delta.height() / delta.width()) < rubberbandDirectionLockStretchRatio))
                 delta.setHeight(0);
             else if (std::abs(delta.height()) < rubberbandMinimumRequiredDeltaBeforeStretch) {
@@ -354,9 +371,11 @@ bool ScrollingEffectsController::modifyScrollDeltaForStretching(const PlatformWh
         return false;
     }
 
-    // Not stretching at all yet.
-    if (affectedSide && m_client.isPinnedOnSide(*affectedSide)) {
-        if (std::abs(delta.height()) >= std::abs(delta.width())) {
+    bool horizontalDeltaAffectsPinnedSide = horizontalSide && m_client.isPinnedOnSide(*horizontalSide);
+    bool verticalDeltaAffectsPinnedSide = verticalSide && m_client.isPinnedOnSide(*verticalSide);
+
+    if (horizontalDeltaAffectsPinnedSide || verticalDeltaAffectsPinnedSide) {
+        if (!allowsDiagonalRubberbanding && std::abs(delta.height()) >= std::abs(delta.width())) {
             if (std::abs(delta.width()) < rubberbandMinimumRequiredDeltaBeforeStretch) {
                 m_unappliedOverscrollDelta.expand(delta.width(), 0);
                 delta.setWidth(0);
@@ -364,7 +383,11 @@ bool ScrollingEffectsController::modifyScrollDeltaForStretching(const PlatformWh
                 m_unappliedOverscrollDelta.expand(delta.width(), 0);
         }
 
-        clampDeltaForAllowedAxes(wheelEvent, delta);
+        if (horizontalDeltaAffectsPinnedSide && !m_client.allowsHorizontalStretching(wheelEvent))
+            delta.setWidth(0);
+
+        if (verticalDeltaAffectsPinnedSide && !m_client.allowsVerticalStretching(wheelEvent))
+            delta.setHeight(0);
 
         return !delta.isZero();
     }
@@ -480,8 +503,12 @@ FloatSize ScrollingEffectsController::computeDampedStretchDelta(FloatSize delta,
         const auto currentStretch = lengthForAxis(stretchAmount, axis);
         const auto opposesStretch = axis == ScrollEventAxis::Horizontal ? horizontalDeltaOpposesStretch : verticalDeltaOpposesStretch;
 
-        if (opposesStretch)
-            return { deltaForAxis, currentForce };
+        if (opposesStretch) {
+            const auto remainingStretch = currentStretch + deltaForAxis;
+            const auto forceForRemainingStretch = _NSHyperbolicReboundDeltaForElasticDelta(remainingStretch, m_rubberbandHyperbolicCoefficient, viewportLength);
+            return { deltaForAxis, static_cast<float>(forceForRemainingStretch) };
+        }
+
         if (!deltaForAxis)
             return { 0, currentForce };
 
@@ -516,37 +543,37 @@ bool ScrollingEffectsController::shouldAttemptRubberbandingRestoration(const Rub
 bool ScrollingEffectsController::applyScrollDeltaWithStretching(const PlatformWheelEvent& wheelEvent, FloatSize delta, bool isHorizontallyStretched, bool isVerticallyStretched)
 {
     auto eventDelta = (isVerticallyStretched || isHorizontallyStretched) ? -wheelEvent.unacceleratedScrollingDelta() : -wheelEvent.delta();
-    auto affectedSide = affectedSideOnDominantAxis(delta);
+
+    auto horizontalSide = ScrollableArea::targetSideForScrollDelta(delta, ScrollEventAxis::Horizontal);
+    auto verticalSide = ScrollableArea::targetSideForScrollDelta(delta, ScrollEventAxis::Vertical);
 
     const auto horizontalDeltaOpposesStretch = isHorizontallyStretched && m_client.isScrollDeltaOpposingStretch(ScrollEventAxis::Horizontal, delta.width());
     const auto verticalDeltaOpposesStretch = isVerticallyStretched && m_client.isScrollDeltaOpposingStretch(ScrollEventAxis::Vertical, delta.height());
 
-    if (horizontalDeltaOpposesStretch)
-        m_stretchScrollForce.setWidth(0);
-    if (verticalDeltaOpposesStretch)
-        m_stretchScrollForce.setHeight(0);
+    const bool allowsDiagonalRubberbanding = wheelEvent.inputSource() == MouseEventInputSource::Touch;
+    const bool canScrollHorizontally = !isHorizontallyStretched && horizontalSide && !m_client.isPinnedOnSide(*horizontalSide);
+    const bool canScrollVertically = !isVerticallyStretched && verticalSide && !m_client.isPinnedOnSide(*verticalSide);
 
     FloatSize deltaToScroll;
-
     if (delta.width()) {
-        if (!m_client.allowsHorizontalStretching(wheelEvent)) {
-            delta.setWidth(0);
-            eventDelta.setWidth(0);
-        } else if (!isHorizontallyStretched && !m_client.isPinnedOnSide(*affectedSide)) {
+        if (canScrollHorizontally && (allowsDiagonalRubberbanding || m_client.allowsHorizontalStretching(wheelEvent))) {
             delta.scale(scrollWheelMultiplier(), 1);
             deltaToScroll += FloatSize { delta.width(), 0 };
             delta.setWidth(0);
+        } else if (!m_client.allowsHorizontalStretching(wheelEvent)) {
+            delta.setWidth(0);
+            eventDelta.setWidth(0);
         }
     }
 
     if (delta.height()) {
-        if (!m_client.allowsVerticalStretching(wheelEvent)) {
-            delta.setHeight(0);
-            eventDelta.setHeight(0);
-        } else if (!isVerticallyStretched && !m_client.isPinnedOnSide(*affectedSide)) {
+        if (canScrollVertically && (allowsDiagonalRubberbanding || m_client.allowsVerticalStretching(wheelEvent))) {
             delta.scale(1, scrollWheelMultiplier());
             deltaToScroll += FloatSize { 0, delta.height() };
             delta.setHeight(0);
+        } else if (!m_client.allowsVerticalStretching(wheelEvent)) {
+            delta.setHeight(0);
+            eventDelta.setHeight(0);
         }
     }
 
@@ -746,7 +773,7 @@ void ScrollingEffectsController::rubberBandTargetOffsetDidChange()
     startRubberBandAnimation({ }, stretchAmount);
 }
 
-void ScrollingEffectsController::startRubberBandAnimationIfNecessary()
+void ScrollingEffectsController::startRubberBandAnimationIfNecessary(const PlatformWheelEvent& wheelEvent)
 {
     auto timeDelta = MonotonicTime::now() - m_lastMomentumScrollTimestamp;
     if (m_lastMomentumScrollTimestamp && timeDelta >= scrollVelocityZeroingTimeout)
@@ -765,6 +792,16 @@ void ScrollingEffectsController::startRubberBandAnimationIfNecessary()
         return;
 
     auto initialVelocity = m_momentumVelocity;
+
+    bool allowsDiagonalRubberbanding = wheelEvent.inputSource() == MouseEventInputSource::Touch;
+    if (allowsDiagonalRubberbanding) {
+        bool isHorizontallyStretched = stretchAmount.width() || targetOffset.x() != contrainedOffset.x() || m_stretchScrollForce.width();
+        bool isVerticallyStretched = stretchAmount.height() || targetOffset.y() != contrainedOffset.y() || m_stretchScrollForce.height();
+        if (!isHorizontallyStretched)
+            initialVelocity.setWidth(0);
+        if (!isVerticallyStretched)
+            initialVelocity.setHeight(0);
+    }
 
     // Just like normal scrolling, prefer vertical rubberbanding
     if (std::abs(initialVelocity.height()) >= std::abs(initialVelocity.width()))
@@ -833,7 +870,7 @@ enum class WheelEventStatus {
     Unknown
 };
 
-static inline WheelEventStatus NODELETE toWheelEventStatus(PlatformWheelEventPhase phase, PlatformWheelEventPhase momentumPhase)
+NODELETE static inline WheelEventStatus toWheelEventStatus(PlatformWheelEventPhase phase, PlatformWheelEventPhase momentumPhase)
 {
     if (phase == PlatformWheelEventPhase::None) {
         switch (momentumPhase) {

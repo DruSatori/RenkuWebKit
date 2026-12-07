@@ -36,7 +36,6 @@
 #include <stdint.h>
 #include <wtf/Atomics.h>
 #include <wtf/Compiler.h>
-#include <wtf/Expected.h>
 #include <wtf/FastTLS.h>
 #include <wtf/Function.h>
 #include <wtf/HashMap.h>
@@ -55,7 +54,6 @@
 #include <wtf/ThreadingEnums.h>
 #include <wtf/Vector.h>
 #include <wtf/WordLock.h>
-#include <wtf/text/AtomStringTable.h>
 
 #if USE(PTHREADS) && !OS(DARWIN)
 #include <signal.h>
@@ -87,7 +85,7 @@ class PrintStream;
 
 WTF_EXPORT_PRIVATE void initialize();
 
-WTF_EXPORT_PRIVATE bool processIsShuttingDown();
+NODELETE WTF_EXPORT_PRIVATE bool processIsShuttingDown();
 
 class ThreadSuspendLocker {
     WTF_MAKE_NONCOPYABLE(ThreadSuspendLocker);
@@ -130,18 +128,19 @@ public:
     static constexpr SchedulingPolicy defaultSchedulingPolicy = defaultThreadSchedulingPolicy;
 
 #if HAVE(QOS_CLASSES)
-    static dispatch_qos_class_t dispatchQOSClass(QOS);
+    NODELETE static dispatch_qos_class_t dispatchQOSClass(QOS);
 #endif
 
-    // Returns nullptr if thread creation failed.
     // The thread name must be a literal since on some platforms it's passed in to the thread.
     WTF_EXPORT_PRIVATE static Ref<Thread> create(ASCIILiteral threadName, Function<void()>&&, ThreadType = ThreadType::Unknown, QOS = defaultQOS, SchedulingPolicy = defaultSchedulingPolicy, StackAllocationSpecification = { });
+    // Returns nullptr if thread creation failed.
+    WTF_EXPORT_PRIVATE static RefPtr<Thread> tryCreate(ASCIILiteral threadName, Function<void()>&&, ThreadType = ThreadType::Unknown, QOS = defaultQOS, SchedulingPolicy = defaultSchedulingPolicy, StackAllocationSpecification = { });
 
     // Returns Thread object.
-    static Thread& currentSingleton();
+    NODELETE static Thread& currentSingleton();
 
     // Set of all WTF::Thread created threads.
-    WTF_EXPORT_PRIVATE static ThreadSafeWeakHashSet<Thread>& NODELETE allThreads();
+    NODELETE WTF_EXPORT_PRIVATE static ThreadSafeWeakHashSet<Thread>& allThreads();
 
     WTF_EXPORT_PRIVATE unsigned numberOfThreadGroups();
 
@@ -188,7 +187,7 @@ public:
     using PlatformSuspendError = DWORD;
 #endif
 
-    WTF_EXPORT_PRIVATE Expected<void, PlatformSuspendError> suspend(const ThreadSuspendLocker&);
+    WTF_EXPORT_PRIVATE std::expected<void, PlatformSuspendError> suspend(const ThreadSuspendLocker&);
     WTF_EXPORT_PRIVATE void resume(const ThreadSuspendLocker&);
     WTF_EXPORT_PRIVATE size_t getRegisters(const ThreadSuspendLocker&, PlatformRegisters&);
 
@@ -202,6 +201,7 @@ public:
 #if OS(LINUX)
     WTF_EXPORT_PRIVATE static ThreadIdentifier currentID();
     ThreadIdentifier id() const { return m_id; }
+    WTF_EXPORT_PRIVATE static bool mayLowerNiceLevelToZero();
 #endif
     WTF_EXPORT_PRIVATE bool signal(int signalNumber);
 #endif
@@ -210,7 +210,11 @@ public:
     // relativePriority is a value in the range [-15, 0] where a lower value indicates a lower priority.
     WTF_EXPORT_PRIVATE static void setCurrentThreadIsUserInteractive(int relativePriority = 0);
     WTF_EXPORT_PRIVATE static void setCurrentThreadIsUserInitiated(int relativePriority = 0);
-    WTF_EXPORT_PRIVATE static QOS currentThreadQOS();
+    // For a helper thread WTF created that runs different kinds of work. Unlike the functions above, this also
+    // changes the thread's priority on Linux.
+    WTF_EXPORT_PRIVATE static void setCurrentHelperThreadQOS(QOS);
+    // Returns std::nullopt if the current thread has QOS_CLASS_UNSPECIFIED.
+    WTF_EXPORT_PRIVATE static std::optional<QOS> currentThreadQOS();
     WTF_EXPORT_PRIVATE static bool currentThreadIsRealtime();
     bool isRealtime() const { return m_schedulingPolicy == SchedulingPolicy::Realtime; }
 
@@ -229,7 +233,7 @@ public:
     // Called in the thread during initialization.
     // Helpful for platforms where the thread name must be set from within the thread.
     static void initializeCurrentThreadInternal(const char* threadName);
-    static void NODELETE initializeCurrentThreadEvenIfNonWTFCreated();
+    NODELETE static void initializeCurrentThreadEvenIfNonWTFCreated();
 
     WTF_EXPORT_PRIVATE static void yield();
 
@@ -237,27 +241,15 @@ public:
     WTF_EXPORT_PRIVATE static void registerGCThread(GCThreadType);
     WTF_EXPORT_PRIVATE static bool mayBeGCThread();
 
-    WTF_EXPORT_PRIVATE static void NODELETE registerJSThread(Thread&);
+    NODELETE WTF_EXPORT_PRIVATE static void registerJSThread(Thread&);
 
     WTF_EXPORT_PRIVATE void dump(PrintStream& out) const;
 
     static void initializePlatformThreading();
 
-    const StackBounds& stack() const
+    const StackBounds& stack() const LIFETIME_BOUND
     {
         return m_stack;
-    }
-
-    AtomStringTable* atomStringTable()
-    {
-        return m_currentAtomStringTable;
-    }
-
-    AtomStringTable* setCurrentAtomStringTable(AtomStringTable* atomStringTable)
-    {
-        AtomStringTable* oldAtomStringTable = m_currentAtomStringTable;
-        m_currentAtomStringTable = atomStringTable;
-        return oldAtomStringTable;
     }
 
 #if ENABLE(STACK_STATS)
@@ -287,6 +279,11 @@ public:
         m_savedLastStackTop = lastStackTop;
     }
 
+#if OS(WINDOWS)
+    void* lowestPreCommittedStackAddress() const { return m_lowestPreCommittedStackAddress; }
+    void setLowestPreCommittedStackAddress(void* address) { m_lowestPreCommittedStackAddress = address; }
+#endif
+
 #if OS(DARWIN)
     mach_port_t machThread() { return m_platformThread; }
 #endif
@@ -301,15 +298,15 @@ public:
 
     // Returns nullptr if thread-specific storage was not initialized.
 #if OS(WINDOWS)
-    WTF_EXPORT_PRIVATE static Thread* currentMayBeNull();
+    NODELETE WTF_EXPORT_PRIVATE static Thread* currentMayBeNull();
 #else
-    static Thread* currentMayBeNull();
+    NODELETE static Thread* currentMayBeNull();
 #endif
 
 private:
-    void updateSchedulingAttributes(SchedulingState) const;
+    NODELETE void updateSchedulingAttributes(SchedulingState) const;
     // updateSchedulingAttributes for the first time + initialization bookkeeping
-    void initializeSchedulingAttributes();
+    NODELETE void initializeSchedulingAttributes();
 
     static void setCurrentThreadQOS(QOS);
 
@@ -339,10 +336,10 @@ protected:
 #endif
 
 #if HAVE(QOS_CLASSES)
-    static qos_class_t adjustedQOSClass(qos_class_t);
+    NODELETE static qos_class_t adjustedQOSClass(qos_class_t);
 #endif
 
-    static const char* NODELETE normalizeThreadName(const char* threadName);
+    NODELETE static const char* normalizeThreadName(const char* threadName);
 
     enum JoinableState : uint8_t {
         // The default thread state. The thread can be joined on.
@@ -385,7 +382,7 @@ protected:
 
     // Creates and puts an instance of Thread into thread-specific storage.
     static Thread& initializeTLS(Ref<Thread>&&);
-    WTF_EXPORT_PRIVATE static Thread& initializeCurrentTLS();
+    NODELETE WTF_EXPORT_PRIVATE static Thread& initializeCurrentTLS();
 
     JoinableState m_joinableState { Joinable };
     bool m_isShuttingDown : 1 { false };
@@ -403,7 +400,11 @@ protected:
     WordLock m_mutex;
     StackBounds m_stack { StackBounds::emptyBounds() };
     ThreadSafeWeakHashSet<ThreadGroup> m_threadGroups;
-    PlatformThreadHandle m_handle;
+#if OS(WINDOWS)
+    PlatformThreadHandle m_handle { INVALID_HANDLE_VALUE };
+#else
+    PlatformThreadHandle m_handle { };
+#endif
     const uint32_t m_uid;
 #if OS(WINDOWS)
     ThreadIdentifier m_id { 0 };
@@ -421,14 +422,14 @@ protected:
     SpecificStorage m_specificStorage;
 #endif
 
-    AtomStringTable* m_currentAtomStringTable { nullptr };
-    AtomStringTable m_defaultAtomStringTable;
-
 #if ENABLE(STACK_STATS)
     StackStats::PerThreadStats m_stackStats;
 #endif
     void* m_savedStackPointerAtVMEntry { nullptr };
     void* m_savedLastStackTop;
+#if OS(WINDOWS)
+    void* m_lowestPreCommittedStackAddress { nullptr };
+#endif
 public:
     void* m_apiData { nullptr };
     RefPtr<ClientData> m_clientData { nullptr };
@@ -446,7 +447,7 @@ inline Thread* Thread::currentMayBeNull()
 }
 #endif
 
-inline Thread& Thread::currentSingleton()
+SUPPRESS_NODELETE inline Thread& Thread::currentSingleton()
 {
     // WRT WebCore:
     //    Thread::currentSingleton() is used on main thread before it could possibly be used

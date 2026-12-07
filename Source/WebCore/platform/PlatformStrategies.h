@@ -49,7 +49,7 @@ public:
 #endif
 
 protected:
-    WEBCORE_EXPORT PlatformStrategies();
+    NODELETE WEBCORE_EXPORT PlatformStrategies();
     WEBCORE_EXPORT virtual ~PlatformStrategies();
 
 private:
@@ -71,8 +71,8 @@ private:
 #endif
 };
 
-bool NODELETE hasPlatformStrategies();
-WEBCORE_EXPORT PlatformStrategies* NODELETE platformStrategies();
-WEBCORE_EXPORT void NODELETE setPlatformStrategies(PlatformStrategies*);
+NODELETE bool hasPlatformStrategies();
+NODELETE WEBCORE_EXPORT PlatformStrategies* platformStrategies();
+NODELETE WEBCORE_EXPORT void setPlatformStrategies(PlatformStrategies*);
     
 } // namespace WebCore

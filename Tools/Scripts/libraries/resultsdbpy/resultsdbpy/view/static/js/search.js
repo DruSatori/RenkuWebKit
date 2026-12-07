@@ -22,7 +22,7 @@
 // THE POSSIBILITY OF SUCH DAMAGE.
 
 import {DOM, REF} from '/library/js/Ref.js';
-import {QueryModifier, paramsToQuery} from '/assets/js/common.js';
+import {QueryModifier, escapeHTML, paramsToQuery} from '/assets/js/common.js';
 
 const LIMIT = 10;
 
@@ -54,7 +54,7 @@ function SearchBar(callback, suites) {
                             }
                         });
                         ++count;
-                        return `<li ref="${candidateRef}" style="cursor: pointer;">${test} (${key})</li>`;
+                        return `<li ref="${candidateRef}" style="cursor: pointer;">${escapeHTML(test)} (${escapeHTML(key)})</li>`;
                     }).join('');
                 }).join('') + `<div class="spinner tiny" ${inFlight > 0 ? '' : 'style="display: none;"'}></div>`);
 
@@ -203,8 +203,12 @@ function SearchBar(callback, suites) {
                         callback(pairs, false);
                     }
                     closeSearch();
-                } else if (event.keyCode == 0x1B /* DOM_VK_ESCAPE */)
+                } else if (event.keyCode == 0x1B /* DOM_VK_ESCAPE */) {
+                    currentDispatch = Date.now();
                     candidatesRef.setState({candidates: {}});
+                    event.preventDefault();
+                    element.blur();
+                }
             });
             element.onpaste = (event) => {
                 let ignoring = false;

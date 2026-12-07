@@ -53,7 +53,7 @@ public:
 
     LegacyCDM& cdm() const { return m_cdm; }
 
-    void NODELETE ref() const final;
+    NODELETE void ref() const final;
     void deref() const final;
 
 private:

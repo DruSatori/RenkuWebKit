@@ -42,7 +42,7 @@ public:
     // FIXME: remove platform-specific code.
     static void ensureWebsiteDataStoreSession(const WebsiteDataStoreParameters&);
 
-    WebLocalFrameLoaderClient* NODELETE webFrameLoaderClient() const;
+    NODELETE WebLocalFrameLoaderClient* webFrameLoaderClient() const;
 
 private:
     WebFrameNetworkingContext(WebCore::LocalFrame* frame)
@@ -55,7 +55,7 @@ private:
     RetainPtr<CFDataRef> sourceApplicationAuditData() const override;
     String sourceApplicationIdentifier() const override;
     WebCore::ResourceError blockedError(const WebCore::ResourceRequest&) const override;
-    WebCore::NetworkStorageSession* storageSession() const override { return nullptr; }
+    WebCore::CookieStorageSession* storageSession() const override { return nullptr; }
 };
 
 }

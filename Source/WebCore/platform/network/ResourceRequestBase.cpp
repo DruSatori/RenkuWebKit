@@ -52,7 +52,7 @@ double ResourceRequestBase::s_defaultTimeoutInterval = 0;
 
 inline const ResourceRequest& ResourceRequestBase::asResourceRequest() const
 {
-    return *static_cast<const ResourceRequest*>(this);
+    return downcast<ResourceRequest>(*this);
 }
 
 ResourceRequest ResourceRequestBase::isolatedCopy() const
@@ -69,7 +69,7 @@ void ResourceRequestBase::setAsIsolatedCopy(const ResourceRequest& other)
     setTimeoutInterval(other.timeoutInterval());
     setFirstPartyForCookies(other.firstPartyForCookies().isolatedCopy());
     setHTTPMethod(other.httpMethod().isolatedCopy());
-    setPriority(other.priority());
+    setInternalPriority(other.internalPriority());
     setRequester(other.requester());
     setInitiatorIdentifier(other.initiatorIdentifier().isolatedCopy());
     setShouldBlockThirdPartyStorage(other.shouldBlockThirdPartyStorage());
@@ -105,6 +105,7 @@ void ResourceRequestBase::setAsIsolatedCopy(const ResourceRequest& other)
     setUseAdvancedPrivacyProtections(other.useAdvancedPrivacyProtections());
     setDidFilterLinkDecoration(other.didFilterLinkDecoration());
     setIsPrivateTokenUsageByThirdPartyAllowed(other.isPrivateTokenUsageByThirdPartyAllowed());
+    setLatchedThirdPartyCookieBlockingDecision(other.latchedThirdPartyCookieBlockingDecision());
 }
 
 bool ResourceRequestBase::isEmpty() const
@@ -131,6 +132,9 @@ const URL& ResourceRequestBase::url() const
 void ResourceRequestBase::setURL(URL&& url, bool didFilterLinkDecoration)
 {
     updateResourceRequest();
+
+    if (m_requestData.m_url == url && m_requestData.m_didFilterLinkDecoration == didFilterLinkDecoration)
+        return;
 
     m_requestData.m_url = WTF::move(url);
     m_requestData.m_didFilterLinkDecoration = didFilterLinkDecoration;
@@ -210,7 +214,8 @@ bool ResourceRequestBase::upgradeInsecureRequestIfNeeded(URL& url, ShouldUpgrade
         return false;
 
     // Do not automatically upgrade localhost or IP address connections unless the CSP policy requires it.
-    bool isHostLocalhostOrIPaddress = SecurityOrigin::isLocalhostAddress(url.host()) || URL::hostIsIPAddress(url.host());
+    auto host = url.host();
+    bool isHostLocalhostOrIPaddress = SecurityOrigin::isLocalhostAddress(host) || URL::hostIsIPAddress(host);
     if (isHostLocalhostOrIPaddress && shouldUpgradeLocalhostAndIPAddress == ShouldUpgradeLocalhostAndIPAddress::No)
         return false;
 
@@ -604,21 +609,21 @@ void ResourceRequestBase::setAllowCookies(bool allowCookies)
     m_platformRequestUpdated = false;
 }
 
-ResourceLoadPriority ResourceRequestBase::priority() const
+ResourceLoadPriority ResourceRequestBase::internalPriority() const
 {
     updateResourceRequest();
 
-    return m_requestData.m_priority;
+    return m_requestData.m_internalPriority;
 }
 
-void ResourceRequestBase::setPriority(ResourceLoadPriority priority)
+void ResourceRequestBase::setInternalPriority(ResourceLoadPriority priority)
 {
     updateResourceRequest();
 
-    if (m_requestData.m_priority == priority)
+    if (m_requestData.m_internalPriority == priority)
         return;
 
-    m_requestData.m_priority = priority;
+    m_requestData.m_internalPriority = priority;
 
     m_platformRequestUpdated = false;
 }
@@ -736,6 +741,11 @@ void ResourceRequestBase::setWasSchemeOptimisticallyUpgraded(bool wasSchemeOptim
     m_requestData.m_wasSchemeOptimisticallyUpgraded = wasSchemeOptimisticallyUpgraded;
 }
 
+void ResourceRequestBase::setLatchedThirdPartyCookieBlockingDecision(ThirdPartyCookieBlockingDecision decision)
+{
+    m_requestData.m_latchedThirdPartyCookieBlockingDecision = decision;
+}
+
 bool equalIgnoringHeaderFields(const ResourceRequestBase& a, const ResourceRequestBase& b)
 {
     if (a.url() != b.url())
@@ -762,7 +772,7 @@ bool equalIgnoringHeaderFields(const ResourceRequestBase& a, const ResourceReque
     if (a.allowCookies() != b.allowCookies())
         return false;
     
-    if (a.priority() != b.priority())
+    if (a.internalPriority() != b.internalPriority())
         return false;
 
     if (a.requester() != b.requester())

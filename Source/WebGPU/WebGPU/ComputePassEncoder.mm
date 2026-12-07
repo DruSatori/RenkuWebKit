@@ -35,9 +35,10 @@
 #import "IsValidToUseWith.h"
 #import "Pipeline.h"
 #import "QuerySet.h"
+#import <wtf/Borrow.h>
 #import <wtf/TZoneMallocInlines.h>
 
-namespace WebGPU {
+namespace WebGPU::Metal {
 
 #define RETURN_IF_FINISHED() \
 if (!m_parentEncoder->isLocked() || m_parentEncoder->isFinished()) { \
@@ -52,7 +53,7 @@ if (!m_computeCommandEncoder || !m_parentEncoder->isValid() || !protect(m_parent
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(ComputePassEncoder);
 
-ComputePassEncoder::ComputePassEncoder(id<MTLComputeCommandEncoder> computeCommandEncoder, const WGPUComputePassDescriptor&, CommandEncoder& parentEncoder, Device& device)
+ComputePassEncoder::ComputePassEncoder(id<MTLComputeCommandEncoder> computeCommandEncoder, const WebGPU::ComputePassDescriptor&, CommandEncoder& parentEncoder, Device& device)
     : m_computeCommandEncoder(computeCommandEncoder)
     , m_device(device)
     , m_parentEncoder(parentEncoder)
@@ -83,13 +84,13 @@ struct EntryUsageData {
     EntryUsage usage;
     uint32_t bindGroup;
 };
-using EntryMap = HashMap<uint64_t, EntryUsageData, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>>;
+using EntryMap = HashMap<uint64_t, EntryUsageData>;
 using TextureEntryMapContainer = HashMap<const void*, EntryMap>;
 using EntryMapContainer = HashMap<const void*, EntryUsage>;
 struct BindGroupId {
     uint32_t bindGroup { 0 };
 };
-static bool addTextureToActiveResources(const void* resourceAddress, id<MTLResource> mtlResource, OptionSet<BindGroupEntryUsage> initialUsage, TextureEntryMapContainer& usagesForResource, BindGroupId bindGroup, uint32_t baseMipLevel, uint32_t baseArrayLayer, WGPUTextureAspect aspect)
+static bool addTextureToActiveResources(const void* resourceAddress, id<MTLResource> mtlResource, OptionSet<BindGroupEntryUsage> initialUsage, TextureEntryMapContainer& usagesForResource, BindGroupId bindGroup, uint32_t baseMipLevel, uint32_t baseArrayLayer, WebGPU::TextureAspect aspect)
 {
     UNUSED_PARAM(mtlResource);
 
@@ -136,18 +137,18 @@ static bool addResourceToActiveResources(const void* resourceAddress, OptionSet<
 
 static bool addResourceToActiveResources(const TextureView& texture, OptionSet<BindGroupEntryUsage> resourceUsage, BindGroupId bindGroup, auto& usagesForResource)
 {
-    WGPUTextureAspect textureAspect = texture.aspect();
-    if (textureAspect != WGPUTextureAspect_All)
+    WebGPU::TextureAspect textureAspect = texture.aspect();
+    if (textureAspect != WebGPU::TextureAspect::All)
         return addTextureToActiveResources(&texture.apiParentTexture(), texture.parentTexture(), resourceUsage, usagesForResource, bindGroup, texture.baseMipLevel(), texture.baseArrayLayer(), textureAspect);
 
-    return addTextureToActiveResources(&texture.apiParentTexture(), texture.parentTexture(), resourceUsage, usagesForResource, bindGroup, texture.baseMipLevel(), texture.baseArrayLayer(), WGPUTextureAspect_DepthOnly) && addTextureToActiveResources(&texture.apiParentTexture(), texture.parentTexture(), resourceUsage, usagesForResource, bindGroup, texture.baseMipLevel(), texture.baseArrayLayer(), WGPUTextureAspect_StencilOnly);
+    return addTextureToActiveResources(&texture.apiParentTexture(), texture.parentTexture(), resourceUsage, usagesForResource, bindGroup, texture.baseMipLevel(), texture.baseArrayLayer(), WebGPU::TextureAspect::DepthOnly) && addTextureToActiveResources(&texture.apiParentTexture(), texture.parentTexture(), resourceUsage, usagesForResource, bindGroup, texture.baseMipLevel(), texture.baseArrayLayer(), WebGPU::TextureAspect::StencilOnly);
 }
 
 static bool addResourceToActiveResources(const Texture& texture, OptionSet<BindGroupEntryUsage> resourceUsage, BindGroupId bindGroup, auto& usagesForResource)
 {
     constexpr uint32_t baseMipLevel = 0;
     constexpr uint32_t baseArrayLayer = 0;
-    return addTextureToActiveResources(&texture, texture.texture(), resourceUsage, usagesForResource, bindGroup, baseMipLevel, baseArrayLayer, WGPUTextureAspect_DepthOnly) && addTextureToActiveResources(&texture, texture.texture(), resourceUsage, usagesForResource, bindGroup, baseMipLevel, baseArrayLayer, WGPUTextureAspect_StencilOnly);
+    return addTextureToActiveResources(&texture, texture.texture(), resourceUsage, usagesForResource, bindGroup, baseMipLevel, baseArrayLayer, WebGPU::TextureAspect::DepthOnly) && addTextureToActiveResources(&texture, texture.texture(), resourceUsage, usagesForResource, bindGroup, baseMipLevel, baseArrayLayer, WebGPU::TextureAspect::StencilOnly);
 }
 
 static bool addResourceToActiveResources(const BindGroupEntryUsageData::Resource& resource, OptionSet<BindGroupEntryUsage> resourceUsage, BindGroupId bindGroup, EntryMapContainer& usagesForResource, TextureEntryMapContainer& textureUsagesForResource, CommandEncoder& parentEncoder)
@@ -191,11 +192,6 @@ void ComputePassEncoder::executePreDispatchCommands(const Buffer* indirectBuffer
     }
     [computeCommandEncoder() setComputePipelineState:pipeline->computePipelineState()];
 
-    EntryMapContainer usagesForResource;
-    TextureEntryMapContainer textureUsagesForResource;
-    if (indirectBuffer)
-        addResourceToActiveResources(indirectBuffer, BindGroupEntryUsage::Input, usagesForResource);
-
     Ref pipelineLayout = pipeline->pipelineLayout();
     auto pipelineLayoutCount = pipelineLayout->numberOfBindGroupLayouts();
     auto pipelineIdentifier = pipeline->uniqueId();
@@ -223,34 +219,52 @@ void ComputePassEncoder::executePreDispatchCommands(const Buffer* indirectBuffer
         [computeCommandEncoder() setBuffer:group->computeArgumentBuffer() offset:0 atIndex:bindGroupIndex];
     }
 
-    for (auto& kvp : m_bindGroupResources) {
-        auto bindGroupIndex = kvp.key;
-        if (bindGroupIndex >= pipelineLayoutCount)
-            continue;
+    if (!m_bindGroupResources.isEmpty() || indirectBuffer) {
+        EntryMapContainer usagesForResource;
+        TextureEntryMapContainer textureUsagesForResource;
+        if (indirectBuffer)
+            addResourceToActiveResources(indirectBuffer, BindGroupEntryUsage::Input, usagesForResource);
 
-        Ref bindGroupLayout = pipelineLayout->bindGroupLayout(bindGroupIndex);
-        for (auto* bindGroupResources : kvp.value) {
-            for (size_t i = 0, sz = bindGroupResources->mtlResources.size(); i < sz; ++i) {
-                auto& usageData = bindGroupResources->resourceUsages[i];
-                constexpr ShaderStage shaderStages[] = { ShaderStage::Vertex, ShaderStage::Fragment, ShaderStage::Compute, ShaderStage::Undefined };
-                std::optional<BindGroupLayout::StageMapValue> bindingAccess;
-                for (auto shaderStage : shaderStages) {
-                    bindingAccess = bindGroupLayout->bindingAccessForBindingIndex(usageData.binding, shaderStage);
-                    if (bindingAccess)
-                        break;
-                }
-                if (!bindingAccess)
-                    continue;
+        for (auto& kvp : m_bindGroupResources) {
+            auto bindGroupIndex = kvp.key;
+            if (bindGroupIndex >= pipelineLayoutCount)
+                continue;
 
-                if (!addResourceToActiveResources(usageData.resource, usageData.usage, BindGroupId { bindGroupIndex }, usagesForResource, textureUsagesForResource, protect(m_parentEncoder))) {
-                    makeInvalid(@"GPUComputePassEncoder.executePreDispatchCommands - could not track resource");
-                    return;
+            Ref bindGroupLayout = pipelineLayout->bindGroupLayout(bindGroupIndex);
+            for (auto* bindGroupResources : borrow(kvp.value)) {
+                for (size_t i = 0, sz = bindGroupResources->mtlResources.size(); i < sz; ++i) {
+                    auto& usageData = bindGroupResources->resourceUsages[i];
+                    constexpr ShaderStage shaderStages[] = { ShaderStage::Compute, ShaderStage::Vertex, ShaderStage::Fragment, ShaderStage::Undefined };
+                    std::optional<BindGroupLayout::StageMapValue> bindingAccess;
+                    for (auto shaderStage : shaderStages) {
+                        bindingAccess = bindGroupLayout->bindingAccessForBindingIndex(usageData.binding, shaderStage);
+                        if (bindingAccess)
+                            break;
+                    }
+                    if (!bindingAccess)
+                        continue;
+
+                    if (!addResourceToActiveResources(usageData.resource, usageData.usage, BindGroupId { bindGroupIndex }, usagesForResource, textureUsagesForResource, protect(m_parentEncoder))) {
+                        makeInvalid(@"GPUComputePassEncoder.executePreDispatchCommands - could not track resource");
+                        return;
+                    }
                 }
             }
         }
+
+        m_bindGroupResources.clear();
     }
 
-    m_bindGroupResources.clear();
+    auto requiredImmediateSlots = pipeline->requiredImmediateSlots();
+    if ((m_setImmediateSlots & requiredImmediateSlots) != requiredImmediateSlots) {
+        makeInvalid(@"Missing required immediate data slots prior to dispatch");
+        return;
+    }
+
+    if (pipeline->usesImmediates() && m_immediatesDirty) {
+        [computeCommandEncoder() setBytes:m_immediateData.data() length:m_immediateData.size() atIndex:m_device->maxBuffersForComputeStage() + 1];
+        m_immediatesDirty = false;
+    }
 
     if (!m_computeDynamicOffsets.size())
         return;
@@ -258,14 +272,14 @@ void ComputePassEncoder::executePreDispatchCommands(const Buffer* indirectBuffer
     for (auto& kvp : m_bindGroupDynamicOffsets) {
         Ref pipelineLayout = pipeline->pipelineLayout();
         auto bindGroupIndex = kvp.key;
-        if (!pipelineLayout->updateComputeOffsets(bindGroupIndex, kvp.value, m_computeDynamicOffsets)) {
+        if (!pipelineLayout->updateComputeOffsets(bindGroupIndex, kvp.value, borrow(m_computeDynamicOffsets)->mutableSpan())) {
             makeInvalid(@"Invalid offset calculation");
             return;
         }
     }
 
     if (m_computeDynamicOffsets != m_priorComputeDynamicOffsets) {
-        [computeCommandEncoder() setBytes:&m_computeDynamicOffsets[0] length:m_computeDynamicOffsets.size() * sizeof(m_computeDynamicOffsets[0]) atIndex:m_device->maxBuffersForComputeStage()];
+        [computeCommandEncoder() setBytes:&borrow(m_computeDynamicOffsets)[0] length:m_computeDynamicOffsets.size() * sizeof(m_computeDynamicOffsets[0]) atIndex:m_device->maxBuffersForComputeStage()];
         m_priorComputeDynamicOffsets = m_computeDynamicOffsets;
     }
 }
@@ -275,8 +289,10 @@ void ComputePassEncoder::dispatch(uint32_t x, uint32_t y, uint32_t z)
     RETURN_IF_FINISHED();
     executePreDispatchCommands();
     auto dimensionMax = m_device->limits().maxComputeWorkgroupsPerDimension;
-    if (x > dimensionMax || y > dimensionMax || z > dimensionMax) {
-        makeInvalid([NSString stringWithFormat:@"x(%u) > dimensionMax(%u) || y(%u) > dimensionMax(%u) || z(%u) > dimensionMax(%u)", x, dimensionMax, y, dimensionMax, z, dimensionMax]);
+    auto maxLinearWorkgroups = m_pipeline ? m_pipeline->maxLinearIndexingWorkgroups() : std::numeric_limits<uint64_t>::max();
+    auto totalWorkgroups = checkedProduct<uint64_t>(x, y, z);
+    if (x > dimensionMax || y > dimensionMax || z > dimensionMax || totalWorkgroups.hasOverflowed() || totalWorkgroups.value() > maxLinearWorkgroups) {
+        makeInvalid([NSString stringWithFormat:@"dispatchWorkgroups(%u, %u, %u) exceeds maxComputeWorkgroupsPerDimension(%u) or linear indexing workgroup limit(%llu)", x, y, z, dimensionMax, static_cast<unsigned long long>(maxLinearWorkgroups)]);
         return;
     }
 
@@ -296,7 +312,7 @@ id<MTLBuffer> ComputePassEncoder::runPredispatchIndirectCallValidation(const Buf
         options.fastMathEnabled = YES;
         ALLOW_DEPRECATED_DECLARATIONS_END
         NSError *error = nil;
-        id<MTLLibrary> library = [mtlDevice newLibraryWithSource:[NSString stringWithFormat:@"[[kernel]] void csDispatchClamp(device const uint* indirectBuffer, device uint* dispatchCallBuffer, uint index [[thread_position_in_grid]]) { dispatchCallBuffer[index] = metal::select(indirectBuffer[index], 0u, indirectBuffer[index] > %u); }", dimensionMax] options:options error:&error];
+        id<MTLLibrary> library = [mtlDevice newLibraryWithSource:[NSString stringWithFormat:@"[[kernel]] void csDispatchClamp(device const uint* indirectBuffer [[buffer(0)]], device uint* dispatchCallBuffer [[buffer(1)]], constant ulong& maxLinearWorkgroups [[buffer(2)]], uint index [[thread_position_in_grid]]) { ulong totalWorkgroups = ulong(indirectBuffer[0]) * ulong(indirectBuffer[1]) * ulong(indirectBuffer[2]); dispatchCallBuffer[index] = metal::select(indirectBuffer[index], 0u, (indirectBuffer[index] > %u) || (totalWorkgroups > maxLinearWorkgroups)); }", dimensionMax] options:options error:&error];
         if (error)
             WTFLogAlways("%@", error); // NOLINT
 
@@ -307,9 +323,11 @@ id<MTLBuffer> ComputePassEncoder::runPredispatchIndirectCallValidation(const Buf
     auto device = m_device;
     id<MTLComputePipelineState> computePipelineState = device->dispatchCallPipelineState(function);
     id<MTLBuffer> dispatchCallBuffer = device->dispatchCallBuffer();
+    uint64_t maxLinearWorkgroups = m_pipeline ? m_pipeline->maxLinearIndexingWorkgroups() : std::numeric_limits<uint64_t>::max();
     [computeCommandEncoder() setComputePipelineState:computePipelineState];
     [computeCommandEncoder() setBuffer:indirectBuffer.buffer() offset:indirectOffset atIndex:0];
     [computeCommandEncoder() setBuffer:dispatchCallBuffer offset:0 atIndex:1];
+    [computeCommandEncoder() setBytes:&maxLinearWorkgroups length:sizeof(maxLinearWorkgroups) atIndex:2];
     [computeCommandEncoder() dispatchThreads:MTLSizeMake(3, 1, 1) threadsPerThreadgroup:MTLSizeMake(3, 1, 1)];
     return dispatchCallBuffer;
 }
@@ -323,8 +341,8 @@ void ComputePassEncoder::dispatchIndirect(const Buffer& indirectBuffer, uint64_t
     }
 
     auto indirectOffsetSum = checkedSum<uint64_t>(indirectOffset, 3 * sizeof(uint32_t));
-    if ((indirectOffset % 4) || !(indirectBuffer.usage() & WGPUBufferUsage_Indirect) || indirectOffsetSum.hasOverflowed() || (indirectOffsetSum.value() > indirectBuffer.initialSize())) {
-        makeInvalid([NSString stringWithFormat:@"GPUComputePassEncoder.dispatchIndirect: (indirectOffset(%llu) mod 4) || !(indirectBuffer.usage(%u) & WGPUBufferUsage_Indirect(%u)) || indirectOffsetSum.hasOverflowed(%d) || (indirectOffsetSum(%llu) > indirectBuffer.initialSize(%llu))", indirectOffset, indirectBuffer.usage(), WGPUBufferUsage_Indirect, indirectOffsetSum.hasOverflowed(), indirectOffsetSum.hasOverflowed() ? 0 : indirectOffsetSum.value(), indirectBuffer.initialSize()]);
+    if ((indirectOffset % 4) || !indirectBuffer.usage().contains(WebGPU::BufferUsage::Indirect) || indirectOffsetSum.hasOverflowed() || (indirectOffsetSum.value() > indirectBuffer.initialSize())) {
+        makeInvalid([NSString stringWithFormat:@"GPUComputePassEncoder.dispatchIndirect: (indirectOffset(%llu) mod 4) || !(indirectBuffer.usage(%llu) & BufferUsage::Indirect(%llu)) || indirectOffsetSum.hasOverflowed(%d) || (indirectOffsetSum(%llu) > indirectBuffer.initialSize(%llu))", indirectOffset, static_cast<unsigned long long>(indirectBuffer.usage().toRaw()), static_cast<unsigned long long>(WebGPU::BufferUsage::Indirect), indirectOffsetSum.hasOverflowed(), indirectOffsetSum.hasOverflowed() ? 0 : indirectOffsetSum.value(), indirectBuffer.initialSize()]);
         return;
     }
 
@@ -347,15 +365,41 @@ void ComputePassEncoder::endPass()
     }
     m_passEnded = true;
 
-    RETURN_IF_FINISHED();
+    // https://gpuweb.github.io/gpuweb/#dom-gpucomputepassencoder-end
+    // A pass begun while the command encoder was already locked by another pass never took the
+    // encoder over. Ending it is a validation error the page can catch, not a silent no-op.
+    if (m_encoderStateWasNotOpen) {
+        protect(m_device)->generateAValidationError([NSString stringWithFormat:@"%s: failed as the command encoder was not open when the pass began", __PRETTY_FUNCTION__]);
+        return;
+    }
 
     auto parentEncoder = m_parentEncoder;
 
+    // Spelled out rather than RETURN_IF_FINISHED() because ending a pass hands the command encoder
+    // back and only then looks at whether the pass ended in a good state, so every path from here
+    // unlocks the encoder. A pass that ended badly invalidates its encoder instead of leaving it
+    // locked: a later pass can still be begun on an invalid encoder.
+    if (!parentEncoder->isLocked() || parentEncoder->isFinished()) {
+        protect(m_device)->generateAValidationError([NSString stringWithFormat:@"%s: failed as encoding has finished", __PRETTY_FUNCTION__]);
+        m_computeCommandEncoder = nil;
+        return;
+    }
+
     auto passIsValid = isValid();
     if (m_debugGroupStackSize || !passIsValid) {
-        parentEncoder->endEncoding(m_computeCommandEncoder);
+        // An already-invalidated pass has handed its command encoder back already.
+        if (m_computeCommandEncoder)
+            parentEncoder->endEncoding(m_computeCommandEncoder);
         m_computeCommandEncoder = nil;
+        parentEncoder->lock(false);
         parentEncoder->makeInvalid([NSString stringWithFormat:@"ComputePassEncoder.endPass failure, m_debugGroupStackSize = %llu, isValid = %d, error = %@", m_debugGroupStackSize, passIsValid, m_lastErrorString]);
+        return;
+    }
+
+    if (!parentEncoder->isValid() || !parentEncoder->encoderIsCurrent(m_computeCommandEncoder)) {
+        m_computeCommandEncoder = nil;
+        parentEncoder->lock(false);
+        parentEncoder->makeInvalid(@"ComputePassEncoder.endPass: the pass no longer holds the command encoder");
         return;
     }
 
@@ -448,8 +492,46 @@ static void setCommandEncoder(const BindGroupEntryUsageData::Resource& resource,
     });
 }
 
-void ComputePassEncoder::setBindGroup(uint32_t groupIndex, const BindGroup* groupPtr, std::optional<Vector<uint32_t>>&& dynamicOffsets)
+void ComputePassEncoder::setPipeline(const WebGPU::ComputePipeline& pipeline)
 {
+    setPipeline(downcast<ComputePipeline>(pipeline));
+}
+
+void ComputePassEncoder::dispatchIndirect(const WebGPU::Buffer& indirectBuffer, uint64_t indirectOffset)
+{
+    dispatchIndirect(downcast<Buffer>(indirectBuffer), indirectOffset);
+}
+
+void ComputePassEncoder::setBindGroup(uint32_t groupIndex, const WebGPU::BindGroup* group, std::optional<std::span<const uint32_t>> dynamicOffsets)
+{
+    setBindGroup(groupIndex, downcast<BindGroup>(group), dynamicOffsets);
+}
+
+void ComputePassEncoder::setImmediates(uint32_t rangeOffset, std::span<const uint8_t> data)
+{
+    RETURN_IF_FINISHED();
+
+    auto endOffset = checkedSum<uint64_t>(rangeOffset, data.size());
+    if ((rangeOffset % 4) || (data.size() % 4) || endOffset.hasOverflowed() || endOffset.value() > m_device->limits().maxImmediateSize) {
+        makeInvalid(@"GPUComputePassEncoder.setImmediates: invalid rangeOffset or contentSize");
+        return;
+    }
+
+    if (data.size()) {
+        memcpySpan(std::span { m_immediateData }.subspan(rangeOffset, data.size()), data);
+        for (size_t slot = rangeOffset / 4, endSlot = endOffset.value() / 4; slot < endSlot; ++slot)
+            m_setImmediateSlots |= (1ull << slot);
+        m_immediatesDirty = true;
+    }
+}
+
+void ComputePassEncoder::setBindGroup(uint32_t groupIndex, const BindGroup* groupPtr, std::optional<std::span<const uint32_t>> apiDynamicOffsets)
+{
+    // The encoder keeps the dynamic offsets.
+    std::optional<Vector<uint32_t>> dynamicOffsets;
+    if (apiDynamicOffsets)
+        dynamicOffsets = Vector<uint32_t> { *apiDynamicOffsets };
+
     RETURN_IF_FINISHED();
 
     auto dynamicOffsetCount = (groupPtr && groupPtr->bindGroupLayout()) ? groupPtr->bindGroupLayout()->dynamicBufferCount() : 0;
@@ -477,7 +559,7 @@ void ComputePassEncoder::setBindGroup(uint32_t groupIndex, const BindGroup* grou
         makeInvalid(@"GPUComputePassEncoder.setBindGroup: bind group is nil");
         return;
     }
-    if (NSString* error = bindGroupLayout->errorValidatingDynamicOffsets(dynamicOffsets ? dynamicOffsets->span() : std::span<const uint32_t> { }, group, m_maxDynamicOffsetAtIndex[groupIndex])) {
+    if (NSString* error = bindGroupLayout->errorValidatingDynamicOffsets(dynamicOffsets ? borrow(*dynamicOffsets)->span() : std::span<const uint32_t> { }, group, m_maxDynamicOffsetAtIndex[groupIndex])) {
         makeInvalid([NSString stringWithFormat:@"GPUComputePassEncoder.setBindGroup: %@", error]);
         return;
     }
@@ -491,13 +573,14 @@ void ComputePassEncoder::setBindGroup(uint32_t groupIndex, const BindGroup* grou
     Vector<const BindableResources*> resourceList;
     for (const auto& resource : group.resources()) {
         if (resource.renderStages == BindGroup::MTLRenderStageCompute && resource.mtlResources.size())
-            [computeCommandEncoder() useResources:&resource.mtlResources[0] count:resource.mtlResources.size() usage:resource.usage];
+            [computeCommandEncoder() useResources:&borrow(resource.mtlResources)[0] count:resource.mtlResources.size() usage:resource.usage];
 
         ASSERT(resource.mtlResources.size() == resource.resourceUsages.size());
         resourceList.append(&resource);
         ASSERT(resource.mtlResources.size() == resource.resourceUsages.size());
         for (size_t i = 0, sz = resource.mtlResources.size(); i < sz; ++i) {
             auto& resourceUsage = resource.resourceUsages[i];
+            m_parentEncoder->addResidentResource(resource.mtlResources[i]);
             setCommandEncoder(resourceUsage.resource, m_parentEncoder);
         }
     }
@@ -539,61 +622,4 @@ id<MTLComputeCommandEncoder> ComputePassEncoder::computeCommandEncoder() const
 
 #undef RETURN_IF_FINISHED
 
-} // namespace WebGPU
-
-#pragma mark WGPU Stubs
-
-void NODELETE wgpuComputePassEncoderReference(WGPUComputePassEncoder computePassEncoder)
-{
-    WebGPU::fromAPI(computePassEncoder).ref();
-}
-
-void wgpuComputePassEncoderRelease(WGPUComputePassEncoder computePassEncoder)
-{
-    WebGPU::fromAPI(computePassEncoder).deref();
-}
-
-void wgpuComputePassEncoderDispatchWorkgroups(WGPUComputePassEncoder computePassEncoder, uint32_t x, uint32_t y, uint32_t z)
-{
-    protect(WebGPU::fromAPI(computePassEncoder))->dispatch(x, y, z);
-}
-
-void wgpuComputePassEncoderDispatchWorkgroupsIndirect(WGPUComputePassEncoder computePassEncoder, WGPUBuffer indirectBuffer, uint64_t indirectOffset)
-{
-    protect(WebGPU::fromAPI(computePassEncoder))->dispatchIndirect(protect(WebGPU::fromAPI(indirectBuffer)), indirectOffset);
-}
-
-void wgpuComputePassEncoderEnd(WGPUComputePassEncoder computePassEncoder)
-{
-    protect(WebGPU::fromAPI(computePassEncoder))->endPass();
-}
-
-void wgpuComputePassEncoderInsertDebugMarker(WGPUComputePassEncoder computePassEncoder, const char* markerLabel)
-{
-    protect(WebGPU::fromAPI(computePassEncoder))->insertDebugMarker(WebGPU::fromAPI(markerLabel));
-}
-
-void wgpuComputePassEncoderPopDebugGroup(WGPUComputePassEncoder computePassEncoder)
-{
-    protect(WebGPU::fromAPI(computePassEncoder))->popDebugGroup();
-}
-
-void wgpuComputePassEncoderPushDebugGroup(WGPUComputePassEncoder computePassEncoder, const char* groupLabel)
-{
-    protect(WebGPU::fromAPI(computePassEncoder))->pushDebugGroup(WebGPU::fromAPI(groupLabel));
-}
-
-void wgpuComputePassEncoderSetBindGroup(WGPUComputePassEncoder computePassEncoder, uint32_t groupIndex, WGPUBindGroup group, std::optional<Vector<uint32_t>>&& dynamicOffsets)
-{
-    protect(WebGPU::fromAPI(computePassEncoder))->setBindGroup(groupIndex, group ? protect(WebGPU::fromAPI(group)).ptr() : nullptr, WTF::move(dynamicOffsets));
-}
-
-void wgpuComputePassEncoderSetPipeline(WGPUComputePassEncoder computePassEncoder, WGPUComputePipeline pipeline)
-{
-    protect(WebGPU::fromAPI(computePassEncoder))->setPipeline(protect(WebGPU::fromAPI(pipeline)));
-}
-
-void wgpuComputePassEncoderSetLabel(WGPUComputePassEncoder computePassEncoder, const char* label)
-{
-    protect(WebGPU::fromAPI(computePassEncoder))->setLabel(WebGPU::fromAPI(label));
-}
+} // namespace WebGPU::Metal

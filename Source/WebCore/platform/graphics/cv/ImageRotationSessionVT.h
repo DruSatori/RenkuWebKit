@@ -29,7 +29,11 @@
 #include <WebCore/FloatSize.h>
 #include <wtf/TZoneMalloc.h>
 
+#if HAVE(VT_PIXEL_ROTATION_SESSION)
+typedef struct CF_BRIDGED_TYPE(id) OpaqueVTPixelRotationSession* VTPixelRotationSessionRef;
+#else
 typedef struct OpaqueVTImageRotationSession* VTImageRotationSessionRef;
+#endif
 typedef struct CF_BRIDGED_TYPE(id) __CVBuffer *CVPixelBufferRef;
 typedef struct __CVPixelBufferPool* CVPixelBufferPoolRef;
 
@@ -56,7 +60,7 @@ public:
 
     ImageRotationSessionVT(AffineTransform&&, FloatSize, IsCGImageCompatible, ShouldUseIOSurface = ShouldUseIOSurface::Yes);
     ImageRotationSessionVT(const RotationProperties&, FloatSize, IsCGImageCompatible, ShouldUseIOSurface = ShouldUseIOSurface::Yes);
-    WEBCORE_EXPORT explicit ImageRotationSessionVT(ShouldUseIOSurface = ShouldUseIOSurface::Yes);
+    NODELETE WEBCORE_EXPORT explicit ImageRotationSessionVT(ShouldUseIOSurface = ShouldUseIOSurface::Yes);
 
     const std::optional<AffineTransform>& transform() const LIFETIME_BOUND { return m_transform; }
     const RotationProperties& rotationProperties() const LIFETIME_BOUND { return m_rotationProperties; }
@@ -69,7 +73,7 @@ public:
     WEBCORE_EXPORT RetainPtr<CVPixelBufferRef> rotate(VideoFrame&, const RotationProperties&, IsCGImageCompatible);
     RetainPtr<CVPixelBufferRef> rotate(NativeImage&, const RotationProperties&, IsCGImageCompatible);
 
-    RefPtr<VideoFrame> applyRotation(VideoFrame&, IsCGImageCompatible = IsCGImageCompatible::No);
+    WEBCORE_EXPORT RefPtr<VideoFrame> applyRotation(VideoFrame&, IsCGImageCompatible = IsCGImageCompatible::No);
     RefPtr<NativeImage> applyRotation(NativeImage&, ImageOrientation, IsCGImageCompatible = IsCGImageCompatible::No);
 
 private:
@@ -81,7 +85,11 @@ private:
     OSType m_pixelFormat;
     IsCGImageCompatible m_isCGImageCompatible;
     FloatSize m_rotatedSize;
+#if HAVE(VT_PIXEL_ROTATION_SESSION)
+    RetainPtr<VTPixelRotationSessionRef> m_rotationSession;
+#else
     RetainPtr<VTImageRotationSessionRef> m_rotationSession;
+#endif
     RetainPtr<CVPixelBufferPoolRef> m_rotationPool;
     bool m_shouldUseIOSurface { true };
 };

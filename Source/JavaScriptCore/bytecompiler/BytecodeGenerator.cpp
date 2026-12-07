@@ -34,7 +34,7 @@
 #include "AbstractModuleRecord.h"
 #include "BuiltinExecutables.h"
 #include "BuiltinNames.h"
-#include "BytecodeGeneratorBaseInlines.h"
+#include "BytecodeGeneratorInlines.h"
 #include "BytecodeGeneratorification.h"
 #include "BytecodeUseDef.h"
 #include "DefinePropertyAttributes.h"
@@ -104,9 +104,9 @@ struct VarArgsOp<OpSuperConstruct> {
     using type = OpSuperConstructVarargs;
 };
 
-template<>
-void GenericLabel<JSGeneratorTraits>::setLocation(BytecodeGenerator& generator, unsigned location)
+void Label::setLocation(BytecodeGenerator& generator, unsigned location)
 {
+    generator.invalidateLoadedPrivateNames();
     m_location = location;
     
     for (auto offset : m_unresolvedJumps) {
@@ -145,6 +145,7 @@ void GenericLabel<JSGeneratorTraits>::setLocation(BytecodeGenerator& generator, 
         CASE(OpJngreatereq)
         CASE(OpJbelow)
         CASE(OpJbeloweq)
+        CASE(OpIteratorCloseCheck)
         default:
             ASSERT_NOT_REACHED();
         }
@@ -176,7 +177,7 @@ FinallyContext::FinallyContext(BytecodeGenerator& generator, Label& finallyLabel
 }
 
 template<typename EmitBytecodeFunctor>
-void BytecodeGenerator::asyncFuncParametersTryCatchWrap(const EmitBytecodeFunctor& emitBytecode)
+void BytecodeGenerator::asyncFuncParametersTryCatchWrap(NOESCAPE const EmitBytecodeFunctor& emitBytecode)
 {
     TryData* tryData = nullptr;
     if (m_asyncFuncParametersTryCatchInfo) {
@@ -221,7 +222,7 @@ ParserError BytecodeGenerator::generate(unsigned& size)
         // If we have declared a variable named "arguments" and we are using arguments then we should
         // perform that assignment now.
         if (m_needToInitializeArguments)
-            initializeVariable(variable(propertyNames().arguments), m_argumentsRegister);
+            initializeVariable(variable(Identifiers::argumentsAtom().impl()), m_argumentsRegister);
 
         {
             bool shouldHoistInEval = m_codeType == EvalCode && !m_ecmaMode.isStrict();
@@ -306,7 +307,7 @@ ParserError BytecodeGenerator::generate(unsigned& size)
         AsyncFuncParametersTryCatchInfo& info = m_asyncFuncParametersTryCatchInfo.value();
         ASSERT(info.catchStartLabel && info.thrownValue);
         emitLabel(*info.catchStartLabel.get());
-        JSTextPosition divot(m_scopeNode->firstLine(), m_scopeNode->startOffset(), m_scopeNode->lineStartOffset());
+        JSTextPosition divot(m_scopeNode->startOffset());
         if (promiseRegister()) {
             RefPtr<RegisterID> rejectPromise = moveLinkTimeConstant(nullptr, LinkTimeConstant::rejectPromiseWithFirstResolvingFunctionCallCheck);
             CallArguments args(*this, nullptr, 2);
@@ -365,7 +366,7 @@ ParserError BytecodeGenerator::generate(unsigned& size)
     
 
     if (m_needsGeneratorification)
-        performGeneratorification(*this, m_codeBlock.get(), m_writer, m_generatorFrameSymbolTable.get(), m_generatorFrameSymbolTableIndex);
+        performGeneratorification(*this, m_codeBlock.get(), m_writer, m_generatorFrameSymbolTable.get());
 
     RELEASE_ASSERT(m_codeBlock->numCalleeLocals() < static_cast<unsigned>(FirstConstantRegisterIndex));
     size = instructions().size();
@@ -379,11 +380,19 @@ ParserError BytecodeGenerator::generate(unsigned& size)
 
     if (m_expressionTooDeep)
         return ParserError(ParserError::OutOfMemory);
+    if (m_generatorBodyError.isValid())
+        return m_generatorBodyError;
     return ParserError(ParserError::ErrorNone);
 }
 
+void BytecodeGenerator::allocateCalleeSaveSpace()
+{
+    for (size_t i = 0; i < CodeBlock::llintBaselineCalleeSaveSpaceAsVirtualRegisters(); i++)
+        addVar();
+}
+
 BytecodeGenerator::BytecodeGenerator(VM& vm, ProgramNode* programNode, UnlinkedProgramCodeBlock* codeBlock, OptionSet<CodeGenerationMode> codeGenerationMode, const RefPtr<TDZEnvironmentLink>& parentScopeTDZVariables, const FixedVector<Identifier>*, const PrivateNameEnvironment*)
-    : BytecodeGeneratorBase(makeUnique<UnlinkedCodeBlockGenerator>(vm, codeBlock), CodeBlock::llintBaselineCalleeSaveSpaceAsVirtualRegisters())
+    : m_codeBlock(makeUnique<UnlinkedCodeBlockGenerator>(vm, codeBlock))
     , m_codeGenerationMode(codeGenerationMode)
     , m_scopeNode(programNode)
     , m_thisRegister(CallFrame::thisArgumentOffset())
@@ -398,6 +407,8 @@ BytecodeGenerator::BytecodeGenerator(VM& vm, ProgramNode* programNode, UnlinkedP
     , m_needsToUpdateArrowFunctionContext(programNode->usesArrowFunction() || programNode->usesEval())
     , m_ecmaMode(ECMAMode::fromBool(programNode->isStrictMode()))
 {
+    allocateCalleeSaveSpace();
+
     ASSERT_UNUSED(parentScopeTDZVariables, !parentScopeTDZVariables);
 
     m_codeBlock->setNumParameters(1); // Allocate space for "this"
@@ -429,7 +440,7 @@ BytecodeGenerator::BytecodeGenerator(VM& vm, ProgramNode* programNode, UnlinkedP
 }
 
 BytecodeGenerator::BytecodeGenerator(VM& vm, FunctionNode* functionNode, UnlinkedFunctionCodeBlock* codeBlock, OptionSet<CodeGenerationMode> codeGenerationMode, const RefPtr<TDZEnvironmentLink>& parentScopeTDZVariables, const FixedVector<Identifier>* generatorOrAsyncWrapperFunctionParameterNames, const PrivateNameEnvironment* parentPrivateNameEnvironment)
-    : BytecodeGeneratorBase(makeUnique<UnlinkedCodeBlockGenerator>(vm, codeBlock), CodeBlock::llintBaselineCalleeSaveSpaceAsVirtualRegisters())
+    : m_codeBlock(makeUnique<UnlinkedCodeBlockGenerator>(vm, codeBlock))
     , m_codeGenerationMode(codeGenerationMode)
     , m_scopeNode(functionNode)
     , m_codeType(FunctionCode)
@@ -448,12 +459,18 @@ BytecodeGenerator::BytecodeGenerator(VM& vm, FunctionNode* functionNode, Unlinke
     // https://bugs.webkit.org/show_bug.cgi?id=148819
     //
     // Note that we intentionally enable tail call for naked constructors since it does not have special code for "return".
-    , m_allowTailCallOptimization(Options::useTailCalls() && !isConstructor() && constructorKind() == ConstructorKind::None && functionNode->isStrictMode())
+    //
+    // Generator, async function, and async generator bodies hold no tail positions at all
+    // (IsInTailPosition steps 4 to 7): their "return" is not a plain return. An async generator
+    // awaits the returned value, and a tail call would jump over that await.
+    , m_allowTailCallOptimization(Options::useTailCalls() && !isConstructor() && constructorKind() == ConstructorKind::None && functionNode->isStrictMode() && !isGeneratorOrAsyncFunctionBodyParseMode(parseMode()))
     , m_allowCallIgnoreResultOptimization(m_defaultAllowCallIgnoreResultOptimization)
     , m_needsToUpdateArrowFunctionContext(functionNode->usesArrowFunction() || functionNode->usesEval())
     , m_ecmaMode(ECMAMode::fromBool(functionNode->isStrictMode()))
     , m_derivedContextType(codeBlock->derivedContextType())
 {
+    allocateCalleeSaveSpace();
+
     ECMAMode ecmaMode = m_ecmaMode;
     pushPrivateAccessNames(parentPrivateNameEnvironment);
 
@@ -507,7 +524,7 @@ BytecodeGenerator::BytecodeGenerator(VM& vm, FunctionNode* functionNode, Unlinke
         //    function *gen(a, b = hello())
         //    {
         //        return {
-        //            @generatorNext: function (@generator, @generatorState, @generatorValue, @generatorResumeMode, @generatorFrame)
+        //            @generatorNext: function (@generator, @generatorState, @generatorValue, @generatorResumeMode)
         //            {
         //                arguments;  // This `arguments` should reference to the gen's arguments.
         //                ...
@@ -533,12 +550,15 @@ BytecodeGenerator::BytecodeGenerator(VM& vm, FunctionNode* functionNode, Unlinke
     auto captures = [&] (UniquedStringImpl* uid) -> bool {
         if (!shouldCaptureSomeOfTheThings)
             return false;
-        if (m_needsArguments && uid == propertyNames().arguments.impl()) {
-            // Actually, we only need to capture the arguments object when we "need full activation"
-            // because of name scopes. But historically we did it this way, so for now we just preserve
-            // the old behavior.
-            // FIXME: https://bugs.webkit.org/show_bug.cgi?id=143072
-            return true;
+        if (m_needsArguments && uid == Identifiers::argumentsAtom().impl()) {
+            // An async function with no await is inlined. Any other generator or async wrapper
+            // has a separate body that resolves this frame's arguments.
+            bool separateBodyResolvesArguments = isGeneratorOrAsyncFunctionWrapperParseMode(parseMode)
+                && !(isAsyncFunctionWrapperParseMode(parseMode) && functionNode->isAsyncFunctionWithoutAwait());
+            return separateBodyResolvesArguments
+                || (functionNode->features() & WithFeature)
+                || (functionNode->usesArrowFunction() && isArgumentsUsedInInnerArrowFunction())
+                || functionNode->captures(uid);
         }
         return functionNode->captures(uid);
     };
@@ -563,15 +583,15 @@ BytecodeGenerator::BytecodeGenerator(VM& vm, FunctionNode* functionNode, Unlinke
         break;
     case ConstructorKind::Naked:
         if (!isConstructor()) {
-            String constructorName = functionNode->ident().string();
-            if (!constructorName || constructorName.isEmpty())
+            StringView constructorName { functionNode->ident() };
+            if (constructorName.isEmpty())
                 emitThrowTypeError("Cannot call a constructor without |new|"_s);
             else {
                 auto errorMessageStr = tryMakeString("Cannot call a constructor "_s, constructorName, " without |new|"_s);
                 if (!errorMessageStr)
                     emitThrowTypeError("Cannot call a constructor without |new|"_s);
                 else
-                    emitThrowTypeError(Identifier::fromString(m_vm, errorMessageStr));
+                    emitThrowTypeError(errorMessageStr);
             }
             return;
         }
@@ -579,15 +599,15 @@ BytecodeGenerator::BytecodeGenerator(VM& vm, FunctionNode* functionNode, Unlinke
     case ConstructorKind::Base:
     case ConstructorKind::Extends:
         if (!isConstructor()) {
-            String constructorName = functionNode->ident().string();
-            if (!constructorName || constructorName.isEmpty())
+            StringView constructorName { functionNode->ident() };
+            if (constructorName.isEmpty())
                 emitThrowTypeError("Cannot call a class constructor without |new|"_s);
             else {
                 auto errorMessageStr = tryMakeString("Cannot call a class constructor "_s, constructorName, " without |new|"_s);
                 if (!errorMessageStr)
                     emitThrowTypeError("Cannot call a class constructor without |new|"_s);
                 else
-                    emitThrowTypeError(Identifier::fromString(m_vm, errorMessageStr));
+                    emitThrowTypeError(errorMessageStr);
             }
             return;
         }
@@ -598,7 +618,7 @@ BytecodeGenerator::BytecodeGenerator(VM& vm, FunctionNode* functionNode, Unlinke
         ASSERT(parseMode != SourceParseMode::GeneratorBodyMode);
         ASSERT(!isAsyncFunctionBodyParseMode(parseMode));
         bool isDynamicScope = functionNameScopeIsDynamic(usesEval(), ecmaMode.isStrict());
-        bool isFunctionNameCaptured = captures(functionNode->ident().impl());
+        bool isFunctionNameCaptured = captures(functionNode->ident());
         bool markAsCaptured = isDynamicScope || isFunctionNameCaptured;
         emitPushFunctionNameScope(functionNode->ident(), &m_calleeRegister, markAsCaptured);
     }
@@ -606,7 +626,7 @@ BytecodeGenerator::BytecodeGenerator(VM& vm, FunctionNode* functionNode, Unlinke
     if (shouldCaptureSomeOfTheThings)
         m_lexicalEnvironmentRegister = addVar();
 
-    if (isGeneratorOrAsyncFunctionBodyParseMode(parseMode) || shouldCaptureSomeOfTheThings || shouldEmitTypeProfilerHooks())
+    if (shouldCaptureSomeOfTheThings || shouldEmitTypeProfilerHooks())
         symbolTableConstantIndex = addConstantValue(functionSymbolTable)->index();
 
     // We can allocate the "var" environment if we don't have default parameter expressions. If we have
@@ -617,8 +637,10 @@ BytecodeGenerator::BytecodeGenerator(VM& vm, FunctionNode* functionNode, Unlinke
 
     // Need to know what our functions are called. Parameters have some goofy behaviors when it
     // comes to functions of the same name.
-    for (FunctionMetadataNode* function : functionNode->functionStack())
-        m_functions.add(function->ident().impl());
+    for (FunctionMetadataNode* function : functionNode->functionStack()) {
+        ASSERT(function->ident());
+        m_functions.add(function->ident());
+    }
     
     if (m_needsArguments) {
         // Create the arguments object now. We may put the arguments object into the activation if
@@ -640,8 +662,8 @@ BytecodeGenerator::BytecodeGenerator(VM& vm, FunctionNode* functionNode, Unlinke
             for (size_t i = 0; i < parameters.size(); ++i) {
                 auto pattern = parameters.at(i).first;
                 ASSERT(pattern->isBindingNode());
-                const Identifier& ident = static_cast<const BindingNode*>(pattern)->boundProperty();
-                if (captures(ident.impl())) {
+                UniquedStringImpl* name = static_cast<const BindingNode*>(pattern)->boundProperty();
+                if (captures(name)) {
                     capturesAnyParameterByName = true;
                     break;
                 }
@@ -675,12 +697,7 @@ BytecodeGenerator::BytecodeGenerator(VM& vm, FunctionNode* functionNode, Unlinke
                     SymbolTableEntry entry(varOffset);
                     functionSymbolTable->set(NoLockingNecessary, name, WTF::move(entry));
 
-IGNORE_GCC_WARNINGS_BEGIN("dangling-reference")
-                    const Identifier& ident =
-                        static_cast<const BindingNode*>(parameters.at(i).first)->boundProperty();
-IGNORE_GCC_WARNINGS_END
-
-                    varOrAnonymous = addConstant(ident);
+                    varOrAnonymous = addConstant(name);
                 }
 
                 OpPutToScope::emit(this, m_lexicalEnvironmentRegister, varOrAnonymous, virtualRegisterForArgumentIncludingThis(1 + i), GetPutInfo(ThrowIfNotFound, ResolvedClosureVar, InitializationMode::ScopedArgumentInitialization, ecmaMode), SymbolTableOrScopeDepth::symbolTable(VirtualRegister { symbolTableConstantIndex }), offset.offset());
@@ -718,12 +735,8 @@ IGNORE_GCC_WARNINGS_END
             
             ScopeOffset offset = functionSymbolTable->takeNextScopeOffset(NoLockingNecessary);
             functionSymbolTable->set(NoLockingNecessary, name, SymbolTableEntry(VarOffset(offset)));
-IGNORE_GCC_WARNINGS_BEGIN("dangling-reference")
-            const Identifier& ident =
-                static_cast<const BindingNode*>(parameters.at(i).first)->boundProperty();
-IGNORE_GCC_WARNINGS_END
-            
-            OpPutToScope::emit(this, m_lexicalEnvironmentRegister, addConstant(ident), virtualRegisterForArgumentIncludingThis(1 + i), GetPutInfo(ThrowIfNotFound, ResolvedClosureVar, InitializationMode::NotInitialization, ecmaMode), SymbolTableOrScopeDepth::symbolTable(VirtualRegister { symbolTableConstantIndex }), offset.offset());
+
+            OpPutToScope::emit(this, m_lexicalEnvironmentRegister, addConstant(name), virtualRegisterForArgumentIncludingThis(1 + i), GetPutInfo(ThrowIfNotFound, ResolvedClosureVar, InitializationMode::NotInitialization, ecmaMode), SymbolTableOrScopeDepth::symbolTable(VirtualRegister { symbolTableConstantIndex }), offset.offset());
         }
     }
     
@@ -766,7 +779,7 @@ IGNORE_GCC_WARNINGS_END
         bool haveParameterNamedArguments = false;
         for (unsigned i = 0; i < parameters.size(); ++i) {
             UniquedStringImpl* name = visibleNameForParameter(parameters.at(i).first);
-            if (name == propertyNames().arguments.impl()) {
+            if (name == Identifiers::argumentsAtom().impl()) {
                 haveParameterNamedArguments = true;
                 break;
             }
@@ -778,26 +791,26 @@ IGNORE_GCC_WARNINGS_END
         // Do not create arguments variable in case of Arrow function. Value will be loaded from parent scope
         if (shouldCreateArgumensVariable && !shouldCreateArgumentsVariableInParameterScope) {
             createVariable(
-                propertyNames().arguments, varKind(propertyNames().arguments.impl()), functionSymbolTable);
+                Identifiers::argumentsAtom().impl(), varKind(Identifiers::argumentsAtom().impl()), functionSymbolTable);
 
             m_needToInitializeArguments = true;
         }
     }
 
     for (FunctionMetadataNode* function : functionNode->functionStack()) {
-        const Identifier& ident = function->ident();
-        createVariable(ident, varKind(ident.impl()), functionSymbolTable);
+        UniquedStringImpl* uid = function->ident();
+        createVariable(uid, varKind(uid), functionSymbolTable);
         m_functionsToInitialize.append(std::make_pair(function, NormalFunctionVariable));
     }
     for (auto& entry : functionNode->varDeclarations()) {
         ASSERT(!entry.value.isLet() && !entry.value.isConst());
         if (!entry.value.isVar()) // This is either a parameter or callee.
             continue;
-        if (shouldCreateArgumentsVariableInParameterScope && entry.key.get() == propertyNames().arguments.impl())
+        if (shouldCreateArgumentsVariableInParameterScope && entry.key.get() == Identifiers::argumentsAtom().impl())
             continue;
         if (generatorOrAsyncWrapperFunctionParameterNames && generatorOrAsyncWrapperFunctionParameterNames->contains(entry.key.get()))
             continue;
-        createVariable(Identifier::fromUid(m_vm, entry.key.get()), varKind(entry.key.get()), functionSymbolTable, IgnoreExisting);
+        createVariable(entry.key.get(), varKind(entry.key.get()), functionSymbolTable, IgnoreExisting);
     }
 
 
@@ -864,11 +877,8 @@ IGNORE_GCC_WARNINGS_END
         if (willEmitToThis)
             emitToThis();
 
-        if (!isAsyncFunctionWithoutAwait) {
+        if (!isAsyncFunctionWithoutAwait)
             emitNewPromise(promiseRegister());
-            emitNewAsyncFunctionGenerator(m_generatorRegister);
-            emitPutInternalField(generatorRegister(), static_cast<unsigned>(JSAsyncFunctionGenerator::Field::Context), promiseRegister());
-        }
         break;
     }
 
@@ -961,35 +971,16 @@ IGNORE_GCC_WARNINGS_END
             emitLoadNewTargetFromArrowFunctionLexicalEnvironment();
     }
 
-    if (isGeneratorWrapperParseMode(parseMode))
-        emitCreateGenerator(m_generatorRegister, &m_calleeRegister);
-    else if (isAsyncGeneratorWrapperParseMode(parseMode))
-        emitCreateAsyncGenerator(m_generatorRegister, &m_calleeRegister);
-    
-    // Set up the lexical environment scope as the generator frame. We store the saved and resumed generator registers into this scope with the symbol keys.
-    // Since they are symbol keyed, these variables cannot be reached from the usual code.
-    if (isGeneratorOrAsyncFunctionBodyParseMode(parseMode)) {
-        m_generatorFrameSymbolTable.set(m_vm, functionSymbolTable);
-        m_generatorFrameSymbolTableIndex = symbolTableConstantIndex;
-        if (m_lexicalEnvironmentRegister)
-            move(generatorFrameRegister(), m_lexicalEnvironmentRegister);
-        else {
-            // It would be possible that generator does not need to suspend and resume any registers.
-            // In this case, we would like to avoid creating a lexical environment as much as possible.
-            // op_create_generator_frame_environment is a marker, which is similar to op_yield.
-            // Generatorification inserts lexical environment creation if necessary. Otherwise, we convert it to op_mov frame, `undefined`.
-            OpCreateGeneratorFrameEnvironment::emit(this, generatorFrameRegister(), scopeRegister(), VirtualRegister { symbolTableConstantIndex }, addConstantValue(jsUndefined()));
-        }
-        static_assert(static_cast<unsigned>(JSGenerator::Field::Frame) == static_cast<unsigned>(JSAsyncGenerator::Field::Frame));
-        emitPutInternalField(generatorRegister(), static_cast<unsigned>(JSGenerator::Field::Frame), generatorFrameRegister());
-    }
+    unsigned privateNameRegisterCount = std::min(functionNode->usedPrivateNameCount(), maxPrivateNameRegisters);
+    for (unsigned i = 0; i < privateNameRegisterCount; ++i)
+        m_privateNameRegisters.append(newBlockScopeVariable());
 
     bool shouldInitializeBlockScopedFunctions = false; // We generate top-level function declarations in ::generate().
     pushLexicalScope(m_scopeNode, ScopeType::LetConstScope, TDZCheckOptimization::Optimize, NestedScopeType::IsNotNested, nullptr, shouldInitializeBlockScopedFunctions);
 }
 
 BytecodeGenerator::BytecodeGenerator(VM& vm, EvalNode* evalNode, UnlinkedEvalCodeBlock* codeBlock, OptionSet<CodeGenerationMode> codeGenerationMode, const RefPtr<TDZEnvironmentLink>& parentScopeTDZVariables, const FixedVector<Identifier>*, const PrivateNameEnvironment* parentPrivateNameEnvironment)
-    : BytecodeGeneratorBase(makeUnique<UnlinkedCodeBlockGenerator>(vm, codeBlock), CodeBlock::llintBaselineCalleeSaveSpaceAsVirtualRegisters())
+    : m_codeBlock(makeUnique<UnlinkedCodeBlockGenerator>(vm, codeBlock))
     , m_codeGenerationMode(codeGenerationMode)
     , m_scopeNode(evalNode)
     , m_thisRegister(CallFrame::thisArgumentOffset())
@@ -1005,6 +996,8 @@ BytecodeGenerator::BytecodeGenerator(VM& vm, EvalNode* evalNode, UnlinkedEvalCod
     , m_ecmaMode(ECMAMode::fromBool(evalNode->isStrictMode()))
     , m_derivedContextType(codeBlock->derivedContextType())
 {
+    allocateCalleeSaveSpace();
+
     m_codeBlock->setNumParameters(1);
 
     pushPrivateAccessNames(parentPrivateNameEnvironment);
@@ -1055,7 +1048,7 @@ BytecodeGenerator::BytecodeGenerator(VM& vm, EvalNode* evalNode, UnlinkedEvalCod
 }
 
 BytecodeGenerator::BytecodeGenerator(VM& vm, ModuleProgramNode* moduleProgramNode, UnlinkedModuleProgramCodeBlock* codeBlock, OptionSet<CodeGenerationMode> codeGenerationMode, const RefPtr<TDZEnvironmentLink>& parentScopeTDZVariables, const FixedVector<Identifier>*, const PrivateNameEnvironment*)
-    : BytecodeGeneratorBase(makeUnique<UnlinkedCodeBlockGenerator>(vm, codeBlock), CodeBlock::llintBaselineCalleeSaveSpaceAsVirtualRegisters())
+    : m_codeBlock(makeUnique<UnlinkedCodeBlockGenerator>(vm, codeBlock))
     , m_codeGenerationMode(codeGenerationMode)
     , m_scopeNode(moduleProgramNode)
     , m_thisRegister(CallFrame::thisArgumentOffset())
@@ -1071,6 +1064,8 @@ BytecodeGenerator::BytecodeGenerator(VM& vm, ModuleProgramNode* moduleProgramNod
     , m_needsToUpdateArrowFunctionContext(moduleProgramNode->usesArrowFunction() || moduleProgramNode->usesEval())
     , m_ecmaMode(ECMAMode::strict())
 {
+    allocateCalleeSaveSpace();
+
     ASSERT_UNUSED(parentScopeTDZVariables, !parentScopeTDZVariables);
     codeBlock->setVariableDeclarations(moduleProgramNode->varDeclarations());
 
@@ -1103,7 +1098,7 @@ BytecodeGenerator::BytecodeGenerator(VM& vm, ModuleProgramNode* moduleProgramNod
     if (moduleProgramNode->usesAwait()) {
         m_needsGeneratorification = true;
         initializeNextParameter(); // |this|
-        for (unsigned i = 0; i < JSGenerator::Argument::NumberOfArguments; ++i)
+        for (unsigned i = 0; i < static_cast<unsigned>(AbstractModuleRecord::Argument::NumberOfArguments); ++i)
             initializeNextParameter();
         m_generatorRegister = &m_parameters[static_cast<unsigned>(AbstractModuleRecord::Argument::Generator)];
     }
@@ -1120,9 +1115,9 @@ BytecodeGenerator::BytecodeGenerator(VM& vm, ModuleProgramNode* moduleProgramNod
 
     // Now declare all variables.
 
-    createVariable(m_vm.propertyNames->starNamespacePrivateName, VarKind::Scope, moduleEnvironmentSymbolTable, VerifyExisting);
+    createVariable(Identifiers::starNamespacePrivateName().impl(), VarKind::Scope, moduleEnvironmentSymbolTable, VerifyExisting);
     if (moduleProgramNode->features() & ImportMetaFeature)
-        createVariable(m_vm.propertyNames->builtinNames().metaPrivateName(), VarKind::Scope, moduleEnvironmentSymbolTable, VerifyExisting);
+        createVariable(Identifiers::metaPrivateName().impl(), VarKind::Scope, moduleEnvironmentSymbolTable, VerifyExisting);
 
     for (auto& entry : moduleProgramNode->varDeclarations()) {
         ASSERT(!entry.value.isLet() && !entry.value.isConst());
@@ -1133,7 +1128,7 @@ BytecodeGenerator::BytecodeGenerator(VM& vm, ModuleProgramNode* moduleProgramNod
         // the code block, we resolve the reference to the "ModuleVar".
         if (entry.value.isImported() && !entry.value.isImportedNamespace())
             continue;
-        createVariable(Identifier::fromUid(m_vm, entry.key.get()), lookUpVarKind(entry.key.get(), entry.value), moduleEnvironmentSymbolTable, IgnoreExisting);
+        createVariable(entry.key.get(), lookUpVarKind(entry.key.get(), entry.value), moduleEnvironmentSymbolTable, IgnoreExisting);
     }
 
     VariableEnvironment& lexicalVariables = moduleProgramNode->lexicalVariables();
@@ -1148,8 +1143,7 @@ BytecodeGenerator::BytecodeGenerator(VM& vm, ModuleProgramNode* moduleProgramNod
 
     if (moduleProgramNode->usesAwait()) {
         m_generatorFrameSymbolTable.set(m_vm, moduleEnvironmentSymbolTable);
-        m_generatorFrameSymbolTableIndex = constantSymbolTable->index();
-        emitPutInternalField(generatorRegister(), static_cast<unsigned>(AbstractModuleRecord::Field::Frame), generatorFrameRegister());
+        emitPutInternalField(generatorRegister(), static_cast<unsigned>(AbstractModuleRecord::Field::Frame), &m_parameters[static_cast<int32_t>(AbstractModuleRecord::Argument::Frame)]);
     }
 
     pushTDZVariables(lexicalVariables, TDZCheckOptimization::Optimize, TDZRequirement::UnderTDZ);
@@ -1162,7 +1156,7 @@ BytecodeGenerator::BytecodeGenerator(VM& vm, ModuleProgramNode* moduleProgramNod
     // So it should be called after putting our lexical environment to the TDZ stack correctly.
 
     for (FunctionMetadataNode* function : moduleProgramNode->functionStack()) {
-        const auto& iterator = moduleProgramNode->lexicalVariables().find(function->ident().impl());
+        const auto& iterator = moduleProgramNode->lexicalVariables().find(function->ident());
         RELEASE_ASSERT(iterator != moduleProgramNode->lexicalVariables().end());
         RELEASE_ASSERT(!iterator->value.isImported());
 
@@ -1223,32 +1217,33 @@ BytecodeGenerator::~BytecodeGenerator() = default;
 
 void BytecodeGenerator::initializeDefaultParameterValuesAndSetupFunctionScopeStack(
     FunctionParameters& parameters, bool isSimpleParameterList, FunctionNode* functionNode, SymbolTable* functionSymbolTable, 
-    int symbolTableConstantIndex, const ScopedLambda<bool (UniquedStringImpl*)>& captures, bool shouldCreateArgumentsVariableInParameterScope)
+    int symbolTableConstantIndex, NOESCAPE const ScopedLambda<bool(UniquedStringImpl*)>& captures, bool shouldCreateArgumentsVariableInParameterScope)
 {
-    Vector<std::pair<Identifier, RefPtr<RegisterID>>> valuesToMoveIntoVars;
+    Vector<std::pair<RefPtr<UniquedStringImpl>, RefPtr<RegisterID>>> valuesToMoveIntoVars;
     ASSERT(!(isSimpleParameterList && shouldCreateArgumentsVariableInParameterScope));
     if (!isSimpleParameterList) {
         // Refer to the ES6 spec section 9.2.12: http://www.ecma-international.org/ecma-262/6.0/index.html#sec-functiondeclarationinstantiation
         // This implements step 21.
         VariableEnvironment environment;
-        Vector<Identifier> allParameterNames; 
+        Vector<UniquedStringImpl*, 8> allParameterNames;
         for (unsigned i = 0; i < parameters.size(); i++)
             parameters.at(i).first->collectBoundIdentifiers(allParameterNames);
         if (shouldCreateArgumentsVariableInParameterScope)
-            allParameterNames.append(propertyNames().arguments);
+            allParameterNames.append(Identifiers::argumentsAtom().impl());
         IdentifierSet parameterSet;
-        for (auto& ident : allParameterNames) {
-            parameterSet.add(ident.impl());
-            auto addResult = environment.add(ident);
+        for (auto* name : allParameterNames) {
+            ASSERT(name);
+            parameterSet.add(name);
+            auto addResult = environment.add(name);
             addResult.iterator->value.setIsLet(); // When we have default parameter expressions, parameters act like "let" variables.
-            if (captures(ident.impl()))
+            if (captures(name))
                 addResult.iterator->value.setIsCaptured();
         }
         // This implements step 25 of section 9.2.12.
         pushLexicalScopeInternal(environment, TDZCheckOptimization::Optimize, NestedScopeType::IsNotNested, nullptr, TDZRequirement::UnderTDZ, ScopeType::LetConstScope, ScopeRegisterType::Block);
 
         if (shouldCreateArgumentsVariableInParameterScope) {
-            Variable argumentsVariable = variable(propertyNames().arguments); 
+            Variable argumentsVariable = variable(Identifiers::argumentsAtom().impl());
             initializeVariable(argumentsVariable, m_argumentsRegister);
             liftTDZCheckIfPossible(argumentsVariable);
         }
@@ -1285,11 +1280,11 @@ void BytecodeGenerator::initializeDefaultParameterValuesAndSetupFunctionScopeSta
                 continue;
 
             if (parameterSet.contains(entry.key)) {
-                Identifier ident = Identifier::fromUid(m_vm, entry.key.get());
-                Variable var = variable(ident);
+                RefPtr uid = entry.key;
+                Variable var = variable(uid);
                 RegisterID* scope = emitResolveScope(nullptr, var);
                 RefPtr<RegisterID> value = emitGetFromScope(newTemporary(), scope, var, DoNotThrowIfNotFound);
-                valuesToMoveIntoVars.append(std::make_pair(ident, value));
+                valuesToMoveIntoVars.append(std::make_pair(WTF::move(uid), value));
             }
         }
 
@@ -1330,17 +1325,17 @@ void BytecodeGenerator::initializeArrowFunctionContextScopeIfNeeded(SymbolTable*
         
         if (isThisUsedInInnerArrowFunction()) {
             offset = functionSymbolTable->takeNextScopeOffset(NoLockingNecessary);
-            functionSymbolTable->add(NoLockingNecessary, propertyNames().builtinNames().thisPrivateName().impl(), SymbolTableEntry(VarOffset(offset)));
+            functionSymbolTable->add(NoLockingNecessary, Identifiers::thisPrivateName().impl(), SymbolTableEntry(VarOffset(offset)));
         }
 
         if (m_codeType == FunctionCode && isNewTargetUsedInInnerArrowFunction()) {
             offset = functionSymbolTable->takeNextScopeOffset();
-            functionSymbolTable->add(NoLockingNecessary, propertyNames().builtinNames().newTargetLocalPrivateName().impl(), SymbolTableEntry(VarOffset(offset)));
+            functionSymbolTable->add(NoLockingNecessary, Identifiers::newTargetLocalPrivateName().impl(), SymbolTableEntry(VarOffset(offset)));
         }
         
         if (needsDerivedConstructorInArrowFunctionLexicalEnvironment()) {
             offset = functionSymbolTable->takeNextScopeOffset(NoLockingNecessary);
-            functionSymbolTable->add(NoLockingNecessary, propertyNames().builtinNames().derivedConstructorPrivateName().impl(), SymbolTableEntry(VarOffset(offset)));
+            functionSymbolTable->add(NoLockingNecessary, Identifiers::derivedConstructorPrivateName().impl(), SymbolTableEntry(VarOffset(offset)));
         }
 
         return;
@@ -1349,19 +1344,19 @@ void BytecodeGenerator::initializeArrowFunctionContextScopeIfNeeded(SymbolTable*
     VariableEnvironment environment;
 
     if (isThisUsedInInnerArrowFunction()) {
-        auto addResult = environment.add(propertyNames().builtinNames().thisPrivateName());
+        auto addResult = environment.add(Identifiers::thisPrivateName().impl());
         addResult.iterator->value.setIsCaptured();
         addResult.iterator->value.setIsLet();
     }
     
     if (m_codeType == FunctionCode && isNewTargetUsedInInnerArrowFunction()) {
-        auto addTarget = environment.add(propertyNames().builtinNames().newTargetLocalPrivateName());
+        auto addTarget = environment.add(Identifiers::newTargetLocalPrivateName().impl());
         addTarget.iterator->value.setIsCaptured();
         addTarget.iterator->value.setIsLet();
     }
 
     if (needsDerivedConstructorInArrowFunctionLexicalEnvironment()) {
-        auto derivedConstructor = environment.add(propertyNames().builtinNames().derivedConstructorPrivateName());
+        auto derivedConstructor = environment.add(Identifiers::derivedConstructorPrivateName().impl());
         derivedConstructor.iterator->value.setIsCaptured();
         derivedConstructor.iterator->value.setIsLet();
     }
@@ -1429,9 +1424,9 @@ void BytecodeGenerator::initializeVarLexicalEnvironment(int symbolTableConstantI
 UniquedStringImpl* BytecodeGenerator::visibleNameForParameter(DestructuringPatternNode* pattern)
 {
     if (pattern->isBindingNode()) {
-        const Identifier& ident = static_cast<const BindingNode*>(pattern)->boundProperty();
-        if (!m_functions.contains(ident.impl()))
-            return ident.impl();
+        UniquedStringImpl* name = static_cast<const BindingNode*>(pattern)->boundProperty();
+        if (!m_functions.contains(name))
+            return name;
     }
     return nullptr;
 }
@@ -1443,7 +1438,7 @@ RegisterID* BytecodeGenerator::newBlockScopeVariable()
     return newRegister();
 }
 
-Ref<LabelScope> BytecodeGenerator::newLabelScope(LabelScope::Type type, const Identifier* name)
+Ref<LabelScope> BytecodeGenerator::newLabelScope(LabelScope::Type type, UniquedStringImpl* name)
 {
     shrinkToFit(m_labelScopes);
 
@@ -1472,7 +1467,7 @@ void BytecodeGenerator::emitLoopHint()
 
 void BytecodeGenerator::emitJump(Label& target)
 {
-    OpJmp::emit(this, target.bind(this));
+    OpJmp::emit(this, target.bind(m_writer));
 }
 
 void BytecodeGenerator::emitCheckTraps()
@@ -1498,7 +1493,7 @@ bool BytecodeGenerator::fuseCompareAndJump(RegisterID* cond, Label& target, bool
         if (swapOperands)
             std::swap(binop.m_lhs, binop.m_rhs);
 
-        JmpOp::emit(this, binop.m_lhs, binop.m_rhs, target.bind(this));
+        JmpOp::emit(this, binop.m_lhs, binop.m_rhs, target.bind(m_writer));
         return true;
     }
     return false;
@@ -1512,7 +1507,7 @@ bool BytecodeGenerator::fuseTestAndJmp(RegisterID* cond, Label& target)
     if (cond->index() == unop.m_dst.offset() && cond->isTemporary() && !cond->refCount()) {
         rewind();
 
-        JmpOp::emit(this, unop.m_operand, target.bind(this));
+        JmpOp::emit(this, unop.m_operand, target.bind(m_writer));
         return true;
     }
     return false;
@@ -1551,100 +1546,124 @@ void BytecodeGenerator::emitJumpIfTrue(RegisterID* cond, Label& target)
         } else if (m_lastOpcodeID == op_beloweq) {
             if (fuseCompareAndJump<OpBeloweq, OpJbeloweq>(cond, target))
                 return;
-        } else if (m_lastOpcodeID == op_eq_null && target.isForward()) {
+        } else if (m_lastOpcodeID == op_eq_null) {
             if (fuseTestAndJmp<OpEqNull, OpJeqNull>(cond, target))
                 return;
-        } else if (m_lastOpcodeID == op_neq_null && target.isForward()) {
+        } else if (m_lastOpcodeID == op_neq_null) {
             if (fuseTestAndJmp<OpNeqNull, OpJneqNull>(cond, target))
                 return;
-        } else if (m_lastOpcodeID == op_is_undefined_or_null && target.isForward()) {
+        } else if (m_lastOpcodeID == op_is_undefined_or_null) {
             if (fuseTestAndJmp<OpIsUndefinedOrNull, OpJundefinedOrNull>(cond, target))
                 return;
         }
     }
 
-    OpJtrue::emit(this, cond, target.bind(this));
+    OpJtrue::emit(this, cond, target.bind(m_writer));
 }
 
 void BytecodeGenerator::emitJumpIfFalse(RegisterID* cond, Label& target)
 {
     if (canDoPeepholeOptimization()) {
-        if (m_lastOpcodeID == op_less && target.isForward()) {
+        if (m_lastOpcodeID == op_less) {
             if (fuseCompareAndJump<OpLess, OpJnless>(cond, target))
                 return;
-        } else if (m_lastOpcodeID == op_lesseq && target.isForward()) {
+        } else if (m_lastOpcodeID == op_lesseq) {
             if (fuseCompareAndJump<OpLesseq, OpJnlesseq>(cond, target))
                 return;
-        } else if (m_lastOpcodeID == op_greater && target.isForward()) {
+        } else if (m_lastOpcodeID == op_greater) {
             if (fuseCompareAndJump<OpGreater, OpJngreater>(cond, target))
                 return;
-        } else if (m_lastOpcodeID == op_greatereq && target.isForward()) {
+        } else if (m_lastOpcodeID == op_greatereq) {
             if (fuseCompareAndJump<OpGreatereq, OpJngreatereq>(cond, target))
                 return;
-        } else if (m_lastOpcodeID == op_eq && target.isForward()) {
+        } else if (m_lastOpcodeID == op_eq) {
             if (fuseCompareAndJump<OpEq, OpJneq>(cond, target))
                 return;
-        } else if (m_lastOpcodeID == op_stricteq && target.isForward()) {
+        } else if (m_lastOpcodeID == op_stricteq) {
             if (fuseCompareAndJump<OpStricteq, OpJnstricteq>(cond, target))
                 return;
-        } else if (m_lastOpcodeID == op_neq && target.isForward()) {
+        } else if (m_lastOpcodeID == op_neq) {
             if (fuseCompareAndJump<OpNeq, OpJeq>(cond, target))
                 return;
-        } else if (m_lastOpcodeID == op_nstricteq && target.isForward()) {
+        } else if (m_lastOpcodeID == op_nstricteq) {
             if (fuseCompareAndJump<OpNstricteq, OpJstricteq>(cond, target))
                 return;
-        } else if (m_lastOpcodeID == op_below && target.isForward()) {
+        } else if (m_lastOpcodeID == op_below) {
             if (fuseCompareAndJump<OpBelow, OpJbeloweq>(cond, target, true))
                 return;
-        } else if (m_lastOpcodeID == op_beloweq && target.isForward()) {
+        } else if (m_lastOpcodeID == op_beloweq) {
             if (fuseCompareAndJump<OpBeloweq, OpJbelow>(cond, target, true))
                 return;
         } else if (m_lastOpcodeID == op_not) {
             if (fuseTestAndJmp<OpNot, OpJtrue>(cond, target))
                 return;
-        } else if (m_lastOpcodeID == op_eq_null && target.isForward()) {
+        } else if (m_lastOpcodeID == op_eq_null) {
             if (fuseTestAndJmp<OpEqNull, OpJneqNull>(cond, target))
                 return;
-        } else if (m_lastOpcodeID == op_neq_null && target.isForward()) {
+        } else if (m_lastOpcodeID == op_neq_null) {
             if (fuseTestAndJmp<OpNeqNull, OpJeqNull>(cond, target))
                 return;
-        } else if (m_lastOpcodeID == op_is_undefined_or_null && target.isForward()) {
+        } else if (m_lastOpcodeID == op_is_undefined_or_null) {
             if (fuseTestAndJmp<OpIsUndefinedOrNull, OpJnundefinedOrNull>(cond, target))
                 return;
         }
     }
 
-    OpJfalse::emit(this, cond, target.bind(this));
+    OpJfalse::emit(this, cond, target.bind(m_writer));
+}
+
+// The caller hands over its reference to cond. Dropping that reference before emitting the jump lets a
+// temporary that nothing else refers to be fused with the instruction that produced it (see
+// fuseCompareAndJump() / fuseTestAndJmp()). The RegisterID itself is owned by this generator.
+void BytecodeGenerator::emitJumpIfTrue(RefPtr<RegisterID>&& cond, Label& target)
+{
+    ASSERT(cond);
+    RegisterID* condRegister = cond.leakRef();
+    condRegister->deref();
+    emitJumpIfTrue(condRegister, target);
+}
+
+void BytecodeGenerator::emitJumpIfFalse(RefPtr<RegisterID>&& cond, Label& target)
+{
+    ASSERT(cond);
+    RegisterID* condRegister = cond.leakRef();
+    condRegister->deref();
+    emitJumpIfFalse(condRegister, target);
 }
 
 void BytecodeGenerator::emitJumpIfNotFunctionCall(RegisterID* cond, Label& target)
 {
-    OpJneqPtr::emit(this, cond, moveLinkTimeConstant(nullptr, LinkTimeConstant::callFunction), target.bind(this));
+    OpJneqPtr::emit(this, cond, moveLinkTimeConstant(nullptr, LinkTimeConstant::callFunction), target.bind(m_writer));
 }
 
 void BytecodeGenerator::emitJumpIfNotFunctionApply(RegisterID* cond, Label& target)
 {
-    OpJneqPtr::emit(this, cond, moveLinkTimeConstant(nullptr, LinkTimeConstant::applyFunction), target.bind(this));
+    OpJneqPtr::emit(this, cond, moveLinkTimeConstant(nullptr, LinkTimeConstant::applyFunction), target.bind(m_writer));
+}
+
+void BytecodeGenerator::emitJumpIfNotReflectConstruct(RegisterID* cond, Label& target)
+{
+    OpJneqPtr::emit(this, cond, moveLinkTimeConstant(nullptr, LinkTimeConstant::reflectConstructFunction), target.bind(m_writer));
 }
 
 void BytecodeGenerator::emitJumpIfNotEvalFunction(RegisterID* cond, Label& target)
 {
-    OpJneqPtr::emit(this, cond, moveLinkTimeConstant(nullptr, LinkTimeConstant::evalFunction), target.bind(this));
+    OpJneqPtr::emit(this, cond, moveLinkTimeConstant(nullptr, LinkTimeConstant::evalFunction), target.bind(m_writer));
 }
 
 void BytecodeGenerator::emitJumpIfEmptyPropertyNameEnumerator(RegisterID* cond, Label& target)
 {
-    OpJeqPtr::emit(this, cond, moveLinkTimeConstant(nullptr, LinkTimeConstant::emptyPropertyNameEnumerator), target.bind(this));
+    OpJeqPtr::emit(this, cond, moveLinkTimeConstant(nullptr, LinkTimeConstant::emptyPropertyNameEnumerator), target.bind(m_writer));
 }
 
 void BytecodeGenerator::emitJumpIfSentinelString(RegisterID* cond, Label& target)
 {
-    OpJeqPtr::emit(this, cond, moveLinkTimeConstant(nullptr, LinkTimeConstant::sentinelString), target.bind(this));
+    OpJeqPtr::emit(this, cond, moveLinkTimeConstant(nullptr, LinkTimeConstant::sentinelString), target.bind(m_writer));
 }
 
 unsigned BytecodeGenerator::emitWideJumpIfNotFunctionHasOwnProperty(RegisterID* cond, Label& target)
 {
-    OpJneqPtr::emit<OpcodeSize::Wide32>(this, cond, moveLinkTimeConstant(nullptr, LinkTimeConstant::hasOwnPropertyFunction), target.bind(this));
+    OpJneqPtr::emit<OpcodeSize::Wide32>(this, cond, moveLinkTimeConstant(nullptr, LinkTimeConstant::hasOwnPropertyFunction), target.bind(m_writer));
     return m_lastInstruction.offset();
 }
 
@@ -1655,19 +1674,20 @@ void BytecodeGenerator::recordHasOwnPropertyInForInLoop(ForInContext& context, u
     context.addHasOwnPropertyJump(branchOffset, genericPath.location());
 }
 
-bool BytecodeGenerator::hasConstant(const Identifier& ident) const
+bool BytecodeGenerator::hasConstant(UniquedStringImpl* uid) const
 {
-    UniquedStringImpl* rep = ident.impl();
-    return m_identifierMap.contains(rep);
+    ASSERT(uid);
+    return m_identifierMap.contains(uid);
 }
 
-unsigned BytecodeGenerator::addConstant(const Identifier& ident)
+unsigned BytecodeGenerator::addConstant(UniquedStringImpl* uid)
 {
-    UniquedStringImpl* rep = ident.impl();
-    IdentifierMap::AddResult result = m_identifierMap.add(rep, m_codeBlock->numberOfIdentifiers());
+    ASSERT(uid);
+    BorrowedIdentifierMap::AddResult result = m_identifierMap.add(uid, m_codeBlock->numberOfIdentifiers());
     if (result.isNewEntry)
-        m_codeBlock->addIdentifier(ident);
+        m_codeBlock->addIdentifier(Identifier::fromUid(m_vm, uid));
 
+    ASSERT(m_codeBlock->identifier(result.iterator->value).impl() == uid);
     return result.iterator->value;
 }
 
@@ -1866,7 +1886,7 @@ RegisterID* BytecodeGenerator::emitBinaryOp(OpcodeID opcodeID, RegisterID* dst, 
     }
 }
 
-RegisterID* BytecodeGenerator::emitToObject(RegisterID* dst, RegisterID* src, const Identifier& message)
+RegisterID* BytecodeGenerator::emitToObject(RegisterID* dst, RegisterID* src, UniquedStringImpl* message)
 {
     OpToObject::emit(this, dst, src, addConstant(message), nextValueProfileIndex());
     return dst;
@@ -1945,11 +1965,7 @@ bool BytecodeGenerator::emitEqualityOpImpl(RegisterID* dst, RegisterID* src1, Re
             }
             if (value == "bigint"_s) {
                 rewind();
-#if USE(BIGINT32)
-                OpIsBigInt::emit(this, dst, op.m_value);
-#else
                 OpIsCellWithType::emit(this, dst, op.m_value, HeapBigIntType);
-#endif
                 return true;
             }
             if (value == "object"_s) {
@@ -2056,12 +2072,12 @@ RegisterID* BytecodeGenerator::emitLoad(RegisterID* dst, bool b)
     return emitLoad(dst, jsBoolean(b));
 }
 
-RegisterID* BytecodeGenerator::emitLoad(RegisterID* dst, const Identifier& identifier)
+RegisterID* BytecodeGenerator::emitLoad(RegisterID* dst, UniquedStringImpl* uid)
 {
-    ASSERT(!identifier.isSymbol());
-    JSString*& stringInMap = m_stringMap.add(identifier.impl(), nullptr).iterator->value;
+    ASSERT(!uid->isSymbol());
+    JSString*& stringInMap = m_stringMap.add(uid, nullptr).iterator->value;
     if (!stringInMap)
-        stringInMap = jsOwnedString(vm(), identifier.string());
+        stringInMap = jsString(vm(), *uid);
 
     return emitLoad(dst, JSValue(stringInMap));
 }
@@ -2093,11 +2109,11 @@ bool BytecodeGenerator::instantiateLexicalVariables(const VariableEnvironment& l
                 hasCapturedVariables = true;
                 VarOffset privateClassBrandOffset = VarOffset(symbolTable->takeNextScopeOffset(NoLockingNecessary));
                 ASSERT(privateClassBrandOffset.rawOffset() == PrivateNameEntry::privateClassBrandOffset);
-                symbolTable->add(NoLockingNecessary, propertyNames().builtinNames().privateClassBrandPrivateName().impl(), SymbolTableEntry { privateClassBrandOffset, static_cast<unsigned>(PropertyAttribute::ReadOnly) });
+                symbolTable->add(NoLockingNecessary, Identifiers::privateClassBrandPrivateName().impl(), SymbolTableEntry { privateClassBrandOffset, static_cast<unsigned>(PropertyAttribute::ReadOnly) });
 
                 VarOffset privateBrandOffset = VarOffset(symbolTable->takeNextScopeOffset(NoLockingNecessary));
                 ASSERT(privateBrandOffset.rawOffset() == PrivateNameEntry::privateBrandOffset);
-                symbolTable->add(NoLockingNecessary, propertyNames().builtinNames().privateBrandPrivateName().impl(), SymbolTableEntry { privateBrandOffset, static_cast<unsigned>(PropertyAttribute::ReadOnly) });
+                symbolTable->add(NoLockingNecessary, Identifiers::privateBrandPrivateName().impl(), SymbolTableEntry { privateBrandOffset, static_cast<unsigned>(PropertyAttribute::ReadOnly) });
             }
         }
 
@@ -2108,17 +2124,17 @@ bool BytecodeGenerator::instantiateLexicalVariables(const VariableEnvironment& l
             auto* key = entry.key.get();
             if (scopeType == ScopeType::ClassScope) {
                 if (hasPrivateNames) {
-                    if (key == propertyNames().builtinNames().privateClassBrandPrivateName()) {
+                    if (key == Identifiers::privateClassBrandPrivateName()) {
                         ASSERT(entry.value.isConst());
                         continue;
                     }
-                    if (key == propertyNames().builtinNames().privateBrandPrivateName()) {
+                    if (key == Identifiers::privateBrandPrivateName()) {
                         ASSERT(entry.value.isConst());
                         continue;
                     }
                 } else {
-                    ASSERT(key != propertyNames().builtinNames().privateClassBrandPrivateName());
-                    ASSERT(key != propertyNames().builtinNames().privateBrandPrivateName());
+                    ASSERT(key != Identifiers::privateClassBrandPrivateName());
+                    ASSERT(key != Identifiers::privateBrandPrivateName());
                 }
             }
 
@@ -2332,12 +2348,12 @@ void BytecodeGenerator::initializeBlockScopedFunctions(VariableEnvironment& envi
     RefPtr<RegisterID> temp = newTemporary();
     int symbolTableIndex = constantSymbolTable ? constantSymbolTable->index() : 0;
     for (FunctionMetadataNode* function : functionStack) {
-        const Identifier& name = function->ident();
-        auto iter = environment.find(name.impl());
+        UniquedStringImpl* name = function->ident();
+        auto iter = environment.find(name);
         RELEASE_ASSERT(iter != environment.end());
         RELEASE_ASSERT(iter->value.isFunction());
         // We purposefully don't hold the symbol table lock around this loop because emitNewFunctionExpressionCommon may GC.
-        SymbolTableEntry::Fast entry = symbolTable->get(NoLockingNecessary, name.impl());
+        SymbolTableEntry::Fast entry = symbolTable->get(NoLockingNecessary, name);
         RELEASE_ASSERT(!entry.isNull());
         emitNewFunctionExpressionCommon(temp.get(), function);
         bool isLexicallyScoped = true;
@@ -2348,7 +2364,7 @@ void BytecodeGenerator::initializeBlockScopedFunctions(VariableEnvironment& envi
 void BytecodeGenerator::hoistSloppyModeFunctionIfNecessary(FunctionMetadataNode* metadata)
 {
     if (metadata->isSloppyModeHoistedFunction()) {
-        const Identifier& functionName = metadata->ident();
+        UniquedStringImpl* functionName = metadata->ident();
 
         if (m_generatorOrAsyncWrapperFunctionParameterNames && m_generatorOrAsyncWrapperFunctionParameterNames->contains(functionName))
             return;
@@ -2369,8 +2385,8 @@ void BytecodeGenerator::hoistSloppyModeFunctionIfNecessary(FunctionMetadataNode*
             LexicalScopeStackEntry varScope = m_lexicalScopeStack[*m_varScopeLexicalScopeStackIndex];
             SymbolTable* varSymbolTable = varScope.m_symbolTable;
             ASSERT(varSymbolTable->scopeType() == SymbolTable::ScopeType::VarScope);
-            SymbolTableEntry::Fast entry = varSymbolTable->get(NoLockingNecessary, functionName.impl());
-            if (functionName == propertyNames().arguments && entry.isNull()) {
+            SymbolTableEntry::Fast entry = varSymbolTable->get(NoLockingNecessary, functionName);
+            if (functionName == Identifiers::argumentsAtom().impl() && entry.isNull()) {
                 // "arguments" might be put in the parameter scope when we have a non-simple
                 // parameter list since "arguments" is visible to expressions inside the
                 // parameter evaluation list.
@@ -2379,7 +2395,7 @@ void BytecodeGenerator::hoistSloppyModeFunctionIfNecessary(FunctionMetadataNode*
                 RELEASE_ASSERT(*m_varScopeLexicalScopeStackIndex > 0);
                 varScope = m_lexicalScopeStack[*m_varScopeLexicalScopeStackIndex - 1];
                 SymbolTable* parameterSymbolTable = varScope.m_symbolTable;
-                entry = parameterSymbolTable->get(NoLockingNecessary, functionName.impl());
+                entry = parameterSymbolTable->get(NoLockingNecessary, functionName);
             }
             RELEASE_ASSERT(!entry.isNull());
             bool isLexicallyScoped = false;
@@ -2402,7 +2418,7 @@ void BytecodeGenerator::hoistSloppyModeFunctionIfNecessary(FunctionMetadataNode*
     }
 }
 
-RegisterID* BytecodeGenerator::emitResolveScopeForHoistingFuncDeclInEval(RegisterID* dst, const Identifier& property)
+RegisterID* BytecodeGenerator::emitResolveScopeForHoistingFuncDeclInEval(RegisterID* dst, UniquedStringImpl* property)
 {
     RefPtr<RegisterID> result = finalDestination(dst);
     RefPtr<RegisterID> scope = newTemporary();
@@ -2410,8 +2426,9 @@ RegisterID* BytecodeGenerator::emitResolveScopeForHoistingFuncDeclInEval(Registe
         move(scope.get(), m_topLevelScopeRegister);
     else
         OpGetScope::emit(this, scope.get());
-    OpResolveScopeForHoistingFuncDeclInEval::emit(this, kill(result.get()), scope.get(), addConstant(property));
-    return result.unsafeGet();
+    RegisterID* resultRegister = kill(result.get());
+    OpResolveScopeForHoistingFuncDeclInEval::emit(this, resultRegister, scope.get(), addConstant(property));
+    return resultRegister;
 }
 
 void BytecodeGenerator::popLexicalScope(VariableEnvironmentNode* node)
@@ -2482,23 +2499,21 @@ void BytecodeGenerator::prepareLexicalScopeForNextForLoopIteration(VariableEnvir
     ASSERT(loopScope);
 
     struct SymbolTableNoLocks {
-        auto NODELETE begin() const { return symbolTable->begin(NoLockingNecessary); }
-        auto NODELETE end() const { return symbolTable->end(NoLockingNecessary); }
-        size_t NODELETE size() const { return symbolTable->scopeSize(); }
+        NODELETE auto begin() const { return symbolTable->begin(NoLockingNecessary); }
+        NODELETE auto end() const { return symbolTable->end(NoLockingNecessary); }
+        NODELETE size_t size() const { return symbolTable->scopeSize(); }
         SymbolTable* symbolTable;
     } symbolTableWithoutLocks { symbolTable };
 
-    auto activationValuesToCopyOver = WTF::compactMap(symbolTableWithoutLocks, [&](auto& pair) -> std::optional<std::pair<RegisterID*, Identifier>> {
+    auto activationValuesToCopyOver = WTF::compactMap(symbolTableWithoutLocks, [&](auto& pair) -> std::optional<std::pair<RegisterID*, RefPtr<UniquedStringImpl>>> {
         if (!pair.value.varOffset().isScope())
             return std::nullopt;
 
-        RefPtr ident = pair.key;
-        auto identifier = Identifier::fromUid(m_vm, ident.get());
-
+        RefPtr uid = pair.key;
         auto* transitionValue = newBlockScopeVariable();
         transitionValue->ref();
-        emitGetFromScope(transitionValue, loopScope, variableForLocalEntry(identifier, pair.value, loopSymbolTable->index(), true), DoNotThrowIfNotFound);
-        return std::make_pair(transitionValue, identifier);
+        emitGetFromScope(transitionValue, loopScope, variableForLocalEntry(uid, pair.value, loopSymbolTable->index(), true), DoNotThrowIfNotFound);
+        return std::make_pair(transitionValue, WTF::move(uid));
     });
 
     // We need this dynamic behavior of the executing code to ensure
@@ -2515,21 +2530,21 @@ void BytecodeGenerator::prepareLexicalScopeForNextForLoopIteration(VariableEnvir
 
     {
         for (const auto& pair : activationValuesToCopyOver) {
-            const Identifier& identifier = pair.second;
-            SymbolTableEntry::Fast entry = symbolTable->get(NoLockingNecessary, identifier.impl());
+            UniquedStringImpl* uid = pair.second.get();
+            SymbolTableEntry::Fast entry = symbolTable->get(NoLockingNecessary, uid);
             RELEASE_ASSERT(!entry.isNull());
             RegisterID* transitionValue = pair.first;
-            emitPutToScope(loopScope, variableForLocalEntry(identifier, entry, loopSymbolTable->index(), true), transitionValue, DoNotThrowIfNotFound, InitializationMode::NotInitialization);
+            emitPutToScope(loopScope, variableForLocalEntry(uid, entry, loopSymbolTable->index(), true), transitionValue, DoNotThrowIfNotFound, InitializationMode::NotInitialization);
             transitionValue->deref();
         }
     }
 }
 
-Variable BytecodeGenerator::variable(const Identifier& property, ThisResolutionType thisResolutionType)
+Variable BytecodeGenerator::variable(UniquedStringImpl* property, ThisResolutionType thisResolutionType)
 {
-    if (property == propertyNames().builtinNames().thisPrivateName() && thisResolutionType == ThisResolutionType::Local)
+    if (property == Identifiers::thisPrivateName().impl() && thisResolutionType == ThisResolutionType::Local)
         return Variable(property, VarOffset(thisRegister()->virtualRegister()), thisRegister(), static_cast<unsigned>(PropertyAttribute::ReadOnly), Variable::SpecialVariable, 0, false);
-    
+
     // We can optimize lookups if the lexical variable is found before a "with" or "catch"
     // scope because we're guaranteed static resolution. If we have to pass through
     // a "with" or "catch" scope we loose this guarantee.
@@ -2554,7 +2569,7 @@ Variable BytecodeGenerator::variable(const Identifier& property, ThisResolutionT
         if (stackEntry.m_isWithScope)
             return Variable(property);
         SymbolTable* symbolTable = stackEntry.m_symbolTable;
-        SymbolTableEntry::Fast symbolTableEntry = symbolTable->get(NoLockingNecessary, property.impl());
+        SymbolTableEntry::Fast symbolTableEntry = symbolTable->get(NoLockingNecessary, property);
         if (symbolTableEntry.isNull())
             continue;
         bool resultIsCallee = false;
@@ -2572,50 +2587,50 @@ Variable BytecodeGenerator::variable(const Identifier& property, ThisResolutionT
             result.setIsReadOnly();
         return result;
     }
-    
+
     return Variable(property);
 }
 
 Variable BytecodeGenerator::variableForLocalEntry(
-    const Identifier& property, const SymbolTableEntry::Fast& entry, int symbolTableConstantIndex, bool isLexicallyScoped)
+    UniquedStringImpl* property, const SymbolTableEntry::Fast& entry, int symbolTableConstantIndex, bool isLexicallyScoped)
 {
     VarOffset offset = entry.varOffset();
-    
+
     RegisterID* local;
     if (offset.isStack())
         local = &registerFor(offset.stackOffset());
     else
         local = nullptr;
-    
+
     return Variable(property, offset, local, entry.getAttributes(), Variable::NormalVariable, symbolTableConstantIndex, isLexicallyScoped);
 }
 
 void BytecodeGenerator::createVariable(
-    const Identifier& property, VarKind varKind, SymbolTable* symbolTable, ExistingVariableMode existingVariableMode)
+    UniquedStringImpl* property, VarKind varKind, SymbolTable* symbolTable, ExistingVariableMode existingVariableMode)
 {
-    ASSERT(property != propertyNames().builtinNames().thisPrivateName());
-    SymbolTableEntry::Fast entry = symbolTable->get(NoLockingNecessary, property.impl());
-    
+    ASSERT(property != Identifiers::thisPrivateName().impl());
+    SymbolTableEntry::Fast entry = symbolTable->get(NoLockingNecessary, property);
+
     if (!entry.isNull()) {
         if (existingVariableMode == IgnoreExisting)
             return;
-        
+
         // Do some checks to ensure that the variable we're being asked to create is sufficiently
         // compatible with the one we have already created.
 
         VarOffset offset = entry.varOffset();
-        
+
         // We can't change our minds about whether it's captured.
         if (offset.kind() != varKind) {
             dataLog(
-                "Trying to add variable called ", property, " as ", varKind,
+                "Trying to add variable called ", StringView(property), " as ", varKind,
                 " but it was already added as ", offset, ".\n");
             RELEASE_ASSERT_NOT_REACHED();
         }
 
         return;
     }
-    
+
     VarOffset varOffset;
     if (varKind == VarKind::Scope)
         varOffset = VarOffset(symbolTable->takeNextScopeOffset(NoLockingNecessary));
@@ -2624,8 +2639,8 @@ void BytecodeGenerator::createVariable(
         varOffset = VarOffset(virtualRegisterForLocal(m_calleeLocals.size()));
     }
     SymbolTableEntry newEntry(varOffset, 0);
-    symbolTable->add(NoLockingNecessary, property.impl(), WTF::move(newEntry));
-    
+    symbolTable->add(NoLockingNecessary, property, WTF::move(newEntry));
+
     if (varKind == VarKind::Stack) {
         RegisterID* local = addVar();
         RELEASE_ASSERT(local->index() == varOffset.stackOffset().offset());
@@ -2635,14 +2650,14 @@ void BytecodeGenerator::createVariable(
 std::optional<Variable> BytecodeGenerator::tryResolveVariable(ExpressionNode* expr)
 {
     if (expr->isResolveNode())
-        return variable(static_cast<ResolveNode*>(expr)->identifier());
+        return variable(static_cast<ResolveNode*>(expr)->ident());
 
     if (expr->isAssignResolveNode())
-        return variable(static_cast<AssignResolveNode*>(expr)->identifier());
+        return variable(static_cast<AssignResolveNode*>(expr)->ident());
 
     if (expr->isThisNode()) {
         // After generator.ensureThis (which must be invoked in |base|'s materialization), we can ensure that |this| is in local this-register.
-        return variable(propertyNames().builtinNames().thisPrivateName(), ThisResolutionType::Local);
+        return variable(Identifiers::thisPrivateName().impl(), ThisResolutionType::Local);
     }
 
     if (expr->isCommaNode()) {
@@ -2674,6 +2689,20 @@ ResolveType BytecodeGenerator::resolveType()
     return GlobalProperty;
 }
 
+RegisterID* BytecodeGenerator::emitLoadPrivateName(const Variable& variable)
+{
+    size_t index = m_loadedPrivateNames.find(variable.ident());
+    if (index != notFound)
+        return m_privateNameRegisters[index].get();
+
+    RefPtr<RegisterID> scope = emitResolveScope(nullptr, variable);
+    ASSERT(scope); // Private names are always captured.
+    if (m_loadedPrivateNames.size() == m_privateNameRegisters.size())
+        return emitGetFromScope(newTemporary(), scope.get(), variable, DoNotThrowIfNotFound);
+    m_loadedPrivateNames.append(variable.ident());
+    return emitGetFromScope(m_privateNameRegisters[m_loadedPrivateNames.size() - 1].get(), scope.get(), variable, DoNotThrowIfNotFound);
+}
+
 RegisterID* BytecodeGenerator::emitResolveScope(RegisterID* dst, const Variable& variable)
 {
     switch (variable.offset().kind()) {
@@ -2696,7 +2725,7 @@ RegisterID* BytecodeGenerator::emitResolveScope(RegisterID* dst, const Variable&
             // scope and the resolved scope.
             RELEASE_ASSERT(!stackEntry.m_isWithScope);
 
-            if (stackEntry.m_symbolTable->get(NoLockingNecessary, variable.ident().impl()).isNull())
+            if (stackEntry.m_symbolTable->get(NoLockingNecessary, variable.ident()).isNull())
                 continue;
             
             RegisterID* scope = stackEntry.m_scope;
@@ -2780,7 +2809,7 @@ RegisterID* BytecodeGenerator::emitPutToScope(RegisterID* scope, const Variable&
     RELEASE_ASSERT_NOT_REACHED();
 }
 
-RegisterID* BytecodeGenerator::emitPutToScopeDynamic(RegisterID* scope, const Identifier& ident, RegisterID* value, ResolveMode resolveMode, InitializationMode initializationMode)
+RegisterID* BytecodeGenerator::emitPutToScopeDynamic(RegisterID* scope, UniquedStringImpl* ident, RegisterID* value, ResolveMode resolveMode, InitializationMode initializationMode)
 {
     GetPutInfo getPutInfo(resolveMode, Dynamic, initializationMode, ecmaMode());
     unsigned scopeOffset = 0;
@@ -2817,7 +2846,7 @@ RegisterID* BytecodeGenerator::emitInByVal(RegisterID* dst, RegisterID* property
     return dst;
 }
 
-RegisterID* BytecodeGenerator::emitInById(RegisterID* dst, RegisterID* base, const Identifier& property)
+RegisterID* BytecodeGenerator::emitInById(RegisterID* dst, RegisterID* base, UniquedStringImpl* property)
 {
     OpInById::emit(this, dst, base, addConstant(property));
     return dst;
@@ -2829,36 +2858,36 @@ RegisterID* BytecodeGenerator::emitGetLength(RegisterID* dst, RegisterID* base)
     return dst;
 }
 
-RegisterID* BytecodeGenerator::emitGetById(RegisterID* dst, RegisterID* base, const Identifier& property)
+RegisterID* BytecodeGenerator::emitGetById(RegisterID* dst, RegisterID* base, UniquedStringImpl* property)
 {
-    ASSERT_WITH_MESSAGE(!parseIndex(property), "Indexed properties should be handled with get_by_val.");
+    ASSERT_WITH_MESSAGE(!parseIndex(PropertyName(property)), "Indexed properties should be handled with get_by_val.");
 
-    if (property == m_vm.propertyNames->length)
+    if (property == Identifiers::lengthAtom().impl())
         OpGetLength::emit(this, kill(dst), base, nextValueProfileIndex());
     else
         OpGetById::emit(this, kill(dst), base, addConstant(property), nextValueProfileIndex());
     return dst;
 }
 
-RegisterID* BytecodeGenerator::emitGetById(RegisterID* dst, RegisterID* base, RegisterID* thisVal, const Identifier& property)
+RegisterID* BytecodeGenerator::emitGetById(RegisterID* dst, RegisterID* base, RegisterID* thisVal, UniquedStringImpl* property)
 {
-    ASSERT_WITH_MESSAGE(!parseIndex(property), "Indexed properties should be handled with get_by_val.");
+    ASSERT_WITH_MESSAGE(!parseIndex(PropertyName(property)), "Indexed properties should be handled with get_by_val.");
 
     OpGetByIdWithThis::emit(this, kill(dst), base, thisVal, addConstant(property), nextValueProfileIndex());
     return dst;
 }
 
-RegisterID* BytecodeGenerator::emitDirectGetById(RegisterID* dst, RegisterID* base, const Identifier& property)
+RegisterID* BytecodeGenerator::emitDirectGetById(RegisterID* dst, RegisterID* base, UniquedStringImpl* property)
 {
-    ASSERT_WITH_MESSAGE(!parseIndex(property), "Indexed properties should be handled with get_by_val_direct.");
+    ASSERT_WITH_MESSAGE(!parseIndex(PropertyName(property)), "Indexed properties should be handled with get_by_val_direct.");
 
     OpGetByIdDirect::emit(this, kill(dst), base, addConstant(property), nextValueProfileIndex());
     return dst;
 }
 
-RegisterID* BytecodeGenerator::emitPutById(RegisterID* base, const Identifier& property, RegisterID* value)
+RegisterID* BytecodeGenerator::emitPutById(RegisterID* base, UniquedStringImpl* property, RegisterID* value)
 {
-    ASSERT_WITH_MESSAGE(!parseIndex(property), "Indexed properties should be handled with put_by_val.");
+    ASSERT_WITH_MESSAGE(!parseIndex(PropertyName(property)), "Indexed properties should be handled with put_by_val.");
 
     unsigned propertyIndex = addConstant(property);
 
@@ -2868,9 +2897,9 @@ RegisterID* BytecodeGenerator::emitPutById(RegisterID* base, const Identifier& p
     return value;
 }
 
-RegisterID* BytecodeGenerator::emitPutById(RegisterID* base, RegisterID* thisValue, const Identifier& property, RegisterID* value)
+RegisterID* BytecodeGenerator::emitPutById(RegisterID* base, RegisterID* thisValue, UniquedStringImpl* property, RegisterID* value)
 {
-    ASSERT_WITH_MESSAGE(!parseIndex(property), "Indexed properties should be handled with put_by_val.");
+    ASSERT_WITH_MESSAGE(!parseIndex(PropertyName(property)), "Indexed properties should be handled with put_by_val.");
 
     unsigned propertyIndex = addConstant(property);
 
@@ -2879,9 +2908,9 @@ RegisterID* BytecodeGenerator::emitPutById(RegisterID* base, RegisterID* thisVal
     return value;
 }
 
-RegisterID* BytecodeGenerator::emitDirectPutById(RegisterID* base, const Identifier& property, RegisterID* value)
+RegisterID* BytecodeGenerator::emitDirectPutById(RegisterID* base, UniquedStringImpl* property, RegisterID* value)
 {
-    ASSERT_WITH_MESSAGE(!parseIndex(property), "Indexed properties should be handled with put_by_val(direct).");
+    ASSERT_WITH_MESSAGE(!parseIndex(PropertyName(property)), "Indexed properties should be handled with put_by_val(direct).");
 
     unsigned propertyIndex = addConstant(property);
 
@@ -2892,7 +2921,7 @@ RegisterID* BytecodeGenerator::emitDirectPutById(RegisterID* base, const Identif
     return value;
 }
 
-void BytecodeGenerator::emitPutGetterById(RegisterID* base, const Identifier& property, unsigned attributes, RegisterID* getter)
+void BytecodeGenerator::emitPutGetterById(RegisterID* base, UniquedStringImpl* property, unsigned attributes, RegisterID* getter)
 {
     unsigned propertyIndex = addConstant(property);
     m_staticPropertyAnalyzer.putById(base, propertyIndex);
@@ -2900,7 +2929,7 @@ void BytecodeGenerator::emitPutGetterById(RegisterID* base, const Identifier& pr
     OpPutGetterById::emit(this, base, propertyIndex, attributes, getter);
 }
 
-void BytecodeGenerator::emitPutSetterById(RegisterID* base, const Identifier& property, unsigned attributes, RegisterID* setter)
+void BytecodeGenerator::emitPutSetterById(RegisterID* base, UniquedStringImpl* property, unsigned attributes, RegisterID* setter)
 {
     unsigned propertyIndex = addConstant(property);
     m_staticPropertyAnalyzer.putById(base, propertyIndex);
@@ -2908,7 +2937,7 @@ void BytecodeGenerator::emitPutSetterById(RegisterID* base, const Identifier& pr
     OpPutSetterById::emit(this, base, propertyIndex, attributes, setter);
 }
 
-void BytecodeGenerator::emitPutGetterSetter(RegisterID* base, const Identifier& property, unsigned attributes, RegisterID* getter, RegisterID* setter)
+void BytecodeGenerator::emitPutGetterSetter(RegisterID* base, UniquedStringImpl* property, unsigned attributes, RegisterID* getter, RegisterID* setter)
 {
     unsigned propertyIndex = addConstant(property);
 
@@ -2945,7 +2974,7 @@ void BytecodeGenerator::emitPutAsyncGeneratorFields(RegisterID* nextFunction)
     emitPutInternalField(m_generatorRegister, static_cast<unsigned>(JSAsyncGenerator::Field::This), &m_thisRegister);
 }
 
-RegisterID* BytecodeGenerator::emitDeleteById(RegisterID* dst, RegisterID* base, const Identifier& property)
+RegisterID* BytecodeGenerator::emitDeleteById(RegisterID* dst, RegisterID* base, UniquedStringImpl* property)
 {
     OpDelById::emit(this, dst, base, addConstant(property), ecmaMode());
     return dst;
@@ -3070,14 +3099,14 @@ void BytecodeGenerator::emitCreatePrivateBrand(const JSTextPosition& divot, cons
     emitLoad(arguments.argumentRegister(0), jsEmptyString(m_vm));
     RegisterID* newSymbol = emitCall(finalDestination(nullptr, createPrivateSymbol.get()), createPrivateSymbol.get(), NoExpectedFunction, arguments, divot, divotStart, divotEnd, DebuggableCall::No);
 
-    Variable privateBrandVar = variable(propertyNames().builtinNames().privateBrandPrivateName());
+    Variable privateBrandVar = variable(Identifiers::privateBrandPrivateName().impl());
 
     emitPutToScope(scopeRegister(), privateBrandVar, newSymbol, DoNotThrowIfNotFound, InitializationMode::ConstInitialization);
 }
 
 void BytecodeGenerator::emitInstallPrivateBrand(RegisterID* target)
 {
-    Variable privateBrandVar = variable(propertyNames().builtinNames().privateBrandPrivateName());
+    Variable privateBrandVar = variable(Identifiers::privateBrandPrivateName().impl());
     RefPtr<RegisterID> privateBrandVarScope = emitResolveScope(nullptr, privateBrandVar);
     bool isStatic = false;
     RegisterID* privateBrandSymbol = emitGetPrivateBrand(newTemporary(), privateBrandVarScope.get(), isStatic);
@@ -3086,7 +3115,7 @@ void BytecodeGenerator::emitInstallPrivateBrand(RegisterID* target)
 
 void BytecodeGenerator::emitInstallPrivateClassBrand(RegisterID* target)
 {
-    Variable privateBrandVar = variable(propertyNames().builtinNames().privateClassBrandPrivateName());
+    Variable privateBrandVar = variable(Identifiers::privateClassBrandPrivateName().impl());
     emitPutToScope(scopeRegister(), privateBrandVar, target, DoNotThrowIfNotFound, InitializationMode::ConstInitialization);
 }
 
@@ -3097,7 +3126,7 @@ RegisterID* BytecodeGenerator::emitGetPrivateBrand(RegisterID* dst, RegisterID* 
         this,
         kill(dst),
         scope,
-        addConstant(isStatic ? propertyNames().builtinNames().privateClassBrandPrivateName() : propertyNames().builtinNames().privateBrandPrivateName()),
+        addConstant(isStatic ? Identifiers::privateClassBrandPrivateName().impl() : Identifiers::privateBrandPrivateName().impl()),
         GetPutInfo(ThrowIfNotFound, ResolvedClosureVar, InitializationMode::NotInitialization, ecmaMode()),
         0,
         isStatic ? PrivateNameEntry::privateClassBrandOffset : PrivateNameEntry::privateBrandOffset,
@@ -3128,7 +3157,6 @@ void BytecodeGenerator::emitCheckPrivateBrand(RegisterID* base, RegisterID* bran
 {
     if (isStatic) {
         Ref<Label> brandCheckOkLabel = newLabel();
-        OpCheckTdz::emit(this, brand);
         emitJumpIfTrue(emitEqualityOp<OpStricteq>(newTemporary(), base, brand), brandCheckOkLabel.get());
         emitThrowTypeError("Cannot access static private method or accessor"_s);
         emitLabel(brandCheckOkLabel.get());
@@ -3184,28 +3212,48 @@ RegisterID* BytecodeGenerator::emitNewPromise(RegisterID* dst)
     return dst;
 }
 
-RegisterID* BytecodeGenerator::emitCreateGenerator(RegisterID* dst, RegisterID* newTarget)
+unsigned BytecodeGenerator::emitNewGeneratorBodyFunction(RegisterID* dst, FuncExprNode* body)
 {
-    OpCreateGenerator::emit(this, dst, newTarget);
-    return dst;
+    FunctionMetadataNode* metadata = body->metadata();
+    ASSERT(isGeneratorOrAsyncFunctionBodyParseMode(metadata->parseMode()));
+    UnlinkedFunctionExecutable* executable = makeFunction(metadata);
+    unsigned index = m_codeBlock->addFunctionExpr(executable);
+    OpNewFuncExp::emit(this, dst, scopeRegister(), index);
+
+    // The generator object is allocated with room for every local its body keeps live across a
+    // suspension, and only the body's bytecode knows how many that is. The body may be regenerated
+    // while a generator is suspended; this relies on codegen being deterministic for the same
+    // CodeGenerationMode, which the body is pinned to, as restoring saved locals into registers does.
+    ParserError error;
+    UnlinkedFunctionCodeBlock* bodyCodeBlock = executable->unlinkedCodeBlockFor(m_vm, executable->linkedSourceCode(m_scopeNode->source()), CodeSpecializationKind::CodeForCall, m_codeGenerationMode, error, executable->parseMode(), UnlinkedFunctionExecutable::UpdateCodeCache::No);
+    if (!bodyCodeBlock) {
+        ASSERT(error.isValid());
+        m_generatorBodyError = error;
+        return 0;
+    }
+    return numberOfGeneratorFrameSlots(bodyCodeBlock);
 }
 
-RegisterID* BytecodeGenerator::emitNewGenerator(RegisterID* dst)
+void BytecodeGenerator::emitCreateGeneratorObject(unsigned numberOfFrameSlots)
 {
-    OpNewGenerator::emit(this, dst);
-    return dst;
-}
-
-RegisterID* BytecodeGenerator::emitNewAsyncFunctionGenerator(RegisterID* dst)
-{
-    OpNewAsyncFunctionGenerator::emit(this, dst);
-    return dst;
-}
-
-RegisterID* BytecodeGenerator::emitCreateAsyncGenerator(RegisterID* dst, RegisterID* newTarget)
-{
-    OpCreateAsyncGenerator::emit(this, dst, newTarget);
-    return dst;
+    switch (parseMode()) {
+    case SourceParseMode::GeneratorWrapperFunctionMode:
+    case SourceParseMode::GeneratorWrapperMethodMode:
+        OpCreateGenerator::emit(this, m_generatorRegister, &m_calleeRegister, numberOfFrameSlots);
+        break;
+    case SourceParseMode::AsyncGeneratorWrapperFunctionMode:
+    case SourceParseMode::AsyncGeneratorWrapperMethodMode:
+        OpCreateAsyncGenerator::emit(this, m_generatorRegister, &m_calleeRegister, numberOfFrameSlots);
+        break;
+    case SourceParseMode::AsyncFunctionMode:
+    case SourceParseMode::AsyncMethodMode:
+    case SourceParseMode::AsyncArrowFunctionMode:
+        OpNewAsyncFunctionGenerator::emit(this, m_generatorRegister, numberOfFrameSlots);
+        emitPutInternalField(m_generatorRegister, static_cast<unsigned>(JSAsyncFunctionGenerator::Field::Context), promiseRegister());
+        break;
+    default:
+        RELEASE_ASSERT_NOT_REACHED();
+    }
 }
 
 RegisterID* BytecodeGenerator::emitInstanceFieldInitializationIfNeeded(RegisterID* dst, RegisterID* constructor, const JSTextPosition& divot, const JSTextPosition& divotStart, const JSTextPosition& divotEnd)
@@ -3213,7 +3261,7 @@ RegisterID* BytecodeGenerator::emitInstanceFieldInitializationIfNeeded(RegisterI
     if (!(isConstructor() || isDerivedConstructorContext()) || needsClassFieldInitializer() == NeedsClassFieldInitializer::No)
         return dst;
 
-    RefPtr<RegisterID> initializer = emitDirectGetById(newTemporary(), constructor, propertyNames().builtinNames().instanceFieldInitializerPrivateName());
+    RefPtr<RegisterID> initializer = emitDirectGetById(newTemporary(), constructor, Identifiers::instanceFieldInitializerPrivateName().impl());
     CallArguments args(*this, nullptr);
     emitMove(args.thisRegister(), dst);
     emitCallIgnoreResult(newTemporary(), initializer.get(), NoExpectedFunction, args, divot, divotStart, divotEnd, DebuggableCall::No);
@@ -3229,7 +3277,7 @@ void BytecodeGenerator::emitTDZCheck(RegisterID* target)
 bool BytecodeGenerator::needsTDZCheck(const Variable& variable)
 {
     for (unsigned i = m_TDZStack.size(); i--;) {
-        auto iter = m_TDZStack[i].first.find(variable.ident().impl());
+        auto iter = m_TDZStack[i].first.find(variable.ident());
         if (iter == m_TDZStack[i].first.end())
             continue;
         return iter->value != TDZNecessityLevel::NotNeeded;
@@ -3238,7 +3286,7 @@ bool BytecodeGenerator::needsTDZCheck(const Variable& variable)
     {
         TDZEnvironmentLink* environment = m_cachedParentTDZ.get();
         while (environment) {
-            if (environment->contains(variable.ident().impl()))
+            if (environment->contains(variable.ident()))
                 return true;
             environment = environment->parent();
         }
@@ -3261,7 +3309,7 @@ void BytecodeGenerator::emitTDZCheckIfNecessary(const Variable& variable, Regist
 
 void BytecodeGenerator::liftTDZCheckIfPossible(const Variable& variable)
 {
-    UniquedStringImpl* identifier = variable.ident().impl();
+    UniquedStringImpl* identifier = variable.ident();
     for (unsigned i = m_TDZStack.size(); i--;) {
         auto iter = m_TDZStack[i].first.find(identifier);
         if (iter != m_TDZStack[i].first.end()) {
@@ -3273,11 +3321,11 @@ void BytecodeGenerator::liftTDZCheckIfPossible(const Variable& variable)
 }
 
 // This should be called only with PrivateNames available.
-PrivateNameEntry BytecodeGenerator::getPrivateTraits(const Identifier& ident)
+PrivateNameEntry BytecodeGenerator::getPrivateTraits(UniquedStringImpl* uid)
 {
     for (unsigned i = m_privateNamesStack.size(); i--; ) {
         auto& map = m_privateNamesStack[i];
-        auto it = map.find(ident.impl());
+        auto it = map.find(uid);
         if (it != map.end())
             return it->value;
     }
@@ -3292,12 +3340,14 @@ void BytecodeGenerator::pushPrivateAccessNames(const PrivateNameEnvironment* env
         return;
 
     m_privateNamesStack.append(*environment);
+    invalidateLoadedPrivateNames();
 }
 
 void BytecodeGenerator::popPrivateAccessNames()
 {
     ASSERT(m_privateNamesStack.size());
     m_privateNamesStack.removeLast();
+    invalidateLoadedPrivateNames();
 }
 
 void BytecodeGenerator::pushTDZVariables(const VariableEnvironment& environment, TDZCheckOptimization optimization, TDZRequirement requirement)
@@ -3325,16 +3375,18 @@ Vector<Identifier> BytecodeGenerator::getParameterNames() const
 {
     RELEASE_ASSERT(m_scopeNode->isFunctionNode());
     FunctionParameters& parameters = *static_cast<FunctionNode*>(m_scopeNode)->parameters();
-    Vector<Identifier> parameterNames;
+    Vector<UniquedStringImpl*, 8> uids;
     for (unsigned i = 0; i < parameters.size(); i++)
-        parameters.at(i).first->collectBoundIdentifiers(parameterNames);
-    return parameterNames;
+        parameters.at(i).first->collectBoundIdentifiers(uids);
+    return uids.map([&](UniquedStringImpl* uid) {
+        return Identifier::fromUid(m_vm, uid);
+    });
 }
 
 std::optional<PrivateNameEnvironment> BytecodeGenerator::getAvailablePrivateAccessNames()
 {
     PrivateNameEnvironment result;
-    UncheckedKeyHashSet<UniquedStringImpl*> excludedNames;
+    HashSet<UniquedStringImpl*> excludedNames;
     for (unsigned i = m_privateNamesStack.size(); i--; ) {
         auto& map = m_privateNamesStack[i];
         for (auto& entry : map)  {
@@ -3407,14 +3459,14 @@ RegisterID* BytecodeGenerator::emitNewObject(RegisterID* dst)
     return dst;
 }
 
-JSValue BytecodeGenerator::addBigIntConstant(const Identifier& identifier, uint8_t radix, bool sign)
+JSValue BytecodeGenerator::addBigIntConstant(UniquedStringImpl* uid, uint8_t radix, bool sign)
 {
-    return m_bigIntMap.ensure(BigIntMapEntry(identifier.impl(), radix, sign), [&] {
+    return m_bigIntMap.ensure(BigIntMapEntry(uid, radix, sign), [&] {
         VM& vm = this->vm();
         DeferTermination deferScope(vm);
         auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
         auto parseIntSign = sign ? JSBigInt::ParseIntSign::Signed : JSBigInt::ParseIntSign::Unsigned;
-        JSValue bigIntInMap = JSBigInt::parseInt(nullptr, vm, identifier.string(), radix, JSBigInt::ErrorParseMode::ThrowExceptions, parseIntSign);
+        JSValue bigIntInMap = JSBigInt::parseInt(nullptr, vm, StringView { uid }, radix, JSBigInt::ErrorParseMode::ThrowExceptions, parseIntSign);
         scope.assertNoException();
         addConstantValue(bigIntInMap);
 
@@ -3422,14 +3474,26 @@ JSValue BytecodeGenerator::addBigIntConstant(const Identifier& identifier, uint8
     }).iterator->value;
 }
 
-JSString* BytecodeGenerator::addStringConstant(const Identifier& identifier)
+JSString* BytecodeGenerator::addStringConstant(UniquedStringImpl* uid)
 {
-    JSString*& stringInMap = m_stringMap.add(identifier.impl(), nullptr).iterator->value;
+    JSString*& stringInMap = m_stringMap.add(uid, nullptr).iterator->value;
     if (!stringInMap) {
-        stringInMap = jsString(vm(), identifier.string());
+        stringInMap = jsString(vm(), *uid);
         addConstantValue(stringInMap);
     }
     return stringInMap;
+}
+
+// The JSCellButterfly holding the elements of a constant array literal keeps them alive, so they do not need constant registers.
+JSString* BytecodeGenerator::stringForArrayBufferElement(UniquedStringImpl* uid)
+{
+    JSString* string = vm().atomStringToJSStringMap.ensureValue(uid, [&] -> JSString* {
+        if (JSString* string = m_stringMap.get(uid))
+            return string;
+        return jsString(vm(), *uid);
+    });
+    ASSERT(string->tryGetValueImpl() == uid);
+    return string;
 }
 
 RegisterID* BytecodeGenerator::addTemplateObjectConstant(Ref<TemplateObjectDescriptor>&& descriptor, int endOffset)
@@ -3467,15 +3531,29 @@ RegisterID* BytecodeGenerator::emitNewArray(RegisterID* dst, ElementNode* elemen
     return dst;
 }
 
-RegisterID* BytecodeGenerator::emitNewArrayWithSpread(RegisterID* dst, ElementNode* elements)
+RegisterID* BytecodeGenerator::emitNewArrayByReversingArguments(RegisterID* dst, CallArguments& callArguments)
+{
+    unsigned length = callArguments.argumentCountIncludingThis() - 1;
+    RefPtr<RegisterID> temporary = newTemporary();
+    for (unsigned index = 0; index < length / 2; ++index) {
+        RegisterID* low = callArguments.argumentRegister(index);
+        RegisterID* high = callArguments.argumentRegister(length - 1 - index);
+        move(temporary.get(), low);
+        move(low, high);
+        move(high, temporary.get());
+    }
+    OpNewArray::emit(this, dst, length ? callArguments.argumentRegister(length - 1) : VirtualRegister { 0 }, length, ArrayWithUndecided);
+    return dst;
+}
+
+unsigned BytecodeGenerator::emitSpreadElements(ElementNode* elements, Vector<RefPtr<RegisterID>, 16>& argv)
 {
     BitVector bitVector;
-    Vector<RefPtr<RegisterID>, 16> argv;
     for (ElementNode* node = elements; node; node = node->next()) {
         bitVector.set(argv.size(), node->value()->isSpreadExpression());
 
         argv.append(newTemporary());
-        // op_new_array_with_spread requires the initial values to be a sequential range of registers.
+        // The consuming opcodes require the values to be a sequential range of registers.
         RELEASE_ASSERT(argv.size() == 1 || argv[argv.size() - 1]->index() == argv[argv.size() - 2]->index() - 1);
     }
 
@@ -3500,8 +3578,34 @@ RegisterID* BytecodeGenerator::emitNewArrayWithSpread(RegisterID* dst, ElementNo
         }
     }
 
-    unsigned bitVectorIndex = m_codeBlock->addBitVector(WTF::move(bitVector));
+    return m_codeBlock->addBitVector(WTF::move(bitVector));
+}
+
+RegisterID* BytecodeGenerator::emitNewArrayWithSpread(RegisterID* dst, ElementNode* elements)
+{
+    Vector<RefPtr<RegisterID>, 16> argv;
+    unsigned bitVectorIndex = emitSpreadElements(elements, argv);
     OpNewArrayWithSpread::emit(this, dst, argv[0].get(), argv.size(), bitVectorIndex);
+    return dst;
+}
+
+RegisterID* BytecodeGenerator::emitCallVarargsWithSpread(RegisterID* dst, RegisterID* func, RegisterID* thisRegister, ElementNode* elements, const JSTextPosition& divot, const JSTextPosition& divotStart, const JSTextPosition& divotEnd, DebuggableCall debuggableCall)
+{
+    Vector<RefPtr<RegisterID>, 16> argv;
+    unsigned bitVectorIndex = emitSpreadElements(elements, argv);
+
+    // firstFree must be below every argv register so that numUsedStackSlots (= -firstFree) covers the
+    // whole argument block and the callee frame is placed beneath it.
+    RefPtr<RegisterID> firstFreeRegister = newTemporary();
+
+    if (shouldEmitDebugHooks() && debuggableCall == DebuggableCall::Yes)
+        emitDebugHook(WillExecuteExpression, divotStart);
+
+    emitExpressionInfo(divot, divotStart, divotEnd);
+
+    ASSERT(dst != ignoredResult());
+    OpCallVarargsWithSpread::emit(this, dst, func, thisRegister, firstFreeRegister.get(), argv[0].get(), argv.size(), bitVectorIndex, nextValueProfileIndex());
+    ASSERT(m_codeBlock->hasCheckpoints());
     return dst;
 }
 
@@ -3567,11 +3671,11 @@ RegisterID* BytecodeGenerator::emitNewMethodDefinition(RegisterID* dst, MethodDe
     return dst;
 }
 
-RegisterID* BytecodeGenerator::emitNewDefaultConstructor(RegisterID* dst, ConstructorKind constructorKind, const Identifier& name,
-    const Identifier& ecmaName, const SourceCode& classSource, NeedsClassFieldInitializer needsClassFieldInitializer, PrivateBrandRequirement privateBrandRequirement)
+RegisterID* BytecodeGenerator::emitNewDefaultConstructor(RegisterID* dst, ConstructorKind constructorKind, UniquedStringImpl* name,
+    UniquedStringImpl* ecmaName, const SourceCode& classSource, NeedsClassFieldInitializer needsClassFieldInitializer, PrivateBrandRequirement privateBrandRequirement)
 {
     UnlinkedFunctionExecutable* executable = m_vm.builtinExecutables()->createDefaultConstructor(constructorKind, name, needsClassFieldInitializer, privateBrandRequirement);
-    executable->setEcmaName(ecmaName);
+    executable->setEcmaName(Identifier::fromUid(m_vm, ecmaName));
     executable->setClassSource(classSource);
 
     unsigned index = m_codeBlock->addFunctionExpr(executable);
@@ -3597,8 +3701,8 @@ RegisterID* BytecodeGenerator::emitNewClassFieldInitializerFunction(RegisterID* 
     SourceParseMode parseMode = SourceParseMode::ClassFieldInitializerMode;
     ConstructAbility constructAbility = ConstructAbility::CannotConstruct;
 
-    FunctionMetadataNode metadata(parserArena(), JSTokenLocation(), JSTokenLocation(), 0, 0, 0, 0, 0, ImplementationVisibility::Private, StrictModeLexicallyScopedFeature, ConstructorKind::None, superBinding, 0, parseMode, false);
-    metadata.finishParsing(m_scopeNode->source(), Identifier(), FunctionMode::MethodDefinition);
+    FunctionMetadataNode metadata(parserArena(), JSTokenLocation(), JSTokenLocation(), 0, 0, 0, ImplementationVisibility::Private, StrictModeLexicallyScopedFeature, ConstructorKind::None, superBinding, 0, parseMode, false);
+    metadata.finishParsing(m_scopeNode->source(), nullptr, FunctionMode::MethodDefinition);
     auto initializer = UnlinkedFunctionExecutable::create(m_vm, m_scopeNode->source(), &metadata, isBuiltinFunction() ? UnlinkedBuiltinFunction : UnlinkedNormalFunction, constructAbility, InlineAttribute::Always, scriptMode(), WTF::move(variablesUnderTDZ), { }, WTF::move(parentPrivateNameEnvironment), newDerivedContextType, EvalContextType::InstanceFieldEvalContext, NeedsClassFieldInitializer::No, PrivateBrandRequirement::None);
     initializer->setClassElementDefinitions(WTF::move(classElementDefinitions));
 
@@ -3625,13 +3729,13 @@ bool BytecodeGenerator::shouldSetFunctionName(ExpressionNode* node)
 {
     if (node->isBaseFuncExprNode()) {
         FunctionMetadataNode* metadata = static_cast<BaseFuncExprNode*>(node)->metadata();
-        if (!metadata->ecmaName().isNull())
+        if (metadata->ecmaName())
             return false;
     } else if (node->isClassExprNode()) {
         ClassExprNode* classExprNode = static_cast<ClassExprNode*>(node);
-        if (!classExprNode->ecmaName().isNull())
+        if (classExprNode->ecmaName())
             return false;
-        if (classExprNode->hasStaticProperty(m_vm.propertyNames->name))
+        if (classExprNode->hasStaticProperty(Identifiers::nameAtom().impl()))
             return false;
     } else
         return false;
@@ -3639,9 +3743,9 @@ bool BytecodeGenerator::shouldSetFunctionName(ExpressionNode* node)
     return true;
 }
 
-void BytecodeGenerator::emitSetFunctionName(RegisterID* value, const Identifier& ident)
+void BytecodeGenerator::emitSetFunctionName(RegisterID* value, UniquedStringImpl* uid)
 {
-    RefPtr<RegisterID> name = emitLoad(newTemporary(), ident);
+    RefPtr<RegisterID> name = emitLoad(newTemporary(), uid);
 
     // FIXME: We should use an op_call to an internal function here instead.
     // https://bugs.webkit.org/show_bug.cgi?id=155547
@@ -3672,7 +3776,7 @@ void BytecodeGenerator::emitAsyncIteratorOpen(RegisterID* iterator, RegisterID* 
 void BytecodeGenerator::emitGetGenericAsyncIterator(RegisterID* iterator, RegisterID* next, RegisterID* subject, const ThrowableExpressionData* node)
 {
     emitExpressionInfo(node->divot(), node->divotStart(), node->divotEnd());
-    RefPtr<RegisterID> symbolAsyncIterator = emitGetById(newTemporary(), subject, propertyNames().asyncIteratorSymbol);
+    RefPtr<RegisterID> symbolAsyncIterator = emitGetById(newTemporary(), subject, Identifiers::asyncIteratorSymbol().impl());
     CallArguments args(*this, nullptr, 0);
     move(args.thisRegister(), subject);
     emitAsyncIteratorOpen(iterator, next, symbolAsyncIterator.get(), args, node);
@@ -3725,13 +3829,13 @@ RegisterID* BytecodeGenerator::emitCallDirectEval(RegisterID* dst, RegisterID* f
     return emitCall<OpCallDirectEval>(dst, func, NoExpectedFunction, callArguments, divot, divotStart, divotEnd, debuggableCall);
 }
 
-ExpectedFunction BytecodeGenerator::expectedFunctionForIdentifier(const Identifier& identifier)
+ExpectedFunction BytecodeGenerator::expectedFunctionForIdentifier(UniquedStringImpl* uid)
 {
     if (shouldEmitDebugHooks()) [[unlikely]]
         return NoExpectedFunction;
-    if (identifier == propertyNames().Object || identifier == propertyNames().builtinNames().ObjectPrivateName())
+    if (uid == Identifiers::ObjectAtom().impl() || uid == Identifiers::ObjectPrivateName().impl())
         return ExpectObjectConstructor;
-    if (identifier == propertyNames().Array || identifier == propertyNames().builtinNames().ArrayPrivateName())
+    if (uid == Identifiers::ArrayAtom().impl() || uid == Identifiers::ArrayPrivateName().impl())
         return ExpectArrayConstructor;
     return NoExpectedFunction;
 }
@@ -3745,7 +3849,7 @@ ExpectedFunction BytecodeGenerator::emitExpectedFunctionSnippet(RegisterID* dst,
         if (callArguments.argumentCountIncludingThis() >= 2)
             return NoExpectedFunction;
         
-        OpJneqPtr::emit(this, func, moveLinkTimeConstant(nullptr, LinkTimeConstant::Object), realCall->bind(this));
+        OpJneqPtr::emit(this, func, moveLinkTimeConstant(nullptr, LinkTimeConstant::Object), realCall->bind(m_writer));
         
         if (dst != ignoredResult())
             emitNewObject(dst);
@@ -3761,7 +3865,7 @@ ExpectedFunction BytecodeGenerator::emitExpectedFunctionSnippet(RegisterID* dst,
         if (callArguments.argumentCountIncludingThis() > 2)
             return NoExpectedFunction;
         
-        OpJneqPtr::emit(this, func, moveLinkTimeConstant(nullptr, LinkTimeConstant::Array), realCall->bind(this));
+        OpJneqPtr::emit(this, func, moveLinkTimeConstant(nullptr, LinkTimeConstant::Array), realCall->bind(m_writer));
         
         if (dst != ignoredResult()) {
             if (callArguments.argumentCountIncludingThis() == 2)
@@ -3779,7 +3883,7 @@ ExpectedFunction BytecodeGenerator::emitExpectedFunctionSnippet(RegisterID* dst,
         return NoExpectedFunction;
     }
     
-    OpJmp::emit(this, done.bind(this));
+    OpJmp::emit(this, done.bind(m_writer));
     emitLabel(realCall.get());
     
     return expectedFunction;
@@ -3815,7 +3919,8 @@ RegisterID* BytecodeGenerator::emitCall(RegisterID* dst, RegisterID* func, Expec
             RELEASE_ASSERT(opcodeID != op_call_direct_eval);
             auto expression = static_cast<SpreadExpressionNode*>(n->m_expr)->expression();
             if (expression->isArrayLiteral()) {
-                auto* elements = static_cast<ArrayNode*>(expression)->elements();
+                auto* arrayNode = static_cast<ArrayNode*>(expression);
+                auto* elements = arrayNode->elements();
                 if (elements && !elements->next() && elements->value()->isSpreadExpression()) {
                     auto* spread = static_cast<SpreadExpressionNode*>(elements->value());
                     ExpressionNode* expression = spread->expression();
@@ -3824,6 +3929,14 @@ RegisterID* BytecodeGenerator::emitCall(RegisterID* dst, RegisterID* func, Expec
                     OpSpread::emit(this, argumentRegister.get(), argumentRegister.get());
 
                     return emitCallVarargs<typename VarArgsOp<CallOp>::type>(dst, func, callArguments.thisRegister(), argumentRegister.get(), newTemporary(), 0, divot, divotStart, divotEnd, debuggableCall);
+                }
+
+                if (VarArgsOp<CallOp>::type::opcodeID == op_call_varargs && elements) {
+                    // This array literal is the one the parser synthesizes for f(a, ...b, c), so it
+                    // never has holes: unlike a user-written literal, its elements come straight from
+                    // the argument list. op_call_varargs_with_spread cannot express holes.
+                    ASSERT(!arrayNode->hasElision());
+                    return emitCallVarargsWithSpread(dst, func, callArguments.thisRegister(), elements, divot, divotStart, divotEnd, debuggableCall);
                 }
             }
             RefPtr<RegisterID> argumentRegister;
@@ -3992,15 +4105,15 @@ RegisterID* BytecodeGenerator::emitReturn(RegisterID* src)
                 emitJumpIfTrue(emitIsUndefined(newTemporary(), src), isUndefinedLabel.get());
 
                 ASSERT(m_scopeNode->isFunctionNode());
-                String className = static_cast<FunctionNode*>(m_scopeNode)->ident().string();
-                if (!className || className.isEmpty())
+                StringView className { static_cast<FunctionNode*>(m_scopeNode)->ident() };
+                if (className.isEmpty())
                     emitThrowTypeError("Cannot return a non-object type in the constructor of a derived class."_s);
                 else {
                     auto errorMessageStr = tryMakeString("Cannot return a non-object type in the constructor of a derived class "_s, className, "."_s);
                     if (!errorMessageStr) [[unlikely]]
                         emitThrowTypeError("Cannot return a non-object type in the constructor of a derived class."_s);
                     else
-                        emitThrowTypeError(Identifier::fromString(m_vm, errorMessageStr));
+                        emitThrowTypeError(errorMessageStr);
                 }
 
                 emitLabel(isUndefinedLabel.get());
@@ -4170,7 +4283,7 @@ void BytecodeGenerator::emitDebugHook(ExpressionNode* expr, RegisterID* data)
 
 void BytecodeGenerator::emitWillLeaveCallFrameDebugHook()
 {
-    emitDebugHook(WillLeaveCallFrame, JSTextPosition(m_scopeNode->lastLine(), m_scopeNode->startOffset(), m_scopeNode->lineStartOffset()));
+    emitDebugHook(WillLeaveCallFrame, m_scopeNode->position());
 }
 
 void BytecodeGenerator::pushFinallyControlFlowScope(FinallyContext& finallyContext)
@@ -4193,7 +4306,7 @@ void BytecodeGenerator::popFinallyControlFlowScope()
     m_controlFlowScopeStack.removeLast();
 }
 
-LabelScope* BytecodeGenerator::breakTarget(const Identifier& name)
+LabelScope* BytecodeGenerator::breakTarget(UniquedStringImpl* name)
 {
     shrinkToFit(m_labelScopes);
 
@@ -4203,7 +4316,7 @@ LabelScope* BytecodeGenerator::breakTarget(const Identifier& name)
     // We special-case the following, which is a syntax error in Firefox:
     // label:
     //     break;
-    if (name.isEmpty()) {
+    if (!name) {
         for (int i = m_labelScopes.size() - 1; i >= 0; --i) {
             LabelScope& scope = m_labelScopes[i];
             if (scope.type() != LabelScope::NamedLabel)
@@ -4214,20 +4327,20 @@ LabelScope* BytecodeGenerator::breakTarget(const Identifier& name)
 
     for (int i = m_labelScopes.size() - 1; i >= 0; --i) {
         LabelScope& scope = m_labelScopes[i];
-        if (scope.name() && *scope.name() == name)
+        if (scope.name() && scope.name() == name)
             return &scope;
     }
     return nullptr;
 }
 
-LabelScope* BytecodeGenerator::continueTarget(const Identifier& name)
+LabelScope* BytecodeGenerator::continueTarget(UniquedStringImpl* name)
 {
     shrinkToFit(m_labelScopes);
 
     if (!m_labelScopes.size())
         return nullptr;
 
-    if (name.isEmpty()) {
+    if (!name) {
         for (int i = m_labelScopes.size() - 1; i >= 0; --i) {
             LabelScope& scope = m_labelScopes[i];
             if (scope.type() == LabelScope::Loop) {
@@ -4247,7 +4360,7 @@ LabelScope* BytecodeGenerator::continueTarget(const Identifier& name)
             ASSERT(scope.continueTarget());
             result = &scope;
         }
-        if (scope.name() && *scope.name() == name)
+        if (scope.name() && scope.name() == name)
             return result; // may be null.
     }
     return nullptr;
@@ -4377,37 +4490,47 @@ void BytecodeGenerator::emitThrowStaticError(ErrorTypeWithExtension errorType, R
     OpThrowStaticError::emit(this, message.get(), errorType);
 }
 
-void BytecodeGenerator::emitThrowStaticError(ErrorTypeWithExtension errorType, const Identifier& message)
+void BytecodeGenerator::emitThrowStaticError(ErrorTypeWithExtension errorType, UniquedStringImpl* message)
 {
     OpThrowStaticError::emit(this, addConstantValue(addStringConstant(message)), errorType);
 }
 
+void BytecodeGenerator::emitThrowStaticError(ErrorTypeWithExtension errorType, const String& message)
+{
+    emitThrowStaticError(errorType, Identifier::fromString(m_vm, message).impl());
+}
+
 void BytecodeGenerator::emitThrowReferenceError(ASCIILiteral message)
 {
-    emitThrowStaticError(ErrorTypeWithExtension::ReferenceError, Identifier::fromString(m_vm, message));
+    emitThrowStaticError(ErrorTypeWithExtension::ReferenceError, Identifier::fromString(m_vm, message).impl());
 }
 
 void BytecodeGenerator::emitThrowTypeError(ASCIILiteral message)
 {
-    emitThrowStaticError(ErrorTypeWithExtension::TypeError, Identifier::fromString(m_vm, message));
+    emitThrowStaticError(ErrorTypeWithExtension::TypeError, Identifier::fromString(m_vm, message).impl());
 }
 
-void BytecodeGenerator::emitThrowTypeError(const Identifier& message)
+void BytecodeGenerator::emitThrowTypeError(UniquedStringImpl* message)
 {
     emitThrowStaticError(ErrorTypeWithExtension::TypeError, message);
 }
 
-void BytecodeGenerator::emitThrowRangeError(const Identifier& message)
+void BytecodeGenerator::emitThrowTypeError(const String& message)
+{
+    emitThrowStaticError(ErrorTypeWithExtension::TypeError, message);
+}
+
+void BytecodeGenerator::emitThrowRangeError(UniquedStringImpl* message)
 {
     emitThrowStaticError(ErrorTypeWithExtension::RangeError, message);
 }
 
 void BytecodeGenerator::emitThrowOutOfMemoryError()
 {
-    emitThrowStaticError(ErrorTypeWithExtension::OutOfMemoryError, m_vm.propertyNames->emptyIdentifier);
+    emitThrowStaticError(ErrorTypeWithExtension::OutOfMemoryError, Identifiers::emptyIdentifier().impl());
 }
 
-void BytecodeGenerator::emitPushFunctionNameScope(const Identifier& property, RegisterID* callee, bool isCaptured)
+void BytecodeGenerator::emitPushFunctionNameScope(UniquedStringImpl* property, RegisterID* callee, bool isCaptured)
 {
     // There is some nuance here:
     // If we're in strict mode code, the function name scope variable acts exactly like a "const" variable.
@@ -4415,7 +4538,7 @@ void BytecodeGenerator::emitPushFunctionNameScope(const Identifier& property, Re
     // This means any assignment to the variable won't throw, but it won't actually assign a new value to it.
     // To accomplish this, we don't report that this scope is a lexical scope. This will prevent
     // any throws when trying to assign to the variable (while still ensuring it keeps its original
-    // value). There is some ugliness and exploitation of a leaky abstraction here, but it's better than 
+    // value). There is some ugliness and exploitation of a leaky abstraction here, but it's better than
     // having a completely new op code and a class to handle name scopes which are so close in functionality
     // to lexical environments.
     VariableEnvironment nameScopeEnvironment;
@@ -4427,7 +4550,7 @@ void BytecodeGenerator::emitPushFunctionNameScope(const Identifier& property, Re
     pushLexicalScopeInternal(nameScopeEnvironment, TDZCheckOptimization::Optimize, NestedScopeType::IsNotNested, nullptr, TDZRequirement::NotUnderTDZ, ScopeType::FunctionNameScope, ScopeRegisterType::Var);
     ASSERT_UNUSED(numVars, m_codeBlock->numVars() == numVars + 1); // Should have only created one new "var" for the function name scope.
     bool shouldTreatAsLexicalVariable = ecmaMode().isStrict();
-    Variable functionVar = variableForLocalEntry(property, m_lexicalScopeStack.last().m_symbolTable->get(NoLockingNecessary, property.impl()), m_lexicalScopeStack.last().m_symbolTableConstantIndex, shouldTreatAsLexicalVariable);
+    Variable functionVar = variableForLocalEntry(property, m_lexicalScopeStack.last().m_symbolTable->get(NoLockingNecessary, property), m_lexicalScopeStack.last().m_symbolTableConstantIndex, shouldTreatAsLexicalVariable);
     emitPutToScope(m_lexicalScopeStack.last().m_scope, functionVar, callee, ThrowIfNotFound, InitializationMode::NotInitialization);
 }
 
@@ -4513,7 +4636,7 @@ void BytecodeGenerator::endSwitch(const Vector<Ref<Label>, 8>& labels, Expressio
                 key = extracted - min;
             } else {
                 ASSERT(nodes[i]->isString());
-                StringImpl* clause = static_cast<StringNode*>(nodes[i])->value().impl();
+                StringImpl* clause = static_cast<StringNode*>(nodes[i])->value();
                 ASSERT(clause->length() == 1);
                 int32_t extracted = (*clause)[0];
                 ASSERT(extracted >= min);
@@ -4531,9 +4654,8 @@ void BytecodeGenerator::endSwitch(const Vector<Ref<Label>, 8>& labels, Expressio
         jumpTable.m_min = INT32_MAX;
         jumpTable.m_isList = true;
 
-        Vector<int32_t> branchOffsets;
-        branchOffsets.reserveInitialCapacity(labels.size() * 2);
-        UncheckedKeyHashSet<GenericHashKey<int32_t>> alreadyHandled;
+        Vector<int32_t> branchOffsets(ReserveCapacityTag { }, labels.size() * 2);
+        HashSet<int32_t> alreadyHandled;
 
         for (uint32_t i = 0; i < labels.size(); ++i) {
             // We're emitting this after the clause labels should have been fixed, so
@@ -4544,11 +4666,10 @@ void BytecodeGenerator::endSwitch(const Vector<Ref<Label>, 8>& labels, Expressio
                 double value = static_cast<NumberNode*>(nodes[i])->value();
                 key = static_cast<int32_t>(value);
             } else {
-                StringImpl* clause = static_cast<StringNode*>(nodes[i])->value().impl();
+                StringImpl* clause = static_cast<StringNode*>(nodes[i])->value();
                 ASSERT(clause->length() == 1);
                 key = (*clause)[0];
             }
-
             // There is a chance that we may list up duplicate keys. In this case, the first one wins.
             if (!alreadyHandled.add(key).isNewEntry)
                 continue;
@@ -4570,7 +4691,7 @@ void BytecodeGenerator::endSwitch(const Vector<Ref<Label>, 8>& labels, Expressio
             ASSERT(!labels[i]->isForward());
 
             ASSERT(nodes[i]->isString());
-            UniquedStringImpl* clause = static_cast<StringNode*>(nodes[i])->value().impl();
+            UniquedStringImpl* clause = static_cast<StringNode*>(nodes[i])->value();
             ASSERT(clause->isAtom());
             auto result = jumpTable.m_offsetTable.add(clause, UnlinkedStringJumpTable::OffsetLocation { labels[i]->bind(switchInfo.bytecodeOffset), 0 });
             if (result.isNewEntry) {
@@ -4631,9 +4752,9 @@ RegisterID* BytecodeGenerator::emitThrowExpressionTooDeepException()
     return newTemporary();
 }
 
-bool BytecodeGenerator::isArgumentNumber(const Identifier& ident, int argumentNumber)
+bool BytecodeGenerator::isArgumentNumber(UniquedStringImpl* uid, int argumentNumber)
 {
-    RegisterID* registerID = variable(ident).local();
+    RegisterID* registerID = variable(uid).local();
     if (!registerID)
         return false;
     return registerID->index() == CallFrame::argumentOffset(argumentNumber);
@@ -4644,13 +4765,13 @@ bool BytecodeGenerator::emitReadOnlyExceptionIfNeeded(const Variable& variable)
     // If we're in strict mode, we always throw.
     // If we're not in strict mode, we throw for "const" variables but not the function callee.
     if (ecmaMode().isStrict() || variable.isConst()) {
-        emitThrowTypeError(Identifier::fromString(m_vm, ReadonlyPropertyWriteError));
+        emitThrowTypeError(Identifier::fromString(m_vm, ReadonlyPropertyWriteError).impl());
         return true;
     }
     return false;
 }
 
-void BytecodeGenerator::emitTryWithFinallyThatDoesNotShadowException(const ScopedLambda<void(BytecodeGenerator&)>& emitTry, const ScopedLambda<void(BytecodeGenerator&)>& emitFinally)
+void BytecodeGenerator::emitTryWithFinallyThatDoesNotShadowException(NOESCAPE const ScopedLambda<void(BytecodeGenerator&)>& emitTry, NOESCAPE const ScopedLambda<void(BytecodeGenerator&)>& emitFinally)
 {
     Ref<Label> finallyLabel = newLabel();
     FinallyContext finallyContext(*this, finallyLabel.get());
@@ -4659,7 +4780,7 @@ void BytecodeGenerator::emitTryWithFinallyThatDoesNotShadowException(const Scope
     popFinallyControlFlowScope();
 }
 
-void BytecodeGenerator::emitTryWithFinallyThatDoesNotShadowException(FinallyContext& finallyContext, const ScopedLambda<void(BytecodeGenerator&)>& emitTry, const ScopedLambda<void(BytecodeGenerator&)>& emitFinally)
+void BytecodeGenerator::emitTryWithFinallyThatDoesNotShadowException(FinallyContext& finallyContext, NOESCAPE const ScopedLambda<void(BytecodeGenerator&)>& emitTry, NOESCAPE const ScopedLambda<void(BytecodeGenerator&)>& emitFinally)
 {
     Ref<Label> tryStartLabel = newEmittedLabel();
     TryData* tryData = pushTry(tryStartLabel.get(), *finallyContext.finallyLabel(), HandlerType::SynthesizedFinally);
@@ -4725,7 +4846,7 @@ void BytecodeGenerator::emitPrepareDisposable(RegisterID* value, const JSTextPos
     }
 }
 
-void BytecodeGenerator::emitUsingBodyScope(unsigned usingCount, bool hasAwaitUsing, const ScopedLambda<void(BytecodeGenerator&)>& emitBody)
+void BytecodeGenerator::emitUsingBodyScope(unsigned usingCount, bool hasAwaitUsing, NOESCAPE const ScopedLambda<void(BytecodeGenerator&)>& emitBody)
 {
     ASSERT(!hasAwaitUsing || isAsyncFunctionParseMode(parseMode()) || isModuleParseMode(parseMode()));
 
@@ -4784,7 +4905,7 @@ void BytecodeGenerator::emitUsingBodyScope(unsigned usingCount, bool hasAwaitUsi
             emitLabel(afterInit.get());
         }
 
-        JSTextPosition divot(m_scopeNode->firstLine(), m_scopeNode->startOffset(), m_scopeNode->lineStartOffset());
+        JSTextPosition divot(m_scopeNode->startOffset());
 
         // Async disposal state (per DisposeResources spec): needsAwait / hasAwaited.
         // Only allocated when this scope contains at least one await using declaration.
@@ -4870,9 +4991,9 @@ void BytecodeGenerator::emitUsingBodyScope(unsigned usingCount, bool hasAwaitUsi
                 emitLoad(hasAwaited.get(), jsBoolean(true));
                 emitAwait(result.get(), result.get(), divot);
 
+                emitJump(skipSlot.get());
                 Ref<Label> trySlotEnd = newEmittedLabel();
                 popTry(trySlotData, trySlotEnd.get());
-                emitJump(skipSlot.get());
 
                 emitSuppressedErrorCatch(trySlotData, catchLabel.get());
             } else {
@@ -4898,9 +5019,9 @@ void BytecodeGenerator::emitUsingBodyScope(unsigned usingCount, bool hasAwaitUsi
                 move(disposeArgs.thisRegister(), slot.value.get());
                 emitCallIgnoreResult(newTemporary(), slot.method.get(), NoExpectedFunction, disposeArgs, divot, divot, divot, DebuggableCall::No);
 
+                emitJump(skipSlot.get());
                 Ref<Label> trySlotEnd = newEmittedLabel();
                 popTry(trySlotData, trySlotEnd.get());
-                emitJump(skipSlot.get());
 
                 emitSuppressedErrorCatch(trySlotData, catchLabel.get());
             }
@@ -4936,7 +5057,7 @@ void BytecodeGenerator::emitUsingBodyScope(unsigned usingCount, bool hasAwaitUsi
     m_usingScopeStack.removeLast();
 }
 
-void BytecodeGenerator::emitBodyWithUsingIfNeeded(unsigned usingCount, bool hasAwaitUsing, const ScopedLambda<void(BytecodeGenerator&)>& emitBody)
+void BytecodeGenerator::emitBodyWithUsingIfNeeded(unsigned usingCount, bool hasAwaitUsing, NOESCAPE const ScopedLambda<void(BytecodeGenerator&)>& emitBody)
 {
     if (usingCount)
         emitUsingBodyScope(usingCount, hasAwaitUsing, emitBody);
@@ -4944,7 +5065,7 @@ void BytecodeGenerator::emitBodyWithUsingIfNeeded(unsigned usingCount, bool hasA
         emitBody(*this);
 }
 
-void BytecodeGenerator::emitEnumeration(ThrowableExpressionData* node, ExpressionNode* subjectNode, const ScopedLambda<void(BytecodeGenerator&, RegisterID*)>& callBack, ForOfNode* forLoopNode, RegisterID* forLoopSymbolTable)
+void BytecodeGenerator::emitEnumeration(ThrowableExpressionData* node, ExpressionNode* subjectNode, NOESCAPE const ScopedLambda<void(BytecodeGenerator&, RegisterID*)>& callBack, ForOfNode* forLoopNode, RegisterID* forLoopSymbolTable)
 {
     if (forLoopNode && forLoopNode->isForAwait()) {
         ASSERT(isAsyncFunctionParseMode(parseMode()) || isModuleParseMode(parseMode()));
@@ -4995,8 +5116,8 @@ void BytecodeGenerator::emitEnumeration(ThrowableExpressionData* node, Expressio
                 emitThrowTypeError("Iterator result interface is not an object."_s);
                 emitLabel(typeIsObject.get());
 
-                emitJumpIfTrue(emitGetById(newTemporary(), value.get(), propertyNames().done), loopDone.get());
-                emitGetById(value.get(), value.get(), propertyNames().value);
+                emitJumpIfTrue(emitGetById(newTemporary(), value.get(), Identifiers::doneAtom().impl()), loopDone.get());
+                emitGetById(value.get(), value.get(), Identifiers::valueAtom().impl());
                 emitJump(loopStart.get());
             }
 
@@ -5020,10 +5141,10 @@ void BytecodeGenerator::emitEnumeration(ThrowableExpressionData* node, Expressio
     RefPtr<RegisterID> iterator = newTemporary();
     {
         emitExpressionInfo(node->divot(), node->divotStart(), node->divotEnd());
-        RefPtr<RegisterID> iteratorSymbol = emitGetById(newTemporary(), iterable.get(), propertyNames().iteratorSymbol);
+        RefPtr<RegisterID> iteratorSymbol = emitGetById(newTemporary(), iterable.get(), Identifiers::iteratorSymbol().impl());
         CallArguments args(*this, nullptr, 0);
         move(args.thisRegister(), iterable.get());
-        emitIteratorOpen(iterator.get(), nextOrIndex.get(), iteratorSymbol.get(), args, node);
+        emitIteratorOpen(iterator.get(), nextOrIndex.get(), iteratorSymbol.get(), args, node, /* isImmediatelyStepped */ true);
     }
 
     Ref<Label> loopDone = newLabel();
@@ -5062,7 +5183,7 @@ void BytecodeGenerator::emitEnumeration(ThrowableExpressionData* node, Expressio
             callBack(generator, value.get());
             generator.emitJump(loopStart.get());
         }, [&](BytecodeGenerator& generator) {
-            generator.emitIteratorGenericClose(iterator.get(), node);
+            generator.emitIteratorClose(iterator.get(), nextOrIndex.get(), iterable.get(), node);
         });
 
         bool breakLabelIsBound = scope->breakTargetMayBeBound();
@@ -5071,7 +5192,7 @@ void BytecodeGenerator::emitEnumeration(ThrowableExpressionData* node, Expressio
         popFinallyControlFlowScope();
         if (breakLabelIsBound) {
             // IteratorClose sequence for break-ed control flow.
-            emitIteratorGenericClose(iterator.get(), node, EmitAwait::No);
+            emitIteratorClose(iterator.get(), nextOrIndex.get(), iterable.get(), node);
         }
     }
     emitLabel(loopDone.get());
@@ -5086,19 +5207,19 @@ RegisterID* BytecodeGenerator::emitGetTemplateObject(RegisterID* dst, TaggedTemp
     for (; templateString; templateString = templateString->next()) {
         auto* string = templateString->value();
         ASSERT(string->raw());
-        rawStrings.append(string->raw()->impl());
+        rawStrings.append(String(string->raw()));
         if (!string->cooked())
             cookedStrings.append(std::nullopt);
         else
-            cookedStrings.append(string->cooked()->impl());
+            cookedStrings.append(String(string->cooked()));
     }
-    RefPtr<RegisterID> constant = addTemplateObjectConstant(TemplateObjectDescriptor::create(WTF::move(rawStrings), WTF::move(cookedStrings)), taggedTemplate->endOffset());
+    RegisterID* constant = addTemplateObjectConstant(TemplateObjectDescriptor::create(WTF::move(rawStrings), WTF::move(cookedStrings)), taggedTemplate->endOffset());
     if (!dst)
-        return constant.unsafeGet();
-    return move(dst, constant.get());
+        return constant;
+    return move(dst, constant);
 }
 
-RegisterID* BytecodeGenerator::emitGetGlobalPrivate(RegisterID* dst, const Identifier& property)
+RegisterID* BytecodeGenerator::emitGetGlobalPrivate(RegisterID* dst, UniquedStringImpl* property)
 {
     dst = tempDestination(dst);
     Variable var = variable(property);
@@ -5169,7 +5290,7 @@ RegisterID* BytecodeGenerator::emitIsEmpty(RegisterID* dst, RegisterID* src)
     return dst;
 }
 
-RegisterID* BytecodeGenerator::emitLoadArrowFunctionLexicalEnvironment(const Identifier& identifier)
+RegisterID* BytecodeGenerator::emitLoadArrowFunctionLexicalEnvironment(UniquedStringImpl* identifier)
 {
     ASSERT(m_codeBlock->isArrowFunction() || m_codeBlock->isArrowFunctionContext() || constructorKind() == ConstructorKind::Extends || m_codeType == EvalCode || m_codeBlock->parseMode() == SourceParseMode::ClassFieldInitializerMode);
 
@@ -5178,21 +5299,21 @@ RegisterID* BytecodeGenerator::emitLoadArrowFunctionLexicalEnvironment(const Ide
 
 void BytecodeGenerator::emitLoadThisFromArrowFunctionLexicalEnvironment()
 {
-    emitGetFromScope(thisRegister(), emitLoadArrowFunctionLexicalEnvironment(propertyNames().builtinNames().thisPrivateName()), variable(propertyNames().builtinNames().thisPrivateName(), ThisResolutionType::Scoped), DoNotThrowIfNotFound);
+    emitGetFromScope(thisRegister(), emitLoadArrowFunctionLexicalEnvironment(Identifiers::thisPrivateName().impl()), variable(Identifiers::thisPrivateName().impl(), ThisResolutionType::Scoped), DoNotThrowIfNotFound);
 }
-    
+
 RegisterID* BytecodeGenerator::emitLoadNewTargetFromArrowFunctionLexicalEnvironment()
 {
-    Variable newTargetVar = variable(propertyNames().builtinNames().newTargetLocalPrivateName());
+    Variable newTargetVar = variable(Identifiers::newTargetLocalPrivateName().impl());
 
-    return emitGetFromScope(m_newTargetRegister, emitLoadArrowFunctionLexicalEnvironment(propertyNames().builtinNames().newTargetLocalPrivateName()), newTargetVar, ThrowIfNotFound);
+    return emitGetFromScope(m_newTargetRegister, emitLoadArrowFunctionLexicalEnvironment(Identifiers::newTargetLocalPrivateName().impl()), newTargetVar, ThrowIfNotFound);
     
 }
 
 RegisterID* BytecodeGenerator::emitLoadDerivedConstructorFromArrowFunctionLexicalEnvironment()
 {
-    Variable protoScopeVar = variable(propertyNames().builtinNames().derivedConstructorPrivateName());
-    return emitGetFromScope(newTemporary(), emitLoadArrowFunctionLexicalEnvironment(propertyNames().builtinNames().derivedConstructorPrivateName()), protoScopeVar, ThrowIfNotFound);
+    Variable protoScopeVar = variable(Identifiers::derivedConstructorPrivateName().impl());
+    return emitGetFromScope(newTemporary(), emitLoadArrowFunctionLexicalEnvironment(Identifiers::derivedConstructorPrivateName().impl()), protoScopeVar, ThrowIfNotFound);
 }
 
 RegisterID* BytecodeGenerator::emitLoadDerivedConstructor()
@@ -5245,7 +5366,7 @@ void BytecodeGenerator::emitPutNewTargetToArrowFunctionContextScope()
     if (isNewTargetUsedInInnerArrowFunction()) {
         ASSERT(m_arrowFunctionContextLexicalEnvironmentRegister);
         
-        Variable newTargetVar = variable(propertyNames().builtinNames().newTargetLocalPrivateName());
+        Variable newTargetVar = variable(Identifiers::newTargetLocalPrivateName().impl());
         emitPutToScope(m_arrowFunctionContextLexicalEnvironmentRegister, newTargetVar, newTarget(), DoNotThrowIfNotFound, InitializationMode::Initialization);
     }
 }
@@ -5255,7 +5376,7 @@ void BytecodeGenerator::emitPutDerivedConstructorToArrowFunctionContextScope()
     if (needsDerivedConstructorInArrowFunctionLexicalEnvironment()) {
         ASSERT(m_arrowFunctionContextLexicalEnvironmentRegister);
 
-        Variable protoScope = variable(propertyNames().builtinNames().derivedConstructorPrivateName());
+        Variable protoScope = variable(Identifiers::derivedConstructorPrivateName().impl());
         emitPutToScope(m_arrowFunctionContextLexicalEnvironmentRegister, protoScope, &m_calleeRegister, DoNotThrowIfNotFound, InitializationMode::Initialization);
     }
 }
@@ -5265,8 +5386,8 @@ void BytecodeGenerator::emitPutThisToArrowFunctionContextScope()
     if (isThisUsedInInnerArrowFunction() || (m_scopeNode->usesSuperCall() && m_codeType == EvalCode)) {
         ASSERT(isDerivedConstructorContext() || m_arrowFunctionContextLexicalEnvironmentRegister != nullptr);
 
-        Variable thisVar = variable(propertyNames().builtinNames().thisPrivateName(), ThisResolutionType::Scoped);
-        RegisterID* scope = isDerivedConstructorContext() ? emitLoadArrowFunctionLexicalEnvironment(propertyNames().builtinNames().thisPrivateName()) : m_arrowFunctionContextLexicalEnvironmentRegister;
+        Variable thisVar = variable(Identifiers::thisPrivateName().impl(), ThisResolutionType::Scoped);
+        RegisterID* scope = isDerivedConstructorContext() ? emitLoadArrowFunctionLexicalEnvironment(Identifiers::thisPrivateName().impl()) : m_arrowFunctionContextLexicalEnvironmentRegister;
     
         emitPutToScope(scope, thisVar, thisRegister(), ThrowIfNotFound, InitializationMode::NotInitialization);
     }
@@ -5300,22 +5421,22 @@ RegisterID* BytecodeGenerator::emitRestParameter(RegisterID* result, unsigned nu
 void BytecodeGenerator::emitRequireObjectCoercible(RegisterID* value, ASCIILiteral error)
 {
     Ref<Label> target = newLabel();
-    OpJnundefinedOrNull::emit(this, value, target->bind(this));
+    OpJnundefinedOrNull::emit(this, value, target->bind(m_writer));
     emitThrowTypeError(error);
     emitLabel(target.get());
 }
 
-void BytecodeGenerator::emitRequireObjectCoercibleForDestructuring(RegisterID* value, const Identifier* propertyName)
+void BytecodeGenerator::emitRequireObjectCoercibleForDestructuring(RegisterID* value, UniquedStringImpl* propertyName)
 {
     Ref<Label> target = newLabel();
-    OpJnundefinedOrNull::emit(this, value, target->bind(this));
+    OpJnundefinedOrNull::emit(this, value, target->bind(m_writer));
 
-    if (propertyName && !propertyName->isNull()) {
-        auto errorMessageStr = tryMakeString("Cannot destructure property '"_s, propertyName->string(), "' from null or undefined value"_s);
+    if (propertyName) {
+        auto errorMessageStr = tryMakeString("Cannot destructure property '"_s, StringView { propertyName }, "' from null or undefined value"_s);
         if (!errorMessageStr) [[unlikely]]
             emitThrowTypeError("Cannot destructure null or undefined value"_s);
         else
-            emitThrowTypeError(Identifier::fromString(m_vm, errorMessageStr));
+            emitThrowTypeError(errorMessageStr);
     } else
         emitThrowTypeError("Cannot destructure null or undefined value"_s);
 
@@ -5353,6 +5474,10 @@ void BytecodeGenerator::emitYieldPoint(RegisterID* argument, JSAsyncGenerator::A
     // Restore the try contexts, which start offset is updated to the merge point.
     m_tryContextStack.swap(savedTryContextStack);
     emitLabel(mergePoint.get());
+
+    // The body is resumed with an undefined |this| because super() may not have run when the generator was created.
+    if (parseMode() == SourceParseMode::AsyncArrowFunctionBodyMode && isDerivedConstructorContext() && (m_scopeNode->usesThis() || m_scopeNode->usesSuperProperty()))
+        emitLoadThisFromArrowFunctionLexicalEnvironment();
 }
 
 RegisterID* BytecodeGenerator::emitYield(RegisterID* argument)
@@ -5412,7 +5537,7 @@ RegisterID* BytecodeGenerator::emitCallIterator(RegisterID* iterator, RegisterID
     return iterator;
 }
 
-void BytecodeGenerator::emitIteratorOpen(RegisterID* iterator, RegisterID* nextOrIndex, RegisterID* symbolIterator, CallArguments& iterable, const ThrowableExpressionData* node)
+void BytecodeGenerator::emitIteratorOpen(RegisterID* iterator, RegisterID* nextOrIndex, RegisterID* symbolIterator, CallArguments& iterable, const ThrowableExpressionData* node, bool isImmediatelyStepped)
 {
     // Reserve space for call frame.
     Vector<RefPtr<RegisterID>, CallFrame::headerSizeInRegisters, UnsafeVectorOverflow> callFrame;
@@ -5423,7 +5548,7 @@ void BytecodeGenerator::emitIteratorOpen(RegisterID* iterator, RegisterID* nextO
         emitDebugHook(WillExecuteExpression, node->divotStart());
 
     emitExpressionInfo(node->divot(), node->divotStart(), node->divotEnd());
-    OpIteratorOpen::emit(this, iterator, nextOrIndex, symbolIterator, iterable.thisRegister(), iterable.stackOffset(), nextValueProfileIndex(), nextValueProfileIndex(), nextValueProfileIndex());
+    OpIteratorOpen::emit(this, iterator, nextOrIndex, symbolIterator, iterable.thisRegister(), iterable.stackOffset(), nextValueProfileIndex(), nextValueProfileIndex(), nextValueProfileIndex(), isImmediatelyStepped);
 }
 
 void BytecodeGenerator::emitIteratorNext(RegisterID* done, RegisterID* value, RegisterID* iterable, RegisterID* nextOrIndex, CallArguments& iterator, const ThrowableExpressionData* node)
@@ -5437,16 +5562,15 @@ void BytecodeGenerator::emitIteratorNext(RegisterID* done, RegisterID* value, Re
         emitDebugHook(WillExecuteExpression, node->divotStart());
 
     emitExpressionInfo(node->divot(), node->divotStart(), node->divotEnd());
+    ASSERT(iterable->isTemporary() && nextOrIndex->isTemporary());
     OpIteratorNext::emit(this, done, value, iterable, nextOrIndex, iterator.thisRegister(), iterator.stackOffset(), nextValueProfileIndex(), nextValueProfileIndex(), nextValueProfileIndex());
 }
 
 RegisterID* BytecodeGenerator::emitGetGenericIterator(RegisterID* argument, ThrowableExpressionData* node)
 {
     emitExpressionInfo(node->divot(), node->divotStart(), node->divotEnd());
-    RefPtr<RegisterID> iterator = emitGetById(newTemporary(), argument, propertyNames().iteratorSymbol);
-    emitCallIterator(iterator.get(), argument, node);
-
-    return iterator.unsafeGet();
+    RefPtr<RegisterID> iterator = emitGetById(newTemporary(), argument, Identifiers::iteratorSymbol().impl());
+    return emitCallIterator(iterator.get(), argument, node);
 }
 
 RegisterID* BytecodeGenerator::emitIteratorGenericNext(RegisterID* dst, RegisterID* nextMethod, RegisterID* iterator, const ThrowableExpressionData* node, EmitAwait doEmitAwait)
@@ -5483,7 +5607,7 @@ RegisterID* BytecodeGenerator::emitIteratorGenericNextWithValue(RegisterID* dst,
 void BytecodeGenerator::emitIteratorGenericClose(RegisterID* iterator, const ThrowableExpressionData* node, EmitAwait doEmitAwait)
 {
     Ref<Label> done = newLabel();
-    RefPtr<RegisterID> returnMethod = emitGetById(newTemporary(), iterator, propertyNames().returnKeyword);
+    RefPtr<RegisterID> returnMethod = emitGetById(newTemporary(), iterator, Identifiers::returnAtom().impl());
     emitJumpIfTrue(emitIsUndefinedOrNull(newTemporary(), returnMethod.get()), done.get());
 
     RefPtr<RegisterID> value = newTemporary();
@@ -5500,6 +5624,14 @@ void BytecodeGenerator::emitIteratorGenericClose(RegisterID* iterator, const Thr
 }
 
 
+void BytecodeGenerator::emitIteratorClose(RegisterID* iterator, RegisterID* nextOrIndex, RegisterID* iterable, const ThrowableExpressionData* node)
+{
+    Ref<Label> done = newLabel();
+    OpIteratorCloseCheck::emit(this, iterator, nextOrIndex, iterable, done->bind(m_writer));
+    emitIteratorGenericClose(iterator, node);
+    emitLabel(done.get());
+}
+
 RegisterID* BytecodeGenerator::emitDelegateYield(RegisterID* argument, ThrowableExpressionData* node)
 {
     bool isAsync = parseMode() == SourceParseMode::AsyncGeneratorBodyMode;
@@ -5515,7 +5647,7 @@ RegisterID* BytecodeGenerator::emitDelegateYield(RegisterID* argument, Throwable
             emitGetGenericAsyncIterator(iterator.get(), nextMethod.get(), argument, node);
         } else {
             iterator = emitGetGenericIterator(argument, node);
-            nextMethod = emitGetById(newTemporary(), iterator.get(), propertyNames().next);
+            nextMethod = emitGetById(newTemporary(), iterator.get(), Identifiers::nextAtom().impl());
         }
 
         Ref<Label> loopDone = newLabel();
@@ -5547,7 +5679,7 @@ RegisterID* BytecodeGenerator::emitDelegateYield(RegisterID* argument, Throwable
                 // async driver path only applies to the normal-mode next() below).
                 {
                     Ref<Label> throwMethodFound = newLabel();
-                    RefPtr<RegisterID> throwMethod = emitGetById(newTemporary(), iterator.get(), propertyNames().throwKeyword);
+                    RefPtr<RegisterID> throwMethod = emitGetById(newTemporary(), iterator.get(), Identifiers::throwAtom().impl());
                     emitJumpIfFalse(emitIsUndefinedOrNull(newTemporary(), throwMethod.get()), throwMethodFound.get());
 
                     emitIteratorGenericClose(iterator.get(), node, emitAwaitInClose);
@@ -5567,7 +5699,7 @@ RegisterID* BytecodeGenerator::emitDelegateYield(RegisterID* argument, Throwable
                 emitLabel(returnLabel.get());
                 {
                     Ref<Label> returnMethodFound = newLabel();
-                    RefPtr<RegisterID> returnMethod = emitGetById(newTemporary(), iterator.get(), propertyNames().returnKeyword);
+                    RefPtr<RegisterID> returnMethod = emitGetById(newTemporary(), iterator.get(), Identifiers::returnAtom().impl());
                     emitJumpIfFalse(emitIsUndefinedOrNull(newTemporary(), returnMethod.get()), returnMethodFound.get());
 
                     if (isAsync)
@@ -5592,13 +5724,13 @@ RegisterID* BytecodeGenerator::emitDelegateYield(RegisterID* argument, Throwable
                     emitLabel(returnIteratorResultIsObject.get());
 
                     Ref<Label> returnFromGenerator = newLabel();
-                    emitJumpIfTrue(emitGetById(newTemporary(), value.get(), propertyNames().done), returnFromGenerator.get());
+                    emitJumpIfTrue(emitGetById(newTemporary(), value.get(), Identifiers::doneAtom().impl()), returnFromGenerator.get());
 
-                    emitGetById(value.get(), value.get(), propertyNames().value);
+                    emitGetById(value.get(), value.get(), Identifiers::valueAtom().impl());
                     emitJump(loopStart.get());
 
                     emitLabel(returnFromGenerator.get());
-                    emitGetById(value.get(), value.get(), propertyNames().value);
+                    emitGetById(value.get(), value.get(), Identifiers::valueAtom().impl());
 
                     emitLabel(returnSequence.get());
                     bool hasFinally = emitReturnViaFinallyIfNeeded(value.get());
@@ -5626,16 +5758,15 @@ RegisterID* BytecodeGenerator::emitDelegateYield(RegisterID* argument, Throwable
             emitThrowTypeError("Iterator result interface is not an object."_s);
             emitLabel(iteratorValueIsObject.get());
 
-            emitJumpIfTrue(emitGetById(newTemporary(), value.get(), propertyNames().done), loopDone.get());
-            emitGetById(value.get(), value.get(), propertyNames().value);
+            emitJumpIfTrue(emitGetById(newTemporary(), value.get(), Identifiers::doneAtom().impl()), loopDone.get());
+            emitGetById(value.get(), value.get(), Identifiers::valueAtom().impl());
 
             emitJump(loopStart.get());
         }
         emitLabel(loopDone.get());
     }
 
-    emitGetById(value.get(), value.get(), propertyNames().value);
-    return value.unsafeGet();
+    return emitGetById(value.get(), value.get(), Identifiers::valueAtom().impl());
 }
 
 void BytecodeGenerator::emitGeneratorStateChange(int32_t state)

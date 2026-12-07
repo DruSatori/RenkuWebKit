@@ -48,16 +48,16 @@ void NetworkResourceLoadParameters::createSandboxExtensionHandlesIfNecessary()
         if (handle)
             resourceSandboxExtension = WTF::move(*handle);
         else
-            RELEASE_LOG_ERROR(Sandbox, "NetworkResourceLoadParameters::createSandboxExtensionHandlesIfNecessary: file load, createHandleForReadByAuditToken(networkProcess) failed for '%" PRIVATE_LOG_STRING "'", path.utf8().data());
+            RELEASE_LOG_ERROR(Sandbox, "NetworkResourceLoadParameters::createSandboxExtensionHandlesIfNecessary: file load, createHandleForReadByAuditToken(networkProcess) failed for '%" PRIVATE_LOG_STRING "'", makeUTF8CString(path));
         return;
     }
-    RELEASE_LOG_ERROR(Sandbox, "NetworkResourceLoadParameters::createSandboxExtensionHandlesIfNecessary: file load, network process audit token unavailable; falling back to non-targeted read handle for '%" PRIVATE_LOG_STRING "'", path.utf8().data());
+    RELEASE_LOG_ERROR(Sandbox, "NetworkResourceLoadParameters::createSandboxExtensionHandlesIfNecessary: file load, network process audit token unavailable; falling back to non-targeted read handle for '%" PRIVATE_LOG_STRING "'", makeUTF8CString(path));
 #endif
     auto handle = SandboxExtension::createHandle(path, SandboxExtension::Type::ReadOnly);
     if (handle)
         resourceSandboxExtension = WTF::move(*handle);
     else
-        RELEASE_LOG_ERROR(Sandbox, "NetworkResourceLoadParameters::createSandboxExtensionHandlesIfNecessary: file load, createHandle(ReadOnly) failed for '%" PRIVATE_LOG_STRING "'", path.utf8().data());
+        RELEASE_LOG_ERROR(Sandbox, "NetworkResourceLoadParameters::createSandboxExtensionHandlesIfNecessary: file load, createHandle(ReadOnly) failed for '%" PRIVATE_LOG_STRING "'", makeUTF8CString(path));
 }
 
 RefPtr<SecurityOrigin> NetworkResourceLoadParameters::parentOrigin() const
@@ -67,12 +67,23 @@ RefPtr<SecurityOrigin> NetworkResourceLoadParameters::parentOrigin() const
     return frameAncestorOrigins.first().ptr();
 }
 
-SecurityOriginData NetworkResourceLoadParameters::topOriginForServiceWorkers(const URL& requestURL) const
+SecurityOriginData NetworkResourceLoadParameters::topOriginForServiceWorkers(const ResourceRequest& request) const
 {
     if (isMainFrameNavigation) {
+        auto& requestURL = request.url();
         auto url = requestURL.protocolIsBlob() ? URL { requestURL.path().toString() } : requestURL;
         return SecurityOriginData::fromURLWithoutStrictOpaqueness(url);
     }
+
+    if (options.mode == FetchOptions::Mode::Navigate) {
+        // Subframe navigations with unpartitioned storage access are marked as top site.
+        if (request.isTopSite())
+            return SecurityOriginData::fromURLWithoutStrictOpaqueness(request.url());
+        return topOrigin->data();
+    }
+
+    if (hasUnpartitionedStorageAccess && sourceOrigin)
+        return sourceOrigin->data();
     return topOrigin->data();
 }
 
@@ -101,7 +112,7 @@ NetworkLoadParameters NetworkResourceLoadParameters::networkLoadParameters() con
         hadMainFrameMainResourcePrivateRelayed,
         allowPrivacyProxy,
         advancedPrivacyProtections,
-        isInitiatedByDedicatedWorker,
+        isInitiatedByWorker,
         requiredCookiesVersion,
         navigationLosesFrameSpecificStorageAccess
     };

@@ -35,15 +35,17 @@
 #import "NetworkResourceLoader.h"
 #import "NetworkSessionCocoa.h"
 #import "NetworkStorageManager.h"
+#import "NetworkStorageSession.h"
 #import "SandboxExtension.h"
+#import "SecurityFlags.h"
 #import "WebCookieManager.h"
-#import <WebCore/NetworkStorageSession.h>
 #import <WebCore/PublicSuffixStore.h>
 #import <WebCore/ResourceRequestCFNet.h>
 #import <WebCore/SecurityOrigin.h>
 #import <WebCore/SecurityOriginData.h>
 #import <pal/spi/cf/CFNetworkSPI.h>
 #import <wtf/BlockPtr.h>
+#import <wtf/Borrow.h>
 #import <wtf/CallbackAggregator.h>
 #import <wtf/FileSystem.h>
 #import <wtf/ProcessPrivilege.h>
@@ -100,7 +102,7 @@ static void blockNetworkAccessIfNeeded(IPC::Connection* parentProcessConnection)
     OSObjectPtr xpcConnection = protect(parentProcessConnection)->xpcConnection();
     auto [signingIdentifier, isPlatformBinary] = codeSigningIdentifierAndPlatformBinaryStatus(xpcConnection.get());
     if (isPlatformBinary && signingIdentifier != "com.apple.textkit.nsattributedstringagent"_s) {
-        RELEASE_LOG(Process, "Not blocking network access since parent process %s is a platform binary", signingIdentifier.utf8().data());
+        RELEASE_LOG(Process, "Not blocking network access since parent process %s is a platform binary", makeUTF8CString(signingIdentifier));
         return;
     }
 
@@ -122,6 +124,8 @@ static void blockNetworkAccessIfNeeded(IPC::Connection* parentProcessConnection)
 
 void NetworkProcess::platformInitializeNetworkProcessCocoa(const NetworkProcessCreationParameters& parameters)
 {
+    RELEASE_LOG(Process, "SecurityFlags: radar184485266 is %" PUBLIC_LOG_STRING, SecurityFlags::radar184485266() ? "enforced" : "disabled");
+
     m_isParentProcessFullWebBrowserOrRunningTest = parameters.isParentProcessFullWebBrowserOrRunningTest;
 #if PLATFORM(IOS_FAMILY)
     m_containerTemporaryDirectory = parameters.containerTemporaryDirectory;
@@ -162,7 +166,7 @@ void NetworkProcess::platformInitializeNetworkProcessCocoa(const NetworkProcessC
     // See TestController::cocoaPlatformInitialize for supporting a local DNS resolver when !ENABLE(TEST_DNS_SERVER_IN_NETWORKING_PROCESS).
     auto webPlatformTestDomain = "web-platform.test"_s;
     if (parameters.localhostAliasesForTesting.contains(webPlatformTestDomain)) {
-        m_resolverConfig = adoptOSObject(nw_resolver_config_create());
+        SUPPRESS_RETAINPTR_CTOR_ADOPT m_resolverConfig = adoptOSObject(nw_resolver_config_create());
         if (auto resolverConfig = m_resolverConfig) {
             nw_resolver_config_set_protocol(resolverConfig.get(), nw_resolver_protocol_dns53);
             nw_resolver_config_set_class(resolverConfig.get(), nw_resolver_class_designated_direct);
@@ -215,7 +219,7 @@ HashSet<String> NetworkProcess::hostNamesWithHSTSCache(PAL::SessionID sessionID)
 void NetworkProcess::deleteHSTSCacheForHostNames(PAL::SessionID sessionID, const Vector<String>& hostNames)
 {
     if (CheckedPtr networkSession = downcast<NetworkSessionCocoa>(this->networkSession(sessionID))) {
-        for (auto& hostName : hostNames)
+        for (auto& hostName : borrow(hostNames))
             [protect(networkSession->hstsStorage()).get() resetHSTSForHost:hostName.createNSString().get()];
     }
 }
@@ -231,7 +235,7 @@ void NetworkProcess::clearHSTSCache(PAL::SessionID sessionID, WallTime modifiedS
 void NetworkProcess::clearDiskCache(WallTime modifiedSince, CompletionHandler<void()>&& completionHandler)
 {
     if (!m_clearCacheDispatchGroup)
-        m_clearCacheDispatchGroup = adoptOSObject(dispatch_group_create());
+        SUPPRESS_RETAINPTR_CTOR_ADOPT m_clearCacheDispatchGroup = adoptOSObject(dispatch_group_create());
 
     RetainPtr group = m_clearCacheDispatchGroup.get();
     dispatch_group_async(group.get(), mainDispatchQueueSingleton(), makeBlockPtr([this, protectedThis = Ref { *this }, modifiedSince, completionHandler = WTF::move(completionHandler)] () mutable {
@@ -294,7 +298,6 @@ void NetworkProcess::setBackupExclusionPeriodForTesting(PAL::SessionID sessionID
 }
 #endif // PLATFORM(IOS_FAMILY)
 
-#if HAVE(NW_PROXY_CONFIG)
 void NetworkProcess::clearProxyConfigData(PAL::SessionID sessionID)
 {
     CheckedPtr session = networkSession(sessionID);
@@ -312,6 +315,5 @@ void NetworkProcess::setProxyConfigData(PAL::SessionID sessionID, Vector<std::pa
 
     session->setProxyConfigData(WTF::move(proxyConfigurations));
 }
-#endif // HAVE(NW_PROXY_CONFIG)
 
 } // namespace WebKit

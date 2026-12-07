@@ -55,7 +55,7 @@ bool RemoteMediaPlayerMIMETypeCache::isEmpty() const
     return m_hasPopulatedSupportedTypesCacheFromGPUProcess && m_supportedTypesCache.isEmpty();
 }
 
-HashSet<String>& RemoteMediaPlayerMIMETypeCache::supportedTypes()
+HashSet<String>& RemoteMediaPlayerMIMETypeCache::supportedTypes() LIFETIME_BOUND
 {
     ASSERT(isMainRunLoop());
     if (!m_hasPopulatedSupportedTypesCacheFromGPUProcess) {
@@ -72,7 +72,7 @@ HashSet<String>& RemoteMediaPlayerMIMETypeCache::supportedTypes()
 
 MediaPlayerEnums::SupportsType RemoteMediaPlayerMIMETypeCache::supportsTypeAndCodecs(const MediaEngineSupportParameters& parameters)
 {
-    if (parameters.type.raw().isEmpty())
+    if (!parameters.type)
         return MediaPlayerEnums::SupportsType::MayBeSupported;
 
 #if ENABLE(WIRELESS_PLAYBACK_TARGET)
@@ -81,7 +81,7 @@ MediaPlayerEnums::SupportsType RemoteMediaPlayerMIMETypeCache::supportsTypeAndCo
     MediaPlaybackTargetType targetType = MediaPlaybackTargetType::None;
 #endif
 
-    SupportedTypesAndCodecsKey searchKey { parameters.type.raw(), parameters.platformType, parameters.requiresRemotePlayback, targetType };
+    SupportedTypesAndCodecsKey searchKey { parameters.type->serialize(), parameters.platformType, parameters.requiresRemotePlayback, targetType };
 
     if (m_supportsTypeAndCodecsCache) {
         auto it = m_supportsTypeAndCodecsCache->find(searchKey);

@@ -60,8 +60,11 @@
 #include "WebStorageProvider.h"
 #include "WebUserContentController.h"
 #include "WebWorkerClient.h"
+#include <WebCore/DocumentLoader.h>
 #include <WebCore/EditorClient.h>
 #include <WebCore/EmptyClients.h>
+#include <WebCore/FrameLoader.h>
+#include <WebCore/LocalFrame.h>
 #include <WebCore/MessageWithMessagePorts.h>
 #include <WebCore/NotificationData.h>
 #include <WebCore/PageConfiguration.h>
@@ -74,6 +77,7 @@
 #include <WebCore/ServiceWorkerJobDataIdentifier.h>
 #include <WebCore/UserAgent.h>
 #include <WebCore/UserContentURLPattern.h>
+#include <wtf/Borrow.h>
 #include <wtf/ProcessID.h>
 
 #if USE(QUICK_LOOK)
@@ -104,7 +108,7 @@ WebSWContextManagerConnection::WebSWContextManagerConnection(Ref<IPC::Connection
     , m_crossOriginEmbedderPolicyValue(crossOriginEmbedderPolicyValue)
     , m_queue(WorkQueue::create("WebSWContextManagerConnection queue"_s, WorkQueue::QOS::UserInitiated))
 {
-    WebPage::updatePreferencesGenerated(store);
+    WebProcess::singleton().updateRemoteWorkerPreferences(store);
     m_preferencesStore = store;
 
     WebProcess::singleton().disableTermination();
@@ -134,7 +138,7 @@ void WebSWContextManagerConnection::updatePreferencesStore(WebPreferencesStore&&
         return;
     }
 
-    WebPage::updatePreferencesGenerated(store);
+    WebProcess::singleton().updateRemoteWorkerPreferences(store);
     m_preferencesStore = WTF::move(store);
 }
 
@@ -167,9 +171,10 @@ void WebSWContextManagerConnection::installServiceWorker(ServiceWorkerContextDat
 #if ENABLE(WEB_RTC)
         pageConfiguration.webRTCProvider = makeUniqueRef<RemoteWorkerLibWebRTCProvider>();
 #endif
-        pageConfiguration.storageProvider = makeUniqueRef<WebStorageProvider>(WebProcess::singleton().mediaKeysStorageDirectory(), WebProcess::singleton().mediaKeysStorageSalt());
+        pageConfiguration.storageProvider = makeUniqueRef<WebStorageProvider>(m_webPageProxyID, WebProcess::singleton().mediaKeysStorageDirectory(), WebProcess::singleton().mediaKeysStorageSalt());
 
-        if (RefPtr serviceWorkerPage = m_serviceWorkerPageIdentifier ? Page::serviceWorkerPage(*m_serviceWorkerPageIdentifier) : nullptr)
+        RefPtr serviceWorkerPage = m_serviceWorkerPageIdentifier ? Page::serviceWorkerPage(*m_serviceWorkerPageIdentifier) : nullptr;
+        if (serviceWorkerPage)
             pageConfiguration.corsDisablingPatterns = serviceWorkerPage->corsDisablingPatterns();
 
         auto effectiveUserAgent =  WTF::move(userAgent);
@@ -191,14 +196,24 @@ void WebSWContextManagerConnection::installServiceWorker(ServiceWorkerContextDat
 
         auto lastNavigationWasAppInitiated = contextData.lastNavigationWasAppInitiated;
         Ref page = Page::create(WTF::move(pageConfiguration));
-        if (m_preferencesStore) {
-            WebPage::updateSettingsGenerated(*m_preferencesStore, page->settings());
-            page->settings().setStorageBlockingPolicy(static_cast<StorageBlockingPolicy>(m_preferencesStore->getUInt32ValueForKey(WebPreferencesKey::storageBlockingPolicyKey())));
-        }
-        if (WebProcess::singleton().isLockdownModeEnabled())
-            WebPage::adjustSettingsForLockdownMode(page->settings(), m_preferencesStore ? &m_preferencesStore.value() : nullptr);
+        if (m_preferencesStore)
+            WebPage::updateSettings(*m_preferencesStore, page->settings());
+        else if (WebProcess::singleton().isLockdownModeEnabled())
+            WebPage::adjustSettingsForLockdownMode(page->settings(), nullptr);
+
+#if HAVE(SANDBOX_STATE_FLAGS)
+        WebPage::setHasLaunchedWebContentProcess();
+#endif
 
         page->setupForRemoteWorker(contextData.scriptURL, contextData.registration.key.topOrigin(), contextData.referrerPolicy, advancedPrivacyProtections, contextData.globalPrivacyControlEnabled);
+
+        if (RefPtr serviceWorkerPageMainFrame = serviceWorkerPage ? serviceWorkerPage->localMainFrame() : nullptr) {
+            RefPtr serviceWorkerPageDocumentLoader = serviceWorkerPageMainFrame->loader().documentLoader();
+            RefPtr mainFrame = page->localMainFrame();
+            RefPtr documentLoader = mainFrame ? mainFrame->loader().documentLoader() : nullptr;
+            if (serviceWorkerPageDocumentLoader && documentLoader)
+                documentLoader->copyContentRuleListPoliciesFrom(*serviceWorkerPageDocumentLoader);
+        }
 
         std::unique_ptr<WebCore::NotificationClient> notificationClient;
 #if ENABLE(NOTIFICATIONS)
@@ -340,10 +355,27 @@ void WebSWContextManagerConnection::startFetch(SWServerConnectionIdentifier serv
 
 void WebSWContextManagerConnection::postMessageToServiceWorker(ServiceWorkerIdentifier serviceWorkerIdentifier, MessageWithMessagePorts&& message, ServiceWorkerOrClientData&& sourceData)
 {
+    postMessageToServiceWorkerInternal(serviceWorkerIdentifier, WTF::move(message), WTF::move(sourceData), { });
+}
+
+void WebSWContextManagerConnection::postMessageToServiceWorkerAndNotifyWhenDispatched(ServiceWorkerIdentifier serviceWorkerIdentifier, MessageWithMessagePorts&& message, ServiceWorkerOrClientData&& sourceData, CompletionHandler<void()>&& completionHandler)
+{
     assertIsCurrent(m_queue.get());
 
-    if (auto serviceWorkerThreadProxy = SWContextManager::singleton().serviceWorkerThreadProxyFromBackgroundThread(serviceWorkerIdentifier))
-        serviceWorkerThreadProxy->fireMessageEvent(WTF::move(message), WTF::move(sourceData));
+    postMessageToServiceWorkerInternal(serviceWorkerIdentifier, WTF::move(message), WTF::move(sourceData), CompletionHandlerCallingScope { CompletionHandler<void()> { [queue = m_queue, completionHandler = WTF::move(completionHandler)]() mutable {
+        queue->dispatch(WTF::move(completionHandler));
+    }, CompletionHandlerCallThread::AnyThread } });
+}
+
+void WebSWContextManagerConnection::postMessageToServiceWorkerInternal(ServiceWorkerIdentifier serviceWorkerIdentifier, MessageWithMessagePorts&& message, ServiceWorkerOrClientData&& sourceData, CompletionHandlerCallingScope&& messageDispatched)
+{
+    assertIsCurrent(m_queue.get());
+
+    auto serviceWorkerThreadProxy = SWContextManager::singleton().serviceWorkerThreadProxyFromBackgroundThread(serviceWorkerIdentifier);
+    if (!serviceWorkerThreadProxy)
+        return;
+
+    serviceWorkerThreadProxy->fireMessageEvent(WTF::move(message), WTF::move(sourceData), WTF::move(messageDispatched));
 }
 
 void WebSWContextManagerConnection::fireInstallEvent(ServiceWorkerIdentifier identifier)
@@ -503,10 +535,17 @@ void WebSWContextManagerConnection::setRegistrationUpdateViaCache(WebCore::Servi
 
 void WebSWContextManagerConnection::postMessageToServiceWorkerClient(const ScriptExecutionContextIdentifier& destinationIdentifier, const MessageWithMessagePorts& message, ServiceWorkerIdentifier sourceIdentifier, const SecurityOriginData& sourceOrigin)
 {
-    for (auto& port : message.transferredPorts)
+    for (auto& port : borrow(message.transferredPorts))
         WebMessagePortChannelProvider::singleton().messagePortSentToRemote(port.first);
 
-    m_connectionToNetworkProcess->send(Messages::WebSWServerToContextConnection::PostMessageToServiceWorkerClient(destinationIdentifier, message, sourceIdentifier, sourceOrigin), 0);
+    Vector<URL> blobURLs;
+    if (auto& serializedScriptValue = message.message) {
+        blobURLs = serializedScriptValue->blobURLs().map([](auto& blobURL) {
+            return URL { blobURL };
+        });
+    }
+
+    m_connectionToNetworkProcess->send(Messages::WebSWServerToContextConnection::PostMessageToServiceWorkerClient(destinationIdentifier, message, sourceIdentifier, sourceOrigin, WTF::move(blobURLs)), 0);
 }
 
 void WebSWContextManagerConnection::didFinishInstall(std::optional<ServiceWorkerJobDataIdentifier> jobDataIdentifier, ServiceWorkerIdentifier serviceWorkerIdentifier, bool wasSuccessful)

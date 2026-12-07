@@ -66,6 +66,8 @@ WI.DebuggerManager = class DebuggerManager extends WI.Object
 
         WI.SourceCode.addEventListener(WI.SourceCode.Event.SourceMapAdded, this._handleSourceCodeSourceMapAdded, this);
 
+        this._pauseSession = null;
+
         this._breakpointsEnabledSetting = new WI.Setting("breakpoints-enabled", true);
         this._asyncStackTraceDepthSetting = new WI.Setting("async-stack-trace-depth", 200);
 
@@ -103,7 +105,7 @@ WI.DebuggerManager = class DebuggerManager extends WI.Object
 
         this._activeCallFrame = null;
 
-        this._internalWebKitScripts = [];
+        this._internalWebKitScripts = new Multimap;
         this._targetDebuggerDataMap = new Map;
 
         // Used to detect deleted probe actions.
@@ -121,6 +123,7 @@ WI.DebuggerManager = class DebuggerManager extends WI.Object
             this._temporarilyDisabledBreakpointsRestoreSetting.value = null;
         }
         this._temporarilyDisableBreakpointsRequestCount = 0;
+        this._breakpointsDisabledForTimelineCapture = false;
 
         this._ignoreBreakpointDisplayLocationDidChangeEvent = false;
 
@@ -353,6 +356,11 @@ WI.DebuggerManager = class DebuggerManager extends WI.Object
         return false;
     }
 
+    get pauseSession()
+    {
+        return this._pauseSession;
+    }
+
     get activeCallFrame()
     {
         return this._activeCallFrame;
@@ -370,7 +378,7 @@ WI.DebuggerManager = class DebuggerManager extends WI.Object
 
     dataForTarget(target)
     {
-        console.assert(target.hasDomain("Debugger"), `Target of type "${target.type}" does not have "Debugger" domain.`);
+        console.assert(target.hasDomain("Debugger"), target);
 
         if (!target.hasDomain("Debugger"))
             return this.dataForTarget(WI.assumingMainTarget());
@@ -390,6 +398,7 @@ WI.DebuggerManager = class DebuggerManager extends WI.Object
     get assertionFailuresBreakpoint() { return this._assertionFailuresBreakpoint; }
     get allMicrotasksBreakpoint() { return this._allMicrotasksBreakpoint; }
     get breakpoints() { return this._breakpoints; }
+    get symbolicBreakpoints() { return this._symbolicBreakpoints; }
 
     createAssertionFailuresBreakpoint(options = {})
     {
@@ -515,6 +524,37 @@ WI.DebuggerManager = class DebuggerManager extends WI.Object
 
         console.assert(target instanceof WI.Target);
         return this.dataForTarget(target).scriptForIdentifier(id);
+    }
+
+    // Resolves a script identifier from a stack trace payload, which may name a script that `target`
+    // does not own. Pass `deliveredOnTarget` only when the payload arrived over `target`'s own
+    // connection. Prefer `scriptForIdentifier` wherever the caller knows the target owns the identifier.
+    scriptForStackTraceIdentifier(id, target, {deliveredOnTarget} = {})
+    {
+        let script = this.scriptForIdentifier(id, target);
+        if (script)
+            return script;
+
+        // FIXME: <https://webkit.org/b/325881> Remove once no domain delivers stack traces on the page target.
+        // Under Site Isolation the page target owns no scripts, but its connection only reaches the main
+        // frame's process, so an identifier delivered on it names a script in that process. A payload that is
+        // only resolved against the page target, such as a Network initiator, may come from any process, and
+        // script identifiers collide across processes.
+        if (!deliveredOnTarget || !(target instanceof WI.PageTarget))
+            return null;
+
+        let mainFrame = WI.networkManager.mainFrame;
+        if (!mainFrame)
+            return null;
+
+        // Iterate the map rather than `WI.targets` so that no `WI.DebuggerData` is created as a side
+        // effect for a target that has never reported a script.
+        for (let [otherTarget, targetData] of this._targetDebuggerDataMap) {
+            if (otherTarget instanceof WI.FrameTarget && !otherTarget.isProvisional && otherTarget.executionContext?.frame === mainFrame)
+                return targetData.scriptForIdentifier(id);
+        }
+
+        return null;
     }
 
     scriptsForURL(url, target)
@@ -680,8 +720,10 @@ WI.DebuggerManager = class DebuggerManager extends WI.Object
         this.dispatchEventToListeners(WI.DebuggerManager.Event.WaitingToPause);
 
         let promises = [this.awaitEvent(WI.DebuggerManager.Event.Paused, this)];
-        for (let targetData of this._targetDebuggerDataMap.values())
-            promises.push(targetData.pauseIfNeeded());
+        for (let [target, targetData] of this._targetDebuggerDataMap) {
+            if (WI.targetManager.isDebuggerThreadTarget(target))
+                promises.push(targetData.pauseIfNeeded());
+        }
         return Promise.all(promises);
     }
 
@@ -747,6 +789,18 @@ WI.DebuggerManager = class DebuggerManager extends WI.Object
     continueUntilNextRunLoop(target)
     {
         return this.dataForTarget(target).continueUntilNextRunLoop();
+    }
+
+    resumeThread(target)
+    {
+        let targetData = this.dataForTarget(target);
+
+        // A frame target that no paused target pauses together with is independent, so resuming it is a full resume.
+        // Any other target shares its process with the paused ones, so keep the bounded advance (bug 164305): resuming
+        // fully would let the target run free while the rest of the process is still paused.
+        if (target instanceof WI.FrameTarget && !this._hasPausedTargetPropagatingTo(target))
+            return targetData.resumeIfNeeded();
+        return targetData.continueUntilNextRunLoop();
     }
 
     continueToLocation(script, lineNumber, columnNumber)
@@ -981,25 +1035,32 @@ WI.DebuggerManager = class DebuggerManager extends WI.Object
 
         WI.Script.resetUniqueDisplayNameNumbers(target);
 
-        this._internalWebKitScripts = [];
-        this._targetDebuggerDataMap.clear();
+        for (let script of this._targetDebuggerDataMap.get(target)?.scripts || [])
+            script.releaseDisplayName();
+
+        // Only clear state belonging to the target that was cleared. The Debugger domain's
+        // targetTypes includes "frame", so a subframe appearing emits this for its own target.
+        this._internalWebKitScripts.delete(target);
+        this._targetDebuggerDataMap.delete(target);
 
         this._ignoreBreakpointDisplayLocationDidChangeEvent = true;
 
-        // Mark all the breakpoints as unresolved. They will be reported as resolved when
-        // breakpointResolved is called as the page loads.
+        // Mark this target's breakpoints as unresolved. They will be reported as resolved when
+        // breakpointResolved is called as the page loads. A breakpoint can be resolved in more
+        // than one target, so only drop the locations belonging to the cleared target.
         for (let breakpoint of this._breakpoints) {
-            breakpoint.clearResolvedLocations();
+            breakpoint.clearResolvedLocationsForTarget(target);
 
-            if (breakpoint.sourceCodeLocation.sourceCode)
+            if (breakpoint.sourceCodeLocation.sourceCode?.target === target)
                 breakpoint.sourceCodeLocation.sourceCode = null;
         }
 
         this._ignoreBreakpointDisplayLocationDidChangeEvent = false;
 
-        this.dispatchEventToListeners(WI.DebuggerManager.Event.ScriptsCleared);
+        this.dispatchEventToListeners(WI.DebuggerManager.Event.ScriptsCleared, {target});
 
-        if (wasPaused)
+        // `paused` spans every target, so only resume if no other target is still paused.
+        if (wasPaused && !this.paused)
             this.dispatchEventToListeners(WI.DebuggerManager.Event.Resumed);
     }
 
@@ -1057,15 +1118,9 @@ WI.DebuggerManager = class DebuggerManager extends WI.Object
 
         // Pause other targets because at least one target has paused.
         // FIXME: Should this be done on the backend?
-        // Don't propagate pause to/from frame targets — they run in separate processes
-        // under site isolation with independent execution. A frame target pausing should
-        // not freeze the page, and the page pausing should not force-pause frame targets.
-        if (!(target instanceof WI.FrameTarget)) {
-            for (let [otherTarget, otherTargetData] of this._targetDebuggerDataMap) {
-                if (otherTarget instanceof WI.FrameTarget)
-                    continue;
+        for (let [otherTarget, otherTargetData] of this._targetDebuggerDataMap) {
+            if (this._pausePropagatesTo(target, otherTarget))
                 otherTargetData.pauseIfNeeded();
-            }
         }
 
         let activeCallFrameDidChange = this._activeCallFrame && this._activeCallFrame.target === target;
@@ -1090,6 +1145,13 @@ WI.DebuggerManager = class DebuggerManager extends WI.Object
         this._didResumeInternal(target);
     }
 
+    debuggerPauseSessionChanged(sessionId, state, stoppingTargetIds)
+    {
+        let isPaused = state === InspectorBackend.Enum.Target.DebuggerPauseSessionState.Paused;
+        this._pauseSession = isPaused ? {sessionId, stoppingTargetIds} : null;
+        this.dispatchEventToListeners(WI.DebuggerManager.Event.PauseSessionChanged, {sessionId, state, stoppingTargetIds});
+    }
+
     playBreakpointActionSound(breakpointActionIdentifier)
     {
         InspectorFrontendHost.beep();
@@ -1099,7 +1161,7 @@ WI.DebuggerManager = class DebuggerManager extends WI.Object
     {
         let targetData = this.dataForTarget(target);
 
-        // COMPATIBILITY (macOS X.Y, iOS X.Y): Older backends could report the same script more than once.
+        // COMPATIBILITY (macOS 27.0, iOS 27.0): Older backends could report the same script more than once.
         let existingScript = targetData.scriptForIdentifier(scriptIdentifier);
         if (existingScript) {
             console.assert(existingScript.url === (url || null));
@@ -1140,7 +1202,7 @@ WI.DebuggerManager = class DebuggerManager extends WI.Object
         }
 
         if (isWebKitInternalScript(script.sourceURL)) {
-            this._internalWebKitScripts.push(script);
+            this._internalWebKitScripts.add(script.target, script);
             if (!WI.settings.engineeringShowInternalScripts.value)
                 return;
         }
@@ -1188,6 +1250,33 @@ WI.DebuggerManager = class DebuggerManager extends WI.Object
     }
 
     // Private
+
+    _pausePropagatesTo(pausedTarget, otherTarget)
+    {
+        if (!WI.targetManager.isDebuggerThreadTarget(otherTarget))
+            return false;
+
+        // Frame targets of one process share a thread, and the backend already holds the others while one is paused.
+        if (pausedTarget instanceof WI.FrameTarget && otherTarget instanceof WI.FrameTarget)
+            return false;
+
+        // A target in another process pauses independently, unless the global debugger pause holds its frames.
+        if (pausedTarget.processIdentifier && otherTarget.processIdentifier)
+            return pausedTarget.processIdentifier === otherTarget.processIdentifier;
+
+        // COMPATIBILITY (macOS 27.3, iOS 27.3): `Target.TargetInfo.processIdentifier` did not exist yet.
+        // WebKitLegacy does not send it either. Without it, frame targets are not paused together with other targets.
+        return !(pausedTarget instanceof WI.FrameTarget) && !(otherTarget instanceof WI.FrameTarget);
+    }
+
+    _hasPausedTargetPropagatingTo(target)
+    {
+        for (let [otherTarget, otherTargetData] of this._targetDebuggerDataMap) {
+            if (otherTarget !== target && otherTargetData.paused && this._pausePropagatesTo(otherTarget, target))
+                return true;
+        }
+        return false;
+    }
 
     _frameForExecutionContext(target, executionContextId)
     {
@@ -1251,7 +1340,7 @@ WI.DebuggerManager = class DebuggerManager extends WI.Object
             type = WI.ScopeChainNode.Type.GlobalLexicalEnvironment;
             break;
         default:
-            console.error("Unknown type: " + payload.type);
+            console.assert(false, payload.type);
             break;
         }
 
@@ -1261,7 +1350,7 @@ WI.DebuggerManager = class DebuggerManager extends WI.Object
 
     _setBreakpoint(breakpoint, specificTarget)
     {
-        console.assert(!breakpoint.disabled);
+        console.assert(!breakpoint.disabled, breakpoint);
 
         if (breakpoint.disabled)
             return;
@@ -1274,7 +1363,8 @@ WI.DebuggerManager = class DebuggerManager extends WI.Object
 
         function didSetBreakpoint(target, error, breakpointIdentifier, locations) {
             if (error) {
-                WI.reportInternalError(error);
+                if (!target.isDestroyed)
+                    WI.reportInternalError(error);
                 return;
             }
 
@@ -1325,7 +1415,8 @@ WI.DebuggerManager = class DebuggerManager extends WI.Object
         function didRemoveBreakpoint(target, error)
         {
             if (error) {
-                WI.reportInternalError(error);
+                if (!target.isDestroyed)
+                    WI.reportInternalError(error);
                 return;
             }
 
@@ -1354,9 +1445,6 @@ WI.DebuggerManager = class DebuggerManager extends WI.Object
         console.assert(breakpoint instanceof WI.SymbolicBreakpoint, breakpoint);
         console.assert(!breakpoint.disabled, breakpoint);
         console.assert(WI.SymbolicBreakpoint.supported(target), target);
-
-        if (!this._restoringBreakpoints && !this.breakpointsDisabledTemporarily)
-            this.breakpointsEnabled = true;
 
         target.DebuggerAgent.addSymbolicBreakpoint.invoke({
             symbol: breakpoint.symbol,
@@ -1416,9 +1504,6 @@ WI.DebuggerManager = class DebuggerManager extends WI.Object
     _updateSpecialBreakpoint(breakpoint, specificTarget)
     {
         console.assert(breakpoint.special, breakpoint);
-
-        if (!breakpoint.disabled && !this._restoringBreakpoints && !this.breakpointsDisabledTemporarily)
-            this.breakpointsEnabled = true;
 
         let targets = specificTarget ? [specificTarget] : this.#allSupportedTargets();
 
@@ -1589,8 +1674,8 @@ WI.DebuggerManager = class DebuggerManager extends WI.Object
         if (breakpoint.disabled)
             return;
 
-        console.assert(breakpoint.editable);
-        if (!breakpoint.editable)
+        console.assert(breakpoint.supportsOptions);
+        if (!breakpoint.supportsOptions)
             return;
 
         // Remove the breakpoint with its old id.
@@ -1685,15 +1770,22 @@ WI.DebuggerManager = class DebuggerManager extends WI.Object
 
     _handleTimelineCapturingStateChanged(event)
     {
-        switch (event.data.capturingState) {
+        switch (WI.timelineManager.capturingState) {
         case WI.TimelineManager.CapturingState.Starting:
-            this._startDisablingBreakpointsTemporarily();
+            // Capturing can restart before it becomes inactive, so only count one request until it does.
+            if (!this._breakpointsDisabledForTimelineCapture) {
+                this._breakpointsDisabledForTimelineCapture = true;
+                this._startDisablingBreakpointsTemporarily();
+            }
             if (this.paused)
                 this.resume();
             break;
 
         case WI.TimelineManager.CapturingState.Inactive:
-            this._stopDisablingBreakpointsTemporarily();
+            if (this._breakpointsDisabledForTimelineCapture) {
+                this._breakpointsDisabledForTimelineCapture = false;
+                this._stopDisablingBreakpointsTemporarily();
+            }
             break;
         }
     }
@@ -1716,6 +1808,10 @@ WI.DebuggerManager = class DebuggerManager extends WI.Object
         let wasPaused = this.paused;
         let {target} = event.data;
 
+        let activeCallFrameDidChange = this._activeCallFrame?.target === target;
+        if (activeCallFrameDidChange)
+            this._activeCallFrame = null;
+
         target.extraScriptCollection.clear();
         for (let frame of WI.networkManager.frames) {
             for (let script of Array.from(frame.extraScriptCollection)) {
@@ -1724,10 +1820,16 @@ WI.DebuggerManager = class DebuggerManager extends WI.Object
             }
         }
 
+        for (let script of this._targetDebuggerDataMap.get(target)?.scripts || [])
+            script.releaseDisplayName();
+
         this._targetDebuggerDataMap.delete(target);
 
         if (!this.paused && wasPaused)
             this.dispatchEventToListeners(WI.DebuggerManager.Event.Resumed);
+
+        if (activeCallFrameDidChange)
+            this.dispatchEventToListeners(WI.DebuggerManager.Event.ActiveCallFrameDidChange);
     }
 
     _handleFrameWasAdded(event)
@@ -1749,7 +1851,7 @@ WI.DebuggerManager = class DebuggerManager extends WI.Object
     _handleEngineeringShowInternalScriptsSettingChanged(event)
     {
         let eventType = WI.settings.engineeringShowInternalScripts.value ? WI.DebuggerManager.Event.ScriptAdded : WI.DebuggerManager.Event.ScriptRemoved;
-        for (let script of this._internalWebKitScripts)
+        for (let script of this._internalWebKitScripts.values())
             this.dispatchEventToListeners(eventType, {script});
     }
 
@@ -1762,11 +1864,6 @@ WI.DebuggerManager = class DebuggerManager extends WI.Object
     _mainResourceDidChange(event)
     {
         this._tryAssociateScripts(event.target.mainResource);
-
-        if (!event.target.isMainFrame())
-            return;
-
-        this._didResumeInternal(WI.mainTarget);
     }
 
     _handleResourceAdded(event)
@@ -1804,6 +1901,16 @@ WI.DebuggerManager = class DebuggerManager extends WI.Object
         this._blackboxedCallFrameGroupsToAutoExpand = [];
 
         this.dataForTarget(target).updateForResume();
+
+        if (activeCallFrameDidChange) {
+            for (let targetData of this._targetDebuggerDataMap.values()) {
+                let callFrame = targetData.paused && targetData.stackTrace.callFrames[0];
+                if (callFrame) {
+                    this._activeCallFrame = callFrame;
+                    break;
+                }
+            }
+        }
 
         if (!this.paused)
             this.dispatchEventToListeners(WI.DebuggerManager.Event.Resumed);
@@ -1861,6 +1968,7 @@ WI.DebuggerManager.Event = {
     ProbeSetAdded: "debugger-manager-probe-set-added",
     ProbeSetRemoved: "debugger-manager-probe-set-removed",
     BlackboxChanged: "blackboxed-urls-changed",
+    PauseSessionChanged: "debugger-manager-pause-session-changed",
 };
 
 WI.DebuggerManager.PauseReason = {

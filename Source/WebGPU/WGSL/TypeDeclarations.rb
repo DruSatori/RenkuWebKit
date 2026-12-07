@@ -430,6 +430,8 @@ function :arrayLength, {
 
     [T].(ptr[storage, array[T], read]) => u32,
     [T].(ptr[storage, array[T], read_write]) => u32,
+    [T].(ptr[workgroup, array[T], read_write]) => u32,
+    [T].(ptr[uniform, array[T], read]) => u32,
 }
 
 # 17.5. Numeric Built-in Functions (https://www.w3.org/TR/WGSL/#numeric-builtin-functions)
@@ -579,6 +581,7 @@ end
 function :extractBits, {
     must_use: true,
     const: true,
+    validate: true,
 
     # signed
     [].(i32, u32, u32) => i32,
@@ -673,6 +676,7 @@ function :frexp, {
 function :insertBits, {
     must_use: true,
     const: true,
+    validate: true,
 
     [T < ConcreteInteger].(T, T, u32, u32) => T,
     [T < ConcreteInteger, N].(vec[N][T], vec[N][T], u32, u32) => vec[N][T],
@@ -1604,6 +1608,7 @@ function :workgroupBarrier, {
 function :workgroupUniformLoad, {
     must_use: true,
     stage: :compute,
+    validate: true,
 
     # @must_use fn workgroupUniformLoad(p : ptr<workgroup, atomic<T>, read_write>) -> T
     [T].(ptr[workgroup, atomic[T]]) => T,

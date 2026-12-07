@@ -46,11 +46,12 @@ class HTMLInputElement;
 class HTMLMediaElement;
 class HTMLMeterElement;
 class Icon;
+class NativeImage;
 class Page;
 class RenderAttachment;
 class RenderBox;
-class RenderMeter;
 class RenderElement;
+class RenderMeter;
 class RenderProgress;
 class Settings;
 
@@ -124,7 +125,7 @@ public:
 
     virtual String extraDefaultStyleSheet() { return String(); }
 #if ENABLE(VIDEO)
-    virtual Vector<String, 2> mediaControlsStyleSheets(const HTMLMediaElement&) { return { }; }
+    virtual Vector<String, 4> mediaControlsStyleSheets(const HTMLMediaElement&) { return { }; }
     virtual Vector<String, 2> mediaControlsScripts() { return { }; }
     virtual RefPtr<FragmentedSharedBuffer> mediaControlsImageDataForIconNameAndType(const String&, const String&) { return nullptr; }
     virtual String mediaControlsBase64StringForIconNameAndType(const String&, const String&) { return String(); }
@@ -145,7 +146,7 @@ public:
 
     // A method for asking if a control is a container or not.  Leaf controls have to have some special behavior (like
     // the baseline position API above).
-    bool NODELETE isControlContainer(StyleAppearance) const;
+    NODELETE bool isControlContainer(StyleAppearance) const;
 
     // A method asking if the control changes its tint when the window has focus or not.
     virtual bool controlSupportsTints(const RenderElement&) const { return false; }
@@ -162,7 +163,7 @@ public:
     virtual void adjustRepaintRect(const RenderBox&, FloatRect&) { }
 
     // A method asking if the theme is able to draw the focus ring.
-    virtual bool NODELETE supportsFocusRing(const RenderElement&, const Style::ComputedStyle&) const;
+    NODELETE virtual bool supportsFocusRing(const RenderElement&, const Style::ComputedStyle&) const;
 
     // A method asking if the theme's controls actually care about redrawing when hovered.
     virtual bool supportsHover() const { return false; }
@@ -199,7 +200,7 @@ public:
 
     Color datePlaceholderTextColor(const Color& textColor, const Color& backgroundColor) const;
 
-    Color documentMarkerLineColor(const RenderText&, DocumentMarkerLineStyleMode) const;
+    WEBCORE_EXPORT Color documentMarkerLineColor(const RenderText&, DocumentMarkerLineStyleMode) const;
 
     WEBCORE_EXPORT Color focusRingColor(OptionSet<StyleColorOptions>) const;
     virtual Color platformFocusRingColor(OptionSet<StyleColorOptions>) const { return Color::black; }
@@ -209,7 +210,7 @@ public:
 
 #if ENABLE(CSS_TAP_HIGHLIGHT_COLOR)
     static Color tapHighlightColor();
-    virtual Color platformTapHighlightColor() const;
+    WEBCORE_EXPORT virtual Color platformTapHighlightColor() const;
 #endif
     virtual void platformColorsDidChange();
 
@@ -222,7 +223,7 @@ public:
 
     virtual void adjustSliderThumbSize(Style::ComputedStyle&, const Element*) const { }
 
-    Style::PaddingBox popupInternalPaddingBox(const Style::ComputedStyle&) const;
+    Style::PaddingBox popupInternalPaddingBox(const Style::ComputedStyle&, float deviceScaleFactor) const;
     virtual PopupMenuStyle::Size popupMenuSize(const Style::ComputedStyle&, IntRect&) const { return PopupMenuStyle::Size::Normal; }
 
     virtual ScrollbarWidth scrollbarWidthStyleForPart(StyleAppearance) { return ScrollbarWidth::Auto; }
@@ -273,7 +274,7 @@ public:
     virtual InnerSpinButtonLayout innerSpinButtonLayout(const RenderElement&) const { return InnerSpinButtonLayout::Vertical; }
 
 #if USE(SYSTEM_PREVIEW)
-    virtual void paintSystemPreviewBadge(Image&, const PaintInfo&, const FloatRect&);
+    virtual void paintSystemPreviewBadge(RefPtr<NativeImage>&&, const PaintInfo&, const FloatRect&);
     virtual void paintSystemPreviewBadge(const PaintInfo&, const FloatRect&);
 #endif
     virtual Seconds switchAnimationVisuallyOnDuration() const { return 0_s; }
@@ -328,6 +329,8 @@ protected:
 
     virtual bool supportsSelectionForegroundColors(OptionSet<StyleColorOptions>) const { return true; }
     virtual bool supportsListBoxSelectionForegroundColors(OptionSet<StyleColorOptions>) const { return true; }
+
+    virtual void adjustControlBorderRadius(Style::ComputedStyle&, const Element&) const;
 
     // Methods for each appearance value.
     virtual void adjustCheckboxStyle(Style::ComputedStyle&, const Element*) const;
@@ -419,7 +422,7 @@ protected:
     // The font description result should have a zoomed font size.
     virtual std::optional<FontCascadeDescription> controlFont(StyleAppearance, const FontCascade&, float) const;
 
-    virtual Style::PaddingBox platformPopupInternalPaddingBox(const Style::ComputedStyle&) const;
+    virtual Style::PaddingBox platformPopupInternalPaddingBox(const Style::ComputedStyle&, float deviceScaleFactor) const;
 
     virtual Style::PaddingBox controlPadding(StyleAppearance, const Style::PaddingBox&, float zoomFactor) const;
 
@@ -436,7 +439,7 @@ protected:
     // setting the zoomed size on the computed style. In order to make sure this behavior remains if
     // the flag is off, we return the used zoom value, which was being used before, when the flag
     // is disabled and 1.0f when it is enabled so that we do not modify the value.
-    float usedZoomForComputedStyle(const Style::ComputedStyle&) const;
+    NODELETE float usedZoomForComputedStyle(const Style::ComputedStyle&) const;
 
 private:
     OptionSet<ControlStyle::State> extractControlStyleStatesForRendererInternal(const RenderElement&) const;
@@ -444,24 +447,24 @@ private:
     void adjustButtonOrCheckboxOrColorWellOrInnerSpinButtonOrRadioStyle(Style::ComputedStyle&, const Element*) const;
 
 public:
-    bool NODELETE isWindowActive(const RenderElement&) const;
-    bool NODELETE isChecked(const RenderElement&) const;
+    NODELETE bool isWindowActive(const RenderElement&) const;
+    NODELETE bool isChecked(const RenderElement&) const;
     bool isIndeterminate(const RenderElement&) const;
     bool isEnabled(const RenderElement&) const;
     bool isFocused(const RenderElement&) const;
     bool isPressed(const RenderElement&) const;
     bool isSpinUpButtonPartPressed(const RenderElement&) const;
     bool isHovered(const RenderElement&) const;
-    bool NODELETE isSpinUpButtonPartHovered(const RenderElement&) const;
-    bool isPresenting(const RenderElement&) const;
+    NODELETE bool isSpinUpButtonPartHovered(const RenderElement&) const;
+    NODELETE bool isPresenting(const RenderElement&) const;
     bool isReadOnlyControl(const RenderElement&) const;
-    bool NODELETE isDefault(const RenderElement&) const;
+    NODELETE bool isDefault(const RenderElement&) const;
     bool hasListButton(const RenderElement&) const;
     bool hasListButtonPressed(const RenderElement&) const;
 
 protected:
     struct ColorCache {
-        HashMap<int, Color> systemStyleColors;
+        HashMap<CSSValueID, Color> systemStyleColors;
 
         Color systemLinkColor;
         Color systemActiveLinkColor;
@@ -501,12 +504,13 @@ protected:
 private:
     StyleAppearance autoAppearanceForElement(Style::ComputedStyle&, const Element*) const;
     StyleAppearance adjustAppearanceForElement(Style::ComputedStyle&, const Style::ComputedStyle& parentStyle, const Element*, StyleAppearance) const;
+    void adjustStyleForAppearance(Style::ComputedStyle&, StyleAppearance, const Element*) const;
 
     Color spellingMarkerColor(OptionSet<StyleColorOptions>) const;
     Color dictationAlternativesMarkerColor(OptionSet<StyleColorOptions>) const;
     Color grammarMarkerColor(OptionSet<StyleColorOptions>) const;
 
-    mutable HashMap<uint8_t, ColorCache, DefaultHash<uint8_t>, WTF::UnsignedWithZeroKeyHashTraits<uint8_t>> m_colorCacheMap;
+    mutable HashMap<uint8_t, ColorCache> m_colorCacheMap;
 
     bool m_useFormSemanticContext { false };
 };

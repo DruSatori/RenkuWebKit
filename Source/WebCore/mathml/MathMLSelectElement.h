@@ -38,11 +38,11 @@ public:
     static Ref<MathMLSelectElement> create(const QualifiedName& tagName, Document&);
     static bool isMathMLEncoding(const AtomString& value);
     static bool isSVGEncoding(const AtomString& value);
-    static bool NODELETE isHTMLEncoding(const AtomString& value);
+    NODELETE static bool isHTMLEncoding(const AtomString& value);
 
 private:
     MathMLSelectElement(const QualifiedName& tagName, Document&);
-    RenderPtr<RenderElement> createElementRenderer(Style::ComputedStyle&&, const RenderTreePosition&) final;
+    RenderPtr<RenderElement> createElementRenderer(UniqueRef<Style::ComputedStyle>&&, const RenderTreePosition&) final;
 
     bool childShouldCreateRenderer(const Node&) const final;
 
@@ -53,7 +53,7 @@ private:
     bool willRespondToMouseClickEventsWithEditability(Editability) const final;
 
     void toggle();
-    int getSelectedActionChildAndIndex(Element*& selectedChild);
+    int getSelectedActionChildAndIndex(RefPtr<Element>& selectedChild);
     RefPtr<Element> getSelectedActionChild();
     RefPtr<Element> getSelectedSemanticsChild();
 

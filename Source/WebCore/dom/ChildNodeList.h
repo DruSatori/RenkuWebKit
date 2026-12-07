@@ -43,7 +43,7 @@ public:
     }
     virtual ~EmptyNodeList();
 
-    Node& ownerNode() { return m_owner; }
+    Node& ownerNode() LIFETIME_BOUND { return m_owner; }
 
 private:
     explicit EmptyNodeList(Node& owner) : m_owner(owner) { }
@@ -67,15 +67,15 @@ public:
 
     virtual ~ChildNodeList();
 
-    ContainerNode& ownerNode() { return m_parent; }
+    ContainerNode& ownerNode() LIFETIME_BOUND { return m_parent; }
 
     void invalidateCache();
 
     // For CollectionIndexCache
-    Node* NODELETE collectionBegin() const;
-    Node* NODELETE collectionLast() const;
-    void NODELETE collectionTraverseForward(Node*&, unsigned count, unsigned& traversedCount) const;
-    void NODELETE collectionTraverseBackward(Node*&, unsigned count) const;
+    NODELETE Node* collectionBegin() const;
+    NODELETE Node* collectionLast() const;
+    NODELETE void collectionTraverseForward(Node*&, unsigned count, unsigned& traversedCount) const;
+    NODELETE void collectionTraverseBackward(Node*&, unsigned count) const;
     bool collectionCanTraverseBackward() const { return true; }
     void willValidateIndexCache() const { }
 

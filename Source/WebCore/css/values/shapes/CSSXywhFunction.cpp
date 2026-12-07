@@ -28,8 +28,7 @@
 #include "CSSPrimitiveNumericTypes+Serialization.h"
 #include <wtf/text/StringBuilder.h>
 
-namespace WebCore {
-namespace CSS {
+namespace WebCore::CSS {
 
 void Serialize<Xywh>::operator()(StringBuilder& builder, const SerializationContext& context, const Xywh& value)
 {
@@ -40,10 +39,9 @@ void Serialize<Xywh>::operator()(StringBuilder& builder, const SerializationCont
     serializationForCSS(builder, context, value.size);
 
     if (!hasDefaultValue(value.radii)) {
-        builder.append(' ', nameLiteralForSerialization(CSSValueRound), ' ');
+        builder.append(' ', nameLiteralForSerialization(CSSValueID::Round), ' ');
         serializationForCSS(builder, context, value.radii);
     }
 }
 
-} // namespace CSS
-} // namespace WebCore
+} // namespace WebCore::CSS

@@ -49,7 +49,7 @@ public:
 
     CSSFunctionDescriptors(MutableStyleProperties&, CSSFunctionDeclarations&);
 
-    StyleRuleType NODELETE ruleType() const final;
+    NODELETE StyleRuleType ruleType() const final;
 };
 
 } // namespace WebCore

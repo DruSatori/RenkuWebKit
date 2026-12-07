@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html class="reftest-wait">
+<meta name="fuzzy" content="maxDifference=0-255; totalPixels=0-20116">
+<meta charset="utf-8" />
+<style>
+    html, body {
+        margin: 0;
+        height: 100%;
+        overflow: hidden;
+    }
+    canvas {
+        width: 638px;
+        height: 318px;
+        border: solid 1px black;
+        image-rendering: crisp-edges;
+    }
+    .box {
+        height: 400px;
+        width: 600px;
+    }
+</style>
+<body>
+    <h3>Test drawing a drawable element that contains text into a 2D canvas.</h3>
+    <canvas id="canvas" width="638" height="318" content="drawable">
+        <div id="draw_element" class="box" drawable>
+            Hello from <a href="https://github.com/WICG/html-in-canvas">html-in-canvas</a>!
+            <br>I'm multi-line, <b>formatted</b>,
+            rotated text with emoji (&#128512;), RTL text
+            <span dir=rtl>من فارسی صحبت میکنم</span>,
+            vertical text,
+            <p style="writing-mode: vertical-rl;">
+                这是垂直文本
+            </p>
+            an inline image (<img width="150" src="resources/wolf.jpg">), and
+            <svg width="50" height="50">
+                <circle cx="25" cy="25" r="20" fill="green" />
+                <text x="25" y="30" font-size="15" text-anchor="middle" fill="#fff">
+                    SVG
+                </text>
+            </svg>!
+        </div>
+    </canvas>
+    <script>
+        window.addEventListener('load', () => {
+            const canvas = document.getElementById("canvas");
+            const ctx = canvas.getContext("2d");
+
+            canvas.onpaint = () => {
+                ctx.imageSmoothingEnabled = false;
+                ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+                ctx.save();
+                ctx.translate(80, 0);
+                ctx.rotate((15 * Math.PI) / 180);
+                ctx.drawElementImage(draw_element, 0, 0);
+                ctx.restore();
+
+                document.documentElement.classList.remove("reftest-wait");
+            };
+        });
+    </script>
+</body>
+</html>

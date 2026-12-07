@@ -42,14 +42,14 @@
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/text/MakeString.h>
 
-namespace JSC { namespace B3 { namespace Air {
+namespace JSC::B3::Air {
 
 WTF_MAKE_SEQUESTERED_ARENA_ALLOCATED_IMPL(CFG);
 WTF_MAKE_SEQUESTERED_ARENA_ALLOCATED_IMPL(Code);
 WTF_MAKE_SEQUESTERED_ARENA_ALLOCATED_IMPL(Dominators);
 WTF_MAKE_SEQUESTERED_ARENA_ALLOCATED_IMPL(NaturalLoops);
 
-static void defaultPrologueGenerator(CCallHelpers& jit, Code& code)
+static void defaultPrologueGenerator(CCallHelpers& jit, Code& code, GenerationContext&)
 {
     jit.emitFunctionPrologue();
 
@@ -109,9 +109,9 @@ Code::Code(Procedure& proc)
 
 Code::~Code() = default;
 
-void Code::emitDefaultPrologue(CCallHelpers& jit)
+void Code::emitDefaultPrologue(CCallHelpers& jit, GenerationContext& context)
 {
-    defaultPrologueGenerator(jit, *this);
+    defaultPrologueGenerator(jit, *this, context);
 }
 
 void Code::emitEpilogue(CCallHelpers& jit)
@@ -240,13 +240,10 @@ RegisterAtOffsetList Code::calleeSaveRegisterAtOffsetList() const
 
 void Code::resetReachability()
 {
-    clearPredecessors(m_blocks);
     if (m_entrypoints.isEmpty())
-        updatePredecessorsAfter(m_blocks[0].get());
-    else {
-        for (const FrequentedBlock& entrypoint : m_entrypoints)
-            updatePredecessorsAfter(entrypoint.block());
-    }
+        recomputePredecessors(m_blocks);
+    else
+        recomputePredecessors(m_blocks, SuccessorCollection<BasicBlock, Vector<FrequentedBlock>>(m_entrypoints));
     
     for (auto& block : m_blocks) {
         if (isBlockDead(block.get()) && !isEntrypoint(block.get()))
@@ -413,7 +410,6 @@ void Code::appendIonGraphPass(ASCIILiteral passName)
     RefPtr { m_ionGraphPasses }->pushObject(pass);
 }
 
-
-} } } // namespace JSC::B3::Air
+} // namespace JSC::B3::Air
 
 #endif // ENABLE(B3_JIT)

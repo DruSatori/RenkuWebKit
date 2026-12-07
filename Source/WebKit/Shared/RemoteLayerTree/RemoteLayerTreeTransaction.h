@@ -30,6 +30,7 @@
 #include "PlaybackSessionContextIdentifier.h"
 #include "RemoteLayerBackingStore.h"
 #include <WebCore/FloatPoint3D.h>
+#include <WebCore/FloatRect.h>
 #include <WebCore/FloatSize.h>
 #include <WebCore/HTMLMediaElementIdentifier.h>
 #include <WebCore/MediaPlayerEnums.h>
@@ -39,6 +40,7 @@
 #include <wtf/HashMap.h>
 #include <wtf/HashSet.h>
 #include <wtf/TZoneMalloc.h>
+#include <wtf/UniqueRef.h>
 #include <wtf/text/StringHash.h>
 #include <wtf/text/WTFString.h>
 
@@ -74,7 +76,7 @@ struct ChangedLayers {
     ~ChangedLayers();
 };
 
-class RemoteLayerTreeTransaction final : public CanMakeCheckedPtr<RemoteLayerTreeTransaction, WTF::DefaultedOperatorEqual::No, WTF::CheckedPtrDeleteCheckException::Yes> {
+class RemoteLayerTreeTransaction final : public CanMakeCheckedPtr<RemoteLayerTreeTransaction> {
     WTF_MAKE_TZONE_ALLOCATED(RemoteLayerTreeTransaction);
     WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(RemoteLayerTreeTransaction);
 public:
@@ -128,13 +130,19 @@ public:
 #endif
     };
 
+    struct FindOverlayData {
+        static constexpr size_t maximumMatchRectCount = 8192;
+
+        WebCore::PlatformLayerIdentifier rootContentsLayerID;
+        Vector<WebCore::FloatRect> matchRects;
+    };
+
     RemoteLayerTreeTransaction();
     ~RemoteLayerTreeTransaction();
-    RemoteLayerTreeTransaction(RemoteLayerTreeTransaction&&);
-    RemoteLayerTreeTransaction& operator=(RemoteLayerTreeTransaction&&);
 
     std::optional<WebCore::PlatformLayerIdentifier> rootLayerID() const { return m_rootLayerID.asOptional(); }
-    void NODELETE setRootLayerID(WebCore::PlatformLayerIdentifier);
+    NODELETE void setRootLayerID(WebCore::PlatformLayerIdentifier);
+    void copyRootStateFrom(const RemoteLayerTreeTransaction&);
     void layerPropertiesChanged(PlatformCALayerRemote&);
     void setCreatedLayers(Vector<LayerCreationProperties>);
     void setDestroyedLayerIDs(Vector<WebCore::PlatformLayerIdentifier>);
@@ -145,16 +153,16 @@ public:
     void dump() const;
 #endif
     
-    bool NODELETE hasAnyLayerChanges() const;
+    NODELETE bool hasAnyLayerChanges() const;
 
     const Vector<LayerCreationProperties>& createdLayers() const LIFETIME_BOUND { return m_createdLayers; }
     const Vector<WebCore::PlatformLayerIdentifier>& destroyedLayers() const LIFETIME_BOUND { return m_destroyedLayerIDs; }
     const Vector<WebCore::PlatformLayerIdentifier>& layerIDsWithNewlyUnreachableBackingStore() const LIFETIME_BOUND { return m_layerIDsWithNewlyUnreachableBackingStore; }
 
-    HashSet<Ref<PlatformCALayerRemote>>& NODELETE changedLayers() LIFETIME_BOUND;
+    NODELETE HashSet<Ref<PlatformCALayerRemote>>& changedLayers() LIFETIME_BOUND;
 
-    const LayerPropertiesMap& NODELETE changedLayerProperties() const LIFETIME_BOUND;
-    LayerPropertiesMap& NODELETE changedLayerProperties() LIFETIME_BOUND;
+    NODELETE const LayerPropertiesMap& changedLayerProperties() const LIFETIME_BOUND;
+    NODELETE LayerPropertiesMap& changedLayerProperties() LIFETIME_BOUND;
 
     void setRemoteContextHostedIdentifier(Markable<WebCore::LayerHostingContextIdentifier> identifier) { m_remoteContextHostedIdentifier = identifier; }
     Markable<WebCore::LayerHostingContextIdentifier> remoteContextHostedIdentifier() const { return m_remoteContextHostedIdentifier; }
@@ -170,6 +178,9 @@ public:
 
     WebCore::IntPoint scrollPosition() const { return m_scrollPosition; }
     void setScrollPosition(WebCore::IntPoint p) { m_scrollPosition = p; }
+
+    const std::optional<FindOverlayData>& findOverlayData() const LIFETIME_BOUND { return m_findOverlayData; }
+    void setFindOverlayData(FindOverlayData&& data) { m_findOverlayData = WTF::move(data); }
 
 #if ENABLE(THREADED_ANIMATIONS)
     const WebCore::AcceleratedTimelinesUpdate& timelinesUpdate() const LIFETIME_BOUND { return m_timelinesUpdate; }
@@ -192,10 +203,14 @@ private:
     WebCore::IntSize m_scrollGeometryContentSize;
     WebCore::IntPoint m_scrollOrigin;
     WebCore::IntPoint m_scrollPosition;
+    // std::nullopt keeps the root frame's stored match rects the same; an empty matchRects clears the stored match rects.
+    std::optional<FindOverlayData> m_findOverlayData;
 
 #if ENABLE(THREADED_ANIMATIONS)
     WebCore::AcceleratedTimelinesUpdate m_timelinesUpdate;
 #endif
 };
+
+using RemoteLayerTreeFullState = Vector<UniqueRef<RemoteLayerTreeTransaction>>;
 
 } // namespace WebKit

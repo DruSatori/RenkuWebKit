@@ -72,7 +72,7 @@ void IntlDisplayNames::initializeDisplayNames(JSGlobalObject* globalObject, JSVa
     // https://tc39.es/proposal-intl-displaynames/#sec-intl-displaynames-constructor
     ResolveLocaleOptions localeOptions;
 
-    LocaleMatcher localeMatcher = intlOption<LocaleMatcher>(globalObject, options, vm.propertyNames->localeMatcher, { { "lookup"_s, LocaleMatcher::Lookup }, { "best fit"_s, LocaleMatcher::BestFit } }, "localeMatcher must be either \"lookup\" or \"best fit\""_s, LocaleMatcher::BestFit);
+    LocaleMatcher localeMatcher = intlOption<LocaleMatcher>(globalObject, options, Identifiers::localeMatcherAtom(), { { "lookup"_s, LocaleMatcher::Lookup }, { "best fit"_s, LocaleMatcher::BestFit } }, "localeMatcher must be either \"lookup\" or \"best fit\""_s, LocaleMatcher::BestFit);
     RETURN_IF_EXCEPTION(scope, void());
 
     auto localeData = [](const String&, RelevantExtensionKey) -> Vector<String> {
@@ -88,10 +88,10 @@ void IntlDisplayNames::initializeDisplayNames(JSGlobalObject* globalObject, JSVa
         return;
     }
 
-    m_style = intlOption<Style>(globalObject, options, vm.propertyNames->style, { { "narrow"_s, Style::Narrow }, { "short"_s, Style::Short }, { "long"_s, Style::Long } }, "style must be either \"narrow\", \"short\", or \"long\""_s, Style::Long);
+    m_style = intlOption<Style>(globalObject, options, Identifiers::styleAtom(), { { "narrow"_s, Style::Narrow }, { "short"_s, Style::Short }, { "long"_s, Style::Long } }, "style must be either \"narrow\", \"short\", or \"long\""_s, Style::Long);
     RETURN_IF_EXCEPTION(scope, void());
 
-    auto type = intlOption<std::optional<Type>>(globalObject, options, vm.propertyNames->type, { { "language"_s, Type::Language }, { "region"_s, Type::Region }, { "script"_s, Type::Script }, { "currency"_s, Type::Currency }, { "calendar"_s, Type::Calendar }, { "dateTimeField"_s, Type::DateTimeField } }, "type must be either \"language\", \"region\", \"script\", \"currency\", \"calendar\", or \"dateTimeField\""_s, std::nullopt);
+    auto type = intlOption<std::optional<Type>>(globalObject, options, Identifiers::typeAtom(), { { "language"_s, Type::Language }, { "region"_s, Type::Region }, { "script"_s, Type::Script }, { "currency"_s, Type::Currency }, { "calendar"_s, Type::Calendar }, { "dateTimeField"_s, Type::DateTimeField } }, "type must be either \"language\", \"region\", \"script\", \"currency\", \"calendar\", or \"dateTimeField\""_s, std::nullopt);
     RETURN_IF_EXCEPTION(scope, void());
     if (!type) {
         throwTypeError(globalObject, scope, "type must not be undefined"_s);
@@ -99,10 +99,10 @@ void IntlDisplayNames::initializeDisplayNames(JSGlobalObject* globalObject, JSVa
     }
     m_type = type.value();
 
-    m_fallback = intlOption<Fallback>(globalObject, options, vm.propertyNames->fallback, { { "code"_s, Fallback::Code }, { "none"_s, Fallback::None } }, "fallback must be either \"code\" or \"none\""_s, Fallback::Code);
+    m_fallback = intlOption<Fallback>(globalObject, options, Identifiers::fallbackAtom(), { { "code"_s, Fallback::Code }, { "none"_s, Fallback::None } }, "fallback must be either \"code\" or \"none\""_s, Fallback::Code);
     RETURN_IF_EXCEPTION(scope, void());
 
-    m_languageDisplay = intlOption<LanguageDisplay>(globalObject, options, vm.propertyNames->languageDisplay, { { "dialect"_s, LanguageDisplay::Dialect }, { "standard"_s, LanguageDisplay::Standard } }, "languageDisplay must be either \"dialect\" or \"standard\""_s, LanguageDisplay::Dialect);
+    m_languageDisplay = intlOption<LanguageDisplay>(globalObject, options, Identifiers::languageDisplayAtom(), { { "dialect"_s, LanguageDisplay::Dialect }, { "standard"_s, LanguageDisplay::Standard } }, "languageDisplay must be either \"dialect\" or \"standard\""_s, LanguageDisplay::Dialect);
     RETURN_IF_EXCEPTION(scope, void());
 
     UErrorCode status = U_ZERO_ERROR;
@@ -126,7 +126,7 @@ void IntlDisplayNames::initializeDisplayNames(JSGlobalObject* globalObject, JSVa
         // https://github.com/unicode-org/icu/commit/53dd621e3a5cff3b78b557c405f1b1d6f125b468
         UDISPCTX_NO_SUBSTITUTE,
     };
-    m_localeCString = m_locale.utf8();
+    m_localeCString = makeLossyASCIICString(m_locale);
     m_displayNames = std::unique_ptr<ULocaleDisplayNames, ULocaleDisplayNamesDeleter>(uldn_openForContext(m_localeCString.data(), contexts, std::size(contexts), &status));
     if (U_FAILURE(status)) {
         throwTypeError(globalObject, scope, "failed to initialize DisplayNames"_s);
@@ -146,22 +146,22 @@ JSValue IntlDisplayNames::of(JSGlobalObject* globalObject, JSValue codeValue) co
     RETURN_IF_EXCEPTION(scope, { });
 
     // https://tc39.es/proposal-intl-displaynames/#sec-canonicalcodefordisplaynames
-    auto canonicalizeCodeForDisplayNames = [](Type type, String&& code) -> CString {
+    auto canonicalizeCodeForDisplayNames = [](Type type, String&& code) -> ASCIICString {
         ASSERT(code.containsOnlyASCII());
         switch (type) {
         case Type::Language: {
-            return canonicalizeUnicodeLocaleID(code.ascii()).ascii();
+            return makeLossyASCIICString(canonicalizeUnicodeLocaleID(makeLossyASCIICString(code)));
         }
         case Type::Region: {
             // Let code be the result of mapping code to upper case as described in 6.1.
-            auto result = code.ascii();
+            auto result = makeLossyASCIICString(code);
             for (auto& character : result.mutableSpan())
                 character = toASCIIUpper(character);
             return result;
         }
         case Type::Script: {
             // Let code be the result of mapping the first character in code to upper case, and mapping the second, third and fourth character in code to lower case, as described in 6.1.
-            auto result = code.ascii();
+            auto result = makeLossyASCIICString(code);
             auto mutableData = result.mutableSpan();
             if (mutableData.size() >= 1) {
                 mutableData[0] = toASCIIUpper(mutableData[0]);
@@ -178,7 +178,7 @@ JSValue IntlDisplayNames::of(JSGlobalObject* globalObject, JSValue codeValue) co
             String lowered = code.convertToASCIILowercase();
             if (auto mapped = mapBCP47ToICUCalendarKeyword(lowered))
                 lowered = WTF::move(mapped.value());
-            return lowered.ascii();
+            return makeLossyASCIICString(lowered);
         }
         case Type::DateTimeField: {
             ASSERT_NOT_REACHED();
@@ -190,7 +190,7 @@ JSValue IntlDisplayNames::of(JSGlobalObject* globalObject, JSValue codeValue) co
 
     Vector<char16_t, 32> buffer;
     UErrorCode status = U_ZERO_ERROR;
-    CString canonicalCode;
+    ASCIICString canonicalCode;
     switch (m_type) {
     case Type::Language: {
         if (!isUnicodeLanguageId(code)) {
@@ -341,7 +341,7 @@ JSValue IntlDisplayNames::of(JSGlobalObject* globalObject, JSValue codeValue) co
         // uldn_localeDisplayName, uldn_regionDisplayName, and uldn_scriptDisplayName return U_ILLEGAL_ARGUMENT_ERROR if the display-name is not found.
         // We should return undefined if fallback is "none". Otherwise, we should return input value.
         if (status == U_ILLEGAL_ARGUMENT_ERROR)
-            return (m_fallback == Fallback::None) ? jsUndefined() : jsString(vm, String(canonicalCode.span()));
+            return (m_fallback == Fallback::None) ? jsUndefined() : jsString(vm, String::fromLatin1(canonicalCode.span()));
         return throwTypeError(globalObject, scope, "Failed to query a display name."_s);
     }
     return jsString(vm, String(WTF::move(buffer)));
@@ -352,12 +352,12 @@ JSObject* IntlDisplayNames::resolvedOptions(JSGlobalObject* globalObject) const
 {
     VM& vm = globalObject->vm();
     JSObject* options = constructEmptyObject(globalObject);
-    options->putDirect(vm, vm.propertyNames->locale, jsString(vm, m_locale));
-    options->putDirect(vm, vm.propertyNames->style, jsNontrivialString(vm, styleString(m_style)));
-    options->putDirect(vm, vm.propertyNames->type, jsNontrivialString(vm, typeString(m_type)));
-    options->putDirect(vm, vm.propertyNames->fallback, jsNontrivialString(vm, fallbackString(m_fallback)));
+    options->putDirect(vm, Identifiers::localeAtom(), jsString(vm, m_locale));
+    options->putDirect(vm, Identifiers::styleAtom(), jsNontrivialString(vm, styleString(m_style)));
+    options->putDirect(vm, Identifiers::typeAtom(), jsNontrivialString(vm, typeString(m_type)));
+    options->putDirect(vm, Identifiers::fallbackAtom(), jsNontrivialString(vm, fallbackString(m_fallback)));
     if (m_type == Type::Language)
-        options->putDirect(vm, vm.propertyNames->languageDisplay, jsNontrivialString(vm, languageDisplayString(m_languageDisplay)));
+        options->putDirect(vm, Identifiers::languageDisplayAtom(), jsNontrivialString(vm, languageDisplayString(m_languageDisplay)));
     return options;
 }
 

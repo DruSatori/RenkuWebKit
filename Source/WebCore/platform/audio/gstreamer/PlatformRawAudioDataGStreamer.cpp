@@ -20,13 +20,13 @@
 #include "config.h"
 #include "PlatformRawAudioDataGStreamer.h"
 
-#if ENABLE(WEB_CODECS) && USE(GSTREAMER)
+#if USE(GSTREAMER)
 
 #include "AudioSampleFormat.h"
 #include "GStreamerCommon.h"
+#include "GUniquePtrGStreamer.h"
 #include "MediaSampleGStreamer.h"
 #include "SharedBuffer.h"
-#include "WebCodecsAudioDataAlgorithms.h"
 #include <wtf/glib/GUniquePtr.h>
 
 GST_DEBUG_CATEGORY(webkit_audio_data_debug);
@@ -71,7 +71,7 @@ Ref<PlatformRawAudioData> PlatformRawAudioData::create(Ref<MediaSample>&& sample
     return PlatformRawAudioDataGStreamer::create(GRefPtr { sample->platformSample().gstSample() });
 }
 
-RefPtr<PlatformRawAudioData> PlatformRawAudioData::create(std::span<const uint8_t> sourceData, AudioSampleFormat format, float sampleRate, int64_t timestamp, size_t numberOfFrames, size_t numberOfChannels)
+RefPtr<PlatformRawAudioData> PlatformRawAudioData::create(Ref<SharedBuffer>&& sourceData, AudioSampleFormat format, float sampleRate, int64_t timestamp, size_t numberOfFrames, size_t numberOfChannels)
 {
     if (!ensureGStreamerInitialized()) [[unlikely]]
         return nullptr;
@@ -90,14 +90,12 @@ RefPtr<PlatformRawAudioData> PlatformRawAudioData::create(std::span<const uint8_
 
     GRefPtr caps = adoptGRef(gst_audio_info_to_caps(&info));
     GST_TRACE("Creating raw audio wrapper with caps %" GST_PTR_FORMAT, caps.get());
-    GST_MEMDUMP("Source", sourceData.data(), sourceData.size());
+    GST_MEMDUMP("Source", sourceData->span().data(), sourceData->size());
 
-    Ref data = SharedBuffer::create(Vector<uint8_t>(sourceData));
-    gpointer bufferData = const_cast<void*>(static_cast<const void*>(data->span().data()));
-    auto bufferLength = data->size();
-    GRefPtr buffer = adoptGRef(gst_buffer_new_wrapped_full(GST_MEMORY_FLAG_READONLY, bufferData, bufferLength, 0, bufferLength, reinterpret_cast<gpointer>(&data.leakRef()), [](gpointer data) {
-        static_cast<SharedBuffer*>(data)->deref();
-    }));
+    GRefPtr buffer = wrapSharedBuffer(WTF::move(sourceData));
+    if (!buffer)
+        return nullptr;
+
     GST_BUFFER_DURATION(buffer.get()) = (numberOfFrames / sampleRate) * 1000000000;
 
     GstSegment segment;
@@ -160,7 +158,10 @@ size_t PlatformRawAudioDataGStreamer::numberOfChannels() const
 
 size_t PlatformRawAudioDataGStreamer::numberOfFrames() const
 {
-    return gst_buffer_get_size(gst_sample_get_buffer(m_sample.get())) / GST_AUDIO_INFO_BPF(&m_info);
+    auto buffer = gst_sample_get_buffer(m_sample.get());
+    if (auto meta = gst_buffer_get_audio_meta(buffer))
+        return meta->samples;
+    return gst_buffer_get_size(buffer) / GST_AUDIO_INFO_BPF(&m_info);
 }
 
 std::optional<uint64_t> PlatformRawAudioDataGStreamer::duration() const
@@ -180,6 +181,14 @@ int64_t PlatformRawAudioDataGStreamer::timestamp() const
     if (segment->rate < 0)
         return -timestamp;
     return timestamp;
+}
+
+// Two channels are the front left and right, and other channels are discrete.
+MediaChannelLayout PlatformRawAudioDataGStreamer::channelLayout() const
+{
+    if (numberOfChannels() == 2)
+        return { .kind = MediaChannelLayout::Kind::Positional, .mask = webAudioChannelBit(WebAudioChannel::FrontLeft) | webAudioChannelBit(WebAudioChannel::FrontRight) };
+    return { .kind = MediaChannelLayout::Kind::Discrete };
 }
 
 bool PlatformRawAudioDataGStreamer::isInterleaved() const
@@ -242,7 +251,7 @@ void PlatformRawAudioData::copyTo(std::span<uint8_t> destination, AudioSampleFor
 #ifndef GST_DISABLE_GST_DEBUG
     [[maybe_unused]] auto [gstSourceFormat, sourceLayout] = convertAudioSampleFormatToGStreamerFormat(sourceFormat);
     auto [gstDestinationFormat, destinationLayout] = convertAudioSampleFormatToGStreamerFormat(format);
-    auto destinationFormatDescription = CStringView::unsafeFromUTF8(gst_audio_format_to_string(gstDestinationFormat));
+    auto destinationFormatDescription = UTF8CStringView::unsafeFromUTF8(gst_audio_format_to_string(gstDestinationFormat));
     GST_TRACE("Copying %s %s data at planeIndex %zu, destination format is %s %s, source offset: %zu",
         layoutToString(sourceLayout).characters(), gst_audio_format_to_string(gstSourceFormat), planeIndex,
         layoutToString(destinationLayout).characters(), destinationFormatDescription.utf8(), sourceOffset);
@@ -267,7 +276,7 @@ void PlatformRawAudioData::copyTo(std::span<uint8_t> destination, AudioSampleFor
         return;
     }
 
-    auto source = audioData.planesOfSamples(sourceOffset * (audioData.isInterleaved() ? numberOfChannels() : 1));
+    auto source = audioData.planesOfSamples(sourceOffset);
     if (!source)
         return;
 
@@ -298,4 +307,4 @@ void PlatformRawAudioData::copyTo(std::span<uint8_t> destination, AudioSampleFor
 
 #undef GST_CAT_DEFAULT
 
-#endif // ENABLE(WEB_CODECS) && USE(GSTREAMER)
+#endif // USE(GSTREAMER)

@@ -46,18 +46,20 @@
 #import "TransactionID.h"
 #import "UIKitSPI.h"
 #import "WKBrowserEngineDefinitions.h"
+#import "WKClickHighlightController.h"
+#import "WKDragDropController.h"
 #import "WKMouseInteraction.h"
+#import "WKPointerInteractionController.h"
+#import "WKQuickboardPresenter.h"
+#import "WKScribbleController.h"
 #import "WKTextAnimationManagerIOS.h"
 #import "WKTextSelectionRect.h"
 #import <WebKit/WKActionSheetAssistant.h>
-#import <WebKit/WKAirPlayRoutePicker.h>
-#import <WebKit/WKContactPicker.h>
 #import <WebKit/WKDeferringGestureRecognizer.h>
 #import <WebKit/WKFileUploadPanel.h>
 #import <WebKit/WKFormAccessoryView.h>
 #import <WebKit/WKFormPeripheral.h>
 #import <WebKit/WKKeyboardScrollingAnimator.h>
-#import <WebKit/WKShareSheet.h>
 #import <WebKit/WKSyntheticTapGestureRecognizer.h>
 #import <WebKit/WKTouchActionGestureRecognizer.h>
 #import <WebKit/WKTouchEventsGestureRecognizer.h>
@@ -98,6 +100,7 @@ class TextStream;
 
 namespace WebCore {
 class Color;
+class CornerRadii;
 class FloatQuad;
 class FloatRect;
 class IntSize;
@@ -118,7 +121,6 @@ enum class DOMPasteRequiresInteraction : bool;
 struct NodeIdentifierType;
 enum class MouseEventPolicy : uint8_t;
 enum class RouteSharingPolicy : uint8_t;
-enum class TextIndicatorDismissalAnimation : uint8_t;
 
 #if ENABLE(DRAG_SUPPORT)
 struct DragItem;
@@ -140,51 +142,37 @@ enum class PickerDismissalReason : uint8_t;
 
 @class AVPlayerViewController;
 @class BETextSuggestion;
-@class QLPreviewController;
 @class VKCImageAnalysisInteraction;
 @class WebEvent;
-@class WebTextIndicatorLayer;
 @class WKActionSheetAssistant;
 @class WKContextMenuElementInfo;
 @class WKDataListSuggestionsControl;
-@class WKFocusedFormControlView;
 @class WKFormInputSession;
 @class WKFormSelectControl;
 @class WKHighlightLongPressGestureRecognizer;
 @class WKImageAnalysisGestureRecognizer;
 @class WKInspectorNodeSearchGestureRecognizer;
-@class WKTapHighlightView;
+@class WKPickerPresenter;
+@class WKSelectPicker;
 @class WKTargetedPreviewContainer;
 @class WKTextInteractionWrapper;
 @class WKTextRange;
+@class WKVisualSearchPreviewPresenter;
 @class _WKTextInputContext;
 
 @class WKTextAnimationManager;
 @class WKTextEffectManager;
 
-#if ENABLE(WEB_AUTHN)
-@class WKDigitalCredentialsPicker;
-#endif
-
 #if !PLATFORM(WATCHOS)
 @class WKDateTimeInputControl;
 #endif
 
-@class UIPointerInteraction;
-@class UIPointerRegion;
 @class UITargetedPreview;
 @class _UILookupGestureRecognizer;
 
 @protocol BEDragInteractionDelegate;
 @protocol BETextInteractionDelegate;
 @protocol BETextInputDelegate;
-
-#if HAVE(PEPPER_UI_CORE)
-@class PUICQuickboardViewController;
-#if HAVE(QUICKBOARD_CONTROLLER)
-@class PUICQuickboardController;
-#endif
-#endif
 
 typedef BlockPtr<void(WebKit::InteractionInformationAtPosition)> InteractionInformationCallback;
 typedef std::pair<WebKit::InteractionInformationRequest, InteractionInformationCallback> InteractionInformationRequestAndCallback;
@@ -319,8 +307,6 @@ struct RemoveBackgroundData {
     String preferredMIMEType;
 };
 
-enum class ProceedWithTextSelectionInImage : bool { No, Yes };
-
 enum class DynamicImageAnalysisContextMenuState : uint8_t {
     NotWaiting,
     WaitingForImageAnalysis,
@@ -340,17 +326,8 @@ struct ImageAnalysisContextMenuActionData {
 } // namespace WebKit
 
 @class WKExtendedTextInputTraits;
-@class WKFocusedElementInfo;
 @protocol UIMenuBuilder;
 @protocol WKFormControl;
-
-@interface WKFormInputSession : NSObject <_WKFormInputSession>
-
-- (instancetype)initWithContentView:(WKContentView *)view focusedElementInfo:(WKFocusedElementInfo *)elementInfo requiresStrongPasswordAssistance:(BOOL)requiresStrongPasswordAssistance;
-- (void)endEditing;
-- (void)invalidate;
-
-@end
 
 @interface WKContentView () {
     RetainPtr<WKDeferringGestureRecognizer> _touchStartDeferringGestureRecognizerForImmediatelyResettableGestures;
@@ -400,19 +377,21 @@ struct ImageAnalysisContextMenuActionData {
     RetainPtr<_UILookupGestureRecognizer> _lookupGestureRecognizer;
 #endif
 
+#if HAVE(UI_HINGE_INTERACTION)
+    RetainPtr<UIHingeInteraction> _hingeInteraction;
+#endif
+
 #if HAVE(UIKIT_WITH_MOUSE_SUPPORT)
     RetainPtr<WKMouseInteraction> _mouseInteraction;
     WebCore::MouseEventPolicy _mouseEventPolicy;
 #endif
 
 #if HAVE(PENCILKIT_TEXT_INPUT)
-    RetainPtr<UIIndirectScribbleInteraction> _scribbleInteraction;
+    RetainPtr<WKScribbleController> _scribbleController;
 #endif
 
 #if HAVE(UI_POINTER_INTERACTION)
-    RetainPtr<UIPointerInteraction> _pointerInteraction;
-    RetainPtr<UIPointerRegion> _lastPointerRegion;
-    BOOL _pointerInteractionRegionNeedsUpdate;
+    RetainPtr<WKPointerInteractionController> _pointerInteractionController;
 #endif
 
 #if HAVE(UITOOLTIPINTERACTION)
@@ -425,7 +404,7 @@ struct ImageAnalysisContextMenuActionData {
     RetainPtr<UITextInputTraits> _legacyTextInputTraits;
     RetainPtr<WKExtendedTextInputTraits> _extendedTextInputTraits;
     RetainPtr<WKFormAccessoryView> _formAccessoryView;
-    RetainPtr<WKTapHighlightView> _tapHighlightView;
+    RetainPtr<WKClickHighlightController> _clickHighlightController;
     RetainPtr<UIView> _interactionViewsContainerView;
     RetainPtr<WKTargetedPreviewContainer> _contextMenuHintContainerView;
     WeakObjCPtr<UIScrollView> _scrollViewForTargetedPreview;
@@ -434,21 +413,8 @@ struct ImageAnalysisContextMenuActionData {
     RetainPtr<WKTargetedPreviewContainer> _dropPreviewContainerView;
     RetainPtr<NSString> _markedText;
     RetainPtr<WKActionSheetAssistant> _actionSheetAssistant;
-#if ENABLE(AIRPLAY_PICKER)
-    RetainPtr<WKAirPlayRoutePicker> _airPlayRoutePicker;
-#endif
     RetainPtr<WKFormInputSession> _formInputSession;
-    RetainPtr<WKFileUploadPanel> _fileUploadPanel;
-    std::optional<WebKit::FrameInfoData> _frameInfoForFileUploadPanel;
-#if HAVE(SHARE_SHEET_UI)
-    RetainPtr<WKShareSheet> _shareSheet;
-#endif
-#if HAVE(CONTACTSUI)
-    RetainPtr<WKContactPicker> _contactPicker;
-#endif
-#if ENABLE(WEB_AUTHN)
-    RetainPtr<WKDigitalCredentialsPicker> _digitalCredentialsPicker;
-#endif
+    RetainPtr<WKPickerPresenter> _pickerPresenter;
     RetainPtr<UIGestureRecognizer> _previewGestureRecognizer;
     RetainPtr<UIGestureRecognizer> _previewSecondaryGestureRecognizer;
     Vector<bool> _focusStateStack;
@@ -468,9 +434,6 @@ struct ImageAnalysisContextMenuActionData {
 
     __weak UIGestureRecognizer *_cachedTextInteractionLoupeGestureRecognizer;
     __weak UIGestureRecognizer *_cachedTextInteractionTapGestureRecognizer;
-
-    RefPtr<WebCore::TextIndicator> _textIndicator;
-    RetainPtr<WebTextIndicatorLayer> _textIndicatorLayer;
 
 #if USE(UICONTEXTMENU)
     BOOL _isPreparingToDisplayContextMenu;
@@ -520,20 +483,11 @@ struct ImageAnalysisContextMenuActionData {
     WeakObjCPtr<id <UITextInputDelegate>> _inputDelegate;
 
     Markable<WebKit::TapIdentifier> _latestTapID;
-    struct TapHighlightInformation {
-        BOOL nodeHasBuiltInClickHandling { false };
-        WebCore::Color color;
-        Vector<WebCore::FloatQuad> quads;
-        WebCore::IntSize topLeftRadius;
-        WebCore::IntSize topRightRadius;
-        WebCore::IntSize bottomLeftRadius;
-        WebCore::IntSize bottomRightRadius;
-    };
-    TapHighlightInformation _tapHighlightInformation;
 
     WebKit::WebAutocorrectionContext _lastAutocorrectionContext;
     WebKit::WKAutoCorrectionData _autocorrectionData;
     WebKit::InteractionInformationAtPosition _positionInformation;
+    std::optional<WebCore::FrameIdentifier> _positionInformationFrameID;
     RefPtr<WebCore::TextIndicator> _positionInformationLinkIndicator;
     WebKit::FocusedElementInformation _focusedElementInformation;
     std::optional<WebKit::FocusedElementInformationIdentifier> _pendingFocusedElementIdentifier;
@@ -548,8 +502,6 @@ struct ImageAnalysisContextMenuActionData {
     __weak UIView *_lastSiblingBeforeSelectionHighlight;
     WebKit::WKSelectionDrawingInfo _lastSelectionDrawingInfo;
     RetainPtr<WKTextRange> _cachedSelectedTextRange;
-
-    std::optional<WebKit::InteractionInformationRequest> _lastOutstandingPositionInformationRequest;
 
     uint64_t _positionInformationCallbackDepth;
     Vector<std::optional<InteractionInformationRequestAndCallback>> _pendingPositionInformationHandlers;
@@ -568,12 +520,9 @@ struct ImageAnalysisContextMenuActionData {
 
     BOOL _isEditable;
     BOOL _hasValidPositionInformation;
-    BOOL _isTapHighlightIDValid;
-    BOOL _isTapHighlightFading;
     BOOL _potentialTapInProgress;
     BOOL _isDoubleTapPending;
     BOOL _longPressCanClick;
-    BOOL _hasTapHighlightForPotentialTap;
     BOOL _selectionNeedsUpdate;
     BOOL _shouldRestoreSelection;
     BOOL _usingGestureForSelection;
@@ -581,7 +530,6 @@ struct ImageAnalysisContextMenuActionData {
     BOOL _inspectorNodeSearchEnabled;
     BOOL _isChangingFocusUsingAccessoryTab;
     BOOL _didAccessoryTabInitiateFocus;
-    BOOL _isExpectingFastSingleTapCommit;
     BOOL _showDebugTapHighlightsForFastClicking;
     BOOL _textInteractionDidChangeFocusedElement;
     BOOL _treatAsContentEditableUntilNextEditorStateUpdate;
@@ -610,6 +558,7 @@ struct ImageAnalysisContextMenuActionData {
     BOOL _isUnsuppressingSoftwareKeyboardUsingLastAutocorrectionContext;
     BOOL _waitingForKeyboardAppearanceAnimationToStart;
     BOOL _isHidingKeyboard;
+    BOOL _isResettingTextInteractionGestureRecognizers;
     BOOL _isInterpretingKeyEvent;
     BOOL _isPresentingEditMenu;
     BOOL _isHandlingActiveKeyEvent;
@@ -619,11 +568,10 @@ struct ImageAnalysisContextMenuActionData {
     BOOL _doubleTapGesturesAreDisabledTemporarilyForFastTap;
 
     BOOL _focusRequiresStrongPasswordAssistance;
-    BOOL _waitingForEditDragSnapshot;
     std::optional<BOOL> _cachedRequiresLegacyTextInputTraits;
-    NSInteger _dropAnimationCount;
 
     BOOL _waitingForEditorStateAfterScrollingSelectionContainer;
+    BOOL _hasPendingSiteIsolatedSelectionRefreshDuringScrolling;
     std::optional<WebCore::IntPoint> _lastSelectionChildScrollViewContentOffset;
     std::optional<CGPoint> _lastSelectionContainerViewOrigin;
 
@@ -643,37 +591,17 @@ struct ImageAnalysisContextMenuActionData {
     unsigned _selectionChangeNestingLevel;
 
 #if ENABLE(DRAG_SUPPORT)
-    WebKit::DragDropInteractionState _dragDropInteractionState;
-    RetainPtr<UIDragInteraction> _dragInteraction;
-    RetainPtr<UIDropInteraction> _dropInteraction;
-    BOOL _isAnimatingDragCancel;
-    BOOL _shouldRestoreEditMenuAfterDrop;
-    RetainPtr<UIView> _visibleContentViewSnapshot;
-    RetainPtr<UIView> _unselectedContentSnapshot;
-    RetainPtr<_UITextDragCaretView> _editDropCaretView;
-    BlockPtr<void()> _actionToPerformAfterReceivingEditDragSnapshot;
+    RetainPtr<WKDragDropController> _dragDropController;
 #endif
 
 #if ENABLE(MODEL_PROCESS)
     std::optional<WebKit::StageModeSession> _stageModeSession;
 #endif
 
-#if HAVE(UI_TEXT_CURSOR_DROP_POSITION_ANIMATOR)
-    RetainPtr<UIView<UITextCursorView>> _editDropTextCursorView;
-    RetainPtr<UITextCursorDropPositionAnimator> _editDropCaretAnimator;
-#endif
     RetainPtr<NSMutableDictionary<NSUUID *, NSUUID *>> _sourceAnimationIDtoDestinationAnimationID;
 
 #if HAVE(PEPPER_UI_CORE)
-    RetainPtr<WKFocusedFormControlView> _focusedFormControlView;
-#if HAVE(QUICKBOARD_CONTROLLER)
-    RetainPtr<PUICQuickboardController> _presentedQuickboardController;
-#endif // HAVE(QUICKBOARD_CONTROLLER)
-    RetainPtr<PUICQuickboardViewController> _presentedFullScreenInputViewController;
-    RetainPtr<UINavigationController> _inputNavigationViewControllerForFullScreenInputs;
-
-    BOOL _shouldRestoreFirstResponderStatusAfterLosingFocus;
-    BlockPtr<void()> _activeFocusedStateRetainBlock;
+    RetainPtr<WKQuickboardPresenter> _quickboardPresenter;
 #endif // HAVE(PEPPER_UI_CORE)
 
 #if ENABLE(PLATFORM_DRIVEN_TEXT_CHECKING)
@@ -687,12 +615,7 @@ struct ImageAnalysisContextMenuActionData {
     Vector<BlockPtr<void(WebKit::ProceedWithTextSelectionInImage)>> _actionsToPerformAfterPendingImageAnalysis;
     RetainPtr<VKCImageAnalyzer> _imageAnalyzer;
 #if USE(QUICK_LOOK)
-    RetainPtr<QLPreviewController> _visualSearchPreviewController;
-    RetainPtr<UIImage> _visualSearchPreviewImage;
-    RetainPtr<NSURL> _visualSearchPreviewImageURL;
-    RetainPtr<NSString> _visualSearchPreviewTitle;
-    CGRect _visualSearchPreviewImageBounds;
-    std::optional<CGRect> _cachedVisualSearchPreviewImageBoundsInWindowCoordinates;
+    RetainPtr<WKVisualSearchPreviewPresenter> _visualSearchPreviewPresenter;
 #endif // USE(QUICK_LOOK)
     WebKit::DynamicImageAnalysisContextMenuState _dynamicImageAnalysisContextMenuState;
     std::optional<WebKit::ImageAnalysisContextMenuActionData> _imageAnalysisContextMenuActionData;
@@ -711,19 +634,23 @@ struct ImageAnalysisContextMenuActionData {
 
 @end
 
-@interface WKContentView (WKInteraction) <UIGestureRecognizerDelegate, UITextInput, WKFormAccessoryViewDelegate, WKActionSheetAssistantDelegate, WKFileUploadPanelDelegate, WKKeyboardScrollViewAnimatorDelegate, WKDeferringGestureRecognizerDelegate, WKTextSelectionRectDelegate
-#if HAVE(CONTACTSUI)
-    , WKContactPickerDelegate
-#endif
-#if HAVE(SHARE_SHEET_UI)
-    , WKShareSheetDelegate
-#endif
+@interface WKContentView (WKInteraction) <UIGestureRecognizerDelegate, UITextInput, WKFormAccessoryViewDelegate, WKActionSheetAssistantDelegate, WKKeyboardScrollViewAnimatorDelegate, WKDeferringGestureRecognizerDelegate, WKTextSelectionRectDelegate
 #if ENABLE(DRAG_SUPPORT)
     , UIDropInteractionDelegate
 #endif
     , WKTouchActionGestureRecognizerDelegate
-#if HAVE(UIFINDINTERACTION)
-    , UITextSearching
+    , WKClickHighlightControllerDelegate
+#if HAVE(UI_POINTER_INTERACTION)
+    , WKPointerInteractionControllerDelegate
+#endif
+#if HAVE(PENCILKIT_TEXT_INPUT)
+    , WKScribbleControllerDelegate
+#endif
+#if ENABLE(DRAG_SUPPORT)
+    , WKDragDropControllerDelegate
+#endif
+#if HAVE(PEPPER_UI_CORE)
+    , WKQuickboardPresenterDelegate
 #endif
 #if HAVE(UIKIT_WITH_MOUSE_SUPPORT)
     , WKMouseInteractionDelegate
@@ -794,8 +721,10 @@ struct ImageAnalysisContextMenuActionData {
 @property (nonatomic, readonly, getter=_isSuppressingSelectionAssistant) BOOL _suppressingSelectionAssistant;
 
 - (BOOL)_hasFocusedElement;
+- (BOOL)_focusedElementUsesSoftwareKeyboard;
 - (BOOL)_isSameAsFocusedElement:(const WebCore::ElementContext&)context;
 - (void)_zoomToRevealFocusedElement;
+@property (nonatomic, readonly) WebCore::FloatRect rectToRevealWhenZoomingToFocusedElement;
 
 - (void)_keyboardWillShow;
 - (void)_keyboardDidShow;
@@ -829,7 +758,7 @@ FOR_EACH_PRIVATE_WKCONTENTVIEW_ACTION(DECLARE_WKCONTENTVIEW_ACTION_FOR_WEB_VIEW)
 - (void)_didCompleteSyntheticClick;
 - (void)_provideSuggestionsToInputDelegate:(NSArray<WKBETextSuggestion *> *)suggestions;
 
-- (void)_didGetTapHighlightForRequest:(WebKit::TapIdentifier)requestID color:(const WebCore::Color&)color quads:(const Vector<WebCore::FloatQuad>&)highlightedQuads topLeftRadius:(const WebCore::IntSize&)topLeftRadius topRightRadius:(const WebCore::IntSize&)topRightRadius bottomLeftRadius:(const WebCore::IntSize&)bottomLeftRadius bottomRightRadius:(const WebCore::IntSize&)bottomRightRadius nodeHasBuiltInClickHandling:(BOOL)nodeHasBuiltInClickHandling;
+- (void)_didGetTapHighlightForRequest:(WebKit::TapIdentifier)requestID color:(const WebCore::Color&)color quads:(const Vector<WebCore::FloatQuad>&)highlightedQuads cornerRadii:(WebCore::CornerRadii&&)cornerRadii nodeHasBuiltInClickHandling:(BOOL)nodeHasBuiltInClickHandling;
 
 - (BOOL)_mayDisableDoubleTapGesturesDuringSingleTap;
 - (void)_disableDoubleTapGesturesDuringTapIfNecessary:(WebKit::TapIdentifier)requestID;
@@ -846,7 +775,7 @@ FOR_EACH_PRIVATE_WKCONTENTVIEW_ACTION(DECLARE_WKCONTENTVIEW_ACTION_FOR_WEB_VIEW)
 - (void)_selectionChanged;
 - (void)_updateChangedSelection;
 - (BOOL)_interpretKeyEvent:(::WebEvent *)event withContext:(WebKit::KeyEventInterpretationContext&&)context;
-- (void)_positionInformationDidChange:(const WebKit::InteractionInformationAtPosition&)info;
+- (void)_positionInformationDidChange:(const WebKit::InteractionInformationAtPosition&)info fromFrame:(std::optional<WebCore::FrameIdentifier>)frameID;
 - (BOOL)_currentPositionInformationIsValidForRequest:(const WebKit::InteractionInformationRequest&)request;
 - (void)_attemptSyntheticClickAtLocation:(CGPoint)location modifierFlags:(UIKeyModifierFlags)modifierFlags;
 - (void)_willStartScrollingOrZooming;
@@ -855,12 +784,12 @@ FOR_EACH_PRIVATE_WKCONTENTVIEW_ACTION(DECLARE_WKCONTENTVIEW_ACTION_FOR_WEB_VIEW)
 - (void)_scrollingNodeScrollingWillBegin:(std::optional<WebCore::ScrollingNodeID>)nodeID;
 - (void)_scrollingNodeScrollingDidEnd:(std::optional<WebCore::ScrollingNodeID>)nodeID;
 - (void)_showPlaybackTargetPicker:(BOOL)hasVideo fromRect:(const WebCore::IntRect&)elementRect routeSharingPolicy:(WebCore::RouteSharingPolicy)policy routingContextUID:(NSString *)contextUID;
-- (void)_showRunOpenPanel:(API::OpenPanelParameters*)parameters frameInfo:(const WebKit::FrameInfoData&)frameInfo resultListener:(WebKit::WebOpenPanelResultListenerProxy*)listener;
+- (BOOL)_showRunOpenPanel:(API::OpenPanelParameters*)parameters frameInfo:(const WebKit::FrameInfoData&)frameInfo resultListener:(WebKit::WebOpenPanelResultListenerProxy*)listener;
 - (void)_showShareSheet:(const WebCore::ShareDataWithParsedURL&)shareData inRect:(std::optional<WebCore::FloatRect>)rect completionHandler:(WTF::CompletionHandler<void(bool)>&&)completionHandler;
 - (void)_showContactPicker:(const WebCore::ContactsRequestData&)requestData completionHandler:(WTF::CompletionHandler<void(std::optional<Vector<WebCore::ContactInfo>>&&)>&&)completionHandler;
 
 #if ENABLE(WEB_AUTHN)
-- (void)_showDigitalCredentialsChooser:(const WebCore::DigitalCredentialsRequestData&)requestData completionHandler:(WTF::CompletionHandler<void(Expected<WebCore::DigitalCredentialsResponseData, WebCore::ExceptionData>&&)>&&)completionHandler;
+- (void)_showDigitalCredentialsChooser:(const WebCore::DigitalCredentialsRequestData&)requestData completionHandler:(WTF::CompletionHandler<void(std::expected<WebCore::DigitalCredentialsResponseData, WebCore::ExceptionData>&&)>&&)completionHandler;
 - (void)_dismissDigitalCredentialsChooser:(CompletionHandler<void(bool)>&&)completionHandler;
 #endif
 
@@ -868,6 +797,7 @@ FOR_EACH_PRIVATE_WKCONTENTVIEW_ACTION(DECLARE_WKCONTENTVIEW_ACTION_FOR_WEB_VIEW)
 - (void)dismissFilePicker;
 - (void)_didHandleKeyEvent:(::WebEvent *)event eventWasHandled:(BOOL)eventWasHandled;
 - (Vector<WebKit::OptionItem>&) focusedSelectElementOptions;
+@property (nonatomic, readonly) WKSelectPicker *visibleSelectPicker;
 - (void)_enableInspectorNodeSearch;
 - (void)_disableInspectorNodeSearch;
 - (void)_becomeFirstResponderWithSelectionMovingForward:(BOOL)selectingForward completionHandler:(void (^)(BOOL didBecomeFirstResponder))completionHandler;
@@ -923,7 +853,7 @@ FOR_EACH_PRIVATE_WKCONTENTVIEW_ACTION(DECLARE_WKCONTENTVIEW_ACTION_FOR_WEB_VIEW)
 - (void)_didPerformDragOperation:(BOOL)handled;
 - (void)_didHandleDragStartRequest:(BOOL)started;
 - (void)_didHandleAdditionalDragItemsRequest:(BOOL)added;
-- (void)_startDrag:(RetainPtr<CGImageRef>)image item:(const WebCore::DragItem&)item nodeID:(std::optional<WebCore::NodeIdentifier>)nodeID;
+- (void)_startDrag:(RetainPtr<CGImageRef>)image item:(const WebCore::DragItem&)item nodeID:(std::optional<WebCore::NodeIdentifier>)nodeID frameID:(std::optional<WebCore::FrameIdentifier>)frameID;
 - (void)_willReceiveEditDragSnapshot;
 - (void)_didReceiveEditDragSnapshot:(RefPtr<WebCore::TextIndicator>&&)textIndicator;
 - (void)_didChangeDragCaretRect:(CGRect)previousRect currentRect:(CGRect)rect;
@@ -933,7 +863,7 @@ FOR_EACH_PRIVATE_WKCONTENTVIEW_ACTION(DECLARE_WKCONTENTVIEW_ACTION_FOR_WEB_VIEW)
 - (void)modelInteractionPanGestureDidBeginAtPoint:(CGPoint)inputPoint;
 - (void)modelInteractionPanGestureDidUpdateWithPoint:(CGPoint)inputPoint;
 - (void)modelInteractionPanGestureDidEnd;
-- (void)didReceiveInteractiveModelElement:(std::optional<WebCore::NodeIdentifier>)nodeID;
+- (void)didReceiveInteractiveModelElement:(std::optional<WebCore::NodeIdentifier>)nodeID frameID:(std::optional<WebCore::FrameIdentifier>)frameID;
 #endif
 
 - (void)reloadContextViewForPresentedListViewController;
@@ -954,10 +884,6 @@ FOR_EACH_PRIVATE_WKCONTENTVIEW_ACTION(DECLARE_WKCONTENTVIEW_ACTION_FOR_WEB_VIEW)
 - (void)_didStartProvisionalLoadForMainFrame;
 - (void)_didCommitLoadForMainFrame;
 
-- (void)setUpTextIndicator:(Ref<WebCore::TextIndicator>)textIndicator;
-- (void)updateTextIndicator:(Ref<WebCore::TextIndicator>)textIndicator;
-- (void)setTextIndicatorAnimationProgress:(float)NSAnimationProgress;
-- (void)clearTextIndicator:(WebCore::TextIndicatorDismissalAnimation)animation;
 - (CALayer *)textIndicatorInstallationLayer;
 
 #if ENABLE(WRITING_TOOLS)
@@ -991,6 +917,7 @@ FOR_EACH_PRIVATE_WKCONTENTVIEW_ACTION(DECLARE_WKCONTENTVIEW_ACTION_FOR_WEB_VIEW)
 - (UIView *)textEffectsWindow;
 - (UITargetedPreview *)_createTargetedPreviewFromTextIndicator:(RefPtr<WebCore::TextIndicator>&&)textIndicator previewContainer:(UIView *)previewContainer;
 - (UITargetedPreview *)_createTargetedContextMenuHintPreviewForFocusedElement:(WebKit::TargetedPreviewPositioning)positioning;
+- (UITargetedPreview *)_createTargetedContextMenuHintPreviewForRootViewRect:(CGRect)rectInRootViewCoordinates;
 - (UITargetedPreview *)_createTargetedContextMenuHintPreviewIfPossible;
 - (void)_removeContextMenuHintContainerIfPossible;
 - (void)_targetedPreviewContainerDidRemoveLastSubview:(WKTargetedPreviewContainer *)containerView;
@@ -1009,7 +936,7 @@ FOR_EACH_PRIVATE_WKCONTENTVIEW_ACTION(DECLARE_WKCONTENTVIEW_ACTION_FOR_WEB_VIEW)
 #endif // ENABLE(MEDIA_CONTROLS_CONTEXT_MENUS) && USE(UICONTEXTMENU)
 
 #if ENABLE(VIDEO) && USE(UICONTEXTMENU)
-- (void)showCaptionDisplaySettingsMenu:(WebCore::HTMLMediaElementIdentifier)identifier withOptions:(const WebCore::ResolvedCaptionDisplaySettingsOptions&)options completionHandler:(CompletionHandler<void(Expected<void, WebCore::ExceptionData>)>&&)completionHandler;
+- (void)showCaptionDisplaySettingsMenu:(WebCore::HTMLMediaElementIdentifier)identifier withOptions:(const WebCore::ResolvedCaptionDisplaySettingsOptions&)options completionHandler:(CompletionHandler<void(std::expected<void, WebCore::ExceptionData>)>&&)completionHandler;
 #endif
 
 - (BOOL)_formControlRefreshEnabled;
@@ -1019,15 +946,6 @@ FOR_EACH_PRIVATE_WKCONTENTVIEW_ACTION(DECLARE_WKCONTENTVIEW_ACTION_FOR_WEB_VIEW)
 #if ENABLE(IMAGE_ANALYSIS)
 - (void)_endImageAnalysisGestureDeferralShouldPreventGestures:(BOOL)shouldPreventGestures;
 - (void)requestTextRecognition:(NSURL *)imageURL imageData:(WebCore::ShareableBitmap::Handle&&)imageData sourceLanguageIdentifier:(NSString *)sourceLanguageIdentifier targetLanguageIdentifier:(NSString *)targetLanguageIdentifier completionHandler:(CompletionHandler<void(WebCore::TextRecognitionResult&&)>&&)completion;
-#endif
-
-#if HAVE(UIFINDINTERACTION)
-@property (nonatomic, readonly) BOOL supportsTextReplacementForWebView;
-- (NSInteger)offsetFromPosition:(UITextPosition *)from toPosition:(UITextPosition *)toPosition inDocument:(UITextSearchDocumentIdentifier)document;
-- (void)didBeginTextSearchOperation;
-- (void)didEndTextSearchOperation;
-
-- (void)requestRectForFoundTextRange:(UITextRange *)range completionHandler:(void (^)(CGRect))completionHandler;
 #endif
 
 - (void)beginTextRecognitionForFullscreenVideo:(WebCore::ShareableBitmap::Handle&&)imageHandle playerViewController:(AVPlayerViewController *)playerViewController;
@@ -1065,11 +983,23 @@ FOR_EACH_PRIVATE_WKCONTENTVIEW_ACTION(DECLARE_WKCONTENTVIEW_ACTION_FOR_WEB_VIEW)
 
 @end
 
+#if HAVE(UIFINDINTERACTION)
+@interface WKContentView (WKFind) <UITextSearching>
+@property (nonatomic, readonly) BOOL supportsTextReplacementForWebView;
+- (NSInteger)offsetFromPosition:(UITextPosition *)from toPosition:(UITextPosition *)toPosition inDocument:(UITextSearchDocumentIdentifier)document;
+- (void)didBeginTextSearchOperation;
+- (void)didEndTextSearchOperation;
+
+- (void)requestRectForFoundTextRange:(UITextRange *)range completionHandler:(void (^)(CGRect))completionHandler;
+@end
+#endif
+
 @interface WKContentView (WKTesting)
 
 - (void)selectWordBackwardForTesting;
 - (void)_simulateElementAction:(_WKElementActionType)actionType atLocation:(CGPoint)location;
 - (void)_simulateLongPressActionAtLocation:(CGPoint)location;
+- (void)_simulateDoubleClickAtLocation:(CGPoint)location;
 - (void)_simulateTextEntered:(NSString *)text;
 - (void)selectFormAccessoryPickerRow:(NSInteger)rowIndex;
 - (BOOL)selectFormAccessoryHasCheckedItemAtRow:(long)rowIndex;

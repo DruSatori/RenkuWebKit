@@ -28,24 +28,23 @@
 #include "CSSKeywordValue.h"
 #include "StyleBuilderChecking.h"
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 auto CSSValueConversion<TouchAction>::operator()(BuilderState& state, const CSSValue& value) -> TouchAction
 {
     if (auto* keywordValue = dynamicDowncast<CSSKeywordValue>(value)) {
         switch (keywordValue->valueID()) {
-        case CSSValueAuto:
+        case CSSValueID::Auto:
             return CSS::Keyword::Auto { };
-        case CSSValueNone:
+        case CSSValueID::None:
             return CSS::Keyword::None { };
-        case CSSValueManipulation:
+        case CSSValueID::Manipulation:
             return CSS::Keyword::Manipulation { };
-        case CSSValuePanX:
+        case CSSValueID::PanX:
             return TouchActionValue::PanX;
-        case CSSValuePanY:
+        case CSSValueID::PanY:
             return TouchActionValue::PanY;
-        case CSSValuePinchZoom:
+        case CSSValueID::PinchZoom:
             return TouchActionValue::PinchZoom;
         default:
             state.setCurrentPropertyInvalidAtComputedValueTime();
@@ -60,13 +59,13 @@ auto CSSValueConversion<TouchAction>::operator()(BuilderState& state, const CSSV
     TouchActionValueEnumSet result;
     for (Ref item : *list) {
         switch (item->valueID()) {
-        case CSSValuePanX:
+        case CSSValueID::PanX:
             result.value.add(TouchActionValue::PanX);
             break;
-        case CSSValuePanY:
+        case CSSValueID::PanY:
             result.value.add(TouchActionValue::PanY);
             break;
-        case CSSValuePinchZoom:
+        case CSSValueID::PinchZoom:
             result.value.add(TouchActionValue::PinchZoom);
             break;
         default:
@@ -111,5 +110,4 @@ auto ToPlatform<TouchAction>::operator()(const TouchAction& value) -> OptionSet<
     );
 }
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

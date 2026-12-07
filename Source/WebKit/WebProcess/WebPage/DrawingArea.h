@@ -53,7 +53,7 @@ enum class Critical : bool;
 }
 
 namespace WebCore {
-class DestinationColorSpace;
+class ColorSpace;
 class DisplayRefreshMonitor;
 class GraphicsLayer;
 class GraphicsLayerFactory;
@@ -82,16 +82,9 @@ public:
     void ref() const final { RefCounted::ref(); }
     void deref() const final { RefCounted::deref(); }
 
-#if ENABLE(TILED_CA_DRAWING_AREA)
-    virtual DrawingAreaType type() const = 0;
-#endif
     DrawingAreaIdentifier identifier() const { return m_identifier; }
 
-#if ENABLE(TILED_CA_DRAWING_AREA)
-    static bool NODELETE supportsGPUProcessRendering(DrawingAreaType);
-#else
     static bool supportsGPUProcessRendering();
-#endif
 
     virtual void setNeedsDisplay() = 0;
     virtual void setNeedsDisplayInRect(const WebCore::IntRect&) = 0;
@@ -116,6 +109,8 @@ public:
     virtual void acceleratedAnimationDidEnd(WebCore::PlatformLayerIdentifier, const String& /*key*/) { }
     virtual void addFence(const WTF::MachSendRight&) { }
 
+    virtual void buildFullLayerTreeState() { }
+
     virtual WebCore::FloatRect exposedContentRect() const = 0;
     virtual void setExposedContentRect(const WebCore::FloatRect&) = 0;
 #endif
@@ -124,6 +119,7 @@ public:
 
     virtual bool supportsAsyncScrolling() const { return false; }
     virtual bool usesDelegatedPageScaling() const { return false; }
+    virtual bool usesUIProcessFindOverlay() const { return false; }
     virtual WebCore::DelegatedScrollingMode delegatedScrollingMode() const;
 
     virtual void registerScrollingTree() { }
@@ -140,6 +136,9 @@ public:
     virtual void triggerRenderingUpdate() = 0;
     virtual bool scheduleRenderingUpdate() { return false; }
     virtual void renderingUpdateFramesPerSecondChanged() { }
+    // Whether rendering updates may be deferred until the GPU process has caught up with earlier ones
+    // (see WebPage::shouldTriggerRenderingUpdate()), which requires acknowledging each rendering update.
+    virtual bool usesRenderingUpdateBackpressure() const { return true; }
 
     virtual void willStartRenderingUpdateDisplay();
     virtual void didCompleteRenderingUpdateDisplay();
@@ -154,7 +153,7 @@ public:
 
     virtual void attachViewOverlayGraphicsLayer(WebCore::FrameIdentifier, WebCore::GraphicsLayer*) { }
 
-    virtual std::optional<WebCore::DestinationColorSpace> displayColorSpace() const { return { }; }
+    virtual std::optional<WebCore::ColorSpace> displayColorSpace() const { return { }; }
 
     virtual bool addMilestonesToDispatch(OptionSet<WebCore::LayoutMilestone>) { return false; }
 
@@ -183,13 +182,13 @@ public:
     virtual void preferredBufferFormatsDidChange() { }
 #endif
 
-#if PLATFORM(GTK) || PLATFORM(WPE)
+#if USE(ACCELERATED_SURFACE)
     virtual void dispatchPendingCallbacksAfterEnsuringDrawing() = 0;
 #endif
 
-#if ENABLE(DAMAGE_TRACKING)
+#if ENABLE(DAMAGE_TESTING)
     virtual void resetDamageHistoryForTesting() { }
-    virtual void foreachRegionInDamageHistoryForTesting(Function<void(const WebCore::Region&)>&&) const { }
+    virtual void foreachRegionInDamageHistoryForTesting(NOESCAPE const Function<void(const WebCore::Region&)>&) const { }
 #endif
 
     virtual void adoptLayersFromDrawingArea(DrawingArea&) { }
@@ -240,10 +239,10 @@ private:
     RefPtr<WebCore::DisplayRefreshMonitor> createDisplayRefreshMonitor(WebCore::PlatformDisplayID) override;
 
 #if PLATFORM(COCOA)
-    virtual void setColorSpace(std::optional<WebCore::DestinationColorSpace>) { }
+    virtual void setColorSpace(std::optional<WebCore::ColorSpace>) { }
 #endif
 
-#if PLATFORM(COCOA) || PLATFORM(GTK) || PLATFORM(WPE)
+#if PLATFORM(COCOA) || USE(ACCELERATED_SURFACE)
     virtual void dispatchAfterEnsuringDrawing(IPC::AsyncReplyID) = 0;
 #endif
 
@@ -257,19 +256,8 @@ private:
 
 } // namespace WebKit
 
-#if ENABLE(TILED_CA_DRAWING_AREA)
-
-#define SPECIALIZE_TYPE_TRAITS_DRAWING_AREA(ToValueTypeName, AreaType) \
-SPECIALIZE_TYPE_TRAITS_BEGIN(WebKit::ToValueTypeName) \
-    static bool isType(const WebKit::DrawingArea& area) { return area.type() == WebKit::AreaType; } \
-SPECIALIZE_TYPE_TRAITS_END()
-
-#else
-
 // There is only one type of DrawingArea.
 #define SPECIALIZE_TYPE_TRAITS_DRAWING_AREA(ToValueTypeName, AreaType) \
 SPECIALIZE_TYPE_TRAITS_BEGIN(WebKit::ToValueTypeName) \
     static bool isType(const WebKit::DrawingArea&) { return true; } \
 SPECIALIZE_TYPE_TRAITS_END()
-
-#endif

@@ -66,6 +66,7 @@ struct InputElementClickState;
 
 enum class AnyStepHandling : bool;
 enum class RangeLimitations : bool;
+enum class StepDirection : bool { Up, Down };
 enum class DateComponentsType : uint8_t;
 
 namespace Style {
@@ -201,7 +202,7 @@ public:
     bool isWeekField() const { return m_type == Type::Week; }
 
     bool isTextButton() const { return textButtonTypes.contains(m_type); }
-    bool NODELETE isTextField() const { return textFieldTypes.contains(m_type); }
+    NODELETE bool isTextField() const { return textFieldTypes.contains(m_type); }
     bool isTextType() const { return textTypes.contains(m_type); }
 
     bool isCheckable() const { return checkableTypes.contains(m_type); }
@@ -210,9 +211,9 @@ public:
 
     Type type() const { return m_type; }
 
-    bool NODELETE isInteractiveContent() const;
-    bool NODELETE isLabelable() const;
-    bool NODELETE isEnumeratable() const;
+    NODELETE bool isInteractiveContent() const;
+    NODELETE bool isLabelable() const;
+    NODELETE bool isEnumeratable() const;
     bool needsShadowSubtree() const { return !nonShadowRootTypes.contains(m_type) || isSwitch(); }
     bool hasCreatedShadowSubtree() const { return m_hasCreatedShadowSubtree; }
 
@@ -222,7 +223,7 @@ public:
 
     // Form value functions.
 
-    virtual bool NODELETE shouldSaveAndRestoreFormControlState() const;
+    NODELETE virtual bool shouldSaveAndRestoreFormControlState() const;
     virtual FormControlState saveFormControlState() const;
     virtual void restoreFormControlState(const FormControlState&);
     virtual bool isFormDataAppendable() const;
@@ -243,7 +244,7 @@ public:
 
     virtual String validationMessage() const;
     virtual bool typeMismatchFor(StringView) const { return false; }
-    virtual bool NODELETE supportsRequired() const;
+    NODELETE virtual bool supportsRequired() const;
     virtual bool valueMissing(StringView) const { return false; }
     virtual bool hasBadInput() const { return false; }
     virtual bool patternMismatch(StringView) const { return false; }
@@ -260,11 +261,11 @@ public:
     virtual bool getAllowedValueStep(Decimal*) const;
     virtual StepRange createStepRange(AnyStepHandling) const;
     virtual ExceptionOr<void> stepUp(int);
-    virtual void stepUpFromRenderer(int);
+    virtual void stepUpOrDown(StepDirection);
     virtual String badInputText() const;
     virtual String typeMismatchText() const;
     virtual String valueMissingText() const;
-    virtual bool NODELETE canSetStringValue() const;
+    NODELETE virtual bool canSetStringValue() const;
     virtual String localizeValue(const String&) const;
     virtual String visibleValue() const;
     virtual bool isEmptyValue() const;
@@ -285,12 +286,13 @@ public:
     virtual void handleClickEvent(MouseEvent&) { }
     virtual void handleMouseDownEvent(MouseEvent&) { }
     virtual void handleMouseMoveEvent(MouseEvent&) { }
+    virtual void handleMouseUpEvent(MouseEvent&) { }
     virtual void willDispatchClick(InputElementClickState&) { }
     virtual void didDispatchClick(Event&, const InputElementClickState&) { }
     virtual void handleDOMActivateEvent(Event&) { }
     virtual void handleAccessibilityActivation() { }
 
-    virtual bool NODELETE allowsShowPickerAcrossFrames();
+    NODELETE virtual bool allowsShowPickerAcrossFrames();
     virtual void showPicker();
 
     enum ShouldCallBaseEventHandler : bool { No, Yes };
@@ -308,14 +310,14 @@ public:
     // Helpers for event handlers.
 
     virtual bool shouldSubmitImplicitly(Event&);
-    virtual bool NODELETE hasCustomFocusLogic() const;
+    NODELETE virtual bool hasCustomFocusLogic() const;
     virtual bool isKeyboardFocusable(const FocusEventData&) const;
     virtual bool isMouseFocusable() const;
-    virtual bool NODELETE shouldUseInputMethod() const;
+    NODELETE virtual bool shouldUseInputMethod() const;
     virtual void handleFocusEvent(Node* oldFocusedNode, FocusDirection);
     virtual void handleBlurEvent();
     virtual bool accessKeyAction(bool sendMouseEvents);
-    virtual bool NODELETE canBeSuccessfulSubmitButton();
+    NODELETE virtual bool canBeSuccessfulSubmitButton();
     virtual void subtreeHasChanged();
     virtual void blur();
 
@@ -336,27 +338,27 @@ public:
     virtual HTMLElement* cancelButtonElement() const { return nullptr; }
     virtual HTMLElement* sliderThumbElement() const { return nullptr; }
     virtual HTMLElement* sliderTrackElement() const { return nullptr; }
-    virtual HTMLElement* NODELETE placeholderElement() const;
+    NODELETE virtual HTMLElement* placeholderElement() const;
     virtual HTMLElement* dataListButtonElement() const { return nullptr; }
     RefPtr<TextControlInnerTextElement> innerTextElementCreatingShadowSubtreeIfNeeded();
 
     // Miscellaneous functions.
 
-    virtual bool NODELETE rendererIsNeeded();
-    virtual RenderPtr<RenderElement> createInputRenderer(Style::ComputedStyle&&);
+    NODELETE virtual bool rendererIsNeeded();
+    virtual RenderPtr<RenderElement> createInputRenderer(UniqueRef<Style::ComputedStyle>&&);
     virtual void addSearchResult();
     virtual void attach();
     virtual void detach();
-    virtual bool NODELETE shouldRespectAlignAttribute();
-    virtual Icon* NODELETE icon() const;
-    virtual bool NODELETE shouldSendChangeEventAfterCheckedChanged();
-    virtual bool NODELETE storesValueSeparateFromAttribute();
+    NODELETE virtual bool shouldRespectAlignAttribute();
+    NODELETE virtual Icon* icon() const;
+    NODELETE virtual bool shouldSendChangeEventAfterCheckedChanged();
+    NODELETE virtual bool storesValueSeparateFromAttribute();
     virtual void setValue(const String&, bool valueChanged, TextFieldEventBehavior, TextControlSetValueSelection);
-    virtual bool NODELETE shouldResetOnDocumentActivation();
+    NODELETE virtual bool shouldResetOnDocumentActivation();
     virtual bool shouldRespectListAttribute() { return false; }
-    virtual bool NODELETE shouldRespectHeightAndWidthAttributes();
-    virtual bool NODELETE supportsPlaceholder() const;
-    virtual bool NODELETE supportsReadOnly() const;
+    NODELETE virtual bool shouldRespectHeightAndWidthAttributes();
+    NODELETE virtual bool supportsPlaceholder() const;
+    NODELETE virtual bool supportsReadOnly() const;
     virtual void updateInnerTextValue();
     virtual void updatePlaceholderText();
     virtual void attributeChanged(const QualifiedName&) { }
@@ -367,9 +369,9 @@ public:
     virtual void updateAutoFillButton();
     virtual String defaultToolTip() const;
     virtual bool matchesIndeterminatePseudoClass() const;
-    virtual bool NODELETE isPresentingAttachedView() const;
-    virtual bool NODELETE supportsSelectionAPI() const;
-    virtual bool NODELETE dirAutoUsesValue() const;
+    NODELETE virtual bool isPresentingAttachedView() const;
+    NODELETE virtual bool supportsSelectionAPI() const;
+    NODELETE virtual bool dirAutoUsesValue() const;
     virtual bool isFocusingWithDataListDropdown() const { return false; };
     virtual void willUpdateCheckedness(bool /*nowChecked*/, WasSetByJavaScript) { }
 
@@ -400,9 +402,9 @@ public:
     virtual bool receiveDroppedFiles(const DragData&);
 #endif
 
-    virtual DateComponentsType NODELETE dateType() const;
+    NODELETE virtual DateComponentsType dateType() const;
 
-    virtual String NODELETE displayString() const;
+    NODELETE virtual String displayString() const;
 
     virtual String resultForDialogSubmit() const;
 
@@ -414,7 +416,7 @@ protected:
     }
 
     HTMLInputElement* element() const { return m_element; }
-    Chrome* NODELETE chrome() const;
+    NODELETE Chrome* chrome() const;
     Decimal parseToNumberOrNaN(StringView) const;
     Decimal extractStepRangeBound(const QualifiedName& attributeName, const Decimal& defaultValue, RangeLimitations&) const;
 

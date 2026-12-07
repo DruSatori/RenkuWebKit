@@ -31,7 +31,6 @@
 #import "APIPageConfiguration.h"
 #import "APIUIClient.h"
 #import "DrawingAreaProxy.h"
-#import "FrameInfoData.h"
 #import "GPUProcessProxy.h"
 #import "LayerHostingVisibilityPropagator.h"
 #import "Logging.h"
@@ -45,7 +44,6 @@
 #import "VideoPresentationManagerMessages.h"
 #import "VideoPresentationManagerProxyMessages.h"
 #import "WKVideoView.h"
-#import "WebFrameProxy.h"
 #import "WebFullScreenManagerProxy.h"
 #import "WebPageProxy.h"
 #import "WebProcessPool.h"
@@ -64,6 +62,7 @@
 #import <WebCore/WebAVPlayerLayer.h>
 #import <WebCore/WebAVPlayerLayerView.h>
 #import <pal/spi/cocoa/QuartzCoreSPI.h>
+#import <wtf/Borrow.h>
 #import <wtf/LoggerHelper.h>
 #import <wtf/MachSendRightAnnotated.h>
 #import <wtf/WeakObjCPtr.h>
@@ -516,13 +515,13 @@ void VideoPresentationModelContext::didExitExternalPlayback()
 }
 #endif
 
-void VideoPresentationModelContext::requestRouteSharingPolicyAndContextUID(CompletionHandler<void(WebCore::RouteSharingPolicy, String)>&& completionHandler)
+void VideoPresentationModelContext::requestRouteSharingPolicyAndContextUID(CompletionHandler<void(WebCore::RouteSharingPolicy, String&&)>&& completionHandler)
 {
     ALWAYS_LOG_IF_POSSIBLE(LOGIDENTIFIER);
     if (RefPtr manager = m_manager.get())
         manager->requestRouteSharingPolicyAndContextUID(m_contextId, WTF::move(completionHandler));
     else
-        completionHandler(WebCore::RouteSharingPolicy::Default, emptyString());
+        completionHandler(WebCore::RouteSharingPolicy::Default, String { emptyString() });
 }
 
 void VideoPresentationModelContext::didEnterPictureInPicture()
@@ -592,17 +591,17 @@ void VideoPresentationModelContext::requestHideCaptionDisplaySettingsPreview()
 #if !RELEASE_LOG_DISABLED
 uint64_t VideoPresentationModelContext::logIdentifier() const
 {
-    return protect(m_playbackSessionModel)->logIdentifier();
+    return m_playbackSessionModel->logIdentifier();
 }
 
 uint64_t VideoPresentationModelContext::nextChildIdentifier() const
 {
-    return LoggerHelper::childLogIdentifier(protect(m_playbackSessionModel)->logIdentifier(), ++m_childIdentifierSeed);
+    return LoggerHelper::childLogIdentifier(m_playbackSessionModel->logIdentifier(), ++m_childIdentifierSeed);
 }
 
 const Logger* VideoPresentationModelContext::loggerPtr() const
 {
-    return protect(m_playbackSessionModel)->loggerPtr();
+    return m_playbackSessionModel->loggerPtr();
 }
 
 WTFLogChannel& VideoPresentationModelContext::logChannel() const
@@ -645,6 +644,7 @@ void VideoPresentationManagerProxy::invalidate()
 
     auto contextMap = std::exchange(m_contextMap, { });
     m_clientCounts.clear();
+    m_contextsHoldingFullscreenClient.clear();
 
     for (auto& [model, interface] : contextMap.values())
         invalidateInterface(interface);
@@ -726,7 +726,7 @@ void VideoPresentationManagerProxy::applicationDidBecomeActive()
         interface->applicationDidBecomeActive();
 }
 
-void VideoPresentationManagerProxy::requestRouteSharingPolicyAndContextUID(PlaybackSessionContextIdentifier contextId, CompletionHandler<void(WebCore::RouteSharingPolicy, String)>&& callback)
+void VideoPresentationManagerProxy::requestRouteSharingPolicyAndContextUID(PlaybackSessionContextIdentifier contextId, CompletionHandler<void(WebCore::RouteSharingPolicy, String&&)>&& callback)
 {
     RefPtr page = m_page.get();
     if (!page)
@@ -753,6 +753,8 @@ static Ref<PlatformVideoPresentationInterface> videoPresentationInterface(WebPag
     return VideoPresentationInterfaceAVKitLegacy::create(playbackSessionInterface);
 #elif PLATFORM(APPLETV)
     return VideoPresentationInterfaceTVOS::create(playbackSessionInterface);
+#elif PLATFORM(MAC)
+    return VideoPresentationInterfaceMac::create(downcast<PlaybackSessionInterfaceMac>(playbackSessionInterface));
 #else
     return PlatformVideoPresentationInterface::create(playbackSessionInterface);
 #endif
@@ -782,7 +784,7 @@ VideoPresentationManagerProxy::ModelInterfacePair VideoPresentationManagerProxy:
     return std::make_pair(WTF::move(model), WTF::move(interface));
 }
 
-const VideoPresentationManagerProxy::ModelInterfacePair& VideoPresentationManagerProxy::ensureModelAndInterface(PlaybackSessionContextIdentifier contextId)
+const VideoPresentationManagerProxy::ModelInterfacePair& VideoPresentationManagerProxy::ensureModelAndInterface(PlaybackSessionContextIdentifier contextId) LIFETIME_BOUND
 {
     auto addResult = m_contextMap.ensure(contextId, [&] {
         return createModelAndInterface(contextId);
@@ -842,6 +844,7 @@ void VideoPresentationManagerProxy::removeClientForContext(PlaybackSessionContex
         m_playbackSessionManagerProxy->removeClientForContext(contextId);
         m_clientCounts.remove(contextId);
         m_contextMap.remove(contextId);
+        m_contextsHoldingFullscreenClient.remove(contextId);
 
         if (RefPtr page = m_page.get())
             page->didCleanupFullscreen(contextId);
@@ -852,7 +855,7 @@ void VideoPresentationManagerProxy::removeClientForContext(PlaybackSessionContex
     m_clientCounts.set(contextId, clientCount);
 }
 
-void VideoPresentationManagerProxy::forEachSession(Function<void(VideoPresentationModelContext&, PlatformVideoPresentationInterface&)>&& callback)
+void VideoPresentationManagerProxy::forEachSession(NOESCAPE const Function<void(VideoPresentationModelContext&, PlatformVideoPresentationInterface&)>& callback)
 {
     if (m_contextMap.isEmpty())
         return;
@@ -1103,12 +1106,11 @@ void VideoPresentationManagerProxy::setupFullscreenWithID(IPC::Connection& conne
     if (!page)
         return;
 
+    m_lastSetupFullscreenRectForTesting = screenRect;
+
     auto contextId = contextIdForConnection(connection, identifier);
     auto [model, interface] = ensureModelAndInterface(contextId);
 
-    // Do not add another refcount for this contextId if the interface is already in
-    // a fullscreen mode, lest the refcounts get out of sync, as removeClientForContext
-    // is only called once both PiP and video fullscreen are fully exited.
     bool shouldAddClient = interface->mode() == HTMLMediaElementEnums::VideoFullscreenModeNone || interface->mode() == HTMLMediaElementEnums::VideoFullscreenModeInWindow;
 
 #if PLATFORM(IOS)
@@ -1117,7 +1119,7 @@ void VideoPresentationManagerProxy::setupFullscreenWithID(IPC::Connection& conne
     shouldAddClient = shouldAddClient || interface->isPlayingVideoInPictureInPicture();
 #endif
 
-    if (shouldAddClient)
+    if (shouldAddClient && m_contextsHoldingFullscreenClient.add(contextId).isNewEntry)
         addClientForContext(contextId);
 
     if (m_mockVideoPresentationModeEnabled) {
@@ -1424,40 +1426,26 @@ void VideoPresentationManagerProxy::setTextTrackRepresentationBounds(PlaybackSes
 
 #if ENABLE(MEDIA_CONTROLS_CONTEXT_MENUS)
 
-void VideoPresentationManagerProxy::performCaptionDisplaySettingsAction(PlaybackSessionContextIdentifier contextId, Function<void(WebPageProxy&, const FrameInfoData&, WebCore::HTMLMediaElementIdentifier)>&& action)
-{
-    RefPtr page = m_page.get();
-    if (!page)
-        return;
-
-    RefPtr mainFrame = page->mainFrame();
-    if (!mainFrame)
-        return;
-
-    WebCore::HTMLMediaElementIdentifier htmlMediaElementIdentifier { contextId.object() };
-
-    mainFrame->getFrameInfo([protectedPage = protect(page), action = WTF::move(action), htmlMediaElementIdentifier](std::optional<FrameInfoData>&& frameInfo) {
-        if (!frameInfo || !protectedPage)
-            return;
-
-        action(*protectedPage, *frameInfo, htmlMediaElementIdentifier);
-    });
-}
-
 void VideoPresentationManagerProxy::requestShowCaptionDisplaySettingsPreview(PlaybackSessionContextIdentifier contextId, const String& profileID)
 {
-    performCaptionDisplaySettingsAction(contextId, [profileID](WebPageProxy& page, const FrameInfoData& frameInfo, WebCore::HTMLMediaElementIdentifier htmlMediaElementIdentifier) {
-        page.setCaptionDisplaySettingsPreviewProfileID(frameInfo, profileID);
-        page.showCaptionDisplaySettingsPreview(frameInfo, htmlMediaElementIdentifier);
-    });
+    RefPtr page = m_page.get();
+    RefPtr process = WebProcessProxy::processForIdentifier(contextId.processIdentifier());
+    if (!page || !process)
+        return;
+
+    page->setCaptionDisplaySettingsPreviewProfileID(*process, profileID);
+    page->showCaptionDisplaySettingsPreview(*process, contextId.object());
 }
 
 void VideoPresentationManagerProxy::requestHideCaptionDisplaySettingsPreview(PlaybackSessionContextIdentifier contextId)
 {
-    performCaptionDisplaySettingsAction(contextId, [](WebPageProxy& page, const FrameInfoData& frameInfo, WebCore::HTMLMediaElementIdentifier htmlMediaElementIdentifier) {
-        page.setCaptionDisplaySettingsPreviewProfileID(frameInfo, emptyString());
-        page.hideCaptionDisplaySettingsPreview(frameInfo, htmlMediaElementIdentifier);
-    });
+    RefPtr page = m_page;
+    RefPtr process = WebProcessProxy::processForIdentifier(contextId.processIdentifier());
+    if (!page || !process)
+        return;
+
+    page->setCaptionDisplaySettingsPreviewProfileID(*process, emptyString());
+    page->hideCaptionDisplaySettingsPreview(*process, contextId.object());
 }
 #endif
 
@@ -1486,7 +1474,7 @@ void VideoPresentationManagerProxy::textTrackRepresentationSetHidden(IPC::Connec
 void VideoPresentationManagerProxy::callCloseCompletionHandlers()
 {
     auto closeMediaCallbacks = WTF::move(m_closeCompletionHandlers);
-    for (auto& callback : closeMediaCallbacks)
+    for (auto& callback : borrow(closeMediaCallbacks))
         callback();
 }
 
@@ -1636,7 +1624,8 @@ void VideoPresentationManagerProxy::didCleanupFullscreen(PlaybackSessionContextI
 
     if (!hasMode(HTMLMediaElementEnums::VideoFullscreenModeInWindow)) {
         interface->setMode(HTMLMediaElementEnums::VideoFullscreenModeNone, VideoPresentationModel::ShouldNotifyMediaElement::No);
-        removeClientForContext(contextId);
+        if (m_contextsHoldingFullscreenClient.remove(contextId))
+            removeClientForContext(contextId);
     }
 
     page->didCleanupFullscreen(contextId);
@@ -1664,7 +1653,7 @@ void VideoPresentationManagerProxy::setVideoLayerFrame(PlaybackSessionContextIde
         sendRightAnnotated.sendRight = MachSendRight::adopt(xpc_dictionary_copy_mach_send(xpcRepresentationHostingCoordinator.get(), machPortKey));
 #endif
         RELEASE_LOG(Media, "VideoPresentationManagerProxy::setVideoLayerFrame: x=%f y=%f w=%f h=%f send right %d, fence data size %lu", frame.x(), frame.y(), frame.width(), frame.height(), sendRightAnnotated.sendRight.sendRight(), sendRightAnnotated.data.size());
-        sendToWebProcess(contextId, Messages::VideoPresentationManager::SetVideoLayerFrameFenced(contextId.object(), frame, WTF::move(sendRightAnnotated)));
+        sendToWebProcess(contextId, Messages::VideoPresentationManager::SetVideoLayerFrameFenced(contextId.object(), frame, interface->captionsLayerIsLaidOutExternally(), WTF::move(sendRightAnnotated)));
         [hostingUpdateCoordinator commit];
         return;
     }
@@ -1676,7 +1665,7 @@ void VideoPresentationManagerProxy::setVideoLayerFrame(PlaybackSessionContextIde
         sendRightAnnotated.sendRight = drawingArea->createFence();
 #endif
 
-    sendToWebProcess(contextId, Messages::VideoPresentationManager::SetVideoLayerFrameFenced(contextId.object(), frame, WTF::move(sendRightAnnotated)));
+    sendToWebProcess(contextId, Messages::VideoPresentationManager::SetVideoLayerFrameFenced(contextId.object(), frame, interface->captionsLayerIsLaidOutExternally(), WTF::move(sendRightAnnotated)));
 }
 
 void VideoPresentationManagerProxy::setVideoLayerGravity(PlaybackSessionContextIdentifier contextId, WebCore::MediaPlayerEnums::VideoGravity gravity)
@@ -1793,7 +1782,7 @@ RefPtr<PlatformVideoPresentationInterface> VideoPresentationManagerProxy::bestVi
     RefPtr<WebCore::PlatformVideoPresentationInterface> largestVisibleVideo;
     constexpr auto minimumViewportRatioForLargestMediaElement = 0.25;
     float minimumAreaForLargestElement = minimumViewportRatioForLargestMediaElement * unobscuredArea;
-    for (auto& candidate : candidates) {
+    for (auto& candidate : borrow(candidates)) {
         RetainPtr candidateLayer = candidate->playerLayer();
         if (!candidateLayer)
             continue;

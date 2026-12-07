@@ -43,12 +43,13 @@
 #include "RTCRtpCapabilities.h"
 #include "RTCRtpTransceiver.h"
 #include "ScriptWrappableInlines.h"
+#include <wtf/Borrow.h>
 #include <wtf/TZoneMallocInlines.h>
 
 namespace WebCore {
 
 #if !RELEASE_LOG_DISABLED
-#define LOGIDENTIFIER_SENDER Logger::LogSiteIdentifier(logClassName(), __func__, m_connection->logIdentifier())
+#define LOGIDENTIFIER_SENDER Logger::LogSiteIdentifier(logClassName(), __func__, protect(m_connection)->logIdentifier())
 #else
 #define LOGIDENTIFIER_SENDER
 #endif
@@ -122,28 +123,29 @@ void RTCRtpSender::replaceTrack(RefPtr<MediaStreamTrack>&& withTrack, Ref<Deferr
         return;
     }
 
-    protect(m_connection)->chainOperation(WTF::move(promise), [this, weakThis = WeakPtr { *this }, withTrack = WTF::move(withTrack)](Ref<DeferredPromise>&& promise) mutable {
-        if (!weakThis)
+    protect(m_connection)->chainOperation(WTF::move(promise), [weakThis = WeakPtr { *this }, withTrack = WTF::move(withTrack)](Ref<DeferredPromise>&& promise) mutable {
+        RefPtr protectedThis = weakThis;
+        if (!protectedThis)
             return;
-        if (isStopped()) {
+        if (protectedThis->isStopped()) {
             promise->reject(ExceptionCode::InvalidStateError);
             return;
         }
 
-        if (!m_backend->replaceTrack(*this, withTrack.get())) {
+        if (!protectedThis->m_backend->replaceTrack(*protectedThis, withTrack.get())) {
             promise->reject(ExceptionCode::InvalidModificationError);
             return;
         }
 
-        RefPtr context = m_connection->scriptExecutionContext();
+        RefPtr context = protectedThis->m_connection->scriptExecutionContext();
         if (!context)
             return;
 
-        context->postTask([this, protectedThis = Ref { *this }, withTrack = WTF::move(withTrack), promise = WTF::move(promise)](auto&) mutable {
-            if (!m_connection || m_connection->isClosed())
+        context->postTask([protectedThis = protectedThis.releaseNonNull(), withTrack = WTF::move(withTrack), promise = WTF::move(promise)](auto&) mutable {
+            if (!protectedThis->m_connection || protectedThis->m_connection->isClosed())
                 return;
 
-            m_track = WTF::move(withTrack);
+            protectedThis->m_track = WTF::move(withTrack);
             promise->resolve();
         });
     });
@@ -165,13 +167,16 @@ void RTCRtpSender::setParameters(RTCRtpSendParameters&& parameters, DOMPromiseDe
 
     // https://w3c.github.io/webrtc-pc/#dfn-setparameters-validation-steps
     if (m_trackKind == "audio"_s) {
-        for (auto& encoding : parameters.encodings) {
+        for (auto& encoding : borrow(parameters.encodings)) {
             encoding.scaleResolutionDownBy = { };
             encoding.maxFramerate = { };
+            encoding.scalabilityMode = { };
         }
     } else {
-        for (auto& encoding : parameters.encodings) {
-            if (encoding.scaleResolutionDownBy && encoding.scaleResolutionDownBy < 1) {
+        for (auto& encoding : borrow(parameters.encodings)) {
+            if (!encoding.scaleResolutionDownBy)
+                encoding.scaleResolutionDownBy = 1;
+            else if (encoding.scaleResolutionDownBy < 1) {
                 promise.reject(Exception { ExceptionCode::RangeError });
                 return;
             }
@@ -222,7 +227,7 @@ std::optional<RTCRtpCapabilities> RTCRtpSender::getCapabilities(ScriptExecutionC
 RTCDTMFSender* RTCRtpSender::dtmf()
 {
     if (!m_dtmfSender && m_connection && m_connection->scriptExecutionContext() && m_trackKind == "audio"_s)
-        m_dtmfSender = RTCDTMFSender::create(*protect(m_connection->scriptExecutionContext()), *this, m_backend->createDTMFBackend());
+        lazyInitialize(m_dtmfSender, RTCDTMFSender::create(*protect(m_connection->scriptExecutionContext()), *this, m_backend->createDTMFBackend()));
 
     return m_dtmfSender.get();
 }

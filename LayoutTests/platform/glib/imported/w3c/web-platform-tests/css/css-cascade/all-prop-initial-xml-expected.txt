@@ -75,6 +75,7 @@ PASS border-left-width
 PASS border-right-color
 PASS border-right-style
 PASS border-right-width
+PASS border-shape
 PASS border-start-end-radius
 PASS border-start-start-radius
 PASS border-top-color
@@ -134,6 +135,7 @@ PASS cy
 PASS d
 PASS direction
 PASS display
+PASS display-visibility
 PASS dominant-baseline
 PASS dynamic-range-limit
 PASS empty-cells
@@ -146,6 +148,7 @@ PASS fit-tolerance
 PASS flex-basis
 PASS flex-direction
 PASS flex-grow
+PASS flex-line-count
 PASS flex-shrink
 PASS flex-wrap
 PASS float
@@ -186,6 +189,7 @@ PASS grid-template-rows
 PASS hanging-punctuation
 PASS height
 PASS hyphenate-character
+PASS hyphenate-limit-lines
 PASS hyphens
 PASS image-orientation
 PASS image-rendering
@@ -195,6 +199,7 @@ PASS inset-block-end
 PASS inset-block-start
 PASS inset-inline-end
 PASS inset-inline-start
+PASS interpolate-size
 PASS isolation
 PASS justify-content
 PASS justify-items
@@ -280,6 +285,7 @@ PASS padding-inline-start
 PASS padding-left
 PASS padding-right
 PASS padding-top
+PASS page
 PASS paint-order
 PASS perspective
 PASS perspective-origin
@@ -303,6 +309,7 @@ PASS ruby-position
 PASS rx
 PASS ry
 PASS scale
+PASS scroll-axis-lock
 PASS scroll-behavior
 PASS scroll-margin-block-end
 PASS scroll-margin-block-start
@@ -436,11 +443,9 @@ PASS -webkit-cursor-visibility
 PASS -webkit-font-smoothing
 PASS -webkit-hyphenate-limit-after
 PASS -webkit-hyphenate-limit-before
-PASS -webkit-hyphenate-limit-lines
 PASS -webkit-initial-letter
 PASS -webkit-line-align
 PASS -webkit-line-box-contain
-PASS -webkit-line-clamp
 PASS -webkit-line-grid
 PASS -webkit-line-snap
 PASS -webkit-locale

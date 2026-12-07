@@ -32,8 +32,7 @@
 #include "DeprecatedCSSOMPrimitiveValue.h"
 #include "Document.h"
 
-namespace WebCore {
-namespace CSS {
+namespace WebCore::CSS {
 
 // MARK: - Serialization
 
@@ -41,7 +40,7 @@ void Serialize<URL>::operator()(StringBuilder& builder, const SerializationConte
 {
     // https://drafts.csswg.org/cssom/#serialize-a-url
 
-    builder.append(nameLiteralForSerialization(CSSValueUrl), '(');
+    builder.append(nameLiteralForSerialization(CSSValueID::Url), '(');
 
     if (!value.resolved.isNull()) {
         if (auto replacementURLString = context.replacementURLStrings.get(value.resolved.string()); !replacementURLString.isEmpty())
@@ -64,6 +63,10 @@ void Serialize<URL>::operator()(StringBuilder& builder, const SerializationConte
     if (value.modifiers.referrerPolicy) {
         builder.append(' ');
         serializationForCSS(builder, context, *value.modifiers.referrerPolicy);
+    }
+    if (!value.modifiers.linkParameters.isEmpty()) {
+        builder.append(' ');
+        serializationForCSS(builder, context, value.modifiers.linkParameters);
     }
 
     builder.append(')');
@@ -101,7 +104,7 @@ std::optional<URL> completeURL(const WTF::String& string, const CSSParserContext
     if (context.mode == WebVTTMode && !result.resolved.protocolIsData())
         return { };
 
-    result.modifiers.loadedFromOpaqueSource = context.loadedFromOpaqueSource;
+    result.provenance = context.provenance();
 
     return result;
 }
@@ -127,5 +130,4 @@ bool mayDependOnBaseURL(const URL& url)
         && !url.resolved.protocolIsData();
 }
 
-} // namespace CSS
-} // namespace WebCore
+} // namespace WebCore::CSS

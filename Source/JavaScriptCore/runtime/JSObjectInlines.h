@@ -37,6 +37,7 @@
 #include <JavaScriptCore/MegamorphicCache.h>
 #include <JavaScriptCore/ObjectInitializationScope.h>
 #include <JavaScriptCore/SparseArrayValueMap.h>
+#include <JavaScriptCore/StructureCreateInlines.h>
 #include <JavaScriptCore/StructureInlines.h>
 #include <JavaScriptCore/TypedArrayType.h>
 #include <JavaScriptCore/VM.h>
@@ -216,9 +217,9 @@ ALWAYS_INLINE bool JSObject::canPerformFastPutInlineExcludingProto()
     ASSERT_NOT_REACHED();
 }
 
-ALWAYS_INLINE bool JSObject::canPerformFastPutInline(VM& vm, PropertyName propertyName)
+ALWAYS_INLINE bool JSObject::canPerformFastPutInline(VM&, PropertyName propertyName)
 {
-    if (propertyName == vm.propertyNames->underscoreProto) [[unlikely]]
+    if (propertyName == Identifiers::underscoreProtoAtom()) [[unlikely]]
         return false;
     return canPerformFastPutInlineExcludingProto();
 }
@@ -345,7 +346,7 @@ inline bool JSObject::noSideEffectMayHaveNonIndexProperty(VM& vm, PropertyName p
 {
     // This function only supports non-index PropertyNames.
     ASSERT(!parseIndex(propertyName));
-    ASSERT(propertyName != vm.propertyNames->length);
+    ASSERT(propertyName != Identifiers::lengthAtom());
     for (auto* object = this; object; object = object->getPrototypeDirect().getObject()) {
         auto inlineTypeFlags = object->inlineTypeFlags();
         if (TypeInfo::overridesGetOwnPropertySlot(inlineTypeFlags) && object->classInfo() != ArrayPrototype::info()) [[unlikely]]
@@ -494,7 +495,7 @@ ALWAYS_INLINE bool JSObject::hasOwnProperty(JSGlobalObject* globalObject, unsign
 template<JSObject::PutMode mode>
 ALWAYS_INLINE ASCIILiteral JSObject::putDirectInternal(VM& vm, PropertyName propertyName, JSValue value, unsigned newAttributes, PutPropertySlot& slot)
 {
-    ASSERT(value);
+    RELEASE_ASSERT(value);
     ASSERT(value.isGetterSetter() == !!(newAttributes & PropertyAttribute::Accessor));
     ASSERT(value.isCustomGetterSetter() == !!(newAttributes & PropertyAttribute::CustomAccessorOrValue));
     ASSERT(!Heap::heap(value) || Heap::heap(value) == Heap::heap(this));
@@ -940,13 +941,23 @@ inline void JSObject::setPrivateField(JSGlobalObject* globalObject, PropertyName
     putDirect(vm, propertyName, value, putSlot);
 }
 
+inline bool JSObject::isExtensible(JSGlobalObject* globalObject)
+{
+    if (isStructureExtensible()) [[likely]]
+        return true;
+    return methodTable()->isExtensible(this, globalObject);
+}
+
 inline void JSObject::definePrivateField(JSGlobalObject* globalObject, PropertyName propertyName, JSValue value, PutPropertySlot& putSlot)
 {
     VM& vm = getVM(globalObject);
     auto scope = DECLARE_THROW_SCOPE(vm);
 
-    if (type() == WebAssemblyGCObjectType) {
-        throwTypeError(globalObject, scope, "Cannot define private field on a WebAssembly GC object"_s);
+    bool isExtensible = this->isExtensible(globalObject);
+    RETURN_IF_EXCEPTION(scope, void());
+
+    if (!isExtensible) [[unlikely]] {
+        throwTypeError(globalObject, scope, NonExtensibleObjectPrivateFieldDefineError);
         return;
     }
 
@@ -1011,20 +1022,25 @@ inline void JSObject::setPrivateBrand(JSGlobalObject* globalObject, JSValue bran
     VM& vm = getVM(globalObject);
     auto scope = DECLARE_THROW_SCOPE(vm);
 
-    Structure* structure = this->structure();
-    if (structure->isBrandedStructure() && uncheckedDowncast<BrandedStructure>(structure)->checkBrand(asSymbol(brand))) {
+    bool isExtensible = this->isExtensible(globalObject);
+    RETURN_IF_EXCEPTION(scope, void());
+
+    if (!isExtensible) [[unlikely]] {
+        throwTypeError(globalObject, scope, NonExtensibleObjectPrivateMethodDefineError);
+        return;
+    }
+
+    // isExtensible can run a Proxy trap, and that trap can install this very brand or otherwise
+    // transition this object, so both the brand check and the structure must follow it.
+    if (hasPrivateBrand(globalObject, brand)) {
         throwException(globalObject, scope, createReinstallPrivateMethodError(globalObject));
         return;
     }
     EXCEPTION_ASSERT(!scope.exception());
 
-    if (type() == WebAssemblyGCObjectType) {
-        throwTypeError(globalObject, scope, "Cannot add private method to a WebAssembly GC object"_s);
-        return;
-    }
-
     scope.release();
 
+    Structure* structure = this->structure();
     DeferredStructureTransitionWatchpointFire deferredWatchpointFire(vm, structure);
 
     Structure* newStructure = Structure::setBrandTransition(vm, structure, asSymbol(brand), &deferredWatchpointFire);
@@ -1036,12 +1052,10 @@ inline void JSObject::setPrivateBrand(JSGlobalObject* globalObject, JSValue bran
 // Function forEachOwnIndexedProperty should only used in the fast path
 // for copying own non-GetterSetter indexed properties.
 template<JSObject::SortMode mode, typename Functor>
-void JSObject::forEachOwnIndexedProperty(JSGlobalObject* globalObject, const Functor& functor)
+void JSObject::forEachOwnIndexedProperty(NOESCAPE const Functor& functor)
 {
     ASSERT(structure()->canPerformFastPropertyEnumerationCommon());
     ASSERT(canHaveExistingOwnIndexedProperties() && !canHaveExistingOwnIndexedGetterSetterProperties());
-    VM& vm = globalObject->vm();
-    auto scope = DECLARE_THROW_SCOPE(vm);
 
     switch (indexingType()) {
     case ALL_BLANK_INDEXING_TYPES:
@@ -1049,13 +1063,25 @@ void JSObject::forEachOwnIndexedProperty(JSGlobalObject* globalObject, const Fun
         break;
 
     case ALL_INT32_INDEXING_TYPES:
-    case ALL_CONTIGUOUS_INDEXING_TYPES:
+    case ALL_CONTIGUOUS_INDEXING_TYPES: {
+        unsigned usedLength = butterfly()->publicLength();
+        for (unsigned i = 0; i < usedLength; ++i) {
+            JSValue value = butterfly()->contiguous().at(this, i).get();
+            if (!value)
+                continue;
+            if (functor(i, value) == IterationStatus::Done)
+                return;
+        }
+        break;
+    }
+
     case ALL_DOUBLE_INDEXING_TYPES: {
         unsigned usedLength = butterfly()->publicLength();
         for (unsigned i = 0; i < usedLength; ++i) {
-            JSValue value = getDirectIndex(globalObject, i);
-            RETURN_IF_EXCEPTION(scope, void());
-            if (value && functor(i, value) == IterationStatus::Done)
+            double value = butterfly()->contiguousDouble().at(this, i);
+            if (value != value)
+                continue;
+            if (functor(i, JSValue(JSValue::EncodeAsDouble, value)) == IterationStatus::Done)
                 return;
         }
         break;
@@ -1449,6 +1475,8 @@ inline bool JSObject::trySetIndexQuickly(VM& vm, unsigned i, JSValue v, ArrayPro
         if (i >= butterfly->vectorLength())
             return false;
         if (!v.isInt32()) {
+            if (arrayProfile && i >= butterfly->publicLength())
+                arrayProfile->setMayStoreHole();
             convertInt32ToDoubleOrContiguousWhilePerformingSetIndex(vm, i, v);
             return true;
         }
@@ -1470,11 +1498,15 @@ inline bool JSObject::trySetIndexQuickly(VM& vm, unsigned i, JSValue v, ArrayPro
         if (i >= butterfly->vectorLength())
             return false;
         if (!v.isNumber()) {
+            if (arrayProfile && i >= butterfly->publicLength())
+                arrayProfile->setMayStoreHole();
             convertDoubleToContiguousWhilePerformingSetIndex(vm, i, v);
             return true;
         }
         double value = v.asNumber();
         if (value != value) {
+            if (arrayProfile && i >= butterfly->publicLength())
+                arrayProfile->setMayStoreHole();
             convertDoubleToContiguousWhilePerformingSetIndex(vm, i, v);
             return true;
         }

@@ -31,6 +31,7 @@
 
 #include "CSSCounterStyleRegistry.h"
 #include "CSSCounterStyleRule.h"
+#include "CSSEnvironmentMapRule.h"
 #include "CSSFontSelector.h"
 #include "CSSKeyframesRule.h"
 #include "CSSPositionTryRule.h"
@@ -51,8 +52,7 @@
 #include <wtf/CryptographicallyRandomNumber.h>
 #include <wtf/SetForScope.h>
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 RuleSetBuilder::RuleSetBuilder(RuleSet& ruleSet, const MQ::MediaQueryEvaluator& evaluator, Resolver* resolver, ShrinkToFit shrinkToFit)
     : m_ruleSet(&ruleSet)
@@ -79,12 +79,12 @@ RuleSetBuilder::~RuleSetBuilder()
     addMutatingRulesToResolver();
 
     if (m_shrinkToFit == ShrinkToFit::Enable)
-        protect(m_ruleSet)->shrinkToFit();
+        m_ruleSet->shrinkToFit();
 
     m_ruleSet->m_isBuilding = false;
 }
 
-void RuleSetBuilder::addRulesFromSheet(const StyleSheetContents& sheet, const MQ::MediaQueryList& sheetQuery)
+void RuleSetBuilder::addRulesFromSheet(const StyleSheetContents& sheet, const Box<const MQ::MediaQueryList>& sheetQuery)
 {
     auto canUseDynamicMediaQueryEvaluation = [&] {
         if (!m_resolver)
@@ -169,14 +169,14 @@ void RuleSetBuilder::addChildRule(Ref<StyleRuleBase> rule)
 
     case StyleRuleType::Page:
         if (m_ruleSet)
-            protect(m_ruleSet)->addPageRule(uncheckedDowncast<StyleRulePage>(rule));
+            m_ruleSet->addPageRule(uncheckedDowncast<StyleRulePage>(rule));
         return;
 
     case StyleRuleType::Media: {
         auto mediaRule = uncheckedDowncast<StyleRuleMedia>(WTF::move(rule));
-        if (m_mediaQueryCollector.pushAndEvaluate(mediaRule->mediaQueries()))
+        if (m_mediaQueryCollector.pushAndEvaluate(mediaRule->sharedMediaQueries()))
             addChildRules(mediaRule->childRules());
-        m_mediaQueryCollector.pop(mediaRule->mediaQueries());
+        m_mediaQueryCollector.pop(mediaRule->sharedMediaQueries());
         return;
     }
 
@@ -225,6 +225,7 @@ void RuleSetBuilder::addChildRule(Ref<StyleRuleBase> rule)
     case StyleRuleType::Property:
     case StyleRuleType::ViewTransition:
     case StyleRuleType::PositionTry:
+    case StyleRuleType::EnvironmentMap:
         disallowDynamicMediaQueryEvaluationIfNeeded();
         if (m_resolver)
             m_collectedResolverMutatingRules.append({ rule, m_currentCascadeLayerIdentifier });
@@ -282,10 +283,7 @@ void RuleSetBuilder::addRulesFromSheetContents(const StyleSheetContents& sheet)
         if (!rule->styleSheet())
             continue;
 
-        if (!rule->supportsMatches())
-            continue;
-
-        if (m_mediaQueryCollector.pushAndEvaluate(rule->mediaQueries())) {
+        if (m_mediaQueryCollector.pushAndEvaluate(rule->sharedMediaQueries())) {
             auto& cascadeLayerName = rule->cascadeLayerName();
             if (cascadeLayerName) {
                 disallowDynamicMediaQueryEvaluationIfNeeded();
@@ -297,7 +295,7 @@ void RuleSetBuilder::addRulesFromSheetContents(const StyleSheetContents& sheet)
             if (cascadeLayerName)
                 popCascadeLayer(*cascadeLayerName);
         }
-        m_mediaQueryCollector.pop(rule->mediaQueries());
+        m_mediaQueryCollector.pop(rule->sharedMediaQueries());
     }
 
     addChildRules(sheet.childRules());
@@ -325,7 +323,7 @@ void RuleSetBuilder::addStyleRuleWithSelectorList(const CSSSelectorList& selecto
     for (auto& selector : selectorList) {
         RuleData ruleData(rule, selectorList.indexOfSelector(selector), selectorListIndex++, m_ruleSet->ruleCount(), m_isStartingStyle);
         m_mediaQueryCollector.addRuleIfNeeded(ruleData);
-        protect(m_ruleSet)->addRule(WTF::move(ruleData), m_currentCascadeLayerIdentifier, m_currentContainerQueryIdentifier, m_currentScopeIdentifier, &m_featureCollectionContext);
+        m_ruleSet->addRule(WTF::move(ruleData), m_currentCascadeLayerIdentifier, m_currentContainerQueryIdentifier, m_currentScopeIdentifier, &m_featureCollectionContext);
     }
 }
 
@@ -557,7 +555,7 @@ void RuleSetBuilder::addMutatingRulesToResolver()
             registry.registerFromStylesheet(styleRuleProperty->descriptor());
             continue;
         }
-        if (auto* styleRuleViewTransition = dynamicDowncast<StyleRuleViewTransition>(rule.get()))
+        if (RefPtr styleRuleViewTransition = dynamicDowncast<StyleRuleViewTransition>(rule.get()))
             m_ruleSet->setViewTransitionRule(*styleRuleViewTransition);
 
         if (RefPtr positionTryRule = dynamicDowncast<StyleRulePositionTry>(rule.get())) {
@@ -565,6 +563,11 @@ void RuleSetBuilder::addMutatingRulesToResolver()
             // https://drafts.csswg.org/css-anchor-position-1/#fallback-rule
             m_ruleSet->m_positionTryRules.set(positionTryRule->name(), *positionTryRule);
         }
+
+#if ENABLE(SPATIAL_PORTAL)
+        if (RefPtr environmentMapRule = dynamicDowncast<StyleRuleEnvironmentMap>(rule.get()); environmentMapRule && environmentMapRule->isUsable())
+            m_ruleSet->m_environmentMapRules.set(environmentMapRule->name(), *environmentMapRule);
+#endif
 
         if (RefPtr functionRule = dynamicDowncast<StyleRuleFunction>(rule.get())) {
             auto declarationsList = m_functionDeclarationsMap.get(*functionRule);
@@ -596,18 +599,18 @@ void RuleSetBuilder::updateDynamicMediaQueries()
         m_ruleSet->m_dynamicMediaQueryRules.appendVector(WTF::move(m_mediaQueryCollector.dynamicMediaQueryRules));
 
         // Set the initial values.
-        protect(m_ruleSet)->evaluateDynamicMediaQueryRules(m_mediaQueryCollector.evaluator, firstNewIndex);
+        m_ruleSet->evaluateDynamicMediaQueryRules(m_mediaQueryCollector.evaluator, firstNewIndex);
     }
 }
 
 RuleSetBuilder::MediaQueryCollector::~MediaQueryCollector() = default;
 
-bool RuleSetBuilder::MediaQueryCollector::pushAndEvaluate(const MQ::MediaQueryList& mediaQueries)
+bool RuleSetBuilder::MediaQueryCollector::pushAndEvaluate(const Box<const MQ::MediaQueryList>& mediaQueries)
 {
-    if (mediaQueries.isEmpty())
+    if (!mediaQueries)
         return true;
 
-    auto dynamicDependencies = evaluator.collectDynamicDependencies(mediaQueries);
+    auto dynamicDependencies = evaluator.collectDynamicDependencies(*mediaQueries);
 
     allDynamicDependencies.add(dynamicDependencies);
 
@@ -617,12 +620,12 @@ bool RuleSetBuilder::MediaQueryCollector::pushAndEvaluate(const MQ::MediaQueryLi
             return true;
     }
 
-    return evaluator.evaluate(mediaQueries);
+    return evaluator.evaluate(*mediaQueries);
 }
 
-void RuleSetBuilder::MediaQueryCollector::pop(const MQ::MediaQueryList& mediaQueries)
+void RuleSetBuilder::MediaQueryCollector::pop(const Box<const MQ::MediaQueryList>& mediaQueries)
 {
-    if (dynamicContextStack.isEmpty() || &dynamicContextStack.last().queries != &mediaQueries)
+    if (dynamicContextStack.isEmpty() || dynamicContextStack.last().queries.get() != mediaQueries.get())
         return;
 
     if (!dynamicContextStack.last().affectedRulePositions.isEmpty() || !collectDynamic) {
@@ -653,5 +656,4 @@ void RuleSetBuilder::MediaQueryCollector::addRuleIfNeeded(const RuleData& ruleDa
     context.affectedRules.add(ruleData.styleRule());
 }
 
-}
 }

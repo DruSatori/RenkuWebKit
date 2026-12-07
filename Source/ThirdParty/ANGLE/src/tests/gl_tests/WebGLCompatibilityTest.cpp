@@ -6,6 +6,9 @@
 
 // WebGLCompatibilityTest.cpp : Tests of the GL_ANGLE_webgl_compatibility extension.
 
+#include <array>
+#include <functional>
+
 #include "common/unsafe_buffers.h"
 #include "test_utils/ANGLETest.h"
 
@@ -355,13 +358,26 @@ class WebGL1CompatibilityTest : public WebGLCompatibilityTest
 {};
 
 class WebGL2CompatibilityTest : public WebGLCompatibilityTest
-{};
+{
+  protected:
+    // Draws in-bounds indices stored past 4GiB into an element array buffer, calls |overwrite| with
+    // the draw's byte offset and an out-of-bounds index to write over them, then checks the same
+    // draw is rejected.
+    void testOverwrittenIndicesPast4GiB(
+        const std::function<void(GLintptr offset, const std::vector<GLuint> &indices)> &overwrite);
+};
 
 class HardenedContextTest : public ANGLETest<>
 {
   protected:
     HardenedContextTest() { setHardenedContextEnabled(true); }
 };
+
+class HardenedContextTestES31 : public HardenedContextTest
+{};
+
+class HardenedContextBlendTest : public HardenedContextTest
+{};
 
 // Context creation would fail if EGL_ANGLE_create_context_webgl_compatibility was not available so
 // the GL extension should always be present
@@ -1399,7 +1415,7 @@ TEST_P(WebGLCompatibilityTest, FramebufferAttachmentSizeMismatch)
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, textures[0], 0);
 
     ASSERT_GL_NO_ERROR();
-    ASSERT_GLENUM_EQ(GL_FRAMEBUFFER_COMPLETE, glCheckFramebufferStatus(GL_FRAMEBUFFER));
+    ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
 
     GLRenderbuffer renderbuffer;
     glBindRenderbuffer(GL_RENDERBUFFER, renderbuffer);
@@ -1428,7 +1444,7 @@ TEST_P(WebGLCompatibilityTest, FramebufferAttachmentSizeMismatch)
         glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, 0);
 
         ASSERT_GL_NO_ERROR();
-        ASSERT_GLENUM_EQ(GL_FRAMEBUFFER_COMPLETE, glCheckFramebufferStatus(GL_FRAMEBUFFER));
+        ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
 
         glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 3, 3, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
 
@@ -2202,7 +2218,7 @@ void main()
     glBindFramebuffer(GL_FRAMEBUFFER, fbo);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture1, 0);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT1, GL_TEXTURE_2D, texture2, 0);
-    ASSERT_GLENUM_EQ(GL_FRAMEBUFFER_COMPLETE, glCheckFramebufferStatus(GL_FRAMEBUFFER));
+    ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
 
     GLenum drawbuffers[] = {GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1};
     glDrawBuffers(2, drawbuffers);
@@ -2649,7 +2665,7 @@ void main() {
     glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
 
-    ASSERT_GLENUM_EQ(GL_FRAMEBUFFER_COMPLETE, glCheckFramebufferStatus(GL_FRAMEBUFFER));
+    ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
 
     ANGLE_GL_PROGRAM(program, kVS, kFS);
 
@@ -2715,7 +2731,7 @@ void main() {
     glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
 
-    ASSERT_GLENUM_EQ(GL_FRAMEBUFFER_COMPLETE, glCheckFramebufferStatus(GL_FRAMEBUFFER));
+    ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
 
     ANGLE_GL_PROGRAM(program, kVS, kFS);
 
@@ -2823,7 +2839,7 @@ void main() {
     glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
     // Texture is still a valid name in context2.
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
-    ASSERT_GLENUM_EQ(GL_FRAMEBUFFER_COMPLETE, glCheckFramebufferStatus(GL_FRAMEBUFFER));
+    ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
     // There is no rendering feedback loop at this point.
 
     glDisable(GL_BLEND);
@@ -2944,7 +2960,7 @@ void WebGLCompatibilityTest::drawBuffersEXTFeedbackLoop(GLuint program,
     glDrawBuffersEXT(2, drawBuffers.data());
 
     // Make sure framebuffer is complete before feedback loop detection
-    ASSERT_GLENUM_EQ(GL_FRAMEBUFFER_COMPLETE, glCheckFramebufferStatus(GL_FRAMEBUFFER));
+    ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
 
     drawQuad(program, "aPosition", 0.5f, 1.0f, true);
 
@@ -3052,7 +3068,7 @@ TEST_P(WebGLCompatibilityTest, TextureCopyingFeedbackLoops)
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
 
     // framebuffer should be FRAMEBUFFER_COMPLETE.
-    ASSERT_GLENUM_EQ(GL_FRAMEBUFFER_COMPLETE, glCheckFramebufferStatus(GL_FRAMEBUFFER));
+    ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
     ASSERT_GL_NO_ERROR();
 
     // testing copyTexImage2D
@@ -3113,7 +3129,7 @@ TEST_P(HardenedContextTest, TextureCopyingFeedbackLoops)
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
 
     // framebuffer should be FRAMEBUFFER_COMPLETE.
-    ASSERT_GLENUM_EQ(GL_FRAMEBUFFER_COMPLETE, glCheckFramebufferStatus(GL_FRAMEBUFFER));
+    ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
     ASSERT_GL_NO_ERROR();
 
     // testing copyTexImage2D
@@ -3177,7 +3193,7 @@ TEST_P(WebGLCompatibilityTest, CubeTextureCopyingFeedbackLoops)
                            texture, 0);
 
     // framebuffer should be FRAMEBUFFER_COMPLETE.
-    ASSERT_GLENUM_EQ(GL_FRAMEBUFFER_COMPLETE, glCheckFramebufferStatus(GL_FRAMEBUFFER));
+    ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
     ASSERT_GL_NO_ERROR();
 
     // testing copyTexImage2D
@@ -3196,9 +3212,6 @@ TEST_P(WebGLCompatibilityTest, CubeTextureCopyingFeedbackLoops)
 // framebuffer to mip 0, it is being redefined.
 TEST_P(WebGL2CompatibilityTest, CopyMip1ToMip0)
 {
-    // http://anglebug.com/42263391
-    ANGLE_SKIP_TEST_IF(IsD3D11());
-
     // http://anglebug.com/42263392
     ANGLE_SKIP_TEST_IF(IsOpenGL() && IsIntel() && IsWindows());
 
@@ -3305,7 +3318,7 @@ void WebGLCompatibilityTest::drawBuffersFeedbackLoop(GLuint program,
     glDrawBuffers(2, drawBuffers.data());
 
     // Make sure framebuffer is complete before feedback loop detection
-    ASSERT_GLENUM_EQ(GL_FRAMEBUFFER_COMPLETE, glCheckFramebufferStatus(GL_FRAMEBUFFER));
+    ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
 
     drawQuad(program, "aPosition", 0.5f, 1.0f, true);
 
@@ -3862,12 +3875,12 @@ TEST_P(WebGLCompatibilityTest, FramebufferFloatColorAttachment)
     GLFramebuffer fbo1;
     glBindFramebuffer(GL_FRAMEBUFFER, fbo1);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture1, 0);
-    ASSERT_GLENUM_EQ(GL_FRAMEBUFFER_COMPLETE, glCheckFramebufferStatus(GL_FRAMEBUFFER));
+    ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
 
     GLFramebuffer fbo2;
     glBindFramebuffer(GL_FRAMEBUFFER, fbo2);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture2, 0);
-    ASSERT_GLENUM_EQ(GL_FRAMEBUFFER_COMPLETE, glCheckFramebufferStatus(GL_FRAMEBUFFER));
+    ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
     glDrawArrays(GL_POINTS, 0, 1);
     EXPECT_GL_ERROR(GL_INVALID_OPERATION);
 
@@ -3882,7 +3895,7 @@ TEST_P(WebGLCompatibilityTest, FramebufferFloatColorAttachment)
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0,
                            0);  // test unbind
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture2, 0);
-    ASSERT_GLENUM_EQ(GL_FRAMEBUFFER_COMPLETE, glCheckFramebufferStatus(GL_FRAMEBUFFER));
+    ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
 
     glDrawArrays(GL_POINTS, 0, 1);
     EXPECT_GL_ERROR(GL_INVALID_OPERATION);
@@ -3980,7 +3993,7 @@ void main()
     glBindFramebuffer(GL_FRAMEBUFFER, fbo);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture1, 0);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT1, GL_TEXTURE_2D, texture2, 0);
-    ASSERT_GLENUM_EQ(GL_FRAMEBUFFER_COMPLETE, glCheckFramebufferStatus(GL_FRAMEBUFFER));
+    ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
 
     GLenum drawbuffers[] = {GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1};
     if (isWebGL2)
@@ -4012,7 +4025,7 @@ void main()
         // WebGL 1 will report a FRAMEBUFFER_UNSUPPORTED for one unsigned_byte and one float
         // attachment bound to one FBO at the same time
         glDrawBuffers(1, drawbuffers);
-        ASSERT_GLENUM_EQ(GL_FRAMEBUFFER_COMPLETE, glCheckFramebufferStatus(GL_FRAMEBUFFER));
+        ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
         glDrawArrays(GL_POINTS, 0, 1);
         EXPECT_GL_NO_ERROR();
         glDrawBuffers(2, drawbuffers);
@@ -4615,8 +4628,7 @@ void main() {
     drawBuffersFeedbackLoop(program, {{GL_COLOR_ATTACHMENT0, GL_NONE}}, GL_INVALID_OPERATION);
 }
 
-// WebGL requires that all framebuffer attachments are unique
-TEST_P(WebGL2CompatibilityTest, UniqueFramebufferAttachments)
+void TestUniqueFramebufferAttachments()
 {
     GLTexture tex0;
     FillTexture2D(tex0, 8, 8, GLColor::red, 0, GL_RGBA, GL_RGBA, GL_UNSIGNED_BYTE);
@@ -4629,20 +4641,125 @@ TEST_P(WebGL2CompatibilityTest, UniqueFramebufferAttachments)
     EXPECT_GLENUM_EQ(GL_FRAMEBUFFER_UNSUPPORTED, glCheckFramebufferStatus(GL_FRAMEBUFFER));
 }
 
+// WebGL requires that all framebuffer attachments are unique
+TEST_P(WebGL2CompatibilityTest, UniqueFramebufferAttachments)
+{
+    TestUniqueFramebufferAttachments();
+}
+
 // Hardened contexts also require that all framebuffer color attachments are unique
 TEST_P(HardenedContextTest, UniqueFramebufferAttachments)
 {
-    ANGLE_SKIP_TEST_IF(getClientMajorVersion() < 3);
+    TestUniqueFramebufferAttachments();
+}
 
-    GLTexture tex0;
-    FillTexture2D(tex0, 8, 8, GLColor::red, 0, GL_RGBA, GL_RGBA, GL_UNSIGNED_BYTE);
-    ASSERT_GL_NO_ERROR();
+// Shared helper for WebGL2CompatibilityTest and HardenedContextTest. Takes drawQuadFn as a
+// callback because ANGLETestBase::drawQuad is protected and the two fixtures are separate
+// subclasses of ANGLETest<>.
+template <typename DrawQuadFn>
+void TestUniqueFramebufferAttachmentsMultiview(DrawQuadFn drawQuadFn)
+{
+    ANGLE_SKIP_TEST_IF(!EnsureGLExtensionEnabled("GL_OVR_multiview2"));
+
+    constexpr char kVS[] = R"(#version 300 es
+#extension GL_OVR_multiview2 : require
+layout(num_views = 2) in;
+in vec4 a_position;
+void main()
+{
+    gl_Position = a_position;
+})";
+    constexpr char kFS[] = R"(#version 300 es
+#extension GL_OVR_multiview2 : require
+precision mediump float;
+layout(location = 0) out vec4 out0;
+layout(location = 1) out vec4 out1;
+void main()
+{
+    out0 = (gl_ViewID_OVR == 0u) ? vec4(1.0, 0.0, 0.0, 1.0) : vec4(0.0, 1.0, 0.0, 1.0);
+    out1 = (gl_ViewID_OVR == 0u) ? vec4(0.0, 0.0, 1.0, 1.0) : vec4(1.0, 1.0, 0.0, 1.0);
+})";
+    ANGLE_GL_PROGRAM(multiviewProgram, kVS, kFS);
+
+    GLTexture texArray;
+    glBindTexture(GL_TEXTURE_2D_ARRAY, texArray);
+    glTexImage3D(GL_TEXTURE_2D_ARRAY, 0, GL_RGBA8, 8, 8, 4, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
 
     GLFramebuffer fbo;
     glBindFramebuffer(GL_FRAMEBUFFER, fbo);
-    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex0, 0);
-    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT1, GL_TEXTURE_2D, tex0, 0);
+    const GLenum drawBuffers[2] = {GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1};
+    glDrawBuffers(2, drawBuffers);
+    glViewport(0, 0, 8, 8);
+
+    GLFramebuffer readFbo;
+    auto expectLayerColors = [&](const GLColor &layer0, const GLColor &layer1,
+                                 const GLColor &layer2, const GLColor &layer3) {
+        const std::array<GLColor, 4> expected = {layer0, layer1, layer2, layer3};
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, readFbo);
+        for (GLint layer = 0; layer < 4; ++layer)
+        {
+            glFramebufferTextureLayer(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, texArray, 0,
+                                      layer);
+            ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_READ_FRAMEBUFFER);
+            EXPECT_PIXEL_COLOR_EQ(0, 0, expected[layer]);
+        }
+        glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    };
+
+    // Note: GL_OVR_multiview2 requires all attachments on a framebuffer to have the same
+    // numViews (otherwise glCheckFramebufferStatus returns
+    // GL_FRAMEBUFFER_INCOMPLETE_VIEW_TARGETS_OVR before attachment uniqueness is checked).
+    // Test both interval orderings ([0, 2) + [2, 4) and [2, 4) + [0, 2)).
+    glFramebufferTextureMultiviewOVR(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, texArray, 0, 0, 2);
+    glFramebufferTextureMultiviewOVR(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT1, texArray, 0, 2, 2);
+    EXPECT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
+    drawQuadFn(multiviewProgram);
+    EXPECT_GL_NO_ERROR();
+    expectLayerColors(GLColor::red, GLColor::green, GLColor::blue, GLColor::yellow);
+
+    // Attaching overlapping layer ranges [0, 2) and [1, 3) (or [1, 3) and [0, 2)) violates
+    // attachment uniqueness (layer 1 is shared) and must return GL_FRAMEBUFFER_UNSUPPORTED.
+    glFramebufferTextureMultiviewOVR(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT1, texArray, 0, 1, 2);
     EXPECT_GLENUM_EQ(GL_FRAMEBUFFER_UNSUPPORTED, glCheckFramebufferStatus(GL_FRAMEBUFFER));
+    drawQuadFn(multiviewProgram);
+    EXPECT_GL_ERROR(GL_INVALID_FRAMEBUFFER_OPERATION);
+    expectLayerColors(GLColor::red, GLColor::green, GLColor::blue, GLColor::yellow);
+
+    glFramebufferTextureMultiviewOVR(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, texArray, 0, 1, 2);
+    glFramebufferTextureMultiviewOVR(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT1, texArray, 0, 0, 2);
+    EXPECT_GLENUM_EQ(GL_FRAMEBUFFER_UNSUPPORTED, glCheckFramebufferStatus(GL_FRAMEBUFFER));
+    drawQuadFn(multiviewProgram);
+    EXPECT_GL_ERROR(GL_INVALID_FRAMEBUFFER_OPERATION);
+    expectLayerColors(GLColor::red, GLColor::green, GLColor::blue, GLColor::yellow);
+
+    // Reversed non-overlapping layer ranges [2, 4) and [0, 2) are also complete and render to
+    // their respective layers.
+    glFramebufferTextureMultiviewOVR(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, texArray, 0, 2, 2);
+    glFramebufferTextureMultiviewOVR(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT1, texArray, 0, 0, 2);
+    EXPECT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
+    drawQuadFn(multiviewProgram);
+    EXPECT_GL_NO_ERROR();
+    expectLayerColors(GLColor::blue, GLColor::yellow, GLColor::red, GLColor::green);
+}
+
+// Verify that non-overlapping multiview layer ranges of the same 2D array texture are allowed and
+// render to their respective layers, whereas overlapping multiview layer ranges are rejected in
+// WebGL contexts.
+TEST_P(WebGL2CompatibilityTest, UniqueFramebufferAttachmentsMultiview)
+{
+    TestUniqueFramebufferAttachmentsMultiview([this](GLuint program) {
+        drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f, 1.0f, true);
+    });
+}
+
+// Verify that non-overlapping multiview layer ranges of the same 2D array texture are allowed and
+// render to their respective layers, whereas overlapping multiview layer ranges are rejected in
+// hardened contexts.
+TEST_P(HardenedContextTest, UniqueFramebufferAttachmentsMultiview)
+{
+    TestUniqueFramebufferAttachmentsMultiview([this](GLuint program) {
+        drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f, 1.0f, true);
+    });
 }
 
 // This tests that texture base level for immutable textures is clamped to the valid range, unlike
@@ -4684,7 +4801,7 @@ void main() {
     glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
 
-    ASSERT_GLENUM_EQ(GL_FRAMEBUFFER_COMPLETE, glCheckFramebufferStatus(GL_FRAMEBUFFER));
+    ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
 
     ANGLE_GL_PROGRAM(program, kVS, kFS);
 
@@ -4763,7 +4880,7 @@ void main() {
     // Test rendering and sampling feedback loop for depth buffer
     glBindTexture(GL_TEXTURE_2D, tex1);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, tex1, 0);
-    ASSERT_GLENUM_EQ(GL_FRAMEBUFFER_COMPLETE, glCheckFramebufferStatus(GL_FRAMEBUFFER));
+    ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
 
     // The same image is used as depth buffer during rendering.
     glEnable(GL_DEPTH_TEST);
@@ -4787,7 +4904,7 @@ void main() {
     glBindTexture(GL_TEXTURE_2D, tex2);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, 0, 0);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_TEXTURE_2D, tex2, 0);
-    ASSERT_GLENUM_EQ(GL_FRAMEBUFFER_COMPLETE, glCheckFramebufferStatus(GL_FRAMEBUFFER));
+    ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
     constexpr GLint stencilClearValue = 0x40;
     glClearBufferiv(GL_STENCIL, 0, &stencilClearValue);
 
@@ -5495,7 +5612,7 @@ TEST_P(WebGLCompatibilityTest, DrawBuffers)
     ANGLE_SKIP_TEST_IF(maxDrawBuffers < 4);
 
     // Clears all the renderbuffers to red.
-    auto ClearEverythingToRed = [](GLRenderbuffer *renderbuffers) {
+    auto ClearEverythingToRed = [](const std::array<GLRenderbuffer, 4> &renderbuffers) {
         GLFramebuffer clearFBO;
         glBindFramebuffer(GL_FRAMEBUFFER, clearFBO);
 
@@ -5503,14 +5620,15 @@ TEST_P(WebGLCompatibilityTest, DrawBuffers)
         for (int i = 0; i < 4; ++i)
         {
             glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER,
-                                      ANGLE_UNSAFE_TODO(renderbuffers[i]));
+                                      renderbuffers[i]);
             glClear(GL_COLOR_BUFFER_BIT);
         }
         ASSERT_GL_NO_ERROR();
     };
 
     // Checks that the renderbuffers specified by mask have the correct color
-    auto CheckColors = [](GLRenderbuffer *renderbuffers, int mask, GLColor color) {
+    auto CheckColors = [](const std::array<GLRenderbuffer, 4> &renderbuffers, int mask,
+                          GLColor color) {
         GLFramebuffer readFBO;
         glBindFramebuffer(GL_FRAMEBUFFER, readFBO);
 
@@ -5519,7 +5637,7 @@ TEST_P(WebGLCompatibilityTest, DrawBuffers)
             if (mask & (1 << attachmentIndex))
             {
                 glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER,
-                                          ANGLE_UNSAFE_TODO(renderbuffers[attachmentIndex]));
+                                          renderbuffers[attachmentIndex]);
                 EXPECT_PIXEL_COLOR_EQ(0, 0, color) << "attachment " << attachmentIndex;
             }
         }
@@ -5542,13 +5660,13 @@ TEST_P(WebGLCompatibilityTest, DrawBuffers)
     GLFramebuffer drawFBO;
     glBindFramebuffer(GL_FRAMEBUFFER, drawFBO);
 
-    GLRenderbuffer renderbuffers[4];
+    std::array<GLRenderbuffer, 4> renderbuffers;
     for (int i = 0; i < 4; ++i)
     {
-        glBindRenderbuffer(GL_RENDERBUFFER, ANGLE_UNSAFE_TODO(renderbuffers[i]));
+        glBindRenderbuffer(GL_RENDERBUFFER, renderbuffers[i]);
         glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA4, 1, 1);
         glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0 + i, GL_RENDERBUFFER,
-                                  ANGLE_UNSAFE_TODO(renderbuffers[i]));
+                                  renderbuffers[i]);
     }
 
     ASSERT_GL_NO_ERROR();
@@ -6714,6 +6832,50 @@ void main()
     EXPECT_EQ(0u, program);
 }
 
+// Similar to HardendContextTest.ValidateTypeSizes, but validate size checks in compute shaders
+// in ES31.
+TEST_P(HardenedContextTestES31, ValidateTypeSizes)
+{
+    constexpr char kCSArrayBlockTooLarge[] = R"(#version 310 es
+layout(local_size_x=1, local_size_y=1, local_size_z=1) in;
+
+// 1 + the maximum size this implementation allows.
+uniform LargeArrayBlock {
+    vec4 large_array[134217729];
+};
+
+layout(binding = 1) buffer Output {
+    uint result[];
+} sb_out;
+
+void main()
+{
+    if (large_array[1].x == 2.0)
+        sb_out.result[0] = 42u;
+    else
+        sb_out.result[0] = 21u;
+})";
+
+    GLuint program = CompileComputeProgram(kCSArrayBlockTooLarge, true);
+    EXPECT_EQ(0u, program);
+}
+
+// Similar to HardendContextTestES31.ValidateTypeSizes, but validates that an 8x8x8 int array does
+// not trigger the validation error.
+TEST_P(HardenedContextTestES31, PassingArraySize)
+{
+    constexpr char kCS[] = R"(#version 310 es
+
+layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+void main() {
+  int a[8][8][8];
+}
+)";
+
+    GLuint program = CompileComputeProgram(kCS, true);
+    EXPECT_NE(0u, program);
+}
+
 // Similar to WebGL2GLSLTest.InitUninitializedLocals, but ensure the same validation is done in
 // non-webgl contexts with the EGL_CONTEXT_HARDENED_ANGLE flag.
 TEST_P(HardenedContextTest, InitUninitializedLocals)
@@ -6942,13 +7104,14 @@ TEST_P(WebGL2CompatibilityTest, ETC2EACFormats)
 // Test that GL_HALF_FLOAT_OES type is rejected by WebGL 2.0 contexts.
 TEST_P(WebGL2CompatibilityTest, HalfFloatOesType)
 {
-    const std::array<std::pair<GLenum, GLenum>, 6> formats = {{{GL_R16F, GL_RED},
-                                                               {GL_RG16F, GL_RG},
-                                                               {GL_RGB16F, GL_RGB},
-                                                               {GL_RGBA16F, GL_RGBA},
-                                                               {GL_R11F_G11F_B10F, GL_RGB},
-                                                               {GL_RGB9_E5, GL_RGB}}};
-    for (const auto &fmt : formats)
+    static constexpr std::array<std::pair<GLenum, GLenum>, 6> kFormats = {
+        {{GL_R16F, GL_RED},
+         {GL_RG16F, GL_RG},
+         {GL_RGB16F, GL_RGB},
+         {GL_RGBA16F, GL_RGBA},
+         {GL_R11F_G11F_B10F, GL_RGB},
+         {GL_RGB9_E5, GL_RGB}}};
+    for (const auto &fmt : kFormats)
     {
         {
             GLTexture tex;
@@ -7322,10 +7485,10 @@ void main(void) {
 
     GLBuffer buffer;
     glBindBuffer(GL_ARRAY_BUFFER, buffer);
-    std::array<int8_t, 12> data = {
+    static constexpr std::array<int8_t, 12> kData = {
         1,
     };
-    glBufferData(GL_ARRAY_BUFFER, data.size() * sizeof(data[0]), data.data(), GL_STATIC_DRAW);
+    glBufferData(GL_ARRAY_BUFFER, kData.size() * sizeof(kData[0]), kData.data(), GL_STATIC_DRAW);
 
     ANGLE_GL_PROGRAM(program, kVS, kFS);
     glBindAttribLocation(program, 0, "attr1");
@@ -7449,14 +7612,14 @@ void main()
     ANGLE_GL_PROGRAM(program, kVS, kFS);
     glUseProgram(program);
 
-    const GLint attrLocations[4] = {
+    const std::array<GLint, 4> attrLocations = {
         glGetAttribLocation(program, "attr1"),
         glGetAttribLocation(program, "attr2"),
         glGetAttribLocation(program, "attr3"),
         glGetAttribLocation(program, "attr4"),
     };
 
-    GLBuffer buffers[4];
+    std::array<GLBuffer, 4> buffers;
 
     // Set up all the buffers as such:
     //
@@ -7464,27 +7627,27 @@ void main()
     // Buffer 2: 16 bytes + (offset) 212
     // Buffer 3: 128 bytes + (offset) 76
     // Buffer 4: 96 bytes + (offset) 52
-    constexpr GLsizei kBufferSizes[4] = {
+    static constexpr std::array<GLsizei, 4> kBufferSizes = {
         64,
         16,
         128,
         96,
     };
-    constexpr GLsizei kBufferOffsets[4] = {
+    static constexpr std::array<GLsizei, 4> kBufferOffsets = {
         124,
         212,
         76,
         52,
     };
     // Attribute component count corresponding to the shader
-    constexpr GLint kAttrComponents[4] = {
+    static constexpr std::array<GLint, 4> kAttrComponents = {
         4,
         2,
         4,
         3,
     };
     // Attribute types
-    constexpr GLenum kAttrTypes[4] = {
+    static constexpr std::array<GLenum, 4> kAttrTypes = {
         GL_SHORT,
         GL_BYTE,
         GL_FLOAT,
@@ -7500,7 +7663,7 @@ void main()
     //   drawn from this buffer.
     // - Buffer 4 has 96 bytes, each attribute is 6 bytes.  With a stride of 8, 12 vertices can be
     //   drawn from this buffer.
-    constexpr GLsizei kAttrStrides[4] = {
+    static constexpr std::array<GLsizei, 4> kAttrStrides = {
         12,
         0,
         20,
@@ -7509,15 +7672,12 @@ void main()
 
     for (int i = 0; i < 4; ++i)
     {
-        ANGLE_UNSAFE_TODO({
-            glBindBuffer(GL_ARRAY_BUFFER, buffers[i]);
-            glBufferData(GL_ARRAY_BUFFER, kBufferSizes[i] + kBufferOffsets[i], nullptr,
-                         GL_STATIC_DRAW);
+        glBindBuffer(GL_ARRAY_BUFFER, buffers[i]);
+        glBufferData(GL_ARRAY_BUFFER, kBufferSizes[i] + kBufferOffsets[i], nullptr, GL_STATIC_DRAW);
 
-            glEnableVertexAttribArray(attrLocations[i]);
-            glVertexAttribPointer(attrLocations[i], kAttrComponents[i], kAttrTypes[i], GL_TRUE,
-                                  kAttrStrides[i], reinterpret_cast<void *>(kBufferOffsets[i]));
-        })
+        glEnableVertexAttribArray(attrLocations[i]);
+        glVertexAttribPointer(attrLocations[i], kAttrComponents[i], kAttrTypes[i], GL_TRUE,
+                              kAttrStrides[i], reinterpret_cast<void *>(kBufferOffsets[i]));
     }
     ASSERT_GL_NO_ERROR();
 
@@ -7983,7 +8143,9 @@ TEST_P(WebGL2CompatibilityTest, UnpackStateValidation)
             }
 
             const void *dataPtr =
-                usePixelUnpackBuffer ? nullptr : reinterpret_cast<const void *>(data.data());
+                usePixelUnpackBuffer
+                    ? nullptr
+                    : ANGLE_UNSAFE_BUFFERS(reinterpret_cast<const void *>(data.data()));
 
             glBindBuffer(GL_PIXEL_UNPACK_BUFFER, usePixelUnpackBuffer ? buf.get() : 0);
             ASSERT_GL_NO_ERROR();
@@ -8184,12 +8346,1612 @@ TEST_P(WebGL2CompatibilityTest, UnpackStateValidation)
     test(GL_TEXTURE_3D, 1, 4, 1, 4, GL_INVALID_OPERATION);  // 1 + 4 > 4
 }
 
+// Tests that hardened-context unpack state validation and PBO validation are enforced on ES2
+// contexts when GL_EXT_unpack_subimage and GL_NV_pixel_buffer_object are enabled.
+TEST_P(WebGL1CompatibilityTest, UnpackStateAndPBOValidation)
+{
+    ANGLE_SKIP_TEST_IF(!EnsureGLExtensionEnabled("GL_EXT_unpack_subimage"));
+
+    constexpr size_t kPixelCount = 8 * 8;
+    std::vector<GLColor> data(kPixelCount);
+
+    GLTexture tex;
+    glBindTexture(GL_TEXTURE_2D, tex);
+    ASSERT_GL_NO_ERROR();
+
+    auto testClientMemory = [&](GLint skipPixels, GLint rowLength, GLenum expectedError) {
+        glPixelStorei(GL_UNPACK_ROW_LENGTH_EXT, rowLength);
+        glPixelStorei(GL_UNPACK_SKIP_PIXELS_EXT, skipPixels);
+
+        // When no PBO is bound and pixels is nullptr, glTexImage2D must succeed regardless of
+        // unpack parameters.
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 4, 4, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        EXPECT_GL_NO_ERROR();
+
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 4, 4, 0, GL_RGBA, GL_UNSIGNED_BYTE, data.data());
+        EXPECT_GL_ERROR(expectedError);
+
+        glPixelStorei(GL_UNPACK_ROW_LENGTH_EXT, 0);
+        glPixelStorei(GL_UNPACK_SKIP_PIXELS_EXT, 0);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 4, 4, 0, GL_RGBA, GL_UNSIGNED_BYTE, data.data());
+        EXPECT_GL_NO_ERROR();
+
+        glPixelStorei(GL_UNPACK_ROW_LENGTH_EXT, rowLength);
+        glPixelStorei(GL_UNPACK_SKIP_PIXELS_EXT, skipPixels);
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 4, 4, GL_RGBA, GL_UNSIGNED_BYTE, data.data());
+        EXPECT_GL_ERROR(expectedError);
+    };
+
+    testClientMemory(0, 0, GL_NO_ERROR);
+    testClientMemory(0, 4, GL_NO_ERROR);           // 0 + 4 <= 4
+    testClientMemory(1, 5, GL_NO_ERROR);           // 1 + 4 <= 5
+    testClientMemory(0, 3, GL_INVALID_OPERATION);  // 0 + 4 > 3
+    testClientMemory(1, 0, GL_INVALID_OPERATION);  // 1 + 4 > 4
+    testClientMemory(1, 4, GL_INVALID_OPERATION);  // 1 + 4 > 4
+
+    if (EnsureGLExtensionEnabled("GL_NV_pixel_buffer_object"))
+    {
+        GLBuffer pbo;
+        glBindBuffer(GL_PIXEL_UNPACK_BUFFER, pbo);
+        glBufferData(GL_PIXEL_UNPACK_BUFFER, kPixelCount * sizeof(GLColor), data.data(),
+                     GL_STATIC_DRAW);
+        ASSERT_GL_NO_ERROR();
+
+        // With a bound PBO, glTexImage2D(..., nullptr) must also reject overlapping unpack rows.
+        glPixelStorei(GL_UNPACK_ROW_LENGTH_EXT, 1);
+        glPixelStorei(GL_UNPACK_SKIP_PIXELS_EXT, 0);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 4, 4, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        EXPECT_GL_ERROR(GL_INVALID_OPERATION);
+
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 4, 4, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        EXPECT_GL_ERROR(GL_INVALID_OPERATION);
+
+        // Valid row length with PBO succeeds.
+        glPixelStorei(GL_UNPACK_ROW_LENGTH_EXT, 4);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 4, 4, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        EXPECT_GL_NO_ERROR();
+
+        // Unaligned PBO offset for GL_UNSIGNED_SHORT_5_6_5 (2 bytes per datum) must fail.
+        glPixelStorei(GL_UNPACK_ROW_LENGTH_EXT, 0);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, 4, 4, 0, GL_RGB, GL_UNSIGNED_SHORT_5_6_5,
+                     reinterpret_cast<const void *>(1));
+        EXPECT_GL_ERROR(GL_INVALID_OPERATION);
+
+        glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+    }
+}
+
 // Tests that using cube map arrays is not supported in WebGL.
 TEST_P(WebGL2CompatibilityTest, CubeMapArrayNotSupported)
 {
     GLTexture texture;
     glBindTexture(GL_TEXTURE_CUBE_MAP_ARRAY, texture);
     EXPECT_GL_ERROR(GL_INVALID_ENUM);
+}
+
+constexpr std::array<float, 4> kCopyTestFullColor = {0.125f, 0.25f, 0.5f, 0.75f};
+constexpr std::array<float, 4> kCopyTestSubColor  = {0.875f, 0.625f, 0.375f, 0.25f};
+
+GLColor ExpectedSampledCopyColor(GLenum destFormat, const std::array<float, 4> &src)
+{
+    auto toByte = [](float v) -> GLubyte {
+        return static_cast<GLubyte>(std::round(std::clamp(v, 0.0f, 1.0f) * 255.0f));
+    };
+    const GLubyte r = toByte(src[0]);
+    const GLubyte g = toByte(src[1]);
+    const GLubyte b = toByte(src[2]);
+    const GLubyte a = toByte(src[3]);
+    switch (destFormat)
+    {
+        case GL_R8:
+        case GL_R16F:
+        case GL_R32F:
+            return GLColor(r, 0, 0, 255);
+        case GL_RG8:
+        case GL_RG16F:
+        case GL_RG32F:
+            return GLColor(r, g, 0, 255);
+        case GL_RGB:
+        case GL_RGB8:
+        case GL_SRGB8:
+        case GL_RGB16F:
+        case GL_RGB32F:
+        case GL_R11F_G11F_B10F:
+            return GLColor(r, g, b, 255);
+        case GL_RGBA:
+        case GL_RGBA8:
+        case GL_SRGB8_ALPHA8:
+        case GL_RGBA16F:
+        case GL_RGBA32F:
+            return GLColor(r, g, b, a);
+        case GL_LUMINANCE:
+            return GLColor(r, r, r, 255);
+        case GL_ALPHA:
+            return GLColor(0, 0, 0, a);
+        case GL_LUMINANCE_ALPHA:
+            return GLColor(r, r, r, a);
+        default:
+            UNREACHABLE();
+            return GLColor::black;
+    }
+}
+
+// Port of WebGL 2 conformance test conformance2/extensions/ext-color-buffer-float.html.
+TEST_P(WebGL2CompatibilityTest, EXTColorBufferFloat)
+{
+    constexpr char kTestVS[] = R"(attribute vec4 a_position;
+varying vec2 texCoord;
+void main()
+{
+    gl_Position = vec4(a_position.xy, 0.0, 1.0);
+    texCoord = (a_position.xy * 0.5) + 0.5;
+})";
+
+    constexpr char kTestFS[] = R"(precision mediump float;
+uniform sampler2D tex;
+uniform vec4 subtractor;
+varying vec2 texCoord;
+void main()
+{
+    vec4 color = texture2D(tex, texCoord);
+    if (abs(color.r - subtractor.r) +
+        abs(color.g - subtractor.g) +
+        abs(color.b - subtractor.b) +
+        abs(color.a - subtractor.a) < 16.0) {
+        gl_FragColor = vec4(0.0, 1.0, 0.0, 1.0);
+    } else {
+        gl_FragColor = vec4(1.0, 0.0, 0.0, 1.0);
+    }
+})";
+
+    constexpr char kFloatFS[] = R"(precision mediump float;
+void main()
+{
+    gl_FragColor = vec4(1000.0, 1000.0, 1000.0, 1000.0);
+})";
+
+    ANGLE_GL_PROGRAM(testProgram, kTestVS, kTestFS);
+    ANGLE_GL_PROGRAM(renderProgram, essl1_shaders::vs::Simple(), kFloatFS);
+
+    auto allocateTexture = [](GLTexture *texture) {
+        glBindTexture(GL_TEXTURE_2D, *texture);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        EXPECT_GL_NO_ERROR();
+    };
+
+    auto runReadbackTest = [](const std::array<float, 4> &subtractor) {
+        std::array<float, 4> buf = {};
+        glReadPixels(0, 0, 1, 1, GL_RGBA, GL_FLOAT, buf.data());
+        EXPECT_GL_NO_ERROR();
+        constexpr float kTolerance = 8.0f;
+        for (size_t ii = 0; ii < 4; ++ii)
+        {
+            EXPECT_NEAR(buf[ii], subtractor[ii], kTolerance);
+        }
+    };
+
+    auto runFloatTextureRenderTargetTest =
+        [&](bool enabled, GLenum internalFormat, GLenum format, int numberOfChannels,
+            const std::array<float, 4> &subtractor, float texSubImageCover) {
+            GLTexture texture;
+            allocateTexture(&texture);
+            constexpr GLsizei kWidth  = 2;
+            constexpr GLsizei kHeight = 2;
+            glTexImage2D(GL_TEXTURE_2D, 0, internalFormat, kWidth, kHeight, 0, format, GL_FLOAT,
+                         nullptr);
+            EXPECT_GL_NO_ERROR();
+
+            GLFramebuffer fbo;
+            glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
+            glBindTexture(GL_TEXTURE_2D, 0);
+
+            GLenum completeStatus = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+            if (!enabled)
+            {
+                EXPECT_GLENUM_NE(GL_FRAMEBUFFER_COMPLETE, completeStatus);
+                return;
+            }
+            ASSERT_GLENUM_EQ(GL_FRAMEBUFFER_COMPLETE, completeStatus);
+
+            if (texSubImageCover > 0.0f)
+            {
+                glBindTexture(GL_TEXTURE_2D, texture);
+                GLsizei subHeight = static_cast<GLsizei>(kHeight * texSubImageCover);
+                std::vector<float> data(kWidth * subHeight * numberOfChannels, 0.0f);
+                glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, kWidth, subHeight, format, GL_FLOAT,
+                                data.data());
+                EXPECT_GL_NO_ERROR();
+                glBindTexture(GL_TEXTURE_2D, 0);
+                ASSERT_GLENUM_EQ(GL_FRAMEBUFFER_COMPLETE, glCheckFramebufferStatus(GL_FRAMEBUFFER));
+            }
+
+            glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+            glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+            drawQuad(renderProgram, essl1_shaders::PositionAttrib(), 0.5f, 1.0f, true);
+            EXPECT_GL_NO_ERROR();
+
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            glBindTexture(GL_TEXTURE_2D, texture);
+            glUseProgram(testProgram);
+            glUniform1i(glGetUniformLocation(testProgram, "tex"), 0);
+            glUniform4fv(glGetUniformLocation(testProgram, "subtractor"), 1, subtractor.data());
+            glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+            drawQuad(testProgram, "a_position", 0.5f, 1.0f, true);
+            EXPECT_GL_NO_ERROR();
+            EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+
+            glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+            runReadbackTest(subtractor);
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        };
+
+    auto runFloatRenderbufferRenderTargetTest = [&](bool enabled, GLenum internalFormat,
+                                                    const std::array<float, 4> &subtractor) {
+        std::vector<GLint> samples;
+        if (enabled)
+        {
+            GLint numSamples = 0;
+            glGetInternalformativ(GL_RENDERBUFFER, internalFormat, GL_NUM_SAMPLE_COUNTS, 1,
+                                  &numSamples);
+            if (numSamples > 0)
+            {
+                samples.resize(numSamples);
+                glGetInternalformativ(GL_RENDERBUFFER, internalFormat, GL_SAMPLES, numSamples,
+                                      samples.data());
+            }
+        }
+        samples.push_back(0);
+
+        for (GLint sampleCount : samples)
+        {
+            GLRenderbuffer colorbuffer;
+            constexpr GLsizei kWidth  = 2;
+            constexpr GLsizei kHeight = 2;
+            glBindRenderbuffer(GL_RENDERBUFFER, colorbuffer);
+            if (sampleCount == 0)
+            {
+                glRenderbufferStorage(GL_RENDERBUFFER, internalFormat, kWidth, kHeight);
+            }
+            else
+            {
+                glRenderbufferStorageMultisample(GL_RENDERBUFFER, sampleCount, internalFormat,
+                                                 kWidth, kHeight);
+            }
+            if (!enabled)
+            {
+                EXPECT_GL_ERROR(GL_INVALID_ENUM);
+                return;
+            }
+            EXPECT_GL_NO_ERROR();
+
+            GLFramebuffer fbo;
+            glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+            glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER,
+                                      colorbuffer);
+            ASSERT_GLENUM_EQ(GL_FRAMEBUFFER_COMPLETE, glCheckFramebufferStatus(GL_FRAMEBUFFER));
+
+            GLRenderbuffer resolveColorRbo;
+            GLFramebuffer resolveFbo;
+            if (sampleCount > 0)
+            {
+                glBindRenderbuffer(GL_RENDERBUFFER, resolveColorRbo);
+                glRenderbufferStorage(GL_RENDERBUFFER, internalFormat, kWidth, kHeight);
+                glBindFramebuffer(GL_FRAMEBUFFER, resolveFbo);
+                glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER,
+                                          resolveColorRbo);
+                ASSERT_GLENUM_EQ(GL_FRAMEBUFFER_COMPLETE, glCheckFramebufferStatus(GL_FRAMEBUFFER));
+            }
+
+            glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+            glClearColor(1000.0f, 1000.0f, 1000.0f, 1000.0f);
+            glClear(GL_COLOR_BUFFER_BIT);
+
+            if (sampleCount > 0)
+            {
+                glBindFramebuffer(GL_DRAW_FRAMEBUFFER, resolveFbo);
+                glBlitFramebuffer(0, 0, kWidth, kHeight, 0, 0, kWidth, kHeight, GL_COLOR_BUFFER_BIT,
+                                  GL_NEAREST);
+                glBindFramebuffer(GL_READ_FRAMEBUFFER, resolveFbo);
+            }
+            runReadbackTest(subtractor);
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        }
+    };
+
+    auto runRGB16FNegativeTest = [&]() {
+        GLTexture texture;
+        allocateTexture(&texture);
+        constexpr GLsizei kWidth  = 2;
+        constexpr GLsizei kHeight = 2;
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB16F, kWidth, kHeight, 0, GL_RGB, GL_FLOAT, nullptr);
+        EXPECT_GL_NO_ERROR();
+
+        GLFramebuffer fbo;
+        glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
+        glBindTexture(GL_TEXTURE_2D, 0);
+        EXPECT_GLENUM_NE(GL_FRAMEBUFFER_COMPLETE, glCheckFramebufferStatus(GL_FRAMEBUFFER));
+
+        GLRenderbuffer colorbuffer;
+        glBindRenderbuffer(GL_RENDERBUFFER, colorbuffer);
+        glRenderbufferStorage(GL_RENDERBUFFER, GL_RGB16F, kWidth, kHeight);
+        EXPECT_GL_ERROR(GL_INVALID_ENUM);
+        glBindRenderbuffer(GL_RENDERBUFFER, 0);
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    };
+
+    auto runInternalFormatQueryTest = [&]() {
+        GLint maxSamples = 0;
+        glGetIntegerv(GL_MAX_SAMPLES, &maxSamples);
+        constexpr std::array<GLenum, 7> kFormats = {
+            GL_RGBA16F, GL_R32F, GL_RG32F, GL_RGBA32F, GL_R16F, GL_RG16F, GL_R11F_G11F_B10F};
+        constexpr size_t kFirstMultiOnlyFormat = 4;
+        for (size_t fmt = 0; fmt < kFormats.size(); ++fmt)
+        {
+            GLint numSamples = 0;
+            glGetInternalformativ(GL_RENDERBUFFER, kFormats[fmt], GL_NUM_SAMPLE_COUNTS, 1,
+                                  &numSamples);
+            std::vector<GLint> samples(std::max(0, numSamples));
+            if (numSamples > 0)
+            {
+                glGetInternalformativ(GL_RENDERBUFFER, kFormats[fmt], GL_SAMPLES, numSamples,
+                                      samples.data());
+            }
+            if (fmt >= kFirstMultiOnlyFormat)
+            {
+                ASSERT_FALSE(samples.empty());
+                EXPECT_GE(samples[0], maxSamples);
+            }
+            GLint prevSampleCount = 0;
+            for (size_t ndx = 0; ndx < samples.size(); ++ndx)
+            {
+                GLint sampleCount = samples[ndx];
+                EXPECT_GT(sampleCount, 0);
+                if (ndx > 0)
+                {
+                    EXPECT_LT(sampleCount, prevSampleCount);
+                }
+                prevSampleCount = sampleCount;
+            }
+        }
+    };
+
+    auto runCopyTexImageTest = [&](bool enabled) {
+        constexpr GLsizei kWidth  = 16;
+        constexpr GLsizei kHeight = 16;
+        constexpr GLint kLevel    = 0;
+        struct CopyTestCase
+        {
+            GLenum internalformat;
+            GLenum format;
+            GLenum type;
+            GLenum destInternalformat;
+        };
+        constexpr std::array<CopyTestCase, 9> kCases = {{
+            {GL_RGBA16F, GL_RGBA, GL_HALF_FLOAT, GL_R16F},
+            {GL_RGBA32F, GL_RGBA, GL_FLOAT, GL_R32F},
+            {GL_RGBA16F, GL_RGBA, GL_HALF_FLOAT, GL_RG16F},
+            {GL_RGBA32F, GL_RGBA, GL_FLOAT, GL_RG32F},
+            {GL_RGBA16F, GL_RGBA, GL_HALF_FLOAT, GL_RGB16F},
+            {GL_RGBA32F, GL_RGBA, GL_FLOAT, GL_RGB32F},
+            {GL_RGBA16F, GL_RGBA, GL_HALF_FLOAT, GL_RGBA16F},
+            {GL_RGBA32F, GL_RGBA, GL_FLOAT, GL_RGBA32F},
+            {GL_R11F_G11F_B10F, GL_RGB, GL_FLOAT, GL_R11F_G11F_B10F},
+        }};
+
+        std::vector<float> floatData(kWidth * kHeight * 4, 0.0f);
+        std::vector<uint16_t> halfData(kWidth * kHeight * 4, 0);
+        ANGLE_GL_PROGRAM(copyVerifyProgram, essl1_shaders::vs::Texture2D(),
+                         essl1_shaders::fs::Texture2D());
+
+        for (const CopyTestCase &testcase : kCases)
+        {
+            SCOPED_TRACE(testing::Message()
+                         << "destInternalformat=0x" << std::hex << testcase.destInternalformat);
+            GLTexture texSrc;
+            glBindTexture(GL_TEXTURE_2D, texSrc);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+            const void *data = (testcase.type == GL_HALF_FLOAT)
+                                   ? static_cast<const void *>(halfData.data())
+                                   : static_cast<const void *>(floatData.data());
+            glTexImage2D(GL_TEXTURE_2D, kLevel, testcase.internalformat, kWidth, kHeight, 0,
+                         testcase.format, testcase.type, data);
+
+            GLFramebuffer fbo;
+            glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texSrc,
+                                   kLevel);
+
+            GLTexture texDest;
+            allocateTexture(&texDest);
+
+            if (enabled)
+            {
+                EXPECT_GLENUM_EQ(GL_FRAMEBUFFER_COMPLETE, glCheckFramebufferStatus(GL_FRAMEBUFFER));
+                glClearColor(kCopyTestFullColor[0], kCopyTestFullColor[1], kCopyTestFullColor[2],
+                             kCopyTestFullColor[3]);
+                glClear(GL_COLOR_BUFFER_BIT);
+                glCopyTexImage2D(GL_TEXTURE_2D, kLevel, testcase.destInternalformat, 0, 0, kWidth,
+                                 kHeight, 0);
+                EXPECT_GL_NO_ERROR();
+                glClearColor(kCopyTestSubColor[0], kCopyTestSubColor[1], kCopyTestSubColor[2],
+                             kCopyTestSubColor[3]);
+                glClear(GL_COLOR_BUFFER_BIT);
+                glCopyTexSubImage2D(GL_TEXTURE_2D, kLevel, 0, 0, 0, 0, kWidth / 2, kHeight / 2);
+                EXPECT_GL_NO_ERROR();
+
+                glBindFramebuffer(GL_FRAMEBUFFER, 0);
+                drawQuad(copyVerifyProgram, essl1_shaders::PositionAttrib(), 0.5f, 1.0f, true);
+                EXPECT_GL_NO_ERROR();
+
+                const GLColor expectedSub =
+                    ExpectedSampledCopyColor(testcase.destInternalformat, kCopyTestSubColor);
+                const GLColor expectedFull =
+                    ExpectedSampledCopyColor(testcase.destInternalformat, kCopyTestFullColor);
+                EXPECT_PIXEL_NEAR(getWindowWidth() / 4, getWindowHeight() / 4, expectedSub.R,
+                                  expectedSub.G, expectedSub.B, expectedSub.A, 2);
+                EXPECT_PIXEL_NEAR(getWindowWidth() * 3 / 4, getWindowHeight() * 3 / 4,
+                                  expectedFull.R, expectedFull.G, expectedFull.B, expectedFull.A,
+                                  2);
+            }
+            else
+            {
+                EXPECT_GLENUM_EQ(GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT,
+                                 glCheckFramebufferStatus(GL_FRAMEBUFFER));
+                glCopyTexImage2D(GL_TEXTURE_2D, kLevel, testcase.destInternalformat, 0, 0, kWidth,
+                                 kHeight, 0);
+                GLenum err = glGetError();
+                EXPECT_TRUE(err == GL_INVALID_ENUM || err == GL_INVALID_FRAMEBUFFER_OPERATION);
+            }
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        }
+    };
+
+    // Ensure these formats can't be used for rendering if the extension is disabled
+    runFloatTextureRenderTargetTest(false, GL_R16F, GL_RED, 1, {0, 0, 0, 0}, 0.0f);
+    runFloatTextureRenderTargetTest(false, GL_RG16F, GL_RG, 2, {0, 0, 0, 0}, 0.0f);
+    runFloatTextureRenderTargetTest(false, GL_RGBA16F, GL_RGBA, 4, {0, 0, 0, 0}, 0.0f);
+    runFloatTextureRenderTargetTest(false, GL_R32F, GL_RED, 1, {0, 0, 0, 0}, 0.0f);
+    runFloatTextureRenderTargetTest(false, GL_RG32F, GL_RG, 2, {0, 0, 0, 0}, 0.0f);
+    runFloatTextureRenderTargetTest(false, GL_RGBA32F, GL_RGBA, 4, {0, 0, 0, 0}, 0.0f);
+    runFloatTextureRenderTargetTest(false, GL_R11F_G11F_B10F, GL_RGB, 3, {0, 0, 0, 0}, 0.0f);
+
+    runFloatRenderbufferRenderTargetTest(false, GL_R16F, {0, 0, 0, 0});
+    runFloatRenderbufferRenderTargetTest(false, GL_RG16F, {0, 0, 0, 0});
+    runFloatRenderbufferRenderTargetTest(false, GL_RGBA16F, {0, 0, 0, 0});
+    runFloatRenderbufferRenderTargetTest(false, GL_R32F, {0, 0, 0, 0});
+    runFloatRenderbufferRenderTargetTest(false, GL_RG32F, {0, 0, 0, 0});
+    runFloatRenderbufferRenderTargetTest(false, GL_RGBA32F, {0, 0, 0, 0});
+    runFloatRenderbufferRenderTargetTest(false, GL_R11F_G11F_B10F, {0, 0, 0, 0});
+
+    runRGB16FNegativeTest();
+
+    runCopyTexImageTest(false);
+
+    if (!EnsureGLExtensionEnabled("GL_EXT_color_buffer_float"))
+    {
+        return;
+    }
+
+    runInternalFormatQueryTest();
+
+    runFloatTextureRenderTargetTest(true, GL_R16F, GL_RED, 1, {1000.0f, 1.0f, 1.0f, 1.0f}, 0.0f);
+    runFloatTextureRenderTargetTest(true, GL_RG16F, GL_RG, 2, {1000.0f, 1000.0f, 1.0f, 1.0f}, 0.0f);
+    runFloatTextureRenderTargetTest(true, GL_RGBA16F, GL_RGBA, 4,
+                                    {1000.0f, 1000.0f, 1000.0f, 1000.0f}, 0.0f);
+    runFloatTextureRenderTargetTest(true, GL_R32F, GL_RED, 1, {1000.0f, 1.0f, 1.0f, 1.0f}, 0.0f);
+    runFloatTextureRenderTargetTest(true, GL_RG32F, GL_RG, 2, {1000.0f, 1000.0f, 1.0f, 1.0f}, 0.0f);
+    runFloatTextureRenderTargetTest(true, GL_RGBA32F, GL_RGBA, 4,
+                                    {1000.0f, 1000.0f, 1000.0f, 1000.0f}, 0.0f);
+    runFloatTextureRenderTargetTest(true, GL_R11F_G11F_B10F, GL_RGB, 3,
+                                    {1000.0f, 1000.0f, 1000.0f, 1.0f}, 0.0f);
+    runFloatTextureRenderTargetTest(true, GL_RGBA32F, GL_RGBA, 4,
+                                    {1000.0f, 1000.0f, 1000.0f, 1000.0f}, 1.0f);
+    runFloatTextureRenderTargetTest(true, GL_RGBA32F, GL_RGBA, 4,
+                                    {1000.0f, 1000.0f, 1000.0f, 1000.0f}, 0.5f);
+
+    runFloatRenderbufferRenderTargetTest(true, GL_R16F, {1000.0f, 1.0f, 1.0f, 1.0f});
+    runFloatRenderbufferRenderTargetTest(true, GL_RG16F, {1000.0f, 1000.0f, 1.0f, 1.0f});
+    runFloatRenderbufferRenderTargetTest(true, GL_RGBA16F, {1000.0f, 1000.0f, 1000.0f, 1000.0f});
+    runFloatRenderbufferRenderTargetTest(true, GL_R32F, {1000.0f, 1.0f, 1.0f, 1.0f});
+    runFloatRenderbufferRenderTargetTest(true, GL_RG32F, {1000.0f, 1000.0f, 1.0f, 1.0f});
+    runFloatRenderbufferRenderTargetTest(true, GL_RGBA32F, {1000.0f, 1000.0f, 1000.0f, 1000.0f});
+    runFloatRenderbufferRenderTargetTest(true, GL_R11F_G11F_B10F,
+                                         {1000.0f, 1000.0f, 1000.0f, 1.0f});
+
+    runRGB16FNegativeTest();
+
+    runCopyTexImageTest(true);
+}
+
+// Port of WebGL 1 conformance test conformance/extensions/ext-color-buffer-half-float.html
+// (and 32-bit floating-point format checks when supported).
+TEST_P(WebGLCompatibilityTest, EXTColorBufferHalfFloat)
+{
+    const bool isWebGL2 = getClientMajorVersion() >= 3;
+
+    constexpr char kTestVS[] = R"(attribute vec4 a_position;
+varying vec2 texCoord;
+void main()
+{
+    gl_Position = vec4(a_position.xy, 0.0, 1.0);
+    texCoord = (a_position.xy * 0.5) + 0.5;
+})";
+
+    constexpr char kTestFS[] = R"(precision mediump float;
+uniform sampler2D tex;
+uniform vec4 subtractor;
+varying vec2 texCoord;
+void main()
+{
+    vec4 color = texture2D(tex, texCoord);
+    if (abs(color.r - subtractor.r) +
+        abs(color.g - subtractor.g) +
+        abs(color.b - subtractor.b) +
+        abs(color.a - subtractor.a) < 16.0) {
+        gl_FragColor = vec4(0.0, 1.0, 0.0, 1.0);
+    } else {
+        gl_FragColor = vec4(1.0, 0.0, 0.0, 1.0);
+    }
+})";
+
+    constexpr char kFloatFS[] = R"(precision mediump float;
+void main()
+{
+    gl_FragColor = vec4(1000.0, 1000.0, 1000.0, 1000.0);
+})";
+
+    ANGLE_GL_PROGRAM(testProgram, kTestVS, kTestFS);
+    ANGLE_GL_PROGRAM(renderProgram, essl1_shaders::vs::Simple(), kFloatFS);
+
+    auto allocateTexture = [](GLTexture *texture) {
+        glBindTexture(GL_TEXTURE_2D, *texture);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        EXPECT_GL_NO_ERROR();
+    };
+
+    auto runReadbackTest = [](const std::array<float, 4> &subtractor) {
+        std::array<float, 4> buf = {};
+        glReadPixels(0, 0, 1, 1, GL_RGBA, GL_FLOAT, buf.data());
+        EXPECT_GL_NO_ERROR();
+        constexpr float kTolerance = 8.0f;
+        for (size_t ii = 0; ii < 4; ++ii)
+        {
+            EXPECT_NEAR(buf[ii], subtractor[ii], kTolerance);
+        }
+    };
+
+    auto runFloatTextureRenderTargetTest = [&](bool enabled, GLenum internalFormat, GLenum format,
+                                               GLenum type, int numberOfChannels,
+                                               const std::array<float, 4> &subtractor,
+                                               float texSubImageCover) {
+        GLTexture texture;
+        allocateTexture(&texture);
+        constexpr GLsizei kWidth  = 2;
+        constexpr GLsizei kHeight = 2;
+        glTexImage2D(GL_TEXTURE_2D, 0, internalFormat, kWidth, kHeight, 0, format, type, nullptr);
+        EXPECT_GL_NO_ERROR();
+
+        GLFramebuffer fbo;
+        glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
+        glBindTexture(GL_TEXTURE_2D, 0);
+
+        GLenum completeStatus = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+        if (!enabled)
+        {
+            EXPECT_GLENUM_NE(GL_FRAMEBUFFER_COMPLETE, completeStatus);
+            return;
+        }
+        if (completeStatus != GL_FRAMEBUFFER_COMPLETE)
+        {
+            if (!isWebGL2 && format == GL_RGB)
+            {
+                return;
+            }
+            FAIL() << "Floating-point render target not supported for format 0x" << std::hex
+                   << internalFormat;
+        }
+
+        if (texSubImageCover > 0.0f)
+        {
+            glBindTexture(GL_TEXTURE_2D, texture);
+            GLsizei subHeight = static_cast<GLsizei>(kHeight * texSubImageCover);
+            std::vector<float> data(kWidth * subHeight * numberOfChannels, 0.0f);
+            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, kWidth, subHeight, format, type, data.data());
+            EXPECT_GL_NO_ERROR();
+            glBindTexture(GL_TEXTURE_2D, 0);
+            ASSERT_GLENUM_EQ(GL_FRAMEBUFFER_COMPLETE, glCheckFramebufferStatus(GL_FRAMEBUFFER));
+        }
+
+        glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        drawQuad(renderProgram, essl1_shaders::PositionAttrib(), 0.5f, 1.0f, true);
+        EXPECT_GL_NO_ERROR();
+
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        glBindTexture(GL_TEXTURE_2D, texture);
+        glUseProgram(testProgram);
+        glUniform1i(glGetUniformLocation(testProgram, "tex"), 0);
+        glUniform4fv(glGetUniformLocation(testProgram, "subtractor"), 1, subtractor.data());
+        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        drawQuad(testProgram, "a_position", 0.5f, 1.0f, true);
+        EXPECT_GL_NO_ERROR();
+        EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+
+        glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+        runReadbackTest(subtractor);
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    };
+
+    auto runFloatRenderbufferRenderTargetTest = [&](bool enabled, GLenum internalFormat,
+                                                    const std::array<float, 4> &subtractor) {
+        std::vector<GLint> samples;
+        if (enabled && isWebGL2)
+        {
+            GLint numSamples = 0;
+            glGetInternalformativ(GL_RENDERBUFFER, internalFormat, GL_NUM_SAMPLE_COUNTS, 1,
+                                  &numSamples);
+            if (numSamples > 0)
+            {
+                samples.resize(numSamples);
+                glGetInternalformativ(GL_RENDERBUFFER, internalFormat, GL_SAMPLES, numSamples,
+                                      samples.data());
+            }
+        }
+        samples.push_back(0);
+
+        for (GLint sampleCount : samples)
+        {
+            GLRenderbuffer colorbuffer;
+            constexpr GLsizei kWidth  = 2;
+            constexpr GLsizei kHeight = 2;
+            glBindRenderbuffer(GL_RENDERBUFFER, colorbuffer);
+            if (sampleCount == 0)
+            {
+                glRenderbufferStorage(GL_RENDERBUFFER, internalFormat, kWidth, kHeight);
+            }
+            else
+            {
+                glRenderbufferStorageMultisample(GL_RENDERBUFFER, sampleCount, internalFormat,
+                                                 kWidth, kHeight);
+            }
+            if (!enabled)
+            {
+                EXPECT_GL_ERROR(GL_INVALID_ENUM);
+                return;
+            }
+            EXPECT_GL_NO_ERROR();
+
+            GLFramebuffer fbo;
+            glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+            glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER,
+                                      colorbuffer);
+            ASSERT_GLENUM_EQ(GL_FRAMEBUFFER_COMPLETE, glCheckFramebufferStatus(GL_FRAMEBUFFER));
+
+            GLRenderbuffer resolveColorRbo;
+            GLFramebuffer resolveFbo;
+            if (sampleCount > 0)
+            {
+                glBindRenderbuffer(GL_RENDERBUFFER, resolveColorRbo);
+                glRenderbufferStorage(GL_RENDERBUFFER, internalFormat, kWidth, kHeight);
+                glBindFramebuffer(GL_FRAMEBUFFER, resolveFbo);
+                glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER,
+                                          resolveColorRbo);
+                ASSERT_GLENUM_EQ(GL_FRAMEBUFFER_COMPLETE, glCheckFramebufferStatus(GL_FRAMEBUFFER));
+            }
+
+            glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+            glClearColor(1000.0f, 1000.0f, 1000.0f, 1000.0f);
+            glClear(GL_COLOR_BUFFER_BIT);
+
+            if (sampleCount > 0)
+            {
+                glBindFramebuffer(GL_DRAW_FRAMEBUFFER, resolveFbo);
+                glBlitFramebuffer(0, 0, kWidth, kHeight, 0, 0, kWidth, kHeight, GL_COLOR_BUFFER_BIT,
+                                  GL_NEAREST);
+                glBindFramebuffer(GL_READ_FRAMEBUFFER, resolveFbo);
+            }
+            runReadbackTest(subtractor);
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        }
+    };
+
+    auto runRGB16FNegativeTest = [&]() {
+        GLTexture texture;
+        allocateTexture(&texture);
+        constexpr GLsizei kWidth  = 2;
+        constexpr GLsizei kHeight = 2;
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB16F, kWidth, kHeight, 0, GL_RGB, GL_FLOAT, nullptr);
+        EXPECT_GL_NO_ERROR();
+
+        GLFramebuffer fbo;
+        glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
+        glBindTexture(GL_TEXTURE_2D, 0);
+        EXPECT_GLENUM_NE(GL_FRAMEBUFFER_COMPLETE, glCheckFramebufferStatus(GL_FRAMEBUFFER));
+
+        GLRenderbuffer colorbuffer;
+        glBindRenderbuffer(GL_RENDERBUFFER, colorbuffer);
+        glRenderbufferStorage(GL_RENDERBUFFER, GL_RGB16F, kWidth, kHeight);
+        EXPECT_GL_ERROR(GL_INVALID_ENUM);
+        glBindRenderbuffer(GL_RENDERBUFFER, 0);
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    };
+
+    auto runInternalFormatQueryTest = [&]() {
+        constexpr std::array<GLenum, 3> kFormats = {GL_RGBA16F, GL_R16F, GL_RG16F};
+        for (GLenum format : kFormats)
+        {
+            GLint numSamples = 0;
+            glGetInternalformativ(GL_RENDERBUFFER, format, GL_NUM_SAMPLE_COUNTS, 1, &numSamples);
+            std::vector<GLint> samples(std::max(0, numSamples));
+            if (numSamples > 0)
+            {
+                glGetInternalformativ(GL_RENDERBUFFER, format, GL_SAMPLES, numSamples,
+                                      samples.data());
+            }
+            GLint prevSampleCount = 0;
+            for (size_t ndx = 0; ndx < samples.size(); ++ndx)
+            {
+                GLint sampleCount = samples[ndx];
+                EXPECT_GT(sampleCount, 0);
+                if (ndx > 0)
+                {
+                    EXPECT_LT(sampleCount, prevSampleCount);
+                }
+                prevSampleCount = sampleCount;
+            }
+        }
+    };
+
+    auto runCopyTexImageTest = [&](bool enabled, GLenum texType) {
+        constexpr GLsizei kWidth  = 16;
+        constexpr GLsizei kHeight = 16;
+        constexpr GLint kLevel    = 0;
+        struct CopyTestCase
+        {
+            GLenum internalformat;
+            GLenum format;
+            GLenum destFormat;
+            bool valid;
+            bool renderable;
+        };
+
+        std::vector<CopyTestCase> cases;
+        if (isWebGL2)
+        {
+            const bool isHalfFloat = (texType == GL_HALF_FLOAT);
+            const GLenum rgbaFmt   = isHalfFloat ? GL_RGBA16F : GL_RGBA32F;
+            const GLenum rgbFmt    = isHalfFloat ? GL_RGB16F : GL_RGB32F;
+            const GLenum rgFmt     = isHalfFloat ? GL_RG16F : GL_RG32F;
+            const GLenum rFmt      = isHalfFloat ? GL_R16F : GL_R32F;
+            cases                  = {
+                {rgbaFmt, GL_RGBA, rFmt, true, true},   {rgbaFmt, GL_RGBA, rgFmt, true, true},
+                {rgbaFmt, GL_RGBA, rgbFmt, true, true}, {rgbaFmt, GL_RGBA, rgbaFmt, true, true},
+                {rgbFmt, GL_RGB, rFmt, true, false},    {rgbFmt, GL_RGB, rgFmt, true, false},
+                {rgbFmt, GL_RGB, rgbFmt, true, false},  {rgbFmt, GL_RGB, rgbaFmt, false, false},
+                {rgFmt, GL_RG, rFmt, true, true},       {rgFmt, GL_RG, rgFmt, true, true},
+                {rgFmt, GL_RG, rgbFmt, false, true},    {rgFmt, GL_RG, rgbaFmt, false, true},
+                {rFmt, GL_RED, rFmt, true, true},       {rFmt, GL_RED, rgFmt, false, true},
+                {rFmt, GL_RED, rgbFmt, false, true},    {rFmt, GL_RED, rgbaFmt, false, true},
+            };
+        }
+        else
+        {
+            cases = {
+                {GL_RGBA, GL_RGBA, GL_LUMINANCE, true, true},
+                {GL_RGBA, GL_RGBA, GL_ALPHA, true, true},
+                {GL_RGBA, GL_RGBA, GL_LUMINANCE_ALPHA, true, true},
+                {GL_RGBA, GL_RGBA, GL_RGB, true, true},
+                {GL_RGBA, GL_RGBA, GL_RGBA, true, true},
+                {GL_RGB, GL_RGB, GL_LUMINANCE, true, true},
+                {GL_RGB, GL_RGB, GL_ALPHA, false, true},
+                {GL_RGB, GL_RGB, GL_LUMINANCE_ALPHA, false, true},
+                {GL_RGB, GL_RGB, GL_RGB, true, true},
+                {GL_RGB, GL_RGB, GL_RGBA, false, true},
+                {GL_ALPHA, GL_ALPHA, GL_ALPHA, true, false},
+                {GL_LUMINANCE, GL_LUMINANCE, GL_LUMINANCE, true, false},
+                {GL_LUMINANCE_ALPHA, GL_LUMINANCE_ALPHA, GL_LUMINANCE_ALPHA, true, false},
+            };
+        }
+
+        std::vector<uint16_t> halfData(kWidth * kHeight * 4, 0);
+        std::vector<float> floatData(kWidth * kHeight * 4, 0.0f);
+        const void *pixelData = (texType == GL_FLOAT) ? static_cast<const void *>(floatData.data())
+                                                      : static_cast<const void *>(halfData.data());
+        ANGLE_GL_PROGRAM(copyVerifyProgram, essl1_shaders::vs::Texture2D(),
+                         essl1_shaders::fs::Texture2D());
+
+        for (const CopyTestCase &testcase : cases)
+        {
+            SCOPED_TRACE(testing::Message()
+                         << "internalformat=0x" << std::hex << testcase.internalformat
+                         << " destFormat=0x" << testcase.destFormat << " texType=0x" << texType);
+            GLTexture texSrc;
+            glBindTexture(GL_TEXTURE_2D, texSrc);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+            glTexImage2D(GL_TEXTURE_2D, kLevel, testcase.internalformat, kWidth, kHeight, 0,
+                         testcase.format, texType, pixelData);
+
+            GLFramebuffer fbo;
+            glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texSrc,
+                                   kLevel);
+
+            GLTexture texDest;
+            allocateTexture(&texDest);
+
+            if (enabled && testcase.renderable)
+            {
+                if (!isWebGL2 && testcase.format == GL_RGB &&
+                    glCheckFramebufferStatus(GL_FRAMEBUFFER) ==
+                        GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT)
+                {
+                    // RGB framebuffer attachment is optional in WebGL 1.
+                }
+                else
+                {
+                    EXPECT_GLENUM_EQ(GL_FRAMEBUFFER_COMPLETE,
+                                     glCheckFramebufferStatus(GL_FRAMEBUFFER));
+                    glClearColor(kCopyTestFullColor[0], kCopyTestFullColor[1],
+                                 kCopyTestFullColor[2], kCopyTestFullColor[3]);
+                    glClear(GL_COLOR_BUFFER_BIT);
+                    glCopyTexImage2D(GL_TEXTURE_2D, kLevel, testcase.destFormat, 0, 0, kWidth,
+                                     kHeight, 0);
+                    if (testcase.valid)
+                    {
+                        EXPECT_GL_NO_ERROR();
+                        glClearColor(kCopyTestSubColor[0], kCopyTestSubColor[1],
+                                     kCopyTestSubColor[2], kCopyTestSubColor[3]);
+                        glClear(GL_COLOR_BUFFER_BIT);
+                        glCopyTexSubImage2D(GL_TEXTURE_2D, kLevel, 0, 0, 0, 0, kWidth / 2,
+                                            kHeight / 2);
+                        EXPECT_GL_NO_ERROR();
+
+                        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+                        drawQuad(copyVerifyProgram, essl1_shaders::PositionAttrib(), 0.5f, 1.0f,
+                                 true);
+                        EXPECT_GL_NO_ERROR();
+
+                        const GLColor expectedSub =
+                            ExpectedSampledCopyColor(testcase.destFormat, kCopyTestSubColor);
+                        const GLColor expectedFull =
+                            ExpectedSampledCopyColor(testcase.destFormat, kCopyTestFullColor);
+                        EXPECT_PIXEL_NEAR(getWindowWidth() / 4, getWindowHeight() / 4,
+                                          expectedSub.R, expectedSub.G, expectedSub.B,
+                                          expectedSub.A, 2);
+                        EXPECT_PIXEL_NEAR(getWindowWidth() * 3 / 4, getWindowHeight() * 3 / 4,
+                                          expectedFull.R, expectedFull.G, expectedFull.B,
+                                          expectedFull.A, 2);
+                    }
+                    else
+                    {
+                        GLenum err = glGetError();
+                        EXPECT_TRUE(err == GL_INVALID_ENUM || err == GL_INVALID_OPERATION);
+                    }
+                }
+            }
+            else
+            {
+                EXPECT_GLENUM_EQ(GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT,
+                                 glCheckFramebufferStatus(GL_FRAMEBUFFER));
+                glCopyTexImage2D(GL_TEXTURE_2D, kLevel, testcase.destFormat, 0, 0, kWidth, kHeight,
+                                 0);
+                GLenum err = glGetError();
+                EXPECT_TRUE(err == GL_INVALID_ENUM || err == GL_INVALID_FRAMEBUFFER_OPERATION);
+            }
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        }
+    };
+
+    if (isWebGL2)
+    {
+        runFloatTextureRenderTargetTest(false, GL_R16F, GL_RED, GL_FLOAT, 1, {0, 0, 0, 0}, 0.0f);
+        runFloatTextureRenderTargetTest(false, GL_RG16F, GL_RG, GL_FLOAT, 2, {0, 0, 0, 0}, 0.0f);
+        runFloatTextureRenderTargetTest(false, GL_RGBA16F, GL_RGBA, GL_FLOAT, 4, {0, 0, 0, 0},
+                                        0.0f);
+    }
+
+    runFloatRenderbufferRenderTargetTest(false, GL_R16F, {0, 0, 0, 0});
+    runFloatRenderbufferRenderTargetTest(false, GL_RG16F, {0, 0, 0, 0});
+    runFloatRenderbufferRenderTargetTest(false, GL_RGBA16F, {0, 0, 0, 0});
+    runFloatRenderbufferRenderTargetTest(false, GL_R32F, {0, 0, 0, 0});
+    runFloatRenderbufferRenderTargetTest(false, GL_RG32F, {0, 0, 0, 0});
+    runFloatRenderbufferRenderTargetTest(false, GL_RGBA32F, {0, 0, 0, 0});
+    runFloatRenderbufferRenderTargetTest(false, GL_R11F_G11F_B10F, {0, 0, 0, 0});
+
+    if (isWebGL2)
+    {
+        runCopyTexImageTest(false, GL_HALF_FLOAT);
+        runRGB16FNegativeTest();
+    }
+    else
+    {
+        GLFramebuffer fbo;
+        glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+
+        GLRenderbuffer rbo;
+        glBindRenderbuffer(GL_RENDERBUFFER, rbo);
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, rbo);
+        glRenderbufferStorage(GL_RENDERBUFFER, GL_RGB565, 8, 8);
+        EXPECT_GL_NO_ERROR();
+        GLint componentType = 0;
+        glGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                                              GL_FRAMEBUFFER_ATTACHMENT_COMPONENT_TYPE_EXT,
+                                              &componentType);
+        EXPECT_GL_ERROR(GL_INVALID_ENUM);
+
+        GLTexture tex;
+        glBindTexture(GL_TEXTURE_2D, tex);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 8, 8, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        EXPECT_GL_NO_ERROR();
+        glGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                                              GL_FRAMEBUFFER_ATTACHMENT_COMPONENT_TYPE_EXT,
+                                              &componentType);
+        EXPECT_GL_ERROR(GL_INVALID_ENUM);
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    }
+
+    if (!isWebGL2)
+    {
+        if (!EnsureGLExtensionEnabled("GL_OES_texture_half_float"))
+        {
+            return;
+        }
+    }
+
+    if (!EnsureGLExtensionEnabled("GL_EXT_color_buffer_half_float"))
+    {
+        return;
+    }
+
+    if (isWebGL2)
+    {
+        runInternalFormatQueryTest();
+        runFloatTextureRenderTargetTest(true, GL_R16F, GL_RED, GL_FLOAT, 1,
+                                        {1000.0f, 1.0f, 1.0f, 1.0f}, 0.0f);
+        runFloatTextureRenderTargetTest(true, GL_RG16F, GL_RG, GL_FLOAT, 2,
+                                        {1000.0f, 1000.0f, 1.0f, 1.0f}, 0.0f);
+        runFloatTextureRenderTargetTest(true, GL_RGBA16F, GL_RGBA, GL_FLOAT, 4,
+                                        {1000.0f, 1000.0f, 1000.0f, 1000.0f}, 0.0f);
+        runFloatRenderbufferRenderTargetTest(true, GL_R16F, {1000.0f, 1.0f, 1.0f, 1.0f});
+        runFloatRenderbufferRenderTargetTest(true, GL_RG16F, {1000.0f, 1000.0f, 1.0f, 1.0f});
+        runFloatRenderbufferRenderTargetTest(true, GL_RGBA16F,
+                                             {1000.0f, 1000.0f, 1000.0f, 1000.0f});
+        runRGB16FNegativeTest();
+        runCopyTexImageTest(true, GL_HALF_FLOAT);
+    }
+    else
+    {
+        runFloatTextureRenderTargetTest(true, GL_RGBA, GL_RGBA, GL_HALF_FLOAT_OES, 4,
+                                        {1000.0f, 1000.0f, 1000.0f, 1000.0f}, 0.0f);
+        runFloatTextureRenderTargetTest(true, GL_RGB, GL_RGB, GL_HALF_FLOAT_OES, 3,
+                                        {1000.0f, 1000.0f, 1000.0f, 1.0f}, 0.0f);
+        runFloatTextureRenderTargetTest(false, GL_LUMINANCE_ALPHA, GL_LUMINANCE_ALPHA,
+                                        GL_HALF_FLOAT_OES, 2, {1000.0f, 1000.0f, 1000.0f, 1000.0f},
+                                        0.0f);
+        runFloatTextureRenderTargetTest(false, GL_LUMINANCE, GL_LUMINANCE, GL_HALF_FLOAT_OES, 1,
+                                        {1000.0f, 1.0f, 1.0f, 1.0f}, 0.0f);
+        runCopyTexImageTest(true, GL_HALF_FLOAT_OES);
+    }
+
+    // Also check 32-bit floating-point formats if supported.
+    if (isWebGL2)
+    {
+        if (EnsureGLExtensionEnabled("GL_EXT_color_buffer_float"))
+        {
+            runCopyTexImageTest(true, GL_FLOAT);
+        }
+    }
+    else
+    {
+        if (EnsureGLExtensionEnabled("GL_OES_texture_float") &&
+            EnsureGLExtensionEnabled("GL_WEBGL_color_buffer_float"))
+        {
+            runFloatTextureRenderTargetTest(true, GL_RGBA, GL_RGBA, GL_FLOAT, 4,
+                                            {1000.0f, 1000.0f, 1000.0f, 1000.0f}, 0.0f);
+            runFloatTextureRenderTargetTest(true, GL_RGB, GL_RGB, GL_FLOAT, 3,
+                                            {1000.0f, 1000.0f, 1000.0f, 1.0f}, 0.0f);
+            runCopyTexImageTest(true, GL_FLOAT);
+        }
+    }
+
+    {
+        GLFramebuffer fbo;
+        glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+
+        GLRenderbuffer rbo;
+        glBindRenderbuffer(GL_RENDERBUFFER, rbo);
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, rbo);
+        glRenderbufferStorage(GL_RENDERBUFFER, GL_RGB565, 8, 8);
+        GLint componentType = 0;
+        glGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                                              GL_FRAMEBUFFER_ATTACHMENT_COMPONENT_TYPE_EXT,
+                                              &componentType);
+        EXPECT_GL_NO_ERROR();
+        EXPECT_GLENUM_EQ(GL_UNSIGNED_NORMALIZED_EXT, componentType);
+
+        glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA16F_EXT, 8, 8);
+        glGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                                              GL_FRAMEBUFFER_ATTACHMENT_COMPONENT_TYPE_EXT,
+                                              &componentType);
+        EXPECT_GL_NO_ERROR();
+        EXPECT_GLENUM_EQ(GL_FLOAT, componentType);
+
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER,
+                                  rbo);
+        glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, 8, 8);
+        EXPECT_GL_NO_ERROR();
+        glGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT,
+                                              GL_FRAMEBUFFER_ATTACHMENT_COMPONENT_TYPE_EXT,
+                                              &componentType);
+        EXPECT_GL_ERROR(GL_INVALID_OPERATION);
+
+        GLTexture tex;
+        glBindTexture(GL_TEXTURE_2D, tex);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 8, 8, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        glGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                                              GL_FRAMEBUFFER_ATTACHMENT_COMPONENT_TYPE_EXT,
+                                              &componentType);
+        EXPECT_GL_NO_ERROR();
+        EXPECT_GLENUM_EQ(GL_UNSIGNED_NORMALIZED_EXT, componentType);
+
+        if (isWebGL2)
+        {
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, 8, 8, 0, GL_RGBA, GL_HALF_FLOAT, nullptr);
+        }
+        else
+        {
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 8, 8, 0, GL_RGBA, GL_HALF_FLOAT_OES, nullptr);
+        }
+        glGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                                              GL_FRAMEBUFFER_ATTACHMENT_COMPONENT_TYPE_EXT,
+                                              &componentType);
+        EXPECT_GL_NO_ERROR();
+        EXPECT_GLENUM_EQ(GL_FLOAT, componentType);
+
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    }
+}
+
+// Port of WebGL 2 conformance test conformance2/textures/misc/copy-texture-image.html.
+TEST_P(WebGL2CompatibilityTest, CopyTextureImage)
+{
+    constexpr GLenum kGoodUnormFormats[] = {
+        GL_RGB, GL_RGBA, GL_LUMINANCE_ALPHA, GL_LUMINANCE, GL_ALPHA, GL_R8,
+        GL_RG8, GL_RGB8, GL_RGBA8,
+    };
+    constexpr GLenum kGoodUnormFormatsWithUnmatchedComponentSizes[] = {
+        GL_RGB565,
+        GL_RGBA4,
+        GL_RGB5_A1,
+        GL_RGB10_A2,
+    };
+    constexpr GLenum kGoodSRGBFormats[] = {
+        GL_SRGB8,
+        GL_SRGB8_ALPHA8,
+    };
+    constexpr GLenum kGoodIntFormats[] = {
+        GL_R32I,
+        GL_RG32I,
+        GL_RGB32I,
+        GL_RGBA32I,
+    };
+    constexpr GLenum kGoodIntFormatsWithUnmatchedComponentSizes[] = {
+        GL_R8I, GL_R16I, GL_RG8I, GL_RG16I, GL_RGB8I, GL_RGB16I, GL_RGBA8I, GL_RGBA16I,
+    };
+    constexpr GLenum kGoodUnsignedIntFormats[] = {
+        GL_R32UI,
+        GL_RG32UI,
+        GL_RGB32UI,
+        GL_RGBA32UI,
+    };
+    constexpr GLenum kGoodUnsignedIntFormatsWithUnmatchedComponentSizes[] = {
+        GL_R8UI,   GL_R16UI,   GL_RG8UI,   GL_RG16UI,   GL_RGB10_A2UI,
+        GL_RGB8UI, GL_RGB16UI, GL_RGBA8UI, GL_RGBA16UI,
+    };
+    constexpr GLenum kSnormFormats[] = {
+        GL_R8_SNORM,
+        GL_RG8_SNORM,
+        GL_RGB8_SNORM,
+        GL_RGBA8_SNORM,
+    };
+    constexpr GLenum kFloat16Formats[] = {
+        GL_R16F,
+        GL_RG16F,
+        GL_RGB16F,
+        GL_RGBA16F,
+    };
+    constexpr GLenum kFloat32Formats[] = {
+        GL_R32F,
+        GL_RG32F,
+        GL_RGB32F,
+        GL_RGBA32F,
+    };
+    constexpr GLenum kFloat11Formats[] = {
+        GL_R11F_G11F_B10F,
+    };
+    constexpr GLenum kDepthAndOrStencilFormats[] = {
+        GL_DEPTH_COMPONENT16,
+        GL_DEPTH_COMPONENT24,
+        GL_DEPTH_COMPONENT32F,
+        GL_DEPTH24_STENCIL8,
+    };
+
+    GLTexture texture;
+    glBindTexture(GL_TEXTURE_2D, texture);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+
+    ANGLE_GL_PROGRAM(floatCopyVerifyProgram, essl1_shaders::vs::Texture2D(),
+                     essl1_shaders::fs::Texture2D());
+
+    constexpr char kEssl3CopyVerifyVS[] = R"(#version 300 es
+in vec4 a_position;
+out vec2 v_texCoord;
+void main()
+{
+    gl_Position = vec4(a_position.xy, 0.0, 1.0);
+    v_texCoord = a_position.xy * 0.5 + vec2(0.5);
+})";
+
+    constexpr char kIntCopyVerifyFS[] = R"(#version 300 es
+precision highp float;
+precision highp int;
+precision highp isampler2D;
+uniform isampler2D u_tex;
+in vec2 v_texCoord;
+out ivec4 o_color;
+void main()
+{
+    o_color = texture(u_tex, v_texCoord);
+})";
+    ANGLE_GL_PROGRAM(intCopyVerifyProgram, kEssl3CopyVerifyVS, kIntCopyVerifyFS);
+
+    constexpr char kUintCopyVerifyFS[] = R"(#version 300 es
+precision highp float;
+precision highp int;
+precision highp usampler2D;
+uniform usampler2D u_tex;
+in vec2 v_texCoord;
+out uvec4 o_color;
+void main()
+{
+    o_color = texture(u_tex, v_texCoord);
+})";
+    ANGLE_GL_PROGRAM(uintCopyVerifyProgram, kEssl3CopyVerifyVS, kUintCopyVerifyFS);
+
+    constexpr std::array<GLint, 4> kFullIntColor = {17, -42, 103, -120};
+    constexpr std::array<GLint, 4> kSubIntColor  = {-85, 64, -19, 91};
+    auto expectedSampledIntColor = [](GLenum destFormat,
+                                      const std::array<GLint, 4> &src) -> std::array<GLint, 4> {
+        switch (destFormat)
+        {
+            case GL_R32I:
+                return {src[0], 0, 0, 1};
+            case GL_RG32I:
+                return {src[0], src[1], 0, 1};
+            case GL_RGB32I:
+                return {src[0], src[1], src[2], 1};
+            case GL_RGBA32I:
+                return src;
+            default:
+                UNREACHABLE();
+                return {0, 0, 0, 0};
+        }
+    };
+
+    constexpr std::array<GLuint, 4> kFullUintColor = {31u, 79u, 151u, 223u};
+    constexpr std::array<GLuint, 4> kSubUintColor  = {211u, 139u, 67u, 19u};
+    auto expectedSampledUintColor = [](GLenum destFormat,
+                                       const std::array<GLuint, 4> &src) -> std::array<GLuint, 4> {
+        switch (destFormat)
+        {
+            case GL_R32UI:
+                return {src[0], 0u, 0u, 1u};
+            case GL_RG32UI:
+                return {src[0], src[1], 0u, 1u};
+            case GL_RGB32UI:
+                return {src[0], src[1], src[2], 1u};
+            case GL_RGBA32UI:
+                return src;
+            default:
+                UNREACHABLE();
+                return {0u, 0u, 0u, 0u};
+        }
+    };
+
+    auto testFormat = [&](GLenum internalformat, GLenum srcInternalformat, GLenum srcFormat,
+                          GLenum srcType, GLenum fboAttachmentType, GLenum expectedError,
+                          GLenum altExpectedError = GL_NONE) {
+        SCOPED_TRACE(testing::Message() << "srcInternalformat=0x" << std::hex << srcInternalformat
+                                        << " => internalformat=0x" << internalformat);
+        GLFramebuffer fbo;
+        GLTexture srcTexture;
+        glBindTexture(GL_TEXTURE_2D, srcTexture);
+        glTexImage2D(GL_TEXTURE_2D, 0, srcInternalformat, 64, 64, 0, srcFormat, srcType, nullptr);
+        glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, fboAttachmentType, GL_TEXTURE_2D, srcTexture, 0);
+        EXPECT_GLENUM_EQ(GL_FRAMEBUFFER_COMPLETE, glCheckFramebufferStatus(GL_FRAMEBUFFER));
+
+        if (expectedError == GL_NO_ERROR)
+        {
+            if (srcType == GL_INT)
+            {
+                glClearBufferiv(GL_COLOR, 0, kFullIntColor.data());
+            }
+            else if (srcType == GL_UNSIGNED_INT)
+            {
+                glClearBufferuiv(GL_COLOR, 0, kFullUintColor.data());
+            }
+            else
+            {
+                glClearColor(kCopyTestFullColor[0], kCopyTestFullColor[1], kCopyTestFullColor[2],
+                             kCopyTestFullColor[3]);
+                glClear(GL_COLOR_BUFFER_BIT);
+            }
+        }
+
+        glBindTexture(GL_TEXTURE_2D, texture);
+        glCopyTexImage2D(GL_TEXTURE_2D, 0, internalformat, 0, 0, 64, 64, 0);
+        if (expectedError == GL_NO_ERROR)
+        {
+            EXPECT_GL_NO_ERROR();
+            if (srcType == GL_INT)
+            {
+                glClearBufferiv(GL_COLOR, 0, kSubIntColor.data());
+            }
+            else if (srcType == GL_UNSIGNED_INT)
+            {
+                glClearBufferuiv(GL_COLOR, 0, kSubUintColor.data());
+            }
+            else
+            {
+                glClearColor(kCopyTestSubColor[0], kCopyTestSubColor[1], kCopyTestSubColor[2],
+                             kCopyTestSubColor[3]);
+                glClear(GL_COLOR_BUFFER_BIT);
+            }
+            glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, 32, 32);
+            EXPECT_GL_NO_ERROR();
+
+            if (srcType == GL_INT)
+            {
+                GLFramebuffer verifyFbo;
+                GLRenderbuffer verifyRbo;
+                glBindFramebuffer(GL_FRAMEBUFFER, verifyFbo);
+                glBindRenderbuffer(GL_RENDERBUFFER, verifyRbo);
+                glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA32I, getWindowWidth(),
+                                      getWindowHeight());
+                glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER,
+                                          verifyRbo);
+                ASSERT_GLENUM_EQ(GL_FRAMEBUFFER_COMPLETE, glCheckFramebufferStatus(GL_FRAMEBUFFER));
+                drawQuad(intCopyVerifyProgram, "a_position", 0.5f, 1.0f, true);
+                EXPECT_GL_NO_ERROR();
+
+                std::array<GLint, 4> actualSub  = {};
+                std::array<GLint, 4> actualFull = {};
+                glReadPixels(getWindowWidth() / 4, getWindowHeight() / 4, 1, 1, GL_RGBA_INTEGER,
+                             GL_INT, actualSub.data());
+                glReadPixels(getWindowWidth() * 3 / 4, getWindowHeight() * 3 / 4, 1, 1,
+                             GL_RGBA_INTEGER, GL_INT, actualFull.data());
+                EXPECT_GL_NO_ERROR();
+                EXPECT_EQ(expectedSampledIntColor(internalformat, kSubIntColor), actualSub);
+                EXPECT_EQ(expectedSampledIntColor(internalformat, kFullIntColor), actualFull);
+            }
+            else if (srcType == GL_UNSIGNED_INT)
+            {
+                GLFramebuffer verifyFbo;
+                GLRenderbuffer verifyRbo;
+                glBindFramebuffer(GL_FRAMEBUFFER, verifyFbo);
+                glBindRenderbuffer(GL_RENDERBUFFER, verifyRbo);
+                glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA32UI, getWindowWidth(),
+                                      getWindowHeight());
+                glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER,
+                                          verifyRbo);
+                ASSERT_GLENUM_EQ(GL_FRAMEBUFFER_COMPLETE, glCheckFramebufferStatus(GL_FRAMEBUFFER));
+                drawQuad(uintCopyVerifyProgram, "a_position", 0.5f, 1.0f, true);
+                EXPECT_GL_NO_ERROR();
+
+                std::array<GLuint, 4> actualSub  = {};
+                std::array<GLuint, 4> actualFull = {};
+                glReadPixels(getWindowWidth() / 4, getWindowHeight() / 4, 1, 1, GL_RGBA_INTEGER,
+                             GL_UNSIGNED_INT, actualSub.data());
+                glReadPixels(getWindowWidth() * 3 / 4, getWindowHeight() * 3 / 4, 1, 1,
+                             GL_RGBA_INTEGER, GL_UNSIGNED_INT, actualFull.data());
+                EXPECT_GL_NO_ERROR();
+                EXPECT_EQ(expectedSampledUintColor(internalformat, kSubUintColor), actualSub);
+                EXPECT_EQ(expectedSampledUintColor(internalformat, kFullUintColor), actualFull);
+            }
+            else
+            {
+                glBindFramebuffer(GL_FRAMEBUFFER, 0);
+                drawQuad(floatCopyVerifyProgram, essl1_shaders::PositionAttrib(), 0.5f, 1.0f, true);
+                EXPECT_GL_NO_ERROR();
+
+                const GLColor expectedSub =
+                    ExpectedSampledCopyColor(internalformat, kCopyTestSubColor);
+                const GLColor expectedFull =
+                    ExpectedSampledCopyColor(internalformat, kCopyTestFullColor);
+                EXPECT_PIXEL_NEAR(getWindowWidth() / 4, getWindowHeight() / 4, expectedSub.R,
+                                  expectedSub.G, expectedSub.B, expectedSub.A, 2);
+                EXPECT_PIXEL_NEAR(getWindowWidth() * 3 / 4, getWindowHeight() * 3 / 4,
+                                  expectedFull.R, expectedFull.G, expectedFull.B, expectedFull.A,
+                                  2);
+            }
+        }
+        else if (altExpectedError != GL_NONE)
+        {
+            GLenum err = glGetError();
+            EXPECT_TRUE(err == expectedError || err == altExpectedError);
+        }
+        else
+        {
+            EXPECT_GL_ERROR(expectedError);
+        }
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    };
+
+    for (GLenum internalformat : kGoodUnormFormats)
+    {
+        testFormat(internalformat, GL_RGBA, GL_RGBA, GL_UNSIGNED_BYTE, GL_COLOR_ATTACHMENT0,
+                   GL_NO_ERROR);
+        testFormat(internalformat, GL_RGBA8, GL_RGBA, GL_UNSIGNED_BYTE, GL_COLOR_ATTACHMENT0,
+                   GL_NO_ERROR);
+    }
+    for (GLenum internalformat : kGoodUnormFormatsWithUnmatchedComponentSizes)
+    {
+        testFormat(internalformat, GL_RGBA8, GL_RGBA, GL_UNSIGNED_BYTE, GL_COLOR_ATTACHMENT0,
+                   GL_INVALID_OPERATION);
+    }
+
+    for (GLenum internalformat : kGoodSRGBFormats)
+    {
+        testFormat(internalformat, GL_SRGB8_ALPHA8, GL_RGBA, GL_UNSIGNED_BYTE, GL_COLOR_ATTACHMENT0,
+                   GL_NO_ERROR);
+    }
+
+    for (GLenum internalformat : kGoodIntFormats)
+    {
+        testFormat(internalformat, GL_RGBA32I, GL_RGBA_INTEGER, GL_INT, GL_COLOR_ATTACHMENT0,
+                   GL_NO_ERROR);
+    }
+    for (GLenum internalformat : kGoodIntFormatsWithUnmatchedComponentSizes)
+    {
+        testFormat(internalformat, GL_RGBA32I, GL_RGBA_INTEGER, GL_INT, GL_COLOR_ATTACHMENT0,
+                   GL_INVALID_OPERATION);
+    }
+
+    for (GLenum internalformat : kGoodUnsignedIntFormats)
+    {
+        testFormat(internalformat, GL_RGBA32UI, GL_RGBA_INTEGER, GL_UNSIGNED_INT,
+                   GL_COLOR_ATTACHMENT0, GL_NO_ERROR);
+    }
+    for (GLenum internalformat : kGoodUnsignedIntFormatsWithUnmatchedComponentSizes)
+    {
+        testFormat(internalformat, GL_RGBA32UI, GL_RGBA_INTEGER, GL_UNSIGNED_INT,
+                   GL_COLOR_ATTACHMENT0, GL_INVALID_OPERATION);
+    }
+
+    for (GLenum internalformat : kSnormFormats)
+    {
+        testFormat(internalformat, GL_RGBA8, GL_RGBA, GL_UNSIGNED_BYTE, GL_COLOR_ATTACHMENT0,
+                   GL_INVALID_ENUM, GL_INVALID_OPERATION);
+    }
+
+    if (EnsureGLExtensionEnabled("GL_EXT_color_buffer_float"))
+    {
+        for (GLenum internalformat : kFloat16Formats)
+        {
+            testFormat(internalformat, GL_RGBA16F, GL_RGBA, GL_FLOAT, GL_COLOR_ATTACHMENT0,
+                       GL_NO_ERROR);
+        }
+        for (GLenum internalformat : kFloat32Formats)
+        {
+            testFormat(internalformat, GL_RGBA32F, GL_RGBA, GL_FLOAT, GL_COLOR_ATTACHMENT0,
+                       GL_NO_ERROR);
+        }
+        for (GLenum internalformat : kFloat11Formats)
+        {
+            testFormat(internalformat, GL_R11F_G11F_B10F, GL_RGB, GL_FLOAT, GL_COLOR_ATTACHMENT0,
+                       GL_NO_ERROR);
+        }
+
+        for (GLenum internalformat : kFloat32Formats)
+        {
+            testFormat(internalformat, GL_RGBA16F, GL_RGBA, GL_FLOAT, GL_COLOR_ATTACHMENT0,
+                       GL_INVALID_OPERATION);
+        }
+        for (GLenum internalformat : kFloat11Formats)
+        {
+            testFormat(internalformat, GL_RGBA16F, GL_RGBA, GL_FLOAT, GL_COLOR_ATTACHMENT0,
+                       GL_INVALID_OPERATION);
+        }
+
+        for (GLenum internalformat : kFloat16Formats)
+        {
+            testFormat(internalformat, GL_RGBA32F, GL_RGBA, GL_FLOAT, GL_COLOR_ATTACHMENT0,
+                       GL_INVALID_OPERATION);
+        }
+        for (GLenum internalformat : kFloat11Formats)
+        {
+            testFormat(internalformat, GL_RGBA32F, GL_RGBA, GL_FLOAT, GL_COLOR_ATTACHMENT0,
+                       GL_INVALID_OPERATION);
+        }
+
+        for (GLenum internalformat : kFloat16Formats)
+        {
+            testFormat(internalformat, GL_R11F_G11F_B10F, GL_RGB, GL_FLOAT, GL_COLOR_ATTACHMENT0,
+                       GL_INVALID_OPERATION);
+        }
+        for (GLenum internalformat : kFloat32Formats)
+        {
+            testFormat(internalformat, GL_R11F_G11F_B10F, GL_RGB, GL_FLOAT, GL_COLOR_ATTACHMENT0,
+                       GL_INVALID_OPERATION);
+        }
+    }
+
+    for (GLenum internalformat : kDepthAndOrStencilFormats)
+    {
+        testFormat(internalformat, GL_DEPTH24_STENCIL8, GL_DEPTH_STENCIL, GL_UNSIGNED_INT_24_8,
+                   GL_DEPTH_STENCIL_ATTACHMENT, GL_INVALID_ENUM, GL_INVALID_OPERATION);
+    }
+}
+
+// Verify that glCopyTexImage2D into unsized internal formats from floating-point framebuffers
+// preserves the floating-point component type in TextureState (both for out-of-bounds copies that
+// take the setImage + copySubImage path and for in-bounds copies that are subsequently attached to
+// another framebuffer and copied from).
+TEST_P(WebGLCompatibilityTest, CopyTexImageFromFloatFramebufferPreservesType)
+{
+    const bool isWebGL2 = getClientMajorVersion() >= 3;
+    if (!isWebGL2)
+    {
+        ANGLE_SKIP_TEST_IF(!EnsureGLExtensionEnabled("GL_OES_texture_half_float"));
+    }
+    ANGLE_SKIP_TEST_IF(!EnsureGLExtensionEnabled("GL_EXT_color_buffer_half_float"));
+
+    ANGLE_GL_PROGRAM(copyVerifyProgram, essl1_shaders::vs::Texture2D(),
+                     essl1_shaders::fs::Texture2D());
+
+    auto runTestForType = [&](GLenum srcInternalFormat, GLenum srcType,
+                              const std::vector<GLenum> &destFormats,
+                              GLenum intermediateInternalFormat) {
+        SCOPED_TRACE(testing::Message() << "srcInternalFormat=0x" << std::hex << srcInternalFormat
+                                        << " srcType=0x" << srcType);
+        constexpr GLsizei kSize = 8;
+
+        GLTexture srcTex;
+        glBindTexture(GL_TEXTURE_2D, srcTex);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glTexImage2D(GL_TEXTURE_2D, 0, srcInternalFormat, kSize, kSize, 0, GL_RGBA, srcType,
+                     nullptr);
+        ASSERT_GL_NO_ERROR();
+
+        GLFramebuffer srcFbo;
+        glBindFramebuffer(GL_FRAMEBUFFER, srcFbo);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, srcTex, 0);
+        ASSERT_GLENUM_EQ(GL_FRAMEBUFFER_COMPLETE, glCheckFramebufferStatus(GL_FRAMEBUFFER));
+
+        // glCopyTexImage2D into intermediateTex, followed by attaching that texture to a second
+        // FBO, querying its component type, reading pixels as float, and copying from the second
+        // FBO into destination formats. On the GL backend, if Texture::copyImage recorded
+        // GL_UNSIGNED_BYTE in TextureState, the second FBO's attachment format and implementation
+        // color read type would be GL_UNSIGNED_BYTE while the native texture is floating-point,
+        // causing componentType queries, float glReadPixels, and subsequent copies from the second
+        // FBO to fail.
+        glBindFramebuffer(GL_FRAMEBUFFER, srcFbo);
+        glClearColor(kCopyTestFullColor[0], kCopyTestFullColor[1], kCopyTestFullColor[2],
+                     kCopyTestFullColor[3]);
+        glClear(GL_COLOR_BUFFER_BIT);
+
+        GLTexture intermediateTex;
+        glBindTexture(GL_TEXTURE_2D, intermediateTex);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glCopyTexImage2D(GL_TEXTURE_2D, 0, intermediateInternalFormat, 0, 0, kSize, kSize, 0);
+        ASSERT_GL_NO_ERROR();
+
+        GLFramebuffer intermediateFbo;
+        glBindFramebuffer(GL_FRAMEBUFFER, intermediateFbo);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, intermediateTex,
+                               0);
+        ASSERT_GLENUM_EQ(GL_FRAMEBUFFER_COMPLETE, glCheckFramebufferStatus(GL_FRAMEBUFFER));
+
+        GLint componentType = 0;
+        glGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                                              GL_FRAMEBUFFER_ATTACHMENT_COMPONENT_TYPE_EXT,
+                                              &componentType);
+        EXPECT_GL_NO_ERROR();
+        if (isWebGL2 || IsOpenGL())
+        {
+            EXPECT_GLENUM_EQ(GL_FLOAT, componentType);
+            std::array<float, 4> readPixel = {};
+            glReadPixels(0, 0, 1, 1, GL_RGBA, GL_FLOAT, readPixel.data());
+            EXPECT_GL_NO_ERROR();
+            for (size_t i = 0; i < 4; ++i)
+            {
+                EXPECT_NEAR(kCopyTestFullColor[i], readPixel[i], 0.02f);
+            }
+        }
+        else
+        {
+            EXPECT_TRUE(componentType == GL_FLOAT || componentType == GL_UNSIGNED_NORMALIZED_EXT);
+        }
+
+        for (GLenum dstFormat : destFormats)
+        {
+            SCOPED_TRACE(testing::Message() << "Chained dstFormat=0x" << std::hex << dstFormat);
+            glBindFramebuffer(GL_FRAMEBUFFER, intermediateFbo);
+            glClearColor(kCopyTestFullColor[0], kCopyTestFullColor[1], kCopyTestFullColor[2],
+                         kCopyTestFullColor[3]);
+            glClear(GL_COLOR_BUFFER_BIT);
+
+            GLTexture finalTex;
+            glBindTexture(GL_TEXTURE_2D, finalTex);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            glCopyTexImage2D(GL_TEXTURE_2D, 0, dstFormat, 0, 0, kSize, kSize, 0);
+            EXPECT_GL_NO_ERROR();
+
+            glClearColor(kCopyTestSubColor[0], kCopyTestSubColor[1], kCopyTestSubColor[2],
+                         kCopyTestSubColor[3]);
+            glClear(GL_COLOR_BUFFER_BIT);
+            glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, kSize / 2, kSize / 2);
+            EXPECT_GL_NO_ERROR();
+
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            drawQuad(copyVerifyProgram, essl1_shaders::PositionAttrib(), 0.5f, 1.0f, true);
+            EXPECT_GL_NO_ERROR();
+
+            const GLColor expectedSub  = ExpectedSampledCopyColor(dstFormat, kCopyTestSubColor);
+            const GLColor expectedFull = ExpectedSampledCopyColor(dstFormat, kCopyTestFullColor);
+            EXPECT_PIXEL_NEAR(getWindowWidth() / 4, getWindowHeight() / 4, expectedSub.R,
+                              expectedSub.G, expectedSub.B, expectedSub.A, 2);
+            EXPECT_PIXEL_NEAR(getWindowWidth() * 3 / 4, getWindowHeight() * 3 / 4, expectedFull.R,
+                              expectedFull.G, expectedFull.B, expectedFull.A, 2);
+        }
+
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    };
+
+    if (isWebGL2)
+    {
+        runTestForType(GL_RGBA16F, GL_HALF_FLOAT, {GL_R16F, GL_RG16F, GL_RGB16F, GL_RGBA16F},
+                       GL_RGBA16F);
+        if (EnsureGLExtensionEnabled("GL_EXT_color_buffer_float"))
+        {
+            runTestForType(GL_RGBA32F, GL_FLOAT, {GL_R32F, GL_RG32F, GL_RGB32F, GL_RGBA32F},
+                           GL_RGBA32F);
+        }
+    }
+    else
+    {
+        const std::vector<GLenum> kUnsizedDestFormats = {GL_RGBA, GL_RGB, GL_LUMINANCE, GL_ALPHA,
+                                                         GL_LUMINANCE_ALPHA};
+        runTestForType(GL_RGBA, GL_HALF_FLOAT_OES, kUnsizedDestFormats, GL_RGBA);
+        if (EnsureGLExtensionEnabled("GL_OES_texture_float") &&
+            EnsureGLExtensionEnabled("GL_WEBGL_color_buffer_float"))
+        {
+            runTestForType(GL_RGBA, GL_FLOAT, kUnsizedDestFormats, GL_RGBA);
+        }
+    }
 }
 
 // Test that drawing GL_POINTS without setting gl_PointSize in the vertex shader
@@ -8440,12 +10202,120 @@ TEST_P(WebGL2CompatibilityTest, DrawLargeIndexOOB)
     }
 }
 
-ANGLE_INSTANTIATE_TEST_ES2_AND_ES3(WebGLCompatibilityTest);
+void WebGL2CompatibilityTest::testOverwrittenIndicesPast4GiB(
+    const std::function<void(GLintptr offset, const std::vector<GLuint> &indices)> &overwrite)
+{
+    ANGLE_SKIP_TEST_IF(sizeof(GLintptr) < sizeof(uint64_t));
+    // Out-of-bounds indices are only rejected when the backend can't clamp them.
+    ANGLE_SKIP_TEST_IF(IsGLExtensionEnabled("GL_KHR_robust_buffer_access_behavior"));
 
-ANGLE_INSTANTIATE_TEST_ES2(WebGL1CompatibilityTest);
+    constexpr char kVS[] =
+        R"(attribute float a_pos;
+void main()
+{
+    gl_Position = vec4(a_pos, a_pos, a_pos, 1.0);
+    gl_PointSize = 1.0;
+})";
 
-GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(WebGL2CompatibilityTest);
-ANGLE_INSTANTIATE_TEST_ES3(WebGL2CompatibilityTest);
+    ANGLE_GL_PROGRAM(program, kVS, essl1_shaders::fs::Red());
+    GLint posLocation = glGetAttribLocation(program, "a_pos");
+    ASSERT_NE(-1, posLocation);
+    glUseProgram(program);
+
+    constexpr GLuint kVertexCount = 3;
+    GLBuffer vertexBuffer;
+    glBindBuffer(GL_ARRAY_BUFFER, vertexBuffer);
+    glBufferData(GL_ARRAY_BUFFER, kVertexCount * sizeof(GLfloat), nullptr, GL_STATIC_DRAW);
+    glEnableVertexAttribArray(posLocation);
+    glVertexAttribPointer(posLocation, 1, GL_FLOAT, GL_FALSE, 0, nullptr);
+
+    constexpr GLintptr kOffset        = (GLintptr{1} << 32) + 0x10000;
+    constexpr GLintptr kControlOffset = kOffset + 0x8000;
+    constexpr GLsizeiptr kBufferSize  = kOffset + 0x10000;
+    constexpr GLsizei kIndexCount     = 16;
+
+    std::vector<GLuint> inBoundsIndices(kIndexCount);
+    for (GLsizei i = 0; i < kIndexCount; ++i)
+    {
+        inBoundsIndices[i] = i % kVertexCount;
+    }
+    // Just past the end of the vertex buffer, so a wrongly admitted draw stays near it.
+    const std::vector<GLuint> outOfBoundsIndices(kIndexCount, kVertexCount);
+    const GLsizeiptr indicesSize = kIndexCount * sizeof(GLuint);
+
+    GLBuffer indexBuffer;
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, indexBuffer);
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER, kBufferSize, nullptr, GL_STATIC_DRAW);
+    const GLenum allocationError = glGetError();
+    // Skip, rather than pass, where the device can't allocate a buffer this large.
+    ANGLE_SKIP_TEST_IF(allocationError == GL_OUT_OF_MEMORY);
+    ASSERT_GLENUM_EQ(GL_NO_ERROR, allocationError);
+
+    // Check that out-of-bounds indices this far into the buffer are rejected at all.
+    glBufferSubData(GL_ELEMENT_ARRAY_BUFFER, kControlOffset, indicesSize,
+                    outOfBoundsIndices.data());
+    glDrawElements(GL_POINTS, kIndexCount, GL_UNSIGNED_INT,
+                   reinterpret_cast<const void *>(kControlOffset));
+    ASSERT_GL_ERROR(GL_INVALID_OPERATION);
+
+    // Cache the index range of in-bounds indices, then overwrite them.
+    glBufferSubData(GL_ELEMENT_ARRAY_BUFFER, kOffset, indicesSize, inBoundsIndices.data());
+    glDrawElements(GL_POINTS, kIndexCount, GL_UNSIGNED_INT,
+                   reinterpret_cast<const void *>(kOffset));
+    ASSERT_GL_NO_ERROR();
+
+    overwrite(kOffset, outOfBoundsIndices);
+    ASSERT_GL_NO_ERROR();
+
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, indexBuffer);
+    glDrawElements(GL_POINTS, kIndexCount, GL_UNSIGNED_INT,
+                   reinterpret_cast<const void *>(kOffset));
+    EXPECT_GL_ERROR(GL_INVALID_OPERATION);
+}
+
+// Test that bufferSubData past 4GiB invalidates the cached index range of the indices it
+// overwrites.
+TEST_P(WebGL2CompatibilityTest, BufferSubDataPast4GiBInvalidatesIndexRange)
+{
+    testOverwrittenIndicesPast4GiB([](GLintptr offset, const std::vector<GLuint> &indices) {
+        glBufferSubData(GL_ELEMENT_ARRAY_BUFFER, offset, indices.size() * sizeof(GLuint),
+                        indices.data());
+    });
+}
+
+// Test that copyBufferSubData past 4GiB invalidates the cached index range of the indices it
+// overwrites.
+TEST_P(WebGL2CompatibilityTest, CopyBufferSubDataPast4GiBInvalidatesIndexRange)
+{
+    GLBuffer sourceBuffer;
+    testOverwrittenIndicesPast4GiB(
+        [&sourceBuffer](GLintptr offset, const std::vector<GLuint> &indices) {
+            const GLsizeiptr size = indices.size() * sizeof(GLuint);
+            GLint indexBuffer     = 0;
+            glGetIntegerv(GL_ELEMENT_ARRAY_BUFFER_BINDING, &indexBuffer);
+
+            // WebGL only allows copies between buffers first bound as element array buffers.
+            glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, sourceBuffer);
+            glBufferData(GL_ELEMENT_ARRAY_BUFFER, size, indices.data(), GL_STATIC_DRAW);
+            glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, indexBuffer);
+
+            glBindBuffer(GL_COPY_READ_BUFFER, sourceBuffer);
+            glCopyBufferSubData(GL_COPY_READ_BUFFER, GL_ELEMENT_ARRAY_BUFFER, 0, offset, size);
+        });
+}
+
+// Test that mapBufferRange for writing past 4GiB invalidates the cached index range of the indices
+// it overwrites.
+TEST_P(WebGL2CompatibilityTest, MapBufferRangePast4GiBInvalidatesIndexRange)
+{
+    testOverwrittenIndicesPast4GiB([](GLintptr offset, const std::vector<GLuint> &indices) {
+        const GLsizeiptr size = indices.size() * sizeof(GLuint);
+        void *mapped = glMapBufferRange(GL_ELEMENT_ARRAY_BUFFER, offset, size, GL_MAP_WRITE_BIT);
+        ASSERT_NE(nullptr, mapped);
+        ANGLE_UNSAFE_TODO(memcpy(mapped, indices.data(), size));
+        EXPECT_GL_TRUE(glUnmapBuffer(GL_ELEMENT_ARRAY_BUFFER));
+    });
+}
 
 // Tests that calling draw with a uniform buffer bound range that exceeds the buffer size
 // correctly generates an error in hardened contexts.
@@ -8499,6 +10369,859 @@ TEST_P(HardenedContextTest, UniformBufferRangeExceedsSize)
     EXPECT_GL_ERROR(GL_INVALID_OPERATION);
 }
 
+class HardenedContextTestRestrictBaseLevel : public HardenedContextTest
+{};
+
+// Test that base level cannot be non-zero when there are incompatibly defined levels in the range
+// of levels up to max.
+TEST_P(HardenedContextTestRestrictBaseLevel, Tex2D)
+{
+    const bool hasCopyTexture = EnsureGLExtensionEnabled("GL_CHROMIUM_copy_texture");
+
+    constexpr uint32_t kWidth  = 100;
+    constexpr uint32_t kHeight = 111;
+
+    // Setup source for copy
+    GLTexture src;
+    glBindTexture(GL_TEXTURE_2D, src);
+    for (uint32_t level = 0; level < 5; ++level)
+    {
+        glTexImage2D(GL_TEXTURE_2D, level, GL_RGBA, kWidth >> level, kHeight >> level, 0, GL_RGBA,
+                     GL_UNSIGNED_BYTE, nullptr);
+    }
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 4);
+    GLFramebuffer fbo;
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, src, 0);
+    ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
+
+    GLTexture texture;
+    glBindTexture(GL_TEXTURE_2D, texture);
+
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, kWidth, kHeight, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+    EXPECT_GL_NO_ERROR();
+
+    // Can define incompatible level while base level is 0
+    glTexImage2D(GL_TEXTURE_2D, 3, GL_RGB, kWidth >> 3, kHeight >> 3, 0, GL_RGB, GL_UNSIGNED_BYTE,
+                 nullptr);
+    EXPECT_GL_NO_ERROR();
+
+    // Cannot change base level to this incompatible level
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 3);
+    EXPECT_GL_ERROR(GL_INVALID_OPERATION);
+
+    // Can define compatible level 1
+    glTexImage2D(GL_TEXTURE_2D, 1, GL_RGBA, kWidth >> 1, kHeight >> 1, 0, GL_RGBA, GL_UNSIGNED_BYTE,
+                 nullptr);
+    EXPECT_GL_NO_ERROR();
+
+    // Cannot change base level to outside the valid [0, 1] range
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 2);
+    EXPECT_GL_ERROR(GL_INVALID_OPERATION);
+
+    // Cannot change base level to level 1 because of level 3 that is incompatible.  If we
+    // allowed this (assuming the texture would only use levels 0 and 1, because there's nothing
+    // at level 2), then level 2 could be compatibly defined after, leading to a chain from 0 to
+    // 3 that is not compatible.
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 1);
+    EXPECT_GL_ERROR(GL_INVALID_OPERATION);
+
+    // Setting MAX_LEVEL to 1, we still cannot switch BASE_LEVEL to 1, because there's no
+    // restriction on MAX_LEVEL.  Otherwise, the test could switch MAX_LEVEL to 1, set
+    // BASE_LEVEL to 1, then switch MAX_LEVEL back to 1000 and include the incompatible level 3
+    // again.
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 1);
+    EXPECT_GL_NO_ERROR();
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 1);
+    EXPECT_GL_ERROR(GL_INVALID_OPERATION);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 3);
+    EXPECT_GL_NO_ERROR();
+
+    // Make level 3 compatible
+    glTexImage2D(GL_TEXTURE_2D, 3, GL_RGBA, kWidth >> 3, kHeight >> 3, 0, GL_RGBA, GL_UNSIGNED_BYTE,
+                 nullptr);
+    EXPECT_GL_NO_ERROR();
+
+    // Cannot change base level to 1 because level 2 is not defined but level 3 is, even if
+    // MAX_LEVEL excludes level 3.
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 1);
+    EXPECT_GL_ERROR(GL_INVALID_OPERATION);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 1);
+    EXPECT_GL_NO_ERROR();
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 1);
+    EXPECT_GL_ERROR(GL_INVALID_OPERATION);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 3);
+    EXPECT_GL_NO_ERROR();
+
+    // Define level 2 compatibly as well
+    glTexImage2D(GL_TEXTURE_2D, 2, GL_RGBA, kWidth >> 2, kHeight >> 2, 0, GL_RGBA, GL_UNSIGNED_BYTE,
+                 nullptr);
+    EXPECT_GL_NO_ERROR();
+
+    // Base level can now be changed
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 1);
+    EXPECT_GL_NO_ERROR();
+
+    // Now that base level has changed, cannot incompatibly redefine any level.
+    for (uint32_t level = 0; level < 5; ++level)
+    {
+        // Incompatible format:
+        glTexImage2D(GL_TEXTURE_2D, level, GL_RGB, kWidth >> level, kHeight >> level, 0, GL_RGB,
+                     GL_UNSIGNED_BYTE, nullptr);
+        EXPECT_GL_ERROR(GL_INVALID_OPERATION);
+        glCopyTexImage2D(GL_TEXTURE_2D, level, GL_RGB, 0, 0, kWidth >> level, kHeight >> level, 0);
+        EXPECT_GL_ERROR(GL_INVALID_OPERATION);
+        // Incompatible width:
+        glTexImage2D(GL_TEXTURE_2D, level, GL_RGBA, (kWidth >> level) + 1, kHeight >> level, 0,
+                     GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        EXPECT_GL_ERROR(GL_INVALID_OPERATION);
+        glCopyTexImage2D(GL_TEXTURE_2D, level, GL_RGBA, 0, 0, (kWidth >> level) + 2,
+                         kHeight >> level, 0);
+        EXPECT_GL_ERROR(GL_INVALID_OPERATION);
+        // Incompatible height:
+        glTexImage2D(GL_TEXTURE_2D, level, GL_RGBA, kWidth >> level, (kHeight >> level) + 1, 0,
+                     GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        EXPECT_GL_ERROR(GL_INVALID_OPERATION);
+        glCopyTexImage2D(GL_TEXTURE_2D, level, GL_RGBA, 0, 0, kWidth >> level,
+                         (kHeight >> level) + 2, 0);
+        EXPECT_GL_ERROR(GL_INVALID_OPERATION);
+
+        // Compatible is ok:
+        glTexImage2D(GL_TEXTURE_2D, level, GL_RGBA, kWidth >> level, kHeight >> level, 0, GL_RGBA,
+                     GL_UNSIGNED_BYTE, nullptr);
+        EXPECT_GL_NO_ERROR();
+        glCopyTexImage2D(GL_TEXTURE_2D, level, GL_RGBA, 0, 0, kWidth >> level, kHeight >> level, 0);
+        EXPECT_GL_NO_ERROR();
+
+        if (hasCopyTexture)
+        {
+            // Incompatible format:
+            glCopyTextureCHROMIUM(src, level, GL_TEXTURE_2D, texture, level, GL_RGB,
+                                  GL_UNSIGNED_BYTE, GL_FALSE, GL_FALSE, GL_FALSE);
+            EXPECT_GL_ERROR(GL_INVALID_OPERATION);
+            // Incompatible width/height:
+            glCopyTextureCHROMIUM(src, (level + 1) % 5, GL_TEXTURE_2D, texture, level, GL_RGBA,
+                                  GL_UNSIGNED_BYTE, GL_FALSE, GL_FALSE, GL_FALSE);
+            EXPECT_GL_ERROR(GL_INVALID_OPERATION);
+
+            // Compatible is ok:
+            glCopyTextureCHROMIUM(src, level, GL_TEXTURE_2D, texture, level, GL_RGBA,
+                                  GL_UNSIGNED_BYTE, GL_FALSE, GL_FALSE, GL_FALSE);
+            EXPECT_GL_NO_ERROR();
+        }
+    }
+
+    // Incompatible redefinition when base level is 0 is allowed.
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 0);
+    EXPECT_GL_NO_ERROR();
+
+    for (uint32_t level = 0; level < 5; ++level)
+    {
+        // Incompatible format:
+        glTexImage2D(GL_TEXTURE_2D, level, GL_RGB, kWidth >> level, kHeight >> level, 0, GL_RGB,
+                     GL_UNSIGNED_BYTE, nullptr);
+        glCopyTexImage2D(GL_TEXTURE_2D, level, GL_RGB, 0, 0, kWidth >> level, kHeight >> level, 0);
+        // Incompatible width:
+        glTexImage2D(GL_TEXTURE_2D, level, GL_RGBA, (kWidth >> level) + 1, kHeight >> level, 0,
+                     GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        glCopyTexImage2D(GL_TEXTURE_2D, level, GL_RGBA, 0, 0, (kWidth >> level) + 2,
+                         kHeight >> level, 0);
+        // Incompatible height:
+        glTexImage2D(GL_TEXTURE_2D, level, GL_RGBA, kWidth >> level, (kHeight >> level) + 1, 0,
+                     GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        glCopyTexImage2D(GL_TEXTURE_2D, level, GL_RGBA, 0, 0, kWidth >> level,
+                         (kHeight >> level) + 2, 0);
+
+        if (hasCopyTexture)
+        {
+            // Incompatible format:
+            glCopyTextureCHROMIUM(src, level, GL_TEXTURE_2D, texture, level, GL_RGB,
+                                  GL_UNSIGNED_BYTE, GL_FALSE, GL_FALSE, GL_FALSE);
+            // Incompatible width/height:
+            glCopyTextureCHROMIUM(src, (level + 1) % 5, GL_TEXTURE_2D, texture, level, GL_RGBA,
+                                  GL_UNSIGNED_BYTE, GL_FALSE, GL_FALSE, GL_FALSE);
+        }
+
+        EXPECT_GL_NO_ERROR();
+    }
+}
+
+// Test that base level cannot be non-zero when there are incompatibly defined levels in the range
+// of levels up to max.
+TEST_P(HardenedContextTestRestrictBaseLevel, Tex2DCompressed)
+{
+    // Either of these must be supported on WebGL 2.0, so likely for the test to not get skipped.
+    const bool hasBC1  = EnsureGLExtensionEnabled("GL_EXT_texture_compression_dxt1");
+    const bool hasETC2 = EnsureGLExtensionEnabled("GL_ANGLE_compressed_texture_etc");
+    ANGLE_SKIP_TEST_IF(!hasBC1 && !hasETC2);
+    const GLenum format  = hasBC1 ? GL_COMPRESSED_RGB_S3TC_DXT1_EXT : GL_COMPRESSED_RGB8_ETC2;
+    const GLenum format2 = hasBC1 ? GL_COMPRESSED_RGBA_S3TC_DXT1_EXT : GL_COMPRESSED_SRGB8_ETC2;
+
+    const bool hasCopyTexture = EnsureGLExtensionEnabled("GL_CHROMIUM_compressed_copy_texture");
+
+    constexpr uint32_t kWidth  = 128;
+    constexpr uint32_t kHeight = 256;
+
+    // Both BC1 and ETC2 consume 8 bytes for 4x4 blocks, consuming kWidth*kHeight/2 bytes.
+    auto imageSize = [](uint32_t w, uint32_t h) { return w * h / 2; };
+
+    GLTexture texture;
+    glBindTexture(GL_TEXTURE_2D, texture);
+
+    glCompressedTexImage2D(GL_TEXTURE_2D, 0, format, kWidth, kHeight, 0, imageSize(kWidth, kHeight),
+                           nullptr);
+    EXPECT_GL_NO_ERROR();
+
+    // Can define incompatible level while base level is 0
+    glCompressedTexImage2D(GL_TEXTURE_2D, 3, format2, kWidth >> 3, kHeight >> 3, 0,
+                           imageSize(kWidth >> 3, kHeight >> 3), nullptr);
+    EXPECT_GL_NO_ERROR();
+
+    // Cannot change base level to this incompatible level
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 3);
+    EXPECT_GL_ERROR(GL_INVALID_OPERATION);
+
+    // Can define compatible level 1
+    glCompressedTexImage2D(GL_TEXTURE_2D, 1, format, kWidth >> 1, kHeight >> 1, 0,
+                           imageSize(kWidth >> 1, kHeight >> 1), nullptr);
+    EXPECT_GL_NO_ERROR();
+
+    // Cannot change base level to outside the valid [0, 1] range
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 2);
+    EXPECT_GL_ERROR(GL_INVALID_OPERATION);
+
+    // Cannot change base level to level 1 because of level 3 that is incompatible.  If we
+    // allowed this (assuming the texture would only use levels 0 and 1, because there's nothing
+    // at level 2), then level 2 could be compatibly defined after, leading to a chain from 0 to
+    // 3 that is not compatible.
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 1);
+    EXPECT_GL_ERROR(GL_INVALID_OPERATION);
+
+    // Setting MAX_LEVEL to 1, we still cannot switch BASE_LEVEL to 1, because there's no
+    // restriction on MAX_LEVEL.  Otherwise, the test could switch MAX_LEVEL to 1, set
+    // BASE_LEVEL to 1, then switch MAX_LEVEL back to 1000 and include the incompatible level 3
+    // again.
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 1);
+    EXPECT_GL_NO_ERROR();
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 1);
+    EXPECT_GL_ERROR(GL_INVALID_OPERATION);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 3);
+    EXPECT_GL_NO_ERROR();
+
+    // Make level 3 compatible
+    glCompressedTexImage2D(GL_TEXTURE_2D, 3, format, kWidth >> 3, kHeight >> 3, 0,
+                           imageSize(kWidth >> 3, kHeight >> 3), nullptr);
+    EXPECT_GL_NO_ERROR();
+
+    // Cannot change base level to 1 because level 2 is not defined but level 3 is, even if
+    // MAX_LEVEL excludes level 3.
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 1);
+    EXPECT_GL_ERROR(GL_INVALID_OPERATION);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 1);
+    EXPECT_GL_NO_ERROR();
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 1);
+    EXPECT_GL_ERROR(GL_INVALID_OPERATION);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 3);
+    EXPECT_GL_NO_ERROR();
+
+    // Define level 2 compatibly as well
+    glCompressedTexImage2D(GL_TEXTURE_2D, 2, format, kWidth >> 2, kHeight >> 2, 0,
+                           imageSize(kWidth >> 2, kHeight >> 2), nullptr);
+    EXPECT_GL_NO_ERROR();
+
+    // Base level can now be changed
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 1);
+    EXPECT_GL_NO_ERROR();
+
+    // Now that base level has changed, cannot incompatibly redefine any level.
+    if (hasCopyTexture)
+    {
+        // Incompatible format:
+        GLTexture src;
+        glBindTexture(GL_TEXTURE_2D, src);
+        glCompressedTexImage2D(GL_TEXTURE_2D, 0, format2, kWidth, kHeight, 0,
+                               imageSize(kWidth, kHeight), nullptr);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
+
+        glCompressedCopyTextureCHROMIUM(src, texture);
+        EXPECT_GL_ERROR(GL_INVALID_OPERATION);
+
+        // Compatible is ok:
+        GLTexture src2;
+        glBindTexture(GL_TEXTURE_2D, src2);
+        glCompressedTexImage2D(GL_TEXTURE_2D, 0, format, kWidth, kHeight, 0,
+                               imageSize(kWidth, kHeight), nullptr);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
+
+        glCompressedCopyTextureCHROMIUM(src2, texture);
+        EXPECT_GL_NO_ERROR();
+    }
+    for (uint32_t level = 0; level < 5; ++level)
+    {
+        // Incompatible format:
+        glCompressedTexImage2D(GL_TEXTURE_2D, level, format2, kWidth >> level, kHeight >> level, 0,
+                               imageSize(kWidth >> level, kHeight >> level), nullptr);
+        EXPECT_GL_ERROR(GL_INVALID_OPERATION);
+        // Incompatible width:
+        glCompressedTexImage2D(GL_TEXTURE_2D, level, format, (kWidth >> level) * 2,
+                               kHeight >> level, 0,
+                               imageSize((kWidth >> level) * 2, kHeight >> level), nullptr);
+        EXPECT_GL_ERROR(GL_INVALID_OPERATION);
+        // Incompatible height:
+        glCompressedTexImage2D(GL_TEXTURE_2D, level, format, kWidth >> level,
+                               (kHeight >> level) * 2, 0,
+                               imageSize(kWidth >> level, (kHeight >> level) * 2), nullptr);
+        EXPECT_GL_ERROR(GL_INVALID_OPERATION);
+
+        // Compatible is ok:
+        glCompressedTexImage2D(GL_TEXTURE_2D, level, format, kWidth >> level, kHeight >> level, 0,
+                               imageSize(kWidth >> level, kHeight >> level), nullptr);
+        EXPECT_GL_NO_ERROR();
+    }
+
+    // Incompatible redefinition when base level is 0 is allowed.
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 0);
+    EXPECT_GL_NO_ERROR();
+
+    for (uint32_t level = 0; level < 5; ++level)
+    {
+        // Incompatible format:
+        glCompressedTexImage2D(GL_TEXTURE_2D, level, format2, kWidth >> level, kHeight >> level, 0,
+                               imageSize(kWidth >> level, kHeight >> level), nullptr);
+        // Incompatible width:
+        glCompressedTexImage2D(GL_TEXTURE_2D, level, format, (kWidth >> level) * 2,
+                               kHeight >> level, 0,
+                               imageSize((kWidth >> level) * 2, kHeight >> level), nullptr);
+        // Incompatible height:
+        glCompressedTexImage2D(GL_TEXTURE_2D, level, format, kWidth >> level,
+                               (kHeight >> level) * 2, 0,
+                               imageSize(kWidth >> level, (kHeight >> level) * 2), nullptr);
+
+        EXPECT_GL_NO_ERROR();
+    }
+}
+
+// Test that base level cannot be non-zero when there are incompatibly defined levels in the range
+// of levels up to max.
+TEST_P(HardenedContextTestRestrictBaseLevel, TexCube)
+{
+    constexpr uint32_t kSize = 143;
+
+    GLTexture texture;
+    glBindTexture(GL_TEXTURE_CUBE_MAP, texture);
+
+    for (size_t face = 0; face < 6; ++face)
+    {
+        glTexImage2D(GL_TEXTURE_CUBE_MAP_POSITIVE_X + face, 0, GL_RGBA, kSize, kSize, 0, GL_RGBA,
+                     GL_UNSIGNED_BYTE, nullptr);
+    }
+    EXPECT_GL_NO_ERROR();
+
+    // Can define incompatible level while base level is 0
+    glTexImage2D(GL_TEXTURE_CUBE_MAP_POSITIVE_X + 2, 3, GL_RGBA, kSize - 10, kSize - 10, 0, GL_RGBA,
+                 GL_UNSIGNED_BYTE, nullptr);
+    EXPECT_GL_NO_ERROR();
+
+    // Cannot change base level to this incompatible level
+    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_BASE_LEVEL, 3);
+    EXPECT_GL_ERROR(GL_INVALID_OPERATION);
+
+    // Can define compatible level 1
+    for (size_t face = 0; face < 6; ++face)
+    {
+        glTexImage2D(GL_TEXTURE_CUBE_MAP_POSITIVE_X + face, 1, GL_RGBA, kSize >> 1, kSize >> 1, 0,
+                     GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+    }
+    EXPECT_GL_NO_ERROR();
+
+    // Cannot change base level to outside the valid [0, 1] range
+    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_BASE_LEVEL, 2);
+    EXPECT_GL_ERROR(GL_INVALID_OPERATION);
+
+    // Cannot change base level to level 1 because of level 3 that is incompatible.  If we
+    // allowed this (assuming the texture would only use levels 0 and 1, because there's nothing
+    // at level 2), then level 2 could be compatibly defined after, leading to a chain from 0 to
+    // 3 that is not compatible.
+    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_BASE_LEVEL, 1);
+    EXPECT_GL_ERROR(GL_INVALID_OPERATION);
+
+    // Setting MAX_LEVEL to 1, we still cannot switch BASE_LEVEL to 1, because there's no
+    // restriction on MAX_LEVEL.  Otherwise, the test could switch MAX_LEVEL to 1, set
+    // BASE_LEVEL to 1, then switch MAX_LEVEL back to 1000 and include the incompatible level 3
+    // again.
+    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MAX_LEVEL, 1);
+    EXPECT_GL_NO_ERROR();
+    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_BASE_LEVEL, 1);
+    EXPECT_GL_ERROR(GL_INVALID_OPERATION);
+    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MAX_LEVEL, 3);
+    EXPECT_GL_NO_ERROR();
+
+    // Make level 3 compatible
+    for (size_t face = 0; face < 6; ++face)
+    {
+        glTexImage2D(GL_TEXTURE_CUBE_MAP_POSITIVE_X + face, 3, GL_RGBA, kSize >> 3, kSize >> 3, 0,
+                     GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+    }
+    EXPECT_GL_NO_ERROR();
+
+    // Cannot change base level to 1 because level 2 is not defined but level 3 is, even if
+    // MAX_LEVEL excludes level 3.
+    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_BASE_LEVEL, 1);
+    EXPECT_GL_ERROR(GL_INVALID_OPERATION);
+    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MAX_LEVEL, 1);
+    EXPECT_GL_NO_ERROR();
+    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_BASE_LEVEL, 1);
+    EXPECT_GL_ERROR(GL_INVALID_OPERATION);
+    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MAX_LEVEL, 3);
+    EXPECT_GL_NO_ERROR();
+
+    // Define level 2 compatibly as well
+    for (size_t face = 0; face < 6; ++face)
+    {
+        glTexImage2D(GL_TEXTURE_CUBE_MAP_POSITIVE_X + face, 2, GL_RGBA, kSize >> 2, kSize >> 2, 0,
+                     GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+    }
+    EXPECT_GL_NO_ERROR();
+
+    // Base level can now be changed
+    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_BASE_LEVEL, 1);
+    EXPECT_GL_NO_ERROR();
+
+    // Now that base level has changed, cannot incompatibly redefine any level.
+    for (uint32_t level = 0; level < 5; ++level)
+    {
+        for (size_t face = 0; face < 6; ++face)
+        {
+            // Incompatible format:
+            glTexImage2D(GL_TEXTURE_CUBE_MAP_POSITIVE_X + face, level, GL_RGB, kSize >> level,
+                         kSize >> level, 0, GL_RGB, GL_UNSIGNED_BYTE, nullptr);
+            EXPECT_GL_ERROR(GL_INVALID_OPERATION);
+            // Incompatible width/height:
+            glTexImage2D(GL_TEXTURE_CUBE_MAP_POSITIVE_X + face, level, GL_RGBA,
+                         (kSize >> level) + 1, (kSize >> level) + 1, 0, GL_RGBA, GL_UNSIGNED_BYTE,
+                         nullptr);
+            EXPECT_GL_ERROR(GL_INVALID_OPERATION);
+
+            // Compatible is ok:
+            glTexImage2D(GL_TEXTURE_CUBE_MAP_POSITIVE_X + face, level, GL_RGBA, kSize >> level,
+                         kSize >> level, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+            EXPECT_GL_NO_ERROR();
+        }
+    }
+
+    // Incompatible redefinition when base level is 0 is allowed.
+    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_BASE_LEVEL, 0);
+    EXPECT_GL_NO_ERROR();
+
+    for (uint32_t level = 0; level < 5; ++level)
+    {
+        for (size_t face = 0; face < 6; ++face)
+        {
+            // Incompatible format:
+            glTexImage2D(GL_TEXTURE_CUBE_MAP_POSITIVE_X + face, level, GL_RGB, kSize >> level,
+                         kSize >> level, 0, GL_RGB, GL_UNSIGNED_BYTE, nullptr);
+            EXPECT_GL_NO_ERROR();
+            // Incompatible width/height:
+            glTexImage2D(GL_TEXTURE_CUBE_MAP_POSITIVE_X + face, level, GL_RGBA,
+                         (kSize >> level) + 1, (kSize >> level) + 1, 0, GL_RGBA, GL_UNSIGNED_BYTE,
+                         nullptr);
+            EXPECT_GL_NO_ERROR();
+
+            // Compatible is ok:
+            glTexImage2D(GL_TEXTURE_CUBE_MAP_POSITIVE_X + face, level, GL_RGBA, kSize >> level,
+                         kSize >> level, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+            EXPECT_GL_NO_ERROR();
+        }
+    }
+}
+
+// Test that base level cannot be non-zero when there are incompatibly defined levels in the range
+// of levels up to max.
+TEST_P(HardenedContextTestRestrictBaseLevel, Tex2DArray)
+{
+    constexpr uint32_t kWidth  = 133;
+    constexpr uint32_t kHeight = 99;
+    constexpr uint32_t kLayers = 17;
+
+    GLTexture texture;
+    glBindTexture(GL_TEXTURE_2D_ARRAY, texture);
+
+    glTexImage3D(GL_TEXTURE_2D_ARRAY, 0, GL_RGBA, kWidth, kHeight, kLayers, 0, GL_RGBA,
+                 GL_UNSIGNED_BYTE, nullptr);
+    EXPECT_GL_NO_ERROR();
+
+    // Can define incompatible level while base level is 0
+    glTexImage3D(GL_TEXTURE_2D_ARRAY, 3, GL_RGBA, kWidth >> 3, kHeight >> 3, kLayers + 2, 0,
+                 GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+    EXPECT_GL_NO_ERROR();
+
+    // Cannot change base level to this incompatible level
+    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_BASE_LEVEL, 3);
+    EXPECT_GL_ERROR(GL_INVALID_OPERATION);
+
+    // Can define compatible level 1
+    glTexImage3D(GL_TEXTURE_2D_ARRAY, 1, GL_RGBA, kWidth >> 1, kHeight >> 1, kLayers, 0, GL_RGBA,
+                 GL_UNSIGNED_BYTE, nullptr);
+    EXPECT_GL_NO_ERROR();
+
+    // Cannot change base level to outside the valid [0, 1] range
+    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_BASE_LEVEL, 2);
+    EXPECT_GL_ERROR(GL_INVALID_OPERATION);
+
+    // Cannot change base level to level 1 because of level 3 that is incompatible.  If we
+    // allowed this (assuming the texture would only use levels 0 and 1, because there's nothing
+    // at level 2), then level 2 could be compatibly defined after, leading to a chain from 0 to
+    // 3 that is not compatible.
+    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_BASE_LEVEL, 1);
+    EXPECT_GL_ERROR(GL_INVALID_OPERATION);
+
+    // Setting MAX_LEVEL to 1, we still cannot switch BASE_LEVEL to 1, because there's no
+    // restriction on MAX_LEVEL.  Otherwise, the test could switch MAX_LEVEL to 1, set
+    // BASE_LEVEL to 1, then switch MAX_LEVEL back to 1000 and include the incompatible level 3
+    // again.
+    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAX_LEVEL, 1);
+    EXPECT_GL_NO_ERROR();
+    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_BASE_LEVEL, 1);
+    EXPECT_GL_ERROR(GL_INVALID_OPERATION);
+    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAX_LEVEL, 3);
+    EXPECT_GL_NO_ERROR();
+
+    // Make level 3 compatible
+    glTexImage3D(GL_TEXTURE_2D_ARRAY, 3, GL_RGBA, kWidth >> 3, kHeight >> 3, kLayers, 0, GL_RGBA,
+                 GL_UNSIGNED_BYTE, nullptr);
+    EXPECT_GL_NO_ERROR();
+
+    // Cannot change base level to 1 because level 2 is not defined but level 3 is, even if
+    // MAX_LEVEL excludes level 3.
+    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_BASE_LEVEL, 1);
+    EXPECT_GL_ERROR(GL_INVALID_OPERATION);
+    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAX_LEVEL, 1);
+    EXPECT_GL_NO_ERROR();
+    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_BASE_LEVEL, 1);
+    EXPECT_GL_ERROR(GL_INVALID_OPERATION);
+    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAX_LEVEL, 3);
+    EXPECT_GL_NO_ERROR();
+
+    // Define level 2 compatibly as well
+    glTexImage3D(GL_TEXTURE_2D_ARRAY, 2, GL_RGBA, kWidth >> 2, kHeight >> 2, kLayers, 0, GL_RGBA,
+                 GL_UNSIGNED_BYTE, nullptr);
+    EXPECT_GL_NO_ERROR();
+
+    // Base level can now be changed
+    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_BASE_LEVEL, 1);
+    EXPECT_GL_NO_ERROR();
+
+    // Now that base level has changed, cannot incompatibly redefine any level.
+    for (uint32_t level = 0; level < 5; ++level)
+    {
+        // Incompatible format:
+        glTexImage3D(GL_TEXTURE_2D_ARRAY, level, GL_RGB, kWidth >> level, kHeight >> level, kLayers,
+                     0, GL_RGB, GL_UNSIGNED_BYTE, nullptr);
+        EXPECT_GL_ERROR(GL_INVALID_OPERATION);
+        // Incompatible width:
+        glTexImage3D(GL_TEXTURE_2D_ARRAY, level, GL_RGBA, (kWidth >> level) + 1, kHeight >> level,
+                     kLayers, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        EXPECT_GL_ERROR(GL_INVALID_OPERATION);
+        // Incompatible height:
+        glTexImage3D(GL_TEXTURE_2D_ARRAY, level, GL_RGBA, kWidth >> level, (kHeight >> level) + 1,
+                     kLayers, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        EXPECT_GL_ERROR(GL_INVALID_OPERATION);
+        // Incompatible layers:
+        glTexImage3D(GL_TEXTURE_2D_ARRAY, level, GL_RGBA, kWidth >> level, kHeight >> level,
+                     kLayers + (level % 2 == 0 ? 1 : -1), 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        EXPECT_GL_ERROR(GL_INVALID_OPERATION);
+
+        // Compatible is ok:
+        glTexImage3D(GL_TEXTURE_2D_ARRAY, level, GL_RGBA, kWidth >> level, kHeight >> level,
+                     kLayers, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        EXPECT_GL_NO_ERROR();
+    }
+
+    // Incompatible redefinition when base level is 0 is allowed.
+    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_BASE_LEVEL, 0);
+    EXPECT_GL_NO_ERROR();
+
+    for (uint32_t level = 0; level < 5; ++level)
+    {
+        // Incompatible format:
+        glTexImage3D(GL_TEXTURE_2D_ARRAY, level, GL_RGB, kWidth >> level, kHeight >> level, kLayers,
+                     0, GL_RGB, GL_UNSIGNED_BYTE, nullptr);
+        EXPECT_GL_NO_ERROR();
+        // Incompatible width:
+        glTexImage3D(GL_TEXTURE_2D_ARRAY, level, GL_RGBA, (kWidth >> level) + 1, kHeight >> level,
+                     kLayers, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        EXPECT_GL_NO_ERROR();
+        // Incompatible height:
+        glTexImage3D(GL_TEXTURE_2D_ARRAY, level, GL_RGBA, kWidth >> level, (kHeight >> level) + 1,
+                     kLayers, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        EXPECT_GL_NO_ERROR();
+        // Incompatible layers:
+        glTexImage3D(GL_TEXTURE_2D_ARRAY, level, GL_RGBA, kWidth >> level, kHeight >> level,
+                     kLayers + (level % 2 == 0 ? 1 : -1), 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        EXPECT_GL_NO_ERROR();
+
+        // Compatible is ok:
+        glTexImage3D(GL_TEXTURE_2D_ARRAY, level, GL_RGBA, kWidth >> level, kHeight >> level,
+                     kLayers, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        EXPECT_GL_NO_ERROR();
+    }
+}
+
+// Test that base level cannot be non-zero when there are incompatibly defined levels in the range
+// of levels up to max.
+TEST_P(HardenedContextTestRestrictBaseLevel, Tex3D)
+{
+    constexpr uint32_t kWidth  = 133;
+    constexpr uint32_t kHeight = 99;
+    constexpr uint32_t kDepth  = 171;
+
+    GLTexture texture;
+    glBindTexture(GL_TEXTURE_3D, texture);
+
+    glTexImage3D(GL_TEXTURE_3D, 0, GL_RGBA, kWidth, kHeight, kDepth, 0, GL_RGBA, GL_UNSIGNED_BYTE,
+                 nullptr);
+    EXPECT_GL_NO_ERROR();
+
+    // Can define incompatible level while base level is 0
+    glTexImage3D(GL_TEXTURE_3D, 3, GL_RGBA, kWidth >> 3, kHeight >> 3, kDepth / 2, 0, GL_RGBA,
+                 GL_UNSIGNED_BYTE, nullptr);
+    EXPECT_GL_NO_ERROR();
+
+    // Cannot change base level to this incompatible level
+    glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_BASE_LEVEL, 3);
+    EXPECT_GL_ERROR(GL_INVALID_OPERATION);
+
+    // Can define compatible level 1
+    glTexImage3D(GL_TEXTURE_3D, 1, GL_RGBA, kWidth >> 1, kHeight >> 1, kDepth >> 1, 0, GL_RGBA,
+                 GL_UNSIGNED_BYTE, nullptr);
+    EXPECT_GL_NO_ERROR();
+
+    // Cannot change base level to outside the valid [0, 1] range
+    glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_BASE_LEVEL, 2);
+    EXPECT_GL_ERROR(GL_INVALID_OPERATION);
+
+    // Cannot change base level to level 1 because of level 3 that is incompatible.  If we
+    // allowed this (assuming the texture would only use levels 0 and 1, because there's nothing
+    // at level 2), then level 2 could be compatibly defined after, leading to a chain from 0 to
+    // 3 that is not compatible.
+    glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_BASE_LEVEL, 1);
+    EXPECT_GL_ERROR(GL_INVALID_OPERATION);
+
+    // Setting MAX_LEVEL to 1, we still cannot switch BASE_LEVEL to 1, because there's no
+    // restriction on MAX_LEVEL.  Otherwise, the test could switch MAX_LEVEL to 1, set
+    // BASE_LEVEL to 1, then switch MAX_LEVEL back to 1000 and include the incompatible level 3
+    // again.
+    glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MAX_LEVEL, 1);
+    EXPECT_GL_NO_ERROR();
+    glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_BASE_LEVEL, 1);
+    EXPECT_GL_ERROR(GL_INVALID_OPERATION);
+    glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MAX_LEVEL, 3);
+    EXPECT_GL_NO_ERROR();
+
+    // Make level 3 compatible
+    glTexImage3D(GL_TEXTURE_3D, 3, GL_RGBA, kWidth >> 3, kHeight >> 3, kDepth >> 3, 0, GL_RGBA,
+                 GL_UNSIGNED_BYTE, nullptr);
+    EXPECT_GL_NO_ERROR();
+
+    // Cannot change base level to 1 because level 2 is not defined but level 3 is, even if
+    // MAX_LEVEL excludes level 3.
+    glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_BASE_LEVEL, 1);
+    EXPECT_GL_ERROR(GL_INVALID_OPERATION);
+    glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MAX_LEVEL, 1);
+    EXPECT_GL_NO_ERROR();
+    glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_BASE_LEVEL, 1);
+    EXPECT_GL_ERROR(GL_INVALID_OPERATION);
+    glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MAX_LEVEL, 3);
+    EXPECT_GL_NO_ERROR();
+
+    // Define level 2 compatibly as well
+    glTexImage3D(GL_TEXTURE_3D, 2, GL_RGBA, kWidth >> 2, kHeight >> 2, kDepth >> 2, 0, GL_RGBA,
+                 GL_UNSIGNED_BYTE, nullptr);
+    EXPECT_GL_NO_ERROR();
+
+    // Base level can now be changed
+    glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_BASE_LEVEL, 1);
+    EXPECT_GL_NO_ERROR();
+
+    // Now that base level has changed, cannot incompatibly redefine any level.
+    for (uint32_t level = 0; level < 5; ++level)
+    {
+        // Incompatible format:
+        glTexImage3D(GL_TEXTURE_3D, level, GL_RGB, kWidth >> level, kHeight >> level,
+                     kDepth >> level, 0, GL_RGB, GL_UNSIGNED_BYTE, nullptr);
+        EXPECT_GL_ERROR(GL_INVALID_OPERATION);
+        // Incompatible width:
+        glTexImage3D(GL_TEXTURE_3D, level, GL_RGBA, (kWidth >> level) + 1, kHeight >> level,
+                     kDepth >> level, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        EXPECT_GL_ERROR(GL_INVALID_OPERATION);
+        // Incompatible height:
+        glTexImage3D(GL_TEXTURE_3D, level, GL_RGBA, kWidth >> level, (kHeight >> level) + 1,
+                     kDepth >> level, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        EXPECT_GL_ERROR(GL_INVALID_OPERATION);
+        // Incompatible layers:
+        glTexImage3D(GL_TEXTURE_3D, level, GL_RGBA, kWidth >> level, kHeight >> level,
+                     (kDepth >> level) + 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        EXPECT_GL_ERROR(GL_INVALID_OPERATION);
+
+        // Compatible is ok:
+        glTexImage3D(GL_TEXTURE_3D, level, GL_RGBA, kWidth >> level, kHeight >> level,
+                     kDepth >> level, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        EXPECT_GL_NO_ERROR();
+    }
+
+    // Incompatible redefinition when base level is 0 is allowed.
+    glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_BASE_LEVEL, 0);
+    EXPECT_GL_NO_ERROR();
+
+    for (uint32_t level = 0; level < 5; ++level)
+    {
+        // Incompatible format:
+        glTexImage3D(GL_TEXTURE_3D, level, GL_RGB, kWidth >> level, kHeight >> level,
+                     kDepth >> level, 0, GL_RGB, GL_UNSIGNED_BYTE, nullptr);
+        EXPECT_GL_NO_ERROR();
+        // Incompatible width:
+        glTexImage3D(GL_TEXTURE_3D, level, GL_RGBA, (kWidth >> level) + 1, kHeight >> level,
+                     kDepth >> level, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        EXPECT_GL_NO_ERROR();
+        // Incompatible height:
+        glTexImage3D(GL_TEXTURE_3D, level, GL_RGBA, kWidth >> level, (kHeight >> level) + 1,
+                     kDepth >> level, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        EXPECT_GL_NO_ERROR();
+        // Incompatible layers:
+        glTexImage3D(GL_TEXTURE_3D, level, GL_RGBA, kWidth >> level, kHeight >> level,
+                     (kDepth >> level) + 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        EXPECT_GL_NO_ERROR();
+
+        // Compatible is ok:
+        glTexImage3D(GL_TEXTURE_3D, level, GL_RGBA, kWidth >> level, kHeight >> level,
+                     kDepth >> level, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        EXPECT_GL_NO_ERROR();
+    }
+}
+
+// Test alpha blend where both the framebuffer and shader miss the alpha channel.  The spec says
+// that:
+//
+// > If a color buffer has no A value, then A_d is taken to be 1.
+//
+// But it says nothing about what happens if the shader does not write to alpha and A_s.
+TEST_P(HardenedContextBlendTest, AlphaBlendNoAlphaChannelInSrcAndDst)
+{
+    GLTexture color;
+    glBindTexture(GL_TEXTURE_2D, color);
+    glTexStorage2D(GL_TEXTURE_2D, 1, GL_R8, 1, 1);
+    constexpr uint8_t kInitialValue = 0x10;
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 1, 1, GL_RED, GL_UNSIGNED_BYTE, &kInitialValue);
+
+    GLFramebuffer fbo;
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, color, 0);
+    ANGLE_SKIP_TEST_IF(glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE);
+
+    constexpr char kFS[] = R"(#version 300 es
+out mediump float color;
+void main() {
+    color = 0.2;
+})";
+
+    ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
+    // A_d is implicitly one.  But A_s is undefined.
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_DST_ALPHA);
+    glBlendEquation(GL_FUNC_ADD);
+    drawQuad(program, essl3_shaders::PositionAttrib(), 0.0f);
+    // Normally, the result cannot be known given A_s is undefined, but in hardened contexts it's
+    // set to 0.
+    EXPECT_PIXEL_COLOR_NEAR(0, 0, GLColor(0x10, 0, 0, 255), 1);
+    ASSERT_GL_NO_ERROR();
+}
+
+// Similar test as AlphaBlendNoAlphaChannelInSrcAndDst, but with a vec2
+TEST_P(HardenedContextBlendTest, AlphaBlendNoAlphaChannelInSrcAndDst2)
+{
+    GLTexture color;
+    glBindTexture(GL_TEXTURE_2D, color);
+    glTexStorage2D(GL_TEXTURE_2D, 1, GL_RG8, 1, 1);
+    constexpr std::array<uint8_t, 2> kInitialValue = {0x10, 0x30};
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 1, 1, GL_RG, GL_UNSIGNED_BYTE, kInitialValue.data());
+
+    GLFramebuffer fbo;
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, color, 0);
+    ANGLE_SKIP_TEST_IF(glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE);
+
+    constexpr char kFS[] = R"(#version 300 es
+out mediump vec2 color;
+void main() {
+    color = vec2(0.2, 0.4);
+})";
+
+    ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
+    // A_d is implicitly one.  But A_s is undefined.
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_DST_ALPHA);
+    glBlendEquation(GL_FUNC_ADD);
+    drawQuad(program, essl3_shaders::PositionAttrib(), 0.0f);
+    // Normally, the result cannot be known given A_s is undefined, but in hardened contexts it's
+    // set to 0.
+    EXPECT_PIXEL_COLOR_NEAR(0, 0, GLColor(0x10, 0x30, 0, 255), 1);
+    ASSERT_GL_NO_ERROR();
+}
+
+// Similar test as AlphaBlendNoAlphaChannelInSrcAndDst, but with an array
+TEST_P(HardenedContextBlendTest, AlphaBlendNoAlphaChannelInSrcAndDstArray)
+{
+    GLTexture color;
+    glBindTexture(GL_TEXTURE_2D, color);
+    glTexStorage2D(GL_TEXTURE_2D, 1, GL_R8, 1, 1);
+    constexpr uint8_t kInitialValue = 0x10;
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 1, 1, GL_RED, GL_UNSIGNED_BYTE, &kInitialValue);
+
+    GLFramebuffer fbo;
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, color, 0);
+    ANGLE_SKIP_TEST_IF(glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE);
+
+    constexpr char kFS[] = R"(#version 300 es
+out mediump float color[1];
+void main() {
+    color[0] = 0.2;
+})";
+
+    ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
+    // A_d is implicitly one.  But A_s is undefined.
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_DST_ALPHA);
+    glBlendEquation(GL_FUNC_ADD);
+    drawQuad(program, essl3_shaders::PositionAttrib(), 0.0f);
+    // Normally, the result cannot be known given A_s is undefined, but in hardened contexts it's
+    // set to 0.
+    EXPECT_PIXEL_COLOR_NEAR(0, 0, GLColor(0x10, 0, 0, 255), 1);
+    ASSERT_GL_NO_ERROR();
+}
+
+ANGLE_INSTANTIATE_TEST_ES2_AND_ES3(WebGLCompatibilityTest);
+
+ANGLE_INSTANTIATE_TEST_ES2(WebGL1CompatibilityTest);
+
+GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(WebGL2CompatibilityTest);
+ANGLE_INSTANTIATE_TEST_ES3(WebGL2CompatibilityTest);
+
 GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(HardenedContextTest);
 ANGLE_INSTANTIATE_TEST_ES3(HardenedContextTest);
+
+GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(HardenedContextBlendTest);
+ANGLE_INSTANTIATE_TEST_ES3(HardenedContextBlendTest);
+
+GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(HardenedContextTestRestrictBaseLevel);
+ANGLE_INSTANTIATE_TEST(
+    HardenedContextTestRestrictBaseLevel,
+    ES3_D3D11().enable(Feature::DisallowNonZeroBaseLevelAndIncompatibleLevelsOnHardenedContexts),
+    ES3_METAL().enable(Feature::DisallowNonZeroBaseLevelAndIncompatibleLevelsOnHardenedContexts),
+    ES3_OPENGL().enable(Feature::DisallowNonZeroBaseLevelAndIncompatibleLevelsOnHardenedContexts),
+    ES3_OPENGLES().enable(Feature::DisallowNonZeroBaseLevelAndIncompatibleLevelsOnHardenedContexts),
+    ES3_VULKAN().enable(Feature::DisallowNonZeroBaseLevelAndIncompatibleLevelsOnHardenedContexts));
+
+GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(HardenedContextTestES31);
+ANGLE_INSTANTIATE_TEST_ES31(HardenedContextTestES31);
 }  // namespace angle

@@ -39,17 +39,17 @@ from resultsdbpy.model.wait_for_docker_test_case import WaitForDockerTestCase
 class ArchiveContextTest(WaitForDockerTestCase):
     KEYSPACE = 'archive_test_keyspace'
 
-    def init_database(self, redis=StrictRedis, cassandra=CassandraContext, configuration=Configuration(), archive=None):
+    def init_database(self, redis=StrictRedis, cassandra=CassandraContext, configuration=Configuration(), archive=None, suite='layout-tests'):
         with MockModelFactory.safari(), MockModelFactory.webkit():
             cassandra.drop_keyspace(keyspace=self.KEYSPACE)
             self.model = MockModelFactory.create(redis=redis(), cassandra=cassandra(keyspace=self.KEYSPACE, create_keyspace=True))
-            MockModelFactory.add_mock_archives(self.model, configuration=configuration, archive=archive)
+            MockModelFactory.add_mock_archives(self.model, configuration=configuration, archive=archive, suite=suite)
 
     @WaitForDockerTestCase.mock_if_no_docker(mock_redis=FakeStrictRedis, mock_cassandra=MockCassandraContext)
     def test_find_archive(self, redis=StrictRedis, cassandra=CassandraContext):
         self.init_database(redis=redis, cassandra=cassandra)
         archives = self.model.archive_context.find_archive(
-            configurations=[Configuration(platform='Mac', style='Release', flavor='wk1')],
+            configurations=[Configuration(platform='mac', style='Release', flavor='wk1')],
             begin=1601660000, end=1601660000,
             suite='layout-tests',
         )
@@ -58,10 +58,15 @@ class ArchiveContextTest(WaitForDockerTestCase):
         self.assertEqual(next(iter(archives.values()))[0]['archive'].getvalue(), base64.b64decode(MockModelFactory.ARCHIVE_ZIP))
 
     @WaitForDockerTestCase.mock_if_no_docker(mock_redis=FakeStrictRedis, mock_cassandra=MockCassandraContext)
+    def test_register_invalid_suite(self, redis=StrictRedis, cassandra=CassandraContext):
+        with self.assertRaisesRegex(ValueError, 'Suite names may only contain'):
+            self.init_database(redis=redis, cassandra=cassandra, suite='layout-tests</script>')
+
+    @WaitForDockerTestCase.mock_if_no_docker(mock_redis=FakeStrictRedis, mock_cassandra=MockCassandraContext)
     def test_archive_list(self, redis=StrictRedis, cassandra=CassandraContext):
         self.init_database(redis=redis, cassandra=cassandra)
         files = self.model.archive_context.ls(
-            configurations=[Configuration(platform='Mac', style='Release', flavor='wk1')],
+            configurations=[Configuration(platform='mac', style='Release', flavor='wk1')],
             begin=1601660000, end=1601660000,
             suite='layout-tests',
         )
@@ -74,7 +79,7 @@ class ArchiveContextTest(WaitForDockerTestCase):
         self.init_database(redis=redis, cassandra=cassandra)
         files = self.model.archive_context.file(
             path='file.txt',
-            configurations=[Configuration(platform='Mac', style='Release', flavor='wk1')],
+            configurations=[Configuration(platform='mac', style='Release', flavor='wk1')],
             begin=1601660000, end=1601660000,
             suite='layout-tests',
         )
@@ -86,7 +91,7 @@ class ArchiveContextTest(WaitForDockerTestCase):
     def test_file_list(self, redis=StrictRedis, cassandra=CassandraContext):
         self.init_database(redis=redis, cassandra=cassandra)
         files = self.model.archive_context.file(
-            configurations=[Configuration(platform='Mac', style='Release', flavor='wk1')],
+            configurations=[Configuration(platform='mac', style='Release', flavor='wk1')],
             begin=1601660000, end=1601660000,
             suite='layout-tests',
         )
@@ -108,12 +113,12 @@ class ArchiveContextTest(WaitForDockerTestCase):
 
         self.init_database(
             redis=redis, cassandra=cassandra,
-            configuration=Configuration(platform='Mac', style='Release', flavor='wk1'),
+            configuration=Configuration(platform='mac', style='Release', flavor='wk1'),
             archive=buff,
         )
 
         files = self.model.archive_context.find_archive(
-            configurations=[Configuration(platform='Mac', style='Release', flavor='wk1')],
+            configurations=[Configuration(platform='mac', style='Release', flavor='wk1')],
             begin=1601660000, end=1601660000,
             suite='layout-tests',
         )
@@ -123,7 +128,7 @@ class ArchiveContextTest(WaitForDockerTestCase):
 
         with mock.patch('resultsdbpy.model.archive_context.ArchiveContext.MEMORY_LIMIT', new=FILE_SIZE), self.assertRaises(RuntimeError):
             self.model.archive_context.find_archive(
-                configurations=[Configuration(platform='Mac', style='Release', flavor='wk1')],
+                configurations=[Configuration(platform='mac', style='Release', flavor='wk1')],
                 begin=1601660000, end=1601660000,
                 suite='layout-tests',
             )

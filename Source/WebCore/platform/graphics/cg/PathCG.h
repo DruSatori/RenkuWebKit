@@ -40,17 +40,18 @@ namespace WebCore {
 class GraphicsContext;
 class Path;
 class PathStream;
+enum class PathBooleanOperation : uint8_t;
 
 class PathCG final : public PathImpl {
     WTF_MAKE_TZONE_ALLOCATED(PathCG);
     WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(PathCG);
 public:
     WEBCORE_EXPORT static Ref<PathCG> create(std::span<const PathSegment> = { });
-    static Ref<PathCG> create(RetainPtr<CGMutablePathRef>&&);
+    NODELETE static Ref<PathCG> create(RetainPtr<CGMutablePathRef>&&);
 
     static PlatformPathPtr emptyPlatformPath();
 
-    PlatformPathPtr NODELETE platformPath() const;
+    NODELETE PlatformPathPtr platformPath() const;
 
     void addPath(const PathCG&, const AffineTransform&);
 
@@ -70,19 +71,22 @@ public:
     void add(PathContinuousRoundedRect) final;
     void add(PathCloseSubpath) final;
 
-    bool applyElements(const PathElementApplier&) const final;
+    bool applyElements(NOESCAPE const PathElementApplier&) const final;
 
     bool transform(const AffineTransform&) final;
 
     bool contains(const FloatPoint&, WindRule) const;
     bool strokeContains(const FloatPoint&, NOESCAPE const Function<void(GraphicsContext&)>& strokeStyleApplier) const;
 
-    FloatRect strokeBoundingRect(NOESCAPE const Function<void(GraphicsContext&)>& strokeStyleApplier) const;
+    static FloatRect strokeBoundingRect(const Path&, NOESCAPE const Function<void(GraphicsContext&)>& strokeStyleApplier);
+    static std::optional<Path> strokeOutline(const Path&, NOESCAPE const Function<void(GraphicsContext&)>& strokeStyleApplier);
+    static std::optional<Path> combine(const Path&, const Path&, PathBooleanOperation);
 
 private:
     PathCG(RetainPtr<CGMutablePathRef>&&);
 
-    PlatformPathPtr ensureMutablePlatformPath();
+    // Must return a reference: holding a RetainPtr copy across a mutation triggers a copy-on-write, so later edits through that copy are lost.
+    const RetainPtr<CGMutablePathRef>& ensureMutablePlatformPath();
 
     FloatPoint currentPoint() const final;
 

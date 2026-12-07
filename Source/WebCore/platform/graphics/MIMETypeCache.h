@@ -34,7 +34,7 @@
 
 namespace WebCore {
 
-class ContentType;
+class MIMEType;
 
 class WEBCORE_EXPORT MIMETypeCache {
     WTF_MAKE_TZONE_ALLOCATED_EXPORT(MIMETypeCache, WEBCORE_EXPORT);
@@ -46,7 +46,7 @@ public:
     virtual MediaPlayerEnums::SupportsType canDecodeType(const String&);
     virtual HashSet<String> supportedTypes();
 
-    bool isEmpty() const;
+    NODELETE bool isEmpty() const;
     bool supportsContainerType(const String&);
 
 protected:
@@ -60,9 +60,9 @@ private:
     virtual bool isStaticContainerType(StringView);
     virtual bool isUnsupportedContainerType(const String&);
     virtual void initializeCache(HashSet<String>&);
-    virtual bool canDecodeExtendedType(const ContentType&);
+    virtual bool canDecodeExtendedType(const MIMEType&);
 
-    bool shouldOverrideExtendedType(const ContentType&);
+    bool shouldOverrideExtendedType(const MIMEType&);
 
     mutable Lock m_supportedTypesLock;
     std::optional<HashSet<String>> m_supportedTypes WTF_GUARDED_BY_LOCK(m_supportedTypesLock);

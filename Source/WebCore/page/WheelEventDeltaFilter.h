@@ -36,21 +36,21 @@ class PlatformWheelEvent;
 
 class WheelEventDeltaFilter {
 public:
-    WheelEventDeltaFilter();
+    NODELETE WheelEventDeltaFilter();
     virtual ~WheelEventDeltaFilter();
 
     WEBCORE_EXPORT static std::unique_ptr<WheelEventDeltaFilter> create();
 
     WEBCORE_EXPORT virtual void updateFromEvent(const PlatformWheelEvent&) = 0;
 
-    WEBCORE_EXPORT PlatformWheelEvent NODELETE eventCopyWithFilteredDeltas(const PlatformWheelEvent&) const;
-    WEBCORE_EXPORT PlatformWheelEvent NODELETE eventCopyWithVelocity(const PlatformWheelEvent&) const;
+    NODELETE WEBCORE_EXPORT PlatformWheelEvent eventCopyWithFilteredDeltas(const PlatformWheelEvent&) const;
+    NODELETE WEBCORE_EXPORT PlatformWheelEvent eventCopyWithVelocity(const PlatformWheelEvent&) const;
 
-    WEBCORE_EXPORT FloatSize NODELETE filteredVelocity() const;
-    WEBCORE_EXPORT FloatSize NODELETE filteredDelta() const;
+    NODELETE WEBCORE_EXPORT FloatSize filteredVelocity() const;
+    NODELETE WEBCORE_EXPORT FloatSize filteredDelta() const;
 
-    WEBCORE_EXPORT static bool NODELETE shouldApplyFilteringForEvent(const PlatformWheelEvent&);
-    WEBCORE_EXPORT static bool NODELETE shouldIncludeVelocityForEvent(const PlatformWheelEvent&);
+    NODELETE WEBCORE_EXPORT static bool shouldApplyFilteringForEvent(const PlatformWheelEvent&);
+    NODELETE WEBCORE_EXPORT static bool shouldIncludeVelocityForEvent(const PlatformWheelEvent&);
 
 protected:
     FloatSize m_currentFilteredDelta;
@@ -60,11 +60,11 @@ protected:
 class BasicWheelEventDeltaFilter final : public WheelEventDeltaFilter {
     WTF_MAKE_TZONE_ALLOCATED(BasicWheelEventDeltaFilter);
 public:
-    BasicWheelEventDeltaFilter();
+    NODELETE BasicWheelEventDeltaFilter();
     void updateFromEvent(const PlatformWheelEvent&) final;
 
 private:
-    std::optional<ScrollEventAxis> NODELETE dominantAxis() const;
+    NODELETE std::optional<ScrollEventAxis> dominantAxis() const;
 
     void reset();
     void updateWithDelta(FloatSize);

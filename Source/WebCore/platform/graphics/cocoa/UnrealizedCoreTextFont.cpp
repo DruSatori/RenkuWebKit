@@ -31,9 +31,13 @@
 #include "FontDescription.h"
 #include "FontInterrogation.h"
 #include "FontMetricsNormalization.h"
+#include "FontPalette.h"
+#include "FontPaletteMix.h"
 #include <CoreFoundation/CoreFoundation.h>
 #include <optional>
+#include <pal/cocoa/SPIConstants.h>
 #include <pal/spi/cf/CoreTextSPI.h>
+#include <wtf/cf/VectorCF.h>
 
 namespace WebCore {
 
@@ -109,14 +113,14 @@ static void addLightPalette(CFMutableDictionaryRef attributes)
 {
     CFIndex light = kCTFontPaletteLight;
     auto number = adoptCF(CFNumberCreate(kCFAllocatorDefault, kCFNumberCFIndexType, &light));
-    CFDictionarySetValue(attributes, kCTFontPaletteAttribute, number.get());
+    CFDictionarySetValue(attributes, PAL::kCTFontPaletteAttribute, number.get());
 }
 
 static void addDarkPalette(CFMutableDictionaryRef attributes)
 {
     CFIndex dark = kCTFontPaletteDark;
     auto number = adoptCF(CFNumberCreate(kCFAllocatorDefault, kCFNumberCFIndexType, &dark));
-    CFDictionarySetValue(attributes, kCTFontPaletteAttribute, number.get());
+    CFDictionarySetValue(attributes, PAL::kCTFontPaletteAttribute, number.get());
 }
 
 static void addAttributesForCustomFontPalettes(CFMutableDictionaryRef attributes, std::optional<FontPaletteIndex> basePalette, const Vector<FontPaletteValues::OverriddenColor>& overrideColors)
@@ -132,7 +136,7 @@ static void addAttributesForCustomFontPalettes(CFMutableDictionaryRef attributes
         case FontPaletteIndex::Type::Integer: {
             int64_t rawIndex = basePalette->integer; // There is no kCFNumberUIntType.
             auto number = adoptCF(CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt64Type, &rawIndex));
-            CFDictionarySetValue(attributes, kCTFontPaletteAttribute, number.get());
+            CFDictionarySetValue(attributes, PAL::kCTFontPaletteAttribute, number.get());
             break;
         }
         }
@@ -148,27 +152,67 @@ static void addAttributesForCustomFontPalettes(CFMutableDictionaryRef attributes
             CFDictionarySetValue(overrideDictionary.get(), number.get(), colorObject.get());
         }
         if (CFDictionaryGetCount(overrideDictionary.get()))
-            CFDictionarySetValue(attributes, kCTFontPaletteColorsAttribute, overrideDictionary.get());
+            CFDictionarySetValue(attributes, PAL::kCTFontPaletteColorsAttribute, overrideDictionary.get());
     }
 }
 
-static void addAttributesForFontPalettes(CFMutableDictionaryRef attributes, const FontPalette& fontPalette, const FontPaletteValues* fontPaletteValues)
+RetainPtr<CFDataRef> UnrealizedCoreTextFont::copyColorPaletteTable() const
 {
-    switch (fontPalette.type) {
-    case FontPalette::Type::Normal:
-        break;
-    case FontPalette::Type::Light:
-        addLightPalette(attributes);
-        break;
-    case FontPalette::Type::Dark:
-        addDarkPalette(attributes);
-        break;
-    case FontPalette::Type::Custom: {
-        if (fontPaletteValues)
-            addAttributesForCustomFontPalettes(attributes, fontPaletteValues->basePalette(), fontPaletteValues->overrideColors());
-        break;
-    }
-    }
+    auto font = WTF::switchOn(m_baseFont,
+        [](const RetainPtr<CTFontRef>& font) {
+            return font;
+        },
+        [](const RetainPtr<CTFontDescriptorRef>& fontDescriptor) -> RetainPtr<CTFontRef> {
+            if (!fontDescriptor)
+                return nullptr;
+            return adoptCF(CTFontCreateWithFontDescriptor(fontDescriptor.get(), 0, nullptr));
+        }
+    );
+    if (!font)
+        return nullptr;
+    return adoptCF(CTFontCopyTable(font.get(), kCTFontTableCPAL, kCTFontTableOptionNoOptions));
+}
+
+void UnrealizedCoreTextFont::addAttributesForFontPalettes(CFMutableDictionaryRef attributes, const FontPalette& fontPalette, const FontPaletteValues* fontPaletteValues) const
+{
+    WTF::switchOn(fontPalette,
+        [&](const FontPalette::Keyword& keyword) {
+            switch (keyword) {
+            case FontPalette::Keyword::Normal:
+                break;
+            case FontPalette::Keyword::Light:
+                addLightPalette(attributes);
+                break;
+            case FontPalette::Keyword::Dark:
+                addDarkPalette(attributes);
+                break;
+            }
+        },
+        [&](const AtomString& ident) {
+            if (auto* customPalette = fontPaletteValues ? fontPaletteValues->customPalette(ident) : nullptr)
+                addAttributesForCustomFontPalettes(attributes, customPalette->basePalette, customPalette->overrideColors);
+        },
+        [&](const FontPaletteMixFunction& mix) {
+            // CoreText doesn't support mixed palettes directly, so we have to compute it
+            // manually using the color palette table (CPAL) from the font.
+
+            auto table = copyColorPaletteTable();
+            if (!table)
+                return;
+
+            auto colorPalettes = OpenTypeCPAL::parse(span(table.get()));
+            if (!colorPalettes)
+                return;
+
+            auto mixedColors = mixedPaletteColors(mix, *colorPalettes, fontPaletteValues);
+
+            Vector<FontPaletteValues::OverriddenColor> overrideColors(mixedColors.size(), [&](size_t index) -> FontPaletteValues::OverriddenColor {
+                return { index, WTF::move(mixedColors[index]) };
+            });
+
+            addAttributesForCustomFontPalettes(attributes, std::nullopt, overrideColors);
+        }
+    );
 }
 
 static void applyFeatures(CFMutableDictionaryRef attributes, const FeaturesMap& featuresToBeApplied)
@@ -211,7 +255,7 @@ void UnrealizedCoreTextFont::applyVariations(CFMutableDictionaryRef attributes, 
     CFDictionarySetValue(attributes, kCTFontVariationAttribute, variationDictionary.get());
 }
 
-void UnrealizedCoreTextFont::modifyFromContext(CFMutableDictionaryRef attributes, const FontDescription& fontDescription, const FontCreationContext& fontCreationContext, ApplyTraitsVariations applyTraitsVariations, float weight, float width, float slope, CGFloat size, const OpticalSizingType& opticalSizingType)
+void UnrealizedCoreTextFont::modifyFromContext(CFMutableDictionaryRef attributes, const FontDescription& fontDescription, const FontCreationContext& fontCreationContext, ApplyTraitsVariations applyTraitsVariations, float weight, float width, float slope, CGFloat size, const OpticalSizingType& opticalSizingType) const
 {
     auto fontStyleAxis = variationStyleAxis(fontDescription, fontCreationContext.fontFaceCapabilities());
     const auto& variations = fontDescription.variationSettings();

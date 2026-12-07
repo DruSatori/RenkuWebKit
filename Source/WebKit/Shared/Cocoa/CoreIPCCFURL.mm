@@ -26,12 +26,14 @@
 #import "config.h"
 #import "CoreIPCCFURL.h"
 
+#import <wtf/Borrow.h>
 #import <wtf/cocoa/TypeCastsCocoa.h>
 
 namespace WebKit {
 
-std::optional<CoreIPCCFURL> CoreIPCCFURL::createWithBaseURLAndBytes(std::optional<CoreIPCCFURL>&& baseURL, Vector<uint8_t>&& bytes)
+std::optional<CoreIPCCFURL> CoreIPCCFURL::createWithBaseURLAndBytes(std::optional<CoreIPCCFURL>&& baseURL, Vector<uint8_t>&& bytesMoveIn)
 {
+    const auto bytes = WTF::move(bytesMoveIn);
     if (bytes.isEmpty()) {
         // CFURL can't hold an empty URL, unlike NSURL.
         return CoreIPCCFURL { bridge_cast([NSURL URLWithString:@""]) };
@@ -56,7 +58,7 @@ Vector<uint8_t> CoreIPCCFURL::toVector() const
     auto bytesLength = CFURLGetBytes(m_cfURL.get(), nullptr, 0);
     RELEASE_ASSERT(bytesLength != -1);
     Vector<uint8_t> result(bytesLength);
-    CFURLGetBytes(m_cfURL.get(), result.mutableSpan().data(), bytesLength);
+    CFURLGetBytes(m_cfURL.get(), borrow(result)->mutableSpan().data(), bytesLength);
 
     return result;
 }

@@ -63,8 +63,10 @@ private:
     IDBDatabaseNameAndVersionRequest(ScriptExecutionContext&, IDBClient::IDBConnectionProxy&, InfoCallback&&);
 
     // ActiveDOMObject.
-    bool NODELETE virtualHasPendingActivity() const final;
-    void NODELETE stop() final;
+    // Exported because x86_64 emits this class's vtable in WebKitLegacy, which
+    // then needs both overrides out of line; arm64 happens not to.
+    NODELETE WEBCORE_EXPORT bool virtualHasPendingActivity() const final;
+    NODELETE WEBCORE_EXPORT void stop() final;
 
     const Ref<IDBClient::IDBConnectionProxy> m_connectionProxy;
     IDBResourceIdentifier m_resourceIdentifier;
@@ -78,7 +80,7 @@ inline const IDBResourceIdentifier& IDBDatabaseNameAndVersionRequest::resourceId
 
 inline IDBDatabaseNameAndVersionRequest::~IDBDatabaseNameAndVersionRequest()
 {
-    ASSERT(canCurrentThreadAccessThreadLocalData(originThread()));
+    RELEASE_ASSERT(canCurrentThreadAccessThreadLocalData(originThread()));
 }
 
 } // namespace WebCore

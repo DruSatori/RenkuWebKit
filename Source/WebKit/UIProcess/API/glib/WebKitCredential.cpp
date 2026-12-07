@@ -41,8 +41,8 @@ struct _WebKitCredential {
     }
 
     WebCore::Credential credential;
-    CString username;
-    CString password;
+    UTF8CString username;
+    UTF8CString password;
 };
 
 G_DEFINE_BOXED_TYPE(WebKitCredential, webkit_credential, webkit_credential_copy, webkit_credential_free)
@@ -208,8 +208,8 @@ const gchar* webkit_credential_get_username(WebKitCredential* credential)
     g_return_val_if_fail(credential, 0);
 
     if (credential->username.isNull())
-        credential->username = credential->credential.user().utf8();
-    return credential->username.data();
+        credential->username = makeUTF8CString(credential->credential.user());
+    return credential->username.legacyCStringPointer();
 }
 
 /**
@@ -227,8 +227,8 @@ const gchar* webkit_credential_get_password(WebKitCredential* credential)
     g_return_val_if_fail(credential, 0);
 
     if (credential->password.isNull())
-        credential->password = credential->credential.password().utf8();
-    return credential->password.data();
+        credential->password = makeUTF8CString(credential->credential.password());
+    return credential->password.legacyCStringPointer();
 }
 
 /**

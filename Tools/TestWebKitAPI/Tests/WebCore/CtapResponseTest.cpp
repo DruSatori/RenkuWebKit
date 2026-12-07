@@ -330,8 +330,7 @@ Vector<uint8_t> getTestSignResponse()
 Vector<uint8_t> getTestCorruptedSignResponse(size_t length)
 {
     ASSERT(length < sizeof(TestData::kTestU2fSignResponse));
-    Vector<uint8_t> testCorruptedSignResponse;
-    testCorruptedSignResponse.reserveInitialCapacity(length);
+    Vector<uint8_t> testCorruptedSignResponse(ReserveCapacityTag { }, length);
     testCorruptedSignResponse.append(std::span { TestData::kTestU2fSignResponse }.first(length));
     return testCorruptedSignResponse;
 }
@@ -345,8 +344,7 @@ BufferSource getTestCredentialRawIdBytes()
 // Return a malformed U2fRegisterResponse.
 Vector<uint8_t> getTestU2fRegisterResponse(size_t prefixSize, const uint8_t appendix[], size_t appendixSize)
 {
-    Vector<uint8_t> result;
-    result.reserveInitialCapacity(prefixSize + appendixSize);
+    Vector<uint8_t> result(ReserveCapacityTag { }, prefixSize + appendixSize);
     result.append(std::span { TestData::kTestU2fRegisterResponse }.first(prefixSize));
     result.append(std::span { appendix, appendixSize });
     return result;
@@ -366,7 +364,7 @@ TEST(CTAPResponseTest, TestReadMakeCredentialResponse)
     auto it = attestationObjectMap.find(cbor::CBORValue(kFormatKey));
     ASSERT_TRUE(it != attestationObjectMap.end());
     ASSERT_TRUE(it->second.isString());
-    EXPECT_STREQ(it->second.getString().utf8().data(), "packed");
+    EXPECT_EQ(it->second.getString(), "packed"_s);
 
     it = attestationObjectMap.find(cbor::CBORValue(kAuthDataKey));
     ASSERT_TRUE(it != attestationObjectMap.end());
@@ -437,8 +435,8 @@ TEST(CTAPResponseTest, TestReadGetAssertionResponse3)
     EXPECT_TRUE(equalSpans(getAssertionResponse->signature()->span(), std::span { TestData::kCtap2GetAssertionSignature }));
     EXPECT_EQ(getAssertionResponse->userHandle()->byteLength(), sizeof(TestData::kCtap2GetAssertionUserHandle));
     EXPECT_TRUE(equalSpans(getAssertionResponse->userHandle()->span(), std::span { TestData::kCtap2GetAssertionUserHandle }));
-    EXPECT_STREQ(getAssertionResponse->name().utf8().data(), "johnpsmith@example.com");
-    EXPECT_STREQ(getAssertionResponse->displayName().utf8().data(), "John P. Smith");
+    EXPECT_EQ(getAssertionResponse->name(), "johnpsmith@example.com"_s);
+    EXPECT_EQ(getAssertionResponse->displayName(), "John P. Smith"_s);
     EXPECT_EQ(getAssertionResponse->numberOfCredentials(), 1u);
 }
 

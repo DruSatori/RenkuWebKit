@@ -37,8 +37,7 @@
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
-namespace JSC {
-namespace Wasm {
+namespace JSC::Wasm {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(BBQDisassembler);
 
@@ -86,11 +85,11 @@ Vector<BBQDisassembler::DumpedOp> BBQDisassembler::dumpVectorForInstructions(Lin
         unsigned nextIndex = i + 1;
         if (nextIndex >= labels.size()) {
             dumpDisassembly(out, linkBuffer, std::get<0>(labels[i]), endLabel);
-            result.last().disassembly = out.toCString();
+            result.last().disassembly = out.toUTF8CString();
             return result;
         }
         dumpDisassembly(out, linkBuffer, std::get<0>(labels[i]), std::get<0>(labels[nextIndex]));
-        result.last().disassembly = out.toCString();
+        result.last().disassembly = out.toUTF8CString();
         i = nextIndex;
     }
 
@@ -112,8 +111,7 @@ void BBQDisassembler::dumpDisassembly(PrintStream& out, LinkBuffer& linkBuffer, 
     disassemble(fromLocation, toLocation.dataLocation<uintptr_t>() - fromLocation.dataLocation<uintptr_t>(), m_codeStart, m_codeEnd, "        ", out);
 }
 
-} // namespace Wasm
-} // namespace JSC
+} // namespace JSC::Wasm
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 

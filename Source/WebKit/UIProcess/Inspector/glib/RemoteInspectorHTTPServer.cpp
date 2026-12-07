@@ -31,10 +31,13 @@
 #include "RemoteInspectorClient.h"
 #include <wtf/FileSystem.h>
 #include <wtf/URL.h>
+#include <wtf/glib/GLibExtras.h>
+#include <wtf/glib/GMallocString.h>
 #include <wtf/glib/GSpanExtras.h>
 #include <wtf/glib/GUniquePtr.h>
-#include <wtf/text/CStringView.h>
+#include <wtf/text/MakeString.h>
 #include <wtf/text/StringBuilder.h>
+#include <wtf/text/UTF8CStringView.h>
 
 namespace WebKit {
 
@@ -42,6 +45,21 @@ RemoteInspectorHTTPServer& RemoteInspectorHTTPServer::singleton()
 {
     static RemoteInspectorHTTPServer server;
     return server;
+}
+
+static bool isTrustedRequest(SoupServerMessage* message)
+{
+    // Requiring an IP or localhost Host prevents DNS rebinding.
+    auto* requestURI = soup_server_message_get_uri(message);
+    const char* host = g_uri_get_host(requestURI);
+    if (!host || (!URL::hostIsIPAddress(StringView::fromLatin1(host)) && !equalLettersIgnoringASCIICase(StringView::fromLatin1(host), "localhost"_s)))
+        return false;
+
+    const char* origin = soup_message_headers_get_one(soup_server_message_get_request_headers(message), "Origin");
+    if (!origin)
+        return true;
+
+    return protocolHostAndPortAreEqual(URL { String::fromLatin1(origin) }, URL { requestURI });
 }
 
 bool RemoteInspectorHTTPServer::start(GRefPtr<GSocketAddress>&& socketAddress, unsigned inspectorPort)
@@ -54,6 +72,11 @@ bool RemoteInspectorHTTPServer::start(GRefPtr<GSocketAddress>&& socketAddress, u
         g_warning("Failed to start remote inspector HTTP server on %s: %s", address.get(), error->message);
         return false;
     }
+
+    g_signal_connect(m_server.get(), "request-read", G_CALLBACK(+[](SoupServer*, SoupServerMessage* message, gpointer) {
+        if (!isTrustedRequest(message))
+            soup_server_message_set_status(message, SOUP_STATUS_FORBIDDEN, nullptr);
+    }), nullptr);
 
     soup_server_add_handler(m_server.get(), nullptr,
         [](SoupServer*, SoupServerMessage* message, const char* path, GHashTable*, gpointer userData) {
@@ -69,13 +92,9 @@ bool RemoteInspectorHTTPServer::start(GRefPtr<GSocketAddress>&& socketAddress, u
         }, this, nullptr);
 
     auto* inetAddress = g_inet_socket_address_get_address(G_INET_SOCKET_ADDRESS(socketAddress.get()));
-    GUniquePtr<char> host(g_inet_address_to_string(inetAddress));
-    GUniquePtr<char> inspectorServerAddress;
-    if (g_inet_address_get_family(inetAddress) == G_SOCKET_FAMILY_IPV6)
-        inspectorServerAddress.reset(g_strdup_printf("[%s]:%u", host.get(), inspectorPort));
-    else
-        inspectorServerAddress.reset(g_strdup_printf("%s:%u", host.get(), inspectorPort));
-    m_client = makeUnique<RemoteInspectorClient>(String::fromUTF8(inspectorServerAddress.get()), *this);
+    auto host = GMallocString::unsafeAdoptFromUTF8(g_inet_address_to_string(inetAddress));
+    auto inspectorServerAddress = g_inet_address_get_family(inetAddress) == G_SOCKET_FAMILY_IPV6 ? makeString('[', host.span(), "]:"_s, inspectorPort) : makeString(host.span(), ':', inspectorPort);
+    lazyInitialize(m_client, makeUnique<RemoteInspectorClient>(WTF::move(inspectorServerAddress), *this));
 
     return true;
 }
@@ -87,10 +106,11 @@ const String& RemoteInspectorHTTPServer::inspectorServerAddress() const
 
 unsigned RemoteInspectorHTTPServer::handleRequest(const char* path, SoupMessageHeaders* responseHeaders, SoupMessageBody* responseBody) const
 {
-    if (CStringView::unsafeFromUTF8(path) == "/"_s) {
-        auto html = m_client->buildTargetListPage(RemoteInspectorClient::InspectorType::HTTP).toString().utf8();
+    if (UTF8CStringView::unsafeFromUTF8(path) == "/"_s) {
+        auto html = makeUTF8CString(m_client->buildTargetListPage(RemoteInspectorClient::InspectorType::HTTP).toString());
         soup_message_headers_append(responseHeaders, "Content-Type", "text/html");
-        soup_message_body_append(responseBody, SOUP_MEMORY_COPY, html.data(), html.length());
+        auto htmlBytes = html.span();
+        soup_message_body_append(responseBody, SOUP_MEMORY_COPY, htmlBytes.data(), htmlBytes.size());
         return SOUP_STATUS_OK;
     }
 
@@ -138,19 +158,19 @@ void RemoteInspectorHTTPServer::handleWebSocket(const char* path, SoupWebsocketC
 void RemoteInspectorHTTPServer::sendMessageToFrontend(uint64_t connectionID, uint64_t targetID, const String& message) const
 {
     auto* webSocketConnection = m_webSocketConnectionMap.get(std::make_pair(connectionID, targetID));
-    if (!webSocketConnection)
+    if (!webSocketConnection || soup_websocket_connection_get_state(webSocketConnection) != SOUP_WEBSOCKET_STATE_OPEN)
         return;
 
-    auto utf8 = message.utf8();
-    // Soup is going to copy the data immediately, so we can use g_bytes_new_static() here to avoid more data copies.
-    GRefPtr<GBytes> bytes = adoptGRef(g_bytes_new_static(utf8.data(), utf8.length()));
+    auto utf8 = makeUTF8CString(message);
+    // Soup is going to copy the data immediately, so we can use gBytesNewStatic() here to avoid more data copies.
+    GRefPtr bytes = gBytesNewStatic(utf8.span());
     soup_websocket_connection_send_message(webSocketConnection, SOUP_WEBSOCKET_DATA_TEXT, bytes.get());
 }
 
 void RemoteInspectorHTTPServer::targetDidClose(uint64_t connectionID, uint64_t targetID)
 {
     auto* webSocketConnection = m_webSocketConnectionMap.get(std::make_pair(connectionID, targetID));
-    if (!webSocketConnection)
+    if (!webSocketConnection || soup_websocket_connection_get_state(webSocketConnection) != SOUP_WEBSOCKET_STATE_OPEN)
         return;
 
     soup_websocket_connection_close(webSocketConnection, SOUP_WEBSOCKET_CLOSE_GOING_AWAY, "Target closed");

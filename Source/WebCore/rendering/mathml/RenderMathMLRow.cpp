@@ -45,7 +45,7 @@ using namespace MathMLNames;
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(RenderMathMLRow);
 
-RenderMathMLRow::RenderMathMLRow(Type type, MathMLRowElement& element, Style::ComputedStyle&& style)
+RenderMathMLRow::RenderMathMLRow(Type type, MathMLRowElement& element, UniqueRef<Style::ComputedStyle>&& style)
     : RenderMathMLBlock(type, element, WTF::move(style))
 {
     ASSERT(isRenderMathMLRow());
@@ -55,19 +55,19 @@ RenderMathMLRow::~RenderMathMLRow() = default;
 
 MathMLRowElement& RenderMathMLRow::element() const
 {
-    return static_cast<MathMLRowElement&>(nodeForNonAnonymous());
+    return downcast<MathMLRowElement>(nodeForNonAnonymous());
 }
 
-RenderMathMLOperator* RenderMathMLRow::unembellishedOperator() const
+CheckedPtr<RenderMathMLOperator> RenderMathMLRow::unembellishedOperator() const
 {
     // Per MathML Core spec (section 3.2.4.1), a grouping element (mrow) with a
     // single embellished operator child is itself an embellished operator.
-    auto* child = firstInFlowChildBox();
+    CheckedPtr child = firstInFlowChildBox();
     if (!child || child->nextInFlowSiblingBox())
         return nullptr;
 
-    if (is<RenderMathMLOperator>(*child))
-        return downcast<RenderMathMLOperator>(child);
+    if (auto* renderOperator = dynamicDowncast<RenderMathMLOperator>(*child))
+        return renderOperator;
 
     CheckedPtr mathMLBlock = dynamicDowncast<RenderMathMLBlock>(*child);
     return mathMLBlock ? mathMLBlock->unembellishedOperator() : nullptr;
@@ -75,18 +75,18 @@ RenderMathMLOperator* RenderMathMLRow::unembellishedOperator() const
 
 std::optional<LayoutUnit> RenderMathMLRow::firstLineBaseline() const
 {
-    auto* baselineChild = firstInFlowChildBox();
+    CheckedPtr baselineChild = firstInFlowChildBox();
     if (!baselineChild)
         return { };
 
-    auto baseline = baselineChild->marginBefore() + baselineChild->logicalTop() + ascentForChild(*baselineChild);
+    auto baseline = baselineChild->marginBefore(baselineChild->writingMode()) + baselineChild->logicalTop() + ascentForChild(*baselineChild);
     return { baseline };
 }
 
-static RenderMathMLOperator* toVerticalStretchyOperator(RenderBox* box)
+static CheckedPtr<RenderMathMLOperator> toVerticalStretchyOperator(RenderBox* box)
 {
     if (auto* mathMLBlock = dynamicDowncast<RenderMathMLBlock>(box)) {
-        auto* renderOperator = mathMLBlock->unembellishedOperator();
+        CheckedPtr renderOperator = mathMLBlock->unembellishedOperator();
         if (renderOperator && renderOperator->isStretchy() && renderOperator->isVertical())
             return renderOperator;
     }
@@ -100,31 +100,31 @@ void RenderMathMLRow::stretchVerticalOperatorsAndLayoutChildren()
     // the parent mrow. Don't re-stretch internally to avoid double-stretching which
     // can cause inverted paint coordinates.
     if (unembellishedOperator()) {
-        for (auto* child = firstInFlowChildBox(); child; child = child->nextInFlowSiblingBox())
+        for (CheckedPtr child = firstInFlowChildBox(); child; child = child->nextInFlowSiblingBox())
             child->layoutIfNeeded();
         return;
     }
 
     // First calculate stretch ascent and descent.
     LayoutUnit stretchAscent, stretchDescent;
-    for (auto* child = firstInFlowChildBox(); child; child = child->nextInFlowSiblingBox()) {
+    for (CheckedPtr child = firstInFlowChildBox(); child; child = child->nextInFlowSiblingBox()) {
         if (toVerticalStretchyOperator(child))
             continue;
         child->layoutIfNeeded();
-        LayoutUnit childAscent = ascentForChild(*child) + child->marginBefore();
+        LayoutUnit childAscent = ascentForChild(*child) + child->marginBefore(child->writingMode());
         LayoutUnit childDescent = child->logicalHeight() + child->marginLogicalHeight() - childAscent;
         stretchAscent = std::max(stretchAscent, childAscent);
         stretchDescent = std::max(stretchDescent, childDescent);
     }
     if (stretchAscent + stretchDescent <= 0) {
         // We ensure a minimal stretch size.
-        stretchAscent = style().computedFontSize();
+        stretchAscent = style().usedFontSize();
         stretchDescent = 0;
     }
 
     // Next, we stretch the vertical operators.
-    for (auto* child = firstInFlowChildBox(); child; child = child->nextInFlowSiblingBox()) {
-        if (auto renderOperator = toVerticalStretchyOperator(child)) {
+    for (CheckedPtr child = firstInFlowChildBox(); child; child = child->nextInFlowSiblingBox()) {
+        if (CheckedPtr renderOperator = toVerticalStretchyOperator(child)) {
             renderOperator->stretchTo(stretchAscent, stretchDescent);
             renderOperator->layoutIfNeeded();
             child->layoutIfNeeded();
@@ -137,9 +137,9 @@ void RenderMathMLRow::getContentBoundingBox(LayoutUnit& width, LayoutUnit& ascen
     ascent = 0;
     descent = 0;
     width = 0;
-    for (auto* child = firstInFlowChildBox(); child; child = child->nextInFlowSiblingBox()) {
-        width += child->marginStart() + child->logicalWidth() + child->marginEnd();
-        LayoutUnit childAscent = ascentForChild(*child) + child->marginBefore();
+    for (CheckedPtr child = firstInFlowChildBox(); child; child = child->nextInFlowSiblingBox()) {
+        width += child->marginStart(child->writingMode()) + child->logicalWidth() + child->marginEnd(child->writingMode());
+        LayoutUnit childAscent = ascentForChild(*child) + child->marginBefore(child->writingMode());
         LayoutUnit childDescent = child->logicalHeight() + child->marginLogicalHeight() - childAscent;
         ascent = std::max(ascent, childAscent);
         descent = std::max(descent, childDescent);
@@ -149,32 +149,23 @@ void RenderMathMLRow::getContentBoundingBox(LayoutUnit& width, LayoutUnit& ascen
 LayoutUnit RenderMathMLRow::preferredLogicalWidthOfRowItems()
 {
     LayoutUnit preferredWidth = 0;
-    for (auto* child = firstInFlowChildBox(); child; child = child->nextInFlowSiblingBox()) {
+    for (CheckedPtr child = firstInFlowChildBox(); child; child = child->nextInFlowSiblingBox()) {
         preferredWidth += child->maxContentLogicalWidthContribution() + marginIntrinsicLogicalWidthForChild(*child);
     }
     return preferredWidth;
 }
 
-void RenderMathMLRow::computeIntrinsicLogicalWidthContributions()
+std::pair<LayoutUnit, LayoutUnit> RenderMathMLRow::computeIntrinsicLogicalWidthContributions()
 {
     ASSERT(hasInvalidContentLogicalWidths());
-
-    m_maxContentLogicalWidthContribution = preferredLogicalWidthOfRowItems();
-    m_minContentLogicalWidthContribution = m_maxContentLogicalWidthContribution;
-
-    auto sizes = sizeAppliedToMathContent(LayoutPhase::CalculatePreferredLogicalWidth);
-    applySizeToMathContent(LayoutPhase::CalculatePreferredLogicalWidth, sizes);
-
-    adjustContentLogicalWidthsForBorderAndPadding();
-
-    clearContentLogicalWidthsInvalidation();
+    return intrinsicLogicalWidthContributionsForMathContent(preferredLogicalWidthOfRowItems());
 }
 
 void RenderMathMLRow::layoutRowItems(LayoutUnit width, LayoutUnit ascent)
 {
     LayoutUnit horizontalOffset = 0;
-    for (auto* child = firstInFlowChildBox(); child; child = child->nextInFlowSiblingBox()) {
-        horizontalOffset += child->marginStart();
+    for (CheckedPtr child = firstInFlowChildBox(); child; child = child->nextInFlowSiblingBox()) {
+        horizontalOffset += child->marginStart(child->writingMode());
         LayoutUnit childVerticalOffset = ascent - ascentForChild(*child);
         LayoutUnit childWidth = child->logicalWidth();
         LayoutUnit childHorizontalOffset = writingMode().isBidiLTR() ? horizontalOffset : width - horizontalOffset - childWidth;
@@ -184,7 +175,7 @@ void RenderMathMLRow::layoutRowItems(LayoutUnit width, LayoutUnit ascent)
             repaintRect->uniteEvenIfEmpty(child->borderBoxRectInContainer());
             repaintRectangle(*repaintRect);
         }
-        horizontalOffset += childWidth + child->marginEnd();
+        horizontalOffset += childWidth + child->marginEnd(child->writingMode());
     }
 }
 
@@ -198,6 +189,8 @@ void RenderMathMLRow::layoutBlock(RelayoutChildren relayoutChildren, LayoutUnit)
         return;
 
     layoutFloatingChildren();
+
+    auto previousSize = borderBoxSize();
 
     recomputeLogicalWidth();
     computeAndSetBlockDirectionMarginsOfChildren();
@@ -217,7 +210,7 @@ void RenderMathMLRow::layoutBlock(RelayoutChildren relayoutChildren, LayoutUnit)
 
     updateLogicalHeight();
 
-    layoutOutOfFlowBoxes(relayoutChildren);
+    layoutOutOfFlowBoxes(borderBoxSize() != previousSize ? RelayoutChildren::Yes : relayoutChildren);
 }
 
 }

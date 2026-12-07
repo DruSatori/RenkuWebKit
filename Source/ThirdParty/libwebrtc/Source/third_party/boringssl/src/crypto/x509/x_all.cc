@@ -35,27 +35,28 @@
 
 using namespace bssl;
 
-int X509_verify(const X509 *x509, EVP_PKEY *pkey) {
+int X509_verify(const X509 *x509, const EVP_PKEY *pkey) {
   auto *impl = FromOpaque(x509);
   if (X509_ALGOR_cmp(impl->sig_alg.get(), impl->tbs_sig_alg.get())) {
     OPENSSL_PUT_ERROR(X509, X509_R_SIGNATURE_ALGORITHM_MISMATCH);
     return 0;
   }
   // This uses the cached TBSCertificate encoding, if any.
-  ScopedCBB cbb;
-  if (!CBB_init(cbb.get(), 128) || !x509_marshal_tbs_cert(cbb.get(), x509)) {
+  Array<uint8_t> scratch;
+  CBS tbs;
+  if (!x509_get_or_marshal_tbs_cert(&tbs, &scratch, x509)) {
     return 0;
   }
-  return x509_verify_signature(impl->sig_alg.get(), impl->signature.get(),
-                               CBBAsSpan(cbb.get()), pkey);
+  return x509_verify_signature(impl->sig_alg.get(), impl->signature.get(), tbs,
+                               pkey);
 }
 
-int X509_REQ_verify(const X509_REQ *req, EVP_PKEY *pkey) {
+int X509_REQ_verify(const X509_REQ *req, const EVP_PKEY *pkey) {
   return ASN1_item_verify(ASN1_ITEM_rptr(X509_REQ_INFO), req->sig_alg,
                           req->signature, req->req_info, pkey);
 }
 
-int X509_sign(X509 *x, EVP_PKEY *pkey, const EVP_MD *md) {
+int X509_sign(X509 *x, const EVP_PKEY *pkey, const EVP_MD *md) {
   ScopedEVP_MD_CTX ctx;
   if (!EVP_DigestSignInit(ctx.get(), nullptr, md, nullptr, pkey)) {
     return 0;
@@ -88,7 +89,7 @@ int X509_sign_ctx(X509 *x, EVP_MD_CTX *ctx) {
                                  CBBAsSpan(cbb.get()));
 }
 
-int X509_REQ_sign(X509_REQ *x, EVP_PKEY *pkey, const EVP_MD *md) {
+int X509_REQ_sign(X509_REQ *x, const EVP_PKEY *pkey, const EVP_MD *md) {
   asn1_encoding_clear(&x->req_info->enc);
   return ASN1_item_sign(ASN1_ITEM_rptr(X509_REQ_INFO), x->sig_alg, nullptr,
                         x->signature, x->req_info, pkey, md);
@@ -100,7 +101,7 @@ int X509_REQ_sign_ctx(X509_REQ *x, EVP_MD_CTX *ctx) {
                             x->signature, x->req_info, ctx);
 }
 
-int X509_CRL_sign(X509_CRL *x, EVP_PKEY *pkey, const EVP_MD *md) {
+int X509_CRL_sign(X509_CRL *x, const EVP_PKEY *pkey, const EVP_MD *md) {
   asn1_encoding_clear(&x->crl->enc);
   return ASN1_item_sign(ASN1_ITEM_rptr(X509_CRL_INFO), x->crl->sig_alg,
                         x->sig_alg, x->signature, x->crl, pkey, md);
@@ -112,12 +113,13 @@ int X509_CRL_sign_ctx(X509_CRL *x, EVP_MD_CTX *ctx) {
                             x->sig_alg, x->signature, x->crl, ctx);
 }
 
-int NETSCAPE_SPKI_sign(NETSCAPE_SPKI *x, EVP_PKEY *pkey, const EVP_MD *md) {
+int NETSCAPE_SPKI_sign(NETSCAPE_SPKI *x, const EVP_PKEY *pkey,
+                       const EVP_MD *md) {
   return ASN1_item_sign(ASN1_ITEM_rptr(NETSCAPE_SPKAC), x->sig_algor, nullptr,
                         x->signature, x->spkac, pkey, md);
 }
 
-int NETSCAPE_SPKI_verify(NETSCAPE_SPKI *spki, EVP_PKEY *pkey) {
+int NETSCAPE_SPKI_verify(const NETSCAPE_SPKI *spki, const EVP_PKEY *pkey) {
   return ASN1_item_verify(ASN1_ITEM_rptr(NETSCAPE_SPKAC), spki->sig_algor,
                           spki->signature, spki->spkac, pkey);
 }

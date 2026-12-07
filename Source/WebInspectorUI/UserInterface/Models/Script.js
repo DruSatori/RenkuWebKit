@@ -103,11 +103,8 @@ WI.Script = class Script extends WI.SourceCode
 
     get contentIdentifier()
     {
-        if (this._url)
-            return this._url;
-
         if (!this._sourceURL)
-            return null;
+            return this._url;
 
         // Since reused content identifiers can cause breakpoints
         // to show up in completely unrelated files, sourceURLs should
@@ -115,10 +112,10 @@ WI.Script = class Script extends WI.SourceCode
         // where sourceURLs are intentionally reused and we would never
         // expect a breakpoint to be persisted across sessions.
         if (isWebInspectorConsoleEvaluationScript(this._sourceURL))
-            return null;
+            return this._url;
 
         if (isWebInspectorInternalScript(this._sourceURL))
-            return null;
+            return this._url;
 
         return this._sourceURL;
     }
@@ -159,7 +156,7 @@ WI.Script = class Script extends WI.SourceCode
         }
 
         if (this._url && !this._dynamicallyAddedScriptElement)
-            return WI.displayNameForURL(this._url, this.urlComponents);
+            return this.displayNameWithAffix();
 
         if (isWebInspectorConsoleEvaluationScript(this._sourceURL)) {
             console.assert(this._uniqueDisplayNameNumber);
@@ -184,6 +181,8 @@ WI.Script = class Script extends WI.SourceCode
 
     get displayURL()
     {
+        // Overridden by subclasses if needed.
+
         if (isWebInspectorBootstrapScript(this._sourceURL || this._url)) {
             console.assert(WI.NetworkManager.supportsBootstrapScript());
             return WI.UIString("Inspector Bootstrap Script");
@@ -261,7 +260,11 @@ WI.Script = class Script extends WI.SourceCode
             return Promise.reject(new Error("There is no identifier to request content with."));
         }
 
-        return this._target.DebuggerAgent.getScriptSource(this._id);
+        return this._target.DebuggerAgent.getScriptSource(this._id).catch((error) => {
+            if (!this._target.isDestroyed)
+                throw error;
+            return {error: error.message, scriptSource: ""};
+        });
     }
 
     createSourceCodeLocationForBytecodeOffset(bytecodeOffset)
@@ -350,7 +353,7 @@ WI.Script = class Script extends WI.SourceCode
         return locations.map((location) => {
             console.assert(location.scriptId === this._id, location);
             let sourceCode = this._resource || this;
-            return sourceCode.createLazySourceCodeLocation(location.lineNumber, location.columnNumber);
+            return sourceCode.createSourceCodeLocation(location.lineNumber, location.columnNumber);
         });
     }
 
@@ -400,7 +403,13 @@ WI.Script = class Script extends WI.SourceCode
         let resourceCollection = this._parentFrame?.resourceCollection || this._target?.resourceCollection;
         if (resourceCollection) {
             let hasMatchingScript = (resource) => resource.scripts.some((script) => script.sourceType === this._sourceType);
-            let isMatchingResource = (resource) => resource.url === this._url && resource.mimeTypeComponents.type === this.syntheticMIMEType;
+            let isMatchingResource = (resource) => {
+                if (resource.url !== this._url)
+                    return false;
+                if (this._sourceType === WI.Script.SourceType.WebAssembly)
+                    return resource.mimeTypeComponents.type === this.syntheticMIMEType;
+                return resource.type === WI.Resource.Type.Script;
+            };
 
             if (this._requestId) {
                 let resource = WI.networkManager.resourceForRequestIdentifier(this._requestId);

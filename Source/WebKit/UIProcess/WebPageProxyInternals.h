@@ -28,6 +28,8 @@
 #if ENABLE(WEBDRIVER_BIDI)
 #include "BidiDigitalCredentialsAgent.h"
 #endif
+#include "Connection.h"
+#include "ContentInversion.h"
 #include "ContextMenuContextData.h"
 #include "EditorState.h"
 #include "EnhancedSecurityTracking.h"
@@ -37,6 +39,7 @@
 #include "PDFDisplayMode.h"
 #include "PageLoadState.h"
 #include "ProcessActivityGroup.h"
+#include "ProcessTerminationReason.h"
 #include "ProcessThrottler.h"
 #include "ScrollingAccelerationCurve.h"
 #include "TextExtractionCache.h"
@@ -53,18 +56,29 @@
 #include "WindowKind.h"
 #include <WebCore/BackForwardItemIdentifier.h>
 #include <WebCore/CornerRadii.h>
+#include <WebCore/DevicePostureType.h>
+#include <WebCore/FixedContainerEdges.h>
 #include <WebCore/FrameIdentifier.h>
 #include <WebCore/FrameLoaderTypes.h>
 #include <WebCore/IntPointHash.h>
+#include <WebCore/NetworkInterception.h>
 #include <WebCore/PrivateClickMeasurement.h>
 #include <WebCore/RegistrableDomain.h>
+#include <WebCore/RemoteUserInputEventData.h>
 #include <WebCore/ResourceRequest.h>
 #include <WebCore/SecurityOriginData.h>
+#include <WebCore/ViewportSegments.h>
 #include <pal/HysteresisActivity.h>
+#include <wtf/CallbackAggregator.h>
+#include <wtf/Markable.h>
 #include <wtf/UUID.h>
 
 #if ENABLE(APPLE_PAY)
 #include "WebPaymentCoordinatorProxy.h"
+#endif
+
+#if __has_include(<WebKitAdditions/WebPageProxyAdditionsIncludes.h>)
+#include <WebKitAdditions/WebPageProxyAdditionsIncludes.h>
 #endif
 
 #if ENABLE(DRAG_SUPPORT)
@@ -89,6 +103,10 @@
 #include <WebCore/EventTrackingRegions.h>
 #endif
 
+#if ENABLE(COORDINATED_TOUCH_EVENTS)
+#include <WebCore/TouchAction.h>
+#endif
+
 #if ENABLE(UI_SIDE_COMPOSITING)
 #include "VisibleContentRectUpdateInfo.h"
 #endif
@@ -103,6 +121,7 @@
 
 #if PLATFORM(COCOA)
 #include "CocoaWindow.h"
+#include "InteractionInformationRequest.h"
 #endif
 
 #if PLATFORM(IOS_FAMILY) && ENABLE(MODEL_PROCESS)
@@ -113,12 +132,26 @@
 #include <WebCore/ImageAnalysisQueue.h>
 #endif
 
+#if USE(GLIB)
+#include "WebKitWebView.h"
+#include <wtf/glib/GWeakPtr.h>
+#endif
+
 namespace WebKit {
 
 struct PrivateClickMeasurementAndMetadata {
     WebCore::PrivateClickMeasurement pcm;
     String sourceDescription;
     String purchaser;
+};
+
+struct PendingBackForwardIframeRestore {
+    WTF_MAKE_STRUCT_TZONE_ALLOCATED(PendingBackForwardIframeRestore);
+
+    WebCore::ProcessIdentifier mainFrameProcessIdentifier;
+    WebCore::BackForwardFrameItemIdentifier mainFrameItemID;
+    Vector<Ref<WebProcessProxy>> iframeProcesses;
+    Ref<MainRunLoopSuccessCallbackAggregator> aggregator;
 };
 
 #if ENABLE(SPEECH_SYNTHESIS)
@@ -169,6 +202,17 @@ struct TouchEventTracking {
 
 #endif
 
+struct SubframeTerminationEvent {
+    unsigned identifier { 1 };
+    ProcessTerminationReason reason { ProcessTerminationReason::Crash };
+    bool clientNotified { false };
+};
+
+struct SubframeTerminationEventMarkableTraits {
+    static bool isEmptyValue(const SubframeTerminationEvent& event) { return !event.identifier; }
+    static SubframeTerminationEvent emptyValue() { return { .identifier = 0 }; }
+};
+
 struct WebPageProxy::Internals final : WebPopupMenuProxy::Client
 #if ENABLE(APPLE_PAY)
     , WebPaymentCoordinatorProxy::Client
@@ -193,8 +237,14 @@ public:
 
 #if ENABLE(WEB_AUTHN) && ENABLE(WEBDRIVER_BIDI)
     std::optional<VirtualWalletBehavior> testingVirtualWalletBehavior;
-    CompletionHandler<void(Expected<WebCore::DigitalCredentialsResponseData, WebCore::ExceptionData>&&)> testingPendingDigitalCredentialHandler;
+    CompletionHandler<void(std::expected<WebCore::DigitalCredentialsResponseData, WebCore::ExceptionData>&&)> testingPendingDigitalCredentialHandler;
 #endif
+
+    // The authoritative network interception configuration for this page, the union of the
+    // patterns of every consumer; see WebPageProxy::networkInterception().
+    Inspector::NetworkInterception networkInterception;
+    Vector<Inspector::InterceptPattern> inspectorInterceptPatterns;
+    Vector<Inspector::InterceptPattern> automationInterceptPatterns;
 
     uint32_t checkedPtrCount() const { return WebPopupMenuProxy::Client::checkedPtrCount(); }
     uint32_t checkedPtrCountWithoutThreadCheck() const { return WebPopupMenuProxy::Client::checkedPtrCountWithoutThreadCheck(); }
@@ -225,12 +275,13 @@ public:
     std::optional<WebCore::Color> backgroundColor;
     WebCore::LayoutSize baseLayoutViewportSize;
     std::optional<WebCore::FontAttributes> cachedFontAttributesAtSelectionStart;
-    Vector<Function<void()>> callbackHandlersAfterProcessingPendingMouseEvents;
-    Vector<Function<void()>> callbackHandlersAfterProcessingPendingKeyEvents;
+    Vector<CompletionHandler<void()>> callbackHandlersAfterProcessingPendingMouseEvents;
+    Vector<CompletionHandler<void()>> callbackHandlersAfterProcessingPendingKeyEvents;
 #if ENABLE(TOUCH_EVENTS) && !ENABLE(IOS_TOUCH_EVENTS)
-    Vector<Function<void()>> callbackHandlersAfterProcessingPendingWheelEvents;
-    Vector<Function<void()>> callbackHandlersAfterProcessingPendingTouchEvents;
+    Vector<CompletionHandler<void()>> callbackHandlersAfterProcessingPendingWheelEvents;
+    Vector<CompletionHandler<void()>> callbackHandlersAfterProcessingPendingTouchEvents;
 #endif
+    ContentInversion contentInversion { ContentInversion::System };
     WebCore::FloatSize defaultUnobscuredSize;
     EditorState editorState;
     WebCore::IntSize fixedLayoutSize;
@@ -240,21 +291,33 @@ public:
     WebCore::RectEdges<bool> mainFramePinnedState { true, true, true, true };
     WebCore::LayoutPoint maxStableLayoutViewportOrigin;
     WebCore::FloatSize maximumUnobscuredSize;
-    RunLoop::Timer updatePlayingMediaDidChangeTimer;
+    RunLoop::Timer remotePageWasRemovedTimer;
     WebCore::MediaProducerMediaStateFlags mediaState;
     WebCore::MediaProducerMediaStateFlags mainFrameMediaState;
     WebCore::LayoutPoint minStableLayoutViewportOrigin;
     WebCore::IntSize minimumSizeForAutoLayout;
     WebCore::FloatSize minimumUnobscuredSize;
     Deque<Ref<NativeWebMouseEvent>> mouseEventQueue;
+    // Events retired from the queue because their process paused at the debugger. They finish dispatching in the
+    // paused process's nested run loop, and their late replies are still honored so they can reach remote frames.
+    Vector<Ref<NativeWebMouseEvent>> mouseEventsForPausedProcess;
+    std::optional<WebCore::FrameIdentifier> lastFrameHandlingMouseMove;
     Vector<Ref<WebMouseEvent>> coalescedMouseEvents;
+    RunLoop::Timer remoteFrameMouseEventTimeoutTimer;
+    // The process the queue head is waiting on. One is enough: only the head event blocks the queue, and its hops
+    // are a sequential chain (each forward starts from the previous hop's reply), so it never awaits two at once.
+    std::optional<WebCore::ProcessIdentifier> processAwaitingMouseEventReply;
     WebCore::MediaProducerMutedStateFlags mutedState;
     WebNotificationManagerMessageHandler notificationManagerMessageHandler;
     OptionSet<WebCore::LayoutMilestone> observedLayoutMilestones;
     WebCore::Color pageExtendedBackgroundColor;
+    EffectivePageAppearance effectivePageAppearance { EffectivePageAppearance::Unknown };
     UserObservablePageCounter::Token pageIsUserObservableCount;
     std::optional<MonotonicTime> pageLoadStart;
     PageLoadState pageLoadState;
+#if PLATFORM(MAC)
+    PrintProcessUseCounter::Token printProcessUseToken;
+#endif
 
     TextExtractionCache textExtractionCache;
     OptionSet<WebCore::ActivityState> potentiallyChangedActivityStateFlags;
@@ -262,10 +325,15 @@ public:
     std::optional<PrivateClickMeasurementAndMetadata> privateClickMeasurement;
     WebCore::MediaProducerMediaStateFlags reportedMediaCaptureState;
     RunLoop::Timer resetRecentCrashCountTimer;
+    Markable<SubframeTerminationEvent, SubframeTerminationEventMarkableTraits> subframeTerminationEvent;
+    unsigned lastSubframeTerminationEventIdentifier { 0 };
     WebCore::RectEdges<bool> rubberBandableEdges { true, true, true, true };
     bool alwaysBounceVertical { true };
     bool alwaysBounceHorizontal { true };
     WebCore::Color sampledPageTopColor;
+#if __has_include(<WebKitAdditions/WebPageProxyInternalsAdditions.h>)
+#include <WebKitAdditions/WebPageProxyInternalsAdditions.h>
+#endif
     WebCore::ScrollPinningBehavior scrollPinningBehavior { WebCore::ScrollPinningBehavior::DoNotPin };
     WebCore::IntSize sizeToContentAutoSizeMaximumSize;
     WebCore::Color themeColor;
@@ -283,11 +351,26 @@ public:
     HashMap<WebURLSchemeHandlerIdentifier, Ref<WebURLSchemeHandler>> urlSchemeHandlersByIdentifier;
     std::optional<WebCore::FloatRect> viewExposedRect;
     std::optional<WebCore::FloatSize> viewportSizeForCSSViewportUnits;
+    WebCore::ViewportSegments viewportSegments;
     VisibleWebPageToken visiblePageToken;
     WebCore::IntRect visibleScrollerThumbRect;
     WindowKind windowKind { WindowKind::Unparented };
-    RefPtr<ProcessThrottlerActivity> pageAllowedToRunInTheBackgroundActivityDueToTitleChanges;
-    RefPtr<ProcessThrottlerActivity> pageAllowedToRunInTheBackgroundActivityDueToNotifications;
+    RefPtr<ProcessActivityGroup> visibleActivity;
+    RefPtr<ProcessActivityGroup> audibleActivity;
+    RefPtr<ProcessActivityGroup> capturingActivity;
+    RefPtr<ProcessActivityGroup> mutedCaptureActivity;
+    RefPtr<ProcessActivityGroup> networkActivity;
+    RefPtr<ProcessActivityGroup> textExtractionActivity;
+#if PLATFORM(IOS_FAMILY)
+    RefPtr<ProcessActivityGroup> openingAppLinkActivity;
+#endif
+#if ENABLE(WEB_PROCESS_SUSPENSION_DELAY)
+    RefPtr<ProcessActivityGroup> wasRecentlyVisibleActivity;
+    RefPtr<ProcessActivityGroup> accessibilityActivity;
+    bool takeAccessibilityActivityWhenInWindow { false };
+#endif
+    RefPtr<ProcessActivityGroup> pageAllowedToRunInTheBackgroundActivityDueToTitleChanges;
+    RefPtr<ProcessActivityGroup> pageAllowedToRunInTheBackgroundActivityDueToNotifications;
 
     WebPageProxyMessageReceiverRegistration messageReceiverRegistration;
 
@@ -295,6 +378,7 @@ public:
     HashMap<WebCore::SleepDisablerIdentifier, std::unique_ptr<WebCore::SleepDisabler>> sleepDisablers;
 
     HashMap<WebCore::BackForwardItemIdentifier, Vector<Ref<WebFrameProxy>>> pendingBackForwardCachedChildren;
+    HashMap<WebCore::NavigationIdentifier, std::unique_ptr<PendingBackForwardIframeRestore>> pendingBackForwardIframeRestores;
 
     // Each cross-origin remote frame's origin within its immediate parent frame, keyed by frame ID.
     // Used to compute each frame's cumulative offset in main-frame coordinates (see
@@ -308,10 +392,24 @@ public:
 #if PLATFORM(COCOA)
     WeakObjCPtr<WKWebView> cocoaView;
     std::optional<TransactionID> firstLayerTreeTransactionIdAfterDidCommitLoad;
+
+    struct OutstandingPositionInformationRequest {
+        InteractionInformationRequest request;
+        IPC::AsyncReplyID replyID;
+        WeakPtr<WebProcessProxy> process;
+    };
+    std::optional<OutstandingPositionInformationRequest> outstandingPositionInformationRequest;
+
+    Markable<WebCore::FrameIdentifier> interactionFrameID;
+#endif
+
+#if USE(GLIB)
+    GWeakPtr<WebKitWebView> platformView;
 #endif
 
 #if ENABLE(CONTEXT_MENUS)
     ContextMenuContextData activeContextMenuContextData;
+    WeakPtr<WebProcessProxy> activeContextMenuProcess;
 #endif
 
 #if ENABLE(GAMEPAD)
@@ -328,9 +426,35 @@ public:
     WebCore::IntRect currentDragCaretEditableElementRect;
     WebCore::IntRect currentDragCaretRect;
     WebCore::DragHandlingMethod currentDragHandlingMethod { WebCore::DragHandlingMethod::None };
+    // The frame that handled the most recent drag controller action, after it was forwarded to any remote frame.
+    std::optional<WebCore::FrameIdentifier> currentDragTargetFrameID;
+    // The frame that performed the most recent drop, for DidConcludeDrop. Ending the drag doesn't clear it, since UIKit
+    // can conclude the drop after that.
+    std::optional<WebCore::FrameIdentifier> concludeDropFrameID;
+
+    struct DragTarget {
+        std::optional<WebCore::FrameIdentifier> frameID;
+        WebCore::IntPoint clientPosition;
+    };
+    uint64_t lastDragEventNumber { 0 };
+    uint64_t lastResolvedDragEventNumber { 0 };
+    uint64_t lastAppliedDragEventNumber { 0 };
+    bool isWaitingForDragUpdateReply { false };
+    Vector<CompletionHandler<void()>> callbackHandlersAfterProcessingPendingDragUpdates;
+    std::optional<DragTarget> lastDragTarget;
+    Vector<DragTarget> outdatedDragTargets;
 #endif
 
     RefPtr<WebColorPicker> colorPicker;
+
+#if ENABLE(TWO_PHASE_CLICKS)
+    struct PotentialTap {
+        TapIdentifier identifier;
+        Vector<WebCore::FrameIdentifier> forwardedFrameIDs;
+        bool isCommitted { false };
+    };
+    std::optional<PotentialTap> potentialTap;
+#endif
 
 #if ENABLE(MAC_GESTURE_EVENTS)
     Deque<Ref<NativeWebGestureEvent>> gestureEventQueue;
@@ -340,6 +464,10 @@ public:
 #if ENABLE(META_VIEWPORT)
     std::optional<WebCore::ViewportArguments> overrideViewportArguments;
     WebCore::FloatSize viewportConfigurationViewLayoutSize;
+#endif
+
+#if PLATFORM(IOS_FAMILY)
+    WebCore::FloatBoxExtent unobscuredSafeAreaInsets;
 #endif
 
 #if ENABLE(MOMENTUM_EVENT_DISPATCHER)
@@ -364,6 +492,9 @@ public:
 #if ENABLE(TOUCH_EVENTS) && !ENABLE(IOS_TOUCH_EVENTS)
     Deque<QueuedTouchEvents> touchEventQueue;
 #endif
+#if ENABLE(COORDINATED_TOUCH_EVENTS)
+    OptionSet<WebCore::TouchAction> touchActions { WebCore::TouchAction::Auto };
+#endif
 
 #if ENABLE(WRITING_TOOLS)
     HashMap<WTF::UUID, RefPtr<WebCore::TextIndicator>> textIndicatorForAnimationID;
@@ -386,6 +517,11 @@ public:
 
     bool needsFixedContainerEdgesUpdateAfterNextCommit { false };
 
+    WebCore::FixedContainerEdges mainFrameFixedContainerEdges;
+    bool topFixedContainerEdgeIsLocked { false };
+    WebCore::FixedContainerEdges resolvedFixedContainerEdges;
+    HashMap<WebCore::FrameIdentifier, std::optional<WebCore::FixedContainerEdges>> fixedContainerEdgeSamplingFrames;
+
 #if ENABLE(VIDEO_PRESENTATION_MODE)
     std::optional<PlaybackSessionContextIdentifier> currentFullscreenVideoSessionIdentifier;
 #endif
@@ -405,6 +541,7 @@ public:
 
 #if PLATFORM(MAC)
     WebCore::FloatPoint scrollPositionDuringLastEditorStateUpdate;
+    std::optional<WebCore::RemoteUserInputEventData> acceptsFirstMouseRemoteUserInputEventData;
 #endif
 
 #if PLATFORM(IOS_FAMILY) && ENABLE(MODEL_PROCESS)
@@ -434,11 +571,15 @@ public:
 
 #if PLATFORM(IOS_FAMILY) && ENABLE(UNIFIED_PDF)
     PDFPluginDisplayMode pdfDisplayMode { PDFPluginDisplayMode::SinglePageContinuous };
+    PDFPluginDisplayMode initialPDFDisplayMode { PDFPluginDisplayMode::SinglePageContinuous };
 #endif
 
 #if HAVE(NSVIEW_CORNER_CONFIGURATION)
     WebCore::CornerRadii scrollbarAvoidanceCornerRadii;
 #endif
+
+    std::optional<WebCore::DevicePostureType> currentDevicePostureType;
+    bool forceNeedsSecureInputReevaluation { false };
 
     explicit Internals(WebPageProxy&, bool processInheritedFromOpener);
 

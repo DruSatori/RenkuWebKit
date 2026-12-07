@@ -648,6 +648,9 @@ EXPORTS
     ; GL_ANGLE_translated_shader_source
     glGetTranslatedShaderSourceANGLE
 
+    ; GL_ANGLE_trim_memory
+    glTrimMemoryANGLE
+
     ; GL_ANGLE_variable_rasterization_rate_metal
     glBindMetalRasterizationRateMapANGLE
 
@@ -676,9 +679,6 @@ EXPORTS
     ; GL_CHROMIUM_copy_texture
     glCopySubTextureCHROMIUM
     glCopyTextureCHROMIUM
-
-    ; GL_CHROMIUM_framebuffer_mixed_samples
-    glCoverageModulationCHROMIUM
 
     ; GL_CHROMIUM_lose_context
     glLoseContextCHROMIUM
@@ -1196,6 +1196,8 @@ EXPORTS
 
     ; GL_OES_standard_derivatives
 
+    ; GL_OES_stencil8
+
     ; GL_OES_surfaceless_context
 
     ; GL_OES_tessellation_shader
@@ -1385,6 +1387,9 @@ EXPORTS
     ; EGL_ANGLE_feature_control
     EGL_QueryDisplayAttribANGLE
     EGL_QueryStringiANGLE
+
+    ; EGL_ANGLE_lose_device
+    EGL_LoseDeviceANGLE
 
     ; EGL_ANGLE_metal_shared_event_sync
     EGL_CopyMetalSharedEventANGLE

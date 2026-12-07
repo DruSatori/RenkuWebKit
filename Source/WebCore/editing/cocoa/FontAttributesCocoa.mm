@@ -30,6 +30,7 @@
 #import "ColorCocoa.h"
 #import "FontCocoa.h"
 #import <pal/spi/cocoa/NSAttributedStringSPI.h>
+#import <wtf/Borrow.h>
 #import <wtf/cocoa/TypeCastsCocoa.h>
 #import <wtf/cocoa/VectorCocoa.h>
 #import <wtf/text/MakeString.h>
@@ -58,31 +59,31 @@ static RetainPtr<NSString> cocoaTextListMarkerName(const Style::ListStyleType& s
             // - The marker would be `n` where `n` is the list element ordinal
             // - The list will be considered "ordered".
 
-            if (counterStyle == CSSValueDisc)
+            if (counterStyle == CSSValueID::Disc)
                 return NSTextListMarkerDisc;
-            if (counterStyle == CSSValueCircle)
+            if (counterStyle == CSSValueID::Circle)
                 return NSTextListMarkerCircle;
-            if (counterStyle == CSSValueSquare)
+            if (counterStyle == CSSValueID::Square)
                 return NSTextListMarkerSquare;
-            if (counterStyle == CSSValueDecimal)
+            if (counterStyle == CSSValueID::Decimal)
                 return NSTextListMarkerDecimal;
-            if (counterStyle == CSSValueOctal)
+            if (counterStyle == CSSValueID::Octal)
                 return NSTextListMarkerOctal;
-            if (counterStyle == CSSValueLowerRoman)
+            if (counterStyle == CSSValueID::LowerRoman)
                 return NSTextListMarkerLowercaseRoman;
-            if (counterStyle == CSSValueUpperRoman)
+            if (counterStyle == CSSValueID::UpperRoman)
                 return NSTextListMarkerUppercaseRoman;
-            if (counterStyle == CSSValueLowerAlpha)
+            if (counterStyle == CSSValueID::LowerAlpha)
                 return NSTextListMarkerLowercaseAlpha;
-            if (counterStyle == CSSValueUpperAlpha)
+            if (counterStyle == CSSValueID::UpperAlpha)
                 return NSTextListMarkerUppercaseAlpha;
-            if (counterStyle == CSSValueLowerLatin)
+            if (counterStyle == CSSValueID::LowerLatin)
                 return NSTextListMarkerLowercaseLatin;
-            if (counterStyle == CSSValueUpperLatin)
+            if (counterStyle == CSSValueID::UpperLatin)
                 return NSTextListMarkerUppercaseLatin;
-            if (counterStyle == CSSValueLowerHexadecimal)
+            if (counterStyle == CSSValueID::LowerHexadecimal)
                 return NSTextListMarkerLowercaseHexadecimal;
-            if (counterStyle == CSSValueUpperHexadecimal)
+            if (counterStyle == CSSValueID::UpperHexadecimal)
                 return NSTextListMarkerUppercaseHexadecimal;
 
             // The remaining web-exposed list style types have no Cocoa equivalents.
@@ -97,6 +98,11 @@ static RetainPtr<NSString> cocoaTextListMarkerName(const Style::ListStyleType& s
             // The marker for the marker format `<identifier>` is `<identifier>`, and the list is considered unordered.
             auto format = ordered ? makeString("{"_s, identifier.value, "}"_s) : identifier.value;
             return format.createNSString();
+        },
+        [&](const Style::ListStyleType::SymbolsFunction&) {
+            // The anonymous counter style defined by `symbols()` has no Cocoa equivalent.
+            // Fall back to default styles for ordered and unordered lists.
+            return retainPtr(ordered ? NSTextListMarkerDecimal : NSTextListMarkerDisc);
         }
     );
 }
@@ -111,6 +117,81 @@ RetainPtr<NSTextList> TextList::createTextList() const
     RetainPtr result = adoptNS([[textListClass alloc] initWithMarkerFormat:cocoaTextListMarkerName(styleType, ordered).get() options:0]);
     [result setStartingItemNumber:startingItemNumber];
     return result;
+}
+
+static RetainPtr<NSPresentationIntent> createPresentationIntent(const BlockPresentationIntent& intent, NSInteger identity, NSPresentationIntent *parentIntent)
+{
+    using Kind = BlockPresentationIntent::Kind;
+
+    switch (intent.kind) {
+    case Kind::Paragraph:
+        return [NSPresentationIntent paragraphIntentWithIdentity:identity nestedInsideIntent:parentIntent];
+    case Kind::Header:
+        return [NSPresentationIntent headerIntentWithIdentity:identity level:std::clamp<NSInteger>(intent.headerLevel, 1, 6) nestedInsideIntent:parentIntent];
+    case Kind::OrderedList:
+        return [NSPresentationIntent orderedListIntentWithIdentity:identity nestedInsideIntent:parentIntent];
+    case Kind::UnorderedList:
+        return [NSPresentationIntent unorderedListIntentWithIdentity:identity nestedInsideIntent:parentIntent];
+    case Kind::ListItem:
+        return [NSPresentationIntent listItemIntentWithIdentity:identity ordinal:intent.ordinal nestedInsideIntent:parentIntent];
+    case Kind::CodeBlock:
+        return [NSPresentationIntent codeBlockIntentWithIdentity:identity languageHint:nsStringNilIfEmpty(intent.languageHint).get() nestedInsideIntent:parentIntent];
+    case Kind::BlockQuote:
+        return [NSPresentationIntent blockQuoteIntentWithIdentity:identity nestedInsideIntent:parentIntent];
+    case Kind::ThematicBreak:
+        return [NSPresentationIntent thematicBreakIntentWithIdentity:identity nestedInsideIntent:parentIntent];
+    }
+    ASSERT_NOT_REACHED();
+    return nil;
+}
+
+static std::optional<BlockPresentationIntent> listIntentEnclosingListItem(NSPresentationIntent *listItemIntent)
+{
+    using Kind = BlockPresentationIntent::Kind;
+
+    switch (listItemIntent.parentIntent.intentKind) {
+    case NSPresentationIntentKindOrderedList:
+        return BlockPresentationIntent { Kind::OrderedList };
+    case NSPresentationIntentKindUnorderedList:
+        return BlockPresentationIntent { Kind::UnorderedList };
+    default:
+        return std::nullopt;
+    }
+}
+
+std::optional<BlockPresentationIntent> BlockPresentationIntent::fromPresentationIntent(NSPresentationIntent *intent)
+{
+    if (!intent)
+        return std::nullopt;
+
+    switch (intent.intentKind) {
+    case NSPresentationIntentKindParagraph:
+        // Markdown nests a list item's text in a paragraph, as in list > list item > paragraph. Applying that
+        // paragraph applies the list the item is in.
+        if (intent.parentIntent.intentKind == NSPresentationIntentKindListItem)
+            return listIntentEnclosingListItem(intent.parentIntent);
+        return BlockPresentationIntent { Kind::Paragraph };
+    case NSPresentationIntentKindHeader:
+        return BlockPresentationIntent { Kind::Header, static_cast<uint8_t>(std::clamp<NSInteger>(intent.headerLevel, 1, 6)) };
+    case NSPresentationIntentKindOrderedList:
+        return BlockPresentationIntent { Kind::OrderedList };
+    case NSPresentationIntentKindUnorderedList:
+        return BlockPresentationIntent { Kind::UnorderedList };
+    case NSPresentationIntentKindListItem:
+        return listIntentEnclosingListItem(intent);
+    case NSPresentationIntentKindCodeBlock:
+        return BlockPresentationIntent { Kind::CodeBlock, 0, 0, intent.languageHint };
+    case NSPresentationIntentKindBlockQuote:
+        return BlockPresentationIntent { Kind::BlockQuote };
+    case NSPresentationIntentKindThematicBreak:
+        return BlockPresentationIntent { Kind::ThematicBreak };
+    case NSPresentationIntentKindTable:
+    case NSPresentationIntentKindTableHeaderRow:
+    case NSPresentationIntentKindTableRow:
+    case NSPresentationIntentKindTableCell:
+        return std::nullopt;
+    }
+    return std::nullopt;
 }
 
 RetainPtr<NSDictionary> FontAttributes::createDictionary() const
@@ -171,6 +252,15 @@ RetainPtr<NSDictionary> FontAttributes::createDictionary() const
 
     if (hasStrikeThrough)
         attributes[NSStrikethroughStyleAttributeName] = @(NSUnderlineStyleSingle);
+
+    RetainPtr<NSPresentationIntent> presentationIntent;
+    NSInteger identity = 0;
+    for (auto& blockIntent : borrow(blockPresentationIntents).get()) {
+        if (RetainPtr intent = createPresentationIntent(blockIntent, ++identity, presentationIntent.get()))
+            presentationIntent = WTF::move(intent);
+    }
+    if (presentationIntent)
+        attributes[NSPresentationIntentAttributeName] = presentationIntent.get();
 
     return attributes;
 }

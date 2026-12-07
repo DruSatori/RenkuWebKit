@@ -9,7 +9,7 @@ layer at (0,0) size 800x600
       RenderSVGPath {path} at (100,140) size 100x10 [fill={[type=SOLID] [color=#000000]}] [data="M 100 150 L 150 140 L 200 150"]
     RenderSVGText {text} at (100,36) size 80x18 contains 1 chunk(s)
       RenderSVGInline {a} at (0,0) size 80x18
-        RenderSVGTSpan {tspan} at (0,0) size 80x18
+        RenderSVGInline {tspan} at (0,0) size 80x18
           RenderSVGInlineText {#text} at (0,0) size 80x18
             chunk 1 text run 1 at (100.00,50.00) startOffset 0 endOffset 13 width 79.11: "tspan in link"
     RenderSVGText {text} at (100,86) size 167x18 contains 1 chunk(s)
@@ -37,17 +37,14 @@ layer at (0,0) size 800x600
             chunk 1 text run 14 at (178.01,145.60) startOffset 13 endOffset 14 width 4.45: "i"
             chunk 1 text run 15 at (184.11,146.82) startOffset 14 endOffset 15 width 8.00: "n"
             chunk 1 text run 16 at (191.95,148.39) startOffset 15 endOffset 16 width 8.00: "k"
-    RenderSVGText {text} at (100,186) size 112x18 contains 1 chunk(s)
-      RenderSVGInline {a} at (0,0) size 112x18
-        RenderSVGTSpan {altGlyph} at (0,0) size 12x18
-          RenderSVGInlineText {#text} at (0,0) size 12x18
-            chunk 1 text run 1 at (100.00,200.00) startOffset 0 endOffset 1 width 11.55: "A"
-        RenderSVGInlineText {#text} at (11,0) size 100x18
-          chunk 1 text run 1 at (111.55,200.00) startOffset 0 endOffset 15 width 99.98: "ltGlyph content"
+    RenderSVGText {text} at (100,186) size 100x18 contains 1 chunk(s)
+      RenderSVGInline {a} at (0,0) size 100x18
+        RenderSVGInlineText {#text} at (0,0) size 100x18
+          chunk 1 text run 1 at (100.00,200.00) startOffset 0 endOffset 15 width 99.98: "ltGlyph content"
     RenderSVGText {text} at (100,236) size 134x18 contains 1 chunk(s)
-      RenderSVGTSpan {tspan} at (0,0) size 134x18
+      RenderSVGInline {tspan} at (0,0) size 134x18
         RenderSVGInline {a} at (0,0) size 134x18
-          RenderSVGTSpan {tspan} at (0,0) size 134x18
+          RenderSVGInline {tspan} at (0,0) size 134x18
             RenderSVGInlineText {#text} at (0,0) size 134x18
               chunk 1 text run 1 at (100.00,250.00) startOffset 0 endOffset 22 width 133.33: "tspan in link in tspan"
     RenderSVGText {text}

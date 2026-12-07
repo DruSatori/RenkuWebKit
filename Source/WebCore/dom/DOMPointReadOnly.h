@@ -78,7 +78,7 @@ protected:
     double m_w;
 };
 
-WebCoreOpaqueRoot NODELETE root(DOMPointReadOnly*);
+NODELETE WebCoreOpaqueRoot root(DOMPointReadOnly*);
 
 } // namespace WebCore
 

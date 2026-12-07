@@ -70,7 +70,7 @@ Ref<WebGLProgram> WebGLProgram::create(WebGLRenderingContextBase& context)
 
 WebGLProgram::WebGLProgram(WebGLRenderingContextBase& context, PlatformGLObject object)
     : WebGLObject(context, object)
-    , ContextDestructionObserver(context.scriptExecutionContext())
+    , ContextDestructionObserver(protect(context.scriptExecutionContext()))
 {
     ASSERT(scriptExecutionContext());
 
@@ -81,7 +81,7 @@ WebGLProgram::WebGLProgram(WebGLRenderingContextBase& context, PlatformGLObject 
 }
 
 WebGLProgram::WebGLProgram(WebGLRenderingContextBase& context)
-    : ContextDestructionObserver(context.scriptExecutionContext())
+    : ContextDestructionObserver(protect(context.scriptExecutionContext()))
 {
     ASSERT(scriptExecutionContext());
     {
@@ -104,13 +104,6 @@ WebGLProgram::~WebGLProgram()
         return;
 
     runDestructor();
-}
-
-void WebGLProgram::contextDestroyed()
-{
-    InspectorInstrumentation::willDestroyWebGLProgram(*this);
-
-    ContextDestructionObserver::contextDestroyed();
 }
 
 void WebGLProgram::deleteObjectImpl(const AbstractLocker& locker, GraphicsContextGL* context3d, PlatformGLObject obj)
@@ -154,7 +147,7 @@ const HashMap<String, int>& WebGLProgram::attribLocations() LIFETIME_BOUND
         auto& locations = m_state.attribLocations.emplace();
         for (auto& activeAttrib : activeAttribs()) {
             String name = String::fromUTF8(activeAttrib.name.span());
-            locations.add(name, activeAttrib.location);
+            locations.add(WTF::move(name), activeAttrib.location);
         }
     }
     return *m_state.attribLocations;
@@ -178,7 +171,7 @@ const HashMap<String, int>& WebGLProgram::uniformLocations() LIFETIME_BOUND
         for (auto& activeUniform : activeUniforms()) {
             if (activeUniform.blockIndex != -1)
                 continue;
-            auto name = String::fromUTF8(activeUniform.name.data());
+            String name { activeUniform.name };
             if (activeUniform.locations[0] != -1)
                 locations.add(name, activeUniform.locations[0]);
             if (name.endsWith("[0]"_s)) {
@@ -202,7 +195,7 @@ const HashMap<String, unsigned>& WebGLProgram::uniformIndices() LIFETIME_BOUND
         auto activeUniforms = this->activeUniforms();
         for (unsigned i = 0; i < activeUniforms.size(); ++i) {
             auto& activeUniform = activeUniforms[i];
-            auto name = String::fromUTF8(activeUniform.name.data());
+            String name { activeUniform.name };
             indices.add(name, i);
             if (name.endsWith("[0]"_s)) {
                 auto baseName = name.left(name.length() - 3);

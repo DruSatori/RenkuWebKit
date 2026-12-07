@@ -25,87 +25,18 @@
 
 #import "config.h"
 #import "Helpers/cocoa/TestCocoaImageAndCocoaColor.h"
-#import <wtf/RetainPtr.h>
-#import <wtf/cocoa/TypeCastsCocoa.h>
+#import "Helpers/cocoa/TestCocoaImageUtilities.h"
 
 namespace TestWebKitAPI::Util {
 
 CocoaColor *pixelColor(CocoaImage *image, CGPoint point)
 {
-#if USE(APPKIT)
-    auto imageRef = [image CGImageForProposedRect:nullptr context:nil hints:nil];
-    auto *bitmap = [[NSBitmapImageRep alloc] initWithCGImage:imageRef];
-    auto *color = [bitmap colorAtX:point.x y:point.y];
-    return color;
-#else
-    image = [image.imageAsset imageWithTraitCollection:UITraitCollection.currentTraitCollection];
-
-    UIGraphicsBeginImageContext(image.size);
-
-    [image drawAtPoint:CGPointZero];
-
-    auto context = UIGraphicsGetCurrentContext();
-    auto *data = (unsigned char *)CGBitmapContextGetData(context);
-    if (!data)
-        return nil;
-
-    unsigned offset = ((image.size.width * point.y) + point.x) * 4;
-    auto *color = [UIColor colorWithRed:data[offset] / 255.0 green:data[offset + 1] / 255.0 blue:data[offset + 2] / 255.0 alpha:data[offset + 3] / 255.0];
-
-    UIGraphicsEndImageContext();
-
-    return color;
-#endif
-}
-
-CocoaColor *toSRGBColor(CocoaColor *color)
-{
-#if USE(APPKIT)
-    return [color colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
-#else
-    return color;
-#endif
+    return [TestCocoaImageUtilities pixelColorOfImage:image atPoint:point];
 }
 
 bool compareColors(CocoaColor *color1, CocoaColor *color2, float tolerance)
 {
-    if (color1 == color2 || [color1 isEqual:color2])
-        return true;
-
-    if (!color1 || !color2)
-        return false;
-
-    color1 = toSRGBColor(color1);
-    color2 = toSRGBColor(color2);
-
-    CGFloat red1, green1, blue1, alpha1;
-    [color1 getRed:&red1 green:&green1 blue:&blue1 alpha:&alpha1];
-
-    CGFloat red2, green2, blue2, alpha2;
-    [color2 getRed:&red2 green:&green2 blue:&blue2 alpha:&alpha2];
-
-    return fabs(red1 - red2) < tolerance && fabs(green1 - green2) < tolerance && fabs(blue1 - blue2) < tolerance && fabs(alpha1 - alpha2) < tolerance;
-}
-
-NSData *makePDFData(CGSize size, SEL colorSelector)
-{
-    NSMutableData *data = [NSMutableData data];
-    RetainPtr consumer = adoptCF(CGDataConsumerCreateWithCFData((__bridge CFMutableDataRef)data));
-
-    auto mediaBox = CGRectMake(0, 0, size.width, size.height);
-    RetainPtr context = adoptCF(CGPDFContextCreate(consumer.get(), &mediaBox, nullptr));
-
-    NSDictionary *pageInfo = @{ bridge_cast(kCGPDFContextMediaBox): [NSData dataWithBytes:&mediaBox length:sizeof(mediaBox)] };
-    CGPDFContextBeginPage(context.get(), (__bridge CFDictionaryRef)pageInfo);
-
-    CocoaColor *color = [CocoaColor performSelector:colorSelector];
-    CGContextSetFillColorWithColor(context.get(), color.CGColor);
-    CGContextFillRect(context.get(), mediaBox);
-
-    CGPDFContextEndPage(context.get());
-    CGPDFContextClose(context.get());
-
-    return data;
+    return [TestCocoaImageUtilities compareColor:color1 toColor:color2 tolerance:tolerance];
 }
 
 } // namespace TestWebKitAPI::Util

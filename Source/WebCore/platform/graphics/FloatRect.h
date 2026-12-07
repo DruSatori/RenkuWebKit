@@ -78,9 +78,9 @@ public:
         : m_location(FloatPoint(x, y)), m_size(FloatSize(width, height)) { }
     constexpr FloatRect(const FloatPoint& topLeft, const FloatPoint& bottomRight)
         : m_location(topLeft), m_size(FloatSize(bottomRight.x() - topLeft.x(), bottomRight.y() - topLeft.y())) { }
-    WEBCORE_EXPORT FloatRect(const IntRect&);
+    NODELETE WEBCORE_EXPORT FloatRect(const IntRect&);
 
-    static FloatRect NODELETE narrowPrecision(double x, double y, double width, double height);
+    NODELETE static FloatRect narrowPrecision(double x, double y, double width, double height);
 
     constexpr FloatPoint location() const { return m_location; }
     constexpr FloatSize size() const { return m_size; }
@@ -104,7 +104,7 @@ public:
 
     constexpr bool isEmpty() const { return m_size.isEmpty(); }
     constexpr bool isZero() const { return m_size.isZero(); }
-    bool NODELETE isExpressibleAsIntRect() const;
+    NODELETE bool isExpressibleAsIntRect() const;
 
     constexpr FloatPoint center() const { return location() + size() / 2; }
 
@@ -197,18 +197,18 @@ public:
         };
     }
 
-    WEBCORE_EXPORT bool NODELETE intersects(const FloatRect&) const;
-    WEBCORE_EXPORT bool NODELETE inclusivelyIntersects(const FloatRect&) const;
-    WEBCORE_EXPORT bool NODELETE contains(const FloatRect&) const;
-    WEBCORE_EXPORT bool contains(const FloatPoint&, ContainsMode = InsideOrOnStroke) const;
+    NODELETE WEBCORE_EXPORT bool intersects(const FloatRect&) const;
+    NODELETE WEBCORE_EXPORT bool inclusivelyIntersects(const FloatRect&) const;
+    NODELETE WEBCORE_EXPORT bool contains(const FloatRect&) const;
+    NODELETE WEBCORE_EXPORT bool contains(const FloatPoint&, ContainsMode = InsideOrOnStroke) const;
 
-    WEBCORE_EXPORT void intersect(const FloatRect&);
-    bool edgeInclusiveIntersect(const FloatRect&);
-    WEBCORE_EXPORT void unite(const FloatRect&);
-    void uniteEvenIfEmpty(const FloatRect&);
-    void uniteIfNonZero(const FloatRect&);
-    WEBCORE_EXPORT void extend(FloatPoint);
-    void extend(FloatPoint minPoint, FloatPoint maxPoint);
+    NODELETE WEBCORE_EXPORT void intersect(const FloatRect&);
+    NODELETE bool edgeInclusiveIntersect(const FloatRect&);
+    NODELETE WEBCORE_EXPORT void unite(const FloatRect&);
+    NODELETE void uniteEvenIfEmpty(const FloatRect&);
+    NODELETE void uniteIfNonZero(const FloatRect&);
+    NODELETE WEBCORE_EXPORT void extend(FloatPoint);
+    NODELETE void extend(FloatPoint minPoint, FloatPoint maxPoint);
 
     // Note, this doesn't match what IntRect::contains(IntPoint&) does; the int version
     // is really checking for containment of 1x1 rect, but that doesn't make sense with floats.
@@ -231,14 +231,16 @@ public:
     void inflate(float dx, float dy, float dmaxX, float dmaxY);
 
     void scale(float s) { scale(s, s); }
-    WEBCORE_EXPORT void NODELETE scale(float sx, float sy);
+    NODELETE WEBCORE_EXPORT void scale(float sx, float sy);
     void scale(FloatSize size) { scale(size.width(), size.height()); }
+    constexpr FloatRect scaled(float s) const { return scaled(s, s); }
+    constexpr FloatRect scaled(float sx, float sy) const { return { m_location.scaled(sx, sy), m_size.scaled(sx, sy) }; }
 
     constexpr FloatRect transposedRect() const { return FloatRect(m_location.transposedPoint(), m_size.transposedSize()); }
 
 #if USE(CG)
-    WEBCORE_EXPORT FloatRect(const CGRect&);
-    WEBCORE_EXPORT operator CGRect() const;
+    NODELETE WEBCORE_EXPORT FloatRect(const CGRect&);
+    NODELETE WEBCORE_EXPORT operator CGRect() const;
 #endif
 
 #if PLATFORM(HAIKU)
@@ -247,17 +249,17 @@ public:
 #endif
 
 #if USE(SKIA)
-    FloatRect(const SkRect&);
-    operator SkRect() const;
+    NODELETE FloatRect(const SkRect&);
+    NODELETE operator SkRect() const;
 #endif
 
 #if USE(CAIRO)
-    FloatRect(const cairo_rectangle_t&);
-    operator cairo_rectangle_t() const;
+    NODELETE FloatRect(const cairo_rectangle_t&);
+    NODELETE operator cairo_rectangle_t() const;
 #endif
 
 #if PLATFORM(WIN)
-    WEBCORE_EXPORT FloatRect(const RECT&);
+    NODELETE WEBCORE_EXPORT FloatRect(const RECT&);
 #endif
 
     static constexpr FloatRect infiniteRect();
@@ -376,11 +378,11 @@ inline void FloatRect::inflate(float deltaX, float deltaY, float deltaMaxX, floa
     setHeight(height() + deltaY + deltaMaxY);
 }
 
-FloatRect normalizeRect(const FloatRect&);
-WEBCORE_EXPORT FloatRect encloseRectToDevicePixels(const FloatRect&, float deviceScaleFactor);
-WEBCORE_EXPORT IntRect enclosingIntRect(const FloatRect&);
-WEBCORE_EXPORT IntRect enclosingIntRectPreservingEmptyRects(const FloatRect&);
-WEBCORE_EXPORT IntRect roundedIntRect(const FloatRect&);
+NODELETE FloatRect normalizeRect(const FloatRect&);
+NODELETE WEBCORE_EXPORT FloatRect encloseRectToDevicePixels(const FloatRect&, float deviceScaleFactor);
+NODELETE WEBCORE_EXPORT IntRect enclosingIntRect(const FloatRect&);
+NODELETE WEBCORE_EXPORT IntRect enclosingIntRectPreservingEmptyRects(const FloatRect&);
+NODELETE WEBCORE_EXPORT IntRect roundedIntRect(const FloatRect&);
 
 WEBCORE_EXPORT WTF::TextStream& operator<<(WTF::TextStream&, const FloatRect&);
 

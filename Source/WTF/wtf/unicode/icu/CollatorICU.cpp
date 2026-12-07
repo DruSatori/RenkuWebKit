@@ -59,19 +59,21 @@ static inline const char* resolveDefaultLocale(const char* locale)
 
 #else
 
-static inline CString copyShortASCIIString(CFStringRef string)
+static inline ASCIICString copyShortASCIIString(CFStringRef string)
 {
     if (!string)
-        return CString(""_s);
+        return ASCIICString { ""_s };
 
     std::span<char> buffer;
-    auto result = CString::newUninitialized(CFStringGetLength(string) + 1, buffer);
-    if (!CFStringGetCString(string, buffer.data(), buffer.size(), kCFStringEncodingASCII))
-        return CString(""_s);
+    auto result = ASCIICString::newUninitialized(CFStringGetLength(string), buffer);
+    // CFStringGetCString() writes the null terminator, for which CStringBuffer has already reserved room.
+    auto bufferIncludingNullTerminator = result.mutableSpanIncludingNullTerminator();
+    if (!CFStringGetCString(string, bufferIncludingNullTerminator.data(), bufferIncludingNullTerminator.size(), kCFStringEncodingASCII))
+        return ASCIICString { ""_s };
     return result;
 }
 
-static CString copyDefaultLocale()
+static ASCIICString copyDefaultLocale()
 {
 #if !PLATFORM(IOS_FAMILY)
     RetainPtr locale = checked_cf_cast<CFStringRef>(CFLocaleGetValue(adoptCF(CFLocaleCopyCurrent()).get(), kCFLocaleCollatorIdentifier));
@@ -88,7 +90,7 @@ static inline const char* resolveDefaultLocale(const char* locale)
         return locale;
     // Since iOS and OS X don't set UNIX locale to match the user's selected locale, the ICU default locale is not the right one.
     // So, instead of passing null to ICU, we pass the name of the user's selected locale.
-    static NeverDestroyed<CString> defaultLocale = copyDefaultLocale();
+    static NeverDestroyed<ASCIICString> defaultLocale = copyDefaultLocale();
     return defaultLocale.get().data();
 }
 
@@ -147,7 +149,7 @@ Collator::~Collator()
     cachedCollatorShouldSortLowercaseFirst = m_shouldSortLowercaseFirst;
 }
 
-static int32_t NODELETE getIndexLatin1(UCharIterator* iterator, UCharIteratorOrigin origin)
+NODELETE static int32_t getIndexLatin1(UCharIterator* iterator, UCharIteratorOrigin origin)
 {
     switch (origin) {
     case UITER_START:
@@ -165,23 +167,23 @@ static int32_t NODELETE getIndexLatin1(UCharIterator* iterator, UCharIteratorOri
     return U_SENTINEL;
 }
 
-static int32_t NODELETE moveLatin1(UCharIterator* iterator, int32_t delta, UCharIteratorOrigin origin)
+NODELETE static int32_t moveLatin1(UCharIterator* iterator, int32_t delta, UCharIteratorOrigin origin)
 {
     return iterator->index = getIndexLatin1(iterator, origin) + delta;
 }
 
-static UBool NODELETE hasNextLatin1(UCharIterator* iterator)
+NODELETE static UBool hasNextLatin1(UCharIterator* iterator)
 {
     return iterator->index < iterator->limit;
 }
 
-static UBool NODELETE hasPreviousLatin1(UCharIterator* iterator)
+NODELETE static UBool hasPreviousLatin1(UCharIterator* iterator)
 {
     return iterator->index > iterator->start;
 }
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
-static UChar32 NODELETE currentLatin1(UCharIterator* iterator)
+NODELETE static UChar32 currentLatin1(UCharIterator* iterator)
 {
     ASSERT(iterator->index >= iterator->start);
     if (iterator->index >= iterator->limit)
@@ -189,7 +191,7 @@ static UChar32 NODELETE currentLatin1(UCharIterator* iterator)
     return static_cast<const Latin1Character*>(iterator->context)[iterator->index];
 }
 
-static UChar32 NODELETE nextLatin1(UCharIterator* iterator)
+NODELETE static UChar32 nextLatin1(UCharIterator* iterator)
 {
     ASSERT(iterator->index >= iterator->start);
     if (iterator->index >= iterator->limit)
@@ -197,7 +199,7 @@ static UChar32 NODELETE nextLatin1(UCharIterator* iterator)
     return static_cast<const Latin1Character*>(iterator->context)[iterator->index++];
 }
 
-static UChar32 NODELETE previousLatin1(UCharIterator* iterator)
+NODELETE static UChar32 previousLatin1(UCharIterator* iterator)
 {
     if (iterator->index <= iterator->start)
         return U_SENTINEL;
@@ -205,17 +207,17 @@ static UChar32 NODELETE previousLatin1(UCharIterator* iterator)
 }
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 
-static uint32_t NODELETE getStateLatin1(const UCharIterator* iterator)
+NODELETE static uint32_t getStateLatin1(const UCharIterator* iterator)
 {
     return iterator->index;
 }
 
-static void NODELETE setStateLatin1(UCharIterator* iterator, uint32_t state, UErrorCode*)
+NODELETE static void setStateLatin1(UCharIterator* iterator, uint32_t state, UErrorCode*)
 {
     iterator->index = state;
 }
 
-static UCharIterator NODELETE createLatin1Iterator(std::span<const Latin1Character> characters)
+NODELETE static UCharIterator createLatin1Iterator(std::span<const Latin1Character> characters)
 {
     UCharIterator iterator;
     iterator.context = characters.data();

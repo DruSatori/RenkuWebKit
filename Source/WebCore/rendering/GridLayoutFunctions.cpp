@@ -35,16 +35,14 @@
 #include "StyleComputedStyle+GettersInlines.h"
 #include "StyleGridTrackSizingDirection.h"
 
-namespace WebCore {
+namespace WebCore::GridLayoutFunctions {
 
-namespace GridLayoutFunctions {
-
-static inline bool NODELETE marginStartIsAuto(const RenderBox& gridItem, Style::GridTrackSizingDirection direction)
+NODELETE static inline bool marginStartIsAuto(const RenderBox& gridItem, Style::GridTrackSizingDirection direction)
 {
     return direction == Style::GridTrackSizingDirection::Columns ? gridItem.style().marginStart().isAuto() : gridItem.style().marginBefore().isAuto();
 }
 
-static inline bool NODELETE marginEndIsAuto(const RenderBox& gridItem, Style::GridTrackSizingDirection direction)
+NODELETE static inline bool marginEndIsAuto(const RenderBox& gridItem, Style::GridTrackSizingDirection direction)
 {
     return direction == Style::GridTrackSizingDirection::Columns ? gridItem.style().marginEnd().isAuto() : gridItem.style().marginAfter().isAuto();
 }
@@ -55,16 +53,16 @@ static bool gridItemHasMargin(const RenderBox& gridItem, Style::GridTrackSizingD
         return !edge.isKnownZero() && !edge.isAuto();
     };
 
-    auto& itemStyle = gridItem.style();
+    CheckedRef itemStyle = gridItem.style();
     if (direction == Style::GridTrackSizingDirection::Columns)
-        return hasMarginEdge(itemStyle.marginStart()) || hasMarginEdge(itemStyle.marginEnd());
-    return hasMarginEdge(itemStyle.marginBefore()) || hasMarginEdge(itemStyle.marginAfter());
+        return hasMarginEdge(itemStyle->marginStart()) || hasMarginEdge(itemStyle->marginEnd());
+    return hasMarginEdge(itemStyle->marginBefore()) || hasMarginEdge(itemStyle->marginAfter());
 }
 
 LayoutUnit computeMarginLogicalSizeForGridItem(const RenderGrid& grid, Style::GridTrackSizingDirection direction, const RenderBox& gridItem)
 {
-    auto flowAwareDirection = flowAwareDirectionForGridItem(grid, gridItem, direction);
-    if (!gridItemHasMargin(gridItem, flowAwareDirection))
+    auto gridItemDirection = flowAwareDirection(grid, gridItem, direction);
+    if (!gridItemHasMargin(gridItem, gridItemDirection))
         return 0;
 
     LayoutUnit marginStart;
@@ -73,7 +71,7 @@ LayoutUnit computeMarginLogicalSizeForGridItem(const RenderGrid& grid, Style::Gr
         gridItem.computeInlineDirectionMargins(grid, gridItem.containingBlockLogicalWidthForContent(), { }, gridItem.logicalWidth(), marginStart, marginEnd);
     else
         gridItem.computeBlockDirectionMargins(grid, marginStart, marginEnd);
-    return marginStartIsAuto(gridItem, flowAwareDirection) ? marginEnd : marginEndIsAuto(gridItem, flowAwareDirection) ? marginStart : marginStart + marginEnd;
+    return marginStartIsAuto(gridItem, gridItemDirection) ? marginEnd : marginEndIsAuto(gridItem, gridItemDirection) ? marginStart : marginStart + marginEnd;
 }
 
 bool hasRelativeOrKeywordOrAutoSizeForGridItem(const RenderBox& gridItem, Style::GridTrackSizingDirection direction)
@@ -93,17 +91,17 @@ static ExtraMarginsFromSubgrids extraMarginForSubgrid(const RenderGrid& parent, 
     if (!hasRelativeOrKeywordOrAutoSizeForGridItem(parent, direction))
         availableSpace = parent.availableSpaceForGutters(direction);
 
-    RenderGrid& grandParent = downcast<RenderGrid>(*parent.parent());
+    CheckedRef grandParent = downcast<RenderGrid>(*parent.parent());
     ExtraMarginsFromSubgrids extraMargins;
     if (!startLine)
         extraMargins.addTrackStartMargin((direction == Style::GridTrackSizingDirection::Columns) ? parent.marginAndBorderAndPaddingStart() : parent.marginAndBorderAndPaddingBefore());
     else
-        extraMargins.addTrackStartMargin((parent.gridGap(direction, availableSpace) - grandParent.gridGap(direction)) / 2);
+        extraMargins.addTrackStartMargin((parent.gridGap(direction, availableSpace) - grandParent->gridGap(direction)) / 2);
 
     if (endLine == numTracks)
         extraMargins.addTrackEndMargin((direction == Style::GridTrackSizingDirection::Columns) ? parent.marginAndBorderAndPaddingEnd() : parent.marginAndBorderAndPaddingAfter());
     else
-        extraMargins.addTrackEndMargin((parent.gridGap(direction, availableSpace) - grandParent.gridGap(direction)) / 2);
+        extraMargins.addTrackEndMargin((parent.gridGap(direction, availableSpace) - grandParent->gridGap(direction)) / 2);
 
     return extraMargins;
 }
@@ -111,8 +109,8 @@ static ExtraMarginsFromSubgrids extraMarginForSubgrid(const RenderGrid& parent, 
 ExtraMarginsFromSubgrids extraMarginForSubgridAncestors(Style::GridTrackSizingDirection direction, const RenderBox& gridItem)
 {
     ExtraMarginsFromSubgrids extraMargins;
-    for (auto& currentAncestorSubgrid : ancestorSubgridsOfGridItem(gridItem, direction)) {
-        GridSpan span = currentAncestorSubgrid.gridSpanForGridItem(gridItem, direction);
+    for (CheckedRef currentAncestorSubgrid : ancestorSubgridsOfGridItem(gridItem, direction)) {
+        GridSpan span = currentAncestorSubgrid->gridSpanForGridItem(gridItem, direction);
         extraMargins += extraMarginForSubgrid(currentAncestorSubgrid, span.startLine(), span.endLine(), direction);
     }
     return extraMargins;
@@ -123,7 +121,7 @@ LayoutUnit marginLogicalSizeForGridItem(const RenderGrid& grid, Style::GridTrack
     auto margin = computeMarginLogicalSizeForGridItem(grid, direction, gridItem);
 
     if (&grid != gridItem.parent()) {
-        auto subgridDirection = flowAwareDirectionForGridItem(grid, *downcast<RenderGrid>(gridItem.parent()), direction);
+        auto subgridDirection = flowAwareDirection(grid, *downcast<RenderGrid>(gridItem.parent()), direction);
         margin += extraMarginForSubgridAncestors(subgridDirection, gridItem).extraTotalMargin();
     }
 
@@ -153,9 +151,8 @@ bool isGridItemInlineSizeDependentOnBlockConstraints(const RenderBox& gridItem, 
     if (isOrthogonalGridItem(parentGrid, gridItem))
         return true;
 
-    auto& gridItemStyle = gridItem.style();
-    auto gridItemFlexWrap = gridItemStyle.flexWrap();
-    if (gridItem.isRenderFlexibleBox() && gridItem.style().isColumnFlexDirection() && (gridItemFlexWrap == FlexWrap::Wrap || gridItemFlexWrap == FlexWrap::Reverse))
+    CheckedRef gridItemStyle = gridItem.style();
+    if (gridItem.isRenderFlexibleBox() && gridItemStyle->isColumnFlexDirection() && gridItemStyle->flexWrap().isMultiline())
         return true;
 
     if (gridItem.isRenderMultiColumnFlow())
@@ -168,14 +165,14 @@ bool isGridItemInlineSizeDependentOnBlockConstraints(const RenderBox& gridItem, 
     if (gridItemAlignSelf != ItemPosition::Stretch)
         return false;
 
-    auto hasAspectRatioAndInlineSizeDependsOnBlockSize = [](auto& renderer) {
-        auto& rendererStyle = renderer.style();
-        bool rendererHasAspectRatio = renderer.hasIntrinsicAspectRatio() || rendererStyle.aspectRatio().hasRatio();
+    auto hasAspectRatioAndInlineSizeDependsOnBlockSize = [](const RenderBox& renderer) {
+        CheckedRef rendererStyle = renderer.style();
+        bool rendererHasAspectRatio = renderer.hasIntrinsicAspectRatio() || rendererStyle->aspectRatio().hasRatio();
 
-        return rendererHasAspectRatio && rendererStyle.logicalWidth().isAuto() && !rendererStyle.logicalHeight().isSizingKeywordOrAuto();
+        return rendererHasAspectRatio && rendererStyle->logicalWidth().isAuto() && !rendererStyle->logicalHeight().isSizingKeywordOrAuto();
     };
 
-    for (auto& gridItemChild : childrenOfType<RenderBox>(gridItem)) {
+    for (CheckedRef gridItemChild : childrenOfType<RenderBox>(gridItem)) {
         if (hasAspectRatioAndInlineSizeDependsOnBlockSize(gridItemChild))
             return true;
     }
@@ -183,14 +180,9 @@ bool isGridItemInlineSizeDependentOnBlockConstraints(const RenderBox& gridItem, 
     return false;
 }
 
-Style::GridTrackSizingDirection flowAwareDirectionForGridItem(const RenderGrid& grid, const RenderBox& gridItem, Style::GridTrackSizingDirection direction)
+Style::GridTrackSizingDirection flowAwareDirection(const RenderGrid& grid, const RenderElement& renderer, Style::GridTrackSizingDirection direction)
 {
-    return !isOrthogonalGridItem(grid, gridItem) ? direction : orthogonalDirection(direction);
-}
-
-Style::GridTrackSizingDirection flowAwareDirectionForParent(const RenderGrid& grid, const RenderElement& parent, Style::GridTrackSizingDirection direction)
-{
-    return isOrthogonalParent(grid, parent) ? orthogonalDirection(direction) : direction;
+    return renderer.isHorizontalWritingMode() != grid.isHorizontalWritingMode() ? orthogonalDirection(direction) : direction;
 }
 
 std::optional<RenderBox::GridAreaSize> overridingContainingBlockContentSizeForGridItem(const RenderBox& gridItem, Style::GridTrackSizingDirection direction)
@@ -207,7 +199,7 @@ bool isFlippedDirection(const RenderGrid& grid, Style::GridTrackSizingDirection 
 
 bool isSubgridReversedDirection(const RenderGrid& grid, Style::GridTrackSizingDirection outerDirection, const RenderGrid& subgrid)
 {
-    auto subgridDirection = flowAwareDirectionForGridItem(grid, subgrid, outerDirection);
+    auto subgridDirection = flowAwareDirection(grid, subgrid, outerDirection);
     ASSERT(subgrid.isSubgrid(subgridDirection));
     return isFlippedDirection(grid, outerDirection) != isFlippedDirection(subgrid, subgridDirection);
 }
@@ -259,7 +251,8 @@ bool hasStretchableSizeInColumnAxis(const RenderBox& gridItem, const RenderGrid&
     if (!(columnAxisSize.isAuto() || columnAxisSize.isStretch()))
         return false;
 
-    if (gridItem.style().aspectRatio().hasRatio() && !gridContainer.selfAlignmentForGridItem(gridItem, LogicalBoxAxis::Block, StretchingMode::Explicit).isStretch()) {
+    CheckedRef gridStyle { gridContainer.style() };
+    if (gridItem.style().aspectRatio().hasRatio() && !gridContainer.selfAlignmentForGridItem(gridItem, LogicalBoxAxis::Block, gridStyle, StretchingMode::Explicit).isStretch()) {
         if (gridContainer.isHorizontalWritingMode() == gridItem.isHorizontalWritingMode()) {
             // A non-auto inline size means the same for block size (column axis size) because of the aspect ratio.
             if (!gridItem.style().logicalWidth().isAuto())
@@ -284,7 +277,8 @@ bool hasStretchableSizeInRowAxis(const RenderBox& gridItem, const RenderGrid& gr
     if (!(rowAxisSize.isAuto() || rowAxisSize.isStretch()))
         return false;
 
-    if (gridItem.style().aspectRatio().hasRatio() && !gridContainer.selfAlignmentForGridItem(gridItem, LogicalBoxAxis::Inline, StretchingMode::Explicit).isStretch()) {
+    CheckedRef gridStyle { gridContainer.style() };
+    if (gridItem.style().aspectRatio().hasRatio() && !gridContainer.selfAlignmentForGridItem(gridItem, LogicalBoxAxis::Inline, gridStyle, StretchingMode::Explicit).isStretch()) {
         if (gridContainer.isHorizontalWritingMode() != gridItem.isHorizontalWritingMode()) {
             // A non-auto inline size (column axis size) means the same for block size (row axis size) because of the aspect ratio.
             if (!gridItem.style().logicalWidth().isAuto())
@@ -306,7 +300,7 @@ LayoutUnit availableAlignmentSpaceForGridItemBeforeStretching(const RenderGrid& 
     // Because we want to avoid multiple layouts, stretching logic might be performed before
     // grid items are laid out, so we can't use the grid item cached values. Hence, we need to
     // compute margins in order to determine the available height before stretching.
-    auto gridItemFlowDirection = flowAwareDirectionForGridItem(grid, gridItem, direction);
+    auto gridItemFlowDirection = flowAwareDirection(grid, gridItem, direction);
     return std::max(0_lu, gridAreaBreadthForGridItem - marginLogicalSizeForGridItem(grid, gridItemFlowDirection, gridItem));
 }
 
@@ -327,9 +321,9 @@ void updateAutoMarginsInRowAxisIfNeeded(RenderBox& gridItem, WritingMode writing
     // 'auto', since such computed value may come from a previous layout and may
     // be incorrect now.
     if (!marginStart.isAuto())
-        marginLogicalWidth += gridItem.marginStart();
+        marginLogicalWidth += gridItem.marginStart(gridItem.writingMode());
     if (!marginEnd.isAuto())
-        marginLogicalWidth += gridItem.marginEnd();
+        marginLogicalWidth += gridItem.marginEnd(gridItem.writingMode());
 
     auto availableAlignmentSpace = gridItem.gridAreaContentLogicalWidth()->value() - gridItem.logicalWidth() - marginLogicalWidth;
     if (availableAlignmentSpace <= 0)
@@ -355,9 +349,9 @@ void updateAutoMarginsInColumnAxisIfNeeded(RenderBox& gridItem, WritingMode writ
     // 'auto', since such computed value may come from a previous layout and may
     // be incorrect now.
     if (!marginBefore.isAuto())
-        marginLogicalHeight += gridItem.marginBefore();
+        marginLogicalHeight += gridItem.marginBefore(gridItem.writingMode());
     if (!marginAfter.isAuto())
-        marginLogicalHeight += gridItem.marginAfter();
+        marginLogicalHeight += gridItem.marginAfter(gridItem.writingMode());
 
     auto availableAlignmentSpace = gridItem.gridAreaContentLogicalHeight()->value() - gridItem.logicalHeight() - marginLogicalHeight;
     if (availableAlignmentSpace <= 0)
@@ -419,6 +413,4 @@ const Style::GridTrackSize& rawGridTrackSize(const Style::ComputedStyle& renderS
     return trackStyles[untranslatedIndex - autoRepeatTracksCount];
 }
 
-} // namespace GridLayoutFunctions
-
-} // namespace WebCore
+} // namespace WebCore::GridLayoutFunctions

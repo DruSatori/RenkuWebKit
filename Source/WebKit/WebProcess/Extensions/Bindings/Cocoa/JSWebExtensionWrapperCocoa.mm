@@ -37,7 +37,6 @@
 #import "WebFrame.h"
 #import "WebPage.h"
 #import <JavaScriptCore/JSObjectRef.h>
-#import <JavaScriptCore/OpaqueJSString.h>
 
 #import "JSWebExtensionWrappable.h"
 #import "WebExtensionAPIRuntime.h"
@@ -105,11 +104,10 @@ NSDictionary *toNSDictionary(JSContextRef context, JSValueRef valueRef, NullValu
     NSMutableDictionary *result = [NSMutableDictionary dictionaryWithCapacity:propertyNameCount];
 
     for (size_t i = 0; i < propertyNameCount; ++i) {
-        JSRetainPtr propertyName = JSPropertyNameArrayGetNameAtIndex(propertyNames, i);
+        RefPtr propertyName = JSPropertyNameArrayGetNameAtIndex(propertyNames, i);
         if (!propertyName)
             continue;
-        // This is a safer cpp false positive (rdar://163760990).
-        SUPPRESS_UNCOUNTED_ARG JSValueRef item = JSObjectGetProperty(context, object, propertyName.get(), 0);
+        JSValueRef item = JSObjectGetProperty(context, object, propertyName.get(), 0);
 
         // Chrome does not include null values in dictionaries for web extensions.
         if (nullPolicy == NullValuePolicy::NotAllowed && JSValueIsNull(context, item))
@@ -182,26 +180,6 @@ JSValueRef toJSValueRef(JSContextRef context, id object)
         return value.JSValueRef;
 
     return [JSValue valueWithObject:object inContext:toJSContext(context)].JSValueRef;
-}
-
-// This function lexicographically sorts the JSON output. The WTF JSON implementation does not yet support sorting keys,
-// so this function has to stay on Cocoa for now.
-String toSortedJSONString(JSContextRef context, JSValueRef value)
-{
-    // This double-JSON approach works best since it avoids JSC's Cocoa object conversion, which can produce JSValue's that NSJSONSerialization can't convert.
-    auto* data = [nsStringNilIfEmpty(toJSONString(context, value)).autorelease() dataUsingEncoding:NSUTF8StringEncoding];
-    if (!data)
-        return nullString();
-
-    id object = [NSJSONSerialization JSONObjectWithData:data options:NSJSONReadingFragmentsAllowed error:nullptr];
-    if (!object)
-        return nullString();
-
-    data = [NSJSONSerialization dataWithJSONObject:object options:NSJSONWritingFragmentsAllowed | NSJSONWritingSortedKeys error:nullptr];
-    if (!data)
-        return nullString();
-
-    return [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
 }
 
 } // namespace WebKit

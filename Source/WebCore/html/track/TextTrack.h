@@ -38,11 +38,16 @@
 namespace WebCore {
 
 class ScriptExecutionContext;
+class StyleSheetContents;
 class TextTrack;
 class TextTrackList;
 class TextTrackClient;
 class TextTrackCueList;
 class VTTRegionList;
+
+namespace Style {
+class RuleSet;
+}
 
 class TextTrack : public TrackBase, public EventTarget, public ActiveDOMObject, public CanMakeCheckedPtr<TextTrack> {
     WTF_MAKE_TZONE_ALLOCATED(TextTrack);
@@ -66,7 +71,7 @@ public:
 
     static bool isValidKindKeyword(const AtomString&);
 
-    TextTrackList* NODELETE textTrackList() const;
+    NODELETE TextTrackList* textTrackList() const;
 
     enum class Kind { Subtitles, Captions, Descriptions, Chapters, Metadata, Forced };
     Kind kind() const;
@@ -81,7 +86,9 @@ public:
 
     enum class Mode { Disabled, Hidden, Showing };
     Mode mode() const;
-    virtual void setMode(Mode);
+
+    enum class ModeChangeType { AutomaticSelection, JavascriptAPI };
+    virtual void setMode(Mode, ModeChangeType = ModeChangeType::JavascriptAPI);
 
     enum ReadinessState { NotLoaded = 0, Loading = 1, Loaded = 2, FailedToLoad = 3 };
     ReadinessState readinessState() const { return m_readinessState; }
@@ -90,7 +97,7 @@ public:
     TextTrackCueList* cues();
     TextTrackCueList* activeCues() const LIFETIME_BOUND;
 
-    TextTrackCueList* cuesInternal() const { return m_cues.get(); }
+    TextTrackCueList* cuesInternal() const LIFETIME_BOUND { return m_cues.get(); }
 
     void addClient(TextTrackClient&);
     void clearClient(TextTrackClient&);
@@ -120,12 +127,13 @@ public:
         m_renderedTrackIndex = std::nullopt;
     }
 
-    bool NODELETE isRendered();
-    bool NODELETE isSpoken();
-    int NODELETE trackIndexRelativeToRenderedTracks();
+    NODELETE bool isRendered();
+    NODELETE bool isSpoken();
+    NODELETE int trackIndexRelativeToRenderedTracks();
 
-    bool hasBeenConfigured() const { return m_hasBeenConfigured; }
-    void setHasBeenConfigured(bool flag) { m_hasBeenConfigured = flag; }
+    enum class ConfigurationState { Unconfigured, ConfiguredByJavascript, ConfiguredAutomatically };
+    ConfigurationState configurationState() const { return m_configurationState; }
+    void setConfigurationState(ConfigurationState state) { m_configurationState = state; }
 
     virtual bool isDefault() const { return false; }
 
@@ -140,7 +148,8 @@ public:
 
     virtual MediaTime startTimeVariance() const { return MediaTime::zeroTime(); }
 
-    const std::optional<Vector<String>>& styleSheets() const LIFETIME_BOUND { return m_styleSheets; }
+    // The rules of the STYLE blocks of a WebVTT file, which only apply to the cues of this track.
+    const Style::RuleSet* embeddedStyleRuleSet();
 
     virtual bool shouldPurgeCuesFromUnbufferedRanges() const { return false; }
     virtual void removeCuesNotInTimeRanges(const PlatformTimeRanges&);
@@ -156,9 +165,11 @@ protected:
     void setKind(Kind);
 
     void newCuesAvailable(const TextTrackCueList&);
+    void addStyleSheets(Vector<Ref<StyleSheetContents>>&&);
 
     const RefPtr<TextTrackCueList> m_cues;
-    std::optional<Vector<String>> m_styleSheets;
+    Vector<Ref<StyleSheetContents>> m_styleSheets;
+    RefPtr<Style::RuleSet> m_embeddedStyleRuleSet;
     WeakHashSet<TextTrackClient> m_clients;
 
 private:
@@ -174,7 +185,7 @@ private:
 #endif
 
     VTTRegionList& ensureVTTRegionList();
-    RefPtr<VTTRegionList> m_regions;
+    const RefPtr<VTTRegionList> m_regions;
 
     TextTrackCueList& ensureTextTrackCueList();
     Kind convertKind(const AtomString&);
@@ -185,7 +196,7 @@ private:
     ReadinessState m_readinessState { NotLoaded };
     std::optional<int> m_trackIndex;
     std::optional<int> m_renderedTrackIndex;
-    bool m_hasBeenConfigured { false };
+    ConfigurationState m_configurationState { ConfigurationState::Unconfigured };
 };
 
 inline auto TextTrack::mode() const -> Mode

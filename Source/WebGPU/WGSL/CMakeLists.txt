@@ -62,6 +62,7 @@ set(wgslc_HEADERS
     ContextProvider.h
     ContextProviderInlines.h
     EntryPointRewriter.h
+    EvaluationOrderRewriter.h
     GlobalSorting.h
     GlobalVariableRewriter.h
     Lexer.h
@@ -92,6 +93,7 @@ set(wgslc_HEADERS
     AST/ASTAttribute.h
     AST/ASTBinaryExpression.h
     AST/ASTBindingAttribute.h
+    AST/ASTBlendSrcAttribute.h
     AST/ASTBoolLiteral.h
     AST/ASTBreakStatement.h
     AST/ASTBuilder.h
@@ -164,6 +166,7 @@ set(wgslc_HEADERS
 # WGSLCore static library -- shared between wgslc and TestWGSL.
 WEBKIT_COMPUTE_SOURCES(WGSLCore)
 add_library(WGSLCore STATIC ${WGSLCore_SOURCES})
+WEBKIT_ADD_TARGET_UNSAFE_BUFFER_WARNINGS(WGSLCore)
 WEBKIT_ADD_PREFIX_HEADER(WGSLCore WGSLPrefix.h PREFIX_LANGUAGES CXX)
 target_include_directories(WGSLCore PUBLIC
     ${CMAKE_CURRENT_BINARY_DIR}/../../..
@@ -174,18 +177,15 @@ target_include_directories(WGSLCore PUBLIC
 target_link_libraries(WGSLCore PUBLIC WebKit::JavaScriptCore)
 add_dependencies(WGSLCore wgsl-types)
 
-if (DEVELOPER_MODE_CXX_FLAGS)
-    target_compile_options(WGSLCore PRIVATE ${DEVELOPER_MODE_CXX_FLAGS})
-endif ()
-
 # wgslc executable
 set(wgslc_SOURCES wgslc.cpp)
 set(wgslc_LIBRARIES WGSLCore)
 WEBKIT_EXECUTABLE_DECLARE(wgslc)
-WEBKIT_EXECUTABLE(wgslc)
-if (CMAKE_SYSTEM_NAME STREQUAL "iOS")
+# Before WEBKIT_EXECUTABLE(), which reads the bundle properties.
+if (WEBKIT_SDK_IS_IOS_FAMILY)
     set_target_properties(wgslc PROPERTIES MACOSX_BUNDLE FALSE)
 endif ()
+WEBKIT_EXECUTABLE(wgslc)
 WEBKIT_REUSE_PREFIX_HEADER(wgslc WGSLCore WGSLPrefix.h PREFIX_LANGUAGES CXX)
 
 install(TARGETS wgslc EXCLUDE_FROM_ALL

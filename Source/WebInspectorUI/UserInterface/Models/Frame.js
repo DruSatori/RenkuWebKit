@@ -97,6 +97,38 @@ WI.Frame = class Frame extends WI.Object
             this.dispatchEventToListeners(WI.Frame.Event.NameDidChange, {oldName});
     }
 
+    // Correct a placeholder description of the frame's current document. Unlike `initialize`, nothing is torn
+    // down: the frame has not navigated, so its subresources, child frames and execution contexts all still
+    // describe this same load.
+    //
+    // FIXME: <https://webkit.org/b/324918> Once Page and Network fully move to the WebPage target, there is
+    // no longer a placeholder to correct, and this method can be deleted.
+    updateInitialPlaceholderMainResource(url, {mimeType, loaderIdentifier, name, securityOrigin} = {})
+    {
+        console.assert(this._mainResource, "Tried to correct a placeholder main resource on a frame that has none.", this);
+        if (!this._mainResource)
+            return;
+
+        console.assert(!this._loaderIdentifier || this._loaderIdentifier === loaderIdentifier, this._loaderIdentifier, loaderIdentifier);
+
+        if (loaderIdentifier)
+            this._loaderIdentifier = loaderIdentifier;
+
+        this._mainResource.updateInitialPlaceholderURL(url, {mimeType, loaderIdentifier});
+
+        if (name && name !== this._name) {
+            let oldName = this._name;
+            this._name = name;
+            this.dispatchEventToListeners(WI.Frame.Event.NameDidChange, {oldName});
+        }
+
+        if (securityOrigin && securityOrigin !== this._securityOrigin) {
+            let oldSecurityOrigin = this._securityOrigin;
+            this._securityOrigin = securityOrigin;
+            this.dispatchEventToListeners(WI.Frame.Event.SecurityOriginDidChange, {oldSecurityOrigin});
+        }
+    }
+
     startProvisionalLoad(provisionalMainResource)
     {
         console.assert(provisionalMainResource);
@@ -135,6 +167,9 @@ WI.Frame = class Frame extends WI.Object
 
         this.removeAllResources();
 
+        for (let script of this._extraScriptCollection)
+            script.releaseDisplayName();
+
         this._resourceCollection = this._provisionalResourceCollection;
         this._provisionalResourceCollection = new WI.ResourceCollection;
         this._extraScriptCollection.clear();
@@ -159,6 +194,11 @@ WI.Frame = class Frame extends WI.Object
     {
         if (!this._provisionalLoaderIdentifier)
             return;
+
+        if (this._provisionalMainResource !== this._mainResource)
+            this._provisionalMainResource?.releaseDisplayName();
+        for (let resource of this._provisionalResourceCollection)
+            resource.releaseDisplayName();
 
         this._provisionalLoaderIdentifier = null;
         this._provisionalMainResource = null;
@@ -232,11 +272,36 @@ WI.Frame = class Frame extends WI.Object
 
     addExecutionContext(context)
     {
-        let pageExecutionContext = this._executionContextList.pageExecutionContext;
-        if (context.type === WI.ExecutionContext.Type.Normal && pageExecutionContext && context.id !== pageExecutionContext.id)
+        let contexts = this._executionContextList.contexts;
+
+        // Adopting a frame target's already-reported realms can offer the same context more than
+        // once. Bail before anything below can clear the list or fire a second added event.
+        if (contexts.includes(context))
+            return;
+
+        let isFrameTargetContext = context.target instanceof WI.FrameTarget;
+        let hasFrameTargetContext = contexts.some((existing) => existing.target instanceof WI.FrameTarget);
+
+        // The page target and the frame's own frame target can each announce the frame's main-world
+        // realm, with an identifier minted by their own agent, and the protocol cannot retract
+        // either one. The frame target owns the frame, so its report wins. Reading the current list
+        // rather than latching keeps that order-independent, and lets the page target back in if the
+        // list is cleared before the frame target reports again -- a latch would leave such a frame
+        // with no context at all, which is worse than a duplicate.
+        if (!isFrameTargetContext && hasFrameTargetContext)
+            return;
+
+        if (isFrameTargetContext && !hasFrameTargetContext && contexts.length)
             this.clearExecutionContexts();
 
-        this._executionContextList.add(context);
+        let pageExecutionContext = this._executionContextList.pageExecutionContext;
+        // The target is part of a context's identity: every target numbers its realms from 1, so
+        // comparing ids alone would mistake a replacement target's realm for the existing one.
+        if (context.type === WI.ExecutionContext.Type.Normal && pageExecutionContext && (pageExecutionContext.target !== context.target || pageExecutionContext.id !== context.id))
+            this.clearExecutionContexts();
+
+        if (!this._executionContextList.add(context))
+            return;
 
         this.dispatchEventToListeners(WI.Frame.Event.ExecutionContextAdded, {context});
 
@@ -294,14 +359,14 @@ WI.Frame = class Frame extends WI.Object
 
     markDOMContentReadyEvent(timestamp)
     {
-        console.assert(isNaN(this._domContentReadyEventTimestamp));
+        console.assert(isNaN(this._domContentReadyEventTimestamp), this, this._domContentReadyEventTimestamp, timestamp);
 
         this._domContentReadyEventTimestamp = timestamp || NaN;
     }
 
     markLoadEvent(timestamp)
     {
-        console.assert(isNaN(this._loadEventTimestamp));
+        console.assert(isNaN(this._loadEventTimestamp), this, this._loadEventTimestamp, timestamp);
 
         this._loadEventTimestamp = timestamp || NaN;
     }
@@ -373,6 +438,7 @@ WI.Frame = class Frame extends WI.Object
     {
         for (let childFrame of this._childFrameCollection) {
             childFrame.removeAllChildFrames();
+            childFrame.releaseDisplayName();
             childFrame._detachFromParentFrame();
         }
 
@@ -415,7 +481,7 @@ WI.Frame = class Frame extends WI.Object
             return;
 
         if (resource.parentFrame)
-            resource.parentFrame.remove(resource);
+            resource.parentFrame._removeResource(resource, {preserveDisplayName: true});
 
         this._associateWithResource(resource);
 
@@ -432,11 +498,7 @@ WI.Frame = class Frame extends WI.Object
     {
         // This does not remove provisional resources.
 
-        this._resourceCollection.remove(resource);
-
-        this._disassociateWithResource(resource);
-
-        this.dispatchEventToListeners(WI.Frame.Event.ResourceWasRemoved, {resource});
+        this._removeResource(resource);
     }
 
     removeAllResources()
@@ -459,6 +521,20 @@ WI.Frame = class Frame extends WI.Object
         this._extraScriptCollection.add(script);
 
         this.dispatchEventToListeners(WI.Frame.Event.ExtraScriptAdded, {script});
+    }
+
+    releaseDisplayName()
+    {
+        this._mainResource?.releaseDisplayName();
+        this._provisionalMainResource?.releaseDisplayName();
+        for (let resource of this._resourceCollection)
+            resource.releaseDisplayName();
+        for (let resource of this._provisionalResourceCollection)
+            resource.releaseDisplayName();
+        for (let script of this._extraScriptCollection)
+            script.releaseDisplayName();
+        for (let childFrame of this._childFrameCollection)
+            childFrame.releaseDisplayName();
     }
 
     saveIdentityToCookie(cookie)
@@ -484,6 +560,15 @@ WI.Frame = class Frame extends WI.Object
         return resource.loaderIdentifier && this._provisionalLoaderIdentifier && resource.loaderIdentifier === this._provisionalLoaderIdentifier;
     }
 
+    _removeResource(resource, options = {})
+    {
+        this._resourceCollection.remove(resource);
+
+        this._disassociateWithResource(resource, options);
+
+        this.dispatchEventToListeners(WI.Frame.Event.ResourceWasRemoved, {resource});
+    }
+
     _associateWithResource(resource)
     {
         console.assert(!resource._parentFrame);
@@ -493,13 +578,16 @@ WI.Frame = class Frame extends WI.Object
         resource._parentFrame = this;
     }
 
-    _disassociateWithResource(resource)
+    _disassociateWithResource(resource, {preserveDisplayName} = {})
     {
         console.assert(resource.parentFrame === this);
         if (resource.parentFrame !== this)
             return;
 
         resource._parentFrame = null;
+
+        if (!preserveDisplayName)
+            resource.releaseDisplayName();
     }
 
     _dispatchMainResourceDidChangeEvent(oldMainResource)

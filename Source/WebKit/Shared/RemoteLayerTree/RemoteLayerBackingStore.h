@@ -32,6 +32,7 @@
 #include "RemoteImageBufferSetProxy.h"
 #include <WebCore/FloatRect.h>
 #include <WebCore/ImageBuffer.h>
+#include <WebCore/PlaceholderFrameIdentifier.h>
 #include <WebCore/PlatformCALayer.h>
 #include <WebCore/Region.h>
 #include <wtf/MachSendRight.h>
@@ -43,10 +44,8 @@
 OBJC_CLASS CALayer;
 OBJC_CLASS UIView;
 
-// FIXME: Make PlatformCALayerRemote.cpp Objective-C so we can include WebLayer.h here and share the typedef.
 namespace WebCore {
 class NativeImage;
-typedef Vector<WebCore::FloatRect, 5> RepaintRectList;
 struct PlatformCALayerDelegatedContents;
 struct PlatformCALayerDelegatedContentsFinishedEvent;
 }
@@ -69,32 +68,30 @@ enum class BackingStoreNeedsDisplayReason : uint8_t {
     HasDirtyRegion,
 };
 
-class RemoteLayerBackingStore : public CanMakeWeakPtr<RemoteLayerBackingStore>, public CanMakeCheckedPtr<RemoteLayerBackingStore> {
+class RemoteLayerBackingStore final : public CanMakeWeakPtr<RemoteLayerBackingStore>, public CanMakeCheckedPtr<RemoteLayerBackingStore>, public ImageBufferSetClient {
     WTF_MAKE_TZONE_ALLOCATED(RemoteLayerBackingStore);
     WTF_MAKE_NONCOPYABLE(RemoteLayerBackingStore);
     WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(RemoteLayerBackingStore);
 public:
     RemoteLayerBackingStore(PlatformCALayerRemote&);
-    virtual ~RemoteLayerBackingStore();
+    ~RemoteLayerBackingStore();
 
-    static std::unique_ptr<RemoteLayerBackingStore> createForLayer(PlatformCALayerRemote&);
+    // CheckedPtr interface
+    uint32_t checkedPtrCount() const final { return CanMakeCheckedPtr::checkedPtrCount(); }
+    uint32_t checkedPtrCountWithoutThreadCheck() const final { return CanMakeCheckedPtr::checkedPtrCountWithoutThreadCheck(); }
+    void incrementCheckedPtrCount() const final { CanMakeCheckedPtr::incrementCheckedPtrCount(); }
+    void decrementCheckedPtrCount() const final { CanMakeCheckedPtr::decrementCheckedPtrCount(); }
+    void setDidBeginCheckedPtrDeletion() final { CanMakeCheckedPtr::setDidBeginCheckedPtrDeletion(); }
 
     enum class Type : bool {
         IOSurface,
         Bitmap
     };
 
-    virtual bool isRemoteLayerWithRemoteRenderingBackingStore() const { return false; }
-    virtual bool isRemoteLayerWithInProcessRenderingBackingStore() const { return false; }
-
-    enum class ProcessModel : uint8_t { InProcess, Remote };
-    virtual ProcessModel processModel() const = 0;
-    static ProcessModel processModelForLayer(PlatformCALayerRemote&);
-
     struct Parameters {
         Type type { Type::Bitmap };
         WebCore::FloatSize size;
-        WebCore::DestinationColorSpace colorSpace { WebCore::DestinationColorSpace::SRGB() };
+        WebCore::ColorSpace colorSpace { WebCore::ColorSpace::SRGB() };
         WebCore::ContentsFormat contentsFormat { WebCore::ContentsFormat::RGBA8 };
         float scale { 1.0f };
         bool isOpaque { false };
@@ -106,10 +103,10 @@ public:
         friend bool operator==(const Parameters&, const Parameters&) = default;
     };
 
-    virtual void ensureBackingStore(const Parameters&);
+    void ensureBackingStore(const Parameters&);
 
     void setNeedsDisplay(const WebCore::IntRect);
-    void setNeedsDisplay();
+    void setNeedsDisplay() final;
 
 #if HAVE(SUPPORT_HDR_DISPLAY)
     bool setNeedsDisplayIfEDRHeadroomExceeds(float);
@@ -126,60 +123,56 @@ public:
 
     void paintContents();
     void flush();
-    virtual void prepareToDisplay() = 0;
-    virtual void createContextAndPaintContents() = 0;
+    void prepareToDisplay();
+    void createContextAndPaintContents();
 
-    virtual std::unique_ptr<ThreadSafeImageBufferSetFlusher> createFlusher(ThreadSafeImageBufferSetFlusher::FlushType = ThreadSafeImageBufferSetFlusher::FlushType::BackendHandlesAndDrawing) = 0;
-    virtual void submitDrawingCommands() { }
+    RemoteImageBufferSetProxy* bufferSet() LIFETIME_BOUND { return m_bufferSet.get(); }
+
+    std::unique_ptr<ThreadSafeImageBufferSetFlusher> createFlusher(ThreadSafeImageBufferSetFlusher::FlushType = ThreadSafeImageBufferSetFlusher::FlushType::BackendHandlesAndDrawing);
+    void submitDrawingCommands();
 
     WebCore::FloatSize size() const { return m_parameters.size; }
     float scale() const { return m_parameters.scale; }
     WebCore::ContentsFormat contentsFormat() const { return m_parameters.contentsFormat; }
-    WebCore::DestinationColorSpace colorSpace() const { return m_parameters.colorSpace; }
-    WebCore::PixelFormat NODELETE pixelFormat() const;
+    WebCore::ColorSpace colorSpace() const { return m_parameters.colorSpace; }
+    NODELETE WebCore::PixelFormat pixelFormat() const;
     Type type() const { return m_parameters.type; }
     bool isOpaque() const { return m_parameters.isOpaque; }
-    unsigned NODELETE bytesPerPixel() const;
+    NODELETE unsigned bytesPerPixel() const;
     bool supportsPartialRepaint() const;
     bool drawingRequiresClearedPixels() const;
 
-    PlatformCALayerRemote& NODELETE layer() const;
+    NODELETE PlatformCALayerRemote& layer() const;
 
     void encode(IPC::Encoder&) const;
 
     void enumerateRectsBeingDrawn(WebCore::GraphicsContext&, void (^)(WebCore::FloatRect));
 
-    virtual bool hasFrontBuffer() const = 0;
-    virtual bool frontBufferMayBeVolatile() const = 0;
+    bool hasFrontBuffer() const;
+    bool frontBufferMayBeVolatile() const;
 
     Vector<std::unique_ptr<ThreadSafeImageBufferSetFlusher>> takePendingFlushers();
-
-    enum class BufferType {
-        Front,
-        Back,
-        SecondaryBack
-    };
 
     const WebCore::Region& dirtyRegion() LIFETIME_BOUND { return m_dirtyRegion; }
     bool hasEmptyDirtyRegion() const { return m_dirtyRegion.isEmpty() || m_parameters.size.isEmpty(); }
 
     MonotonicTime lastDisplayTime() const { return m_lastDisplayTime; }
 
-    virtual void clearBackingStore();
+    void clearBackingStore();
 
 #if ENABLE(RE_DYNAMIC_CONTENT_SCALING)
-    virtual std::optional<WebCore::DynamicContentScalingDisplayList> displayListHandle() const  { return std::nullopt; }
+    std::optional<WebCore::DynamicContentScalingDisplayList> displayListHandle() const;
 #endif
-    virtual std::optional<ImageBufferSetIdentifier> bufferSetIdentifier() const = 0;
+    std::optional<ImageBufferSetIdentifier> bufferSetIdentifier() const;
 
-    virtual void dump(WTF::TextStream&) const = 0;
+    void dump(WTF::TextStream&) const;
 
     void purgeFrontBufferForTesting();
     void purgeBackBufferForTesting();
     void markFrontBufferVolatileForTesting();
 
-protected:
-    RemoteLayerBackingStoreCollection* NODELETE backingStoreCollection() const LIFETIME_BOUND;
+private:
+    NODELETE RemoteLayerBackingStoreCollection* backingStoreCollection() const LIFETIME_BOUND;
 
     void drawInContext(WebCore::GraphicsContext&);
 
@@ -188,6 +181,7 @@ protected:
     WebCore::IntRect layerBounds() const;
 
     WeakRef<PlatformCALayerRemote> m_layer;
+    const RefPtr<RemoteImageBufferSetProxy> m_bufferSet;
 
     Parameters m_parameters;
 
@@ -198,11 +192,11 @@ protected:
     // FIXME: This should be removed and m_bufferHandle should be used to ref the buffer once ShareableBitmap::Handle
     // can be encoded multiple times. http://webkit.org/b/234169
     std::optional<ImageBufferBackendHandle> m_contentsBufferHandle;
-    std::optional<WebCore::RenderingResourceIdentifier> m_contentsRenderingResourceIdentifier;
+    std::optional<WebCore::PlaceholderFrameIdentifier> m_contentsFrameIdentifier;
 
     Vector<std::unique_ptr<ThreadSafeImageBufferSetFlusher>> m_frontBufferFlushers;
 
-    WebCore::RepaintRectList m_paintingRects;
+    PaintRectList m_paintingRects;
 
     MonotonicTime m_lastDisplayTime;
 
@@ -211,6 +205,7 @@ protected:
     float m_maxRequestedEDRHeadroom { 1 };
 #endif
     bool m_needsFlush { false };
+    bool m_cleared { true };
 };
 
 // The subset of RemoteLayerBackingStore that gets serialized into the UI
@@ -221,9 +216,10 @@ class RemoteLayerBackingStoreProperties {
 public:
     RemoteLayerBackingStoreProperties() = default;
     RemoteLayerBackingStoreProperties(RemoteLayerBackingStoreProperties&&) = default;
-    RemoteLayerBackingStoreProperties(ImageBufferBackendHandle&&, WebCore::RenderingResourceIdentifier, bool opaque);
+    RemoteLayerBackingStoreProperties(ImageBufferBackendHandle&&, WebCore::PlaceholderFrameIdentifier, bool opaque);
 
-    void applyBackingStoreToNode(RemoteLayerTreeNode&, bool replayDynamicContentScalingDisplayListsIntoBackingStore, UIView* hostingView);
+    // Returns false if the layer was left without the contents, because they could not be mapped.
+    bool applyBackingStoreToNode(RemoteLayerTreeNode&, bool replayDynamicContentScalingDisplayListsIntoBackingStore, UIView* hostingView);
 
     const std::optional<ImageBufferBackendHandle>& bufferHandle() const LIFETIME_BOUND { return m_bufferHandle; };
 
@@ -239,7 +235,7 @@ public:
     std::optional<ImageBufferSetIdentifier> bufferSetIdentifier() { return m_bufferSet; }
     void setBackendHandle(BufferSetBackendHandle&);
 
-    std::optional<WebCore::RenderingResourceIdentifier> contentsRenderingResourceIdentifier() const { return m_contentsRenderingResourceIdentifier; };
+    std::optional<WebCore::PlaceholderFrameIdentifier> contentsFrameIdentifier() const { return m_contentsFrameIdentifier; };
 
 private:
     friend struct IPC::ArgumentCoder<RemoteLayerBackingStoreProperties>;
@@ -253,7 +249,7 @@ private:
     std::optional<BufferAndBackendInfo> m_frontBufferInfo;
     std::optional<BufferAndBackendInfo> m_backBufferInfo;
     std::optional<BufferAndBackendInfo> m_secondaryBackBufferInfo;
-    std::optional<WebCore::RenderingResourceIdentifier> m_contentsRenderingResourceIdentifier;
+    std::optional<WebCore::PlaceholderFrameIdentifier> m_contentsFrameIdentifier;
 
     std::optional<WebCore::IntRect> m_paintedRect;
 

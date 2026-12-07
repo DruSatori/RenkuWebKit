@@ -50,9 +50,9 @@ public:
     enum class Type : bool { OneShot, Repeating };
     static Ref<EventLoopTimer> create(Type type, std::unique_ptr<EventLoopTask>&& task) { return adoptRef(*new EventLoopTimer(type, WTF::move(task))); }
 
-    Type NODELETE type() const { return m_type; }
-    EventLoopTaskGroup* NODELETE group() const { return m_task ? m_task->group() : nullptr; }
-    bool NODELETE isSuspended() const { return m_suspended; }
+    NODELETE Type type() const { return m_type; }
+    NODELETE EventLoopTaskGroup* group() const { return m_task ? m_task->group() : nullptr; }
+    NODELETE bool isSuspended() const { return m_suspended; }
 
     void stop()
     {
@@ -147,9 +147,11 @@ private:
         if (!m_task)
             return;
         WeakPtr group = m_task->group();
+        if (CheckedPtr checkedGroup = group)
+            checkedGroup->didFireTimer();
         m_task->execute();
-        if (group && m_type == Type::OneShot)
-            group->removeScheduledTimer(*this);
+        if (CheckedPtr checkedGroup = group; checkedGroup && m_type == Type::OneShot)
+            checkedGroup->removeScheduledTimer(*this);
     }
 
     std::unique_ptr<EventLoopTask> m_task;
@@ -199,7 +201,7 @@ void EventLoop::queueTask(std::unique_ptr<EventLoopTask>&& task)
 {
     ASSERT(task->taskSource() != TaskSource::Microtask);
     ASSERT(task->group());
-    ASSERT(isContextThread());
+    ASSERT_WITH_SECURITY_IMPLICATION(isContextThread());
     scheduleToRunIfNeeded();
     m_tasks.append(WTF::move(task));
 }
@@ -215,7 +217,7 @@ EventLoopTimerHandle EventLoop::scheduleTask(Seconds timeout, TimerAlignment* al
         timer->suspend();
 
     ASSERT(timer->group());
-    timer->group()->didAddTimer(timer);
+    protect(timer->group())->didAddTimer(timer);
 
     EventLoopTimerHandle handle { timer };
     m_scheduledTasks.add(timer);
@@ -241,7 +243,7 @@ EventLoopTimerHandle EventLoop::scheduleRepeatingTask(Seconds nextTimeout, Secon
         timer->suspend();
 
     ASSERT(timer->group());
-    timer->group()->didAddTimer(timer);
+    protect(timer->group())->didAddTimer(timer);
 
     EventLoopTimerHandle handle { timer };
     m_repeatingTasks.add(timer);
@@ -271,7 +273,7 @@ void EventLoop::performMicrotaskCheckpoint(JSC::VM& vm)
 
 void EventLoop::resumeGroup(EventLoopTaskGroup& group)
 {
-    ASSERT(isContextThread());
+    ASSERT_WITH_SECURITY_IMPLICATION(isContextThread());
     if (!m_groupsWithSuspendedTasks.contains(group))
         return;
     scheduleToRunIfNeeded();
@@ -279,20 +281,20 @@ void EventLoop::resumeGroup(EventLoopTaskGroup& group)
 
 void EventLoop::registerGroup(EventLoopTaskGroup& group)
 {
-    ASSERT(isContextThread());
+    ASSERT_WITH_SECURITY_IMPLICATION(isContextThread());
     m_associatedGroups.add(group);
 }
 
 void EventLoop::unregisterGroup(EventLoopTaskGroup& group)
 {
-    ASSERT(isContextThread());
+    ASSERT_WITH_SECURITY_IMPLICATION(isContextThread());
     if (m_associatedGroups.remove(group))
         stopAssociatedGroupsIfNecessary();
 }
 
 void EventLoop::stopAssociatedGroupsIfNecessary()
 {
-    ASSERT(isContextThread());
+    ASSERT_WITH_SECURITY_IMPLICATION(isContextThread());
     for (auto& group : m_associatedGroups) {
         if (!group.isReadyToStop())
             return;
@@ -304,7 +306,7 @@ void EventLoop::stopAssociatedGroupsIfNecessary()
 
 void EventLoop::stopGroup(EventLoopTaskGroup& group)
 {
-    ASSERT(isContextThread());
+    ASSERT_WITH_SECURITY_IMPLICATION(isContextThread());
     m_tasks.removeAllMatching([&group] (auto& task) {
         return group.matchesTask(*task);
     });
@@ -411,7 +413,7 @@ Markable<MonotonicTime> EventLoop::nextTimerFireTime() const
         Markable<MonotonicTime> nextFireTime;
         auto updateResult = [&](auto& tasks) {
             for (auto& timer : tasks) {
-                if (timer.isSuspended())
+                if (timer.isSuspended() || !timer.isActive())
                     continue;
                 if (!nextFireTime || timer.nextFireTime() < *nextFireTime)
                     nextFireTime = timer.nextFireTime();
@@ -466,6 +468,8 @@ void EventLoopTaskGroup::markAsReadyToStop()
 
     for (Ref timer : m_timers)
         timer->stop();
+    if (auto* eventLoop = m_eventLoop.get())
+        eventLoop->invalidateNextTimerFireTimeCache();
 
     if (wasSuspended && !isStoppedPermanently()) {
         // We we get marked as ready to stop while suspended (happens when a CachedPage gets destroyed) then the
@@ -640,6 +644,12 @@ void EventLoopTaskGroup::removeRepeatingTimer(EventLoopTimer& timer)
     if (RefPtr eventLoop = m_eventLoop.get())
         eventLoop->removeRepeatingTimer(timer);
     m_timers.remove(timer);
+}
+
+void EventLoopTaskGroup::didFireTimer()
+{
+    if (RefPtr eventLoop = m_eventLoop)
+        eventLoop->invalidateNextTimerFireTimeCache();
 }
 
 void EventLoopTaskGroup::didChangeTimerAlignmentInterval(EventLoopTimerHandle handle)

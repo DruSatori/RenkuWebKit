@@ -27,8 +27,9 @@
 
 #pragma once
 
+#include <JavaScriptCore/BuiltinNames.h>
 #include <JavaScriptCore/BuiltinUtils.h>
-#include <JavaScriptCore/CommonIdentifiers.h>
+#include <wtf/NeverDestroyed.h>
 
 #if USE(APPLE_INTERNAL_SDK)
 #include <WebKitAdditions/WebCoreBuiltinNamesAdditions.h>
@@ -40,25 +41,6 @@ namespace WebCore {
 #define WEBCORE_ADDITIONAL_PRIVATE_IDENTIFIERS(macro)
 #endif
 
-#if !defined(WEBCORE_COMMON_PRIVATE_IDENTIFIERS_FOR_SHADOWREALM_EACH_PROPERTY_NAME)
-// Dom APIs exposed to ShadowRealm are temporarily enabled via the WebAPIsInShadowRealmEnabled
-// experimental feature. When this is resolved, these can be deleted.
-#define WEBCORE_COMMON_PRIVATE_IDENTIFIERS_FOR_SHADOWREALM_EACH_PROPERTY_NAME(macro) \
-    macro(AbortController) \
-    macro(ByteLengthQueuingStrategy) \
-    macro(CountQueuingStrategy) \
-    macro(CustomEvent) \
-    macro(ErrorEvent) \
-    macro(Event) \
-    macro(EventTarget) \
-    macro(Performance) \
-    macro(PromiseRejectionEvent) \
-    macro(TextDecoder) \
-    macro(TextEncoder) \
-    macro(URL) \
-    macro(URLSearchParams) \
-    macro(UserActivation)
-#endif
 
 #define WEBCORE_COMMON_PRIVATE_IDENTIFIERS_EACH_PROPERTY_NAME(macro) \
     macro(AbortSignal) \
@@ -68,6 +50,8 @@ namespace WebCore {
     macro(AnimationEffect) \
     macro(AnimationPlaybackEvent) \
     macro(AnimationTimeline) \
+    macro(AnimationTrigger) \
+    macro(ApplePayReferenceSession) \
     macro(ApplePaySession) \
     macro(ApplePaySetup) \
     macro(ApplePaySetupFeature) \
@@ -87,6 +71,7 @@ namespace WebCore {
     macro(AudioProcessingEvent) \
     macro(AudioScheduledSourceNode) \
     macro(AudioSession) \
+    macro(AudioSinkInfo) \
     macro(AudioWorklet) \
     macro(AudioWorkletGlobalScope) \
     macro(AudioWorkletNode) \
@@ -107,6 +92,7 @@ namespace WebCore {
     macro(BufferedChangeEvent) \
     macro(Cache) \
     macro(CacheStorage) \
+    macro(CameraMovedEvent) \
     macro(CaretPosition) \
     macro(ChannelMergerNode) \
     macro(ChannelSplitterNode) \
@@ -128,11 +114,11 @@ namespace WebCore {
     macro(Credential) \
     macro(CredentialsContainer) \
     macro(CryptoKey) \
-    macro(CSPViolationReportBody) \
     macro(CSSAnimation) \
     macro(CSSCounterStyleRule) \
     macro(CSSColor) \
     macro(CSSColorValue) \
+    macro(CSSEnvironmentMapRule) \
     macro(CSSFunctionDeclarations) \
     macro(CSSFunctionDescriptors) \
     macro(CSSFunctionRule) \
@@ -190,10 +176,12 @@ namespace WebCore {
     macro(DecompressionStreamDecoder) \
     macro(DecompressionStreamTransform) \
     macro(DelayNode) \
-    macro(DeprecationReportBody) \
     macro(DeviceMotionEvent) \
     macro(DeviceOrientationEvent) \
+    macro(DevicePosture) \
     macro(DigitalCredential) \
+    macro(DocumentPictureInPicture) \
+    macro(DocumentPictureInPictureEvent) \
     macro(DocumentTimeline) \
     macro(DynamicsCompressorNode) \
     macro(ElementImage) \
@@ -238,6 +226,7 @@ namespace WebCore {
     macro(GPUComputePipeline) \
     macro(GPUDevice) \
     macro(GPUDeviceLostInfo) \
+    macro(GPUError) \
     macro(GPUExternalTexture) \
     macro(GPUInternalError) \
     macro(GPUMapMode) \
@@ -309,6 +298,7 @@ namespace WebCore {
     macro(LockManager) \
     macro(ManagedMediaSource) \
     macro(ManagedSourceBuffer) \
+    macro(MathMLAnchorElement) \
     macro(MathMLElement) \
     macro(MathMLMathElement) \
     macro(MediaCapabilities) \
@@ -369,6 +359,7 @@ namespace WebCore {
     macro(PaymentRequestUpdateEvent) \
     macro(PaymentResponse) \
     macro(PerformanceNavigationTiming) \
+    macro(PhoneNumberPossessionCredential) \
     macro(PictureInPictureEvent) \
     macro(PictureInPictureWindow) \
     macro(PaintWorkletGlobalScope) \
@@ -394,8 +385,6 @@ namespace WebCore {
     macro(PushSubscription) \
     macro(PushSubscriptionChangeEvent) \
     macro(PushSubscriptionOptions) \
-    macro(Report) \
-    macro(ReportBody) \
     macro(ReportingObserver) \
     macro(ResizeObserver) \
     macro(ResizeObserverEntry) \
@@ -440,6 +429,7 @@ namespace WebCore {
     macro(SQLResultSet) \
     macro(SQLResultSetRowList) \
     macro(SQLTransaction) \
+    macro(Scheduler) \
     macro(ScreenLuminance) \
     macro(ScreenOrientation) \
     macro(ScrollTimeline) \
@@ -466,7 +456,6 @@ namespace WebCore {
     macro(StorageManagerFileSystem) \
     macro(Subscriber) \
     macro(SubtleCrypto) \
-    macro(TestReportBody) \
     macro(TextDecoderStream) \
     macro(TextDecoderStreamDecoder) \
     macro(TextDetector) \
@@ -492,11 +481,13 @@ namespace WebCore {
     macro(ViewTimeline) \
     macro(ViewTransition) \
     macro(ViewTransitionTypeSet) \
+    macro(Viewport) \
     macro(VisualViewport) \
     macro(WGSLLanguageFeatures) \
     macro(WakeLock) \
     macro(WakeLockSentinel) \
     macro(WaveShaperNode) \
+    macro(WebAuthnOperationException) \
     macro(WebGL2RenderingContext) \
     macro(WebGLActiveInfo) \
     macro(WebGLBuffer) \
@@ -539,6 +530,8 @@ namespace WebCore {
     macro(WritableStreamDefaultController) \
     macro(WritableStreamDefaultWriter) \
     macro(XMLHttpRequest) \
+    macro(XRAnchor) \
+    macro(XRAnchorSet) \
     macro(XRBoundedReferenceSpace) \
     macro(XRCompositionLayer) \
     macro(XRCubeLayer) \
@@ -560,6 +553,8 @@ namespace WebCore {
     macro(XRJointSpace) \
     macro(XRLayer) \
     macro(XRLayerEvent) \
+    macro(XRPlane) \
+    macro(XRPlaneSet) \
     macro(XRPose) \
     macro(XRProjectionLayer) \
     macro(XRQuadLayer) \
@@ -616,6 +611,7 @@ namespace WebCore {
     macro(consumeChunk) \
     macro(controlledReadableStream) \
     macro(controller) \
+    macro(convertRectToMainFrameCoordinates) \
     macro(cookieStore) \
     macro(createAbortSignal) \
     macro(createImageBitmap) \
@@ -627,11 +623,14 @@ namespace WebCore {
     macro(didDetectExtraBytes) \
     macro(disturbed) \
     macro(document) \
+    macro(documentPictureInPicture) \
     macro(encode) \
     macro(encoding) \
     macro(errorSteps) \
     macro(fatal) \
     macro(fetch) \
+    macro(FetchLaterResult) \
+    macro(fetchLater) \
     macro(fetchRequest) \
     macro(FileReader) \
     macro(FileReaderSync) \
@@ -650,7 +649,6 @@ namespace WebCore {
     macro(globalObject) \
     macro(gpu) \
     macro(handleEvent) \
-    macro(header) \
     macro(highWaterMark) \
     macro(href) \
     macro(ignoreBOM) \
@@ -666,7 +664,6 @@ namespace WebCore {
     macro(isLoading) \
     macro(isSecureContext) \
     macro(kind) \
-    macro(language) \
     macro(localStorage) \
     macro(localStreams) \
     macro(location) \
@@ -737,6 +734,7 @@ namespace WebCore {
     macro(response) \
     macro(responseCacheIsValid) \
     macro(retrieveResponse) \
+    macro(scheduler) \
     macro(self) \
     macro(sessionStorage) \
     macro(setBody) \
@@ -781,6 +779,7 @@ namespace WebCore {
     macro(underlyingSource) \
     macro(utils) \
     macro(view) \
+    macro(viewport) \
     macro(visualViewport) \
     macro(webkit) \
     macro(webkitAudioContext) \
@@ -805,27 +804,21 @@ namespace WebCore {
     macro(pendingAbortRequest) \
     macro(writeRequests) \
     WEBCORE_ADDITIONAL_PRIVATE_IDENTIFIERS(macro) \
-    WEBCORE_COMMON_PRIVATE_IDENTIFIERS_FOR_SHADOWREALM_EACH_PROPERTY_NAME(macro) \
 
 class WebCoreBuiltinNames {
+    WTF_MAKE_NONCOPYABLE(WebCoreBuiltinNames);
 public:
-    // FIXME: Remove the __attribute__((nodebug)) when <rdar://68246686> is fixed.
-#if COMPILER(CLANG)
-    __attribute__((nodebug))
-#endif
-    explicit WebCoreBuiltinNames(JSC::VM& vm)
-        : m_vm(vm)
-        WEBCORE_COMMON_PRIVATE_IDENTIFIERS_EACH_PROPERTY_NAME(INITIALIZE_BUILTIN_NAMES)
-    {
-#define EXPORT_NAME(name) m_vm.propertyNames->appendExternalName(name##PublicName(), name##PrivateName());
-        WEBCORE_COMMON_PRIVATE_IDENTIFIERS_EACH_PROPERTY_NAME(EXPORT_NAME)
-#undef EXPORT_NAME
-    }
+    WEBCORE_EXPORT static const WebCoreBuiltinNames& singleton();
+
+    const JSC::BuiltinNames::PrivateNameSet& privateNameSet() const LIFETIME_BOUND { return m_privateNameSet; }
 
     WEBCORE_COMMON_PRIVATE_IDENTIFIERS_EACH_PROPERTY_NAME(DECLARE_BUILTIN_IDENTIFIER_ACCESSOR)
 
 private:
-    JSC::VM& m_vm;
+    friend class WTF::NeverDestroyed<WebCoreBuiltinNames>;
+    WebCoreBuiltinNames();
+
+    JSC::BuiltinNames::PrivateNameSet m_privateNameSet;
     WEBCORE_COMMON_PRIVATE_IDENTIFIERS_EACH_PROPERTY_NAME(DECLARE_BUILTIN_NAMES)
 };
 

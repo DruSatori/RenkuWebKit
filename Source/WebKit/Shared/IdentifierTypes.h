@@ -25,7 +25,10 @@
 
 #pragma once
 
-#include "MonotonicObjectIdentifier.h"
+#include <wtf/MonotonicObjectIdentifier.h>
+#if ENABLE(WEBDRIVER_BIDI)
+#include <WebCore/ProcessQualified.h>
+#endif
 #include <wtf/ObjectIdentifier.h>
 
 namespace WebKit {
@@ -50,7 +53,8 @@ using FocusedElementInformationIdentifier = MonotonicObjectIdentifier<FocusedEle
 
 #if ENABLE(WEBDRIVER_BIDI)
 struct RealmIdentifierType;
-using RealmIdentifier = ObjectIdentifier<RealmIdentifierType>;
+using NonProcessQualifiedRealmIdentifier = ObjectIdentifier<RealmIdentifierType>;
+using RealmIdentifier = WebCore::ProcessQualified<NonProcessQualifiedRealmIdentifier>;
 #endif
 
 } // namespace WebKit

@@ -53,7 +53,7 @@ public:
     // ActiveDOMObject.
     void ref() const override { ThreadSafeRefCountedAndCanMakeThreadSafeWeakPtr::ref(); }
     void deref() const override { ThreadSafeRefCountedAndCanMakeThreadSafeWeakPtr::deref(); }
-    bool NODELETE virtualHasPendingActivity() const final;
+    NODELETE bool virtualHasPendingActivity() const final;
 
 protected:
     WebCodecsControlMessageQueue(ScriptExecutionContext&);
@@ -64,14 +64,14 @@ protected:
     void queueControlMessageAndProcess(WebCodecsControlMessage&&);
     void queueCodecControlMessageAndProcess(WebCodecsControlMessage&&);
     void processControlMessageQueue();
-    void NODELETE blockControlMessageQueue();
+    NODELETE void blockControlMessageQueue();
     void unblockControlMessageQueue();
 
     // Equivalent to spec's "Increment [[encodeQueueSize]]." or "Increment [[decodeQueueSize]]"
-    void NODELETE incrementCodecQueueSize();
+    NODELETE void incrementCodecQueueSize();
     // Equivalent to spec's "Decrement [[encodeQueueSize]] or "Decrement [[decodeQueueSize]]"
-    void NODELETE decrementCodecQueueSize();
-    void NODELETE resetCodecQueueSize();
+    NODELETE void decrementCodecQueueSize();
+    NODELETE void resetCodecQueueSize();
     void clearControlMessageQueue();
 
     virtual size_t maximumCodecOperationsEnqueued() const { return 1; }

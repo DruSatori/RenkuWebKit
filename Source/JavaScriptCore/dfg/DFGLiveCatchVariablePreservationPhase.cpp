@@ -34,7 +34,7 @@
 #include "DFGPhase.h"
 #include "JSCJSValueInlines.h"
 
-namespace JSC { namespace DFG {
+namespace JSC::DFG {
 
 class LiveCatchVariablePreservationPhase {
 public:
@@ -50,8 +50,6 @@ public:
         if (!m_graph.m_hasExceptionHandlers)
             return false;
 
-        m_graph.determineReachability();
-
         InsertionSet insertionSet(m_graph);
         for (BasicBlock* block : m_graph.blocksInNaturalOrder()) {
             if (block->isReachable) {
@@ -60,7 +58,6 @@ public:
             }
         }
 
-        m_graph.clearReachability();
         return true;
     }
 
@@ -232,6 +229,6 @@ bool performLiveCatchVariablePreservationPhase(Graph& graph)
     return LiveCatchVariablePreservationPhase(graph).run();
 }
 
-} } // namespace JSC::DFG
+} // namespace JSC::DFG
 
 #endif // ENABLE(DFG_JIT)

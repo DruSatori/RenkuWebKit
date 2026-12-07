@@ -25,6 +25,7 @@
 
 #pragma once
 
+#include <WebCore/NodeIdentifier.h>
 #include <wtf/CompletionHandler.h>
 #include <wtf/Ref.h>
 #include <wtf/RefCounted.h>
@@ -33,9 +34,20 @@
 #include <wtf/text/WTFString.h>
 
 #if PLATFORM(COCOA)
-#include <WebCore/RenderingResourceIdentifier.h>
 #include <simd/simd.h>
 #include <wtf/MachSendRight.h>
+#endif
+
+#if ENABLE(GPU_PROCESS_MODEL)
+#include <WebCore/ColorSpace.h>
+#endif
+
+#if ENABLE(SPATIAL_PORTAL) && PLATFORM(COCOA)
+#include "ImageBufferSetIdentifier.h"
+#include <IOSurface/IOSurfaceRef.h>
+#include <WebCore/FloatRect.h>
+#include <WebCore/FloatSize.h>
+#include <WebCore/TransformationMatrix.h>
 #endif
 
 namespace WebModel {
@@ -45,6 +57,7 @@ struct ResizeMeshDescriptor;
 namespace WebCore {
 class NativeImage;
 class TransformationMatrix;
+struct UsedPortalTransform;
 enum class StageModeOperation : bool;
 }
 
@@ -62,9 +75,45 @@ struct UpdateTextureDescriptor;
 
 namespace WebKit {
 
+#if ENABLE(SPATIAL_PORTAL) && PLATFORM(COCOA)
+struct PortalChildQuad {
+    WebCore::NodeIdentifier nodeID;
+    WebCore::NodeIdentifier rootNodeID;
+    ImageBufferSetIdentifier bufferSet;
+    bool isOpaque { false };
+    WebCore::FloatRect quadRectInChildSpace;
+    WebCore::FloatPoint childOriginInPortal;
+    WebCore::TransformationMatrix transform;
+
+    bool operator==(const PortalChildQuad&) const = default;
+};
+#endif
+
 class Mesh : public RefCountedAndCanMakeWeakPtr<Mesh> {
 public:
     virtual ~Mesh() = default;
+
+#if ENABLE(GPU_PROCESS_MODEL)
+    // The GPU process creates the render buffers, and the Web Process reads them through images of
+    // their contents. They have 16-bit float components in the extended linear Display P3 color
+    // space, or 8-bit components in the linear Display P3 color space for the standard dynamic range.
+    static bool renderBuffersHaveFloatComponents(bool standardDynamicRange)
+    {
+#if ENABLE(PIXEL_FORMAT_RGBA16F)
+        return !standardDynamicRange;
+#else
+        UNUSED_PARAM(standardDynamicRange);
+        return false;
+#endif
+    }
+    static const WebCore::ColorSpace& renderBufferColorSpace(bool standardDynamicRange)
+    {
+        return standardDynamicRange ? WebCore::ColorSpace::LinearDisplayP3() : WebCore::ColorSpace::ExtendedLinearDisplayP3();
+    }
+    // The images of the render buffers with float components are opaque, as that format does not tell
+    // whether the contents are.
+    static bool renderBufferImageHasAlpha(bool standardDynamicRange) { return !renderBuffersHaveFloatComponents(standardDynamicRange); }
+#endif
 
     String label() const { return m_label; }
 
@@ -74,7 +123,7 @@ public:
         setLabelInternal(m_label);
     }
 
-    virtual void update(Vector<WebModel::UpdateMeshDescriptor>&&) = 0;
+    virtual void updateModel(WebCore::NodeIdentifier, Vector<WebModel::UpdateMeshDescriptor>&&) = 0;
     virtual void updateTexture(Vector<WebModel::UpdateTextureDescriptor>&&) = 0;
     virtual void updateMaterial(Vector<WebModel::UpdateMaterialDescriptor>&&) = 0;
     virtual bool isRemoteMeshProxy() const { return false; }
@@ -85,20 +134,39 @@ public:
     virtual void setViewportSize(float, float) { }
     virtual void setStageMode(WebCore::StageModeOperation) { }
     virtual void setRotation(float, float = 0.f, float = 0.f) { }
+#if ENABLE(SPATIAL_PORTAL)
+    virtual void setPortalTransform(const WebCore::UsedPortalTransform&) { }
+    virtual void setPortalChildTransform(WebCore::NodeIdentifier, const WebModel::Float4x4&) { }
+#if PLATFORM(COCOA)
+    virtual void setPortalChildQuads(Vector<PortalChildQuad>&&) { }
+    virtual bool updatePortalContentTexture(const WebModel::TypedResourceId&, IOSurfaceRef, bool, uint64_t) { return false; }
+    virtual void removePortalContentTexture(uint64_t) { }
+    virtual void clearPortalContentTextures() { }
+    virtual void setPortalContentOrder(Vector<WebModel::TypedResourceId>&&) { }
+#endif
+#endif
     virtual void play(bool) = 0;
     virtual void setEnvironmentMap(WebModel::UpdateTextureDescriptor&&) = 0;
+#if ENABLE(SPATIAL_PORTAL)
+    virtual void setDefaultEnvironmentMap() = 0;
+    virtual void removeEnvironmentMap() = 0;
+#endif
     virtual void updateContentsHeadroom(float) = 0;
 
     virtual void render(uint32_t textureIndex, Function<void(bool)>&&) = 0;
     virtual void processRemovals(Vector<WebModel::TypedResourceId>&& meshRemovals, Vector<WebModel::TypedResourceId>&& materialRemovals, Vector<WebModel::TypedResourceId>&& textureRemovals, CompletionHandler<void(bool)>&&) = 0;
 #if PLATFORM(COCOA)
     virtual std::optional<WebModel::Float4x4> entityTransform() const = 0;
+#if ENABLE(SPATIAL_PORTAL)
+    virtual std::optional<WebModel::Float4x4> resolvedPortalTransform() const = 0;
+#endif
     virtual Vector<MachSendRight> ioSurfaceHandles() { return { }; }
-    virtual void paintCurrentFrameToImageBuffer(WebCore::RenderingResourceIdentifier, uint32_t) { }
-    virtual RefPtr<WebCore::NativeImage> getCurrentFrameAsNativeImage(uint32_t) { return nullptr; }
+    // A copy of the contents of the render buffer, as the render buffer is drawn to again.
+    virtual RefPtr<WebCore::NativeImage> copyNativeImage(uint32_t bufferIndex) = 0;
     virtual void updateRenderBuffers(WebModel::ResizeMeshDescriptor&&) { }
     virtual void sizeDidChange(unsigned, unsigned, CompletionHandler<void(Vector<MachSendRight>&&)>&& callback) { callback({ }); }
-    virtual std::pair<simd_float4, simd_float4> getCenterAndExtents() const { return std::make_pair(simd_make_float4(0.f), simd_make_float4(0.f)); }
+    virtual std::optional<std::pair<simd_float4, simd_float4>> centerAndExtents(WebCore::NodeIdentifier) const { return std::nullopt; }
+    virtual void removeModel(WebCore::NodeIdentifier) { }
 #endif
 
 protected:
@@ -121,11 +189,11 @@ WebModel::ImageAsset diffuseTexture { \
     .width = 64, \
     .height = 64, \
     .depth = 1, \
-    .textureType = WebCore::WebGPU::TextureViewDimension::Cube, \
-    .pixelFormat = WebCore::WebGPU::TextureFormat::R16float, \
+    .textureType = ::WebGPU::TextureViewDimension::Cube, \
+    .pixelFormat = ::WebGPU::TextureFormat::R16float, \
     .mipmapLevelCount = 1, \
     .arrayLength = 6, \
-    .textureUsage = WebCore::WebGPU::TextureUsage::TextureBinding, \
+    .textureUsage = ::WebGPU::TextureUsage::TextureBinding, \
     .swizzle = { } \
 }; \
 WebModel::ImageAsset specularTexture { \
@@ -133,11 +201,11 @@ WebModel::ImageAsset specularTexture { \
     .width = 256, \
     .height = 256, \
     .depth = 1, \
-    .textureType = WebCore::WebGPU::TextureViewDimension::Cube, \
-    .pixelFormat = WebCore::WebGPU::TextureFormat::R16float, \
+    .textureType = ::WebGPU::TextureViewDimension::Cube, \
+    .pixelFormat = ::WebGPU::TextureFormat::R16float, \
     .mipmapLevelCount = 9, \
     .arrayLength = 6, \
-    .textureUsage = WebCore::WebGPU::TextureUsage::TextureBinding, \
+    .textureUsage = ::WebGPU::TextureUsage::TextureBinding, \
     .swizzle = { } \
 };
 

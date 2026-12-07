@@ -303,7 +303,7 @@ void Connection::readyReadHandler()
             }
 
             if (m_isConnected) {
-                WTFLogAlways("Error receiving IPC message on socket %d in process %d: %s", socketDescriptor(), getpid(), safeStrerror(errno).data());
+                SAFE_WTFLOGALWAYS("Error receiving IPC message on socket %d in process %d: %s", socketDescriptor(), getpid(), safeStrerror(errno));
                 connectionDidClose();
             }
             return;
@@ -362,9 +362,27 @@ void Connection::platformOpen()
     });
 }
 
+auto Connection::platformCreateOutgoingMessages(UniqueRef<Encoder>&& encoder) -> Vector<OutgoingMessage, 1>
+{
+    Vector<OutgoingMessage, 1> messages;
+    messages.append(WTF::move(encoder));
+    return messages;
+}
+
 bool Connection::platformCanSendOutgoingMessages() const
 {
-    return true;
+    return m_isConnected;
+}
+
+auto Connection::platformSendOutgoingMessage(OutgoingMessage& message) -> PlatformSendResult
+{
+    sendOutgoingMessage(WTF::move(message));
+    return PlatformSendResult::Done;
+}
+
+bool Connection::platformHasMessageInFlight() const
+{
+    return false;
 }
 
 bool Connection::sendOutgoingMessage(UniqueRef<Encoder>&& encoder)
@@ -475,7 +493,7 @@ bool Connection::sendOutputMessage(UnixMessage&& outputMessage)
         }
 
         if (m_isConnected)
-            WTFLogAlways("Error sending IPC message: %s", safeStrerror(errno).data());
+            SAFE_WTFLOGALWAYS("Error sending IPC message: %s", safeStrerror(errno));
         return false;
     }
 
@@ -526,7 +544,7 @@ bool Connection::sendOutgoingHardwareBuffers()
         }
 
         if (m_isConnected) {
-            LOG_ERROR("Error sending AHardwareBuffer on socket %d in process %d: %s", socketDescriptor(), getpid(), safeStrerror(-result).data());
+            LOG_ERROR("Error sending AHardwareBuffer on socket %d in process %d: %s", socketDescriptor(), getpid(), safeStrerror(-result));
             connectionDidClose();
         }
         return false;
@@ -555,7 +573,7 @@ bool Connection::receiveIncomingHardwareBuffers()
             connectionDidClose();
 
         if (m_isConnected) {
-            LOG_ERROR("Error receiving AHardwareBuffer on socket %d in process %d: %s", socketDescriptor(), getpid(), safeStrerror(-result).data());
+            LOG_ERROR("Error receiving AHardwareBuffer on socket %d in process %d: %s", socketDescriptor(), getpid(), safeStrerror(-result));
             connectionDidClose();
         }
         return false;

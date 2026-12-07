@@ -29,12 +29,15 @@
 #import "FrameTreeChecks.h"
 #import "Helpers/cocoa/HTTPServer.h"
 #import "Helpers/PlatformUtilities.h"
+#import "Helpers/cocoa/ProcessTerminationTestUtilities.h"
+#import "Helpers/cocoa/SiteIsolationTestUtilities.h"
 #import "Helpers/cocoa/SiteIsolationUtilities.h"
 #import "Helpers/Test.h"
 #import "Helpers/cocoa/TestNavigationDelegate.h"
 #import "Helpers/cocoa/TestUIDelegate.h"
 #import "Helpers/cocoa/TestWKWebView.h"
 #import "Helpers/cocoa/UserMediaCaptureUIDelegate.h"
+#import "TestURLSchemeHandler.h"
 #import <WebKit/WKBackForwardListItemPrivate.h>
 #import <WebKit/WKContentRuleListStore.h>
 #import <WebKit/WKHTTPCookieStorePrivate.h>
@@ -56,6 +59,7 @@
 #import <WebKit/WebKit.h>
 #import <WebKit/_WKFeature.h>
 #import <WebKit/_WKInspector.h>
+#import <WebKit/_WKInspectorPrivateForTesting.h>
 #import <WebKit/_WKProcessPoolConfiguration.h>
 #import <WebKit/_WKWebsiteDataStoreConfiguration.h>
 #import <notify.h>
@@ -140,10 +144,10 @@ static unsigned crashCount = 0;
 @end
 
 @interface PSONNavigationDelegate : NSObject <WKNavigationDelegatePrivate> {
-    @public void (^decidePolicyForNavigationAction)(WKNavigationAction *, void (^)(WKNavigationActionPolicy));
-    @public void (^didStartProvisionalNavigationHandler)();
-    @public void (^didCommitNavigationHandler)();
-    @public void (^didSameDocumentNavigationHandler)();
+    @public BlockPtr<void(WKNavigationAction *, void (^)(WKNavigationActionPolicy))> decidePolicyForNavigationAction;
+    @public BlockPtr<void()> didStartProvisionalNavigationHandler;
+    @public BlockPtr<void()> didCommitNavigationHandler;
+    @public BlockPtr<void()> didSameDocumentNavigationHandler;
 }
 @end
 
@@ -169,8 +173,8 @@ static unsigned crashCount = 0;
 
 - (void)_webView:(WKWebView *)webView navigation:(WKNavigation *)navigation didSameDocumentNavigation:(_WKSameDocumentNavigationType)navigationType
 {
-    if (didSameDocumentNavigationHandler) {
-        didSameDocumentNavigationHandler();
+    if (auto handler = didSameDocumentNavigationHandler) {
+        handler();
         return;
     }
 
@@ -190,22 +194,22 @@ static unsigned crashCount = 0;
 - (void)webView:(WKWebView *)webView didStartProvisionalNavigation:(WKNavigation *)navigation
 {
     didStartProvisionalLoad = true;
-    if (didStartProvisionalNavigationHandler)
-        didStartProvisionalNavigationHandler();
+    if (auto handler = didStartProvisionalNavigationHandler)
+        handler();
 }
 
 - (void)webView:(WKWebView *)webView didCommitNavigation:(WKNavigation *)navigation
 {
-    if (didCommitNavigationHandler)
-        didCommitNavigationHandler();
+    if (auto handler = didCommitNavigationHandler)
+        handler();
 }
 
 - (void)webView:(WKWebView *)webView decidePolicyForNavigationAction:(WKNavigationAction *)navigationAction decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler
 {
     ++numberOfDecidePolicyCalls;
     seenPIDs.add([webView _webProcessIdentifier]);
-    if (decidePolicyForNavigationAction)
-        decidePolicyForNavigationAction(navigationAction, decisionHandler);
+    if (auto handler = decidePolicyForNavigationAction)
+        handler(navigationAction, decisionHandler);
     else
         decisionHandler(WKNavigationActionPolicyAllow);
     didRepondToPolicyDecisionCall = true;
@@ -557,6 +561,15 @@ static RetainPtr<_WKProcessPoolConfiguration> psonProcessPoolConfiguration()
     return processPoolConfiguration;
 }
 
+static void waitForAllWebProcessesToHandlePendingMessages(WKProcessPool *processPool)
+{
+    __block bool receivedReply = false;
+    [processPool _countWebPagesInAllProcessesForTesting:^(unsigned) {
+        receivedReply = true;
+    }];
+    TestWebKitAPI::Util::run(&receivedReply);
+}
+
 enum class SchemeHandlerShouldBeAsync : bool { No, Yes };
 static void runBasicTest(SchemeHandlerShouldBeAsync schemeHandlerShouldBeAsync)
 {
@@ -761,8 +774,8 @@ TEST(ProcessSwap, PSONRedirectionToExternal)
 {
     TestWebKitAPI::HTTPServer server(std::initializer_list<std::pair<String, TestWebKitAPI::HTTPResponse>> { }, TestWebKitAPI::HTTPServer::Protocol::Https);
 
-    HashMap<String, String> redirectHeaders;
-    redirectHeaders.add("location"_s, "other://test"_s);
+    Vector<WTF::KeyValuePair<String, String>> redirectHeaders;
+    redirectHeaders.append({ "location"_s, "other://test"_s });
     TestWebKitAPI::HTTPResponse redirectResponse(301, WTF::move(redirectHeaders));
 
     server.addResponse("/popup.html"_s, WTF::move(redirectResponse));
@@ -970,20 +983,11 @@ TEST(ProcessSwap, Back)
     EXPECT_WK_STREQ(@"PageShow called. Persisted: false, and window.history.state is: null", receivedMessages.get()[0]);
     EXPECT_WK_STREQ(@"PageShow called. Persisted: false, and window.history.state is: null", receivedMessages.get()[1]);
     EXPECT_WK_STREQ(@"PageShow called. Persisted: false, and window.history.state is: null", receivedMessages.get()[2]);
-
-    // FIXME: Remove once the back-forward cache is enabled for site isolation: rdar://161762363.
-    if (isUsingBackForwardCache(webView.get()))
-        EXPECT_WK_STREQ(@"PageShow called. Persisted: true, and window.history.state is: onloadCalled", receivedMessages.get()[3]);
-    else
-        EXPECT_WK_STREQ(@"PageShow called. Persisted: false, and window.history.state is: onloadCalled", receivedMessages.get()[3]);
+    EXPECT_WK_STREQ(@"PageShow called. Persisted: true, and window.history.state is: onloadCalled", receivedMessages.get()[3]);
 
     // The number of suspended pages we keep around is determined at runtime.
     if ([processPool _maximumSuspendedPageCount] > 1) {
-        // FIXME: Remove once the back-forward cache is enabled for site isolation: rdar://161762363.
-        if (isUsingBackForwardCache(webView.get()))
-            EXPECT_WK_STREQ(@"PageShow called. Persisted: true, and window.history.state is: onloadCalled", receivedMessages.get()[4]);
-        else
-            EXPECT_WK_STREQ(@"PageShow called. Persisted: false, and window.history.state is: onloadCalled", receivedMessages.get()[4]);
+        EXPECT_WK_STREQ(@"PageShow called. Persisted: true, and window.history.state is: onloadCalled", receivedMessages.get()[4]);
         EXPECT_EQ(4u, seenPIDs.size());
     } else
         EXPECT_EQ(5u, seenPIDs.size());
@@ -1120,12 +1124,6 @@ TEST(ProcessSwap, SuspendedPagesInActivityMonitor)
     [[webViewConfiguration userContentController] addScriptMessageHandler:messageHandler.get() name:@"pson"];
 
     RetainPtr webView = adoptNS([[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 800, 600) configuration:webViewConfiguration.get()]);
-
-    // FIXME: Remove once the back-forward cache is enabled for site isolation: rdar://161762363.
-    if (!isUsingBackForwardCache(webView.get())) {
-        NSLog(@"ProcessSwap.SuspendedPagesInActivityMonitor: Test is skipped as back-forward cache is disabled");
-        return;
-    }
     RetainPtr delegate = adoptNS([[PSONNavigationDelegate alloc] init]);
     [webView setNavigationDelegate:delegate.get()];
 
@@ -1389,6 +1387,19 @@ TEST(ProcessSwap, CrossOriginButSameSiteWindowOpenNoOpener)
     // Same-site navigations without opener still share the same process.
     EXPECT_EQ(pid1, pid2);
 }
+
+#if !TARGET_OS_IPHONE
+static void enableUnloadEventForPSONTest(WKWebViewConfiguration *configuration)
+{
+    auto preferences = [configuration preferences];
+    for (_WKFeature *feature in [WKPreferences _features]) {
+        if ([feature.key isEqualToString:@"UnloadEventEnabled"]) {
+            [preferences _setEnabled:YES forFeature:feature];
+            break;
+        }
+    }
+}
+#endif
 
 static void enableSiteIsolationForPSONTest(WKWebViewConfiguration *configuration)
 {
@@ -2146,6 +2157,8 @@ static void runClientSideRedirectTest(ShouldEnablePSON shouldEnablePSON)
     RetainPtr delegate = adoptNS([[PSONNavigationDelegate alloc] init]);
     [webView setNavigationDelegate:delegate.get()];
 
+    bool expectProcessSwap = shouldEnablePSON == ShouldEnablePSON::Yes || isSiteIsolationEnabled(webView.get());
+
     NSURLRequest *request = [NSURLRequest requestWithURL:[NSURL URLWithString:@"pson://www.webkit.org/main.html"]];
     [webView loadRequest:request];
 
@@ -2162,7 +2175,7 @@ static void runClientSideRedirectTest(ShouldEnablePSON shouldEnablePSON)
 
     EXPECT_WK_STREQ(@"pson://www.google.com/clientSideRedirect.html", [[webView URL] absoluteString]);
     auto googlePID = [webView _webProcessIdentifier];
-    if (shouldEnablePSON == ShouldEnablePSON::Yes)
+    if (expectProcessSwap)
         EXPECT_NE(webkitPID, googlePID);
     else
         EXPECT_EQ(webkitPID, googlePID);
@@ -2173,7 +2186,7 @@ static void runClientSideRedirectTest(ShouldEnablePSON shouldEnablePSON)
     EXPECT_WK_STREQ(@"pson://www.apple.com/main.html", [[webView URL] absoluteString]);
 
     auto applePID = [webView _webProcessIdentifier];
-    if (shouldEnablePSON == ShouldEnablePSON::Yes) {
+    if (expectProcessSwap) {
         EXPECT_NE(webkitPID, applePID);
         EXPECT_NE(webkitPID, googlePID);
     } else {
@@ -2295,7 +2308,10 @@ TEST(ProcessSwap, CrossSiteClientSideRedirectFromFileURL)
     auto pid2 = [webView _webProcessIdentifier];
     EXPECT_NE(pid1, pid2);
 
-    EXPECT_EQ(1U, [processPool _webProcessCountIgnoringPrewarmedAndCached]);
+    // The previous page's process is kept alive until the page has run its unload handlers.
+    EXPECT_TRUE(TestWebKitAPI::Util::waitFor([&] {
+        return [processPool _webProcessCountIgnoringPrewarmedAndCached] == 1U;
+    }));
     EXPECT_TRUE(willPerformClientRedirect);
     EXPECT_TRUE(didPerformClientRedirect);
 }
@@ -2404,11 +2420,7 @@ static void runNavigationWithLockedHistoryTest(ShouldEnablePSON shouldEnablePSON
     RetainPtr delegate = adoptNS([[PSONNavigationDelegate alloc] init]);
     [webView setNavigationDelegate:delegate.get()];
 
-    // FIXME: Remove once the back-forward cache is enabled for site isolation: rdar://161762363.
-    if (!isUsingBackForwardCache(webView.get())) {
-        NSLog(@"ProcessSwap.NavigationWithLockedHistoryWith/WithoutPSON: Test is skipped as back-forward cache is disabled");
-        return;
-    }
+    bool expectProcessSwap = shouldEnablePSON == ShouldEnablePSON::Yes || isSiteIsolationEnabled(webView.get());
 
     NSURLRequest *request = [NSURLRequest requestWithURL:[NSURL URLWithString:@"pson://www.webkit.org/main.html"]];
     [webView loadRequest:request];
@@ -2424,7 +2436,7 @@ static void runNavigationWithLockedHistoryTest(ShouldEnablePSON shouldEnablePSON
     done = false;
 
     auto applePID = [webView _webProcessIdentifier];
-    if (shouldEnablePSON == ShouldEnablePSON::Yes)
+    if (expectProcessSwap)
         EXPECT_NE(webkitPID, applePID);
     else
         EXPECT_EQ(webkitPID, applePID);
@@ -2489,6 +2501,8 @@ static void runQuickBackForwardNavigationTest(ShouldEnablePSON shouldEnablePSON)
 
     [webView configuration].preferences.fraudulentWebsiteWarningEnabled = NO;
 
+    bool expectProcessSwap = shouldEnablePSON == ShouldEnablePSON::Yes || isSiteIsolationEnabled(webView.get());
+
     NSURLRequest *request = [NSURLRequest requestWithURL:[NSURL URLWithString:@"pson://www.webkit.org/main1.html"]];
     [webView loadRequest:request];
 
@@ -2512,7 +2526,7 @@ static void runQuickBackForwardNavigationTest(ShouldEnablePSON shouldEnablePSON)
     done = false;
 
     auto applePID = [webView _webProcessIdentifier];
-    if (shouldEnablePSON == ShouldEnablePSON::Yes)
+    if (expectProcessSwap)
         EXPECT_NE(webkitPID, applePID);
     else
         EXPECT_EQ(webkitPID, applePID);
@@ -2666,13 +2680,8 @@ TEST(ProcessSwap, ReuseSuspendedProcess)
     TestWebKitAPI::Util::run(&done);
     done = false;
 
-    // FIXME: Remove once the back-forward cache is enabled for site isolation: rdar://161762363.
-    const bool backForwardCacheEnabled = isUsingBackForwardCache(webView.get());
-    if (backForwardCacheEnabled) {
-        // We should have gone back to the webkit.org process for this load since we reuse SuspendedPages' process when possible.
-        EXPECT_EQ(webkitPID, [webView _webProcessIdentifier]);
-    } else
-        EXPECT_NE(webkitPID, [webView _webProcessIdentifier]);
+    // We should have gone back to the webkit.org process for this load since we reuse SuspendedPages' process when possible.
+    EXPECT_EQ(webkitPID, [webView _webProcessIdentifier]);
 
     request = [NSURLRequest requestWithURL:[NSURL URLWithString:@"pson://www.apple.com/main2.html"]];
     [webView loadRequest:request];
@@ -2680,11 +2689,8 @@ TEST(ProcessSwap, ReuseSuspendedProcess)
     TestWebKitAPI::Util::run(&done);
     done = false;
 
-    if (backForwardCacheEnabled) {
-        // We should have gone back to the webkit.org process for this load since we reuse SuspendedPages' process when possible.
-        EXPECT_EQ(applePID, [webView _webProcessIdentifier]);
-    } else
-        EXPECT_NE(webkitPID, [webView _webProcessIdentifier]);
+    // We should have gone back to the apple.com process for this load since we reuse SuspendedPages' process when possible.
+    EXPECT_EQ(applePID, [webView _webProcessIdentifier]);
 }
 
 static constexpr auto failsToEnterPageCacheTestBytes = R"PSONRESOURCE(
@@ -2787,6 +2793,82 @@ TEST(ProcessSwap, ReuseSuspendedProcessOnBackEvenIfPageCacheFails)
     done = false;
 
     EXPECT_EQ(webkitPID, [webView _webProcessIdentifier]);
+}
+
+// WebProcessPool::processForNavigationInternal reuses the target back/forward item's process without
+// checking that the item is same-site with the navigation's current request. A cross-site server
+// redirect during a back/forward navigation therefore lands the redirect destination in the item's
+// process, and prepareProcessForNavigation grants that process first-party cookie access for the
+// destination's domain.
+TEST(ProcessSwap, CrossSiteServerRedirectDuringBackForwardNavigation)
+{
+    auto processPoolConfiguration = psonProcessPoolConfiguration();
+    RetainPtr processPool = adoptNS([[WKProcessPool alloc] _initWithConfiguration:processPoolConfiguration.get()]);
+
+    RetainPtr webViewConfiguration = adoptNS([[WKWebViewConfiguration alloc] init]);
+    [webViewConfiguration setProcessPool:processPool.get()];
+    RetainPtr handler = adoptNS([[PSONScheme alloc] init]);
+    [webViewConfiguration setURLSchemeHandler:handler.get() forURLScheme:@"PSON"];
+    // Going back must perform a real load rather than restore from the back/forward cache, otherwise
+    // the scheme handler never runs again and the redirect below cannot fire.
+    [[webViewConfiguration preferences] _setUsesPageCache:NO];
+
+    RetainPtr webView = adoptNS([[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 800, 600) configuration:webViewConfiguration.get()]);
+    RetainPtr delegate = adoptNS([[PSONNavigationDelegate alloc] init]);
+    [webView setNavigationDelegate:delegate.get()];
+
+    failed = false;
+
+    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"pson://www.webkit.org/main1.html"]]];
+
+    TestWebKitAPI::Util::run(&done);
+    done = false;
+
+    auto webkitPID = [webView _webProcessIdentifier];
+
+    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"pson://www.apple.com/main1.html"]]];
+
+    TestWebKitAPI::Util::run(&done);
+    done = false;
+
+    auto applePID = [webView _webProcessIdentifier];
+
+    EXPECT_NE(webkitPID, applePID);
+
+    // Establish the baseline: an unredirected back navigation reuses the target item's process. This
+    // is what makes the cross-site assertion below meaningful rather than vacuous.
+    [webView goBack];
+
+    TestWebKitAPI::Util::run(&done);
+    done = false;
+
+    EXPECT_FALSE(failed);
+    EXPECT_WK_STREQ(@"pson://www.webkit.org/main1.html", [webView URL].absoluteString);
+    EXPECT_EQ(webkitPID, [webView _webProcessIdentifier]);
+
+    [webView goForward];
+
+    TestWebKitAPI::Util::run(&done);
+    done = false;
+
+    EXPECT_FALSE(failed);
+    EXPECT_WK_STREQ(@"pson://www.apple.com/main1.html", [webView URL].absoluteString);
+
+    [handler addRedirectFromURLString:@"pson://www.webkit.org/main1.html" toURLString:@"pson://www.victim.test/main1.html"];
+
+    [webView goBack];
+
+    TestWebKitAPI::Util::run(&done);
+    done = false;
+
+    EXPECT_FALSE(failed);
+    // Confirms the redirect actually fired; without this the process assertion below would pass for
+    // the wrong reason.
+    EXPECT_WK_STREQ(@"pson://www.victim.test/main1.html", [webView URL].absoluteString);
+
+    // victim.test is cross-site with the back/forward item's webkit.org, so it must not be loaded in
+    // the webkit.org process.
+    EXPECT_NE(webkitPID, [webView _webProcessIdentifier]);
 }
 
 static constexpr auto withSubframesTestBytes = R"PSONRESOURCE(
@@ -3025,7 +3107,7 @@ void testReuseSuspendedProcessForRegularNavigation(RetainPageInBundle retainPage
 {
     auto processPoolConfiguration = psonProcessPoolConfiguration();
     if (retainPageInBundle == RetainPageInBundle::Yes)
-        [processPoolConfiguration setInjectedBundleURL:[[NSBundle mainBundle] URLForResource:@"TestWebKitAPI" withExtension:@"wkbundle"]];
+        [processPoolConfiguration setInjectedBundleURL:TestWebKitAPI::Util::testPlugInBundleURL()];
     RetainPtr processPool = adoptNS([[WKProcessPool alloc] _initWithConfiguration:processPoolConfiguration.get()]);
     if (retainPageInBundle == RetainPageInBundle::Yes)
         [processPool _setObject:@"BundleRetainPagePlugIn" forBundleParameter:TestWebKitAPI::Util::TestPlugInClassNameParameter];
@@ -3209,6 +3291,19 @@ TEST(ProcessSwap, PageZoomLevelAfterSwap)
 
     clientWidth = waitUntilClientWidthIs(webView.get(), 400);
     EXPECT_EQ(400U, clientWidth);
+
+    [webView _setPageZoomFactor:4.0];
+
+    clientWidth = waitUntilClientWidthIs(webView.get(), 200);
+    EXPECT_EQ(200U, clientWidth);
+
+    [webView goBack];
+
+    TestWebKitAPI::Util::run(&done);
+    done = false;
+
+    clientWidth = waitUntilClientWidthIs(webView.get(), 200);
+    EXPECT_EQ(200U, clientWidth);
 }
 
 #endif // PLATFORM(MAC)
@@ -3463,12 +3558,9 @@ TEST(ProcessSwap, SuspendedPageLimit)
     // Navigations to 5 different domains, we expect to have seen 5 different PIDs
     EXPECT_EQ(5u, seenPIDs.size());
 
-    auto expectedProcessCount = 1u;
-    // FIXME: Remove once the back-forward cache is enabled for site isolation: rdar://161762363.
-    if (isUsingBackForwardCache(webView.get())) {
-        // But not all of those processes should still be alive (1 visible, maximumSuspendedPageCount suspended).
-        expectedProcessCount += maximumSuspendedPageCount;
-    }
+    // But not all of those processes should still be alive (1 visible, maximumSuspendedPageCount suspended).
+    auto expectedProcessCount = 1 + maximumSuspendedPageCount;
+
     int timeout = 20;
     while ([processPool _webProcessCountIgnoringPrewarmedAndCached] != expectedProcessCount && timeout >= 0) {
         TestWebKitAPI::Util::runFor(0.1_s);
@@ -3494,13 +3586,6 @@ TEST(ProcessSwap, PageCache1)
     [[webViewConfiguration userContentController] addScriptMessageHandler:messageHandler.get() name:@"pson"];
 
     RetainPtr webView = adoptNS([[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 800, 600) configuration:webViewConfiguration.get()]);
-
-    // FIXME: Remove once the back-forward cache is enabled for site isolation: rdar://161762363.
-    if (!isUsingBackForwardCache(webView.get())) {
-        NSLog(@"ProcessSwap.PageCache1: Test is skipped as back-forward cache is disabled");
-        return;
-    }
-
     RetainPtr delegate = adoptNS([[PSONNavigationDelegate alloc] init]);
     [webView setNavigationDelegate:delegate.get()];
 
@@ -3677,13 +3762,6 @@ TEST(ProcessSwap, BackForwardCacheRestoreSkippedSameProcessItem)
     [[webViewConfiguration userContentController] addScriptMessageHandler:messageHandler.get() name:@"pson"];
 
     RetainPtr webView = adoptNS([[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 800, 600) configuration:webViewConfiguration.get()]);
-
-    // FIXME: Remove once the back-forward cache is enabled for site isolation: rdar://161762363.
-    if (!isUsingBackForwardCache(webView.get())) {
-        NSLog(@"ProcessSwap.BackForwardCacheRestoreSkippedSameProcessItem: Test is skipped as back-forward cache is disabled");
-        return;
-    }
-
     RetainPtr delegate = adoptNS([[PSONNavigationDelegate alloc] init]);
     [webView setNavigationDelegate:delegate.get()];
 
@@ -3818,12 +3896,6 @@ TEST(ProcessSwap, PageCacheAfterProcessSwapByClient)
     [[webViewConfiguration userContentController] addScriptMessageHandler:messageHandler.get() name:@"pson"];
 
     RetainPtr webView = adoptNS([[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 800, 600) configuration:webViewConfiguration.get()]);
-
-    // FIXME: Remove once the back-forward cache is enabled for site isolation: rdar://161762363.
-    if (!isUsingBackForwardCache(webView.get())) {
-        NSLog(@"ProcessSwap.PageCacheAfterProcessSwapByClient: Test is skipped as back-forward cache is disabled");
-        return;
-    }
     RetainPtr delegate = adoptNS([[PSONNavigationDelegate alloc] init]);
     [webView setNavigationDelegate:delegate.get()];
 
@@ -3900,13 +3972,6 @@ TEST(ProcessSwap, PageCacheWhenNavigatingFromJS)
     [[webViewConfiguration userContentController] addScriptMessageHandler:messageHandler.get() name:@"pson"];
 
     RetainPtr webView = adoptNS([[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 800, 600) configuration:webViewConfiguration.get()]);
-
-    // FIXME: Remove once the back-forward cache is enabled for site isolation: rdar://161762363.
-    if (!isUsingBackForwardCache(webView.get())) {
-        NSLog(@"ProcessSwap.PageCacheWhenNavigatingFromJS: Test is skipped as back-forward cache is disabled");
-        return;
-    }
-
     RetainPtr delegate = adoptNS([[PSONNavigationDelegate alloc] init]);
     [webView setNavigationDelegate:delegate.get()];
 
@@ -4224,11 +4289,7 @@ TEST(ProcessSwap, NumberOfPrewarmedProcesses)
     done = false;
 
     EXPECT_EQ(2u + [processPool _prewarmedProcessCountLimit], [processPool _webProcessCount]);
-
-    // If page cache is enabled, process for webkit.org will stay active.
-    // FIXME: Remove once the back-forward cache is enabled for site isolation: rdar://161762363.
-    unsigned expectedActiveProcessCount = isUsingBackForwardCache(webView.get()) ? 2u : 1u;
-    EXPECT_EQ(expectedActiveProcessCount, [processPool _webProcessCountIgnoringPrewarmedAndCached]);
+    EXPECT_EQ(2u, [processPool _webProcessCountIgnoringPrewarmedAndCached]);
     EXPECT_TRUE([processPool _hasPrewarmedWebProcess]);
 }
 
@@ -4417,6 +4478,7 @@ TEST(ProcessSwap, LoadUnload)
     [webViewConfiguration setProcessPool:processPool.get()];
     RetainPtr handler = adoptNS([[PSONScheme alloc] init]);
     [handler addMappingFromURLString:@"pson://www.webkit.org/main.html" toData:loadUnloadBytes];
+    enableUnloadEventForPSONTest(webViewConfiguration.get());
     [handler addMappingFromURLString:@"pson://www.apple.com/main.html" toData:loadUnloadBytes];
     [webViewConfiguration setURLSchemeHandler:handler.get() forURLScheme:@"PSON"];
 
@@ -4482,6 +4544,63 @@ TEST(ProcessSwap, LoadUnload)
         EXPECT_WK_STREQ(@"pson://www.apple.com/main.html - load", receivedMessages.get()[5]);
         EXPECT_WK_STREQ(@"pson://www.webkit.org/main.html - unload", receivedMessages.get()[6]);
     }
+}
+
+static constexpr auto unloadOnClientRedirectBytes = R"PSONRESOURCE(
+<script>
+for (const type of ['pagehide', 'visibilitychange', 'unload']) {
+    window.addEventListener(type, function(event) {
+        window.webkit.messageHandlers.pson.postMessage(window.location.href + " - " + type);
+    });
+}
+window.addEventListener('load', function(event) {
+    setTimeout(() => window.location.replace("pson://www.apple.com/main.html"), 0);
+});
+</script>
+)PSONRESOURCE"_s;
+
+// A client-side redirect never suspends the previous page, so its process is shut down as soon as
+// the new one commits. The unload events of the previous page still need to be delivered.
+TEST(ProcessSwap, UnloadEventsOnCrossSiteClientRedirect)
+{
+    auto processPoolConfiguration = psonProcessPoolConfiguration();
+    // A cached process outlives the swap, which would hide an early shutdown.
+    processPoolConfiguration.get().usesWebProcessCache = NO;
+    RetainPtr processPool = adoptNS([[WKProcessPool alloc] _initWithConfiguration:processPoolConfiguration.get()]);
+
+    RetainPtr webViewConfiguration = adoptNS([[WKWebViewConfiguration alloc] init]);
+    [webViewConfiguration setProcessPool:processPool.get()];
+    RetainPtr handler = adoptNS([[PSONScheme alloc] init]);
+    [handler addMappingFromURLString:@"pson://www.webkit.org/main.html" toData:unloadOnClientRedirectBytes];
+    enableUnloadEventForPSONTest(webViewConfiguration.get());
+    [handler addMappingFromURLString:@"pson://www.apple.com/main.html" toData:"<body>apple</body>"_s];
+    [webViewConfiguration setURLSchemeHandler:handler.get() forURLScheme:@"PSON"];
+
+    RetainPtr messageHandler = adoptNS([[PSONMessageHandler alloc] init]);
+    [[webViewConfiguration userContentController] addScriptMessageHandler:messageHandler.get() name:@"pson"];
+
+    RetainPtr webView = adoptNS([[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 800, 600) configuration:webViewConfiguration.get()]);
+    RetainPtr delegate = adoptNS([[PSONNavigationDelegate alloc] init]);
+    [webView setNavigationDelegate:delegate.get()];
+
+    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"pson://www.webkit.org/main.html"]]];
+    TestWebKitAPI::Util::run(&done);
+    done = false;
+    auto webkitPID = [webView _webProcessIdentifier];
+
+    while (![[[webView URL] absoluteString] isEqualToString:@"pson://www.apple.com/main.html"])
+        TestWebKitAPI::Util::runFor(0.05_s);
+    TestWebKitAPI::Util::run(&done);
+    done = false;
+    EXPECT_NE(webkitPID, [webView _webProcessIdentifier]);
+
+    EXPECT_TRUE(TestWebKitAPI::Util::waitFor([] {
+        return [receivedMessages count] >= 3;
+    }));
+    EXPECT_EQ(3u, [receivedMessages count]);
+    EXPECT_TRUE([receivedMessages containsObject:@"pson://www.webkit.org/main.html - pagehide"]);
+    EXPECT_TRUE([receivedMessages containsObject:@"pson://www.webkit.org/main.html - visibilitychange"]);
+    EXPECT_TRUE([receivedMessages containsObject:@"pson://www.webkit.org/main.html - unload"]);
 }
 
 TEST(ProcessSwap, WebInspector)
@@ -4555,6 +4674,70 @@ TEST(ProcessSwap, WebInspectorDelayedProcessLaunch)
     while (![webView _webProcessIdentifier])
         TestWebKitAPI::Util::spinRunLoop(10);
     EXPECT_NE(0, [webView _webProcessIdentifier]);
+
+    [[webView _inspector] close];
+}
+
+TEST(ProcessSwap, WebInspectorReconnectsPageRestoredFromBackForwardCache)
+{
+    auto processPoolConfiguration = psonProcessPoolConfiguration();
+    RetainPtr processPool = adoptNS([[WKProcessPool alloc] _initWithConfiguration:processPoolConfiguration.get()]);
+
+    RetainPtr webViewConfiguration = adoptNS([[WKWebViewConfiguration alloc] init]);
+    [webViewConfiguration setProcessPool:processPool.get()];
+    webViewConfiguration.get().preferences._developerExtrasEnabled = YES;
+
+    RetainPtr handler = adoptNS([[PSONScheme alloc] init]);
+    [webViewConfiguration setURLSchemeHandler:handler.get() forURLScheme:@"PSON"];
+
+    RetainPtr webView = adoptNS([[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 800, 600) configuration:webViewConfiguration.get()]);
+    RetainPtr delegate = adoptNS([[PSONNavigationDelegate alloc] init]);
+    [webView setNavigationDelegate:delegate.get()];
+
+    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"pson://www.webkit.org/main1.html"]]];
+    TestWebKitAPI::Util::run(&done);
+    done = false;
+
+    auto pid1 = [webView _webProcessIdentifier];
+
+    [[webView _inspector] show];
+    RetainPtr inspectorWebView = [[webView _inspector] inspectorWebView];
+    ASSERT_NOT_NULL(inspectorWebView.get());
+
+    auto currentPageTarget = [&] {
+        return [inspectorWebView stringByEvaluatingJavaScript:@"window.WI?.pageTarget?.identifier ?? ''"];
+    };
+
+    EXPECT_TRUE(TestWebKitAPI::Util::waitFor([&] {
+        return !!currentPageTarget().length;
+    }));
+    RetainPtr<NSString> originalPageTarget = currentPageTarget();
+
+    [inspectorWebView objectByEvaluatingJavaScript:@"window.unhandledRejections = []; window.addEventListener('unhandledrejection', (event) => unhandledRejections.push(String(event.reason?.message ?? event.reason))); true"];
+
+    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"pson://www.apple.com/main2.html"]]];
+    TestWebKitAPI::Util::run(&done);
+    done = false;
+
+    EXPECT_NE(pid1, [webView _webProcessIdentifier]);
+    EXPECT_TRUE(TestWebKitAPI::Util::waitFor([&] {
+        NSString *pageTarget = currentPageTarget();
+        return pageTarget.length && ![pageTarget isEqualToString:originalPageTarget.get()];
+    }));
+
+    [webView goBack];
+    TestWebKitAPI::Util::run(&done);
+    done = false;
+
+    EXPECT_EQ(pid1, [webView _webProcessIdentifier]);
+    EXPECT_TRUE(TestWebKitAPI::Util::waitFor([&] {
+        return [currentPageTarget() isEqualToString:originalPageTarget.get()];
+    }));
+
+    // Replies arrive in order, so this round trip flushes replies to the frontend's earlier commands.
+    id didReply = [inspectorWebView objectByCallingAsyncFunction:@"return await Promise.race([WI.pageTarget.RuntimeAgent.evaluate('1').then(() => true), new Promise((resolve) => setTimeout(() => resolve(false), 1000))]);" withArguments:@{ }];
+    EXPECT_TRUE([didReply boolValue]);
+    EXPECT_WK_STREQ(@"", [inspectorWebView stringByEvaluatingJavaScript:@"unhandledRejections.join(', ')"]);
 
     [[webView _inspector] close];
 }
@@ -5217,11 +5400,7 @@ static void runAPIControlledProcessSwappingThenBackTest(WithDelay withDelay)
     TestWebKitAPI::Util::run(&done);
     done = false;
 
-    // FIXME: Remove once the back-forward cache is enabled for site isolation: rdar://161762363.
-    if (isUsingBackForwardCache(webView.get()))
-        EXPECT_EQ(pid1, [webView _webProcessIdentifier]);
-    else
-        EXPECT_NE(pid1, [webView _webProcessIdentifier]);
+    EXPECT_EQ(pid1, [webView _webProcessIdentifier]);
 }
 
 TEST(ProcessSwap, APIControlledProcessSwappingThenBackWithDelay)
@@ -5884,7 +6063,9 @@ TEST(ProcessSwap, TerminatedSuspendedPageProcess)
         done = false;
 
         auto pid2 = [webView2 _webProcessIdentifier];
-        EXPECT_EQ(pid1, pid2);
+        bool processSwapped = pid1 != pid2;
+        EXPECT_EQ(processSwapped, isSiteIsolationEnabled(webView2.get()));
+        // Related pages under Site Isolation only use the same process if they load the same site.
 
         request = [NSURLRequest requestWithURL:[NSURL URLWithString:@"pson://www.google.com/main2.html"]];
         [webView loadRequest:request];
@@ -6867,107 +7048,14 @@ TEST(ProcessSwap, NavigateCrossOriginWithOpenerViaClientInitiatedNavigation)
     done = false;
 }
 
-TEST(ProcessSwap, NavigateCrossOriginWithOpenerWithRestrictedOpenerTypeNoOpener)
-{
-    RetainPtr processPoolConfiguration = psonProcessPoolConfiguration();
-    RetainPtr processPool = adoptNS([[WKProcessPool alloc] _initWithConfiguration:processPoolConfiguration.get()]);
-
-    RetainPtr websiteDataStoreConfiguration = adoptNS([[_WKWebsiteDataStoreConfiguration alloc] init]);
-    RetainPtr dataStore = adoptNS([[WKWebsiteDataStore alloc] _initWithConfiguration:websiteDataStoreConfiguration.get()]);
-    [dataStore _setRestrictedOpenerTypeForTesting:_WKRestrictedOpenerTypeNoOpener forDomain:@"apple.com"];
-
-    RetainPtr webViewConfiguration = adoptNS([[WKWebViewConfiguration alloc] init]);
-    [webViewConfiguration setProcessPool:processPool.get()];
-    [webViewConfiguration setWebsiteDataStore:dataStore.get()];
-
-    RetainPtr handler = adoptNS([[PSONScheme alloc] init]);
-    [handler addMappingFromURLString:@"pson://www.webkit.org/main1.html" toData:crossSiteLinkWithOpenerTestBytes];
-    [handler addMappingFromURLString:@"pson://www.webkit.org/main2.html" toData:pageWithLinkToAppleBytes];
-    [webViewConfiguration setURLSchemeHandler:handler.get() forURLScheme:@"PSON"];
-
-    RetainPtr messageHandler = adoptNS([[PSONMessageHandler alloc] init]);
-    [[webViewConfiguration userContentController] addScriptMessageHandler:messageHandler.get() name:@"pson"];
-
-    RetainPtr webView = adoptNS([[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 800, 600) configuration:webViewConfiguration.get()]);
-    // There is no plan to add support for RestrictedOpenerType under site isolation.
-    // The test will be removed in https://webkit.org/b/304317.
-    if (isSiteIsolationEnabled(webView.get()))
-        return;
-
-    RetainPtr navigationDelegate = adoptNS([[PSONNavigationDelegate alloc] init]);
-    [webView setNavigationDelegate:navigationDelegate.get()];
-    RetainPtr uiDelegate = adoptNS([[PSONUIDelegate alloc] initWithNavigationDelegate:navigationDelegate.get()]);
-    [webView setUIDelegate:uiDelegate.get()];
-
-    NSURLRequest *request = [NSURLRequest requestWithURL:[NSURL URLWithString:@"pson://www.webkit.org/main1.html"]];
-
-    [webView loadRequest:request];
-    TestWebKitAPI::Util::run(&done);
-    done = false;
-
-    // Opens "pson://www.webkit.org/main2.html" in an auxiliary window.
-    [webView evaluateJavaScript:@"testLink.click()" completionHandler:nil];
-
-    TestWebKitAPI::Util::run(&didCreateWebView);
-    didCreateWebView = false;
-
-    TestWebKitAPI::Util::run(&done);
-    done = false;
-
-    EXPECT_EQ([webView _webProcessIdentifier], [createdWebView _webProcessIdentifier]);
-    auto webkitPID = [webView _webProcessIdentifier];
-
-    EXPECT_WK_STREQ(@"pson://www.webkit.org/main1.html", [[webView URL] absoluteString]);
-    EXPECT_WK_STREQ(@"pson://www.webkit.org/main2.html", [[createdWebView URL] absoluteString]);
-
-    [webView evaluateJavaScript:@"saveOpenee()" completionHandler: [&] (id, NSError *error) {
-        done = true;
-    }];
-    TestWebKitAPI::Util::run(&done);
-    done = false;
-
-    [webView evaluateJavaScript:@"openee.location.href" completionHandler: [&] (id openeeURL, NSError *error) {
-        EXPECT_WK_STREQ(@"pson://www.webkit.org/main2.html", openeeURL);
-        done = true;
-    }];
-    TestWebKitAPI::Util::run(&done);
-    done = false;
-
-    // New window should have an opener.
-    [createdWebView evaluateJavaScript:@"window.opener ? 'true' : 'false'" completionHandler: [&] (id hasOpener, NSError *error) {
-        EXPECT_WK_STREQ(@"true", hasOpener);
-        done = true;
-    }];
-    TestWebKitAPI::Util::run(&done);
-    done = false;
-
-    // Navigate auxiliary window cross-origin via a link click.
-    // Since we asked for this domain to always have its opener severed, it should no longer have an opener.
-    [createdWebView evaluateJavaScript:@"document.getElementById('apple').click()" completionHandler:^(id, NSError*) { }];
-    TestWebKitAPI::Util::run(&done);
-    done = false;
-
-    EXPECT_WK_STREQ(@"pson://www.apple.com/main.html", [[createdWebView URL] absoluteString]);
-
-    // Auxiliary window should not have an opener.
-    [createdWebView evaluateJavaScript:@"window.opener ? 'true' : 'false'" completionHandler: [&] (id hasOpener, NSError *error) {
-        EXPECT_WK_STREQ(@"false", hasOpener);
-        done = true;
-    }];
-    TestWebKitAPI::Util::run(&done);
-    done = false;
-
-    // We should have process-swapped since we severed the opener.
-    EXPECT_NE(webkitPID, [createdWebView _webProcessIdentifier]);
-
-    // Parent window should detect that child window is now closed due to the process swap.
-    [webView evaluateJavaScript:@"openee.closed ? 'true' : 'false'" completionHandler: [&] (id openeeIsClosed, NSError *error) {
-        EXPECT_WK_STREQ(@"true", openeeIsClosed);
-        done = true;
-    }];
-    TestWebKitAPI::Util::run(&done);
-    done = false;
-}
+static constexpr auto pageShowWithLinkToAppleTestBytes = R"PSONRESOURCE(
+<script>
+window.addEventListener('pageshow', function(event) {
+    window.webkit.messageHandlers.pson.postMessage(event.persisted ? "persisted" : "NOT persisted");
+});
+</script>
+<a id="testLink" href="pson://www.apple.com/main.html">Navigate</a>
+)PSONRESOURCE"_s;
 
 TEST(ProcessSwap, GoBackToSuspendedPageWithMainFrameIDThatIsNotOne)
 {
@@ -6977,20 +7065,13 @@ TEST(ProcessSwap, GoBackToSuspendedPageWithMainFrameIDThatIsNotOne)
     RetainPtr webViewConfiguration = adoptNS([[WKWebViewConfiguration alloc] init]);
     [webViewConfiguration setProcessPool:processPool.get()];
     RetainPtr handler = adoptNS([[PSONScheme alloc] init]);
-    [handler addMappingFromURLString:@"pson://www.webkit.org/main2.html" toData:linkToAppleTestBytes];
+    [handler addMappingFromURLString:@"pson://www.webkit.org/main2.html" toData:pageShowWithLinkToAppleTestBytes];
     [webViewConfiguration setURLSchemeHandler:handler.get() forURLScheme:@"PSON"];
 
     RetainPtr messageHandler = adoptNS([[PSONMessageHandler alloc] init]);
     [[webViewConfiguration userContentController] addScriptMessageHandler:messageHandler.get() name:@"pson"];
 
     RetainPtr webView1 = adoptNS([[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 800, 600) configuration:webViewConfiguration.get()]);
-
-    // FIXME: Remove once the back-forward cache is enabled for site isolation: rdar://161762363.
-    if (!isUsingBackForwardCache(webView1.get())) {
-        NSLog(@"ProcessSwap.GoBackToSuspendedPageWithMainFrameIDThatIsNotOne: Test is skipped as back-forward cache is disabled");
-        return;
-    }
-
     RetainPtr navigationDelegate = adoptNS([[PSONNavigationDelegate alloc] init]);
     [webView1 setNavigationDelegate:navigationDelegate.get()];
 
@@ -7032,9 +7113,21 @@ TEST(ProcessSwap, GoBackToSuspendedPageWithMainFrameIDThatIsNotOne)
     EXPECT_NE(pid1, pid3); // Should have process-swapped.
 
     // Navigate back to the suspended page (should use the back/forward cache).
+    receivedMessage = false;
+    [receivedMessages removeAllObjects];
     [createdWebView goBack];
     TestWebKitAPI::Util::run(&receivedMessage);
     receivedMessage = false;
+    TestWebKitAPI::Util::run(&done);
+    done = false;
+
+    // Under Site Isolation, related web views share a BrowsingContextGroup, so the old page is not
+    // put in the back/forward cache and going back reloads it.
+    EXPECT_EQ(1u, [receivedMessages count]);
+    if (isSiteIsolationEnabled(createdWebView.get()))
+        EXPECT_WK_STREQ(@"NOT persisted", receivedMessages.get()[0]);
+    else
+        EXPECT_WK_STREQ(@"persisted", receivedMessages.get()[0]);
 
     EXPECT_WK_STREQ(@"pson://www.webkit.org/main2.html", [[createdWebView URL] absoluteString]);
     auto pid4 = [createdWebView _webProcessIdentifier];
@@ -7528,7 +7621,7 @@ static bool hasOverlay(CALayer *layer)
 TEST(ProcessSwap, PageOverlayLayerPersistence)
 {
     auto processPoolConfiguration = psonProcessPoolConfiguration();
-    [processPoolConfiguration setInjectedBundleURL:[[NSBundle mainBundle] URLForResource:@"TestWebKitAPI" withExtension:@"wkbundle"]];
+    [processPoolConfiguration setInjectedBundleURL:TestWebKitAPI::Util::testPlugInBundleURL()];
     RetainPtr processPool = adoptNS([[WKProcessPool alloc] _initWithConfiguration:processPoolConfiguration.get()]);
     [processPool _setObject:@"PageOverlayPlugIn" forBundleParameter:TestWebKitAPI::Util::TestPlugInClassNameParameter];
 
@@ -8027,6 +8120,46 @@ TEST(ProcessSwap, MainFrameURLAfterServerSideRedirectToCOOP)
     EXPECT_WK_STREQ(server.request("/destination.html"_s).URL.absoluteString, [[createdWebView _mainFrameURL] absoluteString]);
 }
 
+TEST(ProcessSwap, COOPSwapDoesNotAbortNavigationAPINavigation)
+{
+    using namespace TestWebKitAPI;
+    HTTPServer server({
+        { "/source.html"_s, { "<script>navigation.onnavigateerror = event => webkit.messageHandlers.testHandler.postMessage('navigateerror ' + event.error.name);</script>source"_s } },
+        { "/destination.html"_s, { { { "Content-Type"_s, "text/html"_s }, { "Cross-Origin-Opener-Policy"_s, "same-origin"_s } }, "destination"_s } },
+    }, HTTPServer::Protocol::Https);
+
+    RetainPtr processPool = adoptNS([[WKProcessPool alloc] _initWithConfiguration:psonProcessPoolConfiguration().get()]);
+    RetainPtr webViewConfiguration = adoptNS([[WKWebViewConfiguration alloc] init]);
+    [webViewConfiguration setProcessPool:processPool.get()];
+    for (_WKFeature *feature in [WKPreferences _features]) {
+        if ([feature.key isEqualToString:@"CrossOriginOpenerPolicyEnabled"])
+            [[webViewConfiguration preferences] _setEnabled:YES forFeature:feature];
+    }
+
+    RetainPtr webView = adoptNS([[TestWKWebView alloc] initWithFrame:CGRectMake(0, 0, 800, 600) configuration:webViewConfiguration.get()]);
+    RetainPtr navigationDelegate = adoptNS([TestNavigationDelegate new]);
+    [navigationDelegate allowAnyTLSCertificate];
+    [webView setNavigationDelegate:navigationDelegate.get()];
+    RetainPtr messages = adoptNS([NSMutableArray<NSString *> new]);
+    [webView performAfterReceivingAnyMessage:^(NSString *message) {
+        [messages addObject:message];
+    }];
+
+    [webView loadRequest:server.request("/source.html"_s)];
+    [navigationDelegate waitForDidFinishNavigation];
+    pid_t sourceProcess = [webView _webProcessIdentifier];
+
+    // The same-origin navigation stays in its process until the COOP response arrives, so the old process is told to stop.
+    [webView evaluateJavaScript:@"const { committed, finished } = navigation.navigate('/destination.html'); committed.catch(error => webkit.messageHandlers.testHandler.postMessage('committed ' + error.name)); finished.catch(error => webkit.messageHandlers.testHandler.postMessage('finished ' + error.name)); true" completionHandler:nil];
+    [navigationDelegate waitForDidFinishNavigation];
+    EXPECT_WK_STREQ([webView URL].absoluteString, server.request("/destination.html"_s).URL.absoluteString);
+    EXPECT_NE([webView _webProcessIdentifier], sourceProcess);
+
+    // Messages from the old document would have arrived by now.
+    Util::runFor(0.2_s);
+    EXPECT_EQ([messages count], 0u);
+}
+
 TEST(ProcessSwap, COOPAndCOEPOn304Response)
 {
     using namespace TestWebKitAPI;
@@ -8293,6 +8426,248 @@ TEST(ProcessSwap, MultitabCOOPSwapSameOriginProcessPool)
     EXPECT_NE(pid3, pid6);
 }
 
+#if PLATFORM(MAC)
+enum class UseSiteIsolation : bool { No, Yes };
+static RetainPtr<WKWebViewConfiguration> webViewConfigurationWithCOOPEnabled(WKProcessPool *processPool, UseSiteIsolation useSiteIsolation)
+{
+    RetainPtr webViewConfiguration = adoptNS([[WKWebViewConfiguration alloc] init]);
+    [webViewConfiguration setProcessPool:processPool];
+    [webViewConfiguration preferences].javaScriptCanOpenWindowsAutomatically = YES;
+    for (_WKFeature *feature in [WKPreferences _features]) {
+        if ([feature.key isEqualToString:@"CrossOriginOpenerPolicyEnabled"])
+            [[webViewConfiguration preferences] _setEnabled:YES forFeature:feature];
+        else if ([feature.key isEqualToString:@"CrossOriginEmbedderPolicyEnabled"])
+            [[webViewConfiguration preferences] _setEnabled:YES forFeature:feature];
+    }
+    if (useSiteIsolation == UseSiteIsolation::Yes)
+        enableSiteIsolationForPSONTest(webViewConfiguration.get());
+    return webViewConfiguration;
+}
+
+static void waitForAllProcessesToEnterProcessCache(WKProcessPool *processPool)
+{
+    while ([processPool _webProcessCountIgnoringPrewarmedAndCached] || [processPool _processCacheSize] != [processPool _webProcessCountIgnoringPrewarmed])
+        TestWebKitAPI::Util::runFor(0.1_s);
+}
+
+static void runUseWebProcessCacheForCOOPSwapToSameOriginTest(UseSiteIsolation useSiteIsolation)
+{
+    using namespace TestWebKitAPI;
+
+    HTTPServer server({
+        { "/source.html"_s, { "source"_s } },
+        { "/coop.html"_s, { { { "Content-Type"_s, "text/html"_s }, { "Cross-Origin-Opener-Policy"_s, "same-origin"_s } }, "coop"_s } },
+    }, HTTPServer::Protocol::Https);
+
+    HTTPServer otherOriginServer({
+        { "/coop.html"_s, { { { "Content-Type"_s, "text/html"_s }, { "Cross-Origin-Opener-Policy"_s, "same-origin"_s } }, "coop"_s } },
+    }, HTTPServer::Protocol::Https);
+
+    auto processPoolConfiguration = psonProcessPoolConfiguration();
+    RetainPtr processPool = adoptNS([[WKProcessPool alloc] _initWithConfiguration:processPoolConfiguration.get()]);
+    auto webViewConfiguration = webViewConfigurationWithCOOPEnabled(processPool.get(), useSiteIsolation);
+    RetainPtr navigationDelegate = adoptNS([[PSONNavigationDelegate alloc] init]);
+
+    pid_t sourcePID = 0;
+    pid_t coopPID = 0;
+    @autoreleasepool {
+        RetainPtr webView = adoptNS([[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 800, 600) configuration:webViewConfiguration.get()]);
+        [webView setNavigationDelegate:navigationDelegate.get()];
+
+        done = false;
+        [webView loadRequest:server.request("/source.html"_s)];
+        Util::run(&done);
+        sourcePID = [webView _webProcessIdentifier];
+
+        done = false;
+        [webView loadRequest:server.request("/coop.html"_s)];
+        Util::run(&done);
+        coopPID = [webView _webProcessIdentifier];
+        EXPECT_NE(sourcePID, coopPID);
+    }
+
+    waitForAllProcessesToEnterProcessCache(processPool.get());
+    EXPECT_EQ(2U, [processPool _processCacheSize]);
+
+    RetainPtr webView = adoptNS([[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 800, 600) configuration:webViewConfiguration.get()]);
+    [webView setNavigationDelegate:navigationDelegate.get()];
+
+    done = false;
+    [webView loadRequest:server.request("/source.html"_s)];
+    Util::run(&done);
+    EXPECT_EQ(sourcePID, [webView _webProcessIdentifier]);
+
+    done = false;
+    [webView loadRequest:otherOriginServer.request("/coop.html"_s)];
+    Util::run(&done);
+    auto otherOriginCOOPPID = [webView _webProcessIdentifier];
+    EXPECT_NE(sourcePID, otherOriginCOOPPID);
+    EXPECT_NE(coopPID, otherOriginCOOPPID);
+
+    done = false;
+    [webView loadRequest:server.request("/coop.html"_s)];
+    Util::run(&done);
+    EXPECT_EQ(coopPID, [webView _webProcessIdentifier]);
+    EXPECT_WK_STREQ([webView _committedURL].absoluteString, server.request("/coop.html"_s).URL.absoluteString);
+}
+
+TEST(ProcessSwap, UseWebProcessCacheForCOOPSwapToSameOrigin)
+{
+    runUseWebProcessCacheForCOOPSwapToSameOriginTest(UseSiteIsolation::No);
+}
+
+TEST(ProcessSwap, UseWebProcessCacheForCOOPSwapToSameOriginWithSiteIsolation)
+{
+    runUseWebProcessCacheForCOOPSwapToSameOriginTest(UseSiteIsolation::Yes);
+}
+
+static void runUseWebProcessCacheForCOOPSwapFromCrossSitePageTest(UseSiteIsolation useSiteIsolation)
+{
+    using namespace TestWebKitAPI;
+
+    HTTPServer server({
+        { "/source.html"_s, { "source"_s } },
+        { "/coop.html"_s, { { { "Content-Type"_s, "text/html"_s }, { "Cross-Origin-Opener-Policy"_s, "same-origin"_s } }, "coop"_s } },
+    }, HTTPServer::Protocol::Https);
+
+    auto processPoolConfiguration = psonProcessPoolConfiguration();
+    RetainPtr processPool = adoptNS([[WKProcessPool alloc] _initWithConfiguration:processPoolConfiguration.get()]);
+    auto webViewConfiguration = webViewConfigurationWithCOOPEnabled(processPool.get(), useSiteIsolation);
+    RetainPtr navigationDelegate = adoptNS([[PSONNavigationDelegate alloc] init]);
+
+    pid_t coopPID = 0;
+    @autoreleasepool {
+        RetainPtr webView = adoptNS([[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 800, 600) configuration:webViewConfiguration.get()]);
+        [webView setNavigationDelegate:navigationDelegate.get()];
+
+        done = false;
+        [webView loadRequest:server.requestWithLocalhost("/source.html"_s)];
+        Util::run(&done);
+        auto sourcePID = [webView _webProcessIdentifier];
+
+        __block pid_t provisionalPID = 0;
+        navigationDelegate->didStartProvisionalNavigationHandler = ^{
+            provisionalPID = [webView _provisionalWebProcessIdentifier];
+        };
+
+        done = false;
+        [webView loadRequest:server.request("/coop.html"_s)];
+        Util::run(&done);
+        navigationDelegate->didStartProvisionalNavigationHandler = nil;
+        coopPID = [webView _webProcessIdentifier];
+        EXPECT_NE(sourcePID, coopPID);
+        EXPECT_EQ(provisionalPID, coopPID);
+    }
+
+    waitForAllProcessesToEnterProcessCache(processPool.get());
+
+    RetainPtr webView = adoptNS([[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 800, 600) configuration:webViewConfiguration.get()]);
+    [webView setNavigationDelegate:navigationDelegate.get()];
+
+    done = false;
+    [webView loadRequest:server.requestWithLocalhost("/source.html"_s)];
+    Util::run(&done);
+
+    __block pid_t provisionalPID = 0;
+    navigationDelegate->didStartProvisionalNavigationHandler = ^{
+        provisionalPID = [webView _provisionalWebProcessIdentifier];
+    };
+
+    done = false;
+    [webView loadRequest:server.request("/coop.html"_s)];
+    Util::run(&done);
+    navigationDelegate->didStartProvisionalNavigationHandler = nil;
+    EXPECT_NE(0, provisionalPID);
+    EXPECT_EQ(coopPID, provisionalPID);
+    EXPECT_EQ(coopPID, [webView _webProcessIdentifier]);
+    EXPECT_WK_STREQ([webView _committedURL].absoluteString, server.request("/coop.html"_s).URL.absoluteString);
+}
+
+TEST(ProcessSwap, UseWebProcessCacheForCOOPSwapFromCrossSitePage)
+{
+    runUseWebProcessCacheForCOOPSwapFromCrossSitePageTest(UseSiteIsolation::No);
+}
+
+TEST(ProcessSwap, UseWebProcessCacheForCOOPSwapFromCrossSitePageWithSiteIsolation)
+{
+    runUseWebProcessCacheForCOOPSwapFromCrossSitePageTest(UseSiteIsolation::Yes);
+}
+
+static void runDoNotUseWebProcessCacheForCOOPSwapAfterCommittingOtherOriginTest(UseSiteIsolation useSiteIsolation)
+{
+    using namespace TestWebKitAPI;
+
+    HTTPServer popupServer({
+        { "/popup.html"_s, { "popup"_s } },
+    }, HTTPServer::Protocol::Https);
+
+    HTTPServer server({
+        { "/source.html"_s, { "source"_s } },
+        { "/coop.html"_s, { { { "Content-Type"_s, "text/html"_s }, { "Cross-Origin-Opener-Policy"_s, "same-origin-allow-popups"_s } }, "coop"_s } },
+    }, HTTPServer::Protocol::Https);
+
+    auto processPoolConfiguration = psonProcessPoolConfiguration();
+    RetainPtr processPool = adoptNS([[WKProcessPool alloc] _initWithConfiguration:processPoolConfiguration.get()]);
+    auto webViewConfiguration = webViewConfigurationWithCOOPEnabled(processPool.get(), useSiteIsolation);
+    RetainPtr navigationDelegate = adoptNS([[PSONNavigationDelegate alloc] init]);
+    RetainPtr uiDelegate = adoptNS([[PSONUIDelegate alloc] initWithNavigationDelegate:navigationDelegate.get()]);
+
+    pid_t coopPID = 0;
+    @autoreleasepool {
+        RetainPtr webView = adoptNS([[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 800, 600) configuration:webViewConfiguration.get()]);
+        [webView setNavigationDelegate:navigationDelegate.get()];
+        [webView setUIDelegate:uiDelegate.get()];
+
+        done = false;
+        [webView loadRequest:server.request("/source.html"_s)];
+        Util::run(&done);
+        auto sourcePID = [webView _webProcessIdentifier];
+
+        done = false;
+        [webView loadRequest:server.request("/coop.html"_s)];
+        Util::run(&done);
+        coopPID = [webView _webProcessIdentifier];
+        EXPECT_NE(sourcePID, coopPID);
+
+        done = false;
+        didCreateWebView = false;
+        [webView _evaluateJavaScriptWithoutUserGesture:[NSString stringWithFormat:@"w = window.open('%@'); true", popupServer.request("/popup.html"_s).URL.absoluteString] completionHandler:nil];
+        Util::run(&didCreateWebView);
+        didCreateWebView = false;
+        Util::run(&done);
+        done = false;
+        EXPECT_EQ(coopPID, [createdWebView _webProcessIdentifier]);
+        EXPECT_WK_STREQ([createdWebView _committedURL].absoluteString, popupServer.request("/popup.html"_s).URL.absoluteString);
+
+        createdWebView = nullptr;
+    }
+
+    waitForAllProcessesToEnterProcessCache(processPool.get());
+
+    RetainPtr webView = adoptNS([[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 800, 600) configuration:webViewConfiguration.get()]);
+    [webView setNavigationDelegate:navigationDelegate.get()];
+
+    done = false;
+    [webView loadRequest:server.request("/source.html"_s)];
+    Util::run(&done);
+
+    done = false;
+    [webView loadRequest:server.request("/coop.html"_s)];
+    Util::run(&done);
+    EXPECT_NE(coopPID, [webView _webProcessIdentifier]);
+}
+
+TEST(ProcessSwap, DoNotUseWebProcessCacheForCOOPSwapAfterCommittingOtherOrigin)
+{
+    runDoNotUseWebProcessCacheForCOOPSwapAfterCommittingOtherOriginTest(UseSiteIsolation::No);
+}
+
+TEST(ProcessSwap, DoNotUseWebProcessCacheForCOOPSwapAfterCommittingOtherOriginWithSiteIsolation)
+{
+    runDoNotUseWebProcessCacheForCOOPSwapAfterCommittingOtherOriginTest(UseSiteIsolation::Yes);
+}
+#endif // PLATFORM(MAC)
+
 // FIXME when webkit.org/b/314594 is resolved.
 TEST(ProcessSwap, DISABLED_NavigateBackAfterNavigatingAwayFromCrossOriginOpenerPolicyUsingBackForwardCache2)
 {
@@ -8417,25 +8792,157 @@ TEST(ProcessSwap, CommittedURLAfterNavigatingBackToCOOP)
     EXPECT_WK_STREQ([webView _committedURL].absoluteString, server.request("/destination1.html"_s).URL.absoluteString);
 }
 
+TEST(ProcessSwap, CommittedURLAfterNavigatingBackToCrossOriginIsolated)
+{
+    using namespace TestWebKitAPI;
+
+    HTTPServer server({
+        { "/source.html"_s, { "foo"_s } },
+        { "/destination1.html"_s, { { { "Content-Type"_s, "text/html"_s }, { "Cross-Origin-Opener-Policy"_s, "same-origin"_s }, { "Cross-Origin-Embedder-Policy"_s, "require-corp"_s } }, "foo"_s } },
+        { "/destination2.html"_s, { { { "Content-Type"_s, "text/html"_s }, { "Cross-Origin-Opener-Policy"_s, "same-origin"_s }, { "Cross-Origin-Embedder-Policy"_s, "require-corp"_s } }, "foo"_s } },
+    }, HTTPServer::Protocol::Https);
+
+    auto processPoolConfiguration = psonProcessPoolConfiguration();
+    RetainPtr processPool = adoptNS([[WKProcessPool alloc] _initWithConfiguration:processPoolConfiguration]);
+
+    RetainPtr webViewConfiguration = adoptNS([[WKWebViewConfiguration alloc] init]);
+    [webViewConfiguration setProcessPool:processPool];
+    for (_WKFeature *feature in [WKPreferences _features]) {
+        if ([feature.key isEqualToString:@"CrossOriginOpenerPolicyEnabled"])
+            [[webViewConfiguration preferences] _setEnabled:YES forFeature:feature];
+        else if ([feature.key isEqualToString:@"CrossOriginEmbedderPolicyEnabled"])
+            [[webViewConfiguration preferences] _setEnabled:YES forFeature:feature];
+    }
+
+    RetainPtr webView = adoptNS([[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 800, 600) configuration:webViewConfiguration]);
+    RetainPtr navigationDelegate = adoptNS([[PSONNavigationDelegate alloc] init]);
+    [webView setNavigationDelegate:navigationDelegate];
+
+    done = false;
+    [webView loadRequest:server.request("/source.html"_s)];
+    Util::run(&done);
+    done = false;
+
+    auto pid1 = [webView _webProcessIdentifier];
+
+    [webView loadRequest:server.request("/destination1.html"_s)];
+    Util::run(&done);
+    done = false;
+
+    auto pid2 = [webView _webProcessIdentifier];
+    EXPECT_NE(pid1, pid2);
+    EXPECT_TRUE([[processPool _crossOriginIsolatedProcessIdentifiersForTesting] containsObject:@(pid2)]);
+
+    [webView loadRequest:server.request("/destination2.html"_s)];
+    Util::run(&done);
+    done = false;
+
+    EXPECT_EQ([webView _webProcessIdentifier], pid2);
+
+    [webView goBack];
+    Util::run(&done);
+    done = false;
+
+    EXPECT_EQ([webView _webProcessIdentifier], pid2);
+    EXPECT_WK_STREQ([webView _committedURL].absoluteString, server.request("/destination1.html"_s).URL.absoluteString);
+    EXPECT_WK_STREQ([webView stringByEvaluatingJavaScript:@"self.crossOriginIsolated ? 'isolated' : 'not-isolated'"], "isolated");
+}
+
+TEST(ProcessSwap, OriginAgentClusterKeyingAfterCOOPSwap)
+{
+    using namespace TestWebKitAPI;
+
+    HTTPServer server({
+        { "/source.html"_s, { { { "Content-Type"_s, "text/html"_s }, { "Origin-Agent-Cluster"_s, "?0"_s } }, "foo"_s } },
+        { "/destination.html"_s, { { { "Content-Type"_s, "text/html"_s }, { "Cross-Origin-Opener-Policy"_s, "same-origin"_s }, { "Origin-Agent-Cluster"_s, "?1"_s } }, "bar"_s } },
+    }, HTTPServer::Protocol::Https);
+
+    auto processPoolConfiguration = psonProcessPoolConfiguration();
+    RetainPtr processPool = adoptNS([[WKProcessPool alloc] _initWithConfiguration:processPoolConfiguration]);
+
+    RetainPtr webViewConfiguration = adoptNS([[WKWebViewConfiguration alloc] init]);
+    [webViewConfiguration setProcessPool:processPool];
+
+    RetainPtr webView = adoptNS([[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 800, 600) configuration:webViewConfiguration]);
+    RetainPtr navigationDelegate = adoptNS([[PSONNavigationDelegate alloc] init]);
+    [webView setNavigationDelegate:navigationDelegate];
+
+    done = false;
+    [webView loadRequest:server.request("/source.html"_s)];
+    Util::run(&done);
+    done = false;
+
+    auto pid1 = [webView _webProcessIdentifier];
+    EXPECT_WK_STREQ([webView stringByEvaluatingJavaScript:@"String(window.originAgentCluster)"], "false");
+
+    [webView loadRequest:server.request("/destination.html"_s)];
+    Util::run(&done);
+    done = false;
+
+    EXPECT_NE(pid1, [webView _webProcessIdentifier]);
+    EXPECT_WK_STREQ([webView stringByEvaluatingJavaScript:@"String(window.originAgentCluster)"], "true");
+}
+
+TEST(ProcessSwap, CrossSiteNavigationToCOOPReusesProvisionalProcess)
+{
+    using namespace TestWebKitAPI;
+
+    HTTPServer server({
+        { "/source.html"_s, { "foo"_s } },
+        { "/destination.html"_s, { { { "Content-Type"_s, "text/html"_s }, { "Cross-Origin-Opener-Policy"_s, "same-origin"_s } }, "bar"_s } },
+    }, HTTPServer::Protocol::Https);
+
+    auto processPoolConfiguration = psonProcessPoolConfiguration();
+    RetainPtr processPool = adoptNS([[WKProcessPool alloc] _initWithConfiguration:processPoolConfiguration.get()]);
+
+    RetainPtr webViewConfiguration = adoptNS([[WKWebViewConfiguration alloc] init]);
+    [webViewConfiguration setProcessPool:processPool.get()];
+
+    RetainPtr webView = adoptNS([[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 800, 600) configuration:webViewConfiguration.get()]);
+    RetainPtr navigationDelegate = adoptNS([[PSONNavigationDelegate alloc] init]);
+    [webView setNavigationDelegate:navigationDelegate.get()];
+
+    done = false;
+    [webView loadRequest:server.request("/source.html"_s)];
+    Util::run(&done);
+    done = false;
+
+    auto pid1 = [webView _webProcessIdentifier];
+
+    __block pid_t provisionalPID = 0;
+    navigationDelegate->didStartProvisionalNavigationHandler = ^{
+        provisionalPID = [webView _provisionalWebProcessIdentifier];
+    };
+
+    [webView loadRequest:server.requestWithLocalhost("/destination.html"_s)];
+    Util::run(&done);
+    done = false;
+
+    auto pid2 = [webView _webProcessIdentifier];
+    EXPECT_NE(provisionalPID, 0);
+    EXPECT_NE(pid1, pid2);
+    EXPECT_EQ(provisionalPID, pid2);
+}
+
 enum class IsSameOrigin : bool { No, Yes };
 enum class DoServerSideRedirect : bool { No, Yes };
 static void runCOOPProcessSwapTest(ASCIILiteral sourceCOOP, ASCIILiteral sourceCOEP, ASCIILiteral destinationCOOP, ASCIILiteral destinationCOEP, IsSameOrigin isSameOrigin, DoServerSideRedirect doServerSideRedirect, ExpectSwap expectSwapBrowsingContextGroup)
 {
     using namespace TestWebKitAPI;
 
-    HashMap<String, String> sourceHeaders;
-    sourceHeaders.add("Content-Type"_s, "text/html"_s);
+    Vector<WTF::KeyValuePair<String, String>> sourceHeaders;
+    sourceHeaders.append({ "Content-Type"_s, "text/html"_s });
     if (sourceCOOP)
-        sourceHeaders.add("Cross-Origin-Opener-Policy"_s, sourceCOOP);
+        sourceHeaders.append({ "Cross-Origin-Opener-Policy"_s, sourceCOOP });
     if (sourceCOEP)
-        sourceHeaders.add("Cross-Origin-Embedder-Policy"_s, sourceCOEP);
+        sourceHeaders.append({ "Cross-Origin-Embedder-Policy"_s, sourceCOEP });
 
-    HashMap<String, String> destinationHeaders;
-    destinationHeaders.add("Content-Type"_s, "text/html"_s);
+    Vector<WTF::KeyValuePair<String, String>> destinationHeaders;
+    destinationHeaders.append({ "Content-Type"_s, "text/html"_s });
     if (destinationCOOP)
-        destinationHeaders.add("Cross-Origin-Opener-Policy"_s, destinationCOOP);
+        destinationHeaders.append({ "Cross-Origin-Opener-Policy"_s, destinationCOOP });
     if (destinationCOEP)
-        destinationHeaders.add("Cross-Origin-Embedder-Policy"_s, destinationCOEP);
+        destinationHeaders.append({ "Cross-Origin-Embedder-Policy"_s, destinationCOEP });
     HTTPResponse destinationResponse(WTF::move(destinationHeaders), "popup"_s);
 
     HTTPServer server(std::initializer_list<std::pair<String, HTTPResponse>> { }, HTTPServer::Protocol::Https);
@@ -8445,9 +8952,9 @@ static void runCOOPProcessSwapTest(ASCIILiteral sourceCOOP, ASCIILiteral sourceC
     server.addResponse("/main.html"_s, HTTPResponse { WTF::move(sourceHeaders), WTF::move(popupSource) });
 
     if (doServerSideRedirect == DoServerSideRedirect::Yes) {
-        HashMap<String, String> redirectHeaders;
+        Vector<WTF::KeyValuePair<String, String>> redirectHeaders;
         String redirectionURL = isSameOrigin == IsSameOrigin::Yes ? makeString("https://127.0.0.1:"_s, server.port(), "/popup-after-redirection.html"_s) : makeString("https://localhost:"_s, server.port(), "/popup-after-redirection.html"_s);
-        redirectHeaders.add("location"_s, WTF::move(redirectionURL));
+        redirectHeaders.append({ "location"_s, WTF::move(redirectionURL) });
         HTTPResponse redirectResponse(301, WTF::move(redirectHeaders));
 
         server.addResponse("/popup.html"_s, WTF::move(redirectResponse));
@@ -8989,7 +9496,6 @@ static void checkSettingsControlledByLockdownMode(WKWebView *webView, ShouldBeEn
 
     EXPECT_EQ(runJSCheck("CSS.supports('text-justify: auto')"_s), shouldBeEnabled == ShouldBeEnabled::Yes);
     EXPECT_EQ(runJSCheck("!!navigator.contacts"_s), isShowingInitialEmptyDocument != IsShowingInitialEmptyDocument::Yes && shouldBeEnabled == ShouldBeEnabled::Yes);
-    EXPECT_EQ(runJSCheck("!!window.DeprecationReportBody"_s), shouldBeEnabled == ShouldBeEnabled::Yes);
 
     // Confirm unstable settings are always off in Lockdown Mode.
     EXPECT_EQ(runJSCheck("!!document.undoManager"_s), false);
@@ -9010,6 +9516,7 @@ static void checkSettingsControlledByLockdownMode(WKWebView *webView, ShouldBeEn
 
 static void configureLockdownWKWebViewConfiguration(WKWebViewConfiguration *config)
 {
+    TestWebKitAPI::setFeatureEnabled(config, @"EnhancedSecurityEnabledByDefault", false);
     [config.preferences _setMediaDevicesEnabled:YES];
     config.preferences._mediaCaptureRequiresSecureConnection = NO;
     [config.preferences _setNotificationsEnabled:YES];
@@ -9095,6 +9602,7 @@ TEST(ProcessSwap, LockdownModeSystemSettingChange)
     RetainPtr kvo = adoptNS([LockdownModeKVO new]);
 
     RetainPtr webViewConfiguration = adoptNS([WKWebViewConfiguration new]);
+    TestWebKitAPI::setFeatureEnabled(webViewConfiguration.get(), @"EnhancedSecurityEnabledByDefault", false);
     EXPECT_FALSE(webViewConfiguration.get().defaultWebpagePreferences.lockdownModeEnabled);
     [webViewConfiguration.get().defaultWebpagePreferences addObserver:kvo.get() forKeyPath:@"lockdownModeEnabled" options:NSKeyValueObservingOptionNew | NSKeyValueObservingOptionOld context:nil];
 
@@ -9179,11 +9687,11 @@ TEST(ProcessSwap, DestinationProcessTerminationDuringProcessSwap)
     TestWebKitAPI::Util::run(&done);
     done = false;
 
-    navigationDelegate->decidePolicyForNavigationAction = [webkitPID](WKNavigationAction *, void (^decisionHandler)(WKNavigationActionPolicy)) {
+    navigationDelegate->decidePolicyForNavigationAction = makeBlockPtr([webkitPID](WKNavigationAction *, void (^decisionHandler)(WKNavigationActionPolicy)) {
         decisionHandler(WKNavigationActionPolicyAllow);
 
         kill(webkitPID, 9);
-    };
+    });
 
     // The navigation may or may not finish depending on timing.
     // Depending on when we get notified of the process termination, we may cancel the provisional load.
@@ -9218,11 +9726,11 @@ TEST(ProcessSwap, MemoryPressureDuringProcessSwap)
     TestWebKitAPI::Util::run(&done);
     done = false;
 
-    navigationDelegate->decidePolicyForNavigationAction = [](WKNavigationAction *, void (^decisionHandler)(WKNavigationActionPolicy)) {
+    navigationDelegate->decidePolicyForNavigationAction = makeBlockPtr([](WKNavigationAction *, void (^decisionHandler)(WKNavigationActionPolicy)) {
         decisionHandler(WKNavigationActionPolicyAllow);
 
         notify_post("org.WebKit.lowMemory");
-    };
+    });
 
     // The navigation may or may not finish depending on timing.
     // Back/Forward cache processes exit on memory pressure, which may cancel the provisional load.
@@ -9232,6 +9740,234 @@ TEST(ProcessSwap, MemoryPressureDuringProcessSwap)
     auto before = MonotonicTime::now();
     while ((MonotonicTime::now() - before) < 1_s)
         TestWebKitAPI::Util::spinRunLoop(10);
+}
+
+
+TEST(ProcessSwap, CachedProcessExitsAsIdleOnMemoryPressure)
+{
+    auto processPoolConfiguration = psonProcessPoolConfiguration();
+    processPoolConfiguration.get().prewarmsProcessesAutomatically = NO;
+    RetainPtr processPool = adoptNS([[WKProcessPool alloc] _initWithConfiguration:processPoolConfiguration.get()]);
+
+    RetainPtr webViewConfiguration = adoptNS([[WKWebViewConfiguration alloc] init]);
+    [webViewConfiguration setProcessPool:processPool.get()];
+    RetainPtr handler = adoptNS([[PSONScheme alloc] init]);
+    [webViewConfiguration setURLSchemeHandler:handler.get() forURLScheme:@"PSON"];
+    RetainPtr delegate = adoptNS([[PSONNavigationDelegate alloc] init]);
+
+    pid_t webkitPID = 0;
+    @autoreleasepool {
+        RetainPtr webView = adoptNS([[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 800, 600) configuration:webViewConfiguration.get()]);
+        [webView setNavigationDelegate:delegate.get()];
+        [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"pson://www.webkit.org/main.html"]]];
+        TestWebKitAPI::Util::run(&done);
+        done = false;
+        webkitPID = [webView _webProcessIdentifier];
+    }
+    EXPECT_NE(0, webkitPID);
+
+    EXPECT_TRUE(TestWebKitAPI::Util::waitFor([&] {
+        return [processPool _processCacheSize] == 1;
+    }));
+    waitForAllWebProcessesToHandlePendingMessages(processPool.get());
+
+    EXPECT_WK_STREQ(@"IdleExit", TestWebKitAPI::webProcessTerminationReasonAfterMemoryPressureEvent(processPool.get(), webkitPID).get());
+    EXPECT_EQ(0U, [processPool _processCacheSize]);
+}
+
+TEST(ProcessSwap, PrewarmedProcessExitsAsIdleOnMemoryPressure)
+{
+    auto processPoolConfiguration = psonProcessPoolConfiguration();
+    processPoolConfiguration.get().usesWebProcessCache = NO;
+    RetainPtr processPool = adoptNS([[WKProcessPool alloc] _initWithConfiguration:processPoolConfiguration.get()]);
+
+    RetainPtr webViewConfiguration = adoptNS([[WKWebViewConfiguration alloc] init]);
+    [webViewConfiguration setProcessPool:processPool.get()];
+    RetainPtr handler = adoptNS([[PSONScheme alloc] init]);
+    [webViewConfiguration setURLSchemeHandler:handler.get() forURLScheme:@"PSON"];
+
+    RetainPtr webView = adoptNS([[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 800, 600) configuration:webViewConfiguration.get()]);
+    RetainPtr delegate = adoptNS([[PSONNavigationDelegate alloc] init]);
+    [webView setNavigationDelegate:delegate.get()];
+
+    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"pson://www.webkit.org/main.html"]]];
+    TestWebKitAPI::Util::run(&done);
+    done = false;
+
+    pid_t prewarmedPID = 0;
+    EXPECT_TRUE(TestWebKitAPI::Util::waitFor([&] {
+        for (NSNumber *pid in [processPool _prewarmedProcessIdentifiersForTesting]) {
+            if (pid.intValue)
+                prewarmedPID = pid.intValue;
+        }
+        return !!prewarmedPID;
+    }));
+    EXPECT_NE([webView _webProcessIdentifier], prewarmedPID);
+    waitForAllWebProcessesToHandlePendingMessages(processPool.get());
+
+    EXPECT_WK_STREQ(@"IdleExit", TestWebKitAPI::webProcessTerminationReasonAfterMemoryPressureEvent(processPool.get(), prewarmedPID).get());
+    EXPECT_FALSE([[processPool _prewarmedProcessIdentifiersForTesting] containsObject:@(prewarmedPID)]);
+}
+
+TEST(ProcessSwap, BackForwardCacheProcessExitsAsIdleOnMemoryPressure)
+{
+    auto processPoolConfiguration = psonProcessPoolConfiguration();
+    processPoolConfiguration.get().prewarmsProcessesAutomatically = NO;
+    RetainPtr processPool = adoptNS([[WKProcessPool alloc] _initWithConfiguration:processPoolConfiguration.get()]);
+
+    RetainPtr webViewConfiguration = adoptNS([[WKWebViewConfiguration alloc] init]);
+    [webViewConfiguration setProcessPool:processPool.get()];
+    RetainPtr handler = adoptNS([[PSONScheme alloc] init]);
+    [webViewConfiguration setURLSchemeHandler:handler.get() forURLScheme:@"PSON"];
+
+    RetainPtr webView = adoptNS([[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 800, 600) configuration:webViewConfiguration.get()]);
+
+    // FIXME: Remove once the back-forward cache is enabled for site isolation: rdar://161762363.
+    if (!isUsingBackForwardCache(webView.get())) {
+        NSLog(@"ProcessSwap.BackForwardCacheProcessExitsAsIdleOnMemoryPressure: Test is skipped as back-forward cache is disabled");
+        return;
+    }
+
+    RetainPtr delegate = adoptNS([[PSONNavigationDelegate alloc] init]);
+    [webView setNavigationDelegate:delegate.get()];
+
+    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"pson://www.webkit.org/main.html"]]];
+    TestWebKitAPI::Util::run(&done);
+    done = false;
+    auto suspendedPID = [webView _webProcessIdentifier];
+
+    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"pson://www.apple.com/main.html"]]];
+    TestWebKitAPI::Util::run(&done);
+    done = false;
+    EXPECT_NE(suspendedPID, [webView _webProcessIdentifier]);
+    EXPECT_EQ(2U, [processPool _webProcessCountIgnoringPrewarmedAndCached]);
+    waitForAllWebProcessesToHandlePendingMessages(processPool.get());
+
+    EXPECT_WK_STREQ(@"IdleExit", TestWebKitAPI::webProcessTerminationReasonAfterMemoryPressureEvent(processPool.get(), suspendedPID).get());
+    EXPECT_EQ(1U, [processPool _webProcessCountIgnoringPrewarmedAndCached]);
+}
+
+TEST(ProcessSwap, BackToBackMemoryPressureEventsEachExitIdleProcesses)
+{
+    auto processPoolConfiguration = psonProcessPoolConfiguration();
+    processPoolConfiguration.get().prewarmsProcessesAutomatically = NO;
+    RetainPtr processPool = adoptNS([[WKProcessPool alloc] _initWithConfiguration:processPoolConfiguration.get()]);
+
+    RetainPtr webViewConfiguration = adoptNS([[WKWebViewConfiguration alloc] init]);
+    [webViewConfiguration setProcessPool:processPool.get()];
+    RetainPtr handler = adoptNS([[PSONScheme alloc] init]);
+    [webViewConfiguration setURLSchemeHandler:handler.get() forURLScheme:@"PSON"];
+    RetainPtr delegate = adoptNS([[PSONNavigationDelegate alloc] init]);
+
+    RetainPtr<WKWebView> secondWebView;
+    pid_t secondPID = 0;
+    @autoreleasepool {
+        secondWebView = adoptNS([[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 800, 600) configuration:webViewConfiguration.get()]);
+        [secondWebView setNavigationDelegate:delegate.get()];
+        [secondWebView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"pson://www.apple.com/main.html"]]];
+        TestWebKitAPI::Util::run(&done);
+        done = false;
+        secondPID = [secondWebView _webProcessIdentifier];
+    }
+
+    pid_t firstPID = 0;
+    @autoreleasepool {
+        RetainPtr firstWebView = adoptNS([[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 800, 600) configuration:webViewConfiguration.get()]);
+        [firstWebView setNavigationDelegate:delegate.get()];
+        [firstWebView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"pson://www.webkit.org/main.html"]]];
+        TestWebKitAPI::Util::run(&done);
+        done = false;
+        firstPID = [firstWebView _webProcessIdentifier];
+    }
+    EXPECT_NE(0, firstPID);
+    EXPECT_NE(firstPID, secondPID);
+
+    EXPECT_TRUE(TestWebKitAPI::Util::waitFor([&] {
+        return [processPool _processCacheSize] == 1;
+    }));
+    waitForAllWebProcessesToHandlePendingMessages(processPool.get());
+
+    EXPECT_WK_STREQ(@"IdleExit", TestWebKitAPI::webProcessTerminationReasonAfterMemoryPressureEvent(processPool.get(), firstPID).get());
+    EXPECT_EQ(secondPID, [secondWebView _webProcessIdentifier]);
+
+    @autoreleasepool {
+        secondWebView = nil;
+    }
+    EXPECT_TRUE(TestWebKitAPI::Util::waitFor([&] {
+        return [processPool _processCacheSize] == 1;
+    }));
+    waitForAllWebProcessesToHandlePendingMessages(processPool.get());
+
+    EXPECT_WK_STREQ(@"IdleExit", TestWebKitAPI::webProcessTerminationReasonAfterMemoryPressureEvent(processPool.get(), secondPID).get());
+    EXPECT_EQ(0U, [processPool _processCacheSize]);
+}
+
+TEST(ProcessSwap, CachedProcessReusedDuringMemoryPressureReleasesMemory)
+{
+    auto processPoolConfiguration = psonProcessPoolConfiguration();
+    processPoolConfiguration.get().prewarmsProcessesAutomatically = NO;
+    RetainPtr processPool = adoptNS([[WKProcessPool alloc] _initWithConfiguration:processPoolConfiguration.get()]);
+
+    __block unsigned scriptRequestCount = 0;
+    RetainPtr handler = adoptNS([[TestURLSchemeHandler alloc] init]);
+    handler.get().startURLSchemeTaskHandler = ^(WKWebView *, id<WKURLSchemeTask> task) {
+        if (![task.request.URL.path isEqualToString:@"/script.js"])
+            return respond(task, "<script src='script.js'></script>");
+
+        ++scriptRequestCount;
+        constexpr auto script = "var loaded = true;"_s;
+        RetainPtr response = adoptNS([[NSURLResponse alloc] initWithURL:task.request.URL MIMEType:@"text/javascript" expectedContentLength:script.length() textEncodingName:nil]);
+        [task didReceiveResponse:response.get()];
+        [task didReceiveData:toNSData(script.span8()).get()];
+        [task didFinish];
+    };
+
+    RetainPtr webViewConfiguration = adoptNS([[WKWebViewConfiguration alloc] init]);
+    [webViewConfiguration setProcessPool:processPool.get()];
+    [webViewConfiguration setURLSchemeHandler:handler.get() forURLScheme:@"PSON"];
+    [webViewConfiguration _setDelaysWebProcessLaunchUntilFirstLoad:YES];
+    RetainPtr delegate = adoptNS([[PSONNavigationDelegate alloc] init]);
+    RetainPtr request = [NSURLRequest requestWithURL:[NSURL URLWithString:@"pson://www.webkit.org/main.html"]];
+
+    pid_t cachedPID = 0;
+    @autoreleasepool {
+        RetainPtr webView = adoptNS([[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 800, 600) configuration:webViewConfiguration.get()]);
+        [webView setNavigationDelegate:delegate.get()];
+        [webView loadRequest:request.get()];
+        TestWebKitAPI::Util::run(&done);
+        done = false;
+        cachedPID = [webView _webProcessIdentifier];
+    }
+    EXPECT_NE(0, cachedPID);
+    EXPECT_EQ(1U, scriptRequestCount);
+
+    EXPECT_TRUE(TestWebKitAPI::Util::waitFor([&] {
+        return [processPool _processCacheSize] == 1;
+    }));
+    waitForAllWebProcessesToHandlePendingMessages(processPool.get());
+
+    __block bool cachedProcessTerminated = false;
+    [processPool _setWebProcessTerminationHandlerForTesting:^(pid_t terminatedProcessIdentifier, NSString *) {
+        if (terminatedProcessIdentifier == cachedPID)
+            cachedProcessTerminated = true;
+    }];
+
+    // Take the cached process for a new page before it handles the event, so the UI process keeps it.
+    [processPool _sendMemoryPressureEventToWebProcessesForTesting:NO];
+    RetainPtr webView = adoptNS([[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 800, 600) configuration:webViewConfiguration.get()]);
+    [webView setNavigationDelegate:delegate.get()];
+    [webView loadRequest:request.get()];
+    EXPECT_EQ(cachedPID, [webView _webProcessIdentifier]);
+    EXPECT_EQ(0U, [processPool _processCacheSize]);
+    TestWebKitAPI::Util::run(&done);
+    done = false;
+    waitForAllWebProcessesToHandlePendingMessages(processPool.get());
+
+    EXPECT_FALSE(cachedProcessTerminated);
+    EXPECT_EQ(cachedPID, [webView _webProcessIdentifier]);
+    EXPECT_EQ(2U, scriptRequestCount);
+
+    [processPool _setWebProcessTerminationHandlerForTesting:nil];
 }
 
 #if PLATFORM(IOS) || PLATFORM(VISION)
@@ -9364,6 +10100,7 @@ TEST(ProcessSwap, LockdownModeSystemSettingChangeDoesNotReloadViewsWhenModeIsSet
     // Captive portal mode is disabled globally and explicitly opted out via defaultWebpagePreferences.
 
     RetainPtr webViewConfiguration = adoptNS([WKWebViewConfiguration new]);
+    TestWebKitAPI::setFeatureEnabled(webViewConfiguration.get(), @"EnhancedSecurityEnabledByDefault", false);
     EXPECT_FALSE(webViewConfiguration.get().defaultWebpagePreferences.lockdownModeEnabled);
     webViewConfiguration.get().defaultWebpagePreferences.lockdownModeEnabled = NO; // Explicitly opt out via default WKWebpagePreferences.
 
@@ -9409,6 +10146,7 @@ TEST(ProcessSwap, LockdownModeSystemSettingChangeDoesNotReloadViewsWhenModeIsSet
     [WKProcessPool _setCaptivePortalModeEnabledGloballyForTesting:YES];
 
     RetainPtr webViewConfiguration = adoptNS([WKWebViewConfiguration new]);
+    TestWebKitAPI::setFeatureEnabled(webViewConfiguration.get(), @"EnhancedSecurityEnabledByDefault", false);
     EXPECT_TRUE(webViewConfiguration.get().defaultWebpagePreferences.lockdownModeEnabled);
     webViewConfiguration.get().defaultWebpagePreferences.lockdownModeEnabled = NO; // Explicitly opt out via default WKWebpagePreferences.
 
@@ -9453,6 +10191,7 @@ TEST(ProcessSwap, LockdownModeSystemSettingChangeDoesNotReloadViewsWhenModeIsSet
     // Captive portal mode is disabled globally and explicitly opted out for the load.
 
     RetainPtr webViewConfiguration = adoptNS([WKWebViewConfiguration new]);
+    TestWebKitAPI::setFeatureEnabled(webViewConfiguration.get(), @"EnhancedSecurityEnabledByDefault", false);
     EXPECT_FALSE(webViewConfiguration.get().defaultWebpagePreferences.lockdownModeEnabled);
 
     RetainPtr webView = adoptNS([[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 800, 600) configuration:webViewConfiguration.get()]);
@@ -9503,6 +10242,7 @@ TEST(ProcessSwap, LockdownModeSystemSettingChangeDoesNotReloadViewsWhenModeIsSet
     [WKProcessPool _setCaptivePortalModeEnabledGloballyForTesting:YES];
 
     RetainPtr webViewConfiguration = adoptNS([WKWebViewConfiguration new]);
+    TestWebKitAPI::setFeatureEnabled(webViewConfiguration.get(), @"EnhancedSecurityEnabledByDefault", false);
     EXPECT_TRUE(webViewConfiguration.get().defaultWebpagePreferences.lockdownModeEnabled);
 
     RetainPtr webView = adoptNS([[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 800, 600) configuration:webViewConfiguration.get()]);
@@ -9716,14 +10456,14 @@ TEST(ProcessSwap, ChangeViewSizeDuringNavigationActionPolicyDecision)
     TestWebKitAPI::Util::run(&done);
     done = false;
 
-    navigationDelegate->decidePolicyForNavigationAction = [webView](WKNavigationAction *, void (^decisionHandler)(WKNavigationActionPolicy)) {
+    navigationDelegate->decidePolicyForNavigationAction = makeBlockPtr([webView](WKNavigationAction *, void (^decisionHandler)(WKNavigationActionPolicy)) {
         decisionHandler(WKNavigationActionPolicyAllow);
 
         constexpr auto estimatedDelayForWebProcessLaunch = 5_ms;
         RunLoop::mainSingleton().dispatchAfter(estimatedDelayForWebProcessLaunch, [webView] {
             [webView setFrame:CGRectMake(0, 0, 320, 568)];
         });
-    };
+    });
 
     [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"pson://www.apple.com/destination.html"]]];
     TestWebKitAPI::Util::run(&done);
@@ -9859,11 +10599,13 @@ TEST(WebProcessCache, ReusedCrashedCachedWebProcess)
 
     crashCount = 0;
     done = false;
-    kill([webView2 _webProcessIdentifier], 9);
+    auto webView2PID = [webView2 _webProcessIdentifier];
+    kill(webView2PID, 9);
     kill(cachedProcessPID, 9);
 
     // Intentional hang to delay processing of crash notifications.
-    sleep(1);
+    EXPECT_TRUE(TestWebKitAPI::waitForProcessExitWithoutSpinningRunLoop(webView2PID));
+    EXPECT_TRUE(TestWebKitAPI::waitForProcessExitWithoutSpinningRunLoop(cachedProcessPID));
 
     // View should reload due to crash.
     TestWebKitAPI::Util::run(&done);
@@ -9965,7 +10707,8 @@ TEST(WebProcessCache, ReusedCrashedBackForwardSuspendedWebProcess)
     kill(firstWebProcessPID, 9);
 
     // Intentional hang to delay processing of crash notifications.
-    sleep(1);
+    EXPECT_TRUE(TestWebKitAPI::waitForProcessExitWithoutSpinningRunLoop(secondWebProcessPID));
+    EXPECT_TRUE(TestWebKitAPI::waitForProcessExitWithoutSpinningRunLoop(firstWebProcessPID));
 
     // View should reload due to crash.
     TestWebKitAPI::Util::run(&done);

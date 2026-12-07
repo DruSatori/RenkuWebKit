@@ -157,7 +157,7 @@ WI.CanvasManager = class CanvasManager extends WI.Object
         let canvas = WI.Canvas.fromPayload(target, canvasPayload);
 
         let canvasForIdentifierMap = this._canvasForIdentifierForTargetMap.getOrInsert(target, new Map);
-        console.assert(!canvasForIdentifierMap.has(canvas.identifier), `Canvas already exists with id ${canvas.identifier}.`);
+        console.assert(!canvasForIdentifierMap.has(canvas.identifier), canvas);
         canvasForIdentifierMap.set(canvas.identifier, canvas);
 
         this._canvasCollection.add(canvas);
@@ -186,6 +186,15 @@ WI.CanvasManager = class CanvasManager extends WI.Object
         }
 
         canvas.shaderProgramCollection.clear();
+    }
+
+    canvasNameChanged(target, canvasIdentifier, name)
+    {
+        let canvas = this._canvasForIdentifier(target, canvasIdentifier);
+        if (!canvas)
+            return;
+
+        canvas.nameChanged(name);
     }
 
     canvasSizeChanged(target, canvasIdentifier, sizes)
@@ -286,7 +295,7 @@ WI.CanvasManager = class CanvasManager extends WI.Object
         });
 
         let shaderProgramForIdentifierMap = this._shaderProgramForIdentifierForTargetMap.getOrInsert(target, new Map);
-        console.assert(!shaderProgramForIdentifierMap.has(program.identifier), `ShaderProgram already exists with id ${program.identifier}.`);
+        console.assert(!shaderProgramForIdentifierMap.has(program.identifier), program);
         shaderProgramForIdentifierMap.set(program.identifier, program);
 
         canvas.shaderProgramCollection.add(program);
@@ -307,6 +316,15 @@ WI.CanvasManager = class CanvasManager extends WI.Object
         program.canvas.shaderProgramCollection.remove(program);
     }
 
+    programNameChanged(target, programIdentifier, name)
+    {
+        let program = this._programForIdentifier(target, programIdentifier);
+        if (!program)
+            return;
+
+        program.nameChanged(name);
+    }
+
     // Private
 
     _canvasForIdentifier(target, canvasIdentifier)
@@ -322,6 +340,21 @@ WI.CanvasManager = class CanvasManager extends WI.Object
             return null;
 
         return canvas;
+    }
+
+    _programForIdentifier(target, programIdentifier)
+    {
+        let shaderProgramForIdentifierMap = this._shaderProgramForIdentifierForTargetMap.get(target);
+        console.assert(shaderProgramForIdentifierMap);
+        if (!shaderProgramForIdentifierMap)
+            return;
+
+        let program = shaderProgramForIdentifierMap.get(programIdentifier);
+        console.assert(program);
+        if (!program)
+            return;
+
+        return program;
     }
 
     _saveRecordings(canvas)

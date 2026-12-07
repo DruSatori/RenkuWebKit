@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2018-2019 Apple Inc. All rights reserved.
+ * Copyright (C) 2018-2026 Apple Inc. All rights reserved.
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions
@@ -25,6 +25,7 @@
 
 #pragma once
 
+#include "SVGAnimatedPrimitivePropertyAccessor.h"
 #include "SVGAnimatedPropertyAccessor.h"
 #include "SVGAnimatedPropertyAnimatorImpl.h"
 #include "SVGAnimatedPropertyImpl.h"
@@ -87,14 +88,14 @@ private:
 };
 
 template<typename OwnerType>
-class SVGAnimatedIntegerAccessor final : public SVGAnimatedPropertyAccessor<OwnerType, SVGAnimatedInteger> {
-    using Base = SVGAnimatedPropertyAccessor<OwnerType, SVGAnimatedInteger>;
+class SVGAnimatedIntegerAccessor final : public SVGAnimatedPrimitivePropertyAccessor<OwnerType, SVGAnimatedInteger> {
+    using Base = SVGAnimatedPrimitivePropertyAccessor<OwnerType, SVGAnimatedInteger>;
 
 public:
     using Base::Base;
     using Base::property;
     template<auto property>
-    constexpr static const SVGMemberAccessor<OwnerType>& singleton() { return Base::template singleton<SVGAnimatedIntegerAccessor, property>(); }
+    static const SVGMemberAccessor<OwnerType>& singleton(int initialValue) { return Base::template singleton<SVGAnimatedIntegerAccessor, property>(initialValue); }
 
 private:
     RefPtr<SVGAttributeAnimator> createAnimator(OwnerType& owner, const QualifiedName& attributeName, AnimationMode animationMode, CalcMode calcMode, bool isAccumulated, bool isAdditive) const final
@@ -114,12 +115,34 @@ class SVGAnimatedLengthAccessor final : public SVGAnimatedPropertyAccessor<Owner
     using Base::property;
 
 public:
-    using Base::Base;
+    SVGAnimatedLengthAccessor(const Ref<SVGAnimatedLength> OwnerType::*property, SVGLengthMode lengthMode, SVGLengthNegativeValuesMode negativeValuesMode, ASCIILiteral initialValue)
+        : Base(property)
+        , m_negativeValuesMode(negativeValuesMode)
+        , m_initialValue(initialValue.isNull() ? SVGLengthValue(lengthMode) : SVGLengthValue(lengthMode, initialValue))
+    {
+    }
+
+    // property stays a template argument so that each attribute gets its own singleton.
     template<auto property>
-    constexpr static const SVGMemberAccessor<OwnerType>& singleton() { return Base::template singleton<SVGAnimatedLengthAccessor, property>(); }
+    static const SVGMemberAccessor<OwnerType>& singleton(SVGLengthMode lengthMode, SVGLengthNegativeValuesMode negativeValuesMode, ASCIILiteral initialValue)
+    {
+        static NeverDestroyed<SVGAnimatedLengthAccessor> propertyAccessor { property, lengthMode, negativeValuesMode, initialValue };
+        return propertyAccessor;
+    }
 
 private:
     bool isAnimatedLength() const override { return true; }
+
+    bool isBaseValOutOfRange(const OwnerType& owner) const final
+    {
+        return m_negativeValuesMode == SVGLengthNegativeValuesMode::Forbid && property(owner)->baseVal()->value().valueInSpecifiedUnits() < 0;
+    }
+
+    void resetBaseVal(const OwnerType& owner) const final
+    {
+        ASSERT(property(owner)->baseVal()->value().lengthMode() == m_initialValue.lengthMode());
+        Ref { property(owner) }->setBaseValInternal(m_initialValue);
+    }
 
     RefPtr<SVGAttributeAnimator> createAnimator(OwnerType& owner, const QualifiedName& attributeName, AnimationMode animationMode, CalcMode calcMode, bool isAccumulated, bool isAdditive) const final
     {
@@ -131,6 +154,9 @@ private:
     {
         downcast<SVGAnimatedLengthAnimator>(animator).appendAnimatedInstance(property(owner));
     }
+
+    const SVGLengthNegativeValuesMode m_negativeValuesMode;
+    const SVGLengthValue m_initialValue;
 };
 
 template<typename OwnerType>
@@ -146,7 +172,8 @@ public:
 private:
     RefPtr<SVGAttributeAnimator> createAnimator(OwnerType& owner, const QualifiedName& attributeName, AnimationMode animationMode, CalcMode calcMode, bool isAccumulated, bool isAdditive) const final
     {
-        return SVGAnimatedLengthListAnimator::create(attributeName, property(owner), animationMode, calcMode, isAccumulated, isAdditive, SVGLengthMode::Width);
+        SVGLengthMode lengthMode = property(owner)->baseVal()->lengthMode();
+        return SVGAnimatedLengthListAnimator::create(attributeName, property(owner), animationMode, calcMode, isAccumulated, isAdditive, lengthMode);
     }
 
     void appendAnimatedInstance(OwnerType& owner, SVGAttributeAnimator& animator) const final
@@ -156,14 +183,14 @@ private:
 };
 
 template<typename OwnerType>
-class SVGAnimatedNumberAccessor final : public SVGAnimatedPropertyAccessor<OwnerType, SVGAnimatedNumber> {
-    using Base = SVGAnimatedPropertyAccessor<OwnerType, SVGAnimatedNumber>;
+class SVGAnimatedNumberAccessor final : public SVGAnimatedPrimitivePropertyAccessor<OwnerType, SVGAnimatedNumber> {
+    using Base = SVGAnimatedPrimitivePropertyAccessor<OwnerType, SVGAnimatedNumber>;
 
 public:
     using Base::Base;
     using Base::property;
     template<auto property>
-    constexpr static const SVGMemberAccessor<OwnerType>& singleton() { return Base::template singleton<SVGAnimatedNumberAccessor, property>(); }
+    static const SVGMemberAccessor<OwnerType>& singleton(float initialValue) { return Base::template singleton<SVGAnimatedNumberAccessor, property>(initialValue); }
 
 private:
     RefPtr<SVGAttributeAnimator> createAnimator(OwnerType& owner, const QualifiedName& attributeName, AnimationMode animationMode, CalcMode calcMode, bool isAccumulated, bool isAdditive) const final

@@ -75,30 +75,28 @@ WEBCORE_EXPORT RefPtr<JSC::BigInt64Array> toUnsharedBigInt64Array(JSC::VM&, JSC:
 WEBCORE_EXPORT RefPtr<JSC::BigUint64Array> toUnsharedBigUint64Array(JSC::VM&, JSC::JSValue);
 
 WEBCORE_EXPORT JSC::JSValue toJS(JSC::JSGlobalObject*, JSDOMGlobalObject*, JSC::ArrayBuffer&);
+WEBCORE_EXPORT JSC::JSValue toJS(JSC::JSGlobalObject*, JSC::JSGlobalObject*, JSC::ArrayBufferView&);
 
-inline JSC::JSValue toJS(JSC::JSGlobalObject* lexicalGlobalObject, JSC::JSGlobalObject* globalObject, JSC::ArrayBufferView& view)
-{
-    return view.wrap(lexicalGlobalObject, globalObject);
-}
+WEBCORE_EXPORT void cacheArrayBufferViewWrapper(JSC::JSGlobalObject&, JSC::ArrayBufferView&, JSC::JSArrayBufferView&);
 
 template<> struct JSConverter<IDLBufferSource> {
     static constexpr bool needsState = true;
-    static constexpr bool needsGlobalObject = false;
+    static constexpr bool needsGlobalObject = true;
 
-    static JSC::JSValue convert(JSC::JSGlobalObject& lexicalGlobalObject, const BufferSource& bufferSource)
+    static JSC::JSValue convert(JSC::JSGlobalObject& lexicalGlobalObject, JSDOMGlobalObject& globalObject, const BufferSource& bufferSource)
     {
-        auto* jsDOMGlobalObject = uncheckedDowncast<JSDOMGlobalObject>(&lexicalGlobalObject);
-
-        return WTF::switchOn(bufferSource.variant(),
+        return bufferSource.switchOn(
             [&](const Ref<JSC::ArrayBufferView>& buffer) {
-                return toJS(&lexicalGlobalObject, &lexicalGlobalObject, const_cast<Ref<JSC::ArrayBufferView>&>(buffer));
+                return toJS(&lexicalGlobalObject, &globalObject, const_cast<Ref<JSC::ArrayBufferView>&>(buffer));
             },
             [&](const Ref<JSC::ArrayBuffer>& buffer)  {
-                return toJS(&lexicalGlobalObject, jsDOMGlobalObject, const_cast<Ref<JSC::ArrayBuffer>&>(buffer));
+                return toJS(&lexicalGlobalObject, &globalObject, const_cast<Ref<JSC::ArrayBuffer>&>(buffer));
             }
         );
     }
 };
+
+template<> struct JSConverter<IDLAllowSharedAdaptor<IDLBufferSource>> : JSConverter<IDLBufferSource> { };
 
 inline RefPtr<JSC::ArrayBufferView> toPossiblySharedArrayBufferView(JSC::VM&, JSC::JSValue value)
 {
@@ -106,14 +104,6 @@ inline RefPtr<JSC::ArrayBufferView> toPossiblySharedArrayBufferView(JSC::VM&, JS
     if (!wrapper)
         return nullptr;
     return wrapper->possiblySharedImpl();
-}
-
-inline RefPtr<JSC::ArrayBufferView> toUnsharedArrayBufferView(JSC::VM& vm, JSC::JSValue value)
-{
-    auto result = toPossiblySharedArrayBufferView(vm, value);
-    if (!result || result->isShared())
-        return nullptr;
-    return result;
 }
 
 namespace Detail {
@@ -125,8 +115,16 @@ struct BufferSourceConverter {
     using WrapperType = typename Converter<BufferSourceType>::WrapperType;
     using Result = ConversionResult<BufferSourceType>;
 
+    template<typename T>
+    static void cacheWrapper(JSC::JSGlobalObject& lexicalGlobalObject, T& object, JSC::JSValue value)
+    {
+        // This excludes ArrayBuffer which is cached via the WebCoreTypedArrayController during creation.
+        if constexpr (std::derived_from<T, JSC::ArrayBufferView>)
+            cacheArrayBufferViewWrapper(lexicalGlobalObject, object, *uncheckedDowncast<JSC::JSArrayBufferView>(value));
+    }
+
     template<typename ExceptionThrower = DefaultExceptionThrower>
-    static Result convert(JSC::JSGlobalObject& lexicalGlobalObject, JSC::JSValue value, ExceptionThrower&& exceptionThrower = ExceptionThrower())
+    static Result convert(JSC::JSGlobalObject& lexicalGlobalObject, JSC::JSValue value, NOESCAPE ExceptionThrower&& exceptionThrower = ExceptionThrower())
     {
         auto& vm = JSC::getVM(&lexicalGlobalObject);
         auto scope = DECLARE_THROW_SCOPE(vm);
@@ -136,6 +134,7 @@ struct BufferSourceConverter {
                 exceptionThrower(lexicalGlobalObject, scope);
                 return Result::exception();
             }
+            cacheWrapper(lexicalGlobalObject, *object, value);
             return Result { object.releaseNonNull() };
         } else {
             RefPtr object = WrapperType::toWrapped(vm, value);
@@ -143,6 +142,7 @@ struct BufferSourceConverter {
                 exceptionThrower(lexicalGlobalObject, scope);
                 return Result::exception();
             }
+            cacheWrapper(lexicalGlobalObject, *object, value);
             return Result { object.releaseNonNull() };
         }
     }
@@ -167,6 +167,7 @@ struct BufferSourceConverter {
             throwTypeError(&lexicalGlobalObject, scope, "Resizable ArrayBuffer is not allowed"_s);
             return Result::exception();
         }
+        cacheWrapper(lexicalGlobalObject, *object, value);
         return Result { object.releaseNonNull() };
     }
 };
@@ -176,7 +177,7 @@ struct TypedArrayConverter : DefaultConverter<IDL> {
     using WrapperType = Wrapper;
 
     template<typename ExceptionThrower = DefaultExceptionThrower>
-    static ConversionResult<IDL> convert(JSC::JSGlobalObject& lexicalGlobalObject, JSC::JSValue value, ExceptionThrower&& exceptionThrower = ExceptionThrower())
+    static ConversionResult<IDL> convert(JSC::JSGlobalObject& lexicalGlobalObject, JSC::JSValue value, NOESCAPE ExceptionThrower&& exceptionThrower = ExceptionThrower())
     {
         return Detail::BufferSourceConverter<IDL, Detail::BufferSourceConverterAllowSharedMode::Disallow>::convert(lexicalGlobalObject, value, std::forward<ExceptionThrower>(exceptionThrower));
     }
@@ -303,7 +304,7 @@ struct Converter<IDLAllowSharedAdaptor<IDL>> : DefaultConverter<IDL> {
     using ReturnType = typename ConverterType::ReturnType;
 
     template<typename ExceptionThrower = DefaultExceptionThrower>
-    static ConversionResult<IDL> convert(JSC::JSGlobalObject& lexicalGlobalObject, JSC::JSValue value, ExceptionThrower&& exceptionThrower = ExceptionThrower())
+    static ConversionResult<IDL> convert(JSC::JSGlobalObject& lexicalGlobalObject, JSC::JSValue value, NOESCAPE ExceptionThrower&& exceptionThrower = ExceptionThrower())
     {
         return Detail::BufferSourceConverter<IDL, Detail::BufferSourceConverterAllowSharedMode::Allow>::convert(lexicalGlobalObject, value, std::forward<ExceptionThrower>(exceptionThrower));
     }

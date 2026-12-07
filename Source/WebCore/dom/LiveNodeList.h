@@ -55,7 +55,7 @@ public:
     LiveNodeListType type() const { return m_type; }
 
     NodeListInvalidationType invalidationType() const { return m_invalidationType; }
-    ContainerNode& ownerNode() const { return m_ownerNode; }
+    ContainerNode& ownerNode() const LIFETIME_BOUND { return m_ownerNode; }
     ContainerNode& rootNode() const;
     void invalidateCacheForAttribute(const QualifiedName& attributeName) const;
     virtual void invalidateCacheForDocument(Document&) const = 0;
@@ -111,8 +111,9 @@ protected:
     inline CachedLiveNodeList(ContainerNode& rootNode, LiveNodeListType, NodeListInvalidationType);
 
 private:
+    // CRTP: NodeListType always derives from CachedLiveNodeList<NodeListType>.
     NodeListType& nodeList() { return static_cast<NodeListType&>(*this); }
-    const NodeListType& nodeList() const { return static_cast<const NodeListType&>(*this); }
+    const NodeListType& nodeList() const { return uncheckedDowncast<NodeListType>(*this); }
 
     mutable CollectionIndexCache<NodeListType, Iterator> m_indexCache;
 };

@@ -52,14 +52,11 @@ ExceptionOr<Ref<TextDecoder>> TextDecoder::create(const String& label, Options o
     return decoder;
 }
 
-ExceptionOr<String> TextDecoder::decode(std::optional<BufferSource::VariantType> input, DecodeOptions options)
+ExceptionOr<String> TextDecoder::decode(std::optional<BufferSource> input, DecodeOptions options)
 {
-    std::optional<BufferSource> inputBuffer;
     std::span<const uint8_t> data;
-    if (input) {
-        inputBuffer = BufferSource(WTF::move(input.value()));
-        data = inputBuffer->span();
-    }
+    if (input)
+        data = input->span();
 
     if (!m_codec) {
         m_codec = newTextCodec(m_textEncoding);
@@ -73,8 +70,10 @@ ExceptionOr<String> TextDecoder::decode(std::optional<BufferSource::VariantType>
     if (!options.stream && !m_options.ignoreBOM)
         m_codec->stripByteOrderMark();
 
-    if (sawError && m_options.fatal)
+    if (sawError && m_options.fatal) {
+        m_codec = nullptr;
         return Exception { ExceptionCode::TypeError };
+    }
     return result;
 }
 

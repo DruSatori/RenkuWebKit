@@ -26,6 +26,8 @@
 #pragma once
 
 #include <WebCore/CrossOriginEmbedderPolicyValue.h>
+#include <WebCore/IsSecureContext.h>
+#include <wtf/text/StringView.h>
 #include <wtf/text/WTFString.h>
 
 namespace WTF {
@@ -51,7 +53,9 @@ class ScriptExecutionContext;
 
 struct ReportingClient;
 class SecurityOriginData;
+struct SettingsValues;
 
+enum class CredentiallessSupport : bool;
 enum class FetchOptionsDestination : uint8_t;
 
 // https://html.spec.whatwg.org/multipage/origin.html#embedder-policy
@@ -69,12 +73,20 @@ struct CrossOriginEmbedderPolicy {
     friend bool operator==(const CrossOriginEmbedderPolicy&, const CrossOriginEmbedderPolicy&) = default;
 
     void addPolicyHeadersTo(ResourceResponse&) const;
+    bool ignoreUnsupportedValues(CredentiallessSupport);
 };
 
 enum class COEPDisposition : bool { Reporting , Enforce };
 
-WEBCORE_EXPORT CrossOriginEmbedderPolicy obtainCrossOriginEmbedderPolicy(const ResourceResponse&, const ScriptExecutionContext*);
+enum class CredentiallessSupport : bool { No, Yes };
+NODELETE WEBCORE_EXPORT CredentiallessSupport credentiallessSupport(bool crossOriginEmbedderPolicyCredentiallessEnabled);
+NODELETE CredentiallessSupport credentiallessSupport(const SettingsValues&);
+
+bool isRecognizedCrossOriginEmbedderPolicyToken(StringView, CredentiallessSupport);
+bool isUnsupportedCrossOriginEmbedderPolicyToken(StringView, CredentiallessSupport);
+
+WEBCORE_EXPORT CrossOriginEmbedderPolicy obtainCrossOriginEmbedderPolicy(const ResourceResponse&, IsSecureContext, CredentiallessSupport, const ScriptExecutionContext*);
 WEBCORE_EXPORT void sendCOEPInheritenceViolation(ReportingClient&, const URL& embedderURL, const String& endpoint, COEPDisposition, const String& type, const URL& blockedURL);
-WEBCORE_EXPORT void sendCOEPCORPViolation(ReportingClient&, const URL& embedderURL, const String& endpoint, COEPDisposition, FetchOptionsDestination, const URL& blockedURL);
+void sendCOEPCORPViolation(ReportingClient&, const URL& embedderURL, const String& endpoint, COEPDisposition, FetchOptionsDestination, const URL& blockedURL);
 
 } // namespace WebCore

@@ -33,9 +33,9 @@
 namespace WTF {
 
 template<typename T>
-class ListDump {
+class WTF_VIEW_TYPE ListDump {
 public:
-    ListDump(const T& list, ASCIILiteral comma)
+    ListDump(const T& list LIFETIME_BOUND, ASCIILiteral comma)
         : m_list(list)
         , m_comma(comma)
     {
@@ -53,9 +53,9 @@ private:
 };
 
 template<typename T>
-class PointerListDump {
+class WTF_VIEW_TYPE PointerListDump {
 public:
-    PointerListDump(const T& list, ASCIILiteral comma)
+    PointerListDump(const T& list LIFETIME_BOUND, ASCIILiteral comma)
         : m_list(list)
         , m_comma(comma)
     {
@@ -73,9 +73,9 @@ private:
 };
 
 template<typename T>
-class MapDump {
+class WTF_VIEW_TYPE MapDump {
 public:
-    MapDump(const T& map, ASCIILiteral arrow, ASCIILiteral comma)
+    MapDump(const T& map LIFETIME_BOUND, ASCIILiteral arrow, ASCIILiteral comma)
         : m_map(map)
         , m_arrow(arrow)
         , m_comma(comma)
@@ -95,19 +95,19 @@ private:
 };
 
 template<typename T>
-ListDump<T> listDump(const T& list, ASCIILiteral comma = ", "_s)
+ListDump<T> listDump(const T& list LIFETIME_BOUND, ASCIILiteral comma = ", "_s)
 {
     return ListDump<T>(list, comma);
 }
 
 template<typename T>
-PointerListDump<T> pointerListDump(const T& list, ASCIILiteral comma = ", "_s)
+PointerListDump<T> pointerListDump(const T& list LIFETIME_BOUND, ASCIILiteral comma = ", "_s)
 {
     return PointerListDump<T>(list, comma);
 }
 
 template<typename T, typename Comparator>
-CString sortedListDump(const T& list, const Comparator& comparator, ASCIILiteral comma = ", "_s)
+UTF8CString sortedListDump(const T& list, NOESCAPE const Comparator& comparator, ASCIILiteral comma = ", "_s)
 {
     Vector<typename T::ValueType> myList;
     myList.appendRange(list.begin(), list.end());
@@ -116,23 +116,23 @@ CString sortedListDump(const T& list, const Comparator& comparator, ASCIILiteral
     CommaPrinter commaPrinter(comma);
     for (unsigned i = 0; i < myList.size(); ++i)
         out.print(commaPrinter, myList[i]);
-    return out.toCString();
+    return out.toUTF8CString();
 }
 
 template<typename T>
-CString sortedListDump(const T& list, ASCIILiteral comma = ", "_s)
+UTF8CString sortedListDump(const T& list, ASCIILiteral comma = ", "_s)
 {
     return sortedListDump(list, std::less<>(), comma);
 }
 
 template<typename T>
-MapDump<T> mapDump(const T& map, ASCIILiteral arrow = "=>"_s, ASCIILiteral comma = ", "_s)
+MapDump<T> mapDump(const T& map LIFETIME_BOUND, ASCIILiteral arrow = "=>"_s, ASCIILiteral comma = ", "_s)
 {
     return MapDump<T>(map, arrow, comma);
 }
 
 template<typename T, typename Comparator>
-CString sortedMapDump(const T& map, const Comparator& comparator, ASCIILiteral arrow = "=>"_s, ASCIILiteral comma = ", "_s)
+UTF8CString sortedMapDump(const T& map, NOESCAPE const Comparator& comparator, ASCIILiteral arrow = "=>"_s, ASCIILiteral comma = ", "_s)
 {
     Vector<typename T::KeyType> keys;
     for (auto iter = map.begin(); iter != map.end(); ++iter)
@@ -142,13 +142,13 @@ CString sortedMapDump(const T& map, const Comparator& comparator, ASCIILiteral a
     CommaPrinter commaPrinter(comma);
     for (unsigned i = 0; i < keys.size(); ++i)
         out.print(commaPrinter, keys[i], arrow, map.get(keys[i]));
-    return out.toCString();
+    return out.toUTF8CString();
 }
 
 template<typename T, typename U>
-class ListDumpInContext {
+class WTF_VIEW_TYPE ListDumpInContext {
 public:
-    ListDumpInContext(const T& list, U* context, ASCIILiteral comma)
+    ListDumpInContext(const T& list LIFETIME_BOUND, U* context, ASCIILiteral comma)
         : m_list(list)
         , m_context(context)
         , m_comma(comma)
@@ -169,7 +169,7 @@ private:
 
 template<typename T, typename U>
 ListDumpInContext<T, U> listDumpInContext(
-    const T& list, U* context, ASCIILiteral comma = ", "_s)
+    const T& list LIFETIME_BOUND, U* context, ASCIILiteral comma = ", "_s)
 {
     return ListDumpInContext<T, U>(list, context, comma);
 }

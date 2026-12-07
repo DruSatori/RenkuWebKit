@@ -35,6 +35,7 @@
 #include <wtf/EnumTraits.h>
 
 namespace WTF {
+class String;
 class TextStream;
 }
 
@@ -48,6 +49,12 @@ enum class DumpStyleValues {
 enum class PrintColorAdjust : bool {
     Economy,
     Exact
+};
+
+// https://drafts.csswg.org/css-values-5/#interpolate-size
+enum class InterpolateSize : bool {
+    NumericOnly,
+    AllowKeywords
 };
 
 enum class PseudoElementType : uint8_t {
@@ -130,6 +137,8 @@ constexpr auto allInternalPseudoElementTypes = EnumSet {
 };
 
 constexpr auto allPseudoElementTypes = allPublicPseudoElementTypes | allInternalPseudoElementTypes;
+
+enum class PseudoElementBoxGeneration : bool { Normal, NoGeneratedContent };
 
 inline std::optional<PseudoElementType> parentPseudoElement(PseudoElementType pseudoElementType)
 {
@@ -247,6 +256,11 @@ enum class BoxSizing : bool {
     BorderBox
 };
 
+enum class BorderRadiusPercentageBasis : bool {
+    Normal,
+    BlockSize
+};
+
 // Random visual rendering model attributes. Not inherited.
 
 enum class Overflow : uint8_t {
@@ -264,6 +278,13 @@ constexpr bool isNonVisibleOverflow(Overflow overflow)
     return overflow == Overflow::Hidden
         || overflow == Overflow::Scroll
         || overflow == Overflow::Clip;
+}
+
+// Whether this value makes its axis a scrollable axis of a scroll container.
+// https://drafts.csswg.org/css-overflow-3/#scrollable
+constexpr bool isScrollableOverflow(Overflow overflow)
+{
+    return overflow != Overflow::Visible && overflow != Overflow::Clip;
 }
 
 enum class Clear : uint8_t {
@@ -297,6 +318,11 @@ enum class PortalActionType : bool {
     Orbit
 };
 
+enum class PositionContextType : bool {
+    Container,
+    Anchor
+};
+
 enum class TextCombine : bool {
     None,
     All
@@ -314,6 +340,7 @@ enum class FillBox : uint8_t {
     ContentBox,
     BorderArea,
     Text,
+    BorderAreaText,
     NoClip
 };
 
@@ -413,14 +440,7 @@ enum class FlexDirection : uint8_t {
     ColumnReverse
 };
 
-enum class FlexWrap : uint8_t {
-    NoWrap,
-    Wrap,
-    Reverse
-};
-
 inline AxisDirection toAxisDirection(FlexDirection direction) { return static_cast<AxisDirection>(direction == FlexDirection::RowReverse || direction == FlexDirection::ColumnReverse); }
-inline AxisDirection toAxisDirection(FlexWrap wrap) { return static_cast<AxisDirection>(wrap == FlexWrap::Reverse); }
 
 enum class ItemPosition : uint8_t {
     Legacy,
@@ -562,6 +582,13 @@ enum class QuoteType : uint8_t {
     NoCloseQuote
 };
 
+enum class SynthesizedGlyph : uint8_t {
+    PickerUp,
+    PickerDown
+};
+
+WTF::String fallbackText(SynthesizedGlyph);
+
 enum class AnimationFillMode : uint8_t {
     None,
     Forwards,
@@ -666,7 +693,7 @@ enum class BreakBetween : uint8_t {
     RectoPage,
     VersoPage
 };
-bool NODELETE alwaysPageBreak(BreakBetween);
+NODELETE bool alwaysPageBreak(BreakBetween);
     
 enum class BreakInside : uint8_t {
     Auto,
@@ -694,6 +721,12 @@ enum class Visibility : uint8_t {
     Visible,
     Hidden,
     Collapse
+};
+
+// Outside its table layout effect, collapse is hidden.
+enum class UsedVisibility : bool {
+    Visible,
+    Hidden
 };
 
 enum class CursorType : uint8_t {
@@ -788,9 +821,11 @@ enum class TransformBox : uint8_t {
     ViewBox
 };
 
-enum class OverflowContinue : bool {
-    Auto,
-    Discard
+enum class OverflowContinue : uint8_t {
+    Normal,
+    Discard,
+    Collapse,
+    WebkitLegacy
 };
 
 enum class Hyphens : uint8_t {
@@ -915,6 +950,7 @@ enum class CSSBoxType : uint8_t {
     BoxMissing = 0,
     MarginBox,
     BorderBox,
+    HalfBorderBox,
     PaddingBox,
     ContentBox,
     FillBox,
@@ -1019,6 +1055,14 @@ enum class ContentVisibility : uint8_t {
     Hidden,
 };
 
+#if ENABLE(ADAPTIVE_DARK_MODE)
+enum class AppleColorFilterOverride : uint8_t {
+    None,
+    Preserve,
+    Force,
+};
+#endif
+
 enum class BlockStepAlign : uint8_t {
     Auto,
     Center,
@@ -1041,6 +1085,11 @@ enum class BlockStepRound : uint8_t {
 enum class FieldSizing : bool {
     Fixed,
     Content
+};
+
+enum class DisplayVisibility : bool {
+    Normal,
+    None
 };
 
 enum class BaselineSource : uint8_t {
@@ -1112,7 +1161,9 @@ enum class AlignmentBaseline : uint8_t {
     Ideographic,
     Alphabetic,
     Hanging,
-    Mathematical
+    Mathematical,
+    TextTop,
+    TextBottom
 };
 
 enum class DominantBaseline : uint8_t {
@@ -1124,7 +1175,9 @@ enum class DominantBaseline : uint8_t {
     Central,
     Middle,
     TextAfterEdge,
-    TextBeforeEdge
+    TextBeforeEdge,
+    TextTop,
+    TextBottom
 };
 
 enum class VectorEffect : uint8_t {
@@ -1143,7 +1196,7 @@ enum class MaskType : uint8_t {
     Alpha
 };
 
-CSSBoxType NODELETE transformBoxToCSSBoxType(TransformBox);
+NODELETE CSSBoxType transformBoxToCSSBoxType(TransformBox);
 
 constexpr float defaultMiterLimit = 4;
 
@@ -1152,6 +1205,9 @@ enum class UsesSVGZoomRulesForLength : bool { No, Yes };
 WTF::TextStream& operator<<(WTF::TextStream&, AnimationDirection);
 WTF::TextStream& operator<<(WTF::TextStream&, AnimationFillMode);
 WTF::TextStream& operator<<(WTF::TextStream&, AnimationPlayState);
+#if ENABLE(ADAPTIVE_DARK_MODE)
+WTF::TextStream& operator<<(WTF::TextStream&, AppleColorFilterOverride);
+#endif
 WTF::TextStream& operator<<(WTF::TextStream&, AspectRatioType);
 WTF::TextStream& operator<<(WTF::TextStream&, AutoRepeatType);
 WTF::TextStream& operator<<(WTF::TextStream&, BackfaceVisibility);
@@ -1159,6 +1215,7 @@ WTF::TextStream& operator<<(WTF::TextStream&, BlockStepAlign);
 WTF::TextStream& operator<<(WTF::TextStream&, BlockStepInsert);
 WTF::TextStream& operator<<(WTF::TextStream&, BlockStepRound);
 WTF::TextStream& operator<<(WTF::TextStream&, BorderCollapse);
+WTF::TextStream& operator<<(WTF::TextStream&, BorderRadiusPercentageBasis);
 WTF::TextStream& operator<<(WTF::TextStream&, BorderStyle);
 WTF::TextStream& operator<<(WTF::TextStream&, BoxAlignment);
 WTF::TextStream& operator<<(WTF::TextStream&, BoxDecorationBreak);
@@ -1195,12 +1252,12 @@ WTF::TextStream& operator<<(WTF::TextStream&, FillBox);
 WTF::TextStream& operator<<(WTF::TextStream&, FillRepeat);
 WTF::TextStream& operator<<(WTF::TextStream&, FillSizeType);
 WTF::TextStream& operator<<(WTF::TextStream&, FlexDirection);
-WTF::TextStream& operator<<(WTF::TextStream&, FlexWrap);
 WTF::TextStream& operator<<(WTF::TextStream&, Float);
 WTF::TextStream& operator<<(WTF::TextStream&, UsedFloat);
 WTF::TextStream& operator<<(WTF::TextStream&, Hyphens);
 WTF::TextStream& operator<<(WTF::TextStream&, ImageRendering);
 WTF::TextStream& operator<<(WTF::TextStream&, InsideLink);
+WTF::TextStream& operator<<(WTF::TextStream&, InterpolateSize);
 WTF::TextStream& operator<<(WTF::TextStream&, Isolation);
 WTF::TextStream& operator<<(WTF::TextStream&, ItemPosition);
 WTF::TextStream& operator<<(WTF::TextStream&, ItemPositionType);
@@ -1220,10 +1277,12 @@ WTF::TextStream& operator<<(WTF::TextStream&, OverflowAlignment);
 WTF::TextStream& operator<<(WTF::TextStream&, OverflowWrap);
 WTF::TextStream& operator<<(WTF::TextStream&, PointerEvents);
 WTF::TextStream& operator<<(WTF::TextStream&, PortalActionType);
+WTF::TextStream& operator<<(WTF::TextStream&, PositionContextType);
 WTF::TextStream& operator<<(WTF::TextStream&, PositionType);
 WTF::TextStream& operator<<(WTF::TextStream&, PrintColorAdjust);
 WTF::TextStream& operator<<(WTF::TextStream&, PseudoElementType);
 WTF::TextStream& operator<<(WTF::TextStream&, QuoteType);
+WTF::TextStream& operator<<(WTF::TextStream&, SynthesizedGlyph);
 WTF::TextStream& operator<<(WTF::TextStream&, ReflectionDirection);
 WTF::TextStream& operator<<(WTF::TextStream&, RubyPosition);
 WTF::TextStream& operator<<(WTF::TextStream&, RubyAlign);
@@ -1257,6 +1316,7 @@ WTF::TextStream& operator<<(WTF::TextStream&, UserDrag);
 WTF::TextStream& operator<<(WTF::TextStream&, UserModify);
 WTF::TextStream& operator<<(WTF::TextStream&, UserSelect);
 WTF::TextStream& operator<<(WTF::TextStream&, Visibility);
+WTF::TextStream& operator<<(WTF::TextStream&, UsedVisibility);
 WTF::TextStream& operator<<(WTF::TextStream&, WhiteSpace);
 WTF::TextStream& operator<<(WTF::TextStream&, WhiteSpaceCollapse);
 WTF::TextStream& operator<<(WTF::TextStream&, WordBreak);
@@ -1264,6 +1324,7 @@ WTF::TextStream& operator<<(WTF::TextStream&, MathShift);
 WTF::TextStream& operator<<(WTF::TextStream&, MathStyle);
 WTF::TextStream& operator<<(WTF::TextStream&, ContainIntrinsicSizeType);
 WTF::TextStream& operator<<(WTF::TextStream&, FieldSizing);
+WTF::TextStream& operator<<(WTF::TextStream&, DisplayVisibility);
 WTF::TextStream& operator<<(WTF::TextStream&, BaselineSource);
 WTF::TextStream& operator<<(WTF::TextStream&, OverflowContinue);
 

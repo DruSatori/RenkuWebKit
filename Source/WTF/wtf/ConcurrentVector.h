@@ -28,6 +28,7 @@
 
 #pragma once
 
+#include <wtf/Atomics.h>
 #include <wtf/ConcurrentBuffer.h>
 #include <wtf/Noncopyable.h>
 
@@ -35,7 +36,7 @@ namespace WTF {
 
 // An iterator for ConcurrentVector. It supports only the pre ++ operator
 template <typename T, size_t SegmentSize = 8> class ConcurrentVector;
-template <typename T, size_t SegmentSize = 8> class ConcurrentVectorIterator {
+template <typename T, size_t SegmentSize = 8> class WTF_VIEW_TYPE ConcurrentVectorIterator {
     WTF_DEPRECATED_MAKE_FAST_ALLOCATED(ConcurrentVectorIterator);
 private:
     friend class ConcurrentVector<T, SegmentSize>;
@@ -81,8 +82,8 @@ private:
 // elements and another thread continues to access elements at lower indices. Only one thread can
 // append at a time, so that activity still needs locking. size() and last() are racy with append(),
 // in the sense that last() may crash if an append() is running concurrently because size()-1 does yet
-// have a segment. If you want size() to be safe with additions use appendConcurrently() but note
-// appendConcurrently() is not multi-writer safe.
+// have a segment. To read while another thread adds elements, add with appendConcurrently() and read
+// with forEachConcurrently(); appendConcurrently() is not multi-writer safe.
 //
 // Typical users of ConcurrentVector already have some way of ensuring that by the time someone is
 // trying to use an index, some synchronization has happened to ensure that this index contains fully
@@ -217,6 +218,20 @@ public:
         return Iterator(*this, m_size);
     }
 
+    // For a thread other than the appendConcurrently() caller: visits the elements published so far.
+    // Making the segment loads depend on the size load pairs with the fence in appendConcurrently().
+    template<typename Func>
+    void forEachConcurrently(NOESCAPE const Func& func)
+    {
+        size_t size;
+        Dependency dependency = Dependency::loadAndFence(&m_size, size);
+        if (!size)
+            return;
+        auto segments = dependency.consume(&m_segments)->array()->span();
+        for (size_t index = 0; index < size; ++index)
+            func(segments[index / SegmentSize]->entries[subscriptFor(index)]);
+    }
+
 private:
     struct Segment {
         WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(Segment);
@@ -250,7 +265,7 @@ private:
 
     void ensureSegment(size_t segmentIndex)
     {
-        ASSERT_WITH_SECURITY_IMPLICATION(segmentIndex <= m_numSegments);
+        RELEASE_ASSERT(segmentIndex <= m_numSegments);
         if (segmentIndex == m_numSegments)
             allocateSegment();
     }

@@ -36,13 +36,13 @@ namespace WebCore {
 class StyleAttributeMutationScope {
     WTF_MAKE_NONCOPYABLE(StyleAttributeMutationScope);
 public:
-    StyleAttributeMutationScope(Element* element)
-        : m_element(element)
+    StyleAttributeMutationScope(RefPtr<Element>&& element)
+        : m_element(WTF::move(element))
     {
         ++s_scopeCount;
 
         if (s_scopeCount != 1) {
-            ASSERT(s_currentScope->m_element == element);
+            ASSERT(s_currentScope->m_element == m_element);
             return;
         }
 
@@ -54,7 +54,7 @@ public:
 
         bool shouldReadOldValue = false;
 
-        m_mutationRecipients = MutationObserverInterestGroup::createForAttributesMutation(*m_element, HTMLNames::styleAttr);
+        lazyInitialize(m_mutationRecipients, MutationObserverInterestGroup::createForAttributesMutation(*m_element, HTMLNames::styleAttr));
         if (m_mutationRecipients && m_mutationRecipients->isOldValueRequested())
             shouldReadOldValue = true;
 
@@ -101,9 +101,9 @@ private:
     static unsigned s_scopeCount;
     static StyleAttributeMutationScope* s_currentScope;
 
-    std::unique_ptr<MutationObserverInterestGroup> m_mutationRecipients;
+    const std::unique_ptr<MutationObserverInterestGroup> m_mutationRecipients;
     AtomString m_oldValue;
-    RefPtr<Element> m_element;
+    const RefPtr<Element> m_element;
     bool m_isCustomElement { false };
     bool m_shouldDeliver { false };
 };

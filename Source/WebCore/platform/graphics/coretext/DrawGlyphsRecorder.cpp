@@ -26,7 +26,6 @@
 #include "config.h"
 #include "DrawGlyphsRecorder.h"
 
-#include "BitmapImage.h"
 #include "Color.h"
 #include "FloatPoint.h"
 #include "Font.h"
@@ -36,12 +35,58 @@
 #include "GlyphBuffer.h"
 #include "GraphicsContextCG.h"
 #include "ImageBuffer.h"
+#include "NativeImage.h"
 #include "PathCG.h"
 
 #include <CoreText/CoreText.h>
+#include <wtf/HashMap.h>
+#include <wtf/Lock.h>
+#include <wtf/MainThread.h>
+#include <wtf/NeverDestroyed.h>
 #include <wtf/Vector.h>
 
 namespace WebCore {
+
+class GlyphImageCache {
+public:
+    static GlyphImageCache& singleton()
+    {
+        static NeverDestroyed<GlyphImageCache> cache;
+        return cache;
+    }
+
+    Ref<NativeImage> nativeImage(CGImageRef glyphImage)
+    {
+        auto identifier = CGImageGetIdentifier(glyphImage);
+        if (!isMainThread() || !identifier)
+            return NativeImage::create(glyphImage).releaseNonNull();
+
+        // Use CGImageCreateCopy (which wraps the same underlying data) to avoid keeping the CoreText CGImage alive, but register the
+        // deallocation callback on the original.
+        Locker locker { m_lock };
+        return m_images.ensure(identifier, [&] {
+            CGNotificationCenterAddCallback(CGImageNotificationCenter(), glyphImageWillDeallocate, nullptr, kCGImageWillDeallocate, glyphImage);
+            return NativeImage::create(adoptCF(CGImageCreateCopy(glyphImage))).releaseNonNull();
+        }).iterator->value;
+    }
+
+private:
+    static void glyphImageWillDeallocate(CGNotificationCenterRef, void*, CFStringRef, const void* glyphImage, CFDictionaryRef)
+    {
+        RefPtr<NativeImage> image;
+        {
+            auto& cache = singleton();
+            Locker locker { cache.m_lock };
+            image = cache.m_images.take(CGImageGetIdentifier(static_cast<CGImageRef>(const_cast<void*>(glyphImage))));
+        }
+        // NativeImage observers expect to be notified on the thread that used the image.
+        if (image)
+            ensureOnMainThread([image = WTF::move(image)] { });
+    }
+
+    Lock m_lock;
+    HashMap<unsigned, Ref<NativeImage>> m_images WTF_GUARDED_BY_LOCK(m_lock);
+};
 
 static CGContextDelegateRef beginLayer(CGContextDelegateRef delegate, CGRenderingStateRef rstate, CGGStateRef gstate, CGRect rect, CFDictionaryRef, CGContextDelegateRef)
 {
@@ -86,7 +131,7 @@ static CGColorSpaceRef getColorSpace(CGContextDelegateRef delegate, CGRenderingS
     return recorder.colorSpace();
 }
 
-UniqueRef<GraphicsContext> DrawGlyphsRecorder::createInternalContext()
+UniqueRef<GraphicsContextCG> DrawGlyphsRecorder::createInternalContext()
 {
     auto contextDelegate = adoptCF(CGContextDelegateCreate(this));
     CGContextDelegateSetCallback(contextDelegate.get(), deBeginLayer, reinterpret_cast<CGContextDelegateCallback>(&beginLayer));
@@ -123,21 +168,19 @@ void DrawGlyphsRecorder::populateInternalState(const GraphicsContextState& conte
 void DrawGlyphsRecorder::populateInternalContext(const GraphicsContextState& contextState)
 {
     m_internalContext->setCTM(m_originalState.ctm);
-
     m_internalContext->setFillBrush(m_originalState.fillBrush);
-    m_internalContext->applyFillPattern();
-
     m_internalContext->setStrokeBrush(m_originalState.strokeBrush);
-    m_internalContext->applyStrokePattern();
-
     m_internalContext->setShadowsIgnoreTransforms(m_originalState.ignoreTransforms);
-
     if (m_originalState.dropShadow)
         m_internalContext->setDropShadow(*m_originalState.dropShadow);
     else
         m_internalContext->clearDropShadow();
 
     m_internalContext->setTextDrawingMode(contextState.textDrawingMode());
+
+    // Core Text passes the alpha as the opacity of the transparency layers it begins, for example for
+    // color glyphs with a shadow.
+    m_internalContext->setAlpha(contextState.alpha());
 }
 
 void DrawGlyphsRecorder::recordInitialColors()
@@ -154,9 +197,7 @@ void DrawGlyphsRecorder::prepareInternalContext(const Font& font, FontSmoothingM
     m_originalFont = font;
     m_smoothingMode = smoothingMode;
 
-    m_originalTextMatrix = computeOverallTextMatrix(font);
-    if (font.platformData().orientation() == FontOrientation::Vertical)
-        m_originalTextMatrix = computeVerticalTextMatrix(font, m_originalTextMatrix);
+    m_originalTextMatrix = computeTextMatrix(font);
 
     auto& contextState = m_owner.state();
     populateInternalState(contextState);
@@ -326,7 +367,8 @@ void DrawGlyphsRecorder::recordDrawGlyphs(CGRenderingStateRef, CGGStateRef gstat
     // If you set these two equal to each other, and solve for X, you get
     // CTM * currentTextMatrix = CTM * X * m_originalTextMatrix
     // currentTextMatrix * inverse(m_originalTextMatrix) = X
-    AffineTransform currentTextMatrix = CGContextGetTextMatrix(protect(m_internalContext->platformContext()).get());
+    // This is called in the middle of a draw, so the pending state must not be applied here.
+    AffineTransform currentTextMatrix = CGContextGetTextMatrix(m_internalContext->contextForState().get());
     AffineTransform ctmFixup;
     if (auto invertedOriginalTextMatrix = m_originalTextMatrix.inverse())
         ctmFixup = currentTextMatrix * invertedOriginalTextMatrix.value();
@@ -342,7 +384,9 @@ void DrawGlyphsRecorder::recordDrawGlyphs(CGRenderingStateRef, CGGStateRef gstat
     updateShadow(CGGStateGetStyle(gstate));
 
     auto fontSize = CGGStateGetFontSize(gstate);
-    Ref font = m_deriveFontFromContext == DeriveFontFromContext::No ? *m_originalFont : Font::create(FontPlatformData(adoptCF(CTFontCreateWithGraphicsFont(usedFont.get(), fontSize, nullptr, nullptr)), fontSize));
+    // FontCascade::drawGlyphs() has already drawn the synthetic bold as a separate, offset set of glyphs.
+    // Replaying these glyphs with a synthetic bold font would draw the synthetic bold again.
+    Ref font = m_deriveFontFromContext == DeriveFontFromContext::No ? Ref { *m_originalFont }->nonSyntheticBoldFont() : Font::create(FontPlatformData(adoptCF(CTFontCreateWithGraphicsFont(usedFont.get(), fontSize, nullptr, nullptr)), fontSize));
 
     // The above does the work of ensuring the right CTM (which is the combination of CG's CTM and
     // CG's text matrix) is set for the replayer, but in order to provide the right values to
@@ -377,8 +421,8 @@ void DrawGlyphsRecorder::recordDrawImage(CGRenderingStateRef, CGGStateRef gstate
     m_owner.translate(0, rect.size.height + 2 * rect.origin.y);
     m_owner.scale(FloatSize(1, -1));
 
-    auto image = NativeImage::create(cgImage);
-    m_owner.drawNativeImage(*image, FloatRect(rect), FloatRect { { }, image->size() }, ImagePaintingOptions { ImageOrientation::Orientation::OriginTopLeft });
+    Ref image = GlyphImageCache::singleton().nativeImage(cgImage);
+    m_owner.drawNativeImage(image, FloatRect(rect), FloatRect { { }, image->size() }, RasterDrawingOptions { ImageOrientation::Orientation::OriginTopLeft });
 
     // Undo the above y-flip to restore the context.
     m_owner.scale(FloatSize(1, -1));
@@ -449,7 +493,7 @@ void DrawGlyphsRecorder::drawOTSVGRun(const Font& font, std::span<const GlyphBuf
 
         // Create a local ImageBuffer because decoding the SVG fonts has to happen in WebProcess.
         if (auto imageBuffer = m_owner.createAlignedImageBuffer(bounds, m_owner.colorSpace(), RenderingMethod::Local)) {
-            FontCascade::drawGlyphs(imageBuffer->context(), font, glyphs.subspan(i, 1), advances.subspan(i, 1), FloatPoint(), smoothingMode);
+            imageBuffer->context().drawGlyphs(font, glyphs.subspan(i, 1), advances.subspan(i, 1), FloatPoint(), smoothingMode);
 
             FloatRect destinationRect = enclosingIntRect(bounds);
             destinationRect.moveBy(penPosition);
@@ -463,7 +507,7 @@ void DrawGlyphsRecorder::drawOTSVGRun(const Font& font, std::span<const GlyphBuf
 void DrawGlyphsRecorder::drawNonOTSVGRun(const Font& font, std::span<const GlyphBufferGlyph> glyphs, std::span<const GlyphBufferAdvance> advances, const FloatPoint& startPoint, FontSmoothingMode smoothingMode)
 {
     prepareInternalContext(font, smoothingMode);
-    FontCascade::drawGlyphs(m_internalContext, font, glyphs, advances, startPoint, smoothingMode);
+    m_internalContext->drawGlyphs(font, glyphs, advances, startPoint, smoothingMode);
     concludeInternalContext();
 }
 
@@ -475,7 +519,7 @@ void DrawGlyphsRecorder::drawBySplittingIntoOTSVGAndNonOTSVGRuns(const Font& fon
         return;
     }
 
-    ASSERT(otsvgGlyphs->size() >= glyphs.size());
+    RELEASE_ASSERT(otsvgGlyphs->size() >= glyphs.size());
 
     // We can't just partition the glyphs into OT-SVG glyphs and non-OT-SVG glyphs because glyphs are allowed to draw outside of their layout boxes.
     // This means that glyphs can overlap, which means we have to get the z-order correct. We can't have an earlier run be drawn on top of a later run.
@@ -521,6 +565,7 @@ void DrawGlyphsRecorder::drawNativeText(CTFontRef font, CGFloat fontSize, CTLine
 
     prepareInternalContext(Font::create(FontPlatformData(font, fontSize)), FontSmoothingMode::SubpixelAntialiased);
     RetainPtr context = m_internalContext->platformContext();
+    CGContextSetTextMatrix(context.get(), CGAffineTransformIdentity);
     CGContextSetTextPosition(context.get(), 0, 0);
     CTLineDraw(line, context.get());
     concludeInternalContext();

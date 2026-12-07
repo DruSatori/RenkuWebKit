@@ -97,9 +97,9 @@ public:
             ASSERT(isNativeCalleeFrame());
             return m_wasmFunctionIndexOrName;
         }
-        size_t NODELETE wasmFunctionIndex() const;
+        NODELETE size_t wasmFunctionIndex() const;
 
-        CallSiteIndex NODELETE wasmCallSiteIndex() const;
+        NODELETE CallSiteIndex wasmCallSiteIndex() const;
 
         JS_EXPORT_PRIVATE String functionName() const;
         JS_EXPORT_PRIVATE String sourceURL() const;
@@ -108,8 +108,8 @@ public:
 
         JS_EXPORT_PRIVATE SourceID sourceID();
 
-        CodeType NODELETE codeType() const;
-        bool NODELETE hasLineAndColumnInfo() const;
+        NODELETE CodeType codeType() const;
+        NODELETE bool hasLineAndColumnInfo() const;
         JS_EXPORT_PRIVATE LineColumn computeLineAndColumn() const;
 
 #if ENABLE(ASSEMBLER)
@@ -128,7 +128,7 @@ public:
         Frame() { }
         ~Frame() { }
 
-        void NODELETE setToEnd();
+        NODELETE void setToEnd();
 
 #if ENABLE(DFG_JIT)
         InlineCallFrame* m_inlineDFGCallFrame { nullptr };
@@ -159,7 +159,7 @@ public:
     };
 
     template <EmptyEntryFrameAction action = ContinueIfTopEntryFrameIsEmpty, StackVisitorFunctor Functor>
-    static void visit(CallFrame* startFrame, VM& vm, const Functor& functor, bool skipFirstFrame = false)
+    static void visit(CallFrame* startFrame, VM& vm, NOESCAPE const Functor& functor, bool skipFirstFrame = false)
     {
         StackVisitor visitor(startFrame, vm, skipFirstFrame);
         if (action == TerminateIfTopEntryFrameIsEmpty && visitor.topEntryFrameIsEmpty())
@@ -189,7 +189,7 @@ private:
 #if ENABLE(DFG_JIT)
     void readInlinedFrame(CallFrame*, CodeOrigin*);
 #endif
-    CallFrame* NODELETE updatePreviousReturnPCIfNecessary(CallFrame*);
+    NODELETE CallFrame* updatePreviousReturnPCIfNecessary(CallFrame*);
 
     Frame m_frame;
     void* m_previousReturnPC { nullptr };

@@ -35,6 +35,7 @@
 #include "CSSCounterStyleRule.h"
 #include "CSSCustomPropertySyntax.h"
 #include "CSSCustomPropertyValue.h"
+#include "CSSEnvironmentMapRule.h"
 #include "CSSFontFamilyNameValue.h"
 #include "CSSFontFeatureValuesRule.h"
 #include "CSSKeywordValueInlines.h"
@@ -56,12 +57,14 @@
 #include "CSSPropertyParserConsumer+MetaConsumer.h"
 #include "CSSPropertyParserConsumer+Primitives.h"
 #include "CSSPropertyParserConsumer+Timeline.h"
+#include "CSSPropertyParserConsumer+URL.h"
 #include "CSSSelectorParser.h"
 #include "CSSStringValue.h"
 #include "CSSStyleSheet.h"
 #include "CSSSubstitutionParser.h"
 #include "CSSSupportsParser.h"
 #include "CSSTokenizer.h"
+#include "CSSURL.h"
 #include "CSSValueList.h"
 #include "CSSValuePair.h"
 #include "CSSViewTransitionRule.h"
@@ -72,7 +75,6 @@
 #include "FontPaletteValues.h"
 #include "MediaList.h"
 #include "MediaQueryParser.h"
-#include "MediaQueryParserContext.h"
 #include "MutableCSSSelector.h"
 #include "NestingLevelIncrementer.h"
 #include "NodeDocument.h"
@@ -87,6 +89,7 @@
 #include <bitset>
 #include <memory>
 #include <optional>
+#include <wtf/SetForScope.h>
 #include <wtf/StdLibExtras.h>
 
 namespace WebCore {
@@ -101,7 +104,7 @@ CSSParser::CSSParser(const CSSParserContext& context, StyleSheetContents* styleS
 {
 }
 
-CSSParser::CSSParser(const CSSParserContext& context, const String& string, StyleSheetContents* styleSheet, CSSParserObserverWrapper* wrapper, CSSParserEnum::NestedContext nestedContext)
+CSSParser::CSSParser(const CSSParserContext& context, StringView string, StyleSheetContents* styleSheet, CSSParserObserverWrapper* wrapper, CSSParserEnum::NestedContext nestedContext)
     : m_context(context)
     , m_styleSheet(styleSheet)
     , m_tokenizer(wrapper ? CSSTokenizer::tryCreate(string, *wrapper) : CSSTokenizer::tryCreate(string))
@@ -112,7 +115,7 @@ CSSParser::CSSParser(const CSSParserContext& context, const String& string, Styl
         m_ancestorRuleTypeStack.append(*nestedContext);
 }
 
-auto CSSParser::parseValue(MutableStyleProperties& declaration, CSSPropertyID propertyID, const String& string, IsImportant important, const CSSParserContext& context) -> ParseResult
+auto CSSParser::parseValue(MutableStyleProperties& declaration, CSSPropertyID propertyID, StringView string, IsImportant important, const CSSParserContext& context) -> ParseResult
 {
     auto ruleType = context.enclosingRuleType.value_or(StyleRuleType::Style);
 
@@ -132,7 +135,7 @@ auto CSSParser::parseValue(MutableStyleProperties& declaration, CSSPropertyID pr
     return declaration.addParsedProperties(parser.topContext().m_parsedProperties) ? ParseResult::Changed : ParseResult::Unchanged;
 }
 
-auto CSSParser::parseCustomPropertyValue(MutableStyleProperties& declaration, const AtomString& propertyName, const String& string, IsImportant important, const CSSParserContext& context) -> ParseResult
+auto CSSParser::parseCustomPropertyValue(MutableStyleProperties& declaration, const AtomString& propertyName, StringView string, IsImportant important, const CSSParserContext& context) -> ParseResult
 {
     CSSParser parser(context, string);
 
@@ -153,9 +156,9 @@ static inline void filterProperties(IsImportant important, const ParsedPropertyV
         const CSSProperty& property = input[i];
         if ((property.isImportant() && important == IsImportant::No) || (!property.isImportant() && important == IsImportant::Yes))
             continue;
-        const unsigned propertyIDIndex = property.id() - firstCSSProperty;
+        const unsigned propertyIDIndex = std::to_underlying(property.id()) - firstCSSProperty;
 
-        if (property.id() == CSSPropertyCustom) {
+        if (property.id() == CSSPropertyID::Custom) {
             auto& name = downcast<CSSCustomPropertyValue>(*property.value()).name();
             if (!seenCustomProperties.add(name).isNewEntry)
                 continue;
@@ -187,9 +190,9 @@ static Ref<ImmutableStyleProperties> createStyleProperties(ParsedPropertyVector&
     return result;
 }
 
-Ref<ImmutableStyleProperties> CSSParser::parseInlineStyleDeclaration(const String& string, const Element& element)
+Ref<ImmutableStyleProperties> CSSParser::parseInlineStyleDeclaration(StringView string, const Element& element)
 {
-    CSSParserContext context(element.document());
+    CSSParserContext context(protect(element.document()));
     context.mode = strictToCSSParserMode(element.isHTMLElement() && !element.document().inQuirksMode());
 
     CSSParser parser(context, string);
@@ -197,7 +200,7 @@ Ref<ImmutableStyleProperties> CSSParser::parseInlineStyleDeclaration(const Strin
     return createStyleProperties(parser.topContext().m_parsedProperties, context.mode);
 }
 
-bool CSSParser::parseDeclarationList(MutableStyleProperties& declaration, const String& string, const CSSParserContext& context)
+bool CSSParser::parseDeclarationList(MutableStyleProperties& declaration, StringView string, const CSSParserContext& context)
 {
     CSSParser parser(context, string);
     auto ruleType = context.enclosingRuleType.value_or(StyleRuleType::Style);
@@ -216,7 +219,7 @@ bool CSSParser::parseDeclarationList(MutableStyleProperties& declaration, const 
     return declaration.addParsedProperties(results);
 }
 
-RefPtr<StyleRuleBase> CSSParser::parseRule(const String& string, const CSSParserContext& context, StyleSheetContents* styleSheet, AllowedRules allowedRules, CSSParserEnum::NestedContext nestedContext)
+RefPtr<StyleRuleBase> CSSParser::parseRule(StringView string, const CSSParserContext& context, StyleSheetContents* styleSheet, AllowedRules allowedRules, CSSParserEnum::NestedContext nestedContext)
 {
     CSSParser parser(context, string, styleSheet, nullptr, nestedContext);
     CSSParserTokenRange range = parser.tokenizer()->tokenRange();
@@ -236,13 +239,13 @@ RefPtr<StyleRuleBase> CSSParser::parseRule(const String& string, const CSSParser
     return rule;
 }
 
-RefPtr<StyleRuleKeyframe> CSSParser::parseKeyframeRule(const String& string, const CSSParserContext& context)
+RefPtr<StyleRuleKeyframe> CSSParser::parseKeyframeRule(StringView string, const CSSParserContext& context)
 {
     RefPtr keyframe = parseRule(string, context, nullptr, CSSParser::AllowedRules::KeyframeRules);
     return downcast<StyleRuleKeyframe>(keyframe.get());
 }
 
-RefPtr<StyleRuleNestedDeclarations> CSSParser::parseNestedDeclarations(const CSSParserContext&context , const String& string)
+RefPtr<StyleRuleNestedDeclarations> CSSParser::parseNestedDeclarations(StringView string, const CSSParserContext& context)
 {
     auto properties = MutableStyleProperties::createEmpty();
     if (!parseDeclarationList(properties, string , context))
@@ -251,7 +254,7 @@ RefPtr<StyleRuleNestedDeclarations> CSSParser::parseNestedDeclarations(const CSS
     return StyleRuleNestedDeclarations::create(WTF::move(properties));
 }
 
-void CSSParser::parseStyleSheet(const String& string, const CSSParserContext& context, StyleSheetContents& styleSheet)
+void CSSParser::parseStyleSheet(StringView string, const CSSParserContext& context, StyleSheetContents& styleSheet)
 {
     CSSParser parser(context, string, &styleSheet, nullptr);
     bool firstRuleValid = parser.consumeRuleList(parser.tokenizer()->tokenRange(), RuleList::TopLevel, [&](Ref<StyleRuleBase> rule) {
@@ -269,35 +272,34 @@ CSSSelectorList CSSParser::parsePageSelector(CSSParserTokenRange range, StyleShe
 {
     // We only support a small subset of the css-page spec.
     range.consumeWhitespace();
-    AtomString typeSelector;
-    if (range.peek().type() == IdentToken)
-        typeSelector = range.consume().value().toAtomString();
 
-    StringView pseudo;
-    if (range.peek().type() == ColonToken) {
+    // https://drafts.csswg.org/css-page/#syntax-page-selector
+    // <page-selector> = [ <ident-token>? <pseudo-page>* ]!, with no whitespace between components.
+    std::unique_ptr<MutableCSSSelector> selector;
+    if (range.peek().type() == IdentToken) {
+        auto& defaultNamespace = styleSheet ? styleSheet->defaultNamespace() : starAtom();
+        selector = makeUnique<MutableCSSSelector>(QualifiedName(nullAtom(), range.consume().value().toAtomString(), defaultNamespace));
+    }
+
+    while (range.peek().type() == ColonToken) {
         range.consume();
         if (range.peek().type() != IdentToken)
             return { };
-        pseudo = range.consume().value();
+        auto pseudo = MutableCSSSelector::parsePagePseudoSelector(range.consume().value());
+        if (!pseudo)
+            return { };
+        if (selector)
+            selector->prependInComplexSelector(CSSSelector::Relation::Subselector, WTF::move(pseudo));
+        else
+            selector = WTF::move(pseudo);
     }
 
     range.consumeWhitespace();
     if (!range.atEnd())
         return { }; // Parse error; extra tokens in @page selector
 
-    std::unique_ptr<MutableCSSSelector> selector;
-    if (!typeSelector.isNull() && pseudo.isNull())
-        selector = makeUnique<MutableCSSSelector>(QualifiedName(nullAtom(), typeSelector, styleSheet->defaultNamespace()));
-    else {
+    if (!selector)
         selector = makeUnique<MutableCSSSelector>();
-        if (!pseudo.isNull()) {
-            selector = std::unique_ptr<MutableCSSSelector>(MutableCSSSelector::parsePagePseudoSelector(pseudo));
-            if (!selector || selector->match() != CSSSelector::Match::PagePseudoClass)
-                return { };
-        }
-        if (!typeSelector.isNull())
-            selector->appendTagInComplexSelector(QualifiedName(nullAtom(), typeSelector, styleSheet->defaultNamespace()));
-    }
 
     selector->setForPage();
     return CSSSelectorList { MutableCSSSelectorList::from(WTF::move(selector)) };
@@ -310,15 +312,19 @@ bool CSSParser::supportsDeclaration(CSSParserTokenRange& range)
     // We create a new nesting context to isolate the parsing of the @supports(...) prelude from declarations before or after.
     // This only concerns the prelude,
     // (the content of the block will also be in its own nesting context but it's not done here (cf consumeRegularRuleList))
+    // Suppress the observer during condition evaluation because this is a speculative parse to test declaration validity,
+    // not an actual property declaration in the stylesheet. This prevents the declaration from erroneously showing up as a
+    // member of an @supports rule with a CSSNestedDeclaration in Web Inspector.
+    SetForScope suppressObserver(m_observerWrapper, decltype(m_observerWrapper) { nullptr });
     runInNewNestingContext([&] {
         ASSERT(topContext().m_parsedProperties.isEmpty());
-        result = consumeDeclaration(range, StyleRuleType::Style);
+        result = consumeDeclaration(range, StyleRuleType::Style).isValid;
     });
 
     return result;
 }
 
-void CSSParser::parseDeclarationListForInspector(const String& declaration, const CSSParserContext& context, CSSParserObserver& observer)
+void CSSParser::parseDeclarationListForInspector(StringView declaration, const CSSParserContext& context, CSSParserObserver& observer)
 {
     Ref wrapper = CSSParserObserverWrapper::create(observer);
     CSSParser parser(context, declaration, nullptr, wrapper.ptr());
@@ -327,7 +333,7 @@ void CSSParser::parseDeclarationListForInspector(const String& declaration, cons
     parser.consumeDeclarationList(parser.tokenizer()->tokenRange(), StyleRuleType::Style);
 }
 
-void CSSParser::parseStyleSheetForInspector(const String& string, const CSSParserContext& context, StyleSheetContents& styleSheet, CSSParserObserver& observer)
+void CSSParser::parseStyleSheetForInspector(StringView string, const CSSParserContext& context, StyleSheetContents& styleSheet, CSSParserObserver& observer)
 {
     Ref wrapper = CSSParserObserverWrapper::create(observer);
     CSSParser parser(context, string, &styleSheet, wrapper.ptr());
@@ -339,7 +345,7 @@ void CSSParser::parseStyleSheetForInspector(const String& string, const CSSParse
     styleSheet.setHasSyntacticallyValidCSSHeader(firstRuleValid);
 }
 
-static CSSParser::AllowedRules NODELETE computeNewAllowedRules(CSSParser::AllowedRules allowedRules, StyleRuleBase* rule)
+NODELETE static CSSParser::AllowedRules computeNewAllowedRules(CSSParser::AllowedRules allowedRules, StyleRuleBase* rule)
 {
     if (!rule || allowedRules == CSSParser::AllowedRules::FontFeatureValuesRules || allowedRules == CSSParser::AllowedRules::KeyframeRules || allowedRules == CSSParser::AllowedRules::NoRules)
         return allowedRules;
@@ -499,6 +505,10 @@ RefPtr<StyleRuleBase> CSSParser::consumeAtRule(CSSParserTokenRange& range, Allow
         return consumePositionTryRule(prelude, block);
     case CSSAtRuleFunction:
         return consumeFunctionRule(prelude, block);
+#if ENABLE(SPATIAL_PORTAL)
+    case CSSAtRuleEnvironmentMap:
+        return consumeEnvironmentMapRule(prelude, block);
+#endif
     default:
         return nullptr; // Parse error, unrecognised at-rule with block
     }
@@ -618,9 +628,24 @@ static std::optional<CascadeLayerName> consumeCascadeLayerName(CSSParserTokenRan
 
 RefPtr<StyleRuleImport> CSSParser::consumeImportRule(CSSParserTokenRange prelude)
 {
-    AtomString uri(consumeStringOrURI(prelude));
-    if (uri.isNull())
-        return nullptr; // Parse error, expected string or URI
+    // @import [ <url> | <string> ] [ layer | layer(<layer-name>) ]? <import-conditions> ;
+    // <import-conditions> = [ supports( [ <supports-condition> | <declaration> ] ) ]? <media-query-list>?
+    // https://drafts.csswg.org/css-cascade-5/#at-import
+
+    // [ <url> | <string> ]
+    auto url = [&] -> std::optional<CSS::URL> {
+        if (prelude.peek().type() == StringToken)
+            return CSS::URL { .specified = prelude.consumeIncludingWhitespace().value().toString(), .resolved = { }, .modifiers = { } };
+
+        auto state = CSS::PropertyParserState { .context = m_context };
+        return CSSPropertyParserHelpers::consumeURLRaw(prelude, state, {
+            CSSPropertyParserHelpers::AllowedURLModifiers::CrossOrigin,
+            CSSPropertyParserHelpers::AllowedURLModifiers::Integrity,
+            CSSPropertyParserHelpers::AllowedURLModifiers::ReferrerPolicy,
+        });
+    }();
+    if (!url)
+        return nullptr;
 
     if (RefPtr observerWrapper = m_observerWrapper.get()) {
         unsigned endOffset = observerWrapper->endOffset(prelude);
@@ -632,7 +657,8 @@ RefPtr<StyleRuleImport> CSSParser::consumeImportRule(CSSParserTokenRange prelude
 
     prelude.consumeWhitespace();
 
-    auto consumeCascadeLayer = [&]() -> std::optional<CascadeLayerName> {
+    // [ layer | layer(<layer-name>) ]?
+    auto consumeCascadeLayer = [&] -> std::optional<CascadeLayerName> {
         auto& token = prelude.peek();
         if (token.type() == FunctionToken && equalLettersIgnoringASCIICase(token.value(), "layer"_s)) {
             auto savedPreludeForFailure = prelude;
@@ -651,7 +677,8 @@ RefPtr<StyleRuleImport> CSSParser::consumeImportRule(CSSParserTokenRange prelude
         return { };
     };
 
-    auto consumeSupports = [&] () -> std::optional<StyleRuleImport::SupportsCondition> {
+    // [ supports( [ <supports-condition> | <declaration> ] ) ]?
+    auto consumeSupports = [&] -> std::optional<StyleRuleImport::SupportsCondition> {
         auto& token = prelude.peek();
         if (token.type() == FunctionToken && equalLettersIgnoringASCIICase(token.value(), "supports"_s)) {
             auto arguments = CSSPropertyParserHelpers::consumeFunction(prelude);
@@ -667,9 +694,11 @@ RefPtr<StyleRuleImport> CSSParser::consumeImportRule(CSSParserTokenRange prelude
     auto supports = consumeSupports();
     if (!supports)
         return nullptr; // Discard import rule with incorrect syntax.
+
+    // <media-query-list>?
     auto mediaQueries = MQ::MediaQueryParser::parse(prelude, m_context);
 
-    return StyleRuleImport::create(uri, WTF::move(mediaQueries), WTF::move(cascadeLayerName), WTF::move(*supports));
+    return StyleRuleImport::create(WTF::move(*url), WTF::move(mediaQueries), WTF::move(cascadeLayerName), WTF::move(*supports));
 }
 
 RefPtr<StyleRuleNamespace> CSSParser::consumeNamespaceRule(CSSParserTokenRange prelude)
@@ -685,9 +714,9 @@ RefPtr<StyleRuleNamespace> CSSParser::consumeNamespaceRule(CSSParserTokenRange p
     return StyleRuleNamespace::create(namespacePrefix, uri);
 }
 
-void CSSParser::runInNewNestingContext(auto&& run)
+void CSSParser::runInNewNestingContext(NOESCAPE const auto& run)
 {
-    m_nestingContextStack.append(NestingContext { });
+    m_nestingContextStack.constructAndAppend();
     run();
     m_nestingContextStack.removeLast();
 }
@@ -790,7 +819,7 @@ RefPtr<StyleRuleFontFace> CSSParser::consumeFontFaceRule(CSSParserTokenRange pre
 
 // The associated number represents the maximum number of allowed values for this font-feature-values type.
 // No value means unlimited (for styleset).
-static std::pair<FontFeatureValuesType, std::optional<unsigned>> NODELETE fontFeatureValuesTypeMappings(CSSAtRuleID id)
+NODELETE static std::pair<FontFeatureValuesType, std::optional<unsigned>> fontFeatureValuesTypeMappings(CSSAtRuleID id)
 {
     switch (id) {
     case CSSAtRuleStyleset:
@@ -944,7 +973,7 @@ RefPtr<StyleRuleFontPaletteValues> CSSParser::consumeFontPaletteValuesRule(CSSPa
             if (RefPtr fontFamilyNameValue = dynamicDowncast<CSSFontFamilyNameValue>(value))
                 fontFamilies.append(fontFamilyNameValue->fontFamilyName().value);
         };
-        RefPtr cssFontFamily = properties->getPropertyCSSValue(CSSPropertyFontFamily);
+        RefPtr cssFontFamily = properties->getPropertyCSSValue(CSSPropertyID::FontFamily);
         if (!cssFontFamily)
             return fontFamilies;
         if (RefPtr families = dynamicDowncast<CSSValueList>(*cssFontFamily)) {
@@ -957,7 +986,7 @@ RefPtr<StyleRuleFontPaletteValues> CSSParser::consumeFontPaletteValuesRule(CSSPa
     }();
 
     std::optional<FontPaletteIndex> basePalette;
-    if (auto basePaletteValue = properties->getPropertyCSSValue(CSSPropertyBasePalette)) {
+    if (auto basePaletteValue = properties->getPropertyCSSValue(CSSPropertyID::BasePalette)) {
         if (auto* primitiveValue = dynamicDowncast<CSSPrimitiveValue>(*basePaletteValue)) {
             // FIXME: This should not be using `deprecatedToStyleFromCSSValue`. CSS Fonts 4 specifies how @font-palette-value descriptors with numeric types should be resolved, stating:
             //   "Math functions, such as calc(), and also var(), and env(), are valid within
@@ -969,10 +998,10 @@ RefPtr<StyleRuleFontPaletteValues> CSSParser::consumeFontPaletteValuesRule(CSSPa
                 basePalette = FontPaletteIndex(resolvedInteger->value);
         } else if (auto* keywordValue = dynamicDowncast<CSSKeywordValue>(*basePaletteValue)) {
             switch (keywordValue->valueID()) {
-            case CSSValueLight:
+            case CSSValueID::Light:
                 basePalette = FontPaletteIndex(FontPaletteIndex::Type::Light);
                 break;
-            case CSSValueDark:
+            case CSSValueID::Dark:
                 basePalette = FontPaletteIndex(FontPaletteIndex::Type::Dark);
                 break;
             default:
@@ -982,7 +1011,7 @@ RefPtr<StyleRuleFontPaletteValues> CSSParser::consumeFontPaletteValuesRule(CSSPa
     }
 
     Vector<FontPaletteValues::OverriddenColor> overrideColors;
-    if (auto overrideColorsValue = properties->getPropertyCSSValue(CSSPropertyOverrideColors)) {
+    if (auto overrideColorsValue = properties->getPropertyCSSValue(CSSPropertyID::OverrideColors)) {
         overrideColors = WTF::compactMap(downcast<CSSValueList>(*overrideColorsValue), [](const auto& item) -> std::optional<FontPaletteValues::OverriddenColor> {
             Ref pair = downcast<CSSValuePair>(item);
             Ref first = pair->first();
@@ -1017,7 +1046,7 @@ RefPtr<StyleRuleKeyframes> CSSParser::consumeKeyframesRule(CSSParserTokenRange p
         // According to the CSS Values specification, identifier-based keyframe names
         // are not allowed to be CSS wide keywords or "default". And CSS Animations
         // additionally excludes the "none" keyword.
-        if (!isValidCustomIdentifier(nameToken.id()) || nameToken.id() == CSSValueNone)
+        if (!isValidCustomIdentifierForKeyframeName(nameToken.id()))
             return nullptr;
     } else if (nameToken.type() != StringToken)
         return nullptr; // Parse error; expected ident token or string in @keyframes header
@@ -1031,13 +1060,15 @@ RefPtr<StyleRuleKeyframes> CSSParser::consumeKeyframesRule(CSSParserTokenRange p
         observerWrapper->observer().startRuleHeader(StyleRuleType::Keyframes, observerWrapper->startOffset(rangeCopy));
         observerWrapper->observer().endRuleHeader(observerWrapper->endOffset(prelude));
         observerWrapper->observer().startRuleBody(observerWrapper->previousTokenStartOffset(block));
-        observerWrapper->observer().endRuleBody(observerWrapper->endOffset(block));
     }
 
     auto keyframeRule = StyleRuleKeyframes::create(name);
     consumeRuleList(block, RuleList::Keyframes, [keyframeRule](Ref<StyleRuleBase> keyframe) {
         keyframeRule->parserAppendKeyframe(downcast<const StyleRuleKeyframe>(keyframe.ptr()));
     });
+
+    if (RefPtr observerWrapper = m_observerWrapper.get())
+        observerWrapper->observer().endRuleBody(observerWrapper->endOffset(block));
 
     keyframeRule->shrinkToFit();
     return keyframeRule;
@@ -1075,10 +1106,10 @@ RefPtr<StyleRuleCounterStyle> CSSParser::consumeCounterStyleRule(CSSParserTokenR
     }
 
     auto declarations = consumeDeclarationListInNewNestingContext(block, StyleRuleType::CounterStyle);
-    auto descriptors = CSSCounterStyleDescriptors::create(name, createStyleProperties(declarations, m_context.mode));
+    auto descriptors = CSSCounterStyleDescriptors::create(WTF::move(name), createStyleProperties(declarations, m_context.mode));
     if (!descriptors.isValid())
         return nullptr;
-    return StyleRuleCounterStyle::create(name, WTF::move(descriptors));
+    return StyleRuleCounterStyle::create(WTF::move(descriptors));
 }
 
 RefPtr<StyleRuleViewTransition> CSSParser::consumeViewTransitionRule(CSSParserTokenRange prelude, CSSParserTokenRange block)
@@ -1097,6 +1128,30 @@ RefPtr<StyleRuleViewTransition> CSSParser::consumeViewTransitionRule(CSSParserTo
     auto declarations = consumeDeclarationListInNewNestingContext(block, StyleRuleType::ViewTransition);
     return StyleRuleViewTransition::create(createStyleProperties(declarations, m_context.mode));
 }
+
+#if ENABLE(SPATIAL_PORTAL)
+
+RefPtr<StyleRuleEnvironmentMap> CSSParser::consumeEnvironmentMapRule(CSSParserTokenRange prelude, CSSParserTokenRange block)
+{
+    if (!m_context.propertySettings.spatialPortalEnabled)
+        return nullptr;
+
+    if (!prelude.atEnd())
+        return nullptr;
+
+    if (RefPtr observerWrapper = m_observerWrapper.get()) {
+        unsigned endOffset = observerWrapper->endOffset(prelude);
+        observerWrapper->observer().startRuleHeader(StyleRuleType::EnvironmentMap, observerWrapper->startOffset(prelude));
+        observerWrapper->observer().endRuleHeader(endOffset);
+        observerWrapper->observer().startRuleBody(endOffset);
+        observerWrapper->observer().endRuleBody(endOffset);
+    }
+
+    auto declarations = consumeDeclarationListInNewNestingContext(block, StyleRuleType::EnvironmentMap);
+    return StyleRuleEnvironmentMap::create(createStyleProperties(declarations, m_context.mode));
+}
+
+#endif // ENABLE(SPATIAL_PORTAL)
 
 RefPtr<StyleRulePositionTry> CSSParser::consumePositionTryRule(CSSParserTokenRange prelude, CSSParserTokenRange block)
 {
@@ -1165,11 +1220,12 @@ RefPtr<StyleRuleFunction> CSSParser::consumeFunctionRule(CSSParserTokenRange pre
             if (parametersRange.peek().type() == ColonToken) {
                 parametersRange.consumeIncludingWhitespace();
                 // <default-value> = <declaration-value>
+                // A comma only separates parameters at the top level, so blocks are consumed whole.
                 auto defaultRangeStart = parametersRange;
                 while (!parametersRange.atEnd() && parametersRange.peek().type() != CommaToken) {
                     if (parametersRange.peek().type() == DelimiterToken && parametersRange.peek().delimiter() == '!')
                         return { };
-                    parametersRange.consumeIncludingWhitespace();
+                    parametersRange.consumeComponentValue();
                 }
 
                 auto defaultRange = defaultRangeStart.rangeUntil(parametersRange);
@@ -1415,13 +1471,13 @@ RefPtr<StyleRuleProperty> CSSParser::consumePropertyRule(CSSParserTokenRange pre
 
     for (auto& property : declarations) {
         switch (property.id()) {
-        case CSSPropertySyntax:
+        case CSSPropertyID::Syntax:
             descriptor.syntax = protect(downcast<CSSStringValue>(*property.value()))->string().value;
             continue;
-        case CSSPropertyInherits:
-            descriptor.inherits = isValueID(property.value(), CSSValueTrue);
+        case CSSPropertyID::Inherits:
+            descriptor.inherits = isValueID(property.value(), CSSValueID::True);
             break;
-        case CSSPropertyInitialValue:
+        case CSSPropertyID::InitialValue:
             descriptor.initialValue = protect(downcast<CSSCustomPropertyValue>(*property.value()))->asVariableData();
             break;
         default:
@@ -1467,13 +1523,14 @@ RefPtr<StyleRuleProperty> CSSParser::consumePropertyRule(CSSParserTokenRange pre
 
 RefPtr<StyleRuleKeyframe> CSSParser::consumeKeyframeStyleRule(CSSParserTokenRange prelude, CSSParserTokenRange block)
 {
+    auto originalPrelude = prelude;
     auto state = CSS::PropertyParserState { .context = m_context };
     auto keyList = CSSPropertyParserHelpers::consumeKeyframeKeyList(prelude, state);
     if (keyList.isEmpty())
         return nullptr;
 
     if (RefPtr observerWrapper = m_observerWrapper.get()) {
-        observerWrapper->observer().startRuleHeader(StyleRuleType::Keyframe, observerWrapper->startOffset(prelude));
+        observerWrapper->observer().startRuleHeader(StyleRuleType::Keyframe, observerWrapper->startOffset(originalPrelude));
         observerWrapper->observer().endRuleHeader(observerWrapper->endOffset(prelude));
     }
 
@@ -1523,7 +1580,7 @@ static void validateUserAgentSheetSelector(const CSSSelectorList& selectorList)
         }
         // Don't use subject position :is(foo, bar) and similar on UA sheet before we have good optimizations for them.
         // Selectors like this should be expanded manually.
-        ASSERT_WITH_MESSAGE(hasBucketedSelector || !hasLogicalCombination, "Subject position selector list in '%s' not allowed in user-agent stylesheet", complexSelector.selectorText().utf8().data());
+        ASSERT_WITH_MESSAGE(hasBucketedSelector || !hasLogicalCombination, "Subject position selector list in '%s' not allowed in user-agent stylesheet", makeUTF8CString(complexSelector.selectorText()));
     };
 
     for (auto& complexSelector : selectorList)
@@ -1631,7 +1688,7 @@ void CSSParser::consumeBlockContent(CSSParserTokenRange range, StyleRuleType rul
     while (!range.atEnd()) {
         const auto initialRange = range;
 
-        auto consumeNestedRuleOrInvalidSyntax = [&] {
+        auto consumeNestedRuleOrInvalidSyntax = [&] -> bool {
             if (blockAllowedRules.contains(BlockAllowedRule::QualifiedRules)) {
                 ASSERT(isStyleNestedContext());
                 // For block, we try to consume a qualified rule (~= a style rule).
@@ -1639,17 +1696,19 @@ void CSSParser::consumeBlockContent(CSSParserTokenRange range, StyleRuleType rul
                 // in the case of invalid syntax.
                 RefPtr rule = consumeQualifiedRule(range, AllowedRules::RegularRules);
                 if (!rule)
-                    return;
+                    return false;
                 if (!rule->isStyleRule())
-                    return;
+                    return false;
                 storeDeclarations();
                 topContext().m_parsedRules.append(rule.releaseNonNull());
-            } else {
-                // https://drafts.csswg.org/css-syntax/#typedef-declaration-list
-                // For declaration list, we consume invalid tokens until next recovery point.
-                range = initialRange;
-                consumeUntilSemicolon();
+                return true;
             }
+
+            // https://drafts.csswg.org/css-syntax/#typedef-declaration-list
+            // For declaration list, we consume invalid tokens until next recovery point.
+            range = initialRange;
+            consumeUntilSemicolon();
+            return false;
         };
 
         switch (range.peek().type()) {
@@ -1667,7 +1726,7 @@ void CSSParser::consumeBlockContent(CSSParserTokenRange range, StyleRuleType rul
             consumeUntilSemicolon();
 
             auto declarationRange = declarationStart.rangeUntil(range);
-            auto isValidDeclaration = consumeDeclaration(declarationRange, ruleType);
+            auto [isValidDeclaration, deferredInvalidDeclaration] = consumeDeclaration(declarationRange, ruleType);
 
             if (useObserver)
                 observerWrapper->skipCommentsBefore(range, false);
@@ -1675,7 +1734,12 @@ void CSSParser::consumeBlockContent(CSSParserTokenRange range, StyleRuleType rul
             if (!isValidDeclaration) {
                 // If it's not a valid declaration, we rewind the parser and try to parse it as a nested style rule.
                 range = initialRange;
-                consumeNestedRuleOrInvalidSyntax();
+                bool didConsumeNestedRule = consumeNestedRuleOrInvalidSyntax();
+
+                // Text like `a:hover { ... }` starts like a declaration but may be consumed as a nested style rule instead.
+                // Only notify the observer of an invalid declaration if it was not consumed as a nested style rule.
+                if (deferredInvalidDeclaration && !didConsumeNestedRule)
+                    observerWrapper->observer().observeProperty(deferredInvalidDeclaration->startOffset, deferredInvalidDeclaration->endOffset, deferredInvalidDeclaration->isImportant, false);
             }
             break;
         }
@@ -1778,7 +1842,7 @@ IsImportant CSSParser::consumeTrailingImportantAndWhitespace(CSSParserTokenRange
 }
 
 // Check if a CSS rule type does not allow declarations with !important.
-static bool NODELETE ruleDoesNotAllowImportant(StyleRuleType type)
+NODELETE static bool ruleDoesNotAllowImportant(StyleRuleType type)
 {
     return type == StyleRuleType::CounterStyle
         || type == StyleRuleType::FontFace
@@ -1786,11 +1850,12 @@ static bool NODELETE ruleDoesNotAllowImportant(StyleRuleType type)
         || type == StyleRuleType::Keyframe
         || type == StyleRuleType::PositionTry
         || type == StyleRuleType::ViewTransition
+        || type == StyleRuleType::EnvironmentMap
         || type == StyleRuleType::Function;
 }
 
 // https://drafts.csswg.org/css-syntax/#consume-declaration
-bool CSSParser::consumeDeclaration(CSSParserTokenRange range, StyleRuleType ruleType)
+auto CSSParser::consumeDeclaration(CSSParserTokenRange range, StyleRuleType ruleType) -> ConsumeDeclarationResult
 {
     CSSParserTokenRange rangeCopy = range; // For inspector callbacks
 
@@ -1798,50 +1863,59 @@ bool CSSParser::consumeDeclaration(CSSParserTokenRange range, StyleRuleType rule
     auto& token = range.consumeIncludingWhitespace();
     auto propertyID = token.parseAsCSSPropertyID();
     if (range.consume().type() != ColonToken)
-        return false; // Parse error
+        return { }; // Parse error
 
     range.consumeWhitespace();
 
     auto important = consumeTrailingImportantAndWhitespace(range);
     if (important == IsImportant::Yes && ruleDoesNotAllowImportant(ruleType))
-        return false;
+        return { };
 
     const size_t oldPropertiesCount = topContext().m_parsedProperties.size();
     auto didParseNewProperties = [&] {
         return topContext().m_parsedProperties.size() != oldPropertiesCount;
     };
 
+    // In @page, `size` aliases the always-exposed `page-size` descriptor; remap
+    // before the isExposed() check so gating the shorthand can't disable it.
+    if (ruleType == StyleRuleType::Page && propertyID == CSSPropertyID::Size)
+        propertyID = CSSPropertyID::PageSize;
+
     if (!isExposed(propertyID, &m_context.propertySettings))
-        propertyID = CSSPropertyInvalid;
+        propertyID = CSSPropertyID::Invalid;
 
     // @position-try doesn't allow custom properties.
     // FIXME: maybe make this logic more elegant?
-    if (propertyID == CSSPropertyInvalid && CSSSubstitutionParser::isValidCustomPropertyName(token) && ruleType != StyleRuleType::PositionTry) {
+    if (propertyID == CSSPropertyID::Invalid && CSSSubstitutionParser::isValidCustomPropertyName(token) && ruleType != StyleRuleType::PositionTry) {
         AtomString variableName = token.value().toAtomString();
         consumeCustomPropertyValue(range, variableName, important);
     }
 
-    if (propertyID != CSSPropertyInvalid)
+    if (propertyID != CSSPropertyID::Invalid)
         consumeDeclarationValue(range, propertyID, important, ruleType);
 
     RefPtr observerWrapper = m_observerWrapper.get();
     if (observerWrapper&& (ruleType == StyleRuleType::Style || ruleType == StyleRuleType::Keyframe || ruleType == StyleRuleType::Page)) {
-        observerWrapper->observer().observeProperty(
-            observerWrapper->startOffset(rangeCopy), observerWrapper->endOffset(rangeCopy),
-            important == IsImportant::Yes, didParseNewProperties());
+        auto startOffset = observerWrapper->startOffset(rangeCopy);
+        auto endOffset = observerWrapper->endOffset(rangeCopy);
+        bool isImportant = important == IsImportant::Yes;
+        // The caller notifies the observer of an invalid declaration once it knows it was not consumed as a nested style rule instead.
+        if (!didParseNewProperties())
+            return { false, { { startOffset, endOffset, isImportant } } };
+        observerWrapper->observer().observeProperty(startOffset, endOffset, isImportant, true);
     }
 
-    return didParseNewProperties();
+    return { didParseNewProperties(), std::nullopt };
 }
 
 void CSSParser::consumeCustomPropertyValue(CSSParserTokenRange range, const AtomString& variableName, IsImportant important)
 {
     if (range.atEnd())
-        topContext().m_parsedProperties.append(CSSProperty(CSSPropertyCustom, CSSCustomPropertyValue::createEmpty(variableName), important));
+        topContext().m_parsedProperties.append(CSSProperty(CSSPropertyID::Custom, CSSCustomPropertyValue::createEmpty(variableName), important));
     else {
         auto namespaceMap = m_styleSheet ? m_styleSheet->namespacePrefixMap() : CSSNamespacePrefixMap { };
         if (auto value = CSSSubstitutionParser::parseDeclarationValue(variableName, range, m_context, namespaceMap))
-            topContext().m_parsedProperties.append(CSSProperty(CSSPropertyCustom, value.releaseNonNull(), important));
+            topContext().m_parsedProperties.append(CSSProperty(CSSPropertyID::Custom, value.releaseNonNull(), important));
     }
 }
 

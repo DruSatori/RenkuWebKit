@@ -38,8 +38,7 @@
 #include "StylePrimitiveNumericTypes+CSSValueConversion.h"
 #include "StylePrimitiveNumericTypes+CSSValueCreation.h"
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 // MARK: - Conversion
 
@@ -61,7 +60,7 @@ auto CSSValueConversion<MaskBorderWidth>::operator()(BuilderState& state, const 
         return toStyle(widthValue->widths(), state);
 
     // Values coming from CSS Typed OM may not have been converted to a CSSMaskBorderWidthValue.
-    if (isValueID(value, CSSValueAuto))
+    if (isValueID(value, CSSValueID::Auto))
         return CSS::Keyword::Auto { };
 
     RefPtr primitiveValue = requiredDowncast<CSSPrimitiveValue>(state, value);
@@ -143,5 +142,4 @@ auto Blending<MaskBorderWidth>::blend(const MaskBorderWidth& a, const MaskBorder
     };
 }
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

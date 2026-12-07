@@ -28,10 +28,10 @@
 #include <WebCore/InlineContentBreaker.h>
 #include <WebCore/InlineDisplayContent.h>
 #include <WebCore/InlineLevelBox.h>
+#include <WebCore/InlineLineRun.h>
 #include <wtf/Range.h>
 
-namespace WebCore {
-namespace Layout {
+namespace WebCore::Layout {
 
 class InlineFormattingContext;
 class Line;
@@ -42,7 +42,7 @@ class RubyFormattingContext {
 public:
     // Line building
     static InlineLayoutUnit annotationBoxLogicalWidth(const Box& rubyBaseLayoutBox, InlineFormattingContext&);
-    static InlineLayoutUnit baseEndAdditionalLogicalWidth(const Box& rubyBaseLayoutBox, const Line::RunList&, const InlineContentBreaker::ContinuousContent::RunList&, InlineFormattingContext&);
+    static InlineLayoutUnit baseEndAdditionalLogicalWidth(const Box& rubyBaseLayoutBox, const LineRunList&, const InlineContentBreaker::ContinuousContent::RunList&, InlineFormattingContext&);
     static HashMap<const Box*, InlineLayoutUnit> applyRubyAlign(Line&, InlineFormattingContext&);
     static InlineLayoutUnit applyRubyAlignOnAnnotationBox(Line&, InlineLayoutUnit spaceToDistribute, InlineFormattingContext&);
 
@@ -60,8 +60,8 @@ public:
     static void adjustAnnotationContentWithAlignmentOffset(std::span<InlineDisplay::Box>, InlineLayoutUnit alignmentOffset, InlineFormattingContext&);
 
     // Miscellaneous helpers
-    static bool NODELETE hasInterlinearAnnotation(const Box& rubyBaseLayoutBox);
-    static bool NODELETE hasInterCharacterAnnotation(const Box& rubyBaseLayoutBox);
+    NODELETE static bool hasInterlinearAnnotation(const Box& rubyBaseLayoutBox);
+    NODELETE static bool hasInterCharacterAnnotation(const Box& rubyBaseLayoutBox);
 
 private:
     using MaximumLayoutBoundsStretchMap = HashMap<const InlineLevelBox*, InlineLevelBox::AscentAndDescent>;
@@ -72,5 +72,4 @@ private:
     static InlineLayoutUnit overhangForAnnotationAfter(const Box& rubyBaseLayoutBox, WTF::Range<size_t> rubyBaseRange, std::span<InlineDisplay::Box>, InlineLayoutUnit lineLogicalHeight, InlineFormattingContext&);
 };
 
-} // namespace Layout
-} // namespace WebCore
+} // namespace WebCore::Layout

@@ -27,8 +27,7 @@
 #include <WebCore/CSSGridTrackBreadth.h>
 #include <WebCore/CSSPrimitiveNumericTypes.h>
 
-namespace WebCore {
-namespace CSS {
+namespace WebCore::CSS {
 
 // <minmax()> = minmax( <inflexible-breadth> , <track-breadth> )
 //            | minmax( <fixed-breadth>      , <track-breadth> )
@@ -39,7 +38,7 @@ struct GridMinMaxFunctionParameters {
 
     bool operator==(const GridMinMaxFunctionParameters&) const = default;
 };
-using GridMinMaxFunction = FunctionNotation<CSSValueMinmax, GridMinMaxFunctionParameters>;
+using GridMinMaxFunction = FunctionNotation<CSSValueID::Minmax, GridMinMaxFunctionParameters>;
 
 template<size_t I> const auto& get(const GridMinMaxFunctionParameters& value)
 {
@@ -55,7 +54,7 @@ struct GridFitContentFunctionParameters {
 
     bool operator==(const GridFitContentFunctionParameters&) const = default;
 };
-using GridFitContentFunction = FunctionNotation<CSSValueFitContent, GridFitContentFunctionParameters>;
+using GridFitContentFunction = FunctionNotation<CSSValueID::FitContent, GridFitContentFunctionParameters>;
 DEFINE_TYPE_WRAPPER_GET(GridFitContentFunctionParameters, value);
 
 
@@ -78,7 +77,7 @@ struct GridTrackSize {
         return false;
     }
 
-    template<typename... F> decltype(auto) switchOn(F&&... f) const
+    template<typename... F> decltype(auto) switchOn(NOESCAPE F&&... f) const
     {
         return WTF::switchOn(m_value, std::forward<F>(f)...);
     }
@@ -89,8 +88,7 @@ private:
     Variant<GridTrackBreadth, GridMinMaxFunction, GridFitContentFunction> m_value;
 };
 
-} // namespace CSS
-} // namespace WebCore
+} // namespace WebCore::CSS
 
 DEFINE_COMMA_SEPARATED_TUPLE_LIKE_CONFORMANCE(WebCore::CSS::GridMinMaxFunctionParameters, 2)
 DEFINE_TUPLE_LIKE_CONFORMANCE_FOR_TYPE_WRAPPER(WebCore::CSS::GridFitContentFunctionParameters)

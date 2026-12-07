@@ -29,8 +29,7 @@
 #include "WasmTypeDefinition.h"
 #include <wtf/Atomics.h>
 
-namespace JSC {
-namespace Wasm {
+namespace JSC::Wasm {
 
 class WasmOpcodeCounter {
     WTF_DEPRECATED_MAKE_FAST_ALLOCATED(WasmOpcodeCounter);
@@ -49,7 +48,7 @@ public:
 
     void dump();
     template<typename OpcodeType, typename OpcodeTypeDump, typename IsRegisteredOpcodeFunctor>
-    void dump(Atomic<uint64_t>* counter, NumberOfRegisteredOpcodes, CounterSize, const IsRegisteredOpcodeFunctor&, const char* prefix, const char* suffix);
+    void dump(Atomic<uint64_t>* counter, NumberOfRegisteredOpcodes, CounterSize, NOESCAPE const IsRegisteredOpcodeFunctor&, const char* prefix, const char* suffix);
 
 private:
     constexpr static std::pair<NumberOfRegisteredOpcodes, CounterSize> m_extendedSIMDOpcodeInfo = countNumberOfWasmExtendedSIMDOpcodes();
@@ -65,7 +64,6 @@ private:
     Atomic<uint64_t> m_baseOpcodeCounter[m_baseOpcodeInfo.second];
 };
 
-} // namespace JSC
 } // namespace JSC::Wasm
 
 #endif // ENABLE(WEBASSEMBLY) && && ENABLE(B3_JIT)

@@ -21,6 +21,7 @@
 #pragma once
 
 #include <bmalloc/BPlatform.h>
+#include <bmalloc/CompactAllocationMode.h>
 #include <bmalloc/Gigacage.h>
 #include <new>
 #include <stdlib.h>
@@ -55,13 +56,16 @@ namespace WTF {
 //          WTF_MAKE_TZONE_ALLOCATED_TEMPLATE_EXPORT
 //          WTF_MAKE_COMPACT_TZONE_ALLOCATED
 //          WTF_MAKE_COMPACT_TZONE_ALLOCATED_EXPORT
+//          WTF_MAKE_STRUCT_COMPACT_TZONE_ALLOCATED
+//          WTF_MAKE_STRUCT_COMPACT_TZONE_ALLOCATED_EXPORT
+//          any of the WTF_MAKE_*TZONE_ALLOCATED_WITH_HEAP_IDENTIFIER variants
 //      then you must use the same TZONE_ALLOCATED annotation as well. If your class is a template, use one of
 //      the template forms (WTF_MAKE_TZONE_ALLOCATED_TEMPLATE or WTF_MAKE_TZONE_ALLOCATED_TEMPLATE_EXPORT).
 //      If your class is not a template, use one of the non-template forms.
 //
 //   3. If your class / struct is particularly memory consuming and if you think tracking footprint of your class
-//      is helpful for memory-reduction work, use WTF_DEPRECATED_MAKE_FAST_ALLOCATED_WITH_HEAP_IDENTIFIER /
-//      WTF_DEPRECATED_MAKE_FAST_ALLOCATED_WITH_HEAP_IDENTIFIER.
+//      is helpful for memory-reduction work, use WTF_MAKE_TZONE_ALLOCATED_WITH_HEAP_IDENTIFIER /
+//      WTF_MAKE_STRUCT_TZONE_ALLOCATED_WITH_HEAP_IDENTIFIER (or one of their variants).
 //
 //   4. For classes / structs that are fixed sized, use a TZONE_ALLOCATED annotation
 //
@@ -87,8 +91,10 @@ namespace WTF {
 //     N.b.: WTF_DEPRECATED_MAKE_FAST_ALLOCATED is for classes and WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED is for structs.
 //     The difference between them is how we use `public:` / `private:` access specifiers in the expanded macro.
 //
-// - WTF_DEPRECATED_MAKE_FAST_ALLOCATED_WITH_HEAP_IDENTIFIER(ClassName)
-// - WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED_WITH_HEAP_IDENTIFIER(ClassName)
+// - WTF_DEPRECATED_MAKE_FAST_ALLOCATED_WITH_HEAP_IDENTIFIER(ClassName, HeapGroup)
+// - WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED_WITH_HEAP_IDENTIFIER(ClassName, HeapGroup)
+//     Deprecated: use WTF_MAKE_TZONE_ALLOCATED_WITH_HEAP_IDENTIFIER and its variants (see below), which behave
+//     the same way with MallocHeapBreakdown enabled and use TZoneMalloc otherwise.
 //     Normally, these are identical to WTF_DEPRECATED_MAKE_FAST_ALLOCATED.
 //     When the MallocHeapBreakdown debugging feature is enabled, these macros act differently. bmalloc is switched
 //     to using system malloc internally, and bmalloc creates a named MallocZone per this annotation. MallocZone allows us to track heap usage
@@ -103,6 +109,8 @@ namespace WTF {
 // - WTF_MAKE_TZONE_ALLOCATED_TEMPLATE_EXPORT(ClassName, exportMacro)
 // - WTF_MAKE_COMPACT_TZONE_ALLOCATED(ClassName)
 // - WTF_MAKE_COMPACT_TZONE_ALLOCATED_EXPORT(ClassName, exportMacro)
+// - WTF_MAKE_STRUCT_COMPACT_TZONE_ALLOCATED(ClassName)
+// - WTF_MAKE_STRUCT_COMPACT_TZONE_ALLOCATED_EXPORT(ClassName, exportMacro)
 //     class / struct / template is allocated from a fixed set of shared libpas heaps with the same size and alignment. Each set of shared heaps is
 //     known as a TZone Group. The particular bucket is selected using SHA 256 hashing on a process startup value along with particulars of the
 //     class / struct being allocated. This sharing provides protections from type confusion and use-after-free bugs, but with less memory overhead of
@@ -124,6 +132,24 @@ namespace WTF {
 //
 //     WTF_MAKE_COMPACT_TZONE_ALLOCATED and WTF_MAKE_COMPACT_TZONE_ALLOCATED_EXPORT are analogs of WTF_MAKE_TZONE_ALLOCATED and
 //     WTF_MAKE_TZONE_ALLOCATED_EXPORT, but or special classes whose object pointers need to be stored in some custom scheme e.g. in CompactPtrs.
+//     WTF_MAKE_STRUCT_COMPACT_TZONE_ALLOCATED and WTF_MAKE_STRUCT_COMPACT_TZONE_ALLOCATED_EXPORT are the same, but for structs, and need
+//     WTF_MAKE_STRUCT_COMPACT_TZONE_ALLOCATED_IMPL(ClassName) in the cpp file.
+//
+// - WTF_MAKE_TZONE_ALLOCATED_WITH_HEAP_IDENTIFIER(ClassName, HeapGroup)
+// - WTF_MAKE_TZONE_ALLOCATED_WITH_HEAP_IDENTIFIER_EXPORT(ClassName, HeapGroup, exportMacro)
+// - WTF_MAKE_STRUCT_TZONE_ALLOCATED_WITH_HEAP_IDENTIFIER(ClassName, HeapGroup)
+// - WTF_MAKE_STRUCT_TZONE_ALLOCATED_WITH_HEAP_IDENTIFIER_EXPORT(ClassName, HeapGroup, exportMacro)
+// - WTF_MAKE_COMPACT_TZONE_ALLOCATED_WITH_HEAP_IDENTIFIER(ClassName, HeapGroup)
+// - WTF_MAKE_COMPACT_TZONE_ALLOCATED_WITH_HEAP_IDENTIFIER_EXPORT(ClassName, HeapGroup, exportMacro)
+// - WTF_MAKE_STRUCT_COMPACT_TZONE_ALLOCATED_WITH_HEAP_IDENTIFIER(ClassName, HeapGroup)
+// - WTF_MAKE_STRUCT_COMPACT_TZONE_ALLOCATED_WITH_HEAP_IDENTIFIER_EXPORT(ClassName, HeapGroup, exportMacro)
+//     Replacements for the deprecated WTF_DEPRECATED_MAKE_*FAST*_ALLOCATED_WITH_HEAP_IDENTIFIER macros.
+//     When MallocHeapBreakdown is enabled, the type is allocated from the named HeapGroup (declared with
+//     DECLARE_ALLOCATOR_WITH_HEAP_IDENTIFIER / DECLARE_COMPACT_ALLOCATOR_WITH_HEAP_IDENTIFIER), exactly as with the deprecated macros.
+//     Otherwise they are identical to the corresponding WTF_MAKE_*TZONE_ALLOCATED macro above and the HeapGroup is ignored.
+//     Like the other TZone annotations, they need the matching _IMPL in the cpp file, e.g.
+//     WTF_MAKE_TZONE_ALLOCATED_WITH_HEAP_IDENTIFIER_IMPL(ClassName); with MallocHeapBreakdown enabled the _IMPL expands to nothing.
+//     The _EXPORT variants only matter when TZoneMalloc is in use; the heap group allocator needs no per-class export.
 
 #if !defined(NDEBUG)
 WTF_EXPORT_PRIVATE void fastSetMaxSingleAllocationSize(size_t);
@@ -132,16 +158,16 @@ WTF_EXPORT_PRIVATE void fastSetMaxSingleAllocationSize(size_t);
 WTF_EXPORT_PRIVATE bool isFastMallocEnabled();
 
 // These functions call CRASH() if an allocation fails.
-WTF_EXPORT_PRIVATE PRESERVE_MOST void* fastMalloc(size_t) RETURNS_NONNULL;
-WTF_EXPORT_PRIVATE void* fastZeroedMalloc(size_t) RETURNS_NONNULL;
-WTF_EXPORT_PRIVATE void* fastCalloc(size_t numElements, size_t elementSize) RETURNS_NONNULL;
+NODELETE WTF_EXPORT_PRIVATE PRESERVE_MOST void* fastMalloc(size_t) RETURNS_NONNULL;
+NODELETE WTF_EXPORT_PRIVATE void* fastZeroedMalloc(size_t) RETURNS_NONNULL;
+NODELETE WTF_EXPORT_PRIVATE void* fastCalloc(size_t numElements, size_t elementSize) RETURNS_NONNULL;
 WTF_EXPORT_PRIVATE void* fastRealloc(void*, size_t) RETURNS_NONNULL;
-WTF_EXPORT_PRIVATE char* fastStrDup(const char*) RETURNS_NONNULL;
-WTF_EXPORT_PRIVATE void* fastMemDup(const void*, size_t);
+NODELETE WTF_EXPORT_PRIVATE char* fastStrDup(const char*) RETURNS_NONNULL;
+NODELETE WTF_EXPORT_PRIVATE void* fastMemDup(const void*, size_t);
 
-WTF_EXPORT_PRIVATE PRESERVE_MOST TryMallocReturnValue tryFastMalloc(size_t);
-WTF_EXPORT_PRIVATE TryMallocReturnValue tryFastZeroedMalloc(size_t);
-WTF_EXPORT_PRIVATE TryMallocReturnValue tryFastCalloc(size_t numElements, size_t elementSize);
+NODELETE WTF_EXPORT_PRIVATE PRESERVE_MOST TryMallocReturnValue tryFastMalloc(size_t);
+NODELETE WTF_EXPORT_PRIVATE TryMallocReturnValue tryFastZeroedMalloc(size_t);
+NODELETE WTF_EXPORT_PRIVATE TryMallocReturnValue tryFastCalloc(size_t numElements, size_t elementSize);
 WTF_EXPORT_PRIVATE TryMallocReturnValue tryFastRealloc(void*, size_t);
 
 WTF_EXPORT_PRIVATE PRESERVE_MOST void fastFree(void*);
@@ -151,24 +177,29 @@ WTF_EXPORT_PRIVATE PRESERVE_MOST void fastFree(void*);
 // instead at those call sites; taking the address of fastFree there is a compile error.
 WTF_EXPORT_PRIVATE void fastFreeCallback(void*);
 
-WTF_EXPORT_PRIVATE PRESERVE_MOST void* fastAlignedMalloc(size_t alignment, size_t) RETURNS_NONNULL;
-WTF_EXPORT_PRIVATE PRESERVE_MOST void* tryFastAlignedMalloc(size_t alignment, size_t);
+// Like fastMalloc and tryFastMalloc, or their compact counterparts, for memory the caller writes from
+// start to end: a helper thread faults a large result in ahead of the writes.
+NODELETE WTF_EXPORT_PRIVATE PRESERVE_MOST void* fastMallocWithBackgroundPrefault(size_t, bmalloc::CompactAllocationMode) RETURNS_NONNULL;
+NODELETE WTF_EXPORT_PRIVATE PRESERVE_MOST TryMallocReturnValue tryFastMallocWithBackgroundPrefault(size_t, bmalloc::CompactAllocationMode);
+
+NODELETE WTF_EXPORT_PRIVATE PRESERVE_MOST void* fastAlignedMalloc(size_t alignment, size_t) RETURNS_NONNULL;
+NODELETE WTF_EXPORT_PRIVATE PRESERVE_MOST void* tryFastAlignedMalloc(size_t alignment, size_t);
 
 // These functions behave like their non-compact counterparts, but guarantee
 // that the pointer returned can be stored as a CompactPtr or PackedPtr.
 
-WTF_EXPORT_PRIVATE PRESERVE_MOST void* fastCompactMalloc(size_t) RETURNS_NONNULL;
-WTF_EXPORT_PRIVATE void* fastCompactZeroedMalloc(size_t) RETURNS_NONNULL;
-WTF_EXPORT_PRIVATE void* fastCompactCalloc(size_t numElements, size_t elementSize) RETURNS_NONNULL;
+NODELETE WTF_EXPORT_PRIVATE PRESERVE_MOST void* fastCompactMalloc(size_t) RETURNS_NONNULL;
+NODELETE WTF_EXPORT_PRIVATE void* fastCompactZeroedMalloc(size_t) RETURNS_NONNULL;
+NODELETE WTF_EXPORT_PRIVATE void* fastCompactCalloc(size_t numElements, size_t elementSize) RETURNS_NONNULL;
 WTF_EXPORT_PRIVATE void* fastCompactRealloc(void*, size_t) RETURNS_NONNULL;
-WTF_EXPORT_PRIVATE PRESERVE_MOST TryMallocReturnValue tryFastCompactMalloc(size_t);
-WTF_EXPORT_PRIVATE TryMallocReturnValue tryFastCompactZeroedMalloc(size_t);
-WTF_EXPORT_PRIVATE TryMallocReturnValue tryFastCompactCalloc(size_t numElements, size_t elementSize);
+NODELETE WTF_EXPORT_PRIVATE PRESERVE_MOST TryMallocReturnValue tryFastCompactMalloc(size_t);
+NODELETE WTF_EXPORT_PRIVATE TryMallocReturnValue tryFastCompactZeroedMalloc(size_t);
+NODELETE WTF_EXPORT_PRIVATE TryMallocReturnValue tryFastCompactCalloc(size_t numElements, size_t elementSize);
 WTF_EXPORT_PRIVATE TryMallocReturnValue tryFastCompactRealloc(void*, size_t);
-WTF_EXPORT_PRIVATE char* fastCompactStrDup(const char*) RETURNS_NONNULL;
-WTF_EXPORT_PRIVATE void* fastCompactMemDup(const void*, size_t);
-WTF_EXPORT_PRIVATE PRESERVE_MOST void* fastCompactAlignedMalloc(size_t alignment, size_t) RETURNS_NONNULL;
-WTF_EXPORT_PRIVATE PRESERVE_MOST void* tryFastCompactAlignedMalloc(size_t alignment, size_t);
+NODELETE WTF_EXPORT_PRIVATE char* fastCompactStrDup(const char*) RETURNS_NONNULL;
+NODELETE WTF_EXPORT_PRIVATE void* fastCompactMemDup(const void*, size_t);
+NODELETE WTF_EXPORT_PRIVATE PRESERVE_MOST void* fastCompactAlignedMalloc(size_t alignment, size_t) RETURNS_NONNULL;
+NODELETE WTF_EXPORT_PRIVATE PRESERVE_MOST void* tryFastCompactAlignedMalloc(size_t alignment, size_t);
 
 WTF_EXPORT_PRIVATE size_t fastMallocSize(const void*);
 
@@ -199,7 +230,7 @@ struct FastMallocStatistics {
 };
 WTF_EXPORT_PRIVATE FastMallocStatistics fastMallocStatistics();
 
-WTF_EXPORT_PRIVATE void NODELETE fastMallocDumpMallocStats();
+NODELETE WTF_EXPORT_PRIVATE void fastMallocDumpMallocStats();
 
 // This defines a type which holds an unsigned integer and is the same
 // size as the minimally aligned memory allocation.
@@ -270,6 +301,10 @@ struct FastMalloc {
         return nullptr;
     }
     
+    static void* alignedMalloc(size_t alignment, size_t size) { return fastAlignedMalloc(alignment, size); }
+
+    static void* tryAlignedMalloc(size_t alignment, size_t size) { return tryFastAlignedMalloc(alignment, size); }
+
     static void free(void* p) { fastFree(p); }
 
     static void fastFree(void* p) { ::WTF::fastFree(p); }
@@ -321,6 +356,10 @@ struct FastCompactMalloc {
             return realResult;
         return nullptr;
     }
+
+    static void* alignedMalloc(size_t alignment, size_t size) { return fastCompactAlignedMalloc(alignment, size); }
+
+    static void* tryAlignedMalloc(size_t alignment, size_t size) { return tryFastCompactAlignedMalloc(alignment, size); }
 
     static void free(void* p) { fastFree(p); }
 
@@ -419,15 +458,15 @@ using __thisIsAlsoHereToForceASemicolonAfterThisMacro UNUSED_TYPE_ALIAS = int
 template<typename T>
 inline constexpr bool allowCompactPointers()
 {
-    if constexpr (WTF::IsTypeComplete<std::remove_pointer_t<T>>)
+    // We want to support compact pointers to incomplete types too, so AllowCompactPointers can be
+    // specialized on their pointer type. This is mostly accomplished using the above
+    // WTF_ALLOW_COMPACT_POINTERS_TO_INCOMPLETE_TYPE macro, which must precede any compact pointer to the type.
+    if constexpr (AllowCompactPointers<std::remove_cv_t<std::remove_pointer_t<T>>*>::value)
+        return true;
+    else if constexpr (WTF::IsTypeComplete<std::remove_pointer_t<T>>)
         return std::remove_pointer_t<T>::allowCompactPointers;
-    else {
-        // We want to support compact pointers to incomplete types too, so we have this fallback:
-        // if a type is incomplete, AllowCompactPointers can be specialized on its pointer type,
-        // in which case we'll return its value. This is mostly accomplished using the below
-        // WTF_ALLOW_COMPACT_POINTERS_TO_INCOMPLETE_TYPE macro.
-        return AllowCompactPointers<std::remove_const_t<std::remove_pointer_t<T>>*>::value;
-    }
+    else
+        return false;
 }
 
 using WTF::FastAlignedMalloc;

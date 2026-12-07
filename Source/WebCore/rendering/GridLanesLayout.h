@@ -28,6 +28,7 @@
 #include "GridTrackSizingAlgorithm.h"
 #include "LayoutUnit.h"
 #include "RenderBox.h"
+#include "StyleGridAutoFlow.h"
 #include <wtf/CheckedRef.h>
 #include <wtf/WeakPtr.h>
 
@@ -39,49 +40,96 @@ enum class GridTrackSizingDirection : bool;
 
 class RenderGrid;
 
+class GridLanesResult {
+public:
+    // "The alignment subject is the item’s margin box, and the alignment container is that box plus the adjacent “gap”."
+    struct StackingAxisAlignmentContainer {
+        LayoutUnit start;
+        LayoutUnit size;
+    };
+
+    GridLanesResult() = default;
+    GridLanesResult(HashMap<SingleThreadWeakRef<const RenderBox>, StackingAxisAlignmentContainer>&& stackingAxisAlignmentContainers, LayoutUnit gridContentSize)
+        : m_stackingAxisAlignmentContainers(WTF::move(stackingAxisAlignmentContainers))
+        , m_gridContentSize(gridContentSize)
+    {
+    }
+
+    NODELETE StackingAxisAlignmentContainer stackingAxisAlignmentContainerForGridItem(const RenderBox&) const;
+
+    LayoutUnit gridContentSize() const { return m_gridContentSize; }
+
+private:
+    HashMap<SingleThreadWeakRef<const RenderBox>, StackingAxisAlignmentContainer> m_stackingAxisAlignmentContainers;
+    LayoutUnit m_gridContentSize;
+};
+
 class GridLanesLayout {
 public:
     // Construction repopulates the grid, so it has to happen immediately before placement.
     GridLanesLayout(RenderGrid&, unsigned gridAxisTracksCount, Style::GridTrackSizingDirection stackingAxisDirection);
 
-    enum class Phase : uint8_t {
+    enum class Phase : bool {
         Layout,
-        MinContent,
-        MaxContent
+        MaxContent // https://github.com/w3c/csswg-drafts/issues/12843
     };
 
     using ResolvedFitTolerance = Variant<LayoutUnit, CSS::Keyword::Infinite>;
 
-    void performGridLanesPlacement(const GridTrackSizingAlgorithm&, ResolvedFitTolerance, Phase);
-    LayoutUnit NODELETE offsetForGridItem(const RenderBox&) const;
-    LayoutUnit gridContentSize() const { return m_gridContentSize; };
+    // The space left in a track above an item placed below the track's running position.
+    struct SkippedSpace {
+        LayoutUnit start;
+        LayoutUnit end;
+    };
+
+    GridLanesResult performGridLanesPlacement(const GridTrackSizingAlgorithm&, ResolvedFitTolerance, Phase, Style::GridAutoFlow::Packing);
 
 private:
     GridArea gridAreaForIndefiniteGridAxisItem(const RenderBox& item, ResolvedFitTolerance);
-    GridArea gridAreaForDefiniteGridAxisItem(const RenderBox&) const;
+    NODELETE GridArea gridAreaForDefiniteGridAxisItem(const RenderBox&) const;
 
-    void placeGridLanesItems(const GridTrackSizingAlgorithm&, ResolvedFitTolerance, Phase);
+    struct StackingAxisPlacement {
+        LayoutUnit marginBoxStart;
+        LayoutUnit marginBoxEnd;
+    };
+
+    struct ItemPlacement {
+        GridArea area;
+        StackingAxisPlacement placement;
+    };
+
+    enum class IsAutoPlacedInGridAxis : bool { No, Yes };
+
+    // The skipped spaces of each grid axis track, from highest to lowest.
+    using SkippedSpaces = Vector<Vector<SkippedSpace>>;
+
+    GridLanesResult placeGridLanesItems(const GridTrackSizingAlgorithm&, ResolvedFitTolerance, Phase, Style::GridAutoFlow::Packing);
     void setItemContainingBlockToGridArea(const GridTrackSizingAlgorithm&, RenderBox&);
-    void insertIntoGridAndLayoutItem(const GridTrackSizingAlgorithm&, RenderBox&, const GridArea&, Phase);
+    void layoutGridItem(const GridTrackSizingAlgorithm&, RenderBox&, const GridArea&, Phase);
     LayoutUnit calculateGridLanesIntrinsicLogicalWidth(RenderBox&, Phase);
 
     LayoutUnit stackingAxisMarginBoxForItem(const RenderBox& gridItem);
-    void updateRunningPositions(const RenderBox& gridItem, const GridArea&);
-    void updateItemOffset(const RenderBox& gridItem, LayoutUnit offset);
-    LayoutUnit maxRunningPositionForSpan(unsigned startLine, unsigned spanLength) const;
-    inline Style::GridTrackSizingDirection NODELETE gridAxisDirection() const;
+    GridSpan clampedGridAxisTracks(const GridArea&) const;
+    StackingAxisPlacement updateRunningPositions(const GridArea&, LayoutUnit marginBoxSize);
+
+    ItemPlacement placeItemSparsely(const GridArea&, LayoutUnit marginBoxSize, IsAutoPlacedInGridAxis);
+    ItemPlacement placeItemDensely(SkippedSpaces&, const Vector<UniqueRef<GridTrack>>& gridAxisTracks, const GridArea& normalPlacementArea, LayoutUnit marginBoxSize, IsAutoPlacedInGridAxis, ResolvedFitTolerance);
+    std::optional<ItemPlacement> placeIntoSkippedSpace(SkippedSpaces&, const Vector<UniqueRef<GridTrack>>& gridAxisTracks, const GridArea& normalPlacementArea, LayoutUnit marginBoxSize, IsAutoPlacedInGridAxis, ResolvedFitTolerance);
+    Vector<std::optional<LayoutUnit>> skippedSpacePositions(const SkippedSpaces&, const Vector<UniqueRef<GridTrack>>& gridAxisTracks, const GridSpan& normalPlacementTracks, LayoutUnit spaceNeeded, IsAutoPlacedInGridAxis) const;
+    void recordSkippedSpaces(SkippedSpaces&, const GridSpan&) const;
+    NODELETE LayoutUnit maxRunningPositionForSpan(unsigned startLine, unsigned spanLength) const;
+    bool tracksAcceptAutoPlacedItem(unsigned startLine, unsigned trackCount) const;
+    NODELETE inline Style::GridTrackSizingDirection gridAxisDirection() const;
 
     unsigned gridAxisTracksCount() const { return static_cast<unsigned>(m_runningPositions.size()); }
 
     bool hasDefiniteGridAxisPosition(const RenderBox& gridItem, Style::GridTrackSizingDirection gridAxisDirection) const;
-    GridArea NODELETE gridAreaFromGridAxisSpan(const GridSpan&) const;
-    GridSpan NODELETE gridAxisSpanFromArea(const GridArea&) const;
+    NODELETE GridArea gridAreaFromGridAxisSpan(const GridSpan&) const;
+    NODELETE GridSpan gridAxisSpanFromArea(const GridArea&) const;
 
     Vector<LayoutUnit> m_runningPositions;
-    HashMap<SingleThreadWeakRef<const RenderBox>, LayoutUnit> m_itemOffsets;
     const CheckedRef<RenderGrid> m_renderGrid;
     const LayoutUnit m_stackingAxisGridGap;
-    LayoutUnit m_gridContentSize;
 
     const Style::GridTrackSizingDirection m_stackingAxisDirection;
 

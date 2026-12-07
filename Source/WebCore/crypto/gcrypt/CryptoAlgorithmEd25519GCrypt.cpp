@@ -89,8 +89,7 @@ static ExceptionOr<Vector<uint8_t>> signEd25519(const Vector<uint8_t>& sk, size_
 
     // Retrieve MPI data of the resulting r and s integers. They are concatenated into
     // a single buffer, properly accounting for integers that don't match the key in size.
-    Vector<uint8_t> signature;
-    signature.reserveInitialCapacity(64);
+    Vector<uint8_t> signature(ReserveCapacityTag { }, 64);
 
     if (!extractEDDSASignatureInteger(signature, signatureSexp, "r"_s, keySizeInBytes)
         || !extractEDDSASignatureInteger(signature, signatureSexp, "s"_s, keySizeInBytes))
@@ -102,6 +101,11 @@ static ExceptionOr<Vector<uint8_t>> signEd25519(const Vector<uint8_t>& sk, size_
 static ExceptionOr<bool> verifyEd25519(const Vector<uint8_t>& key, size_t keyLengthInBytes, const Vector<uint8_t>& signature, const Vector<uint8_t>& data)
 {
     if (signature.size() != keyLengthInBytes * 2)
+        return false;
+
+    // Bail if the public key or the signature's R value is a small-order point,
+    // which the spec requires to fail verification.
+    if (CryptoAlgorithmEd25519::isSmallOrderPoint(key.span()) || CryptoAlgorithmEd25519::isSmallOrderPoint(signature.span().first(keyLengthInBytes)))
         return false;
 
     // Construct the sig-val s-expression, extracting the r and s components from the signature vector.

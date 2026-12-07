@@ -259,12 +259,12 @@ struct AbstractModuleRecord::ResolveQuery {
     {
     }
 
-    bool NODELETE isEmptyValue() const
+    NODELETE bool isEmptyValue() const
     {
         return !exportName;
     }
 
-    bool NODELETE isDeletedValue() const
+    NODELETE bool isDeletedValue() const
     {
         return exportName.isHashTableDeletedValue();
     }
@@ -284,12 +284,12 @@ struct AbstractModuleRecord::ResolveQuery {
     RefPtr<UniquedStringImpl> exportName;
 };
 
-inline unsigned NODELETE AbstractModuleRecord::ResolveQuery::Hash::hash(const ResolveQuery& query)
+NODELETE inline unsigned AbstractModuleRecord::ResolveQuery::Hash::hash(const ResolveQuery& query)
 {
     return WTF::PtrHash<AbstractModuleRecord*>::hash(query.moduleRecord) + IdentifierRepHash::hash(query.exportName);
 }
 
-inline bool NODELETE AbstractModuleRecord::ResolveQuery::Hash::equal(const ResolveQuery& lhs, const ResolveQuery& rhs)
+NODELETE inline bool AbstractModuleRecord::ResolveQuery::Hash::equal(const ResolveQuery& lhs, const ResolveQuery& rhs)
 {
     return lhs.moduleRecord == rhs.moduleRecord && lhs.exportName == rhs.exportName;
 }
@@ -550,7 +550,7 @@ auto AbstractModuleRecord::resolveExportImpl(JSGlobalObject* globalObject, const
     //  4. Once we follow star links, we should not retrieve the result from the cache and should not cache the result.
     //  5. Once we see star links, even if we have not yet traversed that star link path, we should disable caching.
 
-    using ResolveSet = WTF::UncheckedKeyHashSet<ResolveQuery, ResolveQuery::Hash, ResolveQuery::HashTraits>;
+    using ResolveSet = WTF::HashSet<ResolveQuery, ResolveQuery::Hash, ResolveQuery::HashTraits>;
     enum class Type { Query, IndirectFallback, GatherStars };
     struct Task {
         ResolveQuery query;
@@ -588,7 +588,7 @@ auto AbstractModuleRecord::resolveExportImpl(JSGlobalObject* globalObject, const
         // Rationale to this error: A default export cannot be provided by an export *.
         VM& vm = globalObject->vm();
         auto scope = DECLARE_THROW_SCOPE(vm);
-        if (query.exportName == vm.propertyNames->defaultKeyword.impl())
+        if (query.exportName == Identifiers::defaultAtom().impl())
             return false;
 
         // Enqueue the task to gather the results of the stars.
@@ -704,7 +704,7 @@ auto AbstractModuleRecord::resolveExportImpl(JSGlobalObject* globalObject, const
             case ExportEntry::Type::Namespace: {
                 AbstractModuleRecord* importedModuleRecord = moduleRecord->hostResolveImportedModule(globalObject, exportEntry.moduleName, exportEntry.moduleRequestType);
                 RETURN_IF_EXCEPTION(scope, Resolution::error());
-                Resolution resolution { Resolution::Type::Resolved, importedModuleRecord, vm.propertyNames->starNamespacePrivateName };
+                Resolution resolution { Resolution::Type::Resolved, importedModuleRecord, Identifiers::starNamespacePrivateName() };
                 if (!mergeToCurrentTop(resolution))
                     return Resolution::ambiguous();
                 continue;
@@ -775,7 +775,7 @@ auto AbstractModuleRecord::resolveExport(JSGlobalObject* globalObject, const Ide
         case ExportEntry::Type::Namespace: {
             AbstractModuleRecord* importedModuleRecord = hostResolveImportedModule(globalObject, entry.moduleName, entry.moduleRequestType);
             RETURN_IF_EXCEPTION(scope, Resolution::error());
-            return Resolution { Resolution::Type::Resolved, importedModuleRecord, vm.propertyNames->starNamespacePrivateName };
+            return Resolution { Resolution::Type::Resolved, importedModuleRecord, Identifiers::starNamespacePrivateName() };
         }
         case ExportEntry::Type::Indirect:
             if (std::optional<Resolution> cachedResolution = tryGetCachedResolution(exportName.impl()))
@@ -821,7 +821,7 @@ JSModuleNamespaceObject* AbstractModuleRecord::getModuleNamespace(JSGlobalObject
     IdentifierSet slowPathNames;
     Vector<std::pair<Identifier, Resolution>> resolutions;
 
-    UncheckedKeyHashSet<AbstractModuleRecord*> exportStarSet;
+    HashSet<AbstractModuleRecord*> exportStarSet;
     Vector<AbstractModuleRecord*, 8> pendingModules;
     pendingModules.append(this);
 
@@ -839,7 +839,7 @@ JSModuleNamespaceObject* AbstractModuleRecord::getModuleNamespace(JSGlobalObject
             if (isRoot)
                 rootShadowedNames.add(exportName);
             else {
-                if (vm.propertyNames->defaultKeyword == exportEntry.exportName)
+                if (Identifiers::defaultAtom() == exportEntry.exportName)
                     continue;
                 // Both sets do not include exportName during the root iteration (root is always the first
                 // module popped from pendingModules), so we only need to probe them for non-root.
@@ -857,7 +857,7 @@ JSModuleNamespaceObject* AbstractModuleRecord::getModuleNamespace(JSGlobalObject
             case ExportEntry::Type::Namespace: {
                 AbstractModuleRecord* importedModuleRecord = moduleRecord->hostResolveImportedModule(globalObject, exportEntry.moduleName, exportEntry.moduleRequestType);
                 RETURN_IF_EXCEPTION(scope, nullptr);
-                candidate = { Resolution::Type::Resolved, importedModuleRecord, vm.propertyNames->starNamespacePrivateName };
+                candidate = { Resolution::Type::Resolved, importedModuleRecord, Identifiers::starNamespacePrivateName() };
                 break;
             }
             case ExportEntry::Type::Indirect:
@@ -932,7 +932,7 @@ JSModuleNamespaceObject* AbstractModuleRecord::getModuleNamespace(JSGlobalObject
         bool putResult = false;
         constexpr bool shouldThrowReadOnlyError = false;
         constexpr bool ignoreReadOnlyErrors = true;
-        symbolTablePutTouchWatchpointSet(m_moduleEnvironment.get(), globalObject, vm.propertyNames->starNamespacePrivateName, moduleNamespaceObject, shouldThrowReadOnlyError, ignoreReadOnlyErrors, putResult);
+        symbolTablePutTouchWatchpointSet(m_moduleEnvironment.get(), globalObject, Identifiers::starNamespacePrivateName(), moduleNamespaceObject, shouldThrowReadOnlyError, ignoreReadOnlyErrors, putResult);
         RETURN_IF_EXCEPTION(scope, nullptr);
     }
     m_moduleNamespaceObject.set(vm, this, moduleNamespaceObject);
@@ -941,7 +941,7 @@ JSModuleNamespaceObject* AbstractModuleRecord::getModuleNamespace(JSGlobalObject
 }
 
 // https://tc39.es/proposal-defer-import-eval/#sec-GatherAsynchronousTransitiveDependencies
-void AbstractModuleRecord::gatherAsynchronousTransitiveDependencies(OrderedHashSet<AbstractModuleRecord*>& result, UncheckedKeyHashSet<AbstractModuleRecord*>& seen)
+void AbstractModuleRecord::gatherAsynchronousTransitiveDependencies(OrderedHashSet<AbstractModuleRecord*>& result, HashSet<AbstractModuleRecord*>& seen)
 {
     // The spec text is recursive; we use an explicit work list to avoid native stack overflow on
     // deep graphs. Children are pushed in reverse to preserve the spec's pre-order discovery order.
@@ -982,7 +982,7 @@ void AbstractModuleRecord::gatherAsynchronousTransitiveDependencies(OrderedHashS
 bool AbstractModuleRecord::readyForSyncExecution()
 {
     // The spec text is recursive; we use an explicit work list to avoid native stack overflow on deep graphs.
-    UncheckedKeyHashSet<AbstractModuleRecord*> seen;
+    HashSet<AbstractModuleRecord*> seen;
     Vector<AbstractModuleRecord*, 8> stack;
     stack.append(this);
     while (!stack.isEmpty()) {
@@ -1066,7 +1066,7 @@ void AbstractModuleRecord::setModuleEnvironment(JSGlobalObject* globalObject, JS
         bool putResult = false;
         constexpr bool shouldThrowReadOnlyError = false;
         constexpr bool ignoreReadOnlyErrors = true;
-        symbolTablePutTouchWatchpointSet(moduleEnvironment, globalObject, vm.propertyNames->starNamespacePrivateName, m_moduleNamespaceObject.get(), shouldThrowReadOnlyError, ignoreReadOnlyErrors, putResult);
+        symbolTablePutTouchWatchpointSet(moduleEnvironment, globalObject, Identifiers::starNamespacePrivateName(), m_moduleNamespaceObject.get(), shouldThrowReadOnlyError, ignoreReadOnlyErrors, putResult);
         RETURN_IF_EXCEPTION(scope, void());
     }
     m_moduleEnvironment.set(vm, this, moduleEnvironment);
@@ -1209,7 +1209,7 @@ unsigned AbstractModuleRecord::innerModuleEvaluation(JSGlobalObject* globalObjec
             // 11.b.i. Let additionalModules be GatherAsynchronousTransitiveDependencies(requiredModule).
             // 11.b.ii. For each Module Record additionalModule of additionalModules, do
             //   11.b.ii.1. If evaluationList does not contain additionalModule, then append additionalModule to evaluationList.
-            UncheckedKeyHashSet<AbstractModuleRecord*> seen;
+            HashSet<AbstractModuleRecord*> seen;
             requiredModule->gatherAsynchronousTransitiveDependencies(evaluationList, seen);
         } else {
             // 11.c. Else if evaluationList does not contain requiredModule, then
@@ -1422,6 +1422,8 @@ ScriptFetchParameters::Type AbstractModuleRecord::moduleType() const
         return ScriptFetchParameters::Type::JavaScript;
     case SourceProviderSourceType::WebAssembly:
         return ScriptFetchParameters::Type::WebAssembly;
+    case SourceProviderSourceType::CSS:
+        return ScriptFetchParameters::Type::CSS;
     case SourceProviderSourceType::ImportMap:
         RELEASE_ASSERT_NOT_REACHED();
         return ScriptFetchParameters::Type::None;

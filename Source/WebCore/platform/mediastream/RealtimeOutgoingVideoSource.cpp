@@ -49,7 +49,7 @@ namespace WebCore {
 RealtimeOutgoingVideoSource::RealtimeOutgoingVideoSource(Ref<MediaStreamTrackPrivate>&& videoSource)
     : m_videoSource(WTF::move(videoSource))
     , m_blackFrameTimer(*this, &RealtimeOutgoingVideoSource::sendOneBlackFrame)
-    , m_isScreencast(CaptureDevice::isScreenShareType(m_videoSource->deviceType()))
+    , m_isScreencast(CaptureDevice::isScreenShare(m_videoSource->deviceType()))
 #if !RELEASE_LOG_DISABLED
     , m_logger(protect(m_videoSource)->logger())
     , m_logIdentifier(protect(m_videoSource)->logIdentifier())
@@ -78,31 +78,31 @@ void RealtimeOutgoingVideoSource::observeSource()
 void RealtimeOutgoingVideoSource::unobserveSource()
 {
     protect(m_videoSource)->removeObserver(*this);
-    protect(m_videoSource)->source().removeVideoFrameObserver(*this);
+    protect(m_videoSource->source())->removeVideoFrameObserver(*this);
 }
 
 void RealtimeOutgoingVideoSource::startObservingVideoFrames()
 {
     if (m_maxFrameRate) {
-        protect(m_videoSource)->source().addVideoFrameObserver(*this, { }, *m_maxFrameRate);
+        protect(m_videoSource->source())->addVideoFrameObserver(*this, { }, *m_maxFrameRate);
         return;
     }
-    protect(m_videoSource)->source().addVideoFrameObserver(*this);
+    protect(m_videoSource->source())->addVideoFrameObserver(*this);
 }
 
 void RealtimeOutgoingVideoSource::setSource(Ref<MediaStreamTrackPrivate>&& newSource)
 {
-    ASSERT(isMainThread());
+    RELEASE_ASSERT(isMainThread());
     ASSERT(!m_videoSource->hasObserver(*this));
 
-    m_isScreencast = CaptureDevice::isScreenShareType(newSource->deviceType());
+    m_isScreencast = CaptureDevice::isScreenShare(newSource->deviceType());
     m_videoSource = WTF::move(newSource);
 
     ALWAYS_LOG(LOGIDENTIFIER, "track ", protect(m_videoSource)->logIdentifier());
 
     if (!m_areSinksAskingToApplyRotation)
         return;
-    protect(m_videoSource)->source().setShouldApplyRotation();
+    protect(m_videoSource->source())->setShouldApplyRotation();
     m_isApplyingRotation = m_videoSource->source().isApplyingRotation();
 }
 
@@ -113,14 +113,14 @@ void RealtimeOutgoingVideoSource::applyRotation()
             return;
 
         m_areSinksAskingToApplyRotation = true;
-        protect(m_videoSource)->source().setShouldApplyRotation();
+        protect(m_videoSource->source())->setShouldApplyRotation();
         m_isApplyingRotation = m_videoSource->source().isApplyingRotation();
     });
 }
 
 void RealtimeOutgoingVideoSource::stop()
 {
-    ASSERT(isMainThread());
+    RELEASE_ASSERT(isMainThread());
     unobserveSource();
     m_blackFrameTimer.stop();
 }
@@ -155,7 +155,7 @@ void RealtimeOutgoingVideoSource::updateFramesSending()
 
     if (m_isObservingVideoFrames) {
         m_isObservingVideoFrames = false;
-        protect(m_videoSource)->source().removeVideoFrameObserver(*this);
+        protect(m_videoSource->source())->removeVideoFrameObserver(*this);
     }
     sendBlackFramesIfNeeded();
 }
@@ -180,7 +180,7 @@ void RealtimeOutgoingVideoSource::sourceEnabledChanged()
 
 void RealtimeOutgoingVideoSource::initializeFromSource()
 {
-    const auto& settings = protect(m_videoSource)->source().settings();
+    const auto& settings = protect(m_videoSource->source())->settings();
     {
         Locker lock(m_frameSizeLock);
         m_width = settings.width();
@@ -213,7 +213,7 @@ void RealtimeOutgoingVideoSource::AddOrUpdateSink(webrtc::VideoSinkInterface<web
         m_maxPixelCount = maxPixelCount;
         if (!m_isObservingVideoFrames)
             return;
-        protect(m_videoSource)->source().removeVideoFrameObserver(*this);
+        protect(m_videoSource->source())->removeVideoFrameObserver(*this);
         m_isObservingVideoFrames = false;
         updateFramesSending();
     });

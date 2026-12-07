@@ -63,6 +63,7 @@
 #include "Page.h"
 #include "PlatformStrategies.h"
 #include "ResourceLoadInfo.h"
+#include "SecurityPolicy.h"
 #include "Settings.h"
 #include "ThreadableBlobRegistry.h"
 #include "URLKeepingBlobAlive.h"
@@ -84,7 +85,7 @@
 
 namespace WebCore {
 
-static bool isAllowedByContentSecurityPolicy(const URL& url, const Element* ownerElement, bool didReceiveRedirectResponse)
+static bool isAllowedByContentSecurityPolicy(const URL& url, const Element* ownerElement, bool didReceiveRedirectResponse, const URL& originalRequestURL)
 {
     if (!ownerElement)
         return true;
@@ -97,7 +98,7 @@ static bool isAllowedByContentSecurityPolicy(const URL& url, const Element* owne
     Ref ownerElementDocument = ownerElement->document();
     ASSERT(ownerElementDocument->contentSecurityPolicy());
     if (is<HTMLPlugInElement>(ownerElement))
-        return protect(ownerElementDocument->contentSecurityPolicy())->allowObjectFromSource(url, ownerElementDocument->currentParserSourcePosition(), redirectResponseReceived);
+        return protect(ownerElementDocument->contentSecurityPolicy())->allowObjectFromSource(url, ownerElementDocument->currentParserSourcePosition(), redirectResponseReceived, originalRequestURL);
     return protect(ownerElementDocument->contentSecurityPolicy())->allowChildFrameFromSource(url, ownerElementDocument->currentParserSourcePosition(), redirectResponseReceived);
 }
 
@@ -181,9 +182,11 @@ void PolicyChecker::checkNavigationPolicy(ResourceRequest&& request, const Resou
     }
 
     RefPtr frameOwnerElement = frame->ownerElement();
+    // The original request URL regardless of number of redirect hops.
+    URL originalRequestURL = loader->originalRequest().url();
     // Only cross-document navigations are subject to the navigation CSP check; same-document (fragment) navigations aren't fetched.
     if (isSameDocumentNavigation == IsSameDocumentNavigation::No
-        && !isAllowedByContentSecurityPolicy(request.url(), frameOwnerElement.get(), !redirectResponse.isNull())) {
+        && !isAllowedByContentSecurityPolicy(request.url(), frameOwnerElement.get(), !redirectResponse.isNull(), originalRequestURL)) {
         if (frameOwnerElement) {
             // Fire a load event (even though we were blocked by CSP) as timing attacks would otherwise
             // reveal that the frame was blocked. This way, it looks like any other cross-origin page load.
@@ -194,7 +197,12 @@ void PolicyChecker::checkNavigationPolicy(ResourceRequest&& request, const Resou
         return;
     }
 
-    if (RefPtr page = frame->page()) {
+    // A committed loader here means the page is in the back/forward cache. If restored, it keeps its URL, so rewriting
+    // the URL would make the client approve a different URL than the one the provisional load reports.
+    bool hasCachedPage = isSameDocumentNavigation == IsSameDocumentNavigation::No && isBackForwardLoadType(m_loadType) && loader->isCommitted();
+
+    // Filter only if top-level navigation and the URL was not previously filtered.
+    if (RefPtr page = frame->page(); page && frame->isMainFrame() && !request.didFilterLinkDecoration() && !hasCachedPage) {
         auto [filteredURL, didFilter] = page->chrome().client().applyLinkDecorationFilteringWithResult(request.url(), LinkDecorationFilteringTrigger::Navigation);
         request.setURL(WTF::move(filteredURL), didFilter == DidFilterLinkDecoration::Yes);
     }
@@ -235,7 +243,7 @@ void PolicyChecker::checkNavigationPolicy(ResourceRequest&& request, const Resou
     RefPtr formState = formSubmission ? protect(formSubmission->state()): nullptr;
     auto blobURLLifetimeExtension = extendBlobURLLifetimeIfNecessary(request, *protect(frame->document()), policyDecisionMode);
     bool requestIsJavaScriptURL = request.url().protocolIsJavaScript();
-    bool isInitialEmptyDocumentLoad = !frameLoader->stateMachine().committedFirstRealDocumentLoad() && request.url().protocolIsAbout() && !substituteData.isValid();
+    bool isInitialEmptyDocumentLoad = !frameLoader->stateMachine().committedFirstRealDocumentLoad() && SecurityPolicy::shouldInheritSecurityOriginFromOwner(request.url()) && !substituteData.isValid();
     m_delegateIsDecidingNavigationPolicy = true;
     String suggestedFilename = action.downloadAttribute().isEmpty() ? nullAtom() : action.downloadAttribute();
     FromDownloadAttribute fromDownloadAttribute = action.downloadAttribute().isNull() ? FromDownloadAttribute::No : FromDownloadAttribute::Yes;
@@ -322,6 +330,9 @@ void PolicyChecker::checkNavigationPolicy(ResourceRequest&& request, const Resou
     }
 
     auto documentLoader = frameLoader->loaderForWebsitePolicies();
+    // The client may keep track of this navigation from here on, and learns that it ended only through this identifier.
+    if (documentLoader && !documentLoader->navigationID())
+        documentLoader->setNavigationID(NavigationIdentifier::generate());
     auto clientRedirectSourceForHistory = documentLoader ? documentLoader->clientRedirectSourceForHistory() : String();
     auto navigationID = documentLoader ? documentLoader->navigationID() : std::nullopt;
     bool hasOpener = !!frame->opener();
@@ -330,7 +341,7 @@ void PolicyChecker::checkNavigationPolicy(ResourceRequest&& request, const Resou
 #if ENABLE(CONTENT_EXTENSIONS)
     RefPtr userContentProvider = frame->userContentProvider();
     RefPtr page = frame->page();
-    if (RefPtr documentLoader = frame->loader().documentLoader(); page && userContentProvider && documentLoader && documentLoader->hasActiveContentRuleListActions()) {
+    if (RefPtr documentLoader = frame->loader().documentLoader(); page && userContentProvider && documentLoader && documentLoader->hasActiveContentRuleListActions() && !hasCachedPage) {
         // FIXME: <https://webkit.org/b/297553> Ideally, we should be doing this in CachedResourceLoader.
         auto resourceType = frame->isMainFrame() ? ContentExtensions::ResourceType::TopDocument : ContentExtensions::ResourceType::ChildDocument;
         auto results = userContentProvider->processContentRuleListsForLoad(*page, request.url(), resourceType, *documentLoader);
@@ -359,7 +370,7 @@ std::optional<HitTestResult> PolicyChecker::hitTestResult(const NavigationAction
     if (!mouseEventData)
         return std::nullopt;
     constexpr OptionSet<HitTestRequest::Type> hitType { HitTestRequest::Type::ReadOnly, HitTestRequest::Type::Active, HitTestRequest::Type::DisallowUserAgentShadowContent, HitTestRequest::Type::AllowChildFrameContent };
-    return m_frame->eventHandler().hitTestResultAtPoint(mouseEventData->absoluteLocation, hitType);
+    return protect(m_frame->eventHandler())->hitTestResultAtPoint(mouseEventData->absoluteLocation, hitType);
 }
 
 void PolicyChecker::checkNewWindowPolicy(NavigationAction&& navigationAction, ResourceRequest&& request, RefPtr<const FormSubmission>&& formSubmission, const AtomString& frameName, NewWindowPolicyDecisionFunction&& function)
@@ -403,7 +414,7 @@ void PolicyChecker::checkNewWindowPolicy(NavigationAction&& navigationAction, Re
 void PolicyChecker::stopCheck()
 {
     m_javaScriptURLPolicyCheckIdentifier++;
-    m_frame->loader().client().cancelPolicyCheck();
+    protect(m_frame->loader().client())->cancelPolicyCheck();
 }
 
 void PolicyChecker::cannotShowMIMEType(const ResourceResponse& response)
@@ -414,13 +425,17 @@ void PolicyChecker::cannotShowMIMEType(const ResourceResponse& response)
 void PolicyChecker::handleUnimplementablePolicy(const ResourceError& error)
 {
     m_delegateIsHandlingUnimplementablePolicy = true;
-    m_frame->loader().client().dispatchUnableToImplementPolicy(error);
+    protect(m_frame->loader().client())->dispatchUnableToImplementPolicy(error);
     m_delegateIsHandlingUnimplementablePolicy = false;
 }
 
 } // namespace WebCore
 
-#undef IS_ALLOWED
 #undef PAGE_ID
+#undef PAGE_ID_WITH_THIS
 #undef FRAME_ID
+#undef FRAME_ID_WITH_THIS
+#undef POLICYCHECKER_RELEASE_LOG_WITH_THIS
 #undef POLICYCHECKER_RELEASE_LOG
+#undef POLICYCHECKER_RELEASE_LOG_FORWARDABLE
+#undef POLICYCHECKER_RELEASE_LOG_FORWARDABLE_WITH_THIS

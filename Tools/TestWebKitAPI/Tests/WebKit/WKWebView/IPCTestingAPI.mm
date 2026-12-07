@@ -266,6 +266,38 @@ TEST(IPCTestingAPI, CanSendInvalidSyncMessageToUIProcessWithoutTermination)
     EXPECT_STREQ([alertMessage UTF8String], "Receiver cancelled the reply due to invalid destination or deserialization error");
 }
 
+TEST(IPCTestingAPI, InvalidMessageToUIProcessTerminationReportsItsProcessIdentifier)
+{
+    RetainPtr configuration = adoptNS([[WKWebViewConfiguration alloc] init]);
+    for (_WKFeature *feature in [WKPreferences _features]) {
+        if ([feature.key isEqualToString:@"IPCTestingAPIEnabled"])
+            [[configuration preferences] _setEnabled:YES forFeature:feature];
+        else if ([feature.key isEqualToString:@"IgnoreInvalidMessageWhenIPCTestingAPIEnabled"])
+            [[configuration preferences] _setEnabled:NO forFeature:feature];
+    }
+    RetainPtr webView = adoptNS([[TestWKWebView alloc] initWithFrame:NSMakeRect(0, 0, 300, 300) configuration:configuration.get()]);
+    [webView synchronouslyLoadHTMLString:@"<!DOCTYPE html>"];
+
+    pid_t webProcessIdentifier = [webView _webProcessIdentifier];
+    EXPECT_NE(0, webProcessIdentifier);
+
+    __block bool terminationReported = false;
+    __block pid_t terminatedProcessIdentifier = 0;
+    RetainPtr processPool = retainPtr([webView configuration].processPool);
+    [processPool _setWebProcessTerminationHandlerForTesting:^(pid_t processIdentifier, NSString *) {
+        if (processIdentifier && processIdentifier != webProcessIdentifier)
+            return;
+        terminatedProcessIdentifier = processIdentifier;
+        terminationReported = true;
+    }];
+
+    [webView evaluateJavaScript:@"IPC.sendMessage('UI', IPC.webPageProxyID, IPC.messages.WebPageProxy_DidChangeProgress.name, [])" completionHandler:nil];
+    TestWebKitAPI::Util::run(&terminationReported);
+    EXPECT_EQ(webProcessIdentifier, terminatedProcessIdentifier);
+
+    [processPool _setWebProcessTerminationHandlerForTesting:nil];
+}
+
 #if ENABLE(GPU_PROCESS)
 
 TEST(IPCTestingAPI, CanSendSyncMessageToGPUProcess)
@@ -1114,91 +1146,3 @@ TEST(IPCTestingAPI, FileSystemForgedHandleIdentifierRejected)
 }
 
 #endif
-
-#if !HAVE(WK_SECURE_CODING_NSURLREQUEST)
-TEST(IPCTestingAPI, CGColorInNSSecureCoding)
-{
-    RetainPtr archiver = adoptNS([[NSKeyedArchiver alloc] initRequiringSecureCoding:YES]);
-
-    RetainPtr<id<NSKeyedArchiverDelegate, NSKeyedUnarchiverDelegate>> delegate = adoptNS([[NSClassFromString(@"WKSecureCodingArchivingDelegate") alloc] init]);
-    archiver.get().delegate = delegate.get();
-
-    NSString *key = @"SomeString";
-    RetainPtr value = adoptCF(CGColorCreateSRGB(0.2, 0.3, 0.4, 0.5));
-    auto payload = @{ key : static_cast<id>(value.get()) };
-    [archiver encodeObject:payload forKey:NSKeyedArchiveRootObjectKey];
-    [archiver finishEncoding];
-    [archiver setDelegate:nil];
-
-    auto data = [archiver encodedData];
-
-    RetainPtr unarchiver = adoptNS([[NSKeyedUnarchiver alloc] initForReadingFromData:data error:nullptr]);
-    unarchiver.get().decodingFailurePolicy = NSDecodingFailurePolicyRaiseException;
-    unarchiver.get().delegate = delegate.get();
-
-    RetainPtr allowedClassSet = adoptNS([NSMutableSet new]);
-    [allowedClassSet addObject:NSDictionary.class];
-    [allowedClassSet addObject:NSString.class];
-    [allowedClassSet addObject:NSClassFromString(@"WKSecureCodingCGColorWrapper")];
-
-    NSDictionary *result = [unarchiver decodeObjectOfClasses:allowedClassSet.get() forKey:NSKeyedArchiveRootObjectKey];
-    // Round-tripping the color can slightly change the representation, causing [payload isEqual:result] to report NO.
-    EXPECT_EQ(result.count, static_cast<NSUInteger>(1));
-    NSString *resultKey = result.allKeys[0];
-    EXPECT_TRUE([key isEqual:resultKey]);
-    CGColorRef resultValue = static_cast<CGColorRef>(result.allValues[0]);
-    ASSERT_EQ(CFGetTypeID(resultValue), CGColorGetTypeID());
-    RetainPtr resultValueColorSpace = CGColorGetColorSpace(resultValue);
-    RetainPtr resultValueColorSpaceName = adoptCF(CGColorSpaceCopyName(resultValueColorSpace.get()));
-    EXPECT_NE(CFStringFind(resultValueColorSpaceName.get(), CFSTR("SRGB"), 0).location, kCFNotFound);
-    ASSERT_EQ(CGColorGetNumberOfComponents(resultValue), CGColorGetNumberOfComponents(value.get()));
-    for (size_t i = 0; i < CGColorGetNumberOfComponents(resultValue); ++i)
-        EXPECT_EQ(CGColorGetComponents(resultValue)[i], CGColorGetComponents(value.get())[i]);
-    [unarchiver finishDecoding];
-    unarchiver.get().delegate = nil;
-}
-
-TEST(IPCTestingAPI, NSURLWithBaseURLInNSSecureCoding)
-{
-    RetainPtr archiver = adoptNS([[NSKeyedArchiver alloc] initRequiringSecureCoding:YES]);
-
-    RetainPtr<id<NSKeyedArchiverDelegate, NSKeyedUnarchiverDelegate>> delegate = adoptNS([[NSClassFromString(@"WKSecureCodingArchivingDelegate") alloc] init]);
-    archiver.get().delegate = delegate.get();
-
-    NSString *key = @"SomeString";
-    NSURL *value = [NSURL URLWithString:@"/garden_home.html" relativeToURL:[NSURL URLWithString:@"amcomponent://com.xunmeng.pinduoduo/"]];
-    EXPECT_WK_STREQ(value.baseURL.absoluteString, @"amcomponent://com.xunmeng.pinduoduo/");
-    EXPECT_WK_STREQ(value.relativeString, @"/garden_home.html");
-    EXPECT_WK_STREQ(value.absoluteString, @"amcomponent://com.xunmeng.pinduoduo/garden_home.html");
-
-    auto payload = @{ key : static_cast<id>(value) };
-    [archiver encodeObject:payload forKey:NSKeyedArchiveRootObjectKey];
-    [archiver finishEncoding];
-    [archiver setDelegate:nil];
-
-    auto data = [archiver encodedData];
-
-    RetainPtr unarchiver = adoptNS([[NSKeyedUnarchiver alloc] initForReadingFromData:data error:nullptr]);
-    unarchiver.get().decodingFailurePolicy = NSDecodingFailurePolicyRaiseException;
-    unarchiver.get().delegate = delegate.get();
-
-    RetainPtr allowedClassSet = adoptNS([NSMutableSet new]);
-    [allowedClassSet addObject:NSDictionary.class];
-    [allowedClassSet addObject:NSString.class];
-    [allowedClassSet addObject:NSClassFromString(@"WKSecureCodingURLWrapper")];
-
-    NSDictionary *result = [unarchiver decodeObjectOfClasses:allowedClassSet.get() forKey:NSKeyedArchiveRootObjectKey];
-
-    EXPECT_EQ(result.count, static_cast<NSUInteger>(1));
-    NSString *resultKey = result.allKeys[0];
-    EXPECT_TRUE([key isEqual:resultKey]);
-    RetainPtr resultValue = checked_objc_cast<NSURL>(result.allValues[0]);
-
-    // Our coder resolves the URL so we end up with an absolute URL instead of base URL + relative string.
-    EXPECT_WK_STREQ(resultValue.get().baseURL.absoluteString, @"");
-    EXPECT_WK_STREQ(resultValue.get().baseURL.relativeString, @"");
-    EXPECT_WK_STREQ(resultValue.get().absoluteString, @"amcomponent://com.xunmeng.pinduoduo/garden_home.html");
-    [unarchiver finishDecoding];
-    unarchiver.get().delegate = nil;
-}
-#endif // !HAVE(WK_SECURE_CODING_NSURLREQUEST)

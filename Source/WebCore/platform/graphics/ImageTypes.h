@@ -70,6 +70,8 @@ enum class GammaAndColorProfileOption {
 
 enum class ImageAnimatingState : bool { No, Yes };
 
+enum class ImageAnimationOverride : uint8_t { None, Play, Pause };
+
 enum class EncodedDataStatus {
     Error,
     Unknown,
@@ -92,22 +94,22 @@ enum class ImageDrawResult {
     DidDraw
 };
 
-enum class ShowDebugBackground : bool {
+#if ENABLE(ADAPTIVE_DARK_MODE)
+enum class InvertContent : uint8_t {
+    FromResource,
     No,
-    Yes
+    Yes,
+    Forced
 };
 
-enum class AllowImageSubsampling : bool {
-    No,
-    Yes
+enum class ImagePaintTimeTransformation : uint8_t {
+    Unchanged,
+    SimpleInvert,
+    ColorPreservingInvert
 };
+#endif
 
 enum class DrawsHDRContent : uint8_t {
-    No,
-    Yes
-};
-
-enum class AllowAcceleratedApplyGainMap : bool {
     No,
     Yes
 };

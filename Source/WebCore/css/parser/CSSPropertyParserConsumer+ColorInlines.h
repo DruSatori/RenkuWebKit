@@ -28,17 +28,16 @@
 #include "CSSPlatformColorResolutionState.h"
 #include "CSSPropertyParserConsumer+Color.h"
 
-namespace WebCore {
-namespace CSSPropertyParserHelpers {
+namespace WebCore::CSSPropertyParserHelpers {
 
 // MARK: <color> parsing (raw)
 
-inline WebCore::Color parseColorRawSimple(const String& string, const CSSParserContext& context)
+inline WebCore::Color parseColorRawSimple(StringView string, const CSSParserContext& context)
 {
     return CSSParserFastPaths::parseSimpleColor(string, context);
 }
 
-inline WebCore::Color parseColorRaw(const String& string, const CSSParserContext& context, ScriptExecutionContext& scriptExecutionContext)
+inline WebCore::Color parseColorRaw(StringView string, const CSSParserContext& context, ScriptExecutionContext& scriptExecutionContext)
 {
     auto color = parseColorRawSimple(string, context);
     if (color.isValid())
@@ -47,5 +46,4 @@ inline WebCore::Color parseColorRaw(const String& string, const CSSParserContext
     return parseColorRawGeneral(string, context, scriptExecutionContext, { }, state);
 }
 
-} // namespace CSSPropertyParserHelpers
-} // namespace WebCore
+} // namespace WebCore::CSSPropertyParserHelpers

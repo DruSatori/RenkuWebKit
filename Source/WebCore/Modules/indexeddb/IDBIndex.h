@@ -51,12 +51,12 @@ public:
 
     virtual ~IDBIndex();
 
-    const String& NODELETE name() const;
+    NODELETE const String& name() const;
     ExceptionOr<void> setName(const String&);
-    IDBObjectStore& NODELETE objectStore();
-    const IDBKeyPath& NODELETE keyPath() const;
-    bool NODELETE unique() const;
-    bool NODELETE multiEntry() const;
+    NODELETE IDBObjectStore& objectStore();
+    NODELETE const IDBKeyPath& keyPath() const;
+    NODELETE bool unique() const;
+    NODELETE bool multiEntry() const;
 
     void rollbackInfoForVersionChangeAbort();
 
@@ -79,14 +79,14 @@ public:
 
     const IDBIndexInfo& info() const LIFETIME_BOUND { return m_info; }
 
-    void NODELETE markAsDeleted();
+    NODELETE void markAsDeleted();
     bool isDeleted() const { return m_deleted; }
 
     // ActiveDOMObject.
-    void NODELETE ref() const final;
+    NODELETE void ref() const final;
     void deref() const final;
 
-    WebCoreOpaqueRoot NODELETE opaqueRoot();
+    NODELETE WebCoreOpaqueRoot opaqueRoot();
 
 private:
     IDBIndex(ScriptExecutionContext&, const IDBIndexInfo&, IDBObjectStore&);
@@ -94,9 +94,9 @@ private:
     ExceptionOr<Ref<IDBRequest>> doCount(const IDBKeyRangeData&);
     ExceptionOr<Ref<IDBRequest>> doGet(ExceptionOr<IDBKeyRangeData>);
     ExceptionOr<Ref<IDBRequest>> doGetKey(ExceptionOr<IDBKeyRangeData>);
-    ExceptionOr<Ref<IDBRequest>> doOpenCursor(IDBCursorDirection, NOESCAPE Function<ExceptionOr<RefPtr<IDBKeyRange>>()> &&);
-    ExceptionOr<Ref<IDBRequest>> doOpenKeyCursor(IDBCursorDirection, NOESCAPE Function<ExceptionOr<RefPtr<IDBKeyRange>>()> &&);
-    ExceptionOr<Ref<IDBRequest>> doGetAllShared(IndexedDB::GetAllType, NOESCAPE Function<ExceptionOr<ParsedGetAllQueryOrOptions>()>&&);
+    ExceptionOr<Ref<IDBRequest>> doOpenCursor(IDBCursorDirection, NOESCAPE const Function<ExceptionOr<RefPtr<IDBKeyRange>>()>&);
+    ExceptionOr<Ref<IDBRequest>> doOpenKeyCursor(IDBCursorDirection, NOESCAPE const Function<ExceptionOr<RefPtr<IDBKeyRange>>()>&);
+    ExceptionOr<Ref<IDBRequest>> doGetAllShared(IndexedDB::GetAllType, NOESCAPE const Function<ExceptionOr<ParsedGetAllQueryOrOptions>()>&);
 
     // ActiveDOMObject.
     bool virtualHasPendingActivity() const final;
@@ -111,6 +111,6 @@ private:
     const CheckedRef<IDBObjectStore> m_objectStore;
 };
 
-WebCoreOpaqueRoot NODELETE root(IDBIndex*);
+NODELETE WebCoreOpaqueRoot root(IDBIndex*);
 
 } // namespace WebCore

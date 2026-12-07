@@ -38,7 +38,6 @@
 #include "ReportingClient.h"
 #include "ResourceResponse.h"
 #include "ScriptExecutionContext.h"
-#include "SecurityOrigin.h"
 #include "Settings.h"
 #include "ViolationReportType.h"
 #include <wtf/persistence/PersistentCoders.h>
@@ -46,18 +45,68 @@
 
 namespace WebCore {
 
-// https://html.spec.whatwg.org/multipage/origin.html#obtain-an-embedder-policy
-CrossOriginEmbedderPolicy obtainCrossOriginEmbedderPolicy(const ResourceResponse& response, const ScriptExecutionContext* context)
+static constexpr auto coepUnsafeNoneToken { "unsafe-none"_s };
+static constexpr auto coepRequireCORPToken { "require-corp"_s };
+static constexpr auto coepCredentiallessToken { "credentialless"_s };
+
+CredentiallessSupport credentiallessSupport(bool crossOriginEmbedderPolicyCredentiallessEnabled)
 {
-    auto parseCOEPHeader = [&response](HTTPHeaderName headerName, auto& value, auto& reportingEndpoint) {
+    // FIXME: Omitting credentials doesn't protect resources that rely on their network position, so this has to
+    // require Local Network Access or Opaque Response Blocking before CrossOriginEmbedderPolicyCredentiallessEnabled can become stable.
+    return crossOriginEmbedderPolicyCredentiallessEnabled ? CredentiallessSupport::Yes : CredentiallessSupport::No;
+}
+
+CredentiallessSupport credentiallessSupport(const SettingsValues& settings)
+{
+    return credentiallessSupport(settings.crossOriginEmbedderPolicyCredentiallessEnabled);
+}
+
+bool isRecognizedCrossOriginEmbedderPolicyToken(StringView token, CredentiallessSupport credentiallessSupport)
+{
+    return token == coepRequireCORPToken || token == coepUnsafeNoneToken || (token == coepCredentiallessToken && credentiallessSupport == CredentiallessSupport::Yes);
+}
+
+bool isUnsupportedCrossOriginEmbedderPolicyToken(StringView token, CredentiallessSupport credentiallessSupport)
+{
+    return token == coepCredentiallessToken && credentiallessSupport == CredentiallessSupport::No;
+}
+
+bool CrossOriginEmbedderPolicy::ignoreUnsupportedValues(CredentiallessSupport credentiallessSupport)
+{
+    if (credentiallessSupport == CredentiallessSupport::Yes)
+        return false;
+
+    bool didIgnoreValue = false;
+    if (value == CrossOriginEmbedderPolicyValue::Credentialless) {
+        value = CrossOriginEmbedderPolicyValue::UnsafeNone;
+        reportingEndpoint = { };
+        didIgnoreValue = true;
+    }
+    if (reportOnlyValue == CrossOriginEmbedderPolicyValue::Credentialless) {
+        reportOnlyValue = CrossOriginEmbedderPolicyValue::UnsafeNone;
+        reportOnlyReportingEndpoint = { };
+        didIgnoreValue = true;
+    }
+    return didIgnoreValue;
+}
+
+// https://html.spec.whatwg.org/multipage/origin.html#obtain-an-embedder-policy
+CrossOriginEmbedderPolicy obtainCrossOriginEmbedderPolicy(const ResourceResponse& response, IsSecureContext isSecureContext, CredentiallessSupport credentiallessSupport, const ScriptExecutionContext* context)
+{
+    auto parseCOEPHeader = [&response, credentiallessSupport](HTTPHeaderName headerName, auto& value, auto& reportingEndpoint) {
         auto coepParsingResult = RFC8941::parseItemStructuredFieldValue(response.httpHeaderField(headerName));
         if (!coepParsingResult)
             return;
         auto* policyString = std::get_if<RFC8941::Token>(&coepParsingResult->first);
-        if (!policyString || policyString->string() != "require-corp"_s)
+        if (!policyString)
             return;
 
-        value = CrossOriginEmbedderPolicyValue::RequireCORP;
+        if (policyString->string() == coepRequireCORPToken)
+            value = CrossOriginEmbedderPolicyValue::RequireCORP;
+        else if (policyString->string() == coepCredentiallessToken && credentiallessSupport == CredentiallessSupport::Yes)
+            value = CrossOriginEmbedderPolicyValue::Credentialless;
+        else
+            return;
         if (auto* reportToString = coepParsingResult->second.getIf<String>("report-to"_s))
             reportingEndpoint = *reportToString;
     };
@@ -65,7 +114,7 @@ CrossOriginEmbedderPolicy obtainCrossOriginEmbedderPolicy(const ResourceResponse
     CrossOriginEmbedderPolicy policy;
     if (context && !context->settingsValues().crossOriginEmbedderPolicyEnabled)
         return policy;
-    if (!SecurityOrigin::create(response.url())->isPotentiallyTrustworthy())
+    if (isSecureContext == IsSecureContext::No)
         return policy;
 
     parseCOEPHeader(HTTPHeaderName::CrossOriginEmbedderPolicy, policy.value, policy.reportingEndpoint);
@@ -95,19 +144,20 @@ CrossOriginEmbedderPolicy CrossOriginEmbedderPolicy::isolatedCopy() &&
 
 void CrossOriginEmbedderPolicy::addPolicyHeadersTo(ResourceResponse& response) const
 {
+    auto token = [](CrossOriginEmbedderPolicyValue value) {
+        return value == CrossOriginEmbedderPolicyValue::Credentialless ? coepCredentiallessToken : coepRequireCORPToken;
+    };
     if (value != CrossOriginEmbedderPolicyValue::UnsafeNone) {
-        ASSERT(value == CrossOriginEmbedderPolicyValue::RequireCORP);
         if (reportingEndpoint.isEmpty())
-            response.setHTTPHeaderField(HTTPHeaderName::CrossOriginEmbedderPolicy, "require-corp"_s);
+            response.setHTTPHeaderField(HTTPHeaderName::CrossOriginEmbedderPolicy, token(value));
         else
-            response.setHTTPHeaderField(HTTPHeaderName::CrossOriginEmbedderPolicy, makeString("require-corp; report-to=\""_s, reportingEndpoint, '\"'));
+            response.setHTTPHeaderField(HTTPHeaderName::CrossOriginEmbedderPolicy, makeString(token(value), "; report-to=\""_s, reportingEndpoint, '\"'));
     }
     if (reportOnlyValue != CrossOriginEmbedderPolicyValue::UnsafeNone) {
-        ASSERT(reportOnlyValue == CrossOriginEmbedderPolicyValue::RequireCORP);
         if (reportOnlyReportingEndpoint.isEmpty())
-            response.setHTTPHeaderField(HTTPHeaderName::CrossOriginEmbedderPolicyReportOnly, "require-corp"_s);
+            response.setHTTPHeaderField(HTTPHeaderName::CrossOriginEmbedderPolicyReportOnly, token(reportOnlyValue));
         else
-            response.setHTTPHeaderField(HTTPHeaderName::CrossOriginEmbedderPolicyReportOnly, makeString("require-corp; report-to=\""_s, reportOnlyReportingEndpoint, '\"'));
+            response.setHTTPHeaderField(HTTPHeaderName::CrossOriginEmbedderPolicyReportOnly, makeString(token(reportOnlyValue), "; report-to=\""_s, reportOnlyReportingEndpoint, '\"'));
     }
 }
 
@@ -132,7 +182,12 @@ void sendCOEPInheritenceViolation(ReportingClient& reportingClient, const URL& e
 // https://fetch.spec.whatwg.org/#queue-a-cross-origin-embedder-policy-corp-violation-report
 void sendCOEPCORPViolation(ReportingClient& reportingClient, const URL& embedderURL, const String& endpoint, COEPDisposition disposition, FetchOptions::Destination destination, const URL& blockedURL)
 {
-    Ref reportBody = CORPViolationReportBody::create(disposition, blockedURL, destination);
+    // https://fetch.spec.whatwg.org/#serialize-a-response-url-for-reporting
+    URL serializedBlockedURL = blockedURL;
+    serializedBlockedURL.removeCredentials();
+    serializedBlockedURL.removeFragmentIdentifier();
+
+    Ref reportBody = CORPViolationReportBody::create(disposition, serializedBlockedURL, destination);
     Ref report = Report::create("coep"_s, embedderURL.string(), WTF::move(reportBody));
     reportingClient.notifyReportObservers(WTF::move(report));
 
@@ -142,7 +197,7 @@ void sendCOEPCORPViolation(ReportingClient& reportingClient, const URL& embedder
     Ref reportFormData = Report::createReportFormDataForViolation("coep"_s, embedderURL, reportingClient.httpUserAgent(), endpoint, [&](auto& body) {
         body.setString("disposition"_s, disposition == COEPDisposition::Reporting ? "reporting"_s : "enforce"_s);
         body.setString("type"_s, "corp"_s);
-        body.setString("blockedURL"_s, PingLoader::sanitizeURLForReport(blockedURL));
+        body.setString("blockedURL"_s, serializedBlockedURL.string());
         body.setString("destination"_s, convertEnumerationToString(destination));
     });
     reportingClient.sendReportToEndpoints(embedderURL, { }, singleElementSpan(endpoint), WTF::move(reportFormData), ViolationReportType::CORPViolation);

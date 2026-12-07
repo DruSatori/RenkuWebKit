@@ -34,14 +34,13 @@ class HTMLLegendElement final : public HTMLElement {
 public:
     static Ref<HTMLLegendElement> create(const QualifiedName&, Document&);
 
-    WEBCORE_EXPORT HTMLFormElement* NODELETE form() const;
+    NODELETE WEBCORE_EXPORT HTMLFormElement* form() const;
     RefPtr<HTMLFormElement> formForBindings() const;
 
 private:
     HTMLLegendElement(const QualifiedName&, Document&);
 
-    NeedsPostConnectionSteps insertionSteps(InsertionType, ContainerNode&) final;
-    void removingSteps(RemovalType, ContainerNode& oldParentOfRemovedTree) final;
+    void descendantsChanged() final;
 };
 
 } // namespace WebCore

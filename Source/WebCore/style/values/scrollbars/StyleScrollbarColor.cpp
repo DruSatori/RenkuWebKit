@@ -34,14 +34,13 @@
 #include "StyleBuilderChecking.h"
 #include "StyleComputedStyle.h"
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 // MARK: - Conversion
 
 auto CSSValueConversion<ScrollbarColor>::operator()(BuilderState& state, const CSSValue& value) -> ScrollbarColor
 {
-    if (isValueID(value, CSSValueAuto))
+    if (isValueID(value, CSSValueID::Auto))
         return CSS::Keyword::Auto { };
 
     RefPtr pair = requiredDowncast<CSSValuePair>(state, value);
@@ -92,5 +91,4 @@ auto Blending<ScrollbarColor>::blend(const ScrollbarColor& a, const ScrollbarCol
     };
 }
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

@@ -29,6 +29,9 @@
 #include "HitTestResult.h"
 #include "LayoutRepainter.h"
 #include "LocalFrameView.h"
+#include "OutlinePainter.h"
+#include "PaintDispatcher.h"
+#include "RenderElementInlines.h"
 #include "RenderIterator.h"
 #include "RenderObjectInlines.h"
 #include "RenderTreeBuilder.h"
@@ -45,7 +48,7 @@ namespace WebCore {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(LegacyRenderSVGContainer);
 
-static bool shouldSuspendRepaintForChildren(const LegacyRenderSVGContainer& container)
+NODELETE static bool shouldSuspendRepaintForChildren(const LegacyRenderSVGContainer& container)
 {
     // Issuing repaint requires absolute rect which means ancestor tree walk.
     // In cases when a container has many direct children, the overhead of resolving each individual repaint rects
@@ -64,7 +67,7 @@ static bool shouldSuspendRepaintForChildren(const LegacyRenderSVGContainer& cont
     return numberOfChildren >= minimumRequiredChildren;
 }
 
-LegacyRenderSVGContainer::LegacyRenderSVGContainer(Type type, SVGElement& element, Style::ComputedStyle&& style, OptionSet<SVGModelObjectFlag> svgFlags)
+LegacyRenderSVGContainer::LegacyRenderSVGContainer(Type type, SVGElement& element, UniqueRef<Style::ComputedStyle>&& style, OptionSet<SVGModelObjectFlag> svgFlags)
     : LegacyRenderSVGModelObject(type, element, WTF::move(style), svgFlags | SVGModelObjectFlag::IsContainer | SVGModelObjectFlag::UsesBoundaryCaching)
 {
 }
@@ -110,7 +113,7 @@ void LegacyRenderSVGContainer::layout()
         // New bounds can affect transforms, so recompute them here if needed.
         calculateLocalTransform();
 
-        if (CheckedPtr parent = this->parent())
+        if (auto* parent = this->parent())
             parent->invalidateCachedBoundaries();
     }
 
@@ -147,7 +150,7 @@ void LegacyRenderSVGContainer::paint(PaintInfo& paintInfo, const LayoutPoint&)
         auto transform = localToParentTransform();
         childPaintInfo.applyTransform(transform);
         if (paintInfo.phase == PaintPhase::EventRegion && childPaintInfo.eventRegionContext())
-            childPaintInfo.eventRegionContext()->pushTransform(transform);
+            protect(childPaintInfo.eventRegionContext())->pushTransform(transform);
 
         SVGRenderingContext renderingContext;
         bool continueRendering = true;
@@ -158,8 +161,8 @@ void LegacyRenderSVGContainer::paint(PaintInfo& paintInfo, const LayoutPoint&)
 
         if (continueRendering) {
             childPaintInfo.updateSubtreePaintRootForChildren(this);
-            for (auto& child : childrenOfType<RenderElement>(*this))
-                child.paint(childPaintInfo, IntPoint());
+            for (CheckedRef child : childrenOfType<RenderElement>(*this))
+                Paint::paint(child.get(), childPaintInfo, IntPoint());
         }
 
         if (paintInfo.phase == PaintPhase::EventRegion && childPaintInfo.eventRegionContext())
@@ -171,10 +174,9 @@ void LegacyRenderSVGContainer::paint(PaintInfo& paintInfo, const LayoutPoint&)
     // to avoid our clip killing our outline rect. Thus we translate our
     // outline rect into parent coords before drawing.
     // FIXME: This means our focus ring won't share our rotation like it should.
-    // We should instead disable our clip during PaintPhase::Outline
-    if (paintInfo.phase == PaintPhase::SelfOutline && style().usedOutlineWidth() && style().usedVisibility() == Visibility::Visible) {
+    if (paintInfo.phase == PaintPhase::Foreground && protect(style())->hasOutline() && usedStyle().visibility() == UsedVisibility::Visible) {
         IntRect paintRectInParent = enclosingIntRect(localToParentTransform().mapRect(repaintRect));
-        paintOutline(paintInfo, paintRectInParent);
+        Paint::OutlinePainter { paintInfo }.paintOutline(*this, paintRectInParent);
     }
 }
 
@@ -257,7 +259,7 @@ bool LegacyRenderSVGContainer::nodeAtFloatPoint(const HitTestRequest& request, H
     if (!SVGRenderSupport::pointInClippingArea(*this, localPoint))
         return false;
 
-    for (RenderObject* child = lastChild(); child; child = child->previousSibling()) {
+    for (CheckedPtr child = lastChild(); child; child = child->previousSibling()) {
         if (child->nodeAtFloatPoint(request, result, localPoint, hitTestAction)) {
             updateHitTestResult(result, LayoutPoint(localPoint));
             if (result.addNodeToListBasedTestResult(protect(child->node()).get(), request, flooredLayoutPoint(localPoint)) == HitTestProgress::Stop)

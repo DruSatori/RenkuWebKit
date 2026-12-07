@@ -43,10 +43,7 @@ WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_END
 
 namespace WebCore {
 
-using SkiaImageToFenceMap = HashMap<const SkImage*, std::unique_ptr<GLFence>>;
-
 struct SkiaRecordingData {
-    SkiaImageToFenceMap imageToFenceMap;
     Vector<Ref<SkiaImageAtlasLayout>> atlasLayouts;
     unsigned imageSetFingerprint { 0 };
 };
@@ -55,9 +52,6 @@ class SkiaRecordingResult final : public ThreadSafeRefCounted<SkiaRecordingResul
 public:
     ~SkiaRecordingResult();
     static Ref<SkiaRecordingResult> create(sk_sp<SkPicture>&&, SkiaRecordingData&&, const IntRect& recordRect, RenderingMode, bool contentsOpaque, float contentsScale);
-
-    void waitForFenceIfNeeded(const SkImage&);
-    bool hasFences();
 
     const sk_sp<SkPicture>& picture() const LIFETIME_BOUND { return m_picture; }
     const IntRect& recordRect() const LIFETIME_BOUND { return m_recordRect; }
@@ -83,8 +77,6 @@ private:
     SkiaRecordingResult(sk_sp<SkPicture>&&, SkiaRecordingData&&, const IntRect& recordRect, RenderingMode, bool contentsOpaque, float contentsScale);
 
     sk_sp<SkPicture> m_picture;
-    SkiaImageToFenceMap m_imageToFenceMap WTF_GUARDED_BY_LOCK(m_imageToFenceMapLock);
-    Lock m_imageToFenceMapLock;
     Vector<Ref<SkiaImageAtlasLayout>> m_atlasLayouts;
     unsigned m_imageSetFingerprint { 0 };
     Vector<Ref<SkiaGPUAtlas>> m_gpuAtlases;

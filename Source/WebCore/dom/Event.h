@@ -79,10 +79,10 @@ public:
 
     enum EventInterfaceType interfaceType() const { return static_cast<enum EventInterfaceType>(m_eventInterface); }
 
-    EventTarget* target() const { return m_target.get(); }
+    EventTarget* target() const LIFETIME_BOUND { return m_target.get(); }
     void setTarget(RefPtr<EventTarget>&&);
 
-    EventTarget* currentTarget() const { return m_currentTarget.get(); }
+    EventTarget* currentTarget() const LIFETIME_BOUND { return m_currentTarget.get(); }
     void setCurrentTarget(RefPtr<EventTarget>&&, std::optional<bool> isInShadowTree = std::nullopt);
     bool currentTargetIsInShadowTree() const { return m_currentTargetIsInShadowTree; }
 
@@ -96,7 +96,7 @@ public:
     DOMHighResTimeStamp timeStampForBindings(ScriptExecutionContext&) const;
     MonotonicTime timeStamp() const { return m_createTime; }
 
-    void NODELETE setEventPath(const EventPath&);
+    NODELETE void setEventPath(const EventPath&);
     Vector<Ref<EventTarget>> composedPath(JSC::JSGlobalObject&) const;
 
     void stopPropagation() { m_propagationStopped = true; }
@@ -110,13 +110,14 @@ public:
 
     virtual bool isBeforeTextInsertedEvent() const { return false; }
     virtual bool isMouseEvent() const { return false; }
+    virtual bool isProgressEvent() const { return false; }
     virtual bool isUIEvent() const { return false; }
     virtual bool isUIEventWithKeyState() const { return false; }
 
     bool propagationStopped() const { return m_propagationStopped || m_immediatePropagationStopped; }
     bool immediatePropagationStopped() const { return m_immediatePropagationStopped; }
 
-    void NODELETE resetBeforeDispatch();
+    NODELETE void resetBeforeDispatch();
     void resetAfterDispatch();
 
     bool defaultPrevented() const { return m_wasCanceled; }
@@ -133,7 +134,7 @@ public:
     bool cancelBubble() const { return propagationStopped(); }
     void setCancelBubble(bool);
 
-    Event* underlyingEvent() const { return m_underlyingEvent.get(); }
+    Event* underlyingEvent() const LIFETIME_BOUND { return m_underlyingEvent.get(); }
     void setUnderlyingEvent(Event*);
 
     // Returns true if the dispatch flag is set.

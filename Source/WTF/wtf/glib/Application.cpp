@@ -32,21 +32,21 @@
 
 namespace WTF {
 
-const CString& applicationID()
+const UTF8CString& applicationID()
 {
-    static NeverDestroyed<CString> id;
+    static NeverDestroyed<UTF8CString> id;
     static std::once_flag onceFlag;
     std::call_once(onceFlag, [] {
         if (auto* app = g_application_get_default()) {
             if (const char* appID = g_application_get_application_id(app)) {
-                id.get() = appID;
+                id.get() = UTF8CString::unsafeFromUTF8(appID);
                 return;
             }
         }
 
         const char* programName = g_get_prgname();
         if (programName && g_application_id_is_valid(programName)) {
-            id.get() = programName;
+            id.get() = UTF8CString::unsafeFromUTF8(programName);
             return;
         }
 
@@ -57,13 +57,13 @@ const CString& applicationID()
         // and won't flood xdg-desktop-portal with new ids.
         if (auto executablePath = FileSystem::currentExecutablePath(); !executablePath.isNull()) {
             GUniquePtr<char> digest(g_compute_checksum_for_data(G_CHECKSUM_SHA256, reinterpret_cast<const uint8_t*>(executablePath.data()), executablePath.length()));
-            id.get() = makeString("org.webkit.app-"_s, unsafeSpan(digest.get())).utf8();
+            id.get() = makeUTF8CString(makeString("org.webkit.app-"_s, unsafeSpan(digest.get())));
             return;
         }
 
         // If it is not possible to obtain the executable path, generate a random identifier as a fallback.
         auto uuid = WTF::UUID::createVersion4Weak();
-        id.get() = makeString("org.webkit.app-"_s, uuid.toString()).utf8();
+        id.get() = makeUTF8CString(makeString("org.webkit.app-"_s, uuid.toString()));
     });
     return id.get();
 }

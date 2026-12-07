@@ -167,7 +167,8 @@ public:
     void removeCacheWithAtomName(NodeListType& list, const AtomString& name)
     {
         ASSERT(&list == m_atomNameCaches.get(namedNodeListKey<NodeListType>(name)));
-        if (deleteThisAndUpdateNodeRareDataIfAboutToRemoveLastList(list.ownerNode()))
+        Ref<Node> ownerNode = list.ownerNode();
+        if (deleteThisAndUpdateNodeRareDataIfAboutToRemoveLastList(ownerNode))
             return;
         m_atomNameCaches.remove(namedNodeListKey<NodeListType>(name));
     }
@@ -262,6 +263,8 @@ public:
         CustomStateSet = 1 << 27,
         UserInfo = 1 << 28,
         InvokedPopover = 1 << 29,
+        DirtyPresentationalHintAttributes = 1 << 30,
+        CanvasTransform = 1 << 31,
     };
 #endif
 

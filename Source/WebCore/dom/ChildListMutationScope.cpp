@@ -40,7 +40,7 @@
 namespace WebCore {
 
 using AccumulatorMap = HashMap<WeakRef<ContainerNode, WeakPtrImplWithEventTargetData>, SingleThreadWeakRef<ChildListMutationAccumulator>>;
-static AccumulatorMap& NODELETE accumulatorMap()
+NODELETE static AccumulatorMap& accumulatorMap()
 {
     static NeverDestroyed<AccumulatorMap> map;
     return map;

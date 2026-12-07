@@ -77,7 +77,7 @@ public:
     WEBCORE_EXPORT static RefPtr<Icon> create(CocoaImage *);
     WEBCORE_EXPORT static RefPtr<Icon> create(PlatformImagePtr&&);
 
-    CocoaImage* image() const { return m_image.get(); };
+    CocoaImage* image() const LIFETIME_BOUND { return m_image.get(); };
 #endif
 
 #if PLATFORM(MAC)
@@ -88,7 +88,7 @@ public:
 private:
 #if PLATFORM(COCOA)
     Icon(CocoaImage *);
-    RetainPtr<CocoaImage> m_image;
+    const RetainPtr<CocoaImage> m_image;
 #elif PLATFORM(WIN)
     Icon(HICON);
     HICON m_hIcon;

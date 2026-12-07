@@ -53,12 +53,13 @@
 #include "ScriptDisallowedScope.h"
 #include "Text.h"
 #include "VisibleUnits.h"
+#include <wtf/Borrow.h>
 
 namespace WebCore {
 
 using namespace HTMLNames;
 
-static bool NODELETE isTableRow(const Node& node)
+NODELETE static bool isTableRow(const Node& node)
 {
     return node.hasTagName(trTag);
 }
@@ -82,7 +83,7 @@ static bool isTableRowEmpty(const Node& row)
     return true;
 }
 
-static bool NODELETE isSpecialHTMLElement(const Node& node)
+NODELETE static bool isSpecialHTMLElement(const Node& node)
 {
     ScriptDisallowedScope::InMainThread scriptDisallowedScope;
 
@@ -265,8 +266,8 @@ void DeleteSelectionCommand::smartDeleteParagraphSpacers()
     bool selectionEndsInParagraphSeparator = isEndOfParagraph(visibleEnd);
     bool selectionEndIsEndOfContent = endOfEditableContent(visibleEnd) == visibleEnd;
     bool startAndEndInSameUnsplittableElement = unsplittableElementForPosition(visibleStart.deepEquivalent()) == unsplittableElementForPosition(visibleEnd.deepEquivalent());
-    visibleStart = visibleStart.previous(CannotCrossEditingBoundary);
-    visibleEnd = visibleEnd.next(CannotCrossEditingBoundary);
+    visibleStart = visibleStart.previous(EditingBoundaryCrossingRule::CannotCross);
+    visibleEnd = visibleEnd.next(EditingBoundaryCrossingRule::CannotCross);
     bool previousPositionIsStartOfContent = startOfEditableContent(visibleStart) == visibleStart;
     bool previousPositionIsBlankParagraph = isBlankParagraph(visibleStart);
     bool endPositionIsBlankParagraph = isBlankParagraph(visibleEnd);
@@ -303,9 +304,9 @@ bool DeleteSelectionCommand::initializePositionData()
     Position start, end;
     initializeStartEnd(start, end);
     
-    if (!isEditablePosition(start, ContentIsEditable))
+    if (!isEditablePosition(start, EditableType::Content))
         start = firstEditablePositionAfterPositionInRoot(start, highestEditableRoot(start).get());
-    if (!isEditablePosition(end, ContentIsEditable))
+    if (!isEditablePosition(end, EditableType::Content))
         end = lastEditablePositionBeforePositionInRoot(end, highestEditableRoot(start).get());
 
     if (start.isNull() || end.isNull())
@@ -325,8 +326,8 @@ bool DeleteSelectionCommand::initializePositionData()
     // Don't move content out of a table cell.
     // If the cell is non-editable, enclosingNodeOfType won't return it by default, so
     // tell that function that we don't care if it returns non-editable nodes.
-    RefPtr startCell { enclosingNodeOfType(m_upstreamStart, &isTableCell, CanCrossEditingBoundary) };
-    RefPtr endCell { enclosingNodeOfType(m_downstreamEnd, &isTableCell, CanCrossEditingBoundary) };
+    RefPtr startCell { enclosingNodeOfType(m_upstreamStart, &isTableCell, EditingBoundaryCrossingRule::CanCross) };
+    RefPtr endCell { enclosingNodeOfType(m_downstreamEnd, &isTableCell, EditingBoundaryCrossingRule::CanCross) };
     // FIXME: This isn't right.  A borderless table with two rows and a single column would appear as two paragraphs.
     if (endCell && endCell != startCell)
         m_mergeBlocksAfterDelete = false;
@@ -402,8 +403,8 @@ bool DeleteSelectionCommand::initializePositionData()
     // like the one below, since editing functions should obviously accept editing positions.
     // FIXME: Passing false to enclosingNodeOfType tells it that it's OK to return a non-editable
     // node.  This was done to match existing behavior, but it seems wrong.
-    m_startBlock = enclosingNodeOfType(m_downstreamStart.parentAnchoredEquivalent(), &isBlock, CanCrossEditingBoundary);
-    m_endBlock = enclosingNodeOfType(m_upstreamEnd.parentAnchoredEquivalent(), &isBlock, CanCrossEditingBoundary);
+    m_startBlock = enclosingNodeOfType(m_downstreamStart.parentAnchoredEquivalent(), &isBlock, EditingBoundaryCrossingRule::CanCross);
+    m_endBlock = enclosingNodeOfType(m_upstreamEnd.parentAnchoredEquivalent(), &isBlock, EditingBoundaryCrossingRule::CanCross);
 
     return true;
 }
@@ -564,7 +565,7 @@ void DeleteSelectionCommand::removeNode(Node& node, ShouldAssumeContentIsAlwaysE
         
         ASSERT(is<Element>(node));
         auto element = downcast<Element>(WTF::move(protectedNode));
-        document().updateLayoutIgnorePendingStylesheets();
+        protect(document())->updateLayoutIgnorePendingStylesheets();
         // Check if we need to insert a placeholder for descendant table cells.
         RefPtr descendant { ElementTraversal::next(element, element.ptr()) };
         while (descendant) {
@@ -616,7 +617,7 @@ void DeleteSelectionCommand::makeStylingElementsDirectChildrenOfEditableRootToPr
         } else
             nodes.advance();
     }
-    for (auto& stylingElement : stylingElements) {
+    for (auto& stylingElement : borrow(stylingElements)) {
         RefPtr rootEditableElement = stylingElement->rootEditableElement();
         if (!rootEditableElement)
             continue;
@@ -758,7 +759,7 @@ void DeleteSelectionCommand::handleGeneralDelete()
 
 void DeleteSelectionCommand::fixupWhitespace()
 {
-    document().updateLayoutIgnorePendingStylesheets();
+    protect(document())->updateLayoutIgnorePendingStylesheets();
     // FIXME: isRenderedCharacter should be removed, and we should use VisiblePosition::characterAfter and VisiblePosition::characterBefore
     if (m_leadingWhitespace.isNotNull() && !m_leadingWhitespace.isRenderedCharacter()) {
         if (RefPtr textNode = dynamicDowncast<Text>(*m_leadingWhitespace.deprecatedNode())) {
@@ -822,8 +823,8 @@ void DeleteSelectionCommand::mergeParagraphs()
     if (mergeDestination == startOfParagraphToMove)
         return;
 
-    VisiblePosition currentStartOfParagraphToMove = startOfParagraph(startOfParagraphToMove, CanSkipOverEditingBoundary);
-    VisiblePosition endOfParagraphToMove = endOfParagraph(startOfParagraphToMove, CanSkipOverEditingBoundary);
+    VisiblePosition currentStartOfParagraphToMove = startOfParagraph(startOfParagraphToMove, EditingBoundaryCrossingRule::CanSkipOver);
+    VisiblePosition endOfParagraphToMove = endOfParagraph(startOfParagraphToMove, EditingBoundaryCrossingRule::CanSkipOver);
     
     if (mergeDestination == endOfParagraphToMove)
         return;
@@ -853,7 +854,7 @@ void DeleteSelectionCommand::mergeParagraphs()
     auto rangeToBeReplaced = makeSimpleRange(mergeDestination);
     if (!rangeToBeReplaced)
         return;
-    if (!document().editor().client()->shouldMoveRangeAfterDelete(*range, *rangeToBeReplaced))
+    if (!protect(document().editor().client())->shouldMoveRangeAfterDelete(*range, *rangeToBeReplaced))
         return;
 
     // moveParagraphs will insert placeholders if it removes blocks that would require their use, don't let block
@@ -920,7 +921,7 @@ void DeleteSelectionCommand::calculateTypingStyleAfterDelete()
     // has completed.
     
     // If we deleted into a blockquote, but are now no longer in a blockquote, use the alternate typing style
-    if (m_deleteIntoBlockquoteStyle && !enclosingNodeOfType(m_endingPosition, isMailBlockquote, CanCrossEditingBoundary))
+    if (m_deleteIntoBlockquoteStyle && !enclosingNodeOfType(m_endingPosition, isMailBlockquote, EditingBoundaryCrossingRule::CanCross))
         m_typingStyle = m_deleteIntoBlockquoteStyle;
     m_deleteIntoBlockquoteStyle = nullptr;
 
@@ -960,7 +961,7 @@ String DeleteSelectionCommand::originalStringForAutocorrectionAtBeginningOfSelec
         return String();
 
     ScriptDisallowedScope::InMainThread scriptDisallowedScope;
-    for (auto& marker : document().markers().markersInRange(*rangeOfFirstCharacter, DocumentMarkerType::Autocorrected)) {
+    for (auto& marker : protect(document().markers())->markersInRange(*rangeOfFirstCharacter, DocumentMarkerType::Autocorrected)) {
         int startOffset = marker->startOffset();
         if (startOffset == startOfSelection.deepEquivalent().offsetInContainerNode())
             return marker->description();
@@ -998,21 +999,22 @@ void DeleteSelectionCommand::doApply()
     if (!m_selectionToDelete.isNonOrphanedRange() || !m_selectionToDelete.isContentEditable())
         return;
 
+    Ref editor = protect(document())->editor();
     String originalString = originalStringForAutocorrectionAtBeginningOfSelection();
 
     // If the deletion is occurring in a text field, and we're not deleting to replace the selection, then let the frame call across the bridge to notify the form delegate. 
     if (!m_replace) {
         if (RefPtr textControl = enclosingTextFormControl(m_selectionToDelete.start()); textControl && textControl->focused())
-            protect(document())->editor().textWillBeDeletedInTextField(*textControl);
+            editor->textWillBeDeletedInTextField(*textControl);
     }
 
     // save this to later make the selection with
     auto affinity = m_selectionToDelete.affinity();
 
     Position downstreamEnd = m_selectionToDelete.end().downstream();
-    m_needPlaceholder = isStartOfParagraph(m_selectionToDelete.visibleStart(), CanCrossEditingBoundary)
-            && isEndOfParagraph(m_selectionToDelete.visibleEnd(), CanCrossEditingBoundary)
-            && !lineBreakExistsAtVisiblePosition(m_selectionToDelete.visibleEnd());
+    m_needPlaceholder = isStartOfParagraph(m_selectionToDelete.visibleStart(), EditingBoundaryCrossingRule::CanCross)
+        && isEndOfParagraph(m_selectionToDelete.visibleEnd(), EditingBoundaryCrossingRule::CanCross)
+        && !lineBreakExistsAtVisiblePosition(m_selectionToDelete.visibleEnd());
     if (m_needPlaceholder) {
         // Don't need a placeholder when deleting a selection that starts just before a table
         // and ends inside it (we do need placeholders to hold open empty cells, but that's
@@ -1078,7 +1080,7 @@ void DeleteSelectionCommand::doApply()
     calculateTypingStyleAfterDelete();
 
     if (!originalString.isEmpty())
-        protect(document())->editor().deletedAutocorrectionAtPosition(m_endingPosition, originalString);
+        editor->deletedAutocorrectionAtPosition(m_endingPosition, originalString);
 
     setEndingSelection(VisibleSelection(VisiblePosition(m_endingPosition, affinity), endingSelection().directionality()));
     clearTransientState();

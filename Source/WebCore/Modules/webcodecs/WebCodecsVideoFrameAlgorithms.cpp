@@ -61,7 +61,7 @@ bool isValidVideoFrameBufferInit(const WebCodecsVideoFrame::BufferInit& init)
     return true;
 }
 
-static bool NODELETE isMultiple(double value, unsigned factor)
+NODELETE static bool isMultiple(double value, unsigned factor)
 {
      return !(static_cast<unsigned>(value) % factor);
 }
@@ -71,11 +71,26 @@ bool verifyRectOffsetAlignment(VideoPixelFormat format, const DOMRectInit& rect)
 {
     switch (format) {
     case VideoPixelFormat::I420:
+    case VideoPixelFormat::I420P10:
+    case VideoPixelFormat::I420P12:
     case VideoPixelFormat::I420A:
-    case VideoPixelFormat::I422:
+    case VideoPixelFormat::I420AP10:
+    case VideoPixelFormat::I420AP12:
     case VideoPixelFormat::NV12:
         return isMultiple(rect.x, 2) && isMultiple(rect.y, 2);
+    case VideoPixelFormat::I422:
+    case VideoPixelFormat::I422P10:
+    case VideoPixelFormat::I422P12:
+    case VideoPixelFormat::I422A:
+    case VideoPixelFormat::I422AP10:
+    case VideoPixelFormat::I422AP12:
+        return isMultiple(rect.x, 2);
     case VideoPixelFormat::I444:
+    case VideoPixelFormat::I444P10:
+    case VideoPixelFormat::I444P12:
+    case VideoPixelFormat::I444A:
+    case VideoPixelFormat::I444AP10:
+    case VideoPixelFormat::I444AP12:
     case VideoPixelFormat::RGBA:
     case VideoPixelFormat::RGBX:
     case VideoPixelFormat::BGRA:
@@ -109,10 +124,24 @@ size_t videoPixelFormatToPlaneCount(VideoPixelFormat format)
 {
     switch (format) {
     case VideoPixelFormat::I420:
+    case VideoPixelFormat::I420P10:
+    case VideoPixelFormat::I420P12:
     case VideoPixelFormat::I444:
+    case VideoPixelFormat::I444P10:
+    case VideoPixelFormat::I444P12:
     case VideoPixelFormat::I422:
+    case VideoPixelFormat::I422P10:
+    case VideoPixelFormat::I422P12:
         return 3;
     case VideoPixelFormat::I420A:
+    case VideoPixelFormat::I420AP10:
+    case VideoPixelFormat::I420AP12:
+    case VideoPixelFormat::I422A:
+    case VideoPixelFormat::I422AP10:
+    case VideoPixelFormat::I422AP12:
+    case VideoPixelFormat::I444A:
+    case VideoPixelFormat::I444AP10:
+    case VideoPixelFormat::I444AP12:
         return 4;
     case VideoPixelFormat::NV12:
         return 2;
@@ -125,18 +154,32 @@ size_t videoPixelFormatToPlaneCount(VideoPixelFormat format)
     return 1;
 }
 
-size_t videoPixelFormatToSampleByteSizePerPlane()
+size_t videoPixelFormatToSampleByteSizePerPlane(VideoPixelFormat format)
 {
-    return 1;
+    return isHighBitDepthVideoPixelFormat(format) ? 2 : 1;
 }
 
-static inline size_t NODELETE sampleCountPerPixel(VideoPixelFormat format, size_t planeNumber)
+NODELETE static inline size_t sampleCountPerPixel(VideoPixelFormat format, size_t planeNumber)
 {
     switch (format) {
     case VideoPixelFormat::I420:
+    case VideoPixelFormat::I420P10:
+    case VideoPixelFormat::I420P12:
     case VideoPixelFormat::I420A:
+    case VideoPixelFormat::I420AP10:
+    case VideoPixelFormat::I420AP12:
     case VideoPixelFormat::I444:
+    case VideoPixelFormat::I444P10:
+    case VideoPixelFormat::I444P12:
+    case VideoPixelFormat::I444A:
+    case VideoPixelFormat::I444AP10:
+    case VideoPixelFormat::I444AP12:
     case VideoPixelFormat::I422:
+    case VideoPixelFormat::I422P10:
+    case VideoPixelFormat::I422P12:
+    case VideoPixelFormat::I422A:
+    case VideoPixelFormat::I422AP10:
+    case VideoPixelFormat::I422AP12:
         return 1;
     case VideoPixelFormat::NV12:
         return planeNumber ? 2 : 1;
@@ -149,16 +192,68 @@ static inline size_t NODELETE sampleCountPerPixel(VideoPixelFormat format, size_
     return 1;
 }
 
-size_t videoPixelFormatToSubSampling(VideoPixelFormat format, size_t planeNumber)
+NODELETE static bool isChromaPlane(VideoPixelFormat format, size_t planeNumber)
+{
+    if (format == VideoPixelFormat::NV12)
+        return planeNumber == 1;
+    return planeNumber == 1 || planeNumber == 2;
+}
+
+size_t videoPixelFormatToHorizontalSubSampling(VideoPixelFormat format, size_t planeNumber)
 {
     switch (format) {
     case VideoPixelFormat::I420:
-    case VideoPixelFormat::I444:
-    case VideoPixelFormat::I422:
-    case VideoPixelFormat::NV12:
-        return planeNumber ? 2 : 1;
+    case VideoPixelFormat::I420P10:
+    case VideoPixelFormat::I420P12:
     case VideoPixelFormat::I420A:
-        return (planeNumber == 1 || planeNumber == 2) ? 2 : 1;
+    case VideoPixelFormat::I420AP10:
+    case VideoPixelFormat::I420AP12:
+    case VideoPixelFormat::I422:
+    case VideoPixelFormat::I422P10:
+    case VideoPixelFormat::I422P12:
+    case VideoPixelFormat::I422A:
+    case VideoPixelFormat::I422AP10:
+    case VideoPixelFormat::I422AP12:
+    case VideoPixelFormat::NV12:
+        return isChromaPlane(format, planeNumber) ? 2 : 1;
+    case VideoPixelFormat::I444:
+    case VideoPixelFormat::I444P10:
+    case VideoPixelFormat::I444P12:
+    case VideoPixelFormat::I444A:
+    case VideoPixelFormat::I444AP10:
+    case VideoPixelFormat::I444AP12:
+    case VideoPixelFormat::RGBA:
+    case VideoPixelFormat::RGBX:
+    case VideoPixelFormat::BGRA:
+    case VideoPixelFormat::BGRX:
+        return 1;
+    }
+    return 1;
+}
+
+size_t videoPixelFormatToVerticalSubSampling(VideoPixelFormat format, size_t planeNumber)
+{
+    switch (format) {
+    case VideoPixelFormat::I420:
+    case VideoPixelFormat::I420P10:
+    case VideoPixelFormat::I420P12:
+    case VideoPixelFormat::I420A:
+    case VideoPixelFormat::I420AP10:
+    case VideoPixelFormat::I420AP12:
+    case VideoPixelFormat::NV12:
+        return isChromaPlane(format, planeNumber) ? 2 : 1;
+    case VideoPixelFormat::I422:
+    case VideoPixelFormat::I422P10:
+    case VideoPixelFormat::I422P12:
+    case VideoPixelFormat::I422A:
+    case VideoPixelFormat::I422AP10:
+    case VideoPixelFormat::I422AP12:
+    case VideoPixelFormat::I444:
+    case VideoPixelFormat::I444P10:
+    case VideoPixelFormat::I444P12:
+    case VideoPixelFormat::I444A:
+    case VideoPixelFormat::I444AP10:
+    case VideoPixelFormat::I444AP12:
     case VideoPixelFormat::RGBA:
     case VideoPixelFormat::RGBX:
     case VideoPixelFormat::BGRA:
@@ -181,23 +276,20 @@ ExceptionOr<CombinedPlaneLayout> computeLayoutAndAllocationSize(const DOMRectIni
         return Exception { ExceptionCode::TypeError, "layout size is invalid"_s };
 
     size_t minAllocationSize = 0;
-    Vector<ComputedPlaneLayout> computedLayouts;
-    computedLayouts.reserveInitialCapacity(planeCount);
-    Vector<size_t> endOffsets;
-    endOffsets.reserveInitialCapacity(planeCount);
+    Vector<ComputedPlaneLayout> computedLayouts(ReserveCapacityTag { }, planeCount);
+    Vector<size_t> endOffsets(ReserveCapacityTag { }, planeCount);
     for (size_t i = 0; i < planeCount; ++i) {
         size_t pixelSampleCount = sampleCountPerPixel(format, i);
 
-        auto sampleBytes = videoPixelFormatToSampleByteSizePerPlane();
-        auto sampleWidth = videoPixelFormatToSubSampling(format, i);
-        auto sampleHeight = videoPixelFormatToSubSampling(format, i);
-        auto sampleWidthBytes = sampleWidth * sampleBytes;
+        auto sampleBytes = videoPixelFormatToSampleByteSizePerPlane(format);
+        auto sampleWidth = videoPixelFormatToHorizontalSubSampling(format, i);
+        auto sampleHeight = videoPixelFormatToVerticalSubSampling(format, i);
 
         ComputedPlaneLayout computedLayout;
         computedLayout.sourceTop = divideAndRoundUpToNearestInteger(parsedRect.y, sampleHeight);
         computedLayout.sourceHeight = divideAndRoundUpToNearestInteger(parsedRect.height, sampleHeight);
-        computedLayout.sourceLeftBytes = pixelSampleCount * divideAndRoundUpToNearestInteger(parsedRect.x, sampleWidthBytes);
-        computedLayout.sourceWidthBytes = pixelSampleCount * divideAndRoundUpToNearestInteger(parsedRect.width, sampleWidthBytes);
+        computedLayout.sourceLeftBytes = pixelSampleCount * sampleBytes * divideAndRoundUpToNearestInteger(parsedRect.x, sampleWidth);
+        computedLayout.sourceWidthBytes = pixelSampleCount * sampleBytes * divideAndRoundUpToNearestInteger(parsedRect.width, sampleWidth);
         if (!computedLayout.sourceWidthBytes)
             return Exception { ExceptionCode::TypeError, "layout width bytes is zero"_s };
         if (layout) {
@@ -235,29 +327,49 @@ ExceptionOr<CombinedPlaneLayout> computeLayoutAndAllocationSize(const DOMRectIni
 // https://w3c.github.io/webcodecs/#videoframe-parse-videoframecopytooptions
 ExceptionOr<CombinedPlaneLayout> parseVideoFrameCopyToOptions(const WebCodecsVideoFrame& frame, const WebCodecsVideoFrame::CopyToOptions& options)
 {
-    ASSERT(!frame.isDetached());
-    ASSERT(frame.format());
+    if (frame.isDetached())
+        return Exception { ExceptionCode::InvalidStateError,  "VideoFrame is detached"_s };
+
+    auto format = frame.format();
+    if (!format || options.format)
+        format = options.format;
+    if (!format)
+        return Exception { ExceptionCode::NotSupportedError,  "No format is available"_s };
+
 
     Ref visibleRect = *frame.visibleRect();
-    auto parsedRect = parseVisibleRect({ visibleRect->x(), visibleRect->y(), visibleRect->width(), visibleRect->height() }, options.rect, frame.codedWidth(), frame.codedHeight(), *frame.format());
+    auto parsedRect = parseVisibleRect({ visibleRect->x(), visibleRect->y(), visibleRect->width(), visibleRect->height() }, options.rect, frame.codedWidth(), frame.codedHeight(), *format);
 
     if (parsedRect.hasException())
         return parsedRect.releaseException();
 
-    return computeLayoutAndAllocationSize(parsedRect.returnValue(), options.layout, *frame.format());
+    if (options.format && *options.format != VideoPixelFormat::RGBA && *options.format != VideoPixelFormat::RGBX && *options.format != VideoPixelFormat::BGRA && *options.format != VideoPixelFormat::BGRX)
+        return Exception { ExceptionCode::NotSupportedError, "Format is not supported"_s };
+
+    return computeLayoutAndAllocationSize(parsedRect.returnValue(), options.layout, *format);
 }
 
 // https://w3c.github.io/webcodecs/#videoframe-initialize-visible-rect-and-display-size
-void initializeVisibleRectAndDisplaySize(WebCodecsVideoFrame& frame, const WebCodecsVideoFrame::Init& init, const DOMRectInit& defaultVisibleRect, size_t defaultDisplayWidth, size_t defaultDisplayHeight)
+void initializeVisibleRectAndDisplaySize(WebCodecsVideoFrame& frame, const WebCodecsVideoFrame::Init& init, VideoFrame::Rotation baseRotation, VideoFrame::Rotation finalRotation, const DOMRectInit& defaultVisibleRect, size_t defaultDisplayWidth, size_t defaultDisplayHeight)
 {
     auto visibleRect = init.visibleRect.value_or(defaultVisibleRect);
     frame.setVisibleRect(visibleRect);
     if (init.displayWidth && init.displayHeight)
         frame.setDisplaySize(*init.displayWidth, *init.displayHeight);
     else {
+        if (is90DegreeRotation(baseRotation))
+            std::swap(defaultDisplayWidth, defaultDisplayHeight);
+
         auto widthScale = defaultDisplayWidth / defaultVisibleRect.width;
         auto heightScale = defaultDisplayHeight / defaultVisibleRect.height;
-        frame.setDisplaySize(visibleRect.width * widthScale, visibleRect.height * heightScale);
+
+        auto displayWidth = std::round(visibleRect.width * widthScale);
+        auto displayHeight = std::round(visibleRect.height * heightScale);
+
+        if (is90DegreeRotation(finalRotation))
+            std::swap(displayWidth, displayHeight);
+
+        frame.setDisplaySize(displayWidth, displayHeight);
     }
 }
 
@@ -268,13 +380,23 @@ VideoColorSpaceInit videoFramePickColorSpace(const std::optional<VideoColorSpace
         return *overrideColorSpace;
 
     if (isRGBVideoPixelFormat(format))
-        return { .primaries = PlatformVideoColorPrimaries::Bt709, .transfer = PlatformVideoTransferCharacteristics::Iec6196621, .matrix = PlatformVideoMatrixCoefficients::Rgb, .fullRange = true };
+        return {
+            .primaries = PlatformVideoColorPrimaries::Bt709,
+            .transfer = PlatformVideoTransferCharacteristics::Iec6196621,
+            .matrix = PlatformVideoMatrixCoefficients::Rgb,
+            .fullRange = true
+        };
 
-    return { .primaries = PlatformVideoColorPrimaries::Bt709, .transfer = PlatformVideoTransferCharacteristics::Bt709, .matrix = PlatformVideoMatrixCoefficients::Bt709, .fullRange = false };
+    return {
+        .primaries = PlatformVideoColorPrimaries::Bt709,
+        .transfer = PlatformVideoTransferCharacteristics::Bt709,
+        .matrix = PlatformVideoMatrixCoefficients::Bt709,
+        .fullRange = false
+    };
 }
 
 // https://w3c.github.io/webcodecs/#validate-videoframeinit
-static bool NODELETE isNegativeOrNonFinite(double value)
+NODELETE static bool isNegativeOrNonFinite(double value)
 {
     return value < 0 || !std::isfinite(value);
 }

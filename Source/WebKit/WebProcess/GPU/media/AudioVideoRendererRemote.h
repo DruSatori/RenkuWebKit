@@ -34,14 +34,18 @@
 #include "VideoLayerRemote.h"
 #include "WorkQueueMessageReceiver.h"
 #include <WebCore/AudioVideoRenderer.h>
+#include <WebCore/FourCC.h>
 #include <WebCore/HTMLMediaElementIdentifier.h>
 #include <WebCore/MediaPlayerIdentifier.h>
 #include <WebCore/MediaSampleConverter.h>
+#include <WebCore/PacedMediaSamplesDecoder.h>
 #include <WebCore/SharedTimebase.h>
 #include <WebCore/VideoPlaybackQualityMetrics.h>
+#include <wtf/CanBorrow.h>
 #include <wtf/Forward.h>
 #include <wtf/LoggerHelper.h>
 #include <wtf/RefPtr.h>
+#include <wtf/UniqueRef.h>
 #include <wtf/Vector.h>
 
 namespace IPC {
@@ -108,6 +112,8 @@ private:
 
     void gpuProcessConnectionDidClose(GPUProcessConnection&) final;
 
+    void shutdown() final;
+
     void setVolume(float) final;
     void setMuted(bool) final;
     void setPreservesPitchAndCorrectionAlgorithm(bool, std::optional<PitchCorrectionAlgorithm>) final;
@@ -169,6 +175,7 @@ private:
     bool timeIsProgressing() const final;
     void notifyEffectiveRateChanged(Function<void(double)>&&) final;
     MediaTime currentTime() const final;
+    WebCore::PacedMediaSamplesDecoder::PlaybackPosition playbackPosition() const;
     Ref<WebCore::MediaTimePromise> notifyTimeReachedAndStall(const MediaTime&) final;
     void cancelTimeReachedAction() final;
     void performTaskAtTime(const MediaTime&, Function<void(const MediaTime&)>&&) final;
@@ -208,7 +215,7 @@ private:
 
     // Logger
 #if !RELEASE_LOG_DISABLED
-    const Logger& logger() const final { return m_logger.get(); }
+    const Logger& logger() const LIFETIME_BOUND final { return m_logger.get(); }
     ASCIILiteral logClassName() const final { return "AudioVideoRendererRemote"_s; }
     uint64_t logIdentifier() const final { return m_logIdentifier; }
     WTFLogChannel& logChannel() const final;
@@ -216,28 +223,99 @@ private:
 
     void setState(RemoteAudioVideoRendererState);
 
-    void ensureOnDispatcher(Function<void()>&&);
+    // Runs the function on the queue as long as the renderer is alive.
+    void ensureWeakOnDispatcher(Function<void(AudioVideoRendererRemote&)>&&);
+    static void ensureOnDispatcher(Function<void()>&&);
     void ensureOnDispatcherSync(NOESCAPE Function<void()>&&);
     void ensureOnDispatcherWithConnection(Function<void(AudioVideoRendererRemote&, IPC::Connection&)>&&);
     static WorkQueue& queueSingleton();
-    bool isGPURunning() const { return !m_shutdown; }
+    bool isGPURunning() const { return !m_gpuProcessConnectionShutDown; }
 
     void updateCacheState(const RemoteAudioVideoRendererState&);
     void updateVideoPlaybackMetricsUpdateInterval(const Seconds&);
+    // Pending samples are those accepted from the caller that neither the GPU process nor the decoder has consumed yet.
     class ReadyForMoreDataState {
     public:
-        static constexpr size_t kMaxPendingSample = 20;
-        bool isReadyForMoreData() const { return m_pendingSamples < kMaxPendingSample && m_remoteReadyForMoreData; }
+        static constexpr size_t kMaxPendingSamples = 20;
+        bool isReadyForMoreData() const { return m_pendingSampleCount < kMaxPendingSamples && m_remoteReadyForMoreData && m_decoderReadyForMoreData && !m_awaitingFlush; }
         void setRemoteReadyForMoreData(bool ready) { m_remoteReadyForMoreData = ready; }
-        void sampleEnqueued() { m_pendingSamples++; }
-        void sampleReceived() { m_pendingSamples--; }
-        size_t pendingSamples() const { return m_pendingSamples; }
+        void setDecoderReadyForMoreData(bool ready) { m_decoderReadyForMoreData = ready; }
+        void setAwaitingFlush(bool awaitingFlush) { m_awaitingFlush = awaitingFlush; }
+        void addPendingSample() { m_pendingSampleCount++; }
+        void removePendingSamples(size_t count = 1) { m_pendingSampleCount -= count; }
+        size_t pendingSampleCount() const { return m_pendingSampleCount; }
     private:
-        size_t m_pendingSamples { 0 };
+        size_t m_pendingSampleCount { 0 };
         bool m_remoteReadyForMoreData { true };
+        bool m_decoderReadyForMoreData { true };
+        bool m_awaitingFlush { false };
     };
-    ReadyForMoreDataState& readyForMoreDataState(TrackIdentifier);
+    ReadyForMoreDataState& readyForMoreDataState(TrackIdentifier) LIFETIME_BOUND;
     void resolveRequestMediaDataWhenReadyIfNeeded(TrackIdentifier);
+
+    struct PendingSample {
+        WebCore::MediaSamplesBlock sample;
+        std::optional<MediaTime> expectedMinimum;
+    };
+    // A track's state for one format. A format change or a flush replaces it.
+    struct TrackState : CanBorrow {
+        WTF_MAKE_STRUCT_TZONE_ALLOCATED(TrackState);
+        enum class Mode : uint8_t { Compressed, Creating, Decoding, Draining, Failed };
+        TrackState(Ref<const WebCore::TrackInfo>&& info, bool isProtected, uint64_t generation, Mode mode, RefPtr<WebCore::PacedMediaSamplesDecoder>&& decoder = nullptr)
+            : info(WTF::move(info))
+            , isProtected(isProtected)
+            , generation(generation)
+            , mode(mode)
+            , decoder(WTF::move(decoder))
+        {
+        }
+        bool matches(const WebCore::TrackInfo& otherInfo, bool otherIsProtected) const { return info.ptr() == &otherInfo && isProtected == otherIsProtected; }
+
+        const Ref<const WebCore::TrackInfo> info;
+        const bool isProtected;
+        // Decoder callbacks are ignored unless their generation is the current state's.
+        const uint64_t generation;
+        Mode mode;
+        RefPtr<WebCore::PacedMediaSamplesDecoder> decoder;
+        // Samples received while the decoder is created or drained.
+        Vector<PendingSample> waiting;
+        // The decoder whose requestMediaDataWhenReady() promise is outstanding.
+        ThreadSafeWeakPtr<WebCore::PacedMediaSamplesDecoder> decoderAwaitingReadiness;
+    };
+    TrackState* trackStateIfExists(TrackIdentifier) LIFETIME_BOUND;
+    TrackState* trackStateIfCurrent(TrackIdentifier, uint64_t generation) LIFETIME_BOUND;
+    TrackState& setTrackState(TrackIdentifier, UniqueRef<TrackState>&&) LIFETIME_BOUND;
+    std::unique_ptr<TrackState> takeTrackState(TrackIdentifier);
+    bool isVideoTrack(TrackIdentifier) const;
+    template<typename Function> void forEachTrackState(NOESCAPE const Function&);
+    TrackState& trackStateForFormat(TrackIdentifier, Ref<const WebCore::TrackInfo>&&, bool isProtected) LIFETIME_BOUND;
+    TrackState& createTrackState(TrackIdentifier, Ref<const WebCore::TrackInfo>&&, bool isProtected) LIFETIME_BOUND;
+    TrackState& replaceDecodingTrackState(TrackIdentifier, Ref<const WebCore::TrackInfo>&&, bool isProtected, uint64_t generation) LIFETIME_BOUND;
+    bool shouldDecodeInContentProcess(const WebCore::TrackInfo&, bool isProtected) const;
+    static void releaseDecoder(TrackState&);
+    RefPtr<GPUProcessConnection> activeConnection();
+    void processSample(TrackIdentifier, Ref<WebCore::MediaSample>&&, std::optional<MediaTime>);
+    void dispatchSample(TrackIdentifier, PendingSample&&);
+    void drainDecoder(TrackIdentifier, TrackState&, bool isProtected);
+    void didCreateDecoder(TrackIdentifier, Ref<WebCore::PacedMediaSamplesDecoder>&&);
+    void didDrainDecoder(TrackIdentifier, Vector<WebCore::MediaSamplesBlock>&&);
+    void resumeWaitingSamples(TrackIdentifier);
+    void dropWaitingSamples(TrackIdentifier);
+    void decoderFailed(TrackIdentifier, WebCore::PlatformMediaError);
+    void failTrack(TrackIdentifier, Ref<const WebCore::TrackInfo>&&, bool isProtected, WebCore::PlatformMediaError, size_t droppedSamples);
+    void hardwareDecoderUnavailable();
+    void requestVideoReenqueue(TrackIdentifier);
+    void setVideoAwaitingFlush(TrackIdentifier, bool);
+    void resetVideoFallbackState();
+    void removePendingSamples(TrackIdentifier, size_t count = 1);
+    void sendSample(TrackIdentifier, WebCore::MediaSamplesBlock&&, std::optional<MediaTime>);
+    void sendDecodedSamples(TrackIdentifier, Vector<WebCore::MediaSamplesBlock>&&);
+    void willFlushTrack(TrackIdentifier);
+    void sendFlushTrack(TrackIdentifier);
+    void releaseTrackState(TrackIdentifier);
+    void releaseAllDecoders();
+    void notifyDecodersOfTimeChange();
+    void updateDecoderReadiness(TrackIdentifier);
 
     void cancelPendingSeek();
 
@@ -245,7 +323,8 @@ private:
     const Ref<MessageReceiver> m_receiver;
     const RemoteAudioVideoRendererIdentifier m_identifier;
 
-    std::atomic<bool> m_shutdown { false };
+    std::atomic<bool> m_gpuProcessConnectionShutDown { false };
+    std::atomic<bool> m_isShutdown { false };
 
     mutable Lock m_lock;
     struct CachedState {
@@ -255,7 +334,7 @@ private:
     CachedState m_cachedState WTF_GUARDED_BY_LOCK(m_lock);
     MonotonicTime m_lastPlaybackQualityMetricsQueryTime WTF_GUARDED_BY_LOCK(m_lock);
     Seconds m_videoPlaybackMetricsUpdateInterval WTF_GUARDED_BY_LOCK(m_lock);
-    std::unique_ptr<WebCore::SharedTimebaseReader> m_sharedTimebaseReader WTF_GUARDED_BY_LOCK(m_lock);
+    const std::unique_ptr<WebCore::SharedTimebaseReader> m_sharedTimebaseReader WTF_GUARDED_BY_LOCK(m_lock);
     // Upper bound on currentTime() so the SharedTimebaseReader's wall-clock
     // extrapolation can't overshoot a stall boundary (e.g. the start of a
     // buffered gap). Set by notifyTimeReachedAndStall, cleared by
@@ -280,6 +359,21 @@ private:
     HashMap<TrackIdentifier, std::unique_ptr<RequestPromise::AutoRejectProducer>> m_requestMediaDataWhenReadyDataPromises WTF_GUARDED_BY_CAPABILITY(queueSingleton());
     HashMap<TrackIdentifier, Function<void(TrackIdentifier, const MediaTime&)>> m_trackNeedsReenqueuingCallbacks WTF_GUARDED_BY_CAPABILITY(queueSingleton());
     HashMap<TrackIdentifier, WebCore::MediaSampleConverter> m_mediaSampleConverters WTF_GUARDED_BY_CAPABILITY(queueSingleton());
+    HashMap<TrackIdentifier, UniqueRef<TrackState>> m_audioTrackStates WTF_GUARDED_BY_CAPABILITY(queueSingleton());
+    // Only a single video track can be active at a time.
+    std::optional<TrackIdentifier> m_videoTrackIdentifier WTF_GUARDED_BY_CAPABILITY(queueSingleton());
+    std::unique_ptr<TrackState> m_videoTrackState WTF_GUARDED_BY_CAPABILITY(queueSingleton());
+    uint64_t m_nextTrackStateGeneration WTF_GUARDED_BY_CAPABILITY(queueSingleton()) { 0 };
+    // The format last sent to the GPU process for each track.
+    HashMap<TrackIdentifier, Ref<const WebCore::TrackInfo>> m_lastSentInfos WTF_GUARDED_BY_CAPABILITY(queueSingleton());
+    // Video codecs the GPU process has no hardware decoder for; they are decoded in the content process.
+    Vector<WebCore::FourCC> m_hardwareUnavailableVideoCodecs WTF_GUARDED_BY_CAPABILITY(queueSingleton());
+    // Video samples are dropped until the client flushes the video track, or until the next keyframe if it can't be asked to.
+    bool m_videoAwaitingFlush WTF_GUARDED_BY_CAPABILITY(queueSingleton()) { false };
+    bool m_videoAwaitingKeyframe WTF_GUARDED_BY_CAPABILITY(queueSingleton()) { false };
+    const bool m_audioDecodingInContentProcess;
+    const bool m_ignoreAudioDecodingErrors;
+    const Vector<WebCore::FourCC> m_videoCodecsDecodedInContentProcess;
 
     WebCore::HostingContext m_layerHostingContext WTF_GUARDED_BY_LOCK(m_lock);
     WebCore::FloatSize m_naturalSize WTF_GUARDED_BY_LOCK(m_lock);

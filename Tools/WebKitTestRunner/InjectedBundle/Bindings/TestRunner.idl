@@ -30,8 +30,8 @@ interface TestRunner {
     readonly attribute boolean isMac;
     readonly attribute boolean isKeyboardImmediatelyAvailable;
     readonly attribute boolean keyboardAppearsOverContent;
-    readonly attribute boolean haveSecureCodingRequest;
     readonly attribute boolean haveSecureCodingDataDetectors;
+    readonly attribute boolean haveTextScaleFactor;
 
     // The basics.
     undefined dumpAsText(boolean dumpPixels);
@@ -116,8 +116,6 @@ interface TestRunner {
     // Printing
     boolean isPageBoxVisible(long pageIndex);
 
-    undefined setValueForUser(object element, DOMString value);
-
     // UserContent testing.
     undefined addUserScript(DOMString source, boolean runAtStart, boolean allFrames);
     undefined addUserStyleSheet(DOMString source, boolean allFrames);
@@ -141,6 +139,7 @@ interface TestRunner {
     // For Web Inspector tests
     undefined showWebInspector();
     undefined closeWebInspector();
+    undefined disconnectFrameInspectorTarget();
     undefined evaluateInWebInspector(DOMString script);
     readonly attribute DOMString inspectorTestStubURL;
 
@@ -190,6 +189,8 @@ interface TestRunner {
     undefined setBackgroundFetchPermission(boolean value);
     undefined setVirtualWalletBehavior(DOMString action, DOMString protocol, DOMString responseJSON);
     DOMString lastAddedBackgroundFetchIdentifier();
+
+    double textScaleFactorForContentSizeCategory(DOMString contentSizeCategory);
     DOMString lastRemovedBackgroundFetchIdentifier();
     DOMString lastUpdatedBackgroundFetchIdentifier();
     DOMString backgroundFetchState(DOMString identifier);
@@ -276,6 +277,7 @@ interface TestRunner {
     undefined setStatisticsTopFrameUniqueRedirectTo(DOMString hostName, DOMString hostNameRedirectedTo);
     undefined setStatisticsTopFrameUniqueRedirectFrom(DOMString hostName, DOMString hostNameRedirectedTo);
     undefined setStatisticsCrossSiteLoadWithLinkDecoration(DOMString fromHost, DOMString toHost, boolean wasFiltered);
+    undefined setStatisticsLinkDecorationFilteringData(DOMString queryParameter);
     undefined setStatisticsTimeToLiveUserInteraction(double seconds);
     Promise<undefined> statisticsNotifyObserver();
     undefined setStatisticsTimeAdvanceForTesting(double value);
@@ -335,6 +337,8 @@ interface TestRunner {
     boolean didLoadAppInitiatedRequest();
     boolean didLoadNonAppInitiatedRequest();
 
+    boolean isDisplayCaptureCapabilityActive();
+
 
     undefined injectUserScript(DOMString string);
     readonly attribute unsigned long userScriptInjectedCount;
@@ -374,6 +378,9 @@ interface TestRunner {
     readonly attribute boolean canModifyResourceMonitorList;
 
     undefined setHasMouseDeviceForTesting(boolean hasMouseDevice);
+
+    // Apple Pay
+    undefined setHasFakePaymentUIForTesting(boolean hasFakePaymentUI);
 
     // Immersive models
     undefined exitImmersive();

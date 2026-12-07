@@ -34,6 +34,7 @@ class CSSToLengthConversionData;
 class CSSValue;
 class TimingFunction;
 struct CSSParserContext;
+enum class CSSValueID : uint16_t;
 
 namespace CSS {
 struct PropertyParserState;
@@ -45,6 +46,10 @@ namespace CSSPropertyParserHelpers {
 // NOTE: also includes non-standard <spring()>.
 // https://drafts.csswg.org/css-easing/#typedef-easing-function
 
+// MARK: <easing-function> identification
+inline constexpr size_t allEasingFunctionsCount = 4;
+Vector<CSSValueID, allEasingFunctionsCount> enabledEasingFunctions(const CSSParserContext&);
+
 // MARK: <easing-function> consuming (unresolved)
 std::optional<CSS::EasingFunction> consumeUnresolvedEasingFunction(CSSParserTokenRange&, CSS::PropertyParserState&);
 
@@ -52,7 +57,7 @@ std::optional<CSS::EasingFunction> consumeUnresolvedEasingFunction(CSSParserToke
 RefPtr<CSSValue> consumeEasingFunction(CSSParserTokenRange&, CSS::PropertyParserState&);
 
 // MARK: <easing-function> parsing (raw)
-RefPtr<TimingFunction> parseEasingFunctionDeprecated(const String&, const CSSParserContext&);
+RefPtr<TimingFunction> parseEasingFunctionDeprecated(StringView, const CSSParserContext&);
 
 } // namespace CSSPropertyParserHelpers
 } // namespace WebCore

@@ -31,7 +31,7 @@ namespace WebKit {
 
 class WebMockContentFilterManager : public WebCore::MockContentFilterSettingsClient {
 public:
-    static WebMockContentFilterManager& NODELETE singleton();
+    NODELETE static WebMockContentFilterManager& singleton();
 
     void startObservingSettings();
     

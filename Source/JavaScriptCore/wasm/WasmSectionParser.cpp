@@ -43,7 +43,7 @@
 #include <wtf/SetForScope.h>
 #include <wtf/text/MakeString.h>
 
-namespace JSC { namespace Wasm {
+namespace JSC::Wasm {
 
 auto SectionParser::parseType() -> PartialResult
 {
@@ -260,7 +260,7 @@ auto SectionParser::parseFunction() -> PartialResult
     return { };
 }
 
-static bool NODELETE limitsFlagIsValid(uint8_t flags)
+NODELETE static bool limitsFlagIsValid(uint8_t flags)
 {
     constexpr uint8_t invalidFlagsMask = ~0x07;
     const uint8_t hasInvalidFlags = flags & invalidFlagsMask;
@@ -502,7 +502,7 @@ auto SectionParser::parseExport() -> PartialResult
     RELEASE_ASSERT(!m_info->exports.capacity());
     WASM_ALLOCATOR_FAIL_IF(!m_info->exports.tryReserveInitialCapacity(exportCount), "can't allocate enough memory for "_s, exportCount, " exports"_s);
 
-    UncheckedKeyHashSet<String> exportNames;
+    HashSet<String> exportNames;
     for (uint32_t exportNumber = 0; exportNumber < exportCount; ++exportNumber) {
         uint32_t fieldLen;
         Name fieldString;
@@ -864,10 +864,11 @@ auto SectionParser::parseInitExpr(uint8_t& opcode, bool& isExtendedConstantExpre
     // If an End doesn't appear, we have to assume it's an extended constant expression
     // and use the full Wasm expression parser to validate.
     size_t initExprOffset;
+    uint32_t maxStackHeight = 0;
     const size_t offsetOfExprInSource = initialOffset + m_offsetInSource;
-    WASM_FAIL_IF_HELPER_FAILS(parseExtendedConstExpr(source().subspan(initialOffset), offsetOfExprInSource, initExprOffset, m_info, expectedType));
+    WASM_FAIL_IF_HELPER_FAILS(parseExtendedConstExpr(source().subspan(initialOffset), offsetOfExprInSource, initExprOffset, maxStackHeight, m_info, expectedType));
     m_offset += (initExprOffset - (m_offset - initialOffset));
-    WASM_PARSER_FAIL_IF(!m_info->constantExpressions.tryConstructAndAppend(std::make_pair(source().subspan(initialOffset, initExprOffset), offsetOfExprInSource)), "could not allocate memory for init expr"_s);
+    WASM_PARSER_FAIL_IF(!m_info->constantExpressions.tryConstructAndAppend(ModuleInformation::ConstantExpression { source().subspan(initialOffset, initExprOffset), offsetOfExprInSource, maxStackHeight }), "could not allocate memory for init expr"_s);
     bitsOrImportNumber = m_info->constantExpressions.size() - 1;
     isExtendedConstantExpression = true;
     resultType = expectedType;
@@ -1085,8 +1086,7 @@ auto SectionParser::parseRecursionGroup(uint32_t position) -> PartialResult
     ASSERT(m_typeSection.recursionGroupInformation.inRecursionGroup);
     for (uint32_t i = 0; i < typeCount; ++i)
         projections.append(m_typeSection.createProjection(recursionGroup, i));
-    Vector<Ref<const RTT>> candidateRTTs;
-    candidateRTTs.reserveInitialCapacity(typeCount);
+    Vector<Ref<const RTT>> candidateRTTs(ReserveCapacityTag { }, typeCount);
     for (uint32_t i = 0; i < typeCount; ++i) {
         m_typeSection.registerCanonicalRTT(*projections[i]);
         candidateRTTs.append(Ref { *projections[i]->rtt() });
@@ -1102,6 +1102,7 @@ auto SectionParser::parseRecursionGroup(uint32_t position) -> PartialResult
         TypeIndex memberIdx = recursionGroup->type(i);
         if (memberIdx & subtypeTagBit) {
             const Subtype* subtype = untagSubtype(memberIdx);
+            WASM_PARSER_FAIL_IF(canonicalRTTs[i]->displaySizeExcludingThis() > maxSubtypeDepth, "subtype depth for recursion group's "_s, i, "th signature exceeded the limits of "_s, maxSubtypeDepth);
             WASM_FAIL_IF_HELPER_FAILS(checkSubtypeValidity(*subtype, canonicalRTTs[i].get()));
         }
     }
@@ -1502,6 +1503,6 @@ auto SectionParser::parseCustom() -> PartialResult
     return { };
 }
 
-} } // namespace JSC::Wasm
+} // namespace JSC::Wasm
 
 #endif // ENABLE(WEBASSEMBLY)

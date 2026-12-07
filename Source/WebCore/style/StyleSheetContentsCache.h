@@ -39,7 +39,7 @@ namespace Style {
 
 class StyleSheetContentsCache {
 public:
-    static StyleSheetContentsCache& NODELETE singleton();
+    NODELETE static StyleSheetContentsCache& singleton();
 
     using Key = std::pair<WTF::String, CSSParserContext>;
 

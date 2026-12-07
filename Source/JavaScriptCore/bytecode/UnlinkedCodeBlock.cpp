@@ -149,18 +149,14 @@ size_t UnlinkedCodeBlock::RareData::sizeInBytes(const AbstractLocker&) const
     return size;
 }
 
-LineColumn UnlinkedCodeBlock::lineColumnForBytecodeIndex(BytecodeIndex bytecodeIndex)
-{
-    return m_expressionInfo->lineColumnForInstPC(bytecodeIndex.offset());
-}
-
 ExpressionInfo::Entry UnlinkedCodeBlock::expressionInfoForBytecodeIndex(BytecodeIndex bytecodeIndex)
 {
-    return m_expressionInfo->entryForInstPC(bytecodeIndex.offset());
+    ConcurrentJSLocker locker(m_lock);
+    return m_expressionInfo->entryForInstPC(locker, bytecodeIndex.offset());
 }
 
 #ifndef NDEBUG
-static void dumpExpressionInfoDetails(size_t index, const JSInstructionStream& instructionStream, unsigned instructionOffset, LineColumn lineColumn, unsigned divot, unsigned startOffset, unsigned endOffset)
+static void dumpExpressionInfoDetails(size_t index, const JSInstructionStream& instructionStream, unsigned instructionOffset, unsigned divot, unsigned startOffset, unsigned endOffset)
 {
     const auto instruction = instructionStream.at(instructionOffset);
     ASCIILiteral event = "";
@@ -177,7 +173,7 @@ static void dumpExpressionInfoDetails(size_t index, const JSInstructionStream& i
         case DidAwait: event = " DidAwait"; break;
         }
     }
-    SAFE_DATALOGF("  [%zu] pc %u @ line %u col %u divot %u startOffset %u endOffset %u : %s%s\n", index, instructionOffset, lineColumn.line, lineColumn.column, divot, startOffset, endOffset, instruction->name(), event);
+    SAFE_DATALOGF("  [%zu] pc %u @ divot %u startOffset %u endOffset %u : %s%s\n", index, instructionOffset, divot, startOffset, endOffset, instruction->name(), event);
 }
 
 void UnlinkedCodeBlock::dumpExpressionInfo()
@@ -187,7 +183,7 @@ void UnlinkedCodeBlock::dumpExpressionInfo()
 
     ExpressionInfo::Decoder decoder(*m_expressionInfo);
     while (decoder.decode() != IterationStatus::Done) {
-        dumpExpressionInfoDetails(index, instructions(), decoder.instPC(), decoder.lineColumn(), decoder.divot(), decoder.startOffset(), decoder.endOffset());
+        dumpExpressionInfoDetails(index, instructions(), decoder.instPC(), decoder.divot(), decoder.startOffset(), decoder.endOffset());
         index++;
     }
     dataLog("}\n");
@@ -283,7 +279,7 @@ bool UnlinkedCodeBlock::hasIdentifier(UniquedStringImpl* uid)
     if (numberOfIdentifiers() > 100) {
         if (numberOfIdentifiers() != m_cachedIdentifierUids.size()) {
             Locker locker(m_cachedIdentifierUidsLock);
-            UncheckedKeyHashSet<UniquedStringImpl*> cachedIdentifierUids;
+            HashSet<UniquedStringImpl*> cachedIdentifierUids;
             for (unsigned i = 0; i < numberOfIdentifiers(); ++i) {
                 const Identifier& identifier = this->identifier(i);
                 cachedIdentifierUids.add(identifier.impl());

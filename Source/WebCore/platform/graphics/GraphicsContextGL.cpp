@@ -30,14 +30,12 @@
 
 #if ENABLE(WEBGL)
 
-#include "BitmapImage.h"
 #include "FormatConverter.h"
 #include "GCGLSpan.h"
 #include "GraphicsContext.h"
 #include "HostWindow.h"
-#include "Image.h"
 #include "ImageBuffer.h"
-#include "ImageObserver.h"
+#include "NativeImage.h"
 #include "NotImplemented.h"
 #include "PixelBuffer.h"
 #include "VideoFrame.h"
@@ -46,7 +44,7 @@
 
 namespace WebCore {
 
-static GraphicsContextGL::DataFormat NODELETE getDataFormat(GCGLenum destinationFormat, GCGLenum destinationType)
+NODELETE static GraphicsContextGL::DataFormat getDataFormat(GCGLenum destinationFormat, GCGLenum destinationType)
 {
     switch (destinationType) {
     case GraphicsContextGL::BYTE:
@@ -283,7 +281,7 @@ ALWAYS_INLINE static unsigned texelBytesForFormat(GraphicsContextGL::DataFormat 
     }
 }
 
-static std::span<const uint8_t> clampedSubspan(std::span<const uint8_t> span, size_t offset, size_t length)
+NODELETE static std::span<const uint8_t> clampedSubspan(std::span<const uint8_t> span, size_t offset, size_t length)
 {
     size_t clampedOffset = std::min(offset, span.size());
     size_t clampedLength = std::min(span.size() - clampedOffset, length);
@@ -291,12 +289,12 @@ static std::span<const uint8_t> clampedSubspan(std::span<const uint8_t> span, si
 }
 
 template<typename T>
-static void clampedSkip(std::span<T>& span, size_t offset)
+NODELETE static void clampedSkip(std::span<T>& span, size_t offset)
 {
     skip(span, std::min(offset, span.size()));
 }
 
-static void clampedMoveCursorWithinSpan(std::span<uint8_t>& cursor, std::span<uint8_t> container, ptrdiff_t delta)
+NODELETE static void clampedMoveCursorWithinSpan(std::span<uint8_t>& cursor, std::span<uint8_t> container, ptrdiff_t delta)
 {
     ASSERT(cursor.data() >= container.data());
     ASSERT(std::to_address(cursor.end()) == std::to_address(container.end()));
@@ -482,9 +480,9 @@ std::optional<GraphicsContextGL::PixelRectangleSizes> GraphicsContextGL::compute
     return PixelRectangleSizes { initialSkipBytes.value(), imageBytes.value(), alignedRowBytes.value(), lastRowBytes.value() };
 }
 
-bool GraphicsContextGL::packImageData(Image* image, std::span<const uint8_t> pixels, GCGLenum format, GCGLenum type, bool flipY, AlphaOp alphaOp, DataFormat sourceFormat, unsigned sourceImageWidth, unsigned sourceImageHeight, const IntRect& sourceImageSubRectangle, int depth, unsigned sourceUnpackAlignment, int unpackImageHeight, Vector<uint8_t>& data)
+bool GraphicsContextGL::packImageData(std::span<const uint8_t> pixels, GCGLenum format, GCGLenum type, bool flipY, AlphaOp alphaOp, DataFormat sourceFormat, unsigned sourceImageWidth, unsigned sourceImageHeight, const IntRect& sourceImageSubRectangle, int depth, unsigned sourceUnpackAlignment, int unpackImageHeight, Vector<uint8_t>& data)
 {
-    if (!image || !pixels.data())
+    if (!pixels.data())
         return false;
 
     // Output data is tightly packed (alignment == 1).
@@ -497,8 +495,6 @@ bool GraphicsContextGL::packImageData(Image* image, std::span<const uint8_t> pix
 
     if (!packPixels(pixels, sourceFormat, sourceImageWidth, sourceImageHeight, sourceImageSubRectangle, depth, sourceUnpackAlignment, unpackImageHeight, format, type, alphaOp, data.mutableSpan(), flipY))
         return false;
-    if (auto observer = image->imageObserver())
-        observer->didDraw(*image);
     return true;
 }
 
@@ -599,7 +595,7 @@ void GraphicsContextGL::framebufferResolveRenderbuffer(GCGLenum, GCGLenum, GCGLe
 }
 #endif
 
-void GraphicsContextGL::setDrawingBufferColorSpace(const DestinationColorSpace&)
+void GraphicsContextGL::setDrawingBufferColorSpace(const ColorSpace&)
 {
 }
 
@@ -636,14 +632,19 @@ void GraphicsContextGL::didChangeMemoryCost()
 }
 
 #if ENABLE(VIDEO)
-RefPtr<Image> GraphicsContextGL::videoFrameToImage(VideoFrame& frame)
+RefPtr<NativeImage> GraphicsContextGL::videoFrameToNativeImage(VideoFrame& frame)
 {
-    IntSize size { static_cast<int>(frame.presentationSize().width()), static_cast<int>(frame.presentationSize().height()) };
-    auto imageBuffer = ImageBuffer::create(size, RenderingMode::Unaccelerated, RenderingPurpose::Unspecified, 1, DestinationColorSpace::SRGB(), PixelFormat::BGRA8);
+    auto size = frame.rotatedSize();
+    auto imageBuffer = ImageBuffer::create(size, RenderingMode::Unaccelerated, RenderingPurpose::Unspecified, 1, ColorSpace::SRGB(), PixelFormat::BGRA8);
     if (!imageBuffer)
         return { };
-    imageBuffer->context().drawVideoFrame(frame, { { }, size }, ImageOrientation::Orientation::None, true);
-    return BitmapImage::create(ImageBuffer::sinkIntoNativeImage(WTF::move(imageBuffer)));
+    imageBuffer->context().drawVideoFrame(frame, { { }, size }, ShouldDiscardAlpha::Yes, { frame.orientation() });
+    return ImageBuffer::sinkIntoNativeImage(WTF::move(imageBuffer));
+}
+
+std::optional<GraphicsContextGL::VideoUploadRecord> GraphicsContextGL::lastVideoUploadForTesting()
+{
+    return m_lastVideoUploadForTesting;
 }
 #endif
 

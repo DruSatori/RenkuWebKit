@@ -31,18 +31,18 @@ namespace WebCore {
 class ProcessCapabilities {
 public:
 #if USE(CG)
-    WEBCORE_EXPORT static void NODELETE setHEICDecodingEnabled(bool);
-    static bool NODELETE isHEICDecodingEnabled();
+    NODELETE WEBCORE_EXPORT static void setHEICDecodingEnabled(bool);
+    NODELETE static bool isHEICDecodingEnabled();
 
-    WEBCORE_EXPORT static void NODELETE setAVIFDecodingEnabled(bool);
-    static bool NODELETE isAVIFDecodingEnabled();
+    NODELETE WEBCORE_EXPORT static void setAVIFDecodingEnabled(bool);
+    NODELETE static bool isAVIFDecodingEnabled();
 #endif
 
-    WEBCORE_EXPORT static void NODELETE setHardwareAcceleratedDecodingDisabled(bool);
-    static bool NODELETE isHardwareAcceleratedDecodingDisabled();
+    NODELETE WEBCORE_EXPORT static void setHardwareAcceleratedDecodingDisabled(bool);
+    NODELETE static bool isHardwareAcceleratedDecodingDisabled();
 
-    WEBCORE_EXPORT static void NODELETE setCanUseAcceleratedBuffers(bool);
-    static bool NODELETE canUseAcceleratedBuffers();
+    NODELETE WEBCORE_EXPORT static void setCanUseAcceleratedBuffers(bool);
+    NODELETE static bool canUseAcceleratedBuffers();
 };
 
 } // namespace WebCore

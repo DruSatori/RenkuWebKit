@@ -54,7 +54,8 @@ public:
         return adoptRef(*new NetworkLoad(networkLoadClient, WTF::move(networkLoadParameters), networkSession));
     }
 
-    template<typename CreateTaskCallback> static Ref<NetworkLoad> create(NetworkLoadClient& networkLoadClient, NetworkSession& networkSession, NOESCAPE const CreateTaskCallback& createTask)
+    using CreateTaskCallback = Function<RefPtr<NetworkDataTask>(NetworkLoad&)>;
+    static Ref<NetworkLoad> create(NetworkLoadClient& networkLoadClient, NetworkSession& networkSession, NOESCAPE const CreateTaskCallback& createTask)
     {
         return adoptRef(*new NetworkLoad(networkLoadClient, networkSession, createTask));
     }
@@ -76,34 +77,28 @@ public:
     String attributedBundleIdentifier(WebPageProxyIdentifier);
 
     void convertTaskToDownload(PendingDownload&, const WebCore::ResourceRequest&, const WebCore::ResourceResponse&, ResponseCompletionHandler&&);
-    void NODELETE setPendingDownloadID(DownloadID);
+    NODELETE void setPendingDownloadID(DownloadID);
     void setSuggestedFilename(const String&);
-    void NODELETE setPendingDownload(PendingDownload&);
+    void setPendingDownloadLocation(const String& path, SandboxExtension::Handle&&, bool allowOverwrite);
+    NODELETE void setPendingDownload(PendingDownload&);
     std::optional<DownloadID> pendingDownloadID() { return m_task->pendingDownloadID(); }
 
     bool shouldCaptureExtraNetworkLoadMetrics() const final;
 
     String description() const;
-    void setH2PingCallback(const URL&, CompletionHandler<void(Expected<WTF::Seconds, WebCore::ResourceError>&&)>&&);
+    void setH2PingCallback(const URL&, CompletionHandler<void(std::expected<WTF::Seconds, WebCore::ResourceError>&&)>&&);
 
     void setTimingAllowFailedFlag();
-    std::optional<WebCore::FrameIdentifier> NODELETE webFrameID() const;
-    std::optional<WebCore::PageIdentifier> NODELETE webPageID() const;
-    Ref<NetworkProcess> NODELETE networkProcess();
+    NODELETE std::optional<WebCore::FrameIdentifier> webFrameID() const;
+    NODELETE std::optional<WebCore::PageIdentifier> webPageID() const;
 
-    size_t NODELETE bytesTransferredOverNetwork() const;
+    NODELETE size_t bytesTransferredOverNetwork() const;
 
     void clearClient() { m_client = nullptr; }
 
 private:
     NetworkLoad(NetworkLoadClient&, NetworkLoadParameters&&, NetworkSession&);
-
-    template<typename CreateTaskCallback> NetworkLoad(NetworkLoadClient& client, NetworkSession& networkSession, NOESCAPE const CreateTaskCallback& createTask)
-        : m_client(client)
-        , m_networkProcess(networkSession.networkProcess())
-        , m_task(createTask(*this))
-    {
-    }
+    NetworkLoad(NetworkLoadClient&, NetworkSession&, NOESCAPE const CreateTaskCallback&);
 
     // NetworkDataTaskClient
     void willPerformHTTPRedirection(WebCore::ResourceResponse&&, WebCore::ResourceRequest&&, RedirectCompletionHandler&&) final;
@@ -118,17 +113,24 @@ private:
     void wasBlockedByRestrictions() final;
     void wasBlockedByDisabledFTP() final;
     void didNegotiateModernTLS(const URL&) final;
+#if ENABLE(INSPECTOR_NETWORK_THROTTLING)
+    void emulatedConditionsDidChange() final;
+#endif // ENABLE(INSPECTOR_NETWORK_THROTTLING)
 
     void notifyDidReceiveResponse(WebCore::ResourceResponse&&, NegotiatedLegacyTLS, PrivateRelayed, ResponseCompletionHandler&&);
 
     WeakPtr<NetworkLoadClient> m_client;
-    const Ref<NetworkProcess> m_networkProcess;
     const NetworkLoadParameters m_parameters;
     RefPtr<NetworkDataTask> m_task;
     WeakPtr<NetworkLoadScheduler> m_scheduler;
 
     // FIXME: Deduplicate this with NetworkDataTask's m_previousRequest.
     WebCore::ResourceRequest m_currentRequest; // Updated on redirects.
+
+#if ENABLE(INSPECTOR_NETWORK_THROTTLING)
+    class ConditionEmulator;
+    std::unique_ptr<ConditionEmulator> m_conditionEmulator;
+#endif // ENABLE(INSPECTOR_NETWORK_THROTTLING)
 };
 
 } // namespace WebKit

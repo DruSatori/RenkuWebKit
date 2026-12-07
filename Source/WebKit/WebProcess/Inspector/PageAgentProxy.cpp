@@ -32,9 +32,12 @@
 #include "config.h"
 #include "PageAgentProxy.h"
 
+#include "EmulationManager.h"
 #include "ProxyingPageAgentMessages.h"
+#include "WebInspectorBackend.h"
 #include "WebPage.h"
 #include "WebProcess.h"
+#include <WebCore/DOMWrapperWorld.h>
 #include <WebCore/Document.h>
 #include <WebCore/DocumentLoader.h>
 #include <WebCore/DocumentView.h>
@@ -111,7 +114,7 @@ CommandResult<void> PageAgentProxy::disable()
     return { };
 }
 
-void PageAgentProxy::domContentEventFired()
+void PageAgentProxy::domContentEventFired(LocalFrame& frame)
 {
     Ref inspectedPage = m_inspectedPage.get();
 
@@ -119,11 +122,11 @@ void PageAgentProxy::domContentEventFired()
     double timestamp = stopwatch->elapsedTime().seconds();
 
     protect(WebProcess::singleton().parentProcessConnection())->send(
-        Messages::ProxyingPageAgent::DomContentEventFired(timestamp),
+        Messages::ProxyingPageAgent::DomContentEventFired(timestamp, frame.frameID()),
         m_page->identifier());
 }
 
-void PageAgentProxy::loadEventFired()
+void PageAgentProxy::loadEventFired(LocalFrame& frame)
 {
     Ref inspectedPage = m_inspectedPage.get();
 
@@ -131,7 +134,7 @@ void PageAgentProxy::loadEventFired()
     double timestamp = stopwatch->elapsedTime().seconds();
 
     protect(WebProcess::singleton().parentProcessConnection())->send(
-        Messages::ProxyingPageAgent::LoadEventFired(timestamp),
+        Messages::ProxyingPageAgent::LoadEventFired(timestamp, frame.frameID()),
         m_page->identifier());
 }
 
@@ -163,6 +166,12 @@ void PageAgentProxy::frameNavigated(LocalFrame& frame)
     Ref registry = inspectedPage->inspectorController().identifierRegistry();
     RefPtr documentLoader = frame.loader().documentLoader();
     auto loaderId = registry->loaderId(documentLoader.get());
+
+    // The frameId reported to the frontend is computed in the UIProcess from the FrameIdentifier
+    // below, so nothing in this process assigns one. Register the frame here so that commands the
+    // in-process agents still serve (Page.getResourceContent, Page.searchInResource, and the CSS and
+    // DOM commands that take a frameId) can resolve it through frameForId() / assertFrame().
+    registry->registerFrame(frame);
 
     RefPtr connection = WebProcess::singleton().parentProcessConnection();
     if (!connection)
@@ -204,12 +213,36 @@ void PageAgentProxy::applyUserAgentOverride(String&)
 {
 }
 
-void PageAgentProxy::applyEmulatedMedia(AtomString&)
+void PageAgentProxy::applyEmulatedMedia(AtomString& media)
 {
+    // Surface the emulated media type forwarded from the UIProcess so this process's media query
+    // evaluation matches the non-Site-Isolation InspectorPageAgent. Read the override straight from
+    // the WebProcess-side EmulationManager the backend owns, rather than caching a per-proxy copy.
+    RefPtr page = m_page.get();
+    if (!page)
+        return;
+
+    RefPtr backend = page->inspector(WebPage::LazyCreationPolicy::UseExistingOnly);
+    if (!backend)
+        return;
+
+    if (const auto& emulatedMedia = backend->emulationManager().overrides().emulatedMedia)
+        media = AtomString { *emulatedMedia };
 }
 
-void PageAgentProxy::didClearWindowObjectInWorld(LocalFrame&, DOMWrapperWorld&)
+String PageAgentProxy::bootstrapScriptToEvaluate(DOMWrapperWorld& world)
 {
+    if (&world != &mainThreadNormalWorldSingleton())
+        return { };
+
+    if (m_bootstrapScript.isEmpty())
+        return { };
+
+    // The main-frame process's enabled InspectorPageAgent evaluates its own copy, received through the page target.
+    if (Ref { m_instrumentingAgents.get() }->enabledPageAgent())
+        return { };
+
+    return m_bootstrapScript;
 }
 
 void PageAgentProxy::didPaint(RenderObject& renderer, const LayoutRect& rect)
@@ -241,7 +274,7 @@ void PageAgentProxy::didPaint(RenderObject& renderer, const LayoutRect& rect)
     // correct only when that frame is its own local root. A same-site child frame nested inside a
     // local root in the same process, or a local subframe reached through a remote ancestor, is
     // drawn at the wrong offset. See webkit.org/b/308899.
-    LayoutRect absoluteRect = LayoutRect(renderer.localToAbsoluteQuad(FloatRect(rect)).boundingBox());
+    LayoutRect absoluteRect = LayoutRect(renderer.localToAbsoluteQuad(FloatQuad { rect }).boundingBox());
 
     // Scope to this frame's local root: the overlay for that root is attached to its own compositing
     // tree, so sibling local roots in one process each flash independently.

@@ -25,6 +25,7 @@
 #include "JSArray.h"
 #include "JSCInlines.h"
 #include "JSCellButterfly.h"
+#include "NumberPrototype.h"
 #include "ObjectConstructorInlines.h"
 #include "PropertyDescriptor.h"
 #include "PropertyNameArray.h"
@@ -83,6 +84,8 @@ const ClassInfo ObjectConstructor::s_info = { "Function"_s, &InternalFunction::s
   values                    objectConstructorValues                     DontEnum|Function 1
   entries                   objectConstructorEntries                    DontEnum|Function 1
   fromEntries               JSBuiltin                                   DontEnum|Function 1
+  hasOwn                    objectConstructorHasOwn                     DontEnum|Function 2 ObjectHasOwnIntrinsic
+  groupBy                   JSBuiltin                                   DontEnum|Function 2
 @end
 */
 
@@ -97,21 +100,19 @@ ObjectConstructor::ObjectConstructor(VM& vm, Structure* structure)
 
 void ObjectConstructor::finishCreation(VM& vm, JSGlobalObject* globalObject, ObjectPrototype* objectPrototype)
 {
-    Base::finishCreation(vm, 1, vm.propertyNames->Object.string(), PropertyAdditionMode::WithoutStructureTransition);
+    Base::finishCreation(vm, 1, Identifiers::ObjectAtom().string(), PropertyAdditionMode::WithoutStructureTransition);
 
-    putDirectWithoutTransition(vm, vm.propertyNames->prototype, objectPrototype, PropertyAttribute::DontEnum | PropertyAttribute::DontDelete | PropertyAttribute::ReadOnly);
+    putDirectWithoutTransition(vm, Identifiers::prototypeAtom(), objectPrototype, PropertyAttribute::DontEnum | PropertyAttribute::DontDelete | PropertyAttribute::ReadOnly);
 
-    JSC_NATIVE_FUNCTION_WITHOUT_TRANSITION(vm.propertyNames->builtinNames().getPrototypeOfPrivateName(), objectConstructorGetPrototypeOf, static_cast<unsigned>(PropertyAttribute::DontEnum), 1, ImplementationVisibility::Public);
-    JSC_NATIVE_FUNCTION_WITHOUT_TRANSITION(vm.propertyNames->builtinNames().getOwnPropertyDescriptorPrivateName(), objectConstructorGetOwnPropertyDescriptor, static_cast<unsigned>(PropertyAttribute::DontEnum), 2, ImplementationVisibility::Public);
-    JSC_NATIVE_FUNCTION_WITHOUT_TRANSITION(vm.propertyNames->builtinNames().getOwnPropertyNamesPrivateName(), objectConstructorGetOwnPropertyNames, static_cast<unsigned>(PropertyAttribute::DontEnum), 1, ImplementationVisibility::Public);
-    JSC_NATIVE_FUNCTION_WITHOUT_TRANSITION(vm.propertyNames->builtinNames().getOwnPropertySymbolsPrivateName(), objectConstructorGetOwnPropertySymbols, static_cast<unsigned>(PropertyAttribute::DontEnum), 1, ImplementationVisibility::Public);
-    JSC_NATIVE_FUNCTION_WITHOUT_TRANSITION(vm.propertyNames->builtinNames().keysPrivateName(), objectConstructorKeys, static_cast<unsigned>(PropertyAttribute::DontEnum), 1, ImplementationVisibility::Public);
-    JSC_NATIVE_FUNCTION_WITHOUT_TRANSITION(vm.propertyNames->builtinNames().definePropertyPrivateName(), objectConstructorDefineProperty, static_cast<unsigned>(PropertyAttribute::DontEnum), 3, ImplementationVisibility::Public);
-    JSC_NATIVE_FUNCTION_WITHOUT_TRANSITION(vm.propertyNames->builtinNames().createPrivateName(), objectConstructorCreate, static_cast<unsigned>(PropertyAttribute::DontEnum), 2, ImplementationVisibility::Public);
-    JSC_NATIVE_FUNCTION_WITHOUT_TRANSITION(vm.propertyNames->builtinNames().valuesPrivateName(), objectConstructorValues, static_cast<unsigned>(PropertyAttribute::DontEnum), 1, ImplementationVisibility::Public);
-    JSC_NATIVE_INTRINSIC_FUNCTION_WITHOUT_TRANSITION(vm.propertyNames->hasOwn, objectConstructorHasOwn, static_cast<unsigned>(PropertyAttribute::DontEnum), 2, ImplementationVisibility::Public, ObjectHasOwnIntrinsic);
-    JSC_NATIVE_INTRINSIC_FUNCTION_WITHOUT_TRANSITION(vm.propertyNames->builtinNames().hasOwnPrivateName(), objectConstructorHasOwn, static_cast<unsigned>(PropertyAttribute::DontEnum), 2, ImplementationVisibility::Public, ObjectHasOwnIntrinsic);
-    JSC_BUILTIN_FUNCTION_WITHOUT_TRANSITION(vm.propertyNames->builtinNames().groupByPublicName(), objectConstructorGroupByCodeGenerator, static_cast<unsigned>(PropertyAttribute::DontEnum));
+    JSC_NATIVE_FUNCTION_WITHOUT_TRANSITION(Identifiers::getPrototypeOfPrivateName(), objectConstructorGetPrototypeOf, static_cast<unsigned>(PropertyAttribute::DontEnum), 1, ImplementationVisibility::Public);
+    JSC_NATIVE_FUNCTION_WITHOUT_TRANSITION(Identifiers::getOwnPropertyDescriptorPrivateName(), objectConstructorGetOwnPropertyDescriptor, static_cast<unsigned>(PropertyAttribute::DontEnum), 2, ImplementationVisibility::Public);
+    JSC_NATIVE_FUNCTION_WITHOUT_TRANSITION(Identifiers::getOwnPropertyNamesPrivateName(), objectConstructorGetOwnPropertyNames, static_cast<unsigned>(PropertyAttribute::DontEnum), 1, ImplementationVisibility::Public);
+    JSC_NATIVE_FUNCTION_WITHOUT_TRANSITION(Identifiers::getOwnPropertySymbolsPrivateName(), objectConstructorGetOwnPropertySymbols, static_cast<unsigned>(PropertyAttribute::DontEnum), 1, ImplementationVisibility::Public);
+    JSC_NATIVE_FUNCTION_WITHOUT_TRANSITION(Identifiers::keysPrivateName(), objectConstructorKeys, static_cast<unsigned>(PropertyAttribute::DontEnum), 1, ImplementationVisibility::Public);
+    JSC_NATIVE_FUNCTION_WITHOUT_TRANSITION(Identifiers::definePropertyPrivateName(), objectConstructorDefineProperty, static_cast<unsigned>(PropertyAttribute::DontEnum), 3, ImplementationVisibility::Public);
+    JSC_NATIVE_FUNCTION_WITHOUT_TRANSITION(Identifiers::createPrivateName(), objectConstructorCreate, static_cast<unsigned>(PropertyAttribute::DontEnum), 2, ImplementationVisibility::Public);
+    JSC_NATIVE_FUNCTION_WITHOUT_TRANSITION(Identifiers::valuesPrivateName(), objectConstructorValues, static_cast<unsigned>(PropertyAttribute::DontEnum), 1, ImplementationVisibility::Public);
+    JSC_NATIVE_INTRINSIC_FUNCTION_WITHOUT_TRANSITION(Identifiers::hasOwnPrivateName(), objectConstructorHasOwn, static_cast<unsigned>(PropertyAttribute::DontEnum), 2, ImplementationVisibility::Public, ObjectHasOwnIntrinsic);
 }
 
 // ES 19.1.1.1 Object([value])
@@ -127,8 +128,9 @@ static ALWAYS_INLINE JSObject* constructObjectWithNewTarget(JSGlobalObject* glob
     // 1. If NewTarget is neither undefined nor the active function, then
     if (newTarget && newTarget != objectConstructor) {
         // a. Return ? OrdinaryCreateFromConstructor(NewTarget, "%ObjectPrototype%").
-        JSGlobalObject* functionGlobalObject = getFunctionRealm(globalObject, asObject(newTarget));
-        RETURN_IF_EXCEPTION(scope, nullptr);
+        JSGlobalObject* functionGlobalObject = tryGetFunctionRealm(asObject(newTarget));
+        if (!functionGlobalObject)
+            functionGlobalObject = globalObject;
         Structure* baseStructure = functionGlobalObject->objectStructureForObjectConstructor();
         Structure* objectStructure = InternalFunction::createSubclassStructure(globalObject, asObject(newTarget), baseStructure);
         RETURN_IF_EXCEPTION(scope, nullptr);
@@ -424,13 +426,21 @@ JSC_DEFINE_HOST_FUNCTION(objectConstructorEntries, (JSGlobalObject* globalObject
     }
 
     {
+        Vector<unsigned, 8> indices;
         Vector<RefPtr<UniquedStringImpl>, 8> properties;
         MarkedArgumentBuffer values;
         bool canUseFastPath = false;
-        if (!target->canHaveExistingOwnIndexedProperties() && !target->hasNonReifiedStaticProperties()) {
+        if (!target->canHaveExistingOwnIndexedGetterSetterProperties() && !target->hasNonReifiedStaticProperties()) {
             Structure* targetStructure = target->structure();
             if (targetStructure->canPerformFastPropertyEnumerationCommon()) {
                 canUseFastPath = true;
+                if (target->canHaveExistingOwnIndexedProperties()) {
+                    target->forEachOwnIndexedProperty<JSObject::SortMode::Ascending>([&](unsigned index, JSValue value) {
+                        indices.append(index);
+                        values.appendWithCrashOnOverflow(value);
+                        return IterationStatus::Continue;
+                    });
+                }
                 targetStructure->forEachProperty(vm, [&](const PropertyTableEntry& entry) -> bool {
                     if (entry.attributes() & PropertyAttribute::DontEnum)
                         return true;
@@ -448,7 +458,7 @@ JSC_DEFINE_HOST_FUNCTION(objectConstructorEntries, (JSGlobalObject* globalObject
 
         if (canUseFastPath) {
             Structure* arrayStructure = globalObject->arrayStructureForIndexingTypeDuringAllocation(ArrayWithContiguous);
-            JSArray* entries = JSArray::tryCreate(vm, arrayStructure, properties.size());
+            JSArray* entries = JSArray::tryCreate(vm, arrayStructure, values.size());
             if (!entries) [[unlikely]] {
                 throwOutOfMemoryError(globalObject, scope);
                 return { };
@@ -481,6 +491,18 @@ JSC_DEFINE_HOST_FUNCTION(objectConstructorEntries, (JSGlobalObject* globalObject
                     targetStructure->setCachedPropertyNames(vm, CachedPropertyNamesKind::EnumerableStrings, StructureRareData::cachedPropertyNamesSentinel());
             }
 
+            unsigned index = 0;
+            auto append = [&](JSString* key) ALWAYS_INLINE_LAMBDA {
+                JSArray* entry = constructArrayPair(globalObject, key, values.at(index));
+                RETURN_IF_EXCEPTION(scope, void());
+                entries->putDirectIndex(globalObject, index++, entry);
+            };
+
+            for (unsigned propertyIndex : indices) {
+                append(numberToString(vm, propertyIndex, 10));
+                RETURN_IF_EXCEPTION(scope, { });
+            }
+
             for (size_t i = 0; i < properties.size(); ++i) {
                 JSString* key = nullptr;
                 if (cachedButterfly) {
@@ -492,19 +514,7 @@ JSC_DEFINE_HOST_FUNCTION(objectConstructorEntries, (JSGlobalObject* globalObject
                 if (!key)
                     key = jsOwnedString(vm, properties[i].get());
 
-                JSArray* entry = nullptr;
-                {
-                    ObjectInitializationScope initializationScope(vm);
-                    if ((entry = JSArray::tryCreateUninitializedRestricted(initializationScope, nullptr, globalObject->arrayStructureForIndexingTypeDuringAllocation(ArrayWithContiguous), 2))) [[likely]] {
-                        entry->initializeIndex(initializationScope, 0, key);
-                        entry->initializeIndex(initializationScope, 1, values.at(i));
-                    }
-                }
-                if (!entry) [[unlikely]] {
-                    throwOutOfMemoryError(globalObject, scope);
-                    return { };
-                }
-                entries->putDirectIndex(globalObject, i, entry);
+                append(key);
                 RETURN_IF_EXCEPTION(scope, { });
             }
 
@@ -537,18 +547,8 @@ JSC_DEFINE_HOST_FUNCTION(objectConstructorEntries, (JSGlobalObject* globalObject
         RETURN_IF_EXCEPTION(scope, void());
 
         JSString* key = jsOwnedString(vm, propertyName.uid());
-        JSArray* entry = nullptr;
-        {
-            ObjectInitializationScope initializationScope(vm);
-            if ((entry = JSArray::tryCreateUninitializedRestricted(initializationScope, nullptr, globalObject->arrayStructureForIndexingTypeDuringAllocation(ArrayWithContiguous), 2))) [[likely]] {
-                entry->initializeIndex(initializationScope, 0, key);
-                entry->initializeIndex(initializationScope, 1, value);
-            }
-        }
-        if (!entry) [[unlikely]] {
-            throwOutOfMemoryError(globalObject, scope);
-            return;
-        }
+        JSArray* entry = constructArrayPair(globalObject, key, value);
+        RETURN_IF_EXCEPTION(scope, void());
         entries->putDirectIndex(globalObject, index++, entry);
     };
 
@@ -577,9 +577,9 @@ JSC_DEFINE_HOST_FUNCTION(objectConstructorValues, (JSGlobalObject* globalObject,
     }
 
     {
-        MarkedArgumentBuffer namedPropertyValues;
         bool canUseFastPath = false;
-        if (!target->canHaveExistingOwnIndexedGetterSetterProperties() && !target->hasNonReifiedStaticProperties()) {
+        unsigned namedPropertyCount = 0;
+        if (!target->canHaveExistingOwnIndexedGetterSetterProperties() && !target->hasNonReifiedStaticProperties() && !globalObject->isHavingABadTime()) {
             Structure* targetStructure = target->structure();
             if (targetStructure->canPerformFastPropertyEnumerationCommon()) {
                 canUseFastPath = true;
@@ -590,36 +590,48 @@ JSC_DEFINE_HOST_FUNCTION(objectConstructorValues, (JSGlobalObject* globalObject,
                     if (entry.key()->isSymbol())
                         return true;
 
-                    namedPropertyValues.appendWithCrashOnOverflow(target->getDirect(entry.offset()));
+                    ++namedPropertyCount;
                     return true;
                 });
             }
         }
 
         if (canUseFastPath) {
-            Structure* arrayStructure = globalObject->arrayStructureForIndexingTypeDuringAllocation(ArrayWithContiguous);
-            MarkedArgumentBuffer indexedPropertyValues;
+            unsigned indexedPropertyCount = 0;
             if (target->canHaveExistingOwnIndexedProperties()) {
-                target->forEachOwnIndexedProperty<JSObject::SortMode::Ascending>(globalObject, [&](unsigned, JSValue value) {
-                    indexedPropertyValues.appendWithCrashOnOverflow(value);
+                target->forEachOwnIndexedProperty<JSObject::SortMode::Ascending>([&](unsigned, JSValue) {
+                    ++indexedPropertyCount;
                     return IterationStatus::Continue;
                 });
             }
-            RETURN_IF_EXCEPTION(scope, { });
 
-            {
-                ObjectInitializationScope initializationScope(vm);
-                JSArray* result = nullptr;
-                if ((result = JSArray::tryCreateUninitializedRestricted(initializationScope, nullptr, arrayStructure, indexedPropertyValues.size() + namedPropertyValues.size()))) [[likely]] {
-                    for (unsigned i = 0; i < indexedPropertyValues.size(); ++i)
-                        result->initializeIndex(initializationScope, i, indexedPropertyValues.at(i));
-                    for (unsigned i = 0; i < namedPropertyValues.size(); ++i)
-                        result->initializeIndex(initializationScope, indexedPropertyValues.size() + i, namedPropertyValues.at(i));
-                    return JSValue::encode(result);
-                }
+            JSArray* result = JSArray::tryCreate(vm, globalObject->arrayStructureForIndexingTypeDuringAllocation(ArrayWithContiguous), indexedPropertyCount + namedPropertyCount);
+            if (!result) [[unlikely]] {
+                throwOutOfMemoryError(globalObject, scope);
+                return { };
             }
-            throwOutOfMemoryError(globalObject, scope);
-            return { };
+
+            auto values = result->butterfly()->contiguous();
+            unsigned index = 0;
+            if (indexedPropertyCount) {
+                target->forEachOwnIndexedProperty<JSObject::SortMode::Ascending>([&](unsigned, JSValue value) {
+                    values.at(result, index++).setWithoutWriteBarrier(value);
+                    return IterationStatus::Continue;
+                });
+            }
+            target->structure()->forEachProperty(vm, [&](const PropertyTableEntry& entry) -> bool {
+                if (entry.attributes() & PropertyAttribute::DontEnum)
+                    return true;
+
+                if (entry.key()->isSymbol())
+                    return true;
+
+                values.at(result, index++).setWithoutWriteBarrier(target->getDirect(entry.offset()));
+                return true;
+            });
+            ASSERT(index == result->length());
+            vm.writeBarrier(result);
+            return JSValue::encode(result);
         }
     }
 
@@ -689,17 +701,17 @@ inline bool toPropertyDescriptor(JSGlobalObject* globalObject, JSValue in, Prope
             canUseFastPath = true;
             descriptionStructure->forEachProperty(vm, [&](const PropertyTableEntry& entry) -> bool {
                 PropertyName propertyName(entry.key());
-                if (propertyName == vm.propertyNames->enumerable)
+                if (propertyName == Identifiers::enumerableAtom())
                     enumerable = description->getDirect(entry.offset());
-                else if (propertyName == vm.propertyNames->configurable)
+                else if (propertyName == Identifiers::configurableAtom())
                     configurable = description->getDirect(entry.offset());
-                else if (propertyName == vm.propertyNames->value)
+                else if (propertyName == Identifiers::valueAtom())
                     value = description->getDirect(entry.offset());
-                else if (propertyName == vm.propertyNames->writable)
+                else if (propertyName == Identifiers::writableAtom())
                     writable = description->getDirect(entry.offset());
-                else if (propertyName == vm.propertyNames->get)
+                else if (propertyName == Identifiers::getAtom())
                     get = description->getDirect(entry.offset());
-                else if (propertyName == vm.propertyNames->set)
+                else if (propertyName == Identifiers::setAtom())
                     set = description->getDirect(entry.offset());
                 return true;
             });
@@ -731,27 +743,27 @@ inline bool toPropertyDescriptor(JSGlobalObject* globalObject, JSValue in, Prope
     }
 
     if (!canUseFastPath) {
-        enumerable = description->getIfPropertyExists(globalObject, vm.propertyNames->enumerable);
+        enumerable = description->getIfPropertyExists(globalObject, Identifiers::enumerableAtom());
         RETURN_IF_EXCEPTION(scope, false);
         if (enumerable)
             desc.setEnumerable(enumerable.toBoolean(globalObject));
 
-        configurable = description->getIfPropertyExists(globalObject, vm.propertyNames->configurable);
+        configurable = description->getIfPropertyExists(globalObject, Identifiers::configurableAtom());
         RETURN_IF_EXCEPTION(scope, false);
         if (configurable)
             desc.setConfigurable(configurable.toBoolean(globalObject));
 
-        value = description->getIfPropertyExists(globalObject, vm.propertyNames->value);
+        value = description->getIfPropertyExists(globalObject, Identifiers::valueAtom());
         RETURN_IF_EXCEPTION(scope, false);
         if (value)
             desc.setValue(value);
 
-        writable = description->getIfPropertyExists(globalObject, vm.propertyNames->writable);
+        writable = description->getIfPropertyExists(globalObject, Identifiers::writableAtom());
         RETURN_IF_EXCEPTION(scope, false);
         if (writable)
             desc.setWritable(writable.toBoolean(globalObject));
 
-        get = description->getIfPropertyExists(globalObject, vm.propertyNames->get);
+        get = description->getIfPropertyExists(globalObject, Identifiers::getAtom());
         RETURN_IF_EXCEPTION(scope, false);
         if (get) {
             if (!get.isUndefined() && !get.isCallable()) {
@@ -761,7 +773,7 @@ inline bool toPropertyDescriptor(JSGlobalObject* globalObject, JSValue in, Prope
             desc.setGetter(get);
         }
 
-        set = description->getIfPropertyExists(globalObject, vm.propertyNames->set);
+        set = description->getIfPropertyExists(globalObject, Identifiers::setAtom());
         RETURN_IF_EXCEPTION(scope, false);
         if (set) {
             if (!set.isUndefined() && !set.isCallable()) {
@@ -931,10 +943,8 @@ static JSValue defineProperties(JSGlobalObject* globalObject, JSObject* object, 
 
     unsigned index = 0;
     unsigned numProperties = propertyNames.size();
-    Vector<PropertyDescriptor, 16> descriptors;
+    Vector<PropertyDescriptor, 16> descriptors(ReserveCapacityTag { }, numProperties);
     MarkedArgumentBuffer markBuffer;
-
-    descriptors.reserveInitialCapacity(numProperties);
 
 #define RETURN_IF_EXCEPTION_CLEARING_OVERFLOW(value) do { \
     if (scope.exception()) [[unlikely]] { \
@@ -1133,7 +1143,7 @@ JSObject* objectConstructorSeal(JSGlobalObject* globalObject, JSObject* object)
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
-    if (is<JSFinalObject>(object) && !hasIndexedProperties(object->indexingType())) {
+    if (is<JSFinalObject>(*object) || isJSArray(object)) {
         object->seal(vm);
         return object;
     }
@@ -1166,7 +1176,7 @@ JSObject* objectConstructorFreeze(JSGlobalObject* globalObject, JSObject* object
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
-    if (is<JSFinalObject>(object) && !hasIndexedProperties(object->indexingType())) {
+    if (is<JSFinalObject>(*object) || isJSArray(object)) {
         object->freeze(vm);
         return object;
     }
@@ -1219,8 +1229,8 @@ JSC_DEFINE_HOST_FUNCTION(objectConstructorIsSealed, (JSGlobalObject* globalObjec
         return JSValue::encode(jsBoolean(true));
     JSObject* object = asObject(obj);
 
-    // Quick check for final objects.
-    if (is<JSFinalObject>(object) && !hasIndexedProperties(object->indexingType()))
+    // Quick check for final objects and arrays.
+    if (is<JSFinalObject>(*object) || isJSArray(object))
         return JSValue::encode(jsBoolean(object->isSealed(vm)));
 
     // 2. Return ? TestIntegrityLevel(O, "sealed").
@@ -1237,8 +1247,8 @@ JSC_DEFINE_HOST_FUNCTION(objectConstructorIsFrozen, (JSGlobalObject* globalObjec
         return JSValue::encode(jsBoolean(true));
     JSObject* object = asObject(obj);
 
-    // Quick check for final objects.
-    if (is<JSFinalObject>(object) && !hasIndexedProperties(object->indexingType()))
+    // Quick check for final objects and arrays.
+    if (is<JSFinalObject>(*object) || isJSArray(object))
         return JSValue::encode(jsBoolean(object->isFrozen(vm)));
 
     // 2. Return ? TestIntegrityLevel(O, "frozen").
@@ -1263,7 +1273,7 @@ JSC_DEFINE_HOST_FUNCTION(objectConstructorIs, (JSGlobalObject* globalObject, Cal
     return JSValue::encode(jsBoolean(sameValue(globalObject, callFrame->argument(0), callFrame->argument(1))));
 }
 
-static CachedPropertyNamesKind NODELETE inferCachedPropertyNamesKind(PropertyNameMode propertyNameMode, DontEnumPropertiesMode dontEnumPropertiesMode)
+NODELETE static CachedPropertyNamesKind inferCachedPropertyNamesKind(PropertyNameMode propertyNameMode, DontEnumPropertiesMode dontEnumPropertiesMode)
 {
     switch (propertyNameMode) {
     case PropertyNameMode::Strings:
@@ -1390,17 +1400,17 @@ JSObject* constructObjectFromPropertyDescriptorSlow(JSGlobalObject* globalObject
     JSObject* result = constructEmptyObject(globalObject);
 
     if (descriptor.value())
-        result->putDirect(vm, vm.propertyNames->value, descriptor.value());
+        result->putDirect(vm, Identifiers::valueAtom(), descriptor.value());
     if (descriptor.writablePresent())
-        result->putDirect(vm, vm.propertyNames->writable, jsBoolean(descriptor.writable()));
+        result->putDirect(vm, Identifiers::writableAtom(), jsBoolean(descriptor.writable()));
     if (descriptor.getterPresent())
-        result->putDirect(vm, vm.propertyNames->get, descriptor.getter());
+        result->putDirect(vm, Identifiers::getAtom(), descriptor.getter());
     if (descriptor.setterPresent())
-        result->putDirect(vm, vm.propertyNames->set, descriptor.setter());
+        result->putDirect(vm, Identifiers::setAtom(), descriptor.setter());
     if (descriptor.enumerablePresent())
-        result->putDirect(vm, vm.propertyNames->enumerable, jsBoolean(descriptor.enumerable()));
+        result->putDirect(vm, Identifiers::enumerableAtom(), jsBoolean(descriptor.enumerable()));
     if (descriptor.configurablePresent())
-        result->putDirect(vm, vm.propertyNames->configurable, jsBoolean(descriptor.configurable()));
+        result->putDirect(vm, Identifiers::configurableAtom(), jsBoolean(descriptor.configurable()));
 
     return result;
 }

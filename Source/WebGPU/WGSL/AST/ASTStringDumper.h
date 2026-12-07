@@ -26,11 +26,10 @@
 #pragma once
 
 #include "ASTVisitor.h"
+#include "WGSLShaderModule.h"
 #include <wtf/StringPrintStream.h>
 
 namespace WGSL {
-
-class ShaderModule;
 
 namespace AST {
 
@@ -49,6 +48,7 @@ public:
 
     // Attribute
     void visit(BindingAttribute&) override;
+    void visit(BlendSrcAttribute&) override;
     void visit(BuiltinAttribute&) override;
     void visit(GroupAttribute&) override;
     void visit(LocationAttribute&) override;

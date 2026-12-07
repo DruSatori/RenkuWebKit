@@ -44,7 +44,7 @@ public:
     void ref() const { }
     void deref() const { }
 
-    WebCore::RTCDataChannelRemoteHandlerConnection& remoteHandlerConnection();
+    WebCore::RTCDataChannelRemoteHandlerConnection& remoteHandlerConnection() LIFETIME_BOUND;
     bool connectToRemoteSource(WebCore::RTCDataChannelIdentifier source, WebCore::RTCDataChannelIdentifier handler);
 
 private:
@@ -64,7 +64,7 @@ private:
     void detectError(WebCore::RTCDataChannelIdentifier, WebCore::RTCErrorDetailType, String&&);
     void bufferedAmountIsDecreasing(WebCore::RTCDataChannelIdentifier, uint64_t);
 
-    WebCore::RTCDataChannelRemoteSourceConnection& remoteSourceConnection();
+    WebCore::RTCDataChannelRemoteSourceConnection& remoteSourceConnection() LIFETIME_BOUND;
     void postTaskToHandler(WebCore::RTCDataChannelIdentifier, Function<void(WebCore::RTCDataChannelRemoteHandler&)>&&);
     WebCore::RTCDataChannelRemoteSource* sourceFromIdentifier(WebCore::RTCDataChannelIdentifier);
 
@@ -106,8 +106,8 @@ private:
 
     const Ref<WorkQueue> m_queue;
     const Ref<IPC::Connection> m_connection;
-    RefPtr<RemoteHandlerConnection> m_remoteHandlerConnection;
-    RefPtr<RemoteSourceConnection> m_remoteSourceConnection;
+    const RefPtr<RemoteHandlerConnection> m_remoteHandlerConnection;
+    const RefPtr<RemoteSourceConnection> m_remoteSourceConnection;
     HashMap<WebCore::RTCDataChannelLocalIdentifier, Ref<WebCore::RTCDataChannelRemoteSource>> m_sources;
     HashMap<WebCore::RTCDataChannelLocalIdentifier, RemoteHandler> m_handlers;
 };

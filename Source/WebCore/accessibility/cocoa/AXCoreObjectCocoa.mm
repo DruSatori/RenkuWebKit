@@ -35,25 +35,8 @@
 #import "WebAccessibilityObjectWrapperBase.h"
 #import "Widget.h"
 
-#if PLATFORM(IOS_FAMILY)
-#import <wtf/SoftLinking.h>
-
-SOFT_LINK_PRIVATE_FRAMEWORK(AXRuntime);
-
-SOFT_LINK_CONSTANT(AXRuntime, UIAccessibilityTokenFontName, NSString *);
-#define AccessibilityTokenFontName getUIAccessibilityTokenFontNameSingleton()
-SOFT_LINK_CONSTANT(AXRuntime, UIAccessibilityTokenFontFamily, NSString *);
-#define AccessibilityTokenFontFamily getUIAccessibilityTokenFontFamilySingleton()
-SOFT_LINK_CONSTANT(AXRuntime, UIAccessibilityTokenFontSize, NSString *);
-#define AccessibilityTokenFontSize getUIAccessibilityTokenFontSizeSingleton()
-SOFT_LINK_CONSTANT(AXRuntime, UIAccessibilityTokenBold, NSString *);
-#define AccessibilityTokenBold getUIAccessibilityTokenBoldSingleton()
-SOFT_LINK_CONSTANT(AXRuntime, UIAccessibilityTokenItalic, NSString *);
-#define AccessibilityTokenItalic getUIAccessibilityTokenItalicSingleton()
-SOFT_LINK_CONSTANT(AXRuntime, UIAccessibilityTokenAttachment, NSString *);
-#define AccessibilityTokenAttachment getUIAccessibilityTokenAttachmentSingleton()
-
-#endif // PLATFORM(IOS_FAMILY)
+#import <pal/cocoa/SPIConstants.h>
+#import <wtf/cocoa/TypeCastsCocoa.h>
 
 #if PLATFORM(MAC)
 #import "WebAccessibilityObjectWrapperMac.h"
@@ -86,6 +69,44 @@ String AXCoreObject::speechHint() const
     return builder.toString();
 }
 
+static StringView platformNameForShortcutKey(StringView key)
+{
+    // aria-keyshortcuts names keys using the platform-neutral UI Events KeyboardEvent key values,
+    // but no Apple keyboard has a key labeled Meta or Alt, so substitute the labels users can see.
+    if (equalLettersIgnoringASCIICase(key, "meta"_s))
+        return "Command"_s;
+    if (equalLettersIgnoringASCIICase(key, "alt"_s))
+        return "Option"_s;
+    return key;
+}
+
+String AXCoreObject::keyShortcutsPlatformString() const
+{
+    String shortcuts = keyShortcuts();
+    if (shortcuts.isEmpty())
+        return shortcuts;
+
+    // Shortcuts are delimited by whitespace, and the keys comprising each shortcut by plus signs.
+    // Everything between those delimiters is a key name. Rather than trying to validate the author's
+    // shortcut, copy the delimiters through verbatim and rename only the keys we recognize, so a
+    // malformed value is spoken exactly as it was written.
+    auto isDelimiter = [] (char16_t character) {
+        return character == '+' || isASCIIWhitespace(character);
+    };
+
+    StringView view { shortcuts };
+    StringBuilder builder;
+    unsigned keyStart = 0;
+    for (unsigned i = 0; i < view.length(); ++i) {
+        if (!isDelimiter(view[i]))
+            continue;
+        builder.append(platformNameForShortcutKey(view.substring(keyStart, i - keyStart)), view[i]);
+        keyStart = i + 1;
+    }
+    builder.append(platformNameForShortcutKey(view.substring(keyStart)));
+    return builder.toString();
+}
+
 // When modifying attributed strings, the range can come from a source which may provide faulty information (e.g. the spell checker).
 // To protect against such cases, the range should be validated before adding or removing attributes.
 bool attributedStringContainsRange(NSAttributedString *attributedString, const NSRange& range)
@@ -105,16 +126,16 @@ void attributedStringSetFont(NSMutableAttributedString *attributedString, CTFont
 #if PLATFORM(IOS_FAMILY)
     auto fullName = adoptCF(CTFontCopyFullName(font));
     if (fullName)
-        [fontAttributes setValue:bridge_cast(fullName.get()) forKey:AccessibilityTokenFontName];
+        [fontAttributes setValue:bridge_cast(fullName.get()) forKey:PAL::UIAccessibilityTokenFontName];
     if (familyName)
-        [fontAttributes setValue:bridge_cast(familyName.get()) forKey:AccessibilityTokenFontFamily];
+        [fontAttributes setValue:bridge_cast(familyName.get()) forKey:PAL::UIAccessibilityTokenFontFamily];
     if ([size boolValue])
-        [fontAttributes setValue:size forKey:AccessibilityTokenFontSize];
+        [fontAttributes setValue:size forKey:PAL::UIAccessibilityTokenFontSize];
     auto traits = CTFontGetSymbolicTraits(font);
     if (traits & kCTFontTraitBold)
-        [fontAttributes setValue:@YES forKey:AccessibilityTokenBold];
+        [fontAttributes setValue:@YES forKey:PAL::UIAccessibilityTokenBold];
     if (traits & kCTFontTraitItalic)
-        [fontAttributes setValue:@YES forKey:AccessibilityTokenItalic];
+        [fontAttributes setValue:@YES forKey:PAL::UIAccessibilityTokenItalic];
 
     [attributedString addAttributes:fontAttributes.get() range:range];
 #endif // PLATFORM(IOS_FAMILY)
@@ -145,7 +166,7 @@ void attributedStringSetColor(NSMutableAttributedString *string, NSString *attri
 
     if (color) {
         // Use the CGColor instead of the passed NSColor because that's what the AX system framework expects. Using the NSColor causes that the AX client gets nil instead of a valid NSAttributedString.
-        [string addAttribute:attribute value:(__bridge id)color.CGColor range:range];
+        [string addAttribute:attribute value:(__bridge id)protect(color.CGColor).get() range:range];
     }
 }
 
@@ -173,7 +194,7 @@ void attributedStringSetElement(NSMutableAttributedString *string, NSString *att
     if (!attributedStringContainsRange(string, range))
         return;
 
-    id wrapper = object.wrapper();
+    RetainPtr<id> wrapper = object.wrapper();
     if ([attribute isEqualToString:NSAccessibilityAttachmentTextAttribute] && object.isAttachment()) {
         if (id attachmentView = [wrapper attachmentView])
             wrapper = attachmentView;
@@ -222,11 +243,11 @@ RetainPtr<NSMutableAttributedString> AXCoreObject::createAttributedString(String
     NSRange range = NSMakeRange(0, [string length]);
 
     if (isReplacedElement()) {
-        if (id wrapper = this->wrapper()) {
+        if (RetainPtr wrapper = this->wrapper()) {
 #if PLATFORM(MAC)
             [string.get() addAttribute:NSAccessibilityAttachmentTextAttribute value:(__bridge id)adoptCF(NSAccessibilityCreateAXUIElementRef(wrapper)).get() range:range];
 #else
-            [string.get() addAttribute:AccessibilityTokenAttachment value:wrapper range:range];
+            [string.get() addAttribute:PAL::UIAccessibilityTokenAttachment value:wrapper range:range];
 #endif // PLATFORM(MAC)
         }
         return string;
@@ -272,7 +293,7 @@ RetainPtr<NSMutableAttributedString> AXCoreObject::createAttributedString(String
             ++blockquoteLevel;
 
         if (ancestor->isExposableTable()) {
-            if (id wrapper = ancestor->wrapper())
+            if (RetainPtr wrapper = ancestor->wrapper())
                 [string.get() addAttribute:NSAccessibilityTableAttribute value:(__bridge id)adoptCF(NSAccessibilityCreateAXUIElementRef(wrapper)).get() range:range];
         }
     }
@@ -310,10 +331,10 @@ NSArray *renderWidgetChildren(const AXCoreObject& object)
         return widget ? widget->accessibilityObject() : nil;
     }, Accessibility::PluginTimeout);
 
-    if (id child = result.value ? (*result.value).autorelease() : nil)
+    if (RetainPtr child = result.value.value_or(nil))
         return @[child];
 ALLOW_DEPRECATED_DECLARATIONS_BEGIN
-    return [object.platformWidget() accessibilityAttributeValue:NSAccessibilityChildrenAttribute];
+    return [protect(object.platformWidget()) accessibilityAttributeValue:NSAccessibilityChildrenAttribute];
 ALLOW_DEPRECATED_DECLARATIONS_END
 }
 
@@ -322,10 +343,10 @@ String AXCoreObject::rolePlatformDescription()
     // Attachments have the AXImage role, but may have different subroles.
 ALLOW_DEPRECATED_DECLARATIONS_BEGIN
     if (isAttachment())
-        return [[wrapper() attachmentView] accessibilityAttributeValue:NSAccessibilityRoleDescriptionAttribute];
+        return dynamic_objc_cast<NSString>([protect([protect(wrapper()) attachmentView]) accessibilityAttributeValue:NSAccessibilityRoleDescriptionAttribute]);
 
     if (isRemoteFrame())
-        return [remoteFramePlatformElement().get() accessibilityAttributeValue:NSAccessibilityRoleDescriptionAttribute];
+        return dynamic_objc_cast<NSString>([remoteFramePlatformElement().get() accessibilityAttributeValue:NSAccessibilityRoleDescriptionAttribute]);
 ALLOW_DEPRECATED_DECLARATIONS_END
 
     RetainPtr axRole = rolePlatformString().createNSString();
@@ -434,10 +455,10 @@ String AXCoreObject::rolePlatformString()
 {
 ALLOW_DEPRECATED_DECLARATIONS_BEGIN
     if (isAttachment())
-        return [[wrapper() attachmentView] accessibilityAttributeValue:NSAccessibilityRoleAttribute];
+        return dynamic_objc_cast<NSString>([protect([protect(wrapper()) attachmentView]) accessibilityAttributeValue:NSAccessibilityRoleAttribute]);
 
     if (isRemoteFrame())
-        return [remoteFramePlatformElement().get() accessibilityAttributeValue:NSAccessibilityRoleAttribute];
+        return dynamic_objc_cast<NSString>([remoteFramePlatformElement().get() accessibilityAttributeValue:NSAccessibilityRoleAttribute]);
 ALLOW_DEPRECATED_DECLARATIONS_END
 
     auto role = this->role();
@@ -481,9 +502,13 @@ bool AXCoreObject::isEmptyGroup()
     if (isRemoteFrame()) [[unlikely]]
         return false;
 
+    // The controls of an audio or video element may not be built yet, which must not make it an empty group.
+    if (role() == AccessibilityRole::Video || role() == AccessibilityRole::Audio)
+        return false;
+
     return [rolePlatformString().createNSString() isEqual:NSAccessibilityGroupRole]
         && !hasUnignoredChild()
-        && ![renderWidgetChildren(*this) count];
+        && ![protect(renderWidgetChildren(*this)) count];
 }
 
 AXCoreObject::AccessibilityChildrenVector AXCoreObject::crossFrameSortedDescendants(size_t limit, PreSortedObjectType type) const
@@ -501,51 +526,41 @@ AXCoreObject::AccessibilityChildrenVector AXCoreObject::crossFrameSortedDescenda
     return results;
 }
 
-// Walk from the AX tree root to `marker`, counting characters. Works on
-// either the main thread (via SimpleRange) or the secondary AX thread (via
-// the isolated tree's character walk).
-static unsigned offsetFromRootForMarker(const AXTextMarker& marker)
-{
-    if (!marker.isValid())
-        return 0;
-
-    if (!isMainThread())
-        return marker.offsetFromRoot();
-    return makeNSRange(AXTextMarkerRange { marker, marker }.simpleRange()).location;
-}
-
 std::optional<unsigned> AXCoreObject::relativeIndexForTextMarker(const AXTextMarker& target)
 {
-    if (!target.isValid())
-        return std::nullopt;
-
-    auto range = textMarkerRange();
-    if (!range)
+    auto textTarget = target.toTextRunMarker();
+    if (!textTarget.isValid())
         return std::nullopt;
 
     // Fast path: when `target` is anchored to this object and this object
     // carries text runs, the marker's own offset is already relative to this.
     // O(1) — no walk.
-    if (target.objectID() == objectID() && target.treeID() == treeID() && hasTextRuns())
-        return target.offset();
+    if (textTarget.objectID() == objectID() && textTarget.treeID() == treeID() && hasTextRuns())
+        return textTarget.offset();
 
-    // Fallback: subtract this object's range start offset from target's offset.
-    // Both are computed relative to the AX tree root, so the result is the
-    // object's relative offset. Each offsetFromRoot is O(document length).
-    // Defer the range.end() walk until we know target is at or after
-    // range.start(), and skip it altogether if target precedes this.
-    unsigned startFromRoot = offsetFromRootForMarker(range.start());
-    unsigned targetFromRoot = offsetFromRootForMarker(target);
-    if (targetFromRoot < startFromRoot)
+    auto start = textMarkerRange().start();
+    if (!start.isValid())
         return std::nullopt;
 
-    // FIXME: walking from range.start() to range.end() instead of from root
-    // would make the upper-bound check O(receiver length) rather than
-    // O(document length). Change once we have a cross-thread primitive for it.
-    unsigned endFromRoot = offsetFromRootForMarker(range.end());
-    if (targetFromRoot > endFromRoot)
+    if (!(start <= textTarget))
         return std::nullopt;
-    return targetFromRoot - startFromRoot;
+
+    if (!isMainThread()) {
+        // With two text marker we could use AXTextMarkerRange::length, however
+        // unlike AXIndexForTextMarker, it doesn't consider the value from text
+        // controls in its result. Therefore, we use offsetFromTextMarker instead,
+        // which is what AXIndexForTextMarker uses (on the AX thread) internally.
+        return textTarget.offsetFromTextMarker(start);
+    }
+
+    std::optional<BoundaryPoint> startPoint = start.boundaryPoint();
+    std::optional<BoundaryPoint> targetPoint = target.boundaryPoint();
+    if (!startPoint || !targetPoint)
+        return std::nullopt;
+
+    // AXIndexForTextMarker directly uses characterCount to compute the offset
+    // therefore, using it here to match the returned count.
+    return characterCount({ *startPoint, *targetPoint });
 }
 
 namespace Accessibility {
@@ -698,6 +713,21 @@ PlatformRoleMap createPlatformRoleMap()
 std::optional<AXTextMarkerRange> markerRangeFrom(NSRange range, const AXCoreObject& object)
 {
     std::optional stopAtID = object.idOfNextSiblingIncludingIgnoredOrParent();
+    if (object.stitchGroupIfRepresentative()) {
+        // The range can span every member, and members may be nested in inline wrappers (e.g. <strong>),
+        // so neither the representative's nor the last member's sibling is a safe stop. A stitch group
+        // never crosses its block flow, so stop past the block-flow ancestor.
+        if (RefPtr blockFlow = object.blockFlowAncestorForStitchable())
+            stopAtID = blockFlow->idOfNextSiblingIncludingIgnoredOrParent();
+
+        // But that boundary can also include content after the group, so clamp to the stitched length
+        // (the length of the concatenated member text) to keep the walk inside the group.
+        NSUInteger stitchedLength = object.stringValue().length();
+        range.location = std::min<NSUInteger>(range.location, stitchedLength);
+        // range.location is clamped to stitchedLength above, so this unsigned subtraction never wraps.
+        range.length = std::min<NSUInteger>(range.length, stitchedLength - range.location);
+    }
+
     auto markerToLocation = AXTextMarker { object, 0 }.nextMarkerFromOffset(range.location, ForceSingleOffsetMovement::Yes, stopAtID);
     if (!markerToLocation.isValid())
         return std::nullopt;

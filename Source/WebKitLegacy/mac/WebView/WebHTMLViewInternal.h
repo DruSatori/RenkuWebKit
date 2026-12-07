@@ -37,6 +37,7 @@
 
 namespace WebCore {
 class CachedImage;
+struct ImageDrawDescriptor;
 class KeyboardEvent;
 enum class ScrollbarWidth : uint8_t;
 }
@@ -69,7 +70,8 @@ enum class ScrollbarWidth : uint8_t;
 - (BOOL)isGrammarCheckingEnabled;
 - (void)setGrammarCheckingEnabled:(BOOL)flag;
 - (void)toggleGrammarChecking:(id)sender;
-- (void)setPromisedDragTIFFDataSource:(NakedPtr<WebCore::CachedImage>)source;
+- (void)setPromisedDragTIFFDataSource:(NakedPtr<WebCore::CachedImage>)source descriptor:(const WebCore::ImageDrawDescriptor&)descriptor;
+- (void)clearPromisedDragTIFFDataSource;
 #endif
 
 #if PLATFORM(IOS_FAMILY)

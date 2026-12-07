@@ -264,18 +264,18 @@ window.UIHelper = class UIHelper {
         });
     }
 
-    static tapElement(element, delay = 0)
+    static tapElement(element)
     {
         const x = element.offsetLeft + (element.offsetWidth / 2);
         const y = element.offsetTop + (element.offsetHeight / 2);
-        this.tapAt(x, y);
+        return this.tapAt(x, y);
     }
 
     static doubleTapElement(element, delay = 0)
     {
         const x = element.offsetLeft + (element.offsetWidth / 2);
         const y = element.offsetTop + (element.offsetHeight / 2);
-        this.doubleTapAt(x, y, delay);
+        return this.doubleTapAt(x, y, delay);
     }
 
     static doubleTapAt(x, y, delay = 0)
@@ -1519,6 +1519,13 @@ window.UIHelper = class UIHelper {
         });
     }
 
+    static dateTimePickerRect()
+    {
+        return new Promise(resolve => {
+            testRunner.runUIScript("JSON.stringify(uiController.dateTimePickerRect)", result => resolve(JSON.parse(result)));
+        });
+    }
+
     static dateTimePickerValue()
     {
         return new Promise(resolve => {
@@ -1558,6 +1565,87 @@ window.UIHelper = class UIHelper {
         const uiScript = `uiController.immediateZoomToScale(${scale})`;
         return new Promise(resolve => testRunner.runUIScript(uiScript, resolve));
     }
+
+    // Waits for the UI-process scale to stop changing. A magnification gesture round-trips through the web process,
+    // so a single presentation update isn't enough.
+    static async waitForZoomScaleToSettle()
+    {
+        const zoomScale = () => new Promise(resolve => testRunner.runUIScript('uiController.uiScriptComplete(uiController.zoomScale)', resolve));
+
+        const isHoldingAnUpdate = async () => {
+            if (!this.isWebKit2() || !this.isMac())
+                return false;
+            return /holding the web process update until the ease ends|holding viewport-constrained layers until the web process lays out/.test(await UIHelper.delegatedZoomOverrideAsText());
+        };
+
+        let lastScale = await zoomScale();
+        let stableCount = 0;
+        for (let i = 0; i < 60 && stableCount < 3; ++i) {
+            await UIHelper.ensurePresentationUpdate();
+            const scale = await zoomScale();
+            stableCount = (scale === lastScale && !await isHoldingAnUpdate()) ? stableCount + 1 : 0;
+            lastScale = scale;
+        }
+        return parseFloat(lastScale);
+    }
+
+    // Zooms with a synthetic magnification gesture, so it goes through ViewGestureController and the drawing area
+    // instead of setting the page scale in the web process. With delegated scaling the UI process owns the scale,
+    // so this is the only way to get a zoom the page can see. magnificationDelta is relative and compounds per
+    // event like NSEvent.magnification, so it isn't a target scale.
+    static async magnifyGestureAt(x, y, magnificationDelta)
+    {
+        if (!this.isWebKit2() || !this.isMac()) {
+            console.log('Magnification gesture testing is currently only supported on macOS');
+            return;
+        }
+
+        await UIHelper.setWebViewAllowsMagnification(true);
+
+        eventSender.mouseMoveTo(x, y);
+        eventSender.scaleGestureStart(0);
+        eventSender.scaleGestureChange(magnificationDelta);
+        eventSender.scaleGestureEnd(0);
+
+        return UIHelper.waitForZoomScaleToSettle();
+    }
+
+    // Starts a magnification gesture and leaves it in flight, so the transient zoom state stays live for
+    // inspection. Pair with endMagnifyGesture().
+    static async beginMagnifyGestureAt(x, y, magnificationDelta)
+    {
+        if (!this.isWebKit2() || !this.isMac()) {
+            console.log('Magnification gesture testing is currently only supported on macOS');
+            return;
+        }
+
+        await UIHelper.setWebViewAllowsMagnification(true);
+
+        eventSender.mouseMoveTo(x, y);
+        eventSender.scaleGestureStart(0);
+        eventSender.scaleGestureChange(magnificationDelta);
+
+        return UIHelper.waitForZoomScaleToSettle();
+    }
+
+    static async continueMagnifyGesture(magnificationDelta)
+    {
+        if (!this.isWebKit2() || !this.isMac())
+            return;
+
+        eventSender.scaleGestureChange(magnificationDelta);
+        return UIHelper.waitForZoomScaleToSettle();
+    }
+
+    static async endMagnifyGesture()
+    {
+        if (!this.isWebKit2() || !this.isMac())
+            return;
+
+        eventSender.scaleGestureEnd(0);
+        return UIHelper.waitForZoomScaleToSettle();
+    }
+
 
     static async smartMagnifyAt(x, y)
     {
@@ -2200,6 +2288,21 @@ window.UIHelper = class UIHelper {
         });
     }
 
+    // The zoom override a magnification gesture has installed on the scrolled-contents layer, or '' when there is
+    // none. It only exists between the first change of a gesture and the web process catching up with the scale
+    // the gesture committed, so this has to be read while the override is still live.
+    static delegatedZoomOverrideAsText()
+    {
+        if (!this.isWebKit2() || !this.isMac()) {
+            console.log('The transient zoom override is currently only supported on macOS');
+            return Promise.resolve('');
+        }
+
+        return new Promise(resolve => {
+            testRunner.runUIScript('uiController.uiScriptComplete(uiController.delegatedZoomOverrideAsText)', resolve);
+        });
+    }
+
     static getCALayerTreeForCompositedElement(element)
     {
         if (!this.isWebKit2())
@@ -2212,12 +2315,12 @@ window.UIHelper = class UIHelper {
         });
     }
 
-    static remoteAnimationStackForElement(element)
+    static remoteAnimationStackForElement(element, layerType)
     {
         if (!this.isWebKit2() || !element)
             return Promise.resolve();
 
-        const layerID = window.internals?.layerIDForElement(element);
+        const layerID = window.internals?.layerIDForElement(element, layerType);
         const script = `uiController.uiScriptComplete(uiController.animationStackForLayerWithID(${layerID}))`;
         return new Promise(resolve => {
             testRunner.runUIScript(script, result => resolve(JSON.parse(result)));
@@ -2244,6 +2347,15 @@ window.UIHelper = class UIHelper {
             if (timeline.identifier == identifier)
                 return timeline;
         }
+    }
+
+    static async schedulesUpdatesForMonotonicAnimations()
+    {
+        if (!this.isWebKit2())
+            return Promise.resolve(false);
+
+        const script = `uiController.schedulesUpdatesForMonotonicAnimations()`;
+        return new Promise(resolve => testRunner.runUIScript(script, result => resolve(result === "true")));
     }
 
     static async displayLinkWantsHighFrameRate()

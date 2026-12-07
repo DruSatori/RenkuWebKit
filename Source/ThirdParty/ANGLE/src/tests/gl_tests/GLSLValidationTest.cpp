@@ -9,6 +9,8 @@
 
 #include <sstream>
 
+#include "common/span.h"
+
 using namespace angle;
 
 namespace
@@ -32,10 +34,21 @@ class GLSLValidationTest : public CompilerTest
     // * An error string to look for in the compile logs.
     void validateError(GLenum shaderType, const char *shaderSource, const char *expectedError)
     {
+        validateErrors(shaderType, shaderSource, std::array<const char *, 1>{expectedError});
+    }
+
+    // Same as validateError, but ensures all errors are generated.
+    void validateErrors(GLenum shaderType,
+                        const char *shaderSource,
+                        angle::Span<const char *const> expectedErrors)
+    {
         const CompiledShader &shader = compile(shaderType, shaderSource);
         EXPECT_FALSE(shader.success());
 
-        EXPECT_TRUE(shader.hasInfoLog(expectedError)) << expectedError;
+        for (const char *expectedError : expectedErrors)
+        {
+            EXPECT_TRUE(shader.hasInfoLog(expectedError)) << expectedError;
+        }
         reset();
     }
 
@@ -362,7 +375,7 @@ void main() {
 
     std::string result =
         std::string("'") + longName +
-        std::string("' : identifiers beginning with `_` must be < 1022 characters");
+        std::string("' : identifiers beginning with `_` must be <= 1022 characters");
 
     validateError(GL_FRAGMENT_SHADER, shader.c_str(), result.c_str());
 }
@@ -379,7 +392,7 @@ void main() {
 
     std::string result =
         std::string("'") + longName +
-        std::string("' : identifiers beginning with `_` must be < 1022 characters");
+        std::string("' : identifiers beginning with `_` must be <= 1022 characters");
 
     validateError(GL_FRAGMENT_SHADER, shader.c_str(), result.c_str());
 }
@@ -394,11 +407,7 @@ void main() {
   float )" + longName + R"( = 1.0;
 })";
 
-    std::string result =
-        std::string("'") + longName +
-        std::string("' : identifiers beginning with `_` must be < 1022 characters");
-
-    validateError(GL_FRAGMENT_SHADER, shader.c_str(), result.c_str());
+    validateSuccess(GL_FRAGMENT_SHADER, shader.c_str());
 }
 // https://crbug.com/499176133
 TEST_P(GLSLValidationTest, LongIdentifierAtLimit_1021)
@@ -776,6 +785,37 @@ TEST_P(GLSLValidationTest, AssignFunctionCallToGlobal)
            gl_FragColor = vec4(b);
         }
     )";
+
+    validateError(GL_FRAGMENT_SHADER, kFS,
+                  "'=' : global variable initializers must be constant expressions");
+}
+
+// Function call in global scope is not allowed
+TEST_P(GLSLValidationTest_ES3, AssignFunctionCallToGlobal)
+{
+    constexpr char kFS[] = R"(#version 300 es
+precision mediump float;
+vec4 f() { return vec4(0.0); }
+vec4 v = f();
+out vec4 color;
+void main() { color = v; }
+)";
+
+    validateError(GL_FRAGMENT_SHADER, kFS,
+                  "'=' : global variable initializers must be constant expressions");
+}
+
+// Function call in global scope is not allowed.  This test passes a sampler to the function.
+TEST_P(GLSLValidationTest_ES3, AssignFunctionCallToGlobalWithSamplerArg)
+{
+    constexpr char kFS[] = R"(#version 300 es
+precision mediump float;
+uniform sampler2D s;
+vec4 f(sampler2D s) { return vec4(0.0); }
+vec4 v = f(s);
+out vec4 color;
+void main() { color = v; }
+)";
 
     validateError(GL_FRAGMENT_SHADER, kFS,
                   "'=' : global variable initializers must be constant expressions");
@@ -1180,12 +1220,12 @@ TEST_P(GLSLValidationTest, VoidInConstructorArguments)
 TEST_P(GLSLValidationTest_ES3, EmptyArrayConstructor)
 {
     constexpr char kFS[] = R"(#version 300 es
-         precision mediump float;
-         out vec4 my_FragColor;
-         uniform float u;
-         const float[] f = float[]();
-         void main() {
-             my_FragColor = vec4(0.0);
+        precision mediump float;
+        out vec4 my_FragColor;
+        uniform float u;
+        const float[] f = float[]();
+        void main() {
+            my_FragColor = vec4(0.0);
       })";
 
     validateError(GL_FRAGMENT_SHADER, kFS,
@@ -1197,13 +1237,33 @@ TEST_P(GLSLValidationTest_ES3, EmptyArrayConstructor)
 TEST_P(GLSLValidationTest_ES3, DynamicallyIndexedFragmentOutput)
 {
     constexpr char kFS[] = R"(#version 300 es
-         precision mediump float;
-         uniform int a;
-         out vec4[2] my_FragData;
-         void main()
-         {
+        precision mediump float;
+        uniform int a;
+        out vec4[2] my_FragData;
+        void main()
+        {
              my_FragData[true ? 0 : a] = vec4(0.0);
-         }
+        }
+    )";
+
+    validateError(
+        GL_FRAGMENT_SHADER, kFS,
+        " '[' : array indexes for fragment outputs must be constant integral expressions");
+}
+
+// Test that indexing fragment outputs with a non-constant expression is forbidden, even if ANGLE
+// is able to constant fold the index expression. ESSL 3.00 section 4.3.6.
+TEST_P(GLSLValidationTest_ES3, DynamicallyIndexedFragmentOutput2)
+{
+    constexpr char kFS[] = R"(#version 300 es
+        precision mediump float;
+        uniform int a;
+        out vec4[2] my_FragData;
+        void main()
+        {
+            float unused;
+            (unused, my_FragData)[true ? 0 : a];
+        }
     )";
 
     validateError(
@@ -1268,7 +1328,8 @@ TEST_P(GLSLValidationTest_ES3, DynamicallyIndexedSampler)
         out vec4 my_FragColor;
         void main()
         {
-            my_FragColor = texture(s[true ? 0 : a], vec2(0));
+            float unused;
+            my_FragColor = texture((unused, s)[true ? 0 : a], vec2(0));
         })";
 
     validateError(GL_FRAGMENT_SHADER, kFS,
@@ -1286,7 +1347,8 @@ TEST_P(GLSLValidationTest_ES31, DynamicallyIndexedImage)
         out vec4 my_FragColor;
         void main()
         {
-            my_FragColor = imageLoad(image[true ? 0 : a], ivec2(0));
+            float unused;
+            my_FragColor = imageLoad((unused, unused, image)[true ? 0 : a], ivec2(0));
     })";
 
     validateError(GL_FRAGMENT_SHADER, kFS,
@@ -1312,7 +1374,6 @@ TEST_P(GLSLValidationTest, StructConstructorWithStructDefinition)
 // WebGL 2.0 spec section 'GLSL ES 1.00 Fragment Shader Output'
 TEST_P(WebGL2GLSLValidationTest, IndexFragDataWithNonConstant)
 {
-
     constexpr char kFS[] = R"(precision mediump float;
          void main() {
              for (int i = 0; i < 2; ++i) {
@@ -1325,11 +1386,10 @@ TEST_P(WebGL2GLSLValidationTest, IndexFragDataWithNonConstant)
 }
 
 // Global variable initializers need to be constant expressions (ESSL 1.00 section 4.3)
-// Initializing with an uniform should generate a warning
+// Initializing with a uniform should generate a warning
 // (we don't generate an error on ESSL 1.00 because of WebGL compatibility)
 TEST_P(WebGL2GLSLValidationTest, AssignUniformToGlobalESSL1)
 {
-
     constexpr char kFS[] = R"(precision mediump float;
          uniform float a;
          float b = a * 2.0;
@@ -2929,7 +2989,7 @@ precision highp float;
 // Declare a struct that's within the 65536-byte limit
 struct S
 {
-    float a[16384];
+    float a[16383];
 };
 out vec4 color;
 void main() {
@@ -3105,6 +3165,38 @@ TEST_P(WebGL2GLSLValidationTest, InlineLargeConstant)
                   "'' : Size of declared variable exceeds implementation-defined limit");
 }
 
+// Test using a large constant that is declared inline. Construction of such a large object, even if
+// it may be constant folded is not allowed.
+TEST_P(WebGL2GLSLValidationTest, InlineLargeConstant2)
+{
+    // Make a constant that's exactly 2GB.
+    std::ostringstream vs;
+    vs << R"(#version 300 es
+struct S { float a[16384]; };
+struct S2 { S s[32768]; };
+in vec4 position;
+out float v;
+void main() {
+  const float A[16384] = float[16384])";
+    for (uint32_t i = 0; i < 16384; ++i)
+    {
+        vs << (i == 0 ? "(" : ",") << "123.0";
+    }
+    vs << R"();
+  const S s = S(A);
+  v = S2(S[32768])";
+    for (uint32_t i = 0; i < 32768; ++i)
+    {
+        vs << (i == 0 ? "(" : ",") << "s";
+    }
+    vs << R"()).s[0].a[0];
+  gl_Position = position;
+})";
+
+    validateError(GL_VERTEX_SHADER, vs.str().c_str(),
+                  "'' : Size of declared variable exceeds implementation-defined limit");
+}
+
 // Validate that too-large structures cannot be instantiated as temporaries.
 TEST_P(WebGL2GLSLValidationTest, LargeStructConstructorOnly)
 {
@@ -3156,6 +3248,35 @@ TEST_P(WebGL2GLSLValidationTest, LargeStructConstructorOnly)
                   "'' : Size of declared private variable exceeds implementation-defined limit");
 }
 
+// Validate that implicitly sized array constructor with excessive size cannot bypass variable
+// size checks.
+TEST_P(WebGL2GLSLValidationTest, ImplicitlySizedArrayConstructorExcessiveSize)
+{
+    constexpr char kFS[] = R"(#version 300 es
+precision highp float;
+out vec4 color;
+uniform int elementIndex;
+struct S { mat4 m[512]; };
+void main() {
+    S a;
+    S b;
+    float x = S[](
+        a, b, a, b, a, b, a, b, a, b, a, b, a, b, a, b,
+        a, b, a, b, a, b, a, b, a, b, a, b, a, b, a, b,
+        a, b, a, b, a, b, a, b, a, b, a, b, a, b, a, b,
+        a, b, a, b, a, b, a, b, a, b, a, b, a, b, a, b,
+        a, b, a, b, a, b, a, b, a, b, a, b, a, b, a, b,
+        a, b, a, b, a, b, a, b, a, b, a, b, a, b, a, b,
+        a, b, a, b, a, b, a, b, a, b, a, b, a, b, a, b,
+        a, b, a, b, a, b, a, b, a, b, a, b, a, b, a, b
+    )[elementIndex].m[0][0][0];
+    color = vec4(x);
+})";
+
+    validateError(GL_FRAGMENT_SHADER, kFS,
+                  "'' : Size of declared private variable exceeds implementation-defined limit");
+}
+
 // Validate that too-large structures cannot be used as function return types
 TEST_P(WebGL2GLSLValidationTest, LargeVariableFunctionReturnType)
 {
@@ -3177,6 +3298,91 @@ void main() {
 
     validateError(GL_FRAGMENT_SHADER, kFS,
                   "'s' : Size of declared variable exceeds implementation-defined limit");
+}
+
+class WebGL2GLSLValidationTest_LimitShaderVariableFields : public WebGL2GLSLValidationTest
+{};
+
+// Validate that uniform blocks with nested structs whose cumulative expanded field count exceeds
+// the per-shader limit are rejected when LimitShaderVariableFieldsAtCompileTime is enabled, while
+// those within the limit are accepted.
+TEST_P(WebGL2GLSLValidationTest_LimitShaderVariableFields,
+       NestedStructsInUniformBlocksExceedFieldLimit)
+{
+    ANGLE_SKIP_TEST_IF(
+        !getEGLWindow()->isFeatureEnabled(Feature::LimitShaderVariableFieldsAtCompileTime));
+
+    constexpr char kValidVS[] = R"(#version 300 es
+precision highp float;
+
+struct S0 {
+    float f0; float f1; float f2; float f3;
+    float f4; float f5; float f6; float f7;
+    float f8; float f9; float f10; float f11;
+    float f12; float f13; float f14; float f15;
+};
+
+struct S1 {
+    S0 f0; S0 f1; S0 f2; S0 f3;
+    S0 f4; S0 f5; S0 f6; S0 f7;
+    S0 f8; S0 f9; S0 f10; S0 f11;
+    S0 f12; S0 f13; S0 f14; S0 f15;
+};
+
+struct S2 {
+    S1 f0; S1 f1; S1 f2; S1 f3;
+    S1 f4; S1 f5; S1 f6; S1 f7;
+    S1 f8; S1 f9; S1 f10; S1 f11;
+    S1 f12; S1 f13; S1 f14; S1 f15;
+};
+
+layout(std140) uniform B0 { S2 g0; S2 g1; S2 g2; } b0;
+layout(std140) uniform B1 { S2 g3; S2 g4; S2 g5; } b1;
+out float linkedValue;
+
+void main() {
+    linkedValue = b0.g0.f0.f0.f0 + b1.g3.f0.f0.f0;
+    gl_Position = vec4(linkedValue, 0.0, 0.0, 1.0);
+})";
+
+    validateSuccess(GL_VERTEX_SHADER, kValidVS);
+
+    constexpr char kExcessiveVS[] = R"(#version 300 es
+precision highp float;
+
+struct S0 {
+    float f0; float f1; float f2; float f3;
+    float f4; float f5; float f6; float f7;
+    float f8; float f9; float f10; float f11;
+    float f12; float f13; float f14; float f15;
+};
+
+struct S1 {
+    S0 f0; S0 f1; S0 f2; S0 f3;
+    S0 f4; S0 f5; S0 f6; S0 f7;
+    S0 f8; S0 f9; S0 f10; S0 f11;
+    S0 f12; S0 f13; S0 f14; S0 f15;
+};
+
+struct S2 {
+    S1 f0; S1 f1; S1 f2; S1 f3;
+    S1 f4; S1 f5; S1 f6; S1 f7;
+    S1 f8; S1 f9; S1 f10; S1 f11;
+    S1 f12; S1 f13; S1 f14; S1 f15;
+};
+
+layout(std140) uniform B0 { S2 g0; S2 g1; S2 g2; } b0;
+layout(std140) uniform B1 { S2 g3; S2 g4; S2 g5; } b1;
+layout(std140) uniform B2 { S2 g6; S2 g7; S2 g8; } b2;
+out float linkedValue;
+
+void main() {
+    linkedValue = b0.g0.f0.f0.f0 + b1.g3.f0.f0.f0 + b2.g6.f0.f0.f0;
+    gl_Position = vec4(linkedValue, 0.0, 0.0, 1.0);
+})";
+
+    validateError(GL_VERTEX_SHADER, kExcessiveVS,
+                  "'B2' : Number of declared variable fields exceeds implementation-defined limit");
 }
 
 // Test that too large color outputs are rejected
@@ -3651,6 +3857,61 @@ void main()
 
     validateError(GL_GEOMETRY_SHADER, kGS,
                   "'gl_Position' : redefinition in an invalid interface block");
+}
+
+// Negative test redefining gl_PerVertex with a member that is not one of its built-ins
+TEST_P(GLSLValidationTest_ES31, RedefinePerVertexWithInvalidMember)
+{
+    constexpr char kExpect[] = "'foo' : invalid member of gl_PerVertex";
+
+    if (IsGLExtensionEnabled("GL_EXT_geometry_shader"))
+    {
+        constexpr char kGS[] = R"(#version 310 es
+#extension GL_EXT_geometry_shader : require
+layout (triangles) in;
+layout (triangle_strip, max_vertices = 3) out;
+out gl_PerVertex {
+    highp vec4 gl_Position;
+    highp float foo;
+};
+void main()
+{
+    gl_Position = vec4(0.0, 0.0, 0.0, 1.0);
+    EmitVertex();
+    EndPrimitive();
+})";
+        validateError(GL_GEOMETRY_SHADER, kGS, kExpect);
+    }
+
+    if (IsGLExtensionEnabled("GL_EXT_tessellation_shader"))
+    {
+        constexpr char kTCS[] = R"(#version 310 es
+#extension GL_EXT_tessellation_shader : require
+layout (vertices = 3) out;
+out gl_PerVertex
+{
+    highp vec4 gl_Position;
+    highp float foo;
+} gl_out[];
+void main()
+{
+    gl_out[gl_InvocationID].gl_Position = vec4(0.0, 0.0, 0.0, 1.0);
+})";
+        validateError(GL_TESS_CONTROL_SHADER, kTCS, kExpect);
+    }
+}
+
+// Negative test declaring gl_PerVertex in a compute shader, where it is a reserved name
+TEST_P(GLSLValidationTest_ES31, ComputeDeclarePerVertex)
+{
+    constexpr char kCS[] = R"(#version 310 es
+layout(local_size_x = 1) in;
+buffer gl_PerVertex {
+    highp float x;
+};
+void main() {})";
+
+    validateError(GL_COMPUTE_SHADER, kCS, "'gl_PerVertex' : reserved built-in name");
 }
 
 // Regression test case of unary + constant folding of a void struct member.
@@ -4611,6 +4872,44 @@ void main()
     validateSuccess(GL_VERTEX_SHADER, kVS);
 }
 
+// Test that initializing global variables with function call works
+TEST_P(GLSLValidationTest_ES3, InitGlobalFunctionCall)
+{
+    ANGLE_SKIP_TEST_IF(!IsGLExtensionEnabled("GL_EXT_shader_non_constant_global_initializers"));
+
+    constexpr char kVS[] = R"(#version 300 es
+#extension GL_EXT_shader_non_constant_global_initializers : require
+uniform vec4 u;
+out vec4 color;
+vec4 f() { return vec4(0); }
+vec4 global = f();
+void main()
+{
+    color = global;
+})";
+    validateSuccess(GL_VERTEX_SHADER, kVS);
+}
+
+// Function call in global scope is not allowed if passed a sampler
+TEST_P(GLSLValidationTest_ES3, InitGlobalFunctionCallWithSamplerParam)
+{
+    ANGLE_SKIP_TEST_IF(!IsGLExtensionEnabled("GL_EXT_shader_non_constant_global_initializers"));
+
+    constexpr char kVS[] = R"(#version 300 es
+#extension GL_EXT_shader_non_constant_global_initializers : require
+uniform vec4 u;
+out vec4 color;
+uniform sampler2D s;
+vec4 f(sampler2D s) { return vec4(0.0); }
+vec4 global = f(s);
+void main()
+{
+    color = global;
+})";
+    validateError(GL_VERTEX_SHADER, kVS,
+                  "passing samplers to functions at global scope is currently unsupported");
+}
+
 // Regression test for a crash in SPIR-V output when faced with an array of struct constant.
 TEST_P(GLSLValidationTest_ES3, ArrayOfStructConstantBug)
 {
@@ -5031,6 +5330,84 @@ precision mediump float;
 void main() {
     gl_SecondaryFragDataEXT[0] = vec4(1.0);
     gl_FragData[gl_MaxDualSourceDrawBuffersEXT] = vec4(0.1);
+})";
+    validateError(GL_FRAGMENT_SHADER, kFS,
+                  "array index for gl_FragData must be less than "
+                  "GL_MAX_DUAL_SOURCE_DRAW_BUFFERS_EXT when gl_SecondaryFragDataEXT is used");
+}
+
+// Shader that writes to SecondaryFragData and FragData at an index >= than
+// gl_MaxDualSourceDrawBuffersEXT.  FragData is the result of a comma operator.
+TEST_P(GLSLValidationTest, BlendFuncExtendedDataArrayAndSecondaryDataWithComma)
+{
+    ANGLE_SKIP_TEST_IF(!IsGLExtensionEnabled("GL_EXT_blend_func_extended"));
+    ANGLE_SKIP_TEST_IF(!IsGLExtensionEnabled("GL_EXT_draw_buffers"));
+
+    constexpr char kFS[] = R"(#extension GL_EXT_draw_buffers : require
+#extension GL_EXT_blend_func_extended : require
+precision mediump float;
+void main() {
+    float f;
+    vec4 value = (f = 0.,
+                  gl_SecondaryFragDataEXT[0] = vec4(1.0),
+                  f += 0.5,
+                  gl_FragData)[gl_MaxDualSourceDrawBuffersEXT];
+    gl_FragData[0] = vec4(value.xyz, f);
+})";
+    validateError(GL_FRAGMENT_SHADER, kFS,
+                  "array index for gl_FragData must be less than "
+                  "GL_MAX_DUAL_SOURCE_DRAW_BUFFERS_EXT when gl_SecondaryFragDataEXT is used");
+}
+
+// Shader that writes to SecondaryFragData and passes FragData to a function.
+TEST_P(GLSLValidationTest, BlendFuncExtendedPassFragDataToFunction)
+{
+    ANGLE_SKIP_TEST_IF(!IsGLExtensionEnabled("GL_EXT_blend_func_extended"));
+    ANGLE_SKIP_TEST_IF(!IsGLExtensionEnabled("GL_EXT_draw_buffers"));
+
+    GLint maxDrawBuffers = 0, maxDualSourceDrawBuffers = 0;
+    glGetIntegerv(GL_MAX_DUAL_SOURCE_DRAW_BUFFERS_EXT, &maxDualSourceDrawBuffers);
+    glGetIntegerv(GL_MAX_DRAW_BUFFERS, &maxDrawBuffers);
+    ANGLE_SKIP_TEST_IF(maxDualSourceDrawBuffers == maxDrawBuffers);
+
+    constexpr char kFS[] = R"(#extension GL_EXT_draw_buffers : require
+#extension GL_EXT_blend_func_extended : require
+precision mediump float;
+void f(out vec4 fragData[gl_MaxDrawBuffers])
+{
+    fragData[0] = vec4(0.1);
+}
+void main() {
+    f(gl_FragData);
+    gl_SecondaryFragDataEXT[0] = vec4(1.0);
+})";
+    validateError(GL_FRAGMENT_SHADER, kFS,
+                  "array index for gl_FragData must be less than "
+                  "GL_MAX_DUAL_SOURCE_DRAW_BUFFERS_EXT when gl_SecondaryFragDataEXT is used");
+}
+
+// Shader that writes to SecondaryFragData and passes FragData to a function.
+TEST_P(GLSLValidationTest, BlendFuncExtendedPassFragDataToFunctionInCommaExpr)
+{
+    ANGLE_SKIP_TEST_IF(!IsGLExtensionEnabled("GL_EXT_blend_func_extended"));
+    ANGLE_SKIP_TEST_IF(!IsGLExtensionEnabled("GL_EXT_draw_buffers"));
+
+    GLint maxDrawBuffers = 0, maxDualSourceDrawBuffers = 0;
+    glGetIntegerv(GL_MAX_DUAL_SOURCE_DRAW_BUFFERS_EXT, &maxDualSourceDrawBuffers);
+    glGetIntegerv(GL_MAX_DRAW_BUFFERS, &maxDrawBuffers);
+    ANGLE_SKIP_TEST_IF(maxDualSourceDrawBuffers == maxDrawBuffers);
+
+    constexpr char kFS[] = R"(#extension GL_EXT_draw_buffers : require
+#extension GL_EXT_blend_func_extended : require
+precision mediump float;
+void f(vec4 fragData[gl_MaxDrawBuffers])
+{
+    fragData[0] = vec4(0.1);
+}
+void main() {
+    vec4 data[gl_MaxDrawBuffers];
+    f((data, gl_FragData));
+    gl_SecondaryFragDataEXT[0] = vec4(1.0);
 })";
     validateError(GL_FRAGMENT_SHADER, kFS,
                   "array index for gl_FragData must be less than "
@@ -5883,22 +6260,14 @@ void main()
     gl_Position = position;
 })";
 
-    const CompiledShader &shader = compile(GL_VERTEX_SHADER, kVS);
-    EXPECT_FALSE(shader.success());
-
-    const char *kExpect[] = {
+    const std::array<const char *, 4> kExpect = {
         "'c' conflicting location with 'block.a'",
         "'d' conflicting location with 'block.b'",
         "'e' conflicting location with 'block'",
         "'f' conflicting location with 'block'",
     };
 
-    for (const char *expect : kExpect)
-    {
-        EXPECT_TRUE(shader.hasInfoLog(expect)) << expect;
-    }
-
-    reset();
+    validateErrors(GL_VERTEX_SHADER, kVS, kExpect);
 }
 
 // Validate that deeply nested |while| loops fail in WebGL.
@@ -6529,6 +6898,42 @@ void main()
     validateSuccess(GL_FRAGMENT_SHADER, kFS);
 }
 
+// External sampler arrays are not implemented correctly and so are forbidden for now.
+TEST_P(WebGL2GLSLValidationTest, SamplerExternalArray)
+{
+    ANGLE_SKIP_TEST_IF(!IsGLExtensionEnabled("GL_OES_EGL_image_external"));
+
+    constexpr char kFS[] = R"(#version 300 es
+#extension GL_OES_EGL_image_external_essl3 : require
+precision highp float;
+uniform samplerExternalOES textures[2];
+out vec4 fragColor;
+void main()
+{
+    fragColor = texture(textures[0], vec2(0))
+              + texture(textures[1], vec2(0));
+})";
+    validateError(GL_FRAGMENT_SHADER, kFS, "arrays of external samplers are currently unsupported");
+}
+
+// External Y2Y sampler arrays are not implemented correctly and so are forbidden for now.
+TEST_P(WebGL2GLSLValidationTest, SamplerExternalY2YArray)
+{
+    ANGLE_SKIP_TEST_IF(!IsGLExtensionEnabled("GL_EXT_YUV_target"));
+
+    constexpr char kFS[] = R"(#version 300 es
+#extension GL_EXT_YUV_target : require
+precision highp float;
+uniform __samplerExternal2DY2YEXT textures[2];
+out vec4 fragColor;
+void main()
+{
+    fragColor = texture(textures[0], vec2(0))
+              + texture(textures[1], vec2(0));
+})";
+    validateError(GL_FRAGMENT_SHADER, kFS, "arrays of external samplers are currently unsupported");
+}
+
 class WebGLGLSLValidationExtensionDisableTest : public WebGLGLSLValidationTest
 {};
 
@@ -6610,6 +7015,16 @@ class GLSLValidationClipDistanceTest_ES31 : public GLSLValidationTest_ES31
             << extension << ": require\n"
             << shaderSource;
         validateError(shaderType, src.str().c_str(), expectedError);
+    }
+
+    void validateSuccessWithExt(GLenum shaderType, const char *extension, const char *shaderSource)
+    {
+        std::stringstream src;
+        src << R"(#version 310 es
+#extension )"
+            << extension << ": require\n"
+            << shaderSource;
+        validateSuccess(shaderType, src.str().c_str());
     }
 };
 
@@ -6908,10 +7323,10 @@ TEST_P(GLSLValidationClipDistanceTest_ES3, TooManyCombinedFS)
     ANGLE_SKIP_TEST_IF(maxCombinedClipAndCullDistances > 11);
 
     constexpr char kFS[] = R"(out highp vec4 fragColor;
-
 void main()
 {
-    fragColor = vec4(gl_ClipDistance[4], gl_CullDistance[5], 0, 1);
+    mediump float unused;
+    fragColor = vec4((unused, gl_ClipDistance)[4], (unused, unused, gl_CullDistance)[5], 0, 1);
 })";
     constexpr char kExpect[] =
         "The sum of 'gl_ClipDistance' and 'gl_CullDistance' size is greater than "
@@ -7030,6 +7445,83 @@ void main()
     }
 }
 
+// In fragment shader, redeclaring gl_ClipDistance as a non-array should be denied
+TEST_P(GLSLValidationClipDistanceTest_ES3, FragmentClipDistanceTypes)
+{
+    constexpr char kFSVec2[]  = R"(out highp vec4 fragColor;
+
+in highp vec2 gl_ClipDistance;
+
+void main()
+{
+    fragColor = vec4(1, 0, 0, 1);
+})";
+    constexpr char kFSFloat[] = R"(out highp vec4 fragColor;
+
+in highp float gl_ClipDistance;
+
+void main()
+{
+    fragColor = vec4(1, 0, 0, 1);
+})";
+    constexpr char kExpect[] =
+        "'gl_ClipDistance' : redeclaration of built-in with a different type";
+
+    if (IsGLExtensionEnabled("GL_ANGLE_clip_cull_distance"))
+    {
+        validateErrorWithExt(GL_FRAGMENT_SHADER, "GL_ANGLE_clip_cull_distance", kFSVec2, kExpect);
+        validateErrorWithExt(GL_FRAGMENT_SHADER, "GL_ANGLE_clip_cull_distance", kFSFloat, kExpect);
+    }
+
+    if (IsGLExtensionEnabled("GL_EXT_clip_cull_distance"))
+    {
+        validateErrorWithExt(GL_FRAGMENT_SHADER, "GL_EXT_clip_cull_distance", kFSVec2, kExpect);
+        validateErrorWithExt(GL_FRAGMENT_SHADER, "GL_EXT_clip_cull_distance", kFSFloat, kExpect);
+    }
+}
+
+// In fragment shader, redeclaring gl_CullDistance as a non-array should be denied
+TEST_P(GLSLValidationClipDistanceTest_ES3, FragmentCullDistanceTypes)
+{
+    constexpr char kFSVec2[]  = R"(out highp vec4 fragColor;
+
+in highp vec2 gl_CullDistance;
+
+void main()
+{
+    fragColor = vec4(1, 0, 0, 1);
+})";
+    constexpr char kFSFloat[] = R"(out highp vec4 fragColor;
+
+in highp float gl_CullDistance;
+
+void main()
+{
+    fragColor = vec4(1, 0, 0, 1);
+})";
+    constexpr char kExpect[] =
+        "'gl_CullDistance' : redeclaration of built-in with a different type";
+
+    if (IsGLExtensionEnabled("GL_ANGLE_clip_cull_distance"))
+    {
+        GLint maxCullDistances = 0;
+        glGetIntegerv(GL_MAX_CULL_DISTANCES_EXT, &maxCullDistances);
+        if (maxCullDistances > 0)
+        {
+            validateErrorWithExt(GL_FRAGMENT_SHADER, "GL_ANGLE_clip_cull_distance", kFSVec2,
+                                 kExpect);
+            validateErrorWithExt(GL_FRAGMENT_SHADER, "GL_ANGLE_clip_cull_distance", kFSFloat,
+                                 kExpect);
+        }
+    }
+
+    if (IsGLExtensionEnabled("GL_EXT_clip_cull_distance"))
+    {
+        validateErrorWithExt(GL_FRAGMENT_SHADER, "GL_EXT_clip_cull_distance", kFSVec2, kExpect);
+        validateErrorWithExt(GL_FRAGMENT_SHADER, "GL_EXT_clip_cull_distance", kFSFloat, kExpect);
+    }
+}
+
 // Accessing to gl_Clip/CullDistance with non-const index should be denied if the size of
 // gl_Clip/CullDistance is not decided.
 TEST_P(GLSLValidationClipDistanceTest_ES3, FragmentDynamicIndexWhenNotRedeclared)
@@ -7052,6 +7544,935 @@ void main()
     if (IsGLExtensionEnabled("GL_ANGLE_clip_cull_distance"))
     {
         validateErrorWithExt(GL_FRAGMENT_SHADER, "GL_ANGLE_clip_cull_distance", kFS, kExpect);
+    }
+
+    if (IsGLExtensionEnabled("GL_EXT_clip_cull_distance"))
+    {
+        validateErrorWithExt(GL_FRAGMENT_SHADER, "GL_EXT_clip_cull_distance", kFS, kExpect);
+    }
+}
+
+// Shader redeclares gl_ClipDistance, but after it's been referenced with a constant index.
+TEST_P(GLSLValidationClipDistanceTest_ES3, RedeclareClipDistanceAfterReferenceConstantIndex)
+{
+    const bool hasExt   = IsGLExtensionEnabled("GL_EXT_clip_cull_distance");
+    const bool hasAngle = IsGLExtensionEnabled("GL_ANGLE_clip_cull_distance");
+    ANGLE_SKIP_TEST_IF(!hasExt && !hasAngle);
+
+    constexpr char kVS[] =
+        R"(in vec4 aPosition;
+void main()
+{
+    gl_Position = aPosition;
+    gl_ClipDistance[0] = 1.0;
+}
+out highp float gl_ClipDistance[3];
+)";
+    constexpr char kExpect[] =
+        "'gl_ClipDistance' : redeclaration of gl_ClipDistance after it is referenced is not "
+        "allowed";
+
+    if (hasAngle)
+    {
+        validateErrorWithExt(GL_VERTEX_SHADER, "GL_ANGLE_clip_cull_distance", kVS, kExpect);
+    }
+
+    if (hasExt)
+    {
+        validateErrorWithExt(GL_VERTEX_SHADER, "GL_EXT_clip_cull_distance", kVS, kExpect);
+    }
+}
+
+// Shader redeclares gl_CullDistance, but after it's been referenced with a constant index.
+TEST_P(GLSLValidationClipDistanceTest_ES3, RedeclareCullDistanceAfterReferenceConstantIndex)
+{
+    const bool hasExt   = IsGLExtensionEnabled("GL_EXT_clip_cull_distance");
+    const bool hasAngle = IsGLExtensionEnabled("GL_ANGLE_clip_cull_distance");
+    ANGLE_SKIP_TEST_IF(!hasExt && !hasAngle);
+
+    constexpr char kVS[] =
+        R"(in vec4 aPosition;
+void main()
+{
+    gl_Position = aPosition;
+    gl_CullDistance[0] = 1.0;
+}
+out highp float gl_CullDistance[3];
+)";
+    constexpr char kExpect[] =
+        "'gl_CullDistance' : redeclaration of gl_CullDistance after it is referenced is not "
+        "allowed";
+
+    if (hasAngle)
+    {
+        GLint maxCullDistances = 0;
+        glGetIntegerv(GL_MAX_CULL_DISTANCES_EXT, &maxCullDistances);
+        if (maxCullDistances > 0)
+        {
+            validateErrorWithExt(GL_VERTEX_SHADER, "GL_ANGLE_clip_cull_distance", kVS, kExpect);
+        }
+    }
+
+    if (hasExt)
+    {
+        validateErrorWithExt(GL_VERTEX_SHADER, "GL_EXT_clip_cull_distance", kVS, kExpect);
+    }
+}
+
+// Shader redeclares gl_ClipDistance, but after it's been referenced with a non-constant index.
+TEST_P(GLSLValidationClipDistanceTest_ES3, RedeclareClipDistanceAfterReferenceNonConstantIndex)
+{
+    const bool hasExt   = IsGLExtensionEnabled("GL_EXT_clip_cull_distance");
+    const bool hasAngle = IsGLExtensionEnabled("GL_ANGLE_clip_cull_distance");
+    ANGLE_SKIP_TEST_IF(!hasExt && !hasAngle);
+
+    constexpr char kVS[] =
+        R"(in vec4 aPosition;
+void main()
+{
+    gl_Position = aPosition;
+    for (int i = 0; i < 2; ++i)
+    {
+        gl_ClipDistance[i] = 1.0;
+    }
+}
+out highp float gl_ClipDistance[3];
+)";
+    constexpr char kExpect[] =
+        "'gl_ClipDistance' : redeclaration of gl_ClipDistance after it is referenced is not "
+        "allowed";
+
+    if (hasAngle)
+    {
+        validateErrorWithExt(GL_VERTEX_SHADER, "GL_ANGLE_clip_cull_distance", kVS, kExpect);
+    }
+
+    if (hasExt)
+    {
+        validateErrorWithExt(GL_VERTEX_SHADER, "GL_EXT_clip_cull_distance", kVS, kExpect);
+    }
+}
+
+// Shader redeclares gl_ClipDistance, but after it's been referenced with a non-constant index.
+TEST_P(GLSLValidationClipDistanceTest_ES3, RedeclareClipDistanceAfterReferenceNonConstantIndex2)
+{
+    const bool hasExt   = IsGLExtensionEnabled("GL_EXT_clip_cull_distance");
+    const bool hasAngle = IsGLExtensionEnabled("GL_ANGLE_clip_cull_distance");
+    ANGLE_SKIP_TEST_IF(!hasExt && !hasAngle);
+
+    constexpr char kVS[] =
+        R"(in vec4 aPosition;
+void main()
+{
+    gl_Position = aPosition;
+    for (int i = 0; i < 2; ++i)
+    {
+        float unused;
+        float f = (unused, gl_ClipDistance)[i];
+    }
+}
+out highp float gl_ClipDistance[3];
+)";
+    constexpr char kExpect[] =
+        "'gl_ClipDistance' : redeclaration of gl_ClipDistance after it is referenced is not "
+        "allowed";
+
+    if (hasAngle)
+    {
+        validateErrorWithExt(GL_VERTEX_SHADER, "GL_ANGLE_clip_cull_distance", kVS, kExpect);
+    }
+
+    if (hasExt)
+    {
+        validateErrorWithExt(GL_VERTEX_SHADER, "GL_EXT_clip_cull_distance", kVS, kExpect);
+    }
+}
+
+// Shader redeclares gl_CullDistance, but after it's been referenced with a non-constant index.
+TEST_P(GLSLValidationClipDistanceTest_ES3, RedeclareCullDistanceAfterReferenceNonConstantIndex)
+{
+    const bool hasExt   = IsGLExtensionEnabled("GL_EXT_clip_cull_distance");
+    const bool hasAngle = IsGLExtensionEnabled("GL_ANGLE_clip_cull_distance");
+    ANGLE_SKIP_TEST_IF(!hasExt && !hasAngle);
+
+    constexpr char kVS[] =
+        R"(in vec4 aPosition;
+void main()
+{
+    gl_Position = aPosition;
+    for (int i = 0; i < 2; ++i)
+    {
+        gl_CullDistance[i] = 1.0;
+    }
+}
+out highp float gl_CullDistance[3];
+)";
+    constexpr char kExpect[] =
+        "'gl_CullDistance' : redeclaration of gl_CullDistance after it is referenced is not "
+        "allowed";
+
+    if (hasAngle)
+    {
+        GLint maxCullDistances = 0;
+        glGetIntegerv(GL_MAX_CULL_DISTANCES_EXT, &maxCullDistances);
+        if (maxCullDistances > 0)
+        {
+            validateErrorWithExt(GL_VERTEX_SHADER, "GL_ANGLE_clip_cull_distance", kVS, kExpect);
+        }
+    }
+
+    if (hasExt)
+    {
+        validateErrorWithExt(GL_VERTEX_SHADER, "GL_EXT_clip_cull_distance", kVS, kExpect);
+    }
+}
+
+// Shader redeclares gl_ClipDistance, but after it's been referenced with .length().
+TEST_P(GLSLValidationClipDistanceTest_ES3, RedeclareClipDistanceAfterReferenceLength)
+{
+    const bool hasExt   = IsGLExtensionEnabled("GL_EXT_clip_cull_distance");
+    const bool hasAngle = IsGLExtensionEnabled("GL_ANGLE_clip_cull_distance");
+    ANGLE_SKIP_TEST_IF(!hasExt && !hasAngle);
+
+    constexpr char kVS[] =
+        R"(in vec4 aPosition;
+void main()
+{
+    gl_Position = aPosition;
+    gl_Position.z = gl_ClipDistance.length();
+}
+out highp float gl_ClipDistance[3];
+)";
+    constexpr char kExpect[] =
+        "'gl_ClipDistance' : redeclaration of gl_ClipDistance after it is referenced is not "
+        "allowed";
+
+    if (hasAngle)
+    {
+        validateErrorWithExt(GL_VERTEX_SHADER, "GL_ANGLE_clip_cull_distance", kVS, kExpect);
+    }
+
+    if (hasExt)
+    {
+        validateErrorWithExt(GL_VERTEX_SHADER, "GL_EXT_clip_cull_distance", kVS, kExpect);
+    }
+}
+
+// Shader redeclares gl_CullDistance, but after it's been referenced with .length().
+TEST_P(GLSLValidationClipDistanceTest_ES3, RedeclareCullDistanceAfterReferenceLength)
+{
+    const bool hasExt   = IsGLExtensionEnabled("GL_EXT_clip_cull_distance");
+    const bool hasAngle = IsGLExtensionEnabled("GL_ANGLE_clip_cull_distance");
+    ANGLE_SKIP_TEST_IF(!hasExt && !hasAngle);
+
+    constexpr char kVS[] =
+        R"(in vec4 aPosition;
+void main()
+{
+    gl_Position = aPosition;
+    gl_Position.z = gl_CullDistance.length();
+}
+out highp float gl_CullDistance[3];
+)";
+    constexpr char kExpect[] =
+        "'gl_CullDistance' : redeclaration of gl_CullDistance after it is referenced is not "
+        "allowed";
+
+    if (hasAngle)
+    {
+        GLint maxCullDistances = 0;
+        glGetIntegerv(GL_MAX_CULL_DISTANCES_EXT, &maxCullDistances);
+        if (maxCullDistances > 0)
+        {
+            validateErrorWithExt(GL_VERTEX_SHADER, "GL_ANGLE_clip_cull_distance", kVS, kExpect);
+        }
+    }
+
+    if (hasExt)
+    {
+        validateErrorWithExt(GL_VERTEX_SHADER, "GL_EXT_clip_cull_distance", kVS, kExpect);
+    }
+}
+
+// Shader redeclares gl_ClipDistance, but after it's been returned from a function.
+TEST_P(GLSLValidationClipDistanceTest_ES3, RedeclareClipDistanceAfterReturn)
+{
+    const bool hasExt   = IsGLExtensionEnabled("GL_EXT_clip_cull_distance");
+    const bool hasAngle = IsGLExtensionEnabled("GL_ANGLE_clip_cull_distance");
+    ANGLE_SKIP_TEST_IF(!hasExt && !hasAngle);
+
+    constexpr char kVS[] =
+        R"(in vec4 aPosition;
+float[gl_MaxClipDistances] f() { return gl_ClipDistance; }
+out highp float gl_ClipDistance[3];
+void main()
+{
+    gl_Position = aPosition;
+    gl_Position.z = f()[0];
+}
+)";
+    constexpr char kExpect[] =
+        "'gl_ClipDistance' : Cannot return from function unless it is explicitly sized";
+
+    if (hasAngle)
+    {
+        validateErrorWithExt(GL_VERTEX_SHADER, "GL_ANGLE_clip_cull_distance", kVS, kExpect);
+    }
+
+    if (hasExt)
+    {
+        validateErrorWithExt(GL_VERTEX_SHADER, "GL_EXT_clip_cull_distance", kVS, kExpect);
+    }
+}
+
+// Shader redeclares gl_CullDistance, but after it's been returned from a function
+TEST_P(GLSLValidationClipDistanceTest_ES3, RedeclareCullDistanceAfterReturn)
+{
+    const bool hasExt   = IsGLExtensionEnabled("GL_EXT_clip_cull_distance");
+    const bool hasAngle = IsGLExtensionEnabled("GL_ANGLE_clip_cull_distance");
+    ANGLE_SKIP_TEST_IF(!hasExt && !hasAngle);
+
+    constexpr char kVS[] =
+        R"(in vec4 aPosition;
+float[gl_MaxCullDistances] f() { return gl_CullDistance; }
+out highp float gl_CullDistance[3];
+void main()
+{
+    gl_Position = aPosition;
+    gl_Position.z = f()[0];
+}
+)";
+    constexpr char kExpect[] =
+        "'gl_CullDistance' : Cannot return from function unless it is explicitly sized";
+
+    if (hasAngle)
+    {
+        GLint maxCullDistances = 0;
+        glGetIntegerv(GL_MAX_CULL_DISTANCES_EXT, &maxCullDistances);
+        if (maxCullDistances > 0)
+        {
+            validateErrorWithExt(GL_VERTEX_SHADER, "GL_ANGLE_clip_cull_distance", kVS, kExpect);
+        }
+    }
+
+    if (hasExt)
+    {
+        validateErrorWithExt(GL_VERTEX_SHADER, "GL_EXT_clip_cull_distance", kVS, kExpect);
+    }
+}
+
+// Shader redeclares gl_ClipDistance, but after it's been used in a constructor.
+TEST_P(GLSLValidationClipDistanceTest_ES3, RedeclareClipDistanceAfterConstructorArg)
+{
+    const bool hasExt   = IsGLExtensionEnabled("GL_EXT_clip_cull_distance");
+    const bool hasAngle = IsGLExtensionEnabled("GL_ANGLE_clip_cull_distance");
+    ANGLE_SKIP_TEST_IF(!hasExt && !hasAngle);
+
+    constexpr char kVS[] =
+        R"(in vec4 aPosition;
+struct S
+{
+    float d[gl_MaxClipDistances];
+};
+void main()
+{
+    gl_Position = aPosition;
+    gl_Position.z = S(gl_ClipDistance).d[0];
+}
+out highp float gl_ClipDistance[3];
+)";
+    constexpr char kExpect[] =
+        "'gl_ClipDistance' : Cannot pass to function or constructor unless it is explicitly sized";
+
+    if (hasAngle)
+    {
+        validateErrorWithExt(GL_VERTEX_SHADER, "GL_ANGLE_clip_cull_distance", kVS, kExpect);
+    }
+
+    if (hasExt)
+    {
+        validateErrorWithExt(GL_VERTEX_SHADER, "GL_EXT_clip_cull_distance", kVS, kExpect);
+    }
+}
+
+// Shader redeclares gl_CullDistance, but after it's been used in a constructor.
+TEST_P(GLSLValidationClipDistanceTest_ES3, RedeclareCullDistanceAfterConstructorArg)
+{
+    const bool hasExt   = IsGLExtensionEnabled("GL_EXT_clip_cull_distance");
+    const bool hasAngle = IsGLExtensionEnabled("GL_ANGLE_clip_cull_distance");
+    ANGLE_SKIP_TEST_IF(!hasExt && !hasAngle);
+
+    constexpr char kVS[] =
+        R"(in vec4 aPosition;
+struct S
+{
+    float d[gl_MaxCullDistances];
+};
+void main()
+{
+    gl_Position = aPosition;
+    gl_Position.z = S(gl_CullDistance).d[0];
+}
+out highp float gl_CullDistance[3];
+)";
+    constexpr char kExpect[] =
+        "'gl_CullDistance' : Cannot pass to function or constructor unless it is explicitly sized";
+
+    if (hasAngle)
+    {
+        GLint maxCullDistances = 0;
+        glGetIntegerv(GL_MAX_CULL_DISTANCES_EXT, &maxCullDistances);
+        if (maxCullDistances > 0)
+        {
+            validateErrorWithExt(GL_VERTEX_SHADER, "GL_ANGLE_clip_cull_distance", kVS, kExpect);
+        }
+    }
+
+    if (hasExt)
+    {
+        validateErrorWithExt(GL_VERTEX_SHADER, "GL_EXT_clip_cull_distance", kVS, kExpect);
+    }
+}
+
+// Shader redeclares gl_ClipDistance twice.
+TEST_P(GLSLValidationClipDistanceTest_ES3, RedeclareClipDistanceTwice)
+{
+    const bool hasExt   = IsGLExtensionEnabled("GL_EXT_clip_cull_distance");
+    const bool hasAngle = IsGLExtensionEnabled("GL_ANGLE_clip_cull_distance");
+    ANGLE_SKIP_TEST_IF(!hasExt && !hasAngle);
+
+    constexpr char kVS[] =
+        R"(in vec4 aPosition;
+out highp float gl_ClipDistance[3];
+out highp float gl_ClipDistance[3];
+void main()
+{
+    gl_Position = aPosition;
+    gl_ClipDistance[0] = 1.0;
+}
+)";
+    constexpr char kExpect[] = "'gl_ClipDistance' : redefinition";
+
+    if (hasAngle)
+    {
+        validateErrorWithExt(GL_VERTEX_SHADER, "GL_ANGLE_clip_cull_distance", kVS, kExpect);
+    }
+
+    if (hasExt)
+    {
+        validateErrorWithExt(GL_VERTEX_SHADER, "GL_EXT_clip_cull_distance", kVS, kExpect);
+    }
+}
+
+// Shader redeclares gl_CullDistance twice.
+TEST_P(GLSLValidationClipDistanceTest_ES3, RedeclareCullDistanceTwice)
+{
+    const bool hasExt   = IsGLExtensionEnabled("GL_EXT_clip_cull_distance");
+    const bool hasAngle = IsGLExtensionEnabled("GL_ANGLE_clip_cull_distance");
+    ANGLE_SKIP_TEST_IF(!hasExt && !hasAngle);
+
+    constexpr char kVS[] =
+        R"(in vec4 aPosition;
+out highp float gl_CullDistance[3];
+out highp float gl_CullDistance[3];
+void main()
+{
+    gl_Position = aPosition;
+    gl_CullDistance[0] = 1.0;
+}
+)";
+    constexpr char kExpect[] = "'gl_CullDistance' : redefinition";
+
+    if (hasAngle)
+    {
+        GLint maxCullDistances = 0;
+        glGetIntegerv(GL_MAX_CULL_DISTANCES_EXT, &maxCullDistances);
+        if (maxCullDistances > 0)
+        {
+            validateErrorWithExt(GL_VERTEX_SHADER, "GL_ANGLE_clip_cull_distance", kVS, kExpect);
+        }
+    }
+
+    if (hasExt)
+    {
+        validateErrorWithExt(GL_VERTEX_SHADER, "GL_EXT_clip_cull_distance", kVS, kExpect);
+    }
+}
+
+// Shader passes gl_ClipDistance to function without explicitly sizing it
+TEST_P(GLSLValidationClipDistanceTest_ES3, UnsizedClipDistancePassedToFunction)
+{
+    const bool hasExt   = IsGLExtensionEnabled("GL_EXT_clip_cull_distance");
+    const bool hasAngle = IsGLExtensionEnabled("GL_ANGLE_clip_cull_distance");
+    ANGLE_SKIP_TEST_IF(!hasExt && !hasAngle);
+
+    constexpr char kVS[] =
+        R"(in vec4 aPosition;
+void f(float d[8]) {}
+void main()
+{
+    gl_Position = aPosition;
+    gl_ClipDistance[0] = 1.0;
+    f((gl_Position.x, gl_ClipDistance));
+}
+)";
+    constexpr char kExpect[] =
+        "'gl_ClipDistance' : Cannot pass to function or constructor unless it is explicitly sized";
+
+    if (hasAngle)
+    {
+        validateErrorWithExt(GL_VERTEX_SHADER, "GL_ANGLE_clip_cull_distance", kVS, kExpect);
+    }
+
+    if (hasExt)
+    {
+        validateErrorWithExt(GL_VERTEX_SHADER, "GL_EXT_clip_cull_distance", kVS, kExpect);
+    }
+}
+
+// Shader passes gl_CullDistance to function without explicitly sizing it
+TEST_P(GLSLValidationClipDistanceTest_ES3, UnsizedCullDistancePassedToFunction)
+{
+    const bool hasExt   = IsGLExtensionEnabled("GL_EXT_clip_cull_distance");
+    const bool hasAngle = IsGLExtensionEnabled("GL_ANGLE_clip_cull_distance");
+    ANGLE_SKIP_TEST_IF(!hasExt && !hasAngle);
+
+    constexpr char kVS[] =
+        R"(in vec4 aPosition;
+void f(float d[8]) {}
+uniform int zero;
+void main()
+{
+    gl_Position = aPosition;
+    gl_CullDistance[0] = 1.0;
+    float unused[8];
+    f(zero == 0 ? gl_CullDistance : unused);
+}
+)";
+    constexpr char kExpect[] =
+        "'gl_CullDistance' : Cannot pass to function or constructor unless it is explicitly sized";
+
+    if (hasAngle)
+    {
+        GLint maxCullDistances = 0;
+        glGetIntegerv(GL_MAX_CULL_DISTANCES_EXT, &maxCullDistances);
+        if (maxCullDistances > 0)
+        {
+            validateErrorWithExt(GL_VERTEX_SHADER, "GL_ANGLE_clip_cull_distance", kVS, kExpect);
+        }
+    }
+
+    if (hasExt)
+    {
+        validateErrorWithExt(GL_VERTEX_SHADER, "GL_EXT_clip_cull_distance", kVS, kExpect);
+    }
+}
+
+// Shader assigns to gl_ClipDistance without explicitly sizing it
+TEST_P(GLSLValidationClipDistanceTest_ES3, UnsizedClipDistanceAssignedTo)
+{
+    const bool hasExt   = IsGLExtensionEnabled("GL_EXT_clip_cull_distance");
+    const bool hasAngle = IsGLExtensionEnabled("GL_ANGLE_clip_cull_distance");
+    ANGLE_SKIP_TEST_IF(!hasExt && !hasAngle);
+
+    constexpr char kVS[] =
+        R"(in vec4 aPosition;
+void main()
+{
+    gl_Position = aPosition;
+    float d[8];
+    gl_ClipDistance = d;
+}
+)";
+    constexpr char kExpect[] =
+        "'gl_ClipDistance' : Cannot use as left-hand side of assignment unless it is explicitly "
+        "sized";
+
+    if (hasAngle)
+    {
+        validateErrorWithExt(GL_VERTEX_SHADER, "GL_ANGLE_clip_cull_distance", kVS, kExpect);
+    }
+
+    if (hasExt)
+    {
+        validateErrorWithExt(GL_VERTEX_SHADER, "GL_EXT_clip_cull_distance", kVS, kExpect);
+    }
+}
+
+// Shader assigns to gl_CullDistance without explicitly sizing it
+TEST_P(GLSLValidationClipDistanceTest_ES3, UnsizedCullDistanceAssignedTo)
+{
+    const bool hasExt   = IsGLExtensionEnabled("GL_EXT_clip_cull_distance");
+    const bool hasAngle = IsGLExtensionEnabled("GL_ANGLE_clip_cull_distance");
+    ANGLE_SKIP_TEST_IF(!hasExt && !hasAngle);
+
+    constexpr char kVS[] =
+        R"(in vec4 aPosition;
+void main()
+{
+    gl_Position = aPosition;
+    float d[8];
+    gl_CullDistance = d;
+}
+)";
+    constexpr char kExpect[] =
+        "'gl_CullDistance' : Cannot use as left-hand side of assignment unless it is explicitly "
+        "sized";
+
+    if (hasAngle)
+    {
+        GLint maxCullDistances = 0;
+        glGetIntegerv(GL_MAX_CULL_DISTANCES_EXT, &maxCullDistances);
+        if (maxCullDistances > 0)
+        {
+            validateErrorWithExt(GL_VERTEX_SHADER, "GL_ANGLE_clip_cull_distance", kVS, kExpect);
+        }
+    }
+
+    if (hasExt)
+    {
+        validateErrorWithExt(GL_VERTEX_SHADER, "GL_EXT_clip_cull_distance", kVS, kExpect);
+    }
+}
+
+// Shader assigns gl_ClipDistance to array without explicitly sizing it
+TEST_P(GLSLValidationClipDistanceTest_ES3, UnsizedClipDistanceAssignedFrom)
+{
+    const bool hasExt   = IsGLExtensionEnabled("GL_EXT_clip_cull_distance");
+    const bool hasAngle = IsGLExtensionEnabled("GL_ANGLE_clip_cull_distance");
+    ANGLE_SKIP_TEST_IF(!hasExt && !hasAngle);
+
+    constexpr char kVS[] =
+        R"(in vec4 aPosition;
+uniform int zero;
+void main()
+{
+    gl_Position = aPosition;
+    gl_ClipDistance[0] = 1.0;
+    float d[8];
+    d = zero == 1 ? d : gl_ClipDistance;
+}
+)";
+    constexpr char kExpect[] =
+        "'gl_ClipDistance' : Cannot use as right-hand side of assignment unless it is explicitly "
+        "sized";
+
+    if (hasAngle)
+    {
+        validateErrorWithExt(GL_VERTEX_SHADER, "GL_ANGLE_clip_cull_distance", kVS, kExpect);
+    }
+
+    if (hasExt)
+    {
+        validateErrorWithExt(GL_VERTEX_SHADER, "GL_EXT_clip_cull_distance", kVS, kExpect);
+    }
+}
+
+// Shader assigns gl_CullDistance to array without explicitly sizing it
+TEST_P(GLSLValidationClipDistanceTest_ES3, UnsizedCullDistanceAssignedFrom)
+{
+    const bool hasExt   = IsGLExtensionEnabled("GL_EXT_clip_cull_distance");
+    const bool hasAngle = IsGLExtensionEnabled("GL_ANGLE_clip_cull_distance");
+    ANGLE_SKIP_TEST_IF(!hasExt && !hasAngle);
+
+    constexpr char kVS[] =
+        R"(in vec4 aPosition;
+void main()
+{
+    gl_Position = aPosition;
+    gl_CullDistance[0] = 1.0;
+    float d[8];
+    d = gl_CullDistance;
+}
+)";
+    constexpr char kExpect[] =
+        "'gl_CullDistance' : Cannot use as right-hand side of assignment unless it is explicitly "
+        "sized";
+
+    if (hasAngle)
+    {
+        GLint maxCullDistances = 0;
+        glGetIntegerv(GL_MAX_CULL_DISTANCES_EXT, &maxCullDistances);
+        if (maxCullDistances > 0)
+        {
+            validateErrorWithExt(GL_VERTEX_SHADER, "GL_ANGLE_clip_cull_distance", kVS, kExpect);
+        }
+    }
+
+    if (hasExt)
+    {
+        validateErrorWithExt(GL_VERTEX_SHADER, "GL_EXT_clip_cull_distance", kVS, kExpect);
+    }
+}
+
+// Shader assigns gl_ClipDistance to array as initializer without explicitly sizing it
+TEST_P(GLSLValidationClipDistanceTest_ES3, UnsizedClipDistanceInitializer)
+{
+    const bool hasExt   = IsGLExtensionEnabled("GL_EXT_clip_cull_distance");
+    const bool hasAngle = IsGLExtensionEnabled("GL_ANGLE_clip_cull_distance");
+    ANGLE_SKIP_TEST_IF(!hasExt && !hasAngle);
+
+    constexpr char kVS[] =
+        R"(in vec4 aPosition;
+void main()
+{
+    gl_Position = aPosition;
+    gl_ClipDistance[0] = 1.0;
+    float d[8] = gl_ClipDistance;
+}
+)";
+    constexpr char kExpect[] =
+        "'gl_ClipDistance' : Cannot use as right-hand side of assignment unless it is explicitly "
+        "sized";
+
+    if (hasAngle)
+    {
+        validateErrorWithExt(GL_VERTEX_SHADER, "GL_ANGLE_clip_cull_distance", kVS, kExpect);
+    }
+
+    if (hasExt)
+    {
+        validateErrorWithExt(GL_VERTEX_SHADER, "GL_EXT_clip_cull_distance", kVS, kExpect);
+    }
+}
+
+// Shader assigns gl_CullDistance to array as initializer without explicitly sizing it
+TEST_P(GLSLValidationClipDistanceTest_ES3, UnsizedCullDistanceInitializer)
+{
+    const bool hasExt   = IsGLExtensionEnabled("GL_EXT_clip_cull_distance");
+    const bool hasAngle = IsGLExtensionEnabled("GL_ANGLE_clip_cull_distance");
+    ANGLE_SKIP_TEST_IF(!hasExt && !hasAngle);
+
+    constexpr char kVS[] =
+        R"(in vec4 aPosition;
+void main()
+{
+    gl_Position = aPosition;
+    gl_CullDistance[0] = 1.0;
+    float d[8] = (gl_Position.z, gl_Position.w, gl_CullDistance);
+}
+)";
+    constexpr char kExpect[] =
+        "'gl_CullDistance' : Cannot use as right-hand side of assignment unless it is explicitly "
+        "sized";
+
+    if (hasAngle)
+    {
+        GLint maxCullDistances = 0;
+        glGetIntegerv(GL_MAX_CULL_DISTANCES_EXT, &maxCullDistances);
+        if (maxCullDistances > 0)
+        {
+            validateErrorWithExt(GL_VERTEX_SHADER, "GL_ANGLE_clip_cull_distance", kVS, kExpect);
+        }
+    }
+
+    if (hasExt)
+    {
+        validateErrorWithExt(GL_VERTEX_SHADER, "GL_EXT_clip_cull_distance", kVS, kExpect);
+    }
+}
+
+// In geometry shader, redeclaring gl_PerVertex with gl_Position as an array should be denied
+TEST_P(GLSLValidationClipDistanceTest_ES31, GeometryPerVertexPositionArray)
+{
+    ANGLE_SKIP_TEST_IF(!IsGLExtensionEnabled("GL_EXT_geometry_shader"));
+
+    constexpr char kGS[]     = R"(#extension GL_EXT_geometry_shader : require
+layout (triangles) in;
+layout (triangle_strip, max_vertices = 3) out;
+in gl_PerVertex {
+    highp float gl_Position[4];
+} gl_in[];
+void main()
+{
+    EmitVertex();
+    EndPrimitive();
+})";
+    constexpr char kExpect[] = "'gl_Position' : redeclaration of built-in with a different type";
+
+    if (IsGLExtensionEnabled("GL_ANGLE_clip_cull_distance"))
+    {
+        validateErrorWithExt(GL_GEOMETRY_SHADER, "GL_ANGLE_clip_cull_distance", kGS, kExpect);
+    }
+
+    if (IsGLExtensionEnabled("GL_EXT_clip_cull_distance"))
+    {
+        validateErrorWithExt(GL_GEOMETRY_SHADER, "GL_EXT_clip_cull_distance", kGS, kExpect);
+    }
+}
+
+// In geometry shader, redeclaring gl_PerVertex with gl_ClipDistance as a non-array or as an array
+// of arrays should be denied
+TEST_P(GLSLValidationClipDistanceTest_ES31, GeometryPerVertexClipDistanceTypes)
+{
+    ANGLE_SKIP_TEST_IF(!IsGLExtensionEnabled("GL_EXT_geometry_shader"));
+
+    constexpr char kGSVec2[]          = R"(#extension GL_EXT_geometry_shader : require
+layout (triangles) in;
+layout (triangle_strip, max_vertices = 3) out;
+in gl_PerVertex {
+    highp vec2 gl_ClipDistance;
+} gl_in[];
+void main()
+{
+    EmitVertex();
+    EndPrimitive();
+})";
+    constexpr char kGSFloat[]         = R"(#extension GL_EXT_geometry_shader : require
+layout (triangles) in;
+layout (triangle_strip, max_vertices = 3) out;
+in gl_PerVertex {
+    highp float gl_ClipDistance;
+} gl_in[];
+void main()
+{
+    EmitVertex();
+    EndPrimitive();
+})";
+    constexpr char kGSArrayOfArrays[] = R"(#extension GL_EXT_geometry_shader : require
+layout (triangles) in;
+layout (triangle_strip, max_vertices = 3) out;
+in gl_PerVertex {
+    highp float gl_ClipDistance[2][3];
+} gl_in[];
+void main()
+{
+    EmitVertex();
+    EndPrimitive();
+})";
+    constexpr char kExpect[] =
+        "'gl_ClipDistance' : redeclaration of built-in with a different type";
+
+    if (IsGLExtensionEnabled("GL_ANGLE_clip_cull_distance"))
+    {
+        validateErrorWithExt(GL_GEOMETRY_SHADER, "GL_ANGLE_clip_cull_distance", kGSVec2, kExpect);
+        validateErrorWithExt(GL_GEOMETRY_SHADER, "GL_ANGLE_clip_cull_distance", kGSFloat, kExpect);
+        validateErrorWithExt(GL_GEOMETRY_SHADER, "GL_ANGLE_clip_cull_distance", kGSArrayOfArrays,
+                             kExpect);
+    }
+
+    if (IsGLExtensionEnabled("GL_EXT_clip_cull_distance"))
+    {
+        validateErrorWithExt(GL_GEOMETRY_SHADER, "GL_EXT_clip_cull_distance", kGSVec2, kExpect);
+        validateErrorWithExt(GL_GEOMETRY_SHADER, "GL_EXT_clip_cull_distance", kGSFloat, kExpect);
+        validateErrorWithExt(GL_GEOMETRY_SHADER, "GL_EXT_clip_cull_distance", kGSArrayOfArrays,
+                             kExpect);
+    }
+}
+
+// In geometry shader, redeclaring gl_PerVertex with gl_CullDistance as a non-array or as an array
+// of arrays should be denied
+TEST_P(GLSLValidationClipDistanceTest_ES31, GeometryPerVertexCullDistanceTypes)
+{
+    ANGLE_SKIP_TEST_IF(!IsGLExtensionEnabled("GL_EXT_geometry_shader"));
+
+    constexpr char kGSVec2[]          = R"(#extension GL_EXT_geometry_shader : require
+layout (triangles) in;
+layout (triangle_strip, max_vertices = 3) out;
+in gl_PerVertex {
+    highp vec2 gl_CullDistance;
+} gl_in[];
+void main()
+{
+    EmitVertex();
+    EndPrimitive();
+})";
+    constexpr char kGSFloat[]         = R"(#extension GL_EXT_geometry_shader : require
+layout (triangles) in;
+layout (triangle_strip, max_vertices = 3) out;
+in gl_PerVertex {
+    highp float gl_CullDistance;
+} gl_in[];
+void main()
+{
+    EmitVertex();
+    EndPrimitive();
+})";
+    constexpr char kGSArrayOfArrays[] = R"(#extension GL_EXT_geometry_shader : require
+layout (triangles) in;
+layout (triangle_strip, max_vertices = 3) out;
+in gl_PerVertex {
+    highp float gl_CullDistance[2][3];
+} gl_in[];
+void main()
+{
+    EmitVertex();
+    EndPrimitive();
+})";
+    constexpr char kExpect[] =
+        "'gl_CullDistance' : redeclaration of built-in with a different type";
+
+    if (IsGLExtensionEnabled("GL_ANGLE_clip_cull_distance"))
+    {
+        GLint maxCullDistances = 0;
+        glGetIntegerv(GL_MAX_CULL_DISTANCES_EXT, &maxCullDistances);
+        if (maxCullDistances > 0)
+        {
+            validateErrorWithExt(GL_GEOMETRY_SHADER, "GL_ANGLE_clip_cull_distance", kGSVec2,
+                                 kExpect);
+            validateErrorWithExt(GL_GEOMETRY_SHADER, "GL_ANGLE_clip_cull_distance", kGSFloat,
+                                 kExpect);
+            validateErrorWithExt(GL_GEOMETRY_SHADER, "GL_ANGLE_clip_cull_distance",
+                                 kGSArrayOfArrays, kExpect);
+        }
+    }
+
+    if (IsGLExtensionEnabled("GL_EXT_clip_cull_distance"))
+    {
+        validateErrorWithExt(GL_GEOMETRY_SHADER, "GL_EXT_clip_cull_distance", kGSVec2, kExpect);
+        validateErrorWithExt(GL_GEOMETRY_SHADER, "GL_EXT_clip_cull_distance", kGSFloat, kExpect);
+        validateErrorWithExt(GL_GEOMETRY_SHADER, "GL_EXT_clip_cull_distance", kGSArrayOfArrays,
+                             kExpect);
+    }
+}
+
+// In fragment shader, redeclaring gl_ClipDistance as an array of arrays should be denied
+TEST_P(GLSLValidationClipDistanceTest_ES31, FragmentClipDistanceArrayOfArrays)
+{
+    constexpr char kFS[] = R"(out highp vec4 fragColor;
+
+in highp float gl_ClipDistance[2][3];
+
+void main()
+{
+    fragColor = vec4(1, 0, 0, 1);
+})";
+    constexpr char kExpect[] =
+        "'gl_ClipDistance' : redeclaration of built-in as an array of arrays";
+
+    if (IsGLExtensionEnabled("GL_ANGLE_clip_cull_distance"))
+    {
+        validateErrorWithExt(GL_FRAGMENT_SHADER, "GL_ANGLE_clip_cull_distance", kFS, kExpect);
+    }
+
+    if (IsGLExtensionEnabled("GL_EXT_clip_cull_distance"))
+    {
+        validateErrorWithExt(GL_FRAGMENT_SHADER, "GL_EXT_clip_cull_distance", kFS, kExpect);
+    }
+}
+
+// In fragment shader, redeclaring gl_CullDistance as an array of arrays should be denied
+TEST_P(GLSLValidationClipDistanceTest_ES31, FragmentCullDistanceArrayOfArrays)
+{
+    constexpr char kFS[] = R"(out highp vec4 fragColor;
+
+in highp float gl_CullDistance[2][3];
+
+void main()
+{
+    fragColor = vec4(1, 0, 0, 1);
+})";
+    constexpr char kExpect[] =
+        "'gl_CullDistance' : redeclaration of built-in as an array of arrays";
+
+    if (IsGLExtensionEnabled("GL_ANGLE_clip_cull_distance"))
+    {
+        GLint maxCullDistances = 0;
+        glGetIntegerv(GL_MAX_CULL_DISTANCES_EXT, &maxCullDistances);
+        if (maxCullDistances > 0)
+        {
+            validateErrorWithExt(GL_FRAGMENT_SHADER, "GL_ANGLE_clip_cull_distance", kFS, kExpect);
+        }
     }
 
     if (IsGLExtensionEnabled("GL_EXT_clip_cull_distance"))
@@ -7170,13 +8591,369 @@ void main() { highp float c = gl_CullDistance[0]; })";
     }
 }
 
+// In geometry shader, redeclaring gl_ClipDistance both in the output gl_PerVertex block and as a
+// global variable with the same size should be denied.
+TEST_P(GLSLValidationClipDistanceTest_ES31, GeometryPerVertexDuplicateOutClipDistance)
+{
+    ANGLE_SKIP_TEST_IF(!IsGLExtensionEnabled("GL_EXT_geometry_shader"));
+
+    constexpr char kGS[]     = R"(#extension GL_EXT_geometry_shader : require
+layout (triangles) in;
+layout (triangle_strip, max_vertices = 3) out;
+out gl_PerVertex {
+    highp vec4 gl_Position;
+    highp float gl_ClipDistance[4];
+};
+out highp float gl_ClipDistance[4];
+void main()
+{
+    gl_Position = vec4(0.0, 0.0, 0.0, 1.0);
+    gl_ClipDistance[0] = 1.0;
+    EmitVertex();
+    EndPrimitive();
+})";
+    constexpr char kExpect[] = "'gl_ClipDistance' : redefinition";
+
+    if (IsGLExtensionEnabled("GL_ANGLE_clip_cull_distance"))
+    {
+        validateErrorWithExt(GL_GEOMETRY_SHADER, "GL_ANGLE_clip_cull_distance", kGS, kExpect);
+    }
+
+    if (IsGLExtensionEnabled("GL_EXT_clip_cull_distance"))
+    {
+        validateErrorWithExt(GL_GEOMETRY_SHADER, "GL_EXT_clip_cull_distance", kGS, kExpect);
+    }
+}
+
+// In geometry shader, redeclaring gl_ClipDistance both in the output gl_PerVertex block and as a
+// global variable with a different size should be denied.
+TEST_P(GLSLValidationClipDistanceTest_ES31, GeometryPerVertexMismatchedOutClipDistance)
+{
+    ANGLE_SKIP_TEST_IF(!IsGLExtensionEnabled("GL_EXT_geometry_shader"));
+
+    constexpr char kGS[]     = R"(#extension GL_EXT_geometry_shader : require
+layout (triangles) in;
+layout (triangle_strip, max_vertices = 3) out;
+out gl_PerVertex {
+    highp vec4 gl_Position;
+    highp float gl_ClipDistance[4];
+};
+out highp float gl_ClipDistance[2];
+void main()
+{
+    gl_Position = vec4(0.0, 0.0, 0.0, 1.0);
+    gl_ClipDistance[0] = 1.0;
+    EmitVertex();
+    EndPrimitive();
+})";
+    constexpr char kExpect[] = "'gl_ClipDistance' : redefinition";
+
+    if (IsGLExtensionEnabled("GL_ANGLE_clip_cull_distance"))
+    {
+        validateErrorWithExt(GL_GEOMETRY_SHADER, "GL_ANGLE_clip_cull_distance", kGS, kExpect);
+    }
+
+    if (IsGLExtensionEnabled("GL_EXT_clip_cull_distance"))
+    {
+        validateErrorWithExt(GL_GEOMETRY_SHADER, "GL_EXT_clip_cull_distance", kGS, kExpect);
+    }
+}
+
+// In geometry shader, redeclaring gl_ClipDistance in the gl_PerVertex block with a size greater
+// than gl_MaxClipDistances should be denied.
+TEST_P(GLSLValidationClipDistanceTest_ES31, GeometryPerVertexClipDistanceTooLarge)
+{
+    ANGLE_SKIP_TEST_IF(!IsGLExtensionEnabled("GL_EXT_geometry_shader"));
+
+    constexpr char kGS[]     = R"(#extension GL_EXT_geometry_shader : require
+layout (triangles) in;
+layout (triangle_strip, max_vertices = 3) out;
+out gl_PerVertex {
+    highp vec4 gl_Position;
+    highp float gl_ClipDistance[gl_MaxClipDistances + 1];
+};
+void main()
+{
+    gl_Position = vec4(0.0, 0.0, 0.0, 1.0);
+    gl_ClipDistance[0] = 1.0;
+    EmitVertex();
+    EndPrimitive();
+})";
+    constexpr char kExpect[] = "redeclaration of gl_ClipDistance with size > gl_MaxClipDistances";
+
+    if (IsGLExtensionEnabled("GL_ANGLE_clip_cull_distance"))
+    {
+        validateErrorWithExt(GL_GEOMETRY_SHADER, "GL_ANGLE_clip_cull_distance", kGS, kExpect);
+    }
+
+    if (IsGLExtensionEnabled("GL_EXT_clip_cull_distance"))
+    {
+        validateErrorWithExt(GL_GEOMETRY_SHADER, "GL_EXT_clip_cull_distance", kGS, kExpect);
+    }
+}
+
+// In geometry shader, redeclaring gl_CullDistance in the gl_PerVertex block with a size greater
+// than gl_MaxCullDistances should be denied.
+TEST_P(GLSLValidationClipDistanceTest_ES31, GeometryPerVertexCullDistanceTooLarge)
+{
+    ANGLE_SKIP_TEST_IF(!IsGLExtensionEnabled("GL_EXT_geometry_shader"));
+
+    constexpr char kGS[]     = R"(#extension GL_EXT_geometry_shader : require
+layout (triangles) in;
+layout (triangle_strip, max_vertices = 3) out;
+out gl_PerVertex {
+    highp vec4 gl_Position;
+    highp float gl_CullDistance[gl_MaxCullDistances + 1];
+};
+void main()
+{
+    gl_Position = vec4(0.0, 0.0, 0.0, 1.0);
+    gl_CullDistance[0] = 1.0;
+    EmitVertex();
+    EndPrimitive();
+})";
+    constexpr char kExpect[] = "redeclaration of gl_CullDistance with size > gl_MaxCullDistances";
+
+    if (IsGLExtensionEnabled("GL_ANGLE_clip_cull_distance"))
+    {
+        GLint maxCullDistances = 0;
+        glGetIntegerv(GL_MAX_CULL_DISTANCES_EXT, &maxCullDistances);
+        if (maxCullDistances > 0)
+        {
+            validateErrorWithExt(GL_GEOMETRY_SHADER, "GL_ANGLE_clip_cull_distance", kGS, kExpect);
+        }
+    }
+
+    if (IsGLExtensionEnabled("GL_EXT_clip_cull_distance"))
+    {
+        validateErrorWithExt(GL_GEOMETRY_SHADER, "GL_EXT_clip_cull_distance", kGS, kExpect);
+    }
+}
+
+// In tessellation control shader, redeclaring gl_ClipDistance in the gl_PerVertex block with a size
+// greater than gl_MaxClipDistances should be denied.
+TEST_P(GLSLValidationClipDistanceTest_ES31, TessControlPerVertexClipDistanceTooLarge)
+{
+    ANGLE_SKIP_TEST_IF(!IsGLExtensionEnabled("GL_EXT_tessellation_shader"));
+
+    constexpr char kTCS[]    = R"(#extension GL_EXT_tessellation_shader : require
+layout (vertices = 3) out;
+out gl_PerVertex
+{
+    highp vec4 gl_Position;
+    highp float gl_ClipDistance[gl_MaxClipDistances + 1];
+} gl_out[];
+void main()
+{
+    gl_out[gl_InvocationID].gl_Position = vec4(0.0, 0.0, 0.0, 1.0);
+    gl_out[gl_InvocationID].gl_ClipDistance[0] = 1.0;
+})";
+    constexpr char kExpect[] = "redeclaration of gl_ClipDistance with size > gl_MaxClipDistances";
+
+    if (IsGLExtensionEnabled("GL_ANGLE_clip_cull_distance"))
+    {
+        validateErrorWithExt(GL_TESS_CONTROL_SHADER, "GL_ANGLE_clip_cull_distance", kTCS, kExpect);
+    }
+
+    if (IsGLExtensionEnabled("GL_EXT_clip_cull_distance"))
+    {
+        validateErrorWithExt(GL_TESS_CONTROL_SHADER, "GL_EXT_clip_cull_distance", kTCS, kExpect);
+    }
+}
+
+// In geometry shader, gl_in[].gl_ClipDistance and the output gl_ClipDistance are different
+// variables, so they can be redeclared with different sizes.
+TEST_P(GLSLValidationClipDistanceTest_ES31, GeometryPerVertexInOutClipDistanceDifferentSize)
+{
+    ANGLE_SKIP_TEST_IF(!IsGLExtensionEnabled("GL_EXT_geometry_shader"));
+
+    constexpr char kGS[] = R"(#extension GL_EXT_geometry_shader : require
+layout (triangles) in;
+layout (triangle_strip, max_vertices = 3) out;
+in gl_PerVertex {
+    highp vec4 gl_Position;
+    highp float gl_ClipDistance[4];
+} gl_in[];
+out gl_PerVertex {
+    highp vec4 gl_Position;
+    highp float gl_ClipDistance[2];
+};
+void main()
+{
+    for (int i = 0; i < 3; i++)
+    {
+        gl_Position = gl_in[i].gl_Position * gl_in[i].gl_ClipDistance[3];
+        EmitVertex();
+    }
+    EndPrimitive();
+})";
+
+    if (IsGLExtensionEnabled("GL_ANGLE_clip_cull_distance"))
+    {
+        validateSuccessWithExt(GL_GEOMETRY_SHADER, "GL_ANGLE_clip_cull_distance", kGS);
+    }
+
+    if (IsGLExtensionEnabled("GL_EXT_clip_cull_distance"))
+    {
+        validateSuccessWithExt(GL_GEOMETRY_SHADER, "GL_EXT_clip_cull_distance", kGS);
+    }
+}
+
+// In tessellation control shader, gl_in[].gl_ClipDistance and gl_out[].gl_ClipDistance can be
+// redeclared with different sizes.
+TEST_P(GLSLValidationClipDistanceTest_ES31, TessControlPerVertexInOutClipDistanceDifferentSize)
+{
+    ANGLE_SKIP_TEST_IF(!IsGLExtensionEnabled("GL_EXT_tessellation_shader"));
+
+    constexpr char kTCS[] = R"(#extension GL_EXT_tessellation_shader : require
+layout (vertices = 3) out;
+in gl_PerVertex
+{
+    highp vec4 gl_Position;
+    highp float gl_ClipDistance[4];
+} gl_in[gl_MaxPatchVertices];
+out gl_PerVertex
+{
+    highp vec4 gl_Position;
+    highp float gl_ClipDistance[2];
+} gl_out[];
+void main()
+{
+    gl_out[gl_InvocationID].gl_Position = gl_in[gl_InvocationID].gl_Position;
+    gl_out[gl_InvocationID].gl_ClipDistance[0] = gl_in[gl_InvocationID].gl_ClipDistance[0];
+    gl_out[gl_InvocationID].gl_ClipDistance[1] = gl_in[gl_InvocationID].gl_ClipDistance[3];
+    gl_TessLevelInner[0] = 1.0;
+    gl_TessLevelOuter[0] = 1.0;
+    gl_TessLevelOuter[1] = 1.0;
+    gl_TessLevelOuter[2] = 1.0;
+})";
+
+    if (IsGLExtensionEnabled("GL_ANGLE_clip_cull_distance"))
+    {
+        validateSuccessWithExt(GL_TESS_CONTROL_SHADER, "GL_ANGLE_clip_cull_distance", kTCS);
+    }
+
+    if (IsGLExtensionEnabled("GL_EXT_clip_cull_distance"))
+    {
+        validateSuccessWithExt(GL_TESS_CONTROL_SHADER, "GL_EXT_clip_cull_distance", kTCS);
+    }
+}
+
+// In geometry shader, the sum of the sizes of gl_in[].gl_ClipDistance and gl_in[].gl_CullDistance
+// is limited by gl_MaxCombinedClipAndCullDistances.
+TEST_P(GLSLValidationClipDistanceTest_ES31, GeometryPerVertexInputClipCullDistanceTooLarge)
+{
+    ANGLE_SKIP_TEST_IF(!IsGLExtensionEnabled("GL_EXT_geometry_shader"));
+    ANGLE_SKIP_TEST_IF(!IsGLExtensionEnabled("GL_EXT_clip_cull_distance"));
+
+    GLint maxClipDistances = 0;
+    GLint maxCullDistances = 0;
+    GLint maxCombined      = 0;
+    glGetIntegerv(GL_MAX_CLIP_DISTANCES_EXT, &maxClipDistances);
+    glGetIntegerv(GL_MAX_CULL_DISTANCES_EXT, &maxCullDistances);
+    glGetIntegerv(GL_MAX_COMBINED_CLIP_AND_CULL_DISTANCES_EXT, &maxCombined);
+    ANGLE_SKIP_TEST_IF(maxClipDistances + maxCullDistances <= maxCombined);
+
+    // Each array is within its own limit, but their sum exceeds the combined limit.
+    std::stringstream gs;
+    gs << R"(#extension GL_EXT_geometry_shader : require
+layout (triangles) in;
+layout (triangle_strip, max_vertices = 3) out;
+in gl_PerVertex {
+    highp vec4 gl_Position;
+    highp float gl_ClipDistance[)"
+       << maxClipDistances << R"(];
+    highp float gl_CullDistance[)"
+       << (maxCombined - maxClipDistances + 1) << R"(];
+} gl_in[];
+void main()
+{
+    for (int i = 0; i < 3; i++)
+    {
+        gl_Position = gl_in[i].gl_Position * gl_in[i].gl_ClipDistance[0] *
+                      gl_in[i].gl_CullDistance[0];
+        EmitVertex();
+    }
+    EndPrimitive();
+})";
+    constexpr char kExpect[] =
+        "The sum of 'gl_ClipDistance' and 'gl_CullDistance' size is greater than "
+        "gl_MaxCombinedClipAndCullDistances";
+
+    validateErrorWithExt(GL_GEOMETRY_SHADER, "GL_EXT_clip_cull_distance", gs.str().c_str(),
+                         kExpect);
+}
+
+// gl_in[].gl_ClipDistance of a geometry shader is matched against gl_ClipDistance of the vertex
+// shader, and the output gl_ClipDistance of the geometry shader against that of the fragment
+// shader.
+TEST_P(GLSLValidationClipDistanceTest_ES31, GeometryPerVertexInOutClipDistanceDifferentSizeLink)
+{
+    ANGLE_SKIP_TEST_IF(!IsGLExtensionEnabled("GL_EXT_geometry_shader"));
+
+    constexpr char kVS[] = R"(
+in vec4 a_position;
+out highp float gl_ClipDistance[4];
+void main()
+{
+    gl_Position = a_position;
+    gl_ClipDistance[3] = 1.0;
+})";
+
+    constexpr char kGS[] = R"(#extension GL_EXT_geometry_shader : require
+layout (triangles) in;
+layout (triangle_strip, max_vertices = 3) out;
+in gl_PerVertex {
+    highp vec4 gl_Position;
+    highp float gl_ClipDistance[4];
+} gl_in[];
+out gl_PerVertex {
+    highp vec4 gl_Position;
+    highp float gl_ClipDistance[2];
+};
+void main()
+{
+    for (int i = 0; i < 3; i++)
+    {
+        gl_Position = gl_in[i].gl_Position * gl_in[i].gl_ClipDistance[3];
+        EmitVertex();
+    }
+    EndPrimitive();
+})";
+
+    constexpr char kFS[] = R"(
+precision highp float;
+in highp float gl_ClipDistance[2];
+out vec4 color;
+void main()
+{
+    color = vec4(gl_ClipDistance[1], 0.0, 0.0, 1.0);
+})";
+
+    for (const char *extension : {"GL_ANGLE_clip_cull_distance", "GL_EXT_clip_cull_distance"})
+    {
+        if (!IsGLExtensionEnabled(extension))
+        {
+            continue;
+        }
+
+        std::stringstream header;
+        header << "#version 310 es\n#extension " << extension << ": require\n";
+        EXPECT_TRUE(compile(GL_VERTEX_SHADER, (header.str() + kVS).c_str()).success());
+        EXPECT_TRUE(compile(GL_GEOMETRY_SHADER, (header.str() + kGS).c_str()).success());
+        EXPECT_TRUE(compile(GL_FRAGMENT_SHADER, (header.str() + kFS).c_str()).success());
+        link();
+        reset();
+    }
+}
+
 class GLSLValidationTextureRectangleTest : public GLSLValidationTest
 {};
 
 // Check that if the extension is not supported, trying to use the features without having an
 // extension directive fails.
 //
-// If the extension is supported, check that new types and builtins are usable even with the
+// If the extension is supported, check that new types and builtins are usable even without the
 // #extension directive
 // Issue #15 of ARB_texture_rectangle explains that the extension was specified before the
 // #extension mechanism was in place so it doesn't require explicit enabling.
@@ -9469,6 +11246,1014 @@ void main() { big[0][0] = 1.0; col = vec4(big[0][0]); })";
     validateError(GL_FRAGMENT_SHADER, kFS, "version");
 }
 
+class GLSLValidationTest_ES3_LimitVaryings : public GLSLValidationTest_ES3
+{};
+
+// Regression test for crbug.com/529991907.
+// Verify that compiling a shader with up to 256 output varying components
+// succeeds, and exceeding 256 components is rejected at compile time.
+TEST_P(GLSLValidationTest_ES3_LimitVaryings, TooManyDeclaredVertexOutputComponents)
+{
+    ANGLE_SKIP_TEST_IF(!getEGLWindow()->isFeatureEnabled(Feature::LimitVaryingsAtCompileTime));
+
+    constexpr int kMaxVectors = 256 / 4;
+
+    std::stringstream vsValid;
+    vsValid << "#version 300 es\n";
+    for (int i = 0; i < kMaxVectors; ++i)
+    {
+        vsValid << "out highp vec4 v" << i << ";\n";
+    }
+    vsValid << "void main() { gl_Position = vec4(0.0); }\n";
+    validateSuccess(GL_VERTEX_SHADER, vsValid.str().c_str());
+
+    std::stringstream vsInvalid;
+    vsInvalid << "#version 300 es\n";
+    for (int i = 0; i < kMaxVectors + 1; ++i)
+    {
+        vsInvalid << "out highp vec4 v" << i << ";\n";
+    }
+    vsInvalid << "void main() { gl_Position = vec4(0.0); }\n";
+    validateError(GL_VERTEX_SHADER, vsInvalid.str().c_str(),
+                  "Too many declared shader output varying components for this device");
+}
+
+// Regression test for crbug.com/569367111.
+// Verify that compiling a fragment shader with up to 256 input varying
+// components succeeds, and exceeding 256 components is rejected at compile
+// time.
+TEST_P(GLSLValidationTest_ES3_LimitVaryings, TooManyDeclaredFragmentInputComponents)
+{
+    ANGLE_SKIP_TEST_IF(!getEGLWindow()->isFeatureEnabled(Feature::LimitVaryingsAtCompileTime));
+
+    constexpr int kMaxVectors = 256 / 4;
+
+    std::stringstream fsValid;
+    fsValid << "#version 300 es\n";
+    fsValid << "precision highp float;\n";
+    for (int i = 0; i < kMaxVectors; ++i)
+    {
+        fsValid << "in highp vec4 v" << i << ";\n";
+    }
+    fsValid << "out highp vec4 fragColor;\n";
+    fsValid << "void main() { fragColor = vec4(0.0); }\n";
+    validateSuccess(GL_FRAGMENT_SHADER, fsValid.str().c_str());
+
+    std::stringstream fsInvalid;
+    fsInvalid << "#version 300 es\n";
+    fsInvalid << "precision highp float;\n";
+    for (int i = 0; i < kMaxVectors + 1; ++i)
+    {
+        fsInvalid << "in highp vec4 v" << i << ";\n";
+    }
+    fsInvalid << "out highp vec4 fragColor;\n";
+    fsInvalid << "void main() { fragColor = vec4(0.0); }\n";
+    validateError(GL_FRAGMENT_SHADER, fsInvalid.str().c_str(),
+                  "Too many declared shader input varying components for this device");
+
+    // Also verify that large active input arrays (as in crbug.com/569367111)
+    // exceeding 256 components are rejected at compile time.
+    constexpr char kLargeArraysFS[] = R"(#version 300 es
+precision mediump float;
+in mediump vec4 a0[4095];
+in mediump vec4 a1[4095];
+in mediump vec4 a2[4095];
+in mediump vec4 a3[4095];
+in mediump vec4 a4[909];
+flat in mediump vec4 a5;
+in mediump vec4 a6;
+layout(location = 0) out mediump vec4 color;
+void main() {
+    int i = int(gl_FragCoord.x) % 4095;
+    color = a0[i] + a1[i] + a2[i] + a3[i] + a4[i % 909] + a5 + a6;
+})";
+    validateError(GL_FRAGMENT_SHADER, kLargeArraysFS,
+                  "Too many declared shader input varying components for this device");
+}
+
+class GLSLValidationTest_ES2_PixelLocalStorage : public GLSLValidationTest_ES3
+{
+  public:
+    GLSLValidationTest_ES2_PixelLocalStorage() { setExtensionsEnabled(false); }
+};
+
+class GLSLValidationTest_ES3_PixelLocalStorage : public GLSLValidationTest_ES3
+{
+  public:
+    GLSLValidationTest_ES3_PixelLocalStorage() { setExtensionsEnabled(false); }
+
+  protected:
+    void testSetUp() override
+    {
+        ASSERT_TRUE(EnsureGLExtensionEnabled("GL_ANGLE_shader_pixel_local_storage"));
+        GLSLValidationTest_ES3::testSetUp();
+    }
+};
+
+class GLSLValidationTest_ES31_PixelLocalStorage : public GLSLValidationTest_ES3_PixelLocalStorage
+{};
+
+// Check that GL_ANGLE_shader_pixel_local_storage is not advertised before ES 3.0.
+TEST_P(GLSLValidationTest_ES2_PixelLocalStorage, UnsupportedClientVersion)
+{
+    EXPECT_FALSE(EnsureGLExtensionEnabled("GL_ANGLE_shader_pixel_local_storage"));
+    EXPECT_FALSE(EnsureGLExtensionEnabled("GL_ANGLE_shader_pixel_local_storage_coherent"));
+
+    constexpr char kRequireUnsupportedPLS[] = R"(#version 300 es
+    #extension GL_ANGLE_shader_pixel_local_storage : require
+    void main()
+    {
+    })";
+    validateError(GL_FRAGMENT_SHADER, kRequireUnsupportedPLS,
+                  "'GL_ANGLE_shader_pixel_local_storage' : extension is not supported");
+}
+
+// Check that PLS #extension support is properly implemented.
+TEST_P(GLSLValidationTest_ES31_PixelLocalStorage, Extension)
+{
+    // GL_ANGLE_shader_pixel_local_storage_coherent isn't a shader extension. Shaders must always
+    // use GL_ANGLE_shader_pixel_local_storage, regardless of coherency.
+    constexpr char kNonexistentPLSCoherentExtension[] = R"(#version 310 es
+    #extension GL_ANGLE_shader_pixel_local_storage_coherent : require
+    void main()
+    {
+    })";
+    validateError(GL_FRAGMENT_SHADER, kNonexistentPLSCoherentExtension,
+                  "'GL_ANGLE_shader_pixel_local_storage_coherent' : extension is not supported");
+
+    // PLS type names cannot be used as variable names when the extension is enabled.
+    constexpr char kPLSEnabledTypesAsNames[] = R"(#version 310 es
+    #extension all : warn
+    void main()
+    {
+        int pixelLocalANGLE = 0;
+        int ipixelLocalANGLE = 0;
+        int upixelLocalANGLE = 0;
+    })";
+    validateError(GL_FRAGMENT_SHADER, kPLSEnabledTypesAsNames, "'pixelLocalANGLE' : syntax error");
+
+    // PLS type names are fair game when the extension is disabled.
+    constexpr char kPLSDisabledTypesAsNames[] = R"(#version 310 es
+    #extension GL_ANGLE_shader_pixel_local_storage : disable
+    void main()
+    {
+        int pixelLocalANGLE = 0;
+        int ipixelLocalANGLE = 0;
+        int upixelLocalANGLE = 0;
+    })";
+    validateSuccess(GL_FRAGMENT_SHADER, kPLSDisabledTypesAsNames);
+
+    // PLS is not allowed in a vertex shader.
+    constexpr char kPLSInVertexShader[] = R"(#version 310 es
+    #extension GL_ANGLE_shader_pixel_local_storage : enable
+    layout(binding=0, rgba8) lowp uniform pixelLocalANGLE pls;
+    void main()
+    {
+        pixelLocalStoreANGLE(pls, vec4(0));
+    })";
+    validateError(
+        GL_VERTEX_SHADER, kPLSInVertexShader,
+        "'pixelLocalANGLE' : undefined use of pixel local storage outside a fragment shader");
+
+    // Internal synchronization functions used by the compiler shouldn't be visible in ESSL.
+    {
+        const char kFS[]                          = R"(#version 310 es
+    #extension GL_ANGLE_shader_pixel_local_storage : require
+    void main()
+    {
+        beginInvocationInterlockNV();
+        endInvocationInterlockNV();
+    })";
+        const std::array<const char *, 2> kExpect = {
+            "'beginInvocationInterlockNV' : no matching overloaded function found",
+            "'endInvocationInterlockNV' : no matching overloaded function found"};
+        validateErrors(GL_FRAGMENT_SHADER, kFS, kExpect);
+    }
+
+    {
+        const char kFS[] = R"(#version 310 es
+    #extension GL_ANGLE_shader_pixel_local_storage : require
+    void main()
+    {
+        beginFragmentShaderOrderingINTEL();
+    })";
+        validateError(GL_FRAGMENT_SHADER, kFS,
+                      "'beginFragmentShaderOrderingINTEL' : no matching overloaded function found");
+    }
+
+    {
+        const char kFS[]                          = R"(#version 310 es
+    #extension GL_ANGLE_shader_pixel_local_storage : require
+    void main()
+    {
+        beginInvocationInterlockARB();
+        endInvocationInterlockARB();
+    })";
+        const std::array<const char *, 2> kExpect = {
+            "'beginInvocationInterlockARB' : no matching overloaded function found",
+            "'endInvocationInterlockARB' : no matching overloaded function found"};
+        validateErrors(GL_FRAGMENT_SHADER, kFS, kExpect);
+    }
+}
+
+// Check proper validation of PLS handle declarations.
+TEST_P(GLSLValidationTest_ES31_PixelLocalStorage, Declarations)
+{
+    {
+        // PLS handles must be uniform.
+        constexpr char kPLSTypesMustBeUniform[]   = R"(#version 310 es
+    #extension GL_ANGLE_shader_pixel_local_storage : enable
+    layout(binding=0, rgba8) highp pixelLocalANGLE pls1;
+    void main()
+    {
+        highp ipixelLocalANGLE pls2;
+        highp upixelLocalANGLE pls3;
+    })";
+        const std::array<const char *, 3> kExpect = {
+            "'pixelLocalANGLE' : pixelLocalANGLEs must be uniform",
+            "'ipixelLocalANGLE' : ipixelLocalANGLEs must be uniform",
+            "'upixelLocalANGLE' : upixelLocalANGLEs must be uniform",
+        };
+        validateErrors(GL_FRAGMENT_SHADER, kPLSTypesMustBeUniform, kExpect);
+    }
+
+    {
+        // Memory qualifiers are not allowed on PLS handles.
+        constexpr char kPLSMemoryQualifiers[]     = R"(#version 310 es
+    #extension GL_ANGLE_shader_pixel_local_storage : require
+    layout(binding=0, rgba8) uniform lowp volatile coherent restrict pixelLocalANGLE pls1;
+    layout(binding=1, rgba8i) uniform mediump readonly ipixelLocalANGLE pls2;
+    void f(uniform highp writeonly upixelLocalANGLE pls);
+    void main()
+    {
+    })";
+        const std::array<const char *, 5> kExpect = {
+            "'coherent' : ", "'restrict' : ", "'volatile' : ", "'readonly' : ", "'writeonly' : ",
+        };
+        validateErrors(GL_FRAGMENT_SHADER, kPLSMemoryQualifiers, kExpect);
+    }
+
+    {
+        // PLS handles must specify precision.
+        constexpr char kPLSNoPrecision[]          = R"(#version 310 es
+    #extension GL_ANGLE_shader_pixel_local_storage : enable
+    layout(binding=0, rgba8) uniform pixelLocalANGLE pls1;
+    layout(binding=1, rgba8i) uniform ipixelLocalANGLE pls2;
+    void f(upixelLocalANGLE pls3)
+    {
+    }
+    void main()
+    {
+    })";
+        const std::array<const char *, 3> kExpect = {
+            "'pixelLocalANGLE' : No precision specified",
+            "'ipixelLocalANGLE' : No precision specified",
+            "'upixelLocalANGLE' : No precision specified",
+        };
+        validateErrors(GL_FRAGMENT_SHADER, kPLSNoPrecision, kExpect);
+    }
+
+    {
+        // PLS handles cannot cannot be aggregated in arrays.
+        constexpr char kPLSArrays[]               = R"(#version 310 es
+    #extension GL_ANGLE_shader_pixel_local_storage : require
+    layout(binding=0, rgba8) uniform lowp pixelLocalANGLE pls1[1];
+    layout(binding=1, rgba8i) uniform mediump ipixelLocalANGLE pls2[2];
+    layout(binding=2, rgba8ui) uniform highp upixelLocalANGLE pls3[3];
+    void main()
+    {
+    })";
+        const std::array<const char *, 3> kExpect = {
+            "0:3: 'array' : pixel local storage handles cannot be aggregated in arrays",
+            "0:4: 'array' : pixel local storage handles cannot be aggregated in arrays",
+            "0:5: 'array' : pixel local storage handles cannot be aggregated in arrays",
+        };
+        validateErrors(GL_FRAGMENT_SHADER, kPLSArrays, kExpect);
+    }
+
+    {
+        // If PLS handles could be used before their declaration, then we would need to update the
+        // PLS rewriters to make two passes.
+        constexpr char kPLSUseBeforeDeclaration[] = R"(#version 310 es
+    #extension GL_ANGLE_shader_pixel_local_storage : require
+    void f()
+    {
+        pixelLocalStoreANGLE(pls, vec4(0));
+        pixelLocalStoreANGLE(pls2, ivec4(0));
+    }
+    layout(binding=0, rgba8) uniform lowp pixelLocalANGLE pls;
+    void main()
+    {
+        pixelLocalStoreANGLE(pls, vec4(0));
+        pixelLocalStoreANGLE(pls2, ivec4(0));
+    }
+    layout(binding=1, rgba8i) uniform lowp ipixelLocalANGLE pls2;)";
+        const std::array<const char *, 3> kExpect = {
+            "0:5: 'pls' : undeclared identifier",
+            "0:6: 'pls2' : undeclared identifier",
+            "0:12: 'pls2' : undeclared identifier",
+        };
+        validateErrors(GL_FRAGMENT_SHADER, kPLSUseBeforeDeclaration, kExpect);
+    }
+
+    {
+        // PLS unimorms must be declared at global scope; they cannot be declared in structs or
+        // interface blocks.
+        constexpr char kPLSInStruct[]             = R"(#version 310 es
+    #extension GL_ANGLE_shader_pixel_local_storage : require
+    struct Foo
+    {
+        lowp pixelLocalANGLE pls;
+    };
+    uniform Foo foo;
+    uniform PLSBlock
+    {
+        lowp pixelLocalANGLE blockpls;
+    };
+    void main()
+    {
+        pixelLocalStoreANGLE(foo.pls, pixelLocalLoadANGLE(blockpls));
+    })";
+        const std::array<const char *, 2> kExpect = {
+            "'pixelLocalANGLE' : disallowed type in struct",
+            "'PLSBlock' : Opaque types are not allowed in interface blocks",
+        };
+        validateErrors(GL_FRAGMENT_SHADER, kPLSInStruct, kExpect);
+    }
+}
+
+// Check proper validation of PLS layout qualifiers.
+TEST_P(GLSLValidationTest_ES31_PixelLocalStorage, LayoutQualifiers)
+{
+    {
+        // PLS handles must use a supported format and binding.
+        constexpr char kPLSUnsupportedFormatsAndBindings[] = R"(#version 310 es
+    #extension GL_ANGLE_shader_pixel_local_storage : require
+    layout(binding=0, rgba32f) highp uniform pixelLocalANGLE pls0;
+    layout(binding=1, rgba16f) highp uniform pixelLocalANGLE pls1;
+    layout(binding=2, rgba8_snorm) highp uniform pixelLocalANGLE pls2;
+    layout(binding=3, rgba32ui) highp uniform upixelLocalANGLE pls3;
+    layout(binding=4, rgba16ui) highp uniform upixelLocalANGLE pls4;
+    layout(binding=5, rgba32i) highp uniform ipixelLocalANGLE pls5;
+    layout(binding=6, rgba16i) highp uniform ipixelLocalANGLE pls6;
+    layout(binding=999999999, rgba) highp uniform ipixelLocalANGLE pls7;
+    highp uniform pixelLocalANGLE pls8;
+    void main()
+    {
+    })";
+        const std::array<const char *, 11> kExpect         = {
+            "0:3: 'rgba32f' : illegal pixel local storage format",
+            "0:4: 'rgba16f' : illegal pixel local storage format",
+            "0:5: 'rgba8_snorm' : illegal pixel local storage format",
+            "0:6: 'rgba32ui' : illegal pixel local storage format",
+            "0:7: 'rgba16ui' : illegal pixel local storage format",
+            "0:8: 'rgba32i' : illegal pixel local storage format",
+            "0:9: 'rgba16i' : illegal pixel local storage format",
+            "0:10: 'rgba' : invalid layout qualifier",
+            "0:10: 'layout qualifier' : pixel local storage requires a format specifier",
+            "0:11: 'layout qualifier' : pixel local storage requires a format specifier",
+            "0:11: 'layout qualifier' : pixel local storage requires a binding index",
+        };
+        validateErrors(GL_FRAGMENT_SHADER, kPLSUnsupportedFormatsAndBindings, kExpect);
+    }
+
+    {
+        // PLS handles must be within MAX_PIXEL_LOCAL_STORAGE_PLANES.
+        GLint MAX_PIXEL_LOCAL_STORAGE_PLANES;
+        glGetIntegerv(GL_MAX_PIXEL_LOCAL_STORAGE_PLANES_ANGLE, &MAX_PIXEL_LOCAL_STORAGE_PLANES);
+        std::ostringstream bindingTooLarge;
+        bindingTooLarge << R"(#version 310 es
+    #extension GL_ANGLE_shader_pixel_local_storage : require
+    layout(binding=)" << MAX_PIXEL_LOCAL_STORAGE_PLANES
+                        << R"(, rgba8) highp uniform pixelLocalANGLE pls;
+    void main() {})";
+        validateError(GL_FRAGMENT_SHADER, bindingTooLarge.str().c_str(),
+                      "'layout qualifier' : pixel local storage binding out of range");
+    }
+
+    {
+        // PLS handles must use the correct type for the given format.
+        constexpr char kPLSInvalidTypeForFormat[]  = R"(#version 310 es
+    #extension GL_ANGLE_shader_pixel_local_storage : require
+    layout(binding=0) highp uniform pixelLocalANGLE pls0;
+    layout(binding=1) highp uniform upixelLocalANGLE pls1;
+    layout(binding=2) highp uniform ipixelLocalANGLE pls2;
+    layout(binding=3, rgba8) highp uniform ipixelLocalANGLE pls3;
+    layout(binding=4, rgba8) highp uniform upixelLocalANGLE pls4;
+    layout(binding=5, rgba8ui) highp uniform pixelLocalANGLE pls5;
+    layout(binding=6, rgba8ui) highp uniform ipixelLocalANGLE pls6;
+    layout(binding=7, rgba8i) highp uniform upixelLocalANGLE pls7;
+    layout(binding=8, rgba8i) highp uniform pixelLocalANGLE pls8;
+    layout(binding=9, r32f) highp uniform ipixelLocalANGLE pls9;
+    layout(binding=10, r32f) highp uniform upixelLocalANGLE pls10;
+    layout(binding=11, r32ui) highp uniform pixelLocalANGLE pls11;
+    layout(binding=12, r32ui) highp uniform ipixelLocalANGLE pls12;
+    layout(binding=13, r32i) highp uniform pixelLocalANGLE pls13;
+    layout(binding=14, r32i) highp uniform upixelLocalANGLE pls14;
+    void main()
+    {
+    })";
+        const std::array<const char *, 15> kExpect = {
+            "0:3: 'layout qualifier' : pixel local storage requires a format specifier",
+            "0:4: 'layout qualifier' : pixel local storage requires a format specifier",
+            "0:5: 'layout qualifier' : pixel local storage requires a format specifier",
+            "0:6: 'rgba8' : pixel local storage format requires pixelLocalANGLE",
+            "0:7: 'rgba8' : pixel local storage format requires pixelLocalANGLE",
+            "0:8: 'rgba8ui' : pixel local storage format requires upixelLocalANGLE",
+            "0:9: 'rgba8ui' : pixel local storage format requires upixelLocalANGLE",
+            "0:10: 'rgba8i' : pixel local storage format requires ipixelLocalANGLE",
+            "0:11: 'rgba8i' : pixel local storage format requires ipixelLocalANGLE",
+            "0:12: 'r32f' : pixel local storage format requires pixelLocalANGLE",
+            "0:13: 'r32f' : pixel local storage format requires pixelLocalANGLE",
+            "0:14: 'r32ui' : pixel local storage format requires upixelLocalANGLE",
+            "0:15: 'r32ui' : pixel local storage format requires upixelLocalANGLE",
+            "0:16: 'r32i' : pixel local storage format requires ipixelLocalANGLE",
+            "0:17: 'r32i' : pixel local storage format requires ipixelLocalANGLE",
+        };
+        validateErrors(GL_FRAGMENT_SHADER, kPLSInvalidTypeForFormat, kExpect);
+    }
+
+    {
+        // PLS handles cannot have duplicate binding indices.
+        constexpr char kPLSDuplicateBindings[]    = R"(#version 310 es
+    #extension GL_ANGLE_shader_pixel_local_storage : require
+    layout(binding=0, rgba) uniform highp pixelLocalANGLE pls0;
+    layout(rgba8i, binding=1) uniform highp ipixelLocalANGLE pls1;
+    layout(binding=2, rgba8ui) uniform highp upixelLocalANGLE pls2;
+    layout(binding=1, rgba) uniform highp ipixelLocalANGLE pls3;
+    layout(rgba8i, binding=0) uniform mediump ipixelLocalANGLE pls4;
+    void main()
+    {
+    })";
+        const std::array<const char *, 2> kExpect = {
+            "0:6: '1' : duplicate pixel local storage binding index",
+            "0:7: '0' : duplicate pixel local storage binding index",
+        };
+        validateErrors(GL_FRAGMENT_SHADER, kPLSDuplicateBindings, kExpect);
+    }
+
+    {
+        // PLS handles cannot have duplicate binding indices.
+        constexpr char kPLSIllegalLayoutQualifiers[] = R"(#version 310 es
+    #extension GL_ANGLE_shader_pixel_local_storage : require
+    layout(foo) highp uniform pixelLocalANGLE pls1;
+    layout(binding=0, location=0, rgba8ui) highp uniform upixelLocalANGLE pls2;
+    void main()
+    {
+    })";
+        const std::array<const char *, 2> kExpect    = {
+            "'foo' : invalid layout qualifier",
+            "'location' : location must only be specified for a single input or output variable",
+        };
+        validateErrors(GL_FRAGMENT_SHADER, kPLSIllegalLayoutQualifiers, kExpect);
+    }
+
+    {
+        // Check that binding is not allowed in ES3, other than pixel local storage. ES3 doesn't
+        // have blocks, and only has one opaque type: samplers. So we just need to make sure binding
+        // isn't allowed on samplers.
+        constexpr char kBindingOnSampler[] = R"(#version 300 es
+    #extension GL_ANGLE_shader_pixel_local_storage : require
+    layout(binding=0) uniform mediump sampler2D sampler;
+    void main()
+    {
+    })";
+        validateError(GL_FRAGMENT_SHADER, kBindingOnSampler,
+                      "'binding' : invalid layout qualifier: only valid when used with pixel "
+                      "local storage");
+    }
+
+    {
+        // Binding qualifiers generate different error messages depending on ES3 and ES31.
+        constexpr char kBindingOnOutput[] = R"(#version 310 es
+    layout(binding=0) out mediump vec4 color;
+    void main() {})";
+        validateError(GL_FRAGMENT_SHADER, kBindingOnOutput,
+                      "'binding' : invalid layout qualifier: only valid when used with "
+                      "opaque types or blocks");
+    }
+
+    {
+        // Check that internalformats are not allowed in ES3 except for PLS.
+        constexpr char kFormatOnSamplerES3[]      = R"(#version 300 es
+    layout(rgba8) uniform mediump sampler2D sampler1;
+    layout(rgba8_snorm) uniform mediump sampler2D sampler2;
+    void main()
+    {
+    })";
+        const std::array<const char *, 2> kExpect = {
+            "'rgba8' : invalid layout qualifier: not supported before GLSL ES 3.10, except pixel "
+            "local storage",
+            "'rgba8_snorm' : invalid layout qualifier: not supported before GLSL ES 3.10",
+        };
+        validateErrors(GL_FRAGMENT_SHADER, kFormatOnSamplerES3, kExpect);
+    }
+
+    {
+        // Format qualifiers generate different error messages depending on whether they can be used
+        // with PLS.
+        constexpr char kFormatOnSamplerES31[]     = R"(#version 310 es
+    layout(rgba8) uniform mediump sampler2D sampler1;
+    layout(rgba8_snorm) uniform mediump sampler2D sampler2;
+    void main()
+    {
+    })";
+        const std::array<const char *, 2> kExpect = {
+            "'rgba8' : invalid layout qualifier: only valid when used with images or pixel local "
+            "storage",
+            "'rgba8_snorm' : invalid layout qualifier: only valid when used with images",
+        };
+        validateErrors(GL_FRAGMENT_SHADER, kFormatOnSamplerES31, kExpect);
+    }
+}
+
+// Check proper validation of the discard statement when pixel local storage is(n't) declared.
+TEST_P(GLSLValidationTest_ES31_PixelLocalStorage, Discard)
+{
+    {
+        // Discard is not allowed when pixel local storage has been declared. When polyfilled with
+        // shader images, pixel local storage requires early_fragment_tests, which causes discard to
+        // interact differently with the depth and stencil tests.
+        //
+        // To ensure identical behavior across all backends (some of which may not have access to
+        // early_fragment_tests), we disallow discard if pixel local storage has been declared.
+        constexpr char kDiscardWithPLS[]          = R"(#version 310 es
+    #extension GL_ANGLE_shader_pixel_local_storage : require
+    layout(binding=0, rgba8) highp uniform pixelLocalANGLE pls;
+    void a()
+    {
+        discard;
+    }
+    void b();
+    void main()
+    {
+        if (gl_FragDepth == 3.14)
+            discard;
+        discard;
+    }
+    void b()
+    {
+        discard;
+    })";
+        const std::array<const char *, 4> kExpect = {
+            "0:6: 'discard' : illegal discard when pixel local storage is declared",
+            "0:12: 'discard' : illegal discard when pixel local storage is declared",
+            "0:13: 'discard' : illegal discard when pixel local storage is declared",
+            "0:17: 'discard' : illegal discard when pixel local storage is declared",
+        };
+        validateErrors(GL_FRAGMENT_SHADER, kDiscardWithPLS, kExpect);
+    }
+
+    {
+        // Discard is OK when pixel local storage has _not_ been declared.
+        constexpr char kDiscardNoPLS[] = R"(#version 310 es
+    #extension GL_ANGLE_shader_pixel_local_storage : require
+    void f(lowp pixelLocalANGLE pls);  // Function arguments don't trigger PLS restrictions.
+    void a()
+    {
+        discard;
+    }
+    void b();
+    void main()
+    {
+        if (gl_FragDepth == 3.14)
+            discard;
+        discard;
+    }
+    void b()
+    {
+        discard;
+    })";
+        validateSuccess(GL_FRAGMENT_SHADER, kDiscardNoPLS);
+    }
+
+    {
+        // Ensure discard is caught even if it happens before PLS is declared.
+        constexpr char kDiscardBeforePLS[] = R"(#version 310 es
+    #extension GL_ANGLE_shader_pixel_local_storage : require
+    void a()
+    {
+        discard;
+    }
+    void main()
+    {
+    }
+    layout(binding=0, rgba8) highp uniform pixelLocalANGLE pls;)";
+        validateError(GL_FRAGMENT_SHADER, kDiscardBeforePLS,
+                      "'discard' : illegal discard when pixel local storage is declared");
+    }
+}
+
+// Check proper validation of the return statement when pixel local storage is(n't) declared.
+TEST_P(GLSLValidationTest_ES31_PixelLocalStorage, Return)
+{
+    {
+        // Returning from main isn't allowed when pixel local storage has been declared.
+        // (ARB_fragment_shader_interlock isn't allowed after return from main.)
+        constexpr char kReturnFromMainWithPLS[]   = R"(#version 310 es
+    #extension GL_ANGLE_shader_pixel_local_storage : require
+    layout(binding=0, rgba8) highp uniform pixelLocalANGLE pls;
+    void main()
+    {
+        if (gl_FragDepth == 3.14)
+            return;
+        return;
+    })";
+        const std::array<const char *, 2> kExpect = {
+            "0:7: 'return' : illegal return from main when pixel local storage is declared",
+            "0:8: 'return' : illegal return from main when pixel local storage is declared",
+        };
+        validateErrors(GL_FRAGMENT_SHADER, kReturnFromMainWithPLS, kExpect);
+    }
+
+    {
+        // Returning from main is OK when pixel local storage has _not_ been declared.
+        constexpr char kReturnFromMainNoPLS[] = R"(#version 310 es
+    #extension GL_ANGLE_shader_pixel_local_storage : require
+    void main()
+    {
+        if (gl_FragDepth == 3.14)
+            return;
+        return;
+    })";
+        validateSuccess(GL_FRAGMENT_SHADER, kReturnFromMainNoPLS);
+    }
+
+    {
+        // Returning from subroutines is OK when pixel local storage has been declared.
+        constexpr char kReturnFromSubroutinesWithPLS[] = R"(#version 310 es
+    #extension GL_ANGLE_shader_pixel_local_storage : require
+    layout(rgba8ui, binding=0) highp uniform upixelLocalANGLE pls;
+    void a()
+    {
+        return;
+    }
+    void b();
+    void main()
+    {
+        a();
+        b();
+    }
+    void b()
+    {
+        return;
+    })";
+        validateSuccess(GL_FRAGMENT_SHADER, kReturnFromSubroutinesWithPLS);
+    }
+
+    {
+        // Ensure return from main is caught even if it happens before PLS is declared.
+        constexpr char kDiscardBeforePLS[] = R"(#version 310 es
+    #extension GL_ANGLE_shader_pixel_local_storage : require
+    void main()
+    {
+        return;
+    }
+    layout(binding=0, rgba8) highp uniform pixelLocalANGLE pls;)";
+        validateError(GL_FRAGMENT_SHADER, kDiscardBeforePLS,
+                      "'return' : illegal return from main when pixel local storage is declared");
+    }
+}
+
+// Check that gl_FragDepth(EXT) and gl_SampleMask are not assignable when PLS is declared.
+TEST_P(GLSLValidationTest_ES31_PixelLocalStorage, FragmentTestVariables)
+{
+    {
+        // gl_FragDepth is not assignable when pixel local storage has been declared. When
+        // polyfilled with shader images, pixel local storage requires early_fragment_tests, which
+        // causes assignments to gl_FragDepth(EXT) and gl_SampleMask to be ignored.
+        //
+        // To ensure identical behavior across all backends, we disallow assignment to these values
+        // if pixel local storage has been declared.
+        constexpr char kAssignFragDepthWithPLS[]  = R"(#version 310 es
+    #extension GL_ANGLE_shader_pixel_local_storage : require
+    void set(out mediump float x, mediump float val)
+    {
+        x = val;
+    }
+    void set2(inout mediump float x, mediump float val)
+    {
+        x = val;
+    }
+    void main()
+    {
+        gl_FragDepth = 0.0;
+        gl_FragDepth -= 1.0;
+        set(gl_FragDepth, 0.0);
+        set2(gl_FragDepth, 0.1);
+    }
+    layout(binding=0, rgba8i) lowp uniform ipixelLocalANGLE pls;)";
+        const std::array<const char *, 4> kExpect = {
+            "0:13: 'gl_FragDepth' : value not assignable when pixel local storage is declared",
+            "0:14: 'gl_FragDepth' : value not assignable when pixel local storage is declared",
+            "0:15: 'gl_FragDepth' : value not assignable when pixel local storage is declared",
+            "0:16: 'gl_FragDepth' : value not assignable when pixel local storage is declared",
+        };
+        validateErrors(GL_FRAGMENT_SHADER, kAssignFragDepthWithPLS, kExpect);
+    }
+
+    {
+        // Assigning gl_FragDepth is OK if we don't declare any PLS.
+        constexpr char kAssignFragDepthNoPLS[] = R"(#version 310 es
+    #extension GL_ANGLE_shader_pixel_local_storage : require
+    void f(highp ipixelLocalANGLE pls)
+    {
+        // Function arguments don't trigger PLS restrictions.
+        pixelLocalStoreANGLE(pls, ivec4(8));
+    }
+    void set(out mediump float x, mediump float val)
+    {
+        x = val;
+    }
+    void main()
+    {
+        gl_FragDepth = 0.0;
+        gl_FragDepth /= 2.0;
+        set(gl_FragDepth, 0.0);
+    })";
+        validateSuccess(GL_FRAGMENT_SHADER, kAssignFragDepthNoPLS);
+    }
+
+    {
+        // Reading gl_FragDepth is OK.
+        constexpr char kReadFragDepth[] = R"(#version 310 es
+    #extension GL_ANGLE_shader_pixel_local_storage : require
+    layout(r32f, binding=0) highp uniform pixelLocalANGLE pls;
+    highp vec4 get(in mediump float x)
+    {
+        return vec4(x);
+    }
+    void set(inout mediump float x, mediump float val)
+    {
+        x = val;
+    }
+    void main()
+    {
+        pixelLocalStoreANGLE(pls, get(gl_FragDepth));
+        // Check when gl_FragDepth is involved in an l-value expression, but not assigned to.
+        highp float x[2];
+        x[int(gl_FragDepth)] = 1.0;
+        set(x[1 - int(gl_FragDepth)], 2.0);
+    })";
+        validateSuccess(GL_FRAGMENT_SHADER, kReadFragDepth);
+    }
+
+    if (EnsureGLExtensionEnabled("GL_OES_sample_variables"))
+    {
+        {
+            // gl_SampleMask is not assignable when pixel local storage has been declared. The
+            // shader image polyfill requires early_fragment_tests, which causes gl_SampleMask to be
+            // ignored.
+            //
+            // To ensure identical behavior across all implementations (some of which may not have
+            // access to early_fragment_tests), we disallow assignment to these values if pixel
+            // local storage has been declared.
+            constexpr char kAssignSampleMaskWithPLS[] = R"(#version 310 es
+        #extension GL_ANGLE_shader_pixel_local_storage : require
+        #extension GL_OES_sample_variables : require
+        void set(out highp int x, highp int val)
+        {
+            x = val;
+        }
+        void set2(inout highp int x, highp int val)
+        {
+            x = val;
+        }
+        void main()
+        {
+            gl_SampleMask[0] = 0;
+            gl_SampleMask[0] ^= 1;
+            set(gl_SampleMask[0], 9);
+            set2(gl_SampleMask[0], 10);
+        }
+        layout(binding=0, rgba8i) highp uniform ipixelLocalANGLE pls;)";
+            const std::array<const char *, 4> kExpect = {
+                "0:14: 'gl_SampleMask' : value not assignable when pixel local storage is declared",
+                "0:15: 'gl_SampleMask' : value not assignable when pixel local storage is declared",
+                "0:16: 'gl_SampleMask' : value not assignable when pixel local storage is declared",
+                "0:17: 'gl_SampleMask' : value not assignable when pixel local storage is declared",
+            };
+            validateErrors(GL_FRAGMENT_SHADER, kAssignSampleMaskWithPLS, kExpect);
+        }
+
+        {
+            // Assigning gl_SampleMask is OK if we don't declare any PLS.
+            constexpr char kAssignSampleMaskNoPLS[] = R"(#version 310 es
+        #extension GL_ANGLE_shader_pixel_local_storage : require
+        #extension GL_OES_sample_variables : require
+        void set(out highp int x, highp int val)
+        {
+            x = val;
+        }
+        void main()
+        {
+            gl_SampleMask[0] = 0;
+            gl_SampleMask[0] ^= 1;
+            set(gl_SampleMask[0], 9);
+        })";
+            validateSuccess(GL_FRAGMENT_SHADER, kAssignSampleMaskNoPLS);
+        }
+
+        {
+            // Reading gl_SampleMask is OK enough (even though it's technically output only).
+            constexpr char kReadSampleMask[] = R"(#version 310 es
+        #extension GL_ANGLE_shader_pixel_local_storage : require
+        #extension GL_OES_sample_variables : require
+        layout(binding=0, rgba8i) highp uniform ipixelLocalANGLE pls;
+        highp int get(in highp int x)
+        {
+            return x;
+        }
+        void set(out highp int x, highp int val)
+        {
+            x = val;
+        }
+        void main()
+        {
+            pixelLocalStoreANGLE(pls, ivec4(get(gl_SampleMask[0]), gl_SampleMaskIn[0], 0, 1));
+            // Check when gl_SampleMask is involved in an l-value expression, but not assigned to.
+            highp int x[2];
+            x[gl_SampleMask[0]] = 1;
+            set(x[gl_SampleMask[0]], 2);
+        })";
+            validateSuccess(GL_FRAGMENT_SHADER, kReadSampleMask);
+        }
+    }
+}
+
+// Check that the "blend_support" layout qualifiers defined in KHR_blend_equation_advanced are
+// illegal when PLS is declared.
+TEST_P(GLSLValidationTest_ES3_PixelLocalStorage, BlendFuncExtended_illegal_with_PLS)
+{
+    ANGLE_SKIP_TEST_IF(!EnsureGLExtensionEnabled("GL_EXT_blend_func_extended"));
+
+    {
+        // Just declaring the extension is ok.
+        constexpr char kRequireBlendFuncExtended[] = R"(#version 300 es
+    #extension GL_ANGLE_shader_pixel_local_storage : require
+    #extension GL_EXT_blend_func_extended : require
+    void main()
+    {}
+    layout(binding=0, rgba8) uniform lowp pixelLocalANGLE pls;)";
+        validateSuccess(GL_FRAGMENT_SHADER, kRequireBlendFuncExtended);
+    }
+
+    {
+        // The <index> layout qualifier from EXT_blend_func_extended is illegal.
+        constexpr char kBlendFuncExtendedIndex[] = R"(#version 300 es
+    #extension GL_ANGLE_shader_pixel_local_storage : require
+    #extension GL_EXT_blend_func_extended : require
+    layout(location=0, index=1) out lowp vec4 out1;
+    void main()
+    {}
+    layout(binding=0, rgba8) uniform lowp pixelLocalANGLE pls;)";
+        validateError(GL_FRAGMENT_SHADER, kBlendFuncExtendedIndex,
+                      "'layout' : illegal nonzero index qualifier when pixel local storage "
+                      "is declared");
+    }
+
+    {
+        // Multiple unassigned fragment output locations are illegal, even if
+        // EXT_blend_func_extended is enabled.
+        constexpr char kBlendFuncExtendedNoLocation[] = R"(#version 300 es
+    #extension GL_ANGLE_shader_pixel_local_storage : require
+    #extension GL_EXT_blend_func_extended : require
+    layout(binding=0, rgba8) uniform lowp pixelLocalANGLE pls;
+    out lowp vec4 out1;
+    out lowp vec4 out0;
+    void main()
+    {})";
+        const std::array<const char *, 2> kExpect     = {
+            "'out1' : must explicitly specify all locations when using multiple fragment outputs "
+            "and pixel local storage, even if EXT_blend_func_extended is enabled",
+            "'out0' : must explicitly specify all locations when using multiple fragment outputs "
+            "and pixel local storage, even if EXT_blend_func_extended is enabled",
+        };
+        validateErrors(GL_FRAGMENT_SHADER, kBlendFuncExtendedNoLocation, kExpect);
+    }
+
+    {
+        // index=0 is ok.
+        constexpr char kValidFragmentIndex0[] = R"(#version 300 es
+    #extension all : warn
+    layout(binding=0, rgba8) uniform lowp pixelLocalANGLE plane1;
+    layout(location=0, index=0) out lowp vec4 outColor0;
+    layout(location=1, index=0) out lowp vec4 outColor1;
+    layout(location=2, index=0) out lowp vec4 outColor2;
+    void main()
+    {})";
+        validateSuccess(GL_FRAGMENT_SHADER, kValidFragmentIndex0);
+    }
+}
+
+// Check that the "blend_support" layout qualifiers defined in KHR_blend_equation_advanced are
+// illegal when PLS is declared.
+TEST_P(GLSLValidationTest_ES3_PixelLocalStorage, BlendEquationAdvanced_illegal_with_PLS)
+{
+    ANGLE_SKIP_TEST_IF(!EnsureGLExtensionEnabled("GL_KHR_blend_equation_advanced"));
+
+    {
+        // Just declaring the extension is ok.
+        constexpr char kRequireBlendAdvanced[] = R"(#version 300 es
+    #extension GL_ANGLE_shader_pixel_local_storage : require
+    #extension GL_KHR_blend_equation_advanced : require
+    void main()
+    {}
+    layout(binding=0, rgba8i) uniform lowp ipixelLocalANGLE pls;)";
+        validateSuccess(GL_FRAGMENT_SHADER, kRequireBlendAdvanced);
+    }
+
+    bool before = true;
+    for (const char *layoutQualifier : {
+             "blend_support_multiply",
+             "blend_support_screen",
+             "blend_support_overlay",
+             "blend_support_darken",
+             "blend_support_lighten",
+             "blend_support_colordodge",
+             "blend_support_colorburn",
+             "blend_support_hardlight",
+             "blend_support_softlight",
+             "blend_support_difference",
+             "blend_support_exclusion",
+             "blend_support_hsl_hue",
+             "blend_support_hsl_saturation",
+             "blend_support_hsl_color",
+             "blend_support_hsl_luminosity",
+             "blend_support_all_equations",
+         })
+    {
+        std::ostringstream fs;
+        fs << R"(#version 300 es
+        #extension GL_ANGLE_shader_pixel_local_storage : require
+        #extension GL_KHR_blend_equation_advanced : require
+)";
+        if (!before)
+        {
+            fs << "layout(binding=0, rgba8i) uniform lowp ipixelLocalANGLE pls;\n";
+        }
+
+        fs << "layout(" << layoutQualifier << R"() out;
+        void main()
+        {}
+)";
+
+        if (before)
+        {
+            fs << "layout(binding=0, rgba8i) uniform lowp ipixelLocalANGLE pls;\n";
+        }
+
+        validateError(
+            GL_FRAGMENT_SHADER, fs.str().c_str(),
+            before
+                ? "'layout' : illegal advanced blend equation when pixel local storage is declared"
+                : "'layout' : illegal advanced blend equation when pixel local storage is "
+                  "declared");
+
+        before = !before;
+    }
+}
+
+// Check proper validation of PLS function arguments.
+TEST_P(GLSLValidationTest_ES31_PixelLocalStorage, FunctionArguments)
+{
+    {
+        // Ensure PLS handles can't be the result of complex expressions.
+        constexpr char kPLSHandleComplexExpression[] = R"(#version 310 es
+    #extension GL_ANGLE_shader_pixel_local_storage : require
+    layout(rgba8, binding=0) mediump uniform pixelLocalANGLE pls0;
+    layout(rgba8, binding=1) mediump uniform pixelLocalANGLE pls1;
+    void clear(mediump pixelLocalANGLE pls)
+    {
+        pixelLocalStoreANGLE(pls, vec4(0));
+    }
+    void main()
+    {
+        highp float x = gl_FragDepth;
+        clear(((x += 50.0) < 100.0) ? pls0 : pls1);
+    })";
+        validateError(GL_FRAGMENT_SHADER, kPLSHandleComplexExpression,
+                      "'?:' : ternary operator is not allowed for opaque types");
+    }
+
+    {
+        // As function arguments, PLS handles cannot have layout qualifiers.
+        constexpr char kPLSFnArgWithLayoutQualifiers[] = R"(#version 310 es
+    #extension GL_ANGLE_shader_pixel_local_storage : require
+    void f(layout(rgba8, binding=1) mediump pixelLocalANGLE pls)
+    {
+    }
+    void g(layout(rgba8) lowp pixelLocalANGLE pls);
+    void main()
+    {
+    })";
+        const std::array<const char *, 2> kExpect      = {
+            "0:3: 'layout' : only allowed at global scope",
+            "0:6: 'layout' : only allowed at global scope",
+        };
+        validateErrors(GL_FRAGMENT_SHADER, kPLSFnArgWithLayoutQualifiers, kExpect);
+    }
+}
 }  // namespace
 
 ANGLE_INSTANTIATE_TEST_ES2_AND_ES3(GLSLValidationTest);
@@ -9490,6 +12275,16 @@ ANGLE_INSTANTIATE_TEST_ES2(WebGLGLSLValidationTest);
 
 GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(WebGL2GLSLValidationTest);
 ANGLE_INSTANTIATE_TEST_ES3(WebGL2GLSLValidationTest);
+
+GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(GLSLValidationTest_ES3_LimitVaryings);
+ANGLE_INSTANTIATE_TEST(GLSLValidationTest_ES3_LimitVaryings,
+                       ES3_OPENGL().enable(Feature::LimitVaryingsAtCompileTime),
+                       ES3_OPENGLES().enable(Feature::LimitVaryingsAtCompileTime));
+
+GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(WebGL2GLSLValidationTest_LimitShaderVariableFields);
+ANGLE_INSTANTIATE_TEST(WebGL2GLSLValidationTest_LimitShaderVariableFields,
+                       ES3_OPENGL().enable(Feature::LimitShaderVariableFieldsAtCompileTime),
+                       ES3_OPENGLES().enable(Feature::LimitShaderVariableFieldsAtCompileTime));
 
 ANGLE_INSTANTIATE_TEST_ES2_AND(WebGLGLSLValidationExtensionDisableTest,
                                ES2_OPENGL().enable(Feature::AllowExtensionDisableAfterNonPpTokens));
@@ -9539,9 +12334,19 @@ GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(GLSLValidationExtensionDirectiveTe
 ANGLE_INSTANTIATE_TEST_ES31(GLSLValidationExtensionDirectiveTest_ES31);
 
 GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(GLSLValidationExtensionDirectiveTestClipCull_ES31);
-ANGLE_INSTANTIATE_TEST(GLSLValidationExtensionDirectiveTestClipCull_ES31,
-                       ES31_VULKAN(),
-                       ES31_VULKAN_SWIFTSHADER());
+ANGLE_INSTANTIATE_TEST_ES31(GLSLValidationExtensionDirectiveTestClipCull_ES31);
 
 GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(GLSLValidationMultiviewTest_ES3);
 ANGLE_INSTANTIATE_TEST_ES3(GLSLValidationMultiviewTest_ES3);
+
+GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(GLSLValidationTest_ES2_PixelLocalStorage);
+ANGLE_INSTANTIATE_TEST(GLSLValidationTest_ES2_PixelLocalStorage,
+                       ES2_NULL().enable(Feature::EmulatePixelLocalStorage));
+
+GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(GLSLValidationTest_ES3_PixelLocalStorage);
+ANGLE_INSTANTIATE_TEST(GLSLValidationTest_ES3_PixelLocalStorage,
+                       ES3_NULL().enable(Feature::EmulatePixelLocalStorage));
+
+GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(GLSLValidationTest_ES31_PixelLocalStorage);
+ANGLE_INSTANTIATE_TEST(GLSLValidationTest_ES31_PixelLocalStorage,
+                       ES31_NULL().enable(Feature::EmulatePixelLocalStorage));

@@ -29,12 +29,9 @@
 #if PLATFORM(COCOA)
 
 #ifdef __cplusplus
+#include "ImageBufferSetIdentifier.h"
 #include <WebCore/SharedMemory.h>
-#include <WebCore/WebGPUPrimitiveTopology.h>
-#include <WebCore/WebGPUTextureFormat.h>
-#include <WebCore/WebGPUTextureUsage.h>
-#include <WebCore/WebGPUTextureViewDimension.h>
-#include <WebCore/WebGPUVertexFormat.h>
+#include <WebCore/WebGPUCppAPI.h>
 #include <WebKit/Float3.h>
 #include <WebKit/Float4x4.h>
 #include <wtf/ExportMacros.h>
@@ -46,6 +43,10 @@
 #endif
 
 typedef struct __IOSurface *IOSurfaceRef;
+
+static const long WKBridgeMaximumTextureDimension = 16384;
+
+#define WKBridgePortalChildQuadGraphName "WKPortalChildQuad"
 
 #ifdef __OBJC__
 
@@ -435,9 +436,10 @@ NS_SWIFT_SENDABLE
 
 @property (nonatomic, strong, readonly, nullable) WKBridgeMaterialGraph *materialGraph;
 @property (nonatomic, strong, readonly) WKBridgeTypedResourceId *identifier;
+@property (nonatomic, strong, readonly, nullable) WKBridgeTypedResourceId *portalContentTextureIdentifier;
 
 - (instancetype)init NS_UNAVAILABLE;
-- (instancetype)initWithMaterialGraph:(nullable WKBridgeMaterialGraph *)materialGraph identifier:(WKBridgeTypedResourceId *)identifier NS_DESIGNATED_INITIALIZER;
+- (instancetype)initWithMaterialGraph:(nullable WKBridgeMaterialGraph *)materialGraph identifier:(WKBridgeTypedResourceId *)identifier portalContentTextureIdentifier:(nullable WKBridgeTypedResourceId *)portalContentTextureIdentifier NS_DESIGNATED_INITIALIZER;
 
 @end
 
@@ -500,14 +502,20 @@ NS_SWIFT_SENDABLE
 
 - (nullable id<MTLCommandBuffer>)commandBuffer;
 - (void)renderWithTexture:(id<MTLTexture>)texture commandBuffer:(id<MTLCommandBuffer>)commandBuffer;
-- (void)updateMesh:(NSArray<WKBridgeUpdateMesh *> *)descriptor;
+- (void)updateMesh:(NSArray<WKBridgeUpdateMesh *> *)descriptor forNode:(uint64_t)node;
+- (void)removeNode:(uint64_t)node;
 - (void)updateTexture:(NSArray<WKBridgeUpdateTexture *> *)descriptor;
+- (BOOL)updatePortalContentTexture:(WKBridgeTypedResourceId *)identifier texture:(id<MTLTexture>)texture forceOpaque:(BOOL)forceOpaque;
+- (void)setPortalContentOrder:(NSArray<WKBridgeTypedResourceId *> *)identifiers;
 - (void)updateMaterial:(NSArray<WKBridgeUpdateMaterial *> *)descriptor;
 - (BOOL)processRemovals:(NSArray<WKBridgeTypedResourceId *> *)meshRemovals materialRemovals:(NSArray<WKBridgeTypedResourceId *> *)materialRemovals  textureRemovals:(NSArray<WKBridgeTypedResourceId *> *)textureRemovals;
 - (void)setTransform:(simd_float4x4)transform;
+- (void)setTransform:(simd_float4x4)transform forNode:(uint64_t)node;
 - (void)setFOV:(float)fovY;
 - (void)setPlaying:(BOOL)play;
 - (void)setEnvironmentMap:(WKBridgeUpdateTexture *)imageAsset;
+- (void)setDefaultEnvironmentMap;
+- (void)removeEnvironmentMap;
 
 - (instancetype)init NS_UNAVAILABLE;
 - (nullable instancetype)initWithConfiguration:(WKBridgeUSDConfiguration *)configuration diffuseAsset:(WKBridgeImageAsset *)diffuseAsset specularAsset:(WKBridgeImageAsset *)specularAsset error:(NSError **)error NS_DESIGNATED_INITIALIZER;
@@ -522,7 +530,7 @@ NS_SWIFT_SENDABLE
 - (double)currentTime;
 - (void)setCurrentTime:(double)newTime;
 - (double)duration;
-- (BOOL)treatZAsUpAxis;
+- (simd_float4x4)anchorPlacementNamed:(NSString *)name;
 - (BOOL)loadModel:(NSData *)data mimeType:(NSString *)mimeType;
 - (nullable WKBridgeUpdateTexture *)loadEnvironmentMap:(NSData *)data;
 - (void)update:(double)deltaTime;
@@ -559,11 +567,11 @@ struct ImageAsset {
     long width { 0 };
     long height { 0 };
     long depth { 0 };
-    WebCore::WebGPU::TextureViewDimension textureType { WebCore::WebGPU::TextureViewDimension::_2d };
-    WebCore::WebGPU::TextureFormat pixelFormat { WebCore::WebGPU::TextureFormat::R8unorm };
+    ::WebGPU::TextureViewDimension textureType { ::WebGPU::TextureViewDimension::_2d };
+    ::WebGPU::TextureFormat pixelFormat { ::WebGPU::TextureFormat::R8unorm };
     long mipmapLevelCount { 0 };
     long arrayLength { 0 };
-    WebCore::WebGPU::TextureUsageFlags textureUsage { };
+    OptionSet<::WebGPU::TextureUsage> textureUsage { };
     ImageAssetSwizzle swizzle { };
 };
 
@@ -586,7 +594,7 @@ struct VertexLayout {
 struct MeshPart {
     uint32_t indexOffset;
     uint32_t indexCount;
-    WebCore::WebGPU::PrimitiveTopology topology;
+    ::WebGPU::PrimitiveTopology topology;
     uint32_t materialIndex;
     Float3 boundsMin;
     Float3 boundsMax;
@@ -611,7 +619,7 @@ enum class VertexSemantic : uint8_t {
 
 struct VertexAttributeFormat {
     VertexSemantic semantic;
-    WebCore::WebGPU::VertexFormat format;
+    ::WebGPU::VertexFormat format;
     long layoutIndex;
     long offset;
 };
@@ -771,11 +779,28 @@ struct TypedResourceId {
     String value;
     String path;
     int64_t hashValue;
+
+    bool operator==(const TypedResourceId&) const = default;
 };
+
+#if ENABLE(SPATIAL_PORTAL)
+inline constexpr size_t maximumPortalContentSources = 256;
+
+struct PortalContentSource {
+    WebKit::ImageBufferSetIdentifier bufferSet;
+    TypedResourceId textureIdentifier;
+    bool isOpaque { false };
+
+    bool operator==(const PortalContentSource&) const = default;
+};
+#endif
 
 struct UpdateMaterialDescriptor {
     MaterialGraph materialGraph;
     TypedResourceId identifier;
+#if ENABLE(SPATIAL_PORTAL)
+    std::optional<TypedResourceId> portalContentTextureIdentifier;
+#endif
 };
 
 struct TextureLevelInfo {

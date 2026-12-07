@@ -53,7 +53,7 @@ struct JSGlobalObject::RareData {
     WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(JSGlobalObject);
 
     unsigned profileGroup { 0 };
-    UncheckedKeyHashMap<OpaqueJSClass*, std::unique_ptr<OpaqueJSClassContextData>> opaqueJSClassData;
+    HashMap<OpaqueJSClass*, std::unique_ptr<OpaqueJSClassContextData>> opaqueJSClassData;
 };
 
 struct JSGlobalObject::GlobalPropertyInfo {
@@ -209,8 +209,9 @@ ALWAYS_INLINE Structure* JSGlobalObject::arrayStructureForIndexingTypeDuringAllo
     auto scope = DECLARE_THROW_SCOPE(vm);
     if (!newTarget || newTarget == globalObject->arrayConstructor())
         return globalObject->arrayStructureForIndexingTypeDuringAllocation(indexingType);
-    auto* functionGlobalObject = getFunctionRealm(globalObject, asObject(newTarget));
-    RETURN_IF_EXCEPTION(scope, nullptr);
+    auto* functionGlobalObject = tryGetFunctionRealm(asObject(newTarget));
+    if (!functionGlobalObject)
+        functionGlobalObject = globalObject;
     RELEASE_AND_RETURN(scope, InternalFunction::createSubclassStructure(globalObject, asObject(newTarget), functionGlobalObject->arrayStructureForIndexingTypeDuringAllocation(indexingType)));
 }
 
@@ -247,18 +248,14 @@ inline GetterSetter* JSGlobalObject::regExpProtoUnicodeGetter() const { return s
 inline GetterSetter* JSGlobalObject::regExpProtoUnicodeSetsGetter() const { return std::bit_cast<GetterSetter*>(linkTimeConstant(LinkTimeConstant::regExpProtoUnicodeSetsGetter)); }
 
 template<typename T>
-inline unsigned JSGlobalObject::WeakCustomGetterOrSetterHash<T>::hash(const Weak<T>& value)
+inline unsigned JSGlobalObject::WeakCustomGetterOrSetterHash<T>::hash(T* value)
 {
-    if (!value)
-        return 0;
     return hash(value->propertyName(), value->customFunctionPointer(), value->slotBaseClassInfoIfExists());
 }
 
 template<typename T>
-inline bool JSGlobalObject::WeakCustomGetterOrSetterHash<T>::equal(const Weak<T>& a, const Weak<T>& b)
+inline bool JSGlobalObject::WeakCustomGetterOrSetterHash<T>::equal(T* a, T* b)
 {
-    if (!a || !b)
-        return false;
     return a == b;
 }
 
@@ -319,6 +316,34 @@ inline JSArray* constructArrayNegativeIndexed(JSGlobalObject* globalObject, Arra
     if (!array) [[unlikely]]
         return nullptr;
     return ArrayAllocationProfile::updateLastAllocationFor(profile, array);
+}
+
+ALWAYS_INLINE JSArray* tryConstructArrayPair(JSGlobalObject* globalObject, GCDeferralContext& deferralContext, JSValue first, JSValue second)
+{
+    VM& vm = globalObject->vm();
+    Structure* structure = globalObject->arrayStructureForIndexingTypeDuringAllocation(ArrayWithContiguous);
+    if (hasContiguous(structure->indexingType())) [[likely]] {
+        constexpr size_t propertyCapacity = 0;
+        ASSERT(structure->outOfLineCapacity() == propertyCapacity);
+        unsigned vectorLength = Butterfly::optimalContiguousVectorLength(propertyCapacity, 2);
+        Butterfly* butterfly = Butterfly::tryCreateUninitialized(vm, nullptr, 0, propertyCapacity, true, vectorLength * sizeof(EncodedJSValue), &deferralContext);
+        if (!butterfly) [[unlikely]]
+            return nullptr;
+        butterfly->setVectorLength(vectorLength);
+        butterfly->setPublicLength(2);
+        butterfly->contiguous().atUnsafe(0).setWithoutWriteBarrier(first);
+        butterfly->contiguous().atUnsafe(1).setWithoutWriteBarrier(second);
+        Butterfly::clearRange(ArrayWithContiguous, butterfly, 2, vectorLength);
+        return JSArray::createWithButterfly(vm, &deferralContext, structure, butterfly);
+    }
+
+    ObjectInitializationScope initializationScope(vm);
+    JSArray* array = JSArray::tryCreateUninitializedRestricted(initializationScope, &deferralContext, structure, 2);
+    if (!array) [[unlikely]]
+        return nullptr;
+    array->initializeIndex(initializationScope, 0, first);
+    array->initializeIndex(initializationScope, 1, second);
+    return array;
 }
 
 ALWAYS_INLINE JSArray* tryCreateContiguousArrayWithPattern(JSGlobalObject* globalObject, JSString* pattern, size_t initialLength)
@@ -487,12 +512,6 @@ inline unsigned JSGlobalObject::profileGroup() const
     return m_rareData->profileGroup;
 }
 
-inline void JSGlobalObject::registerWeakMap(OpaqueJSWeakObjectMap* map)
-{
-    // FIXME: This used to keep a set, but not clear why that was done.
-    map->ref();
-}
-
 inline std::unique_ptr<OpaqueJSClassContextData>& JSGlobalObject::contextData(OpaqueJSClass* key)
 {
     createRareDataIfNeeded();
@@ -648,23 +667,9 @@ inline bool JSGlobalObject::isOriginalTypedArrayStructure(Structure* structure, 
     return typedArrayStructureConcurrently(type, isResizableOrGrowableShared) == structure;
 }
 
-inline JSGlobalObject* JSGlobalObject::deriveShadowRealmGlobalObject(JSGlobalObject* globalObject)
-{
-    auto& vm = globalObject->vm();
-    JSGlobalObject* result = createWithCustomMethodTable(vm, createStructureForShadowRealm(vm, jsNull()), globalObject->globalObjectMethodTable());
-    return result;
-}
-
 inline Structure* JSGlobalObject::createStructure(VM& vm, JSValue prototype)
 {
     Structure* result = Structure::create(vm, nullptr, prototype, TypeInfo(GlobalObjectType, StructureFlags), info());
-    result->setTransitionWatchpointIsLikelyToBeFired(true);
-    return result;
-}
-
-inline Structure* JSGlobalObject::createStructureForShadowRealm(VM& vm, JSValue prototype)
-{
-    Structure* result = Structure::create(vm, nullptr, prototype, TypeInfo(GlobalObjectType, StructureFlags & ~IsImmutablePrototypeExoticObject), info());
     result->setTransitionWatchpointIsLikelyToBeFired(true);
     return result;
 }

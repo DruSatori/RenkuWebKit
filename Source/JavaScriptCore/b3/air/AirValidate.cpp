@@ -33,13 +33,13 @@
 #include "B3Procedure.h"
 #include <wtf/StringPrintStream.h>
 
-namespace JSC { namespace B3 { namespace Air {
+namespace JSC::B3::Air {
 
 namespace {
 
 class Validater {
 public:
-    Validater(Code& code, const char* dumpBefore)
+    Validater(Code& code, UTF8CStringView dumpBefore)
         : m_code(code)
         , m_dumpBefore(dumpBefore)
     {
@@ -48,14 +48,14 @@ public:
 #define VALIDATE(condition, message) do {                               \
         if (condition)                                                  \
             break;                                                      \
-        fail(__FILE__, __LINE__, WTF_PRETTY_FUNCTION, #condition, toCString message); \
+        fail(__FILE__, __LINE__, WTF_PRETTY_FUNCTION, #condition, toUTF8CString message); \
     } while (false)
     
     void run()
     {
-        UncheckedKeyHashSet<StackSlot*> validSlots;
-        UncheckedKeyHashSet<BasicBlock*> validBlocks;
-        UncheckedKeyHashSet<Special*> validSpecials;
+        HashSet<StackSlot*> validSlots;
+        HashSet<BasicBlock*> validBlocks;
+        HashSet<Special*> validSpecials;
         
         for (BasicBlock* block : m_code)
             validBlocks.add(block);
@@ -134,7 +134,7 @@ public:
 
         for (BasicBlock* block : m_code) {
             // We expect the predecessor list to be de-duplicated.
-            UncheckedKeyHashSet<BasicBlock*> predecessors;
+            HashSet<BasicBlock*> predecessors;
             for (BasicBlock* predecessor : block->predecessors())
                 predecessors.add(predecessor);
             VALIDATE(block->numPredecessors() == predecessors.size(), ("At ", *block));
@@ -144,16 +144,16 @@ public:
 private:
     NO_RETURN_DUE_TO_CRASH void fail(
         const char* filename, int lineNumber, const char* function, const char* condition,
-        CString message)
+        UTF8CString message)
     {
-        CString failureMessage;
+        UTF8CString failureMessage;
         {
             StringPrintStream out;
             out.print("AIR VALIDATION FAILURE\n");
             out.print("    ", condition, " (", filename, ":", lineNumber, ")\n");
             out.print("    ", message, "\n");
             out.print("    After ", m_code.lastPhaseName(), "\n");
-            failureMessage = out.toCString();
+            failureMessage = out.toUTF8CString();
         }
 
         dataLog(failureMessage);
@@ -170,18 +170,18 @@ private:
     }
     
     Code& m_code;
-    const char* m_dumpBefore;
+    UTF8CStringView m_dumpBefore;
 };
 
 } // anonymous namespace
 
-void validate(Code& code, const char* dumpBefore)
+void validate(Code& code, UTF8CStringView dumpBefore)
 {
     Validater validater(code, dumpBefore);
     validater.run();
 }
 
-} } } // namespace JSC::B3::Air
+} // namespace JSC::B3::Air
 
 #endif // ENABLE(B3_JIT)
 

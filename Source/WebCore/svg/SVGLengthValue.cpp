@@ -24,13 +24,11 @@
 
 #include "AnimationUtilities.h"
 #include "CSSParserContext.h"
-#include "CSSParserTokenRange.h"
 #include "CSSPrimitiveNumericTypes+Serialization.h"
 #include "CSSPropertyParserConsumer+LengthPercentageDefinitions.h"
-#include "CSSPropertyParserConsumer+MetaConsumer.h"
+#include "CSSPropertyParserConsumer+MetaParser.h"
 #include "CSSPropertyParserConsumer+NumberDefinitions.h"
 #include "CSSToLengthConversionData.h"
-#include "CSSTokenizer.h"
 #include "CSSUnits.h"
 #include "ExceptionOr.h"
 #include "SVGElement.h"
@@ -44,7 +42,7 @@ namespace WebCore {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(SVGLengthValue);
 
-static inline SVGLengthType NODELETE cssLengthUnitToSVGLengthType(CSS::LengthPercentageUnit unit)
+NODELETE static inline SVGLengthType cssLengthUnitToSVGLengthType(CSS::LengthPercentageUnit unit)
 {
     switch (unit) {
     case CSS::LengthPercentageUnit::Px:                 return SVGLengthType::Pixels;
@@ -62,7 +60,7 @@ static inline SVGLengthType NODELETE cssLengthUnitToSVGLengthType(CSS::LengthPer
     }
 }
 
-static inline CSS::LengthPercentageUnit NODELETE svgLengthTypeToCSSLengthUnit(SVGLengthType type)
+NODELETE static inline CSS::LengthPercentageUnit svgLengthTypeToCSSLengthUnit(SVGLengthType type)
 {
     switch (type) {
     case SVGLengthType::Number:       return CSS::LengthPercentageUnit::Px;
@@ -81,7 +79,7 @@ static inline CSS::LengthPercentageUnit NODELETE svgLengthTypeToCSSLengthUnit(SV
     }
 }
 
-static Variant<CSS::Number<>, CSS::LengthPercentage<>> createVariantForLengthType(float value, SVGLengthType lengthType)
+NODELETE static Variant<CSS::Number<>, CSS::LengthPercentage<>> createVariantForLengthType(float value, SVGLengthType lengthType)
 {
     if (lengthType == SVGLengthType::Number)
         return CSS::Number<>(value);
@@ -213,7 +211,7 @@ float SVGLengthValue::value(const SVGLengthContext& context) const
     return result.releaseReturnValue();
 }
 
-static float convertToPixels(float value, CSS::LengthPercentageUnit unit)
+NODELETE static float convertToPixels(float value, CSS::LengthPercentageUnit unit)
 {
     switch (unit) {
     case CSS::LengthPercentageUnit::Px:
@@ -365,11 +363,6 @@ ExceptionOr<void> SVGLengthValue::setValueAsString(StringView string)
     if (string.isEmpty())
         return Exception { ExceptionCode::SyntaxError };
 
-    // Trim leading and trailing whitespace to match SVG parsing expectations.
-    auto trimmedString = string.trim(isASCIIWhitespace<char16_t>);
-    if (trimmedString.isEmpty())
-        return Exception { ExceptionCode::SyntaxError };
-
     // CSS::Range only clamps to boundaries, but we historically handled
     // overflow values like "-45e58" to 0 instead of FLT_MAX.
     // FIXME: Consider setting to a proper value
@@ -382,30 +375,23 @@ ExceptionOr<void> SVGLengthValue::setValueAsString(StringView string)
         .context = parserContext
     };
 
-    CSSTokenizer tokenizer(trimmedString);
-    auto tokenRange = tokenizer.tokenRange();
-
-    auto parsedValue = CSSPropertyParserHelpers::MetaConsumer<CSS::Number<>, CSS::LengthPercentage<>>::consume(tokenRange, parserState, { });
-    if (!parsedValue || !tokenRange.atEnd())
-        return Exception { ExceptionCode::SyntaxError };
-
-    return WTF::switchOn(WTF::move(*parsedValue),
-        [&](CSS::Number<>&& number) -> ExceptionOr<void> {
-            auto raw = number.raw();
-            if (!raw || isFloatOverflow(raw->value))
-                m_value = CSS::Number<>(0);
-            else
-                m_value = WTF::move(number);
-            return { };
+    // The raw types are used so that calc() is not consumed at all.
+    // FIXME: Add support for calculated lengths.
+    auto parsedValue = CSSPropertyParserHelpers::MetaParser<CSS::NumberRaw<>, CSS::LengthPercentageRaw<>>::parse(string, parserState,
+        [&](CSS::NumberRaw<> number) -> decltype(m_value) {
+            if (isFloatOverflow(number.value))
+                return CSS::Number<>(0);
+            return CSS::Number<> { number };
         },
-        [&](CSS::LengthPercentage<>&& length) -> ExceptionOr<void> {
-            // FIXME: Add support for calculated lengths.
-            if (length.isCalc())
-                return Exception { ExceptionCode::SyntaxError };
-            m_value = WTF::move(length);
-            return { };
+        [](CSS::LengthPercentageRaw<> length) -> decltype(m_value) {
+            return CSS::LengthPercentage<> { length };
         }
     );
+    if (!parsedValue)
+        return Exception { ExceptionCode::SyntaxError };
+
+    m_value = WTF::move(*parsedValue);
+    return { };
 }
 
 ExceptionOr<void> SVGLengthValue::convertToSpecifiedUnits(const SVGLengthContext& context, SVGLengthType targetType)

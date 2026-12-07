@@ -99,7 +99,7 @@ RefPtr<FontFace> FontFaceSet::Iterator::next()
 {
     if (m_index >= m_target->size())
         return nullptr;
-    return protect(m_target->backing()).get()[m_index++].wrapper(protect(m_target->scriptExecutionContext()).get());
+    return protect(protect(m_target->backing()).get()[m_index++])->wrapper(protect(m_target->scriptExecutionContext()).get());
 }
 
 FontFaceSet::PendingPromise::PendingPromise(LoadPromise&& promise)
@@ -263,7 +263,7 @@ void FontFaceSet::startedLoading()
 {
     if (m_readyPromise->isFulfilled())
         m_readyPromise = makeUniqueRef<ReadyPromise>(*this, &FontFaceSet::readyPromiseResolve);
-    queueTaskToDispatchEvent(*this, TaskSource::DOMManipulation, Event::create(eventNames().loadingEvent, Event::CanBubble::No, Event::IsCancelable::No));
+    queueTaskToDispatchEvent(*this, TaskSource::FontLoading, Event::create(eventNames().loadingEvent, Event::CanBubble::No, Event::IsCancelable::No));
 }
 
 void FontFaceSet::documentDidFinishLoading()
@@ -275,8 +275,10 @@ void FontFaceSet::documentDidFinishLoading()
 
 void FontFaceSet::completedLoading()
 {
-    if (m_isDocumentLoaded && !m_readyPromise->isFulfilled())
-        m_readyPromise->resolve(*this);
+    queueTaskKeepingObjectAlive(*this, TaskSource::FontLoading, [](auto& set) {
+        if (set.m_isDocumentLoaded && !set.m_readyPromise->isFulfilled())
+            set.m_readyPromise->resolve(set);
+    });
 }
 
 FontFaceSet& FontFaceSet::readyPromiseResolve()

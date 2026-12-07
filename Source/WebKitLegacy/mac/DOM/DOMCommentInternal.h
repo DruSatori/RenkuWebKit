@@ -24,9 +24,10 @@
  */
 
 #import <WebKitLegacy/DOMComment.h>
+#import <wtf/Compiler.h>
 
 namespace WebCore {
 class Comment;
 }
 
-DOMComment *kit(WebCore::Comment*);
+NODELETE DOMComment * kit(WebCore::Comment*);

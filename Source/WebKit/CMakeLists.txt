@@ -1,5 +1,13 @@
 set_property(DIRECTORY . PROPERTY FOLDER "WebKit")
 
+# Build the IPC and platform layer as a subtarget. TestIPC links against it
+# directly instead of WebKit, which enables WebKit to keep c++ implementation
+# details out of the exported symbol table. In Xcode, this is built as
+# `libWebKitPlatform.a`.
+if (APPLE)
+    set(WebKit_USE_PLATFORM_SUBTARGET ON)
+endif ()
+
 set(WebKit_PRIVATE_INCLUDE_DIRECTORIES
     "${CMAKE_BINARY_DIR}"
     "${PAL_FRAMEWORK_HEADERS_DIR}"
@@ -79,6 +87,7 @@ set(WebKit_PRIVATE_INCLUDE_DIRECTORIES
     "${WEBKIT_DIR}/UIProcess/UserContent"
     "${WEBKIT_DIR}/UIProcess/WebAuthentication"
     "${WEBKIT_DIR}/UIProcess/WebAuthentication/Mock"
+    "${WEBKIT_DIR}/UIProcess/WebAuthentication/fido"
     "${WEBKIT_DIR}/UIProcess/WebsiteData"
     "${WEBKIT_DIR}/UIProcess/XR"
     "${WEBKIT_DIR}/WebProcess"
@@ -88,6 +97,7 @@ set(WebKit_PRIVATE_INCLUDE_DIRECTORIES
     "${WEBKIT_DIR}/WebProcess/Cache"
     "${WEBKIT_DIR}/WebProcess/Databases"
     "${WEBKIT_DIR}/WebProcess/Databases/IndexedDB"
+    "${WEBKIT_DIR}/WebProcess/DigitalCredentials"
     "${WEBKIT_DIR}/WebProcess/EncryptedMedia"
     "${WEBKIT_DIR}/WebProcess/Extensions"
     "${WEBKIT_DIR}/WebProcess/Extensions/API"
@@ -124,6 +134,7 @@ set(WebKit_PRIVATE_INCLUDE_DIRECTORIES
     "${WEBKIT_DIR}/WebProcess/Speech"
     "${WEBKIT_DIR}/WebProcess/Storage"
     "${WEBKIT_DIR}/WebProcess/UserContent"
+    "${WEBKIT_DIR}/WebProcess/WebAuthentication"
     "${WEBKIT_DIR}/WebProcess/WebCoreSupport"
     "${WEBKIT_DIR}/WebProcess/WebPage"
     "${WEBKIT_DIR}/WebProcess/WebPage/RemoteLayerTree"
@@ -137,9 +148,19 @@ set(PROTOCOL_GENERATOR_SCRIPTS_DIR "${JAVASCRIPTCORE_DIR}/inspector/scripts")
 
 list(APPEND WebKit_UNIFIED_SOURCE_LIST_FILES
     "Sources.txt"
-
-    "Platform/Sources.txt"
 )
+
+if (WebKit_USE_PLATFORM_SUBTARGET)
+    set(WebKitPlatform_DERIVED_SOURCES_DIR ${WebKit_DERIVED_SOURCES_DIR})
+    set(WebKitPlatform_UNIFIED_SOURCE_BUNDLE_PREFIX Platform)
+    list(APPEND WebKitPlatform_UNIFIED_SOURCE_LIST_FILES
+        "Platform/Sources.txt"
+    )
+else ()
+    list(APPEND WebKit_UNIFIED_SOURCE_LIST_FILES
+        "Platform/Sources.txt"
+    )
+endif ()
 
 set(WebKit_BINDINGS_IN_FILES
     WebProcess/Extensions/Interfaces/WebExtensionAPIAction
@@ -153,7 +174,6 @@ set(WebKit_BINDINGS_IN_FILES
     WebProcess/Extensions/Interfaces/WebExtensionAPIDevToolsInspectedWindow
     WebProcess/Extensions/Interfaces/WebExtensionAPIDevToolsNetwork
     WebProcess/Extensions/Interfaces/WebExtensionAPIDevToolsPanels
-    WebProcess/Extensions/Interfaces/WebExtensionAPIEvent
     WebProcess/Extensions/Interfaces/WebExtensionAPIExtension
     WebProcess/Extensions/Interfaces/WebExtensionAPILocalization
     WebProcess/Extensions/Interfaces/WebExtensionAPIMenus
@@ -161,16 +181,12 @@ set(WebKit_BINDINGS_IN_FILES
     WebProcess/Extensions/Interfaces/WebExtensionAPIOffscreen
     WebProcess/Extensions/Interfaces/WebExtensionAPIPermissions
     WebProcess/Extensions/Interfaces/WebExtensionAPIPort
-    WebProcess/Extensions/Interfaces/WebExtensionAPIRuntime
     WebProcess/Extensions/Interfaces/WebExtensionAPIScripting
     WebProcess/Extensions/Interfaces/WebExtensionAPISidePanel
     WebProcess/Extensions/Interfaces/WebExtensionAPISidebarAction
-    WebProcess/Extensions/Interfaces/WebExtensionAPIStorage
-    WebProcess/Extensions/Interfaces/WebExtensionAPIStorageArea
     WebProcess/Extensions/Interfaces/WebExtensionAPITabs
     WebProcess/Extensions/Interfaces/WebExtensionAPIWebNavigation
     WebProcess/Extensions/Interfaces/WebExtensionAPIWebNavigationEvent
-    WebProcess/Extensions/Interfaces/WebExtensionAPIWebPageRuntime
     WebProcess/Extensions/Interfaces/WebExtensionAPIWebRequest
     WebProcess/Extensions/Interfaces/WebExtensionAPIWebRequestEvent
     WebProcess/Extensions/Interfaces/WebExtensionAPIWindows
@@ -179,9 +195,15 @@ set(WebKit_BINDINGS_IN_FILES
 
 set(WebKit_CPP_BINDINGS_IN_FILES
     WebProcess/Extensions/Interfaces/WebExtensionAPIAlarms
+    WebProcess/Extensions/Interfaces/WebExtensionAPIEvent
+    WebProcess/Extensions/Interfaces/WebExtensionAPIExtensionTypes
     WebProcess/Extensions/Interfaces/WebExtensionAPINamespace
+    WebProcess/Extensions/Interfaces/WebExtensionAPIRuntime
+    WebProcess/Extensions/Interfaces/WebExtensionAPIStorage
+    WebProcess/Extensions/Interfaces/WebExtensionAPIStorageArea
     WebProcess/Extensions/Interfaces/WebExtensionAPITest
     WebProcess/Extensions/Interfaces/WebExtensionAPIWebPageNamespace
+    WebProcess/Extensions/Interfaces/WebExtensionAPIWebPageRuntime
 )
 
 set(WebKit_MESSAGES_IN_FILES
@@ -480,6 +502,7 @@ set(WebKit_SERIALIZATION_IN_FILES
     Shared/BackgroundFetchState.serialization.in
     Shared/CacheModel.serialization.in
     Shared/CallbackID.serialization.in
+    Shared/ContentInversion.serialization.in
     Shared/ContentWorldData.serialization.in
     Shared/ContextMenuContextData.serialization.in
     Shared/CoordinateSystem.serialization.in
@@ -502,6 +525,7 @@ set(WebKit_SERIALIZATION_IN_FILES
     Shared/GoToBackForwardItemParameters.serialization.in
     Shared/IPCTester.serialization.in
     Shared/ImageOptions.serialization.in
+    Shared/ImmersiveElementDetails.serialization.in
     Shared/InspectorExtensionTypes.serialization.in
     Shared/InspectorNetworkTypes.serialization.in
     Shared/InspectorPageTypes.serialization.in
@@ -514,6 +538,7 @@ set(WebKit_SERIALIZATION_IN_FILES
     Shared/ModelProcessConnectionParameters.serialization.in
     Shared/MonotonicObjectIdentifier.serialization.in
     Shared/NavigationActionData.serialization.in
+    Shared/NavigationResponseProcessSwap.serialization.in
     Shared/NetworkProcessConnectionParameters.serialization.in
     Shared/NodeHitTestResult.serialization.in
     Shared/PDFAccessibilityDisplayModeState.serialization.in
@@ -531,6 +556,7 @@ set(WebKit_SERIALIZATION_IN_FILES
     Shared/RemoteWorkerType.serialization.in
     Shared/ResourceLoadInfo.serialization.in
     Shared/ResourceLoadStatisticsParameters.serialization.in
+    Shared/RotationMonitoringReason.serialization.in
     Shared/RunJavaScriptParameters.serialization.in
     Shared/SameDocumentNavigationType.serialization.in
     Shared/SandboxExtension.serialization.in
@@ -551,6 +577,7 @@ set(WebKit_SERIALIZATION_IN_FILES
     Shared/UserContentControllerParameters.serialization.in
     Shared/UserData.serialization.in
     Shared/VisibleContentRectUpdateInfo.serialization.in
+    Shared/VolumetricSceneContentContext.serialization.in
     Shared/WTFArgumentCoders.serialization.in
     Shared/WebBackForwardListCounts.serialization.in
     Shared/WebContextMenuItemData.serialization.in
@@ -605,11 +632,13 @@ set(WebKit_SERIALIZATION_IN_FILES
 
     Shared/Authentication/AuthenticationChallengeDisposition.serialization.in
 
+    Shared/Automation/BidiScriptResultOwnership.serialization.in
+
     Shared/Databases/IndexedDB/WebIDBResult.serialization.in
 
     Shared/Extensions/WebExtensionActionClickBehavior.serialization.in
     Shared/Extensions/WebExtensionAlarmParameters.serialization.in
-    Shared/Extensions/WebExtensionBookmarksParameters.serialization.in
+    Shared/Extensions/WebExtensionBookmarkParameters.serialization.in
     Shared/Extensions/WebExtensionCommandParameters.serialization.in
     Shared/Extensions/WebExtensionContentWorldType.serialization.in
     Shared/Extensions/WebExtensionContext.serialization.in
@@ -621,8 +650,10 @@ set(WebKit_SERIALIZATION_IN_FILES
     Shared/Extensions/WebExtensionFrameParameters.serialization.in
     Shared/Extensions/WebExtensionMatchedRuleParameters.serialization.in
     Shared/Extensions/WebExtensionMenuItem.serialization.in
+    Shared/Extensions/WebExtensionMessage.serialization.in
     Shared/Extensions/WebExtensionMessageSenderParameters.serialization.in
     Shared/Extensions/WebExtensionMessageTargetParameters.serialization.in
+    Shared/Extensions/WebExtensionNotification.serialization.in
     Shared/Extensions/WebExtensionOffscreenDocumentParameters.serialization.in
     Shared/Extensions/WebExtensionSidebarParameters.serialization.in
     Shared/Extensions/WebExtensionStorage.serialization.in
@@ -661,12 +692,10 @@ set(WebKit_SERIALIZATION_IN_FILES
     Shared/WebGPU/WebGPUImageCopyTexture.serialization.in
     Shared/WebGPU/WebGPUImageCopyTextureTagged.serialization.in
     Shared/WebGPU/WebGPUImageDataLayout.serialization.in
-    Shared/WebGPU/WebGPUInternalError.serialization.in
     Shared/WebGPU/WebGPUMultisampleState.serialization.in
     Shared/WebGPU/WebGPUObjectDescriptorBase.serialization.in
     Shared/WebGPU/WebGPUOrigin2D.serialization.in
     Shared/WebGPU/WebGPUOrigin3D.serialization.in
-    Shared/WebGPU/WebGPUOutOfMemoryError.serialization.in
     Shared/WebGPU/WebGPUPipelineDescriptorBase.serialization.in
     Shared/WebGPU/WebGPUPipelineLayoutDescriptor.serialization.in
     Shared/WebGPU/WebGPUPresentationContextDescriptor.serialization.in
@@ -688,12 +717,10 @@ set(WebKit_SERIALIZATION_IN_FILES
     Shared/WebGPU/WebGPUShaderModuleDescriptor.serialization.in
     Shared/WebGPU/WebGPUStencilFaceState.serialization.in
     Shared/WebGPU/WebGPUStorageTextureBindingLayout.serialization.in
-    Shared/WebGPU/WebGPUSupportedFeatures.serialization.in
     Shared/WebGPU/WebGPUSupportedLimits.serialization.in
     Shared/WebGPU/WebGPUTextureBindingLayout.serialization.in
     Shared/WebGPU/WebGPUTextureDescriptor.serialization.in
     Shared/WebGPU/WebGPUTextureViewDescriptor.serialization.in
-    Shared/WebGPU/WebGPUValidationError.serialization.in
     Shared/WebGPU/WebGPUVertexAttribute.serialization.in
     Shared/WebGPU/WebGPUVertexBufferLayout.serialization.in
     Shared/WebGPU/WebGPUVertexState.serialization.in
@@ -707,6 +734,7 @@ set(WebKit_SERIALIZATION_IN_FILES
     Shared/XR/PlatformXR.serialization.in
     Shared/XR/XRSystem.serialization.in
 
+    Shared/graphics/DisplayListData.serialization.in
     Shared/graphics/RemoteImageBufferSetConfiguration.serialization.in
 
     UIProcess/Extensions/WebExtension.serialization.in
@@ -742,7 +770,9 @@ set(WebKit_SERIALIZATION_IN_FILES
 )
 
 set(WebCore_GENERATED_SERIALIZATION_IN_FILES
+    CSSValueKeywords.serialization.in
     HTTPHeaderNames.serialization.in
+    QuirkBehaviorID.serialization.in
 )
 
 set(WebCore_SERIALIZATION_IN_FILES
@@ -764,6 +794,20 @@ set(WebCore_SERIALIZATION_IN_FILES
     SharedTimebase.serialization.in
     WebGPU.serialization.in
 )
+
+if (USE_APPLE_INTERNAL_SDK)
+    set(WebKitAdditions_MESSAGES_IN_FILES
+        ${WebKitAdditions_HEADERS_DIR}/WebPageProxyAdditions.messages.in
+    )
+    set(WebKitAdditions_MESSAGES_IN_ARGS --additions-dir ${WebKitAdditions_HEADERS_DIR})
+
+    set(WebKitAdditions_SERIALIZATION_IN_FILES)
+    set(WebKitAdditions_BINDINGS_IN_FILES)
+    set(WebKitAdditions_EXTENSION_PARTIAL_IDLS)
+    if (EXISTS ${WebKitAdditions_HEADERS_DIR}/WebExtensionAdditions.cmake)
+        include(${WebKitAdditions_HEADERS_DIR}/WebExtensionAdditions.cmake)
+    endif ()
+endif ()
 
 set(WebKit_FRAMEWORKS
     JavaScriptCore
@@ -828,17 +872,21 @@ if (NOT USE_HEADER_MAPS AND NOT USE_FRAMEWORK_BUNDLES)
     )
     set(WebKit_INTERFACE_DEPENDENCIES "")
 endif ()
-set(WebKit_INTERFACE_LINK_DEPENDS
-    $<TARGET_FILE:NetworkProcess>
-    $<TARGET_FILE:WebProcess>
-)
+if (NOT USE_EXTENSIONKIT)
+    # ExtensionKit processes (on iOS) are separate targets, and not part of the
+    # WebKit.framework bundle.
+    set(WebKit_INTERFACE_LINK_DEPENDS
+        $<TARGET_FILE:NetworkProcess>
+        $<TARGET_FILE:WebProcess>
+    )
 
-WEBKIT_EXECUTABLE_DECLARE(WebProcess)
-WEBKIT_EXECUTABLE_DECLARE(NetworkProcess)
+    WEBKIT_EXECUTABLE_DECLARE(WebProcess)
+    WEBKIT_EXECUTABLE_DECLARE(NetworkProcess)
 
-if (ENABLE_GPU_PROCESS)
-    WEBKIT_EXECUTABLE_DECLARE(GPUProcess)
-    list(APPEND WebKit_INTERFACE_LINK_DEPENDS $<TARGET_FILE:GPUProcess>)
+    if (ENABLE_GPU_PROCESS)
+        WEBKIT_EXECUTABLE_DECLARE(GPUProcess)
+        list(APPEND WebKit_INTERFACE_LINK_DEPENDS $<TARGET_FILE:GPUProcess>)
+    endif ()
 endif ()
 
 set(WebKit_GENERATED_SERIALIZERS_SUFFIX cpp)
@@ -875,7 +923,6 @@ endif ()
 
 WEBKIT_FRAMEWORK_DECLARE(WebKit)
 WEBKIT_INCLUDE_CONFIG_FILES_IF_EXISTS()
-WEBKIT_ADD_TARGET_THREAD_SAFETY_WARNINGS(WebKit)
 WEBKIT_ADD_TARGET_UNSAFE_BUFFER_WARNINGS(WebKit)
 
 # The full WebKit_Internal C++ module pulls in WebPageProxy.h and friends, which
@@ -911,18 +958,10 @@ if (NOT USE_FRAMEWORK_BUNDLES)
 endif ()
 
 if (NOT APPLE AND SWIFT_REQUIRED)
-    # Export-macro stubs, NODELETE=, WK_SUPPORTS_SWIFT_OBJCXX_INTEROP and the
-    # full ENABLE/HAVE/USE config-var set now come from
-    # _WEBKIT_COMPUTE_SWIFT_SHARED_CLANG_FLAGS in WebKitMacros.cmake. Only
-    # Linux-specific importer flags remain here.
+    # Export-macro stubs, NODELETE= and the full ENABLE/HAVE/USE config-var
+    # set now come from _WEBKIT_COMPUTE_SWIFT_SHARED_CLANG_FLAGS in
+    # WebKitMacros.cmake. Only Linux-specific importer flags remain here.
     set(WebKit_SWIFT_CLANG_FLAG_PAIRS
-        # libstdc++ gates coroutine support in <bits/version.h> behind
-        # __glibcxx_want_coroutine.  Swift's Clang 21 compiles <bits/version.h>
-        # as a PCM before that flag is set, so __cpp_lib_coroutine stays
-        # undefined and std::coroutine_handle is not available.  Pre-defining
-        # the flag ensures the PCM gets the right feature-test value.
-        # rdar://175928621
-        "-Xcc -D__glibcxx_want_coroutine=1"
         "-Xcc -fmodule-map-file=${WTF_HEADERS_DIR}/module.modulemap"
     )
     foreach (_dir IN LISTS WebKit_SWIFT_CLANG_INCLUDE_DIRS)
@@ -958,6 +997,7 @@ endif ()
 
 if (SWIFT_REQUIRED)
     set(WebKit_SWIFT_INTEROP_SOURCES
+        Shared/IPCTester.cpp
         UIProcess/ProvisionalPageProxy.cpp
         UIProcess/RemotePageProxy.cpp
         UIProcess/WebBackForwardList.cpp
@@ -967,38 +1007,38 @@ if (SWIFT_REQUIRED)
         ${WebKit_DERIVED_SOURCES_DIR}/UIProcess/WebBackForwardListMessageReceiver.cpp
         ${WebKit_DERIVED_SOURCES_DIR}/Shared/IPCTesterReceiverMessageReceiver.cpp
     )
-    if (NOT WIN32)
+    if (NOT WIN32 AND NOT PORT STREQUAL "WPE")
         list(APPEND WebKit_SWIFT_INTEROP_SOURCES UIProcess/ViewGestureController.cpp)
     endif ()
     if (APPLE)
         list(APPEND WebKit_SWIFT_INTEROP_SOURCES
             UIProcess/API/ios/WKWebViewIOS.mm
             UIProcess/API/mac/WKWebViewMac.mm
+
+            UIProcess/PhoneNumberPossession/Cocoa/WebPhoneNumberPossessionCoordinatorProxyCocoa.mm
+
             UIProcess/ios/ViewGestureControllerIOS.mm
             UIProcess/mac/ViewGestureControllerMac.mm
             UIProcess/mac/WebViewImpl.mm
-
-            UIProcess/mac/AppKitGestures/WKAppKitGestureController.mm
         )
     endif ()
     foreach (_f IN LISTS WebKit_SWIFT_INTEROP_SOURCES)
         cmake_path(GET _f FILENAME _fn)
         list(APPEND WebKit_UNIFIED_SOURCE_EXCLUDES "(^|[/\\\\])${_fn}( |$)")
     endforeach ()
-
-    # FIXME(rdar://177840132): swiftc -emit-dependencies records imported
-    # clang modulemaps, but sometimes skips individual C++ headers.
-    file(STRINGS "${WebKit_SWIFT_INTEROP_MODULE_PATH}/module.modulemap" _mm_lines REGEX "header \"")
-    foreach (_l IN LISTS _mm_lines)
-        string(REGEX REPLACE ".*header \"(.*)\".*" "\\1" _h "${_l}")
-        cmake_path(ABSOLUTE_PATH _h BASE_DIRECTORY "${WebKit_SWIFT_INTEROP_MODULE_PATH}" NORMALIZE)
-        list(APPEND WebKit_SWIFT_INTEROP_HEADERS "${_h}")
-    endforeach ()
 endif ()
 
 WEBKIT_SETUP_SWIFT_AND_GENERATE_SWIFT_CPP_INTEROP_HEADER(WebKit WebKit
     "${WebKit_SWIFT_INTEROP_MODULE_PATH}"
     "${WebKit_DERIVED_SOURCES_DIR}/WebKit-Swift-Generated.h")
+
+if (SWIFT_REQUIRED)
+    # Every frontend job imports most of WebCore's C++ declarations, at a cost
+    # of seconds of CPU time and gigabytes of memory, before compiling anything.
+    # One batch per core repeats that work for each core and competes with the
+    # C++ compiles for memory, so use fewer, larger batches.
+    webkit_target_add_swift_options(WebKit "-driver-batch-count 4")
+endif ()
 
 if (WebKit_PUBLIC_FRAMEWORK_HEADERS)
     WEBKIT_COPY_FILES(WebKit_CopyHeaders
@@ -1018,6 +1058,11 @@ if (WebKit_PRIVATE_FRAMEWORK_HEADERS)
     if (NOT USE_HEADER_MAPS)
         list(APPEND WebKit_INTERFACE_DEPENDENCIES WebKit_CopyPrivateHeaders)
     endif ()
+endif ()
+
+# PlatformCocoa.cmake migrates WebCore and WebKitLegacy headers in beside these.
+if (TARGET WebKit_MigrateHeaders)
+    add_dependencies(WebKit_MigrateHeaders WebKit_CopyHeaders WebKit_CopyPrivateHeaders)
 endif ()
 
 # Helper macro which wraps the generate-message-receiver.py script
@@ -1060,8 +1105,10 @@ macro(GENERATE_MESSAGE_SOURCES _output_source _inputs)
 
     list(APPEND ${_output_source}
         ${WebKit_DERIVED_SOURCES_DIR}/MessageArgumentDescriptions.cpp
-        ${WebKit_DERIVED_SOURCES_DIR}/MessageNames.cpp
     )
+    if (NOT WebKit_USE_PLATFORM_SUBTARGET)
+        list(APPEND ${_output_source} ${WebKit_DERIVED_SOURCES_DIR}/MessageNames.cpp)
+    endif ()
 
     set(_messages_stage_dir ${WebKit_DERIVED_SOURCES_DIR}/.messages-stage)
     # copy_if_different (rather than copy_directory_if_different, which is unavailable on
@@ -1081,10 +1128,15 @@ macro(GENERATE_MESSAGE_SOURCES _output_source _inputs)
             ${WEBKIT_DIR}/Scripts/webkit/__init__.py
             ${WEBKIT_DIR}/Scripts/webkit/messages.py
             ${WEBKIT_DIR}/Scripts/webkit/model.py
+            ${WEBKIT_DIR}/Scripts/webkit/opaque_ipc_types.py
+            ${WEBKIT_DIR}/Scripts/webkit/opaque_ipc_types.tracking.in
             ${WEBKIT_DIR}/Scripts/webkit/parser.py
+            ${WEBKIT_DIR}/Scripts/webkit/swift_types.py
+            ${WEBKIT_DIR}/Scripts/webkit/untrusted_origins.py
             ${_input_files}
+            ${WebKitAdditions_MESSAGES_IN_FILES}
         COMMAND ${CMAKE_COMMAND} -E make_directory ${_messages_stage_dir}
-        COMMAND ${PYTHON_EXECUTABLE} ${WEBKIT_DIR}/Scripts/generate-message-receiver.py --preserve-subdirs ${WEBKIT_DIR} ${_inputs} --output-dir ${_messages_stage_dir}
+        COMMAND ${PYTHON_EXECUTABLE} ${WEBKIT_DIR}/Scripts/generate-message-receiver.py --preserve-subdirs ${WEBKIT_DIR} ${_inputs} ${WebKitAdditions_MESSAGES_IN_ARGS} --output-dir ${_messages_stage_dir}
         ${_messages_copy_commands}
         WORKING_DIRECTORY ${WebKit_DERIVED_SOURCES_DIR}
         VERBATIM
@@ -1113,6 +1165,8 @@ macro(GENERATE_IDL_BINDINGS _output_source _inputs _cpp_inputs)
     unset(_cpp_input_files)
     unset(_outputs)
     unset(_import_names)
+    unset(_supplemental_arguments)
+    unset(_supplemental_files)
     foreach (_file IN ITEMS ${_inputs})
         get_filename_component(_name ${_file} NAME_WE)
         list(APPEND _input_files ${WEBKIT_DIR}/${_file}.idl)
@@ -1123,6 +1177,18 @@ macro(GENERATE_IDL_BINDINGS _output_source _inputs _cpp_inputs)
         )
         list(APPEND _import_names JS${_name}.mm)
         list(APPEND ${_output_source} ${WebKit_DERIVED_SOURCES_DIR}/JS${_name}.h)
+    endforeach ()
+    foreach (_file IN ITEMS ${WebKitAdditions_BINDINGS_IN_FILES})
+        if (EXISTS ${WebKitAdditions_HEADERS_DIR}/${_file}.idl)
+            list(APPEND _input_files ${WebKitAdditions_HEADERS_DIR}/${_file}.idl)
+            list(APPEND _outputs
+                ${WebKit_DERIVED_SOURCES_DIR}/JS${_file}.mm
+
+                ${WebKit_DERIVED_SOURCES_DIR}/JS${_file}.h
+            )
+            list(APPEND _import_names JS${_file}.mm)
+            list(APPEND ${_output_source} ${WebKit_DERIVED_SOURCES_DIR}/JS${_file}.h)
+        endif ()
     endforeach ()
     foreach (_file IN ITEMS ${_cpp_inputs})
         get_filename_component(_name ${_file} NAME_WE)
@@ -1137,6 +1203,30 @@ macro(GENERATE_IDL_BINDINGS _output_source _inputs _cpp_inputs)
         list(APPEND ${_output_source} ${WebKit_DERIVED_SOURCES_DIR}/JS${_name}.h)
     endforeach ()
 
+    set(_supplemental_content)
+    set(_partial_targets)
+    foreach (_pair IN ITEMS ${WebKitAdditions_EXTENSION_PARTIAL_IDLS})
+        string(REPLACE ":" ";" _pair_parts ${_pair})
+        list(GET _pair_parts 0 _partial_target)
+        list(GET _pair_parts 1 _partial_file)
+        if (EXISTS ${WebKitAdditions_HEADERS_DIR}/${_partial_file})
+            list(APPEND _partial_targets ${_partial_target})
+            list(APPEND _partial_files_${_partial_target} ${WebKitAdditions_HEADERS_DIR}/${_partial_file})
+            list(APPEND _supplemental_files ${WebKitAdditions_HEADERS_DIR}/${_partial_file})
+        endif ()
+    endforeach ()
+    list(REMOVE_DUPLICATES _partial_targets)
+    foreach (_partial_target IN ITEMS ${_partial_targets})
+        list(JOIN _partial_files_${_partial_target} " " _partial_line)
+        string(APPEND _supplemental_content "${_partial_target}.idl ${_partial_line}\n")
+    endforeach ()
+    if (_supplemental_content)
+        set(_supplemental_dependency_file ${WebKit_DERIVED_SOURCES_DIR}/WebExtensionSupplementalDependencies.txt)
+        file(GENERATE OUTPUT ${_supplemental_dependency_file} CONTENT "${_supplemental_content}")
+        list(APPEND _supplemental_files ${_supplemental_dependency_file})
+        set(_supplemental_arguments --supplementalDependencyFile ${_supplemental_dependency_file})
+    endif ()
+
     add_custom_command(
         OUTPUT
             ${_outputs}
@@ -1145,13 +1235,14 @@ macro(GENERATE_IDL_BINDINGS _output_source _inputs _cpp_inputs)
         MAIN_DEPENDENCY ${WEBCORE_DIR}/bindings/scripts/generate-bindings-all.pl
         DEPENDS
             ${_input_files}
+            ${_supplemental_files}
            "${WEBCORE_DIR}/bindings/scripts/CodeGenerator.pm"
            "${WEBCORE_DIR}/bindings/scripts/generate-bindings.pl"
            "${WEBCORE_DIR}/bindings/scripts/IDLParser.pm"
            "${WEBKIT_DIR}/WebProcess/Extensions/Bindings/Scripts/CodeGeneratorExtensions.pm"
            "${WEBKIT_DIR}/WebProcess/Extensions/Bindings/Scripts/GenerateImports.pl"
            "${WEBKIT_DIR}/WebProcess/Extensions/Bindings/Scripts/IDLAttributes.json"
-        COMMAND ${PERL_EXECUTABLE} -I "${WEBKIT_DIR}/WebProcess/Extensions/Bindings/Scripts" ${WEBCORE_DIR}/bindings/scripts/generate-bindings.pl --outputDir . --generator Extensions --idlAttributesFile "${WEBKIT_DIR}/WebProcess/Extensions/Bindings/Scripts/IDLAttributes.json" --idlFileNamesList WebExtensionIDLFileNamesList.txt ${_input_files}
+        COMMAND ${PERL_EXECUTABLE} -I "${WEBKIT_DIR}/WebProcess/Extensions/Bindings/Scripts" ${WEBCORE_DIR}/bindings/scripts/generate-bindings.pl --outputDir . --generator Extensions --idlAttributesFile "${WEBKIT_DIR}/WebProcess/Extensions/Bindings/Scripts/IDLAttributes.json" --idlFileNamesList WebExtensionIDLFileNamesList.txt ${_supplemental_arguments} ${_input_files}
         COMMAND ${PERL_EXECUTABLE} "${WEBKIT_DIR}/WebProcess/Extensions/Bindings/Scripts/GenerateImports.pl" --output=JSWebExtensionAPIUnified.mm -- ${_import_names}
         COMMAND ${PERL_EXECUTABLE} "${WEBKIT_DIR}/WebProcess/Extensions/Bindings/Scripts/GenerateImports.pl" --cpp --output=JSWebExtensionAPIUnified.cpp -- ${_cpp_import_names}
         WORKING_DIRECTORY ${WebKit_DERIVED_SOURCES_DIR}
@@ -1171,6 +1262,19 @@ foreach (in_file ${WebCore_SERIALIZATION_IN_FILES})
 endforeach ()
 list(APPEND WebKit_SERIALIZATION_DEPENDENCIES "${WebKit_DERIVED_SOURCES_DIR}/SharedPreferencesForWebProcess.serialization.in")
 list(APPEND WebKit_SERIALIZATION_DEPENDENCIES "${WebKit_DERIVED_SOURCES_DIR}/SecurityFlags.serialization.in")
+set(WebKit_OPAQUE_IPC_TYPES_ADDITIONS_FILES)
+set(WebKit_OPAQUE_IPC_TYPES_ADDITIONS_ARGS)
+if (USE_APPLE_INTERNAL_SDK)
+    foreach (in_file ${WebKitAdditions_SERIALIZATION_IN_FILES})
+        if (EXISTS "${WebKitAdditions_HEADERS_DIR}/${in_file}")
+            list(APPEND WebKit_SERIALIZATION_DEPENDENCIES "${WebKitAdditions_HEADERS_DIR}/${in_file}")
+        endif ()
+    endforeach ()
+    if (EXISTS "${WebKitAdditions_HEADERS_DIR}/OpaqueIPCTypesAdditions.tracking.in")
+        list(APPEND WebKit_OPAQUE_IPC_TYPES_ADDITIONS_FILES "${WebKitAdditions_HEADERS_DIR}/OpaqueIPCTypesAdditions.tracking.in")
+        list(APPEND WebKit_OPAQUE_IPC_TYPES_ADDITIONS_ARGS "--opaque-ipc-types-tracking-file=${WebKitAdditions_HEADERS_DIR}/OpaqueIPCTypesAdditions.tracking.in")
+    endif ()
+endif ()
 
 list(APPEND WebKit_DERIVED_SOURCES
     ${WebKit_DERIVED_SOURCES_DIR}/GeneratedSerializers.h
@@ -1190,13 +1294,18 @@ list(APPEND WebKit_DERIVED_SOURCES
     ${WebKit_DERIVED_SOURCES_DIR}/GeneratedSerializersUIProcess.${WebKit_GENERATED_SERIALIZERS_SUFFIX}
     ${WebKit_DERIVED_SOURCES_DIR}/GeneratedSerializersCommon.${WebKit_GENERATED_SERIALIZERS_SUFFIX}
     ${WebKit_DERIVED_SOURCES_DIR}/SerializedTypeInfo.${WebKit_GENERATED_SERIALIZERS_SUFFIX}
-    ${WebKit_DERIVED_SOURCES_DIR}/WebKitPlatformGeneratedSerializers.${WebKit_GENERATED_SERIALIZERS_SUFFIX}
     ${WebKit_DERIVED_SOURCES_DIR}/JSWebExtensionAPIUnified.cpp
 )
+if (WebKit_USE_PLATFORM_SUBTARGET)
+    list(APPEND WebKitPlatform_SOURCES ${WebKit_DERIVED_SOURCES_DIR}/WebKitPlatformGeneratedSerializers.${WebKit_GENERATED_SERIALIZERS_SUFFIX})
+else ()
+    list(APPEND WebKit_DERIVED_SOURCES ${WebKit_DERIVED_SOURCES_DIR}/WebKitPlatformGeneratedSerializers.${WebKit_GENERATED_SERIALIZERS_SUFFIX})
+endif ()
 
 set(_serializers_stage_dir ${WebKit_DERIVED_SOURCES_DIR}/.serializers-stage)
 set(_serializers_outputs
     GeneratedSerializers.h
+    GeneratedSerializers.swift
     GeneratedSerializersShared.${WebKit_GENERATED_SERIALIZERS_SUFFIX}
     GeneratedSerializersSharedExtensions.${WebKit_GENERATED_SERIALIZERS_SUFFIX}
     GeneratedSerializersSharedWebGPU.${WebKit_GENERATED_SERIALIZERS_SUFFIX}
@@ -1226,15 +1335,21 @@ foreach (_rel IN LISTS _serializers_outputs)
     list(APPEND _serializers_absolute_outputs ${WebKit_DERIVED_SOURCES_DIR}/${_rel})
     list(APPEND _serializers_copy_commands COMMAND ${CMAKE_COMMAND} -E copy_if_different ${_serializers_stage_dir}/${_rel} ${WebKit_DERIVED_SOURCES_DIR}/${_rel})
 endforeach ()
+set(_serializers_input_files_rsp ${WebKit_DERIVED_SOURCES_DIR}/GeneratedSerializersInputFiles.rsp)
+string(JOIN "\n" _serializers_input_files_rsp_content ${WebKit_SERIALIZATION_DEPENDENCIES} ${WebKit_OPAQUE_IPC_TYPES_ADDITIONS_ARGS})
+file(GENERATE OUTPUT ${_serializers_input_files_rsp} CONTENT "${_serializers_input_files_rsp_content}\n")
 add_custom_command(
     OUTPUT
         ${_serializers_absolute_outputs}
     MAIN_DEPENDENCY ${WEBKIT_DIR}/Scripts/generate-serializers.py
     DEPENDS
         ${WEBKIT_DIR}/Scripts/webkit/opaque_ipc_types.py
+        ${WEBKIT_DIR}/Scripts/webkit/swift_types.py
         ${WebKit_SERIALIZATION_DEPENDENCIES}
+        ${WebKit_OPAQUE_IPC_TYPES_ADDITIONS_FILES}
+        ${_serializers_input_files_rsp}
     COMMAND ${CMAKE_COMMAND} -E make_directory ${_serializers_stage_dir}
-    COMMAND ${PYTHON_EXECUTABLE} ${WEBKIT_DIR}/Scripts/generate-serializers.py ${WebKit_GENERATED_SERIALIZERS_SUFFIX} --split-by-directory ${WebKit_SERIALIZATION_DEPENDENCIES} --output-dir ${_serializers_stage_dir}
+    COMMAND ${PYTHON_EXECUTABLE} ${WEBKIT_DIR}/Scripts/generate-serializers.py ${WebKit_GENERATED_SERIALIZERS_SUFFIX} --split-by-directory @${_serializers_input_files_rsp} --output-dir ${_serializers_stage_dir}
     ${_serializers_copy_commands}
     WORKING_DIRECTORY ${WebKit_DERIVED_SOURCES_DIR}
     VERBATIM
@@ -1302,25 +1417,36 @@ set(WebKit_WEBDRIVER_BIDI_PROTOCOL_GENERATOR_INPUTS
     ${WEBKIT_DIR}/UIProcess/Automation/protocol/BidiBrowser.json
     ${WEBKIT_DIR}/UIProcess/Automation/protocol/BidiBrowsingContext.json
     ${WEBKIT_DIR}/UIProcess/Automation/protocol/BidiDigitalCredentials.json
+    ${WEBKIT_DIR}/UIProcess/Automation/protocol/BidiEmulation.json
+    ${WEBKIT_DIR}/UIProcess/Automation/protocol/BidiInput.json
     ${WEBKIT_DIR}/UIProcess/Automation/protocol/BidiLog.json
+    ${WEBKIT_DIR}/UIProcess/Automation/protocol/BidiNetwork.json
     ${WEBKIT_DIR}/UIProcess/Automation/protocol/BidiPermissions.json
     ${WEBKIT_DIR}/UIProcess/Automation/protocol/BidiScript.json
     ${WEBKIT_DIR}/UIProcess/Automation/protocol/BidiSession.json
     ${WEBKIT_DIR}/UIProcess/Automation/protocol/BidiStorage.json
 )
 
+set(_platform_defines_file_arg)
+if (WEBKIT_PLATFORM_FEATURE_DEFINES_FILE)
+    set(_platform_defines_file_arg --defines-file ${WEBKIT_PLATFORM_FEATURE_DEFINES_FILE})
+endif ()
+
+set(WebKit_WEBDRIVER_BIDI_PROTOCOL ${WebKit_DERIVED_SOURCES_DIR}/CombinedWebDriverBidiDomains.json)
 add_custom_command(
-    OUTPUT ${WebKit_DERIVED_SOURCES_DIR}/CombinedWebDriverBidiDomains.json
+    OUTPUT ${WebKit_WEBDRIVER_BIDI_PROTOCOL}
     MAIN_DEPENDENCY ${JavaScriptCore_SCRIPTS_DIR}/generate-combined-inspector-json.py
-    DEPENDS ${WebKit_WEBDRIVER_BIDI_PROTOCOL_GENERATOR_INPUTS}
-    COMMAND ${PYTHON_EXECUTABLE} ${JavaScriptCore_SCRIPTS_DIR}/generate-combined-inspector-json.py ${WebKit_WEBDRIVER_BIDI_PROTOCOL_GENERATOR_INPUTS} "${FEATURE_DEFINES_WITH_SPACE_SEPARATOR}" > ${WebKit_DERIVED_SOURCES_DIR}/CombinedWebDriverBidiDomains.json
+    DEPENDS ${WebKit_WEBDRIVER_BIDI_PROTOCOL_GENERATOR_INPUTS} ${WEBKIT_PLATFORM_FEATURE_DEFINES_FILE}
+    COMMAND ${PYTHON_EXECUTABLE} ${JavaScriptCore_SCRIPTS_DIR}/generate-combined-inspector-json.py ${_platform_defines_file_arg} ${WebKit_WEBDRIVER_BIDI_PROTOCOL_GENERATOR_INPUTS} "${FEATURE_DEFINES_WITH_SPACE_SEPARATOR}" > ${WebKit_WEBDRIVER_BIDI_PROTOCOL}
     VERBATIM)
+
+add_custom_target(WebDriverBidiProtocol DEPENDS ${WebKit_WEBDRIVER_BIDI_PROTOCOL})
 
 add_custom_command(
     OUTPUT ${WebKit_DERIVED_SOURCES_DIR}/WebDriverBidiBackendDispatchers.h ${WebKit_DERIVED_SOURCES_DIR}/WebDriverBidiBackendDispatchers.cpp ${WebKit_DERIVED_SOURCES_DIR}/WebDriverBidiProtocolObjects.h ${WebKit_DERIVED_SOURCES_DIR}/WebDriverBidiProtocolObjects.cpp ${WebKit_DERIVED_SOURCES_DIR}/WebDriverBidiFrontendDispatchers.h ${WebKit_DERIVED_SOURCES_DIR}/WebDriverBidiFrontendDispatchers.cpp
-    MAIN_DEPENDENCY ${WebKit_DERIVED_SOURCES_DIR}/CombinedWebDriverBidiDomains.json
-    DEPENDS ${WebKit_JSON_RPC_PROTOCOL_GENERATOR_SCRIPTS}
-    COMMAND ${PYTHON_EXECUTABLE} ${PROTOCOL_GENERATOR_SCRIPTS_DIR}/generate-inspector-protocol-bindings.py --outputDir "${WebKit_DERIVED_SOURCES_DIR}" --framework WebDriverBidi ${WebKit_AUTOMATION_PROTOCOL_GENERATOR_EXTRA_FLAGS} --backend ${WebKit_DERIVED_SOURCES_DIR}/CombinedWebDriverBidiDomains.json
+    MAIN_DEPENDENCY ${WebKit_WEBDRIVER_BIDI_PROTOCOL}
+    DEPENDS WebDriverBidiProtocol ${WebKit_JSON_RPC_PROTOCOL_GENERATOR_SCRIPTS}
+    COMMAND ${PYTHON_EXECUTABLE} ${PROTOCOL_GENERATOR_SCRIPTS_DIR}/generate-inspector-protocol-bindings.py --outputDir "${WebKit_DERIVED_SOURCES_DIR}" --framework WebDriverBidi ${WebKit_AUTOMATION_PROTOCOL_GENERATOR_EXTRA_FLAGS} --backend ${WebKit_WEBDRIVER_BIDI_PROTOCOL}
     VERBATIM)
 
 list(APPEND WebKit_HEADERS
@@ -1379,13 +1505,14 @@ set(WebKit_WEB_PREFERENCES_TEMPLATES
 
 set(WebKit_WEB_PREFERENCES
     ${WTF_SCRIPTS_DIR}/Preferences/UnifiedWebPreferences.yaml
+    ${WEB_PREFERENCES_ADDITIONS}
 )
 
 set_source_files_properties(${WebKit_WEB_PREFERENCES} PROPERTIES GENERATED TRUE)
 
 add_custom_command(
     OUTPUT ${WebKit_DERIVED_SOURCES_DIR}/SharedPreferencesForWebProcess.h ${WebKit_DERIVED_SOURCES_DIR}/SharedPreferencesForWebProcess.cpp ${WebKit_DERIVED_SOURCES_DIR}/SharedPreferencesForWebProcess.serialization.in ${WebKit_DERIVED_SOURCES_DIR}/WebPageUpdatePreferences.cpp ${WebKit_DERIVED_SOURCES_DIR}/WebPreferencesDefinitions.h ${WebKit_DERIVED_SOURCES_DIR}/WebPreferencesFeatures.cpp ${WebKit_DERIVED_SOURCES_DIR}/WebPreferencesGetterSetters.cpp ${WebKit_DERIVED_SOURCES_DIR}/WebPreferencesKeys.cpp ${WebKit_DERIVED_SOURCES_DIR}/WebPreferencesKeys.h ${WebKit_DERIVED_SOURCES_DIR}/WebPreferencesStoreDefaultsMap.cpp
-    DEPENDS ${WebKit_WEB_PREFERENCES_TEMPLATES} ${WebKit_WEB_PREFERENCES} WTF_CopyPreferences
+    DEPENDS ${WebKit_WEB_PREFERENCES_TEMPLATES} ${WebKit_WEB_PREFERENCES} WTF_CopyPreferences ${WEBKITADDITIONS_HEADERS_DEPENDENCIES}
     COMMAND ${Ruby_EXECUTABLE} ${WTF_SCRIPTS_DIR}/GeneratePreferences.rb --frontend WebKit --outputDir "${WebKit_DERIVED_SOURCES_DIR}" --template "$<JOIN:${WebKit_WEB_PREFERENCES_TEMPLATES},;--template;>" ${WebKit_WEB_PREFERENCES}
     COMMAND_EXPAND_LISTS
     VERBATIM)
@@ -1432,12 +1559,6 @@ list(APPEND WebKit_SOURCES
     ${WebKit_DERIVED_SOURCES_DIR}/SecurityFlags.cpp
 )
 
-if (ENABLE_SWIFT_DEMO_URI_SCHEME)
-    list(APPEND WebKit_SOURCES
-        ${WEBKIT_DIR}/UIProcess/SwiftDemoLogo.swift
-    )
-endif ()
-
 if (ENABLE_BACK_FORWARD_LIST_SWIFT)
     set_source_files_properties(
         ${WebKit_DERIVED_SOURCES_DIR}/WebBackForwardListMessageReceiver.swift
@@ -1445,8 +1566,18 @@ if (ENABLE_BACK_FORWARD_LIST_SWIFT)
     list(APPEND WebKit_SOURCES
         ${WebKit_DERIVED_SOURCES_DIR}/WebBackForwardListMessageReceiver.swift
         ${WEBKIT_DIR}/Shared/API/APIArray.swift
-        ${WEBKIT_DIR}/UIProcess/StdlibExtras.swift
         ${WEBKIT_DIR}/UIProcess/WebBackForwardList.swift
+    )
+endif ()
+
+if (ENABLE_BACK_FORWARD_LIST_SWIFT OR ENABLE_IPC_TESTING_SWIFT)
+    set_source_files_properties(
+        ${WebKit_DERIVED_SOURCES_DIR}/GeneratedSerializers.swift
+        PROPERTIES GENERATED TRUE)
+    list(APPEND WebKit_SOURCES
+        ${WEBKIT_DIR}/Platform/IPC/MessageCheck.swift
+        ${WEBKIT_DIR}/Platform/IPC/SwiftCoding.swift
+        ${WebKit_DERIVED_SOURCES_DIR}/GeneratedSerializers.swift
     )
 endif ()
 
@@ -1462,19 +1593,31 @@ if (SWIFT_REQUIRED)
         ${WebKit_DERIVED_SOURCES_DIR}/IPCTesterReceiverMessageReceiver.swift
         PROPERTIES GENERATED TRUE)
     list(APPEND WebKit_SOURCES
+        ${WEBKIT_DIR}/Platform/Logging.swift
+        ${WEBKIT_DIR}/Shared/Concurrency+Extras.swift
         ${WEBKIT_DIR}/Shared/Foundation+Extras.swift
         ${WEBKIT_DIR}/Shared/IPCTesterReceiver.swift
-        ${WEBKIT_DIR}/Shared/WTFCompletionHandler+Extras.swift
+        ${WEBKIT_DIR}/Shared/RunJavaScriptResult.swift
         ${WEBKIT_DIR}/Shared/WTFExpected+Extras.swift
+        ${WEBKIT_DIR}/UIProcess/StdlibExtras.swift
         ${WebKit_DERIVED_SOURCES_DIR}/IPCTesterReceiverMessageReceiver.swift
     )
 endif ()
 
 list(APPEND WebKit_SOURCES ${WebKit_DERIVED_SOURCES})
 
+if (SWIFT_REQUIRED)
+    # WebKit_SwiftCxxHeader is created in a deferred call.
+    add_custom_target(WebKit_DerivedHeadersForSwift DEPENDS ${WebKit_HEADERS} ${WebKit_DERIVED_SOURCES})
+    cmake_language(DEFER CALL add_dependencies WebKit_SwiftCxxHeader WebKit_DerivedHeadersForSwift)
+endif ()
+
 WEBKIT_COMPUTE_SOURCES(WebKit)
 if (DEFINED WebKit_SWIFT_INTEROP_SOURCES)
     list(REMOVE_ITEM WebKit_SOURCES ${WebKit_SWIFT_INTEROP_SOURCES})
+endif ()
+if (WebKit_USE_PLATFORM_SUBTARGET)
+    WEBKIT_COMPUTE_SOURCES(WebKitPlatform)
 endif ()
 
 WEBKIT_DEFINE_SUBTARGET_WITH_PREFIX(WebKit WebKitUIProcess
@@ -1504,14 +1647,41 @@ if (USE_APPLE_INTERNAL_SDK)
 endif ()
 WEBKIT_ADD_PREFIX_HEADER(WebKit WebKitPrefix.h PREFIX_LANGUAGES CXX OBJCXX)
 
-if (SWIFT_REQUIRED AND WEBKIT_SDK_IS_MACOS)
-    WEBKIT_ADD_SWIFT_PREWARM(WebKit SwiftPrewarmMac.swift)
+if (APPLE AND USE_LIBWEBRTC)
+    target_link_options(WebKit PRIVATE
+        "LINKER:-weak_library,$<TARGET_FILE:webrtc>")
+    add_dependencies(WebKit webrtc)
+endif ()
+
+if (SWIFT_REQUIRED)
+    if (WEBKIT_PLATFORM_MAC)
+        WEBKIT_ADD_SWIFT_PREWARM(WebKit SwiftPrewarmMac.swift
+            RESPONSE_FILES "${CMAKE_CURRENT_BINARY_DIR}/WebKit.platform-swift-args.resp" "${_swift_tba_resp}")
+        # _WebKit_SwiftUI has no C++ interop either, so it shares WebKitSwift's modules.
+        WEBKIT_ADD_SWIFT_PREWARM(WebKitSwift SwiftPrewarmObjCMac.swift
+            RESPONSE_FILES "${CMAKE_CURRENT_BINARY_DIR}/WebKit.platform-swift-args.resp")
+        add_dependencies(_WebKit_SwiftUI SwiftPrewarmObjCMac)
+        # Nothing reads these modules before WebKit's Swift is compiled. Build them once the
+        # C++ compiles drain, while WebKit's dependency scan leaves the machine idle, instead
+        # of slowing down the C++ compiles and the Swift chain that leads to WebKit.
+        WEBKIT_ORDER_SWIFT_COMPILE_AFTER(SwiftPrewarmObjCMac PAL)
+    elseif (WEBKIT_SDK_IS_IOS_FAMILY AND NOT WEBKIT_SDK_IS_MACCATALYST)
+        WEBKIT_ADD_SWIFT_PREWARM(WebKit SwiftPrewarmIOS.swift
+            RESPONSE_FILES "${CMAKE_CURRENT_BINARY_DIR}/WebKit.platform-swift-args.resp" "${_swift_tba_resp}")
+        WEBKIT_ADD_SWIFT_PREWARM(WebKitSwift SwiftPrewarmObjCIOS.swift
+            RESPONSE_FILES "${CMAKE_CURRENT_BINARY_DIR}/WebKit.platform-swift-args.resp" "${_swift_tba_resp}")
+        add_dependencies(_WebKit_SwiftUI SwiftPrewarmObjCIOS)
+        WEBKIT_ORDER_SWIFT_COMPILE_AFTER(SwiftPrewarmObjCIOS PAL)
+    endif ()
 endif ()
 
 if (DEFINED WebKit_SWIFT_INTEROP_SOURCES)
     WEBKIT_DEFINE_SUBTARGET(WebKit_SwiftInterop WebKit ${WebKit_SWIFT_INTEROP_SOURCES})
     WEBKIT_REUSE_PREFIX_HEADER(WebKit_SwiftInterop WebKit WebKitPrefix.h PREFIX_LANGUAGES CXX OBJCXX)
     target_compile_definitions(WebKit_SwiftInterop PRIVATE WK_COMPILING_SWIFT_INTEROP_SUBTARGET)
+    # Generate the derived headers (e.g. *Messages.h) first. This target is kept
+    # out of the WebKit build order (see below), so it would not wait for them.
+    add_dependencies(WebKit_SwiftInterop WebKit_DerivedHeadersForSwift)
     # Feed objects into the WebKit link via a response file + LINK_DEPENDS so
     # cmake_object_order_depends_target_WebKit doesn't pick up this sub-target
     # (and through it, WebKit_SwiftCxxHeader).
@@ -1529,35 +1699,59 @@ if (WebKit_ARC_SOURCES)
     target_sources(WebKit PRIVATE $<TARGET_OBJECTS:WebKitARC>)
 endif ()
 
-list(APPEND WebProcess_PRIVATE_INCLUDE_DIRECTORIES $<TARGET_PROPERTY:WebKit,INCLUDE_DIRECTORIES>)
-WEBKIT_EXECUTABLE(WebProcess)
-WEBKIT_REUSE_PREFIX_HEADER(WebProcess WebKit WebKitPrefix.h PREFIX_LANGUAGES CXX)
-
-if (WebProcess_RESOURCES)
-    add_custom_command(TARGET WebProcess POST_BUILD
-        COMMAND rc -o WebProcess.rsrc ${WEBKIT_DIR}/WebProcess/haiku/WebProcess.rdef
-        COMMAND xres -o ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/WebProcess WebProcess.rsrc
-        COMMAND mimeset -f ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/WebProcess
-        DEPENDS ${WebProcess_RESOURCES}
-        VERBATIM)
+if (WebKit_USE_PLATFORM_SUBTARGET)
+    WEBKIT_DEFINE_SUBTARGET(WebKitPlatform WebKit ${WebKitPlatform_SOURCES})
+    # PREFIX_NO_CODEGEN needed for TestIPC: it does not link against full
+    # WebKit, so it doesn't get the PCH object.
+    WEBKIT_ADD_PREFIX_HEADER(WebKitPlatform WebKitPrefix.h PREFIX_NO_CODEGEN PREFIX_LANGUAGES CXX OBJCXX)
+    target_sources(WebKit PRIVATE $<TARGET_OBJECTS:WebKitPlatform>)
+    if (WebKitPlatform_ARC_SOURCES)
+        WEBKIT_DEFINE_SUBTARGET(WebKitPlatformARC WebKit ${WebKitPlatform_ARC_SOURCES})
+        target_compile_options(WebKitPlatformARC PRIVATE -fobjc-arc)
+        WEBKIT_ADD_PREFIX_HEADER(WebKitPlatformARC WebKitPrefix.h PREFIX_NO_CODEGEN PREFIX_LANGUAGES OBJCXX)
+        target_sources(WebKit PRIVATE $<TARGET_OBJECTS:WebKitPlatformARC>)
+    endif ()
 endif ()
 
-list(APPEND NetworkProcess_PRIVATE_INCLUDE_DIRECTORIES $<TARGET_PROPERTY:WebKit,INCLUDE_DIRECTORIES>)
-WEBKIT_EXECUTABLE(NetworkProcess)
-WEBKIT_REUSE_PREFIX_HEADER(NetworkProcess WebKit WebKitPrefix.h PREFIX_LANGUAGES CXX)
+if (WEBKIT_SDK_IS_MACOS OR WEBKIT_SDK_IS_IOS_FAMILY)
+    # Must run before the WEBKIT_EXECUTABLE() calls below, which read the code
+    # signing properties it sets on each service.
+    WEBKIT_DEFINE_AUXILIARY_PROCESSES()
+endif ()
 
-if (ENABLE_GPU_PROCESS)
-    list(APPEND GPUProcess_PRIVATE_INCLUDE_DIRECTORIES $<TARGET_PROPERTY:WebKit,INCLUDE_DIRECTORIES>)
-    WEBKIT_EXECUTABLE(GPUProcess)
-    WEBKIT_REUSE_PREFIX_HEADER(GPUProcess WebKit WebKitPrefix.h PREFIX_LANGUAGES CXX)
+if (NOT USE_EXTENSIONKIT)
+    list(APPEND WebProcess_PRIVATE_INCLUDE_DIRECTORIES $<TARGET_PROPERTY:WebKit,INCLUDE_DIRECTORIES>)
+    WEBKIT_EXECUTABLE(WebProcess)
+    WEBKIT_REUSE_PREFIX_HEADER(WebProcess WebKit WebKitPrefix.h PREFIX_LANGUAGES CXX)
+
+    if (WebProcess_RESOURCES)
+        add_custom_command(TARGET WebProcess POST_BUILD
+            COMMAND rc -o WebProcess.rsrc ${WEBKIT_DIR}/WebProcess/haiku/WebProcess.rdef
+            COMMAND xres -o ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/WebProcess WebProcess.rsrc
+            COMMAND mimeset -f ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/WebProcess
+            DEPENDS ${WebProcess_RESOURCES}
+            VERBATIM)
+    endif ()
+
+    list(APPEND NetworkProcess_PRIVATE_INCLUDE_DIRECTORIES $<TARGET_PROPERTY:WebKit,INCLUDE_DIRECTORIES>)
+    WEBKIT_EXECUTABLE(NetworkProcess)
+    WEBKIT_REUSE_PREFIX_HEADER(NetworkProcess WebKit WebKitPrefix.h PREFIX_LANGUAGES CXX)
+
+    if (ENABLE_GPU_PROCESS)
+        list(APPEND GPUProcess_PRIVATE_INCLUDE_DIRECTORIES $<TARGET_PROPERTY:WebKit,INCLUDE_DIRECTORIES>)
+        WEBKIT_EXECUTABLE(GPUProcess)
+        WEBKIT_REUSE_PREFIX_HEADER(GPUProcess WebKit WebKitPrefix.h PREFIX_LANGUAGES CXX)
+    endif ()
 endif ()
 
 if (COMPILER_IS_GCC_OR_CLANG)
     WEBKIT_ADD_TARGET_CXX_FLAGS(WebKit -Wno-unused-parameter)
-    WEBKIT_ADD_TARGET_CXX_FLAGS(WebProcess -Wno-unused-parameter)
-    WEBKIT_ADD_TARGET_CXX_FLAGS(NetworkProcess -Wno-unused-parameter)
-    if (ENABLE_GPU_PROCESS)
-        WEBKIT_ADD_TARGET_CXX_FLAGS(GPUProcess -Wno-unused-parameter)
+    if (NOT USE_EXTENSIONKIT)
+        WEBKIT_ADD_TARGET_CXX_FLAGS(WebProcess -Wno-unused-parameter)
+        WEBKIT_ADD_TARGET_CXX_FLAGS(NetworkProcess -Wno-unused-parameter)
+        if (ENABLE_GPU_PROCESS)
+            WEBKIT_ADD_TARGET_CXX_FLAGS(GPUProcess -Wno-unused-parameter)
+        endif ()
     endif ()
 endif ()
 
@@ -1567,23 +1761,7 @@ if (APPLE)
         PROPERTY LINK_LIBRARY_OVERRIDE_WebKitLegacy REEXPORT_FRAMEWORK)
 endif ()
 
-if (WEBKIT_SDK_IS_MACOS OR WEBKIT_SDK_IS_IOS_FAMILY)
-    WEBKIT_DEFINE_XPC_SERVICES()
-    # XPC services have a link dependency on WebKit, but for codesigning we
-    # need the reverse. The service bundles all sign, and then WebKit.framework
-    # can sign.
-    if (WEBKIT_SDK_IS_MACOS)
-        # FIXME: iOS build does not use the shared codesigning macros for
-        # extension processes.
-        add_dependencies(WebKit_CodeSign
-            WebProcess_CodeSign
-            WebProcessEnhancedSecurity_CodeSign
-            WebProcessCaptivePortal_CodeSign
-            NetworkProcess_CodeSign
-            GPUProcess_CodeSign
-        )
-    endif ()
-else ()
+if (NOT APPLE)
     if (NOT ANDROID)
         WEBKIT_POPULATE_LIBRARY_VERSION(WEBKIT)
         set_target_properties(WebKit PROPERTIES VERSION ${WEBKIT_VERSION} SOVERSION ${WEBKIT_VERSION_MAJOR})

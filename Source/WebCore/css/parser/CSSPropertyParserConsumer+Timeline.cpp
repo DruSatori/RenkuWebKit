@@ -41,8 +41,7 @@
 #include "StyleSingleAnimationRange.h"
 #include "StyleViewTimelineInsetItem.h"
 
-namespace WebCore {
-namespace CSSPropertyParserHelpers {
+namespace WebCore::CSSPropertyParserHelpers {
 
 bool isTimelineRangeName(CSSValueID id)
 {
@@ -51,13 +50,13 @@ bool isTimelineRangeName(CSSValueID id)
     // https://drafts.csswg.org/scroll-animations-1/#view-timelines-ranges
 
     return identMatches<
-        CSSValueCover,
-        CSSValueContain,
-        CSSValueEntry,
-        CSSValueExit,
-        CSSValueEntryCrossing,
-        CSSValueExitCrossing,
-        CSSValueScroll
+        CSSValueID::Cover,
+        CSSValueID::Contain,
+        CSSValueID::Entry,
+        CSSValueID::Exit,
+        CSSValueID::EntryCrossing,
+        CSSValueID::ExitCrossing,
+        CSSValueID::Scroll
     >(id);
 }
 
@@ -68,7 +67,7 @@ static RefPtr<CSSValue> consumeTimelineRangeName(CSSParserTokenRange& range)
     return nullptr;
 }
 
-std::optional<Style::SingleAnimationRangeName> parseTimelineRangeNameRaw(const String& rangeString)
+std::optional<Style::SingleAnimationRangeName> parseTimelineRangeNameRaw(StringView rangeString)
 {
     if (rangeString == "cover"_s)
         return Style::SingleAnimationRangeName::Cover;
@@ -87,7 +86,7 @@ std::optional<Style::SingleAnimationRangeName> parseTimelineRangeNameRaw(const S
     return std::nullopt;
 }
 
-std::optional<Style::SingleAnimationRangeName> parseTimelineRangeNameOrNormalRaw(const String& rangeString)
+std::optional<Style::SingleAnimationRangeName> parseTimelineRangeNameOrNormalRaw(StringView rangeString)
 {
     if (rangeString == "normal"_s)
         return Style::SingleAnimationRangeName::Normal;
@@ -101,7 +100,7 @@ RefPtr<CSSValue> consumeAnimationTimelineScroll(CSSParserTokenRange& range, CSS:
     // <axis> = block | inline | x | y
     // https://drafts.csswg.org/scroll-animations-1/#scroll-notation
 
-    if (range.peek().type() != FunctionToken || range.peek().functionId() != CSSValueScroll)
+    if (range.peek().type() != FunctionToken || range.peek().functionId() != CSSValueID::Scroll)
         return nullptr;
 
     auto args = consumeFunction(range);
@@ -130,7 +129,7 @@ RefPtr<CSSValue> consumeAnimationTimelineView(CSSParserTokenRange& range, CSS::P
     // <'view-timeline-inset'> = [ [ auto | <length-percentage> ]{1,2} ]#
     // https://drafts.csswg.org/scroll-animations-1/#view-notation
 
-    if (range.peek().type() != FunctionToken || range.peek().functionId() != CSSValueView)
+    if (range.peek().type() != FunctionToken || range.peek().functionId() != CSSValueID::View)
         return nullptr;
 
     auto args = consumeFunction(range);
@@ -170,7 +169,7 @@ RefPtr<CSSValue> consumeSingleViewTimelineInsetItem(CSSParserTokenRange& range, 
     return startInset;
 }
 
-std::optional<Style::ViewTimelineInsetItem> parseAbsoluteSingleViewTimelineInsetItemRaw(const String& string, const CSSParserContext& context, const Document& document)
+std::optional<Style::ViewTimelineInsetItem> parseAbsoluteSingleViewTimelineInsetItemRaw(StringView string, const CSSParserContext& context, const Document& document)
 {
     auto tokenizer = CSSTokenizer(string);
     auto range = tokenizer.tokenRange();
@@ -217,7 +216,7 @@ RefPtr<CSSValue> consumeSingleAnimationRange(CSSParserTokenRange& range, CSS::Pr
         );
     };
 
-    if (auto normal = consumeIdent<CSSValueNormal>(range))
+    if (auto normal = consumeIdent<CSSValueID::Normal>(range))
         return normal;
 
     if (auto name = consumeTimelineRangeName(range)) {
@@ -242,7 +241,7 @@ RefPtr<CSSValue> consumeSingleAnimationRangeEnd(CSSParserTokenRange& range, CSS:
 }
 
 template<typename T>
-static std::optional<T> parseAbsoluteSingleAnimationRangeEdgeRaw(const String& string, const CSSParserContext& context, const Document& document)
+static std::optional<T> parseAbsoluteSingleAnimationRangeEdgeRaw(StringView string, const CSSParserContext& context, const Document& document)
 {
     auto tokenizer = CSSTokenizer(string);
     auto range = tokenizer.tokenRange();
@@ -269,15 +268,14 @@ static std::optional<T> parseAbsoluteSingleAnimationRangeEdgeRaw(const String& s
     return Style::toStyleFromCSSValue<T>(*CheckedPtr { dummyState.ptr() }, *parsedValue);
 }
 
-std::optional<Style::SingleAnimationRangeStart> parseAbsoluteSingleAnimationRangeStartRaw(const String& string, const CSSParserContext& context, const Document& document)
+std::optional<Style::SingleAnimationRangeStart> parseAbsoluteSingleAnimationRangeStartRaw(StringView string, const CSSParserContext& context, const Document& document)
 {
     return parseAbsoluteSingleAnimationRangeEdgeRaw<Style::SingleAnimationRangeStart>(string, context, document);
 }
 
-std::optional<Style::SingleAnimationRangeEnd> parseAbsoluteSingleAnimationRangeEndRaw(const String& string, const CSSParserContext& context, const Document& document)
+std::optional<Style::SingleAnimationRangeEnd> parseAbsoluteSingleAnimationRangeEndRaw(StringView string, const CSSParserContext& context, const Document& document)
 {
     return parseAbsoluteSingleAnimationRangeEdgeRaw<Style::SingleAnimationRangeEnd>(string, context, document);
 }
 
-} // namespace CSSPropertyParserHelpers
-} // namespace WebCore
+} // namespace WebCore::CSSPropertyParserHelpers

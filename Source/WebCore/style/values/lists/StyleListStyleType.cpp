@@ -28,47 +28,34 @@
 #include "StyleListStyleType.h"
 
 #include "CSSKeywordValue.h"
-#include "CSSPropertyParserConsumer+CounterStyles.h"
 #include "CSSStringValue.h"
+#include "CSSSymbolsFunctionValue.h"
 #include "CSSValueKeywords.h"
+#include "CSSValuePool.h"
 #include "StyleBuilderChecking.h"
 
-namespace WebCore {
-namespace Style {
-
-ListStyleType::Type ListStyleType::type(const IPCData& data)
-{
-    static_assert(WTF::VariantSizeV<IPCData> == 3);
-    switch (data.index()) {
-    case WTF::alternativeIndexV<NoneData, IPCData>:
-        return Type::None;
-    case WTF::alternativeIndexV<StringData, IPCData>:
-        return Type::String;
-    case WTF::alternativeIndexV<CounterStyleData, IPCData>:
-        return Type::CounterStyle;
-    }
-    RELEASE_ASSERT_NOT_REACHED();
-}
-
-AtomString ListStyleType::identifier(const IPCData& data)
-{
-    return WTF::switchOn(data,
-        [](const NoneData&) -> AtomString {
-            return nullAtom();
-        },
-        [](const StringData& data) -> AtomString {
-            return data.identifier;
-        },
-        [](const CounterStyleData& data) -> AtomString {
-            return data.identifier;
-        }
-    );
-}
+namespace WebCore::Style {
 
 ListStyleType::ListStyleType(const IPCData& data)
-    : m_type { ListStyleType::type(data) }
-    , m_identifier { ListStyleType::identifier(data) }
 {
+    WTF::switchOn(data,
+        [&](const NoneData&) {
+            m_type = Type::None;
+        },
+        [&](const StringData& stringData) {
+            m_type = Type::String;
+            m_identifier = stringData.identifier;
+        },
+        [&](const CounterStyleData& counterStyleData) {
+            m_type = Type::CounterStyle;
+            m_identifier = counterStyleData.identifier;
+        },
+        [&](const SymbolsFunctionData& symbolsFunctionData) {
+            m_type = Type::Symbols;
+            auto symbols = symbolsFunctionData.symbols.map([](auto& symbol) { return String { symbol }; });
+            m_symbolsFunction = { SymbolsParameters { keywordFromSymbolsSystemForSerialization(symbolsFunctionData.system), WTF::move(symbols) } };
+        }
+    );
 }
 
 ListStyleType::IPCData ListStyleType::ipcData() const
@@ -80,28 +67,32 @@ ListStyleType::IPCData ListStyleType::ipcData() const
         return IPCData { StringData { m_identifier } };
     case Type::CounterStyle:
         return IPCData { CounterStyleData { m_identifier } };
+    case Type::Symbols: {
+        auto symbols = m_symbolsFunction->symbols.value.map([](auto& symbol) { return symbol.value; });
+        return IPCData { SymbolsFunctionData { symbolsSystemFromKeyword(m_symbolsFunction->system), WTF::move(symbols) } };
+    }
     }
     RELEASE_ASSERT_NOT_REACHED();
 }
 
 bool ListStyleType::isCircle() const
 {
-    return m_type == Type::CounterStyle && m_identifier == nameString(CSSValueCircle);
+    return m_type == Type::CounterStyle && m_identifier == nameString(CSSValueID::Circle);
 }
 
 bool ListStyleType::isDecimal() const
 {
-    return m_type == Type::CounterStyle && m_identifier == nameString(CSSValueDecimal);
+    return m_type == Type::CounterStyle && m_identifier == nameString(CSSValueID::Decimal);
 }
 
 bool ListStyleType::isDisc() const
 {
-    return m_type == Type::CounterStyle && m_identifier == nameString(CSSValueDisc);
+    return m_type == Type::CounterStyle && m_identifier == nameString(CSSValueID::Disc);
 }
 
 bool ListStyleType::isSquare() const
 {
-    return m_type == Type::CounterStyle && m_identifier == nameString(CSSValueSquare);
+    return m_type == Type::CounterStyle && m_identifier == nameString(CSSValueID::Square);
 }
 
 // MARK: - Conversion
@@ -110,7 +101,7 @@ auto CSSValueConversion<ListStyleType>::operator()(BuilderState& state, const CS
 {
     if (RefPtr keywordValue = dynamicDowncast<CSSKeywordValue>(value)) {
         switch (auto valueID = keywordValue->valueID(); valueID) {
-        case CSSValueNone:
+        case CSSValueID::None:
             return CSS::Keyword::None { };
         default:
             return CounterStyle { CustomIdent { nameStringForSerialization(valueID) } };
@@ -120,6 +111,9 @@ auto CSSValueConversion<ListStyleType>::operator()(BuilderState& state, const CS
     if (RefPtr stringValue = dynamicDowncast<CSSStringValue>(value))
         return toStyleFromCSSValue<String>(state, *stringValue);
 
+    if (RefPtr symbolsFunctionValue = dynamicDowncast<CSSSymbolsFunctionValue>(value))
+        return { toStyle(symbolsFunctionValue->symbolsFunction(), state) };
+
     return CounterStyle { toStyleFromCSSValue<CustomIdent>(state, value) };
 }
 
@@ -128,9 +122,9 @@ auto CSSValueCreation<ListStyleType>::operator()(CSSValuePool& pool, const Style
     return WTF::switchOn(value,
         [&](const CSS::Keyword::None& none) { return Style::createCSSValue(pool, style, none); },
         [&](const CounterStyle& counterStyle) { return Style::createCSSValue(pool, style, counterStyle); },
-        [&](const String& string) { return Style::createCSSValue(pool, style, string); }
+        [&](const String& string) { return Style::createCSSValue(pool, style, string); },
+        [&](const ListStyleType::SymbolsFunction& symbolsFunction) { return Style::createCSSValue(pool, style, symbolsFunction); }
     );
 }
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

@@ -51,7 +51,7 @@ public:
     RefPtr<MediaPlayerPrivateInterface> player() const final;
     void setPlayer(WebCore::MediaPlayerPrivateInterface*) final;
 
-    std::optional<VideoPlaybackQualityMetrics> NODELETE videoPlaybackQualityMetrics();
+    NODELETE std::optional<VideoPlaybackQualityMetrics> videoPlaybackQualityMetrics();
 
     void incrementTotalVideoFrames() { ++m_totalVideoFrames; }
     void incrementDroppedFrames() { ++m_droppedVideoFrames; }
@@ -71,7 +71,7 @@ private:
     MockMediaSourcePrivate(MockMediaPlayerMediaSource&, MediaSourcePrivateClient&);
 
     // MediaSourcePrivate Overrides
-    AddStatus addSourceBuffer(const ContentType&, const MediaSourceConfiguration&, RefPtr<SourceBufferPrivate>&) override;
+    AddStatus addSourceBuffer(const MIMEType&, const MediaSourceConfiguration&, RefPtr<SourceBufferPrivate>&) override;
     void durationChanged(const MediaTime&) override;
 
     void notifyActiveSourceBuffersChanged() final;

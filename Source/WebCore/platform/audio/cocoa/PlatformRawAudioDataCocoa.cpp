@@ -26,7 +26,7 @@
 #include "config.h"
 #include "PlatformRawAudioDataCocoa.h"
 
-#if ENABLE(WEB_CODECS) && USE(AVFOUNDATION)
+#if USE(AVFOUNDATION)
 
 #include "AudioSampleFormat.h"
 #include "CAAudioStreamDescription.h"
@@ -36,7 +36,6 @@
 #include "NotImplemented.h"
 #include "SharedBuffer.h"
 #include "WebAudioBufferList.h"
-#include "WebCodecsAudioDataAlgorithms.h"
 
 #include <CoreAudio/CoreAudioTypes.h>
 #include <wtf/MediaTime.h>
@@ -52,7 +51,7 @@ Ref<PlatformRawAudioData> PlatformRawAudioData::create(Ref<MediaSample>&& sample
     return PlatformRawAudioDataCocoa::create(downcast<MediaSampleAVFObjC>(WTF::move(sample)));
 }
 
-static AudioStreamDescription::PCMFormat NODELETE audioSampleFormatToPCMFormat(AudioSampleFormat format)
+NODELETE static AudioStreamDescription::PCMFormat audioSampleFormatToPCMFormat(AudioSampleFormat format)
 {
     switch (format) {
     case AudioSampleFormat::U8:
@@ -74,31 +73,47 @@ static AudioStreamDescription::PCMFormat NODELETE audioSampleFormatToPCMFormat(A
     }
 }
 
-static CAAudioStreamDescription::IsInterleaved NODELETE interleavedFormat(AudioSampleFormat format)
+NODELETE static CAAudioStreamDescription::IsInterleaved interleavedFormat(AudioSampleFormat format)
 {
     return isAudioSampleFormatInterleaved(format) ? CAAudioStreamDescription::IsInterleaved::Yes : CAAudioStreamDescription::IsInterleaved::No;
 }
 
-static RetainPtr<CMSampleBufferRef> createSampleBuffer(const CAAudioStreamDescription& description, const CMTime& time, size_t numberOfFrames, const WebAudioBufferList& list)
+static RetainPtr<CMSampleBufferRef> createSampleBuffer(const CAAudioStreamDescription& description, const CMTime& time, size_t numberOfFrames, Ref<SharedBuffer>&& data, size_t dataSize)
 {
-    CMAudioFormatDescriptionRef rawFormatDescription;
+    // This is an out-parameter which is immediately adopted below.
+    SUPPRESS_UNRETAINED_LOCAL CMAudioFormatDescriptionRef rawFormatDescription;
     if (PAL::CMAudioFormatDescriptionCreate(kCFAllocatorDefault, &description.streamDescription(), 0, nullptr, 0, nullptr, nullptr, &rawFormatDescription))
         return nullptr;
     RetainPtr formatDescription = adoptCF(rawFormatDescription);
 
-    CMSampleBufferRef rawSampleBuffer;
-    if (PAL::CMAudioSampleBufferCreateWithPacketDescriptions(kCFAllocatorDefault, nullptr, false, nullptr, nullptr, rawFormatDescription, numberOfFrames, time, nullptr, &rawSampleBuffer))
-        return nullptr;
-    auto sampleBuffer = adoptCF(rawSampleBuffer);
-
-    if (auto error = PAL::CMSampleBufferSetDataBufferFromAudioBufferList(sampleBuffer.get(), kCFAllocatorDefault, kCFAllocatorDefault, kCMSampleBufferFlag_AudioBufferList_Assure16ByteAlignment, list.list())) {
-        RELEASE_LOG_ERROR(MediaStream, "PlatformRawAudioData::create createSampleBuffer couldn't allocate memory with error %d", error);
+    RetainPtr blockBuffer = data->createCMBlockBuffer();
+    if (!blockBuffer) {
+        RELEASE_LOG_ERROR(MediaStream, "PlatformRawAudioData::create createSampleBuffer couldn't create a block buffer");
         return nullptr;
     }
-    return sampleBuffer;
+
+    // The caller may have supplied more bytes than the format describes; the sample buffer must
+    // cover exactly the described bytes.
+    if (PAL::CMBlockBufferGetDataLength(blockBuffer) != dataSize) {
+        // This is an out-parameter which is immediately adopted below.
+        SUPPRESS_UNRETAINED_LOCAL CMBlockBufferRef rawTrimmedBuffer;
+        if (auto error = PAL::CMBlockBufferCreateContiguous(kCFAllocatorDefault, blockBuffer, kCFAllocatorDefault, nullptr, 0, dataSize, 0, &rawTrimmedBuffer)) {
+            RELEASE_LOG_ERROR(MediaStream, "PlatformRawAudioData::create createSampleBuffer couldn't trim the block buffer with error %d", static_cast<int>(error));
+            return nullptr;
+        }
+        blockBuffer = adoptCF(rawTrimmedBuffer);
+    }
+
+    // This is an out-parameter which is immediately adopted below.
+    SUPPRESS_UNRETAINED_LOCAL CMSampleBufferRef rawSampleBuffer;
+    if (auto error = PAL::CMAudioSampleBufferCreateWithPacketDescriptions(kCFAllocatorDefault, blockBuffer, true, nullptr, nullptr, formatDescription, numberOfFrames, time, nullptr, &rawSampleBuffer)) {
+        RELEASE_LOG_ERROR(MediaStream, "PlatformRawAudioData::create createSampleBuffer couldn't create a sample buffer with error %d", static_cast<int>(error));
+        return nullptr;
+    }
+    return adoptCF(rawSampleBuffer);
 }
 
-RefPtr<PlatformRawAudioData> PlatformRawAudioData::create(std::span<const uint8_t> sourceData, AudioSampleFormat format, float sampleRate, int64_t timestamp, size_t numberOfFrames, size_t numberOfChannels)
+RefPtr<PlatformRawAudioData> PlatformRawAudioData::create(Ref<SharedBuffer>&& sourceData, AudioSampleFormat format, float sampleRate, int64_t timestamp, size_t numberOfFrames, size_t numberOfChannels)
 {
     // WebCodecsAudioDataAlgorithms's isValidAudioDataInit performs the checks ensuring all of the input parameters are valid (numberOfChannels != 0, numberOfFrames != 0 etc)
     CAAudioStreamDescription inputDescription(sampleRate, numberOfChannels, audioSampleFormatToPCMFormat(format), interleavedFormat(format));
@@ -112,39 +127,56 @@ RefPtr<PlatformRawAudioData> PlatformRawAudioData::create(std::span<const uint8_
         RELEASE_LOG_ERROR(MediaStream, "PlatformRawAudioData::create overflow");
         return nullptr;
     }
-    WebAudioBufferList inputList = inputDescription;
-    auto data = spanConstCast<uint8_t>(sourceData);
-    for (auto& buffer : inputList.buffers()) {
-        buffer.mData = data.data();
-        buffer.mNumberChannels = inputDescription.numberOfInterleavedChannels();
-        buffer.mDataByteSize = sizePlane;
-        if (data.size() < sizePlane) {
-            RELEASE_LOG_ERROR(MediaStream, "PlatformRawAudioData::create nonsensical format data");
-            return nullptr;
-        }
-        skip(data, sizePlane);
+
+    size_t sizeData;
+    if (!WTF::safeMultiply(sizePlane, static_cast<size_t>(inputDescription.numberOfChannelStreams()), sizeData) || sourceData->size() < sizeData) {
+        RELEASE_LOG_ERROR(MediaStream, "PlatformRawAudioData::create nonsensical format data");
+        return nullptr;
     }
 
-    RetainPtr sample = createSampleBuffer(inputDescription, PAL::CMTimeMake(timestamp, 1000000), numberOfFrames, inputList);
+    RetainPtr sample = createSampleBuffer(inputDescription, PAL::CMTimeMake(timestamp, 1000000), numberOfFrames, WTF::move(sourceData), sizeData);
     if (!sample) {
         RELEASE_LOG_ERROR(MediaStream, "PlatformRawAudioData::create failed");
         return nullptr;
     }
 
-    return PlatformRawAudioDataCocoa::create(MediaSampleAVFObjC::create(sample.get(), 0));
+    return PlatformRawAudioDataCocoa::create(MediaSampleAVFObjC::create(sample, 0));
+}
+
+// Without a known layout, two channels are the front left and right, and other channels are discrete.
+static MediaChannelLayout channelLayoutForSample(const MediaSampleAVFObjC& sample)
+{
+    RetainPtr format = PAL::CMSampleBufferGetFormatDescription(RetainPtr { sample.sampleBuffer() });
+    const auto* asbd = format ? PAL::CMAudioFormatDescriptionGetStreamBasicDescription(format) : nullptr;
+    if (!asbd || !asbd->mChannelsPerFrame)
+        return { .kind = MediaChannelLayout::Kind::Discrete };
+    uint32_t numberOfChannels = asbd->mChannelsPerFrame;
+
+    size_t layoutSize = 0;
+    const auto* layout = PAL::CMAudioFormatDescriptionGetChannelLayout(format, &layoutSize);
+    if (layout && layoutSize >= offsetof(AudioChannelLayout, mChannelDescriptions)
+        && layoutSize >= offsetof(AudioChannelLayout, mChannelDescriptions) + sizeof(AudioChannelDescription) * static_cast<size_t>(layout->mNumberChannelDescriptions)) {
+        if (auto channelLayout = mediaChannelLayoutFromChannelLayout(*layout); channelLayout && channelLayout->isValid(numberOfChannels))
+            return *channelLayout;
+    }
+
+    if (numberOfChannels == 2)
+        return { .kind = MediaChannelLayout::Kind::Positional, .mask = webAudioChannelBit(WebAudioChannel::FrontLeft) | webAudioChannelBit(WebAudioChannel::FrontRight) };
+    return { .kind = MediaChannelLayout::Kind::Discrete };
 }
 
 PlatformRawAudioDataCocoa::PlatformRawAudioDataCocoa(Ref<MediaSampleAVFObjC>&& sample)
     : m_sample(WTF::move(sample))
     , m_description(asbd())
+    , m_channelLayout(channelLayoutForSample(m_sample))
 {
 }
 
 const AudioStreamBasicDescription& PlatformRawAudioDataCocoa::asbd() const
 {
-    RetainPtr description = PAL::CMSampleBufferGetFormatDescription(RetainPtr { m_sample->sampleBuffer() }.get());
+    RetainPtr description = PAL::CMSampleBufferGetFormatDescription(RetainPtr { m_sample->sampleBuffer() });
     ASSERT(description);
-    const AudioStreamBasicDescription* const asbd = PAL::CMAudioFormatDescriptionGetStreamBasicDescription(description.get());
+    const AudioStreamBasicDescription* const asbd = PAL::CMAudioFormatDescriptionGetStreamBasicDescription(description);
     ASSERT(asbd);
     return *asbd;
 }
@@ -178,7 +210,7 @@ size_t PlatformRawAudioDataCocoa::numberOfChannels() const
 
 size_t PlatformRawAudioDataCocoa::numberOfFrames() const
 {
-    return PAL::CMSampleBufferGetNumSamples(RetainPtr { m_sample->sampleBuffer() }.get());
+    return PAL::CMSampleBufferGetNumSamples(RetainPtr { m_sample->sampleBuffer() });
 }
 
 std::optional<uint64_t> PlatformRawAudioDataCocoa::duration() const
@@ -242,7 +274,7 @@ void PlatformRawAudioData::copyTo(std::span<uint8_t> destination, AudioSampleFor
     auto& audioData = downcast<PlatformRawAudioDataCocoa>(*this);
 
     auto sourceFormat = format();
-    WebAudioBufferList sourceList(audioData.m_description, audioData.sampleBuffer());
+    WebAudioBufferList sourceList(audioData.m_description, protect(audioData.sampleBuffer()));
     bool destinationIsInterleaved = isAudioSampleFormatInterleaved(destinationFormat);
 
     // Copy memory when:
@@ -304,4 +336,4 @@ CMSampleBufferRef PlatformRawAudioDataCocoa::sampleBuffer() const
 
 #undef GST_CAT_DEFAULT
 
-#endif // ENABLE(WEB_CODECS) && USE(GSTREAMER)
+#endif // USE(AVFOUNDATION)

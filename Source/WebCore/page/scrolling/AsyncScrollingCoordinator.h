@@ -53,7 +53,7 @@ public:
     static Ref<AsyncScrollingCoordinator> create(Page*);
     WEBCORE_EXPORT virtual ~AsyncScrollingCoordinator();
 
-    ScrollingTree* scrollingTree() const { return m_scrollingTree.get(); }
+    ScrollingTree* scrollingTree() const LIFETIME_BOUND { return m_scrollingTree.get(); }
 
     void scrollingStateTreePropertiesChanged();
     void scrollingThreadAddedPendingUpdate();
@@ -73,7 +73,7 @@ public:
     void reportExposedUnfilledArea(MonotonicTime, unsigned unfilledArea);
     void reportSynchronousScrollingReasonsChanged(MonotonicTime, OptionSet<SynchronousScrollingReason>);
 
-    bool NODELETE scrollAnimatorEnabled() const;
+    NODELETE bool scrollAnimatorEnabled() const;
 
     virtual void hasNodeWithAnimatedScrollChanged(bool) { };
 
@@ -88,9 +88,13 @@ public:
     LocalFrameView* frameViewForScrollingNode(LocalFrame& localMainFrame, std::optional<ScrollingNodeID>) const;
 
     WEBCORE_EXPORT ScrollingStateTree& ensureScrollingStateTreeForRootFrameID(FrameIdentifier);
-    const ScrollingStateTree* existingScrollingStateTreeForRootFrameID(std::optional<FrameIdentifier>) const;
+    NODELETE const ScrollingStateTree* existingScrollingStateTreeForRootFrameID(std::optional<FrameIdentifier>) const;
     ScrollingStateTree* stateTreeForNodeID(std::optional<ScrollingNodeID>) const;
     std::unique_ptr<ScrollingStateTree> commitTreeStateForRootFrameID(FrameIdentifier, LayerRepresentation::Type);
+
+    // Makes the next commit for this root frame self-contained instead of incremental. Called when
+    // the scrolling tree we commit to has discarded the state we previously sent it.
+    WEBCORE_EXPORT void setAllScrollingStatePropertiesChangedForRootFrameID(FrameIdentifier);
 
     WEBCORE_EXPORT void scrollableAreaWillBeDetached(ScrollableArea&) override;
 
@@ -185,7 +189,7 @@ private:
     void updateEventTrackingRegions(FrameIdentifier rootFrameID);
     
     void applyScrollPositionUpdate(ScrollUpdate&&, ScrollType, ViewportRectStability);
-    void updateScrollPositionAfterAsyncScroll(ScrollingNodeID, FloatPoint, const std::optional<LayoutViewportOriginOrOverrideRect>&, ScrollingLayerPositionAction, ScrollType, ViewportRectStability);
+    void updateScrollPositionAfterAsyncScroll(ScrollingNodeID, FloatPoint, const std::optional<LayoutViewportOriginOrOverrideRect>&, ScrollingLayerPositionAction, ScrollType, ViewportRectStability, std::optional<ScrollRelativity>);
     void animatedScrollWillStartForNode(ScrollingNodeID);
     void animatedScrollDidEndForNode(ScrollingNodeID);
     void wheelEventScrollWillStartForNode(ScrollingNodeID);
@@ -200,7 +204,7 @@ private:
     WEBCORE_EXPORT void setScrollbarEnabled(Scrollbar&) override;
     WEBCORE_EXPORT void setScrollbarWidth(ScrollableArea&, ScrollbarWidth) override;
 
-    void NODELETE hysterisisTimerFired(PAL::HysteresisState);
+    NODELETE void hysterisisTimerFired(PAL::HysteresisState);
 
     SmallMap<FrameIdentifier, UniqueRef<ScrollingStateTree>> m_scrollingStateTrees;
     RefPtr<ScrollingTree> m_scrollingTree;
@@ -217,15 +221,15 @@ public:
     {
         if (auto* asyncScrollingCoordinator = dynamicDowncast<AsyncScrollingCoordinator>(scrollingCoordinator)) {
             m_scrollingTree = asyncScrollingCoordinator->scrollingTree();
-            if (m_scrollingTree)
-                m_scrollingTree->lockLayersForHitTesting();
+            if (RefPtr scrollingTree = m_scrollingTree)
+                scrollingTree->lockLayersForHitTesting();
         }
     }
     
     ~LayerTreeHitTestLocker()
     {
-        if (m_scrollingTree)
-            m_scrollingTree->unlockLayersForHitTesting();
+        if (RefPtr scrollingTree = m_scrollingTree)
+            scrollingTree->unlockLayersForHitTesting();
     }
 
 private:

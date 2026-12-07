@@ -107,13 +107,19 @@ enum Conversion : uint8_t {
 };
 } // namespace Array
 
-IndexingType NODELETE toIndexingShape(Array::Type);
+NODELETE IndexingType toIndexingShape(Array::Type);
 
-TypedArrayType NODELETE toTypedArrayType(Array::Type);
-Array::Type NODELETE toArrayType(TypedArrayType);
-Array::Type NODELETE refineTypedArrayType(Array::Type, TypedArrayType);
+NODELETE TypedArrayType toTypedArrayType(Array::Type);
+NODELETE Array::Type toArrayType(TypedArrayType);
+NODELETE Array::Type refineTypedArrayType(Array::Type, TypedArrayType);
 
-bool NODELETE permitsBoundsCheckLowering(Array::Type);
+NODELETE bool permitsBoundsCheckLowering(Array::Type);
+
+// Only arrays with ArrayStorage can have a non-writable length.
+inline bool arrayModeImpliesWritableLength(Array::Type type)
+{
+    return type == Array::Int32 || type == Array::Double || type == Array::Contiguous;
+}
 
 class ArrayMode {
 public:

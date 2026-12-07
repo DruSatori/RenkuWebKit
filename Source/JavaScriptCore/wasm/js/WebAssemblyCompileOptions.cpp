@@ -44,7 +44,7 @@ std::optional<WebAssemblyCompileOptions> WebAssemblyCompileOptions::tryCreate(JS
     auto scope = DECLARE_THROW_SCOPE(vm);
 
     // Check for the 'importedStringConstants' entry
-    JSValue importedStringConstantsValue = optionsObject->get(globalObject, PropertyName(Identifier::fromString(vm, "importedStringConstants"_s)));
+    JSValue importedStringConstantsValue = optionsObject->get(globalObject, PropertyName(Identifiers::importedStringConstantsAtom()));
     RETURN_IF_EXCEPTION(scope, std::nullopt);
     if (importedStringConstantsValue.isString()) {
         auto importedStringConstants = asString(importedStringConstantsValue)->value(globalObject);
@@ -57,7 +57,7 @@ std::optional<WebAssemblyCompileOptions> WebAssemblyCompileOptions::tryCreate(JS
     }
 
     // Check for the 'builtins' entry, qualifying builtin set names in the process.
-    JSValue builtinsValue = optionsObject->get(globalObject, PropertyName(Identifier::fromString(vm, "builtins"_s)));
+    JSValue builtinsValue = optionsObject->get(globalObject, PropertyName(Identifiers::builtinsAtom()));
     RETURN_IF_EXCEPTION(scope, std::nullopt);
     if (builtinsValue.isObject()) {
         bool sawBadEntries = false;
@@ -80,7 +80,15 @@ std::optional<WebAssemblyCompileOptions> WebAssemblyCompileOptions::tryCreate(JS
     return options;
 }
 
-static bool NODELETE namesInclude(const String& expected, const Vector<String>& names)
+WebAssemblyCompileOptions WebAssemblyCompileOptions::esmIntegrationDefaults()
+{
+    WebAssemblyCompileOptions options;
+    options.m_importedStringConstants = "wasm:js/string-constants"_s;
+    options.m_qualifiedBuiltinSetNames.append("wasm:js-string"_s);
+    return options;
+}
+
+NODELETE static bool namesInclude(const String& expected, const Vector<String>& names)
 {
     for (auto& name : names) {
         if (name == expected)
@@ -174,7 +182,7 @@ std::optional<String> WebAssemblyCompileOptions::validateBuiltinsAndImportedStri
  */
 bool WebAssemblyCompileOptions::validateBuiltinSetNames() const
 {
-    UncheckedKeyHashSet<String> seen;
+    HashSet<String> seen;
     for (const auto& name : m_qualifiedBuiltinSetNames) {
         if (seen.contains(name))
             return false;

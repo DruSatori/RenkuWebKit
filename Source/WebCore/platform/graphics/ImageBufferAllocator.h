@@ -40,10 +40,10 @@ class PixelBuffer;
 class ImageBufferAllocator {
     WTF_MAKE_TZONE_ALLOCATED_EXPORT(ImageBufferAllocator, WEBCORE_EXPORT);
 public:
-    WEBCORE_EXPORT ImageBufferAllocator();
+    NODELETE WEBCORE_EXPORT ImageBufferAllocator();
     WEBCORE_EXPORT virtual ~ImageBufferAllocator();
 
-    virtual RefPtr<ImageBuffer> createImageBuffer(const FloatSize&, const DestinationColorSpace&, RenderingMode) const;
+    virtual RefPtr<ImageBuffer> createImageBuffer(const FloatSize&, const ColorSpace&, RenderingMode) const;
     WEBCORE_EXPORT virtual RefPtr<PixelBuffer> createPixelBuffer(const PixelBufferFormat&, const IntSize&) const;
 };
 

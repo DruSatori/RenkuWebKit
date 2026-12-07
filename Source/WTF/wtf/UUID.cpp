@@ -45,7 +45,7 @@
 
 namespace WTF {
 
-static ALWAYS_INLINE UInt128 NODELETE convertRandomUInt128ToUUIDVersion4(UInt128 buffer)
+NODELETE static ALWAYS_INLINE UInt128 convertRandomUInt128ToUUIDVersion4(UInt128 buffer)
 {
     // By default, we generate a v4 UUID value, as per https://datatracker.ietf.org/doc/html/rfc4122#section-4.4.
     auto high = static_cast<uint64_t>((buffer >> 64) & 0xffffffffffff0fff) | 0x4000;
@@ -191,11 +191,11 @@ String bootSessionUUIDString()
 #if OS(DARWIN)
     static NeverDestroyed<String> bootSessionUUID = []() -> String {
         constexpr size_t maxUUIDLength = 37;
-        std::array<char, maxUUIDLength> uuid;
+        std::array<Latin1Character, maxUUIDLength> uuid;
         size_t uuidLength = maxUUIDLength;
         if (sysctlbyname("kern.bootsessionuuid", uuid.data(), &uuidLength, nullptr, 0))
             return { };
-        return std::span<const char> { uuid }.first(uuidLength - 1);
+        return String(std::span { uuid }.first(uuidLength - 1));
     }();
     return bootSessionUUID;
 #else

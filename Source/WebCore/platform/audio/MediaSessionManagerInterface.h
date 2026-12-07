@@ -31,6 +31,7 @@
 #include <WebCore/NowPlayingMetadataObserver.h>
 #include <WebCore/PageIdentifier.h>
 #include <WebCore/PlatformMediaSessionTypes.h>
+#include <WebCore/Timer.h>
 #include <wtf/AggregateLogger.h>
 #include <wtf/CancellableTask.h>
 #include <wtf/LoggerHelper.h>
@@ -44,7 +45,6 @@
 
 namespace WebCore {
 
-class MediaSessionManagerClient;
 class Page;
 class PlatformMediaSessionInterface;
 struct NowPlayingMetadata;
@@ -93,7 +93,6 @@ public:
     virtual std::optional<MediaUniqueIdentifier> lastUpdatedNowPlayingInfoUniqueIdentifier() const { return std::nullopt; }
     virtual void addNowPlayingMetadataObserver(const NowPlayingMetadataObserver&);
     virtual void removeNowPlayingMetadataObserver(const NowPlayingMetadataObserver&);
-    virtual bool hasActiveNowPlayingSessionInGroup(std::optional<MediaSessionGroupIdentifier>);
     virtual bool registeredAsNowPlayingApplication() const { return false; }
     virtual bool haveEverRegisteredAsNowPlayingApplication() const { return false; }
     virtual void resetHaveEverRegisteredAsNowPlayingApplicationForTesting() { };
@@ -143,6 +142,8 @@ public:
     // restricted mediaType (e.g., Video → VideoAudio after audio metadata loads).
     void enforceConcurrentPlaybackRestriction(PlatformMediaSessionInterface& newSession);
 
+    virtual void sessionCanProduceAudioChangedWhilePlaying(PlatformMediaSessionInterface&);
+
     virtual void configureWirelessTargetMonitoring() { }
 #if ENABLE(WIRELESS_PLAYBACK_MEDIA_PLAYER)
     virtual void ensureMediaDeviceRouteControllerMonitoring() { }
@@ -165,7 +166,7 @@ public:
     virtual Ref<GenericPromise> audioCaptureSourceStateChanged(IsCaptureStarting);
     virtual size_t audioCaptureSourceCount() const { return m_audioCaptureSources.computeSize(); }
 
-    virtual void processDidReceiveRemoteControlCommand(PlatformMediaSessionRemoteControlCommandType, const PlatformMediaSessionRemoteCommandArgument&);
+    bool processDidReceiveRemoteControlCommand(PlatformMediaSessionRemoteControlCommandType, const PlatformMediaSessionRemoteCommandArgument&, std::optional<MediaSessionIdentifier> targetSession = std::nullopt);
     virtual bool processIsSuspended() const { return m_processIsSuspended; };
     virtual void processSystemWillSleep();
     virtual void processSystemDidWake();
@@ -177,7 +178,8 @@ public:
     virtual void removeSupportedCommand(PlatformMediaSessionRemoteControlCommandType) { };
     virtual PlatformMediaSessionRemoteCommandsSet supportedCommands() const { return { }; };
 
-    virtual void scheduleSessionStatusUpdate() { }
+    void scheduleSessionStatusUpdate();
+    unsigned sessionStatusUpdateCountForTesting() const;
     virtual void resetSessionState() { };
 
     virtual bool isMediaSessionManagerGLib() const;
@@ -188,9 +190,6 @@ public:
 
 protected:
     explicit MediaSessionManagerInterface(std::optional<PageIdentifier>);
-
-    MediaSessionManagerClient& client() const;
-    void setClient(std::unique_ptr<MediaSessionManagerClient>&&);
 
     virtual WeakListHashSet<PlatformMediaSessionInterface>& sessions() const = 0;
     virtual Vector<WeakPtr<PlatformMediaSessionInterface>> copySessionsToVector() const = 0;
@@ -214,6 +213,8 @@ protected:
 
     void scheduleUpdateSessionState();
     virtual void updateSessionState() { }
+
+    virtual void performSessionStatusUpdate();
 
     std::optional<PageIdentifier> pageIdentifier() const { return m_pageIdentifier; }
 
@@ -248,9 +249,8 @@ private:
     TaskCancellationGroup m_taskGroup;
 
     Markable<PageIdentifier> m_pageIdentifier;
-    std::unique_ptr<MediaSessionManagerClient> m_client;
 #if !RELEASE_LOG_DISABLED
-    UniqueRef<Timer> m_stateLogTimer;
+    const UniqueRef<Timer> m_stateLogTimer;
     const Ref<AggregateLogger> m_logger;
 #endif
 
@@ -260,11 +260,15 @@ private:
     bool m_processIsSuspended { false };
     bool m_alreadyScheduledSessionStatedUpdate { false };
     bool m_hasScheduledSessionStateUpdate { false };
+    bool m_sessionStatusUpdateIsPending { false };
+    unsigned m_sessionStatusUpdateCountForTesting { 0 };
     mutable bool m_isApplicationInBackground { false };
 #if USE(AUDIO_SESSION)
     bool m_becameActive { false };
 #endif
 };
+
+inline unsigned MediaSessionManagerInterface::sessionStatusUpdateCountForTesting() const { return m_sessionStatusUpdateCountForTesting; }
 
 #if !RELEASE_LOG_DISABLED
 inline const Logger& MediaSessionManagerInterface::logger() const { return m_logger; }

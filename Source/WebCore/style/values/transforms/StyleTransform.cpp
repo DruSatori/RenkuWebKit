@@ -34,8 +34,7 @@
 #include "StyleInterpolationContext.h"
 #include "TransformOperations.h"
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 // MARK: - Conversion
 
@@ -43,7 +42,7 @@ auto CSSValueConversion<Transform>::operator()(BuilderState& state, const CSSVal
 {
     if (auto* keywordValue = dynamicDowncast<CSSKeywordValue>(value)) {
         switch (keywordValue->valueID()) {
-        case CSSValueNone:
+        case CSSValueID::None:
             return CSS::Keyword::None { };
         default:
             state.setCurrentPropertyInvalidAtComputedValueTime();
@@ -100,5 +99,4 @@ auto ToPlatform<Transform>::operator()(const Transform& value, const FloatSize& 
     }) };
 }
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

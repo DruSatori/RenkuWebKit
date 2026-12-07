@@ -81,7 +81,11 @@ public:
     void incrementCount() { ++m_repeatCount; }
 
     ScriptArguments* arguments() const { return m_arguments.get(); }
-    unsigned NODELETE argumentCount() const;
+    ScriptCallStack* callStack() const { return m_callStack.get(); }
+    NODELETE unsigned argumentCount() const;
+
+    void setMessageIsFirstArgument(bool value) { m_messageIsFirstArgument = value; }
+    void setNetworkRequestId(const String& requestId) { m_requestId = requestId; }
 
     bool isEqual(ConsoleMessage* msg) const;
 
@@ -106,6 +110,7 @@ private:
     unsigned m_repeatCount { 1 };
     String m_requestId;
     WallTime m_timestamp;
+    bool m_messageIsFirstArgument { false };
 };
 
 } // namespace Inspector

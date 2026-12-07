@@ -28,6 +28,7 @@
 
 #include "FontCacheCoreText.h"
 #include "FontCascadeDescription.h"
+#include <pal/cocoa/SPIConstants.h>
 #include <pal/spi/cf/CoreTextSPI.h>
 
 namespace WebCore {
@@ -70,7 +71,7 @@ const FontDatabase::InstalledFontFamily& FontDatabase::collectionForFamily(const
         if (auto matches = adoptCF(CTFontDescriptorCreateMatchingFontDescriptors(fontDescriptorToMatch.get(), mandatoryAttributes.get()))) {
             auto count = CFArrayGetCount(matches.get());
             Vector<InstalledFont> result(count, [&](size_t i) {
-                return InstalledFont(static_cast<CTFontDescriptorRef>(CFArrayGetValueAtIndex(matches.get(), i)));
+                return InstalledFont(protect(static_cast<CTFontDescriptorRef>(CFArrayGetValueAtIndex(matches.get(), i))));
             });
             return makeUnique<InstalledFontFamily>(WTF::move(result));
         }
@@ -86,7 +87,7 @@ const FontDatabase::InstalledFont& FontDatabase::fontForPostScriptName(const Ato
     const auto& folded = FontCascadeDescription::foldedFamilyName(postScriptName);
     return m_postScriptNameToFontDescriptors.ensure(folded, [&] {
         auto postScriptNameString = folded.createCFString();
-        CFStringRef nameAttribute = kCTFontPostScriptNameAttribute;
+        CFStringRef nameAttribute = PAL::kCTFontPostScriptNameAttribute;
         auto attributes = adoptCF(CFDictionaryCreateMutable(kCFAllocatorDefault, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks));
         CFDictionaryAddValue(attributes.get(), kCTFontEnabledAttribute, kCFBooleanTrue);
         CFDictionaryAddValue(attributes.get(), nameAttribute, postScriptNameString.get());

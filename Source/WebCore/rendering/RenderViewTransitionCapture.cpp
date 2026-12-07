@@ -28,7 +28,9 @@
 
 #include "ImageOverlayController.h"
 #include "ImageQualityController.h"
+#include "NaturalDimensions.h"
 #include "PaintInfo.h"
+#include "RenderBoxInlines.h"
 #include "RenderBoxModelObjectInlines.h"
 #include "RenderLayer.h"
 #include "RenderObjectInlines.h"
@@ -41,7 +43,7 @@ namespace WebCore {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(RenderViewTransitionCapture);
 
-RenderViewTransitionCapture::RenderViewTransitionCapture(Type type, Document& document, Style::ComputedStyle&& style, bool isRootElement)
+RenderViewTransitionCapture::RenderViewTransitionCapture(Type type, Document& document, UniqueRef<Style::ComputedStyle>&& style, bool isRootElement)
     : RenderReplaced(type, document, WTF::move(style), { }, ReplacedFlag::IsViewTransitionCapture)
     , m_isRootElementCapture(isRootElement)
 {
@@ -65,7 +67,28 @@ void RenderViewTransitionCapture::setImage(RefPtr<ImageBuffer> oldImage)
 {
     m_oldImage = oldImage;
     if (hasLayer())
-        layer()->contentChanged(ContentChangeType::Image);
+        protect(layer())->contentChanged(ContentChangeType::Image);
+    if (parent())
+        repaint();
+}
+
+RefPtr<NativeImage> RenderViewTransitionCapture::displayOnlyImage() const
+{
+    // FIXME: An object-view-box needs a source sub-rect, which GraphicsLayer cannot express, so such
+    // a capture is painted, and shows nothing.
+    if (!style().objectViewBox().isNone())
+        return nullptr;
+    return m_oldDisplayOnlyImage;
+}
+
+void RenderViewTransitionCapture::setDisplayOnlyImage(RefPtr<NativeImage>&& oldImage)
+{
+    if (m_oldDisplayOnlyImage == oldImage)
+        return;
+
+    m_oldDisplayOnlyImage = WTF::move(oldImage);
+    if (hasLayer())
+        protect(layer())->contentChanged(ContentChangeType::Image);
     if (parent())
         repaint();
 }
@@ -169,7 +192,7 @@ void RenderViewTransitionCapture::styleDidChange(Style::Difference diff, const S
 {
     RenderReplaced::styleDidChange(diff, oldStyle);
 
-    if (oldStyle && oldStyle->usedVisibility() != style().usedVisibility() && hasLayer())
+    if (oldStyle && (oldStyle->visibility() != style().visibility() || oldStyle->isForceHidden() != style().isForceHidden()) && hasLayer())
         layer()->setNeedsCompositingLayerConnection();
 }
 
@@ -202,6 +225,11 @@ String RenderViewTransitionCapture::debugDescription() const
     builder.append(" ::view-transition-"_s, style().pseudoElementType() == PseudoElementType::ViewTransitionNew ? "new("_s : "old("_s);
     builder.append(style().pseudoElementNameArgument(), ')');
     return builder.toString();
+}
+
+NaturalDimensions RenderViewTransitionCapture::zoomedNaturalDimensions() const
+{
+    return NaturalDimensions::fixed(FloatSize { intrinsicSize() });
 }
 
 } // namespace WebCore

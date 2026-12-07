@@ -29,11 +29,12 @@
 #if PLATFORM(IOS_FAMILY) && ENABLE(DRAG_SUPPORT)
 
 #import "Logging.h"
+#import <WebCore/BitmapImage.h>
 #import <WebCore/ColorCocoa.h>
 #import <WebCore/DragItem.h>
-#import <WebCore/Image.h>
 #import <WebCore/LocalCurrentTraitCollection.h>
 #import <WebCore/NativeImage.h>
+#import <wtf/Borrow.h>
 #import <wtf/cocoa/VectorCocoa.h>
 
 namespace WebKit {
@@ -111,16 +112,12 @@ static RetainPtr<UITargetedDragPreview> createTargetedDragPreview(UIImage *image
     return adoptNS([[UITargetedDragPreview alloc] initWithView:imageView.get() parameters:parameters.get() target:target.get()]);
 }
 
-static RetainPtr<UIImage> uiImageForImage(Image* image)
+static RetainPtr<UIImage> uiImageForImage(NativeImage* image)
 {
     if (!image)
         return nullptr;
 
-    auto nativeImage = image->nativeImage();
-    if (!nativeImage)
-        return nullptr;
-
-    return adoptNS([[UIImage alloc] initWithCGImage:nativeImage->platformImage().get()]);
+    return adoptNS([[UIImage alloc] initWithCGImage:image->platformImage().get()]);
 }
 
 static bool shouldUseDragImageToCreatePreviewForDragSource(const DragSourceState& source)
@@ -186,10 +183,24 @@ std::optional<DragSourceState> DragDropInteractionState::activeDragSourceForItem
         return std::nullopt;
 
     auto identifier = [(NSNumber *)item.privateLocalContext integerValue];
-    for (auto& source : m_activeDragSources) {
+    for (auto& source : borrow(m_activeDragSources)) {
         if (source.itemIdentifier == identifier)
             return source;
     }
+    return std::nullopt;
+}
+
+std::optional<FrameIdentifier> DragDropInteractionState::initialDragSourceFrameID() const
+{
+    if (m_activeDragSources.isEmpty())
+        return std::nullopt;
+    return m_activeDragSources.first().frameID;
+}
+
+std::optional<FrameIdentifier> DragDropInteractionState::dragSourceFrameIDForItem(UIDragItem *item) const
+{
+    if (auto source = activeDragSourceForItem(item))
+        return source->frameID;
     return std::nullopt;
 }
 
@@ -252,7 +263,7 @@ void DragDropInteractionState::deliverDelayedDropPreview(UIView *contentView, CG
 
     for (size_t i = 0; i < placeholderRects.size(); ++i) {
         UIDragItem *item = [items objectAtIndex:i];
-        auto& placeholderRect = placeholderRects[i];
+        auto placeholderRect = placeholderRects[i];
         RetainPtr defaultPreview = defaultDropPreview(item);
         auto defaultPreviewSize = [defaultPreview size];
         if (!defaultPreview || defaultPreviewSize.width <= 0 || defaultPreviewSize.height <= 0 || placeholderRect.isEmpty())
@@ -361,22 +372,23 @@ void DragDropInteractionState::dropSessionDidEnterOrUpdate(id <UIDropSession> se
     m_lastGlobalPosition = dragData.globalPosition();
 }
 
-void DragDropInteractionState::stageDragItem(const DragItem& item, DragSourceState::DragPreviewContentType dragPreviewContent)
+void DragDropInteractionState::stageDragItem(const DragItem& item, DragSourceState::DragPreviewContentType dragPreviewContent, const std::optional<FrameIdentifier>& frameID)
 {
     static NSInteger currentDragSourceItemIdentifier = 0;
 
     m_adjustedPositionForDragEnd = item.eventPositionInContentCoordinates;
     m_stagedDragSource = {{
         item.sourceAction,
-        item.dragPreviewFrameInRootViewCoordinates,
+        item.dragPreviewFrameInMainFrameViewCoordinates,
         dragPreviewContent,
-        item.image.textIndicator(),
-        item.image.visiblePath(),
+        item.textIndicator,
+        item.visiblePath,
         item.title.isEmpty() ? nil : item.title.createNSString().get(),
         item.url.isEmpty() ? nil : item.url.createNSURL().get(),
         true, // We assume here that drag previews need to be updated until proven otherwise in updatePreviewsForActiveDragSources().
         item.containsSelection,
-        ++currentDragSourceItemIdentifier
+        ++currentDragSourceItemIdentifier,
+        frameID
     }};
 }
 
@@ -400,7 +412,7 @@ void DragDropInteractionState::setElementIdentifier(const std::optional<NodeIden
 void DragDropInteractionState::dragAndDropSessionsDidBecomeInactive()
 {
     auto previewViewsToRemove = takePreviewViewsForDragCancel();
-    for (auto& previewView : previewViewsToRemove)
+    for (auto& previewView : borrow(previewViewsToRemove))
         [previewView removeFromSuperview];
 
     // If any of UIKit's completion blocks are still in-flight when the drag interaction ends, we need to ensure that they are still invoked
@@ -414,7 +426,7 @@ void DragDropInteractionState::dragAndDropSessionsDidBecomeInactive()
 
 void DragDropInteractionState::updatePreviewsForActiveDragSources()
 {
-    for (auto& source : m_activeDragSources) {
+    for (auto& source : borrow(m_activeDragSources)) {
         if (!canUpdatePreviewForActiveDragSource(source))
             continue;
 

@@ -27,8 +27,7 @@
 #include "CSSQuotesValue.h"
 #include "StyleBuilderChecking.h"
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 const WTF::String& Quotes::openQuote(unsigned index) const
 {
@@ -102,9 +101,9 @@ auto CSSValueConversion<Quotes>::operator()(BuilderState& state, const CSSValue&
 {
     if (RefPtr keywordValue = dynamicDowncast<CSSKeywordValue>(value)) {
         switch (keywordValue->valueID()) {
-        case CSSValueAuto:
+        case CSSValueID::Auto:
             return CSS::Keyword::Auto { };
-        case CSSValueNone:
+        case CSSValueID::None:
             return CSS::Keyword::None { };
         default:
             break;
@@ -126,5 +125,4 @@ Ref<CSSValue> CSSValueCreation<Quotes>::operator()(CSSValuePool&, const Style::C
     return CSSQuotesValue::create(toCSS(value, style));
 }
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

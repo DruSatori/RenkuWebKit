@@ -28,6 +28,7 @@
 #if PLATFORM(MAC)
 
 #import "Helpers/cocoa/HTTPServer.h"
+#import "Helpers/cocoa/SiteIsolationTestUtilities.h"
 #import "Helpers/mac/AppKitSPI.h"
 #import "InstanceMethodSwizzler.h"
 #import "Helpers/cocoa/PasteboardUtilities.h"
@@ -37,6 +38,7 @@
 #import "Helpers/cocoa/TestUIDelegate.h"
 #import "Helpers/cocoa/TestWKWebView.h"
 #import "Helpers/Utilities.h"
+#import "Helpers/cocoa/WKWebViewConfigurationExtras.h"
 #import <WebKit/WKMenuItemIdentifiersPrivate.h>
 #import <WebKit/WKUIDelegatePrivate.h>
 #import <WebKit/WKWebViewConfigurationPrivate.h>
@@ -571,6 +573,58 @@ TEST(ContextMenuTests, HitTestResultElementTypeNone)
     Util::run(&gotProposedMenu);
 }
 
+// PageOverlayPlugIn installs a page overlay that handles right mouse downs where x < 200.
+static RetainPtr<TestWKWebView> webViewWithPageOverlayHandlingRightMouseDowns()
+{
+    RetainPtr configuration = [WKWebViewConfiguration _test_configurationWithTestPlugInClassName:@"PageOverlayPlugIn"];
+    RetainPtr webView = adoptNS([[TestWKWebView alloc] initWithFrame:NSMakeRect(0, 0, 400, 400) configuration:configuration.get()]);
+    [webView synchronouslyLoadHTMLString:@"<script>"
+        "window.events = [];"
+        "addEventListener('mousedown', () => events.push('mousedown'));"
+        "addEventListener('contextmenu', () => events.push('contextmenu'));"
+        "</script>"];
+    return webView;
+}
+
+static NSString *takeEvents(TestWKWebView *webView)
+{
+    return [webView stringByEvaluatingJavaScript:@"events.splice(0).join(' ')"];
+}
+
+TEST(ContextMenuTests, NoContextMenuWhenPageOverlayHandlesMouseDown)
+{
+    RetainPtr webView = webViewWithPageOverlayHandlingRightMouseDowns();
+
+    RetainPtr delegate = adoptNS([[TestUIDelegate alloc] init]);
+    __block bool gotProposedMenu = false;
+    [delegate setGetContextMenuFromProposedMenu:^(NSMenu *, _WKContextMenuElementInfo *, id<NSSecureCoding>, void (^completion)(NSMenu *)) {
+        gotProposedMenu = true;
+        completion(nil);
+    }];
+    [webView setUIDelegate:delegate];
+
+    [webView rightClickAtPoint:NSMakePoint(100, 200)];
+    [webView waitForPendingMouseEvents];
+    EXPECT_WK_STREQ("", takeEvents(webView));
+    EXPECT_FALSE(gotProposedMenu);
+
+    [webView rightClickAtPoint:NSMakePoint(300, 200)];
+    Util::run(&gotProposedMenu);
+    EXPECT_WK_STREQ("mousedown contextmenu", takeEvents(webView));
+}
+
+TEST(ContextMenuTests, NoSimulatedContextMenuWhenPageOverlayHandlesMouseDown)
+{
+    RetainPtr webView = webViewWithPageOverlayHandlingRightMouseDowns();
+
+    // copyContextMenuAtPoint() simulates a context click in the web process, like eventSender.contextClick().
+    EXPECT_FALSE([[webView objectByEvaluatingJavaScript:@"copyContextMenuAtPoint(100, 200)"] boolValue]);
+    EXPECT_WK_STREQ("", takeEvents(webView));
+
+    EXPECT_TRUE([[webView objectByEvaluatingJavaScript:@"copyContextMenuAtPoint(300, 200)"] boolValue]);
+    EXPECT_WK_STREQ("mousedown contextmenu", takeEvents(webView));
+}
+
 TEST(ContextMenuTests, HitTestResultElementTypeVideo)
 {
     RetainPtr delegate = adoptNS([[TestUIDelegate alloc] init]);
@@ -792,7 +846,7 @@ TEST(ContextMenuTests, HitTestResultImageSuggestedFilename)
     Util::run(&gotProposedMenu);
 }
 
-static RetainPtr<NSString> imageSuggestedFilenameFromCollidingImageURL(HashMap<String, String> imageResponseHeaders)
+static RetainPtr<NSString> imageSuggestedFilenameFromCollidingImageURL(Vector<WTF::KeyValuePair<String, String>> imageResponseHeaders)
 {
     using namespace TestWebKitAPI;
 
@@ -803,7 +857,7 @@ static RetainPtr<NSString> imageSuggestedFilenameFromCollidingImageURL(HashMap<S
             connection.send(HTTPResponse({ { "Content-Type"_s, "text/html"_s } },
                 "<img id='collision' src='collision.gifv' style='width:300px;height:300px'>"_s).serialize(), [connection, imageData, imageResponseHeaders] {
                 connection.receiveHTTPRequest([connection, imageData, imageResponseHeaders](Vector<char>&&) {
-                    HashMap<String, String> headers = imageResponseHeaders;
+                    Vector<WTF::KeyValuePair<String, String>> headers = imageResponseHeaders;
                     connection.send(HTTPResponse(WTF::move(headers), imageData).serialize());
                 });
             });
@@ -973,27 +1027,32 @@ TEST(ContextMenuTests, MenuTrackingCancelledWhenPageCloses)
 
     bool didClosePage = false;
     bool menuStayedOpenAfterPageClose = false;
-    RetainPtr closePageTimer = [NSTimer timerWithTimeInterval:0.25 repeats:YES block:[&didClosePage, &menuStayedOpenAfterPageClose, strongWebView = webView](NSTimer *timer) {
+    RetainPtr<NSTimer> menuWatchdogTimer;
+    RetainPtr closePageTimer = [NSTimer timerWithTimeInterval:0.25 repeats:YES block:[&didClosePage, &menuStayedOpenAfterPageClose, &menuWatchdogTimer, strongWebView = webView](NSTimer *timer) {
         // This timer only fires while AppKit is tracking the context menu.
-        if (didClosePage) {
-            menuStayedOpenAfterPageClose = true;
-            [timer invalidate];
-            return;
-        }
-
-        if (![strongWebView _activeMenu])
+        RetainPtr activeMenu = [strongWebView _activeMenu];
+        if (!activeMenu)
             return;
 
+        [timer invalidate];
         [strongWebView _close];
         didClosePage = true;
+
+        // This timer only fires if AppKit is still tracking the menu long after the page was closed.
+        // Dismiss the menu ourselves so the test fails instead of hanging.
+        menuWatchdogTimer = [NSTimer timerWithTimeInterval:2 repeats:NO block:[&menuStayedOpenAfterPageClose, activeMenu](NSTimer *) {
+            menuStayedOpenAfterPageClose = true;
+            [activeMenu cancelTrackingWithoutAnimation];
+        }];
+        [NSRunLoop.mainRunLoop addTimer:menuWatchdogTimer.get() forMode:NSEventTrackingRunLoopMode];
     }];
 
     [NSRunLoop.mainRunLoop addTimer:closePageTimer.get() forMode:NSEventTrackingRunLoopMode];
     [[webView window] orderFrontRegardless];
-    [webView mouseDownAtPoint:NSMakePoint(200, 200) simulatePressure:NO withFlags:0 eventType:NSEventTypeRightMouseDown];
-    [webView mouseUpAtPoint:NSMakePoint(200, 200) withFlags:0 eventType:NSEventTypeRightMouseUp];
+    [webView rightClickAtPoint:NSMakePoint(200, 200)];
     Util::run(&didEndTracking);
     [closePageTimer invalidate];
+    [menuWatchdogTimer invalidate];
 
     EXPECT_TRUE(didClosePage);
     EXPECT_FALSE(menuStayedOpenAfterPageClose);
@@ -1001,6 +1060,131 @@ TEST(ContextMenuTests, MenuTrackingCancelledWhenPageCloses)
 
     [NSNotificationCenter.defaultCenter removeObserver:observer.get()];
 }
+
+static NSString *svgImageURL(NSString *rootAttributes)
+{
+    NSString *svg = [NSString stringWithFormat:@"<svg xmlns='http://www.w3.org/2000/svg' %@><rect width='100%%' height='100%%' fill='green'/></svg>", rootAttributes];
+    return [@"data:image/svg+xml;base64," stringByAppendingString:[[svg dataUsingEncoding:NSUTF8StringEncoding] base64EncodedStringWithOptions:0]];
+}
+
+static NSSize copiedImageTIFFSize(NSString *source, NSString *style)
+{
+    RetainPtr webView = adoptNS([[TestWKWebView alloc] initWithFrame:NSMakeRect(0, 0, 400, 400)]);
+    NSString *markup = [NSString stringWithFormat:@"<body style='margin: 0'><img style='display: block; %@' src='%@'></body>", style, source];
+    [webView synchronouslyLoadHTMLString:markup];
+
+    clearPasteboard();
+
+    [webView rightClick:NSMakePoint(10, 10) andSelectItemMatching:^BOOL(NSMenuItem *item) {
+        return [item.identifier isEqualToString:_WKMenuItemIdentifierCopyImage];
+    }];
+
+    NSData *tiff = nil;
+    for (unsigned i = 0; i < 100 && !tiff; ++i) {
+        Util::runFor(0.05_s);
+        tiff = [NSPasteboard.generalPasteboard dataForType:NSPasteboardTypeTIFF];
+    }
+
+    NSBitmapImageRep *representation = tiff ? [NSBitmapImageRep imageRepWithData:tiff] : nil;
+    if (!representation)
+        return NSZeroSize;
+    return NSMakeSize(representation.pixelsWide, representation.pixelsHigh);
+}
+
+TEST(ContextMenuTests, CopyImageTIFFForSVGWithNaturalSize)
+{
+    auto size = copiedImageTIFFSize(svgImageURL(@"width='200' height='100'"), @"width: 300px; height: 300px");
+    EXPECT_EQ(size.width, 200);
+    EXPECT_EQ(size.height, 100);
+}
+
+TEST(ContextMenuTests, CopyImageTIFFForSVGWithOnlyWidth)
+{
+    auto size = copiedImageTIFFSize(svgImageURL(@"width='200'"), @"");
+    EXPECT_EQ(size.width, 200);
+    EXPECT_EQ(size.height, 150); // The missing height comes from the used size of 200x150.
+}
+
+TEST(ContextMenuTests, CopyImageTIFFForSVGWithoutNaturalSize)
+{
+    auto size = copiedImageTIFFSize(svgImageURL(@""), @"width: 120px; height: 120px");
+    EXPECT_EQ(size.width, 120);
+    EXPECT_EQ(size.height, 120);
+}
+
+TEST(ContextMenuTests, CopyImageTIFFForHugeSVGIsCapped)
+{
+    auto size = copiedImageTIFFSize(svgImageURL(@"width='10000' height='5000'"), @"width: 200px; height: 100px");
+    EXPECT_EQ(size.width, 4096);
+    EXPECT_EQ(size.height, 2048);
+}
+
+#if ENABLE(IPC_TESTING_API)
+
+TEST(ContextMenuTests, ContextMenuRequestForFrameOfAnotherPageIsRejected)
+{
+    HTTPServer server({ { "/page"_s, { "<body style='margin: 0; font-size: 40px'>Some text</body>"_s } } }, HTTPServer::Protocol::Http);
+
+    auto makeConfiguration = [] {
+        RetainPtr configuration { adoptNS([[WKWebViewConfiguration alloc] init]) };
+        setFeatureEnabled(configuration.get(), @"IPCTestingAPIEnabled", true);
+        setFeatureEnabled(configuration.get(), @"IgnoreInvalidMessageWhenIPCTestingAPIEnabled", true);
+        return configuration;
+    };
+    auto countingDelegate = [](unsigned& count) {
+        RetainPtr delegate { adoptNS([TestUIDelegate new]) };
+        [delegate setGetContextMenuFromProposedMenu:makeBlockPtr([&count](NSMenu *, _WKContextMenuElementInfo *, id<NSSecureCoding>, void (^completion)(NSMenu *)) {
+            ++count;
+            completion(nil);
+        }).get()];
+        return delegate;
+    };
+
+    RetainPtr configurationA { makeConfiguration() };
+    RetainPtr webViewA { adoptNS([[TestWKWebView alloc] initWithFrame:NSMakeRect(0, 0, 400, 400) configuration:configurationA.get()]) };
+    [webViewA synchronouslyLoadRequest:server.request("/page"_s)];
+
+    RetainPtr configurationB { makeConfiguration() };
+    configurationB.get()._relatedWebView = webViewA.get();
+    RetainPtr webViewB { adoptNS([[TestWKWebView alloc] initWithFrame:NSMakeRect(0, 0, 400, 400) configuration:configurationB.get()]) };
+    [webViewB synchronouslyLoadRequest:server.request("/page"_s)];
+    ASSERT_EQ([webViewA _webProcessIdentifier], [webViewB _webProcessIdentifier]);
+
+    unsigned menuCountA { 0 };
+    unsigned menuCountB { 0 };
+    RetainPtr delegateA { countingDelegate(menuCountA) };
+    RetainPtr delegateB { countingDelegate(menuCountB) };
+    [webViewA setUIDelegate:delegateA.get()];
+    [webViewB setUIDelegate:delegateB.get()];
+
+    [webViewB objectByEvaluatingJavaScript:@"window.capturedMessage = null;"
+        "IPC.addOutgoingMessageListener('UI', message => {"
+        "    if (!window.capturedMessage && message.name === IPC.messages.WebPageProxy_ShowContextMenuFromFrame.name)"
+        "        window.capturedMessage = new Uint8Array(message.buffer).slice(16);"
+        "}); true"];
+    [webViewB rightClickAtPoint:NSMakePoint(20, 380)];
+    EXPECT_TRUE(Util::waitFor([&] {
+        return menuCountB == 1 && [[webViewB objectByEvaluatingJavaScript:@"!!window.capturedMessage"] boolValue];
+    }));
+
+    long long pageIDOfA { [[webViewA stringByEvaluatingJavaScript:@"String(IPC.pageID)"] longLongValue] };
+    NSString *invalidMessage { [webViewB stringByEvaluatingJavaScript:[NSString stringWithFormat:@"(() => {"
+        "IPC.sendMessage('UI', %lld, IPC.messages.WebPageProxy_ShowContextMenuFromFrame.name, window.capturedMessage);"
+        "const reply = IPC.sendSyncMessage('UI', 0, IPC.messages.WebProcessProxy_TakeInvalidMessageStringForTesting.name, 1000, []);"
+        "return reply && reply.arguments && reply.arguments[0] ? reply.arguments[0].value : '';"
+        "})()", pageIDOfA]] };
+    EXPECT_TRUE([invalidMessage hasPrefix:@"Message check failed"]) << invalidMessage.UTF8String;
+    EXPECT_EQ(menuCountA, 0u);
+
+    [webViewA rightClickAtPoint:NSMakePoint(20, 380)];
+    EXPECT_TRUE(Util::waitFor([&] {
+        return menuCountA >= 1;
+    }));
+    [webViewA waitForNextPresentationUpdate];
+    EXPECT_EQ(menuCountA, 1u);
+}
+
+#endif // ENABLE(IPC_TESTING_API)
 
 } // namespace TestWebKitAPI
 

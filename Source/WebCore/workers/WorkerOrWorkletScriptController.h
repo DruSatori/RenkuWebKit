@@ -58,7 +58,7 @@ class WorkerConsoleClient;
 class WorkerOrWorkletGlobalScope;
 class WorkerScriptFetcher;
 
-class WorkerOrWorkletScriptController final : public CanMakeCheckedPtr<WorkerOrWorkletScriptController> {
+class WorkerOrWorkletScriptController final : public CanMakeThreadSafeCheckedPtr<WorkerOrWorkletScriptController> {
     WTF_MAKE_TZONE_ALLOCATED(WorkerOrWorkletScriptController);
     WTF_MAKE_NONCOPYABLE(WorkerOrWorkletScriptController);
     WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(WorkerOrWorkletScriptController);
@@ -87,14 +87,14 @@ public:
     // forbidExecution()/isExecutionForbidden() to guard against reentry into JS.
     // Can be called from any thread.
     void scheduleExecutionTermination();
-    WEBCORE_EXPORT bool isTerminatingExecution() const;
+    NODELETE WEBCORE_EXPORT bool isTerminatingExecution() const;
 
     // Called on Worker thread when JS exits with termination exception caused by forbidExecution() request,
     // or by Worker thread termination code to prevent future entry into JS.
-    WEBCORE_EXPORT void NODELETE forbidExecution();
-    bool NODELETE isExecutionForbidden() const;
+    NODELETE WEBCORE_EXPORT void forbidExecution();
+    NODELETE bool isExecutionForbidden() const;
 
-    JSC::VM& vm() { return *m_vm; }
+    JSC::VM& vm() LIFETIME_BOUND { return *m_vm; }
 
     void setException(JSC::Exception*);
 
@@ -103,9 +103,11 @@ public:
     void setTrustedTypesEnforcement(JSC::TrustedTypesEnforcement);
 
     enum class ParseResult : bool { Failed, Succeeded };
+    enum class ExceptionVisibility : bool { CheckOrigin, InspectorOnly };
 
     void evaluate(const ScriptSourceCode&, String* returnedExceptionMessage = nullptr);
-    ParseResult evaluate(const ScriptSourceCode&, NakedPtr<JSC::Exception>& returnedException, String* returnedExceptionMessage = nullptr);
+    ParseResult evaluate(const ScriptSourceCode&, NakedPtr<JSC::Exception>& returnedException, String* returnedExceptionMessage = nullptr, ExceptionVisibility = ExceptionVisibility::CheckOrigin);
+    void evaluateInspectorBootstrapScript(const String&);
 
     JSC::JSValue evaluateModule(const URL&, JSC::AbstractModuleRecord&, JSC::JSValue awaitedValue, JSC::JSValue resumeMode);
 
@@ -131,7 +133,7 @@ private:
     RefPtr<JSC::VM> m_vm;
     WeakPtr<WorkerOrWorkletGlobalScope> m_globalScope;
     JSC::Strong<JSDOMGlobalObject> m_globalScopeWrapper;
-    std::unique_ptr<WorkerConsoleClient> m_consoleClient;
+    const std::unique_ptr<WorkerConsoleClient> m_consoleClient;
     mutable Lock m_scheduledTerminationLock;
     bool m_isTerminatingExecution WTF_GUARDED_BY_LOCK(m_scheduledTerminationLock) { false };
 };

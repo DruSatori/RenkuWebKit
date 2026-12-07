@@ -26,16 +26,17 @@
 #include "config.h"
 #include "FrameDebugger.h"
 
-#include "ActiveDOMObject.h"
 #include "CommonVM.h"
 #include "DOMWrapperWorld.h"
-#include "Document.h"
+#include "DebuggerSuspensionController.h"
+#include "DocumentPage.h"
 #include "JSDOMExceptionHandling.h"
 #include "JSDOMWindowCustom.h"
 #include "JSWindowProxy.h"
 #include "LocalFrame.h"
 #include "LocalFrameInlines.h"
-#include "ScriptController.h"
+#include "Page.h"
+#include "PageInspectorController.h"
 #include "Timer.h"
 #include "WindowProxy.h"
 #include <JavaScriptCore/JSLock.h>
@@ -52,21 +53,28 @@ using namespace JSC;
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(FrameDebugger);
 
+static FrameDebugger* s_pausedFrameDebugger;
+
 FrameDebugger::FrameDebugger(LocalFrame& frame)
     : Debugger(WebCore::commonVM())
     , m_frame(frame)
 {
 }
 
+FrameDebugger::~FrameDebugger()
+{
+    ASSERT(s_pausedFrameDebugger != this);
+    if (s_pausedFrameDebugger == this)
+        s_pausedFrameDebugger = nullptr;
+}
+
 void FrameDebugger::attachDebugger()
 {
     JSC::Debugger::attachDebugger();
 
-    RefPtr frame = m_frame.get();
-    if (!frame)
-        return;
+    m_isAttachedToFrame = true;
 
-    Ref windowProxy = frame->windowProxy();
+    Ref windowProxy = protect(m_frame)->windowProxy();
     for (auto& jsWindowProxy : windowProxy->jsWindowProxiesAsVector()) {
         auto* globalObject = jsWindowProxy->window();
         if (globalObject && !globalObject->debugger())
@@ -78,16 +86,22 @@ void FrameDebugger::detachDebugger(bool isBeingDestroyed)
 {
     JSC::Debugger::detachDebugger(isBeingDestroyed);
 
+    m_isAttachedToFrame = false;
+
+    // Undo attachDebugger(), skipping global objects it left to another debugger (detach() asserts membership).
+    Ref windowProxy = m_frame->windowProxy();
+    for (auto& jsWindowProxy : windowProxy->jsWindowProxiesAsVector()) {
+        auto* globalObject = jsWindowProxy->window();
+        if (globalObject && isAttached(globalObject))
+            detach(globalObject, JSC::Debugger::TerminatingDebuggingSession);
+    }
+
     if (!isBeingDestroyed)
         recompileAllJSFunctions();
 }
 
 void FrameDebugger::recompileAllJSFunctions()
 {
-    // NOTE: Debugger::recompileAllJSFunctions() is VM-wide — it recompiles all JS functions in the VM,
-    // not just the frame's. Under site isolation each cross-origin iframe is alone in its process, so
-    // this is effectively correct. If process reuse is ever introduced for multiple cross-origin iframes,
-    // this would over-recompile.
     JSLockHolder lock(vm());
     Debugger::recompileAllJSFunctions();
 }
@@ -96,18 +110,30 @@ void FrameDebugger::didPause(JSGlobalObject* globalObject)
 {
     JSC::Debugger::didPause(globalObject);
 
-    RefPtr frame = m_frame.get();
-    if (frame)
-        setJavaScriptPaused(*frame, true);
+    ASSERT(!s_pausedFrameDebugger);
+    s_pausedFrameDebugger = this;
+
+    if (RefPtr page = protect(m_frame.get())->page()) {
+        if (auto* client = page->inspectorController().inspectorBackendClient())
+            client->debuggerDidPause();
+    }
+
+    DebuggerSuspensionController::frameDebuggerDidPause(protect(m_frame.get()));
 }
 
 void FrameDebugger::didContinue(JSGlobalObject* globalObject)
 {
     JSC::Debugger::didContinue(globalObject);
 
-    RefPtr frame = m_frame.get();
-    if (frame)
-        setJavaScriptPaused(*frame, false);
+    if (s_pausedFrameDebugger == this)
+        s_pausedFrameDebugger = nullptr;
+
+    DebuggerSuspensionController::frameDebuggerDidContinue();
+}
+
+bool FrameDebugger::isPauseBlockedByAnotherDebugger() const
+{
+    return s_pausedFrameDebugger && s_pausedFrameDebugger != this;
 }
 
 void FrameDebugger::runEventLoopWhilePaused()
@@ -135,10 +161,7 @@ void FrameDebugger::runEventLoopWhilePausedInternal()
 {
     TimerBase::fireTimersInNestedEventLoop();
 
-    RefPtr protectedFrame = m_frame.get();
-    if (!protectedFrame)
-        return;
-
+    Ref protectedFrame = m_frame;
     while (!m_doneProcessingDebuggerEvents) {
         if (!platformShouldContinueRunningEventLoopWhilePaused())
             break;
@@ -148,6 +171,11 @@ void FrameDebugger::runEventLoopWhilePausedInternal()
 bool FrameDebugger::isContentScript(JSGlobalObject* state) const
 {
     return &currentWorld(*state) != &mainThreadNormalWorldSingleton() || JSC::Debugger::isContentScript(state);
+}
+
+bool FrameDebugger::isInternalScript(JSGlobalObject* state) const
+{
+    return currentWorld(*state).type() == DOMWrapperWorld::Type::Internal || JSC::Debugger::isInternalScript(state);
 }
 
 URL FrameDebugger::sourceURLBase(JSGlobalObject* state) const
@@ -162,30 +190,6 @@ void FrameDebugger::reportException(JSGlobalObject* state, JSC::Exception* excep
     JSC::Debugger::reportException(state, exception);
 
     WebCore::reportException(state, exception);
-}
-
-// Unlike PageDebugger which pauses all frames in the page group, FrameDebugger only pauses
-// its single frame. Under site isolation, cross-origin iframes run in their own process where
-// this frame is the only web content — other frames are in different processes and cannot be
-// paused from here.
-void FrameDebugger::setJavaScriptPaused(LocalFrame& frame, bool paused)
-{
-    Ref protectedFrame = frame;
-    CheckedRef script = protectedFrame->script();
-    if (!script->canExecuteScripts(ReasonForCallingCanExecuteScripts::NotAboutToExecuteScript))
-        return;
-
-    script->setPaused(paused);
-
-    ASSERT(protectedFrame->document());
-    Ref document = *protectedFrame->document();
-    if (paused) {
-        document->suspendScriptedAnimationControllerCallbacks();
-        document->suspendActiveDOMObjects(ReasonForSuspension::JavaScriptDebuggerPaused);
-    } else {
-        document->resumeActiveDOMObjects(ReasonForSuspension::JavaScriptDebuggerPaused);
-        document->resumeScriptedAnimationControllerCallbacks();
-    }
 }
 
 #if !PLATFORM(MAC)

@@ -55,7 +55,7 @@ static std::tuple<MachSendRight, bool> makeMachSendRight(id<MTLTexture> texture)
     RetainPtr<MTLSharedTextureHandle> sharedTextureHandle = adoptNS([texture newSharedTextureHandle]);
     if (sharedTextureHandle)
         return { MachSendRight::adopt([sharedTextureHandle.get() createMachPort]), true };
-    auto surface = WebCore::IOSurface::createFromSurface(texture.iosurface, WebCore::DestinationColorSpace::SRGB());
+    auto surface = WebCore::IOSurface::createFromSurface(texture.iosurface, WebCore::ColorSpace::SRGB());
     if (!surface)
         return { MachSendRight(), false };
     return { surface->createSendRight(), false };
@@ -91,6 +91,9 @@ void ARKitCoordinator::getPrimaryDeviceInfo(WebPageProxy&, DeviceInfoCallback&& 
     deviceInfo.arFeatures.append(PlatformXR::SessionFeature::ReferenceSpaceTypeLocalFloor);
     deviceInfo.arFeatures.append(PlatformXR::SessionFeature::ReferenceSpaceTypeLocal);
     deviceInfo.arFeatures.append(PlatformXR::SessionFeature::ReferenceSpaceTypeViewer);
+#if ENABLE(WEBXR_LAYERS)
+    deviceInfo.arFeatures.append(PlatformXR::SessionFeature::Layers);
+#endif
 
     callback(WTF::move(deviceInfo));
 }
@@ -111,7 +114,7 @@ void ARKitCoordinator::requestPermissionOnSessionFeatures(WebPageProxy& page, co
 void ARKitCoordinator::startSession(WebPageProxy& page, WeakPtr<SessionEventClient>&& sessionEventClient, const WebCore::SecurityOriginData&, PlatformXR::SessionMode mode, const PlatformXR::Device::FeatureList&, std::optional<WebCore::XRCanvasConfiguration>&&)
 {
     RELEASE_LOG(XR, "ARKitCoordinator::startSession");
-    ASSERT(RunLoop::isMain());
+    RELEASE_ASSERT(RunLoop::isMain());
     ASSERT(mode == PlatformXR::SessionMode::ImmersiveAr);
 
     WTF::switchOn(m_state,
@@ -153,7 +156,7 @@ void ARKitCoordinator::startSession(WebPageProxy& page, WeakPtr<SessionEventClie
 void ARKitCoordinator::endSessionIfExists(std::optional<WebCore::PageIdentifier> pageIdentifier)
 {
     RELEASE_LOG(XR, "ARKitCoordinator::endSessionIfExists");
-    ASSERT(RunLoop::isMain());
+    RELEASE_ASSERT(RunLoop::isMain());
 
     WTF::switchOn(m_state,
         [&](Idle&) { },
@@ -246,7 +249,7 @@ void ARKitCoordinator::createSessionIfNeeded()
     if (m_session)
         return;
 
-    m_session = adoptNS([WebKit::allocARSessionInstance() init]);
+    lazyInitialize(m_session, adoptNS([WebKit::allocARSessionInstance() init]));
 }
 
 void ARKitCoordinator::renderLoop(Box<RenderState> active)

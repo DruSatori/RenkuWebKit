@@ -30,28 +30,48 @@
 #include "LayoutIntegrationLineLayout.h"
 #include "RenderBlockFlowInlines.h"
 #include "RenderSVGText.h"
-#include "SVGInlineTextBox.h"
-#include "SVGRootInlineBox.h"
 #include "SVGTextBoxPainter.h"
 #include "SVGTextFragment.h"
+#include "Settings.h"
 
-namespace WebCore {
-namespace InlineIterator {
+namespace WebCore::InlineIterator {
 
-SVGTextBox::SVGTextBox(PathVariant&& path)
-    : TextBox(WTF::move(path))
+static_assert(std::ranges::bidirectional_range<SVGTextBoxRange> && std::ranges::common_range<SVGTextBoxRange> && std::ranges::view<SVGTextBoxRange> && std::ranges::borrowed_range<SVGTextBoxRange>);
+
+SVGTextBox::SVGTextBox(const LayoutIntegration::InlineContent& inlineContent, size_t boxIndex)
+    : TextBox(inlineContent, boxIndex)
 {
 }
 
 FloatRect SVGTextBox::calculateBoundariesIncludingSVGTransform() const
 {
+    return calculateBoundariesIncludingSVGTransform(protect(renderer()), textFragments());
+}
+
+LayoutSize SVGTextBox::localToUserSpaceOffset() const
+{
+    CheckedRef textRoot = formattingContextRoot();
+    if (!textRoot->settings().layerBasedSVGEngineEnabled())
+        return { };
+    return toLayoutSize(textRoot->nominalSVGLayoutLocation());
+}
+
+FloatRect SVGTextBox::localBoundariesIncludingSVGTransform() const
+{
+    auto boundaries = calculateBoundariesIncludingSVGTransform();
+    boundaries.move(-localToUserSpaceOffset());
+    return boundaries;
+}
+
+FloatRect SVGTextBox::calculateBoundariesIncludingSVGTransform(const RenderSVGInlineText& text, std::span<const SVGTextFragment> fragments)
+{
     FloatRect textRect;
 
-    float scalingFactor = renderer().scalingFactor();
+    float scalingFactor = text.scalingFactor();
     ASSERT(scalingFactor);
 
-    float baseline = renderer().scaledFont().metricsOfPrimaryFont().ascent() / scalingFactor;
-    for (auto& fragment : textFragments()) {
+    float baseline = text.scaledFont().metricsOfPrimaryFont().ascent() / scalingFactor;
+    for (auto& fragment : fragments) {
         auto fragmentRect = FloatRect { fragment.x, fragment.y - baseline, fragment.width, fragment.height };
 
         AffineTransform fragmentTransform;
@@ -84,7 +104,7 @@ LayoutRect SVGTextBox::localSelectionRect(unsigned start, unsigned end) const
         if (!mapStartEndPositionsIntoFragmentCoordinates(this->start(), fragment, fragmentStartPosition, fragmentEndPosition))
             continue;
 
-        FloatRect fragmentRect = selectionRectForTextFragment(renderer(), direction(), fragment, fragmentStartPosition, fragmentEndPosition, style);
+        FloatRect fragmentRect = selectionRectForTextFragment(protect(renderer()), direction(), fragment, fragmentStartPosition, fragmentEndPosition, style);
         fragment.buildFragmentTransform(fragmentTransform);
         if (!fragmentTransform.isIdentity())
             fragmentRect = fragmentTransform.mapRect(fragmentRect);
@@ -92,29 +112,16 @@ LayoutRect SVGTextBox::localSelectionRect(unsigned start, unsigned end) const
         selectionRect.unite(fragmentRect);
     }
 
+    if (selectionRect.isEmpty())
+        return LayoutRect();
+
+    selectionRect.move(-localToUserSpaceOffset());
     return enclosingIntRect(selectionRect);
 }
 
 const Vector<SVGTextFragment>& SVGTextBox::textFragments() const
 {
-    return WTF::switchOn(m_pathVariant, [&](auto& path) -> const Vector<SVGTextFragment>& {
-        return path.svgTextFragments();
-    });
-}
-
-const SVGInlineTextBox* SVGTextBox::legacyInlineBox() const
-{
-    return downcast<SVGInlineTextBox>(TextBox::legacyInlineBox());
-}
-
-SVGTextBoxIterator::SVGTextBoxIterator(Box::PathVariant&& path)
-    : TextBoxIterator(WTF::move(path))
-{
-}
-
-SVGTextBoxIterator::SVGTextBoxIterator(const Box& box)
-    : TextBoxIterator(box)
-{
+    return inlineContent().svgTextFragments(boxIndex());
 }
 
 SVGTextBoxIterator firstSVGTextBoxFor(const RenderSVGInlineText& text)
@@ -125,18 +132,12 @@ SVGTextBoxIterator firstSVGTextBoxFor(const RenderSVGInlineText& text)
             return { };
         return { *box };
     }
-
-    return { BoxLegacyPath { text.firstLegacyTextBox() } };
+    return { };
 }
 
-BoxRange<SVGTextBoxIterator> svgTextBoxesFor(const RenderSVGInlineText& text)
+SVGTextBoxRange svgTextBoxesFor(const RenderSVGInlineText& text)
 {
     return { firstSVGTextBoxFor(text) };
-}
-
-SVGTextBoxIterator svgTextBoxFor(const SVGInlineTextBox* box)
-{
-    return { BoxLegacyPath { box } };
 }
 
 SVGTextBoxIterator svgTextBoxFor(const LayoutIntegration::InlineContent& inlineContent, size_t boxIndex)
@@ -144,29 +145,21 @@ SVGTextBoxIterator svgTextBoxFor(const LayoutIntegration::InlineContent& inlineC
     auto& box = inlineContent.displayContent().boxes[boxIndex];
     if (!box.isText() || !box.layoutBox().rendererForIntegration()->isRenderSVGInlineText())
         return { };
-    return { BoxModernPath { inlineContent, boxIndex } };
-}
-
-SVGTextBox::Key makeKey(const SVGTextBox& textBox)
-{
-    return { &textBox.renderer(), textBox.start() };
+    return { Box { inlineContent, boxIndex } };
 }
 
 BoxRange<BoxIterator> boxesFor(const RenderSVGText& svgText)
 {
     if (CheckedPtr lineLayout = svgText.inlineLayout())
-        return { BoxIterator { *lineLayout->firstRootInlineBox() } };
-
-    return { BoxIterator { BoxLegacyPath { svgText.legacyRootBox() } } };
+        return { lineLayout->firstRootInlineBox() };
+    return { };
 }
 
 BoxIterator lastBoxFor(const RenderSVGText& svgText)
 {
     if (CheckedPtr lineLayout = svgText.inlineLayout())
-        return { BoxIterator { *lineLayout->lastRootInlineBox() } };
-
-    return { BoxIterator { BoxLegacyPath { svgText.legacyRootBox() } } };
+        return lineLayout->lastBox();
+    return { };
 }
 
-}
 }

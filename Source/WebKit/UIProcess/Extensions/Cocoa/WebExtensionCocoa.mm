@@ -43,8 +43,10 @@
 #import <WebCore/DataURLDecoder.h>
 #import <WebCore/LocalizedStrings.h>
 #import <WebCore/MIMETypeRegistry.h>
+#import <pal/cocoa/SPIConstants.h>
 #import <wtf/FileSystem.h>
 #import <wtf/cf/TypeCastsCF.h>
+#import <wtf/cocoa/TypeCastsCocoa.h>
 #import <wtf/text/MakeString.h>
 
 #if PLATFORM(MAC)
@@ -149,7 +151,8 @@ SecStaticCodeRef WebExtension::bundleStaticCode() const
     if (m_bundleStaticCode)
         return m_bundleStaticCode.get();
 
-    SecStaticCodeRef staticCodeRef;
+    // This is an out-parameter which is immediately adopted below.
+    SUPPRESS_UNRETAINED_LOCAL SecStaticCodeRef staticCodeRef;
     OSStatus error = SecStaticCodeCreateWithPath(retainPtr(bridge_cast(m_bundle.get().bundleURL)).get(), kSecCSDefaultFlags, &staticCodeRef);
     if (error != noErr || !staticCodeRef) {
         if (staticCodeRef)
@@ -176,7 +179,7 @@ NSData *WebExtension::bundleHash() const
         return nil;
     }
 
-    auto *result = bridge_cast(checked_cf_cast<CFDataRef>(CFDictionaryGetValue(codeSigningDictionary, kSecCodeInfoUnique)));
+    auto *result = bridge_cast(checked_cf_cast<CFDataRef>(CFDictionaryGetValue(codeSigningDictionary, PAL::kSecCodeInfoUnique)));
     CFRelease(codeSigningDictionary);
 
     return result;
@@ -195,7 +198,7 @@ bool WebExtension::validateResourceData(NSURL *resourceURL, NSData *resourceData
     if (!staticCode)
         return false;
 
-    RetainPtr<__CFBundle> bundle = m_bundle.get()._cfBundle;
+    RetainPtr bundle = adoptCF(CFBundleCreate(kCFAllocatorDefault, bridge_cast(m_bundle.get().bundleURL)));
     NSURL *bundleSupportFilesURL = CFBridgingRelease(CFBundleCopySupportFilesDirectoryURL(bundle.get()));
     NSString *bundleSupportFilesURLString = bundleSupportFilesURL.absoluteString;
     NSString *resourceURLString = resourceURL.absoluteString;
@@ -211,7 +214,7 @@ bool WebExtension::validateResourceData(NSURL *resourceURL, NSData *resourceData
 }
 #endif // PLATFORM(MAC)
 
-Expected<Ref<API::Data>, RefPtr<API::Error>> WebExtension::resourceDataForPath(const String& originalPath, CacheResult cacheResult, SuppressNotFoundErrors suppressErrors)
+std::expected<Ref<API::Data>, RefPtr<API::Error>> WebExtension::resourceDataForPath(const String& originalPath, CacheResult cacheResult, SuppressNotFoundErrors suppressErrors, AllowInlineResourceURLs allowInlineResourceURLs)
 {
     ASSERT(originalPath);
 
@@ -223,30 +226,34 @@ Expected<Ref<API::Data>, RefPtr<API::Error>> WebExtension::resourceDataForPath(c
 
     auto *cocoaPath = path.createNSString().get();
 
-    if ([cocoaPath hasPrefix:@"data:"]) {
-        if (auto decodedURL = WebCore::DataURLDecoder::decode(URL { path }))
-            return API::Data::create(decodedURL.value().data);
+    if (allowInlineResourceURLs == AllowInlineResourceURLs::Yes) {
+        if ([cocoaPath hasPrefix:@"data:"]) {
+            if (auto decodedURL = WebCore::DataURLDecoder::decode(URL { path }))
+                return API::Data::create(decodedURL.value().data);
 
-        ASSERT([cocoaPath isEqualToString:@"data:"]);
-        return API::Data::create(std::span<const uint8_t> { });
+            ASSERT([cocoaPath isEqualToString:@"data:"]);
+            return API::Data::create(std::span<const uint8_t> { });
+        }
+
+        if ([cocoaPath hasPrefix:@"symbol:"])
+            return makeUnexpected(nullptr);
     }
-
-    if ([cocoaPath hasPrefix:@"symbol:"])
-        return makeUnexpected(nullptr);
 
     // Remove leading slash to normalize the path for lookup/storage in the cache dictionary.
     if ([cocoaPath hasPrefix:@"/"])
         cocoaPath = [cocoaPath substringFromIndex:1];
 
     if ([cocoaPath isEqualToString:generatedBackgroundPageFilename] || [cocoaPath isEqualToString:generatedBackgroundServiceWorkerFilename])
-        return API::Data::create(generatedBackgroundContent().utf8().span());
+        return API::Data::create(utf8Bytes(generatedBackgroundContent()));
 
-    if (auto maybeData = m_dataResources.getOptional(path))
+    auto resourceKey = resourceKeyForPath(originalPath);
+
+    if (auto maybeData = m_dataResources.getOptional(resourceKey))
         return *maybeData;
 
-    if (auto maybeString = m_stringResources.getOptional(path)) {
-        auto data = API::Data::create(maybeString->utf8().span());
-        m_dataResources.set(path, data);
+    if (auto maybeString = m_stringResources.getOptional(resourceKey)) {
+        auto data = API::Data::create(utf8Bytes(*maybeString));
+        m_dataResources.set(resourceKey, data);
         return data;
     }
 
@@ -274,7 +281,7 @@ Expected<Ref<API::Data>, RefPtr<API::Error>> WebExtension::resourceDataForPath(c
 
     Ref data = API::Data::createWithoutCopying(resultData);
     if (cacheResult == CacheResult::Yes)
-        m_dataResources.set(path, data);
+        m_dataResources.set(resourceKey, data);
 
     return data;
 }
@@ -293,7 +300,7 @@ void WebExtension::recordError(Ref<API::Error> error)
     [wrapper() didChangeValueForKey:@"errors"];
 }
 
-Expected<Ref<WebCore::Icon>, RefPtr<API::Error>> WebExtension::iconForPath(const String& imagePath, WebCore::FloatSize sizeForResizing, std::optional<double> idealDisplayScale)
+std::expected<Ref<WebCore::Icon>, RefPtr<API::Error>> WebExtension::iconForPath(const String& imagePath, WebCore::FloatSize sizeForResizing, std::optional<double> idealDisplayScale)
 {
     ASSERT(!imagePath.isEmpty());
 
@@ -318,7 +325,7 @@ Expected<Ref<WebCore::Icon>, RefPtr<API::Error>> WebExtension::iconForPath(const
         return makeUnexpected(nullptr);
     }
 
-    auto dataResult = resourceDataForPath(imagePath);
+    auto dataResult = resourceDataForPath(imagePath, CacheResult::No, SuppressNotFoundErrors::No, AllowInlineResourceURLs::Yes);
     if (!dataResult)
         return makeUnexpected(dataResult.error());
 
@@ -468,7 +475,7 @@ RefPtr<WebCore::Icon> WebExtension::bestIcon(RefPtr<JSON::Object> icons, WebCore
     });
 
     if (images.count == 1)
-        return WebCore::Icon::create(images.allValues.firstObject);
+        return WebCore::Icon::create(checked_objc_cast<UIImage>(images.allValues.firstObject));
 
     auto *sortedImageScales = [images.allKeys sortedArrayUsingSelector:@selector(compare:)];
 
@@ -501,8 +508,14 @@ RefPtr<WebCore::Icon> WebExtension::bestIcon(RefPtr<JSON::Object> icons, WebCore
 RefPtr<WebCore::Icon> WebExtension::bestIconVariant(RefPtr<JSON::Array> variants, WebCore::FloatSize idealSize, NOESCAPE const Function<void(Ref<API::Error>)>& reportError)
 {
     auto idealPointSize = idealSize.width() > idealSize.height() ? idealSize.width() : idealSize.height();
-    RefPtr lightIconsObject = bestIconVariantJSONObject(variants, idealPointSize, ColorScheme::Light);
-    RefPtr darkIconsObject = bestIconVariantJSONObject(variants, idealPointSize, ColorScheme::Dark);
+
+    // Variant sizes are pixel sizes, so the largest available screen scale is preferred.
+    auto screenScales = availableScreenScales();
+    auto largestScreenScale = std::ranges::max(screenScales);
+    auto idealPixelSize = idealPointSize * largestScreenScale;
+
+    RefPtr lightIconsObject = bestIconVariantJSONObject(variants, idealPixelSize, ColorScheme::Light);
+    RefPtr darkIconsObject = bestIconVariantJSONObject(variants, idealPixelSize, ColorScheme::Dark);
 
     // If the light and dark icons dictionaries are the same, or if either is nil, return the available image directly.
     if (!lightIconsObject || !darkIconsObject || lightIconsObject == darkIconsObject)

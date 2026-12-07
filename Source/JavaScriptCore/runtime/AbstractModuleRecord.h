@@ -60,7 +60,16 @@ public:
         RELEASE_ASSERT_NOT_REACHED();
     }
 
-    using Argument = JSGenerator::Argument;
+    enum class Argument : int32_t {
+        ThisValue = static_cast<int32_t>(JSGenerator::Argument::ThisValue),
+        Generator = static_cast<int32_t>(JSGenerator::Argument::Generator),
+        State = static_cast<int32_t>(JSGenerator::Argument::State),
+        Value = static_cast<int32_t>(JSGenerator::Argument::Value),
+        ResumeMode = static_cast<int32_t>(JSGenerator::Argument::ResumeMode),
+        Frame,
+        NumberOfArguments = Frame,
+    };
+
     using State = JSGenerator::State;
     using ResumeMode = JSGenerator::ResumeMode;
 
@@ -86,9 +95,9 @@ public:
             Namespace,
         };
 
-        static ExportEntry NODELETE createLocal(const Identifier& exportName, const Identifier& localName);
-        static ExportEntry NODELETE createIndirect(const Identifier& exportName, const Identifier& importName, const Identifier& moduleName, ScriptFetchParameters::Type moduleRequestType);
-        static ExportEntry NODELETE createNamespace(const Identifier& exportName, const Identifier& moduleName, ScriptFetchParameters::Type moduleRequestType);
+        NODELETE static ExportEntry createLocal(const Identifier& exportName, const Identifier& localName);
+        NODELETE static ExportEntry createIndirect(const Identifier& exportName, const Identifier& importName, const Identifier& moduleName, ScriptFetchParameters::Type moduleRequestType);
+        NODELETE static ExportEntry createNamespace(const Identifier& exportName, const Identifier& moduleName, ScriptFetchParameters::Type moduleRequestType);
 
         Type type;
         ScriptFetchParameters::Type moduleRequestType { ScriptFetchParameters::Type::JavaScript };
@@ -206,9 +215,9 @@ public:
     struct Resolution {
         enum class Type { Resolved, NotFound, Ambiguous, Error };
 
-        static Resolution NODELETE notFound();
-        static Resolution NODELETE error();
-        static Resolution NODELETE ambiguous();
+        NODELETE static Resolution notFound();
+        NODELETE static Resolution error();
+        NODELETE static Resolution ambiguous();
 
         bool isSameBinding(const Resolution& other) const { return moduleRecord == other.moduleRecord && localName == other.localName; }
 
@@ -224,7 +233,7 @@ public:
 
     JSModuleNamespaceObject* getModuleNamespace(JSGlobalObject*, ModulePhase = ModulePhase::Evaluation);
 
-    void gatherAsynchronousTransitiveDependencies(OrderedHashSet<AbstractModuleRecord*>& result, UncheckedKeyHashSet<AbstractModuleRecord*>& seen);
+    void gatherAsynchronousTransitiveDependencies(OrderedHashSet<AbstractModuleRecord*>& result, HashSet<AbstractModuleRecord*>& seen);
     bool readyForSyncExecution();
     void evaluateSync(JSGlobalObject*);
 
@@ -264,7 +273,7 @@ protected:
 private:
     struct ResolveQuery;
     static Resolution resolveExportImpl(JSGlobalObject*, const ResolveQuery&);
-    std::optional<Resolution> NODELETE tryGetCachedResolution(UniquedStringImpl* exportName);
+    NODELETE std::optional<Resolution> tryGetCachedResolution(UniquedStringImpl* exportName);
     void cacheResolution(UniquedStringImpl* exportName, const Resolution&);
 
     // The loader resolves the given module name to the module key. The module key is the unique value to represent this module.
@@ -292,7 +301,7 @@ private:
     // So here, we don't visit each object for GC. The resolution cache map caches the once
     // looked up correctly resolved resolution, since (1) we rarely looked up the non-resolved one,
     // and (2) if we cache all the attempts the size of the map becomes infinitely large.
-    typedef UncheckedKeyHashMap<RefPtr<UniquedStringImpl>, Resolution, IdentifierRepHash, HashTraits<RefPtr<UniquedStringImpl>>> Resolutions;
+    typedef HashMap<RefPtr<UniquedStringImpl>, Resolution, IdentifierRepHash, HashTraits<RefPtr<UniquedStringImpl>>> Resolutions;
     Resolutions m_resolutionCache;
 
 protected:

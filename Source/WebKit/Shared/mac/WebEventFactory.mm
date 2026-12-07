@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2010-2022 Apple Inc. All rights reserved.
+ * Copyright (C) 2010-2026 Apple Inc. All rights reserved.
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions
@@ -28,6 +28,7 @@
 
 #if USE(APPKIT)
 
+#import "AutomationKeyIdentity.h"
 #import "WebEventConversion.h"
 #import <WebCore/KeyboardEvent.h>
 #import <WebCore/PlatformEventFactoryMac.h>
@@ -115,9 +116,44 @@ static int typeForEvent(NSEvent *event)
     return static_cast<int>([NSMenu menuTypeForEvent:event]);
 }
 
-bool WebEventFactory::shouldBeHandledAsContextClick(const WebCore::PlatformMouseEvent& event)
+static unsigned short buttonsMaskForMouseButton(std::expected<WebCore::MouseButton, WebCore::MouseButtonState> button)
 {
-    return (static_cast<NSMenuType>(event.menuTypeForEvent()) == NSMenuTypeContextMenu);
+    if (!button)
+        return 0;
+
+    // https://w3c.github.io/pointerevents/#the-buttons-property
+    switch (*button) {
+    case WebCore::MouseButton::Left:
+        return 1;
+    case WebCore::MouseButton::Right:
+        return 2;
+    case WebCore::MouseButton::Middle:
+        return 4;
+    case WebCore::MouseButton::Back:
+        return 8;
+    case WebCore::MouseButton::Forward:
+        return 16;
+    case WebCore::MouseButton::Other:
+        return 0;
+    }
+
+    ASSERT_NOT_REACHED();
+    return 0;
+}
+
+static unsigned short buttonsForEventFromTouch(NSEvent *event)
+{
+    switch ([event type]) {
+    case NSEventTypeLeftMouseDown:
+    case NSEventTypeLeftMouseDragged:
+    case NSEventTypeRightMouseDown:
+    case NSEventTypeRightMouseDragged:
+    case NSEventTypeOtherMouseDown:
+    case NSEventTypeOtherMouseDragged:
+        return buttonsMaskForMouseButton(WebCore::mouseButtonForEvent(event));
+    default:
+        return 0;
+    }
 }
 
 WebMouseEventInit WebEventFactory::createWebMouseEvent(NSEvent *event, NSEvent *lastPressureEvent, NSView *windowView, WebEventInputSource inputSource, WebCore::PlatformMouseEvent::CanInitiateDrag canInitiateDrag)
@@ -138,7 +174,7 @@ WebMouseEventInit WebEventFactory::createWebMouseEvent(NSEvent *event, NSEvent *
     }
 
     WebMouseEventButton button = kit(WebCore::mouseButtonForEvent(event));
-    unsigned short buttons = WebCore::currentlyPressedMouseButtons();
+    unsigned short buttons = inputSource == WebEventInputSource::Touch ? buttonsForEventFromTouch(event) : WebCore::currentlyPressedMouseButtons();
     float deltaX = [event deltaX];
     float deltaY = [event deltaY];
     float deltaZ = [event deltaZ];
@@ -314,6 +350,13 @@ WebKeyboardEventInit WebEventFactory::createWebKeyboardEvent(NSEvent *event, boo
     if (windowsVirtualKeyCode == VK_TAB) {
         text = "\x9"_s;
         unmodifiedText = text;
+    }
+
+    // Check if this is a WebDriver-synthesized event, which may state its DOM identity directly.
+    if (auto identity = AutomationKeyIdentity::identity(event)) {
+        key = WTF::move(identity->key);
+        code = WTF::move(identity->code);
+        isKeypad = identity->isKeypad;
     }
 
     return {

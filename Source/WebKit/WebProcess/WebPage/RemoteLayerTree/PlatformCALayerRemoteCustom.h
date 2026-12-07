@@ -53,7 +53,7 @@ public:
 
     virtual ~PlatformCALayerRemoteCustom();
 
-    PlatformLayer* platformLayer() const override { return m_platformLayer.get(); }
+    PlatformLayer* platformLayer() const LIFETIME_BOUND override { return m_platformLayer.get(); }
 
     uint32_t hostingContextID() override;
 
@@ -80,10 +80,10 @@ private:
     void setContents(CFTypeRef) override;
 
     bool m_hasVideo { false };
-    std::unique_ptr<LayerHostingContext> m_layerHostingContext;
+    const std::unique_ptr<LayerHostingContext> m_layerHostingContext;
     const RetainPtr<PlatformLayer> m_platformLayer;
 #if ENABLE(MODEL_PROCESS)
-    RefPtr<WebCore::ModelContext> m_modelContext;
+    const RefPtr<WebCore::ModelContext> m_modelContext;
 #endif
 };
 

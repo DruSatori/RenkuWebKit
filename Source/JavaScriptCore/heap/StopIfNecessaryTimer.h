@@ -40,7 +40,7 @@ public:
     
     void scheduleSoon();
 
-    void NODELETE disable();
+    NODELETE void disable();
 
 private:
     bool m_isDisabled { false };

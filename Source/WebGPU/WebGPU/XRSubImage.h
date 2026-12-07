@@ -25,6 +25,11 @@
 
 #pragma once
 
+#if !__has_feature(objc_arc)
+#error This header requires ARC. Include it only from files compiled with -fobjc-arc.
+#endif
+
+#import <WebGPU/WebGPUCpp.h>
 #import <utility>
 #import <wtf/CompletionHandler.h>
 #import <wtf/FastMalloc.h>
@@ -32,19 +37,16 @@
 #import <wtf/Ref.h>
 #import <wtf/ThreadSafeWeakPtr.h>
 #import <wtf/WeakPtr.h>
-#include <wtf/RefCountedAndCanMakeWeakPtr.h>
 
-struct WGPUXRSubImageImpl {
-};
 
-namespace WebGPU {
+namespace WebGPU::Metal {
 
 class CommandEncoder;
 class Device;
 class Texture;
 class XRProjectionLayer;
 
-class XRSubImage : public RefCountedAndCanMakeWeakPtr<XRSubImage>, public WGPUXRSubImageImpl {
+class XRSubImage final : public WebGPU::XRSubImage {
     WTF_DEPRECATED_MAKE_FAST_ALLOCATED(XRSubImage);
 public:
     static Ref<XRSubImage> create(Device& device)
@@ -58,22 +60,25 @@ public:
 
     ~XRSubImage();
 
-    void NODELETE setLabel(String&&);
+    NODELETE void setLabel(String&&) final;
 
-    bool NODELETE isValid() const;
+    NODELETE bool isValid() const final;
     void update(const XRProjectionLayer&);
-    Texture* colorTexture();
+    void releaseTextures();
+    Texture* currentColorTexture();
     Texture* depthTexture();
+    RefPtr<WebGPU::Texture> colorTexture() final;
+    RefPtr<WebGPU::Texture> depthStencilTexture() final;
 
 private:
     XRSubImage(bool, Device&);
     XRSubImage(Device&);
 
-    HashMap<uint64_t, Ref<Texture>, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> m_colorTextures;
-    HashMap<uint64_t, Ref<Texture>, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> m_depthTextures;
+    HashMap<uint64_t, Ref<Texture>> m_colorTextures;
+    HashMap<uint64_t, Ref<Texture>> m_depthTextures;
     uint64_t m_currentTextureIndex { 0 };
 
     ThreadSafeWeakPtr<Device> m_device;
 };
 
-} // namespace WebGPU
+} // namespace WebGPU::Metal

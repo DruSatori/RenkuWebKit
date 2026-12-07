@@ -34,6 +34,7 @@
 #include "StreamServerConnectionBuffer.h"
 #include <wtf/Deque.h>
 #include <wtf/Lock.h>
+#include <wtf/SwiftBridging.h>
 
 namespace IPC {
 
@@ -67,6 +68,7 @@ class StreamServerConnectionClient : public StreamMessageReceiver, public CanMak
     WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(StreamServerConnectionClient);
 public:
     virtual void didReceiveInvalidMessage(StreamServerConnection&, MessageName, const Vector<uint32_t>& indicesOfObjectsFailingDecoding) = 0;
+    virtual void didRunOutOfMessages() { }
 
 protected:
     virtual ~StreamServerConnectionClient() = default;
@@ -101,14 +103,26 @@ public:
     // Stops the message receipt. Note: already received messages might still be delivered.
     void stopReceivingMessages(ReceiverName, uint64_t destinationID);
 
-    Connection& connection() { return m_connection; }
+    Connection& connection() LIFETIME_BOUND { return m_connection; }
 
     enum DispatchResult : bool {
         HasNoMessages,
         HasMoreMessages
     };
     DispatchResult dispatchStreamMessages(size_t messageLimit);
-    void NODELETE markCurrentlyDispatchedMessageAsInvalid(ASCIILiteral error);
+    NODELETE void markCurrentlyDispatchedMessageAsInvalid(ASCIILiteral error);
+    NODELETE void markCurrentlyDispatchedMessageAsInvalid(const String&);
+
+    // Called from a stream message handler. True if the handler can defer the message, i.e. the message is
+    // an asynchronous message without a reply or attachments.
+    bool canCurrentlyDispatchedMessageWait() const { return m_canCurrentlyDispatchedMessageWait; }
+    // Called from a stream message handler that cannot handle the message yet, for example because it waits
+    // for an object that another connection produces. The message stays in the stream and holds back the
+    // messages after it. The work queue dispatches it again when woken up, so the handler must arrange that,
+    // and must not have done anything with the message. Only when canCurrentlyDispatchedMessageWait().
+    void markCurrentlyDispatchedMessageAsDeferred();
+    // The work queue that dispatches the messages of this connection. Null until open().
+    StreamConnectionWorkQueue* workQueue() const LIFETIME_BOUND { return m_workQueue.get(); }
 
     void open(Client&, StreamConnectionWorkQueue&);
     void invalidate();
@@ -138,10 +152,16 @@ private:
     void didReceiveInvalidMessage(Connection&, MessageName, const Vector<uint32_t>& indicesOfObjectsFailingDecoding) final;
 
     bool processSetStreamDestinationID(Decoder&, RefPtr<StreamMessageReceiver>& currentReceiver);
-    bool processStreamMessage(Decoder&, StreamMessageReceiver&);
-    bool processOutOfStreamMessage(Decoder&);
+    enum class ProcessResult : uint8_t { Processed, Deferred, Invalid };
+    ProcessResult processStreamMessage(Decoder&, StreamMessageReceiver&);
+    ProcessResult processOutOfStreamMessage(Decoder&);
+    ProcessResult dispatchDeferrableStreamMessage(Decoder&, StreamMessageReceiver&);
     bool dispatchStreamMessage(Decoder&, StreamMessageReceiver&);
     void dispatchDidReceiveInvalidMessage(Decoder&);
+    // If an async-reply message was not handled (no receiver, or the receiver did not take ownership
+    // of the reply handler), tell the sender to cancel its pending reply handler over the underlying
+    // connection so it is not orphaned.
+    void sendAsyncReplyCancelIfNeeded(const Decoder&);
 
     using WakeUpClient = StreamServerConnectionBuffer::WakeUpClient;
     const Ref<IPC::Connection> m_connection;
@@ -160,12 +180,14 @@ private:
     // Signalled to release the client from ring buffer backpressure.
     Signal m_clientWaitSignal;
     bool m_isProcessingStreamMessage { false };
+    bool m_canCurrentlyDispatchedMessageWait { false };
+    bool m_isCurrentlyDispatchedMessageDeferred { false };
     bool m_didReceiveInvalidMessage { false };
 #if ASSERT_ENABLED
     bool m_isDispatchingMessage { false };
 #endif
     friend class StreamConnectionWorkQueue;
-};
+} DERIVED_CLASS_SWIFT_SHARED_REFERENCE(refStreamServerConnection, derefStreamServerConnection);
 
 template<typename T>
 Error StreamServerConnection::send(T&& message, const ObjectIdentifierGenericBase& destinationID)
@@ -181,7 +203,8 @@ void StreamServerConnection::sendSyncReply(Connection::SyncRequestID syncRequest
             auto span = m_buffer.acquireAll();
             {
                 StreamConnectionEncoder messageEncoder { MessageName::SyncMessageReply, span };
-                if ((messageEncoder << ... << arguments))
+                ((messageEncoder << arguments), ...);
+                if (messageEncoder)
                     return;
             }
             StreamConnectionEncoder outOfStreamEncoder { MessageName::ProcessOutOfStreamMessage, span };
@@ -218,3 +241,15 @@ inline void markCurrentlyDispatchedMessageAsInvalid(const RefPtr<StreamServerCon
 }
 
 }
+
+#if !ENABLE(SWIFT_BASE_CLASS_ANNOTATIONS)
+inline void refStreamServerConnection(IPC::StreamServerConnection* obj)
+{
+    obj->ref();
+}
+
+inline void derefStreamServerConnection(IPC::StreamServerConnection* obj)
+{
+    obj->deref();
+}
+#endif

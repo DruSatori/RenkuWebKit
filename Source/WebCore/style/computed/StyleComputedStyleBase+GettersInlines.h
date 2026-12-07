@@ -81,8 +81,7 @@
 #include <WebCore/StyleWebKitLocale.h>
 #include <WebCore/ViewTimeline.h>
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 // MARK: - ComputedStyleBase::NonInheritedFlags
 
@@ -114,9 +113,9 @@ inline bool ComputedStyleBase::useTreeCountingFunctions() const
     return m_nonInheritedFlags.useTreeCountingFunctions;
 }
 
-inline bool ComputedStyleBase::colorIsCurrentColorForHighlight() const
+inline const Color& ComputedStyleBase::colorForHighlight() const
 {
-    return m_inheritedData->colorIsCurrentColorForHighlight;
+    return m_inheritedRareData->colorForHighlight;
 }
 
 inline InsideLink ComputedStyleBase::insideLink() const
@@ -142,6 +141,11 @@ inline bool ComputedStyleBase::lastChildState() const
 inline bool ComputedStyleBase::hasExplicitlyInheritedProperties() const
 {
     return m_nonInheritedFlags.hasExplicitlyInheritedProperties;
+}
+
+inline bool ComputedStyleBase::hasAuthorHighlightColors() const
+{
+    return m_nonInheritedFlags.hasAuthorHighlightColors;
 }
 
 inline bool ComputedStyleBase::disallowsFastPathInheritance() const
@@ -174,14 +178,43 @@ inline bool ComputedStyleBase::insideSubmitButton() const
     return m_inheritedRareData->insideSubmitButton;
 }
 
+inline bool ComputedStyleBase::inBaseAppearanceSubtree() const
+{
+    return m_inheritedRareData->inBaseAppearanceSubtree;
+}
+
 inline bool ComputedStyleBase::isInSubtreeWithBlendMode() const
 {
     return m_inheritedRareData->isInSubtreeWithBlendMode;
 }
 
+#if ENABLE(SMART_IMAGE_RESIZER)
+inline bool ComputedStyleBase::isAffectedBySmartImageResizer() const
+{
+    return m_inheritedRareData->isAffectedBySmartImageResizer;
+}
+#endif
+
+#if ENABLE(ADAPTIVE_DARK_MODE)
+inline AppleColorFilterOverride ComputedStyleBase::appleColorFilterOverride() const
+{
+    return static_cast<AppleColorFilterOverride>(m_inheritedRareData->appleColorFilterOverride);
+}
+#endif
+
 inline bool ComputedStyleBase::isForceHidden() const
 {
-    return m_inheritedRareData->isForceHidden;
+    return isForceHiddenByPositionVisibility() || isHiddenByVisibilityAdjustment();
+}
+
+inline bool ComputedStyleBase::isForceHiddenByPositionVisibility() const
+{
+    return m_inheritedRareData->isForceHiddenByPositionVisibility;
+}
+
+inline bool ComputedStyleBase::isHiddenByVisibilityAdjustment() const
+{
+    return m_inheritedRareData->isHiddenByVisibilityAdjustment;
 }
 
 inline bool ComputedStyleBase::hasDisplayAffectedByAnimations() const
@@ -278,6 +311,11 @@ inline std::optional<PseudoElementType> ComputedStyleBase::pseudoElementType() c
     return m_nonInheritedFlags.pseudoElementType ? std::make_optional(static_cast<PseudoElementType>(m_nonInheritedFlags.pseudoElementType - 1)) : std::nullopt;
 }
 
+inline bool ComputedStyleBase::isListMarkerStyle() const
+{
+    return pseudoElementType() == PseudoElementType::Marker;
+}
+
 inline std::optional<PseudoElementType> pseudoElementType(const ComputedStyleBase& style)
 {
     return style.pseudoElementType();
@@ -296,6 +334,11 @@ inline EnumSet<PseudoElementType> ComputedStyleBase::highlightPseudoElementTypes
 inline bool ComputedStyleBase::hasPseudoStyle(PseudoElementType pseudo) const
 {
     return m_nonInheritedFlags.hasPseudoStyle(pseudo);
+}
+
+inline PseudoElementBoxGeneration ComputedStyleBase::pseudoElementBoxGeneration() const
+{
+    return static_cast<PseudoElementBoxGeneration>(m_nonInheritedFlags.pseudoElementBoxGeneration);
 }
 
 inline bool ComputedStyleBase::hasAnyPublicPseudoStyles() const
@@ -319,17 +362,24 @@ inline const CustomPropertyData& ComputedStyleBase::nonInheritedCustomProperties
 
 inline bool ComputedStyleBase::useSVGZoomRulesForLength() const
 {
-    return m_nonInheritedData->rareData->useSVGZoomRulesForLength;
+    return m_nonInheritedFlags.useSVGZoomRulesForLength;
+}
+
+inline bool ComputedStyleBase::hasZeroEffectiveBorderWidths() const
+{
+    ASSERT(m_nonInheritedFlags.hasZeroEffectiveBorderWidths == computeHasZeroEffectiveBorderWidths());
+    return m_nonInheritedFlags.hasZeroEffectiveBorderWidths;
+}
+
+inline bool ComputedStyleBase::hasZeroPadding() const
+{
+    ASSERT(m_nonInheritedFlags.hasZeroPadding == computeHasZeroPadding());
+    return m_nonInheritedFlags.hasZeroPadding;
 }
 
 inline float ComputedStyleBase::usedZoom() const
 {
     return m_inheritedRareData->usedZoom;
-}
-
-inline float ComputedStyleBase::deviceScaleFactor() const
-{
-    return m_inheritedRareData->deviceScaleFactor;
 }
 
 inline ZoomFactor ComputedStyleBase::usedZoomForLength() const
@@ -351,9 +401,9 @@ inline const FontCascade& ComputedStyleBase::fontCascade() const
     return m_inheritedData->fontData->fontCascade;
 }
 
-inline WebkitLocale ComputedStyleBase::computedLocale() const
+inline WebkitLocale ComputedStyleBase::usedLocale() const
 {
-    return fontDescription().computedLocale();
+    return fontDescription().usedLocale();
 }
 
 inline float ComputedStyleBase::usedLetterSpacing() const
@@ -488,6 +538,27 @@ inline const BorderValue& ComputedStyleBase::columnRule() const
     return m_nonInheritedData->miscData->multiCol->columnRule;
 }
 
+inline bool ComputedStyleBase::hasLegacyLineClamp() const
+{
+    return static_cast<OverflowContinue>(m_nonInheritedData->rareData->overflowContinue) == OverflowContinue::WebkitLegacy && !m_nonInheritedData->rareData->maxLines.isAuto();
+}
+
+// MARK: - Used colors
+
+inline WebCore::Color ComputedStyleBase::usedColor() const
+{
+    if (m_inheritedRareData->overrideColor) [[unlikely]]
+        return *m_inheritedRareData->overrideColor;
+    return m_inheritedData->color;
+}
+
+inline WebCore::Color ComputedStyleBase::usedVisitedLinkColor() const
+{
+    if (m_inheritedRareData->overrideVisitedLinkColor) [[unlikely]]
+        return *m_inheritedRareData->overrideVisitedLinkColor;
+    return m_inheritedData->visitedLinkColor;
+}
+
 // MARK: - Properties/descriptors that are not yet generated
 
 inline CursorType ComputedStyleBase::cursorType() const
@@ -502,5 +573,4 @@ inline const PageSize& ComputedStyleBase::pageSize() const
     return m_nonInheritedData->rareData->pageSize;
 }
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

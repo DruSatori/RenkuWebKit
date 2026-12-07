@@ -43,7 +43,7 @@ ALLOW_UNUSED_PARAMETERS_END
 
 namespace WebCore {
 
-static inline RTCIceTransportState NODELETE toRTCIceTransportState(webrtc::IceTransportState state)
+NODELETE static inline RTCIceTransportState toRTCIceTransportState(webrtc::IceTransportState state)
 {
     switch (state) {
     case webrtc::IceTransportState::kNew:
@@ -65,7 +65,7 @@ static inline RTCIceTransportState NODELETE toRTCIceTransportState(webrtc::IceTr
     RELEASE_ASSERT_NOT_REACHED();
 }
 
-static inline RTCIceGatheringState NODELETE toRTCIceGatheringState(webrtc::IceGatheringState state)
+NODELETE static inline RTCIceGatheringState toRTCIceGatheringState(webrtc::IceGatheringState state)
 {
     switch (state) {
     case webrtc::IceGatheringState::kIceGatheringNew:

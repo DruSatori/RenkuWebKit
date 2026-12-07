@@ -27,7 +27,7 @@
 
 // This file is a no-op unless we have a feature where C++ calls into Swift
 // or uses Swift data types.
-#if ENABLE(SWIFT_DEMO_URI_SCHEME) || ENABLE(IPC_TESTING_SWIFT) || ENABLE(BACK_FORWARD_LIST_SWIFT)
+#if ENABLE(IPC_TESTING_SWIFT) || ENABLE(BACK_FORWARD_LIST_SWIFT) || ENABLE(PHONE_NUMBER_POSSESSION)
 
 #ifdef __swift__
 #warning "You're including WebKit-Swift.h from a C++ header file - don't do that. This may cause circular Swift<->C++ dependencies and build problems."
@@ -50,12 +50,19 @@
 // relevant headers must be included here. rdar://165068038
 #include "APIArray.h"
 #include "IPCTesterReceiverMessages.h"
+#include "StreamServerConnection.h"
+#include "SwiftCoding.h"
 #include "WebBackForwardListItem.h"
 #include "WebBackForwardListMessages.h"
 #include "WebBackForwardListSwiftUtilities.h"
 #include "WebPageProxy.h"
 
+#if ENABLE(PHONE_NUMBER_POSSESSION)
+#include "PhoneNumberPossessionTypes.h"
+#endif
+
 #ifdef __OBJC__
+#include "WKHistoryDelegatePrivate.h"
 #include "WKSeparatedImageView.h"
 #include "WKUIDelegatePrivate.h"
 #if PLATFORM(MAC) && HAVE(NSREFRESHCONTROLLER)
@@ -75,9 +82,12 @@ IGNORE_CLANG_WARNINGS_BEGIN("arc-bridge-casts-disallowed-in-nonarc")
 IGNORE_CLANG_WARNINGS_BEGIN("objc-property-no-attribute")
 // rdar://175148090
 IGNORE_CLANG_WARNINGS_BEGIN("#warnings")
+// The generated header imports the WebKit umbrella header, which includes deprecated WebKitLegacy API.
+ALLOW_DEPRECATED_DECLARATIONS_BEGIN
 #include "WebKit-Swift-Generated.h"
+ALLOW_DEPRECATED_DECLARATIONS_END
 IGNORE_CLANG_WARNINGS_END
 IGNORE_CLANG_WARNINGS_END
 IGNORE_CLANG_WARNINGS_END
 
-#endif // ENABLE(SWIFT_DEMO_URI_SCHEME) || ENABLE(IPC_TESTING_SWIFT) || ENABLE(BACK_FORWARD_LIST_SWIFT)
+#endif // ENABLE(IPC_TESTING_SWIFT) || ENABLE(BACK_FORWARD_LIST_SWIFT) || ENABLE(PHONE_NUMBER_POSSESSION)

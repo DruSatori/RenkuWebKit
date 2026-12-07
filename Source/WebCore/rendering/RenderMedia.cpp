@@ -40,7 +40,7 @@ namespace WebCore {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(RenderMedia);
 
-RenderMedia::RenderMedia(Type type, HTMLMediaElement& element, Style::ComputedStyle&& style)
+RenderMedia::RenderMedia(Type type, HTMLMediaElement& element, UniqueRef<Style::ComputedStyle>&& style)
     : RenderImage(type, element, WTF::move(style), ReplacedFlag::IsMedia)
 {
     setHasShadowControls(true);
@@ -65,7 +65,7 @@ void RenderMedia::styleDidChange(Style::Difference difference, const Style::Comp
     RenderImage::styleDidChange(difference, oldStyle);
 
     Ref mediaElement = this->mediaElement();
-    if (!oldStyle || style().usedVisibility() != oldStyle->usedVisibility())
+    if (!oldStyle || (style().visibility() != oldStyle->visibility() || style().isForceHidden() != oldStyle->isForceHidden()))
         mediaElement->visibilityDidChange();
 
     if (!oldStyle || style().dynamicRangeLimit() != oldStyle->dynamicRangeLimit())

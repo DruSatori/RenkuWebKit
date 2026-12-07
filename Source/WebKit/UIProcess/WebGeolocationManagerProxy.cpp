@@ -30,6 +30,7 @@
 #include "GeolocationPermissionRequestManagerProxy.h"
 #include "GeolocationPermissionRequestProxy.h"
 #include "Logging.h"
+#include "ValidationProcedures.h"
 #include "WebGeolocationManagerMessages.h"
 #include "WebGeolocationManagerProxyMessages.h"
 #include "WebGeolocationPosition.h"
@@ -37,6 +38,13 @@
 #include "WebProcessPool.h"
 
 #define MESSAGE_CHECK(connection, assertion) MESSAGE_CHECK_BASE(assertion, (connection))
+
+#define EXTRACT_FROM_CONNECTION_WITH_MESSAGE_CHECK(name, untrusted, ValidationProcedure) \
+    Ref name##Process = WebProcessProxy::fromConnection(connection); \
+    EXTRACT_WITH_MESSAGE_CHECK(connection, name, untrusted, ValidationProcedure { name##Process })
+
+#define EXTRACT_WITH_MESSAGE_CHECK(connection, name, untrusted, ...) \
+    EXTRACT_WITH_MESSAGE_CHECK_BASE((connection), name, untrusted, (void)0, __VA_ARGS__)
 
 namespace WebKit {
 
@@ -77,11 +85,14 @@ void WebGeolocationManagerProxy::processPoolDestroyed()
 
 void WebGeolocationManagerProxy::webProcessIsGoingAway(WebProcessProxy& proxy)
 {
-    Vector<WebCore::RegistrableDomain> affectedDomains;
-    for (auto& [registrableDomain, perDomainData] : m_perDomainData) {
-        if (perDomainData->watchers.contains(proxy))
-            affectedDomains.append(registrableDomain);
-    }
+    const Vector affectedDomains = [&] {
+        Vector<WebCore::RegistrableDomain> affectedDomains;
+        for (auto& [registrableDomain, perDomainData] : m_perDomainData) {
+            if (perDomainData->watchers.contains(proxy))
+                affectedDomains.append(registrableDomain);
+        }
+        return affectedDomains;
+    }();
     for (auto& registrableDomain : affectedDomains)
         stopUpdatingWithProxy(proxy, registrableDomain);
 }
@@ -89,6 +100,13 @@ void WebGeolocationManagerProxy::webProcessIsGoingAway(WebProcessProxy& proxy)
 std::optional<SharedPreferencesForWebProcess> WebGeolocationManagerProxy::sharedPreferencesForWebProcess(IPC::Connection& connection) const
 {
     return WebProcessProxy::fromConnection(connection)->sharedPreferencesForWebProcess();
+}
+
+bool WebGeolocationManagerProxy::webProcessHasStartedUpdatingLocation(const WebCore::RegistrableDomain& registrableDomain, const WebProcessProxy& proxy) const
+{
+    if (auto it = m_perDomainData.find(registrableDomain); it != m_perDomainData.end())
+        return it->value->watchers.contains(proxy);
+    return false;
 }
 
 void WebGeolocationManagerProxy::providerDidChangePosition(WebGeolocationPosition* position)
@@ -119,8 +137,10 @@ void WebGeolocationManagerProxy::resetPermissions()
 }
 #endif
 
-void WebGeolocationManagerProxy::startUpdating(IPC::Connection& connection, const WebCore::RegistrableDomain& registrableDomain, WebPageProxyIdentifier pageProxyID, const String& authorizationToken, bool enableHighAccuracy)
+void WebGeolocationManagerProxy::startUpdating(IPC::Connection& connection, IPC::Untrusted<WebCore::RegistrableDomain>&& untrustedRegistrableDomain, WebPageProxyIdentifier pageProxyID, const String& authorizationToken, bool enableHighAccuracy)
 {
+    // Checked against the domain bound to the authorization token the permission manager issued.
+    auto registrableDomain = WTF::move(untrustedRegistrableDomain).unsafeExtractWithoutValidation(IPC::UnvalidatedReason::ValidatedElsewhere);
     startUpdatingWithProxy(WebProcessProxy::fromConnection(connection), registrableDomain, pageProxyID, authorizationToken, enableHighAccuracy);
 }
 
@@ -155,9 +175,11 @@ void WebGeolocationManagerProxy::startUpdatingWithProxy(WebProcessProxy& proxy, 
         proxy.send(Messages::WebGeolocationManager::DidChangePosition(registrableDomain, perDomainData.lastPosition.value()), 0);
 }
 
-void WebGeolocationManagerProxy::stopUpdating(IPC::Connection& connection, const WebCore::RegistrableDomain& registrableDomain)
+void WebGeolocationManagerProxy::stopUpdating(IPC::Connection& connection, IPC::Untrusted<WebCore::RegistrableDomain>&& untrustedDomain)
 {
-    stopUpdatingWithProxy(WebProcessProxy::fromConnection(connection), registrableDomain);
+    Ref proxy = WebProcessProxy::fromConnection(connection);
+    EXTRACT_WITH_MESSAGE_CHECK(connection, registrableDomain, untrustedDomain, ProcessIsGeolocationWatcher { *this, proxy.get() });
+    stopUpdatingWithProxy(proxy, registrableDomain);
 }
 
 void WebGeolocationManagerProxy::stopUpdatingWithProxy(WebProcessProxy& proxy, const WebCore::RegistrableDomain& registrableDomain)
@@ -181,13 +203,15 @@ void WebGeolocationManagerProxy::stopUpdatingWithProxy(WebProcessProxy& proxy, c
             providerSetEnabledHighAccuracy(perDomainData, highAccuracyShouldBeEnabled);
     }
 
-    if (perDomainData.watchers.isEmptyIgnoringNullReferences() && perDomainData.watchersNeedingHighAccuracy.isEmptyIgnoringNullReferences())
+    if (perDomainData.watchers.computeIsEmpty() && perDomainData.watchersNeedingHighAccuracy.computeIsEmpty())
         m_perDomainData.remove(it);
 }
 
-void WebGeolocationManagerProxy::setEnableHighAccuracy(IPC::Connection& connection, const WebCore::RegistrableDomain& registrableDomain, bool enabled)
+void WebGeolocationManagerProxy::setEnableHighAccuracy(IPC::Connection& connection, IPC::Untrusted<WebCore::RegistrableDomain>&& untrustedRegistrableDomain, bool enabled)
 {
-    setEnableHighAccuracyWithProxy(WebProcessProxy::fromConnection(connection), registrableDomain, enabled);
+    Ref proxy = WebProcessProxy::fromConnection(connection);
+    EXTRACT_WITH_MESSAGE_CHECK(connection, registrableDomain, untrustedRegistrableDomain, ProcessIsGeolocationWatcher { *this, proxy.get() });
+    setEnableHighAccuracyWithProxy(proxy, registrableDomain, enabled);
 }
 
 void WebGeolocationManagerProxy::setEnableHighAccuracyWithProxy(WebProcessProxy& proxy, const WebCore::RegistrableDomain& registrableDomain, bool enabled)
@@ -213,13 +237,13 @@ bool WebGeolocationManagerProxy::isUpdating(const PerDomainData& perDomainData) 
 {
 #if PLATFORM(IOS_FAMILY)
     if (!m_clientProvider)
-        return !perDomainData.watchers.isEmptyIgnoringNullReferences();
+        return !perDomainData.watchers.computeIsEmpty();
 #else
     UNUSED_PARAM(perDomainData);
 #endif
 
     for (auto& perDomainData : m_perDomainData.values()) {
-        if (!perDomainData->watchers.isEmptyIgnoringNullReferences())
+        if (!const_cast<const WeakHashSet<WebProcessProxy>&>(perDomainData->watchers).computeIsEmpty())
             return true;
     }
     return false;
@@ -230,13 +254,13 @@ bool WebGeolocationManagerProxy::isHighAccuracyEnabled(const PerDomainData& perD
 {
 #if PLATFORM(IOS_FAMILY)
     if (!m_clientProvider)
-        return !perDomainData.watchersNeedingHighAccuracy.isEmptyIgnoringNullReferences();
+        return !perDomainData.watchersNeedingHighAccuracy.computeIsEmpty();
 #else
     UNUSED_PARAM(perDomainData);
 #endif
 
     for (auto& data : m_perDomainData.values()) {
-        if (!data->watchersNeedingHighAccuracy.isEmptyIgnoringNullReferences())
+        if (!const_cast<const WeakHashSet<WebProcessProxy>&>(data->watchersNeedingHighAccuracy).computeIsEmpty())
             return true;
     }
     return false;
@@ -248,7 +272,7 @@ void WebGeolocationManagerProxy::providerStartUpdating(PerDomainData& perDomainD
     if (!m_clientProvider) {
         ASSERT(!perDomainData.provider);
         perDomainData.provider = makeUnique<WebCore::CoreLocationGeolocationProvider>(registrableDomain, *this);
-        perDomainData.provider->setEnableHighAccuracy(!perDomainData.watchersNeedingHighAccuracy.isEmptyIgnoringNullReferences());
+        perDomainData.provider->setEnableHighAccuracy(!perDomainData.watchersNeedingHighAccuracy.computeIsEmpty());
         return;
     }
 #else
@@ -296,3 +320,5 @@ void WebGeolocationManagerProxy::providerSetEnabledHighAccuracy(PerDomainData& p
 } // namespace WebKit
 
 #undef MESSAGE_CHECK
+#undef EXTRACT_WITH_MESSAGE_CHECK
+#undef EXTRACT_FROM_CONNECTION_WITH_MESSAGE_CHECK

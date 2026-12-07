@@ -75,13 +75,14 @@ CaptureSourceOrError DisplayCaptureSourceCocoa::create(const CaptureDevice& devi
         return { };
 #endif
     case CaptureDevice::DeviceType::Window:
+    case CaptureDevice::DeviceType::BrowserTab:
 #if HAVE(SCREEN_CAPTURE_KIT)
         if (ScreenCaptureKitCaptureSource::isAvailable()) {
-            auto deviceID = ScreenCaptureKitCaptureSource::computeDeviceID(device);
-            if (!deviceID)
-                return CaptureSourceOrError { WTF::move(deviceID).error() };
-            return create([deviceID = deviceID.value(), &device] (auto& source) {
-                return makeUniqueRefWithoutRefCountedCheck<ScreenCaptureKitCaptureSource>(source, device, deviceID);
+            auto selection = ScreenCaptureKitSharingSessionManager::singleton().takeContentSelection(device);
+            if (!selection)
+                return CaptureSourceOrError { CaptureSourceError { "Unknown display device"_s, MediaAccessDenialReason::PermissionDenied } };
+            return create([&selection, &device](auto& source) {
+                return makeUniqueRefWithoutRefCountedCheck<ScreenCaptureKitCaptureSource>(source, device, makeUniqueRefFromNonNullUniquePtr(WTF::move(selection)));
             }, device, WTF::move(hashSalts), constraints, pageIdentifier);
         }
         ASSERT_NOT_REACHED();
@@ -101,7 +102,7 @@ CaptureSourceOrError DisplayCaptureSourceCocoa::create(const CaptureDevice& devi
     return { };
 }
 
-CaptureSourceOrError DisplayCaptureSourceCocoa::create(const std::function<UniqueRef<Capturer>(CapturerObserver&)>& createCapturer, const CaptureDevice& device, MediaDeviceHashSalts&& hashSalts, const MediaConstraints* constraints, std::optional<PageIdentifier> pageIdentifier)
+CaptureSourceOrError DisplayCaptureSourceCocoa::create(NOESCAPE const std::function<UniqueRef<Capturer>(CapturerObserver&)>& createCapturer, const CaptureDevice& device, MediaDeviceHashSalts&& hashSalts, const MediaConstraints* constraints, std::optional<PageIdentifier> pageIdentifier)
 {
     auto source = adoptRef(*new DisplayCaptureSourceCocoa(createCapturer, device, WTF::move(hashSalts), pageIdentifier));
     if (constraints) {
@@ -112,7 +113,7 @@ CaptureSourceOrError DisplayCaptureSourceCocoa::create(const std::function<Uniqu
     return CaptureSourceOrError(WTF::move(source));
 }
 
-DisplayCaptureSourceCocoa::DisplayCaptureSourceCocoa(const std::function<UniqueRef<Capturer>(CapturerObserver&)>& createCapturer, const CaptureDevice& device, MediaDeviceHashSalts&& hashSalts, std::optional<PageIdentifier> pageIdentifier)
+DisplayCaptureSourceCocoa::DisplayCaptureSourceCocoa(NOESCAPE const std::function<UniqueRef<Capturer>(CapturerObserver&)>& createCapturer, const CaptureDevice& device, MediaDeviceHashSalts&& hashSalts, std::optional<PageIdentifier> pageIdentifier)
     : RealtimeMediaSource(device, WTF::move(hashSalts), pageIdentifier)
     , m_capturer(createCapturer(*this))
     , m_timer(RunLoop::currentSingleton(), "DisplayCaptureSourceCocoa::Timer"_s, this, &DisplayCaptureSourceCocoa::emitFrame)
@@ -152,7 +153,7 @@ const RealtimeMediaSourceSettings& DisplayCaptureSourceCocoa::settings()
         settings.setDeviceId(hashedId());
         settings.setLabel(name());
 
-        settings.setDisplaySurface(m_capturer->surfaceType());
+        settings.setDisplaySurface(toDisplaySurfaceType(m_capturer->deviceType()));
         settings.setLogicalSurface(false);
 
         RealtimeMediaSourceSupportedConstraints supportedConstraints;
@@ -257,7 +258,7 @@ void DisplayCaptureSourceCocoa::emitFrame()
         return;
 
     if (!m_imageTransferSession)
-        m_imageTransferSession = ImageTransferSessionVT::create(preferedPixelBufferFormat());
+        lazyInitialize(m_imageTransferSession, ImageTransferSessionVT::create(preferedPixelBufferFormat()));
 
     auto elapsedTime = this->elapsedTime();
     auto sampleTime = MediaTime::createWithDouble((elapsedTime + 100_ms).seconds());

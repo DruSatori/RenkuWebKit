@@ -52,8 +52,6 @@ public:
     void startRubberBandSnapBack();
     void rubberBandTargetOffsetDidChange();
 
-    bool isPointInScrollbar(const FloatPoint& pointInReferenceLayer, CALayer *referenceLayer) const;
-
 protected:
     ScrollingTreeFrameScrollingNodeMac(ScrollingTree&, ScrollingNodeType, ScrollingNodeID);
 
@@ -73,7 +71,7 @@ protected:
     unsigned exposedUnfilledArea() const;
 
 private:
-    ScrollingTreeScrollingNodeDelegateMac& NODELETE delegate() const;
+    NODELETE ScrollingTreeScrollingNodeDelegateMac& delegate() const;
 
     void willBeDestroyed() final;
     void willDoProgrammaticScroll(const FloatPoint&) final;

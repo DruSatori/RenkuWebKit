@@ -83,6 +83,7 @@
 #include "LocalFrame.h"
 #include "LocalFrameLoaderClient.h"
 #include "Logging.h"
+#include "MIMEType.h"
 #include "MemoryCache.h"
 #include "NodeRenderStyle.h"
 #include "NullGraphicsContext.h"
@@ -90,18 +91,19 @@
 #include "PageColorSampler.h"
 #include "PageInspectorController.h"
 #include "PageOverlayController.h"
-#include "ParsedContentType.h"
 #include "PerformanceLoggingClient.h"
 #include "PlatformRenderTheme.h"
 #include "ProgressTracker.h"
 #include "Quirks.h"
+#include "RemoteFrame.h"
+#include "RemoteFrameClient.h"
 #include "RenderAncestorIterator.h"
 #include "RenderBoxInlines.h"
+#include "RenderElementInlines.h"
 #include "RenderElementStyleInlines.h"
 #include "RenderEmbeddedObject.h"
 #include "RenderFlexibleBox.h"
 #include "RenderIFrame.h"
-#include "RenderInline.h"
 #include "RenderLayer.h"
 #include "RenderLayerBacking.h"
 #include "RenderLayerCompositor.h"
@@ -141,8 +143,11 @@
 #include "TiledBacking.h"
 #include "TransformState.h"
 #include "VelocityData.h"
+#include "Viewport.h"
 #include "VisualViewport.h"
 #include "WheelEventTestMonitor.h"
+#include <span>
+#include <wtf/Borrow.h>
 #include <wtf/HexNumber.h>
 #include <wtf/MemoryPressureHandler.h>
 #include <wtf/Ref.h>
@@ -156,7 +161,10 @@
 #include "LegacyTileCache.h"
 #endif
 
-#include "LayoutContext.h"
+#if ENABLE(ADAPTIVE_DARK_MODE)
+#include <WebKitAdditions/AXCustomColorBackdropContext.h>
+#endif
+
 
 #define PAGE_ID (m_frame->pageID() ? m_frame->pageID()->toUInt64() : 0)
 #define FRAME_ID m_frame->frameID().toUInt64()
@@ -199,7 +207,7 @@ Pagination::Mode paginationModeForRenderStyle(const Style::ComputedStyle& style)
 
 LocalFrameView::LocalFrameView(LocalFrame& frame)
     : m_frame(frame)
-    , m_layoutContext(*this)
+    , m_layoutContext(makeUniqueRef<LocalFrameViewLayoutContext>(*this))
     , m_updateEmbeddedObjectsTimer(*this, &LocalFrameView::updateEmbeddedObjectsTimerFired)
     , m_updateWidgetPositionsTimer(*this, &LocalFrameView::updateWidgetPositionsTimerFired)
     , m_delayedScrollEventTimer(*this, &LocalFrameView::scheduleScrollEvent)
@@ -227,7 +235,7 @@ LocalFrameView::LocalFrameView(LocalFrame& frame)
 #endif
 
     if (m_frame->document() && m_frame->document()->settings().cssScrollAnchoringEnabled())
-        m_scrollAnchoringController = WTF::makeUnique<ScrollAnchoringController>(*this);
+        lazyInitialize(m_scrollAnchoringController, WTF::makeUnique<ScrollAnchoringController>(*this));
 }
 
 Ref<LocalFrameView> LocalFrameView::create(LocalFrame& frame)
@@ -293,7 +301,7 @@ void LocalFrameView::reset()
     m_needsDeferredPositionScrollbarLayers = false;
     m_maintainScrollPositionAnchor = nullptr;
     resetLayoutMilestones();
-    layoutContext().reset();
+    protect(layoutContext())->reset();
 }
 
 void LocalFrameView::resetLayoutMilestones()
@@ -421,7 +429,7 @@ void LocalFrameView::clear()
 #if PLATFORM(IOS_FAMILY)
     // To avoid flashes of white, disable tile updates immediately when view is cleared at the beginning of a page load.
     // Tiling will be re-enabled from UIKit via [WAKWindow setTilingMode:] when we have content to draw.
-    if (LegacyTileCache* tileCache = legacyTileCache())
+    if (RefPtr tileCache = legacyTileCache())
         tileCache->setTilingMode(LegacyTileCache::Disabled);
 #endif
 }
@@ -430,7 +438,7 @@ void LocalFrameView::clear()
 void LocalFrameView::didReplaceMultipartContent()
 {
     // Re-enable tile updates that were disabled in clear().
-    if (LegacyTileCache* tileCache = legacyTileCache())
+    if (RefPtr tileCache = legacyTileCache())
         tileCache->setTilingMode(LegacyTileCache::Normal);
 }
 #endif
@@ -453,16 +461,16 @@ void LocalFrameView::setFrameRect(const IntRect& newRect)
 
     updateScrollableAreaSet();
 
-    if (CheckedPtr renderView = this->renderView()) {
-        if (renderView->usesCompositing())
-            renderView->compositor().frameViewDidChangeSize();
+    if (oldRect.size() != newRect.size()) {
+        if (CheckedPtr renderView = this->renderView(); renderView && renderView->usesCompositing())
+            protect(renderView->compositor())->frameViewDidChangeSize();
+
+        if (m_frame->isMainFrame() && m_frame->page())
+            m_frame->page()->pageOverlayController().didChangeViewSize();
+
+        if (RefPtr document = m_frame->document())
+            document->didChangeViewSize();
     }
-
-    if (m_frame->isMainFrame() && m_frame->page())
-        m_frame->page()->pageOverlayController().didChangeViewSize();
-
-    if (RefPtr document = m_frame->document())
-        document->didChangeViewSize();
 
 #if ENABLE(ACCESSIBILITY_LOCAL_FRAME)
     // When an iframe's position changes in its parent (e.g. containing div moved),
@@ -515,19 +523,30 @@ RefPtr<Element> LocalFrameView::rootElementForCustomScrollbarPartStyle() const
     return nullptr;
 }
 
-Ref<Scrollbar> LocalFrameView::createScrollbar(ScrollbarOrientation orientation)
+// Must answer the same question createScrollbar() decides, so that a caller cannot conclude no
+// scrollbar can take layout space and then be handed a custom one that does.
+bool LocalFrameView::usesCustomScrollbarStyle() const
 {
-    if (auto element = rootElementForCustomScrollbarPartStyle())
-        return RenderScrollbar::createCustomScrollbar(*this, orientation, element.get());
-    
+    if (rootElementForCustomScrollbarPartStyle())
+        return true;
+
     // If we have an owning iframe/frame element, then it can set the custom scrollbar also.
     // FIXME: Seems bad to do this for cross-origin frames.
     RefPtr frameRenderer = m_frame->ownerRenderer();
-    if (frameRenderer && frameRenderer->style().usesLegacyScrollbarStyle())
-        return RenderScrollbar::createCustomScrollbar(*this, orientation, nullptr, m_frame.ptr());
+    return frameRenderer && frameRenderer->style().usesLegacyScrollbarStyle();
+}
 
+Ref<Scrollbar> LocalFrameView::createScrollbar(ScrollbarOrientation orientation)
+{
     // Nobody set a custom style, so we just use a native scrollbar.
-    return Scrollbar::createNativeScrollbar(*this, orientation, scrollbarWidthStyle());
+    if (!usesCustomScrollbarStyle())
+        return Scrollbar::createNativeScrollbar(*this, orientation, scrollbarWidthStyle());
+
+    if (auto element = rootElementForCustomScrollbarPartStyle())
+        return RenderScrollbar::createCustomScrollbar(*this, orientation, element.get());
+
+    // The style came from the owning iframe/frame element instead.
+    return RenderScrollbar::createCustomScrollbar(*this, orientation, nullptr, m_frame.ptr());
 }
 
 void LocalFrameView::didRestoreFromBackForwardCache()
@@ -540,7 +559,7 @@ void LocalFrameView::didRestoreFromBackForwardCache()
 void LocalFrameView::willDestroyRenderTree()
 {
     detachCustomScrollbars();
-    layoutContext().clearSubtreeLayoutRoot();
+    protect(layoutContext())->clearSubtreeLayoutRoot();
 }
 
 void LocalFrameView::didDestroyRenderTree()
@@ -550,8 +569,8 @@ void LocalFrameView::didDestroyRenderTree()
 
     ASSERT(!m_embeddedObjectsToUpdate || m_embeddedObjectsToUpdate->isEmpty());
 
-    ASSERT(!m_viewportConstrainedObjects || m_viewportConstrainedObjects->isEmptyIgnoringNullReferences());
-    ASSERT(!m_slowRepaintObjects || m_slowRepaintObjects->isEmptyIgnoringNullReferences());
+    ASSERT(!m_viewportConstrainedObjects || m_viewportConstrainedObjects->computeIsEmpty());
+    ASSERT(!m_slowRepaintObjects || m_slowRepaintObjects->computeIsEmpty());
 }
 
 void LocalFrameView::setContentsSize(const IntSize& size)
@@ -576,7 +595,7 @@ void LocalFrameView::setContentsSize(const IntSize& size)
         page->pageOverlayController().didChangeDocumentSize();
 #if HAVE(RUBBER_BANDING)
         if (CheckedPtr renderView = this->renderView())
-            renderView->compositor().updateSizeAndPositionForTopOverhangColorExtensionLayer();
+            protect(renderView->compositor())->updateSizeAndPositionForTopOverhangColorExtensionLayer();
 #endif
         BackForwardCache::singleton().markPagesForContentsSizeChanged(*page);
     }
@@ -616,8 +635,10 @@ void LocalFrameView::applyOverflowToViewport(const RenderElement& renderer, Scro
     // To combat the inability to scroll on a page with overflow:hidden on the root when scaled, disregard hidden when
     // there is a frameScaleFactor that is greater than one on the main frame. Also disregard hidden if there is a
     // header or footer.
-
-    bool overrideHidden = m_frame->isMainFrame() && ((m_frame->frameScaleFactor() > 1) || headerHeight() || footerHeight());
+    // The page scale shows up in frameScaleFactor(), or in visibleContentScaleFactor() when scaling is
+    // delegated to the UI process, so check both.
+    bool isScaled = m_frame->frameScaleFactor() > 1 || visibleContentScaleFactor() > 1;
+    bool overrideHidden = m_frame->isMainFrame() && (isScaled || headerHeight() || footerHeight());
 
     Overflow overflowX = renderer.style().overflowX();
     Overflow overflowY = renderer.style().overflowY();
@@ -779,7 +800,7 @@ void LocalFrameView::willRecalcStyle()
     if (!renderView)
         return;
 
-    renderView->compositor().willRecalcStyle();
+    protect(renderView->compositor())->willRecalcStyle();
 }
 
 void LocalFrameView::styleAndRenderTreeDidChange()
@@ -879,7 +900,7 @@ GraphicsLayer* LocalFrameView::setWantsLayerForTopOverhangColorExtension(bool wa
     if (!renderView)
         return nullptr;
 
-    return renderView->compositor().updateLayerForTopOverhangColorExtension(wantsLayer);
+    return protect(renderView->compositor())->updateLayerForTopOverhangColorExtension(wantsLayer);
 }
 
 GraphicsLayer* LocalFrameView::setWantsLayerForTopOverhangImage(bool wantsLayer) const
@@ -888,7 +909,7 @@ GraphicsLayer* LocalFrameView::setWantsLayerForTopOverhangImage(bool wantsLayer)
     if (!renderView)
         return nullptr;
 
-    return renderView->compositor().updateLayerForTopOverhangImage(wantsLayer);
+    return protect(renderView->compositor())->updateLayerForTopOverhangImage(wantsLayer);
 }
 
 GraphicsLayer* LocalFrameView::setWantsLayerForBottomOverHangArea(bool wantsLayer) const
@@ -897,7 +918,7 @@ GraphicsLayer* LocalFrameView::setWantsLayerForBottomOverHangArea(bool wantsLaye
     if (!renderView)
         return nullptr;
 
-    return renderView->compositor().updateLayerForBottomOverhangArea(wantsLayer);
+    return protect(renderView->compositor())->updateLayerForBottomOverhangArea(wantsLayer);
 }
 
 #endif // HAVE(RUBBER_BANDING)
@@ -927,6 +948,12 @@ void LocalFrameView::updateSnapOffsets()
     viewport.move(-rootRenderer->marginLeft(), -rootRenderer->marginTop());
 
     updateSnapOffsetsForScrollableArea(*this, *rootRenderer, *styleToUse, viewport, rootRenderer->style().writingMode(), protect(m_frame->document()->focusedElement()).get(), protect(m_frame->document()->cssTarget()).get());
+}
+
+bool LocalFrameView::prefersSmoothScrolling() const
+{
+    RefPtr document = m_frame->document();
+    return document && useSmoothScrolling(ScrollBehavior::Auto, protect(document->documentElement()));
 }
 
 bool LocalFrameView::isScrollSnapInProgress() const
@@ -963,11 +990,11 @@ bool LocalFrameView::flushCompositingStateForThisFrame(const LocalFrame& rootFra
         return false;
 
 #if PLATFORM(IOS_FAMILY)
-    if (LegacyTileCache* tileCache = legacyTileCache())
+    if (RefPtr tileCache = legacyTileCache())
         tileCache->doPendingRepaints();
 #endif
 
-    renderView->compositor().flushPendingLayerChanges(&rootFrameForFlush == m_frame.ptr());
+    protect(renderView->compositor())->flushPendingLayerChanges(&rootFrameForFlush == m_frame.ptr());
 
     return true;
 }
@@ -1004,17 +1031,8 @@ GraphicsLayer* LocalFrameView::graphicsLayerForPlatformWidget(PlatformWidget pla
     return widgetLayer->backing()->parentForSublayers();
 }
 
-GraphicsLayer* LocalFrameView::graphicsLayerForPageScale()
+GraphicsLayer* LocalFrameView::graphicsLayerForRenderViewBacking() const
 {
-    auto* page = m_frame->page();
-    if (!page)
-        return nullptr;
-
-    if (page->delegatesScaling()) {
-        ASSERT_NOT_REACHED();
-        return nullptr;
-    }
-
     auto* renderView = this->renderView();
     if (!renderView)
         return nullptr;
@@ -1029,9 +1047,25 @@ GraphicsLayer* LocalFrameView::graphicsLayerForPageScale()
     return backing->graphicsLayer();
 }
 
+GraphicsLayer* LocalFrameView::graphicsLayerForPageScale()
+{
+    auto* page = m_frame->page();
+    if (!page)
+        return nullptr;
+
+    if (page->delegatesScaling()) {
+        // The page scale isn't on this layer when scaling is delegated. Callers who want the layer
+        // itself should use graphicsLayerForRenderViewBacking().
+        ASSERT_NOT_REACHED();
+        return nullptr;
+    }
+
+    return graphicsLayerForRenderViewBacking();
+}
+
 GraphicsLayer* LocalFrameView::graphicsLayerForScrolledContents()
 {
-    if (auto* renderView = m_frame->contentRenderer())
+    if (CheckedPtr renderView = m_frame->contentRenderer())
         return renderView->compositor().scrolledContentsLayer();
     return nullptr;
 }
@@ -1118,7 +1152,7 @@ void LocalFrameView::obscuredContentInsetsDidChange(const FloatBoxExtent& newObs
         document->updateViewportUnitsOnResize();
     
     renderView->setNeedsLayout();
-    layoutContext().layout();
+    protect(layoutContext())->layout();
 
     {
         // Every scroll that happens as the result of content inset change is programmatic.
@@ -1126,7 +1160,7 @@ void LocalFrameView::obscuredContentInsetsDidChange(const FloatBoxExtent& newObs
 
         updateScrollbars(scrollPosition());
         if (renderView->usesCompositing())
-            renderView->compositor().frameViewDidChangeSize();
+            protect(renderView->compositor())->frameViewDidChangeSize();
 
         if (CheckedPtr tiledBacking = this->tiledBacking())
             tiledBacking->setObscuredContentInsets(newObscuredContentInsets);
@@ -1168,9 +1202,10 @@ void LocalFrameView::handleDeferredPositionScrollbarLayers()
 void LocalFrameView::enterCompositingMode()
 {
     if (CheckedPtr renderView = this->renderView()) {
-        renderView->compositor().enableCompositingMode();
+        CheckedRef compositor = renderView->compositor();
+        compositor->enableCompositingMode();
         if (!needsLayout())
-            renderView->compositor().scheduleCompositingLayerUpdate();
+            compositor->scheduleCompositingLayerUpdate();
     }
 }
 
@@ -1205,7 +1240,7 @@ bool LocalFrameView::flushCompositingStateIncludingSubframes()
 bool LocalFrameView::isSoftwareRenderable() const
 {
     CheckedPtr renderView = this->renderView();
-    return !renderView || !renderView->compositor().has3DContent();
+    return !renderView || !protect(renderView->compositor())->has3DContent();
 }
 
 void LocalFrameView::setIsInWindow(bool isInWindow)
@@ -1238,7 +1273,7 @@ void LocalFrameView::forceLayoutParentViewIfNeeded()
     // out for the first time, or when the LegacyRenderSVGRoot size has changed dynamically (eg. via <script>).
 
     ownerRenderer->setNeedsLayoutAndInvalidateContentLogicalWidths();
-    ownerRenderer->view().frameView().layoutContext().scheduleLayout();
+    protect(ownerRenderer->view().frameView().layoutContext())->scheduleLayout();
 }
 
 void LocalFrameView::markRootOrBodyRendererDirty() const
@@ -1288,8 +1323,8 @@ void LocalFrameView::willDoLayout(SingleThreadWeakPtr<RenderElement> layoutRoot)
         return;
 
     if (RefPtr body = m_frame->document()->bodyOrFrameset()) {
-        if (is<HTMLFrameSetElement>(*body) && body->renderer())
-            body->renderer()->setChildNeedsLayout();
+        if (CheckedPtr renderer = body->renderer(); renderer && is<HTMLFrameSetElement>(*body))
+            renderer->setChildNeedsLayout();
     }
     auto firstLayout = !layoutContext().didFirstLayout();
     if (firstLayout) {
@@ -1319,13 +1354,13 @@ void LocalFrameView::didLayout(SingleThreadWeakPtr<RenderElement> layoutRoot, bo
 {
     ScriptDisallowedScope::InMainThread scriptDisallowedScope;
 
-    layoutContext().didLayout(canDeferUpdateLayerPositions);
+    protect(layoutContext())->didLayout(canDeferUpdateLayerPositions);
 
     Ref document = *m_frame->document();
 
 #if PLATFORM(COCOA) || PLATFORM(WIN) || PLATFORM(GTK)
     if (CheckedPtr cache = document->existingAXObjectCache())
-        cache->onLayoutComplete(*layoutRoot.get());
+        cache->onLayoutComplete(protect(*layoutRoot));
 #else
     UNUSED_PARAM(layoutRoot);
 #endif
@@ -1542,7 +1577,7 @@ RenderReplaced* LocalFrameView::embeddedSVGRoot() const
 void LocalFrameView::addEmbeddedObjectToUpdate(RenderEmbeddedObject& embeddedObject)
 {
     if (!m_embeddedObjectsToUpdate)
-        m_embeddedObjectsToUpdate = makeUnique<ListHashSet<SingleThreadWeakRef<RenderEmbeddedObject>>>();
+        lazyInitialize(m_embeddedObjectsToUpdate, makeUnique<ListHashSet<SingleThreadWeakRef<RenderEmbeddedObject>>>());
 
     Ref element = embeddedObject.frameOwnerElement();
     if (auto* embedOrObject = dynamicDowncast<HTMLPlugInElement>(element.ptr()))
@@ -1616,10 +1651,7 @@ bool LocalFrameView::useSlowRepaintsIfNotOverlapped() const
 
 void LocalFrameView::updateCanBlitOnScrollRecursively()
 {
-    for (RefPtr<Frame> frame = m_frame.ptr(); frame; frame = frame->tree().traverseNext(m_frame.ptr())) {
-        RefPtr localFrame = dynamicDowncast<LocalFrame>(frame);
-        if (!localFrame)
-            continue;
+    for (Ref localFrame : inclusiveDescendantFrames<LocalFrame>(m_frame.get())) {
         if (RefPtr view = localFrame->view())
             view->setCanBlitOnScroll(!view->useSlowRepaints());
     }
@@ -1667,18 +1699,7 @@ String LocalFrameView::debugDescription() const
 
 bool LocalFrameView::canShowNonOverlayScrollbars() const
 {
-    auto usesLegacyScrollbarStyle = [&] {
-        RefPtr element = rootElementForCustomScrollbarPartStyle();
-        if (!element)
-            return false;
-
-        if (auto* renderBox = dynamicDowncast<RenderBox>(element->renderer()))
-            return renderBox->style().usesLegacyScrollbarStyle();
-
-        return false;
-    }();
-
-    return canHaveScrollbars() && (usesLegacyScrollbarStyle || !ScrollbarTheme::theme().usesOverlayScrollbars());
+    return canHaveScrollbars() && (usesCustomScrollbarStyle() || !usesOverlayScrollbars());
 }
 
 bool LocalFrameView::styleHidesScrollbarWithOrientation(ScrollbarOrientation orientation) const
@@ -1686,13 +1707,13 @@ bool LocalFrameView::styleHidesScrollbarWithOrientation(ScrollbarOrientation ori
     auto element = rootElementForCustomScrollbarPartStyle();
     if (!element)
         return false;
-    auto* renderer = element->renderer();
+    CheckedPtr renderer = element->renderer();
     ASSERT(renderer); // rootElementForCustomScrollbarPart assures that it's not null.
 
     StyleScrollbarState scrollbarState;
     scrollbarState.scrollbarPart = ScrollbarBGPart;
     scrollbarState.orientation = orientation;
-    auto scrollbarStyle = renderer->resolvePseudoElementStyle({ PseudoElementType::WebKitScrollbar, scrollbarState }, &renderer->style());
+    auto scrollbarStyle = renderer->resolvePseudoElementStyle({ PseudoElementType::WebKitScrollbar, scrollbarState }, protect(renderer->style()).ptr());
     return scrollbarStyle && scrollbarStyle->display() == Style::DisplayType::None;
 }
 
@@ -1752,7 +1773,7 @@ void LocalFrameView::removeSlowRepaintObject(RenderElement& renderer)
             layer->setNeedsScrollingTreeUpdate();
     }
 
-    if (!m_slowRepaintObjects->isEmptyIgnoringNullReferences())
+    if (!m_slowRepaintObjects->computeIsEmpty())
         return;
 
     m_slowRepaintObjects = nullptr;
@@ -1766,18 +1787,18 @@ bool LocalFrameView::hasSlowRepaintObject(const RenderElement& renderer) const
 
 bool LocalFrameView::hasSlowRepaintObjects() const
 {
-    return m_slowRepaintObjects && !m_slowRepaintObjects->isEmptyIgnoringNullReferences();
+    return m_slowRepaintObjects && !const_cast<const SingleThreadWeakKeyHashSet<RenderElement>&>(*m_slowRepaintObjects).computeIsEmpty();
 }
 
 bool LocalFrameView::hasViewportConstrainedObjects() const
 {
-    return m_viewportConstrainedObjects && !m_viewportConstrainedObjects->isEmptyIgnoringNullReferences();
+    return m_viewportConstrainedObjects && !const_cast<const SingleThreadWeakHashSet<RenderLayerModelObject>&>(*m_viewportConstrainedObjects).computeIsEmpty();
 }
 
 void LocalFrameView::addViewportConstrainedObject(RenderLayerModelObject& object)
 {
     if (!m_viewportConstrainedObjects)
-        m_viewportConstrainedObjects = makeUnique<SingleThreadWeakHashSet<RenderLayerModelObject>>();
+        lazyInitialize(m_viewportConstrainedObjects, makeUnique<SingleThreadWeakHashSet<RenderLayerModelObject>>());
 
     if (!m_viewportConstrainedObjects->contains(object)) {
         m_viewportConstrainedObjects->add(object);
@@ -1865,8 +1886,12 @@ LayoutRect LocalFrameView::computeUpdatedLayoutViewportRect(const LayoutRect& la
         // The max stable layout viewport origin really depends on the size of the layout viewport itself, so we need to adjust the location of the layout viewport one final time to make sure it does not end up out of bounds of the document.
         // Without this adjustment (and with using the non-constrained unobscuredContentRect's size as the size of the layout viewport) the layout viewport can be pushed past the bounds of the document during rubber-banding, and cannot be pushed
         // back in until the user scrolls back in the other direction.
-        layoutViewportOrigin.setX(clampTo<float>(layoutViewportOrigin.x().toFloat(), documentRect.x(), documentRect.maxX() - layoutViewportRect.width()));
-        layoutViewportOrigin.setY(clampTo<float>(layoutViewportOrigin.y().toFloat(), documentRect.y(), documentRect.maxY() - layoutViewportRect.height()));
+        auto maxOrigin = LayoutPoint {
+            std::max(documentRect.x(), documentRect.maxX() - layoutViewportRect.width()),
+            std::max(documentRect.y(), documentRect.maxY() - layoutViewportRect.height())
+        };
+        layoutViewportOrigin.setX(clampTo<float>(layoutViewportOrigin.x().toFloat(), documentRect.x(), maxOrigin.x()));
+        layoutViewportOrigin.setY(clampTo<float>(layoutViewportOrigin.y().toFloat(), documentRect.y(), maxOrigin.y()));
     }
     layoutViewportRect.setLocation(layoutViewportOrigin);
 
@@ -1943,7 +1968,7 @@ void LocalFrameView::setBaseLayoutViewportOrigin(LayoutPoint origin, TriggerLayo
     if (layoutTriggering == TriggerLayoutOrNot::Yes)
         setViewportConstrainedObjectsNeedLayout();
     
-    if (TiledBacking* tiledBacking = this->tiledBacking()) {
+    if (CheckedPtr tiledBacking = this->tiledBacking()) {
         FloatRect layoutViewport = layoutViewportRect();
         layoutViewport.moveBy(unscaledScrollOrigin()); // tiledBacking deals in top-left relative coordinates.
         tiledBacking->setLayoutViewportRect(layoutViewport);
@@ -1959,8 +1984,7 @@ void LocalFrameView::setLayoutViewportOverrideRect(std::optional<LayoutRect> rec
     m_layoutViewportOverrideRect = rect;
     LayoutRect newRect = layoutViewportRect();
 
-    // Triggering layout on height changes is necessary to make bottom-fixed elements behave correctly.
-    if (oldRect.height() != newRect.height())
+    if (oldRect.size() != newRect.size())
         layoutTriggering = TriggerLayoutOrNot::Yes;
 
     LOG_WITH_STREAM(Scrolling, stream << "\nFrameView " << this << " setLayoutViewportOverrideRect() - changing override layout viewport from " << oldRect << " to " << valueOrDefault(m_layoutViewportOverrideRect) << " layoutTriggering " << (layoutTriggering == TriggerLayoutOrNot::Yes ? "yes" : "no"));
@@ -1979,6 +2003,24 @@ void LocalFrameView::setLayoutViewportOverrideRect(std::optional<LayoutRect> rec
 void LocalFrameView::setVisualViewportOverrideRect(std::optional<LayoutRect> rect)
 {
     m_visualViewportOverrideRect = rect;
+}
+
+std::optional<LayoutUnit> LocalFrameView::heightAboveSoftwareKeyboard() const
+{
+    if (m_softwareKeyboardHeightForTesting)
+        return std::max(LayoutUnit { unobscuredContentRect().height() } - *m_softwareKeyboardHeightForTesting, 0_lu);
+#if PLATFORM(IOS_FAMILY)
+    // The visual viewport override ends at the top of the software keyboard and form accessory bar. Its origin
+    // can be stale after a scroll initiated by the web process, so only its height is used.
+    if (m_visualViewportOverrideRect)
+        return m_visualViewportOverrideRect->height();
+#endif
+    return std::nullopt;
+}
+
+void LocalFrameView::setSoftwareKeyboardHeightForTesting(std::optional<LayoutUnit> height)
+{
+    m_softwareKeyboardHeightForTesting = height;
 }
 
 LayoutSize LocalFrameView::baseLayoutViewportSize() const
@@ -2074,10 +2116,42 @@ LayoutRect LocalFrameView::visibleDocumentRect(const FloatRect& visibleContentRe
 
 LayoutRect LocalFrameView::visualViewportRect() const
 {
+    FloatRect visibleContentRect = this->visibleContentRect(LegacyIOSDocumentVisibleRect);
+
+#if !PLATFORM(IOS_FAMILY)
+    // visibleDocumentRect() scales the origin too, but the scroll position is already unscaled here.
+    if (m_frame->page() && m_frame->page()->delegatesScaling() && (m_visualViewportOverrideRect || visibleContentScaleFactor() != 1)) {
+        auto inverseScale = 1 / visibleContentScaleFactor();
+
+        auto origin = FloatPoint { visibleContentRect.location() };
+
+        // Use our own size, not the override's: only we know how much room the scrollbars take once
+        // laid out at this scale. visibleContentRect() would round up and offset every fixed element.
+        auto sizeInContentCoordinates = FloatSize { sizeForUnobscuredContent() };
+        sizeInContentCoordinates.scale(inverseScale);
+
+        // The override's origin records where a zoom gesture anchored, but goes stale when we scroll
+        // ourselves, so only take it if it still agrees with the scroll position.
+        if (m_visualViewportOverrideRect && roundedIntPoint(FloatPoint { m_visualViewportOverrideRect->location() }) == roundedIntPoint(origin))
+            origin = m_visualViewportOverrideRect->location();
+
+        // Header and footer aren't zoomed. The bottom comes off the unclamped top so that clamping
+        // shortens the viewport instead of moving it down.
+        auto contentsHeight = totalContentsSize().height() - headerHeight() - footerHeight();
+        auto unclampedTop = origin.y() - headerHeight() * inverseScale;
+        auto top = std::max<float>(unclampedTop, 0);
+        auto bottom = std::min<float>(unclampedTop + sizeInContentCoordinates.height(), std::max<float>(contentsHeight, 0));
+
+        return LayoutRect(FloatRect {
+            FloatPoint { origin.x(), top },
+            FloatSize { sizeInContentCoordinates.width(), std::max<float>(bottom - top, 0) }
+        });
+    }
+#endif
+
     if (m_visualViewportOverrideRect)
         return m_visualViewportOverrideRect.value();
 
-    FloatRect visibleContentRect = this->visibleContentRect(LegacyIOSDocumentVisibleRect);
     return visibleDocumentRect(visibleContentRect, headerHeight(), footerHeight(), totalContentsSize(), frameScaleFactor());
 }
 
@@ -2130,7 +2204,7 @@ std::optional<LayoutRect> LocalFrameView::visibleRectOfChild(const Frame& child)
 
     auto rects = childOwnerRenderer->computeVisibleRectsInContainer(
         { childOwnerRenderer->borderBoxRect() },
-        &childOwnerRenderer->view(),
+        protect(childOwnerRenderer->view()).ptr(),
         {
             .options = {
                 VisibleRectContext::Option::UseEdgeInclusiveIntersection,
@@ -2176,7 +2250,7 @@ LayoutPoint LocalFrameView::childFrameOwnerContentBoxLocation(const Frame& child
     ASSERT(child.tree().parent()->frameID() == m_frame->frameID());
     ASSERT(childOwnerRenderer->frame().frameID() == m_frame->frameID());
 
-    return childOwnerRenderer->contentBoxLocation();
+    return childOwnerRenderer->widgetContentLocation();
 }
 
 TransformationMatrix LocalFrameView::childFrameOwnerToRootContentTransform(const Frame& child) const
@@ -2191,7 +2265,7 @@ TransformationMatrix LocalFrameView::childFrameOwnerToRootContentTransform(const
 
     // Identical to localToContainerQuad
     TransformState transformState(TransformState::ApplyTransformDirection, FloatPoint { });
-    childOwnerRenderer->mapLocalToContainer(&childOwnerRenderer->view(), transformState, { MapCoordinatesMode::UseTransforms, MapCoordinatesMode::ApplyContainerFlip }, nullptr);
+    childOwnerRenderer->mapLocalToContainer(protect(childOwnerRenderer->view()).ptr(), transformState, { MapCoordinatesMode::UseTransforms, MapCoordinatesMode::ApplyContainerFlip }, nullptr);
 
     return *transformState.releaseTrackedTransform();
 }
@@ -2212,6 +2286,20 @@ TransformationMatrix LocalFrameView::absoluteToChildFrameOwnerLocalTransform(con
 
     auto matrix = transformState.releaseTrackedTransform();
     return valueOrDefault(matrix->inverse());
+}
+
+FloatRect LocalFrameView::mapAbsoluteToChildFrameViewRect(const FloatRect& rect, const Frame& child) const
+{
+    return mapAbsoluteToChildFrameViewRect(rect, absoluteToChildFrameOwnerLocalTransform(child),
+        childFrameOwnerContentBoxLocation(child));
+}
+
+FloatRect LocalFrameView::mapAbsoluteToChildFrameViewRect(const FloatRect& rect, const TransformationMatrix& absoluteToChildFrameOwnerLocalTransform, FloatPoint childFrameOwnerContentBoxLocation)
+{
+    // Use projectQuad() instead of mapRect() here to handle 3D rotations.
+    auto childFrameViewRect = absoluteToChildFrameOwnerLocalTransform.projectQuad(rect).boundingBox();
+    childFrameViewRect.moveBy(-childFrameOwnerContentBoxLocation);
+    return childFrameViewRect;
 }
 
 LayoutRect LocalFrameView::rectForFixedPositionLayout() const
@@ -2287,8 +2375,7 @@ std::pair<FixedContainerEdges, WeakElementEdges> LocalFrameView::fixedContainerE
 
     TraceScope tracingScope { FixedContainerEdgeSamplingStart, FixedContainerEdgeSamplingEnd };
 
-    static constexpr auto sampleRectThickness = 2;
-    static constexpr auto sampleRectMargin = 4;
+    static constexpr auto sampleRectMargin = PageColorSampler::fixedContainerSampleRectMargin;
     static constexpr auto thinBorderWidth = 10;
 
     struct FixedContainerResult {
@@ -2299,6 +2386,7 @@ std::pair<FixedContainerEdges, WeakElementEdges> LocalFrameView::fixedContainerE
         bool isDimmingLayer : 1 { false };
         bool isSidebar : 1 { false };
         Color backgroundColor;
+        std::optional<FrameIdentifier> remoteFrameID { };
     };
 
     auto sizeForViewportUnits = LayoutSize { sizeForCSSDefaultViewportUnits() };
@@ -2342,14 +2430,18 @@ std::pair<FixedContainerEdges, WeakElementEdges> LocalFrameView::fixedContainerE
         Larger,
     };
 
+    static constexpr auto minimumViewportLengthRatio = 0.9;
+    auto viewportLengthOnSide = [&](BoxSide side) {
+        return std::min(lengthOnSide(side, fixedRect), lengthOnSide(side, sizeForViewportUnits));
+    };
+
     auto compareWithViewportSize = [&](BoxSide side, const RenderObject& renderer) {
         using enum ViewportComparison;
-        static constexpr auto minimumRatio = 0.9;
         static constexpr auto maximumRatio = 1.05;
         auto elementRect = enclosingLayoutRect(renderer.absoluteBoundingBoxRect());
         auto containerLength = lengthOnSide(side, elementRect);
-        auto viewportLength = std::min(lengthOnSide(side, fixedRect), lengthOnSide(side, sizeForViewportUnits));
-        if (containerLength < viewportLength * minimumRatio)
+        auto viewportLength = viewportLengthOnSide(side);
+        if (containerLength < viewportLength * minimumViewportLengthRatio)
             return Smaller;
 
         if (containerLength < viewportLength * maximumRatio)
@@ -2374,22 +2466,6 @@ std::pair<FixedContainerEdges, WeakElementEdges> LocalFrameView::fixedContainerE
         }
     };
 
-    auto computeSampleRectIgnoringBorderWidth = [](LayoutRect rect, BoxSide side) -> LayoutRect {
-        switch (side) {
-        case BoxSide::Top:
-            return { rect.minXMinYCorner(), LayoutPoint { rect.maxX(), rect.y() + sampleRectThickness } };
-        case BoxSide::Left:
-            return { rect.minXMinYCorner(), LayoutPoint { rect.x() + sampleRectThickness, rect.maxY() } };
-        case BoxSide::Right:
-            return { LayoutPoint { rect.maxX() - sampleRectThickness, rect.y() }, rect.maxXMaxYCorner() };
-        case BoxSide::Bottom:
-            return { LayoutPoint { rect.x(), rect.maxY() - sampleRectThickness }, rect.maxXMaxYCorner() };
-        default:
-            ASSERT_NOT_REACHED();
-            return { };
-        }
-    };
-
     auto primaryBackgroundColorForRenderer = [&](BoxSide side, const RenderElement& renderer) -> Color {
         CheckedPtr box = dynamicDowncast<RenderBox>(renderer);
         if (!box)
@@ -2401,14 +2477,10 @@ std::pair<FixedContainerEdges, WeakElementEdges> LocalFrameView::fixedContainerE
         if (isHiddenOrNearlyTransparent(*box))
             return { };
 
-        auto& styleColor = renderer.style().backgroundColor();
-        if (!styleColor.isResolvedColor())
-            return { };
-
         if (compareWithViewportSize(side, renderer) == ViewportComparison::Smaller)
             return { };
 
-        return styleColor.resolvedColor();
+        return protect(renderer.style())->visitedDependentUsedBackgroundColorApplyingColorFilter();
     };
 
     enum class ContainerEdgeCandidateResult : uint8_t {
@@ -2479,16 +2551,116 @@ std::pair<FixedContainerEdges, WeakElementEdges> LocalFrameView::fixedContainerE
         return IsCandidate;
     };
 
+    using enum HitTestRequest::Type;
+    static constexpr OptionSet commonHitTestOptions {
+        ReadOnly,
+        DisallowUserAgentShadowContent,
+        IgnoreClipping,
+        ForFixedContainerSampling,
+    };
+
+    auto rangeAlongSide = [](BoxSide side, const LayoutRect& rect) -> std::pair<LayoutUnit, LayoutUnit> {
+        switch (side) {
+        case BoxSide::Top:
+        case BoxSide::Bottom:
+            return { rect.x(), rect.maxX() };
+        case BoxSide::Left:
+        case BoxSide::Right:
+            return { rect.y(), rect.maxY() };
+        }
+        ASSERT_NOT_REACHED();
+        return { };
+    };
+
+    auto pointOnSide = [&fixedRect](BoxSide side, LayoutUnit offsetAlongSide) -> LayoutPoint {
+        switch (side) {
+        case BoxSide::Top:
+            return { offsetAlongSide, fixedRect.y() };
+        case BoxSide::Bottom:
+            return { offsetAlongSide, fixedRect.maxY() };
+        case BoxSide::Left:
+            return { fixedRect.x(), offsetAlongSide };
+        case BoxSide::Right:
+            return { fixedRect.maxX(), offsetAlongSide };
+        }
+        ASSERT_NOT_REACHED();
+        return { };
+    };
+
+    auto pageBackgroundColor = page->pageExtendedBackgroundColor();
+
+    auto backgroundColorOverPage = [&pageBackgroundColor](const RenderElement& renderer) {
+        auto color = protect(renderer.style())->visitedDependentUsedBackgroundColorApplyingColorFilter();
+        return color.isOpaque() ? color : blendSourceOver(pageBackgroundColor, color);
+    };
+
+    auto hasSimilarBackground = [&](const RenderElement& container, const RenderElement& sidebar) {
+        if (container.hasBackdropFilter() && sidebar.hasBackdropFilter())
+            return true;
+
+        return PageColorSampler::colorsAreSimilar(backgroundColorOverPage(container), backgroundColorOverPage(sidebar));
+    };
+
+    auto nearestVisibleBackgroundColorOverPage = [&](const RenderElement& renderer) {
+        for (CheckedRef ancestor : lineageOfType<RenderElement>(renderer)) {
+            if (protect(ancestor->style())->visitedDependentUsedBackgroundColorApplyingColorFilter().isVisible())
+                return backgroundColorOverPage(ancestor);
+        }
+        return pageBackgroundColor;
+    };
+
+    auto coveredLengthWithinRange = [&](BoxSide side, const RenderElement& container, LayoutUnit rangeStart, LayoutUnit rangeEnd) -> LayoutUnit {
+        if (rangeEnd <= rangeStart)
+            return { };
+
+        HitTestResult result { pointOnSide(side, (rangeStart + rangeEnd) / 2) };
+        document->hitTest({ HitTestSource::User, commonHitTestOptions | IgnoreCSSPointerEventsProperty }, result);
+
+        RefPtr hitNode = result.innerNonSharedNode();
+        if (!hitNode)
+            return { };
+
+        CheckedPtr renderer = hitNode->renderer();
+        if (!renderer)
+            return { };
+
+        if (CheckedPtr hitAncestorOfContainer = dynamicDowncast<RenderElement>(*renderer); hitAncestorOfContainer && container.isStickilyPositioned() && container.isDescendantOf(hitAncestorOfContainer.get())) {
+            if (!PageColorSampler::colorsAreSimilar(backgroundColorOverPage(container), nearestVisibleBackgroundColorOverPage(*hitAncestorOfContainer)))
+                return { };
+
+            return rangeEnd - rangeStart;
+        }
+
+        for (CheckedRef ancestor : lineageOfType<RenderElement>(*renderer)) {
+            if (containerEdgeCandidateResult(side, ancestor) != IsSidebar)
+                continue;
+
+            if (!hasSimilarBackground(container, ancestor))
+                return { };
+
+            auto [sidebarStart, sidebarEnd] = rangeAlongSide(side, enclosingLayoutRect(ancestor->absoluteBoundingBoxRect()));
+            return std::max(LayoutUnit { }, std::min(sidebarEnd, rangeEnd) - std::max(sidebarStart, rangeStart));
+        }
+
+        return { };
+    };
+
+    auto spansViewportAlongWithAdjacentContent = [&](BoxSide side, const RenderElement& renderer) {
+        auto [viewportStart, viewportEnd] = rangeAlongSide(side, fixedRect);
+        auto [containerStart, containerEnd] = rangeAlongSide(side, enclosingLayoutRect(renderer.absoluteBoundingBoxRect()));
+        containerStart = std::max(containerStart, viewportStart);
+        containerEnd = std::min(containerEnd, viewportEnd);
+        if (containerEnd <= containerStart)
+            return false;
+
+        auto coveredLength = (containerEnd - containerStart)
+            + coveredLengthWithinRange(side, renderer, viewportStart, containerStart)
+            + coveredLengthWithinRange(side, renderer, containerEnd, viewportEnd);
+        return coveredLength >= viewportLengthOnSide(side) * minimumViewportLengthRatio;
+    };
+
     enum class IgnoreCSSPointerEvents : bool { No, Yes };
     auto findFixedContainer = [&](BoxSide side, IgnoreCSSPointerEvents ignoreCSSPointerEvents) -> FixedContainerResult {
-        using enum HitTestRequest::Type;
-        static constexpr OptionSet commonHitTestOptions {
-            ReadOnly,
-            DisallowUserAgentShadowContent,
-            IgnoreClipping,
-            ForFixedContainerSampling,
-        };
-
         HitTestResult result { midpointOnSide(side, fixedRect) };
         auto hitTestOptions = commonHitTestOptions;
         if (ignoreCSSPointerEvents == IgnoreCSSPointerEvents::Yes)
@@ -2504,6 +2676,12 @@ std::pair<FixedContainerEdges, WeakElementEdges> LocalFrameView::fixedContainerE
         if (!renderer)
             return { };
 
+        std::optional<FrameIdentifier> remoteFrameID;
+        if (CheckedPtr widget = dynamicDowncast<RenderWidget>(*renderer); widget && result.isOverWidget()) {
+            if (RefPtr remoteFrame = widget->remoteFrame())
+                remoteFrameID = remoteFrame->frameID();
+        }
+
         auto containerResultFromBackdrop = [&] -> std::optional<FixedContainerResult> {
             RefPtr container = dynamicDowncast<Element>(*hitNode);
             if (!container)
@@ -2513,7 +2691,7 @@ std::pair<FixedContainerEdges, WeakElementEdges> LocalFrameView::fixedContainerE
             if (!elementRenderer)
                 return std::nullopt;
 
-            auto backdropRenderer = elementRenderer->pseudoElementRenderer(PseudoElementType::Backdrop);
+            CheckedPtr backdropRenderer = elementRenderer->pseudoElementRenderer(PseudoElementType::Backdrop);
             if (!backdropRenderer)
                 return std::nullopt;
 
@@ -2541,6 +2719,9 @@ std::pair<FixedContainerEdges, WeakElementEdges> LocalFrameView::fixedContainerE
         bool hitInvisiblePointerEventsNoneContainer = false;
         for (CheckedRef ancestor : lineageOfType<RenderElement>(*renderer)) {
             auto candidateType = containerEdgeCandidateResult(side, ancestor);
+            if (candidateType == TooSmall && spansViewportAlongWithAdjacentContent(side, ancestor))
+                candidateType = IsCandidate;
+
             if (candidateType != IsHiddenOrTransparent) {
                 if (ancestor->hasBackdropFilter())
                     foundBackdropFilter = true;
@@ -2575,6 +2756,7 @@ std::pair<FixedContainerEdges, WeakElementEdges> LocalFrameView::fixedContainerE
                     .isDimmingLayer = candidateType == IsDimmingLayer,
                     .isSidebar = candidateType == IsSidebar,
                     .backgroundColor = hasMultipleBackgroundColors ? Color { } : WTF::move(primaryBackgroundColor),
+                    .remoteFrameID = remoteFrameID,
                 };
             }
             }
@@ -2592,7 +2774,7 @@ std::pair<FixedContainerEdges, WeakElementEdges> LocalFrameView::fixedContainerE
     };
 
     auto computeSamplingRect = [&](const Style::ComputedStyle* style, BoxSide side) -> LayoutRect {
-        auto samplingRect = computeSampleRectIgnoringBorderWidth(fixedRect, side);
+        auto samplingRect = PageColorSampler::fixedContainerSampleRect(fixedRect, side);
         if (!style)
             return samplingRect;
 
@@ -2618,7 +2800,7 @@ std::pair<FixedContainerEdges, WeakElementEdges> LocalFrameView::fixedContainerE
         if (!border->isVisible())
             return samplingRect;
 
-        auto borderWidth = Style::evaluate<float>(border->width, style->usedZoomForLength(), style->deviceScaleFactor());
+        auto borderWidth = Style::evaluate<float>(border->width, style->usedZoomForLength(), page->deviceScaleFactor());
         if (borderWidth > thinBorderWidth)
             return samplingRect;
 
@@ -2640,16 +2822,6 @@ std::pair<FixedContainerEdges, WeakElementEdges> LocalFrameView::fixedContainerE
         }
 
         return samplingRect;
-    };
-
-    static constexpr auto minimumOpacityThresholdToClampToSolidColor = 0.75;
-
-    auto pageBackgroundColor = page->pageExtendedBackgroundColor();
-    auto blendAgainstPageBackground = [pageBackgroundColor](const Color& color) {
-        if (color.isOpaque())
-            return color;
-
-        return blendSourceOver(pageBackgroundColor, color);
     };
 
     for (auto side : sides) {
@@ -2674,36 +2846,33 @@ std::pair<FixedContainerEdges, WeakElementEdges> LocalFrameView::fixedContainerE
         }
 
         if (result.backgroundColor.isVisible()) {
-            edges.colors.setAt(side, [&] {
-                if (result.isDimmingLayer || result.backgroundColor.alphaAsFloat() < minimumOpacityThresholdToClampToSolidColor)
-                    return blendAgainstPageBackground(result.backgroundColor);
-                return result.backgroundColor.colorWithAlpha(1);
-            }());
+            edges.colors.setAt(side, PageColorSampler::finishedFixedContainerColor(result.backgroundColor, result.isDimmingLayer, pageBackgroundColor));
             continue;
         }
 
-        if (page->lastFixedContainer(side) == result.container && page->fixedContainerEdges().hasFixedEdge(side)) {
+        if (result.remoteFrameID) {
+            edges.colors.setAt(side, *result.remoteFrameID);
+            continue;
+        }
+
+        if (page->lastFixedContainer(side) == result.container && page->fixedContainerEdges().hasFixedEdge(side) && !std::holds_alternative<FrameIdentifier>(page->fixedContainerEdges().colors.at(side))) {
             edges.colors.setAt(side, page->fixedContainerEdges().colors.at(side));
             continue;
         }
 
         edges.colors.setAt(side, [&] -> FixedContainerEdge {
-            auto samplingResult = PageColorSampler::predominantColor(*page, computeSamplingRect(result.container->renderStyle(), side));
+            auto samplingResult = PageColorSampler::predominantColor(m_frame.get(), computeSamplingRect(protect(protect(result.container)->renderStyle()), side));
             if (!std::holds_alternative<Color>(samplingResult))
-                return samplingResult;
+                return std::get<PredominantColorType>(samplingResult);
 
-            auto color = std::get<Color>(samplingResult);
-            if (result.isDimmingLayer || color.alphaAsFloat() < minimumOpacityThresholdToClampToSolidColor)
-                return blendAgainstPageBackground(color);
-
-            return color.colorWithAlpha(1);
+            return PageColorSampler::finishedFixedContainerColor(std::get<Color>(samplingResult), result.isDimmingLayer, pageBackgroundColor);
         }());
     }
 
     return { WTF::move(edges), WTF::move(containers) };
 }
 
-FloatRect LocalFrameView::insetClipLayerRect(const FloatPoint& scrollPosition, const FloatSize& totalContentsSize, const FloatBoxExtent& obscuredContentInset, const FloatSize& sizeForVisibleContent)
+FloatRect LocalFrameView::insetClipLayerRect(const FloatPoint& scrollPosition, const FloatSize& totalContentsSize, const FloatBoxExtent& obscuredContentInset, const FloatSize& sizeForVisibleContent, float delegatedPageScaleFactor, float headerAndFooterHeight)
 {
     auto computeOffset = [](float scrollAmount, float insetAmount) {
         if (!insetAmount)
@@ -2717,17 +2886,23 @@ FloatRect LocalFrameView::insetClipLayerRect(const FloatPoint& scrollPosition, c
         return insetAmount - clampedScrollPosition;
     };
 
-    FloatPoint position { computeOffset(scrollPosition.x(), obscuredContentInset.left()), computeOffset(scrollPosition.y(), obscuredContentInset.top()) };
+    // Header and footer banners do not zoom; they are not part of the web content.
+    auto scaledScrollPosition = scrollPosition.scaled(delegatedPageScaleFactor);
+    FloatSize scaledTotalContentsSize {
+        totalContentsSize.width() * delegatedPageScaleFactor,
+        (totalContentsSize.height() - headerAndFooterHeight) * delegatedPageScaleFactor + headerAndFooterHeight
+    };
+
+    FloatPoint position { computeOffset(scaledScrollPosition.x(), obscuredContentInset.left()), computeOffset(scaledScrollPosition.y(), obscuredContentInset.top()) };
 
     auto adjustedSize = sizeForVisibleContent;
     if (obscuredContentInset.top())
         adjustedSize.setHeight(std::max(0.f, adjustedSize.height() - position.y()));
 
     if (obscuredContentInset.bottom()) {
-        float visibleContentTop = std::max(0.f, scrollPosition.y());
-        float visibleContentBottom = visibleContentTop + sizeForVisibleContent.height();
+        auto visibleContentBottom = scaledScrollPosition.y() + sizeForVisibleContent.height();
         // How much of the visible content rect eats into the bottom obscured content inset area.
-        float obscuredInsetOverlap = std::max(0.f, visibleContentBottom - (obscuredContentInset.top() + totalContentsSize.height()));
+        auto obscuredInsetOverlap = std::max(0.f, visibleContentBottom - (obscuredContentInset.top() + scaledTotalContentsSize.height()));
 
         adjustedSize.setHeight(std::max(0.f, adjustedSize.height() - obscuredInsetOverlap));
     }
@@ -2736,15 +2911,21 @@ FloatRect LocalFrameView::insetClipLayerRect(const FloatPoint& scrollPosition, c
         adjustedSize.setWidth(std::max(0.f, adjustedSize.width() - position.x()));
 
     if (obscuredContentInset.right()) {
-        float visibleContentLeft = std::max(0.f, scrollPosition.x());
-        float visibleContentRight = visibleContentLeft + sizeForVisibleContent.width();
+        auto visibleContentRight = scaledScrollPosition.x() + sizeForVisibleContent.width();
         // How much of the visible content rect eats into the right obscured content inset area.
-        float obscureInsetOverlap = std::max(0.f, visibleContentRight - (obscuredContentInset.left() + totalContentsSize.width()));
+        auto obscureInsetOverlap = std::max(0.f, visibleContentRight - (obscuredContentInset.left() + scaledTotalContentsSize.width()));
 
         adjustedSize.setWidth(std::max(0.f, adjustedSize.width() - obscureInsetOverlap));
     }
 
     return { position, adjustedSize };
+}
+
+FloatRect LocalFrameView::insetClipLayerRectForScrollPosition(const FloatPoint& scrollPosition) const
+{
+    auto rect = insetClipLayerRect(scrollPosition, totalContentsSize(), obscuredContentInsets(), sizeForVisibleContent(), std::max(1.f, visibleContentScaleFactor()), headerHeight() + footerHeight());
+    rect.move(insetForLeftScrollbarSpace(), 0);
+    return rect;
 }
 
 float LocalFrameView::yPositionForHeaderLayer(const FloatPoint& scrollPosition, float topInset)
@@ -2765,8 +2946,12 @@ float LocalFrameView::yPositionForFooterLayer(const FloatPoint& scrollPosition, 
     return yPositionForHeaderLayer(scrollPosition, topInset) + totalContentsHeight - footerHeight;
 }
 
-FloatPoint LocalFrameView::positionForRootContentLayer(const FloatPoint& scrollPosition, const FloatPoint& scrollOrigin, const FloatBoxExtent& obscuredContentInsets, float headerHeight)
+FloatPoint LocalFrameView::positionForRootContentLayer(const FloatPoint& unscaledScrollPosition, const FloatPoint& scrollOrigin, const FloatBoxExtent& obscuredContentInsets, float headerHeight, float delegatedPageScaleFactor)
 {
+    // The insets are in view coordinates, and so is this offset since it isn't zoomed with the page (see
+    // scrolledContentsLayerPositionForDelegatedPageScale()). Scale the scroll position to match before comparing.
+    // insetClipLayerRect() has to do the same, since its position and this offset split each inset between them.
+    auto scrollPosition = unscaledScrollPosition.scaled(delegatedPageScaleFactor);
     return {
         (scrollPosition.x() >= obscuredContentInsets.left() ? obscuredContentInsets.left() : std::max<float>(0, scrollPosition.x())) - scrollOrigin.x(),
         yPositionForHeaderLayer(scrollPosition, obscuredContentInsets.top()) + headerHeight - scrollOrigin.y()
@@ -2775,7 +2960,16 @@ FloatPoint LocalFrameView::positionForRootContentLayer(const FloatPoint& scrollP
 
 FloatPoint LocalFrameView::positionForRootContentLayer() const
 {
-    return positionForRootContentLayer(scrollPosition(), scrollOrigin(), obscuredContentInsets(), headerHeight());
+    return positionForRootContentLayer(scrollPosition(), scrollOrigin(), obscuredContentInsets(), headerHeight(), std::max(1.f, visibleContentScaleFactor()));
+}
+
+FloatPoint LocalFrameView::scrolledContentsLayerPositionForDelegatedPageScale(const FloatPoint& scrollPosition, float delegatedPageScaleFactor, const FloatPoint& rootContentsLayerPosition)
+{
+    // The layer composes as screen(p) = (rootContentsLayerPosition + p) * scale + position, so the second
+    // term takes the scale back off the content root's offset, which is chrome rather than page content.
+    auto position = scrollPosition.scaled(delegatedPageScaleFactor);
+    position += toFloatSize(rootContentsLayerPosition).scaled(delegatedPageScaleFactor - 1);
+    return -position;
 }
 
 #if PLATFORM(IOS_FAMILY)
@@ -2869,7 +3063,9 @@ ScrollPosition LocalFrameView::unscaledMaximumScrollPosition() const
     if (CheckedPtr renderView = this->renderView()) {
         IntRect unscaledDocumentRect = renderView->unscaledDocumentRect();
         unscaledDocumentRect.expand(0, headerHeight() + footerHeight());
-        ScrollPosition maximumPosition = ScrollPosition(unscaledDocumentRect.maxXMaxYCorner() - visibleSize()).expandedTo({ 0, 0 });
+        // visibleSize() is zoomed, and everything else here is unscaled, so it would push the maximum too far down.
+        auto viewportSize = visibleContentScaleFactor() == 1 ? visibleSize() : sizeForUnobscuredContent();
+        ScrollPosition maximumPosition = ScrollPosition(unscaledDocumentRect.maxXMaxYCorner() - viewportSize).expandedTo({ 0, 0 });
         if (m_frame->isMainFrame() && m_scrollPinningBehavior == ScrollPinningBehavior::PinToTop)
             maximumPosition.setY(unscaledMinimumScrollPosition().y());
 
@@ -2895,7 +3091,7 @@ void LocalFrameView::viewportContentsChanged()
         frameView.resumeVisibleImageAnimations(visibleRect);
         frameView.updateScriptedAnimationsAndTimersThrottlingState(visibleRect);
 
-        if (auto* renderView = frameView.m_frame->contentRenderer())
+        if (CheckedPtr renderView = frameView.m_frame->contentRenderer())
             renderView->updateVisibleViewportRect(visibleRect);
     });
 }
@@ -2950,28 +3146,28 @@ RenderElement* LocalFrameView::rendererForColorScheme() const
 bool LocalFrameView::useDarkAppearance() const
 {
 #if ENABLE(DARK_MODE_CSS)
-    if (auto* renderer = rendererForColorScheme())
+    if (CheckedPtr renderer = rendererForColorScheme())
         return renderer->useDarkAppearance();
 #endif
     if (RefPtr document = m_frame->document())
-        return document->useDarkAppearance(static_cast<const Style::ComputedStyle*>(nullptr));
+        return document->useDarkAppearance(nullptr);
     return false;
 }
 
-OptionSet<StyleColorOptions> LocalFrameView::styleColorOptions() const
+OptionSet<StyleColorOptions> LocalFrameView::styleColorOptions(StyleColorOptionsPurpose purpose) const
 {
 #if ENABLE(DARK_MODE_CSS)
-    if (auto* renderer = rendererForColorScheme())
-        return renderer->styleColorOptions();
+    if (CheckedPtr renderer = rendererForColorScheme())
+        return renderer->styleColorOptions(purpose);
 #endif
     if (RefPtr document = m_frame->document())
-        return document->styleColorOptions(static_cast<const Style::ComputedStyle*>(nullptr));
+        return document->styleColorOptions(nullptr, purpose);
     return { };
 }
 
 bool LocalFrameView::scrollContentsFastPath(const IntSize& scrollDelta, const IntRect& rectToScroll, const IntRect& clipRect)
 {
-    if (!m_viewportConstrainedObjects || m_viewportConstrainedObjects->isEmptyIgnoringNullReferences()) {
+    if (!m_viewportConstrainedObjects || m_viewportConstrainedObjects->computeIsEmpty()) {
         m_frame->page()->chrome().scroll(scrollDelta, rectToScroll, clipRect);
         return true;
     }
@@ -3022,7 +3218,7 @@ bool LocalFrameView::scrollContentsFastPath(const IntSize& scrollDelta, const In
         if (isCompositedContentLayer) {
             updateRect = rootViewToContents(updateRect);
             ASSERT(renderView());
-            renderView()->layer()->setBackingNeedsRepaintInRect(updateRect);
+            protect(renderView()->layer())->setBackingNeedsRepaintInRect(updateRect);
             continue;
         }
         updateRect.intersect(rectToScroll);
@@ -3038,9 +3234,7 @@ void LocalFrameView::scrollContentsSlowPath(const IntRect& updateRect)
 
     if (!usesCompositedScrolling() && isEnclosedInCompositingLayer()) {
         if (RefPtr frameRenderer = m_frame->ownerRenderer()) {
-            LayoutRect rect(frameRenderer->borderLeft() + frameRenderer->paddingLeft(), frameRenderer->borderTop() + frameRenderer->paddingTop(),
-                visibleWidth(), visibleHeight());
-            frameRenderer->repaintRectangle(rect);
+            frameRenderer->repaintRectangle({ frameRenderer->widgetContentLocation(), LayoutSize(visibleWidth(), visibleHeight()) });
             return;
         }
     }
@@ -3143,11 +3337,11 @@ bool LocalFrameView::scrollToTextFragment(IsRetry isRetry)
 
     // Text directives are only processed in text/html and text/plain documents. Parse the
     // content type so that a MIME parameter (e.g. "text/html; charset=UTF-8") is ignored.
-    auto parsedContentType = ParsedContentType::create(document->contentType());
-    if (!parsedContentType)
+    auto mimeType = MIMEType::parse(document->contentType());
+    if (!mimeType)
         return false;
-    auto mimeType = parsedContentType->mimeType();
-    if (mimeType != "text/html"_s && mimeType != "text/plain"_s)
+    auto essence = mimeType->essence();
+    if (essence != "text/html"_s && essence != "text/plain"_s)
         return false;
 
     // Block text fragments in cross-origin window.open() popups
@@ -3237,6 +3431,10 @@ bool LocalFrameView::scrollToAnchorFragment(StringView fragmentIdentifier)
             // If the fragment addressed no SVG view and anchorElement is null, no other scrolling will be possible.
             if (!anchorElement)
                 return false;
+            // An SVG document in a subframe applies :target and its SVG view but scrolls neither itself nor its embedder,
+            // unlike HTML subdocuments, which scroll their parents. The specs are silent: https://github.com/w3c/svgwg/issues/1219
+            if (!m_frame->isMainFrame())
+                return true;
         }
     } else if (!anchorElement && !(fragmentIdentifier.isEmpty() || equalLettersIgnoringASCIICase(fragmentIdentifier, "top"_s))) {
         // Implement the rule that "" and "top" both mean top of page as in other browsers.
@@ -3283,7 +3481,7 @@ void LocalFrameView::maintainScrollPositionAtAnchor(ContainerNode* anchorNode)
     // Only do a layout if changes have occurred that make it necessary.
     CheckedPtr renderView = this->renderView();
     if (renderView && renderView->needsLayout())
-        layoutContext().layout();
+        protect(layoutContext())->layout();
     else
         scheduleScrollToAnchorAndTextFragment();
 
@@ -3305,7 +3503,7 @@ void LocalFrameView::scrollElementToRect(const Element& element, const IntRect& 
     protect(m_frame->document())->updateLayoutIgnorePendingStylesheets();
 
     LayoutRect bounds;
-    if (RenderElement* renderer = element.renderer())
+    if (CheckedPtr renderer = element.renderer())
         bounds = renderer->absoluteAnchorRect();
     int centeringOffsetX = (rect.width() - bounds.width()) / 2;
     int centeringOffsetY = (rect.height() - bounds.height()) / 2;
@@ -3363,10 +3561,15 @@ void LocalFrameView::setScrollOffsetWithOptions(const ScrollOffset& scrollOffset
     auto snappedOffset = ceiledIntPoint(scrollAnimator().scrollOffsetAdjustedForSnapping(scrollOffset, options.snapPointSelectionMethod));
     auto snappedPosition = scrollPositionFromOffset(snappedOffset);
 
+    // The scrolling tree applies originalScrollDelta without snapping, so send the snapped position instead.
+    auto adjustedOptions = options;
+    if (snappedOffset != scrollOffset)
+        adjustedOptions.originalScrollDelta = std::nullopt;
+
     if (options.animated == ScrollIsAnimated::Yes)
-        scrollToPositionWithAnimation(snappedPosition, options);
+        scrollToPositionWithAnimation(snappedPosition, adjustedOptions);
     else
-        ScrollView::setScrollPosition(snappedPosition, options);
+        ScrollView::setScrollPosition(snappedPosition, adjustedOptions);
 }
 
 void LocalFrameView::scrollToEdgeWithOptions(RectEdges<bool> edges, const ScrollPositionChangeOptions& options)
@@ -3433,6 +3636,8 @@ void LocalFrameView::scheduleScrollToFocusedElement(SelectionRevealMode selectio
 void LocalFrameView::cancelScheduledScrolls()
 {
     cancelScheduledScrollToFocusedElement();
+    if (RefPtr document = m_frame->document())
+        protect(document->selection())->cancelPendingSelectionReveal();
     cancelScheduledTextFragmentIndicatorTimer();
 }
 
@@ -3521,7 +3726,7 @@ void LocalFrameView::cancelScheduledTextFragmentIndicatorTimer()
     m_delayedTextFragmentIndicatorTimer.stop();
 }
 
-static void NODELETE adjustScrollRectToVisibleOptionsForHiddenOverflow(ScrollRectToVisibleOptions& options, const Style::ComputedStyle& style)
+NODELETE static void adjustScrollRectToVisibleOptionsForHiddenOverflow(ScrollRectToVisibleOptions& options, const Style::ComputedStyle& style)
 {
     if (options.allowScrollingOverflowHidden == AllowScrollingOverflowHidden::Yes)
         return;
@@ -3540,7 +3745,8 @@ static void adjustForScrollByAnchor(const RenderLayerModelObject& renderer, Enum
 
     if (!renderBox || !Style::AnchorPositionEvaluator::isAnchorPositioned(renderBox->style()))
         return;
-    auto adjuster = renderBox->layoutContext().anchorScrollAdjusterFor(*renderBox);
+    CheckedRef layoutContext = renderBox->layoutContext();
+    auto adjuster = layoutContext->anchorScrollAdjusterFor(*renderBox);
     if (!adjuster || !adjuster->hasViewportSnapshot())
         return;
 
@@ -3574,9 +3780,11 @@ bool LocalFrameView::scrollRectToVisible(const LayoutRect& absoluteRect, const R
             continue;
         if (layer->shouldTryToScrollForScrollIntoView(adjustedOptions)) {
             adjustScrollRectToVisibleOptionsForHiddenOverflow(adjustedOptions, layer->renderer().style());
-            adjustedRect = layer->ensureLayerScrollableArea()->scrollRectToVisible(adjustedRect, adjustedOptions);
+            adjustedRect = protect(layer->ensureLayerScrollableArea())->scrollRectToVisible(adjustedRect, adjustedOptions);
             if (adjustedOptions.visibilityCheckRect)
                 adjustedOptions.visibilityCheckRect->setLocation(adjustedRect.location());
+            if (options.container == ScrollIntoViewContainer::Nearest)
+                return true;
         }
         // FIXME: Make scroll adjustments work for more than just fixedpos elements.
         if (insideFixed)
@@ -3587,6 +3795,8 @@ bool LocalFrameView::scrollRectToVisible(const LayoutRect& absoluteRect, const R
     RefPtr ownerElement = frameView->m_frame->document() ? frameView->m_frame->document()->ownerElement() : nullptr;
     if (ownerElement && ownerElement->renderer())
         frameView->scrollRectToVisibleInChildView(adjustedRect, isFixed, adjustedOptions, ownerElement.get());
+    else if (is<RemoteFrame>(frameView->m_frame->tree().parent()))
+        frameView->scrollRectToVisibleInChildView(adjustedRect, isFixed, adjustedOptions, nullptr);
     else
         frameView->scrollRectToVisibleInTopLevelView(adjustedRect, isFixed, adjustedOptions);
     return true;
@@ -3633,8 +3843,8 @@ void LocalFrameView::scrollRectToVisibleInChildView(const LayoutRect& absoluteRe
     // simulate padding the scroll container. This rectangle is passed up the tree of scrolling elements to
     // ensure that the padding on this scroll container is maintained.
     auto targetRect = absoluteRect;
-    RefPtr element = ownerElement->contentDocument() ? ownerElement->contentDocument()->documentElement() : nullptr;
-    if (auto* renderer = element ? element->renderBox() : nullptr)
+    RefPtr element = m_frame->document() ? m_frame->document()->documentElement() : nullptr;
+    if (CheckedPtr renderer = element ? element->renderBox() : nullptr)
         targetRect.expand(renderer->scrollPaddingForViewportRect(viewRect));
 
     auto revealRect = getPossiblyFixedRectToExpose(viewRect, targetRect, isFixed, options.alignX, options.alignY);
@@ -3645,12 +3855,49 @@ void LocalFrameView::scrollRectToVisibleInChildView(const LayoutRect& absoluteRe
     // See https://bugs.webkit.org/show_bug.cgi?id=205059
     setScrollPosition(scrollPosition, scrollPositionChangeOptionsForElement(*this, element.get(), options));
 
-    if (options.shouldAllowCrossOriginScrolling == ShouldAllowCrossOriginScrolling::No && !safeToPropagateScrollToParent()) 
+    if (options.container == ScrollIntoViewContainer::Nearest)
         return;
 
+    if (options.shouldAllowCrossOriginScrolling == ShouldAllowCrossOriginScrolling::No && !safeToPropagateScrollToParent())
+        return;
+
+    if (!ownerElement) {
+        scrollRectToVisibleInRemoteParent(contentsToView(enclosingIntRect(targetRect)), options);
+        return;
+    }
+
     // FIXME: ideally need to determine if this <iframe> is inside position:fixed.
-    if (auto* ownerRenderer = ownerElement->renderer())
+    if (CheckedPtr ownerRenderer = ownerElement->renderer())
         scrollRectToVisible(contentsToContainingViewContents(enclosingIntRect(targetRect)), *ownerRenderer, false /* insideFixed */, options);
+}
+
+void LocalFrameView::scrollRectToVisibleInRemoteParent(const IntRect& rectInFrameView, const ScrollRectToVisibleOptions& options)
+{
+    RefPtr remoteParent = dynamicDowncast<RemoteFrame>(m_frame->tree().parent());
+    if (!remoteParent)
+        return;
+
+    auto parentOptions = options;
+    parentOptions.visibilityCheckRect = std::nullopt;
+    remoteParent->client().scrollRectToVisibleContinuingFromFrame(m_frame->frameID(), rectInFrameView, parentOptions);
+}
+
+void LocalFrameView::scrollRectToVisibleContinuingFromChildFrame(Frame& childFrame, const IntRect& rectInChildFrameView, const ScrollRectToVisibleOptions& options)
+{
+    if (childFrame.tree().parent() != m_frame.ptr())
+        return;
+
+    RefPtr ownerElement = childFrame.ownerElement();
+    RefPtr childView = childFrame.virtualView();
+    if (!ownerElement || !childView)
+        return;
+
+    CheckedPtr ownerRenderer = ownerElement->renderer();
+    if (!ownerRenderer)
+        return;
+
+    auto rectInContents = viewToContents(childView->convertToContainingView(rectInChildFrameView));
+    scrollRectToVisible(rectInContents, *ownerRenderer, false /* insideFixed */, options);
 }
 
 void LocalFrameView::scrollRectToVisibleInTopLevelView(const LayoutRect& absoluteRect, EnumSet<BoxAxis> isFixed, const ScrollRectToVisibleOptions& options)
@@ -3671,7 +3918,7 @@ void LocalFrameView::scrollRectToVisibleInTopLevelView(const LayoutRect& absolut
     auto maxScrollPosition = maximumScrollPosition();
 
 #if !PLATFORM(IOS_FAMILY)
-    auto viewRect = visibleContentRect();
+    LayoutRect viewRect = visibleContentRect();
 #else
     // FIXME: ContentInsets should be taken care of in UI process side. webkit.org/b/199682
     // To do that, getRectToExposeForScrollIntoView needs to return the additional scrolling to do beyond content rect.
@@ -3684,15 +3931,25 @@ void LocalFrameView::scrollRectToVisibleInTopLevelView(const LayoutRect& absolut
     minScrollPosition.move(-contentInsets.left(), -contentInsets.top());
     maxScrollPosition.move(contentInsets.right(), contentInsets.bottom());
 #endif
-    // Move the target rect into "scrollView contents" coordinates.
+
+    // Keep the revealed rect above a software keyboard covering the bottom of the view. On iOS, viewRect is the visual
+    // viewport, which already ends at the top of the keyboard, expanded by whatever part of the scroll view's content
+    // insets is scrolled into view. The bottom inset is scrolled into view whenever the document doesn't reach the
+    // bottom of the view, such as when it's scrolled to the end or when the page scrolls inside a container. While
+    // the keyboard is up, that inset is behind the keyboard and form accessory bar, so it has to come back off.
+    if (auto height = heightAboveSoftwareKeyboard())
+        viewRect.shiftMaxYEdgeTo(std::min(viewRect.maxY(), LayoutUnit { scrollPosition().y() } + *height));
+
+    // Move the target rect into "scrollView contents" coordinates. The header isn't zoomed, so it needs
+    // scaling down to match when the page scale is applied above the contents. A no-op otherwise.
     auto targetRect = absoluteRect;
-    targetRect.move(0, headerHeight());
+    targetRect.move(0, LayoutUnit { headerHeight() / visibleContentScaleFactor() });
 
     // scroll-padding applies to the scroll container, but expand the rectangle that we want to expose in order
     // simulate padding the scroll container. This rectangle is passed up the tree of scrolling elements to
     // ensure that the padding on this scroll container is maintained.
     RefPtr element = m_frame->document() ? m_frame->document()->documentElement() : nullptr;
-    if (auto* renderBox = element ? element->renderBox() : nullptr)
+    if (CheckedPtr renderBox = element ? element->renderBox() : nullptr)
         targetRect.expand(renderBox->scrollPaddingForViewportRect(viewRect));
 
     LayoutRect revealRect = getPossiblyFixedRectToExpose(viewRect, targetRect, isFixed, options.alignX, options.alignY);
@@ -3729,13 +3986,13 @@ void LocalFrameView::delegatedScrollingModeDidChange()
     if (!renderView)
         return;
 
-    RenderLayerCompositor& compositor = renderView->compositor();
+    CheckedRef compositor = renderView->compositor();
     // When we switch to delegatesScrolling mode, we should destroy the scrolling/clipping layers in RenderLayerCompositor.
     // FIXME: Is this right? What turns compositing back on?
-    if (compositor.usesCompositing()) {
-        ASSERT(compositor.usesCompositing());
-        compositor.enableCompositingMode(false);
-        compositor.clearBackingForAllLayers();
+    if (compositor->usesCompositing()) {
+        ASSERT(compositor->usesCompositing());
+        compositor->enableCompositingMode(false);
+        compositor->clearBackingForAllLayers();
     }
 }
 
@@ -3775,17 +4032,17 @@ void LocalFrameView::scrollOffsetChangedViaPlatformWidgetImpl(const ScrollOffset
     scrollPositionChanged(scrollPositionFromOffset(oldOffset), scrollPositionFromOffset(newOffset));
     clearScrollAnchor();
 
-    if (auto* renderView = this->renderView()) {
+    if (CheckedPtr renderView = this->renderView()) {
         if (renderView->usesCompositing())
-            renderView->compositor().didChangeVisibleRect();
+            protect(renderView->compositor())->didChangeVisibleRect();
     }
 }
 
 // These scroll positions are affected by zooming.
 void LocalFrameView::scrollPositionChanged(const ScrollPosition& oldPosition, const ScrollPosition& newPosition)
 {
-    UNUSED_PARAM(oldPosition);
-    UNUSED_PARAM(newPosition);
+    if (shouldTrackScrolledDirections())
+        updateScrolledDirections(oldPosition, newPosition);
 
     RefPtr page = m_frame->page();
     Seconds throttlingDelay = page ? page->chrome().client().eventThrottlingDelay() : 0_s;
@@ -3798,7 +4055,7 @@ void LocalFrameView::scrollPositionChanged(const ScrollPosition& oldPosition, co
 
     if (CheckedPtr renderView = this->renderView()) {
         if (renderView->usesCompositing())
-            renderView->compositor().frameViewDidScroll();
+            protect(renderView->compositor())->frameViewDidScroll();
     }
 
     LOG_WITH_STREAM(Scrolling, stream << "LocalFrameView " << this << " scrollPositionChanged from " << oldPosition << " to " << newPosition << " (scale " << frameScaleFactor() << " )");
@@ -3806,14 +4063,14 @@ void LocalFrameView::scrollPositionChanged(const ScrollPosition& oldPosition, co
     updateLayoutViewport();
     viewportContentsChanged();
 
-    if (auto* renderView = this->renderView()) {
+    if (CheckedPtr renderView = this->renderView()) {
         if (CheckedPtr layer = renderView->layer())
-            m_frame->editor().renderLayerDidScroll(*layer);
+            protect(m_frame->editor())->renderLayerDidScroll(*layer);
     }
 
     if (oldPosition != newPosition) {
-        if (RefPtr page = m_frame->page(); page && page->hasRemoteFrames())
-            static_cast<Frame&>(m_frame).loaderClient().broadcastFrameScrollPositionToOtherProcesses(newPosition);
+        if (RefPtr page = m_frame->page(); page && page->mainFrame().tree().containsRemoteFrame())
+            page->scheduleRenderingUpdate(RenderingUpdateStep::SyncLocalFrameInfoToRemote);
     }
 }
 
@@ -3839,7 +4096,7 @@ void LocalFrameView::resumeVisibleImageAnimations(const IntRect& visibleRect)
     if (visibleRect.isEmpty())
         return;
 
-    if (auto* renderView = m_frame->contentRenderer())
+    if (CheckedPtr renderView = m_frame->contentRenderer())
         renderView->resumePausedImageAnimationsIfNeeded(visibleRect);
 }
 
@@ -3878,10 +4135,9 @@ void LocalFrameView::resumeVisibleImageAnimationsIncludingSubframes()
     });
 }
 
-#if ENABLE(ACCESSIBILITY_ANIMATION_CONTROL)
 void LocalFrameView::updatePlayStateForAllAnimations(const IntRect& visibleRect)
 {
-    if (auto* renderView = m_frame->contentRenderer())
+    if (CheckedPtr renderView = m_frame->contentRenderer())
         renderView->updatePlayStateForAllAnimations(visibleRect);
 }
 
@@ -3891,7 +4147,6 @@ void LocalFrameView::updatePlayStateForAllAnimationsIncludingSubframes()
         frameView.updatePlayStateForAllAnimations(visibleRect);
     });
 }
-#endif // ENABLE(ACCESSIBILITY_ANIMATION_CONTROL)
 
 void LocalFrameView::updateLayerPositionsAfterScrolling()
 {
@@ -3902,15 +4157,15 @@ void LocalFrameView::updateLayerPositionsAfterScrolling()
     if (!layoutContext().isLayoutNested() && hasViewportConstrainedObjects()) {
         if (CheckedPtr renderView = this->renderView()) {
             updateWidgetPositions();
-            layoutContext().flushUpdateLayerPositions();
-            renderView->layer()->updateLayerPositionsAfterDocumentScroll();
+            protect(layoutContext())->flushUpdateLayerPositions();
+            protect(renderView->layer())->updateLayerPositionsAfterDocumentScroll();
         }
     }
 }
 
 void LocalFrameView::updateLayerPositionsAfterOverflowScroll(RenderLayer& layer)
 {
-    layoutContext().flushUpdateLayerPositions();
+    protect(layoutContext())->flushUpdateLayerPositions();
     layer.updateLayerPositionsAfterOverflowScroll();
     scheduleUpdateWidgetPositions();
 }
@@ -3960,7 +4215,7 @@ void LocalFrameView::updateCompositingLayersAfterScrolling()
 
     if (!layoutContext().isLayoutNested() && hasViewportConstrainedObjects()) {
         if (CheckedPtr renderView = this->renderView())
-            renderView->compositor().updateCompositingLayers(CompositingUpdateType::OnScroll);
+            protect(renderView->compositor())->updateCompositingLayers(CompositingUpdateType::OnScroll);
     }
 }
 
@@ -4019,9 +4274,9 @@ bool LocalFrameView::requestScrollToPosition(const ScrollPosition& position, con
     LOG_WITH_STREAM(Scrolling, stream << "LocalFrameView::requestScrollToPosition " << position << " options  " << options);
 
 #if ENABLE(ASYNC_SCROLLING)
-    if (auto* tiledBacking = this->tiledBacking(); tiledBacking && options.animated == ScrollIsAnimated::No) {
+    if (CheckedPtr tiledBacking = this->tiledBacking(); tiledBacking && options.animated == ScrollIsAnimated::No) {
 #if PLATFORM(IOS_FAMILY)
-        auto contentSize = exposedContentRect().size();
+        auto contentSize = exposedContentRect().raw().size();
 #else
         auto contentSize = visibleContentRect().size();
 #endif
@@ -4055,8 +4310,13 @@ void LocalFrameView::addTrackedRepaintRect(const FloatRect& r)
     if (!m_isTrackingRepaints || r.isEmpty())
         return;
 
+    // These rects are dumped by tests, so they need to be in the same space whether or not the page scale
+    // is applied above the contents. scrollPosition() is unscaled in that case, so scale it up.
+    auto scrollOffset = toFloatSize(scrollPosition());
+    scrollOffset.scale(visibleContentScaleFactor());
+
     FloatRect repaintRect = r;
-    repaintRect.moveBy(-scrollPosition());
+    repaintRect.move(-scrollOffset);
     m_trackedRepaintRects.append(repaintRect);
 }
 
@@ -4085,9 +4345,10 @@ static unsigned countRenderedCharactersInRenderObjectWithThreshold(const RenderE
 
 bool LocalFrameView::renderedCharactersExceed(unsigned threshold)
 {
-    if (!m_frame->contentRenderer())
+    CheckedPtr renderView = m_frame->contentRenderer();
+    if (!renderView)
         return false;
-    return countRenderedCharactersInRenderObjectWithThreshold(*m_frame->contentRenderer(), threshold) >= threshold;
+    return countRenderedCharactersInRenderObjectWithThreshold(*renderView, threshold) >= threshold;
 }
 
 void LocalFrameView::availableContentSizeChanged(AvailableSizeChangeReason reason)
@@ -4131,17 +4392,17 @@ void LocalFrameView::updateContentsSize()
             // We must eagerly enter compositing mode because fixed position elements
             // will not have been made compositing via a preceding style change before
             // m_useCustomFixedPositionLayoutRect was true.
-            root->compositor().enableCompositingMode();
+            protect(root->compositor())->enableCompositingMode();
         }
     }
 #endif
 
     if (shouldLayoutAfterContentsResized() && needsLayout())
-        layoutContext().layout();
+        protect(layoutContext())->layout();
 
     if (CheckedPtr renderView = this->renderView()) {
         if (renderView->usesCompositing())
-            renderView->compositor().frameViewDidChangeSize();
+            protect(renderView->compositor())->frameViewDidChangeSize();
     }
 }
 
@@ -4149,12 +4410,18 @@ void LocalFrameView::addedOrRemovedScrollbar()
 {
     if (CheckedPtr renderView = this->renderView()) {
         if (renderView->usesCompositing())
-            renderView->compositor().frameViewDidAddOrRemoveScrollbars();
+            protect(renderView->compositor())->frameViewDidAddOrRemoveScrollbars();
     }
 
     updateTiledBackingAdaptiveSizing();
 
     InspectorInstrumentation::didAddOrRemoveScrollbars(*this);
+}
+
+void LocalFrameView::scrollbarModesDidChange()
+{
+    if (renderView())
+        setNeedsCompositingGeometryUpdate();
 }
 
 OptionSet<TiledBacking::Scrollability> LocalFrameView::computeScrollability() const
@@ -4215,6 +4482,11 @@ void LocalFrameView::layoutOrVisualViewportChanged()
             scrollingCoordinator->frameViewVisualViewportChanged(*this);
     }
 
+    if (m_frame->settings().viewportSegmentsAPIEnabled()) {
+        if (RefPtr window = m_frame->window())
+            protect(window->viewport())->invalidateSegments();
+    }
+
     if (RefPtr page = m_frame->page())
         page->chrome().client().frameViewLayoutOrVisualViewportChanged(*this);
 }
@@ -4242,12 +4514,12 @@ void LocalFrameView::adjustTiledBackingCoverage()
     if (renderView && renderView->layer() && renderView->layer()->backing())
         renderView->layer()->backing()->adjustTiledBackingCoverage();
 #if PLATFORM(IOS_FAMILY)
-    if (LegacyTileCache* tileCache = legacyTileCache())
+    if (RefPtr tileCache = legacyTileCache())
         tileCache->setSpeculativeTileCreationEnabled(m_speculativeTilingEnabled);
 #endif
 }
 
-static bool shouldEnableSpeculativeTilingDuringLoading(const LocalFrameView& view)
+NODELETE static bool shouldEnableSpeculativeTilingDuringLoading(const LocalFrameView& view)
 {
     auto* page = view.frame().page();
     return page && view.isVisuallyNonEmpty() && !page->progress().isMainLoadProgressing();
@@ -4309,7 +4581,7 @@ bool LocalFrameView::needsLayout() const
 
 void LocalFrameView::setNeedsLayoutAfterViewConfigurationChange()
 {
-    layoutContext().setNeedsLayoutAfterViewConfigurationChange();
+    protect(layoutContext())->setNeedsLayoutAfterViewConfigurationChange();
 }
 
 void LocalFrameView::setNeedsCompositingConfigurationUpdate()
@@ -4318,27 +4590,29 @@ void LocalFrameView::setNeedsCompositingConfigurationUpdate()
     if (renderView && renderView->usesCompositing()) {
         if (auto* rootLayer = renderView->layer())
             rootLayer->setNeedsCompositingConfigurationUpdate();
-        renderView->compositor().scheduleCompositingLayerUpdate();
+        protect(renderView->compositor())->scheduleCompositingLayerUpdate();
     }
 }
 
 void LocalFrameView::setNeedsCompositingGeometryUpdate()
 {
     CheckedPtr renderView = this->renderView();
-    if (renderView->usesCompositing()) {
+    if (renderView && renderView->usesCompositing()) {
         if (auto* rootLayer = renderView->layer())
             rootLayer->setNeedsCompositingGeometryUpdate();
-        renderView->compositor().scheduleCompositingLayerUpdate();
+        protect(renderView->compositor())->scheduleCompositingLayerUpdate();
     }
 }
 
 void LocalFrameView::setDescendantsNeedUpdateBackingAndHierarchyTraversal()
 {
+    // The render tree can be gone here: Page::setPageScaleFactor() reaches this at didCommitLoad, before the
+    // incoming document has been attached.
     CheckedPtr renderView = this->renderView();
-    if (renderView->usesCompositing()) {
+    if (renderView && renderView->usesCompositing()) {
         if (auto* rootLayer = renderView->layer())
             rootLayer->setDescendantsNeedUpdateBackingAndHierarchyTraversal();
-        renderView->compositor().scheduleCompositingLayerUpdate();
+        protect(renderView->compositor())->scheduleCompositingLayerUpdate();
     }
 }
 
@@ -4406,7 +4680,7 @@ void LocalFrameView::setBaseBackgroundColor(const Color& backgroundColor)
         return;
 
 #if ENABLE(DARK_MODE_CSS)
-    m_styleColorOptions = styleColorOptions();
+    m_styleColorOptions = styleColorOptions(StyleColorOptionsPurpose::Rendering);
 #endif
     m_baseBackgroundColor = newBaseBackgroundColor;
 
@@ -4419,7 +4693,7 @@ void LocalFrameView::setBaseBackgroundColor(const Color& backgroundColor)
 #if ENABLE(DARK_MODE_CSS)
 void LocalFrameView::updateBaseBackgroundColorIfNecessary()
 {
-    auto styleColorOptions = this->styleColorOptions();
+    auto styleColorOptions = this->styleColorOptions(StyleColorOptionsPurpose::Rendering);
     if (m_styleColorOptions == styleColorOptions)
         return;
 
@@ -4436,24 +4710,20 @@ void LocalFrameView::updateBackgroundRecursively(const std::optional<Color>& bac
 {
     auto intrinsicBaseBackgroundColor = [](LocalFrameView& view) -> Color {
 #if PLATFORM(COCOA)
-        static const auto cssValueControlBackground = CSSValueAppleSystemControlBackground;
+        static const auto cssValueControlBackground = CSSValueID::AppleSystemControlBackground;
 #else
-        static const auto cssValueControlBackground = CSSValueWindow;
+        static const auto cssValueControlBackground = CSSValueID::Window;
 #endif
-        return RenderTheme::singleton().systemColor(cssValueControlBackground, view.styleColorOptions());
+        return RenderTheme::singleton().systemColor(cssValueControlBackground, view.styleColorOptions(StyleColorOptionsPurpose::Rendering));
     };
 
-    for (RefPtr<Frame> frame = m_frame.ptr(); frame; frame = frame->tree().traverseNext(m_frame.ptr())) {
-        RefPtr localFrame = dynamicDowncast<LocalFrame>(frame);
-        if (!localFrame)
-            continue;
-
+    for (Ref localFrame : inclusiveDescendantFrames<LocalFrame>(m_frame.get())) {
         if (RefPtr view = localFrame->view()) {
             auto baseBackgroundColor = backgroundColor.value_or(intrinsicBaseBackgroundColor(*view));
             view->setTransparent(!baseBackgroundColor.isVisible());
             view->setBaseBackgroundColor(baseBackgroundColor);
             if (view->needsLayout())
-                view->layoutContext().scheduleLayout();
+                protect(view->layoutContext())->scheduleLayout();
         }
     }
 }
@@ -4498,10 +4768,11 @@ LocalFrameView::ExtendedBackgroundMode LocalFrameView::calculateExtendedBackgrou
     if (!document)
         return { };
 
-    if (!renderView())
+    CheckedPtr renderView = this->renderView();
+    if (!renderView)
         return { };
 
-    auto* rootBackgroundRenderer = renderView()->rendererForRootBackground();
+    CheckedPtr rootBackgroundRenderer = renderView->rendererForRootBackground();
     if (!rootBackgroundRenderer)
         return { };
 
@@ -4541,7 +4812,7 @@ void LocalFrameView::updateTilesForExtendedBackgroundMode(ExtendedBackgroundMode
     if (!backing)
         return;
 
-    TiledBacking* tiledBacking = backing->tiledBacking();
+    CheckedPtr tiledBacking = backing->tiledBacking();
     if (!tiledBacking)
         return;
 
@@ -4633,7 +4904,7 @@ void LocalFrameView::scheduleScrollToAnchorAndTextFragment()
     ASSERT(document);
 
     m_scheduledToScrollToAnchor = true;
-    document->eventLoop().queueTask(TaskSource::DOMManipulation, [weakThis = WeakPtr { *this }] {
+    protect(document->eventLoop())->queueTask(TaskSource::DOMManipulation, [weakThis = WeakPtr { *this }] {
         RefPtr protectedThis = weakThis.get();
         if (!protectedThis)
             return;
@@ -4671,8 +4942,8 @@ void LocalFrameView::scrollToAnchor()
 
     LayoutRect rect;
     bool insideFixed = false;
-    if (anchorNode != m_frame->document() && anchorNode->renderer())
-        rect = anchorNode->renderer()->absoluteAnchorRectWithScrollMargin(&insideFixed).marginRect;
+    if (CheckedPtr renderer = anchorNode->renderer(); renderer && anchorNode != m_frame->document())
+        rect = renderer->absoluteAnchorRectWithScrollMargin(&insideFixed).marginRect;
 
     LOG_WITH_STREAM(Scrolling, stream << " anchor node rect " << rect);
 
@@ -4719,7 +4990,7 @@ void LocalFrameView::scrollToPendingTextFragmentRange()
 
     auto range = *m_pendingTextFragmentIndicatorRange;
     auto rangeText = plainText(range);
-    if (m_pendingTextFragmentIndicatorText != plainText(range))
+    if (m_pendingTextFragmentIndicatorText != rangeText)
         return;
 
     LOG_WITH_STREAM(Scrolling, stream << *this << " scrollToPendingTextFragmentRange() " << range);
@@ -4804,7 +5075,7 @@ void LocalFrameView::updateEmbeddedObject(const SingleThreadWeakPtr<RenderEmbedd
     if (!embeddedObject)
         return;
 
-    auto ignoreWidgetState = embeddedObject->updateWidgetPosition();
+    auto ignoreWidgetState = protect(*embeddedObject)->updateWidgetPosition();
     UNUSED_PARAM(ignoreWidgetState);
 }
 
@@ -4841,7 +5112,7 @@ void LocalFrameView::updateEmbeddedObjectsTimerFired()
 
 void LocalFrameView::flushAnyPendingPostLayoutTasks()
 {
-    layoutContext().flushPostLayoutTasks();
+    protect(layoutContext())->flushPostLayoutTasks();
     if (m_updateEmbeddedObjectsTimer.isActive())
         updateEmbeddedObjectsTimerFired();
 }
@@ -4854,13 +5125,13 @@ void LocalFrameView::performPostLayoutTasks()
     LOG(Layout, "LocalFrameView %p performPostLayoutTasks", this);
     updateHasReachedSignificantRenderedTextThreshold();
 
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+    if (!layoutContext().isLayoutNested() && m_frame->document()->documentElement())
+        fireLayoutRelatedMilestonesIfNeeded();
+
+#if ENABLE(ADAPTIVE_DARK_MODE)
     if (CheckedPtr renderView = this->renderView())
         renderView->adjustAXCustomColorModeAfterLayout();
 #endif
-
-    if (!layoutContext().isLayoutNested() && m_frame->document()->documentElement())
-        fireLayoutRelatedMilestonesIfNeeded();
 
 #if PLATFORM(IOS_FAMILY)
     // Only send layout-related delegate callbacks synchronously for the main frame to
@@ -4887,7 +5158,7 @@ void LocalFrameView::performPostLayoutTasks()
 
     if (CheckedPtr renderView = this->renderView()) {
         if (renderView->usesCompositing())
-            renderView->compositor().frameViewDidLayout();
+            protect(renderView->compositor())->frameViewDidLayout();
     }
 
     scheduleScrollToAnchorAndTextFragment();
@@ -4912,7 +5183,7 @@ void LocalFrameView::performPostLayoutTasks()
 void LocalFrameView::addScrollableAreaForScrollAnchoring(ScrollableArea& scrollableArea)
 {
     if (!m_anchoringScrollableAreas)
-        m_anchoringScrollableAreas = makeUnique<ScrollableAreaSet>();
+        lazyInitialize(m_anchoringScrollableAreas, makeUnique<ScrollableAreaSet>());
 
     m_anchoringScrollableAreas->add(scrollableArea);
 }
@@ -4960,8 +5231,8 @@ void LocalFrameView::updateScrollAnchoringBeforeLayoutForScrollableAreas()
 void LocalFrameView::adjustScrollAnchoringPositionForScrollableAreas()
 {
     auto scrollableAreasNeedingUpdate = std::exchange(m_scrollableAreasWithScrollAnchoringControllersNeedingUpdate, { });
-    for (auto& scrollableArea : scrollableAreasNeedingUpdate)
-        scrollableArea.adjustScrollAnchoringPosition();
+    for (CheckedRef scrollableArea : scrollableAreasNeedingUpdate)
+        scrollableArea->adjustScrollAnchoringPosition();
 }
 
 void LocalFrameView::updateAnchorPositionedAfterScroll()
@@ -4972,13 +5243,16 @@ void LocalFrameView::updateAnchorPositionedAfterScroll()
 
 IntSize LocalFrameView::sizeForResizeEvent() const
 {
-#if PLATFORM(IOS_FAMILY)
     if (m_customSizeForResizeEvent)
         return *m_customSizeForResizeEvent;
-#endif
     if (useFixedLayout() && !fixedLayoutSize().isEmpty() && delegatesScrolling())
         return fixedLayoutSize();
-    return visibleContentRectIncludingScrollbars().size();
+
+    // The window doesn't change size when the page is zoomed, so neither may this. The visible content rect
+    // is the view divided by the page scale when scaling is delegated, so scale it back up. A no-op otherwise.
+    auto size = FloatSize { visibleContentRectIncludingScrollbars().size() };
+    size.scale(visibleContentScaleFactor());
+    return expandedIntSize(size);
 }
 
 void LocalFrameView::primeResizeEventBaseline(IntSize size)
@@ -5077,7 +5351,7 @@ void LocalFrameView::autoSizeIfEnabled()
 
     SetForScope changeInAutoSize(m_inAutoSize, true);
     if (layoutContext().subtreeLayoutRoot())
-        layoutContext().convertSubtreeLayoutToFullLayout();
+        protect(layoutContext())->convertSubtreeLayoutToFullLayout();
 
     switch (m_autoSizeMode) {
     case AutoSizeMode::SizeToContent:
@@ -5110,7 +5384,7 @@ void LocalFrameView::performFixedWidthAutoSize()
 
     ASSERT(is<RenderElement>(*firstChild));
     CheckedRef documentRenderer = downcast<RenderElement>(*firstChild);
-    documentRenderer->mutableStyle().setMaxWidth(Style::MaximumSize::Fixed { static_cast<float>(m_autoSizeConstraint.width()) });
+    protect(documentRenderer->mutableStyle())->setMaxWidth(Style::MaximumSize::Fixed { static_cast<float>(m_autoSizeConstraint.width()) });
     resize(m_autoSizeConstraint.width(), m_autoSizeConstraint.height());
 
     Ref<LocalFrameView> protectedThis(*this);
@@ -5182,8 +5456,14 @@ void LocalFrameView::performSizeToContentAutoSize()
             if (!localVerticalScrollbar)
                 localVerticalScrollbar = createScrollbar(ScrollbarOrientation::Vertical);
             newSize.expand(localVerticalScrollbar->occupiedWidth(), 0);
+            // scrollbar-gutter: stable both-edges also reserves a gutter on the leading edge.
+            if (scrollbarGutterStyle().isStableBothEdges())
+                newSize.expand(localVerticalScrollbar->occupiedWidth(), 0);
             // Don't bother checking for a horizontal scrollbar because the height is
             // already greater the maximum.
+        } else if (!verticalScrollbar()) {
+            // No scrollbar is needed, but scrollbar-gutter may still reserve space that is not part of the content.
+            newSize.expand(totalScrollbarSpace().width(), 0);
         }
 
         // Ensure the size is at least the min bounds.
@@ -5229,6 +5509,14 @@ void LocalFrameView::performSizeToContentAutoSize()
     // FIXME: Use the final layout's result as the content size (webkit.org/b/173561).
     layoutWithAdjustedStyleIfNeeded();
     m_autoSizeContentSize = contentsSize();
+    if (RefPtr scrollbar = verticalScrollbar()) {
+        m_autoSizeContentSize.expand(scrollbar->occupiedWidth(), 0);
+        if (scrollbarGutterStyle().isStableBothEdges())
+            m_autoSizeContentSize.expand(scrollbar->occupiedWidth(), 0);
+    } else
+        m_autoSizeContentSize.expand(totalScrollbarSpace().width(), 0);
+    if (RefPtr scrollbar = horizontalScrollbar())
+        m_autoSizeContentSize.expand(0, scrollbar->occupiedHeight());
 }
 
 void LocalFrameView::setAutoSizeFixedMinimumHeight(int fixedMinimumHeight)
@@ -5288,7 +5576,7 @@ void LocalFrameView::setPagination(const Pagination& pagination)
 
     m_pagination = pagination;
 
-    m_frame->document()->styleScope().didChangeStyleSheetEnvironment();
+    protect(m_frame->document()->styleScope())->didChangeStyleSheetEnvironment();
 }
 
 IntRect LocalFrameView::windowClipRect() const
@@ -5365,7 +5653,7 @@ float LocalFrameView::adjustVerticalPageScrollStepForFixedContent(float step)
     float bottomObscuredArea = 0;
     for (CheckedRef viewPositionedOutOfFlowBox : *viewPositionedOutOfFlowBoxes) {
         CheckedRef style = viewPositionedOutOfFlowBox->style();
-        if (style->position() != PositionType::Fixed || style->usedVisibility() == Visibility::Hidden || style->opacity().isTransparent())
+        if (style->position() != PositionType::Fixed || viewPositionedOutOfFlowBox->usedStyle().visibility() == UsedVisibility::Hidden || style->opacity().isTransparent())
             continue;
 
         FloatQuad contentQuad = viewPositionedOutOfFlowBox->absoluteContentQuad();
@@ -5431,8 +5719,11 @@ bool LocalFrameView::isScrollable(Scrollability definitionOfScrollable)
 
     // Covers #2.
     RefPtr owner = m_frame->ownerElement();
-    if (owner && (!owner->renderer() || !owner->renderer()->visibleToHitTesting()))
-        return false;
+    if (owner) {
+        CheckedPtr ownerRenderer = owner->renderer();
+        if (!ownerRenderer || !ownerRenderer->visibleToHitTesting())
+            return false;
+    }
 
     // Cover #3 and #4.
     ScrollbarMode horizontalMode;
@@ -5536,7 +5827,7 @@ void LocalFrameView::updateScrollCorner()
         RefPtr body = doc ? doc->bodyOrFrameset() : nullptr;
         if (body && body->renderer()) {
             renderer = body->renderer();
-            cornerStyle = renderer->resolvePseudoElementStyle({ PseudoElementType::WebKitScrollbarCorner }, &renderer->style());
+            cornerStyle = renderer->resolvePseudoElementStyle({ PseudoElementType::WebKitScrollbarCorner }, protect(renderer->style()).ptr());
         }
         
         if (!cornerStyle) {
@@ -5544,7 +5835,7 @@ void LocalFrameView::updateScrollCorner()
             RefPtr docElement = doc ? doc->documentElement() : nullptr;
             if (docElement && docElement->renderer()) {
                 renderer = docElement->renderer();
-                cornerStyle = renderer->resolvePseudoElementStyle({ PseudoElementType::WebKitScrollbarCorner }, &renderer->style());
+                cornerStyle = renderer->resolvePseudoElementStyle({ PseudoElementType::WebKitScrollbarCorner }, protect(renderer->style()).ptr());
             }
         }
         
@@ -5552,18 +5843,19 @@ void LocalFrameView::updateScrollCorner()
             // If we have an owning iframe/frame element, then it can set the custom scrollbar also.
             // FIXME: Seems wrong to do this for cross-origin frames.
             if (RefPtr renderer = m_frame->ownerRenderer())
-                cornerStyle = renderer->resolvePseudoElementStyle({ PseudoElementType::WebKitScrollbarCorner }, &renderer->style());
+                cornerStyle = renderer->resolvePseudoElementStyle({ PseudoElementType::WebKitScrollbarCorner }, protect(renderer->style()).ptr());
         }
     }
 
     if (!cornerStyle || !renderer)
         m_scrollCorner = nullptr;
     else {
-        if (!m_scrollCorner) {
-            m_scrollCorner = createRenderer<RenderScrollbarPart>(protect(renderer->document()), WTF::move(*cornerStyle));
-            m_scrollCorner->initializeStyle();
-        } else
-            m_scrollCorner->setStyle(WTF::move(*cornerStyle));
+        if (CheckedPtr scrollCorner = m_scrollCorner.get())
+            scrollCorner->setStyle(makeUniqueRefFromNonNullUniquePtr(WTF::move(cornerStyle)));
+        else {
+            m_scrollCorner = createRenderer<RenderScrollbarPart>(protect(renderer->document()), makeUniqueRefFromNonNullUniquePtr(WTF::move(cornerStyle)));
+            protect(m_scrollCorner)->initializeStyle();
+        }
         invalidateScrollCorner(cornerRect);
     }
 }
@@ -5575,17 +5867,17 @@ void LocalFrameView::paintScrollCorner(GraphicsContext& context, const IntRect& 
         return;
     }
 
-    if (m_scrollCorner) {
+    if (CheckedPtr scrollCorner = m_scrollCorner.get()) {
         if (m_frame->isMainFrame())
             context.fillRect(cornerRect, baseBackgroundColor());
-        m_scrollCorner->paintIntoRect(context, cornerRect.location(), cornerRect);
+        scrollCorner->paintIntoRect(context, cornerRect.location(), cornerRect);
         return;
     }
 
     ScrollView::paintScrollCorner(context, cornerRect);
 }
 
-void LocalFrameView::paintScrollbar(GraphicsContext& context, Scrollbar& bar, const IntRect& rect)
+void LocalFrameView::paintScrollbar(GraphicsContext& context, Scrollbar& bar, const IntRect& rect, OptionSet<ScrollbarPaintBehavior> paintBehavior)
 {
     if (bar.isCustomScrollbar() && m_frame->isMainFrame()) {
         IntRect toFill = bar.frameRect();
@@ -5593,7 +5885,21 @@ void LocalFrameView::paintScrollbar(GraphicsContext& context, Scrollbar& bar, co
         context.fillRect(toFill, baseBackgroundColor());
     }
 
-    ScrollView::paintScrollbar(context, bar, rect);
+    ScrollView::paintScrollbar(context, bar, rect, paintBehavior);
+}
+
+OptionSet<ScrollbarPaintBehavior> LocalFrameView::scrollbarPaintBehavior() const
+{
+    auto paintBehavior = m_paintBehavior;
+    if (RefPtr parentView = parentFrameView())
+        paintBehavior.add(parentView->paintBehavior() & OptionSet { PaintBehavior::FlattenCompositingLayers, PaintBehavior::Snapshotting });
+
+    OptionSet<ScrollbarPaintBehavior> scrollbarPaintBehavior;
+    if (paintBehavior.contains(PaintBehavior::FlattenCompositingLayers))
+        scrollbarPaintBehavior.add(ScrollbarPaintBehavior::IncludeComposited);
+    if (paintBehavior.contains(PaintBehavior::Snapshotting))
+        scrollbarPaintBehavior.add(ScrollbarPaintBehavior::Snapshot);
+    return scrollbarPaintBehavior;
 }
 
 Color LocalFrameView::documentBackgroundColor() const
@@ -5603,10 +5909,10 @@ Color LocalFrameView::documentBackgroundColor() const
     // Background images are unfortunately impractical to include.
 
     // Return invalid Color objects whenever there is insufficient information.
-    RefPtr backgroundDocument = [&] {
+    RefPtr backgroundDocument = [&] -> RefPtr<Document> {
 #if ENABLE(FULLSCREEN_API)
         if (RefPtr page = m_frame->page()) {
-            if (auto* fullscreenDocument = page->outermostFullscreenDocument())
+            if (RefPtr fullscreenDocument = page->outermostFullscreenDocument())
                 return fullscreenDocument;
         }
 #endif
@@ -5622,10 +5928,10 @@ Color LocalFrameView::documentBackgroundColor() const
     // Start with invalid colors.
     Color htmlBackgroundColor;
     Color bodyBackgroundColor;
-    if (htmlElement && htmlElement->renderer())
-        htmlBackgroundColor = htmlElement->renderer()->style().visitedDependentBackgroundColorApplyingColorFilter();
-    if (bodyElement && bodyElement->renderer())
-        bodyBackgroundColor = bodyElement->renderer()->style().visitedDependentBackgroundColorApplyingColorFilter();
+    if (CheckedPtr htmlRenderer = htmlElement ? htmlElement->renderer() : nullptr)
+        htmlBackgroundColor = protect(htmlRenderer->style())->visitedDependentUsedBackgroundColorApplyingColorFilter();
+    if (CheckedPtr bodyRenderer = bodyElement ? bodyElement->renderer() : nullptr)
+        bodyBackgroundColor = protect(bodyRenderer->style())->visitedDependentUsedBackgroundColorApplyingColorFilter();
 
 #if ENABLE(FULLSCREEN_API)
     Color fullscreenBackgroundColor = [&] () -> Color {
@@ -5641,15 +5947,15 @@ Color LocalFrameView::documentBackgroundColor() const
         if (!fullscreenRenderer)
             return { };
 
-        auto fullscreenElementColor = fullscreenRenderer->style().visitedDependentBackgroundColorApplyingColorFilter();
+        auto fullscreenElementColor = protect(fullscreenRenderer->style())->visitedDependentUsedBackgroundColorApplyingColorFilter();
 
-        WeakPtr backdropRenderer = fullscreenRenderer->pseudoElementRenderer(PseudoElementType::Backdrop);
+        CheckedPtr backdropRenderer = fullscreenRenderer->pseudoElementRenderer(PseudoElementType::Backdrop);
         if (!backdropRenderer)
             return fullscreenElementColor;
 
         // Do not blend the fullscreenElementColor atop the backdrop color. The backdrop should
         // intentionally be visible underneath (and around) the fullscreen element.
-        return backdropRenderer->style().visitedDependentBackgroundColorApplyingColorFilter();
+        return protect(backdropRenderer->style())->visitedDependentUsedBackgroundColorApplyingColorFilter();
     }();
 
     // Replace or blend the fullscreen background color with the body background color, if present.
@@ -5743,15 +6049,15 @@ void LocalFrameView::updateAccessibilityObjectRegions()
         return;
 
     NullGraphicsContext graphicsContext;
-    AccessibilityRegionContext accessibilityRegionContext;
-    paint(graphicsContext, frameRect(), SecurityOriginPaintPolicy::AnyOrigin, &accessibilityRegionContext);
+    auto accessibilityRegionContext = makeUniqueRef<AccessibilityRegionContext>();
+    paint(graphicsContext, frameRect(), SecurityOriginPaintPolicy::AnyOrigin, accessibilityRegionContext.ptr());
 #endif
 }
 
 void LocalFrameView::traverseForPaintInvalidation(NullGraphicsContext::PaintInvalidationReasons paintInvalidationReasons)
 {
     if (needsLayout())
-        layoutContext().layout();
+        protect(layoutContext())->layout();
 
     NullGraphicsContext context(paintInvalidationReasons);
     if (platformWidget()) {
@@ -5796,7 +6102,7 @@ void LocalFrameView::willPaintContents(GraphicsContext& context, const IntRect&,
     RefPtr document = m_frame->document();
 
     if (!context.paintingDisabled())
-        InspectorInstrumentation::willPaint(*renderView());
+        InspectorInstrumentation::willPaint(protect(*renderView()));
 
     paintingState.isTopLevelPainter = !sCurrentPaintTimeStamp;
 
@@ -5826,6 +6132,11 @@ void LocalFrameView::willPaintContents(GraphicsContext& context, const IntRect&,
     if (is<AccessibilityRegionContext>(regionContext))
         m_paintBehavior.add(PaintBehavior::FlattenCompositingLayers);
 
+#if ENABLE(ADAPTIVE_DARK_MODE)
+    if (is<AXCustomColorBackdropContext>(regionContext))
+        m_paintBehavior.add(PaintBehavior::FlattenCompositingLayers);
+#endif
+
     paintingState.isFlatteningPaintOfRootFrame = (m_paintBehavior & PaintBehavior::FlattenCompositingLayers) && !m_frame->ownerElement() && !context.detectingContentfulPaint();
     if (paintingState.isFlatteningPaintOfRootFrame)
         notifyWidgetsInAllFrames(WidgetNotification::WillPaintFlattened);
@@ -5848,7 +6159,7 @@ void LocalFrameView::didPaintContents(GraphicsContext& context, const IntRect& d
         sCurrentPaintTimeStamp = MonotonicTime();
 
     if (!context.paintingDisabled()) {
-        InspectorInstrumentation::didPaint(*renderView(), dirtyRect);
+        InspectorInstrumentation::didPaint(protect(*renderView()), dirtyRect);
         // FIXME: should probably not fire milestones for snapshot painting. https://bugs.webkit.org/show_bug.cgi?id=117623
         firePaintRelatedMilestonesIfNeeded();
     }
@@ -5866,7 +6177,8 @@ void LocalFrameView::paintContents(GraphicsContext& context, const IntRect& dirt
         if (m_frame->document()->printing())
             return false; // Printing, don't fill with warning color (can't remember why).
 
-        if (m_frame->ownerElement())
+        // Not ownerElement(): with Site Isolation, a subframe's owner element can be in another process.
+        if (!m_frame->isMainFrame())
             return false; // Subframe, don't fill with warning color.
 
         if (isTransparent())
@@ -5907,13 +6219,13 @@ void LocalFrameView::paintContents(GraphicsContext& context, const IntRect& dirt
     willPaintContents(context, dirtyRect, paintingState, regionContext);
 
     // subtreePaintRoot is used to draw only one element (and its descendants).
-    RenderObject* renderer = subtreePaintRoot ? subtreePaintRoot->renderer() : nullptr;
+    CheckedPtr<RenderObject> renderer = subtreePaintRoot ? subtreePaintRoot->renderer() : nullptr;
     CheckedPtr rootLayer = renderView->layer();
 
     RenderObject::SetLayoutNeededForbiddenScope forbidSetNeedsLayout(rootLayer->renderer());
 
     rootLayer->paint(context, dirtyRect, LayoutSize(), m_paintBehavior, renderer, { }, securityOriginPaintPolicy == SecurityOriginPaintPolicy::AnyOrigin ? RenderLayer::SecurityOriginPaintPolicy::AnyOrigin : RenderLayer::SecurityOriginPaintPolicy::AccessibleOriginOnly, regionContext);
-    if (auto* scrollableRootLayer = rootLayer->scrollableArea()) {
+    if (CheckedPtr scrollableRootLayer = rootLayer->scrollableArea()) {
         if (scrollableRootLayer->containsDirtyOverlayScrollbars() && !regionContext)
             scrollableRootLayer->paintOverlayScrollbars(context, dirtyRect, m_paintBehavior, renderer);
     }
@@ -5956,6 +6268,8 @@ void LocalFrameView::paintContentsForSnapshot(GraphicsContext& context, const In
             if (CheckedPtr renderView = localFrame->contentRenderer())
                 renderView->selection().clear();
         }
+
+        updateLayoutAndStyleIfNeededRecursive();
     }
 
     if (coordinateSpace == DocumentCoordinates)
@@ -5973,7 +6287,7 @@ void LocalFrameView::paintContentsForSnapshot(GraphicsContext& context, const In
             RefPtr localFrame = dynamicDowncast<LocalFrame>(frame);
             if (!localFrame)
                 continue;
-            localFrame->selection().updateAppearance();
+            protect(localFrame->selection())->updateAppearance();
         }
     }
 
@@ -6065,20 +6379,13 @@ void LocalFrameView::updateLayoutAndStyleIfNeededRecursive(OptionSet<LayoutOptio
     ASSERT(!needsLayout());
 }
 
-#include <span>
-
 template<typename CharacterType>
 static size_t nonWhitespaceLength(std::span<const CharacterType> characters)
 {
-    size_t result = characters.size();
-    for (auto character : characters) {
-        if (isASCIIWhitespace(character))
-            --result;
-    }
-    return result;
+    return characters.size() - WTF::countMatchedCharacters<CharacterType, ' ', '\t', '\n', '\f', '\r'>(characters);
 }
 
-void LocalFrameView::incrementVisuallyNonEmptyCharacterCountSlowCase(const String& inlineText)
+SUPPRESS_NODELETE void LocalFrameView::incrementVisuallyNonEmptyCharacterCountSlowCase(const String& inlineText)
 {
     if (inlineText.is8Bit())
         m_visuallyNonEmptyCharacterCount += nonWhitespaceLength(inlineText.span8());
@@ -6149,7 +6456,7 @@ void LocalFrameView::checkAndDispatchDidReachVisuallyNonEmptyState()
                 return false;
             if (!element->renderer()->opacity())
                 return false;
-            return element->renderer()->style().usedVisibility() == Visibility::Visible;
+            return element->renderer()->usedStyle().visibility() == UsedVisibility::Visible;
         };
 
         if (!isVisible(documentElement.get()))
@@ -6204,8 +6511,13 @@ void LocalFrameView::checkAndDispatchDidReachVisuallyNonEmptyState()
         return;
 
     m_contentQualifiesAsVisuallyNonEmpty = true;
-    if (m_frame->isRootFrame())
+    if (m_frame->isRootFrame()) {
+#if ENABLE(ADAPTIVE_DARK_MODE)
+        if (RefPtr page = m_frame->page())
+            page->didReachVisuallyNonEmptyState();
+#endif
         m_frame->loader().didReachVisuallyNonEmptyState();
+    }
 }
 
 bool LocalFrameView::hasContentfulDescendants() const
@@ -6247,7 +6559,7 @@ void LocalFrameView::enableAutoSizeMode(bool enable, const IntSize& viewSize, Au
     m_didRunAutosize = false;
 
     setNeedsLayoutAfterViewConfigurationChange();
-    layoutContext().scheduleLayout();
+    protect(layoutContext())->scheduleLayout();
     if (m_shouldAutoSize) {
         overrideWidthForCSSDefaultViewportUnits(m_autoSizeConstraint.width());
         overrideWidthForCSSSmallViewportUnits(m_autoSizeConstraint.width());
@@ -6266,9 +6578,10 @@ void LocalFrameView::enableAutoSizeMode(bool enable, const IntSize& viewSize, Au
 
 void LocalFrameView::forceLayout(bool allowSubtreeLayout)
 {
-    if (!allowSubtreeLayout && layoutContext().subtreeLayoutRoot())
-        layoutContext().convertSubtreeLayoutToFullLayout();
-    layoutContext().layout();
+    CheckedRef layoutContext = this->layoutContext();
+    if (!allowSubtreeLayout && layoutContext->subtreeLayoutRoot())
+        layoutContext->convertSubtreeLayoutToFullLayout();
+    layoutContext->layout();
 }
 
 void LocalFrameView::forceLayoutForPagination(const FloatSize& pageSize, const FloatSize& originalPageSize, float maximumShrinkFactor, AdjustViewSize shouldAdjustViewSize)
@@ -6279,8 +6592,9 @@ void LocalFrameView::forceLayoutForPagination(const FloatSize& pageSize, const F
     Ref<LocalFrameView> protectedThis(*this);
     CheckedRef renderView = *this->renderView();
 
-    // Dumping externalRepresentation(m_frame->renderer()).ascii() is a good trick to see
+    // Dumping makeLossyASCIICString(externalRepresentation(m_frame->renderer())) is a good trick to see
     // the state of things before and after the layout
+    // FIXME: This is the writing mode from before print styles apply, so print styles that change writing-mode swap the page's logical width and height.
     bool isHorizontalWritingMode = renderView->writingMode().isHorizontal();
     float pageLogicalWidth = isHorizontalWritingMode ? pageSize.width() : pageSize.height();
     float pageLogicalHeight = isHorizontalWritingMode ? pageSize.height() : pageSize.width();
@@ -6329,26 +6643,6 @@ void LocalFrameView::forceLayoutForPagination(const FloatSize& pageSize, const F
         adjustViewSize();
 }
 
-void LocalFrameView::adjustPageHeightDeprecated(float *newBottom, float oldTop, float oldBottom, float /*bottomLimit*/)
-{
-    CheckedPtr renderView = this->renderView();
-    if (!renderView) {
-        *newBottom = oldBottom;
-        return;
-
-    }
-    // Use a context with painting disabled.
-    NullGraphicsContext context;
-    renderView->setTruncatedAt(static_cast<int>(floorf(oldBottom)));
-    IntRect dirtyRect(0, static_cast<int>(floorf(oldTop)), renderView->layoutOverflowRect().maxX(), static_cast<int>(ceilf(oldBottom - oldTop)));
-    renderView->setPrintRect(dirtyRect);
-    renderView->layer()->paint(context, dirtyRect);
-    *newBottom = renderView->bestTruncatedAt();
-    if (!*newBottom)
-        *newBottom = oldBottom;
-    renderView->setPrintRect(IntRect());
-}
-
 float LocalFrameView::documentToAbsoluteScaleFactor(std::optional<float> usedZoom) const
 {
     // If usedZoom is passed, it already factors in pageZoomFactor().
@@ -6358,9 +6652,9 @@ float LocalFrameView::documentToAbsoluteScaleFactor(std::optional<float> usedZoo
     // avoid a performance regression.
     if (usedZoom.has_value()) [[unlikely]]
         return usedZoom.value() * m_frame->frameScaleFactor();
-    return m_frame->pageZoomFactor() * m_frame->frameScaleFactor();
+    return m_frame->effectiveZoomFactor() * m_frame->frameScaleFactor();
 #else
-    return usedZoom.value_or(m_frame->pageZoomFactor()) * m_frame->frameScaleFactor();
+    return usedZoom.value_or(m_frame->effectiveZoomFactor()) * m_frame->frameScaleFactor();
 #endif
 }
 
@@ -6401,7 +6695,7 @@ FloatSize LocalFrameView::documentToClientOffset() const
         clientOrigin = -toFloatSize(visibleContentRect().location());
 
     // Layout and visual viewports are affected by page zoom, so we need to factor that out.
-    return clientOrigin.scaled(1 / (m_frame->pageZoomFactor() * m_frame->frameScaleFactor()));
+    return clientOrigin.scaled(1 / (m_frame->effectiveZoomFactor() * m_frame->frameScaleFactor()));
 }
 
 FloatRect LocalFrameView::documentToClientRect(FloatRect rect) const
@@ -6437,14 +6731,14 @@ FloatPoint LocalFrameView::clientToDocumentPoint(FloatPoint point) const
 FloatRect LocalFrameView::clientToLayoutViewportRect(FloatRect rect) const
 {
     ASSERT(m_frame->settings().visualViewportEnabled());
-    rect.scale(m_frame->pageZoomFactor());
+    rect.scale(m_frame->effectiveZoomFactor());
     return rect;
 }
 
 FloatPoint LocalFrameView::clientToLayoutViewportPoint(FloatPoint p) const
 {
     ASSERT(m_frame->settings().visualViewportEnabled());
-    return p.scaled(m_frame->pageZoomFactor());
+    return p.scaled(m_frame->effectiveZoomFactor());
 }
 
 void LocalFrameView::setTracksRepaints(bool trackRepaints)
@@ -6474,7 +6768,7 @@ void LocalFrameView::resetTrackedRepaints()
 {
     m_trackedRepaintRects.clear();
     if (CheckedPtr renderView = this->renderView())
-        renderView->compositor().resetTrackedRepaintRects();
+        protect(renderView->compositor())->resetTrackedRepaintRects();
 }
 
 String LocalFrameView::trackedRepaintRectsAsText() const
@@ -6488,7 +6782,7 @@ String LocalFrameView::trackedRepaintRectsAsText() const
     TextStream ts;
     if (!m_trackedRepaintRects.isEmpty()) {
         ts << "(repaint rects\n"_s;
-        for (auto& rect : m_trackedRepaintRects)
+        for (auto& rect : borrow(m_trackedRepaintRects))
             ts << "  (rect "_s << LayoutUnit(rect.x()) << ' ' << LayoutUnit(rect.y()) << ' ' << LayoutUnit(rect.width()) << ' ' << LayoutUnit(rect.height()) << ")\n"_s;
         ts << ")\n"_s;
     }
@@ -6518,7 +6812,7 @@ unsigned LocalFrameView::renderLayerPositionUpdateCount()
 void LocalFrameView::addScrollableAreaForAnimatedScroll(ScrollableArea* scrollableArea)
 {
     if (!m_scrollableAreasForAnimatedScroll)
-        m_scrollableAreasForAnimatedScroll = makeUnique<ScrollableAreaSet>();
+        lazyInitialize(m_scrollableAreasForAnimatedScroll, makeUnique<ScrollableAreaSet>());
     
     m_scrollableAreasForAnimatedScroll->add(*scrollableArea);
 }
@@ -6532,7 +6826,7 @@ void LocalFrameView::removeScrollableAreaForAnimatedScroll(ScrollableArea* scrol
 bool LocalFrameView::addScrollableArea(ScrollableArea* scrollableArea)
 {
     if (!m_scrollableAreas)
-        m_scrollableAreas = makeUnique<ScrollableAreaSet>();
+        lazyInitialize(m_scrollableAreas, makeUnique<ScrollableAreaSet>());
     
     if (m_scrollableAreas->add(*scrollableArea).isNewEntry) {
         scrollableAreaSetChanged();
@@ -6582,9 +6876,9 @@ void LocalFrameView::scheduleScrollEvent()
 
 void LocalFrameView::addChild(Widget& widget)
 {
-    if (auto* childFrameView = dynamicDowncast<LocalFrameView>(widget)) {
+    if (RefPtr childFrameView = dynamicDowncast<LocalFrameView>(widget)) {
         if (childFrameView->isScrollable())
-            addScrollableArea(childFrameView);
+            addScrollableArea(childFrameView.get());
     }
 
     ScrollView::addChild(widget);
@@ -6592,8 +6886,8 @@ void LocalFrameView::addChild(Widget& widget)
 
 void LocalFrameView::removeChild(Widget& widget)
 {
-    if (auto* childFrameView = dynamicDowncast<LocalFrameView>(widget))
-        removeScrollableArea(childFrameView);
+    if (RefPtr childFrameView = dynamicDowncast<LocalFrameView>(widget))
+        removeScrollableArea(childFrameView.get());
 
     ScrollView::removeChild(widget);
 }
@@ -6611,6 +6905,8 @@ bool LocalFrameView::handleWheelEventForScrolling(const PlatformWheelEvent& whee
         ScrollPosition oldPosition = scrollPosition();
         ScrollPosition newPosition = oldPosition - IntSize(wheelEvent.deltaX(), wheelEvent.deltaY());
         if (oldPosition != newPosition) {
+            // scrollTo() skips setScrollPosition() where the scroll relativity is normally set.
+            setCurrentScrollRelativity(ScrollRelativity::Delta);
             ScrollView::scrollTo(newPosition);
             scrollPositionChanged(oldPosition, scrollPosition());
             didChangeScrollOffset();
@@ -6719,18 +7015,18 @@ bool LocalFrameView::updateFixedPositionLayoutRect()
     return false;
 }
 
+void LocalFrameView::setScrollVelocity(const VelocityData& velocityData)
+{
+    if (CheckedPtr tiledBacking = this->tiledBacking())
+        tiledBacking->setVelocity(velocityData);
+}
+#endif // PLATFORM(IOS_FAMILY)
+
 void LocalFrameView::setCustomSizeForResizeEvent(IntSize customSize)
 {
     m_customSizeForResizeEvent = customSize;
     scheduleResizeEventIfNeeded();
 }
-
-void LocalFrameView::setScrollVelocity(const VelocityData& velocityData)
-{
-    if (TiledBacking* tiledBacking = this->tiledBacking())
-        tiledBacking->setVelocity(velocityData);
-}
-#endif // PLATFORM(IOS_FAMILY)
 
 void LocalFrameView::setScrollingPerformanceTestingEnabled(bool scrollingPerformanceTestingEnabled)
 {
@@ -6740,7 +7036,7 @@ void LocalFrameView::setScrollingPerformanceTestingEnabled(bool scrollingPerform
             page->performanceLoggingClient()->logScrollingEvent(PerformanceLoggingClient::ScrollingEvent::LoggingEnabled, MonotonicTime::now(), 0);
     }
 
-    if (TiledBacking* tiledBacking = this->tiledBacking())
+    if (CheckedPtr tiledBacking = this->tiledBacking())
         tiledBacking->setScrollingPerformanceTestingEnabled(scrollingPerformanceTestingEnabled);
 }
 
@@ -6763,14 +7059,14 @@ void LocalFrameView::didAddScrollbar(Scrollbar* scrollbar, ScrollbarOrientation 
 
     if (page && page->isMonitoringWheelEvents())
         scrollAnimator().setWheelEventTestMonitor(page->wheelEventTestMonitor());
-    if (AXObjectCache* cache = axObjectCache())
+    if (CheckedPtr cache = axObjectCache())
         cache->onScrollbarUpdate(*this);
 }
 
 void LocalFrameView::willRemoveScrollbar(Scrollbar& scrollbar, ScrollbarOrientation orientation)
 {
     ScrollableArea::willRemoveScrollbar(scrollbar, orientation);
-    if (AXObjectCache* cache = axObjectCache()) {
+    if (CheckedPtr cache = axObjectCache()) {
         cache->remove(scrollbar);
         cache->onScrollbarUpdate(*this);
     }
@@ -6778,7 +7074,7 @@ void LocalFrameView::willRemoveScrollbar(Scrollbar& scrollbar, ScrollbarOrientat
 
 void LocalFrameView::scrollbarFrameRectChanged(const Scrollbar& scrollbar) const
 {
-    if (auto* cache = axObjectCache())
+    if (CheckedPtr cache = axObjectCache())
         cache->onScrollbarFrameRectChange(scrollbar);
 }
 
@@ -6883,14 +7179,15 @@ RenderView* LocalFrameView::renderView() const
 
 int LocalFrameView::mapFromLayoutToCSSUnits(LayoutUnit value) const
 {
+    // FIXME: Round like unapplyingZoom() instead of dropping the fraction. https://webkit.org/b/331029
     Ref frame = m_frame;
-    return value / (frame->pageZoomFactor() * frame->frameScaleFactor());
+    return value / (frame->effectiveZoomFactor() * frame->frameScaleFactor());
 }
 
 LayoutUnit LocalFrameView::mapFromCSSToLayoutUnits(int value) const
 {
     Ref frame = m_frame;
-    return LayoutUnit(value * frame->pageZoomFactor() * frame->frameScaleFactor());
+    return LayoutUnit(value * frame->effectiveZoomFactor() * frame->frameScaleFactor());
 }
 
 void LocalFrameView::didAddWidgetToRenderTree(Widget& widget)
@@ -6943,12 +7240,12 @@ void LocalFrameView::notifyWidgets(WidgetNotification notification)
         widget->notifyWidget(notification);
 }
 
-void LocalFrameView::setViewExposedRect(std::optional<FloatRect> viewExposedRect)
+void LocalFrameView::setViewExposedRect(std::optional<ViewFloatRect> viewExposedRect)
 {
     if (m_viewExposedRect == viewExposedRect)
         return;
 
-    LOG_WITH_STREAM(Scrolling, stream << "LocalFrameView " << this << " setViewExposedRect " << (viewExposedRect ? viewExposedRect.value() : FloatRect()));
+    LOG_WITH_STREAM(Scrolling, stream << "LocalFrameView " << this << " setViewExposedRect " << (viewExposedRect ? viewExposedRect->raw() : FloatRect()));
 
     bool hasRectExistenceChanged = !m_viewExposedRect != !viewExposedRect;
     m_viewExposedRect = viewExposedRect;
@@ -6957,11 +7254,11 @@ void LocalFrameView::setViewExposedRect(std::optional<FloatRect> viewExposedRect
     if (!m_frame->isMainFrame())
         return;
 
-    if (TiledBacking* tiledBacking = this->tiledBacking()) {
+    if (CheckedPtr tiledBacking = this->tiledBacking()) {
         if (hasRectExistenceChanged)
             updateTiledBackingAdaptiveSizing();
         adjustTiledBackingCoverage();
-        tiledBacking->setTiledScrollingIndicatorPosition(m_viewExposedRect ? m_viewExposedRect.value().location() : FloatPoint());
+        tiledBacking->setTiledScrollingIndicatorPosition(m_viewExposedRect ? m_viewExposedRect->raw().location() : FloatPoint());
     }
 
     if (RefPtr page = m_frame->page()) {
@@ -7096,8 +7393,33 @@ FloatSize LocalFrameView::sizeForCSSLargeViewportUnits() const
     return calculateSizeForCSSViewportUnitsOverride(m_largeViewportSizeOverride);
 }
 
+static bool hasDelegatedPageScale(const LocalFrameView& view)
+{
+    Ref frame = view.frame();
+    if (!frame->isMainFrame())
+        return false;
+
+    RefPtr page = frame->page();
+    return page && page->delegatesScaling();
+}
+
+static std::optional<FloatSize> printedPageAreaSize(const LocalFrameView& view)
+{
+    CheckedPtr renderView = view.renderView();
+    if (!renderView)
+        return std::nullopt;
+    auto pageAreaLogicalSize = renderView->printedPageAreaLogicalSize();
+    if (!pageAreaLogicalSize)
+        return std::nullopt;
+    FloatSize size { *pageAreaLogicalSize };
+    return renderView->writingMode().isHorizontal() ? size : size.transposedSize();
+}
+
 FloatSize LocalFrameView::calculateSizeForCSSViewportUnitsOverride(std::optional<OverrideViewportSize> override) const
 {
+    if (auto pageAreaSize = printedPageAreaSize(*this))
+        return *pageAreaSize;
+
     OverrideViewportSize viewportSize;
 
     if (override) {
@@ -7117,7 +7439,12 @@ FloatSize LocalFrameView::calculateSizeForCSSViewportUnitsOverride(std::optional
     
     // FIXME: the value returned should take into account the value of the overflow
     // property on the root element.
-    auto visibleContentSizeIncludingScrollbars = visibleContentRectIncludingScrollbars().size();
+
+    // Viewport units must not shrink as the page is zoomed, and visibleContentRectIncludingScrollbars() is
+    // the zoomed rect when scaling is delegated. The two are the same otherwise.
+    auto visibleContentSizeIncludingScrollbars = !hasDelegatedPageScale(*this)
+        ? visibleContentRectIncludingScrollbars().size()
+        : sizeForUnobscuredContent(VisibleContentRectIncludesScrollbars::Yes);
     viewportSize.width = viewportSize.width.value_or(visibleContentSizeIncludingScrollbars.width());
     viewportSize.height = viewportSize.height.value_or(visibleContentSizeIncludingScrollbars.height());
     return { *viewportSize.width, *viewportSize.height };
@@ -7125,14 +7452,26 @@ FloatSize LocalFrameView::calculateSizeForCSSViewportUnitsOverride(std::optional
 
 FloatSize LocalFrameView::sizeForCSSDynamicViewportUnits() const
 {
+    if (auto pageAreaSize = printedPageAreaSize(*this))
+        return *pageAreaSize;
+
+    bool useFixedLayout = this->useFixedLayout();
+
+    if (useFixedLayout && sizeForCSSSmallViewportUnits() == sizeForCSSLargeViewportUnits())
+        return fixedLayoutSize();
+
     if (m_layoutViewportOverrideRect)
         return m_layoutViewportOverrideRect->size();
 
-    if (useFixedLayout())
+    if (useFixedLayout)
         return fixedLayoutSize();
 
-    if (m_frame->settings().visualViewportEnabled())
+    if (m_frame->settings().visualViewportEnabled()) {
+        // As in calculateSizeForCSSViewportUnitsOverride(), the unobscured rect is zoomed and viewport units are not.
+        if (hasDelegatedPageScale(*this))
+            return sizeForUnobscuredContent(VisibleContentRectIncludesScrollbars::Yes);
         return unobscuredContentRectIncludingScrollbars().size();
+    }
 
     return viewportConstrainedVisibleContentRect().size();
 }
@@ -7166,6 +7505,15 @@ void LocalFrameView::didFinishProhibitingScrollingWhenChangingContentSize()
 float LocalFrameView::pageScaleFactor() const
 {
     return m_frame->frameScaleFactor();
+}
+
+IntSize LocalFrameView::snapportSize() const
+{
+    // Snap offsets and areas are computed against baseLayoutViewportSize(), so measure the snapport the same
+    // way. visibleSize() is divided by visibleContentScaleFactor(), which would make an area that fits the
+    // viewport look larger than it and wrongly relax mandatory snapping.
+    // See https://www.w3.org/TR/css-scroll-snap-1/#snap-overflow.
+    return roundedIntSize(baseLayoutViewportSize());
 }
 
 void LocalFrameView::didStartScrollAnimation()
@@ -7218,18 +7566,18 @@ OverscrollBehavior LocalFrameView::verticalOverscrollBehavior()  const
 Color LocalFrameView::scrollbarThumbColorStyle() const
 {
     RefPtr document = m_frame->document();
-    auto* scrollingObject = document && document->documentElement() ? document->documentElement()->renderer() : nullptr;
+    CheckedPtr scrollingObject = document && document->documentElement() ? document->documentElement()->renderer() : nullptr;
     if (scrollingObject)
-        return scrollingObject->style().usedScrollbarThumbColor();
+        return protect(scrollingObject->style())->usedScrollbarThumbColor();
     return { };
 }
 
 Color LocalFrameView::scrollbarTrackColorStyle() const
 {
     RefPtr document = m_frame->document();
-    auto* scrollingObject = document && document->documentElement() ? document->documentElement()->renderer() : nullptr;
+    CheckedPtr scrollingObject = document && document->documentElement() ? document->documentElement()->renderer() : nullptr;
     if (scrollingObject)
-        return scrollingObject->style().usedScrollbarTrackColor();
+        return protect(scrollingObject->style())->usedScrollbarTrackColor();
     return { };
 }
 
@@ -7240,6 +7588,13 @@ Style::ScrollbarGutter LocalFrameView::scrollbarGutterStyle()  const
     if (scrollingObject)
         return scrollingObject->style().scrollbarGutter();
     return CSS::Keyword::Auto { };
+}
+
+std::optional<ScrollbarStyle> LocalFrameView::scrollbarStyleOverride() const
+{
+    if (RefPtr page = m_frame->page())
+        return page->scrollbarStyleOverride();
+    return std::nullopt;
 }
 
 ScrollbarWidth LocalFrameView::scrollbarWidthStyle()  const
@@ -7259,8 +7614,8 @@ std::optional<ScrollbarColor> LocalFrameView::scrollbarColorStyle() const
         if (auto value = scrollingObject->style().scrollbarColor().tryValue()) {
             Style::ColorResolver colorResolver { scrollingObject->style() };
             return ScrollbarColor {
-                .thumbColor = colorResolver.colorResolvingCurrentColor(value->thumb),
-                .trackColor = colorResolver.colorResolvingCurrentColor(value->track)
+                .thumbColor = colorResolver.colorResolvingCurrentColorApplyingColorFilter(value->thumb),
+                .trackColor = colorResolver.colorResolvingCurrentColorApplyingColorFilter(value->track)
             };
         }
     }
@@ -7270,9 +7625,22 @@ std::optional<ScrollbarColor> LocalFrameView::scrollbarColorStyle() const
 bool LocalFrameView::isVisibleToHitTesting() const
 {
     bool isVisibleToHitTest = true;
-    if (RefPtr owner = m_frame->ownerElement())
-        isVisibleToHitTest = owner->renderer() && owner->renderer()->visibleToHitTesting();
+    if (RefPtr owner = m_frame->ownerElement()) {
+        CheckedPtr ownerRenderer = owner->renderer();
+        isVisibleToHitTest = ownerRenderer && ownerRenderer->visibleToHitTesting();
+    }
     return isVisibleToHitTest;
+}
+
+void LocalFrameView::frameOwnerVisibleToHitTestingDidChange()
+{
+    updateScrollableAreaSet();
+
+    // The compositor caches whether this frame needs to be composited for scrolling, and only recomputes it
+    // when this frame's style or layout is updated. When the owner becomes visible to hit testing and the
+    // frame is scrollable, schedule a layout to get a compositing update.
+    if (isVisibleToHitTesting() && isScrollable())
+        setNeedsLayoutAfterViewConfigurationChange();
 }
 
 LayoutRect LocalFrameView::getPossiblyFixedRectToExpose(const LayoutRect& visibleRect, const LayoutRect& exposeRect, EnumSet<BoxAxis> isFixed, const ScrollAlignment& alignX, const ScrollAlignment& alignY) const
@@ -7294,18 +7662,23 @@ LayoutRect LocalFrameView::getPossiblyFixedRectToExpose(const LayoutRect& visibl
     if (!isFixed)
         return getRectToExposeForScrollIntoView(visibleRect, exposeRect, alignX, alignY);
 
+    // frameScaleFactor() is 1 when scaling is delegated, which would take the "not scaled" early return below
+    // while still zoomed.
+    auto effectiveScaleFactor = frameScaleFactor() != 1 ? frameScaleFactor() : visibleContentScaleFactor();
+
     // If the element is inside position:fixed and we're not scaled, no amount of scrolling is going to move things around.
-    if (frameScaleFactor() == 1)
+    if (effectiveScaleFactor == 1)
         return visibleRect;
 
     // FIXME: Shouldn't this return visibleRect as well?
     if (!m_frame->settings().visualViewportEnabled())
         return getRectToExposeForScrollIntoView(visibleRect, exposeRect, alignX, alignY);
 
-    // exposeRect is in absolute coords, affected by page scale. Unscale it.
+    // exposeRect is in absolute coords, affected by page scale. Unscale it. The header isn't zoomed, so scale
+    // it down to match; scrollRectToVisibleInTopLevelView() adds the same quantity.
     auto unscaledExposeRect = exposeRect;
     unscaledExposeRect.scale(1 / frameScaleFactor());
-    unscaledExposeRect.move(0, -headerHeight());
+    unscaledExposeRect.move(0, LayoutUnit { -headerHeight() / visibleContentScaleFactor() });
 
     // These are both in unscaled coordinates.
     auto layoutViewport = layoutViewportRect();
@@ -7322,7 +7695,7 @@ LayoutRect LocalFrameView::getPossiblyFixedRectToExpose(const LayoutRect& visibl
 
     // Scale it back up.
     requiredVisualViewport.scale(frameScaleFactor());
-    requiredVisualViewport.move(0, headerHeight());
+    requiredVisualViewport.move(0, LayoutUnit { headerHeight() / visibleContentScaleFactor() });
     return requiredVisualViewport;
 }
 
@@ -7338,11 +7711,36 @@ void LocalFrameView::writeRenderTreeAsText(TextStream& ts, OptionSet<RenderAsTex
     externalRepresentationForLocalFrame(ts, frame(), behavior);
 }
 
+static void collectUnregisteredScrollableAreas(RenderLayer& layer, const LocalFrameView::ScrollableAreaSet* registeredScrollableAreas, Vector<WeakPtr<ScrollableArea>>& scrollableAreas)
+{
+    if (CheckedPtr scrollableArea = layer.scrollableArea()) {
+        if (!registeredScrollableAreas || !registeredScrollableAreas->contains(*scrollableArea))
+            scrollableAreas.append(*scrollableArea);
+    }
+    for (CheckedPtr child = layer.firstChild(); child; child = child->nextSibling())
+        collectUnregisteredScrollableAreas(*child, registeredScrollableAreas, scrollableAreas);
+}
+
 void LocalFrameView::scrollbarStyleDidChange()
 {
+    // Areas that can't scroll aren't in scrollableAreas(), and with overlay scroll bars, overflow: scroll gives them no
+    // scroll bars and maybe no scroll bars controller. They still need to add or remove scroll bars.
+    Vector<WeakPtr<ScrollableArea>> unregisteredScrollableAreas;
+    if (CheckedPtr renderView = this->renderView()) {
+        CheckedPtr layer = renderView->layer();
+        collectUnregisteredScrollableAreas(*layer, this->scrollableAreas(), unregisteredScrollableAreas);
+    }
+
+    // Updating the scroll bars lays out the scrollable areas again, which can add and remove scrollable areas.
     if (auto scrollableAreas = this->scrollableAreas()) {
-        for (CheckedRef scrollableArea : *scrollableAreas)
-            scrollableArea->scrollbarsController().updateScrollbarStyle();
+        for (auto& weakScrollableArea : copyToVectorOf<WeakPtr<ScrollableArea>>(*scrollableAreas)) {
+            if (CheckedPtr scrollableArea = weakScrollableArea.get())
+                scrollableArea->scrollbarsController().updateScrollbarStyle();
+        }
+    }
+    for (auto& weakScrollableArea : borrow(unregisteredScrollableAreas)) {
+        if (CheckedPtr scrollableArea = weakScrollableArea.get())
+            scrollableArea->scrollbarStyleChanged(scrollableArea->scrollbarStyle(), true);
     }
     scrollbarsController().updateScrollbarStyle();
 }
@@ -7363,8 +7761,8 @@ int LocalFrameView::scrollbarGutterWidth(bool isHorizontalWritingMode) const
     if (verticalScrollbar() && protect(verticalScrollbar())->isOverlayScrollbar())
         return 0;
 
-    if (!verticalScrollbar() && !(scrollbarGutterStyle().isAuto() || ScrollbarTheme::theme().usesOverlayScrollbars()) && isHorizontalWritingMode)
-        return ScrollbarTheme::theme().scrollbarThickness(scrollbarWidthStyle());
+    if (!verticalScrollbar() && !(scrollbarGutterStyle().isAuto() || usesOverlayScrollbars()) && isHorizontalWritingMode)
+        return ScrollbarTheme::theme().scrollbarThickness(scrollbarStyle(), scrollbarWidthStyle());
 
     if (!verticalScrollbar())
         return 0;

@@ -11,6 +11,7 @@ BackgroundFetchUpdateUIEvent
 BeforeLoadEvent interfaceName=Event
 BeforeUnloadEvent
 BufferedChangeEvent conditional=MEDIA_SOURCE
+CameraMovedEvent conditional=VIDEO
 ClipboardEvent
 CloseEvent
 CommandEvent
@@ -19,6 +20,7 @@ CookieChangeEvent
 CSSAnimationEvent
 CSSTransitionEvent
 CustomEvent
+DocumentPictureInPictureEvent conditional=DOCUMENT_PIP
 DragEvent
 ExtendableCookieChangeEvent
 ExtendableEvent

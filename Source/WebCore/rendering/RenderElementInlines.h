@@ -26,13 +26,30 @@
 #include <WebCore/StyleComputedStyle+GettersInlines.h>
 #include <WebCore/StyleOpacity.h>
 #include <WebCore/StyleShapeOutside.h>
+#include <WebCore/UsedStyle.h>
 
 namespace WebCore {
 
+inline UsedStyle RenderObject::usedStyle() const { return UsedStyle { *this }; }
+inline UsedStyle RenderObject::firstLineUsedStyle() const
+{
+    return UsedStyle { *this, layoutBox().firstLineStyle() };
+}
+inline UsedStyle Layout::Box::usedStyle() const { return rendererForIntegration()->usedStyle(); }
+inline UsedStyle Layout::Box::firstLineUsedStyle() const { return rendererForIntegration()->firstLineUsedStyle(); }
 inline Overflow RenderElement::effectiveOverflowBlockDirection() const { return writingMode().isHorizontal() ? effectiveOverflowY() : effectiveOverflowX(); }
 inline Overflow RenderElement::effectiveOverflowInlineDirection() const { return writingMode().isHorizontal() ? effectiveOverflowX() : effectiveOverflowY(); }
 inline Element* RenderElement::element() const { return downcast<Element>(RenderObject::node()); }
 inline Element* RenderElement::nonPseudoElement() const { return downcast<Element>(RenderObject::nonPseudoNode()); }
+
+inline std::optional<FloatSize> RenderElement::usedZoomedImageSize() const
+{
+    auto size = usedImageSize();
+    if (!size)
+        return std::nullopt;
+    size->scale(style().usedZoom());
+    return size;
+}
 
 inline bool RenderElement::isFixedPositioned() const
 {
@@ -65,7 +82,6 @@ inline bool RenderElement::isAnonymousBlock() const
 #if ENABLE(MATHML)
         && !isRenderMathMLBlock()
 #endif
-        && !isRenderListMarker()
         && !isRenderFragmentedFlow()
         && !isRenderMultiColumnSet()
         && !isRenderView()
@@ -85,9 +101,9 @@ inline bool RenderElement::isBlockBox() const
 
 inline bool RenderElement::hasPotentiallyScrollableOverflow() const
 {
-    // We only need to test one overflow dimension since 'visible' and 'clip' always get accompanied
-    // with 'clip' or 'visible' in the other dimension (see Style::Adjuster::adjust).
-    return hasNonVisibleOverflow() && style().overflowX() != Overflow::Clip && style().overflowX() != Overflow::Visible;
+    // 'visible' is only ever paired with 'visible' or 'clip' (see Style::Adjuster::adjust), but 'clip'
+    // may be paired with a scrollable value in the other axis (a single-axis scroll container).
+    return hasNonVisibleOverflow() && (isScrollableOverflow(style().overflowX()) || isScrollableOverflow(style().overflowY()));
 }
 
 inline bool RenderElement::isBeforeContent() const

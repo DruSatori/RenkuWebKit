@@ -29,7 +29,7 @@
 
 #if ENABLE(DFG_JIT)
 
-namespace JSC { namespace DFG {
+namespace JSC::DFG {
 
 class Graph;
 
@@ -44,8 +44,9 @@ class Graph;
 // is ensuring all variables live in a "catch" are flushed to the
 // stack inside the "try" block.
 
+// Requires reachability and predecessor lists to have been computed.
 bool performLiveCatchVariablePreservationPhase(Graph&);
 
-} } // namespace JSC::DFG
+} // namespace JSC::DFG
 
 #endif // ENABLE(DFG_JIT)

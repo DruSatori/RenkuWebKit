@@ -28,11 +28,13 @@
 
 #if ENABLE(GPU_PROCESS)
 
+#include "SharedFont.h"
 #include <WebCore/Filter.h>
-#include <WebCore/Font.h>
 #include <WebCore/FontCustomPlatformData.h>
+#include <WebCore/FreeformGradient.h>
 #include <WebCore/Gradient.h>
 #include <WebCore/ImageBuffer.h>
+#include <WebCore/MeshGradient.h>
 #include <WebCore/NativeImage.h>
 
 namespace WebKit {
@@ -72,7 +74,7 @@ RefPtr<PathImpl> RemoteResourceCache::cachedPathImpl(RemotePathImplIdentifier id
     return m_paths.get(identifier);
 }
 
-bool RemoteResourceCache::cacheGradient(RemoteGradientIdentifier identifier, Ref<Gradient>&& gradient)
+bool RemoteResourceCache::cacheGradient(RemoteGradientIdentifier identifier, Ref<const Gradient>&& gradient)
 {
     return m_gradients.add(identifier, WTF::move(gradient)).isNewEntry;
 }
@@ -82,9 +84,39 @@ bool RemoteResourceCache::releaseGradient(RemoteGradientIdentifier identifier)
     return m_gradients.remove(identifier);
 }
 
-RefPtr<Gradient> RemoteResourceCache::cachedGradient(RemoteGradientIdentifier identifier) const
+RefPtr<const Gradient> RemoteResourceCache::cachedGradient(RemoteGradientIdentifier identifier) const
 {
     return m_gradients.get(identifier);
+}
+
+bool RemoteResourceCache::cacheFreeformGradient(RemoteFreeformGradientIdentifier identifier, Ref<FreeformGradient>&& gradient)
+{
+    return m_freeformGradients.add(identifier, WTF::move(gradient)).isNewEntry;
+}
+
+bool RemoteResourceCache::releaseFreeformGradient(RemoteFreeformGradientIdentifier identifier)
+{
+    return m_freeformGradients.remove(identifier);
+}
+
+RefPtr<FreeformGradient> RemoteResourceCache::cachedFreeformGradient(RemoteFreeformGradientIdentifier identifier) const
+{
+    return m_freeformGradients.get(identifier);
+}
+
+bool RemoteResourceCache::cacheMeshGradient(RemoteMeshGradientIdentifier identifier, Ref<MeshGradient>&& gradient)
+{
+    return m_meshGradients.add(identifier, WTF::move(gradient)).isNewEntry;
+}
+
+bool RemoteResourceCache::releaseMeshGradient(RemoteMeshGradientIdentifier identifier)
+{
+    return m_meshGradients.remove(identifier);
+}
+
+RefPtr<MeshGradient> RemoteResourceCache::cachedMeshGradient(RemoteMeshGradientIdentifier identifier) const
+{
+    return m_meshGradients.get(identifier);
 }
 
 bool RemoteResourceCache::cacheFilter(Ref<Filter>&& filter)
@@ -103,7 +135,7 @@ RefPtr<Filter> RemoteResourceCache::cachedFilter(RenderingResourceIdentifier ide
     return m_filters.get(identifier);
 }
 
-bool RemoteResourceCache::cacheFont(Ref<Font>&& font)
+bool RemoteResourceCache::cacheFont(Ref<SharedFont>&& font)
 {
     auto identifier = font->renderingResourceIdentifier();
     return m_fonts.add(identifier, WTF::move(font)).isNewEntry;
@@ -114,7 +146,7 @@ bool RemoteResourceCache::releaseFont(RenderingResourceIdentifier identifier)
     return m_fonts.remove(identifier);
 }
 
-RefPtr<Font> RemoteResourceCache::cachedFont(RenderingResourceIdentifier identifier) const
+RefPtr<SharedFont> RemoteResourceCache::cachedFont(RenderingResourceIdentifier identifier) const
 {
     return m_fonts.get(identifier);
 }
@@ -160,6 +192,8 @@ void RemoteResourceCache::releaseAllResources()
 void RemoteResourceCache::releaseMemory()
 {
     m_gradients.clear();
+    m_freeformGradients.clear();
+    m_meshGradients.clear();
     m_filters.clear();
     m_fonts.clear();
     m_paths.clear();

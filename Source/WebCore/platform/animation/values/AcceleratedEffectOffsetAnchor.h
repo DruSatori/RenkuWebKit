@@ -42,8 +42,8 @@ struct AcceleratedEffectOffsetAnchor {
 
 // MARK: - Blending
 
-bool NODELETE canBlend(const AcceleratedEffectOffsetAnchor&, const AcceleratedEffectOffsetAnchor&);
-AcceleratedEffectOffsetAnchor NODELETE blend(const AcceleratedEffectOffsetAnchor&, const AcceleratedEffectOffsetAnchor&, const BlendingContext&);
+NODELETE bool canBlend(const AcceleratedEffectOffsetAnchor&, const AcceleratedEffectOffsetAnchor&);
+NODELETE AcceleratedEffectOffsetAnchor blend(const AcceleratedEffectOffsetAnchor&, const AcceleratedEffectOffsetAnchor&, const BlendingContext&);
 
 } // namespace WebCore
 

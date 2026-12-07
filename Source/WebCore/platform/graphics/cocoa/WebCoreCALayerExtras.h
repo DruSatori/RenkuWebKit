@@ -41,6 +41,7 @@
 - (BOOL)_web_maskContainsPoint:(CGPoint)point;
 - (BOOL)_web_maskMayIntersectRect:(CGRect)rect;
 - (void)_web_clearContents;
+- (void)_web_setHidesFromScreenCapture:(BOOL)hides;
 
 #if ENABLE(RE_DYNAMIC_CONTENT_SCALING)
 - (void)_web_clearDynamicContentScalingDisplayListIfNeeded;
@@ -52,8 +53,12 @@
 
 namespace WebCore {
 
-using LayerAndPoint = std::pair<RetainPtr<CALayer>, FloatPoint>;
-WEBCORE_EXPORT void collectDescendantLayersAtPoint(Vector<LayerAndPoint, 16>& layersAtPoint, CALayer *parent, CGPoint, const std::function<bool(CALayer *, CGPoint localPoint)>& pointInLayerFunction = { });
+struct LayerAndPoint {
+    RetainPtr<CALayer> layer;
+    FloatPoint point;
+};
+
+WEBCORE_EXPORT void collectDescendantLayersAtPoint(Vector<LayerAndPoint, 16>& layersAtPoint, CALayer *parent, CGPoint, NOESCAPE const std::function<bool(CALayer *, CGPoint localPoint)>& pointInLayerFunction = { });
 
 WEBCORE_EXPORT Vector<LayerAndPoint, 16> layersAtPointToCheckForScrolling(std::function<bool(CALayer*, CGPoint)> layerEventRegionContainsPoint, std::function<std::optional<ScrollingNodeID>(CALayer*)> scrollingNodeIDForLayer, CALayer*, const FloatPoint&, bool& hasAnyNonInteractiveScrollingLayers);
 

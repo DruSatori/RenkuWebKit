@@ -67,8 +67,8 @@ private:
 
     double tailTime() const final;
     double latencyTime() const final { return 0; }
-    bool NODELETE requiresTailProcessing() const final;
-    bool NODELETE propagatesSilence() const final;
+    NODELETE bool requiresTailProcessing() const final;
+    NODELETE bool propagatesSilence() const final;
 
     RealtimeAnalyser m_analyser;
 };

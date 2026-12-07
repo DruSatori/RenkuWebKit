@@ -26,10 +26,10 @@
 #include "config.h"
 #include "ImageDecoder.h"
 
-#include "AsyncImageDecoder.h"
 #include "ImageFrame.h"
 #include "ScalableImageDecoder.h"
 #include <wtf/TZoneMallocInlines.h>
+#include <wtf/text/TextStream.h>
 
 #if USE(CG)
 #include "ImageDecoderCG.h"
@@ -105,11 +105,12 @@ bool ImageDecoder::supportsMediaType(MediaType type)
 
 bool ImageDecoder::fetchFrameMetaDataAtIndex(size_t index, SubsamplingLevel subsamplingLevel, const DecodingOptions& options, ImageFrame& frame) const
 {
+    frame.m_naturalSize = frameSizeAtIndex(index, subsamplingLevel);
     if (options.hasSizeForDrawing()) {
         ASSERT(frame.hasNativeImage(options.decodingDestination()));
         frame.m_size = frame.nativeImage(options.decodingDestination())->size();
     } else
-        frame.m_size = frameSizeAtIndex(index, subsamplingLevel);
+        frame.m_size = frame.m_naturalSize;
 
     frame.m_densityCorrectedSize = frameDensityCorrectedSizeAtIndex(index);
     frame.m_subsamplingLevel = subsamplingLevel;
@@ -134,6 +135,22 @@ std::optional<std::tuple<Ref<NativeImage>, DecodingDestination>> ImageDecoder::c
     RefPtr nativeImage = NativeImage::create(WTF::move(platformImage), WTF::move(gainMap));
 
     return { { nativeImage.releaseNonNull(), decodingOptions.decodingDestination() } };
+}
+
+TextStream& operator<<(TextStream& ts, DecodingMode mode)
+{
+    switch (mode) {
+    case DecodingMode::Auto:
+        ts << "auto"_s;
+        break;
+    case DecodingMode::Synchronous:
+        ts << "synchronous"_s;
+        break;
+    case DecodingMode::Asynchronous:
+        ts << "asynchronous"_s;
+        break;
+    }
+    return ts;
 }
 
 } // namespace WebCore

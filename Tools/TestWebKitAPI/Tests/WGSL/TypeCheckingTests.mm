@@ -42,6 +42,8 @@ inline void expectTypeError(const String& wgsl, const String& errorMessage)
         .supportedFeatures = { "shader-f16"_s, "clip-distances"_s, "primitive-index"_s }
     });
     EXPECT_TRUE(std::holds_alternative<WGSL::FailedCheck>(result));
+    if (!std::holds_alternative<WGSL::FailedCheck>(result))
+        return;
     auto error = std::get<WGSL::FailedCheck>(result);
     EXPECT_EQ(error.errors.size(), 1u);
     EXPECT_EQ(error.errors[0].message(), errorMessage);
@@ -166,8 +168,9 @@ TEST(WGSLTypeCheckingTests, AccessExpression)
     expectNoError(fn("let x: f32 = array(0)[0];"_s));
     expectTypeError(fn("let i = 0; let x: u32 = array(0)[i];"_s), "cannot initialize var of type 'u32' with value of type 'i32'"_s);
 
-    // Test cannot write to multiple vector locations
-    expectTypeError(fn("var v = vec2(0); v.xy = vec2(1);"_s), "cannot assign to a value of type 'vec2<i32>'"_s);
+    // Test swizzle assignment
+    expectNoError(fn("var v = vec2(0); v.xy = vec2(1);"_s));
+    expectTypeError(fn("var v = vec2(0); v.xx = vec2(1);"_s), "cannot assign to swizzle with duplicate components"_s);
 }
 
 TEST(WGSLTypeCheckingTests, Atomics)
@@ -698,27 +701,98 @@ TEST(WGSLTypeCheckingTests, Reordering)
 
 TEST(WGSLTypeCheckingTests, RequiredAlignment)
 {
-    expectTypeError(
+    expectNoError(
         "struct S1 { y1: array<i32, 2> }"
-        "@group(0) @binding(1) var<uniform> x1: S1;"_s,
-        "arrays in the uniform address space must have a stride multiple of 16 bytes, but has a stride of 4 bytes"_s);
+        "@group(0) @binding(1) var<uniform> x1: S1;"_s);
 
     expectTypeError(
         "struct S1 { x1: i32, @align(4) y1: array<vec4i, 2> }"
         "@group(0) @binding(1) var<uniform> x1: S1;"_s,
         "@align attribute 4 of struct member is not a multiple of the type's alignment 16"_s);
 
-    expectTypeError(
+    expectNoError(
         "struct S1 { x1: i32, y3: T }"
         "struct T { x: i32, y: i32, }"
-        "@group(0) @binding(1) var<uniform> x1: S1;"_s,
-        "offset of struct member S1::y3 must be a multiple of 16 bytes, but its offset is 4 bytes"_s);
+        "@group(0) @binding(1) var<uniform> x1: S1;"_s);
 
-    expectTypeError(
+    expectNoError(
         "struct S1 { y3: T, z3: i32 }"
         "struct T { x: i32, y: i32, }"
-        "@group(0) @binding(1) var<uniform> x1: S1;"_s,
-        "uniform address space requires that the number of bytes between S1::y3 and S1::z3 must be at least 16 bytes, but it is 8 bytes"_s);
+        "@group(0) @binding(1) var<uniform> x1: S1;"_s);
+}
+
+inline void expectStaticCheckErrorContaining(const String& wgsl, const String& errorMessageSubstring)
+{
+    auto result = staticCheck(wgsl);
+    EXPECT_TRUE(std::holds_alternative<WGSL::FailedCheck>(result));
+    if (!std::holds_alternative<WGSL::FailedCheck>(result))
+        return;
+    auto error = std::get<WGSL::FailedCheck>(result);
+    EXPECT_EQ(error.errors.size(), 1u);
+    EXPECT_TRUE(error.errors[0].message().contains(errorMessageSubstring));
+}
+
+TEST(WGSLTypeCheckingTests, ResourceBinding)
+{
+    expectStaticCheckErrorContaining(
+        "@group(0) @binding(0) var<storage, read_write> big: array<u32>;"
+        "@group(0) @binding(0) var<storage, read_write> tiny: array<u32>;"
+        "@compute @workgroup_size(1) fn main() {"
+            "tiny[0] = 1u;"
+            "var big: u32 = arrayLength(&big);"
+            "tiny[1] = big;"
+        "}"_s,
+        "both which use the same resource binding: @group(0) @binding(0)"_s);
+
+    expectStaticCheckErrorContaining(
+        "@group(0) @binding(0) var<storage, read_write> big: array<u32>;"
+        "@group(0) @binding(0) var<storage, read_write> tiny: array<u32>;"
+        "@compute @workgroup_size(1) fn main() {"
+            "tiny[0] = arrayLength(&big);"
+        "}"_s,
+        "both which use the same resource binding: @group(0) @binding(0)"_s);
+
+    expectNoError(
+        "@group(0) @binding(0) var<storage, read_write> big: array<u32>;"
+        "@group(0) @binding(0) var<storage, read_write> tiny: array<u32>;"
+        "@compute @workgroup_size(1) fn main() {"
+            "tiny[0] = arrayLength(&tiny);"
+        "}"_s);
+
+    expectNoError(
+        "@group(0) @binding(0) var<storage, read_write> big: array<u32>;"
+        "@group(0) @binding(0) var<storage, read_write> tiny: array<u32>;"
+        "@compute @workgroup_size(1) fn main() {"
+            "var big: u32 = 0u;"
+            "big = big + 1u;"
+            "tiny[0] = big;"
+        "}"_s);
+}
+
+TEST(WGSLTypeCheckingTests, DeclarationScope)
+{
+    expectTypeError(
+        "var<workgroup> w: u32;"
+        "@vertex fn main() -> @builtin(position) vec4<f32> {"
+            "var w: u32 = w;"
+            "return vec4<f32>(f32(w));"
+        "}"_s,
+        "var with `workgroup` address space cannot be used by `vertex` pipeline stage"_s);
+
+    expectNoError(
+        "fn f() -> u32 { var g: u32 = g(); return g; }"
+        "fn g() -> u32 { return 7u; }"
+        "@compute @workgroup_size(1) fn main() { _ = f(); }"_s);
+
+    expectNoError(
+        "fn f() -> u32 { var g: u32 = g; return g; }"
+        "var<private> g: u32 = 7u;"
+        "@compute @workgroup_size(1) fn main() { _ = f(); }"_s);
+
+    expectTypeError(
+        "fn f() -> u32 { var f: u32 = f(); return f; }"
+        "@compute @workgroup_size(1) fn main() { _ = f(); }"_s,
+        "encountered a dependency cycle: f -> f"_s);
 }
 
 TEST(WGSLTypeCheckingTests, Return)
@@ -852,11 +926,164 @@ TEST(WGSLTypeCheckingTests, Visibility)
         "fn f() { storageBarrier(); }"
         "@fragment fn main() { f(); }"_s,
         "built-in cannot be used by fragment pipeline stage"_s);
+
+    expectTypeError(
+        "fn f() { discard; }"
+        "@compute @workgroup_size(1) fn main() { f(); }"_s,
+        "discard statement cannot be used by compute pipeline stage"_s);
+
+    expectTypeError(
+        "fn f() { discard; }"
+        "@vertex fn main() -> @builtin(position) vec4f { f(); return vec4f(1); }"_s,
+        "discard statement cannot be used by vertex pipeline stage"_s);
 }
 
 TEST(WGSLTypeCheckingTests, While)
 {
     expectTypeError(fn("var i = 0; while (i) { }"_s), "while condition must be bool, got ref<function, i32, read_write>"_s);
+}
+
+TEST(WGSLTypeCheckingTests, OptionalConstantValueConversion)
+{
+    WGSL::OptionalConstantValue empty;
+    std::optional<WGSL::ConstantValue> converted;
+    converted = empty;
+    EXPECT_FALSE(converted.has_value());
+
+    WGSL::OptionalConstantValue three { WGSL::ConstantValue(3) };
+    converted = three;
+    ASSERT_TRUE(converted.has_value());
+    EXPECT_EQ(converted->integerValue(), 3);
+
+    expectNoError(fn("var a = array<f32, 3>(1.0, 2.0, 3.0); _ = a[0];"_s));
+    expectTypeError(
+        "override N = 3u;\n"
+        "@compute @workgroup_size(1) fn test() { var a = array<f32, N>(); }"_s,
+        "array must have constant size in order to be constructed"_s);
+}
+
+TEST(WGSLTypeCheckingTests, ShadowedBufferPointerLet)
+{
+    expectNoError(
+        "requires buffer_view;\n"
+        "@group(0) @binding(0) var<storage, read_write> b: buffer<16>;\n"
+        "var<private> x: u32;\n"
+        "fn helper(p: ptr<storage, buffer, read_write>) {\n"
+        "    {\n"
+        "        let p = p;\n"
+        "        *bufferView<u32>(p, 0) = 1u;\n"
+        "    }\n"
+        "    loop {\n"
+        "        let p = &x;\n"
+        "        *p = 1u;\n"
+        "        break;\n"
+        "    }\n"
+        "    *bufferView<u32>(p, 0) = 2u;\n"
+        "    let a = p;\n"
+        "    {\n"
+        "        let p = &x;\n"
+        "        *p = 2u;\n"
+        "        *bufferView<u32>(a, 0) = 3u;\n"
+        "    }\n"
+        "}\n"
+        "@compute @workgroup_size(1) fn main() {\n"
+        "    let p = &b;\n"
+        "    {\n"
+        "        let p = p;\n"
+        "        *bufferView<u32>(p, 0) = 2u;\n"
+        "        helper(p);\n"
+        "    }\n"
+        "}\n"_s);
+
+    expectStaticCheckErrorContaining(
+        "requires buffer_view;\n"
+        "@group(0) @binding(0) var<storage, read_write> smallBuf: buffer<8>;\n"
+        "@compute @workgroup_size(1) fn main() {\n"
+        "    midForward(&smallBuf);\n"
+        "}\n"
+        "fn midForward(p: ptr<storage, buffer, read_write>) {\n"
+        "    leafForward(p);\n"
+        "}\n"
+        "fn leafForward(q: ptr<storage, buffer, read_write>) {\n"
+        "    *bufferView<vec4<u32>>(q, 0u) = vec4<u32>(1u);\n"
+        "}\n"_s,
+        "buffer size (8) is smaller than minimum view size (16)"_s);
+
+    // Loop, for, continuing, and shadowed-parameter pointer lets must not leak or mis-attribute.
+    expectStaticCheckErrorContaining(
+        "requires buffer_view;\n"
+        "@group(0) @binding(0) var<storage, read_write> smallBuf: buffer<8>;\n"
+        "@group(0) @binding(1) var<storage, read_write> decoy: buffer;\n"
+        "fn f(p: ptr<storage, buffer, read_write>) {\n"
+        "    loop { let p = &decoy; break; }\n"
+        "    *bufferView<vec4<u32>>(p, 0u) = vec4<u32>(1u);\n"
+        "}\n"
+        "@compute @workgroup_size(1) fn main() { f(&smallBuf); }\n"_s,
+        "buffer size (8) is smaller than minimum view size (16)"_s);
+
+    expectStaticCheckErrorContaining(
+        "requires buffer_view;\n"
+        "@group(0) @binding(0) var<storage, read_write> smallBuf: buffer<8>;\n"
+        "@group(0) @binding(1) var<storage, read_write> decoy: buffer;\n"
+        "fn f(p: ptr<storage, buffer, read_write>) {\n"
+        "    for (let p = &decoy; false; ) { }\n"
+        "    *bufferView<vec4<u32>>(p, 0u) = vec4<u32>(1u);\n"
+        "}\n"
+        "@compute @workgroup_size(1) fn main() { f(&smallBuf); }\n"_s,
+        "buffer size (8) is smaller than minimum view size (16)"_s);
+
+    expectStaticCheckErrorContaining(
+        "requires buffer_view;\n"
+        "@group(0) @binding(0) var<storage, read_write> smallBuf: buffer<8>;\n"
+        "@group(0) @binding(1) var<storage, read_write> decoy: buffer;\n"
+        "fn f(p: ptr<storage, buffer, read_write>) {\n"
+        "    loop { break; continuing { let p = &decoy; } }\n"
+        "    *bufferView<vec4<u32>>(p, 0u) = vec4<u32>(1u);\n"
+        "}\n"
+        "@compute @workgroup_size(1) fn main() { f(&smallBuf); }\n"_s,
+        "buffer size (8) is smaller than minimum view size (16)"_s);
+
+    expectStaticCheckErrorContaining(
+        "requires buffer_view;\n"
+        "@group(0) @binding(0) var<storage, read_write> smallBuf: buffer<8>;\n"
+        "@group(0) @binding(1) var<storage, read_write> decoy: buffer;\n"
+        "fn f(p: ptr<storage, buffer, read_write>) {\n"
+        "    let a = p;\n"
+        "    {\n"
+        "        let p = &decoy;\n"
+        "        *bufferView<vec4<u32>>(a, 0u) = vec4<u32>(1u);\n"
+        "    }\n"
+        "}\n"
+        "@compute @workgroup_size(1) fn main() { f(&smallBuf); }\n"_s,
+        "buffer size (8) is smaller than minimum view size (16)"_s);
+}
+
+TEST(WGSLTypeCheckingTests, PointerCompositeUniformity)
+{
+    expectStaticCheckErrorContaining(
+        "requires buffer_view;\n"
+        "@group(0) @binding(0) var<storage, read_write> b: buffer;\n"
+        "@compute @workgroup_size(1) fn main() {\n"
+        "    if (bufferArrayView<array<u32>>(&b, 0, 64)[0] == 0u) { workgroupBarrier(); }\n"
+        "}\n"_s,
+        "workgroupBarrier"_s);
+
+    expectStaticCheckErrorContaining(
+        "requires buffer_view;\n"
+        "struct S { f: u32 };\n"
+        "@group(0) @binding(0) var<storage, read_write> b: buffer;\n"
+        "@compute @workgroup_size(1) fn main() {\n"
+        "    if (bufferView<S>(&b, 0).f == 0u) { workgroupBarrier(); }\n"
+        "}\n"_s,
+        "workgroupBarrier"_s);
+
+    expectStaticCheckErrorContaining(
+        "@group(0) @binding(0) var<storage, read_write> rw: array<u32, 4>;\n"
+        "@compute @workgroup_size(1) fn main() {\n"
+        "    let p = &rw;\n"
+        "    if (p[0] == 0u) { workgroupBarrier(); }\n"
+        "}\n"_s,
+        "workgroupBarrier"_s);
 }
 
 }

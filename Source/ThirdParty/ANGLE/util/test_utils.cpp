@@ -12,10 +12,12 @@
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
 
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <string_view>
 
 namespace angle
 {
@@ -149,6 +151,8 @@ void ProcessHandle::reset()
     }
 }
 
+namespace
+{
 bool ParseIntArgWithHandling(const char *flag,
                              int *argc,
                              char **argv,
@@ -182,18 +186,21 @@ bool ParseIntArgWithHandling(const char *flag,
     return handling == ArgHandling::Delete;
 }
 
-bool ParseIntArg(const char *flag, int *argc, char **argv, int argIndex, int *valueOut)
-{
-    return ParseIntArgWithHandling(flag, argc, argv, argIndex, valueOut, ArgHandling::Delete);
-}
-
-bool ParseFlag(const char *flag, int *argc, char **argv, int argIndex, bool *flagOut)
+bool ParseFlagWithHandling(const char *flag,
+                           int *argc,
+                           char **argv,
+                           int argIndex,
+                           bool *flagOut,
+                           ArgHandling handling)
 {
     if (ANGLE_UNSAFE_TODO(strcmp(flag, argv[argIndex])) == 0)
     {
         *flagOut = true;
-        DeleteArg(argc, argv, argIndex);
-        return true;
+        if (handling == ArgHandling::Delete)
+        {
+            DeleteArg(argc, argv, argIndex);
+            return true;
+        }
     }
     return false;
 }
@@ -215,11 +222,6 @@ bool ParseStringArgWithHandling(const char *flag,
     return handling == ArgHandling::Delete;
 }
 
-bool ParseStringArg(const char *flag, int *argc, char **argv, int argIndex, std::string *valueOut)
-{
-    return ParseStringArgWithHandling(flag, argc, argv, argIndex, valueOut, ArgHandling::Delete);
-}
-
 bool ParseCStringArgWithHandling(const char *flag,
                                  int *argc,
                                  char **argv,
@@ -237,10 +239,62 @@ bool ParseCStringArgWithHandling(const char *flag,
     // Note: return value is always false with ArgHandling::Preserve handling
     return handling == ArgHandling::Delete;
 }
+}  // anonymous namespace
 
-bool ParseCStringArg(const char *flag, int *argc, char **argv, int argIndex, const char **valueOut)
+bool ParseAndDeleteFlag(const char *flag, int *argc, char **argv, int argIndex, bool *flagOut)
+{
+    return ParseFlagWithHandling(flag, argc, argv, argIndex, flagOut, ArgHandling::Delete);
+}
+
+bool ParseAndDeleteIntArg(const char *flag, int *argc, char **argv, int argIndex, int *valueOut)
+{
+    return ParseIntArgWithHandling(flag, argc, argv, argIndex, valueOut, ArgHandling::Delete);
+}
+
+bool ParseAndDeleteStringArg(const char *flag,
+                             int *argc,
+                             char **argv,
+                             int argIndex,
+                             std::string *valueOut)
+{
+    return ParseStringArgWithHandling(flag, argc, argv, argIndex, valueOut, ArgHandling::Delete);
+}
+
+bool ParseAndDeleteCStringArg(const char *flag,
+                              int *argc,
+                              char **argv,
+                              int argIndex,
+                              const char **valueOut)
 {
     return ParseCStringArgWithHandling(flag, argc, argv, argIndex, valueOut, ArgHandling::Delete);
+}
+
+bool ParseAndPreserveFlag(const char *flag, int *argc, char **argv, int argIndex, bool *flagOut)
+{
+    return ParseFlagWithHandling(flag, argc, argv, argIndex, flagOut, ArgHandling::Preserve);
+}
+
+bool ParseAndPreserveIntArg(const char *flag, int *argc, char **argv, int argIndex, int *valueOut)
+{
+    return ParseIntArgWithHandling(flag, argc, argv, argIndex, valueOut, ArgHandling::Preserve);
+}
+
+bool ParseAndPreserveStringArg(const char *flag,
+                               int *argc,
+                               char **argv,
+                               int argIndex,
+                               std::string *valueOut)
+{
+    return ParseStringArgWithHandling(flag, argc, argv, argIndex, valueOut, ArgHandling::Preserve);
+}
+
+bool ParseAndPreserveCStringArg(const char *flag,
+                                int *argc,
+                                char **argv,
+                                int argIndex,
+                                const char **valueOut)
+{
+    return ParseCStringArgWithHandling(flag, argc, argv, argIndex, valueOut, ArgHandling::Preserve);
 }
 
 void AddArg(int *argc, char **argv, const char *arg)
@@ -285,5 +339,22 @@ uint32_t GetANGLEDeviceTypeFromArg(const char *useANGLEArg, uint32_t defaultDevi
         }
     }
     return defaultDeviceType;
+}
+
+bool IsStackTraceDisabled()
+{
+    // Allow suppressing stack backtraces in large test sweeps to avoid slow
+    // symbol resolution (addr2line on POSIX, StackWalker on Windows) on each
+    // test failure. Uses raw getenv() to avoid heap allocation in crash and
+    // signal handling contexts.
+    // Treats empty or "0" as enabled, and any other non-null value (e.g. "1")
+    // as disabled.
+    const char *env = getenv("ANGLE_DISABLE_STACK_TRACES");
+    if (env == nullptr)
+    {
+        return false;
+    }
+    std::string_view envView(env);
+    return !envView.empty() && envView != "0";
 }
 }  // namespace angle

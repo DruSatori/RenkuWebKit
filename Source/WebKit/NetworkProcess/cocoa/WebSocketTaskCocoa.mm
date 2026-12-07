@@ -33,6 +33,7 @@
 #import <WebCore/ResourceRequest.h>
 #import <WebCore/ResourceResponse.h>
 #import <WebCore/ThreadableWebSocketChannel.h>
+#import <pal/spi/cf/CFNetworkSPI.h>
 #import <wtf/BlockPtr.h>
 #import <wtf/TZoneMallocInlines.h>
 #import <wtf/cocoa/SpanCocoa.h>
@@ -43,22 +44,22 @@ using namespace WebCore;
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(WebSocketTask);
 
-Ref<WebSocketTask> WebSocketTask::create(NetworkSocketChannel& channel, WebPageProxyIdentifier webProxyPageID, std::optional<WebCore::FrameIdentifier> frameID, std::optional<WebCore::PageIdentifier> pageID, WeakPtr<SessionSet>&& sessionSet, const WebCore::ResourceRequest& request, const WebCore::ClientOrigin& clientOrigin, RetainPtr<NSURLSessionWebSocketTask>&& task, WebCore::StoredCredentialsPolicy storedCredentialsPolicy, IsInitiatedByDedicatedWorker isInitiatedByDedicatedWorker)
+Ref<WebSocketTask> WebSocketTask::create(NetworkSocketChannel& channel, WebPageProxyIdentifier webProxyPageID, std::optional<WebCore::FrameIdentifier> frameID, std::optional<WebCore::PageIdentifier> pageID, WeakPtr<SessionWrapper>&& sessionWrapper, const WebCore::ResourceRequest& request, const WebCore::ClientOrigin& clientOrigin, RetainPtr<NSURLSessionWebSocketTask>&& task, WebCore::StoredCredentialsPolicy storedCredentialsPolicy, IsInitiatedByWorker isInitiatedByWorker)
 {
-    return adoptRef(*new WebSocketTask(channel, webProxyPageID, frameID, pageID, WTF::move(sessionSet), request, clientOrigin, WTF::move(task), storedCredentialsPolicy, isInitiatedByDedicatedWorker));
+    return adoptRef(*new WebSocketTask(channel, webProxyPageID, frameID, pageID, WTF::move(sessionWrapper), request, clientOrigin, WTF::move(task), storedCredentialsPolicy, isInitiatedByWorker));
 }
 
-WebSocketTask::WebSocketTask(NetworkSocketChannel& channel, WebPageProxyIdentifier webProxyPageID, std::optional<FrameIdentifier> frameID, std::optional<PageIdentifier> pageID, WeakPtr<SessionSet>&& sessionSet, const WebCore::ResourceRequest& request, const WebCore::ClientOrigin& clientOrigin, RetainPtr<NSURLSessionWebSocketTask>&& task, WebCore::StoredCredentialsPolicy storedCredentialsPolicy, WebCore::IsInitiatedByDedicatedWorker isInitiatedByDedicatedWorker)
+WebSocketTask::WebSocketTask(NetworkSocketChannel& channel, WebPageProxyIdentifier webProxyPageID, std::optional<FrameIdentifier> frameID, std::optional<PageIdentifier> pageID, WeakPtr<SessionWrapper>&& sessionWrapper, const WebCore::ResourceRequest& request, const WebCore::ClientOrigin& clientOrigin, RetainPtr<NSURLSessionWebSocketTask>&& task, WebCore::StoredCredentialsPolicy storedCredentialsPolicy, WebCore::IsInitiatedByWorker isInitiatedByWorker)
     : NetworkTaskCocoa(protect(*channel.session()))
     , m_channel(channel)
     , m_task(WTF::move(task))
     , m_webProxyPageID(webProxyPageID)
     , m_frameID(frameID)
     , m_pageID(pageID)
-    , m_sessionSet(WTF::move(sessionSet))
+    , m_sessionWrapper(WTF::move(sessionWrapper))
     , m_partition(request.cachePartition())
     , m_storedCredentialsPolicy(storedCredentialsPolicy)
-    , m_isInitiatedByDedicatedWorker(isInitiatedByDedicatedWorker)
+    , m_isInitiatedByWorker(isInitiatedByWorker)
 {
     // We use topOrigin in case of service worker websocket connections, for which pageID does not link to a real page.
     // In that case, let's only call the callback for same origin loads.
@@ -69,12 +70,14 @@ WebSocketTask::WebSocketTask(NetworkSocketChannel& channel, WebPageProxyIdentifi
     if (storedCredentialsPolicy == WebCore::StoredCredentialsPolicy::EphemeralStateless)
         thirdPartyCookieBlockingDecision = WebCore::ThirdPartyCookieBlockingDecision::All;
     else if (CheckedPtr session = networkSession(); CheckedPtr networkStorageSession = session ? session->networkStorageSession() : nullptr)
-        thirdPartyCookieBlockingDecision = networkStorageSession->thirdPartyCookieBlockingDecisionForRequest(request, frameID, pageID, shouldRelaxThirdPartyCookieBlocking(), NetworkSession::isRequestToKnownCrossSiteTracker(request), m_isInitiatedByDedicatedWorker == IsInitiatedByDedicatedWorker::Yes);
-    if (WebCore::NetworkStorageSession::shouldBlockCookies(thirdPartyCookieBlockingDecision))
+        thirdPartyCookieBlockingDecision = networkStorageSession->thirdPartyCookieBlockingDecisionForRequest(request, frameID, webPageProxyID(), shouldRelaxThirdPartyCookieBlocking(), NetworkSession::isRequestToKnownCrossSiteTracker(request), m_isInitiatedByWorker == IsInitiatedByWorker::Yes);
+    if (NetworkStorageSession::shouldBlockCookies(thirdPartyCookieBlockingDecision))
         blockCookies();
 
+    // Enforcing SameSite cookie policy for WebSocket upgrade requests, independently of ITP.
+    updateTaskWithFirstPartyForSameSiteCookies(m_task.get(), request);
+
     readNextMessage();
-    protect(m_channel)->didSendHandshakeRequest(ResourceRequest { [m_task currentRequest] });
 
 #if ENABLE(OPT_IN_PARTITIONED_COOKIES) && defined(CFN_COOKIE_ACCEPTS_POLICY_PARTITION) && CFN_COOKIE_ACCEPTS_POLICY_PARTITION
     updateTaskWithStoragePartitionIdentifier(request);
@@ -97,6 +100,7 @@ void WebSocketTask::readNextMessage()
                 return;
 
             if (!protectedThis->m_receivedDidConnect) {
+                protectedThis->reportHandshakeRequest();
                 ResourceResponse response { [protectedThis->m_task response] };
                 if (!response.isNull())
                     channel->didReceiveHandshakeResponse(WTF::move(response));
@@ -115,6 +119,18 @@ void WebSocketTask::readNextMessage()
     }).get()];
 }
 
+void WebSocketTask::reportHandshakeRequest()
+{
+    if (m_didReportHandshakeRequest)
+        return;
+    m_didReportHandshakeRequest = true;
+
+    // currentRequest can omit headers added while composing a WebSocket handshake.
+    // Prefer the transaction request, which represents the request sent by the loader.
+    RetainPtr request = [m_task _incompleteTaskMetrics].transactionMetrics.lastObject.request ?: [m_task currentRequest];
+    protect(m_channel)->didSendHandshakeRequest(ResourceRequest { request });
+}
+
 void WebSocketTask::cancel()
 {
     [m_task cancel];
@@ -127,6 +143,8 @@ void WebSocketTask::resume()
 
 void WebSocketTask::didConnect(const String& protocol)
 {
+    reportHandshakeRequest();
+
     String extensionsValue;
     RetainPtr response = [m_task response];
     if (RetainPtr httpResponse  = dynamic_objc_cast<NSHTTPURLResponse>(response.get()))
@@ -143,6 +161,7 @@ void WebSocketTask::didClose(unsigned short code, const String& reason)
     if (m_receivedDidClose)
         return;
 
+    reportHandshakeRequest();
     m_receivedDidClose = true;
     protect(m_channel)->didClose(code, reason);
 }
@@ -173,7 +192,7 @@ void WebSocketTask::close(int32_t code, const String& reason)
 {
     if (code == WebCore::ThreadableWebSocketChannel::CloseEventCodeNotSpecified)
         code = NSURLSessionWebSocketCloseCodeInvalid;
-    auto utf8 = reason.utf8();
+    auto utf8 = makeUTF8CString(reason);
     RetainPtr nsData = toNSData(byteCast<uint8_t>(utf8.span()));
     if ([m_task respondsToSelector:@selector(_sendCloseCode:reason:)]) {
         [m_task _sendCloseCode:(NSURLSessionWebSocketCloseCode)code reason:nsData.get()];
@@ -190,6 +209,11 @@ WebSocketTask::TaskIdentifier WebSocketTask::identifier() const
 NetworkSessionCocoa* WebSocketTask::networkSession()
 {
     return downcast<NetworkSessionCocoa>(m_channel->session());
+}
+
+bool WebSocketTask::isInitiatedByWorker() const
+{
+    return m_isInitiatedByWorker == IsInitiatedByWorker::Yes;
 }
 
 NSURLSessionTask* WebSocketTask::task() const

@@ -26,6 +26,9 @@
 #include "config.h"
 #include "UserContentURLPattern.h"
 
+#include "PublicSuffixStore.h"
+#include "RegistrableDomain.h"
+#include <wtf/Borrow.h>
 #include <wtf/NeverDestroyed.h>
 #include <wtf/StdLibExtras.h>
 #include <wtf/URL.h>
@@ -89,6 +92,27 @@ UserContentURLPattern::UserContentURLPattern(StringView scheme, StringView host,
     m_error = Error::None;
 }
 
+std::optional<RegistrableDomain> UserContentURLPattern::siteMatchedByPatterns(const Vector<UserContentURLPattern>& patterns)
+{
+    std::optional<RegistrableDomain> site;
+    for (auto& pattern : borrow(patterns)) {
+        if (!pattern.isValid())
+            continue;
+
+        if (pattern.matchAllHosts() || PublicSuffixStore::singleton().isPublicSuffix(pattern.host()))
+            return std::nullopt;
+
+        if (pattern.host().isEmpty())
+            continue;
+
+        auto patternSite = RegistrableDomain::uncheckedCreateFromHost(pattern.host());
+        if (site && *site != patternSite)
+            return std::nullopt;
+        site = WTF::move(patternSite);
+    }
+    return site;
+}
+
 bool UserContentURLPattern::operator==(const UserContentURLPattern& other) const
 {
     return this == &other || (m_error == other.m_error && m_matchSubdomains == other.m_matchSubdomains
@@ -101,7 +125,7 @@ bool UserContentURLPattern::matchesPatterns(const URL& url, const Vector<String>
     // If there is no allowlist at all, then all URLs are assumed to be in the allowlist.
     bool matchesAllowlist = allowlist.isEmpty();
     if (!matchesAllowlist) {
-        for (auto& entry : allowlist) {
+        for (auto& entry : borrow(allowlist)) {
             UserContentURLPattern contentPattern(entry);
             if (contentPattern.matches(url)) {
                 matchesAllowlist = true;
@@ -112,7 +136,7 @@ bool UserContentURLPattern::matchesPatterns(const URL& url, const Vector<String>
 
     bool matchesBlocklist = false;
     if (!blocklist.isEmpty()) {
-        for (auto& entry : blocklist) {
+        for (auto& entry : borrow(blocklist)) {
             UserContentURLPattern contentPattern(entry);
             if (contentPattern.matches(url)) {
                 matchesBlocklist = true;
@@ -259,10 +283,10 @@ struct MatchTester {
     {
     }
 
-    bool NODELETE testStringFinished() const { return m_testIndex >= m_test.length(); }
-    bool NODELETE patternStringFinished() const { return m_patternIndex >= m_pattern.length(); }
+    NODELETE bool testStringFinished() const { return m_testIndex >= m_test.length(); }
+    NODELETE bool patternStringFinished() const { return m_patternIndex >= m_pattern.length(); }
 
-    void NODELETE eatWildcard()
+    NODELETE void eatWildcard()
     {
         while (!patternStringFinished()) {
             if (m_pattern[m_patternIndex] != '*')
@@ -271,7 +295,7 @@ struct MatchTester {
         }
     }
 
-    void NODELETE eatSameChars()
+    NODELETE void eatSameChars()
     {
         while (!patternStringFinished() && !testStringFinished()) {
             if (m_pattern[m_patternIndex] == '*')
@@ -283,7 +307,7 @@ struct MatchTester {
         }
     }
 
-    bool NODELETE test()
+    NODELETE bool test()
     {
         // Eat all the matching chars.
         eatSameChars();

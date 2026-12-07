@@ -20,7 +20,7 @@
  * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
  * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
  * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE. 
+ * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
 #pragma once
@@ -36,7 +36,7 @@
 
 namespace WebCore {
 
-class DestinationColorSpace;
+class ColorSpace;
 class HTMLImageLoader;
 class ImageBuffer;
 class RenderVideo;
@@ -79,7 +79,7 @@ public:
     void requestFullscreen(FullscreenOptions&&, RefPtr<DeferredPromise>&&) override;
 #endif
 
-    RefPtr<ImageBuffer> createBufferForPainting(const FloatSize&, RenderingMode, const DestinationColorSpace&, ImageBufferFormat) const;
+    RefPtr<ImageBuffer> createBufferForPainting(const FloatSize&, RenderingMode, const ColorSpace&, ImageBufferFormat) const;
 
     // Used by render painting. Best effort, only paint if we already have an image generator or video output available.
     void paint(GraphicsContext&, const FloatRect&);
@@ -92,32 +92,32 @@ public:
     WEBCORE_EXPORT RefPtr<ShareableBitmap> bitmapImageForCurrentTimeSync() const;
     using BitmapImagePromise = MediaPlayer::BitmapImagePromise;
     WEBCORE_EXPORT Ref<BitmapImagePromise> bitmapImageForCurrentTime() const;
-    std::optional<DestinationColorSpace> colorSpace() const;
+    std::optional<ColorSpace> colorSpace() const;
 
     WEBCORE_EXPORT bool shouldDisplayPosterImage() const;
 
     URL posterImageURL() const;
-    RenderPtr<RenderElement> createElementRenderer(Style::ComputedStyle&&, const RenderTreePosition&) final;
+    RenderPtr<RenderElement> createElementRenderer(UniqueRef<Style::ComputedStyle>&&, const RenderTreePosition&) final;
     bool isReplaced(const Style::ComputedStyle* = nullptr) const final { return true; }
 
 #if ENABLE(VIDEO_PRESENTATION_MODE)
     enum class VideoPresentationMode { Inline, Fullscreen, PictureInPicture, InWindow };
-    static VideoPresentationMode NODELETE toPresentationMode(HTMLMediaElementEnums::VideoFullscreenMode);
+    NODELETE static VideoPresentationMode toPresentationMode(HTMLMediaElementEnums::VideoFullscreenMode);
     WEBCORE_EXPORT bool webkitSupportsPresentationMode(VideoPresentationMode) const;
-    VideoPresentationMode NODELETE webkitPresentationMode() const;
-    VideoPresentationMode NODELETE webkitPresentationModeForBindings() const;
+    NODELETE VideoPresentationMode webkitPresentationMode() const;
+    NODELETE VideoPresentationMode webkitPresentationModeForBindings() const;
     void webkitSetPresentationMode(VideoPresentationMode);
 
     WEBCORE_EXPORT void setPresentationMode(VideoPresentationMode);
     WEBCORE_EXPORT void didEnterFullscreenOrPictureInPicture(const FloatSize&);
     WEBCORE_EXPORT void didExitFullscreenOrPictureInPicture();
-    WEBCORE_EXPORT bool NODELETE isChangingPresentationMode() const;
+    NODELETE WEBCORE_EXPORT bool isChangingPresentationMode() const;
     WEBCORE_EXPORT void setPresentationModeIgnoringPermissionsPolicy(VideoPresentationMode);
 
     void setVideoFullscreenFrame(const FloatRect&) final;
 
 #if ENABLE(PICTURE_IN_PICTURE_API)
-    void NODELETE setPictureInPictureObserver(PictureInPictureObserver*);
+    NODELETE void setPictureInPictureObserver(PictureInPictureObserver*);
 #endif
 #endif
 
@@ -146,14 +146,32 @@ public:
     WEBCORE_EXPORT void didEnterExternalPlayback();
     WEBCORE_EXPORT void didExitExternalPlayback();
     bool isInExternalPlayback() const { return m_isInExternalPlayback; };
+#else
+    bool isInExternalPlayback() const { return false; }
 #endif
 
     // ActiveDOMObject
     void suspend(ReasonForSuspension) final;
     void stop() final;
 
-    bool isIntersectingViewport() const final { return m_isIntersectingViewport; }
-    void viewportIntersectionChanged(bool isIntersecting);
+    static constexpr double defaultSpatialCameraFieldOfView = 80;
+
+    double defaultYaw() const;
+    double defaultPitch() const;
+    double defaultFieldOfView() const;
+
+    double yaw() const;
+    double pitch() const;
+    double fieldOfView() const;
+    void setYaw(double);
+    void setPitch(double);
+    void setFieldOfView(double);
+    void spatialCameraDidMove(double yaw, double pitch, double fieldOfView);
+
+    bool isSpatialVideoRendererActive() const { return m_spatialVideoRendererActive; }
+    void setSpatialVideoRendererActive(bool);
+
+    bool hasSpatialVideoProjection() const;
 
 private:
     friend class HTMLVideoElementPictureInPicture;
@@ -161,6 +179,9 @@ private:
 
     void scheduleResizeEvent(const FloatSize&) final;
     void scheduleResizeEventIfSizeChanged(const FloatSize&) final;
+#if ENABLE(LINEAR_MEDIA_PLAYER)
+    void scheduleExternalPlaybackChangedEventIfNeeded();
+#endif
     bool rendererIsNeeded(const Style::ComputedStyle&) final;
     void didAttachRenderers() final;
     void attributeChanged(const QualifiedName&, const AtomString& oldValue, const AtomString& newValue, AttributeModificationReason) final;
@@ -169,10 +190,16 @@ private:
     bool isVideo() const final { return true; }
     bool hasVideo() const final { return player() && protect(player())->hasVideo(); }
     bool supportsFullscreen(HTMLMediaElementEnums::VideoFullscreenMode) const final;
-    bool NODELETE isURLAttribute(const Attribute&) const final;
+    NODELETE bool isURLAttribute(const Attribute&) const final;
     String imageSourceURL() const final;
 
     void didMoveToNewDocument(Document& oldDocument, Document& newDocument) final;
+
+    void runLazyLoadResumptionSteps() final;
+    void viewportIntersectionChanged() final;
+    bool tracksViewportIntersection() const final { return true; }
+    void loadDeferredPosterImage();
+    void resumePosterLoadIfAlreadyVisible();
 
     bool hasAvailableVideoFrame() const;
     void mediaPlayerFirstVideoFrameAvailable() final;
@@ -193,6 +220,11 @@ private:
     AtomString m_defaultPosterURL;
 
     FloatSize m_lastReportedNaturalSize { };
+
+    std::optional<double> m_cameraYaw;
+    std::optional<double> m_cameraPitch;
+    std::optional<double> m_cameraFieldOfView;
+    bool m_spatialVideoRendererActive { false };
 
     bool m_renderingCanBeAccelerated { false };
 
@@ -219,7 +251,6 @@ private:
     Vector<UniqueRef<VideoFrameRequest>> m_videoFrameRequests;
     Vector<UniqueRef<VideoFrameRequest>> m_servicedVideoFrameRequests;
     unsigned m_nextVideoFrameRequestIndex { 0 };
-    bool m_isIntersectingViewport { false };
 
 #if USE(GSTREAMER)
     bool m_enableGStreamerHolePunching { false };

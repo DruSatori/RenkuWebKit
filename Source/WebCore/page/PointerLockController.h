@@ -62,16 +62,16 @@ public:
     ~PointerLockController();
     void requestPointerLock(Element* target, PointerLockOptions&&, Ref<DeferredPromise>&&);
 
-    void NODELETE ref() const;
-    void deref() const;
+    NODELETE WEBCORE_EXPORT void ref() const;
+    WEBCORE_EXPORT void deref() const;
 
     void requestPointerUnlock();
     void requestPointerUnlockAndForceCursorVisible();
     void elementWasRemoved(Element&);
     void documentDetached(Document&);
-    bool NODELETE isLocked() const;
-    WEBCORE_EXPORT bool NODELETE lockPending() const;
-    WEBCORE_EXPORT Element* NODELETE element() const;
+    NODELETE bool isLocked() const;
+    NODELETE WEBCORE_EXPORT bool lockPending() const;
+    NODELETE WEBCORE_EXPORT Element* element() const;
 
     WEBCORE_EXPORT void didAcquirePointerLock();
     WEBCORE_EXPORT void didNotAcquirePointerLock();

@@ -25,6 +25,8 @@
 
 #pragma once
 
+#include <wtf/Platform.h>
+
 #if ENABLE(ATTACHMENT_ELEMENT)
 
 #include "APIObject.h"
@@ -49,6 +51,7 @@ class FragmentedSharedBuffer;
 
 namespace WebKit {
 class WebPageProxy;
+class WebProcessProxy;
 }
 
 namespace API {
@@ -69,7 +72,7 @@ public:
 #if PLATFORM(COCOA)
     void cloneFileWrapperTo(Attachment&);
     bool shouldUseFileWrapperIconForDirectory() const;
-    void doWithFileWrapper(NOESCAPE Function<void(NSFileWrapper *)>&&) const;
+    void doWithFileWrapper(NOESCAPE const Function<void(NSFileWrapper *)>&) const;
     void setFileWrapper(NSFileWrapper *);
     void setFileWrapperAndUpdateContentType(NSFileWrapper *, NSString *contentType);
     WTF::String utiType() const;
@@ -100,6 +103,11 @@ public:
     RefPtr<WebCore::SharedBuffer> createSerializedRepresentation() const;
     void updateFromSerializedRepresentation(Ref<WebCore::SharedBuffer>&&, const WTF::String& contentType);
 
+    // The web process whose document contains the attachment's element. With site isolation, this can be
+    // a process other than the main frame's.
+    RefPtr<WebKit::WebProcessProxy> owningProcess() const;
+    void setOwningProcess(WebKit::WebProcessProxy&);
+
 private:
     explicit Attachment(const WTF::String& identifier, WebKit::WebPageProxy&);
 
@@ -111,14 +119,27 @@ private:
     WTF::String m_filePath;
     WTF::String m_contentType;
     WeakPtr<WebKit::WebPageProxy> m_webPage;
+    WeakPtr<WebKit::WebProcessProxy> m_owningProcess;
     InsertionState m_insertionState { InsertionState::NotInserted };
     WebCore::AttachmentAssociatedElementType m_associatedElementType { WebCore::AttachmentAssociatedElementType::None };
 #if PLATFORM(COCOA)
     bool m_isCreatedFromSerializedRepresentation { false };
 #endif
-};
+} DERIVED_CLASS_SWIFT_SHARED_REFERENCE(refAttachment, derefAttachment);
 
 } // namespace API
+
+#if !ENABLE(SWIFT_BASE_CLASS_ANNOTATIONS)
+inline void refAttachment(API::Attachment* WTF_NONNULL obj)
+{
+    obj->ref();
+}
+
+inline void derefAttachment(API::Attachment* WTF_NONNULL obj)
+{
+    obj->deref();
+}
+#endif
 
 SPECIALIZE_TYPE_TRAITS_API_OBJECT(Attachment);
 

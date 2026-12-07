@@ -209,9 +209,11 @@ const aliases = {
     'int': 'uint32_t',
     'unsigned': 'uint32_t',
     'char': 'uint8_t',
+    'char8_t': 'uint8_t',
     'pid_t': 'uint32_t',
     'unsigned short': 'uint16_t',
     'unsigned char': 'uint8_t',
+    'long': 'int64_t',
     'long long': 'int64_t',
     'unsigned long long': 'uint64_t',
     'short': 'int16_t',
@@ -245,12 +247,12 @@ const aliases = {
     'CGColorSpaceRef': 'WebKit::CoreIPCCGColorSpace'
 }
 
-// A DestinationColorSpace holding sRGB. Under USE(CG) it is a structured variant; under
+// A ColorSpace holding sRGB. Under USE(CG) it is a structured variant; under
 // USE(SKIA) sk_sp<SkColorSpace> crosses IPC as the bytes SkColorSpace::serialize() produces,
 // which IPC.serializedSRGBColorSpace() obtains from the real serializer.
 export function sRGBColorSpace() {
     if ('WebKit::CoreIPCCGColorSpace' in CoreIPC.typeInfo)
-        return { serializableColorSpace: { alias: { optionalValue: { m_cgColorSpace: { alias: { variantType: 'WebCore::ColorSpace', variant: 19 } } } } } }; // WebCore::ColorSpace::SRGB
+        return { serializableColorSpace: { alias: { optionalValue: { m_cgColorSpace: { alias: { variantType: 'WebCore::ColorSpaceName', variant: 19 } } } } } }; // WebCore::ColorSpaceName::SRGB
 
     if ('sk_sp<SkColorSpace>' in CoreIPC.typeInfo)
         return { serializableColorSpace: { alias: { dataReference: IPC.serializedSRGBColorSpace() } } };
@@ -595,6 +597,7 @@ export class ArgumentSerializer {
                     return ArgumentSerializer.serializeHashMap(innerType, argument);
                 case 'Ref':
                 case 'UniqueRef':
+                case 'IPC::Untrusted':
                     return ArgumentSerializer.serializeArgument({type: innerType, name: argumentDefinition.name}, argument);
                 default:
                     // A wrapper class such as sk_sp<SkColorSpace> is a template, but the
@@ -612,7 +615,7 @@ export class ArgumentSerializer {
             if (typeof argument != 'number' && typeof argument != 'bigint') {
                 throw new SerializationError(`Identifier of type ${ argumentDefinition.type } is not a number`);
             }
-            if (argument < MIN_INT64 || argument > MAX_INT64) {
+            if (argument < MIN_UINT || argument > MAX_UINT64) {
                 throw new SerializationError(`Identifier value (${ argumentDefinition.name }) of type ${ argumentDefinition.type } is out-of-bounds.`);
             }
             // magic object identifier for WebGL hotpatches
@@ -1088,6 +1091,7 @@ export class ArgumentParser {
                 case 'std::vector':
                 case 'ArrayReference':
                 case 'Span':
+                case 'FixedVector':
                 case 'Vector': {
                     const [newPosition, values] = ArgumentParser.parseVector(buffer, position, innerType, false);
                     return [newPosition, {parsedType: argumentDefinition.type, parsedValue: values}];
@@ -1123,7 +1127,8 @@ export class ArgumentParser {
                     return [newPosition, {parsedType: argumentDefinition.type, parsedValue: value}]
                 }
                 case 'Ref':
-                case 'UniqueRef': {
+                case 'UniqueRef':
+                case 'IPC::Untrusted': {
                     return ArgumentParser.parseArgument(buffer, position, {type: innerType, name: argumentDefinition.name});
                 }
                 case 'HashMap':
@@ -1223,6 +1228,8 @@ export class ArgumentParser {
                 return [position, {parsedValue: null, parsedType: 'std::nullptr_t'}];
             case 'std::monostate':
                 return [position, {parsedValue: null, parsedType: 'std::monostate'}];
+            case 'MachSendRight':
+                return [position, {parsedValue: null, parsedType: 'MachSendRight'}];
         }
         return undefined;
     }

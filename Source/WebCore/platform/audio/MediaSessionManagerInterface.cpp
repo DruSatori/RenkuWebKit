@@ -29,7 +29,6 @@
 #include "AudioSession.h"
 #include "Document.h"
 #include "Logging.h"
-#include "MediaSessionManagerClient.h"
 #include "NowPlayingInfo.h"
 #include "Page.h"
 #include "PlatformMediaSession.h"
@@ -49,27 +48,8 @@ namespace WebCore {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(MediaSessionManagerInterface);
 
-class PageMediaSessionManagerClient final : public MediaSessionManagerClient {
-    WTF_MAKE_TZONE_ALLOCATED(PageMediaSessionManagerClient);
-public:
-    explicit PageMediaSessionManagerClient(std::optional<PageIdentifier> pageIdentifier)
-        : m_pageIdentifier(pageIdentifier) { }
-
-private:
-    void hasActiveNowPlayingSessionChanged(PlatformMediaSessionInterface*) final
-    {
-        if (RefPtr page = m_pageIdentifier ? Page::fromPageIdentifier(*m_pageIdentifier) : nullptr)
-            page->hasActiveNowPlayingSessionChanged();
-    }
-
-    Markable<PageIdentifier> m_pageIdentifier;
-};
-
-WTF_MAKE_TZONE_ALLOCATED_IMPL(PageMediaSessionManagerClient);
-
 MediaSessionManagerInterface::MediaSessionManagerInterface(std::optional<PageIdentifier> pageIdentifier)
     : m_pageIdentifier(pageIdentifier)
-    , m_client(makeUnique<PageMediaSessionManagerClient>(pageIdentifier))
 #if !RELEASE_LOG_DISABLED
     , m_stateLogTimer(makeUniqueRef<Timer>(*this, &MediaSessionManagerInterface::dumpSessionStates))
     , m_logger(AggregateLogger::create(this))
@@ -77,22 +57,12 @@ MediaSessionManagerInterface::MediaSessionManagerInterface(std::optional<PageIde
 {
 }
 
-MediaSessionManagerClient& MediaSessionManagerInterface::client() const
-{
-    return *m_client;
-}
-
-void MediaSessionManagerInterface::setClient(std::unique_ptr<MediaSessionManagerClient>&& client)
-{
-    m_client = WTF::move(client);
-}
-
 MediaSessionManagerInterface::~MediaSessionManagerInterface()
 {
     m_taskGroup.cancel();
 }
 
-static inline unsigned NODELETE indexFromMediaType(PlatformMediaSession::MediaType type)
+NODELETE static inline unsigned indexFromMediaType(PlatformMediaSession::MediaType type)
 {
     return static_cast<unsigned>(type);
 }
@@ -120,7 +90,7 @@ WeakPtr<PlatformMediaSessionInterface> MediaSessionManagerInterface::firstSessio
 
 void MediaSessionManagerInterface::forEachMatchingSession(NOESCAPE const Function<bool(const PlatformMediaSessionInterface&)>& predicate, NOESCAPE const Function<void(PlatformMediaSessionInterface&)>& callback)
 {
-    for (auto& session : sessionsMatching(predicate)) {
+    for (RefPtr session : sessionsMatching(predicate)) {
         ASSERT(session);
         if (session)
             callback(*session);
@@ -133,7 +103,7 @@ void MediaSessionManagerInterface::forEachSessionInGroup(std::optional<MediaSess
         return;
 
     forEachMatchingSession([mediaSessionGroupIdentifier = *mediaSessionGroupIdentifier](auto& session) {
-        return session.client().mediaSessionGroupIdentifier() == mediaSessionGroupIdentifier;
+        return protect(session.client())->mediaSessionGroupIdentifier() == mediaSessionGroupIdentifier;
     }, [&callback](auto& session) {
         callback(session);
     });
@@ -251,6 +221,23 @@ void MediaSessionManagerInterface::updateNowPlayingInfoIfNecessary()
     scheduleSessionStatusUpdate();
 }
 
+void MediaSessionManagerInterface::scheduleSessionStatusUpdate()
+{
+    if (m_sessionStatusUpdateIsPending)
+        return;
+
+    m_sessionStatusUpdateIsPending = true;
+    enqueueTaskOnMainThread([this, protectedThis = Ref { *this }] {
+        m_sessionStatusUpdateIsPending = false;
+        ++m_sessionStatusUpdateCountForTesting;
+        performSessionStatusUpdate();
+    });
+}
+
+void MediaSessionManagerInterface::performSessionStatusUpdate()
+{
+}
+
 void MediaSessionManagerInterface::updateNowPlayingInfo()
 {
     updateNowPlayingInfoIfNecessary();
@@ -288,21 +275,6 @@ void MediaSessionManagerInterface::nowPlayingMetadataChanged(const NowPlayingMet
     m_nowPlayingMetadataObservers.forEach([&] (auto& observer) {
         observer(metadata);
     });
-}
-
-bool MediaSessionManagerInterface::hasActiveNowPlayingSessionInGroup(std::optional<MediaSessionGroupIdentifier> mediaSessionGroupIdentifier)
-{
-    bool hasActiveNowPlayingSession = false;
-
-#if ENABLE(VIDEO) || ENABLE(WEB_AUDIO)
-    forEachSessionInGroup(mediaSessionGroupIdentifier, [&](auto& session) {
-        hasActiveNowPlayingSession |= session.isActiveNowPlayingSession();
-    });
-#else
-    UNUSED_PARAM(mediaSessionGroupIdentifier);
-#endif
-
-    return hasActiveNowPlayingSession;
 }
 
 void MediaSessionManagerInterface::enqueueTaskOnMainThread(Function<void()>&& task)
@@ -412,7 +384,7 @@ void MediaSessionManagerInterface::processWillSuspend()
 
 #if ENABLE(VIDEO) || ENABLE(WEB_AUDIO)
     forEachSession([&] (auto& session) {
-        session.client().processIsSuspendedChanged();
+        protect(session.client())->processIsSuspendedChanged();
     });
 #endif
 
@@ -433,7 +405,7 @@ void MediaSessionManagerInterface::processDidResume()
 
 #if ENABLE(VIDEO) || ENABLE(WEB_AUDIO)
     forEachSession([&] (auto& session) {
-        session.client().processIsSuspendedChanged();
+        protect(session.client())->processIsSuspendedChanged();
     });
 #endif
 
@@ -682,6 +654,11 @@ void MediaSessionManagerInterface::enforceConcurrentPlaybackRestriction(Platform
 #endif
 }
 
+void MediaSessionManagerInterface::sessionCanProduceAudioChangedWhilePlaying(PlatformMediaSessionInterface& session)
+{
+    enforceConcurrentPlaybackRestriction(session);
+}
+
 void MediaSessionManagerInterface::sessionWillEndPlayback(PlatformMediaSessionInterface& pausingSession, DelayCallingUpdateNowPlaying)
 {
 #if ENABLE(VIDEO) || ENABLE(WEB_AUDIO)
@@ -813,28 +790,40 @@ int MediaSessionManagerInterface::countActiveAudioCaptureSources()
     return count;
 }
 
-void MediaSessionManagerInterface::processDidReceiveRemoteControlCommand(PlatformMediaSession::RemoteControlCommandType command, const PlatformMediaSession::RemoteCommandArgument& argument)
+bool MediaSessionManagerInterface::processDidReceiveRemoteControlCommand(PlatformMediaSession::RemoteControlCommandType command, const PlatformMediaSession::RemoteCommandArgument& argument, std::optional<MediaSessionIdentifier> targetSession)
 {
-#if ENABLE(VIDEO) || ENABLE(audio)
+#if ENABLE(VIDEO) || ENABLE(WEB_AUDIO)
     RefPtr<PlatformMediaSessionInterface> activeSession;
-    for (auto& weakSession : copySessionsToVector()) {
-        RefPtr session = weakSession.get();
-        if (!session || !session->canReceiveRemoteControlCommands())
-            continue;
+    if (targetSession) {
+        // A NowPlaying owner elected across processes; deliver only to that session (this manager may not own it).
+        activeSession = firstSessionMatching([&](auto& session) {
+            return session.mediaSessionIdentifier() == *targetSession && session.canReceiveRemoteControlCommands();
+        }).get();
+    } else {
+        for (auto& weakSession : copySessionsToVector()) {
+            RefPtr session = weakSession.get();
+            if (!session || !session->canReceiveRemoteControlCommands())
+                continue;
 
-        if (session->isNowPlayingEligible()) {
-            activeSession = WTF::move(session);
-            break;
+            if (session->isNowPlayingEligible()) {
+                activeSession = WTF::move(session);
+                break;
+            }
+            if (!activeSession)
+                activeSession = WTF::move(session);
         }
-        if (!activeSession)
-            activeSession = WTF::move(session);
     }
 
-    if (activeSession)
-        activeSession->didReceiveRemoteControlCommand(command, argument);
+    if (!activeSession)
+        return false;
+
+    activeSession->didReceiveRemoteControlCommand(command, argument);
+    return true;
 #else
     UNUSED_PARAM(command);
     UNUSED_PARAM(argument);
+    UNUSED_PARAM(targetSession);
+    return false;
 #endif
 }
 
@@ -899,7 +888,7 @@ void MediaSessionManagerInterface::removeSession(PlatformMediaSessionInterface& 
 
 bool MediaSessionManagerInterface::hasNoSession() const
 {
-    return sessions().isEmptyIgnoringNullReferences();
+    return sessions().computeIsEmpty();
 }
 
 bool MediaSessionManagerInterface::computeSupportsSeeking() const

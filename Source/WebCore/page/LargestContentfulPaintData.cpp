@@ -41,7 +41,6 @@
 #include "RenderBlockFlow.h"
 #include "RenderBox.h"
 #include "RenderElementInlines.h"
-#include "RenderInline.h"
 #include "RenderLayer.h"
 #include "RenderLayerInlines.h"
 #include "RenderLineBreak.h"
@@ -50,7 +49,7 @@
 #include "RenderSVGImage.h"
 #include "RenderText.h"
 #include "RenderView.h"
-#include "VisibleRectContext.h"
+#include <wtf/Borrow.h>
 #include <wtf/CheckedRef.h>
 #include <wtf/Ref.h>
 #include <wtf/text/TextStream.h>
@@ -129,11 +128,12 @@ std::optional<float> LargestContentfulPaintData::effectiveVisualArea(const Eleme
         auto intersectingContentRect = intersection(absoluteContentRect, intersectionRect);
         area = intersectingContentRect.area();
 
-        auto naturalSize = image->imageSizeForRenderer(renderer.get(), 1);
-        if (naturalSize.isEmpty())
+        auto naturalDimensions = image->naturalDimensions();
+        auto naturalArea = naturalDimensions.width.value_or(0) * naturalDimensions.height.value_or(0);
+        if (!naturalArea)
             return { };
 
-        auto scaleFactor = absoluteContentRect.area() / FloatSize { naturalSize }.area();
+        auto scaleFactor = absoluteContentRect.area() / naturalArea;
         if (scaleFactor > 1)
             area /= scaleFactor;
 
@@ -243,7 +243,8 @@ RefPtr<LargestContentfulPaint> LargestContentfulPaintData::generateLargestConten
             if (findIndex == notFound)
                 continue;
 
-            auto& imageData = lcpData.imageData[findIndex];
+            Borrow borrowedImageData = lcpData.imageData;
+            auto& imageData = borrowedImageData[findIndex];
             if (imageData.rect.isEmpty())
                 continue;
 
@@ -270,7 +271,6 @@ RefPtr<LargestContentfulPaint> LargestContentfulPaintData::generateLargestConten
     return std::exchange(m_pendingEntry, nullptr);
 }
 
-// This is a simplified version of IntersectionObserver::computeIntersectionState(). Some code should be shared.
 FloatRect LargestContentfulPaintData::computeViewportIntersectionRect(Element& element, FloatRect localRect)
 {
     RefPtr frameView = element.document().view();
@@ -281,31 +281,12 @@ FloatRect LargestContentfulPaintData::computeViewportIntersectionRect(Element& e
     if (!targetRenderer)
         return { };
 
-    if (targetRenderer->isSkippedContent())
+    auto clippedBounds = targetRenderer->computeClippedRectInContentCoordinates(LayoutRect { localRect });
+    if (!clippedBounds)
         return { };
 
-    CheckedPtr rootRenderer = frameView->renderView();
-    auto layoutViewport = frameView->layoutViewportRect();
-
-    auto localTargetBounds = LayoutRect { localRect };
-    auto absoluteRects = targetRenderer->computeVisibleRectsInContainer(
-        { localTargetBounds },
-        &protect(targetRenderer->view()).get(),
-        {
-            .options = {
-                VisibleRectContext::Option::UseEdgeInclusiveIntersection,
-                VisibleRectContext::Option::ApplyCompositedClips,
-                VisibleRectContext::Option::ApplyCompositedContainerScrolls
-            },
-        },
-        { }
-    );
-
-    if (!absoluteRects)
-        return { };
-
-    auto intersectionRect = layoutViewport;
-    intersectionRect.edgeInclusiveIntersect(absoluteRects->clippedOverflowRect);
+    auto intersectionRect = frameView->layoutViewportRect();
+    intersectionRect.edgeInclusiveIntersect(*clippedBounds);
     return intersectionRect;
 }
 
@@ -389,7 +370,8 @@ void LargestContentfulPaintData::didPaintImage(Element& element, CachedImage* im
         lcpData.imageData.append(WTF::move(imageData));
     }
 
-    auto& imageData = lcpData.imageData[findIndex];
+    Borrow borrowedImageData = lcpData.imageData;
+    auto& imageData = borrowedImageData[findIndex];
     if (imageData.inContentSet)
         return;
 
@@ -424,7 +406,7 @@ void LargestContentfulPaintData::didPaintText(const RenderBlockFlow& formattingC
 
     auto& renderBlockFlow = const_cast<RenderBlockFlow&>(formattingContextRoot);
     // https://w3c.github.io/paint-timing/#sec-modifications-dom says to get the containing block.
-    CheckedPtr<RenderBlock> containingBlock = &renderBlockFlow;
+    CheckedPtr<RenderBoxModelObject> containingBlock = &renderBlockFlow;
     if (containingBlock->isAnonymous()) {
         CheckedPtr ancestor = containingBlock->firstNonAnonymousAncestor();
         if (CheckedPtr ancestorBlock = dynamicDowncast<RenderBlock>(ancestor.get()))

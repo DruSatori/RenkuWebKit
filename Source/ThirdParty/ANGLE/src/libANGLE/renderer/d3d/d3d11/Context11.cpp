@@ -19,7 +19,6 @@
 #include "libANGLE/Context.inl.h"
 #include "libANGLE/MemoryProgramCache.h"
 #include "libANGLE/histogram_macros.h"
-#include "libANGLE/renderer/OverlayImpl.h"
 #include "libANGLE/renderer/d3d/CompilerD3D.h"
 #include "libANGLE/renderer/d3d/ProgramExecutableD3D.h"
 #include "libANGLE/renderer/d3d/RenderbufferD3D.h"
@@ -86,7 +85,9 @@ bool DrawCallHasStreamingElementArray(const gl::Context *context, gl::DrawElemen
         {
             BufferD3D *bufferD3D                     = GetImplAs<BufferD3D>(elementArrayBuffer);
             StaticIndexBufferInterface *staticBuffer = bufferD3D->getStaticIndexBuffer();
-            return (staticBuffer->getBufferSize() == 0 || staticBuffer->getIndexType() != dstType);
+            return (staticBuffer->getBufferSize() == 0 ||
+                    !staticBuffer->matchesIndexData(srcType, dstType,
+                                                    glState.isPrimitiveRestartEnabled()));
         }
         default:
             UNREACHABLE();
@@ -254,12 +255,6 @@ SemaphoreImpl *Context11::createSemaphore()
 {
     UNREACHABLE();
     return nullptr;
-}
-
-OverlayImpl *Context11::createOverlay(const gl::OverlayState &state)
-{
-    // Not implemented.
-    return new OverlayImpl(state);
 }
 
 angle::Result Context11::flush(const gl::Context *context)

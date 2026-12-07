@@ -28,7 +28,6 @@
 
 #include <JavaScriptCore/RuntimeFlags.h>
 #include <WebCore/ClipboardAccessPolicy.h>
-#include <WebCore/ContentType.h>
 #include <WebCore/EditableLinkBehavior.h>
 #include <WebCore/EditingBehaviorType.h>
 #include <WebCore/FontGenericFamilies.h>
@@ -36,6 +35,7 @@
 #include <WebCore/ForcedAccessibilityValue.h>
 #include <WebCore/FourCC.h>
 #include <WebCore/HTMLParserScriptingFlagPolicy.h>
+#include <WebCore/MIMEType.h>
 #include <WebCore/MediaPlayerEnums.h>
 #include <WebCore/NavigatorWebDriverActivePolicy.h>
 #include <WebCore/StorageBlockingPolicy.h>
@@ -60,14 +60,18 @@ namespace WebCore {
 
 class Page;
 
+#if PLATFORM(APPLETV)
+bool defaultTextAutosizingEnabledAtLargeInitialScale();
+#endif
+
 class SettingsBase : public AbstractRefCountedAndCanMakeWeakPtr<SettingsBase> {
     WTF_MAKE_TZONE_ALLOCATED(SettingsBase);
     WTF_MAKE_NONCOPYABLE(SettingsBase);
 public:
 
 #if ENABLE(MEDIA_SOURCE)
-    WEBCORE_EXPORT static bool NODELETE platformDefaultMediaSourceEnabled();
-    WEBCORE_EXPORT static uint64_t NODELETE defaultMaximumSourceBufferSize();
+    NODELETE WEBCORE_EXPORT static bool platformDefaultMediaSourceEnabled();
+    NODELETE WEBCORE_EXPORT static uint64_t defaultMaximumSourceBufferSize();
 #endif
 
     static const unsigned defaultMaximumHTMLParserDOMTreeDepth = 512;
@@ -76,6 +80,7 @@ public:
 
     virtual FontGenericFamilies& fontGenericFamilies() LIFETIME_BOUND = 0;
     virtual const FontGenericFamilies& fontGenericFamilies() const LIFETIME_BOUND = 0;
+    void setFontGenericFamilies(const FontGenericFamilies&);
 
     WEBCORE_EXPORT void setStandardFontFamily(const String&, UScriptCode = USCRIPT_COMMON);
     WEBCORE_EXPORT const String& standardFontFamily(UScriptCode = USCRIPT_COMMON) const LIFETIME_BOUND;
@@ -104,15 +109,13 @@ public:
     WEBCORE_EXPORT void setMinimumDOMTimerInterval(Seconds); // Initialized to DOMTimer::defaultMinimumInterval().
     Seconds minimumDOMTimerInterval() const { return m_minimumDOMTimerInterval; }
 
-#if ENABLE(TEXT_AUTOSIZING)
     float oneLineTextMultiplierCoefficient() const { return m_oneLineTextMultiplierCoefficient; }
     float multiLineTextMultiplierCoefficient() const { return m_multiLineTextMultiplierCoefficient; }
     float maxTextAutosizingScaleIncrease() const { return m_maxTextAutosizingScaleIncrease; }
-#endif
 
-    WEBCORE_EXPORT void setMediaContentTypesRequiringHardwareSupport(const Vector<ContentType>&);
+    WEBCORE_EXPORT void setMediaContentTypesRequiringHardwareSupport(const Vector<MIMEType>&);
     WEBCORE_EXPORT void setMediaContentTypesRequiringHardwareSupport(const String&);
-    const Vector<ContentType>& mediaContentTypesRequiringHardwareSupport() const LIFETIME_BOUND { return m_mediaContentTypesRequiringHardwareSupport; }
+    const Vector<MIMEType>& mediaContentTypesRequiringHardwareSupport() const LIFETIME_BOUND { return m_mediaContentTypesRequiringHardwareSupport; }
 
     void setAllowedMediaContainerTypes(std::optional<Vector<String>>&& types) { m_allowedMediaContainerTypes = WTF::move(types); }
     WEBCORE_EXPORT void setAllowedMediaContainerTypes(const String&);
@@ -151,6 +154,12 @@ protected:
     void setNeedsRelayoutAllFrames();
     void mediaTypeOverrideChanged();
     void imagesEnabledChanged();
+#if __has_include(<WebKitAdditions/SettingsBaseAdditions.h>)
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wnon-modular-include-in-module"
+#include <WebKitAdditions/SettingsBaseAdditions.h>
+#pragma clang diagnostic pop
+#endif
     void userStyleSheetLocationChanged();
     void usesBackForwardCacheChanged();
     void storageBlockingPolicyChanged();
@@ -160,10 +169,8 @@ protected:
     void hiddenPageCSSAnimationSuspensionEnabledChanged();
     void resourceUsageOverlayVisibleChanged();
     void iceCandidateFilteringEnabledChanged();
-#if ENABLE(TEXT_AUTOSIZING)
     void shouldEnableTextAutosizingBoostChanged();
     void textAutosizingUsesIdempotentModeChanged();
-#endif
 #if ENABLE(MEDIA_STREAM)
     void mockCaptureDevicesEnabledChanged();
 #endif
@@ -178,14 +185,13 @@ protected:
 
     Timer m_setImageLoadingSettingsTimer;
 
-    Vector<ContentType> m_mediaContentTypesRequiringHardwareSupport;
+    Vector<MIMEType> m_mediaContentTypesRequiringHardwareSupport;
     std::optional<Vector<String>> m_allowedMediaContainerTypes;
     std::optional<Vector<String>> m_allowedMediaCodecTypes;
     std::optional<Vector<FourCC>> m_allowedMediaVideoCodecIDs;
     std::optional<Vector<FourCC>> m_allowedMediaAudioCodecIDs;
     std::optional<Vector<FourCC>> m_allowedMediaCaptionFormatTypes;
 
-#if ENABLE(TEXT_AUTOSIZING)
     static constexpr const float boostedOneLineTextMultiplierCoefficient = 2.23125f;
     static constexpr const float boostedMultiLineTextMultiplierCoefficient = 2.48125f;
     static constexpr const float boostedMaxTextAutosizingScaleIncrease = 5.0f;
@@ -196,7 +202,6 @@ protected:
     float m_oneLineTextMultiplierCoefficient { defaultOneLineTextMultiplierCoefficient };
     float m_multiLineTextMultiplierCoefficient { defaultMultiLineTextMultiplierCoefficient };
     float m_maxTextAutosizingScaleIncrease { defaultMaxTextAutosizingScaleIncrease };
-#endif
 };
 
 } // namespace WebCore

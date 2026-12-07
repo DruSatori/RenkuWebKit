@@ -43,14 +43,11 @@ public:
     {
         m_baseVal->detach();
         if (m_animVal)
-            m_animVal->detach();
+            protect(m_animVal)->detach();
     }
 
     // Used by the DOM.
-    const Ref<ListType>& baseVal() const { return m_baseVal; }
-
-    // Used by SVGElement::parseAttribute().
-    Ref<ListType>& baseVal() { return m_baseVal; }
+    const Ref<ListType>& baseVal() const LIFETIME_BOUND { return m_baseVal; }
 
     // Used by the DOM.
     const ListType& animVal() const { return const_cast<SVGAnimatedPropertyList*>(this)->ensureAnimVal(); }
@@ -65,7 +62,7 @@ public:
     String animValAsString() const override
     {
         ASSERT(this->isAnimating());
-        return m_animVal->valueAsString();
+        return protect(m_animVal)->valueAsString();
     }
 
     // Managing the relationship with the owner.
@@ -83,8 +80,8 @@ public:
     // Controlling the animation.
     void startAnimation(SVGAttributeAnimator& animator) override
     {
-        if (m_animVal)
-            *m_animVal = m_baseVal;
+        if (RefPtr animVal = m_animVal)
+            *animVal = m_baseVal;
         else
             ensureAnimVal();
         Base::startAnimation(animator);
@@ -95,8 +92,8 @@ public:
         Base::stopAnimation(animator);
         if (!this->isAnimating())
             detachAnimVal();
-        else if (m_animVal)
-            *m_animVal = m_baseVal;
+        else if (RefPtr animVal = m_animVal)
+            *animVal = m_baseVal;
     }
 
     // Controlling the instance animation.
@@ -124,7 +121,7 @@ protected:
     {
     }
 
-    ListType& ensureAnimVal()
+    ListType& ensureAnimVal() LIFETIME_BOUND
     {
         if (!m_animVal)
             m_animVal = ListType::create(m_baseVal, SVGPropertyAccess::ReadOnly);
@@ -142,12 +139,12 @@ protected:
     // Called when m_baseVal changes or an item in m_baseVal changes.
     void commitPropertyChange(SVGProperty* property) override
     {
-        if (m_animVal)
-            *m_animVal = m_baseVal;
+        if (RefPtr animVal = m_animVal)
+            *animVal = m_baseVal;
         Base::commitPropertyChange(property);
     }
 
-    Ref<ListType> m_baseVal;
+    const Ref<ListType> m_baseVal;
     mutable RefPtr<ListType> m_animVal;
 };
 

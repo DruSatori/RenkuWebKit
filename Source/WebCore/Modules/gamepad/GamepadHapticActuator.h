@@ -54,18 +54,18 @@ public:
     ~GamepadHapticActuator();
 
     Type type() const { return m_type; }
-    bool NODELETE canPlayEffectType(EffectType) const;
+    NODELETE bool canPlayEffectType(EffectType) const;
     void playEffect(EffectType, GamepadEffectParameters&&, Ref<DeferredPromise>&&);
     void reset(Ref<DeferredPromise>&&);
 
 private:
     GamepadHapticActuator(Document*, Type, Gamepad&);
 
-    Document* NODELETE document();
-    const Document* NODELETE document() const;
+    NODELETE Document* document();
+    NODELETE const Document* document() const;
 
     void stopEffects(CompletionHandler<void()>&&);
-    RefPtr<DeferredPromise>& NODELETE promiseForEffectType(EffectType);
+    NODELETE RefPtr<DeferredPromise>& promiseForEffectType(EffectType);
 
     // ActiveDOMObject.
     void suspend(ReasonForSuspension) final;

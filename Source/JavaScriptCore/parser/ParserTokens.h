@@ -29,14 +29,13 @@
 #include <stdint.h>
 #include <wtf/Assertions.h>
 #include <wtf/Compiler.h>
+#include <wtf/text/UniquedStringImpl.h>
 
 namespace WTF {
 class PrintStream;
 }
 
 namespace JSC {
-
-class Identifier;
 
 #define BINARY_OP_PRECEDENCE(prec) (((prec) << BinaryOpTokenPrecedenceShift) | ((prec) << (BinaryOpTokenPrecedenceShift + BinaryOpTokenAllowsInPrecedenceAdditionalShift)))
 #define IN_OP_PRECEDENCE(prec) ((prec) << (BinaryOpTokenPrecedenceShift + BinaryOpTokenAllowsInPrecedenceAdditionalShift))
@@ -104,7 +103,8 @@ enum JSTokenType {
     FirstContextualKeywordToken = LET,
     LastContextualKeywordToken = AWAIT,
 
-    OPENBRACE = 0,
+    // 0 is reserved as the empty value of MarkableJSTokenType.
+    OPENBRACE = 1,
     CLOSEBRACE,
     OPENPAREN,
     CLOSEPAREN,
@@ -206,15 +206,13 @@ static_assert(static_cast<unsigned>(POW) <= 0x00ffffffU, "JSTokenType must be 24
 
 struct JSTextPosition {
     JSTextPosition() = default;
-    JSTextPosition(int _line, int _offset, int _lineStartOffset) 
-        : line(_line)
-        , offset(_offset)
-        , lineStartOffset(_lineStartOffset)
+    explicit JSTextPosition(int _offset)
+        : offset(_offset)
     { 
         checkConsistency();
     }
 
-    JSTextPosition operator+(int adjustment) const { return JSTextPosition(line, offset + adjustment, lineStartOffset); }
+    JSTextPosition operator+(int adjustment) const { return JSTextPosition(offset + adjustment); }
     JSTextPosition operator+(unsigned adjustment) const { return *this + static_cast<int>(adjustment); }
     JSTextPosition operator-(int adjustment) const { return *this + (- adjustment); }
     JSTextPosition operator-(unsigned adjustment) const { return *this + (- static_cast<int>(adjustment)); }
@@ -224,52 +222,39 @@ struct JSTextPosition {
 
     friend bool operator==(const JSTextPosition&, const JSTextPosition&) = default;
 
-    int column() const { return offset - lineStartOffset; }
     void checkConsistency()
     {
-        // FIXME: We should test ASSERT(offset >= lineStartOffset); but that breaks a lot of tests.
-        ASSERT(line >= 0);
         ASSERT(offset >= 0);
-        ASSERT(lineStartOffset >= 0);
     }
 
-    // FIXME: these should be unsigned.
-    int line { -1 };
+    // FIXME: this should be unsigned.
     int offset { -1 };
-    int lineStartOffset { -1 };
 };
 
 union JSTokenData {
     struct {
-        const Identifier* cooked;
-        const Identifier* raw;
+        SUPPRESS_UNCOUNTED_MEMBER UniquedStringImpl* cooked;
+        SUPPRESS_UNCOUNTED_MEMBER UniquedStringImpl* raw;
         bool isTail;
-    };
-    struct {
-        uint32_t line;
-        uint32_t offset;
-        uint32_t lineStartOffset;
     };
     double doubleValue;
     struct {
-        const Identifier* ident;
+        SUPPRESS_UNCOUNTED_MEMBER UniquedStringImpl* ident;
         bool escaped;
     };
     struct {
-        const Identifier* bigIntString;
+        SUPPRESS_UNCOUNTED_MEMBER UniquedStringImpl* bigIntString;
         uint8_t radix;
     };
     struct {
-        const Identifier* pattern;
-        const Identifier* flags;
+        SUPPRESS_UNCOUNTED_MEMBER UniquedStringImpl* pattern;
+        SUPPRESS_UNCOUNTED_MEMBER UniquedStringImpl* flags;
     };
 };
 
 struct JSTokenLocation {
     JSTokenLocation() = default;
 
-    int line { 0 };
-    unsigned lineStartOffset { 0 };
     unsigned startOffset { 0 };
     unsigned endOffset { 0 };
 };
@@ -283,8 +268,6 @@ struct JSToken {
     JSTokenLocation location() const
     {
         JSTokenLocation result;
-        result.line = m_startPosition.line;
-        result.lineStartOffset = m_startPosition.lineStartOffset;
         result.startOffset = m_startPosition.offset;
         result.endOffset = m_endPosition.offset;
         return result;

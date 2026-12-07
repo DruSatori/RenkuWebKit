@@ -29,10 +29,13 @@
 #include <WebCore/Range.h>
 #include <WebCore/StaticRange.h>
 #include <wtf/RefCountedAndCanMakeWeakPtr.h>
+#include <wtf/WeakHashMap.h>
 
 namespace WebCore {
 
 class DOMSetAdapter;
+class Document;
+class RenderObject;
 
 class HighlightRange : public RefCountedAndCanMakeWeakPtr<HighlightRange> {
 public:
@@ -41,11 +44,15 @@ public:
         return adoptRef(*new HighlightRange(WTF::move(range)));
     }
 
-    AbstractRange& range() const { return m_range.get(); }
+    AbstractRange& range() const LIFETIME_BOUND { return m_range.get(); }
     const Position& startPosition() const LIFETIME_BOUND { return m_startPosition; }
     void setStartPosition(Position&& startPosition) { m_startPosition = WTF::move(startPosition); }
     const Position& endPosition() const LIFETIME_BOUND { return m_endPosition; }
     void setEndPosition(Position&& endPosition) { m_endPosition = WTF::move(endPosition); }
+
+    bool needsPositionUpdate() const { return m_needsPositionUpdate; }
+    void setNeedsPositionUpdate() { m_needsPositionUpdate = true; }
+    void didUpdatePositions() { m_needsPositionUpdate = false; }
 
 private:
     explicit HighlightRange(Ref<AbstractRange>&& range)
@@ -58,6 +65,7 @@ private:
     const Ref<AbstractRange> m_range;
     Position m_startPosition;
     Position m_endPosition;
+    bool m_needsPositionUpdate { true };
 };
 
 class Highlight : public RefCounted<Highlight> {
@@ -77,12 +85,21 @@ public:
     void setPriority(int);
 
     void repaint();
+    NODELETE void setAllRangesNeedPositionUpdate();
     const Vector<Ref<HighlightRange>>& highlightRanges() const LIFETIME_BOUND { return m_highlightRanges; }
+
+    const Vector<Ref<HighlightRange>>& highlightRangesFor(const RenderObject&) LIFETIME_BOUND;
+    void updateHighlightRangesForRendererIfNeeded(Document&);
+    void invalidateHighlightRangesForRenderer();
 
 private:
     explicit Highlight(FixedVector<std::reference_wrapper<AbstractRange>>&&);
 
     Vector<Ref<HighlightRange>> m_highlightRanges;
+    SingleThreadWeakHashMap<RenderObject, Vector<Ref<HighlightRange>>> m_highlightRangesForRenderer;
+    WeakPtr<Document, WeakPtrImplWithEventTargetData> m_highlightRangesForRendererDocument;
+    uint64_t m_highlightRangesForRendererDOMTreeVersion { 0 };
+    uint64_t m_highlightRangesForRendererRenderTreeVersion { 0 };
     Type m_type { Type::Highlight };
     int m_priority { 0 };
 };

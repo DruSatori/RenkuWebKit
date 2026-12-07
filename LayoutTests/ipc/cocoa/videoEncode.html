@@ -16,13 +16,13 @@ if (window.IPC) {
         const height = 6000;
 
         CoreIPC.GPU.LibWebRTCCodecsProxy.CreateEncoder(0, {
-            id, codecType:0, codecString:'avc1.64001f', parameters:[], useLowLatency:true, useAnnexB:false, scalabilityMode:1
+            id, codecType:0, codecString:'avc1.64001f', parameters:[], useLowLatency:true, useAnnexB:false, scalabilityMode:1, size:{ width, height }
         });
         CoreIPC.GPU.LibWebRTCCodecsProxy.InitializeEncoder(0, {
             id, width, height, startBitrate:62, maxBitrate:91, minBitrate:5, maxFramerate:720916
         });
         CoreIPC.GPU.LibWebRTCCodecsProxy.EncodeFrame(0, {
-            id, buffer:{ time: { timeValue:43, timeScale:79, timeFlags:145 }, mirrored:false, rotation:0, colorSpace: {primaries: {optionalValue: 0}, transfer: {optionalValue: 0}, matrix:{optionalValue: 1}, fullRange: {optionalValue: false}, chromaLocation: {}}, buffer:{ alias: { variantType:'WebCore::IntSize', variant : { width, height } } }}, timeStamp:61, duration:{}, shouldEncodeAsKeyFrame:true
+            id, buffer:{ time: { timeValue:43, timeScale:79, timeFlags:145 }, mirrored:false, rotation:0, colorSpace: {primaries: {optionalValue: 0}, transfer: {optionalValue: 0}, matrix:{optionalValue: 1}, fullRange: {optionalValue: false}, chromaLocation: {}}, shouldIgnoreAlpha: false, buffer:{ alias: { variantType:'WebCore::IntSize', variant : { width, height } } }}, timeStamp:61, duration:{}, shouldEncodeAsKeyFrame:true
         });
         CoreIPC.GPU.LibWebRTCCodecsProxy.ReleaseEncoder(0, {
             id

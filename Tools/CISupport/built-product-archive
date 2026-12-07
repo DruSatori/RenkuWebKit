@@ -26,6 +26,7 @@
 
 from __future__ import print_function
 import errno
+import filecmp
 import fnmatch
 import optparse
 import os
@@ -41,6 +42,7 @@ webkitTopAbsPath = os.path.abspath(os.path.join(os.path.dirname(__file__), '..',
 _configurationBuildDirectory = None
 _topLevelBuildDirectory = None
 _hostBuildDirectory = None
+_xcodeConfigurationBuildDirectory = None
 
 PATH_TO_LAUNCHER = './Tools/WebKitArchiveSupport/run-webkit-archive'
 PATH_TO_README = './Tools/WebKitArchiveSupport/README'
@@ -86,7 +88,7 @@ def main():
         return extractBuiltProduct(options.configuration, genericPlatform)
 
 
-def webkitBuildDirectoryForConfigurationAndPlatform(configuration, platform, fullPlatform='', returnTopLevelDirectory=False, crossTarget=None):
+def webkitBuildDirectoryForConfigurationAndPlatform(configuration, platform, fullPlatform='', returnTopLevelDirectory=False, crossTarget=None, xcode=False):
     if 'simulator' in fullPlatform:
         platform = platform + '-simulator'
     elif platform in ['ios', 'tvos', 'visionos', 'watchos']:
@@ -98,6 +100,8 @@ def webkitBuildDirectoryForConfigurationAndPlatform(configuration, platform, ful
         command += ['--configuration']
     if crossTarget:
         command += ['--cross-target=%s' % crossTarget]
+    if xcode:
+        command += ['--xcode']
     return subprocess.Popen(command, stdout=subprocess.PIPE).communicate()[0].strip().decode('utf-8')
 
 
@@ -105,12 +109,16 @@ def determineWebKitBuildDirectories(platform, fullPlatform, configuration, cross
     global _configurationBuildDirectory
     global _topLevelBuildDirectory
     global _hostBuildDirectory
+    global _xcodeConfigurationBuildDirectory
     _configurationBuildDirectory = webkitBuildDirectoryForConfigurationAndPlatform(configuration, platform, fullPlatform, crossTarget=cross_target)
     _topLevelBuildDirectory = webkitBuildDirectoryForConfigurationAndPlatform(configuration, platform, fullPlatform, returnTopLevelDirectory=True, crossTarget=cross_target)
     if platform in ['ios', 'tvos', 'visionos', 'watchos']:
         _hostBuildDirectory = webkitBuildDirectoryForConfigurationAndPlatform(configuration, 'mac')
     else:
         _hostBuildDirectory = _configurationBuildDirectory
+    if platform in ['mac', 'ios', 'tvos', 'visionos', 'watchos']:
+        # Where Xcode would put the products. Archives of CMake builds are laid out the same way.
+        _xcodeConfigurationBuildDirectory = webkitBuildDirectoryForConfigurationAndPlatform(configuration, platform, fullPlatform, xcode=True)
     
     return _topLevelBuildDirectory
 
@@ -138,6 +146,39 @@ def removeDirectoryIfExists(thinDirectory, platform):
 
 def copyBuildFiles(source, destination, patterns):
     shutil.copytree(source, destination, ignore=shutil.ignore_patterns(*patterns))
+
+
+def swiftRuntimeBinDirectory(buildDirectory):
+    path = os.path.join(buildDirectory, 'swift-runtime-bin-directory.txt')
+    if not os.path.isfile(path):
+        return None
+    with open(path, encoding='utf-8') as file:
+        runtimeBinDirectory = file.read().strip()
+    if not runtimeBinDirectory:
+        raise RuntimeError('Swift runtime bin directory file is empty: {}'.format(path))
+    return runtimeBinDirectory
+
+
+def copySwiftRuntimeLibraries(runtimeBinDirectory, destination):
+    if not os.path.isfile(os.path.join(runtimeBinDirectory, 'swiftCore.dll')):
+        raise RuntimeError('Could not find the Swift runtime in {}'.format(runtimeBinDirectory))
+    runtimeLibraries = [
+        os.path.join(runtimeBinDirectory, filename)
+        for filename in sorted(os.listdir(runtimeBinDirectory))
+        if filename.lower().endswith('.dll')
+    ]
+    if not runtimeLibraries:
+        raise RuntimeError('Could not find Swift runtime libraries in {}'.format(runtimeBinDirectory))
+
+    print('Copying Swift runtime libraries from: {}'.format(runtimeBinDirectory))
+    for runtimeLibrary in runtimeLibraries:
+        destinationLibrary = os.path.join(destination, os.path.basename(runtimeLibrary))
+        if os.path.exists(destinationLibrary):
+            if not filecmp.cmp(runtimeLibrary, destinationLibrary, shallow=False):
+                raise RuntimeError('Swift runtime library conflicts with existing file: {}'.format(destinationLibrary))
+            print('Swift runtime library already present: {}'.format(destinationLibrary))
+            continue
+        shutil.copy2(runtimeLibrary, destinationLibrary)
 
 
 def createZipFromList(listToZip, configuration, excludePatterns=None):
@@ -179,6 +220,29 @@ def addFilesToArchive(archiveFile, pathToLauncher, pathToReadme):
     command = ['/usr/bin/zip', '-j', archiveFile, pathToLauncher, pathToReadme]
     return subprocess.call(command)
 
+def createBom(directory, bomFile, excludePatterns):
+    mkbom = subprocess.Popen(('mkbom', '-s', '-i-', bomFile), stdin=subprocess.PIPE, text=True)
+    for root, dirs, files in os.walk(directory):
+        relativePath = root.replace(directory, '.', 1)
+        mkbom.stdin.write(relativePath + '\n')
+        for name in files:
+            archiveMemberName = os.path.join(relativePath, name)
+            if any(fnmatch.fnmatch(name, pattern) for pattern in excludePatterns):
+                print('Ignoring:', archiveMemberName)
+            else:
+                mkbom.stdin.write(archiveMemberName + '\n')
+        dirsToIgnore = {name for pattern in excludePatterns for name in fnmatch.filter(dirs, pattern)}
+        for name in reversed(dirs):
+            if name in dirsToIgnore:
+                print('Ignoring:', os.path.join(relativePath, name))
+                dirs.remove(name)
+            else:
+                if os.path.islink(os.path.join(root, name)):
+                    archiveMemberName = os.path.join(relativePath, name)
+                    mkbom.stdin.write(archiveMemberName + '\n')
+    mkbom.stdin.close()
+    return mkbom.wait()
+
 def createZip(directoryToZip, configuration, excludePatterns=None, embedParentDirectoryNameOnDarwin=False):
     archiveDir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "WebKitBuild"))
     archiveFile = os.path.join(archiveDir, configuration + ".zip")
@@ -195,27 +259,7 @@ def createZip(directoryToZip, configuration, excludePatterns=None, embedParentDi
             command += ['--keepParent']
         if excludePatterns:
             bomFile = os.path.join(archiveDir, configuration + '.bom')
-            mkbom = subprocess.Popen(('mkbom', '-s', '-i-', bomFile), stdin=subprocess.PIPE, text=True)
-            for root, dirs, files in os.walk(directoryToZip):
-                relativePath = root.replace(directoryToZip, '.', 1)
-                mkbom.stdin.write(relativePath + '\n')
-                for name in files:
-                    archiveMemberName = os.path.join(relativePath, name)
-                    if any(fnmatch.fnmatch(name, pattern) for pattern in excludePatterns):
-                        print('Ignoring:', archiveMemberName)
-                    else:
-                        mkbom.stdin.write(archiveMemberName + '\n')
-                dirsToIgnore = {name for pattern in excludePatterns for name in fnmatch.filter(dirs, pattern)}
-                for name in reversed(dirs):
-                    if name in dirsToIgnore:
-                        print('Ignoring:', os.path.join(relativePath, name))
-                        dirs.remove(name)
-                    else:
-                        if os.path.islink(os.path.join(root, name)):
-                            archiveMemberName = os.path.join(relativePath, name)
-                            mkbom.stdin.write(archiveMemberName + '\n')
-            mkbom.stdin.close()
-            if mkbom.wait():
+            if createBom(directoryToZip, bomFile, excludePatterns):
                 return 1
             command += ['--bom', bomFile]
         command += [directoryToZip, archiveFile]
@@ -250,6 +294,34 @@ def listRecursiveFilesInDirWithSuffix(directory, suffix):
 
 ALWAYS_EXCLUDED_PATTERNS = ('*.a',)
 MINIFIED_EXCLUDED_PATTERNS = (*ALWAYS_EXCLUDED_PATTERNS, '*.dSYM', 'DerivedSources')
+CMAKE_EXCLUDED_PATTERNS = (
+    # Intermediate data, including derived sources and objects.
+    'SwiftModuleCache', 'Source', 'Tools',
+    # Build internals used by CMake.
+    'CMakeFiles', 'CMakeCache.txt',
+    'CMakeDoxyfile.in', 'build.ninja', 'rules.ninja',
+    '.ninja_deps', '.ninja_log',
+    'compile_commands.json', 'build-webkit-options.txt',
+    # Any stray intermediate data not captured by the above.
+    '*.cmake', '*.o', '*.tmp'
+)
+
+
+def isCMakeCocoaBuildDirectory():
+    # Read the state left by build-webkit.
+    try:
+        with open(os.path.join(_topLevelBuildDirectory, 'BuildSystem')) as buildSystemFile:
+            return buildSystemFile.read().strip() == 'CMake'
+    except OSError:
+        return False
+
+
+def excludedPatternsForBuildDirectory(minify):
+    patterns = MINIFIED_EXCLUDED_PATTERNS if minify else ALWAYS_EXCLUDED_PATTERNS
+    if isCMakeCocoaBuildDirectory():
+        patterns = (*patterns, *CMAKE_EXCLUDED_PATTERNS)
+    return patterns
+
 
 def archiveBuiltProduct(configuration, platform, fullPlatform, minify=False):
     assert platform in ('gtk', 'ios', 'jsc-only', 'mac', 'tvos', 'visionos', 'watchos', 'win', 'wpe')
@@ -261,19 +333,30 @@ def archiveBuiltProduct(configuration, platform, fullPlatform, minify=False):
         combinedDirectory = os.path.join(_topLevelBuildDirectory, 'combined-mac-and-{}'.format(platform))
         removeDirectoryIfExists(combinedDirectory, platform)
         os.makedirs(combinedDirectory)
-        if subprocess.call(['/bin/cp', '-pR', _configurationBuildDirectory, combinedDirectory]):
-            return 1
-        if subprocess.call(['/bin/cp', '-pR', _hostBuildDirectory, combinedDirectory]):
-            return 1
-        if minify:
-            return createZip(combinedDirectory, 'minified-' + configuration, excludePatterns=MINIFIED_EXCLUDED_PATTERNS)
+        if isCMakeCocoaBuildDirectory():
+            # CMake builds only produce a combined directory (host tools like ImageDiff are in the same tree). The
+            # directory also includes intermediates, so create the filtering BOM up front to avoid copying content that
+            # would be immediately excluded.
+            bomFile = combinedDirectory + '.bom'
+            if createBom(_configurationBuildDirectory, bomFile, excludedPatternsForBuildDirectory(minify)):
+                return 1
+            if subprocess.call(['ditto', '--bom', bomFile, _configurationBuildDirectory,
+                                os.path.join(combinedDirectory, os.path.basename(_xcodeConfigurationBuildDirectory))]):
+                return 1
         else:
-            return createZip(combinedDirectory, configuration, excludePatterns=ALWAYS_EXCLUDED_PATTERNS)
+            if subprocess.call(['/bin/cp', '-pR', _configurationBuildDirectory, combinedDirectory]):
+                return 1
+            if subprocess.call(['/bin/cp', '-pR', _hostBuildDirectory, combinedDirectory]):
+                return 1
+        if minify:
+            return createZip(combinedDirectory, 'minified-' + configuration, excludePatterns=excludedPatternsForBuildDirectory(minify))
+        else:
+            return createZip(combinedDirectory, configuration, excludePatterns=excludedPatternsForBuildDirectory(minify))
     elif platform == 'mac':
         if minify:
-            return createZip(_configurationBuildDirectory, 'minified-' + configuration, excludePatterns=MINIFIED_EXCLUDED_PATTERNS, embedParentDirectoryNameOnDarwin=True)
+            return createZip(_configurationBuildDirectory, 'minified-' + configuration, excludePatterns=excludedPatternsForBuildDirectory(minify), embedParentDirectoryNameOnDarwin=True)
         else:
-            return createZip(_configurationBuildDirectory, configuration, excludePatterns=ALWAYS_EXCLUDED_PATTERNS, embedParentDirectoryNameOnDarwin=True)
+            return createZip(_configurationBuildDirectory, configuration, excludePatterns=excludedPatternsForBuildDirectory(minify), embedParentDirectoryNameOnDarwin=True)
     elif platform == 'win':
         binDirectory = os.path.join(_configurationBuildDirectory, 'bin')
         thinDirectory = os.path.join(_configurationBuildDirectory, 'thin')
@@ -281,6 +364,9 @@ def archiveBuiltProduct(configuration, platform, fullPlatform, minify=False):
 
         removeDirectoryIfExists(thinDirectory, platform)
         copyBuildFiles(binDirectory, thinBinDirectory, ['*.ilk'])
+        swiftRuntimeDirectory = swiftRuntimeBinDirectory(_configurationBuildDirectory)
+        if swiftRuntimeDirectory:
+            copySwiftRuntimeLibraries(swiftRuntimeDirectory, thinBinDirectory)
 
         if createZip(thinDirectory, configuration):
             return 1
@@ -317,17 +403,6 @@ def archiveBuiltProduct(configuration, platform, fullPlatform, minify=False):
                     break
             if not ignore:
                 contents.append(relativePath)
-
-        # For WPE pack the Cog browser as well if it's present.
-        cogDirectory = os.path.join('Tools', 'cog-prefix', 'src', 'cog-build')
-        absoluteCogDirectory = os.path.join(_configurationBuildDirectory, cogDirectory)
-        if platform == 'wpe' and os.path.isdir(absoluteCogDirectory):
-            for cog_root, cog_dirs, cog_files in os.walk(absoluteCogDirectory):
-                for cog_file in cog_files:
-                    if cog_file in ['cog', 'cogctl'] or '.so' in cog_file:
-                        realAbsolutePath = os.path.join(cog_root, cog_file)
-                        realRelativePath = realAbsolutePath[len(_configurationBuildDirectory)+1:]
-                        contents.append(realRelativePath)
 
         if platform == 'wpe':
             contents.append('share')

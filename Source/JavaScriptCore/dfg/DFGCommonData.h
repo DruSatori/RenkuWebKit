@@ -77,6 +77,12 @@ struct WeakReferenceTransition {
     WriteBarrier<JSCell> m_from;
     WriteBarrier<JSCell> m_to;
 };
+
+struct OSRExitStub {
+    unsigned exitIndex;
+    MacroAssemblerCodeRef<OSRExitPtrTag> code;
+};
+using OSRExitStubs = Vector<OSRExitStub, 0, CrashOnOverflow, 1>;
         
 class CommonData : public MathICHolder {
     WTF_MAKE_NONCOPYABLE(CommonData);
@@ -89,7 +95,7 @@ public:
     
     void shrinkToFit();
     
-    bool invalidateLinkedCode(); // Returns true if we did invalidate, or false if the code block was already invalidated.
+    bool invalidateLinkedCode(Profiler::JettisonReason); // Returns true if we did invalidate, or false if the code block was already invalidated.
     bool hasInstalledVMTrapsBreakpoints() const { return m_isStillValid && m_hasVMTrapsBreakpointsInstalled; }
     void installVMTrapBreakpoints(CodeBlock* owner);
 
@@ -133,7 +139,6 @@ public:
     FixedVector<std::unique_ptr<BoyerMooreHorspoolTable<uint8_t>>> m_stringSearchTable8;
     FixedVector<std::unique_ptr<ConcatKeyAtomStringCache>> m_concatKeyAtomStringCaches;
     // FIXME: These seem like they should be FixedVectors.
-    Bag<HandlerPropertyInlineCache> m_handlerPropertyInlineCaches;
     Bag<RepatchingPropertyInlineCache> m_repatchingPropertyInlineCaches;
     Bag<OptimizingCallLinkInfo> m_callLinkInfos;
     Bag<DirectCallLinkInfo> m_directCallLinkInfos;

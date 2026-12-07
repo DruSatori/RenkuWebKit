@@ -31,6 +31,9 @@
 #include "ResourceLoader.h"
 
 #include "AuthenticationChallenge.h"
+#include "Chrome.h"
+#include "ChromeClient.h"
+#include "ContentRuleListBlockedLoadInfo.h"
 #include "ContentRuleListResults.h"
 #include "DNS.h"
 #include "DataURLDecoder.h"
@@ -62,6 +65,7 @@
 #include "ResourceMonitor.h"
 #include "SecurityOrigin.h"
 #include "SubresourceLoader.h"
+#include <wtf/Borrow.h>
 #include <wtf/CompletionHandler.h>
 #include <wtf/Ref.h>
 #include <wtf/text/MakeString.h>
@@ -269,6 +273,9 @@ void ResourceLoader::start()
     if (!frameLoader)
         return;
 
+    if (m_options.keepAlive && startKeepAliveLoadForWebKitLegacy(*frameLoader))
+        return;
+
     if (!sourceOrigin) {
         RefPtr document = frameLoader->frame().document();
         sourceOrigin =  document ? &document->securityOrigin() : nullptr;
@@ -277,6 +284,27 @@ void ResourceLoader::start()
     bool isMainFrameNavigation = frame() && frame()->isMainFrame() && options().mode == FetchOptions::Mode::Navigate;
 
     m_handle = ResourceHandle::create(protect(frameLoader->networkingContext()), m_request, this, m_defersLoading, m_options.sniffContent == ContentSniffingPolicy::SniffContent, m_options.contentEncodingSniffingPolicy, WTF::move(sourceOrigin), isMainFrameNavigation);
+}
+
+bool ResourceLoader::startKeepAliveLoadForWebKitLegacy(FrameLoader& frameLoader)
+{
+    return platformStrategies()->loaderStrategy()->startKeepAliveLoadForWebKitLegacy(frameLoader, m_request, m_options, [weakThis = WeakPtr { *this }] (const ResourceError& error, const ResourceResponse& response) {
+        RefPtr protectedThis = weakThis.get();
+        if (!protectedThis || protectedThis->reachedTerminalState())
+            return;
+
+        if (!error.isNull()) {
+            protectedThis->didFail(error);
+            return;
+        }
+
+        protectedThis->didReceiveResponse(ResourceResponse { response }, [protectedThis] {
+            if (protectedThis->reachedTerminalState())
+                return;
+            NetworkLoadMetrics emptyMetrics;
+            protectedThis->didFinishLoading(emptyMetrics);
+        });
+    });
 }
 
 void ResourceLoader::setDefersLoading(bool defers)
@@ -404,9 +432,17 @@ void ResourceLoader::willSendRequestInternal(ResourceRequest&& request, const Re
     if (!redirectResponse.isNull() && frameLoader && page && userContentProvider && documentLoader) {
         auto results = userContentProvider->processContentRuleListsForLoad(*page, request.url(), m_resourceType, *documentLoader, redirectResponse.url());
         bool shouldBlock = results.shouldBlock();
+        Vector<String> blockingIdentifiers;
+        if (shouldBlock) {
+            for (auto& pair : borrow(results.results)) {
+                if (pair.second.blockedLoad)
+                    blockingIdentifiers.append(pair.first);
+            }
+        }
         ContentExtensions::applyResultsToRequest(WTF::move(results), page.get(), request);
         if (shouldBlock) {
             RESOURCELOADER_RELEASE_LOG("willSendRequestInternal: resource load canceled because of content blocker");
+            page->chrome().client().contentRuleListDidBlockLoad({ frameLoader->frame().frameID(), request.url(), request.httpMethod(), m_resourceType, WTF::move(blockingIdentifiers) });
             didFail(blockedByContentBlockerError());
             completionHandler({ });
             return;
@@ -524,7 +560,7 @@ static void logResourceResponseSource(LocalFrame* frame, ResourceResponse::Sourc
         return;
     }
 
-    protect(frame->page())->diagnosticLoggingClient().logDiagnosticMessage(DiagnosticLoggingKeys::resourceResponseSourceKey(), sourceKey, ShouldSample::Yes);
+    protect(protect(frame->page())->diagnosticLoggingClient())->logDiagnosticMessage(DiagnosticLoggingKeys::resourceResponseSourceKey(), sourceKey, ShouldSample::Yes);
 }
 
 bool ResourceLoader::shouldAllowResourceToAskForCredentials() const
@@ -645,6 +681,12 @@ void ResourceLoader::didFinishLoadingOnePart(const NetworkLoadMetrics& networkLo
         frameLoader->notifier().didFinishLoad(*this, *m_identifier, networkLoadMetrics);
 }
 
+#if USE(QUICK_LOOK)
+void ResourceLoader::didFinishQuickLookLoading(URL&&)
+{
+}
+#endif
+
 void ResourceLoader::didFail(const ResourceError& error)
 {
     RESOURCELOADER_RELEASE_LOG("didFail:");
@@ -661,14 +703,14 @@ void ResourceLoader::didFail(const ResourceError& error)
     releaseResources();
 }
 
-void ResourceLoader::cleanupForError(const ResourceError& error)
+void ResourceLoader::cleanupForError(const ResourceError& error, LoadWillContinueInAnotherProcess loadWillContinueInAnotherProcess)
 {
     if (m_notifiedLoadComplete)
         return;
     m_notifiedLoadComplete = true;
     if (m_options.sendLoadCallbacks == SendCallbackPolicy::SendCallbacks && m_identifier) {
         if (RefPtr frameLoader = this->frameLoader())
-            frameLoader->notifier().didFailToLoad(*this, *m_identifier, error);
+            frameLoader->notifier().didFailToLoad(*this, *m_identifier, error, loadWillContinueInAnotherProcess);
     }
 }
 
@@ -712,7 +754,7 @@ void ResourceLoader::cancel(const ResourceError& error, LoadWillContinueInAnothe
             handle->cancel();
             m_handle = nullptr;
         }
-        cleanupForError(nonNullError);
+        cleanupForError(nonNullError, loadWillContinueInAnotherProcess);
     }
 
     // If cancel() completed from within the call to willCancel() or didFailToLoad(),

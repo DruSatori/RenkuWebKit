@@ -25,8 +25,8 @@
 
 #pragma once
 
-#include <WebCore/Image.h>
 #include <WebCore/IntPoint.h>
+#include <WebCore/NativeImage.h>
 #include <wtf/Assertions.h>
 #include <wtf/Platform.h>
 #include <wtf/RefPtr.h>
@@ -53,7 +53,7 @@ typedef HICON HCURSOR;
 
 namespace WebCore {
 
-class Image;
+class ShareableBitmap;
 
 #if PLATFORM(WIN)
 
@@ -134,7 +134,7 @@ public:
     using Type = PlatformCursorType;
 
     struct CustomCursorIPCData {
-        Ref<Image> image;
+        Ref<ShareableBitmap> image;
         IntPoint hotSpot;
 #if ENABLE(MOUSE_CURSOR_SCALE)
         float scaleFactor { 0 };
@@ -143,23 +143,23 @@ public:
     using IPCData = Variant<Type /* Non custom type */, std::optional<CustomCursorIPCData>>;
 
     Cursor() = default;
-    static std::optional<Cursor> fromIPCData(IPCData&&);
+    WEBCORE_EXPORT static std::optional<Cursor> fromIPCData(IPCData&&);
 
-    WEBCORE_EXPORT static const Cursor& NODELETE fromType(Cursor::Type);
+    NODELETE WEBCORE_EXPORT static const Cursor& fromType(Cursor::Type);
 
-    WEBCORE_EXPORT Cursor(Image*, const IntPoint& hotSpot);
+    WEBCORE_EXPORT Cursor(RefPtr<NativeImage>&&, const IntPoint& hotSpot);
 
 #if ENABLE(MOUSE_CURSOR_SCALE)
     // Hot spot is in image pixels.
-    WEBCORE_EXPORT Cursor(Image*, const IntPoint& hotSpot, float imageScaleFactor);
+    WEBCORE_EXPORT Cursor(RefPtr<NativeImage>&&, const IntPoint& hotSpot, float imageScaleFactor);
 #endif
 
-    explicit Cursor(Type);
+    NODELETE explicit Cursor(Type);
 
-    IPCData ipcData() const;
+    WEBCORE_EXPORT IPCData ipcData() const;
 
     Type type() const;
-    RefPtr<Image> image() const { return m_image; }
+    RefPtr<NativeImage> image() const { return m_image; }
     const IntPoint& hotSpot() const LIFETIME_BOUND { return m_hotSpot; }
 
 #if ENABLE(MOUSE_CURSOR_SCALE)
@@ -175,7 +175,7 @@ private:
     void ensurePlatformCursor() const;
 
     Type m_type { Type::Invalid };
-    RefPtr<Image> m_image;
+    RefPtr<NativeImage> m_image;
     IntPoint m_hotSpot;
 
 #if ENABLE(MOUSE_CURSOR_SCALE)
@@ -190,95 +190,57 @@ private:
 
 };
 
-IntPoint determineHotSpot(Image*, const IntPoint& specifiedHotSpot);
+NODELETE IntPoint determineHotSpot(const IntSize& imageSize, std::optional<IntPoint> specifiedHotSpot, std::optional<IntPoint> intrinsicHotSpot = std::nullopt);
 
-WEBCORE_EXPORT const Cursor& NODELETE pointerCursor();
-const Cursor& NODELETE crossCursor();
-WEBCORE_EXPORT const Cursor& NODELETE handCursor();
-const Cursor& NODELETE moveCursor();
-WEBCORE_EXPORT const Cursor& NODELETE iBeamCursor();
-const Cursor& NODELETE waitCursor();
-const Cursor& NODELETE helpCursor();
-const Cursor& NODELETE eastResizeCursor();
-const Cursor& NODELETE northResizeCursor();
-const Cursor& NODELETE northEastResizeCursor();
-const Cursor& NODELETE northWestResizeCursor();
-const Cursor& NODELETE southResizeCursor();
-const Cursor& NODELETE southEastResizeCursor();
-const Cursor& NODELETE southWestResizeCursor();
-const Cursor& NODELETE westResizeCursor();
-const Cursor& NODELETE northSouthResizeCursor();
-const Cursor& NODELETE eastWestResizeCursor();
-const Cursor& NODELETE northEastSouthWestResizeCursor();
-const Cursor& NODELETE northWestSouthEastResizeCursor();
-const Cursor& NODELETE columnResizeCursor();
-const Cursor& NODELETE rowResizeCursor();
-const Cursor& NODELETE middlePanningCursor();
-const Cursor& NODELETE eastPanningCursor();
-const Cursor& NODELETE northPanningCursor();
-const Cursor& NODELETE northEastPanningCursor();
-const Cursor& NODELETE northWestPanningCursor();
-const Cursor& NODELETE southPanningCursor();
-const Cursor& NODELETE southEastPanningCursor();
-const Cursor& NODELETE southWestPanningCursor();
-const Cursor& NODELETE westPanningCursor();
-const Cursor& NODELETE verticalTextCursor();
-const Cursor& NODELETE cellCursor();
-const Cursor& NODELETE contextMenuCursor();
-const Cursor& NODELETE noDropCursor();
-const Cursor& NODELETE notAllowedCursor();
-const Cursor& NODELETE progressCursor();
-const Cursor& NODELETE aliasCursor();
-const Cursor& NODELETE zoomInCursor();
-const Cursor& NODELETE zoomOutCursor();
-const Cursor& NODELETE copyCursor();
-const Cursor& NODELETE noneCursor();
-const Cursor& NODELETE grabCursor();
-const Cursor& NODELETE grabbingCursor();
+NODELETE WEBCORE_EXPORT const Cursor& pointerCursor();
+NODELETE const Cursor& crossCursor();
+NODELETE WEBCORE_EXPORT const Cursor& handCursor();
+NODELETE const Cursor& moveCursor();
+NODELETE WEBCORE_EXPORT const Cursor& iBeamCursor();
+NODELETE const Cursor& waitCursor();
+NODELETE const Cursor& helpCursor();
+NODELETE const Cursor& eastResizeCursor();
+NODELETE const Cursor& northResizeCursor();
+NODELETE const Cursor& northEastResizeCursor();
+NODELETE const Cursor& northWestResizeCursor();
+NODELETE const Cursor& southResizeCursor();
+NODELETE const Cursor& southEastResizeCursor();
+NODELETE const Cursor& southWestResizeCursor();
+NODELETE const Cursor& westResizeCursor();
+NODELETE const Cursor& northSouthResizeCursor();
+NODELETE const Cursor& eastWestResizeCursor();
+NODELETE const Cursor& northEastSouthWestResizeCursor();
+NODELETE const Cursor& northWestSouthEastResizeCursor();
+NODELETE const Cursor& columnResizeCursor();
+NODELETE const Cursor& rowResizeCursor();
+NODELETE const Cursor& middlePanningCursor();
+NODELETE const Cursor& eastPanningCursor();
+NODELETE const Cursor& northPanningCursor();
+NODELETE const Cursor& northEastPanningCursor();
+NODELETE const Cursor& northWestPanningCursor();
+NODELETE const Cursor& southPanningCursor();
+NODELETE const Cursor& southEastPanningCursor();
+NODELETE const Cursor& southWestPanningCursor();
+NODELETE const Cursor& westPanningCursor();
+NODELETE const Cursor& verticalTextCursor();
+NODELETE const Cursor& cellCursor();
+NODELETE const Cursor& contextMenuCursor();
+NODELETE const Cursor& noDropCursor();
+NODELETE const Cursor& notAllowedCursor();
+NODELETE const Cursor& progressCursor();
+NODELETE const Cursor& aliasCursor();
+NODELETE const Cursor& zoomInCursor();
+NODELETE const Cursor& zoomOutCursor();
+NODELETE const Cursor& copyCursor();
+NODELETE const Cursor& noneCursor();
+NODELETE const Cursor& grabCursor();
+NODELETE const Cursor& grabbingCursor();
 
 inline Cursor::Type Cursor::type() const
 {
     ASSERT(m_type > Type::Invalid);
     ASSERT(m_type <= Type::Custom);
     return m_type;
-}
-
-inline std::optional<Cursor> Cursor::fromIPCData(IPCData&& ipcData)
-{
-    return WTF::switchOn(WTF::move(ipcData), [](Type&& type) -> std::optional<Cursor> {
-        if (type == Type::Invalid || type == Type::Custom)
-            return std::nullopt;
-        auto& cursorReference = Cursor::fromType(type);
-        // Calling platformCursor here will eagerly create the platform cursor for the cursor singletons inside WebCore.
-        // This will avoid having to re-create the platform cursors over and over.
-        (void)cursorReference.platformCursor();
-        return cursorReference;
-    }, [](std::optional<CustomCursorIPCData>&& imageData) -> std::optional<Cursor> {
-        if (!imageData)
-            return Cursor { &Image::nullImage(), IntPoint() };
-        ASSERT(imageData->image->rect().contains(imageData->hotSpot));
-#if ENABLE(MOUSE_CURSOR_SCALE)
-        return Cursor(imageData->image.ptr(), imageData->hotSpot, imageData->scaleFactor);
-#else
-        return Cursor(imageData->image.ptr(), imageData->hotSpot);
-#endif
-    });
-}
-
-inline auto Cursor::ipcData() const -> IPCData
-{
-    auto type = this->type();
-    if (type != Type::Custom)
-        return type;
-    if (Ref { *m_image }->isNull())
-        return std::nullopt;
-    return CustomCursorIPCData {
-        *m_image
-        , m_hotSpot
-#if ENABLE(MOUSE_CURSOR_SCALE)
-        , m_imageScaleFactor
-#endif
-    };
 }
 
 } // namespace WebCore

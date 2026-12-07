@@ -61,6 +61,7 @@
 #include "dom/DOMHighResTimeStamp.h"
 #include <JavaScriptCore/ProfilerSupport.h>
 #include <ranges>
+#include <wtf/Borrow.h>
 #include <wtf/ReducedResolutionSeconds.h>
 #include <wtf/SystemTracing.h>
 #include <wtf/TZoneMallocInlines.h>
@@ -238,7 +239,7 @@ PerformanceNavigation& Performance::navigation()
     ASSERT(isMainThread());
 
     if (!m_navigation)
-        m_navigation = PerformanceNavigation::create(protect(downcast<Document>(*scriptExecutionContext()).window()));
+        lazyInitialize(m_navigation, PerformanceNavigation::create(protect(downcast<Document>(*scriptExecutionContext()).window())));
     return *m_navigation;
 }
 
@@ -248,7 +249,7 @@ PerformanceTiming& Performance::timing()
     ASSERT(isMainThread());
 
     if (!m_timing)
-        m_timing = PerformanceTiming::create(protect(downcast<Document>(*scriptExecutionContext()).window()));
+        lazyInitialize(m_timing, PerformanceTiming::create(protect(downcast<Document>(*scriptExecutionContext()).window())));
     return *m_timing;
 }
 
@@ -290,7 +291,7 @@ Vector<Ref<PerformanceEntry>> Performance::getEntriesByName(const String& name, 
     auto filterAndAppend = [&](const PerformanceEntryBuffer& tuple) {
         if (!tuple.availableFromTimeline)
             return;
-        for (auto& entry : tuple.buffer) {
+        for (auto& entry : borrow(tuple.buffer)) {
             if (entry->name() == name)
                 entries.append(entry);
         }
@@ -350,9 +351,9 @@ void Performance::processEventEntry(const PerformanceEventTimingCandidate& candi
     // We instead set first-input and call setDispatchedInputEvent() here; ongoing
     // spec discussion at https://github.com/w3c/event-timing/issues/159 :
     if (!m_firstInput && !candidate.interactionID.isUnassigned()) {
-        m_firstInput = PerformanceEventTiming::create(candidate, true);
+        lazyInitialize(m_firstInput, PerformanceEventTiming::create(candidate, true));
         addToEntryBuffer(*m_firstInput);
-        queueEntry(protect(*m_firstInput));
+        queueEntry(*m_firstInput);
         if (RefPtr document = dynamicDowncast<Document>(*scriptExecutionContext())) {
             if (auto* window = document->window())
                 window->setDispatchedInputEvent();
@@ -408,8 +409,8 @@ void Performance::enqueueLargestContentfulPaint(Ref<LargestContentfulPaint>&& pa
 
 void Performance::addNavigationTiming(DocumentLoader& documentLoader, Document& document, CachedResource& resource, const DocumentLoadTiming& timing, const NetworkLoadMetrics& metrics)
 {
-    m_navigationTiming = PerformanceNavigationTiming::create(m_timeOrigin, resource, timing, metrics, document.eventTiming(), document.securityOrigin(), documentLoader.triggeringAction().type());
-    addToEntryBuffer(*m_navigationTiming);
+    m_navigationTiming = PerformanceNavigationTiming::create(m_timeOrigin, resource, timing, metrics, document.eventTiming(), protect(document.securityOrigin()), documentLoader.triggeringAction().type());
+    addToEntryBuffer(protect(*m_navigationTiming));
 }
 
 void Performance::documentLoadFinished(const NetworkLoadMetrics& metrics)
@@ -483,7 +484,7 @@ void Performance::resourceTimingBufferFullTimerFired()
         }
 
         if (m_resourceTimingBufferFullFlag) {
-            for (auto& entry : backupBuffer)
+            for (auto& entry : borrow(backupBuffer))
                 queueEntry(entry);
             // Dispatching resourcetimingbufferfull event may have inserted more entries.
             for (auto& entry : std::exchange(m_backupResourceTimingBuffer, { }))
@@ -494,7 +495,7 @@ void Performance::resourceTimingBufferFullTimerFired()
         // More entries may have added while dispatching resourcetimingbufferfull event.
         backupBuffer.appendVector(std::exchange(m_backupResourceTimingBuffer, { }));
 
-        for (auto& entry : backupBuffer) {
+        for (auto& entry : borrow(backupBuffer)) {
             if (!isResourceTimingBufferFull()) {
                 resourceBuffer.append(entry.copyRef());
                 queueEntry(entry);
@@ -512,14 +513,34 @@ void Performance::resourceTimingBufferFullTimerFired()
     m_waitingForBackupBufferToBeProcessed = false;
 }
 
+std::optional<uint64_t> Performance::signpostTime(DOMHighResTimeStamp relativeTime) const
+{
+    auto offset = Seconds::fromMilliseconds(relativeTime);
+#if OS(DARWIN)
+    return (m_continuousTimeOrigin + offset).toMachContinuousTime();
+#elif USE(SYSPROF_CAPTURE)
+    return SysprofAnnotator::toCaptureTime(m_timeOrigin + offset);
+#else
+    UNUSED_PARAM(offset);
+    return std::nullopt;
+#endif
+}
+
 ExceptionOr<Ref<PerformanceMark>> Performance::mark(JSC::JSGlobalObject& globalObject, const String& markName, std::optional<PerformanceMarkOptions>&& markOptions)
 {
     if (!m_userTiming)
-        m_userTiming = makeUnique<PerformanceUserTiming>(*this);
+        lazyInitialize(m_userTiming, makeUnique<PerformanceUserTiming>(*this));
 
     auto mark = m_userTiming->mark(globalObject, markName, WTF::move(markOptions));
     if (mark.hasException())
         return mark.releaseException();
+
+#if USE(SYSPROF_CAPTURE)
+    if (isSignpostEnabled()) {
+        if (auto time = signpostTime(mark.returnValue()->startTime()))
+            WTFEmitSignpostAlwaysWithSpecificTime(mark.returnValue().ptr(), WebKitPerformanceMark, *time, "%" PUBLIC_LOG_STRING, makeUTF8CString(markName));
+    }
+#endif
 
     addToEntryBuffer(mark.returnValue().get());
     queueEntry(mark.returnValue().get());
@@ -529,7 +550,7 @@ ExceptionOr<Ref<PerformanceMark>> Performance::mark(JSC::JSGlobalObject& globalO
 void Performance::clearMarks(const String& markName)
 {
     if (!m_userTiming)
-        m_userTiming = makeUnique<PerformanceUserTiming>(*this);
+        lazyInitialize(m_userTiming, makeUnique<PerformanceUserTiming>(*this));
     m_userTiming->clearMarks(markName);
     clearEntryBuffer(PerformanceEntry::Type::Mark, markName);
 }
@@ -537,29 +558,40 @@ void Performance::clearMarks(const String& markName)
 ExceptionOr<Ref<PerformanceMeasure>> Performance::measure(JSC::JSGlobalObject& globalObject, const String& measureName, StartOrMeasureOptions&& startOrMeasureOptions, const String& endMark)
 {
     if (!m_userTiming)
-        m_userTiming = makeUnique<PerformanceUserTiming>(*this);
+        lazyInitialize(m_userTiming, makeUnique<PerformanceUserTiming>(*this));
 
     auto measure = m_userTiming->measure(globalObject, measureName, WTF::move(startOrMeasureOptions), endMark);
     if (measure.hasException())
         return measure.releaseException();
 
+    if (InspectorInstrumentation::hasFrontends()) [[unlikely]] {
+        if (RefPtr context = scriptExecutionContext()) {
+            Ref entry = measure.returnValue();
+            auto startTime = monotonicTimeFromRelativeTime(entry->startTime());
+            auto endTime = monotonicTimeFromRelativeTime(entry->startTime() + entry->duration());
+            InspectorInstrumentation::performanceMeasure(*context, entry.get(), startTime, endTime, globalObject);
+        }
+    }
+
     if (isSignpostEnabled()) {
         Ref entry { measure.returnValue() };
-        auto message = measureName.utf8();
-#if OS(DARWIN)
+        auto message = makeUTF8CString(measureName);
+#if OS(DARWIN) || USE(SYSPROF_CAPTURE)
         {
-            auto startTime = m_continuousTimeOrigin + Seconds::fromMilliseconds(entry->startTime());
-            auto endTime = m_continuousTimeOrigin + Seconds::fromMilliseconds(entry->startTime() + entry->duration());
-            uint64_t platformStartTime = startTime.toMachContinuousTime();
-            uint64_t platformEndTime = endTime.toMachContinuousTime();
-            uint64_t correctedStartTime = std::min(platformStartTime, platformEndTime);
-            uint64_t correctedEndTime = std::max(platformStartTime, platformEndTime);
-            // Because signpost intervals are closed invervals [start, end], we decrease the endTime by 1 if startTime and endTime is not the same.
-            if (correctedStartTime != correctedEndTime)
-                correctedEndTime -= 1;
+            auto platformStartTime = signpostTime(entry->startTime());
+            auto platformEndTime = signpostTime(entry->startTime() + entry->duration());
+            if (platformStartTime && platformEndTime) {
+                uint64_t correctedStartTime = std::min(*platformStartTime, *platformEndTime);
+                uint64_t correctedEndTime = std::max(*platformStartTime, *platformEndTime);
+#if OS(DARWIN)
+                // Because signpost intervals are closed intervals [start, end], we decrease the endTime by 1 if startTime and endTime is not the same.
+                if (correctedStartTime != correctedEndTime)
+                    correctedEndTime -= 1;
+#endif
 
-            WTFBeginSignpostAlwaysWithSpecificTime(entry.ptr(), WebKitPerformance, correctedStartTime, "%" PUBLIC_LOG_STRING, message.data());
-            WTFEndSignpostAlwaysWithSpecificTime(entry.ptr(), WebKitPerformance, correctedEndTime, "%" PUBLIC_LOG_STRING, message.data());
+                WTFBeginSignpostAlwaysWithSpecificTime(entry.ptr(), WebKitPerformance, correctedStartTime, "%" PUBLIC_LOG_STRING, message);
+                WTFEndSignpostAlwaysWithSpecificTime(entry.ptr(), WebKitPerformance, correctedEndTime, "%" PUBLIC_LOG_STRING, message);
+            }
         }
 #endif
         {
@@ -578,7 +610,7 @@ ExceptionOr<Ref<PerformanceMeasure>> Performance::measure(JSC::JSGlobalObject& g
 void Performance::clearMeasures(const String& measureName)
 {
     if (!m_userTiming)
-        m_userTiming = makeUnique<PerformanceUserTiming>(*this);
+        lazyInitialize(m_userTiming, makeUnique<PerformanceUserTiming>(*this));
     m_userTiming->clearMeasures(measureName);
     clearEntryBuffer(PerformanceEntry::Type::Measure, measureName);
 }
@@ -634,7 +666,7 @@ void Performance::scheduleTaskIfNeeded()
         return;
 
     m_hasScheduledDeliveryTask = true;
-    context->eventLoop().queueTask(TaskSource::PerformanceTimeline, [protectedThis = Ref { *this }, this] {
+    protect(context->eventLoop())->queueTask(TaskSource::PerformanceTimeline, [protectedThis = Ref { *this }, this] {
         RefPtr context = scriptExecutionContext();
         if (!context)
             return;

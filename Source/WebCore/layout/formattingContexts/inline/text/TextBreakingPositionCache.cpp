@@ -30,8 +30,7 @@
 #include "StyleComputedStyle+GettersInlines.h"
 #include <wtf/TZoneMallocInlines.h>
 
-namespace WebCore {
-namespace Layout {
+namespace WebCore::Layout {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(TextBreakingPositionCache);
 WTF_MAKE_TZONE_ALLOCATED_IMPL(TextBreakingPositionCache::Entry);
@@ -51,7 +50,7 @@ TextBreakingPositionCache::TextBreakingPositionCache()
 {
 }
 
-static size_t widthsBytes(const TextBreakingPositionCache::Entry& entry)
+NODELETE static size_t widthsBytes(const TextBreakingPositionCache::Entry& entry)
 {
     size_t bytes = 0;
     for (auto& cascadeWidths : entry.widthsByFontCascade)
@@ -120,7 +119,7 @@ void TextBreakingPositionCache::evict()
         auto entrySize = approximateEntrySizeBytes(std::get<0>(evictedEntry->key), *evictedEntry->value);
         ASSERT(m_cachedContentSize >= entrySize);
         m_cachedContentSize -= entrySize;
-        m_breakingPositionMap.remove(evictedEntry->key);
+        m_breakingPositionMap.remove(evictedEntry);
     }
 }
 
@@ -161,10 +160,9 @@ void TextBreakingPositionCache::clear()
     m_cachedContentSize = 0;
 }
 
-void NODELETE add(Hasher& hasher, const TextBreakingPositionContext& context)
+NODELETE void add(Hasher& hasher, const TextBreakingPositionContext& context)
 {
     add(hasher, context.whitespaceCollapseBehavior, context.overflowWrap, context.lineBreak, context.wordBreak, context.nbspMode, context.locale);
 }
 
-}
 }

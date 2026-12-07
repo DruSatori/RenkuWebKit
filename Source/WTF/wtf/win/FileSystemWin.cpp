@@ -45,13 +45,11 @@
 #include <wtf/text/win/WCharStringExtras.h>
 #include <wtf/win/PathWalker.h>
 
-namespace WTF {
-
-namespace FileSystemImpl {
+namespace WTF::FileSystemImpl {
 
 static const ULONGLONG kSecondsFromFileTimeToTimet = 11644473600;
 
-static bool getFindData(String path, WIN32_FIND_DATAW& findData)
+static bool getFindData(const String& path, WIN32_FIND_DATAW& findData)
 {
     HANDLE handle = FindFirstFileW(path.wideCharacters().span().data(), &findData);
     if (handle == INVALID_HANDLE_VALUE)
@@ -87,15 +85,15 @@ std::optional<WallTime> fileCreationTime(const String& path)
     return WallTime::fromRawSeconds(time);
 }
 
-CString fileSystemRepresentation(const String& path)
+UTF8CString fileSystemRepresentation(const String& path)
 {
     auto characters = StringView(path).upconvertedCharacters();
-    int size = WideCharToMultiByte(CP_ACP, 0, wcharFrom(characters), path.length(), 0, 0, 0, 0);
+    int size = WideCharToMultiByte(CP_UTF8, 0, wcharFrom(characters), path.length(), 0, 0, 0, 0);
 
-    std::span<char> buffer;
-    CString string = CString::newUninitialized(size, buffer);
+    std::span<char8_t> buffer;
+    auto string = UTF8CString::newUninitialized(size, buffer);
 
-    WideCharToMultiByte(CP_ACP, 0, wcharFrom(characters), path.length(), buffer.data(), buffer.size(), 0, 0);
+    WideCharToMultiByte(CP_UTF8, 0, wcharFrom(characters), path.length(), byteCast<char>(buffer).data(), buffer.size(), 0, 0);
 
     return string;
 }
@@ -130,7 +128,7 @@ static String cachedStorageDirectory(DWORD pathIdentifier)
     return directory;
 }
 
-static String generateTemporaryPath(const Function<bool(const String&)>& action)
+static String generateTemporaryPath(NOESCAPE const Function<bool(const String&)>& action)
 {
     wchar_t tempPath[MAX_PATH];
     int tempPathLength = ::GetTempPathW(std::size(tempPath), tempPath);
@@ -246,5 +244,4 @@ std::optional<uint32_t> volumeFileBlockSize(const String& path)
     return sectorsPerCluster * bytesPerSector;
 }
 
-} // namespace FileSystemImpl
-} // namespace WTF
+} // namespace WTF::FileSystemImpl

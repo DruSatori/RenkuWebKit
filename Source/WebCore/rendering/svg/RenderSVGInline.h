@@ -21,18 +21,21 @@
 
 #pragma once
 
-#include "RenderInline.h"
+#include "RenderBoxModelObject.h"
 #include "SVGPaintServerCache.h"
+
+#include <wtf/UniqueRef.h>
 
 namespace WebCore {
 
 class SVGGraphicsElement;
 
-class RenderSVGInline : public RenderInline {
+class RenderSVGInline : public RenderBoxModelObject {
     WTF_MAKE_TZONE_ALLOCATED(RenderSVGInline);
     WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(RenderSVGInline);
 public:
-    RenderSVGInline(Type, SVGGraphicsElement&, Style::ComputedStyle&&);
+    RenderSVGInline(Type, SVGGraphicsElement&, UniqueRef<Style::ComputedStyle>&&);
+    RenderSVGInline(Type, Document&, UniqueRef<Style::ComputedStyle>&&);
     virtual ~RenderSVGInline();
 
     inline SVGGraphicsElement& graphicsElement() const;
@@ -46,6 +49,8 @@ private:
     bool requiresLayer() const final { return false; }
 
     void updateFromStyle() final;
+
+    // The containing RenderSVGText paints the content. This is only reached when a resource references the SVG inline box directly, which renders nothing.
 
     // Chapter 10.4 of the SVG Specification say that we should use the
     // object bounding box of the parent text element.
@@ -70,15 +75,16 @@ private:
     void mapLocalToContainer(const RenderLayerModelObject* ancestorContainer, TransformState&, OptionSet<MapCoordinatesMode>, bool* wasFixed) const final;
     const RenderElement* pushMappingToContainer(const RenderLayerModelObject* ancestorToStopAt, RenderGeometryMap&) const final;
     void absoluteQuads(Vector<FloatQuad>&, bool* wasFixed) const final;
-
-    std::unique_ptr<LegacyInlineFlowBox> createInlineFlowBox() final;
+#if PLATFORM(IOS_FAMILY)
+    void absoluteQuadsForSelection(Vector<FloatQuad>&) const final;
+#endif
 
     void willBeDestroyed() final;
     void styleDidChange(Style::Difference, const Style::ComputedStyle* oldStyle) final;
 
-    SVGPaintServerCache* svgPaintServerCache() const final { return &m_svgPaintServerCache; }
+    SVGPaintServerCache* svgPaintServerCache() const LIFETIME_BOUND final { return m_svgPaintServerCache.ptr(); }
 
-    mutable SVGPaintServerCache m_svgPaintServerCache;
+    const UniqueRef<SVGPaintServerCache> m_svgPaintServerCache { makeUniqueRef<SVGPaintServerCache>() };
 };
 
 } // namespace WebCore

@@ -61,7 +61,7 @@ void PopupMenuMac::populate()
     if (m_popup)
         clear();
     else {
-        m_popup = adoptNS([[NSPopUpButtonCell alloc] initTextCell:@"" pullsDown:!protect(m_client)->shouldPopOver()]);
+        lazyInitialize(m_popup, adoptNS([[NSPopUpButtonCell alloc] initTextCell:@"" pullsDown:!protect(m_client)->shouldPopOver()]));
         [m_popup setUsesItemFromMenu:NO];
         [m_popup setAutoenablesItems:NO];
     }
@@ -193,8 +193,8 @@ void PopupMenuMac::show(const WebCore::IntRect& r, WebCore::LocalFrameView& fram
     [view.get() addSubview:dummyView.get()];
     location = [dummyView convertPoint:location fromView:view.get()];
     
-    if (WebCore::Page* page = frame->page()) {
-        RetainPtr webView = kit(page);
+    if (RefPtr page = frame->page()) {
+        RetainPtr webView = kit(page.get());
         BEGIN_BLOCK_OBJC_EXCEPTIONS
         CallUIDelegate(webView.get(), @selector(webView:willPopupMenu:), menu);
         END_BLOCK_OBJC_EXCEPTIONS

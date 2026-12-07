@@ -29,59 +29,62 @@
 
 #include "RemoteDeviceProxy.h"
 #include "WebGPUIdentifier.h"
-#include <WebCore/WebGPUQuerySet.h>
+#include <WebCore/WebGPUCppAPI.h>
 #include <wtf/TZoneMalloc.h>
 
 namespace WebKit::WebGPU {
 
-class ConvertToBackingContext;
-
-class RemoteQuerySetProxy final : public WebCore::WebGPU::QuerySet {
+class RemoteQuerySetProxy final : public ::WebGPU::QuerySet {
     WTF_MAKE_TZONE_ALLOCATED(RemoteQuerySetProxy);
 public:
-    static Ref<RemoteQuerySetProxy> create(RemoteDeviceProxy& parent, ConvertToBackingContext& convertToBackingContext, WebGPUIdentifier identifier)
+    static Ref<RemoteQuerySetProxy> create(RemoteDeviceProxy& parent, WebGPUQuerySetIdentifier identifier, const ::WebGPU::QuerySetDescriptor& descriptor)
     {
-        return adoptRef(*new RemoteQuerySetProxy(parent, convertToBackingContext, identifier));
+        return adoptRef(*new RemoteQuerySetProxy(parent, identifier, descriptor.count, descriptor.type));
+    }
+    // An invalid query set, which, as the Metal one, has no count and no type.
+    static Ref<RemoteQuerySetProxy> createInvalid(RemoteDeviceProxy& parent, WebGPUQuerySetIdentifier identifier)
+    {
+        return adoptRef(*new RemoteQuerySetProxy(parent, identifier, 0, std::nullopt));
     }
 
     virtual ~RemoteQuerySetProxy();
 
-    RemoteDeviceProxy& parent() const { return m_parent; }
-    RemoteGPUProxy& root() { return m_parent->root(); }
+    RemoteDeviceProxy& parent() const LIFETIME_BOUND { return m_parent; }
+    RemoteGPUProxy& root() LIFETIME_BOUND { return m_parent->root(); }
+    WebGPUQuerySetIdentifier backing() const { return m_backing; }
+
+    void destroy() final;
+    uint32_t count() const final { return m_count; }
+    std::optional<::WebGPU::QueryType> type() const final { return m_type; }
+
+    void setLabel(String&&) final;
+    bool isValid() const final;
 
 private:
-    friend class DowncastConvertToBackingContext;
-
-    RemoteQuerySetProxy(RemoteDeviceProxy&, ConvertToBackingContext&, WebGPUIdentifier);
+    RemoteQuerySetProxy(RemoteDeviceProxy&, WebGPUQuerySetIdentifier, uint32_t count, std::optional<::WebGPU::QueryType>);
 
     RemoteQuerySetProxy(const RemoteQuerySetProxy&) = delete;
     RemoteQuerySetProxy(RemoteQuerySetProxy&&) = delete;
     RemoteQuerySetProxy& operator=(const RemoteQuerySetProxy&) = delete;
     RemoteQuerySetProxy& operator=(RemoteQuerySetProxy&&) = delete;
 
-    bool isRemoteQuerySetProxy() const final { return true; }
-
-    WebGPUIdentifier backing() const { return m_backing; }
-    
     template<typename T>
     [[nodiscard]] IPC::Error send(T&& message)
     {
-        return protect(root().streamClientConnection())->send(WTF::move(message), backing());
+        return protect(root().streamClientConnection())->send(std::forward<T>(message), backing());
     }
 
-    void destroy() final;
-
-    void setLabelInternal(const String&) final;
-
-    WebGPUIdentifier m_backing;
-    const Ref<ConvertToBackingContext> m_convertToBackingContext;
+    WebGPUQuerySetIdentifier m_backing;
     const Ref<RemoteDeviceProxy> m_parent;
+    const uint32_t m_count;
+    const std::optional<::WebGPU::QueryType> m_type;
 };
 
 } // namespace WebKit::WebGPU
 
 SPECIALIZE_TYPE_TRAITS_BEGIN(WebKit::WebGPU::RemoteQuerySetProxy)
-    static bool isType(const WebCore::WebGPU::QuerySet& set) { return set.isRemoteQuerySetProxy(); }
+    // In the Web Process, every WebGPU::QuerySet is a RemoteQuerySetProxy.
+    static bool isType(const ::WebGPU::QuerySet&) { return true; }
 SPECIALIZE_TYPE_TRAITS_END()
 
 #endif // ENABLE(GPU_PROCESS)

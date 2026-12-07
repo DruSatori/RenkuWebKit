@@ -35,19 +35,20 @@ class SelectPopoverElement final : public HTMLDivElement {
     WTF_MAKE_TZONE_ALLOCATED(SelectPopoverElement);
     WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(SelectPopoverElement);
 public:
-    static Ref<SelectPopoverElement> create(Document&);
+    NODELETE static Ref<SelectPopoverElement> create(Document&);
 
-    HTMLSelectElement* NODELETE selectElement() const;
+    NODELETE HTMLSelectElement* selectElement() const;
 
 private:
     explicit SelectPopoverElement(Document&);
 
     bool isSelectPopoverElement() const final { return true; }
+    NODELETE bool supportsBaseAppearance(StyleAppearance) const final;
 
     void didAttachRenderers() final;
+    void didRecalcStyle(OptionSet<Style::Change>) final;
+    void setPopoverVisibilityState(PopoverVisibilityState) final;
     void popoverWasHidden() final;
-
-    bool m_wasBaseAppearancePicker { false };
 };
 
 } // namespace WebCore

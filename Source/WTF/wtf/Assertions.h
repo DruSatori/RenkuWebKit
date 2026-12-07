@@ -47,6 +47,7 @@
 #include <stdlib.h>
 #include <wtf/ExportMacros.h>
 #include <wtf/StdIntExtras.h>
+#include <wtf/SwiftBridging.h>
 
 #if OS(ANDROID)
 #include <android/log.h>
@@ -79,45 +80,17 @@
 #endif
 
 #ifdef __cplusplus
+#include <concepts>
 #include <cstdlib>
 #include <span>
 #include <type_traits>
+#include <utility>
 #endif
 
 #define _XSTRINGIFY(line) #line
 #define _STRINGIFY(line) _XSTRINGIFY(line)
 
-/* ASSERT_ENABLED is defined in PlatformEnable.h. */
-
-#ifndef BACKTRACE_DISABLED
-#define BACKTRACE_DISABLED !ASSERT_ENABLED
-#endif
-
-#ifndef ASSERT_MSG_DISABLED
-#define ASSERT_MSG_DISABLED !ASSERT_ENABLED
-#endif
-
-#ifndef ASSERT_ARG_DISABLED
-#define ASSERT_ARG_DISABLED !ASSERT_ENABLED
-#endif
-
-#ifndef FATAL_DISABLED
-#define FATAL_DISABLED !ASSERT_ENABLED
-#endif
-
-#ifndef ERROR_DISABLED
-#define ERROR_DISABLED !ASSERT_ENABLED
-#endif
-
-#ifndef LOG_DISABLED
-#define LOG_DISABLED !ASSERT_ENABLED
-#endif
-
-#if ENABLE(RELEASE_LOG)
-#define RELEASE_LOG_DISABLED 0
-#else
-#define RELEASE_LOG_DISABLED !(USE(OS_LOG) || ENABLE(JOURNALD_LOG) || OS(ANDROID) || USE(HAIKU))
-#endif
+/* ASSERT_ENABLED, the *_DISABLED macros derived from it and RELEASE_LOG_DISABLED are defined in PlatformEnable.h. */
 
 #ifndef VERBOSE_RELEASE_LOG
 #define VERBOSE_RELEASE_LOG (ENABLE(JOURNALD_LOG) || OS(ANDROID) || USE(HAIKU))
@@ -182,7 +155,8 @@ typedef uint8_t WTFLogChannelState;
 typedef uint8_t WTFLogLevel;
 #endif
 
-typedef struct {
+// Channels are global variables that are never destroyed.
+typedef struct SWIFT_IMMORTAL_REFERENCE {
     WTFLogChannelState state;
     const char* name;
     WTFLogLevel level;
@@ -244,11 +218,9 @@ WTF_EXPORT_PRIVATE void WTFLogVerbose(const char* file, int line, const char* fu
 WTF_EXPORT_PRIVATE void WTFLogAlwaysV(const char* format, va_list) WTF_ATTRIBUTE_NSSTRING(1, 0);
 WTF_EXPORT_PRIVATE void WTFLogAlways(const char* format, ...) WTF_ATTRIBUTE_NSSTRING(1, 2);
 WTF_EXPORT_PRIVATE NO_RETURN_DUE_TO_CRASH void WTFLogAlwaysAndCrash(const char* format, ...) WTF_ATTRIBUTE_NSSTRING(1, 2);
-WTF_EXPORT_PRIVATE WTFLogChannel* NODELETE WTFLogChannelByName(WTFLogChannel*[], size_t count, const char*);
-WTF_EXPORT_PRIVATE void WTFInitializeLogChannelStatesFromString(WTFLogChannel*[], size_t count, const char*);
 WTF_EXPORT_PRIVATE void WTFLogWithLevel(WTFLogChannel*, WTFLogLevel, const char* format, ...) WTF_ATTRIBUTE_NSSTRING(3, 4);
-WTF_EXPORT_PRIVATE void NODELETE WTFSetLogChannelLevel(WTFLogChannel*, WTFLogLevel);
-WTF_EXPORT_PRIVATE bool NODELETE WTFWillLogWithLevel(WTFLogChannel*, WTFLogLevel);
+NODELETE WTF_EXPORT_PRIVATE void WTFSetLogChannelLevel(WTFLogChannel*, WTFLogLevel);
+NODELETE WTF_EXPORT_PRIVATE bool WTFWillLogWithLevel(WTFLogChannel*, WTFLogLevel);
 
 #if ENABLE(JOURNALD_LOG)
 WTF_EXPORT_PRIVATE bool WTFShouldLogToJournal(void);
@@ -389,7 +361,7 @@ WTF_EXPORT_PRIVATE bool WTFIsDebuggerAttached(void);
 
 #endif // !defined(CRASH)
 
-WTF_EXPORT_PRIVATE NO_RETURN_DUE_TO_CRASH void NODELETE WTFCrash(void);
+NODELETE WTF_EXPORT_PRIVATE NO_RETURN_DUE_TO_CRASH void WTFCrash(void);
 
 #ifndef CRASH_WITH_SECURITY_IMPLICATION
 #define CRASH_WITH_SECURITY_IMPLICATION() WTFCrashWithSecurityImplication()
@@ -400,10 +372,35 @@ extern WTF_EXPORT_PRIVATE int wtfConjectureAssertIsEnabled;
 WTF_EXPORT_PRIVATE NEVER_INLINE NO_RETURN_DUE_TO_CRASH void WTFCrashDueToConjectureAssert(const char* file, int line, const char* function, const char* assertion);
 #endif
 
-WTF_EXPORT_PRIVATE NO_RETURN_DUE_TO_CRASH void NODELETE WTFCrashWithSecurityImplication(void);
+NODELETE WTF_EXPORT_PRIVATE NO_RETURN_DUE_TO_CRASH void WTFCrashWithSecurityImplication(void);
 
 #ifdef __cplusplus
 }
+
+namespace WTF {
+class StringView;
+}
+
+NODELETE WTF_EXPORT_PRIVATE WTFLogChannel* WTFLogChannelByName(WTFLogChannel*[], size_t count, WTF::StringView name);
+WTF_EXPORT_PRIVATE void WTFInitializeLogChannelStatesFromString(WTFLogChannel*[], size_t count, WTF::StringView logLevel);
+
+namespace WTF {
+
+// Notes that the current thread is about to crash, so that isAnotherThreadCrashing() is true on other threads.
+WTF_EXPORT_PRIVATE void notifyCurrentThreadIsCrashing();
+// Whether a thread other than the current one is about to crash.
+WTF_EXPORT_PRIVATE bool isAnotherThreadCrashing();
+
+#if LOG_DISABLED && RELEASE_LOG_DISABLED
+// Lets Swift code name channels when all logging is compiled out.
+inline WTFLogChannel& disabledLogChannel()
+{
+    static WTFLogChannel channel { };
+    return channel;
+}
+#endif
+
+} // namespace WTF
 #endif
 
 /* BACKTRACE
@@ -553,14 +550,96 @@ WTF_EXPORT_PRIVATE NO_RETURN_DUE_TO_CRASH void NODELETE WTFCrashWithSecurityImpl
 #define ASSERT_WITH_SECURITY_IMPLICATION_DISABLED 0
 #endif /* ASSERT_ENABLED */
 
+/* Logging and assertion macros convert their arguments with LOG_PRINTF_TYPE() so that a call site
+   can hand them a CString directly. This header is also included from C and Objective-C files,
+   where that C++ helper does not exist and the arguments have to go through unchanged.
+
+   The conversion lives here rather than next to the SAFE_PRINTF() family in wtf/StdLibExtras.h,
+   which shares it, because the macros that use it are defined here: a call site that reaches
+   RELEASE_LOG() through this header has no reason to have included StdLibExtras.h, and cannot be
+   made to include it from here without a cycle. */
+
+#ifdef __cplusplus
+
+/* WTF_FOR_EACH */
+
+// https://www.scs.stanford.edu/~dm/blog/va-opt.html
+#define WTF_PARENS ()
+#define WTF_EXPAND(...) WTF_EXPAND4(WTF_EXPAND4(WTF_EXPAND4(WTF_EXPAND4(__VA_ARGS__))))
+#define WTF_EXPAND4(...) WTF_EXPAND3(WTF_EXPAND3(WTF_EXPAND3(WTF_EXPAND3(__VA_ARGS__))))
+#define WTF_EXPAND3(...) WTF_EXPAND2(WTF_EXPAND2(WTF_EXPAND2(WTF_EXPAND2(__VA_ARGS__))))
+#define WTF_EXPAND2(...) WTF_EXPAND1(WTF_EXPAND1(WTF_EXPAND1(WTF_EXPAND1(__VA_ARGS__))))
+#define WTF_EXPAND1(...) __VA_ARGS__
+#define WTF_FOR_EACH_HELPER(macro, a1, ...) macro(a1) __VA_OPT__(, WTF_FOR_EACH_AGAIN WTF_PARENS (macro, __VA_ARGS__))
+#define WTF_FOR_EACH_AGAIN() WTF_FOR_EACH_HELPER
+#define WTF_FOR_EACH(macro, ...) __VA_OPT__(WTF_EXPAND(WTF_FOR_EACH_HELPER(macro, __VA_ARGS__)))
+
+namespace WTF {
+
+/* SAFE_PRINTF */
+
+// https://gist.github.com/sehe/3374327
+template<std::integral T> inline T safePrintfType(T arg) { return arg; }
+template<std::floating_point T> inline T safePrintfType(T arg) { return arg; }
+template<typename T> requires (std::is_pointer_v<T>) inline T CLANG_POINTER_CONVERSION safePrintfType(T arg)
+{
+    static_assert(!std::same_as<std::remove_cv_t<std::remove_pointer_t<T>>, char>, "char* is not bounds safe; please use a null terminated string type");
+    return arg;
+}
+
+// The logging counterpart to safePrintfType(), used by the LOG and RELEASE_LOG macro families so
+// that a call site can hand them a CString and let the macro reach for the pointer.
+//
+// Unlike safePrintfType(), this never rejects an argument: it converts what it knows how to convert
+// and passes everything else through untouched, leaving the format-string checking on the log
+// function itself to catch a mismatch. A log call site is a consumer of whatever the surrounding
+// code already has, which may be a const char* owned by a C interface, an Objective-C object or
+// block, or an enumeration, none of which it can convert to a WTF string type without a copy.
+// Passing those through is also what keeps the macros working unchanged for every call site that
+// has not been migrated.
+//
+// Scalars are taken by value rather than forwarded because the argument can be a bit-field or a
+// SIMD vector element, neither of which a reference can bind to.
+//
+// The overloads that hand a pointer straight back are annotated CLANG_POINTER_CONVERSION rather than
+// NODELETE so that the static analyzer traces an argument back to its origin through them. NODELETE
+// only tells it the call is harmless, which leaves a CF or NS pointer the call site had already made
+// safe, as in someFormatMacro("%@", string.createCFString().get()), looking like it originates from
+// the conversion call once the macro wraps it, and so reported as unretained.
+template<typename T> concept LogPrintfConvertibleType = !std::is_scalar_v<std::decay_t<T>>
+    && requires (T&& argument) { safePrintfType(std::forward<T>(argument)); };
+
+template<typename T> requires (std::is_scalar_v<T>) inline T CLANG_POINTER_CONVERSION logPrintfType(T argument) { return argument; }
+template<LogPrintfConvertibleType T> NODELETE inline decltype(auto) logPrintfType(T&& argument) { return safePrintfType(std::forward<T>(argument)); }
+template<typename T> requires (!std::is_scalar_v<std::decay_t<T>> && !LogPrintfConvertibleType<T>)
+NODELETE inline T logPrintfType(T argument) { return argument; }
+
+} // namespace WTF
+
+// SAFE_PRINTF_TYPE() is what the SAFE_PRINTF() family in wtf/StdLibExtras.h converts its arguments
+// with: it rejects char* but accepts known null terminated string types, like ASCIILiteral and
+// CString. A type can overload 'safePrintfType' to advertise conversion to a null terminated string.
+
+// We do this as a macro so that we still get compile-time checking that our
+// arguments match our format string.
+
+#define SAFE_PRINTF_TYPE(...) WTF_FOR_EACH(WTF::safePrintfType, __VA_ARGS__)
+
+#define LOG_PRINTF_TYPE(...) WTF_FOR_EACH(WTF::logPrintfType, __VA_ARGS__)
+
+#define WTF_LOG_PRINTF_ARGS(...) __VA_OPT__(, LOG_PRINTF_TYPE(__VA_ARGS__))
+#else
+#define WTF_LOG_PRINTF_ARGS(...) __VA_OPT__(, __VA_ARGS__)
+#endif
+
 /* ASSERT_WITH_MESSAGE */
 
 #if ASSERT_MSG_DISABLED
 #define ASSERT_WITH_MESSAGE(assertion, ...) ((void)0)
 #else
-#define ASSERT_WITH_MESSAGE(assertion, ...) do { \
+#define ASSERT_WITH_MESSAGE(assertion, format, ...) do { \
     if (UNLIKELY_FOR_C_ASSERTIONS(!(assertion))) { \
-        WTFReportAssertionFailureWithMessage(__FILE__, __LINE__, WTF_PRETTY_FUNCTION, #assertion, __VA_ARGS__); \
+        WTFReportAssertionFailureWithMessage(__FILE__, __LINE__, WTF_PRETTY_FUNCTION, #assertion, format WTF_LOG_PRINTF_ARGS(__VA_ARGS__)); \
         BACKTRACE(); \
         CRASH(); \
     } \
@@ -577,9 +656,9 @@ constexpr bool assertionFailureDueToUnreachableCode = false;
 #if ASSERT_MSG_DISABLED
 #define ASSERT_WITH_MESSAGE_UNUSED(variable, assertion, ...) ((void)variable)
 #else
-#define ASSERT_WITH_MESSAGE_UNUSED(variable, assertion, ...) do { \
+#define ASSERT_WITH_MESSAGE_UNUSED(variable, assertion, format, ...) do { \
     if (UNLIKELY_FOR_C_ASSERTIONS(!(assertion))) { \
-        WTFReportAssertionFailureWithMessage(__FILE__, __LINE__, WTF_PRETTY_FUNCTION, #assertion, __VA_ARGS__); \
+        WTFReportAssertionFailureWithMessage(__FILE__, __LINE__, WTF_PRETTY_FUNCTION, #assertion, format WTF_LOG_PRINTF_ARGS(__VA_ARGS__)); \
         BACKTRACE(); \
         CRASH(); \
     } \
@@ -655,7 +734,7 @@ static constexpr bool unreachableForValue = false;
 #define LOG_ERROR(...) ((void)0)
 #define LOG_ERROR_ONCE(...) ((void)0)
 #else
-#define LOG_ERROR(...) WTFReportError(__FILE__, __LINE__, WTF_PRETTY_FUNCTION, __VA_ARGS__)
+#define LOG_ERROR(format, ...) WTFReportError(__FILE__, __LINE__, WTF_PRETTY_FUNCTION, format WTF_LOG_PRINTF_ARGS(__VA_ARGS__))
 #define LOG_ERROR_ONCE(...) do { \
     static std::once_flag onceFlag; \
     std::call_once( \
@@ -672,9 +751,9 @@ static constexpr bool unreachableForValue = false;
 #define LOG(channel, ...) ((void)0)
 #define LOG_ONCE(channel, ...) ((void)0)
 #else
-#define LOG(channel, ...) do { \
+#define LOG(channel, format, ...) do { \
         if (LOG_CHANNEL(channel).state != logChannelStateOff) \
-            WTFLog(&LOG_CHANNEL(channel), __VA_ARGS__); \
+            WTFLog(&LOG_CHANNEL(channel), format WTF_LOG_PRINTF_ARGS(__VA_ARGS__)); \
     } while (0)
 #define LOG_ONCE(channel, ...) do { \
     static std::once_flag onceFlag; \
@@ -691,9 +770,9 @@ static constexpr bool unreachableForValue = false;
 #if LOG_DISABLED
 #define LOG_VERBOSE(channel, ...) ((void)0)
 #else
-#define LOG_VERBOSE(channel, ...) do { \
+#define LOG_VERBOSE(channel, format, ...) do { \
         if (LOG_CHANNEL(channel).state != logChannelStateOff) \
-            WTFLogVerbose(__FILE__, __LINE__, WTF_PRETTY_FUNCTION, &LOG_CHANNEL(channel), __VA_ARGS__); \
+            WTFLogVerbose(__FILE__, __LINE__, WTF_PRETTY_FUNCTION, &LOG_CHANNEL(channel), format WTF_LOG_PRINTF_ARGS(__VA_ARGS__)); \
     } while (0)
 #endif
 
@@ -702,9 +781,9 @@ static constexpr bool unreachableForValue = false;
 #if LOG_DISABLED
 #define LOG_WITH_LEVEL(channel, logLevel, ...) ((void)0)
 #else
-#define LOG_WITH_LEVEL(channel, logLevel, ...) do { \
+#define LOG_WITH_LEVEL(channel, logLevel, format, ...) do { \
         if  (LOG_CHANNEL(channel).state != logChannelStateOff && LOG_CHANNEL(channel).level >= (logLevel)) \
-            WTFLogWithLevel(&LOG_CHANNEL(channel), logLevel, __VA_ARGS__); \
+            WTFLogWithLevel(&LOG_CHANNEL(channel), logLevel, format WTF_LOG_PRINTF_ARGS(__VA_ARGS__)); \
     } while (0)
 #endif
 
@@ -717,7 +796,7 @@ static constexpr bool unreachableForValue = false;
         if (LOG_CHANNEL(channel).state != logChannelStateOff) { \
             WTF::TextStream stream(WTF::TextStream::LineMode::SingleLine); \
             commands; \
-            WTFLog(&LOG_CHANNEL(channel), "%s", stream.release().utf8().data()); \
+            LOG(channel, "%s", makeUTF8CString(stream.release())); \
         } \
     } while (0)
 #endif
@@ -742,9 +821,9 @@ static constexpr bool unreachableForValue = false;
 #if RELEASE_LOG_DISABLED
 
 #define RELEASE_LOG(channel, ...) ((void)0)
-#define RELEASE_LOG_ERROR(channel, ...) LOG_ERROR(__VA_ARGS__)
-#define RELEASE_LOG_FAULT(channel, ...) LOG_ERROR(__VA_ARGS__)
-#define RELEASE_LOG_FAULT_WITH_PAYLOAD(channel, format, ...) RELEASE_LOG_FAULT(channel, format __VA_OPT__(, SAFE_PRINTF_TYPE(__VA_ARGS__)))
+#define RELEASE_LOG_ERROR(channel, format, ...) LOG_ERROR(format __VA_OPT__(, __VA_ARGS__))
+#define RELEASE_LOG_FAULT(channel, format, ...) LOG_ERROR(format __VA_OPT__(, __VA_ARGS__))
+#define RELEASE_LOG_FAULT_WITH_PAYLOAD(channel, format, ...) RELEASE_LOG_FAULT(channel, format __VA_OPT__(, __VA_ARGS__))
 #define RELEASE_LOG_INFO(channel, ...) ((void)0)
 #define RELEASE_LOG_DEBUG(channel, ...) ((void)0)
 
@@ -789,55 +868,49 @@ static constexpr bool unreachableForValue = false;
 
 #elif USE(OS_LOG)
 
-#define RELEASE_LOG(channel, ...) WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN SUPPRESS_UNCOUNTED_LOCAL os_log(LOG_CHANNEL(channel).osLogChannel, __VA_ARGS__) WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
-#define RELEASE_LOG_ERROR(channel, ...) WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN SUPPRESS_UNCOUNTED_LOCAL os_log_error(LOG_CHANNEL(channel).osLogChannel, __VA_ARGS__) WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
-#define RELEASE_LOG_FAULT(channel, ...) WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN SUPPRESS_UNCOUNTED_LOCAL os_log_fault(LOG_CHANNEL(channel).osLogChannel, __VA_ARGS__) WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
+#define RELEASE_LOG(channel, format, ...) WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN SUPPRESS_UNCOUNTED_LOCAL os_log(LOG_CHANNEL(channel).osLogChannel, format WTF_LOG_PRINTF_ARGS(__VA_ARGS__)) WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
+#define RELEASE_LOG_ERROR(channel, format, ...) WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN SUPPRESS_UNCOUNTED_LOCAL os_log_error(LOG_CHANNEL(channel).osLogChannel, format WTF_LOG_PRINTF_ARGS(__VA_ARGS__)) WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
+#define RELEASE_LOG_FAULT(channel, format, ...) WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN SUPPRESS_UNCOUNTED_LOCAL os_log_fault(LOG_CHANNEL(channel).osLogChannel, format WTF_LOG_PRINTF_ARGS(__VA_ARGS__)) WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 #define RELEASE_LOG_FAULT_WITH_PAYLOAD(channel, format, ...) do { \
-    RELEASE_LOG_ERROR(channel, format __VA_OPT__(, SAFE_PRINTF_TYPE(__VA_ARGS__))); \
+    RELEASE_LOG_ERROR(channel, format __VA_OPT__(, __VA_ARGS__)); \
     std::array<char, 1024> buffer { }; \
     SAFE_SPRINTF(std::span { buffer }, format, __VA_ARGS__); \
     os_fault_with_payload(OS_REASON_WEBKIT, 0, nullptr, 0, buffer.data(), 0); \
 } while (0)
-#define RELEASE_LOG_INFO(channel, ...) WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN SUPPRESS_UNCOUNTED_LOCAL os_log_info(LOG_CHANNEL(channel).osLogChannel, __VA_ARGS__) WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
-#define RELEASE_LOG_DEBUG(channel, ...) WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN SUPPRESS_UNCOUNTED_LOCAL os_log_debug(LOG_CHANNEL(channel).osLogChannel, __VA_ARGS__) WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
-#define RELEASE_LOG_WITH_LEVEL(channel, logLevel, ...) do { \
+#define RELEASE_LOG_INFO(channel, format, ...) WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN SUPPRESS_UNCOUNTED_LOCAL os_log_info(LOG_CHANNEL(channel).osLogChannel, format WTF_LOG_PRINTF_ARGS(__VA_ARGS__)) WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
+#define RELEASE_LOG_DEBUG(channel, format, ...) WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN SUPPRESS_UNCOUNTED_LOCAL os_log_debug(LOG_CHANNEL(channel).osLogChannel, format WTF_LOG_PRINTF_ARGS(__VA_ARGS__)) WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
+#define RELEASE_LOG_WITH_LEVEL(channel, logLevel, format, ...) do { \
     if (LOG_CHANNEL(channel).level >= (logLevel)) \
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN \
-        SUPPRESS_UNCOUNTED_LOCAL os_log(LOG_CHANNEL(channel).osLogChannel, __VA_ARGS__); \
+        SUPPRESS_UNCOUNTED_LOCAL os_log(LOG_CHANNEL(channel).osLogChannel, format WTF_LOG_PRINTF_ARGS(__VA_ARGS__)); \
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END \
 } while (0)
 
-#define RELEASE_LOG_WITH_LEVEL_IF(isAllowed, channel, logLevel, ...) do { \
+#define RELEASE_LOG_WITH_LEVEL_IF(isAllowed, channel, logLevel, format, ...) do { \
     if ((isAllowed) && LOG_CHANNEL(channel).level >= (logLevel)) \
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN \
-        SUPPRESS_UNCOUNTED_LOCAL os_log(LOG_CHANNEL(channel).osLogChannel, __VA_ARGS__); \
+        SUPPRESS_UNCOUNTED_LOCAL os_log(LOG_CHANNEL(channel).osLogChannel, format WTF_LOG_PRINTF_ARGS(__VA_ARGS__)); \
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END \
 } while (0)
 
 #elif OS(ANDROID)
 
-#define LOG_ANDROID_SEND(channel, priority, fmt, ...) do { \
-    auto& logChannel = LOG_CHANNEL(channel); \
+// WTF_RELEASE_LOG_SEND is the only implementation of RELEASE_LOG for each non-os_log platform.
+// WTF::releaseLogPreformatted() also uses it, so that Swift shares the backend.
+#define WTF_RELEASE_LOG_PRIORITY_DEFAULT ANDROID_LOG_VERBOSE
+#define WTF_RELEASE_LOG_PRIORITY_INFO ANDROID_LOG_INFO
+#define WTF_RELEASE_LOG_PRIORITY_DEBUG ANDROID_LOG_DEBUG
+#define WTF_RELEASE_LOG_PRIORITY_ERROR ANDROID_LOG_ERROR
+#define WTF_RELEASE_LOG_PRIORITY_FAULT ANDROID_LOG_FATAL
+#define WTF_RELEASE_LOG_WITH_LEVEL_PRIORITY(logLevel) WTF_RELEASE_LOG_PRIORITY_DEFAULT
+
+#define WTF_RELEASE_LOG_SEND(channel, priority, file, line, function, fmt, ...) do { \
+    auto& logChannel = (channel); \
     if (logChannel.state != WTFLogChannelState::Off) \
-        __android_log_print(ANDROID_LOG_ ## priority, LOG_CHANNEL_WEBKIT_SUBSYSTEM, "[%s] " fmt, logChannel.name, ##__VA_ARGS__); \
+        __android_log_print(priority, LOG_CHANNEL_WEBKIT_SUBSYSTEM, "[%s] " fmt, logChannel.name WTF_LOG_PRINTF_ARGS(__VA_ARGS__)); \
 } while (0)
 
-#define RELEASE_LOG(channel, ...) LOG_ANDROID_SEND(channel, VERBOSE, __VA_ARGS__)
-#define RELEASE_LOG_ERROR(channel, ...) LOG_ANDROID_SEND(channel, ERROR, __VA_ARGS__)
-#define RELEASE_LOG_FAULT(channel, ...) LOG_ANDROID_SEND(channel, FATAL, __VA_ARGS__)
-#define RELEASE_LOG_FAULT_WITH_PAYLOAD(channel, format, ...) RELEASE_LOG_FAULT(channel, format __VA_OPT__(, SAFE_PRINTF_TYPE(__VA_ARGS__)))
-#define RELEASE_LOG_INFO(channel, ...) LOG_ANDROID_SEND(channel, INFO, __VA_ARGS__)
-#define RELEASE_LOG_DEBUG(channel, ...) LOG_ANDROID_SEND(channel, DEBUG, __VA_ARGS__)
-
-#define RELEASE_LOG_WITH_LEVEL(channel, logLevel, ...) do { \
-    if (LOG_CHANNEL(channel).level >= (logLevel)) \
-        LOG_ANDROID_SEND(channel, VERBOSE, __VA_ARGS__); \
-} while (0)
-
-#define RELEASE_LOG_WITH_LEVEL_IF(isAllowed, channel, logLevel, ...) do { \
-    if ((isAllowed) && LOG_CHANNEL(channel).level >= (logLevel)) \
-        LOG_ANDROID_SEND(channel, VERBOSE, __VA_ARGS__); \
-} while (0)
+#define RELEASE_LOG_FAULT_WITH_PAYLOAD(channel, format, ...) RELEASE_LOG_FAULT(channel, format __VA_OPT__(, __VA_ARGS__))
 
 #elif ENABLE(JOURNALD_LOG)
 
@@ -869,66 +942,73 @@ inline const char* wtfLogPriorityName(int priority)
 
 #define JOURNAL_FALLBACK_LOGF(logChannel, priority, file, line, function, fmt, ...) do { \
     IGNORE_WARNINGS_BEGIN("unsafe-buffer-usage-in-libc-call") \
-    fprintf(stderr, "[" LOG_CHANNEL_WEBKIT_SUBSYSTEM ":%s:%s] " fmt " [" file ":" line " %s]\n", logChannel.name, wtfLogPriorityName(priority), ##__VA_ARGS__, function); \
+    fprintf(stderr, "[" LOG_CHANNEL_WEBKIT_SUBSYSTEM ":%s:%s] " fmt " [%s:%u %s]\n", logChannel.name, wtfLogPriorityName(priority) WTF_LOG_PRINTF_ARGS(__VA_ARGS__), file, static_cast<unsigned>(line), function); /* NOLINT(safercpp/printf): SAFE_FPRINTF rejects the const char* arguments that the logging macros accept. */ \
     IGNORE_WARNINGS_END \
 } while (0)
 
-#define SD_JOURNAL_SEND(channel, priority, file, line, function, fmt, ...) do { \
+#define WTF_RELEASE_LOG_PRIORITY_DEFAULT LOG_NOTICE
+#define WTF_RELEASE_LOG_PRIORITY_INFO LOG_INFO
+#define WTF_RELEASE_LOG_PRIORITY_DEBUG LOG_DEBUG
+#define WTF_RELEASE_LOG_PRIORITY_ERROR LOG_ERR
+#define WTF_RELEASE_LOG_PRIORITY_FAULT LOG_CRIT
+#define WTF_RELEASE_LOG_WITH_LEVEL_PRIORITY(logLevel) WTF_RELEASE_LOG_PRIORITY_INFO
+
+// The CODE_* fields are what sd_journal_send_with_location() adds, but this form also accepts a location that is not a literal.
+#define WTF_RELEASE_LOG_SEND(channel, priority, file, line, function, fmt, ...) do { \
     IGNORE_WARNINGS_BEGIN("unsafe-buffer-usage-in-format-attr-call") \
-    wtfCompileTimeCheckPrintfSpecifier(fmt, ##__VA_ARGS__); \
-    auto& logChannel = LOG_CHANNEL(channel); \
+    wtfCompileTimeCheckPrintfSpecifier(fmt WTF_LOG_PRINTF_ARGS(__VA_ARGS__)); \
+    auto& logChannel = (channel); \
     if (logChannel.state != WTFLogChannelState::Off) { \
         if (WTFShouldLogToJournal()) \
-            sd_journal_send_with_location("CODE_FILE=" file, "CODE_LINE=" line, function, "WEBKIT_SUBSYSTEM=" LOG_CHANNEL_WEBKIT_SUBSYSTEM, "WEBKIT_CHANNEL=%s", logChannel.name, "PRIORITY=%u", static_cast<unsigned>(priority), "MESSAGE=" fmt, ##__VA_ARGS__, nullptr); \
+            sd_journal_send("CODE_FILE=%s", file, "CODE_LINE=%u", static_cast<unsigned>(line), "CODE_FUNC=%s", function, "WEBKIT_SUBSYSTEM=" LOG_CHANNEL_WEBKIT_SUBSYSTEM, "WEBKIT_CHANNEL=%s", logChannel.name, "PRIORITY=%u", static_cast<unsigned>(priority), "MESSAGE=" fmt WTF_LOG_PRINTF_ARGS(__VA_ARGS__), nullptr); \
         else \
-            JOURNAL_FALLBACK_LOGF(logChannel, priority, file, line, function, fmt, ##__VA_ARGS__); \
+            JOURNAL_FALLBACK_LOGF(logChannel, priority, file, line, function, fmt __VA_OPT__(, __VA_ARGS__)); \
     } \
     IGNORE_WARNINGS_END \
 } while (0)
 
-#define RELEASE_LOG(channel, ...) SD_JOURNAL_SEND(channel, LOG_NOTICE, __FILE__, _STRINGIFY(__LINE__), __func__, __VA_ARGS__)
-#define RELEASE_LOG_ERROR(channel, ...) SD_JOURNAL_SEND(channel, LOG_ERR, __FILE__, _STRINGIFY(__LINE__), __func__, __VA_ARGS__)
-#define RELEASE_LOG_FAULT(channel, ...) SD_JOURNAL_SEND(channel, LOG_CRIT, __FILE__, _STRINGIFY(__LINE__), __func__, __VA_ARGS__)
 #define RELEASE_LOG_FAULT_WITH_PAYLOAD(channel, format, ...) RELEASE_LOG_FAULT(channel, format __VA_OPT__(, SAFE_PRINTF_TYPE(__VA_ARGS__)))
-#define RELEASE_LOG_INFO(channel, ...) SD_JOURNAL_SEND(channel, LOG_INFO, __FILE__, _STRINGIFY(__LINE__), __func__, __VA_ARGS__)
-#define RELEASE_LOG_DEBUG(channel, ...) SD_JOURNAL_SEND(channel, LOG_DEBUG, __FILE__, _STRINGIFY(__LINE__), __func__, __VA_ARGS__)
-
-#define RELEASE_LOG_WITH_LEVEL(channel, logLevel, ...) do { \
-    if (LOG_CHANNEL(channel).level >= (logLevel)) \
-        SD_JOURNAL_SEND(channel, LOG_INFO, __FILE__, _STRINGIFY(__LINE__), __func__, __VA_ARGS__); \
-} while (0)
-
-#define RELEASE_LOG_WITH_LEVEL_IF(isAllowed, channel, logLevel, ...) do { \
-    if ((isAllowed) && LOG_CHANNEL(channel).level >= (logLevel)) \
-        SD_JOURNAL_SEND(channel, LOG_INFO, __FILE__, _STRINGIFY(__LINE__), __func__, __VA_ARGS__); \
-} while (0)
 
 #else
 
-#define LOGF(channel, priority, fmt, ...) do { \
-    auto& logChannel = LOG_CHANNEL(channel); \
+#define WTF_RELEASE_LOG_PRIORITY_DEFAULT 4
+#define WTF_RELEASE_LOG_PRIORITY_INFO 3
+#define WTF_RELEASE_LOG_PRIORITY_DEBUG 4
+#define WTF_RELEASE_LOG_PRIORITY_ERROR 1
+#define WTF_RELEASE_LOG_PRIORITY_FAULT 2
+#define WTF_RELEASE_LOG_WITH_LEVEL_PRIORITY(logLevel) (logLevel)
+
+#define WTF_RELEASE_LOG_SEND(channel, priority, file, line, function, fmt, ...) do { \
+    auto& logChannel = (channel); \
     if (logChannel.state != WTFLogChannelState::Off) { \
         IGNORE_WARNINGS_BEGIN("unsafe-buffer-usage-in-libc-call") \
-        fprintf(stderr, "[" LOG_CHANNEL_WEBKIT_SUBSYSTEM ":%s:%u] " fmt "\n", logChannel.name, static_cast<unsigned>(priority), ##__VA_ARGS__); \
+        fprintf(stderr, "[" LOG_CHANNEL_WEBKIT_SUBSYSTEM ":%s:%u] " fmt "\n", logChannel.name, static_cast<unsigned>(priority) WTF_LOG_PRINTF_ARGS(__VA_ARGS__)); /* NOLINT(safercpp/printf): SAFE_FPRINTF rejects the const char* arguments that the logging macros accept. */ \
         IGNORE_WARNINGS_END \
     } \
 } while (0)
 
-#define RELEASE_LOG(channel, ...) LOGF(channel, 4, __VA_ARGS__)
-#define RELEASE_LOG_ERROR(channel, ...) LOGF(channel, 1, __VA_ARGS__)
-#define RELEASE_LOG_FAULT(channel, ...) LOGF(channel, 2, __VA_ARGS__)
-#define RELEASE_LOG_FAULT_WITH_PAYLOAD(channel, format, ...) RELEASE_LOG_FAULT(channel, format __VA_OPT__(, SAFE_PRINTF_TYPE(__VA_ARGS__)))
-#define RELEASE_LOG_INFO(channel, ...) LOGF(channel, 3, __VA_ARGS__)
-#define RELEASE_LOG_DEBUG(channel, ...) LOGF(channel, 4, __VA_ARGS__)
+#define RELEASE_LOG_FAULT_WITH_PAYLOAD(channel, format, ...) RELEASE_LOG_FAULT(channel, format __VA_OPT__(, __VA_ARGS__))
+
+#endif
+
+#if !RELEASE_LOG_DISABLED && !USE(OS_LOG)
+
+#define WTF_RELEASE_LOG_AT(channel, priority, ...) WTF_RELEASE_LOG_SEND(LOG_CHANNEL(channel), priority, __FILE__, __LINE__, __func__, __VA_ARGS__)
+
+#define RELEASE_LOG(channel, ...) WTF_RELEASE_LOG_AT(channel, WTF_RELEASE_LOG_PRIORITY_DEFAULT, __VA_ARGS__)
+#define RELEASE_LOG_ERROR(channel, ...) WTF_RELEASE_LOG_AT(channel, WTF_RELEASE_LOG_PRIORITY_ERROR, __VA_ARGS__)
+#define RELEASE_LOG_FAULT(channel, ...) WTF_RELEASE_LOG_AT(channel, WTF_RELEASE_LOG_PRIORITY_FAULT, __VA_ARGS__)
+#define RELEASE_LOG_INFO(channel, ...) WTF_RELEASE_LOG_AT(channel, WTF_RELEASE_LOG_PRIORITY_INFO, __VA_ARGS__)
+#define RELEASE_LOG_DEBUG(channel, ...) WTF_RELEASE_LOG_AT(channel, WTF_RELEASE_LOG_PRIORITY_DEBUG, __VA_ARGS__)
 
 #define RELEASE_LOG_WITH_LEVEL(channel, logLevel, ...) do { \
     if (LOG_CHANNEL(channel).level >= (logLevel)) \
-        LOGF(channel, logLevel, __VA_ARGS__); \
+        WTF_RELEASE_LOG_AT(channel, WTF_RELEASE_LOG_WITH_LEVEL_PRIORITY(logLevel), __VA_ARGS__); \
 } while (0)
 
 #define RELEASE_LOG_WITH_LEVEL_IF(isAllowed, channel, logLevel, ...) do { \
     if ((isAllowed) && LOG_CHANNEL(channel).level >= (logLevel)) \
-        LOGF(channel, logLevel, __VA_ARGS__); \
+        WTF_RELEASE_LOG_AT(channel, WTF_RELEASE_LOG_WITH_LEVEL_PRIORITY(logLevel), __VA_ARGS__); \
 } while (0)
 
 #endif
@@ -945,13 +1025,13 @@ inline const char* wtfLogPriorityName(int priority)
 #define ALWAYS_LOG_WITH_STREAM(commands) do { \
         WTF::TextStream stream(WTF::TextStream::LineMode::SingleLine); \
         commands; \
-        WTFLogAlways("%s", stream.release().utf8().data()); \
+        SAFE_WTFLOGALWAYS("%s", makeUTF8CString(stream.release())); \
     } while (0)
 
 #define WTF_ALWAYS_LOG(commands) do { \
         WTF::TextStream stream(WTF::TextStream::LineMode::SingleLine); \
         stream << commands; \
-        WTFLogAlways("%s", stream.release().utf8().data()); \
+        SAFE_WTFLOGALWAYS("%s", makeUTF8CString(stream.release())); \
     } while (0)
 
 /* RELEASE_ASSERT */
@@ -1027,8 +1107,8 @@ inline const char* wtfLogPriorityName(int priority)
 
 // The combination of line, file, and function should be a unique number per call to this crash. This tricks the compiler into not coalescing calls to WTFCrashWithInfo.
 // The easiest way to fill these values per translation unit is to pass __LINE__, __FILE__, and WTF_PRETTY_FUNCTION.
-WTF_EXPORT_PRIVATE NO_RETURN_DUE_TO_CRASH NOT_TAIL_CALLED void NODELETE WTFCrashWithInfoImpl(int line, const char* file, const char* function, UCPURegister reason, UCPURegister misc1, UCPURegister misc2, UCPURegister misc3, UCPURegister misc4, UCPURegister misc5, UCPURegister misc6);
-WTF_EXPORT_PRIVATE NO_RETURN_DUE_TO_CRASH NOT_TAIL_CALLED void NODELETE WTFCrashWithInfoImpl(int line, const char* file, const char* function, UCPURegister reason, UCPURegister misc1, UCPURegister misc2, UCPURegister misc3, UCPURegister misc4, UCPURegister misc5);
+NODELETE WTF_EXPORT_PRIVATE NO_RETURN_DUE_TO_CRASH NOT_TAIL_CALLED void WTFCrashWithInfoImpl(int line, const char* file, const char* function, UCPURegister reason, UCPURegister misc1, UCPURegister misc2, UCPURegister misc3, UCPURegister misc4, UCPURegister misc5, UCPURegister misc6);
+NODELETE WTF_EXPORT_PRIVATE NO_RETURN_DUE_TO_CRASH NOT_TAIL_CALLED void WTFCrashWithInfoImpl(int line, const char* file, const char* function, UCPURegister reason, UCPURegister misc1, UCPURegister misc2, UCPURegister misc3, UCPURegister misc4, UCPURegister misc5);
 WTF_EXPORT_PRIVATE NO_RETURN_DUE_TO_CRASH NOT_TAIL_CALLED void WTFCrashWithInfoImpl(int line, const char* file, const char* function, UCPURegister reason, UCPURegister misc1, UCPURegister misc2, UCPURegister misc3, UCPURegister misc4);
 WTF_EXPORT_PRIVATE NO_RETURN_DUE_TO_CRASH NOT_TAIL_CALLED void WTFCrashWithInfoImpl(int line, const char* file, const char* function, UCPURegister reason, UCPURegister misc1, UCPURegister misc2, UCPURegister misc3);
 WTF_EXPORT_PRIVATE NO_RETURN_DUE_TO_CRASH NOT_TAIL_CALLED void WTFCrashWithInfoImpl(int line, const char* file, const char* function, UCPURegister reason, UCPURegister misc1, UCPURegister misc2);
@@ -1105,7 +1185,8 @@ NO_RETURN_DUE_TO_CRASH ALWAYS_INLINE void WTFCrashWithInfo(int line, const char*
 #else
 
 inline void WTFCrashWithInfo(int line, const char* filename, const char* function)
-#if COMPILER(CLANG)
+// optnone prevents inlining so a breakpoint here sees the crash site in its arguments; it costs ~3.6 MB, so GTK/WPE production builds skip it.
+#if COMPILER(CLANG) && (ENABLE(DEVELOPER_MODE) || !(PLATFORM(GTK) || PLATFORM(WPE)))
     __attribute__((optnone))
 #endif
 {
@@ -1133,7 +1214,7 @@ void isIntegralOrPointerType(T, Types... types)
 }
 
 #if PLATFORM(COCOA) || OS(ANDROID)
-WTF_EXPORT_PRIVATE void NODELETE disableForwardingVPrintfStdErrToOSLog();
+NODELETE WTF_EXPORT_PRIVATE void disableForwardingVPrintfStdErrToOSLog();
 #endif
 
 } // namespace WTF
@@ -1149,19 +1230,28 @@ inline void compilerFenceForCrash()
 #define VA_OPT_SUPPORTED_I(...) PP_THIRD_ARG(__VA_OPT__(,),true,false,)
 #define VA_OPT_SUPPORTED VA_OPT_SUPPORTED_I(?)
 
+// Avoid fully qualified names in release builds because they bloat binary size and prevent linker de-duplication.
+// FIXME: Using __func__ on Windows makes the Swift module of WebKit produce an object file the linker rejects
+// with LNK1136 (invalid or corrupt file).
+#if ASSERT_ENABLED || OS(WINDOWS)
+#define WTF_CRASH_FUNCTION_NAME WTF_PRETTY_FUNCTION
+#else
+#define WTF_CRASH_FUNCTION_NAME __func__
+#endif
+
 // This is useful if you are going to stuff data into registers before crashing, like the
 // crashWithInfo functions below.
 #if !VA_OPT_SUPPORTED
 #define CRASH_WITH_INFO(...) do { \
         WTF::isIntegralOrPointerType(__VA_ARGS__); \
         compilerFenceForCrash(); \
-        WTFCrashWithInfo(__LINE__, __FILE__, WTF_PRETTY_FUNCTION, ##__VA_ARGS__); \
+        WTFCrashWithInfo(__LINE__, __FILE__, WTF_CRASH_FUNCTION_NAME, ##__VA_ARGS__); \
     } while (false)
 #else
 #define CRASH_WITH_INFO(...) do { \
         WTF::isIntegralOrPointerType(__VA_ARGS__); \
         compilerFenceForCrash(); \
-        WTFCrashWithInfo(__LINE__, __FILE__, WTF_PRETTY_FUNCTION __VA_OPT__(,) __VA_ARGS__); \
+        WTFCrashWithInfo(__LINE__, __FILE__, WTF_CRASH_FUNCTION_NAME __VA_OPT__(,) __VA_ARGS__); \
     } while (false)
 #endif
 #endif // CRASH_WITH_INFO

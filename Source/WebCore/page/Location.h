@@ -45,7 +45,7 @@ class Location final : public ScriptWrappable, public RefCounted<Location> {
 public:
     static Ref<Location> create(DOMWindow& window) { return adoptRef(*new Location(window)); }
 
-    ~Location();
+    WEBCORE_EXPORT ~Location();
 
     ExceptionOr<void> setHref(LocalDOMWindow& incumbentWindow, LocalDOMWindow& firstWindow, const String&);
     String href() const;
@@ -73,7 +73,7 @@ public:
     String toString() const { return href(); }
 
     Ref<DOMStringList> ancestorOrigins() const;
-    DOMStringList* cachedAncestorOrigins() const { return m_ancestorOrigins.get(); }
+    DOMStringList* cachedAncestorOrigins() const LIFETIME_BOUND { return m_ancestorOrigins.get(); }
 
     DOMWindow* window() { return m_window.get(); }
 
@@ -84,8 +84,8 @@ private:
 
     ExceptionOr<void> setLocation(LocalDOMWindow& incumbentWindow, LocalDOMWindow& firstWindow, const String&);
 
-    Frame* NODELETE frame();
-    const Frame* NODELETE frame() const;
+    NODELETE Frame* frame();
+    NODELETE const Frame* frame() const;
 
     mutable RefPtr<DOMStringList> m_ancestorOrigins;
     WeakPtr<DOMWindow, WeakPtrImplWithEventTargetData> m_window;

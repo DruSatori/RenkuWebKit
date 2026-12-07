@@ -42,14 +42,14 @@ class ScrollingTreeGestureState {
 public:
     ScrollingTreeGestureState(ScrollingTree&);
 
-    void NODELETE receivedWheelEvent(const PlatformWheelEvent&);
+    NODELETE void receivedWheelEvent(const PlatformWheelEvent&);
 
     bool handleGestureCancel(const PlatformWheelEvent&);
 
     void nodeDidHandleEvent(ScrollingNodeID, const PlatformWheelEvent&);
     
 private:
-    void NODELETE clearAllNodes();
+    NODELETE void clearAllNodes();
 
     ThreadSafeWeakRef<ScrollingTree> m_scrollingTree;
     Markable<ScrollingNodeID> m_mayBeginNodeID;

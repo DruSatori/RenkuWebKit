@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2016-2018 Apple Inc. All rights reserved.
+ * Copyright (C) 2016-2018, 2026 Apple Inc. All rights reserved.
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions
@@ -27,6 +27,7 @@
 
 #include <JavaScriptCore/MarkedBlockInlines.h>
 #include <JavaScriptCore/MarkedSpace.h>
+#include <JavaScriptCore/WeakSetInlines.h>
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
@@ -37,13 +38,13 @@ ALWAYS_INLINE JSC::Heap& MarkedSpace::heap() const
     return *std::bit_cast<Heap*>(std::bit_cast<uintptr_t>(this) - OBJECT_OFFSETOF(Heap, m_objectSpace));
 }
 
-template<typename Functor> inline void MarkedSpace::forEachLiveCell(HeapIterationScope&, const Functor& functor)
+template<typename Functor> inline void MarkedSpace::forEachLiveCell(HeapIterationScope&, NOESCAPE const Functor& functor)
 {
     ASSERT(isIterating());
     forEachLiveCell(functor);
 }
 
-template<typename Functor> inline void MarkedSpace::forEachLiveCell(const Functor& functor)
+template<typename Functor> inline void MarkedSpace::forEachLiveCell(NOESCAPE const Functor& functor)
 {
     BlockIterator end = m_blocks.set().end();
     for (BlockIterator it = m_blocks.set().begin(); it != end; ++it) {
@@ -62,7 +63,7 @@ template<typename Functor> inline void MarkedSpace::forEachLiveCell(const Functo
     }
 }
 
-template<typename Functor> inline void MarkedSpace::forEachDeadCell(HeapIterationScope&, const Functor& functor)
+template<typename Functor> inline void MarkedSpace::forEachDeadCell(HeapIterationScope&, NOESCAPE const Functor& functor)
 {
     ASSERT(isIterating());
     BlockIterator end = m_blocks.set().end();
@@ -100,7 +101,8 @@ inline Ref<SharedTask<void(Visitor&)>> MarkedSpace::forEachWeakInParallel(Visito
                 if (m_current) {
                     auto* block = m_current;
                     m_current = m_current->next();
-                    if (block->isEmpty())
+                    block->assertIsMarkerWithWorldStopped();
+                    if (!block->hasLiveHandles())
                         continue;
                     results[resultsSize++] = block;
                     if (resultsSize == batchSize)
@@ -109,13 +111,17 @@ inline Ref<SharedTask<void(Visitor&)>> MarkedSpace::forEachWeakInParallel(Visito
                 }
 
                 if (m_newActiveCursor != m_markedSpace.m_newActiveWeakSets.end()) {
-                    m_current = m_newActiveCursor->head();
+                    WeakSet& weakSet = *m_newActiveCursor;
+                    weakSet.assertIsMarkerWithWorldStopped();
+                    m_current = weakSet.head();
                     ++m_newActiveCursor;
                     continue;
                 }
 
                 if (m_activeCursor != m_markedSpace.m_activeWeakSets.end()) {
-                    m_current = m_activeCursor->head();
+                    WeakSet& weakSet = *m_activeCursor;
+                    weakSet.assertIsMarkerWithWorldStopped();
+                    m_current = weakSet.head();
                     ++m_activeCursor;
                     continue;
                 }

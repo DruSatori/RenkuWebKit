@@ -26,7 +26,6 @@
 #include <wtf/Noncopyable.h>
 #include <wtf/RefPtr.h>
 #include <wtf/Threading.h>
-#include <wtf/text/AtomStringTable.h>
 
 namespace JSC {
 
@@ -104,7 +103,7 @@ public:
 
     bool currentThreadIsHoldingLock() { return m_hasOwnerThread.load(std::memory_order_acquire) && m_ownerThread.get() == &Thread::currentSingleton(); }
 
-    void NODELETE willDestroyVM(VM*);
+    NODELETE void willDestroyVM(VM*);
 
     class DropAllLocks {
         WTF_MAKE_NONCOPYABLE(DropAllLocks);
@@ -119,7 +118,7 @@ public:
 
     private:
         intptr_t m_droppedLockCount;
-        RefPtr<VM> m_vm;
+        const RefPtr<VM> m_vm;
         unsigned m_dropDepth;
     };
 
@@ -158,7 +157,6 @@ private:
     unsigned m_lockDropDepth;
     uint32_t m_lastOwnerThread { 0 };
     VM* m_vm;
-    AtomStringTable* m_entryAtomStringTable; 
 };
 
 } // namespace

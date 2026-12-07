@@ -28,6 +28,7 @@
 
 #pragma once
 
+#include <WebCore/AspectRatioFit.h>
 #include <WebCore/DoubleSize.h>
 #include <WebCore/IntPoint.h>
 #include <wtf/JSONValues.h>
@@ -63,7 +64,7 @@ public:
     constexpr FloatSize(float width, float height) : m_width(width), m_height(height) { }
     constexpr FloatSize(const IntSize& size) : m_width(size.width()), m_height(size.height()) { }
 
-    static FloatSize NODELETE narrowPrecision(double width, double height);
+    NODELETE static FloatSize narrowPrecision(double width, double height);
 
     constexpr float width() const { return m_width; }
     constexpr float height() const { return m_height; }
@@ -76,10 +77,21 @@ public:
 
     constexpr bool isEmpty() const { return m_width <= 0 || m_height <= 0; }
     constexpr bool isZero() const;
-    bool NODELETE isExpressibleAsIntSize() const;
+    NODELETE bool isExpressibleAsIntSize() const;
 
     constexpr float aspectRatio() const { return m_width / m_height; }
     constexpr double aspectRatioDouble() const { return m_width / static_cast<double>(m_height); }
+
+    constexpr FloatSize fitToAspectRatio(const FloatSize& aspectRatio, AspectRatioFit fit) const
+    {
+        float heightScale = height() / aspectRatio.height();
+        float widthScale = width() / aspectRatio.width();
+
+        if ((widthScale > heightScale) != (fit == AspectRatioFit::Grow))
+            return { height() * aspectRatio.width() / aspectRatio.height(), height() };
+
+        return { width(), width() * aspectRatio.height() / aspectRatio.width() };
+    }
 
     void expand(float width, float height)
     {
@@ -109,7 +121,7 @@ public:
         return { m_width * scaleX, m_height * scaleY };
     }
 
-    WEBCORE_EXPORT FloatSize constrainedBetween(const FloatSize& min, const FloatSize& max) const;
+    NODELETE WEBCORE_EXPORT FloatSize constrainedBetween(const FloatSize& min, const FloatSize& max) const;
 
     constexpr FloatSize expandedTo(const FloatSize& other) const
     {
@@ -181,8 +193,8 @@ public:
 #endif
 
 #if USE(CG)
-    WEBCORE_EXPORT explicit FloatSize(const CGSize&); // don't do this implicitly since it's lossy
-    WEBCORE_EXPORT operator CGSize() const;
+    NODELETE WEBCORE_EXPORT explicit FloatSize(const CGSize&); // don't do this implicitly since it's lossy
+    NODELETE WEBCORE_EXPORT operator CGSize() const;
 #endif
 
     static constexpr FloatSize nanSize();

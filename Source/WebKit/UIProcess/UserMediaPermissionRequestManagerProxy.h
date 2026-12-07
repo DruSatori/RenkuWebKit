@@ -19,7 +19,9 @@
 
 #pragma once
 
+#include "TabCaptureWindowIdentifier.h"
 #include "UserMediaPermissionRequestProxy.h"
+#include "WebPageProxyIdentifier.h"
 #include <WebCore/MediaProducer.h>
 #include <WebCore/PermissionDescriptor.h>
 #include <WebCore/PermissionState.h>
@@ -61,10 +63,14 @@ OBJC_CLASS WKRotationCoordinatorObserver;
 
 namespace WebKit {
 
+#if HAVE(WINDOW_CAPTURE)
+class TabCaptureWindow;
+#endif
 class WebFrameProxy;
 class WebPageProxy;
 
 enum class MediaDevicePermissionRequestIdentifierType { };
+enum class RotationMonitoringReason : uint8_t;
 using MediaDevicePermissionRequestIdentifier = ObjectIdentifier<MediaDevicePermissionRequestIdentifierType>;
 
 class UserMediaPermissionRequestManagerProxy final
@@ -78,16 +84,20 @@ public:
     static Ref<UserMediaPermissionRequestManagerProxy> create(WebPageProxy&);
     ~UserMediaPermissionRequestManagerProxy();
 
-    WebPageProxy* NODELETE page() const;
+    NODELETE WebPageProxy* page() const;
 
     void disconnectFromPage();
 
 #if ENABLE(MEDIA_STREAM)
     static void forEach(NOESCAPE const WTF::Function<void(UserMediaPermissionRequestManagerProxy&)>&);
+#if HAVE(WINDOW_CAPTURE)
+    void removeTabCaptureWindow(TabCaptureWindowIdentifier);
+#endif
 #if HAVE(AVCAPTUREDEVICEROTATIONCOORDINATOR)
     bool isMonitoringCaptureDeviceRotation(const String&);
-    void startMonitoringCaptureDeviceRotation(const String&);
-    void stopMonitoringCaptureDeviceRotation(const String&);
+    void startMonitoringCaptureDeviceRotation(const String&, RotationMonitoringReason);
+    void stopMonitoringCaptureDeviceRotation(const String&, RotationMonitoringReason);
+    void stopMonitoringCaptureDeviceRotationForCapturePreview();
     void rotationAngleForCaptureDeviceChanged(const String&, WebCore::VideoFrameRotation);
 #endif // HAVE(AVCAPTUREDEVICEROTATIONCOORDINATOR)
 #endif
@@ -114,6 +124,11 @@ public:
     void clearCachedState();
     void captureDevicesChanged();
 
+#if PLATFORM(COCOA) && ENABLE(MEDIA_STREAM)
+    void gpuProcessExited();
+    void showMediaCapturePermissionPrompt(MediaPermissionPromptCustomization&&, UserMediaPermissionRequestProxy::PromptResultHandler&&);
+#endif
+
     void captureStateChanged(WebCore::MediaProducerMediaStateFlags oldState, WebCore::MediaProducerMediaStateFlags newState);
     void syncWithWebCorePrefs() const;
 
@@ -129,6 +144,9 @@ public:
     bool hasPendingCapture() const { return m_hasPendingCapture; }
 
     void checkUserMediaPermissionForSpeechRecognition(WebCore::FrameIdentifier mainFrameIdentifier, FrameInfoData&&, const WebCore::SecurityOrigin&, const WebCore::SecurityOrigin&, const WebCore::CaptureDevice&, CompletionHandler<void(bool)>&&);
+
+    void askDelegateToDecide(UserMediaPermissionRequestProxy&);
+    void delegateDecisionEnded(UserMediaPermissionRequestProxy&);
 
     struct DeniedRequest {
         WebCore::FrameIdentifier mainFrameID;
@@ -167,21 +185,23 @@ private:
     bool hasGrantedRequest(std::optional<WebCore::FrameIdentifier>, const WebCore::SecurityOrigin& userMediaDocumentOrigin, const WebCore::SecurityOrigin& topLevelDocumentOrigin, bool needsAudio, bool needsVideo, bool isUserGesturePriviledged) const;
     bool wasRequestDenied(const UserMediaPermissionRequestProxy&, bool needsAudio, bool needsVideo, bool needsScreenCapture);
 
+    UserMediaPermissionRequestProxy::DeviceUIDs previouslySelectedDeviceUIDs(const WebCore::SecurityOrigin& userMediaDocumentOrigin, const WebCore::SecurityOrigin& topLevelDocumentOrigin, WebCore::FrameIdentifier) const;
+
     void getUserMediaPermissionInfo(WebCore::FrameIdentifier, Ref<WebCore::SecurityOrigin>&& userMediaDocumentOrigin, Ref<WebCore::SecurityOrigin>&& topLevelDocumentOrigin, CompletionHandler<void(WebCore::PermissionState, WebCore::PermissionState)>&&);
     void captureDevicesChanged(bool hasCameraPersistentAccess, bool hasMicrophonePersistentAccess);
 
     RequestAction getRequestAction(const UserMediaPermissionRequestProxy&);
 
-    bool NODELETE wasGrantedVideoOrAudioAccess(WebCore::FrameIdentifier);
-    bool NODELETE wasGrantedAudioAccess(WebCore::FrameIdentifier);
-    bool NODELETE wasGrantedVideoAccess(WebCore::FrameIdentifier);
+    NODELETE bool wasGrantedVideoOrAudioAccess(WebCore::FrameIdentifier);
+    NODELETE bool wasGrantedAudioAccess(WebCore::FrameIdentifier);
+    NODELETE bool wasGrantedVideoAccess(WebCore::FrameIdentifier);
 
-    void computeFilteredDeviceList(WebCore::FrameIdentifier, WebCore::PermissionState, WebCore::PermissionState, CompletionHandler<void(Vector<WebCore::CaptureDeviceWithCapabilities>&&)>&&);
+    void computeFilteredDeviceList(WebCore::FrameIdentifier, UserMediaPermissionRequestProxy::DeviceUIDs&& previouslySelectedDeviceUIDs, WebCore::PermissionState, WebCore::PermissionState, CompletionHandler<void(Vector<WebCore::CaptureDeviceWithCapabilities>&&)>&&);
     void platformGetMediaStreamDevices(bool revealIdsAndLabels, CompletionHandler<void(Vector<WebCore::CaptureDeviceWithCapabilities>&&)>&&);
 
     void processUserMediaPermissionRequest();
     void processUserMediaPermissionInvalidRequest(WebCore::MediaConstraintType invalidConstraint);
-    void processUserMediaPermissionValidRequest(Vector<WebCore::CaptureDevice>&& audioDevices, Vector<WebCore::CaptureDevice>&& videoDevices, WebCore::MediaDeviceHashSalts&&);
+    void processUserMediaPermissionValidRequest(WebCore::RealtimeMediaSourceCenter::ValidDevices&&, WebCore::MediaDeviceHashSalts&&);
     void startProcessingUserMediaPermissionRequest(Ref<UserMediaPermissionRequestProxy>&&);
 
     static void requestSystemValidation(const WebPageProxy&, UserMediaPermissionRequestProxy&, CompletionHandler<void(bool)>&&);
@@ -195,6 +215,7 @@ private:
 
     void processNextUserMediaRequestIfNeeded();
     void decidePolicyForUserMediaPermissionRequest();
+    void askDelegateAboutNextWaitingRequest();
     void updateStoredRequests(UserMediaPermissionRequestProxy&);
 
     String ephemeralDeviceHashSaltForFrame(WebCore::FrameIdentifier);
@@ -203,6 +224,8 @@ private:
 
     RefPtr<UserMediaPermissionRequestProxy> m_currentUserMediaRequest;
     Deque<Ref<UserMediaPermissionRequestProxy>> m_pendingUserMediaRequests;
+    WeakPtr<UserMediaPermissionRequestProxy> m_requestAwaitingDelegateDecision;
+    Deque<Ref<UserMediaPermissionRequestProxy>> m_requestsWaitingForDelegate;
     HashSet<MediaDevicePermissionRequestIdentifier> m_pendingDeviceRequests;
 
     WeakPtr<WebPageProxy> m_page;
@@ -212,6 +235,9 @@ private:
 
     Vector<Ref<UserMediaPermissionRequestProxy>> m_pregrantedRequests;
     Vector<Ref<UserMediaPermissionRequestProxy>> m_grantedRequests;
+#if HAVE(WINDOW_CAPTURE)
+    HashMap<TabCaptureWindowIdentifier, Ref<TabCaptureWindow>> m_tabCaptureWindows;
+#endif
     HashMap<WebCore::FrameIdentifier, String> m_frameEphemeralHashSalts;
 
     Vector<DeniedRequest> m_deniedRequests;
@@ -231,7 +257,7 @@ private:
     HashSet<WebCore::FrameIdentifier> m_grantedAudioFrames;
     HashSet<WebCore::FrameIdentifier> m_grantedVideoFrames;
 #if PLATFORM(COCOA)
-    RetainPtr<WKRotationCoordinatorObserver> m_objcObserver;
+    const RetainPtr<WKRotationCoordinatorObserver> m_objcObserver;
 #endif
     std::optional<MonotonicTime> m_lastCaptureTime;
 };

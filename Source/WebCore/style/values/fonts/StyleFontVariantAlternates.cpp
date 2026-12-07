@@ -32,9 +32,9 @@
 #include "CSSValueList.h"
 #include "StyleBuilderChecking.h"
 #include "StyleValueTypes+CSSValueConversion.h"
+#include <wtf/Borrow.h>
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 // MARK: - Conversion
 
@@ -68,9 +68,9 @@ auto CSSValueConversion<FontVariantAlternates>::operator()(BuilderState& state, 
 
     if (RefPtr keywordValue = dynamicDowncast<CSSKeywordValue>(value)) {
         switch (keywordValue->valueID()) {
-        case CSSValueNormal:
+        case CSSValueID::Normal:
             return CSS::Keyword::Normal { };
-        case CSSValueHistoricalForms:
+        case CSSValueID::HistoricalForms:
             return CSS::Keyword::HistoricalForms { };
         default:
             state.setCurrentPropertyInvalidAtComputedValueTime();
@@ -87,7 +87,7 @@ auto CSSValueConversion<FontVariantAlternates>::operator()(BuilderState& state, 
     for (Ref item : *list) {
         if (RefPtr keywordValue = dynamicDowncast<CSSKeywordValue>(item)) {
             switch (keywordValue->valueID()) {
-            case CSSValueHistoricalForms:
+            case CSSValueID::HistoricalForms:
                 result.valuesRef().historicalForms = true;
                 break;
             default:
@@ -96,27 +96,27 @@ auto CSSValueConversion<FontVariantAlternates>::operator()(BuilderState& state, 
             }
         } else if (RefPtr function = dynamicDowncast<CSSFunctionValue>(item)) {
             switch (function->name()) {
-            case CSSValueSwash:
+            case CSSValueID::Swash:
                 if (!processSingleItemFunction(*function, result.valuesRef().swash))
                     return CSS::Keyword::Normal { };
                 break;
-            case CSSValueStylistic:
+            case CSSValueID::Stylistic:
                 if (!processSingleItemFunction(*function, result.valuesRef().stylistic))
                     return CSS::Keyword::Normal { };
                 break;
-            case CSSValueStyleset:
+            case CSSValueID::Styleset:
                 if (!processListFunction(*function, result.valuesRef().styleset))
                     return CSS::Keyword::Normal { };
                 break;
-            case CSSValueCharacterVariant:
+            case CSSValueID::CharacterVariant:
                 if (!processListFunction(*function, result.valuesRef().characterVariant))
                     return CSS::Keyword::Normal { };
                 break;
-            case CSSValueOrnaments:
+            case CSSValueID::Ornaments:
                 if (!processSingleItemFunction(*function, result.valuesRef().ornaments))
                     return CSS::Keyword::Normal { };
                 break;
-            case CSSValueAnnotation:
+            case CSSValueID::Annotation:
                 if (!processSingleItemFunction(*function, result.valuesRef().annotation))
                     return CSS::Keyword::Normal { };
                 break;
@@ -207,7 +207,7 @@ void Serialize<FontVariantAlternates>::operator()(StringBuilder& builder, const 
 
             serializationForCSS(builder, context, style, name);
             builder.append('(');
-            builder.append(interleave(value, [&](auto& builder, const auto& argument) {
+            builder.append(interleave(borrow(value), [&](auto& builder, const auto& argument) {
                 serializationForCSS(builder, context, style, CustomIdent { AtomString { argument } });
             }, ", "_s));
             builder.append(')');
@@ -232,5 +232,4 @@ TextStream& operator<<(TextStream& ts, const FontVariantAlternates& alternates)
     return ts << alternates.platform();
 }
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

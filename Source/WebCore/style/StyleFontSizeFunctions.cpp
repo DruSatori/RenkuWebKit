@@ -38,17 +38,15 @@
 #include "LocalFrame.h"
 #include "StyleComputedStyle+GettersInlines.h"
 
-namespace WebCore {
+namespace WebCore::Style {
 
-namespace Style {
-
-float computedFontSizeFromSpecifiedSize(float specifiedSize, bool isAbsoluteSize, float zoomFactor, MinimumFontSizeRule minimumSizeRule, const SettingsValues& settings)
+float usedFontSizeFromComputedSize(float computedSize, bool isAbsoluteSize, float zoomFactor, MinimumFontSizeRule minimumSizeRule, const SettingsValues& settings)
 {
     // Text with a 0px font size should not be visible and therefore needs to be
     // exempt from minimum font size rules. Acid3 relies on this for pixel-perfect
     // rendering. This is also compatible with other browsers that have minimum
     // font size settings (e.g. Firefox).
-    if (std::abs(specifiedSize) < std::numeric_limits<float>::epsilon())
+    if (std::abs(computedSize) < std::numeric_limits<float>::epsilon())
         return 0.0f;
 
     // We support two types of minimum font size. The first is a hard override that applies to
@@ -62,11 +60,11 @@ float computedFontSizeFromSpecifiedSize(float specifiedSize, bool isAbsoluteSize
     // since sites will mis-render otherwise (e.g., http://www.gamespot.com with a 9px minimum).
 
     if (minimumSizeRule == MinimumFontSizeRule::None)
-        return specifiedSize;
+        return computedSize;
 
     int minSize = settings.minimumFontSize;
     int minLogicalSize = settings.minimumLogicalFontSize;
-    float zoomedSize = specifiedSize * zoomFactor;
+    float zoomedSize = computedSize * zoomFactor;
 
     // Apply the hard minimum first. We only apply the hard minimum if after zooming we're still too small.
     zoomedSize = std::max(zoomedSize, static_cast<float>(minSize));
@@ -75,7 +73,7 @@ float computedFontSizeFromSpecifiedSize(float specifiedSize, bool isAbsoluteSize
     // after zooming. The font size must either be relative to the user default or the original size
     // must have been acceptable. In other words, we only apply the smart minimum whenever we're positive
     // doing so won't disrupt the layout.
-    if (minimumSizeRule == MinimumFontSizeRule::AbsoluteAndRelative && (specifiedSize >= minLogicalSize || !isAbsoluteSize)) {
+    if (minimumSizeRule == MinimumFontSizeRule::AbsoluteAndRelative && (computedSize >= minLogicalSize || !isAbsoluteSize)) {
         // The smart minimum is a logical (pre-zoom) readability floor, not a device-space floor. When
         // zooming the page out, scale it by the zoom factor so small text still shrinks proportionally
         // with the page (as other engines do) instead of being pinned to a minLogicalSize device floor
@@ -90,21 +88,25 @@ float computedFontSizeFromSpecifiedSize(float specifiedSize, bool isAbsoluteSize
     return std::min(maximumAllowedFontSize, zoomedSize);
 }
 
-ComputedFontSize computedFontSizeFromSpecifiedSize(float specifiedSize, bool isAbsoluteSize, bool useSVGZoomRules, const ComputedStyle& style, const Document& document)
+float textZoomFactorForFontSize(const ComputedStyle& style, const Document& document)
 {
-    float zoomFactor = 1.0f;
-    if (!useSVGZoomRules) {
-        zoomFactor = style.usedZoom();
-        auto* frame = document.frame();
-        if (frame && style.textZoom() != TextZoom::Reset)
-            zoomFactor *= frame->textZoomFactor();
-    }
-    return { computedFontSizeFromSpecifiedSize(specifiedSize, isAbsoluteSize, zoomFactor, useSVGZoomRules ? MinimumFontSizeRule::None : MinimumFontSizeRule::AbsoluteAndRelative, document.settingsValues()), zoomFactor };
+    auto* frame = document.frame();
+    if (!frame || style.textZoom() == TextZoom::Reset)
+        return 1.0f;
+    return frame->textZoomFactor();
 }
 
-float computedFontSizeFromSpecifiedSizeForSVGInlineText(float specifiedSize, bool isAbsoluteSize, float zoomFactor, const Document& document)
+UsedFontSize usedFontSizeFromComputedSize(float computedSize, bool isAbsoluteSize, bool useSVGZoomRules, const ComputedStyle& style, const Document& document)
 {
-    return computedFontSizeFromSpecifiedSize(specifiedSize, isAbsoluteSize, zoomFactor, MinimumFontSizeRule::Absolute, document.settingsValues());
+    float zoomFactor = 1.0f;
+    if (!useSVGZoomRules)
+        zoomFactor = style.usedZoom() * textZoomFactorForFontSize(style, document);
+    return { usedFontSizeFromComputedSize(computedSize, isAbsoluteSize, zoomFactor, useSVGZoomRules ? MinimumFontSizeRule::None : MinimumFontSizeRule::AbsoluteAndRelative, document.settingsValues()), zoomFactor };
+}
+
+float usedFontSizeFromComputedSizeForSVGInlineText(float computedSize, bool isAbsoluteSize, float zoomFactor, const Document& document)
+{
+    return usedFontSizeFromComputedSize(computedSize, isAbsoluteSize, zoomFactor, MinimumFontSizeRule::Absolute, document.settingsValues());
 }
 
 constexpr int fontSizeTableMax = 16;
@@ -146,28 +148,41 @@ static constexpr std::array strictFontSizeTable {
 // factors for each keyword value.
 static constexpr std::array fontSizeFactors { 0.60f, 0.75f, 0.89f, 1.0f, 1.2f, 1.5f, 2.0f, 3.0f };
 
-float fontSizeForKeyword(unsigned keywordID, bool shouldUseFixedDefaultSize, const SettingsValues& settings, bool inQuirksMode)
+static float fontSizeForKeyword(CSSValueID keyword, int mediumSize, const SettingsValues& settings, bool inQuirksMode)
 {
-    int mediumSize = shouldUseFixedDefaultSize ? settings.defaultFixedFontSize : settings.defaultFontSize;
+    ASSERT(keyword >= CSSValueID::XxSmall && keyword <= CSSValueID::XxxLarge);
+    unsigned keywordIndex = std::to_underlying(keyword) - std::to_underlying(CSSValueID::XxSmall);
+
     if (mediumSize >= fontSizeTableMin && mediumSize <= fontSizeTableMax) {
         // Look up the entry in the table.
         int row = mediumSize - fontSizeTableMin;
-        int col = (keywordID - CSSValueXxSmall);
-        return inQuirksMode ? quirksFontSizeTable[row][col] : strictFontSizeTable[row][col];
+        return inQuirksMode ? quirksFontSizeTable[row][keywordIndex] : strictFontSizeTable[row][keywordIndex];
     }
 
     // Value is outside the range of the table. Apply the scale factor instead.
     float minLogicalSize = std::max<float>(settings.minimumLogicalFontSize, 1);
-    return std::max(fontSizeFactors[keywordID - CSSValueXxSmall] * mediumSize, minLogicalSize);
+    return std::max(fontSizeFactors[keywordIndex] * mediumSize, minLogicalSize);
 }
 
-float fontSizeForKeyword(unsigned keywordID, bool shouldUseFixedDefaultSize, const Document& document)
+float fontSizeForKeyword(CSSValueID keyword, bool shouldUseFixedDefaultSize, const SettingsValues& settings, bool inQuirksMode)
 {
-    return fontSizeForKeyword(keywordID, shouldUseFixedDefaultSize, document.settingsValues(), document.inQuirksMode());
+    int mediumSize = shouldUseFixedDefaultSize ? settings.defaultFixedFontSize : settings.defaultFontSize;
+    return fontSizeForKeyword(keyword, mediumSize, settings, inQuirksMode);
+}
+
+static int scaledMediumFontSize(bool shouldUseFixedDefaultSize, const Document& document)
+{
+    int mediumSize = shouldUseFixedDefaultSize ? document.settings().defaultFixedFontSize() : document.settings().defaultFontSize();
+    return std::round(mediumSize * document.textScaleFactor());
+}
+
+float fontSizeForKeyword(CSSValueID keyword, bool shouldUseFixedDefaultSize, const Document& document)
+{
+    return fontSizeForKeyword(keyword, scaledMediumFontSize(shouldUseFixedDefaultSize, document), document.settingsValues(), document.inQuirksMode());
 }
 
 template<typename T, std::size_t Extent>
-static int NODELETE findNearestLegacyFontSize(int pixelFontSize, std::span<const T, Extent> table, int multiplier)
+NODELETE static int findNearestLegacyFontSize(int pixelFontSize, std::span<const T, Extent> table, int multiplier)
 {
     // Ignore table[0] because xx-small does not correspond to any legacy font size.
     for (size_t i = 1; i < table.size() - 1; ++i) {
@@ -180,7 +195,7 @@ static int NODELETE findNearestLegacyFontSize(int pixelFontSize, std::span<const
 int legacyFontSizeForPixelSize(int pixelFontSize, bool shouldUseFixedDefaultSize, const Document& document)
 {
     bool quirksMode = document.inQuirksMode();
-    int mediumSize = shouldUseFixedDefaultSize ? document.settings().defaultFixedFontSize() : document.settings().defaultFontSize();
+    int mediumSize = scaledMediumFontSize(shouldUseFixedDefaultSize, document);
     if (mediumSize >= fontSizeTableMin && mediumSize <= fontSizeTableMax) {
         int row = mediumSize - fontSizeTableMin;
         return findNearestLegacyFontSize(pixelFontSize, std::span { quirksMode ? quirksFontSizeTable[row] : strictFontSizeTable[row] }, 1);
@@ -189,7 +204,7 @@ int legacyFontSizeForPixelSize(int pixelFontSize, bool shouldUseFixedDefaultSize
     return findNearestLegacyFontSize(pixelFontSize, std::span { fontSizeFactors }, mediumSize);
 }
 
-static float NODELETE adjustedFontSize(float size, float sizeAdjust, float metricValue)
+NODELETE static float adjustedFontSize(float size, float sizeAdjust, float metricValue)
 {
     ASSERT(sizeAdjust > 0);
     if (!size)
@@ -220,5 +235,4 @@ float adjustedFontSize(float size, const WebCore::FontSizeAdjust& sizeAdjust, co
     ASSERT_NOT_REACHED();
 }
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

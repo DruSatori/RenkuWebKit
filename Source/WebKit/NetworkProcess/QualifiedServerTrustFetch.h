@@ -71,13 +71,12 @@ private:
     void didFinishLoading(const WebCore::NetworkLoadMetrics&) final;
     void didFailLoading(const WebCore::ResourceError&) final;
 
-    const Ref<NetworkProcess> m_networkProcess;
     const Ref<NetworkLoad> m_networkLoad;
     const std::unique_ptr<WebCore::Timer> m_timeoutTimer;
     const WebPageProxyIdentifier m_webPageID;
     const bool m_debugEnabledForTesting { false };
     const WebCore::CertificateInfo m_serverTrust;
-    RefPtr<QualifiedServerTrustFetch> m_selfReference;
+    const RefPtr<QualifiedServerTrustFetch> m_selfReference;
     WebCore::SharedBufferBuilder m_buffer;
 };
 

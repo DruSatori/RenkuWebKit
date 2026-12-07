@@ -59,15 +59,15 @@ public:
     {
     }
 
-    T& at(BoxCorner corner) { return m_corners[static_cast<size_t>(corner)]; }
-    T& operator[](BoxCorner corner) { return m_corners[static_cast<size_t>(corner)]; }
+    T& at(BoxCorner corner) LIFETIME_BOUND { return m_corners[static_cast<size_t>(corner)]; }
+    T& operator[](BoxCorner corner) LIFETIME_BOUND { return m_corners[static_cast<size_t>(corner)]; }
     T& topLeft() { return at(BoxCorner::TopLeft); }
     T& topRight() { return at(BoxCorner::TopRight); }
     T& bottomLeft() { return at(BoxCorner::BottomLeft); }
     T& bottomRight() { return at(BoxCorner::BottomRight); }
 
-    const T& at(BoxCorner corner) const { return m_corners[static_cast<size_t>(corner)]; }
-    const T& operator[](BoxCorner corner) const { return m_corners[static_cast<size_t>(corner)]; }
+    const T& at(BoxCorner corner) const LIFETIME_BOUND { return m_corners[static_cast<size_t>(corner)]; }
+    const T& operator[](BoxCorner corner) const LIFETIME_BOUND { return m_corners[static_cast<size_t>(corner)]; }
     const T& topLeft() const { return at(BoxCorner::TopLeft); }
     const T& topRight() const { return at(BoxCorner::TopRight); }
     const T& bottomLeft() const { return at(BoxCorner::BottomLeft); }
@@ -79,19 +79,19 @@ public:
     void setBottomLeft(const T& bottomLeft) { setAt(BoxCorner::BottomLeft, bottomLeft); }
     void setBottomRight(const T& bottomRight) { setAt(BoxCorner::BottomRight, bottomRight); }
 
-    template<typename F> bool anyOf(F&& functor) const
+    template<typename F> bool anyOf(NOESCAPE const F& functor) const
     {
-        return std::ranges::any_of(m_corners, std::forward<F>(functor));
+        return std::ranges::any_of(m_corners, functor);
     }
 
-    template<typename F> bool allOf(F&& functor) const
+    template<typename F> bool allOf(NOESCAPE const F& functor) const
     {
-        return std::ranges::all_of(m_corners, std::forward<F>(functor));
+        return std::ranges::all_of(m_corners, functor);
     }
 
-    template<typename F> bool noneOf(F&& functor) const
+    template<typename F> bool noneOf(NOESCAPE const F& functor) const
     {
-        return std::ranges::none_of(m_corners, std::forward<F>(functor));
+        return std::ranges::none_of(m_corners, functor);
     }
 
     bool isZero() const

@@ -46,6 +46,7 @@ use File::Spec;
 use File::Temp qw(tempdir);
 use File::stat;
 use List::Util qw(first);
+use MIME::Base64 qw(encode_base64);
 use POSIX;
 use Time::HiRes qw(usleep);
 use Text::ParseWords;
@@ -70,6 +71,7 @@ BEGIN {
        &XcodeOptions
        &XcodeSDKPath
        &XcodeStaticAnalyzerOption
+       &androidDependenciesPath
        &appDisplayNameFromBundle
        &appendToEnvironmentVariableList
        &architecture
@@ -79,7 +81,10 @@ BEGIN {
        &availableXcodeSDKs
        &baseProductDir
        &buildCMakeProjectOrExit
+       &buildCMakeTarget
+       &buildSystem
        &buildVisualStudioProject
+       &buildWithExistingCMakeTree
        &buildXCodeProject
        &buildXcodeScheme
        &builtDylibPathForName
@@ -92,6 +97,7 @@ BEGIN {
        &checkForArgumentAndRemoveFromArrayRefGettingValue
        &checkRequiredSystemConfig
        &cmakeArgsFromFeatures
+       &cmakeBuildHasTarget
        &configuration
        &configuredXcodeWorkspace
        &coverageIsEnabled
@@ -105,7 +111,6 @@ BEGIN {
        &determineCrossTarget
        &determineDefaultCompiler
        &determineXcodeSDK
-       &enableLastBuiltTiebreaker
        &executableProductDir
        &exitStatus
        &extractNonMacOSHostConfiguration
@@ -119,6 +124,7 @@ BEGIN {
        &inCrossTargetEnvironment
        &iosVersion
        &isARM64
+       &isAndroid
        &isAnyWindows
        &isAppleCocoaWebKit
        &isAppleMacWebKit
@@ -136,6 +142,7 @@ BEGIN {
        &isLinux
        &isMacCatalystWebKit
        &isPlayStation
+       &isValidForceOptimizationLevel
        &isWPE
        &isWin
        &isWindows
@@ -156,13 +163,19 @@ BEGIN {
        &osXVersion
        &overrideConfiguredXcodeWorkspace
        &parseAvailableXcodeSDKs
+       &passedBuildSystem
        &passedConfiguration
+       &passedForceOptimizationLevel
        &plistPathFromBundle
        &portName
        &prependToEnvironmentVariableList
        &printHelpAndExitForRunAndDebugWebKitAppIfNeeded
        &productDir
        &prohibitUnknownPort
+       &recordBuildSettings
+       &recordForceOptimizationLevel
+       &recordBuildSystemXcodeConfiguration
+       &recordedConfiguration
        &relativeScriptsDir
        &removeCMakeCache
        &runGitUpdate
@@ -196,6 +209,7 @@ BEGIN {
        &splitVersionString
        &tsanIsEnabled
        &ubsanIsEnabled
+       &updateAndroidDependencies
        &updateGtkOrWpeLibs
        &usesCryptexPath
        &vcpkgArgsFromFeatures
@@ -207,15 +221,15 @@ BEGIN {
        &willUseWatchSimulatorSDK
        &willUseVisionDeviceSDK
        &willUseVisionSimulatorSDK
+       &webkitProductDir
        &winVersion
        &wrapperPrefixIfNeeded
+       &writeBuildSetting
        &xcodeSDK
        &xcodeSDKPlatformName
        &xcodeVersion
        DO_NOT_USE_OPEN_COMMAND
-       Mac
        USE_OPEN_COMMAND
-       iOS
    );
    %EXPORT_TAGS = ( );
    @EXPORT_OK   = ();
@@ -225,12 +239,7 @@ BEGIN {
 use constant {
     GTK         => "GTK",
     Haiku       => "Haiku",
-    iOS         => "iOS",
-    tvOS        => "tvOS",
-    watchOS     => "watchOS",
-    visionOS    => "visionOS",
-    Mac         => "Mac",
-    MacCatalyst => "MacCatalyst",
+    Cocoa       => "Cocoa",
     JSCOnly     => "JSCOnly",
     PlayStation => "PlayStation",
     Win         => "Win",
@@ -281,7 +290,6 @@ my $osXVersion;
 my $iosVersion;
 my $generateDsym;
 my $isCMakeBuild;
-my $shouldPickLastBuilt = 0;
 my $isGenerateProjectOnly;
 my $shouldBuild32Bit;
 my $isInspectorFrontend;
@@ -291,6 +299,7 @@ my $shouldNotUseNinja;
 my $xcodeVersion;
 my $configuredXcodeWorkspace;
 my $crossTarget;
+my $isAndroid;
 my $defaultCompilerDetermined;
 
 my $unknownPortProhibited = 0;
@@ -307,8 +316,11 @@ my $winVersion;
 # Defined in VCSUtils.
 sub exitStatus($);
 
+sub formatBuildTime($);
+
 sub findMatchingArguments($$);
 sub hasArgument($$);
+sub ninjaExecutable();
 
 sub sdkDirectory($)
 {
@@ -361,7 +373,8 @@ sub setSourceDir($)
 
 sub determineNinjaVersion
 {
-    chomp(my $ninjaVersion = `ninja --version`);
+    my $ninja = ninjaExecutable();
+    chomp(my $ninjaVersion = `"$ninja" --version`);
     return $ninjaVersion;
 }
 
@@ -479,6 +492,51 @@ sub systemVerbose {
     return system(@_);
 }
 
+my $programStatusOwner;
+my $programStatusStartTime;
+my $programStatusFailure;
+my $programStatusInterrupted = 0;
+
+sub reportProgramStatus
+{
+    my ($state, $message) = @_;
+    my $body = "state=$state:app=" . basename($0);
+    $body .= ":msg=" . encode_base64($message, "") if defined $message;
+    print STDERR "\e]7501;$body\e\\";
+}
+
+sub runReportingProgramStatus
+{
+    my ($description, $run) = @_;
+    if (!defined $programStatusOwner && !$ENV{WEBKIT_PROGRAM_STATUS_OWNER} && -t STDERR) {
+        $ENV{WEBKIT_PROGRAM_STATUS_OWNER} = basename($0);
+        $programStatusOwner = $$;
+        $programStatusStartTime = time;
+    }
+    reportProgramStatus("working", $description) if defined $programStatusOwner;
+
+    my $result = $run->();
+    if (($result & 127) == SIGINT || exitStatus($result) == 128 + SIGINT) {
+        $programStatusInterrupted = 1;
+    } elsif ($result) {
+        $programStatusFailure = "$description failed (exit " . exitStatus($result) . ")";
+    }
+    return $result;
+}
+
+END {
+    if (defined $programStatusOwner && $programStatusOwner == $$) {
+        my $exitCode = $?;
+        if ($programStatusInterrupted) {
+            reportProgramStatus("idle");
+        } elsif ($exitCode) {
+            reportProgramStatus("error", $programStatusFailure // "Build failed with exit status $exitCode");
+        } else {
+            reportProgramStatus("done", "Build succeeded in " . formatBuildTime(time - $programStatusStartTime));
+        }
+    }
+}
+
 sub setBaseProductDir($)
 {
     ($baseProductDir) = @_;
@@ -560,6 +618,12 @@ sub determineArchitecture
         return;
     }
 
+    # The architecture of an Android build is the one of the device, not the host.
+    if (isAndroid()) {
+        $architecture = "arm64";
+        return;
+    }
+
     $architecture = nativeArchitecture([]);
     if (isAppleCocoaWebKit() && $architecture eq "arm64") {
         determineXcodeSDK();
@@ -637,30 +701,16 @@ sub determineXcodeDestination
     my @architectures = split(' ', $architecture);
     my $generic = $xcodeSDKPlatformName =~ /os$/ || (scalar @architectures) > 1;
 
-    if (willUseIOSDeviceSDK()) {
-        $destination .= 'platform=iOS';
-    } elsif (willUseIOSSimulatorSDK()) {
-        $destination .= 'platform=iOS Simulator';
-    } elsif (willUseAppleTVDeviceSDK()) {
-        $destination .= 'platform=tvOS';
-    } elsif (willUseAppleTVSimulatorSDK()) {
-        $destination .= 'platform=tvOS Simulator';
-    } elsif (willUseWatchDeviceSDK()) {
-        $destination .= 'platform=watchOS';
-    } elsif (willUseWatchSimulatorSDK()) {
-        $destination .= 'platform=watchOS Simulator';
-    } elsif (willUseVisionDeviceSDK()) {
-        $destination .= 'platform=visionOS';
-    } elsif (willUseVisionSimulatorSDK()) {
-        $destination .= 'platform=visionOS Simulator';
-    } else {
-        $destination .= 'platform=macOS';
+    my $osName = sdkPlatformOSName();
+    $destination .= "platform=$osName";
+    $destination .= ' Simulator' if willUseSimulatorSDK();
+    if ($osName eq "macOS") {
         $destination .= ',devicetype=' . ($generic ? 'Any Mac' : 'Mac');
         $destination .= ',arch=' . $architectures[0] unless $generic;
         $destination .= ',variant=Mac Catalyst' if willUseMacCatalystSDK();
     }
 
-    if (!$generic && $xcodeSDKPlatformName =~ /simulator$/) {
+    if (!$generic && willUseSimulatorSDK()) {
         # Two goals:
         # 1. Find a simulator device to build for, to avoid building multiple architectures.
         # 2. Try to pick a simulator that's been used before (either by command-line or IDE builds) to avoid
@@ -687,7 +737,7 @@ sub determineXcodeDestination
         # If we found the previous device, check that the runtime being built has not changed (e.g. due to a
         # major SDK update). If it has changed, or if no previous device is available, fall back to the first
         # eligible device in the list.
-        my $runtime = simulatorRuntime($portName);
+        my $runtime = simulatorRuntime();
         my $device;
         if ($prevDevice && $prevDevice->{runtime} eq $runtime) {
             $device = $prevDevice;
@@ -722,19 +772,60 @@ sub readSanitizerConfiguration($)
     return 0;
 }
 
+my %passedSanitizers;
+sub passedSanitizer($)
+{
+    my ($sanitizer) = @_;
+    $passedSanitizers{$sanitizer} = checkForArgumentAndRemoveFromARGV("--" . lc $sanitizer) ? 1 : 0 unless defined $passedSanitizers{$sanitizer};
+    return $passedSanitizers{$sanitizer};
+}
+
+# The optimization level given on this command line, under either spelling, or
+# "none" to stop forcing one.
+my $passedForceOptimizationLevel;
+my $searchedForPassedForceOptimizationLevel;
+sub passedForceOptimizationLevel()
+{
+    unless ($searchedForPassedForceOptimizationLevel) {
+        $searchedForPassedForceOptimizationLevel = 1;
+        checkForArgumentAndRemoveFromARGVGettingValue("--force-optimization-level", \$passedForceOptimizationLevel)
+            or checkForArgumentAndRemoveFromARGVGettingValue("--force-opt", \$passedForceOptimizationLevel);
+    }
+    return $passedForceOptimizationLevel;
+}
+
+sub isValidForceOptimizationLevel($)
+{
+    my ($level) = @_;
+    return grep { $_ eq $level } qw(none O0 O1 O2 O3 Os Ofast Og);
+}
+
+# "none" stops forcing a level, which is the absence of the setting rather than
+# a value for it.
+sub recordForceOptimizationLevel($)
+{
+    my ($level) = @_;
+    if ($level eq "none") {
+        determineBaseProductDir();
+        unlink File::Spec->catfile($baseProductDir, "ForceOptimizationLevel");
+        return;
+    }
+    writeBuildSetting("ForceOptimizationLevel", substr($level, 1));
+}
+
 sub determineASanIsEnabled
 {
     return if defined $asanIsEnabled;
     determineBaseProductDir();
     # Honor an explicit --asan (like --cmake) in addition to the marker file.
-    $asanIsEnabled = checkForArgumentAndRemoveFromARGV("--asan") || readSanitizerConfiguration("ASan");
+    $asanIsEnabled = passedSanitizer("ASan") || readSanitizerConfiguration("ASan");
 }
 
 sub determineTSanIsEnabled
 {
     return if defined $tsanIsEnabled;
     determineBaseProductDir();
-    $tsanIsEnabled = checkForArgumentAndRemoveFromARGV("--tsan") || readSanitizerConfiguration("TSan");
+    $tsanIsEnabled = passedSanitizer("TSan") || readSanitizerConfiguration("TSan");
 }
 
 sub determineUBSanIsEnabled
@@ -866,8 +957,8 @@ sub argumentsForConfiguration()
     push(@args, '--debug') if ($configuration =~ "^Debug");
     push(@args, '--release') if ($configuration =~ "^Release");
     push(@args, '--ios-device') if (defined $xcodeSDKPlatformName && $xcodeSDKPlatformName eq 'iphoneos');
-    push(@args, '--ios-simulator') if (defined $xcodeSDKPlatformName && $xcodeSDKPlatformName eq 'iphonesimulator' && $simulatorIdiom eq "iPhone");
-    push(@args, '--ipad-simulator') if (defined $xcodeSDKPlatformName && $xcodeSDKPlatformName eq 'iphonesimulator' && $simulatorIdiom eq "iPad");
+    push(@args, '--ios-simulator') if (defined $xcodeSDKPlatformName && $xcodeSDKPlatformName eq 'iphonesimulator' && simulatorIdiom() eq "iPhone");
+    push(@args, '--ipad-simulator') if (defined $xcodeSDKPlatformName && $xcodeSDKPlatformName eq 'iphonesimulator' && simulatorIdiom() eq "iPad");
     push(@args, '--tvos-device') if (defined $xcodeSDKPlatformName && $xcodeSDKPlatformName eq 'appletvos');
     push(@args, '--tvos-simulator') if (defined $xcodeSDKPlatformName && $xcodeSDKPlatformName eq 'appletvsimulator');
     push(@args, '--watchos-device') if (defined $xcodeSDKPlatformName && $xcodeSDKPlatformName eq 'watchos');
@@ -876,10 +967,16 @@ sub argumentsForConfiguration()
     push(@args, '--visionos-simulator') if (defined $xcodeSDKPlatformName && $xcodeSDKPlatformName eq 'xrsimulator');
     push(@args, '--maccatalyst') if (defined $xcodeSDKPlatformName && $xcodeSDKPlatformName eq 'maccatalyst');
     push(@args, '--32-bit') if ($architecture eq "x86");
-    push(@args, '--cmake') if (isAppleCocoaWebKit() && isCMakeBuild());
+    # Only propagate an explicit --cmake or --xcode. Without one the child reads
+    # the same BuildSystem marker this process did.
+    push(@args, isCMakeBuild() ? '--cmake' : '--xcode') if (isAppleCocoaWebKit() && passedBuildSystem());
     push(@args, '--gtk') if isGtk();
     push(@args, '--haiku') if isHaiku();
     push(@args, '--wpe') if isWPE();
+    if (isAndroid()) {
+        push(@args, '--android');
+        push(@args, "--architecture=$architecture");
+    }
     push(@args, '--jsc-only') if isJSCOnly();
     push(@args, '--win') if isWin();
     push(@args, '--playstation') if isPlayStation();
@@ -941,6 +1038,8 @@ sub unversionedSDKNameFromSDK($)
 
 sub availableXcodeSDKs
 {
+    return () unless isDarwin();
+
     # Looking for SDKs in known locations is much faster than calling through to xcodebuild.
     chomp(my $developerDir = `xcode-select -p`);
     my @availableSDKDirectories = bsd_glob("$developerDir/Platforms/*.platform/Developer/SDKs/*");
@@ -970,12 +1069,35 @@ sub isValidXcodeSDKPlatformName($) {
     return grep { $_ eq $name } @platforms;
 }
 
+# Which OS each SDK platform targets, as simctl and xcodebuild spell it. Mac Catalyst
+# targets macOS; use xcodeSDKPlatformName() to tell the two SDK variants apart. Must
+# cover every name isValidXcodeSDKPlatformName() accepts, so this never returns undef.
+my %osNameBySDKPlatformName = (
+    appletvos        => "tvOS",
+    appletvsimulator => "tvOS",
+    iphoneos         => "iOS",
+    iphonesimulator  => "iOS",
+    maccatalyst      => "macOS",
+    macosx           => "macOS",
+    watchos          => "watchOS",
+    watchsimulator   => "watchOS",
+    xros             => "visionOS",
+    xrsimulator      => "visionOS",
+);
+
+sub sdkPlatformOSName()
+{
+    return $osNameBySDKPlatformName{xcodeSDKPlatformName()};
+}
+
 sub determineCrossTarget {
     return if defined $crossTarget;
     return if not isLinux();
 
     my $crossTargetCandidate;
     if (checkForArgumentAndRemoveFromARGVGettingValue("--cross-target", \$crossTargetCandidate)) {
+        # The cross-target toolchains are not the one of the Android NDK.
+        die "Argument '--android' conflicts with cross-target builds\n" if isAndroid();
         my $crossToolchainHelperPath = File::Spec->catfile(sourceDir(), "Tools", "Scripts", "cross-toolchain-helper");
         my $availableTargets = `'$crossToolchainHelperPath' --print-available-targets`;
         die "Failed to get available cross-targets from cross-toolchain-helper: $!" if exitStatus($?);
@@ -1192,9 +1314,31 @@ sub usesPerConfigurationBuildDirectory
     return (defined $ENV{"WEBKIT_OUTPUTDIR"});
 }
 
+# The CMake tree of the platform being built, matching the binaryDir of the
+# presets in CMakePresets.json: cmake-mac, cmake-maccatalyst, cmake-iphoneos,
+# cmake-iphonesimulator.
+sub cmakeCocoaTreeName
+{
+    determineXcodeSDKPlatformName();
+    return "cmake-mac" if $xcodeSDKPlatformName eq "macosx";
+    return "cmake-$xcodeSDKPlatformName";
+}
+
+# The directory a Cocoa CMake build puts its products in, matching the binaryDir
+# of the presets in CMakePresets.json. A sanitizer or a forced optimization level
+# gets a directory of its own, since the products are built with other flags.
+sub cmakeCocoaConfigurationName($)
+{
+    my ($configurationName) = @_;
+    $configurationName = "ASan" if asanIsEnabled();
+    $configurationName = "TSan" if tsanIsEnabled();
+    $configurationName .= "O" . forceOptimizationLevel() if defined forceOptimizationLevel();
+    return $configurationName;
+}
+
 # The directory Xcode builds into, whether or not this invocation selected the
 # CMake tree. Products only Xcode knows how to build (Safari and the frameworks
-# above WebKit) live here even when WebKit itself came from cmake-mac.
+# above WebKit) live here even when WebKit itself came from the CMake tree.
 sub xcodeConfigurationProductDir
 {
     determineBaseProductDir();
@@ -1214,15 +1358,12 @@ sub determineConfigurationProductDir
         $configurationProductDir = File::Spec->catdir($baseProductDir, $configuration);
     } elsif (usesPerConfigurationBuildDirectory()) {
         $configurationProductDir = "$baseProductDir";
+    } elsif (isAndroid()) {
+        $configurationProductDir = "$baseProductDir/Android-" . architecture() . "/$configuration";
     } elsif (isGtk() or isWPE() or isJSCOnly() or shouldBuildForCrossTarget() or inCrossTargetEnvironment()) {
         $configurationProductDir = "$baseProductDir/$portName/$configuration";
     } elsif (isAppleCocoaWebKit() && isCMakeBuild()) {
-        # Sanitizer presets build into a dedicated dir, e.g. cmake-mac/ASan.
-        my $cmakeConfiguration = $configuration;
-        $cmakeConfiguration = "ASan" if asanIsEnabled();
-        $cmakeConfiguration = "TSan" if tsanIsEnabled();
-        $configurationProductDir = "$baseProductDir/cmake-mac/$cmakeConfiguration";
-        $configurationProductDir .= "-" . xcodeSDKPlatformName() if isEmbeddedWebKit() || isMacCatalystWebKit();
+        $configurationProductDir = File::Spec->catdir($baseProductDir, cmakeCocoaTreeName(), cmakeCocoaConfigurationName($configuration));
     } else {
         $configurationProductDir = xcodeConfigurationProductDir();
     }
@@ -1231,6 +1372,44 @@ sub determineConfigurationProductDir
 sub setConfigurationProductDir($)
 {
     ($configurationProductDir) = @_;
+}
+
+# The architectures a universal build is producing, or the empty list for an
+# ordinary single-architecture build.
+sub universalArchitectures()
+{
+    return () unless isAppleCocoaWebKit() && isCMakeBuild();
+    my @architectures = split(' ', architecture());
+    return @architectures > 1 ? @architectures : ();
+}
+
+sub perArchitectureProductDir($$)
+{
+    my ($baseProductDirectory, $arch) = @_;
+    return "$baseProductDirectory-$arch";
+}
+
+# The configuration recorded by the last build, or by set-webkit-configuration,
+# ignoring any --debug or --release given to this command.
+sub recordedConfiguration()
+{
+    determineBaseProductDir();
+    open CONFIGURATION, File::Spec->catfile($baseProductDir, "Configuration") or return "Release";
+    my $recorded = <CONFIGURATION>;
+    close CONFIGURATION;
+    chomp $recorded if defined $recorded;
+    return $recorded ? $recorded : "Release";
+}
+
+# Where WebKit itself was built. An app that only Xcode can build is built above
+# WebKit rather than with it, in a configuration of its own, so the WebKit it runs
+# against is the one the CMake build recorded and not the one this command was
+# given.
+sub webkitProductDir()
+{
+    return productDir() unless isAppleCocoaWebKit() && isCMakeBuild();
+    determineBaseProductDir();
+    return File::Spec->catdir($baseProductDir, cmakeCocoaTreeName(), cmakeCocoaConfigurationName(recordedConfiguration()));
 }
 
 sub determineCurrentSVNRevision
@@ -1279,16 +1458,25 @@ sub jscProductDir
     return executableProductDir();
 }
 
+sub machOArchitectures($)
+{
+    my ($path) = @_;
+    return () unless -f $path;
+    open(my $lipo, "-|", "/usr/bin/lipo", "-archs", $path) or return ();
+    my $output = <$lipo>;
+    close($lipo);
+    return () unless $? == 0 && defined($output);
+    chomp $output;
+    return split(' ', $output);
+}
+
 sub architecturesForProducts
 {
     # Most ports don't have emulation, assume that the user gave us an accurate architecture
     if (!isAppleCocoaWebKit()) {
         return architecture();
     }
-    my $webkitBinary = File::Spec->catdir(executableProductDir(), "JavaScriptCore.framework", "JavaScriptCore");
-    my $architectures = `/usr/bin/lipo -archs $webkitBinary`;
-    chomp($architectures);
-    return $architectures;
+    return join(" ", machOArchitectures(File::Spec->catdir(executableProductDir(), "JavaScriptCore.framework", "JavaScriptCore")));
 }
 
 sub configuration()
@@ -1379,6 +1567,7 @@ sub argumentsForXcode()
 sub determineConfiguredXcodeWorkspaceOrDefault()
 {
     return if defined $configuredXcodeWorkspace;
+    return unless isAppleCocoaWebKit();
     determineBaseProductDir();
 
     if (open WORKSPACE, "$baseProductDir/Workspace") {
@@ -1547,6 +1736,27 @@ sub passedConfiguration
     return $passedConfiguration;
 }
 
+my $passedBuildSystem;
+my $searchedForPassedBuildSystem;
+sub determinePassedBuildSystem
+{
+    return if $searchedForPassedBuildSystem;
+    $searchedForPassedBuildSystem = 1;
+    $passedBuildSystem = undef;
+
+    if (checkForArgumentAndRemoveFromARGV("--cmake")) {
+        $passedBuildSystem = "CMake";
+    } elsif (checkForArgumentAndRemoveFromARGV("--xcode")) {
+        $passedBuildSystem = "Xcode";
+    }
+}
+
+sub passedBuildSystem
+{
+    determinePassedBuildSystem();
+    return $passedBuildSystem;
+}
+
 sub setConfiguration
 {
     if (my $config = shift @_) {
@@ -1659,7 +1869,7 @@ sub builtDylibPathForName
         }
         return "$configurationProductDir/lib/libWebKit.so";
     }
-    if (isIOSWebKit()) {
+    if (isEmbeddedWebKit()) {
         return "$configurationProductDir/$libraryName.framework/$libraryName";
     }
     if (isAppleCocoaWebKit()) {
@@ -1826,6 +2036,17 @@ sub determinePortName()
         }
     }
 
+    if (isAndroid()) {
+        die "Argument '--android' conflicts with selected port '$portName'\n"
+            if defined $portName and $portName ne WPE;
+        # The cross-target toolchains are not the one of the Android NDK. determineCrossTarget()
+        # checks --cross-target, which build-webkit looks for before the port.
+        die "Argument '--android' conflicts with cross-target builds\n"
+            if inCrossTargetEnvironment() or defined $crossTarget or grep(/^--cross-target(=|$)/, @ARGV);
+
+        $portName = WPE;
+    }
+
     return if defined $portName;
 
     # Port was not selected via command line, use appropriate default value
@@ -1833,23 +2054,14 @@ sub determinePortName()
     if (isAnyWindows()) {
         $portName = Win;
     } elsif (isDarwin()) {
+        # Resolve the platform here so that its arguments are consumed from @ARGV before
+        # any caller inspects what's left.
         determineXcodeSDKPlatformName();
-        if (willUseIOSDeviceSDK() || willUseIOSSimulatorSDK()) {
-            $portName = iOS;
-        } elsif (willUseAppleTVDeviceSDK() || willUseAppleTVSimulatorSDK()) {
-            $portName = tvOS;
-        } elsif (willUseWatchDeviceSDK() || willUseWatchSimulatorSDK()) {
-            $portName = watchOS;
-        } elsif (willUseVisionDeviceSDK() || willUseVisionSimulatorSDK()) {
-            $portName = visionOS;
-        } elsif (willUseMacCatalystSDK()) {
-            $portName = MacCatalyst;
-        } else {
-            $portName = Mac;
-        }
+        $portName = Cocoa;
     } else {
         if ($unknownPortProhibited) {
             my $portsChoice = join "\n\t", qw(
+                --android
                 --gtk
                 --haiku
                 --jsc-only
@@ -1884,6 +2096,20 @@ sub isJSCOnly()
 sub isWPE()
 {
     return portName() eq WPE;
+}
+
+# Android is not a port of its own: --android builds the WPE port with the
+# toolchain of the Android NDK.
+sub determineIsAndroid()
+{
+    return if defined $isAndroid;
+    $isAndroid = checkForArgumentAndRemoveFromARGV("--android");
+}
+
+sub isAndroid()
+{
+    determineIsAndroid();
+    return $isAndroid;
 }
 
 sub isPlayStation()
@@ -2001,7 +2227,7 @@ sub isARM64()
 
 sub isCrossCompilation()
 {
-    if (isPlayStation()) {
+    if (isPlayStation() || isAndroid()) {
         return 1;
     }
 
@@ -2036,27 +2262,33 @@ sub isCrossCompilation()
 
 sub isIOSWebKit()
 {
-    return portName() eq iOS;
+    return isAppleCocoaWebKit() && sdkPlatformOSName() eq "iOS";
 }
 
 sub isTVOSWebKit()
 {
-    return portName() eq tvOS;
+    return isAppleCocoaWebKit() && sdkPlatformOSName() eq "tvOS";
 }
 
 sub isWatchOSWebKit()
 {
-    return portName() eq watchOS;
+    return isAppleCocoaWebKit() && sdkPlatformOSName() eq "watchOS";
 }
 
 sub isVisionOSWebKit()
 {
-    return portName() eq visionOS;
+    return isAppleCocoaWebKit() && sdkPlatformOSName() eq "visionOS";
 }
 
 sub isEmbeddedWebKit()
 {
-    return isIOSWebKit() || isTVOSWebKit() || isWatchOSWebKit() || isVisionOSWebKit;
+    return isIOSWebKit() || isTVOSWebKit() || isWatchOSWebKit() || isVisionOSWebKit();
+}
+
+# The embedded platforms whose apps runIOSWebKitApp() can launch in the simulator.
+sub canRunWebKitAppInSimulator()
+{
+    return isIOSWebKit() || isVisionOSWebKit();
 }
 
 sub isAppleWebKit()
@@ -2064,19 +2296,22 @@ sub isAppleWebKit()
     return isAppleCocoaWebKit();
 }
 
+# Mac and Mac Catalyst both target macOS, so these two check the SDK variant, not the OS.
 sub isAppleMacWebKit()
 {
-    return portName() eq Mac;
+    return isAppleCocoaWebKit() && xcodeSDKPlatformName() eq "macosx";
 }
 
 sub isMacCatalystWebKit()
 {
-    return portName() eq MacCatalyst;
+    return isAppleCocoaWebKit() && xcodeSDKPlatformName() eq "maccatalyst";
 }
 
+# The anchor for every predicate above: they resolve an Xcode SDK, which only makes
+# sense once the Cocoa port is selected.
 sub isAppleCocoaWebKit()
 {
-    return isAppleMacWebKit() || isEmbeddedWebKit() || isMacCatalystWebKit();
+    return portName() eq Cocoa;
 }
 
 sub usesCryptexPath
@@ -2177,6 +2412,18 @@ sub willUseVisionSimulatorSDK()
 sub willUseMacCatalystSDK()
 {
     return xcodeSDKPlatformName() eq "maccatalyst";
+}
+
+sub willUseSimulatorSDK()
+{
+    return xcodeSDKPlatformName() =~ /simulator$/;
+}
+
+# Only the --*-simulator arguments set an idiom; --sdk iphonesimulator leaves it unset.
+sub simulatorIdiom()
+{
+    determineXcodeSDKPlatformName();
+    return $simulatorIdiom // 'iPhone';
 }
 
 sub determineNmPath()
@@ -2354,6 +2601,7 @@ sub launcherName()
 
 sub checkRequiredSystemConfig
 {
+    my %opts = @_;
     if (isDarwin()) {
         chomp(my $productVersion = `sw_vers -productVersion`);
         if (eval "v$productVersion" lt v10.10.5) {
@@ -2363,9 +2611,13 @@ sub checkRequiredSystemConfig
             print "*************************************************************\n";
         }
         determineXcodeVersion();
-        if (eval "v$xcodeVersion" lt v26.2) {
+        # Only WebKit itself needs Xcode 27 on macOS. The other scripts also build tools for the
+        # macOS host of an embedded build, such as ImageDiff, and iOS CI builds those with 26.x.
+        # FIXME: Require 27.0 unconditionally once iOS CI no longer uses 26.x.
+        my $requiredXcodeVersion = ($opts{buildsWebKit} && isAppleMacWebKit()) ? "27.0" : "26.2";
+        if (eval "v$xcodeVersion" lt eval "v$requiredXcodeVersion") {
             print "*************************************************************\n";
-            print "Xcode 26.2 or later is required to build WebKit.\n";
+            print "Xcode $requiredXcodeVersion or later is required to build WebKit.\n";
             print "You have an earlier version of Xcode, thus the build will\n";
             print "most likely fail. The latest Xcode is available from the App Store.\n";
             print "*************************************************************\n";
@@ -2438,7 +2690,7 @@ sub buildXCodeProject($$@)
 
     chomp($ENV{DSYMUTIL_NUM_THREADS} = `sysctl -n hw.activecpu`);
 
-    return system "xcodebuild", "-project", "$project.xcodeproj", @extraOptions;
+    return runReportingProgramStatus(($clean ? "Cleaning" : "Building") . " $project with xcodebuild", sub { system "xcodebuild", "-project", "$project.xcodeproj", @extraOptions });
 }
 
 sub buildXcodeScheme($$@)
@@ -2448,7 +2700,7 @@ sub buildXcodeScheme($$@)
         push @extraOptions, "clean";
     }
 
-    return system "xcodebuild", "-scheme", $scheme, @extraOptions;
+    return runReportingProgramStatus(($clean ? "Cleaning" : "Building") . " $scheme with xcodebuild", sub { system "xcodebuild", "-scheme", $scheme, @extraOptions });
 }
 
 sub getVisualStudioToolset()
@@ -2686,9 +2938,10 @@ sub wrapperPrefixIfNeeded()
         return ();
     }
     if (isAppleCocoaWebKit()) {
-        return ("xcrun");
+        # Use tools from the active SDK and platform directory.
+        return ("xcrun", "--sdk", xcodeSDK());
     }
-    if (shouldBuildForCrossTarget() or inCrossTargetEnvironment()) {
+    if (shouldBuildForCrossTarget() or inCrossTargetEnvironment() or isAndroid()) {
         return ();
     }
 
@@ -2706,6 +2959,87 @@ sub shouldUseVcpkg()
 sub winCrossCompileVcpkgRoot()
 {
     return File::Spec->catdir(sourceDir(), "WebKitLibraries", "windows", "vcpkg");
+}
+
+# Where update-webkit-android-libs downloads the NDK and the dependencies built for Android,
+# and links to the ones the build uses.
+sub androidDependenciesDirectory()
+{
+    return File::Spec->catdir(baseProductDir(), "DependenciesAndroid");
+}
+
+# What a link of update-webkit-android-libs points to. The CMake arguments have that path
+# instead of the link, so the build is configured again when another version is used.
+sub androidLinkedPath($)
+{
+    my ($name) = @_;
+    my $path = File::Spec->catdir(androidDependenciesDirectory(), $name);
+    return -e $path ? realpath($path) : $path;
+}
+
+sub androidNDKPath()
+{
+    return androidLinkedPath("ndk");
+}
+
+sub androidToolchainFile()
+{
+    return File::Spec->catfile(androidNDKPath(), "build", "cmake", "android.toolchain.cmake");
+}
+
+sub androidABI()
+{
+    my %architectureToABI = (
+        arm64 => "arm64-v8a",
+        x86_64 => "x86_64",
+    );
+    my $abi = $architectureToABI{architecture()};
+    die "Error: Android builds support the arm64 and x86_64 architectures, not '" . architecture() . "'.\n" unless $abi;
+    return $abi;
+}
+
+# A prefix with the libraries that WebKit needs, built for Android, and their pkg-config files.
+sub androidDependenciesPath()
+{
+    return androidLinkedPath("dependencies-" . androidABI());
+}
+
+# Gets the NDK and the dependencies, downloading the ones that are not given in the environment.
+sub androidDependenciesCommand()
+{
+    return (File::Spec->catfile(sourceDir(), "Tools", "Scripts", "update-webkit-android-libs"),
+        "--architecture=" . architecture(), "--directory=" . androidDependenciesDirectory());
+}
+
+sub updateAndroidDependencies()
+{
+    system(androidDependenciesCommand()) == 0 or die "Error: could not get the Android NDK and the dependencies built for Android.\n";
+}
+
+sub androidCMakeArguments()
+{
+    my $toolchainFile = androidToolchainFile();
+
+    my $dependencies = androidDependenciesPath();
+    my @args = (
+        "-DCMAKE_TOOLCHAIN_FILE=\"$toolchainFile\"",
+        "-DANDROID_ABI=" . androidABI(),
+        # The minimum API level of wpe-android, which the dependencies are built for.
+        "-DANDROID_PLATFORM=android-31",
+        "-DANDROID_STL=c++_shared",
+        "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON",
+        "-DCMAKE_FIND_ROOT_PATH=\"$dependencies\"",
+    );
+
+    # wpe-android builds WebXR, which is experimental, and no other experimental feature;
+    # build-webkit disables those for Android.
+    push @args, map { "-DENABLE_$_=ON" } qw(WEBXR WEBXR_HIT_TEST WEBXR_LAYERS);
+
+    # The tests do not run on Android yet, and neither do the MiniBrowser, the JavaScript
+    # shell and the tests of JavaScriptCore, which ENABLE_JAVASCRIPT_SHELL builds.
+    push @args, "-DENABLE_API_TESTS=OFF", "-DENABLE_JAVASCRIPT_SHELL=OFF", "-DENABLE_LAYOUT_TESTS=OFF", "-DENABLE_MINIBROWSER=OFF";
+
+    return @args;
 }
 
 sub cmakeCachePath()
@@ -2770,7 +3104,25 @@ sub shouldRemoveCMakeCache(@)
     # are probably arguments specifying build targets. Changing those should
     # not trigger a reconfiguration of the build.
     my (@buildArgs) = grep(/^-/, sort(@_, @originalArgv));
+
+    # Remove arguments which control settings persisted by
+    # set-webkit-configuration.
+    my %configurationArgument = map { $_ => 1 } qw(--debug --release --profile --profiling --testing
+                                                   --release-and-assert --ra --cmake --xcode);
+    if (isAppleCocoaWebKit() && isCMakeBuild()) {
+        # cmakeCocoaConfigurationName() names the directory after a sanitizer and
+        # after a forced optimization level as well.
+        $configurationArgument{"--asan"} = 1;
+        $configurationArgument{"--tsan"} = 1;
+        @buildArgs = grep { !/^--force-opt(?:imization-level)?(?:=|$)/ } @buildArgs;
+    }
+    @buildArgs = grep { !$configurationArgument{$_} } @buildArgs;
+
     push @buildArgs, parse_line('\s+', 0, $ENV{'BUILD_WEBKIT_ARGS'}) if ($ENV{'BUILD_WEBKIT_ARGS'});
+
+    # These change with the NDK and the dependencies in use, and with the features
+    # that the Android build enables or disables.
+    push @buildArgs, androidCMakeArguments() if isAndroid();
 
     # We check this first, because we always want to create this file for a fresh build.
     my $productDir = productDir();
@@ -2833,7 +3185,7 @@ sub shouldRemoveCMakeCache(@)
     }
 
     # If a change on the JHBuild moduleset has been done, we need to clean the cache as well.
-    if (isGtk() || isWPE()) {
+    if ((isGtk() || isWPE()) && !isAndroid()) {
         my $jhbuildRootDirectory = File::Spec->catdir(getJhbuildPath(), "Root");
         # The script update-webkit-libs-jhbuild shall re-generate $jhbuildRootDirectory if the moduleset changed.
         if (-d $jhbuildRootDirectory && $cacheFileModifiedTime < stat($jhbuildRootDirectory)->mtime) {
@@ -2844,7 +3196,7 @@ sub shouldRemoveCMakeCache(@)
     return 0;
 }
 
-sub removeCMakeCache(@)
+sub removeCMakeCacheIfNeeded(@)
 {
     my (@buildArgs) = @_;
     if (shouldRemoveCMakeCache(@buildArgs)) {
@@ -2854,6 +3206,26 @@ sub removeCMakeCache(@)
             unlink($cmakeCache);
         }
     }
+}
+
+sub removeCMakeCache(@)
+{
+    my (@buildArgs) = @_;
+
+    # For universal builds, check each slice's cache instead of the merged
+    # product directory's.
+    my @architectures = universalArchitectures();
+    if (!@architectures) {
+        removeCMakeCacheIfNeeded(@buildArgs);
+        return;
+    }
+
+    my $mergedProductDir = productDir();
+    for my $arch (@architectures) {
+        setConfigurationProductDir(perArchitectureProductDir($mergedProductDir, $arch));
+        removeCMakeCacheIfNeeded(@buildArgs);
+    }
+    setConfigurationProductDir($mergedProductDir);
 }
 
 sub canUseNinja(@)
@@ -2914,6 +3286,10 @@ sub generateBuildSystemFromCMakeProject
 
     my @args;
     push @args, "-DPORT=\"$port\"";
+    push @args, "-DCMAKE_OSX_SYSROOT=\"" . xcodeSDK() . "\"" if isAppleCocoaWebKit();
+    push @args, "-DWEBKIT_SDK_VARIANT=iosmac" if isMacCatalystWebKit();
+    # Multi-arch builds are handed in buildUniversalCMakeProject() below.
+    push @args, "-DCMAKE_OSX_ARCHITECTURES=" . architecture() if isAppleCocoaWebKit() && $didUserSpecifyArchitecture && !universalArchitectures();
     push @args, "-DCMAKE_INSTALL_PREFIX=\"$prefixPath\"" if $prefixPath;
     if ($config =~ /release/i) {
         push @args, "-DCMAKE_BUILD_TYPE=Release";
@@ -2921,10 +3297,22 @@ sub generateBuildSystemFromCMakeProject
         push @args, "-DCMAKE_BUILD_TYPE=Debug";
     }
 
+    # The compiler reads the configuration's own flags after CMAKE_<LANG>_FLAGS,
+    # so a forced optimization level has to replace them, as the DebugO3 preset
+    # does. The rest of each set is what CMake and the presets use.
+    if (defined forceOptimizationLevel()) {
+        my $optimization = "-O" . forceOptimizationLevel();
+        my ($buildType, $flags) = ($config =~ /debug/i) ? ("DEBUG", "-g $optimization") : ("RELEASE", "$optimization -DNDEBUG -g");
+        foreach my $language ("C", "CXX", "OBJC", "OBJCXX") {
+            push @args, "-DCMAKE_${language}_FLAGS_${buildType}=\"$flags\"";
+        }
+    }
+
     push @args, "-DENABLE_SANITIZERS=address" if asanIsEnabled();
     push @args, "-DENABLE_SANITIZERS=thread" if tsanIsEnabled();
     push @args, "-DENABLE_SANITIZERS=undefined" if ubsanIsEnabled();
     push @args, "-DENABLE_SANITIZERS=fuzzer" if libFuzzerIsEnabled();
+    push @args, "-DGENERATE_DSYM=ON" if generateDsym();
 
     push @args, "-DLTO_MODE=$ltoMode" if ltoMode();
 
@@ -2970,6 +3358,8 @@ sub generateBuildSystemFromCMakeProject
     } elsif (isPlayStation()) {
         my $toolChainFile = $ENV{'CMAKE_TOOLCHAIN_FILE'} || "Platform/PlayStation5";
         push @args, '-DCMAKE_TOOLCHAIN_FILE=' . $toolChainFile;
+    } elsif (isAndroid()) {
+        push @args, androidCMakeArguments();
     }
 
     if ($willUseNinja) {
@@ -2979,6 +3369,7 @@ sub generateBuildSystemFromCMakeProject
         } else {
             push @args, "Ninja";
         }
+        push @args, "-DCMAKE_MAKE_PROGRAM=\"" . File::Spec->catfile(sourceDir(), "Source", "cmake", "ninja-wrapper") . "\"" if isAppleCocoaWebKit() || isGtk() || isWPE();
         push @args, "-DUSE_THIN_ARCHIVES=OFF" if isPlayStation();
     } else {
         if (isAnyWindows()) {
@@ -2990,8 +3381,8 @@ sub generateBuildSystemFromCMakeProject
         }
     }
 
-    # Do not show progress of generating bindings in interactive Ninja build not to leave noisy lines on tty
-    push @args, '-DSHOW_BINDINGS_GENERATION_PROGRESS=1' unless ($willUseNinja && -t STDOUT);
+    # Ninja buffers the output of each job, so bindings progress can only be shown by other generators.
+    push @args, '-DSHOW_BINDINGS_GENERATION_PROGRESS=1' unless $willUseNinja;
 
     # Some ports have production mode, but build-webkit should always use developer mode.
     push @args, "-DDEVELOPER_MODE=ON" if isCMakeBuild();
@@ -3048,7 +3439,7 @@ sub generateBuildSystemFromCMakeProject
     # We call system("cmake @args") instead of system("cmake", @args) so that @args is
     # parsed for shell metacharacters.
     my $wrapper = join(" ", wrapperPrefixIfNeeded()) . " ";
-    my $returnCode = systemVerbose($wrapper . "cmake @args");
+    my $returnCode = runReportingProgramStatus("Configuring $config with cmake", sub { systemVerbose($wrapper . "cmake @args") });
 
     chdir($originalWorkingDirectory);
     return $returnCode;
@@ -3082,7 +3473,7 @@ sub buildCMakeGeneratedProject($)
     # We call system("cmake @args") instead of system("cmake", @args) so that @args is
     # parsed for shell metacharacters. In particular, @makeArgs may contain such metacharacters.
     my $wrapper = join(" ", wrapperPrefixIfNeeded()) . " ";
-    return systemVerbose($wrapper . "$command @args");
+    return runReportingProgramStatus("Building $config with cmake", sub { systemVerbose($wrapper . "$command @args") });
 }
 
 sub cleanCMakeGeneratedProject()
@@ -3095,17 +3486,79 @@ sub cleanCMakeGeneratedProject()
     return 0;
 }
 
+# Builds one target of an already-configured CMake tree, for the build-* helper
+# scripts that otherwise drive Xcode on Cocoa ports.
+sub buildCMakeTarget($$@)
+{
+    my ($target, $clean, @args) = @_;
+    die "--clean is not supported for a single CMake target; use build-webkit --clean.\n" if $clean;
+
+    # Callers such as webkitpy pass Xcode build settings (e.g. ARCHS=arm64e), which Ninja would read as targets.
+    my @makeArgs = grep { !/^\w+=/ } @args;
+    return buildCMakeGeneratedProject(join(" ", $target, @makeArgs));
+}
+
+# The build-* helper scripts keep building with Xcode on Cocoa unless --cmake was passed or a configured CMake tree already exists.
+sub buildWithExistingCMakeTree()
+{
+    return 0 unless isAppleCocoaWebKit() && isCMakeBuild();
+    # productDir() consumes --asan and --tsan from @ARGV, so resolve it before returning; otherwise they reach Ninja.
+    my $buildNinja = File::Spec->catfile(productDir(), "build.ninja");
+    return 1 if (passedBuildSystem() // "") eq "CMake";
+    return -f $buildNinja;
+}
+
+# Finds ninja the same way canUseNinja() does: the Xcode toolchain copy on Cocoa, then PATH.
+sub ninjaExecutable()
+{
+    if (isAppleCocoaWebKit()) {
+        my $devnull = File::Spec->devnull();
+        chomp(my $ninja = `xcrun -find ninja 2>$devnull`);
+        return $ninja if $ninja && exitStatus($?) == 0;
+    }
+    return "ninja" if commandExists("ninja");
+    return "ninja-build" if commandExists("ninja-build");
+    return undef;
+}
+
+sub cmakeBuildHasTarget($)
+{
+    my ($target) = @_;
+    my $buildPath = productDir();
+    return 0 unless -f File::Spec->catfile($buildPath, "build.ninja");
+    my $ninja = ninjaExecutable();
+    die "Could not find ninja to query the CMake build in $buildPath.\n" unless $ninja;
+    my $devnull = File::Spec->devnull();
+    return exitStatus(system("\"$ninja\" -C \"$buildPath\" -t query \"$target\" >$devnull 2>&1")) == 0;
+}
+
 sub buildCMakeProjectOrExit($$$@)
 {
     my ($clean, $prefixPath, $makeArgs, @cmakeArgs) = @_;
     my $returnCode;
 
-    exit(exitStatus(cleanCMakeGeneratedProject())) if $clean;
+    if ($clean) {
+        # A universal build has no build system in productDir() itself, only
+        # merged products, so clean each slice's tree instead.
+        my @architectures = universalArchitectures();
+        if (@architectures) {
+            my $mergedProductDir = productDir();
+            for my $arch (@architectures) {
+                setConfigurationProductDir(perArchitectureProductDir($mergedProductDir, $arch));
+                $returnCode = exitStatus(cleanCMakeGeneratedProject());
+                exit($returnCode) if $returnCode;
+            }
+            rmtree($mergedProductDir, 0, 1);
+            setConfigurationProductDir($mergedProductDir);
+            exit 0;
+        }
+        exit(exitStatus(cleanCMakeGeneratedProject()));
+    }
 
     determineDefaultCompiler(@cmakeArgs);
-    my $wrapper = wrapperPrefixIfNeeded();
-    my $jhbuildPrefix = jhbuildWrapperPrefix();
-    if (defined($wrapper) && defined($jhbuildPrefix) && $wrapper == $jhbuildPrefix) {
+    my @wrapper = wrapperPrefixIfNeeded();
+    my @jhbuildPrefix = jhbuildWrapperPrefix();
+    if (@wrapper && @jhbuildPrefix && "@wrapper" eq "@jhbuildPrefix") {
         if (isGtk() && checkForArgumentAndRemoveFromARGV("--update-gtk")) {
             system("perl", File::Spec->catfile(sourceDir(), "Tools", "Scripts", "update-webkitgtk-libs")) == 0 or die $!;
         }
@@ -3115,11 +3568,59 @@ sub buildCMakeProjectOrExit($$$@)
         }
     }
 
+    my @universalArchitectures = universalArchitectures();
+    if (@universalArchitectures) {
+        return buildUniversalCMakeProject($prefixPath, $makeArgs, \@universalArchitectures, @cmakeArgs);
+    }
+
     $returnCode = exitStatus(generateBuildSystemFromCMakeProject($prefixPath, @cmakeArgs));
     exit($returnCode) if $returnCode;
     exit 0 if isGenerateProjectOnly();
 
     $returnCode = exitStatus(buildCMakeGeneratedProject($makeArgs));
+    exit($returnCode) if $returnCode;
+    return 0;
+}
+
+# Build each architecture in its own tree and lipo the products together.
+# The trees are independent, so the workload could easily be distributed to
+# separate machines. This mode matches Xcode's native universal build semantics.
+sub buildUniversalCMakeProject($$$@)
+{
+    my ($prefixPath, $makeArgs, $architecturesRef, @cmakeArgs) = @_;
+    my @architectures = @{$architecturesRef};
+    my $returnCode;
+
+    # Building mutates the $productDir global while each slice is building,
+    # then restores it to the original value and merges into that directory.
+    my $mergedProductDir = productDir();
+
+    for my $arch (@architectures) {
+        print "\n=== Building $arch ===\n";
+        # generateBuildSystemFromCMakeProject() and buildCMakeGeneratedProject()
+        # both work from productDir(), so point it at this slice's tree.
+        setConfigurationProductDir(perArchitectureProductDir($mergedProductDir, $arch));
+
+        $returnCode = exitStatus(generateBuildSystemFromCMakeProject($prefixPath,
+            "-DCMAKE_OSX_ARCHITECTURES=$arch", @cmakeArgs));
+        exit($returnCode) if $returnCode;
+        next if isGenerateProjectOnly();
+
+        $returnCode = exitStatus(buildCMakeGeneratedProject($makeArgs));
+        exit($returnCode) if $returnCode;
+    }
+
+    setConfigurationProductDir($mergedProductDir);
+    exit 0 if isGenerateProjectOnly();
+
+    print "\n=== Merging " . join(" ", @architectures) . " ===\n";
+    my @slices = map { perArchitectureProductDir($mergedProductDir, $_) } @architectures;
+    my @mergeCommand = (File::Spec->catfile(sourceDir(), "Tools", "Scripts", "merge-universal-build"),
+        "--output", $mergedProductDir);
+    # Products built against an internal SDK are signed with a real identity;
+    # everything else takes merge-universal-build's ad-hoc default.
+    push @mergeCommand, "--identity", "Safari Engineering" if xcodeSDK() =~ /\.internal$/;
+    $returnCode = exitStatus(system(@mergeCommand, @slices));
     exit($returnCode) if $returnCode;
     return 0;
 }
@@ -3196,61 +3697,26 @@ sub cmakeBasedPortName()
 sub determineIsCMakeBuild()
 {
     return if defined($isCMakeBuild);
-    $isCMakeBuild = checkForArgumentAndRemoveFromARGV("--cmake");
-    return if $isCMakeBuild;
-    if (checkForArgumentAndRemoveFromARGV("--xcode")) {
-        $isCMakeBuild = 0;
+
+    if (my $buildSystem = passedBuildSystem()) {
+        $isCMakeBuild = $buildSystem eq "CMake" ? 1 : 0;
         return;
     }
 
-    # CMake macOS presets build into WebKitBuild/cmake-mac/<Configuration>. When
-    # both trees exist, Xcode wins unless a caller opts into the last-built
-    # tiebreaker via enableLastBuiltTiebreaker() (build drivers do not, so they
-    # never auto-flip).
-    if (isAppleCocoaWebKit()) {
-        determineBaseProductDir();
-        determineConfiguration();
-
-        # CMake sanitizer presets build into cmake-mac/ASan or cmake-mac/TSan, so
-        # resolve the tree the way determineConfigurationProductDir() does. Xcode
-        # toggles ASan within Debug/Release, so its path is unchanged.
-        my $cmakeConfiguration = $configuration;
-        $cmakeConfiguration = "ASan" if asanIsEnabled();
-        $cmakeConfiguration = "TSan" if tsanIsEnabled();
-        my $cmakeMacBuild = File::Spec->catdir($baseProductDir, "cmake-mac", $cmakeConfiguration);
-        my $xcodeBuild = File::Spec->catdir($baseProductDir, $configuration);
-
-        if (-f File::Spec->catfile($cmakeMacBuild, "CMakeCache.txt") && !-d $xcodeBuild) {
-            $isCMakeBuild = 1;
+    determineBaseProductDir();
+    if (open BUILDSYSTEM, File::Spec->catfile($baseProductDir, "BuildSystem")) {
+        my $configuredBuildSystem = <BUILDSYSTEM>;
+        close BUILDSYSTEM;
+        chomp $configuredBuildSystem if defined $configuredBuildSystem;
+        if ($configuredBuildSystem) {
+            $isCMakeBuild = $configuredBuildSystem eq "CMake" ? 1 : 0;
             return;
         }
-
-        # Prefer whichever tree was built most recently, comparing each build
-        # system's log rather than a product binary (which goes stale after a
-        # partial build like JSC-only): cmake-mac's .ninja_log vs Xcode's
-        # XCBuildData/build.db. A missing log is mtime 0, degrading to the
-        # Xcode-wins default. build.db is shared across Xcode configurations.
-        if ($shouldPickLastBuilt && -d $cmakeMacBuild && -d $xcodeBuild) {
-            my $cmakeMarker = File::Spec->catfile($cmakeMacBuild, ".ninja_log");
-            my $xcodeMarker = File::Spec->catfile($baseProductDir, "XCBuildData", "build.db");
-            my $cmakeMtime = -f $cmakeMarker ? stat($cmakeMarker)->mtime : 0;
-            my $xcodeMtime = -f $xcodeMarker ? stat($xcodeMarker)->mtime : 0;
-            if ($cmakeMtime > $xcodeMtime) {
-                $isCMakeBuild = 1;
-                print STDERR "Using last-built tree: cmake-mac/$cmakeConfiguration (CMake)\n";
-            } elsif ($xcodeMtime && $cmakeMtime) {
-                print STDERR "Using last-built tree: $configuration (Xcode)\n";
-            }
-        }
     }
-}
 
-# Opt a read-only path resolver (e.g. webkit-build-directory) into the
-# last-built tiebreaker in determineIsCMakeBuild(). Must be called before the
-# first isCMakeBuild()/product-directory query, since the result is cached.
-sub enableLastBuiltTiebreaker
-{
-    $shouldPickLastBuilt = 1;
+    # Only Apple's Cocoa ports have a choice of build system; every other port
+    # builds with CMake.
+    $isCMakeBuild = isAppleCocoaWebKit() ? 0 : 1;
 }
 
 sub isCMakeBuild()
@@ -3258,6 +3724,105 @@ sub isCMakeBuild()
     return 1 unless isAppleCocoaWebKit();
     determineIsCMakeBuild();
     return $isCMakeBuild;
+}
+
+sub buildSystem()
+{
+    return isCMakeBuild() ? "CMake" : "Xcode";
+}
+
+# Keep the file, and its modification time, untouched when the contents are the
+# same: Xcode hangs if an xcconfig it has open is rewritten.
+sub writeFileIfChanged($$)
+{
+    my ($filePath, $contents) = @_;
+    if (open my $existingFile, "<", $filePath) {
+        local $/;
+        my $existingContents = <$existingFile>;
+        close $existingFile;
+        return 0 if defined $existingContents && $existingContents eq $contents;
+    }
+    open my $file, ">", $filePath or die;
+    print $file $contents;
+    close $file;
+    return 1;
+}
+
+# A cmake build records the settings again when the directory is newer than its stamp.
+sub touchBaseProductDir()
+{
+    utime undef, undef, $baseProductDir;
+}
+
+# Record a setting in the base product directory the way set-webkit-configuration
+# does, so that later commands resolve the same build without being given the
+# same arguments again.
+sub writeBuildSetting($$)
+{
+    my ($fileName, $value) = @_;
+    determineBaseProductDir();
+    make_path($baseProductDir);
+    touchBaseProductDir() if writeFileIfChanged(File::Spec->catfile($baseProductDir, $fileName), $value);
+}
+
+# Record every setting given on this command line, so that the settings of the
+# last build are the ones later commands resolve. Only what was passed is
+# written; a setting left out keeps whatever set-webkit-configuration recorded.
+# The build system is only recorded where there is a choice of one.
+sub recordBuildSettings()
+{
+    writeBuildSetting("Configuration", passedConfiguration()) if passedConfiguration();
+    writeBuildSetting("BuildSystem", passedBuildSystem()) if passedBuildSystem() && isAppleCocoaWebKit();
+    for my $sanitizer ("ASan", "TSan") {
+        writeBuildSetting($sanitizer, "YES") if passedSanitizer($sanitizer);
+    }
+    if (my $level = passedForceOptimizationLevel()) {
+        die "Unknown optimization level \"$level\".\n" unless isValidForceOptimizationLevel($level);
+        recordForceOptimizationLevel($level);
+    }
+}
+
+sub recordBuildSystemXcodeConfiguration()
+{
+    return unless isAppleCocoaWebKit();
+
+    determineBaseProductDir();
+    my $filePath = File::Spec->catfile($baseProductDir, "BuildSystem.xcconfig");
+    if (!isCMakeBuild()) {
+        unlink $filePath if -e $filePath;
+        return;
+    }
+
+    # Sanitizers build into a tree of their own, e.g. cmake-mac/ASan.
+    my $cmakeConfiguration = configuration();
+    $cmakeConfiguration = "ASan" if asanIsEnabled();
+    $cmakeConfiguration = "TSan" if tsanIsEnabled();
+
+    my $contents = <<'EOF';
+// Generated by build-webkit and set-webkit-configuration. Do not edit.
+//
+// Where this WebKit was built. To build above it, include this file from a
+// LocalOverrides.xcconfig of your own, with the path relative to that file:
+//
+//     #include? "WebKitBuild/BuildSystem.xcconfig"
+//     FRAMEWORK_SEARCH_PATHS = $(inherited) $(WK_CMAKE_CONFIGURATION_BUILD_DIR)
+
+WK_CMAKE_EMPTY_ = YES;
+
+// cmake-mac, cmake-iphoneos, cmake-xros, and so on, as cmakeCocoaTreeName() names them.
+WK_CMAKE_TREE_NAME = $(WK_CMAKE_TREE_NAME_$(WK_CMAKE_EMPTY_$(EFFECTIVE_PLATFORM_NAME)));
+WK_CMAKE_TREE_NAME_YES = cmake-mac;
+WK_CMAKE_TREE_NAME_ = cmake$(EFFECTIVE_PLATFORM_NAME);
+
+EOF
+    $contents .= "WK_CMAKE_BASE_PRODUCT_DIR = $baseProductDir;\n";
+    $contents .= "WK_CMAKE_CONFIGURATION = $cmakeConfiguration;\n";
+    $contents .= <<'EOF';
+WK_CMAKE_CONFIGURATION_BUILD_DIR = $(WK_CMAKE_BASE_PRODUCT_DIR)/$(WK_CMAKE_TREE_NAME)/$(WK_CMAKE_CONFIGURATION);
+EOF
+
+    make_path($baseProductDir);
+    touchBaseProductDir() if writeFileIfChanged($filePath, $contents);
 }
 
 sub determineIsGenerateProjectOnly()
@@ -3313,6 +3878,9 @@ Options specific to macOS:
 Options specific to iOS:
   --iphone-simulator                Run the app in an iPhone Simulator
   --ipad-simulator                  Run the app in an iPad Simulator
+
+Options specific to visionOS:
+  --visionos-simulator              Run the app in an Apple Vision Pro Simulator
 EOF
 
     exit(1);
@@ -3386,13 +3954,8 @@ sub setupIOSWebKitEnvironment($)
 
 sub iosSimulatorApplicationsPath()
 {
-    my $output = `xcrun simctl list runtimes iOS --json`;
-    my $runtimes = decode_json($output)->{runtimes};
-    if (!$runtimes) {
-        die "No iOS simulator runtimes found";
-    }
-    my $runtimePath = @$runtimes[0]->{runtimeRoot};
-    return File::Spec->catdir($runtimePath, "Applications");
+    # Use the runtime the simulator device is created on, so system apps come from the runtime that boots.
+    return File::Spec->catdir(simulatorRuntimeRecord()->{runtimeRoot}, "Applications");
 }
 
 sub installedMobileSafariBundle()
@@ -3410,7 +3973,7 @@ sub mobileSafariBundle()
     determineConfigurationProductDir();
 
     # Use MobileSafari.app in product directory if present.
-    if (isIOSWebKit() && -d "$configurationProductDir/MobileSafari.app") {
+    if (-d "$configurationProductDir/MobileSafari.app") {
         return "$configurationProductDir/MobileSafari.app";
     }
     return installedMobileSafariBundle();
@@ -3420,7 +3983,7 @@ sub mobileMiniBrowserBundle()
 {
     determineConfigurationProductDir();
 
-    if (isIOSWebKit() && -d "$configurationProductDir/MobileMiniBrowser.app") {
+    if (-d "$configurationProductDir/MobileMiniBrowser.app") {
         return "$configurationProductDir/MobileMiniBrowser.app";
     }
     return installedMobileMiniBrowserBundle();
@@ -3435,7 +3998,7 @@ sub swiftBrowserBundle()
 {
     determineConfigurationProductDir();
 
-    if (isIOSWebKit() && -d "$configurationProductDir/SwiftBrowser.app") {
+    if (-d "$configurationProductDir/SwiftBrowser.app") {
         return "$configurationProductDir/SwiftBrowser.app";
     }
     return installedSwiftBrowserBundle();
@@ -3464,6 +4027,14 @@ sub appDisplayNameFromBundle($)
     my $plistPath = File::Spec->rel2abs(plistPathFromBundle($appBundle)); # defaults(1) will complain if the specified path is not absolute.
     chomp(my $bundleDisplayName = `defaults read '$plistPath' CFBundleDisplayName 2> /dev/null`);
     return $bundleDisplayName;
+}
+
+sub appExecutablePathFromBundle($)
+{
+    my ($appBundle) = @_;
+    my $plistPath = File::Spec->rel2abs(plistPathFromBundle($appBundle)); # defaults(1) will complain if the specified path is not absolute.
+    chomp(my $executableName = `defaults read '$plistPath' CFBundleExecutable 2> /dev/null`);
+    return File::Spec->catfile($appBundle, "Contents", "MacOS", $executableName);
 }
 
 sub waitUntilIOSSimulatorDeviceIsInState($$)
@@ -3507,10 +4078,16 @@ sub relaunchIOSSimulator($)
     shutDownIOSSimulatorDevice($simulatedDevice);
 
     chomp(my $developerDirectory = $ENV{DEVELOPER_DIR} || `xcode-select --print-path`);
-    my $iosSimulatorPath = File::Spec->catfile($developerDirectory, "Applications", "Simulator.app");
-    # Simulator.app needs to be running before the simulator is booted to have it visible.
-    system("open", "-a", $iosSimulatorPath, "--args", "-CurrentDeviceUDID", $simulatedDevice->{UDID}) == 0 or die "Failed to open $iosSimulatorPath: $!";
-    system("xcrun", "simctl", "boot", $simulatedDevice->{UDID}) == 0 or die "Failed to boot simulator $simulatedDevice->{UDID}: $!";
+    my $deviceHubPath = File::Spec->catfile($developerDirectory, "..", "Applications", "DeviceHub.app");
+    if (-d $deviceHubPath) {
+        exitStatus(system("xcrun", "simctl", "boot", $simulatedDevice->{UDID})) == 0 or die "Failed to boot simulator $simulatedDevice->{UDID}";
+        exitStatus(system("open", "-a", $deviceHubPath, "devices://device/open?id=$simulatedDevice->{UDID}")) == 0 or die "Failed to open $deviceHubPath";
+    } else {
+        my $iosSimulatorPath = File::Spec->catfile($developerDirectory, "Applications", "Simulator.app");
+        # Simulator.app needs to be running before the simulator is booted to have it visible.
+        exitStatus(system("open", "-a", $iosSimulatorPath, "--args", "-CurrentDeviceUDID", $simulatedDevice->{UDID})) == 0 or die "Failed to open $iosSimulatorPath";
+        exitStatus(system("xcrun", "simctl", "boot", $simulatedDevice->{UDID})) == 0 or die "Failed to boot simulator $simulatedDevice->{UDID}";
+    }
 
     waitUntilIOSSimulatorDeviceIsInState($simulatedDevice->{UDID}, SIMULATOR_DEVICE_STATE_BOOTED);
     waitUntilProcessNotRunning("com.apple.datamigrator");
@@ -3519,7 +4096,7 @@ sub relaunchIOSSimulator($)
 sub iosSimulatorDeviceByName($)
 {
     my ($simulatorName) = @_;
-    my $simulatorRuntime = iosSimulatorRuntime();
+    my $simulatorRuntime = simulatorRuntime();
     my @devices = iOSSimulatorDevices();
     for my $device (@devices) {
         if ($device->{name} eq $simulatorName && $device->{runtime} eq $simulatorRuntime) {
@@ -3544,28 +4121,43 @@ sub iosSimulatorDeviceByUDID($)
     return undef;
 }
 
-sub iosSimulatorRuntime
+sub simulatorRuntimeRecord()
 {
-    return simulatorRuntime(iOS);
-}
-
-sub simulatorRuntime($)
-{
-    my $platformName = shift;
+    die "Can't find a simulator runtime because the selected SDK isn't a simulator SDK" if !willUseSimulatorSDK();
+    my $platformName = sdkPlatformOSName();
     my $xcodeSDKVersion = xcodeSDKVersion();
+    my $sdk = xcodeSDK();
 
-    my $output = `xcrun --sdk $xcodeSDK simctl list runtimes $platformName --json` or die "Failed to run find simulator runtime";
+    my $output = `xcrun --sdk $sdk simctl list runtimes $platformName --json` or die "Failed to run find simulator runtime";
     for my $runtime (@{decode_json($output)->{runtimes}}) {
         if ($runtime->{version} eq $xcodeSDKVersion) {
-            return $runtime->{identifier};
+            return $runtime;
         }
         if ($runtime->{version} =~ /^$xcodeSDKVersion/) {
             my $runtime_version = $runtime->{version};
             my $runtime_id = $runtime->{identifier};
             warn "WARNING: Fuzzy-matched $platformName SDK version $xcodeSDKVersion to runtime $runtime_id with version $runtime_version.";
-            return $runtime_id;
+            return $runtime;
         }
     }
+
+    die "No $platformName simulator runtime matches SDK version $xcodeSDKVersion";
+}
+
+sub simulatorRuntime()
+{
+    return simulatorRuntimeRecord()->{identifier};
+}
+
+sub simulatorDeviceTypeForName($$)
+{
+    my ($deviceTypeName, $runtime) = @_;
+
+    for my $deviceType (@{$runtime->{supportedDeviceTypes}}) {
+        return $deviceType->{identifier} if $deviceType->{name} eq $deviceTypeName;
+    }
+
+    die "Simulator runtime $runtime->{identifier} doesn't support a device type named \"$deviceTypeName\"";
 }
 
 sub findOrCreateSimulatorForIOSDevice($)
@@ -3574,8 +4166,10 @@ sub findOrCreateSimulatorForIOSDevice($)
     my $simulatorName;
     my $simulatorDeviceType;
 
-    # These should match the DEFAULT_DEVICE_TYPES in webkitpy/port/ios_simulator.py.
-    if ($simulatorIdiom eq "iPad") {
+    # These should match the DEFAULT_DEVICE_TYPES in webkitpy/port/ios_simulator.py and webkitpy/port/visionos_simulator.py.
+    if (willUseVisionSimulatorSDK()) {
+        $simulatorName = "Apple Vision Pro " . $simulatorNameSuffix;
+    } elsif (simulatorIdiom() eq "iPad") {
         $simulatorName = "iPad (9th generation) " . $simulatorNameSuffix;
         $simulatorDeviceType = "com.apple.CoreSimulator.SimDeviceType.iPad-9th-generation";
     } else {
@@ -3585,7 +4179,10 @@ sub findOrCreateSimulatorForIOSDevice($)
 
     my $simulatedDevice = iosSimulatorDeviceByName($simulatorName);
     return $simulatedDevice if $simulatedDevice;
-    return createiOSSimulatorDevice($simulatorName, $simulatorDeviceType, iosSimulatorRuntime());
+    my $runtime = simulatorRuntimeRecord();
+    # The identifier behind this name differs between visionOS runtimes (e.g. Apple-Vision-Pro, Apple-Vision-Pro-4K).
+    $simulatorDeviceType //= simulatorDeviceTypeForName("Apple Vision Pro", $runtime);
+    return createiOSSimulatorDevice($simulatorName, $simulatorDeviceType, $runtime->{identifier});
 }
 
 sub isIOSSimulatorSystemInstalledApp($)
@@ -3647,7 +4244,7 @@ sub runIOSWebKitAppInSimulator($;$)
             # Restore the system-installed app in the simulator device corresponding to $appBundle as it
             # was previously overwritten with a custom built version of the app.
             # FIXME: Only restore the system-installed version of the app instead of erasing all contents and settings.
-            print "Quitting iOS Simulator...\n";
+            print "Quitting Simulator...\n";
             shutDownIOSSimulatorDevice($simulatedDevice);
             print "Erasing contents and settings for simulator device \"$simulatedDevice->{name}\".\n";
             exitStatus(system("xcrun", "--sdk", "iphonesimulator", "simctl", "erase", $simulatedDeviceUDID)) == 0 or die;
@@ -3656,14 +4253,14 @@ sub runIOSWebKitAppInSimulator($;$)
         #        $simulatedDeviceUDID may have been booted using the simctl command line tool. If $simulatedDeviceUDID
         #        was booted using simctl then we should shutdown the device and launch iOS Simulator to boot it again.
         if (!isSimulatorDeviceBooted($simulatedDeviceUDID)) {
-            print "Launching iOS Simulator...\n";
+            print "Launching Simulator...\n";
             relaunchIOSSimulator($simulatedDevice);
         }
     } else {
         # FIXME: We should killall(1) any running instances of $appBundle before installing it to ensure
         #        that simctl launch opens the latest installed version of the app. For now we quit and
         #        launch the iOS Simulator again to ensure there are no running instances of $appBundle.
-        print "Quitting and launching iOS Simulator...\n";
+        print "Quitting and launching Simulator...\n";
         relaunchIOSSimulator($simulatedDevice);
 
         print "Installing $appBundle.\n";
@@ -3696,13 +4293,9 @@ sub runIOSWebKitAppInSimulator($;$)
 sub runIOSWebKitApp($)
 {
     my ($appBundle) = @_;
-    if (willUseIOSDeviceSDK()) {
-        die "Only running Safari in iOS Simulator is supported now.";
-    }
-    if (willUseIOSSimulatorSDK()) {
-        return runIOSWebKitAppInSimulator($appBundle);
-    }
-    die "Not using an iOS SDK."
+    die "Not using an iOS or visionOS SDK." if !canRunWebKitAppInSimulator();
+    die "Only running apps in the simulator is supported now." if !willUseSimulatorSDK();
+    return runIOSWebKitAppInSimulator($appBundle);
 }
 
 sub commandLineArgumentsForRestrictedEnvironmentVariables($)
@@ -3716,19 +4309,57 @@ sub dyldFrameworkPathsForMacWebKitApp($)
     my ($appPath) = @_;
     my @paths = (productDir());
 
-    # An app taken from the Xcode tree while WebKit came from cmake-mac needs both:
-    # WebKit and friends from the CMake tree, everything above WebKit (SafariShared,
-    # SafariSharedUI, ...) from the Xcode one. Listed second so the CMake tree wins
-    # for the frameworks both trees provide.
-    my $xcodeProductDir = xcodeConfigurationProductDir();
-    push(@paths, $xcodeProductDir) if $xcodeProductDir ne $paths[0] && index($appPath, "$xcodeProductDir/") == 0;
+    # An app built above WebKit rather than with it needs both: WebKit and friends
+    # from the directory WebKit was built into, everything above WebKit
+    # (SafariShared, SafariSharedUI, ...) from the directory the app was built
+    # into. Listed second so that WebKit's own directory wins for the frameworks
+    # both provide.
+    if ($appPath =~ m{^(.*)/[^/]+\.app/Contents/MacOS/[^/]+$}) {
+        my $appProductDir = $1;
+        push(@paths, $appProductDir) if $appProductDir ne $paths[0];
+    }
 
     return @paths;
+}
+
+# architecture() assumes an arm64e slice whenever an internal SDK is detected,
+# even if WebKit was built against the public SDK. This method instead picks a
+# slice of the app to be launched that can load the built WebKit.framework.
+sub architectureForMacWebKitApp($@)
+{
+    my ($appPath, @frameworkPaths) = @_;
+    my $defaultArchitecture = architecture();
+    return $defaultArchitecture if $didUserSpecifyArchitecture;
+
+    my @webKitArchitectures;
+    foreach my $frameworkPath (@frameworkPaths) {
+        @webKitArchitectures = machOArchitectures("$frameworkPath/WebKit.framework/WebKit");
+        last if @webKitArchitectures;
+    }
+    my @appArchitectures = machOArchitectures($appPath);
+    return $defaultArchitecture unless @webKitArchitectures && @appArchitectures;
+
+    my %canLoadWebKit = map { $_ => 1 } @webKitArchitectures;
+    # An arm64 process loads arm64e code too, as it does the arm64e shared cache.
+    $canLoadWebKit{"arm64"} = 1 if $canLoadWebKit{"arm64e"};
+    my %isAppArchitecture = map { $_ => 1 } @appArchitectures;
+    my @candidates = grep { defined($_) } ($defaultArchitecture, "arm64e", "arm64", "x86_64");
+    foreach my $candidate (@candidates) {
+        return $candidate if $canLoadWebKit{$candidate} && $isAppArchitecture{$candidate};
+    }
+
+    # dyld would silently skip the built WebKit and load the system one.
+    die "No slice of @{[basename($appPath)]} (@appArchitectures) can load the built WebKit (@webKitArchitectures).\n";
 }
 
 sub runMacWebKitApp($;$$)
 {
     my ($appPath, $useOpenCommand, $openDocumentPath) = @_;
+    # A Mac Catalyst system app that open(1) launches doesn't take the DYLD_* overrides.
+    if (isMacCatalystWebKit() && defined($useOpenCommand) && $useOpenCommand == USE_OPEN_COMMAND && !defined($openDocumentPath) && -d $appPath) {
+        $appPath = appExecutablePathFromBundle($appPath);
+        $useOpenCommand = DO_NOT_USE_OPEN_COMMAND;
+    }
     my @frameworkPaths = dyldFrameworkPathsForMacWebKitApp($appPath);
     print "Starting @{[basename($appPath)]} with DYLD_FRAMEWORK_PATH set to point to built WebKit in @{[join(', ', @frameworkPaths)]}.\n";
 
@@ -3746,10 +4377,33 @@ sub runMacWebKitApp($;$$)
         push(@openCommand, commandLineArgumentsForRestrictedEnvironmentVariables("--env"), "--args", argumentsForRunAndDebugMacWebKitApp());
         return system(@openCommand);
     }
-    if (architecture()) {
-        return system "arch", "-" . architecture(), commandLineArgumentsForRestrictedEnvironmentVariables("-e"), $appPath, argumentsForRunAndDebugMacWebKitApp();
+    my $result;
+    my $launchArchitecture = architectureForMacWebKitApp($appPath, @frameworkPaths);
+    if ($launchArchitecture) {
+        $result = system "arch", "-" . $launchArchitecture, commandLineArgumentsForRestrictedEnvironmentVariables("-e"), $appPath, argumentsForRunAndDebugMacWebKitApp();
+    } else {
+        $result = system { $appPath } $appPath, argumentsForRunAndDebugMacWebKitApp();
     }
-    return system { $appPath } $appPath, argumentsForRunAndDebugMacWebKitApp();
+    reportMacWebKitAppLaunchFailure($appPath, $result);
+    return $result;
+}
+
+# A process killed by a signal right at launch (typically SIGKILL from AMFI rejecting the code signature)
+# produces no output at all, so explain what probably happened.
+sub reportMacWebKitAppLaunchFailure($$)
+{
+    my ($appPath, $status) = @_;
+    return unless $status > 0;
+
+    my $signal = $status & 127;
+    return unless $signal;
+
+    print STDERR "\n@{[basename($appPath)]} was terminated by signal $signal.\n";
+    if ($signal == 9) {
+        print STDERR "SIGKILL at launch usually means the system rejected the app's code signature, e.g. it is ad-hoc signed but has restricted entitlements.\n";
+        print STDERR "Check the reason with: log show --last 1m --predicate 'process == \"amfid\" OR process == \"kernel\"' | grep -i " . basename($appPath) . "\n";
+        print STDERR "and verify the signature with: codesign -dvv --entitlements - " . ($appPath =~ s#/Contents/MacOS/[^/]+$##r) . "\n";
+    }
 }
 
 sub runUnixWebKitApp($)
@@ -3777,7 +4431,7 @@ sub execMacWebKitAppForDebugging($)
     my @frameworkPaths = dyldFrameworkPathsForMacWebKitApp($appPath);
     setupMacWebKitEnvironment(@frameworkPaths);
 
-    my @architectureFlags = ($architectureSwitch, architecture());
+    my @architectureFlags = ($architectureSwitch, architectureForMacWebKitApp($appPath, @frameworkPaths));
     print "Starting @{[basename($appPath)]} under lldb with DYLD_FRAMEWORK_PATH set to point to built WebKit in @{[join(', ', @frameworkPaths)]}.\n";
     exec { $debuggerPath } $debuggerPath, @architectureFlags, $argumentsSeparator, $appPath, argumentsForRunAndDebugMacWebKitApp() or die;
 }
@@ -3812,7 +4466,7 @@ sub debugSafari
 
 sub runSafari
 {
-    if (isIOSWebKit()) {
+    if (canRunWebKitAppInSimulator()) {
         return runIOSWebKitApp(mobileSafariBundle());
     }
 
@@ -3832,7 +4486,11 @@ sub runMiniBrowser
     if (isAppleMacWebKit()) {
         return runMacWebKitApp(File::Spec->catfile(productDir(), "MiniBrowser.app", "Contents", "MacOS", "MiniBrowser"));
     }
-    if (isIOSWebKit()) {
+    # Only the CMake build makes MobileMiniBrowser for Mac Catalyst.
+    if (isMacCatalystWebKit() && isCMakeBuild()) {
+        return runMacWebKitApp(File::Spec->catfile(productDir(), "MobileMiniBrowser.app", "Contents", "MacOS", "MobileMiniBrowser"));
+    }
+    if (canRunWebKitAppInSimulator()) {
         return runIOSWebKitApp(mobileMiniBrowserBundle());
     }
     if(isHaiku()){
@@ -3847,6 +4505,9 @@ sub debugMiniBrowser
     if (isAppleMacWebKit()) {
         execMacWebKitAppForDebugging(File::Spec->catfile(productDir(), "MiniBrowser.app", "Contents", "MacOS", "MiniBrowser"));
     }
+    if (isMacCatalystWebKit() && isCMakeBuild()) {
+        execMacWebKitAppForDebugging(File::Spec->catfile(productDir(), "MobileMiniBrowser.app", "Contents", "MacOS", "MobileMiniBrowser"));
+    }
 
     return 1;
 }
@@ -3856,7 +4517,7 @@ sub runSwiftBrowser
     if (isAppleMacWebKit()) {
         return runMacWebKitApp(File::Spec->catfile(productDir(), "SwiftBrowser.app", "Contents", "MacOS", "SwiftBrowser"));
     }
-    if (isIOSWebKit()) {
+    if (canRunWebKitAppInSimulator()) {
         return runIOSWebKitApp(swiftBrowserBundle());
     }
     return 1;
@@ -3939,6 +4600,9 @@ sub runGitUpdate()
 sub updateGtkOrWpeLibs
 {
     my ($port) = @_;
+    if ($port eq "wpe" and isAndroid()) {
+        exec(androidDependenciesCommand()) or die "Failed to exec update-webkit-android-libs: $!";
+    }
     my $scriptsDir = relativeScriptsDir();
     if (defined $ENV{'WEBKIT_JHBUILD'} and $ENV{'WEBKIT_JHBUILD'}) {
         exec("perl", "$scriptsDir/update-webkit-libs-jhbuild", "--$port", @ARGV)

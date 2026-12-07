@@ -27,8 +27,12 @@
 #include "WebInspectorBackendClient.h"
 
 #include "DrawingArea.h"
+#include "EmulationManager.h"
+#include "MessageSenderInlines.h"
 #include "WebInspectorBackend.h"
 #include "WebPage.h"
+#include "WebPageProxyMessages.h"
+#include <WebCore/FrameInspectorController.h>
 #include <WebCore/GraphicsLayer.h>
 #include <WebCore/GraphicsLayerAnimation.h>
 #include <WebCore/GraphicsLayerFactory.h>
@@ -82,23 +86,37 @@ WebInspectorBackendClient::~WebInspectorBackendClient()
     RefPtr page = m_page.get();
     RefPtr corePage = page ? page->corePage() : nullptr;
 
-    // Tear down every per-frame bucket: detach its layers, uninstall its overlay (the controller
-    // holds the only Ref keeping it alive), and drop the controller's per-frame container. The page
-    // may already be gone, in which case the controller torn down with it.
-    for (auto entry : m_paintRectOverlays) {
-        Ref frame = entry.key;
+    // uninstallPageOverlay() re-enters willMoveToPage() synchronously, which mutates these maps.
+    auto paintRectOverlays = std::exchange(m_paintRectOverlays, { });
+    auto frameHighlightOverlays = std::exchange(m_frameHighlightOverlays, { });
+
+    // Paint-rect buckets own graphics layers, so detach those even if the page is already gone.
+    // Highlight overlays hold no layers of their own, so they have nothing to do here.
+    for (auto entry : paintRectOverlays) {
         auto& bucket = entry.value;
         for (auto& layer : bucket.layers)
             protect(layer)->removeFromParent();
         bucket.layers.clear();
-
-        if (corePage) {
-            if (RefPtr overlay = bucket.overlay)
-                corePage->pageOverlayController().uninstallPageOverlay(*overlay, PageOverlay::FadeMode::DoNotFade);
-            corePage->pageOverlayController().willDestroyRootFrameOverlayContainer(frame.get());
-        }
     }
-    m_paintRectOverlays.clear();
+
+    // Uninstalling needs the page; if it is gone, its overlay controller went with it.
+    if (!corePage)
+        return;
+
+    // Both maps were emptied above, so neither frame's container is still in use by the other.
+    for (auto entry : paintRectOverlays) {
+        Ref frame = entry.key;
+        if (RefPtr overlay = entry.value.overlay)
+            corePage->pageOverlayController().uninstallPageOverlay(*overlay, PageOverlay::FadeMode::DoNotFade);
+        corePage->pageOverlayController().willDestroyRootFrameOverlayContainer(frame.get());
+    }
+
+    for (auto entry : frameHighlightOverlays) {
+        Ref frame = entry.key;
+        if (RefPtr overlay = entry.value)
+            corePage->pageOverlayController().uninstallPageOverlay(*overlay, PageOverlay::FadeMode::DoNotFade);
+        corePage->pageOverlayController().willDestroyRootFrameOverlayContainer(frame.get());
+    }
 }
 
 void WebInspectorBackendClient::inspectedPageDestroyed()
@@ -161,18 +179,18 @@ void WebInspectorBackendClient::highlight()
     }
 
 #if !PLATFORM(IOS_FAMILY)
-    if (RefPtr highlightOverlay = m_highlightOverlay.get()) {
+    if (RefPtr highlightOverlay = m_pageHighlightOverlay.get()) {
         highlightOverlay->stopFadeOutAnimation();
         highlightOverlay->setNeedsDisplay();
     } else {
         Ref newHighlightOverlay = PageOverlay::create(*this);
-        m_highlightOverlay = newHighlightOverlay.ptr();
+        m_pageHighlightOverlay = newHighlightOverlay.ptr();
         page->corePage()->pageOverlayController().installPageOverlay(newHighlightOverlay.copyRef(), PageOverlay::FadeMode::Fade);
         newHighlightOverlay->setNeedsDisplay();
     }
 #else
     InspectorOverlay::Highlight highlight;
-    page->corePage()->inspectorController().getHighlight(highlight, InspectorOverlay::CoordinateSystem::Document);
+    protect(page->corePage()->inspectorController())->getHighlight(highlight, InspectorOverlay::CoordinateSystem::Document);
     page->showInspectorHighlight(highlight);
 #endif
 }
@@ -194,14 +212,108 @@ void WebInspectorBackendClient::hideHighlight()
 #endif
 
 #if !PLATFORM(IOS_FAMILY)
-    if (RefPtr highlightOverlay = m_highlightOverlay.get())
+    if (RefPtr highlightOverlay = m_pageHighlightOverlay.get())
         page->corePage()->pageOverlayController().uninstallPageOverlay(*highlightOverlay, PageOverlay::FadeMode::Fade);
 #else
     page->hideInspectorHighlight();
 #endif
 }
 
-auto WebInspectorBackendClient::ensurePaintRectOverlayForFrame(LocalFrame& frame) -> PaintRectOverlayForFrame&
+RefPtr<PageOverlay> WebInspectorBackendClient::ensureHighlightOverlayForFrame(LocalFrame& frame)
+{
+    RefPtr page = m_page.get();
+    RefPtr corePage = page ? page->corePage() : nullptr;
+    if (!corePage)
+        return nullptr;
+
+    auto& overlay = m_frameHighlightOverlays.ensure(frame, [&] -> RefPtr<PageOverlay> {
+        // FIXME: <rdar://116202544> Should be OverlayType::View, which needs a per-frame view-overlay
+        // root layer and attachViewOverlayGraphicsLayer() to stop hardcoding the main frame.
+        // DoNotFade matches hideHighlightForFrame(): a Fade uninstall defers the real uninstall.
+        Ref newOverlay = PageOverlay::create(*this, PageOverlay::OverlayType::Document);
+        newOverlay->setAssociatedFrame(frame);
+        corePage->pageOverlayController().installPageOverlay(newOverlay.copyRef(), PageOverlay::FadeMode::DoNotFade);
+        return newOverlay.ptr();
+    }).iterator->value;
+
+    return overlay.get();
+}
+
+void WebInspectorBackendClient::highlightFrame(LocalFrame& frame)
+{
+    RefPtr page = m_page.get();
+    RefPtr corePage = page ? page->corePage() : nullptr;
+    if (!corePage)
+        return;
+
+    // Only a local root hosts its own compositing tree; a local subframe draws via the page overlay.
+    // FIXME: <https://webkit.org/b/331841> A nested local subframe's state lives on its own overlay,
+    // which nothing consults.
+    if (!frame.isRootFrame()) {
+        highlight();
+        return;
+    }
+
+    // The frame must also own the state; update() guarantees it, so this is defence-in-depth.
+    if (!frame.inspectorController().hasOverlayContentToDraw()) {
+        highlight();
+        return;
+    }
+
+    if (!corePage->settings().acceleratedCompositingEnabled()) {
+        highlight();
+        return;
+    }
+
+#if !PLATFORM(IOS_FAMILY)
+    if (RefPtr overlay = ensureHighlightOverlayForFrame(frame)) {
+        overlay->stopFadeOutAnimation();
+        overlay->setNeedsDisplay();
+    }
+#else
+    // iOS highlights go through a page-level singleton with no frame parameter.
+    highlight();
+#endif
+}
+
+void WebInspectorBackendClient::hideHighlightForFrame(LocalFrame& frame)
+{
+    RefPtr page = m_page.get();
+    RefPtr corePage = page ? page->corePage() : nullptr;
+    if (!corePage)
+        return;
+
+#if !PLATFORM(IOS_FAMILY)
+    // Only uninstall an overlay this client installed; otherwise this is the page path.
+    if (!m_frameHighlightOverlays.contains(frame)) {
+        hideHighlight();
+        return;
+    }
+
+    // Erase before uninstalling; DoNotFade so the overlay is gone before its entry is.
+    RefPtr overlay = m_frameHighlightOverlays.take(frame);
+    if (overlay)
+        corePage->pageOverlayController().uninstallPageOverlay(*overlay, PageOverlay::FadeMode::DoNotFade);
+
+    // The container is keyed by frame and shared with the paint-rect overlay; release it only if free.
+    if (!m_paintRectOverlays.contains(frame))
+        corePage->pageOverlayController().willDestroyRootFrameOverlayContainer(frame);
+
+#if PLATFORM(GTK) || PLATFORM(WIN) || PLATFORM(PLAYSTATION) || PLATFORM(WPE)
+    if (!corePage->settings().acceleratedCompositingEnabled()) {
+        // FIXME: It can be optimized by marking only highlighted rect dirty.
+        // setNeedsDisplay always makes whole rect dirty, and could lead to poor performance.
+        // https://bugs.webkit.org/show_bug.cgi?id=195933
+        page->drawingArea()->setNeedsDisplay();
+    }
+#endif
+#else
+    UNUSED_PARAM(frame);
+    hideHighlight();
+#endif
+}
+
+auto WebInspectorBackendClient::ensurePaintRectOverlayForFrame(LocalFrame& frame) LIFETIME_BOUND -> PaintRectOverlayForFrame&
 {
     RefPtr page = m_page.get();
     ASSERT(page && page->corePage());
@@ -211,7 +323,7 @@ auto WebInspectorBackendClient::ensurePaintRectOverlayForFrame(LocalFrame& frame
         Ref overlay = PageOverlay::create(*this, PageOverlay::OverlayType::Document);
         // Scope the overlay to this local root so the controller hosts it in that frame's own
         // compositing tree; sibling local roots in one process each flash in the right place.
-        overlay->setAssociatedFrame(&frame);
+        overlay->setAssociatedFrame(frame);
         newBucket.overlay = overlay.copyRef();
         newBucket.layerClient = makeUnique<RepaintIndicatorLayerClient>(*this, frame);
         page->corePage()->pageOverlayController().installPageOverlay(overlay, PageOverlay::FadeMode::DoNotFade);
@@ -299,33 +411,70 @@ void WebInspectorBackendClient::animationEndedForLayer(LocalFrame* frame, const 
     it->value.layers.remove(*nonConstLayer);
 }
 
-void WebInspectorBackendClient::willDestroyFrameOverlays(WebCore::FrameIdentifier frameID)
+void WebInspectorBackendClient::frameDebuggerDidPause(WebCore::FrameIdentifier frameID)
 {
+    if (RefPtr page = m_page.get())
+        page->send(Messages::WebPageProxy::FrameDidPauseForDebugger(frameID));
+}
+
+void WebInspectorBackendClient::debuggerDidPause()
+{
+    if (RefPtr page = m_page)
+        page->send(Messages::WebPageProxy::DebuggerDidPause());
+}
+
+void WebInspectorBackendClient::frameDebuggerDidContinue(WebCore::FrameIdentifier frameID)
+{
+    if (RefPtr page = m_page.get())
+        page->send(Messages::WebPageProxy::FrameDidContinueForDebugger(frameID));
+}
+
+void WebInspectorBackendClient::willDestroyFrameOverlays(LocalFrame& frame)
+{
+    // The overlay maps are keyed by LocalFrame, so look this frame up directly. Don't ref it: this also
+    // runs from ~LocalFrame.
     RefPtr page = m_page.get();
     RefPtr corePage = page ? page->corePage() : nullptr;
 
-    // Buckets are keyed by local root frame; a detaching frame owns a bucket only if it is that root.
-    // Find it by identity, uninstall its overlay, detach its layers, and drop the controller's
-    // per-frame container so nothing is retained past the frame's lifetime.
-    m_paintRectOverlays.removeIf([frameID, corePage](auto& entry) {
-        Ref frame = entry.key;
-        if (frame->frameID() != frameID)
-            return false;
+    // Erase the highlight overlay first: uninstalling re-enters willMoveToPage(), which mutates this map.
+    if (auto highlightOverlay = m_frameHighlightOverlays.takeOptional(frame); highlightOverlay && corePage) {
+        if (RefPtr overlay = *highlightOverlay)
+            corePage->pageOverlayController().uninstallPageOverlay(*overlay, PageOverlay::FadeMode::DoNotFade);
 
-        auto& bucket = entry.value;
-        for (auto& paintLayer : bucket.layers)
-            paintLayer->removeFromParent();
-        bucket.layers.clear();
+        // Shared with the paint-rect overlay; the step below releases the container otherwise.
+        if (!m_paintRectOverlays.contains(frame))
+            corePage->pageOverlayController().willDestroyRootFrameOverlayContainer(frame);
+    }
 
-        if (corePage) {
-            if (RefPtr overlay = bucket.overlay) {
-                Ref protectedOverlay = overlay.releaseNonNull();
-                corePage->pageOverlayController().uninstallPageOverlay(protectedOverlay, PageOverlay::FadeMode::DoNotFade);
-            }
-            corePage->pageOverlayController().willDestroyRootFrameOverlayContainer(frame.get());
+    // Buckets are keyed by local root frame; a frame owns a bucket only if it is that root. Uninstall
+    // its overlay, detach its layers, and drop the controller's per-frame container. Unconditional
+    // release is safe only after the highlight step above; keep these two steps in this order.
+    auto bucket = m_paintRectOverlays.takeOptional(frame);
+    if (!bucket)
+        return;
+
+    for (auto& paintLayer : bucket->layers)
+        paintLayer->removeFromParent();
+    bucket->layers.clear();
+
+    if (corePage) {
+        if (RefPtr overlay = bucket->overlay) {
+            Ref protectedOverlay = overlay.releaseNonNull();
+            corePage->pageOverlayController().uninstallPageOverlay(protectedOverlay, PageOverlay::FadeMode::DoNotFade);
         }
-        return true;
-    });
+        corePage->pageOverlayController().willDestroyRootFrameOverlayContainer(frame);
+    }
+}
+
+void WebInspectorBackendClient::inspectedFrameDestroyed(LocalFrame& destroyedFrame)
+{
+    // Covers a frame destroyed without detachedFromParent2(), such as one destroyed with a remote ancestor. See webkit.org/b/327608.
+    if (RefPtr page = m_page) {
+        if (RefPtr backend = page->inspector(WebPage::LazyCreationPolicy::UseExistingOnly))
+            backend->removeInstrumentationForDestroyedFrame(destroyedFrame);
+    }
+
+    willDestroyFrameOverlays(destroyedFrame);
 }
 
 #if PLATFORM(IOS_FAMILY)
@@ -374,6 +523,18 @@ void WebInspectorBackendClient::timelineRecordingChanged(bool active)
         inspector->timelineRecordingChanged(active);
 }
 
+void WebInspectorBackendClient::takeTimelineScreenshot(const WebCore::IntRect& rect, double timestamp, CompletionHandler<void()>&& completionHandler)
+{
+    RefPtr page = m_page;
+    RefPtr inspector = page ? page->inspector() : nullptr;
+    if (!inspector) {
+        completionHandler();
+        return;
+    }
+
+    inspector->takeTimelineScreenshot(rect, timestamp, WTF::move(completionHandler));
+}
+
 void WebInspectorBackendClient::setShowPaintRects(bool show)
 {
     RefPtr page = m_page.get();
@@ -394,6 +555,49 @@ void WebInspectorBackendClient::setShowPaintRects(bool show)
         inspector->showPaintRectsChanged(show);
 }
 
+bool WebInspectorBackendClient::ownsEmulatedMedia() const
+{
+    // Without Site Isolation the whole frame tree lives in this process, and the real
+    // InspectorPageAgent keeps the override itself. Leave that path untouched.
+    RefPtr page = m_page;
+    RefPtr corePage = page ? page->corePage() : nullptr;
+    return corePage && corePage->settings().siteIsolationEnabled();
+}
+
+String WebInspectorBackendClient::emulatedMedia() const
+{
+    // Under Site Isolation the WebInspectorBackend's EmulationManager owns the override. With no
+    // backend nothing has set an override in this process.
+    RefPtr page = m_page;
+    if (!page)
+        return { };
+
+    RefPtr inspector = page->inspector(WebPage::LazyCreationPolicy::UseExistingOnly);
+    if (!inspector)
+        return { };
+
+    return inspector->emulationManager().overrides().emulatedMedia.value_or(String { });
+}
+
+void WebInspectorBackendClient::setEmulatedMedia(const String& media, EmulatedMediaRelay relay)
+{
+    RefPtr page = m_page;
+    if (!page)
+        return;
+
+    // Under Site Isolation cross-origin subframes run in their own processes, which a page-target
+    // command never reaches. Store the override in this process's EmulationManager, which both
+    // the main frame's PageAgentProxy and the InspectorPageAgent read, so the agent's style update
+    // right after this call already sees the new value. Then notify the UIProcess so its
+    // ProxyingPageAgent fans the override out to every other WebContent process (see
+    // WebInspectorBackend::setEmulationOverrides).
+    if (RefPtr inspector = page->inspector()) {
+        protect(inspector->emulationManager())->setEmulatedMedia(media);
+        if (relay == EmulatedMediaRelay::Yes)
+            inspector->pageTargetEmulatedMediaChanged(media);
+    }
+}
+
 void WebInspectorBackendClient::setDeveloperPreferenceOverride(WebCore::InspectorBackendClient::DeveloperPreference developerPreference, std::optional<bool> overrideValue)
 {
     RefPtr page = m_page.get();
@@ -406,12 +610,13 @@ void WebInspectorBackendClient::setDeveloperPreferenceOverride(WebCore::Inspecto
 
 #if ENABLE(INSPECTOR_NETWORK_THROTTLING)
 
-bool WebInspectorBackendClient::setEmulatedConditions(std::optional<int64_t>&& bytesPerSecondLimit)
+bool WebInspectorBackendClient::setEmulatedConditions(std::optional<uint64_t> bandwidthBytesPerSecond, Seconds latency)
 {
-    RefPtr page = m_page.get();
-    if (page && page->inspector()) {
-        page->inspector()->setEmulatedConditions(WTF::move(bytesPerSecondLimit));
-        return true;
+    if (RefPtr page = m_page.get()) {
+        if (RefPtr inspector = page->inspector()) {
+            inspector->setEmulatedConditions(bandwidthBytesPerSecond, latency);
+            return true;
+        }
     }
 
     return false;
@@ -419,24 +624,44 @@ bool WebInspectorBackendClient::setEmulatedConditions(std::optional<int64_t>&& b
 
 #endif // ENABLE(INSPECTOR_NETWORK_THROTTLING)
 
-void WebInspectorBackendClient::willMoveToPage(PageOverlay&, Page* page)
+void WebInspectorBackendClient::willMoveToPage(PageOverlay& overlay, Page* page)
 {
     if (page)
         return;
 
-    // The page overlay is moving away from the web page, reset it.
-    ASSERT(m_highlightOverlay);
-    m_highlightOverlay = nullptr;
+    // Clear only the overlay this call is about; this client serves several.
+    if (m_pageHighlightOverlay.get() == &overlay) {
+        m_pageHighlightOverlay = nullptr;
+        return;
+    }
+
+    // A no-op for our own teardown paths, which erase first; covers an uninstall from elsewhere.
+    m_frameHighlightOverlays.removeIf([&overlay](auto& entry) {
+        return entry.value.get() == &overlay;
+    });
 }
 
 void WebInspectorBackendClient::didMoveToPage(PageOverlay&, Page*)
 {
 }
 
-void WebInspectorBackendClient::drawRect(PageOverlay&, WebCore::GraphicsContext& context, const WebCore::IntRect& /*dirtyRect*/)
+void WebInspectorBackendClient::drawRect(PageOverlay& overlay, WebCore::GraphicsContext& context, const WebCore::IntRect& /*dirtyRect*/)
 {
-    if (RefPtr page = m_page.get())
-        protect(page->corePage()->inspectorController())->drawHighlight(context);
+    RefPtr page = m_page.get();
+    RefPtr corePage = page ? page->corePage() : nullptr;
+    if (!corePage)
+        return;
+
+    // Map the PageOverlay back to the InspectorOverlay holding its state. Membership, not just
+    // associatedFrame(): paint-rect overlays set one too. Never paint a frame surface with page state.
+    if (RefPtr frame = overlay.associatedFrame(); frame && m_frameHighlightOverlays.contains(*frame)) {
+        Ref frameController = frame->inspectorController();
+        if (frameController->hasOverlayContentToDraw())
+            frameController->drawHighlight(context);
+        return;
+    }
+
+    protect(corePage->inspectorController())->drawHighlight(context);
 }
 
 bool WebInspectorBackendClient::mouseEvent(PageOverlay&, const PlatformMouseEvent&)

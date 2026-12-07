@@ -30,6 +30,7 @@
 #include "WebCoreJSClientData.h"
 #include "WebCoreOpaqueRoot.h"
 #include "WebCoreOpaqueRootInlines.h"
+#include <JavaScriptCore/GetterSetter.h>
 #include <JavaScriptCore/JSFunction.h>
 #include <JavaScriptCore/Lookup.h>
 #include <wtf/RuntimeApplicationChecks.h>
@@ -56,7 +57,7 @@ static bool getOwnPropertySlotCommon(JSLocation& thisObject, JSGlobalObject& lex
     // https://html.spec.whatwg.org/#crossorigingetownpropertyhelper-(-o,-p-)
 
     // We only allow access to Location.replace() cross origin.
-    if (propertyName == vm.propertyNames->replace) {
+    if (propertyName == JSC::Identifiers::replaceAtom()) {
         auto* entry = JSLocation::info()->staticPropHashTable->entry(propertyName);
         auto* jsFunction = thisObject.realm()->createCrossOriginFunction(&lexicalGlobalObject, propertyName, entry->function(), entry->functionLength());
         slot.setValue(&thisObject, PropertyAttribute::ReadOnly | PropertyAttribute::DontEnum, jsFunction);
@@ -72,7 +73,7 @@ static bool getOwnPropertySlotCommon(JSLocation& thisObject, JSGlobalObject& lex
         return true;
     }
 
-    if (handleCommonCrossOriginProperties(&thisObject, vm, propertyName, slot))
+    if (handleCommonCrossOriginProperties(&thisObject, propertyName, slot))
         return true;
 
     throwSecurityError(lexicalGlobalObject, scope, message);
@@ -202,7 +203,8 @@ bool JSLocation::preventExtensions(JSObject*, JSGlobalObject*)
 template<typename Visitor>
 void JSLocation::visitAdditionalChildrenInGCThread(Visitor& visitor)
 {
-    if (auto* ancestorOrigins = wrapped().cachedAncestorOrigins())
+    // Cannot ref on the GC thread.
+    if (SUPPRESS_UNCOUNTED_LOCAL auto* ancestorOrigins = wrapped().cachedAncestorOrigins())
         addWebCoreOpaqueRoot(visitor, WebCoreOpaqueRoot(ancestorOrigins));
 }
 

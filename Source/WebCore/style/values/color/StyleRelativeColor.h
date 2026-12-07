@@ -38,8 +38,9 @@
 #include "StyleResolvedColor.h"
 #include <wtf/text/TextStream.h>
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
+
+class ResolvedColors;
 
 template<typename D, unsigned Index> using RelativeColorComponent = GetCSSColorParseTypeWithCalcAndSymbolsComponentResult<D, Index>;
 
@@ -88,11 +89,11 @@ template<typename D> Style::Color toStyleColor(const CSS::RelativeColor<D>& unre
     return { ResolvedColor { WTF::move(color) } };
 }
 
-template<typename D> WebCore::Color resolveColor(const RelativeColor<D>& relative, const WebCore::Color& currentColor)
+template<typename D> WebCore::Color resolveColor(const RelativeColor<D>& relative, const ResolvedColors& resolvedColors)
 {
     return resolveNoConversionDataRequired(
         CSS::RelativeColorResolver<D> {
-            .origin = relative.origin.resolveColor(currentColor),
+            .origin = relative.origin.resolveColor(resolvedColors),
             .components = relative.components
         }
     );
@@ -161,5 +162,4 @@ template<typename D> WTF::TextStream& operator<<(WTF::TextStream& ts, const Rela
     return ts;
 }
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

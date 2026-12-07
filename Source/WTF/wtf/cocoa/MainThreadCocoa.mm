@@ -26,6 +26,10 @@
  * THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
+#if !__has_feature(objc_arc)
+#error This file requires ARC. Add the "-fobjc-arc" compiler flag for this file.
+#endif
+
 #import "config.h"
 #import <wtf/MainThread.h>
 
@@ -89,7 +93,7 @@ void callOnWebThreadOrDispatchAsyncOnMainThread(void (^block)())
 
 #if USE(WEB_THREAD)
 
-static bool webThreadIsUninitializedOrLockedOrDisabled()
+NODELETE SUPPRESS_NODELETE static bool webThreadIsUninitializedOrLockedOrDisabled()
 {
     return !WebCoreWebThreadIsLockedOrDisabled || WebCoreWebThreadIsLockedOrDisabled();
 }

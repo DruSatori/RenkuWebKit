@@ -108,10 +108,8 @@ RemoteAudioVideoRendererProxyManager::~RemoteAudioVideoRendererProxyManager()
 {
     ALWAYS_LOG(LOGIDENTIFIER);
     for (auto& keyValuePair : std::exchange(m_renderers, { })) {
-        if (RefPtr renderer = keyValuePair.value.renderer) {
-            renderer->pause();
-            renderer->flush();
-        }
+        if (RefPtr renderer = keyValuePair.value.renderer)
+            renderer->shutdown();
     }
 }
 
@@ -119,10 +117,8 @@ void RemoteAudioVideoRendererProxyManager::connectionToWebProcessClosed()
 {
     ALWAYS_LOG(LOGIDENTIFIER);
     for (auto& keyValuePair : std::exchange(m_renderers, { })) {
-        if (RefPtr renderer = keyValuePair.value.renderer) {
-            renderer->pause();
-            renderer->flush();
-        }
+        if (RefPtr renderer = keyValuePair.value.renderer)
+            renderer->shutdown();
     }
 }
 
@@ -158,6 +154,11 @@ void RemoteAudioVideoRendererProxyManager::createManager(RemoteAudioVideoRendere
         .mediaElementIdentifier = mediaElementIdentifier,
         .playerIdentifier = playerIdentifier,
     };
+
+    if (isVideoSoftwareDecodingInContentProcessEnabled()) {
+        context.preferences.add(VideoRendererPreference::RequiresHardwareDecoder);
+        context.renderer->setPreferences(context.preferences);
+    }
 
     context.renderer->notifyWhenErrorOccurs([weakThis = ThreadSafeWeakPtr { *this }, identifier](PlatformMediaError error) {
         if (RefPtr protectedThis = weakThis.get())
@@ -210,11 +211,18 @@ void RemoteAudioVideoRendererProxyManager::shutdown(RemoteAudioVideoRendererIden
     MESSAGE_CHECK(m_renderers.contains(identifier));
     ALWAYS_LOG(LOGIDENTIFIER, identifier.loggingString());
 
+    if (RefPtr renderer = rendererFor(identifier))
+        renderer->shutdown();
+}
+
+void RemoteAudioVideoRendererProxyManager::destroy(RemoteAudioVideoRendererIdentifier identifier)
+{
+    MESSAGE_CHECK(m_renderers.contains(identifier));
+    ALWAYS_LOG(LOGIDENTIFIER, identifier.loggingString());
+
     if (auto iterator = m_renderers.find(identifier); iterator != m_renderers.end()) {
-        if (RefPtr renderer = iterator->value.renderer) {
-            renderer->pause();
-            renderer->flush();
-        }
+        if (RefPtr renderer = iterator->value.renderer)
+            renderer->shutdown();
         m_renderers.remove(iterator);
     }
 }
@@ -238,19 +246,25 @@ RefPtr<WebCore::AudioVideoRenderer> RemoteAudioVideoRendererProxyManager::render
     return nullptr;
 }
 
-RemoteAudioVideoRendererProxyManager::RendererContext& RemoteAudioVideoRendererProxyManager::contextFor(RemoteAudioVideoRendererIdentifier identifier)
+RemoteAudioVideoRendererProxyManager::RendererContext& RemoteAudioVideoRendererProxyManager::contextFor(RemoteAudioVideoRendererIdentifier identifier) LIFETIME_BOUND
 {
     auto iterator = m_renderers.find(identifier);
-    ASSERT(iterator != m_renderers.end());
+    RELEASE_ASSERT(iterator != m_renderers.end());
     return iterator->value;
 }
 
 void RemoteAudioVideoRendererProxyManager::setPreferences(RemoteAudioVideoRendererIdentifier identifier, WebCore::VideoRendererPreferences preferences)
 {
+    preferences.set(VideoRendererPreference::RequiresHardwareDecoder, isVideoSoftwareDecodingInContentProcessEnabled());
     if (RefPtr renderer = rendererFor(identifier)) {
         renderer->setPreferences(preferences);
         contextFor(identifier).preferences = preferences;
     }
+}
+
+bool RemoteAudioVideoRendererProxyManager::isVideoSoftwareDecodingInContentProcessEnabled() const
+{
+    return m_gpuConnectionToWebProcess.get()->sharedPreferencesForWebProcessValue().videoSoftwareDecodingInContentProcessEnabled;
 }
 
 void RemoteAudioVideoRendererProxyManager::setHasProtectedVideoContent(RemoteAudioVideoRendererIdentifier identifier, bool hasProtected)
@@ -259,7 +273,7 @@ void RemoteAudioVideoRendererProxyManager::setHasProtectedVideoContent(RemoteAud
         renderer->setHasProtectedVideoContent(hasProtected);
 }
 
-void RemoteAudioVideoRendererProxyManager::addTrack(RemoteAudioVideoRendererIdentifier identifier, WebCore::AudioVideoRenderer::TrackType type, CompletionHandler<void(Expected<TrackIdentifier, PlatformMediaError>)>&& completionHandler)
+void RemoteAudioVideoRendererProxyManager::addTrack(RemoteAudioVideoRendererIdentifier identifier, WebCore::AudioVideoRenderer::TrackType type, CompletionHandler<void(std::expected<TrackIdentifier, PlatformMediaError>)>&& completionHandler)
 {
     RefPtr renderer = rendererFor(identifier);
     if (!renderer) {
@@ -304,7 +318,7 @@ MediaSampleConverter& RemoteAudioVideoRendererProxyManager::converterFor(Rendere
     }).iterator->value;
 }
 
-void RemoteAudioVideoRendererProxyManager::newTrackInfoForTrack(RemoteAudioVideoRendererIdentifier identifier, TrackIdentifier trackIdentifier, Ref<WebCore::TrackInfo>&& info)
+void RemoteAudioVideoRendererProxyManager::newTrackInfoForTrack(RemoteAudioVideoRendererIdentifier identifier, TrackIdentifier trackIdentifier, Ref<const WebCore::TrackInfo>&& info)
 {
     ALWAYS_LOG(LOGIDENTIFIER, identifier.loggingString());
 
@@ -648,7 +662,7 @@ void RemoteAudioVideoRendererProxyManager::flushAndRemoveImage(RemoteAudioVideoR
         renderer->flushAndRemoveImage();
 }
 
-void RemoteAudioVideoRendererProxyManager::currentVideoFrame(RemoteAudioVideoRendererIdentifier identifier, CompletionHandler<void(std::optional<RemoteVideoFrameProxy::Properties>)>&& completionHandler) const
+void RemoteAudioVideoRendererProxyManager::currentVideoFrame(RemoteAudioVideoRendererIdentifier identifier, RemoteVideoFrameReference reference, CompletionHandler<void(std::optional<RemoteVideoFrameProxy::Properties>)>&& completionHandler) const
 {
     RefPtr renderer = rendererFor(identifier);
     if (!renderer) {
@@ -656,8 +670,10 @@ void RemoteAudioVideoRendererProxyManager::currentVideoFrame(RemoteAudioVideoRen
         return;
     }
     std::optional<RemoteVideoFrameProxy::Properties> result;
-    if (RefPtr videoFrame = renderer->currentVideoFrame())
-        result = m_videoFrameObjectHeap->add(videoFrame.releaseNonNull());
+    if (RefPtr videoFrame = renderer->currentVideoFrame()) {
+        result = RemoteVideoFrameProxy::properties(*videoFrame);
+        m_videoFrameObjectHeap->add(reference, videoFrame.releaseNonNull());
+    }
     completionHandler(WTF::move(result));
 }
 
@@ -673,7 +689,7 @@ void RemoteAudioVideoRendererProxyManager::currentBitmapImage(RemoteAudioVideoRe
             completionHandler(std::nullopt);
             return;
         }
-        completionHandler((*result)->createHandle());
+        completionHandler(protect(*result)->createHandle());
     });
 }
 
@@ -713,6 +729,19 @@ RemoteAudioVideoRendererState RemoteAudioVideoRendererProxyManager::stateFor(Rem
         .paused = iterator->value.renderer->paused(),
     };
 }
+
+#if PLATFORM(COCOA)
+std::optional<FloatRect> RemoteAudioVideoRendererProxyManager::hostedVideoLayerBoundsForTesting(HTMLMediaElementIdentifier mediaElementIdentifier) const
+{
+    for (auto& context : m_renderers.values()) {
+        if (!context.mediaElementIdentifier || *context.mediaElementIdentifier != mediaElementIdentifier)
+            continue;
+        if (auto bounds = context.layerHostingContextManager.rootLayerBoundsForTesting())
+            return bounds;
+    }
+    return std::nullopt;
+}
+#endif
 
 void RemoteAudioVideoRendererProxyManager::rendereringModeChanged(RemoteAudioVideoRendererIdentifier identifier)
 {
@@ -817,7 +846,7 @@ void RemoteAudioVideoRendererProxyManager::setCDMInstance(RemoteAudioVideoRender
         ALWAYS_LOG(LOGIDENTIFIER, "Unable to find CDMInstance: ", instanceId->loggingString());
 }
 
-void RemoteAudioVideoRendererProxyManager::setInitData(RemoteAudioVideoRendererIdentifier identifier, Ref<WebCore::SharedBuffer> initData, CompletionHandler<void(Expected<void, WebCore::PlatformMediaError>)>&& completionHandler)
+void RemoteAudioVideoRendererProxyManager::setInitData(RemoteAudioVideoRendererIdentifier identifier, Ref<WebCore::SharedBuffer> initData, CompletionHandler<void(std::expected<void, WebCore::PlatformMediaError>)>&& completionHandler)
 {
     ALWAYS_LOG(LOGIDENTIFIER, identifier.loggingString());
     if (RefPtr renderer = rendererFor(identifier))

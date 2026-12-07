@@ -25,6 +25,7 @@
 #pragma once
 
 #include <WebCore/StyleProperties.h>
+#include <wtf/CheckedRef.h>
 
 namespace WebCore {
 
@@ -34,15 +35,16 @@ class StyledElement;
 struct CSSParserContext;
 
 DECLARE_ALLOCATOR_WITH_HEAP_IDENTIFIER(MutableStyleProperties);
-class MutableStyleProperties final : public StyleProperties {
+class MutableStyleProperties final : public StyleProperties, public CanMakeCheckedPtr<MutableStyleProperties> {
     WTF_DEPRECATED_MAKE_FAST_ALLOCATED_WITH_HEAP_IDENTIFIER(MutableStyleProperties, MutableStyleProperties);
+    WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(MutableStyleProperties);
 public:
     inline void deref() const;
 
-    static Ref<MutableStyleProperties> create(CSSParserMode);
-    WEBCORE_EXPORT static Ref<MutableStyleProperties> create();
+    NODELETE static Ref<MutableStyleProperties> create(CSSParserMode);
+    NODELETE WEBCORE_EXPORT static Ref<MutableStyleProperties> create();
     static Ref<MutableStyleProperties> create(Vector<CSSProperty>&&);
-    static Ref<MutableStyleProperties> createEmpty();
+    NODELETE static Ref<MutableStyleProperties> createEmpty();
 
     WEBCORE_EXPORT ~MutableStyleProperties();
 
@@ -53,11 +55,11 @@ public:
     bool isEmpty() const { return !propertyCount(); }
     PropertyReference propertyAt(unsigned index) const;
 
-    Iterator<MutableStyleProperties> begin() const LIFETIME_BOUND { return { *this }; }
-    static constexpr std::nullptr_t end() { return nullptr; }
+    Iterator<MutableStyleProperties> begin() const LIFETIME_BOUND { return { *this, 0 }; }
+    Iterator<MutableStyleProperties> end() const LIFETIME_BOUND { return { *this, propertyCount() }; }
     unsigned size() const { return propertyCount(); }
 
-    CSSStyleProperties* NODELETE cssStyleProperties();
+    NODELETE CSSStyleProperties* cssStyleProperties();
 
     bool addParsedProperties(const ParsedPropertyVector&);
     bool addParsedProperty(const CSSProperty&);
@@ -82,8 +84,8 @@ public:
     WEBCORE_EXPORT CSSStyleProperties& ensureCSSStyleProperties();
     CSSStyleProperties& ensureInlineCSSStyleProperties(StyledElement& parentElement);
 
-    int NODELETE findPropertyIndex(CSSPropertyID) const;
-    int NODELETE findCustomPropertyIndex(StringView propertyName) const;
+    NODELETE int findPropertyIndex(CSSPropertyID) const;
+    NODELETE int findCustomPropertyIndex(StringView propertyName) const;
 
     // Methods for querying and altering CSS custom properties.
     bool setCustomProperty(const String& propertyName, const String& value, CSSParserContext, IsImportant = IsImportant::No);
@@ -97,8 +99,8 @@ private:
     bool removeLonghandProperty(CSSPropertyID, String* returnText);
     bool removeShorthandProperty(CSSPropertyID, String* returnText);
     bool removePropertyAtIndex(int index, String* returnText);
-    CSSProperty* NODELETE findCSSPropertyWithID(CSSPropertyID);
-    CSSProperty* NODELETE findCustomCSSPropertyWithName(const String&);
+    NODELETE CSSProperty* findCSSPropertyWithID(CSSPropertyID);
+    NODELETE CSSProperty* findCustomCSSPropertyWithName(const String&);
     bool canUpdateInPlace(const CSSProperty&, CSSProperty* toReplace) const;
 
     friend class StyleProperties;

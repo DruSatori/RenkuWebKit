@@ -30,15 +30,14 @@
 #include <WebCore/StyleValueTypes.h>
 #include <wtf/text/AtomString.h>
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 struct ScopedName {
     AtomString name;
     ScopeOrdinal scopeOrdinal { ScopeOrdinal::Element };
     bool isIdentifier { true };
 
-    template<typename... F> decltype(auto) switchOn(F&&... f) const
+    template<typename... F> decltype(auto) switchOn(NOESCAPE F&&... f) const
     {
         auto visitor = WTF::makeVisitor(std::forward<F>(f)...);
         if (isIdentifier)
@@ -59,8 +58,7 @@ template<> struct CSSValueConversion<ScopedName> {
 
 WTF::TextStream& operator<<(WTF::TextStream&, const ScopedName&);
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style
 
 namespace WTF {
 

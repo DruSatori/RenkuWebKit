@@ -26,6 +26,7 @@
 #pragma once
 
 #include <JavaScriptCore/Structure.h>
+#include <wtf/Atomics.h>
 #include <wtf/OptionSet.h>
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
@@ -245,11 +246,11 @@ public:
     void observeStructureID(StructureID structureID) { m_lastSeenStructureID = structureID; }
     void observeStructure(Structure* structure) { m_lastSeenStructureID = structure->id(); }
 
-    void NODELETE computeUpdatedPrediction(CodeBlock*);
+    NODELETE void computeUpdatedPrediction(CodeBlock*);
     void computeUpdatedPrediction(CodeBlock*, Structure* lastSeenStructure);
     
     void observeArrayMode(ArrayModes mode) { m_observedArrayModes |= mode; }
-    void NODELETE observeIndexedRead(JSCell*, unsigned index);
+    NODELETE void observeIndexedRead(JSCell*, unsigned index);
 
     ArrayModes observedArrayModes() const { return m_observedArrayModes; }
     bool mayInterceptIndexedAccesses() const { return m_arrayProfileFlags.contains(ArrayProfileFlag::MayInterceptIndexedAccesses); }
@@ -261,8 +262,8 @@ public:
 
     bool mayBeRegExpMatchesArray() const { return m_arrayProfileFlags.contains(ArrayProfileFlag::MayBeRegExpMatchesArray); }
 
-    CString briefDescription(CodeBlock*);
-    CString briefDescriptionWithoutUpdating();
+    UTF8CString briefDescription(CodeBlock*);
+    UTF8CString briefDescriptionWithoutUpdating();
     
 private:
     friend class LLIntOffsetsExtractor;
@@ -282,19 +283,16 @@ public:
 
     void update(ArrayProfile& arrayProfile)
     {
-        ArrayModes newModes = arrayProfile.m_observedArrayModes | m_observedArrayModes;
-        m_observedArrayModes = newModes;
-        arrayProfile.m_observedArrayModes = newModes;
+        arrayProfile.m_observedArrayModes |= WTF::atomicExchangeOrIfNeeded<MemoryOrder::Relaxed>(&m_observedArrayModes, arrayProfile.m_observedArrayModes);
 
-        arrayProfile.m_arrayProfileFlags.add(m_arrayProfileFlags);
-        auto unlinkedArrayProfileFlags = arrayProfile.m_arrayProfileFlags;
-        unlinkedArrayProfileFlags.remove(ArrayProfileFlag::DidPerformFirstRunPruning); // We do not propagate DidPerformFirstRunPruning.
-        m_arrayProfileFlags = unlinkedArrayProfileFlags;
+        auto flagsToPropagate = arrayProfile.m_arrayProfileFlags;
+        flagsToPropagate.remove(ArrayProfileFlag::DidPerformFirstRunPruning);
+        arrayProfile.m_arrayProfileFlags.add(OptionSet<ArrayProfileFlag>::fromRaw(WTF::atomicExchangeOrIfNeeded<MemoryOrder::Relaxed>(&m_arrayProfileFlags, flagsToPropagate.toRaw())));
     }
 
 private:
     ArrayModes m_observedArrayModes { 0 };
-    OptionSet<ArrayProfileFlag> m_arrayProfileFlags { };
+    OptionSet<ArrayProfileFlag>::StorageType m_arrayProfileFlags { 0 };
 };
 static_assert(sizeof(UnlinkedArrayProfile) <= 8);
 

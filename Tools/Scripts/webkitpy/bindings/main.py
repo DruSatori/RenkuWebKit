@@ -29,6 +29,7 @@ import os.path
 import shutil
 import sys
 import tempfile
+import time
 
 from webkitcorepy import string_utils
 
@@ -88,7 +89,7 @@ class BindingsTests:
         os.close(idl_files_list[0])
         return idl_files_list[1]
 
-    def generate_supplemental_dependency(self, input_directory, supplemental_dependency_file, supplemental_makefile_dependency_file, window_constructors_file, workerglobalscope_constructors_file, shadowrealmglobalscope_constructors_file, dedicatedworkerglobalscope_constructors_file, serviceworkerglobalscope_constructors_file, sharedworkerglobalscope_constructors_file, workletglobalscope_constructors_file, paintworkletglobalscope_constructors_file, audioworkletglobalscope_constructors_file, testglobalscope_constructors_file):
+    def generate_supplemental_dependency(self, input_directory, supplemental_dependency_file, supplemental_makefile_dependency_file, window_constructors_file, workerglobalscope_constructors_file, dedicatedworkerglobalscope_constructors_file, serviceworkerglobalscope_constructors_file, sharedworkerglobalscope_constructors_file, workletglobalscope_constructors_file, paintworkletglobalscope_constructors_file, audioworkletglobalscope_constructors_file, testglobalscope_constructors_file):
         idl_files_list = self.generate_idl_file_names_list(input_directory)
 
         cmd = ['perl', '-w',
@@ -102,7 +103,6 @@ class BindingsTests:
                '--supplementalMakefileDeps', supplemental_makefile_dependency_file,
                '--windowConstructorsFile', window_constructors_file,
                '--workerGlobalScopeConstructorsFile', workerglobalscope_constructors_file,
-               '--shadowRealmGlobalScopeConstructorsFile', shadowrealmglobalscope_constructors_file,
                '--dedicatedWorkerGlobalScopeConstructorsFile', dedicatedworkerglobalscope_constructors_file,
                '--serviceWorkerGlobalScopeConstructorsFile', serviceworkerglobalscope_constructors_file,
                '--sharedWorkerGlobalScopeConstructorsFile', sharedworkerglobalscope_constructors_file,
@@ -198,6 +198,113 @@ class BindingsTests:
 
         return passed
 
+    def run_extension_tests(self):
+        # The web extension generator has its own test IDL files and its own attributes file, so it has its own script.
+        cmd = [os.path.join('WebKit', 'WebProcess', 'Extensions', 'Bindings', 'Scripts', 'Tests', 'run-tests')]
+        if self.reset_results:
+            cmd.append('--reset-results')
+
+        try:
+            output = self.executive.run_command(cmd, env=self.generator_env)
+            if output:
+                print(output)
+        except ScriptError as e:
+            print(e.output)
+            if self.json_file_name:
+                self.failures.append('(extensions) The generated bindings differ from the expected results')
+            return False
+
+        return True
+
+    def run_dependency_tests(self):
+        work_directory = tempfile.mkdtemp()
+        idl_directory = os.path.join(work_directory, 'idl')
+        output_directory = os.path.join(work_directory, 'output')
+        os.mkdir(idl_directory)
+        os.mkdir(output_directory)
+        idl_files_list = os.path.join(work_directory, 'IDLFileNamesList.txt')
+        unmodified_time = time.time() - 1000
+
+        def write_idl(name, extended_attributes, parent=None, members=''):
+            inheritance = ' : %s' % parent if parent else ''
+            with open(os.path.join(idl_directory, name + '.idl'), 'w') as idl_file:
+                idl_file.write('[\n    %s,\n] interface %s%s {\n%s};\n' % (',\n    '.join(extended_attributes), name, inheritance, members))
+
+        def bindings_contain(name, text):
+            with open(os.path.join(output_directory, 'JS%s.cpp' % name)) as bindings_file:
+                return text in bindings_file.read()
+
+        def modification_times():
+            return {name: os.stat(os.path.join(output_directory, name)).st_mtime_ns for name in os.listdir(output_directory)}
+
+        def generate(modified_names):
+            idl_files = sorted(os.path.join(idl_directory, name) for name in os.listdir(idl_directory))
+            with open(idl_files_list, 'w') as list_file:
+                list_file.write(''.join(idl_file + '\n' for idl_file in idl_files))
+            for idl_file in idl_files:
+                modification_time = time.time() + 1000 if os.path.splitext(os.path.basename(idl_file))[0] in modified_names else unmodified_time
+                os.utime(idl_file, (modification_time, modification_time))
+
+            before = modification_times()
+            cmd = ['perl',
+                   'WebCore/bindings/scripts/generate-bindings-all.pl',
+                   '--outputDir', output_directory,
+                   '--idlFilesList', idl_files_list,
+                   '--idlFileNamesList', idl_files_list,
+                   '--idlAttributesFile', 'WebCore/bindings/scripts/IDLAttributes.json',
+                   '--defines', '',
+                   '--generator', 'JS',
+                   '--generatorDependency', 'WebCore/bindings/scripts/CodeGenerator.pm',
+                   '--generatorDependency', 'WebCore/bindings/scripts/CodeGeneratorJS.pm']
+            try:
+                self.executive.run_command(cmd, env=self.generator_env)
+            except ScriptError as e:
+                print(e.output)
+                return None
+            after = modification_times()
+            return {os.path.splitext(name)[0][len('JS'):] for name in after if name.endswith('.cpp') and before.get(name) != after[name]}
+
+        passed = True
+
+        def check(description, condition):
+            nonlocal passed
+            if not condition:
+                print('FAIL: (incremental) %s' % description)
+                passed = False
+                if self.json_file_name:
+                    self.failures.append('(incremental) %s' % description)
+            elif self.verbose:
+                print('PASS: (incremental) %s' % description)
+            sys.stdout.flush()
+
+        exposed = 'Exposed=TestGlobalObject'
+        write_idl('TestParent', [exposed])
+        write_idl('TestCustomParent', ['CustomToJSObject', exposed])
+        check('Generating bindings for the first time', generate({'TestParent', 'TestCustomParent'}) == {'TestParent', 'TestCustomParent'})
+
+        write_idl('TestChild', [exposed], parent='TestParent')
+        write_idl('TestCustomChild', [exposed], parent='TestCustomParent')
+        regenerated = generate({'TestChild', 'TestCustomChild'}) or set()
+        check('Adding a child interface regenerates its parent', 'TestParent' in regenerated)
+        check('The regenerated parent converts to the added child interface', bindings_contain('TestParent', 'is<TestChild>'))
+        check("Adding a child interface doesn't regenerate a [CustomToJSObject] parent", 'TestCustomParent' not in regenerated)
+
+        write_idl('TestChild', [exposed], parent='TestParent', members='    readonly attribute long value;\n')
+        write_idl('TestCustomChild', [exposed], parent='TestCustomParent', members='    readonly attribute long value;\n')
+        regenerated = generate({'TestChild', 'TestCustomChild'}) or set()
+        check('Changing a child interface regenerates its parent', 'TestParent' in regenerated)
+        check("Changing a child interface doesn't regenerate a [CustomToJSObject] parent", 'TestCustomParent' not in regenerated)
+
+        os.remove(os.path.join(idl_directory, 'TestChild.idl'))
+        regenerated = generate(set()) or set()
+        check('Removing a child interface regenerates its parent', 'TestParent' in regenerated)
+        check("The regenerated parent doesn't convert to the removed child interface", not bindings_contain('TestParent', 'is<TestChild>'))
+
+        check('Unchanged interfaces are not regenerated', generate(set()) == set())
+
+        shutil.rmtree(work_directory)
+        return passed
+
     def main(self):
         current_scm = detect_scm_system(os.path.dirname(__file__))
         os.chdir(os.path.join(current_scm.checkout_root, 'Source'))
@@ -208,7 +315,6 @@ class BindingsTests:
         supplemental_makefile_dependency_filename = 'SupplementalDependencies.dep'
         dom_window_constructors_filename = 'DOMWindowConstructors.idl'
         workerglobalscope_constructors_filename = 'WorkerGlobalScopeConstructors.idl'
-        shadowrealmglobalscope_constructors_filename = 'ShadowRealmGlobalScopeConstructors.idl'
         dedicatedworkerglobalscope_constructors_filename = 'DedicatedWorkerGlobalScopeConstructors.idl'
         serviceworkerglobalscope_constructors_filename = 'ServiceWorkerGlobalScopeConstructors.idl'
         sharedworkerglobalscope_constructors_filename = 'SharedWorkerGlobalScopeConstructors.idl'
@@ -223,7 +329,6 @@ class BindingsTests:
         supplemental_makefile_dependency_file = os.path.join(work_directory if not self.reset_results else input_directory, supplemental_makefile_dependency_filename)
         window_constructors_file = os.path.join(work_directory if not self.reset_results else input_directory, dom_window_constructors_filename)
         workerglobalscope_constructors_file = os.path.join(work_directory if not self.reset_results else input_directory, workerglobalscope_constructors_filename)
-        shadowrealmglobalscope_constructors_file = os.path.join(work_directory if not self.reset_results else input_directory, shadowrealmglobalscope_constructors_filename)
         dedicatedworkerglobalscope_constructors_file = os.path.join(work_directory if not self.reset_results else input_directory, dedicatedworkerglobalscope_constructors_filename)
         serviceworkerglobalscope_constructors_file = os.path.join(work_directory if not self.reset_results else input_directory, serviceworkerglobalscope_constructors_filename)
         sharedworkerglobalscope_constructors_file = os.path.join(work_directory if not self.reset_results else input_directory, sharedworkerglobalscope_constructors_filename)
@@ -232,7 +337,7 @@ class BindingsTests:
         audioworkletglobalscope_constructors_file = os.path.join(work_directory if not self.reset_results else input_directory, audioworkletglobalscope_constructors_filename)
         testglobalscope_constructors_file = os.path.join(work_directory if not self.reset_results else input_directory, testglobalscope_constructors_filename)
 
-        if self.generate_supplemental_dependency(input_directory, supplemental_dependency_file, supplemental_makefile_dependency_file, window_constructors_file, workerglobalscope_constructors_file, shadowrealmglobalscope_constructors_file, dedicatedworkerglobalscope_constructors_file, serviceworkerglobalscope_constructors_file, sharedworkerglobalscope_constructors_file, workletglobalscope_constructors_file, paintworkletglobalscope_constructors_file, audioworkletglobalscope_constructors_file, testglobalscope_constructors_file):
+        if self.generate_supplemental_dependency(input_directory, supplemental_dependency_file, supplemental_makefile_dependency_file, window_constructors_file, workerglobalscope_constructors_file, dedicatedworkerglobalscope_constructors_file, serviceworkerglobalscope_constructors_file, sharedworkerglobalscope_constructors_file, workletglobalscope_constructors_file, paintworkletglobalscope_constructors_file, audioworkletglobalscope_constructors_file, testglobalscope_constructors_file):
             print('Failed to generate a supplemental dependency file.')
             shutil.rmtree(work_directory)
             return -1
@@ -243,8 +348,6 @@ class BindingsTests:
             if self.detect_file_changes('globalscope', work_directory, input_directory, dom_window_constructors_filename):
                 all_tests_passed = False
             if self.detect_file_changes('globalscope', work_directory, input_directory, workerglobalscope_constructors_filename):
-                all_tests_passed = False
-            if self.detect_file_changes('globalscope', work_directory, input_directory, shadowrealmglobalscope_constructors_filename):
                 all_tests_passed = False
             if self.detect_file_changes('globalscope', work_directory, input_directory, dedicatedworkerglobalscope_constructors_filename):
                 all_tests_passed = False
@@ -267,6 +370,14 @@ class BindingsTests:
             input_directory = os.path.join('WebCore', 'bindings', 'scripts', 'test')
             reference_directory = os.path.join('WebCore', 'bindings', 'scripts', 'test', generator)
             if not self.run_tests(generator, input_directory, reference_directory, supplemental_dependency_file, idl_files_list):
+                all_tests_passed = False
+
+        # The web extension tests run a shell script, and web extensions are not built on Windows.
+        if not sys.platform.startswith('win') and self.test_matches_patterns('extensions') and not self.run_extension_tests():
+            all_tests_passed = False
+
+        if not self.reset_results and self.test_matches_patterns('generate-bindings-all.pl'):
+            if not self.run_dependency_tests():
                 all_tests_passed = False
 
         shutil.rmtree(work_directory)

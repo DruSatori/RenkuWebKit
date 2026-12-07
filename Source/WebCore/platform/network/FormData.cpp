@@ -63,9 +63,9 @@ Ref<FormData> FormData::create(std::span<const uint8_t> data)
     return result;
 }
 
-Ref<FormData> FormData::create(const CString& string)
+Ref<FormData> FormData::create(std::span<const char8_t> data)
 {
-    return create(byteCast<uint8_t>(string.span()));
+    return create(byteCast<uint8_t>(data));
 }
 
 Ref<FormData> FormData::create(Vector<uint8_t>&& vector)
@@ -73,11 +73,6 @@ Ref<FormData> FormData::create(Vector<uint8_t>&& vector)
     auto data = create();
     data->m_elements.append(WTF::move(vector));
     return data;
-}
-
-Ref<FormData> FormData::create(const Vector<uint8_t>& vector)
-{
-    return create(vector.span());
 }
 
 Ref<FormData> FormData::create(const DOMFormData& formData, EncodingType encodingType)
@@ -238,15 +233,15 @@ void FormData::appendMultiPartFileValue(const File& file, Vector<uint8_t>& heade
         contentType = "application/octet-stream"_s;
     ASSERT(Blob::isNormalizedContentType(contentType));
 
-    FormDataBuilder::addContentTypeToMultiPartHeader(header, contentType.ascii());
+    FormDataBuilder::addContentTypeToMultiPartHeader(header, makeLossyASCIICString(contentType));
 
     FormDataBuilder::finishMultiPartHeader(header);
     appendData(header.span());
 
-    if (!file.path().isEmpty())
-        appendFile(file.path());
-    else if (file.size())
+    if (file.size())
         appendBlob(file.url());
+    else if (!file.path().isEmpty())
+        appendFile(file.path());
 }
 
 void FormData::appendMultiPartStringValue(const String& string, Vector<uint8_t>& header, PAL::TextEncoding& encoding)

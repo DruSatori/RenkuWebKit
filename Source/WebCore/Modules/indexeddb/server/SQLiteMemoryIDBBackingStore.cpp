@@ -32,9 +32,9 @@
 #include "Logging.h"
 #include "SQLiteDatabase.h"
 #include <wtf/TZoneMallocInlines.h>
+#include <wtf/text/TextStream.h>
 
-namespace WebCore {
-namespace IDBServer {
+namespace WebCore::IDBServer {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(SQLiteMemoryIDBBackingStore);
 
@@ -47,7 +47,7 @@ SQLiteMemoryIDBBackingStore::~SQLiteMemoryIDBBackingStore() = default;
 
 IDBError SQLiteMemoryIDBBackingStore::getOrEstablishDatabaseInfo(IDBDatabaseInfo& info)
 {
-    LOG(IndexedDB, "SQLiteMemoryIDBBackingStore::getOrEstablishDatabaseInfo - database %s (in-memory)", identifier().databaseName().utf8().data());
+    LOG_WITH_STREAM(IndexedDB, stream << "SQLiteMemoryIDBBackingStore::getOrEstablishDatabaseInfo - database "_s << identifier().databaseName() << " (in-memory)"_s);
 
     if (databaseInfo()) {
         info = *databaseInfo();
@@ -157,5 +157,4 @@ IDBError SQLiteMemoryIDBBackingStore::getOrEstablishDatabaseInfo(IDBDatabaseInfo
     return IDBError { };
 }
 
-} // namespace IDBServer
-} // namespace WebCore
+} // namespace WebCore::IDBServer

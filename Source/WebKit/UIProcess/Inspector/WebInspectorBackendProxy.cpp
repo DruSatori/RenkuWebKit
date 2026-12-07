@@ -55,12 +55,22 @@ void WebInspectorBackendProxy::elementSelectionChanged(bool active)
 
 void WebInspectorBackendProxy::timelineRecordingChanged(bool active)
 {
-    m_proxy->timelineRecordingChanged(active);
+    protect(m_proxy)->timelineRecordingChanged(active);
+}
+
+void WebInspectorBackendProxy::takeTimelineScreenshot(const WebCore::IntRect& rect, double timestamp, CompletionHandler<void()>&& completionHandler)
+{
+    protect(m_proxy)->takeTimelineScreenshot(rect, timestamp, WTF::move(completionHandler));
 }
 
 void WebInspectorBackendProxy::showPaintRectsChanged(bool show)
 {
     protect(m_proxy)->showPaintRectsChanged(show);
+}
+
+void WebInspectorBackendProxy::pageTargetEmulatedMediaChanged(IPC::Connection& connection, const String& media)
+{
+    protect(m_proxy)->pageTargetEmulatedMediaChanged(connection, media);
 }
 
 void WebInspectorBackendProxy::setDeveloperPreferenceOverride(WebCore::InspectorBackendClient::DeveloperPreference developerPreference, std::optional<bool> overrideValue)
@@ -69,9 +79,9 @@ void WebInspectorBackendProxy::setDeveloperPreferenceOverride(WebCore::Inspector
 }
 
 #if ENABLE(INSPECTOR_NETWORK_THROTTLING)
-void WebInspectorBackendProxy::setEmulatedConditions(std::optional<int64_t> bytesPerSecondLimit)
+void WebInspectorBackendProxy::setEmulatedConditions(std::optional<uint64_t> bandwidthBytesPerSecond, Seconds latency)
 {
-    protect(m_proxy)->setEmulatedConditions(WTF::move(bytesPerSecondLimit));
+    protect(m_proxy)->setEmulatedConditions(bandwidthBytesPerSecond, latency);
 }
 #endif
 

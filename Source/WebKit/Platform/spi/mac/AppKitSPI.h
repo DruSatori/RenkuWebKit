@@ -62,7 +62,10 @@ DECLARE_SYSTEM_HEADER
 #endif
 
 #if HAVE(APPKIT_GESTURES_SUPPORT)
+#import <AppKit/NSHitTestContext_Private.h>
+#import <AppKit/NSMouseEmulationGestureConfig_Private.h>
 #import <AppKit/NSTextSelectionManager.h>
+#import <AppKit/NSViewMenuContext_Private.h>
 #endif
 
 #if HAVE(LIQUID_GLASS)
@@ -86,6 +89,9 @@ DECLARE_SYSTEM_HEADER
 
 @interface NSKeyboardShortcut
 + (id)shortcutWithKeyEquivalent:(NSString *)keyEquivalent modifierMask:(NSUInteger)modifierMask;
+#if HAVE(NSKEYBOARDSHORTCUT_MODIFIER_FLAGS)
++ (instancetype)shortcutWithKeyEquivalent:(NSString *)keyEquivalent modifierFlags:(NSEventModifierFlags)modifierFlags;
+#endif
 @property (readonly) NSString *localizedDisplayName;
 @end
 
@@ -151,6 +157,9 @@ typedef NS_ENUM(NSInteger, NSScrollPocketEdge) {
 @property NSScrollPocketStyle style;
 @property (copy, nullable) NSColor *captureColor;
 @property (readonly, strong) NSView *captureView;
+#if HAVE(LIQUID_GLASS_ADJUSTMENTS)
+@property (nonatomic) BOOL allowsSeparator;
+#endif
 @end
 
 @interface NSView (NSConstraintBasedLayout)
@@ -273,10 +282,28 @@ NS_HEADER_AUDIT_BEGIN(nullability, sendability)
 @property (weak) id /* <NSTextSelectionManagerDelegate> */ _webkitDelegate;
 @end
 
-NS_HEADER_AUDIT_END(nullability, sendability)
+// FIXME: Move this above once <rdar://problem/188247170> is in an SDK.
+@interface NSPanGestureRecognizer (Staging_188247170)
+- (NSPoint)_startLocationInView:(NSView *)view;
+@end
 
 @interface NSGestureRecognizer (IPI)
 @property (setter=_setIsScrollGestureRecognizer:) BOOL _isScrollGestureRecognizer;
+- (BOOL)_acceptsBeingFailureRequirementForGestureRecognizer:(NSGestureRecognizer *)otherGestureRecognizer;
+@end
+
+NS_HEADER_AUDIT_END(nullability, sendability)
+
+@interface NSGestureRecognizer (GestureDeferral)
+- (NSEventMask)_acceptedEventMask;
+@end
+
+@interface NSView (WindowResizing)
+- (NSView *)_hitTestToBlockWindowResizingForResizeDirection:(NSWindowFrameResizePosition)direction context:(NSHitTestContext *)context;
+@end
+
+@interface NSScrollView (TouchInterrupt)
+- (BOOL)_touchCaughtDeceleration;
 @end
 
 #endif // HAVE(APPKIT_GESTURES_SUPPORT)

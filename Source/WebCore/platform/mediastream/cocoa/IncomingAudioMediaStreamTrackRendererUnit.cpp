@@ -84,10 +84,10 @@ void IncomingAudioMediaStreamTrackRendererUnit::addSource(const String& identifi
 #if !RELEASE_LOG_DISABLED
     protect(source->logger())->logAlways(LogWebRTC, "IncomingAudioMediaStreamTrackRendererUnit::addSource ", source->logIdentifier());
 #endif
-    ASSERT(isMainThread());
+    RELEASE_ASSERT(isMainThread());
 #if !RELEASE_LOG_DISABLED
         if (!m_logger)
-            m_logger = source->logger();
+            lazyInitialize(m_logger, Ref { source->logger() });
 #endif
 
     ASSERT(source->outputDescription());
@@ -99,7 +99,7 @@ void IncomingAudioMediaStreamTrackRendererUnit::addSource(const String& identifi
     bool shouldStart = result.first;
     auto newSources = WTF::move(result.second);
 
-    postTask([this, newSources = WTF::move(newSources), shouldStart, deviceID = deviceID.isolatedCopy(), outputDescription]() mutable {
+    postTask([this, protectedThis = Ref { *this }, newSources = WTF::move(newSources), shouldStart, deviceID = deviceID.isolatedCopy(), outputDescription]() mutable {
         assertIsCurrent(m_queue.get());
 
         m_renderMixers.ensure(deviceID, [] { return RenderMixer { }; }).iterator->value.inputSources = WTF::move(newSources);
@@ -151,13 +151,13 @@ void IncomingAudioMediaStreamTrackRendererUnit::removeSource(const String& ident
 #if !RELEASE_LOG_DISABLED
     protect(source.logger())->logAlways(LogWebRTC, "IncomingAudioMediaStreamTrackRendererUnit::removeSource ", source.logIdentifier());
 #endif
-    ASSERT(isMainThread());
+    RELEASE_ASSERT(isMainThread());
 
     auto result = removeSourceFromMixer(deviceID, source);
     bool shouldStop = result.first;
     auto newSources = WTF::move(result.second);
 
-    postTask([this, newSources = WTF::move(newSources), shouldStop, deviceID = deviceID.isolatedCopy()]() mutable {
+    postTask([this, protectedThis = Ref { *this }, newSources = WTF::move(newSources), shouldStop, deviceID = deviceID.isolatedCopy()]() mutable {
         assertIsCurrent(m_queue.get());
 
         m_renderMixers.ensure(deviceID, [] { return RenderMixer { }; }).iterator->value.inputSources = WTF::move(newSources);
@@ -186,7 +186,7 @@ void IncomingAudioMediaStreamTrackRendererUnit::start(Mixer& mixer)
 void IncomingAudioMediaStreamTrackRendererUnit::stop(Mixer& mixer)
 {
     RELEASE_LOG(WebRTC, "IncomingAudioMediaStreamTrackRendererUnit::stop");
-    ASSERT(isMainThread());
+    RELEASE_ASSERT(isMainThread());
 
     AudioMediaStreamTrackRendererUnit::singleton().removeSource(mixer.deviceID, protect(*mixer.registeredMixedSource));
     mixer.registeredMixedSource = nullptr;
@@ -203,7 +203,7 @@ void IncomingAudioMediaStreamTrackRendererUnit::postTask(Function<void()>&& call
 void IncomingAudioMediaStreamTrackRendererUnit::newAudioChunkPushed(uint64_t currentAudioSampleCount)
 {
     DisableMallocRestrictionsForCurrentThreadScope disableMallocRestrictions;
-    postTask([this, currentAudioSampleCount] {
+    postTask([this, protectedThis = Ref { *this }, currentAudioSampleCount] {
         renderAudioChunk(currentAudioSampleCount);
     });
 }

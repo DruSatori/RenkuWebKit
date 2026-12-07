@@ -27,10 +27,11 @@
 
 #pragma once
 
-#include "CachedImageClient.h"
-#include "CachedResourceHandle.h"
+#include "CSSNormalizedMixPercentages.h"
+#include "StyleCrossfade.h"
 #include "StyleGeneratedImage.h"
 #include "StylePrimitiveNumericTypes.h"
+#include "StyleWrappingImageClient.h"
 
 namespace WebCore {
 
@@ -38,20 +39,16 @@ struct BlendingContext;
 
 namespace Style {
 
-class CrossfadeImage final : public GeneratedImage, private CachedImageClient {
+class CrossfadeImage final : public GeneratedImage, private WrappingImageClient<CrossfadeImage> {
     WTF_DEPRECATED_MAKE_FAST_ALLOCATED(CrossfadeImage);
 public:
-    using Progress = NumberOrPercentageResolvedToNumber<CSS::ClosedUnitRangeClampBoth, CSS::ClosedPercentageRangeClampBoth>;
-
-    static Ref<CrossfadeImage> create(RefPtr<Image> from, RefPtr<Image> to, Progress progress, bool isPrefixed)
-    {
-        return adoptRef(*new CrossfadeImage(WTF::move(from), WTF::move(to), progress, isPrefixed));
-    }
+    static Ref<CrossfadeImage> create(CrossfadeFunction&&);
+    static Ref<CrossfadeImage> create(WebkitCrossfadeFunction&&);
     virtual ~CrossfadeImage();
 
-    // CachedResourceClient.
-    void ref() const final { GeneratedImage::ref(); }
-    void deref() const final { GeneratedImage::deref(); }
+    // ImageClient.
+    void ref() const override final { GeneratedImage::ref(); }
+    void deref() const override final { GeneratedImage::deref(); }
 
     RefPtr<CrossfadeImage> blend(const CrossfadeImage&, const BlendingContext&) const;
 
@@ -59,37 +56,46 @@ public:
     bool equals(const CrossfadeImage&) const;
     bool equalInputImages(const CrossfadeImage&) const;
 
-    static constexpr bool isFixedSize = true;
-
 private:
-    explicit CrossfadeImage(RefPtr<Image>&&, RefPtr<Image>&&, Progress, bool);
+    explicit CrossfadeImage(CrossfadeFunction&&);
+    explicit CrossfadeImage(WebkitCrossfadeFunction&&);
 
     Ref<CSSValue> computedStyleValue(const Style::ComputedStyle&) const final;
     Ref<DeprecatedCSSOMValue> computedStyleDeprecatedCSSOMValue(CSSValuePool&, const Style::ComputedStyle&, CSSStyleDeclaration&) const final;
     bool isPending() const final;
     void load(CachedResourceLoader&, const ResourceLoaderOptions&) final;
-    RefPtr<WebCore::Image> image(const RenderElement*, const FloatSize&, const GraphicsContext& destinationContext, bool isForFirstLine) const final;
+    ImageDrawResult draw(GraphicsContext&, const RenderElement&, const ImageDrawDescriptor&, const FloatRect& destination, const FloatRect& source, bool isForFirstLine) const final;
+    ImageDrawResult drawAsPattern(GraphicsContext&, const RenderElement&, const ImageDrawDescriptor&, const FloatRect& destination, const FloatRect& tile, const AffineTransform&, const FloatPoint& phase, const FloatSize& spacing, bool isForFirstLine) const final;
     bool currentFrameIsComplete(const RenderElement*) const final;
     bool knownToBeOpaque(const RenderElement&) const final;
-    FloatSize fixedSize(const RenderElement&) const final;
-    void didAddClient(RenderElement&) final { }
-    void didRemoveClient(RenderElement&) final { }
+    bool containsCurrentColor() const final;
+    bool canDrawAtSize(const RenderElement&, const FloatSize&) const final;
+    InterpolationQuality interpolationQualityForImageDraw(GraphicsContext&, const RenderElement&, ConcreteObjectSize, const void* layer, const LayoutSize&) const final;
+    NaturalDimensions naturalDimensions(const RenderElement&, const ImageSizingContext&) const final;
+    bool isAnimated() const override final;
+    bool hasAnimation() const override final;
+    void startAnimation() override final;
+    void stopAnimation() override final;
+    void clearAnimationOverride() override final;
+    void resetAnimation() override final;
+    bool hasHDRContent() const override final;
+    void sendInitialNotifications(ImageClient&, const Image& shownImage) const override final;
+    void didAddClient(ImageClient&) override final { updateIsClientOfInputs(); }
+    void didRemoveClient(ImageClient&) override final { updateIsClientOfInputs(); }
+    void updateIsClientOfInputs();
 
-    // CachedImageClient.
-    void imageChanged(WebCore::CachedImage*, const IntRect*) final;
+    friend class WrappingImageClient<CrossfadeImage>;
+    static constexpr bool wrapsImageUnchanged = false;
 
-    RefPtr<Image> m_from;
-    RefPtr<Image> m_to;
-    Progress m_progress;
-    bool m_isPrefixed;
+    void drawCrossfade(GraphicsContext&, const RenderElement&, ConcreteObjectSize, bool isForFirstLine) const;
+    void normalizePercentages();
 
-    // FIXME: Rather than caching and tracking the input image via WebCore::CachedImages, we should
-    // instead use a new, Style::Image specific notification, to allow correct tracking of
-    // nested images (e.g. one of the input images for a Style::CrossfadeImage is a Style::FilterImage
-    // where its input image is a Style::CachedImage).
-    CachedResourceHandle<WebCore::CachedImage> m_cachedFromImage;
-    CachedResourceHandle<WebCore::CachedImage> m_cachedToImage;
-    bool m_inputImagesAreReady;
+    decltype(auto) withInputs(NOESCAPE auto&&) const;
+    void forEachInput(NOESCAPE const auto&);
+
+    Variant<CrossfadeFunction, WebkitCrossfadeFunction> m_function;
+    CSS::NormalizedMixPercentages<Vector<double, 2>> m_normalizedPercentages;
+    bool m_isClientOfInputs { false };
 };
 
 } // namespace Style

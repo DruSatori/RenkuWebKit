@@ -1,17 +1,4 @@
 {
-    "TestAuthentication": {
-        "subtests": {
-            "/webkit/Authentication/authentication-request": {
-                "expected": {"gtk": {"status": ["FAIL", "PASS"]}}
-            },
-            "/webkit/Authentication/authentication-success": {
-                "expected": {
-                    "gtk@Release": {"status": ["PASS", "TIMEOUT"], "bug": "webkit.org/b/233509"},
-                    "wpe": {"status": ["PASS", "TIMEOUT", "FAIL"], "bug": "webkit.org/b/281822"}
-                }
-            }
-        }
-    },
     "TestBackForwardList": {
         "subtests": {
             "/webkit/BackForwardList/list-limit-and-cache": {
@@ -23,111 +10,6 @@
                 "expected": {
                     "all": {"status": ["PASS", "TIMEOUT"], "bug": "webkit.org/b/224175"}
                 }
-            },
-            "/webkit/WebKitWebView/session-state": {
-                "expected": {
-                    "wpe": {"status": ["FAIL", "PASS"], "bug": "webkit.org/b/264508"}
-                }
-            }
-        }
-    },
-    "TestWebKitAccessibility": {
-        "subtests": {
-            "/webkit/WebKitAccessibility/accessible/attributes": {
-                "expected": {"gtk": {"status": ["FAIL", "PASS", "TIMEOUT"], "bug": "webkit.org/b/246471"}}
-            },
-            "/webkit/WebKitAccessibility/accessible/children-changed": {
-                "expected": {"gtk": {"status": ["FAIL", "PASS", "TIMEOUT"], "bug": "webkit.org/b/246471"}}
-            },
-            "/webkit/WebKitAccessibility/accessible/basic-hierarchy": {
-                "expected": {"gtk": {"status": ["FAIL", "PASS", "TIMEOUT"], "bug": "webkit.org/b/246471"}}
-            },
-            "/webkit/WebKitAccessibility/text/state-changed": {
-                "expected": {"gtk": {"status": ["FAIL", "TIMEOUT"], "bug": "webkit.org/b/256557"}}
-            },
-            "/webkit/WebKitAccessibility/accessible/event-listener": {
-                "expected": {"gtk": {"status": ["FAIL", "TIMEOUT"], "bug": "webkit.org/b/273682"}}
-            },
-            "/webkit/WebKitAccessibility/selection/listbox": {
-                "expected": {"gtk": {"status": ["FAIL", "TIMEOUT"], "bug": "webkit.org/b/273682"}}
-            },
-            "/webkit/WebKitAccessibility/value/basic": {
-                "expected": {"gtk": {"status": ["FAIL", "TIMEOUT"], "bug": "webkit.org/b/273682"}}
-            },
-            "/webkit/WebKitAccessibility/accessible/list-markers": {
-                "expected": {"gtk": {"status": ["FAIL", "TIMEOUT"], "bug": "webkit.org/b/273682"}}
-            },
-            "/webkit/WebKitAccessibility/accessible/state": {
-                "expected": {"gtk": {"status": ["FAIL", "TIMEOUT"], "bug": "webkit.org/b/273682"}}
-            },
-            "/webkit/WebKitAccessibility/document/load-events": {
-                "expected": {"gtk": {"status": ["FAIL", "TIMEOUT"], "bug": "webkit.org/b/273682"}}
-            },
-            "/webkit/WebKitAccessibility/hyperlink/basic": {
-                "expected": {"gtk": {"status": ["FAIL", "PASS", "TIMEOUT"], "bug": "webkit.org/b/273682"}}
-            },
-            "/webkit/WebKitAccessibility/accessible/state-changed": {
-                "expected": {"gtk": {"status": ["FAIL", "TIMEOUT"], "bug": "webkit.org/b/279009"}}
-            },
-            "/webkit/WebKitAccessibility/accessible/state-changed/focus": {
-                "expected": {"gtk": {"status": ["FAIL", "TIMEOUT"], "bug": "webkit.org/b/279009"}}
-            },
-            "/webkit/WebKitAccessibility/component/hit-test": {
-                "expected": {"gtk": {"status": ["FAIL", "TIMEOUT"], "bug": "webkit.org/b/279009"}}
-            },
-            "/webkit/WebKitAccessibility/component/scroll-to": {
-                "expected": {"gtk": {"status": ["FAIL", "TIMEOUT"], "bug": "webkit.org/b/279009"}}
-            },
-            "/webkit/WebKitAccessibility/text/basic": {
-                "expected": {"gtk": {"status": ["FAIL", "TIMEOUT"], "bug": "webkit.org/b/279009"}}
-            },
-            "/webkit/WebKitAccessibility/text/surrogate-pair": {
-                "expected": {"gtk": {"status": ["FAIL", "TIMEOUT"], "bug": "webkit.org/b/279009"}}
-            },
-            "/webkit/WebKitAccessibility/text/iterator": {
-                "expected": {"gtk": {"status": ["FAIL", "TIMEOUT"], "bug": "webkit.org/b/279009"}}
-            },
-            "/webkit/WebKitAccessibility/text/extents": {
-                "expected": {"gtk": {"status": ["FAIL", "TIMEOUT"], "bug": "webkit.org/b/279009"}}
-            },
-            "/webkit/WebKitAccessibility/text/selections": {
-                "expected": {"gtk": {"status": ["FAIL", "TIMEOUT"], "bug": "webkit.org/b/279009"}}
-            },
-            "/webkit/WebKitAccessibility/text/attributes": {
-                "expected": {"gtk": {"status": ["FAIL", "TIMEOUT"], "bug": "webkit.org/b/279009"}}
-            },
-            "/webkit/WebKitAccessibility/text/replaced-objects": {
-                "expected": {"gtk": {"status": ["FAIL", "TIMEOUT"], "bug": "webkit.org/b/279009"}}
-            },
-            "/webkit/WebKitAccessibility/text/list-markers": {
-                "expected": {"gtk": {"status": ["FAIL", "TIMEOUT"], "bug": "webkit.org/b/279009"}}
-            },
-            "/webkit/WebKitAccessibility/action/basic": {
-                "expected": {"gtk": {"status": ["FAIL", "TIMEOUT"], "bug": "webkit.org/b/279009"}}
-            },
-            "/webkit/WebKitAccessibility/image/basic": {
-                "expected": {"gtk": {"status": ["FAIL", "TIMEOUT"], "bug": "webkit.org/b/279009"}}
-            },
-            "/webkit/WebKitAccessibility/table/basic": {
-                "expected": {"gtk": {"status": ["FAIL", "TIMEOUT"], "bug": "webkit.org/b/279009"}}
-            },
-            "/webkit/WebKitAccessibility/collection/get-matches": {
-                "expected": {"gtk": {"status": ["FAIL", "TIMEOUT"], "bug": "webkit.org/b/279009"}}
-            },
-            "/webkit/WebKitAccessibility/accessible/ignored-objects": {
-                "expected": {"gtk": {"status": ["SKIP"], "bug": "webkit.org/b/279009"}}
-	    },
-            "/webkit/WebKitAccessibility/hypertext/basic": {
-                "expected": {"gtk": {"status": ["SKIP"], "bug": "webkit.org/b/279009"}}
-	    },
-            "/webkit/WebKitAccessibility/document/basic": {
-                "expected": {"gtk": {"status": ["SKIP"], "bug": "webkit.org/b/279009"}}
-	    },
-            "/webkit/WebKitAccessibility/selection/menulist": {
-                "expected": {"gtk": {"status": ["SKIP"], "bug": "webkit.org/b/279009"}}
-	    },
-            "afterAll": {
-                "expected": {"gtk": {"status": ["CRASH", "PASS"], "bug": "webkit.org/b/273682"}}
             }
         }
     },
@@ -148,13 +30,6 @@
             },
             "/webkit/WebKitFaviconDatabase/get-page-icons": {
                 "expected": {"gtk": {"status": ["FAIL", "PASS"], "bug": "webkit.org/b/311105"}}
-            }
-        }
-    },
-    "TestWebKitFindController": {
-        "subtests": {
-            "/webkit/WebKitFindController/getters": {
-                "expected": {"gtk": {"status": ["FAIL", "PASS"]}}
             }
         }
     },
@@ -179,18 +54,8 @@
             "/webkit/WebKitWebView/fullscreen": {
                 "expected": {"gtk": {"status": ["SKIP"], "bug": "webkit.org/b/248203"}}
             },
-            "/webkit/WebKitWebView/cut-copy-paste/editable": {
-                "expected": {"gtk": {"status": ["FAIL", "PASS"], "bug": "webkit.org/b/263417"}}
-            }
-        }
-    },
-    "TestWebViewEditor": {
-        "subtests": {
-            "/webkit/WebKitWebView/cut-copy-paste/editable": {
-                "expected": {"gtk": {"status": ["FAIL", "PASS", "TIMEOUT"], "bug": "webkit.org/b/263417"}}
-            },
-            "/webkit/WebKitWebView/cut-copy-paste/non-editable": {
-                "expected": {"gtk": {"status": ["FAIL", "TIMEOUT"], "bug": "webkit.org/b/285908"}}
+            "/webkit/WebKitWebView/fullscreen-web-process-terminated": {
+                "expected": {"gtk": {"status": ["SKIP"], "bug": "webkit.org/b/248203"}}
             }
         }
     },
@@ -198,12 +63,14 @@
         "expected": {"all": {"slow": true}}
     },
     "TestInspectorServer": {
-        "subtests": {
-           "/webkit/WebKitWebInspectorServer/test-page-list": {
-              "expected": {"gtk": {"status": ["FAIL", "PASS"], "bug": "webkit.org/b/216646"}}
-           }
-        },
         "expected": {"all": {"slow": true}}
+    },
+    "TestAutomationSession": {
+        "subtests": {
+            "/webkit/WebKitAutomationSession/request-session": {
+                "expected": {"all": {"slow": true }}
+            }
+        }
     },
     "TestLoaderClient": {
         "subtests": {
@@ -219,34 +86,25 @@
             },
             "RunLoopObserver.CrossThread_MultipleScheduleAttempts": {
                 "expected": {"all": {"status": ["FAIL", "PASS"], "bug": "webkit.org/b/315297"}}
+            },
+            "RunLoopObserver.CrossThread_ScheduleOnSecondaryLoopFromMainThread": {
+                "expected": {"all": {"status": ["CRASH", "PASS"], "bug": "webkit.org/b/315297"}}
+            },
+            "RunLoopObserver.CrossThread_ScheduleOnSecondaryLoopFromSecondaryThread": {
+                "expected": {"all": {"status": ["CRASH", "PASS"], "bug": "webkit.org/b/315297"}}
+            },
+            "RunLoopObserver.CrossThread_TwoObserversOnDifferentLoops": {
+                "expected": {"all": {"status": ["CRASH", "PASS"], "bug": "webkit.org/b/315297"}}
+            },
+            "FontCascadeTest.ComplexTextRetainsSystemFallbackFonts": {
+                "expected": {"all": {"status": ["FAIL"], "bug": "webkit.org/b/323619"}}
             }
         }
     },
     "TestWebKit": {
         "subtests": {
-            "WebKit.NewFirstVisuallyNonEmptyLayoutForImages": {
-                "expected": {"gtk": {"status": ["FAIL", "PASS"], "bug": "webkit.org/b/85066"}}
-            },
-            "WebKit.SpacebarScrolling": {
-                "expected": {"gtk": {"status": ["FAIL"], "bug": "webkit.org/b/84961"}}
-            },
-            "WebKit.WKConnection": {
-                "expected": {"gtk": {"status": ["FAIL", "TIMEOUT"], "bug": "webkit.org/b/84959"}}
-            },
-            "WebKit.DidAssociateFormControls": {
-                "expected": {"gtk": {"status": ["TIMEOUT"], "bug": "webkit.org/b/120302"}}
-            },
             "WebKit.TerminateTwice": {
                 "expected": {"gtk": {"status": ["SKIP"], "bug": "webkit.org/b/121970"}}
-            },
-            "WebKit.FocusedFrameAfterCrash": {
-                "expected": {"gtk": {"status": ["TIMEOUT", "PASS"], "bug": "webkit.org/b/205336"}}
-            },
-            "WebKit.DOMWindowExtensionCrashOnReload": {
-                "expected": {"gtk": {"status": ["TIMEOUT", "PASS"], "bug": "webkit.org/b/254002"}}
-            },
-            "WebKit.GeolocationWatchMultiprocess": {
-                "expected": {"all": {"status": ["FAIL", "PASS"], "bug": "webkit.org/b/254002"}}
             },
             "WebKit.LoadPageAfterCrash": {
                 "expected": {"wpe": {"slow": true}}
@@ -267,6 +125,12 @@
             "WTF_GUniquePtr.Basic": {
                 "expected": {"all@Debug": {"status": ["FAIL"], "bug": "webkit.org/b/319221"}}
             },
+            "WTF_ThreadSafeWeakPtr.GetRacingWithLastWeakReferenceRelease": {
+                "expected": {"all": {"status": ["FAIL", "PASS"]}}
+            },
+            "WTF_ThreadSafeWeakPtr.ControlBlockFreedUnderReader": {
+                "expected": {"wpe:arm64": {"status": ["TIMEOUT", "PASS"]}}
+            },
             "ThreadMessage.MultipleSenders": {
                 "expected": {"all": {"slow": true, "bug": "webkit.org/b/246472" }}
             },
@@ -283,7 +147,7 @@
                 "expected": {"all": {"slow": true, "bug": "webkit.org/b/260029" }}
             },
             "WTF_Lock.ContendedLongSection": {
-                "expected": {"all": {"slow": true, "status": ["TIMEOUT", "PASS"], "bug": "webkit.org/b/260029" }}
+                "expected": {"all": {"slow": true, "bug": "webkit.org/b/260029" }}
             },
             "WTF_Lock.ManyContendedShortSections": {
                 "expected": {"all": {"slow": true, "bug": "webkit.org/b/260029" }}
@@ -307,7 +171,7 @@
                 "expected": {"all": {"slow": true, "bug": "webkit.org/b/259945" }}
             },
             "WTF_ParkingLot.UnparkOneFiftyThenFiftyAllFast": {
-                "expected": {"all": {"slow": true, "bug": "webkit.org/b/259945" }}
+                "expected": {"all": {"slow": true, "status": ["TIMEOUT", "PASS"], "bug": "webkit.org/b/259945" }}
             },
             "WTF_ParkingLot.UnparkOneHundredFast": {
                 "expected": {"all": {"slow": true, "status": ["TIMEOUT", "PASS"], "bug": "webkit.org/b/259945" }}
@@ -326,15 +190,6 @@
             },
             "WTF_WorkQueue.DestroyDispatchedOnDispatchQueue": {
                 "expected": {"all": {"slow": true, "bug": "webkit.org/b/260211" }}
-            },
-            "WTF.clampSameSignIntegers": {
-                "expected": {"wpe:arm64": {"status": ["FAIL"], "bug": "webkit.org/b/309746"}}
-            },
-            "WTF.clampUnsignedToSigned": {
-                "expected": {"wpe:arm64": {"status": ["FAIL"], "bug": "webkit.org/b/309746"}}
-            },
-            "WTF.clampSignedToUnsigned": {
-                "expected": {"wpe:arm64": {"status": ["FAIL"], "bug": "webkit.org/b/309746"}}
             }
         }
     },
@@ -367,11 +222,7 @@
     "TestWebKitPolicyClient": {
         "subtests": {
             "/webkit/WebKitPolicyClient/autoplay-policy": {
-                "expected": {"gtk": {"status": ["TIMEOUT", "PASS"], "bug": "webkit.org/b/222091"},
-                             "wpe": {"status": ["PASS", "FAIL", "TIMEOUT"], "bug": "webkit.org/b/281986"}}
-            },
-            "/webkit/WebKitPolicyClient/new-window-policy": {
-                "expected": {"all": {"status": ["FAIL", "PASS"], "bug": "webkit.org/b/281812"}}
+                "expected": {"all": {"status": ["PASS", "TIMEOUT"], "bug": "webkit.org/b/222091"}}
             }
         }
     },
@@ -402,11 +253,11 @@
     },
     "TestWebProcessExtensions": {
         "subtests": {
-            "/webkit/WebKitWebProcessExtension/dom-document-title": {
-                "expected": {"gtk": {"status": ["FAIL", "PASS"]}}
-            },
             "/webkit/WebKitWebProcessExtension/page-id": {
-                "expected": {"all": {"status": ["FAIL", "PASS"], "bug": "webkit.org/b/264505"}}
+                "expected": {
+                    "all": {"status": ["FAIL", "PASS"], "bug": "webkit.org/b/264505"},
+                    "wpe:arm64": {"status": ["FAIL", "PASS", "TIMEOUT"], "bug": "webkit.org/b/264505"}
+                }
             },
             "/webkit/WebKitWebProcessExtension/user-messages": {
                 "expected": {
@@ -423,9 +274,6 @@
         "subtests": {
             "/webkit/WebKitWebView/web-socket-client-side-certificate": {
                 "expected": {"all": {"status": ["CRASH", "TIMEOUT", "FAIL"], "bug": "webkit.org/b/307757"}}
-            },
-            "/webkit/WebKitWebView/web-socket-tls-errors": {
-                "expected": {"all": {"status": ["PASS", "FAIL"], "bug": "webkit.org/b/316365"}}
             }
         }
     },
@@ -449,29 +297,11 @@
             }
         }
     },
-    "TestGeolocationManager": {
-        "subtests": {
-            "/webkit/WebKitGeolocationManager/current-position": {
-                "expected": {"all": {"status": ["PASS", "TIMEOUT"], "bug": "webkit.org/b/281988"}}
-            }
-        }
-    },
-    "TestWebsiteData": {
-        "subtests": {
-            "/webkit/WebKitWebsiteData/configuration": {
-                "expected": {"all" : { "status": ["PASS", "FAIL", "TIMEOUT"], "bug": "webkit.org/b/301570"}}
-            }
-        }
-    },
-    "TestInputMethodContext": {
-        "subtests": {
-            "/webkit/WebKitInputMethodContext/simple": {
-                "expected": {"gtk": {"status": ["PASS", "FAIL"], "bug": "webkit.org/b/318892"}}
-            }
-        }
-    },
     "TestMultiprocess": {
         "subtests": {
+            "/webkit/WebKitWebContext/sandboxed-prewarmed-process": {
+                "expected": {"all": {"slow": true}}
+            },
             "/webkit/WebKitWebContext/process-per-web-view": {
                 "expected": {"gtk": {"status": ["TIMEOUT", "FAIL"], "bug": "webkit.org/b/319955"}}
             }

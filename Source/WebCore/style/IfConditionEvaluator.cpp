@@ -39,8 +39,7 @@
 #include "StyleBuilder.h"
 #include "StyleCustomProperty.h"
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 auto IfConditionEvaluator::evaluate(CSSParserTokenRange branchCondition) -> Result
 {
@@ -53,8 +52,7 @@ auto IfConditionEvaluator::evaluate(CSSParserTokenRange branchCondition) -> Resu
     // https://drafts.csswg.org/css-values-5/#typedef-if-condition
 
     // Unsupported features (like size queries) evaluate to Unknown.
-    auto parserContext = MediaQueryParserContext { m_context };
-    auto condition = CQ::ContainerQueryParser::consumeCondition(branchCondition, parserContext);
+    auto condition = CQ::ContainerQueryParser::consumeCondition(branchCondition, m_context);
     if (!condition || !branchCondition.atEnd())
         return Result::Invalid;
 
@@ -122,5 +120,4 @@ MQ::EvaluationResult IfConditionEvaluator::evaluateFeature(const MQ::Feature& fe
     return feature.schema->evaluate(feature, context);
 }
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

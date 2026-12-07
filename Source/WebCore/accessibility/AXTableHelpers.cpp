@@ -48,9 +48,7 @@
 #include "StylePrimitiveNumericTypes+Evaluation.h"
 #include <queue>
 
-namespace WebCore {
-
-namespace AXTableHelpers {
+namespace WebCore::AXTableHelpers {
 
 using namespace HTMLNames;
 
@@ -176,7 +174,7 @@ bool tableSectionIndicatesAccessibleTable(HTMLTableSectionElement& sectionElemen
     return false;
 }
 
-static const Style::ComputedStyle* styleFrom(Element& element)
+NODELETE static const Style::ComputedStyle* styleFrom(Element& element)
 {
     if (auto* renderStyle = element.renderStyle())
         return renderStyle;
@@ -236,7 +234,7 @@ bool isDataTableWithTraversal(HTMLTableElement& tableElement, AXObjectCache& cac
         elementsToVisit.pop();
         bool rowIsAllTableHeaderCells = true;
         for (RefPtr currentElement = currentParent ? currentParent->firstElementChild() : nullptr; currentElement; currentElement = currentElement->nextElementSibling()) {
-            if (auto* tableSectionElement = dynamicDowncast<HTMLTableSectionElement>(currentElement.get())) {
+            if (RefPtr tableSectionElement = dynamicDowncast<HTMLTableSectionElement>(currentElement)) {
                 auto elementName = tableSectionElement->elementName();
                 if (elementName == ElementName::HTML_thead) {
                     if (topSectionIndicatesLayoutTable(tableSectionElement))
@@ -247,7 +245,7 @@ bool isDataTableWithTraversal(HTMLTableElement& tableElement, AXObjectCache& cac
                     ASSERT_WITH_MESSAGE(elementName == ElementName::HTML_tfoot, "table section elements should always have either thead, tbody, or tfoot tag");
                     firstFoot = firstFoot ? firstFoot : RefPtr { tableSectionElement };
                 }
-            } else if (auto* tableRow = dynamicDowncast<HTMLTableRowElement>(currentElement.get())) {
+            } else if (RefPtr tableRow = dynamicDowncast<HTMLTableRowElement>(currentElement)) {
                 firstRow = firstRow ? firstRow : RefPtr { tableRow };
 
                 rowCount += 1;
@@ -264,7 +262,7 @@ bool isDataTableWithTraversal(HTMLTableElement& tableElement, AXObjectCache& cac
                         alternatingRowColorCount++;
                     }
                 }
-            } else if (auto* cell = dynamicDowncast<HTMLTableCellElement>(currentElement.get())) {
+            } else if (RefPtr cell = dynamicDowncast<HTMLTableCellElement>(currentElement)) {
                 cellCount++;
 
                 bool isTHCell = cell->elementName() == ElementName::HTML_th;
@@ -390,6 +388,4 @@ bool isDataTableWithTraversal(HTMLTableElement& tableElement, AXObjectCache& cac
     return false;
 }
 
-} // namespace AXTableHelpers
-
-} // namespace WebCore
+} // namespace WebCore::AXTableHelpers

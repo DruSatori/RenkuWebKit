@@ -26,7 +26,7 @@
 #pragma once
 
 #include <JavaScriptCore/Weak.h>
-#include <JavaScriptCore/WeakImpl.h>
+#include <JavaScriptCore/WeakBlock.h>
 
 namespace JSC {
 
@@ -36,6 +36,15 @@ template<typename T> inline void Weak<T>::clear()
     if (!pointer)
         return;
     pointer->clear();
+    m_impl = nullptr;
+}
+
+template<typename T> inline void Weak<T>::clearConcurrently()
+{
+    auto* pointer = impl();
+    if (!pointer)
+        return;
+    pointer->clearConcurrently();
     m_impl = nullptr;
 }
 

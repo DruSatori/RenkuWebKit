@@ -59,7 +59,7 @@ public:
     void willDoProgrammaticScroll(const FloatPoint&);
     void currentScrollPositionChanged();
 
-    bool NODELETE isRubberBandInProgress() const;
+    NODELETE bool isRubberBandInProgress() const;
     void startRubberBandSnapBack();
     void rubberBandTargetOffsetDidChange();
 
@@ -77,7 +77,7 @@ public:
     void initScrollbars() final;
     String scrollbarStateForOrientation(ScrollbarOrientation) const final;
 
-    bool isPointInScrollbar(const FloatPoint& pointInReferenceLayer, CALayer *referenceLayer) const;
+    Vector<RetainPtr<CALayer>, 2> hitTestableScrollbarLayers() const final;
 
 private:
     void updateFromStateNode(const ScrollingStateScrollingNode&) final;
@@ -103,6 +103,7 @@ private:
     const Ref<ScrollerPairMac> m_scrollerPair;
 
     bool m_inMomentumPhase { false };
+    bool m_momentumBeganDuringCurrentRubberBand { false };
 
 #if HAVE(RUBBER_BANDING)
     std::optional<RubberbandingState> m_pendingRubberbandingState;

@@ -66,7 +66,7 @@ WI.ShaderProgram = class ShaderProgram extends WI.Object
                 || programType === ShaderProgram.ProgramType.Vertex;
         }
 
-        console.assert();
+        console.assert(false, contextType, programType);
         return false;
     }
 
@@ -84,7 +84,7 @@ WI.ShaderProgram = class ShaderProgram extends WI.Object
             return shaderType === ShaderProgram.ShaderType.Vertex;
         }
 
-        console.assert();
+        console.assert(false, programType, shaderType);
         return false;
     }
 
@@ -214,6 +214,15 @@ WI.ShaderProgram = class ShaderProgram extends WI.Object
 
         this._target.CanvasAgent.setShaderProgramHighlighted(this._identifier, false);
     }
+
+    nameChanged(name)
+    {
+        // Called from WI.CanvasManager.
+
+        this._displayName = name || "";
+
+        this.dispatchEventToListeners(WI.ShaderProgram.Event.NameChanged);
+    }
 };
 
 WI.ShaderProgram.ProgramType = {
@@ -230,4 +239,5 @@ WI.ShaderProgram.ShaderType = {
 
 WI.ShaderProgram.Event = {
     DisabledChanged: "shader-program-disabled-changed",
+    NameChanged: "shader-program-name-changed",
 };

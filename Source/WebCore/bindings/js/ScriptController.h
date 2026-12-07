@@ -57,7 +57,6 @@ class RootObject;
 namespace WebCore {
 
 class CachedScriptFetcher;
-class HTMLDocument;
 class Node;
 class HTMLPlugInElement;
 class LoadableModuleScript;
@@ -79,7 +78,7 @@ enum class ReasonForCallingCanExecuteScripts : uint8_t {
     NotAboutToExecuteScript
 };
 
-using ValueOrException = Expected<JSC::JSValue, ExceptionDetails>;
+using ValueOrException = std::expected<JSC::JSValue, ExceptionDetails>;
 
 class ScriptController final : public CanMakeWeakPtr<ScriptController>, public CanMakeCheckedPtr<ScriptController> {
     WTF_MAKE_TZONE_ALLOCATED(ScriptController);
@@ -103,8 +102,8 @@ public:
 
     using ResolveFunction = CompletionHandler<void(ValueOrException)>;
 
-    WEBCORE_EXPORT JSC::JSValue executeScriptIgnoringException(const String& script, JSC::SourceTaintedOrigin, bool forceUserGesture = false);
-    WEBCORE_EXPORT JSC::JSValue executeScriptInWorldIgnoringException(DOMWrapperWorld&, const String& script, JSC::SourceTaintedOrigin, bool forceUserGesture = false);
+    WEBCORE_EXPORT JSC::JSValue executeScriptIgnoringException(const String& script, JSC::SourceTaintedness, bool forceUserGesture = false);
+    WEBCORE_EXPORT JSC::JSValue executeScriptInWorldIgnoringException(DOMWrapperWorld&, const String& script, JSC::SourceTaintedness, bool forceUserGesture = false);
     WEBCORE_EXPORT JSC::JSValue executeUserAgentScriptInWorldIgnoringException(DOMWrapperWorld&, const String& script, bool forceUserGesture);
     WEBCORE_EXPORT ValueOrException executeUserAgentScriptInWorld(DOMWrapperWorld&, const String& script, bool forceUserGesture);
     WEBCORE_EXPORT void executeAsynchronousUserAgentScriptInWorld(DOMWrapperWorld&, RunJavaScriptParameters&&, ResolveFunction&&);
@@ -115,7 +114,7 @@ public:
     // This asserts that URL argument is a JavaScript URL.
     void executeJavaScriptURL(const URL&, const NavigationAction&, bool& didReplaceDocument);
 
-    static uint64_t NODELETE scriptExecutionCount();
+    NODELETE static uint64_t scriptExecutionCount();
 
     static void initializeMainThread();
 
@@ -146,8 +145,9 @@ public:
 
     void updateDocument();
 
-    void namedItemAdded(HTMLDocument*, const AtomString&) { }
-    void namedItemRemoved(HTMLDocument*, const AtomString&) { }
+    // Re-runs the runtime-enable conditions for interface members whose controlling quirk is resolved
+    // after the prototype may already have been created, and removes any that are no longer enabled.
+    void reevaluateQuirkDependentProperties();
 
     void clearScriptObjects();
     WEBCORE_EXPORT void cleanupScriptObjectsForPlugin(void*);
@@ -157,7 +157,7 @@ public:
     RefPtr<JSC::Bindings::Instance>  createScriptInstanceForWidget(Widget*);
     WEBCORE_EXPORT JSC::Bindings::RootObject* bindingRootObject();
     JSC::Bindings::RootObject* cacheableBindingRootObject();
-    JSC::Bindings::RootObject* existingCacheableBindingRootObject() const { return m_cacheableBindingRootObject.get(); }
+    JSC::Bindings::RootObject* existingCacheableBindingRootObject() const LIFETIME_BOUND { return m_cacheableBindingRootObject.get(); }
 
     WEBCORE_EXPORT Ref<JSC::Bindings::RootObject> createRootObject(void* nativeHandle);
 
@@ -187,7 +187,7 @@ private:
 
     void disconnectPlatformScriptObjects();
 
-    WEBCORE_EXPORT WindowProxy& NODELETE windowProxy();
+    NODELETE WEBCORE_EXPORT WindowProxy& windowProxy();
     WEBCORE_EXPORT JSWindowProxy& jsWindowProxy(DOMWrapperWorld&);
 
     WeakRef<LocalFrame> m_frame;
@@ -205,7 +205,7 @@ private:
     RefPtr<JSC::Bindings::RootObject> m_cacheableBindingRootObject;
     RootObjectMap m_rootObjects;
 #if PLATFORM(COCOA)
-    RetainPtr<WebScriptObject> m_windowScriptObject;
+    const RetainPtr<WebScriptObject> m_windowScriptObject;
 #endif
 
 };

@@ -28,11 +28,11 @@
 
 #include "InlineContentCache.h"
 #include "InlineFormattingContext.h"
+#include "LayoutIntegrationUtils.h"
 #include "StyleComputedStyle+GettersInlines.h"
 #include "StyleComputedStyle+InitialInlines.h"
 
-namespace WebCore {
-namespace Layout {
+namespace WebCore::Layout {
 
 struct TextOnlyLineBreakResult {
     InlineContentBreaker::IsEndOfLine isEndOfLine { InlineContentBreaker::IsEndOfLine::Yes };
@@ -43,7 +43,7 @@ struct TextOnlyLineBreakResult {
 };
 
 struct CandidateTextContent {
-    void NODELETE append(InlineLayoutUnit contentWidth)
+    NODELETE void append(InlineLayoutUnit contentWidth)
     {
         logicalWidth += contentWidth;
         ++endIndex;
@@ -62,7 +62,7 @@ InlineLayoutUnit TextOnlySimpleLineBuilder::measuredInlineTextItem(const InlineT
     return TextUtil::width(inlineTextItem, style.fontCascade(), inlineTextItem.start(), inlineTextItem.start() + 1, contentLogicalLeft);
 }
 
-static inline InlineItemPosition NODELETE placedInlineItemEnd(size_t layoutRangeStartIndex, size_t placedInlineItemCount, size_t overflowingContentLength, std::span<const InlineItem> inlineItemList)
+NODELETE static inline InlineItemPosition placedInlineItemEnd(size_t layoutRangeStartIndex, size_t placedInlineItemCount, size_t overflowingContentLength, std::span<const InlineItem> inlineItemList)
 {
     if (!overflowingContentLength)
         return { layoutRangeStartIndex + placedInlineItemCount };
@@ -72,7 +72,7 @@ static inline InlineItemPosition NODELETE placedInlineItemEnd(size_t layoutRange
     return { trailingInlineItemIndex, overflowingInlineTextItemLength - overflowingContentLength };
 }
 
-static inline bool NODELETE isLastLineWithInlineContent(InlineItemPosition placedContentEnd, size_t layoutRangeEndIndex)
+NODELETE static inline bool isLastLineWithInlineContent(InlineItemPosition placedContentEnd, size_t layoutRangeEndIndex)
 {
     return placedContentEnd.index == layoutRangeEndIndex && !placedContentEnd.offset;
 }
@@ -89,7 +89,7 @@ static inline bool consumeTrailingLineBreakIfApplicable(const TextOnlyLineBreakR
         return false;
     auto& trailingLineBreak = inlineItemList[trailingInlineItemIndex];
     ASSERT(trailingLineBreak.isLineBreak());
-    line.appendLineBreak(trailingLineBreak, trailingLineBreak.style());
+    line.appendLineBreak(trailingLineBreak);
     return true;
 }
 
@@ -171,11 +171,16 @@ std::optional<LineLayoutResult> TextOnlySimpleLineBuilder::placeSingleCharacterC
     ASSERT(lineInput.needsLayoutRange.start.index + 1 == lineInput.needsLayoutRange.end.index && !lineInput.needsLayoutRange.start.offset && !lineInput.needsLayoutRange.end.offset);
 
     auto lineRect = lineInput.initialLogicalRect;
-    auto contentWidth = inlineTextItem->width().value_or(0.f);
+    CheckedRef style = isFirstFormattedLineCandidate ? inlineTextItem->firstLineStyle() : inlineTextItem->style();
+    auto contentWidth = [&] {
+        if (auto width = inlineTextItem->width())
+            return *width;
+        return TextUtil::width(*inlineTextItem, style->fontCascade(), { });
+    }();
     Line::RunList singleRun;
-    singleRun.append({ Line::Run(*inlineTextItem, inlineTextItem->style(), { }, contentWidth) });
+    singleRun.append({ Line::Run(*inlineTextItem, { }, contentWidth) });
 
-    auto contentLeft = InlineFormattingUtils::horizontalAlignmentOffset(rootStyle(), contentWidth, lineRect.width(), { }, true);
+    auto contentLeft = InlineFormattingUtils::horizontalAlignmentOffset(protect(rootStyle()), contentWidth, lineRect.width(), { }, true);
     auto contentRight = contentLeft + contentWidth;
 
     return LineLayoutResult { lineInput.needsLayoutRange
@@ -296,7 +301,7 @@ InlineItemPosition TextOnlySimpleLineBuilder::placeNonWrappingInlineTextContent(
     }
 
     if (trailingLineBreakIndex && candidateContent.startIndex == candidateContent.endIndex) {
-        m_line.appendLineBreak(m_inlineItemList[*trailingLineBreakIndex], m_inlineItemList[*trailingLineBreakIndex].style());
+        m_line.appendLineBreak(m_inlineItemList[*trailingLineBreakIndex]);
         return { *trailingLineBreakIndex + 1, { } };
     }
 
@@ -490,13 +495,18 @@ InlineLayoutUnit TextOnlySimpleLineBuilder::availableWidth() const
     return (m_lineLogicalRect.width() + epsilon) - (!std::isnan(contentLogicalRight) ? contentLogicalRight : 0.f);
 }
 
-bool TextOnlySimpleLineBuilder::isEligibleForSimplifiedTextOnlyInlineLayoutByContent(const InlineContentCache::InlineItems& inlineItems, const PlacedFloats& placedFloats)
+bool TextOnlySimpleLineBuilder::isEligibleForSimplifiedTextOnlyInlineLayoutByContent(const InlineContentCache::InlineItems& inlineItems, const InlineLayoutState& inlineLayoutState)
 {
     if (inlineItems.isEmpty())
         return false;
     if (!inlineItems.hasTextAndLineBreakOnlyContent() || inlineItems.hasInlineBoxes() || inlineItems.requiresVisualReordering() || inlineItems.hasTextAutospace())
         return false;
-    if (!placedFloats.isEmpty())
+    // Text only layout takes the text style from the root.
+    if (inlineItems.hasTextWithStyleOfItsOwn())
+        return false;
+    if (!inlineLayoutState.placedFloats().isEmpty())
+        return false;
+    if (auto lineClamp = inlineLayoutState.parentBlockLayoutState().lineClamp(); lineClamp && !lineClamp->isLegacy)
         return false;
     return true;
 }
@@ -545,7 +555,8 @@ bool TextOnlySimpleLineBuilder::isEligibleForSimplifiedDisplayBuild(const Elemen
         return false;
 
     auto& rootStyle = rootBlockContainer.style();
-    if (rootStyle.textOverflow() != Style::ComputedStyle::initialTextOverflow())
+    CheckedRef styleForTruncation = rootBlockContainer.isAnonymous() ? IntegrationUtils::firstNonAnonymousAncestorStyle(rootBlockContainer) : rootStyle;
+    if (styleForTruncation->textOverflow() != Style::ComputedStyle::initialTextOverflow())
         return false;
     if (!rootStyle.writingMode().isHorizontal())
         return false;
@@ -557,5 +568,3 @@ bool TextOnlySimpleLineBuilder::isEligibleForSimplifiedDisplayBuild(const Elemen
 }
 
 }
-}
-

@@ -66,6 +66,7 @@ ALLOW_DEPRECATED_DECLARATIONS_BEGIN
 struct GeolocationRequestData {
     URL url;
     WebKit::FrameInfoData frameInfo;
+    WebCore::SecurityOriginData topOrigin;
     Function<void(bool)> completionHandler;
     RetainPtr<WKWebView> view;
 };
@@ -82,21 +83,21 @@ struct GeolocationRequestData {
 
 static void startUpdatingCallback(WKGeolocationManagerRef geolocationManager, const void* clientInfo)
 {
-    WKGeolocationProviderIOS *geolocationProvider = reinterpret_cast<WKGeolocationProviderIOS*>(const_cast<void*>(clientInfo));
+    WKGeolocationProviderIOS *geolocationProvider = (__bridge WKGeolocationProviderIOS *)clientInfo;
     ASSERT([geolocationProvider isKindOfClass:[WKGeolocationProviderIOS class]]);
     [geolocationProvider _startUpdating];
 }
 
 static void stopUpdatingCallback(WKGeolocationManagerRef geolocationManager, const void* clientInfo)
 {
-    WKGeolocationProviderIOS *geolocationProvider = reinterpret_cast<WKGeolocationProviderIOS*>(const_cast<void*>(clientInfo));
+    WKGeolocationProviderIOS *geolocationProvider = (__bridge WKGeolocationProviderIOS *)clientInfo;
     ASSERT([geolocationProvider isKindOfClass:[WKGeolocationProviderIOS class]]);
     [geolocationProvider _stopUpdating];
 }
 
 static void setEnableHighAccuracy(WKGeolocationManagerRef geolocationManager, bool enable, const void* clientInfo)
 {
-    WKGeolocationProviderIOS *geolocationProvider = reinterpret_cast<WKGeolocationProviderIOS*>(const_cast<void*>(clientInfo));
+    WKGeolocationProviderIOS *geolocationProvider = (__bridge WKGeolocationProviderIOS *)clientInfo;
     ASSERT([geolocationProvider isKindOfClass:[WKGeolocationProviderIOS class]]);
     [geolocationProvider _setEnableHighAccuracy:enable];
 }
@@ -147,7 +148,7 @@ static void setEnableHighAccuracy(WKGeolocationManagerRef geolocationManager, bo
     if (wrappedProcessPool.get()._coreLocationProvider) {
         _geolocationManager = protectedProcessPool->supplement<WebKit::WebGeolocationManagerProxy>();
         WKGeolocationProviderV1 providerCallback = {
-            { 1, self },
+            { 1, (__bridge const void*)self },
             startUpdatingCallback,
             stopUpdatingCallback,
             setEnableHighAccuracy
@@ -159,10 +160,11 @@ static void setEnableHighAccuracy(WKGeolocationManagerRef geolocationManager, bo
     return self;
 }
 
-- (void)decidePolicyForGeolocationRequestFromOrigin:(WebKit::FrameInfoData&&)frameInfo completionHandler:(Function<void(bool)>&&)completionHandler view:(WKWebView *)contentView
+- (void)decidePolicyForGeolocationRequestFromOrigin:(WebKit::FrameInfoData&&)frameInfo frameOrigin:(const WebCore::SecurityOriginData&)frameOrigin topOrigin:(const WebCore::SecurityOriginData&)topOrigin completionHandler:(Function<void(bool)>&&)completionHandler view:(WKWebView *)contentView
 {
-    WebCore::RegistrableDomain registrableDomain(frameInfo.securityOrigin);
-    GeolocationRequestData geolocationRequestData { [contentView URL], WTF::move(frameInfo), WTF::move(completionHandler), contentView };
+    WebCore::RegistrableDomain registrableDomain(frameOrigin);
+    URL requestingURL = frameInfo.request.url();
+    GeolocationRequestData geolocationRequestData { WTF::move(requestingURL), WTF::move(frameInfo), topOrigin, WTF::move(completionHandler), contentView };
     _requestsWaitingForCoreLocationAuthorization.append(WTF::move(geolocationRequestData));
     if (_coreLocationProvider) {
         // Step 1: ask the user if the app can use Geolocation.
@@ -209,7 +211,7 @@ static void setEnableHighAccuracy(WKGeolocationManagerRef geolocationManager, bo
     }
 
     auto policyListener = adoptNS([[WKWebAllowDenyPolicyListener alloc] initWithCompletionHandler:WTF::move(decisionHandler)]);
-    [[WKWebGeolocationPolicyDecider sharedPolicyDecider] decidePolicyForGeolocationRequestFromOrigin:WebCore::SecurityOriginData::fromURLWithoutStrictOpaqueness(request.url) requestingURL:request.url.createNSURL().get() view:request.view.get() listener:policyListener.get()];
+    [[WKWebGeolocationPolicyDecider sharedPolicyDecider] decidePolicyForGeolocationRequestFromOrigin:request.topOrigin requestingURL:request.url.createNSURL().get() view:request.view.get() listener:policyListener.get()];
 }
 
 - (void)geolocationAuthorizationDenied

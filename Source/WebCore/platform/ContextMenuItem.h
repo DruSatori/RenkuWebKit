@@ -34,7 +34,6 @@
 namespace WebCore {
 
 class ContextMenu;
-class Image;
 
 enum ContextMenuAction {
     ContextMenuItemTagNoAction,
@@ -194,31 +193,31 @@ class ContextMenuItem {
     WTF_MAKE_TZONE_ALLOCATED_EXPORT(ContextMenuItem, WEBCORE_EXPORT);
 public:
     WEBCORE_EXPORT ContextMenuItem(ContextMenuItemType, ContextMenuAction, const String&, ContextMenu* subMenu = nullptr);
-    WEBCORE_EXPORT ContextMenuItem(ContextMenuItemType, ContextMenuAction, const String&, bool enabled, bool checked, unsigned indentationLevel = 0);
+    NODELETE WEBCORE_EXPORT ContextMenuItem(ContextMenuItemType, ContextMenuAction, const String&, bool enabled, bool checked, unsigned indentationLevel = 0);
 
     WEBCORE_EXPORT ~ContextMenuItem();
 
-    void NODELETE setType(ContextMenuItemType);
-    WEBCORE_EXPORT ContextMenuItemType NODELETE type() const;
+    NODELETE void setType(ContextMenuItemType);
+    NODELETE WEBCORE_EXPORT ContextMenuItemType type() const;
 
-    void NODELETE setAction(ContextMenuAction);
-    WEBCORE_EXPORT ContextMenuAction NODELETE action() const;
+    NODELETE void setAction(ContextMenuAction);
+    NODELETE WEBCORE_EXPORT ContextMenuAction action() const;
 
-    void NODELETE setChecked(bool = true);
-    WEBCORE_EXPORT bool NODELETE checked() const;
+    NODELETE void setChecked(bool = true);
+    NODELETE WEBCORE_EXPORT bool checked() const;
 
-    void NODELETE setEnabled(bool = true);
-    WEBCORE_EXPORT bool NODELETE enabled() const;
+    NODELETE void setEnabled(bool = true);
+    NODELETE WEBCORE_EXPORT bool enabled() const;
 
-    void NODELETE setIndentationLevel(unsigned);
-    WEBCORE_EXPORT unsigned NODELETE indentationLevel() const;
+    NODELETE void setIndentationLevel(unsigned);
+    NODELETE WEBCORE_EXPORT unsigned indentationLevel() const;
 
     void setSubMenu(ContextMenu*);
 
     WEBCORE_EXPORT ContextMenuItem(ContextMenuAction, const String&, bool enabled, bool checked, const Vector<ContextMenuItem>& subMenuItems, unsigned indentationLevel = 0);
-    ContextMenuItem();
+    NODELETE ContextMenuItem();
 
-    bool NODELETE isNull() const;
+    NODELETE bool isNull() const;
 
     void setTitle(String&& title) { m_title = WTF::move(title); }
     void setTitle(const String& title) { m_title = title; }

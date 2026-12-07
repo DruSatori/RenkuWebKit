@@ -40,7 +40,7 @@ void JITStubRoutine::observeZeroRefCountImpl()
 }
 
 template<typename Func>
-void JITStubRoutine::runWithDowncast(const Func& function)
+void JITStubRoutine::runWithDowncast(NOESCAPE const Func& function)
 {
     switch (m_type) {
     case Type::JITStubRoutineType:
@@ -85,6 +85,15 @@ bool JITStubRoutine::reconcileWeakReferencesAtGCEnd(VM& vm)
     bool result = true;
     runWithDowncast([&](auto* derived) {
         result = derived->reconcileWeakReferencesAtGCEndImpl(vm);
+    });
+    return result;
+}
+
+bool JITStubRoutine::hasDeadWeakReferenceAtGCEnd(VM& vm) const
+{
+    bool result = false;
+    const_cast<JITStubRoutine*>(this)->runWithDowncast([&](const auto* derived) {
+        result = derived->hasDeadWeakReferenceAtGCEndImpl(vm);
     });
     return result;
 }

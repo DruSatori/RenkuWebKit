@@ -30,8 +30,7 @@
 #include <wtf/HashMap.h>
 #include <wtf/TZoneMalloc.h>
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 class ComputedStyle;
 class CustomProperty;
@@ -41,8 +40,8 @@ class CustomPropertyRegistry {
 public:
     CustomPropertyRegistry(Scope&);
 
-    const CSSRegisteredCustomProperty* get(const AtomString&) const;
-    bool isInherited(const AtomString&) const;
+    NODELETE const CSSRegisteredCustomProperty* get(const AtomString&) const;
+    NODELETE bool isInherited(const AtomString&) const;
 
     bool registerFromAPI(CSSRegisteredCustomProperty&&);
     void registerFromStylesheet(const StyleRuleProperty::Descriptor&);
@@ -54,20 +53,19 @@ public:
 
     enum class ViewportUnitDependency : bool { No, Yes };
     enum class ParseInitialValueError : uint8_t { NotComputationallyIndependent, DidNotParse };
-    static Expected<std::pair<RefPtr<const CustomProperty>, ViewportUnitDependency>, ParseInitialValueError> parseInitialValue(const Document&, const AtomString& propertyName, const CSSCustomPropertySyntax&, CSSParserTokenRange);
+    static std::expected<std::pair<RefPtr<const CustomProperty>, ViewportUnitDependency>, ParseInitialValueError> parseInitialValue(const Document&, const AtomString& propertyName, const CSSCustomPropertySyntax&, CSSParserTokenRange);
 
 private:
     void invalidate(const AtomString&);
     void notifyAnimationsOfCustomPropertyRegistration(const AtomString&);
 
-    Scope& m_scope;
+    const CheckedRef<Scope> m_scope;
 
-    UncheckedKeyHashMap<AtomString, UniqueRef<CSSRegisteredCustomProperty>> m_propertiesFromAPI;
-    UncheckedKeyHashMap<AtomString, UniqueRef<CSSRegisteredCustomProperty>> m_propertiesFromStylesheet;
+    HashMap<AtomString, UniqueRef<CSSRegisteredCustomProperty>> m_propertiesFromAPI;
+    HashMap<AtomString, UniqueRef<CSSRegisteredCustomProperty>> m_propertiesFromStylesheet;
 
     mutable std::unique_ptr<Style::ComputedStyle> m_initialValuePrototypeStyle;
     mutable bool m_hasInvalidPrototypeStyle { false };
 };
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

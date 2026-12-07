@@ -112,15 +112,15 @@ public:
 
     TriState strictEqual(const LazyJSValue& other) const;
     
-    uintptr_t NODELETE switchLookupValue(SwitchKind) const;
+    NODELETE uintptr_t switchLookupValue(SwitchKind) const;
 
-    void emit(CCallHelpers&, JSValueRegs, Plan&) const;
+    void emit(CCallHelpers&, GPRReg, Plan&) const;
     
     void dump(PrintStream&) const;
     void dumpInContext(PrintStream&, DumpContext*) const;
     
 private:
-    const StringImpl* NODELETE tryGetStringImpl() const;
+    NODELETE const StringImpl* tryGetStringImpl() const;
     
     union {
         FrozenValue* value;

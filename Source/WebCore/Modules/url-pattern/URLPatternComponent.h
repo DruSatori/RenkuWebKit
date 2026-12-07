@@ -26,6 +26,8 @@
 
 #pragma once
 
+#include <WebCore/URLPatternPartListMatcher.h>
+
 #include <optional>
 #include <wtf/UniqueRef.h>
 #include <wtf/Vector.h>
@@ -35,10 +37,9 @@ namespace WTF {
 class BumpPointerAllocator;
 }
 
-namespace JSC {
-namespace Yarr {
+namespace JSC::Yarr {
 struct BytecodePattern;
-} }
+}
 
 namespace WebCore {
 
@@ -52,12 +53,16 @@ struct URLPatternStringOptions;
 class URLPatternComponent {
 public:
     static ExceptionOr<URLPatternComponent> compile(StringView, EncodingCallbackType, const URLPatternStringOptions&);
+
+    static ExceptionOr<URLPatternComponent> compileWithoutRegExp(StringView, EncodingCallbackType, const URLPatternStringOptions&);
+    bool matchesWithoutRegExp(StringView input) const;
+
     const String& patternString() const LIFETIME_BOUND { return m_patternString; }
     bool hasRegexGroupsFromPartList() const { return m_hasRegexGroupsFromPartList; }
     bool matchSpecialSchemeProtocol() const;
     std::optional<Vector<unsigned>> componentExec(StringView) const;
     URLPatternComponentResult createComponentMatchResult(String&& input, const Vector<unsigned>& offsets) const;
-    URLPatternComponent();
+    NODELETE URLPatternComponent();
     ~URLPatternComponent();
     URLPatternComponent(URLPatternComponent&&);
     URLPatternComponent& operator=(URLPatternComponent&&);
@@ -69,9 +74,11 @@ private:
     };
 
     URLPatternComponent(String&&, std::optional<CompiledPattern>&&, Vector<String>&&, bool);
+    URLPatternComponent(String&&, std::optional<URLPatternPartListMatcher>&&, Vector<String>&&, bool);
 
     String m_patternString;
     std::optional<CompiledPattern> m_compiledPattern;
+    std::optional<URLPatternPartListMatcher> m_partListMatcher;
     Vector<String> m_groupNameList;
     bool m_hasRegexGroupsFromPartList { false };
 };

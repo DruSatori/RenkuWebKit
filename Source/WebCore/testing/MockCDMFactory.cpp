@@ -29,10 +29,11 @@
 #if ENABLE(ENCRYPTED_MEDIA)
 
 #include "InitDataRegistry.h"
-#include "ParsedContentType.h"
+#include "MIMEType.h"
 #include "SharedBuffer.h"
 #include <JavaScriptCore/ArrayBuffer.h>
 #include <algorithm>
+#include <wtf/Borrow.h>
 #include <wtf/NeverDestroyed.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/UUID.h>
@@ -44,7 +45,7 @@ namespace WebCore {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(MockCDM);
 
-static WeakHashSet<MockCDMFactory>& allMockFactories()
+NODELETE static WeakHashSet<MockCDMFactory>& allMockFactories()
 {
     static NeverDestroyed<WeakHashSet<MockCDMFactory>> factories;
     return factories;
@@ -111,7 +112,7 @@ void MockCDMFactory::addKeysToSessionWithID(const String& id, Vector<Ref<SharedB
         return;
 
     auto& value = addResult.iterator->value;
-    for (auto& key : keys)
+    for (auto& key : borrow(keys))
         value.append(WTF::move(key));
 }
 
@@ -160,8 +161,9 @@ std::optional<CDMSessionType> MockCDMFactory::sessionType(const String& id) cons
     return it->value;
 }
 
-void MockCDMFactory::setSupportedDataTypes(Vector<String>&& types)
+void MockCDMFactory::setSupportedDataTypes(Vector<String>&& typesMoveIn)
 {
+    const auto types = WTF::move(typesMoveIn);
     m_supportedDataTypes.clear();
     for (auto& type : types)
         m_supportedDataTypes.append(type);
@@ -224,11 +226,11 @@ bool MockCDM::supportsConfigurationWithRestrictions(const MediaKeySystemConfigur
     if (unsupportedVideoCodecs.isEmpty())
         return true;
 
-    for (const auto& capability : configuration.videoCapabilities) {
-        auto contentType = ParsedContentType::create(capability.contentType);
-        if (!contentType)
+    for (const auto& capability : borrow(configuration.videoCapabilities)) {
+        auto mimeType = MIMEType::parse(capability.contentType);
+        if (!mimeType)
             continue;
-        auto codecs = contentType->parameterValueForName("codecs"_s);
+        auto codecs = mimeType->parameter("codecs"_s);
         if (!codecs.isEmpty() && unsupportedVideoCodecs.contains(codecs))
             return false;
     }
@@ -433,8 +435,7 @@ void MockCDMInstanceSession::requestLicense(LicenseType licenseType, KeyGrouping
     factory->addKeysToSessionWithID(sessionID, WTF::move(keyIDs.value()));
     factory->setSessionType(sessionID, licenseType);
 
-    CString license { "license"_s };
-    callback(SharedBuffer::create(license.span()), sessionID, false, SuccessValue::Succeeded);
+    callback(SharedBuffer::create("license"_span8), sessionID, false, SuccessValue::Succeeded);
 }
 
 void MockCDMInstanceSession::updateLicense(const String& sessionID, LicenseType, Ref<SharedBuffer>&& response, LicenseUpdateCallback&& callback)
@@ -488,8 +489,7 @@ void MockCDMInstanceSession::loadSession(LicenseType, const String& sessionID, c
         });
     }
 
-    CString messageData { "session loaded"_s };
-    Message message { MessageType::LicenseRenewal, SharedBuffer::create(messageData.span()) };
+    Message message { MessageType::LicenseRenewal, SharedBuffer::create("session loaded"_span8) };
 
     callback(WTF::move(knownKeys), std::nullopt, WTF::move(message), SuccessValue::Succeeded, SessionLoadFailure::None);
 }
@@ -523,8 +523,7 @@ void MockCDMInstanceSession::removeSessionData(const String& id, LicenseType, Re
         return std::pair { WTF::move(key), KeyStatus::Released };
     });
 
-    CString message { "remove-message"_s };
-    callback(WTF::move(keyStatusVector), SharedBuffer::create(message.span()), SuccessValue::Succeeded);
+    callback(WTF::move(keyStatusVector), SharedBuffer::create("remove-message"_span8), SuccessValue::Succeeded);
 }
 
 void MockCDMInstanceSession::storeRecordOfKeyUsage(const String&)

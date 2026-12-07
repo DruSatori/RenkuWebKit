@@ -37,10 +37,9 @@
 #include <wtf/StdLibExtras.h>
 #include <wtf/text/StringToIntegerConversion.h>
 
-namespace WebCore {
-namespace CSSPropertyParserHelpers {
+namespace WebCore::CSSPropertyParserHelpers {
 
-// <random-ua-ident> = ua- PROPERTY [ - INDEX ]?, where INDEX is 1-based. Returns nullopt when the
+// <random-ua-ident> = ua- [ early- ]? PROPERTY [ - INDEX ]?, where INDEX is 1-based. Returns nullopt when the
 // ident does not name a known property, which makes the whole <random-key> invalid.
 // FIXME: § 9.4.1 also spells an in-custom-function form, ua-FUNCTIONNAME-PROPERTY[-INDEX]. Both names
 // can contain hyphens, so splitting it is ambiguous; see https://github.com/w3c/csswg-drafts/issues/14330
@@ -48,19 +47,32 @@ static std::optional<Variant<CSSCalc::Random::Key::PropertyScoped, CSSCalc::Rand
 {
     auto body = ident.substring(3);
 
+    bool early = startsWithLettersIgnoringASCIICase(body, "early-"_s);
+    if (early)
+        body = body.substring(6);
+
+    auto scopedProperty = [&](StringView name) -> std::optional<CSSCalc::RandomScopedProperty> {
+        if (isCustomPropertyName(name))
+            return CSSCalc::RandomScopedProperty { name.toAtomString(), CSSCalc::RandomFunction::Random, early };
+        auto property = cssPropertyID(name);
+        if (property == CSSPropertyID::Invalid)
+            return std::nullopt;
+        return CSSCalc::RandomScopedProperty { property, CSSCalc::RandomFunction::Random, early };
+    };
+
     if (auto lastHyphen = body.reverseFind('-'); lastHyphen != notFound) {
         if (auto index = parseInteger<unsigned>(body.substring(lastHyphen + 1)); index >= 1) {
-            auto property = cssPropertyID(body.left(lastHyphen));
-            if (property == CSSPropertyInvalid)
+            auto property = scopedProperty(body.left(lastHyphen));
+            if (!property)
                 return { };
-            return { CSSCalc::Random::Key::PropertyIndexScoped { CSSCalc::RandomScopedProperty { property, nullAtom() }, *index - 1 } };
+            return { CSSCalc::Random::Key::PropertyIndexScoped { WTF::move(*property), *index - 1 } };
         }
     }
 
-    auto property = cssPropertyID(body);
-    if (property == CSSPropertyInvalid)
+    auto property = scopedProperty(body);
+    if (!property)
         return { };
-    return { CSSCalc::Random::Key::PropertyScoped { CSSCalc::RandomScopedProperty { property, nullAtom() } } };
+    return { CSSCalc::Random::Key::PropertyScoped { WTF::move(*property) } };
 }
 
 std::optional<CSSCalc::Random::Sharing> consumeUnresolvedRandomKey(CSSParserTokenRange& tokens, CSS::PropertyParserState& state, const RandomKeySource& source, NOESCAPE const Function<unsigned()>& consumeIndex)
@@ -68,7 +80,7 @@ std::optional<CSSCalc::Random::Sharing> consumeUnresolvedRandomKey(CSSParserToke
     // <random-key> = auto | <random-cache-key> | fixed <number [0,1]>
     // <random-cache-key> = <dashed-ident> || element-scoped || [ property-scoped | property-index-scoped | <random-ua-ident> ]
 
-    if (tokens.peek().id() == CSSValueFixed) {
+    if (tokens.peek().id() == CSSValueID::Fixed) {
         CSSParserTokenRangeGuard guard { tokens };
 
         tokens.consumeIncludingWhitespace();
@@ -93,7 +105,7 @@ std::optional<CSSCalc::Random::Sharing> consumeUnresolvedRandomKey(CSSParserToke
 
     // `auto` is a standalone <random-key> alternative (its scoping is chosen by the caller); it does not
     // combine with the <random-cache-key> keywords, so it is handled before the || loop below.
-    if (tokens.peek().id() == CSSValueAuto) {
+    if (tokens.peek().id() == CSSValueID::Auto) {
         tokens.consumeIncludingWhitespace();
         return CSSCalc::Random::Sharing { randomSharingAuto(source, consumeIndex()) };
     }
@@ -114,7 +126,7 @@ std::optional<CSSCalc::Random::Sharing> consumeUnresolvedRandomKey(CSSParserToke
     auto consumeElementScoped = [&] -> bool {
         if (key.elementScoped)
             return false;
-        if (tokens.peek().id() == CSSValueElementScoped) {
+        if (tokens.peek().id() == CSSValueID::ElementScoped) {
             tokens.consumeIncludingWhitespace();
             key.elementScoped = CSS::Keyword::ElementScoped { };
             return true;
@@ -125,14 +137,14 @@ std::optional<CSSCalc::Random::Sharing> consumeUnresolvedRandomKey(CSSParserToke
     auto consumeProperty = [&] -> bool {
         if (key.propertyScoped)
             return false;
-        if (tokens.peek().id() == CSSValuePropertyScoped) {
+        if (tokens.peek().id() == CSSValueID::PropertyScoped) {
             tokens.consumeIncludingWhitespace();
             // No index is consumed: property-scoped keys on the property alone, and taking an index here
             // would shift the index of any later `auto` or property-index-scoped in the same value.
             key.propertyScoped = CSSCalc::Random::Key::PropertyScoped { source.property };
             return true;
         }
-        if (tokens.peek().id() == CSSValuePropertyIndexScoped) {
+        if (tokens.peek().id() == CSSValueID::PropertyIndexScoped) {
             tokens.consumeIncludingWhitespace();
             key.propertyScoped = CSSCalc::Random::Key::PropertyIndexScoped { source.property, consumeIndex() };
             return true;
@@ -177,5 +189,4 @@ CSSCalc::RandomSharingAuto randomSharingAuto(const RandomKeySource& source, unsi
     };
 }
 
-} // namespace CSSPropertyParserHelpers
-} // namespace WebCore
+} // namespace WebCore::CSSPropertyParserHelpers

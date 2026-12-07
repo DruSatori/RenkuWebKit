@@ -43,13 +43,14 @@ namespace WebCore {
 class CSSStyleImageValue;
 class CachedImage;
 class CanvasPattern;
-class DestinationColorSpace;
+class ColorSpace;
 class GraphicsLayer;
 class HTMLCanvasElement;
 class HTMLImageElement;
 class HTMLVideoElement;
 class ImageBitmap;
 class NativeImage;
+class PlaceholderRenderingContextSource;
 class SVGImageElement;
 class WebGLObject;
 enum class PixelFormat : uint8_t;
@@ -60,10 +61,10 @@ class CanvasRenderingContext : public ScriptWrappable, public CanMakeWeakPtr<Can
 public:
     virtual ~CanvasRenderingContext();
 
-    static HashSet<CanvasRenderingContext*>& NODELETE instances() WTF_REQUIRES_LOCK(instancesLock());
-    static Lock& NODELETE instancesLock() WTF_RETURNS_LOCK(s_instancesLock);
+    NODELETE static HashSet<CanvasRenderingContext*>& instances() WTF_REQUIRES_LOCK(instancesLock());
+    NODELETE static Lock& instancesLock() WTF_RETURNS_LOCK(s_instancesLock);
 
-    WEBCORE_EXPORT void NODELETE ref() const;
+    NODELETE WEBCORE_EXPORT void ref() const;
     WEBCORE_EXPORT void deref() const;
 
     CanvasBase& canvasBase() const { return m_canvas; }
@@ -104,12 +105,20 @@ public:
     // for example because the canvas has no contents or an allocation failed.
     virtual RefPtr<NativeImage> surfaceBufferToNativeImage(SurfaceBuffer) = 0;
     virtual bool isSurfaceBufferTransparentBlack(SurfaceBuffer) const = 0;
-    bool NODELETE delegatesDisplay() const;
+    virtual bool delegatesDisplay() const { return false; }
     virtual RefPtr<GraphicsLayerContentsDisplayDelegate> layerContentsDisplayDelegate();
     virtual void setContentsToLayer(GraphicsLayer&);
+    virtual void clearContentsFromLayer() { }
 
     // Returns the drawing buffer and runs the compositing steps of transferToImageBitmap.
     virtual RefPtr<ImageBuffer> transferToImageBuffer();
+
+#if ENABLE(OFFSCREEN_CANVAS)
+    virtual bool commitToPlaceholder(PlaceholderRenderingContextSource&, const std::optional<IntRect>&) { return false; }
+#if USE(COORDINATED_GRAPHICS)
+    virtual bool hasDisplayBuffersForPlaceholder() const { return false; }
+#endif
+#endif
 
     bool hasActiveInspectorCanvasCallTracer() const { return m_hasActiveInspectorCanvasCallTracer; }
     void setHasActiveInspectorCanvasCallTracer(bool hasActiveInspectorCanvasCallTracer) { m_hasActiveInspectorCanvasCallTracer = hasActiveInspectorCanvasCallTracer; }
@@ -121,6 +130,7 @@ public:
     virtual void flushDeferredOperations() { }
 
     virtual bool compositingResultsNeedUpdating() const { return false; }
+    virtual bool hasFrameForPlaceholder() const { return true; }
     virtual bool needsPreparationForDisplay() const { return false; }
     // Swaps the current drawing buffer to display buffer.
     virtual void prepareForDisplay() { }
@@ -128,14 +138,15 @@ public:
     virtual std::optional<FramesPerSecond> preferredRenderingUpdateFramesPerSecond() const { return std::nullopt; }
 
     virtual PixelFormat pixelFormat() const;
-    virtual DestinationColorSpace colorSpace() const;
+    virtual ColorSpace colorSpace() const;
     virtual bool isOpaque() const;
-    virtual bool NODELETE willReadFrequently() const;
+    NODELETE virtual bool willReadFrequently() const;
     virtual std::optional<RenderingMode> renderingModeForTesting() const { return std::nullopt; }
 
 #if ENABLE(PIXEL_FORMAT_RGBA16F)
-    bool isHDR() const { return pixelFormat() == PixelFormat::RGBA16F; }
+    virtual bool isHDR() const { return allowExtendedColorSpace(pixelFormat()) == AllowExtendedColorSpace::Yes; }
     virtual void setDynamicRangeLimit(PlatformDynamicRangeLimit) { };
+    virtual RasterDrawingOptions drawingOptionsForDisplay() const { return { }; }
 #endif
     virtual std::optional<double> getEffectiveDynamicRangeLimitValue() const { return std::nullopt; };
 
@@ -143,10 +154,11 @@ public:
     bool isInPreparationForDisplayOrFlush() const { return m_isInPreparationForDisplayOrFlush; }
 
     void updateMemoryCost(size_t newMemoryCost) const;
-    size_t NODELETE memoryCost() const;
+    NODELETE size_t memoryCost() const;
 #if ENABLE(RESOURCE_USAGE)
-    size_t NODELETE externalMemoryCost() const;
+    NODELETE size_t externalMemoryCost() const;
 #endif
+    uint32_t owningThreadUID() const { return m_owningThreadUID; }
     bool isContextThread() const { return m_owningThreadUID == currentThreadID(); }
 
 protected:
@@ -162,13 +174,12 @@ protected:
     };
 
     explicit CanvasRenderingContext(CanvasBase&, Type);
-    bool NODELETE taintsOrigin(const CanvasPattern*);
-    bool NODELETE taintsOrigin(const CanvasBase*);
-    bool taintsOrigin(const CachedImage*);
+    NODELETE bool taintsOrigin(const CanvasPattern*);
+    bool taintsOrigin(const CanvasBase*);
     bool taintsOrigin(const HTMLImageElement*);
     bool taintsOrigin(const SVGImageElement*);
     bool taintsOrigin(const HTMLVideoElement*);
-    bool NODELETE taintsOrigin(const ImageBitmap*);
+    bool taintsOrigin(const ImageBitmap*);
     bool taintsOrigin(const URL&);
 
     template<class T> void checkOrigin(const T* arg)
@@ -177,7 +188,7 @@ protected:
             m_canvas->setOriginTainted();
     }
     void checkOrigin(const URL&);
-    void NODELETE checkOrigin(const CSSStyleImageValue&);
+    NODELETE void checkOrigin(const CSSStyleImageValue&);
 
     mutable std::atomic<size_t> m_memoryCost { 0 };
 

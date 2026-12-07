@@ -27,8 +27,7 @@
 
 #include <WebCore/StyleValueTypes.h>
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 // <'white-space-trim'> = none | discard-before || discard-after || discard-inner
 // https://drafts.csswg.org/css-text-4/#white-space-trim
@@ -60,7 +59,7 @@ struct WhiteSpaceTrim {
 
     constexpr bool isNone() const { return m_value.isEmpty(); }
 
-    template<typename... F> constexpr decltype(auto) switchOn(F&&... f) const
+    template<typename... F> constexpr decltype(auto) switchOn(NOESCAPE F&&... f) const
     {
         auto visitor = WTF::makeVisitor(std::forward<F>(f)...);
 
@@ -78,10 +77,9 @@ private:
 // MARK: - Conversion
 
 template<> struct CSSValueConversion<WhiteSpaceTrim> {
-    auto operator()(BuilderState&, const CSSValue&) -> WhiteSpaceTrim;
+    NODELETE WhiteSpaceTrim operator()(BuilderState&, const CSSValue&);
 };
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style
 
 DEFINE_VARIANT_LIKE_CONFORMANCE(WebCore::Style::WhiteSpaceTrim)

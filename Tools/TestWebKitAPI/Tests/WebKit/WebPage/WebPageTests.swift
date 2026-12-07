@@ -31,10 +31,8 @@ import Testing
 import WebKit_Private.WKWebViewPrivate
 @_spi(Private) import _WebKit_SwiftUI
 private import TestWebKitAPILibrary
-#if ENABLE_CXX_INTEROP
 private import WebKit_Private._WKWebsiteDataStoreConfiguration
 private import WebKit_Private.WKWebsiteDataStorePrivate
-#endif
 
 // MARK: Supporting test types
 
@@ -69,16 +67,6 @@ private class TestNavigationDecider: WebPage.NavigationDeciding {
     }
 }
 
-#if ENABLE_CXX_INTEROP && compiler(>=6.4) && !SWIFT_WEBKIT_TOOLCHAIN
-@MainActor
-private struct TrustingNavigationDecider: WebPage.NavigationDeciding {
-    mutating func decideAuthenticationChallengeDisposition(
-        for challenge: URLAuthenticationChallenge
-    ) async -> (URLSession.AuthChallengeDisposition, URLCredential?) {
-        (.useCredential, challenge.protectionSpace.serverTrust.map(URLCredential.init(trust:)))
-    }
-}
-
 extension WebPage.Configuration {
     fileprivate init(_ serverConfiguration: HTTPServer.Configuration, qualifiedServerTrustDebugEnabled: Bool = false) {
         self.init()
@@ -89,7 +77,6 @@ extension WebPage.Configuration {
         self.websiteDataStore = WKWebsiteDataStore._store(with: storeConfiguration)
     }
 }
-#endif // ENABLE_CXX_INTEROP && compiler(>=6.4) && !SWIFT_WEBKIT_TOOLCHAIN
 
 // MARK: Tests
 
@@ -113,10 +100,9 @@ struct WebPageTests {
         // FIXME: (283456) Make this test more comprehensive once Observation supports observing a stream of changes to properties.
     }
 
-    #if ENABLE_CXX_INTEROP && compiler(>=6.4) && !SWIFT_WEBKIT_TOOLCHAIN
     @Test
     func qualifiedServerTrust() async throws {
-        var server = HTTPServer(protocol: .httpsProxy) {
+        var server = try HTTPServer(protocol: .httpsProxy) {
             Route("/binding-link", headerFields: ["Link": "<https://webkit.org/2qwac>; rel=\"tls-certificate-binding\""]) {
                 "hi"
             }
@@ -132,7 +118,7 @@ struct WebPageTests {
 
         try await server.run { serverConfiguration in
             let configuration = WebPage.Configuration(serverConfiguration, qualifiedServerTrustDebugEnabled: true)
-            let page = WebPage(configuration: configuration, navigationDecider: TrustingNavigationDecider())
+            let page = WebPage(configuration: configuration, navigationDecider: NavigationDeciderAllowingAnyTLSCertificate())
 
             #expect(page.qualifiedServerTrust == nil)
 
@@ -143,7 +129,9 @@ struct WebPageTests {
 
             // The 2-QWAC is fetched after the navigation commits, so waiting for the navigation to finish
             // is not enough; this waits for the property to be observed changing.
-            _ = try await #require(changes.first { @Sendable in $0 })
+            for try await change in changes where change {
+                break
+            }
 
             let qualifiedServerTrust = try #require(page.qualifiedServerTrust)
             let serverTrust = try #require(page.serverTrust)
@@ -152,8 +140,16 @@ struct WebPageTests {
             // the same identity as the page itself.
             let qualifiedServerTrustKey = try #require(SecTrustCopyKey(qualifiedServerTrust))
             let serverKey = try #require(SecTrustCopyKey(serverTrust))
-            let qualifiedServerTrustKeyData = try #require(unsafe SecKeyCopyExternalRepresentation(qualifiedServerTrustKey, nil))
-            let serverKeyData = try #require(unsafe SecKeyCopyExternalRepresentation(serverKey, nil))
+            #if compiler(>=6.4)
+            // Called outside of `#require`, whose expansion turns the `nil` error argument into an unsafe closure parameter.
+            let qualifiedServerTrustKeyRepresentation = SecKeyCopyExternalRepresentation(qualifiedServerTrustKey, nil)
+            let serverKeyRepresentation = SecKeyCopyExternalRepresentation(serverKey, nil)
+            #else
+            let qualifiedServerTrustKeyRepresentation = unsafe SecKeyCopyExternalRepresentation(qualifiedServerTrustKey, nil)
+            let serverKeyRepresentation = unsafe SecKeyCopyExternalRepresentation(serverKey, nil)
+            #endif
+            let qualifiedServerTrustKeyData = try #require(qualifiedServerTrustKeyRepresentation)
+            let serverKeyData = try #require(serverKeyRepresentation)
             #expect(CFEqual(qualifiedServerTrustKeyData, serverKeyData))
 
             // Committing a response without a tls-certificate-binding link clears the 2-QWAC.
@@ -163,7 +159,6 @@ struct WebPageTests {
             #expect(page.qualifiedServerTrust == nil)
         }
     }
-    #endif // ENABLE_CXX_INTEROP && compiler(>=6.4) && !SWIFT_WEBKIT_TOOLCHAIN
 
     @Test
     func decidePolicyForNavigationActionFragment() async throws {

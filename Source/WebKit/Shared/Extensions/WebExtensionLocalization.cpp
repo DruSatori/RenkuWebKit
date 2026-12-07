@@ -32,6 +32,7 @@
 #include "WebExtension.h"
 #include "WebExtensionUtilities.h"
 #include <JavaScriptCore/RegularExpression.h>
+#include <wtf/Borrow.h>
 #include <wtf/Language.h>
 #include <wtf/text/StringBuilder.h>
 #include <wtf/text/StringToIntegerConversion.h>
@@ -66,32 +67,32 @@ WebExtensionLocalization::WebExtensionLocalization(WebExtension& webExtension)
 
     RefPtr defaultLocaleJSON = localizationJSONForWebExtension(webExtension, defaultLocaleString);
     if (!defaultLocaleJSON) {
-        RELEASE_LOG_DEBUG(Extensions, "No localization found for default locale %s", defaultLocaleString.utf8().data());
+        RELEASE_LOG_DEBUG(Extensions, "No localization found for default locale %s", makeUTF8CString(defaultLocaleString));
         loadRegionalLocalization(nullptr, nullptr, nullptr, emptyString(), emptyString());
         return;
     }
 
-    RELEASE_LOG_DEBUG(Extensions, "Loaded default locale %s", defaultLocaleString.utf8().data());
+    RELEASE_LOG_DEBUG(Extensions, "Loaded default locale %s", makeUTF8CString(defaultLocaleString));
 
     auto bestLocaleString = webExtension.bestMatchLocale();
     auto defaultLocaleComponents = parseLocale(defaultLocaleString);
     auto bestLocaleComponents = parseLocale(bestLocaleString);
     auto bestLocaleLanguageOnlyString = bestLocaleComponents.languageCode;
 
-    RELEASE_LOG_DEBUG(Extensions, "Best locale is %s", bestLocaleString.utf8().data());
+    RELEASE_LOG_DEBUG(Extensions, "Best locale is %s", makeUTF8CString(bestLocaleString));
 
     RefPtr<JSON::Object> languageJSON;
     if (!bestLocaleLanguageOnlyString.isEmpty() && bestLocaleLanguageOnlyString != defaultLocaleString) {
         languageJSON = localizationJSONForWebExtension(webExtension, bestLocaleLanguageOnlyString);
         if (languageJSON)
-            RELEASE_LOG_DEBUG(Extensions, "Loaded language-only locale %s", bestLocaleLanguageOnlyString.utf8().data());
+            RELEASE_LOG_DEBUG(Extensions, "Loaded language-only locale %s", makeUTF8CString(bestLocaleLanguageOnlyString));
     }
 
     RefPtr<JSON::Object> regionalJSON;
     if (bestLocaleString != bestLocaleLanguageOnlyString && bestLocaleString != defaultLocaleString) {
         regionalJSON = localizationJSONForWebExtension(webExtension, bestLocaleString);
         if (regionalJSON)
-            RELEASE_LOG_DEBUG(Extensions, "Loaded regional locale %s", bestLocaleString.utf8().data());
+            RELEASE_LOG_DEBUG(Extensions, "Loaded regional locale %s", makeUTF8CString(bestLocaleString));
     }
 
     loadRegionalLocalization(regionalJSON, languageJSON, defaultLocaleJSON, bestLocaleString);
@@ -155,7 +156,7 @@ RefPtr<JSON::Object> WebExtensionLocalization::localizedJSONforJSON(RefPtr<JSON:
     return newObject;
 }
 
-String WebExtensionLocalization::localizedStringForKey(String key, Vector<String> placeholders)
+String WebExtensionLocalization::localizedStringForKey(const String& keyString, const Vector<String>& placeholders)
 {
     if (placeholders.size() > 9)
         return emptyString();
@@ -163,9 +164,10 @@ String WebExtensionLocalization::localizedStringForKey(String key, Vector<String
     if (!m_localizationJSON || !m_localizationJSON->size())
         return emptyString();
 
+    StringView key = keyString;
     if (key.contains("__MSG_"_s)) {
-        key = key.substring(6, key.length());
-        key = key.substring(0, key.length() - 2);
+        key = key.substring(6);
+        key = key.left(key.length() - 2);
     }
 
     RefPtr localizationJSON = m_localizationJSON;
@@ -182,8 +184,8 @@ String WebExtensionLocalization::localizedStringForKey(String key, Vector<String
 
     RefPtr namedPlaceholders = jsonWithLowercaseKeys(stringJSON->getObject(placeholdersKey));
 
-    localizedString = stringByReplacingNamedPlaceholdersInString(localizedString, namedPlaceholders);
-    localizedString = stringByReplacingPositionalPlaceholdersInString(localizedString, placeholders);
+    localizedString = stringByReplacingNamedPlaceholdersInString(WTF::move(localizedString), namedPlaceholders);
+    localizedString = stringByReplacingPositionalPlaceholdersInString(WTF::move(localizedString), placeholders);
 
     localizedString = localizedString.impl()->replace("$$"_s, "$"_s);
 
@@ -213,7 +215,7 @@ RefPtr<JSON::Array> WebExtensionLocalization::localizedArrayForArray(RefPtr<JSON
     return newArray;
 }
 
-String WebExtensionLocalization::localizedStringForString(String sourceString)
+String WebExtensionLocalization::localizedStringForString(const String& sourceString)
 {
     String localizedString = sourceString;
 
@@ -260,7 +262,7 @@ Ref<JSON::Object> WebExtensionLocalization::predefinedMessages()
 {
     Ref predefinedMessages = JSON::Object::create();
 
-    auto createMessageKey = [](String messageValue) {
+    auto createMessageKey = [](const String& messageValue) {
         Ref object = JSON::Object::create();
         object->setString(messageKey, messageValue);
         return object;
@@ -289,9 +291,9 @@ Ref<JSON::Object> WebExtensionLocalization::predefinedMessages()
     return predefinedMessages;
 }
 
-String WebExtensionLocalization::stringByReplacingNamedPlaceholdersInString(String sourceString, RefPtr<JSON::Object> placeholders)
+String WebExtensionLocalization::stringByReplacingNamedPlaceholdersInString(String&& sourceString, RefPtr<JSON::Object> placeholders)
 {
-    String localizedString = sourceString;
+    String localizedString = WTF::move(sourceString);
 
     auto localizableStringRegularExpression = JSC::Yarr::RegularExpression("(?:[^$]|^)(\\$([A-Za-z0-9_@]+)\\$)"_s, { });
 
@@ -319,9 +321,9 @@ String WebExtensionLocalization::stringByReplacingNamedPlaceholdersInString(Stri
     return localizedString;
 }
 
-String WebExtensionLocalization::stringByReplacingPositionalPlaceholdersInString(String sourceString, Vector<String> placeholders)
+String WebExtensionLocalization::stringByReplacingPositionalPlaceholdersInString(String&& sourceString, const Vector<String>& placeholders)
 {
-    auto localizedString = sourceString;
+    auto localizedString = WTF::move(sourceString);
 
     auto localizableStringRegularExpression = JSC::Yarr::RegularExpression("(?:[^$]|^)(\\$([0-9]))"_s, { });
 
@@ -341,7 +343,7 @@ String WebExtensionLocalization::stringByReplacingPositionalPlaceholdersInString
 
         String replacement;
         if (keyInteger && placeholders.size() && *keyInteger <= placeholders.size() && keyInteger > 0)
-            replacement = placeholders[*keyInteger - 1];
+            replacement = borrow(placeholders)[*keyInteger - 1];
         else
             replacement = emptyString();
 

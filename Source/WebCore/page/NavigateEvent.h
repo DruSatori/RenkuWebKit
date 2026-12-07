@@ -33,6 +33,7 @@
 #include "EventInit.h"
 #include "JSValueInWrappedObject.h"
 #include "LocalDOMWindowProperty.h"
+#include "NavigateEventIdentifier.h"
 #include "NavigationDestination.h"
 #include "NavigationInterceptHandler.h"
 #include "NavigationNavigationType.h"
@@ -94,20 +95,21 @@ public:
     static Ref<NavigateEvent> create(JSC::JSGlobalObject&, const AtomString& type, Init&&);
     static Ref<NavigateEvent> create(RefPtr<DOMWrapperWorld>&&, const AtomString& type, Init&&, AbortController*);
 
+    NavigateEventIdentifier identifier() const { return m_identifier; }
     NavigationNavigationType navigationType() const { return m_navigationType; }
     void setNavigationType(NavigationNavigationType navigationType) { m_navigationType = navigationType; }
     bool canIntercept() const { return m_canIntercept; }
     bool userInitiated() const { return m_userInitiated; }
     bool hashChange() const { return m_hashChange; }
     bool hasUAVisualTransition() const { return m_hasUAVisualTransition; }
-    NavigationDestination& destination() { return m_destination; }
-    AbortSignal& signal() { return m_signal; }
-    DOMFormData* formData() { return m_formData.get(); }
+    NavigationDestination& destination() LIFETIME_BOUND { return m_destination; }
+    AbortSignal& signal() LIFETIME_BOUND { return m_signal; }
+    DOMFormData* formData() LIFETIME_BOUND { return m_formData.get(); }
     String downloadRequest() { return m_downloadRequest; }
-    JSC::JSValue info();
+    NODELETE JSC::JSValue info();
     void setInfo(JSC::JSGlobalObject&, JSC::JSValue);
     JSValueInWrappedObject& infoWrapper() LIFETIME_BOUND { return m_info; }
-    Element* sourceElement() { return m_sourceElement.get(); }
+    Element* sourceElement() LIFETIME_BOUND { return m_sourceElement.get(); }
 
     ExceptionOr<void> sharedChecks(Document&);
     ExceptionOr<void> intercept(Document&, NavigationInterceptOptions&&);
@@ -129,6 +131,7 @@ private:
     void potentiallyProcessScrollBehavior(Document&);
     void processScrollBehavior(Document&);
 
+    const NavigateEventIdentifier m_identifier { NavigateEventIdentifier::generate() };
     NavigationNavigationType m_navigationType;
     const Ref<NavigationDestination> m_destination;
     const Ref<AbortSignal> m_signal;
@@ -148,6 +151,6 @@ private:
     const RefPtr<AbortController> m_abortController;
 };
 
-WebCoreOpaqueRoot NODELETE root(NavigateEvent*);
+NODELETE WebCoreOpaqueRoot root(NavigateEvent*);
 
 } // namespace WebCore

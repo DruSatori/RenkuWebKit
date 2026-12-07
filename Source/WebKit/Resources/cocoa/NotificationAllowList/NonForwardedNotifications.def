@@ -1,6 +1,7 @@
 WK_NOTIFICATION_COMMENT("WebContent registers for these notifications but they are only posted in-process.")
 
 WK_NOTIFICATION_COMMENT("FIXME: Remove AX cache notifications once wildcard syntax is supported everywhere. See rdar://130683194.")
+WK_NOTIFICATION("AssistiveTouchMouseAlwaysShowSoftwareKeyboard.notification")
 WK_NOTIFICATION("com.apple.CFNetwork.CookiesChanged.*")
 WK_NOTIFICATION("com.apple.accessibility.cache.app.ax")
 WK_NOTIFICATION("com.apple.accessibility.cache.ast")
@@ -33,4 +34,5 @@ WK_NOTIFICATION("com.apple.coreservices.launchservices.session.*")
 WK_NOTIFICATION("com.apple.devicemanagementclient.skipKeyChanged")
 WK_NOTIFICATION("com.apple.neconfigurationchanged")
 WK_NOTIFICATION("com.apple.system.DirectoryService.InvalidateCache*")
+WK_NOTIFICATION("user.uid.501.com.apple.LaunchServices.database")
 WK_NOTIFICATION("user.uid.501.syslog.*")

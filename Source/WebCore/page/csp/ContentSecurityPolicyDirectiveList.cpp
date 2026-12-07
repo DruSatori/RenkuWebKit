@@ -32,6 +32,7 @@
 #include "HTTPParsers.h"
 #include "LocalFrameInlines.h"
 #include "SecurityContext.h"
+#include <wtf/Borrow.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/text/MakeString.h>
 #include <wtf/text/ParsingUtilities.h>
@@ -41,32 +42,32 @@ namespace WebCore {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(ContentSecurityPolicyDirectiveList);
 
-template<typename CharacterType> static bool NODELETE isDirectiveNameCharacter(CharacterType c)
+template<typename CharacterType> NODELETE static bool isDirectiveNameCharacter(CharacterType c)
 {
     return isASCIIAlphanumeric(c) || c == '-';
 }
 
-template<typename CharacterType> static bool NODELETE isDirectiveValueCharacter(CharacterType c)
+template<typename CharacterType> NODELETE static bool isDirectiveValueCharacter(CharacterType c)
 {
     return isASCIIWhitespace(c) || (c >= 0x21 && c <= 0x7e); // Whitespace + VCHAR
 }
 
-static inline bool NODELETE checkEval(ContentSecurityPolicySourceListDirective* directive)
+NODELETE static inline bool checkEval(ContentSecurityPolicySourceListDirective* directive)
 {
     return !directive || directive->allowEval();
 }
 
-static inline bool NODELETE checkTrustedEval(ContentSecurityPolicySourceListDirective* directive)
+NODELETE static inline bool checkTrustedEval(ContentSecurityPolicySourceListDirective* directive)
 {
     return !directive || directive->allowTrustedEval();
 }
 
-static inline bool NODELETE checkWasmEval(ContentSecurityPolicySourceListDirective* directive)
+NODELETE static inline bool checkWasmEval(ContentSecurityPolicySourceListDirective* directive)
 {
     return !directive || directive->allowWasmEval();
 }
 
-static inline bool NODELETE checkInline(ContentSecurityPolicySourceListDirective* directive)
+NODELETE static inline bool checkInline(ContentSecurityPolicySourceListDirective* directive)
 {
     return !directive || directive->allowInline();
 }
@@ -76,7 +77,7 @@ static inline bool checkUnsafeHashes(ContentSecurityPolicySourceListDirective* d
     return !directive || directive->allowUnsafeHashes(hashes);
 }
 
-static inline bool NODELETE checkNonParserInsertedScripts(ContentSecurityPolicySourceListDirective* directive, ParserInserted parserInserted)
+NODELETE static inline bool checkNonParserInsertedScripts(ContentSecurityPolicySourceListDirective* directive, ParserInserted parserInserted)
 {
     if (!directive)
         return true;
@@ -113,10 +114,7 @@ static inline bool checkFrameAncestors(ContentSecurityPolicySourceListDirective*
     if (!directive)
         return true;
     bool didReceiveRedirectResponse = false;
-    for (RefPtr current = frame.tree().parent(); current; current = current->tree().parent()) {
-        RefPtr localFrame = dynamicDowncast<LocalFrame>(*current);
-        if (!localFrame)
-            continue;
+    for (Ref localFrame : ancestorFrames<LocalFrame>(frame)) {
         URL origin = urlFromOrigin(protect(protect(localFrame->document())->securityOrigin()));
         if (!origin.isValid() || !directive->allows(origin, didReceiveRedirectResponse))
             return false;
@@ -129,7 +127,7 @@ static inline bool checkFrameAncestors(ContentSecurityPolicySourceListDirective*
     if (!directive)
         return true;
     bool didReceiveRedirectResponse = false;
-    for (auto& origin : ancestorOrigins) {
+    for (auto& origin : borrow(ancestorOrigins)) {
         URL originURL = urlFromOrigin(origin);
         if (!originURL.isValid() || !directive->allows(originURL, didReceiveRedirectResponse))
             return false;
@@ -638,13 +636,13 @@ void ContentSecurityPolicyDirectiveList::parseRequireTrustedTypesFor(ParsedDirec
 }
 
 template<class CSPDirectiveType>
-void ContentSecurityPolicyDirectiveList::setCSPDirective(ParsedDirective&& directive, std::unique_ptr<CSPDirectiveType>& existingDirective)
+void ContentSecurityPolicyDirectiveList::setCSPDirective(ParsedDirective&& directive, const std::unique_ptr<CSPDirectiveType>& existingDirective)
 {
     if (existingDirective) {
         m_policy->reportDuplicateDirective(directive.name);
         return;
     }
-    existingDirective = makeUnique<CSPDirectiveType>(*this, WTF::move(directive.name), WTF::move(directive.value));
+    lazyInitialize(existingDirective, makeUnique<CSPDirectiveType>(*this, WTF::move(directive.name), WTF::move(directive.value)));
 }
 
 void ContentSecurityPolicyDirectiveList::applySandboxPolicy(ParsedDirective&& directive)

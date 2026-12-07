@@ -29,27 +29,36 @@
 #if ENABLE(WEB_CODECS)
 
 #include "CSSStyleImageValue.h"
-#include "CachedImage.h"
+#include "CanvasImageSource+OriginClean.h"
+#include "CanvasImageSource+Usability.h"
 #include "ContextDestructionObserverInlines.h"
 #include "DOMRectReadOnly.h"
+#include "DrawableImage.h"
 #include "ExceptionOr.h"
 #include "HTMLCanvasElement.h"
 #include "HTMLImageElement.h"
 #include "HTMLVideoElement.h"
+#include "Image.h"
 #include "ImageBitmap.h"
 #include "ImageBuffer.h"
+#include "ImageOrientation.h"
 #include "JSDOMConvertDictionary.h"
 #include "JSDOMConvertSequences.h"
 #include "JSDOMPromiseDeferred.h"
 #include "JSPlaneLayout.h"
 #include "NativeImage.h"
+#include "ObjectSizeNegotiation.h"
 #include "OffscreenCanvas.h"
 #include "PixelBuffer.h"
 #include "SVGImageElement.h"
 #include "SecurityOrigin.h"
+#include "Settings.h"
 #include "VideoColorSpace.h"
+#include "VideoFrameImageSizing.h"
+#include "WebCodecsBufferTransfer.h"
 #include "WebCodecsVideoFrameAlgorithms.h"
 #include <JavaScriptCore/ConsoleTypes.h>
+#include <wtf/Borrow.h>
 #include <wtf/Seconds.h>
 #include <wtf/text/MakeString.h>
 
@@ -63,12 +72,12 @@
 
 namespace WebCore {
 
-static MediaTime NODELETE timestampToMediaTime(int64_t timestamp)
+NODELETE static MediaTime timestampToMediaTime(int64_t timestamp)
 {
     return MediaTime::createWithDouble(Seconds::fromMicroseconds(timestamp).value());
 }
 
-static int64_t NODELETE mediaTimeToTimestamp(MediaTime mediaTime)
+NODELETE static int64_t mediaTimeToTimestamp(MediaTime mediaTime)
 {
     return Seconds(mediaTime.toDouble()).microseconds();
 }
@@ -90,192 +99,192 @@ WebCodecsVideoFrame::~WebCodecsVideoFrame()
         return;
     if (RefPtr context = scriptExecutionContext()) {
         context->postTask([](auto& context) {
-            context.addConsoleMessage(MessageSource::JS, MessageLevel::Warning, "A VideoFrame was destroyed without having been closed explicitly"_s);
+            context.addConsoleMessage(MessageSource::Media, MessageLevel::Warning, "A VideoFrame was destroyed without having been closed explicitly"_s);
         });
     }
 }
 
-// https://html.spec.whatwg.org/multipage/canvas.html#check-the-usability-of-the-image-argument
-static std::optional<Exception> checkImageUsability(ScriptExecutionContext& context, const WebCodecsVideoFrame::CanvasImageSource& source)
-{
-    return WTF::switchOn(source,
-        [&](const Ref<HTMLImageElement>& imageElement) -> std::optional<Exception> {
-            if (!imageElement->originClean(protect(*context.securityOrigin())))
-                return Exception { ExceptionCode::SecurityError, "Image element is tainted"_s };
-
-            RefPtr image = imageElement->cachedImage() ? protect(imageElement->cachedImage())->image() : nullptr;
-            if (!image)
-                return Exception { ExceptionCode::InvalidStateError,  "Image element has no data"_s };
-            if (!image->width() || !image->height())
-                return Exception { ExceptionCode::InvalidStateError,  "Image element has a bad size"_s };
-            return { };
-        },
-        [](const Ref<SVGImageElement>& imageElement) -> std::optional<Exception> {
-            if (imageElement->renderingTaintsOrigin())
-                return Exception { ExceptionCode::SecurityError, "Image element is tainted"_s };
-
-            RefPtr image = imageElement->cachedImage() ? protect(imageElement->cachedImage())->image() : nullptr;
-            if (!image)
-                return Exception { ExceptionCode::InvalidStateError,  "Image element has no data"_s };
-            if (!image->width() || !image->height())
-                return Exception { ExceptionCode::InvalidStateError,  "Image element has a bad size"_s };
-            return { };
-        },
-        [&](const Ref<CSSStyleImageValue>& cssImage) -> std::optional<Exception> {
-            ASSERT_UNUSED(cssImage, !cssImage->isLoadedFromOpaqueSource());
-            return Exception { ExceptionCode::SecurityError, "Image element is tainted"_s };
-        },
-#if ENABLE(VIDEO)
-        [&](const Ref<HTMLVideoElement>& video) -> std::optional<Exception> {
-            RefPtr origin = context.securityOrigin();
-            if (video->taintsOrigin(*origin))
-                return Exception { ExceptionCode::SecurityError, "Video element is tainted"_s };
-
-            auto readyState = video->readyState();
-            if (readyState < HTMLMediaElement::HAVE_CURRENT_DATA)
-                return Exception { ExceptionCode::InvalidStateError,  "Video element has no data"_s };
-            return { };
-        },
-#endif
-        [](const Ref<HTMLCanvasElement>& canvas) -> std::optional<Exception> {
-            if (!canvas->originClean())
-                return Exception { ExceptionCode::SecurityError, "Image element is tainted"_s };
-
-            auto size = canvas->size();
-            if (!size.width() || !size.height())
-                return Exception { ExceptionCode::InvalidStateError,  "Input canvas has a bad size"_s };
-            return { };
-        },
-#if ENABLE(OFFSCREEN_CANVAS)
-        [](const Ref<OffscreenCanvas>& canvas) -> std::optional<Exception> {
-            if (!canvas->originClean())
-                return Exception { ExceptionCode::SecurityError, "Image element is tainted"_s };
-
-            if (!canvas->width() || !canvas->height())
-                return Exception { ExceptionCode::InvalidStateError,  "Input canvas has a bad size"_s };
-            return { };
-        },
-#endif
-        [](const Ref<ImageBitmap>& image) -> std::optional<Exception> {
-            if (image->isDetached())
-                return Exception { ExceptionCode::InvalidStateError,  "Input ImageBitmap is detached"_s };
-
-            if (!image->originClean())
-                return Exception { ExceptionCode::SecurityError,  "Input ImageBitmap is tainted"_s };
-            return { };
-        }
-    );
-}
-
+// https://w3c.github.io/webcodecs/#dom-videoframe-videoframe
 ExceptionOr<Ref<WebCodecsVideoFrame>> WebCodecsVideoFrame::create(ScriptExecutionContext& context, CanvasImageSource&& source, Init&& init)
 {
-    if (auto exception = checkImageUsability(context, source))
-        return WTF::move(*exception);
+    return WTF::switchOn(WTF::move(source), [&](auto&& image) -> ExceptionOr<Ref<WebCodecsVideoFrame>> {
+        // 1. Check the usability of the image argument. If this throws an exception or returns
+        //    bad, then throw an InvalidStateError DOMException.
+        if (!isUsable(image.get()))
+            return Exception { ExceptionCode::InvalidStateError, "Image is not usable"_s };
 
-    return WTF::switchOn(WTF::move(source),
-        [&](Ref<HTMLImageElement>&& imageElement) -> ExceptionOr<Ref<WebCodecsVideoFrame>> {
-            if (!init.timestamp)
-                return Exception { ExceptionCode::TypeError,  "timestamp is not provided"_s };
+        // 2. If image is not origin-clean, then throw a SecurityError DOMException.
+        if (!isOriginClean(image.get(), *protect(context.securityOrigin())))
+            return Exception { ExceptionCode::SecurityError, "Image is not origin-clean"_s };
 
-            auto image = protect(imageElement)->cachedImage()->image()->currentNativeImage();
-            if (!image)
-                return Exception { ExceptionCode::InvalidStateError,  "Image element has no video frame"_s };
+        // 3. Let frame be a new VideoFrame.
+        // 4. Switch on image:
+        return create(context, WTF::move(image), WTF::move(init));
+    });
+}
 
-            return initializeFrameWithResourceAndSize(context, image.releaseNonNull(), WTF::move(init));
-        },
-        [&](Ref<SVGImageElement>&& imageElement) -> ExceptionOr<Ref<WebCodecsVideoFrame>> {
-            if (!init.timestamp)
-                return Exception { ExceptionCode::TypeError,  "timestamp is not provided"_s };
+ExceptionOr<Ref<WebCodecsVideoFrame>> WebCodecsVideoFrame::createFromImageElement(ScriptExecutionContext& context, auto& image, Init&& init)
+{
+    // 1. If timestamp does not exist in init, throw a TypeError.
+    if (!init.timestamp)
+        return Exception { ExceptionCode::TypeError, "timestamp is not provided"_s };
 
-            auto image = protect(imageElement)->cachedImage()->image()->currentNativeImage();
-            if (!image)
-                return Exception { ExceptionCode::InvalidStateError,  "Image element has no video frame"_s };
+    // The resource is read in the orientation the element gives it, so baseRotation and
+    // baseFlip below are always 0 and false.
+    auto drawableImage = image.drawableImageForSourceImage(VideoFrameImageSizing { });
+    if (!drawableImage)
+        return Exception { ExceptionCode::InvalidStateError, "Image has no data"_s };
+    Ref sourceImage = drawableImage->image;
+    auto naturalDimensions = sourceImage->naturalDimensions(drawableImage->descriptor.orientation);
 
-            return initializeFrameWithResourceAndSize(context, image.releaseNonNull(), WTF::move(init));
-        },
-        [&](Ref<CSSStyleImageValue>&& cssImage) -> ExceptionOr<Ref<WebCodecsVideoFrame>> {
-            if (!init.timestamp)
-                return Exception { ExceptionCode::TypeError,  "timestamp is not provided"_s };
+    // 2. If image's media data has no natural dimensions (e.g., it's a vector graphic with no
+    //    specified content size), then throw an InvalidStateError DOMException.
+    if (!naturalDimensions.width || !naturalDimensions.height)
+        return Exception { ExceptionCode::InvalidStateError, "Image has no natural dimensions"_s };
 
-            auto image = protect(cssImage)->image()->image()->currentNativeImage();
-            if (!image)
-                return Exception { ExceptionCode::InvalidStateError,  "CSS Image has no video frame"_s };
+    // 3. Let resource be a new media resource containing a copy of image's media data. If this
+    //    is an animated image, image's bitmap data MUST only be taken from the default image of
+    //    the animation (the one that the format defines is to be used when animation is not
+    //    supported or is disabled), or, if there is no such image, the first frame of the
+    //    animation.
+    // 4. Let codedWidth and codedHeight be the width and height of resource.
+    RefPtr resource = sourceImage->currentPreTransformedNativeImage(drawableImage->descriptor);
+    if (!resource)
+        return Exception { ExceptionCode::InvalidStateError, "Image has no video frame"_s };
 
-            return initializeFrameWithResourceAndSize(context, image.releaseNonNull(), WTF::move(init));
-        },
+    // 5. Let baseRotation and baseFlip describe the rotation and flip of image relative to
+    //    resource.
+    // 6. Let defaultDisplayWidth and defaultDisplayHeight be the natural width and natural
+    //    height of image.
+    auto defaultDisplaySize = VideoFrameImageSizing { image.currentPixelDensity() }.resolve(naturalDimensions).size();
+
+    // 7. Run the Initialize Frame With Resource algorithm with init, frame, resource,
+    //    codedWidth, codedHeight, baseRotation, baseFlip, defaultDisplayWidth, and
+    //    defaultDisplayHeight.
+    return initializeFrameWithResourceAndSize(context, resource.releaseNonNull(), WTF::move(init), flooredIntSize(defaultDisplaySize));
+}
+
+ExceptionOr<Ref<WebCodecsVideoFrame>> WebCodecsVideoFrame::create(ScriptExecutionContext& context, Ref<HTMLImageElement>&& image, Init&& init)
+{
+    return createFromImageElement(context, image.get(), WTF::move(init));
+}
+
+ExceptionOr<Ref<WebCodecsVideoFrame>> WebCodecsVideoFrame::create(ScriptExecutionContext& context, Ref<SVGImageElement>&& image, Init&& init)
+{
+    return createFromImageElement(context, image.get(), WTF::move(init));
+}
+
 #if ENABLE(VIDEO)
-        [&](Ref<HTMLVideoElement>&& video) -> ExceptionOr<Ref<WebCodecsVideoFrame>> {
-            RefPtr videoFrame = video->player() ? protect(video->player())->videoFrameForCurrentTime() : nullptr;
-            if (!videoFrame)
-                return Exception { ExceptionCode::InvalidStateError,  "Video element has no video frame"_s };
-            return initializeFrameFromOtherFrame(context, videoFrame.releaseNonNull(), WTF::move(init), VideoFrame::ShouldCloneWithDifferentTimestamp::No);
-        },
+ExceptionOr<Ref<WebCodecsVideoFrame>> WebCodecsVideoFrame::create(ScriptExecutionContext& context, Ref<HTMLVideoElement>&& image, Init&& init)
+{
+    // 1. If image's networkState attribute is NETWORK_EMPTY, then throw an InvalidStateError
+    //    DOMException.
+    if (image->networkState() == HTMLMediaElement::NETWORK_EMPTY)
+        return Exception { ExceptionCode::InvalidStateError, "Video element has no data"_s };
+
+    // 2. Let currentPlaybackFrame be the VideoFrame at the current playback position.
+    RefPtr currentPlaybackFrame = image->player() ? protect(image->player())->videoFrameForCurrentTime() : nullptr;
+    if (!currentPlaybackFrame)
+        return Exception { ExceptionCode::InvalidStateError, "Video element has no video frame"_s };
+
+    // 3. If metadata does not exist in init, assign currentPlaybackFrame.[[metadata]] to it.
+    // FIXME: VideoFrameInit's metadata is not supported.
+
+    // 4. Run the Initialize Frame From Other Frame algorithm with init, frame, and
+    //    currentPlaybackFrame.
+    return initializeFrameFromOtherFrame(context, currentPlaybackFrame.releaseNonNull(), WTF::move(init), VideoFrame::ShouldClone::Yes);
+}
 #endif
-        [&](Ref<HTMLCanvasElement>&& canvas) -> ExceptionOr<Ref<WebCodecsVideoFrame>> {
-            if (!init.timestamp)
-                return Exception { ExceptionCode::TypeError,  "timestamp is not provided"_s };
 
-            if (!canvas->width() || !canvas->height())
-                return Exception { ExceptionCode::InvalidStateError,  "Input canvas has a bad size"_s };
+ExceptionOr<Ref<WebCodecsVideoFrame>> WebCodecsVideoFrame::create(ScriptExecutionContext& context, Ref<HTMLCanvasElement>&& image, Init&& init)
+{
+    // 1. If timestamp does not exist in init, throw a TypeError.
+    if (!init.timestamp)
+        return Exception { ExceptionCode::TypeError, "timestamp is not provided"_s };
 
-            auto videoFrame = canvas->toVideoFrame();
-            if (!videoFrame)
-                return Exception { ExceptionCode::InvalidStateError,  "Canvas has no frame"_s };
-            return initializeFrameFromOtherFrame(context, videoFrame.releaseNonNull(), WTF::move(init), VideoFrame::ShouldCloneWithDifferentTimestamp::Yes);
-        },
+    // 2. Let resource be a new media resource containing a copy of image's bitmap data.
+    RefPtr resource = image->toVideoFrame();
+    if (!resource)
+        return Exception { ExceptionCode::InvalidStateError, "Canvas has no frame"_s };
+
+    // 3. Let width be image.width and height be image.height.
+    // 4. Run the Initialize Frame With Resource algorithm with init, frame, resource, width,
+    //    height, 0, false, width, and height.
+    return initializeFrameFromOtherFrame(context, resource.releaseNonNull(), WTF::move(init), VideoFrame::ShouldClone::Yes);
+}
+
 #if ENABLE(OFFSCREEN_CANVAS)
-        [&](Ref<OffscreenCanvas>&& canvas) -> ExceptionOr<Ref<WebCodecsVideoFrame>> {
-            if (!init.timestamp)
-                return Exception { ExceptionCode::TypeError,  "timestamp is not provided"_s };
+ExceptionOr<Ref<WebCodecsVideoFrame>> WebCodecsVideoFrame::create(ScriptExecutionContext& context, Ref<OffscreenCanvas>&& image, Init&& init)
+{
+    // 1. If timestamp does not exist in init, throw a TypeError.
+    if (!init.timestamp)
+        return Exception { ExceptionCode::TypeError, "timestamp is not provided"_s };
 
-            if (!canvas->width() || !canvas->height())
-                return Exception { ExceptionCode::InvalidStateError,  "Input canvas has a bad size"_s };
+    // 2. Let resource be a new media resource containing a copy of image's bitmap data.
+    RefPtr resource = image->toVideoFrame();
+    if (!resource)
+        return Exception { ExceptionCode::InvalidStateError, "Canvas has no frame"_s };
 
-            RefPtr imageBuffer = canvas->makeRenderingResultsAvailable();
-            if (!imageBuffer)
-                return Exception { ExceptionCode::InvalidStateError,  "Input canvas has no image buffer"_s };
+    // 3. Let width be image.width and height be image.height.
+    // 4. Run the Initialize Frame With Resource algorithm with init, frame, resource, width,
+    //    height, 0, false, width, and height.
+    return initializeFrameFromOtherFrame(context, resource.releaseNonNull(), WTF::move(init), VideoFrame::ShouldClone::Yes);
+}
+#endif
 
-            return create(context, *imageBuffer, { static_cast<int>(canvas->width()), static_cast<int>(canvas->height()) }, WTF::move(init));
-        },
-#endif // ENABLE(OFFSCREEN_CANVAS)
-        [&](Ref<ImageBitmap>&& image) -> ExceptionOr<Ref<WebCodecsVideoFrame>> {
-            if (!init.timestamp)
-                return Exception { ExceptionCode::TypeError,  "timestamp is not provided"_s };
+ExceptionOr<Ref<WebCodecsVideoFrame>> WebCodecsVideoFrame::create(ScriptExecutionContext& context, Ref<ImageBitmap>&& image, Init&& init)
+{
+    // 1. If timestamp does not exist in init, throw a TypeError.
+    if (!init.timestamp)
+        return Exception { ExceptionCode::TypeError, "timestamp is not provided"_s };
 
-            if (!image->width() || !image->height())
-                return Exception { ExceptionCode::InvalidStateError,  "Input image has a bad size"_s };
+    // 2. Let resource be a new media resource containing a copy of image's bitmap data.
+    RefPtr resource = image->buffer();
+    if (!resource)
+        return Exception { ExceptionCode::InvalidStateError, "Input image has no image buffer"_s };
 
-            RefPtr imageBuffer = image->buffer();
-            if (!imageBuffer)
-                return Exception { ExceptionCode::InvalidStateError,  "Input image has no image buffer"_s };
+    // 3. Let width be image.width and height be image.height.
+    // 4. Run the Initialize Frame With Resource algorithm with init, frame, resource, width,
+    //    height, 0, false, width, and height.
+    return create(context, *resource, { static_cast<int>(image->width()), static_cast<int>(image->height()) }, WTF::move(init));
+}
 
-            return create(context, *imageBuffer, { static_cast<int>(image->width()), static_cast<int>(image->height()) }, WTF::move(init));
-        }
-    );
+ExceptionOr<Ref<WebCodecsVideoFrame>> WebCodecsVideoFrame::create(ScriptExecutionContext& context, Ref<WebCodecsVideoFrame>&& image, Init&& init)
+{
+    // 1. Run the Initialize Frame From Other Frame algorithm with init, frame, and image.
+    return initializeFrameFromOtherFrame(context, WTF::move(image), WTF::move(init), VideoFrame::ShouldClone::Yes);
+}
+
+ExceptionOr<Ref<WebCodecsVideoFrame>> WebCodecsVideoFrame::create(ScriptExecutionContext&, Ref<CSSStyleImageValue>&&, Init&&)
+{
+    // A CSSImageValue has already been rejected as not origin-clean.
+    ASSERT_NOT_REACHED();
+    return Exception { ExceptionCode::SecurityError, "Image is not origin-clean"_s };
 }
 
 ExceptionOr<Ref<WebCodecsVideoFrame>> WebCodecsVideoFrame::create(ScriptExecutionContext& context, ImageBuffer& buffer, IntSize size, WebCodecsVideoFrame::Init&& init)
 {
-    PixelBufferFormat format { AlphaPremultiplication::Unpremultiplied, PixelFormat::BGRA8, DestinationColorSpace::SRGB() };
+    PixelBufferFormat format { AlphaPremultiplication::Unpremultiplied, PixelFormat::BGRA8, ColorSpace::SRGB() };
     IntRect region { IntPoint::zero(), size };
 
     auto pixelBuffer = buffer.getPixelBuffer(format, region);
     if (!pixelBuffer)
         return Exception { ExceptionCode::InvalidStateError,  "Buffer has no frame"_s };
 
-    auto videoFrame = VideoFrame::createFromPixelBuffer(pixelBuffer.releaseNonNull(), { .primaries = PlatformVideoColorPrimaries::Bt709, .transfer = PlatformVideoTransferCharacteristics::Iec6196621, .matrix = PlatformVideoMatrixCoefficients::Rgb, .fullRange = true });
+    auto videoFrame = VideoFrame::createFromPixelBuffer(pixelBuffer.releaseNonNull(), {
+        .presentationTime = init.timestamp ? timestampToMediaTime(*init.timestamp) : MediaTime { },
+        .colorSpace = {
+            .primaries = PlatformVideoColorPrimaries::Bt709,
+            .transfer = PlatformVideoTransferCharacteristics::Iec6196621,
+            .matrix = PlatformVideoMatrixCoefficients::Rgb,
+            .fullRange = true
+        }
+    });
 
     if (!videoFrame)
         return Exception { ExceptionCode::InvalidStateError,  "Unable to create frame from buffer"_s };
 
-    return WebCodecsVideoFrame::initializeFrameFromOtherFrame(context, videoFrame.releaseNonNull(), WTF::move(init), VideoFrame::ShouldCloneWithDifferentTimestamp::Yes);
-}
-
-ExceptionOr<Ref<WebCodecsVideoFrame>> WebCodecsVideoFrame::create(ScriptExecutionContext& context, Ref<WebCodecsVideoFrame>&& initFrame, Init&& init)
-{
-    if (initFrame->isDetached())
-        return Exception { ExceptionCode::InvalidStateError,  "VideoFrame is detached"_s };
-    return initializeFrameFromOtherFrame(context, WTF::move(initFrame), WTF::move(init), VideoFrame::ShouldCloneWithDifferentTimestamp::Yes);
+    return WebCodecsVideoFrame::initializeFrameFromOtherFrame(context, videoFrame.releaseNonNull(), WTF::move(init), VideoFrame::ShouldClone::Yes);
 }
 
 // https://w3c.github.io/webcodecs/#dom-videoframe-videoframe-data-init
@@ -283,6 +292,13 @@ ExceptionOr<Ref<WebCodecsVideoFrame>> WebCodecsVideoFrame::create(ScriptExecutio
 {
     ASSERT(init.format);
     auto pixelFormat = init.format.value_or(VideoPixelFormat::I420);
+
+    if (isHighBitDepthVideoPixelFormat(pixelFormat) && !context.settingsValues().webCodecsHighBitDepthEnabled)
+        return Exception { ExceptionCode::TypeError, "VideoPixelFormat is not valid"_s };
+
+    WebCodecsTransferList transferList { WTF::move(init.transfer) };
+    if (auto result = transferList.validate(); result.hasException())
+        return result.releaseException();
 
     if (!isValidVideoFrameBufferInit(init))
         return Exception { ExceptionCode::TypeError, "buffer init is not valid"_s };
@@ -302,24 +318,55 @@ ExceptionOr<Ref<WebCodecsVideoFrame>> WebCodecsVideoFrame::create(ScriptExecutio
         return Exception { ExceptionCode::TypeError, makeString("Data is too small "_s, data.byteLength(), " / "_s, layout.allocationSize) };
 
     auto colorSpace = videoFramePickColorSpace(init.colorSpace, pixelFormat);
+    auto rotation = parseVideoFrameRotation(init.rotation);
+    VideoFrame::Init videoFrameInit {
+        .presentationTime = timestampToMediaTime(init.timestamp),
+        .rotation = rotation,
+        .isMirrored = init.flip,
+        .colorSpace = WTF::move(colorSpace)
+    };
     RefPtr<VideoFrame> videoFrame;
     switch (pixelFormat) {
     case VideoPixelFormat::NV12:
-        videoFrame = VideoFrame::createNV12(data.span(), parsedRect.width, parsedRect.height, layout.computedLayouts[0], layout.computedLayouts[1], WTF::move(colorSpace));
+        videoFrame = VideoFrame::createNV12(data.span(), parsedRect.width, parsedRect.height, borrow(layout.computedLayouts)[0], borrow(layout.computedLayouts)[1], WTF::move(videoFrameInit));
         break;
     case VideoPixelFormat::RGBA:
+        videoFrame = VideoFrame::createRGBA(data.span(), parsedRect.width, parsedRect.height, borrow(layout.computedLayouts)[0], WTF::move(videoFrameInit));
+        break;
     case VideoPixelFormat::RGBX:
-        videoFrame = VideoFrame::createRGBA(data.span(), parsedRect.width, parsedRect.height, layout.computedLayouts[0], WTF::move(colorSpace));
+        videoFrame = VideoFrame::createRGBX(data.span(), parsedRect.width, parsedRect.height, borrow(layout.computedLayouts)[0], WTF::move(videoFrameInit));
         break;
     case VideoPixelFormat::BGRA:
+        videoFrame = VideoFrame::createBGRA(data.span(), parsedRect.width, parsedRect.height, borrow(layout.computedLayouts)[0], WTF::move(videoFrameInit));
+        break;
     case VideoPixelFormat::BGRX:
-        videoFrame = VideoFrame::createBGRA(data.span(), parsedRect.width, parsedRect.height, layout.computedLayouts[0], WTF::move(colorSpace));
+        videoFrame = VideoFrame::createBGRX(data.span(), parsedRect.width, parsedRect.height, borrow(layout.computedLayouts)[0], WTF::move(videoFrameInit));
         break;
     case VideoPixelFormat::I420:
-        videoFrame = VideoFrame::createI420(data.span(), parsedRect.width, parsedRect.height, layout.computedLayouts[0], layout.computedLayouts[1], layout.computedLayouts[2], WTF::move(colorSpace));
+        videoFrame = VideoFrame::createI420(data.span(), parsedRect.width, parsedRect.height, borrow(layout.computedLayouts)[0], borrow(layout.computedLayouts)[1], borrow(layout.computedLayouts)[2], WTF::move(videoFrameInit));
         break;
     case VideoPixelFormat::I420A:
-        videoFrame = VideoFrame::createI420A(data.span(), parsedRect.width, parsedRect.height, layout.computedLayouts[0], layout.computedLayouts[1], layout.computedLayouts[2], layout.computedLayouts[3], WTF::move(colorSpace));
+        videoFrame = VideoFrame::createI420A(data.span(), parsedRect.width, parsedRect.height, borrow(layout.computedLayouts)[0], borrow(layout.computedLayouts)[1], borrow(layout.computedLayouts)[2], borrow(layout.computedLayouts)[3], WTF::move(videoFrameInit));
+        break;
+    case VideoPixelFormat::I420P10:
+    case VideoPixelFormat::I420P12:
+    case VideoPixelFormat::I422:
+    case VideoPixelFormat::I422P10:
+    case VideoPixelFormat::I422P12:
+    case VideoPixelFormat::I444:
+    case VideoPixelFormat::I444P10:
+    case VideoPixelFormat::I444P12:
+        videoFrame = VideoFrame::createPlanarYUV(pixelFormat, data.span(), parsedRect.width, parsedRect.height, borrow(layout.computedLayouts)->span().first<3>(), WTF::move(videoFrameInit));
+        break;
+    case VideoPixelFormat::I420AP10:
+    case VideoPixelFormat::I420AP12:
+    case VideoPixelFormat::I422A:
+    case VideoPixelFormat::I422AP10:
+    case VideoPixelFormat::I422AP12:
+    case VideoPixelFormat::I444A:
+    case VideoPixelFormat::I444AP10:
+    case VideoPixelFormat::I444AP12:
+        videoFrame = VideoFrame::createPlanarYUV(pixelFormat, data.span(), parsedRect.width, parsedRect.height, borrow(layout.computedLayouts)->span().first<4>(), WTF::move(videoFrameInit));
         break;
     default:
         return Exception { ExceptionCode::NotSupportedError, "VideoPixelFormat is not supported"_s };
@@ -327,6 +374,16 @@ ExceptionOr<Ref<WebCodecsVideoFrame>> WebCodecsVideoFrame::create(ScriptExecutio
 
     if (!videoFrame)
         return Exception { ExceptionCode::TypeError, "Unable to create internal resource from data"_s };
+
+    transferList.detachAll(context.vm());
+
+    // The default display size is the visible size, in the orientation of the rotated frame.
+    if (is90DegreeRotation(rotation)) {
+        if (!init.displayWidth && !init.displayHeight) {
+            init.displayWidth = parsedRect.height;
+            init.displayHeight = parsedRect.width;
+        }
+    }
 
     return WebCodecsVideoFrame::create(context, videoFrame.releaseNonNull(), WTF::move(init));
 }
@@ -362,40 +419,32 @@ Ref<WebCodecsVideoFrame> WebCodecsVideoFrame::create(ScriptExecutionContext& con
     result->m_data.displayHeight = init.displayHeight.value_or(result->m_data.visibleHeight);
 
     result->m_data.duration = init.duration;
-    result->m_data.internalFrame = protect(result->m_data.internalFrame)->updateTimestamp(timestampToMediaTime(init.timestamp), VideoFrame::ShouldCloneWithDifferentTimestamp::No);
+    result->m_data.internalFrame = protect(result->m_data.internalFrame)->updateTimestamp(timestampToMediaTime(init.timestamp), VideoFrame::ShouldClone::No);
     result->m_data.timestamp = init.timestamp;
 
     return result;
 }
 
-static VideoPixelFormat NODELETE computeVideoPixelFormat(VideoPixelFormat baseFormat, bool shouldDiscardAlpha)
+std::optional<VideoPixelFormat> WebCodecsVideoFrame::videoPixelFormatForContext(const ScriptExecutionContext& context, const VideoFrame& frame)
 {
-    if (!shouldDiscardAlpha)
-        return baseFormat;
-    switch (baseFormat) {
-    case VideoPixelFormat::I420:
-    case VideoPixelFormat::I422:
-    case VideoPixelFormat::NV12:
-    case VideoPixelFormat::I444:
-    case VideoPixelFormat::RGBX:
-    case VideoPixelFormat::BGRX:
-        return baseFormat;
-    case VideoPixelFormat::I420A:
-        return VideoPixelFormat::I420;
-    case VideoPixelFormat::RGBA:
-        return VideoPixelFormat::RGBX;
-    case VideoPixelFormat::BGRA:
-        return VideoPixelFormat::BGRX;
-    }
-    return baseFormat;
+    auto format = convertVideoFramePixelFormat(frame.pixelFormat());
+    if (format && isHighBitDepthVideoPixelFormat(*format) && !context.settingsValues().webCodecsHighBitDepthEnabled)
+        return { };
+    return format;
+}
+
+NODELETE static VideoPixelFormat computeVideoPixelFormat(VideoPixelFormat baseFormat, bool shouldDiscardAlpha)
+{
+    return shouldDiscardAlpha ? pixelFormatWithoutAlpha(baseFormat) : baseFormat;
 }
 
 // https://w3c.github.io/webcodecs/#videoframe-initialize-frame-from-other-frame
-ExceptionOr<Ref<WebCodecsVideoFrame>> WebCodecsVideoFrame::initializeFrameFromOtherFrame(ScriptExecutionContext& context, Ref<WebCodecsVideoFrame>&& videoFrame, Init&& init, VideoFrame::ShouldCloneWithDifferentTimestamp shouldCloneWithDifferentTimestamp)
+ExceptionOr<Ref<WebCodecsVideoFrame>> WebCodecsVideoFrame::initializeFrameFromOtherFrame(ScriptExecutionContext& context, Ref<WebCodecsVideoFrame>&& videoFrame, Init&& init, VideoFrame::ShouldClone shouldCloneIfUpdating)
 {
     auto codedWidth = videoFrame->m_data.codedWidth;
     auto codedHeight = videoFrame->m_data.codedHeight;
-    auto format = computeVideoPixelFormat(videoFrame->m_data.format.value_or(VideoPixelFormat::I420), init.alpha == WebCodecsAlphaOption::Discard);
+    auto initialFormat = videoFrame->m_data.format.value_or(VideoPixelFormat::I420);
+    auto format = computeVideoPixelFormat(initialFormat, init.alpha == WebCodecsAlphaOption::Discard);
     if (!validateVideoFrameInit(init, codedWidth, codedHeight, format))
         return Exception { ExceptionCode::TypeError,  "VideoFrameInit is not valid"_s };
 
@@ -407,21 +456,29 @@ ExceptionOr<Ref<WebCodecsVideoFrame>> WebCodecsVideoFrame::initializeFrameFromOt
     result->m_data.codedWidth = videoFrame->m_data.codedWidth;
     result->m_data.codedHeight = videoFrame->m_data.codedHeight;
 
-    initializeVisibleRectAndDisplaySize(result.get(), init, DOMRectInit { static_cast<double>(videoFrame->m_data.visibleLeft), static_cast<double>(videoFrame->m_data.visibleTop), static_cast<double>(videoFrame->m_data.visibleWidth), static_cast<double>(videoFrame->m_data.visibleHeight) }, videoFrame->m_data.displayWidth, videoFrame->m_data.displayHeight);
+    auto baseRotation = context.settingsValues().webCodecsVideoFrameRotationEnabled ? videoFrame->m_data.internalFrame->rotation() : VideoFrameRotation::None;
+    auto finalRotation = context.settingsValues().webCodecsVideoFrameRotationEnabled ? combineVideoFrameRotations(*protect(result->m_data.internalFrame), init.rotation) : VideoFrameRotation::None;
+    initializeVisibleRectAndDisplaySize(result, init, baseRotation, finalRotation, DOMRectInit { static_cast<double>(videoFrame->m_data.visibleLeft), static_cast<double>(videoFrame->m_data.visibleTop), static_cast<double>(videoFrame->m_data.visibleWidth), static_cast<double>(videoFrame->m_data.visibleHeight) }, videoFrame->m_data.displayWidth, videoFrame->m_data.displayHeight);
 
     result->m_data.duration = init.duration ? init.duration : videoFrame->m_data.duration;
     if (init.timestamp)
-        result->m_data.internalFrame = protect(result->m_data.internalFrame)->updateTimestamp(timestampToMediaTime(*init.timestamp), shouldCloneWithDifferentTimestamp);
+        result->m_data.internalFrame = protect(result->m_data.internalFrame)->updateTimestamp(timestampToMediaTime(*init.timestamp), shouldCloneIfUpdating);
+    bool isMirrored = result->m_data.internalFrame->isMirrored() != init.flip;
+    if (baseRotation != finalRotation || init.flip)
+        result->m_data.internalFrame = protect(result->m_data.internalFrame)->updateOrientation(finalRotation, isMirrored, shouldCloneIfUpdating);
+    if (init.alpha == WebCodecsAlphaOption::Discard && format != initialFormat)
+        result->m_data.internalFrame = protect(result->m_data.internalFrame)->updateShouldIgnoreAlpha(true, shouldCloneIfUpdating);
     result->m_data.timestamp = mediaTimeToTimestamp(result->m_data.internalFrame->presentationTime());
 
     return result;
 }
 
-ExceptionOr<Ref<WebCodecsVideoFrame>> WebCodecsVideoFrame::initializeFrameFromOtherFrame(ScriptExecutionContext& context, Ref<VideoFrame>&& internalVideoFrame, Init&& init, VideoFrame::ShouldCloneWithDifferentTimestamp shouldCloneWithDifferentTimestamp)
+ExceptionOr<Ref<WebCodecsVideoFrame>> WebCodecsVideoFrame::initializeFrameFromOtherFrame(ScriptExecutionContext& context, Ref<VideoFrame>&& internalVideoFrame, Init&& init, VideoFrame::ShouldClone shouldCloneIfUpdating)
 {
     auto codedWidth = internalVideoFrame->presentationSize().width();
     auto codedHeight = internalVideoFrame->presentationSize().height();
-    auto format = convertVideoFramePixelFormat(internalVideoFrame->pixelFormat(), init.alpha == WebCodecsAlphaOption::Discard);
+    auto initialFormat = videoPixelFormatForContext(context, internalVideoFrame);
+    auto format = initialFormat ? std::make_optional(computeVideoPixelFormat(*initialFormat, init.alpha == WebCodecsAlphaOption::Discard)) : std::nullopt;
     if (!validateVideoFrameInit(init, codedWidth, codedHeight, format.value_or(VideoPixelFormat::I420)))
         return Exception { ExceptionCode::TypeError,  "VideoFrameInit is not valid"_s };
 
@@ -431,18 +488,26 @@ ExceptionOr<Ref<WebCodecsVideoFrame>> WebCodecsVideoFrame::initializeFrameFromOt
     result->m_data.codedWidth = codedWidth;
     result->m_data.codedHeight = codedHeight;
 
-    initializeVisibleRectAndDisplaySize(result.get(), init, DOMRectInit { 0, 0 , static_cast<double>(result->m_data.codedWidth), static_cast<double>(result->m_data.codedHeight) }, result->m_data.codedWidth, result->m_data.codedHeight);
+    auto baseRotation = context.settingsValues().webCodecsVideoFrameRotationEnabled ? result->m_data.internalFrame->rotation() : VideoFrameRotation::None;
+    auto finalRotation = context.settingsValues().webCodecsVideoFrameRotationEnabled ? combineVideoFrameRotations(*protect(result->m_data.internalFrame), init.rotation) : VideoFrameRotation::None;
+    // We use a base rotation of none as we use coded width & height to compute the display size.
+    initializeVisibleRectAndDisplaySize(result, init, VideoFrameRotation::None, finalRotation, DOMRectInit { 0, 0 , static_cast<double>(codedWidth), static_cast<double>(codedHeight) }, codedWidth, codedHeight);
 
     result->m_data.duration = init.duration;
     if (init.timestamp)
-        result->m_data.internalFrame = protect(result->m_data.internalFrame)->updateTimestamp(timestampToMediaTime(*init.timestamp), shouldCloneWithDifferentTimestamp);
+        result->m_data.internalFrame = protect(result->m_data.internalFrame)->updateTimestamp(timestampToMediaTime(*init.timestamp), shouldCloneIfUpdating);
+    bool isMirrored = result->m_data.internalFrame->isMirrored() != init.flip;
+    if (finalRotation != baseRotation || init.flip)
+        result->m_data.internalFrame = protect(result->m_data.internalFrame)->updateOrientation(finalRotation, isMirrored, shouldCloneIfUpdating);
+    if (init.alpha == WebCodecsAlphaOption::Discard && format != initialFormat)
+        result->m_data.internalFrame = protect(result->m_data.internalFrame)->updateShouldIgnoreAlpha(true, shouldCloneIfUpdating);
     result->m_data.timestamp = mediaTimeToTimestamp(result->m_data.internalFrame->presentationTime());
 
     return result;
 }
 
 // https://w3c.github.io/webcodecs/#videoframe-initialize-frame-with-resource-and-size
-ExceptionOr<Ref<WebCodecsVideoFrame>> WebCodecsVideoFrame::initializeFrameWithResourceAndSize(ScriptExecutionContext& context, Ref<NativeImage>&& image, Init&& init)
+ExceptionOr<Ref<WebCodecsVideoFrame>> WebCodecsVideoFrame::initializeFrameWithResourceAndSize(ScriptExecutionContext& context, Ref<NativeImage>&& image, Init&& init, std::optional<IntSize> defaultDisplaySize)
 {
     auto internalVideoFrame = VideoFrame::fromNativeImage(image.get());
     if (!internalVideoFrame)
@@ -450,7 +515,8 @@ ExceptionOr<Ref<WebCodecsVideoFrame>> WebCodecsVideoFrame::initializeFrameWithRe
 
     auto codedWidth = image->size().width();
     auto codedHeight = image->size().height();
-    auto format = convertVideoFramePixelFormat(internalVideoFrame->pixelFormat(), init.alpha == WebCodecsAlphaOption::Discard);
+    auto initialFormat = videoPixelFormatForContext(context, *internalVideoFrame);
+    auto format = initialFormat ? std::make_optional(computeVideoPixelFormat(*initialFormat, init.alpha == WebCodecsAlphaOption::Discard)) : std::nullopt;
     if (!validateVideoFrameInit(init, codedWidth, codedHeight, format.value_or(VideoPixelFormat::I420)))
         return Exception { ExceptionCode::TypeError,  "VideoFrameInit is not valid"_s };
 
@@ -460,11 +526,19 @@ ExceptionOr<Ref<WebCodecsVideoFrame>> WebCodecsVideoFrame::initializeFrameWithRe
     result->m_data.codedWidth = codedWidth;
     result->m_data.codedHeight = codedHeight;
 
-    initializeVisibleRectAndDisplaySize(result.get(), init, DOMRectInit { 0, 0 , static_cast<double>(result->m_data.codedWidth), static_cast<double>(result->m_data.codedHeight) }, result->m_data.codedWidth, result->m_data.codedHeight);
+    auto displaySize = defaultDisplaySize.value_or(IntSize { static_cast<int>(codedWidth), static_cast<int>(codedHeight) });
+    auto baseRotation = VideoFrameRotation::None;
+    auto finalRotation = parseVideoFrameRotation(init.rotation);
+    initializeVisibleRectAndDisplaySize(result, init, baseRotation, finalRotation, DOMRectInit { 0, 0 , static_cast<double>(result->m_data.codedWidth), static_cast<double>(result->m_data.codedHeight) }, displaySize.width(), displaySize.height());
 
     result->m_data.duration = init.duration;
     if (init.timestamp)
-        result->m_data.internalFrame = protect(result->m_data.internalFrame)->updateTimestamp(timestampToMediaTime(*init.timestamp), VideoFrame::ShouldCloneWithDifferentTimestamp::No);
+        result->m_data.internalFrame = protect(result->m_data.internalFrame)->updateTimestamp(timestampToMediaTime(*init.timestamp), VideoFrame::ShouldClone::No);
+    bool isMirrored = result->m_data.internalFrame->isMirrored() != init.flip;
+    if (finalRotation != baseRotation || init.flip)
+        result->m_data.internalFrame = protect(result->m_data.internalFrame)->updateOrientation(finalRotation, isMirrored, VideoFrame::ShouldClone::No);
+    if (init.alpha == WebCodecsAlphaOption::Discard && format != initialFormat)
+        result->m_data.internalFrame = protect(result->m_data.internalFrame)->updateShouldIgnoreAlpha(true, VideoFrame::ShouldClone::No);
     result->m_data.timestamp = mediaTimeToTimestamp(result->m_data.internalFrame->presentationTime());
 
     return result;
@@ -473,12 +547,6 @@ ExceptionOr<Ref<WebCodecsVideoFrame>> WebCodecsVideoFrame::initializeFrameWithRe
 
 ExceptionOr<size_t> WebCodecsVideoFrame::allocationSize(const CopyToOptions& options)
 {
-    if (isDetached())
-        return Exception { ExceptionCode::InvalidStateError,  "VideoFrame is detached"_s };
-
-    if (!m_data.format)
-        return Exception { ExceptionCode::NotSupportedError,  "VideoFrame has no format"_s };
-
     auto layoutOrException = parseVideoFrameCopyToOptions(*this, options);
     if (layoutOrException.hasException())
         return layoutOrException.releaseException();
@@ -488,15 +556,6 @@ ExceptionOr<size_t> WebCodecsVideoFrame::allocationSize(const CopyToOptions& opt
 
 void WebCodecsVideoFrame::copyTo(BufferSource&& source, CopyToOptions&& options, CopyToPromise&& promise)
 {
-    if (isDetached()) {
-        promise.reject(Exception { ExceptionCode::InvalidStateError,  "VideoFrame is detached"_s });
-        return;
-    }
-    if (!m_data.format) {
-        promise.reject(Exception { ExceptionCode::NotSupportedError,  "VideoFrame has no format"_s });
-        return;
-    }
-
     auto combinedLayoutOrException = parseVideoFrameCopyToOptions(*this, options);
     if (combinedLayoutOrException.hasException()) {
         promise.reject(combinedLayoutOrException.releaseException());
@@ -510,7 +569,7 @@ void WebCodecsVideoFrame::copyTo(BufferSource&& source, CopyToOptions&& options,
     }
 
     auto buffer = source.mutableSpan();
-    protect(m_data.internalFrame)->copyTo(buffer, *m_data.format, WTF::move(combinedLayout.computedLayouts), [source = WTF::move(source), promise = WTF::move(promise)](auto planeLayouts) mutable {
+    protect(m_data.internalFrame)->copyTo(buffer, options.format ? *options.format : *m_data.format, toColorSpace(options.colorSpace.value_or(PredefinedColorSpace::SRGB)), WTF::move(combinedLayout.computedLayouts), [source = WTF::move(source), promise = WTF::move(promise)](auto planeLayouts) mutable {
         if (!planeLayouts) {
             promise.reject(Exception { ExceptionCode::TypeError,  "Unable to copy data"_s });
             return;
@@ -574,6 +633,24 @@ DOMRectReadOnly* WebCodecsVideoFrame::visibleRect() const
         m_visibleRect = DOMRectReadOnly::create(m_data.visibleLeft, m_data.visibleTop, m_data.visibleWidth, m_data.visibleHeight);
 
     return m_visibleRect.get();
+}
+
+RefPtr<VideoFrame> WebCodecsVideoFrame::internalFrameForRendering(ScriptExecutionContext& context) const
+{
+    RefPtr frame = m_data.internalFrame;
+    if (!frame || context.settingsValues().webCodecsVideoFrameRotationEnabled)
+        return frame;
+    return frame->updateOrientation(VideoFrameRotation::None, false, VideoFrame::ShouldClone::Yes);
+}
+
+double WebCodecsVideoFrame::rotation() const
+{
+    return m_data.internalFrame ? static_cast<double>(m_data.internalFrame->rotation()) : 0;
+}
+
+bool WebCodecsVideoFrame::flip() const
+{
+    return m_data.internalFrame && m_data.internalFrame->isMirrored();
 }
 
 void WebCodecsVideoFrame::setDisplaySize(size_t width, size_t height)

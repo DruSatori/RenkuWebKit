@@ -36,8 +36,7 @@
 #include "StylePrimitiveNumericTypes+Blending.h"
 #include "StylePrimitiveNumericTypes+Conversions.h"
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 // MARK: - Conversion
 
@@ -51,11 +50,11 @@ auto CSSValueConversion<FontStyle>::operator()(BuilderState& state, const CSSVal
         return CSS::Keyword::Normal { };
 
     switch (auto valueID = keywordValue->valueID(); valueID) {
-    case CSSValueNormal:
+    case CSSValueID::Normal:
         return CSS::Keyword::Normal { };
-    case CSSValueItalic:
+    case CSSValueID::Italic:
         return CSS::Keyword::Italic { };
-    case CSSValueOblique:
+    case CSSValueID::Oblique:
         return CSS::Keyword::Oblique { };
     default:
         if (CSSPropertyParserHelpers::isSystemFontShorthand(valueID))
@@ -98,5 +97,4 @@ auto Blending<FontStyle>::blend(const FontStyle& a, const FontStyle& b, const Bl
     return Style::blend(a.angle().value_or(FontStyle::Angle { 0 }), b.angle().value_or(FontStyle::Angle { 0 }), context);
 }
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

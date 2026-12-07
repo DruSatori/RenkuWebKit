@@ -33,6 +33,7 @@ struct WebKit::RemoteGraphicsContextGLInitializationState {
     GCGLint maxCubeMapTextureSize;
     GCGLint maxRenderbufferSize;
     std::array<GCGLint, 2> maxViewportDims;
+    std::array<GCGLint, 2> maxDrawingBufferSize;
     GCGLint maxSamples;
     GCGLint maxTransformFeedbackSeparateAttribs;
     GCGLint maxUniformBufferBindings;
@@ -41,6 +42,7 @@ struct WebKit::RemoteGraphicsContextGLInitializationState {
     GCGLint maxArrayTextureLayers;
 };
 
+header: <WebCore/GraphicsTypes.h>
 enum class WebCore::TextDrawingMode : uint8_t {
     Fill
     Stroke,

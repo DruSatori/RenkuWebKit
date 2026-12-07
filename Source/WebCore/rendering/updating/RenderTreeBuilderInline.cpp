@@ -30,7 +30,6 @@
 #include "RenderBlockInlines.h"
 #include "RenderBoxInlines.h"
 #include "RenderChildIterator.h"
-#include "RenderInline.h"
 #include "RenderObjectInlines.h"
 #include "RenderTable.h"
 #include "RenderTreeBuilderMultiColumn.h"
@@ -46,9 +45,10 @@ RenderTreeBuilder::Inline::Inline(RenderTreeBuilder& builder)
 {
 }
 
-void RenderTreeBuilder::Inline::attach(RenderInline& parent, RenderPtr<RenderObject> child, RenderObject* beforeChild)
+void RenderTreeBuilder::Inline::attach(RenderBoxModelObject& parent, RenderPtr<RenderObject> child, RenderObject* beforeChild)
 {
-    auto* beforeChildOrPlaceholder = beforeChild;
+    ASSERT(parent.isInlineBox());
+    CheckedPtr beforeChildOrPlaceholder = beforeChild;
     if (auto* fragmentedFlow = parent.enclosingFragmentedFlow())
         beforeChildOrPlaceholder = m_builder.multiColumnBuilder().resolveMovedChild(*fragmentedFlow, beforeChild);
 
@@ -59,9 +59,9 @@ void RenderTreeBuilder::Inline::attach(RenderInline& parent, RenderPtr<RenderObj
     if (beforeChildOrPlaceholder && beforeChildOrPlaceholder->parent() != &parent)
         beforeChildOrPlaceholder = m_builder.splitAnonymousBoxesAroundChild(parent, *beforeChildOrPlaceholder);
 
-    auto& childToAdd = *child;
+    CheckedRef childToAdd = *child;
     m_builder.attachToRenderElement(parent, WTF::move(child), beforeChildOrPlaceholder);
-    childToAdd.setNeedsLayoutAndInvalidateContentLogicalWidths();
+    childToAdd->setNeedsLayoutAndInvalidateContentLogicalWidths();
 }
 
 }

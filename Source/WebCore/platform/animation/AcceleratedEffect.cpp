@@ -118,30 +118,30 @@ static OptionSet<AcceleratedEffectProperty> acceleratedPropertyFromCSSProperty(A
     ASSERT(std::holds_alternative<CSSPropertyID>(property));
 
     switch (std::get<CSSPropertyID>(property)) {
-    case CSSPropertyOpacity:
+    case CSSPropertyID::Opacity:
         return AcceleratedEffectProperty::Opacity;
-    case CSSPropertyTransform:
+    case CSSPropertyID::Transform:
         return AcceleratedEffectProperty::Transform;
-    case CSSPropertyTranslate:
+    case CSSPropertyID::Translate:
         return AcceleratedEffectProperty::Translate;
-    case CSSPropertyRotate:
+    case CSSPropertyID::Rotate:
         return AcceleratedEffectProperty::Rotate;
-    case CSSPropertyScale:
+    case CSSPropertyID::Scale:
         return AcceleratedEffectProperty::Scale;
-    case CSSPropertyOffsetPath:
+    case CSSPropertyID::OffsetPath:
         return AcceleratedEffectProperty::OffsetPath;
-    case CSSPropertyOffsetDistance:
+    case CSSPropertyID::OffsetDistance:
         return AcceleratedEffectProperty::OffsetDistance;
-    case CSSPropertyOffsetPosition:
+    case CSSPropertyID::OffsetPosition:
         return AcceleratedEffectProperty::OffsetPosition;
-    case CSSPropertyOffsetAnchor:
+    case CSSPropertyID::OffsetAnchor:
         return AcceleratedEffectProperty::OffsetAnchor;
-    case CSSPropertyOffsetRotate:
+    case CSSPropertyID::OffsetRotate:
         return AcceleratedEffectProperty::OffsetRotate;
-    case CSSPropertyFilter:
+    case CSSPropertyID::Filter:
         return AcceleratedEffectProperty::Filter;
-    case CSSPropertyBackdropFilter:
-    case CSSPropertyWebkitBackdropFilter:
+    case CSSPropertyID::BackdropFilter:
+    case CSSPropertyID::WebkitBackdropFilter:
         return AcceleratedEffectProperty::BackdropFilter;
     default:
         ASSERT_NOT_REACHED();
@@ -149,36 +149,36 @@ static OptionSet<AcceleratedEffectProperty> acceleratedPropertyFromCSSProperty(A
     }
 }
 
-static CSSPropertyID NODELETE cssPropertyFromAcceleratedProperty(AcceleratedEffectProperty property)
+NODELETE static CSSPropertyID cssPropertyFromAcceleratedProperty(AcceleratedEffectProperty property)
 {
     switch (property) {
     case AcceleratedEffectProperty::Opacity:
-        return CSSPropertyOpacity;
+        return CSSPropertyID::Opacity;
     case AcceleratedEffectProperty::Transform:
-        return CSSPropertyTransform;
+        return CSSPropertyID::Transform;
     case AcceleratedEffectProperty::Translate:
-        return CSSPropertyTranslate;
+        return CSSPropertyID::Translate;
     case AcceleratedEffectProperty::Rotate:
-        return CSSPropertyRotate;
+        return CSSPropertyID::Rotate;
     case AcceleratedEffectProperty::Scale:
-        return CSSPropertyScale;
+        return CSSPropertyID::Scale;
     case AcceleratedEffectProperty::OffsetPath:
-        return CSSPropertyOffsetPath;
+        return CSSPropertyID::OffsetPath;
     case AcceleratedEffectProperty::OffsetDistance:
-        return CSSPropertyOffsetDistance;
+        return CSSPropertyID::OffsetDistance;
     case AcceleratedEffectProperty::OffsetPosition:
-        return CSSPropertyOffsetPosition;
+        return CSSPropertyID::OffsetPosition;
     case AcceleratedEffectProperty::OffsetAnchor:
-        return CSSPropertyOffsetAnchor;
+        return CSSPropertyID::OffsetAnchor;
     case AcceleratedEffectProperty::OffsetRotate:
-        return CSSPropertyOffsetRotate;
+        return CSSPropertyID::OffsetRotate;
     case AcceleratedEffectProperty::Filter:
-        return CSSPropertyFilter;
+        return CSSPropertyID::Filter;
     case AcceleratedEffectProperty::BackdropFilter:
-        return CSSPropertyWebkitBackdropFilter;
+        return CSSPropertyID::WebkitBackdropFilter;
     default:
         ASSERT_NOT_REACHED();
-        return CSSPropertyInvalid;
+        return CSSPropertyID::Invalid;
     }
 }
 
@@ -216,12 +216,12 @@ Ref<AcceleratedEffect> AcceleratedEffect::copyWithProperties(OptionSet<Accelerat
 }
 
 AcceleratedEffect::AcceleratedEffect(const KeyframeEffect& effect, const IntRect& borderBoxRect, const OptionSet<AcceleratedEffectProperty>& disallowedProperties)
-    : m_timelineIdentifier(effect.animation()->timeline()->acceleratedTimelineIdentifier())
+    : m_timeline(Ref { *effect.animation()->timeline() }->acceleratedRepresentation())
+    , m_timelineIdentifier(effect.animation()->timeline()->acceleratedTimelineIdentifier())
 {
     ASSERT(effect.animation());
     ASSERT(effect.animation()->timeline());
     ASSERT(effect.animation()->timeline()->canBeAccelerated());
-    m_timeline = Ref { *effect.animation()->timeline() }->acceleratedRepresentation();
 
     m_timing = effect.timing();
     m_compositeOperation = effect.composite();
@@ -237,7 +237,7 @@ AcceleratedEffect::AcceleratedEffect(const KeyframeEffect& effect, const IntRect
         m_startTime = animation->startTime();
         if (RefPtr styleAnimation = dynamicDowncast<StyleOriginatedAnimation>(*animation)) {
             if (RefPtr defaultKeyframeTimingFunction = styleAnimation->backingAnimationTimingFunction())
-                m_defaultKeyframeTimingFunction = WTF::move(defaultKeyframeTimingFunction);
+                lazyInitialize(m_defaultKeyframeTimingFunction, defaultKeyframeTimingFunction.releaseNonNull());
         }
     }
 
@@ -275,7 +275,7 @@ AcceleratedEffect::AcceleratedEffect(const KeyframeEffect& effect, const IntRect
 
         auto values = [&]() -> AcceleratedEffectValues {
             if (CheckedPtr style = srcKeyframe.style())
-                return { *style, borderBoxRect, renderLayerModelObject.get() };
+                return { *style, borderBoxRect, renderLayerModelObject.get(), animatedProperties };
             return { };
         }();
 
@@ -306,18 +306,17 @@ AcceleratedEffect::AcceleratedEffect(AnimationEffectTiming timing, TimelineIdent
 }
 
 AcceleratedEffect::AcceleratedEffect(const AcceleratedEffect& source, OptionSet<AcceleratedEffectProperty>& propertyFilter)
-    : m_timelineIdentifier(source.m_timelineIdentifier)
+    : m_timeline(source.m_timeline)
+    , m_timelineIdentifier(source.m_timelineIdentifier)
+    , m_defaultKeyframeTimingFunction(source.m_defaultKeyframeTimingFunction.copyRef())
 {
     m_timing = source.m_timing;
-    m_timeline = source.m_timeline;
     m_animationType = source.m_animationType;
     m_compositeOperation = source.m_compositeOperation;
     m_paused = source.m_paused;
     m_playbackRate = source.m_playbackRate;
     m_startTime = source.m_startTime;
     m_holdTime = source.m_holdTime;
-
-    m_defaultKeyframeTimingFunction = source.m_defaultKeyframeTimingFunction.copyRef();
 
     for (auto& srcKeyframe : source.m_keyframes) {
         auto& animatedProperties = srcKeyframe.animatedProperties();
@@ -442,6 +441,74 @@ ResolvedEffectTiming AcceleratedEffect::resolvedTiming(WebAnimationTime timeline
     });
 }
 
+std::optional<double> AcceleratedEffect::progressUntilNextTransformRelatedStep(double iterationProgress) const
+{
+    auto progressUntilNextStepInInterval = [iterationProgress](double intervalStartProgress, double intervalEndProgress, const TimingFunction* timingFunction) -> std::optional<double> {
+        RefPtr stepsTimingFunction = dynamicDowncast<StepsTimingFunction>(timingFunction);
+        if (!stepsTimingFunction || intervalEndProgress <= intervalStartProgress)
+            return std::nullopt;
+
+        auto numberOfSteps = stepsTimingFunction->numberOfSteps();
+        auto intervalProgress = intervalEndProgress - intervalStartProgress;
+        auto iterationProgressMappedToCurrentInterval = (iterationProgress - intervalStartProgress) / intervalProgress;
+        auto nextStepProgress = std::ceil(iterationProgressMappedToCurrentInterval * numberOfSteps) / numberOfSteps;
+        return (nextStepProgress - iterationProgressMappedToCurrentInterval) * intervalProgress;
+    };
+
+    if (RefPtr stepsTimingFunction = dynamicDowncast<StepsTimingFunction>(m_timing.timingFunction))
+        return progressUntilNextStepInInterval(0, 1, stepsTimingFunction.get());
+
+    if (!is<LinearTimingFunction>(m_timing.timingFunction))
+        return std::nullopt;
+
+    // A missing interval start keyframe stands for the implicit 0% keyframe, which uses the default keyframe timing function.
+    auto timingFunctionForIntervalStartKeyframe = [&](const Keyframe* keyframe) -> const TimingFunction* {
+        if (keyframe)
+            return timingFunctionForKeyframe(*keyframe);
+        return m_animationType == WebAnimationType::CSSAnimation ? m_defaultKeyframeTimingFunction.get() : nullptr;
+    };
+
+    const Keyframe* intervalStartKeyframe = nullptr;
+    double intervalStartProgress = 0;
+    for (auto& keyframe : m_keyframes) {
+        if (!keyframe.animatedProperties().containsAny(transformRelatedAcceleratedProperties))
+            continue;
+        if (keyframe.offset() > iterationProgress) {
+            RefPtr timingFunction = timingFunctionForIntervalStartKeyframe(intervalStartKeyframe);
+            return progressUntilNextStepInInterval(intervalStartProgress, keyframe.offset(), timingFunction);
+        }
+        intervalStartKeyframe = &keyframe;
+        intervalStartProgress = keyframe.offset();
+    }
+
+    // We're in the interval ending with the implicit 100% keyframe.
+    RefPtr timingFunction = timingFunctionForIntervalStartKeyframe(intervalStartKeyframe);
+    return progressUntilNextStepInInterval(intervalStartProgress, 1, timingFunction);
+}
+
+std::optional<Seconds> AcceleratedEffect::timeUntilNextTransformRelatedStep(WebAnimationTime timelineTime, std::optional<WebAnimationTime> timelineDuration) const
+{
+    // FIXME: it will be useful to make this function more general and use it to sparingly
+    // schedule display links in the UI process in cases where the only monotonic animations
+    // running are using steps() easing.
+    if (m_paused || !m_playbackRate)
+        return std::nullopt;
+
+    auto resolvedTiming = this->resolvedTiming(timelineTime, timelineDuration);
+    if (resolvedTiming.phase != AnimationEffectPhase::Active || !resolvedTiming.simpleIterationProgress)
+        return std::nullopt;
+
+    auto iterationDuration = m_timing.iterationDuration.time();
+    if (!iterationDuration)
+        return std::nullopt;
+
+    auto progressUntilNextStep = progressUntilNextTransformRelatedStep(*resolvedTiming.simpleIterationProgress);
+    if (!progressUntilNextStep)
+        return std::nullopt;
+
+    return *iterationDuration * *progressUntilNextStep / std::abs(m_playbackRate);
+}
+
 void AcceleratedEffect::apply(AcceleratedEffectValues& values, WebAnimationTime timelineTime, std::optional<WebAnimationTime> timelineDuration) const
 {
     auto resolvedTiming = this->resolvedTiming(timelineTime, timelineDuration);
@@ -516,42 +583,38 @@ void AcceleratedEffect::validateFilters(const AcceleratedEffectValues& baseValue
     };
 
     auto isValidProperty = [&](AcceleratedEffectProperty property) {
-        // First, let's assemble the matching values.
-        Vector<const AcceleratedEffectValues*> values;
-        bool hasToKeyframe = false;
+        // Filters are animated in the remote layer tree using a fixed set of presentation modifiers
+        // created for the longest filter list the effect stack may yield, and each presentation modifier
+        // may only ever be set to values of the type it was created with. As such, all filter lists this
+        // effect may yield must use the same filter operation types as the longest one, in the same order.
+        // This includes the base value, used for implicit 0% or 100% keyframes but also when the effect is
+        // in its delay phase or its associated animation is outside of the range of a progress-based timeline.
+
+        // We can't animate a filter list with additivity or accumulation since this will guarantee a filter
+        // list longer than the base value.
+        auto& baseFilter = filterOperations(baseValues, property);
+        if (!baseFilter.isEmpty() && m_compositeOperation != CompositeOperation::Replace)
+            return false;
+
+        Vector<const FilterOperations*> allFilters { &baseFilter };
         for (auto& keyframe : m_keyframes) {
-            if (keyframe.animatesProperty(property)) {
-                // If this is the first value we're processing and it's not the
-                // keyframe with offset 0, then we need to add the implicit 0% values.
-                if (values.isEmpty() && keyframe.offset())
-                    values.append(&baseValues);
-                values.append(&keyframe.values());
-                hasToKeyframe = hasToKeyframe || keyframe.offset() == 1;
-            }
+            if (!keyframe.animatesProperty(property))
+                continue;
+            if (!baseFilter.isEmpty() && keyframe.compositeOperation().value_or(CompositeOperation::Replace) != CompositeOperation::Replace)
+                return false;
+            allFilters.append(&filterOperations(keyframe.values(), property));
         }
 
-        // At this stage we should have found at least an explicit 0% keyframe
-        // or have added an implicit 0% keyframe.
-        ASSERT(values.size());
-
-        // Add the implicit 100% value if one wasn't provided.
-        if (!hasToKeyframe)
-            values.append(&baseValues);
-
-        // Now we should have at least 0% and 100% values.
-        ASSERT(values.size() > 1);
-
         const FilterOperations* longestFilterList = nullptr;
-        for (size_t i = 1; i < values.size(); ++i) {
-            auto& fromFilters = filterOperations(*values[i - 1], property);
-            auto& toFilters = filterOperations(*values[i], property);
-            // FIXME: we should provide the actual composite operation here.
-            if (!fromFilters.canInterpolate(toFilters, CompositeOperation::Replace))
+        for (auto* filterList : allFilters) {
+            if (!longestFilterList || filterList->size() > longestFilterList->size())
+                longestFilterList = filterList;
+        }
+
+        // Now check all filter values against the longest one.
+        for (auto* filterList : allFilters) {
+            if (!filterList->canInterpolate(*longestFilterList, CompositeOperation::Replace))
                 return false;
-            if (!longestFilterList || fromFilters.size() > longestFilterList->size())
-                longestFilterList = &fromFilters;
-            if (!longestFilterList || toFilters.size() > longestFilterList->size())
-                longestFilterList = &toFilters;
         }
 
         // We need to make sure that the longest filter, if it contains a drop-shadow() operation,
@@ -669,6 +732,28 @@ const OptionSet<AcceleratedEffectProperty> AcceleratedEffect::composedProperties
     auto propertiesWithImplicitFromValue = m_animatedProperties ^ propertiesWithExplicitFromValue;
     auto propertiesWithImplicitToValue = m_animatedProperties ^ propertiesWithExplicitToValue;
     return additiveOrAccumulativeProperties | propertiesWithImplicitFromValue | propertiesWithImplicitToValue;
+}
+
+TextStream& operator<<(TextStream& ts, const AcceleratedEffect& effect)
+{
+    ts << indent << "(effect, " << effect.timing() << ", keyframes:";
+    {
+        TextStream::IndentScope indentScope(ts);
+        for (auto& keyframe : effect.keyframes()) {
+            ts << "\n" << indent << "(offset: " << keyframe.offset();
+            if (auto compositeOperation = keyframe.compositeOperation())
+                ts << ", composite: " << *compositeOperation;
+            if (RefPtr timingFunction = keyframe.timingFunction())
+                ts << ", easing: " << *timingFunction;
+
+            auto& values = keyframe.values();
+            for (auto property : keyframe.animatedProperties())
+                ts << ", " << values.dumpProperty(property);
+            ts << ")";
+        }
+    }
+    ts << ")";
+    return ts;
 }
 
 } // namespace WebCore

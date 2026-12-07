@@ -37,6 +37,7 @@
 #import "WebCoreThreadRun.h"
 #import <AVFoundation/AVAudioSession.h>
 #import <AVFoundation/AVRouteDetector.h>
+#import <pal/cocoa/SPIConstants.h>
 #import <pal/spi/cocoa/AVFoundationSPI.h>
 #import <pal/spi/ios/CelestialSPI.h>
 #import <wtf/BlockObjCExceptions.h>
@@ -56,8 +57,6 @@ WEBCORE_EXPORT NSString *WebUIApplicationDidEnterBackgroundNotification = @"WebU
 #if HAVE(MEDIAEXPERIENCE_AVSYSTEMCONTROLLER)
 SOFT_LINK_PRIVATE_FRAMEWORK_OPTIONAL(MediaExperience)
 SOFT_LINK_CLASS_OPTIONAL(MediaExperience, AVSystemController)
-SOFT_LINK_CONSTANT(MediaExperience, AVSystemController_PIDToInheritApplicationStateFrom, NSString *)
-SOFT_LINK_CONSTANT(MediaExperience, AVSystemController_ServerConnectionDiedNotification, NSString *)
 #endif
 
 using namespace WebCore;
@@ -172,6 +171,14 @@ void MediaSessionHelper::activeAudioRouteDidChange(ShouldPause shouldPause)
     });
 }
 
+void MediaSessionHelper::simulateActiveOutputDeviceChangeForTesting()
+{
+    activeAudioRouteDidChange(ShouldPause::No);
+    Ref target = MediaPlaybackTargetCocoa::create();
+    auto supportsAirPlayVideo = target->supportsRemoteVideoPlayback() ? SupportsAirPlayVideo::Yes : SupportsAirPlayVideo::No;
+    activeVideoRouteDidChange(supportsAirPlayVideo, WTF::move(target));
+}
+
 void MediaSessionHelper::applicationWillEnterForeground(SuspendedUnderLock suspendedUnderLock)
 {
     m_clients.forEach([&](auto& client) {
@@ -222,6 +229,10 @@ void MediaSessionHelper::isPlayingToAutomotiveHeadUnitDidChange(PlayingToAutomot
 
 void MediaSessionHelper::activeVideoRouteDidChange(SupportsAirPlayVideo supportsAirPlayVideo, Ref<MediaPlaybackTarget>&& playbackTarget)
 {
+#if ENABLE(WIRELESS_PLAYBACK_MEDIA_PLAYER)
+    if (playbackTarget->targetType() != MediaPlaybackTargetType::WirelessPlayback && MediaDeviceRouteController::singleton().mostRecentActiveRoute())
+        return;
+#endif
     m_playbackTarget = WTF::move(playbackTarget);
     m_activeVideoRouteSupportsAirPlayVideo = supportsAirPlayVideo == SupportsAirPlayVideo::Yes;
     m_clients.forEach([&](auto& client) {
@@ -314,7 +325,7 @@ void MediaSessionHelperIOS::providePresentingApplicationPID(ProcessID pid)
     m_presentedApplicationPID = pid;
 
     NSError *error = nil;
-    [[getAVSystemControllerClassSingleton() sharedAVSystemController] setAttribute:@(pid) forKey:getAVSystemController_PIDToInheritApplicationStateFromSingleton() error:&error];
+    [[getAVSystemControllerClassSingleton() sharedAVSystemController] setAttribute:@(pid) forKey:PAL::AVSystemController_PIDToInheritApplicationStateFrom error:&error];
     if (error)
         RELEASE_LOG_ERROR(Media, "Failed to set AVSystemController_PIDToInheritApplicationStateFrom: %@", error.localizedDescription);
 #else
@@ -404,17 +415,17 @@ void MediaSessionHelperIOS::externalOutputDeviceAvailableDidChange()
 
     NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
     [center addObserver:self selector:@selector(applicationWillEnterForeground:) name:PAL::get_UIKit_UIApplicationWillEnterForegroundNotificationSingleton() object:nil];
-    [center addObserver:self selector:@selector(applicationWillEnterForeground:) name:WebUIApplicationWillEnterForegroundNotification object:nil];
+    [center addObserver:self selector:@selector(applicationWillEnterForeground:) name:protect(WebUIApplicationWillEnterForegroundNotification) object:nil];
     [center addObserver:self selector:@selector(applicationDidBecomeActive:) name:PAL::get_UIKit_UIApplicationDidBecomeActiveNotificationSingleton() object:nil];
-    [center addObserver:self selector:@selector(applicationDidBecomeActive:) name:WebUIApplicationDidBecomeActiveNotification object:nil];
+    [center addObserver:self selector:@selector(applicationDidBecomeActive:) name:protect(WebUIApplicationDidBecomeActiveNotification) object:nil];
     [center addObserver:self selector:@selector(applicationWillResignActive:) name:PAL::get_UIKit_UIApplicationWillResignActiveNotificationSingleton() object:nil];
-    [center addObserver:self selector:@selector(applicationWillResignActive:) name:WebUIApplicationWillResignActiveNotification object:nil];
+    [center addObserver:self selector:@selector(applicationWillResignActive:) name:protect(WebUIApplicationWillResignActiveNotification) object:nil];
     [center addObserver:self selector:@selector(applicationDidEnterBackground:) name:PAL::get_UIKit_UIApplicationDidEnterBackgroundNotificationSingleton() object:nil];
-    [center addObserver:self selector:@selector(applicationDidEnterBackground:) name:WebUIApplicationDidEnterBackgroundNotification object:nil];
+    [center addObserver:self selector:@selector(applicationDidEnterBackground:) name:protect(WebUIApplicationDidEnterBackgroundNotification) object:nil];
     [center addObserver:self selector:@selector(activeOutputDeviceDidChange:) name:PAL::get_AVFoundation_AVAudioSessionRouteChangeNotificationSingleton() object:nil];
 
 #if HAVE(MEDIAEXPERIENCE_AVSYSTEMCONTROLLER)
-    [center addObserver:self selector:@selector(mediaServerConnectionDied:) name:getAVSystemController_ServerConnectionDiedNotificationSingleton() object:nil];
+    [center addObserver:self selector:@selector(mediaServerConnectionDied:) name:PAL::AVSystemController_ServerConnectionDiedNotification object:nil];
 #endif
 
     // Now playing won't work unless we turn on the delivery of remote control events.

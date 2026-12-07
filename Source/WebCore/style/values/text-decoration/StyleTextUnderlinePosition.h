@@ -26,8 +26,7 @@
 
 #include <WebCore/StyleValueTypes.h>
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 // <'text-underline-position'> = auto | [ from-font | under ] || [ left | right ]
 // https://drafts.csswg.org/css-text-decor-4/#propdef-text-underline-position
@@ -73,7 +72,7 @@ struct TextUnderlinePosition {
         return Side::NoPreference;
     }
 
-    template<typename... F> constexpr decltype(auto) switchOn(F&&... f) const
+    template<typename... F> constexpr decltype(auto) switchOn(NOESCAPE F&&... f) const
     {
         auto visitor = WTF::makeVisitor(std::forward<F>(f)...);
 
@@ -90,9 +89,8 @@ private:
 
 // MARK: - Conversion
 
-template<> struct CSSValueConversion<TextUnderlinePosition> { auto operator()(BuilderState&, const CSSValue&) -> TextUnderlinePosition; };
+template<> struct CSSValueConversion<TextUnderlinePosition> { TextUnderlinePosition operator()(BuilderState&, const CSSValue&); };
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style
 
 DEFINE_VARIANT_LIKE_CONFORMANCE(WebCore::Style::TextUnderlinePosition)

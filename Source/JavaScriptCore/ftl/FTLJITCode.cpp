@@ -35,7 +35,7 @@
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
-namespace JSC { namespace FTL {
+namespace JSC::FTL {
 
 using namespace B3;
 
@@ -141,7 +141,6 @@ const DFG::CommonData* JITCode::dfgCommon() const
 void JITCode::shrinkToFit()
 {
     common.shrinkToFit();
-    m_osrExit.shrinkToFit();
     osrExitDescriptors.shrinkToFit();
     osrExitConstants.shrinkToFit();
     lazySlowPaths.shrinkToFit();
@@ -153,34 +152,31 @@ void JITCode::validateReferences(const TrackedReferences& trackedReferences)
     
     for (EncodedJSValue constant : osrExitConstants)
         trackedReferences.check(JSValue::decode(constant));
-    for (OSRExit& exit : m_osrExit)
-        exit.m_descriptor->validateReferences(trackedReferences);
+    for (OSRExitDescriptor& descriptor : osrExitDescriptors)
+        descriptor.validateReferences(trackedReferences);
 }
 
 RegisterSet JITCode::liveRegistersToPreserveAtExceptionHandlingCallSite(CodeBlock*, CallSiteIndex callSiteIndex)
 {
-    for (OSRExit& exit : m_osrExit) {
-        if (exit.m_exceptionHandlerCallSiteIndex.bits() == callSiteIndex.bits()) {
-            RELEASE_ASSERT(exit.isExceptionHandler());
-            RELEASE_ASSERT(exit.isGenericUnwindHandler());
-            return ValueRep::usedRegisters(/* isSIMDContext = */ false, exit.m_valueReps);
-        }
+    for (const OSRExitStream::ExceptionHandlerExit& handler : m_osrExits.exceptionHandlerExits()) {
+        if (handler.callSiteIndex.bits() == callSiteIndex.bits())
+            return ValueRep::usedRegisters(/* isSIMDContext = */ false, m_osrExits.valueReps(handler.valueRepsOffset));
     }
     return { };
 }
 
 std::optional<CodeOrigin> JITCode::findPC(CodeBlock* codeBlock, void* pc)
 {
-    for (OSRExit& exit : m_osrExit) {
-        if (ExecutableMemoryHandle* handle = exit.m_code.executableMemory()) {
-            if (handle->start().untaggedPtr() <= pc && pc < handle->end().untaggedPtr())
-                return std::optional<CodeOrigin>(exit.m_codeOriginForExitProfile);
+    for (const DFG::OSRExitStub& stub : m_osrExitStubs) {
+        if (ExecutableMemoryHandle* handle = stub.code.executableMemory()) {
+            if (handle->contains(pc))
+                return std::optional<CodeOrigin>(osrExit(stub.exitIndex).m_codeOriginForExitProfile);
         }
     }
 
     for (std::unique_ptr<LazySlowPath>& lazySlowPath : lazySlowPaths) {
         if (ExecutableMemoryHandle* handle = lazySlowPath->stub().executableMemory()) {
-            if (handle->start().untaggedPtr() <= pc && pc < handle->end().untaggedPtr())
+            if (handle->contains(pc))
                 return std::optional<CodeOrigin>(codeBlock->codeOrigin(lazySlowPath->callSiteIndex()));
         }
     }
@@ -188,7 +184,7 @@ std::optional<CodeOrigin> JITCode::findPC(CodeBlock* codeBlock, void* pc)
     return std::nullopt;
 }
 
-} } // namespace JSC::FTL
+} // namespace JSC::FTL
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 

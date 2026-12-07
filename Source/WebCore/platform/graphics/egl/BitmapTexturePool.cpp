@@ -30,6 +30,7 @@
 #include "GLContext.h"
 #include "GLContextWrapper.h"
 #include "PlatformDisplay.h"
+#include <wtf/MainThread.h>
 #include <wtf/TZoneMallocInlines.h>
 
 #if USE(GLIB)
@@ -100,7 +101,7 @@ Ref<BitmapTexture> BitmapTexturePool::acquireTexture(const IntSize& size, Option
     return selectedEntry->texture;
 }
 
-#if USE(GBM)
+#if !PLATFORM(PLAYSTATION)
 Ref<BitmapTexture> BitmapTexturePool::createTextureForImage(EGLImage image, const IntSize& size, OptionSet<BitmapTexture::Flags> flags)
 {
     ASSERT(GLContextWrapper::currentContext());
@@ -111,6 +112,18 @@ Ref<BitmapTexture> BitmapTexturePool::createTextureForImage(EGLImage image, cons
     return texture;
 }
 #endif
+
+void BitmapTexturePool::releaseAllTextures()
+{
+    ASSERT(isMainThread());
+    ASSERT(GLContextWrapper::currentContext());
+    Locker locker { m_lock };
+    m_releaseUnusedTexturesTimer.stop();
+    m_textures.clear();
+    m_imageTextures.clear();
+    m_poolSizeInBytes = 0;
+    exitLimitExceededModeIfNeeded();
+}
 
 void BitmapTexturePool::scheduleReleaseUnusedTextures()
 {
@@ -129,10 +142,8 @@ void BitmapTexturePool::releaseUnusedTexturesTimerFired()
         assertIsHeld(m_lock);
         if (!m_textures.isEmpty())
             return true;
-#if USE(GBM)
         if (!m_imageTextures.isEmpty())
             return true;
-#endif
         return false;
     };
 
@@ -158,13 +169,11 @@ void BitmapTexturePool::releaseUnusedTexturesTimerFired()
                 exitLimitExceededModeIfNeeded();
         }
 
-#if USE(GBM)
         if (!m_imageTextures.isEmpty()) {
             m_imageTextures.removeAllMatching([](const BitmapTexture& texture) {
                 return texture.refCount() == 1;
             });
         }
-#endif
     };
 
     if (GLContextWrapper::currentContext())

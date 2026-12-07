@@ -51,11 +51,13 @@
 #import <WebCore/PageOverlayController.h>
 #import <WebCore/RenderLayerCompositor.h>
 #import <WebCore/RenderView.h>
+#import <WebCore/RunLoopObserver.h>
 #import <WebCore/ScrollView.h>
 #import <WebCore/Settings.h>
 #import <WebCore/TiledBacking.h>
 #import <pal/spi/cocoa/QuartzCoreSPI.h>
 #import <wtf/BlockPtr.h>
+#import <wtf/Borrow.h>
 #import <wtf/SetForScope.h>
 #import <wtf/SystemTracing.h>
 #import <wtf/TZoneMallocInlines.h>
@@ -78,6 +80,11 @@ RemoteLayerTreeDrawingArea::RemoteLayerTreeDrawingArea(WebPage& webPage, const W
     , m_scheduleRenderingTimer(*this, &RemoteLayerTreeDrawingArea::scheduleRenderingUpdateTimerFired)
     , m_preferredFramesPerSecond(DefaultPreferredFramesPerSecond)
 {
+    lazyInitialize(m_postRenderingUpdateRunLoopObserver, makeUnique<RunLoopObserver>(RunLoopObserver::WellKnownOrder::PostRenderingUpdate, [weakThis = WeakPtr { *this }] {
+        if (RefPtr protectedThis = weakThis)
+            protectedThis->postRenderingUpdateRunLoopCallback();
+    }));
+
     if (auto viewExposedRect = parameters.viewExposedRect)
         setViewExposedRect(viewExposedRect);
 }
@@ -119,7 +126,7 @@ void RemoteLayerTreeDrawingArea::gpuProcessConnectionWasDestroyed()
 
 void RemoteLayerTreeDrawingArea::updateRootLayers()
 {
-    for (auto& rootLayer : m_rootLayers) {
+    for (auto& rootLayer : borrow(m_rootLayers)) {
         Vector<Ref<GraphicsLayer>> children;
         if (rootLayer.contentLayer) {
             children.append(Ref { *rootLayer.contentLayer });
@@ -161,7 +168,7 @@ void RemoteLayerTreeDrawingArea::removeRootFrame(WebCore::FrameIdentifier frameI
 
 void RemoteLayerTreeDrawingArea::setRootCompositingLayer(WebCore::Frame& frame, GraphicsLayer* rootGraphicsLayer)
 {
-    for (auto& rootLayer : m_rootLayers) {
+    for (auto& rootLayer : borrow(m_rootLayers)) {
         if (rootLayer.frameID == frame.frameID())
             rootLayer.contentLayer = rootGraphicsLayer;
     }
@@ -209,7 +216,7 @@ void RemoteLayerTreeDrawingArea::updatePreferences(const WebPreferencesStore& pr
     // in order to be scrolled by the ScrollingCoordinator.
     settings.setAcceleratedCompositingForFixedPositionEnabled(true);
 
-    for (auto& rootLayer : m_rootLayers)
+    for (auto& rootLayer : borrow(m_rootLayers))
         rootLayer.layer->setShowDebugBorder(settings.showDebugBorders());
 
     m_remoteLayerTreeContext->setUseDynamicContentScalingDisplayListsForDOMRendering(preferences.getBoolValueForKey(WebPreferencesKey::useCGDisplayListsForDOMRenderingKey()));
@@ -258,6 +265,32 @@ void RemoteLayerTreeDrawingArea::updateRenderingWithForcedRepaintAsync(WebPage& 
     completionHandler();
 }
 
+void RemoteLayerTreeDrawingArea::buildFullLayerTreeState()
+{
+    ASSERT(!m_hasPendingFullStateRequest);
+
+    m_hasPendingFullStateRequest = true;
+    triggerRenderingUpdate();
+}
+
+void RemoteLayerTreeDrawingArea::encodeFullState(IPC::Encoder& commitEncoder, const RemoteLayerTreeCommitBundle& bundle)
+{
+    if (bundle.transactions.isEmpty() || !std::exchange(m_hasPendingFullStateRequest, false)) {
+        commitEncoder << RemoteLayerTreeFullState { };
+        return;
+    }
+
+    RemoteLayerTreeContext::FullStateEncodingScope scope(m_remoteLayerTreeContext);
+    bool isFirstTransaction = true;
+    auto transactions = WTF::map(bundle.transactions, [&](auto& rootFrameData) {
+        auto transaction = std::exchange(isFirstTransaction, false) ? scope.buildLayersTransaction(m_remoteLayerTreeContext) : makeUniqueRef<RemoteLayerTreeTransaction>();
+        transaction->copyRootStateFrom(protect(rootFrameData.first));
+        return transaction;
+    });
+
+    commitEncoder << transactions;
+}
+
 void RemoteLayerTreeDrawingArea::acceleratedAnimationDidStart(WebCore::PlatformLayerIdentifier layerID, const String& key, MonotonicTime startTime)
 {
     m_remoteLayerTreeContext->animationDidStart(layerID, key, startTime);
@@ -273,7 +306,7 @@ void RemoteLayerTreeDrawingArea::setViewExposedRect(std::optional<WebCore::Float
     m_viewExposedRect = viewExposedRect;
 
     if (RefPtr frameView = protect(m_webPage)->localMainFrameView())
-        frameView->setViewExposedRect(m_viewExposedRect);
+        frameView->setViewExposedRect(m_viewExposedRect.transform(inViewSpace<FloatRect>));
 }
 
 WebCore::FloatRect RemoteLayerTreeDrawingArea::exposedContentRect() const
@@ -282,7 +315,7 @@ WebCore::FloatRect RemoteLayerTreeDrawingArea::exposedContentRect() const
     if (!frameView)
         return FloatRect();
 
-    return frameView->exposedContentRect();
+    return frameView->exposedContentRect().raw();
 }
 
 void RemoteLayerTreeDrawingArea::setExposedContentRect(const FloatRect& exposedContentRect)
@@ -290,10 +323,10 @@ void RemoteLayerTreeDrawingArea::setExposedContentRect(const FloatRect& exposedC
     RefPtr frameView = protect(m_webPage)->localMainFrameView();
     if (!frameView)
         return;
-    if (frameView->exposedContentRect() == exposedContentRect)
+    if (frameView->exposedContentRect() == inContentsSpace(exposedContentRect))
         return;
 
-    frameView->setExposedContentRect(exposedContentRect);
+    frameView->setExposedViewRect(frameView->contentsToView(inContentsSpace(exposedContentRect)));
     triggerRenderingUpdate();
 }
 
@@ -349,7 +382,7 @@ void RemoteLayerTreeDrawingArea::updateRendering()
     FloatRect visibleRect(FloatPoint(), size);
     if (RefPtr mainFrameView = webPage->localMainFrameView()) {
         if (auto exposedRect = mainFrameView->viewExposedRect())
-            visibleRect.intersect(*exposedRect);
+            visibleRect.intersect(exposedRect->raw());
     }
 
     webPage->finalizeRenderingUpdate({ });
@@ -357,7 +390,7 @@ void RemoteLayerTreeDrawingArea::updateRendering()
     willStartRenderingUpdateDisplay();
 
     // Because our view-relative overlay root layer is not attached to the FrameView's GraphicsLayer tree, we need to flush it manually.
-    for (auto& rootLayer : m_rootLayers) {
+    for (auto& rootLayer : borrow(m_rootLayers)) {
         if (RefPtr layer = rootLayer.viewOverlayRootLayer)
             layer->flushCompositingState(visibleRect);
     }
@@ -367,18 +400,24 @@ void RemoteLayerTreeDrawingArea::updateRendering()
 
     // FIXME: Minimize these transactions if nothing changed.
     auto transactionID = takeNextTransactionID();
-    send(Messages::RemoteLayerTreeDrawingAreaProxy::NotifyPendingCommitLayerTree(transactionID));
+    send(Messages::RemoteLayerTreeDrawingAreaProxy::NotifyPendingCommitLayerTree(transactionID, webPage->identifier()));
+
+    bool samplesFixedContainerEdges = webPage->samplesFixedContainerEdges();
+    Vector<WebCore::FrameIdentifier> rootsWithLayerChanges;
 
     auto transactions = WTF::map(m_rootLayers, [&](RootLayerInfo& rootLayer) -> RemoteLayerTreeCommitBundle::RootFrameData {
         backingStoreCollection->willBuildTransaction();
         rootLayer.layer->flushCompositingStateForThisLayerOnly();
 
-        RemoteLayerTreeTransaction layerTransaction;
+        auto layerTransaction = makeUniqueRef<RemoteLayerTreeTransaction>();
 
         RefPtr layer = downcast<GraphicsLayerCARemote>(rootLayer.layer.get()).platformCALayer();
         m_remoteLayerTreeContext->buildTransaction(layerTransaction, *layer, rootLayer.frameID);
 
         webPage->willCommitLayerTree(layerTransaction, rootLayer.frameID);
+
+        if (samplesFixedContainerEdges && layerTransaction->hasAnyLayerChanges())
+            rootsWithLayerChanges.append(rootLayer.frameID);
 
         m_waitingForBackingStoreSwap = true;
 
@@ -392,10 +431,12 @@ void RemoteLayerTreeDrawingArea::updateRendering()
         return { WTF::move(layerTransaction), WTF::move(scrollingTransaction) };
     });
 
-    for (auto& transaction : transactions)
-        backingStoreCollection->willCommitLayerTree(CheckedRef { transaction.first });
+    webPage->serviceCanvasPaintEvents();
 
-    RemoteLayerTreeCommitBundle bundle { WTF::move(transactions), { WTF::move(m_pendingCallbackIDs), protect(webPage->corePage())->renderTreeSize() }, std::nullopt, std::nullopt, transactionID };
+    for (auto& transaction : borrow(transactions))
+        backingStoreCollection->willCommitLayerTree(CheckedRef { transaction.first.get() });
+
+    RemoteLayerTreeCommitBundle bundle { WTF::move(transactions), { WTF::move(m_pendingCallbackIDs), protect(webPage->corePage())->renderTreeSize() }, std::nullopt, std::nullopt, transactionID, webPage->identifier() };
 
     if (webPage->localMainFrame()) {
         bundle.mainFrameData = MainFrameData { };
@@ -409,14 +450,19 @@ void RemoteLayerTreeDrawingArea::updateRendering()
 
     bundle.editorState = webPage->editorStateIfUpdateNeeded();
 
+    if (samplesFixedContainerEdges)
+        bundle.fixedContainerEdges = webPage->sampleFixedContainerEdges(rootsWithLayerChanges);
+
     bundle.startTime = *std::exchange(m_updateStartTime, std::nullopt);
 
     auto commitEncoder = makeUniqueRef<IPC::Encoder>(Messages::RemoteLayerTreeDrawingAreaProxy::CommitLayerTree::name(), m_identifier.toUInt64());
     commitEncoder.get() << bundle;
 
+    encodeFullState(commitEncoder.get(), bundle);
+
     Vector<std::unique_ptr<ThreadSafeImageBufferSetFlusher>> flushers;
-    for (auto& transaction : bundle.transactions)
-        flushers.appendVector(backingStoreCollection->didFlushLayers(CheckedRef { transaction.first }));
+    for (auto& transaction : borrow(bundle.transactions))
+        flushers.appendVector(backingStoreCollection->didFlushLayers(CheckedRef { transaction.first.get() }));
 
     OptionSet<WebPage::DidUpdateRenderingFlags> didUpdateRenderingFlags;
     if (flushers.size())
@@ -425,7 +471,7 @@ void RemoteLayerTreeDrawingArea::updateRendering()
 
     m_backingStoreFlusher->markHasPendingFlush();
 
-    send(Messages::RemoteLayerTreeDrawingAreaProxy::NotifyFlushingLayerTree(transactionID));
+    send(Messages::RemoteLayerTreeDrawingAreaProxy::NotifyFlushingLayerTree(transactionID, webPage->identifier()));
 
     auto pageID = webPage->identifier();
     m_commitQueue->dispatch([backingStoreFlusher = m_backingStoreFlusher, commitEncoder = WTF::move(commitEncoder), flushers = WTF::move(flushers), pageID] () mutable {
@@ -433,19 +479,27 @@ void RemoteLayerTreeDrawingArea::updateRendering()
 
         RunLoop::mainSingleton().dispatch([pageID, flushSucceeded] () mutable {
             if (RefPtr webPage = WebProcess::singleton().webPage(pageID)) {
-                if (RefPtr drawingArea = dynamicDowncast<RemoteLayerTreeDrawingArea>(webPage->drawingArea())) {
+                if (RefPtr drawingArea = dynamicDowncast<RemoteLayerTreeDrawingArea>(webPage->drawingArea()))
                     drawingArea->didCompleteRenderingUpdateDisplayFlush(flushSucceeded);
-                    drawingArea->didCompleteRenderingFrame();
-                }
             }
         });
     });
+
+    didCompleteRenderingUpdateDisplay();
+
+    if (!m_postRenderingUpdateRunLoopObserver->isScheduled())
+        m_postRenderingUpdateRunLoopObserver->schedule();
+}
+
+void RemoteLayerTreeDrawingArea::postRenderingUpdateRunLoopCallback()
+{
+    didCompleteRenderingFrame();
+    m_postRenderingUpdateRunLoopObserver->invalidate();
 }
 
 void RemoteLayerTreeDrawingArea::didCompleteRenderingUpdateDisplayFlush(bool flushSucceeded)
 {
     protect(m_webPage)->didFlushLayerTreeAtTime(MonotonicTime::now(), flushSucceeded);
-    didCompleteRenderingUpdateDisplay();
 }
 
 void RemoteLayerTreeDrawingArea::displayDidRefresh(MonotonicTime start)
@@ -455,12 +509,6 @@ void RemoteLayerTreeDrawingArea::displayDidRefresh(MonotonicTime start)
 
     auto wasWaitingForBackingStoreSwap = std::exchange(m_waitingForBackingStoreSwap, false);
 
-    if (!WebProcess::singleton().shouldUseRemoteRenderingFor(WebCore::RenderingPurpose::DOM)) {
-        // This empty transaction serves to trigger CA's garbage collection of IOSurfaces. See <rdar://problem/16110687>
-        [CATransaction begin];
-        [CATransaction commit];
-    }
-
     if (m_deferredRenderingUpdateWhileWaitingForBackingStoreSwap || (m_isScheduled && !m_scheduleRenderingTimer.isActive())) {
         m_updateStartTime = start;
         triggerRenderingUpdate();
@@ -469,7 +517,7 @@ void RemoteLayerTreeDrawingArea::displayDidRefresh(MonotonicTime start)
     } else if (wasWaitingForBackingStoreSwap && m_updateRenderingTimer.isActive())
         m_deferredRenderingUpdateWhileWaitingForBackingStoreSwap = true;
     else
-        send(Messages::RemoteLayerTreeDrawingAreaProxy::NotifyPendingCommitLayerTree(std::nullopt));
+        send(Messages::RemoteLayerTreeDrawingAreaProxy::NotifyPendingCommitLayerTree(std::nullopt, protect(m_webPage)->identifier()));
 }
 
 auto RemoteLayerTreeDrawingArea::rootLayerInfoWithFrameIdentifier(WebCore::FrameIdentifier frameID) -> RootLayerInfo*
@@ -505,8 +553,9 @@ RemoteLayerTreeDrawingArea::BackingStoreFlusher::BackingStoreFlusher(Ref<IPC::Co
 {
 }
 
-bool RemoteLayerTreeDrawingArea::BackingStoreFlusher::flush(UniqueRef<IPC::Encoder>&& commitEncoder, Vector<std::unique_ptr<ThreadSafeImageBufferSetFlusher>>&& flushers)
+bool RemoteLayerTreeDrawingArea::BackingStoreFlusher::flush(UniqueRef<IPC::Encoder>&& commitEncoder, Vector<std::unique_ptr<ThreadSafeImageBufferSetFlusher>>&& flushersMoveIn)
 {
+    const auto flushers = WTF::move(flushersMoveIn);
     ASSERT(m_pendingFlushes);
 
     TraceScope tracingScope(BackingStoreFlushStart, BackingStoreFlushEnd);
@@ -550,7 +599,28 @@ void RemoteLayerTreeDrawingArea::dispatchAfterEnsuringDrawing(IPC::AsyncReplyID 
 
 void RemoteLayerTreeDrawingArea::adoptLayersFromDrawingArea(DrawingArea& oldDrawingArea)
 {
-    m_remoteLayerTreeContext->adoptLayersFromContext(downcast<RemoteLayerTreeDrawingArea>(oldDrawingArea).m_remoteLayerTreeContext);
+    Ref oldArea = downcast<RemoteLayerTreeDrawingArea>(oldDrawingArea);
+    m_remoteLayerTreeContext->adoptLayersFromContext(oldArea->m_remoteLayerTreeContext);
+
+    // RenderLayerCompositor::setIsInWindow() bails out while m_rootLayerAttachment is set, so a page that already
+    // attached to the old drawing area never attaches to the new one; take the attachment over here.
+    for (auto& oldRootLayer : borrow(oldArea->m_rootLayers)) {
+        auto* rootLayerInfo = rootLayerInfoWithFrameIdentifier(oldRootLayer.frameID);
+        if (!rootLayerInfo)
+            continue;
+        ASSERT(!rootLayerInfo->contentLayer);
+        rootLayerInfo->contentLayer = std::exchange(oldRootLayer.contentLayer, nullptr);
+
+        // Unlike the root layer, a view overlay can already be attached here: updatePreferences() runs
+        // first and DebugPageOverlays::settingsChanged() reaches the chrome client synchronously.
+        if (RefPtr viewOverlayRootLayer = std::exchange(oldRootLayer.viewOverlayRootLayer, nullptr))
+            rootLayerInfo->viewOverlayRootLayer = WTF::move(viewOverlayRootLayer);
+        // The size comes from mainFrameContentSizeChanged(), which a restore need not produce again.
+        rootLayerInfo->layer->setSize(oldRootLayer.layer->size());
+    }
+
+    updateRootLayers();
+    triggerRenderingUpdate();
 }
 
 void RemoteLayerTreeDrawingArea::scheduleRenderingUpdateTimerFired()

@@ -26,6 +26,7 @@
 #include "libANGLE/renderer/metal/ContextMtl.h"
 #include "libANGLE/renderer/metal/DisplayMtl.h"
 #include "libANGLE/renderer/metal/FrameBufferMtl.h"
+#include "libANGLE/renderer/metal/IOSurfaceSurfaceMtl.h"
 #include "libANGLE/renderer/metal/ImageMtl.h"
 #include "libANGLE/renderer/metal/SamplerMtl.h"
 #include "libANGLE/renderer/metal/SurfaceMtl.h"
@@ -304,11 +305,28 @@ angle::Result CopyTextureContentsToStagingBuffer(ContextMtl *contextMtl,
                                                  size_t bytesPer2DImage,
                                                  size_t *bufferRowPitchOut,
                                                  size_t *buffer2DImageSizeOut,
-                                                 mtl::BufferRef *bufferOut)
+                                                 mtl::BufferSlice *bufferOut)
 {
     size_t stagingBufferRowPitch    = regionSize.width * textureAngleFormat.pixelBytes;
     size_t stagingBuffer2DImageSize = stagingBufferRowPitch * regionSize.height;
     size_t stagingBufferSize        = stagingBuffer2DImageSize * regionSize.depth;
+
+    *bufferRowPitchOut    = stagingBufferRowPitch;
+    *buffer2DImageSizeOut = stagingBuffer2DImageSize;
+
+    // Allocating a buffer for each small upload costs more than copying the data.
+    mtl::BufferPool &pool = contextMtl->getStagingBufferPool();
+    if (stagingBufferSize <= mtl::kStagingBufferPoolMaxAllocationSize &&
+        mtl::kStagingBufferPoolAlignment % textureAngleFormat.pixelBytes == 0)
+    {
+        pool.releaseInFlightBuffers(contextMtl);
+        angle::Span<uint8_t> mappedData;
+        ANGLE_TRY(pool.allocateAndMap(contextMtl, stagingBufferSize, &mappedData, bufferOut));
+        CopyTextureData(regionSize, bytesPerRow, bytesPer2DImage, data, stagingBufferRowPitch,
+                        stagingBuffer2DImageSize, mappedData.data());
+        return pool.commit(contextMtl);
+    }
+
     mtl::BufferRef stagingBuffer;
     ANGLE_TRY(mtl::Buffer::MakeBuffer(contextMtl, stagingBufferSize, &stagingBuffer));
 
@@ -318,9 +336,7 @@ angle::Result CopyTextureContentsToStagingBuffer(ContextMtl *contextMtl,
 
     stagingBuffer->unmap(contextMtl);
 
-    *bufferOut            = stagingBuffer;
-    *bufferRowPitchOut    = stagingBufferRowPitch;
-    *buffer2DImageSizeOut = stagingBuffer2DImageSize;
+    *bufferOut = mtl::BufferSlice(stagingBuffer);
 
     return angle::Result::Continue;
 }
@@ -535,17 +551,17 @@ angle::Result UploadTextureContentsWithStagingBuffer(ContextMtl *contextMtl,
 
     size_t stagingBufferRowPitch;
     size_t stagingBuffer2DImageSize;
-    mtl::BufferRef stagingBuffer;
+    mtl::BufferSlice stagingBuffer;
     ANGLE_TRY(CopyTextureContentsToStagingBuffer(
         contextMtl, angleStagingFormat, region.size, data, bytesPerRow, bytesPer2DImage,
         &stagingBufferRowPitch, &stagingBuffer2DImageSize, &stagingBuffer));
 
-    mtl::BlitCommandEncoder *encoder =
-        GetBlitCommandEncoderForResources(contextMtl, {stagingBuffer.get(), texture.get()});
+    mtl::BlitCommandEncoder *encoder = GetBlitCommandEncoderForResources(
+        contextMtl, {stagingBuffer.buffer().get(), texture.get()});
 
     CopyBufferToOriginalTextureIfDstIsAView(
-        contextMtl, encoder, stagingBuffer, 0, stagingBufferRowPitch, stagingBuffer2DImageSize,
-        region.size, texture, slice, mipmapLevel, region.origin, 0);
+        contextMtl, encoder, stagingBuffer.buffer(), stagingBuffer.offset(), stagingBufferRowPitch,
+        stagingBuffer2DImageSize, region.size, texture, slice, mipmapLevel, region.origin, 0);
 
     return angle::Result::Continue;
 }
@@ -566,9 +582,15 @@ angle::Result UploadTextureContents(const gl::Context *context,
     ContextMtl *contextMtl       = mtl::GetImpl(context);
     const mtl::Format &mtlFormat = contextMtl->getPixelFormat(textureAngleFormat.id);
 
+    angle::CheckedNumeric<size_t> byteCount = textureAngleFormat.pixelBytes;
+    byteCount *= region.size.width;
+    byteCount *= region.size.height;
+    byteCount *= region.size.depth;
+    ANGLE_CHECK_ASSERT(contextMtl, byteCount.IsValid());
     bool preferGPUInitialization =
         !avoidStagingBuffers &&
-        PreferStagedTextureUploads(context, texture, mtlFormat, mtl::StagingPurpose::Upload);
+        PreferStagedTextureUploads(context, texture, mtlFormat, mtl::StagingPurpose::Upload,
+                                   byteCount.ValueOrDie());
     if (texture->isCPUAccessible() && !preferGPUInitialization)
     {
         if (mtlFormat.isPVRTC())
@@ -692,6 +714,19 @@ mtl::TextureRef &GetLayerLevelTextureView(
     return levelTextureViews[level];
 }
 
+// Returns the texture extents in GL terms, substituting arrayLength into depth for array textures
+// since MTLTexture stores layer count in arrayLength with depth == 1.
+gl::Extents GetTextureGLSize(const mtl::TextureRef &texture,
+                             const mtl::MipmapNativeLevel &nativeLevel)
+{
+    gl::Extents size = texture->size(nativeLevel);
+    if (texture->textureType() == MTLTextureType2DArray)
+    {
+        size.depth = static_cast<int>(texture->arrayLength());
+    }
+    return size;
+}
+
 }  // namespace
 
 // TextureMtl::NativeTextureWrapper implementation.
@@ -778,6 +813,10 @@ class TextureMtl::NativeTextureWrapper : angle::NonCopyable
     uint32_t depth(GLuint glLevel) const { return mNativeTexture->depth(getNativeLevel(glLevel)); }
 
     gl::Extents size(GLuint glLevel) const { return mNativeTexture->size(getNativeLevel(glLevel)); }
+    gl::Extents getGLSize(GLuint glLevel) const
+    {
+        return GetTextureGLSize(mNativeTexture, getNativeLevel(glLevel));
+    }
 
     // Get width, height, depth, size at base level.
     uint32_t widthAt0() const { return width(mBaseGLLevel); }
@@ -1371,15 +1410,12 @@ angle::Result TextureMtl::getRenderTarget(ContextMtl *context,
             : static_cast<gl::RenderToTextureImageIndex>(PackSampleCount(implicitSamples));
 
     RenderTargetMtl &rtt = mRenderTargets[imageIndex][renderToTextureIndex];
-    if (!rtt.getTexture())
-    {
-        auto &imageDef = getImageDefinition(imageIndex);
-        ANGLE_CHECK_ASSERT(context, imageDef.image && imageDef.image->valid());
-        // Cube map is special, the image is already the view of its layer.
-        GLuint layer = imageIndex.getType() == gl::TextureType::CubeMap ? 0 : GetImageLayerIndexFrom(imageIndex);
-        const mtl::Format &mtlFormat = context->getPixelFormat(imageDef.formatID);
-        rtt.set(imageDef.image, mtl::kZeroNativeMipLevel, layer, mtlFormat);
-    }
+    auto &imageDef = getImageDefinition(imageIndex);
+    ANGLE_CHECK_ASSERT(context, imageDef.image && imageDef.image->valid());
+    // Cube map is special, the image is already the view of its layer.
+    GLuint layer = imageIndex.getType() == gl::TextureType::CubeMap ? 0 : GetImageLayerIndexFrom(imageIndex);
+    const mtl::Format &mtlFormat = context->getPixelFormat(imageDef.formatID);
+    rtt.set(imageDef.image, mtl::kZeroNativeMipLevel, layer, mtlFormat);
 
     if (implicitSamples > 1 && !rtt.getImplicitMSTexture())
     {
@@ -1401,7 +1437,7 @@ angle::Result TextureMtl::getRenderTarget(ContextMtl *context,
 }
 
 angle::Result TextureMtl::setImage(const gl::Context *context,
-                                   const gl::OwnImageIndex &ownIndex,
+                                   const gl::ImageIndex &index,
                                    GLenum internalFormat,
                                    const gl::Extents &size,
                                    GLenum format,
@@ -1410,8 +1446,6 @@ angle::Result TextureMtl::setImage(const gl::Context *context,
                                    gl::Buffer *unpackBuffer,
                                    const uint8_t *pixels)
 {
-    const gl::ImageIndex index = ownIndex.getUntranslated();
-
     const gl::InternalFormat &dstFormatInfo = gl::GetInternalFormatInfo(internalFormat, type);
 
     return setImageImpl(context, index, dstFormatInfo, size, format, type, unpack, unpackBuffer,
@@ -1419,7 +1453,7 @@ angle::Result TextureMtl::setImage(const gl::Context *context,
 }
 
 angle::Result TextureMtl::setSubImage(const gl::Context *context,
-                                      const gl::OwnImageIndex &ownIndex,
+                                      const gl::ImageIndex &index,
                                       const gl::Box &area,
                                       GLenum format,
                                       GLenum type,
@@ -1427,23 +1461,19 @@ angle::Result TextureMtl::setSubImage(const gl::Context *context,
                                       gl::Buffer *unpackBuffer,
                                       const uint8_t *pixels)
 {
-    const gl::ImageIndex index = ownIndex.getUntranslated();
-
     const gl::InternalFormat &formatInfo = gl::GetInternalFormatInfo(format, type);
 
     return setSubImageImpl(context, index, area, formatInfo, type, unpack, unpackBuffer, pixels);
 }
 
 angle::Result TextureMtl::setCompressedImage(const gl::Context *context,
-                                             const gl::OwnImageIndex &ownIndex,
+                                             const gl::ImageIndex &index,
                                              GLenum internalFormat,
                                              const gl::Extents &size,
                                              const gl::PixelUnpackState &unpack,
                                              size_t imageSize,
                                              const uint8_t *pixels)
 {
-    const gl::ImageIndex index = ownIndex.getUntranslated();
-
     const gl::InternalFormat &formatInfo = gl::GetSizedInternalFormatInfo(internalFormat);
     const gl::State &glState             = context->getState();
     gl::Buffer *unpackBuffer             = glState.getTargetBuffer(gl::BufferBinding::PixelUnpack);
@@ -1453,15 +1483,13 @@ angle::Result TextureMtl::setCompressedImage(const gl::Context *context,
 }
 
 angle::Result TextureMtl::setCompressedSubImage(const gl::Context *context,
-                                                const gl::OwnImageIndex &ownIndex,
+                                                const gl::ImageIndex &index,
                                                 const gl::Box &area,
                                                 GLenum format,
                                                 const gl::PixelUnpackState &unpack,
                                                 size_t imageSize,
                                                 const uint8_t *pixels)
 {
-    const gl::ImageIndex index = ownIndex.getUntranslated();
-
     const gl::InternalFormat &formatInfo = gl::GetInternalFormatInfo(format, GL_UNSIGNED_BYTE);
 
     const gl::State &glState = context->getState();
@@ -1472,13 +1500,11 @@ angle::Result TextureMtl::setCompressedSubImage(const gl::Context *context,
 }
 
 angle::Result TextureMtl::copyImage(const gl::Context *context,
-                                    const gl::OwnImageIndex &ownIndex,
+                                    const gl::ImageIndex &index,
                                     const gl::Rectangle &sourceArea,
                                     GLenum internalFormat,
                                     gl::Framebuffer *source)
 {
-    const gl::ImageIndex index = ownIndex.getUntranslated();
-
     gl::Extents newImageSize(sourceArea.width, sourceArea.height, 1);
     const gl::InternalFormat &internalFormatInfo =
         gl::GetInternalFormatInfo(internalFormat, GL_UNSIGNED_BYTE);
@@ -1507,7 +1533,7 @@ angle::Result TextureMtl::copyImage(const gl::Context *context,
     if ((context->isWebGL() || context->isRobustResourceInitEnabled()) &&
         !fbRect.encloses(sourceArea))
     {
-        ANGLE_TRY(initializeContents(context, GL_NONE, gl::OwnImageIndex(index)));
+        ANGLE_TRY(initializeContents(context, GL_NONE, index));
     }
 
     return copySubImageImpl(context, index, gl::Offset(0, 0, 0), sourceArea, internalFormatInfo,
@@ -1515,13 +1541,11 @@ angle::Result TextureMtl::copyImage(const gl::Context *context,
 }
 
 angle::Result TextureMtl::copySubImage(const gl::Context *context,
-                                       const gl::OwnImageIndex &ownIndex,
+                                       const gl::ImageIndex &index,
                                        const gl::Offset &destOffset,
                                        const gl::Rectangle &sourceArea,
                                        gl::Framebuffer *source)
 {
-    const gl::ImageIndex index = ownIndex.getUntranslated();
-
     const gl::InternalFormat &currentFormat = *mState.getImageDesc(index).format.info;
     FramebufferMtl *srcFramebufferMtl       = mtl::GetImpl(source);
     RenderTargetMtl *colorReadRT            = srcFramebufferMtl->getColorReadRenderTarget(context);
@@ -1530,20 +1554,17 @@ angle::Result TextureMtl::copySubImage(const gl::Context *context,
 }
 
 angle::Result TextureMtl::copyTexture(const gl::Context *context,
-                                      const gl::OwnImageIndex &ownIndex,
+                                      const gl::ImageIndex &index,
                                       GLenum internalFormat,
                                       GLenum type,
-                                      gl::OwnLevel ownSourceLevel,
+                                      gl::LevelIndex sourceLevel,
                                       bool unpackFlipY,
                                       bool unpackPremultiplyAlpha,
                                       bool unpackUnmultiplyAlpha,
                                       const gl::Texture *source)
 {
-    const gl::ImageIndex index = ownIndex.getUntranslated();
-    const uint32_t sourceLevel = ownSourceLevel.getUntranslated().get();
-
     const gl::ImageDesc &sourceImageDesc = source->getTextureState().getImageDesc(
-        NonCubeTextureTypeToTarget(source->getType()), sourceLevel);
+        NonCubeTextureTypeToTarget(source->getType()), sourceLevel.get());
     const gl::InternalFormat &internalFormatInfo = gl::GetInternalFormatInfo(internalFormat, type);
 
     // Only 2D textures are supported.
@@ -1557,28 +1578,26 @@ angle::Result TextureMtl::copyTexture(const gl::Context *context,
     ANGLE_TRY(redefineImage(context, index, mtlFormat, sourceImageDesc.size));
 
     return copySubTextureImpl(
-        context, index, gl::Offset(0, 0, 0), internalFormatInfo, sourceLevel,
+        context, index, gl::Offset(0, 0, 0), internalFormatInfo, sourceLevel.get(),
         gl::Box(0, 0, 0, sourceImageDesc.size.width, sourceImageDesc.size.height, 1), unpackFlipY,
         unpackPremultiplyAlpha, unpackUnmultiplyAlpha, source);
 }
 
 angle::Result TextureMtl::copySubTexture(const gl::Context *context,
-                                         const gl::OwnImageIndex &ownIndex,
+                                         const gl::ImageIndex &index,
                                          const gl::Offset &destOffset,
-                                         gl::OwnLevel ownSourceLevel,
+                                         gl::LevelIndex sourceLevel,
                                          const gl::Box &sourceBox,
                                          bool unpackFlipY,
                                          bool unpackPremultiplyAlpha,
                                          bool unpackUnmultiplyAlpha,
                                          const gl::Texture *source)
 {
-    const gl::ImageIndex index = ownIndex.getUntranslated();
-    const uint32_t sourceLevel = ownSourceLevel.getUntranslated().get();
-
     const gl::InternalFormat &currentFormat = *mState.getImageDesc(index).format.info;
 
-    return copySubTextureImpl(context, index, destOffset, currentFormat, sourceLevel, sourceBox,
-                              unpackFlipY, unpackPremultiplyAlpha, unpackUnmultiplyAlpha, source);
+    return copySubTextureImpl(context, index, destOffset, currentFormat, sourceLevel.get(),
+                              sourceBox, unpackFlipY, unpackPremultiplyAlpha, unpackUnmultiplyAlpha,
+                              source);
 }
 
 angle::Result TextureMtl::copyCompressedTexture(const gl::Context *context,
@@ -1839,6 +1858,32 @@ angle::Result TextureMtl::bindTexImage(const gl::Context *context, egl::Surface 
 
     mBoundSurface         = surface;
     auto pBuffer          = GetImplAs<OffscreenSurfaceMtl>(surface);
+
+    if (pBuffer->isYUV())
+    {
+        // Multiplanar NV12: don't go through the single-texture native-storage path (there is no
+        // native multiplanar Metal format).  Instead expose the surface's color texture as the
+        // level-0 image and capture the conversion and orientation state, consumed by
+        // copySubTextureWithDrawYUV.  The color texture is the luma plane; the chroma plane and
+        // the colorspace matrix are used for shader conversion.
+        ContextMtl *contextMtl = mtl::GetImpl(context);
+        auto *ioSurface        = static_cast<IOSurfaceSurfaceMtl *>(pBuffer);
+
+        ImageDefinitionMtl &imageDef = mTexImageDefs[0][0];
+        imageDef.image               = ioSurface->getColorTexture();
+        imageDef.formatID            = angle::FormatID::G8_B8R8_2PLANE_420_UNORM;
+        mBoundToYUVSurface           = true;
+        mYUVChromaTexture            = ioSurface->getChromaTexture();
+        mYUVColorMatrix              = ioSurface->getYUVToRGBMatrix();
+        mYUVOrientation              = ioSurface->getYUVOrientation();
+        mSlices                      = 1;
+
+        // No sampler/native-storage setup: the conversion draw binds its own sampler and reads the
+        // plane texture(s) directly.
+        contextMtl->invalidateCurrentTextures();
+        return angle::Result::Continue;
+    }
+
     mtl::Format pbufferFormat = pBuffer->getColorFormat();
     mNativeTextureStorage     = std::make_unique<NativeTextureWrapperWithViewSupport>(
         pBuffer->getColorTexture(), /*baseGLLevel=*/0, pbufferFormat);
@@ -1857,18 +1902,20 @@ angle::Result TextureMtl::bindTexImage(const gl::Context *context, egl::Surface 
 angle::Result TextureMtl::releaseTexImage(const gl::Context *context)
 {
     deallocateNativeStorage(/*keepImages=*/false);
-    mBoundSurface = nullptr;
+    mBoundSurface      = nullptr;
+    mBoundToYUVSurface = false;
+    mYUVChromaTexture  = nullptr;
+    mYUVColorMatrix    = {};
+    mYUVOrientation    = 0;
     return angle::Result::Continue;
 }
 
 angle::Result TextureMtl::getAttachmentRenderTarget(const gl::Context *context,
                                                     GLenum binding,
-                                                    const gl::OwnImageIndex &ownImageIndex,
+                                                    const gl::ImageIndex &imageIndex,
                                                     GLsizei samples,
                                                     FramebufferAttachmentRenderTarget **rtOut)
 {
-    const gl::ImageIndex imageIndex = ownImageIndex.getUntranslated();
-
     ANGLE_TRY(
         ensureNativeStorageCreated(context, /*keepImages=*/true, ImageMipLevels::EnabledLevels));
 
@@ -2070,11 +2117,30 @@ angle::Result TextureMtl::redefineImage(const gl::Context *context,
     GLuint glLevel               = index.getLevelIndex();
     ImageDefinitionMtl &imageDef = mTexImageDefs[cubeFaceOrZero][glLevel];
 
+    // Discarding the image below leaves the render targets that point at it holding an expired
+    // weak reference. A framebuffer can also keep the discarded image alive through its cached
+    // render pass, which hides the expiry. Clear those render targets so that the next use
+    // recreates them from the new image.
+    for (auto &samplesMapRenderTargets : mRenderTargets)
+    {
+        const gl::ImageIndex &rttIndex = samplesMapRenderTargets.first;
+        if (rttIndex.getLevelIndex() != static_cast<GLint>(glLevel) ||
+            GetImageCubeFaceIndexOrZeroFrom(rttIndex) != cubeFaceOrZero)
+        {
+            continue;
+        }
+        for (RenderTargetMtl &perSampleCountRenderTarget : samplesMapRenderTargets.second)
+        {
+            perSampleCountRenderTarget.reset();
+        }
+    }
+
     if (mNativeTextureStorage && mNativeTextureStorage->isGLLevelSupported(glLevel))
     {
         // mNativeTextureStorage stores the complete mipmap chain when present.
         ASSERT(mNativeTextureStorage->textureType() == mtl::GetTextureType(index.getType()));
-        if (mNativeTextureStorage->getFormat() == mtlFormat && size == mNativeTextureStorage->size(glLevel))
+        if (mNativeTextureStorage->getFormat() == mtlFormat &&
+            size == mNativeTextureStorage->getGLSize(glLevel))
         {
             // The view might be from mNativeTextureStorage, but it might also be from previous
             // storages. Always discard.
@@ -2613,10 +2679,8 @@ angle::Result TextureMtl::initializeNowIfNeeded(const gl::Context *context,
 
 angle::Result TextureMtl::initializeContents(const gl::Context *context,
                                              GLenum binding,
-                                             const gl::OwnImageIndex &ownIndex)
+                                             const gl::ImageIndex &index)
 {
-    const gl::ImageIndex index = ownIndex.getUntranslated();
-
     if (index.isLayered())
     {
         // InitializeTextureContents is only able to initialize one layer at a time.
@@ -2635,7 +2699,7 @@ angle::Result TextureMtl::initializeContents(const gl::Context *context,
         while (ite.hasNext())
         {
             gl::ImageIndex layerIndex = ite.next();
-            ANGLE_TRY(initializeContents(context, GL_NONE, gl::OwnImageIndex(layerIndex)));
+            ANGLE_TRY(initializeContents(context, GL_NONE, layerIndex));
         }
         return angle::Result::Continue;
     }
@@ -2646,7 +2710,7 @@ angle::Result TextureMtl::initializeContents(const gl::Context *context,
             int layerIdx = layer + index.getLayerIndex();
             gl::ImageIndex layerIndex =
                 gl::ImageIndex::MakeFromType(index.getType(), index.getLevelIndex(), layerIdx);
-            ANGLE_TRY(initializeContents(context, GL_NONE, gl::OwnImageIndex(layerIndex)));
+            ANGLE_TRY(initializeContents(context, GL_NONE, layerIndex));
         }
         return angle::Result::Continue;
     }
@@ -2840,6 +2904,15 @@ angle::Result TextureMtl::copySubTextureImpl(const gl::Context *context,
     const mtl::TextureRef &sourceImage     = sourceImageDef.image;
     const mtl::Format &sourceFormat        = contextMtl->getPixelFormat(sourceImageDef.formatID);
     const angle::Format &sourceAngleFormat = sourceFormat.actualAngleFormat();
+
+    // A YUV source (e.g. an NV12 IOSurface) is converted to RGB with a dedicated draw that applies
+    // the conversion and orientation captured at bind time.
+    if (sourceMtl->mBoundToYUVSurface)
+    {
+        return copySubTextureYUV(context, index, destOffset, internalFormat, sourceBox,
+                                 unpackFlipY, sourceImage, *sourceMtl);
+    }
+
     if (!mtlFormat.getCaps().isRenderable())
     {
         return copySubTextureCPU(context, index, destOffset, internalFormat,
@@ -2899,6 +2972,125 @@ angle::Result TextureMtl::copySubTextureWithDraw(const gl::Context *context,
 
     DisplayMtl *displayMtl = contextMtl->getDisplay();
     return displayMtl->getUtils().copyTextureWithDraw(context, cmdEncoder, sourceAngleFormat,
+                                                      dstAngleFormat, blitParams);
+}
+
+angle::Result TextureMtl::copySubTextureYUV(const gl::Context *context,
+                                            const gl::ImageIndex &index,
+                                            const gl::Offset &destOffset,
+                                            const gl::InternalFormat &internalFormat,
+                                            const gl::Box &sourceBox,
+                                            bool unpackFlipY,
+                                            const mtl::TextureRef &sourceImage,
+                                            const TextureMtl &source)
+{
+    ContextMtl *contextMtl = mtl::GetImpl(context);
+
+    const ImageDefinitionMtl &imageDef = getImageDefinition(index);
+    ANGLE_CHECK_ASSERT(contextMtl, imageDef.image && imageDef.image->valid());
+    const angle::Format &dstAngleFormat =
+        contextMtl
+            ->getPixelFormat(angle::Format::InternalFormatToID(internalFormat.sizedInternalFormat))
+            .actualAngleFormat();
+
+    if (contextMtl->getPixelFormat(imageDef.formatID).getCaps().isRenderable())
+    {
+        mtl::TextureRef image = imageDef.image;
+        if (internalFormat.colorEncoding == GL_SRGB)
+        {
+            image = image->getLinearColorView();
+        }
+        return copySubTextureWithDrawYUV(context, image, dstAngleFormat, internalFormat.isLUMA(),
+                                         destOffset, sourceBox, unpackFlipY, sourceImage, source);
+    }
+
+    // The destination is not renderable, e.g. GL_RGB9_E5 on some GPUs.  Draw to an RGBA8
+    // intermediate texture and convert it to the destination format on the CPU.
+    if (sourceBox.width == 0 || sourceBox.height == 0)
+    {
+        return angle::Result::Continue;
+    }
+    const mtl::Format &intermediateFormat =
+        contextMtl->getPixelFormat(angle::FormatID::R8G8B8A8_UNORM);
+    mtl::TextureRef intermediate;
+    ANGLE_TRY(mtl::Texture::Make2DTexture(contextMtl, intermediateFormat, sourceBox.width,
+                                          sourceBox.height, 1, /*renderTargetOnly=*/false,
+                                          /*allowFormatView=*/false, &intermediate));
+    ANGLE_TRY(copySubTextureWithDrawYUV(context, intermediate,
+                                        intermediateFormat.actualAngleFormat(),
+                                        /*dstLuminance=*/false, gl::Offset(), sourceBox,
+                                        /*unpackFlipY=*/false, sourceImage, source));
+    const gl::Box intermediateBox(0, 0, 0, sourceBox.width, sourceBox.height, 1);
+    return copySubTextureCPU(context, index, destOffset, internalFormat, mtl::kZeroNativeMipLevel,
+                             intermediateBox, intermediateFormat.actualAngleFormat(), unpackFlipY,
+                             /*unpackPremultiplyAlpha=*/false, /*unpackUnmultiplyAlpha=*/false,
+                             intermediate);
+}
+
+// static
+angle::Result TextureMtl::copySubTextureWithDrawYUV(const gl::Context *context,
+                                                    const mtl::TextureRef &image,
+                                                    const angle::Format &dstAngleFormat,
+                                                    bool dstLuminance,
+                                                    const gl::Offset &destOffset,
+                                                    const gl::Box &sourceBox,
+                                                    bool unpackFlipY,
+                                                    const mtl::TextureRef &sourceImage,
+                                                    const TextureMtl &source)
+{
+    ContextMtl *contextMtl = mtl::GetImpl(context);
+    DisplayMtl *displayMtl = contextMtl->getDisplay();
+
+    mtl::RenderCommandEncoder *cmdEncoder = contextMtl->getTextureRenderCommandEncoder(
+        image, mtl::ImageNativeIndex::FromBaseZeroGLIndex(GetZeroLevelIndex(image)));
+    mtl::ColorBlitParams blitParams;
+
+    blitParams.dstTextureSize = image->sizeAt0();
+    blitParams.dstRect =
+        gl::Rectangle(destOffset.x, destOffset.y, sourceBox.width, sourceBox.height);
+    blitParams.dstScissorRect = blitParams.dstRect;
+    blitParams.enabledBuffers.set(0);
+
+    // sourceBox is in the coordinates of the oriented texture image, which has the axes of the
+    // source image swapped if the orientation swaps them.
+    const EGLint orientation = source.mYUVOrientation;
+    const bool swapXY        = (orientation & EGL_IOSURFACE_ORIENTATION_SWAP_XY_ANGLE) != 0;
+    gl::Extents orientedSize = sourceImage->size(mtl::kZeroNativeMipLevel);
+    if (swapXY)
+    {
+        std::swap(orientedSize.width, orientedSize.height);
+    }
+
+    blitParams.src                 = sourceImage;
+    blitParams.srcLevel            = mtl::kZeroNativeMipLevel;
+    blitParams.srcLayer            = 0;
+    blitParams.srcNormalizedCoords = mtl::NormalizedCoords(sourceBox.toRect(), orientedSize);
+    blitParams.srcInvertX          = (orientation & EGL_IOSURFACE_ORIENTATION_INVERT_X_ANGLE) != 0;
+    blitParams.srcInvertY          = (orientation & EGL_IOSURFACE_ORIENTATION_INVERT_Y_ANGLE) != 0;
+    blitParams.srcSwapXY           = swapXY;
+    blitParams.srcYFlipped         = false;
+    blitParams.dstLuminance        = dstLuminance;
+    blitParams.unpackFlipY         = unpackFlipY;
+    blitParams.unpackPremultiplyAlpha = false;
+    blitParams.unpackUnmultiplyAlpha  = false;
+    blitParams.transformLinearToSrgb  = false;
+    blitParams.srcIsYUV     = true;
+    blitParams.srcYUVChroma = source.mYUVChromaTexture;
+    blitParams.yuvMatrix    = source.mYUVColorMatrix;
+    // The chroma plane has half the resolution of the luma plane. Interpolate it, as video
+    // decoders and compositors do, so that saturated edges do not show 2x2 blocks.
+    blitParams.filter = GL_LINEAR;
+    // Map luma position p to chroma position p / 2 also for odd plane sizes. The planes have the
+    // axes of the surface, which are not swapped by the orientation.
+    const gl::Extents lumaSize        = sourceImage->size(mtl::kZeroNativeMipLevel);
+    const gl::Extents chromaSize      = source.mYUVChromaTexture->size(mtl::kZeroNativeMipLevel);
+    blitParams.yuvChromaTexCoordScale = {
+        static_cast<float>(lumaSize.width) / static_cast<float>(2 * chromaSize.width),
+        static_cast<float>(lumaSize.height) / static_cast<float>(2 * chromaSize.height)};
+
+    // Use a float format to select the float blit pipeline.
+    const angle::Format &lumaAngleFormat = angle::Format::Get(angle::FormatID::R8_UNORM);
+    return displayMtl->getUtils().copyTextureWithDraw(context, cmdEncoder, lumaAngleFormat,
                                                       dstAngleFormat, blitParams);
 }
 

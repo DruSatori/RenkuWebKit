@@ -26,16 +26,23 @@
 #include "config.h"
 #include "LibJSCToolsTestUtilities.h"
 
-#if (OS(MACOS) || USE(APPLE_INTERNAL_SDK)) && !PLATFORM(MACCATALYST) && !PLATFORM(IOS_FAMILY_SIMULATOR)
+#if ENABLE(LIB_JSC_TOOLS)
 
 #include <JavaScriptCore/CorpseProcess.h>
 #include <JavaScriptCore/CorpseSnapshot.h>
+#include <errno.h>
+#include <pthread.h>
+#include <signal.h>
+#include <string>
+#include <sys/wait.h>
+#include <unistd.h>
+#include <wtf/MonotonicTime.h>
+#include <wtf/StdLibExtras.h>
+
+#if OS(DARWIN)
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
-#include <pthread.h>
-#include <string>
-#include <unistd.h>
-#include <wtf/StdLibExtras.h>
+#endif
 
 namespace JSCToolsTest {
 
@@ -43,13 +50,39 @@ unsigned assertionsRun = 0;
 unsigned assertionsFailed = 0;
 unsigned suitesSkipped = 0;
 const char* suiteFilter = nullptr;
+bool verbose = false;
 
-bool beginSuite(const char* name)
+static Seconds s_totalSuiteTime;
+
+SuiteTracer::SuiteTracer(const char* name)
+    : m_name(name)
+    , m_shouldRun(!suiteFilter || std::string_view(name).contains(std::string_view(suiteFilter)))
 {
-    if (suiteFilter && !std::string_view(name).contains(std::string_view(suiteFilter)))
-        return false;
-    dataLogLn("--- ", name);
-    return true;
+    if (!m_shouldRun)
+        return;
+    dataLogLn("--- ", m_name);
+    m_start = MonotonicTime::now();
+}
+
+SuiteTracer::~SuiteTracer()
+{
+    if (!m_shouldRun)
+        return;
+
+    Seconds elapsed = MonotonicTime::now() - m_start;
+    s_totalSuiteTime += elapsed;
+    if (!verbose)
+        return;
+
+    uint64_t microseconds = static_cast<uint64_t>(elapsed.microseconds());
+    uint64_t fraction = microseconds % 1000;
+    dataLogLn("    ran for ", microseconds / 1000, ".",
+        fraction < 100 ? "0" : "", fraction < 10 ? "0" : "", fraction, " ms");
+}
+
+Seconds totalSuiteTime()
+{
+    return s_totalSuiteTime;
 }
 
 void skipSuite(const char* name, const char* why)
@@ -57,6 +90,8 @@ void skipSuite(const char* name, const char* why)
     ++suitesSkipped;
     dataLogLn("SKIP: ", name, ": ", why);
 }
+
+#if OS(DARWIN)
 
 unsigned machPortNameCount()
 {
@@ -83,6 +118,15 @@ unsigned machPortSendRightCount(mach_port_t port)
     }
     RELEASE_ASSERT(result == KERN_SUCCESS);
     return refs; // Can still be 0 (which still means no send right).
+}
+
+#endif // OS(DARWIN)
+
+void killChild(pid_t child)
+{
+    kill(child, SIGKILL);
+    int status = 0;
+    while (waitpid(child, &status, 0) < 0 && errno == EINTR) { }
 }
 
 SelfSnapshot::SelfSnapshot()
@@ -202,4 +246,4 @@ void ParkedThreads::stopAndJoin()
 
 } // namespace JSCToolsTest
 
-#endif // (OS(MACOS) || USE(APPLE_INTERNAL_SDK)) && !PLATFORM(MACCATALYST) && !PLATFORM(IOS_FAMILY_SIMULATOR)
+#endif // ENABLE(LIB_JSC_TOOLS)

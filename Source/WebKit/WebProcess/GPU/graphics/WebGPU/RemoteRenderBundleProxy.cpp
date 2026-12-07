@@ -29,16 +29,14 @@
 #if ENABLE(GPU_PROCESS)
 
 #include "RemoteRenderBundleMessages.h"
-#include "WebGPUConvertToBackingContext.h"
 #include <wtf/TZoneMallocInlines.h>
 
 namespace WebKit::WebGPU {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(RemoteRenderBundleProxy);
 
-RemoteRenderBundleProxy::RemoteRenderBundleProxy(RemoteDeviceProxy& parent, ConvertToBackingContext& convertToBackingContext, WebGPUIdentifier identifier)
+RemoteRenderBundleProxy::RemoteRenderBundleProxy(RemoteDeviceProxy& parent, WebGPURenderBundleIdentifier identifier)
     : m_backing(identifier)
-    , m_convertToBackingContext(convertToBackingContext)
     , m_parent(parent)
 {
 }
@@ -49,10 +47,16 @@ RemoteRenderBundleProxy::~RemoteRenderBundleProxy()
     UNUSED_VARIABLE(sendResult);
 }
 
-void RemoteRenderBundleProxy::setLabelInternal(const String& label)
+void RemoteRenderBundleProxy::setLabel(String&& label)
 {
-    auto sendResult = send(Messages::RemoteRenderBundle::SetLabel(label));
+    auto sendResult = send(Messages::RemoteRenderBundle::SetLabel(WTF::move(label)));
     UNUSED_VARIABLE(sendResult);
+}
+
+bool RemoteRenderBundleProxy::isValid() const
+{
+    // The Web Process cannot know. RemoteGPU::isValid() answers it for tests.
+    RELEASE_ASSERT_NOT_REACHED();
 }
 
 } // namespace WebKit::WebGPU

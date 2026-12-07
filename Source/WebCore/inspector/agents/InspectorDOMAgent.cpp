@@ -66,7 +66,9 @@
 #include "Event.h"
 #include "EventListener.h"
 #include "EventNames.h"
+#include "FrameDOMAgent.h"
 #include "FrameInlines.h"
+#include "FrameInspectorController.h"
 #include "FrameTree.h"
 #include "HTMLElement.h"
 #include "HTMLFrameOwnerElement.h"
@@ -83,6 +85,8 @@
 #include "InspectorHistory.h"
 #include "InspectorIdentifierRegistry.h"
 #include "InspectorNodeFinder.h"
+#include "InspectorObjectIdentifier.h"
+#include "InspectorOverlayConfigParser.h"
 #include "InspectorPageAgent.h"
 #include "InstrumentingAgents.h"
 #include "IntRect.h"
@@ -110,6 +114,7 @@
 #include "RenderStyleConstants.h"
 #include "ScriptController.h"
 #include "SelectorChecker.h"
+#include "Settings.h"
 #include "ShadowRoot.h"
 #include "StaticNodeList.h"
 #include "StyleComputedStyle.h"
@@ -127,7 +132,6 @@
 #include "WebInjectedScriptManager.h"
 #include "XPathResult.h"
 #include "markup.h"
-#include <JavaScriptCore/IdentifiersFactory.h>
 #include <JavaScriptCore/InjectedScript.h>
 #include <JavaScriptCore/InjectedScriptManager.h>
 #include <JavaScriptCore/InspectorDebuggerAgent.h>
@@ -155,52 +159,6 @@ using namespace HTMLNames;
 
 static const size_t maxTextSize = 10000;
 static const char16_t horizontalEllipsisUTF16[] = { horizontalEllipsis, 0 };
-
-static std::optional<Color> parseColor(RefPtr<JSON::Object>&& colorObject)
-{
-    if (!colorObject)
-        return std::nullopt;
-
-    auto r = colorObject->getInteger("r"_s);
-    auto g = colorObject->getInteger("g"_s);
-    auto b = colorObject->getInteger("b"_s);
-    if (!r || !g || !b)
-        return std::nullopt;
-
-    auto a = colorObject->getDouble("a"_s);
-    if (!a)
-        return { makeFromComponentsClamping<SRGBA<uint8_t>>(*r, *g, *b) };
-    return { makeFromComponentsClampingExceptAlpha<SRGBA<uint8_t>>(*r, *g, *b, convertFloatAlphaTo<uint8_t>(*a)) };
-}
-
-static std::optional<Color> parseRequiredConfigColor(const String& fieldName, JSON::Object& configObject)
-{
-    return parseColor(configObject.getObject(fieldName));
-}
-
-static Color parseOptionalConfigColor(const String& fieldName, JSON::Object& configObject)
-{
-    return parseRequiredConfigColor(fieldName, configObject).value_or(Color::transparentBlack);
-}
-
-static bool parseQuad(Ref<JSON::Array>&& quadArray, FloatQuad* quad)
-{
-    std::array<double, 8> coordinates;
-    if (quadArray->length() != coordinates.size())
-        return false;
-    for (size_t i = 0; i < coordinates.size(); ++i) {
-        auto coordinate = quadArray->get(i)->asDouble();
-        if (!coordinate)
-            return false;
-        coordinates[i] = *coordinate;
-    }
-    quad->setP1(FloatPoint(coordinates[0], coordinates[1]));
-    quad->setP2(FloatPoint(coordinates[2], coordinates[3]));
-    quad->setP3(FloatPoint(coordinates[4], coordinates[5]));
-    quad->setP4(FloatPoint(coordinates[6], coordinates[7]));
-
-    return true;
-}
 
 class RevalidateStyleAttributeTask final : public CanMakeCheckedPtr<RevalidateStyleAttributeTask> {
     WTF_MAKE_TZONE_ALLOCATED(RevalidateStyleAttributeTask);
@@ -255,51 +213,7 @@ public:
         return InspectorDOMAgent::nodeAsScriptValue(state, m_node.get());
     }
 private:
-    RefPtr<Node> m_node;
-};
-
-class EventFiredCallback final : public EventListener {
-public:
-    static Ref<EventFiredCallback> create(InspectorDOMAgent& domAgent)
-    {
-        return adoptRef(*new EventFiredCallback(domAgent));
-    }
-
-    void handleEvent(ScriptExecutionContext&, Event& event) final
-    {
-        CheckedPtr domAgent = m_domAgent.get();
-        if (!domAgent)
-            return;
-
-        RefPtr node = dynamicDowncast<Node>(event.target());
-        if (!node || domAgent->m_dispatchedEvents.contains(&event))
-            return;
-
-        auto nodeId = domAgent->pushNodePathToFrontend(node.get());
-        if (!nodeId)
-            return;
-
-        domAgent->m_dispatchedEvents.add(&event);
-
-        RefPtr<JSON::Object> data = JSON::Object::create();
-
-#if ENABLE(FULLSCREEN_API)
-        if (event.type() == eventNames().webkitfullscreenchangeEvent || event.type() == eventNames().fullscreenchangeEvent)
-            data->setBoolean("enabled"_s, !!protect(node->document())->fullscreen().fullscreenElement());
-#endif // ENABLE(FULLSCREEN_API)
-
-        auto timestamp = protect(domAgent->environment())->executionStopwatch().elapsedTime().seconds();
-        domAgent->m_frontendDispatcher->didFireEvent(nodeId, event.type(), timestamp, data->size() ? WTF::move(data) : nullptr);
-    }
-
-private:
-    EventFiredCallback(InspectorDOMAgent& domAgent)
-        : EventListener(EventListener::CPPEventListenerType)
-        , m_domAgent(domAgent)
-    {
-    }
-
-    const WeakPtr<InspectorDOMAgent> m_domAgent;
+    const RefPtr<Node> m_node;
 };
 
 String InspectorDOMAgent::toErrorString(ExceptionCode ec)
@@ -321,7 +235,7 @@ InspectorDOMAgent::InspectorDOMAgent(PageAgentContext& context, InspectorOverlay
     , m_overlay(overlay)
     , m_destroyedNodesTimer(*this, &InspectorDOMAgent::destroyedNodesTimerFired)
 #if ENABLE(VIDEO)
-    , m_mediaMetricsTimer(*this, &InspectorDOMAgent::mediaMetricsTimerFired)
+    , m_mediaEventTracker(makeUniqueRef<InspectorMediaEventTracker>(*this))
 #endif
 {
 }
@@ -364,6 +278,10 @@ void InspectorDOMAgent::willDestroyFrontendAndBackend(Inspector::DisconnectReaso
     overlay->clearAllGridOverlays();
     overlay->clearAllFlexOverlays();
 
+#if ENABLE(VIDEO)
+    m_mediaEventTracker->reset(InspectorMediaEventTracker::RemoveEventListeners::Yes);
+#endif // ENABLE(VIDEO)
+
     Ref { m_instrumentingAgents.get() }->setPersistentDOMAgent(nullptr);
     m_documentRequested = false;
     reset();
@@ -375,7 +293,7 @@ Vector<Document*> InspectorDOMAgent::documents()
         return { };
 
     Vector<Document*> result;
-    for (RefPtr<Frame> frame = m_document->frame(); frame; frame = frame->tree().traverseNext()) {
+    for (RefPtr<Frame> frame = protect(m_document)->frame(); frame; frame = frame->tree().traverseNext()) {
         RefPtr localFrame = dynamicDowncast<LocalFrame>(frame);
         if (!localFrame)
             continue;
@@ -475,17 +393,17 @@ void InspectorDOMAgent::unbind(Node& node)
     }
 }
 
-Node* InspectorDOMAgent::assertNode(Inspector::Protocol::ErrorString& errorString, Inspector::Protocol::DOM::NodeId nodeId)
+RefPtr<Node> InspectorDOMAgent::assertNode(Inspector::Protocol::ErrorString& errorString, Inspector::Protocol::DOM::NodeId nodeId)
 {
     RefPtr node = nodeForId(nodeId);
     if (!node) {
         errorString = "Missing node for given nodeId"_s;
         return nullptr;
     }
-    return node.unsafeGet();
+    return node;
 }
 
-Document* InspectorDOMAgent::assertDocument(Inspector::Protocol::ErrorString& errorString, Inspector::Protocol::DOM::NodeId nodeId)
+RefPtr<Document> InspectorDOMAgent::assertDocument(Inspector::Protocol::ErrorString& errorString, Inspector::Protocol::DOM::NodeId nodeId)
 {
     RefPtr node = assertNode(errorString, nodeId);
     if (!node)
@@ -493,10 +411,37 @@ Document* InspectorDOMAgent::assertDocument(Inspector::Protocol::ErrorString& er
     RefPtr document = dynamicDowncast<Document>(*node);
     if (!document)
         errorString = "Node for given nodeId is not a document"_s;
-    return document.unsafeGet();
+    return document;
 }
 
-Element* InspectorDOMAgent::assertElement(Inspector::Protocol::ErrorString& errorString, Inspector::Protocol::DOM::NodeId nodeId)
+RefPtr<Frame> InspectorDOMAgent::assertFrame(Inspector::Protocol::ErrorString& errorString, const Inspector::Protocol::Network::FrameId& frameId)
+{
+    auto parsedFrameId = IdentifierRegistry::parseProtocolFrameId(frameId);
+    if (!parsedFrameId) {
+        // Without Site Isolation, frame IDs come from the LegacyIdentifierRegistry and are opaque.
+        RefPtr frame = protect(m_inspectedPage->inspectorController().identifierRegistry())->frameForId(frameId);
+        if (!frame)
+            errorString = "Missing frame for given frameId"_s;
+        return frame;
+    }
+
+    // Walk the frame tree instead of using the identifier registry: assertFrame() only returns LocalFrames, so
+    // it misses a cross-site child that is a RemoteFrame in this process, and the registry is keyed by the full
+    // frame ID, whose hosting process can be stale for a RemoteFrame. Compare the FrameIdentifier only. Do not
+    // look below a RemoteFrame: the frames there are reached through their own FrameDOMAgent, and an owner
+    // element in their documents is not part of this agent's tree.
+    // FIXME: Add an identifier registry lookup keyed by FrameIdentifier so this walk and the one in
+    // FrameDOMAgent::assertChildFrameOwner() are not needed, and other frameId commands do not miss RemoteFrames.
+    for (RefPtr frame = &m_inspectedPage->mainFrame(); frame; frame = is<LocalFrame>(*frame) ? frame->tree().traverseNext() : frame->tree().traverseNextSkippingChildren()) {
+        if (frame->frameID() == parsedFrameId->second)
+            return frame;
+    }
+
+    errorString = "Missing frame for given frameId"_s;
+    return nullptr;
+}
+
+RefPtr<Element> InspectorDOMAgent::assertElement(Inspector::Protocol::ErrorString& errorString, Inspector::Protocol::DOM::NodeId nodeId)
 {
     RefPtr node = assertNode(errorString, nodeId);
     if (!node)
@@ -504,10 +449,10 @@ Element* InspectorDOMAgent::assertElement(Inspector::Protocol::ErrorString& erro
     RefPtr element = dynamicDowncast<Element>(*node);
     if (!element)
         errorString = "Node for given nodeId is not an element"_s;
-    return element.unsafeGet();
+    return element;
 }
 
-Node* InspectorDOMAgent::assertEditableNode(Inspector::Protocol::ErrorString& errorString, Inspector::Protocol::DOM::NodeId nodeId)
+RefPtr<Node> InspectorDOMAgent::assertEditableNode(Inspector::Protocol::ErrorString& errorString, Inspector::Protocol::DOM::NodeId nodeId)
 {
     RefPtr node = assertNode(errorString, nodeId);
     if (!node)
@@ -520,10 +465,10 @@ Node* InspectorDOMAgent::assertEditableNode(Inspector::Protocol::ErrorString& er
         errorString = "Node for given nodeId is a pseudo-element"_s;
         return nullptr;
     }
-    return node.unsafeGet();
+    return node;
 }
 
-Element* InspectorDOMAgent::assertEditableElement(Inspector::Protocol::ErrorString& errorString, Inspector::Protocol::DOM::NodeId nodeId)
+RefPtr<Element> InspectorDOMAgent::assertEditableElement(Inspector::Protocol::ErrorString& errorString, Inspector::Protocol::DOM::NodeId nodeId)
 {
     RefPtr node = assertEditableNode(errorString, nodeId);
     if (!node)
@@ -531,7 +476,7 @@ Element* InspectorDOMAgent::assertEditableElement(Inspector::Protocol::ErrorStri
     RefPtr element = dynamicDowncast<Element>(node);
     if (!element)
         errorString = "Node for given nodeId is not an element"_s;
-    return element.unsafeGet();
+    return element;
 }
 
 Inspector::Protocol::ErrorStringOr<Ref<Inspector::Protocol::DOM::Node>> InspectorDOMAgent::getDocument()
@@ -583,28 +528,27 @@ void InspectorDOMAgent::discardBindings()
 {
     m_nodeToId.clear();
     m_idToNode.clear();
-    m_dispatchedEvents.clear();
     m_eventListenerEntries.clear();
     m_childrenRequested.clear();
 }
 
-static RefPtr<Element> NODELETE elementToPushForStyleable(const Styleable& styleable)
+RefPtr<Element> InspectorDOMAgent::elementToPushForStyleable(const Styleable& styleable)
 {
     auto& element = styleable.element;
     // FIXME: We want to get rid of PseudoElement.
     if (styleable.pseudoElementIdentifier) {
         if (styleable.pseudoElementIdentifier->type == PseudoElementType::Before)
-            return element.beforePseudoElement();
+            return element->beforePseudoElement();
         if (styleable.pseudoElementIdentifier->type == PseudoElementType::After)
-            return element.afterPseudoElement();
+            return element->afterPseudoElement();
     }
-    return &element;
+    return element.ptr();
 }
 
 Inspector::Protocol::DOM::NodeId InspectorDOMAgent::pushStyleableElementToFrontend(const Styleable& styleable)
 {
     RefPtr element = elementToPushForStyleable(styleable);
-    return pushNodeToFrontend(protect(element ? element.get() : &styleable.element));
+    return pushNodeToFrontend(protect(element ? element.get() : styleable.element.ptr()));
 }
 
 Inspector::Protocol::DOM::NodeId InspectorDOMAgent::pushNodeToFrontend(Node* nodeToPush)
@@ -633,9 +577,6 @@ Inspector::Protocol::DOM::NodeId InspectorDOMAgent::pushNodeToFrontend(Inspector
 
 Node* InspectorDOMAgent::nodeForId(Inspector::Protocol::DOM::NodeId id)
 {
-    if (!m_idToNode.isValidKey(id))
-        return nullptr;
-
     return m_idToNode.get(id);
 }
 
@@ -757,11 +698,15 @@ Inspector::Protocol::DOM::NodeId InspectorDOMAgent::pushNodePathToFrontend(Node*
     return pushNodePathToFrontend(ignored, nodeToPush);
 }
 
-Ref<Inspector::Protocol::DOM::Styleable> InspectorDOMAgent::pushStyleablePathToFrontend(Inspector::Protocol::ErrorString errorString, const Styleable& styleable)
+Ref<Inspector::Protocol::DOM::Styleable> InspectorDOMAgent::pushStyleablePathToFrontend(Inspector::Protocol::ErrorString& errorString, const Styleable& styleable)
 {
     RefPtr element = elementToPushForStyleable(styleable);
-    auto nodeId = pushNodePathToFrontend(errorString, element ? element.get() : &styleable.element);
+    auto nodeId = pushNodePathToFrontend(errorString, protect(element ? element.get() : styleable.element.ptr()));
+    return buildObjectForStyleable(nodeId, styleable);
+}
 
+Ref<Inspector::Protocol::DOM::Styleable> InspectorDOMAgent::buildObjectForStyleable(Inspector::Protocol::DOM::NodeId nodeId, const Styleable& styleable)
+{
     auto protocolStyleable = Inspector::Protocol::DOM::Styleable::create()
         .setNodeId(nodeId)
         .release();
@@ -775,7 +720,7 @@ Ref<Inspector::Protocol::DOM::Styleable> InspectorDOMAgent::pushStyleablePathToF
     return protocolStyleable;
 }
 
-Inspector::Protocol::DOM::NodeId InspectorDOMAgent::pushNodePathToFrontend(Inspector::Protocol::ErrorString errorString, Node* nodeToPush)
+Inspector::Protocol::DOM::NodeId InspectorDOMAgent::pushNodePathToFrontend(Inspector::Protocol::ErrorString& errorString, Node* nodeToPush)
 {
     ASSERT(nodeToPush);  // Invalid input
 
@@ -818,7 +763,10 @@ Inspector::Protocol::DOM::NodeId InspectorDOMAgent::pushNodePathToFrontend(Inspe
         ASSERT(nodeId);
         pushChildNodesToFrontend(nodeId);
     }
-    return boundNodeId(nodeToPush);
+    auto nodeId = boundNodeId(nodeToPush);
+    if (!nodeId && errorString.isEmpty())
+        errorString = "Unable to push node to frontend"_s;
+    return nodeId;
 }
 
 Inspector::Protocol::DOM::NodeId InspectorDOMAgent::boundNodeId(const Node* node)
@@ -970,7 +918,7 @@ Inspector::Protocol::ErrorStringOr<void> InspectorDOMAgent::setOuterHTML(Inspect
     Inspector::Protocol::ErrorString errorString;
 
     if (!nodeId) {
-        DOMPatchSupport { *m_domEditor, *m_document }.patchDocument(outerHTML);
+        DOMPatchSupport { *m_domEditor, protect(*m_document) }.patchDocument(outerHTML);
         return { };
     }
 
@@ -1227,7 +1175,7 @@ Inspector::Protocol::ErrorStringOr<std::tuple<String /* searchId */, int /* resu
         finder.performSearch(m_document.get());
     }
 
-    auto searchId = IdentifiersFactory::createIdentifier();
+    auto searchId = generateInspectorObjectIdentifierString();
 
     auto& resultsVector = m_searchResults.add(searchId, Vector<RefPtr<Node>>()).iterator->value;
     for (auto& result : finder.results())
@@ -1259,12 +1207,44 @@ Inspector::Protocol::ErrorStringOr<void> InspectorDOMAgent::discardSearchResults
     return { };
 }
 
+static bool frameOwnsElementSelection(const LocalFrame* frame)
+{
+    if (!frame)
+        return false;
+    CheckedPtr frameDOMAgent = frame->inspectorController().instrumentingAgents().persistentFrameDOMAgent();
+    return frameDOMAgent && frameDOMAgent->ownsElementSelection();
+}
+
+static bool frameOwnerNodeOwnsElementSelection(Node& node)
+{
+    RefPtr frameOwner = dynamicDowncast<HTMLFrameOwnerElement>(node);
+    if (!frameOwner)
+        return false;
+
+    RefPtr contentFrame = frameOwner->contentFrame();
+    if (!contentFrame)
+        return false;
+
+    // FIXME: A remote frame's agent can't be asked whether it is searching. If it isn't, the click
+    // reaches page content while the picker is on.
+    RefPtr localContentFrame = dynamicDowncast<LocalFrame>(*contentFrame);
+    if (!localContentFrame)
+        return true;
+
+    return frameOwnsElementSelection(localContentFrame.get());
+}
+
 bool InspectorDOMAgent::handleMousePress()
 {
     if (!m_searchingForNode)
         return false;
 
     if (RefPtr node = overlay().highlightedNode()) {
+        // Let the event reach the subframe so its agent selects the node under the cursor, not the
+        // owner element.
+        if (frameOwnerNodeOwnsElementSelection(*node))
+            return false;
+
         inspect(node.get());
         return true;
     }
@@ -1309,7 +1289,7 @@ void InspectorDOMAgent::focusNode()
 
     ASSERT(m_nodeToFocus);
     auto node = std::exchange(m_nodeToFocus, nullptr);
-    RefPtr frame = node->document().frame();
+    RefPtr frame = protect(node->document())->frame();
     if (!frame)
         return;
 
@@ -1323,12 +1303,29 @@ void InspectorDOMAgent::focusNode()
 
 void InspectorDOMAgent::mouseDidMoveOverElement(const HitTestResult& result, OptionSet<PlatformEventModifier>)
 {
+    if (RefPtr frame = result.innerNodeFrame(); frameOwnsElementSelection(frame.get())) {
+        if (std::exchange(m_mousedOverNode, nullptr) && m_searchingForNode)
+            std::ignore = hideHighlight();
+        return;
+    }
+
     m_mousedOverNode = result.innerNode();
 
     if (!m_searchingForNode)
         return;
 
     highlightMousedOverNode();
+}
+
+void InspectorDOMAgent::mouseDidMoveOverRemoteFrame()
+{
+    // No further hover arrives while the cursor is over an out-of-process frame.
+    m_mousedOverNode = nullptr;
+
+    if (!m_searchingForNode)
+        return;
+
+    std::ignore = hideHighlight();
 }
 
 void InspectorDOMAgent::highlightMousedOverNode()
@@ -1339,8 +1336,10 @@ void InspectorDOMAgent::highlightMousedOverNode()
     if (!node)
         return;
 
-    if (m_inspectModeHighlightConfig)
-        protect(overlay())->highlightNode(node.get(), *m_inspectModeHighlightConfig, m_inspectModeGridOverlayConfig, m_inspectModeFlexOverlayConfig, m_inspectModeShowRulers);
+    if (!m_inspectModeHighlightConfig)
+        return;
+
+    protect(overlay())->highlightNode(node.get(), *m_inspectModeHighlightConfig, m_inspectModeGridOverlayConfig, m_inspectModeFlexOverlayConfig, m_inspectModeShowRulers);
 }
 
 void InspectorDOMAgent::setSearchingForNode(Inspector::Protocol::ErrorString& errorString, bool enabled, RefPtr<JSON::Object>&& highlightInspectorObject, RefPtr<JSON::Object>&& gridOverlayInspectorObject, RefPtr<JSON::Object>&& flexOverlayInspectorObject, bool showRulers)
@@ -1377,74 +1376,6 @@ void InspectorDOMAgent::setSearchingForNode(Inspector::Protocol::ErrorString& er
         client->elementSelectionChanged(m_searchingForNode);
 }
 
-std::unique_ptr<InspectorOverlay::Highlight::Config> InspectorDOMAgent::highlightConfigFromInspectorObject(Inspector::Protocol::ErrorString& errorString, RefPtr<JSON::Object>&& highlightInspectorObject)
-{
-    if (!highlightInspectorObject) {
-        errorString = "Internal error: highlight configuration parameter is missing"_s;
-        return nullptr;
-    }
-
-    auto highlightConfig = makeUnique<InspectorOverlay::Highlight::Config>();
-    highlightConfig->showInfo = highlightInspectorObject->getBoolean("showInfo"_s).value_or(false);
-    highlightConfig->content = parseOptionalConfigColor("contentColor"_s, *highlightInspectorObject);
-    highlightConfig->padding = parseOptionalConfigColor("paddingColor"_s, *highlightInspectorObject);
-    highlightConfig->border = parseOptionalConfigColor("borderColor"_s, *highlightInspectorObject);
-    highlightConfig->margin = parseOptionalConfigColor("marginColor"_s, *highlightInspectorObject);
-    return highlightConfig;
-}
-
-std::optional<InspectorOverlay::Grid::Config> InspectorDOMAgent::gridOverlayConfigFromInspectorObject(Inspector::Protocol::ErrorString& errorString, RefPtr<JSON::Object>&& gridOverlayInspectorObject)
-{
-    if (!gridOverlayInspectorObject)
-        return std::nullopt;
-
-    auto gridColor = parseRequiredConfigColor("gridColor"_s, *gridOverlayInspectorObject);
-    if (!gridColor) {
-        errorString = "Internal error: grid color property of grid overlay configuration parameter is missing"_s;
-        return std::nullopt;
-    }
-
-    InspectorOverlay::Grid::Config gridOverlayConfig;
-    gridOverlayConfig.gridColor = *gridColor;
-    gridOverlayConfig.showLineNames = gridOverlayInspectorObject->getBoolean("showLineNames"_s).value_or(false);
-    gridOverlayConfig.showLineNumbers = gridOverlayInspectorObject->getBoolean("showLineNumbers"_s).value_or(false);
-    gridOverlayConfig.showExtendedGridLines = gridOverlayInspectorObject->getBoolean("showExtendedGridLines"_s).value_or(false);
-    gridOverlayConfig.showTrackSizes = gridOverlayInspectorObject->getBoolean("showTrackSizes"_s).value_or(false);
-    gridOverlayConfig.showAreaNames = gridOverlayInspectorObject->getBoolean("showAreaNames"_s).value_or(false);
-    gridOverlayConfig.showOrderNumbers = gridOverlayInspectorObject->getBoolean("showOrderNumbers"_s).value_or(false);
-    return gridOverlayConfig;
-}
-
-std::optional<InspectorOverlay::Flex::Config> InspectorDOMAgent::flexOverlayConfigFromInspectorObject(Inspector::Protocol::ErrorString& errorString, RefPtr<JSON::Object>&& flexOverlayInspectorObject)
-{
-    if (!flexOverlayInspectorObject)
-        return std::nullopt;
-
-    auto flexColor = parseRequiredConfigColor("flexColor"_s, *flexOverlayInspectorObject);
-    if (!flexColor) {
-        errorString = "Internal error: flex color property of flex overlay configuration parameter is missing"_s;
-        return std::nullopt;
-    }
-
-    InspectorOverlay::Flex::Config flexOverlayConfig;
-    flexOverlayConfig.flexColor = *flexColor;
-    flexOverlayConfig.showOrderNumbers = flexOverlayInspectorObject->getBoolean("showOrderNumbers"_s).value_or(false);
-    return flexOverlayConfig;
-}
-
-#if PLATFORM(IOS_FAMILY)
-Inspector::Protocol::ErrorStringOr<void> InspectorDOMAgent::setInspectModeEnabled(bool enabled, RefPtr<JSON::Object>&& highlightConfig, RefPtr<JSON::Object>&& gridOverlayConfig, RefPtr<JSON::Object>&& flexOverlayConfig)
-{
-    Inspector::Protocol::ErrorString errorString;
-
-    setSearchingForNode(errorString, enabled, WTF::move(highlightConfig), WTF::move(gridOverlayConfig), WTF::move(flexOverlayConfig), false);
-
-    if (!!errorString)
-        return makeUnexpected(errorString);
-
-    return { };
-}
-#else
 Inspector::Protocol::ErrorStringOr<void> InspectorDOMAgent::setInspectModeEnabled(bool enabled, RefPtr<JSON::Object>&& highlightConfig, RefPtr<JSON::Object>&& gridOverlayConfig, RefPtr<JSON::Object>&& flexOverlayConfig, std::optional<bool>&& showRulers)
 {
     Inspector::Protocol::ErrorString errorString;
@@ -1456,7 +1387,6 @@ Inspector::Protocol::ErrorStringOr<void> InspectorDOMAgent::setInspectModeEnable
 
     return { };
 }
-#endif
 
 Inspector::Protocol::ErrorStringOr<void> InspectorDOMAgent::highlightRect(int x, int y, int width, int height, RefPtr<JSON::Object>&& color, RefPtr<JSON::Object>&& outlineColor, std::optional<bool>&& usePageCoordinates)
 {
@@ -1469,7 +1399,7 @@ Inspector::Protocol::ErrorStringOr<void> InspectorDOMAgent::highlightRect(int x,
 Inspector::Protocol::ErrorStringOr<void> InspectorDOMAgent::highlightQuad(Ref<JSON::Array>&& quadObject, RefPtr<JSON::Object>&& color, RefPtr<JSON::Object>&& outlineColor, std::optional<bool>&& usePageCoordinates)
 {
     auto quad = makeUnique<FloatQuad>();
-    if (!parseQuad(WTF::move(quadObject), quad.get()))
+    if (!parseInspectorQuad(WTF::move(quadObject), quad.get()))
         return makeUnexpected("Unexpected invalid quad"_s);
 
     innerHighlightQuad(WTF::move(quad), WTF::move(color), WTF::move(outlineColor), WTF::move(usePageCoordinates));
@@ -1480,20 +1410,11 @@ Inspector::Protocol::ErrorStringOr<void> InspectorDOMAgent::highlightQuad(Ref<JS
 void InspectorDOMAgent::innerHighlightQuad(std::unique_ptr<FloatQuad> quad, RefPtr<JSON::Object>&& color, RefPtr<JSON::Object>&& outlineColor, std::optional<bool>&& usePageCoordinates)
 {
     auto highlightConfig = makeUnique<InspectorOverlay::Highlight::Config>();
-    highlightConfig->content = parseColor(WTF::move(color)).value_or(Color::transparentBlack);
-    highlightConfig->contentOutline = parseColor(WTF::move(outlineColor)).value_or(Color::transparentBlack);
+    highlightConfig->content = parseInspectorColor(WTF::move(color)).value_or(Color::transparentBlack);
+    highlightConfig->contentOutline = parseInspectorColor(WTF::move(outlineColor)).value_or(Color::transparentBlack);
     highlightConfig->usePageCoordinates = usePageCoordinates ? *usePageCoordinates : false;
     protect(overlay())->highlightQuad(WTF::move(quad), *highlightConfig);
 }
-
-#if PLATFORM(IOS_FAMILY)
-
-Inspector::Protocol::ErrorStringOr<void> InspectorDOMAgent::highlightSelector(const String& selectorString, const Inspector::Protocol::Network::FrameId& frameId, Ref<JSON::Object>&& highlightInspectorObject, RefPtr<JSON::Object>&& gridOverlayInspectorObject, RefPtr<JSON::Object>&& flexOverlayInspectorObject)
-{
-    return highlightSelector(selectorString, frameId, WTF::move(highlightInspectorObject), WTF::move(gridOverlayInspectorObject), WTF::move(flexOverlayInspectorObject), std::nullopt);
-}
-
-#endif // PLATFORM(IOS_FAMILY)
 
 Inspector::Protocol::ErrorStringOr<void> InspectorDOMAgent::highlightSelector(const String& selectorString, const Inspector::Protocol::Network::FrameId& frameId, Ref<JSON::Object>&& highlightInspectorObject, RefPtr<JSON::Object>&& gridOverlayInspectorObject, RefPtr<JSON::Object>&& flexOverlayInspectorObject, std::optional<bool>&& showRulers)
 {
@@ -1516,7 +1437,7 @@ Inspector::Protocol::ErrorStringOr<void> InspectorDOMAgent::highlightSelector(co
     RefPtr<Document> document;
 
     if (!!frameId) {
-        RefPtr frame = m_inspectedPage->inspectorController().identifierRegistry().assertFrame(errorString, frameId);
+        RefPtr frame = protect(m_inspectedPage->inspectorController().identifierRegistry())->assertFrame(errorString, frameId);
         if (!frame)
             return makeUnexpected(errorString);
 
@@ -1589,15 +1510,6 @@ Inspector::Protocol::ErrorStringOr<void> InspectorDOMAgent::highlightSelector(co
     return { };
 }
 
-#if PLATFORM(IOS_FAMILY)
-
-Inspector::Protocol::ErrorStringOr<void> InspectorDOMAgent::highlightNode(std::optional<Inspector::Protocol::DOM::NodeId>&& nodeId, const Inspector::Protocol::Runtime::RemoteObjectId& objectId, Ref<JSON::Object>&& highlightInspectorObject, RefPtr<JSON::Object>&& gridOverlayInspectorObject, RefPtr<JSON::Object>&& flexOverlayInspectorObject)
-{
-    return highlightNode(WTF::move(nodeId), objectId, WTF::move(highlightInspectorObject), WTF::move(gridOverlayInspectorObject), WTF::move(flexOverlayInspectorObject), std::nullopt);
-}
-
-#endif // PLATFORM(IOS_FAMILY)
-
 Inspector::Protocol::ErrorStringOr<void> InspectorDOMAgent::highlightNode(std::optional<Inspector::Protocol::DOM::NodeId>&& nodeId, const Inspector::Protocol::Runtime::RemoteObjectId& objectId, Ref<JSON::Object>&& highlightInspectorObject, RefPtr<JSON::Object>&& gridOverlayInspectorObject, RefPtr<JSON::Object>&& flexOverlayInspectorObject, std::optional<bool>&& showRulers)
 {
     Inspector::Protocol::ErrorString errorString;
@@ -1632,15 +1544,6 @@ Inspector::Protocol::ErrorStringOr<void> InspectorDOMAgent::highlightNode(std::o
 
     return { };
 }
-
-#if PLATFORM(IOS_FAMILY)
-
-Inspector::Protocol::ErrorStringOr<void> InspectorDOMAgent::highlightNodeList(Ref<JSON::Array>&& nodeIds, Ref<JSON::Object>&& highlightInspectorObject, RefPtr<JSON::Object>&& gridOverlayInspectorObject, RefPtr<JSON::Object>&& flexOverlayInspectorObject)
-{
-    return highlightNodeList(WTF::move(nodeIds), WTF::move(highlightInspectorObject), WTF::move(gridOverlayInspectorObject), WTF::move(flexOverlayInspectorObject), std::nullopt);
-}
-
-#endif // PLATFORM(IOS_FAMILY)
 
 Inspector::Protocol::ErrorStringOr<void> InspectorDOMAgent::highlightNodeList(Ref<JSON::Array>&& nodeIds, Ref<JSON::Object>&& highlightInspectorObject, RefPtr<JSON::Object>&& gridOverlayInspectorObject, RefPtr<JSON::Object>&& flexOverlayInspectorObject, std::optional<bool>&& showRulers)
 {
@@ -1687,15 +1590,15 @@ Inspector::Protocol::ErrorStringOr<void> InspectorDOMAgent::highlightFrame(const
 {
     Inspector::Protocol::ErrorString errorString;
 
-    RefPtr frame = m_inspectedPage->inspectorController().identifierRegistry().assertFrame(errorString, frameId);
+    RefPtr frame = assertFrame(errorString, frameId);
     if (!frame)
         return makeUnexpected(errorString);
 
     if (RefPtr ownerElement = frame->ownerElement()) {
         auto highlightConfig = makeUnique<InspectorOverlay::Highlight::Config>();
         highlightConfig->showInfo = true; // Always show tooltips for frames.
-        highlightConfig->content = parseColor(WTF::move(color)).value_or(Color::transparentBlack);
-        highlightConfig->contentOutline = parseColor(WTF::move(outlineColor)).value_or(Color::transparentBlack);
+        highlightConfig->content = parseInspectorColor(WTF::move(color)).value_or(Color::transparentBlack);
+        highlightConfig->contentOutline = parseInspectorColor(WTF::move(outlineColor)).value_or(Color::transparentBlack);
         protect(overlay())->highlightNode(ownerElement.get(), *highlightConfig);
     }
 
@@ -1902,6 +1805,25 @@ Inspector::Protocol::ErrorStringOr<Inspector::Protocol::DOM::NodeId> InspectorDO
     return nodeId;
 }
 
+Inspector::Protocol::ErrorStringOr<Inspector::Protocol::DOM::NodeId> InspectorDOMAgent::requestFrameOwner(const Inspector::Protocol::Network::FrameId& frameId)
+{
+    Inspector::Protocol::ErrorString errorString;
+
+    RefPtr frame = assertFrame(errorString, frameId);
+    if (!frame)
+        return makeUnexpected(errorString);
+
+    RefPtr ownerElement = frame->ownerElement();
+    if (!ownerElement)
+        return makeUnexpected("Missing owner element for given frameId"_s);
+
+    auto nodeId = pushNodePathToFrontend(errorString, ownerElement.get());
+    if (!nodeId)
+        return makeUnexpected("Unable to push the owner element for given frameId"_s);
+
+    return nodeId;
+}
+
 String InspectorDOMAgent::documentURLString(Document* document)
 {
     if (!document || document->url().isNull())
@@ -1909,12 +1831,12 @@ String InspectorDOMAgent::documentURLString(Document* document)
     return document->url().string();
 }
 
-static String documentBaseURLString(Document* document)
+String InspectorDOMAgent::documentBaseURLString(Document* document)
 {
     return document->encodingParseURL(emptyString()).string();
 }
 
-static bool NODELETE pseudoElementType(PseudoElementType pseudoElementType, Inspector::Protocol::DOM::PseudoType* type)
+NODELETE static bool pseudoElementType(PseudoElementType pseudoElementType, Inspector::Protocol::DOM::PseudoType* type)
 {
     switch (pseudoElementType) {
     case PseudoElementType::Before:
@@ -1928,7 +1850,7 @@ static bool NODELETE pseudoElementType(PseudoElementType pseudoElementType, Insp
     }
 }
 
-static Inspector::Protocol::DOM::ShadowRootType NODELETE shadowRootType(ShadowRootMode mode)
+NODELETE static Inspector::Protocol::DOM::ShadowRootType shadowRootType(ShadowRootMode mode)
 {
     switch (mode) {
     case ShadowRootMode::UserAgent:
@@ -1943,7 +1865,7 @@ static Inspector::Protocol::DOM::ShadowRootType NODELETE shadowRootType(ShadowRo
     return Inspector::Protocol::DOM::ShadowRootType::UserAgent;
 }
 
-static Inspector::Protocol::DOM::CustomElementState NODELETE customElementState(const Element& element)
+NODELETE static Inspector::Protocol::DOM::CustomElementState customElementState(const Element& element)
 {
     if (element.isDefinedCustomElement())
         return Inspector::Protocol::DOM::CustomElementState::Custom;
@@ -2020,12 +1942,14 @@ Ref<Inspector::Protocol::DOM::Node> InspectorDOMAgent::buildObjectForNode(Node* 
             value->setLayoutFlags(layoutFlags.releaseNonNull());
     }
 
-    if (RefPtr frameView = node->document().view())
-        value->setFrameId(m_inspectedPage->inspectorController().identifierRegistry().frameId(protect(&frameView->frame())));
+    if (RefPtr frameView = protect(node->document())->view())
+        value->setFrameId(protect(m_inspectedPage->inspectorController().identifierRegistry())->frameId(protect(&frameView->frame())));
 
     if (RefPtr element = dynamicDowncast<Element>(*node)) {
         value->setAttributes(buildArrayForElementAttributes(element.get()));
         if (RefPtr frameOwner = dynamicDowncast<HTMLFrameOwnerElement>(*element)) {
+            if (RefPtr contentFrame = frameOwner->contentFrame(); contentFrame && protect(frameOwner->document())->settings().siteIsolationEnabled())
+                value->setContentFrameId(IdentifierRegistry::protocolFrameId(*contentFrame));
             if (RefPtr document = frameOwner->contentDocument())
                 value->setContentDocument(buildObjectForNode(document.get(), 0));
         }
@@ -2055,7 +1979,7 @@ Ref<Inspector::Protocol::DOM::Node> InspectorDOMAgent::buildObjectForNode(Node* 
                 value->setPseudoElements(pseudoElements.releaseNonNull());
         }
     } else if (RefPtr document = dynamicDowncast<Document>(*node)) {
-        value->setFrameId(m_inspectedPage->inspectorController().identifierRegistry().frameId(protect(document->frame())));
+        value->setFrameId(protect(m_inspectedPage->inspectorController().identifierRegistry())->frameId(protect(document->frame())));
         value->setDocumentURL(documentURLString(document.get()));
         value->setBaseURL(documentBaseURLString(document.get()));
         value->setXmlVersion(document->xmlVersion());
@@ -2162,7 +2086,7 @@ Ref<Inspector::Protocol::DOM::EventListener> InspectorDOMAgent::buildObjectForEv
                 auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
 
                 // If the handler is not actually a function, see if it implements the EventListener interface and use that.
-                auto handleEventValue = handlerObject->get(globalObject, JSC::Identifier::fromString(vm, "handleEvent"_s));
+                auto handleEventValue = handlerObject->get(globalObject, JSC::Identifiers::handleEventAtom());
 
                 if (scope.exception()) [[unlikely]]
                     scope.clearException();
@@ -2374,7 +2298,7 @@ Ref<Inspector::Protocol::DOM::AccessibilityProperties> InspectorDOMAgent::buildO
             ignored = axObject->isIgnored();
             ignoredByDefault = axObject->isIgnoredByDefault();
 
-            String invalidValue = axObject->invalidStatus();
+            String invalidValue = axObject->invalidStatusIncludingInferred();
             if (invalidValue == "false"_s)
                 invalid = Inspector::Protocol::DOM::AccessibilityProperties::Invalid::False;
             else if (invalidValue == "grammar"_s)
@@ -2560,7 +2484,7 @@ Ref<Inspector::Protocol::DOM::AccessibilityProperties> InspectorDOMAgent::buildO
     return value;
 }
 
-static bool NODELETE containsOnlyASCIIWhitespace(Node* node)
+NODELETE static bool containsOnlyASCIIWhitespace(Node* node)
 {
     // FIXME: Respect ignoreWhitespace setting from inspector front end?
     // This static is invoked during node deletion so cannot use RefPtr.
@@ -2607,6 +2531,8 @@ Node* InspectorDOMAgent::innerParentNode(Node* node)
         return document->ownerElement();
     if (auto* shadowRoot = dynamicDowncast<ShadowRoot>(*node))
         return shadowRoot->host();
+    if (auto* pseudoElement = dynamicDowncast<PseudoElement>(*node))
+        return pseudoElement->hostElement();
     return node->parentNode();
 }
 
@@ -2621,21 +2547,28 @@ void InspectorDOMAgent::didCommitLoad(Document* document)
     if (m_inspectedNode && &m_inspectedNode->document() == document)
         m_inspectedNode = nullptr;
 
-    RefPtr<Element> frameOwner = document->ownerElement();
-    if (!frameOwner)
-        return;
+    if (RefPtr frameOwner = document->ownerElement())
+        resendFrameOwner(*frameOwner);
+}
 
-    auto frameOwnerId = boundNodeId(frameOwner.get());
+void InspectorDOMAgent::frameOwnerContentFrameChanged(HTMLFrameOwnerElement& frameOwner)
+{
+    resendFrameOwner(frameOwner);
+}
+
+void InspectorDOMAgent::resendFrameOwner(HTMLFrameOwnerElement& frameOwner)
+{
+    auto frameOwnerId = boundNodeId(&frameOwner);
     if (!frameOwnerId)
         return;
 
     // Re-add frame owner element together with its new children.
-    auto parentId = boundNodeId(protect(innerParentNode(frameOwner.get())));
+    auto parentId = boundNodeId(protect(innerParentNode(&frameOwner)));
     m_frontendDispatcher->childNodeRemoved(parentId, frameOwnerId);
-    unbind(*frameOwner);
+    unbind(frameOwner);
 
-    auto value = buildObjectForNode(frameOwner.get(), 0);
-    RefPtr previousSibling = innerPreviousSibling(frameOwner.get());
+    auto value = buildObjectForNode(&frameOwner, 0);
+    RefPtr previousSibling = innerPreviousSibling(&frameOwner);
     auto prevId = boundNodeId(previousSibling.get());
     m_frontendDispatcher->childNodeInserted(parentId, prevId, WTF::move(value));
 }
@@ -2648,42 +2581,36 @@ Inspector::Protocol::DOM::NodeId InspectorDOMAgent::identifierForNode(Node& node
 void InspectorDOMAgent::addEventListenersToNode(Node& node)
 {
 #if ENABLE(VIDEO)
-    auto callback = EventFiredCallback::create(*this);
-
-    auto createEventListener = [&](const AtomString& eventName) {
-        node.addEventListener(eventName, callback.copyRef());
-    };
-
-#if ENABLE(FULLSCREEN_API)
-    if (isAnyOf<Document, HTMLMediaElement>(node))
-        createEventListener(eventNames().webkitfullscreenchangeEvent);
-#endif // ENABLE(FULLSCREEN_API)
-
-    if (is<HTMLMediaElement>(node)) {
-        createEventListener(eventNames().abortEvent);
-        createEventListener(eventNames().canplayEvent);
-        createEventListener(eventNames().canplaythroughEvent);
-        createEventListener(eventNames().emptiedEvent);
-        createEventListener(eventNames().endedEvent);
-        createEventListener(eventNames().loadeddataEvent);
-        createEventListener(eventNames().loadedmetadataEvent);
-        createEventListener(eventNames().loadstartEvent);
-        createEventListener(eventNames().pauseEvent);
-        createEventListener(eventNames().playEvent);
-        createEventListener(eventNames().playingEvent);
-        createEventListener(eventNames().seekedEvent);
-        createEventListener(eventNames().seekingEvent);
-        createEventListener(eventNames().stalledEvent);
-        createEventListener(eventNames().suspendEvent);
-        createEventListener(eventNames().waitingEvent);
-
-        if (!m_mediaMetricsTimer.isActive())
-            m_mediaMetricsTimer.start(0_s, 1_s / 15.);
-    }
+    // FrameDOMAgent reports media events for nodes outside the local frame tree.
+    if (!InspectorMediaEventTracker::isInLocalFrameTree(node))
+        return;
+    m_mediaEventTracker->addEventListenersToNode(node);
 #else
     UNUSED_PARAM(node);
 #endif // ENABLE(VIDEO)
 }
+
+#if ENABLE(VIDEO)
+Inspector::Protocol::DOM::NodeId InspectorDOMAgent::pushNodePathForMediaEvent(Node& node)
+{
+    // The node may have been adopted out of the local frame tree after its listeners were added.
+    if (!InspectorMediaEventTracker::isInLocalFrameTree(node))
+        return 0;
+    return pushNodePathToFrontend(&node);
+}
+
+void InspectorDOMAgent::mediaEventDidFire(Inspector::Protocol::DOM::NodeId nodeId, const String& eventName, RefPtr<JSON::Object>&& data)
+{
+    auto timestamp = protect(protect(environment())->executionStopwatch())->elapsedTime().seconds();
+    m_frontendDispatcher->didFireEvent(nodeId, eventName, timestamp, WTF::move(data));
+}
+
+void InspectorDOMAgent::powerEfficientPlaybackStateDidChange(Inspector::Protocol::DOM::NodeId nodeId, bool isPowerEfficient)
+{
+    auto timestamp = protect(protect(environment())->executionStopwatch())->elapsedTime().seconds();
+    m_frontendDispatcher->powerEfficientPlaybackStateChanged(nodeId, timestamp, isPowerEfficient);
+}
+#endif // ENABLE(VIDEO)
 
 void InspectorDOMAgent::didInsertDOMNode(Node& node)
 {
@@ -2794,9 +2721,6 @@ void InspectorDOMAgent::didModifyDOMAttr(Element& element, const AtomString& nam
     if (!id)
         return;
 
-    if (CheckedPtr cssAgent = Ref { m_instrumentingAgents.get() }->enabledCSSAgent())
-        cssAgent->didModifyDOMAttr(element);
-
     m_frontendDispatcher->attributeModified(id, name, value);
 }
 
@@ -2805,9 +2729,6 @@ void InspectorDOMAgent::didRemoveDOMAttr(Element& element, const AtomString& nam
     auto id = boundNodeId(&element);
     if (!id)
         return;
-
-    if (CheckedPtr cssAgent = Ref { m_instrumentingAgents.get() }->enabledCSSAgent())
-        cssAgent->didModifyDOMAttr(element);
 
     m_frontendDispatcher->attributeRemoved(id, name);
 }
@@ -2821,7 +2742,7 @@ void InspectorDOMAgent::styleAttributeInvalidated(const Vector<Element*>& elemen
         if (!id)
             continue;
 
-        if (auto* cssAgent = agents->enabledCSSAgent())
+        if (CheckedPtr cssAgent = agents->enabledCSSAgent())
             cssAgent->didModifyDOMAttr(*element);
 
         nodeIds->addItem(id);
@@ -2847,7 +2768,7 @@ void InspectorDOMAgent::didInvalidateStyleAttr(Element& element)
         return;
 
     if (!m_revalidateStyleAttrTask)
-        m_revalidateStyleAttrTask = makeUnique<RevalidateStyleAttributeTask>(this);
+        lazyInitialize(m_revalidateStyleAttrTask, makeUnique<RevalidateStyleAttributeTask>(this));
     m_revalidateStyleAttrTask->scheduleFor(element);
 }
 
@@ -2987,7 +2908,11 @@ bool InspectorDOMAgent::isEventListenerDisabled(EventTarget& target, const AtomS
 
 void InspectorDOMAgent::eventDidResetAfterDispatch(const Event& event)
 {
-    m_dispatchedEvents.remove(&event);
+#if ENABLE(VIDEO)
+    m_mediaEventTracker->eventDidResetAfterDispatch(event);
+#else
+    UNUSED_PARAM(event);
+#endif
 }
 
 void InspectorDOMAgent::flexibleBoxRendererBeganLayout(const RenderObject& renderer)
@@ -3002,7 +2927,7 @@ void InspectorDOMAgent::flexibleBoxRendererWrappedToNextLine(const RenderObject&
     }).iterator->value.append(lineStartItemIndex);
 }
 
-Vector<size_t> InspectorDOMAgent::flexibleBoxRendererCachedItemsAtStartOfLine(const RenderObject& renderer)
+Vector<size_t> InspectorDOMAgent::flexibleBoxRendererCachedItemsAtStartOfLine(const RenderObject& renderer) const
 {
     return m_flexibleBoxRendererCachedItemsAtStartOfLine.get(renderer);
 }
@@ -3024,51 +2949,6 @@ Inspector::Protocol::DOM::EventListenerId InspectorDOMAgent::idForEventListener(
     }
     return 0;
 }
-
-#if ENABLE(VIDEO)
-void InspectorDOMAgent::mediaMetricsTimerFired()
-{
-    // FIXME: remove metrics information for any media element when it's destroyed
-
-    if (HTMLMediaElement::allMediaElements().isEmpty()) {
-        if (m_mediaMetricsTimer.isActive())
-            m_mediaMetricsTimer.stop();
-        m_mediaMetrics.clear();
-        return;
-    }
-
-    for (auto& weakMediaElement : HTMLMediaElement::allMediaElements()) {
-        Ref mediaElement = weakMediaElement.get();
-        if (!is<HTMLVideoElement>(mediaElement) || !mediaElement->isPlaying())
-            continue;
-
-        auto videoPlaybackQuality = mediaElement->getVideoPlaybackQuality();
-        unsigned displayCompositedVideoFrames = videoPlaybackQuality->displayCompositedVideoFrames();
-
-        auto iterator = m_mediaMetrics.find(mediaElement);
-        if (iterator == m_mediaMetrics.end()) {
-            m_mediaMetrics.set(mediaElement.get(), MediaMetrics(displayCompositedVideoFrames));
-            continue;
-        }
-
-        bool isPowerEfficient = displayCompositedVideoFrames > iterator->value.displayCompositedFrames;
-        if (iterator->value.isPowerEfficient != isPowerEfficient) {
-            iterator->value.isPowerEfficient = isPowerEfficient;
-
-            if (auto nodeId = pushNodePathToFrontend(mediaElement.ptr())) {
-                auto timestamp = protect(environment())->executionStopwatch().elapsedTime().seconds();
-                m_frontendDispatcher->powerEfficientPlaybackStateChanged(nodeId, timestamp, iterator->value.isPowerEfficient);
-            }
-        }
-
-        iterator->value.displayCompositedFrames = displayCompositedVideoFrames;
-    }
-
-    m_mediaMetrics.removeIf([&] (auto& entry) {
-        return !HTMLMediaElement::allMediaElements().contains(&entry.key);
-    });
-}
-#endif
 
 RefPtr<Node> InspectorDOMAgent::nodeForPath(const String& path)
 {
@@ -3173,7 +3053,7 @@ Inspector::Protocol::ErrorStringOr<void> InspectorDOMAgent::setAllowEditingUserA
 }
 
 #if ENABLE(VIDEO)
-static Inspector::Protocol::DOM::VideoProjectionMetadataKind NODELETE videoProjectionMetadataKind(VideoProjectionMetadataKind kind)
+NODELETE static Inspector::Protocol::DOM::VideoProjectionMetadataKind videoProjectionMetadataKind(VideoProjectionMetadataKind kind)
 {
     switch (kind) {
     case VideoProjectionMetadataKind::Unknown:
@@ -3198,22 +3078,12 @@ static Inspector::Protocol::DOM::VideoProjectionMetadataKind NODELETE videoProje
 }
 #endif
 
-Inspector::Protocol::ErrorStringOr<Ref<Inspector::Protocol::DOM::MediaStats>> InspectorDOMAgent::getMediaStats(Inspector::Protocol::DOM::NodeId nodeId)
-{
 #if ENABLE(VIDEO)
-    Inspector::Protocol::ErrorString errorString;
-
-    RefPtr element = assertElement(errorString, nodeId);
-    if (!element)
-        return makeUnexpected(errorString);
-
-    RefPtr mediaElement = dynamicDowncast<HTMLMediaElement>(element);
-    if (!mediaElement)
-        return makeUnexpected("Node for given nodeId is not a media element"_s);
-
+Ref<Inspector::Protocol::DOM::MediaStats> InspectorDOMAgent::buildMediaStats(HTMLMediaElement& mediaElement)
+{
     auto stats = Inspector::Protocol::DOM::MediaStats::create().release();
 
-    auto quality = mediaElement->getVideoPlaybackQuality();
+    auto quality = mediaElement.getVideoPlaybackQuality();
     auto jsonQuality = Inspector::Protocol::DOM::VideoPlaybackQuality::create()
         .setTotalVideoFrames(quality->totalVideoFrames())
         .setDroppedVideoFrames(quality->droppedVideoFrames())
@@ -3221,21 +3091,21 @@ Inspector::Protocol::ErrorStringOr<Ref<Inspector::Protocol::DOM::MediaStats>> In
         .release();
     stats->setQuality(WTF::move(jsonQuality));
 
-    auto sourceType = mediaElement->localizedSourceType();
+    auto sourceType = mediaElement.localizedSourceType();
     if (!sourceType.isEmpty())
         stats->setSource(sourceType);
 
-    RefPtr videoTrack = mediaElement->videoTracks() ? mediaElement->videoTracks()->selectedItem() : nullptr;
-    RefPtr audioTrack = mediaElement->audioTracks() ? mediaElement->audioTracks()->firstEnabled() : nullptr;
+    RefPtr videoTrack = mediaElement.videoTracks() ? mediaElement.videoTracks()->selectedItem() : nullptr;
+    RefPtr audioTrack = mediaElement.audioTracks() ? mediaElement.audioTracks()->firstEnabled() : nullptr;
 
-    auto viewport = mediaElement->contentBoxRect().size();
+    auto viewport = mediaElement.contentBoxRect().size();
     auto viewportJSON = Inspector::Protocol::DOM::ViewportSize::create()
         .setWidth(viewport.width())
         .setHeight(viewport.height())
         .release();
     stats->setViewport(WTF::move(viewportJSON));
 
-    if (RefPtr window = mediaElement->document().window())
+    if (RefPtr window = mediaElement.document().window())
         stats->setDevicePixelRatio(window->devicePixelRatio());
 
     if (videoTrack) {
@@ -3295,6 +3165,23 @@ Inspector::Protocol::ErrorStringOr<Ref<Inspector::Protocol::DOM::MediaStats>> In
     }
 
     return stats;
+}
+#endif
+
+Inspector::Protocol::ErrorStringOr<Ref<Inspector::Protocol::DOM::MediaStats>> InspectorDOMAgent::getMediaStats(Inspector::Protocol::DOM::NodeId nodeId)
+{
+#if ENABLE(VIDEO)
+    Inspector::Protocol::ErrorString errorString;
+
+    RefPtr element = assertElement(errorString, nodeId);
+    if (!element)
+        return makeUnexpected(errorString);
+
+    RefPtr mediaElement = dynamicDowncast<HTMLMediaElement>(element);
+    if (!mediaElement)
+        return makeUnexpected("Node for given nodeId is not a media element"_s);
+
+    return buildMediaStats(*mediaElement);
 #else
     UNUSED_PARAM(nodeId);
     return makeUnexpected("no media support"_s);

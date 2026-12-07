@@ -45,7 +45,7 @@ struct Contrast {
 
     Parameter value;
 
-    static Contrast NODELETE passthroughForInterpolation();
+    NODELETE static Contrast passthroughForInterpolation();
 
     constexpr bool requiresRepaintForCurrentColorChange() const { return false; }
     constexpr bool affectsOpacity() const { return false; }
@@ -58,7 +58,7 @@ struct Contrast {
 
     bool operator==(const Contrast&) const = default;
 };
-using ContrastFunction = FunctionNotation<CSSValueContrast, Contrast>;
+using ContrastFunction = FunctionNotation<CSSValueID::Contrast, Contrast>;
 DEFINE_TYPE_WRAPPER_GET(Contrast, value);
 
 // MARK: - Conversion
@@ -69,7 +69,7 @@ template<> struct ToStyle<CSS::Contrast> { auto operator()(const CSS::Contrast&,
 // MARK: - Blending
 
 template<> struct Blending<Contrast> {
-    auto blend(const Contrast&, const Contrast&, const BlendingContext&) -> Contrast;
+    NODELETE Contrast blend(const Contrast&, const Contrast&, const BlendingContext&);
 };
 
 // MARK: - Evaluation
@@ -78,7 +78,7 @@ template<> struct Evaluation<Contrast, Ref<FilterEffect>> { auto operator()(cons
 
 // MARK: - Platform
 
-template<> struct ToPlatform<Contrast> { auto operator()(const Contrast&) -> Ref<FilterOperation>; };
+template<> struct ToPlatform<Contrast> { NODELETE Ref<FilterOperation> operator()(const Contrast&); };
 
 } // namespace Style
 } // namespace WebCore

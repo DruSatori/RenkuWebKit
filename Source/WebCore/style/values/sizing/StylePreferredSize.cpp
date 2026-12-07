@@ -28,12 +28,16 @@
 #include "StyleFlexBasis.h"
 #include "StyleMinimumSize.h"
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 MinimumSize PreferredSize::asMinimumSize() const
 {
-    return WTF::switchOn(*this,
+    if (isCalcSize())
+        return MinimumSize { calcSize() };
+    if (isFitContentFunction())
+        return MinimumSize { get<FitContentFunction>() };
+
+    return switchOnUsingNumeric(
         [&](const auto& value) {
             return MinimumSize { value };
         }
@@ -42,12 +46,16 @@ MinimumSize PreferredSize::asMinimumSize() const
 
 FlexBasis PreferredSize::asFlexBasis() const
 {
-    return WTF::switchOn(*this,
+    if (isCalcSize())
+        return FlexBasis { calcSize() };
+    if (isFitContentFunction())
+        return FlexBasis { get<FitContentFunction>() };
+
+    return switchOnUsingNumeric(
         [&](const auto& value) {
             return FlexBasis { value };
         }
     );
 }
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

@@ -34,14 +34,14 @@ class CodeBlock;
 
 class FunctionAllowlist {
 public:
-    explicit FunctionAllowlist(const char*);
+    explicit FunctionAllowlist(const char8_t*);
 
     bool contains(CodeBlock*) const;
     bool shouldDumpWasmFunction(uint32_t) const;
     bool containsWasmFunction(uint32_t) const;
 
 private:
-    UncheckedKeyHashSet<String> m_entries;
+    HashSet<String> m_entries;
     bool m_hasActiveAllowlist { false };
 };
 

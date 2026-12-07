@@ -102,6 +102,14 @@ set(LD_SUPPORTS_ALLOW_MULTIPLE_DEFINITION FALSE)
 if (LD_USAGE MATCHES "allow-multiple-definition")
     set(LD_SUPPORTS_ALLOW_MULTIPLE_DEFINITION TRUE)
 endif ()
+set(LD_SUPPORTS_PACK_RELATIVE_RELOCS FALSE)
+if (LD_USAGE MATCHES "pack-relative-relocs" OR LD_USAGE MATCHES "--pack-dyn-relocs=[^ ]*relr")
+    set(LD_SUPPORTS_PACK_RELATIVE_RELOCS TRUE)
+endif ()
+set(LD_SUPPORTS_NODELETE FALSE)
+if (LD_USAGE MATCHES "-z nodelete" OR LD_VARIANT STREQUAL LLD)
+    set(LD_SUPPORTS_NODELETE TRUE)
+endif ()
 unset(LD_USAGE)
 
 message(STATUS "Linker variant in use: ${LD_VARIANT} ")
@@ -110,6 +118,8 @@ message(STATUS "  Linker supports split debug info - ${LD_SUPPORTS_SPLIT_DEBUG}"
 message(STATUS "  Linker supports --gdb-index - ${LD_SUPPORTS_GDB_INDEX}")
 message(STATUS "  Linker supports --disable-new-dtags - ${LD_SUPPORTS_DISABLE_NEW_DTAGS}")
 message(STATUS "  Linker supports --gc-sections - ${LD_SUPPORTS_GC_SECTIONS}")
+message(STATUS "  Linker supports -z pack-relative-relocs - ${LD_SUPPORTS_PACK_RELATIVE_RELOCS}")
+message(STATUS "  Linker supports -z nodelete - ${LD_SUPPORTS_NODELETE}")
 
 # Determine whether the archiver in use supports thin archives.
 separate_arguments(AR_VERSION_COMMAND UNIX_COMMAND "${CMAKE_AR} -V")
@@ -155,6 +165,11 @@ if (LD_SUPPORTS_DISABLE_NEW_DTAGS)
     add_link_options("LINKER:--disable-new-dtags")
 endif ()
 
+option(LD_PACK_RELATIVE_RELOCS "Pack relative relocations using DT_RELR" ${LD_SUPPORTS_PACK_RELATIVE_RELOCS})
+if (LD_PACK_RELATIVE_RELOCS)
+    add_link_options("LINKER:-z,pack-relative-relocs")
+endif ()
+
 # Prefer thin archives by default if they can be both created by the
 # archiver and read back by the linker.
 if (AR_SUPPORTS_THIN_ARCHIVES AND LD_SUPPORTS_THIN_ARCHIVES)
@@ -193,6 +208,50 @@ option(CLANG_TIME_TRACE "Generate Clang time trace profiling output" OFF)
 if (CLANG_TIME_TRACE AND COMPILER_IS_CLANG)
     set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -ftime-trace")
     set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -ftime-trace")
+    set(CMAKE_OBJC_FLAGS "${CMAKE_OBJC_FLAGS} -ftime-trace")
+    set(CMAKE_OBJCXX_FLAGS "${CMAKE_OBJCXX_FLAGS} -ftime-trace")
+endif ()
+
+option(SWIFT_NINJA_TRACE "Collect ninja and swift driver execution data and produce a Perfetto-style trace" OFF)
+if (SWIFT_NINJA_TRACE)
+    if (WIN32)
+        # Would need to adapt clang-cl argument parsing logic and provide a
+        # Windows finalizer script.
+        message(FATAL_ERROR "SWIFT_NINJA_TRACE is not supported on Windows")
+    endif ()
+    # Tracing uses a swiftc harness that captures job info from stdio.
+    # --swift-wrapper= is recognized by swiftc-wrapper.py, so we end up
+    # with nested, independent harnesses.
+    set(SWIFT_JOBS_LOG "${CMAKE_BINARY_DIR}/swift-jobs.jsonl")
+    set(SWIFT_STATS_DIR "${CMAKE_BINARY_DIR}/swift-stats")
+    set(SWIFT_NINJA_TRACE_FINALIZE "${CMAKE_BINARY_DIR}/swift-trace-finalize.sh")
+    add_compile_options($<$<COMPILE_LANGUAGE:Swift>:--swift-wrapper=${CMAKE_SOURCE_DIR}/Tools/Scripts/swift/swiftc_job_recorder.py>)
+    add_compile_options($<$<COMPILE_LANGUAGE:Swift>:--jobs-log=${SWIFT_JOBS_LOG}>)
+    add_compile_options("$<$<COMPILE_LANGUAGE:Swift>:SHELL:-stats-output-dir ${SWIFT_STATS_DIR}>")
+
+    file(MAKE_DIRECTORY ${SWIFT_STATS_DIR})
+    file(GENERATE
+        OUTPUT ${SWIFT_NINJA_TRACE_FINALIZE}
+        CONTENT "#!/bin/sh -ex
+${CMAKE_SOURCE_DIR}/Tools/Scripts/swift/ninja_build_trace.py \
+--ninja-log ${CMAKE_BINARY_DIR}/.ninja_log \
+--jobs-log ${SWIFT_JOBS_LOG} \
+--stats-dir ${SWIFT_STATS_DIR} \"$@\""
+        FILE_PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE
+            GROUP_READ GROUP_EXECUTE WORLD_READ WORLD_EXECUTE
+    )
+    # Defer to print this instructional message at the end of configuration.
+cmake_language(DEFER CALL message NOTICE "\
+============================
+Swift+Ninja tracing enabled!
+============================
+Perform a clean build (cmake --build ... --clean-first). Then finalize the
+trace by running:
+
+    ${SWIFT_NINJA_TRACE_FINALIZE} -o trace.json
+
+and load the result into <https://ui.perfetto.dev>.
+")
 endif ()
 
 set(GCC_OFFLINEASM_SOURCE_MAP_DEFAULT OFF)
@@ -327,6 +386,7 @@ if (NOT APPLE)
     WEBKIT_CHECK_HAVE_FUNCTION(HAVE_ALIGNED_MALLOC _aligned_malloc malloc.h)
     WEBKIT_CHECK_HAVE_FUNCTION(HAVE_LOCALTIME_R localtime_r time.h)
     WEBKIT_CHECK_HAVE_FUNCTION(HAVE_MALLOC_TRIM malloc_trim malloc.h)
+    WEBKIT_CHECK_HAVE_FUNCTION(HAVE_MKOSTEMPS mkostemps stdlib.h)
     WEBKIT_CHECK_HAVE_FUNCTION(HAVE_STATX statx sys/stat.h)
     WEBKIT_CHECK_HAVE_FUNCTION(HAVE_TIMEGM timegm time.h)
     WEBKIT_CHECK_HAVE_FUNCTION(HAVE_TIMERFD timerfd_create sys/timerfd.h)

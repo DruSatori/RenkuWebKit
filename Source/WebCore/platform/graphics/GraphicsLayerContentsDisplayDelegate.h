@@ -25,7 +25,12 @@
 
 #pragma once
 
-#include <wtf/RefCounted.h>
+#include <WebCore/IntRect.h>
+#include <WebCore/PlaceholderFrameIdentifier.h>
+#include <WebCore/PlatformLayerIdentifier.h>
+#include <optional>
+#include <wtf/Forward.h>
+#include <wtf/ThreadSafeRefCounted.h>
 
 #if !USE(CA) && !USE(COORDINATED_GRAPHICS)
 #include <WebCore/PlatformLayer.h>
@@ -39,8 +44,10 @@ WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_END
 
 namespace WebCore {
 class ImageBuffer;
+enum class ContentsFormat : uint8_t;
 #if USE(CA)
 class PlatformCALayer;
+struct PlatformCALayerDelegatedContents;
 #elif USE(COORDINATED_GRAPHICS)
 class CoordinatedPlatformLayer;
 class CoordinatedPlatformLayerBuffer;
@@ -52,7 +59,7 @@ enum class GraphicsLayerCompositingCoordinatesOrientation : uint8_t;
 // Platform specific interface for attaching contents to GraphicsLayer.
 // Responsible for creating compositor resources to show the particular contents
 // in the platform specific GraphicsLayer.
-class WEBCORE_EXPORT GraphicsLayerContentsDisplayDelegate : public RefCounted<GraphicsLayerContentsDisplayDelegate> {
+class WEBCORE_EXPORT GraphicsLayerContentsDisplayDelegate : public ThreadSafeRefCounted<GraphicsLayerContentsDisplayDelegate> {
 public:
     virtual ~GraphicsLayerContentsDisplayDelegate();
 
@@ -61,9 +68,14 @@ public:
     // Must not detach the platform layer backing store.
     virtual void display(PlatformCALayer&) = 0;
     virtual GraphicsLayerCompositingCoordinatesOrientation orientation() const;
+    virtual std::optional<PlatformCALayerDelegatedContents> delegatedContents() const;
 #elif USE(COORDINATED_GRAPHICS)
     virtual void setDisplayBuffer(std::unique_ptr<CoordinatedPlatformLayerBuffer>&&) = 0;
-    virtual bool display(CoordinatedPlatformLayer&, std::optional<Damage>&&) = 0;
+    virtual void display(CoordinatedPlatformLayer&, std::optional<Damage>&&) = 0;
+    // Called on the main thread with the layer that gets buffers without waiting for display().
+    virtual void setTargetLayer(CoordinatedPlatformLayer&);
+    virtual void clearTargetLayer(CoordinatedPlatformLayer&);
+    virtual std::unique_ptr<CoordinatedPlatformLayerBuffer> takeDisplayBuffer();
 #if USE(SKIA)
     void setThreadSafeGrContext(const sk_sp<GrContextThreadSafeProxy>&);
     const sk_sp<GrContextThreadSafeProxy>& threadSafeGrContext() const;
@@ -83,7 +95,23 @@ class GraphicsLayerAsyncContentsDisplayDelegate : public GraphicsLayerContentsDi
 public:
     virtual ~GraphicsLayerAsyncContentsDisplayDelegate() = default;
 
-    virtual bool WEBCORE_EXPORT tryCopyToLayer(ImageBuffer&, bool opaque) = 0;
+    // The dirty rect is in buffer coordinates and relative to the previous frame.
+    virtual bool WEBCORE_EXPORT tryCopyToLayer(ImageBuffer&, bool opaque, PlaceholderFrameIdentifier, const std::optional<IntRect>& dirtyRect) = 0;
+
+    // Like tryCopyToLayer(), but for a buffer that nothing will draw into again, and leaving it to the
+    // next rendering update to deliver where that is how the layer's contents reach the compositor.
+    virtual bool setContentsForNextDisplay(ImageBuffer& buffer, bool opaque, PlaceholderFrameIdentifier frame) { return tryCopyToLayer(buffer, opaque, frame, std::nullopt); }
+
+#if PLATFORM(COCOA)
+    virtual bool tryDisplaySurface(const MachSendRight&, ContentsFormat, bool, PlaceholderFrameIdentifier) { return false; }
+#elif USE(COORDINATED_GRAPHICS)
+    // Shows a buffer that the compositor can use as-is (zero-copy).
+    virtual bool tryDisplayBuffer(std::unique_ptr<CoordinatedPlatformLayerBuffer>&&, PlaceholderFrameIdentifier, const std::optional<IntRect>& /* dirtyRect */) { return false; }
+    virtual bool needsFrame() { return false; }
+#endif
+
+    // Set only when the layer is hosted in another process, and so can be targeted from one.
+    virtual std::optional<PlatformLayerIdentifier> destinationLayerID() const { return std::nullopt; }
 
     virtual bool isGraphicsLayerAsyncContentsDisplayDelegateCocoa() const { return false; }
     virtual bool isGraphicsLayerCARemoteAsyncContentsDisplayDelegate() const { return false; }

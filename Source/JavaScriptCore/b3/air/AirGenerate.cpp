@@ -53,7 +53,7 @@
 #include "DisallowMacroScratchRegisterUsage.h"
 #include <wtf/IndexMap.h>
 
-namespace JSC { namespace B3 { namespace Air {
+namespace JSC::B3::Air {
 
 void prepareForGeneration(Code& code)
 {
@@ -228,7 +228,7 @@ static void generateWithAlreadyAllocatedRegisters(Code& code, CCallHelpers& jit)
             if (disassembler)
                 disassembler->startEntrypoint(jit); 
 
-            code.prologueGeneratorForEntrypoint(*entrypointIndex)->run(jit, code);
+            code.prologueGeneratorForEntrypoint(*entrypointIndex)->run(jit, code, context);
 
             if (disassembler)
                 disassembler->endEntrypoint(jit); 
@@ -321,6 +321,6 @@ void generate(Code& code, CCallHelpers& jit)
         code.m_generateAndAllocateRegisters->generate(jit);
 }
 
-} } } // namespace JSC::B3::Air
+} // namespace JSC::B3::Air
 
 #endif // ENABLE(B3_JIT)

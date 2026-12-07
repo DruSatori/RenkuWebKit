@@ -40,6 +40,13 @@
 #include <wtf/JSONValues.h>
 #include <wtf/Lock.h>
 #include <wtf/MediaTime.h>
+#include <wtf/ThreadAssertions.h>
+
+namespace JSC {
+
+class AbstractSlotVisitor;
+
+}
 
 namespace WebCore {
 
@@ -53,8 +60,10 @@ class TextTrackCueBox : public HTMLElement {
 public:
     static Ref<TextTrackCueBox> create(Document&, TextTrackCue&);
 
-    TextTrackCue* NODELETE getCue() const;
+    NODELETE TextTrackCue* getCue() const;
     virtual void applyCSSProperties() { }
+
+    bool isTextTrackCueBox() const final { return true; }
 
 protected:
     void initialize();
@@ -67,8 +76,9 @@ private:
     WeakPtr<TextTrackCue, WeakPtrImplWithEventTargetData> m_cue;
 };
 
-class TextTrackCue : public RefCounted<TextTrackCue>, public EventTarget, public ActiveDOMObject {
+class TextTrackCue : public RefCounted<TextTrackCue>, public EventTarget, public ActiveDOMObject, public CanMakeCheckedPtr<TextTrackCue> {
     WTF_MAKE_TZONE_ALLOCATED(TextTrackCue);
+    WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(TextTrackCue);
 public:
     static ExceptionOr<Ref<TextTrackCue>> create(Document&, double start, double end, DocumentFragment&);
     ~TextTrackCue();
@@ -80,8 +90,9 @@ public:
 
     void didMoveToNewDocument(Document&);
 
-    TextTrack* NODELETE track() const;
-    void setTrack(TextTrack*);
+    NODELETE TextTrack* track() const;
+    bool containsTrackAsOpaqueRootInGCThread(JSC::AbstractSlotVisitor&) const;
+    NODELETE void setTrack(TextTrack*);
 
     template<typename Visitor> void visitAdditionalChildrenInGCThread(Visitor&);
 
@@ -95,7 +106,7 @@ public:
     ExceptionOr<void> setEndTime(double);
 
     bool pauseOnExit() const { return m_pauseOnExit; }
-    void NODELETE setPauseOnExit(bool);
+    NODELETE void setPauseOnExit(bool);
 
     MediaTime startMediaTime() const { return m_startTime; }
     void setStartTime(const MediaTime&);
@@ -103,7 +114,7 @@ public:
     MediaTime endMediaTime() const { return m_endTime; }
     void setEndTime(const MediaTime&);
 
-    bool NODELETE isActive() const;
+    NODELETE bool isActive() const;
     virtual void setIsActive(bool);
 
     virtual bool isOrderedBefore(const TextTrackCue*) const;
@@ -113,7 +124,7 @@ public:
 
     enum CueType { Generic, Data, ConvertedToWebVTT, WebVTT };
     virtual CueType cueType() const { return CueType::Generic; }
-    virtual bool NODELETE isRenderable() const;
+    NODELETE virtual bool isRenderable() const;
 
     enum CueMatchRules { MatchAllFields, IgnoreDuration };
     bool isEqual(const TextTrackCue&, CueMatchRules) const;
@@ -130,7 +141,7 @@ public:
     String toJSONString() const;
 
     virtual void recalculateStyles() { m_displayTreeNeedsUpdate = true; }
-    virtual void NODELETE setFontSize(int fontSize, bool important);
+    NODELETE virtual void setFontSize(int fontSize, bool important);
     virtual void updateDisplayTree(const MediaTime&) { }
 
     unsigned cueIndex() const;
@@ -167,8 +178,11 @@ private:
     MediaTime m_endTime;
     int m_processingCueChanges { 0 };
 
-    Lock m_trackLockForGC;
-    CheckedPtr<TextTrack> m_track;
+    mutable Lock m_trackLockForGC;
+    // Only mutated on the main thread while holding m_trackLockForGC, so main-thread reads use
+    // assertIsOwnerThread() instead of locking; the GC thread must lock even to read.
+    CheckedPtr<TextTrack> m_track WTF_GUARDED_BY_LOCK(m_trackLockForGC);
+    WTF_DECLARE_OWNER_THREAD_ASSERTIONS(m_trackLockForGC, mainThreadLike);
 
     const RefPtr<DocumentFragment> m_cueNode;
     const RefPtr<TextTrackCueBox> m_displayTree;
@@ -198,5 +212,9 @@ template<> struct LogArgument<WebCore::TextTrackCue> {
 } // namespace WTF
 
 SPECIALIZE_TYPE_TRAITS_EVENTTARGET(TextTrackCue)
+
+SPECIALIZE_TYPE_TRAITS_BEGIN(WebCore::TextTrackCueBox)
+    static bool isType(const WebCore::Node& node) { return node.isTextTrackCueBox(); }
+SPECIALIZE_TYPE_TRAITS_END()
 
 #endif

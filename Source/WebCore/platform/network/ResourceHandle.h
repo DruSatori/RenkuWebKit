@@ -124,7 +124,7 @@ public:
 #endif
 
 #if PLATFORM(COCOA)
-    WEBCORE_EXPORT NSURLConnection *NODELETE connection() const;
+    NODELETE WEBCORE_EXPORT NSURLConnection *connection() const;
     id makeDelegate(bool, RefPtr<SynchronousLoaderMessageQueue>&&);
     id delegate();
     void releaseDelegate();
@@ -139,12 +139,12 @@ public:
     bool didReceiveInvalidCertificate(BCertificate& certificate, const char* message);
 #endif
 
-    bool NODELETE shouldContentSniff() const;
+    NODELETE bool shouldContentSniff() const;
     static bool shouldContentSniffURL(const URL&);
 
-    ContentEncodingSniffingPolicy NODELETE contentEncodingSniffingPolicy() const;
+    NODELETE ContentEncodingSniffingPolicy contentEncodingSniffingPolicy() const;
 
-    WEBCORE_EXPORT static void NODELETE forceContentSniffing();
+    NODELETE WEBCORE_EXPORT static void forceContentSniffing();
 
 #if USE(CURL) || USE(HAIKU)
     ResourceHandleInternal* getInternal() { return d.get(); }
@@ -159,41 +159,41 @@ public:
     void continueAfterWillSendRequest(ResourceRequest&&);
 #endif
 
-    bool NODELETE hasAuthenticationChallenge() const;
+    NODELETE bool hasAuthenticationChallenge() const;
     void clearAuthentication();
     WEBCORE_EXPORT virtual void cancel();
 
-    NetworkLoadMetrics* NODELETE networkLoadMetrics();
+    NODELETE NetworkLoadMetrics* networkLoadMetrics();
     void setNetworkLoadMetrics(Box<NetworkLoadMetrics>&&);
 
-    MonotonicTime NODELETE startTimeBeforeRedirects() const;
-    bool NODELETE failsTAOCheck() const;
+    NODELETE MonotonicTime startTimeBeforeRedirects() const;
+    NODELETE bool failsTAOCheck() const;
     void checkTAO(const ResourceResponse&);
-    bool NODELETE hasCrossOriginRedirect() const;
-    void NODELETE markAsHavingCrossOriginRedirect();
-    uint16_t NODELETE redirectCount() const;
-    void NODELETE incrementRedirectCount();
+    NODELETE bool hasCrossOriginRedirect() const;
+    NODELETE void markAsHavingCrossOriginRedirect();
+    NODELETE uint16_t redirectCount() const;
+    NODELETE void incrementRedirectCount();
 
     // The client may be 0, in which case no callbacks will be made.
-    WEBCORE_EXPORT ResourceHandleClient* NODELETE client() const;
-    WEBCORE_EXPORT void NODELETE clearClient();
+    NODELETE WEBCORE_EXPORT ResourceHandleClient* client() const;
+    NODELETE WEBCORE_EXPORT void clearClient();
 
     WEBCORE_EXPORT void setDefersLoading(bool);
 
-    WEBCORE_EXPORT ResourceRequest& NODELETE firstRequest();
-    WEBCORE_EXPORT const ResourceRequest& firstRequest() const;
-    const String& NODELETE lastHTTPMethod() const;
+    NODELETE WEBCORE_EXPORT ResourceRequest& firstRequest();
+    NODELETE WEBCORE_EXPORT const ResourceRequest& firstRequest() const;
+    NODELETE const String& lastHTTPMethod() const;
 
     void failureTimerFired();
 
-    NetworkingContext* NODELETE context() const;
+    NODELETE NetworkingContext* context() const;
 
     // AuthenticationClient.
     void ref() const override { RefCounted::ref(); }
     void deref() const override { RefCounted::deref(); }
 
 #if PLATFORM(COCOA)
-    WEBCORE_EXPORT static CFStringRef NODELETE synchronousLoadRunLoopMode();
+    NODELETE WEBCORE_EXPORT static CFStringRef synchronousLoadRunLoopMode();
 #endif
 
     typedef Ref<ResourceHandle> (*BuiltinConstructor)(const ResourceRequest& request, ResourceHandleClient* client);
@@ -255,7 +255,7 @@ private:
 #endif
 
     friend class ResourceHandleInternal;
-    std::unique_ptr<ResourceHandleInternal> d;
+    const std::unique_ptr<ResourceHandleInternal> d;
 };
 
 }

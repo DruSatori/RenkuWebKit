@@ -56,12 +56,12 @@ public:
     void deref() const final { RefCounted::deref(); }
 
     void reset();
-    void NODELETE setController(GeolocationController*);
+    NODELETE void setController(GeolocationController*);
 
     void setPosition(GeolocationPositionData&&);
     void setPositionUnavailableError(const String& errorMessage);
     void setPermission(bool allowed);
-    int NODELETE numberOfPendingPermissionRequests() const;
+    NODELETE int numberOfPendingPermissionRequests() const;
 
     // GeolocationClient
     void geolocationDestroyed() override;

@@ -29,11 +29,13 @@
 #include "IDBKeyData.h"
 #include "IDBKeyPath.h"
 #include "KeyedCoding.h"
+#include <wtf/Borrow.h>
 #include <wtf/StdLibExtras.h>
 #include <wtf/text/ParsingUtilities.h>
 
 #if USE(GLIB)
 #include <glib.h>
+#include <wtf/glib/GLibExtras.h>
 #include <wtf/glib/GRefPtr.h>
 #endif
 
@@ -100,7 +102,7 @@ bool deserializeIDBKeyPath(std::span<const uint8_t> data, std::optional<IDBKeyPa
     return true;
 }
 
-static bool NODELETE isLegacySerializedIDBKeyData(std::span<const uint8_t> data)
+NODELETE static bool isLegacySerializedIDBKeyData(std::span<const uint8_t> data)
 {
 #if USE(CF)
     // This is the magic character that begins serialized PropertyLists, and tells us whether
@@ -110,7 +112,7 @@ static bool NODELETE isLegacySerializedIDBKeyData(std::span<const uint8_t> data)
         return true;
 #elif USE(GLIB)
     // KeyedEncoderGLib uses a GVariant dictionary, so check if the given data is a valid GVariant dictionary.
-    GRefPtr<GBytes> bytes = adoptGRef(g_bytes_new(data.data(), data.size()));
+    GRefPtr bytes = gBytesNew(data);
     GRefPtr<GVariant> variant = g_variant_new_from_bytes(G_VARIANT_TYPE("a{sv}"), bytes.get(), FALSE);
     return g_variant_is_normal_form(variant.get());
 #else
@@ -190,7 +192,7 @@ template <typename T> static void writeLittleEndian(Vector<uint8_t>& buffer, T v
     buffer.append(asByteSpan(value));
 }
 
-template <typename T> static bool NODELETE readLittleEndian(std::span<const uint8_t>& data, T& value)
+template <typename T> NODELETE static bool readLittleEndian(std::span<const uint8_t>& data, T& value)
 {
     if (data.size() < sizeof(value))
         return false;
@@ -204,7 +206,7 @@ static void writeDouble(Vector<uint8_t>& data, double d)
     writeLittleEndian(data, *reinterpret_cast<uint64_t*>(&d));
 }
 
-static bool NODELETE readDouble(std::span<const uint8_t>& data, double& d)
+NODELETE static bool readDouble(std::span<const uint8_t>& data, double& d)
 {
     return readLittleEndian(data, *reinterpret_cast<uint64_t*>(&d));
 }
@@ -239,7 +241,7 @@ static void encodeKey(Vector<uint8_t>& data, const IDBKeyData& key)
         auto* bufferData = buffer.data();
         ASSERT(bufferData || !size);
         if (bufferData)
-            data.append(bufferData->span());
+            data.append(borrow(*bufferData)->span());
 
         break;
     }
@@ -247,7 +249,7 @@ static void encodeKey(Vector<uint8_t>& data, const IDBKeyData& key)
         auto& array = key.array();
         uint64_t size = array.size();
         writeLittleEndian(data, size);
-        for (auto& key : array)
+        for (auto& key : borrow(array))
             encodeKey(data, key);
 
         break;
@@ -304,8 +306,7 @@ RefPtr<SharedBuffer> serializeIDBKeyData(const IDBKeyData& key)
         if (data.size() < static_cast<size_t>(length) * 2)
             return false;
 
-        Vector<char16_t> buffer;
-        buffer.reserveInitialCapacity(length);
+        Vector<char16_t> buffer(ReserveCapacityTag { }, length);
         for (size_t i = 0; i < length; i++) {
             uint16_t ch;
             if (!readLittleEndian(data, ch))
@@ -344,8 +345,7 @@ RefPtr<SharedBuffer> serializeIDBKeyData(const IDBKeyData& key)
             return false;
 
         size_t size = static_cast<size_t>(size64);
-        Vector<IDBKeyData> array;
-        array.reserveInitialCapacity(size);
+        Vector<IDBKeyData> array(ReserveCapacityTag { }, size);
 
         for (size_t i = 0; i < size; ++i) {
             IDBKeyData keyData;

@@ -60,10 +60,6 @@ constexpr uint32_t kBlitResolveStencilNoExportSamplerBinding = 2;
 constexpr uint32_t kExportStencilInputIndex = 0;
 constexpr uint32_t kExportStencilBinding    = 0;
 
-constexpr uint32_t kOverlayDrawTextWidgetsBinding  = 0;
-constexpr uint32_t kOverlayDrawGraphWidgetsBinding = 1;
-constexpr uint32_t kOverlayDrawFontBinding         = 2;
-
 constexpr uint32_t kGenerateMipmapDestinationBinding = 0;
 constexpr uint32_t kGenerateMipmapSourceBinding      = 1;
 
@@ -382,24 +378,24 @@ uint32_t GetFormatDefaultChannelMask(const angle::Format &intendedImageFormat,
 
 // Calculate the transformation offset for blit/resolve.  See BlitResolve.frag for details on how
 // these values are derived.
-void CalculateBlitOffset(const UtilsVk::BlitResolveParameters &params, float offset[2])
+void CalculateBlitOffset(const UtilsVk::BlitResolveParameters &params, std::array<float, 2> &offset)
 {
     int srcOffsetFactorX = params.flipX ? -1 : 1;
     int srcOffsetFactorY = params.flipY ? -1 : 1;
 
     offset[0] = params.dstOffset[0] * params.stretch[0] - params.srcOffset[0] * srcOffsetFactorX;
-    ANGLE_UNSAFE_TODO(offset[1]) =
-        params.dstOffset[1] * params.stretch[1] - params.srcOffset[1] * srcOffsetFactorY;
+    offset[1] = params.dstOffset[1] * params.stretch[1] - params.srcOffset[1] * srcOffsetFactorY;
 }
 
-void CalculateResolveOffset(const UtilsVk::BlitResolveParameters &params, int32_t offset[2])
+void CalculateResolveOffset(const UtilsVk::BlitResolveParameters &params,
+                            std::array<int32_t, 2> &offset)
 {
     int srcOffsetFactorX = params.flipX ? -1 : 1;
     int srcOffsetFactorY = params.flipY ? -1 : 1;
 
     // There's no stretching in resolve.
     offset[0] = params.dstOffset[0] - params.srcOffset[0] * srcOffsetFactorX;
-    ANGLE_UNSAFE_TODO(offset[1]) = params.dstOffset[1] - params.srcOffset[1] * srcOffsetFactorY;
+    offset[1] = params.dstOffset[1] - params.srcOffset[1] * srcOffsetFactorY;
 }
 
 void SetDepthStateForWrite(vk::Renderer *renderer, vk::GraphicsPipelineDesc *desc)
@@ -427,6 +423,49 @@ void SetDepthStateForUnused(vk::Renderer *renderer, vk::GraphicsPipelineDesc *de
     if (!renderer->getFeatures().useDepthWriteEnableDynamicState.enabled)
     {
         desc->setDepthWriteEnabled(VK_FALSE);
+    }
+}
+
+void SetColorDynamicStateForSingleAttachment(vk::Renderer *renderer,
+                                             vk::RenderPassCommandBuffer *commandBuffer)
+{
+    if (renderer->getFeatures().supportsColorWriteMaskDynamicState.enabled)
+    {
+        constexpr VkColorComponentFlags kAllColorComponents =
+            VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT |
+            VK_COLOR_COMPONENT_A_BIT;
+        commandBuffer->setColorWriteMask(0, 1, &kAllColorComponents);
+    }
+}
+
+void SetColorDynamicStateForAttachments(vk::Renderer *renderer,
+                                        vk::RenderPassCommandBuffer *commandBuffer,
+                                        gl::DrawBufferMask attachments)
+{
+    if (renderer->getFeatures().supportsColorWriteMaskDynamicState.enabled)
+    {
+        constexpr VkColorComponentFlags kAllColorComponents =
+            VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT |
+            VK_COLOR_COMPONENT_A_BIT;
+        for (size_t attachment : attachments)
+        {
+            commandBuffer->setColorWriteMask(static_cast<uint32_t>(attachment), 1,
+                                             &kAllColorComponents);
+        }
+    }
+}
+
+void SetColorDynamicStateForUnused(vk::Renderer *renderer,
+                                   vk::RenderPassCommandBuffer *commandBuffer,
+                                   gl::DrawBufferMask attachments)
+{
+    if (renderer->getFeatures().supportsColorWriteMaskDynamicState.enabled)
+    {
+        constexpr VkColorComponentFlags kDisableAll = 0;
+        for (size_t attachment : attachments)
+        {
+            commandBuffer->setColorWriteMask(static_cast<uint32_t>(attachment), 1, &kDisableAll);
+        }
     }
 }
 
@@ -560,7 +599,8 @@ namespace unresolve
 //           OpEntryPoint Fragment %4 "main" %26 %27 %28 %29 %30 /  unresolve, and depth replacing
 //           OpExecutionMode %4 OriginUpperLeft                 /   conditional to depth unresolve.
 //           OpExecutionMode %4 DepthReplacing                 /
-//           OpSource GLSL 450                                /
+//           OpExecutionMode %4 StencilRefReplacingEXT        /
+//           OpSource GLSL 450                               /
 //
 //           OpName %4 "main"              \
 //           OpName %26 "colorOut0"         \
@@ -665,6 +705,31 @@ namespace unresolve
 //           OpReturn           \ Bottom of main().  Fixed.
 //           OpFunctionEnd      /
 //
+// Alternatively, in the case of dynamic rendering, textures are used instead of input attachments.
+// This results in the following unresolve shader:
+//
+//     #version 450 core
+//     #extension GL_ARB_shader_stencil_export : require
+//     #extension GL_EXT_samplerless_texture_functions : require
+
+//     layout(location = 0) out vec4 colorOut0;
+//     layout(location = 1) out ivec4 colorOut1;
+//     layout(location = 2) out uvec4 colorOut2;
+//     layout(set = 0, binding = 0) uniform utexture2D stencilIn;
+//     layout(set = 0, binding = 1) uniform texture2D depthIn;
+//     layout(set = 0, binding = 2) uniform texture2D colorIn0;
+//     layout(set = 0, binding = 3) uniform itexture2D colorIn1;
+//     layout(set = 0, binding = 4) uniform utexture2D colorIn2;
+//
+//     void main()
+//     {
+//         colorOut0 = texelFetch(colorIn0, ivec2(gl_FragCoord.xy), 0);
+//         colorOut1 = texelFetch(colorIn1, ivec2(gl_FragCoord.xy), 0);
+//         colorOut2 = texelFetch(colorIn2, ivec2(gl_FragCoord.xy), 0);
+//         gl_FragDepth = texelFetch(depthIn, ivec2(gl_FragCoord.xy), 0).x;
+//         gl_FragStencilRefARB = int(texelFetch(stencilIn, ivec2(gl_FragCoord.xy), 0).x);
+//     }
+//
 // What makes the generation of this shader manageable is that the majority of it is constant
 // between the different variations of the shader.  The rest are repeating patterns with different
 // ids or indices.
@@ -678,21 +743,21 @@ enum
     kIdMain,
     kIdMainLabel,
 
-    // Types for "out vec4" and "subpassInput"
+    // Types for "out vec4" and "subpassInput"/"texture2D"
     kIdFloatType,
     kIdFloat4Type,
     kIdFloat4OutType,
     kIdFloatSubpassImageType,
     kIdFloatSubpassInputType,
 
-    // Types for "out ivec4" and "isubpassInput"
+    // Types for "out ivec4" and "isubpassInput"/"itexture2D"
     kIdSIntType,
     kIdSInt4Type,
     kIdSInt4OutType,
     kIdSIntSubpassImageType,
     kIdSIntSubpassInputType,
 
-    // Types for "out uvec4" and "usubpassInput"
+    // Types for "out uvec4" and "usubpassInput"/"utexture2D"
     kIdUIntType,
     kIdUInt4Type,
     kIdUInt4OutType,
@@ -702,6 +767,10 @@ enum
     // Types for gl_FragDepth && gl_FragStencilRefARB
     kIdFloatOutType,
     kIdSIntOutType,
+
+    // Types for gl_FragCoord
+    kIdFloat2Type,
+    kIdFloat4InType,
 
     // ivec2(0) constant
     kIdSIntZero,
@@ -717,6 +786,10 @@ enum
     kIdColor0In,
     kIdDepthIn = kIdColor0In + gl::IMPLEMENTATION_MAX_DRAW_BUFFERS,
     kIdStencilIn,
+    kIdFragCoord,
+    kIdFragCoordLoad,
+    kIdFragCoordLoadXY,
+    kIdFragCoordLoadXYInt,
 
     // Ids for temp variables
     kIdColor0Load,
@@ -729,13 +802,25 @@ enum
     kIdCount = kIdStencilLoad + 4,
 };
 
+enum class UnresolveImageType
+{
+    // For dynamic rendering, the source of unresolve is given as a texture
+    Texture,
+    // For legacy render passes, the source is an input attachment
+    Input,
+};
+
 void InsertPreamble(uint32_t colorAttachmentCount,
                     bool unresolveDepth,
                     bool unresolveStencil,
+                    UnresolveImageType unresolveImageType,
                     angle::spirv::Blob *blobOut)
 {
     spirv::WriteCapability(blobOut, spv::CapabilityShader);
-    spirv::WriteCapability(blobOut, spv::CapabilityInputAttachment);
+    if (unresolveImageType == UnresolveImageType::Input)
+    {
+        spirv::WriteCapability(blobOut, spv::CapabilityInputAttachment);
+    }
     if (unresolveStencil)
     {
         spirv::WriteCapability(blobOut, spv::CapabilityStencilExportEXT);
@@ -745,7 +830,7 @@ void InsertPreamble(uint32_t colorAttachmentCount,
     // GLSL.std.450.
     spirv::WriteMemoryModel(blobOut, spv::AddressingModelLogical, spv::MemoryModelGLSL450);
 
-    // Create the list of entry point ids, including only the out variables.
+    // Create the list of entry point ids, including only the out variables and gl_FragCoord.
     spirv::IdRefList entryPointIds;
     for (uint32_t colorIndex = 0; colorIndex < colorAttachmentCount; ++colorIndex)
     {
@@ -759,6 +844,10 @@ void InsertPreamble(uint32_t colorAttachmentCount,
     {
         entryPointIds.push_back(spirv::IdRef(kIdStencilOut));
     }
+    if (unresolveImageType == UnresolveImageType::Texture)
+    {
+        entryPointIds.push_back(spirv::IdRef(kIdFragCoord));
+    }
     spirv::WriteEntryPoint(blobOut, spv::ExecutionModelFragment, spirv::IdRef(kIdMain), "main",
                            entryPointIds);
 
@@ -769,25 +858,40 @@ void InsertPreamble(uint32_t colorAttachmentCount,
         spirv::WriteExecutionMode(blobOut, spirv::IdRef(kIdMain), spv::ExecutionModeDepthReplacing,
                                   {});
     }
+    if (unresolveStencil)
+    {
+        spirv::WriteExecutionMode(blobOut, spirv::IdRef(kIdMain),
+                                  spv::ExecutionModeStencilRefReplacingEXT, {});
+    }
     spirv::WriteSource(blobOut, spv::SourceLanguageGLSL, spirv::LiteralInteger(450), nullptr,
                        nullptr);
+
+    if (unresolveImageType == UnresolveImageType::Texture)
+    {
+        spirv::WriteSourceExtension(blobOut, "GL_EXT_samplerless_texture_functions");
+    }
 }
 
 void InsertInputDecorations(spirv::IdRef id,
                             uint32_t attachmentIndex,
                             uint32_t binding,
+                            UnresolveImageType unresolveImageType,
                             angle::spirv::Blob *blobOut)
 {
     spirv::WriteDecorate(blobOut, id, spv::DecorationDescriptorSet,
                          {spirv::LiteralInteger(ToUnderlying(DescriptorSetIndex::Internal))});
     spirv::WriteDecorate(blobOut, id, spv::DecorationBinding, {spirv::LiteralInteger(binding)});
-    spirv::WriteDecorate(blobOut, id, spv::DecorationInputAttachmentIndex,
-                         {spirv::LiteralInteger(attachmentIndex)});
+    if (unresolveImageType == UnresolveImageType::Input)
+    {
+        spirv::WriteDecorate(blobOut, id, spv::DecorationInputAttachmentIndex,
+                             {spirv::LiteralInteger(attachmentIndex)});
+    }
 }
 
 void InsertColorDecorations(uint32_t colorIndex,
                             uint32_t colorInputIndexStart,
                             uint32_t colorBindingIndexStart,
+                            UnresolveImageType unresolveImageType,
                             angle::spirv::Blob *blobOut)
 {
     // Decorate the output color attachment with Location
@@ -796,12 +900,13 @@ void InsertColorDecorations(uint32_t colorIndex,
     // Decorate the subpasss input color attachment with Set/Binding/InputAttachmentIndex.
     InsertInputDecorations(spirv::IdRef(kIdColor0In + colorIndex),
                            colorIndex + colorInputIndexStart, colorIndex + colorBindingIndexStart,
-                           blobOut);
+                           unresolveImageType, blobOut);
 }
 
 void InsertDepthStencilDecorations(bool unresolveDepth,
                                    bool unresolveStencil,
                                    bool supportsShaderStencilExport,
+                                   UnresolveImageType unresolveImageType,
                                    uint32_t *nextInputIndex,
                                    uint32_t *nextBindingIndex,
                                    angle::spirv::Blob *blobOut)
@@ -817,7 +922,7 @@ void InsertDepthStencilDecorations(bool unresolveDepth,
                              {spirv::LiteralInteger(spv::BuiltInFragStencilRefEXT)});
         // Decorate the subpasss input stencil attachment with Set/Binding/InputAttachmentIndex.
         InsertInputDecorations(spirv::IdRef(kIdStencilIn), *nextInputIndex, *nextBindingIndex,
-                               blobOut);
+                               unresolveImageType, blobOut);
 
         // Advance the binding.  Note that the depth/stencil attachment has the same input
         // attachment index (it's the same attachment in the subpass), but different bindings (one
@@ -831,7 +936,7 @@ void InsertDepthStencilDecorations(bool unresolveDepth,
                              {spirv::LiteralInteger(spv::BuiltInFragDepth)});
         // Decorate the subpasss input depth attachment with Set/Binding/InputAttachmentIndex.
         InsertInputDecorations(spirv::IdRef(kIdDepthIn), *nextInputIndex, *nextBindingIndex,
-                               blobOut);
+                               unresolveImageType, blobOut);
 
         ++*nextBindingIndex;
     }
@@ -849,23 +954,39 @@ void InsertDerivativeTypes(spirv::IdRef baseId,
                            spirv::IdRef vec4OutId,
                            spirv::IdRef imageTypeId,
                            spirv::IdRef inputTypeId,
+                           UnresolveImageType unresolveImageType,
                            angle::spirv::Blob *blobOut)
 {
     spirv::WriteTypeVector(blobOut, vec4Id, baseId, spirv::LiteralInteger(4));
     spirv::WriteTypePointer(blobOut, vec4OutId, spv::StorageClassOutput, vec4Id);
-    spirv::WriteTypeImage(blobOut, imageTypeId, baseId, spv::DimSubpassData,
-                          // Unused with subpass inputs
-                          spirv::LiteralInteger(0),
-                          // Not arrayed
-                          spirv::LiteralInteger(0),
-                          // Not multisampled
-                          spirv::LiteralInteger(0),
-                          // Used without a sampler
-                          spirv::LiteralInteger(2), spv::ImageFormatUnknown, nullptr);
+    if (unresolveImageType == UnresolveImageType::Input)
+    {
+        spirv::WriteTypeImage(blobOut, imageTypeId, baseId, spv::DimSubpassData,
+                              // Unused with subpass inputs
+                              spirv::LiteralInteger(0),
+                              // Not arrayed
+                              spirv::LiteralInteger(0),
+                              // Not multisampled
+                              spirv::LiteralInteger(0),
+                              // Used without a sampler
+                              spirv::LiteralInteger(2), spv::ImageFormatUnknown, nullptr);
+    }
+    else
+    {
+        spirv::WriteTypeImage(blobOut, imageTypeId, baseId, spv::Dim2D,
+                              // Not a depth image
+                              spirv::LiteralInteger(0),
+                              // Not arrayed
+                              spirv::LiteralInteger(0),
+                              // Not multisampled
+                              spirv::LiteralInteger(0),
+                              // Used with a sampler
+                              spirv::LiteralInteger(1), spv::ImageFormatUnknown, nullptr);
+    }
     spirv::WriteTypePointer(blobOut, inputTypeId, spv::StorageClassUniformConstant, imageTypeId);
 }
 
-void InsertCommonTypes(angle::spirv::Blob *blobOut)
+void InsertCommonTypes(UnresolveImageType unresolveImageType, angle::spirv::Blob *blobOut)
 {
     // Types to support main().
     spirv::WriteTypeVoid(blobOut, spirv::IdRef(kIdVoid));
@@ -875,27 +996,33 @@ void InsertCommonTypes(angle::spirv::Blob *blobOut)
     spirv::WriteTypeFloat(blobOut, spirv::IdRef(kIdFloatType), spirv::LiteralInteger(32), nullptr);
     InsertDerivativeTypes(spirv::IdRef(kIdFloatType), spirv::IdRef(kIdFloat4Type),
                           spirv::IdRef(kIdFloat4OutType), spirv::IdRef(kIdFloatSubpassImageType),
-                          spirv::IdRef(kIdFloatSubpassInputType), blobOut);
+                          spirv::IdRef(kIdFloatSubpassInputType), unresolveImageType, blobOut);
 
     // Int types
     spirv::WriteTypeInt(blobOut, spirv::IdRef(kIdSIntType), spirv::LiteralInteger(32),
                         spirv::LiteralInteger(1));
     InsertDerivativeTypes(spirv::IdRef(kIdSIntType), spirv::IdRef(kIdSInt4Type),
                           spirv::IdRef(kIdSInt4OutType), spirv::IdRef(kIdSIntSubpassImageType),
-                          spirv::IdRef(kIdSIntSubpassInputType), blobOut);
+                          spirv::IdRef(kIdSIntSubpassInputType), unresolveImageType, blobOut);
 
     // Unsigned int types
     spirv::WriteTypeInt(blobOut, spirv::IdRef(kIdUIntType), spirv::LiteralInteger(32),
                         spirv::LiteralInteger(0));
     InsertDerivativeTypes(spirv::IdRef(kIdUIntType), spirv::IdRef(kIdUInt4Type),
                           spirv::IdRef(kIdUInt4OutType), spirv::IdRef(kIdUIntSubpassImageType),
-                          spirv::IdRef(kIdUIntSubpassInputType), blobOut);
+                          spirv::IdRef(kIdUIntSubpassInputType), unresolveImageType, blobOut);
 
     // Types to support depth/stencil
     spirv::WriteTypePointer(blobOut, spirv::IdRef(kIdFloatOutType), spv::StorageClassOutput,
                             spirv::IdRef(kIdFloatType));
     spirv::WriteTypePointer(blobOut, spirv::IdRef(kIdSIntOutType), spv::StorageClassOutput,
                             spirv::IdRef(kIdSIntType));
+
+    // Type to support gl_FragCoord
+    spirv::WriteTypeVector(blobOut, spirv::IdRef(kIdFloat2Type), spirv::IdRef(kIdFloatType),
+                           spirv::LiteralInteger(2));
+    spirv::WriteTypePointer(blobOut, spirv::IdRef(kIdFloat4InType), spv::StorageClassInput,
+                            spirv::IdRef(kIdFloat4Type));
 
     // Constants used to load from subpass inputs
     spirv::WriteConstant(blobOut, spirv::IdRef(kIdSIntType), spirv::IdRef(kIdSIntZero),
@@ -967,8 +1094,21 @@ void InsertTopOfMain(angle::spirv::Blob *blobOut)
     spirv::WriteLabel(blobOut, spirv::IdRef(kIdMainLabel));
 }
 
+void InsertFragCoordLoad(angle::spirv::Blob *blobOut)
+{
+    spirv::WriteLoad(blobOut, spirv::IdRef(kIdFloat4Type), spirv::IdRef(kIdFragCoordLoad),
+                     spirv::IdRef(kIdFragCoord), nullptr);
+    spirv::WriteVectorShuffle(blobOut, spirv::IdRef(kIdFloat2Type),
+                              spirv::IdRef(kIdFragCoordLoadXY), spirv::IdRef(kIdFragCoordLoad),
+                              spirv::IdRef(kIdFragCoordLoad),
+                              {spirv::LiteralInteger(0), spirv::LiteralInteger(1)});
+    spirv::WriteConvertFToS(blobOut, spirv::IdRef(kIdSInt2Type),
+                            spirv::IdRef(kIdFragCoordLoadXYInt), spirv::IdRef(kIdFragCoordLoadXY));
+}
+
 void InsertColorUnresolveLoadStore(uint32_t colorIndex,
                                    UnresolveColorAttachmentType type,
+                                   UnresolveImageType unresolveImageType,
                                    angle::spirv::Blob *blobOut)
 {
     spirv::IdRef loadResult(kIdColor0Load + colorIndex * 2);
@@ -995,13 +1135,23 @@ void InsertColorUnresolveLoadStore(uint32_t colorIndex,
 
     // Load the subpass input image, read from it, and store in output.
     spirv::WriteLoad(blobOut, loadType, loadResult, inId, nullptr);
-    spirv::WriteImageRead(blobOut, readType, imageReadResult, loadResult,
-                          spirv::IdRef(kIdSInt2Zero), nullptr, {});
+    if (unresolveImageType == UnresolveImageType::Input)
+    {
+        spirv::WriteImageRead(blobOut, readType, imageReadResult, loadResult,
+                              spirv::IdRef(kIdSInt2Zero), nullptr, {});
+    }
+    else
+    {
+        ASSERT(unresolveImageType == UnresolveImageType::Texture);
+        spirv::WriteImageFetch(blobOut, readType, imageReadResult, loadResult,
+                               spirv::IdRef(kIdFragCoordLoadXYInt), nullptr, {});
+    }
     spirv::WriteStore(blobOut, outId, imageReadResult, nullptr);
 }
 
 void InsertDepthStencilUnresolveLoadStore(bool unresolveDepth,
                                           bool unresolveStencil,
+                                          UnresolveImageType unresolveImageType,
                                           angle::spirv::Blob *blobOut)
 {
     if (unresolveDepth)
@@ -1017,8 +1167,16 @@ void InsertDepthStencilUnresolveLoadStore(bool unresolveDepth,
 
         // Load the subpass input image, read from it, select .x, and store in output.
         spirv::WriteLoad(blobOut, loadType, loadResult, inId, nullptr);
-        spirv::WriteImageRead(blobOut, readType, imageReadResult, loadResult,
-                              spirv::IdRef(kIdSInt2Zero), nullptr, {});
+        if (unresolveImageType == UnresolveImageType::Input)
+        {
+            spirv::WriteImageRead(blobOut, readType, imageReadResult, loadResult,
+                                  spirv::IdRef(kIdSInt2Zero), nullptr, {});
+        }
+        else
+        {
+            spirv::WriteImageFetch(blobOut, readType, imageReadResult, loadResult,
+                                   spirv::IdRef(kIdFragCoordLoadXYInt), nullptr, {});
+        }
         spirv::WriteCompositeExtract(blobOut, spirv::IdRef(kIdFloatType), extractResult,
                                      imageReadResult, {spirv::LiteralInteger(0)});
         spirv::WriteStore(blobOut, outId, extractResult, nullptr);
@@ -1039,8 +1197,16 @@ void InsertDepthStencilUnresolveLoadStore(bool unresolveDepth,
         // bitcast involved since the stencil subpass input has unsigned type, while
         // gl_FragStencilRefARB is signed!
         spirv::WriteLoad(blobOut, loadType, loadResult, inId, nullptr);
-        spirv::WriteImageRead(blobOut, readType, imageReadResult, loadResult,
-                              spirv::IdRef(kIdSInt2Zero), nullptr, {});
+        if (unresolveImageType == UnresolveImageType::Input)
+        {
+            spirv::WriteImageRead(blobOut, readType, imageReadResult, loadResult,
+                                  spirv::IdRef(kIdSInt2Zero), nullptr, {});
+        }
+        else
+        {
+            spirv::WriteImageFetch(blobOut, readType, imageReadResult, loadResult,
+                                   spirv::IdRef(kIdFragCoordLoadXYInt), nullptr, {});
+        }
         spirv::WriteCompositeExtract(blobOut, spirv::IdRef(kIdUIntType), extractResult,
                                      imageReadResult, {spirv::LiteralInteger(0)});
         spirv::WriteBitcast(blobOut, spirv::IdRef(kIdSIntType), bitcastResult, extractResult);
@@ -1059,6 +1225,7 @@ angle::spirv::Blob MakeFragShader(
     gl::DrawBuffersArray<UnresolveColorAttachmentType> &colorAttachmentTypes,
     bool unresolveDepth,
     bool unresolveStencil,
+    UnresolveImageType unresolveImageType,
     bool supportsShaderStencilExport)
 {
     const bool unresolveStencilWithShaderExport = unresolveStencil && supportsShaderStencilExport;
@@ -1072,22 +1239,31 @@ angle::spirv::Blob MakeFragShader(
     spirv::WriteSpirvHeader(&code, spirv::kVersion_1_0, kIdCount);
 
     // The preamble
-    InsertPreamble(colorAttachmentCount, unresolveDepth, unresolveStencilWithShaderExport, &code);
+    InsertPreamble(colorAttachmentCount, unresolveDepth, unresolveStencilWithShaderExport,
+                   unresolveImageType, &code);
 
     // Depth stencil decorations
     uint32_t colorInputIndexStart   = 0;
     uint32_t colorBindingIndexStart = 0;
     InsertDepthStencilDecorations(unresolveDepth, unresolveStencil, supportsShaderStencilExport,
-                                  &colorInputIndexStart, &colorBindingIndexStart, &code);
+                                  unresolveImageType, &colorInputIndexStart,
+                                  &colorBindingIndexStart, &code);
 
     // Color attachment decorations
     for (uint32_t colorIndex = 0; colorIndex < colorAttachmentCount; ++colorIndex)
     {
-        InsertColorDecorations(colorIndex, colorInputIndexStart, colorBindingIndexStart, &code);
+        InsertColorDecorations(colorIndex, colorInputIndexStart, colorBindingIndexStart,
+                               unresolveImageType, &code);
+    }
+    // gl_FragCoord decoration
+    if (unresolveImageType == UnresolveImageType::Texture)
+    {
+        spirv::WriteDecorate(&code, spirv::IdRef(kIdFragCoord), spv::DecorationBuiltIn,
+                             {spirv::LiteralInteger(spv::BuiltInFragCoord)});
     }
 
     // Common types
-    InsertCommonTypes(&code);
+    InsertCommonTypes(unresolveImageType, &code);
 
     // Attachment declarations
     for (uint32_t colorIndex = 0; colorIndex < colorAttachmentCount; ++colorIndex)
@@ -1095,16 +1271,28 @@ angle::spirv::Blob MakeFragShader(
         InsertColorVariableDecl(colorIndex, colorAttachmentTypes[colorIndex], &code);
     }
     InsertDepthStencilVariableDecl(unresolveDepth, unresolveStencilWithShaderExport, &code);
+    // gl_FragCoord declaration
+    if (unresolveImageType == UnresolveImageType::Texture)
+    {
+        spirv::WriteVariable(&code, spirv::IdRef(kIdFloat4InType), spirv::IdRef(kIdFragCoord),
+                             spv::StorageClassInput, nullptr);
+    }
 
     // Top of main
     InsertTopOfMain(&code);
 
+    if (unresolveImageType == UnresolveImageType::Texture)
+    {
+        InsertFragCoordLoad(&code);
+    }
     // Load and store for each attachment
     for (uint32_t colorIndex = 0; colorIndex < colorAttachmentCount; ++colorIndex)
     {
-        InsertColorUnresolveLoadStore(colorIndex, colorAttachmentTypes[colorIndex], &code);
+        InsertColorUnresolveLoadStore(colorIndex, colorAttachmentTypes[colorIndex],
+                                      unresolveImageType, &code);
     }
-    InsertDepthStencilUnresolveLoadStore(unresolveDepth, unresolveStencilWithShaderExport, &code);
+    InsertDepthStencilUnresolveLoadStore(unresolveDepth, unresolveStencilWithShaderExport,
+                                         unresolveImageType, &code);
 
     // Bottom of main
     InsertBottomOfMain(&code);
@@ -1119,6 +1307,7 @@ angle::Result GetUnresolveFrag(
     gl::DrawBuffersArray<UnresolveColorAttachmentType> &colorAttachmentTypes,
     bool unresolveDepth,
     bool unresolveStencil,
+    unresolve::UnresolveImageType unresolveImageType,
     vk::ShaderModulePtr *shader)
 {
     if (*shader)
@@ -1129,7 +1318,7 @@ angle::Result GetUnresolveFrag(
 
     angle::spirv::Blob shaderCode = unresolve::MakeFragShader(
         colorAttachmentCount, colorAttachmentTypes, unresolveDepth, unresolveStencil,
-        context->getFeatures().supportsShaderStencilExport.enabled);
+        unresolveImageType, context->getFeatures().supportsShaderStencilExport.enabled);
 
     ASSERT(spirv::Validate(shaderCode));
 
@@ -1190,17 +1379,33 @@ void ResetDynamicState(ContextVk *contextVk, vk::RenderPassCommandBuffer *comman
     // Ideally, only dynamic state that is changed by UtilsVk will be marked dirty but, until such
     // time as extensive transition tests are written, this approach is less bug-prone.
 
-    // Notes: the following dynamic state doesn't apply to UtilsVk functions:
+    // Notes: the following dynamic state doesn't apply to UtilsVk functions, so there's no need to
+    // reset them:
     //
-    // - line width: UtilsVk doesn't use line primitives
-    // - depth bias: UtilsVk doesn't enable depth bias
-    // - blend constants: UtilsVk doesn't enable blending
-    // - logic op: UtilsVk doesn't enable logic op
+    // - line rasterization mode, stipple, width: UtilsVk doesn't use line primitives
+    // - blend constants, funcs, equations: UtilsVk doesn't enable blending
+    // - patch control points, domain origin: UtilsVk doesn't use tessellation shaders
+    // - provoking vertex: UtilsVk doesn't use flat varyings
+    // - rasterization stream: UtilsVk doesn't use transform feedback
+    //
+    // The following dynamic state is unused by UtilsVk, but needs to be reset do they don't
+    // interfere with the draw calls.
+    //
+    // - blend enable: UtilsVk doesn't use blending
+    // - depth bias, logic op, alpha to coverage, alpha to one, polygon mode: UtilsVk doesn't use
+    //   these features
+    // - depth clip control: UtilsVk functions don't care about the depth generated by the vertex
+    //   shader, but state is required to be set in a new render pass one way or another
+    // - sample mask: UtilsVk never needs to disable writes to any samples, so the mask should be
+    //   reset to all bits.
     //
     // The following dynamic state is always set by UtilsVk when effective:
     //
+    // - color write mask: UtilsVk sets this when drawing to color images, but only for the
+    //   attachments being drawn to
     // - depth write mask: UtilsVk sets this when enabling depth test
     // - depth compare op: UtilsVk sets this when enabling depth test
+    // - depth clamp: UtilsVk sets this when clearing depth
     // - stencil compare mask: UtilsVk sets this when enabling stencil test
     // - stencil write mask: UtilsVk sets this when enabling stencil test
     // - stencil reference: UtilsVk sets this when enabling stencil test
@@ -1255,6 +1460,49 @@ void ResetDynamicState(ContextVk *contextVk, vk::RenderPassCommandBuffer *comman
     {
         commandBuffer->setLogicOp(VK_LOGIC_OP_COPY);
     }
+    if (renderer->getFeatures().supportsAlphaToCoverageEnableDynamicState.enabled)
+    {
+        commandBuffer->setAlphaToCoverageEnable(VK_FALSE);
+    }
+    if (renderer->getFeatures().supportsAlphaToOneEnableDynamicState.enabled)
+    {
+        commandBuffer->setAlphaToOneEnable(VK_FALSE);
+    }
+    if (renderer->getFeatures().supportsColorBlendEnableDynamicState.enabled)
+    {
+        constexpr VkBool32 kDisabled = VK_FALSE;
+        for (size_t attachment : renderer->getValidDrawBuffers())
+        {
+            commandBuffer->setColorBlendEnable(static_cast<uint32_t>(attachment), 1, &kDisabled);
+        }
+    }
+    if (renderer->getFeatures().supportsColorWriteMaskDynamicState.enabled)
+    {
+        SetColorDynamicStateForUnused(renderer, commandBuffer, renderer->getValidDrawBuffers());
+    }
+    if (renderer->getFeatures().supportsDepthClampEnableDynamicState.enabled)
+    {
+        commandBuffer->setDepthClampEnable(VK_FALSE);
+    }
+    if (renderer->getFeatures().supportsDepthClipNegativeOneToOneDynamicState.enabled)
+    {
+        commandBuffer->setDepthClipNegativeOneToOne(VK_TRUE);
+    }
+    if (renderer->getFeatures().supportsLogicOpEnableDynamicState.enabled)
+    {
+        commandBuffer->setLogicOpEnable(VK_FALSE);
+    }
+    if (renderer->getFeatures().supportsPolygonModeDynamicState.enabled)
+    {
+        commandBuffer->setPolygonMode(VK_POLYGON_MODE_FILL);
+    }
+    if (renderer->getFeatures().supportsSampleMaskDynamicState.enabled)
+    {
+        constexpr VkSampleCountFlagBits kMaxSampleCount = VK_SAMPLE_COUNT_16_BIT;
+        constexpr VkSampleMask kAllSamplesMask          = std::numeric_limits<uint16_t>::max();
+        static_assert(vk_gl::kSupportedSampleCounts < (kMaxSampleCount << 1));
+        commandBuffer->setSampleMask(kMaxSampleCount, &kAllSamplesMask);
+    }
     if (contextVk->getFeatures().supportsVertexInputDynamicState.enabled)
     {
         commandBuffer->setVertexInput(0, nullptr, 0, nullptr);
@@ -1262,6 +1510,157 @@ void ResetDynamicState(ContextVk *contextVk, vk::RenderPassCommandBuffer *comman
 
     // Let ContextVk know that it should refresh all dynamic state.
     contextVk->invalidateAllDynamicState();
+}
+
+angle::Result setupUnresolveRenderPass(ContextVk *contextVk,
+                                       const FramebufferVk *framebuffer,
+                                       const UtilsVk::UnresolveParameters &params,
+                                       gl::DrawBuffersArray<vk::ImageHelper *> colorSrc)
+{
+    ASSERT(!contextVk->hasActiveRenderPass());
+    ASSERT(contextVk->getFeatures().preferDynamicRendering.enabled);
+
+    vk::RenderPassDesc renderPassDesc;
+    renderPassDesc.setSamples(framebuffer->getSamples());
+
+    // In the unresolve operation the resolve images are the source and the multisampled images
+    // are the destination.
+    gl::DrawBuffersArray<vk::ImageHelper *> colorDst         = {};
+    gl::DrawBuffersArray<const vk::ImageView *> colorDstView = {};
+    gl::DrawBuffersArray<gl::OwnerLayer> colorDstLayer       = {};
+
+    vk::ImageHelper *depthStencilSrc         = nullptr;
+    vk::ImageHelper *depthStencilDst         = nullptr;
+    const vk::ImageView *depthStencilDstView = nullptr;
+    gl::OwnerLayer depthStencilDstLayer      = gl::OwnerLayer(0);
+
+    // Get pointers to source/destination images and views.
+    vk::PackedAttachmentIndex colorIndexVk(0);
+    for (size_t colorIndexGL : params.unresolveColorMask)
+    {
+        RenderTargetVk *colorRenderTarget = framebuffer->getColorDrawRenderTarget(colorIndexGL);
+
+        colorDst[colorIndexVk.get()] = &colorRenderTarget->getImageForRenderPass();
+        ANGLE_TRY(colorRenderTarget->getImageViewWithColorspace(
+            contextVk, gl::SrgbWriteControlMode::Default, &colorDstView[colorIndexVk.get()]));
+        colorDstLayer[colorIndexVk.get()] = colorRenderTarget->getLayerIndex();
+
+        renderPassDesc.packColorAttachment(colorIndexVk.get(),
+                                           colorDst[colorIndexVk.get()]->getActualFormatID());
+        ++colorIndexVk;
+    }
+
+    if (params.unresolveDepth || params.unresolveStencil)
+    {
+        RenderTargetVk *depthStencilRenderTarget = framebuffer->getDepthStencilRenderTarget();
+
+        depthStencilSrc = &depthStencilRenderTarget->getResolveImageForRenderPass();
+        depthStencilDst = &depthStencilRenderTarget->getImageForRenderPass();
+        ANGLE_TRY(depthStencilRenderTarget->getImageViewWithColorspace(
+            contextVk, gl::SrgbWriteControlMode::Default, &depthStencilDstView));
+        depthStencilDstLayer = depthStencilRenderTarget->getLayerIndex();
+
+        renderPassDesc.packDepthStencilAttachment(depthStencilDst->getActualFormatID());
+    }
+
+    // Create framebuffer and start renderpass
+    vk::RenderPassCommandBuffer *commandBuffer;
+    vk::Framebuffer unresolveFramebufferHandle;
+    vk::RenderPassFramebuffer unresolveRenderPassFramebuffer;
+    vk::FramebufferAttachmentsVector<VkImageView> unpackedAttachments;
+    vk::PackedClearValuesArray clearValues;
+
+    gl::Rectangle completeRenderArea   = framebuffer->getRotatedCompleteRenderArea(contextVk);
+    const uint32_t framebufferWidth    = completeRenderArea.x + completeRenderArea.width;
+    const uint32_t framebufferHeight   = completeRenderArea.y + completeRenderArea.height;
+    const uint32_t framebufferLayers   = 1;
+    vk::ImagelessFramebuffer imageless = vk::ImagelessFramebuffer::Yes;
+
+    vk::AttachmentOpsArray renderPassAttachmentOps;
+    vk::PackedAttachmentIndex attachmentIndexVk(0);
+    for (uint32_t attachmentIndex = 0; attachmentIndex < colorIndexVk.get(); ++attachmentIndex)
+    {
+        unpackedAttachments.push_back(colorDstView[attachmentIndex]->getHandle());
+        renderPassAttachmentOps.setLayouts(attachmentIndexVk, vk::ImageAccess::ColorWrite,
+                                           vk::ImageAccess::ColorWrite);
+        renderPassAttachmentOps.setOps(attachmentIndexVk, vk::RenderPassLoadOp::DontCare,
+                                       vk::RenderPassStoreOp::Store);
+        ++attachmentIndexVk;
+    }
+    if (params.unresolveDepth || params.unresolveStencil)
+    {
+        // Stencil needs to be cleared to 0 if VK_EXT_shader_stencil_export is not supported.
+        const bool needsStencilClearForUnresolve =
+            params.unresolveStencil &&
+            !contextVk->getFeatures().supportsShaderStencilExport.enabled;
+
+        vk::RenderPassLoadOp stencilLoadOp = vk::RenderPassLoadOp::DontCare;
+        if (needsStencilClearForUnresolve)
+        {
+            stencilLoadOp = vk::RenderPassLoadOp::Clear;
+
+            VkClearValue dsClearValue         = {};
+            dsClearValue.depthStencil.stencil = 0;
+            clearValues.storeDepthStencil(attachmentIndexVk, dsClearValue);
+        }
+
+        unpackedAttachments.push_back(depthStencilDstView->getHandle());
+        renderPassAttachmentOps.setLayouts(attachmentIndexVk,
+                                           vk::ImageAccess::DepthWriteStencilWrite,
+                                           vk::ImageAccess::DepthWriteStencilWrite);
+        renderPassAttachmentOps.setOps(
+            attachmentIndexVk, vk::RenderPassLoadOp::DontCare,
+            params.unresolveDepth ? vk::RenderPassStoreOp::Store : vk::RenderPassStoreOp::DontCare);
+        renderPassAttachmentOps.setStencilOps(attachmentIndexVk, stencilLoadOp,
+                                              params.unresolveStencil
+                                                  ? vk::RenderPassStoreOp::Store
+                                                  : vk::RenderPassStoreOp::DontCare);
+        ++attachmentIndexVk;
+    }
+
+    unresolveRenderPassFramebuffer.setFramebuffer(contextVk, std::move(unresolveFramebufferHandle),
+                                                  std::move(unpackedAttachments), framebufferWidth,
+                                                  framebufferHeight, framebufferLayers, imageless,
+                                                  vk::RenderPassSource::InternalUtils);
+
+    const vk::PackedAttachmentIndex depthStencilAttachmentIndex =
+        (params.unresolveDepth || params.unresolveStencil) ? colorIndexVk
+                                                           : vk::kAttachmentIndexInvalid;
+    ANGLE_TRY(
+        contextVk->beginNewRenderPass(std::move(unresolveRenderPassFramebuffer), completeRenderArea,
+                                      renderPassDesc, renderPassAttachmentOps, colorIndexVk,
+                                      depthStencilAttachmentIndex, clearValues, &commandBuffer));
+
+    // Update source and destination image layouts.
+    const uint32_t colorAttachmentCount = colorIndexVk.get();
+    gl::DrawBufferMask colorAttachmentMask(gl::DrawBufferMask::Mask(colorAttachmentCount));
+    UpdateColorAccess(contextVk, colorAttachmentMask, colorAttachmentMask);
+    UpdateDepthStencilAccess(contextVk, params.unresolveDepth, params.unresolveStencil);
+
+    for (uint32_t attachmentIndex = 0; attachmentIndex < colorAttachmentCount; ++attachmentIndex)
+    {
+        ASSERT(colorDst[attachmentIndex]->getLevelCount() == 1);
+        contextVk->onColorDraw(gl::OwnerLevel(0), colorDstLayer[attachmentIndex], 1,
+                               colorDst[attachmentIndex], nullptr,
+                               vk::PackedAttachmentIndex(attachmentIndex));
+
+        contextVk->onImageRenderPassRead(VK_IMAGE_ASPECT_COLOR_BIT,
+                                         vk::ImageAccess::FragmentShaderReadOnly,
+                                         colorSrc[attachmentIndex]);
+    }
+    if (params.unresolveDepth || params.unresolveStencil)
+    {
+        ASSERT(depthStencilDst->getLevelCount() == 1);
+        contextVk->onDepthStencilDraw(gl::OwnerLevel(0), depthStencilDstLayer, 1, depthStencilDst,
+                                      nullptr);
+
+        // Image layout change must include all aspectFlags if the separateDepthStencilLayouts
+        // feature is not enabled.
+        contextVk->onImageRenderPassRead(depthStencilSrc->getAspectFlags(),
+                                         vk::ImageAccess::FragmentShaderReadOnly, depthStencilSrc);
+    }
+
+    return angle::Result::Continue;
 }
 }  // namespace
 
@@ -1378,10 +1777,11 @@ void UtilsVk::destroy(ContextVk *contextVk)
         programAndPipelines.program.destroy(renderer);
         programAndPipelines.pipelines.destroy(contextVk);
     }
-    mExportStencil.program.destroy(renderer);
-    mExportStencil.pipelines.destroy(contextVk);
-    mOverlayDraw.program.destroy(renderer);
-    mOverlayDraw.pipelines.destroy(contextVk);
+    for (GraphicsShaderProgramAndPipelines &programAndPipelines : mExportStencil)
+    {
+        programAndPipelines.program.destroy(renderer);
+        programAndPipelines.pipelines.destroy(contextVk);
+    }
     for (ComputeShaderProgramAndPipelines &programAndPipelines : mGenerateMipmap)
     {
         programAndPipelines.program.destroy(renderer);
@@ -1419,10 +1819,6 @@ angle::Result UtilsVk::ensureResourcesInitialized(ContextVk *contextVk,
     bool isCompute = function >= Function::ComputeStartIndex;
     VkShaderStageFlags descStages =
         isCompute ? VK_SHADER_STAGE_COMPUTE_BIT : VK_SHADER_STAGE_FRAGMENT_BIT;
-    if (function == Function::OverlayDraw)
-    {
-        descStages |= VK_SHADER_STAGE_VERTEX_BIT;
-    }
 
     uint32_t currentBinding = 0;
     for (size_t i = 0; i < setSizesCount; ++i)
@@ -1682,7 +2078,8 @@ angle::Result UtilsVk::ensureBlitResolveStencilNoExportResourcesInitialized(Cont
     return ensureSamplersInitialized(contextVk);
 }
 
-angle::Result UtilsVk::ensureExportStencilResourcesInitialized(ContextVk *contextVk)
+angle::Result UtilsVk::ensureExportStencilResourcesInitialized(ContextVk *contextVk,
+                                                               VkDescriptorType descriptorType)
 {
     if (mPipelineLayouts[Function::ExportStencil])
     {
@@ -1690,28 +2087,11 @@ angle::Result UtilsVk::ensureExportStencilResourcesInitialized(ContextVk *contex
     }
 
     VkDescriptorPoolSize setSizes[1] = {
-        {VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT, 1},
+        {descriptorType, 1},
     };
 
     return ensureResourcesInitialized(contextVk, Function::ExportStencil, setSizes,
                                       ArraySize(setSizes), sizeof(ExportStencilShaderParams));
-}
-
-angle::Result UtilsVk::ensureOverlayDrawResourcesInitialized(ContextVk *contextVk)
-{
-    if (!mPipelineLayouts[Function::OverlayDraw])
-    {
-        VkDescriptorPoolSize setSizes[3] = {
-            {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1},
-            {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1},
-            {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1},
-        };
-
-        ANGLE_TRY(ensureResourcesInitialized(contextVk, Function::OverlayDraw, setSizes,
-                                             ArraySize(setSizes), sizeof(OverlayDrawShaderParams)));
-    }
-
-    return ensureSamplersInitialized(contextVk);
 }
 
 angle::Result UtilsVk::ensureGenerateMipmapResourcesInitialized(ContextVk *contextVk)
@@ -1747,20 +2127,16 @@ angle::Result UtilsVk::ensureTransCodeEtcToBcResourcesInitialized(ContextVk *con
 
 angle::Result UtilsVk::ensureUnresolveResourcesInitialized(ContextVk *contextVk,
                                                            Function function,
-                                                           uint32_t attachmentCount)
+                                                           uint32_t attachmentCount,
+                                                           VkDescriptorType descriptorType)
 {
-    ASSERT(static_cast<uint32_t>(function) -
-               static_cast<uint32_t>(Function::Unresolve1Attachment) ==
-           attachmentCount - 1);
-
     if (mPipelineLayouts[function])
     {
         return angle::Result::Continue;
     }
 
     vk::FramebufferAttachmentArray<VkDescriptorPoolSize> setSizes;
-    std::fill(setSizes.begin(), setSizes.end(),
-              VkDescriptorPoolSize{VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT, 1});
+    std::fill(setSizes.begin(), setSizes.end(), VkDescriptorPoolSize{descriptorType, 1});
 
     return ensureResourcesInitialized(contextVk, function, setSizes.data(), attachmentCount, 0);
 }
@@ -1995,7 +2371,7 @@ angle::Result UtilsVk::convertIndexBuffer(ContextVk *contextVk,
     writeInfo.descriptorType       = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
     writeInfo.pBufferInfo          = buffers.data();
 
-    vkUpdateDescriptorSets(contextVk->getDevice(), 1, &writeInfo, 0, nullptr);
+    VK_CALL(vkUpdateDescriptorSets, contextVk->getDevice(), 1, &writeInfo, 0, nullptr);
 
     ConvertIndexShaderParams shaderParams = {params.srcOffset, params.dstOffset >> 2,
                                              params.maxIndex, 0};
@@ -2009,9 +2385,9 @@ angle::Result UtilsVk::convertIndexBuffer(ContextVk *contextVk,
     vk::ShaderModulePtr shader;
     ANGLE_TRY(contextVk->getShaderLibrary().getConvertIndex_comp(contextVk, flags, &shader));
 
-    ANGLE_UNSAFE_TODO(ANGLE_TRY(setupComputeProgram(
-        contextVk, Function::ConvertIndexBuffer, shader, &mConvertIndex[flags], descriptorSet,
-        &shaderParams, sizeof(ConvertIndexShaderParams), commandBufferHelper)));
+    ANGLE_TRY(setupComputeProgram(contextVk, Function::ConvertIndexBuffer, shader,
+                                  &mConvertIndex[flags], descriptorSet, &shaderParams,
+                                  sizeof(ConvertIndexShaderParams), commandBufferHelper));
 
     constexpr uint32_t kInvocationsPerGroup = 64;
     constexpr uint32_t kInvocationsPerIndex = 2;
@@ -2064,7 +2440,7 @@ angle::Result UtilsVk::convertIndexIndirectBuffer(ContextVk *contextVk,
     writeInfo.descriptorType       = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
     writeInfo.pBufferInfo          = buffers.data();
 
-    vkUpdateDescriptorSets(contextVk->getDevice(), 1, &writeInfo, 0, nullptr);
+    VK_CALL(vkUpdateDescriptorSets, contextVk->getDevice(), 1, &writeInfo, 0, nullptr);
 
     ConvertIndexIndirectShaderParams shaderParams = {
         params.srcIndirectBufOffset >> 2, params.srcIndexBufOffset, params.dstIndexBufOffset >> 2,
@@ -2079,10 +2455,9 @@ angle::Result UtilsVk::convertIndexIndirectBuffer(ContextVk *contextVk,
     vk::ShaderModulePtr shader;
     ANGLE_TRY(contextVk->getShaderLibrary().getConvertIndex_comp(contextVk, flags, &shader));
 
-    ANGLE_UNSAFE_TODO(ANGLE_TRY(
-        setupComputeProgram(contextVk, Function::ConvertIndexIndirectBuffer, shader,
-                            &mConvertIndex[flags], descriptorSet, &shaderParams,
-                            sizeof(ConvertIndexIndirectShaderParams), commandBufferHelper)));
+    ANGLE_TRY(setupComputeProgram(contextVk, Function::ConvertIndexIndirectBuffer, shader,
+                                  &mConvertIndex[flags], descriptorSet, &shaderParams,
+                                  sizeof(ConvertIndexIndirectShaderParams), commandBufferHelper));
 
     constexpr uint32_t kInvocationsPerGroup = 64;
     constexpr uint32_t kInvocationsPerIndex = 2;
@@ -2138,7 +2513,7 @@ angle::Result UtilsVk::convertLineLoopIndexIndirectBuffer(
     writeInfo.descriptorType       = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
     writeInfo.pBufferInfo          = buffers.data();
 
-    vkUpdateDescriptorSets(contextVk->getDevice(), 1, &writeInfo, 0, nullptr);
+    VK_CALL(vkUpdateDescriptorSets, contextVk->getDevice(), 1, &writeInfo, 0, nullptr);
 
     ConvertIndexIndirectLineLoopShaderParams shaderParams = {
         params.indirectBufferOffset >> 2, params.dstIndirectBufferOffset >> 2,
@@ -2151,10 +2526,10 @@ angle::Result UtilsVk::convertLineLoopIndexIndirectBuffer(
     ANGLE_TRY(contextVk->getShaderLibrary().getConvertIndexIndirectLineLoop_comp(contextVk, flags,
                                                                                  &shader));
 
-    ANGLE_UNSAFE_TODO(ANGLE_TRY(setupComputeProgram(
-        contextVk, Function::ConvertIndexIndirectLineLoopBuffer, shader,
-        &mConvertIndexIndirectLineLoop[flags], descriptorSet, &shaderParams,
-        sizeof(ConvertIndexIndirectLineLoopShaderParams), commandBufferHelper)));
+    ANGLE_TRY(setupComputeProgram(contextVk, Function::ConvertIndexIndirectLineLoopBuffer, shader,
+                                  &mConvertIndexIndirectLineLoop[flags], descriptorSet,
+                                  &shaderParams, sizeof(ConvertIndexIndirectLineLoopShaderParams),
+                                  commandBufferHelper));
 
     commandBuffer->dispatch(1, 1, 1);
 
@@ -2201,7 +2576,7 @@ angle::Result UtilsVk::convertLineLoopArrayIndirectBuffer(
     writeInfo.descriptorType       = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
     writeInfo.pBufferInfo          = buffers.data();
 
-    vkUpdateDescriptorSets(contextVk->getDevice(), 1, &writeInfo, 0, nullptr);
+    VK_CALL(vkUpdateDescriptorSets, contextVk->getDevice(), 1, &writeInfo, 0, nullptr);
 
     ConvertIndirectLineLoopShaderParams shaderParams = {params.indirectBufferOffset >> 2,
                                                         params.dstIndirectBufferOffset >> 2,
@@ -2213,10 +2588,10 @@ angle::Result UtilsVk::convertLineLoopArrayIndirectBuffer(
     ANGLE_TRY(
         contextVk->getShaderLibrary().getConvertIndirectLineLoop_comp(contextVk, flags, &shader));
 
-    ANGLE_UNSAFE_TODO(ANGLE_TRY(
-        setupComputeProgram(contextVk, Function::ConvertIndirectLineLoopBuffer, shader,
-                            &mConvertIndirectLineLoop[flags], descriptorSet, &shaderParams,
-                            sizeof(ConvertIndirectLineLoopShaderParams), commandBufferHelper)));
+    ANGLE_TRY(setupComputeProgram(contextVk, Function::ConvertIndirectLineLoopBuffer, shader,
+                                  &mConvertIndirectLineLoop[flags], descriptorSet, &shaderParams,
+                                  sizeof(ConvertIndirectLineLoopShaderParams),
+                                  commandBufferHelper));
 
     commandBuffer->dispatch(1, 1, 1);
 
@@ -2450,16 +2825,53 @@ angle::Result UtilsVk::convertVertexBufferImpl(
     writeInfo.descriptorType  = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
     writeInfo.pBufferInfo     = buffers;
 
-    vkUpdateDescriptorSets(contextVk->getDevice(), 1, &writeInfo, 0, nullptr);
+    VK_CALL(vkUpdateDescriptorSets, contextVk->getDevice(), 1, &writeInfo, 0, nullptr);
 
     vk::ShaderModulePtr shader;
     ANGLE_TRY(contextVk->getShaderLibrary().getConvertVertex_comp(contextVk, flags, &shader));
 
-    ANGLE_UNSAFE_TODO(ANGLE_TRY(setupComputeProgram(
-        contextVk, Function::ConvertVertexBuffer, shader, &mConvertVertex[flags], descriptorSet,
-        &shaderParams, sizeof(shaderParams), commandBufferHelper)));
+    ANGLE_TRY(setupComputeProgram(contextVk, Function::ConvertVertexBuffer, shader,
+                                  &mConvertVertex[flags], descriptorSet, &shaderParams,
+                                  sizeof(shaderParams), commandBufferHelper));
 
-    commandBuffer->dispatch(UnsignedCeilDivide(shaderParams.outputCount, 64), 1, 1);
+    // If the required workgroup count is greater than the limit, they are divided into chunks.
+    // Each invocation in a workgroup processes a 4-byte output, and there are 64 invocations in
+    // each workgroup.
+    const uint32_t maxWorkGroupsX =
+        contextVk->getRenderer()->getPhysicalDeviceProperties().limits.maxComputeWorkGroupCount[0];
+    const uint32_t maxVerticesPerChunk =
+        std::max(roundDownPow2((maxWorkGroupsX * 64 * shaderParams.Ed) / shaderParams.Nd, 4u), 4u);
+
+    const uint32_t totalVertices = shaderParams.componentCount / shaderParams.Nd;
+    if (ANGLE_UNLIKELY(totalVertices > maxVerticesPerChunk))
+    {
+        uint32_t totalVerticesProcessed = 0;
+        while (totalVerticesProcessed < totalVertices)
+        {
+            uint32_t verticesToProcess =
+                std::min(maxVerticesPerChunk, totalVertices - totalVerticesProcessed);
+
+            ConvertVertexShaderParams chunkParams = shaderParams;
+            chunkParams.componentCount            = verticesToProcess * shaderParams.Nd;
+            chunkParams.outputCount =
+                UnsignedCeilDivide(chunkParams.componentCount, shaderParams.Ed);
+            chunkParams.srcOffset =
+                shaderParams.srcOffset + totalVerticesProcessed * shaderParams.Ss;
+            chunkParams.dstOffset =
+                shaderParams.dstOffset + totalVerticesProcessed * shaderParams.Sd;
+
+            commandBuffer->pushConstants(*mPipelineLayouts[Function::ConvertVertexBuffer],
+                                         VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(chunkParams),
+                                         &chunkParams);
+            commandBuffer->dispatch(UnsignedCeilDivide(chunkParams.outputCount, 64), 1, 1);
+
+            totalVerticesProcessed += verticesToProcess;
+        }
+    }
+    else
+    {
+        commandBuffer->dispatch(UnsignedCeilDivide(shaderParams.outputCount, 64), 1, 1);
+    }
 
     if (!additionalOffsetVertexCounts.empty())
     {
@@ -2654,10 +3066,16 @@ angle::Result UtilsVk::clearFramebuffer(ContextVk *contextVk,
     pipelineDesc.initDefaults(contextVk, vk::GraphicsPipelineSubset::Complete,
                               contextVk->pipelineRobustness(),
                               contextVk->pipelineProtectedAccess());
-    pipelineDesc.setColorWriteMasks(0, gl::DrawBufferMask(), gl::DrawBufferMask());
-    pipelineDesc.setSingleColorWriteMask(params.colorAttachmentIndexGL, params.colorMaskFlags);
-    pipelineDesc.setRasterizationSamples(framebuffer->getSamples());
-    pipelineDesc.setRenderPassDesc(framebuffer->getRenderPassDesc());
+    if (!renderer->getFeatures().supportsColorWriteMaskDynamicState.enabled)
+    {
+        pipelineDesc.setColorWriteMasks(0, gl::DrawBufferMask(), gl::DrawBufferMask());
+        pipelineDesc.setSingleColorWriteMask(params.colorAttachmentIndexGL, params.colorMaskFlags);
+    }
+    if (!renderer->getFeatures().supportsRasterizationSamplesDynamicState.enabled)
+    {
+        pipelineDesc.setRasterizationSamples(framebuffer->getSamples());
+    }
+    pipelineDesc.setRenderPassDesc(contextVk->getStartedRenderPassCommands().getRenderPassDesc());
     // Clears can be done on a currently open render pass, so make sure the correct subpass index is
     // used.
     pipelineDesc.setSubpass(contextVk->getCurrentSubpassIndex());
@@ -2671,7 +3089,10 @@ angle::Result UtilsVk::clearFramebuffer(ContextVk *contextVk,
         if (supportsDepthClamp)
         {
             // Note: this path requires the depthClamp Vulkan feature.
-            pipelineDesc.setDepthClampEnabled(true);
+            if (!renderer->getFeatures().supportsDepthClampEnableDynamicState.enabled)
+            {
+                pipelineDesc.setDepthClampEnabled(true);
+            }
         }
     }
 
@@ -2693,7 +3114,7 @@ angle::Result UtilsVk::clearFramebuffer(ContextVk *contextVk,
             GetImageClearFlags(*params.colorFormat, params.colorAttachmentIndexGL,
                                params.clearDepth && !supportsDepthClamp);
         ANGLE_TRY(shaderLibrary.getImageClear_frag(contextVk, flags, &fragmentShader));
-        imageClearProgramAndPipelines = &ANGLE_UNSAFE_TODO(mImageClear[flags]);
+        imageClearProgramAndPipelines = &mImageClear[flags];
     }
 
     // Make sure transform feedback is paused.  Needs to be done before binding the pipeline as
@@ -2722,9 +3143,20 @@ angle::Result UtilsVk::clearFramebuffer(ContextVk *contextVk,
     const VkRect2D scissor = gl_vk::GetRect(params.clearArea);
     commandBuffer->setScissor(0, 1, &scissor);
 
+    if (params.colorMaskFlags != 0 &&
+        renderer->getFeatures().supportsColorWriteMaskDynamicState.enabled)
+    {
+        commandBuffer->setColorWriteMask(params.colorAttachmentIndexGL, 1, &params.colorMaskFlags);
+    }
+
     if (params.clearDepth)
     {
         SetDepthDynamicStateForWrite(renderer, commandBuffer);
+        if (renderer->getFeatures().supportsDepthClampEnableDynamicState.enabled)
+        {
+            ASSERT(supportsDepthClamp);
+            commandBuffer->setDepthClampEnable(VK_TRUE);
+        }
     }
     else
     {
@@ -2824,8 +3256,14 @@ angle::Result UtilsVk::clearImage(ContextVk *contextVk,
     pipelineDesc.initDefaults(contextVk, vk::GraphicsPipelineSubset::Complete,
                               contextVk->pipelineRobustness(),
                               contextVk->pipelineProtectedAccess());
-    pipelineDesc.setSingleColorWriteMask(0, params.colorMaskFlags);
-    pipelineDesc.setRasterizationSamples(dst->getSamples());
+    if (!renderer->getFeatures().supportsColorWriteMaskDynamicState.enabled)
+    {
+        pipelineDesc.setSingleColorWriteMask(0, params.colorMaskFlags);
+    }
+    if (!renderer->getFeatures().supportsRasterizationSamplesDynamicState.enabled)
+    {
+        pipelineDesc.setRasterizationSamples(dst->getSamples());
+    }
     pipelineDesc.setRenderPassDesc(renderPassDesc);
 
     vk::RenderPassCommandBuffer *commandBuffer;
@@ -2846,9 +3284,9 @@ angle::Result UtilsVk::clearImage(ContextVk *contextVk,
     ANGLE_TRY(shaderLibrary.getFullScreenTri_vert(contextVk, 0, &vertexShader));
     ANGLE_TRY(shaderLibrary.getImageClear_frag(contextVk, flags, &fragmentShader));
 
-    ANGLE_UNSAFE_TODO(ANGLE_TRY(setupGraphicsProgram(
-        contextVk, Function::ImageClear, vertexShader, fragmentShader, &mImageClear[flags],
-        &pipelineDesc, VK_NULL_HANDLE, &shaderParams, sizeof(shaderParams), commandBuffer)));
+    ANGLE_TRY(setupGraphicsProgram(contextVk, Function::ImageClear, vertexShader, fragmentShader,
+                                   &mImageClear[flags], &pipelineDesc, VK_NULL_HANDLE,
+                                   &shaderParams, sizeof(shaderParams), commandBuffer));
 
     // Set dynamic state
     VkViewport viewport;
@@ -2857,6 +3295,12 @@ angle::Result UtilsVk::clearImage(ContextVk *contextVk,
 
     VkRect2D scissor = gl_vk::GetRect(renderArea);
     commandBuffer->setScissor(0, 1, &scissor);
+
+    if (params.colorMaskFlags != 0 &&
+        renderer->getFeatures().supportsColorWriteMaskDynamicState.enabled)
+    {
+        commandBuffer->setColorWriteMask(0, 1, &params.colorMaskFlags);
+    }
 
     SetDepthDynamicStateForUnused(renderer, commandBuffer);
     SetStencilDynamicStateForUnused(renderer, commandBuffer);
@@ -2916,7 +3360,7 @@ angle::Result UtilsVk::setupBlitResolveGraphicsProgram(ContextVk *contextVk,
     shaderParams.invSrcExtent[1] = 1.0f / params.srcExtents[1];
     // Depth/stencil copy views are specific to the level/layer, so no need to offset them further.
     shaderParams.srcMip     = isDepthOrStencil ? 0 : params.srcMip.get();
-    shaderParams.srcLayer   = isDepthOrStencil ? 0 : params.srcLayer;
+    shaderParams.srcLayer   = isDepthOrStencil ? 0 : params.srcLayer.get();
     shaderParams.samples    = srcImage.getSamples();
     shaderParams.invSamples = 1.0f / shaderParams.samples;
     shaderParams.outputMask = outputMask;
@@ -3005,9 +3449,11 @@ angle::Result UtilsVk::setupBlitResolveGraphicsProgram(ContextVk *contextVk,
     uint32_t writeInfoOffset = blitDepth || blitColor ? 0 : 1;
     uint32_t writeInfoCount  = blitColor + blitDepth + blitStencil;
 
-    vkUpdateDescriptorSets(contextVk->getDevice(), writeInfoCount,
-                           ANGLE_UNSAFE_TODO(writeInfos + writeInfoOffset), 0, nullptr);
-    vkUpdateDescriptorSets(contextVk->getDevice(), 1, &writeInfos[2], 0, nullptr);
+    VK_CALL_WITH_API(
+        vk::VulkanApiFunction::vkUpdateDescriptorSets,
+        (vkUpdateDescriptorSets(contextVk->getDevice(), writeInfoCount,
+                                ANGLE_UNSAFE_TODO(writeInfos + writeInfoOffset), 0, nullptr),
+         vkUpdateDescriptorSets(contextVk->getDevice(), 1, &writeInfos[2], 0, nullptr)));
 
     vk::ShaderLibrary &shaderLibrary                 = contextVk->getShaderLibrary();
     vk::ShaderModulePtr vertexShader;
@@ -3024,10 +3470,10 @@ angle::Result UtilsVk::setupBlitResolveGraphicsProgram(ContextVk *contextVk,
 
     Function function = Function::BlitResolve;
 
-    ANGLE_UNSAFE_TODO(ANGLE_TRY(
-        setupGraphicsProgram(contextVk, function, vertexShader, fragmentShader,
-                             isSrc3D ? &mBlit3DSrc[flags] : &mBlitResolve[flags], &pipelineDesc,
-                             descriptorSet, &shaderParams, sizeof(shaderParams), commandBuffer)));
+    ANGLE_TRY(setupGraphicsProgram(contextVk, function, vertexShader, fragmentShader,
+                                   isSrc3D ? &mBlit3DSrc[flags] : &mBlitResolve[flags],
+                                   &pipelineDesc, descriptorSet, &shaderParams,
+                                   sizeof(shaderParams), commandBuffer));
 
     return angle::Result::Continue;
 }
@@ -3106,12 +3552,19 @@ angle::Result UtilsVk::colorBlitResolve(ContextVk *contextVk,
     constexpr VkColorComponentFlags kAllColorComponents =
         VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT |
         VK_COLOR_COMPONENT_A_BIT;
-
-    pipelineDesc.setColorWriteMasks(
+    const size_t colorAttachmentRange = framebuffer->getRenderPassDesc().colorAttachmentRange();
+    const gl::BlendStateExt::ColorMaskStorage::Type colorMasks =
         gl::BlendStateExt::ColorMaskStorage::GetReplicatedValue(
-            kAllColorComponents, gl::BlendStateExt::ColorMaskStorage::GetMask(
-                                     framebuffer->getRenderPassDesc().colorAttachmentRange())),
-        framebuffer->getEmulatedAlphaAttachmentMask(), ~gl::DrawBufferMask());
+            kAllColorComponents,
+            gl::BlendStateExt::ColorMaskStorage::GetMask(colorAttachmentRange));
+    const gl::DrawBufferMask emulatedAlphaAttachmentMask =
+        framebuffer->getEmulatedAlphaAttachmentMask();
+
+    if (!renderer->getFeatures().supportsColorWriteMaskDynamicState.enabled)
+    {
+        pipelineDesc.setColorWriteMasks(colorMasks, emulatedAlphaAttachmentMask,
+                                        ~gl::DrawBufferMask());
+    }
 
     for (size_t colorIndexGL : framebuffer->getState().getEnabledDrawBuffers())
     {
@@ -3157,6 +3610,19 @@ angle::Result UtilsVk::colorBlitResolve(ContextVk *contextVk,
     VkRect2D scissor = gl_vk::GetRect(params.blitArea);
     commandBuffer->setScissor(0, 1, &scissor);
 
+    if (renderer->getFeatures().supportsColorWriteMaskDynamicState.enabled)
+    {
+        for (uint32_t colorIndexGL = 0; colorIndexGL < colorAttachmentRange; ++colorIndexGL)
+        {
+            const VkColorComponentFlags colorMask =
+                gl::BlendStateExt::ColorMaskStorage::GetValueIndexed(colorIndexGL, colorMasks);
+            const VkColorComponentFlags colorWriteMask =
+                emulatedAlphaAttachmentMask[colorIndexGL] ? (colorMask & ~VK_COLOR_COMPONENT_A_BIT)
+                                                          : colorMask;
+            commandBuffer->setColorWriteMask(colorIndexGL, 1, &colorWriteMask);
+        }
+    }
+
     SetDepthDynamicStateForUnused(renderer, commandBuffer);
     SetStencilDynamicStateForUnused(renderer, commandBuffer);
 
@@ -3176,8 +3642,8 @@ angle::Result UtilsVk::depthStencilBlitResolve(
     vk::RenderPassCommandBufferHelper *renderPassCommands,
     vk::ImageHelper *dstImage,
     const vk::ImageView &dstImageView,
-    gl::LevelIndex dstImageLevel,
-    uint32_t dstImageLayer,
+    gl::OwnerLevel dstImageLevel,
+    gl::OwnerLayer dstImageLayer,
     vk::ImageHelper *srcImage,
     const vk::ImageView *srcDepthView,
     const vk::ImageView *srcStencilView,
@@ -3247,7 +3713,10 @@ angle::Result UtilsVk::depthStencilBlitResolve(
     vk::ImageAccess srcImagelayout = vk::ImageAccess::DepthReadStencilReadFragmentShaderRead;
     VkImageAspectFlags aspectFlags = 0;
 
-    pipelineDesc.setColorWriteMasks(0, gl::DrawBufferMask(), gl::DrawBufferMask());
+    if (!renderer->getFeatures().supportsColorWriteMaskDynamicState.enabled)
+    {
+        pipelineDesc.setColorWriteMasks(0, gl::DrawBufferMask(), gl::DrawBufferMask());
+    }
     pipelineDesc.setRenderPassDesc(*renderPassDesc);
     if (blitDepth)
     {
@@ -3358,8 +3827,8 @@ angle::Result UtilsVk::depthStencilBlitResolve(
 
 angle::Result UtilsVk::stencilBlitResolveNoShaderExport(ContextVk *contextVk,
                                                         vk::ImageHelper *dstImage,
-                                                        gl::LevelIndex dstLevelIndex,
-                                                        uint32_t dstLayerIndex,
+                                                        gl::OwnerLevel dstLevelIndex,
+                                                        gl::OwnerLayer dstLayerIndex,
                                                         vk::ImageHelper *srcImage,
                                                         const vk::ImageView *srcStencilView,
                                                         const BlitResolveParameters &params)
@@ -3504,16 +3973,15 @@ angle::Result UtilsVk::stencilBlitResolveNoShaderExport(ContextVk *contextVk,
     writeInfos[2].descriptorType  = VK_DESCRIPTOR_TYPE_SAMPLER;
     writeInfos[2].pImageInfo      = &samplerInfo;
 
-    vkUpdateDescriptorSets(contextVk->getDevice(), 3, writeInfos, 0, nullptr);
+    VK_CALL(vkUpdateDescriptorSets, contextVk->getDevice(), 3, writeInfos, 0, nullptr);
 
     vk::ShaderModulePtr shader;
     ANGLE_TRY(contextVk->getShaderLibrary().getBlitResolveStencilNoExport_comp(contextVk, flags,
                                                                                &shader));
 
-    ANGLE_UNSAFE_TODO(
-        ANGLE_TRY(setupComputeProgram(contextVk, Function::BlitResolveStencilNoExport, shader,
-                                      &mBlitResolveStencilNoExport[flags], descriptorSet,
-                                      &shaderParams, sizeof(shaderParams), commandBufferHelper)));
+    ANGLE_TRY(setupComputeProgram(contextVk, Function::BlitResolveStencilNoExport, shader,
+                                  &mBlitResolveStencilNoExport[flags], descriptorSet, &shaderParams,
+                                  sizeof(shaderParams), commandBufferHelper));
     commandBuffer->dispatch(UnsignedCeilDivide(bufferRowLengthInUints, 8),
                             UnsignedCeilDivide(params.blitArea.height, 8), 1);
 
@@ -3533,7 +4001,7 @@ angle::Result UtilsVk::stencilBlitResolveNoShaderExport(ContextVk *contextVk,
     region.bufferImageHeight           = params.blitArea.height;
     region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_STENCIL_BIT;
     region.imageSubresource.mipLevel       = dstImage->toVkLevel(dstLevelIndex).get();
-    region.imageSubresource.baseArrayLayer = dstLayerIndex;
+    region.imageSubresource.baseArrayLayer = dstLayerIndex.get();
     region.imageSubresource.layerCount     = 1;
     region.imageOffset.x                   = params.blitArea.x;
     region.imageOffset.y                   = params.blitArea.y;
@@ -3592,7 +4060,7 @@ angle::Result UtilsVk::copyImageFromTileMemory(ContextVk *contextVk,
     {
         ANGLE_TRY(srcImage->initReinterpretedLayerImageView(
             contextVk, gl::TextureType::_2D, VK_IMAGE_ASPECT_DEPTH_BIT, gl::SwizzleState(),
-            &srcDepthView.get(), vk::LevelIndex(0), 1, 0, 1,
+            &srcDepthView.get(), vk::LevelIndex(0), 1, vk::LayerIndex(0), 1,
             vk::ImageHelper::kDefaultImageViewUsageFlags, formatID, GL_NONE));
     }
 
@@ -3600,7 +4068,7 @@ angle::Result UtilsVk::copyImageFromTileMemory(ContextVk *contextVk,
     {
         ANGLE_TRY(srcImage->initReinterpretedLayerImageView(
             contextVk, gl::TextureType::_2D, VK_IMAGE_ASPECT_STENCIL_BIT, gl::SwizzleState(),
-            &srcStencilView.get(), vk::LevelIndex(0), 1, 0, 1,
+            &srcStencilView.get(), vk::LevelIndex(0), 1, vk::LayerIndex(0), 1,
             vk::ImageHelper::kDefaultImageViewUsageFlags, formatID, GL_NONE));
     }
 
@@ -3609,12 +4077,12 @@ angle::Result UtilsVk::copyImageFromTileMemory(ContextVk *contextVk,
         vk::DeviceScoped<vk::ImageView> dstDepthStencilImageView(contextVk->getDevice());
         ANGLE_TRY(dstImage->initReinterpretedLayerImageView(
             contextVk, gl::TextureType::_2D, aspectFlags, gl::SwizzleState(),
-            &dstDepthStencilImageView.get(), vk::LevelIndex(0), 1, 0, 1,
+            &dstDepthStencilImageView.get(), vk::LevelIndex(0), 1, vk::LayerIndex(0), 1,
             vk::ImageHelper::kDefaultImageViewUsageFlags, formatID, GL_NONE));
 
         ANGLE_TRY(depthStencilBlitResolve(
-            contextVk, nullptr, dstImage, dstDepthStencilImageView.get(), gl::LevelIndex(0), 0,
-            srcImage, blitDepthBuffer ? &srcDepthView.get() : nullptr,
+            contextVk, nullptr, dstImage, dstDepthStencilImageView.get(), gl::OwnerLevel(0),
+            gl::OwnerLayer(0), srcImage, blitDepthBuffer ? &srcDepthView.get() : nullptr,
             (blitStencilBuffer && hasShaderStencilExport) ? &srcStencilView.get() : nullptr,
             params));
 
@@ -3625,8 +4093,9 @@ angle::Result UtilsVk::copyImageFromTileMemory(ContextVk *contextVk,
     // If shader stencil export is not present, blit stencil through a different path.
     if (blitStencilBuffer && !hasShaderStencilExport)
     {
-        ANGLE_TRY(stencilBlitResolveNoShaderExport(contextVk, dstImage, gl::LevelIndex(0), 0,
-                                                   srcImage, &srcStencilView.get(), params));
+        ANGLE_TRY(stencilBlitResolveNoShaderExport(contextVk, dstImage, gl::OwnerLevel(0),
+                                                   gl::OwnerLayer(0), srcImage,
+                                                   &srcStencilView.get(), params));
     }
 
     vk::ImageView srcDepthViewObject = srcDepthView.release();
@@ -3690,7 +4159,7 @@ angle::Result UtilsVk::copyImage(ContextVk *contextVk,
     shaderParams.dstDefaultChannelsMask =
         GetFormatDefaultChannelMask(dst->getIntendedFormat(), dst->getActualFormat());
     shaderParams.srcMip         = params.srcMip.get();
-    shaderParams.srcLayer     = params.srcLayer;
+    shaderParams.srcLayer       = params.srcLayer.get();
     shaderParams.srcSampleCount = params.srcSampleCount;
     shaderParams.srcOffset[0] = params.srcOffset[0];
     shaderParams.srcOffset[1] = params.srcOffset[1];
@@ -3760,7 +4229,10 @@ angle::Result UtilsVk::copyImage(ContextVk *contextVk,
                               contextVk->pipelineRobustness(),
                               contextVk->pipelineProtectedAccess());
     pipelineDesc.setRenderPassDesc(renderPassDesc);
-    pipelineDesc.setRasterizationSamples(dst->getSamples());
+    if (!renderer->getFeatures().supportsRasterizationSamplesDynamicState.enabled)
+    {
+        pipelineDesc.setRasterizationSamples(dst->getSamples());
+    }
 
     gl::Rectangle renderArea;
     renderArea.x      = params.dstOffset[0];
@@ -3812,7 +4284,7 @@ angle::Result UtilsVk::copyImage(ContextVk *contextVk,
         isYUV ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER : VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
     writeInfo.pImageInfo = &imageInfo;
 
-    vkUpdateDescriptorSets(contextVk->getDevice(), 1, &writeInfo, 0, nullptr);
+    VK_CALL(vkUpdateDescriptorSets, contextVk->getDevice(), 1, &writeInfo, 0, nullptr);
 
     vk::ShaderLibrary &shaderLibrary                 = contextVk->getShaderLibrary();
     vk::ShaderModulePtr vertexShader;
@@ -3855,9 +4327,9 @@ angle::Result UtilsVk::copyImage(ContextVk *contextVk,
         }
 
         ANGLE_TRY(shaderLibrary.getImageCopy_frag(contextVk, flags, &fragmentShader));
-        ANGLE_UNSAFE_TODO(ANGLE_TRY(setupGraphicsProgram(
-            contextVk, Function::ImageCopy, vertexShader, fragmentShader, &mImageCopy[flags],
-            &pipelineDesc, descriptorSet, &shaderParams, sizeof(shaderParams), commandBuffer)));
+        ANGLE_TRY(setupGraphicsProgram(contextVk, Function::ImageCopy, vertexShader, fragmentShader,
+                                       &mImageCopy[flags], &pipelineDesc, descriptorSet,
+                                       &shaderParams, sizeof(shaderParams), commandBuffer));
     }
 
     // Set dynamic state
@@ -3868,6 +4340,7 @@ angle::Result UtilsVk::copyImage(ContextVk *contextVk,
     VkRect2D scissor = gl_vk::GetRect(renderArea);
     commandBuffer->setScissor(0, 1, &scissor);
 
+    SetColorDynamicStateForSingleAttachment(renderer, commandBuffer);
     SetDepthDynamicStateForUnused(renderer, commandBuffer);
     SetStencilDynamicStateForUnused(renderer, commandBuffer);
 
@@ -3954,9 +4427,8 @@ angle::Result UtilsVk::copyImageBits(ContextVk *contextVk,
     // Change layouts prior to computation.
     vk::CommandResources resources;
     resources.onImageTransferRead(src->getAspectFlags(), src);
-    resources.onImageTransferWrite(params.dstLevel, 1, isDst3D ? 0 : params.dstOffset[2],
-                                   isDst3D ? 1 : params.copyExtents[2], VK_IMAGE_ASPECT_COLOR_BIT,
-                                   dst);
+    resources.onImageTransferWrite(params.dstLevel, 1, gl::OwnerLayer(params.dstOffset[2]),
+                                   params.copyExtents[2], VK_IMAGE_ASPECT_COLOR_BIT, dst);
 
     // srcBuffer is the destination of copyImageToBuffer() below.
     resources.onBufferTransferWrite(&srcBuffer.get());
@@ -4127,7 +4599,7 @@ angle::Result UtilsVk::copyImageToBuffer(ContextVk *contextVk,
     CopyImageToBufferShaderParams shaderParams;
     shaderParams.srcOffset[0]    = params.srcOffset[0];
     shaderParams.srcOffset[1]    = params.srcOffset[1];
-    shaderParams.srcDepth        = params.srcLayer;
+    shaderParams.srcDepth        = params.srcLayer.get();
     shaderParams.reverseRowOrder = params.reverseRowOrder;
     shaderParams.size[0]         = params.size[0];
     shaderParams.size[1]         = params.size[1];
@@ -4164,8 +4636,8 @@ angle::Result UtilsVk::copyImageToBuffer(ContextVk *contextVk,
     vk::DeviceScoped<vk::ImageView> srcView(contextVk->getDevice());
     ANGLE_TRY(src->initReinterpretedLayerImageView(
         contextVk, textureType, src->getAspectFlags(), swizzle, &srcView.get(), params.srcMip, 1,
-        textureType == gl::TextureType::_2D ? params.srcLayer : 0, 1, VK_IMAGE_USAGE_SAMPLED_BIT,
-        linearFormat, GL_NONE));
+        textureType == gl::TextureType::_2D ? params.srcLayer : vk::LayerIndex(0), 1,
+        VK_IMAGE_USAGE_SAMPLED_BIT, linearFormat, GL_NONE));
 
     vk::CommandResources resources;
     resources.onImageComputeShaderRead(src->getAspectFlags(), src);
@@ -4206,14 +4678,14 @@ angle::Result UtilsVk::copyImageToBuffer(ContextVk *contextVk,
     writeInfo[1].descriptorType  = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
     writeInfo[1].pBufferInfo     = &bufferInfo;
 
-    vkUpdateDescriptorSets(contextVk->getDevice(), 2, writeInfo, 0, nullptr);
+    VK_CALL(vkUpdateDescriptorSets, contextVk->getDevice(), 2, writeInfo, 0, nullptr);
 
     vk::ShaderModulePtr shader;
     ANGLE_TRY(contextVk->getShaderLibrary().getCopyImageToBuffer_comp(contextVk, flags, &shader));
 
-    ANGLE_UNSAFE_TODO(ANGLE_TRY(setupComputeProgram(
-        contextVk, Function::CopyImageToBuffer, shader, &mCopyImageToBuffer[flags], descriptorSet,
-        &shaderParams, sizeof(shaderParams), commandBufferHelper)));
+    ANGLE_TRY(setupComputeProgram(contextVk, Function::CopyImageToBuffer, shader,
+                                  &mCopyImageToBuffer[flags], descriptorSet, &shaderParams,
+                                  sizeof(shaderParams), commandBufferHelper));
 
     commandBuffer->dispatch(UnsignedCeilDivide(params.size[0], 8),
                             UnsignedCeilDivide(params.size[1], 8), 1);
@@ -4350,8 +4822,7 @@ angle::Result UtilsVk::transCodeEtcToBc(ContextVk *contextVk,
         contextVk, *srcBuffer, copyRegion->bufferOffset,
         renderer->getFormat(GetCompactibleUINTFormat(intendedFormat)), &srcBufferView, nullptr));
 
-    vk::LevelIndex dstLevel =
-        gl::LevelIndexWrapper<uint32_t>(copyRegion->imageSubresource.mipLevel);
+    const vk::LevelIndex dstLevel(copyRegion->imageSubresource.mipLevel);
 
     vk::OutsideRenderPassCommandBufferHelper *commandBufferHelper;
     ANGLE_TRY(contextVk->getOutsideRenderPassCommandBufferHelper({}, &commandBufferHelper));
@@ -4395,13 +4866,15 @@ angle::Result UtilsVk::transCodeEtcToBc(ContextVk *contextVk,
     writeDescriptorSet[1].pImageInfo      = &imageInfo;
     writeDescriptorSet[1].descriptorCount = 1;
     // Due to limitation VUID-VkImageViewCreateInfo-image-07072, we have to copy layer by layer.
-    for (uint32_t i = 0; i < copyRegion->imageSubresource.layerCount; ++i)
+    for (vk::LayerIndex layer = vk::LayerIndex(0); layer < copyRegion->imageSubresource.layerCount;
+         ++layer)
     {
         vk::DeviceScoped<vk::ImageView> scopedImageView(contextVk->getDevice());
         ANGLE_TRY(dstImage->initReinterpretedLayerImageView(
             contextVk, gl::TextureType::_2D, VK_IMAGE_ASPECT_COLOR_BIT, gl::SwizzleState(),
-            &scopedImageView.get(), dstLevel, 1, copyRegion->imageSubresource.baseArrayLayer + i, 1,
-            VK_IMAGE_USAGE_STORAGE_BIT, GetCompactibleUINTFormat(intendedFormat), GL_NONE));
+            &scopedImageView.get(), dstLevel, 1,
+            layer + copyRegion->imageSubresource.baseArrayLayer, 1, VK_IMAGE_USAGE_STORAGE_BIT,
+            GetCompactibleUINTFormat(intendedFormat), GL_NONE));
         imageInfo.imageView = scopedImageView.get().getHandle();
 
         VkDescriptorSet descriptorSet;
@@ -4409,11 +4882,11 @@ angle::Result UtilsVk::transCodeEtcToBc(ContextVk *contextVk,
                                         &descriptorSet));
         writeDescriptorSet[0].dstSet = descriptorSet;
         writeDescriptorSet[1].dstSet = descriptorSet;
-        vkUpdateDescriptorSets(contextVk->getDevice(), 2, writeDescriptorSet, 0, nullptr);
+        VK_CALL(vkUpdateDescriptorSets, contextVk->getDevice(), 2, writeDescriptorSet, 0, nullptr);
 
-        ANGLE_UNSAFE_TODO(ANGLE_TRY(setupComputeProgram(
-            contextVk, Function::TransCodeEtcToBc, shader, &mEtcToBc[flags], descriptorSet,
-            &shaderParams, sizeof(shaderParams), commandBufferHelper)));
+        ANGLE_TRY(setupComputeProgram(contextVk, Function::TransCodeEtcToBc, shader,
+                                      &mEtcToBc[flags], descriptorSet, &shaderParams,
+                                      sizeof(shaderParams), commandBufferHelper));
 
         // Work group size is 8 x 8 x 1
         commandBuffer->dispatch(UnsignedCeilDivide(width, 8), UnsignedCeilDivide(height, 8), 1);
@@ -4462,11 +4935,11 @@ angle::Result UtilsVk::generateMipmap(ContextVk *contextVk,
     ANGLE_TRY(allocateDescriptorSet(contextVk, commandBufferHelper, Function::GenerateMipmap,
                                     &descriptorSet));
 
-    VkDescriptorImageInfo destImageInfos[kGenerateMipmapMaxLevels] = {};
+    std::array<VkDescriptorImageInfo, kGenerateMipmapMaxLevels> destImageInfos = {};
     for (uint32_t level = 0; level < kGenerateMipmapMaxLevels; ++level)
     {
-        ANGLE_UNSAFE_TODO(destImageInfos[level]).imageView   = destLevelViews[level]->getHandle();
-        ANGLE_UNSAFE_TODO(destImageInfos[level]).imageLayout = dst->getCurrentLayout(renderer);
+        destImageInfos[level].imageView   = destLevelViews[level]->getHandle();
+        destImageInfos[level].imageLayout = dst->getCurrentLayout(renderer);
     }
 
     VkDescriptorImageInfo srcImageInfo = {};
@@ -4474,13 +4947,13 @@ angle::Result UtilsVk::generateMipmap(ContextVk *contextVk,
     srcImageInfo.imageLayout           = src->getCurrentLayout(renderer);
     srcImageInfo.sampler               = sampler.getHandle();
 
-    VkWriteDescriptorSet writeInfos[2] = {};
+    std::array<VkWriteDescriptorSet, 2> writeInfos = {};
     writeInfos[0].sType                = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
     writeInfos[0].dstSet               = descriptorSet;
     writeInfos[0].dstBinding           = kGenerateMipmapDestinationBinding;
     writeInfos[0].descriptorCount      = GetGenerateMipmapMaxLevels(contextVk);
     writeInfos[0].descriptorType       = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
-    writeInfos[0].pImageInfo           = destImageInfos;
+    writeInfos[0].pImageInfo                       = destImageInfos.data();
 
     writeInfos[1].sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
     writeInfos[1].dstSet          = descriptorSet;
@@ -4489,7 +4962,7 @@ angle::Result UtilsVk::generateMipmap(ContextVk *contextVk,
     writeInfos[1].descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
     writeInfos[1].pImageInfo      = &srcImageInfo;
 
-    vkUpdateDescriptorSets(contextVk->getDevice(), 2, writeInfos, 0, nullptr);
+    VK_CALL(vkUpdateDescriptorSets, contextVk->getDevice(), 2, writeInfos.data(), 0, nullptr);
 
     vk::ShaderModulePtr shader;
     ANGLE_TRY(contextVk->getShaderLibrary().getGenerateMipmap_comp(contextVk, flags, &shader));
@@ -4499,9 +4972,9 @@ angle::Result UtilsVk::generateMipmap(ContextVk *contextVk,
     vk::OutsideRenderPassCommandBuffer *commandBuffer;
     commandBuffer = &commandBufferHelper->getCommandBuffer();
 
-    ANGLE_UNSAFE_TODO(ANGLE_TRY(setupComputeProgram(
-        contextVk, Function::GenerateMipmap, shader, &mGenerateMipmap[flags], descriptorSet,
-        &shaderParams, sizeof(shaderParams), commandBufferHelper)));
+    ANGLE_TRY(setupComputeProgram(contextVk, Function::GenerateMipmap, shader,
+                                  &mGenerateMipmap[flags], descriptorSet, &shaderParams,
+                                  sizeof(shaderParams), commandBufferHelper));
 
     commandBuffer->dispatch(workGroupX, workGroupY, 1);
 
@@ -4533,14 +5006,17 @@ angle::Result UtilsVk::generateMipmapWithDraw(ContextVk *contextVk,
     uint32_t layerCount        = image->getLayerCount();
     uint32_t levelCount        = image->getLevelCount();
     GLint sampleCount          = image->getSamples();
-    gl::LevelIndex baseLevelGL = image->getFirstAllocatedLevel();
+    gl::OwnerLevel baseLevelGL = image->getFirstAllocatedLevel();
     vk::LevelIndex baseLevelVK = image->toVkLevel(baseLevelGL);
     vk::LevelIndex maxLevelVK  = baseLevelVK + (levelCount - 1);
 
-    // Transition entire image to color attachment layout
+    // Transition the entire image to color attachment layout. Passing |resources| to
+    // getOutsideRenderPassCommandBuffer invokes ContextVk::onResourceAccess, which
+    // closes any open render pass using |image|, records the layout transition barrier,
+    // marks all subresources as written, and retains |image| on the command buffer.
     vk::CommandResources resources;
-    resources.onImageDrawMipmapGenerationWrite(baseLevelGL, levelCount, 0, layerCount,
-                                               VK_IMAGE_ASPECT_COLOR_BIT, image);
+    resources.onImageDrawMipmapGenerationWrite(baseLevelGL, levelCount, gl::OwnerLayer(0),
+                                               layerCount, VK_IMAGE_ASPECT_COLOR_BIT, image);
     vk::OutsideRenderPassCommandBuffer *outsideCommandBuffer;
     ANGLE_TRY(contextVk->getOutsideRenderPassCommandBuffer(resources, &outsideCommandBuffer));
 
@@ -4581,11 +5057,10 @@ angle::Result UtilsVk::generateMipmapWithDraw(ContextVk *contextVk,
     pipelineDesc.initDefaults(contextVk, vk::GraphicsPipelineSubset::Complete,
                               contextVk->pipelineRobustness(),
                               contextVk->pipelineProtectedAccess());
-    pipelineDesc.setSingleColorWriteMask(0, (VkColorComponentFlagBits::VK_COLOR_COMPONENT_R_BIT |
-                                             VkColorComponentFlagBits::VK_COLOR_COMPONENT_G_BIT |
-                                             VkColorComponentFlagBits::VK_COLOR_COMPONENT_B_BIT |
-                                             VkColorComponentFlagBits::VK_COLOR_COMPONENT_A_BIT));
-    pipelineDesc.setRasterizationSamples(sampleCount);
+    if (!renderer->getFeatures().supportsRasterizationSamplesDynamicState.enabled)
+    {
+        pipelineDesc.setRasterizationSamples(sampleCount);
+    }
     pipelineDesc.setRenderPassDesc(renderPassDesc);
 
     const VkImageLayout drawLayout = image->getCurrentLayout(renderer);
@@ -4631,7 +5106,9 @@ angle::Result UtilsVk::generateMipmapWithDraw(ContextVk *contextVk,
     // Sample from mipLevel N and draw to mipLevel N+1
     for (vk::LevelIndex srcLevelVk = baseLevelVK; srcLevelVk < maxLevelVK;)
     {
-        // Transition "srcLevel" of all layers to shader read only optimal layout
+        // Transition "srcLevel" of all layers to shader read only optimal layout.
+        // Re-acquire the outside-render-pass command buffer on each iteration because
+        // startRenderPass / flushCommandsAndEndRenderPass may flush and replace it.
         outsideCommandBuffer = nullptr;
         ANGLE_TRY(contextVk->getOutsideRenderPassCommandBuffer({}, &outsideCommandBuffer));
 
@@ -4652,7 +5129,8 @@ angle::Result UtilsVk::generateMipmapWithDraw(ContextVk *contextVk,
         shaderParams.invSrcExtent[1] = 1.0f / renderArea.height;
 
         // mipLevel N --> mipLevel N+1 must be done for each layer
-        for (uint32_t currentLayer = 0; currentLayer < layerCount; currentLayer++)
+        for (vk::LayerIndex currentLayer = vk::LayerIndex(0); currentLayer < layerCount;
+             ++currentLayer)
         {
             // Create image views for currentLayer's srcLevelVk and dstLevelVk
             vk::ImageView srcImageView;
@@ -4680,17 +5158,18 @@ angle::Result UtilsVk::generateMipmapWithDraw(ContextVk *contextVk,
             writeInfos[0].dstSet = descriptorSet;
             writeInfos[1].dstSet = descriptorSet;
             imageInfos.imageView = srcImageView.getHandle();
-            vkUpdateDescriptorSets(contextVk->getDevice(), 2, writeInfos, 0, nullptr);
+            VK_CALL(vkUpdateDescriptorSets, contextVk->getDevice(), 2, writeInfos, 0, nullptr);
 
             // Update layer index and create pipeline
-            shaderParams.srcLayer = currentLayer;
-            ANGLE_UNSAFE_TODO(ANGLE_TRY(setupGraphicsProgram(
-                contextVk, function, vertexShader, fragmentShader, &mBlitResolve[flags],
-                &pipelineDesc, descriptorSet, &shaderParams, sizeof(shaderParams), commandBuffer)));
+            shaderParams.srcLayer = currentLayer.get();
+            ANGLE_TRY(setupGraphicsProgram(contextVk, function, vertexShader, fragmentShader,
+                                           &mBlitResolve[flags], &pipelineDesc, descriptorSet,
+                                           &shaderParams, sizeof(shaderParams), commandBuffer));
 
             // Set dynamic state
             commandBuffer->setViewport(0, 1, &viewport);
             commandBuffer->setScissor(0, 1, &scissor);
+            SetColorDynamicStateForSingleAttachment(renderer, commandBuffer);
             SetDepthDynamicStateForUnused(renderer, commandBuffer);
             SetStencilDynamicStateForUnused(renderer, commandBuffer);
 
@@ -4709,9 +5188,15 @@ angle::Result UtilsVk::generateMipmapWithDraw(ContextVk *contextVk,
         srcLevelVk = dstLevelVk;
     }
 
-    // Transition the last mipLevel to shader read only optimal layout
+    // Transition the last mipLevel to shader read only optimal layout.
+    // Note: vk::Resource only stores the latest QueueSerial per context. Re-acquiring the
+    // outside-render-pass command buffer with |finalResources| after the loop's final render pass
+    // stamps |image| with the final command buffer's serial, ensuring |image| is not garbage
+    // collected until this command buffer (and all preceding loop submissions) finishes.
+    vk::CommandResources finalResources;
+    finalResources.onResourceManualBarrier(image);
     outsideCommandBuffer = nullptr;
-    ANGLE_TRY(contextVk->getOutsideRenderPassCommandBuffer({}, &outsideCommandBuffer));
+    ANGLE_TRY(contextVk->getOutsideRenderPassCommandBuffer(finalResources, &outsideCommandBuffer));
 
     barrier.subresourceRange.baseMipLevel = maxLevelVK.get();
     outsideCommandBuffer->imageBarrier(VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
@@ -4727,7 +5212,10 @@ angle::Result UtilsVk::unresolve(ContextVk *contextVk,
                                  const FramebufferVk *framebuffer,
                                  const UnresolveParameters &params)
 {
+    ASSERT(!contextVk->getFeatures().supportsMultisampledRenderToSingleSampled.enabled);
+
     vk::Renderer *renderer = contextVk->getRenderer();
+    const bool useDynamicRendering = renderer->getFeatures().preferDynamicRendering.enabled;
 
     // Get attachment count and pointers to resolve images and views.
     gl::DrawBuffersArray<vk::ImageHelper *> colorSrc         = {};
@@ -4774,12 +5262,21 @@ angle::Result UtilsVk::unresolve(ContextVk *contextVk,
         }
     }
 
+    // Setup and start a renderpass if unresolve is using dynamic rendering.
+    if (useDynamicRendering)
+    {
+        ANGLE_TRY(setupUnresolveRenderPass(contextVk, framebuffer, params, colorSrc));
+    }
+
     vk::GraphicsPipelineDesc pipelineDesc;
     pipelineDesc.initDefaults(contextVk, vk::GraphicsPipelineSubset::Complete,
                               contextVk->pipelineRobustness(),
                               contextVk->pipelineProtectedAccess());
-    pipelineDesc.setRasterizationSamples(framebuffer->getSamples());
-    pipelineDesc.setRenderPassDesc(framebuffer->getRenderPassDesc());
+    if (!renderer->getFeatures().supportsRasterizationSamplesDynamicState.enabled)
+    {
+        pipelineDesc.setRasterizationSamples(framebuffer->getSamples());
+    }
+    pipelineDesc.setRenderPassDesc(contextVk->getStartedRenderPassCommands().getRenderPassDesc());
 
     vk::RenderPassCommandBuffer *commandBuffer =
         &contextVk->getStartedRenderPassCommands().getCommandBuffer();
@@ -4814,13 +5311,17 @@ angle::Result UtilsVk::unresolve(ContextVk *contextVk,
 
     const VkImageLayout readLayout =
         renderer->getVkImageLayout(vk::ImageAccess::FragmentShaderReadOnly);
+    VkDescriptorType descriptorType = useDynamicRendering ? VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE
+                                                          : VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT;
 
     if (totalBindingCount > 0)
     {
-        const Function function = static_cast<Function>(
-            static_cast<uint32_t>(Function::Unresolve1Attachment) + totalBindingCount - 1);
+        Function baseFunction = Function::Unresolve1Attachment;
+        const Function function =
+            static_cast<Function>(static_cast<uint32_t>(baseFunction) + totalBindingCount - 1);
 
-        ANGLE_TRY(ensureUnresolveResourcesInitialized(contextVk, function, totalBindingCount));
+        ANGLE_TRY(ensureUnresolveResourcesInitialized(contextVk, function, totalBindingCount,
+                                                      descriptorType));
 
         if (params.unresolveDepth)
         {
@@ -4832,6 +5333,7 @@ angle::Result UtilsVk::unresolve(ContextVk *contextVk,
             SetStencilStateForWrite(renderer, &pipelineDesc);
         }
 
+        // Setup descriptor set
         VkDescriptorSet descriptorSet;
         ANGLE_TRY(allocateDescriptorSet(contextVk, &contextVk->getStartedRenderPassCommands(),
                                         function, &descriptorSet));
@@ -4866,24 +5368,28 @@ angle::Result UtilsVk::unresolve(ContextVk *contextVk,
         writeInfo.dstSet               = descriptorSet;
         writeInfo.dstBinding           = 0;
         writeInfo.descriptorCount      = totalBindingCount;
-        writeInfo.descriptorType       = VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT;
+        writeInfo.descriptorType       = descriptorType;
         writeInfo.pImageInfo           = inputImageInfo.data();
 
-        vkUpdateDescriptorSets(contextVk->getDevice(), 1, &writeInfo, 0, nullptr);
+        VK_CALL(vkUpdateDescriptorSets, contextVk->getDevice(), 1, &writeInfo, 0, nullptr);
 
         gl::DrawBuffersArray<UnresolveColorAttachmentType> colorAttachmentTypes;
         uint32_t flags = GetUnresolveFlags(colorAttachmentCount, colorSrc, params.unresolveDepth,
                                            params.unresolveStencil, &colorAttachmentTypes);
 
+        const unresolve::UnresolveImageType unresolveImageType =
+            useDynamicRendering ? unresolve::UnresolveImageType::Texture
+                                : unresolve::UnresolveImageType::Input;
         vk::ShaderModulePtr &fragmentShader = mUnresolveFragShaders[flags];
         ANGLE_TRY(GetUnresolveFrag(contextVk, colorAttachmentCount, colorAttachmentTypes,
                                    params.unresolveDepth, params.unresolveStencil,
-                                   &fragmentShader));
+                                   unresolveImageType, &fragmentShader));
 
         ANGLE_TRY(setupGraphicsProgram(contextVk, function, vertexShader, fragmentShader,
                                        &mUnresolve[flags], &pipelineDesc, descriptorSet, nullptr, 0,
                                        commandBuffer));
 
+        SetColorDynamicStateForAttachments(renderer, commandBuffer, params.unresolveColorMask);
         if (params.unresolveDepth)
         {
             SetDepthDynamicStateForWrite(renderer, commandBuffer);
@@ -4919,16 +5425,20 @@ angle::Result UtilsVk::unresolve(ContextVk *contextVk,
     // requires that the stencil is cleared to 0 beforehand.
     if (params.unresolveStencil && !unresolveStencilWithShaderExport)
     {
-        ANGLE_TRY(ensureExportStencilResourcesInitialized(contextVk));
+        ANGLE_TRY(ensureExportStencilResourcesInitialized(contextVk, descriptorType));
 
         // Disable color and depth output, and only let stencil through.
-        pipelineDesc.setColorWriteMasks(0, gl::DrawBufferMask(), gl::DrawBufferMask());
+        if (!renderer->getFeatures().supportsColorWriteMaskDynamicState.enabled)
+        {
+            pipelineDesc.setColorWriteMasks(0, gl::DrawBufferMask(), gl::DrawBufferMask());
+        }
 
         SetDepthStateForUnused(renderer, &pipelineDesc);
         SetStencilStateForWrite(renderer, &pipelineDesc);
 
+        uint32_t flags = useDynamicRendering ? ExportStencil_frag::kUseTexture : 0;
         vk::ShaderModulePtr exportStencilShader;
-        ANGLE_TRY(shaderLibrary.getExportStencil_frag(contextVk, 0, &exportStencilShader));
+        ANGLE_TRY(shaderLibrary.getExportStencil_frag(contextVk, flags, &exportStencilShader));
 
         // A new descriptor set is needed to match the layout of the ExportStencil program.
         VkDescriptorSet exportStencilDescriptorSet;
@@ -4944,15 +5454,16 @@ angle::Result UtilsVk::unresolve(ContextVk *contextVk,
         stencilWriteInfo.dstSet               = exportStencilDescriptorSet;
         stencilWriteInfo.dstBinding           = 0;
         stencilWriteInfo.descriptorCount      = 1;
-        stencilWriteInfo.descriptorType       = VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT;
+        stencilWriteInfo.descriptorType       = descriptorType;
         stencilWriteInfo.pImageInfo           = &stencilImageInfo;
 
-        vkUpdateDescriptorSets(contextVk->getDevice(), 1, &stencilWriteInfo, 0, nullptr);
+        VK_CALL(vkUpdateDescriptorSets, contextVk->getDevice(), 1, &stencilWriteInfo, 0, nullptr);
 
         ANGLE_TRY(setupGraphicsProgram(contextVk, Function::ExportStencil, vertexShader,
-                                       exportStencilShader, &mExportStencil, &pipelineDesc,
+                                       exportStencilShader, &mExportStencil[flags], &pipelineDesc,
                                        exportStencilDescriptorSet, nullptr, 0, commandBuffer));
 
+        SetColorDynamicStateForUnused(renderer, commandBuffer, params.unresolveColorMask);
         SetDepthDynamicStateForUnused(renderer, commandBuffer);
         SetStencilDynamicStateForWrite(renderer, commandBuffer);
 
@@ -4972,176 +5483,23 @@ angle::Result UtilsVk::unresolve(ContextVk *contextVk,
             ExportStencilShaderParams shaderParams;
             shaderParams.bit = bit;
 
-            commandBuffer->pushConstants(
-                *mPipelineLayouts[Function::ExportStencil], VK_SHADER_STAGE_FRAGMENT_BIT, 0,
-                /*static_cast<uint32_t>*/ (sizeof(shaderParams)), &shaderParams);
+            commandBuffer->pushConstants(*mPipelineLayouts[Function::ExportStencil],
+                                         VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(shaderParams),
+                                         &shaderParams);
 
             commandBuffer->draw(3, 0);
         }
         contextVk->invalidateGraphicsDriverUniforms();
     }
 
+    if (useDynamicRendering)
+    {
+        // Close the render pass for this temporary framebuffer.
+        return contextVk->flushCommandsAndEndRenderPass(
+            RenderPassClosureReason::TemporaryForMSRTTUnresolve);
+    }
+
     return angle::Result::Continue;
-}
-
-angle::Result UtilsVk::drawOverlay(ContextVk *contextVk,
-                                   vk::BufferHelper *textWidgetsBuffer,
-                                   vk::BufferHelper *graphWidgetsBuffer,
-                                   vk::ImageHelper *font,
-                                   const vk::ImageView *fontView,
-                                   vk::ImageHelper *dst,
-                                   const vk::ImageView *destView,
-                                   const OverlayDrawParameters &params)
-{
-    vk::Renderer *renderer = contextVk->getRenderer();
-
-    ANGLE_TRY(ensureOverlayDrawResourcesInitialized(contextVk));
-
-    OverlayDrawShaderParams shaderParams;
-    shaderParams.viewportSize[0] = dst->getExtents().width;
-    shaderParams.viewportSize[1] = dst->getExtents().height;
-    shaderParams.isText          = false;
-    shaderParams.rotateXY        = params.rotateXY;
-    if (params.rotateXY)
-    {
-        std::swap(shaderParams.viewportSize[0], shaderParams.viewportSize[1]);
-    }
-
-    ASSERT(dst->getLevelCount() == 1 && dst->getLayerCount() == 1 &&
-           dst->getFirstAllocatedLevel() == gl::LevelIndex(0));
-
-    vk::RenderPassDesc renderPassDesc;
-    renderPassDesc.setSamples(1);
-    renderPassDesc.packColorAttachment(0, dst->getActualFormatID());
-
-    vk::GraphicsPipelineDesc pipelineDesc;
-    pipelineDesc.initDefaults(contextVk, vk::GraphicsPipelineSubset::Complete,
-                              contextVk->pipelineRobustness(),
-                              contextVk->pipelineProtectedAccess());
-    pipelineDesc.setRenderPassDesc(renderPassDesc);
-    pipelineDesc.setTopology(gl::PrimitiveMode::TriangleStrip);
-    pipelineDesc.setSingleBlend(0, true, VK_BLEND_OP_ADD, VK_BLEND_FACTOR_SRC_ALPHA,
-                                VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA);
-
-    gl::Rectangle renderArea;
-    renderArea.x      = 0;
-    renderArea.y      = 0;
-    renderArea.width  = shaderParams.viewportSize[0];
-    renderArea.height = shaderParams.viewportSize[1];
-
-    // A potential optimization is to reuse the already open render pass if it belongs to the
-    // swapchain.
-    vk::RenderPassCommandBuffer *commandBuffer;
-    ANGLE_TRY(startRenderPass(contextVk, destView, renderPassDesc, renderArea,
-                              VK_IMAGE_ASPECT_COLOR_BIT, nullptr,
-                              vk::RenderPassSource::DefaultFramebuffer, &commandBuffer));
-
-    vk::RenderPassCommandBufferHelper *commandBufferHelper =
-        &contextVk->getStartedRenderPassCommands();
-
-    VkDescriptorSet descriptorSet;
-    ANGLE_TRY(allocateDescriptorSet(contextVk, commandBufferHelper, Function::OverlayDraw,
-                                    &descriptorSet));
-
-    UpdateColorAccess(contextVk, MakeColorBufferMask(0), MakeColorBufferMask(0));
-
-    commandBufferHelper->retainResource(textWidgetsBuffer);
-    commandBufferHelper->retainResource(graphWidgetsBuffer);
-    contextVk->onImageRenderPassRead(VK_IMAGE_ASPECT_COLOR_BIT,
-                                     vk::ImageAccess::FragmentShaderReadOnly, font);
-    contextVk->onImageRenderPassWrite(gl::LevelIndex(0), 0, 1, VK_IMAGE_ASPECT_COLOR_BIT,
-                                      vk::ImageAccess::ColorWrite, dst);
-
-    VkDescriptorImageInfo imageInfo = {};
-    imageInfo.imageView             = fontView->getHandle();
-    imageInfo.imageLayout           = font->getCurrentLayout(renderer);
-
-    VkDescriptorBufferInfo bufferInfos[2] = {};
-    bufferInfos[0].buffer                 = textWidgetsBuffer->getBuffer().getHandle();
-    bufferInfos[0].offset                 = textWidgetsBuffer->getOffset();
-    bufferInfos[0].range                  = textWidgetsBuffer->getSize();
-
-    bufferInfos[1].buffer = graphWidgetsBuffer->getBuffer().getHandle();
-    bufferInfos[1].offset = graphWidgetsBuffer->getOffset();
-    bufferInfos[1].range  = graphWidgetsBuffer->getSize();
-
-    VkWriteDescriptorSet writeInfos[3] = {};
-    writeInfos[0].sType                = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-    writeInfos[0].dstSet               = descriptorSet;
-    writeInfos[0].dstBinding           = kOverlayDrawTextWidgetsBinding;
-    writeInfos[0].descriptorCount      = 1;
-    writeInfos[0].descriptorType       = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-    writeInfos[0].pBufferInfo          = &bufferInfos[0];
-
-    writeInfos[1]             = writeInfos[0];
-    writeInfos[1].dstBinding  = kOverlayDrawGraphWidgetsBinding;
-    writeInfos[1].pBufferInfo = &bufferInfos[1];
-
-    writeInfos[2].sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-    writeInfos[2].dstSet          = descriptorSet;
-    writeInfos[2].dstBinding      = kOverlayDrawFontBinding;
-    writeInfos[2].descriptorCount = 1;
-    writeInfos[2].descriptorType  = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
-    writeInfos[2].pImageInfo      = &imageInfo;
-
-    vkUpdateDescriptorSets(contextVk->getDevice(), 3, writeInfos, 0, nullptr);
-
-    vk::ShaderLibrary &shaderLibrary                 = contextVk->getShaderLibrary();
-    vk::ShaderModulePtr vertexShader;
-    vk::ShaderModulePtr fragmentShader;
-    ANGLE_TRY(shaderLibrary.getOverlayDraw_vert(contextVk, 0, &vertexShader));
-    ANGLE_TRY(shaderLibrary.getOverlayDraw_frag(contextVk, 0, &fragmentShader));
-
-    ANGLE_TRY(setupGraphicsProgram(contextVk, Function::OverlayDraw, vertexShader, fragmentShader,
-                                   &mOverlayDraw, &pipelineDesc, descriptorSet, nullptr, 0,
-                                   commandBuffer));
-
-    // Set dynamic state
-    VkViewport viewport;
-    gl_vk::GetViewport(renderArea, 0.0f, 1.0f, false, false, dst->getExtents().height, &viewport);
-    commandBuffer->setViewport(0, 1, &viewport);
-
-    VkRect2D scissor = gl_vk::GetRect(renderArea);
-    commandBuffer->setScissor(0, 1, &scissor);
-
-    SetDepthDynamicStateForUnused(renderer, commandBuffer);
-    SetStencilDynamicStateForUnused(renderer, commandBuffer);
-
-    // Draw all the graph widgets.
-    if (params.graphWidgetCount > 0)
-    {
-        shaderParams.isText = false;
-        commandBuffer->pushConstants(*mPipelineLayouts[Function::OverlayDraw],
-                                     VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
-                                     sizeof(shaderParams), &shaderParams);
-        commandBuffer->drawInstanced(4, params.graphWidgetCount, 0);
-    }
-    // Draw all the text widgets.
-    if (params.textWidgetCount > 0)
-    {
-        shaderParams.isText = true;
-        commandBuffer->pushConstants(*mPipelineLayouts[Function::OverlayDraw],
-                                     VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
-                                     sizeof(shaderParams), &shaderParams);
-        commandBuffer->drawInstanced(4, params.textWidgetCount, 0);
-    }
-
-    contextVk->invalidateGraphicsDriverUniforms();
-
-    // Overlay is always drawn as the last render pass before present.  Automatically move the
-    // layout to PresentSrc.
-    contextVk->onColorDraw(gl::LevelIndex(0), 0, 1, dst, nullptr, vk::PackedAttachmentIndex(0));
-    if (contextVk->getFeatures().supportsPresentation.enabled &&
-        !contextVk->getFeatures().preferDynamicRendering.enabled)
-    {
-        vk::RenderPassCommandBufferHelper &renderPass = contextVk->getStartedRenderPassCommands();
-        renderPass.setImageOptimizeForPresent(dst);
-        renderPass.finalizeImageLayout(contextVk, dst);
-    }
-
-    // Close the render pass for this temporary framebuffer.
-    return contextVk->flushCommandsAndEndRenderPass(
-        RenderPassClosureReason::TemporaryForOverlayDraw);
 }
 
 angle::Result UtilsVk::generateFragmentShadingRate(
@@ -5166,11 +5524,11 @@ angle::Result UtilsVk::generateFragmentShadingRate(
     vk::CommandResources resources = {};
 
     // Fragment shading rate image will always have 1 layer.
-    resources.onImageComputeShaderWrite(shadingRateAttachmentImageHelper->getFirstAllocatedLevel(),
-                                        shadingRateAttachmentImageHelper->getLevelCount(), 0,
-                                        shadingRateAttachmentImageHelper->getLayerCount(),
-                                        shadingRateAttachmentImageHelper->getAspectFlags(),
-                                        shadingRateAttachmentImageHelper);
+    resources.onImageComputeShaderWrite(
+        shadingRateAttachmentImageHelper->getFirstAllocatedLevel(),
+        shadingRateAttachmentImageHelper->getLevelCount(), gl::OwnerLayer(0),
+        shadingRateAttachmentImageHelper->getLayerCount(),
+        shadingRateAttachmentImageHelper->getAspectFlags(), shadingRateAttachmentImageHelper);
     ANGLE_TRY(contextVk->getOutsideRenderPassCommandBufferHelper(resources, &commandBufferHelper));
     VkDescriptorSet descriptorSet;
     ANGLE_TRY(allocateDescriptorSet(contextVk, commandBufferHelper,
@@ -5188,7 +5546,7 @@ angle::Result UtilsVk::generateFragmentShadingRate(
     writeInfos[0].descriptorType       = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
     writeInfos[0].pImageInfo           = &destShadingRateImage;
 
-    vkUpdateDescriptorSets(contextVk->getDevice(), 1, writeInfos, 0, nullptr);
+    VK_CALL(vkUpdateDescriptorSets, contextVk->getDevice(), 1, writeInfos, 0, nullptr);
 
     vk::ShaderModulePtr computeShader;
     ANGLE_TRY(contextVk->getShaderLibrary().getGenerateFragmentShadingRate_comp(contextVk, 0,

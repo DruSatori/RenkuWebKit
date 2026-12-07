@@ -38,7 +38,7 @@ public:
     static Ref<MediaSourceInterfaceWorker> create(Ref<MediaSourceHandle>&& handle) { return adoptRef(*new MediaSourceInterfaceWorker(WTF::move(handle))); }
 
 private:
-    RefPtr<MediaSourcePrivateClient> NODELETE client() const final;
+    NODELETE RefPtr<MediaSourcePrivateClient> client() const final;
     void monitorSourceBuffers() final;
     bool isClosed() const final;
     bool isEnded() const final;
@@ -50,16 +50,16 @@ private:
     void detachFromElement() final;
     void elementIsShuttingDown() final;
     void openIfDeferredOpen() final;
-    bool NODELETE isManaged() const final;
+    NODELETE bool isManaged() const final;
     void setAsSrcObject(bool) final;
     void memoryPressure() final;
-    bool NODELETE detachable() const final;
+    NODELETE bool detachable() const final;
     void setLogIdentifier(uint64_t) final;
 
     explicit MediaSourceInterfaceWorker(Ref<MediaSourceHandle>&&);
 
     const Ref<MediaSourceHandle> m_handle;
-    RefPtr<MediaSourcePrivateClient> m_client;
+    const RefPtr<MediaSourcePrivateClient> m_client;
 };
 
 } // namespace WebCore

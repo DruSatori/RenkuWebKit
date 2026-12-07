@@ -54,7 +54,6 @@ add_library(Skia STATIC
     src/core/SkAutoPixmapStorage.cpp
     src/core/SkBBHFactory.cpp
     src/core/SkBezierCurves.cpp
-    src/core/SkBigPicture.cpp
     src/core/SkBitmap.cpp
     src/core/SkBitmapCache.cpp
     src/core/SkBitmapDevice.cpp
@@ -178,6 +177,7 @@ add_library(Skia STATIC
     src/core/SkPath.cpp
     src/core/SkPathBuilder.cpp
     src/core/SkPathData.cpp
+    src/core/SkPathDump.cpp
     src/core/SkPathEffect.cpp
     src/core/SkPathIter.cpp
     src/core/SkPathMeasure.cpp
@@ -990,6 +990,7 @@ WEBKIT_ADD_TARGET_CXX_FLAGS(Skia
     -Wno-nontrivial-memcall
     -Wno-undef
     -Wno-uninitialized
+    -Wno-unused-but-set-variable
     -Wno-unused-parameter
 )
 
@@ -1070,6 +1071,7 @@ endif ()
 target_compile_definitions(Skia PRIVATE
     SK_GL
     SK_GANESH
+    SK_GANESH_SMALL_PATH_DISTANCE_FIELD_ALWAYS
 )
 
 #

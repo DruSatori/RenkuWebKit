@@ -42,11 +42,11 @@
 namespace WebKit {
 using namespace WebCore;
 
-void RemoteWebInspectorUIProxy::updateWindowTitle(const CString& targetName)
+void RemoteWebInspectorUIProxy::updateWindowTitle(const UTF8CString& targetName)
 {
     if (!m_window)
         return;
-    webkitInspectorWindowSetSubtitle(WEBKIT_INSPECTOR_WINDOW(m_window.get()), !targetName.isNull() ? targetName.data() : nullptr);
+    webkitInspectorWindowSetSubtitle(WEBKIT_INSPECTOR_WINDOW(m_window.get()), targetName);
 }
 
 static void remoteInspectorViewDestroyed(RemoteWebInspectorUIProxy* inspectorProxy)
@@ -64,6 +64,8 @@ WebPageProxy* RemoteWebInspectorUIProxy::platformCreateFrontendPageAndWindow()
     preferences->setDeveloperExtrasEnabled(true);
     preferences->setLogsPageMessagesToSystemConsoleEnabled(true);
 #endif
+    // The Find banner and Search sidebar use the legacy results=N attribute for recent searches.
+    preferences->setSearchInputResultsAttributeEnabled(true);
 
     // If hardware acceleration is available and not forced already, force it always for the remote inspector view.
     const auto& hardwareAccelerationManager = HardwareAccelerationManager::singleton();
@@ -120,7 +122,7 @@ static void remoteFileReplaceContentsCallback(GObject* sourceObject, GAsyncResul
     g_file_replace_contents_finish(file, result, nullptr, nullptr);
 }
 
-void RemoteWebInspectorUIProxy::platformSave(Vector<InspectorFrontendClient::SaveData>&& saveDatas, bool forceSaveAs)
+void RemoteWebInspectorUIProxy::platformSave(InspectorFrontendClient::SaveMode, Vector<InspectorFrontendClient::SaveData>&& saveDatas, bool forceSaveAs)
 {
     ASSERT(saveDatas.size() == 1);
     UNUSED_PARAM(forceSaveAs);
@@ -138,13 +140,13 @@ void RemoteWebInspectorUIProxy::platformSave(Vector<InspectorFrontendClient::Sav
     // unfortunately.
     URL url { saveDatas[0].url };
     // Strip leading / character.
-    gtk_file_chooser_set_current_name(chooser, url.path().substring(1).utf8().data());
+    gtk_file_chooser_set_current_name(chooser, makeUTF8CString(url.path().substring(1)).legacyCStringPointer());
 
     if (gtk_native_dialog_run(GTK_NATIVE_DIALOG(dialog.get())) != GTK_RESPONSE_ACCEPT)
         return;
 
     Vector<uint8_t> dataVector;
-    CString dataString;
+    UTF8CString dataString;
     if (saveDatas[0].base64Encoded) {
         auto decodedData = base64Decode(saveDatas[0].content, { Base64DecodeOption::ValidatePadding });
         if (!decodedData)
@@ -152,9 +154,9 @@ void RemoteWebInspectorUIProxy::platformSave(Vector<InspectorFrontendClient::Sav
         decodedData->shrinkToFit();
         dataVector = WTF::move(*decodedData);
     } else
-        dataString = saveDatas[0].content.utf8();
+        dataString = makeUTF8CString(saveDatas[0].content);
 
-    const char* data = !dataString.isNull() ? dataString.data() : reinterpret_cast<const char*>(dataVector.span().data());
+    const char* data = !dataString.isNull() ? dataString.legacyCStringPointer() : reinterpret_cast<const char*>(dataVector.span().data());
     size_t dataLength = !dataString.isNull() ? dataString.length() : dataVector.size();
     GRefPtr<GFile> file = adoptGRef(gtk_file_chooser_get_file(chooser));
     GUniquePtr<char> path(g_file_get_path(file.get()));

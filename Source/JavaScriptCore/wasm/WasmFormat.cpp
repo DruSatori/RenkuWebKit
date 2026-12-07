@@ -34,9 +34,10 @@
 #include "JSWebAssemblyStruct.h"
 #include "WasmCallee.h"
 #include <wtf/FastMalloc.h>
+#include <wtf/TZoneMallocInlines.h>
 #include <wtf/text/MakeString.h>
 
-namespace JSC { namespace Wasm {
+namespace JSC::Wasm {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(BlockSignature);
 
@@ -119,7 +120,7 @@ void BlockSignature::dump(PrintStream& out) const
     }
 }
 
-} } // namespace JSC::Wasm
+} // namespace JSC::Wasm
 
 namespace WTF {
 

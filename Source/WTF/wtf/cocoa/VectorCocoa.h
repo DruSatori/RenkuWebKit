@@ -34,6 +34,7 @@
 #include <wtf/Forward.h>
 #include <wtf/Vector.h>
 #include <wtf/cocoa/SpanCocoa.h>
+#include <wtf/cocoa/TypeCastsCocoa.h>
 #include <wtf/darwin/DispatchExtras.h>
 #include <wtf/darwin/DispatchOSObject.h>
 
@@ -52,6 +53,9 @@ namespace WTF {
 //    id makeNSArrayElement(const VectorElementType& vectorElement);
 //
 //    std::optional<VectorElementType> makeVectorElement(const VectorElementType*, id arrayElement);
+//
+// For RetainPtr<T>, makeVector drops array elements that are not a kind of T. For RetainPtr<id>,
+// every element is kept.
 
 template<typename CollectionType> RetainPtr<NSMutableArray> createNSArray(CollectionType&&);
 template<typename VectorElementType> Vector<VectorElementType> makeVector(NSArray *);
@@ -59,11 +63,11 @@ template<typename VectorElementType> Vector<VectorElementType> makeVector(NSArra
 // This overload of createNSArray takes a function to map each vector element to an Objective-C object.
 // The map function has the same interface as the makeNSArrayElement function above, but can be any
 // function including a lambda, a function-like object, or Function<>.
-template<typename CollectionType, typename MapFunctionType> RetainPtr<NSMutableArray> createNSArray(CollectionType&&, NOESCAPE MapFunctionType&&);
+template<typename CollectionType, typename MapFunctionType> RetainPtr<NSMutableArray> createNSArray(CollectionType&&, NOESCAPE const MapFunctionType&);
 
 // This overload of makeVector takes a function to map each Objective-C object to a vector element.
 // Currently, the map function needs to return an Optional.
-template<typename MapFunctionType> Vector<typename std::invoke_result_t<MapFunctionType, id>::value_type> makeVector(NSArray *, NOESCAPE MapFunctionType&&);
+template<typename MapFunctionType> Vector<typename std::invoke_result_t<const MapFunctionType&, id>::value_type> makeVector(NSArray *, NOESCAPE const MapFunctionType&);
 
 // Implementation details of the function templates above.
 
@@ -81,7 +85,7 @@ template<typename CollectionType> RetainPtr<NSMutableArray> createNSArray(Collec
     return array;
 }
 
-template<typename CollectionType, typename MapFunctionType> RetainPtr<NSMutableArray> createNSArray(CollectionType&& collection, NOESCAPE MapFunctionType&& function)
+template<typename CollectionType, typename MapFunctionType> RetainPtr<NSMutableArray> createNSArray(CollectionType&& collection, NOESCAPE const MapFunctionType& function)
 {
     auto array = adoptNS([[NSMutableArray alloc] initWithCapacity:std::size(collection)]);
     for (auto&& element : std::forward<CollectionType>(collection)) {
@@ -93,6 +97,18 @@ template<typename CollectionType, typename MapFunctionType> RetainPtr<NSMutableA
     return array;
 }
 
+template<typename T> std::optional<RetainPtr<T>> makeVectorElement(const RetainPtr<T>*, id arrayElement)
+{
+    if (RetainPtr element = dynamic_objc_cast<T>(arrayElement))
+        return { WTF::move(element) };
+    return std::nullopt;
+}
+
+inline std::optional<RetainPtr<id>> makeVectorElement(const RetainPtr<id>*, id arrayElement)
+{
+    return { RetainPtr<id> { arrayElement } };
+}
+
 template<typename VectorElementType> Vector<VectorElementType> makeVector(NSArray *array)
 {
     return Vector<VectorElementType>(array.count, [&](size_t index) {
@@ -101,10 +117,10 @@ template<typename VectorElementType> Vector<VectorElementType> makeVector(NSArra
     });
 }
 
-template<typename MapFunctionType> Vector<typename std::invoke_result_t<MapFunctionType, id>::value_type> makeVector(NSArray *array, NOESCAPE MapFunctionType&& function)
+template<typename MapFunctionType> Vector<typename std::invoke_result_t<const MapFunctionType&, id>::value_type> makeVector(NSArray *array, NOESCAPE const MapFunctionType& function)
 {
-    return Vector<typename std::invoke_result_t<MapFunctionType, id>::value_type>(array.count, [&](size_t index) {
-        return std::invoke(std::forward<MapFunctionType>(function), array[index]);
+    return Vector<typename std::invoke_result_t<const MapFunctionType&, id>::value_type>(array.count, [&](size_t index) {
+        return std::invoke(function, array[index]);
     });
 }
 

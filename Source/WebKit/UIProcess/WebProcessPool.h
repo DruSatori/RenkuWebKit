@@ -42,6 +42,7 @@
 #include <WebCore/ProcessIdentifier.h>
 #include <pal/SessionID.h>
 #include <wtf/ApproximateTime.h>
+#include <wtf/Borrow.h>
 #include <wtf/CheckedRef.h>
 #include <wtf/Forward.h>
 #include <wtf/Function.h>
@@ -102,9 +103,9 @@ class PageConfiguration;
 namespace WebCore {
 class RegistrableDomain;
 class Site;
+enum class ActivityStateForCPUSampling : uint8_t;
 enum class EventMakesGamepadsVisible : bool;
 enum class GamepadHapticEffectType : uint8_t;
-enum class ProcessSwapDisposition : uint8_t;
 struct GamepadEffectParameters;
 struct MockMediaDevice;
 struct ScreenProperties;
@@ -127,8 +128,10 @@ class WebCompiledContentRuleList;
 class WebContextSupplement;
 class WebPageGroup;
 class WebPageProxy;
+class WebPreferences;
 class WebProcessCache;
 struct GPUProcessConnectionParameters;
+struct InheritedSite;
 struct NetworkProcessCreationParameters;
 struct WebProcessCreationParameters;
 struct WebProcessDataStoreParameters;
@@ -169,7 +172,7 @@ public:
     void ref() const final { API::ObjectImpl<API::Object::Type::ProcessPool>::ref(); }
     void deref() const final { API::ObjectImpl<API::Object::Type::ProcessPool>::deref(); }
 
-    API::ProcessPoolConfiguration& configuration() { return m_configuration.get(); }
+    API::ProcessPoolConfiguration& configuration() LIFETIME_BOUND { return m_configuration.get(); }
 
     static Vector<Ref<WebProcessPool>> allProcessPools();
 
@@ -190,7 +193,7 @@ public:
     void removeMessageReceiver(IPC::ReceiverName);
     void removeMessageReceiver(IPC::ReceiverName, uint64_t destinationID);
 
-    WebBackForwardCache& backForwardCache() { return m_backForwardCache.get(); }
+    WebBackForwardCache& backForwardCache() LIFETIME_BOUND { return m_backForwardCache.get(); }
     
     void addMessageReceiver(IPC::ReceiverName messageReceiverName, const ObjectIdentifierGenericBase& destinationID, IPC::MessageReceiver& receiver)
     {
@@ -225,7 +228,7 @@ public:
 
     void processDidFinishLaunching(WebProcessProxy&);
 
-    WebProcessCache& webProcessCache() { return m_webProcessCache.get(); }
+    WebProcessCache& webProcessCache() LIFETIME_BOUND { return m_webProcessCache.get(); }
 
     // Disconnect the process from the context.
     void disconnectProcess(WebProcessProxy&);
@@ -236,7 +239,7 @@ public:
     void pageEndUsingWebsiteDataStore(WebPageProxy&, WebsiteDataStore&);
     bool hasPagesUsingWebsiteDataStore(WebsiteDataStore&) const;
 
-    const String& injectedBundlePath() const { return m_configuration->injectedBundlePath(); }
+    const String& injectedBundlePath() const LIFETIME_BOUND { return m_configuration->injectedBundlePath(); }
 
     Ref<DownloadProxy> download(WebsiteDataStore&, WebPageProxy* initiatingPage, const WebCore::ResourceRequest&, const std::optional<FrameInfoData>&, const String& suggestedFilename = { });
     Ref<DownloadProxy> resumeDownload(WebsiteDataStore&, WebPageProxy* initiatingPage, const API::Data& resumeData, const String& path, CallDownloadDidStart);
@@ -261,7 +264,7 @@ public:
 #endif
 
 #if PLATFORM(MAC)
-    const WebCore::ScreenProperties& cachedScreenProperties();
+    const WebCore::ScreenProperties& cachedScreenProperties() LIFETIME_BOUND;
     void displayPropertiesChanged(WebCore::PlatformDisplayID, CGDisplayChangeSummaryFlags);
 #endif
 
@@ -270,13 +273,20 @@ public:
 #endif
 
     void addSupportedPlugin(String&& matchingDomain, String&& name, HashSet<String>&& mimeTypes, HashSet<String> extensions);
-    void NODELETE clearSupportedPlugins();
+    NODELETE void clearSupportedPlugins();
 
     HashSet<ProcessID> prewarmedProcessIdentifiers();
+    HashSet<ProcessID> crossOriginIsolatedProcessIdentifiers();
     void activePagesOriginsInWebProcessForTesting(ProcessID, CompletionHandler<void(Vector<String>&&)>&&);
+    void unhandledMessagesInWebProcessForTesting(ProcessID, CompletionHandler<void(std::optional<uint64_t>, Vector<String>&&)>&&);
     void countWebPagesInAllProcessesForTesting(CompletionHandler<void(unsigned)>&&);
+#if PLATFORM(COCOA)
+    void sendMemoryPressureEventToWebProcessesForTesting(bool isCritical);
+#endif
+    void setWebProcessTerminationHandlerForTesting(Function<void(ProcessID, ProcessTerminationReason)>&& handler) { m_webProcessTerminationHandlerForTesting = WTF::move(handler); }
+    const Function<void(ProcessID, ProcessTerminationReason)>& webProcessTerminationHandlerForTesting() const LIFETIME_BOUND { return m_webProcessTerminationHandlerForTesting; }
 
-    WebPageGroup& defaultPageGroup() { return m_defaultPageGroup.get(); }
+    WebPageGroup& defaultPageGroup() LIFETIME_BOUND { return m_defaultPageGroup.get(); }
 
     void setAlwaysUsesComplexTextCodePath(bool);
     void setDisableFontSubpixelAntialiasingForTesting(bool);
@@ -294,7 +304,7 @@ public:
     void registerURLSchemeAsCachePartitioned(const String&);
     void registerURLSchemeAsCanDisplayOnlyIfCanRequest(const String&);
 
-    VisitedLinkStore& visitedLinkStore() { return m_visitedLinkStore.get(); }
+    VisitedLinkStore& visitedLinkStore() LIFETIME_BOUND { return m_visitedLinkStore.get(); }
 
     void setCacheModel(CacheModel);
     void setCacheModelSynchronouslyForTesting(CacheModel);
@@ -330,20 +340,27 @@ public:
     void setShouldMakeNextWebProcessLaunchFailForTesting(bool value) { m_shouldMakeNextWebProcessLaunchFailForTesting = value; }
     bool shouldMakeNextWebProcessLaunchFailForTesting() const { return m_shouldMakeNextWebProcessLaunchFailForTesting; }
 
-    void reportWebContentCPUTime(Seconds cpuTime, uint64_t activityState);
+    void reportWebContentCPUTime(Seconds cpuTime, WebCore::ActivityStateForCPUSampling);
 
-    Ref<WebProcessProxy> processForSite(WebsiteDataStore&, WebProcessProxy::IsolatedProcessType, const std::optional<WebCore::Site>&, const std::optional<WebCore::Site>& mainFrameSite, WebProcessProxy::LockdownMode, EnhancedSecurity, const API::PageConfiguration&, WebCore::ProcessSwapDisposition); // Will return an existing one if limit is met or due to caching.
+    // A process for a browsing context group switch due to Cross-Origin-Opener-Policy is keyed by the origin of the
+    // navigation. processForSite() reuses one from the COOP process cache for that origin, and never one found by site,
+    // in the process cache or with a suspended page: such a process can host other origins of the site, and even be the
+    // one the navigation is leaving. The process is cached for its origin afterwards, and never without one.
+    struct ProcessForCOOPSwitch {
+        std::optional<WebCore::SecurityOriginData> origin;
+    };
+    Ref<WebProcessProxy> processForSite(WebsiteDataStore&, WebProcessProxy::IsolatedProcessType, const std::optional<WebCore::Site>&, const std::optional<WebCore::Site>& mainFrameSite, WebProcessProxy::LockdownMode, EnhancedSecurity, const API::PageConfiguration&, ProcessCrossOriginIsolation, const std::optional<ProcessForCOOPSwitch>& = std::nullopt, WebProcessProxy* reusableProvisionalProcess = nullptr, const std::optional<WebCore::SecurityOriginData>& cachedCOOPProcessOrigin = std::nullopt); // Will return an existing one if limit is met or due to caching.
 
-    void prewarmProcess();
+    void prewarmProcess(WebsiteDataStore* = nullptr);
 
-    bool NODELETE shouldTerminate(WebProcessProxy&);
+    NODELETE bool shouldTerminate(WebProcessProxy&);
 
     void disableProcessTermination();
     void enableProcessTermination();
 
     void updateAutomationCapabilities() const;
     void setAutomationSession(RefPtr<WebAutomationSession>&&);
-    WebAutomationSession* automationSession() const { return m_automationSession.get(); }
+    WebAutomationSession* automationSession() const LIFETIME_BOUND { return m_automationSession.get(); }
 
     // Defaults to false.
     void setHTTPPipeliningEnabled(bool);
@@ -352,7 +369,7 @@ public:
     std::optional<SharedPreferencesForWebProcess> sharedPreferencesForWebProcess(const IPC::Connection&) const;
 
     bool javaScriptConfigurationFileEnabled() { return m_javaScriptConfigurationFileEnabled; }
-    void NODELETE setJavaScriptConfigurationFileEnabled(bool flag);
+    NODELETE void setJavaScriptConfigurationFileEnabled(bool flag);
 #if PLATFORM(IOS_FAMILY)
     void setJavaScriptConfigurationFileEnabledFromDefaults();
 #endif
@@ -366,7 +383,7 @@ public:
         GameControllerFramework,
     };
     size_t numberOfConnectedGamepadsForTesting(GamepadType);
-    void NODELETE setUsesOnlyHIDGamepadProviderForTesting(bool);
+    NODELETE void setUsesOnlyHIDGamepadProviderForTesting(bool);
 
 #if PLATFORM(COCOA)
     static bool omitPDFSupport();
@@ -377,6 +394,7 @@ public:
     void sendMemoryPressureEvent(bool isCritical);
 #endif
     void textCheckerStateChanged();
+    static void notifyProcessPoolsTextCheckerStateChanged();
 
 #if ENABLE(GPU_PROCESS)
     void gpuProcessDidFinishLaunching(ProcessID);
@@ -384,8 +402,15 @@ public:
 
     void createGPUProcessConnection(WebProcessProxy&, IPC::Connection::Handle&&, WebKit::GPUProcessConnectionParameters&&);
 
-    GPUProcessProxy& ensureGPUProcess();
-    GPUProcessProxy* gpuProcess() const { return m_gpuProcess.get(); }
+    GPUProcessProxy& ensureGPUProcess() LIFETIME_BOUND;
+    GPUProcessProxy* gpuProcess() const LIFETIME_BOUND { return m_gpuProcess.get(); }
+#endif
+
+#if ENABLE(GPU_PROCESS) && PLATFORM(COCOA)
+    PrintProcessUseCounter::Token ensurePrintProcess(WebProcessProxy::LockdownMode);
+    void whenPrintProcessReady(WebProcessProxy::LockdownMode, CompletionHandler<void(WebProcessProxy*)>&&);
+    std::optional<WebCore::ProcessIdentifier> readyPrintProcessIdentifier(WebProcessProxy::LockdownMode);
+    void setPrintProcessIdleTimeoutForTesting(Seconds timeout) { m_printProcessIdleTimeout = timeout; }
 #endif
 
 #if ENABLE(MODEL_PROCESS)
@@ -394,7 +419,7 @@ public:
 
     void createModelProcessConnection(WebProcessProxy&, IPC::Connection::Handle&&, WebKit::ModelProcessConnectionParameters&&);
 
-    ModelProcessProxy* modelProcess() const { return m_modelProcess.get(); }
+    ModelProcessProxy* modelProcess() const LIFETIME_BOUND { return m_modelProcess.get(); }
 #endif
 
     // Network Process Management
@@ -406,19 +431,19 @@ public:
     void isJITDisabledInAllRemoteWorkerProcesses(CompletionHandler<void(bool)>&&) const;
     bool hasServiceWorkerForegroundActivityForTesting() const;
     bool hasServiceWorkerBackgroundActivityForTesting() const;
-    void serviceWorkerProcessCrashed(WebProcessProxy&, ProcessTerminationReason);
+    void serviceWorkerProcessCrashed(ProcessID, ProcessTerminationReason);
 
     void updateRemoteWorkerUserAgent(const String& userAgent);
     Ref<WebUserContentControllerProxy> userContentControllerForRemoteWorkers();
     static void establishRemoteWorkerContextConnectionToNetworkProcess(RemoteWorkerType, WebCore::Site&&, std::optional<WebCore::ProcessIdentifier> requestingProcessIdentifier, std::optional<WebCore::ScriptExecutionContextIdentifier> serviceWorkerPageIdentifier, PAL::SessionID, WebCore::CrossOriginEmbedderPolicyValue, CompletionHandler<void(WebCore::ProcessIdentifier)>&&);
 
 #if PLATFORM(COCOA)
-    bool NODELETE processSuppressionEnabled() const;
+    NODELETE bool processSuppressionEnabled() const;
 #endif
 
     void windowServerConnectionStateChanged();
 
-    static void NODELETE setInvalidMessageCallback(void (*)(WKStringRef));
+    NODELETE static void setInvalidMessageCallback(void (*)(WKStringRef));
     static void didReceiveInvalidMessage(IPC::MessageName);
 
     static void registerGlobalURLSchemeAsHavingCustomProtocolHandlers(const String&);
@@ -430,7 +455,7 @@ public:
     void updateProcessSuppressionState();
 
     NSMutableDictionary *ensureBundleParameters();
-    NSMutableDictionary *bundleParameters() { return m_bundleParameters.get(); }
+    NSMutableDictionary *bundleParameters() LIFETIME_BOUND { return m_bundleParameters.get(); }
 #else
     void updateProcessSuppressionState() const { }
 #endif
@@ -462,11 +487,12 @@ public:
 #if ENABLE(GAMEPAD)
     void gamepadConnected(const UIGamepad&, WebCore::EventMakesGamepadsVisible);
     void gamepadDisconnected(const UIGamepad&);
+    bool processUsesGamepads(const WebProcessProxy& process) const { return m_processesUsingGamepads.contains(process); }
 #endif
 
 #if PLATFORM(COCOA)
     bool cookieStoragePartitioningEnabled() const { return m_cookieStoragePartitioningEnabled; }
-    void NODELETE setCookieStoragePartitioningEnabled(bool);
+    NODELETE void setCookieStoragePartitioningEnabled(bool);
 
     void clearPermanentCredentialsForProtectionSpace(WebCore::ProtectionSpace&&);
 
@@ -483,9 +509,9 @@ public:
     bool hasBackgroundWebProcessesWithModels() const;
 #endif
 
-    void processForNavigation(WebPageProxy&, WebFrameProxy&, const API::Navigation&, const URL& sourceURL, BrowsingContextGroup&, WebProcessProxy::IsolatedProcessType, const WebCore::Site& mainFrameSite, ProcessSwapRequestedByClient, WebProcessProxy::LockdownMode, EnhancedSecurity, LoadedWebArchive, const FrameInfoData&, Ref<WebsiteDataStore>&&, CompletionHandler<void(Ref<WebProcessProxy>&&, SuspendedPageProxy*, ASCIILiteral)>&&);
+    void processForNavigation(WebPageProxy&, WebFrameProxy&, const API::Navigation&, WebProcessProxy& processInitiatingNavigation, const URL& sourceURL, BrowsingContextGroup&, WebProcessProxy::IsolatedProcessType, const WebCore::Site& mainFrameSite, ProcessSwapRequestedByClient, WebProcessProxy::LockdownMode, EnhancedSecurity, LoadedWebArchive, const FrameInfoData&, Ref<WebsiteDataStore>&&, const std::optional<InheritedSite>& backForwardInheritedSite, CompletionHandler<void(Ref<WebProcessProxy>&&, SuspendedPageProxy*, ASCIILiteral)>&&);
 
-    void didReachGoodTimeToPrewarm();
+    void didReachGoodTimeToPrewarm(WebsiteDataStore*);
 
     void didCollectPrewarmInformation(const WebCore::RegistrableDomain&, const WebCore::PrewarmInformation&);
 
@@ -504,8 +530,9 @@ public:
 
 #if PLATFORM(GTK) || PLATFORM(WPE)
     void setSandboxEnabled(bool);
-    void addSandboxPath(const CString& path, SandboxPermission permission) { m_extraSandboxPaths.add(path, permission); };
-    const HashMap<CString, SandboxPermission>& sandboxPaths() const LIFETIME_BOUND { return m_extraSandboxPaths; };
+    void setSandboxEnabledForTesting(bool);
+    void addSandboxPath(const UTF8CString& path, SandboxPermission permission) { m_extraSandboxPaths.add(path, permission); };
+    const HashMap<UTF8CString, SandboxPermission>& sandboxPaths() const LIFETIME_BOUND { return m_extraSandboxPaths; };
     bool sandboxEnabled() const { return m_sandboxEnabled; };
 
     void setUserMessageHandler(Function<void(UserMessage&&, CompletionHandler<void(UserMessage&&)>&&)>&& handler) { m_userMessageHandler = WTF::move(handler); }
@@ -533,6 +560,9 @@ public:
     static void setUseSeparateServiceWorkerProcess(bool);
     static bool useSeparateServiceWorkerProcess() { return s_useSeparateServiceWorkerProcess; }
 
+    void setHasEnhancedSecurityDefaultOptOutEntitlementForTesting(std::optional<bool>);
+    bool shouldEnableEnhancedSecurityByDefault(const WebPreferences&) const;
+
     void addRemoteWorkerProcess(WebProcessProxy&);
     void removeRemoteWorkerProcess(WebProcessProxy&);
 
@@ -555,8 +585,6 @@ public:
     static void platformInitializeNetworkProcess(NetworkProcessCreationParameters&);
     static Vector<String> urlSchemesWithCustomProtocolHandlers();
 
-    Ref<WebProcessProxy> createNewWebProcess(WebsiteDataStore*, WebProcessProxy::LockdownMode, EnhancedSecurity, WebProcessProxy::EnableWebAssemblyDebugger = WebProcessProxy::EnableWebAssemblyDebugger::No, WebProcessProxy::IsPrewarmed = WebProcessProxy::IsPrewarmed::No, WebCore::CrossOriginMode = WebCore::CrossOriginMode::Shared, JSCOptionsForWebProcess = { });
-
     bool hasAudibleMediaActivity() const { return !!m_audibleMediaActivity; }
 #if PLATFORM(IOS_FAMILY)
     bool processesShouldSuspend() const { return m_processesShouldSuspend; }
@@ -567,7 +595,7 @@ public:
 #endif
 
 #if ENABLE(EXTENSION_CAPABILITIES)
-    ExtensionCapabilityGranter& extensionCapabilityGranter();
+    ExtensionCapabilityGranter& extensionCapabilityGranter() LIFETIME_BOUND;
 #endif
 
     bool usesSingleWebProcess() const { return m_configuration->usesSingleWebProcess(); }
@@ -593,7 +621,7 @@ public:
     static Seconds defaultWebProcessSuspensionDelay();
     Seconds webProcessSuspensionDelay() const;
     void updateWebProcessSuspensionDelay();
-    void updateWebProcessSuspensionDelayWithPacing(WeakHashSet<WebProcessProxy>&&);
+    void updateWebProcessSuspensionDelayWithPacing(WeakHashSet<WebPageProxy>&&);
 #endif
 
 #if ENABLE(CONTENT_EXTENSIONS)
@@ -603,7 +631,7 @@ public:
 
 #if PLATFORM(COCOA)
     void registerAssetFonts(WebProcessProxy&);
-    const HashMap<String, bool>& mediaSourceTypesSupported() const { return m_mediaSourceTypesSupported; }
+    const HashMap<String, bool>& mediaSourceTypesSupported() const LIFETIME_BOUND { return m_mediaSourceTypesSupported; }
     void cacheMediaSourceTypeSupported(const String& type, bool isSupported);
 #endif
 
@@ -621,8 +649,9 @@ public:
     void initializeAccessibilityIfNecessary();
 #endif
 
-    void setAllowAXAuthenticationForTesting(bool allow) { m_allowAXAuthenticationForTesting = allow; }
-    bool allowAXAuthenticationForTesting() const { return m_allowAXAuthenticationForTesting; }
+    enum class AXAuthenticationTestingMode : uint8_t { Default, Allow, Deny };
+    void setAXAuthenticationTestingMode(AXAuthenticationTestingMode mode) { m_axAuthenticationTestingMode = mode; }
+    AXAuthenticationTestingMode axAuthenticationTestingMode() const { return m_axAuthenticationTestingMode; }
 
     void setPLTResourceDelayInterval(Seconds interval) { m_pltResourceDelayInterval = interval; }
     Seconds pltResourceDelayInterval() const { return m_pltResourceDelayInterval; }
@@ -636,15 +665,22 @@ private:
     enum class NeedsGlobalStaticInitialization : bool { No, Yes };
     void platformInitialize(NeedsGlobalStaticInitialization);
 
-    RefPtr<WebProcessProxy> NODELETE webProcessProxyFromConnection(const IPC::Connection&) const;
+    NODELETE RefPtr<WebProcessProxy> webProcessProxyFromConnection(const IPC::Connection&) const;
 
     void platformInitializeWebProcess(const WebProcessProxy&, WebProcessCreationParameters&);
     void platformInvalidateContext();
 
-    std::tuple<Ref<WebProcessProxy>, RefPtr<SuspendedPageProxy>, ASCIILiteral> processForNavigationInternal(WebPageProxy&, WebFrameProxy&, const API::Navigation&, const URL& sourceURL, WebProcessProxy::IsolatedProcessType, const WebCore::Site& mainFrameSite, ProcessSwapRequestedByClient, WebProcessProxy::LockdownMode, EnhancedSecurity, const FrameInfoData&, Ref<WebsiteDataStore>&&);
-    void prepareProcessForNavigation(Ref<WebProcessProxy>&&, WebPageProxy&, SuspendedPageProxy*, ASCIILiteral reason, WebProcessProxy::IsolatedProcessType, const WebCore::Site&, const WebCore::Site& mainFrameSite, const API::Navigation&, WebProcessProxy::LockdownMode, EnhancedSecurity, LoadedWebArchive, Ref<WebsiteDataStore>&&, CompletionHandler<void(Ref<WebProcessProxy>&&, SuspendedPageProxy*, ASCIILiteral)>&&, unsigned previousAttemptsCount = 0);
+#if PLATFORM(GTK) || PLATFORM(WPE)
+    void setSandboxEnabledInternal(bool, bool ignoreEnvironmentForTesting);
+#endif
 
-    RefPtr<WebProcessProxy> tryTakePrewarmedProcess(WebsiteDataStore&, WebProcessProxy::LockdownMode, EnhancedSecurity, const API::PageConfiguration&);
+    std::tuple<Ref<WebProcessProxy>, RefPtr<SuspendedPageProxy>, ASCIILiteral> processForNavigationInternal(WebPageProxy&, WebFrameProxy&, const API::Navigation&, WebProcessProxy& processInitiatingNavigation, const URL& sourceURL, BrowsingContextGroup&, WebProcessProxy::IsolatedProcessType, const WebCore::Site& mainFrameSite, ProcessSwapRequestedByClient, WebProcessProxy::LockdownMode, EnhancedSecurity, const FrameInfoData&, Ref<WebsiteDataStore>&&, const std::optional<InheritedSite>& backForwardInheritedSite);
+    void prepareProcessForNavigation(Ref<WebProcessProxy>&&, WebPageProxy&, SuspendedPageProxy*, ASCIILiteral reason, WebProcessProxy::IsolatedProcessType, const WebCore::Site&, const WebCore::Site& mainFrameSite, const API::Navigation&, WebProcessProxy::LockdownMode, EnhancedSecurity, LoadedWebArchive, Ref<WebsiteDataStore>&&, BrowsingContextGroup&, WebProcessProxy& sourceProcess, CompletionHandler<void(Ref<WebProcessProxy>&&, SuspendedPageProxy*, ASCIILiteral)>&&, unsigned previousAttemptsCount = 0);
+
+    Ref<WebProcessProxy> createNewWebProcess(WebsiteDataStore*, WebProcessProxy::LockdownMode, EnhancedSecurity, WebProcessProxy::EnableWebAssemblyDebugger = WebProcessProxy::EnableWebAssemblyDebugger::No, WebProcessProxy::IsPrewarmed = WebProcessProxy::IsPrewarmed::No, ProcessCrossOriginIsolation = ProcessCrossOriginIsolation::None, JSCOptionsForWebProcess = { });
+
+    RefPtr<WebProcessProxy> tryTakePrewarmedProcess(WebsiteDataStore&, WebProcessProxy::LockdownMode, EnhancedSecurity, const API::PageConfiguration&, ProcessCrossOriginIsolation);
+    void shutDownPrewarmedProcessesForWebsiteDataStore(WebsiteDataStore&);
 
     void initializeNewWebProcess(WebProcessProxy&, WebsiteDataStore*, WebProcessProxy::IsPrewarmed = WebProcessProxy::IsPrewarmed::No, WebProcessProxy::EnableWebAssemblyDebugger = WebProcessProxy::EnableWebAssemblyDebugger::No, JSCOptionsForWebProcess = { });
 
@@ -721,6 +757,7 @@ private:
 
 #if PLATFORM(MAC)
     static void colorPreferencesDidChangeCallback(CFNotificationCenterRef, void* observer, CFStringRef name, const void* postingObject, CFDictionaryRef userInfo);
+    static void preferredContentSizeCategoryDidChangeCallback(CFNotificationCenterRef, void* observer, CFStringRef name, const void* postingObject, CFDictionaryRef userInfo);
 #endif
 
 #if HAVE(POWERLOG_TASK_MODE_QUERY) && ENABLE(GPU_PROCESS)
@@ -765,7 +802,7 @@ private:
 #endif
 
 #if ENABLE(MODEL_PROCESS)
-    ModelProcessProxy& NODELETE ensureModelProcess();
+    NODELETE ModelProcessProxy& ensureModelProcess() LIFETIME_BOUND;
     void updateModelProcessAssertion();
     void terminateAllWebContentProcessesWithModelPlayers();
 #endif
@@ -775,7 +812,7 @@ private:
 
     void platformLoadResourceMonitorRuleList(CompletionHandler<void(RefPtr<WebCompiledContentRuleList>)>&&);
     void platformCompileResourceMonitorRuleList(const String& rulesText, CompletionHandler<void(RefPtr<WebCompiledContentRuleList>)>&&);
-    String NODELETE platformResourceMonitorRuleListSourceForTesting();
+    NODELETE String platformResourceMonitorRuleListSourceForTesting();
 #endif
 
     const Ref<API::ProcessPoolConfiguration> m_configuration;
@@ -789,7 +826,7 @@ private:
 
     HashMap<PAL::SessionID, WeakPtr<WebProcessProxy>> m_dummyProcessProxies; // Lightweight WebProcessProxy objects without backing process.
 
-    static WeakHashSet<WebProcessProxy>& NODELETE remoteWorkerProcesses();
+    NODELETE static WeakHashSet<WebProcessProxy>& remoteWorkerProcesses();
 
     std::optional<WebPreferencesStore> m_remoteWorkerPreferences;
     RefPtr<WebUserContentControllerProxy> m_userContentControllerForRemoteWorkers;
@@ -797,6 +834,26 @@ private:
 
 #if ENABLE(GPU_PROCESS)
     RefPtr<GPUProcessProxy> m_gpuProcess;
+#endif
+#if ENABLE(GPU_PROCESS) && PLATFORM(COCOA)
+    struct PrintProcessState {
+        PrintProcessState(WebProcessPool&, WebProcessProxy::LockdownMode);
+
+        RefPtr<WebProcessProxy> process;
+        RefPtr<WebsiteDataStore> dataStore;
+        RefPtr<ProcessThrottlerActivity> activity;
+        RefPtr<ProcessThrottlerActivity> inUseActivity;
+        WebProcessProxy::ShutdownPreventingScopeCounter::Token shutdownPreventingScope;
+        bool isReady { false };
+        Vector<CompletionHandler<void(WebProcessProxy*)>> readyCallbacks;
+        RunLoop::Timer idleTimer;
+        PrintProcessUseCounter useCounter;
+    };
+
+    PrintProcessState& printProcessState(WebProcessProxy::LockdownMode lockdownMode) LIFETIME_BOUND { return lockdownMode == WebProcessProxy::LockdownMode::Enabled ? m_lockdownPrintProcessState : m_printProcessState; }
+    void shutDownPrintProcess(WebProcessProxy::LockdownMode);
+    void printProcessDidDisconnect(WebProcessProxy&);
+    void printProcessUseCountDidChange(WebProcessProxy::LockdownMode);
 #endif
 #if ENABLE(MODEL_PROCESS)
     RefPtr<ModelProcessProxy> m_modelProcess;
@@ -828,6 +885,7 @@ private:
 
     bool m_alwaysUsesComplexTextCodePath { false };
     bool m_disableFontSubpixelAntialiasingForTesting { false };
+    Function<void(ProcessID, ProcessTerminationReason)> m_webProcessTerminationHandlerForTesting;
 
     Vector<String> m_fontAllowList;
 
@@ -846,35 +904,38 @@ private:
 #endif
 
 #if PLATFORM(MAC)
-    RetainPtr<NSObject> m_enhancedAccessibilityObserver;
-    RetainPtr<NSObject> m_automaticTextReplacementNotificationObserver;
-    RetainPtr<NSObject> m_automaticSpellingCorrectionNotificationObserver;
-    RetainPtr<NSObject> m_automaticQuoteSubstitutionNotificationObserver;
-    RetainPtr<NSObject> m_automaticDashSubstitutionNotificationObserver;
-    RetainPtr<NSObject> m_smartListsNotificationObserver;
-    RetainPtr<NSObject> m_accessibilityDisplayOptionsNotificationObserver;
-    RetainPtr<NSObject> m_scrollerStyleNotificationObserver;
-    RetainPtr<NSObject> m_deactivationObserver;
-    RetainPtr<NSObject> m_didChangeScreenParametersNotificationObserver;
+    const RetainPtr<NSObject> m_enhancedAccessibilityObserver;
+    const RetainPtr<NSObject> m_automaticTextReplacementNotificationObserver;
+    const RetainPtr<NSObject> m_automaticSpellingCorrectionNotificationObserver;
+    const RetainPtr<NSObject> m_automaticQuoteSubstitutionNotificationObserver;
+    const RetainPtr<NSObject> m_automaticDashSubstitutionNotificationObserver;
+    const RetainPtr<NSObject> m_smartListsNotificationObserver;
+    const RetainPtr<NSObject> m_accessibilityDisplayOptionsNotificationObserver;
+    const RetainPtr<NSObject> m_scrollerStyleNotificationObserver;
+    const RetainPtr<NSObject> m_deactivationObserver;
+    const RetainPtr<NSObject> m_didChangeScreenParametersNotificationObserver;
     bool m_smartListsEnabled { false };
 #if HAVE(SUPPORT_HDR_DISPLAY_APIS)
-    RetainPtr<NSObject> m_didBeginSuppressingHighDynamicRange;
-    RetainPtr<NSObject> m_didEndSuppressingHighDynamicRange;
+    const RetainPtr<NSObject> m_didBeginSuppressingHighDynamicRange;
+    const RetainPtr<NSObject> m_didEndSuppressingHighDynamicRange;
 #endif
 
     const UniqueRef<PerActivityStateCPUUsageSampler> m_perActivityStateCPUUsageSampler;
 #endif
 
 #if PLATFORM(IOS_FAMILY) && HAVE(SUPPORT_HDR_DISPLAY)
-    float m_currentEDRHeadroom { 1 };
+    HashMap<WebCore::PlatformDisplayID, float> m_currentEDRHeadrooms;
 #endif
 
 #if PLATFORM(COCOA)
     std::unique_ptr<WebCore::PowerSourceNotifier> m_powerSourceNotifier;
-    RetainPtr<NSObject> m_activationObserver;
-    RetainPtr<NSObject> m_accessibilityEnabledObserver;
-    RetainPtr<NSObject> m_applicationLaunchObserver;
-    RetainPtr<NSObject> m_finishedMobileAssetFontDownloadObserver;
+    const RetainPtr<NSObject> m_activationObserver;
+    const RetainPtr<NSObject> m_accessibilityEnabledObserver;
+#if PLATFORM(IOS) || PLATFORM(VISION)
+    const RetainPtr<NSObject> m_contentSizeCategoryObserver;
+#endif
+    const RetainPtr<NSObject> m_applicationLaunchObserver;
+    const RetainPtr<NSObject> m_finishedMobileAssetFontDownloadObserver;
 
     RetainPtr<WKProcessPoolWeakObserver> m_weakObserver;
 #endif
@@ -899,13 +960,19 @@ private:
     unsigned m_recentGPUProcessCrashCount { 0 };
 #endif
 
+#if ENABLE(GPU_PROCESS) && PLATFORM(COCOA)
+    Seconds m_printProcessIdleTimeout { 1_min };
+    PrintProcessState m_printProcessState;
+    PrintProcessState m_lockdownPrintProcessState;
+#endif
+
 #if ENABLE(MODEL_PROCESS)
     RunLoop::Timer m_resetModelProcessCrashCountTimer;
     unsigned m_recentModelProcessCrashCount { 0 };
 #endif
 
 #if PLATFORM(COCOA)
-    RetainPtr<NSMutableDictionary> m_bundleParameters;
+    const RetainPtr<NSMutableDictionary> m_bundleParameters;
 #endif
 
 #if ENABLE(GAMEPAD)
@@ -947,7 +1014,7 @@ private:
 
 #if PLATFORM(GTK) || PLATFORM(WPE)
     bool m_sandboxEnabled { false };
-    HashMap<CString, SandboxPermission> m_extraSandboxPaths;
+    HashMap<UTF8CString, SandboxPermission> m_extraSandboxPaths;
 
     Function<void(UserMessage&&, CompletionHandler<void(UserMessage&&)>&&)> m_userMessageHandler;
 
@@ -981,6 +1048,7 @@ private:
 #endif
 
     static bool s_useSeparateServiceWorkerProcess;
+    std::optional<bool> m_hasEnhancedSecurityDefaultOptOutEntitlementForTesting;
 
     HashSet<WebCore::RegistrableDomain> m_domainsWithUserInteraction;
     HashMap<TopFrameDomain, Vector<SubResourceDomain>> m_domainsWithCrossPageStorageAccessQuirk;
@@ -997,7 +1065,7 @@ private:
 #endif
 
 #if ENABLE(EXTENSION_CAPABILITIES)
-    RefPtr<ExtensionCapabilityGranter> m_extensionCapabilityGranter;
+    const RefPtr<ExtensionCapabilityGranter> m_extensionCapabilityGranter;
 #endif
 
 #if PLATFORM(IOS_FAMILY)
@@ -1006,13 +1074,15 @@ private:
 #if !USE(EXTENSIONKIT)
     String m_cachedWebContentTempDirectory;
 #endif
+    const RetainPtr<NSObject> m_screenDidConnectObserver;
+    const RetainPtr<NSObject> m_screenDidDisconnectObserver;
 #endif // PLATFORM(IOS_FAMILY)
 
 #if ENABLE(ADVANCED_PRIVACY_PROTECTIONS)
-    RefPtr<ListDataObserver> m_storageAccessUserAgentStringQuirksDataUpdateObserver;
-    RefPtr<ListDataObserver> m_storageAccessPromptQuirksDataUpdateObserver;
-    RefPtr<ListDataObserver> m_scriptTrackingPrivacyDataUpdateObserver;
-    RefPtr<ListDataObserver> m_consistentPrivacyQuirkDataUpdateObserver;
+    const RefPtr<ListDataObserver> m_storageAccessUserAgentStringQuirksDataUpdateObserver;
+    const RefPtr<ListDataObserver> m_storageAccessPromptQuirksDataUpdateObserver;
+    const RefPtr<ListDataObserver> m_scriptTrackingPrivacyDataUpdateObserver;
+    const RefPtr<ListDataObserver> m_consistentPrivacyQuirkDataUpdateObserver;
 #endif
 
     bool m_webProcessStateUpdatesForPageClientEnabled { false };
@@ -1050,7 +1120,7 @@ private:
 #endif
 
     bool m_hasReceivedAXRequestInUIProcess { false };
-    bool m_allowAXAuthenticationForTesting { false };
+    AXAuthenticationTestingMode m_axAuthenticationTestingMode { AXAuthenticationTestingMode::Default };
     bool m_suppressEDR { false };
 
     Seconds m_pltResourceDelayInterval { 100_ms };
@@ -1064,7 +1134,7 @@ private:
 template<typename T>
 void WebProcessPool::sendToAllProcesses(const T& message)
 {
-    for (auto& process : m_processes) {
+    for (auto& process : borrow(m_processes)) {
         if (process->canSendMessage())
             process->send(T(message), 0);
     }

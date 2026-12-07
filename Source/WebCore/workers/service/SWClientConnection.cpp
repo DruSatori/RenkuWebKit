@@ -84,11 +84,11 @@ void SWClientConnection::scheduleJob(ServiceWorkerOrClientIdentifier contextIden
 
 bool SWClientConnection::postTaskForJob(ServiceWorkerJobIdentifier jobIdentifier, IsJobComplete isJobComplete, Function<void(ServiceWorkerJob&)>&& task)
 {
-    ASSERT(isMainThread());
+    RELEASE_ASSERT(isMainThread());
 
     auto iterator = m_scheduledJobSources.find(jobIdentifier);
     if (iterator == m_scheduledJobSources.end()) {
-        LOG_ERROR("Job %s was not found", jobIdentifier.loggingString().utf8().data());
+        LOG_ERROR("Job %s was not found", makeUTF8CString(jobIdentifier.loggingString()));
         return false;
     }
     auto isPosted = dispatchToContextThreadIfNecessary(iterator->value, [jobIdentifier, task = WTF::move(task)] (ScriptExecutionContext& context) mutable {
@@ -135,15 +135,15 @@ static void postMessageToContainer(ScriptExecutionContext& context, MessageWithM
         container->postMessage(WTF::move(message), WTF::move(sourceData), sourceOrigin.securityOrigin());
 }
 
-void SWClientConnection::postMessageToServiceWorkerClient(ScriptExecutionContextIdentifier destinationContextIdentifier, MessageWithMessagePorts&& message, ServiceWorkerData&& sourceData, const SecurityOriginData& sourceOrigin)
+void SWClientConnection::dispatchMessageToServiceWorkerClient(ScriptExecutionContextIdentifier destinationContextIdentifier, MessageWithMessagePorts&& message, ServiceWorkerData&& sourceData, const SecurityOriginData& sourceOrigin, CompletionHandlerCallingScope&& messageDispatched)
 {
-    ASSERT(isMainThread());
+    RELEASE_ASSERT(isMainThread());
 
     if (RefPtr destinationDocument = Document::allDocumentsMap().get(destinationContextIdentifier)) {
         postMessageToContainer(*destinationDocument, WTF::move(message), WTF::move(sourceData), sourceOrigin);
         return;
     }
-    ScriptExecutionContext::postTaskTo(destinationContextIdentifier, [message = WTF::move(message), sourceData = WTF::move(sourceData).isolatedCopy(), sourceOrigin = sourceOrigin.isolatedCopy()](auto& context) mutable {
+    ScriptExecutionContext::postTaskTo(destinationContextIdentifier, [message = WTF::move(message), sourceData = WTF::move(sourceData).isolatedCopy(), sourceOrigin = sourceOrigin.isolatedCopy(), messageDispatched = WTF::move(messageDispatched)](auto& context) mutable {
         postMessageToContainer(context, WTF::move(message), WTF::move(sourceData), sourceOrigin);
     });
 }
@@ -156,7 +156,7 @@ static void forDedicatedAndSharedWorkers(NOESCAPE const Function<Function<void(S
 
 void SWClientConnection::updateRegistrationState(ServiceWorkerRegistrationIdentifier identifier, ServiceWorkerRegistrationState state, const std::optional<ServiceWorkerData>& serviceWorkerData)
 {
-    ASSERT(isMainThread());
+    RELEASE_ASSERT(isMainThread());
 
     for (auto& document : Document::allDocuments()) {
         if (RefPtr container = document->serviceWorkerContainer())
@@ -173,7 +173,7 @@ void SWClientConnection::updateRegistrationState(ServiceWorkerRegistrationIdenti
 
 void SWClientConnection::updateWorkerState(ServiceWorkerIdentifier identifier, ServiceWorkerState state)
 {
-    ASSERT(isMainThread());
+    RELEASE_ASSERT(isMainThread());
 
     for (auto& document : Document::allDocuments()) {
         if (RefPtr container = document->serviceWorkerContainer())
@@ -190,7 +190,7 @@ void SWClientConnection::updateWorkerState(ServiceWorkerIdentifier identifier, S
 
 void SWClientConnection::fireUpdateFoundEvent(ServiceWorkerRegistrationIdentifier identifier)
 {
-    ASSERT(isMainThread());
+    RELEASE_ASSERT(isMainThread());
 
     for (auto& document : Document::allDocuments()) {
         if (RefPtr container = document->serviceWorkerContainer())
@@ -207,7 +207,7 @@ void SWClientConnection::fireUpdateFoundEvent(ServiceWorkerRegistrationIdentifie
 
 void SWClientConnection::setRegistrationLastUpdateTime(ServiceWorkerRegistrationIdentifier identifier, WallTime lastUpdateTime)
 {
-    ASSERT(isMainThread());
+    RELEASE_ASSERT(isMainThread());
 
     for (auto& document : Document::allDocuments()) {
         if (RefPtr container = document->serviceWorkerContainer()) {
@@ -228,7 +228,7 @@ void SWClientConnection::setRegistrationLastUpdateTime(ServiceWorkerRegistration
 
 void SWClientConnection::setRegistrationUpdateViaCache(ServiceWorkerRegistrationIdentifier identifier, ServiceWorkerUpdateViaCache updateViaCache)
 {
-    ASSERT(isMainThread());
+    RELEASE_ASSERT(isMainThread());
 
     for (auto& document : Document::allDocuments()) {
         if (RefPtr container = document->serviceWorkerContainer()) {
@@ -278,7 +278,7 @@ static void updateController(ScriptExecutionContext& context, const std::optiona
 
 void SWClientConnection::notifyClientsOfControllerChange(const HashSet<ScriptExecutionContextIdentifier>& contextIdentifiers, std::optional<ServiceWorkerData>&& newController)
 {
-    ASSERT(isMainThread());
+    RELEASE_ASSERT(isMainThread());
     ASSERT(!contextIdentifiers.isEmpty());
 
     for (auto& clientIdentifier : contextIdentifiers) {
@@ -302,13 +302,13 @@ void SWClientConnection::notifyClientsOfControllerChange(const HashSet<ScriptExe
 
 void SWClientConnection::clearPendingJobs()
 {
-    ASSERT(isMainThread());
+    RELEASE_ASSERT(isMainThread());
 
     auto jobSources = WTF::move(m_scheduledJobSources);
     for (auto& keyValue : jobSources) {
         dispatchToContextThreadIfNecessary(keyValue.value, [identifier = keyValue.key] (auto& context) {
             if (RefPtr container = context.serviceWorkerContainer()) {
-                if (auto* job = container->job(identifier))
+                if (RefPtr job = container->job(identifier))
                     job->failedWithException(Exception { ExceptionCode::TypeError, "Internal error"_s });
             }
         });
@@ -327,7 +327,7 @@ void SWClientConnection::registerServiceWorkerClients()
 #if ENABLE(CONTENT_EXTENSIONS)
 void SWClientConnection::reportNetworkUsageToWorkerClient(ScriptExecutionContextIdentifier destinationContextIdentifier, uint64_t bytesTransferredOverNetworkDelta)
 {
-    ASSERT(isMainThread());
+    RELEASE_ASSERT(isMainThread());
 
     if (RefPtr destinationDocument = Document::allDocumentsMap().get(destinationContextIdentifier)) {
         if (RefPtr resourceMonitor = destinationDocument->resourceMonitorIfExists())

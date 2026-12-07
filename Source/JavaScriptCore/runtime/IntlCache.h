@@ -60,10 +60,23 @@ public:
 
     static void ensureLanguageChangeObserver();
 
-    Vector<char16_t, 32> getBestDateTimePattern(const CString& locale, std::span<const char16_t> skeleton, UErrorCode&);
-    Vector<char16_t, 32> getFieldDisplayName(const CString& locale, UDateTimePatternField, UDateTimePGDisplayWidth, UErrorCode&);
+    Vector<char16_t, 32> getBestDateTimePattern(const ASCIICString& locale, std::span<const char16_t> skeleton, UErrorCode&);
+    Vector<char16_t, 32> getFieldDisplayName(const ASCIICString& locale, UDateTimePatternField, UDateTimePGDisplayWidth, UErrorCode&);
 
     String canonicalizeUnicodeLocaleID(const String& languageTag);
+
+    struct LocaleWithoutOptions {
+        ASCIICString localeID;
+        String nonUnicodeExtensions;
+    };
+    const LocaleWithoutOptions* findCachedLocaleWithoutOptions(const String& tag) const
+    {
+        auto iterator = m_cachedLocalesWithoutOptions.find(tag);
+        if (iterator == m_cachedLocalesWithoutOptions.end())
+            return nullptr;
+        return &iterator->value;
+    }
+    void cacheLocaleWithoutOptions(const String& tag, const ASCIICString& localeID, const String& nonUnicodeExtensions);
 
     // The cache is reset only at the VM entry service scope; get and insert never check.
     RefPtr<const IntlDateTimeFormatImpl> findCachedDateTimeFormatImpl(const IntlDateTimeFormatImplKey& key)
@@ -93,7 +106,7 @@ private:
     static constexpr size_t dateTimeFormatImplCacheCapacity = 4;
     using DateTimeFormatImplCache = WTF::TinyLRUCache<IntlDateTimeFormatImplKey, RefPtr<const IntlDateTimeFormatImpl>, dateTimeFormatImplCacheCapacity>;
 
-    UDateTimePatternGenerator* getSharedPatternGenerator(const CString& locale, UErrorCode& status)
+    UDateTimePatternGenerator* getSharedPatternGenerator(const ASCIICString& locale, UErrorCode& status)
     {
         if (m_cachedDateTimePatternGenerator) {
             if (locale == m_cachedDateTimePatternGeneratorLocale)
@@ -102,11 +115,12 @@ private:
         return cacheSharedPatternGenerator(locale, status);
     }
 
-    UDateTimePatternGenerator* cacheSharedPatternGenerator(const CString& locale, UErrorCode&);
+    UDateTimePatternGenerator* cacheSharedPatternGenerator(const ASCIICString& locale, UErrorCode&);
 
     std::unique_ptr<UDateTimePatternGenerator, ICUDeleter<udatpg_close>> m_cachedDateTimePatternGenerator;
-    CString m_cachedDateTimePatternGeneratorLocale;
-    UncheckedKeyHashMap<String, String> m_cachedCanonicalizedLocaleIDs;
+    ASCIICString m_cachedDateTimePatternGeneratorLocale;
+    HashMap<String, String> m_cachedCanonicalizedLocaleIDs;
+    HashMap<String, LocaleWithoutOptions> m_cachedLocalesWithoutOptions;
 
     static std::atomic<uint64_t> s_languagesEpoch;
 

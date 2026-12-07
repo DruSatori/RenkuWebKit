@@ -29,15 +29,14 @@
 #include "CSSKeywordValue.h"
 #include "StylePrimitiveNumericTypes+DeprecatedCSSValueConversion.h"
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 // MARK: - Conversion
 
 auto DeprecatedCSSValueConversion<FontMetricsOverride>::operator()(const CSSValue& value) -> std::optional<FontMetricsOverride>
 {
     if (auto* keywordValue = dynamicDowncast<CSSKeywordValue>(value)) {
-        if (keywordValue->valueID() == CSSValueNormal)
+        if (keywordValue->valueID() == CSSValueID::Normal)
             return FontMetricsOverride { CSS::Keyword::Normal { } };
     }
 
@@ -48,5 +47,4 @@ auto DeprecatedCSSValueConversion<FontMetricsOverride>::operator()(const CSSValu
     return FontMetricsOverride { WTF::move(*percentage) };
 }
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

@@ -29,6 +29,7 @@
 #include <JavaScriptCore/EdenGCActivityCallback.h>
 #include <JavaScriptCore/FullGCActivityCallback.h>
 #include <JavaScriptCore/MarkedSpace.h>
+#include <wtf/ApproximateTime.h>
 #include <wtf/CheckedPtr.h>
 #include <wtf/MonotonicTime.h>
 #include <wtf/RefCountedAndCanMakeWeakPtr.h>
@@ -41,17 +42,21 @@ class Page;
 
 class ImminentlyScheduledWorkScope : public RefCounted<ImminentlyScheduledWorkScope> {
 public:
-    static Ref<ImminentlyScheduledWorkScope> create(OpportunisticTaskScheduler& scheduler)
+    enum class Source : bool { Timer, AnimationFrame };
+
+    static Ref<ImminentlyScheduledWorkScope> create(OpportunisticTaskScheduler& scheduler, Source source)
     {
-        return adoptRef(*new ImminentlyScheduledWorkScope(scheduler));
+        return adoptRef(*new ImminentlyScheduledWorkScope(scheduler, source));
     }
 
     ~ImminentlyScheduledWorkScope();
 
 private:
-    ImminentlyScheduledWorkScope(OpportunisticTaskScheduler&);
+    ImminentlyScheduledWorkScope(OpportunisticTaskScheduler&, Source);
 
     WeakPtr<OpportunisticTaskScheduler> m_scheduler;
+    Source m_source { Source::Timer };
+    MonotonicTime m_renderingUpdateTimestamp;
 };
 
 class OpportunisticTaskScheduler final : public RefCountedAndCanMakeWeakPtr<OpportunisticTaskScheduler> {
@@ -67,7 +72,7 @@ public:
     void rescheduleIfNeeded(MonotonicTime deadline);
     bool hasImminentlyScheduledWork() const { return m_imminentlyScheduledWorkCount; }
 
-    [[nodiscard]] Ref<ImminentlyScheduledWorkScope> NODELETE makeScheduledWorkScope();
+    [[nodiscard]] Ref<ImminentlyScheduledWorkScope> makeScheduledWorkScope(ImminentlyScheduledWorkScope::Source);
 
     class FullGCActivityCallback final : public JSC::FullGCActivityCallback {
     public:
@@ -82,6 +87,8 @@ public:
 
     private:
         FullGCActivityCallback(JSC::Heap&);
+
+        UniqueRef<RunLoopObserver> createRunLoopObserver();
 
         JSC::VM& m_vm;
         const UniqueRef<RunLoopObserver> m_runLoopObserver;
@@ -103,6 +110,8 @@ public:
     private:
         EdenGCActivityCallback(JSC::Heap&);
 
+        UniqueRef<RunLoopObserver> createRunLoopObserver();
+
         JSC::VM& m_vm;
         const UniqueRef<RunLoopObserver> m_runLoopObserver;
         JSC::HeapVersion m_version { 0 };
@@ -115,13 +124,21 @@ private:
     OpportunisticTaskScheduler(Page&);
     void runLoopObserverFired();
 
+    bool hasImminentlyScheduledTimer() const { return m_imminentlyScheduledTimerCount; }
+    bool hasImminentlyScheduledTimerFromRenderingUpdate(const Page&) const;
+
     bool isPageInactiveOrLoading() const;
 
     bool shouldAllowOpportunisticallyScheduledTasks() const;
 
     WeakPtr<Page> m_page;
     uint64_t m_imminentlyScheduledWorkCount { 0 };
+    uint64_t m_imminentlyScheduledTimerCount { 0 };
+    ApproximateTime m_lastImminentlyScheduledTimerTime;
+    MonotonicTime m_timerScopeRenderingUpdateTimestamp;
+    uint64_t m_timerScopesInRenderingUpdate { 0 };
     uint64_t m_runloopCountAfterBeingScheduled { 0 };
+    bool m_didWaitForTimer { false };
     MonotonicTime m_currentDeadline;
     const UniqueRef<RunLoopObserver> m_runLoopObserver;
 };

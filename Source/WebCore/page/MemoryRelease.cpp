@@ -67,6 +67,7 @@
 #include "WorkerGlobalScope.h"
 #include "WorkerThread.h"
 #include <JavaScriptCore/VM.h>
+#include <wtf/Borrow.h>
 #include <wtf/ResourceUsage.h>
 #include <wtf/SystemTracing.h>
 #include <wtf/text/MakeString.h>
@@ -96,14 +97,17 @@ static void releaseNoncriticalMemory(MaintainMemoryCache maintainMemoryCache)
         return document.get();
     });
 
-    for (auto& document : protectedDocuments) {
+    for (auto& document : borrow(protectedDocuments)) {
         document->asyncNodeDeletionQueue().deleteNodesNow();
         if (CheckedPtr renderView = document->renderView()) {
             LayoutIntegration::LineLayout::releaseCaches(*renderView);
             Layout::TextBreakingPositionCache::singleton().clear();
-            renderView->layoutContext().deleteDetachedRenderersNow();
-            renderView->layoutContext().deleteDetachedInlineContentNow();
+            CheckedRef layoutContext = renderView->layoutContext();
+            layoutContext->deleteDetachedRenderersNow();
+            layoutContext->deleteDetachedInlineContentNow();
         }
+        if (maintainMemoryCache == MaintainMemoryCache::No)
+            protect(document->cachedResourceLoader())->garbageCollectDocumentResources();
     }
 
     if (maintainMemoryCache == MaintainMemoryCache::No)
@@ -142,22 +146,26 @@ static void releaseCriticalMemory(Synchronous synchronous, MaintainBackForwardCa
         page.cookieJar().clearCache();
     });
 
-    auto allDocuments = Document::allDocuments();
-    auto protectedDocuments = WTF::map(allDocuments, [](auto& document) -> Ref<Document> {
-        return document.get();
-    });
-    for (auto& document : protectedDocuments) {
-        document->clearQuerySelectorAllResults();
-        document->styleScope().releaseMemory();
-        if (RefPtr fontSelector = document->fontSelectorIfExists())
-            fontSelector->emptyCaches();
-        protect(document->cachedResourceLoader())->garbageCollectDocumentResources();
+    {
+        // Iterate the documents in a scope so that we don't leave a pointer to them on the stack
+        // when we call GC later in this function.
+        auto allDocuments = Document::allDocuments();
+        auto protectedDocuments = WTF::map(allDocuments, [](auto& document) -> Ref<Document> {
+            return document.get();
+        });
+        for (auto& document : borrow(protectedDocuments)) {
+            document->clearQuerySelectorResults();
+            document->styleScope().releaseMemory();
+            if (RefPtr fontSelector = document->fontSelectorIfExists())
+                fontSelector->emptyCaches();
+            protect(document->cachedResourceLoader())->garbageCollectDocumentResources();
 
-        if (RefPtr pluginDocument = dynamicDowncast<PluginDocument>(document))
-            pluginDocument->releaseMemory();
+            if (RefPtr pluginDocument = dynamicDowncast<PluginDocument>(document))
+                pluginDocument->releaseMemory();
 
-        if (RefPtr localFrame = document->frame())
-            protect(localFrame->editor())->releaseMemory();
+            if (RefPtr editor = document->editorIfExists())
+                editor->releaseMemory();
+        }
     }
 
     if (synchronous == Synchronous::Yes)
@@ -252,7 +260,7 @@ void logMemoryStatistics(LogMemoryStatisticsReason reason)
     RELEASE_LOG(MemoryPressure, "WebKit memory usage statistics at time of %" PUBLIC_LOG_STRING ":", description.characters());
     RELEASE_LOG(MemoryPressure, "Websam state: %" PUBLIC_LOG_STRING, MemoryPressureHandler::processStateDescription().characters());
     auto stats = PerformanceLogging::memoryUsageStatistics(ShouldIncludeExpensiveComputations::Yes);
-    for (auto& [key, val] : stats)
+    for (auto& [key, val] : borrow(stats))
         RELEASE_LOG(MemoryPressure, "%" PUBLIC_LOG_STRING ": %zu", key.characters(), val);
 
 #if PLATFORM(COCOA)
@@ -267,7 +275,7 @@ void logMemoryStatistics(LogMemoryStatisticsReason reason)
         String tagName = displayNameForVMTag(i);
         if (!tagName)
             tagName = makeString("Tag "_s, i);
-        RELEASE_LOG(MemoryPressure, "  %" PUBLIC_LOG_STRING ": %lu MB in %zu regions", tagName.latin1().data(), dirty / MB, pages[i].regionCount);
+        RELEASE_LOG(MemoryPressure, "  %" PUBLIC_LOG_STRING ": %lu MB in %zu regions", makeUTF8CString(tagName), dirty / MB, pages[i].regionCount);
     }
 
     bool shouldLogJavaScriptObjectCounts = os_variant_allows_internal_security_policies("com.apple.WebKit");

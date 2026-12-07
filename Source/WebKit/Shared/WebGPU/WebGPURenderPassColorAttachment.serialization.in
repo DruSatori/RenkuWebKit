@@ -22,11 +22,11 @@
 
 #if ENABLE(GPU_PROCESS)
 [AdditionalEncoder=StreamConnectionEncoder] struct WebKit::WebGPU::RenderPassColorAttachment {
-    WebKit::WebGPUIdentifier view
-    std::optional<WebCore::WebGPU::IntegerCoordinate> depthSlice
-    std::optional<WebKit::WebGPUIdentifier> resolveTarget
+    Variant<WebKit::WebGPUTextureViewIdentifier, WebKit::WebGPUTextureIdentifier> view
+    std::optional<uint32_t> depthSlice
+    std::optional<Variant<WebKit::WebGPUTextureViewIdentifier, WebKit::WebGPUTextureIdentifier>> resolveTarget
 
     std::optional<WebKit::WebGPU::Color> clearValue
-    WebCore::WebGPU::LoadOp loadOp
-    WebCore::WebGPU::StoreOp storeOp
+    ::WebGPU::LoadOp loadOp
+    ::WebGPU::StoreOp storeOp
 }

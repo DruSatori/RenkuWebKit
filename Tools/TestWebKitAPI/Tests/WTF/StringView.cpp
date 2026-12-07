@@ -41,6 +41,46 @@ StringView stringViewFromUTF8(String& ref, const char* characters)
     return ref;
 }
 
+TEST(WTF, StringViewASCII)
+{
+    // Null StringView.
+    EXPECT_STREQ("", makeLossyASCIICString(StringView()).data());
+
+    // Empty StringView.
+    EXPECT_STREQ("", makeLossyASCIICString(emptyStringView()).data());
+
+    // 8-bit StringView.
+    String eightBit("foobar"_s);
+    EXPECT_STREQ("foobar", makeLossyASCIICString(StringView(eightBit)).data());
+
+    // Substring, to check the view's own length is used rather than the underlying string's.
+    EXPECT_STREQ("oob", makeLossyASCIICString(StringView(eightBit).substring(1, 3)).data());
+
+    // Characters outside 0x20..0x7E become '?', in both 8-bit and 16-bit views.
+    String backingStore;
+    EXPECT_STREQ("caf?", makeLossyASCIICString(stringViewFromUTF8(backingStore, "caf\xC3\xA9")).data());
+    EXPECT_STREQ("caf?", makeLossyASCIICString(stringViewFromUTF8(backingStore, "caf\xE6\xBC\xA2")).data());
+    String withTab("a\tb"_s);
+    EXPECT_STREQ("a?b", makeLossyASCIICString(StringView(withTab)).data());
+    constexpr std::array<Latin1Character, 6> edges8 { 0, ' ', '~', 0x7F, 0x80, 0xFF };
+    EXPECT_EQ("? ~???"_s, makeLossyASCIICString(StringView(std::span { edges8 })));
+    constexpr std::array<char16_t, 6> edges16 { 0, ' ', '~', 0x7F, 0xFF, 0xD800 };
+    EXPECT_EQ("? ~???"_s, makeLossyASCIICString(StringView(std::span { edges16 })));
+}
+
+TEST(WTF, StringViewLatin1)
+{
+    EXPECT_FALSE(makeLatin1CString(StringView()).isNull());
+    EXPECT_TRUE(makeLatin1CString(StringView()).span().empty());
+    EXPECT_FALSE(makeLatin1CString(emptyStringView()).isNull());
+    EXPECT_TRUE(makeLatin1CString(emptyStringView()).span().empty());
+
+    constexpr std::array<Latin1Character, 5> latin1 { 'a', 0, 0x7F, 0xE9, 0xFF };
+    EXPECT_TRUE(equalSpans(std::span { latin1 }, makeLatin1CString(StringView(std::span { latin1 })).span()));
+    constexpr std::array<char16_t, 5> latin1In16Bit { 'a', 0, 0x7F, 0xE9, 0xFF };
+    EXPECT_TRUE(equalSpans(std::span { latin1 }, makeLatin1CString(StringView(std::span { latin1In16Bit })).span()));
+}
+
 TEST(WTF, StringViewStartsWithEmptyVsNull)
 {
     StringView nullView;
@@ -236,6 +276,30 @@ TEST(WTF, StringViewIterators)
         StringView(b.span<char16_t>().subspan(3, 3)) }));
 }
 
+TEST(WTF, StringViewCodePointCount)
+{
+    EXPECT_EQ(StringView().codePointCount(), 0u);
+    EXPECT_EQ(emptyStringView().codePointCount(), 0u);
+    EXPECT_EQ(StringView("webkit"_s).codePointCount(), 6u);
+
+    auto codePointCount = [](std::vector<char16_t> input) {
+        StringBuilder builder;
+        build(builder, WTF::move(input));
+        return StringView(builder.toString()).codePointCount();
+    };
+
+    EXPECT_EQ(codePointCount({ 'a', 0x00E9, 0x4E2D }), 3u);
+    EXPECT_EQ(codePointCount({ 0xD800, 0xDD55 }), 1u);
+    EXPECT_EQ(codePointCount({ 'a', 0xD800, 0xDD55, 'b', 0xD83D, 0xDE00 }), 4u);
+    EXPECT_EQ(codePointCount({ 0xD800 }), 1u);
+    EXPECT_EQ(codePointCount({ 0xDD55 }), 1u);
+    EXPECT_EQ(codePointCount({ 0xD800, 'a' }), 2u);
+    EXPECT_EQ(codePointCount({ 'a', 0xDD55, 'b' }), 3u);
+    EXPECT_EQ(codePointCount({ 'a', 0xD800 }), 2u);
+    EXPECT_EQ(codePointCount({ 0xDD55, 0xD800 }), 2u);
+    EXPECT_EQ(codePointCount({ 0xD800, 0xD800, 0xDD55 }), 2u);
+}
+
 static Vector<String> vectorFromSplitResult(const StringView::SplitResult& substrings)
 {
     Vector<String> result;
@@ -250,7 +314,7 @@ TEST(WTF, StringViewSplitEmptyAndNullStrings)
     auto splitResult = a.split('b');
     EXPECT_TRUE(splitResult.begin() == splitResult.end());
 
-    a = { String { } };
+    a = nullString();
     splitResult = a.split('b');
     EXPECT_TRUE(splitResult.begin() == splitResult.end());
 
@@ -269,32 +333,32 @@ TEST(WTF, StringViewSplitBasic)
     Vector<String> expected({ "his is a sentence."_s });
     ASSERT_EQ(expected.size(), actual.size());
     for (size_t i = 0; i < actual.size(); ++i)
-        EXPECT_STREQ(expected[i].utf8().data(), actual[i].utf8().data()) << "Vectors differ at index " << i;
+        EXPECT_EQ(expected[i], actual[i]) << "Vectors differ at index " << i;
 
     actual = vectorFromSplitResult(a.split('.'));
     expected = { "This is a sentence"_s };
     ASSERT_EQ(expected.size(), actual.size());
     for (size_t i = 0; i < actual.size(); ++i)
-        EXPECT_STREQ(expected[i].utf8().data(), actual[i].utf8().data()) << "Vectors differ at index " << i;
+        EXPECT_EQ(expected[i], actual[i]) << "Vectors differ at index " << i;
 
     actual = vectorFromSplitResult(a.split('a'));
     expected = { "This is "_s, " sentence."_s };
     ASSERT_EQ(expected.size(), actual.size());
     for (size_t i = 0; i < actual.size(); ++i)
-        EXPECT_STREQ(expected[i].utf8().data(), actual[i].utf8().data()) << "Vectors differ at index " << i;
+        EXPECT_EQ(expected[i], actual[i]) << "Vectors differ at index " << i;
 
     actual = vectorFromSplitResult(a.split(' '));
     expected = { "This"_s, "is"_s, "a"_s, "sentence."_s };
     ASSERT_EQ(expected.size(), actual.size());
     for (size_t i = 0; i < actual.size(); ++i)
-        EXPECT_STREQ(expected[i].utf8().data(), actual[i].utf8().data()) << "Vectors differ at index " << i;
+        EXPECT_EQ(expected[i], actual[i]) << "Vectors differ at index " << i;
 
     // Non-existent separator
     actual = vectorFromSplitResult(a.split('z'));
     expected = { "This is a sentence."_s };
     ASSERT_EQ(expected.size(), actual.size());
     for (size_t i = 0; i < actual.size(); ++i)
-        EXPECT_STREQ(expected[i].utf8().data(), actual[i].utf8().data()) << "Vectors differ at index " << i;
+        EXPECT_EQ(expected[i], actual[i]) << "Vectors differ at index " << i;
 }
 
 TEST(WTF, StringViewSplitWithConsecutiveSeparators)
@@ -306,13 +370,13 @@ TEST(WTF, StringViewSplitWithConsecutiveSeparators)
     Vector<String> expected({ "This"_s, "is"_s, "a"_s, "sentence."_s });
     ASSERT_EQ(expected.size(), actual.size());
     for (size_t i = 0; i < actual.size(); ++i)
-        EXPECT_STREQ(expected[i].utf8().data(), actual[i].utf8().data()) << "Vectors differ at index " << i;
+        EXPECT_EQ(expected[i], actual[i]) << "Vectors differ at index " << i;
 
     actual = vectorFromSplitResult(a.splitAllowingEmptyEntries(' '));
     expected = { ""_s, "This"_s, ""_s, ""_s, ""_s, ""_s, "is"_s, ""_s, "a"_s, ""_s, ""_s, ""_s, ""_s, ""_s, ""_s, "sentence."_s, ""_s };
     ASSERT_EQ(expected.size(), actual.size());
     for (size_t i = 0; i < actual.size(); ++i)
-        EXPECT_STREQ(expected[i].utf8().data(), actual[i].utf8().data()) << "Vectors differ at index " << i;
+        EXPECT_EQ(expected[i], actual[i]) << "Vectors differ at index " << i;
 }
 
 TEST(WTF, StringViewEqualBasic)
@@ -1078,6 +1142,142 @@ TEST(WTF, StringViewCodePointAtNUL)
     StringView view(std::span<const UChar> { data });
     ASSERT_EQ(view.codePointAt(0), 0u);
     ASSERT_EQ(view.codePointAt(1), 0xD800u);
+}
+
+TEST(WTF, StringViewPrecomposedCharacter)
+{
+    std::array<char16_t, 2> eWithAcute { u'e', 0x0301 };
+    EXPECT_EQ(StringView { std::span<const char16_t> { eWithAcute } }.precomposedCharacter(), 0x00E9u);
+
+    std::array<char16_t, 3> eWithDotBelowAndCircumflex { u'e', 0x0323, 0x0302 };
+    EXPECT_EQ(StringView { std::span<const char16_t> { eWithDotBelowAndCircumflex } }.precomposedCharacter(), 0x1EC7u);
+
+    // Canonical reordering puts the dot below first, so the other mark order composes to the same character.
+    std::array<char16_t, 3> eWithCircumflexAndDotBelow { u'e', 0x0302, 0x0323 };
+    EXPECT_EQ(StringView { std::span<const char16_t> { eWithCircumflexAndDotBelow } }.precomposedCharacter(), 0x1EC7u);
+
+    std::array<char16_t, 2> hangulJamo { 0x1100, 0x1161 };
+    EXPECT_EQ(StringView { std::span<const char16_t> { hangulJamo } }.precomposedCharacter(), 0xAC00u);
+
+    // U+11099 U+110BA composes to U+1109A, which needs both code units of the result buffer.
+    std::array<char16_t, 4> kaithi { 0xD804, 0xDC99, 0xD804, 0xDCBA };
+    EXPECT_EQ(StringView { std::span<const char16_t> { kaithi } }.precomposedCharacter(), 0x1109Au);
+}
+
+TEST(WTF, StringViewPrecomposedCharacterNone)
+{
+    EXPECT_EQ(StringView { "e"_s }.precomposedCharacter(), std::nullopt);
+    EXPECT_EQ(StringView { "abc"_s }.precomposedCharacter(), std::nullopt);
+
+    std::array<char16_t, 1> precomposed { 0x00E9 };
+    EXPECT_EQ(StringView { std::span<const char16_t> { precomposed } }.precomposedCharacter(), std::nullopt);
+
+    // A single code point is not a sequence, even when NFC changes it.
+    std::array<char16_t, 1> angstromSign { 0x212B };
+    EXPECT_EQ(StringView { std::span<const char16_t> { angstromSign } }.precomposedCharacter(), std::nullopt);
+
+    std::array<char16_t, 2> emoji { 0xD83D, 0xDE00 };
+    EXPECT_EQ(StringView { std::span<const char16_t> { emoji } }.precomposedCharacter(), std::nullopt);
+
+    std::array<char16_t, 2> ideographWithGrave { 0x4E00, 0x0300 };
+    EXPECT_EQ(StringView { std::span<const char16_t> { ideographWithGrave } }.precomposedCharacter(), std::nullopt);
+
+    // NFC gives U+0229 U+0301, two code points that fit in the result buffer.
+    std::array<char16_t, 3> eWithCedillaAndAcute { u'e', 0x0327, 0x0301 };
+    EXPECT_EQ(StringView { std::span<const char16_t> { eWithCedillaAndAcute } }.precomposedCharacter(), std::nullopt);
+
+    // NFC gives three code units, which overflows the result buffer.
+    std::array<char16_t, 6> threeLetters { u'e', 0x0301, u'e', 0x0301, u'e', 0x0301 };
+    EXPECT_EQ(StringView { std::span<const char16_t> { threeLetters } }.precomposedCharacter(), std::nullopt);
+}
+
+TEST(WTF, StringViewHasUnpairedSurrogate)
+{
+    auto hasUnpairedSurrogate16 = [](std::initializer_list<char16_t> characters) {
+        return hasUnpairedSurrogate(StringView { std::span { characters.begin(), characters.size() } });
+    };
+
+    EXPECT_FALSE(hasUnpairedSurrogate({ }));
+    EXPECT_FALSE(hasUnpairedSurrogate("abc"_s));
+    EXPECT_FALSE(hasUnpairedSurrogate16({ 'a', 0x4E00, 0xD83D, 0xDE00 }));
+    EXPECT_TRUE(hasUnpairedSurrogate16({ 0xD800 }));
+    EXPECT_TRUE(hasUnpairedSurrogate16({ 0xDC00 }));
+    EXPECT_TRUE(hasUnpairedSurrogate16({ 0xDC00, 0xD800 }));
+    EXPECT_TRUE(hasUnpairedSurrogate16({ 0xD800, 0xD800, 0xDC00 }));
+
+    // Long enough for simdutf's vectorized paths, with surrogates around their block boundaries.
+    for (size_t position : { 0, 15, 16, 31, 32, 63, 64, 98 }) {
+        Vector<char16_t> characters(FillWith { }, 100, u'a');
+        characters[position] = 0xD800;
+        EXPECT_TRUE(hasUnpairedSurrogate(StringView { characters.span() }));
+        characters[position + 1] = 0xDC00;
+        EXPECT_FALSE(hasUnpairedSurrogate(StringView { characters.span() }));
+        characters[position] = 'a';
+        EXPECT_TRUE(hasUnpairedSurrogate(StringView { characters.span() }));
+    }
+}
+
+TEST(WTF, StringViewUTF8Length)
+{
+    EXPECT_EQ(0u, utf8Length({ }));
+    EXPECT_EQ(0u, utf8Length(emptyStringView()));
+    EXPECT_EQ(3u, utf8Length("abc"_s));
+
+    std::array<Latin1Character, 4> latin1 { 'a', 0x80, 0xB6, 0xFF };
+    StringView latin1View { std::span<const Latin1Character> { latin1 } };
+    EXPECT_EQ(7u, utf8Length(latin1View));
+    EXPECT_EQ(makeUTF8CString(latin1View).length(), utf8Length(latin1View));
+
+    // A surrogate pair, then unpaired surrogates, which each become a three-byte U+FFFD.
+    std::array<char16_t, 9> utf16 { u'a', 0xB6, 0x2603, 0xD83D, 0xDE00, 0xD800, u'b', 0xDC00, 0xD800 };
+    StringView utf16View { std::span<const char16_t> { utf16 } };
+    EXPECT_EQ(20u, utf8Length(utf16View));
+    for (unsigned start = 0; start <= utf16View.length(); ++start) {
+        for (unsigned length = 0; start + length <= utf16View.length(); ++length) {
+            auto substring = utf16View.substring(start, length);
+            EXPECT_EQ(makeUTF8CString(substring).length(), utf8Length(substring));
+        }
+    }
+
+    // Long enough for simdutf's vectorized paths, with the interesting character around their block boundaries.
+    for (size_t position : { 0, 15, 16, 17, 31, 32, 63, 64, 99 }) {
+        for (char16_t character : { 0xB6, 0x2603, 0xD800, 0xDC00 }) {
+            Vector<char16_t> characters(FillWith { }, 100, u'a');
+            characters[position] = character;
+            StringView view { characters.span() };
+            EXPECT_EQ(makeUTF8CString(view).length(), utf8Length(view));
+        }
+    }
+}
+
+TEST(WTF, StringViewConvertToUTF8)
+{
+    auto expectSameAsUTF8CString = [](StringView view) {
+        Vector<char8_t> buffer(utf8Length(view));
+        convertToUTF8(view, buffer.mutableSpan());
+        EXPECT_EQ(Vector<char8_t> { makeUTF8CString(view).span() }, buffer);
+    };
+
+    expectSameAsUTF8CString({ });
+    expectSameAsUTF8CString("abc"_s);
+
+    std::array<Latin1Character, 4> latin1 { 'a', 0x80, 0xB6, 0xFF };
+    expectSameAsUTF8CString(std::span<const Latin1Character> { latin1 });
+
+    std::array<char16_t, 9> utf16 { u'a', 0xB6, 0x2603, 0xD83D, 0xDE00, 0xD800, u'b', 0xDC00, 0xD800 };
+    StringView utf16View { std::span<const char16_t> { utf16 } };
+    for (unsigned start = 0; start <= utf16View.length(); ++start) {
+        for (unsigned length = 0; start + length <= utf16View.length(); ++length)
+            expectSameAsUTF8CString(utf16View.substring(start, length));
+    }
+
+    for (size_t position : { 0, 15, 16, 17, 31, 32, 63, 64, 99 }) {
+        for (char16_t character : { 0xB6, 0x2603, 0xD800, 0xDC00 }) {
+            Vector<char16_t> characters(FillWith { }, 100, u'a');
+            characters[position] = character;
+            expectSameAsUTF8CString(characters.span());
+        }
+    }
 }
 
 } // namespace TestWebKitAPI

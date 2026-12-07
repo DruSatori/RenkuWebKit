@@ -32,11 +32,9 @@
 #include "RenderSVGShape.h"
 #include "SVGElementTypeHelpers.h"
 #include "SVGGeometryElement.h"
-#include "SVGInlineTextBox.h"
 #include "SVGNames.h"
 #include "SVGPathElement.h"
 #include "SVGPathFromElement.h"
-#include "SVGRootInlineBox.h"
 #include "SVGTextPathElement.h"
 #include "Settings.h"
 #include "StyleTransformResolver.h"
@@ -47,7 +45,7 @@ namespace WebCore {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(RenderSVGTextPath);
 
-RenderSVGTextPath::RenderSVGTextPath(SVGTextPathElement& element, Style::ComputedStyle&& style)
+RenderSVGTextPath::RenderSVGTextPath(SVGTextPathElement& element, UniqueRef<Style::ComputedStyle>&& style)
     : RenderSVGInline(Type::SVGTextPath, element, WTF::move(style))
 {
     ASSERT(isRenderSVGTextPath());
@@ -62,12 +60,24 @@ SVGTextPathElement& RenderSVGTextPath::textPathElement() const
 
 RefPtr<SVGGeometryElement> RenderSVGTextPath::targetElement() const
 {
-    auto target = SVGURIReference::targetElementFromIRIString(textPathElement().href(), protect(textPathElement())->treeScopeForSVGReferences());
+    auto target = SVGURIReference::targetElementFromIRIString(textPathElement().href(), protect(textPathElement().treeScopeForSVGReferences()));
     return dynamicDowncast<SVGGeometryElement>(WTF::move(target.element));
+}
+
+bool RenderSVGTextPath::usesPathAttribute() const
+{
+    // Spec: 'href' is used only when the 'path' attribute produced no path segments at all.
+    // https://w3c.github.io/svgwg/svg2-draft/text.html#TextPathElementPathAttribute
+    return !protect(textPathElement())->byteStreamForPathAttribute().isEmpty();
 }
 
 Path RenderSVGTextPath::layoutPath() const
 {
+    // Inline path data is already in the <text> element's user space, so unlike the
+    // referenced-element case below it takes no supplemental transform.
+    if (usesPathAttribute())
+        return protect(textPathElement())->pathForPathAttribute();
+
     RefPtr element = targetElement();
     if (!is<SVGGeometryElement>(element))
         return { };
@@ -80,8 +90,7 @@ Path RenderSVGTextPath::layoutPath() const
     // system due to a possible transform attribute on the current 'text' element.
     // http://www.w3.org/TR/SVG/text.html#TextPathElement
     if (CheckedPtr shapeRenderer = dynamicDowncast<RenderSVGShape>(element->renderer())) {
-        auto transform = shapeRenderer->computeRendererTransform();
-        if (!transform.isIdentity())
+        if (auto transform = shapeRenderer->computeUserSpaceTransform(); !transform.isIdentity())
             path.transform(transform);
         return path;
     }
@@ -93,6 +102,11 @@ Path RenderSVGTextPath::layoutPath() const
 const SVGLengthValue& RenderSVGTextPath::startOffset() const
 {
     return textPathElement().startOffset();
+}
+
+bool RenderSVGTextPath::isLayoutPathReversed() const
+{
+    return protect(textPathElement())->side() == SVGTextPathSideRight;
 }
 
 }

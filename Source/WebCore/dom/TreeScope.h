@@ -70,17 +70,23 @@ class TreeScope : public NoVirtualDestructorBase {
     friend class Document;
 
 public:
-    TreeScope* parentTreeScope() const { return m_parentTreeScope; }
+    TreeScope* parentTreeScope() const { return m_parentTreeScope.get(); }
     void setParentTreeScope(TreeScope&);
 
-    WEBCORE_EXPORT void NODELETE ref() const;
+    NODELETE WEBCORE_EXPORT void ref() const;
     WEBCORE_EXPORT void deref() const;
 
-    Element* NODELETE focusedElementInScope();
-    Element* pointerLockElement() const;
+    uint32_t checkedPtrCount() const;
+    uint32_t checkedPtrCountWithoutThreadCheck() const;
+    NODELETE void incrementCheckedPtrCount() const;
+    NODELETE void decrementCheckedPtrCount() const;
+    void setDidBeginCheckedPtrDeletion();
+
+    NODELETE Element* focusedElementInScope();
+    NODELETE Element* pointerLockElement() const;
 
     void setCustomElementRegistry(RefPtr<CustomElementRegistry>&&);
-    CustomElementRegistry* customElementRegistry() const { return m_customElementRegistry.get(); }
+    CustomElementRegistry* customElementRegistry() const LIFETIME_BOUND { return m_customElementRegistry.get(); }
 
     WEBCORE_EXPORT RefPtr<Element> getElementById(const AtomString&) const;
     WEBCORE_EXPORT RefPtr<Element> getElementById(const String&) const;
@@ -98,14 +104,14 @@ public:
     void addElementByName(const AtomString&, Element&);
     void removeElementByName(const AtomString&, Element&);
 
-    Document& NODELETE documentScope() const { return m_documentScope.get(); }
+    NODELETE Document& documentScope() const { return m_documentScope.get(); }
     static constexpr ptrdiff_t documentScopeMemoryOffset() { return OBJECT_OFFSETOF(TreeScope, m_documentScope); }
 
     // https://dom.spec.whatwg.org/#retarget
-    Ref<Node> NODELETE retargetToScope(Node&) const;
+    NODELETE Ref<Node> retargetToScope(Node&) const;
 
-    WEBCORE_EXPORT Node* NODELETE ancestorNodeInThisScope(Node*) const;
-    WEBCORE_EXPORT Element* NODELETE ancestorElementInThisScope(Element*) const;
+    NODELETE WEBCORE_EXPORT Node* ancestorNodeInThisScope(Node*) const;
+    NODELETE WEBCORE_EXPORT Element* ancestorElementInThisScope(Element*) const;
 
     void addImageMap(HTMLMapElement&, const AtomString& name, const AtomString& id);
     void removeImageMap(HTMLMapElement&, const AtomString& name, const AtomString& id);
@@ -130,17 +136,17 @@ public:
     // Anchor name matching is case sensitive in strict mode and not case sensitive in
     // quirks mode for historical compatibility reasons.
     RefPtr<Element> findAnchor(StringView name);
-    bool NODELETE isMatchingAnchor(HTMLAnchorElement&, StringView name);
+    NODELETE bool isMatchingAnchor(HTMLAnchorElement&, StringView name);
 
     inline ContainerNode& rootNode() const; // Defined in TreeScopeInlines.h
 
     inline IdTargetObserverRegistry& idTargetObserverRegistry();
-    IdTargetObserverRegistry* idTargetObserverRegistryIfExists() { return m_idTargetObserverRegistry.get(); }
+    IdTargetObserverRegistry* idTargetObserverRegistryIfExists() LIFETIME_BOUND { return m_idTargetObserverRegistry.get(); }
 
     RadioButtonGroups& radioButtonGroups();
 
     JSC::JSValue adoptedStyleSheetWrapper(JSDOMGlobalObject&);
-    std::span<const Ref<CSSStyleSheet>> NODELETE adoptedStyleSheets() const;
+    NODELETE std::span<const Ref<CSSStyleSheet>> adoptedStyleSheets() const;
     ExceptionOr<void> setAdoptedStyleSheets(Vector<Ref<CSSStyleSheet>>&&);
 
     void addSVGResource(const AtomString& id, LegacyRenderSVGResourceContainer&);
@@ -178,7 +184,7 @@ private:
 
     const CheckedRef<ContainerNode> m_rootNode;
     std::reference_wrapper<Document> m_documentScope;
-    TreeScope* m_parentTreeScope;
+    CheckedPtr<TreeScope> m_parentTreeScope;
 
     RefPtr<CustomElementRegistry> m_customElementRegistry;
 
@@ -188,14 +194,14 @@ private:
     std::unique_ptr<TreeScopeOrderedMap> m_imagesByUsemap;
     std::unique_ptr<TreeScopeOrderedMap> m_labelsByForAttribute;
 
-    std::unique_ptr<IdTargetObserverRegistry> m_idTargetObserverRegistry;
+    const std::unique_ptr<IdTargetObserverRegistry> m_idTargetObserverRegistry;
 
-    std::unique_ptr<RadioButtonGroups> m_radioButtonGroups;
-    RefPtr<CSSStyleSheetObservableArray> m_adoptedStyleSheets;
+    const std::unique_ptr<RadioButtonGroups> m_radioButtonGroups;
+    const RefPtr<CSSStyleSheetObservableArray> m_adoptedStyleSheets;
 
-    std::unique_ptr<SVGResourcesMap> m_svgResourcesMap;
+    const std::unique_ptr<SVGResourcesMap> m_svgResourcesMap;
 };
 
-TreeScope* NODELETE commonTreeScope(Node*, Node*);
+NODELETE TreeScope* commonTreeScope(Node*, Node*);
 
 } // namespace WebCore

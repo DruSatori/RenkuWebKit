@@ -31,18 +31,16 @@
 #include "RemoteGPUProxy.h"
 #include "RemoteTextureProxy.h"
 #include "RemoteXRSubImageMessages.h"
-#include "WebGPUConvertToBackingContext.h"
-#include <WebCore/ImageBuffer.h>
-#include <WebCore/WebGPUTextureFormat.h>
+#include <WebCore/WebGPUCppAPI.h>
 
 namespace WebKit::WebGPU {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(RemoteXRSubImageProxy);
 
-RemoteXRSubImageProxy::RemoteXRSubImageProxy(Ref<RemoteGPUProxy>&& parent, ConvertToBackingContext& convertToBackingContext, WebGPUIdentifier identifier)
+RemoteXRSubImageProxy::RemoteXRSubImageProxy(RemoteDeviceProxy& device, WebGPUXRSubImageIdentifier identifier)
     : m_backing(identifier)
-    , m_convertToBackingContext(convertToBackingContext)
-    , m_parent(WTF::move(parent))
+    , m_parent(device.root())
+    , m_device(device)
 {
 }
 
@@ -52,39 +50,39 @@ RemoteXRSubImageProxy::~RemoteXRSubImageProxy()
     UNUSED_VARIABLE(sendResult);
 }
 
-RefPtr<WebCore::WebGPU::Texture> RemoteXRSubImageProxy::colorTexture()
+RefPtr<::WebGPU::Texture> RemoteXRSubImageProxy::colorTexture()
 {
     if (m_currentTexture)
         return m_currentTexture;
 
-    auto identifier = WebGPUIdentifier::generate();
+    auto identifier = WebGPUTextureIdentifier::generate();
     auto sendResult = send(Messages::RemoteXRSubImage::GetColorTexture(identifier));
     if (sendResult != IPC::Error::NoError)
         return nullptr;
 
-    lazyInitialize(m_currentTexture, RemoteTextureProxy::create(protect(root()), m_convertToBackingContext, identifier));
+    lazyInitialize(m_currentTexture, RemoteTextureProxy::create(m_device, identifier));
     return m_currentTexture;
 }
 
-RefPtr<WebCore::WebGPU::Texture> RemoteXRSubImageProxy::depthStencilTexture()
+RefPtr<::WebGPU::Texture> RemoteXRSubImageProxy::depthStencilTexture()
 {
     if (m_currentDepthTexture)
         return m_currentDepthTexture;
 
-    auto identifier = WebGPUIdentifier::generate();
+    auto identifier = WebGPUTextureIdentifier::generate();
     auto sendResult = send(Messages::RemoteXRSubImage::GetDepthTexture(identifier));
     if (sendResult != IPC::Error::NoError)
         return nullptr;
 
-    lazyInitialize(m_currentDepthTexture, RemoteTextureProxy::create(protect(root()), m_convertToBackingContext, identifier));
+    lazyInitialize(m_currentDepthTexture, RemoteTextureProxy::create(m_device, identifier));
     return m_currentDepthTexture;
 }
 
-RefPtr<WebCore::WebGPU::Texture> RemoteXRSubImageProxy::motionVectorTexture()
+bool RemoteXRSubImageProxy::isValid() const
 {
-    return nullptr;
+    // The Web Process cannot know. RemoteGPU::isValid() answers it for tests.
+    RELEASE_ASSERT_NOT_REACHED();
 }
-
 
 } // namespace WebKit::WebGPU
 

@@ -39,7 +39,7 @@ class DOMTokenList;
 class ExpectIdTargetObserver;
 class HTMLLinkElement;
 class Page;
-struct MediaQueryParserContext;
+struct CSSParserContext;
 
 enum class RequestPriority : uint8_t;
 
@@ -60,17 +60,17 @@ public:
     void deref() const final { HTMLElement::deref(); }
 
     URL href() const;
-    WEBCORE_EXPORT const AtomString& NODELETE rel() const;
+    NODELETE WEBCORE_EXPORT const AtomString& rel() const;
 
     AtomString target() const final;
 
-    const AtomString& NODELETE type() const;
+    NODELETE const AtomString& type() const;
 
-    std::optional<LinkIconType> NODELETE iconType() const;
+    NODELETE std::optional<LinkIconType> iconType() const;
 
-    CSSStyleSheet* sheet() const { return m_sheet.get(); }
+    CSSStyleSheet* sheet() const LIFETIME_BOUND { return m_sheet.get(); }
 
-    bool NODELETE styleSheetIsLoading() const;
+    NODELETE bool styleSheetIsLoading() const;
 
     bool isDisabled() const { return m_disabledState == Disabled; }
     bool isEnabledViaScript() const { return m_disabledState == EnabledViaScript; }
@@ -113,16 +113,16 @@ private:
 
     void potentiallyBlockRendering();
     void unblockRendering();
-    bool NODELETE isImplicitlyPotentiallyRenderBlocking() const;
+    NODELETE bool isImplicitlyPotentiallyRenderBlocking() const;
 
     NeedsPostConnectionSteps insertionSteps(InsertionType, ContainerNode&) final;
     void postConnectionSteps() final;
     void removingSteps(RemovalType, ContainerNode&) final;
 
-    void initializeStyleSheet(Ref<StyleSheetContents>&&, const CachedCSSStyleSheet&, MediaQueryParserContext);
+    void initializeStyleSheet(Ref<StyleSheetContents>&&, const CachedCSSStyleSheet&, const CSSParserContext&);
 
     // from CachedResourceClient
-    void setCSSStyleSheet(const String& href, const URL& baseURL, ASCIILiteral charset, const CachedCSSStyleSheet*) final;
+    void setCSSStyleSheet(const String& href, const URL& baseURL, ASCIILiteral charset, const CachedCSSStyleSheet&) final;
     bool sheetLoaded() final;
     void notifyLoadedSheetAndAllCriticalSubresources(bool errorOccurred) final;
     void startLoadingDynamicSheet() final;
@@ -134,7 +134,7 @@ private:
     
     void setDisabledState(bool);
 
-    bool NODELETE isURLAttribute(const Attribute&) const final;
+    NODELETE bool isURLAttribute(const Attribute&) const final;
 
     HTMLLinkElement(const QualifiedName&, Document&, bool createdByParser);
 
@@ -161,7 +161,6 @@ private:
 
     String m_type;
     String m_media;
-    String m_integrityMetadataForPendingSheetRequest;
     URL m_url;
     const std::unique_ptr<DOMTokenList> m_sizes;
     const std::unique_ptr<DOMTokenList> m_relList;

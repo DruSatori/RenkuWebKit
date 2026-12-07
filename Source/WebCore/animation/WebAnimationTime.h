@@ -34,49 +34,49 @@ namespace WebCore {
 class WebAnimationTime {
 public:
     WebAnimationTime() = default;
-    WEBCORE_EXPORT WebAnimationTime(std::optional<Seconds>, std::optional<double>);
+    NODELETE WEBCORE_EXPORT WebAnimationTime(std::optional<Seconds>, std::optional<double>);
 
-    WEBCORE_EXPORT WebAnimationTime(const Seconds&);
+    NODELETE WEBCORE_EXPORT WebAnimationTime(const Seconds&);
     WEBCORE_EXPORT WebAnimationTime(const ReducedResolutionSeconds&);
     WebAnimationTime(const CSSNumberish&);
 
-    static WebAnimationTime NODELETE fromMilliseconds(double);
-    WEBCORE_EXPORT static WebAnimationTime NODELETE fromPercentage(double);
+    NODELETE static WebAnimationTime fromMilliseconds(double);
+    NODELETE WEBCORE_EXPORT static WebAnimationTime fromPercentage(double);
 
-    WEBCORE_EXPORT std::optional<Seconds> NODELETE time() const;
-    WEBCORE_EXPORT std::optional<double> NODELETE percentage() const;
+    NODELETE WEBCORE_EXPORT std::optional<Seconds> time() const;
+    NODELETE WEBCORE_EXPORT std::optional<double> percentage() const;
 
-    bool NODELETE isValid() const;
-    bool NODELETE isInfinity() const;
-    bool NODELETE isZero() const;
-    bool NODELETE isNaN() const;
+    NODELETE bool isValid() const;
+    NODELETE bool isInfinity() const;
+    NODELETE bool isZero() const;
+    NODELETE bool isNaN() const;
 
-    WebAnimationTime NODELETE matchingZero() const;
-    WebAnimationTime NODELETE matchingEpsilon() const;
-    WebAnimationTime NODELETE matchingInfinity() const;
+    NODELETE WebAnimationTime matchingZero() const;
+    NODELETE WebAnimationTime matchingEpsilon() const;
+    NODELETE WebAnimationTime matchingInfinity() const;
 
-    bool NODELETE approximatelyEqualTo(const WebAnimationTime&) const;
-    bool NODELETE approximatelyLessThan(const WebAnimationTime&) const;
-    bool NODELETE approximatelyGreaterThan(const WebAnimationTime&) const;
+    NODELETE bool approximatelyEqualTo(const WebAnimationTime&) const;
+    NODELETE bool approximatelyLessThan(const WebAnimationTime&) const;
+    NODELETE bool approximatelyGreaterThan(const WebAnimationTime&) const;
 
-    WebAnimationTime NODELETE operator+(const WebAnimationTime&) const;
-    WebAnimationTime NODELETE operator-(const WebAnimationTime&) const;
-    double NODELETE operator/(const WebAnimationTime&) const;
-    WebAnimationTime& NODELETE operator+=(const WebAnimationTime&);
-    WebAnimationTime& NODELETE operator-=(const WebAnimationTime&);
+    NODELETE WebAnimationTime operator+(const WebAnimationTime&) const;
+    NODELETE WebAnimationTime operator-(const WebAnimationTime&) const;
+    NODELETE double operator/(const WebAnimationTime&) const;
+    NODELETE WebAnimationTime& operator+=(const WebAnimationTime&);
+    NODELETE WebAnimationTime& operator-=(const WebAnimationTime&);
 
     friend bool operator==(const WebAnimationTime&, const WebAnimationTime&) = default;
-    friend std::partial_ordering NODELETE operator<=>(const WebAnimationTime&, const WebAnimationTime&);
-    friend std::partial_ordering NODELETE operator<=>(const WebAnimationTime&, Seconds);
+    friend std::partial_ordering operator<=>(const WebAnimationTime&, const WebAnimationTime&);
+    friend std::partial_ordering operator<=>(const WebAnimationTime&, Seconds);
 
-    WebAnimationTime operator+(const Seconds&) const;
-    WebAnimationTime operator-(const Seconds&) const;
-    bool NODELETE operator==(const Seconds&) const;
+    NODELETE WebAnimationTime operator+(const Seconds&) const;
+    NODELETE WebAnimationTime operator-(const Seconds&) const;
+    NODELETE bool operator==(const Seconds&) const;
 
-    WebAnimationTime NODELETE operator*(double) const;
-    WebAnimationTime NODELETE operator/(double) const;
+    NODELETE WebAnimationTime operator*(double) const;
+    NODELETE WebAnimationTime operator/(double) const;
 
-    WEBCORE_EXPORT operator Seconds() const;
+    NODELETE WEBCORE_EXPORT operator Seconds() const;
     operator CSSNumberish() const;
 
     void dump(TextStream&) const;
@@ -84,11 +84,14 @@ public:
 private:
     enum class Type : uint8_t { Unknown, Time, Percentage };
 
-    WebAnimationTime(Type, double);
+    NODELETE WebAnimationTime(Type, double);
 
     Type m_type { Type::Unknown };
     double m_value { 0 };
 };
+
+NODELETE std::partial_ordering operator<=>(const WebAnimationTime&, const WebAnimationTime&);
+NODELETE std::partial_ordering operator<=>(const WebAnimationTime&, Seconds);
 
 TextStream& operator<<(TextStream&, const WebAnimationTime&);
 

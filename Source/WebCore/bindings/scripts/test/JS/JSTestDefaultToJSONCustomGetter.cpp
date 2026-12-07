@@ -105,11 +105,11 @@ template<> JSValue JSTestDefaultToJSONCustomGetterDOMConstructor::prototypeForSt
 
 template<> void JSTestDefaultToJSONCustomGetterDOMConstructor::initializeProperties(VM& vm, JSDOMGlobalObject& globalObject)
 {
-    putDirect(vm, vm.propertyNames->length, jsNumber(0), JSC::PropertyAttribute::ReadOnly | JSC::PropertyAttribute::DontEnum);
+    putDirect(vm, JSC::Identifiers::lengthAtom(), jsNumber(0), JSC::PropertyAttribute::ReadOnly | JSC::PropertyAttribute::DontEnum);
     JSString* nameString = jsNontrivialString(vm, "TestDefaultToJSONCustomGetter"_s);
     m_originalName.set(vm, this, nameString);
-    putDirect(vm, vm.propertyNames->name, nameString, JSC::PropertyAttribute::ReadOnly | JSC::PropertyAttribute::DontEnum);
-    putDirect(vm, vm.propertyNames->prototype, JSTestDefaultToJSONCustomGetter::prototype(vm, globalObject), JSC::PropertyAttribute::ReadOnly | JSC::PropertyAttribute::DontEnum | JSC::PropertyAttribute::DontDelete);
+    putDirect(vm, JSC::Identifiers::nameAtom(), nameString, JSC::PropertyAttribute::ReadOnly | JSC::PropertyAttribute::DontEnum);
+    putDirect(vm, JSC::Identifiers::prototypeAtom(), JSTestDefaultToJSONCustomGetter::prototype(vm, globalObject), JSC::PropertyAttribute::ReadOnly | JSC::PropertyAttribute::DontEnum | JSC::PropertyAttribute::DontDelete);
 }
 
 /* Hash table for prototype */
@@ -133,7 +133,7 @@ void JSTestDefaultToJSONCustomGetterPrototype::finishCreation(VM& vm)
 {
     Base::finishCreation(vm);
     reifyStaticProperties(vm, JSTestDefaultToJSONCustomGetter::info(), JSTestDefaultToJSONCustomGetterPrototypeTableValues, *this);
-    WebCore::putDirectWithoutTransition(this, vm, vm.propertyNames->toStringTagSymbol, jsNontrivialString(vm, info()->className), JSC::PropertyAttribute::DontEnum | JSC::PropertyAttribute::ReadOnly);
+    WebCore::putDirectWithoutTransition(this, vm, JSC::Identifiers::toStringTagSymbol(), jsNontrivialString(vm, info()->className), JSC::PropertyAttribute::DontEnum | JSC::PropertyAttribute::ReadOnly);
 }
 
 const ClassInfo JSTestDefaultToJSONCustomGetter::s_info = { "TestDefaultToJSONCustomGetter"_s, &Base::s_info, nullptr, nullptr, CREATE_METHOD_TABLE(JSTestDefaultToJSONCustomGetter) };
@@ -147,7 +147,7 @@ static_assert(!std::is_base_of<ActiveDOMObject, TestDefaultToJSONCustomGetter>::
 
 JSTestDefaultToJSONCustomGetter* JSTestDefaultToJSONCustomGetter::create(JSC::Structure* structure, JSDOMGlobalObject* globalObject, Ref<TestDefaultToJSONCustomGetter>&& impl)
 {
-    SUPPRESS_UNCOUNTED_LOCAL auto& vm = globalObject->vm();
+    auto& vm = globalObject->vm();
     JSTestDefaultToJSONCustomGetter* ptr = new (NotNull, JSC::allocateCell<JSTestDefaultToJSONCustomGetter>(vm)) JSTestDefaultToJSONCustomGetter(structure, *globalObject, WTF::move(impl));
     ptr->finishCreation(vm);
     return ptr;
@@ -183,7 +183,7 @@ void JSTestDefaultToJSONCustomGetter::destroy(JSC::JSCell* cell)
 
 JSC_DEFINE_CUSTOM_GETTER(jsTestDefaultToJSONCustomGetterConstructor, (JSGlobalObject* lexicalGlobalObject, EncodedJSValue thisValue, PropertyName))
 {
-    SUPPRESS_UNCOUNTED_LOCAL auto& vm = JSC::getVM(lexicalGlobalObject);
+    auto& vm = JSC::getVM(lexicalGlobalObject);
     auto throwScope = DECLARE_THROW_SCOPE(vm);
     auto* prototype = dynamicDowncast<JSTestDefaultToJSONCustomGetterPrototype>(JSValue::decode(thisValue));
     if (!prototype) [[unlikely]]
@@ -193,7 +193,7 @@ JSC_DEFINE_CUSTOM_GETTER(jsTestDefaultToJSONCustomGetterConstructor, (JSGlobalOb
 
 static inline JSValue jsTestDefaultToJSONCustomGetter_firstStringAttributeGetter(JSGlobalObject& lexicalGlobalObject, JSTestDefaultToJSONCustomGetter& thisObject)
 {
-    SUPPRESS_UNCOUNTED_LOCAL auto& vm = JSC::getVM(&lexicalGlobalObject);
+    auto& vm = JSC::getVM(&lexicalGlobalObject);
     auto throwScope = DECLARE_THROW_SCOPE(vm);
     SUPPRESS_UNCOUNTED_LOCAL auto& impl = thisObject.wrapped();
     RELEASE_AND_RETURN(throwScope, (toJS<IDLDOMString>(lexicalGlobalObject, throwScope, impl.firstStringAttribute())));
@@ -206,7 +206,7 @@ JSC_DEFINE_CUSTOM_GETTER(jsTestDefaultToJSONCustomGetter_firstStringAttribute, (
 
 static inline bool setJSTestDefaultToJSONCustomGetter_firstStringAttributeSetter(JSGlobalObject& lexicalGlobalObject, JSTestDefaultToJSONCustomGetter& thisObject, JSValue value)
 {
-    SUPPRESS_UNCOUNTED_LOCAL auto& vm = JSC::getVM(&lexicalGlobalObject);
+    auto& vm = JSC::getVM(&lexicalGlobalObject);
     UNUSED_PARAM(vm);
     auto throwScope = DECLARE_THROW_SCOPE(vm);
     SUPPRESS_UNCOUNTED_LOCAL auto& impl = thisObject.wrapped();
@@ -237,7 +237,7 @@ JSC_DEFINE_CUSTOM_GETTER(jsTestDefaultToJSONCustomGetter_customGetterAttribute, 
 
 static inline JSValue jsTestDefaultToJSONCustomGetter_secondLongAttributeGetter(JSGlobalObject& lexicalGlobalObject, JSTestDefaultToJSONCustomGetter& thisObject)
 {
-    SUPPRESS_UNCOUNTED_LOCAL auto& vm = JSC::getVM(&lexicalGlobalObject);
+    auto& vm = JSC::getVM(&lexicalGlobalObject);
     auto throwScope = DECLARE_THROW_SCOPE(vm);
     SUPPRESS_UNCOUNTED_LOCAL auto& impl = thisObject.wrapped();
     RELEASE_AND_RETURN(throwScope, (toJS<IDLLong>(lexicalGlobalObject, throwScope, impl.secondLongAttribute())));
@@ -250,7 +250,7 @@ JSC_DEFINE_CUSTOM_GETTER(jsTestDefaultToJSONCustomGetter_secondLongAttribute, (J
 
 static inline bool setJSTestDefaultToJSONCustomGetter_secondLongAttributeSetter(JSGlobalObject& lexicalGlobalObject, JSTestDefaultToJSONCustomGetter& thisObject, JSValue value)
 {
-    SUPPRESS_UNCOUNTED_LOCAL auto& vm = JSC::getVM(&lexicalGlobalObject);
+    auto& vm = JSC::getVM(&lexicalGlobalObject);
     UNUSED_PARAM(vm);
     auto throwScope = DECLARE_THROW_SCOPE(vm);
     SUPPRESS_UNCOUNTED_LOCAL auto& impl = thisObject.wrapped();
@@ -270,7 +270,7 @@ JSC_DEFINE_CUSTOM_SETTER(setJSTestDefaultToJSONCustomGetter_secondLongAttribute,
 
 static inline EncodedJSValue jsTestDefaultToJSONCustomGetterPrototypeFunction_toJSONBody(JSGlobalObject* lexicalGlobalObject, CallFrame*, JSTestDefaultToJSONCustomGetter* castedThis)
 {
-    SUPPRESS_UNCOUNTED_LOCAL auto& vm = JSC::getVM(lexicalGlobalObject);
+    auto& vm = JSC::getVM(lexicalGlobalObject);
     auto throwScope = DECLARE_THROW_SCOPE(vm);
     UNUSED_PARAM(throwScope);
     SUPPRESS_UNCOUNTED_LOCAL auto& impl = castedThis->wrapped();
@@ -289,7 +289,7 @@ static inline EncodedJSValue jsTestDefaultToJSONCustomGetterPrototypeFunction_to
 
 JSC_DEFINE_HOST_FUNCTION(jsTestDefaultToJSONCustomGetterPrototypeFunction_toJSON, (JSGlobalObject* lexicalGlobalObject, CallFrame* callFrame))
 {
-    return IDLOperation<JSTestDefaultToJSONCustomGetter>::call<jsTestDefaultToJSONCustomGetterPrototypeFunction_toJSONBody>(*lexicalGlobalObject, *callFrame, "toJSON");
+    return IDLOperation<JSTestDefaultToJSONCustomGetter>::call<jsTestDefaultToJSONCustomGetterPrototypeFunction_toJSONBody>(*lexicalGlobalObject, *callFrame, "toJSON"_s);
 }
 
 JSC::GCClient::IsoSubspace* JSTestDefaultToJSONCustomGetter::subspaceForImpl(JSC::VM& vm)
@@ -321,14 +321,14 @@ bool JSTestDefaultToJSONCustomGetterOwner::isReachableFromOpaqueRoots(JSC::Handl
     return false;
 }
 
-void JSTestDefaultToJSONCustomGetterOwner::finalize(JSC::Handle<JSC::Unknown> handle, void* context)
+JSC::WeakHandleOwner::FinalizeResult JSTestDefaultToJSONCustomGetterOwner::finalize(JSC::Handle<JSC::Unknown> handle, void* context)
 {
     SUPPRESS_MEMORY_UNSAFE_CAST auto* jsTestDefaultToJSONCustomGetter = static_cast<JSTestDefaultToJSONCustomGetter*>(handle.slot()->asCell());
     auto& world = *static_cast<DOMWrapperWorld*>(context);
     SUPPRESS_UNCOUNTED_ARG uncacheWrapper(world, &jsTestDefaultToJSONCustomGetter->wrapped(), jsTestDefaultToJSONCustomGetter);
+    return FinalizeResult::KeepImpl;
 }
 
-WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 #if ENABLE(BINDING_INTEGRITY)
 #if PLATFORM(WIN)
 #pragma warning(disable: 4483)
@@ -344,7 +344,7 @@ static inline void verifyVTable(TestDefaultToJSONCustomGetter* ptr)
 #if PLATFORM(WIN)
         void* expectedVTablePointer = __identifier("??_7TestDefaultToJSONCustomGetter@WebCore@@6B@");
 #else
-        void* expectedVTablePointer = &_ZTVN7WebCore29TestDefaultToJSONCustomGetterE[2];
+        const void* expectedVTablePointer = itaniumVTableAddressPoint<2>(_ZTVN7WebCore29TestDefaultToJSONCustomGetterE);
 #endif
 
         // If you hit this assertion you either have a use after free bug, or
@@ -355,7 +355,6 @@ static inline void verifyVTable(TestDefaultToJSONCustomGetter* ptr)
     }
 }
 #endif
-WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 
 JSC::JSValue toJSNewlyCreated(JSC::JSGlobalObject* lexicalGlobalObject, JSDOMGlobalObject* globalObject, Ref<TestDefaultToJSONCustomGetter>&& impl)
 {

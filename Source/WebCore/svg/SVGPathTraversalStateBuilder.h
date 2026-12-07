@@ -21,20 +21,22 @@
 
 #pragma once
 
+#include "PathTraversalState.h"
 #include "SVGPathConsumer.h"
 
 namespace WebCore {
 
 class FloatPoint;
-class PathTraversalState;
 
 class SVGPathTraversalStateBuilder final : public SVGPathConsumer {
+    WTF_MAKE_TZONE_ALLOCATED(SVGPathTraversalStateBuilder);
+    WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(SVGPathTraversalStateBuilder);
 public:
     SVGPathTraversalStateBuilder(PathTraversalState&, float desiredLength = 0);
 
     unsigned pathSegmentIndex() const { return m_segmentIndex; }
-    float NODELETE totalLength() const;
-    FloatPoint NODELETE currentPoint() const;
+    NODELETE float totalLength() const;
+    NODELETE FloatPoint currentPoint() const;
 
     void incrementPathSegmentCount() final { ++m_segmentIndex; }
     bool continueConsuming() final;

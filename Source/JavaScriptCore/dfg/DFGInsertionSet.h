@@ -31,7 +31,7 @@
 #include <wtf/Insertion.h>
 #include <wtf/Vector.h>
 
-namespace JSC { namespace DFG {
+namespace JSC::DFG {
 
 typedef WTF::Insertion<Node*> Insertion;
 
@@ -65,7 +65,7 @@ public:
     template<typename... Params>
     Node* insertNode(size_t index, SpeculatedType type, Params... params)
     {
-        return insert(index, m_graph.addNode(type, params...));
+        return insert(index, m_graph.addNode(type, WTF::move(params)...));
     }
     
     Node* insertConstant(size_t index, NodeOrigin, FrozenValue*, NodeType op = JSConstant);
@@ -142,6 +142,6 @@ private:
     Vector<Insertion, 8> m_insertions;
 };
 
-} } // namespace JSC::DFG
+} // namespace JSC::DFG
 
 #endif // ENABLE(DFG_JIT)

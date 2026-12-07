@@ -66,11 +66,11 @@ public:
     AuthenticatorSupportedOptions(AuthenticatorSupportedOptions&&) = default;
     AuthenticatorSupportedOptions& operator=(AuthenticatorSupportedOptions&&) = default;
 
-    AuthenticatorSupportedOptions& NODELETE setIsPlatformDevice(bool);
-    AuthenticatorSupportedOptions& NODELETE setResidentKeyAvailability(ResidentKeyAvailability);
-    AuthenticatorSupportedOptions& NODELETE setUserVerificationAvailability(UserVerificationAvailability);
-    AuthenticatorSupportedOptions& NODELETE setUserPresenceRequired(bool);
-    AuthenticatorSupportedOptions& NODELETE setClientPinAvailability(ClientPinAvailability);
+    NODELETE AuthenticatorSupportedOptions& setIsPlatformDevice(bool);
+    NODELETE AuthenticatorSupportedOptions& setResidentKeyAvailability(ResidentKeyAvailability);
+    NODELETE AuthenticatorSupportedOptions& setUserVerificationAvailability(UserVerificationAvailability);
+    NODELETE AuthenticatorSupportedOptions& setUserPresenceRequired(bool);
+    NODELETE AuthenticatorSupportedOptions& setClientPinAvailability(ClientPinAvailability);
 
     bool isPlatformDevice() const { return m_isPlatformDevice; }
     ResidentKeyAvailability residentKeyAvailability() const { return m_residentKeyAvailability; };

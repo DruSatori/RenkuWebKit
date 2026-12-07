@@ -3,14 +3,34 @@ set (CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 set(libwebrtc_DERIVED_SOURCES_DIR "${CMAKE_BINARY_DIR}/libwebrtc/DerivedSources")
 file(MAKE_DIRECTORY ${libwebrtc_DERIVED_SOURCES_DIR})
 
-enable_language(ASM)
+WEBKIT_ENABLE_LANGUAGE(ASM)
 
 add_definitions(-DLIBYUV_DISABLE_SME)
 add_definitions(-DLIBYUV_DISABLE_SVE)
 add_definitions(-DWEBRTC_WEBKIT_BUILD=1)
 
+# BoringSSL is built into the static webrtc library under its public symbol
+# names, which WebKit code using the system OpenSSL in the same binary would
+# otherwise bind to. Prefix them where the library is static. The renaming
+# must use BoringSSL's macro form: the #pragma redefine_extname form is lost
+# when the compiler is fed preprocessed source, as icecc and distcc do.
+if (NOT APPLE)
+    set(BORINGSSL_PREFIX libwebrtc)
+endif ()
+
 # Suppress all warnings for third-party libwebrtc code.
 add_compile_options(-w)
+
+# Unified source bundles include their files by path relative to this directory.
+if (PORT STREQUAL "Cocoa" AND WEBKIT_PLATFORM_MAC AND ENABLE_UNIFIED_BUILDS)
+    add_compile_options(-I${CMAKE_CURRENT_SOURCE_DIR})
+endif ()
+
+# The tree-wide -fvisibility=hidden makes these symbols private-extern, which
+# -exported_symbols_list cannot then export from libwebrtc.dylib.
+if (APPLE)
+    add_compile_options("$<$<COMPILE_LANGUAGE:C,CXX,OBJC,OBJCXX>:-fvisibility=default>")
+endif ()
 
 # Match the Xcode build (Configurations/Base.xcconfig: CLANG_ENABLE_OBJC_ARC = YES).
 # The webkit_sdk Objective-C(++) sources rely on ARC for block/object ownership —
@@ -18,6 +38,15 @@ add_compile_options(-w)
 # which only retains/copies under ARC. Compiling them MRR produces immediate
 # use-after-free of the GPU-process encoder callback blocks.
 add_compile_options("$<$<COMPILE_LANGUAGE:OBJC,OBJCXX>:-fobjc-arc>")
+
+macro(LIBWEBRTC_UNIFY_SOURCES _target)
+    if (PORT STREQUAL "Cocoa" AND WEBKIT_PLATFORM_MAC AND ENABLE_UNIFIED_BUILDS)
+        set(${_target}_DERIVED_SOURCES_DIR ${libwebrtc_DERIVED_SOURCES_DIR}/${_target})
+        WEBKIT_ADD_UNIFIED_SOURCE_LIST(${_target})
+        WEBKIT_COMPUTE_SOURCES(${_target})
+        list(APPEND ${_target}_SOURCES ${${_target}_C_SOURCES} ${${_target}_ARC_SOURCES})
+    endif ()
+endmacro()
 
 if (NOT APPLE)
     find_package(LibEvent)
@@ -41,7 +70,6 @@ set(webrtc_SOURCES
     Source/third_party/abseil-cpp/absl/base/internal/cpu_detect.cc
     Source/third_party/abseil-cpp/absl/base/internal/cycleclock.cc
     Source/third_party/abseil-cpp/absl/base/internal/exception_safety_testing.cc
-    Source/third_party/abseil-cpp/absl/base/internal/hardening.cc
     Source/third_party/abseil-cpp/absl/base/internal/low_level_alloc.cc
     Source/third_party/abseil-cpp/absl/base/internal/raw_logging.cc
     Source/third_party/abseil-cpp/absl/base/internal/scoped_set_env.cc
@@ -181,6 +209,7 @@ set(webrtc_SOURCES
     Source/third_party/rnnoise/src/rnn_vad_weights.cc
 
     $<TARGET_OBJECTS:libsrtp>
+    $<TARGET_OBJECTS:sframe>
     $<TARGET_OBJECTS:vpx>
 )
 
@@ -284,7 +313,6 @@ list(APPEND webrtc_SOURCES
     Source/webrtc/api/video/corruption_detection/frame_instrumentation_data.cc
     Source/webrtc/api/video/corruption_detection/frame_instrumentation_data_reader.cc
     Source/webrtc/api/video/corruption_detection/frame_instrumentation_evaluation.cc
-    Source/webrtc/api/video/corruption_detection/frame_instrumentation_generator.cc
     Source/webrtc/api/video/corruption_detection/frame_instrumentation_generator_factory.cc
     Source/webrtc/api/video/encoded_frame.cc
     Source/webrtc/api/video/encoded_image.cc
@@ -372,7 +400,6 @@ list(APPEND webrtc_SOURCES
     Source/webrtc/call/flexfec_receive_stream.cc
     Source/webrtc/call/flexfec_receive_stream_impl.cc
     Source/webrtc/call/payload_type_picker.cc
-    Source/webrtc/call/receive_time_calculator.cc
     Source/webrtc/call/rtp_bitrate_configurator.cc
     Source/webrtc/call/rtp_config.cc
     Source/webrtc/call/rtp_demuxer.cc
@@ -385,7 +412,6 @@ list(APPEND webrtc_SOURCES
     Source/webrtc/call/version.cc
     Source/webrtc/call/video_receive_stream.cc
     Source/webrtc/call/video_send_stream.cc
-    Source/webrtc/common_audio/allocation_counter.cc
     Source/webrtc/common_audio/audio_converter.cc
     Source/webrtc/common_audio/audio_util.cc
     Source/webrtc/common_audio/channel_buffer.cc
@@ -400,9 +426,7 @@ list(APPEND webrtc_SOURCES
     Source/webrtc/common_audio/resampler/sinusoidal_linear_chirp_source.cc
     Source/webrtc/common_audio/ring_buffer.c
     Source/webrtc/common_audio/signal_processing/auto_corr_to_refl_coef.c
-    Source/webrtc/common_audio/signal_processing/auto_correlation.c
-    Source/webrtc/common_audio/signal_processing/complex_bit_reverse.c
-    Source/webrtc/common_audio/signal_processing/complex_fft.c
+    Source/webrtc/common_audio/signal_processing/auto_correlation.cc
     Source/webrtc/common_audio/signal_processing/copy_set_operations.c
     Source/webrtc/common_audio/signal_processing/cross_correlation.c
     Source/webrtc/common_audio/signal_processing/division_operations.c
@@ -428,7 +452,6 @@ list(APPEND webrtc_SOURCES
     Source/webrtc/common_audio/signal_processing/spl_inl.c
     Source/webrtc/common_audio/signal_processing/spl_sqrt.c
     Source/webrtc/common_audio/signal_processing/splitting_filter.c
-    Source/webrtc/common_audio/signal_processing/sqrt_of_one_minus_x_squared.c
     Source/webrtc/common_audio/signal_processing/vector_operations.c
     Source/webrtc/common_audio/signal_processing/vector_scaling_operations.c
     Source/webrtc/common_audio/smoothing_filter.cc
@@ -516,7 +539,6 @@ list(APPEND webrtc_SOURCES
     Source/webrtc/media/base/sdp_video_format_utils.cc
     Source/webrtc/media/base/stream_params.cc
     Source/webrtc/media/base/turn_utils.cc
-    Source/webrtc/media/base/video_source_base.cc
     Source/webrtc/media/engine/adm_helpers.cc
     Source/webrtc/media/engine/fake_video_codec_factory.cc
     Source/webrtc/media/engine/fake_webrtc_video_engine.cc
@@ -739,6 +761,7 @@ list(APPEND webrtc_SOURCES
     Source/webrtc/modules/audio_processing/capture_levels_adjuster/audio_samples_scaler.cc
     Source/webrtc/modules/audio_processing/capture_levels_adjuster/capture_levels_adjuster.cc
     Source/webrtc/modules/audio_processing/capture_mixer/audio_content_analyzer.cc
+    Source/webrtc/modules/audio_processing/capture_mixer/capture_mixer.cc
     Source/webrtc/modules/audio_processing/capture_mixer/channel_content_remixer.cc
     Source/webrtc/modules/audio_processing/capture_mixer/dc_levels_estimator.cc
     Source/webrtc/modules/audio_processing/capture_mixer/energy_estimator.cc
@@ -782,7 +805,7 @@ list(APPEND webrtc_SOURCES
     Source/webrtc/modules/audio_processing/vad/vad_audio_proc.cc
     Source/webrtc/modules/audio_processing/vad/vad_circular_buffer.cc
     Source/webrtc/modules/audio_processing/vad/voice_activity_detector.cc
-    Source/webrtc/modules/congestion_controller/goog_cc_scream_network_controller/goog_cc_scream_network_controller.cc
+    Source/webrtc/modules/congestion_controller/ect1_policy.cc
     Source/webrtc/modules/congestion_controller/goog_cc/acknowledged_bitrate_estimator.cc
     Source/webrtc/modules/congestion_controller/goog_cc/acknowledged_bitrate_estimator_interface.cc
     Source/webrtc/modules/congestion_controller/goog_cc/alr_detector.cc
@@ -911,6 +934,7 @@ list(APPEND webrtc_SOURCES
     Source/webrtc/modules/rtp_rtcp/source/rtp_packet_to_send.cc
     Source/webrtc/modules/rtp_rtcp/source/rtp_packetizer_av1.cc
     Source/webrtc/modules/rtp_rtcp/source/rtp_packetizer_h265.cc
+    Source/webrtc/modules/rtp_rtcp/source/rtp_packetizer_sframe.cc
     Source/webrtc/modules/rtp_rtcp/source/rtp_rtcp_impl2.cc
     Source/webrtc/modules/rtp_rtcp/source/rtp_sender.cc
     Source/webrtc/modules/rtp_rtcp/source/rtp_sender_audio.cc
@@ -935,11 +959,15 @@ list(APPEND webrtc_SOURCES
     Source/webrtc/modules/rtp_rtcp/source/video_rtp_depacketizer_raw.cc
     Source/webrtc/modules/rtp_rtcp/source/video_rtp_depacketizer_vp8.cc
     Source/webrtc/modules/rtp_rtcp/source/video_rtp_depacketizer_vp9.cc
+    Source/webrtc/modules/sframe/sframe_context_factory.cc
+    Source/webrtc/modules/sframe/sframe_decrypt_error_reporter.cc
+    Source/webrtc/modules/sframe/sframe_decryptor.cc
+    Source/webrtc/modules/sframe/sframe_encryptor.cc
+    Source/webrtc/modules/sframe/synchronized_sframe_encryptor.cc
     Source/webrtc/modules/third_party/fft/fft.c
     Source/webrtc/modules/third_party/g711/g711.c
     Source/webrtc/modules/third_party/g722/g722_decode.c
     Source/webrtc/modules/third_party/g722/g722_encode.c
-    Source/webrtc/modules/third_party/portaudio/pa_ringbuffer.c
     Source/webrtc/modules/video_capture/device_info_impl.cc
     Source/webrtc/modules/video_capture/video_capture_factory.cc
     Source/webrtc/modules/video_capture/video_capture_factory_null.cc
@@ -947,6 +975,7 @@ list(APPEND webrtc_SOURCES
     Source/webrtc/modules/video_capture/video_capture_options.cc
     Source/webrtc/modules/video_coding/chain_diff_calculator.cc
     Source/webrtc/modules/video_coding/codecs/av1/av1_svc_config.cc
+    Source/webrtc/modules/video_coding/codecs/h264/h264.cc
     Source/webrtc/modules/video_coding/codecs/interface/libvpx_interface.cc
     Source/webrtc/modules/video_coding/codecs/vp8/default_temporal_layers.cc
     Source/webrtc/modules/video_coding/codecs/vp8/libvpx_vp8_decoder.cc
@@ -1119,9 +1148,12 @@ list(APPEND webrtc_SOURCES
     Source/webrtc/pc/data_channel_controller.cc
     Source/webrtc/pc/data_channel_utils.cc
     Source/webrtc/pc/datagram_connection_internal.cc
+    Source/webrtc/pc/dtls_packet_processor.cc
     Source/webrtc/pc/dtls_srtp_transport.cc
     Source/webrtc/pc/dtls_transport.cc
     Source/webrtc/pc/dtmf_sender.cc
+    Source/webrtc/pc/encoded_audio_frame_injector.cc
+    Source/webrtc/pc/encoded_video_frame_injector.cc
     Source/webrtc/pc/ice_server_parsing.cc
     Source/webrtc/pc/ice_transport.cc
     Source/webrtc/pc/jitter_buffer_delay.cc
@@ -1188,6 +1220,7 @@ list(APPEND webrtc_SOURCES
     Source/webrtc/rtc_base/byte_buffer.cc
     Source/webrtc/rtc_base/callback_list.cc
     Source/webrtc/rtc_base/checks.cc
+    Source/webrtc/rtc_base/clock_aligner.cc
     Source/webrtc/rtc_base/containers/flat_tree.cc
     Source/webrtc/rtc_base/copy_on_write_buffer.cc
     Source/webrtc/rtc_base/cpu_info.cc
@@ -1210,10 +1243,10 @@ list(APPEND webrtc_SOURCES
     Source/webrtc/rtc_base/experiments/keyframe_interval_settings.cc
     Source/webrtc/rtc_base/experiments/min_video_bitrate_experiment.cc
     Source/webrtc/rtc_base/experiments/normalize_simulcast_size_experiment.cc
-    Source/webrtc/rtc_base/experiments/psnr_experiment.cc
     Source/webrtc/rtc_base/experiments/quality_scaler_settings.cc
     Source/webrtc/rtc_base/experiments/quality_scaling_experiment.cc
     Source/webrtc/rtc_base/experiments/rate_control_settings.cc
+    Source/webrtc/rtc_base/experiments/retransmit_flushed_packets_settings.cc
     Source/webrtc/rtc_base/experiments/struct_parameters_parser.cc
     Source/webrtc/rtc_base/fake_clock.cc
     Source/webrtc/rtc_base/fake_ssl_identity.cc
@@ -1376,6 +1409,226 @@ list(APPEND webrtc_SOURCES
     Source/webrtc/video/video_stream_decoder2.cc
     Source/webrtc/video/video_stream_encoder.cc
 )
+
+if (APPLE)
+    # Sources libwebrtc.xcodeproj compiles into no target, so they have no place
+    # in libwebrtc.dylib either: command line tools, test helpers and the code
+    # behind features the Cocoa build does not enable. Dropped from
+    # webrtc_SOURCES where that list is complete, further down.
+    set(webrtc_SOURCES_NOT_IN_XCODE
+        Source/third_party/abseil-cpp/absl/base/internal/atomic_hook_test_helper.cc
+        Source/third_party/abseil-cpp/absl/base/internal/exception_safety_testing.cc
+        Source/third_party/abseil-cpp/absl/base/internal/scoped_set_env.cc
+        Source/third_party/abseil-cpp/absl/base/internal/strerror.cc
+        Source/third_party/abseil-cpp/absl/base/log_severity.cc
+        Source/third_party/abseil-cpp/absl/container/internal/hash_generator_testing.cc
+        Source/third_party/abseil-cpp/absl/container/internal/test_instance_tracker.cc
+        Source/third_party/abseil-cpp/absl/debugging/failure_signal_handler.cc
+        Source/third_party/abseil-cpp/absl/debugging/internal/address_is_readable.cc
+        Source/third_party/abseil-cpp/absl/debugging/internal/elf_mem_image.cc
+        Source/third_party/abseil-cpp/absl/debugging/internal/examine_stack.cc
+        Source/third_party/abseil-cpp/absl/debugging/internal/stack_consumption.cc
+        Source/third_party/abseil-cpp/absl/debugging/internal/vdso_support.cc
+        Source/third_party/abseil-cpp/absl/debugging/leak_check.cc
+        Source/third_party/abseil-cpp/absl/flags/commandlineflag.cc
+        Source/third_party/abseil-cpp/absl/flags/flag_test_defs.cc
+        Source/third_party/abseil-cpp/absl/flags/internal/commandlineflag.cc
+        Source/third_party/abseil-cpp/absl/flags/internal/flag.cc
+        Source/third_party/abseil-cpp/absl/flags/internal/private_handle_accessor.cc
+        Source/third_party/abseil-cpp/absl/flags/internal/program_name.cc
+        Source/third_party/abseil-cpp/absl/flags/internal/usage.cc
+        Source/third_party/abseil-cpp/absl/flags/marshalling.cc
+        Source/third_party/abseil-cpp/absl/flags/parse.cc
+        Source/third_party/abseil-cpp/absl/flags/reflection.cc
+        Source/third_party/abseil-cpp/absl/flags/usage.cc
+        Source/third_party/abseil-cpp/absl/flags/usage_config.cc
+        Source/third_party/abseil-cpp/absl/hash/internal/print_hash_of.cc
+        Source/third_party/abseil-cpp/absl/profiling/internal/exponential_biased.cc
+        Source/third_party/abseil-cpp/absl/profiling/internal/periodic_sampler.cc
+        Source/third_party/abseil-cpp/absl/random/discrete_distribution.cc
+        Source/third_party/abseil-cpp/absl/random/gaussian_distribution.cc
+        Source/third_party/abseil-cpp/absl/random/internal/chi_square.cc
+        Source/third_party/abseil-cpp/absl/random/internal/distribution_test_util.cc
+        Source/third_party/abseil-cpp/absl/random/internal/gaussian_distribution_gentables.cc
+        Source/third_party/abseil-cpp/absl/random/internal/nanobenchmark.cc
+        Source/third_party/abseil-cpp/absl/random/internal/randen.cc
+        Source/third_party/abseil-cpp/absl/random/internal/randen_detect.cc
+        Source/third_party/abseil-cpp/absl/random/internal/randen_hwaes.cc
+        Source/third_party/abseil-cpp/absl/random/internal/randen_round_keys.cc
+        Source/third_party/abseil-cpp/absl/random/internal/randen_slow.cc
+        Source/third_party/abseil-cpp/absl/random/internal/seed_material.cc
+        Source/third_party/abseil-cpp/absl/random/seed_gen_exception.cc
+        Source/third_party/abseil-cpp/absl/random/seed_sequences.cc
+        Source/third_party/abseil-cpp/absl/status/status.cc
+        Source/third_party/abseil-cpp/absl/status/status_payload_printer.cc
+        Source/third_party/abseil-cpp/absl/status/statusor.cc
+        Source/third_party/abseil-cpp/absl/strings/cord.cc
+        Source/third_party/abseil-cpp/absl/strings/cord_analysis.cc
+        Source/third_party/abseil-cpp/absl/strings/internal/cord_internal.cc
+        Source/third_party/abseil-cpp/absl/strings/internal/cord_rep_btree.cc
+        Source/third_party/abseil-cpp/absl/strings/internal/cord_rep_btree_navigator.cc
+        Source/third_party/abseil-cpp/absl/strings/internal/cord_rep_btree_reader.cc
+        Source/third_party/abseil-cpp/absl/strings/internal/cord_rep_consume.cc
+        Source/third_party/abseil-cpp/absl/strings/internal/cord_rep_crc.cc
+        Source/third_party/abseil-cpp/absl/strings/internal/cordz_functions.cc
+        Source/third_party/abseil-cpp/absl/strings/internal/cordz_handle.cc
+        Source/third_party/abseil-cpp/absl/strings/internal/cordz_info.cc
+        Source/third_party/abseil-cpp/absl/strings/internal/cordz_sample_token.cc
+        Source/third_party/abseil-cpp/absl/strings/internal/ostringstream.cc
+        Source/third_party/abseil-cpp/absl/strings/internal/pow10_helper.cc
+        Source/third_party/abseil-cpp/absl/strings/str_replace.cc
+        Source/third_party/abseil-cpp/absl/strings/substitute.cc
+        Source/third_party/abseil-cpp/absl/synchronization/barrier.cc
+        Source/third_party/abseil-cpp/absl/synchronization/blocking_counter.cc
+        Source/third_party/abseil-cpp/absl/synchronization/notification.cc
+        Source/third_party/abseil-cpp/absl/time/civil_time.cc
+        Source/third_party/abseil-cpp/absl/time/format.cc
+        Source/third_party/abseil-cpp/absl/time/internal/test_util.cc
+        Source/third_party/boringssl/src/crypto/cipher/e_aeseax.cc
+        Source/third_party/boringssl/src/crypto/cipher/get_cipher.cc
+        Source/third_party/boringssl/src/crypto/cms/cms.cc
+        Source/third_party/boringssl/src/crypto/curve25519/curve25519_64_adx.cc
+        Source/third_party/boringssl/src/crypto/ec/ec_derive.cc
+        Source/third_party/boringssl/src/crypto/ec/hash_to_curve.cc
+        Source/third_party/boringssl/src/crypto/ecdsa/ecdsa_p1363.cc
+        Source/third_party/boringssl/src/crypto/fuzzer_mode.cc
+        Source/third_party/boringssl/src/crypto/hrss/asm/poly_rq_mul.S
+        Source/third_party/boringssl/src/crypto/poly1305/poly1305_arm_asm.S
+        Source/third_party/boringssl/src/crypto/rand/deterministic.cc
+        Source/third_party/boringssl/src/crypto/rand/windows.cc
+        Source/third_party/boringssl/src/crypto/rsa/rsa_extra.cc
+        Source/third_party/boringssl/src/crypto/rsa/rsa_print.cc
+        Source/third_party/boringssl/src/crypto/slhdsa/slhdsa.cc
+        Source/third_party/boringssl/src/crypto/trust_token/pmbtoken.cc
+        Source/third_party/boringssl/src/crypto/trust_token/trust_token.cc
+        Source/third_party/boringssl/src/crypto/trust_token/voprf.cc
+        Source/third_party/boringssl/src/decrepit/bio/base64_bio.cc
+        Source/third_party/boringssl/src/decrepit/blowfish/blowfish.cc
+        Source/third_party/boringssl/src/decrepit/cast/cast.cc
+        Source/third_party/boringssl/src/decrepit/cast/cast_tables.cc
+        Source/third_party/boringssl/src/decrepit/cfb/cfb.cc
+        Source/third_party/boringssl/src/decrepit/des/cfb64ede.cc
+        Source/third_party/boringssl/src/decrepit/dh/dh_decrepit.cc
+        Source/third_party/boringssl/src/decrepit/dsa/dsa_decrepit.cc
+        Source/third_party/boringssl/src/decrepit/evp/dss1.cc
+        Source/third_party/boringssl/src/decrepit/obj/obj_decrepit.cc
+        Source/third_party/boringssl/src/decrepit/rc4/rc4_decrepit.cc
+        Source/third_party/boringssl/src/decrepit/ripemd/ripemd.cc
+        Source/third_party/boringssl/src/decrepit/rsa/rsa_decrepit.cc
+        Source/third_party/boringssl/src/decrepit/ssl/ssl_decrepit.cc
+        Source/third_party/boringssl/src/decrepit/x509/x509_decrepit.cc
+        Source/third_party/boringssl/src/decrepit/xts/xts.cc
+        Source/third_party/boringssl/src/pki/cert_error_params.cc
+        Source/third_party/boringssl/src/pki/cert_issuer_source_static.cc
+        Source/third_party/boringssl/src/pki/certificate.cc
+        Source/third_party/boringssl/src/pki/certificate_policies.cc
+        Source/third_party/boringssl/src/pki/common_cert_errors.cc
+        Source/third_party/boringssl/src/pki/crl.cc
+        Source/third_party/boringssl/src/pki/encode_values.cc
+        Source/third_party/boringssl/src/pki/extended_key_usage.cc
+        Source/third_party/boringssl/src/pki/general_names.cc
+        Source/third_party/boringssl/src/pki/ip_util.cc
+        Source/third_party/boringssl/src/pki/mock_signature_verify_cache.cc
+        Source/third_party/boringssl/src/pki/name_constraints.cc
+        Source/third_party/boringssl/src/pki/ocsp.cc
+        Source/third_party/boringssl/src/pki/parse_certificate.cc
+        Source/third_party/boringssl/src/pki/parsed_certificate.cc
+        Source/third_party/boringssl/src/pki/path_builder.cc
+        Source/third_party/boringssl/src/pki/pem.cc
+        Source/third_party/boringssl/src/pki/revocation_util.cc
+        Source/third_party/boringssl/src/pki/signature_algorithm.cc
+        Source/third_party/boringssl/src/pki/simple_path_builder_delegate.cc
+        Source/third_party/boringssl/src/pki/trust_store.cc
+        Source/third_party/boringssl/src/pki/trust_store_collection.cc
+        Source/third_party/boringssl/src/pki/trust_store_in_memory.cc
+        Source/third_party/boringssl/src/pki/verify.cc
+        Source/third_party/boringssl/src/pki/verify_certificate_chain.cc
+        Source/third_party/boringssl/src/pki/verify_error.cc
+        Source/third_party/boringssl/src/pki/verify_name_match.cc
+        Source/third_party/boringssl/src/pki/verify_signed_data.cc
+        Source/third_party/crc32c/src/src/crc32c_arm64.cc
+        Source/third_party/crc32c/src/src/crc32c_sse42.cc
+        Source/third_party/libyuv/source/compare_win.cc
+        Source/third_party/libyuv/source/rotate_lsx.cc
+        Source/third_party/libyuv/source/rotate_sme.cc
+        Source/third_party/libyuv/source/rotate_win.cc
+        Source/third_party/libyuv/source/row_lasx.cc
+        Source/third_party/libyuv/source/row_lsx.cc
+        Source/third_party/libyuv/source/row_rvv.cc
+        Source/third_party/libyuv/source/row_sme.cc
+        Source/third_party/libyuv/source/row_sve.cc
+        Source/third_party/libyuv/source/row_win.cc
+        Source/third_party/libyuv/source/scale_lsx.cc
+        Source/third_party/libyuv/source/scale_rgb.cc
+        Source/third_party/libyuv/source/scale_rvv.cc
+        Source/third_party/libyuv/source/scale_sme.cc
+        Source/third_party/libyuv/source/scale_win.cc
+        Source/third_party/libyuv/util/color.cc
+        Source/third_party/libyuv/util/compare.cc
+        Source/third_party/libyuv/util/i444tonv12_eg.cc
+        Source/third_party/libyuv/util/psnr.cc
+        Source/third_party/libyuv/util/psnr_main.cc
+        Source/third_party/libyuv/util/ssim.cc
+        Source/third_party/libyuv/util/yuvconvert.cc
+        Source/webrtc/api/audio_codecs/opus_audio_decoder_factory.cc
+        Source/webrtc/api/audio_codecs/opus_audio_encoder_factory.cc
+        Source/webrtc/api/task_queue/default_task_queue_factory_win.cc
+        Source/webrtc/api/voip/voip_engine_factory.cc
+        Source/webrtc/audio/voip/audio_channel.cc
+        Source/webrtc/audio/voip/audio_egress.cc
+        Source/webrtc/audio/voip/audio_ingress.cc
+        Source/webrtc/audio/voip/voip_core.cc
+        Source/webrtc/logging/rtc_event_log/encoder/optional_blob_encoding.cc
+        Source/webrtc/logging/rtc_event_log/rtc_event_log_impl.cc
+        Source/webrtc/media/base/fake_frame_source.cc
+        Source/webrtc/media/base/fake_media_engine.cc
+        Source/webrtc/media/base/fake_video_renderer.cc
+        Source/webrtc/media/engine/fake_video_codec_factory.cc
+        Source/webrtc/media/engine/fake_webrtc_video_engine.cc
+        Source/webrtc/modules/audio_coding/audio_network_adaptor/fec_controller_plr_based.cc
+        Source/webrtc/modules/audio_coding/audio_network_adaptor/frame_length_controller_v2.cc
+        Source/webrtc/modules/audio_coding/neteq/tools/encode_neteq_input.cc
+        Source/webrtc/modules/audio_coding/neteq/tools/initial_packet_inserter_neteq_input.cc
+        Source/webrtc/modules/audio_coding/neteq/tools/neteq_delay_analyzer.cc
+        Source/webrtc/modules/audio_coding/neteq/tools/neteq_input.cc
+        Source/webrtc/modules/audio_coding/neteq/tools/neteq_replacement_input.cc
+        Source/webrtc/modules/audio_coding/neteq/tools/neteq_rtp_dump_input.cc
+        Source/webrtc/modules/audio_coding/neteq/tools/neteq_rtpplay.cc
+        Source/webrtc/modules/audio_coding/neteq/tools/neteq_stats_getter.cc
+        Source/webrtc/modules/audio_coding/neteq/tools/neteq_stats_plotter.cc
+        Source/webrtc/modules/audio_coding/neteq/tools/rtp_analyze.cc
+        Source/webrtc/modules/audio_coding/neteq/tools/rtp_encode.cc
+        Source/webrtc/modules/audio_coding/neteq/tools/rtp_file_source.cc
+        Source/webrtc/modules/audio_coding/neteq/tools/rtp_jitter.cc
+        Source/webrtc/modules/audio_coding/neteq/tools/rtpcat.cc
+        Source/webrtc/modules/audio_device/audio_device_data_observer.cc
+        Source/webrtc/modules/audio_device/audio_device_name.cc
+        Source/webrtc/modules/audio_mixer/gain_change_calculator.cc
+        Source/webrtc/modules/audio_mixer/sine_wave_generator.cc
+        Source/webrtc/modules/audio_processing/agc2/compute_interpolated_gain_curve.cc
+        Source/webrtc/modules/audio_processing/agc2/rnn_vad/rnn_vad_tool.cc
+        Source/webrtc/modules/congestion_controller/pcc/pcc_factory.cc
+        Source/webrtc/modules/congestion_controller/pcc/pcc_network_controller.cc
+        Source/webrtc/modules/congestion_controller/pcc/rtt_tracker.cc
+        Source/webrtc/modules/remote_bitrate_estimator/tools/bwe_rtp.cc
+        Source/webrtc/modules/remote_bitrate_estimator/tools/rtp_to_text.cc
+        Source/webrtc/modules/video_capture/device_info_impl.cc
+        Source/webrtc/modules/video_capture/video_capture_factory.cc
+        Source/webrtc/modules/video_capture/video_capture_factory_null.cc
+        Source/webrtc/modules/video_capture/video_capture_impl.cc
+        Source/webrtc/modules/video_capture/video_capture_options.cc
+        Source/webrtc/modules/video_coding/utility/ivf_file_reader.cc
+        Source/webrtc/net/dcsctp/fuzzers/dcsctp_fuzzers.cc
+        Source/webrtc/rtc_base/containers/flat_tree.cc
+        Source/webrtc/rtc_base/trace_categories.cc
+        Source/webrtc/rtc_base/virtual_socket_server.cc
+        Source/webrtc/video/corruption_detection/evaluation/utils.cc
+        Source/webrtc/video/timing/simulator/assembler.cc
+        Source/webrtc/video/timing/simulator/decodability_tracker.cc
+        Source/webrtc/video/timing/simulator/rendering_tracker.cc
+        Source/webrtc/video/video_loopback_main.cc
+    )
+endif ()
 
 if (WIN32)
     list(APPEND websrc_SOURCES
@@ -1554,6 +1807,7 @@ list(APPEND webrtc_SOURCES
     Source/third_party/boringssl/src/crypto/evp/evp_asn1.cc
     Source/third_party/boringssl/src/crypto/evp/evp.cc
     Source/third_party/boringssl/src/crypto/evp/evp_ctx.cc
+    Source/third_party/boringssl/src/crypto/evp/evp_kem.cc
     Source/third_party/boringssl/src/crypto/evp/pbkdf.cc
     Source/third_party/boringssl/src/crypto/evp/print.cc
     Source/third_party/boringssl/src/crypto/evp/p_dh.cc
@@ -1565,6 +1819,7 @@ list(APPEND webrtc_SOURCES
     Source/third_party/boringssl/src/crypto/evp/p_mlkem.cc
     Source/third_party/boringssl/src/crypto/evp/p_rsa.cc
     Source/third_party/boringssl/src/crypto/evp/p_x25519.cc
+    Source/third_party/boringssl/src/crypto/evp/p_xwing.cc
     Source/third_party/boringssl/src/crypto/evp/scrypt.cc
     Source/third_party/boringssl/src/crypto/evp/sign.cc
     Source/third_party/boringssl/src/crypto/ex_data.cc
@@ -1573,7 +1828,6 @@ list(APPEND webrtc_SOURCES
     Source/third_party/boringssl/src/crypto/fuzzer_mode.cc
     Source/third_party/boringssl/src/crypto/hpke/hpke.cc
     Source/third_party/boringssl/src/crypto/hrss/hrss.cc
-    Source/third_party/boringssl/src/crypto/kyber/kyber.cc
     Source/third_party/boringssl/src/crypto/lhash/lhash.cc
     Source/third_party/boringssl/src/crypto/md4/md4.cc
     Source/third_party/boringssl/src/crypto/md5/md5.cc
@@ -1674,6 +1928,7 @@ list(APPEND webrtc_SOURCES
     Source/third_party/boringssl/src/crypto/x509/x509_def.cc
     Source/third_party/boringssl/src/crypto/x509/x509_ext.cc
     Source/third_party/boringssl/src/crypto/x509/x509_lu.cc
+    Source/third_party/boringssl/src/crypto/x509/x509_mtc.cc
     Source/third_party/boringssl/src/crypto/x509/x509name.cc
     Source/third_party/boringssl/src/crypto/x509/x509_obj.cc
     Source/third_party/boringssl/src/crypto/x509/x509_req.cc
@@ -1976,6 +2231,34 @@ perlasm(CRYPTO_SOURCES x86_64 cipher/aes128gcmsiv-x86_64 ${CRYPTO_PATH}/cipher/a
 perlasm(CRYPTO_SOURCES x86_64 cipher/chacha20_poly1305_x86_64 ${CRYPTO_PATH}/cipher/asm/chacha20_poly1305_x86_64.pl)
 perlasm(CRYPTO_SOURCES x86_64 test/trampoline-x86_64 ${CRYPTO_PATH}/test/asm/trampoline-x86_64.pl)
 
+# The perlasm() calls above regenerate this same assembly, so carrying the
+# checked-in copies too would give libwebrtc.dylib duplicate symbols.
+if (APPLE)
+    list(REMOVE_ITEM CRYPTO_SOURCES_ASM
+        Source/third_party/boringssl/src/gen/crypto/aes128gcmsiv-x86_64-apple.S
+        Source/third_party/boringssl/src/gen/crypto/aes128gcmsiv-x86_64-linux.S
+        Source/third_party/boringssl/src/gen/crypto/chacha-armv4-linux.S
+        Source/third_party/boringssl/src/gen/crypto/chacha-armv8-apple.S
+        Source/third_party/boringssl/src/gen/crypto/chacha-armv8-linux.S
+        Source/third_party/boringssl/src/gen/crypto/chacha-armv8-win.S
+        Source/third_party/boringssl/src/gen/crypto/chacha-x86-apple.S
+        Source/third_party/boringssl/src/gen/crypto/chacha-x86-linux.S
+        Source/third_party/boringssl/src/gen/crypto/chacha-x86_64-apple.S
+        Source/third_party/boringssl/src/gen/crypto/chacha-x86_64-linux.S
+        Source/third_party/boringssl/src/gen/crypto/chacha20_poly1305_armv8-apple.S
+        Source/third_party/boringssl/src/gen/crypto/chacha20_poly1305_armv8-linux.S
+        Source/third_party/boringssl/src/gen/crypto/chacha20_poly1305_armv8-win.S
+        Source/third_party/boringssl/src/gen/crypto/chacha20_poly1305_x86_64-apple.S
+        Source/third_party/boringssl/src/gen/crypto/chacha20_poly1305_x86_64-linux.S
+    )
+endif ()
+
+if (APPLE AND WTF_CPU_ARM64)
+    # Each generated file is #if-guarded for one OS and CPU the others assemble to nothing.
+    list(FILTER BCM_SOURCES_ASM INCLUDE REGEX "armv8.*-apple\\.S$")
+    list(FILTER CRYPTO_SOURCES_ASM INCLUDE REGEX "armv8.*-apple\\.S$")
+endif ()
+
 # TODO: _NASM support for platforms that require it.
 list(APPEND webrtc_SOURCES ${BCM_SOURCES_ASM})
 list(APPEND webrtc_SOURCES ${CRYPTO_SOURCES_ASM})
@@ -2010,8 +2293,6 @@ endif ()
 
 if (WTF_CPU_MIPS)
     list(APPEND webrtc_SOURCES
-        Source/webrtc/common_audio/signal_processing/complex_bit_reverse_mips.c
-        Source/webrtc/common_audio/signal_processing/complex_fft_mips.c
         Source/webrtc/common_audio/signal_processing/cross_correlation_mips.c
         Source/webrtc/common_audio/signal_processing/downsample_fast_mips.c
         Source/webrtc/common_audio/signal_processing/filter_ar_fast_q12_mips.c
@@ -2060,7 +2341,6 @@ if (APPLE)
         Source/third_party/libyuv/source/scale.cc
 
         Source/webrtc/webkit_sdk/objc/components/video_codec/RTCVideoDecoderH265.mm
-        Source/webrtc/webkit_sdk/objc/components/video_codec/RTCVideoDecoderVTBVP9.mm
         Source/webrtc/webkit_sdk/objc/components/video_codec/RTCVideoFrameReorderQueue.mm
         Source/webrtc/webkit_sdk/objc/components/video_codec/RTCCodecSpecificInfoH265.mm
         Source/webrtc/webkit_sdk/objc/api/video_codec/RTCVideoEncoderVP9.mm
@@ -2081,8 +2361,6 @@ if (APPLE)
         )
     endif ()
     list(APPEND webrtc_SOURCES
-        Source/webrtc/modules/third_party/portaudio/pa_ringbuffer.c
-
         Source/webrtc/rtc_base/system/gcd_helpers.m
         Source/webrtc/rtc_base/task_queue_gcd.cc
 
@@ -2144,7 +2422,7 @@ if (APPLE)
     endif ()
 
     # AV1 codec sources -- mirrors libwebrtc.xcodeproj when DISABLE_RTC_AV1 is unset.
-    # libaom is built via the aom OBJECT lib below; dav1d via Source/ThirdParty/dav1d.
+    # libaom is built via the aom static library below; dav1d via Source/ThirdParty/dav1d.
     if (ENABLE_AV1)
         list(APPEND webrtc_SOURCES
             Source/webrtc/modules/video_coding/codecs/av1/dav1d_decoder.cc
@@ -2159,30 +2437,11 @@ if (APPLE)
     )
 
     set(webm_SOURCES
-        Source/third_party/libwebm/m2ts/vpxpes_parser.cc
-        Source/third_party/libwebm/m2ts/webm2pes_main.cc
-        Source/third_party/libwebm/m2ts/webm2pes.cc
-        Source/third_party/libwebm/m2ts/vpxpes2ts.cc
-        Source/third_party/libwebm/m2ts/vpxpes2ts_main.cc
-        Source/third_party/libwebm/sample_muxer_metadata.cc
         Source/third_party/libwebm/mkvmuxer/mkvmuxerutil.cc
         Source/third_party/libwebm/mkvmuxer/mkvmuxer.cc
         Source/third_party/libwebm/mkvmuxer/mkvwriter.cc
-        Source/third_party/libwebm/vttdemux.cc
-        Source/third_party/libwebm/webvtt/webvttparser.cc
-        Source/third_party/libwebm/webvtt/vttreader.cc
-        Source/third_party/libwebm/mkvparser_sample.cc
-        Source/third_party/libwebm/common/libwebm_util.cc
-        Source/third_party/libwebm/common/vp9_level_stats.cc
-        Source/third_party/libwebm/common/hdr_util.cc
         Source/third_party/libwebm/common/vp9_header_parser.cc
-        Source/third_party/libwebm/common/indent.cc
-        Source/third_party/libwebm/common/file_util.cc
         Source/third_party/libwebm/common/video_frame.cc
-        Source/third_party/libwebm/common/webm_endian.cc
-        Source/third_party/libwebm/mkvparser/mkvreader.cc
-        Source/third_party/libwebm/mkvparser/mkvparser.cc
-        Source/third_party/libwebm/webm_parser/demo/demo.cc
         Source/third_party/libwebm/webm_parser/src/date_parser.cc
         Source/third_party/libwebm/webm_parser/src/bit_utils.cc
         Source/third_party/libwebm/webm_parser/src/skip_parser.cc
@@ -2205,9 +2464,8 @@ if (APPLE)
         Source/third_party/libwebm/webm_parser/src/var_int_parser.cc
         Source/third_party/libwebm/webm_parser/src/istream_reader.cc
         Source/third_party/libwebm/webm_parser/src/id_parser.cc
-        Source/third_party/libwebm/dumpvtt.cc
-        Source/third_party/libwebm/webm_info.cc
     )
+    LIBWEBRTC_UNIFY_SOURCES(webm)
     add_library(webm STATIC ${webm_SOURCES})
     set(webm_INCLUDE_DIRECTORIES
         Source/third_party/libwebm
@@ -2271,8 +2529,6 @@ else ()
         Source/webrtc/modules/audio_device/linux/audio_device_alsa_linux.cc
         Source/webrtc/modules/audio_device/linux/audio_mixer_manager_alsa_linux.cc
         Source/webrtc/modules/audio_device/linux/latebindingsymboltable_linux.cc
-
-        Source/webrtc/modules/video_coding/codecs/h264/h264.cc
     )
 
     find_package(LibPulse)
@@ -2287,7 +2543,71 @@ else ()
     endif ()
 endif ()
 
-add_library(webrtc STATIC ${webrtc_SOURCES})
+set_source_files_properties(Source/third_party/libyuv/util/color.cc PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
+set_source_files_properties(Source/webrtc/rtc_base/logging.cc PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
+set_source_files_properties(
+    Source/third_party/boringssl/src/crypto/bio/connect.cc
+    Source/third_party/boringssl/src/crypto/bio/socket.cc
+    PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
+
+if (APPLE)
+    list(REMOVE_ITEM webrtc_SOURCES ${webrtc_SOURCES_NOT_IN_XCODE})
+    set(webrtc_NO_UNIFY_SOURCES
+        Source/third_party/abseil-cpp/absl/debugging/internal/utf8_for_code_point.cc
+        Source/third_party/abseil-cpp/absl/time/internal/cctz/src/time_zone_posix.cc
+        Source/third_party/boringssl/src/crypto/dsa/dsa.cc
+        Source/third_party/boringssl/src/crypto/dsa/dsa_asn1.cc
+        Source/third_party/boringssl/src/crypto/ecdsa/ecdsa_asn1.cc
+        Source/third_party/boringssl/src/crypto/evp/p_mlkem.cc
+        Source/third_party/boringssl/src/crypto/pkcs8/pkcs8_x509.cc
+        Source/third_party/boringssl/src/ssl/handshake_server.cc
+        Source/third_party/boringssl/src/ssl/tls13_server.cc
+        Source/third_party/libyuv/source/convert_from.cc
+        Source/third_party/libyuv/source/convert_from_argb.cc
+        Source/third_party/libyuv/source/scale.cc
+        Source/third_party/libyuv/source/scale_argb.cc
+        Source/webrtc/api/audio_codecs/builtin_audio_encoder_factory.cc
+        Source/webrtc/api/video/i210_buffer.cc
+        Source/webrtc/api/video/i410_buffer.cc
+        Source/webrtc/api/video/i420_buffer.cc
+        Source/webrtc/api/video/i422_buffer.cc
+        Source/webrtc/api/video/i444_buffer.cc
+        Source/webrtc/api/video_codecs/h265_profile_tier_level.cc
+        Source/webrtc/api/webrtc_sdp.cc
+        Source/webrtc/common_audio/vad/webrtc_vad.c
+        Source/webrtc/common_audio/wav_header.cc
+        Source/webrtc/common_video/h265/h265_bitstream_parser.cc
+        Source/webrtc/logging/rtc_event_log/encoder/delta_encoding.cc
+        Source/webrtc/logging/rtc_event_log/events/rtc_event_field_encoding_parser.cc
+        Source/webrtc/media/engine/webrtc_voice_engine.cc
+        Source/webrtc/modules/audio_coding/codecs/opus/audio_encoder_opus.cc
+        Source/webrtc/modules/audio_coding/neteq/underrun_optimizer.cc
+        Source/webrtc/modules/audio_processing/agc/agc_manager_direct.cc
+        Source/webrtc/modules/audio_processing/agc2/input_volume_stats_reporter.cc
+        Source/webrtc/modules/audio_processing/agc2/speech_level_estimator_impl.cc
+        Source/webrtc/modules/audio_processing/echo_detector/normalized_covariance_estimator.cc
+        Source/webrtc/modules/remote_bitrate_estimator/remote_bitrate_estimator_single_stream.cc
+        Source/webrtc/modules/rtp_rtcp/source/flexfec_header_reader_writer.cc
+        Source/webrtc/modules/rtp_rtcp/source/flexfec_sender.cc
+        Source/webrtc/modules/third_party/g722/g722_encode.c
+        Source/webrtc/modules/video_coding/codecs/vp8/screenshare_layers.cc
+        Source/webrtc/modules/video_coding/codecs/vp9/libvpx_vp9_encoder.cc
+        Source/webrtc/modules/video_coding/svc/scalability_structure_simulcast.cc
+        Source/webrtc/pc/channel.cc
+        Source/webrtc/pc/media_session.cc
+        Source/webrtc/pc/sctp_data_channel.cc
+        Source/webrtc/rtc_base/experiments/encoder_speed_experiment.cc
+        Source/webrtc/rtc_base/experiments/quality_scaling_experiment.cc
+        Source/webrtc/rtc_base/experiments/retransmit_flushed_packets_settings.cc
+        Source/webrtc/video/adaptation/video_stream_encoder_resource_manager.cc
+        Source/webrtc/webkit_sdk/objc/components/video_codec/RTCVideoDecoderH265.mm
+        Source/webrtc/webkit_sdk/objc/components/video_codec/RTCVideoEncoderH265.mm
+    )
+    LIBWEBRTC_UNIFY_SOURCES(webrtc)
+    add_library(webrtc SHARED ${webrtc_SOURCES})
+else ()
+    add_library(webrtc STATIC ${webrtc_SOURCES})
+endif ()
 
 target_compile_options(webrtc PRIVATE
     "$<$<COMPILE_LANGUAGE:CXX>:-std=c++2b>"
@@ -2306,6 +2626,11 @@ target_compile_definitions(webrtc PRIVATE __cpp_lib_bind_front=0)
 set_target_properties(webrtc PROPERTIES CXX_VISIBILITY_PRESET hidden)
 set_target_properties(webrtc PROPERTIES C_VISIBILITY_PRESET hidden)
 
+if (BORINGSSL_PREFIX)
+    target_compile_definitions(webrtc PRIVATE BORINGSSL_PREFIX=${BORINGSSL_PREFIX})
+    target_compile_options(webrtc PRIVATE "$<$<COMPILE_LANGUAGE:C,CXX>:-U__PRAGMA_REDEFINE_EXTNAME>")
+endif ()
+
 target_compile_definitions(webrtc PRIVATE
   DYNAMIC_ANNOTATIONS_ENABLED=1
   EXPAT_RELATIVE_PATH
@@ -2323,6 +2648,7 @@ target_compile_definitions(webrtc PRIVATE
   NON_WINDOWS_DEFINE
   NO_MAIN_THREAD_WRAPPING
   OPENSSL_ASM
+  $<$<STREQUAL:${PORT},Cocoa>:OPENSSL_SMALL>
   OPUS_BUILD
   OPUS_EXPORT=
   RTC_ENABLE_VP9
@@ -2345,6 +2671,7 @@ target_compile_definitions(webrtc PRIVATE
   WEBRTC_USE_BUILTIN_ISAC_FIX=1
   WEBRTC_USE_BUILTIN_ISAC_FLOAT=0
   WEBRTC_USE_H265=1
+  WEBRTC_WITHOUT_RUST
   RTC_ENABLE_H265
   WTF_USE_DYNAMIC_ANNOTATIONS=1
   _GNU_SOURCE
@@ -2420,11 +2747,12 @@ set(webrtc_INCLUDE_DIRECTORIES PRIVATE
     Source/third_party/opus/src/include
     Source/third_party/opus/src/silk
     Source/third_party/opus/src/silk/float
+    Source/third_party/sframe
+    Source/third_party/sframe/src/include
     Source/webrtc
     Source/webrtc/common_audio/resampler/include
     Source/webrtc/common_audio/signal_processing/include
     Source/webrtc/common_audio/vad/include
-    Source/webrtc/modules/audio_coding/codecs/isac/main/include
     Source/webrtc/modules/video_coding/include
 )
 
@@ -2440,7 +2768,22 @@ if (APPLE)
     if (ENABLE_AV1)
         list(APPEND webrtc_INCLUDE_DIRECTORIES PRIVATE "${_dav1d_fwd}")
     endif ()
-    target_link_libraries(webrtc opus vpx yuv libsrtp)
+    target_link_libraries(webrtc opus vpx yuv libsrtp webm
+        "-framework CoreFoundation"
+        "-framework CoreGraphics"
+        "-framework CoreMedia"
+        "-framework CoreVideo"
+        "-framework Foundation"
+        "-framework VideoToolbox"
+    )
+    if (WEBKIT_PLATFORM_MAC)
+        # audio_device_mac.cc and audio_mixer_manager_mac.cc are macOS-only and
+        # call into the CoreAudio HAL and AudioConverter.
+        target_link_libraries(webrtc "-framework AudioToolbox" "-framework CoreAudio")
+    endif ()
+    if (WEBKIT_SDK_IS_IOS_FAMILY AND CMAKE_BUILD_TYPE STREQUAL "Debug")
+        target_link_libraries(webrtc "-framework UIKit")
+    endif ()
     if (ENABLE_AV1)
         target_link_libraries(webrtc aom dav1d)
     endif ()
@@ -2477,8 +2820,6 @@ if (APPLE)
     target_include_directories(webrtc_objc_categories ${webrtc_INCLUDE_DIRECTORIES})
 endif ()
 
-set_source_files_properties(Source/third_party/libyuv/util/color.cc PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
-set_source_files_properties(Source/webrtc/rtc_base/logging.cc PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
 if (LIBPULSE_FOUND)
     target_include_directories(webrtc PRIVATE ${LibPulse_INCLUDE_DIRS})
     target_compile_options(webrtc PRIVATE ${LibPulse_COMPILE_OPTIONS})
@@ -2530,12 +2871,42 @@ target_compile_definitions(libsrtp PRIVATE
     PACKAGE_VERSION="2.1.0-pre"
 )
 
+if (BORINGSSL_PREFIX)
+    target_compile_definitions(libsrtp PRIVATE BORINGSSL_PREFIX=${BORINGSSL_PREFIX})
+    target_compile_options(libsrtp PRIVATE "$<$<COMPILE_LANGUAGE:C,CXX>:-U__PRAGMA_REDEFINE_EXTNAME>")
+endif ()
+
 target_include_directories(libsrtp PRIVATE
     Source/third_party/boringssl/src/include
     Source/third_party/libsrtp
     Source/third_party/libsrtp/config
     Source/third_party/libsrtp/crypto/include
     Source/third_party/libsrtp/include
+)
+
+# sframe package compilation
+set(sframe_SOURCES
+    Source/third_party/sframe/src/src/crypto.cpp
+    Source/third_party/sframe/src/src/crypto_boringssl.cpp
+    Source/third_party/sframe/src/src/header.cpp
+    Source/third_party/sframe/src/src/result.cpp
+    Source/third_party/sframe/src/src/sframe.cpp
+)
+
+add_library(sframe OBJECT ${sframe_SOURCES})
+
+target_compile_options(sframe PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:-std=c++2b>")
+target_compile_definitions(sframe PRIVATE BORINGSSL)
+
+if (BORINGSSL_PREFIX)
+    target_compile_definitions(sframe PRIVATE BORINGSSL_PREFIX=${BORINGSSL_PREFIX})
+    target_compile_options(sframe PRIVATE "$<$<COMPILE_LANGUAGE:C,CXX>:-U__PRAGMA_REDEFINE_EXTNAME>")
+endif ()
+
+target_include_directories(sframe PRIVATE
+    Source/third_party/boringssl/src/include
+    Source/third_party/sframe
+    Source/third_party/sframe/src/include
 )
 
 if (APPLE)
@@ -2557,7 +2928,6 @@ if (APPLE)
         Source/third_party/opus/src/celt/entdec.c
         Source/third_party/opus/src/celt/entcode.c
         Source/third_party/opus/src/celt/bands.c
-        Source/third_party/opus/src/celt/opus_custom_demo.c
         Source/third_party/opus/src/celt/celt.c
         Source/third_party/opus/src/silk/decode_parameters.c
         Source/third_party/opus/src/silk/gain_quant.c
@@ -2687,14 +3057,10 @@ if (APPLE)
         Source/third_party/opus/src/silk/inner_prod_aligned.c
         Source/third_party/opus/src/silk/init_decoder.c
         Source/third_party/opus/src/silk/sum_sqr_shift.c
-        Source/third_party/opus/src/doc/trivial_example.c
-        Source/third_party/opus/src/src/opus_demo.c
         Source/third_party/opus/src/src/mlp.c
         Source/third_party/opus/src/src/opus_decoder.c
-        Source/third_party/opus/src/src/repacketizer_demo.c
         Source/third_party/opus/src/src/analysis.c
         Source/third_party/opus/src/src/opus_multistream_encoder.c
-        Source/third_party/opus/src/src/opus_compare.c
         Source/third_party/opus/src/src/opus_multistream_decoder.c
         Source/third_party/opus/src/src/repacketizer.c
         Source/third_party/opus/src/src/opus.c
@@ -2703,6 +3069,17 @@ if (APPLE)
         Source/third_party/opus/src/src/mlp_data.c
         Source/third_party/opus/src/src/opus_multistream.c
     )
+
+    if (WTF_CPU_ARM64)
+      list(APPEND opus_SOURCES
+          Source/third_party/opus/src/celt/arm/celt_neon_intr.c
+          Source/third_party/opus/src/celt/arm/pitch_neon_intr.c
+          Source/third_party/opus/src/silk/arm/LPC_inv_pred_gain_neon_intr.c
+          Source/third_party/opus/src/silk/arm/NSQ_del_dec_neon_intr.c
+          Source/third_party/opus/src/silk/arm/NSQ_neon.c
+          Source/third_party/opus/src/silk/arm/biquad_alt_neon_intr.c
+      )
+    endif ()
 
     if (WTF_CPU_X86_64)
       list(APPEND opus_SOURCES
@@ -2716,6 +3093,21 @@ if (APPLE)
       )
     endif ()
 
+    set(opus_NO_UNIFY_SOURCES
+        Source/third_party/opus/src/celt/celt_decoder.c
+        Source/third_party/opus/src/celt/celt_encoder.c
+        Source/third_party/opus/src/silk/float/LPC_analysis_filter_FLP.c
+        Source/third_party/opus/src/silk/float/LTP_analysis_filter_FLP.c
+        Source/third_party/opus/src/silk/float/LTP_scale_ctrl_FLP.c
+        Source/third_party/opus/src/silk/float/apply_sine_window_FLP.c
+        Source/third_party/opus/src/silk/float/corrMatrix_FLP.c
+        Source/third_party/opus/src/silk/float/encode_frame_FLP.c
+        Source/third_party/opus/src/silk/float/find_LPC_FLP.c
+        Source/third_party/opus/src/silk/float/find_LTP_FLP.c
+        Source/third_party/opus/src/silk/float/find_pitch_lags_FLP.c
+        Source/third_party/opus/src/silk/float/find_pred_coefs_FLP.c
+    )
+    LIBWEBRTC_UNIFY_SOURCES(opus)
     add_library(opus STATIC ${opus_SOURCES})
 
     target_include_directories(opus PRIVATE
@@ -2732,7 +3124,18 @@ if (APPLE)
         "-DOPUS_BUILD"
         "-DOPUS_EXPORT="
         "-DHAVE_LRINT HAVE_LRINTF"
+        "-Wno-incompatible-pointer-types" # FIXME: Not great but matches Configurations/opus.xcconfig.
     )
+    if (WTF_CPU_ARM64)
+        # Configurations/opus.xcconfig:17, which is what makes the NEON sources
+        # above reachable.
+        target_compile_definitions(opus PRIVATE
+            OPUS_ARM_MAY_HAVE_NEON_INTR
+            OPUS_ARM_PRESUME_AARCH64_NEON_INTR
+            OPUS_ARM_PRESUME_NEON
+            OPUS_ARM_PRESUME_NEON_INTR
+        )
+    endif ()
 
     add_library(yuv STATIC
         Source/third_party/libvpx/source/libvpx/third_party/libyuv/source/scale.cc
@@ -2766,88 +3169,94 @@ if (APPLE)
         Source/third_party/libyuv/include
     )
 
-    add_executable(yasm
-        Source/third_party/yasm/x86cpu.c
-        Source/third_party/yasm/nasm-version.c
-        Source/third_party/yasm/plugins/x86/init_plugin.c
-        Source/third_party/yasm/frontends/yasm/yasm.c
-        Source/third_party/yasm/frontends/yasm/yasm-options.c
-        Source/third_party/yasm/frontends/yasm/yasm-plugin.c
-        Source/third_party/yasm/module.c
-        Source/third_party/yasm/license.c
-        Source/third_party/yasm/nasm-macros.c
-        Source/third_party/yasm/nasm-token.c
-        Source/third_party/yasm/modules/parsers/gas/gas-parse-intel.c
-        Source/third_party/yasm/modules/parsers/gas/gas-parse.c
-        Source/third_party/yasm/modules/parsers/gas/gas-parser.c
-        Source/third_party/yasm/modules/parsers/nasm/nasm-parser.c
-        Source/third_party/yasm/modules/parsers/nasm/nasm-parse.c
-        Source/third_party/yasm/modules/objfmts/bin/bin-objfmt.c
-        Source/third_party/yasm/modules/objfmts/macho/macho-objfmt.c
-        Source/third_party/yasm/modules/objfmts/rdf/rdf-objfmt.c
-        Source/third_party/yasm/modules/objfmts/xdf/xdf-objfmt.c
-        Source/third_party/yasm/modules/arch/x86/x86arch.c
-        Source/third_party/yasm/modules/arch/x86/x86expr.c
-        Source/third_party/yasm/modules/arch/x86/x86bc.c
-        Source/third_party/yasm/modules/arch/x86/x86id.c
-        Source/third_party/yasm/modules/preprocs/gas/gas-preproc.c
-        Source/third_party/yasm/modules/preprocs/gas/gas-eval.c
-        Source/third_party/yasm/modules/preprocs/nasm/nasm-eval.c
-        Source/third_party/yasm/modules/preprocs/nasm/nasmlib.c
-        Source/third_party/yasm/modules/preprocs/nasm/nasm-pp.c
-        Source/third_party/yasm/modules/preprocs/nasm/nasm-preproc.c
-        Source/third_party/yasm/modules/preprocs/raw/raw-preproc.c
-        Source/third_party/yasm/modules/listfmts/nasm/nasm-listfmt.c
-        Source/third_party/yasm/modules/dbgfmts/dwarf2/dwarf2-info.c
-        Source/third_party/yasm/modules/dbgfmts/dwarf2/dwarf2-aranges.c
-        Source/third_party/yasm/modules/dbgfmts/dwarf2/dwarf2-line.c
-        Source/third_party/yasm/modules/dbgfmts/dwarf2/dwarf2-dbgfmt.c
-        Source/third_party/yasm/modules/dbgfmts/null/null-dbgfmt.c
-        Source/third_party/yasm/modules/dbgfmts/stabs/stabs-dbgfmt.c
-        Source/third_party/yasm/modules/dbgfmts/codeview/cv-type.c
-        Source/third_party/yasm/modules/dbgfmts/codeview/cv-dbgfmt.c
-        Source/third_party/yasm/modules/dbgfmts/codeview/cv-symline.c
-        Source/third_party/yasm/libyasm/bytecode.c
-        Source/third_party/yasm/libyasm/inttree.c
-        Source/third_party/yasm/libyasm/bc-incbin.c
-        Source/third_party/yasm/libyasm/phash.c
-        Source/third_party/yasm/libyasm/symrec.c
-        Source/third_party/yasm/libyasm/strsep.c
-        Source/third_party/yasm/libyasm/strcasecmp.c
-        Source/third_party/yasm/libyasm/insn.c
-        Source/third_party/yasm/libyasm/linemap.c
-        Source/third_party/yasm/libyasm/assocdat.c
-        Source/third_party/yasm/libyasm/hamt.c
-        Source/third_party/yasm/libyasm/xstrdup.c
-        Source/third_party/yasm/libyasm/intnum.c
-        Source/third_party/yasm/libyasm/floatnum.c
-        Source/third_party/yasm/libyasm/valparam.c
-        Source/third_party/yasm/libyasm/xmalloc.c
-        Source/third_party/yasm/libyasm/bc-align.c
-        Source/third_party/yasm/libyasm/bc-org.c
-        Source/third_party/yasm/libyasm/md5.c
-        Source/third_party/yasm/libyasm/errwarn.c
-        Source/third_party/yasm/libyasm/file.c
-        Source/third_party/yasm/libyasm/bitvect.c
-        Source/third_party/yasm/libyasm/mergesort.c
-        Source/third_party/yasm/libyasm/value.c
-        Source/third_party/yasm/libyasm/bc-data.c
-        Source/third_party/yasm/libyasm/expr.c
-        Source/third_party/yasm/libyasm/section.c
-        Source/third_party/yasm/libyasm/bc-reserve.c
-        Source/third_party/yasm/gas-token.c
-        Source/third_party/yasm/x86regtmod.c
-    )
-    target_include_directories(yasm PRIVATE
-        Source/third_party/yasm
-    )
-    target_compile_definitions(yasm PRIVATE
-        PACKAGE_STRING="yasm 1.3.0"
-    )
+    # yasm only assembles the x86 libvpx sources below.
+    if (WTF_CPU_X86_64)
+        add_executable(yasm
+            Source/third_party/yasm/x86cpu.c
+            Source/third_party/yasm/nasm-version.c
+            Source/third_party/yasm/plugins/x86/init_plugin.c
+            Source/third_party/yasm/frontends/yasm/yasm.c
+            Source/third_party/yasm/frontends/yasm/yasm-options.c
+            Source/third_party/yasm/frontends/yasm/yasm-plugin.c
+            Source/third_party/yasm/module.c
+            Source/third_party/yasm/license.c
+            Source/third_party/yasm/nasm-macros.c
+            Source/third_party/yasm/nasm-token.c
+            Source/third_party/yasm/modules/parsers/gas/gas-parse-intel.c
+            Source/third_party/yasm/modules/parsers/gas/gas-parse.c
+            Source/third_party/yasm/modules/parsers/gas/gas-parser.c
+            Source/third_party/yasm/modules/parsers/nasm/nasm-parser.c
+            Source/third_party/yasm/modules/parsers/nasm/nasm-parse.c
+            Source/third_party/yasm/modules/objfmts/bin/bin-objfmt.c
+            Source/third_party/yasm/modules/objfmts/macho/macho-objfmt.c
+            Source/third_party/yasm/modules/objfmts/rdf/rdf-objfmt.c
+            Source/third_party/yasm/modules/objfmts/xdf/xdf-objfmt.c
+            Source/third_party/yasm/modules/arch/x86/x86arch.c
+            Source/third_party/yasm/modules/arch/x86/x86expr.c
+            Source/third_party/yasm/modules/arch/x86/x86bc.c
+            Source/third_party/yasm/modules/arch/x86/x86id.c
+            Source/third_party/yasm/modules/preprocs/gas/gas-preproc.c
+            Source/third_party/yasm/modules/preprocs/gas/gas-eval.c
+            Source/third_party/yasm/modules/preprocs/nasm/nasm-eval.c
+            Source/third_party/yasm/modules/preprocs/nasm/nasmlib.c
+            Source/third_party/yasm/modules/preprocs/nasm/nasm-pp.c
+            Source/third_party/yasm/modules/preprocs/nasm/nasm-preproc.c
+            Source/third_party/yasm/modules/preprocs/raw/raw-preproc.c
+            Source/third_party/yasm/modules/listfmts/nasm/nasm-listfmt.c
+            Source/third_party/yasm/modules/dbgfmts/dwarf2/dwarf2-info.c
+            Source/third_party/yasm/modules/dbgfmts/dwarf2/dwarf2-aranges.c
+            Source/third_party/yasm/modules/dbgfmts/dwarf2/dwarf2-line.c
+            Source/third_party/yasm/modules/dbgfmts/dwarf2/dwarf2-dbgfmt.c
+            Source/third_party/yasm/modules/dbgfmts/null/null-dbgfmt.c
+            Source/third_party/yasm/modules/dbgfmts/stabs/stabs-dbgfmt.c
+            Source/third_party/yasm/modules/dbgfmts/codeview/cv-type.c
+            Source/third_party/yasm/modules/dbgfmts/codeview/cv-dbgfmt.c
+            Source/third_party/yasm/modules/dbgfmts/codeview/cv-symline.c
+            Source/third_party/yasm/libyasm/bytecode.c
+            Source/third_party/yasm/libyasm/inttree.c
+            Source/third_party/yasm/libyasm/bc-incbin.c
+            Source/third_party/yasm/libyasm/phash.c
+            Source/third_party/yasm/libyasm/symrec.c
+            Source/third_party/yasm/libyasm/strsep.c
+            Source/third_party/yasm/libyasm/strcasecmp.c
+            Source/third_party/yasm/libyasm/insn.c
+            Source/third_party/yasm/libyasm/linemap.c
+            Source/third_party/yasm/libyasm/assocdat.c
+            Source/third_party/yasm/libyasm/hamt.c
+            Source/third_party/yasm/libyasm/xstrdup.c
+            Source/third_party/yasm/libyasm/intnum.c
+            Source/third_party/yasm/libyasm/floatnum.c
+            Source/third_party/yasm/libyasm/valparam.c
+            Source/third_party/yasm/libyasm/xmalloc.c
+            Source/third_party/yasm/libyasm/bc-align.c
+            Source/third_party/yasm/libyasm/bc-org.c
+            Source/third_party/yasm/libyasm/md5.c
+            Source/third_party/yasm/libyasm/errwarn.c
+            Source/third_party/yasm/libyasm/file.c
+            Source/third_party/yasm/libyasm/bitvect.c
+            Source/third_party/yasm/libyasm/mergesort.c
+            Source/third_party/yasm/libyasm/value.c
+            Source/third_party/yasm/libyasm/bc-data.c
+            Source/third_party/yasm/libyasm/expr.c
+            Source/third_party/yasm/libyasm/section.c
+            Source/third_party/yasm/libyasm/bc-reserve.c
+            Source/third_party/yasm/gas-token.c
+            Source/third_party/yasm/x86regtmod.c
+        )
+        target_include_directories(yasm PRIVATE
+            Source/third_party/yasm
+        )
+        target_compile_definitions(yasm PRIVATE
+            PACKAGE_STRING="yasm 1.3.0"
+        )
+        # yasm is a build tool, so it needs to target the host system.
+        set_target_properties(yasm PROPERTIES OSX_ARCHITECTURES "${CMAKE_HOST_SYSTEM_PROCESSOR}")
+    endif ()
 endif ()
 
 set(vpx_SOURCES
-    Source/third_party/libvpx/source/config/linux/ppc64/vpx_config.c
+    # NOTE: vpx_config.c is absent here; it's architecture specific and
+    # appended below.
     Source/third_party/libvpx/source/libvpx/args.c
     Source/third_party/libvpx/source/libvpx/ivfdec.c
     Source/third_party/libvpx/source/libvpx/ivfenc.c
@@ -3043,15 +3452,15 @@ set(vpx_SOURCES
 )
 
 if (WTF_CPU_X86_64)
-    enable_language(ASM_NASM)
-    # Override the compile command to only pass nasm-compatible flags.
-    # Global add_compile_options() bleeds in Clang flags (-isystem, -iframework, -w) that
-    # nasm doesn't understand, and nasm 3.x doesn't treat -MD as a two-token dep flag.
-    # Mirrors how the Xcode build invokes yasm: format + includes + defines, nothing else.
-    set(CMAKE_ASM_NASM_COMPILE_OBJECT "<CMAKE_ASM_NASM_COMPILER> <DEFINES> <INCLUDES> -f ${CMAKE_ASM_NASM_OBJECT_FORMAT} -o <OBJECT> <SOURCE>")
+    if (NOT APPLE)
+        # Apple ports assemble the .asm sources with the in-tree yasm below,
+        # matching the Xcode build. Everything else uses nasm.
+        WEBKIT_ENABLE_LANGUAGE(ASM_NASM)
+        # Override the compile command to only pass nasm-compatible flags.
+        set(CMAKE_ASM_NASM_COMPILE_OBJECT "<CMAKE_ASM_NASM_COMPILER> <DEFINES> <INCLUDES> -f ${CMAKE_ASM_NASM_OBJECT_FORMAT} -o <OBJECT> <SOURCE>")
+    endif ()
 
     list(APPEND vpx_SOURCES
-        Source/third_party/libvpx/source/config/mac/x64/vpx_config.c
         Source/third_party/libvpx/source/libvpx/vp8/common/x86/bilinear_filter_sse2.c
         Source/third_party/libvpx/source/libvpx/vp8/common/x86/idct_blk_mmx.c
         Source/third_party/libvpx/source/libvpx/vp8/common/x86/idct_blk_sse2.c
@@ -3082,6 +3491,7 @@ if (WTF_CPU_X86_64)
         Source/third_party/libvpx/source/libvpx/vpx_dsp/x86/avg_intrin_sse2.c
         Source/third_party/libvpx/source/libvpx/vpx_dsp/x86/avg_pred_avx2.c
         Source/third_party/libvpx/source/libvpx/vpx_dsp/x86/avg_pred_sse2.c
+        Source/third_party/libvpx/source/libvpx/vpx_dsp/x86/deblock_sse2.c
         Source/third_party/libvpx/source/libvpx/vpx_dsp/x86/fwd_txfm_sse2.c
         Source/third_party/libvpx/source/libvpx/vpx_dsp/x86/highbd_convolve_avx2.c
         Source/third_party/libvpx/source/libvpx/vpx_dsp/x86/highbd_idct16x16_add_sse2.c
@@ -3107,7 +3517,6 @@ if (WTF_CPU_X86_64)
         Source/third_party/libvpx/source/libvpx/vpx_dsp/x86/loopfilter_avx2.c
         Source/third_party/libvpx/source/libvpx/vpx_dsp/x86/loopfilter_avx2.c
         Source/third_party/libvpx/source/libvpx/vpx_dsp/x86/loopfilter_sse2.c
-        Source/third_party/libvpx/source/libvpx/vpx_dsp/x86/post_proc_sse2.c
         Source/third_party/libvpx/source/libvpx/vpx_dsp/x86/quantize_avx.c
         Source/third_party/libvpx/source/libvpx/vpx_dsp/x86/quantize_avx2.c
         Source/third_party/libvpx/source/libvpx/vpx_dsp/x86/quantize_avx2.c
@@ -3152,7 +3561,6 @@ if (WTF_CPU_X86_64)
         Source/third_party/libvpx/source/libvpx/vpx_dsp/x86/add_noise_sse2.asm
         Source/third_party/libvpx/source/libvpx/vpx_dsp/x86/avg_ssse3_x86_64.asm
         Source/third_party/libvpx/source/libvpx/vpx_dsp/x86/bitdepth_conversion_sse2.asm
-        Source/third_party/libvpx/source/libvpx/vpx_dsp/x86/deblock_sse2.asm
         Source/third_party/libvpx/source/libvpx/vpx_dsp/x86/fwd_txfm_ssse3_x86_64.asm
         Source/third_party/libvpx/source/libvpx/vpx_dsp/x86/highbd_intrapred_sse2.asm
         Source/third_party/libvpx/source/libvpx/vpx_dsp/x86/highbd_sad4d_sse2.asm
@@ -3176,7 +3584,9 @@ if (WTF_CPU_X86_64)
         Source/third_party/libvpx/source/libvpx/vpx_dsp/x86/vpx_subpixel_bilinear_ssse3.asm
     )
 
-    set_source_files_properties(${vpx_ASSEMBLY_SOURCES} PROPERTIES LANGUAGE ASM_NASM)
+    if (NOT APPLE)
+        set_source_files_properties(${vpx_ASSEMBLY_SOURCES} PROPERTIES LANGUAGE ASM_NASM)
+    endif ()
 
 elseif (WTF_CPU_ARM64)
     list(APPEND vpx_SOURCES
@@ -3290,12 +3700,16 @@ if (APPLE)
         list(APPEND vpx_INCLUDE_DIRECTORIES
             Source/third_party/libvpx/source/config/mac/x64
         )
+        list(APPEND vpx_SOURCES
+            Source/third_party/libvpx/source/config/mac/x64/vpx_config.c
+        )
     else ()
         # Use the linux configuration instead of iOS on Cocoa arm64 platforms.
         list(APPEND vpx_INCLUDE_DIRECTORIES
             Source/third_party/libvpx/source/config/linux/arm64-highbd
         )
         list(APPEND vpx_SOURCES
+            Source/third_party/libvpx/source/config/linux/arm64-highbd/vpx_config.c
             Source/third_party/libvpx/source/libvpx/vpx_ports/aarch64_cpudetect.c
         )
     endif ()
@@ -3304,13 +3718,16 @@ else ()
         list(APPEND vpx_INCLUDE_DIRECTORIES
             Source/third_party/libvpx/source/config/linux/x64
         )
+        list(APPEND vpx_SOURCES
+            Source/third_party/libvpx/source/config/linux/x64/vpx_config.c
+        )
     elseif (WTF_CPU_ARM64)
         list(APPEND vpx_INCLUDE_DIRECTORIES
             Source/third_party/libvpx/source/config/linux/arm64-highbd
             Source/third_party/libvpx/source/libvpx/vpx_dsp/arm
         )
         list(APPEND vpx_SOURCES
-            Source/third_party/libvpx/source/config/linux/arm64/vpx_config.c
+            Source/third_party/libvpx/source/config/linux/arm64-highbd/vpx_config.c
             Source/third_party/libvpx/source/libvpx/vpx_ports/aarch64_cpudetect.c
         )
     elseif (WTF_CPU_ADDRESS32 AND WTF_CPU_ARM)
@@ -3320,8 +3737,136 @@ else ()
     endif ()
 endif ()
 
+if (APPLE)
+    # As above, none of these is part of libwebrtc.xcodeproj's vpx target.
+    list(REMOVE_ITEM vpx_SOURCES
+        Source/third_party/libvpx/source/libvpx/md5_utils.c
+        Source/third_party/libvpx/source/libvpx/rate_hist.c
+        Source/third_party/libvpx/source/libvpx/tools/tiny_ssim.c
+        Source/third_party/libvpx/source/libvpx/video_reader.c
+        Source/third_party/libvpx/source/libvpx/video_writer.c
+        Source/third_party/libvpx/source/libvpx/vp8/encoder/firstpass.c
+        Source/third_party/libvpx/source/libvpx/vp8/vp8_ratectrl_rtc.cc
+        Source/third_party/libvpx/source/libvpx/vpxstats.c
+        Source/third_party/libvpx/source/libvpx/warnings.c
+        Source/third_party/libvpx/source/libvpx/webmdec.cc
+        Source/third_party/libvpx/source/libvpx/y4menc.c
+    )
+    # The x86_64 intrinsics files clash when bundled.
+    if (WTF_CPU_ARM64)
+        set(vpx_NO_UNIFY_SOURCES
+            Source/third_party/libvpx/source/libvpx/ivfenc.c
+            Source/third_party/libvpx/source/libvpx/tools_common.c
+            Source/third_party/libvpx/source/libvpx/vp8/common/alloccommon.c
+            Source/third_party/libvpx/source/libvpx/vp8/common/arm/neon/idct_blk_neon.c
+            Source/third_party/libvpx/source/libvpx/vp8/common/arm/neon/shortidct4x4llm_neon.c
+            Source/third_party/libvpx/source/libvpx/vp8/common/blockd.c
+            Source/third_party/libvpx/source/libvpx/vp8/common/context.c
+            Source/third_party/libvpx/source/libvpx/vp8/common/debugmodes.c
+            Source/third_party/libvpx/source/libvpx/vp8/common/dequantize.c
+            Source/third_party/libvpx/source/libvpx/vp8/common/entropy.c
+            Source/third_party/libvpx/source/libvpx/vp8/common/entropymode.c
+            Source/third_party/libvpx/source/libvpx/vp8/common/findnearmv.c
+            Source/third_party/libvpx/source/libvpx/vp8/common/reconintra4x4.c
+            Source/third_party/libvpx/source/libvpx/vp8/common/rtcd.c
+            Source/third_party/libvpx/source/libvpx/vp8/vp8_cx_iface.c
+            Source/third_party/libvpx/source/libvpx/vp8/vp8_dx_iface.c
+            Source/third_party/libvpx/source/libvpx/vp9/common/arm/neon/vp9_highbd_iht16x16_add_neon.c
+            Source/third_party/libvpx/source/libvpx/vp9/common/arm/neon/vp9_highbd_iht4x4_add_neon.c
+            Source/third_party/libvpx/source/libvpx/vp9/common/arm/neon/vp9_highbd_iht8x8_add_neon.c
+            Source/third_party/libvpx/source/libvpx/vp9/common/arm/neon/vp9_iht16x16_add_neon.c
+            Source/third_party/libvpx/source/libvpx/vp9/common/arm/neon/vp9_iht4x4_add_neon.c
+            Source/third_party/libvpx/source/libvpx/vp9/common/arm/neon/vp9_iht8x8_add_neon.c
+            Source/third_party/libvpx/source/libvpx/vp9/common/vp9_alloccommon.c
+            Source/third_party/libvpx/source/libvpx/vp9/common/vp9_blockd.c
+            Source/third_party/libvpx/source/libvpx/vp9/common/vp9_common_data.c
+            Source/third_party/libvpx/source/libvpx/vp9/common/vp9_debugmodes.c
+            Source/third_party/libvpx/source/libvpx/vp9/common/vp9_entropy.c
+            Source/third_party/libvpx/source/libvpx/vp9/common/vp9_entropymode.c
+            Source/third_party/libvpx/source/libvpx/vp9/common/vp9_entropymv.c
+            Source/third_party/libvpx/source/libvpx/vp9/common/vp9_idct.c
+            Source/third_party/libvpx/source/libvpx/vp9/common/vp9_loopfilter.c
+            Source/third_party/libvpx/source/libvpx/vp9/common/vp9_mvref_common.c
+            Source/third_party/libvpx/source/libvpx/vp9/common/vp9_pred_common.c
+            Source/third_party/libvpx/source/libvpx/vp9/common/vp9_reconinter.c
+            Source/third_party/libvpx/source/libvpx/vp9/common/vp9_reconintra.c
+            Source/third_party/libvpx/source/libvpx/vp9/common/vp9_rtcd.c
+            Source/third_party/libvpx/source/libvpx/vp9/common/vp9_scale.c
+            Source/third_party/libvpx/source/libvpx/vp9/common/vp9_scan.c
+            Source/third_party/libvpx/source/libvpx/vp9/common/vp9_seg_common.c
+            Source/third_party/libvpx/source/libvpx/vp9/common/vp9_thread_common.c
+            Source/third_party/libvpx/source/libvpx/vp9/common/vp9_tile_common.c
+            Source/third_party/libvpx/source/libvpx/vp9/decoder/vp9_decodeframe.c
+            Source/third_party/libvpx/source/libvpx/vp9/decoder/vp9_decodemv.c
+            Source/third_party/libvpx/source/libvpx/vp9/decoder/vp9_decoder.c
+            Source/third_party/libvpx/source/libvpx/vp9/decoder/vp9_detokenize.c
+            Source/third_party/libvpx/source/libvpx/vp9/decoder/vp9_dsubexp.c
+            Source/third_party/libvpx/source/libvpx/vp9/encoder/vp9_alt_ref_aq.c
+            Source/third_party/libvpx/source/libvpx/vp9/encoder/vp9_aq_360.c
+            Source/third_party/libvpx/source/libvpx/vp9/encoder/vp9_aq_complexity.c
+            Source/third_party/libvpx/source/libvpx/vp9/encoder/vp9_aq_cyclicrefresh.c
+            Source/third_party/libvpx/source/libvpx/vp9/encoder/vp9_aq_variance.c
+            Source/third_party/libvpx/source/libvpx/vp9/encoder/vp9_bitstream.c
+            Source/third_party/libvpx/source/libvpx/vp9/encoder/vp9_context_tree.c
+            Source/third_party/libvpx/source/libvpx/vp9/encoder/vp9_denoiser.c
+            Source/third_party/libvpx/source/libvpx/vp9/encoder/vp9_encodeframe.c
+            Source/third_party/libvpx/source/libvpx/vp9/encoder/vp9_encodemb.c
+            Source/third_party/libvpx/source/libvpx/vp9/encoder/vp9_encodemv.c
+            Source/third_party/libvpx/source/libvpx/vp9/encoder/vp9_encoder.c
+            Source/third_party/libvpx/source/libvpx/vp9/encoder/vp9_ethread.c
+            Source/third_party/libvpx/source/libvpx/vp9/encoder/vp9_ext_ratectrl.c
+            Source/third_party/libvpx/source/libvpx/vp9/encoder/vp9_frame_scale.c
+            Source/third_party/libvpx/source/libvpx/vp9/vp9_cx_iface.c
+            Source/third_party/libvpx/source/libvpx/vp9/vp9_dx_iface.c
+            Source/third_party/libvpx/source/libvpx/vp9/vp9_iface_common.c
+            Source/third_party/libvpx/source/libvpx/vpx/src/vpx_encoder.c
+            Source/third_party/libvpx/source/libvpx/vpx_dsp/arm/fdct32x32_neon.c
+            Source/third_party/libvpx/source/libvpx/vpx_dsp/arm/sad4d_neon_dotprod.c
+            Source/third_party/libvpx/source/libvpx/vpx_dsp/vpx_dsp_rtcd.c
+            Source/third_party/libvpx/source/libvpx/vpx_scale/generic/yv12config.c
+            Source/third_party/libvpx/source/libvpx/vpx_scale/vpx_scale_rtcd.c
+        )
+        LIBWEBRTC_UNIFY_SOURCES(vpx)
+    endif ()
+endif ()
+
 if (WTF_CPU_X86_64)
-    add_library(vpx OBJECT ${vpx_SOURCES} ${vpx_ASSEMBLY_SOURCES})
+    if (APPLE)
+        # Assemble the .asm sources with the in-tree yasm, matching the Xcode
+        # build. Other ports assemble them as ASM_NASM sources of the vpx
+        # target instead.
+        set(vpx_ASSEMBLY_OBJECTS "")
+        set(_yasm_include_flags
+            -I${CMAKE_CURRENT_SOURCE_DIR}/Source/third_party/libvpx/source/config/mac/x64/
+            -I${CMAKE_CURRENT_SOURCE_DIR}/Source/third_party/libvpx/source/libvpx/
+        )
+        foreach (_asm IN LISTS vpx_ASSEMBLY_SOURCES)
+            # Basenames repeat across the vp8/vp9/vpx_dsp trees, so key the object
+            # on the full relative path.
+            string(REGEX REPLACE "[/\\]" "_" _asm_object_name "${_asm}")
+            set(_asm_object "${CMAKE_CURRENT_BINARY_DIR}/vpx-asm/${_asm_object_name}.o")
+            add_custom_command(
+                OUTPUT ${_asm_object}
+                COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/vpx-asm
+                COMMAND $<TARGET_FILE:yasm>
+                    -f macho64
+                    ${_yasm_include_flags}
+                    -o ${_asm_object}
+                    ${CMAKE_CURRENT_SOURCE_DIR}/${_asm}
+                MAIN_DEPENDENCY ${CMAKE_CURRENT_SOURCE_DIR}/${_asm}
+                DEPENDS yasm
+                COMMENT "Assembling ${_asm}"
+                VERBATIM)
+            list(APPEND vpx_ASSEMBLY_OBJECTS ${_asm_object})
+        endforeach ()
+
+        add_library(vpx OBJECT ${vpx_SOURCES})
+        set_source_files_properties(${vpx_ASSEMBLY_OBJECTS} PROPERTIES
+            EXTERNAL_OBJECT TRUE GENERATED TRUE)
+        target_sources(webrtc PRIVATE ${vpx_ASSEMBLY_OBJECTS})
+    else ()
+        add_library(vpx OBJECT ${vpx_SOURCES} ${vpx_ASSEMBLY_SOURCES})
+    endif ()
     target_compile_options(vpx PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-mavx2>)
     target_compile_options(vpx PRIVATE $<$<COMPILE_LANGUAGE:C>:-mavx2>)
 elseif (WTF_CPU_ARM64)
@@ -3331,16 +3876,16 @@ elseif (WTF_CPU_ARM64)
 endif ()
 
 target_include_directories(vpx PRIVATE ${vpx_INCLUDE_DIRECTORIES})
-target_compile_options(vpx PRIVATE $<$<COMPILE_LANGUAGE:C,CXX>:-Wno-cast-align> $<$<COMPILE_LANGUAGE:C,CXX>:-Wno-incompatible-pointer-types>)
+target_compile_options(vpx PRIVATE $<$<COMPILE_LANGUAGE:C,CXX>:-Wno-cast-align> $<$<COMPILE_LANGUAGE:C>:-Wno-incompatible-pointer-types>)
 
-# libaom OBJECT library, mirrors libwebrtc.xcodeproj's libaom target.
+# libaom static library, mirrors libwebrtc.xcodeproj's libaom target.
 # Source list canonically extracted from libwebrtc.xcodeproj/project.pbxproj (228 entries),
 # bucketed per the EXCLUDED_SOURCE_FILE_NAMES rules in Configurations/libaom.xcconfig:34-45.
 # Apple uses linux/<arch>-cpu-detect or linux/generic config dirs (no mac/* config exists);
 # the aom_config.h there has __APPLE__ guards. Defines mirror BaseTarget-libaom.xcconfig:41.
 # No .asm files are listed (Xcode source list omits them too); .S files don't exist.
 if (ENABLE_AV1 AND APPLE)
-    set(aom_SOURCES_common
+    set(aom_SOURCES
         Source/third_party/libaom/source/libaom/aom/src/aom_codec.c
         Source/third_party/libaom/source/libaom/aom/src/aom_decoder.c
         Source/third_party/libaom/source/libaom/aom/src/aom_encoder.c
@@ -3499,7 +4044,7 @@ if (ENABLE_AV1 AND APPLE)
         list(APPEND aom_INCLUDE_DIRECTORIES
             Source/third_party/libaom/source/config/linux/arm64-cpu-detect
         )
-        list(APPEND aom_SOURCES_common
+        list(APPEND aom_SOURCES
             Source/third_party/libaom/source/config/linux/arm64-cpu-detect/config/aom_config.c
             Source/third_party/libaom/source/libaom/aom_dsp/arm/aom_convolve8_neon.c
             Source/third_party/libaom/source/libaom/aom_dsp/arm/aom_convolve8_neon_dotprod.c
@@ -3578,13 +4123,37 @@ if (ENABLE_AV1 AND APPLE)
         list(APPEND aom_INCLUDE_DIRECTORIES
             Source/third_party/libaom/source/config/linux/generic
         )
-        list(APPEND aom_SOURCES_common
+        list(APPEND aom_SOURCES
             Source/third_party/libaom/source/config/linux/generic/config/aom_config.c
             Source/third_party/libaom/source/libaom/av1/common/x86/resize_sse2.c
         )
     endif ()
 
-    add_library(aom OBJECT ${aom_SOURCES_common})
+    # An archive rather than an OBJECT library: the source list omits the C
+    # files behind the loop restoration, warped motion, CNN and temporal
+    # denoising paths, so the objects referencing them link only while nothing
+    # pulls them out of the archive.
+    set(aom_NO_UNIFY_SOURCES
+        Source/third_party/libaom/source/libaom/aom/src/aom_encoder.c
+        Source/third_party/libaom/source/libaom/aom_dsp/aom_dsp_rtcd.c
+        Source/third_party/libaom/source/libaom/aom_dsp/arm/aom_scaled_convolve8_neon_dotprod.c
+        Source/third_party/libaom/source/libaom/aom_dsp/arm/obmc_variance_neon.c
+        Source/third_party/libaom/source/libaom/aom_dsp/arm/sadxd_neon_dotprod.c
+        Source/third_party/libaom/source/libaom/aom_scale/aom_scale_rtcd.c
+        Source/third_party/libaom/source/libaom/av1/arg_defs.c
+        Source/third_party/libaom/source/libaom/av1/av1_cx_iface.c
+        Source/third_party/libaom/source/libaom/av1/common/arm/av1_convolve_scale_neon_dotprod.c
+        Source/third_party/libaom/source/libaom/av1/common/arm/compound_convolve_neon_dotprod.c
+        Source/third_party/libaom/source/libaom/av1/common/arm/convolve_neon.c
+        Source/third_party/libaom/source/libaom/av1/common/arm/convolve_neon_dotprod.c
+        Source/third_party/libaom/source/libaom/av1/common/arm/highbd_inv_txfm_neon.c
+        Source/third_party/libaom/source/libaom/av1/common/av1_rtcd.c
+        Source/third_party/libaom/source/libaom/av1/common/reconintra.c
+        Source/third_party/libaom/source/libaom/av1/encoder/arm/pickrst_neon.c
+        Source/third_party/libaom/source/libaom/av1/encoder/arm/temporal_filter_neon_dotprod.c
+    )
+    LIBWEBRTC_UNIFY_SOURCES(aom)
+    add_library(aom STATIC ${aom_SOURCES})
     target_include_directories(aom PRIVATE ${aom_INCLUDE_DIRECTORIES})
     target_compile_definitions(aom PRIVATE
         CONFIG_REALTIME_ONLY=1
@@ -3602,4 +4171,41 @@ if (ENABLE_AV1 AND APPLE)
             $<$<COMPILE_LANGUAGE:CXX>:-march=armv8.2-a+dotprod>
         )
     endif ()
+endif ()
+
+if (APPLE)
+    # ld treats the names in the export list as roots, so it pulls the defining
+    # members out of the archives linked below -- mkvmuxer out of libwebm.a.
+    set(_libwebrtc_exp_base "${CMAKE_CURRENT_SOURCE_DIR}/Configurations/libwebrtc.exp")
+    if (CMAKE_BUILD_TYPE STREQUAL "Debug")
+        set(_libwebrtc_exp_config "${CMAKE_CURRENT_SOURCE_DIR}/Configurations/libwebrtc.debug.exp")
+    else ()
+        set(_libwebrtc_exp_config "${CMAKE_CURRENT_SOURCE_DIR}/Configurations/libwebrtc.release.exp")
+    endif ()
+    set(_libwebrtc_exp "${libwebrtc_DERIVED_SOURCES_DIR}/libwebrtc.generated.exp")
+
+    file(READ ${_libwebrtc_exp_base} _libwebrtc_exp_contents)
+    file(READ ${_libwebrtc_exp_config} _libwebrtc_exp_config_contents)
+    file(CONFIGURE OUTPUT ${_libwebrtc_exp}
+        CONTENT "${_libwebrtc_exp_contents}${_libwebrtc_exp_config_contents}"
+        @ONLY)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+        ${_libwebrtc_exp_base} ${_libwebrtc_exp_config})
+
+    target_sources(webrtc PRIVATE $<TARGET_OBJECTS:webrtc_objc_categories>)
+
+    target_link_options(webrtc PRIVATE
+        "LINKER:-exported_symbols_list,${_libwebrtc_exp}")
+
+    # FIXME: Only correct for iOS-family platforms. On macOS the Xcode build
+    # resolves NORMAL_UMBRELLA_FRAMEWORKS_DIR to
+    # /System/Library/Frameworks/WebKit.framework/Versions/A/Frameworks.
+    set_target_properties(webrtc PROPERTIES
+        MACOSX_RPATH OFF
+        BUILD_WITH_INSTALL_NAME_DIR ON
+        INSTALL_NAME_DIR "/System/Library/PrivateFrameworks/WebCore.framework/${WEBKIT_FRAMEWORK_VERSION_PATH}Frameworks"
+    )
+    set_property(TARGET webrtc APPEND PROPERTY LINK_DEPENDS ${_libwebrtc_exp})
+
+    _WEBKIT_ADD_CODE_SIGN(webrtc)
 endif ()

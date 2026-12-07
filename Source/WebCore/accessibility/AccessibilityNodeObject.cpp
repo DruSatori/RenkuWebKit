@@ -30,6 +30,7 @@
 #include "AccessibilityNodeObject.h"
 
 #include "AXAttachmentHelpers.h"
+#include "AXChildIterator.h"
 #include "AXImageMapHelpers.h"
 #include "AXListHelpers.h"
 #include "AXLogger.h"
@@ -44,6 +45,7 @@
 #include "AccessibilityNodeObjectInlines.h"
 #include "AccessibilityObjectInlines.h"
 #include "AccessibilityRenderObject.h"
+#include "AccessibilityScrollView.h"
 #include "AccessibilitySpinButton.h"
 #include "AccessibilityTableColumn.h"
 #include "CSSSelector.h"
@@ -76,10 +78,12 @@
 #include "HTMLLegendElement.h"
 #include "HTMLMapElement.h"
 #include "HTMLNames.h"
+#include "HTMLOptGroupElement.h"
 #include "HTMLOptionElement.h"
 #include "HTMLParagraphElement.h"
 #include "HTMLParserIdioms.h"
 #include "HTMLSelectElement.h"
+#include "HTMLSelectedContentElement.h"
 #include "HTMLSlotElement.h"
 #include "HTMLSummaryElement.h"
 #include "HTMLTableCaptionElement.h"
@@ -105,6 +109,7 @@
 #include "NodeTraversal.h"
 #include "ProgressTracker.h"
 #include "PseudoClassChangeInvalidation.h"
+#include "RadioButtonGroups.h"
 #include "RenderAncestorIterator.h"
 #include "RenderBlockFlowInlines.h"
 #include "RenderBoxInlines.h"
@@ -113,7 +118,7 @@
 #include "RenderImage.h"
 #include "RenderListBox.h"
 #include "RenderListItem.h"
-#include "RenderListMarker.h"
+#include "RenderObjectInlines.h"
 #include "RenderTableCell.h"
 #include "RenderView.h"
 #include "RuleFeature.h"
@@ -132,17 +137,19 @@
 #include "VisibleUnits.h"
 #include "XLinkNames.h"
 #include <numeric>
+#include <wtf/Language.h>
 #include <wtf/Scope.h>
 #include <wtf/SetForScope.h>
 #include <wtf/StdLibExtras.h>
 #include <wtf/text/StringBuilder.h>
 #include <wtf/unicode/CharacterNames.h>
+#include <wtf/unicode/ListFormatter.h>
 
 namespace WebCore {
 
 using namespace HTMLNames;
 
-static String accessibleNameForNode(Node&, Node* labelledbyNode = nullptr);
+static String accessibleNameForNode(Node&, Node* labelledbyNode = nullptr, DescendIntoContainers = DescendIntoContainers::No);
 static void appendNameToStringBuilder(StringBuilder&, String&&, bool prependSpace = true, bool prependNewline = false);
 
 AccessibilityNodeObject::AccessibilityNodeObject(AXID axID, Node* node, AXObjectCache& cache)
@@ -183,33 +190,27 @@ void AccessibilityNodeObject::detachRemoteParts(AccessibilityDetachmentType deta
 
 AccessibilityObject* AccessibilityNodeObject::firstChild() const
 {
-    RefPtr currentChild = node() ? node()->firstChild() : nullptr;
-    if (!currentChild)
+    RefPtr node = this->node();
+    if (!node)
         return nullptr;
 
     CheckedPtr cache = axObjectCache();
     if (!cache)
         return nullptr;
 
-    RefPtr axCurrentChild = cache->getOrCreate(*currentChild);
-    while (!axCurrentChild && currentChild) {
-        currentChild = currentChild->nextSibling();
-        axCurrentChild = cache->getOrCreate(currentChild.get());
+    if (RefPtr element = dynamicDowncast<Element>(*node); element && element->hasDisplayContents()) {
+        for (Ref currentChild : composedTreeChildren</* InlineContextCapacity */ 0>(*element)) {
+            if (auto* axCurrentChild = cache->getOrCreate(currentChild.get()))
+                return axCurrentChild;
+        }
+        return nullptr;
     }
-    return axCurrentChild.unsafeGet();
-}
 
-AccessibilityObject* AccessibilityNodeObject::lastChild() const
-{
-    if (!node())
-        return nullptr;
-
-    RefPtr lastChild = node()->lastChild();
-    if (!lastChild)
-        return nullptr;
-
-    CheckedPtr objectCache = axObjectCache();
-    return objectCache ? objectCache->getOrCreate(*lastChild) : nullptr;
+    for (RefPtr currentChild = node->firstChild(); currentChild; currentChild = currentChild->nextSibling()) {
+        if (auto* axCurrentChild = cache->getOrCreate(*currentChild))
+            return axCurrentChild;
+    }
+    return nullptr;
 }
 
 AccessibilityObject* AccessibilityNodeObject::previousSibling() const
@@ -245,7 +246,12 @@ AccessibilityObject* AccessibilityNodeObject::ownerParentObject() const
 
     auto owners = this->owners();
     AX_ASSERT(owners.size() <= 1);
-    return owners.size() ? dynamicDowncast<AccessibilityObject>(owners.first().unsafeGet()) : nullptr;
+    if (owners.isEmpty())
+        return nullptr;
+
+    // The owner is kept alive by the cache, so look it up there instead of returning a pointer into the local vector.
+    CheckedPtr cache = axObjectCache();
+    return cache ? cache->objectForID(owners.first()->objectID()) : nullptr;
 }
 
 AccessibilityObject* AccessibilityNodeObject::parentObject() const
@@ -282,8 +288,8 @@ AccessibilityObject* AccessibilityNodeObject::parentObject() const
         // connected to the AX tree instead of being orphaned.
     }
 
-    if (RefPtr ownerParent = ownerParentObject()) [[unlikely]]
-        return ownerParent.unsafeGet();
+    if (auto* ownerParent = ownerParentObject()) [[unlikely]]
+        return ownerParent;
 
     return cache->getOrCreate(*domParent);
 }
@@ -351,7 +357,7 @@ bool AccessibilityNodeObject::supportsPath() const
         if (is<RenderText>(renderer) || renderer->isRenderOrLegacyRenderSVGShape())
             return true;
         if (CheckedPtr renderBox = dynamicDowncast<RenderBox>(renderer)) {
-            if (renderBox->style().border().hasBorderRadius())
+            if (renderBox->usedStyle().hasBorderRadius())
                 return true;
         }
         if (auto* renderElement = dynamicDowncast<RenderElement>(renderer); renderElement && renderElement->hasClipPath())
@@ -414,8 +420,8 @@ Document* AccessibilityNodeObject::document() const
 
 LocalFrameView* AccessibilityNodeObject::documentFrameView() const
 {
-    if (auto* node = this->node())
-        return node->document().view();
+    if (RefPtr node = this->node())
+        return protect(node->document())->view();
     return AccessibilityObject::documentFrameView();
 }
 
@@ -884,10 +890,10 @@ void AccessibilityNodeObject::addChildren()
 #else
     // For listbox selects, use listItems() to get option elements instead of
     // composedTreeChildren which would return shadow DOM content.
-    if (RefPtr selectElement = dynamicDowncast<HTMLSelectElement>(node); selectElement && !selectElement->usesMenuList()) {
+    if (RefPtr selectElement = dynamicDowncast<HTMLSelectElement>(node); selectElement && !selectElement->isDropdownBox()) {
         for (const auto& listItem : selectElement->listItems()) {
             if (listItem)
-                addChild(protect(cache->getOrCreate(*listItem)));
+                addChild(protect(cache->getOrCreate(protect(listItem))));
         }
         return;
     }
@@ -919,8 +925,19 @@ bool AccessibilityNodeObject::canHaveChildren() const
     if (node() && !renderer() && WebCore::elementName(node()) == ElementName::HTML_noscript)
         return false;
 
-    if (CheckedPtr listMarker = dynamicDowncast<RenderListMarker>(renderer()))
-        return listMarker->hasContentProperty();
+    // Alternative text replaces the generated content as a whole, so the content itself isn't exposed.
+    if (!altTextFromStyle().isNull())
+        return false;
+
+    if (CheckedPtr renderer = this->renderer(); renderer && renderer->isOutsideListMarker())
+        return listMarkerUsesContentProperty(renderer->style(), protect(renderer->document()));
+
+    // Markers are exposed as markerText(), so ignore any children.
+    if (CheckedPtr renderer = this->renderer(); renderer && renderer->isListMarkerBox())
+        return false;
+
+    if (optGroupForLabel())
+        return false;
 
     // If this is an AccessibilityRenderObject, then it's okay if this object
     // doesn't have a node - there are some renderers that don't have associated
@@ -961,43 +978,37 @@ bool AccessibilityNodeObject::canHaveChildren() const
 AXCoreObject::AccessibilityChildrenVector AccessibilityNodeObject::visibleChildren()
 {
     // Only listboxes are asked for their visible children.
-    CheckedPtr renderListBox = dynamicDowncast<RenderListBox>(renderer());
-    if (!renderListBox && ariaRoleAttribute() == AccessibilityRole::ListBox) {
-        AccessibilityChildrenVector result;
-        for (const auto& child : unignoredChildren()) {
-            if (!child->isOffScreen())
-                result.append(child);
-        }
-        return result;
-    }
-
-    // For HTMLSelectElement with arbitrary renderer use the size attribute as approximation.
-    if (RefPtr selectElement = dynamicDowncast<HTMLSelectElement>(node()); selectElement && !selectElement->usesMenuList()) {
-        const auto& children = const_cast<AccessibilityNodeObject*>(this)->unignoredChildren();
-        AccessibilityChildrenVector result;
-        unsigned visibleCount = selectElement->size();
-        if (!visibleCount)
-            visibleCount = 4; // Default size for multiple select is 4
-        size_t count = std::min(static_cast<size_t>(visibleCount), children.size());
-        result.reserveInitialCapacity(count);
-        for (size_t i = 0; i < count; i++)
-            result.append(children[i]);
-        return result;
-    }
-
-    // Handle native listboxes (RenderListBox).
-    if (renderListBox && role() == AccessibilityRole::ListBox) {
-        const auto& children = const_cast<AccessibilityNodeObject*>(this)->unignoredChildren();
-        AccessibilityChildrenVector result;
-        size_t size = children.size();
-        for (size_t i = 0; i < size; i++) {
+    AccessibilityChildrenVector result;
+    if (CheckedPtr renderListBox = dynamicDowncast<RenderListBox>(renderer())) {
+        const auto& children = unignoredChildren();
+        for (size_t i = 0; i < children.size(); i++) {
             if (renderListBox->listIndexIsVisible(i))
                 result.append(children[i]);
         }
         return result;
     }
 
-    return { };
+    if (RefPtr selectElement = dynamicDowncast<HTMLSelectElement>(node()); selectElement && !selectElement->isDropdownBox()) {
+        CheckedPtr selectBox = dynamicDowncast<RenderBox>(renderer());
+        if (!selectBox)
+            return result;
+        // A child is visible when its box intersects the scrollport, which is the padding box of the select.
+        auto scrollport = selectBox->paddingBoxRect();
+        for (const auto& child : unignoredChildren()) {
+            CheckedPtr childBox = dynamicDowncast<RenderBox>(downcast<AccessibilityObject>(child).renderer());
+            if (childBox && scrollport.intersects(LayoutRect { childBox->localToContainerQuad(FloatQuad { childBox->borderBoxRect() }, selectBox.get()).boundingBox() }))
+                result.append(child);
+        }
+        return result;
+    }
+
+    if (ariaRoleAttribute() == AccessibilityRole::ListBox) {
+        for (const auto& child : unignoredChildren()) {
+            if (!child->isOffScreen())
+                result.append(child);
+        }
+    }
+    return result;
 }
 
 bool AccessibilityNodeObject::isValidTree() const
@@ -1020,7 +1031,9 @@ bool AccessibilityNodeObject::isValidTree() const
             continue;
         if (hasRole(*childElement, "treeitem"_s))
             continue;
-        if (!hasAnyRole(*childElement, { "group"_s, "presentation"_s }))
+        // Generic wrappers (a div or span without a role) are transparent, so look through them like we do for groups.
+        bool isGenericWrapper = (childElement->hasTagName(divTag) || childElement->hasTagName(spanTag)) && hasRole(*childElement, nullAtom());
+        if (!isGenericWrapper && !hasAnyRole(*childElement, { "group"_s, "presentation"_s }))
             return false;
 
         for (RefPtr groupChild = child->firstChild(); groupChild; groupChild = queue.last()->nextSibling())
@@ -1084,7 +1097,7 @@ bool AccessibilityNodeObject::hasElementDescendant() const
     return element && childrenOfType<Element>(*element).first();
 }
 
-static bool NODELETE isFlowContent(Node& node)
+NODELETE static bool isFlowContent(Node& node)
 {
     if (auto* element = dynamicDowncast<HTMLElement>(node)) {
         // https://html.spec.whatwg.org/#flow-content
@@ -1181,8 +1194,22 @@ bool AccessibilityNodeObject::isEnabled() const
     if (role() == AccessibilityRole::HorizontalRule)
         return false;
 
+    // Like the optgroup of a native list box, the label of an optgroup cannot be selected.
+    if (optGroupForLabel())
+        return false;
+
     RefPtr element = dynamicDowncast<Element>(node());
     return !element || !element->isDisabledFormControl();
+}
+
+RefPtr<HTMLOptGroupElement> AccessibilityNodeObject::optGroupForLabel() const
+{
+    RefPtr element = this->element();
+    RefPtr optGroup = element ? HTMLOptGroupElement::optGroupForLabel(*element) : nullptr;
+    RefPtr select = optGroup ? optGroup->ownerSelectElement() : nullptr;
+    if (!select || !select->optionsAreRenderedWithBaseAppearance())
+        return nullptr;
+    return optGroup;
 }
 
 bool AccessibilityNodeObject::isIndeterminate() const
@@ -1274,6 +1301,12 @@ bool AccessibilityNodeObject::isRequired() const
     if (formControlElement && formControlElement->isRequired())
         return true;
 
+    // A radio button is required when any button in its group is.
+    if (RefPtr input = dynamicDowncast<HTMLInputElement>(node()); input && input->isRadioButton()) {
+        if (auto* radioButtonGroups = input->radioButtonGroups(); radioButtonGroups && radioButtonGroups->isInRequiredGroup(*input))
+            return true;
+    }
+
     const AtomString& requiredValue = getAttribute(aria_requiredAttr);
     if (equalLettersIgnoringASCIICase(requiredValue, "true"_s))
         return true;
@@ -1353,7 +1386,7 @@ AXCoreObject::AccessibilityChildrenVector AccessibilityNodeObject::radioButtonGr
         for (auto& radioSibling : radioButtonGroup) {
             if (!cache)
                 break;
-            if (RefPtr object = cache->getOrCreate(radioSibling.ptr()))
+            if (RefPtr object = protect(cache)->getOrCreate(radioSibling.ptr()))
                 result.append(object.releaseNonNull());
         }
     }
@@ -1512,13 +1545,13 @@ TextEmissionBehavior AccessibilityNodeObject::textEmissionBehavior() const
 }
 #endif // ENABLE(ACCESSIBILITY_ISOLATED_TREE)
 
-Element* AccessibilityNodeObject::anchorElement() const
+RefPtr<Element> AccessibilityNodeObject::anchorElement() const
 {
     RefPtr node = this->node();
     if (!node)
         return nullptr;
 
-    if (auto* areaElement = dynamicDowncast<HTMLAreaElement>(*node))
+    if (RefPtr areaElement = dynamicDowncast<HTMLAreaElement>(*node))
         return areaElement;
 
     CheckedPtr cache = axObjectCache();
@@ -1529,7 +1562,7 @@ Element* AccessibilityNodeObject::anchorElement() const
     // NOTE: this assumes that any non-image with an anchor is an HTMLAnchorElement
     for ( ; node; node = node->parentNode()) {
         if (is<HTMLAnchorElement>(*node) || (node->renderer() && cache->getOrCreate(*node)->isLink()))
-            return downcast<Element>(node).unsafeGet();
+            return downcast<Element>(WTF::move(node));
     }
 
     return nullptr;
@@ -1537,7 +1570,7 @@ Element* AccessibilityNodeObject::anchorElement() const
 
 RefPtr<Element> AccessibilityNodeObject::popoverTargetElement() const
 {
-    WeakPtr formControlElement = dynamicDowncast<HTMLFormControlElement>(node());
+    RefPtr formControlElement = dynamicDowncast<HTMLFormControlElement>(node());
     return formControlElement ? formControlElement->popoverTargetElement() : nullptr;
 }
 
@@ -1556,7 +1589,7 @@ CommandType AccessibilityNodeObject::commandType() const
 AccessibilityObject* AccessibilityNodeObject::internalLinkElement() const
 {
     // We don't currently support ARIA links as internal link elements, so exit early if anchorElement() is not a native HTMLAnchorElement.
-    WeakPtr anchor = dynamicDowncast<HTMLAnchorElement>(anchorElement());
+    RefPtr anchor = dynamicDowncast<HTMLAnchorElement>(anchorElement());
     if (!anchor)
         return nullptr;
 
@@ -1600,7 +1633,7 @@ bool AccessibilityNodeObject::isHiddenUntilFoundContainer() const
     return element && element->isHiddenUntilFound();
 }
 
-static bool NODELETE isDateFieldWithStandardFocus(HTMLInputElement& input)
+NODELETE static bool isDateFieldWithStandardFocus(HTMLInputElement& input)
 {
     return (input.isDateField() || input.isDateTimeLocalField()) && !input.hasCustomFocusLogic();
 }
@@ -1625,7 +1658,7 @@ static RefPtr<Element> nodeActionElement(Node& node)
     return nullptr;
 }
 
-static Element* nativeActionElement(Node* start)
+static RefPtr<Element> nativeActionElement(Node* start)
 {
     if (!start)
         return nullptr;
@@ -1636,25 +1669,25 @@ static Element* nativeActionElement(Node* start)
 
     for (RefPtr child = start->firstChild(); child; child = child->nextSibling()) {
         if (RefPtr element = nodeActionElement(*child))
-            return element.unsafeGet();
+            return element;
 
         if (RefPtr subChild = nativeActionElement(child.get()))
-            return subChild.unsafeGet();
+            return subChild;
     }
     return nullptr;
 }
 
-Element* AccessibilityNodeObject::actionElement() const
+RefPtr<Element> AccessibilityNodeObject::actionElement() const
 {
     RefPtr node = this->node();
     if (!node)
         return nullptr;
 
     if (RefPtr element = nodeActionElement(*node))
-        return element.unsafeGet();
+        return element;
 
     if (AccessibilityObject::isARIAInput(ariaRoleAttribute()))
-        return downcast<Element>(node).unsafeGet();
+        return downcast<Element>(WTF::move(node));
 
     switch (role()) {
     case AccessibilityRole::Button:
@@ -1667,14 +1700,14 @@ Element* AccessibilityNodeObject::actionElement() const
     case AccessibilityRole::ListItem:
         // Check if the author is hiding the real control element inside the ARIA element.
         if (RefPtr nativeElement = nativeActionElement(node.get()))
-            return nativeElement.unsafeGet();
-        return downcast<Element>(node).unsafeGet();
+            return nativeElement;
+        return downcast<Element>(WTF::move(node));
     default:
         break;
     }
 
     if (RefPtr element = anchorElement())
-        return element.unsafeGet();
+        return element;
 
     if (RefPtr clickableObject = this->clickableSelfOrAncestor())
         return clickableObject->element();
@@ -1750,7 +1783,7 @@ bool AccessibilityNodeObject::showsCursorOnHover() const
         for (auto& invalidationRuleSet : *invalidationRuleSets) {
             element->document().userActionElements().setHovered(*element, invalidationRuleSet.isNegation == Style::IsNegation::No);
 
-            Style::ElementRuleCollector ruleCollector(*element, *invalidationRuleSet.ruleSet, nullptr, SelectorChecker::Mode::StyleInvalidation);
+            Style::ElementRuleCollector ruleCollector(*element, *protect(invalidationRuleSet.ruleSet), nullptr, SelectorChecker::Mode::StyleInvalidation);
             ruleCollector.matchAuthorRules();
             Ref matchResult = ruleCollector.releaseMatchResult();
 
@@ -1812,7 +1845,7 @@ void AccessibilityNodeObject::alterRangeValue(StepAction stepAction)
 
 void AccessibilityNodeObject::increment()
 {
-    UserGestureIndicator gestureIndicator(IsProcessingUserGesture::Yes, document());
+    UserGestureIndicator gestureIndicator(IsProcessingUserGesture::Yes, protect(document()));
 #if PLATFORM(IOS_FAMILY)
     if (RefPtr mediaElement = this->mediaElement()) {
         AccessibilityMediaHelpers::increment(*mediaElement);
@@ -1825,7 +1858,7 @@ void AccessibilityNodeObject::increment()
 
 void AccessibilityNodeObject::decrement()
 {
-    UserGestureIndicator gestureIndicator(IsProcessingUserGesture::Yes, document());
+    UserGestureIndicator gestureIndicator(IsProcessingUserGesture::Yes, protect(document()));
 #if PLATFORM(IOS_FAMILY)
     if (RefPtr mediaElement = this->mediaElement()) {
         AccessibilityMediaHelpers::decrement(*mediaElement);
@@ -2123,10 +2156,9 @@ AXCoreObject::AccessibilityChildrenVector AccessibilityNodeObject::cells()
     if (!rareData)
         return { };
 
-    AXCoreObject::AccessibilityChildrenVector cells;
     // row * columns may not be exactly correct when considering things
     // like rowspan / colspan, but it should be close enough.
-    cells.reserveInitialCapacity(rareData->rowCount() * rareData->columnCount());
+    AXCoreObject::AccessibilityChildrenVector cells(ReserveCapacityTag { }, rareData->rowCount() * rareData->columnCount());
     for (const auto& row : rareData->tableRows())
         cells.appendVector(row->unignoredChildren());
     return cells;
@@ -2225,7 +2257,7 @@ AccessibilityObject* AccessibilityNodeObject::tableHeaderContainer()
     tableHeader->setParent(this);
     rareData->setTableHeaderContainer(tableHeader.get());
 
-    return tableHeader.unsafePtr();
+    return this->rareData()->tableHeaderContainer();
 }
 
 AXCoreObject::AccessibilityChildrenVector AccessibilityNodeObject::columns()
@@ -2246,7 +2278,7 @@ AXCoreObject::AccessibilityChildrenVector AccessibilityNodeObject::rows()
 // The goal is to only show "data" tables.
 bool AccessibilityNodeObject::isDataTable() const
 {
-    WeakPtr cache = axObjectCache();
+    CheckedPtr cache = axObjectCache();
     if (!cache)
         return false;
 
@@ -2259,15 +2291,16 @@ bool AccessibilityNodeObject::isDataTable() const
     // When a section of the document is contentEditable, all tables should be
     // treated as data tables, otherwise users may not be able to work with rich
     // text editors that allow creating and editing tables.
-    if (node() && protect(node())->hasEditableStyle())
+    RefPtr node = this->node();
+    if (node && node->hasEditableStyle())
         return true;
 
-    if (RefPtr tableElement = AXTableHelpers::tableElementIncludingAncestors(node(), renderer())) {
+    if (RefPtr tableElement = AXTableHelpers::tableElementIncludingAncestors(node, renderer())) {
         if (AXTableHelpers::tableElementIndicatesAccessibleTable(*tableElement))
             return true;
     }
 
-    RefPtr table = dynamicDowncast<HTMLTableElement>(node());
+    RefPtr table = dynamicDowncast<HTMLTableElement>(node);
     // The following checks should only apply if this is a real <table> element.
     if (!table)
         return false;
@@ -2364,7 +2397,7 @@ unsigned AccessibilityNodeObject::computeCellSlots()
 {
     if (!isExposableTable())
         return 0;
-    WeakPtr cache = axObjectCache();
+    CheckedPtr cache = axObjectCache();
     if (!cache)
         return 0;
 
@@ -2574,7 +2607,7 @@ unsigned AccessibilityNodeObject::computeCellSlots()
             // that scaffolding.
             for (Ref row : childrenOfType<HTMLTableRowElement>(*tableSection)) {
                 if (RefPtr tableRow = cache->getOrCreate(row.get()); tableRow && tableRow->isTableRow())
-                    processRow(dynamicDowncast<AccessibilityRenderObject>(tableRow).get());
+                    processRow(dynamicDowncast<AccessibilityRenderObject>(tableRow));
             }
         } else if (RefPtr sectionAxObject = cache->getOrCreate(sectionElement)) {
             ASSERT_WITH_MESSAGE(is<HTMLTableSectionElement>(sectionElement) || hasRole(sectionElement, "rowgroup"_s), "processRowGroup should only be called with native table section elements, or role=rowgroup elements");
@@ -2717,7 +2750,7 @@ void AccessibilityNodeObject::recomputeIsExposableIfNecessary()
     }
 }
 
-AccessibilityObject* AccessibilityNodeObject::parentTable() const
+RefPtr<AXCoreObject> AccessibilityNodeObject::parentTable() const
 {
     CheckedPtr cache = axObjectCache();
     // If the document no longer exists, we might not have an axObjectCache.
@@ -2760,7 +2793,7 @@ AccessibilityObject* AccessibilityNodeObject::parentTable() const
                 // we don't want to choose another ancestor table as this cell's table.
                 if (ancestor->isTable()) {
                     if (ancestor->isExposableTable())
-                        return ancestor.unsafeGet();
+                        return ancestor;
                     if (ancestor->node())
                         break;
                 }
@@ -2768,7 +2801,7 @@ AccessibilityObject* AccessibilityNodeObject::parentTable() const
             return nullptr;
         }
 
-        return tableFromRenderTree.unsafeGet();
+        return tableFromRenderTree;
     }
 
     if (isTableRow()) {
@@ -2778,7 +2811,7 @@ AccessibilityObject* AccessibilityNodeObject::parentTable() const
             if (ancestor->isTable()) {
                 bool isNonGridRowOrValidAriaTable = !isARIAGridRow() || ancestor->isAriaTable() || elementName() == ElementName::HTML_tr;
                 if (ancestor->isExposableTable() && isNonGridRowOrValidAriaTable)
-                    return ancestor.unsafeGet();
+                    return ancestor;
 
                 // If this is a non-anonymous table object, but not an accessibility table, we should stop because we don't want to
                 // choose another ancestor table as this row's table.
@@ -2884,7 +2917,7 @@ AccessibilityObject::AccessibilityChildrenVector AccessibilityNodeObject::disclo
     return disclosedRows;
 }
 
-AccessibilityObject* AccessibilityNodeObject::disclosedByRow() const
+RefPtr<AXCoreObject> AccessibilityNodeObject::disclosedByRow() const
 {
     if (!isARIATreeGridRow())
         return AccessibilityObject::disclosedByRow();
@@ -2908,7 +2941,7 @@ AccessibilityObject* AccessibilityNodeObject::disclosedByRow() const
 
     for (int k = index - 1; k >= 0; --k) {
         if (protect(allRows[k])->hierarchicalLevel() == level - 1)
-            return downcast<AccessibilityObject>(allRows[k]).unsafePtr();
+            return WTF::move(allRows[k]);
     }
     return nullptr;
 }
@@ -2934,14 +2967,16 @@ bool AccessibilityNodeObject::isTableRow() const
     return element && AXTableHelpers::isTableRowElement(*element);
 }
 
-AXCoreObject* AccessibilityNodeObject::parentTableIfExposedTableRow() const
+RefPtr<AXCoreObject> AccessibilityNodeObject::parentTableIfExposedTableRow() const
 {
     RefPtr element = this->element();
     if (!element || !AXTableHelpers::isTableRowElement(*element))
         return nullptr;
 
     RefPtr table = parentTable();
-    return table && table->isExposableTable() ? table.unsafeGet() : nullptr;
+    if (!table || !table->isExposableTable())
+        return nullptr;
+    return table;
 }
 
 bool AccessibilityNodeObject::isTableCell() const
@@ -2968,7 +3003,7 @@ bool AccessibilityNodeObject::isExposedTableCell() const
     return parentTable && parentTable->isExposableTable();
 }
 
-AccessibilityObject* AccessibilityNodeObject::parentTableIfTableCell() const
+RefPtr<AXCoreObject> AccessibilityNodeObject::parentTableIfTableCell() const
 {
     return isTableCell() ? parentTable() : nullptr;
 }
@@ -3146,10 +3181,10 @@ void AccessibilityNodeObject::setColumnIndex(unsigned index)
 #endif
 }
 
-AccessibilityNodeObject* AccessibilityNodeObject::parentRow() const
+RefPtr<AccessibilityNodeObject> AccessibilityNodeObject::parentRow() const
 {
     RefPtr parent = isTableCell() ? parentObjectUnignored() : nullptr;
-    return parent && parent->isExposedTableRow() ? dynamicDowncast<AccessibilityRenderObject>(parent.unsafeGet()) : nullptr;
+    return parent && parent->isExposedTableRow() ? dynamicDowncast<AccessibilityRenderObject>(WTF::move(parent)) : nullptr;
 }
 
 #if USE(ATSPI)
@@ -3187,7 +3222,7 @@ int AccessibilityNodeObject::axRowSpan() const
 
 void AccessibilityNodeObject::ensureIndexesUpToDate() const
 {
-    if (RefPtr parentTable = this->parentTable())
+    if (RefPtr parentTable = dynamicDowncast<AccessibilityObject>(this->parentTable()))
         parentTable->ensureCellIndexesUpToDate();
 }
 
@@ -3221,7 +3256,7 @@ bool AccessibilityNodeObject::isTable() const
 AccessibilityObject* AccessibilityNodeObject::controlForLabelElement() const
 {
     RefPtr labelElement = labelElementContainer();
-    return labelElement ? axObjectCache()->getOrCreate(Accessibility::controlForLabelElement(*labelElement).get()) : nullptr;
+    return labelElement ? protect(axObjectCache())->getOrCreate(Accessibility::controlForLabelElement(*labelElement).get()) : nullptr;
 }
 
 String AccessibilityNodeObject::ariaAccessibilityDescription() const
@@ -3277,13 +3312,18 @@ String AccessibilityNodeObject::textAsLabelFor(const AccessibilityObject& labele
     if (!labelAttribute.isEmpty())
         return labelAttribute;
 
-    labelAttribute = altTextFromAttributeOrStyle();
+    labelAttribute = getAttribute(altAttr);
     if (!labelAttribute.isEmpty())
         return labelAttribute;
 
     labelAttribute = getAttribute(titleAttr);
     if (!labelAttribute.isEmpty())
         return labelAttribute;
+
+    // The alt text of 'content' stands in for this element's content, so it ranks with the content
+    // (below the attributes above), and replaces the children it hides.
+    if (auto contentAlt = altTextFromContent(); !contentAlt.isEmpty())
+        return contentAlt;
 
     if (isNativeLabel()) {
         StringBuilder builder;
@@ -3325,16 +3365,23 @@ String AccessibilityNodeObject::textAsLabelFor(const AccessibilityObject& labele
     return textUnderElement();
 }
 
-String AccessibilityNodeObject::textForLabelElements(Vector<Ref<HTMLElement>>&& labelElements) const
+String AccessibilityNodeObject::textForLabelElements(Vector<Ref<HTMLElement>>&& labelElements, DescendIntoContainers descendIntoContainers) const
 {
     // https://www.w3.org/TR/html-aam-1.0/#input-type-text-input-type-password-input-type-number-input-type-search-input-type-tel-input-type-email-input-type-url-and-textarea-element-accessible-name-computation
     // "...if more than one label is associated; concatenate by DOM order, delimited by spaces."
     StringBuilder result;
 
+    RefPtr thisElement = this->element();
+    bool referencedByARIA = thisElement && (thisElement->hasAttributeWithoutSynchronization(aria_labelledbyAttr)
+        || thisElement->hasAttributeWithoutSynchronization(aria_labeledbyAttr));
+
     WeakPtr cache = axObjectCache();
     for (auto& labelElement : labelElements) {
-        RefPtr label = cache ? cache->getOrCreate(labelElement.get()) : nullptr;
+        RefPtr label = cache ? protect(cache)->getOrCreate(labelElement.get()) : nullptr;
         if (!label)
+            continue;
+
+        if (!referencedByARIA && label->isARIAHidden())
             continue;
 
         if (label.get() == this) {
@@ -3351,7 +3398,7 @@ String AccessibilityNodeObject::textForLabelElements(Vector<Ref<HTMLElement>>&& 
             appendNameToStringBuilder(result, axLabel->textAsLabelFor(*this));
 #endif
         else
-            appendNameToStringBuilder(result, accessibleNameForNode(labelElement.get(), /* labelledByNode */ protect(node())));
+            appendNameToStringBuilder(result, accessibleNameForNode(labelElement.get(), /* labelledByNode */ protect(node()), descendIntoContainers));
     }
 
     return result.toString();
@@ -3387,10 +3434,14 @@ void AccessibilityNodeObject::labelText(Vector<AccessibilityText>& textOrder) co
             return RefPtr { dynamicDowncast<HTMLElement>(axLabel->element()) };
         }));
     }
+    // Labels sourced from aria-labelledby are an accname relation traversal, so the text of the
+    // whole referenced subtree counts, containers included. Native <label> elements keep the
+    // ordinary name-from-content behavior.
+    auto descendIntoContainers = elementLabels.size() ? DescendIntoContainers::Yes : DescendIntoContainers::No;
     if (!elementLabels.size())
         elementLabels = Accessibility::labelsForElement(element.get());
 
-    String label = textForLabelElements(WTF::move(elementLabels));
+    String label = textForLabelElements(WTF::move(elementLabels), descendIntoContainers);
     if (!label.isEmpty()) {
         textOrder.append({ WTF::move(label), isMeter() ? AccessibilityTextSource::Alternative : AccessibilityTextSource::LabelByElement });
         return;
@@ -3443,7 +3494,7 @@ void AccessibilityNodeObject::alternativeText(Vector<AccessibilityText>& textOrd
         }
         // Images should use alt as long as the attribute is present, even if empty.
         // Otherwise, it should fallback to other methods, like the title attribute.
-        if (String alt = altTextFromAttributeOrStyle(); !alt.isNull())
+        if (String alt = altText(); !alt.isNull())
             textOrder.append(AccessibilityText(WTF::move(alt), AccessibilityTextSource::Alternative));
     }
 
@@ -3465,7 +3516,9 @@ void AccessibilityNodeObject::alternativeText(Vector<AccessibilityText>& textOrd
         // from an ancestor figure's <figcaption> if and only if the <figure> does not contain other flow content (besides the <figcaption>).
         const AtomString& alt = image->attributeWithoutSynchronization(altAttr);
 
-        if (alt.isEmpty() && image->attributeWithoutSynchronization(titleAttr).isEmpty()) {
+        // Check for a missing alt rather than an empty one. An image with alt="" is decorative, so it has no
+        // accessible name and must not take one from the <figcaption>.
+        if (alt.isNull() && image->attributeWithoutSynchronization(titleAttr).isEmpty()) {
             for (RefPtr ancestor = node->parentNode(); ancestor; ancestor = ancestor->parentNode()) {
                 if (auto* figure = dynamicDowncast<HTMLElement>(ancestor.get()); figure && figure->hasTagName(figureTag)) {
                     bool figureHasFlowContent = false;
@@ -3519,9 +3572,9 @@ void AccessibilityNodeObject::alternativeText(Vector<AccessibilityText>& textOrd
         textOrder.append(AccessibilityText(getAttribute(MathMLNames::alttextAttr), AccessibilityTextSource::Alternative));
 #endif
 
-    if (CheckedPtr style = this->style()) {
-        String altText = style->content().altText();
-        if (!altText.isEmpty())
+    // An element replaced by a 'content' image is described by that image's alt text, whatever its role.
+    if (CheckedPtr image = dynamicDowncast<RenderImage>(renderer()); image && image->isGeneratedContent()) {
+        if (String altText = image->altText(); !altText.isEmpty())
             textOrder.append(AccessibilityText(WTF::move(altText), AccessibilityTextSource::Alternative));
     }
 }
@@ -3541,6 +3594,10 @@ void AccessibilityNodeObject::visibleText(Vector<AccessibilityText>& textOrder) 
     if (!isAccessibilityRenderObject() && WebCore::elementName(*node) == ElementName::HTML_select)
         return;
 
+    // Like the optgroup of a native list box, the label of an optgroup in a list box only has a value.
+    if (optGroupForLabel() && role() == AccessibilityRole::ListBoxOption)
+        return;
+
     if (dependsOnTextUnderElement()) {
         TextUnderElementMode mode;
 
@@ -3550,7 +3607,7 @@ void AccessibilityNodeObject::visibleText(Vector<AccessibilityText>& textOrder) 
 
         // Base-appearance select options can have interactive content (buttons, links) whose text
         // should be included in the menu item's title for VoiceOver to read.
-        if (RefPtr optionElement = dynamicDowncast<HTMLOptionElement>(node.get()); optionElement && optionElement->belongsToBaseAppearancePicker())
+        if (RefPtr optionElement = dynamicDowncast<HTMLOptionElement>(node.get()); optionElement && optionElement->isRenderedWithBaseAppearance())
             mode.includeFocusableContent = true;
 
         // Track nodes referenced via aria-labelledby to avoid double-counting them
@@ -3659,12 +3716,25 @@ String AccessibilityNodeObject::alternativeTextForWebArea() const
     if (auto* owner = document->ownerElement()) {
         auto elementName = owner->elementName();
         if (elementName == ElementName::HTML_frame || elementName == ElementName::HTML_iframe) {
+            const AtomString& ariaLabel = owner->attributeWithoutSynchronization(aria_labelAttr);
+            if (!ariaLabel.isEmpty())
+                return ariaLabel;
             const AtomString& title = owner->attributeWithoutSynchronization(titleAttr);
             if (!title.isEmpty())
                 return title;
         }
         return owner->getNameAttribute();
     }
+
+#if ENABLE(ACCESSIBILITY_LOCAL_FRAME)
+    // The <iframe> of a frame in another process (site isolation) isn't in this document's frame tree,
+    // so its name comes through the frame's root scroll view.
+    if (RefPtr parent = parentObject(); parent && parent->isRoot()) {
+        String hostingFrameName = downcast<AccessibilityScrollView>(*parent).hostingFrameName();
+        if (!hostingFrameName.isEmpty())
+            return hostingFrameName;
+    }
+#endif
 
     String documentTitle = document->title();
     if (!documentTitle.isEmpty())
@@ -3689,7 +3759,7 @@ String AccessibilityNodeObject::description() const
     if (usesAltForTextComputation()) {
         // Images should use alt as long as the attribute is present, even if empty.
         // Otherwise, it should fallback to other methods, like the title attribute.
-        if (String alt = altTextFromAttributeOrStyle(); !alt.isNull())
+        if (String alt = altText(); !alt.isNull())
             return alt;
         // Image map elements shouldn't fallback.
         if (isImageMapLink())
@@ -3883,7 +3953,7 @@ static void appendNameToStringBuilder(StringBuilder& builder, String&& text, boo
 }
 
 
-static bool NODELETE displayNeedsSpace(Style::Display display)
+NODELETE static bool displayNeedsSpace(Style::Display display)
 {
     return display == Style::DisplayType::BlockFlow
         || display == Style::DisplayType::InlineFlowRoot
@@ -3922,6 +3992,38 @@ static bool shouldPrependNewline(AccessibilityObject* previousObject)
     return node && WebCore::shouldEmitNewlinesBeforeAndAfterNode(*node);
 }
 
+static RefPtr<HTMLSelectElement> selectForSelectedContent(Node* node)
+{
+    RefPtr selectedContent = dynamicDowncast<HTMLSelectedContentElement>(node);
+    if (!selectedContent || selectedContent->isDisabled())
+        return nullptr;
+    RefPtr select = ancestorsOfType<HTMLSelectElement>(*selectedContent).first();
+    return select && select->updatesSelectedContent() ? select : nullptr;
+}
+
+// The <selectedcontent> of a multi-select holds a clone of every option, of which only the selected ones render.
+static String selectedOptionLabels(const AccessibilityObject& selectedContent, const HTMLSelectElement& select)
+{
+    Vector<String> labels;
+    for (Ref child : AXChildIterator(selectedContent)) {
+        RefPtr option = dynamicDowncast<HTMLOptionElement>(child->node());
+        if (!option)
+            continue;
+        auto label = option->attributeTrimmedWithDefaultARIA(aria_labelAttr);
+        if (label.isEmpty())
+            label = child->textUnderElement();
+        if (!label.isEmpty())
+            labels.append(WTF::move(label));
+    }
+    if (labels.size() < 2)
+        return labels.isEmpty() ? String() : WTF::move(labels[0]);
+
+    auto& language = select.effectiveLang();
+    ListFormatter formatter { makeLossyASCIICString(language.isEmpty() ? defaultLanguage() : language.string()), ListFormatter::Type::Conjunction, ListFormatter::Style::Long };
+    auto list = formatter.format(labels.span());
+    return list ? WTF::move(*list) : makeStringByJoining(labels.span(), ", "_s);
+}
+
 String AccessibilityNodeObject::textUnderElement(TextUnderElementMode mode) const
 {
     RefPtr node = this->node();
@@ -3931,7 +4033,7 @@ String AccessibilityNodeObject::textUnderElement(TextUnderElementMode mode) cons
     bool isDisplayNone = false;
     if (CheckedPtr style = this->style()) {
         isDisplayNone = style->display() == Style::DisplayType::None;
-        mode.inHiddenSubtree = WebCore::isRenderHidden(*style);
+        mode.inHiddenSubtree = renderer() ? WebCore::isRenderHidden(*renderer()) : WebCore::isRenderHidden(*style);
     } else {
         // If there is no style for something, assume it's hidden.
         mode.inHiddenSubtree = true;
@@ -3954,6 +4056,16 @@ String AccessibilityNodeObject::textUnderElement(TextUnderElementMode mode) cons
             // Unlike visibility:visible + visiblity:visible where the latter can override the former in a subtree,
             // display:none guarantees nothing within will be rendered, so we can exit early.
             return { };
+        }
+    }
+
+    // A <selectedcontent> shows the selected options, so their labels give its text.
+    if (RefPtr select = selectForSelectedContent(node.get()); select && !mode.isHidden()) {
+        if (select->multiple())
+            return selectedOptionLabels(*this, *select);
+        if (RefPtr option = select->selectedOptionForSelectedContent()) {
+            if (auto label = option->attributeTrimmedWithDefaultARIA(aria_labelAttr); !label.isEmpty())
+                return label;
         }
     }
 
@@ -4035,7 +4147,8 @@ String AccessibilityNodeObject::textUnderElement(TextUnderElementMode mode) cons
         // contribute to the owning element's name, not this DOM parent's name.
         // Only skip if the owner is not hidden, as per the ARIA spec, aria-owns must
         // not be resolved when set on an element excluded from the accessibility tree.
-        auto owners = protect(*child)->owners();
+        Ref childObject = *child;
+        auto owners = childObject->owners();
         if (owners.size()) {
             bool isOwnedByOtherObject = false;
             for (const auto& owner : owners) {
@@ -4052,7 +4165,7 @@ String AccessibilityNodeObject::textUnderElement(TextUnderElementMode mode) cons
                 continue;
         }
 
-        processChild(protect(*child));
+        processChild(childObject);
     }
 
     // Include children that this element owns via aria-owns. These are not in
@@ -4168,15 +4281,35 @@ Vector<AXStitchGroup> AccessibilityNodeObject::stitchGroups() const
             currentGroup.clear();
         representativeID = std::nullopt;
     };
+    // Our own outside marker takes no part in our lines, so it is not one of the leaf boxes below, but it belongs at
+    // the start of the group for the line it was positioned against, when that line is one of ours.
+    auto stitchableOutsideMarker = [&] -> CheckedPtr<RenderBlockFlow> {
+        // The marker's list item is this block flow itself when the item's own content makes the line, and an
+        // ancestor of it when the line is in a descendant block of the item.
+        for (CheckedPtr<const RenderBoxModelObject> ancestor = renderBlockFlow; ancestor; ancestor = ancestor->containingBlock()) {
+            CheckedPtr listItem = dynamicDowncast<RenderListItem>(ancestor.get());
+            CheckedPtr marker = listItem ? listItem->outsideMarker() : nullptr;
+            if (!marker || listMarkerIsDisclosure(marker.get()))
+                continue;
+            auto& markerPosition = listItem->outsideMarkerPosition();
+            if (markerPosition && markerPosition->firstFormattedLineRoot.get() == renderBlockFlow.get())
+                return marker;
+        }
+        return { };
+    }();
+    if (stitchableOutsideMarker) {
+        if (RefPtr object = cache->getOrCreate(*stitchableOutsideMarker))
+            appendToCurrentGroup(object->objectID());
+    }
+
     for (auto lineBox = inlineLayout->firstLineBox(); lineBox; lineBox.traverseNext()) {
         for (auto box = lineBox->logicalLeftmostLeafBox(); box; box.traverseLogicalRightwardOnLine()) {
             auto updateLastRenderer = makeScopeExit([&] {
                 context.lastRenderer = box->renderer();
             });
 
-            if (CheckedPtr renderListMarker = dynamicDowncast<RenderListMarker>(box->renderer()); renderListMarker && !renderListMarker->isDisclosureMarker()) {
-                if (RefPtr object = cache->getOrCreate(const_cast<RenderListMarker&>(*renderListMarker)))
-                    appendToCurrentGroup(object->objectID());
+            if (listMarkerIsDisclosure(protect(dynamicDowncast<RenderElement>(box->renderer()))) || listMarkerIsDisclosure(protect(box->renderer().parent()))) {
+                finalizeCurrentGroup();
                 continue;
             }
 
@@ -4303,10 +4436,10 @@ String AccessibilityNodeObject::stringValue() const
                 if (!runStartNode)
                     runStartNode = memberNode;
                 runEndNode = memberNode;
-            } else if (CheckedPtr renderListMarker = dynamicDowncast<RenderListMarker>(object->renderer())) {
+            } else if (CheckedPtr renderer = object->renderer(); renderer && renderer->isListMarkerBox()) {
                 // List markers have no DOM node. Flush any pending text run, then append marker text.
                 flushRun();
-                builder.append(renderListMarker->textContent());
+                builder.append(RenderListItem::markerText(*renderer));
             }
         }
         flushRun();
@@ -4331,7 +4464,7 @@ String AccessibilityNodeObject::stringValue() const
                 continue;
 
             if (auto selectedChildren = child->selectedChildren(); selectedChildren.size())
-                return selectedChildren.first()->stringValue();
+                return protect(selectedChildren.first())->stringValue();
             break;
         }
     }
@@ -4376,9 +4509,11 @@ SRGBA<uint8_t> AccessibilityNodeObject::colorValue() const
     return input->valueAsColor().toColorTypeLossy<SRGBA<uint8_t>>();
 }
 
+static constexpr unsigned maxNestedAccessibleNameComputations = 128;
+
 // This function implements the ARIA accessible name as described by the Mozilla
 // ARIA Implementer's Guide.
-static String accessibleNameForNode(Node& node, Node* labelledbyNode)
+static String accessibleNameForNode(Node& node, Node* labelledbyNode, DescendIntoContainers descendIntoContainers)
 {
     auto* element = dynamicDowncast<Element>(node);
 
@@ -4395,6 +4530,19 @@ static String accessibleNameForNode(Node& node, Node* labelledbyNode)
         if (String title = svgElement->title(); !title.isEmpty())
             return title;
     }
+
+    // Acc-name computation can recurse. If it does, the node whose traversal is already in
+    // progress contributes the empty string: https://w3c.github.io/accname/#computation-steps
+    // Track and check visited nodes to support this.
+    Ref protectedNode { node };
+    static NeverDestroyed<HashSet<const Node*>> nodesCurrentlyBeingNamed;
+    if (nodesCurrentlyBeingNamed->size() >= maxNestedAccessibleNameComputations)
+        return { };
+    if (!nodesCurrentlyBeingNamed->add(protectedNode.ptr()).isNewEntry)
+        return { };
+    auto removeOnExit = makeScopeExit([&] {
+        nodesCurrentlyBeingNamed->remove(protectedNode.ptr());
+    });
 
     // If the node can be turned into an AX object, we can use standard name computation rules.
     // If however, the node cannot (because there's no renderer e.g.) fallback to using the basic text underneath.
@@ -4421,7 +4569,7 @@ static String accessibleNameForNode(Node& node, Node* labelledbyNode)
 
         StringBuilder builder;
         for (const auto& child : selectedChildren)
-            appendNameToStringBuilder(builder, accessibleNameForNode(protect(*child->node())));
+            appendNameToStringBuilder(builder, accessibleNameForNode(protect(*child->node()), nullptr, descendIntoContainers));
 
         String childText = builder.toString();
         if (!childText.isEmpty())
@@ -4435,7 +4583,7 @@ static String accessibleNameForNode(Node& node, Node* labelledbyNode)
             if (!labels.isEmpty()) {
                 StringBuilder builder;
                 for (auto& label : labels)
-                    appendNameToStringBuilder(builder, accessibleNameForNode(label.get()));
+                    appendNameToStringBuilder(builder, accessibleNameForNode(label.get(), nullptr, descendIntoContainers));
                 String labelText = builder.toString();
                 if (!labelText.isEmpty())
                     return labelText;
@@ -4458,16 +4606,16 @@ static String accessibleNameForNode(Node& node, Node* labelledbyNode)
 
     if (auto* slotElement = dynamicDowncast<HTMLSlotElement>(node); slotElement && labelledbyNode) {
         // Compute the accessible name for a slot's assigned nodes only if it's being used to label
-        // another node. If no assigned nodes exist, or all assigned nodes are hidden, fall through to
-        // textUnderElement, which will return the slot's fallback content.
+        // another node. If no assigned nodes exist, fall through to textUnderElement, which will
+        // return the slot's fallback content.
         if (auto* assignedNodes = slotElement->assignedNodes()) {
             StringBuilder builder;
             for (const auto& assignedNode : *assignedNodes) {
                 // Skip hidden assigned nodes, e.g. those with display:none.
                 RefPtr assignedElement = dynamicDowncast<Element>(assignedNode.get());
-                if (assignedElement && isRenderHidden(safeStyleFrom(*assignedElement)))
+                if (assignedElement && (assignedElement->renderer() ? isRenderHidden(*assignedElement->renderer()) : isRenderHidden(safeStyleFrom(*assignedElement))))
                     continue;
-                appendNameToStringBuilder(builder, accessibleNameForNode(*assignedNode));
+                appendNameToStringBuilder(builder, accessibleNameForNode(*protect(assignedNode), nullptr, descendIntoContainers));
             }
 
             auto assignedNodesText = builder.toString();
@@ -4479,7 +4627,7 @@ static String accessibleNameForNode(Node& node, Node* labelledbyNode)
     String text;
     if (axObject) {
         if (axObject->accessibleNameDerivesFromContent())
-            text = axObject->textUnderElement({ TextUnderElementMode::Children::IncludeNameFromContentsChildren, true, true, false, IncludeListMarkerText::No, DescendIntoContainers::No, TrimWhitespace::Yes, labelledbyNode });
+            text = axObject->textUnderElement({ TextUnderElementMode::Children::IncludeNameFromContentsChildren, true, true, false, IncludeListMarkerText::No, descendIntoContainers, TrimWhitespace::Yes, labelledbyNode });
     } else
         text = (element ? element->innerText() : node.textContent()).simplifyWhiteSpace(isASCIIWhitespace);
 
@@ -4489,22 +4637,6 @@ static String accessibleNameForNode(Node& node, Node* labelledbyNode)
     const AtomString& title = element ? element->attributeWithoutSynchronization(titleAttr) : nullAtom();
     if (!title.isEmpty())
         return title;
-
-    if (element && element->hasDisplayContents()) {
-        // For display:contents elements with shadow roots, the element doesn't have a renderer,
-        // so textUnderElement() won't find any children via the render tree. We need to explicitly
-        // traverse the shadow root content to compute the accessible name.
-        // https://bugs.webkit.org/show_bug.cgi?id=275222
-        if (RefPtr shadowRoot = shadowRootIgnoringUserAgentShadow(node)) {
-            StringBuilder builder;
-            for (RefPtr child = shadowRoot->firstChild(); child; child = child->nextSibling())
-                appendNameToStringBuilder(builder, accessibleNameForNode(*child));
-
-            String shadowText = builder.toString();
-            if (!shadowText.isEmpty())
-                return shadowText;
-        }
-    }
 
     return { };
 }
@@ -4538,8 +4670,11 @@ String AccessibilityNodeObject::accessibilityDescriptionForChildren() const
 String AccessibilityNodeObject::descriptionForElements(const Vector<Ref<Element>>& elements) const
 {
     StringBuilder builder;
-    for (auto& element : elements)
-        appendNameToStringBuilder(builder, accessibleNameForNode(element.get(), protect(node())));
+    for (auto& element : elements) {
+        // This is the aria-labelledby / aria-describedby traversal, so descend into containers
+        // such as lists and tables to match the spec.
+        appendNameToStringBuilder(builder, accessibleNameForNode(element.get(), protect(node()), DescendIntoContainers::Yes));
+    }
     return builder.toString();
 }
 
@@ -4676,7 +4811,7 @@ void AccessibilityNodeObject::setFocused(bool on)
     // If we return from setFocusedElement and our element has been removed from a tree, axObjectCache() may be null.
     if (CheckedPtr cache = axObjectCache()) {
         cache->setIsSynchronizingSelection(true);
-        protect(downcast<Element>(*m_node))->focus();
+        protect(downcast<Element>(*m_node))->focus({ .preventInputViewPresentation = true });
         cache->setIsSynchronizingSelection(false);
     }
 }
@@ -4829,9 +4964,8 @@ void AccessibilityNodeObject::setSelectedChildren(const AccessibilityChildrenVec
     if (role() != AccessibilityRole::ListBox || !canSetSelectedChildren())
         return;
 
-    // Unselect any selected option.
-    for (const auto& child : unignoredChildren()) {
-        if (child->isSelected())
+    for (const auto& child : selectedChildren()) {
+        if (!children.contains(child))
             child->setSelected(false);
     }
 
@@ -4866,6 +5000,12 @@ bool AccessibilityNodeObject::canSetSelectedAttribute() const
     default:
         return false;
     }
+}
+
+void AccessibilityNodeObject::setSelected(bool selected)
+{
+    if (RefPtr option = dynamicDowncast<HTMLOptionElement>(node()); option && canSetSelectedAttribute())
+        option->setSelectedByUser(selected);
 }
 
 bool AccessibilityNodeObject::isAccessibilityList() const
@@ -4951,7 +5091,7 @@ Vector<Ref<HTMLElement>> labelsForElement(Element* element)
         if (htmlElement->hasAttributeWithoutSynchronization(aria_labelAttr))
             return { };
 
-        if (auto* treeScopeLabels = htmlElement->treeScope().labelElementsForId(idAttribute); treeScopeLabels && !treeScopeLabels->isEmpty()) {
+        if (auto* treeScopeLabels = protect(htmlElement->treeScope())->labelElementsForId(idAttribute); treeScopeLabels && !treeScopeLabels->isEmpty()) {
             result.appendVector(WTF::compactMap(*treeScopeLabels, [] (auto& label) {
                 return RefPtr { dynamicDowncast<HTMLLabelElement>(label.get()) };
             }));

@@ -26,7 +26,6 @@
 #include "config.h"
 #include "LayoutState.h"
 
-#include "BlockFormattingState.h"
 #include "Document.h"
 #include "InlineContentCache.h"
 #include "LayoutBox.h"
@@ -37,17 +36,16 @@
 #include "RenderBlockFlow.h"
 #include "RenderBox.h"
 #include "Settings.h"
-#include "TableFormattingState.h"
 #include <wtf/TZoneMallocInlines.h>
 
-namespace WebCore {
-namespace Layout {
+namespace WebCore::Layout {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(LayoutState);
 
 LayoutState::LayoutState(const Document& document, const ElementBox& rootContainer, Type type, FormattingContextLayoutFunction&& formattingContextLayoutFunction, FormattingContextLogicalWidthFunction&& formattingContextLogicalWidthFunction , FormattingContextLogicalHeightFunction&& formattingContextLogicalHeightFunction, FormattingContextLayoutForBlockInInlineFunction&& formattingContextLayoutForBlockInInlineFunction)
     : m_type(type)
     , m_isTextShapingAcrossInlineBoxesEnabled(document.settings().textShapingAcrossInlineBoxes())
+    , m_isAlignmentBaselineOnInlineBoxesEnabled(document.settings().cssAlignmentBaselineOnInlineBoxesEnabled())
     , m_rootContainer(rootContainer)
     , m_securityOrigin(document.securityOrigin())
     , m_formattingContextLayoutFunction(WTF::move(formattingContextLayoutFunction))
@@ -75,11 +73,6 @@ void LayoutState::updateQuirksMode(const Document& document)
     setQuirksMode(quirksMode());
 }
 
-BoxGeometry& LayoutState::geometryForRootBox()
-{
-    return ensureGeometryForBox(root());
-}
-
 BoxGeometry& LayoutState::ensureGeometryForBoxSlow(const Box& layoutBox)
 {
     if (m_type == Type::Primary) [[likely]] {
@@ -97,59 +90,10 @@ BoxGeometry& LayoutState::ensureGeometryForBoxSlow(const Box& layoutBox)
     }).iterator->value;
 }
 
-bool LayoutState::hasFormattingState(const ElementBox& formattingContextRoot) const
-{
-    ASSERT(formattingContextRoot.establishesFormattingContext());
-    return m_blockFormattingStates.contains(formattingContextRoot) || m_tableFormattingStates.contains(formattingContextRoot);
-}
-
-FormattingState& LayoutState::formattingStateForFormattingContext(const ElementBox& formattingContextRoot) const
-{
-    ASSERT(formattingContextRoot.establishesFormattingContext());
-
-    if (formattingContextRoot.establishesBlockFormattingContext())
-        return formattingStateForBlockFormattingContext(formattingContextRoot);
-
-    if (formattingContextRoot.establishesTableFormattingContext())
-        return formattingStateForTableFormattingContext(formattingContextRoot);
-
-    CRASH();
-}
-
-BlockFormattingState& LayoutState::formattingStateForBlockFormattingContext(const ElementBox& blockFormattingContextRoot) const
-{
-    ASSERT(blockFormattingContextRoot.establishesBlockFormattingContext());
-    return *m_blockFormattingStates.get(blockFormattingContextRoot);
-}
-
-TableFormattingState& LayoutState::formattingStateForTableFormattingContext(const ElementBox& tableFormattingContextRoot) const
-{
-    ASSERT(tableFormattingContextRoot.establishesTableFormattingContext());
-    return *m_tableFormattingStates.get(tableFormattingContextRoot);
-}
-
 InlineContentCache& LayoutState::inlineContentCache(const ElementBox& formattingContextRoot)
 {
     ASSERT(formattingContextRoot.establishesInlineFormattingContext());
     return protect(downcast<RenderBlockFlow>(*formattingContextRoot.rendererForIntegration()))->ensureInlineContentCache();
-}
-
-BlockFormattingState& LayoutState::ensureBlockFormattingState(const ElementBox& formattingContextRoot)
-{
-    ASSERT(formattingContextRoot.establishesBlockFormattingContext());
-    return *m_blockFormattingStates.ensure(formattingContextRoot, [&] { return makeUnique<BlockFormattingState>(*this, formattingContextRoot); }).iterator->value;
-}
-
-TableFormattingState& LayoutState::ensureTableFormattingState(const ElementBox& formattingContextRoot)
-{
-    ASSERT(formattingContextRoot.establishesTableFormattingContext());
-    return *m_tableFormattingStates.ensure(formattingContextRoot, [&] { return makeUnique<TableFormattingState>(*this, formattingContextRoot); }).iterator->value;
-}
-
-void LayoutState::destroyBlockFormattingState(const ElementBox& formattingContextRoot)
-{
-    ASSERT(formattingContextRoot.establishesBlockFormattingContext());
-    m_blockFormattingStates.remove(formattingContextRoot);
 }
 
 void LayoutState::layoutWithFormattingContextForBox(const ElementBox& box, std::optional<LayoutUnit> overridingBorderBoxLogicalWidth, std::optional<LayoutUnit> overridingBorderBoxLogicalHeight) const
@@ -173,5 +117,3 @@ void LayoutState::layoutWithFormattingContextForBlockInInline(const Layout::Elem
 }
 
 }
-}
-

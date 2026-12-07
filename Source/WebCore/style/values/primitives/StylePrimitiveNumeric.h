@@ -36,11 +36,11 @@
 #include <wtf/CompactVariant.h>
 #include <wtf/Forward.h>
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 template<typename> struct DimensionPercentageMapping;
-template<Numeric, WebCore::CSS::SpecificKeyword...> struct PrimitiveNumericOrKeyword;
+enum class CalcSizeSupport : bool;
+template<Numeric, CalcSizeSupport, WebCore::CSS::SpecificKeyword...> struct PrimitiveNumericOrKeywordOrOptionalCalcSize;
 template<typename, typename> struct EvaluationMinimum;
 
 struct PrimitiveNumericEmptyToken { constexpr bool operator==(const PrimitiveNumericEmptyToken&) const = default; };
@@ -251,7 +251,7 @@ template<CSS::DimensionPercentageNumeric CSSType> struct PrimitiveNumeric<CSSTyp
         );
     }
 
-    template<typename... F> decltype(auto) switchOn(F&&... functors) const
+    template<typename... F> decltype(auto) switchOn(NOESCAPE F&&... functors) const
     {
         return WTF::switchOn(m_value, std::forward<F>(functors)...);
     }
@@ -362,7 +362,7 @@ template<CSS::Range R, typename V> struct PrimitiveNumeric<CSS::LengthPercentage
         return m_value.type() == indexForType<T>();
     }
 
-    template<typename... F> decltype(auto) switchOn(F&&... f) const
+    template<typename... F> decltype(auto) switchOn(NOESCAPE F&&... f) const
     {
         auto visitor = WTF::makeVisitor(std::forward<F>(f)...);
 
@@ -419,7 +419,7 @@ template<CSS::Range R, typename V> struct PrimitiveNumeric<CSS::LengthPercentage
     std::optional<Dimension> tryFixed() const { return tryGet<Dimension>(); }
 
 private:
-    template<Numeric, WebCore::CSS::SpecificKeyword...> friend struct PrimitiveNumericOrKeyword;
+    template<Numeric, CalcSizeSupport, WebCore::CSS::SpecificKeyword...> friend struct PrimitiveNumericOrKeywordOrOptionalCalcSize;
     template<typename> friend struct Blending;
     template<typename, typename> friend struct Evaluation;
     template<typename, typename> friend struct EvaluationMinimum;
@@ -611,7 +611,7 @@ template<CSS::Range R, typename V> struct PrimitiveNumericWrapperBase<LengthPerc
         return value.template holdsAlternative<T>();
     }
     template<typename... F>
-    ALWAYS_INLINE decltype(auto) switchOn(F&&... f) const
+    ALWAYS_INLINE decltype(auto) switchOn(NOESCAPE F&&... f) const
     {
         return value.switchOn(std::forward<F>(f)...);
     }
@@ -667,8 +667,7 @@ template<typename T> concept IsPercentageOrCalc = IsPercentage<T> || IsCalc<T>;
 template<typename T> concept PrimitiveNumericWrapperBaseDerived = WTF::IsBaseOfTemplate<PrimitiveNumericWrapperBase, T>::value && TupleLike<T>;
 template<typename T, auto category> concept SpecificPrimitiveNumericWrapperBaseDerived = WTF::IsBaseOfTemplate<PrimitiveNumericWrapperBase, T>::value && TupleLike<T> && T::Wrapped::category == category;
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style
 
 template<WebCore::Style::DimensionPercentageNumeric T>
 struct WTF::FlatteningVariantTraits<T> {

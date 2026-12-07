@@ -30,18 +30,16 @@
 #include "DFGInlineCacheWrapper.h"
 #include "DFGSlowPathGenerator.h"
 
-namespace JSC { namespace DFG {
+namespace JSC::DFG {
 
 template<typename GeneratorType>
 void InlineCacheWrapper<GeneratorType>::finalize(LinkBuffer& fastPath, LinkBuffer& slowPath)
 {
     m_generator.reportSlowPathCall(m_slowPath->label(), m_slowPath->call());
-    if (m_generator.m_unlinkedPropertyCache)
-        m_generator.m_unlinkedPropertyCache->doneLocation = fastPath.locationOf<JSInternalPtrTag>(m_generator.m_done);
-    else
+    if (m_generator.propertyCache())
         m_generator.finalize(fastPath, slowPath);
 }
 
-} } // namespace JSC::DFG
+} // namespace JSC::DFG
 
 #endif // ENABLE(DFG_JIT)

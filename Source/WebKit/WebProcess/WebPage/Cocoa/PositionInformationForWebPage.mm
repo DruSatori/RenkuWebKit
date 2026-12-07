@@ -31,7 +31,6 @@
 #import "InteractionInformationAtPosition.h"
 #import "InteractionInformationRequest.h"
 #import "PluginView.h"
-#import "ShareableBitmapUtilities.h"
 #import "WebPage.h"
 #import <WebCore/AccessibilityObject.h>
 #import <WebCore/ContainerNodeInlines.h>
@@ -41,6 +40,7 @@
 #import <WebCore/DocumentQuirks.h>
 #import <WebCore/Editor.h>
 #import <WebCore/Element.h>
+#import <WebCore/ElementChildIteratorInlines.h>
 #import <WebCore/ElementInlines.h>
 #import <WebCore/EventHandler.h>
 #import <WebCore/EventNames.h>
@@ -53,9 +53,11 @@
 #import <WebCore/HTMLImageElement.h>
 #import <WebCore/HTMLInputElement.h>
 #import <WebCore/HTMLModelElement.h>
+#import <WebCore/HTMLPlugInElement.h>
 #import <WebCore/HTMLSelectElement.h>
 #import <WebCore/HTMLTextAreaElement.h>
 #import <WebCore/HTMLVideoElement.h>
+#import <WebCore/HitTestLocation.h>
 #import <WebCore/HitTestRequest.h>
 #import <WebCore/HitTestResult.h>
 #import <WebCore/ImageOverlay.h>
@@ -63,30 +65,38 @@
 #import <WebCore/LocalFrameInlines.h>
 #import <WebCore/Model.h>
 #import <WebCore/NodeDocument.h>
+#import <WebCore/NodeInlines.h>
 #import <WebCore/Page.h>
 #import <WebCore/PlatformScreen.h>
 #import <WebCore/Quirks.h>
+#import <WebCore/RemoteFrame.h>
+#import <WebCore/RemoteFrameGeometryTransformer.h>
+#import <WebCore/RemoteFrameView.h>
 #import <WebCore/RenderBlockFlow.h>
 #import <WebCore/RenderBoxInlines.h>
 #import <WebCore/RenderImage.h>
+#import <WebCore/RenderLayer.h>
 #import <WebCore/RenderObjectDocument.h>
+#import <WebCore/RenderObjectInlines.h>
 #import <WebCore/RenderObjectStyle.h>
 #import <WebCore/RenderVideo.h>
 #import <WebCore/RenderVideoInlines.h>
+#import <WebCore/RenderView.h>
 #import <WebCore/ScrollingCoordinator.h>
+#import <WebCore/TypedElementDescendantIteratorInlines.h>
 #import <WebCore/VisibleUnits.h>
 #import <wtf/text/StringToIntegerConversion.h>
 
-#if ENABLE(SPATIAL_PORTAL)
+#if ENABLE(SPATIAL_PORTAL) && ENABLE(MODEL_ELEMENT_STAGE_MODE_INTERACTION)
 #import <WebCore/SpatialPortalController.h>
 #endif
 
 namespace WebKit {
 
-static void focusedElementPositionInformation(WebPage& page, WebCore::Element& focusedElement, const InteractionInformationRequest& request, InteractionInformationAtPosition& info)
+static void focusedElementPositionInformation(WebPage& page, const WebCore::LocalFrame& localRoot, WebCore::Element& focusedElement, const InteractionInformationRequest& request, InteractionInformationAtPosition& info)
 {
     RefPtr frame = page.corePage()->focusController().focusedOrMainFrame();
-    if (!frame || !frame->editor().hasComposition())
+    if (!frame || &frame->rootFrame() != &localRoot || !frame->editor().hasComposition())
         return;
 
     const uint32_t kHitAreaWidth = 66;
@@ -197,23 +207,24 @@ static std::optional<std::pair<WebCore::RenderImage&, WebCore::Image&>> imageRen
     if (!renderImage)
         return std::nullopt;
 
-    if (!renderImage->cachedImage() || renderImage->cachedImage()->errorOccurred())
+    RefPtr cachedImage = renderImage->cachedImage();
+    if (!cachedImage || !cachedImage->canRender())
         return std::nullopt;
 
-    RefPtr image = protect(renderImage->cachedImage())->imageForRenderer(renderImage);
-    if (!image || image->width() <= 1 || image->height() <= 1)
+    auto imageSize = renderImage->concreteObjectSizeForPositionInformation().size();
+    if (imageSize.width() <= 1 || imageSize.height() <= 1)
         return std::nullopt;
 
-    return { { *renderImage, *image } };
+    return { { *renderImage, *cachedImage->image() } };
 }
 
-static WebCore::FloatSize platformBitmapSizeCap(const WebPage& page)
+static WebCore::FloatSize platformBitmapSizeCap(const WebCore::LocalFrame& localRoot)
 {
 #if PLATFORM(IOS_FAMILY)
+    UNUSED_PARAM(localRoot);
     return WebCore::screenSize();
 #else
-    RefPtr localMainFrame = page.corePage()->localMainFrame();
-    return WebCore::screenRect(localMainFrame ? protect(localMainFrame->view()) : nullptr).size();
+    return WebCore::screenRect(protect(localRoot.view())).size();
 #endif
 }
 
@@ -231,7 +242,7 @@ static void videoPositionInformation(WebPage& page, WebCore::HTMLVideoElement& e
     info.isPausedVideo = true;
 
     if (request.includeImageData)
-        info.image = createShareableBitmap(*renderVideo);
+        info.image = element.bitmapImageForCurrentTimeSync();
 
     info.hostImageOrVideoElementContext = page.contextForElement(element);
 }
@@ -247,7 +258,7 @@ static RefPtr<WebCore::HTMLVideoElement> hostVideoElementIgnoringImageOverlay(We
     return dynamicDowncast<WebCore::HTMLVideoElement>(node.shadowHost());
 }
 
-static void imagePositionInformation(WebPage& page, WebCore::Element& element, const InteractionInformationRequest& request, InteractionInformationAtPosition& info)
+static void imagePositionInformation(WebPage& page, const WebCore::LocalFrame& localRoot, WebCore::Element& element, const InteractionInformationRequest& request, InteractionInformationAtPosition& info)
 {
     auto rendererAndImage = imageRendererAndImage(element);
     if (!rendererAndImage)
@@ -257,7 +268,7 @@ static void imagePositionInformation(WebPage& page, WebCore::Element& element, c
     info.isImage = true;
 #if PLATFORM(IOS_FAMILY)
     // UIImageDataWriteToSavedPhotosAlbum works with resource data, and thus only for bitmap images.
-    info.hasSaveableImage = image.isBitmapImage() && !image.isNull();
+    info.hasSaveableImage = image.isBitmapImage() && image.hasSomethingToDraw();
 #endif
     info.imageURL = page.applyLinkDecorationFiltering(protect(element.document())->encodingParseURL(protect(renderImage.cachedImage())->url().string()), WebCore::LinkDecorationFilteringTrigger::Unspecified);
     info.imageMIMEType = image.mimeType();
@@ -270,7 +281,7 @@ static void imagePositionInformation(WebPage& page, WebCore::Element& element, c
 #endif
 
     if (request.includeSnapshot || request.includeImageData)
-        info.image = createShareableBitmap(renderImage, { platformBitmapSizeCap(page) * page.corePage()->deviceScaleFactor(), AllowAnimatedImages::Yes, UseSnapshotForTransparentImages::Yes });
+        info.image = renderImage.createShareableBitmapForPositionInformation(platformBitmapSizeCap(localRoot) * page.corePage()->deviceScaleFactor());
 
     info.hostImageOrVideoElementContext = page.contextForElement(element);
 }
@@ -288,7 +299,7 @@ static void boundsPositionInformation(WebCore::RenderObject& renderer, Interacti
     }
 }
 
-static void elementPositionInformation(WebPage& page, WebCore::Element& element, const InteractionInformationRequest& request, const WebCore::Node* innerNonSharedNode, InteractionInformationAtPosition& info)
+static void elementPositionInformation(WebPage& page, const WebCore::LocalFrame& localRoot, WebCore::Element& element, const InteractionInformationRequest& request, const WebCore::Node* innerNonSharedNode, InteractionInformationAtPosition& info)
 {
     Ref document = element.document();
     RefPtr<WebCore::Element> linkElement;
@@ -338,7 +349,7 @@ static void elementPositionInformation(WebPage& page, WebCore::Element& element,
                     auto& [renderImage, image] = *rendererAndImage;
                     info.imageURL = page.applyLinkDecorationFiltering(document->encodingParseURL(protect(renderImage.cachedImage())->url().string()), WebCore::LinkDecorationFilteringTrigger::Unspecified);
                     info.imageMIMEType = image.mimeType();
-                    info.image = createShareableBitmap(renderImage, { platformBitmapSizeCap(page) * page.corePage()->deviceScaleFactor(), AllowAnimatedImages::Yes, UseSnapshotForTransparentImages::Yes });
+                    info.image = renderImage.createShareableBitmapForPositionInformation(platformBitmapSizeCap(localRoot) * page.corePage()->deviceScaleFactor());
                 }
             }
         }
@@ -346,7 +357,7 @@ static void elementPositionInformation(WebPage& page, WebCore::Element& element,
             if (auto video = hostVideoElementIgnoringImageOverlay(element))
                 videoPositionInformation(page, *video, request, info);
             else
-                imagePositionInformation(page, element, request, info);
+                imagePositionInformation(page, localRoot, element, request, info);
         }
         boundsPositionInformation(*renderer, info);
     }
@@ -354,15 +365,194 @@ static void elementPositionInformation(WebPage& page, WebCore::Element& element,
     info.elementContext = page.contextForElement(element);
 }
 
-static void selectionPositionInformation(WebPage& page, const InteractionInformationRequest& request, InteractionInformationAtPosition& info)
+static bool isRangeInput(const RefPtr<WebCore::Node>& node)
+{
+    RefPtr input = dynamicDowncast<WebCore::HTMLInputElement>(node);
+    return input && input->isRangeControl() && !input->isDisabledFormControl();
+}
+
+#if HAVE(APPKIT_GESTURES_SUPPORT)
+static bool isARIASlider(const WebCore::Element& element)
+{
+    const auto ariaRole = element.attributeWithoutSynchronization(WebCore::HTMLNames::roleAttr);
+    return WebCore::AccessibilityObject::ariaRoleToWebCoreRole(ariaRole) == WebCore::AccessibilityRole::Slider;
+}
+
+static bool isVisuallyHidden(const WebCore::Element& element)
+{
+    CheckedPtr renderer = element.renderer();
+    if (!renderer)
+        return false;
+
+    auto visibleRect = WebCore::snappedIntRect(renderer->absoluteClippedOverflowRectForRepaint());
+    if (visibleRect.width() <= 1 || visibleRect.height() <= 1)
+        return true;
+
+    return !visibleRect.intersects(renderer->view().documentRect());
+}
+
+static bool isCustomSlider(WebCore::Node& hitNode, WebCore::HTMLVideoElement& video)
+{
+    static constexpr unsigned maximumAncestorDepth = 3;
+
+    // Ignore built-in media controls.
+    if (hitNode.isInUserAgentShadowTree())
+        return false;
+
+    unsigned depth = 0;
+    for (RefPtr ancestor = hitNode.parentElementInComposedTree(); ancestor && depth < maximumAncestorDepth; ancestor = ancestor->parentElementInComposedTree(), ++depth) {
+        for (Ref descendant : WebCore::descendantsOfType<WebCore::Element>(*ancestor)) {
+            if ((isRangeInput(descendant.ptr()) || isARIASlider(descendant)) && isVisuallyHidden(descendant))
+                return true;
+        }
+
+        if (ancestor->isShadowIncludingInclusiveAncestorOf(video))
+            break;
+    }
+
+    return false;
+}
+
+static constexpr float minimumComfortableDimension = 48;
+static constexpr float hitAreaExpansion = 12.5;
+static constexpr unsigned maximumARIASliderDepthBelowTrack = 3;
+
+static WebCore::FloatPoint pointAdjustedIntoRect(WebCore::FloatPoint point, const WebCore::FloatRect& rect)
+{
+    auto adjustedCoordinate = [](float coordinate, float minimum, float maximum) {
+        if (maximum - minimum >= minimumComfortableDimension)
+            return coordinate;
+        return coordinate >= minimum && coordinate < maximum ? coordinate : (minimum + maximum) / 2;
+    };
+
+    return {
+        adjustedCoordinate(point.x(), rect.x(), rect.maxX()),
+        adjustedCoordinate(point.y(), rect.y(), rect.maxY())
+    };
+}
+
+static RefPtr<WebCore::Element> ariaSliderAtOrBelow(WebCore::Element& element, unsigned remainingDepth)
+{
+    if (isARIASlider(element))
+        return &element;
+
+    if (!remainingDepth)
+        return nullptr;
+
+    for (Ref child : WebCore::childrenOfType<WebCore::Element>(element)) {
+        if (RefPtr slider = ariaSliderAtOrBelow(child, remainingDepth - 1))
+            return slider;
+    }
+
+    return nullptr;
+}
+
+// Touching a slider track jumps the thumb there and starts a drag. It is difficult for touches to reliably hit
+// tracks that are styled to be thin, c.f. the sliders in Adobe Photoshop Editor (rdar://186965160).
+//
+// The expansion follows SliderThumbElement::handleTouchStart() and reuses its constants, which
+// match UISlider heuristics. That expands the thumb alone, whereas this covers the whole track.
+//
+// FIXME: Consider expanding this to other content that influences `prefersInteraction` in the
+// gesture controller's _panShouldBeginAtLocation:?
+static void nearbySliderPositionInformation(WebCore::LocalFrame& frame, WebCore::LocalFrameView& frameView, const WebCore::IntPoint& contentsPoint, InteractionInformationAtPosition& info)
+{
+    RefPtr document = frame.document();
+    if (!document)
+        return;
+
+    WebCore::LayoutRect searchRect { contentsPoint, WebCore::LayoutSize { } };
+    searchRect.inflate(WebCore::LayoutUnit { hitAreaExpansion });
+
+    constexpr OptionSet searchHitType {
+        WebCore::HitTestRequest::Type::ReadOnly,
+        WebCore::HitTestRequest::Type::Active,
+        WebCore::HitTestRequest::Type::AllowVisibleChildFrameContentOnly,
+        WebCore::HitTestRequest::Type::DisallowUserAgentShadowContent,
+        WebCore::HitTestRequest::Type::CollectMultipleElements,
+        WebCore::HitTestRequest::Type::IncludeAllElementsUnderPoint,
+    };
+
+    WebCore::HitTestLocation location { searchRect };
+    WebCore::HitTestResult result { location };
+    document->hitTest(WebCore::HitTestRequest { searchHitType }, location, result);
+
+    auto searchPoint = WebCore::FloatPoint { contentsPoint };
+
+    RefPtr<WebCore::Node> nearestControl;
+    bool nearestControlIsRangeInput = false;
+    WebCore::FloatRect nearestBounds;
+    float nearestDistance = std::numeric_limits<float>::max();
+
+    for (Ref node : result.listBasedTestResult()) {
+        CheckedPtr renderer = node->renderer();
+        if (!renderer)
+            continue;
+
+        // Only controls too small to be hit reliably are expanded; anything already comfortably
+        // sized is left to answer for itself, so the search cannot reach past a control that was
+        // genuinely missed.
+        auto bounds = WebCore::FloatRect { renderer->absoluteBoundingBoxRect(true) };
+        bool isThin = bounds.width() < minimumComfortableDimension || bounds.height() < minimumComfortableDimension;
+
+        bool nodeIsRangeInput = isRangeInput(node.ptr());
+        RefPtr<WebCore::Element> ariaSlider;
+        // Some sites (TikTok for example) label only the filled portion of a slider as an ARIA slider, not the whole track.
+        // So, also accept thin elements that contain an ARIA slider close beneath them.
+        if (RefPtr element = dynamicDowncast<WebCore::Element>(node); element && isThin && !nodeIsRangeInput)
+            ariaSlider = ariaSliderAtOrBelow(*element, maximumARIASliderDepthBelowTrack);
+
+        if (!nodeIsRangeInput && !ariaSlider)
+            continue;
+
+        auto hitArea = bounds;
+        if (isThin)
+            hitArea.inflate(hitAreaExpansion);
+
+        if (!hitArea.contains(searchPoint))
+            continue;
+
+        // Aim directly at the slider in the skinny direction, but along the container in the longer dimension,
+        // to minimize the distance that we drag the touch away from its origin.
+        auto targetBounds = bounds;
+        if (CheckedPtr sliderRenderer = ariaSlider ? ariaSlider->renderer() : nullptr) {
+            auto sliderBounds = WebCore::FloatRect { sliderRenderer->absoluteBoundingBoxRect(true) };
+            if (bounds.width() >= bounds.height())
+                targetBounds = { bounds.x(), sliderBounds.y(), bounds.width(), sliderBounds.height() };
+            else
+                targetBounds = { sliderBounds.x(), bounds.y(), sliderBounds.width(), bounds.height() };
+        }
+
+        auto distance = WebCore::FloatSize {
+            std::max(0.0f, std::max(targetBounds.x() - searchPoint.x(), searchPoint.x() - targetBounds.maxX())),
+            std::max(0.0f, std::max(targetBounds.y() - searchPoint.y(), searchPoint.y() - targetBounds.maxY()))
+        }.diagonalLength();
+
+        if (distance >= nearestDistance)
+            continue;
+
+        nearestControl = node.ptr();
+        nearestControlIsRangeInput = nodeIsRangeInput;
+        nearestBounds = targetBounds;
+        nearestDistance = distance;
+    }
+
+    if (!nearestControl)
+        return;
+
+    if (nearestControlIsRangeInput)
+        info.isRangeInput = true;
+    else
+        info.isARIASlider = true;
+    info.nearbySliderInteractionLocation = WebCore::roundedIntPoint(frameView.contentsToRootView(pointAdjustedIntoRect(searchPoint, nearestBounds)));
+}
+#endif
+
+static void selectionPositionInformation(WebPage& page, WebCore::LocalFrame& localRoot, const InteractionInformationRequest& request, InteractionInformationAtPosition& info)
 {
     // `request.point` is in the root-view coordinate space.
 
-    RefPtr localMainFrame = dynamicDowncast<WebCore::LocalFrame>(page.corePage()->mainFrame());
-    if (!localMainFrame)
-        return;
-
-    RefPtr frameView = localMainFrame->view();
+    RefPtr frameView = localRoot.view();
     if (!frameView)
         return;
 
@@ -373,7 +563,7 @@ static void selectionPositionInformation(WebPage& page, const InteractionInforma
         WebCore::HitTestRequest::Type::Active,
         WebCore::HitTestRequest::Type::AllowVisibleChildFrameContentOnly
     };
-    WebCore::HitTestResult result = localMainFrame->eventHandler().hitTestResultAtPoint(contentsPoint, hitType);
+    WebCore::HitTestResult result = localRoot.eventHandler().hitTestResultAtPoint(contentsPoint, hitType);
     RefPtr hitNode = result.innerNode();
 
     // Hit test could return HTMLHtmlElement that has no renderer, if the body is smaller than the document.
@@ -399,7 +589,11 @@ static void selectionPositionInformation(WebPage& page, const InteractionInforma
 
         return InteractionInformationAtPosition::Selectability::Selectable;
     })();
+#if HAVE(APPKIT_GESTURES_SUPPORT)
+    info.shouldTreatLongClickAsSecondaryClickQuirk = protect(hitNode->document())->quirks().shouldTreatLongClickAsSecondaryClick(*hitNode);
+#endif
     info.isSelected = result.isSelected();
+    info.isOverEditableContent = hitNode->isContentEditable();
 
     info.isOverSelectableText = info.isSelectable() && renderer->isRenderText() && hitNode->canStartSelection();
 
@@ -435,40 +629,60 @@ static void selectionPositionInformation(WebPage& page, const InteractionInforma
                 info.isColorInput = true;
         }
 
-        if (!info.isRangeInput) {
-            if (RefPtr input = dynamicDowncast<WebCore::HTMLInputElement>(currentNode); input && input->isRangeControl() && !input->isDisabledFormControl())
-                info.isRangeInput = true;
-        }
+        if (!info.isRangeInput)
+            info.isRangeInput = isRangeInput(currentNode);
 
         if (info.prefersDraggingOverTextSelection || info.isDHTMLDraggable || info.isColorInput || info.isRangeInput)
             break;
     }
 
 #if HAVE(APPKIT_GESTURES_SUPPORT)
-    if (!info.isRangeInput) {
-        constexpr auto sliderHitType = hitType | OptionSet {
-            WebCore::HitTestRequest::Type::CollectMultipleElements,
-            WebCore::HitTestRequest::Type::IncludeAllElementsUnderPoint,
-        };
-        const auto sliderResult = localMainFrame->eventHandler().hitTestResultAtPoint(contentsPoint, sliderHitType);
-        for (Ref node : sliderResult.listBasedTestResult()) {
-            const RefPtr element = dynamicDowncast<WebCore::Element>(node);
-            if (!element)
-                continue;
-
-            const auto ariaRole = element->attributeWithoutSynchronization(WebCore::HTMLNames::roleAttr);
-            if (WebCore::AccessibilityObject::ariaRoleToWebCoreRole(ariaRole) == WebCore::AccessibilityRole::Slider) {
-                info.isARIASlider = true;
-                break;
-            }
-        }
+    switch (renderer->style().cursorType()) {
+    case WebCore::CursorType::EWResize:
+    case WebCore::CursorType::NSResize:
+    case WebCore::CursorType::ColumnResize:
+    case WebCore::CursorType::RowResize:
+        info.hasDirectionalResizeCursor = true;
+        break;
+    default:
+        break;
     }
+
+    if (CheckedPtr layerRenderer = dynamicDowncast<WebCore::RenderLayerModelObject>(renderer); layerRenderer && layerRenderer->hasLayer())
+        info.isInResizeControl = layerRenderer->layer()->isPointInResizeControl(WebCore::roundedIntPoint(result.localPoint()));
+
+    constexpr auto allElementsHitType = hitType | OptionSet {
+        WebCore::HitTestRequest::Type::CollectMultipleElements,
+        WebCore::HitTestRequest::Type::IncludeAllElementsUnderPoint,
+    };
+    const auto allElementsResult = localRoot.eventHandler().hitTestResultAtPoint(contentsPoint, allElementsHitType);
+    RefPtr<WebCore::HTMLVideoElement> videoUnderPoint;
+    for (Ref node : allElementsResult.listBasedTestResult()) {
+        if (!videoUnderPoint) {
+            videoUnderPoint = hostVideoElementIgnoringImageOverlay(node.get());
+            info.isOverVideo = !!videoUnderPoint;
+        }
+
+        if (!info.isRangeInput && !info.isARIASlider) {
+            if (const RefPtr element = dynamicDowncast<WebCore::Element>(node))
+                info.isARIASlider = isARIASlider(*element);
+        }
+
+        if (info.isOverVideo && (info.isRangeInput || info.isARIASlider))
+            break;
+    }
+
+    if (videoUnderPoint && !info.isRangeInput && !info.isARIASlider)
+        info.isCustomSlider = isCustomSlider(*hitNode, *videoUnderPoint);
+
+    if (request.inputSource == WebEventInputSource::Touch)
+        nearbySliderPositionInformation(localRoot, *frameView, contentsPoint, info);
 #endif // HAVE(APPKIT_GESTURES_SUPPORT)
 
 #if PLATFORM(MACCATALYST)
     bool isInsideFixedPosition;
     WebCore::VisiblePosition caretPosition(renderer->visiblePositionForPoint(contentsPoint, WebCore::HitTestSource::User));
-    info.caretRect = caretPosition.absoluteCaretBounds(&isInsideFixedPosition);
+    info.caretRect = frameView->contentsToRootView(caretPosition.absoluteCaretBounds(&isInsideFixedPosition));
 #endif
 
 #if ENABLE(MODEL_PROCESS)
@@ -477,23 +691,20 @@ static void selectionPositionInformation(WebPage& page, const InteractionInforma
 #endif
 }
 
-static void textInteractionPositionInformation(WebPage& page, const WebCore::HTMLInputElement& input, const InteractionInformationRequest& request, InteractionInformationAtPosition& info)
+static void textInteractionPositionInformation(WebCore::LocalFrame& localRoot, const WebCore::HTMLInputElement& input, const InteractionInformationRequest& request, InteractionInformationAtPosition& info)
 {
     // `request.point` is in the root-view coordinate space.
+    ASSERT(localRoot.isRootFrame());
 
     if (!input.list())
         return;
 
     constexpr OptionSet<WebCore::HitTestRequest::Type> hitType { WebCore::HitTestRequest::Type::ReadOnly, WebCore::HitTestRequest::Type::Active, WebCore::HitTestRequest::Type::AllowVisibleChildFrameContentOnly };
-    RefPtr localMainFrame = dynamicDowncast<WebCore::LocalFrame>(page.corePage()->mainFrame());
-    if (!localMainFrame)
-        return;
-
-    RefPtr frameView = localMainFrame->view();
+    RefPtr frameView = localRoot.view();
     if (!frameView)
         return;
 
-    WebCore::HitTestResult result = localMainFrame->eventHandler().hitTestResultAtPoint(frameView->rootViewToContents(request.point), hitType);
+    WebCore::HitTestResult result = localRoot.eventHandler().hitTestResultAtPoint(frameView->rootViewToContents(request.point), hitType);
     if (result.innerNode() == input.dataListButtonElement())
         info.preventTextInteraction = true;
 }
@@ -580,7 +791,7 @@ static CursorContext cursorContext(const WebCore::HitTestResult& hitTestResult, 
 
     if (!lineContainsRequestPoint && cursorTypeIs(context.cursor, WebCore::Cursor::Type::IBeam)) {
         auto approximateLineRectInContentCoordinates = renderer->absoluteBoundingBoxRect();
-        approximateLineRectInContentCoordinates.setHeight(protect(renderer->style())->computedLineHeight());
+        approximateLineRectInContentCoordinates.setHeight(protect(renderer->style())->usedLineHeight());
         context.lineCaretExtent = view->contentsToRootView(approximateLineRectInContentCoordinates);
         if (!context.lineCaretExtent.contains(request.point) || !isEditable)
             context.lineCaretExtent.setY(request.point.y() - context.lineCaretExtent.height() / 2);
@@ -629,29 +840,40 @@ static void animationPositionInformation(WebPage& page, const InteractionInforma
 #endif // ENABLE(ACCESSIBILITY_ANIMATION_CONTROL)
 }
 
-InteractionInformationAtPosition positionInformationForWebPage(WebPage& page, const InteractionInformationRequest& request)
+std::optional<WebCore::RemoteUserInputEventData> remoteUserInputEventDataForHitTestResult(const WebCore::HitTestResult& hitTestResult, WebCore::LocalFrameView& localRootView, const WebCore::IntPoint& pointInRootView)
 {
-    // `request.point` is in the root-view coordinate space.
+    if (!hitTestResult.isOverWidget())
+        return std::nullopt;
+
+    RefPtr remoteFrame = dynamicDowncast<WebCore::RemoteFrame>(WebCore::EventHandler::subframeForTargetNode(protect(hitTestResult.targetNode()).get()));
+    RefPtr remoteFrameView = remoteFrame ? remoteFrame->view() : nullptr;
+    if (!remoteFrameView)
+        return std::nullopt;
+
+    WebCore::RemoteFrameGeometryTransformer transformer(remoteFrameView.releaseNonNull(), Ref { localRootView }, remoteFrame->frameID());
+    return WebCore::RemoteUserInputEventData { remoteFrame->frameID(), transformer.transformToRemoteFrameCoordinates(WebCore::DoublePoint { pointInRootView }) };
+}
+
+Variant<InteractionInformationAtPosition, WebCore::RemoteUserInputEventData> positionInformationForWebPage(WebPage& page, WebCore::LocalFrame& localRoot, const InteractionInformationRequest& request)
+{
+    // `request.point` is in `localRoot`'s root-view coordinate space.
+    ASSERT(localRoot.isRootFrame());
 
     InteractionInformationAtPosition info;
     info.request = request;
 
     WebCore::FloatPoint adjustedPoint;
-    RefPtr localMainFrame = page.corePage()->localMainFrame();
-    if (!localMainFrame)
+    RefPtr localRootView = localRoot.view();
+    if (!localRootView)
         return info;
 
-    RefPtr mainFrameView = localMainFrame->view();
-    if (!mainFrameView)
-        return info;
-
-    RefPtr nodeRespondingToClickEvents = localMainFrame->nodeRespondingToClickEvents(request.point, adjustedPoint);
+    RefPtr nodeRespondingToClickEvents = localRoot.nodeRespondingToClickEvents(request.point, adjustedPoint);
 
     info.isContentEditable = nodeRespondingToClickEvents && nodeRespondingToClickEvents->isContentEditable();
     info.adjustedPointForNodeRespondingToClickEvents = adjustedPoint;
 
     if (request.includeHasDoubleClickHandler)
-        info.hitNodeOrWindowHasDoubleClickListener = localMainFrame->nodeRespondingToDoubleClickEvent(request.point, adjustedPoint) || localMainFrame->windowWithDoubleClickEventListener();
+        info.hitNodeOrWindowHasDoubleClickListener = localRoot.nodeRespondingToDoubleClickEvent(request.point, adjustedPoint) || localRoot.windowWithDoubleClickEventListener();
 
     auto hitTestRequestTypes = OptionSet<WebCore::HitTestRequest::Type> {
         WebCore::HitTestRequest::Type::ReadOnly,
@@ -666,10 +888,13 @@ InteractionInformationAtPosition positionInformationForWebPage(WebPage& page, co
     }
 #endif // ENABLE(ACCESSIBILITY_ANIMATION_CONTROL)
 
-    auto& eventHandler = localMainFrame->eventHandler();
+    auto& eventHandler = localRoot.eventHandler();
 
-    auto hitTestPoint = mainFrameView->rootViewToContents(request.point);
+    auto hitTestPoint = localRootView->rootViewToContents(request.point);
     auto hitTestResult = eventHandler.hitTestResultAtPoint(hitTestPoint, hitTestRequestTypes);
+
+    if (auto remoteUserInputEventData = remoteUserInputEventDataForHitTestResult(hitTestResult, *localRootView, request.point))
+        return *remoteUserInputEventData;
 
 #if ENABLE(PDF_PLUGIN)
     RefPtr pluginView = hitTestResult.isOverWidget() ? WebPage::pluginViewForFrame(WTF::protect(hitTestResult.innerNodeFrame())) : nullptr;
@@ -686,7 +911,7 @@ InteractionInformationAtPosition positionInformationForWebPage(WebPage& page, co
     }();
 
     if (page.focusedElement())
-        focusedElementPositionInformation(page, *page.focusedElement(), request, info);
+        focusedElementPositionInformation(page, localRoot, *page.focusedElement(), request, info);
 
     RefPtr hitTestNode = hitTestResult.innerNonSharedNode();
 
@@ -700,11 +925,16 @@ InteractionInformationAtPosition positionInformationForWebPage(WebPage& page, co
 #endif
 
     if (RefPtr element = dynamicDowncast<WebCore::Element>(nodeRespondingToClickEvents)) {
-        elementPositionInformation(page, *element, request, hitTestNode.get(), info);
+        elementPositionInformation(page, localRoot, *element, request, hitTestNode.get(), info);
 
         if (info.isLink && !info.isImage && request.includeSnapshot)
             info.image = page.shareableBitmapSnapshotForNode(*element);
     }
+
+#if HAVE(APPKIT_GESTURES_SUPPORT) && ENABLE(TWO_PHASE_CLICKS)
+    if (hitTestNode)
+        info.isHoverActivatedByClick = page.isHoverActivatedByClick(*hitTestNode, request.point);
+#endif
 
 #if ENABLE(DATA_DETECTION) && PLATFORM(IOS_FAMILY)
     auto hitTestedImageOverlayHost = ([&]() -> RefPtr<WebCore::HTMLElement> {
@@ -726,25 +956,35 @@ InteractionInformationAtPosition positionInformationForWebPage(WebPage& page, co
         if (auto video = hostVideoElementIgnoringImageOverlay(*hitTestNode))
             videoPositionInformation(page, *video, request, info);
         else if (RefPtr img = dynamicDowncast<WebCore::HTMLImageElement>(hitTestNode))
-            imagePositionInformation(page, *img, request, info);
+            imagePositionInformation(page, localRoot, *img, request, info);
     }
 
     animationPositionInformation(page, request, hitTestResult, info);
-    selectionPositionInformation(page, request, info);
+    selectionPositionInformation(page, localRoot, request, info);
 
     // Prevent the callout bar from showing when tapping on the datalist button.
     if (RefPtr input = dynamicDowncast<WebCore::HTMLInputElement>(nodeRespondingToClickEvents))
-        textInteractionPositionInformation(page, *input, request, info);
+        textInteractionPositionInformation(localRoot, *input, request, info);
 
 #if ENABLE(MODEL_PROCESS)
-    if (RefPtr modelElement = dynamicDowncast<WebCore::HTMLModelElement>(hitTestNode))
+    if (RefPtr modelElement = dynamicDowncast<WebCore::HTMLModelElement>(hitTestNode)) {
         info.isInteractiveModel = modelElement->model() && modelElement->supportsStageModeInteraction();
+#if ENABLE(CONNECTED_VOLUMETRIC_SCENE)
+        if (info.isInteractiveModel && modelElement->isPresentedInVolumetricScene())
+            info.isInteractiveModel = false;
+#endif
+    }
+#elif ENABLE(MODEL_ELEMENT_STAGE_MODE)
+    // There is no stage mode session in this configuration. Instead, the orbit is driven by mouse events
+    // forwarded by HTMLModelElement to the model player. This behavior is gated behind `isInteractive`.
+    if (RefPtr modelElement = dynamicDowncast<WebCore::HTMLModelElement>(hitTestNode))
+        info.isInteractiveModel = modelElement->model() && modelElement->isInteractive();
 #endif
 
-#if ENABLE(SPATIAL_PORTAL)
+#if ENABLE(SPATIAL_PORTAL) && ENABLE(MODEL_ELEMENT_STAGE_MODE_INTERACTION)
     if (!info.isInteractiveModel) {
         RefPtr element = dynamicDowncast<WebCore::Element>(hitTestNode);
-        info.isInteractiveModel = !!WebCore::SpatialPortalController::interactiveControllerForHitTestedElement(element.get());
+        info.isInteractiveModel = !!WebCore::SpatialPortalController::interactiveControllerForHitTestedElement(element);
     }
 #endif
 
@@ -764,6 +1004,13 @@ InteractionInformationAtPosition positionInformationForWebPage(WebPage& page, co
         info.isInPlugin = true;
     }
 #endif // ENABLE(PDF_PLUGIN) && PLATFORM(IOS_FAMILY)
+
+#if ENABLE(PDF_PLUGIN) && HAVE(APPKIT_GESTURES_SUPPORT) && ENABLE(TWO_PHASE_CLICKS)
+    if (RefPtr pluginElement = dynamicDowncast<WebCore::HTMLPlugInElement>(hitTestNode)) {
+        if (RefPtr pluginView = dynamicDowncast<PluginView>(pluginElement->pluginWidget(WebCore::HTMLPlugInElement::PluginLoadingPolicy::DoNotLoad)))
+            info.isOverSelectableText = info.isSelectable() && pluginView->hasSelectableTextAtPoint(request.point);
+    }
+#endif
 
     return info;
 }

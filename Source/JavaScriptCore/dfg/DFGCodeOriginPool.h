@@ -33,7 +33,7 @@
 #include <JavaScriptCore/CodeOrigin.h>
 #include <wtf/ThreadSafeRefCounted.h>
 
-namespace JSC { namespace DFG {
+namespace JSC::DFG {
 
 class CodeOriginPool : public ThreadSafeRefCounted<CodeOriginPool> {
 public:
@@ -44,7 +44,7 @@ public:
 
     CallSiteIndex addCodeOrigin(CodeOrigin);
     CallSiteIndex addUniqueCallSiteIndex(CodeOrigin);
-    CallSiteIndex NODELETE lastCallSite() const;
+    NODELETE CallSiteIndex lastCallSite() const;
     DisposableCallSiteIndex addDisposableCallSiteIndex(CodeOrigin);
     void removeDisposableCallSiteIndex(DisposableCallSiteIndex);
     void shrinkToFit();
@@ -59,6 +59,6 @@ private:
     Vector<unsigned> m_callSiteIndexFreeList;
 };
 
-} } // namespace JSC::DFG
+} // namespace JSC::DFG
 
 #endif // ENABLE(DFG_JIT)

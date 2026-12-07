@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2012-2021 Apple Inc. All rights reserved.
+ * Copyright (C) 2012-2021, 2026 Apple Inc. All rights reserved.
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions
@@ -31,6 +31,7 @@
 #include "HeapAnalyzer.h"
 #include "JSCInlines.h"
 #include "WeakHandleOwner.h"
+#include <wtf/FastMalloc.h>
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
@@ -40,72 +41,167 @@ DEFINE_ALLOCATOR_WITH_HEAP_IDENTIFIER(WeakBlock);
 
 WeakBlock* WeakBlock::create(JSC::Heap& heap, CellContainer container)
 {
+    void* memory = WeakBlockMalloc::alignedMalloc(blockSize, blockSize);
+    // blockFor() masks a slot address back to its block, so an unaligned block would silently
+    // corrupt an unrelated one.
+    RELEASE_ASSERT(blockContaining(memory) == memory);
     heap.didAllocateBlock(WeakBlock::blockSize);
-    return new (NotNull, WeakBlockMalloc::malloc(blockSize)) WeakBlock(container);
-
+    ++heap.m_weakBlockCount;
+    return new (NotNull, memory) WeakBlock(heap, container);
 }
 
 void WeakBlock::destroy(JSC::Heap& heap, WeakBlock* block)
 {
     RELEASE_ASSERT(!block->next() && !block->prev());
+    ASSERT(!block->isIterationTarget());
+    RELEASE_ASSERT(!heap.m_objectSpace.isMarking());
     block->~WeakBlock();
     WeakBlockMalloc::free(block);
+    --heap.m_weakBlockCount;
     heap.didFreeBlock(WeakBlock::blockSize);
 }
 
-WeakBlock::WeakBlock(CellContainer container)
+WeakBlock::WeakBlock(JSC::Heap& heap, CellContainer container)
     : DoublyLinkedListNode<WeakBlock>()
+    , m_freeList(allWeakAtomsMask())
     , m_container(container)
+    , m_heap(heap)
 {
-    for (size_t i = 0; i < weakImplCount(); ++i) {
-        WeakImpl* weakImpl = &weakImpls()[i];
-        new (NotNull, weakImpl) WeakImpl;
-        addToFreeList(&m_sweepResult.freeList, weakImpl);
-    }
+    for (size_t i = 0; i < weakImplCount(); ++i)
+        new (NotNull, &weakImpls()[i]) WeakImpl;
 
     ASSERT(isEmpty());
+    // A newborn block is not yet reachable by any other thread.
+    [&]() WTF_IGNORES_THREAD_SAFETY_ANALYSIS {
+        ASSERT(ownership() == Ownership::Attached);
+        constexpr bool blockIsVisibleToOtherThreads = false;
+        assertAtomStatesAreConsistent(blockIsVisibleToOtherThreads);
+    }();
 }
 
-void WeakBlock::lastChanceToFinalize()
+#if ASSERT_ENABLED
+void WeakBlock::assertAtomStatesAreConsistent(bool blockIsVisibleToOtherThreads)
 {
-    for (size_t i = 0; i < weakImplCount(); ++i) {
-        WeakImpl* weakImpl = &weakImpls()[i];
-        if (weakImpl->state() >= WeakImpl::Finalized)
-            continue;
-        weakImpl->setState(WeakImpl::Dead);
-        finalize(weakImpl);
+    if (blockIsVisibleToOtherThreads)
+        m_heap.assertIsExclusiveAccessHolderOrConductorWithWorldStopped();
+
+    uint64_t freeList = m_freeList.load();
+    uint64_t reapedAtoms = m_reapedAtoms.load();
+    ASSERT(!(freeList & ~allWeakAtomsMask()));
+    ASSERT(!(reapedAtoms & ~allWeakAtomsMask() & ~ownershipMask));
+    bool hasDeadAtom = false;
+    for (size_t weakAtom = firstPayloadRegionWeakAtom(); weakAtom < weakAtomsPerBlock; ++weakAtom) {
+        WeakImpl::State state = weakAtoms()[weakAtom].state();
+        ASSERT(!!(freeList & bitFor(weakAtom)) == (state == WeakImpl::Deallocated));
+        ASSERT(!!(reapedAtoms & bitFor(weakAtom)) == (state == WeakImpl::Dead || state == WeakImpl::Finalized));
+        hasDeadAtom |= state == WeakImpl::Dead;
     }
+
+    uint64_t liveAtoms = ~freeList & ~reapedAtoms & allWeakAtomsMask();
+    switch (ownership()) {
+    case Ownership::Attached:
+        ASSERT(m_container);
+        break;
+    case Ownership::Detached:
+        // Nothing reaps or sweeps a detached block, so every handle left in it must be finalized.
+        ASSERT(!m_container);
+        ASSERT(!liveAtoms);
+        ASSERT(!hasDeadAtom);
+        break;
+    case Ownership::Pooled:
+        ASSERT(!m_container);
+        ASSERT(freeList == allWeakAtomsMask());
+        break;
+    }
+}
+#endif
+
+void WeakBlock::didBecomeEmpty()
+{
+    Locker locker { weakBlockLock() };
+    didBecomeEmpty(locker, IsConcurrent::No);
+}
+
+void WeakBlock::didBecomeEmpty(Locker<Lock>& locker, IsConcurrent isConcurrent)
+{
+    locker.assertIsHolding(weakBlockLock());
+    switch (ownership()) {
+    case Ownership::Attached: {
+        // May have been allocated from since it became empty; WeakSet rechecks.
+        WeakSet& weakSet = m_container.weakSet();
+        weakSet.assertIsHoldingWeakBlockLock();
+        weakSet.tryReleaseBlock(locker, this, isConcurrent);
+        break;
+    }
+    case Ownership::Detached:
+        // A detached block is on no WeakSet and is never swept, reaped or visited, and every slot in
+        // it is already finalized, so only this call can change it. That makes returning it to the
+        // Heap safe at any reentrancy depth, including from within a finalizer.
+        ASSERT(isEmpty());
+        ASSERT(!m_container);
+        locker.assertIsHolding(m_heap.weakBlockLock());
+        m_heap.releaseDetachedWeakBlock(locker, this, isConcurrent);
+        break;
+    case Ownership::Pooled:
+        RELEASE_ASSERT_NOT_REACHED();
+    }
+}
+
+void WeakImpl::clearConcurrently()
+{
+    WeakBlock* block = WeakBlock::blockFor(this);
+    ASSERT(!block->heap().worldIsStopped());
+    // Held across the free so that the mutator cannot release the block once this empties it.
+    Locker locker { block->weakBlockLock() };
+    if (block->addFreeCell(this, setDeallocated()))
+        block->didBecomeEmpty(locker, IsConcurrent::Yes);
+}
+
+void WeakBlock::reapAllLiveHandles(Locker<Lock>& locker)
+{
+    locker.assertIsHolding(weakBlockLock());
+    ASSERT(!isIterationTarget());
+    uint64_t newlyDeadAtoms = 0;
+    forEachAtom(liveAtoms(), [&](size_t weakAtom) {
+        WeakImpl* weakImpl = &weakAtoms()[weakAtom];
+        if (weakImpl->state() != WeakImpl::Live)
+            return;
+        weakImpl->setDead();
+        newlyDeadAtoms |= bitFor(weakAtom);
+    });
+    if (newlyDeadAtoms)
+        m_reapedAtoms.exchangeOr<MemoryOrder::Relaxed>(newlyDeadAtoms);
 }
 
 void WeakBlock::sweep()
 {
-    // If a block is completely empty, a sweep won't have any effect.
-    if (isEmpty())
-        return;
+    ASSERT(isIterationTarget());
+    forEachAtom(reapedAtoms(), [&](size_t weakAtom) {
+        WeakImpl* weakImpl = &weakAtoms()[weakAtom];
+        uintptr_t stateWord = weakImpl->stateWord();
+        // We can be racing with the mutator or a finalizer so the atom bits can be stale. The state is the source of truth.
+        if (WeakImpl::stateOf(stateWord) != WeakImpl::Dead)
+            return;
 
-    SweepResult sweepResult;
-    for (size_t i = 0; i < weakImplCount(); ++i) {
-        WeakImpl* weakImpl = &weakImpls()[i];
-        if (weakImpl->state() == WeakImpl::Dead)
-            finalize(weakImpl);
-        if (weakImpl->state() == WeakImpl::Deallocated)
-            addToFreeList(&sweepResult.freeList, weakImpl);
-        else {
-            sweepResult.blockIsFree = false;
-            if (weakImpl->state() == WeakImpl::Live)
-                sweepResult.blockIsLogicallyEmpty = false;
+        auto snapshot = weakImpl->trySetFinalized(stateWord);
+        if (!snapshot)
+            return;
+
+        if (!snapshot.weakHandleOwner)
+            return;
+
+        if (snapshot.weakHandleOwner->finalize(Handle<Unknown>::wrapSlot(&snapshot.jsValue), snapshot.context) == WeakHandleOwner::FinalizeResult::DeallocateImpl) {
+            ASSERT(weakImpl->state() == WeakImpl::Finalized);
+            weakImpl->clear();
         }
-    }
-
-    m_sweepResult = sweepResult;
-    ASSERT(!m_sweepResult.isNull());
+    });
 }
 
 template<typename ContainerType, typename Visitor>
 void WeakBlock::specializedVisit(ContainerType& container, Visitor& visitor)
 {
     size_t count = weakImplCount();
-    HeapAnalyzer* heapAnalyzer = visitor.vm().activeHeapAnalyzer();
+    HeapAnalyzer* heapAnalyzer = visitor.isAnalyzingHeap() ? container.vm().activeHeapAnalyzer() : nullptr;
     for (size_t i = 0; i < count; ++i) {
         WeakImpl* weakImpl = &weakImpls()[i];
         if (weakImpl->state() != WeakImpl::Live)
@@ -118,7 +214,7 @@ void WeakBlock::specializedVisit(ContainerType& container, Visitor& visitor)
         JSValue jsValue = weakImpl->jsValue();
         if (visitor.isMarked(container, jsValue.asCell()))
             continue;
-        
+
         ASCIILiteral reason = ""_s;
         ASCIILiteral* reasonPtr = nullptr;
         if (heapAnalyzer) [[unlikely]]
@@ -141,13 +237,14 @@ void WeakBlock::specializedVisit(ContainerType& container, Visitor& visitor)
 template<typename Visitor>
 ALWAYS_INLINE void WeakBlock::visitImpl(Visitor& visitor)
 {
-    // If a block is completely empty, a visit won't have any effect.
-    if (isEmpty())
+    assertIsMarkerWithWorldStopped();
+    // specializedVisit only ever acts on a live handle.
+    if (!hasLiveHandles())
         return;
 
     // If this WeakBlock doesn't belong to a CellContainer, we won't even be here.
     ASSERT(m_container);
-    
+
     if (m_container.isPreciseAllocation())
         specializedVisit(m_container.preciseAllocation(), visitor);
     else
@@ -157,29 +254,34 @@ ALWAYS_INLINE void WeakBlock::visitImpl(Visitor& visitor)
 void WeakBlock::visit(AbstractSlotVisitor& visitor) { visitImpl(visitor); }
 void WeakBlock::visit(SlotVisitor& visitor) { visitImpl(visitor); }
 
-void WeakBlock::reap()
+void WeakBlock::reap(Locker<Lock>& locker)
 {
-    // If a block is completely empty, a reaping won't have any effect.
-    if (isEmpty())
+    locker.assertIsHolding(weakBlockLock());
+    ASSERT(!isIterationTarget());
+    assertAtomStatesAreConsistent();
+    uint64_t liveAtoms = this->liveAtoms();
+    if (!liveAtoms)
         return;
 
     // If this WeakBlock doesn't belong to a CellContainer, we won't even be here.
     ASSERT(m_container);
-    
-    HeapVersion markingVersion = m_container.heap()->objectSpace().markingVersion();
 
-    for (size_t i = 0; i < weakImplCount(); ++i) {
-        WeakImpl* weakImpl = &weakImpls()[i];
-        if (weakImpl->state() > WeakImpl::Dead)
-            continue;
+    HeapVersion markingVersion = m_heap.objectSpace().markingVersion();
 
-        if (m_container.isMarked(markingVersion, weakImpl->jsValue().asCell())) {
-            ASSERT(weakImpl->state() == WeakImpl::Live);
-            continue;
-        }
+    uint64_t newlyDeadAtoms = 0;
+    forEachAtom(liveAtoms, [&](size_t weakAtom) {
+        WeakImpl* weakImpl = &weakAtoms()[weakAtom];
+        if (weakImpl->state() != WeakImpl::Live)
+            return;
+        if (m_container.isMarked(markingVersion, weakImpl->jsValue().asCell()))
+            return;
 
-        weakImpl->setState(WeakImpl::Dead);
-    }
+        weakImpl->setDead();
+        newlyDeadAtoms |= bitFor(weakAtom);
+    });
+    if (newlyDeadAtoms)
+        m_reapedAtoms.exchangeOr<MemoryOrder::Relaxed>(newlyDeadAtoms);
+    assertAtomStatesAreConsistent();
 }
 
 } // namespace JSC

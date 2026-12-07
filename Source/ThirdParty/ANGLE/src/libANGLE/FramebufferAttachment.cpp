@@ -12,6 +12,7 @@
 #include "common/utilities.h"
 #include "libANGLE/Config.h"
 #include "libANGLE/Context.h"
+#include "libANGLE/Display.h"
 #include "libANGLE/Renderbuffer.h"
 #include "libANGLE/Surface.h"
 #include "libANGLE/Texture.h"
@@ -216,9 +217,11 @@ GLint FramebufferAttachment::layer() const
     return (index.has3DLayer() ? index.getLayerIndex() : 0);
 }
 
-bool FramebufferAttachment::hasLayer() const
+bool FramebufferAttachment::has3DLayer() const
 {
-    return mTarget.textureIndex().hasLayer();
+    // Renderbuffer and default framebuffer attachments have a default ImageIndex, whose layer index
+    // is 0.
+    return mType == GL_TEXTURE && mTarget.textureIndex().has3DLayer();
 }
 
 bool FramebufferAttachment::isLayered() const
@@ -339,8 +342,8 @@ angle::Result FramebufferAttachmentObject::getAttachmentRenderTarget(
     GLsizei samples,
     rx::FramebufferAttachmentRenderTarget **rtOut) const
 {
-    return getAttachmentImpl()->getAttachmentRenderTarget(
-        context, binding, OwnImageIndex(imageIndex), samples, rtOut);
+    return getAttachmentImpl()->getAttachmentRenderTarget(context, binding, imageIndex, samples,
+                                                          rtOut);
 }
 
 angle::Result FramebufferAttachmentObject::initializeContents(const Context *context,
@@ -358,12 +361,11 @@ angle::Result FramebufferAttachmentObject::initializeContents(const Context *con
 
         ImageIndex fullMipIndex = ImageIndex::MakeFromType(
             imageIndex.getType(), imageIndex.getLevelIndex(), ImageIndex::kEntireLevel, size.depth);
-        return getAttachmentImpl()->initializeContents(context, binding,
-                                                       OwnImageIndex(fullMipIndex));
+        return getAttachmentImpl()->initializeContents(context, binding, fullMipIndex);
     }
     else
     {
-        return getAttachmentImpl()->initializeContents(context, binding, OwnImageIndex(imageIndex));
+        return getAttachmentImpl()->initializeContents(context, binding, imageIndex);
     }
 }
 

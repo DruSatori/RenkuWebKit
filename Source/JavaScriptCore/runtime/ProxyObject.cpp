@@ -26,12 +26,12 @@
 #include "config.h"
 #include "ProxyObject.h"
 
+#include "BuiltinNames.h"
 #include "GetterSetter.h"
 #include "JSCInlines.h"
 #include "JSInternalFieldObjectImplInlines.h"
 #include "ObjectConstructor.h"
 #include "VMInlines.h"
-#include <algorithm>
 #include <wtf/NoTailCalls.h>
 #include <wtf/text/MakeString.h>
 
@@ -49,12 +49,9 @@ const ClassInfo ProxyObject::s_info = { "ProxyObject"_s, &Base::s_info, nullptr,
 static JSC_DECLARE_HOST_FUNCTION(performProxyCall);
 static JSC_DECLARE_HOST_FUNCTION(performProxyConstruct);
 
-static constexpr PropertyOffset emptyHandlerTrapCache = INT_MIN;
-
 ProxyObject::ProxyObject(VM& vm, Structure* structure)
     : Base(vm, structure)
 {
-    clearHandlerTrapsOffsetsCache();
 }
 
 Structure* ProxyObject::structureForTarget(JSGlobalObject* globalObject, JSValue target)
@@ -78,13 +75,11 @@ void ProxyObject::finishCreation(VM& vm, JSGlobalObject* globalObject, JSValue t
 
     JSObject* targetAsObject = uncheckedDowncast<JSObject>(target);
 
-    m_isCallable = targetAsObject->isCallable();
-    if (m_isCallable) {
-        TypeInfo info = structure()->typeInfo();
-        RELEASE_ASSERT(info.implementsHasInstance() && info.implementsDefaultHasInstance());
-    }
+    RELEASE_ASSERT(isCallableProxy() == targetAsObject->isCallable());
+    if (isCallableProxy())
+        RELEASE_ASSERT(structure()->typeInfo().implementsHasInstance());
 
-    m_isConstructible = targetAsObject->isConstructor();
+    setPerCellBit(targetAsObject->isConstructor());
 
     internalField(Field::Target).set(vm, this, targetAsObject);
     internalField(Field::Handler).set(vm, this, handler);
@@ -108,12 +103,17 @@ JSObject* ProxyObject::getHandlerTrap(JSGlobalObject* globalObject, JSObject* ha
         return asObject(value);
     };
 
-    if (isHandlerTrapsCacheValid(handler)) {
-        PropertyOffset offset = m_handlerTrapsOffsetsCache[static_cast<uint8_t>(trap)];
-        if (offset == invalidOffset)
+    bool isCacheValid = isHandlerTrapsCacheValid(handler);
+    if (isCacheValid) {
+        ProxyHandlerOffset offset = m_handlerTrapsOffsetsCache[static_cast<uint8_t>(trap)];
+        switch (offset.state()) {
+        case ProxyHandlerOffset::State::HasCachedOffset:
+            return ensureIsCallable(handler->getDirect(offset.offset()));
+        case ProxyHandlerOffset::State::HasNoTrap:
             return nullptr;
-        if (offset != emptyHandlerTrapCache)
-            return ensureIsCallable(handler->getDirect(offset));
+        case ProxyHandlerOffset::State::NeedsFullLookup:
+            break;
+        }
     } else if (m_handlerStructureID)
         clearHandlerTrapsOffsetsCache();
 
@@ -124,13 +124,16 @@ JSObject* ProxyObject::getHandlerTrap(JSGlobalObject* globalObject, JSObject* ha
     bool isSlotCacheable = slot.isUnset() || (slot.isCacheableValue() && slot.slotBase() == handler);
     if (isSlotCacheable) {
         JSValue handlerPrototype = handler->getPrototypeDirect();
-        bool isHandlerPrototypeChainCacheable = handler->type() == FinalObjectType && !handler->structure()->isDictionary()
+        // isHandlerTrapsCacheValid treats a matching handler StructureID as proof that the prototype is
+        // unchanged, which only holds for mono-proto: setPrototypeOf on a poly-proto object keeps its structure.
+        bool isHandlerPrototypeChainCacheable = handler->type() == FinalObjectType && handler->structure()->hasMonoProto() && !handler->structure()->isDictionary()
             && handlerPrototype.inherits<ObjectPrototype>() && !asObject(handlerPrototype)->structure()->isDictionary();
         if (isHandlerPrototypeChainCacheable) {
-            ASSERT(slot.cachedOffset() != emptyHandlerTrapCache);
-            m_handlerTrapsOffsetsCache[static_cast<uint8_t>(trap)] = slot.cachedOffset();
-            m_handlerStructureID.set(vm, this, handler->structure());
-            m_handlerPrototypeStructureID.set(vm, this, asObject(handlerPrototype)->structure());
+            m_handlerTrapsOffsetsCache[static_cast<uint8_t>(trap)] = ProxyHandlerOffset(slot.cachedOffset());
+            if (!isCacheValid) {
+                m_handlerStructureID.set(vm, this, handler->structure());
+                m_handlerPrototypeStructureID.set(vm, this, asObject(handlerPrototype)->structure());
+            }
         }
     }
 
@@ -145,7 +148,7 @@ JSObject* ProxyObject::getHandlerTrap(JSGlobalObject* globalObject, JSObject* ha
 
 void ProxyObject::clearHandlerTrapsOffsetsCache()
 {
-    std::fill_n(m_handlerTrapsOffsetsCache, numberOfCachedHandlerTrapsOffsets, emptyHandlerTrapCache);
+    m_handlerTrapsOffsetsCache.fill(ProxyHandlerOffset());
 }
 
 static const ASCIILiteral s_proxyAlreadyRevokedErrorMessage { "Proxy has already been revoked. No more operations are allowed to be performed on it"_s };
@@ -183,7 +186,7 @@ static JSValue performProxyGet(JSGlobalObject* globalObject, ProxyObject* proxyO
 
     JSObject* handler = uncheckedDowncast<JSObject>(handlerValue);
     CallData callData;
-    JSObject* getHandler = proxyObject->getHandlerTrap(globalObject, handler, callData, vm.propertyNames->get, ProxyObject::HandlerTrap::Get);
+    JSObject* getHandler = proxyObject->getHandlerTrap(globalObject, handler, callData, Identifiers::getAtom(), ProxyObject::HandlerTrap::Get);
     RETURN_IF_EXCEPTION(scope, { });
     if (!getHandler)
         return performDefaultGet();
@@ -289,7 +292,7 @@ bool ProxyObject::performInternalMethodGetOwnProperty(JSGlobalObject* globalObje
 
     JSObject* handler = uncheckedDowncast<JSObject>(handlerValue);
     CallData callData;
-    JSObject* getOwnPropertyDescriptorMethod = getHandlerTrap(globalObject, handler, callData, vm.propertyNames->getOwnPropertyDescriptor, HandlerTrap::GetOwnPropertyDescriptor);
+    JSObject* getOwnPropertyDescriptorMethod = getHandlerTrap(globalObject, handler, callData, Identifiers::getOwnPropertyDescriptorAtom(), HandlerTrap::GetOwnPropertyDescriptor);
     RETURN_IF_EXCEPTION(scope, false);
     if (!getOwnPropertyDescriptorMethod)
         RELEASE_AND_RETURN(scope, performDefaultGetOwnProperty());
@@ -396,7 +399,7 @@ bool ProxyObject::performHasProperty(JSGlobalObject* globalObject, PropertyName 
 
     JSObject* handler = uncheckedDowncast<JSObject>(handlerValue);
     CallData callData;
-    JSObject* hasMethod = getHandlerTrap(globalObject, handler, callData, vm.propertyNames->has, HandlerTrap::Has);
+    JSObject* hasMethod = getHandlerTrap(globalObject, handler, callData, Identifiers::hasAtom(), HandlerTrap::Has);
     RETURN_IF_EXCEPTION(scope, false);
     if (!hasMethod)
         RELEASE_AND_RETURN(scope, performDefaultHasProperty());
@@ -511,7 +514,7 @@ bool ProxyObject::performPut(JSGlobalObject* globalObject, JSValue putValue, JSV
 
     JSObject* handler = uncheckedDowncast<JSObject>(handlerValue);
     CallData callData;
-    JSObject* setMethod = getHandlerTrap(globalObject, handler, callData, vm.propertyNames->set, HandlerTrap::Set);
+    JSObject* setMethod = getHandlerTrap(globalObject, handler, callData, Identifiers::setAtom(), HandlerTrap::Set);
     RETURN_IF_EXCEPTION(scope, false);
     JSObject* target = this->target();
     if (!setMethod)
@@ -616,10 +619,10 @@ JSC_DEFINE_HOST_FUNCTION(performProxyCall, (JSGlobalObject* globalObject, CallFr
 
     JSObject* handler = uncheckedDowncast<JSObject>(handlerValue);
     CallData callData;
-    JSValue applyMethod = handler->getMethod(globalObject, callData, makeIdentifier(vm, "apply"_s), "'apply' property of a Proxy's handler should be callable"_s);
+    JSObject* applyMethod = proxy->getHandlerTrap(globalObject, handler, callData, Identifiers::applyAtom(), ProxyObject::HandlerTrap::Apply);
     RETURN_IF_EXCEPTION(scope, encodedJSValue());
     JSObject* target = proxy->target();
-    if (applyMethod.isUndefined()) {
+    if (!applyMethod) {
         auto callData = JSC::getCallDataInline(target);
         RELEASE_ASSERT(callData.type != CallData::Type::None);
         RELEASE_AND_RETURN(scope, JSValue::encode(call(globalObject, target, callData, callFrame->thisValue(), ArgList(callFrame))));
@@ -639,7 +642,7 @@ CallData ProxyObject::getCallData(JSCell* cell)
 {
     CallData callData;
     ProxyObject* proxy = uncheckedDowncast<ProxyObject>(cell);
-    if (proxy->m_isCallable) {
+    if (proxy->isCallableProxy()) {
         callData.type = CallData::Type::Native;
         callData.native.function = performProxyCall;
         callData.native.isBoundFunction = false;
@@ -668,10 +671,11 @@ JSC_DEFINE_HOST_FUNCTION(performProxyConstruct, (JSGlobalObject* globalObject, C
 
     JSObject* handler = uncheckedDowncast<JSObject>(handlerValue);
     CallData callData;
-    JSValue constructMethod = handler->getMethod(globalObject, callData, makeIdentifier(vm, "construct"_s), "'construct' property of a Proxy's handler should be callable"_s);
+    JSObject* constructMethod = proxy->getHandlerTrap(globalObject, handler, callData, Identifiers::constructAtom(), ProxyObject::HandlerTrap::Construct);
     RETURN_IF_EXCEPTION(scope, encodedJSValue());
+
     JSObject* target = proxy->target();
-    if (constructMethod.isUndefined()) {
+    if (!constructMethod) {
         auto constructData = JSC::getConstructDataInline(target);
         RELEASE_ASSERT(constructData.type != CallData::Type::None);
         RELEASE_AND_RETURN(scope, JSValue::encode(construct(globalObject, target, constructData, ArgList(callFrame), callFrame->newTarget())));
@@ -698,7 +702,7 @@ CallData ProxyObject::getConstructData(JSCell* cell)
 {
     CallData constructData;
     ProxyObject* proxy = uncheckedDowncast<ProxyObject>(cell);
-    if (proxy->m_isConstructible) {
+    if (proxy->isConstructibleProxy()) {
         constructData.type = CallData::Type::Native;
         constructData.native.function = performProxyConstruct;
         constructData.native.isBoundFunction = false;
@@ -730,10 +734,10 @@ bool ProxyObject::performDelete(JSGlobalObject* globalObject, PropertyName prope
 
     JSObject* handler = uncheckedDowncast<JSObject>(handlerValue);
     CallData callData;
-    JSValue deletePropertyMethod = handler->getMethod(globalObject, callData, makeIdentifier(vm, "deleteProperty"_s), "'deleteProperty' property of a Proxy's handler should be callable"_s);
+    JSObject* deletePropertyMethod = getHandlerTrap(globalObject, handler, callData, Identifiers::deletePropertyAtom(), HandlerTrap::DeleteProperty);
     RETURN_IF_EXCEPTION(scope, false);
     JSObject* target = this->target();
-    if (deletePropertyMethod.isUndefined())
+    if (!deletePropertyMethod)
         RELEASE_AND_RETURN(scope, performDefaultDelete());
 
     auto arguments = WTF::toArray<EncodedJSValue>({
@@ -814,10 +818,10 @@ bool ProxyObject::performPreventExtensions(JSGlobalObject* globalObject)
 
     JSObject* handler = uncheckedDowncast<JSObject>(handlerValue);
     CallData callData;
-    JSValue preventExtensionsMethod = handler->getMethod(globalObject, callData, makeIdentifier(vm, "preventExtensions"_s), "'preventExtensions' property of a Proxy's handler should be callable"_s);
+    JSObject* preventExtensionsMethod = getHandlerTrap(globalObject, handler, callData, Identifiers::preventExtensionsAtom(), HandlerTrap::PreventExtensions);
     RETURN_IF_EXCEPTION(scope, false);
     JSObject* target = this->target();
-    if (preventExtensionsMethod.isUndefined())
+    if (!preventExtensionsMethod)
         RELEASE_AND_RETURN(scope, target->methodTable()->preventExtensions(target, globalObject));
 
     auto arguments = WTF::toArray<EncodedJSValue>({
@@ -865,11 +869,11 @@ bool ProxyObject::performIsExtensible(JSGlobalObject* globalObject)
 
     JSObject* handler = uncheckedDowncast<JSObject>(handlerValue);
     CallData callData;
-    JSValue isExtensibleMethod = handler->getMethod(globalObject, callData, makeIdentifier(vm, "isExtensible"_s), "'isExtensible' property of a Proxy's handler should be callable"_s);
+    JSObject* isExtensibleMethod = getHandlerTrap(globalObject, handler, callData, Identifiers::isExtensibleAtom(), HandlerTrap::IsExtensible);
     RETURN_IF_EXCEPTION(scope, false);
 
     JSObject* target = this->target();
-    if (isExtensibleMethod.isUndefined())
+    if (!isExtensibleMethod)
         RELEASE_AND_RETURN(scope, target->isExtensible(globalObject));
 
     auto arguments = WTF::toArray<EncodedJSValue>({
@@ -930,10 +934,10 @@ bool ProxyObject::performDefineOwnProperty(JSGlobalObject* globalObject, Propert
 
     JSObject* handler = uncheckedDowncast<JSObject>(handlerValue);
     CallData callData;
-    JSValue definePropertyMethod = handler->getMethod(globalObject, callData, vm.propertyNames->defineProperty, "'defineProperty' property of a Proxy's handler should be callable"_s);
+    JSObject* definePropertyMethod = getHandlerTrap(globalObject, handler, callData, Identifiers::definePropertyAtom(), HandlerTrap::DefineProperty);
     RETURN_IF_EXCEPTION(scope, false);
 
-    if (definePropertyMethod.isUndefined())
+    if (!definePropertyMethod)
         return performDefaultDefineOwnProperty();
 
     JSObject* descriptorObject = constructObjectFromPropertyDescriptor(globalObject, descriptor);
@@ -1013,22 +1017,9 @@ bool ProxyObject::defineOwnProperty(JSObject* object, JSGlobalObject* globalObje
 
 bool ProxyObject::forwardsGetOwnPropertyNamesToTarget(DontEnumPropertiesMode dontEnumPropertiesMode)
 {
-    JSValue handler = this->handler();
-    if (handler.isNull())
-        return false;
-
-    if (!isHandlerTrapsCacheValid(asObject(handler)))
-        return false;
-
-    if (m_handlerTrapsOffsetsCache[static_cast<uint8_t>(HandlerTrap::OwnKeys)] != invalidOffset)
-        return false;
-
-    if (dontEnumPropertiesMode == DontEnumPropertiesMode::Exclude) {
-        if (m_handlerTrapsOffsetsCache[static_cast<uint8_t>(HandlerTrap::GetOwnPropertyDescriptor)] != invalidOffset)
-            return false;
-    }
-
-    return true;
+    if (dontEnumPropertiesMode == DontEnumPropertiesMode::Exclude)
+        return isKnownToHaveNoHandlerTraps(HandlerTrap::OwnKeys, HandlerTrap::GetOwnPropertyDescriptor);
+    return isKnownToHaveNoHandlerTraps(HandlerTrap::OwnKeys);
 }
 
 void ProxyObject::performGetOwnPropertyNames(JSGlobalObject* globalObject, PropertyNameArrayBuilder& propertyNames)
@@ -1049,7 +1040,7 @@ void ProxyObject::performGetOwnPropertyNames(JSGlobalObject* globalObject, Prope
 
     JSObject* handler = uncheckedDowncast<JSObject>(handlerValue);
     CallData callData;
-    JSObject* ownKeysMethod = getHandlerTrap(globalObject, handler, callData, vm.propertyNames->ownKeys, HandlerTrap::OwnKeys);
+    JSObject* ownKeysMethod = getHandlerTrap(globalObject, handler, callData, Identifiers::ownKeysAtom(), HandlerTrap::OwnKeys);
     RETURN_IF_EXCEPTION(scope, void());
     JSObject* target = this->target();
     if (!ownKeysMethod) {
@@ -1069,7 +1060,7 @@ void ProxyObject::performGetOwnPropertyNames(JSGlobalObject* globalObject, Prope
         return;
     }
 
-    UncheckedKeyHashSet<UniquedStringImpl*> uncheckedResultKeys;
+    HashSet<UniquedStringImpl*> uncheckedResultKeys;
     forEachInArrayLike(globalObject, asObject(trapResult), [&] (JSValue value) -> bool {
         if (!value.isString() && !value.isSymbol()) {
             throwTypeError(globalObject, scope, "Proxy handler's 'ownKeys' method must return an array-like object containing only Strings and Symbols"_s);
@@ -1098,8 +1089,8 @@ void ProxyObject::performGetOwnPropertyNames(JSGlobalObject* globalObject, Prope
     PropertyNameArrayBuilder targetKeys(vm, PropertyNameMode::StringsAndSymbols, PrivateSymbolMode::Exclude);
     target->methodTable()->getOwnPropertyNames(target, globalObject, targetKeys, DontEnumPropertiesMode::Include);
     RETURN_IF_EXCEPTION(scope, void());
-    UncheckedKeyHashSet<UniquedStringImpl*> targetNonConfigurableKeys;
-    UncheckedKeyHashSet<UniquedStringImpl*> targetConfigurableKeys;
+    HashSet<UniquedStringImpl*> targetNonConfigurableKeys;
+    HashSet<UniquedStringImpl*> targetConfigurableKeys;
     for (const Identifier& ident : targetKeys) {
         PropertyDescriptor descriptor;
         bool isPropertyDefined = target->getOwnPropertyDescriptor(globalObject, ident.impl(), descriptor); 
@@ -1183,11 +1174,11 @@ bool ProxyObject::performSetPrototype(JSGlobalObject* globalObject, JSValue prot
 
     JSObject* handler = uncheckedDowncast<JSObject>(handlerValue);
     CallData callData;
-    JSValue setPrototypeOfMethod = handler->getMethod(globalObject, callData, makeIdentifier(vm, "setPrototypeOf"_s), "'setPrototypeOf' property of a Proxy's handler should be callable"_s);
+    JSObject* setPrototypeOfMethod = getHandlerTrap(globalObject, handler, callData, Identifiers::setPrototypeOfAtom(), HandlerTrap::SetPrototypeOf);
     RETURN_IF_EXCEPTION(scope, false);
 
     JSObject* target = this->target();
-    if (setPrototypeOfMethod.isUndefined())
+    if (!setPrototypeOfMethod)
         RELEASE_AND_RETURN(scope, target->setPrototype(vm, globalObject, prototype, shouldThrowIfCantSet));
 
     auto arguments = WTF::toArray<EncodedJSValue>({
@@ -1247,11 +1238,11 @@ JSValue ProxyObject::performGetPrototype(JSGlobalObject* globalObject)
 
     JSObject* handler = uncheckedDowncast<JSObject>(handlerValue);
     CallData callData;
-    JSValue getPrototypeOfMethod = handler->getMethod(globalObject, callData, makeIdentifier(vm, "getPrototypeOf"_s), "'getPrototypeOf' property of a Proxy's handler should be callable"_s);
+    JSObject* getPrototypeOfMethod = getHandlerTrap(globalObject, handler, callData, Identifiers::getPrototypeOfAtom(), HandlerTrap::GetPrototypeOf);
     RETURN_IF_EXCEPTION(scope, { });
 
     JSObject* target = this->target();
-    if (getPrototypeOfMethod.isUndefined()) 
+    if (!getPrototypeOfMethod)
         RELEASE_AND_RETURN(scope, target->getPrototype(globalObject));
 
     auto arguments = WTF::toArray<EncodedJSValue>({

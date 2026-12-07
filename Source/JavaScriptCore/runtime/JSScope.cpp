@@ -76,6 +76,8 @@ static inline bool abstractAccess(JSGlobalObject* globalObject, JSScope* scope, 
                     return true;
                 }
 
+                if (getOrPut == Put)
+                    entry.prepareToWatch();
                 op = ResolveOp(makeType(ClosureVar, needsVarInjectionChecks), depth, nullptr, lexicalEnvironment, entry.watchpointSet(), entry.scopeOffset().offset());
                 return true;
             }
@@ -215,7 +217,7 @@ static inline bool isUnscopable(JSGlobalObject* globalObject, JSScope* scope, JS
     if (scope->type() != WithScopeType)
         return false;
 
-    JSValue unscopables = object->get(globalObject, vm.propertyNames->unscopablesSymbol);
+    JSValue unscopables = object->get(globalObject, Identifiers::unscopablesSymbol());
     RETURN_IF_EXCEPTION(throwScope, false);
     if (!unscopables.isObject())
         return false;

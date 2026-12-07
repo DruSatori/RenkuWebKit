@@ -31,8 +31,45 @@
 
 #include "config.h"
 #include "InstrumentingAgents.h"
+
+#include "FrameCSSAgent.h"
+#include "FrameCanvasAgent.h"
+#include "FrameDOMAgent.h"
+#include "FrameDOMDebuggerAgent.h"
+#include "FrameDOMStorageAgent.h"
+#include "FrameDebuggerAgent.h"
+#include "FrameLayerTreeAgent.h"
+#include "FrameRuntimeAgent.h"
+#include "FrameTimelineAgent.h"
+#include "InspectorAnimationAgent.h"
+#include "InspectorCPUProfilerAgent.h"
+#include "InspectorCSSAgent.h"
+#include "InspectorCanvasAgent.h"
+#include "InspectorDOMAgent.h"
+#include "InspectorDOMDebuggerAgent.h"
+#include "InspectorDOMStorageAgent.h"
+#include "InspectorLayerTreeAgent.h"
+#include "InspectorMemoryAgent.h"
+#include "InspectorNetworkAgent.h"
+#include "InspectorPageAgent.h"
+#include "InspectorTimelineAgent.h"
+#include "InspectorWorkerAgent.h"
+#include "NetworkAgentInstrumentation.h"
+#include "PageAgentInstrumentation.h"
+#include "PageCanvasAgent.h"
+#include "PageDOMDebuggerAgent.h"
+#include "PageDebuggerAgent.h"
+#include "PageHeapAgent.h"
+#include "PageRuntimeAgent.h"
+#include "PageTimelineAgent.h"
+#include "WebConsoleAgent.h"
+#include "WebDebuggerAgent.h"
+#include "WebHeapAgent.h"
+#include <JavaScriptCore/InspectorAgent.h>
+#include <JavaScriptCore/InspectorScriptProfilerAgent.h>
 #include <wtf/CheckedPtr.h>
 #include <wtf/TZoneMallocInlines.h>
+
 namespace WebCore {
 
 using namespace Inspector;
@@ -49,6 +86,8 @@ Ref<InstrumentingAgents> InstrumentingAgents::create(Inspector::InspectorEnviron
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(InstrumentingAgents);
 
+InstrumentingAgents::~InstrumentingAgents() = default;
+
 InstrumentingAgents::InstrumentingAgents(InspectorEnvironment& environment, InstrumentingAgents* fallbackAgents)
     : m_environment(environment)
     , m_fallbackAgents(fallbackAgents)
@@ -58,6 +97,11 @@ InstrumentingAgents::InstrumentingAgents(InspectorEnvironment& environment, Inst
 bool InstrumentingAgents::developerExtrasEnabled() const
 {
     return protect(m_environment)->developerExtrasEnabled();
+}
+
+void InstrumentingAgents::siteIsolationFirstEnabled()
+{
+    m_siteIsolationEnabled = true;
 }
 
 void InstrumentingAgents::reset()
@@ -72,12 +116,12 @@ FOR_EACH_INSPECTOR_AGENT(RESET_MEMBER_VARIABLE_FOR_INSPECTOR_AGENT)
 // FIXME: <https://webkit.org/b/300646> To ease the transition of agents and functionalities from page target
 // to frame target, we added this fallback mechanism to let the frame use its page's agents as delegates
 // for agents not yet supported. Remove this once we complete implementing/migrating the frame target's agents.
-#define DEFINE_GETTER_SETTER_FOR_INSPECTOR_AGENT(Class, Name, Getter, Setter) \
+#define DEFINE_GETTER_SETTER_FOR_INSPECTOR_AGENT(Class, Name, Getter, Setter, shouldUseFallbackAgents) \
 Class* InstrumentingAgents::Getter##Name() const \
 { \
     if (m_##Getter##Name) \
-        return m_##Getter##Name; \
-    if (auto* fallbackAgents = m_fallbackAgents.get()) \
+        return m_##Getter##Name.get(); \
+    if (auto* fallbackAgents = m_fallbackAgents.get(); fallbackAgents && (shouldUseFallbackAgents)) \
         return fallbackAgents->Getter##Name(); \
     return nullptr; \
 } \
@@ -86,7 +130,16 @@ void InstrumentingAgents::set##Setter##Name(Class* agent) \
     m_##Getter##Name = agent; \
 }
 
-FOR_EACH_INSPECTOR_AGENT(DEFINE_GETTER_SETTER_FOR_INSPECTOR_AGENT)
+#define DEFINE_GETTER_SETTER_FOR_INSPECTOR_AGENT_WITH_FALLBACK(Class, Name, Getter, Setter) \
+    DEFINE_GETTER_SETTER_FOR_INSPECTOR_AGENT(Class, Name, Getter, Setter, true)
+FOR_EACH_INSPECTOR_AGENT_WITH_FALLBACK(DEFINE_GETTER_SETTER_FOR_INSPECTOR_AGENT_WITH_FALLBACK)
+#undef DEFINE_GETTER_SETTER_FOR_INSPECTOR_AGENT_WITH_FALLBACK
+
+#define DEFINE_GETTER_SETTER_FOR_INSPECTOR_AGENT_WITHOUT_FALLBACK_UNDER_SITE_ISOLATION(Class, Name, Getter, Setter) \
+    DEFINE_GETTER_SETTER_FOR_INSPECTOR_AGENT(Class, Name, Getter, Setter, !m_siteIsolationEnabled)
+FOR_EACH_INSPECTOR_AGENT_WITHOUT_FALLBACK_UNDER_SITE_ISOLATION(DEFINE_GETTER_SETTER_FOR_INSPECTOR_AGENT_WITHOUT_FALLBACK_UNDER_SITE_ISOLATION)
+#undef DEFINE_GETTER_SETTER_FOR_INSPECTOR_AGENT_WITHOUT_FALLBACK_UNDER_SITE_ISOLATION
+
 #undef DEFINE_GETTER_SETTER_FOR_INSPECTOR_AGENT
 
 } // namespace WebCore

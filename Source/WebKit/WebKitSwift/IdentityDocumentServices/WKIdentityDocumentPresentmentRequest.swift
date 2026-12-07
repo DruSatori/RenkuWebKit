@@ -37,11 +37,11 @@ extension WKIdentityDocumentPresentmentRequest {
         (unsafeOrigin as! NSURL) as URL
     }
 
-    let mobileDocumentRequests: [WKIdentityDocumentPresentmentMobileDocumentRequest]
+    let requests: [any WKIdentityDocumentPresentmentCredentialRequest]
 
-    init(origin: URL, mobileDocumentRequests: [WKIdentityDocumentPresentmentMobileDocumentRequest]) {
+    init(origin: URL, requests: [any WKIdentityDocumentPresentmentCredentialRequest]) {
         self.unsafeOrigin = origin as NSURL
-        self.mobileDocumentRequests = mobileDocumentRequests
+        self.requests = requests
     }
 }
 

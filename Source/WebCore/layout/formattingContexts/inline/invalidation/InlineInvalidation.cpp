@@ -28,7 +28,9 @@
 
 #include "InlineDamage.h"
 #include "InlineSoftLineBreakItem.h"
+#include "InlineTextItem.h"
 #include "LayoutElementBox.h"
+#include "LayoutInlineTextBox.h"
 #include "LayoutUnit.h"
 #include "StyleComputedStyle+GettersInlines.h"
 #include "TextBreakingPositionContext.h"
@@ -36,8 +38,7 @@
 #include <wtf/Range.h>
 #include <wtf/TZoneMallocInlines.h>
 
-namespace WebCore {
-namespace Layout {
+namespace WebCore::Layout {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(InlineDamage);
 
@@ -55,37 +56,40 @@ bool InlineInvalidation::rootStyleWillChange(const ElementBox& formattingContext
     if (m_inlineDamage.isInlineItemListDirty())
         return true;
 
-    auto inlineItemListNeedsUpdate = [&] {
-        CheckedRef oldStyle = formattingContextRoot.style();
-
-        if (TextBreakingPositionContext { oldStyle } != TextBreakingPositionContext { newStyle })
-            return true;
-
-        if (!oldStyle->fontCascadeEqual(newStyle))
-            return true;
-
-        CheckedPtr newFirstLineStyle = newStyle.pseudoElementStyle({ PseudoElementType::FirstLine });
-        CheckedPtr oldFirstLineStyle = oldStyle->pseudoElementStyle({ PseudoElementType::FirstLine });
-        if (newFirstLineStyle && oldFirstLineStyle && !oldFirstLineStyle->fontCascadeEqual(*newFirstLineStyle))
-            return true;
-
-        if ((newFirstLineStyle && !newFirstLineStyle->fontCascadeEqual(oldStyle)) || (oldFirstLineStyle && !oldFirstLineStyle->fontCascadeEqual(newStyle)))
-            return true;
-
-        if (oldStyle->writingMode().bidiDirection() != newStyle.writingMode().bidiDirection() || oldStyle->unicodeBidi() != newStyle.unicodeBidi() || oldStyle->tabSize() != newStyle.tabSize() || oldStyle->textSecurity() != newStyle.textSecurity())
-            return true;
-
-        // 'white-space-trim' changes which collapsible white space items are generated for this formatting context.
-        if (oldStyle->whiteSpaceTrim() != newStyle.whiteSpaceTrim())
-            return true;
-
-        return false;
-    };
-
-    if (inlineItemListNeedsUpdate())
+    if (rootStyleChangeNeedsInlineItemListUpdate(formattingContextRoot, newStyle))
         m_inlineDamage.setInlineItemListDirty();
 
     return true;
+}
+
+bool InlineInvalidation::rootStyleChangeNeedsInlineItemListUpdate(const ElementBox& formattingContextRoot, const Style::ComputedStyle& newStyle)
+{
+    ASSERT(formattingContextRoot.establishesInlineFormattingContext());
+
+    CheckedRef oldStyle = formattingContextRoot.style();
+
+    if (TextBreakingPositionContext { oldStyle } != TextBreakingPositionContext { newStyle })
+        return true;
+
+    if (!oldStyle->fontCascadeEqual(newStyle))
+        return true;
+
+    CheckedPtr newFirstLineStyle = newStyle.pseudoElementStyle({ PseudoElementType::FirstLine });
+    CheckedPtr oldFirstLineStyle = oldStyle->pseudoElementStyle({ PseudoElementType::FirstLine });
+    if (newFirstLineStyle && oldFirstLineStyle && !oldFirstLineStyle->fontCascadeEqual(*newFirstLineStyle))
+        return true;
+
+    if ((newFirstLineStyle && !newFirstLineStyle->fontCascadeEqual(oldStyle)) || (oldFirstLineStyle && !oldFirstLineStyle->fontCascadeEqual(newStyle)))
+        return true;
+
+    if (oldStyle->writingMode().bidiDirection() != newStyle.writingMode().bidiDirection() || oldStyle->unicodeBidi() != newStyle.unicodeBidi() || oldStyle->tabSize() != newStyle.tabSize() || oldStyle->textSecurity() != newStyle.textSecurity())
+        return true;
+
+    // 'white-space-trim' changes which collapsible white space items are generated for this formatting context.
+    if (oldStyle->whiteSpaceTrim() != newStyle.whiteSpaceTrim())
+        return true;
+
+    return false;
 }
 
 bool InlineInvalidation::styleWillChange(const Box& layoutBox, const Style::ComputedStyle& newStyle, Style::Difference diff)
@@ -98,43 +102,61 @@ bool InlineInvalidation::styleWillChange(const Box& layoutBox, const Style::Comp
     if (m_inlineDamage.isInlineItemListDirty())
         return true;
 
-    if (layoutBox.isInlineTextBox()) {
-        // Either the root or parent inline box takes care of this style change.
-        return true;
-    }
-
-    auto inlineItemListNeedsUpdate = [&] {
-        CheckedRef oldStyle = layoutBox.style();
-
-        auto hasInlineItemTypeChanged = oldStyle->hasOutOfFlowPosition() != newStyle.hasOutOfFlowPosition()
-            || (oldStyle->floating() != Float::None) != (newStyle.floating() != Float::None)
-            || oldStyle->display() != newStyle.display();
-        if (hasInlineItemTypeChanged)
-            return true;
-
-        // 'white-space-trim' changes which collapsible white space items are generated around its carrier
-        // (an inline box or an inline-block), so the inline item list must be rebuilt.
-        if (oldStyle->whiteSpaceTrim() != newStyle.whiteSpaceTrim())
-            return true;
-
-        if (!layoutBox.isInlineBox())
-            return false;
-
-        auto contentMayNeedNewBreakingPositionsAndMeasuring = TextBreakingPositionContext { oldStyle } != TextBreakingPositionContext { newStyle } || !oldStyle->fontCascadeEqual(newStyle);
-        if (contentMayNeedNewBreakingPositionsAndMeasuring)
-            return true;
-
-        auto bidiContextChanged = oldStyle->unicodeBidi() != newStyle.unicodeBidi() || oldStyle->writingMode().bidiDirection() != newStyle.writingMode().bidiDirection();
-        if (bidiContextChanged)
-            return true;
-
-        return false;
-    };
-
-    if (inlineItemListNeedsUpdate())
+    if (styleChangeNeedsInlineItemListUpdate(layoutBox, newStyle))
         m_inlineDamage.setInlineItemListDirty();
 
     return true;
+}
+
+bool InlineInvalidation::styleChangeNeedsInlineItemListUpdate(const Box& layoutBox, const Style::ComputedStyle& newStyle)
+{
+    if (layoutBox.isInlineTextBox()) {
+        // Either the root or parent inline box takes care of this style change.
+        return false;
+    }
+
+    CheckedRef oldStyle = layoutBox.style();
+
+    auto hasInlineItemTypeChanged = oldStyle->hasOutOfFlowPosition() != newStyle.hasOutOfFlowPosition()
+        || (oldStyle->floating() != Float::None) != (newStyle.floating() != Float::None)
+        || oldStyle->display() != newStyle.display();
+    if (hasInlineItemTypeChanged)
+        return true;
+
+    // 'white-space-trim' changes which collapsible white space items are generated around its carrier
+    // (an inline box or an inline-block), so the inline item list must be rebuilt.
+    if (oldStyle->whiteSpaceTrim() != newStyle.whiteSpaceTrim())
+        return true;
+
+    if (!layoutBox.isInlineBox())
+        return false;
+
+    auto contentMayNeedNewBreakingPositionsAndMeasuring = TextBreakingPositionContext { oldStyle } != TextBreakingPositionContext { newStyle } || !oldStyle->fontCascadeEqual(newStyle);
+    if (contentMayNeedNewBreakingPositionsAndMeasuring)
+        return true;
+
+    auto bidiContextChanged = oldStyle->unicodeBidi() != newStyle.unicodeBidi() || oldStyle->writingMode().bidiDirection() != newStyle.writingMode().bidiDirection();
+    if (bidiContextChanged)
+        return true;
+
+    return false;
+}
+
+static bool hasCleanInlineItemList(const InlineDamage* inlineDamage, const InlineItemList& inlineItemList)
+{
+    if (inlineItemList.isEmpty())
+        return false;
+    return !inlineDamage || !inlineDamage->isInlineItemListDirty();
+}
+
+bool InlineInvalidation::rootStyleChangeInvalidatesInlineItemsWithoutLines(const InlineDamage* inlineDamage, const InlineItemList& inlineItemList, const ElementBox& formattingContextRoot, const Style::ComputedStyle& newStyle)
+{
+    return hasCleanInlineItemList(inlineDamage, inlineItemList) && rootStyleChangeNeedsInlineItemListUpdate(formattingContextRoot, newStyle);
+}
+
+bool InlineInvalidation::styleChangeInvalidatesInlineItemsWithoutLines(const InlineDamage* inlineDamage, const InlineItemList& inlineItemList, const Box& layoutBox, const Style::ComputedStyle& newStyle)
+{
+    return hasCleanInlineItemList(inlineDamage, inlineItemList) && styleChangeNeedsInlineItemListUpdate(layoutBox, newStyle);
 }
 
 bool InlineInvalidation::inlineLevelBoxContentWillChange(const Box&)
@@ -145,7 +167,7 @@ bool InlineInvalidation::inlineLevelBoxContentWillChange(const Box&)
 }
 
 struct DamagedContent {
-    const Box& layoutBox;
+    const CheckedRef<const Box> layoutBox;
     // Only text type of boxes may have offset. No offset also simply points to the end of the layout box.
     std::optional<size_t> offset { };
     enum class Type : uint8_t {
@@ -166,7 +188,7 @@ static std::optional<size_t> damagedLineIndex(const DamagedContent& damagedConte
     auto lastDisplayBoxIndexForLayoutBox = [&]() -> std::optional<size_t> {
         for (auto index = displayBoxes.size(); index--;) {
             auto& displayBox = displayBoxes[index];
-            if (&damagedContent.layoutBox == &displayBox.layoutBox())
+            if (damagedContent.layoutBox.ptr() == &displayBox.layoutBox())
                 return index;
         }
         // FIXME: When the damaged layout box does not generate even one display box (all collapsed), we should
@@ -185,10 +207,26 @@ static std::optional<size_t> damagedLineIndex(const DamagedContent& damagedConte
             return { };
         }
         auto& damagedDisplayBox = displayBoxes[damagedDisplayBoxIndex];
-        ASSERT(&damagedDisplayBox.layoutBox() == &damagedContent.layoutBox);
+        ASSERT(&damagedDisplayBox.layoutBox() == damagedContent.layoutBox.ptr());
         // In case of content deletion, we may need to damage the "previous" line.
         if (damagedContent.type == DamagedContent::Type::Insertion || !damagedDisplayBox.lineIndex())
             return { damagedDisplayBox.lineIndex() };
+        auto previousLineEndsWithLineBreak = [&] {
+            // Under bidi, the line break may not be the visually last box on the previous line. Going back a line is unnecessary then, but still correct.
+            for (auto index = damagedDisplayBoxIndex; index--;) {
+                if (displayBoxes[index].lineIndex() != damagedDisplayBox.lineIndex())
+                    return displayBoxes[index].isLineBreak();
+            }
+            ASSERT_NOT_REACHED();
+            return false;
+        };
+        if (!previousLineEndsWithLineBreak()) {
+            // Removal may shrink the line's leading content so that it now fits on the previous line.
+            // FIXME: Only removals before the first soft wrap opportunity on the line can do that. Non-whitespace inline items end at
+            // soft wrap opportunities, so we could stay on the current line when the removal is past the line's leading inline item
+            // (keeping in mind that the leading content may continue into the next inline box, e.g. <b>ma</b>kes).
+            return { damagedDisplayBox.lineIndex() - 1 };
+        }
         if (!displayBoxes[damagedDisplayBoxIndex - 1].isRootInlineBox()) {
             // There's more content in front, it's safe to stay on the current line.
             ASSERT(displayBoxes[damagedDisplayBoxIndex - 1].lineIndex() == damagedDisplayBox.lineIndex());
@@ -199,7 +237,7 @@ static std::optional<size_t> damagedLineIndex(const DamagedContent& damagedConte
     };
 
     auto leadingIndexForDisplayBox = *lastDisplayBoxIndex;
-    if (damagedContent.layoutBox.isLineBreakBox() || damagedContent.layoutBox.isReplacedBox())
+    if (damagedContent.layoutBox->isLineBreakBox() || damagedContent.layoutBox->isReplacedBox())
         return candidateLineIndex(leadingIndexForDisplayBox);
 
     if (is<InlineTextBox>(damagedContent.layoutBox)) {
@@ -218,7 +256,7 @@ static std::optional<size_t> damagedLineIndex(const DamagedContent& damagedConte
                 // Multi line damage includes line leading root inline display boxes (and maybe line spanning inline boxes).
                 continue;
             }
-            if (&displayBoxes[index].layoutBox() != &damagedContent.layoutBox) {
+            if (&displayBoxes[index].layoutBox() != damagedContent.layoutBox.ptr()) {
                 // We should always be able to find the damaged offset within this layout box.
                 break;
             }
@@ -314,7 +352,7 @@ static std::optional<InlineItemPosition> inlineItemPositionForDamagedContentPosi
         return candidatePosition;
     }
     auto candidateInlineItem = inlineItemList[candidatePosition.index];
-    if (&candidateInlineItem.layoutBox() != &damagedContent.layoutBox || !isAnyOf<InlineTextItem, InlineSoftLineBreakItem>(candidateInlineItem))
+    if (&candidateInlineItem.layoutBox() != damagedContent.layoutBox.ptr() || !isAnyOf<InlineTextItem, InlineSoftLineBreakItem>(candidateInlineItem))
         return candidatePosition;
     if (!damagedContent.offset) {
         // When damage points to "after" the layout box, whatever InlineItem we found is surely before the damage.
@@ -335,6 +373,13 @@ static std::optional<InlineItemPosition> inlineItemPositionForDamagedContentPosi
     if (contentOffset == *damagedContent.offset && damagedContent.type != DamagedContent::Type::Removal)
         return candidatePosition;
 
+    if (!contentOffset) {
+        // There's no previous inline item that belongs to this damaged layout box. This can only happen on the first line (leading content
+        // removal on subsequent lines damages the previous line), where inline items in front of this layout box don't produce display boxes
+        // (e.g. <br style="position: absolute">). Let's start at the first inline item.
+        return InlineItemPosition { };
+    }
+
     // The damage offset is before the first display box we managed to find for this layout box.
     // Let's adjust the candidate position by moving it over to the damaged offset.
     for (auto index = candidatePosition.index; index--;) {
@@ -350,7 +395,7 @@ static std::optional<InlineItemPosition> inlineItemPositionForDamagedContentPosi
     return { };
 }
 
-static bool NODELETE isValidInlineItemPositionForLine(const InlineItemPosition& inlineItemPosition, size_t lineIndex)
+NODELETE static bool isValidInlineItemPositionForLine(const InlineItemPosition& inlineItemPosition, size_t lineIndex)
 {
     // It's clearly not correct when starting position is 0 while the damaged line is not the first one.
     if (!inlineItemPosition && lineIndex)
@@ -413,6 +458,13 @@ static std::optional<InvalidatedLine> invalidatedLineByDamagedBox(const DamagedC
     return { };
 }
 
+NODELETE static bool startsAtRemovedBox(const InvalidatedLine& invalidatedLine, const Box& removedBox, const InlineItemList& inlineItemList)
+{
+    // Partial inline item building starts at the leading inline item's layout box, so that box has to stay in the tree.
+    auto& startPosition = invalidatedLine.leadingInlineItemPosition;
+    return startPosition && &inlineItemList[startPosition.index].layoutBox() == &removedBox;
+}
+
 static InlineDamage::TrailingDisplayBoxList trailingDisplayBoxesAfterDamagedLine(size_t damagedLineIndex, const InlineDisplay::Content& displayContent)
 {
     auto trailingDisplayBoxes = InlineDamage::TrailingDisplayBoxList { };
@@ -473,7 +525,7 @@ bool InlineInvalidation::updateInlineDamage(const InvalidatedLine& invalidatedLi
     return true;
 }
 
-static bool NODELETE isSupportedContent(const Box& layoutBox)
+NODELETE static bool isSupportedContent(const Box& layoutBox)
 {
     return is<InlineTextBox>(layoutBox) || layoutBox.isLineBreakBox() || layoutBox.isReplacedBox() || layoutBox.isInlineBox();
 }
@@ -554,7 +606,9 @@ bool InlineInvalidation::textWillBeRemoved(const InlineTextBox& damagedInlineTex
     if (setFullLayoutIfNeeded(damagedInlineTextBox))
         return false;
 
-    if (auto invalidatedLine = invalidatedLineByDamagedBox({ damagedInlineTextBox, offset.value_or(0), DamagedContent::Type::Removal }, m_inlineItemList, displayBoxes()))
+    auto invalidatedLine = invalidatedLineByDamagedBox({ damagedInlineTextBox, offset.value_or(0), DamagedContent::Type::Removal }, m_inlineItemList, displayBoxes());
+    // No offset means the text box itself is removed from the tree.
+    if (invalidatedLine && (offset || !startsAtRemovedBox(*invalidatedLine, damagedInlineTextBox, m_inlineItemList)))
         return updateInlineDamage(*invalidatedLine, InlineDamage::Reason::Remove, ShouldApplyRangeLayout::No);
 
     m_inlineDamage.resetLayoutPosition();
@@ -601,7 +655,8 @@ bool InlineInvalidation::inlineLevelBoxWillBeRemoved(const Box& layoutBox)
     if (setFullLayoutIfNeeded(layoutBox))
         return false;
 
-    if (auto invalidatedLine = invalidatedLineByDamagedBox({ layoutBox, { }, DamagedContent::Type::Removal }, m_inlineItemList, displayBoxes()))
+    auto invalidatedLine = invalidatedLineByDamagedBox({ layoutBox, { }, DamagedContent::Type::Removal }, m_inlineItemList, displayBoxes());
+    if (invalidatedLine && !startsAtRemovedBox(*invalidatedLine, layoutBox, m_inlineItemList))
         return updateInlineDamage(*invalidatedLine, InlineDamage::Reason::Remove, ShouldApplyRangeLayout::Yes);
 
     m_inlineDamage.resetLayoutPosition();
@@ -626,5 +681,16 @@ void InlineInvalidation::resetInlineDamage(InlineDamage& inlineDamage)
     inlineDamage.resetLayoutPosition();
 }
 
+void InlineInvalidation::inlineItemListWillChange(InlineDamage& inlineDamage)
+{
+    inlineDamage.setInlineItemListDirty();
 }
+
+bool InlineInvalidation::isSafeToRemoveWithoutFullInvalidation(const Box& layoutBox)
+{
+    // Intrinsic width computation may have built state for content that was never laid out. For text and line breaks
+    // that is only inline items. Anything else (floats, list markers, nested inline layout) may have left more behind.
+    return is<InlineTextBox>(layoutBox) || layoutBox.isLineBreakBox();
+}
+
 }

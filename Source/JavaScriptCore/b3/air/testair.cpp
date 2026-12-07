@@ -48,6 +48,7 @@
 #include <wtf/NumberOfCores.h>
 #include <wtf/SetForScope.h>
 #include <wtf/StdMap.h>
+#include <wtf/StringPrintStream.h>
 #include <wtf/Threading.h>
 #include <wtf/WTFProcess.h>
 #include <wtf/text/StringCommon.h>
@@ -55,7 +56,7 @@
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
 // We don't have a NO_RETURN_DUE_TO_EXIT, nor should we. That's ridiculous.
-static bool NODELETE hiddenTruthBecauseNoReturnIsStupid() { return true; }
+NODELETE static bool hiddenTruthBecauseNoReturnIsStupid() { return true; }
 
 static void usage()
 {
@@ -88,6 +89,16 @@ Lock crashLock;
         crashLock.lock();                                               \
         WTFReportAssertionFailure(__FILE__, __LINE__, WTF_PRETTY_FUNCTION, #x); \
         CRASH();                                                        \
+    } while (false)
+
+#define CHECK_EQ(x, y) do { \
+        auto checkEqLeft = (x); \
+        auto checkEqRight = (y); \
+        if (checkEqLeft == checkEqRight) \
+            break; \
+        crashLock.lock(); \
+        WTFReportAssertionFailure(__FILE__, __LINE__, WTF_PRETTY_FUNCTION, toUTF8CString(#x " == " #y, " (" #x " == ", checkEqLeft, ", " #y " == ", checkEqRight, ")").legacyCStringPointer()); \
+        CRASH(); \
     } while (false)
 
 std::unique_ptr<Compilation> compile(B3::Procedure& proc)
@@ -138,7 +149,7 @@ template<typename T>
 void loadConstantImpl(BasicBlock* block, T value, B3::Air::Opcode move, Tmp tmp, Tmp scratch)
 {
     static Lock lock;
-    static StdMap<T, T*>* map; // I'm not messing with UncheckedKeyHashMap's problems with integers.
+    static StdMap<T, T*>* map;
 
     Locker locker { lock };
     if (!map)
@@ -1397,7 +1408,7 @@ void testShuffleShiftMemoryAllRegs64()
     CHECK(memory[1] == 35000000000000ll);
 }
 
-int64_t NODELETE combineHiLo(int64_t high, int64_t low)
+NODELETE int64_t combineHiLo(int64_t high, int64_t low)
 {
     union {
         int64_t value;
@@ -1974,6 +1985,34 @@ void testX86VMULSDBaseIndexNeedRex()
 #endif // #if CPU(X86_64)
 
 #if CPU(ARM64)
+void testClearBitFieldPreservesOtherBits()
+{
+    {
+        B3::Procedure proc;
+        Code& code = proc.code();
+        BasicBlock* root = code.addBlock();
+        Tmp tmp = code.newTmp(GP);
+        root->append(Move, nullptr, Arg::bigImm(0x12345678), tmp);
+        root->append(ClearBitField32, nullptr, Arg::imm(4), Arg::imm(8), tmp);
+        root->append(Move, nullptr, tmp, Tmp(GPRInfo::returnValueGPR));
+        root->append(Ret32, nullptr, Tmp(GPRInfo::returnValueGPR));
+        CHECK_EQ(compileAndRun<uint32_t>(proc), 0x12345008U);
+    }
+    {
+        B3::Procedure proc;
+        Code& code = proc.code();
+        BasicBlock* root = code.addBlock();
+        Tmp tmp = code.newTmp(GP);
+        root->append(Move, nullptr, Arg::bigImm(0x123456789abcdef0), tmp);
+        root->append(ClearBitField64, nullptr, Arg::imm(8), Arg::imm(16), tmp);
+        root->append(Move, nullptr, tmp, Tmp(GPRInfo::returnValueGPR));
+        root->append(Ret64, nullptr, Tmp(GPRInfo::returnValueGPR));
+        CHECK_EQ(compileAndRun<uint64_t>(proc), 0x123456789a0000f0ULL);
+    }
+}
+#endif // CPU(ARM64)
+
+#if CPU(ARM64)
 void testInvalidateCachedTempRegisters()
 {
     B3::Procedure proc;
@@ -2200,13 +2239,13 @@ void testLea32()
     CHECK(r == a + b);
 }
 
-inline Vector<String> matchAll(const CString& source, std::regex regex)
+inline Vector<String> matchAll(const UTF8CString& source, std::regex regex)
 {
     Vector<String> matches;
     std::smatch match;
-    for (std::string str = source.data(); std::regex_search(str, match, regex); str = match.suffix()) {
+    for (std::string str = source.toStdString(); std::regex_search(str, match, regex); str = match.suffix()) {
         ASSERT(match.size() == 1);
-        matches.append(String::fromLatin1(match[0].str().c_str()));
+        matches.append(String::fromUTF8(match[0].str().c_str()));
     }
     return matches;
 }
@@ -2230,7 +2269,7 @@ void testElideSimpleMove()
         root->append(Ret32, nullptr, Tmp(GPRInfo::returnValueGPR));
 
         auto compilation = compile(proc);
-        CString disassembly = compilation->disassembly();
+        auto disassembly = compilation->disassembly();
         std::regex findRRMove(isARM64() ? "mov\\s+x\\d+, x\\d+\\n" : "mov %\\w+, %\\w+\\n");
         auto result = matchAll(disassembly, findRRMove);
         if (isARM64()) {
@@ -3412,6 +3451,7 @@ void run(const char* filter)
 
 #if CPU(ARM64)
     RUN(testInvalidateCachedTempRegisters());
+    RUN(testClearBitFieldPreservesOtherBits());
 #endif
 
     RUN(testArgumentRegPinned());

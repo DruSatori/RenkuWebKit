@@ -37,19 +37,18 @@
 #include "StylePrimitiveNumericTypes+Conversions.h"
 #include "StylePrimitiveNumericTypes+Evaluation.h"
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 // MARK: - IsRepeatingGradient
 
 template<CSSValueID> constexpr bool IsRepeatingGradient = false;
-template<> constexpr bool IsRepeatingGradient<CSSValueRepeatingLinearGradient> = true;
-template<> constexpr bool IsRepeatingGradient<CSSValueWebkitRepeatingLinearGradient> = true;
-template<> constexpr bool IsRepeatingGradient<CSSValueRepeatingRadialGradient> = true;
-template<> constexpr bool IsRepeatingGradient<CSSValueWebkitRepeatingRadialGradient> = true;
-template<> constexpr bool IsRepeatingGradient<CSSValueRepeatingConicGradient> = true;
+template<> constexpr bool IsRepeatingGradient<CSSValueID::RepeatingLinearGradient> = true;
+template<> constexpr bool IsRepeatingGradient<CSSValueID::WebkitRepeatingLinearGradient> = true;
+template<> constexpr bool IsRepeatingGradient<CSSValueID::RepeatingRadialGradient> = true;
+template<> constexpr bool IsRepeatingGradient<CSSValueID::WebkitRepeatingRadialGradient> = true;
+template<> constexpr bool IsRepeatingGradient<CSSValueID::RepeatingConicGradient> = true;
 
-template<CSSValueID Name, typename T> static constexpr bool NODELETE isRepeating(const FunctionNotation<Name, T>&)
+template<CSSValueID Name, typename T> NODELETE static constexpr bool isRepeating(const FunctionNotation<Name, T>&)
 {
     return IsRepeatingGradient<Name>;
 }
@@ -157,12 +156,12 @@ static std::optional<float> resolveColorStopPosition(const GradientAngularColorS
             return percentage.value / 100.0;
         },
         [&](const typename AnglePercentage<>::Calc& calc) -> std::optional<float> {
-            return Style::evaluate<float>(calc, 100);
+            return Style::evaluate<float>(calc, 360) / 360.0;
         }
     );
 }
 
-static float NODELETE resolveColorStopPosition(const GradientDeprecatedColorStop::Position& position, ZoomFactor)
+NODELETE static float resolveColorStopPosition(const GradientDeprecatedColorStop::Position& position, ZoomFactor)
 {
     return narrowPrecisionToFloat(position.value.value);
 }
@@ -171,8 +170,8 @@ struct ResolvedGradientStop {
     WebCore::Color color;
     std::optional<float> offset;
 
-    bool NODELETE isSpecified() const { return offset.has_value(); }
-    bool NODELETE isMidpoint() const { return !color.isValid(); }
+    NODELETE bool isSpecified() const { return offset.has_value(); }
+    NODELETE bool isMidpoint() const { return !color.isValid(); }
 };
 
 class LinearGradientAdapter {
@@ -182,15 +181,15 @@ public:
     {
     }
 
-    float NODELETE gradientLength() const
+    NODELETE float gradientLength() const
     {
         auto gradientSize = m_data.point0 - m_data.point1;
         return gradientSize.diagonalLength();
     }
 
-    static constexpr float NODELETE maxExtent(float) { return 1; }
+    NODELETE static constexpr float maxExtent(float) { return 1; }
 
-    void normalizeStopsAndEndpointsOutsideRange(Vector<ResolvedGradientStop>& stops, ColorInterpolationMethod)
+    NODELETE void normalizeStopsAndEndpointsOutsideRange(Vector<ResolvedGradientStop>& stops, WebCore::ColorInterpolationMethod)
     {
         float firstOffset = *stops.first().offset;
         float lastOffset = *stops.last().offset;
@@ -225,11 +224,11 @@ public:
     {
     }
 
-    float NODELETE gradientLength() const { return m_data.endRadius; }
+    NODELETE float gradientLength() const { return m_data.endRadius; }
 
     // Radial gradients may need to extend further than the endpoints, because they have
     // to repeat out to the corners of the box.
-    float maxExtent(float gradientLength) const
+    NODELETE float maxExtent(float gradientLength) const
     {
         auto maxLengthForRepeat = distanceToFarthestCorner(m_data.point1, m_size);
         if (maxLengthForRepeat > gradientLength)
@@ -237,7 +236,7 @@ public:
         return 1;
     }
 
-    void normalizeStopsAndEndpointsOutsideRange(Vector<ResolvedGradientStop>& stops, ColorInterpolationMethod colorInterpolationMethod)
+    void normalizeStopsAndEndpointsOutsideRange(Vector<ResolvedGradientStop>& stops, WebCore::ColorInterpolationMethod colorInterpolationMethod)
     {
         auto numberOfStops = stops.size();
 
@@ -289,10 +288,10 @@ private:
 
 class ConicGradientAdapter {
 public:
-    static constexpr float NODELETE gradientLength() { return 1; }
-    static constexpr float NODELETE maxExtent(float) { return 1; }
+    NODELETE static constexpr float gradientLength() { return 1; }
+    NODELETE static constexpr float maxExtent(float) { return 1; }
 
-    void normalizeStopsAndEndpointsOutsideRange(Vector<ResolvedGradientStop>& stops, ColorInterpolationMethod colorInterpolationMethod)
+    void normalizeStopsAndEndpointsOutsideRange(Vector<ResolvedGradientStop>& stops, WebCore::ColorInterpolationMethod colorInterpolationMethod)
     {
         size_t numberOfStops = stops.size();
         size_t lastStopIndex = numberOfStops - 1;
@@ -367,9 +366,8 @@ template<typename GradientAdapter, typename StyleGradient> GradientColorStops co
         };
     });
 
-    std::ranges::stable_sort(result, { }, &WebCore::GradientColorStop::offset);
-
-    return GradientColorStops::Sorted { WTF::move(result) };
+    // The deprecated syntax allows stops in any order.
+    return GradientColorStops { WTF::move(result) };
 }
 
 template<typename GradientAdapter, typename StyleGradient> GradientColorStops computeStops(GradientAdapter& gradientAdapter, const StyleGradient& styleGradient, const Style::ComputedStyle& style)
@@ -514,7 +512,7 @@ template<typename GradientAdapter, typename StyleGradient> GradientColorStops co
         for (size_t y = 0; y < 9; ++y) {
             float relativeOffset = (*newStops[y].offset - offset1) / (offset2 - offset1);
             float multiplier = std::pow(relativeOffset, std::log(.5f) / std::log(midpoint));
-            newStops[y].color = interpolateColors(styleGradient.parameters.colorInterpolationMethod.method, color1, 1.0f - multiplier, color2, multiplier);
+            newStops[y].color = interpolateColors(styleGradient.parameters.colorInterpolationMethod.method.value, color1, 1.0f - multiplier, color2, multiplier);
         }
 
         stops.removeAt(x);
@@ -594,8 +592,7 @@ template<typename GradientAdapter, typename StyleGradient> GradientColorStops co
                 // accordingly, first generating the repeated stops in the [0, first-offset] range, then adding
                 // the original stops, and finally generating the repeated stops in the [last-offset, maxExtent]
                 // range. The resulting Vector is then moved in to replace the original stops.
-                Vector<ResolvedGradientStop> generatedStops;
-                generatedStops.reserveInitialCapacity(checkedNumberOfGeneratedStops.value());
+                Vector<ResolvedGradientStop> generatedStops(ReserveCapacityTag { }, checkedNumberOfGeneratedStops.value());
 
                 if (numberOfGeneratedStopsBeforeFirst > 0) {
                     float currOffset = *stops.first().offset;
@@ -638,9 +635,9 @@ template<typename GradientAdapter, typename StyleGradient> GradientColorStops co
 
     // If the gradient goes outside the 0-1 range, normalize it by moving the endpoints, and adjusting the stops.
     if (stops.size() > 1 && (*stops.first().offset < 0 || *stops.last().offset > 1))
-        gradientAdapter.normalizeStopsAndEndpointsOutsideRange(stops, styleGradient.parameters.colorInterpolationMethod.method);
+        gradientAdapter.normalizeStopsAndEndpointsOutsideRange(stops, styleGradient.parameters.colorInterpolationMethod.method.value);
 
-    return GradientColorStops::Sorted {
+    return GradientColorStops {
         stops.template map<GradientColorStops::StopVector>([](auto& stop) -> WebCore::GradientColorStop {
             return { *stop.offset, stop.color };
         })
@@ -669,7 +666,7 @@ template<typename Position> static inline FloatPoint computeEndPoint(const Posit
 }
 
 // Compute the endpoints so that a gradient of the given angle covers a box of the given size.
-static std::pair<FloatPoint, FloatPoint> NODELETE endPointsFromAngle(float angleDeg, const FloatSize& size)
+NODELETE static std::pair<FloatPoint, FloatPoint> endPointsFromAngle(float angleDeg, const FloatSize& size)
 {
     angleDeg = toPositiveAngle(angleDeg);
 
@@ -719,7 +716,7 @@ static std::pair<FloatPoint, FloatPoint> NODELETE endPointsFromAngle(float angle
     return { FloatPoint(halfWidth - endX, halfHeight + endY), FloatPoint(halfWidth + endX, halfHeight - endY) };
 }
 
-static std::pair<FloatPoint, FloatPoint> NODELETE endPointsFromAngleForPrefixedVariants(float angleDeg, const FloatSize& size)
+NODELETE static std::pair<FloatPoint, FloatPoint> endPointsFromAngleForPrefixedVariants(float angleDeg, const FloatSize& size)
 {
     // Prefixed gradients use "polar coordinate" angles, rather than "bearing" angles.
     return endPointsFromAngle(90 - angleDeg, size);
@@ -730,7 +727,7 @@ struct DistanceToCorner {
     FloatPoint corner;
 };
 
-static DistanceToCorner NODELETE findDistanceToClosestCorner(const FloatPoint& p, const FloatSize& size)
+NODELETE static DistanceToCorner findDistanceToClosestCorner(const FloatPoint& p, const FloatSize& size)
 {
     FloatPoint topLeft;
     float topLeftDistance = FloatSize(p - topLeft).diagonalLength();
@@ -764,7 +761,7 @@ static DistanceToCorner NODELETE findDistanceToClosestCorner(const FloatPoint& p
     return { minDistance, corner };
 }
 
-static DistanceToCorner NODELETE findDistanceToFarthestCorner(const FloatPoint& p, const FloatSize& size)
+NODELETE static DistanceToCorner findDistanceToFarthestCorner(const FloatPoint& p, const FloatSize& size)
 {
     FloatPoint topLeft;
     float topLeftDistance = FloatSize(p - topLeft).diagonalLength();
@@ -801,7 +798,7 @@ static DistanceToCorner NODELETE findDistanceToFarthestCorner(const FloatPoint& 
 
 // Compute horizontal radius of ellipse with center at 0,0 which passes through p, and has
 // width/height given by aspectRatio.
-static inline float NODELETE horizontalEllipseRadius(const FloatSize& p, float aspectRatio)
+NODELETE static inline float horizontalEllipseRadius(const FloatSize& p, float aspectRatio)
 {
     // x^2/a^2 + y^2/b^2 = 1
     // a/b = aspectRatio, b = a/aspectRatio
@@ -811,7 +808,7 @@ static inline float NODELETE horizontalEllipseRadius(const FloatSize& p, float a
 
 // MARK: - Linear create.
 
-template<CSSValueID Name> static Ref<WebCore::Gradient> createPlatformGradient(const FunctionNotation<Name, LinearGradient>& linear, const FloatSize& size, const Style::ComputedStyle& style)
+template<CSSValueID Name> static Ref<const WebCore::Gradient> createPlatformGradient(const FunctionNotation<Name, LinearGradient>& linear, const FloatSize& size, const Style::ComputedStyle& style)
 {
     ASSERT(!size.isEmpty());
 
@@ -856,12 +853,12 @@ template<CSSValueID Name> static Ref<WebCore::Gradient> createPlatformGradient(c
     LinearGradientAdapter adapter { data };
     auto stops = computeStops(adapter, linear, style);
 
-    return WebCore::Gradient::create(WTF::move(data), linear.parameters.colorInterpolationMethod.method, GradientSpreadMethod::Pad, WTF::move(stops));
+    return WebCore::Gradient::create(WTF::move(data), linear.parameters.colorInterpolationMethod.method.value, GradientSpreadMethod::Pad, WTF::move(stops));
 }
 
 // MARK: - Prefixed Linear create.
 
-template<CSSValueID Name> static Ref<WebCore::Gradient> createPlatformGradient(const FunctionNotation<Name, PrefixedLinearGradient>& linear, const FloatSize& size, const Style::ComputedStyle& style)
+template<CSSValueID Name> static Ref<const WebCore::Gradient> createPlatformGradient(const FunctionNotation<Name, PrefixedLinearGradient>& linear, const FloatSize& size, const Style::ComputedStyle& style)
 {
     ASSERT(!size.isEmpty());
 
@@ -911,12 +908,12 @@ template<CSSValueID Name> static Ref<WebCore::Gradient> createPlatformGradient(c
     LinearGradientAdapter adapter { data };
     auto stops = computeStops(adapter, linear, style);
 
-    return WebCore::Gradient::create(WTF::move(data), linear.parameters.colorInterpolationMethod.method, GradientSpreadMethod::Pad, WTF::move(stops));
+    return WebCore::Gradient::create(WTF::move(data), linear.parameters.colorInterpolationMethod.method.value, GradientSpreadMethod::Pad, WTF::move(stops));
 }
 
 // MARK: - Deprecated Linear create.
 
-template<CSSValueID Name> static Ref<WebCore::Gradient> createPlatformGradient(const FunctionNotation<Name, DeprecatedLinearGradient>& linear, const FloatSize& size, const Style::ComputedStyle& style)
+template<CSSValueID Name> static Ref<const WebCore::Gradient> createPlatformGradient(const FunctionNotation<Name, DeprecatedLinearGradient>& linear, const FloatSize& size, const Style::ComputedStyle& style)
 {
     ASSERT(!size.isEmpty());
 
@@ -929,12 +926,12 @@ template<CSSValueID Name> static Ref<WebCore::Gradient> createPlatformGradient(c
     LinearGradientAdapter adapter { data };
     auto stops = computeStopsForDeprecatedVariants(adapter, linear, style);
 
-    return WebCore::Gradient::create(WTF::move(data), linear.parameters.colorInterpolationMethod.method, GradientSpreadMethod::Pad, WTF::move(stops));
+    return WebCore::Gradient::create(WTF::move(data), linear.parameters.colorInterpolationMethod.method.value, GradientSpreadMethod::Pad, WTF::move(stops));
 }
 
 // MARK: - Radial create.
 
-template<CSSValueID Name> static Ref<WebCore::Gradient> createPlatformGradient(const FunctionNotation<Name, RadialGradient>& radial, const FloatSize& size, const Style::ComputedStyle& style)
+template<CSSValueID Name> static Ref<const WebCore::Gradient> createPlatformGradient(const FunctionNotation<Name, RadialGradient>& radial, const FloatSize& size, const Style::ComputedStyle& style)
 {
     ASSERT(!size.isEmpty());
 
@@ -1026,12 +1023,12 @@ template<CSSValueID Name> static Ref<WebCore::Gradient> createPlatformGradient(c
     RadialGradientAdapter adapter { data, size };
     auto stops = computeStops(adapter, radial, style);
 
-    return WebCore::Gradient::create(WTF::move(data), radial.parameters.colorInterpolationMethod.method, GradientSpreadMethod::Pad, WTF::move(stops));
+    return WebCore::Gradient::create(WTF::move(data), radial.parameters.colorInterpolationMethod.method.value, GradientSpreadMethod::Pad, WTF::move(stops));
 }
 
 // MARK: - Prefixed Radial create.
 
-template<CSSValueID Name> static Ref<WebCore::Gradient> createPlatformGradient(const FunctionNotation<Name, PrefixedRadialGradient>& radial, const FloatSize& size, const Style::ComputedStyle& style)
+template<CSSValueID Name> static Ref<const WebCore::Gradient> createPlatformGradient(const FunctionNotation<Name, PrefixedRadialGradient>& radial, const FloatSize& size, const Style::ComputedStyle& style)
 {
     ASSERT(!size.isEmpty());
 
@@ -1135,12 +1132,12 @@ template<CSSValueID Name> static Ref<WebCore::Gradient> createPlatformGradient(c
     RadialGradientAdapter adapter { data, size };
     auto stops = computeStops(adapter, radial, style);
 
-    return WebCore::Gradient::create(WTF::move(data), radial.parameters.colorInterpolationMethod.method, GradientSpreadMethod::Pad, WTF::move(stops));
+    return WebCore::Gradient::create(WTF::move(data), radial.parameters.colorInterpolationMethod.method.value, GradientSpreadMethod::Pad, WTF::move(stops));
 }
 
 // MARK: - Deprecated Radial create.
 
-template<CSSValueID Name> static Ref<WebCore::Gradient> createPlatformGradient(const FunctionNotation<Name, DeprecatedRadialGradient>& radial, const FloatSize& size, const Style::ComputedStyle& style)
+template<CSSValueID Name> static Ref<const WebCore::Gradient> createPlatformGradient(const FunctionNotation<Name, DeprecatedRadialGradient>& radial, const FloatSize& size, const Style::ComputedStyle& style)
 {
     ASSERT(!size.isEmpty());
 
@@ -1157,12 +1154,12 @@ template<CSSValueID Name> static Ref<WebCore::Gradient> createPlatformGradient(c
     RadialGradientAdapter adapter { data, size };
     auto stops = computeStopsForDeprecatedVariants(adapter, radial, style);
 
-    return WebCore::Gradient::create(WTF::move(data), radial.parameters.colorInterpolationMethod.method, GradientSpreadMethod::Pad, WTF::move(stops));
+    return WebCore::Gradient::create(WTF::move(data), radial.parameters.colorInterpolationMethod.method.value, GradientSpreadMethod::Pad, WTF::move(stops));
 }
 
 // MARK: - Conic create.
 
-template<CSSValueID Name> static Ref<WebCore::Gradient> createPlatformGradient(const FunctionNotation<Name, ConicGradient>& conic, const FloatSize& size, const Style::ComputedStyle& style)
+template<CSSValueID Name> static Ref<const WebCore::Gradient> createPlatformGradient(const FunctionNotation<Name, ConicGradient>& conic, const FloatSize& size, const Style::ComputedStyle& style)
 {
     ASSERT(!size.isEmpty());
 
@@ -1179,38 +1176,47 @@ template<CSSValueID Name> static Ref<WebCore::Gradient> createPlatformGradient(c
     ConicGradientAdapter adapter;
     auto stops = computeStops(adapter, conic, style);
 
-    return WebCore::Gradient::create(WTF::move(data), conic.parameters.colorInterpolationMethod.method, GradientSpreadMethod::Pad, WTF::move(stops));
+    return WebCore::Gradient::create(WTF::move(data), conic.parameters.colorInterpolationMethod.method.value, GradientSpreadMethod::Pad, WTF::move(stops));
 }
 
 // MARK: - createPlatformGradient
 
-Ref<WebCore::Gradient> createPlatformGradient(const Gradient& gradient, const FloatSize& size, const Style::ComputedStyle& style)
+Ref<const WebCore::Gradient> createPlatformGradient(const Gradient& gradient, const FloatSize& size, const Style::ComputedStyle& style)
 {
     return WTF::switchOn(gradient, [&](auto& gradient) { return createPlatformGradient(gradient, size, style); });
 }
 
-// MARK: - stopsAreCacheable
+// MARK: - containsCurrentColor
 
-static bool stopColorIsCacheable(const Color& stopColor)
+static bool stopColorContainsCurrentColor(const Color& stopColor)
 {
-    return !containsCurrentColor(stopColor);
+    return containsCurrentColor(stopColor);
 }
 
-static bool stopColorIsCacheable(const Markable<Color>& stopColor)
+static bool stopColorContainsCurrentColor(const Markable<Color>& stopColor)
 {
-    return !stopColor || stopColorIsCacheable(*stopColor);
+    return stopColor && stopColorContainsCurrentColor(*stopColor);
 }
 
-template<typename Gradient> static bool stopsAreCacheable(const Gradient& gradient)
+template<typename Gradient> static bool stopsContainCurrentColor(const Gradient& gradient)
 {
-    return std::ranges::all_of(gradient.parameters.stops, [](auto& stop) {
-        return stopColorIsCacheable(stop.color);
+    return std::ranges::any_of(gradient.parameters.stops, [](auto& stop) {
+        return stopColorContainsCurrentColor(stop.color);
     });
 }
 
+bool containsCurrentColor(const Gradient& gradient)
+{
+    return WTF::switchOn(gradient, [](auto& gradient) {
+        return stopsContainCurrentColor(gradient);
+    });
+}
+
+// MARK: - stopsAreCacheable
+
 bool stopsAreCacheable(const Gradient& gradient)
 {
-    return WTF::switchOn(gradient, [](auto& gradient) { return stopsAreCacheable(gradient); });
+    return !containsCurrentColor(gradient);
 }
 
 // MARK: - isOpaque
@@ -1229,5 +1235,4 @@ bool isOpaque(const Gradient& gradient, const Style::ComputedStyle& style)
     return WTF::switchOn(gradient, [&](auto& gradient) { return isOpaque(gradient, style); } );
 }
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

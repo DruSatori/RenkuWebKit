@@ -43,13 +43,13 @@ public:
 
     Type unitType() const { return m_unitType; }
 
-    void NODELETE setValue(float);
-    float NODELETE value() const;
+    NODELETE void setValue(float);
+    NODELETE float value() const;
 
     void setValueInSpecifiedUnits(float valueInSpecifiedUnits) { m_valueInSpecifiedUnits = valueInSpecifiedUnits; }
     float valueInSpecifiedUnits() const { return m_valueInSpecifiedUnits; }
 
-    ExceptionOr<void> setValueAsString(const String&);
+    ExceptionOr<void> setValueAsString(StringView);
     String valueAsString() const;
 
     ExceptionOr<void> newValueSpecifiedUnits(unsigned short unitType, float valueInSpecifiedUnits);

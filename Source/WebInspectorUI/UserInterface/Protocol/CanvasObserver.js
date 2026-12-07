@@ -39,7 +39,7 @@ WI.CanvasObserver = class CanvasObserver extends InspectorBackend.Dispatcher
 
     canvasSizeChanged(canvasId, sizes)
     {
-        // COMPATIBILITY (macOS X.Y, iOS X.Y): `width` and `height` were replaced by `sizes`.
+        // COMPATIBILITY (macOS 27.0, iOS 27.0): `width` and `height` were replaced by `sizes`.
         if (!Array.isArray(sizes))
             sizes = Number.isFinite(sizes) && Number.isFinite(arguments[2]) ? [{width: sizes, height: arguments[2]}] : [];
 
@@ -49,6 +49,11 @@ WI.CanvasObserver = class CanvasObserver extends InspectorBackend.Dispatcher
     canvasMemoryChanged(canvasId, memoryCost)
     {
         WI.canvasManager.canvasMemoryChanged(this._target, canvasId, memoryCost);
+    }
+
+    canvasNameChanged(canvasId, name)
+    {
+        WI.canvasManager.canvasNameChanged(this._target, canvasId, name);
     }
 
     nodesChanged(canvasId)
@@ -103,7 +108,12 @@ WI.CanvasObserver = class CanvasObserver extends InspectorBackend.Dispatcher
         WI.canvasManager.programDeleted(this._target, programId);
     }
 
-    // COMPATIBILITY (macOS X.Y, iOS X.Y): `Canvas.clientNodesChanged` was renamed to `Canvas.cssCanvasClientNodesChanged`.
+    programNameChanged(programId, name)
+    {
+        WI.canvasManager.programNameChanged(this._target, programId, name);
+    }
+
+    // COMPATIBILITY (macOS 27.0, iOS 27.0): `Canvas.clientNodesChanged` was renamed to `Canvas.cssCanvasClientNodesChanged`.
     clientNodesChanged(canvasId)
     {
         WI.canvasManager.cssCanvasClientNodesChanged(this._target, canvasId);

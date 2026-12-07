@@ -31,12 +31,14 @@
 
 #include <errno.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #if !PAS_OS(WINDOWS)
 #include <sys/mman.h>
 #include <unistd.h>
 #endif
 #if PAS_OS(DARWIN)
+#include <Availability.h>
 #include <mach/vm_statistics.h>
 #endif
 #if PAS_OS(LINUX)
@@ -64,7 +66,78 @@ size_t pas_page_malloc_cached_alignment_shift;
 bool pas_page_malloc_decommit_zero_fill = false;
 #endif /* PAS_OS(DARWIN) */
 
+void pas_page_malloc_populate(void* base, size_t size)
+{
+    size_t page_size;
+    size_t offset;
+    volatile char* bytes;
+
+    page_size = pas_page_malloc_alignment();
+    bytes = (volatile char*)base;
+    for (offset = 0; offset < size; offset += page_size)
+        bytes[offset] = 0;
+}
+
+bool pas_page_malloc_fault_in_without_writing(void* base, size_t size, pas_memory_flavor flavor)
+{
+    /* Memory whose permissions the client manages may trap on the advice below. */
+    PAS_ASSERT(!pas_memory_flavor_client_owns_permissions(flavor), flavor);
+
+#if PAS_OS(DARWIN)
+    size_t page_size;
+    size_t offset;
+    volatile char* bytes;
+
+    /* Each step readies a different kind of page whose first write would otherwise trap. */
+
+    /* Pages that a decommit (MADV_FREE_REUSABLE) left resident. Only this takes them back: a load
+       would leave them trapping. */
+    madvise(base, size, MADV_FREE_REUSE);
+
+    /* Pages that are not mapped at all, such as ones never touched or ones the kernel compressed,
+       faulted in writable within this one call rather than by a fault per load below. */
+    madvise(base, size, MADV_WILLNEED);
+
+    /* Pages that are still mapped and dirty but that the kernel has aged. No advice reaches them,
+       only an access, which marks them in use again. By now every other page is mapped, so these are
+       the only loads that fault. */
+    page_size = pas_page_malloc_alignment();
+    bytes = (volatile char*)base;
+    for (offset = 0; offset < size; offset += page_size)
+        (void)bytes[offset];
+    return true;
+#elif PAS_OS(LINUX) && defined(MADV_POPULATE_WRITE)
+    /* Headers can be newer than the running kernel, which rejects advice it does not know. */
+    if (!madvise(base, size, MADV_POPULATE_WRITE))
+        return true;
+    return errno != EINVAL;
+#else
+    /* A load alone faults a fresh page in for reading only, so its first write would still trap. */
+    PAS_UNUSED_PARAM(base);
+    PAS_UNUSED_PARAM(size);
+    return false;
+#endif
+}
+
 #if PAS_USE_MADV_ZERO
+#if PAS_OS(DARWIN)
+/* Prefer MADV_ZERO over the mmap fallback from this version onwards. */
+#define PAS_MADV_ZERO_MIN_APPLE_OS 270200
+
+#if (PAS_PLATFORM(MAC) && __MAC_OS_X_VERSION_MIN_REQUIRED >= PAS_MADV_ZERO_MIN_APPLE_OS) \
+    || (PAS_PLATFORM(IOS) && __IPHONE_OS_VERSION_MIN_REQUIRED >= PAS_MADV_ZERO_MIN_APPLE_OS) \
+    || (PAS_PLATFORM(APPLETV) && __TV_OS_VERSION_MIN_REQUIRED >= PAS_MADV_ZERO_MIN_APPLE_OS) \
+    || (PAS_PLATFORM(WATCHOS) && __WATCH_OS_VERSION_MIN_REQUIRED >= PAS_MADV_ZERO_MIN_APPLE_OS) \
+    || (PAS_PLATFORM(VISION) && __VISION_OS_VERSION_MIN_REQUIRED >= PAS_MADV_ZERO_MIN_APPLE_OS)
+#define PAS_PREFER_MADV_ZERO 1
+#else
+#define PAS_PREFER_MADV_ZERO 0
+#endif
+#else /* !PAS_OS(DARWIN) */
+/* No Apple OS floor applies here. */
+#define PAS_PREFER_MADV_ZERO 1
+#endif /* PAS_OS(DARWIN) */
+
 /* It is possible that MADV_ZERO is defined but still not supported by the
  * running OS. In this case, we check once to see if we get ENOSUP, and if
  * we thereafter short-circuit to the fallback (mmap), thus avoiding the
@@ -161,14 +234,44 @@ PAS_NEVER_INLINE size_t pas_page_malloc_alignment_shift_slow(void)
     return result;
 }
 
-static void*
-pas_page_malloc_try_map_pages(size_t size, bool may_contain_small_or_medium)
+#if PAS_ENABLE_MTE && PAS_OS(DARWIN)
+/* The logging is unreachable in builds where PAS_MTE_FEATURE_LOG_PAGE_ALLOC can't be enabled. */
+PAS_IGNORE_WARNINGS_BEGIN("unreachable-code")
+static void* try_map_pages_with_mte_tag_storage(size_t size)
 {
+    const vm_inherit_t child_process_inheritance = VM_INHERIT_DEFAULT;
+    const bool copy = false;
+    const vm_prot_t protections = VM_PROT_WRITE | VM_PROT_READ;
+    mach_vm_address_t result = 0;
+    kern_return_t vm_map_result;
+
+    vm_map_result = mach_vm_map(
+        mach_task_self(), &result, size, pas_page_malloc_alignment() - 1,
+        VM_FLAGS_ANYWHERE | PAS_VM_MTE | PAS_VM_TAG, MEMORY_OBJECT_NULL, 0, copy,
+        protections, protections, child_process_inheritance);
+    if (vm_map_result != KERN_SUCCESS) {
+        errno = 0; /* See the comment in pas_page_malloc_try_map_pages. */
+        if (PAS_MTE_FEATURE_ENABLED(PAS_MTE_FEATURE_LOG_PAGE_ALLOC))
+            printf("[MTE]\tFailed to map %zu bytes with VM_FLAGS_MTE.\n", size);
+        return NULL;
+    }
+
+    PAS_RECORD_STAT(page_alloc_counts, size, true);
+    if (PAS_MTE_FEATURE_ENABLED(PAS_MTE_FEATURE_LOG_PAGE_ALLOC))
+        printf("[MTE]\tMapped %zu bytes from %p to %p with VM_FLAGS_MTE.\n", size, (void*)result, (void*)(result + size));
+    return (void*)result;
+}
+PAS_IGNORE_WARNINGS_END
+#endif /* PAS_ENABLE_MTE && PAS_OS(DARWIN) */
+
+static void*
+pas_page_malloc_try_map_pages(size_t size, pas_memory_flavor flavor)
+{
+    PAS_ASSERT(pas_memory_flavor_libpas_can_map(flavor), flavor);
+
+    PAS_PROFILE(PAGE_ALLOCATION, size, pas_memory_flavor_needs_mte_tag_storage(flavor), PAS_VM_TAG);
 
 #if PAS_OS(WINDOWS)
-    PAS_PROFILE(PAGE_ALLOCATION, size, may_contain_small_or_medium, PAS_VM_TAG);
-    PAS_MTE_HANDLE(PAGE_ALLOCATION, size, may_contain_small_or_medium, PAS_VM_TAG);
-
     /*
      * PAS_STATS is not currently supported on Windows, so we do not currently
      * increment pas_stats_page_alloc_counts counters here. If that ever
@@ -180,8 +283,10 @@ pas_page_malloc_try_map_pages(size_t size, bool may_contain_small_or_medium)
 #else
     void* mmap_result = NULL;
 
-    PAS_PROFILE(PAGE_ALLOCATION, size, may_contain_small_or_medium, PAS_VM_TAG);
-    PAS_MTE_HANDLE(PAGE_ALLOCATION, size, may_contain_small_or_medium, PAS_VM_TAG);
+#if PAS_ENABLE_MTE && PAS_OS(DARWIN)
+    if (pas_mte_is_mte_enabled() && pas_memory_flavor_needs_mte_tag_storage(flavor))
+        return try_map_pages_with_mte_tag_storage(size);
+#endif
 
     mmap_result = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | PAS_NORESERVE, PAS_VM_TAG, 0);
     if (mmap_result == MAP_FAILED) {
@@ -191,7 +296,7 @@ pas_page_malloc_try_map_pages(size_t size, bool may_contain_small_or_medium)
                       do that explicitly. */
         return NULL;
     } else
-        PAS_RECORD_STAT(page_alloc_counts, size, may_contain_small_or_medium, false);
+        PAS_RECORD_STAT(page_alloc_counts, size, false);
 
 #if PAS_OS(LINUX)
     prctl(PR_SET_VMA, PR_SET_VMA_ANON_NAME, mmap_result, size, PAS_VM_TAG_NAME);
@@ -203,7 +308,7 @@ pas_page_malloc_try_map_pages(size_t size, bool may_contain_small_or_medium)
 
 pas_aligned_allocation_result
 pas_page_malloc_try_allocate_without_deallocating_padding(
-    size_t size, pas_alignment alignment, bool may_contain_small_or_medium)
+    size_t size, pas_alignment alignment, pas_memory_flavor flavor)
 {
     static const bool verbose = PAS_SHOULD_LOG(PAS_LOG_OTHER);
     
@@ -238,7 +343,7 @@ pas_page_malloc_try_allocate_without_deallocating_padding(
             return result;
     }
 
-    mmap_result = pas_page_malloc_try_map_pages(mapped_size, may_contain_small_or_medium);
+    mmap_result = pas_page_malloc_try_map_pages(mapped_size, flavor);
     if (!mmap_result)
         return result;
 
@@ -285,8 +390,23 @@ pas_page_malloc_try_allocate_without_deallocating_padding(
 }
 
 #if PAS_USE_MADV_ZERO
+static bool should_try_madv_zero(void)
+{
+    /* madvise preserves the range's tagged status; remapping does not. */
+    if (pas_mte_is_mte_enabled())
+        return true;
+    if (getenv("LibpasForceMadvZero"))
+        return true;
+    return PAS_PREFER_MADV_ZERO;
+}
+
 static void pas_page_malloc_zero_fill_latch_if_madv_zero_is_supported(void)
 {
+    if (!should_try_madv_zero()) {
+        madv_zero_supported = false;
+        return;
+    }
+
     /* It is possible that the MADV_ZERO macro is defined but that the kernel
      * does not actually support it. In this case we want to avoid calling madvise
      * since it will just return -1 every time, and so just short-circuit
@@ -310,8 +430,32 @@ static void pas_page_malloc_zero_fill_latch_if_madv_zero_is_supported(void)
 }
 #endif
 
-void pas_page_malloc_zero_fill(void* base, size_t size)
+#if PAS_ENABLE_MTE && PAS_OS(DARWIN)
+/* Remapping memory with mmap or mach_vm_map clears its tagged status unless we ask for tag storage
+   again, so memory that has MTE tag storage must be remapped with PAS_VM_MTE.
+   FIXME: use mach_vm_behavior_set instead rdar://160813532 */
+static void zero_fill_pages_with_mte_tag_storage(void* base, size_t size)
 {
+    const vm_inherit_t child_process_inheritance = VM_INHERIT_DEFAULT;
+    const bool copy = false;
+    mach_vm_address_t address = (mach_vm_address_t)base;
+    kern_return_t vm_map_result;
+
+    vm_map_result = mach_vm_map(
+        mach_task_self(), &address, size, 0,
+        VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE | PAS_VM_MTE | PAS_VM_TAG, MEMORY_OBJECT_NULL, 0, copy,
+        VM_PROT_DEFAULT, VM_PROT_ALL, child_process_inheritance);
+    if (vm_map_result != KERN_SUCCESS)
+        errno = 0;
+    PAS_ASSERT(vm_map_result == KERN_SUCCESS, vm_map_result);
+    PAS_ASSERT(address == (mach_vm_address_t)base, (uintptr_t)address, (uintptr_t)base);
+}
+#endif /* PAS_ENABLE_MTE && PAS_OS(DARWIN) */
+
+void pas_page_malloc_zero_fill(void* base, size_t size, pas_memory_flavor flavor)
+{
+    PAS_ASSERT(!pas_memory_flavor_client_owns_permissions(flavor), flavor);
+
 #if PAS_OS(WINDOWS)
     size_t page_size;
 
@@ -347,7 +491,12 @@ void pas_page_malloc_zero_fill(void* base, size_t size)
     PAS_UNUSED_PARAM(result);
 
     PAS_PROFILE(ZERO_FILL_PAGE, base, size, flags, tag);
-    PAS_MTE_HANDLE(ZERO_FILL_PAGE, base, size, flags, tag);
+#if PAS_ENABLE_MTE && PAS_OS(DARWIN)
+    if (PAS_USE_MTE && pas_memory_flavor_needs_mte_tag_storage(flavor)) {
+        zero_fill_pages_with_mte_tag_storage(base, size);
+        return;
+    }
+#endif
 #if PAS_OS(LINUX)
     result = madvise(base, size, MADV_DONTNEED);
     PAS_ASSERT(!result);
@@ -358,7 +507,7 @@ void pas_page_malloc_zero_fill(void* base, size_t size)
 #endif /* PAS_OS(WINDOWS) */
 }
 
-static void commit_impl(void* ptr, size_t size, bool do_mprotect, bool is_symmetric, pas_page_flags page_flags)
+static void commit_impl(void* ptr, size_t size, bool do_mprotect, bool is_symmetric, pas_memory_flavor flavor)
 {
     uintptr_t base_as_int;
     uintptr_t end_as_int;
@@ -375,7 +524,7 @@ static void commit_impl(void* ptr, size_t size, bool do_mprotect, bool is_symmet
     if (end_as_int == base_as_int)
         return;
 
-    if (PAS_MPROTECT_DECOMMITTED && do_mprotect && !pas_page_flags_client_owns_permissions(page_flags)) {
+    if (PAS_MPROTECT_DECOMMITTED && do_mprotect && !pas_memory_flavor_client_owns_permissions(flavor)) {
 #if PAS_OS(WINDOWS)
         PAS_ASSERT(virtual_alloc_with_retry(ptr, size, MEM_COMMIT, PAGE_READWRITE));
 #else
@@ -397,7 +546,7 @@ static void commit_impl(void* ptr, size_t size, bool do_mprotect, bool is_symmet
          * here - otherwise previously-executable pages come back as data pages
          * after each commit/decommit cycle.
          */
-        DWORD protection = pas_page_flags_is_executable(page_flags) ? PAGE_EXECUTE_READWRITE : PAGE_READWRITE;
+        DWORD protection = pas_memory_flavor_is_executable(flavor) ? PAGE_EXECUTE_READWRITE : PAGE_READWRITE;
         size_t totalSeen = 0;
         void *currentPtr = ptr;
         while (totalSeen < size) {
@@ -425,22 +574,22 @@ static void commit_impl(void* ptr, size_t size, bool do_mprotect, bool is_symmet
 #endif
 }
 
-void pas_page_malloc_commit(void* ptr, size_t size, pas_page_flags page_flags)
+void pas_page_malloc_commit(void* ptr, size_t size, pas_memory_flavor flavor)
 {
     static const bool do_mprotect = true;
     static const bool is_symmetric = !!PAS_USE_SYMMETRIC_PAGE_ALLOCATION;
-    commit_impl(ptr, size, do_mprotect, is_symmetric, page_flags);
+    commit_impl(ptr, size, do_mprotect, is_symmetric, flavor);
 }
 
-void pas_page_malloc_commit_without_mprotect(void* ptr, size_t size, bool is_symmetric, pas_page_flags page_flags)
+void pas_page_malloc_commit_without_mprotect(void* ptr, size_t size, bool is_symmetric, pas_memory_flavor flavor)
 {
     static const bool do_mprotect = false;
-    commit_impl(ptr, size, do_mprotect, is_symmetric, page_flags);
+    commit_impl(ptr, size, do_mprotect, is_symmetric, flavor);
 }
 
 static void decommit_impl(void* ptr, size_t size,
                           bool do_mprotect, bool is_symmetric,
-                          pas_page_flags page_flags)
+                          pas_memory_flavor flavor)
 {
     static const bool verbose = PAS_SHOULD_LOG(PAS_LOG_OTHER);
 
@@ -460,12 +609,12 @@ static void decommit_impl(void* ptr, size_t size,
     PAS_ASSERT(
         end_as_int == pas_round_down_to_power_of_2(end_as_int, pas_page_malloc_alignment()));
 
-    client_owns_permissions = pas_page_flags_client_owns_permissions(page_flags);
+    client_owns_permissions = pas_memory_flavor_client_owns_permissions(flavor);
 
 #if PAS_OS(DARWIN)
     PAS_ASSERT(!is_symmetric);
     if (pas_page_malloc_decommit_zero_fill && !client_owns_permissions)
-        pas_page_malloc_zero_fill(ptr, size);
+        pas_page_malloc_zero_fill(ptr, size, flavor);
     else
         PAS_SYSCALL(madvise(ptr, size, MADV_FREE_REUSABLE));
 #elif PAS_OS(FREEBSD)
@@ -537,17 +686,17 @@ static void decommit_impl(void* ptr, size_t size,
     }
 }
 
-void pas_page_malloc_decommit(void* ptr, size_t size, pas_page_flags page_flags)
+void pas_page_malloc_decommit(void* ptr, size_t size, pas_memory_flavor flavor)
 {
     static const bool do_mprotect = true;
     static const bool is_symmetric = !!PAS_USE_SYMMETRIC_PAGE_ALLOCATION;
-    decommit_impl(ptr, size, do_mprotect, is_symmetric, page_flags);
+    decommit_impl(ptr, size, do_mprotect, is_symmetric, flavor);
 }
 
-void pas_page_malloc_decommit_without_mprotect(void* ptr, size_t size, bool is_symmetric, pas_page_flags page_flags)
+void pas_page_malloc_decommit_without_mprotect(void* ptr, size_t size, bool is_symmetric, pas_memory_flavor flavor)
 {
     static const bool do_mprotect = false;
-    decommit_impl(ptr, size, do_mprotect, is_symmetric, page_flags);
+    decommit_impl(ptr, size, do_mprotect, is_symmetric, flavor);
 }
 
 void pas_page_malloc_deallocate(void* ptr, size_t size)

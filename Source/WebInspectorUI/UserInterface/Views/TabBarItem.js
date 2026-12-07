@@ -28,14 +28,25 @@ WI.TabBarItem = class TabBarItem
 {
     constructor(representedObject, image, displayName, title)
     {
+        // This class should not be instantiated directly. Create a concrete subclass instead.
+        console.assert(this.constructor !== WI.TabBarItem && this instanceof WI.TabBarItem, this);
+
+        console.assert(representedObject instanceof WI.TabContentView, representedObject);
+
         this._representedObject = representedObject || null;
         this._parentTabBar = null;
 
         this._element = document.createElement("div");
         this._element.classList.add(WI.TabBarItem.StyleClassName);
-        this._element.setAttribute("role", "tab");
         this._element.tabIndex = 0;
         this._element[WI.TabBarItem.ElementReferenceSymbol] = this;
+
+        if (this._representedObject) {
+            this._element.classList.add(this._representedObject.identifier);
+            this._element.setAttribute("role", "tab");
+            this._element.setAttribute("aria-selected", "false");
+        } else
+            this._element.setAttribute("role", "button");
 
         this._element.createChild("div", "flex-space");
 
@@ -67,10 +78,7 @@ WI.TabBarItem = class TabBarItem
     {
         this._element.classList.toggle("selected", selected);
 
-        if (selected)
-            this._element.setAttribute("aria-selected", "true");
-        else
-            this._element.removeAttribute("aria-selected");
+        this._element.setAttribute("aria-selected", selected ? "true" : "false");
     }
 
     get disabled()

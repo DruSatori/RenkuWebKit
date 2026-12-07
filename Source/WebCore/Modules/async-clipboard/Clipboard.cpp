@@ -51,6 +51,7 @@
 #include "SharedBuffer.h"
 #include "TaskSource.h"
 #include "WebContentReader.h"
+#include <wtf/Borrow.h>
 #include <wtf/CompletionHandler.h>
 #include <wtf/TZoneMallocInlines.h>
 
@@ -263,7 +264,7 @@ void Clipboard::getType(ClipboardItem& item, const String& type, Ref<DeferredPro
         return;
     }
 
-    if (type == "image/png"_s) {
+    if (type == "image/png"_s || type == imageSVGContentTypeAtom()) {
         ClipboardImageReader imageReader { frame->document(), type };
         activePasteboard().read(imageReader, itemIndex);
         auto imageBlob = imageReader.takeResult();
@@ -291,17 +292,6 @@ void Clipboard::getType(ClipboardItem& item, const String& type, Ref<DeferredPro
         WebContentMarkupReader markupReader { *frame };
         activePasteboard().read(markupReader, WebContentReadingPolicy::OnlyRichTextTypes, itemIndex);
         resultAsString = markupReader.takeMarkup();
-    }
-
-    if (type == imageSVGContentTypeAtom()) {
-        ClipboardImageReader imageReader { frame->document(), type };
-        activePasteboard().read(imageReader, itemIndex);
-        auto imageBlob = imageReader.takeResult();
-        if (updateSessionValidity() == SessionIsValid::Yes && imageBlob)
-            promise->resolve<IDLInterface<Blob>>(imageBlob.releaseNonNull());
-        else
-            promise->reject(ExceptionCode::NotAllowedError);
-        return;
     }
 
     // FIXME: Support reading custom data.
@@ -402,7 +392,7 @@ void Clipboard::ItemWriter::setData(std::optional<PasteboardCustomData>&& data, 
         return;
     }
 
-    m_dataToWrite[index] = WTF::move(data);
+    borrow(m_dataToWrite)[index] = WTF::move(data);
 }
 
 void Clipboard::ItemWriter::didSetAllData()
@@ -432,9 +422,8 @@ void Clipboard::ItemWriter::didSetAllData()
         return;
     }
 
-    Vector<PasteboardCustomData> customData;
-    customData.reserveInitialCapacity(dataToWrite.size());
-    for (auto data : dataToWrite) {
+    Vector<PasteboardCustomData> customData(ReserveCapacityTag { }, dataToWrite.size());
+    for (auto&& data : borrow(dataToWrite)) {
         if (!data) {
             reject();
             return;
@@ -456,14 +445,14 @@ void Clipboard::ItemWriter::didSetAllData()
             }
         }
 
-        customData.append(*data);
+        customData.append(WTF::move(*data));
     }
 
     m_pasteboard->writeCustomData(WTF::move(customData), PasteboardWriteType::AsyncClipboard);
     promise->resolve();
     m_promise = nullptr;
 
-    if (auto clipboard = std::exchange(m_clipboard, nullptr))
+    if (RefPtr clipboard = std::exchange(m_clipboard, nullptr))
         clipboard->didResolveOrReject(*this);
 }
 
@@ -472,7 +461,7 @@ void Clipboard::ItemWriter::reject()
     if (RefPtr promise = std::exchange(m_promise, nullptr))
         promise->reject(ExceptionCode::NotAllowedError);
 
-    if (auto clipboard = std::exchange(m_clipboard, nullptr))
+    if (RefPtr clipboard = std::exchange(m_clipboard, nullptr))
         clipboard->didResolveOrReject(*this);
 }
 

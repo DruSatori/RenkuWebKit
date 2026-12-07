@@ -113,7 +113,25 @@ MediaPlayerPrivateGStreamerMSE::~MediaPlayerPrivateGStreamerMSE()
 {
     GST_TRACE("destroying the player (%p)", this);
 
-    m_source.clear();
+    // We need to call tearDown() here instead of just relying that it will be called by the
+    // superclass because it will call the willSetPipelineToNull() overridden method. If we
+    // just relied in the call done by the superclass, the virtual method would already be
+    // deinitialized by C++ and the superclass willSetPipelineToNull() implementation would
+    // be called instead, defeating the purpose of the virtual method override.
+    // The second tearDown() call done by the superclass destructor is harmless, as there are
+    // a number of checks in place to avoid operating on empty attributes.
+    tearDown(true);
+}
+
+void MediaPlayerPrivateGStreamerMSE::willSetPipelineToNull()
+{
+    if (m_source) {
+        // Stop the source element first to ensure streaming threads are stopped before
+        // transitioning the pipeline to GST_STATE_NULL, avoiding decryptor hangs caused by
+        // HDCP related issues.
+        GST_DEBUG_OBJECT(m_pipeline.get(), "Reset source to READY before pipeline destruction");
+        gst_element_set_state(m_source.get(), GST_STATE_READY);
+    }
 }
 
 void MediaPlayerPrivateGStreamerMSE::load(const String&)
@@ -127,7 +145,7 @@ void MediaPlayerPrivateGStreamerMSE::load(const String&)
 void MediaPlayerPrivateGStreamerMSE::load(const URL& url, const LoadOptions&, MediaSourcePrivateClient& mediaSource)
 {
     auto urlString = makeString("mediasource"_s, url.string().isEmpty() ? "blob://"_s : url.string());
-    GST_DEBUG("Loading %s", urlString.ascii().data());
+    GST_DEBUG("Loading %s", makeLossyASCIICString(urlString).data());
     if (RefPtr mediaSourcePrivate = downcast<MediaSourcePrivateGStreamer>(mediaSource.mediaSourcePrivate())) {
         mediaSourcePrivate->setPlayer(this);
         m_mediaSourcePrivate = WTF::move(mediaSourcePrivate);
@@ -239,7 +257,7 @@ Ref<MediaTimePromise> MediaPlayerPrivateGStreamerMSE::seekToTarget(const SeekTar
     if (!m_pipeline)
         rebuildPipeline();
 
-    GST_INFO_OBJECT(pipeline(), "Requested seek to %s", target.time.toString().utf8().data());
+    GST_INFO_OBJECT(pipeline(), "Requested seek to %s", makeUTF8CString(target.time.toString()));
     if (!doSeek(target, m_playbackRate))
         m_seekPromise->reject(PlatformMediaError::Cancelled);
     return *m_seekPromise;
@@ -324,15 +342,7 @@ bool MediaPlayerPrivateGStreamerMSE::doSeek(const SeekTarget& target, float rate
         if (player && !hasVideo() && m_audioSink) {
             gboolean audioSinkPerformsAsyncStateChanges = true;
 
-            GRefPtr<GstElement> sink = m_audioSink;
-            while (GST_IS_BIN(sink.get())) {
-                GUniquePtr<GstIterator> iter(gst_bin_iterate_sinks(GST_BIN_CAST(sink.get())));
-                GValue value = G_VALUE_INIT;
-                auto result = gst_iterator_next(iter.get(), &value);
-                ASSERT_UNUSED(result, result == GST_ITERATOR_OK);
-                sink = GST_ELEMENT(g_value_get_object(&value));
-                g_value_unset(&value);
-            }
+            auto sink = gstElementFindInnermostSink(m_audioSink.get());
             if (gstObjectHasProperty(sink.get(), "async"))
                 g_object_get(sink.get(), "async", &audioSinkPerformsAsyncStateChanges, nullptr);
             if (!audioSinkPerformsAsyncStateChanges) {
@@ -425,13 +435,16 @@ void MediaPlayerPrivateGStreamerMSE::mediaSourceHasRetrievedAllData()
 void MediaPlayerPrivateGStreamerMSE::didPreroll()
 {
     ASSERT(GST_STATE(m_pipeline.get()) >= GST_STATE_PAUSED);
+
+    updateVideoSinkStatistics();
+
     // There are three circumstances in which a preroll can occur:
     // a) At the begining of playback. This is the point where we propagate >=HaveCurrentData to the player.
     // b) At the end of a seek. We emit the "seeked" event as well.
     // c) At the end of a flush (forced quality change). These should not produce either of these outcomes.
     // We identify (a) and (b) by setting m_isWaitingForPreroll = true at the initialization of the player and
     // at the beginning of a seek.
-    GST_DEBUG_OBJECT(pipeline(), "Pipeline prerolled. currentMediaTime = %s", currentTime().toString().utf8().data());
+    GST_DEBUG_OBJECT(pipeline(), "Pipeline prerolled. currentMediaTime = %s", makeUTF8CString(currentTime().toString()));
     if (!m_isWaitingForPreroll) {
         GST_DEBUG_OBJECT(pipeline(), "Preroll was consequence of a flush, nothing to do at this level.");
         return;
@@ -446,7 +459,7 @@ void MediaPlayerPrivateGStreamerMSE::didPreroll()
         m_isSeeking = false;
         m_canFallBackToLastFinishedSeekPosition = true;
         invalidateCachedPosition();
-        GST_DEBUG("Seek complete because of preroll. currentMediaTime = %s", currentTime().toString().utf8().data());
+        GST_DEBUG("Seek complete because of preroll. currentMediaTime = %s", makeUTF8CString(currentTime().toString()));
         if (auto seekPromise = std::exchange(m_seekPromise, std::nullopt))
             seekPromise->resolve(currentTime());
     }
@@ -456,18 +469,19 @@ void MediaPlayerPrivateGStreamerMSE::didPreroll()
 
 void MediaPlayerPrivateGStreamerMSE::didEnd()
 {
+    bool wasSeeking = m_isSeeking;
     MediaPlayerPrivateGStreamer::didEnd();
+    // A seek sent just before EOS, or the loop seek sent from within didEnd(), still needs this pipeline.
+    if (wasSeeking || m_isSeeking)
+        return;
     tearDown(false);
 }
 
 const PlatformTimeRanges& MediaPlayerPrivateGStreamerMSE::buffered() const
 {
-    if (!m_source)
-        return PlatformTimeRanges::emptyRanges();
-
-    // When a MediaSource object is in use, the HTMLMediaElement retrieves the buffered ranges
-    // directly from it rather than from the MediaPlayer / MediaPlayerPrivate.
-    ASSERT_NOT_REACHED();
+    // While a MediaSource is attached, the HTMLMediaElement retrieves the buffered ranges directly
+    // from it rather than from the MediaPlayer. This can still be reached after the MediaSource has
+    // been detached (for example after a fatal media error) and before the player is destroyed.
     return PlatformTimeRanges::emptyRanges();
 }
 
@@ -522,7 +536,7 @@ bool MediaPlayerPrivateGStreamerMSE::isTimeBuffered(const MediaTime &time) const
 {
 
     bool result = m_mediaSourcePrivate && m_mediaSourcePrivate->buffered().contain(time);
-    GST_DEBUG("Time %s buffered? %s", toString(time).utf8().data(), boolForPrinting(result));
+    GST_DEBUG("Time %s buffered? %s", makeUTF8CString(toString(time)), boolForPrinting(result));
     return result;
 }
 
@@ -533,7 +547,7 @@ void MediaPlayerPrivateGStreamerMSE::durationChanged()
     MediaTime previousDuration = m_mediaTimeDuration;
     m_mediaTimeDuration = m_mediaSourcePrivate ? m_mediaSourcePrivate->duration() : MediaTime::invalidTime();
 
-    GST_TRACE("previous=%s, new=%s", toString(previousDuration).utf8().data(), toString(m_mediaTimeDuration).utf8().data());
+    GST_TRACE("previous=%s, new=%s", makeUTF8CString(toString(previousDuration)), makeUTF8CString(toString(m_mediaTimeDuration)));
 
     // Avoid emiting durationchanged in the case where the previous duration was 0 because that case is already handled
     // by the HTMLMediaElement.
@@ -566,11 +580,8 @@ void MediaPlayerPrivateGStreamerMSE::startSource(const Vector<RefPtr<MediaSource
 
 void MediaPlayerPrivateGStreamerMSE::emitStreams(const Vector<RefPtr<MediaSourceTrackGStreamer>>& tracks)
 {
-    Vector<RefPtr<MediaSourceTrackGStreamer>> uniqueTracks;
-    Vector<RefPtr<MediaSourceTrackGStreamer>> playbackTracks;
-
-    uniqueTracks.reserveInitialCapacity(tracks.size());
-    playbackTracks.reserveInitialCapacity(tracks.size());
+    Vector<RefPtr<MediaSourceTrackGStreamer>> uniqueTracks(ReserveCapacityTag { }, tracks.size());
+    Vector<RefPtr<MediaSourceTrackGStreamer>> playbackTracks(ReserveCapacityTag { }, tracks.size());
 
     for (const auto& track : tracks) {
         if (!uniqueTracks.containsIf([&track](const auto& current) { return track->id() == current->id(); })) {
@@ -603,7 +614,23 @@ void MediaPlayerPrivateGStreamerMSE::rebuildPipeline()
 
     GST_DEBUG("Re-building the pipeline");
     m_isEndReached = false;
+
+    {
+        DataMutexLocker<VideoSinkStats> videoSinkStats { m_videoSinkStatsDataMutex };
+        GST_DEBUG("Disabling videosink stats resetting on load()");
+        videoSinkStats->isResetAllowed = false;
+    }
+
+    // This isn't a regular load(). In this specific case, the stats shouldn't be reset, since we're
+    // technically still playing the same video from the perspective of the webpage.
     MediaPlayerPrivateGStreamer::load(m_url.string());
+
+    {
+        DataMutexLocker<VideoSinkStats> videoSinkStats { m_videoSinkStatsDataMutex };
+        GST_DEBUG("Reenabling videosink stats resetting on load()");
+        videoSinkStats->isResetAllowed = true;
+    }
+
     changePipelineState(GST_STATE_PAUSED);
 }
 
@@ -621,22 +648,20 @@ MediaPlayer::SupportsType MediaPlayerPrivateGStreamerMSE::supportsType(const Med
     if (!ensureGStreamerInitialized())
         return result;
 
-    auto containerType = parameters.type.containerType();
-
     // YouTube TV provides empty types for some videos and we want to be selected as best media engine for them.
-    if (containerType.isEmpty()) {
+    if (!parameters.type) {
         result = MediaPlayer::SupportsType::MayBeSupported;
-        GST_DEBUG("mime-type \"%s\" supported: %s", parameters.type.raw().utf8().data(), convertEnumerationToString(result).utf8().data());
+        GST_DEBUG("Empty mime-type supported: %s", makeUTF8CString(convertEnumerationToString(result)));
         return result;
     }
 
     registerWebKitGStreamerElements();
 
-    GST_DEBUG("Checking mime-type \"%s\"", parameters.type.raw().utf8().data());
+    GST_DEBUG("Checking mime-type \"%s\"", makeUTF8CString(parameters.type->serialize()));
     auto& gstRegistryScanner = GStreamerRegistryScannerMSE::singleton();
-    result = gstRegistryScanner.isContentTypeSupported(GStreamerRegistryScanner::Configuration::Decoding, parameters.type, parameters.contentTypesRequiringHardwareSupport);
+    result = gstRegistryScanner.isMIMETypeSupported(GStreamerRegistryScanner::Configuration::Decoding, *parameters.type, parameters.contentTypesRequiringHardwareSupport);
 
-    GST_DEBUG("Supported: %s", convertEnumerationToString(result).utf8().data());
+    GST_DEBUG("Supported: %s", makeUTF8CString(convertEnumerationToString(result)));
     return result;
 }
 
@@ -681,6 +706,13 @@ void MediaPlayerPrivateGStreamerMSE::characteristicsFromMediaSourceChanged()
     assertIsMainThread();
     if (RefPtr player = m_player.get())
         player->characteristicChanged();
+}
+
+void MediaPlayerPrivateGStreamerMSE::seekableRangesFromMediaSourceChanged()
+{
+    assertIsMainThread();
+    if (RefPtr player = m_player.get())
+        player->seekableTimeRangesChanged();
 }
 
 #undef GST_CAT_DEFAULT

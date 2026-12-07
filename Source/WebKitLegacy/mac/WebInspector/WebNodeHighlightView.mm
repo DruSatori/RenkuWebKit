@@ -32,6 +32,7 @@
 #import <WebCore/GraphicsContextCG.h>
 #import <WebCore/PageInspectorController.h>
 #import <wtf/Assertions.h>
+#import <wtf/Borrow.h>
 
 #if PLATFORM(IOS_FAMILY)
 #import <CoreGraphics/CoreGraphics.h>
@@ -47,22 +48,21 @@
 #if PLATFORM(IOS_FAMILY)
 - (void)_removeAllLayers
 {
-    for (CAShapeLayer *layer in _layers)
-        [layer removeFromSuperlayer];
+    [_layers makeObjectsPerformSelector:@selector(removeFromSuperlayer)];
     [_layers removeAllObjects];
 }
 #endif
 
 - (id)initWithWebNodeHighlight:(WebNodeHighlight *)webNodeHighlight
 {
-    self = [self initWithFrame:NSZeroRect];
+    self = [self initWithFrame:CGRectZero];
     if (!self)
         return nil;
 
-    _webNodeHighlight = [webNodeHighlight retain];
+    _webNodeHighlight = webNodeHighlight;
 
 #if PLATFORM(IOS_FAMILY)
-    _layers = [[NSMutableArray alloc] init];
+    _layers = adoptNS([[NSMutableArray alloc] init]);
 #endif
 
     return self;
@@ -73,14 +73,12 @@
     [self detachFromWebNodeHighlight];
 #if PLATFORM(IOS_FAMILY)
     [self _removeAllLayers];
-    [_layers release];
 #endif
     [super dealloc];
 }
 
 - (void)detachFromWebNodeHighlight
 {
-    [_webNodeHighlight release];
     _webNodeHighlight = nil;
 }
 
@@ -97,8 +95,9 @@
 
         ASSERT([[NSGraphicsContext currentContext] isFlipped]);
 
-        WebCore::GraphicsContextCG context([[NSGraphicsContext currentContext] CGContext]);
-        if (CheckedPtr controller = [_webNodeHighlight inspectorController].get())
+        RetainPtr cgContext = [[NSGraphicsContext currentContext] CGContext];
+        WebCore::GraphicsContextCG context(cgContext);
+        if (CheckedPtr controller = [protect(_webNodeHighlight) inspectorController].get())
             controller->drawHighlight(context);
         [NSGraphicsContext restoreGraphicsState];
     }
@@ -310,22 +309,23 @@ static void layerPath(CAShapeLayer *layer, const FloatQuad& outerQuad)
     for (NSUInteger i = 0; i < numLayers; ++i) {
         CAShapeLayer *layer = [_layers objectAtIndex:i];
         layer.fillColor = contentColor.get();
-        layerPath(layer, highlight->quads[i]);
+        layerPath(layer, borrow(highlight->quads)[i]);
     }
 }
 
 - (void)layoutSublayers:(CALayer *)parentLayer
 {
-    if (!_webNodeHighlight)
+    RetainPtr webNodeHighlight = _webNodeHighlight;
+    if (!webNodeHighlight)
         return;
 
     WebThreadLock();
 
-    if (![_webNodeHighlight inspectorController])
+    if (![webNodeHighlight inspectorController])
         return;
 
     InspectorOverlay::Highlight h;
-    [_webNodeHighlight inspectorController]->getHighlight(h, InspectorOverlay::CoordinateSystem::View);
+    protect([webNodeHighlight inspectorController].get())->getHighlight(h, InspectorOverlay::CoordinateSystem::View);
 
     if (h.type == InspectorOverlay::Highlight::Type::Node)
         [self _layoutForNodeHighlight:&h parent:parentLayer];

@@ -69,13 +69,13 @@ protected:
     void setSupportedPresets(Vector<VideoPresetData>&&);
     virtual const Vector<VideoPreset>& presets();
 
-    bool NODELETE frameRateRangeIncludesRate(const FrameRateRange&, double);
+    NODELETE bool frameRateRangeIncludesRate(const FrameRateRange&, double);
 
     void updateCapabilities(RealtimeMediaSourceCapabilities&);
 
     void dispatchVideoFrameToObservers(VideoFrame&, VideoFrameTimeMetadata);
 
-    static std::span<const IntSize> NODELETE standardVideoSizes();
+    NODELETE static std::span<const IntSize> standardVideoSizes();
 
     virtual Ref<TakePhotoNativePromise> takePhotoInternal(PhotoSettings&&);
     bool mutedForPhotoCapture() const { return m_mutedForPhotoCapture; }
@@ -95,12 +95,11 @@ private:
     std::optional<CaptureSizeFrameRateAndZoom> bestSupportedSizeFrameRateAndZoom(const VideoPresetConstraints&, TryPreservingSize = TryPreservingSize::Yes);
     std::optional<CaptureSizeFrameRateAndZoom> bestSupportedSizeFrameRateAndZoomConsideringObservers(const VideoPresetConstraints&);
 
-    bool NODELETE presetSupportsFrameRate(const VideoPreset&, double);
-    bool NODELETE presetSupportsZoom(const VideoPreset&, double);
+    NODELETE bool presetSupportsFrameRate(const VideoPreset&, double);
+    NODELETE bool presetSupportsZoom(const VideoPreset&, double);
 
     void setSizeFrameRateAndZoomForPhoto(CaptureSizeFrameRateAndZoom&&);
     Ref<TakePhotoNativePromise> takePhoto(PhotoSettings&&) final;
-    bool isPowerEfficient() const final;
 
     void orientationChanged(IntDegrees) override;
 

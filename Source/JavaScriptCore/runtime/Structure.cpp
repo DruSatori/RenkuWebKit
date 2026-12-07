@@ -45,7 +45,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 namespace JSC {
 
 template<typename DetailsFunc>
-void Structure::checkOffsetConsistency(PropertyTable* propertyTable, const DetailsFunc& detailsFunc) const
+void Structure::checkOffsetConsistency(PropertyTable* propertyTable, NOESCAPE const DetailsFunc& detailsFunc) const
 {
     // We cannot reliably assert things about the property table in the concurrent
     // compilation thread. It is possible for the table to be stolen and then have
@@ -79,7 +79,7 @@ void Structure::checkOffsetConsistency(PropertyTable* propertyTable, const Detai
 }
 
 #if DUMP_STRUCTURE_ID_STATISTICS
-static UncheckedKeyHashSet<Structure*>& liveStructureSet = *(new UncheckedKeyHashSet<Structure*>);
+static HashSet<Structure*>& liveStructureSet = *(new HashSet<Structure*>);
 #endif
 
 inline void StructureTransitionTable::setSingleTransition(VM& vm, JSCell* owner, Structure* structure)
@@ -341,6 +341,9 @@ Structure::Structure(VM& vm, StructureVariant variant, Structure* previous)
     setDictionaryKind(previous->dictionaryKind());
     setIsPinnedPropertyTable(false);
     setHasBeenFlattenedBefore(previous->hasBeenFlattenedBefore());
+    setGrewPastTransitionLimitThroughPutById(previous->grewPastTransitionLimitThroughPutById());
+    m_keyedAddsPastTransitionLimit = previous->m_keyedAddsPastTransitionLimit;
+    setPrototypeReflattenCount(previous->prototypeReflattenCount());
     setHasAnyKindOfGetterSetterProperties(previous->hasAnyKindOfGetterSetterProperties());
     setHasReadOnlyOrGetterSetterPropertiesExcludingProto(previous->hasReadOnlyOrGetterSetterPropertiesExcludingProto());
     setHasNonEnumerableProperties(previous->hasNonEnumerableProperties());
@@ -412,7 +415,7 @@ Structure* Structure::create(PolyProtoTag, VM& vm, JSGlobalObject* globalObject,
 
     unsigned oldOutOfLineCapacity = result->outOfLineCapacity();
     result->addPropertyWithoutTransition(
-        vm, vm.propertyNames->builtinNames().polyProtoName(), static_cast<unsigned>(PropertyAttribute::DontEnum),
+        vm, Identifiers::polyProtoPrivateName(), static_cast<unsigned>(PropertyAttribute::DontEnum),
         [&] (const GCSafeConcurrentJSLocker&, PropertyOffset offset, PropertyOffset newMaxOffset) {
             RELEASE_ASSERT(Structure::outOfLineCapacity(newMaxOffset) == oldOutOfLineCapacity);
             RELEASE_ASSERT(offset == knownPolyProtoOffset);
@@ -583,6 +586,12 @@ Structure* Structure::addNewPropertyTransition(VM& vm, Structure* structure, Pro
     }
     
     Structure* transition = Structure::create(vm, structure, deferred);
+    if (structure->transitionCountEstimate() >= s_maxTransitionLength) {
+        if (context == PutPropertySlot::PutById)
+            transition->setGrewPastTransitionLimitThroughPutById(true);
+        else if (structure->grewPastTransitionLimitThroughPutById())
+            ++transition->m_keyedAddsPastTransitionLimit;
+    }
 
     transition->m_cachedPrototypeChain.setMayBeNull(vm, transition, structure->m_cachedPrototypeChain.get());
     
@@ -952,9 +961,12 @@ Structure* Structure::nonPropertyTransitionSlow(VM& vm, Structure* structure, Tr
     if (preventsExtensions(transitionKind))
         transition->setDidPreventExtensions(true);
 
-    if (transitionKind == TransitionKind::BecomePrototype)
+    if (transitionKind == TransitionKind::BecomePrototype) {
         transition->setMayBePrototype(true);
-    
+        // Allow one more flattening, since inline caches give up on every access that goes through a dictionary prototype.
+        transition->setHasBeenFlattenedBefore(false);
+    }
+
     if (setsDontDeleteOnAllProperties(transitionKind) || setsReadOnlyOnNonAccessorProperties(transitionKind)) {
         // We pin the property table on transitions that do wholesale editing of the property
         // table, since our logic for walking the property transition chain to rematerialize the
@@ -1029,6 +1041,11 @@ Structure* Structure::flattenDictionaryStructure(VM& vm, JSObject* object)
     ASSERT(isDictionary());
     ASSERT(object->structure() == this);
 
+    // Must outlive cellLocker. The collection this defers until scope exit would otherwise run
+    // while the cell lock is held, and the collector takes that same cell lock to scan an array
+    // storage butterfly, so it would deadlock against us.
+    DeferGC deferGC(vm);
+
     Locker<JSCellLock> cellLocker(NoLockingNecessary);
 
     PropertyTable* table = nullptr;
@@ -1047,7 +1064,7 @@ Structure* Structure::flattenDictionaryStructure(VM& vm, JSObject* object)
     if (beforeOutOfLineCapacity != afterOutOfLineCapacity)
         cellLocker = Locker { object->cellLock() };
 
-    GCSafeConcurrentJSLocker locker(m_lock, vm);
+    ConcurrentJSLocker locker(m_lock);
 
     object->setStructureIDDirectly(id().nuke());
     WTF::storeStoreFence();
@@ -1074,7 +1091,7 @@ Structure* Structure::flattenDictionaryStructure(VM& vm, JSObject* object)
             (inlineCapacity() - inlineSize()) * sizeof(EncodedJSValue));
 
         if (Butterfly* butterfly = object->butterfly()) {
-            size_t preCapacity = butterfly->indexingHeader()->preCapacity(this);
+            size_t preCapacity = butterfly->preCapacity(this);
             void* base = butterfly->base(preCapacity, beforeOutOfLineCapacity);
             void* startOfPropertyStorageSlots = reinterpret_cast<EncodedJSValue*>(base) + preCapacity;
             gcSafeZeroMemory(static_cast<JSValue*>(startOfPropertyStorageSlots), (beforeOutOfLineCapacity - outOfLineSize()) * sizeof(EncodedJSValue));
@@ -1083,6 +1100,8 @@ Structure* Structure::flattenDictionaryStructure(VM& vm, JSObject* object)
     }
 
     setDictionaryKind(NoneDictionaryKind);
+    if (hasBeenFlattenedBefore())
+        setPrototypeReflattenCount(std::min<unsigned>(prototypeReflattenCount() + 1, s_prototypeReflattenCountMask));
     setHasBeenFlattenedBefore(true);
 
     ASSERT(this->outOfLineCapacity() == afterOutOfLineCapacity);
@@ -1177,8 +1196,8 @@ void Structure::didReplacePropertySlow(PropertyOffset offset)
 void Structure::startWatchingInternalProperties(VM& vm)
 {
     if (!isUncacheableDictionary()) {
-        startWatchingPropertyForReplacements(vm, vm.propertyNames->toString);
-        startWatchingPropertyForReplacements(vm, vm.propertyNames->valueOf);
+        startWatchingPropertyForReplacements(vm, Identifiers::toStringAtom());
+        startWatchingPropertyForReplacements(vm, Identifiers::valueOfAtom());
     }
     setDidWatchInternalProperties(true);
 }
@@ -1428,7 +1447,7 @@ void Structure::visitChildrenImpl(JSCell* cell, Visitor& visitor)
         // NOTE: This can interleave in pin(), in which case it may see a null property table.
         // That's fine, because then the barrier will fire and we will scan this again.
         visitor.append(thisObject->m_propertyTableUnsafe);
-    } else if (visitor.vm().isAnalyzingHeap())
+    } else if (visitor.isAnalyzingHeap())
         visitor.append(thisObject->m_propertyTableUnsafe);
     else if (thisObject->m_propertyTableUnsafe)
         thisObject->m_propertyTableUnsafe.clear();
@@ -1450,7 +1469,7 @@ void Structure::visitChildrenImpl(JSCell* cell, Visitor& visitor)
     }
 
     // Mark only in non Full collection. In full collection, we handle it as a weak-link.
-    if (!(visitor.heap()->collectionScope() == CollectionScope::Full)) {
+    if (visitor.collectionScope() != CollectionScope::Full) {
         if (auto* transition = thisObject->m_transitionTable.trySingleTransition())
             visitor.appendUnbarriered(transition);
     }
@@ -1583,7 +1602,7 @@ void Structure::dumpInContext(PrintStream& out, DumpContext* context) const
         dump(out);
 }
 
-void Structure::dumpBrief(PrintStream& out, const CString& string) const
+void Structure::dumpBrief(PrintStream& out, const ASCIICString& string) const
 {
     out.print("%", string, ":", classInfoForCells()->className);
     if (indexingType() & IndexingShapeMask)

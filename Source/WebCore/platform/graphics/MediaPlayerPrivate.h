@@ -54,7 +54,7 @@ enum class MediaPlaybackTargetType : uint8_t;
 // virtual ref()/deref() methods. See NullMediaPlayerPrivate for an example.
 class MediaPlayerPrivateInterface : public AbstractRefCounted {
 public:
-    WEBCORE_EXPORT MediaPlayerPrivateInterface();
+    NODELETE WEBCORE_EXPORT MediaPlayerPrivateInterface();
     WEBCORE_EXPORT virtual ~MediaPlayerPrivateInterface();
 
     virtual constexpr MediaPlayerType mediaPlayerType() const = 0;
@@ -67,6 +67,7 @@ public:
     virtual void load(const URL&, const LoadOptions&, MediaSourcePrivateClient&) = 0;
     virtual void readyStateFromMediaSourceChanged() { }
     virtual void characteristicsFromMediaSourceChanged() { }
+    virtual void seekableRangesFromMediaSourceChanged() { }
 #endif
 #if ENABLE(MEDIA_STREAM)
     virtual void load(MediaStreamPrivate&) = 0;
@@ -85,7 +86,7 @@ public:
     }
 
     virtual void prepareToPlay() { }
-    virtual PlatformLayer* platformLayer() const { return nullptr; }
+    virtual PlatformLayer* platformLayer() { return nullptr; }
 
 #if ENABLE(VIDEO_PRESENTATION_MODE)
     virtual RetainPtr<PlatformLayer> createVideoFullscreenLayer() { return nullptr; }
@@ -105,8 +106,6 @@ public:
 
 #if PLATFORM(IOS_FAMILY)
     virtual NSArray *timedMetadata() const { return nil; }
-    virtual String accessLog() const { return emptyString(); }
-    virtual String errorLog() const { return emptyString(); }
 #endif
     virtual long platformErrorCode() const { return 0; }
 
@@ -212,7 +211,7 @@ public:
     WEBCORE_EXPORT virtual RefPtr<ShareableBitmap> bitmapImageForCurrentTimeSync();
     using BitmapImagePromise = MediaPlayer::BitmapImagePromise;
     WEBCORE_EXPORT virtual Ref<BitmapImagePromise> bitmapImageForCurrentTime();
-    virtual DestinationColorSpace colorSpace() = 0;
+    virtual ColorSpace colorSpace() = 0;
     virtual bool shouldGetNativeImageForCanvasDrawing() const { return true; }
 
     virtual void setShouldDisableHDR(bool) { }
@@ -220,6 +219,7 @@ public:
     virtual void setPreload(MediaPlayer::Preload) { }
 
     virtual bool hasAvailableVideoFrame() const { return readyState() >= MediaPlayer::ReadyState::HaveCurrentData; }
+    virtual bool videoFrameHasAlpha() const { return false; }
 
 #if ENABLE(WIRELESS_PLAYBACK_TARGET)
 

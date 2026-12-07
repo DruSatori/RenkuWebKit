@@ -27,6 +27,7 @@
 
 #include "ArgumentCoders.h"
 #include <optional>
+#include <wtf/Borrow.h>
 #include <wtf/Forward.h>
 #include <wtf/StdLibExtras.h>
 #include <wtf/URL.h>
@@ -73,7 +74,7 @@ template<typename T, size_t inlineCapacity, typename OverflowHandler, size_t min
     {
         encoder << static_cast<uint64_t>(vector.size());
         for (size_t i = 0; i < vector.size(); ++i)
-            encoder << vector[i];
+            encoder << borrow(vector)[i];
     }
     template<typename Decoder> static std::optional<Vector<T, inlineCapacity, OverflowHandler, minCapacity>> decode(Decoder& decoder)
     {
@@ -97,7 +98,7 @@ template<typename T, size_t inlineCapacity, typename OverflowHandler, size_t min
 
 template<typename T> struct Coder<T, typename std::enable_if_t<std::is_enum_v<T>>> : public IPC::ArgumentCoder<T> { };
 template<typename T> struct Coder<std::optional<T>> : public IPC::ArgumentCoder<std::optional<T>> { };
-template<typename ValueType, typename ErrorType> struct Coder<Expected<ValueType, ErrorType>> : IPC::ArgumentCoder<Expected<ValueType, ErrorType>> { };
+template<typename ValueType, typename ErrorType> struct Coder<std::expected<ValueType, ErrorType>> : IPC::ArgumentCoder<std::expected<ValueType, ErrorType>> { };
 template<typename... Elements> struct Coder<std::tuple<Elements...>> : public IPC::ArgumentCoder<std::tuple<Elements...>> { };
 
 #define DECLARE_CODER(class) \

@@ -35,7 +35,7 @@
 #include "B3ValueInlines.h"
 #include "CCallHelpers.h"
 
-namespace JSC { namespace B3 { namespace Air {
+namespace JSC::B3::Air {
 
 bool PatchCustom::isValidForm(Inst& inst)
 {
@@ -148,7 +148,7 @@ bool ShuffleCustom::isValidForm(Inst& inst)
     // - Closed loops. These loops consist of nodes that have one successor and one predecessor, so
     //   there is no way to "get into" the loop from outside of it. These can be executed using swaps
     //   or by saving one of the Args to a scratch register and executing it as a shift.
-    UncheckedKeyHashSet<Arg> dsts;
+    HashSet<Arg> dsts;
 
     for (unsigned i = 0; i < inst.args().size(); ++i) {
         Arg arg = inst.args()[i];
@@ -256,7 +256,7 @@ MacroAssembler::Jump WasmBoundsCheckCustom::generate(Inst& inst, CCallHelpers& j
     return MacroAssembler::Jump();
 }
 
-} } } // namespace JSC::B3::Air
+} // namespace JSC::B3::Air
 
 #endif // ENABLE(B3_JIT)
 

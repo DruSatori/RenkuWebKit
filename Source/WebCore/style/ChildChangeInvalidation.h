@@ -31,8 +31,7 @@
 #include "StyleScope.h"
 #include <wtf/HashSet.h>
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 class ChildChangeInvalidation {
 public:
@@ -52,14 +51,14 @@ private:
     void invalidateForChangedElement(Element&, MatchingHasSelectors&, ChangedElementRelation);
     void invalidateForHasSiblings(MatchingHasSelectors&, MutationPhase);
 
-    bool emptyStateMayChange() const;
+    NODELETE bool emptyStateMayChange() const;
 
-    template<typename Function> void traverseRemovedElements(Function&&);
-    template<typename Function> void traverseAddedElements(Function&&);
+    template<typename Function> void traverseRemovedElements(NOESCAPE const Function&);
+    template<typename Function> void traverseAddedElements(NOESCAPE const Function&);
 
     Element& parentElement() { return *m_parentElement; }
 
-    RefPtr<Element> m_parentElement;
+    const RefPtr<Element> m_parentElement;
     const ContainerNode::ChildChange& m_childChange;
 
     const bool m_isEnabled;
@@ -95,5 +94,4 @@ inline ChildChangeInvalidation::~ChildChangeInvalidation()
     invalidateAfterChange();
 }
 
-}
 }

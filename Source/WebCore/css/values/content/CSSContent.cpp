@@ -28,8 +28,7 @@
 #include "CSSValueTypes+DeprecatedCSSOMValueCreation.h"
 #include "DeprecatedCSSOMPrimitiveValue.h"
 
-namespace WebCore {
-namespace CSS {
+namespace WebCore::CSS {
 
 // MARK: - Serialization
 
@@ -37,9 +36,12 @@ static std::optional<CounterStyle> counterStyleForSerialization(const CounterSty
 {
     return WTF::switchOn(style.identifier,
         [&](const CSS::Keyword& predefinedKeyword) -> std::optional<CounterStyle> {
-            return predefinedKeyword.value != CSSValueDecimal ? std::make_optional(style) : std::nullopt;
+            return predefinedKeyword.value != CSSValueID::Decimal ? std::make_optional(style) : std::nullopt;
         },
         [&](const CSS::CustomIdent&) -> std::optional<CounterStyle> {
+            return style;
+        },
+        [&](const CSS::SymbolsFunction&) -> std::optional<CounterStyle> {
             return style;
         }
     );
@@ -74,11 +76,6 @@ Ref<DeprecatedCSSOMValue> DeprecatedCSSOMValueCreation<ContentCountersFunction>:
     return DeprecatedCSSOMPrimitiveValue::create(ContentCountersFunctionWrapper { value }, owner);
 }
 
-Ref<DeprecatedCSSOMValue> DeprecatedCSSOMValueCreation<ContentLegacyAttrFunction>::operator()(CSSValuePool&, CSSStyleDeclaration& owner, const ContentLegacyAttrFunction& value)
-{
-    return DeprecatedCSSOMPrimitiveValue::create(ContentLegacyAttrFunctionWrapper { value }, owner);
-}
-
 Ref<DeprecatedCSSOMValue> DeprecatedCSSOMValueCreation<Content::Data>::operator()(CSSValuePool& pool, CSSStyleDeclaration& owner, const Content::Data& value)
 {
     if (!value.alt)
@@ -93,5 +90,4 @@ Ref<DeprecatedCSSOMValue> DeprecatedCSSOMValueCreation<Content::Data>::operator(
     );
 }
 
-} // namespace CSS
-} // namespace WebCore
+} // namespace WebCore::CSS

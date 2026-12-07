@@ -25,28 +25,30 @@
 
 #pragma once
 
+#if !__has_feature(objc_arc)
+#error This header requires ARC. Include it only from files compiled with -fobjc-arc.
+#endif
+
 #import "CommandsMixin.h"
 #import "RenderBundle.h"
+#import <WebGPU/WebGPUCpp.h>
 #import <wtf/FastMalloc.h>
 #import <wtf/Function.h>
 #import <wtf/HashMap.h>
 #import <wtf/HashSet.h>
 #import <wtf/Ref.h>
-#import <wtf/RefCounted.h>
 #import <wtf/TZoneMallocInlines.h>
 #import <wtf/Vector.h>
 #import <wtf/WeakPtr.h>
 
-namespace WebGPU {
+namespace WebGPU::Metal {
 class RenderPipeline;
 }
 
-struct WGPURenderBundleEncoderImpl {
-};
 
 @interface RenderBundleICBWithResources : NSObject
 
-- (instancetype)initWithICB:(id<MTLIndirectCommandBuffer>)icb containerBuffer:(id<MTLBuffer>)containerBuffer pipelineState:(id<MTLRenderPipelineState>)pipelineState depthStencilState:(id<MTLDepthStencilState>)depthStencilState cullMode:(MTLCullMode)cullMode frontFace:(MTLWinding)frontFace depthClipMode:(MTLDepthClipMode)depthClipMode depthBias:(float)depthBias depthBiasSlopeScale:(float)depthBiasSlopeScale depthBiasClamp:(float)depthBiasClamp fragmentDynamicOffsetsBuffer:(id<MTLBuffer>)fragmentDynamicOffsetsBuffer pipeline:(const WebGPU::RenderPipeline*)pipeline minVertexCounts:(WebGPU::RenderBundle::MinVertexCountsContainer*)minVertexCounts indirectDraws:(WebGPU::IndirectDrawForSlotContainer*)indirectDraws outOfBoundsReadFlag:(id<MTLBuffer>)outOfBoundsReadFlag NS_DESIGNATED_INITIALIZER;
+- (instancetype)initWithICB:(id<MTLIndirectCommandBuffer>)icb containerBuffer:(id<MTLBuffer>)containerBuffer pipelineState:(id<MTLRenderPipelineState>)pipelineState depthStencilState:(id<MTLDepthStencilState>)depthStencilState cullMode:(MTLCullMode)cullMode frontFace:(MTLWinding)frontFace depthClipMode:(MTLDepthClipMode)depthClipMode depthBias:(float)depthBias depthBiasSlopeScale:(float)depthBiasSlopeScale depthBiasClamp:(float)depthBiasClamp fragmentDynamicOffsetsBuffer:(id<MTLBuffer>)fragmentDynamicOffsetsBuffer fragmentDynamicOffsetsHeaderOffsets:(Vector<uint64_t>*)fragmentDynamicOffsetsHeaderOffsets pipeline:(const WebGPU::Metal::RenderPipeline*)pipeline minVertexCounts:(WebGPU::Metal::RenderBundle::MinVertexCountsContainer*)minVertexCounts indirectDraws:(WebGPU::Metal::IndirectDrawForSlotContainer*)indirectDraws outOfBoundsReadFlag:(id<MTLBuffer>)outOfBoundsReadFlag NS_DESIGNATED_INITIALIZER;
 - (instancetype)init NS_UNAVAILABLE;
 
 @property (readonly, nonatomic) id<MTLBuffer> outOfBoundsReadFlag;
@@ -61,13 +63,14 @@ struct WGPURenderBundleEncoderImpl {
 @property (readonly, nonatomic) float depthBiasSlopeScale;
 @property (readonly, nonatomic) float depthBiasClamp;
 @property (readonly, nonatomic) id<MTLBuffer> fragmentDynamicOffsetsBuffer;
-@property (readonly, nonatomic) WeakPtr<WebGPU::RenderPipeline> pipeline;
+@property (readonly, nonatomic) ThreadSafeWeakPtr<const WebGPU::Metal::RenderPipeline> pipeline;
 
-- (WebGPU::RenderBundle::MinVertexCountsContainer*)minVertexCountForDrawCommand;
-- (WebGPU::IndirectDrawForSlotContainer*)indirectDrawsForSlot;
+- (WebGPU::Metal::RenderBundle::MinVertexCountsContainer*)minVertexCountForDrawCommand;
+- (WebGPU::Metal::IndirectDrawForSlotContainer*)indirectDrawsForSlot;
+- (std::span<const uint64_t>)fragmentDynamicOffsetsHeaderOffsets;
 @end
 
-namespace WebGPU {
+namespace WebGPU::Metal {
 
 class BindGroup;
 class Buffer;
@@ -77,10 +80,10 @@ class RenderPipeline;
 class TextureView;
 
 // https://gpuweb.github.io/gpuweb/#gpurenderbundleencoder
-class RenderBundleEncoder : public WGPURenderBundleEncoderImpl, public RefCounted<RenderBundleEncoder>, public CommandsMixin {
+class RenderBundleEncoder final : public WebGPU::RenderBundleEncoder, public CommandsMixin {
     WTF_MAKE_TZONE_ALLOCATED(RenderBundleEncoder);
 public:
-    static Ref<RenderBundleEncoder> create(MTLIndirectCommandBufferDescriptor *indirectCommandBufferDescriptor, const WGPURenderBundleEncoderDescriptor& descriptor, Device& device)
+    static Ref<RenderBundleEncoder> create(MTLIndirectCommandBufferDescriptor *indirectCommandBufferDescriptor, const WebGPU::RenderBundleEncoderDescriptor& descriptor, Device& device)
     {
         return adoptRef(*new RenderBundleEncoder(indirectCommandBufferDescriptor, descriptor, device));
     }
@@ -92,22 +95,39 @@ public:
     ~RenderBundleEncoder();
 
     enum FinalizeRenderCommand { };
-    FinalizeRenderCommand draw(uint32_t vertexCount, uint32_t instanceCount, uint32_t firstVertex, uint32_t firstInstance);
-    FinalizeRenderCommand drawIndexed(uint32_t indexCount, uint32_t instanceCount, uint32_t firstIndex, int32_t baseVertex, uint32_t firstInstance);
-    FinalizeRenderCommand drawIndexedIndirect(Buffer& indirectBuffer, uint64_t indirectOffset);
-    FinalizeRenderCommand drawIndirect(Buffer& indirectBuffer, uint64_t indirectOffset);
-    Ref<RenderBundle> finish(const WGPURenderBundleDescriptor&);
-    void insertDebugMarker(String&& markerLabel);
-    void popDebugGroup();
-    void pushDebugGroup(String&& groupLabel);
-    void setBindGroup(uint32_t groupIndex, const BindGroup*, std::optional<Vector<uint32_t>>&& dynamicOffsets);
-    void setIndexBuffer(Buffer&, WGPUIndexFormat, uint64_t offset, uint64_t size);
+    FinalizeRenderCommand encodeDraw(uint32_t vertexCount, uint32_t instanceCount, uint32_t firstVertex, uint32_t firstInstance);
+    FinalizeRenderCommand encodeDrawIndexed(uint32_t indexCount, uint32_t instanceCount, uint32_t firstIndex, int32_t baseVertex, uint32_t firstInstance);
+    FinalizeRenderCommand encodeDrawIndexedIndirect(Buffer& indirectBuffer, uint64_t indirectOffset);
+    FinalizeRenderCommand encodeDrawIndirect(Buffer& indirectBuffer, uint64_t indirectOffset);
+    RefPtr<WebGPU::RenderBundle> finish(const WebGPU::RenderBundleDescriptor&) final;
+    void insertDebugMarker(String&& markerLabel) final;
+    void popDebugGroup() final;
+    void pushDebugGroup(String&& groupLabel) final;
+    // std::nullopt dynamic offsets are not validated against the bind group layout.
+    void setBindGroup(uint32_t groupIndex, const BindGroup*, std::optional<std::span<const uint32_t>> dynamicOffsets);
+    // A std::nullopt size is the rest of the buffer after the offset.
+    void setIndexBuffer(Buffer&, WebGPU::IndexFormat, uint64_t offset, std::optional<uint64_t> size);
     void setPipeline(const RenderPipeline&);
-    void setVertexBuffer(uint32_t slot, Buffer*, uint64_t offset, uint64_t size);
-    void setLabel(String&&);
+    void setVertexBuffer(uint32_t slot, Buffer*, uint64_t offset, std::optional<uint64_t> size);
 
-    bool NODELETE isValid() const;
-    void replayCommands(RenderPassEncoder&);
+    // The WebGPU::RenderBundleEncoder methods. The ones that take objects cast them to their
+    // WebGPU::Metal type, which every object that this implementation receives has.
+    void draw(uint32_t vertexCount, uint32_t instanceCount, uint32_t firstVertex, uint32_t firstInstance) final { encodeDraw(vertexCount, instanceCount, firstVertex, firstInstance); }
+    void drawIndexed(uint32_t indexCount, uint32_t instanceCount, uint32_t firstIndex, int32_t baseVertex, uint32_t firstInstance) final { encodeDrawIndexed(indexCount, instanceCount, firstIndex, baseVertex, firstInstance); }
+    void drawIndirect(WebGPU::Buffer& indirectBuffer, uint64_t indirectOffset) final;
+    void drawIndexedIndirect(WebGPU::Buffer& indirectBuffer, uint64_t indirectOffset) final;
+    void setPipeline(const WebGPU::RenderPipeline&) final;
+    void setIndexBuffer(WebGPU::Buffer&, WebGPU::IndexFormat, uint64_t offset, std::optional<uint64_t> size) final;
+    void setVertexBuffer(uint32_t slot, WebGPU::Buffer*, uint64_t offset, std::optional<uint64_t> size) final;
+    void setBindGroup(uint32_t groupIndex, const WebGPU::BindGroup*, std::optional<std::span<const uint32_t>> dynamicOffsets) final;
+    void setImmediates(uint32_t rangeOffset, std::span<const uint8_t> data) final;
+    void makeInvalid(NSString* = nil);
+    void makeInvalid(String&& error) final;
+    void setLabel(String&&) final;
+
+    NODELETE bool isValid() const final;
+    void replayCommands(RenderPassEncoder&, float minDepth, float maxDepth);
+    void releaseDestroyedResources();
 
     static constexpr auto startIndexForFragmentDynamicOffsets = 3;
     static constexpr uint32_t defaultSampleMask = UINT32_MAX;
@@ -117,14 +137,14 @@ public:
     Device& device() const { return m_device; }
 
 private:
-    RenderBundleEncoder(MTLIndirectCommandBufferDescriptor*, const WGPURenderBundleEncoderDescriptor&, Device&);
+    RenderBundleEncoder(MTLIndirectCommandBufferDescriptor*, const WebGPU::RenderBundleEncoderDescriptor&, Device&);
+    void setBindGroupWithOwnedDynamicOffsets(uint32_t groupIndex, const BindGroup*, std::optional<Vector<uint32_t>>&& dynamicOffsets);
     RenderBundleEncoder(Device&, NSString*);
 
-    bool NODELETE validatePopDebugGroup() const;
+    NODELETE bool validatePopDebugGroup() const;
     id<MTLIndirectRenderCommand> currentRenderCommand();
-    bool NODELETE replayingCommands() const;
+    bool replayingCommands() const;
 
-    void makeInvalid(NSString* = nil);
     bool executePreDrawCommands(bool needsValidationLayerWorkaround, bool passWasSplit, uint32_t firstInstance = 0, uint32_t instanceCount = 0);
     void endCurrentICB();
     bool addResource(RenderBundle::ResourcesContainer*, id<MTLResource>, ResourceUsageAndRenderStage*);
@@ -139,14 +159,17 @@ private:
     bool runVertexBufferValidation(uint32_t vertexCount, uint32_t instanceCount, uint32_t firstVertex, uint32_t firstInstance);
     NSString* errorValidatingDraw() const;
     NSString* errorValidatingDrawIndexed() const;
-    uint32_t NODELETE maxVertexBufferIndex() const;
-    uint32_t NODELETE maxBindGroupIndex() const;
+    NSString* errorValidatingStripIndexFormat() const;
+    NODELETE uint32_t maxVertexBufferIndex() const;
+    NODELETE uint32_t maxBindGroupIndex() const;
     void recordCommand(WTF::Function<bool(void)>&&);
     bool storeVertexBufferCountsForValidation(uint32_t indexCount, uint32_t instanceCount, uint32_t firstIndex, int32_t baseVertex, uint32_t firstInstance, MTLIndexType, NSUInteger indexBufferOffsetInBytes);
     std::pair<uint32_t, uint32_t> computeMininumVertexInstanceCount(bool& needsValidationLayerWorkaround) const;
     void resetIndexBuffer();
+    void setPipeline(const RenderPipeline&, std::optional<size_t> icbSplitIndex);
     void splitICB(bool needsPipelineReset = true);
     id<MTLIndirectCommandBuffer> makeICB(uint64_t);
+    uint64_t nextICBCommandCount() const;
     void cleanup(bool resetPipeline);
 
     const Ref<Device> m_device;
@@ -157,7 +180,7 @@ private:
     RefPtr<const RenderPipeline> m_pipeline;
     uint32_t m_maxVertexBufferSlot { 0 };
     uint32_t m_maxBindGroupSlot { 0 };
-    using UtilizedBufferIndicesContainer = HashMap<uint32_t, uint64_t, DefaultHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>>;
+    using UtilizedBufferIndicesContainer = HashMap<uint32_t, uint64_t>;
     UtilizedBufferIndicesContainer m_utilizedBufferIndices;
 
     id<MTLIndirectCommandBuffer> m_indirectCommandBuffer { nil };
@@ -166,6 +189,13 @@ private:
     uint64_t m_debugGroupStackSize { 0 };
     uint64_t m_currentCommandIndex { 0 };
     uint64_t m_previousCommandCount { 0 };
+    // The number of commands between the ICB splits that pipeline changes cause, counted while recording so
+    // that finish() can allocate every ICB at its final size. Trimming an oversized ICB instead copies its
+    // commands with copyIndirectCommandBuffer, and the copies render incorrectly on Intel and AMD GPUs.
+    Vector<uint64_t> m_icbCommandCounts;
+    uint64_t m_commandIndexAtLastICBSplit { 0 };
+    size_t m_icbCommandCountsIndex { 0 };
+    uint64_t m_commandsLeftForCurrentICBs { 0 };
     id<MTLRenderPipelineState> m_currentPipelineState { nil };
     id<MTLDepthStencilState> m_depthStencilState { nil };
     MTLCullMode m_cullMode { MTLCullModeNone };
@@ -187,27 +217,38 @@ private:
     };
     Vector<BufferAndOffset> m_vertexBuffers;
     Vector<BufferAndOffset> m_fragmentBuffers;
-    using BindGroupDynamicOffsetsContainer = HashMap<uint32_t, Vector<uint32_t>, DefaultHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>>;
+    using BindGroupDynamicOffsetsContainer = HashMap<uint32_t, Vector<uint32_t>>;
     std::optional<BindGroupDynamicOffsetsContainer> m_bindGroupDynamicOffsets;
-    HashMap<uint32_t, Ref<const BindGroup>, DefaultHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> m_bindGroups;
+    HashMap<uint32_t, Ref<const BindGroup>> m_bindGroups;
     HashSet<RefPtr<const BindGroup>> m_allBindGroups;
     RenderBundle::MinVertexCountsContainer m_minVertexCountForDrawCommand;
     IndirectDrawForSlotContainer m_indirectDrawsForSlot;
     NSMutableArray<RenderBundleICBWithResources*> *m_icbArray;
     id<MTLBuffer> m_dynamicOffsetsVertexBuffer { nil };
     id<MTLBuffer> m_dynamicOffsetsFragmentBuffer { nil };
+    id<MTLBuffer> m_immediatesBuffer { nil };
     uint64_t m_vertexDynamicOffset { 0 };
     uint64_t m_fragmentDynamicOffset { 0 };
+    uint64_t m_immediateBufferOffset { 0 };
+    std::array<uint8_t, maxSupportedImmediateSize> m_immediateData { };
+    uint64_t m_setImmediateSlots { 0 };
+    Vector<uint64_t> m_fragmentDynamicOffsetsHeaderOffsets;
 
-    WeakPtr<RenderPassEncoder> m_renderPassEncoder;
+    ThreadSafeWeakPtr<RenderPassEncoder> m_renderPassEncoder;
     id<MTLIndirectRenderCommand> m_currentCommand { nil };
-    WGPURenderBundleEncoderDescriptor m_descriptor;
-    const Vector<WGPUTextureFormat> m_descriptorColorFormats;
+    const Vector<std::optional<WebGPU::TextureFormat>> m_colorFormats;
+    const std::optional<WebGPU::TextureFormat> m_depthStencilFormat;
+    const uint32_t m_sampleCount { 0 };
+    const bool m_depthReadOnly { false };
+    const bool m_stencilReadOnly { false };
     NSString* m_lastErrorString { nil };
     bool m_requiresCommandReplay { false };
+    bool m_replayingCommands { false };
     bool m_finished { false };
     uint32_t m_sampleMask { defaultSampleMask };
+    float m_minDepth { 0.f };
+    float m_maxDepth { 1.f };
     bool m_makeSubmitInvalid { false };
 };
 
-} // namespace WebGPU
+} // namespace WebGPU::Metal

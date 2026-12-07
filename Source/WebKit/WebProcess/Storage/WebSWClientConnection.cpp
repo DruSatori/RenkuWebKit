@@ -63,6 +63,7 @@
 #include <WebCore/ServiceWorkerRoute.h>
 #include <WebCore/WorkerFetchResult.h>
 #include <WebCore/WorkerScriptLoader.h>
+#include <wtf/Borrow.h>
 #include <wtf/Vector.h>
 
 namespace WebKit {
@@ -141,10 +142,29 @@ void WebSWClientConnection::scheduleUnregisterJobInServer(ServiceWorkerRegistrat
 
 void WebSWClientConnection::postMessageToServiceWorker(ServiceWorkerIdentifier destinationIdentifier, MessageWithMessagePorts&& message, const ServiceWorkerOrClientIdentifier& sourceIdentifier)
 {
-    for (auto& port : message.transferredPorts)
+    for (auto& port : borrow(message.transferredPorts))
         WebMessagePortChannelProvider::singleton().messagePortSentToRemote(port.first);
 
-    send(Messages::WebSWServerConnection::PostMessageToServiceWorker { destinationIdentifier, WTF::move(message), sourceIdentifier });
+    Vector<URL> blobURLs;
+    if (auto& serializedScriptValue = message.message) {
+        blobURLs = serializedScriptValue->blobURLs().map([](auto& blobURL) {
+            return URL { blobURL };
+        });
+    }
+
+    send(Messages::WebSWServerConnection::PostMessageToServiceWorker { destinationIdentifier, WTF::move(message), sourceIdentifier, WTF::move(blobURLs) });
+}
+
+void WebSWClientConnection::postMessageToServiceWorkerClient(ScriptExecutionContextIdentifier destinationContextIdentifier, MessageWithMessagePorts&& message, ServiceWorkerData&& source, const SecurityOriginData& sourceOrigin)
+{
+    dispatchMessageToServiceWorkerClient(destinationContextIdentifier, WTF::move(message), WTF::move(source), sourceOrigin, { });
+}
+
+void WebSWClientConnection::postMessageToServiceWorkerClientAndNotifyWhenDispatched(ScriptExecutionContextIdentifier destinationContextIdentifier, MessageWithMessagePorts&& message, ServiceWorkerData&& source, const SecurityOriginData& sourceOrigin, CompletionHandler<void()>&& completionHandler)
+{
+    dispatchMessageToServiceWorkerClient(destinationContextIdentifier, WTF::move(message), WTF::move(source), sourceOrigin, CompletionHandlerCallingScope { CompletionHandler<void()> { [completionHandler = WTF::move(completionHandler)]() mutable {
+        ensureOnMainThread(WTF::move(completionHandler));
+    }, CompletionHandlerCallThread::AnyThread } });
 }
 
 void WebSWClientConnection::registerServiceWorkerClient(const ClientOrigin& clientOrigin, WebCore::ServiceWorkerClientData&& data, const std::optional<WebCore::ServiceWorkerRegistrationIdentifier>& controllingServiceWorkerRegistrationIdentifier, String&& userAgent)
@@ -290,7 +310,7 @@ void WebSWClientConnection::storeRegistrationsOnDiskForTesting(CompletionHandler
     sendWithAsyncReply(Messages::WebSWServerConnection::StoreRegistrationsOnDisk { }, WTF::move(callback));
 }
 
-template<typename C, typename U> void callExceptionOrResultCallback(C&& callback, U&& valueOrException)
+template<typename C, typename U> void callExceptionOrResultCallback(NOESCAPE C&& callback, U&& valueOrException)
 {
     if (!valueOrException.has_value()) {
         callback(valueOrException.error().toException());
@@ -470,7 +490,7 @@ void WebSWClientConnection::focusServiceWorkerClient(ScriptExecutionContextIdent
                 return;
             }
 
-            document->eventLoop().queueTask(TaskSource::Networking, [document = RefPtr { document }, callback = WTF::move(callback)] () mutable {
+            protect(document->eventLoop())->queueTask(TaskSource::Networking, [document = RefPtr { document }, callback = WTF::move(callback)] () mutable {
                 RefPtr frame = document ? document->frame() : nullptr;
                 RefPtr page = frame ? frame->page() : nullptr;
 
@@ -480,8 +500,7 @@ void WebSWClientConnection::focusServiceWorkerClient(ScriptExecutionContextIdent
                 }
 
                 page->focusController().setFocusedFrame(frame.get());
-                // FIXME: This is a safer cpp false positive.
-                SUPPRESS_UNCOUNTED_ARG callback(ServiceWorkerClientData::from(*document));
+                callback(ServiceWorkerClientData::from(*document));
             });
         };
 

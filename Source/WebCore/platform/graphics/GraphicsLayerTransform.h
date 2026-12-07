@@ -29,14 +29,14 @@ namespace WebCore {
 
 class GraphicsLayerTransform {
 public:
-    WEBCORE_EXPORT GraphicsLayerTransform();
-    void NODELETE setPosition(const FloatPoint&);
-    void NODELETE setSize(const FloatSize&);
-    void NODELETE setAnchorPoint(const FloatPoint3D&);
-    void NODELETE setFlattening(bool);
-    void NODELETE setLocalTransform(const TransformationMatrix&);
-    void NODELETE setChildrenTransform(const TransformationMatrix&);
-    const TransformationMatrix& NODELETE combined() const;
+    NODELETE WEBCORE_EXPORT GraphicsLayerTransform();
+    NODELETE void setPosition(const FloatPoint&);
+    NODELETE void setSize(const FloatSize&);
+    NODELETE void setAnchorPoint(const FloatPoint3D&);
+    NODELETE void setFlattening(bool);
+    NODELETE void setLocalTransform(const TransformationMatrix&);
+    NODELETE void setChildrenTransform(const TransformationMatrix&);
+    NODELETE const TransformationMatrix& combined() const;
     const TransformationMatrix& combinedForChildren() const;
 
     void combineTransforms(const TransformationMatrix& parentTransform);

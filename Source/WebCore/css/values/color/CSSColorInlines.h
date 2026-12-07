@@ -27,10 +27,9 @@
 
 #include "CSSColor.h"
 
-namespace WebCore {
-namespace CSS {
+namespace WebCore::CSS {
 
-template<typename... F> decltype(auto) Color::switchOn(F&&... f) const
+template<typename... F> decltype(auto) Color::switchOn(NOESCAPE F&&... f) const
 {
     auto visitor = WTF::makeVisitor(std::forward<F>(f)...);
     using ResultType = decltype(visitor(std::declval<KeywordColor>()));
@@ -48,5 +47,4 @@ template<typename... F> decltype(auto) Color::switchOn(F&&... f) const
     );
 }
 
-} // namespace CSS
-} // namespace WebCore
+} // namespace WebCore::CSS

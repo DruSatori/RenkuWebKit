@@ -74,7 +74,7 @@ public:
     void setDidBeginCheckedPtrDeletion() final { CanMakeCheckedPtr::setDidBeginCheckedPtrDeletion(); }
 
     WEBCORE_EXPORT void setMediaElement(HTMLMediaElement*);
-    HTMLMediaElement* mediaElement() const { return m_mediaElement.get(); }
+    HTMLMediaElement* mediaElement() const LIFETIME_BOUND { return m_mediaElement.get(); }
 
     WEBCORE_EXPORT void mediaEngineChanged();
 
@@ -135,6 +135,7 @@ public:
     bool externalPlaybackEnabled() const final;
     ExternalPlaybackTargetType externalPlaybackTargetType() const final;
     String externalPlaybackLocalizedDeviceName() const final;
+    String externalPlaybackLocalizedRouteName() const final;
     bool wirelessVideoPlaybackDisabled() const final;
     bool isMuted() const final;
     double volume() const final;
@@ -160,12 +161,15 @@ private:
     void videoTrackConfigurationChanged();
     void captionTracksChanged() final;
     void captionsEnabledChanged() final;
+    void seekableRangesChanged() final;
+
+    void updateSeekableRanges();
 
 #if !RELEASE_LOG_DISABLED
     uint64_t logIdentifier() const final;
     const Logger* loggerPtr() const final;
     ASCIILiteral logClassName() const { return "PlaybackSessionModelMediaElement"_s; }
-    WTFLogChannel& NODELETE logChannel() const;
+    NODELETE WTFLogChannel& logChannel() const;
 #endif
 
     RefPtr<HTMLMediaElement> m_mediaElement;
@@ -175,6 +179,9 @@ private:
     Vector<Ref<AudioTrack>> m_audioTracksForMenu;
     AudioSessionSoundStageSize m_soundStageSize;
     std::optional<ImmersiveVideoMetadata> m_immersiveVideoMetadata;
+    std::optional<PlatformTimeRanges> m_lastSeekableRanges;
+    double m_lastSeekableTimeRangesLastModifiedTime { 0 };
+    double m_lastLiveUpdateInterval { 0 };
 
     const Ref<Observer<void()>> m_videoTrackConfigurationObserver;
 };

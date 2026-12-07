@@ -28,6 +28,7 @@
 #if USE(COORDINATED_GRAPHICS)
 
 #include "MessageReceiver.h"
+#include "RendererBufferIdentifier.h"
 #include <WebCore/Color.h>
 #include <WebCore/CoordinatedCompositionReason.h>
 #include <WebCore/DMABufBuffer.h>
@@ -106,7 +107,7 @@ public:
         NonComposited,
     };
 
-    static Ref<AcceleratedSurface> create(WebPage&, Function<void()>&& frameCompleteHandler, RenderingPurpose, bool useSkia);
+    static Ref<AcceleratedSurface> create(WebPage&, Function<void()>&& frameCompleteHandler, RenderingPurpose);
     ~AcceleratedSurface();
 
 #if PLATFORM(GTK) || ENABLE(WPE_PLATFORM)
@@ -116,18 +117,7 @@ public:
 
     uint64_t window();
     uint64_t surfaceID() const { return m_id; }
-    bool shouldPaintMirrored() const
-    {
-#if USE(WPE_RENDERER)
-        if (m_swapChain.type() == SwapChain::Type::WPEBackend)
-            return true;
-#endif
-#if PLATFORM(WPE) || (PLATFORM(GTK) && USE(GTK4))
-        return false;
-#else
-        return true;
-#endif
-    }
+    bool shouldPaintMirrored() const;
 
 #if PLATFORM(GTK) || ENABLE(WPE_PLATFORM)
     bool usesGL() const { return m_renderingPurpose == RenderingPurpose::Composited || m_hardwareAccelerationEnabled; }
@@ -146,11 +136,9 @@ public:
 
     void didRenderFrame(TargetContents = TargetContents::Valid);
     void sendFrame();
-    void clear(const OptionSet<WebCore::CompositionReason>&);
 
     std::optional<SkColor> skiaClearColor(const OptionSet<WebCore::CompositionReason>&);
 
-#if ENABLE(DAMAGE_TRACKING)
     void setDamageUsedForCompositing(bool used) { m_damageTracker.setDamageUsedForCompositing(used); }
     void setFrameDamage(WebCore::Damage&& damage) { m_damageTracker.recordFrameDamage(WTF::move(damage), SwapChainDamageTracker::AccumulateIntoSwapChain::Yes); }
 
@@ -158,7 +146,6 @@ public:
     void setFrameDamageRectangleThreshold(unsigned threshold) { m_damageTracker.setRectangleThreshold(threshold); }
     const std::optional<WebCore::Damage>& frameDamage() const LIFETIME_BOUND { return m_damageTracker.frameDamage(); }
     const std::optional<WebCore::Damage>& renderTargetDamage();
-#endif
 
     void didCreateCompositingRunLoop(WTF::RunLoop&);
     void willDestroyCompositingRunLoop();
@@ -171,13 +158,12 @@ public:
     void backgroundColorDidChange();
 
 private:
-    AcceleratedSurface(WebPage&, Function<void()>&& frameCompleteHandler, RenderingPurpose, bool useSkia);
+    AcceleratedSurface(WebPage&, Function<void()>&& frameCompleteHandler, RenderingPurpose);
 
     RenderingPurpose renderingPurpose() const { return m_renderingPurpose; }
 #if PLATFORM(GTK) || ENABLE(WPE_PLATFORM)
     bool hardwareAccelerationEnabled() const { return m_hardwareAccelerationEnabled; }
 #endif
-    bool useSkia() const { return m_useSkia; }
     bool isOpaque() const;
     std::optional<WebCore::Color> backgroundColor();
 
@@ -185,21 +171,23 @@ private:
     // IPC::MessageReceiver.
     void didReceiveMessage(IPC::Connection&, IPC::Decoder&) override;
 
-    void releaseBuffer(uint64_t, WTF::UnixFileDescriptor&&);
+    void releaseBuffer(RendererBufferIdentifier, WTF::UnixFileDescriptor&&);
 #endif
     void frameDone();
     void releaseUnusedBuffersTimerFired();
 
-#if ENABLE(DAMAGE_TRACKING)
-    class SwapChainDamageTracker;
+#if USE(WPE_RENDERER)
+    bool isLegacyWPERenderer() const { return m_swapChain.type() == SwapChain::Type::WPEBackend; }
 #endif
+
+    class SwapChainDamageTracker;
 
     class RenderTarget {
         WTF_MAKE_TZONE_ALLOCATED(RenderTarget);
     public:
         virtual ~RenderTarget();
 
-        uint64_t id() const { return m_id; }
+        RendererBufferIdentifier id() const { return m_id; }
 
         virtual void willRenderFrame() { }
         virtual void didRenderFrame() { }
@@ -211,7 +199,6 @@ private:
         SkSurface* skiaSurface() const { return m_skiaSurface.get(); }
 
     private:
-#if ENABLE(DAMAGE_TRACKING)
         // The damage record is maintained by SwapChainDamageTracker alone, which is what keeps it meaning
         // everything that changed since this target was last current.
         friend class SwapChainDamageTracker;
@@ -225,14 +212,13 @@ private:
         }
 
         std::optional<WebCore::Damage> m_damage;
-#endif
 
     protected:
         RenderTarget(AcceleratedSurface&, const WebCore::IntSize&);
 
         void createSkiaSurfaceForFramebuffer(unsigned);
 
-        uint64_t m_id { 0 };
+        RendererBufferIdentifier m_id;
         const CheckedRef<AcceleratedSurface> m_surface;
         WebCore::IntSize m_size;
         sk_sp<SkSurface> m_skiaSurface;
@@ -347,7 +333,7 @@ private:
     private:
         bool supportsExplicitSync() const override { return true; }
 
-        Ref<WebCore::BitmapTexture> m_texture;
+        const Ref<WebCore::BitmapTexture> m_texture;
     };
 #endif // PLATFORM(GTK) || ENABLE(WPE_PLATFORM)
 
@@ -392,20 +378,19 @@ private:
         bool resize(const WebCore::IntSize&);
         bool handleBufferFormatChangeIfNeeded();
         const WebCore::IntSize& size() const LIFETIME_BOUND { return m_size; }
+        bool isEmpty() const { return m_freeTargets.isEmpty() && m_lockedTargets.isEmpty(); }
         RenderTarget* nextTarget();
-        void releaseTarget(uint64_t, UnixFileDescriptor&& releaseFence);
+        void releaseTarget(RendererBufferIdentifier, UnixFileDescriptor&& releaseFence);
         void reset();
         void releaseUnusedBuffers();
 
-#if ENABLE(DAMAGE_TRACKING)
-        template<typename Functor> void forEachTarget(Functor&& functor)
+        template<typename Functor> void forEachTarget(NOESCAPE const Functor& functor)
         {
             for (auto& target : m_freeTargets)
                 functor(*target);
             for (auto& target : m_lockedTargets)
                 functor(*target);
         }
-#endif
 
 #if (PLATFORM(GTK) || ENABLE(WPE_PLATFORM)) && (USE(GBM) || OS(ANDROID))
         void setupBufferFormat();
@@ -439,7 +424,6 @@ private:
 #endif
     };
 
-#if ENABLE(DAMAGE_TRACKING)
     class SwapChainDamageTracker {
         WTF_MAKE_NONCOPYABLE(SwapChainDamageTracker);
     public:
@@ -486,11 +470,9 @@ private:
         // damage used for compositing stays fine-grained no matter how many rects the frame has.
         unsigned m_rectangleThreshold { 4 };
     };
-#endif
 
     const WeakRef<WebPage> m_webPage;
     Function<void()> m_frameCompleteHandler;
-    bool m_useSkia { false };
     uint64_t m_id { 0 };
     RenderingPurpose m_renderingPurpose { RenderingPurpose::Composited };
 #if PLATFORM(GTK) || ENABLE(WPE_PLATFORM)
@@ -505,9 +487,7 @@ private:
     bool m_useExplicitSync { false };
     std::unique_ptr<RunLoop::Timer> m_releaseUnusedBuffersTimer;
     RefPtr<WTF::RunLoop> m_compositingRunLoop;
-#if ENABLE(DAMAGE_TRACKING)
     SwapChainDamageTracker m_damageTracker;
-#endif
 };
 
 } // namespace WebKit

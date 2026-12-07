@@ -49,11 +49,11 @@ public:
     const SimpleRange& checkingRange() const LIFETIME_BOUND { return m_checkingRange; }
     const SimpleRange& paragraphRange() const LIFETIME_BOUND { return m_paragraphRange; }
     const SimpleRange& automaticReplacementRange() const LIFETIME_BOUND { return m_automaticReplacementRange; }
-    Element* rootEditableElement() const { return m_rootEditableElement.get(); }
+    Element* rootEditableElement() const LIFETIME_BOUND { return m_rootEditableElement.get(); }
 
-    void NODELETE setCheckerAndIdentifier(SpellChecker*, TextCheckingRequestIdentifier);
+    NODELETE void setCheckerAndIdentifier(SpellChecker*, TextCheckingRequestIdentifier);
     void setExistingResults(const Vector<TextCheckingResult>&);
-    void NODELETE requesterDestroyed();
+    NODELETE void requesterDestroyed();
 
     const TextCheckingRequestData& data() const LIFETIME_BOUND final;
 
@@ -67,7 +67,7 @@ private:
     SimpleRange m_checkingRange;
     SimpleRange m_automaticReplacementRange;
     SimpleRange m_paragraphRange;
-    RefPtr<Element> m_rootEditableElement;
+    const RefPtr<Element> m_rootEditableElement;
     Vector<TextCheckingResult> m_existingResults;
     TextCheckingRequestData m_requestData;
 };
@@ -80,10 +80,10 @@ public:
     explicit SpellChecker(Editor&);
     ~SpellChecker();
 
-    void NODELETE ref() const;
+    NODELETE void ref() const;
     void deref() const;
 
-    bool NODELETE isAsynchronousEnabled() const;
+    NODELETE bool isAsynchronousEnabled() const;
     bool isCheckable(const SimpleRange&) const;
 
     void requestCheckingFor(Ref<SpellCheckRequest>&&);
@@ -102,7 +102,7 @@ private:
     void didCheckCancel(TextCheckingRequestIdentifier);
     void didCheck(TextCheckingRequestIdentifier, const Vector<TextCheckingResult>&, const Vector<TextCheckingResult>&, const std::optional<SimpleRange>&);
 
-    Document& NODELETE document() const;
+    NODELETE Document& document() const;
 
     WeakRef<Editor> m_editor;
     Markable<TextCheckingRequestIdentifier> m_lastRequestIdentifier;

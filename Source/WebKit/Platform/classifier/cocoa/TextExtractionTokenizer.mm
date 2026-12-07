@@ -29,6 +29,7 @@
 #if PLATFORM(COCOA)
 
 #import <wtf/ASCIICType.h>
+#import <wtf/Borrow.h>
 #import <wtf/NeverDestroyed.h>
 #import <wtf/RunLoop.h>
 #import <wtf/TZoneMallocInlines.h>
@@ -67,7 +68,7 @@ void TextExtractionTokenizer::prewarm()
 
 void TextExtractionTokenizer::loadEmbeddingsIfNeeded()
 {
-    ASSERT(RunLoop::isMain());
+    RELEASE_ASSERT(RunLoop::isMain());
     if (m_loadAttempted)
         return;
     m_loadAttempted = true;
@@ -133,22 +134,27 @@ static Vector<String> tokenize(StringView input)
 
 bool TextExtractionTokenizer::isMostlyRecognized(StringView input)
 {
+    return recognizedFraction(input) > 0.5;
+}
+
+std::optional<double> TextExtractionTokenizer::recognizedFraction(StringView input)
+{
     ASSERT(RunLoop::isMain());
 
     loadEmbeddingsIfNeeded();
     if (m_embeddings.isEmpty())
-        return false;
+        return std::nullopt;
 
-    auto tokens = tokenize(input);
+    const auto tokens = tokenize(input);
     if (tokens.isEmpty())
-        return false;
+        return std::nullopt;
 
     size_t totalLength = 0;
     size_t recognizedLength = 0;
     for (auto& token : tokens) {
         totalLength += token.length();
         RetainPtr nsToken = token.createNSString();
-        for (auto& embedding : m_embeddings) {
+        for (auto& embedding : borrow(m_embeddings)) {
             if ([embedding.get() containsString:nsToken.get()]) {
                 recognizedLength += token.length();
                 break;
@@ -156,7 +162,7 @@ bool TextExtractionTokenizer::isMostlyRecognized(StringView input)
         }
     }
 
-    return recognizedLength * 2 > totalLength;
+    return static_cast<double>(recognizedLength) / totalLength;
 }
 
 } // namespace WebKit

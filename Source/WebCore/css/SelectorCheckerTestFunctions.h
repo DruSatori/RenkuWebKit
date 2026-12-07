@@ -61,6 +61,7 @@
 
 #if ENABLE(MODEL_ELEMENT_IMMERSIVE)
 #include "DocumentImmersive.h"
+#include "HTMLModelElement.h"
 #endif
 
 #if ENABLE(VIDEO)
@@ -132,8 +133,9 @@ ALWAYS_INLINE bool isChecked(const Element& element)
 {
     if (auto* inputElement = dynamicDowncast<HTMLInputElement>(element))
         return inputElement->matchesCheckedPseudoClass();
-    if (auto* option = dynamicDowncast<HTMLOptionElement>(element))
+    if (auto* option = dynamicDowncast<HTMLOptionElement>(element)) {
         return const_cast<HTMLOptionElement&>(*option).selected(AllowStyleInvalidation::No);
+    }
     return false;
 }
 
@@ -426,7 +428,7 @@ ALWAYS_INLINE bool matchesFullscreenPseudoClass(const Element& element)
     if (element.hasFullscreenFlag())
         return true;
     if (element.shadowRoot())
-        return DocumentOrShadowRootFullscreen::fullscreenElement(element.document()) == &element;
+        return DocumentOrShadowRootFullscreen::fullscreenElement(protect(element.document())) == &element;
     return false;
 }
 
@@ -449,7 +451,8 @@ ALWAYS_INLINE bool matchesFullscreenDocumentPseudoClass(const Element& element)
 ALWAYS_INLINE bool matchesInWindowFullscreenPseudoClass(const Element& element)
 {
 #if ENABLE(VIDEO)
-    if (&element != element.document().fullscreen().fullscreenElement())
+    RefPtr documentFullscreen = element.document().fullscreenIfExists();
+    if (!documentFullscreen || &element != documentFullscreen->fullscreenElement())
         return false;
 
     auto* mediaElement = dynamicDowncast<HTMLMediaElement>(element);
@@ -466,7 +469,7 @@ ALWAYS_INLINE bool matchesInWindowFullscreenPseudoClass(const Element& element)
 
 ALWAYS_INLINE bool matchesPictureInPicturePseudoClass(const Element& element)
 {
-    return is<HTMLVideoElement>(element) && element.document().pictureInPictureElement() == &element;
+    return is<HTMLVideoElement>(element) && protect(element.document())->pictureInPictureElement() == &element;
 }
 
 #endif
@@ -475,8 +478,14 @@ ALWAYS_INLINE bool matchesPictureInPicturePseudoClass(const Element& element)
 
 ALWAYS_INLINE bool matchesImmersivePseudoClass(const Element& element)
 {
-    auto* modelElement = dynamicDowncast<HTMLModelElement>(element);
-    return modelElement && modelElement->immersive();
+    if (!is<HTMLModelElement>(element) && !is<HTMLImageElement>(element))
+        return false;
+
+    RefPtr documentImmersive = element.document().immersiveIfExists();
+    if (!documentImmersive)
+        return false;
+    RefPtr immersiveElement = documentImmersive->immersiveElement();
+    return immersiveElement && &immersiveElement->asHTMLElement() == &element;
 }
 
 #endif
@@ -543,14 +552,6 @@ ALWAYS_INLINE bool matchesVolumeLockedPseudoClass(const Element& element)
 ALWAYS_INLINE bool isFrameFocused(const Element& element)
 {
     return element.document().frame() && element.document().frame()->selection().isFocusedAndActive();
-}
-
-ALWAYS_INLINE bool matchesLegacyDirectFocusPseudoClass(const Element& element)
-{
-    if (InspectorInstrumentation::forcePseudoState(element, CSSSelector::PseudoClass::Focus))
-        return true;
-
-    return element.focused() && isFrameFocused(element);
 }
 
 ALWAYS_INLINE bool doesShadowTreeContainFocusedElement(const Element& element)
@@ -666,6 +667,12 @@ ALWAYS_INLINE bool matchesUsesMenulistPseudoClass(const Element& element)
 ALWAYS_INLINE bool matchesSelectPopoverPseudoClass(const Element& element)
 {
     return is<SelectPopoverElement>(element);
+}
+
+ALWAYS_INLINE bool matchesSelectPreferredSizeOnePseudoClass(const Element& element)
+{
+    auto* select = dynamicDowncast<HTMLSelectElement>(element);
+    return select && select->preferredSize() == 1;
 }
 
 } // namespace WebCore

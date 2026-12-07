@@ -1,5 +1,6 @@
 /*
  * Copyright (C) 2015-2026 Apple Inc. All rights reserved.
+ * Copyright (C) 2026 Igalia S.L.
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions
@@ -39,11 +40,13 @@
 #include "DOMJITGetterSetter.h"
 #include "Debugger.h"
 #include "ExecutableBaseInlines.h"
+#include "FastMallocAlignedMemoryAllocator.h"
 #include "FrameTracers.h"
 #include "FunctionCodeBlock.h"
 #include "GetterSetter.h"
 #include "HeapProfiler.h"
 #include "HeapSnapshotBuilder.h"
+#include "HelperThreadPool.h"
 #include "InitializeThreading.h"
 #include "InterpreterInlines.h"
 #include "JITSizeStatistics.h"
@@ -55,10 +58,12 @@
 #include "JSString.h"
 #include "LinkBuffer.h"
 #include "NativeCallee.h"
+#include "ObjectConstructor.h"
 #include "ObjectPropertyCondition.h"
 #include "OperationResult.h"
 #include "Options.h"
 #include "Parser.h"
+#include "PreventCollectionScope.h"
 #include "ProbeContext.h"
 #include "PropertyInlineCacheClearingWatchpoint.h"
 #include "Scribble.h"
@@ -76,6 +81,7 @@
 #include <bmalloc/BPlatform.h>
 #include <unicode/uversion.h>
 #include <wtf/ApproximateTime.h>
+#include <wtf/Box.h>
 #include <wtf/CPUTime.h>
 #include <wtf/DataLog.h>
 #include <wtf/Language.h>
@@ -85,6 +91,7 @@
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/TimeZone.h>
 #include <wtf/WTFProcess.h>
+#include <wtf/threads/BinarySemaphore.h>
 #include <wtf/unicode/icu/ICUHelpers.h>
 
 #if BUSE(LIBPAS)
@@ -97,11 +104,15 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 
 #if ENABLE(WEBASSEMBLY)
 #include "JSWebAssemblyHelpers.h"
+#include "JSWebAssemblyInstance.h"
 #include "JSWebAssemblyStruct.h"
+#include "WasmCallee.h"
+#include "WasmCalleeGroup.h"
 #include "WasmModuleInformation.h"
 #include "WasmStreamingCompiler.h"
 #include "WasmStreamingParser.h"
 #include "WasmTypeDefinition.h"
+#include "WebAssemblyFunctionBase.h"
 #endif
 
 #if ENABLE(WEBASSEMBLY_DEBUGGER)
@@ -163,7 +174,7 @@ class JSDollarVMCallFrame : public JSNonFinalObject {
     using Base = JSNonFinalObject;
 public:
     template<typename CellType, SubspaceAccess>
-    static CompleteSubspace* NODELETE subspaceFor(VM& vm)
+    NODELETE static CompleteSubspace* subspaceFor(VM& vm)
     {
         return &vm.cellSpace();
     }
@@ -253,12 +264,12 @@ public:
 
     typedef JSNonFinalObject Base;
     template<typename CellType, SubspaceAccess>
-    static CompleteSubspace* NODELETE subspaceFor(VM& vm)
+    NODELETE static CompleteSubspace* subspaceFor(VM& vm)
     {
         return &vm.cellSpace();
     }
 
-    Root* NODELETE root() const { return m_root.get(); }
+    NODELETE Root* root() const { return m_root.get(); }
     void setRoot(VM& vm, Root* root) { m_root.set(vm, this, root); }
 
     static Element* create(VM& vm, JSGlobalObject* globalObject, Root* root)
@@ -319,7 +330,7 @@ class Root final : public JSDestructibleObject {
 public:
     using Base = JSDestructibleObject;
     template<typename CellType, SubspaceAccess>
-    static CompleteSubspace* NODELETE subspaceFor(VM& vm)
+    NODELETE static CompleteSubspace* subspaceFor(VM& vm)
     {
         return &vm.destructibleObjectSpace();
     }
@@ -330,7 +341,7 @@ public:
         DollarVMAssertScope assertScope;
     }
 
-    Element* NODELETE element()
+    NODELETE Element* element()
     {
         return m_element.get();
     }
@@ -349,6 +360,12 @@ public:
         Root* root = new (NotNull, allocateCell<Root>(vm)) Root(vm, structure);
         root->finishCreation(vm);
         return root;
+    }
+
+    static void destroy(JSCell* cell)
+    {
+        DollarVMAssertScope assertScope;
+        static_cast<Root*>(cell)->Root::~Root();
     }
 
     DECLARE_INFO;
@@ -386,7 +403,7 @@ public:
 
     typedef JSNonFinalObject Base;
     template<typename CellType, SubspaceAccess>
-    static CompleteSubspace* NODELETE subspaceFor(VM& vm)
+    NODELETE static CompleteSubspace* subspaceFor(VM& vm)
     {
         return &vm.cellSpace();
     }
@@ -408,7 +425,7 @@ public:
         return Structure::create(vm, globalObject, prototype, TypeInfo(ObjectType, StructureFlags), info());
     }
 
-    JSValue NODELETE hiddenValue()
+    NODELETE JSValue hiddenValue()
     {
         return m_hiddenValue.get();
     }
@@ -419,7 +436,7 @@ public:
         m_hiddenValue.set(vm, this, value);
     }
 
-    static CallData NODELETE getConstructData(JSCell*)
+    NODELETE static CallData getConstructData(JSCell*)
     {
         CallData constructData;
         constructData.type = CallData::Type::Native;
@@ -460,7 +477,7 @@ public:
     static constexpr unsigned StructureFlags = Base::StructureFlags | JSC::GetOwnPropertySlotIsImpure | JSC::OverridesGetOwnPropertySlot;
 
     template<typename CellType, SubspaceAccess>
-    static CompleteSubspace* NODELETE subspaceFor(VM& vm)
+    NODELETE static CompleteSubspace* subspaceFor(VM& vm)
     {
         return &vm.cellSpace();
     }
@@ -542,7 +559,7 @@ public:
     static constexpr unsigned StructureFlags = Base::StructureFlags | JSC::OverridesGetOwnPropertySlot;
 
     template<typename CellType, SubspaceAccess>
-    static CompleteSubspace* NODELETE subspaceFor(VM& vm)
+    NODELETE static CompleteSubspace* subspaceFor(VM& vm)
     {
         return &vm.cellSpace();
     }
@@ -624,7 +641,7 @@ IGNORE_WARNINGS_BEGIN("unused-const-variable")
 IGNORE_WARNINGS_END
 
     template<typename CellType, SubspaceAccess>
-    static CompleteSubspace* NODELETE subspaceFor(VM& vm)
+    NODELETE static CompleteSubspace* subspaceFor(VM& vm)
     {
         return &vm.cellSpace();
     }
@@ -642,7 +659,7 @@ IGNORE_WARNINGS_END
 
     ~RuntimeArray() { }
 
-    static void NODELETE destroy(JSCell* cell)
+    NODELETE static void destroy(JSCell* cell)
     {
         DollarVMAssertScope assertScope;
         static_cast<RuntimeArray*>(cell)->RuntimeArray::~RuntimeArray();
@@ -651,9 +668,8 @@ IGNORE_WARNINGS_END
     static bool getOwnPropertySlot(JSObject* object, JSGlobalObject* globalObject, PropertyName propertyName, PropertySlot& slot)
     {
         DollarVMAssertScope assertScope;
-        VM& vm = globalObject->vm();
         RuntimeArray* thisObject = uncheckedDowncast<RuntimeArray>(object);
-        if (propertyName == vm.propertyNames->length) {
+        if (propertyName == Identifiers::lengthAtom()) {
             slot.setCacheableCustom(thisObject, PropertyAttribute::DontDelete | PropertyAttribute::ReadOnly | PropertyAttribute::DontEnum, runtimeArrayLengthGetter);
             return true;
         }
@@ -679,21 +695,21 @@ IGNORE_WARNINGS_END
         return JSObject::getOwnPropertySlotByIndex(thisObject, globalObject, index, slot);
     }
 
-    static NO_RETURN_DUE_TO_CRASH bool NODELETE put(JSCell*, JSGlobalObject*, PropertyName, JSValue, PutPropertySlot&)
+    NODELETE static NO_RETURN_DUE_TO_CRASH bool put(JSCell*, JSGlobalObject*, PropertyName, JSValue, PutPropertySlot&)
     {
         RELEASE_ASSERT_NOT_REACHED();
     }
 
-    static NO_RETURN_DUE_TO_CRASH bool NODELETE deleteProperty(JSCell*, JSGlobalObject*, PropertyName, DeletePropertySlot&)
+    NODELETE static NO_RETURN_DUE_TO_CRASH bool deleteProperty(JSCell*, JSGlobalObject*, PropertyName, DeletePropertySlot&)
     {
         RELEASE_ASSERT_NOT_REACHED();
     }
 
-    unsigned NODELETE getLength() const { return m_vector.size(); }
+    NODELETE unsigned getLength() const { return m_vector.size(); }
 
     DECLARE_INFO;
 
-    static ArrayPrototype* NODELETE createPrototype(VM&, JSGlobalObject* globalObject)
+    NODELETE static ArrayPrototype* createPrototype(VM&, JSGlobalObject* globalObject)
     {
         DollarVMAssertScope assertScope;
         return globalObject->arrayPrototype();
@@ -801,7 +817,7 @@ public:
     static constexpr unsigned StructureFlags = Base::StructureFlags | HasStaticPropertyTable | OverridesGetOwnPropertySlot;
 
     template<typename CellType, SubspaceAccess>
-    static CompleteSubspace* NODELETE subspaceFor(VM& vm)
+    NODELETE static CompleteSubspace* subspaceFor(VM& vm)
     {
         return &vm.cellSpace();
     }
@@ -898,7 +914,7 @@ public:
     static constexpr unsigned StructureFlags = Base::StructureFlags | HasStaticPropertyTable;
 
     template<typename CellType, SubspaceAccess>
-    static CompleteSubspace* NODELETE subspaceFor(VM& vm)
+    NODELETE static CompleteSubspace* subspaceFor(VM& vm)
     {
         return &vm.cellSpace();
     }
@@ -934,7 +950,7 @@ public:
     DECLARE_INFO;
 
     template<typename CellType, SubspaceAccess>
-    static CompleteSubspace* NODELETE subspaceFor(VM& vm)
+    NODELETE static CompleteSubspace* subspaceFor(VM& vm)
     {
         return &vm.cellSpace();
     }
@@ -982,7 +998,7 @@ class ObjectDoingSideEffectPutWithoutCorrectSlotStatus : public JSNonFinalObject
     static constexpr unsigned StructureFlags = Base::StructureFlags | OverridesPut | HasStaticPropertyTable;
 public:
     template<typename CellType, SubspaceAccess>
-    static CompleteSubspace* NODELETE subspaceFor(VM& vm)
+    NODELETE static CompleteSubspace* subspaceFor(VM& vm)
     {
         return &vm.cellSpace();
     }
@@ -1033,7 +1049,7 @@ public:
     static constexpr unsigned StructureFlags = Base::StructureFlags;
 
     template<typename CellType, SubspaceAccess>
-    static CompleteSubspace* NODELETE subspaceFor(VM& vm)
+    NODELETE static CompleteSubspace* subspaceFor(VM& vm)
     {
         return &vm.cellSpace();
     }
@@ -1067,12 +1083,12 @@ public:
         return getter;
     }
 
-    int32_t NODELETE value() const
+    NODELETE int32_t value() const
     {
         return m_value;
     }
 
-    static constexpr ptrdiff_t NODELETE offsetOfValue() { return OBJECT_OFFSETOF(DOMJITNode, m_value); }
+    NODELETE static constexpr ptrdiff_t offsetOfValue() { return OBJECT_OFFSETOF(DOMJITNode, m_value); }
 
 private:
     int32_t m_value { 42 };
@@ -1130,7 +1146,7 @@ public:
             snippet->requireGlobalObject = true;
             snippet->setGenerator([=] (CCallHelpers& jit, SnippetParams& params) {
                 DollarVMAssertScope assertScope;
-                JSValueRegs results = params[0].jsValueRegs();
+                GPRReg results = params[0].gpr();
                 GPRReg domGPR = params[1].gpr();
                 GPRReg globalObjectGPR = params[2].gpr();
                 params.addSlowPathCall(jit.jump(), jit, domJITGetterSlowCall, results, globalObjectGPR, domGPR);
@@ -1237,7 +1253,7 @@ public:
             snippet->requireGlobalObject = true;
             snippet->setGenerator([=] (CCallHelpers& jit, SnippetParams& params) {
                 DollarVMAssertScope assertScope;
-                JSValueRegs results = params[0].jsValueRegs();
+                GPRReg results = params[0].gpr();
                 GPRReg domGPR = params[1].gpr();
                 GPRReg globalObjectGPR = params[2].gpr();
                 params.addSlowPathCall(jit.jump(), jit, domJITGetterNoEffectSlowCall, results, globalObjectGPR, domGPR);
@@ -1340,7 +1356,7 @@ public:
             snippet->requireGlobalObject = true;
             snippet->setGenerator([=] (CCallHelpers& jit, SnippetParams& params) {
                 DollarVMAssertScope assertScope;
-                JSValueRegs results = params[0].jsValueRegs();
+                GPRReg results = params[0].gpr();
                 GPRReg domGPR = params[1].gpr();
                 GPRReg globalObjectGPR = params[2].gpr();
                 for (unsigned i = 0; i < numGPScratchRegisters; ++i)
@@ -1606,7 +1622,7 @@ public:
             snippet->requireGlobalObject = true;
             snippet->setGenerator([=] (CCallHelpers& jit, SnippetParams& params) {
                 DollarVMAssertScope assertScope;
-                JSValueRegs results = params[0].jsValueRegs();
+                GPRReg results = params[0].gpr();
                 GPRReg domGPR = params[1].gpr();
                 GPRReg globalObjectGPR = params[2].gpr();
                 params.addSlowPathCall(jit.jump(), jit, domJITGetterBaseJSObjectSlowCall, results, globalObjectGPR, domGPR);
@@ -1660,8 +1676,8 @@ public:
     Message(ArrayBufferContents&&, int32_t);
     ~Message();
 
-    ArrayBufferContents&& NODELETE releaseContents() { return WTF::move(m_contents); }
-    int32_t NODELETE index() const { return m_index; }
+    NODELETE ArrayBufferContents&& releaseContents() { return WTF::move(m_contents); }
+    NODELETE int32_t index() const { return m_index; }
 
 private:
     ArrayBufferContents m_contents;
@@ -1674,7 +1690,7 @@ public:
     static constexpr unsigned StructureFlags = Base::StructureFlags;
 
     template<typename CellType, SubspaceAccess>
-    static CompleteSubspace* NODELETE subspaceFor(VM& vm)
+    NODELETE static CompleteSubspace* subspaceFor(VM& vm)
     {
         return &vm.cellSpace();
     }
@@ -1900,7 +1916,7 @@ const ClassInfo StaticCustomValue::s_info = { "StaticCustomValue"_s, &Base::s_in
 const ClassInfo StaticDontDeleteDontEnum::s_info = { "StaticDontDeleteDontEnum"_s, &Base::s_info, &staticDontDeleteDontEnumTable, nullptr, CREATE_METHOD_TABLE(StaticDontDeleteDontEnum) };
 const ClassInfo ObjectDoingSideEffectPutWithoutCorrectSlotStatus::s_info = { "ObjectDoingSideEffectPutWithoutCorrectSlotStatus"_s, &Base::s_info, &staticCustomAccessorTable, nullptr, CREATE_METHOD_TABLE(ObjectDoingSideEffectPutWithoutCorrectSlotStatus) };
 
-ElementHandleOwner* NODELETE Element::handleOwner()
+NODELETE ElementHandleOwner* Element::handleOwner()
 {
     DollarVMAssertScope assertScope;
     static ElementHandleOwner* owner = nullptr;
@@ -1926,7 +1942,7 @@ class WasmStreamingParser : public JSDestructibleObject {
 public:
     using Base = JSDestructibleObject;
     template<typename CellType, SubspaceAccess>
-    static CompleteSubspace* NODELETE subspaceFor(VM& vm)
+    NODELETE static CompleteSubspace* subspaceFor(VM& vm)
     {
         return &vm.destructibleObjectSpace();
     }
@@ -1969,7 +1985,7 @@ public:
         return Structure::create(vm, globalObject, prototype, TypeInfo(ObjectType, StructureFlags), info());
     }
 
-    Wasm::StreamingParser& NODELETE streamingParser() { return m_streamingParser; }
+    NODELETE Wasm::StreamingParser& streamingParser() { return m_streamingParser; }
 
     void finishCreation(VM& vm)
     {
@@ -2026,7 +2042,7 @@ class WasmStreamingCompiler : public JSDestructibleObject {
 public:
     using Base = JSDestructibleObject;
     template<typename CellType, SubspaceAccess>
-    static CompleteSubspace* NODELETE subspaceFor(VM& vm)
+    NODELETE static CompleteSubspace* subspaceFor(VM& vm)
     {
         return &vm.destructibleObjectSpace();
     }
@@ -2055,9 +2071,9 @@ public:
         return Structure::create(vm, globalObject, prototype, TypeInfo(ObjectType, StructureFlags), info());
     }
 
-    Wasm::StreamingCompiler& NODELETE streamingCompiler() { return m_streamingCompiler.get(); }
+    NODELETE Wasm::StreamingCompiler& streamingCompiler() { return m_streamingCompiler.get(); }
 
-    JSPromise* NODELETE promise() const { return m_promise.get(); }
+    NODELETE JSPromise* promise() const { return m_promise.get(); }
 
     void finishCreation(VM& vm)
     {
@@ -2122,9 +2138,14 @@ namespace JSC {
 static NO_RETURN_DUE_TO_CRASH JSC_DECLARE_HOST_FUNCTION(functionCrash);
 static JSC_DECLARE_HOST_FUNCTION(functionBreakpoint);
 static JSC_DECLARE_HOST_FUNCTION(functionExit);
+static JSC_DECLARE_HOST_FUNCTION(functionFailAssertionOnAnotherThread);
 static JSC_DECLARE_HOST_FUNCTION(functionDFGTrue);
 static JSC_DECLARE_HOST_FUNCTION(functionFTLTrue);
 static JSC_DECLARE_HOST_FUNCTION(functionOMGTrue);
+static JSC_DECLARE_HOST_FUNCTION(functionIsIPIntFrame);
+static JSC_DECLARE_HOST_FUNCTION(functionIsBBQFrame);
+static JSC_DECLARE_HOST_FUNCTION(functionIsOMGFrame);
+static JSC_DECLARE_HOST_FUNCTION(functionIsOMGForOSREntryFrame);
 static JSC_DECLARE_HOST_FUNCTION(functionCpuMfence);
 static JSC_DECLARE_HOST_FUNCTION(functionCpuRdtsc);
 static JSC_DECLARE_HOST_FUNCTION(functionCpuCpuid);
@@ -2217,17 +2238,24 @@ static JSC_DECLARE_HOST_FUNCTION(functionInstallPropertyInlineCacheClearingWatch
 static JSC_DECLARE_HOST_FUNCTION(functionDeltaBetweenButterflies);
 static JSC_DECLARE_HOST_FUNCTION(functionCurrentCPUTime);
 static JSC_DECLARE_HOST_FUNCTION(functionTotalGCTime);
+static JSC_DECLARE_HOST_FUNCTION(functionHelperThreadPoolStatistics);
+static JSC_DECLARE_HOST_FUNCTION(functionWarmUpMarkedBlocksAreEnabled);
+static JSC_DECLARE_HOST_FUNCTION(functionWarmUpMarkedBlockCount);
+static JSC_DECLARE_HOST_FUNCTION(functionSetWarmUpMarkedBlockAllocationShouldFail);
 static JSC_DECLARE_HOST_FUNCTION(functionParseCount);
 static JSC_DECLARE_HOST_FUNCTION(functionIsWasmSupported);
 static JSC_DECLARE_HOST_FUNCTION(functionWasmCanonicalTypeCount);
 static JSC_DECLARE_HOST_FUNCTION(functionWasmStructFieldOffsets);
 static JSC_DECLARE_HOST_FUNCTION(functionWasmStructPayloadSize);
+static JSC_DECLARE_HOST_FUNCTION(functionWasmCalleeIDs);
 static JSC_DECLARE_HOST_FUNCTION(functionMake16BitStringIfPossible);
 static JSC_DECLARE_HOST_FUNCTION(functionGetStructureTransitionList);;
 static JSC_DECLARE_HOST_FUNCTION(functionGetConcurrently);
 static JSC_DECLARE_HOST_FUNCTION(functionHasOwnLengthProperty);
+static JSC_DECLARE_HOST_FUNCTION(functionLineStartTableIsBuilt);
 static JSC_DECLARE_HOST_FUNCTION(functionRejectPromiseAsHandled);
 static JSC_DECLARE_HOST_FUNCTION(functionMarkPromiseAsHandled);
+static JSC_DECLARE_HOST_FUNCTION(functionLastExceptionHasCapturedStack);
 static JSC_DECLARE_HOST_FUNCTION(functionSetUserPreferredLanguages);
 static JSC_DECLARE_HOST_FUNCTION(functionICUVersion);
 static JSC_DECLARE_HOST_FUNCTION(functionICUMinorVersion);
@@ -2269,6 +2297,7 @@ static JSC_DECLARE_HOST_FUNCTION(functionCallFromCPP);
 static JSC_DECLARE_HOST_FUNCTION(functionCachedCallFromCPP);
 static JSC_DECLARE_HOST_FUNCTION(functionDumpLineBreakData);
 static JSC_DECLARE_HOST_FUNCTION(functionWeakCreate);
+static JSC_DECLARE_HOST_FUNCTION(functionWeakBlockCount);
 
 const ClassInfo JSDollarVM::s_info = { "DollarVM"_s, &Base::s_info, nullptr, nullptr, CREATE_METHOD_TABLE(JSDollarVM) };
 
@@ -2337,6 +2366,23 @@ JSC_DEFINE_HOST_FUNCTION(functionExit, (JSGlobalObject*, CallFrame*))
 {
     DollarVMAssertScope assertScope;
     exitProcess(EXIT_SUCCESS);
+}
+
+// Reports an assertion failure on a new thread, which crashes 10 ms later, like an assertion whose backtrace is
+// still printing when the script ends. Returns once the failure is reported.
+// Usage: $vm.failAssertionOnAnotherThread()
+JSC_DEFINE_HOST_FUNCTION(functionFailAssertionOnAnotherThread, (JSGlobalObject*, CallFrame*))
+{
+    DollarVMAssertScope assertScope;
+    auto reported = Box<BinarySemaphore>::create();
+    Thread::create("$vm Assertion Failure"_s, [reported] {
+        WTFReportAssertionFailure(__FILE__, __LINE__, WTF_PRETTY_FUNCTION, "failAssertionOnAnotherThread");
+        reported->signal();
+        sleep(10_ms);
+        CRASH();
+    });
+    reported->wait();
+    return encodedJSUndefined();
 }
 
 // Returns true if the current frame is a DFG frame.
@@ -2431,6 +2477,96 @@ JSC_DEFINE_HOST_FUNCTION(functionOMGTrue, (JSGlobalObject* globalObject, CallFra
 #endif // ENABLE(WEBASSEMBLY)
 
     return JSValue::encode(jsNumber(2));
+}
+
+#if ENABLE(WEBASSEMBLY)
+// Returns the compilation mode of the wasm function that called this host function through an import.
+static std::optional<Wasm::CompilationMode> callingWasmFrameCompilationMode(VM& vm, CallFrame* callFrame)
+{
+    std::optional<Wasm::CompilationMode> result;
+    unsigned frameIndex = 0;
+    StackVisitor::visit(callFrame, vm, [&](StackVisitor& visitor) {
+        DollarVMAssertScope assertScope;
+        bool isWasmCallee = visitor->codeType() == StackVisitor::Frame::Wasm && visitor->callee().isNativeCallee();
+        switch (frameIndex) {
+        case 0:
+            if (visitor->codeType() != StackVisitor::Frame::Native)
+                return IterationStatus::Done;
+            break;
+        case 1:
+            if (!isWasmCallee || !isAnyWasmToJS(uncheckedDowncast<Wasm::Callee>(visitor->callee().asNativeCallee())->compilationMode()))
+                return IterationStatus::Done;
+            break;
+        default:
+            if (isWasmCallee)
+                result = uncheckedDowncast<Wasm::Callee>(visitor->callee().asNativeCallee())->compilationMode();
+            return IterationStatus::Done;
+        }
+        ++frameIndex;
+        return IterationStatus::Continue;
+    });
+    return result;
+}
+
+static EncodedJSValue isCallingWasmFrameInMode(JSGlobalObject* globalObject, CallFrame* callFrame, Wasm::CompilationMode mode)
+{
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    auto callerMode = callingWasmFrameCompilationMode(vm, callFrame);
+    if (!callerMode)
+        return throwVMTypeError(globalObject, scope, "must be called from wasm through an import"_s);
+    return JSValue::encode(jsBoolean(*callerMode == mode));
+}
+#endif // ENABLE(WEBASSEMBLY)
+
+// Usage: $vm.isIPIntFrame(), $vm.isBBQFrame(), $vm.isOMGFrame() and $vm.isOMGForOSREntryFrame() each
+// return whether the wasm function that calls it through an import is running in that tier.
+JSC_DEFINE_HOST_FUNCTION(functionIsIPIntFrame, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    DollarVMAssertScope assertScope;
+#if ENABLE(WEBASSEMBLY)
+    return isCallingWasmFrameInMode(globalObject, callFrame, Wasm::CompilationMode::IPIntMode);
+#else
+    UNUSED_PARAM(globalObject);
+    UNUSED_PARAM(callFrame);
+    return JSValue::encode(jsBoolean(false));
+#endif
+}
+
+JSC_DEFINE_HOST_FUNCTION(functionIsBBQFrame, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    DollarVMAssertScope assertScope;
+#if ENABLE(WEBASSEMBLY)
+    return isCallingWasmFrameInMode(globalObject, callFrame, Wasm::CompilationMode::BBQMode);
+#else
+    UNUSED_PARAM(globalObject);
+    UNUSED_PARAM(callFrame);
+    return JSValue::encode(jsBoolean(false));
+#endif
+}
+
+JSC_DEFINE_HOST_FUNCTION(functionIsOMGFrame, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    DollarVMAssertScope assertScope;
+#if ENABLE(WEBASSEMBLY)
+    return isCallingWasmFrameInMode(globalObject, callFrame, Wasm::CompilationMode::OMGMode);
+#else
+    UNUSED_PARAM(globalObject);
+    UNUSED_PARAM(callFrame);
+    return JSValue::encode(jsBoolean(false));
+#endif
+}
+
+JSC_DEFINE_HOST_FUNCTION(functionIsOMGForOSREntryFrame, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    DollarVMAssertScope assertScope;
+#if ENABLE(WEBASSEMBLY)
+    return isCallingWasmFrameInMode(globalObject, callFrame, Wasm::CompilationMode::OMGForOSREntryMode);
+#else
+    UNUSED_PARAM(globalObject);
+    UNUSED_PARAM(callFrame);
+    return JSValue::encode(jsBoolean(false));
+#endif
 }
 
 #if ENABLE(WEBASSEMBLY_DEBUGGER)
@@ -2541,7 +2677,7 @@ public:
         DollarVMAssertScope assertScope;
     }
 
-    IterationStatus NODELETE operator()(StackVisitor& visitor) const
+    NODELETE IterationStatus operator()(StackVisitor& visitor) const
     {
         unsigned index = m_currentFrame++;
         // First frame (index 0) is `llintTrue` etc. function itself.
@@ -2553,14 +2689,14 @@ public:
         return IterationStatus::Continue;
     }
     
-    JITType NODELETE jitType() { return m_jitType; }
+    NODELETE JITType jitType() { return m_jitType; }
 
 private:
     mutable unsigned m_currentFrame { 0 };
     mutable JITType m_jitType { JITType::None };
 };
 
-static FunctionExecutable* NODELETE getExecutableForFunction(JSValue theFunctionValue)
+NODELETE static FunctionExecutable* getExecutableForFunction(JSValue theFunctionValue)
 {
     DollarVMAssertScope assertScope;
     if (!theFunctionValue.isCell())
@@ -2617,6 +2753,29 @@ JSC_DEFINE_HOST_FUNCTION(functionNoInline, (JSGlobalObject*, CallFrame* callFram
         executable->setNeverInline(true);
     
     return JSValue::encode(jsUndefined());
+}
+
+// Whether anything has yet asked the function's source for a line or column, which is what builds
+// the line-start table.
+// Usage: $vm.lineStartTableIsBuilt(func)
+JSC_DEFINE_HOST_FUNCTION(functionLineStartTableIsBuilt, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    DollarVMAssertScope assertScope;
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+
+    if (callFrame->argumentCount() < 1)
+        return throwVMError(globalObject, scope, "Not enough arguments"_s);
+
+    FunctionExecutable* executable = getExecutableForFunction(callFrame->uncheckedArgument(0));
+    if (!executable)
+        return throwVMError(globalObject, scope, "Argument must be a JS function"_s);
+
+    SourceProvider* provider = executable->source().provider();
+    if (!provider)
+        return throwVMError(globalObject, scope, "Function has no source provider"_s);
+
+    return JSValue::encode(jsBoolean(provider->lineStartTableIsBuilt()));
 }
 
 // Runs a full GC synchronously.
@@ -3517,7 +3676,7 @@ JSC_DEFINE_HOST_FUNCTION(functionGetPrivateProperty, (JSGlobalObject* globalObje
     auto str = asString(callFrame->argument(1))->value(globalObject);
     RETURN_IF_EXCEPTION(scope, encodedJSValue());
 
-    SymbolImpl* symbol = vm.propertyNames->builtinNames().lookUpPrivateName(str);
+    SymbolImpl* symbol = vm.lookUpPrivateName(str);
     if (!symbol)
         return throwVMError(globalObject, scope, "Unknown private name."_s);
 
@@ -3644,12 +3803,20 @@ JSC_DEFINE_HOST_FUNCTION(functionFindTypeForExpression, (JSGlobalObject* globalO
     FunctionExecutable* executable = (dynamicDowncast<JSFunction>(functionValue.asCell()->getObject()))->jsExecutable();
 
     RELEASE_ASSERT(callFrame->argument(1).isString());
+    auto scope = DECLARE_THROW_SCOPE(vm);
     auto substring = asString(callFrame->argument(1))->value(globalObject);
+    RETURN_IF_EXCEPTION(scope, { });
     String sourceCodeText = executable->source().view().toString();
-    unsigned offset = static_cast<unsigned>(sourceCodeText.find(substring) + executable->source().startOffset());
-    
+    size_t index = sourceCodeText.find(substring);
+    unsigned startOffset = executable->source().startOffset();
+    if (index == notFound || index > std::numeric_limits<unsigned>::max() - startOffset)
+        return JSValue::encode(jsNull());
+    unsigned offset = static_cast<unsigned>(index) + startOffset;
+
     String jsonString = vm.typeProfiler()->typeInformationForExpressionAtOffset(TypeProfilerSearchDescriptorNormal, offset, executable->sourceID(), vm);
-    return JSValue::encode(JSONParse(globalObject, jsonString));
+    JSValue result = JSONParse(globalObject, jsonString);
+    RETURN_IF_EXCEPTION(scope, { });
+    return JSValue::encode(result);
 }
 
 JSC_DEFINE_HOST_FUNCTION(functionReturnTypeFor, (JSGlobalObject* globalObject, CallFrame* callFrame))
@@ -3882,11 +4049,11 @@ JSC_DEFINE_HOST_FUNCTION(functionCreateCustomTestGetterSetterWithSharedStructure
     return JSValue::encode(JSTestCustomGetterSetter::create(vm, globalObject, dollarVM->testCustomGetterSetterStructure()));
 }
 
-// Usage: $vm.installPropertyInlineCacheClearingWatchpointWithDeadOwner(proto, "propertyName") Creates a
+// Usage: $vm.installPropertyInlineCacheClearingWatchpointWithDeadOwner(proto, "propertyName", sibling) Creates a
 //
 // PolymorphicAccessJITStubRoutine with an AdaptiveValuePropertyInlineCacheClearingWatchpoint installed on
 // proto's Structure for the given Equivalence property condition, then simulates the dead-owner
-// state.
+// state while it transitions sibling, which shares proto's Structure, to fire the watchpoint.
 JSC_DEFINE_HOST_FUNCTION(functionInstallPropertyInlineCacheClearingWatchpointWithDeadOwner, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
 #if ENABLE(JIT)
@@ -3897,11 +4064,14 @@ JSC_DEFINE_HOST_FUNCTION(functionInstallPropertyInlineCacheClearingWatchpointWit
     RELEASE_ASSERT(proto);
     JSString* propNameStr = dynamicDowncast<JSString>(callFrame->argument(1));
     RELEASE_ASSERT(propNameStr);
+    JSObject* sibling = dynamicDowncast<JSObject>(callFrame->argument(2));
+    RELEASE_ASSERT(sibling);
     auto scope = DECLARE_THROW_SCOPE(vm);
     auto propertyName = propNameStr->toIdentifier(globalObject);
     RETURN_IF_EXCEPTION(scope, { });
 
     Structure* structure = proto->structure();
+    RELEASE_ASSERT(sibling->structure() == structure);
     PropertyOffset offset = structure->get(vm, propertyName);
     RELEASE_ASSERT(isValidOffset(offset));
     JSValue value = proto->getDirect(offset);
@@ -3937,8 +4107,15 @@ JSC_DEFINE_HOST_FUNCTION(functionInstallPropertyInlineCacheClearingWatchpointWit
     RELEASE_ASSERT(dollarVM);
     dollarVM->m_testStubRoutine = WTF::move(stub);
 
-    // Scribble proto's cell header to simulate a swept dead cell.
+    // Scribble proto's cell header to simulate a swept dead cell. proto is live, so no collection may see it scribbled.
+    PreventCollectionScope preventCollectionScope(vm.heap);
+    DeferGC deferGC(vm);
+    static_assert(sizeof(JSCell) == sizeof(uint64_t));
+    auto* header = std::bit_cast<uint64_t*>(proto);
+    uint64_t savedHeader = *header;
     scribble(proto, sizeof(JSCell));
+    sibling->putDirect(vm, Identifier::fromString(vm, "triggerTransition"_s), jsBoolean(true));
+    *header = savedHeader;
 
     return JSValue::encode(jsUndefined());
 #else
@@ -3977,6 +4154,56 @@ JSC_DEFINE_HOST_FUNCTION(functionTotalGCTime, (JSGlobalObject* globalObject, Cal
     return JSValue::encode(jsNumber(vm.heap.totalGCTime().seconds()));
 }
 
+JSC_DEFINE_HOST_FUNCTION(functionHelperThreadPoolStatistics, (JSGlobalObject* globalObject, CallFrame*))
+{
+    DollarVMAssertScope assertScope;
+    VM& vm = globalObject->vm();
+
+    auto statistics = HelperThreadPool::singleton().statistics();
+    auto put = [&](JSObject* object, ASCIILiteral name, double value) {
+        object->putDirect(vm, Identifier::fromString(vm, name), jsNumber(value));
+    };
+    JSObject* result = constructEmptyObject(globalObject);
+    put(result, "capacity"_s, statistics.capacity);
+    put(result, "maxThreads"_s, statistics.maxThreads);
+    put(result, "liveThreads"_s, statistics.liveThreads);
+    put(result, "peakLiveThreads"_s, statistics.peakLiveThreads);
+    put(result, "running"_s, statistics.running);
+    put(result, "blocked"_s, statistics.blocked);
+    put(result, "blockingEvents"_s, statistics.blockingEvents);
+    for (unsigned i = 0; i < numberOfHelperThreadClasses; ++i) {
+        auto& classStatistics = statistics.classes[i];
+        JSObject* classResult = constructEmptyObject(globalObject);
+        put(classResult, "running"_s, classStatistics.running);
+        put(classResult, "demand"_s, classStatistics.demand);
+        put(classResult, "peakRunning"_s, classStatistics.peakRunning);
+        put(classResult, "tasks"_s, classStatistics.tasks);
+        put(classResult, "tasksWithNoWork"_s, classStatistics.tasksWithNoWork);
+        put(classResult, "migrations"_s, classStatistics.migrations);
+        result->putDirect(vm, Identifier::fromString(vm, helperThreadClassName(static_cast<HelperThreadClass>(i))), classResult);
+    }
+    return JSValue::encode(result);
+}
+
+JSC_DEFINE_HOST_FUNCTION(functionWarmUpMarkedBlocksAreEnabled, (JSGlobalObject*, CallFrame*))
+{
+    DollarVMAssertScope assertScope;
+    return JSValue::encode(jsBoolean(warmUpMarkedBlocksAreEnabledForTesting()));
+}
+
+JSC_DEFINE_HOST_FUNCTION(functionWarmUpMarkedBlockCount, (JSGlobalObject*, CallFrame*))
+{
+    DollarVMAssertScope assertScope;
+    return JSValue::encode(jsNumber(warmUpMarkedBlockCountForTesting()));
+}
+
+JSC_DEFINE_HOST_FUNCTION(functionSetWarmUpMarkedBlockAllocationShouldFail, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    DollarVMAssertScope assertScope;
+    setWarmUpMarkedBlockAllocationShouldFailForTesting(callFrame->argument(0).toBoolean(globalObject));
+    return JSValue::encode(jsUndefined());
+}
+
 JSC_DEFINE_HOST_FUNCTION(functionParseCount, (JSGlobalObject*, CallFrame*))
 {
     DollarVMAssertScope assertScope;
@@ -3987,6 +4214,67 @@ JSC_DEFINE_HOST_FUNCTION(functionIsWasmSupported, (JSGlobalObject*, CallFrame*))
 {
     DollarVMAssertScope assertScope;
     return JSValue::encode(jsBoolean(Wasm::isSupported()));
+}
+
+// Returns the BBQ and OMG callees currently installed for an exported wasm function, as opaque
+// IDs, with 0 meaning "that tier is not installed". Only equality is meaningful: comparing IDs
+// tells you whether a tier has been published, and whether it is still the same callee as
+// before. This lets a test wait for a specific tier-up to actually land instead of sleeping for
+// an arbitrary amount of time and hoping the concurrent compile finished.
+// The third element is true when the BBQ callee has been retired by releaseBBQCallee() but is
+// not destroyed yet, which is the state a test needs to observe to know a re-tier is possible.
+// Usage: [bbqID, omgID, bbqIsRetired] = $vm.wasmCalleeIDs(instance.exports.foo)
+JSC_DEFINE_HOST_FUNCTION(functionWasmCalleeIDs, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    DollarVMAssertScope assertScope;
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+#if ENABLE(WEBASSEMBLY)
+    auto* function = dynamicDowncast<WebAssemblyFunctionBase>(callFrame->argument(0));
+    if (!function)
+        return throwVMTypeError(globalObject, scope, "Expected an exported WebAssembly function"_s);
+
+    auto* instance = function->instance();
+    RefPtr calleeGroup = instance ? instance->calleeGroup() : nullptr;
+    if (!calleeGroup)
+        return throwVMTypeError(globalObject, scope, "Exported function has no callee group yet"_s);
+
+    auto* wasmCallee = static_cast<Wasm::Callee*>(function->boxedCallee().asNativeCallee());
+    auto functionIndex = calleeGroup->toCodeIndex(wasmCallee->index());
+    UNUSED_VARIABLE(functionIndex);
+
+    uintptr_t bbqID = 0;
+    uintptr_t omgID = 0;
+    bool bbqIsRetired = false;
+    {
+        Locker locker { calleeGroup->m_lock };
+#if ENABLE(WEBASSEMBLY_BBQJIT)
+        if (RefPtr bbqCallee = calleeGroup->bbqCallee(locker, functionIndex)) {
+            bbqID = std::bit_cast<uintptr_t>(bbqCallee.get());
+            // Indeterminate means the callee group only holds a weak reference to it, i.e. it has
+            // been retired but has not been destroyed yet.
+            bbqIsRetired = calleeGroup->calleeIsReferenced(locker, bbqCallee.get()) == TriState::Indeterminate;
+        }
+#endif
+#if ENABLE(WEBASSEMBLY_OMGJIT)
+        if (RefPtr omgCallee = calleeGroup->tryGetOMGCalleeConcurrently(functionIndex))
+            omgID = std::bit_cast<uintptr_t>(omgCallee.get());
+#endif
+    }
+
+    JSArray* result = constructEmptyArray(globalObject, nullptr, 3);
+    RETURN_IF_EXCEPTION(scope, { });
+    result->putDirectIndex(globalObject, 0, jsNumber(static_cast<double>(bbqID)));
+    RETURN_IF_EXCEPTION(scope, { });
+    result->putDirectIndex(globalObject, 1, jsNumber(static_cast<double>(omgID)));
+    RETURN_IF_EXCEPTION(scope, { });
+    result->putDirectIndex(globalObject, 2, jsBoolean(bbqIsRetired));
+    RETURN_IF_EXCEPTION(scope, { });
+    return JSValue::encode(result);
+#else
+    UNUSED_PARAM(callFrame);
+    return throwVMTypeError(globalObject, scope, "WebAssembly is not enabled"_s);
+#endif
 }
 
 JSC_DEFINE_HOST_FUNCTION(functionWasmCanonicalTypeCount, (JSGlobalObject*, CallFrame*))
@@ -4132,6 +4420,16 @@ JSC_DEFINE_HOST_FUNCTION(functionMarkPromiseAsHandled, (JSGlobalObject*, CallFra
     JSPromise* promise = uncheckedDowncast<JSPromise>(callFrame->uncheckedArgument(0));
     promise->markAsHandled();
     return JSValue::encode(jsUndefined());
+}
+
+// Returns undefined unless the most recent throw threw the argument.
+JSC_DEFINE_HOST_FUNCTION(functionLastExceptionHasCapturedStack, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    DollarVMAssertScope assertScope;
+    Exception* exception = globalObject->vm().lastException();
+    if (!exception || exception->value() != callFrame->argument(0))
+        return JSValue::encode(jsUndefined());
+    return JSValue::encode(jsBoolean(!exception->stack().isEmpty()));
 }
 
 JSC_DEFINE_HOST_FUNCTION(functionSetUserPreferredLanguages, (JSGlobalObject* globalObject, CallFrame* callFrame))
@@ -4457,7 +4755,7 @@ JSC_DEFINE_HOST_FUNCTION(functionSetCrashLogMessage, (JSGlobalObject* globalObje
     String message = callFrame->argument(0).toWTFString(globalObject);
     RETURN_IF_EXCEPTION(scope, { });
 
-    WTF::setCrashLogMessage(message.utf8().data());
+    WTF::setCrashLogMessage(makeUTF8CString(message));
 
     return JSValue::encode(jsUndefined());
 }
@@ -4571,6 +4869,12 @@ JSC_DEFINE_HOST_FUNCTION(functionWeakCreate, (JSGlobalObject* globalObject, Call
     return JSValue::encode(jsUndefined());
 }
 
+JSC_DEFINE_HOST_FUNCTION(functionWeakBlockCount, (JSGlobalObject* globalObject, CallFrame*))
+{
+    DollarVMAssertScope assertScope;
+    return JSValue::encode(jsNumber(globalObject->vm().heap.weakBlockCount()));
+}
+
 constexpr unsigned jsDollarVMPropertyAttributes = PropertyAttribute::ReadOnly | PropertyAttribute::DontEnum | PropertyAttribute::DontDelete;
 
 void JSDollarVM::finishCreation(VM& vm)
@@ -4600,10 +4904,15 @@ void JSDollarVM::finishCreation(VM& vm)
     addFunction(vm, allowIfNotFuzz, "crash"_s, functionCrash, 0);
     addFunction(vm, allowIfNotFuzz, "breakpoint"_s, functionBreakpoint, 0);
     addFunction(vm, allowIfNotFuzz, "exit"_s, functionExit, 0);
+    addFunction(vm, allowIfNotFuzz, "failAssertionOnAnotherThread"_s, functionFailAssertionOnAnotherThread, 0);
 
     putDirectNativeFunction(vm, globalObject, Identifier::fromString(vm, "dfgTrue"_s), 0, functionDFGTrue, ImplementationVisibility::Public, DFGTrueIntrinsic, jsDollarVMPropertyAttributes);
     putDirectNativeFunction(vm, globalObject, Identifier::fromString(vm, "ftlTrue"_s), 0, functionFTLTrue, ImplementationVisibility::Public, FTLTrueIntrinsic, jsDollarVMPropertyAttributes);
     putDirectNativeFunction(vm, globalObject, Identifier::fromString(vm, "omgTrue"_s), 0, functionOMGTrue, ImplementationVisibility::Public, NoIntrinsic, jsDollarVMPropertyAttributes);
+    putDirectNativeFunction(vm, globalObject, Identifier::fromString(vm, "isIPIntFrame"_s), 0, functionIsIPIntFrame, ImplementationVisibility::Public, NoIntrinsic, jsDollarVMPropertyAttributes);
+    putDirectNativeFunction(vm, globalObject, Identifier::fromString(vm, "isBBQFrame"_s), 0, functionIsBBQFrame, ImplementationVisibility::Public, NoIntrinsic, jsDollarVMPropertyAttributes);
+    putDirectNativeFunction(vm, globalObject, Identifier::fromString(vm, "isOMGFrame"_s), 0, functionIsOMGFrame, ImplementationVisibility::Public, NoIntrinsic, jsDollarVMPropertyAttributes);
+    putDirectNativeFunction(vm, globalObject, Identifier::fromString(vm, "isOMGForOSREntryFrame"_s), 0, functionIsOMGForOSREntryFrame, ImplementationVisibility::Public, NoIntrinsic, jsDollarVMPropertyAttributes);
 
     putDirectNativeFunction(vm, globalObject, Identifier::fromString(vm, "cpuMfence"_s), 0, functionCpuMfence, ImplementationVisibility::Public, CPUMfenceIntrinsic, jsDollarVMPropertyAttributes);
     putDirectNativeFunction(vm, globalObject, Identifier::fromString(vm, "cpuRdtsc"_s), 0, functionCpuRdtsc, ImplementationVisibility::Public, CPURdtscIntrinsic, jsDollarVMPropertyAttributes);
@@ -4626,6 +4935,7 @@ void JSDollarVM::finishCreation(VM& vm)
     addFunction(vm, allowIfNotFuzz, "codeBlockFor"_s, functionCodeBlockFor, 1);
     addFunction(vm, allowIfNotFuzz, "codeBlockForFrame"_s, functionCodeBlockForFrame, 1);
     addFunction(vm, allowIfNotFuzz, "dumpSourceFor"_s, functionDumpSourceFor, 1);
+    addFunction(vm, allowIfNotFuzz, "lineStartTableIsBuilt"_s, functionLineStartTableIsBuilt, 1);
     addFunction(vm, allowIfNotFuzz, "dumpBytecodeFor"_s, functionDumpBytecodeFor, 1);
 
     addFunction(vm, alwaysAllow, "dataLog"_s, functionDataLog, 1);
@@ -4718,12 +5028,16 @@ void JSDollarVM::finishCreation(VM& vm)
     addFunction(vm, allowIfNotFuzz, "loadGetterFromGetterSetter"_s, functionLoadGetterFromGetterSetter, 1);
     addFunction(vm, alwaysAllow, "createCustomTestGetterSetter"_s, functionCreateCustomTestGetterSetter, 1);
     addFunction(vm, allowIfNotFuzz, "createCustomTestGetterSetterWithSharedStructure"_s, functionCreateCustomTestGetterSetterWithSharedStructure, 0);
-    addFunction(vm, allowIfNotFuzz, "installPropertyInlineCacheClearingWatchpointWithDeadOwner"_s, functionInstallPropertyInlineCacheClearingWatchpointWithDeadOwner, 2);
+    addFunction(vm, allowIfNotFuzz, "installPropertyInlineCacheClearingWatchpointWithDeadOwner"_s, functionInstallPropertyInlineCacheClearingWatchpointWithDeadOwner, 3);
 
     addFunction(vm, allowIfNotFuzz, "deltaBetweenButterflies"_s, functionDeltaBetweenButterflies, 2);
     
     addFunction(vm, alwaysAllow, "currentCPUTime"_s, functionCurrentCPUTime, 0);
     addFunction(vm, alwaysAllow, "totalGCTime"_s, functionTotalGCTime, 0);
+    addFunction(vm, alwaysAllow, "helperThreadPoolStatistics"_s, functionHelperThreadPoolStatistics, 0);
+    addFunction(vm, alwaysAllow, "warmUpMarkedBlocksAreEnabled"_s, functionWarmUpMarkedBlocksAreEnabled, 0);
+    addFunction(vm, alwaysAllow, "warmUpMarkedBlockCount"_s, functionWarmUpMarkedBlockCount, 0);
+    addFunction(vm, alwaysAllow, "setWarmUpMarkedBlockAllocationShouldFail"_s, functionSetWarmUpMarkedBlockAllocationShouldFail, 1);
 
     addFunction(vm, alwaysAllow, "parseCount"_s, functionParseCount, 0);
 
@@ -4731,6 +5045,7 @@ void JSDollarVM::finishCreation(VM& vm)
     addFunction(vm, alwaysAllow, "wasmCanonicalTypeCount"_s, functionWasmCanonicalTypeCount, 0);
     addFunction(vm, alwaysAllow, "wasmStructFieldOffsets"_s, functionWasmStructFieldOffsets, 1);
     addFunction(vm, alwaysAllow, "wasmStructPayloadSize"_s, functionWasmStructPayloadSize, 1);
+    addFunction(vm, allowIfNotFuzz, "wasmCalleeIDs"_s, functionWasmCalleeIDs, 1);
     addFunction(vm, alwaysAllow, "make16BitStringIfPossible"_s, functionMake16BitStringIfPossible, 1);
 
     addFunction(vm, allowIfNotFuzz, "getStructureTransitionList"_s, functionGetStructureTransitionList, 1);
@@ -4739,6 +5054,7 @@ void JSDollarVM::finishCreation(VM& vm)
     addFunction(vm, allowIfNotFuzz, "hasOwnLengthProperty"_s, functionHasOwnLengthProperty, 1);
     addFunction(vm, allowIfNotFuzz, "rejectPromiseAsHandled"_s, functionRejectPromiseAsHandled, 1);
     addFunction(vm, allowIfNotFuzz, "markPromiseAsHandled"_s, functionMarkPromiseAsHandled, 1);
+    addFunction(vm, allowIfNotFuzz, "lastExceptionHasCapturedStack"_s, functionLastExceptionHasCapturedStack, 1);
 
     addFunction(vm, allowIfNotFuzz, "setUserPreferredLanguages"_s, functionSetUserPreferredLanguages, 1);
     addFunction(vm, allowIfNotFuzz, "icuVersion"_s, functionICUVersion, 0);
@@ -4792,6 +5108,7 @@ void JSDollarVM::finishCreation(VM& vm)
     addFunction(vm, alwaysAllow, "cachedCallFromCPP"_s, functionCachedCallFromCPP, 2);
     addFunction(vm, alwaysAllow, "dumpLineBreakData"_s, functionDumpLineBreakData, 0);
     addFunction(vm, alwaysAllow, "weakCreate"_s, functionWeakCreate, 0);
+    addFunction(vm, alwaysAllow, "weakBlockCount"_s, functionWeakBlockCount, 0);
 
     if (allowIfNotFuzz) {
         m_objectDoingSideEffectPutWithoutCorrectSlotStatusStructureID.set(vm, this, ObjectDoingSideEffectPutWithoutCorrectSlotStatus::createStructure(vm, globalObject, jsNull()));

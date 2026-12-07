@@ -37,22 +37,22 @@ class CryptoAlgorithmAESCTR final : public CryptoAlgorithm {
 public:
     class CounterBlockHelper {
     public:
-        CounterBlockHelper(const Vector<uint8_t>& counterVector, size_t counterLength);
+        NODELETE CounterBlockHelper(std::span<const uint8_t> counter, size_t counterLength);
 
-        size_t NODELETE countToOverflowSaturating() const;
+        NODELETE size_t countToOverflowSaturating() const;
         Vector<uint8_t> counterVectorAfterOverflow() const;
 
     private:
         // 128 bits integer with miminum required operators.
         struct CounterBlockBits {
-            void NODELETE set();
-            bool NODELETE all() const;
-            bool NODELETE any() const;
+            NODELETE void set();
+            NODELETE bool all() const;
+            NODELETE bool any() const;
 
-            CounterBlockBits NODELETE operator&(const CounterBlockBits&) const;
-            CounterBlockBits NODELETE operator~() const;
-            CounterBlockBits& NODELETE operator <<=(unsigned);
-            CounterBlockBits& NODELETE operator &=(const CounterBlockBits&);
+            NODELETE CounterBlockBits operator&(const CounterBlockBits&) const;
+            NODELETE CounterBlockBits operator~() const;
+            NODELETE CounterBlockBits& operator <<=(unsigned);
+            NODELETE CounterBlockBits& operator &=(const CounterBlockBits&);
 
             uint64_t m_hi { 0 };
             uint64_t m_lo { 0 };
@@ -64,7 +64,7 @@ public:
 
     static constexpr ASCIILiteral s_name = "AES-CTR"_s;
     static constexpr CryptoAlgorithmIdentifier s_identifier = CryptoAlgorithmIdentifier::AES_CTR;
-    static Ref<CryptoAlgorithm> create();
+    NODELETE static Ref<CryptoAlgorithm> create();
 
 private:
     CryptoAlgorithmAESCTR() = default;

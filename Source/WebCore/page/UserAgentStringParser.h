@@ -46,15 +46,15 @@ private:
 
     void consumeProduct();
     void consumeComment();
-    void NODELETE consumeRWS();
-    void NODELETE consumeToken();
-    void NODELETE consumeQuotedPair();
+    NODELETE void consumeRWS();
+    NODELETE void consumeToken();
+    NODELETE void consumeQuotedPair();
 
     void populateUserAgentData();
 
-    inline char16_t NODELETE peek();
-    inline void NODELETE increment();
-    inline bool NODELETE atEnd();
+    NODELETE inline char16_t peek();
+    NODELETE inline void increment();
+    NODELETE inline bool atEnd();
     inline String getSubstring();
 
     bool malformed { false };

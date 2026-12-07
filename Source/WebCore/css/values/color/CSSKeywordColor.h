@@ -32,7 +32,7 @@ namespace WebCore {
 
 class Color;
 
-enum CSSValueID : uint16_t;
+enum class CSSValueID : uint16_t;
 enum class StyleColorOptions : uint8_t;
 
 namespace CSS {
@@ -49,20 +49,20 @@ struct KeywordColor {
     bool operator==(const KeywordColor&) const = default;
 };
 
-WEBCORE_EXPORT bool NODELETE isAbsoluteColorKeyword(CSSValueID);
-WEBCORE_EXPORT bool NODELETE isCurrentColorKeyword(CSSValueID);
-WEBCORE_EXPORT bool NODELETE isSystemColorKeyword(CSSValueID);
-WEBCORE_EXPORT bool NODELETE isDeprecatedSystemColorKeyword(CSSValueID);
+NODELETE WEBCORE_EXPORT bool isAbsoluteColorKeyword(CSSValueID);
+NODELETE WEBCORE_EXPORT bool isCurrentColorKeyword(CSSValueID);
+NODELETE WEBCORE_EXPORT bool isSystemColorKeyword(CSSValueID);
+NODELETE WEBCORE_EXPORT bool isDeprecatedSystemColorKeyword(CSSValueID);
 
-bool NODELETE isColorKeyword(CSSValueID);
-bool NODELETE isColorKeyword(CSSValueID, OptionSet<ColorType>);
+NODELETE bool isColorKeyword(CSSValueID);
+NODELETE bool isColorKeyword(CSSValueID, OptionSet<ColorType>);
 
 WebCore::Color colorFromAbsoluteKeyword(CSSValueID);
 WebCore::Color colorFromKeyword(CSSValueID, OptionSet<StyleColorOptions>);
 
 WebCore::Color createColor(const KeywordColor&, PlatformColorResolutionState&);
-bool NODELETE containsCurrentColor(const KeywordColor&);
-bool NODELETE containsColorSchemeDependentColor(const KeywordColor&);
+NODELETE bool containsCurrentColor(const KeywordColor&);
+NODELETE bool containsColorSchemeDependentColor(const KeywordColor&);
 
 template<> struct Serialize<KeywordColor> { void operator()(StringBuilder&, const SerializationContext&, const KeywordColor&); };
 template<> struct ComputedStyleDependenciesCollector<KeywordColor> { constexpr void operator()(ComputedStyleDependencies&, const KeywordColor&) { } };

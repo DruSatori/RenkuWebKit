@@ -24,22 +24,21 @@
 
 #pragma once
 
-#include <WebCore/StylePrimitiveNumericOrKeyword.h>
+#include <WebCore/StyleSizeOrKeyword.h>
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 struct PreferredSize;
 
-// <'min-width'>/<'min-height'> = auto | <length-percentage [0,∞]> | min-content | max-content | fit-content(<length-percentage [0,∞]>) | <calc-size()> | stretch | fit-content | contain
+// <'min-width'>/<'min-height'> = auto | <length-percentage [0,∞]> | stretch | contain | min-content | max-content | fit-content | stretch(<length-percentage [0,∞]>) | fit-content(<length-percentage [0,∞]>) | <calc-size()>
 //
 // What is actually implemented is:
 //
-// <'min-width'>/<'min-height'> = auto | <length-percentage [0,∞]> | min-content | max-content | fit-content | stretch | intrinsic | min-intrinsic
+// <'min-width'>/<'min-height'> = auto | <length-percentage [0,∞]> | stretch | min-content | max-content | fit-content | stretch(<length-percentage [0,∞]>) | fit-content(<length-percentage [0,∞]>) | <calc-size()> | intrinsic | min-intrinsic
 //
 // MISSING:
+//    stretch(<length-percentage [0,∞]>)
 //    fit-content(<length-percentage [0,∞]>)
-//    <calc-size()>
 //    contain
 //
 // NON-STANDARD:
@@ -48,7 +47,7 @@ struct PreferredSize;
 //
 // https://drafts.csswg.org/css-sizing-3/#min-size-properties
 // https://drafts.csswg.org/css-sizing-4/#sizing-values (additional values added)
-struct MinimumSize : PrimitiveNumericOrKeyword<LengthPercentage<CSS::NonnegativeLayoutUnitClamped>, CSS::Keyword::Auto, CSS::Keyword::MinContent, CSS::Keyword::MaxContent, CSS::Keyword::FitContent, CSS::Keyword::Stretch, CSS::Keyword::WebkitFillAvailable, CSS::Keyword::Intrinsic, CSS::Keyword::MinIntrinsic> {
+struct MinimumSize : SizeOrKeyword<CSS::Keyword::Auto, CSS::Keyword::MinContent, CSS::Keyword::MaxContent, CSS::Keyword::FitContent, CSS::Keyword::Stretch, CSS::Keyword::WebkitFillAvailable, CSS::Keyword::Intrinsic, CSS::Keyword::MinIntrinsic> {
     using Base::Base;
 
     ALWAYS_INLINE bool isAuto() const { return holdsAlternative<CSS::Keyword::Auto>(); }
@@ -81,7 +80,6 @@ private:
 
 using MinimumSizePair = SpaceSeparatedSize<MinimumSize>;
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style
 
 DEFINE_VARIANT_LIKE_CONFORMANCE(WebCore::Style::MinimumSize)

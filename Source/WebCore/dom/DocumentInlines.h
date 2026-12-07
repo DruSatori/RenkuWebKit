@@ -25,6 +25,7 @@
 
 #pragma once
 
+#include <WebCore/ActiveDOMObject.h>
 #include <WebCore/ClientOrigin.h>
 #include <WebCore/Document.h>
 #include <WebCore/DocumentParser.h>
@@ -65,8 +66,9 @@ inline ExtensionStyleSheets& Document::extensionStyleSheets()
 
 inline VisitedLinkState& Document::visitedLinkState() const
 {
-    if (!m_visitedLinkState)
+    if (!m_visitedLinkState) {
         return const_cast<Document&>(*this).ensureVisitedLinkState();
+    }
     return *m_visitedLinkState;
 }
 
@@ -86,8 +88,9 @@ inline ScriptModuleLoader& Document::moduleLoader()
 
 inline CSSFontSelector& Document::fontSelector() const
 {
-    if (!m_fontSelector)
+    if (!m_fontSelector) {
         return const_cast<Document&>(*this).ensureFontSelector();
+    }
     return *m_fontSelector;
 }
 
@@ -105,7 +108,7 @@ inline Ref<Document> Document::create(const Settings& settings, const URL& url)
 
 bool Document::hasNodeIterators() const
 {
-    return !m_nodeIterators.isEmptyIgnoringNullReferences();
+    return !m_nodeIterators.computeIsEmpty();
 }
 
 inline void Document::invalidateAccessKeyCache()
@@ -121,21 +124,28 @@ inline bool Document::wasLastFocusByClick() const { return m_latestFocusTrigger 
 
 inline UndoManager& Document::undoManager() const
 {
-    if (!m_undoManager)
+    if (!m_undoManager) {
         return const_cast<Document&>(*this).ensureUndoManager();
+    }
     return *m_undoManager;
 }
 
 inline ReportingScope& Document::reportingScope() const
 {
-    if (!m_reportingScope)
+    if (!m_reportingScope) {
         return const_cast<Document&>(*this).ensureReportingScope();
+    }
     return *m_reportingScope;
 }
 
 inline Ref<DocumentSyncData> Document::syncData()
 {
     return m_syncData.get();
+}
+
+inline bool Document::shouldDeferLifecycleEventForDebugger(const Event& event) const
+{
+    return (m_deferredLifecycleEventCount || reasonForSuspendingActiveDOMObjects() == ReasonForSuspension::JavaScriptDebuggerPaused) && isDeferrableLifecycleEventForDebugger(event);
 }
 
 } // namespace WebCore

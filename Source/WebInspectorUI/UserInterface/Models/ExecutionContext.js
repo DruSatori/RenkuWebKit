@@ -57,7 +57,7 @@ WI.ExecutionContext = class ExecutionContext
             return WI.ExecutionContext.Type.Internal;
         }
 
-        console.assert(false, "Unknown Runtime.ExecutionContextType", payload.type);
+        console.assert(false, payload.type);
         return WI.ExecutionContext.Type.Internal;
     }
 
@@ -67,6 +67,7 @@ WI.ExecutionContext = class ExecutionContext
     get id() { return this._id; }
     get type() { return this._type; }
     get name() { return this._name; }
+    get frameId() { return this._frameId; }
 
     get frame()
     {

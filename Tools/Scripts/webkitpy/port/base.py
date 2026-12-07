@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 # Copyright (C) 2010 Google Inc. All rights reserved.
-# Copyright (C) 2013-2019 Apple Inc. All rights reserved.
+# Copyright (C) 2013-2026 Apple Inc. All rights reserved.
 #
 # Redistribution and use in source and binary forms, with or without
 # modification, are permitted provided that the following conditions are
@@ -105,6 +105,11 @@ class Port(object):
     DEFAULT_DEVICE_TYPES = []
     DRIVER_NAMES = ('WebKitTestRunner',)
     DEFAULT_SUPPORTED_DRIVERS = DRIVER_NAMES
+
+    SANITIZER_OPTIONS_VARIABLES = ('ASAN_OPTIONS', 'LSAN_OPTIONS', 'TSAN_OPTIONS', 'UBSAN_OPTIONS')
+    # Sanitizers split their options on any of these characters outside a quoted value.
+    SANITIZER_OPTION_SEPARATORS = ' ,:\t\n\r'
+    SANITIZER_OPTION_PATTERN = re.compile(r'''[^{0}=]*=(?:"[^"]*"|'[^']*'|[^{0}]*)|[^{0}]+'''.format(SANITIZER_OPTION_SEPARATORS))
 
     # Do test runners support alias hostnames such as web-platform.test
     supports_localhost_aliases = False
@@ -271,7 +276,9 @@ class Port(object):
         return baseline_search_paths[0]
 
     def baseline_search_path(self, device_type=None):
-        return self.get_option('additional_platform_directory', []) + self._compare_baseline() + self.default_baseline_search_path(device_type=device_type)
+        search_path = self.get_option('additional_platform_directory', []) + self._compare_baseline() + self.default_baseline_search_path(device_type=device_type)
+        # Ports can map two platform names onto the same directory, so drop repeats while keeping the first (highest-priority) occurrence of each.
+        return list(dict.fromkeys(search_path))
 
     def default_baseline_search_path(self, device_type=None):
         """Return a list of absolute paths to directories to search under for
@@ -318,11 +325,11 @@ class Port(object):
                 return group
         return None
 
-    def filter_api_tests_by_allowlist(self, tests):
-        """Split API tests into allowlisted (parallel) and non-allowlisted (system) groups.
+    def filter_api_tests_by_blocklist(self, tests):
+        """Split API tests into parallel and blocklisted (system shard) groups.
 
-        Default implementation: all tests are allowlisted (no system shard).
-        Override in platform-specific ports to implement allowlist filtering.
+        Default implementation: no test is blocklisted (no system shard).
+        Override in platform-specific ports to implement blocklist filtering.
         """
         return tests, []
 
@@ -353,7 +360,9 @@ class Port(object):
         return True
 
     def environment_for_api_tests(self):
-        return self.setup_environ_for_server()
+        environment = self.setup_environ_for_server()
+        self._append_sanitizer_options(environment)
+        return environment
 
     def _check_driver(self):
         driver_path = self._path_to_driver()
@@ -645,6 +654,10 @@ class Port(object):
     def perf_tests_dir(self):
         return self._filesystem.join(self.webkit_base(), "PerformanceTests")
 
+    def harness_resources_dir(self):
+        # The harness files exist in LayoutTests even when --layout-tests-directory specifies a different dir.
+        return self._filesystem.join(self.webkit_base(), "LayoutTests", "fast", "harness")
+
     def skipped_layout_tests(self, device_type=None):
         """Returns tests skipped outside of the TestExpectations files."""
         return set(self._tests_for_other_platforms(device_type=device_type)) | set(
@@ -835,6 +848,36 @@ class Port(object):
             env[name] = env[name] + os.pathsep + value
         else:
             env[name] = value
+
+    @staticmethod
+    def _merge_sanitizer_options(options, additions):
+        # Join with ':', never os.pathsep (';' on Windows).
+        # Keep every setting in options, including repeated keys, and add only the additions whose key options lacks.
+        options = Port.SANITIZER_OPTION_PATTERN.findall(options)
+        keys = set(each.split('=', 1)[0] for each in options)
+        return ':'.join(options + [each for each in Port.SANITIZER_OPTION_PATTERN.findall(additions) if each.split('=', 1)[0] not in keys])
+
+    def _append_sanitizer_options(self, environment):
+        defaults = {'ASAN_OPTIONS': 'allocator_may_return_null=1'}
+        if self._config.tsan:
+            suppressions = self.path_from_webkit_base('Tools', 'Scripts', 'tsan_suppressions.txt')
+            if re.search('[{}]'.format(self.SANITIZER_OPTION_SEPARATORS), suppressions):
+                suppressions = '"{}"'.format(suppressions)
+            defaults['TSAN_OPTIONS'] = 'second_deadlock_stack=1:suppressions=' + suppressions
+        for variable in self.SANITIZER_OPTIONS_VARIABLES:
+            options = self._merge_sanitizer_options(environment.get(variable, ''), defaults.get(variable, ''))
+            # XPC services see only the __XPC_-prefixed twin, so copy each setting there unless the twin already has its key.
+            xpc_options = self._merge_sanitizer_options(environment.get('__XPC_' + variable, ''), options)
+            for name, value in [(variable, options), ('__XPC_' + variable, xpc_options)]:
+                if value:
+                    environment[name] = value
+
+    def warn_about_ignored_sanitizer_options(self):
+        passed_variables = set(each.split('=', 1)[0] for each in self.get_option('additional_env_var', []))
+        for variable in self.SANITIZER_OPTIONS_VARIABLES:
+            for name in [variable, '__XPC_' + variable]:
+                if os.environ.get(name) and name not in passed_variables:
+                    _log.warning('%s is set in the environment but is ignored; pass it with --additional-env-var=%s=... instead.', name, name)
 
     def show_results_html_file(self, results_filename):
         """This routine should display the HTML file pointed at by
@@ -1124,11 +1167,31 @@ class Port(object):
     def allowed_hosts(self):
         return self.get_option("allowed_host", [])
 
+    def requested_disabled_keys(self):
+        return {key for value in self.get_option('disabled_keys', None) or [] for key in (item.strip(' \t\n\r\f') for item in value.split(',')) if key}
+
+    def disabled_keys(self):
+        return sorted(key for key in self.requested_disabled_keys() if re.fullmatch(r'''[^ \t\n\r\f"']+''', key))
+
     def internal_feature(self):
         return self.get_option("internal_feature", [])
 
     def experimental_feature(self):
         return self.get_option("experimental_feature", [])
+
+    def ip_address_space_overrides(self):
+        # Web Platform Tests synthesize the local and public address spaces with extra server ports
+        # bound to loopback, so the browser has to be told which port means which space. Documented
+        # here: https://github.com/web-platform-tests/rfcs/blob/master/rfcs/address_space_overrides.md
+        from webkitpy.layout_tests.servers import web_platform_test_server
+        config = web_platform_test_server.wpt_config_json(self)
+        if not config:
+            return ""
+        ports = (("http-local", "local"), ("http-public", "public"),
+                 ("https-local", "local"), ("https-public", "public"))
+        return ",".join("127.0.0.1:{}={}".format(port_number, address_space)
+                        for port_name, address_space in ports
+                        for port_number in config["ports"].get(port_name, []))
 
     def localhost_aliases(self):
         if not self.supports_localhost_aliases or self.get_option("disable_wpt_hostname_aliases"):
@@ -1268,18 +1331,14 @@ class Port(object):
     def run_minibrowser(self, args):
         # FIXME: Migrate to webkitpy based run-minibrowser. https://bugs.webkit.org/show_bug.cgi?id=213464
         miniBrowser = self.path_to_script("old-run-minibrowser")
-        args.append(self._config.flag_for_configuration(self.get_option('configuration')))
+        args.extend(self._arguments_for_configuration())
         args.append("--%s" % self.get_option('platform'))
-        if self.get_option('use_cmake'):
-            args.append('--cmake')
         return self._executive.run_command([miniBrowser] + args, stdout=None, cwd=self.webkit_base(), return_stderr=False, decode_output=False, ignore_errors=True)
 
     def run_swiftbrowser(self, args):
         swiftBrowser = self.path_to_script("run-swiftbrowser-perl-wrapper")
-        args.append(self._config.flag_for_configuration(self.get_option('configuration')))
+        args.extend(self._arguments_for_configuration())
         args.append("--%s" % self.get_option('platform'))
-        if self.get_option('use_cmake'):
-            args.append('--cmake')
         return self._executive.run_command([swiftBrowser] + args, stdout=None, cwd=self.webkit_base(), return_stderr=False, decode_output=False, ignore_errors=True)
 
     def run_webdriver(self, args):
@@ -1333,7 +1392,12 @@ class Port(object):
             if internal_name and port_config.apple_additions():
                 internal_path = self._apple_api_test_expectations_path(internal_name)
                 if internal_path:
-                    files.append(self._filesystem.join(internal_path, 'apitests'))
+                    # Only list each internal file once, since several cascade entries can map
+                    # to the same internal platform (e.g. 'mac' and 'mac-<version>'), and multiple
+                    # loads would report every expectation as a duplicate of itself.
+                    internal_file = self._filesystem.join(internal_path, 'apitests')
+                    if internal_file not in files:
+                        files.append(internal_file)
 
         return files
 
@@ -1351,9 +1415,11 @@ class Port(object):
         if hasattr(self, 'architecture') and self.architecture():
             config['architecture'] = self.architecture()
 
+        # No hyphen: an interior '-' would be parsed as a version specifier rather than a flavor.
         if self.get_option('site_isolation_enabled_by_default'):
-            # No hyphen: an interior '-' would be parsed as a version specifier rather than a flavor.
             config['flavor'] = 'siteisolation'
+        elif self.get_option('site_isolation_disabled_by_default'):
+            config['flavor'] = 'nositeisolation'
 
         return config
 
@@ -1426,6 +1492,13 @@ class Port(object):
         port_flag = self._port_flag_for_scripts()
         if port_flag:
             config_args.append(port_flag)
+        # Match the tree Config.build_directory() resolves, so build-* scripts don't build a different one.
+        if self.get_option('use_cmake'):
+            config_args.append('--cmake')
+        if self.get_option('use_xcode'):
+            config_args.append('--xcode')
+        if self.get_option('asan'):
+            config_args.append('--asan')
         return config_args
 
     def _run_script(self, script_name, args=None, include_configuration_arguments=True, decode_output=True, env=None):

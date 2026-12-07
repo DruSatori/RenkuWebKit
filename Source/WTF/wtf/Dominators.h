@@ -30,9 +30,15 @@
 #include <wtf/DataLog.h>
 #include <wtf/FastBitVector.h>
 #include <wtf/GraphNodeWorklist.h>
+#include <wtf/GraphOrdering.h>
 #include <wtf/Vector.h>
 
 namespace WTF {
+
+enum class DominatorTreeChildOrder : uint8_t {
+    Any,
+    ReversePostOrder,
+};
 
 // This is a utility for finding the dominators of a graph. Dominators are almost universally used
 // for control flow graph analysis, so this code will refer to the graph's "nodes" as "blocks". In
@@ -49,7 +55,7 @@ public:
     // constant factors on real CFGs, but uses 16-bit DFS numbering, so it is also bounded by that.
     constexpr static unsigned maxNodesForSemiNCADominance = 20000;
 
-    Dominators(Graph& graph, bool selfCheck = false)
+    Dominators(Graph& graph LIFETIME_BOUND, bool selfCheck = false)
         : m_graph(graph)
         , m_data(graph.template newMap<BlockData>())
     {
@@ -154,7 +160,7 @@ public:
     }
     
     template<typename Functor>
-    void forAllStrictDominatorsOf(typename Graph::Node to, const Functor& functor) const
+    void forAllStrictDominatorsOf(typename Graph::Node to, NOESCAPE const Functor& functor) const
     {
         for (typename Graph::Node block = m_data[to].idomParent; block; block = m_data[block].idomParent)
             functor(block);
@@ -164,14 +170,14 @@ public:
     // until it gets to the root. Some clients of this function, like B3::moveConstants(), rely on this
     // order.
     template<typename Functor>
-    void forAllDominatorsOf(typename Graph::Node to, const Functor& functor) const
+    void forAllDominatorsOf(typename Graph::Node to, NOESCAPE const Functor& functor) const
     {
         for (typename Graph::Node block = to; block; block = m_data[block].idomParent)
             functor(block);
     }
     
     template<typename Functor>
-    void forAllBlocksStrictlyDominatedBy(typename Graph::Node from, const Functor& functor) const
+    void forAllBlocksStrictlyDominatedBy(typename Graph::Node from, NOESCAPE const Functor& functor) const
     {
         Vector<typename Graph::Node, 16> worklist;
         worklist.appendVector(m_data[from].idomKids);
@@ -183,7 +189,7 @@ public:
     }
     
     template<typename Functor>
-    void forAllBlocksDominatedBy(typename Graph::Node from, const Functor& functor) const
+    void forAllBlocksDominatedBy(typename Graph::Node from, NOESCAPE const Functor& functor) const
     {
         Vector<typename Graph::Node, 16> worklist;
         worklist.append(from);
@@ -193,7 +199,44 @@ public:
             worklist.appendVector(m_data[block].idomKids);
         }
     }
-    
+
+    // Calls enter(block) before visiting the blocks it dominates and exit(block) after them. With
+    // ReversePostOrder, each block also comes after every predecessor not reached by a back edge.
+    template<DominatorTreeChildOrder childOrder = DominatorTreeChildOrder::Any>
+    void forAllBlocksInDominatorTreePreOrder(NOESCAPE const Invocable<void(typename Graph::Node)> auto& enter, NOESCAPE const Invocable<void(typename Graph::Node)> auto& exit) const
+    {
+        using Node = typename Graph::Node;
+        auto walk = [&](NOESCAPE const auto& childrenOf) {
+            Vector<GraphNodeWithOrder<Node>, 16> worklist;
+            worklist.append(GraphNodeWithOrder<Node>(m_graph.root(), GraphVisitOrder::Pre));
+            while (!worklist.isEmpty()) {
+                GraphNodeWithOrder<Node> item = worklist.takeLast();
+                if (item.order == GraphVisitOrder::Post) {
+                    exit(item.node);
+                    continue;
+                }
+                enter(item.node);
+                worklist.append(GraphNodeWithOrder<Node>(item.node, GraphVisitOrder::Post));
+                for (Node child : childrenOf(item.node) | std::views::reverse)
+                    worklist.append(GraphNodeWithOrder<Node>(child, GraphVisitOrder::Pre));
+            }
+        };
+
+        if constexpr (childOrder == DominatorTreeChildOrder::Any)
+            walk([&](Node block) -> const auto& { return m_data[block].idomKids; });
+        else {
+            Vector<Node> postOrder(ReserveCapacityTag { }, m_graph.numNodes());
+            appendNodesInOrder(m_graph, GraphOrder::PostOrder, postOrder);
+            // Three children is the common case: a diamond head dominates both arms and the join.
+            auto children = m_graph.template newMap<Vector<Node, 3>>();
+            for (Node block : postOrder | std::views::reverse) {
+                if (Node parent = idom(block))
+                    children[parent].append(block);
+            }
+            walk([&](Node block) -> const auto& { return children[block]; });
+        }
+    }
+
     typename Graph::Set strictDominatorsOf(typename Graph::Node to) const
     {
         typename Graph::Set result;
@@ -240,7 +283,7 @@ public:
     
     template<typename Functor>
     void forAllBlocksInDominanceFrontierOf(
-        typename Graph::Node from, const Functor& functor) const
+        typename Graph::Node from, NOESCAPE const Functor& functor) const
     {
         typename Graph::Set set;
         forAllBlocksInDominanceFrontierOfImpl(
@@ -263,7 +306,7 @@ public:
     }
     
     template<typename Functor>
-    void forAllBlocksInIteratedDominanceFrontierOf(const List& from, const Functor& functor)
+    void forAllBlocksInIteratedDominanceFrontierOf(const List& from, NOESCAPE const Functor& functor)
     {
         forAllBlocksInPrunedIteratedDominanceFrontierOf(
             from,
@@ -278,7 +321,7 @@ public:
     // Useful for computing pruned SSA form.
     template<typename Functor>
     void forAllBlocksInPrunedIteratedDominanceFrontierOf(
-        const List& from, const Functor& functor)
+        const List& from, NOESCAPE const Functor& functor)
     {
         typename Graph::Set set;
         forAllBlocksInIteratedDominanceFrontierOfImpl(
@@ -333,7 +376,7 @@ private:
         // 0 is reserved as "no DFS number" / "no ancestor", so DFS numbers are 1-based.
         constexpr static uint16_t noDFSNumber = 0;
     public:
-        SemiNCA(Graph& graph)
+        SemiNCA(Graph& graph LIFETIME_BOUND)
             : m_graph(graph)
         {
             // We only use this for small-ish graphs (Lengauer-Tarjan handles the rest), so we can use
@@ -483,7 +526,7 @@ private:
     class LengauerTarjan {
         WTF_DEPRECATED_MAKE_FAST_ALLOCATED(LengauerTarjan);
     public:
-        LengauerTarjan(Graph& graph)
+        LengauerTarjan(Graph& graph LIFETIME_BOUND)
             : m_graph(graph)
             , m_data(graph.template newMap<BlockData>())
         {
@@ -678,7 +721,7 @@ private:
     class NaiveDominators {
         WTF_DEPRECATED_MAKE_FAST_ALLOCATED(NaiveDominators);
     public:
-        NaiveDominators(Graph& graph)
+        NaiveDominators(Graph& graph LIFETIME_BOUND)
             : m_graph(graph)
         {
             // This implements a naive dominator solver.
@@ -784,7 +827,7 @@ private:
     struct ValidationContext {
         WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(ValidationContext);
 
-        ValidationContext(Graph& graph, Dominators& dominators)
+        ValidationContext(Graph& graph LIFETIME_BOUND, Dominators& dominators LIFETIME_BOUND)
             : graph(graph)
             , dominators(dominators)
             , naiveDominators(graph)
@@ -869,7 +912,7 @@ private:
     
     template<typename Functor>
     void forAllBlocksInDominanceFrontierOfImpl(
-        typename Graph::Node from, const Functor& functor) const
+        typename Graph::Node from, NOESCAPE const Functor& functor) const
     {
         // Paraphrasing from http://en.wikipedia.org/wiki/Dominator_(graph_theory):
         //     "The dominance frontier of a block 'from' is the set of all blocks 'to' such that
@@ -892,7 +935,7 @@ private:
     
     template<typename Functor>
     void forAllBlocksInIteratedDominanceFrontierOfImpl(
-        const List& from, const Functor& functor) const
+        const List& from, NOESCAPE const Functor& functor) const
     {
         List worklist = from;
         while (!worklist.isEmpty()) {
@@ -929,4 +972,5 @@ private:
 
 } // namespace WTF
 
+using WTF::DominatorTreeChildOrder;
 using WTF::Dominators;

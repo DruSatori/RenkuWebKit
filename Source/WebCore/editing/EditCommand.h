@@ -41,7 +41,7 @@ class Document;
 class Element;
 
 ASCIILiteral inputTypeNameForEditingAction(EditAction);
-bool NODELETE isInputMethodComposingForEditingAction(EditAction);
+NODELETE bool isInputMethodComposingForEditingAction(EditAction);
 
 using NodeSet = HashSet<Ref<Node>>;
 
@@ -69,13 +69,13 @@ protected:
     explicit EditCommand(Ref<Document>&&, EditAction = EditAction::Unspecified);
     EditCommand(Ref<Document>&&, const VisibleSelection&, const VisibleSelection&);
 
-    const Document& document() const { return m_document; }
-    Document& document() { return m_document; }
+    const Document& document() const LIFETIME_BOUND { return m_document; }
+    Document& document() LIFETIME_BOUND { return m_document; }
     CompositeEditCommand* parent() const { return m_parent.get(); }
     void setStartingSelection(const VisibleSelection&);
     WEBCORE_EXPORT void setEndingSelection(const VisibleSelection&);
 
-    bool isEditingTextAreaOrTextInput() const;
+    NODELETE bool isEditingTextAreaOrTextInput() const;
 
     void postTextStateChangeNotification(AXTextEditType, const String&);
     void postTextStateChangeNotification(AXTextEditType, const String&, const VisiblePosition&);

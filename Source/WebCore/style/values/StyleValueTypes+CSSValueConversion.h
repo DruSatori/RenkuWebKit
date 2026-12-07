@@ -29,8 +29,7 @@
 #include "StyleBuilderChecking.h"
 #include "StyleValueTypes.h"
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 // Specialization for `TupleLike` (wrapper).
 template<TupleLike StyleType>
@@ -149,7 +148,7 @@ template<typename ListType> struct CSSValueConversion<ListOrNone<ListType>> {
     template<typename... Rest> ListOrNone<ListType> operator()(BuilderState& state, const CSSValue& value, Rest&&... rest)
     {
         if (auto* keywordValue = dynamicDowncast<CSSKeywordValue>(value)) {
-            if (keywordValue->valueID() == CSSValueNone)
+            if (keywordValue->valueID() == CSSValueID::None)
                 return CSS::Keyword::None { };
         }
         return toStyleFromCSSValue<ListType>(state, value, std::forward<Rest>(rest)...);
@@ -161,7 +160,7 @@ template<ListOrNoneDerived T> struct CSSValueConversion<T> {
     template<typename... Rest> T operator()(BuilderState& state, const CSSValue& value, Rest&&... rest)
     {
         if (auto* keywordValue = dynamicDowncast<CSSKeywordValue>(value)) {
-            if (keywordValue->valueID() == CSSValueNone)
+            if (keywordValue->valueID() == CSSValueID::None)
                 return CSS::Keyword::None { };
         }
         return toStyleFromCSSValue<typename T::List>(state, value, std::forward<Rest>(rest)...);
@@ -196,5 +195,4 @@ template<EnumSetOrKeywordBaseDerived T> struct CSSValueConversion<T> {
     }
 };
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

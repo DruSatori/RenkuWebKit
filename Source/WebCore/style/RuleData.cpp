@@ -2,7 +2,7 @@
  * Copyright (C) 1999 Lars Knoll (knoll@kde.org)
  *           (C) 2004-2005 Allan Sandfeld Jensen (kde@carewolf.com)
  * Copyright (C) 2006, 2007 Nicholas Shanks (webkit@nickshanks.com)
- * Copyright (C) 2005-2019 Apple Inc. All rights reserved.
+ * Copyright (C) 2005-2026 Apple Inc. All rights reserved.
  * Copyright (C) 2007 Alexey Proskuryakov <ap@webkit.org>
  * Copyright (C) 2007, 2008 Eric Seidel <eric@webkit.org>
  * Copyright (C) 2008, 2009 Torch Mobile Inc. All rights reserved. (http://www.torchmobile.com/)
@@ -29,24 +29,28 @@
 #include "config.h"
 #include "RuleData.h"
 
+#include "CSSContentValue.h"
 #include "CSSFontSelector.h"
 #include "CSSKeyframesRule.h"
+#include "CSSKeywordValueInlines.h"
+#include "CSSPropertyNames.h"
 #include "CSSSelector.h"
 #include "CSSSelectorList.h"
+#include "CSSValueList.h"
 #include "CommonAtomStrings.h"
 #include "HTMLNames.h"
 #include "ScriptExecutionContext.h"
 #include "SecurityOrigin.h"
 #include "SelectorChecker.h"
 #include "SelectorFilter.h"
+#include "StylePropertiesInlines.h"
 #include "StyleResolver.h"
 #include "StyleRule.h"
 #include "StyleRuleImport.h"
 #include "StyleSheetContents.h"
 #include "UserAgentParts.h"
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 using namespace HTMLNames;
 
@@ -59,7 +63,7 @@ struct SameSizeAsRuleData {
 
 static_assert(sizeof(RuleData) == sizeof(SameSizeAsRuleData), "RuleData should stay small");
 
-static inline MatchBasedOnRuleHash NODELETE computeMatchBasedOnRuleHash(const CSSSelector& selector)
+NODELETE static inline MatchBasedOnRuleHash computeMatchBasedOnRuleHash(const CSSSelector& selector)
 {
     if (selector.precedingInComplexSelector())
         return MatchBasedOnRuleHash::None;
@@ -98,6 +102,10 @@ static inline PropertyAllowlist determinePropertyAllowlist(const CSSSelector& se
                 return PropertyAllowlist::Highlight;
             case CSSSelector::PseudoElement::Marker:
                 return PropertyAllowlist::Marker;
+            case CSSSelector::PseudoElement::FirstLetter:
+                return PropertyAllowlist::FirstLetter;
+            case CSSSelector::PseudoElement::FirstLine:
+                return PropertyAllowlist::FirstLine;
 #if ENABLE(VIDEO)
             case CSSSelector::PseudoElement::UserAgentPart:
                 if (component->value() == UserAgentParts::cue())
@@ -125,6 +133,68 @@ static inline PropertyAllowlist determinePropertyAllowlist(const CSSSelector& se
     return PropertyAllowlist::None;
 }
 
+NODELETE static bool isKeywordOrKeywordList(const CSSValue& value, CSSValueID keyword)
+{
+    if (auto* list = dynamicDowncast<CSSValueList>(value)) {
+        for (auto& item : *list) {
+            if (!isValueID(item, keyword))
+                return false;
+        }
+        return true;
+    }
+    return isValueID(value, keyword);
+}
+
+// These may follow another pseudo-element, like ::part(foo)::before or ::slotted(span)::marker.
+NODELETE static bool selectorHasBeforeAfterOrMarkerPseudoElement(const CSSSelector& selector)
+{
+    for (auto* component = &selector; component; component = component->precedingInComplexSelector()) {
+        if (!component->matchesPseudoElement())
+            continue;
+        switch (component->pseudoElement()) {
+        case CSSSelector::PseudoElement::Before:
+        case CSSSelector::PseudoElement::After:
+        case CSSSelector::PseudoElement::Marker:
+            return true;
+        default:
+            break;
+        }
+    }
+    return false;
+}
+
+// ::before/::after only generate a box with non-'none' content, and ::marker of a list item without a list style only
+// with non-'normal' content. Animations and transitions can also supply it.
+NODELETE static PseudoElementBoxGeneration computePseudoElementBoxGeneration(const CSSSelector& selector, const StyleProperties& properties)
+{
+    if (!selectorHasBeforeAfterOrMarkerPseudoElement(selector))
+        return PseudoElementBoxGeneration::NoGeneratedContent;
+
+    for (auto property : properties) {
+        auto& value = *property.value();
+        switch (property.id()) {
+        case CSSPropertyID::Content: {
+            auto* contentValue = dynamicDowncast<CSSContentValue>(value);
+            if (!contentValue || !(contentValue->content().isNone() || contentValue->content().isNormal()))
+                return PseudoElementBoxGeneration::Normal;
+            break;
+        }
+        case CSSPropertyID::AnimationName:
+            if (!isKeywordOrKeywordList(value, CSSValueID::None))
+                return PseudoElementBoxGeneration::Normal;
+            break;
+        case CSSPropertyID::TransitionBehavior:
+            // Only allow-discrete transitions can change 'content' or 'display'.
+            if (!isKeywordOrKeywordList(value, CSSValueID::Normal))
+                return PseudoElementBoxGeneration::Normal;
+            break;
+        default:
+            break;
+        }
+    }
+    return PseudoElementBoxGeneration::NoGeneratedContent;
+}
+
 RuleData::RuleData(const StyleRule& styleRule, unsigned selectorIndex, unsigned selectorListIndex, unsigned position, IsStartingStyle isStartingStyle)
     : m_styleRuleWithSelectorIndex(&styleRule, static_cast<uint16_t>(selectorIndex))
     , m_selectorListIndex(selectorListIndex)
@@ -133,6 +203,7 @@ RuleData::RuleData(const StyleRule& styleRule, unsigned selectorIndex, unsigned 
     , m_propertyAllowlist(std::to_underlying(determinePropertyAllowlist(selector())))
     , m_isStartingStyle(std::to_underlying(isStartingStyle))
     , m_isEnabled(true)
+    , m_pseudoElementBoxGeneration(std::to_underlying(computePseudoElementBoxGeneration(selector(), styleRule.properties())))
     , m_position(position)
     , m_descendantSelectorIdentifierHashes(SelectorFilter::collectHashes(selector()))
 {
@@ -140,5 +211,4 @@ RuleData::RuleData(const StyleRule& styleRule, unsigned selectorIndex, unsigned 
     ASSERT(this->selectorIndex() == selectorIndex);
 }
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

@@ -32,7 +32,7 @@
 #include "DFGOSRAvailabilityAnalysisPhase.h"
 #include "FullBytecodeLiveness.h"
 
-namespace JSC { namespace DFG {
+namespace JSC::DFG {
 
 // Utilities for finding the last points where a node is live in DFG SSA. This accounts for liveness due
 // to OSR exit. This is usually used for enumerating over all of the program points where a node is live,
@@ -44,7 +44,7 @@ namespace JSC { namespace DFG {
 // conservative in the sense that it might resort to telling you some things that are still live at
 // nodeAfter.
 template<ConstInvocable<void(Operand)> Functor>
-void forAllKilledOperands(Graph& graph, Node* nodeBefore, Node* nodeAfter, const Functor& functor)
+void forAllKilledOperands(Graph& graph, Node* nodeBefore, Node* nodeAfter, NOESCAPE const Functor& functor)
 {
     CodeOrigin before = nodeBefore->origin.forExit;
 
@@ -124,11 +124,11 @@ void forAllKilledOperands(Graph& graph, Node* nodeBefore, Node* nodeAfter, const
 template<ConstInvocable<void(Node*)> Functor>
 void forAllKilledNodesAtNodeIndex(
     Graph& graph, AvailabilityMap& availabilityMap, BasicBlock* block, unsigned nodeIndex,
-    const Functor& functor)
+    NOESCAPE const Functor& functor)
 {
     static constexpr unsigned seenInClosureFlag = 1;
     static constexpr unsigned calledFunctorFlag = 2;
-    UncheckedKeyHashMap<Node*, unsigned> flags;
+    HashMap<Node*, unsigned> flags;
 
     ASSERT(nodeIndex);
     Node* node = block->at(nodeIndex);
@@ -166,6 +166,6 @@ void forAllKilledNodesAtNodeIndex(
         });
 }
 
-} } // namespace JSC::DFG
+} // namespace JSC::DFG
 
 #endif // ENABLE(DFG_JIT)

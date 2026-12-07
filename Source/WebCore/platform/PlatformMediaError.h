@@ -48,11 +48,16 @@ enum class PlatformMediaError : uint8_t {
     VideoDecodingError,
     InvalidState,
     CDMInstanceKeyNeeded,
+    Shutdown,
+    // Protected content can't be decoded here; it isn't an error.
+    ProtectedContent,
+    // A hardware decoder was required and none was available.
+    HardwareDecoderUnavailable,
 };
 
 using MediaPromise = NativePromise<void, PlatformMediaError>;
 
-String convertEnumerationToString(PlatformMediaError);
+WEBCORE_EXPORT String convertEnumerationToString(PlatformMediaError);
 
 } // namespace WebCore
 

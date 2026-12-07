@@ -32,11 +32,11 @@
 
 namespace WebCore {
 
-class ContentType;
+class MIMEType;
 
 class WEBCORE_EXPORT AVAssetMIMETypeCache final : public MIMETypeCache {
 public:
-    static AVAssetMIMETypeCache& NODELETE singleton();
+    NODELETE static AVAssetMIMETypeCache& singleton();
 
     using CacheMIMETypesCallback = std::function<void(const Vector<String>&)>;
     void setCacheMIMETypesCallback(CacheMIMETypesCallback&& callback) { m_cacheTypeCallback = WTF::move(callback); }
@@ -51,7 +51,7 @@ private:
 
     bool isStaticContainerType(StringView) final;
     bool isUnsupportedContainerType(const String&) final;
-    bool canDecodeExtendedType(const ContentType&) final;
+    bool canDecodeExtendedType(const MIMEType&) final;
     void initializeCache(HashSet<String>&) final;
 
     CacheMIMETypesCallback m_cacheTypeCallback;

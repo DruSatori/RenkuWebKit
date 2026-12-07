@@ -30,14 +30,12 @@
 #include "RemoteGPU.h"
 #include "StreamMessageReceiver.h"
 #include "WebGPUIdentifier.h"
+#include "WebGPUTextureViewDescriptor.h"
+#include <WebCore/WebGPUCppAPI.h>
 #include <wtf/Ref.h>
 #include <wtf/TZoneMalloc.h>
 #include <wtf/WeakRef.h>
 #include <wtf/text/WTFString.h>
-
-namespace WebCore::WebGPU {
-class Texture;
-}
 
 namespace IPC {
 class Connection;
@@ -50,13 +48,12 @@ class GPUConnectionToWebProcess;
 
 namespace WebGPU {
 class ObjectHeap;
-struct TextureViewDescriptor;
 }
 
 class RemoteTexture final : public IPC::StreamMessageReceiver {
     WTF_MAKE_TZONE_ALLOCATED(RemoteTexture);
 public:
-    static Ref<RemoteTexture> create(GPUConnectionToWebProcess& gpuConnectionToWebProcess, RemoteGPU& gpu, WebCore::WebGPU::Texture& texture, WebGPU::ObjectHeap& objectHeap, Ref<IPC::StreamServerConnection>&& streamConnection, WebGPUIdentifier identifier)
+    static Ref<RemoteTexture> create(GPUConnectionToWebProcess& gpuConnectionToWebProcess, RemoteGPU& gpu, ::WebGPU::Texture& texture, WebGPU::ObjectHeap& objectHeap, Ref<IPC::StreamServerConnection>&& streamConnection, WebGPUTextureIdentifier identifier)
     {
         return adoptRef(*new RemoteTexture(gpuConnectionToWebProcess, gpu, texture, objectHeap, WTF::move(streamConnection), identifier));
     }
@@ -70,18 +67,19 @@ public:
 private:
     friend class WebGPU::ObjectHeap;
 
-    RemoteTexture(GPUConnectionToWebProcess&, RemoteGPU&, WebCore::WebGPU::Texture&, WebGPU::ObjectHeap&, Ref<IPC::StreamServerConnection>&&, WebGPUIdentifier);
+    RemoteTexture(GPUConnectionToWebProcess&, RemoteGPU&, ::WebGPU::Texture&, WebGPU::ObjectHeap&, Ref<IPC::StreamServerConnection>&&, WebGPUTextureIdentifier);
 
     RemoteTexture(const RemoteTexture&) = delete;
     RemoteTexture(RemoteTexture&&) = delete;
     RemoteTexture& operator=(const RemoteTexture&) = delete;
     RemoteTexture& operator=(RemoteTexture&&) = delete;
 
-    WebCore::WebGPU::Texture& backing() { return m_backing; }
+    ::WebGPU::Texture& backing() LIFETIME_BOUND { return m_backing; }
 
     void didReceiveStreamMessage(IPC::StreamServerConnection&, IPC::Decoder&) final;
 
-    void createView(const std::optional<WebGPU::TextureViewDescriptor>&, WebGPUIdentifier);
+    void createView(const std::optional<WebGPU::TextureViewDescriptor>&, WebGPUTextureViewIdentifier);
+    void createInvalidView(WebGPUTextureViewIdentifier);
 
     void destroy();
     void undestroy();
@@ -89,10 +87,10 @@ private:
 
     void setLabel(String&&);
 
-    const Ref<WebCore::WebGPU::Texture> m_backing;
+    const Ref<::WebGPU::Texture> m_backing;
     WeakRef<WebGPU::ObjectHeap> m_objectHeap;
     const Ref<IPC::StreamServerConnection> m_streamConnection;
-    WebGPUIdentifier m_identifier;
+    WebGPUTextureIdentifier m_identifier;
     ThreadSafeWeakPtr<GPUConnectionToWebProcess> m_gpuConnectionToWebProcess;
     WeakRef<RemoteGPU> m_gpu;
 };

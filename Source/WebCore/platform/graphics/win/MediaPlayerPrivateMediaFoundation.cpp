@@ -209,10 +209,10 @@ void MediaPlayerPrivateMediaFoundation::getSupportedTypes(HashSet<String>& types
 
 MediaPlayer::SupportsType MediaPlayerPrivateMediaFoundation::supportsType(const MediaEngineSupportParameters& parameters)
 {
-    if (parameters.type.isEmpty())
+    if (!parameters.type)
         return MediaPlayer::SupportsType::IsNotSupported;
 
-    if (mimeTypeCache().contains(parameters.type.containerType()))
+    if (mimeTypeCache().contains(parameters.type->essence()))
         return MediaPlayer::SupportsType::IsSupported;
 
     return MediaPlayer::SupportsType::IsNotSupported;
@@ -420,9 +420,9 @@ void MediaPlayerPrivateMediaFoundation::paint(GraphicsContext& context, const Fl
         m_presenter->paintCurrentFrame(context, rect);
 }
 
-DestinationColorSpace MediaPlayerPrivateMediaFoundation::colorSpace()
+ColorSpace MediaPlayerPrivateMediaFoundation::colorSpace()
 {
-    return DestinationColorSpace::SRGB();
+    return ColorSpace::SRGB();
 }
 
 HRESULT beginGetEvent(WeakPtr<MediaPlayerPrivateMediaFoundation> weakThis, COMPtr<IMFMediaSession> mediaSession)
@@ -937,7 +937,7 @@ MediaPlayerPrivateMediaFoundation::CustomVideoPresenter::CustomVideoPresenter(Me
     m_sourceRect.bottom = 1;
     m_sourceRect.right = 1;
 
-    m_presenterEngine = makeUnique<Direct3DPresenter>();
+    lazyInitialize(m_presenterEngine, makeUnique<Direct3DPresenter>());
     m_scheduler.setPresenter(m_presenterEngine.get());
 }
 

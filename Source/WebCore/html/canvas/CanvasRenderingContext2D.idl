@@ -23,11 +23,6 @@
  * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-enum RenderingMode {
-    "Unaccelerated",
-    "Accelerated",
-};
-
 // https://html.spec.whatwg.org/multipage/canvas.html#canvasrenderingcontext2d
 
 [
@@ -40,8 +35,6 @@ enum RenderingMode {
 ] interface CanvasRenderingContext2D {
     // back-reference to the canvas
     readonly attribute HTMLCanvasElement canvas;
-
-    CanvasRenderingContext2DSettings getContextAttributes();
 
     // Non-standard legacy aliases (CanvasFillStrokeStyles).
     undefined setStrokeColor(DOMString color, optional unrestricted float alpha);
@@ -68,6 +61,7 @@ enum RenderingMode {
     [EnabledBySetting=DOMTestingAPIsEnabled] RenderingMode? getEffectiveRenderingModeForTesting();
 };
 
+CanvasRenderingContext2D includes CanvasSettings;
 CanvasRenderingContext2D includes CanvasState;
 CanvasRenderingContext2D includes CanvasLayers;
 CanvasRenderingContext2D includes CanvasTransform;

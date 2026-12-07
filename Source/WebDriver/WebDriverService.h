@@ -28,6 +28,8 @@
 #include "HTTPServer.h"
 #include "Session.h"
 #include <wtf/CheckedRef.h>
+#include <wtf/CompletionHandler.h>
+#include <wtf/Deque.h>
 #include <wtf/Forward.h>
 #include <wtf/HashMap.h>
 #include <wtf/JSONValues.h>
@@ -36,6 +38,7 @@
 
 #if ENABLE(WEBDRIVER_BIDI)
 #include "WebSocketServer.h"
+#include <span>
 #endif
 
 namespace WebDriver {
@@ -140,6 +143,7 @@ private:
 
 #if ENABLE(WEBDRIVER_BIDI)
     void bidiSessionStatus(unsigned id, RefPtr<JSON::Object>&&, Function<void (WebSocketMessageHandler::Message&&)>&&);
+    void bidiSessionEnd(unsigned id, RefPtr<JSON::Object>&&, Function<void (WebSocketMessageHandler::Message&&)>&&);
 #endif
 
     static Capabilities platformCapabilities();
@@ -156,11 +160,17 @@ private:
     void connectToBrowser(Vector<Capabilities>&&, Function<void (CommandResult&&)>&&);
     void createSession(Vector<Capabilities>&&, Ref<SessionHost>&&, Function<void (CommandResult&&)>&&);
     bool findSessionOrCompleteWithError(JSON::Object&, Function<void (CommandResult&&)>&);
+    RefPtr<Session> takeSession();
+    void discardSessionIfDisconnected();
 
     void handleRequest(HTTPRequestHandler::Request&&, Function<void (HTTPRequestHandler::Response&&)>&& replyHandler) override;
     void sendResponse(Function<void (HTTPRequestHandler::Response&&)>&& replyHandler, CommandResult&&) const;
+    void enqueueOrDispatchRequest(CompletionHandler<void(std::optional<CommandResult>)>&&);
+    void dispatchNextPendingRequest();
+    void flushRequestQueueWithResult(CommandResult&&);
 
 #if ENABLE(WEBDRIVER_BIDI)
+    std::expected<void, String> validateHandshakeHeaders(const String& hostHeader, const String& originHeader) const override { return validateRequestHeaders(hostHeader, originHeader); }
     bool acceptHandshake(HTTPRequestHandler::Request&&) override;
     void handleMessage(WebSocketMessageHandler::Message&&, Function<void (WebSocketMessageHandler::Message&&)>&& replyHandler) override;
     void clientDisconnected(const WebSocketMessageHandler::Connection&) override;
@@ -169,11 +179,12 @@ private:
 
     typedef void (WebDriverService::*BidiCommandHandler)(unsigned id, RefPtr<JSON::Object>&&, Function<void (WebSocketMessageHandler::Message&&)>&&);
     struct BidiCommand {
-        String method;
+        ASCIILiteral method;
         BidiCommandHandler handler;
     };
-    static const BidiCommand s_bidiCommands[];
-    static bool findBidiCommand(const RefPtr<JSON::Object>&, BidiCommandHandler*, RefPtr<JSON::Object>& parsedParams);
+    static const BidiCommand s_staticBidiCommands[];
+    static const BidiCommand s_sessionBoundBidiCommands[];
+    static const BidiCommand* findBidiCommand(std::span<const BidiCommand>, const String& method);
 #endif // ENABLE(WEBDRIVER_BIDI)
 
     HTTPServer m_server;
@@ -182,6 +193,9 @@ private:
     const Ref<SessionHost::BrowserTerminatedObserver> m_browserTerminatedObserver;
 #endif
     RefPtr<Session> m_session;
+
+    Deque<CompletionHandler<void(std::optional<CommandResult>)>> m_pendingRequests;
+    bool m_hasRunningRequest { false };
 
     String m_targetAddress;
     uint16_t m_targetPort { 0 };

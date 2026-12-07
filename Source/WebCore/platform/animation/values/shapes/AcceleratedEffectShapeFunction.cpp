@@ -38,25 +38,28 @@
 #include "SVGPathByteStreamSource.h"
 #include "SVGPathParser.h"
 #include "SVGPathSource.h"
+#include <wtf/Borrow.h>
+#include <wtf/TZoneMallocInlines.h>
+#include <wtf/UniqueRef.h>
 #include <wtf/ZippedRange.h>
 
 namespace WebCore {
 
-static WindRule windRule(const AcceleratedEffectShapeFunction& value)
+NODELETE static WindRule windRule(const AcceleratedEffectShapeFunction& value)
 {
     return value.fillRule.value_or(WindRule::NonZero);
 }
 
 // MARK: - Path Evaluation
 
-template<typename ControlPoint> static AcceleratedEffectShapeFunction::ControlPointAnchor NODELETE evaluateControlPointAnchoring(const ControlPoint& value, AcceleratedEffectShapeFunction::ControlPointAnchor defaultValue)
+template<typename ControlPoint> NODELETE static AcceleratedEffectShapeFunction::ControlPointAnchor evaluateControlPointAnchoring(const ControlPoint& value, AcceleratedEffectShapeFunction::ControlPointAnchor defaultValue)
 {
     if (value.anchor)
         return *value.anchor;
     return defaultValue;
 }
 
-template<typename ControlPoint> static FloatPoint evaluateControlPointOffset(const ControlPoint& value)
+template<typename ControlPoint> NODELETE static FloatPoint evaluateControlPointOffset(const ControlPoint& value)
 {
     return value.offset;
 }
@@ -92,6 +95,8 @@ template<typename ControlPoint> static FloatPoint resolveControlPoint(Accelerate
 // MARK: - AcceleratedEffectShapeSVGPathSource
 
 class AcceleratedEffectShapeSVGPathSource final : public SVGPathSource {
+    WTF_MAKE_TZONE_ALLOCATED_INLINE(AcceleratedEffectShapeSVGPathSource);
+    WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(AcceleratedEffectShapeSVGPathSource);
 public:
     explicit AcceleratedEffectShapeSVGPathSource(const FloatPoint& startPoint, const AcceleratedEffectShapeFunction& shape, const FloatSize& boxSize)
         : m_start(startPoint)
@@ -291,36 +296,38 @@ private:
 // MARK: - AcceleratedEffectShapeConversionPathConsumer
 
 class AcceleratedEffectShapeConversionPathConsumer final : public SVGPathConsumer {
+    WTF_MAKE_TZONE_ALLOCATED_INLINE(AcceleratedEffectShapeConversionPathConsumer);
+    WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(AcceleratedEffectShapeConversionPathConsumer);
 public:
     AcceleratedEffectShapeConversionPathConsumer(Vector<AcceleratedEffectShapeFunction::Command>& commands)
         : m_commands(commands)
     {
     }
 
-    const std::optional<FloatPoint>& NODELETE initialMove() const { return m_initialMove; }
+    NODELETE const std::optional<FloatPoint>& initialMove() const { return m_initialMove; }
 
 private:
-    static FloatPoint NODELETE toPosition(FloatPoint p)
+    NODELETE static FloatPoint toPosition(FloatPoint p)
     {
         return p;
     }
 
-    static FloatPoint NODELETE toCoordinatePair(FloatPoint p)
+    NODELETE static FloatPoint toCoordinatePair(FloatPoint p)
     {
         return p;
     }
 
-    static FloatPoint NODELETE absoluteOffsetPoint(FloatPoint p)
+    NODELETE static FloatPoint absoluteOffsetPoint(FloatPoint p)
     {
         return p;
     }
 
-    static FloatPoint NODELETE relativeOffsetPoint(FloatPoint p)
+    NODELETE static FloatPoint relativeOffsetPoint(FloatPoint p)
     {
         return p;
     }
 
-    static Variant<AcceleratedEffectShapeFunction::ToPosition, AcceleratedEffectShapeFunction::ByCoordinatePair> fromOffsetPoint(const FloatPoint& offsetPoint, PathCoordinateMode mode)
+    NODELETE static Variant<AcceleratedEffectShapeFunction::ToPosition, AcceleratedEffectShapeFunction::ByCoordinatePair> fromOffsetPoint(const FloatPoint& offsetPoint, PathCoordinateMode mode)
     {
         switch (mode) {
         case AbsoluteCoordinates:
@@ -331,7 +338,7 @@ private:
         RELEASE_ASSERT_NOT_REACHED();
     }
 
-    template<typename Command> static Variant<typename Command::To, typename Command::By> fromOffsetLength(float offset, PathCoordinateMode mode)
+    template<typename Command> NODELETE static Variant<typename Command::To, typename Command::By> fromOffsetLength(float offset, PathCoordinateMode mode)
     {
         switch (mode) {
         case AbsoluteCoordinates:
@@ -342,12 +349,12 @@ private:
         RELEASE_ASSERT_NOT_REACHED();
     }
 
-    static AcceleratedEffectShapeFunction::AbsoluteControlPoint NODELETE absoluteControlPoint(const FloatPoint& controlPoint)
+    NODELETE static AcceleratedEffectShapeFunction::AbsoluteControlPoint absoluteControlPoint(const FloatPoint& controlPoint)
     {
         return { toPosition(controlPoint), std::nullopt };
     }
 
-    static AcceleratedEffectShapeFunction::RelativeControlPoint relativeControlPoint(const FloatPoint& controlPoint)
+    NODELETE static AcceleratedEffectShapeFunction::RelativeControlPoint relativeControlPoint(const FloatPoint& controlPoint)
     {
         return { toCoordinatePair(controlPoint), std::nullopt };
     }
@@ -534,10 +541,10 @@ private:
 
 Path path(const AcceleratedEffectShapeFunction& value, const FloatRect& boundingBox)
 {
-    auto pathSource = AcceleratedEffectShapeSVGPathSource(value.startingPoint, value, boundingBox.size());
+    auto pathSource = makeUniqueRef<AcceleratedEffectShapeSVGPathSource>(value.startingPoint, value, boundingBox.size());
 
     WebCore::Path path;
-    SVGPathBuilder builder(path);
+    auto builder = makeUniqueRef<SVGPathBuilder>(path);
     SVGPathParser::parse(pathSource, builder);
 
     path.translate(toFloatSize(boundingBox.location()));
@@ -548,7 +555,7 @@ Path path(const AcceleratedEffectShapeFunction& value, const FloatRect& bounding
 // MARK: - Blending
 
 template<typename T>
-static T blendWithPreferredValue(const T& from, const T& to, const T& preferredValue, const BlendingContext& context)
+NODELETE static T blendWithPreferredValue(const T& from, const T& to, const T& preferredValue, const BlendingContext& context)
 {
     if (context.progress <= 0)
         return from;
@@ -563,20 +570,20 @@ static T blendWithPreferredValue(const T& from, const T& to, const T& preferredV
 }
 
 template<> struct AcceleratedEffectInterpolation<AcceleratedEffectShapeFunction::ToPosition> {
-    auto canBlend(const AcceleratedEffectShapeFunction::ToPosition&, const AcceleratedEffectShapeFunction::ToPosition&) -> bool;
-    auto blend(const AcceleratedEffectShapeFunction::ToPosition&, const AcceleratedEffectShapeFunction::ToPosition&, const BlendingContext&) -> AcceleratedEffectShapeFunction::ToPosition;
+    NODELETE bool canBlend(const AcceleratedEffectShapeFunction::ToPosition&, const AcceleratedEffectShapeFunction::ToPosition&);
+    NODELETE AcceleratedEffectShapeFunction::ToPosition blend(const AcceleratedEffectShapeFunction::ToPosition&, const AcceleratedEffectShapeFunction::ToPosition&, const BlendingContext&);
 };
 template<> struct AcceleratedEffectInterpolation<AcceleratedEffectShapeFunction::ByCoordinatePair> {
-    auto canBlend(const AcceleratedEffectShapeFunction::ByCoordinatePair&, const AcceleratedEffectShapeFunction::ByCoordinatePair&) -> bool;
-    auto blend(const AcceleratedEffectShapeFunction::ByCoordinatePair&, const AcceleratedEffectShapeFunction::ByCoordinatePair&, const BlendingContext&) -> AcceleratedEffectShapeFunction::ByCoordinatePair;
+    NODELETE bool canBlend(const AcceleratedEffectShapeFunction::ByCoordinatePair&, const AcceleratedEffectShapeFunction::ByCoordinatePair&);
+    NODELETE AcceleratedEffectShapeFunction::ByCoordinatePair blend(const AcceleratedEffectShapeFunction::ByCoordinatePair&, const AcceleratedEffectShapeFunction::ByCoordinatePair&, const BlendingContext&);
 };
 template<> struct AcceleratedEffectInterpolation<AcceleratedEffectShapeFunction::RelativeControlPoint> {
-    auto canBlend(const AcceleratedEffectShapeFunction::RelativeControlPoint&, const AcceleratedEffectShapeFunction::RelativeControlPoint&) -> bool;
-    auto blend(const AcceleratedEffectShapeFunction::RelativeControlPoint&, const AcceleratedEffectShapeFunction::RelativeControlPoint&, const BlendingContext&) -> AcceleratedEffectShapeFunction::RelativeControlPoint;
+    NODELETE bool canBlend(const AcceleratedEffectShapeFunction::RelativeControlPoint&, const AcceleratedEffectShapeFunction::RelativeControlPoint&);
+    NODELETE AcceleratedEffectShapeFunction::RelativeControlPoint blend(const AcceleratedEffectShapeFunction::RelativeControlPoint&, const AcceleratedEffectShapeFunction::RelativeControlPoint&, const BlendingContext&);
 };
 template<> struct AcceleratedEffectInterpolation<AcceleratedEffectShapeFunction::AbsoluteControlPoint> {
-    auto canBlend(const AcceleratedEffectShapeFunction::AbsoluteControlPoint&, const AcceleratedEffectShapeFunction::AbsoluteControlPoint&) -> bool;
-    auto blend(const AcceleratedEffectShapeFunction::AbsoluteControlPoint&, const AcceleratedEffectShapeFunction::AbsoluteControlPoint&, const BlendingContext&) -> AcceleratedEffectShapeFunction::AbsoluteControlPoint;
+    NODELETE bool canBlend(const AcceleratedEffectShapeFunction::AbsoluteControlPoint&, const AcceleratedEffectShapeFunction::AbsoluteControlPoint&);
+    NODELETE AcceleratedEffectShapeFunction::AbsoluteControlPoint blend(const AcceleratedEffectShapeFunction::AbsoluteControlPoint&, const AcceleratedEffectShapeFunction::AbsoluteControlPoint&, const BlendingContext&);
 };
 template<> struct AcceleratedEffectInterpolation<AcceleratedEffectShapeFunction::MoveCommand> {
     auto canBlend(const AcceleratedEffectShapeFunction::MoveCommand&, const AcceleratedEffectShapeFunction::MoveCommand&) -> bool;
@@ -587,12 +594,12 @@ template<> struct AcceleratedEffectInterpolation<AcceleratedEffectShapeFunction:
     auto blend(const AcceleratedEffectShapeFunction::LineCommand&, const AcceleratedEffectShapeFunction::LineCommand&, const BlendingContext&) -> AcceleratedEffectShapeFunction::LineCommand;
 };
 template<> struct AcceleratedEffectInterpolation<AcceleratedEffectShapeFunction::HLineCommand::To> {
-    auto canBlend(const AcceleratedEffectShapeFunction::HLineCommand::To&, const AcceleratedEffectShapeFunction::HLineCommand::To&) -> bool;
-    auto blend(const AcceleratedEffectShapeFunction::HLineCommand::To&, const AcceleratedEffectShapeFunction::HLineCommand::To&, const BlendingContext&) -> AcceleratedEffectShapeFunction::HLineCommand::To;
+    NODELETE bool canBlend(const AcceleratedEffectShapeFunction::HLineCommand::To&, const AcceleratedEffectShapeFunction::HLineCommand::To&);
+    NODELETE AcceleratedEffectShapeFunction::HLineCommand::To blend(const AcceleratedEffectShapeFunction::HLineCommand::To&, const AcceleratedEffectShapeFunction::HLineCommand::To&, const BlendingContext&);
 };
 template<> struct AcceleratedEffectInterpolation<AcceleratedEffectShapeFunction::HLineCommand::By> {
-    auto canBlend(const AcceleratedEffectShapeFunction::HLineCommand::By&, const AcceleratedEffectShapeFunction::HLineCommand::By&) -> bool;
-    auto blend(const AcceleratedEffectShapeFunction::HLineCommand::By&, const AcceleratedEffectShapeFunction::HLineCommand::By&, const BlendingContext&) -> AcceleratedEffectShapeFunction::HLineCommand::By;
+    NODELETE bool canBlend(const AcceleratedEffectShapeFunction::HLineCommand::By&, const AcceleratedEffectShapeFunction::HLineCommand::By&);
+    NODELETE AcceleratedEffectShapeFunction::HLineCommand::By blend(const AcceleratedEffectShapeFunction::HLineCommand::By&, const AcceleratedEffectShapeFunction::HLineCommand::By&, const BlendingContext&);
 };
 template<> struct AcceleratedEffectInterpolation<AcceleratedEffectShapeFunction::HLineCommand> {
     auto canBlend(const AcceleratedEffectShapeFunction::HLineCommand&, const AcceleratedEffectShapeFunction::HLineCommand&) -> bool;
@@ -600,12 +607,12 @@ template<> struct AcceleratedEffectInterpolation<AcceleratedEffectShapeFunction:
 };
 
 template<> struct AcceleratedEffectInterpolation<AcceleratedEffectShapeFunction::VLineCommand::To> {
-    auto canBlend(const AcceleratedEffectShapeFunction::VLineCommand::To&, const AcceleratedEffectShapeFunction::VLineCommand::To&) -> bool;
-    auto blend(const AcceleratedEffectShapeFunction::VLineCommand::To&, const AcceleratedEffectShapeFunction::VLineCommand::To&, const BlendingContext&) -> AcceleratedEffectShapeFunction::VLineCommand::To;
+    NODELETE bool canBlend(const AcceleratedEffectShapeFunction::VLineCommand::To&, const AcceleratedEffectShapeFunction::VLineCommand::To&);
+    NODELETE AcceleratedEffectShapeFunction::VLineCommand::To blend(const AcceleratedEffectShapeFunction::VLineCommand::To&, const AcceleratedEffectShapeFunction::VLineCommand::To&, const BlendingContext&);
 };
 template<> struct AcceleratedEffectInterpolation<AcceleratedEffectShapeFunction::VLineCommand::By> {
-    auto canBlend(const AcceleratedEffectShapeFunction::VLineCommand::By&, const AcceleratedEffectShapeFunction::VLineCommand::By&) -> bool;
-    auto blend(const AcceleratedEffectShapeFunction::VLineCommand::By&, const AcceleratedEffectShapeFunction::VLineCommand::By&, const BlendingContext&) -> AcceleratedEffectShapeFunction::VLineCommand::By;
+    NODELETE bool canBlend(const AcceleratedEffectShapeFunction::VLineCommand::By&, const AcceleratedEffectShapeFunction::VLineCommand::By&);
+    NODELETE AcceleratedEffectShapeFunction::VLineCommand::By blend(const AcceleratedEffectShapeFunction::VLineCommand::By&, const AcceleratedEffectShapeFunction::VLineCommand::By&, const BlendingContext&);
 };
 template<> struct AcceleratedEffectInterpolation<AcceleratedEffectShapeFunction::VLineCommand> {
     auto canBlend(const AcceleratedEffectShapeFunction::VLineCommand&, const AcceleratedEffectShapeFunction::VLineCommand&) -> bool;
@@ -613,24 +620,24 @@ template<> struct AcceleratedEffectInterpolation<AcceleratedEffectShapeFunction:
 };
 
 template<> struct AcceleratedEffectInterpolation<AcceleratedEffectShapeFunction::CurveCommand::To> {
-    auto canBlend(const AcceleratedEffectShapeFunction::CurveCommand::To&, const AcceleratedEffectShapeFunction::CurveCommand::To&) -> bool;
-    auto blend(const AcceleratedEffectShapeFunction::CurveCommand::To&, const AcceleratedEffectShapeFunction::CurveCommand::To&, const BlendingContext&) -> AcceleratedEffectShapeFunction::CurveCommand::To;
+    NODELETE bool canBlend(const AcceleratedEffectShapeFunction::CurveCommand::To&, const AcceleratedEffectShapeFunction::CurveCommand::To&);
+    NODELETE AcceleratedEffectShapeFunction::CurveCommand::To blend(const AcceleratedEffectShapeFunction::CurveCommand::To&, const AcceleratedEffectShapeFunction::CurveCommand::To&, const BlendingContext&);
 };
 template<> struct AcceleratedEffectInterpolation<AcceleratedEffectShapeFunction::CurveCommand::By> {
-    auto canBlend(const AcceleratedEffectShapeFunction::CurveCommand::By&, const AcceleratedEffectShapeFunction::CurveCommand::By&) -> bool;
-    auto blend(const AcceleratedEffectShapeFunction::CurveCommand::By&, const AcceleratedEffectShapeFunction::CurveCommand::By&, const BlendingContext&) -> AcceleratedEffectShapeFunction::CurveCommand::By;
+    NODELETE bool canBlend(const AcceleratedEffectShapeFunction::CurveCommand::By&, const AcceleratedEffectShapeFunction::CurveCommand::By&);
+    NODELETE AcceleratedEffectShapeFunction::CurveCommand::By blend(const AcceleratedEffectShapeFunction::CurveCommand::By&, const AcceleratedEffectShapeFunction::CurveCommand::By&, const BlendingContext&);
 };
 template<> struct AcceleratedEffectInterpolation<AcceleratedEffectShapeFunction::CurveCommand> {
     auto canBlend(const AcceleratedEffectShapeFunction::CurveCommand&, const AcceleratedEffectShapeFunction::CurveCommand&) -> bool;
     auto blend(const AcceleratedEffectShapeFunction::CurveCommand&, const AcceleratedEffectShapeFunction::CurveCommand&, const BlendingContext&) -> AcceleratedEffectShapeFunction::CurveCommand;
 };
 template<> struct AcceleratedEffectInterpolation<AcceleratedEffectShapeFunction::SmoothCommand::To> {
-    auto canBlend(const AcceleratedEffectShapeFunction::SmoothCommand::To&, const AcceleratedEffectShapeFunction::SmoothCommand::To&) -> bool;
-    auto blend(const AcceleratedEffectShapeFunction::SmoothCommand::To&, const AcceleratedEffectShapeFunction::SmoothCommand::To&, const BlendingContext&) -> AcceleratedEffectShapeFunction::SmoothCommand::To;
+    NODELETE bool canBlend(const AcceleratedEffectShapeFunction::SmoothCommand::To&, const AcceleratedEffectShapeFunction::SmoothCommand::To&);
+    NODELETE AcceleratedEffectShapeFunction::SmoothCommand::To blend(const AcceleratedEffectShapeFunction::SmoothCommand::To&, const AcceleratedEffectShapeFunction::SmoothCommand::To&, const BlendingContext&);
 };
 template<> struct AcceleratedEffectInterpolation<AcceleratedEffectShapeFunction::SmoothCommand::By> {
-    auto canBlend(const AcceleratedEffectShapeFunction::SmoothCommand::By&, const AcceleratedEffectShapeFunction::SmoothCommand::By&) -> bool;
-    auto blend(const AcceleratedEffectShapeFunction::SmoothCommand::By&, const AcceleratedEffectShapeFunction::SmoothCommand::By&, const BlendingContext&) -> AcceleratedEffectShapeFunction::SmoothCommand::By;
+    NODELETE bool canBlend(const AcceleratedEffectShapeFunction::SmoothCommand::By&, const AcceleratedEffectShapeFunction::SmoothCommand::By&);
+    NODELETE AcceleratedEffectShapeFunction::SmoothCommand::By blend(const AcceleratedEffectShapeFunction::SmoothCommand::By&, const AcceleratedEffectShapeFunction::SmoothCommand::By&, const BlendingContext&);
 };
 template<> struct AcceleratedEffectInterpolation<AcceleratedEffectShapeFunction::SmoothCommand> {
     auto canBlend(const AcceleratedEffectShapeFunction::SmoothCommand&, const AcceleratedEffectShapeFunction::SmoothCommand&) -> bool;
@@ -641,12 +648,12 @@ template<> struct AcceleratedEffectInterpolation<AcceleratedEffectShapeFunction:
     auto blend(const AcceleratedEffectShapeFunction::ArcCommand&, const AcceleratedEffectShapeFunction::ArcCommand&, const BlendingContext&) -> AcceleratedEffectShapeFunction::ArcCommand;
 };
 template<> struct AcceleratedEffectInterpolation<AcceleratedEffectShapeFunction::CloseCommand> {
-    auto canBlend(const AcceleratedEffectShapeFunction::CloseCommand&, const AcceleratedEffectShapeFunction::CloseCommand&) -> bool;
-    auto blend(const AcceleratedEffectShapeFunction::CloseCommand&, const AcceleratedEffectShapeFunction::CloseCommand&, const BlendingContext&) -> AcceleratedEffectShapeFunction::CloseCommand;
+    NODELETE bool canBlend(const AcceleratedEffectShapeFunction::CloseCommand&, const AcceleratedEffectShapeFunction::CloseCommand&);
+    NODELETE AcceleratedEffectShapeFunction::CloseCommand blend(const AcceleratedEffectShapeFunction::CloseCommand&, const AcceleratedEffectShapeFunction::CloseCommand&, const BlendingContext&);
 };
 template<> struct AcceleratedEffectInterpolation<AcceleratedEffectShapeFunction::Command> {
-    auto canBlend(const AcceleratedEffectShapeFunction::Command&, const AcceleratedEffectShapeFunction::Command&) -> bool;
-    auto blend(const AcceleratedEffectShapeFunction::Command&, const AcceleratedEffectShapeFunction::Command&, const BlendingContext&) -> AcceleratedEffectShapeFunction::Command;
+    NODELETE bool canBlend(const AcceleratedEffectShapeFunction::Command&, const AcceleratedEffectShapeFunction::Command&);
+    NODELETE AcceleratedEffectShapeFunction::Command blend(const AcceleratedEffectShapeFunction::Command&, const AcceleratedEffectShapeFunction::Command&, const BlendingContext&);
 };
 
 // MARK: - AcceleratedEffectShapeFunction::ToPosition (blending)
@@ -938,9 +945,10 @@ auto AcceleratedEffectInterpolation<AcceleratedEffectShapeFunction>::blend(const
     }
 
     auto blendedCommands = [&] {
-        Vector<AcceleratedEffectShapeFunction::Command> commands;
-        commands.reserveInitialCapacity(from.commands.size());
-        for (auto&& [commandFrom, commandTo] : zippedRange(from.commands, to.commands))
+        Vector<AcceleratedEffectShapeFunction::Command> commands(ReserveCapacityTag { }, from.commands.size());
+        Borrow fromCommands = from.commands;
+        Borrow toCommands = to.commands;
+        for (auto&& [commandFrom, commandTo] : zippedRange(fromCommands, toCommands))
             commands.append(WebCore::blendForAcceleratedEffect(commandFrom, commandTo, context));
         return commands;
     };
@@ -974,15 +982,15 @@ std::optional<AcceleratedEffectShapeFunction> makeShapeFromPath(const Accelerate
     // https://github.com/w3c/csswg-drafts/issues/10740
 
     Vector<AcceleratedEffectShapeFunction::Command> shapeCommands;
-    AcceleratedEffectShapeConversionPathConsumer converter(shapeCommands);
-    SVGPathByteStreamSource source(path.data.byteStream);
+    auto converter = makeUniqueRef<AcceleratedEffectShapeConversionPathConsumer>(shapeCommands);
+    auto source = makeUniqueRef<SVGPathByteStreamSource>(path.data.byteStream);
 
     if (!SVGPathParser::parse(source, converter, UnalteredParsing))
         return { };
 
     return AcceleratedEffectShapeFunction {
         .fillRule = path.fillRule,
-        .startingPoint = converter.initialMove().value_or(FloatPoint { 0, 0 }),
+        .startingPoint = converter->initialMove().value_or(FloatPoint { 0, 0 }),
         .commands = { WTF::move(shapeCommands) },
     };
 }

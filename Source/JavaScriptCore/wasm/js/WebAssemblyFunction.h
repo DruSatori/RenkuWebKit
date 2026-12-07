@@ -62,7 +62,7 @@ public:
 
     DECLARE_VISIT_CHILDREN;
 
-    JS_EXPORT_PRIVATE static WebAssemblyFunction* create(VM&, JSGlobalObject*, Structure*, unsigned, const String&, JSWebAssemblyInstance*, Wasm::IPIntCallee&, WasmToWasmImportableFunction::LoadLocation, Ref<const Wasm::RTT>&&);
+    JS_EXPORT_PRIVATE static WebAssemblyFunction* create(VM&, JSGlobalObject*, Structure*, unsigned, const String&, JSWebAssemblyInstance*, Wasm::IPIntCallee&, CodePtr<WasmEntryPtrTag> entrypoint, Ref<const Wasm::RTT>&&);
     static Structure* createStructure(VM&, JSGlobalObject*, JSValue);
 
     Wasm::JSToWasmCallee* jsToWasmCallee() const { return m_boxedJSToWasmCallee.get(); }
@@ -76,7 +76,7 @@ public:
     CodePtr<JSEntryPtrTag> jsCallICEntrypoint()
     {
 #if ENABLE(JIT)
-        if (m_taintedness >= SourceTaintedOrigin::IndirectlyTainted)
+        if (m_taintedness.isTainted())
             return nullptr;
 
         // Prep the entrypoint for the slow path.
@@ -89,13 +89,13 @@ public:
 #endif
     }
 
-    SourceTaintedOrigin taintedness() const { return m_taintedness; }
+    SourceTaintedness taintedness() const { return m_taintedness; }
 
     static constexpr ptrdiff_t offsetOfBoxedJSToWasmCallee() { return OBJECT_OFFSETOF(WebAssemblyFunction, m_boxedJSToWasmCallee); }
     static constexpr ptrdiff_t offsetOfFrameSize() { return OBJECT_OFFSETOF(WebAssemblyFunction, m_frameSize); }
 
 private:
-    WebAssemblyFunction(VM&, NativeExecutable*, JSGlobalObject*, Structure*, JSWebAssemblyInstance*, Wasm::IPIntCallee&, WasmToWasmImportableFunction::LoadLocation entrypointLoadLocation, Ref<const Wasm::RTT>&&);
+    WebAssemblyFunction(VM&, NativeExecutable*, JSGlobalObject*, Structure*, JSWebAssemblyInstance*, Wasm::IPIntCallee&, CodePtr<WasmEntryPtrTag> entrypoint, Ref<const Wasm::RTT>&&);
 
     CodePtr<JSEntryPtrTag> jsCallEntrypointSlow();
 
@@ -103,7 +103,7 @@ private:
     // ensureJSToWasmCallee, which create() invokes before the wrapper is exposed.
     RefPtr<Wasm::JSToWasmCallee, BoxedNativeCalleePtrTraits<Wasm::JSToWasmCallee>> m_boxedJSToWasmCallee;
     uint32_t m_frameSize { 0 };
-    SourceTaintedOrigin m_taintedness;
+    SourceTaintedness m_taintedness;
 
 #if ENABLE(JIT)
     CodePtr<JSEntryPtrTag> m_jsToWasmICJITCode;

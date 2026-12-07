@@ -78,7 +78,7 @@ CustomEffect::CustomEffect(Ref<CustomEffectCallback>&& callback)
 {
 }
 
-void CustomEffect::animationDidTick()
+void CustomEffect::triggerCallback()
 {
     auto computedTiming = getComputedTiming();
     if (!computedTiming.progress)
@@ -86,5 +86,7 @@ void CustomEffect::animationDidTick()
 
     m_callback->invoke(*computedTiming.progress);
 }
+
+CustomEffect::~CustomEffect() = default;
 
 } // namespace WebCore

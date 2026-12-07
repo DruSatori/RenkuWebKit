@@ -29,15 +29,17 @@
 #if ENABLE(MEDIA_STREAM) && USE(AVFOUNDATION)
 
 #import "Color.h"
+#import "FourCC.h"
 #import "IntSize.h"
 #import "Logging.h"
 #import "MediaUtilities.h"
+#import "PixelBufferConverterCV.h"
 #import "VideoFrame.h"
 #import "VideoFrameMetadata.h"
 #import <AVFoundation/AVSampleBufferDisplayLayer.h>
 #import <QuartzCore/CALayer.h>
 #import <QuartzCore/CATransaction.h>
-#import <numbers>
+#import <cmath>
 #import <pal/avfoundation/MediaTimeAVFoundation.h>
 #import <pal/spi/cocoa/AVFoundationSPI.h>
 #import <wtf/MainThread.h>
@@ -144,6 +146,14 @@ static void runWithoutAnimations(NOESCAPE const WTF::Function<void()>& function)
     [CATransaction commit];
 }
 
+NODELETE static bool isValidLayerGeometry(CGRect rect)
+{
+    return std::isfinite(rect.origin.x) && std::isfinite(rect.origin.y)
+        && std::isfinite(rect.size.width) && std::isfinite(rect.size.height);
+}
+
+static constexpr int maxLayerDimension = 32768;
+
 RefPtr<LocalSampleBufferDisplayLayer> LocalSampleBufferDisplayLayer::create(SampleBufferDisplayLayerClient& client)
 {
     RetainPtr<AVSampleBufferDisplayLayer> sampleBufferDisplayLayer;
@@ -164,7 +174,10 @@ LocalSampleBufferDisplayLayer::LocalSampleBufferDisplayLayer(RetainPtr<AVSampleB
     , m_sampleBufferDisplayLayer(WTF::move(sampleBufferDisplayLayer))
     , m_processingQueue(WorkQueue::create("LocalSampleBufferDisplayLayer queue"_s))
 #if !RELEASE_LOG_DISABLED
-    , m_frameRateMonitor([this](auto info) { onIrregularFrameRateNotification(info.frameTime, info.lastFrameTime); })
+    , m_frameRateMonitor([weakThis = ThreadSafeWeakPtr { *this }](auto info) {
+        if (RefPtr protectedThis = weakThis)
+            protectedThis->onIrregularFrameRateNotification(info.frameTime, info.lastFrameTime);
+    })
 #endif
 {
     ASSERT(isMainThread());
@@ -178,7 +191,8 @@ void LocalSampleBufferDisplayLayer::initialize(bool hideRootLayer, IntSize size,
     m_rootLayer = adoptNS([[CALayer alloc] init]);
     m_rootLayer.get().hidden = hideRootLayer;
 
-    auto bounds = CGRectMake(0, 0, size.width(), size.height());
+    auto constrainedSize = size.constrainedBetween({ }, { maxLayerDimension, maxLayerDimension });
+    auto bounds = CGRectMake(0, 0, constrainedSize.width(), constrainedSize.height());
     m_rootLayer.get().bounds = bounds;
     m_rootLayer.get().position = { bounds.size.width / 2, bounds.size.height / 2 };
     m_sampleBufferDisplayLayer.get().bounds = bounds;
@@ -231,7 +245,7 @@ void LocalSampleBufferDisplayLayer::setShouldMaintainAspectRatio(bool shouldMain
 
 void LocalSampleBufferDisplayLayer::layerStatusDidChange()
 {
-    ASSERT(isMainThread());
+    RELEASE_ASSERT(isMainThread());
 ALLOW_DEPRECATED_DECLARATIONS_BEGIN
     RefPtr client = m_client.get();
     if (client && m_sampleBufferDisplayLayer.get().status == AVQueuedSampleBufferRenderingStatusFailed) {
@@ -246,7 +260,7 @@ ALLOW_DEPRECATED_DECLARATIONS_END
 
 void LocalSampleBufferDisplayLayer::layerErrorDidChange()
 {
-    ASSERT(isMainThread());
+    RELEASE_ASSERT(isMainThread());
     RELEASE_LOG_ERROR(WebRTC, "LocalSampleBufferDisplayLayer::layerErrorDidChange (%llu) ", m_logIdentifier);
     RefPtr client = m_client.get();
     if (!client || m_didFail)
@@ -307,9 +321,14 @@ void LocalSampleBufferDisplayLayer::updateBoundsAndPosition(CGRect bounds, std::
     updateSampleLayerBoundsAndPosition(bounds);
 }
 
-void LocalSampleBufferDisplayLayer::updateSampleLayerBoundsAndPosition(std::optional<CGRect> bounds)
+void LocalSampleBufferDisplayLayer::updateSampleLayerBoundsAndPosition(std::optional<CGRect> bounds, UseRootLayerBounds useRootLayerBounds)
 {
-    ensureOnMainThread([weakThis = ThreadSafeWeakPtr { *this }, bounds, rotation = m_videoFrameRotation, affineTransform = m_affineTransform]() mutable {
+    if (bounds && !isValidLayerGeometry(*bounds)) {
+        RELEASE_LOG_ERROR(WebRTC, "LocalSampleBufferDisplayLayer::updateSampleLayerBoundsAndPosition ignoring non-finite bounds");
+        bounds = std::nullopt;
+    }
+
+    ensureOnMainThread([weakThis = ThreadSafeWeakPtr { *this }, bounds, useRootLayerBounds, rotation = m_videoFrameRotation, affineTransform = m_affineTransform] mutable {
         auto protectedThis = weakThis.get();
         if (!protectedThis)
             return;
@@ -321,15 +340,18 @@ void LocalSampleBufferDisplayLayer::updateSampleLayerBoundsAndPosition(std::opti
             // Without explicit bounds, only update the transform. Swapping the stale root
             // layer bounds here would produce a wrong-sized frame; the caller will provide
             // correct explicit bounds via updateBoundsAndPosition once the rotation change
-            // has propagated through the media pipeline.
-            if (!bounds)
+            // has propagated through the media pipeline. The exception is the first frame
+            // of a new layer: its root bounds are current and no later update may arrive.
+            if (!bounds && useRootLayerBounds == UseRootLayerBounds::No)
                 return;
-            auto layerBounds = *bounds;
+            auto layerBounds = bounds.value_or(rootLayer.get().bounds);
             CGPoint layerPosition { layerBounds.size.width / 2, layerBounds.size.height / 2 };
             if (rotation == VideoFrame::Rotation::Right || rotation == VideoFrame::Rotation::Left)
                 std::swap(layerBounds.size.width, layerBounds.size.height);
-            rootLayer.get().position = { bounds->size.width / 2, bounds->size.height / 2 };
-            rootLayer.get().bounds = *bounds;
+            if (bounds) {
+                rootLayer.get().position = layerPosition;
+                rootLayer.get().bounds = *bounds;
+            }
             sampleBufferDisplayLayer.get().position = layerPosition;
             sampleBufferDisplayLayer.get().bounds = layerBounds;
         });
@@ -390,15 +412,10 @@ static inline CGAffineTransform transformationMatrixForVideoFrame(VideoFrame& vi
         return CGAffineTransformIdentity;
 
 #if PLATFORM(MAC)
-    int rotationAngle = -static_cast<int>(videoFrame.rotation());
+    return videoFrame.affineTransform(VideoFrame::RotationDirection::CounterClockwise);
 #else
-    int rotationAngle = static_cast<int>(videoFrame.rotation());
+    return videoFrame.affineTransform();
 #endif
-    auto videoTransform = CGAffineTransformMakeRotation(rotationAngle * std::numbers::pi / 180);
-    if (videoFrame.isMirrored())
-        videoTransform = CGAffineTransformScale(videoTransform, -1, 1);
-
-    return videoTransform;
 }
 
 void LocalSampleBufferDisplayLayer::enqueueVideoFrame(VideoFrame& videoFrame)
@@ -407,8 +424,9 @@ void LocalSampleBufferDisplayLayer::enqueueVideoFrame(VideoFrame& videoFrame)
     if (!CGAffineTransformEqualToTransform(affineTransform, m_affineTransform)) {
         m_affineTransform = affineTransform;
         m_videoFrameRotation = videoFrame.rotation();
-        updateSampleLayerBoundsAndPosition({ });
+        updateSampleLayerBoundsAndPosition({ }, m_hasEnqueuedVideoFrame ? UseRootLayerBounds::No : UseRootLayerBounds::Yes);
     }
+    m_hasEnqueuedVideoFrame = true;
 
     m_processingQueue->dispatch([weakThis = ThreadSafeWeakPtr { *this }, pixelBuffer = RetainPtr { videoFrame.pixelBuffer() }, presentationTime = videoFrame.presentationTime()]() mutable {
         auto protectedThis = weakThis.get();
@@ -426,7 +444,14 @@ void LocalSampleBufferDisplayLayer::enqueueBufferInternal(CVPixelBufferRef pixel
 {
     assertIsCurrent(workQueue());
 
-    auto sampleBuffer = createVideoSampleBuffer(pixelBuffer, PAL::toCMTime(presentationTime));
+    auto pixelFormat = CVPixelBufferGetPixelFormatType(pixelBuffer);
+    RetainPtr displayedBuffer = m_converter.convert(pixelBuffer, PixelBufferConverter::nearestCVPixelFormat(pixelFormat));
+    if (!displayedBuffer) {
+        RELEASE_LOG_ERROR(WebRTC, "LocalSampleBufferDisplayLayer::enqueueBufferInternal (%llu) converting %" PUBLIC_LOG_STRING " failed", m_logIdentifier, FourCC(pixelFormat).string().data());
+        return;
+    }
+
+    auto sampleBuffer = createVideoSampleBuffer(displayedBuffer, PAL::toCMTime(presentationTime));
     auto now = MediaTime::createWithDouble(MonotonicTime::now().secondsSinceEpoch().value() + rendererLatency);
     if (m_renderPolicy == RenderPolicy::Immediately || now >= presentationTime)
         setSampleBufferAsDisplayImmediately(sampleBuffer.get());

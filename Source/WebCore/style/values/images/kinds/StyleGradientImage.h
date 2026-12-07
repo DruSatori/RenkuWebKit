@@ -28,6 +28,7 @@
 #pragma once
 
 #include "StyleGeneratedImage.h"
+#include "StyleGeneratedImageCache.h"
 #include "StyleGradient.h"
 
 namespace WebCore {
@@ -44,9 +45,15 @@ public:
     bool operator==(const Image&) const final;
     bool equals(const GradientImage&) const;
 
-    static constexpr bool isFixedSize = false;
-
     const Gradient& gradient() const LIFETIME_BOUND { return m_gradient; }
+
+    struct CachedGradientForTesting {
+        float width { 0 };
+        float height { 0 };
+        bool hasColorFilter { false };
+        uint64_t patternBufferIdentifier { 0 };
+    };
+    WEBCORE_EXPORT Vector<CachedGradientForTesting> cachedGradientsForTesting() const;
 
 private:
     explicit GradientImage(Gradient&&);
@@ -55,14 +62,17 @@ private:
     Ref<DeprecatedCSSOMValue> computedStyleDeprecatedCSSOMValue(CSSValuePool&, const Style::ComputedStyle&, CSSStyleDeclaration&) const final;
     bool isPending() const final;
     void load(CachedResourceLoader&, const ResourceLoaderOptions&) final;
-    RefPtr<WebCore::Image> image(const RenderElement*, const FloatSize&, const GraphicsContext& destinationContext, bool isForFirstLine) const final;
+    ImageDrawResult draw(GraphicsContext&, const RenderElement&, const ImageDrawDescriptor&, const FloatRect& destination, const FloatRect& source, bool isForFirstLine) const final;
+    ImageDrawResult drawAsPattern(GraphicsContext&, const RenderElement&, const ImageDrawDescriptor&, const FloatRect& destination, const FloatRect& tile, const AffineTransform&, const FloatPoint& phase, const FloatSize& spacing, bool isForFirstLine) const final;
     bool knownToBeOpaque(const RenderElement&) const final;
-    FloatSize fixedSize(const RenderElement&) const final;
-    void didAddClient(RenderElement&) final { }
-    void didRemoveClient(RenderElement&) final { }
+    bool containsCurrentColor() const final;
+
+    using CachedGradient = GeneratedImageCacheEntry<const WebCore::Gradient>;
+    Ref<const WebCore::Gradient> gradientForSize(const RenderElement&, FloatSize, bool isForFirstLine, CachedGradient*&) const;
 
     Gradient m_gradient;
-    bool m_knownCacheableBarringFilter { false };
+    bool m_stopsAreCacheable { false };
+    mutable GeneratedImageCache<const WebCore::Gradient> m_gradients;
 };
 
 } // namespace Style

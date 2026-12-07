@@ -102,7 +102,7 @@ public:
 protected:
     VTTCueBox(Document&, VTTCue&);
 
-    RenderPtr<RenderElement> createElementRenderer(Style::ComputedStyle&&, const RenderTreePosition&) final;
+    RenderPtr<RenderElement> createElementRenderer(UniqueRef<Style::ComputedStyle>&&, const RenderTreePosition&) final;
 };
 
 // ----------------------------
@@ -114,6 +114,7 @@ class VTTCue
 #endif
 {
     WTF_MAKE_TZONE_ALLOCATED(VTTCue);
+    WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(VTTCue);
 public:
     static ExceptionOr<Ref<VTTCue>> create(Document&, double start, double end, String&& content);
     static Ref<VTTCue> create(Document&, Ref<WebVTTCueData>&&);
@@ -140,13 +141,13 @@ public:
     bool snapToLines() const { return m_snapToLines; }
     void setSnapToLines(bool);
 
-    LineAndPositionSetting line() const;
+    NODELETE LineAndPositionSetting line() const;
     void setLine(const LineAndPositionSetting&);
 
     LineAlignSetting lineAlign() const { return m_lineAlignment; }
     void setLineAlign(LineAlignSetting);
 
-    LineAndPositionSetting position() const;
+    NODELETE LineAndPositionSetting position() const;
     virtual ExceptionOr<void> setPosition(const LineAndPositionSetting&);
 
     PositionAlignSetting positionAlign() const { return m_positionAlignment; }
@@ -166,20 +167,21 @@ public:
 
     RefPtr<DocumentFragment> getCueAsHTML() final;
     RefPtr<DocumentFragment> createCueRenderingTree();
+    String textWithoutMarkup();
 
-    void NODELETE notifyRegionWhenRemovingDisplayTree(bool);
+    NODELETE void notifyRegionWhenRemovingDisplayTree(bool);
 
-    VTTRegion* NODELETE region();
+    NODELETE VTTRegion* region();
     void setRegion(VTTRegion*);
 
-    const String& NODELETE regionId() LIFETIME_BOUND;
+    NODELETE const String& regionId() LIFETIME_BOUND;
 
     void setIsActive(bool) override;
 
     bool hasDisplayTree() const { return m_displayTree; }
     RefPtr<TextTrackCueBox> getDisplayTree() final;
-    HTMLSpanElement& element() const { return m_cueHighlightBox; }
-    HTMLDivElement& backdrop() const { return m_cueBackdropBox; }
+    HTMLSpanElement& element() const LIFETIME_BOUND { return m_cueHighlightBox; }
+    HTMLDivElement& backdrop() const LIFETIME_BOUND { return m_cueBackdropBox; }
 
     void updateDisplayTree(const MediaTime&) final;
     void removeDisplayTree() final;
@@ -191,10 +193,10 @@ public:
     using DisplayPosition = std::pair<std::optional<double>, std::optional<double>>;
     const DisplayPosition& getCSSPosition() const LIFETIME_BOUND { return m_displayPosition; };
 
-    CSSValueID NODELETE getCSSAlignment() const;
-    int NODELETE getCSSSize() const;
-    CSSValueID NODELETE getCSSWritingDirection() const;
-    CSSValueID NODELETE getCSSWritingMode() const;
+    NODELETE CSSValueID getCSSAlignment() const;
+    NODELETE int getCSSSize() const;
+    NODELETE CSSValueID getCSSWritingDirection() const;
+    NODELETE CSSValueID getCSSWritingMode() const;
 
     void recalculateStyles() final { m_displayTreeShouldChange = true; }
     void setFontSize(int, bool important) override;
@@ -206,12 +208,12 @@ public:
 
     void didChange(bool = false) final;
 
-    double NODELETE calculateComputedTextPosition() const;
-    PositionAlignSetting NODELETE calculateComputedPositionAlignment() const;
-    double NODELETE calculateMaximumSize() const;
+    NODELETE double calculateComputedTextPosition() const;
+    NODELETE PositionAlignSetting calculateComputedPositionAlignment() const;
+    NODELETE double calculateMaximumSize() const;
 
 #if ENABLE(SPEECH_SYNTHESIS)
-    SpeechSynthesisUtterance* speechUtterance() const { return m_speechUtterance.get(); }
+    SpeechSynthesisUtterance* speechUtterance() const LIFETIME_BOUND { return m_speechUtterance.get(); }
 #endif
 
     const LineAndPositionSetting& left() const LIFETIME_BOUND { return m_left; }
@@ -234,11 +236,11 @@ protected:
 private:
     VTTCue(Document&, Ref<WebVTTCueData>&&);
 
-    void createWebVTTNodeTree();
+    RefPtr<DocumentFragment> getOrCreateWebVTTNodeTree();
 
     void determineTextDirection();
     void calculateDisplayParameters();
-    void calculateDisplayParametersWithRegion();
+    NODELETE void calculateDisplayParametersWithRegion();
     void obtainCSSBoxes();
 
     enum CueSetting {
@@ -250,7 +252,7 @@ private:
         Align,
         Region
     };
-    CueSetting NODELETE settingName(VTTScanner&);
+    NODELETE CueSetting settingName(VTTScanner&);
 
     void prepareToSpeak(SpeechSynthesis&, double, double, SpeakCueCompletionHandler&&) final;
     void beginSpeaking() final;
@@ -258,7 +260,7 @@ private:
     void cancelSpeaking() final;
 
 #if !RELEASE_LOG_DISABLED
-    const Logger& logger() const final { return *m_logger; }
+    const Logger& logger() const LIFETIME_BOUND final { return *m_logger; }
     uint64_t logIdentifier() const final;
     WTFLogChannel& logChannel() const final;
     ASCIILiteral logClassName() const final { return "VTTCue"_s; }
@@ -273,7 +275,7 @@ private:
 
     DirectionSetting m_writingDirection { DirectionSetting::Horizontal };
     AlignSetting m_cueAlignment { AlignSetting::Center };
-    CSSValueID m_displayDirection { CSSValueLtr };
+    CSSValueID m_displayDirection { CSSValueID::Ltr };
 
     RefPtr<VTTRegion> m_region;
     String m_parsedRegionId;
@@ -308,7 +310,7 @@ private:
     LineAndPositionSetting m_height { Auto };
 
 #if !RELEASE_LOG_DISABLED
-    mutable RefPtr<Logger> m_logger;
+    const RefPtr<Logger> m_logger;
     mutable uint64_t m_logIdentifier { 0 };
 #endif
 };

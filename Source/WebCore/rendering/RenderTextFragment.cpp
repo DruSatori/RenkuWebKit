@@ -24,11 +24,11 @@
 #include "RenderTextFragment.h"
 
 #include "RenderBlock.h"
-#include "RenderInline.h"
 #include "RenderIterator.h"
 #include "RenderObjectInlines.h"
 #include "RenderMultiColumnFlow.h"
 #include "RenderTreeBuilder.h"
+#include "RenderView.h"
 #include "StyleComputedStyle+GettersInlines.h"
 #include "Text.h"
 #include <wtf/TZoneMallocInlines.h>
@@ -75,8 +75,8 @@ bool RenderTextFragment::canBeSelectionLeaf() const
         return firstLetter() || textNode->hasEditableStyle();
     }
     // First-letter is always selectable.
-    CheckedPtr anonymousInlineWrapper = dynamicDowncast<RenderInline>(this->parent());
-    return anonymousInlineWrapper && anonymousInlineWrapper->firstLetterRemainingText();
+    CheckedPtr anonymousInlineWrapper = dynamicDowncast<RenderBoxModelObject>(this->parent());
+    return anonymousInlineWrapper && anonymousInlineWrapper->isInlineBox() && anonymousInlineWrapper->firstLetterRemainingText();
 }
 
 void RenderTextFragment::setTextInternal(const String& newText, bool force)
@@ -88,9 +88,11 @@ void RenderTextFragment::setTextInternal(const String& newText, bool force)
     if (!m_firstLetter)
         return;
     if (RenderTreeBuilder::current())
-        RenderTreeBuilder::current()->destroy(*m_firstLetter);
+        // The renderer is destroyed by this call, so it cannot be protected.
+        SUPPRESS_UNCHECKED_ARG RenderTreeBuilder::current()->destroy(*m_firstLetter);
     else
-        RenderTreeBuilder(*document().renderView()).destroy(*m_firstLetter);
+        // The renderer is destroyed by this call, so it cannot be protected.
+        SUPPRESS_UNCHECKED_ARG RenderTreeBuilder(*document().renderView()).destroy(*m_firstLetter);
     ASSERT(!m_firstLetter);
     ASSERT(!textNode() || textNode()->renderer() == this);
 }
@@ -101,7 +103,8 @@ void RenderTextFragment::setTextWithOffset(const String& newText, unsigned offse
     // The base class skips the update when the fragment text matches the new
     // content, but the split is stale and the tree builder needs to recreate it.
     if (m_firstLetter && offset < m_start)
-        RenderTreeBuilder::current() ? RenderTreeBuilder::current()->destroy(*m_firstLetter) : RenderTreeBuilder(*document().renderView()).destroy(*m_firstLetter);
+        // The renderer is destroyed by this call, so it cannot be protected.
+        SUPPRESS_UNCHECKED_ARG RenderTreeBuilder::current() ? RenderTreeBuilder::current()->destroy(*m_firstLetter) : RenderTreeBuilder(*document().renderView()).destroy(*m_firstLetter);
     RenderText::setTextWithOffset(newText, offset);
 }
 
@@ -145,6 +148,28 @@ void RenderTextFragment::setContentString(const String& text)
 {
     m_contentString = text;
     setText(text);
+}
+
+void RenderTextFragment::styleDidChange(Style::Difference diff, const Style::ComputedStyle* oldStyle)
+{
+    RenderText::styleDidChange(diff, oldStyle);
+    // 'quotes' and the content language pick the quote mark.
+    if (m_quoteType && diff >= Style::DifferenceResult::Layout)
+        view().setHasQuotesNeedingUpdate(true);
+}
+
+void RenderTextFragment::insertedIntoTree()
+{
+    RenderText::insertedIntoTree();
+    if (m_quoteType)
+        view().setHasQuotesNeedingUpdate(true);
+}
+
+void RenderTextFragment::willBeRemovedFromTree()
+{
+    if (m_quoteType)
+        view().setHasQuotesNeedingUpdate(true);
+    RenderText::willBeRemovedFromTree();
 }
 
 } // namespace WebCore

@@ -42,13 +42,13 @@ WI.DebuggerObserver = class DebuggerObserver extends InspectorBackend.Dispatcher
     scriptParsed(scriptId, url, startLine, startColumn, endLine, endColumn, executionContextId, scriptType, isContentScript, sourceURL, sourceMapURL, displayName, requestId)
     {
         if (this._legacyScriptParsed) {
-            // COMPATIBILITY (macOS X.Y, iOS X.Y): Older backends report `module` instead of `scriptType`.
+            // COMPATIBILITY (macOS 27.0, iOS 27.0): Older backends report `module` instead of `scriptType`.
             let isModule = sourceURL;
             sourceMapURL = isContentScript;
             sourceURL = scriptType;
             isContentScript = executionContextId;
             executionContextId = undefined;
-            scriptType = isModule ? InspectorBackend.Enum.Debugger.ScriptType.Module : InspectorBackend.Enum.Debugger.ScriptType.Program;
+            scriptType = isModule ? WI.Script.SourceType.Module : WI.Script.SourceType.Program;
         }
 
         WI.debuggerManager.scriptDidParse(this._target, scriptId, url, startLine, startColumn, endLine, endColumn, executionContextId, scriptType, isContentScript, sourceURL, sourceMapURL, displayName, requestId);

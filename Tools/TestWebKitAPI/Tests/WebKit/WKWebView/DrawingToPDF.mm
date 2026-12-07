@@ -34,6 +34,7 @@
 #import "Helpers/cocoa/TestWKWebView.h"
 #import <WebKit/WKPDFConfiguration.h>
 #import <WebKit/WKPreferencesPrivate.h>
+#import <WebKit/WKWebViewPrivateForTesting.h>
 #import <WebKit/_WKFeature.h>
 
 namespace TestWebKitAPI {
@@ -64,11 +65,22 @@ TEST(DrawingToPDF, GradientIntoPDF)
     Util::run(&didTakeSnapshot);
 }
 
-TEST(DrawingToPDF, CSSFilterInvertAppliedOnPDF)
+static void enableFeature(WKWebViewConfiguration *configuration, NSString *key)
+{
+    auto preferences = [configuration preferences];
+    for (_WKFeature *feature in [WKPreferences _features]) {
+        if ([feature.key isEqualToString:key]) {
+            [preferences _setEnabled:YES forFeature:feature];
+            break;
+        }
+    }
+}
+
+static void runCSSFilterInvertAppliedOnPDFTest(WKWebViewConfiguration *webViewConfiguration)
 {
     __block bool didTakeSnapshot = false;
 
-    RetainPtr webView = adoptNS([[TestWKWebView alloc] initWithFrame:NSMakeRect(0, 0, 200, 200)]);
+    RetainPtr webView = adoptNS([[TestWKWebView alloc] initWithFrame:NSMakeRect(0, 0, 200, 200) configuration:webViewConfiguration]);
 
     [webView synchronouslyLoadHTMLString:@"<style>body { margin: 0 } .box { width: 100px; height: 100px; background: black; filter: invert(1); print-color-adjust: exact; }</style><div class=\"box\"></div>"];
 
@@ -90,11 +102,57 @@ TEST(DrawingToPDF, CSSFilterInvertAppliedOnPDF)
     Util::run(&didTakeSnapshot);
 }
 
-TEST(DrawingToPDF, BackgroundClipText)
+TEST(DrawingToPDF, CSSFilterInvertAppliedOnPDF)
 {
-    static bool didTakeSnapshot;
+    runCSSFilterInvertAppliedOnPDFTest(adoptNS([[WKWebViewConfiguration alloc] init]).get());
+}
 
-    RetainPtr webView = adoptNS([[TestWKWebView alloc] initWithFrame:NSMakeRect(0, 0, 800, 600)]);
+TEST(DrawingToPDF, CSSFilterInvertAppliedOnPDFWithRemoteSnapshotting)
+{
+    RetainPtr configuration = adoptNS([[WKWebViewConfiguration alloc] init]);
+    enableFeature(configuration, @"RemoteSnapshottingEnabled");
+    runCSSFilterInvertAppliedOnPDFTest(configuration);
+}
+
+TEST(DrawingToPDF, FilterImage)
+{
+    __block bool didTakeSnapshot = false;
+
+    // With DOM rendering in the GPU process, the filter() image is drawn into GPU process image buffers.
+    RetainPtr webViewConfiguration = adoptNS([[WKWebViewConfiguration alloc] init]);
+    enableFeature(webViewConfiguration, @"UseGPUProcessForDOMRenderingEnabled");
+
+    RetainPtr webView = adoptNS([[TestWKWebView alloc] initWithFrame:NSMakeRect(0, 0, 200, 200) configuration:webViewConfiguration]);
+
+    // The page is green, so a filter() image that is not drawn leaves green.
+    [webView synchronouslyLoadHTMLString:@"<style>body { margin: 0; background: #00ff00; print-color-adjust: exact; } .box { width: 100px; height: 100px; background-image: filter(linear-gradient(black, black), invert(1)); print-color-adjust: exact; }</style><div class=\"box\"></div>"];
+
+    RetainPtr configuration = adoptNS([[WKPDFConfiguration alloc] init]);
+    [configuration setRect:NSMakeRect(0, 0, 100, 100)];
+
+    [webView createPDFWithConfiguration:configuration completionHandler:^(NSData *pdfSnapshotData, NSError *error) {
+        didTakeSnapshot = true;
+        EXPECT_NULL(error);
+        EXPECT_GT(pdfSnapshotData.length, 0u);
+        if (!pdfSnapshotData.length)
+            return;
+        RetainPtr document = adoptNS([[TestPDFDocument alloc] initFromData:pdfSnapshotData]);
+        EXPECT_EQ([document pageCount], 1);
+        RetainPtr page = [document pageAtIndex:0];
+        EXPECT_NOT_NULL(page);
+
+        // The inverted black filter() image is white.
+        EXPECT_TRUE(Util::compareColors([page colorAtPoint:CGPointMake(50, 50)], [CocoaColor whiteColor]));
+    }];
+
+    Util::run(&didTakeSnapshot);
+}
+
+static void runBackgroundClipTextTest(WKWebViewConfiguration *webViewConfiguration)
+{
+    __block bool didTakeSnapshot = false;
+
+    RetainPtr webView = adoptNS([[TestWKWebView alloc] initWithFrame:NSMakeRect(0, 0, 800, 600) configuration:webViewConfiguration]);
 
     [webView synchronouslyLoadHTMLString:@"<style>@font-face { font-family: Ahem; src: url(Ahem.ttf); }"
         "body { margin: 0 }"
@@ -121,15 +179,16 @@ TEST(DrawingToPDF, BackgroundClipText)
     Util::run(&didTakeSnapshot);
 }
 
-static void enableSiteIsolation(WKWebViewConfiguration *configuration)
+TEST(DrawingToPDF, BackgroundClipText)
 {
-    auto preferences = [configuration preferences];
-    for (_WKFeature *feature in [WKPreferences _features]) {
-        if ([feature.key isEqualToString:@"SiteIsolationEnabled"]) {
-            [preferences _setEnabled:YES forFeature:feature];
-            break;
-        }
-    }
+    runBackgroundClipTextTest(adoptNS([[WKWebViewConfiguration alloc] init]).get());
+}
+
+TEST(DrawingToPDF, BackgroundClipTextWithRemoteSnapshotting)
+{
+    RetainPtr configuration = adoptNS([[WKWebViewConfiguration alloc] init]);
+    enableFeature(configuration, @"RemoteSnapshottingEnabled");
+    runBackgroundClipTextTest(configuration);
 }
 
 TEST(DrawingToPDF, SiteIsolationFormControl)
@@ -137,7 +196,7 @@ TEST(DrawingToPDF, SiteIsolationFormControl)
     static bool didTakeSnapshot;
 
     RetainPtr configuration = adoptNS([[WKWebViewConfiguration alloc] init]);
-    enableSiteIsolation(configuration.get());
+    enableFeature(configuration, @"SiteIsolationEnabled");
 
     RetainPtr webView = adoptNS([[TestWKWebView alloc] initWithFrame:NSMakeRect(0, 0, 800, 600) configuration:configuration.get()]);
     [webView synchronouslyLoadHTMLString:@"<meta name='viewport' content='width=device-width'><body bgcolor=#00ff00><input type='checkbox'><label> Checkbox</label></body>"];
@@ -161,6 +220,24 @@ TEST(DrawingToPDF, SiteIsolationFormControl)
     }];
 
     Util::run(&didTakeSnapshot);
+}
+
+TEST(DrawingToPDF, DisplayListData)
+{
+    RetainPtr webView = adoptNS([[TestWKWebView alloc] initWithFrame:NSMakeRect(0, 0, 100, 100)]);
+
+    RetainPtr webFonts = @[
+        [NSData dataWithContentsOfURL:[NSBundle.test_resourcesBundle URLForResource:@"Ahem" withExtension:@"ttf"]],
+        [NSData dataWithContentsOfURL:[NSBundle.test_resourcesBundle URLForResource:@"Ahem-10000A" withExtension:@"ttf"]],
+    ];
+
+    __block bool done = false;
+    [webView _runDisplayListDataTestsInGPUProcessWithWebFonts:webFonts.get() completionHandler:^(NSArray<NSString *> *failures) {
+        for (NSString *failure in failures)
+            ADD_FAILURE() << failure.UTF8String;
+        done = true;
+    }];
+    Util::run(&done);
 }
 
 } // namespace TestWebKitAPI

@@ -57,7 +57,7 @@ public:
     void grantRequest(MediaKeySystemPermissionRequestProxy&);
     void denyRequest(MediaKeySystemPermissionRequestProxy&, const String& message = { });
 
-    void NODELETE ref() const;
+    NODELETE void ref() const;
     void deref() const;
 
 private:

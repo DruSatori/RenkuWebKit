@@ -39,9 +39,6 @@ struct WKDirectionalScrollLockTracker {
     private var caughtMomentum = false
     private var uncommittedTranslation = CGSize.zero // Translation accumulated since the axis decision was last opened.
 
-    init() {
-    }
-
     // Takes one incremental (per-event) gesture delta and returns it with the locked-out axis zeroed,
     // or unchanged while unlocked.
     mutating func update(

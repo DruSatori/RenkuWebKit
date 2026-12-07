@@ -30,7 +30,6 @@
 #include "config.h"
 #include "ImageBufferCairoSurfaceBackend.h"
 
-#include "BitmapImage.h"
 #include "CairoOperations.h"
 #include "CairoUtilities.h"
 #include "Color.h"
@@ -42,7 +41,7 @@
 
 namespace WebCore {
 
-ImageBufferCairoSurfaceBackend::ImageBufferCairoSurfaceBackend(const Parameters& parameters, RefPtr<cairo_surface_t>&& surface)
+ImageBufferCairoSurfaceBackend::ImageBufferCairoSurfaceBackend(const ImageBufferParameters& parameters, RefPtr<cairo_surface_t>&& surface)
     : ImageBufferCairoBackend(parameters)
     , m_surface(WTF::move(surface))
     , m_context(m_surface.get())

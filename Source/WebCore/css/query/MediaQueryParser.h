@@ -26,10 +26,8 @@
 
 #include "GenericMediaQueryParser.h"
 #include "MediaQuery.h"
-#include "MediaQueryParserContext.h"
 
-namespace WebCore {
-namespace MQ {
+namespace WebCore::MQ {
 
 struct MediaQuery;
 using MediaQueryList = Vector<MediaQuery>;
@@ -49,5 +47,4 @@ struct MediaQueryParser : public GenericMediaQueryParser<MediaQueryParser>  {
 void serialize(StringBuilder&, const MediaQueryList&);
 void serialize(StringBuilder&, const MediaQuery&);
 
-}
 }

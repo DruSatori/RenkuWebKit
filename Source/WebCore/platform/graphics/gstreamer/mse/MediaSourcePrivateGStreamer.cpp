@@ -37,10 +37,11 @@
 
 #if ENABLE(MEDIA_SOURCE) && USE(GSTREAMER)
 
-#include "ContentType.h"
 #include "Logging.h"
+#include "MIMEType.h"
 #include "MediaPlayerPrivateGStreamer.h"
 #include "MediaPlayerPrivateGStreamerMSE.h"
+#include "MediaSourceConfiguration.h"
 #include "MediaSourcePrivateClient.h"
 #include "MediaSourceTrackGStreamer.h"
 #include "NotImplemented.h"
@@ -141,27 +142,27 @@ void MediaSourcePrivateGStreamer::handleLogMessage(const WTFLogChannel& channel,
     const char* file = location ? location->file : __FILE__;
     int line = location ? location->line : __LINE__;
 #if GST_CHECK_VERSION(1, 22, 0)
-    gst_debug_log_id_literal(GST_CAT_DEFAULT, gstDebugLevel, file, methodName.utf8().data(), line, identifierString.utf8().data(), message.utf8().data());
+    SAFE_GST_DEBUG_LOG_ID_LITERAL(GST_CAT_DEFAULT, gstDebugLevel, file, makeUTF8CString(methodName), line, makeUTF8CString(identifierString), makeUTF8CString(message));
 #else
-    gst_debug_log(GST_CAT_DEFAULT, gstDebugLevel, file, methodName.utf8().data(), line, nullptr, "%s: %s", identifierString.utf8().data(), message.utf8().data());
+    SAFE_GST_DEBUG_LOG(GST_CAT_DEFAULT, gstDebugLevel, file, makeUTF8CString(methodName), line, nullptr, "%s: %s", makeUTF8CString(identifierString), makeUTF8CString(message));
 #endif
 }
 #endif // !RELEASE_LOG_DISABLED && !defined(GST_DISABLE_GST_DEBUG)
 
-MediaSourcePrivateGStreamer::AddStatus MediaSourcePrivateGStreamer::addSourceBuffer(const ContentType& contentType, const MediaSourceConfiguration&, RefPtr<SourceBufferPrivate>& sourceBufferPrivate)
+MediaSourcePrivateGStreamer::AddStatus MediaSourcePrivateGStreamer::addSourceBuffer(const MIMEType& mimeType, const MediaSourceConfiguration& configuration, RefPtr<SourceBufferPrivate>& sourceBufferPrivate)
 {
-    DEBUG_LOG(LOGIDENTIFIER, contentType);
+    DEBUG_LOG(LOGIDENTIFIER, mimeType);
 
     // Once every SourceBuffer has had an initialization segment appended playback starts and it's too late to add new SourceBuffers.
     if (m_hasAllTracks)
         return MediaSourcePrivateGStreamer::AddStatus::ReachedIdLimit;
 
-    if (!SourceBufferPrivateGStreamer::isContentTypeSupported(contentType))
+    if (!SourceBufferPrivateGStreamer::isMIMETypeSupported(mimeType))
         return MediaSourcePrivateGStreamer::AddStatus::NotSupported;
 
     {
         Locker locker { m_lock };
-        m_sourceBuffers.append(SourceBufferPrivateGStreamer::create(*this, contentType));
+        m_sourceBuffers.append(SourceBufferPrivateGStreamer::create(*this, mimeType, configuration.textTracksEnabled));
         sourceBufferPrivate = m_sourceBuffers.last();
     }
     sourceBufferPrivate->setMediaSourceDuration(duration());
@@ -264,7 +265,7 @@ void MediaSourcePrivateGStreamer::startPlaybackIfHasAllTracks()
     {
         Locker locker { m_lock };
         for (auto& privateSourceBuffer : m_sourceBuffers) {
-            auto sourceBuffer = downcast<SourceBufferPrivateGStreamer>(privateSourceBuffer);
+            auto* sourceBuffer = downcast<SourceBufferPrivateGStreamer>(privateSourceBuffer);
             for (auto& [_, track] : sourceBuffer->tracks())
                 tracks.append(track);
         }

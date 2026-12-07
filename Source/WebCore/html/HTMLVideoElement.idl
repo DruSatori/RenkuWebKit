@@ -39,7 +39,14 @@
     [CEReactions=NotNeeded, Reflect] attribute boolean playsInline;
 
     // Non-standard
-    [CEReactions=NotNeeded, Reflect="webkitprojection", EnabledBySetting=SpatialVideoRenderingEnabled] attribute DOMString projection;
+    [CEReactions=NotNeeded, Reflect, EnabledBySetting=SpatialVideoRenderingEnabled] attribute DOMString projection;
+    [CEReactions=NotNeeded, ReflectSetter="yaw", EnabledBySetting=SpatialVideoRenderingEnabled] attribute double defaultYaw;
+    [CEReactions=NotNeeded, ReflectSetter="pitch", EnabledBySetting=SpatialVideoRenderingEnabled] attribute double defaultPitch;
+    [CEReactions=NotNeeded, ReflectSetter="fieldofview", EnabledBySetting=SpatialVideoRenderingEnabled] attribute double defaultFieldOfView;
+    [EnabledBySetting=SpatialVideoRenderingEnabled] attribute double yaw;
+    [EnabledBySetting=SpatialVideoRenderingEnabled] attribute double pitch;
+    [EnabledBySetting=SpatialVideoRenderingEnabled] attribute double fieldOfView;
+    [EnabledBySetting=SpatialVideoRenderingEnabled] attribute EventHandler oncameramoved;
     readonly attribute boolean webkitSupportsFullscreen;
     readonly attribute boolean webkitDisplayingFullscreen;
 
@@ -65,6 +72,9 @@
     [Conditional=VIDEO_PRESENTATION_MODE, EnabledBySetting=VideoPresentationModeAPIEnabled] boolean webkitSupportsPresentationMode(VideoPresentationMode mode);
     [ImplementedAs=webkitPresentationModeForBindings, Conditional=VIDEO_PRESENTATION_MODE, EnabledBySetting=VideoPresentationModeAPIEnabled] readonly attribute VideoPresentationMode webkitPresentationMode;
     [Conditional=VIDEO_PRESENTATION_MODE, EnabledBySetting=VideoPresentationModeAPIEnabled] undefined webkitSetPresentationMode(VideoPresentationMode mode);
+
+    // Non-standard: whether the video is being presented outside the page by the platform.
+    [ImplementedAs=isInExternalPlayback, EnabledByQuirk=needsCaptionMirroring] readonly attribute boolean webkitIsInExternalPlayback;
 };
 
 [Conditional=VIDEO_PRESENTATION_MODE] enum VideoPresentationMode { "inline", "fullscreen", "picture-in-picture" };

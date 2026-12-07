@@ -28,8 +28,10 @@
 
 #if ENABLE(FTL_JIT)
 
+#include "AllowMacroScratchRegisterUsageIf.h"
 #include "B3AtomicValue.h"
 #include "B3BasicBlockInlines.h"
+#include "B3BulkMemoryValue.h"
 #include "B3Const32Value.h"
 #include "B3FenceValue.h"
 #include "B3MathExtras.h"
@@ -41,7 +43,7 @@
 #include "ProbeContext.h"
 #include "SuperSampler.h"
 
-namespace JSC { namespace FTL {
+namespace JSC::FTL {
 
 using namespace B3;
 
@@ -476,6 +478,13 @@ FenceValue* Output::fence(const AbstractHeap* read, const AbstractHeap* write)
     return result;
 }
 
+void Output::memoryMove(LValue destination, LValue source, LValue byteCount, const AbstractHeap* read, const AbstractHeap* write)
+{
+    BulkMemoryValue* result = m_block->appendNew<BulkMemoryValue>(m_proc, MemoryMove, origin(), destination, source, byteCount);
+    m_heaps->decorateBulkMemoryRead(read, result);
+    m_heaps->decorateBulkMemoryWrite(write, result);
+}
+
 LValue Output::store32As8(LValue value, TypedPointer pointer)
 {
     LValue store = m_block->appendNew<MemoryValue>(m_proc, Store8, origin(), value, pointer.value());
@@ -496,8 +505,13 @@ LValue Output::storeDoubleAsFloat16(LValue value, TypedPointer pointer)
     result->append(value, ValueRep::SomeRegister);
     result->append(pointer.value(), ValueRep::SomeRegister);
     result->numFPScratchRegisters = 1;
+    if (isX86_64()) {
+        result->clobber(RegisterSet::macroClobberedGPRs());
+        result->clobber(RegisterSet::macroClobberedFPRs());
+    }
     result->setGenerator(
         [](CCallHelpers& jit, const StackmapGenerationParams& params) {
+            AllowMacroScratchRegisterUsageIf allowScratchIf(jit, isX86_64());
             FPRReg scratchFPR = params.fpScratch(0);
             jit.convertDoubleToFloat16(params[0].fpr(), scratchFPR);
             jit.storeFloat16(scratchFPR, CCallHelpers::Address(params[1].gpr()));
@@ -711,18 +725,20 @@ LValue Output::select(LValue value, LValue left, LValue right, SelectPredictabil
     LBasicBlock leftTakenBlock = newBlock();
     LBasicBlock rightTakenBlock = newBlock();
 
-    m_block->appendNewControlValue(
-        m_proc, B3::Branch, origin(), value,
+    m_block->setSuccessors(
         FrequentedBlock(leftTakenBlock, predictability != SelectPredictability::RightLikely ? FrequencyClass::Normal : FrequencyClass::Rare),
         FrequentedBlock(rightTakenBlock, predictability != SelectPredictability::LeftLikely ? FrequencyClass::Normal : FrequencyClass::Rare));
+    m_block->appendNew<Value>(m_proc, B3::Branch, origin(), value);
 
     LValue phi = continuation->appendNew<B3::Value>(m_proc, B3::Phi, left->type(), origin());
 
     leftTakenBlock->appendNew<B3::UpsilonValue>(m_proc, origin(), left, phi);
-    leftTakenBlock->appendNewControlValue(m_proc, B3::Jump, origin(), B3::FrequentedBlock(continuation));
+    leftTakenBlock->setSuccessors(B3::FrequentedBlock(continuation));
+    leftTakenBlock->appendNew<Value>(m_proc, B3::Jump, origin());
 
     rightTakenBlock->appendNew<B3::UpsilonValue>(m_proc, origin(), right, phi);
-    rightTakenBlock->appendNewControlValue(m_proc, B3::Jump, origin(), B3::FrequentedBlock(continuation));
+    rightTakenBlock->setSuccessors(B3::FrequentedBlock(continuation));
+    rightTakenBlock->appendNew<Value>(m_proc, B3::Jump, origin());
 
     m_block = continuation;
     return phi;
@@ -779,15 +795,21 @@ LValue Output::atomicStrongCAS(LValue expected, LValue newValue, TypedPointer po
 
 void Output::jump(LBasicBlock destination)
 {
-    m_block->appendNewControlValue(m_proc, B3::Jump, origin(), B3::FrequentedBlock(destination));
+    m_block->setSuccessors(B3::FrequentedBlock(destination));
+    m_block->appendNew<Value>(m_proc, B3::Jump, origin());
 }
 
 void Output::branch(LValue condition, LBasicBlock taken, Weight takenWeight, LBasicBlock notTaken, Weight notTakenWeight)
 {
-    m_block->appendNewControlValue(
-        m_proc, B3::Branch, origin(), condition,
+    if (condition->hasInt()) {
+        jump(condition->asInt() ? taken : notTaken);
+        return;
+    }
+
+    m_block->setSuccessors(
         FrequentedBlock(taken, takenWeight.frequencyClass()),
         FrequentedBlock(notTaken, notTakenWeight.frequencyClass()));
+    m_block->appendNew<Value>(m_proc, B3::Branch, origin(), condition);
 }
 
 void Output::check(LValue condition, WeightedTarget taken, Weight notTakenWeight)
@@ -804,7 +826,8 @@ void Output::check(LValue condition, WeightedTarget taken)
 
 void Output::ret(LValue value)
 {
-    m_block->appendNewControlValue(m_proc, B3::Return, origin(), value);
+    m_block->clearSuccessors();
+    m_block->appendNew<Value>(m_proc, B3::Return, origin(), value);
 }
 
 void Output::verify(LValue value)
@@ -817,7 +840,8 @@ void Output::verify(LValue value)
 
 void Output::unreachable()
 {
-    m_block->appendNewControlValue(m_proc, B3::Oops, origin());
+    m_block->clearSuccessors();
+    m_block->appendNew<Value>(m_proc, B3::Oops, origin());
 }
 
 void Output::appendSuccessor(WeightedTarget target)
@@ -852,7 +876,8 @@ PatchpointValue* Output::patchpoint(LType type)
 
 void Output::trap()
 {
-    m_block->appendNewControlValue(m_proc, B3::Oops, origin());
+    m_block->clearSuccessors();
+    m_block->appendNew<Value>(m_proc, B3::Oops, origin());
 }
 
 ValueFromBlock Output::anchor(LValue value)
@@ -876,8 +901,13 @@ LValue Output::f16round(LValue doubleValue)
 {
     PatchpointValue* result = patchpoint(Double);
     result->append(doubleValue, ValueRep::SomeRegister);
+    if (isX86_64()) {
+        result->clobber(RegisterSet::macroClobberedGPRs());
+        result->clobber(RegisterSet::macroClobberedFPRs());
+    }
     result->setGenerator(
         [](CCallHelpers& jit, const StackmapGenerationParams& params) {
+            AllowMacroScratchRegisterUsageIf allowScratchIf(jit, isX86_64());
             jit.convertDoubleToFloat16(params[1].fpr(), params[0].fpr());
             jit.convertFloat16ToDouble(params[0].fpr(), params[0].fpr());
         });
@@ -892,9 +922,9 @@ LValue Output::load(TypedPointer pointer, LoadType type)
     case Load8ZeroExt32:
         return load8ZeroExt32(pointer);
     case Load16SignExt32:
-        return load8SignExt32(pointer);
+        return load16SignExt32(pointer);
     case Load16ZeroExt32:
-        return load8ZeroExt32(pointer);
+        return load16ZeroExt32(pointer);
     case Load32:
         return load32(pointer);
     case Load64:
@@ -991,7 +1021,7 @@ TypedPointer Output::baseIndex(IndexedAbstractHeap& heap, LValue base, LValue in
     return TypedPointer(heap.atAnyIndex(), addPtr(result, heap.offset() + offset));
 }
 
-} } // namespace JSC::FTL
+} // namespace JSC::FTL
 
 #endif // ENABLE(FTL_JIT)
 

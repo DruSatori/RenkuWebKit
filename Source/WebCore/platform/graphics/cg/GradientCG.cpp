@@ -37,7 +37,7 @@
 
 namespace WebCore {
 
-static std::optional<DestinationColorSpace> nonLinearDestinationColorSpace(const DestinationColorSpace& colorSpace)
+static std::optional<ColorSpace> nonLinearColorSpace(const ColorSpace& colorSpace)
 {
     auto predefined = toPredefinedColorSpace(colorSpace);
     if (!predefined)
@@ -53,26 +53,21 @@ static std::optional<DestinationColorSpace> nonLinearDestinationColorSpace(const
     }
 }
 
-void Gradient::stopsChanged()
-{
-    m_platformRenderer = { };
-}
-
-void Gradient::fill(GraphicsContext& context, const FloatRect& rect)
+void Gradient::fill(GraphicsContext& context, const FloatRect& rect) const
 {
     context.clip(rect);
     paint(context);
 }
 
-void Gradient::paint(GraphicsContext& context)
+void Gradient::paint(GraphicsContext& context) const
 {
-    paint(context.platformContext(), nonLinearDestinationColorSpace(context.colorSpace()));
+    paint(protect(context.platformContext()), nonLinearColorSpace(context.colorSpace()));
 }
 
-void Gradient::paint(CGContextRef platformContext, std::optional<DestinationColorSpace> colorSpace)
+void Gradient::paint(CGContextRef platformContext, std::optional<ColorSpace> colorSpace) const
 {
     if (!m_platformRenderer || m_platformRenderer->colorSpace() != colorSpace)
-        m_platformRenderer = GradientRendererCG { m_colorInterpolationMethod, m_stops.sorted(), colorSpace };
+        m_platformRenderer = GradientRendererCG { m_colorInterpolationMethod, m_stops, colorSpace };
 
     WTF::switchOn(m_data,
         [&] (const LinearData& data) {

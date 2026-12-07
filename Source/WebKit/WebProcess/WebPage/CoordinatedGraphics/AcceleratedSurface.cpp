@@ -94,9 +94,9 @@ using namespace WebCore;
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(AcceleratedSurface);
 
-Ref<AcceleratedSurface> AcceleratedSurface::create(WebPage& webPage, Function<void()>&& frameCompleteHandler, RenderingPurpose renderingPurpose, bool useSkia)
+Ref<AcceleratedSurface> AcceleratedSurface::create(WebPage& webPage, Function<void()>&& frameCompleteHandler, RenderingPurpose renderingPurpose)
 {
-    return adoptRef(*new AcceleratedSurface(webPage, WTF::move(frameCompleteHandler), renderingPurpose, useSkia));
+    return adoptRef(*new AcceleratedSurface(webPage, WTF::move(frameCompleteHandler), renderingPurpose));
 }
 
 static uint64_t generateID()
@@ -112,22 +112,19 @@ static bool useExplicitSync()
     return extensions.ANDROID_native_fence_sync && (display.eglCheckVersion(1, 5) || extensions.KHR_fence_sync);
 }
 
-AcceleratedSurface::AcceleratedSurface(WebPage& webPage, Function<void()>&& frameCompleteHandler, RenderingPurpose renderingPurpose, bool useSkia)
+AcceleratedSurface::AcceleratedSurface(WebPage& webPage, Function<void()>&& frameCompleteHandler, RenderingPurpose renderingPurpose)
     : m_webPage(webPage)
     , m_frameCompleteHandler(WTF::move(frameCompleteHandler))
-    , m_useSkia(useSkia)
     , m_id(generateID())
     , m_renderingPurpose(renderingPurpose)
 #if PLATFORM(GTK) || ENABLE(WPE_PLATFORM)
     , m_hardwareAccelerationEnabled(webPage.corePage()->settings().hardwareAccelerationEnabled())
 #endif
-    , m_backgroundColor(webPage.backgroundColor())
+    , m_backgroundColor(webPage.effectiveBackgroundColor())
     , m_swapChain(*this)
     , m_isVisible(webPage.activityState().contains(ActivityState::IsVisible))
     , m_useExplicitSync(usesGL() && useExplicitSync())
-#if ENABLE(DAMAGE_TRACKING)
     , m_damageTracker(m_swapChain, !usesGL())
-#endif
 {
 }
 
@@ -135,14 +132,8 @@ AcceleratedSurface::~AcceleratedSurface() = default;
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(AcceleratedSurface::RenderTarget);
 
-static uint64_t generateTargetID()
-{
-    static uint64_t identifier = 0;
-    return ++identifier;
-}
-
 AcceleratedSurface::RenderTarget::RenderTarget(AcceleratedSurface& surface, const IntSize& size)
-    : m_id(generateTargetID())
+    : m_id(RendererBufferIdentifier::generate())
     , m_surface(surface)
     , m_size(size)
 {
@@ -168,6 +159,10 @@ void AcceleratedSurface::RenderTarget::createSkiaSurfaceForFramebuffer(unsigned 
     framebufferInfo.fFormat = GL_RGBA8;
     auto backendRenderTarget = GrBackendRenderTargets::MakeGL(m_size.width(), m_size.height(), 0, stencilBits, framebufferInfo);
     auto origin = m_surface->shouldPaintMirrored() ? kBottomLeft_GrSurfaceOrigin : kTopLeft_GrSurfaceOrigin;
+#if USE(WPE_RENDERER)
+    if (m_surface->isLegacyWPERenderer() && !m_surface->window())
+        origin = kTopLeft_GrSurfaceOrigin;
+#endif
     auto properties = FontRenderOptions::singleton().createSurfaceProps();
     m_skiaSurface = SkSurfaces::WrapBackendRenderTarget(display.skiaGrContext(), backendRenderTarget, origin, kRGBA_8888_SkColorType, SkColorSpace::MakeSRGB(), &properties);
 }
@@ -218,8 +213,7 @@ void AcceleratedSurface::RenderTargetShareableBuffer::initializeColorBuffer(EGLI
         glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA8, m_size.width(), m_size.height());
     glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, m_colorBuffer);
 
-    if (m_surface->useSkia())
-        createSkiaSurfaceForFramebuffer(m_fbo);
+    createSkiaSurfaceForFramebuffer(m_fbo);
 }
 
 void AcceleratedSurface::RenderTargetShareableBuffer::sendFrame(Vector<WebCore::IntRect, 1>&& damageRects)
@@ -232,12 +226,6 @@ void AcceleratedSurface::RenderTargetShareableBuffer::willRenderFrame()
     if (m_releaseFenceFD) {
         if (auto fence = GLFence::importFD(PlatformDisplay::sharedDisplay().glDisplay(), WTF::move(m_releaseFenceFD)))
             fence->serverWait();
-    }
-
-    if (!m_surface->useSkia()) {
-        glBindFramebuffer(GL_FRAMEBUFFER, m_fbo);
-        if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
-            LOG_ERROR("AcceleratedSurface was unable to construct a complete framebuffer");
     }
 }
 
@@ -257,8 +245,7 @@ void AcceleratedSurface::RenderTargetShareableBuffer::sync(bool useExplicitSync)
         m_renderingFenceFD = fence->exportFD();
         if (!m_renderingFenceFD)
             fence->clientWait();
-    } else if (!m_surface->useSkia())
-        glFlush();
+    }
 }
 
 void AcceleratedSurface::RenderTargetShareableBuffer::setReleaseFenceFD(UnixFileDescriptor&& releaseFence)
@@ -298,7 +285,7 @@ std::unique_ptr<AcceleratedSurface::RenderTarget> AcceleratedSurface::RenderTarg
     }
 
     if (!bo) {
-        WTFLogAlways("Failed to create GBM buffer of size %dx%d: %s", size.width(), size.height(), safeStrerror(errno).data());
+        SAFE_WTFLOGALWAYS("Failed to create GBM buffer of size %dx%d: %s", size.width(), size.height(), safeStrerror(errno));
         return nullptr;
     }
 
@@ -429,7 +416,7 @@ AcceleratedSurface::RenderTargetSHMImage::RenderTargetSHMImage(AcceleratedSurfac
 {
     if (m_surface->usesGL())
         initializeColorBuffer();
-    else if (m_surface->useSkia())
+    else
         m_skiaSurface = m_bitmap->createSurface();
 
     WebProcess::singleton().parentProcessConnection()->send(Messages::AcceleratedBackingStore::DidCreateSHMBuffer(m_id, WTF::move(bitmapHandle)), m_surface->surfaceID());
@@ -439,21 +426,16 @@ AcceleratedSurface::RenderTargetSHMImage::~RenderTargetSHMImage() = default;
 
 void AcceleratedSurface::RenderTargetSHMImage::didRenderFrame()
 {
-    if (m_surface->useSkia()) {
-        if (!m_skiaSurface)
-            return;
-
-        SkImageInfo info = SkImageInfo::Make(m_bitmap->size().width(), m_bitmap->size().height(), SkColorType::kBGRA_8888_SkColorType, SkAlphaType::kPremul_SkAlphaType);
-
-        if (m_surface->usesGL()) {
-            GLContext::ScopedGLContextCurrent scopedCurrent(*PlatformDisplay::sharedDisplay().skiaGLContext());
-            m_skiaSurface->readPixels(info, m_bitmap->mutableSpan().data(), m_bitmap->bytesPerRow(), 0, 0);
-        } else
-            m_skiaSurface->readPixels(info, m_bitmap->mutableSpan().data(), m_bitmap->bytesPerRow(), 0, 0);
+    if (!m_skiaSurface)
         return;
-    }
 
-    glReadPixels(0, 0, m_bitmap->size().width(), m_bitmap->size().height(), GL_BGRA, GL_UNSIGNED_BYTE, m_bitmap->mutableSpan().data());
+    SkImageInfo info = SkImageInfo::Make(m_bitmap->size().width(), m_bitmap->size().height(), SkColorType::kBGRA_8888_SkColorType, SkAlphaType::kPremul_SkAlphaType);
+
+    if (m_surface->usesGL()) {
+        GLContext::ScopedGLContextCurrent scopedCurrent(*PlatformDisplay::sharedDisplay().skiaGLContext());
+        m_skiaSurface->readPixels(info, m_bitmap->mutableSpan().data(), m_bitmap->bytesPerRow(), 0, 0);
+    } else
+        m_skiaSurface->readPixels(info, m_bitmap->mutableSpan().data(), m_bitmap->bytesPerRow(), 0, 0);
 }
 
 std::unique_ptr<AcceleratedSurface::RenderTarget> AcceleratedSurface::RenderTargetTexture::create(AcceleratedSurface& surface, const IntSize& size)
@@ -504,8 +486,7 @@ AcceleratedSurface::RenderTargetTexture::RenderTargetTexture(AcceleratedSurface&
     , m_texture(WTF::move(texture))
 {
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, m_texture->id(), 0);
-    if (m_surface->useSkia())
-        createSkiaSurfaceForFramebuffer(m_fbo);
+    createSkiaSurfaceForFramebuffer(m_fbo);
 
     WebProcess::singleton().parentProcessConnection()->send(Messages::AcceleratedBackingStore::DidCreateDMABufBuffer(m_id, { size, format, WTF::move(fds), WTF::move(offsets), WTF::move(strides), modifier }, RendererBufferFormat::Usage::Rendering), m_surface->surfaceID());
 }
@@ -573,7 +554,7 @@ void AcceleratedSurface::RenderTargetWPEBackend::resize(const IntSize& size)
 
 void AcceleratedSurface::RenderTargetWPEBackend::willRenderFrame()
 {
-    if (m_surface->useSkia() && !m_skiaSurface) {
+    if (!m_skiaSurface) {
         GLint fbo;
         glGetIntegerv(GL_FRAMEBUFFER_BINDING, &fbo);
         createSkiaSurfaceForFramebuffer(fbo);
@@ -823,7 +804,7 @@ AcceleratedSurface::RenderTarget* AcceleratedSurface::SwapChain::nextTarget()
     return m_lockedTargets[0].get();
 }
 
-void AcceleratedSurface::SwapChain::releaseTarget(uint64_t targetID, UnixFileDescriptor&& releaseFence)
+void AcceleratedSurface::SwapChain::releaseTarget(RendererBufferIdentifier targetID, UnixFileDescriptor&& releaseFence)
 {
 #if USE(WPE_RENDERER)
     ASSERT(m_type != Type::WPEBackend);
@@ -873,7 +854,6 @@ uint64_t AcceleratedSurface::SwapChain::window()
 }
 #endif
 
-#if ENABLE(DAMAGE_TRACKING)
 void AcceleratedSurface::SwapChainDamageTracker::recordFrameDamage(Damage&& damage, AccumulateIntoSwapChain accumulate)
 {
     m_frameDamage = WTF::move(damage);
@@ -918,7 +898,33 @@ void AcceleratedSurface::SwapChainDamageTracker::didPresent(RenderTarget& target
     // few full-height cells.
     target.setDamage(Damage(m_swapChain.size(), needsFineGrainedDamage() ? Damage::Mode::Rectangles : Damage::Mode::BoundingBox, Damage::NoMaxRectangles));
 }
+
+bool AcceleratedSurface::shouldPaintMirrored() const
+{
+    switch (m_swapChain.type()) {
+    case SwapChain::Type::Invalid:
+        return false;
+#if PLATFORM(GTK) || ENABLE(WPE_PLATFORM)
+    case SwapChain::Type::Texture:
+#if USE(GBM) || OS(ANDROID)
+    case SwapChain::Type::EGLImage:
 #endif
+#if PLATFORM(GTK) && !USE(GTK4)
+        return true;
+#else
+        return false;
+#endif
+    case SwapChain::Type::SharedMemory:
+        return false;
+#endif
+#if USE(WPE_RENDERER)
+    case SwapChain::Type::WPEBackend:
+        return true;
+#endif
+    }
+
+    RELEASE_ASSERT_NOT_REACHED();
+}
 
 #if PLATFORM(WPE) && ENABLE(WPE_PLATFORM) && (USE(GBM) || OS(ANDROID))
 void AcceleratedSurface::preferredBufferFormatsDidChange()
@@ -935,7 +941,7 @@ void AcceleratedSurface::visibilityDidChange(bool isVisible)
     m_isVisible = isVisible;
 
     // m_releaseUnusedBuffersTimer is owned by, and fires on, the compositing run loop; it must be
-    // started/stopped there. visibilityDidChange() is called on the main thread (from
+    // created, started and stopped there. visibilityDidChange() is called on the main thread (from
     // ThreadedCompositor::suspend()/resume()), so hop to the compositing run loop.
     RefPtr compositingRunLoop = m_compositingRunLoop;
     if (!compositingRunLoop)
@@ -943,14 +949,24 @@ void AcceleratedSurface::visibilityDidChange(bool isVisible)
 
     compositingRunLoop->dispatch([protectedThis = Ref { *this }, isVisible] {
         auto& timer = protectedThis->m_releaseUnusedBuffersTimer;
-        if (!timer)
+        if (isVisible) {
+            if (timer)
+                timer->stop();
             return;
-        if (isVisible)
-            timer->stop();
-        else {
-            static const Seconds releaseUnusedBuffersDelay = 10_s;
-            timer->startOneShot(releaseUnusedBuffersDelay);
         }
+
+        // Without targets there is nothing to release, or the surface was already invalidated.
+        if (protectedThis->m_swapChain.isEmpty())
+            return;
+
+        if (!timer) {
+            timer = makeUnique<RunLoop::Timer>(RunLoop::currentSingleton(), "AcceleratedSurface::ReleaseUnusedBuffersTimer"_s, protectedThis.ptr(), &AcceleratedSurface::releaseUnusedBuffersTimerFired);
+#if USE(GLIB_EVENT_LOOP)
+            timer->setPriority(RunLoopSourcePriority::ReleaseUnusedResourcesTimer);
+#endif
+        }
+        static const Seconds releaseUnusedBuffersDelay = 10_s;
+        timer->startOneShot(releaseUnusedBuffersDelay);
     });
 }
 
@@ -958,7 +974,7 @@ void AcceleratedSurface::backgroundColorDidChange()
 {
     ASSERT(RunLoop::isMain());
     Ref webPage = m_webPage;
-    const auto& color = webPage->backgroundColor();
+    const auto color = webPage->effectiveBackgroundColor();
 
     bool wasOpaque = this->isOpaque();
     {
@@ -987,10 +1003,6 @@ void AcceleratedSurface::didCreateCompositingRunLoop(RunLoop& runLoop)
 #endif
 
     m_compositingRunLoop = &runLoop;
-    m_releaseUnusedBuffersTimer = makeUnique<RunLoop::Timer>(runLoop, "AcceleratedSurface::ReleaseUnusedBuffersTimer"_s, this, &AcceleratedSurface::releaseUnusedBuffersTimerFired);
-#if USE(GLIB_EVENT_LOOP)
-    m_releaseUnusedBuffersTimer->setPriority(RunLoopSourcePriority::ReleaseUnusedResourcesTimer);
-#endif
 #if PLATFORM(GTK) || ENABLE(WPE_PLATFORM)
     WebProcess::singleton().parentProcessConnection()->addMessageReceiver(runLoop, *this, Messages::AcceleratedSurface::messageReceiverName(), m_id);
 #endif
@@ -1005,13 +1017,7 @@ void AcceleratedSurface::willDestroyCompositingRunLoop()
         return;
 #endif
 
-    // m_releaseUnusedBuffersTimer is owned by the compositing run loop and its destructor stops it, so
-    // destroy it on that run loop's thread rather than here on the main thread.
-    if (RefPtr compositingRunLoop = std::exchange(m_compositingRunLoop, nullptr)) {
-        compositingRunLoop->dispatch([protectedThis = Ref { *this }] {
-            protectedThis->m_releaseUnusedBuffersTimer = nullptr;
-        });
-    }
+    m_compositingRunLoop = nullptr;
 #if PLATFORM(GTK) || ENABLE(WPE_PLATFORM)
     WebProcess::singleton().parentProcessConnection()->removeMessageReceiver(Messages::AcceleratedSurface::messageReceiverName(), m_id);
 #endif
@@ -1019,6 +1025,7 @@ void AcceleratedSurface::willDestroyCompositingRunLoop()
 
 void AcceleratedSurface::willDestroyGLContext()
 {
+    m_releaseUnusedBuffersTimer = nullptr;
     m_pendingFrameNotifyTargets.clear();
     m_target = nullptr;
     m_swapChain.reset();
@@ -1042,9 +1049,6 @@ bool AcceleratedSurface::isOpaque() const
 
 SkCanvas* AcceleratedSurface::canvas()
 {
-    if (!m_useSkia)
-        return nullptr;
-
     if (auto* surface = m_target ? m_target->skiaSurface() : nullptr)
         return surface->getCanvas();
 
@@ -1057,17 +1061,12 @@ void AcceleratedSurface::willRenderFrame(const IntSize& size)
     bool bufferFormatChanged = m_swapChain.handleBufferFormatChangeIfNeeded();
     if (sizeDidChange || bufferFormatChanged) {
         m_pendingFrameNotifyTargets.clear();
-#if ENABLE(DAMAGE_TRACKING)
         m_damageTracker.reset();
-#endif
     }
 
     m_target = m_swapChain.nextTarget();
     if (m_target)
         m_target->willRenderFrame();
-
-    if (sizeDidChange && !m_useSkia)
-        glViewport(0, 0, size.width(), size.height());
 }
 
 std::optional<Color> AcceleratedSurface::backgroundColor()
@@ -1088,33 +1087,6 @@ std::optional<SkColor> AcceleratedSurface::skiaClearColor(const OptionSet<WebCor
     return std::nullopt;
 }
 
-void AcceleratedSurface::clear(const OptionSet<WebCore::CompositionReason>& reasons)
-{
-    if (m_useSkia) {
-        if (auto clearColor = skiaClearColor(reasons)) {
-            if (auto* canvas = this->canvas())
-                canvas->clear(*clearColor);
-        }
-        return;
-    }
-
-    const auto backgroundColor = this->backgroundColor();
-    if (backgroundColor && !backgroundColor->isOpaque()) {
-        glClearColor(0, 0, 0, 0);
-        glClear(GL_COLOR_BUFFER_BIT);
-        return;
-    }
-
-    if (reasons.contains(CompositionReason::AsyncScrolling)) {
-        if (backgroundColor) {
-            auto [r, g, b, a] = backgroundColor->toResolvedColorComponentsInColorSpace(WebCore::ColorSpace::SRGB);
-            glClearColor(r, g, b, a);
-        } else
-            glClearColor(1, 1, 1, 1);
-        glClear(GL_COLOR_BUFFER_BIT);
-    }
-}
-
 void AcceleratedSurface::didRenderFrame(TargetContents targetContents)
 {
 #if PLATFORM(GTK) || PLATFORM(WPE)
@@ -1128,12 +1100,8 @@ void AcceleratedSurface::didRenderFrame(TargetContents targetContents)
         m_target->sync(m_useExplicitSync);
 
     Vector<IntRect, 1> damageRects;
-#if ENABLE(DAMAGE_TRACKING)
     m_damageTracker.didPresent(*m_target, targetContents);
     damageRects = m_damageTracker.takeFrameDamageRects();
-#else
-    UNUSED_PARAM(targetContents);
-#endif
 
     m_target->didRenderFrame();
     m_pendingFrameNotifyTargets.insert(0, { m_target, WTF::move(damageRects) });
@@ -1149,16 +1117,14 @@ void AcceleratedSurface::sendFrame()
     target->sendFrame(WTF::move(damageRects));
 }
 
-#if ENABLE(DAMAGE_TRACKING)
 const std::optional<Damage>& AcceleratedSurface::renderTargetDamage()
 {
     static std::optional<Damage> nulloptDamage;
     return m_target ? m_damageTracker.damageSinceTargetWasLastCurrent(*m_target) : nulloptDamage;
 }
-#endif
 
 #if PLATFORM(GTK) || ENABLE(WPE_PLATFORM)
-void AcceleratedSurface::releaseBuffer(uint64_t targetID, UnixFileDescriptor&& releaseFence)
+void AcceleratedSurface::releaseBuffer(RendererBufferIdentifier targetID, UnixFileDescriptor&& releaseFence)
 {
 #if USE(WPE_RENDERER)
     ASSERT(m_swapChain.type() != SwapChain::Type::WPEBackend);

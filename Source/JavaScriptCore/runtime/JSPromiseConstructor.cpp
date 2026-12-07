@@ -73,6 +73,7 @@ const ClassInfo JSPromiseConstructor::s_info = { "Function"_s, &Base::s_info, &p
   all             promiseConstructorFuncAll            DontEnum|Function 1
   allSettled      promiseConstructorFuncAllSettled     DontEnum|Function 1
   any             promiseConstructorFuncAny            DontEnum|Function 1
+  try             JSBuiltin                            DontEnum|Function 1
   withResolvers   promiseConstructorFuncWithResolvers  DontEnum|Function 0
 @end
 */
@@ -99,15 +100,14 @@ JSPromiseConstructor::JSPromiseConstructor(VM& vm, FunctionExecutable* executabl
 void JSPromiseConstructor::finishCreation(VM& vm, JSPromisePrototype* promisePrototype)
 {
     Base::finishCreation(vm);
-    putDirectWithoutTransition(vm, vm.propertyNames->prototype, promisePrototype, PropertyAttribute::DontEnum | PropertyAttribute::DontDelete | PropertyAttribute::ReadOnly);
+    putDirectWithoutTransition(vm, Identifiers::prototypeAtom(), promisePrototype, PropertyAttribute::DontEnum | PropertyAttribute::DontDelete | PropertyAttribute::ReadOnly);
 
     JSGlobalObject* globalObject = this->realm();
 
-    putDirectNonIndexAccessorWithoutTransition(vm, vm.propertyNames->speciesSymbol, globalObject->promiseSpeciesGetterSetter(), PropertyAttribute::Accessor | PropertyAttribute::ReadOnly | PropertyAttribute::DontEnum);
-    JSC_BUILTIN_FUNCTION_WITHOUT_TRANSITION(vm.propertyNames->tryKeyword, promiseConstructorTryCodeGenerator, static_cast<unsigned>(PropertyAttribute::DontEnum));
+    putDirectNonIndexAccessorWithoutTransition(vm, Identifiers::speciesSymbol(), globalObject->promiseSpeciesGetterSetter(), PropertyAttribute::Accessor | PropertyAttribute::ReadOnly | PropertyAttribute::DontEnum);
 
     if (Options::usePromiseIsPromise())
-        JSC_NATIVE_FUNCTION_WITHOUT_TRANSITION("isPromise"_s, promiseConstructorFuncIsPromise, static_cast<unsigned>(PropertyAttribute::DontEnum), 1, ImplementationVisibility::Public);
+        JSC_NATIVE_FUNCTION_WITHOUT_TRANSITION(Identifiers::isPromiseAtom(), promiseConstructorFuncIsPromise, static_cast<unsigned>(PropertyAttribute::DontEnum), 1, ImplementationVisibility::Public);
 }
 
 JSC_DEFINE_HOST_FUNCTION(promiseConstructorFuncResolve, (JSGlobalObject* globalObject, CallFrame* callFrame))
@@ -144,7 +144,7 @@ JSC_DEFINE_HOST_FUNCTION(promiseConstructorFuncWithResolvers, (JSGlobalObject* g
     return JSValue::encode(JSPromise::createNewPromiseCapability(globalObject, thisValue));
 }
 
-static bool NODELETE isFastPromiseConstructor(JSGlobalObject* globalObject, JSValue value)
+NODELETE static bool isFastPromiseConstructor(JSGlobalObject* globalObject, JSValue value)
 {
     if (value != globalObject->promiseConstructor()) [[unlikely]]
         return false;
@@ -167,6 +167,20 @@ static ALWAYS_INLINE bool canSkipIntermediatePromise(JSGlobalObject* globalObjec
     if (!cell->isObject())
         return true;
     return isDefinitelyNonThenable(uncheckedDowncast<JSObject>(cell), globalObject);
+}
+
+static ALWAYS_INLINE JSPromise* dynamicCastToPlainPromise(JSGlobalObject* globalObject, JSValue value)
+{
+    if (!value.isCell())
+        return nullptr;
+    JSCell* cell = value.asCell();
+    if (cell->structureID() != globalObject->promiseStructure()->id()) [[unlikely]]
+        return nullptr;
+    if (globalObject->promiseSpeciesWatchpointSet().state() != IsWatched) [[unlikely]]
+        return nullptr;
+    if (!globalObject->promiseThenWatchpointSet().isStillValid()) [[unlikely]]
+        return nullptr;
+    return uncheckedDowncast<JSPromise>(cell);
 }
 
 static ALWAYS_INLINE unsigned vectorLengthHintForCombinator(JSValue iterable)
@@ -199,7 +213,7 @@ static JSObject* promiseRaceSlow(JSGlobalObject* globalObject, CallFrame* callFr
         callReject(exception->value());
     };
 
-    JSValue promiseResolveValue = thisValue.get(globalObject, vm.propertyNames->resolve);
+    JSValue promiseResolveValue = thisValue.get(globalObject, Identifiers::resolveAtom());
     if (scope.exception()) [[unlikely]] {
         callRejectWithScopeException();
         return promise;
@@ -240,7 +254,7 @@ static JSObject* promiseRaceSlow(JSGlobalObject* globalObject, CallFrame* callFr
         }
         ASSERT(nextPromise);
 
-        JSValue then = nextPromise.get(globalObject, vm.propertyNames->then);
+        JSValue then = nextPromise.get(globalObject, Identifiers::thenAtom());
         RETURN_IF_EXCEPTION(scope, void());
         CallData thenCallData = getCallDataInline(then);
         if (thenCallData.type == CallData::Type::None) [[unlikely]] {
@@ -289,6 +303,12 @@ JSC_DEFINE_HOST_FUNCTION(promiseConstructorFuncRace, (JSGlobalObject* globalObje
     forEachInIterable(globalObject, iterable, [&](VM& vm, JSGlobalObject* globalObject, JSValue value) {
         auto scope = DECLARE_THROW_SCOPE(vm);
 
+        if (auto* plainPromise = dynamicCastToPlainPromise(globalObject, value)) [[likely]] {
+            scope.release();
+            plainPromise->performPromiseThenWithInternalMicrotask(vm, InternalMicrotask::PromiseRaceResolveJob, promise, promise);
+            return;
+        }
+
         if (canSkipIntermediatePromise(globalObject, value)) {
             scope.release();
             globalObject->queueMicrotask(vm, InternalMicrotask::PromiseRaceResolveJob, static_cast<uint8_t>(JSPromise::Status::Fulfilled), promise, value, promise);
@@ -310,7 +330,7 @@ JSC_DEFINE_HOST_FUNCTION(promiseConstructorFuncRace, (JSGlobalObject* globalObje
 
         if (!resolve || !reject)
             std::tie(resolve, reject) = promise->createFirstResolvingFunctions(vm, globalObject);
-        JSValue then = nextPromise->get(globalObject, vm.propertyNames->then);
+        JSValue then = nextPromise->get(globalObject, Identifiers::thenAtom());
         RETURN_IF_EXCEPTION(scope, void());
         CallData thenCallData = getCallDataInline(then);
         if (thenCallData.type == CallData::Type::None) [[unlikely]] {
@@ -354,7 +374,7 @@ static JSObject* promiseAllSlow(JSGlobalObject* globalObject, CallFrame* callFra
         callReject(exception->value());
     };
 
-    JSValue promiseResolveValue = thisValue.get(globalObject, vm.propertyNames->resolve);
+    JSValue promiseResolveValue = thisValue.get(globalObject, Identifiers::resolveAtom());
     if (scope.exception()) [[unlikely]] {
         callRejectWithScopeException();
         return promise;
@@ -418,7 +438,7 @@ static JSObject* promiseAllSlow(JSGlobalObject* globalObject, CallFrame* callFra
         onFulfilled->setField(vm, JSFunctionWithFields::Field::PromiseAllContext, context);
         onFulfilled->setField(vm, JSFunctionWithFields::Field::PromiseAllResolve, resolve);
 
-        JSValue then = nextPromise.get(globalObject, vm.propertyNames->then);
+        JSValue then = nextPromise.get(globalObject, Identifiers::thenAtom());
         RETURN_IF_EXCEPTION(scope, void());
         CallData thenCallData = getCallDataInline(then);
         if (thenCallData.type == CallData::Type::None) [[unlikely]] {
@@ -499,6 +519,14 @@ JSC_DEFINE_HOST_FUNCTION(promiseConstructorFuncAll, (JSGlobalObject* globalObjec
         values->putDirectIndex(globalObject, index, jsUndefined());
         RETURN_IF_EXCEPTION(scope, void());
 
+        if (auto* plainPromise = dynamicCastToPlainPromise(globalObject, value)) [[likely]] {
+            globalContext->setRemainingElementsCount(globalContext->remainingElementsCount() + 1);
+            scope.release();
+            plainPromise->performPromiseThenWithInternalMicrotask(vm, InternalMicrotask::PromiseAllResolveJob, globalContext, jsNumber(index));
+            ++index;
+            return;
+        }
+
         if (canSkipIntermediatePromise(globalObject, value)) {
             globalContext->setRemainingElementsCount(globalContext->remainingElementsCount() + 1);
             scope.release();
@@ -525,7 +553,7 @@ JSC_DEFINE_HOST_FUNCTION(promiseConstructorFuncAll, (JSGlobalObject* globalObjec
 
         if (!onRejected)
             onRejected = promise->createFirstRejectFunction(vm, globalObject);
-        JSValue then = nextPromise->get(globalObject, vm.propertyNames->then);
+        JSValue then = nextPromise->get(globalObject, Identifiers::thenAtom());
         RETURN_IF_EXCEPTION(scope, void());
         CallData thenCallData = getCallDataInline(then);
         if (thenCallData.type == CallData::Type::None) [[unlikely]] {
@@ -658,7 +686,7 @@ static JSObject* promiseAllSettledSlow(JSGlobalObject* globalObject, CallFrame* 
         callReject(exception->value());
     };
 
-    JSValue promiseResolveValue = thisValue.get(globalObject, vm.propertyNames->resolve);
+    JSValue promiseResolveValue = thisValue.get(globalObject, Identifiers::resolveAtom());
     if (scope.exception()) [[unlikely]] {
         callRejectWithScopeException();
         return promise;
@@ -727,7 +755,7 @@ static JSObject* promiseAllSettledSlow(JSGlobalObject* globalObject, CallFrame* 
         onFulfilled->setField(vm, JSFunctionWithFields::Field::PromiseAllSettledOther, onRejected);
         onRejected->setField(vm, JSFunctionWithFields::Field::PromiseAllSettledOther, onFulfilled);
 
-        JSValue then = nextPromise.get(globalObject, vm.propertyNames->then);
+        JSValue then = nextPromise.get(globalObject, Identifiers::thenAtom());
         RETURN_IF_EXCEPTION(scope, void());
         CallData thenCallData = getCallDataInline(then);
         if (thenCallData.type == CallData::Type::None) [[unlikely]] {
@@ -807,6 +835,14 @@ JSC_DEFINE_HOST_FUNCTION(promiseConstructorFuncAllSettled, (JSGlobalObject* glob
         values->putDirectIndex(globalObject, index, jsUndefined());
         RETURN_IF_EXCEPTION(scope, void());
 
+        if (auto* plainPromise = dynamicCastToPlainPromise(globalObject, value)) [[likely]] {
+            globalContext->setRemainingElementsCount(globalContext->remainingElementsCount() + 1);
+            scope.release();
+            plainPromise->performPromiseThenWithInternalMicrotask(vm, InternalMicrotask::PromiseAllSettledResolveJob, globalContext, jsNumber(index));
+            ++index;
+            return;
+        }
+
         if (canSkipIntermediatePromise(globalObject, value)) {
             globalContext->setRemainingElementsCount(globalContext->remainingElementsCount() + 1);
             scope.release();
@@ -841,7 +877,7 @@ JSC_DEFINE_HOST_FUNCTION(promiseConstructorFuncAllSettled, (JSGlobalObject* glob
         onFulfilled->setField(vm, JSFunctionWithFields::Field::PromiseAllSettledOther, onRejected);
         onRejected->setField(vm, JSFunctionWithFields::Field::PromiseAllSettledOther, onFulfilled);
 
-        JSValue then = nextPromise->get(globalObject, vm.propertyNames->then);
+        JSValue then = nextPromise->get(globalObject, Identifiers::thenAtom());
         RETURN_IF_EXCEPTION(scope, void());
         CallData thenCallData = getCallDataInline(then);
         if (thenCallData.type == CallData::Type::None) [[unlikely]] {
@@ -1059,9 +1095,9 @@ Structure* createPromiseAllSettledFulfilledResultStructure(VM& vm, JSGlobalObjec
     constexpr unsigned inlineCapacity = 2;
     Structure* structure = globalObject.structureCache().emptyObjectStructureForPrototype(&globalObject, globalObject.objectPrototype(), inlineCapacity);
     PropertyOffset offset;
-    structure = Structure::addPropertyTransition(vm, structure, vm.propertyNames->status, 0, offset);
+    structure = Structure::addPropertyTransition(vm, structure, Identifiers::statusAtom(), 0, offset);
     RELEASE_ASSERT(offset == promiseAllSettledStatusPropertyOffset);
-    structure = Structure::addPropertyTransition(vm, structure, vm.propertyNames->value, 0, offset);
+    structure = Structure::addPropertyTransition(vm, structure, Identifiers::valueAtom(), 0, offset);
     RELEASE_ASSERT(offset == promiseAllSettledValuePropertyOffset);
     return structure;
 }
@@ -1071,9 +1107,9 @@ Structure* createPromiseAllSettledRejectedResultStructure(VM& vm, JSGlobalObject
     constexpr unsigned inlineCapacity = 2;
     Structure* structure = globalObject.structureCache().emptyObjectStructureForPrototype(&globalObject, globalObject.objectPrototype(), inlineCapacity);
     PropertyOffset offset;
-    structure = Structure::addPropertyTransition(vm, structure, vm.propertyNames->status, 0, offset);
+    structure = Structure::addPropertyTransition(vm, structure, Identifiers::statusAtom(), 0, offset);
     RELEASE_ASSERT(offset == promiseAllSettledStatusPropertyOffset);
-    structure = Structure::addPropertyTransition(vm, structure, vm.propertyNames->reason, 0, offset);
+    structure = Structure::addPropertyTransition(vm, structure, Identifiers::reasonAtom(), 0, offset);
     RELEASE_ASSERT(offset == promiseAllSettledReasonPropertyOffset);
     return structure;
 }
@@ -1120,7 +1156,7 @@ static JSObject* promiseAnySlow(JSGlobalObject* globalObject, CallFrame* callFra
         callReject(exception->value());
     };
 
-    JSValue promiseResolveValue = thisValue.get(globalObject, vm.propertyNames->resolve);
+    JSValue promiseResolveValue = thisValue.get(globalObject, Identifiers::resolveAtom());
     if (scope.exception()) [[unlikely]] {
         callRejectWithScopeException();
         return promise;
@@ -1182,7 +1218,7 @@ static JSObject* promiseAnySlow(JSGlobalObject* globalObject, CallFrame* callFra
         onRejected->setField(vm, JSFunctionWithFields::Field::PromiseAnyContext, context);
         onRejected->setField(vm, JSFunctionWithFields::Field::PromiseAnyReject, reject);
 
-        JSValue then = nextPromise.get(globalObject, vm.propertyNames->then);
+        JSValue then = nextPromise.get(globalObject, Identifiers::thenAtom());
         RETURN_IF_EXCEPTION(scope, void());
         CallData thenCallData = getCallDataInline(then);
         if (thenCallData.type == CallData::Type::None) [[unlikely]] {
@@ -1260,6 +1296,14 @@ JSC_DEFINE_HOST_FUNCTION(promiseConstructorFuncAny, (JSGlobalObject* globalObjec
         errors->putDirectIndex(globalObject, index, jsUndefined());
         RETURN_IF_EXCEPTION(scope, void());
 
+        if (auto* plainPromise = dynamicCastToPlainPromise(globalObject, value)) [[likely]] {
+            globalContext->setRemainingElementsCount(globalContext->remainingElementsCount() + 1);
+            scope.release();
+            plainPromise->performPromiseThenWithInternalMicrotask(vm, InternalMicrotask::PromiseAnyResolveJob, globalContext, jsNumber(index));
+            ++index;
+            return;
+        }
+
         if (canSkipIntermediatePromise(globalObject, value)) {
             globalContext->setRemainingElementsCount(globalContext->remainingElementsCount() + 1);
             scope.release();
@@ -1292,7 +1336,7 @@ JSC_DEFINE_HOST_FUNCTION(promiseConstructorFuncAny, (JSGlobalObject* globalObjec
         auto* onRejected = JSFunctionWithFields::create(vm, globalObject, vm.promiseAnyRejectFunctionExecutable());
         onRejected->setField(vm, JSFunctionWithFields::Field::PromiseAnyContext, context);
 
-        JSValue then = nextPromise->get(globalObject, vm.propertyNames->then);
+        JSValue then = nextPromise->get(globalObject, Identifiers::thenAtom());
         RETURN_IF_EXCEPTION(scope, void());
         CallData thenCallData = getCallDataInline(then);
         if (thenCallData.type == CallData::Type::None) [[unlikely]] {

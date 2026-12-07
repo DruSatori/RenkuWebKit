@@ -36,20 +36,22 @@
 #include <wtf/Ref.h>
 #include <wtf/RefCounted.h>
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 struct ZoomFactor;
 
 namespace Calculation {
 
+struct EvaluationOptions;
+
 class Value : public RefCounted<Value> {
     WTF_DEPRECATED_MAKE_FAST_COMPACT_ALLOCATED(Value);
 public:
-    WEBCORE_EXPORT static Ref<Value> create(Tree&&);
+    NODELETE WEBCORE_EXPORT static Ref<Value> create(Tree&&);
     WEBCORE_EXPORT ~Value();
 
     double evaluate(CSS::Range, double percentResolutionLength, ZoomFactor) const;
+    double evaluate(CSS::Range, const EvaluationOptions&) const;
 
     const Tree& tree() const LIFETIME_BOUND { return m_tree; }
     Tree copyTree() const;
@@ -66,5 +68,4 @@ private:
 TextStream& operator<<(TextStream&, const Value&);
 
 } // namespace Calculation
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

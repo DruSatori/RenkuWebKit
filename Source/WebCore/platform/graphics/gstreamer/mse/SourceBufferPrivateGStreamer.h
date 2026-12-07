@@ -36,7 +36,7 @@
 
 #if ENABLE(MEDIA_SOURCE) && USE(GSTREAMER)
 
-#include "ContentType.h"
+#include "MIMEType.h"
 #include "MediaPlayerPrivateGStreamerMSE.h"
 #include "MediaSourceTrackGStreamer.h"
 #include "SourceBufferPrivate.h"
@@ -56,11 +56,11 @@ typedef MediaSourcePrivateGStreamer::RegisteredTrack RegisteredTrack;
 class AppendPipeline;
 class MediaSourcePrivateGStreamer;
 
-class SourceBufferPrivateGStreamer final : public SourceBufferPrivate, public CanMakeWeakPtr<SourceBufferPrivateGStreamer>
+class SourceBufferPrivateGStreamer final : public SourceBufferPrivate
 {
 public:
-    static bool isContentTypeSupported(const ContentType&);
-    static Ref<SourceBufferPrivateGStreamer> create(MediaSourcePrivateGStreamer&, const ContentType&);
+    static bool isMIMETypeSupported(const MIMEType&);
+    static Ref<SourceBufferPrivateGStreamer> create(MediaSourcePrivateGStreamer&, const MIMEType&, bool textTracksEnabled);
     ~SourceBufferPrivateGStreamer();
 
     constexpr MediaPlatformType platformType() const final { return MediaPlatformType::GStreamer; }
@@ -69,7 +69,7 @@ public:
     void resetParserStateInternal() final;
     void removedFromMediaSource() final;
 
-    bool canSwitchToType(const ContentType &) final;
+    bool canSwitchToType(const MIMEType&) final;
     void startChangingType() final;
 
     void flush(TrackID) final;
@@ -85,9 +85,9 @@ public:
 
     auto& tracks() const LIFETIME_BOUND { return m_tracks; }
 
-    ContentType type() const { return m_type; }
+    const MIMEType& mimeType() const LIFETIME_BOUND { return m_mimeType; }
 
-    RegisteredTrack registerTrack(TrackID, StreamType);
+    std::optional<RegisteredTrack> registerTrack(TrackID, StreamType);
     void unregisterTrack(TrackID);
 
 #if !RELEASE_LOG_DISABLED
@@ -102,10 +102,12 @@ public:
     size_t platformMaximumBufferSize() const override;
     size_t platformEvictionThreshold() const final;
 
+    bool textTracksEnabled() const { return m_textTracksEnabled; }
+
 private:
     friend class AppendPipeline;
 
-    SourceBufferPrivateGStreamer(MediaSourcePrivateGStreamer&, const ContentType&);
+    SourceBufferPrivateGStreamer(MediaSourcePrivateGStreamer&, const MIMEType&, bool textTracksEnabled);
     RefPtr<MediaPlayerPrivateGStreamerMSE> player() const;
 
     void notifyClientWhenReadyForMoreSamples(TrackID) override;
@@ -113,7 +115,8 @@ private:
     void detach() final;
 
     bool m_hasBeenRemovedFromMediaSource { false };
-    ContentType m_type;
+    MIMEType m_mimeType;
+    bool m_textTracksEnabled { false };
     std::unique_ptr<AppendPipeline> m_appendPipeline;
     StdUnorderedMap<TrackID, RefPtr<MediaSourceTrackGStreamer>> m_tracks;
     std::optional<MediaPromise::Producer> m_appendPromise;

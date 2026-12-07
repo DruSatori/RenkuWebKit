@@ -34,7 +34,7 @@
 #include "DFGGraph.h"
 #include "JSCInlines.h"
 
-namespace JSC { namespace DFG {
+namespace JSC::DFG {
 
 ArrayMode ArrayMode::fromObserved(ArrayProfile profile, Array::Action action, bool makeSafe)
 {
@@ -189,14 +189,14 @@ ArrayMode ArrayMode::fromObserved(ArrayProfile profile, Array::Action action, bo
     }
 }
 
-static bool NODELETE canBecomeGetArrayLength(Graph& graph, Node* node)
+NODELETE static bool canBecomeGetArrayLength(Node* node)
 {
     if (node->op() == GetArrayLength)
         return true;
     if (node->op() != GetById)
         return false;
     auto uid = node->cacheableIdentifier().uid();
-    return uid == graph.m_vm.propertyNames->length.impl();
+    return uid == Identifiers::lengthAtom().impl();
 }
 
 ArrayMode ArrayMode::refine(
@@ -215,7 +215,7 @@ ArrayMode ArrayMode::refine(
         return ArrayMode(Array::Generic, action());
     
     // If we had exited because of an exotic object behavior, then don't try to specialize.
-    if (graph.hasExitSite(node->origin.semantic, ExoticObjectMode))
+    if (!isJSArray() && graph.hasExitSite(node->origin.semantic, ExoticObjectMode))
         return ArrayMode(Array::Generic, action());
 
     if (isInBounds() && graph.hasExitSite(node->origin.semantic, LoadFromHole))
@@ -256,7 +256,7 @@ ArrayMode ArrayMode::refine(
         return withTypeAndConversion(Array::Contiguous, Array::Convert);
     case Array::Undecided: {
         // As long as we have a JSArray getting its length shouldn't require any sane chainness.
-        if (canBecomeGetArrayLength(graph, node) && isJSArray())
+        if (canBecomeGetArrayLength(node) && isJSArray())
             return *this;
 
         // If we have an OriginalArray and the JSArray prototype chain is sane,
@@ -818,7 +818,7 @@ void ArrayMode::dump(PrintStream& out) const
         out.print("+ResizableOrGrowableSharedTypedArray");
 }
 
-} } // namespace JSC::DFG
+} // namespace JSC::DFG
 
 namespace WTF {
 

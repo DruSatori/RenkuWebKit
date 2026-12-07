@@ -56,7 +56,6 @@ WTF_MAKE_TZONE_ALLOCATED_IMPL(RemoteLayerTreeContext);
 RemoteLayerTreeContext::RemoteLayerTreeContext(WebPage& webPage)
     : m_webPage(webPage)
     , m_backingStoreCollection(makeUniqueRefWithoutRefCountedCheck<RemoteLayerBackingStoreCollection>(*this))
-    , m_layerPool(makeUniqueRef<LayerPool>())
 {
 }
 
@@ -91,7 +90,7 @@ std::optional<DrawingAreaIdentifier> RemoteLayerTreeContext::drawingAreaIdentifi
     return m_webPage->drawingArea()->identifier();
 }
 
-std::optional<WebCore::DestinationColorSpace> RemoteLayerTreeContext::displayColorSpace() const
+std::optional<WebCore::ColorSpace> RemoteLayerTreeContext::displayColorSpace() const
 {
     if (RefPtr drawingArea = m_webPage->drawingArea())
         return drawingArea->displayColorSpace();
@@ -111,14 +110,28 @@ bool RemoteLayerTreeContext::canShowWhileLocked() const
 }
 #endif
 
+static RemoteLayerTreeTransaction::LayerCreationProperties creationProperties(const RemoteLayerTreeContext& context, PlatformCALayerRemote& layer, PlatformCALayer::LayerType type, HTMLVideoElement* videoElement)
+{
+    RemoteLayerTreeTransaction::LayerCreationProperties creationProperties;
+    layer.populateCreationProperties(creationProperties, context, type);
+
+    if (videoElement) {
+        ASSERT(!creationProperties.videoElementData);
+        creationProperties.videoElementData = RemoteLayerTreeTransaction::LayerCreationProperties::VideoElementData {
+            videoElement->identifier(),
+            videoElement->videoLayerSize(),
+            videoElement->naturalSize()
+        };
+    }
+
+    return creationProperties;
+}
+
 void RemoteLayerTreeContext::layerDidEnterContext(PlatformCALayerRemote& layer, PlatformCALayer::LayerType type)
 {
     PlatformLayerIdentifier layerID = layer.layerID();
 
-    RemoteLayerTreeTransaction::LayerCreationProperties creationProperties;
-    layer.populateCreationProperties(creationProperties, *this, type);
-
-    m_createdLayers.add(layerID, WTF::move(creationProperties));
+    m_createdLayers.add(layerID, creationProperties(*this, layer, type, nullptr));
     m_livePlatformLayers.add(layerID, &layer);
 }
 
@@ -131,20 +144,26 @@ void RemoteLayerTreeContext::layerDidEnterContext(PlatformCALayerRemote& layer, 
     layer.setSendRightAnnotated(videoElement.layerHostingContext().sendRightAnnotated);
 #endif
 
-    RemoteLayerTreeTransaction::LayerCreationProperties creationProperties;
-    layer.populateCreationProperties(creationProperties, *this, type);
-    ASSERT(!creationProperties.videoElementData);
-    creationProperties.videoElementData = RemoteLayerTreeTransaction::LayerCreationProperties::VideoElementData {
-        videoElement.identifier(),
-        videoElement.videoLayerSize(),
-        videoElement.naturalSize()
-    };
+    auto properties = creationProperties(*this, layer, type, &videoElement);
 
     protect(protect(webPage())->videoPresentationManager())->setupRemoteLayerHosting(videoElement);
     m_videoLayers.add(layerID, videoElement.identifier());
 
-    m_createdLayers.add(layerID, WTF::move(creationProperties));
+    m_createdLayers.add(layerID, WTF::move(properties));
     m_livePlatformLayers.add(layerID, &layer);
+}
+
+RefPtr<HTMLVideoElement> RemoteLayerTreeContext::videoElementForLayer(PlatformLayerIdentifier layerID) const
+{
+    auto it = m_videoLayers.find(layerID);
+    if (it == m_videoLayers.end())
+        return nullptr;
+
+    RefPtr videoElement = protect(protect(webPage())->videoPresentationManager())->videoElementForContext(it->value);
+    if (!videoElement)
+        RELEASE_LOG_ERROR(RemoteLayerTree, "RemoteLayerTreeContext::videoElementForLayer: layer %" PRIu64 " is registered as a video layer but has no video element; remote layer hosting will not be set up", layerID.object().toUInt64());
+
+    return videoElement;
 }
 #endif
 
@@ -209,6 +228,48 @@ void RemoteLayerTreeContext::buildTransaction(RemoteLayerTreeTransaction& transa
     transaction.setDestroyedLayerIDs(WTF::move(m_destroyedLayers));
 }
 
+RemoteLayerTreeContext::FullStateEncodingScope::FullStateEncodingScope(RemoteLayerTreeContext& context)
+{
+    // Let's not send backing store, the UI process will copy content from the primary layer tree.
+    constexpr OptionSet<LayerChange> propertiesNotSent { LayerChange::BackingStoreChanged };
+
+    m_layers.reserveInitialCapacity(context.m_livePlatformLayers.size());
+    for (auto& weakLayer : context.m_livePlatformLayers.values()) {
+        RefPtr layer = weakLayer;
+        if (!layer || context.m_createdLayers.contains(layer->layerID()))
+            continue;
+
+        // Let's send every modified property by marking them as changed for the lifetime of FullStateEncodingScope.
+        layer->updateChildrenPropertyIfNeeded();
+        auto originalChangedProperties = layer->properties().changedProperties;
+        layer->properties().changedProperties = layer->properties().everChangedProperties - propertiesNotSent;
+        m_layers.append({ layer.releaseNonNull(), originalChangedProperties });
+    }
+}
+
+RemoteLayerTreeContext::FullStateEncodingScope::~FullStateEncodingScope()
+{
+    for (auto& [layer, originalChangedProperties] : borrow(m_layers))
+        layer->properties().changedProperties = originalChangedProperties;
+}
+
+UniqueRef<RemoteLayerTreeTransaction> RemoteLayerTreeContext::FullStateEncodingScope::buildLayersTransaction(RemoteLayerTreeContext& context) const
+{
+    auto transaction = makeUniqueRef<RemoteLayerTreeTransaction>();
+    transaction->setCreatedLayers(WTF::map(m_layers, [&](auto& layerAndOriginalChanges) {
+        auto& layer = layerAndOriginalChanges.first;
+        RefPtr videoElement = context.videoElementForLayer(layer->layerID());
+        return creationProperties(context, layer, layer->layerType(), videoElement);
+    }));
+
+    for (auto& [layer, originalChanges] : borrow(m_layers)) {
+        if (layer->sendsPropertiesToUIProcess())
+            transaction->layerPropertiesChanged(layer);
+    }
+
+    return transaction;
+}
+
 void RemoteLayerTreeContext::layerPropertyChangedWhileBuildingTransaction(PlatformCALayerRemote& layer)
 {
     if (CheckedPtr currentTransaction = m_currentTransaction.get())
@@ -234,7 +295,7 @@ void RemoteLayerTreeContext::animationDidEnd(WebCore::PlatformLayerIdentifier la
         RefPtr { it->value.get() }->animationEnded(key);
 }
 
-RemoteRenderingBackendProxy& RemoteLayerTreeContext::ensureRemoteRenderingBackendProxy()
+Ref<RemoteRenderingBackendProxy> RemoteLayerTreeContext::ensureRemoteRenderingBackendProxy()
 {
     return protect(webPage())->ensureRemoteRenderingBackendProxy();
 }

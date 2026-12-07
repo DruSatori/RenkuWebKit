@@ -27,6 +27,8 @@
 
 #if ENABLE(CONTENT_CHANGE_OBSERVER)
 
+#include "AnimationEffect.h"
+#include "CSSTransition.h"
 #include "Chrome.h"
 #include "ChromeClient.h"
 #include "ContainerNodeInlines.h"
@@ -35,7 +37,9 @@
 #include "DocumentPage.h"
 #include "DocumentQuirks.h"
 #include "EventNames.h"
+#include "Frame.h"
 #include "FrameDestructionObserverInlines.h"
+#include "FrameView.h"
 #include "HTMLIFrameElement.h"
 #include "HTMLImageElement.h"
 #include "LocalFrameInlines.h"
@@ -47,12 +51,14 @@
 #include "RenderElementInlines.h"
 #include "Settings.h"
 #include "StyleComputedStyle+GettersInlines.h"
+#include <wtf/ScopedLambda.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/text/TextStream.h>
 
 namespace WebCore {
 
 static const Seconds maximumDelayForTimers { 400_ms };
+static const Seconds maximumDelayForTransitions { 300_ms };
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(ContentChangeObserver);
 
@@ -100,29 +106,62 @@ bool ContentChangeObserver::isContentChangeObserverEnabled()
     return m_document->settings().contentChangeObserverEnabled();
 }
 
-bool ContentChangeObserver::isVisuallyHidden(const Node& node)
+auto ContentChangeObserver::viewportVisibilityForElement(const Element& element) -> ViewportVisibility
 {
-    if (!node.renderStyle())
+    CheckedPtr renderer = element.renderer();
+    if (!renderer)
+        return ViewportVisibility::Unknown;
+
+    RefPtr page = element.document().page();
+    if (!page)
+        return ViewportVisibility::Unknown;
+
+    RefPtr rootView = protect(page->mainFrame())->virtualView();
+    if (!rootView)
+        return ViewportVisibility::Unknown;
+
+    auto leaveClipUnchanged = [](const Frame&, const LayoutRect&) -> std::optional<LayoutRect> {
+        return std::nullopt;
+    };
+
+    auto localBounds = renderer->localBoundsForIntersection();
+    if (localBounds.isEmpty())
+        return ViewportVisibility::Unknown;
+
+    auto rectInRootContents = renderer->computeClippedRectInMainFrameContentCoordinates(localBounds, leaveClipUnchanged);
+    if (!rectInRootContents)
+        return ViewportVisibility::Offscreen;
+
+    return rectInRootContents->edgeInclusiveIntersect(rootView->layoutViewportRect())
+        ? ViewportVisibility::Onscreen : ViewportVisibility::Offscreen;
+}
+
+bool ContentChangeObserver::isVisuallyHidden(const Node& node, IgnoreVisibilityProperty ignoreVisibilityProperty)
+{
+    CheckedPtr style = node.renderStyle();
+    if (!style)
         return true;
 
-    auto& style = *node.renderStyle();
-    if (style.display() == Style::DisplayType::None)
+    if (style->display() == Style::DisplayType::None)
         return true;
 
-    if (style.usedVisibility() == Visibility::Hidden)
+    if (CheckedPtr renderer = node.renderer()) {
+        if (ignoreVisibilityProperty == IgnoreVisibilityProperty::No && renderer->usedStyle().visibility() == UsedVisibility::Hidden)
+            return true;
+    } else if (ignoreVisibilityProperty == IgnoreVisibilityProperty::No && (style->visibility() == Visibility::Hidden || style->isForceHidden()))
         return true;
 
-    if (style.opacity().isTransparent())
+    if (style->opacity().isTransparent())
         return true;
 
-    auto fixedWidth = style.logicalWidth().tryFixed();
-    auto fixedHeight = style.logicalHeight().tryFixed();
+    auto fixedWidth = style->logicalWidth().tryFixed();
+    auto fixedHeight = style->logicalHeight().tryFixed();
     if ((fixedWidth && fixedWidth->isZero()) || (fixedHeight && fixedHeight->isZero()))
         return true;
 
-    auto fixedTop = style.logicalTop().tryFixed();
-    auto fixedLeft = style.logicalLeft().tryFixed();
-    auto usedZoom = style.usedZoomForLength();
+    auto fixedTop = style->logicalTop().tryFixed();
+    auto fixedLeft = style->logicalLeft().tryFixed();
+    auto usedZoom = style->usedZoomForLength();
     // FIXME: This is trying to check if the element is outside of the viewport. This is incorrect for many reasons.
     if (fixedLeft && fixedWidth && -fixedLeft->resolveZoom(usedZoom) >= fixedWidth->resolveZoom(usedZoom))
         return true;
@@ -130,11 +169,11 @@ bool ContentChangeObserver::isVisuallyHidden(const Node& node)
         return true;
 
     // It's a common technique used to position content offscreen.
-    if (style.hasOutOfFlowPosition() && fixedLeft && fixedLeft->resolveZoom(usedZoom) <= -999)
+    if (style->hasOutOfFlowPosition() && fixedLeft && fixedLeft->resolveZoom(usedZoom) <= -999)
         return true;
 
     // FIXME: Check for other cases like zero height with overflow hidden.
-    if (auto fixedMaxHeight = style.maxHeight().tryFixed(); fixedMaxHeight && fixedMaxHeight->isZero())
+    if (auto fixedMaxHeight = style->maxHeight().tryFixed(); fixedMaxHeight && fixedMaxHeight->isZero())
         return true;
 
     // Special case opacity, because a descendant with non-zero opacity should still be considered hidden when one of its ancetors has opacity: 0;
@@ -159,11 +198,11 @@ bool ContentChangeObserver::isConsideredVisible(const Node& node)
         return false;
 
     // 1px width or height content is not considered visible.
-    auto& style = *node.renderStyle();
-    auto usedZoom = style.usedZoomForLength();
-    if (auto fixedWidth = style.logicalWidth().tryFixed(); fixedWidth && fixedWidth->resolveZoom(usedZoom) <= 1)
+    CheckedRef style = *node.renderStyle();
+    auto usedZoom = style->usedZoomForLength();
+    if (auto fixedWidth = style->logicalWidth().tryFixed(); fixedWidth && fixedWidth->resolveZoom(usedZoom) <= 1)
         return false;
-    if (auto fixedHeight = style.logicalHeight().tryFixed(); fixedHeight && fixedHeight->resolveZoom(usedZoom) <= 1)
+    if (auto fixedHeight = style->logicalHeight().tryFixed(); fixedHeight && fixedHeight->resolveZoom(usedZoom) <= 1)
         return false;
     return true;
 }
@@ -180,20 +219,21 @@ bool ContentChangeObserver::isConsideredActionableContent(const Element& candida
 
         if (RefPtr imageElement = dynamicDowncast<HTMLImageElement>(element)) {
             // This is required to avoid HTMLImageElement's touch callout override logic. See rdar://problem/48937767.
-            auto* imageRenderer = imageElement->renderer();
-            return imageRenderer && imageElement->willRespondToMouseClickEventsWithEditability(imageElement->computeEditabilityForMouseClickEvents(&imageRenderer->style()), HTMLImageElement::IgnoreTouchCallout::Yes);
+            CheckedPtr imageRenderer = imageElement->renderer();
+            return imageRenderer && imageElement->willRespondToMouseClickEventsWithEditability(imageElement->computeEditabilityForMouseClickEvents(protect(&imageRenderer->style())), HTMLImageElement::IgnoreTouchCallout::Yes);
         }
-        bool hasRenderer = element.renderer();
-        auto willRespondToMouseClickEvents = hasRenderer && element.willRespondToMouseClickEvents(&element.renderer()->style());
+        CheckedPtr renderer = element.renderer();
+        bool hasRenderer = !!renderer;
+        auto willRespondToMouseClickEvents = hasRenderer && element.willRespondToMouseClickEvents(protect(&renderer->style()));
         if (willRespondToMouseClickEvents || !hasRenderer || hadRenderer == ElementHadRenderer::No)
             return willRespondToMouseClickEvents;
 
         // In case when the content already had renderers it's not sufficient to check the candidate element only since it might just be the container for the clickable content.
-        for (auto& descendant : descendantsOfType<RenderElement>(*element.renderer())) {
-            if (!descendant.element())
+        for (CheckedRef descendant : descendantsOfType<RenderElement>(*renderer)) {
+            if (!descendant->element())
                 continue;
-            Ref element = *descendant.element();
-            if (element->renderer() && element->willRespondToMouseClickEvents(&element->renderer()->style()))
+            Ref element = *descendant->element();
+            if (CheckedPtr elementRenderer = element->renderer(); elementRenderer && element->willRespondToMouseClickEvents(protect(&elementRenderer->style())))
                 return true;
         }
         return false;
@@ -203,25 +243,25 @@ bool ContentChangeObserver::isConsideredActionableContent(const Element& candida
 
 ContentChangeObserver::ContentChangeObserver(Document& document)
     : m_document(document)
-    , m_contentObservationTimer([this] { Ref { *this }->completeDurationBasedContentObservation(); })
+    , m_contentObservationTimer(*this, &ContentChangeObserver::completeDurationBasedContentObservation)
 {
 }
 
-static void willNotProceedWithClick(LocalFrame& mainFrame)
+static void willNotProceedWithClick(LocalFrame& rootFrame)
 {
-    for (RefPtr<Frame> frame = mainFrame; frame; frame = frame->tree().traverseNext()) {
+    for (RefPtr<Frame> frame = rootFrame; frame; frame = frame->tree().traverseNext(&rootFrame)) {
         RefPtr localFrame = dynamicDowncast<LocalFrame>(frame);
         if (!localFrame)
             continue;
         if (RefPtr document = localFrame->document())
-            document->contentChangeObserver().willNotProceedWithClick();
+            protect(document->contentChangeObserver())->willNotProceedWithClick();
     }
 }
 
-void ContentChangeObserver::didCancelPotentialTap(LocalFrame& mainFrame)
+void ContentChangeObserver::didCancelPotentialTap(LocalFrame& rootFrame)
 {
     LOG(ContentObservation, "didCancelPotentialTap: cancel ongoing content change observing.");
-    WebCore::willNotProceedWithClick(mainFrame);
+    WebCore::willNotProceedWithClick(rootFrame);
 }
 
 void ContentChangeObserver::didRecognizeLongPress(LocalFrame& mainFrame)
@@ -252,11 +292,11 @@ void ContentChangeObserver::completeDurationBasedContentObservation()
     adjustObservedState(Event::EndedFixedObservationTimeWindow);
 }
 
-static bool isObservedPropertyForTransition(AnimatableCSSProperty property)
+static bool isObservedPropertyForTransition(const AnimatableCSSProperty& property)
 {
     return WTF::switchOn(property,
         [] (CSSPropertyID propertyId) {
-            return propertyId == CSSPropertyLeft || propertyId == CSSPropertyOpacity;
+            return propertyId == CSSPropertyID::Left || propertyId == CSSPropertyID::Opacity;
         },
         [] (const AtomString&) {
             return false;
@@ -264,37 +304,84 @@ static bool isObservedPropertyForTransition(AnimatableCSSProperty property)
     );
 }
 
-void ContentChangeObserver::didFinishTransition(const Element& element, CSSPropertyID propertyID)
+void ContentChangeObserver::didAddTransition(const CSSTransition& transition)
 {
-    if (!isObservedPropertyForTransition(propertyID))
+    if (!isContentChangeObserverEnabled())
         return;
-    if (!m_elementsWithTransition.remove(element))
+    if (hasVisibleChangeState())
         return;
-    LOG_WITH_STREAM(ContentObservation, stream << "didFinishTransition: transition finished (" << &element << ").");
+    if (!isObservingContentChanges())
+        return;
+    if (!isObservingTransitions())
+        return;
+    if (!isObservedPropertyForTransition(transition.property()))
+        return;
+    RefPtr effect = transition.effect();
+    if (!effect)
+        return;
+    auto transitionEnd = std::max(0_s, effect->specifiedDelay()) + effect->specifiedIterationDuration().value_or(0_s);
+    if (transitionEnd > maximumDelayForTransitions)
+        return;
+    auto owningElement = transition.owningElement();
+    if (!owningElement)
+        return;
+    Ref element = owningElement->element;
+    if (!isVisuallyHidden(element))
+        return;
+    if (m_observedTransitions.contains(transition))
+        return;
+    LOG_WITH_STREAM(ContentObservation, stream << "didAddTransition: transition created on " << element.ptr() << " (" << transitionEnd.milliseconds() << "ms).");
+
+    m_observedTransitions.add(transition);
+    adjustObservedState(Event::AddedTransition);
+}
+
+void ContentChangeObserver::didFinishTransition(const CSSTransition& transition)
+{
+    if (!isObservedPropertyForTransition(transition.property()))
+        return;
+    auto owningElement = transition.owningElement();
+    if (!owningElement)
+        return;
+    Ref element = owningElement->element;
+    if (!m_observedTransitions.remove(transition))
+        return;
+    LOG_WITH_STREAM(ContentObservation, stream << "didFinishTransition: transition finished (" << element.ptr() << ").");
 
     // isConsideredActionableContent may trigger style update through Node::computeEditability. Let's adjust the state in the next runloop.
-    callOnMainThread([weakThis = WeakPtr { *this }, targetElement = WeakPtr { element }] {
-        if (!weakThis || !targetElement)
+    callOnMainThread([weakThis = WeakPtr { *this }, weakTargetElement = WeakPtr { element }] {
+        RefPtr protectedThis = weakThis;
+        RefPtr targetElement = weakTargetElement;
+        if (!protectedThis || !targetElement)
             return;
         if (isVisuallyHidden(*targetElement)) {
-            weakThis->adjustObservedState(Event::EndedTransitionButFinalStyleIsNotDefiniteYet);
+            protectedThis->adjustObservedState(Event::EndedTransitionButFinalStyleIsNotDefiniteYet);
             return;
         }
-        if (weakThis->isConsideredActionableContent(*targetElement, ElementHadRenderer::Yes))
-            weakThis->elementDidBecomeVisible(*targetElement);
-        weakThis->adjustObservedState(Event::CompletedTransition);
+        if (protectedThis->isConsideredActionableContent(*targetElement, ElementHadRenderer::Yes))
+            protectedThis->elementDidBecomeVisible(*targetElement);
+        protectedThis->adjustObservedState(Event::CompletedTransition);
     });
 }
 
-void ContentChangeObserver::didRemoveTransition(const Element& element, CSSPropertyID propertyID)
+void ContentChangeObserver::didRemoveTransition(const CSSTransition& transition)
 {
-    if (!isObservedPropertyForTransition(propertyID))
+    if (!isObservedPropertyForTransition(transition.property()))
         return;
-    if (!m_elementsWithTransition.remove(element))
+    auto owningElement = transition.owningElement();
+    if (!owningElement)
         return;
-    LOG_WITH_STREAM(ContentObservation, stream << "didRemoveTransition: transition got interrupted (" << &element << ").");
+    Ref element = owningElement->element;
+    if (!m_observedTransitions.remove(transition))
+        return;
+    LOG_WITH_STREAM(ContentObservation, stream << "didRemoveTransition: transition got interrupted (" << element.ptr() << ").");
 
     adjustObservedState(Event::CanceledTransition);
+}
+
+bool ContentChangeObserver::hasObservedTransition() const
+{
+    return !m_observedTransitions.isEmptyIgnoringNullReferences();
 }
 
 void ContentChangeObserver::didInstallDOMTimer(const DOMTimer& timer, Seconds timeout, bool singleShot)
@@ -376,7 +463,7 @@ bool ContentChangeObserver::containsObservedDOMTimer(const DOMTimer& timer) cons
 
 bool ContentChangeObserver::hasObservedDOMTimer() const
 {
-    return !m_DOMTimerList.isEmptyIgnoringNullReferences();
+    return !m_DOMTimerList.computeIsEmpty();
 }
 
 void ContentChangeObserver::styleRecalcDidStart()
@@ -416,6 +503,8 @@ void ContentChangeObserver::reset()
 {
     stopObservingPendingActivities();
     setHasNoChangeState();
+    m_observedAddedMouseoutListenerAboveClickTarget = false;
+    m_hasScheduledClientNotification = false;
 
     setTouchEventIsBeingDispatched(false);
     setIsBetweenTouchEndAndMouseMoved(false);
@@ -484,7 +573,6 @@ void ContentChangeObserver::elementDidBecomeVisible(const Element& element)
 
     LOG_WITH_STREAM(ContentObservation, stream << "elementDidBecomeVisible: element went from hidden to visible: " << &element);
     m_visibilityCandidateList.add(element);
-    adjustObservedState(Event::ElementDidBecomeVisible);
 }
 
 void ContentChangeObserver::elementDidBecomeHidden(const Element& element)
@@ -495,7 +583,7 @@ void ContentChangeObserver::elementDidBecomeHidden(const Element& element)
     if (!m_visibilityCandidateList.remove(element))
         return;
 //    ASSERT(hasVisibleChangeState());
-    if (m_visibilityCandidateList.isEmptyIgnoringNullReferences())
+    if (m_visibilityCandidateList.computeIsEmpty())
         setHasIndeterminateState();
 }
 
@@ -558,10 +646,113 @@ void ContentChangeObserver::setShouldObserveNextStyleRecalc(bool shouldObserve)
     m_isWaitingForStyleRecalc = shouldObserve;
 }
 
+void ContentChangeObserver::confirmVisibilityCandidates()
+{
+    if (m_visibilityCandidateList.computeIsEmpty())
+        return;
+
+    protect(m_document)->updateLayout();
+
+    Vector<Ref<Element>> offscreenCandidates;
+    for (Ref candidate : m_visibilityCandidateList) {
+        // We don't know where an element with active transitions will land, so don't exclude it.
+        if (candidate->hasRunningTransitions(std::nullopt))
+            continue;
+        if (viewportVisibilityForElement(candidate) == ViewportVisibility::Offscreen)
+            offscreenCandidates.append(WTF::move(candidate));
+    }
+
+    for (Ref candidate : offscreenCandidates) {
+        LOG_WITH_STREAM(ContentObservation, stream << "confirmVisibilityCandidates: discarding candidate outside the viewport: " << candidate.ptr());
+        m_visibilityCandidateList.remove(candidate);
+    }
+
+    if (m_visibilityCandidateList.computeIsEmpty()) {
+        if (!offscreenCandidates.isEmpty() && m_observedContentState == ContentChange::Visibility) {
+            LOG(ContentObservation, "confirmVisibilityCandidates: every visibility candidate was outside the viewport; demoting Visibility to None.");
+            setHasNoChangeState();
+        }
+        return;
+    }
+
+    if (m_observedContentState == ContentChange::Visibility)
+        return;
+
+    LOG(ContentObservation, "confirmVisibilityCandidates: found visibility candidate inside the viewport.");
+    setHasVisibleChangeState();
+    stopObservingPendingActivities();
+}
+
+bool ContentChangeObserver::canNotifyClient() const
+{
+    if (isTouchEventBeingDispatched()) {
+        LOG(ContentObservation, "notifyClientIfNeeded: Touch event is being dispatched. No need to notify the client.");
+        return false;
+    }
+    if (isBetweenTouchEndAndMouseMoved()) {
+        LOG(ContentObservation, "notifyClientIfNeeded: Not reached mouseMoved yet. No need to notify the client.");
+        return false;
+    }
+    if (isMouseMovedEventBeingDispatched()) {
+        LOG(ContentObservation, "notifyClientIfNeeded: in mouseMoved call. No need to notify the client.");
+        return false;
+    }
+    if (isObservationTimeWindowActive()) {
+        LOG(ContentObservation, "notifyClientIfNeeded: Inside the fixed window observation. No need to notify the client.");
+        return false;
+    }
+    return true;
+}
+
+void ContentChangeObserver::scheduleClientNotification()
+{
+    if (m_hasScheduledClientNotification)
+        return;
+    m_hasScheduledClientNotification = true;
+
+    // Confirming visibility candidates requires layout, which is not safe to do synchronously here (we may be finishing a style recalc).
+    callOnMainThread([weakThis = WeakPtr { *this }] {
+        if (RefPtr protectedThis = weakThis.get())
+            protectedThis->notifyClientAfterConfirmingVisibilityCandidates();
+    });
+}
+
+void ContentChangeObserver::notifyClientAfterConfirmingVisibilityCandidates()
+{
+    if (!std::exchange(m_hasScheduledClientNotification, false))
+        return;
+
+    if (!canNotifyClient())
+        return;
+
+    confirmVisibilityCandidates();
+
+    if (hasPendingActivity()) {
+        LOG(ContentObservation, "notifyClientIfNeeded: None of the visibility candidates are inside the viewport. We are still waiting on some events.");
+        return;
+    }
+
+    // First demote to "no change" because we've got no pending activity anymore.
+    if (observedContentChange() == ContentChange::Indeterminate)
+        setHasNoChangeState();
+
+    RefPtr page = m_document->page();
+    RefPtr frame = m_document->frame();
+    if (!page || !frame)
+        return;
+
+    LOG_WITH_STREAM(ContentObservation, stream << "notifyClientIfNeeded: sending observedContentChange ->" << observedContentChange());
+    page->chrome().client().didFinishContentChangeObserving(*frame, observedContentChange());
+    stopContentObservation();
+}
+
 void ContentChangeObserver::adjustObservedState(Event event)
 {
     auto resetToStartObserving = [&] {
         setHasNoChangeState();
+        m_visibilityCandidateList.clear();
+        m_observedAddedMouseoutListenerAboveClickTarget = false;
+        m_hasScheduledClientNotification = false;
         clearObservedDOMTimers();
         clearObservedTransitions();
         setIsBetweenTouchEndAndMouseMoved(false);
@@ -572,38 +763,16 @@ void ContentChangeObserver::adjustObservedState(Event event)
     };
 
     auto notifyClientIfNeeded = [&] {
-        if (isTouchEventBeingDispatched()) {
-            LOG(ContentObservation, "notifyClientIfNeeded: Touch event is being dispatched. No need to notify the client.");
+        if (!canNotifyClient())
             return;
-        }
-        if (isBetweenTouchEndAndMouseMoved()) {
-            LOG(ContentObservation, "notifyClientIfNeeded: Not reached mouseMoved yet. No need to notify the client.");
-            return;
-        }
-        if (isMouseMovedEventBeingDispatched()) {
-            LOG(ContentObservation, "notifyClientIfNeeded: in mouseMoved call. No need to notify the client.");
-            return;
-        }
-        if (isObservationTimeWindowActive()) {
-            LOG(ContentObservation, "notifyClientIfNeeded: Inside the fixed window observation. No need to notify the client.");
-            return;
-        }
 
         // The fixed observation window (which is the final step in content observation) is closed and now we check if are still waiting for timers or animations to finish.
-        if (hasPendingActivity()) {
+        if (hasPendingActivity() && m_visibilityCandidateList.computeIsEmpty()) {
             LOG(ContentObservation, "notifyClientIfNeeded: We are still waiting on some events.");
             return;
         }
 
-        // First demote to "no change" because we've got no pending activity anymore.
-        if (observedContentChange() == ContentChange::Indeterminate)
-            setHasNoChangeState();
-
-        LOG_WITH_STREAM(ContentObservation, stream << "notifyClientIfNeeded: sending observedContentChange ->" << observedContentChange());
-        ASSERT(m_document->page());
-        ASSERT(m_document->frame());
-        m_document->page()->chrome().client().didFinishContentChangeObserving(*protect(m_document->frame()), observedContentChange());
-        stopContentObservation();
+        scheduleClientNotification();
     };
 
     // These user initiated events trigger content observation (touchStart and mouseMove).
@@ -628,6 +797,7 @@ void ContentChangeObserver::adjustObservedState(Event event)
         }
         if (event == Event::EndedMouseMovedEventDispatching) {
             setShouldObserveDOMTimerSchedulingAndTransitions(false);
+            confirmVisibilityCandidates();
             return;
         }
     }
@@ -704,18 +874,11 @@ void ContentChangeObserver::adjustObservedState(Event event)
         stopContentObservation();
         return;
     }
-    // The page produced an visible change on an actionable content.
-    if (event == Event::ElementDidBecomeVisible) {
-        setHasVisibleChangeState();
-        // Stop pending activities. We don't need to observe them anymore.
-        stopObservingPendingActivities();
-        return;
-    }
     if (event == Event::DidAddMouseoutListenerAboveClickTarget) {
         // While not technically a visual state change, the addition of a mouseout event listener on the targeted node
         // during content observation is a strong signal that the page wants to know when the mouse is no longer over
         // the clicked target node.
-        setHasVisibleChangeState();
+        m_observedAddedMouseoutListenerAboveClickTarget = true;
         notifyClientIfNeeded();
         return;
     }
@@ -732,8 +895,29 @@ ContentChangeObserver::StyleChangeScope::StyleChangeScope(Document& document, co
     , m_hadRenderer(element.renderer())
 {
     // FIXME: Should this use `isConsideredVisible` like the destructor instead of `isVisuallyHidden`?
-    if (m_contentChangeObserver.shouldObserveVisibilityChangeForElement(element))
-        m_wasHidden = isVisuallyHidden(protect(m_element));
+    if (!m_contentChangeObserver->shouldObserveVisibilityChangeForElement(element))
+        return;
+
+    m_wasHidden = isVisuallyHidden(m_element);
+    if (!*m_wasHidden)
+        return;
+
+    m_wasHiddenOnlyByVisibility = !isVisuallyHidden(m_element, IgnoreVisibilityProperty::Yes);
+    if (!m_wasHiddenOnlyByVisibility)
+        return;
+
+    CheckedPtr renderer = element.renderer();
+    CheckedPtr firstChild = renderer ? renderer->firstChild() : nullptr;
+    if (!firstChild)
+        return;
+
+    m_everyChildWasVisible = true;
+    for (CheckedPtr child = firstChild; child; child = child->nextSibling()) {
+        if (child->usedStyle().visibility() != UsedVisibility::Visible) {
+            m_everyChildWasVisible = false;
+            return;
+        }
+    }
 }
 
 ContentChangeObserver::StyleChangeScope::~StyleChangeScope()
@@ -742,51 +926,54 @@ ContentChangeObserver::StyleChangeScope::~StyleChangeScope()
     if (!m_wasHidden.has_value())
         return;
 
-    if (!m_contentChangeObserver.isConsideredActionableContent(protect(m_element), m_hadRenderer ? ElementHadRenderer::Yes : ElementHadRenderer::No))
+    if (!m_contentChangeObserver->isConsideredActionableContent(m_element, m_hadRenderer ? ElementHadRenderer::Yes : ElementHadRenderer::No))
         return;
 
     auto wasVisible = !m_wasHidden.value();
-    auto isVisible = isConsideredVisible(protect(m_element));
-    if (!wasVisible && isVisible)
-        m_contentChangeObserver.elementDidBecomeVisible(protect(m_element));
+    auto isVisible = isConsideredVisible(m_element);
+    if (!wasVisible && isVisible) {
+        if (m_wasHiddenOnlyByVisibility && m_everyChildWasVisible)
+            return;
+        m_contentChangeObserver->elementDidBecomeVisible(m_element);
+    }
     else if (wasVisible && !isVisible)
-        m_contentChangeObserver.elementDidBecomeHidden(protect(m_element));
+        m_contentChangeObserver->elementDidBecomeHidden(m_element);
 }
 
 #if ENABLE(TOUCH_EVENTS)
 ContentChangeObserver::TouchEventScope::TouchEventScope(Document& document, PlatformEvent::Type eventType)
     : m_contentChangeObserver(document.contentChangeObserver())
 {
-    m_contentChangeObserver.touchEventDidStart(eventType);
+    m_contentChangeObserver->touchEventDidStart(eventType);
 }
 
 ContentChangeObserver::TouchEventScope::~TouchEventScope()
 {
-    m_contentChangeObserver.touchEventDidFinish();
+    m_contentChangeObserver->touchEventDidFinish();
 }
 #endif
 
 ContentChangeObserver::MouseMovedScope::MouseMovedScope(Document& document)
     : m_contentChangeObserver(document.contentChangeObserver())
 {
-    m_contentChangeObserver.mouseMovedDidStart();
+    m_contentChangeObserver->mouseMovedDidStart();
 }
 
 ContentChangeObserver::MouseMovedScope::~MouseMovedScope()
 {
-    m_contentChangeObserver.mouseMovedDidFinish();
-    m_contentChangeObserver.resetHiddenTouchTarget();
+    m_contentChangeObserver->mouseMovedDidFinish();
+    m_contentChangeObserver->resetHiddenTouchTarget();
 }
 
 ContentChangeObserver::StyleRecalcScope::StyleRecalcScope(Document& document)
     : m_contentChangeObserver(document.contentChangeObserver())
 {
-    m_contentChangeObserver.styleRecalcDidStart();
+    m_contentChangeObserver->styleRecalcDidStart();
 }
 
 ContentChangeObserver::StyleRecalcScope::~StyleRecalcScope()
 {
-    m_contentChangeObserver.styleRecalcDidFinish();
+    m_contentChangeObserver->styleRecalcDidFinish();
 }
 
 ContentChangeObserver::DOMTimerScope::DOMTimerScope(Document* document, const DOMTimer& domTimer)

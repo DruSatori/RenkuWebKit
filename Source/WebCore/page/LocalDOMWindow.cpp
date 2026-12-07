@@ -47,6 +47,7 @@
 #include "CrossOriginOpenerPolicy.h"
 #include "Crypto.h"
 #include "CustomElementRegistry.h"
+#include "DOMRect.h"
 #include "DOMSelection.h"
 #include "DOMStringList.h"
 #include "DOMTimer.h"
@@ -61,6 +62,9 @@
 #include "DocumentInlines.h"
 #include "DocumentLoader.h"
 #include "DocumentPage.h"
+#if ENABLE(DOCUMENT_PIP)
+#include "DocumentPictureInPicture.h"
+#endif
 #include "DocumentQuirks.h"
 #include "DocumentSecurityOrigin.h"
 #include "DocumentView.h"
@@ -128,6 +132,7 @@
 #include "ResourceLoadInfo.h"
 #include "ResourceLoadObserver.h"
 #include "ScheduledAction.h"
+#include "Scheduler.h"
 #include "Screen.h"
 #include "ScrollAnimator.h"
 #include "ScrollToOptions.h"
@@ -148,6 +153,7 @@
 #include "SuddenTermination.h"
 #include "UserContentProvider.h"
 #include "UserGestureIndicator.h"
+#include "Viewport.h"
 #include "VisualViewport.h"
 #include "WebCoreOpaqueRoot.h"
 #include "WebKitPoint.h"
@@ -173,6 +179,7 @@
 #include <wtf/SystemTracing.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/URL.h>
+#include <wtf/UniqueRef.h>
 #include <wtf/text/MakeString.h>
 #include <wtf/text/WTFString.h>
 
@@ -199,7 +206,7 @@ using namespace Inspector;
 
 static constexpr Seconds defaultTransientActivationDuration { 5_s };
 
-static WeakHashSet<LocalDOMWindow, WeakPtrImplWithEventTargetData>& NODELETE windowsInterestedInStorageEvents()
+NODELETE static WeakHashSet<LocalDOMWindow, WeakPtrImplWithEventTargetData>& windowsInterestedInStorageEvents()
 {
     static MainThreadNeverDestroyed<WeakHashSet<LocalDOMWindow, WeakPtrImplWithEventTargetData>> set;
     return set;
@@ -211,7 +218,7 @@ void LocalDOMWindow::forEachWindowInterestedInStorageEvents(NOESCAPE const Funct
         apply(window);
 }
 
-static std::optional<Seconds>& NODELETE transientActivationDurationOverrideForTesting()
+NODELETE static std::optional<Seconds>& transientActivationDurationOverrideForTesting()
 {
     static NeverDestroyed<std::optional<Seconds>> overrideForTesting;
     return overrideForTesting;
@@ -228,13 +235,13 @@ WTF_MAKE_TZONE_ALLOCATED_IMPL(LocalDOMWindow);
 
 typedef HashCountedSet<LocalDOMWindow*> LocalDOMWindowSet;
 
-static LocalDOMWindowSet& NODELETE windowsWithUnloadEventListeners()
+NODELETE static LocalDOMWindowSet& windowsWithUnloadEventListeners()
 {
     static NeverDestroyed<LocalDOMWindowSet> windowsWithUnloadEventListeners;
     return windowsWithUnloadEventListeners;
 }
 
-static LocalDOMWindowSet& NODELETE windowsWithBeforeUnloadEventListeners()
+NODELETE static LocalDOMWindowSet& windowsWithBeforeUnloadEventListeners()
 {
     static NeverDestroyed<LocalDOMWindowSet> windowsWithBeforeUnloadEventListeners;
     return windowsWithBeforeUnloadEventListeners;
@@ -276,7 +283,7 @@ static void removeAllBeforeUnloadEventListeners(LocalDOMWindow* domWindow)
         domWindow->enableSuddenTermination();
 }
 
-static bool NODELETE allowsBeforeUnloadListeners(LocalDOMWindow* window)
+NODELETE static bool allowsBeforeUnloadListeners(LocalDOMWindow* window)
 {
     ASSERT_ARG(window, window);
     auto* frame = window->frame();
@@ -302,7 +309,7 @@ bool LocalDOMWindow::dispatchAllPendingBeforeUnloadEvents()
         return *entry.key;
     });
 
-    for (auto& window : windows) {
+    for (auto& window : borrow(windows)) {
         if (!set.contains(window.ptr()))
             continue;
 
@@ -341,14 +348,15 @@ void LocalDOMWindow::dispatchAllPendingUnloadEvents()
     });
 
     auto& eventNames = WebCore::eventNames();
-    for (auto& window : windows) {
+    for (auto& window : borrow(windows)) {
         if (!set.contains(window.ptr()))
             continue;
 
         RefPtr document = window->document();
         if (document)
             document->dispatchPagehideEvent(PageshowEventPersistence::NotPersisted);
-        window->dispatchEvent(Event::create(eventNames.unloadEvent, Event::CanBubble::No, Event::IsCancelable::No), document.get());
+        if (!document || document->settings().unloadEventEnabled())
+            window->dispatchEvent(Event::create(eventNames.unloadEvent, Event::CanBubble::No, Event::IsCancelable::No), document.get());
 
         window->enableSuddenTermination();
     }
@@ -483,7 +491,6 @@ void LocalDOMWindow::didSecureTransitionTo(Document& document)
     m_crypto = nullptr;
     m_navigator = nullptr;
     m_performance = nullptr;
-    m_customElementRegistry = nullptr;
 }
 
 void LocalDOMWindow::prewarmLocalStorageIfNecessary()
@@ -643,8 +650,8 @@ void LocalDOMWindow::suspendForBackForwardCache()
     SetForScope isSuspendingObservers(m_isSuspendingObservers, true);
     RELEASE_ASSERT(frame());
 
-    if (RefPtr navigation = m_navigation)
-        navigation->discardOngoingNavigationForBackForwardCache();
+    if (m_navigation)
+        m_navigation->discardOngoingNavigationForBackForwardCache();
 
     m_observers.forEach([](auto& observer) {
         Ref { observer }->suspendForBackForwardCache();
@@ -663,20 +670,9 @@ void LocalDOMWindow::resumeFromBackForwardCache()
     m_suspendedForDocumentSuspension = false;
 }
 
-CustomElementRegistry& LocalDOMWindow::ensureCustomElementRegistry()
+CustomElementRegistry& LocalDOMWindow::customElementRegistry()
 {
-    if (!m_customElementRegistry) {
-        m_customElementRegistry = CustomElementRegistry::create(*scriptExecutionContext(), *this);
-        for (Ref shadowRoot : document()->inDocumentShadowRoots()) {
-            if (shadowRoot->mode() == ShadowRootMode::UserAgent || shadowRoot->hasScopedCustomElementRegistry())
-                continue;
-            const_cast<ShadowRoot&>(shadowRoot.get()).setCustomElementRegistry(*m_customElementRegistry);
-        }
-        protect(document())->setCustomElementRegistry(*m_customElementRegistry);
-    }
-    ASSERT(!m_customElementRegistry->isScoped());
-    ASSERT(m_customElementRegistry->scriptExecutionContext() == document());
-    return *m_customElementRegistry;
+    return *document()->customElementRegistry();
 }
 
 static ExceptionOr<SelectorQuery&> selectorQueryInFrame(LocalFrame* frame, const String& selectors)
@@ -732,6 +728,24 @@ ExceptionOr<RefPtr<Element>> LocalDOMWindow::matchingElementInFlatTree(Node& sco
     return RefPtr<Element> { nullptr };
 }
 
+ExceptionOr<Ref<DOMRect>> LocalDOMWindow::convertRectToMainFrameCoordinates(const DOMRectInit& rect)
+{
+    RefPtr document = this->document();
+    if (!document)
+        return Exception { ExceptionCode::InvalidStateError };
+
+    RefPtr view = document->view();
+    if (!view)
+        return Exception { ExceptionCode::InvalidStateError };
+
+    // Unlike other callers of contentsToMainFrameView, this rect comes from JS
+    // and it is CSS pixels that have not had zoom taken into account.
+    FloatRect contentsRect(rect.x, rect.y, rect.width, rect.height);
+    Ref frame = view->frame();
+    contentsRect.scale(frame->effectiveZoomFactor() * frame->frameScaleFactor());
+    return DOMRect::create(view->contentsToMainFrameView(enclosingIntRect(contentsRect)));
+}
+
 #if ENABLE(ORIENTATION_EVENTS)
 IntDegrees LocalDOMWindow::orientation() const
 {
@@ -745,21 +759,21 @@ IntDegrees LocalDOMWindow::orientation() const
 Screen& LocalDOMWindow::screen()
 {
     if (!m_screen)
-        m_screen = Screen::create(*this);
+        lazyInitialize(m_screen, Screen::create(*this));
     return *m_screen;
 }
 
 History& LocalDOMWindow::history()
 {
     if (!m_history)
-        m_history = History::create(*this);
+        lazyInitialize(m_history, History::create(*this));
     return *m_history;
 }
 
-Navigation& LocalDOMWindow::navigation()
+SUPPRESS_NODELETE Navigation& LocalDOMWindow::navigation()
 {
     if (!m_navigation)
-        m_navigation = Navigation::create(*this);
+        lazyInitialize(m_navigation, Navigation::create(*this));
     return *m_navigation;
 }
 
@@ -771,45 +785,53 @@ Crypto& LocalDOMWindow::crypto() const
     return *m_crypto;
 }
 
+Scheduler& LocalDOMWindow::scheduler() const
+{
+    if (!m_scheduler)
+        lazyInitialize(m_scheduler, Scheduler::create(protect(document()).get()));
+    ASSERT(m_scheduler->scriptExecutionContext() == document());
+    return *m_scheduler;
+}
+
 BarProp& LocalDOMWindow::locationbar()
 {
     if (!m_locationbar)
-        m_locationbar = BarProp::create(*this);
+        lazyInitialize(m_locationbar, BarProp::create(*this));
     return *m_locationbar;
 }
 
 BarProp& LocalDOMWindow::menubar()
 {
     if (!m_menubar)
-        m_menubar = BarProp::create(*this);
+        lazyInitialize(m_menubar, BarProp::create(*this));
     return *m_menubar;
 }
 
 BarProp& LocalDOMWindow::personalbar()
 {
     if (!m_personalbar)
-        m_personalbar = BarProp::create(*this);
+        lazyInitialize(m_personalbar, BarProp::create(*this));
     return *m_personalbar;
 }
 
 BarProp& LocalDOMWindow::scrollbars()
 {
     if (!m_scrollbars)
-        m_scrollbars = BarProp::create(*this);
+        lazyInitialize(m_scrollbars, BarProp::create(*this));
     return *m_scrollbars;
 }
 
 BarProp& LocalDOMWindow::statusbar()
 {
     if (!m_statusbar)
-        m_statusbar = BarProp::create(*this);
+        lazyInitialize(m_statusbar, BarProp::create(*this));
     return *m_statusbar;
 }
 
 BarProp& LocalDOMWindow::toolbar()
 {
     if (!m_toolbar)
-        m_toolbar = BarProp::create(*this);
+        lazyInitialize(m_toolbar, BarProp::create(*this));
     return *m_toolbar;
 }
 
@@ -853,10 +875,17 @@ ReducedResolutionSeconds LocalDOMWindow::frozenNowTimestamp() const
     return m_frozenNowTimestamp.value_or(nowTimestamp());
 }
 
+Viewport& LocalDOMWindow::viewport()
+{
+    if (!m_viewport)
+        lazyInitialize(m_viewport, Viewport::create(*this));
+    return *m_viewport;
+}
+
 VisualViewport& LocalDOMWindow::visualViewport()
 {
     if (!m_visualViewport)
-        m_visualViewport = VisualViewport::create(*this);
+        lazyInitialize(m_visualViewport, VisualViewport::create(*this));
     return *m_visualViewport;
 }
 
@@ -903,7 +932,7 @@ WebKitNamespace* LocalDOMWindow::webkitNamespace()
     if (!userContentProvider)
         return nullptr;
     if (!m_webkitNamespace)
-        m_webkitNamespace = WebKitNamespace::create(*this, *userContentProvider);
+        lazyInitialize(m_webkitNamespace, WebKitNamespace::create(*this, *userContentProvider));
     return m_webkitNamespace.get();
 }
 
@@ -932,7 +961,7 @@ ExceptionOr<Storage*> LocalDOMWindow::sessionStorage()
         return nullptr;
 
     Ref storageArea = page->storageNamespaceProvider().sessionStorageArea(*document);
-    m_sessionStorage = Storage::create(*this, WTF::move(storageArea));
+    lazyInitialize(m_sessionStorage, Storage::create(*this, WTF::move(storageArea)));
     if (hasEventListeners(eventNames().storageEvent))
         windowsInterestedInStorageEvents().add(*this);
     return m_sessionStorage.get();
@@ -968,7 +997,7 @@ ExceptionOr<Storage*> LocalDOMWindow::localStorage()
         return nullptr;
 
     Ref storageArea = page->storageNamespaceProvider().localStorageArea(*document);
-    m_localStorage = Storage::create(*this, WTF::move(storageArea));
+    lazyInitialize(m_localStorage, Storage::create(*this, WTF::move(storageArea)));
     if (hasEventListeners(eventNames().storageEvent))
         windowsInterestedInStorageEvents().add(*this);
     return m_localStorage.get();
@@ -1082,7 +1111,7 @@ void LocalDOMWindow::postMessageFromRemoteFrame(JSC::JSGlobalObject& lexicalGlob
     if (userGestureToForward && userGestureToForward->hasExpired(UserGestureToken::maximumIntervalForUserGestureForwarding))
         userGestureToForward = std::nullopt;
 
-    auto userGestureIndicator = userGestureToForward ? UserGestureIndicator(*userGestureToForward, protect(frame()->document())) : UserGestureIndicator(std::nullopt);
+    auto userGestureIndicator = userGestureToForward ? UserGestureIndicator(*userGestureToForward, *protect(frame())) : UserGestureIndicator(std::nullopt);
 
     processPostMessage(lexicalGlobalObject, sourceOrigin.securityOrigin(), message, WTF::move(source), WTF::move(targetOrigin));
 }
@@ -1092,7 +1121,7 @@ DOMSelection* LocalDOMWindow::getSelection()
     if (!isCurrentlyDisplayedInFrame())
         return nullptr;
     if (!m_selection)
-        m_selection = DOMSelection::create(*this);
+        lazyInitialize(m_selection, DOMSelection::create(*this));
     return m_selection.get();
 }
 
@@ -1107,15 +1136,7 @@ HTMLFrameOwnerElement* LocalDOMWindow::frameElement() const
 
 void LocalDOMWindow::focus(LocalDOMWindow& incumbentWindow)
 {
-    RefPtr frame = this->frame();
-    RefPtr openerFrame = frame ? frame->opener() : nullptr;
-    focus([&] {
-        if (!openerFrame || openerFrame == frame || incumbentWindow.frame() != openerFrame)
-            return false;
-
-        auto* page = openerFrame->page();
-        return page && page->isVisibleAndActive();
-    }());
+    focus(isWindowFocusAllowed(incumbentWindow));
 }
 
 void LocalDOMWindow::focus(bool allowFocus)
@@ -1191,11 +1212,23 @@ void LocalDOMWindow::print()
     if (page->isControlledByAutomation())
         return;
 
-    if (auto* loader = frame->loader().activeDocumentLoader(); loader && loader->isLoading()) {
-        m_shouldPrintWhenFinishedLoading = true;
+    // https://html.spec.whatwg.org/multipage/timers-and-user-prompts.html#dom-print
+    // print() prints right away once the document is ready for post-load tasks, after its load and pageshow
+    // events. Before that, it sets the document's "print when loaded" flag, and the print runs at that point.
+    auto shouldWaitForLoadBeforePrinting = [&] {
+        RefPtr document = this->document();
+        if (document->processingLoadEvent())
+            return true;
+        if (document->loadEventFinished() && frame->loader().state() != FrameState::Provisional)
+            return false;
+        RefPtr loader = frame->loader().activeDocumentLoader();
+        return loader && loader->isLoading();
+    };
+    if (shouldWaitForLoadBeforePrinting()) {
+        m_shouldPrintWhenLoaded = true;
         return;
     }
-    m_shouldPrintWhenFinishedLoading = false;
+    m_shouldPrintWhenLoaded = false;
     page->chrome().print(*frame);
 }
 
@@ -1208,7 +1241,7 @@ void LocalDOMWindow::stop()
     SetForScope isStopping { m_isStopping, true };
     // We must check whether the load is complete asynchronously, because we might still be parsing
     // the document until the callstack unwinds.
-    frame->loader().stopForUserCancel(true);
+    frame->loader().stopForUserCancel(DeferCheckLoadComplete::Yes);
 }
 
 void LocalDOMWindow::alert(const String& message)
@@ -1219,7 +1252,7 @@ void LocalDOMWindow::alert(const String& message)
 
     RefPtr document = this->document();
     if (document->isSandboxed(SandboxFlag::Modals)) {
-        printErrorMessage("Use of window.alert is not allowed in a sandboxed frame when the allow-modals flag is not set."_s);
+        printErrorMessage("Use of window.alert is not allowed in a sandboxed frame when the allow-modals flag is not set."_s, MessageSource::Security);
         return;
     }
 
@@ -1248,7 +1281,7 @@ bool LocalDOMWindow::confirmForBindings(const String& message)
 
     RefPtr document = this->document();
     if (document->isSandboxed(SandboxFlag::Modals)) {
-        printErrorMessage("Use of window.confirm is not allowed in a sandboxed frame when the allow-modals flag is not set."_s);
+        printErrorMessage("Use of window.confirm is not allowed in a sandboxed frame when the allow-modals flag is not set."_s, MessageSource::Security);
         return false;
     }
 
@@ -1277,7 +1310,7 @@ String LocalDOMWindow::prompt(const String& message, const String& defaultValue)
 
     RefPtr document = this->document();
     if (document->isSandboxed(SandboxFlag::Modals)) {
-        printErrorMessage("Use of window.prompt is not allowed in a sandboxed frame when the allow-modals flag is not set."_s);
+        printErrorMessage("Use of window.prompt is not allowed in a sandboxed frame when the allow-modals flag is not set."_s, MessageSource::Security);
         return String();
     }
 
@@ -1318,7 +1351,7 @@ bool LocalDOMWindow::find(const String& string, bool caseSensitive, bool backwar
         options.add(FindOption::CaseInsensitive);
     if (wrap)
         options.add(FindOption::WrapAround);
-    return protect(frame())->editor().findString(string, options).has_value();
+    return protect(protect(frame())->editor())->findString(string, options).has_value();
 }
 
 bool LocalDOMWindow::offscreenBuffering() const
@@ -1570,7 +1603,19 @@ void LocalDOMWindow::overrideTransientActivationDurationForTesting(std::optional
 bool LocalDOMWindow::hasTransientActivation() const
 {
     auto now = MonotonicTime::now();
-    return now >= m_lastActivationTimestamp && now < (m_lastActivationTimestamp + transientActivationDuration());
+    auto lastActivationTimestamp = this->lastActivationTimestamp();
+    return now >= lastActivationTimestamp && now < (lastActivationTimestamp + transientActivationDuration());
+}
+
+MonotonicTime LocalDOMWindow::lastActivationTimestamp() const
+{
+    auto timestamp = m_lastActivationTimestamp;
+    for (auto& forcedActivation : m_forcedActivations) {
+        // Per spec, positive infinity means that the window has never been activated.
+        if (timestamp == MonotonicTime::infinity() || forcedActivation.timestamp > timestamp)
+            timestamp = forcedActivation.timestamp;
+    }
+    return timestamp;
 }
 
 // https://html.spec.whatwg.org/multipage/interaction.html#sticky-activation
@@ -1598,24 +1643,53 @@ bool LocalDOMWindow::consumeTransientActivation()
         return false;
 
     RefPtr thisFrame = this->frame();
-    for (auto* frame = thisFrame ? &thisFrame->tree().top() : nullptr; frame; frame = frame->tree().traverseNext()) {
-        auto* localFrame = dynamicDowncast<LocalFrame>(frame);
+    for (RefPtr frame = thisFrame ? &thisFrame->tree().top() : nullptr; frame; frame = frame->tree().traverseNext()) {
+        RefPtr localFrame = dynamicDowncast<LocalFrame>(frame);
         if (!localFrame)
             continue;
-        if (auto* window = localFrame->window())
+        if (RefPtr window = localFrame->window())
             window->consumeLastActivationIfNecessary();
     }
 
-    if (RefPtr page = thisFrame ? thisFrame->page() : nullptr; page && page->hasRemoteFrames())
+    if (RefPtr page = thisFrame ? thisFrame->page() : nullptr; page && page->mainFrame().tree().containsRemoteFrame())
         thisFrame->loader().client().didConsumeUserActivation();
 
     return true;
 }
 
+void LocalDOMWindow::updateActivation(MonotonicTime activationTime, std::optional<UserGestureTokenIdentifier> forcedActivationToken)
+{
+    // Clean up forced activations that have expired. This can prevent buildup if another process
+    // sent us an UpdateUserActivationState message with a forced user activation without sending us
+    // a corresponding DidRevokeForcedUserActivation message (e.g. due to unexpected process death).
+    if (!m_forcedActivations.isEmpty()) [[unlikely]] {
+        auto now = MonotonicTime::now();
+        m_forcedActivations.removeAllMatching([&](auto& forcedActivation) {
+            return now >= forcedActivation.timestamp + transientActivationDuration();
+        });
+    }
+
+    if (forcedActivationToken)
+        m_forcedActivations.append({ *forcedActivationToken, activationTime });
+    else
+        m_lastActivationTimestamp = activationTime;
+
+    m_hasStickyActivation = true;
+    m_hasHistoryActionActivation = true;
+}
+
 void LocalDOMWindow::consumeLastActivationIfNecessary()
 {
+    m_forcedActivations.clear();
     if (!m_lastActivationTimestamp.isInfinity())
         m_lastActivationTimestamp = -MonotonicTime::infinity();
+}
+
+void LocalDOMWindow::revokeForcedActivation(UserGestureTokenIdentifier grantingToken)
+{
+    m_forcedActivations.removeFirstMatching([&](auto& forcedActivation) {
+        return forcedActivation.grantingToken == grantingToken;
+    });
 }
 
 // https://html.spec.whatwg.org/multipage/interaction.html#consume-history-action-user-activation
@@ -1648,28 +1722,29 @@ std::optional<LocalDOMWindow::ClickEventData> LocalDOMWindow::consumeLastUserCli
     return std::exchange(m_lastUserClickEvent, std::nullopt);
 }
 
-static void updateActivationTimestampAndNotify(LocalDOMWindow& window, MonotonicTime activationTime, bool closeWatcherEnabled)
+static void updateActivationTimestampAndNotify(LocalDOMWindow& window, UserGestureToken& token, bool closeWatcherEnabled)
 {
-    window.updateActivation(activationTime);
+    if (token.removesTransientActivation()) {
+        window.updateActivation(token.startTime(), token.identifier());
+        token.didGrantForcedActivation(window);
+    } else
+        window.updateActivation(token.startTime());
     if (closeWatcherEnabled)
         window.closeWatcherManager().notifyAboutUserActivation();
 }
 
 // https://html.spec.whatwg.org/multipage/interaction.html#activation-notification
-void LocalDOMWindow::notifyActivated(MonotonicTime activationTime)
+void LocalDOMWindow::notifyActivated(UserGestureToken& token)
 {
     RefPtr frame = this->frame();
     bool closeWatcherEnabled = frame && frame->settings().closeWatcherEnabled();
-    updateActivationTimestampAndNotify(*this, activationTime, closeWatcherEnabled);
+    updateActivationTimestampAndNotify(*this, token, closeWatcherEnabled);
     if (!frame)
         return;
 
-    for (RefPtr ancestor = frame->tree().parent(); ancestor; ancestor = ancestor->tree().parent()) {
-        RefPtr localAncestor = dynamicDowncast<LocalFrame>(ancestor);
-        if (!localAncestor)
-            continue;
+    for (Ref localAncestor : ancestorFrames<LocalFrame>(*frame)) {
         if (RefPtr window = localAncestor->window())
-            updateActivationTimestampAndNotify(*window, activationTime, closeWatcherEnabled);
+            updateActivationTimestampAndNotify(*window, token, closeWatcherEnabled);
     }
 
     RefPtr securityOrigin = this->securityOrigin();
@@ -1689,17 +1764,22 @@ void LocalDOMWindow::notifyActivated(MonotonicTime activationTime)
         if (!descendantSecurityOrigin || !descendantSecurityOrigin->isSameOriginAs(*securityOrigin))
             continue;
 
-        updateActivationTimestampAndNotify(*descendantWindow, activationTime, closeWatcherEnabled);
+        updateActivationTimestampAndNotify(*descendantWindow, token, closeWatcherEnabled);
     }
 
-    if (RefPtr page = frame->page(); page && page->hasRemoteFrames())
-        frame->loader().client().didNotifyUserActivation(activationTime);
+    if (RefPtr page = frame->page(); page && page->mainFrame().tree().containsRemoteFrame()) {
+        if (token.removesTransientActivation()) {
+            frame->loader().client().didNotifyUserActivation(token.startTime(), token.identifier());
+            token.didGrantForcedActivationInOtherProcesses(*frame);
+        } else
+            frame->loader().client().didNotifyUserActivation(token.startTime(), std::nullopt);
+    }
 }
 
 StyleMedia& LocalDOMWindow::styleMedia()
 {
     if (!m_media)
-        m_media = StyleMedia::create(*this);
+        lazyInitialize(m_media, StyleMedia::create(*this));
     return *m_media;
 }
 
@@ -1733,14 +1813,14 @@ RefPtr<CSSRuleList> LocalDOMWindow::getMatchedCSSRules(Element* element, const S
     if (!authorOnly)
         rulesToInclude |= Style::Resolver::UAAndUserCSSRules;
 
-    auto matchedRules = document->styleScope().resolver().pseudoStyleRulesForElement(element, pseudoElementIdentifier, rulesToInclude);
+    auto matchedRules = protect(protect(document->styleScope())->resolver())->pseudoStyleRulesForElement(element, pseudoElementIdentifier, rulesToInclude);
     if (matchedRules.isEmpty())
         return nullptr;
 
     bool allowCrossOrigin = document->settings().crossOriginCheckInGetMatchedCSSRulesDisabled();
 
     auto ruleList = StaticCSSRuleList::create();
-    for (auto& rule : matchedRules) {
+    for (auto& rule : borrow(matchedRules)) {
         if (!allowCrossOrigin && !rule->hasDocumentSecurityOrigin())
             continue;
         ruleList->rules().append(rule->createCSSOMWrapper());
@@ -1795,9 +1875,8 @@ double LocalDOMWindow::devicePixelRatio() const
         return 0.0;
 
     // Page zoom applies to all frames synchronously, so include it in devicePixelRatio
-    // for both main frame and iframes. frameScaleFactor() doesn't include page zoom
-    // since page zoom is applied globally for rendering.
-    auto frameScaleRatio = frame->frameScaleFactor() * frame->pageZoomFactor();
+    // for both main frame and iframes, along with the owner's CSS zoom for an iframe.
+    auto frameScaleRatio = frame->frameScaleFactor() * frame->effectiveZoomFactor();
     return page->deviceScaleFactor() * frameScaleRatio;
 }
 
@@ -1880,10 +1959,38 @@ bool LocalDOMWindow::allowedToChangeWindowGeometry() const
     return true;
 }
 
+#if ENABLE(DOCUMENT_PIP)
+// https://wicg.github.io/document-picture-in-picture/#moving-the-pip-window
+static bool isDocumentPictureInPictureWindow(const LocalDOMWindow& window)
+{
+    RefPtr frame = window.frame();
+    RefPtr page = frame ? frame->page() : nullptr;
+    return page && page->isDocumentPictureInPicture();
+}
+
+// https://wicg.github.io/document-picture-in-picture/#resizing-the-pip-window
+static ExceptionOr<void> consumeActivationForDocumentPictureInPictureResize(LocalDOMWindow& window)
+{
+    if (!isDocumentPictureInPictureWindow(window))
+        return { };
+
+    if (!window.hasTransientActivation())
+        return Exception { ExceptionCode::NotAllowedError, "Resizing a Document Picture-in-Picture window requires a user gesture."_s };
+
+    window.consumeTransientActivation();
+    return { };
+}
+#endif
+
 void LocalDOMWindow::moveBy(int x, int y) const
 {
     if (!allowedToChangeWindowGeometry())
         return;
+
+#if ENABLE(DOCUMENT_PIP)
+    if (isDocumentPictureInPictureWindow(*this))
+        return;
+#endif
 
     RefPtr page = frame()->page();
     auto fr = page->chrome().windowRect();
@@ -1897,6 +2004,11 @@ void LocalDOMWindow::moveTo(int x, int y) const
     if (!allowedToChangeWindowGeometry())
         return;
 
+#if ENABLE(DOCUMENT_PIP)
+    if (isDocumentPictureInPictureWindow(*this))
+        return;
+#endif
+
     RefPtr page = frame()->page();
     auto update = page->chrome().windowRect();
     RefPtr localMainFrame = page->localMainFrame();
@@ -1907,28 +2019,40 @@ void LocalDOMWindow::moveTo(int x, int y) const
     page->chrome().setWindowRect(adjustWindowRect(*page, update));
 }
 
-void LocalDOMWindow::resizeBy(int x, int y) const
+ExceptionOr<void> LocalDOMWindow::resizeBy(int x, int y)
 {
     if (!allowedToChangeWindowGeometry())
-        return;
+        return { };
+
+#if ENABLE(DOCUMENT_PIP)
+    if (auto result = consumeActivationForDocumentPictureInPictureResize(*this); result.hasException())
+        return result.releaseException();
+#endif
 
     RefPtr page = frame()->page();
     auto fr = page->chrome().windowRect();
     auto dest = fr.size() + LayoutSize(x, y);
     LayoutRect update(fr.location(), dest);
     page->chrome().setWindowRect(adjustWindowRect(*page, update));
+    return { };
 }
 
-void LocalDOMWindow::resizeTo(int width, int height) const
+ExceptionOr<void> LocalDOMWindow::resizeTo(int width, int height)
 {
     if (!allowedToChangeWindowGeometry())
-        return;
+        return { };
+
+#if ENABLE(DOCUMENT_PIP)
+    if (auto result = consumeActivationForDocumentPictureInPictureResize(*this); result.hasException())
+        return result.releaseException();
+#endif
 
     RefPtr page = frame()->page();
     auto fr = page->chrome().windowRect();
     auto dest = LayoutSize(width, height);
     LayoutRect update(fr.location(), dest);
     page->chrome().setWindowRect(adjustWindowRect(*page, update));
+    return { };
 }
 
 ExceptionOr<int> LocalDOMWindow::setTimeout(std::unique_ptr<ScheduledAction> action, int timeout, FixedVector<JSC::Strong<JSC::Unknown>>&& arguments)
@@ -1977,13 +2101,13 @@ void LocalDOMWindow::clearInterval(int timeoutId)
         DOMTimer::removeById(*context, timeoutId);
 }
 
-int LocalDOMWindow::requestAnimationFrame(Ref<RequestAnimationFrameCallback>&& callback)
+unsigned LocalDOMWindow::requestAnimationFrame(Ref<RequestAnimationFrameCallback>&& callback)
 {
     RefPtr document = this->document();
     return document ? document->requestAnimationFrame(WTF::move(callback)) : 0;
 }
 
-int LocalDOMWindow::webkitRequestAnimationFrame(Ref<RequestAnimationFrameCallback>&& callback)
+unsigned LocalDOMWindow::webkitRequestAnimationFrame(Ref<RequestAnimationFrameCallback>&& callback)
 {
     static bool firstTime = true;
     if (firstTime && document()) {
@@ -1993,19 +2117,19 @@ int LocalDOMWindow::webkitRequestAnimationFrame(Ref<RequestAnimationFrameCallbac
     return requestAnimationFrame(WTF::move(callback));
 }
 
-void LocalDOMWindow::cancelAnimationFrame(int id)
+void LocalDOMWindow::cancelAnimationFrame(unsigned id)
 {
     if (RefPtr document = this->document())
         document->cancelAnimationFrame(id);
 }
 
-int LocalDOMWindow::requestIdleCallback(Ref<IdleRequestCallback>&& callback, const IdleRequestOptions& options)
+unsigned LocalDOMWindow::requestIdleCallback(Ref<IdleRequestCallback>&& callback, const IdleRequestOptions& options)
 {
     RefPtr document = this->document();
     return document ? document->requestIdleCallback(WTF::move(callback), Seconds::fromMilliseconds(options.timeout)) : 0;
 }
 
-void LocalDOMWindow::cancelIdleCallback(int id)
+void LocalDOMWindow::cancelIdleCallback(unsigned id)
 {
     if (RefPtr document = this->document())
         document->cancelIdleCallback(id);
@@ -2039,14 +2163,14 @@ bool LocalDOMWindow::isSecureContext() const
 
 bool LocalDOMWindow::crossOriginIsolated() const
 {
-    auto* document = this->document();
+    RefPtr document = this->document();
     return document && document->crossOriginIsolated();
 }
 
 // https://html.spec.whatwg.org/multipage/origin.html#dom-originagentcluster
 bool LocalDOMWindow::originAgentCluster() const
 {
-    auto* document = this->document();
+    RefPtr document = this->document();
     return document && document->originAgentCluster();
 }
 
@@ -2220,11 +2344,12 @@ bool LocalDOMWindow::isAllowedToUseDeviceOrientation(String& message) const
 bool LocalDOMWindow::hasPermissionToReceiveDeviceMotionOrOrientationEvents(String& message) const
 {
     if (frame()->settings().deviceOrientationPermissionAPIEnabled()) {
-        if (!page()) {
+        RefPtr page = this->page();
+        if (!page) {
             message = "No browsing context"_s;
             return false;
         }
-        auto accessState = page()->deviceOrientationAndMotionAccessController().accessState(protect(*this->document()));
+        auto accessState = protect(page->deviceOrientationAndMotionAccessController())->accessState(protect(*this->document()));
         switch (accessState) {
         case DeviceOrientationOrMotionPermissionState::Denied:
             message = "Permission to use the API was denied"_s;
@@ -2252,7 +2377,7 @@ void LocalDOMWindow::startListeningForDeviceOrientationIfNecessary()
     String innerMessage;
     if (!isAllowedToUseDeviceOrientation(innerMessage) || !hasPermissionToReceiveDeviceMotionOrOrientationEvents(innerMessage)) {
         if (RefPtr document = this->document())
-            document->addConsoleMessage(MessageSource::JS, MessageLevel::Warning, makeString("No device orientation events will be fired, reason: "_s, innerMessage, '.'));
+            document->addConsoleMessage(MessageSource::Security, MessageLevel::Warning, makeString("No device orientation events will be fired, reason: "_s, innerMessage, '.'));
         return;
     }
 
@@ -2281,7 +2406,7 @@ void LocalDOMWindow::startListeningForDeviceMotionIfNecessary()
     if (!isAllowedToUseDeviceMotion(innerMessage) || !hasPermissionToReceiveDeviceMotionOrOrientationEvents(innerMessage)) {
         failedToRegisterDeviceMotionEventListener();
         if (RefPtr document = this->document())
-            document->addConsoleMessage(MessageSource::JS, MessageLevel::Warning, makeString("No device motion events will be fired, reason: "_s, innerMessage, '.'));
+            document->addConsoleMessage(MessageSource::Security, MessageLevel::Warning, makeString("No device motion events will be fired, reason: "_s, innerMessage, '.'));
         return;
     }
 
@@ -2449,6 +2574,12 @@ void LocalDOMWindow::dispatchLoadEvent()
         WTFEmitSignpost(document.get(), NavigationAndPaintTiming, "loadEventBegin");
     }
 
+    // When the owner element lives in another process its load event is dispatched asynchronously,
+    // so notify it before running this frame's own load event handlers. Otherwise a message posted
+    // to the parent frame by one of those handlers could be delivered before the owner element's
+    // load event, which is never the case when both frames are in the same process.
+    bool notifiedRemoteParent = frame && frame->dispatchLoadEventToRemoteParent();
+
     dispatchEvent(Event::create(eventNames().loadEvent, Event::CanBubble::No, Event::IsCancelable::No), document.get());
 
     if (shouldMarkLoadEventTimes) {
@@ -2460,13 +2591,25 @@ void LocalDOMWindow::dispatchLoadEvent()
     }
 
     // Send a separate load event to the element that owns this frame.
-    if (RefPtr frame = this->frame())
+    if (RefPtr frame = this->frame(); frame && !notifiedRemoteParent)
         frame->dispatchLoadEventToParent();
 
     InspectorInstrumentation::loadEventFired(protect(this->frame()).get());
 }
 
 void LocalDOMWindow::dispatchEvent(Event& event, EventTarget* target)
+{
+    if (RefPtr document = this->document(); document && document->shouldDeferLifecycleEventForDebugger(event)) [[unlikely]] {
+        document->queueTaskToDispatchDeferredLifecycleEvent(*document, [protectedThis = Ref { *this }, event = Ref { event }, target = RefPtr { target }](Node&) {
+            protectedThis->dispatchEventWithoutDebuggerDeferral(event, target.get());
+        });
+        return;
+    }
+
+    dispatchEventWithoutDebuggerDeferral(event, target);
+}
+
+void LocalDOMWindow::dispatchEventWithoutDebuggerDeferral(Event& event, EventTarget* target)
 {
     // FIXME: It's confusing to have both the inherited EventTarget::dispatchEvent function
     // and this function, which does something nearly identical but subtly different if
@@ -2480,7 +2623,7 @@ void LocalDOMWindow::dispatchEvent(Event& event, EventTarget* target)
     else
         event.setTarget(Ref { *this });
 
-    EventPath eventPath { *this };
+    auto eventPath = makeUniqueRef<EventPath>(*this);
     event.setCurrentTarget(this);
     event.setEventPhase(Event::AT_TARGET);
     event.resetBeforeDispatch();
@@ -2552,10 +2695,12 @@ void LocalDOMWindow::releaseEvents()
     // Not implemented.
 }
 
-void LocalDOMWindow::finishedLoading()
+void LocalDOMWindow::runPrintWhenLoadedSteps()
 {
-    if (m_shouldPrintWhenFinishedLoading) {
-        m_shouldPrintWhenFinishedLoading = false;
+    // DocumentLoader::checkLoadComplete() calls runPrintWhenLoadedSteps() whenever the document's own loads go idle,
+    // and that can happen before the load event.
+    if (m_shouldPrintWhenLoaded && protect(document())->loadEventFinished()) {
+        m_shouldPrintWhenLoaded = false;
         if (RefPtr loader = frame()->loader().activeDocumentLoader(); !loader || loader->mainDocumentError().isNull())
             print();
     }
@@ -2840,7 +2985,7 @@ void LocalDOMWindow::finalizeAndQueueEventTimingEntries()
     m_performanceEventTimingCandidates.clear();
 }
 
-void LocalDOMWindow::setLocation(LocalDOMWindow& activeWindow, const URL& completedURL, NavigationHistoryBehavior historyHandling, SetLocationLocking locking, CanNavigateState navigationState)
+void LocalDOMWindow::setLocation(LocalDOMWindow& activeWindow, const URL& completedURL, NavigationHistoryBehavior historyHandling, ReplaceIfNotCompletelyLoaded replaceIfNotCompletelyLoaded, SetLocationLocking locking, CanNavigateState navigationState)
 {
     if (!passesSetLocationSecurityChecks(activeWindow, completedURL, navigationState))
         return;
@@ -2865,9 +3010,9 @@ void LocalDOMWindow::setLocation(LocalDOMWindow& activeWindow, const URL& comple
     LockBackForwardList lockBackForwardList = (locking != SetLocationLocking::LockHistoryBasedOnGestureState) ? LockBackForwardList::Yes : LockBackForwardList::No;
     protect(frame->navigationScheduler())->scheduleLocationChange(*activeDocument, protect(activeDocument->securityOrigin()),
         // FIXME: What if activeDocument()->frame() is 0?
-        completedURL, activeDocument->frame()->loader().outgoingReferrer(),
+        completedURL, protect(activeDocument->frame()->loader())->outgoingReferrer(),
         lockHistory, lockBackForwardList,
-        historyHandling);
+        historyHandling, replaceIfNotCompletelyLoaded);
 }
 
 ExceptionOr<RefPtr<Frame>> LocalDOMWindow::createWindow(const String& urlString, const AtomString& frameName, const WindowFeatures& initialWindowFeatures, LocalDOMWindow& activeWindow, LocalFrame& firstFrame, LocalFrame& openerFrame, NOESCAPE const Function<void(LocalDOMWindow&)>& prepareDialogFunction)
@@ -2896,6 +3041,8 @@ ExceptionOr<RefPtr<Frame>> LocalDOMWindow::createWindow(const String& urlString,
         resourceRequest.setIsAppInitiated(openerDocumentLoader->lastNavigationWasAppInitiated());
     FrameLoadRequest frameLoadRequest { *activeDocument, protect(activeDocument->securityOrigin()), WTF::move(resourceRequest), frameName, initiatedByMainFrame };
     frameLoadRequest.setShouldOpenExternalURLsPolicy(activeDocument->shouldOpenExternalURLsPolicyToPropagate());
+    RegistrableDomain openedByScriptDomain { protect(openerFrame.document())->currentSourceURL(ScriptExecutionContext::CallStackPosition::TopMost) };
+    frameLoadRequest.setOpenedByScriptDomain(RegistrableDomain { openedByScriptDomain });
 
     // https://html.spec.whatwg.org/#the-rules-for-choosing-a-browsing-context-given-a-browsing-context-name (Step 8.2)
     if (protect(openerFrame.document())->shouldForceNoOpenerBasedOnCOOP()) {
@@ -2932,7 +3079,7 @@ ExceptionOr<RefPtr<Frame>> LocalDOMWindow::createWindow(const String& urlString,
         if (RefPtr page = newFrame->page()) {
             page->setOpenedByDOM();
             if (openerDocument)
-                page->setOpenedByScriptDomain(RegistrableDomain { openerDocument->currentSourceURL(ScriptExecutionContext::CallStackPosition::TopMost) });
+                page->setOpenedByScriptDomain(WTF::move(openedByScriptDomain));
         }
     }
 
@@ -2965,11 +3112,8 @@ ExceptionOr<RefPtr<Frame>> LocalDOMWindow::createWindow(const String& urlString,
 #if PLATFORM(IOS_FAMILY)
 static bool shouldBypassPopupBlockerForQuirk(const Document* document, const String& urlString)
 {
-    if (RefPtr firstFrameDocument = document) {
-        if (firstFrameDocument->quirks().shouldAllowPopupFromMicrosoftOfficeToOneDrive())
-            return firstFrameDocument->quirks().needsPopupFromMicrosoftOfficeToOneDrive(firstFrameDocument->encodingParseURL(urlString));
-    }
-    return false;
+    RefPtr firstFrameDocument = document;
+    return firstFrameDocument && firstFrameDocument->quirks().needsPopupFromMicrosoftOfficeToOneDrive(urlString);
 }
 #endif
 
@@ -3121,14 +3265,23 @@ void LocalDOMWindow::eventListenersDidChange()
 CookieStore& LocalDOMWindow::cookieStore()
 {
     if (!m_cookieStore)
-        m_cookieStore = CookieStore::create(protect(document()).get());
+        lazyInitialize(m_cookieStore, CookieStore::create(protect(document()).get()));
     return *m_cookieStore;
 }
+
+#if ENABLE(DOCUMENT_PIP)
+DocumentPictureInPicture& LocalDOMWindow::documentPictureInPicture()
+{
+    if (!m_documentPictureInPicture)
+        lazyInitialize(m_documentPictureInPicture, DocumentPictureInPicture::create(*this));
+    return *m_documentPictureInPicture;
+}
+#endif
 
 CloseWatcherManager& LocalDOMWindow::closeWatcherManager()
 {
     if (!m_closeWatcherManager)
-        m_closeWatcherManager = adoptRef(*new CloseWatcherManager());
+        lazyInitialize(m_closeWatcherManager, adoptRef(*new CloseWatcherManager()));
     return *m_closeWatcherManager;
 }
 
@@ -3154,7 +3307,7 @@ void LocalDOMWindow::subscribeToPushService(const Vector<uint8_t>& applicationSe
 {
     LOG(Push, "LocalDOMWindow::subscribeToPushService");
 
-    platformStrategies()->pushStrategy()->windowSubscribeToPushService(toScope(*this), applicationServerKey, [protectedThis = Ref { *this }, promise = WTF::move(promise)](auto&& result) mutable {
+    platformStrategies()->pushStrategy()->windowSubscribeToPushService(toScope(*this), applicationServerKey, [protectedThis = Ref { *this }, promise = WTF::move(promise)](ExceptionOr<PushSubscriptionData>&& result) mutable {
         LOG(Push, "LocalDOMWindow::subscribeToPushService completed");
         if (result.hasException()) {
             promise.reject(result.releaseException());
@@ -3179,7 +3332,7 @@ void LocalDOMWindow::getPushSubscription(DOMPromiseDeferred<IDLNullable<IDLInter
 {
     LOG(Push, "LocalDOMWindow::getPushSubscription");
 
-    platformStrategies()->pushStrategy()->windowGetPushSubscription(toScope(*this), [protectedThis = Ref { *this }, promise = WTF::move(promise)](auto&& result) mutable {
+    platformStrategies()->pushStrategy()->windowGetPushSubscription(toScope(*this), [protectedThis = Ref { *this }, promise = WTF::move(promise)](ExceptionOr<std::optional<PushSubscriptionData>>&& result) mutable {
         LOG(Push, "LocalDOMWindow::getPushSubscription completed");
         if (result.hasException()) {
             promise.reject(result.releaseException());
@@ -3192,7 +3345,7 @@ void LocalDOMWindow::getPushSubscription(DOMPromiseDeferred<IDLNullable<IDLInter
             return;
         }
 
-        promise.resolve(protect(PushSubscription::create(WTF::move(*optionalPushSubscriptionData), protectedThis.ptr()).ptr()));
+        promise.resolve(PushSubscription::create(WTF::move(*optionalPushSubscriptionData), protectedThis.ptr()).ptr());
     });
 }
 

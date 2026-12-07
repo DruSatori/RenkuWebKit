@@ -76,8 +76,8 @@ public:
     void updateValues();
 
     FloatSize visibleSize() const;
-    bool NODELETE useDarkAppearance() const;
-    ScrollbarWidth NODELETE scrollbarWidthStyle() const;
+    NODELETE bool useDarkAppearance() const;
+    NODELETE ScrollbarWidth scrollbarWidthStyle() const;
 
     struct Values {
         float value;
@@ -95,13 +95,14 @@ public:
     bool inLiveResize() const { return m_inLiveResize; }
 
     // Only for use by WebScrollerImpPairDelegateMac. Do not use elsewhere!
-    ScrollerMac& verticalScroller() { return m_verticalScroller.get(); }
-    ScrollerMac& horizontalScroller() { return m_horizontalScroller.get(); }
+    ScrollerMac& verticalScroller() LIFETIME_BOUND { return m_verticalScroller.get(); }
+    ScrollerMac& horizontalScroller() LIFETIME_BOUND { return m_horizontalScroller.get(); }
 
     String scrollbarStateForOrientation(ScrollbarOrientation) const;
 
     ScrollbarStyle scrollbarStyle() const { return m_scrollbarStyle; }
     void setScrollbarStyle(ScrollbarStyle);
+    ScrollbarStyle scrollingTreeScrollbarStyle() const;
 
     void setVerticalScrollerImp(NSScrollerImp *);
     void setHorizontalScrollerImp(NSScrollerImp *);
@@ -136,7 +137,7 @@ private:
     std::optional<FloatPoint> m_lastScrollOffset;
 
     RetainPtr<NSScrollerImpPair> m_scrollerImpPair;
-    RetainPtr<WebScrollerImpPairDelegateMac> m_scrollerImpPairDelegate;
+    const RetainPtr<WebScrollerImpPairDelegateMac> m_scrollerImpPairDelegate;
 
     ScrollbarWidth m_scrollbarWidth { ScrollbarWidth::Auto };
     std::atomic<bool> m_usingPresentationValues { false };

@@ -54,15 +54,15 @@ public:
 #endif
     ~BidiUserContext();
 
-    WebsiteDataStore& dataStore() const { return m_dataStore.get(); }
-    WebProcessPool& processPool() const { return m_processPool.get(); }
+    WebsiteDataStore& dataStore() const LIFETIME_BOUND { return m_dataStore.get(); }
+    WebProcessPool& processPool() const LIFETIME_BOUND { return m_processPool.get(); }
 
     Vector<Ref<WebPageProxy>> allPages() const;
 
 private:
 
-    Ref<WebsiteDataStore> m_dataStore;
-    Ref<WebProcessPool> m_processPool;
+    const Ref<WebsiteDataStore> m_dataStore;
+    const Ref<WebProcessPool> m_processPool;
 #if USE(GLIB)
     GRefPtr<WebKitWebContext> m_context;
 #endif

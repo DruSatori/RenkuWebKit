@@ -95,7 +95,7 @@ WI.DOMTreeElement = class DOMTreeElement extends WI.TreeElement
             return null;
         }
 
-        console.assert(false, "not reached", layoutFlag);
+        console.assert(false, layoutFlag);
     }
 
     // Public
@@ -350,7 +350,7 @@ WI.DOMTreeElement = class DOMTreeElement extends WI.TreeElement
         return this.children[index];
     }
 
-    toggleElementVisibility(forceHidden)
+    async toggleElementVisibility(forceHidden)
     {
         let effectiveNode = this.representedObject;
         if (effectiveNode.isPseudoElement()) {
@@ -362,6 +362,8 @@ WI.DOMTreeElement = class DOMTreeElement extends WI.TreeElement
 
         if (effectiveNode.nodeType() !== Node.ELEMENT_NODE)
             return;
+
+        using object = await WI.RemoteObject.resolveNode(effectiveNode);
 
         function inspectedPage_node_injectStyleAndToggleClass(hiddenClassName, force) {
             let root = this.getRootNode() || document;
@@ -380,47 +382,42 @@ WI.DOMTreeElement = class DOMTreeElement extends WI.TreeElement
 
             this.classList.toggle(hiddenClassName, force);
         }
-
-        WI.RemoteObject.resolveNode(effectiveNode).then((object) => {
-            object.callFunction(inspectedPage_node_injectStyleAndToggleClass, [WI.DOMTreeElement.HideElementStyleSheetIdOrClassName, forceHidden], false);
-            object.release();
-        });
+        await object.callFunction(inspectedPage_node_injectStyleAndToggleClass, [WI.DOMTreeElement.HideElementStyleSheetIdOrClassName, forceHidden]);
     }
 
-    _createTooltipForNode()
+    async _createTooltipForNode()
     {
-        var node = this.representedObject;
+        let node = this.representedObject;
         if (!node.nodeName() || node.nodeName().toLowerCase() !== "img")
             return;
 
-        function setTooltip(error, result, wasThrown)
-        {
-            if (error || wasThrown || !result || result.type !== "string")
-                return;
+        using object = await WI.RemoteObject.resolveNode(node);
 
-            try {
-                var properties = JSON.parse(result.description);
-                var offsetWidth = properties[0];
-                var offsetHeight = properties[1];
-                var naturalWidth = properties[2];
-                var naturalHeight = properties[3];
-                if (offsetHeight === naturalHeight && offsetWidth === naturalWidth)
-                    this.tooltip = WI.UIString("%d \xd7 %d pixels").format(offsetWidth, offsetHeight);
-                else
-                    this.tooltip = WI.UIString("%d \xd7 %d pixels (Natural: %d \xd7 %d pixels)").format(offsetWidth, offsetHeight, naturalWidth, naturalHeight);
-            } catch (e) {
-                console.error(e);
-            }
+        function inspectedPage_node_dimensions() {
+            return "[" + this.offsetWidth + "," + this.offsetHeight + "," + this.naturalWidth + "," + this.naturalHeight + "]";
+        }
+        using result = await object.callFunction(inspectedPage_node_dimensions).catch((error) => {
+            using exception = error instanceof WI.RemoteObject ? error : null;
+            return null;
+        });
+        if (result?.type !== "string")
+            return;
+
+        let offsetWidth;
+        let offsetHeight;
+        let naturalWidth;
+        let naturalHeight;
+        try {
+            [offsetWidth, offsetHeight, naturalWidth, naturalHeight] = JSON.parse(result.description);
+        } catch (error) {
+            WI.reportInternalError(error);
+            return;
         }
 
-        WI.RemoteObject.resolveNode(node).then((object) => {
-            function inspectedPage_node_dimensions() {
-                return "[" + this.offsetWidth + "," + this.offsetHeight + "," + this.naturalWidth + "," + this.naturalHeight + "]";
-            }
-
-            object.callFunction(inspectedPage_node_dimensions, undefined, false, setTooltip.bind(this));
-            object.release();
-        });
+        if (offsetHeight === naturalHeight && offsetWidth === naturalWidth)
+            this.tooltip = WI.UIString("%d \xd7 %d pixels").format(offsetWidth, offsetHeight);
+        else
+            this.tooltip = WI.UIString("%d \xd7 %d pixels (Natural: %d \xd7 %d pixels)").format(offsetWidth, offsetHeight, naturalWidth, naturalHeight);
     }
 
     updateSelectionArea()
@@ -528,7 +525,11 @@ WI.DOMTreeElement = class DOMTreeElement extends WI.TreeElement
             return;
 
         this._closeTagTreeElement = null;
+
         this._updateChildrenInProgress = true;
+        using resetUpdateChildrenInProgress = new ScopeExit(() => {
+            this._updateChildrenInProgress = false;
+        });
 
         var node = this.representedObject;
         var selectedNode = this.treeOutline.selectedDOMNode();
@@ -548,7 +549,6 @@ WI.DOMTreeElement = class DOMTreeElement extends WI.TreeElement
             if (!hasVisibleChildren) {
                 this.hasChildren = false;
                 this.updateTitle();
-                this._updateChildrenInProgress = false;
                 return;
             }
         }
@@ -611,8 +611,6 @@ WI.DOMTreeElement = class DOMTreeElement extends WI.TreeElement
             if (treeOutlineContainerElement && originalScrollTop <= treeOutlineContainerElement.scrollHeight)
                 treeOutlineContainerElement.scrollTop = originalScrollTop;
         }
-
-        this._updateChildrenInProgress = false;
     }
 
     adjustCollapsedRange()
@@ -940,11 +938,13 @@ WI.DOMTreeElement = class DOMTreeElement extends WI.TreeElement
             contextMenu.pushItem(subMenu);
 
         if (this.treeOutline.editable) {
-            if (this.selected && selectedTreeElements.length > 1) {
-                let forceHidden = !selectedTreeElements.every((treeElement) => treeElement.isNodeHidden);
+            let editableTreeElements = this.selected ? selectedTreeElements.filter((treeElement) => treeElement.representedObject.nodeType() === Node.ELEMENT_NODE && treeElement.editable) : [];
+            if (editableTreeElements.length > 1) {
+                let forceHidden = !editableTreeElements.every((treeElement) => treeElement.isNodeHidden);
                 let label = forceHidden ? WI.UIString("Hide Elements") : WI.UIString("Show Elements");
                 contextMenu.appendItem(label, () => {
-                    this.treeOutline.toggleSelectedElementsVisibility(forceHidden);
+                    for (let treeElement of editableTreeElements)
+                        treeElement.toggleElementVisibility(forceHidden);
                 });
             } else if (isEditableNode) {
                 contextMenu.appendItem(WI.UIString("Toggle Visibility"), () => {
@@ -1974,12 +1974,10 @@ WI.DOMTreeElement = class DOMTreeElement extends WI.TreeElement
         }
 
         var text = this.title.textContent;
-        var match = searchRegex.exec(text);
         var matchRanges = [];
-        while (match) {
+        WI.SearchUtilities.forEachMatch(searchRegex, text, (match) => {
             matchRanges.push({offset: match.index, length: match[0].length});
-            match = searchRegex.exec(text);
-        }
+        });
 
         // Fall back for XPath, etc. matches.
         if (!matchRanges.length)
@@ -2126,6 +2124,7 @@ WI.DOMTreeElement = class DOMTreeElement extends WI.TreeElement
         let contextMenu = WI.ContextMenu.createFromEvent(event);
 
         WI.appendContextMenuItemsForDOMNodeBreakpoints(contextMenu, this.representedObject, {
+            popoverDelegate: this,
             popoverTargetElement: event.target,
             revealDescendantBreakpointsMenuItemHandler: this.bindRevealDescendantBreakpointsMenuItemHandler(),
         });
@@ -2416,8 +2415,31 @@ WI.DOMTreeElement = class DOMTreeElement extends WI.TreeElement
 
     // Popover delegate
 
+    willDismissPopover(popover)
+    {
+        if (!(popover instanceof WI.DOMBreakpointPopover))
+            return;
+
+        let existingBreakpoint = WI.domDebuggerManager.domBreakpointsForNode(this.representedObject)[0];
+        let breakpoint = popover.breakpoint;
+        if (!existingBreakpoint || !breakpoint || breakpoint === existingBreakpoint)
+            return;
+
+        let matches = (existing) => existing !== existingBreakpoint && existing.equals(breakpoint);
+        if (WI.domDebuggerManager.domBreakpointsForNode(this.representedObject).some(matches) || WI.domDebuggerManager.domBreakpointsForURL(breakpoint.url).some(matches)) {
+            InspectorFrontendHost.beep();
+            return;
+        }
+
+        existingBreakpoint.remove();
+        WI.domDebuggerManager.addDOMBreakpoint(breakpoint);
+    }
+
     didDismissPopover(popover)
     {
+        if (popover instanceof WI.DOMBreakpointPopover)
+            return;
+
         switch (popover) {
         case this._eventBadgePopover:
             this._eventBadgePopover = null;
@@ -2428,7 +2450,7 @@ WI.DOMTreeElement = class DOMTreeElement extends WI.TreeElement
             return;
         }
 
-        console.assert(false, "not reached");
+        console.assert(false, popover);
     }
 };
 

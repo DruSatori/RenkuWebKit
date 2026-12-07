@@ -48,6 +48,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 #include "WasmExceptionType.h"
 #include "WasmExecutionHandler.h"
 #include "WasmIPIntGenerator.h"
+#include "WasmMachineThreads.h"
 #include "WasmModuleInformation.h"
 #include "WasmOSREntryPlan.h"
 #include "WasmOperationsInlines.h"
@@ -58,7 +59,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 #include <limits>
 #include <wtf/LEBDecoder.h>
 
-namespace JSC { namespace IPInt {
+namespace JSC::IPInt {
 
 #define WASM_RETURN_TWO(first, second) do { \
         return encodeResult(first, second); \
@@ -106,7 +107,7 @@ IPIntStackEntry* FrameAccess::stackEnd()
 #define IPINT_HANDLE_STEP_INTO_CALL(callerVM, boxedCallee, calleeInstance) do { \
         if (Options::enableWasmDebugger()) [[unlikely]] { \
             Wasm::DebugServer& debugServer = Wasm::DebugServer::singleton(); \
-            if (debugServer.hasDebugger()) \
+            if (debugServer.isConnected()) \
                 debugServer.execution().setStepIntoBreakpointForCall((callerVM), (boxedCallee), (calleeInstance)); \
         } \
     } while (false)
@@ -116,7 +117,7 @@ IPIntStackEntry* FrameAccess::stackEnd()
 #define IPINT_HANDLE_STEP_INTO_THROW(throwVM) do { \
         if (Options::enableWasmDebugger()) [[unlikely]] { \
             Wasm::DebugServer& debugServer = Wasm::DebugServer::singleton(); \
-            if (debugServer.hasDebugger()) \
+            if (debugServer.isConnected()) \
                 debugServer.execution().setStepIntoBreakpointForThrow((throwVM)); \
         } \
     } while (false)
@@ -172,6 +173,12 @@ static inline RefPtr<Wasm::JITCallee> jitCompileAndSetHeuristics(Wasm::IPIntCall
     ASSERT(instance->memory0Mode() == memoryMode);
     ASSERT(memoryMode == calleeGroup.mode());
 
+    if (!calleeGroup.canTierUp()) [[unlikely]] {
+        // Not deferIndefinitely(): the counter is shared with the group for the other memory mode, which may tier up.
+        tierUpCounter.optimizeAfterWarmUp();
+        return nullptr;
+    }
+
     Wasm::FunctionCodeIndex functionIndex = callee.functionIndex();
     const Wasm::ModuleInformation& moduleInformation = instance->module().moduleInformation();
     bool needsSIMDReplacement = !Options::useWasmIPIntSIMD() && moduleInformation.usesSIMD(functionIndex);
@@ -189,10 +196,13 @@ static inline RefPtr<Wasm::JITCallee> jitCompileAndSetHeuristics(Wasm::IPIntCall
             }
             return nullptr;
         }
-        case OSRFor::Epilogue: {
-            return nullptr;
-        }
+        case OSRFor::Epilogue:
         case OSRFor::Loop: {
+            // If there's a retired but not-yet-collected BBQCallee, use it. For both Loop and
+            // Epilogue OSR, it can be the case that such retired BBQCallees still need to be
+            // patched in some callers. Not using it means a new BBQ compilation can be triggered,
+            // which can overwrite the retired BBQCallee, leaving updateCallsitesToCallUs() unable
+            // to patch those callers.
             return calleeGroup.tryGetBBQCalleeForLoopOSRConcurrently(instance->vm(), functionIndex);
         }
         }
@@ -255,6 +265,7 @@ WASM_IPINT_EXTERN_CPP_DECL(prologue_osr, CallFrame* callFrame)
 
     if (RefPtr replacement = jitCompileAndSetHeuristics(*callee, instance, OSRFor::Prologue)) {
         instance->ensureBaselineData(callee->functionIndex());
+        Wasm::synchronizeCurrentThreadWithCodePublication();
         WASM_RETURN_TWO(replacement->entrypoint().taggedPtr(), nullptr);
     }
     WASM_RETURN_TWO(nullptr, nullptr);
@@ -353,6 +364,7 @@ WASM_IPINT_EXTERN_CPP_DECL(loop_osr, CallFrame* callFrame, uint8_t* pc, IPIntSta
     RELEASE_ASSERT(sharedLoopEntrypoint);
 
     instance->ensureBaselineData(callee->functionIndex());
+    Wasm::synchronizeCurrentThreadWithCodePublication();
     WASM_RETURN_TWO(buffer, sharedLoopEntrypoint->taggedPtr());
 }
 
@@ -1024,13 +1036,13 @@ WASM_IPINT_EXTERN_CPP_DECL(trace, CallFrame* callFrame, uint8_t* pc, uint8_t* mc
         IPINT_END();
 
     Wasm::IPIntCallee* callee = IPINT_CALLEE(callFrame);
-    dataLogF("<%p> %p%s / %p: executing +0x%x, %s, pc = %p, mc = %p\n",
+    SAFE_DATALOGF("<%p> %p%s / %p: executing +0x%x, %s, pc = %p, mc = %p\n",
         &Thread::currentSingleton(),
         instance,
-        makeString(callee->indexOrName()).ascii().data(),
+        makeUTF8CString(makeString(callee->indexOrName())),
         callFrame,
         static_cast<uint32_t>(pc - callee->bytecode()),
-        opcodeName(pc).characters(),
+        opcodeName(pc),
         pc, mc);
     IPINT_END();
 }
@@ -1155,13 +1167,13 @@ static ALWAYS_INLINE UGPRPair prepareCallImpl(JSWebAssemblyInstance* instance, C
             codePtr = functionInfo->importFunctionStub;
             wasmInstanceReturn = reinterpret_cast<uintptr_t>(functionInfo);
         } else {
-            codePtr = *functionInfo->entrypointLoadLocation;
+            codePtr = functionInfo->entrypoint;
             targetInstance = functionInfo->targetInstance.get();
             wasmInstanceReturn = targetInstance;
         }
     } else {
         // Target is a wasm function within the same instance
-        codePtr = *instance->calleeGroup()->entrypointLoadLocationFromFunctionIndexSpace(functionIndex);
+        codePtr = instance->calleeGroup()->entrypointFromFunctionIndexSpace(functionIndex);
         auto nativeCallee = instance->calleeGroup()->wasmCalleeFromFunctionIndexSpace(functionIndex);
         calleeReturn = CalleeBits::encodeNativeCallee(nativeCallee.get());
         wasmInstanceReturn = instance;
@@ -1226,7 +1238,7 @@ static ALWAYS_INLINE UGPRPair prepareCallIndirectImpl(JSWebAssemblyInstance* ins
 
     IPINT_HANDLE_STEP_INTO_CALL(instance->vm(), function->boxedCallee, function->targetInstance.get());
 
-    auto callTarget = *function->entrypointLoadLocation;
+    auto callTarget = function->entrypoint;
     WASM_CALL_RETURN(function->targetInstance.get(), callTarget);
 }
 
@@ -1264,7 +1276,7 @@ static ALWAYS_INLINE UGPRPair prepareCallRefImpl(JSWebAssemblyInstance* instance
 
     IPINT_HANDLE_STEP_INTO_CALL(instance->vm(), function.boxedCallee, calleeInstance);
 
-    auto callTarget = *function.entrypointLoadLocation;
+    auto callTarget = function.entrypoint;
     WASM_CALL_RETURN(calleeInstance, callTarget);
 }
 
@@ -1482,7 +1494,7 @@ static UNUSED_FUNCTION void displayWasmDebugState(JSWebAssemblyInstance* instanc
     dataLogLn("WASM Locals (", numLocals, " entries):");
     auto functionIndex = callee->functionIndex();
     const auto& moduleInfo = instance->module().moduleInformation();
-    const Vector<Wasm::Type>& localTypes = moduleInfo.debugInfo->ensureFunctionDebugInfo(functionIndex).locals;
+    const Vector<Wasm::Type>& localTypes = moduleInfo.ensureFunctionDebugInfo(functionIndex).locals;
     FrameAccess frame(callFrame, callee);
     for (uint32_t i = 0; i < numLocals; ++i)
         logWasmLocalValue(i, *frame.localSlot(i), localTypes[i]);
@@ -1506,14 +1518,12 @@ static UNUSED_FUNCTION void displayWasmDebugState(JSWebAssemblyInstance* instanc
 
 WASM_IPINT_EXTERN_CPP_DECL(handle_debugger_trap_if_needed, CallFrame* callFrame, Register* sp)
 {
-    // By default, the trap is a fatal Wasm trap and must propagate (shouldThrow = true).
-    // If the debugger is connected and determines this was solely a debugger trap (e.g. a
-    // breakpoint on unreachable), it sets shouldThrow = false and execution resumes.
-    bool shouldThrow = true;
+    // Unreachable propagates the trap; otherwise resumes with the displaced opcode.
+    Wasm::OpType resumeOpcode = Wasm::OpType::Unreachable;
 #if ENABLE(WEBASSEMBLY_DEBUGGER)
     if (Options::enableWasmDebugger()) [[unlikely]] {
         Wasm::DebugServer& debugServer = Wasm::DebugServer::singleton();
-        if (debugServer.hasDebugger()) {
+        if (debugServer.isConnected()) {
             uint8_t* pc = static_cast<uint8_t*>(sp[2].pointer());
             uint8_t* mc = static_cast<uint8_t*>(sp[3].pointer());
             auto* callee = static_cast<Wasm::IPIntCallee*>(sp[1].pointer());
@@ -1521,8 +1531,7 @@ WASM_IPINT_EXTERN_CPP_DECL(handle_debugger_trap_if_needed, CallFrame* callFrame,
             auto exceptionType = static_cast<Wasm::ExceptionType>(callFrame->argumentCountIncludingThis());
             if (Options::verboseWasmDebugger() && exceptionType == Wasm::ExceptionType::Unreachable)
                 displayWasmDebugState(instance, callee, callFrame, stack);
-            auto trapStatus = debugServer.execution().handleDebuggerTrapIfNeeded(callFrame, instance, callee, pc, mc, stack, exceptionType);
-            shouldThrow = trapStatus == Wasm::DebuggerTrapStatus::NotResolvedByDebugger;
+            resumeOpcode = debugServer.execution().handleDebuggerTrapIfNeeded(callFrame, instance, callee, pc, mc, stack, exceptionType);
         }
     }
 #else
@@ -1530,10 +1539,10 @@ WASM_IPINT_EXTERN_CPP_DECL(handle_debugger_trap_if_needed, CallFrame* callFrame,
     UNUSED_PARAM(callFrame);
     UNUSED_PARAM(sp);
 #endif
-    IPINT_RETURN(static_cast<EncodedJSValue>(static_cast<int32_t>(shouldThrow)));
+    IPINT_RETURN(static_cast<EncodedJSValue>(static_cast<uint32_t>(resumeOpcode)));
 }
 
-} } // namespace JSC::IPInt
+} // namespace JSC::IPInt
 
 #endif
 

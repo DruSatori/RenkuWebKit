@@ -75,6 +75,7 @@ const ClassInfo RegExpConstructor::s_info = { "Function"_s, &InternalFunction::s
     $7              regExpConstructorDollar         CustomAccessor|ReadOnly|DontEnum
     $8              regExpConstructorDollar         CustomAccessor|ReadOnly|DontEnum
     $9              regExpConstructorDollar         CustomAccessor|ReadOnly|DontEnum
+    escape          regExpConstructorEscape         DontEnum|Function 1
 @end
 */
 
@@ -89,17 +90,15 @@ RegExpConstructor::RegExpConstructor(VM& vm, Structure* structure)
 
 void RegExpConstructor::finishCreation(VM& vm, RegExpPrototype* regExpPrototype)
 {
-    Base::finishCreation(vm, 2, vm.propertyNames->RegExp.string(), PropertyAdditionMode::WithoutStructureTransition);
+    Base::finishCreation(vm, 2, Identifiers::RegExpAtom().string(), PropertyAdditionMode::WithoutStructureTransition);
     ASSERT(inherits(info()));
 
-    putDirectWithoutTransition(vm, vm.propertyNames->prototype, regExpPrototype, PropertyAttribute::DontEnum | PropertyAttribute::DontDelete | PropertyAttribute::ReadOnly);
+    putDirectWithoutTransition(vm, Identifiers::prototypeAtom(), regExpPrototype, PropertyAttribute::DontEnum | PropertyAttribute::DontDelete | PropertyAttribute::ReadOnly);
 
     JSGlobalObject* globalObject = regExpPrototype->realm();
 
-    JSC_NATIVE_FUNCTION_WITHOUT_TRANSITION("escape"_s, regExpConstructorEscape, static_cast<unsigned>(PropertyAttribute::DontEnum), 1, ImplementationVisibility::Public);
-
     GetterSetter* speciesGetterSetter = GetterSetter::create(vm, globalObject, JSFunction::create(vm, globalObject, 0, "get [Symbol.species]"_s, globalFuncSpeciesGetter, ImplementationVisibility::Public, SpeciesGetterIntrinsic), nullptr);
-    putDirectNonIndexAccessorWithoutTransition(vm, vm.propertyNames->speciesSymbol, speciesGetterSetter, PropertyAttribute::Accessor | PropertyAttribute::ReadOnly | PropertyAttribute::DontEnum);
+    putDirectNonIndexAccessorWithoutTransition(vm, Identifiers::speciesSymbol(), speciesGetterSetter, PropertyAttribute::Accessor | PropertyAttribute::ReadOnly | PropertyAttribute::DontEnum);
 }
 
 JSC_DEFINE_HOST_FUNCTION(regExpConstructorEscape, (JSGlobalObject* globalObject, CallFrame* callFrame))
@@ -131,8 +130,10 @@ JSC_DEFINE_HOST_FUNCTION(regExpConstructorEscape, (JSGlobalObject* globalObject,
             continue;
         }
 
-        if (StringView("^$\\.*+?()[]{}|/"_s).contains(codePoint)) {
-            builder.append('\\', codePoint);
+        bool isASCIICodePoint = isASCII(codePoint);
+
+        if (isASCIICodePoint && StringView("^$\\.*+?()[]{}|/"_s).contains(static_cast<char16_t>(codePoint))) {
+            builder.append('\\', static_cast<char16_t>(codePoint));
             continue;
         }
 
@@ -156,15 +157,12 @@ JSC_DEFINE_HOST_FUNCTION(regExpConstructorEscape, (JSGlobalObject* globalObject,
             break;
         }
 
-        if (StringView(",-=<>#&!%:;@~'`\""_s).contains(codePoint) || isStrWhiteSpace(codePoint) || U16_IS_SURROGATE(codePoint)) {
+        if ((isASCIICodePoint && StringView(",-=<>#&!%:;@~'`\""_s).contains(static_cast<char16_t>(codePoint)))
+            || (U_IS_BMP(codePoint) && (isStrWhiteSpace(static_cast<char16_t>(codePoint)) || U16_IS_SURROGATE(codePoint)))) {
             if (isLatin1(codePoint))
                 builder.append('\\', 'x', pad('0', 2, toStringWithRadix(codePoint, 16)));
-            else if (U_IS_BMP(codePoint))
+            else
                 builder.append('\\', 'u', pad('0', 4, toStringWithRadix(codePoint, 16)));
-            else {
-                builder.append('\\', 'u', pad('0', 4, toStringWithRadix(U16_LEAD(codePoint), 16)));
-                builder.append('\\', 'u', pad('0', 4, toStringWithRadix(U16_TRAIL(codePoint), 16)));
-            }
             continue;
         }
 
@@ -178,7 +176,7 @@ JSC_DEFINE_HOST_FUNCTION(regExpConstructorEscape, (JSGlobalObject* globalObject,
         throwOutOfMemoryError(globalObject, scope);
         return { };
     }
-    RELEASE_AND_RETURN(scope, JSValue::encode(jsString(vm, builder.toString())));
+    RELEASE_AND_RETURN(scope, JSValue::encode(jsString(vm, WTF::move(builder).toString())));
 }
 
 JSC_DEFINE_CUSTOM_GETTER(regExpConstructorDollar, (JSGlobalObject* globalObject, EncodedJSValue thisValue, PropertyName propertyName))
@@ -276,7 +274,7 @@ JSC_DEFINE_CUSTOM_SETTER(setRegExpConstructorMultiline, (JSGlobalObject* globalO
     return true;
 }
 
-static inline bool NODELETE areLegacyFeaturesEnabled(JSGlobalObject* globalObject, JSValue newTarget)
+NODELETE static inline bool areLegacyFeaturesEnabled(JSGlobalObject* globalObject, JSValue newTarget)
 {
     if (!newTarget)
         return true;
@@ -299,8 +297,11 @@ inline OptionSet<Yarr::Flags> toFlags(JSGlobalObject* globalObject, JSValue flag
     if (flags.isUndefined())
         return { };
     
-    auto result = Yarr::parseFlags(flags.toWTFString(globalObject));
+    auto* string = flags.toString(globalObject);
     RETURN_IF_EXCEPTION(scope, { });
+    auto view = string->view(globalObject);
+    RETURN_IF_EXCEPTION(scope, { });
+    auto result = Yarr::parseFlags(view);
     if (!result) {
         throwSyntaxError(globalObject, scope, "Invalid flags supplied to RegExp constructor."_s);
         return { };
@@ -350,7 +351,7 @@ JSObject* constructRegExp(JSGlobalObject* globalObject, const ArgList& args,  JS
     RETURN_IF_EXCEPTION(scope, nullptr);
 
     if (!newTarget && constructAsRegExp && flagsArg.isUndefined()) {
-        JSValue constructor = patternArg.get(globalObject, vm.propertyNames->constructor);
+        JSValue constructor = patternArg.get(globalObject, Identifiers::constructorAtom());
         RETURN_IF_EXCEPTION(scope, nullptr);
         if (callee == constructor) {
             // We know that patternArg is a object otherwise constructAsRegExp would be false.
@@ -378,10 +379,10 @@ JSObject* constructRegExp(JSGlobalObject* globalObject, const ArgList& args,  JS
     }
 
     if (constructAsRegExp) {
-        JSValue pattern = patternArg.get(globalObject, vm.propertyNames->source);
+        JSValue pattern = patternArg.get(globalObject, Identifiers::sourceAtom());
         RETURN_IF_EXCEPTION(scope, nullptr);
         if (flagsArg.isUndefined()) {
-            flagsArg = patternArg.get(globalObject, vm.propertyNames->flags);
+            flagsArg = patternArg.get(globalObject, Identifiers::flagsAtom());
             RETURN_IF_EXCEPTION(scope, nullptr);
         }
         patternArg = pattern;

@@ -51,19 +51,19 @@ public:
     {
         return adoptRef(*new ScriptedAnimationController(document));
     }
-    ~ScriptedAnimationController();
+    WEBCORE_EXPORT ~ScriptedAnimationController();
     void clearDocumentPointer() { m_document = nullptr; }
 
-    WEBCORE_EXPORT Seconds NODELETE interval() const;
-    WEBCORE_EXPORT OptionSet<ThrottlingReason> NODELETE throttlingReasons() const;
+    NODELETE WEBCORE_EXPORT Seconds interval() const;
+    NODELETE WEBCORE_EXPORT OptionSet<ThrottlingReason> throttlingReasons() const;
 
-    void NODELETE suspend();
+    NODELETE void suspend();
     void resume();
 
     void addThrottlingReason(ThrottlingReason reason) { m_throttlingReasons.add(reason); }
     void removeThrottlingReason(ThrottlingReason reason) { m_throttlingReasons.remove(reason); }
 
-    using CallbackId = int;
+    using CallbackId = unsigned;
     CallbackId registerCallback(Ref<RequestAnimationFrameCallback>&&);
     void cancelCallback(CallbackId);
     void serviceRequestAnimationFrameCallbacks(ReducedResolutionSeconds);
@@ -71,8 +71,8 @@ public:
 private:
     ScriptedAnimationController(Document&);
 
-    Page* NODELETE page() const;
-    Seconds NODELETE preferredScriptedAnimationInterval() const;
+    NODELETE Page* page() const;
+    NODELETE Seconds preferredScriptedAnimationInterval() const;
     bool isThrottledRelativeToPage() const;
     bool shouldRescheduleRequestAnimationFrame(ReducedResolutionSeconds) const;
     void scheduleAnimation();

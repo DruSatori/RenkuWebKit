@@ -39,15 +39,14 @@
 #include "StylePrimitiveNumericTypes+CSSValueCreation.h"
 #include "StylePrimitiveNumericTypes+Serialization.h"
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 static constexpr auto defaultMetric = FontSizeAdjust::Metric::ExHeight;
 
 std::optional<float> FontSizeAdjust::resolvedMetricValue(const Style::ComputedStyle& style) const
 {
     if (m_platform.shouldResolveFromFont())
-        return m_platform.resolve(style.computedFontSize(), style.metricsOfPrimaryFont());
+        return m_platform.resolve(style.usedFontSize(), style.metricsOfPrimaryFont());
     return m_platform.value;
 }
 
@@ -57,10 +56,10 @@ auto CSSValueConversion<FontSizeAdjust>::operator()(BuilderState& state, const C
 {
     if (RefPtr keywordValue = dynamicDowncast<CSSKeywordValue>(value)) {
         switch (auto valueID = keywordValue->valueID(); valueID) {
-        case CSSValueNone:
+        case CSSValueID::None:
             return CSS::Keyword::None { };
 
-        case CSSValueFromFont:
+        case CSSValueID::FromFont:
             // We cannot determine the primary font here, so we defer resolving the
             // aspect value for from-font to when the primary font is created.
             // See FontCascadeFonts::primaryFont().
@@ -86,7 +85,7 @@ auto CSSValueConversion<FontSizeAdjust>::operator()(BuilderState& state, const C
 
     if (RefPtr secondIdentValue = dynamicDowncast<CSSKeywordValue>(pair->second)) {
         switch (secondIdentValue->valueID()) {
-        case CSSValueFromFont:
+        case CSSValueID::FromFont:
             // We cannot determine the primary font here, so we defer resolving the
             // aspect value for from-font to when the primary font is created.
             // See FontCascadeFonts::primaryFont().
@@ -170,5 +169,4 @@ TextStream& operator<<(TextStream& ts, const FontSizeAdjust& value)
     return ts << value.platform();
 }
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

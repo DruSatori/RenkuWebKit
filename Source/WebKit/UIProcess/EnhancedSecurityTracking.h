@@ -49,7 +49,7 @@ public:
     void trackNavigation(const API::Navigation&, bool hasOpenedPage, bool httpFallbackInProgress = false);
 
     bool isEnhancedSecurityEnabled() const { return isEnhancedSecurityEnabledForState(enhancedSecurityState()); }
-    EnhancedSecurity NODELETE enhancedSecurityState() const;
+    NODELETE EnhancedSecurity enhancedSecurityState() const;
     EnhancedSecurityReason enhancedSecurityReason() const { return m_activeReason; }
 
     bool shouldEnableForInsecureResponse(const API::Navigation&, bool hasOpenedPage);
@@ -61,9 +61,9 @@ public:
 private:
     enum class ActivationState : uint8_t { None, Dormant, Active };
 
-    void NODELETE reset();
-    void NODELETE makeDormant();
-    void NODELETE makeActive();
+    NODELETE void reset();
+    NODELETE void makeDormant();
+    NODELETE void makeActive();
 
     void handleBackForwardNavigation(const API::Navigation&);
 

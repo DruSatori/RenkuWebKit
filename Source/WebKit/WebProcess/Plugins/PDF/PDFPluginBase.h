@@ -72,6 +72,7 @@ class FragmentedSharedBuffer;
 class GraphicsContext;
 class Element;
 class HTMLPlugInElement;
+class LocalFrameView;
 class NetscapePlugInStreamLoaderClient;
 class ResourceResponse;
 class Scrollbar;
@@ -92,6 +93,7 @@ class WebKeyboardEvent;
 class WebMouseEvent;
 class WebWheelEvent;
 enum class SelectionEndpoint : bool;
+enum class SelectionExtentAnchor : bool;
 enum class SelectionWasFlipped : bool;
 enum class PDFAccessibilityDisplayModeState : uint8_t;
 enum class PDFPluginDisplayMode : uint8_t;
@@ -119,7 +121,7 @@ struct PDFPluginPasteboardItem {
 struct PDFPluginTextExtractionLink {
     URL url;
     WebCore::CharacterRange rangeInText;
-    WebCore::FloatRect rectInRootView;
+    WebCore::FloatRect rectInMainFrameView;
 };
 
 struct PDFPluginTextExtractionContent {
@@ -261,14 +263,24 @@ public:
             return inverseTransform->mapPoint(value);
     }
 
+    // The view that convertFromPluginToRootView() maps into: the top of the plugin's widget tree,
+    // where Widget::convertToRootView() stops.
+    RefPtr<WebCore::LocalFrameView> rootView() const;
+
+    // Under site isolation, the root view above is this process's local root, not the main frame.
+    // Use these for root view geometry exchanged with the UI process, including Chrome's screen conversions.
+    WebCore::FloatPoint convertFromRootViewToMainFrameView(WebCore::FloatPoint) const;
+    WebCore::FloatRect convertFromRootViewToMainFrameView(WebCore::FloatRect) const;
+    WebCore::FloatPoint convertFromMainFrameViewToRootView(WebCore::FloatPoint) const;
+
     WebCore::IntRect boundsOnScreen() const;
 
     bool showContextMenuAtPoint(const WebCore::IntPoint&);
     WebCore::AXObjectCache* axObjectCache() const;
 
     WebCore::ScrollPosition scrollPositionForTesting() const { return scrollPosition(); }
-    WebCore::Scrollbar* horizontalScrollbar() const override { return m_horizontalScrollbar.get(); }
-    WebCore::Scrollbar* verticalScrollbar() const override { return m_verticalScrollbar.get(); }
+    WebCore::Scrollbar* horizontalScrollbar() const LIFETIME_BOUND override { return m_horizontalScrollbar.get(); }
+    WebCore::Scrollbar* verticalScrollbar() const LIFETIME_BOUND override { return m_verticalScrollbar.get(); }
     void setScrollOffset(const WebCore::ScrollOffset&) final;
 
     virtual void willAttachScrollingNode() { }
@@ -294,7 +306,7 @@ public:
     WebCore::ScrollPosition scrollPosition() const final;
 
 #if PLATFORM(MAC)
-    PDFPluginAnnotation* activeAnnotation() const { return m_activeAnnotation.get(); }
+    PDFPluginAnnotation* activeAnnotation() const LIFETIME_BOUND { return m_activeAnnotation.get(); }
 #endif
 
     enum class IsInPluginCleanup : bool { No, Yes };
@@ -314,6 +326,7 @@ public:
     virtual Vector<WebCore::FloatRect> annotationRectsForTesting() const { return { }; }
     virtual void setTextAnnotationValueForTesting(unsigned pageIndex, unsigned annotationIndex, const String& value) { }
     virtual void setPDFDisplayModeForTesting(const String&) { }
+    virtual Vector<String> contextMenuItemTitlesForTesting(const WebCore::IntPoint&) const { return { }; }
     void registerPDFTest(RefPtr<WebCore::VoidCallback>&&);
 
     void navigateToURL(const URL&, std::optional<WebCore::PlatformMouseEvent>&& = std::nullopt);
@@ -347,9 +360,10 @@ public:
     virtual std::tuple<URL, WebCore::FloatRect, RefPtr<WebCore::TextIndicator>> linkDataAtPoint(WebCore::FloatPoint /* pointInRootView */) { return { }; }
     virtual std::optional<WebCore::FloatRect> highlightRectForTapAtPoint(WebCore::FloatPoint /* pointInRootView */) const { return std::nullopt; }
     virtual CursorContext cursorContext(WebCore::FloatPoint /* pointInRootView */) const { return { }; }
+    virtual bool hasSelectableTextAtPoint(WebCore::FloatPoint /* pointInRootView */) const { return false; }
     virtual void setSelectionRange(WebCore::FloatPoint /* pointInRootView */, WebCore::TextGranularity) { }
     virtual SelectionWasFlipped moveSelectionEndpoint(WebCore::FloatPoint /* pointInRootView */, SelectionEndpoint);
-    virtual SelectionEndpoint extendInitialSelection(WebCore::FloatPoint /* pointInRootView */, WebCore::TextGranularity);
+    virtual SelectionEndpoint extendInitialSelection(WebCore::FloatPoint /* pointInRootView */, WebCore::TextGranularity, SelectionExtentAnchor);
 #if PLATFORM(IOS_FAMILY)
     virtual DocumentEditingContext documentEditingContext(DocumentEditingContextRequest&&) const;
 #endif
@@ -380,7 +394,7 @@ private:
     bool documentFinishedLoading() const { return m_documentFinishedLoading; }
     void ensureDataBufferLength(uint64_t) WTF_REQUIRES_LOCK(m_streamedDataLock);
 
-    bool NODELETE haveStreamedDataForRange(uint64_t offset, size_t count) const WTF_REQUIRES_LOCK(m_streamedDataLock);
+    NODELETE bool haveStreamedDataForRange(uint64_t offset, size_t count) const WTF_REQUIRES_LOCK(m_streamedDataLock);
     // This just checks whether the CFData is large enough; it doesn't know if we filled this range with data.
 
     void insertRangeRequestData(uint64_t offset, const Vector<uint8_t>&);
@@ -401,7 +415,7 @@ protected:
     explicit PDFPluginBase(WebCore::HTMLPlugInElement&);
 
     WebPage* webPage() const;
-    WebCore::Page* NODELETE page() const;
+    NODELETE WebCore::Page* page() const;
 
     virtual void teardown();
 
@@ -443,6 +457,7 @@ protected:
     float deviceScaleFactor() const override;
     bool shouldSuspendScrollAnimations() const final { return false; } // If we return true, ScrollAnimatorMac will keep cycling a timer forever, waiting for a good time to animate.
     void scrollbarStyleChanged(WebCore::ScrollbarStyle, bool forceUpdate) override;
+    std::optional<WebCore::ScrollbarStyle> scrollbarStyleOverride() const final;
 
     WebCore::IntRect convertFromScrollbarToContainingView(const WebCore::Scrollbar&, const WebCore::IntRect& scrollbarRect) const final;
     WebCore::IntRect convertFromContainingViewToScrollbar(const WebCore::Scrollbar&, const WebCore::IntRect& parentRect) const final;
@@ -471,8 +486,8 @@ protected:
     virtual void incrementalLoadingDidFinish() { }
 
 #if ENABLE(PDF_HUD)
-    WebCore::IntRect frameForHUDInRootViewCoordinates() const;
-    bool NODELETE hudEnabled() const;
+    WebCore::IntRect frameForHUDInMainFrameViewCoordinates() const;
+    NODELETE bool hudEnabled() const;
     bool shouldShowHUD() const;
     void updateHUDVisibility();
 #endif
@@ -485,16 +500,16 @@ protected:
 
     String annotationStyle() const;
 
-    static NSString *NODELETE htmlPasteboardType();
-    static NSString *NODELETE rtfPasteboardType();
-    static NSString *NODELETE stringPasteboardType();
-    static NSString *NODELETE urlPasteboardType();
+    NODELETE static NSString *htmlPasteboardType();
+    NODELETE static NSString *rtfPasteboardType();
+    NODELETE static NSString *stringPasteboardType();
+    NODELETE static NSString *urlPasteboardType();
 
 #if PLATFORM(MAC)
     void writeStringToFindPasteboard(const String&) const;
 #endif
 
-    std::optional<WebCore::PageIdentifier> NODELETE pageIdentifier() const;
+    NODELETE std::optional<WebCore::PageIdentifier> pageIdentifier() const;
 
     virtual WebCore::Color pluginBackgroundColor() const;
     void updateFullFramePluginBackgroundColor();

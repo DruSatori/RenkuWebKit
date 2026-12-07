@@ -59,7 +59,7 @@ void FontFace::setErrorState()
 Ref<FontFace> FontFace::create(ScriptExecutionContext& context, const AtomString& family, Source&& source, const Descriptors& descriptors)
 {
     ASSERT(context.cssFontSelector());
-    auto result = adoptRef(*new FontFace(*context.cssFontSelector()));
+    Ref result = adoptRef(*new FontFace(*protect(context.cssFontSelector())));
     result->suspendIfNeeded();
 
 #if COMPILER(GCC) && (CPU(ARM) || CPU(ARM64))
@@ -179,7 +179,7 @@ Ref<FontFace> FontFace::create(ScriptExecutionContext* context, CSSFontFace& fac
 }
 
 FontFace::FontFace(CSSFontSelector& fontSelector)
-    : ActiveDOMObject(fontSelector.scriptExecutionContext())
+    : ActiveDOMObject(protect(fontSelector.scriptExecutionContext()))
     , m_backing(CSSFontFace::create(fontSelector, nullptr, this))
     , m_loadedPromise(makeUniqueRef<LoadedPromise>(*this, &FontFace::loadedPromiseResolve))
 {
@@ -372,22 +372,9 @@ String FontFace::display() const
     return autoAtom();
 }
 
-auto FontFace::status() const -> LoadStatus
+FontFaceLoadStatus FontFace::status() const
 {
-    switch (m_backing->status()) {
-    case CSSFontFace::Status::Pending:
-        return LoadStatus::Unloaded;
-    case CSSFontFace::Status::Loading:
-        return LoadStatus::Loading;
-    case CSSFontFace::Status::TimedOut:
-        return LoadStatus::Error;
-    case CSSFontFace::Status::Success:
-        return LoadStatus::Loaded;
-    case CSSFontFace::Status::Failure:
-        return LoadStatus::Error;
-    }
-    ASSERT_NOT_REACHED();
-    return LoadStatus::Error;
+    return m_backing->fontFaceLoadStatus();
 }
 
 void FontFace::adopt(CSSFontFace& newFace)

@@ -35,8 +35,7 @@
 #include "ColorSerialization.h"
 #include "StylePrimitiveNumericTypes+Conversions.h"
 
-namespace WebCore {
-namespace CSS {
+namespace WebCore::CSS {
 
 using namespace CSS::Literals;
 
@@ -93,8 +92,7 @@ void Serialize<ColorMix>::operator()(StringBuilder& builder, const Serialization
 {
     builder.append("color-mix("_s);
     if (value.colorInterpolationMethod != CSS::defaultInterpolationMethodForColorMix) {
-        builder.append("in "_s);
-        WebCore::serializationForCSS(builder, value.colorInterpolationMethod);
+        serializationForCSS(builder, context, value.colorInterpolationMethod);
         builder.append(", "_s);
     }
 
@@ -163,5 +161,4 @@ IterationStatus CSSValueChildrenVisitor<ColorMix>::operator()(NOESCAPE const Fun
     return IterationStatus::Continue;
 }
 
-} // namespace CSS
-} // namespace WebCore
+} // namespace WebCore::CSS

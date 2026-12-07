@@ -36,7 +36,7 @@ public:
 
     ~SVGVisitedRendererTracking() = default;
 
-    bool isEmpty() const { return m_visitedRenderers.isEmptyIgnoringNullReferences(); }
+    bool isEmpty() const { return m_visitedRenderers.computeIsEmpty(); }
     bool isVisiting(const RenderElement& renderer) { return m_visitedRenderers.contains(renderer); }
 
     class Scope {
@@ -50,8 +50,8 @@ public:
 
         ~Scope()
         {
-            if (m_renderer)
-                m_tracking.removeUnique(*m_renderer);
+            if (CheckedPtr renderer = m_renderer)
+                m_tracking.removeUnique(*renderer);
         }
 
     private:

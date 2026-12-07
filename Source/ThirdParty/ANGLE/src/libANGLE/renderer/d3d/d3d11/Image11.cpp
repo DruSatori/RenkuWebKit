@@ -26,6 +26,20 @@
 
 namespace rx
 {
+namespace
+{
+[[maybe_unused]] bool BoxFits(const gl::Box &box, const Image11 *image)
+{
+    if (!image)
+    {
+        return false;
+    }
+    return (box.x >= 0) && (box.y >= 0) && (box.z >= 0) && (box.width >= 0) && (box.height >= 0) &&
+           (box.depth >= 0) && (box.x <= image->getWidth()) && (box.y <= image->getHeight()) &&
+           (box.z <= image->getDepth()) && (box.width <= image->getWidth() - box.x) &&
+           (box.height <= image->getHeight() - box.y) && (box.depth <= image->getDepth() - box.z);
+}
+}  // anonymous namespace
 
 Image11::Image11(Renderer11 *renderer)
     : mRenderer(renderer),
@@ -87,6 +101,10 @@ angle::Result Image11::CopyImage(const gl::Context *context,
                                  bool unpackUnmultiplyAlpha,
                                  const Renderer11DeviceCaps &rendererCaps)
 {
+    const gl::Box destBox(destOffset.x, destOffset.y, destOffset.z, sourceBox.width,
+                          sourceBox.height, sourceBox.depth);
+    ASSERT(BoxFits(sourceBox, source) && BoxFits(destBox, dest));
+
     D3D11_MAPPED_SUBRESOURCE destMapped;
     ANGLE_TRY(dest->map(context, D3D11_MAP_WRITE, &destMapped));
     d3d11::ScopedUnmapper<Image11> destRAII(dest);
@@ -280,6 +298,7 @@ angle::Result Image11::loadData(const gl::Context *context,
                                 const void *input,
                                 bool applySkipImages)
 {
+    ASSERT(BoxFits(area, this));
     Context11 *context11 = GetImplAs<Context11>(context);
 
     const gl::InternalFormat &formatInfo = gl::GetSizedInternalFormatInfo(mInternalFormat);
@@ -299,7 +318,9 @@ angle::Result Image11::loadData(const gl::Context *context,
     LoadImageFunction loadFunction = d3dFormatInfo.getLoadFunctions()(type).loadFunction;
 
     D3D11_MAPPED_SUBRESOURCE mappedImage;
-    ANGLE_TRY(map(context, D3D11_MAP_WRITE, &mappedImage));
+    // Map as read-write to prevent the driver from discarding the manual zero-initialization on
+    // unwritten pixels.
+    ANGLE_TRY(map(context, D3D11_MAP_READ_WRITE, &mappedImage));
 
     uint8_t *offsetMappedData =
         (ANGLE_UNSAFE_TODO(static_cast<uint8_t *>(mappedImage.pData) +
@@ -319,6 +340,7 @@ angle::Result Image11::loadCompressedData(const gl::Context *context,
                                           const gl::Box &area,
                                           const void *input)
 {
+    ASSERT(BoxFits(area, this));
     Context11 *context11 = GetImplAs<Context11>(context);
 
     const gl::InternalFormat &formatInfo = gl::GetSizedInternalFormatInfo(mInternalFormat);
@@ -343,7 +365,8 @@ angle::Result Image11::loadCompressedData(const gl::Context *context,
         d3dFormatInfo.getLoadFunctions()(GL_UNSIGNED_BYTE).loadFunction;
 
     D3D11_MAPPED_SUBRESOURCE mappedImage;
-    ANGLE_TRY(map(context, D3D11_MAP_WRITE, &mappedImage));
+    // Map as read-write to preserve zero-initialization on unwritten blocks.
+    ANGLE_TRY(map(context, D3D11_MAP_READ_WRITE, &mappedImage));
 
     uint8_t *offsetMappedData = ANGLE_UNSAFE_TODO(
         static_cast<uint8_t *>(mappedImage.pData) +
@@ -356,6 +379,52 @@ angle::Result Image11::loadCompressedData(const gl::Context *context,
 
     unmap();
 
+    return angle::Result::Continue;
+}
+
+angle::Result Image11::initializeContents(const gl::Context *context)
+{
+    const d3d11::Format &formatInfo =
+        d3d11::Format::Get(mInternalFormat, mRenderer->getRenderer11DeviceCaps());
+
+    D3D11_MAPPED_SUBRESOURCE mappedImage;
+    ANGLE_TRY(map(context, D3D11_MAP_WRITE, &mappedImage));
+
+    if (formatInfo.dataInitializerFunction != nullptr)
+    {
+        formatInfo.dataInitializerFunction(mWidth, mHeight, mDepth,
+                                           static_cast<uint8_t *>(mappedImage.pData),
+                                           mappedImage.RowPitch, mappedImage.DepthPitch);
+    }
+    else
+    {
+        const d3d11::DXGIFormatSize &dxgiFormatInfo = d3d11::GetDXGIFormatSizeInfo(mDXGIFormat);
+        GLuint outputBlockWidth                     = dxgiFormatInfo.blockWidth;
+        GLuint outputBlockHeight                    = dxgiFormatInfo.blockHeight;
+        GLuint outputPixelSize                      = dxgiFormatInfo.pixelBytes;
+
+        GLuint numBlocksWide = (mWidth + outputBlockWidth - 1) / outputBlockWidth;
+        GLuint blockHeight   = (mHeight + outputBlockHeight - 1) / outputBlockHeight;
+        size_t rowBytes      = numBlocksWide * outputPixelSize;
+
+        for (GLsizei z = 0; z < mDepth; ++z)
+        {
+            uint8_t *sliceData = ANGLE_UNSAFE_BUFFERS(static_cast<uint8_t *>(mappedImage.pData) +
+                                                      z * mappedImage.DepthPitch);
+            for (size_t y = 0; y < blockHeight; ++y)
+            {
+                uint8_t *rowData = ANGLE_UNSAFE_BUFFERS(sliceData + y * mappedImage.RowPitch);
+                size_t bytesToClear =
+                    std::min<size_t>(rowBytes, static_cast<size_t>(mappedImage.RowPitch));
+                angle::Span<uint8_t> clearSpan =
+                    ANGLE_UNSAFE_BUFFERS(angle::Span<uint8_t>(rowData, bytesToClear));
+                std::fill(clearSpan.begin(), clearSpan.end(), static_cast<uint8_t>(0));
+            }
+        }
+    }
+
+    unmap();
+    mDirty = true;
     return angle::Result::Continue;
 }
 
@@ -372,8 +441,12 @@ angle::Result Image11::copyFromTexStorage(const gl::Context *context,
     ANGLE_TRY(storage11->getSubresourceIndex(context, imageIndex, &subresourceIndex));
 
     gl::Box sourceBox(0, 0, 0, mWidth, mHeight, mDepth);
-    return copyWithoutConversion(context, gl::Offset(), sourceBox, *textureHelper,
-                                 subresourceIndex);
+    ANGLE_TRY(
+        copyWithoutConversion(context, gl::Offset(), sourceBox, *textureHelper, subresourceIndex));
+
+    disassociateStorage();
+
+    return angle::Result::Continue;
 }
 
 angle::Result Image11::copyFromFramebuffer(const gl::Context *context,
@@ -381,6 +454,10 @@ angle::Result Image11::copyFromFramebuffer(const gl::Context *context,
                                            const gl::Rectangle &sourceArea,
                                            const gl::Framebuffer *sourceFBO)
 {
+    const gl::Box destBox(destOffset.x, destOffset.y, destOffset.z, sourceArea.width,
+                          sourceArea.height, 1);
+    ASSERT(BoxFits(destBox, this));
+
     Context11 *context11 = GetImplAs<Context11>(context);
 
     const gl::FramebufferAttachment *srcAttachment = sourceFBO->getReadColorAttachment();
@@ -397,7 +474,10 @@ angle::Result Image11::copyFromFramebuffer(const gl::Context *context,
     TextureHelper11 textureHelper  = rt11->getTexture();
     unsigned int sourceSubResource = rt11->getSubresourceIndex();
 
+    // Packed YUV render targets (Y410) share the internal format of their RGBA view alias but keep
+    // a DXGI format that CopySubresourceRegion can't convert, so they take the conversion path.
     if (d3d11Format.texFormat == mDXGIFormat && sourceInternalFormat == mInternalFormat &&
+        !d3d11::IsPackedYUVFormat(textureHelper.getFormat()) &&
         textureHelper.is3D() == (mType == gl::TextureType::_3D))
     {
         const int z = textureHelper.is3D() ? srcAttachment->layer() : 0;
@@ -409,7 +489,9 @@ angle::Result Image11::copyFromFramebuffer(const gl::Context *context,
     // This format requires conversion, so we must copy the texture to staging and manually convert
     // via readPixels
     D3D11_MAPPED_SUBRESOURCE mappedImage;
-    ANGLE_TRY(map(context, D3D11_MAP_WRITE, &mappedImage));
+    // Map as read-write to preserve zero-initialization on unwritten pixels.
+    ANGLE_TRY(map(context, D3D11_MAP_READ_WRITE, &mappedImage));
+    d3d11::ScopedUnmapper<Image11> unmapper(this);
 
     // determine the offset coordinate into the destination buffer
     const auto &dxgiFormatInfo = d3d11::GetDXGIFormatSizeInfo(mDXGIFormat);
@@ -423,45 +505,38 @@ angle::Result Image11::copyFromFramebuffer(const gl::Context *context,
     const auto &destD3D11Format =
         d3d11::Format::Get(mInternalFormat, mRenderer->getRenderer11DeviceCaps());
 
-    auto loadFunction    = destD3D11Format.getLoadFunctions()(destFormatInfo.type);
-    angle::Result result = angle::Result::Continue;
+    auto loadFunction = destD3D11Format.getLoadFunctions()(destFormatInfo.type);
     if (loadFunction.requiresConversion)
     {
-        size_t bufferSize = destFormatInfo.pixelBytes * sourceArea.width * sourceArea.height;
+        size_t bufferSize =
+            static_cast<size_t>(destFormatInfo.pixelBytes) * sourceArea.width * sourceArea.height;
         angle::MemoryBuffer *memoryBuffer = nullptr;
-        if (context->getScratchBuffer(bufferSize, &memoryBuffer))
-        {
-            // Initialize the buffer to 0. readFromAttachment will not write to any out-of-bounds
-            // pixels from the source framebuffer.
-            memoryBuffer->fill(0);
+        ANGLE_CHECK_GL_ALLOC(context11, context->getScratchBuffer(bufferSize, &memoryBuffer));
 
-            GLuint memoryBufferRowPitch = destFormatInfo.pixelBytes * sourceArea.width;
+        // Initialize the buffer to 0. readFromAttachment will not write to any out-of-bounds
+        // pixels from the source framebuffer.
+        memoryBuffer->fill(0);
 
-            result = mRenderer->readFromAttachment(
-                context, *srcAttachment, sourceArea, destFormatInfo.format, destFormatInfo.type,
-                memoryBufferRowPitch, gl::PixelPackState(), memoryBuffer->data());
+        GLuint memoryBufferRowPitch = destFormatInfo.pixelBytes * sourceArea.width;
 
-            loadFunction.loadFunction(context11->getImageLoadContext(), sourceArea.width,
-                                      sourceArea.height, 1, memoryBuffer->data(),
-                                      memoryBufferRowPitch, 0, dataOffset, mappedImage.RowPitch,
-                                      mappedImage.DepthPitch);
-        }
-        else
-        {
-            result = angle::Result::Stop;
-        }
+        ANGLE_TRY(mRenderer->readFromAttachment(
+            context, *srcAttachment, sourceArea, destFormatInfo.format, destFormatInfo.type,
+            memoryBufferRowPitch, gl::PixelPackState(), memoryBuffer->data()));
+
+        loadFunction.loadFunction(context11->getImageLoadContext(), sourceArea.width,
+                                  sourceArea.height, 1, memoryBuffer->data(), memoryBufferRowPitch,
+                                  0, dataOffset, mappedImage.RowPitch, mappedImage.DepthPitch);
     }
     else
     {
-        result = mRenderer->readFromAttachment(
+        ANGLE_TRY(mRenderer->readFromAttachment(
             context, *srcAttachment, sourceArea, destFormatInfo.format, destFormatInfo.type,
-            mappedImage.RowPitch, gl::PixelPackState(), dataOffset);
+            mappedImage.RowPitch, gl::PixelPackState(), dataOffset));
     }
 
-    unmap();
     mDirty = true;
 
-    return result;
+    return angle::Result::Continue;
 }
 
 angle::Result Image11::copyWithoutConversion(const gl::Context *context,
@@ -556,9 +631,10 @@ angle::Result Image11::createStagingTexture(const gl::Context *context)
     int lodOffset  = 1;
     GLsizei width  = mWidth;
     GLsizei height = mHeight;
+    GLsizei depth  = mDepth;
 
     // adjust size if needed for compressed textures
-    d3d11::MakeValidSize(false, dxgiFormat, &width, &height, &lodOffset);
+    d3d11::MakeValidSize(false, dxgiFormat, mType, width, height, depth, lodOffset);
 
     Context11 *context11 = GetImplAs<Context11>(context);
 
@@ -569,7 +645,7 @@ angle::Result Image11::createStagingTexture(const gl::Context *context)
             D3D11_TEXTURE3D_DESC desc;
             desc.Width          = width;
             desc.Height         = height;
-            desc.Depth          = mDepth;
+            desc.Depth          = depth;
             desc.MipLevels      = lodOffset + 1;
             desc.Format         = dxgiFormat;
             desc.Usage          = D3D11_USAGE_STAGING;
@@ -582,7 +658,7 @@ angle::Result Image11::createStagingTexture(const gl::Context *context)
                 gl::TexLevelArray<D3D11_SUBRESOURCE_DATA> initialData;
                 ANGLE_TRY(d3d11::GenerateInitialTextureData(
                     context, mInternalFormat, mRenderer->getRenderer11DeviceCaps(), width, height,
-                    mDepth, lodOffset + 1, &initialData));
+                    depth, lodOffset + 1, &initialData));
 
                 ANGLE_TRY(mRenderer->allocateTexture(context11, desc, formatInfo,
                                                      initialData.data(), &mStagingTexture));

@@ -38,6 +38,7 @@
 #import "DOMNodeInternal.h"
 #import "DOMRangeInternal.h"
 #import "LegacyHistoryItemClient.h"
+#import <WebCore/CookieStorageSession.h>
 #import "LegacySocketProvider.h"
 #import "LegacyWebPageDebuggable.h"
 #import "LegacyWebPageInspectorController.h"
@@ -142,6 +143,7 @@
 #import <WebCore/CSSStyleProperties.h>
 #import <WebCore/CacheStorageProvider.h>
 #import <WebCore/Chrome.h>
+#import <WebCore/ColorAppearance.h>
 #import <WebCore/ColorMac.h>
 #import <WebCore/ColorSerialization.h>
 #import <WebCore/CookieJar.h>
@@ -149,6 +151,7 @@
 #import <WebCore/DeprecatedGlobalSettings.h>
 #import <WebCore/DictationAlternative.h>
 #import <WebCore/DictionaryLookup.h>
+#import <WebCore/DisplayRefreshMonitorFactory.h>
 #import <WebCore/DisplayRefreshMonitorManager.h>
 #import <WebCore/Document.h>
 #import <WebCore/DocumentFullscreen.h>
@@ -203,7 +206,6 @@
 #import <WebCore/MemoryRelease.h>
 #import <WebCore/MutableStyleProperties.h>
 #import <WebCore/NativeImage.h>
-#import <WebCore/NetworkStorageSession.h>
 #import <WebCore/NodeDocument.h>
 #import <WebCore/NodeList.h>
 #import <WebCore/Notification.h>
@@ -276,12 +278,14 @@
 #import <wtf/Assertions.h>
 #import <wtf/Atomics.h>
 #import <wtf/BlockPtr.h>
+#import <wtf/Borrow.h>
 #import <wtf/FileSystem.h>
 #import <wtf/HashTraits.h>
 #import <wtf/Language.h>
 #import <wtf/LogInitialization.h>
 #import <wtf/MainThread.h>
 #import <wtf/MathExtras.h>
+#import <wtf/ObjCRuntimeExtras.h>
 #import <wtf/ProcessPrivilege.h>
 #import <wtf/RAMSize.h>
 #import <wtf/RefPtr.h>
@@ -293,6 +297,7 @@
 #import <wtf/WeakObjCPtr.h>
 #import <wtf/WorkQueue.h>
 #import <wtf/cocoa/RuntimeApplicationChecksCocoa.h>
+#import <wtf/cocoa/TypeCastsCocoa.h>
 #import <wtf/cocoa/VectorCocoa.h>
 #import <wtf/spi/darwin/ReasonSPI.h>
 #import <wtf/spi/darwin/dyldSPI.h>
@@ -605,7 +610,7 @@ static Class s_pdfViewClass;
     __unsafe_unretained id _target;
     __unsafe_unretained id _defaultTarget;
 #if PLATFORM(IOS_FAMILY)
-    _WebSafeAsyncForwarder *_asyncForwarder;
+    RetainPtr<_WebSafeAsyncForwarder> _asyncForwarder;
 #endif
 }
 - (instancetype)initWithTarget:(id)target defaultTarget:(id)defaultTarget;
@@ -616,7 +621,7 @@ static Class s_pdfViewClass;
 @end
 
 #if ENABLE(DRAG_SUPPORT)
-static OptionSet<WebCore::DragDestinationAction> NODELETE coreDragDestinationActionMask(WebDragDestinationAction actionMask)
+NODELETE static OptionSet<WebCore::DragDestinationAction> coreDragDestinationActionMask(WebDragDestinationAction actionMask)
 {
     OptionSet<WebCore::DragDestinationAction> result;
     if (actionMask & WebDragDestinationActionDHTML)
@@ -637,7 +642,7 @@ typedef NS_OPTIONS(NSUInteger, _UIDragOperation) {
 };
 #endif
 
-OptionSet<WebCore::DragOperation> NODELETE coreDragOperationMask(CocoaDragOperation operation)
+NODELETE OptionSet<WebCore::DragOperation> coreDragOperationMask(CocoaDragOperation operation)
 {
     OptionSet<WebCore::DragOperation> result;
 
@@ -665,7 +670,7 @@ OptionSet<WebCore::DragOperation> NODELETE coreDragOperationMask(CocoaDragOperat
 }
 
 #if USE(APPKIT)
-static NSDragOperation NODELETE kit(std::optional<WebCore::DragOperation> dragOperation)
+NODELETE static NSDragOperation kit(std::optional<WebCore::DragOperation> dragOperation)
 {
     if (!dragOperation)
         return NSDragOperationNone;
@@ -714,7 +719,7 @@ static _UIDragOperation kit(std::optional<WebCore::DragOperation> dragOperation)
 }
 #endif // USE(APPKIT)
 
-WebDragSourceAction NODELETE kit(std::optional<WebCore::DragSourceAction> action)
+NODELETE WebDragSourceAction kit(std::optional<WebCore::DragSourceAction> action)
 {
     if (!action)
         return WebDragSourceActionNone;
@@ -745,7 +750,7 @@ WebDragSourceAction NODELETE kit(std::optional<WebCore::DragSourceAction> action
 }
 #endif // ENABLE(DRAG_SUPPORT)
 
-WebCore::FindOptions NODELETE coreOptions(WebFindOptions options)
+NODELETE WebCore::FindOptions coreOptions(WebFindOptions options)
 {
     WebCore::FindOptions findOptions;
     if (options & WebFindOptionsCaseInsensitive)
@@ -763,7 +768,7 @@ WebCore::FindOptions NODELETE coreOptions(WebFindOptions options)
     return findOptions;
 }
 
-OptionSet<WebCore::LayoutMilestone> NODELETE coreLayoutMilestones(WebLayoutMilestones milestones)
+NODELETE OptionSet<WebCore::LayoutMilestone> coreLayoutMilestones(WebLayoutMilestones milestones)
 {
     OptionSet<WebCore::LayoutMilestone> layoutMilestone;
     if (milestones & WebDidFirstLayout)
@@ -775,14 +780,14 @@ OptionSet<WebCore::LayoutMilestone> NODELETE coreLayoutMilestones(WebLayoutMiles
     return layoutMilestone;
 }
 
-WebLayoutMilestones NODELETE kitLayoutMilestones(OptionSet<WebCore::LayoutMilestone> milestones)
+NODELETE WebLayoutMilestones kitLayoutMilestones(OptionSet<WebCore::LayoutMilestone> milestones)
 {
     return (milestones & WebCore::LayoutMilestone::DidFirstLayout ? WebDidFirstLayout : 0)
         | (milestones & WebCore::LayoutMilestone::DidFirstVisuallyNonEmptyLayout ? WebDidFirstVisuallyNonEmptyLayout : 0)
         | (milestones & WebCore::LayoutMilestone::DidHitRelevantRepaintedObjectsAreaThreshold ? WebDidHitRelevantRepaintedObjectsAreaThreshold : 0);
 }
 
-static WebPageVisibilityState NODELETE kit(WebCore::VisibilityState visibilityState)
+NODELETE static WebPageVisibilityState kit(WebCore::VisibilityState visibilityState)
 {
     switch (visibilityState) {
     case WebCore::VisibilityState::Visible:
@@ -795,7 +800,7 @@ static WebPageVisibilityState NODELETE kit(WebCore::VisibilityState visibilitySt
     return WebPageVisibilityStateVisible;
 }
 
-static WebCore::StorageBlockingPolicy NODELETE core(WebStorageBlockingPolicy storageBlockingPolicy)
+NODELETE static WebCore::StorageBlockingPolicy core(WebStorageBlockingPolicy storageBlockingPolicy)
 {
     switch (storageBlockingPolicy) {
     case WebAllowAllStorage:
@@ -828,28 +833,77 @@ static bool isLockdownModeEnabled()
 
 #if PLATFORM(IOS_FAMILY) && ENABLE(DRAG_SUPPORT)
 
-@implementation WebUITextIndicatorData
+@implementation WebUITextIndicatorData {
+    RetainPtr<UIImage> _dataInteractionImage;
+    RetainPtr<NSArray<NSValue *>> _textRectsInBoundingRectCoordinates;
+    RetainPtr<UIImage> _contentImageWithHighlight;
+    RetainPtr<UIImage> _contentImageWithoutSelection;
+    RetainPtr<UIImage> _contentImage;
+    RetainPtr<UIColor> _estimatedBackgroundColor;
+}
 
-@synthesize dataInteractionImage = _dataInteractionImage;
 @synthesize selectionRectInRootViewCoordinates = _selectionRectInRootViewCoordinates;
 @synthesize textBoundingRectInRootViewCoordinates = _textBoundingRectInRootViewCoordinates;
-@synthesize textRectsInBoundingRectCoordinates = _textRectsInBoundingRectCoordinates;
-@synthesize contentImageWithHighlight = _contentImageWithHighlight;
-@synthesize contentImageWithoutSelection = _contentImageWithoutSelection;
 @synthesize contentImageWithoutSelectionRectInRootViewCoordinates = _contentImageWithoutSelectionRectInRootViewCoordinates;
-@synthesize contentImage = _contentImage;
-@synthesize estimatedBackgroundColor = _estimatedBackgroundColor;
 
-- (void)dealloc
+- (UIImage *)dataInteractionImage
 {
-    [_dataInteractionImage release];
-    [_textRectsInBoundingRectCoordinates release];
-    [_contentImageWithHighlight release];
-    [_contentImageWithoutSelection release];
-    [_contentImage release];
-    [_estimatedBackgroundColor release];
+    return _dataInteractionImage.get();
+}
 
-    [super dealloc];
+- (void)setDataInteractionImage:(UIImage *)dataInteractionImage
+{
+    _dataInteractionImage = dataInteractionImage;
+}
+
+- (NSArray<NSValue *> *)textRectsInBoundingRectCoordinates
+{
+    return _textRectsInBoundingRectCoordinates.get();
+}
+
+- (void)setTextRectsInBoundingRectCoordinates:(NSArray<NSValue *> *)textRectsInBoundingRectCoordinates
+{
+    _textRectsInBoundingRectCoordinates = textRectsInBoundingRectCoordinates;
+}
+
+- (UIImage *)contentImageWithHighlight
+{
+    return _contentImageWithHighlight.get();
+}
+
+- (void)setContentImageWithHighlight:(UIImage *)contentImageWithHighlight
+{
+    _contentImageWithHighlight = contentImageWithHighlight;
+}
+
+- (UIImage *)contentImageWithoutSelection
+{
+    return _contentImageWithoutSelection.get();
+}
+
+- (void)setContentImageWithoutSelection:(UIImage *)contentImageWithoutSelection
+{
+    _contentImageWithoutSelection = contentImageWithoutSelection;
+}
+
+- (UIImage *)contentImage
+{
+    return _contentImage.get();
+}
+
+- (void)setContentImage:(UIImage *)contentImage
+{
+    _contentImage = contentImage;
+}
+
+- (UIColor *)estimatedBackgroundColor
+{
+    return _estimatedBackgroundColor.get();
+}
+
+- (void)setEstimatedBackgroundColor:(UIColor *)estimatedBackgroundColor
+{
+    _estimatedBackgroundColor = estimatedBackgroundColor;
 }
 
 @end
@@ -861,26 +915,25 @@ static bool isLockdownModeEnabled()
     if (!(self = [super init]))
         return nil;
 
-    _dataInteractionImage = [PAL::allocUIImageInstance() initWithCGImage:image scale:scale orientation:UIImageOrientationDownMirrored];
-    _selectionRectInRootViewCoordinates = indicator->selectionRectInRootViewCoordinates();
+    _dataInteractionImage = adoptNS([PAL::allocUIImageInstance() initWithCGImage:image scale:scale orientation:UIImageOrientationDownMirrored]);
+    _selectionRectInRootViewCoordinates = indicator->selectionRectInMainFrameViewCoordinates();
     _textBoundingRectInRootViewCoordinates = indicator->textBoundingRectInRootViewCoordinates();
-    _textRectsInBoundingRectCoordinates = createNSArray(indicator->textRectsInBoundingRectCoordinates()).leakRef();
+    _textRectsInBoundingRectCoordinates = createNSArray(indicator->textRectsInBoundingRectCoordinates());
     _contentImageScaleFactor = indicator->contentImageScaleFactor();
     if (indicator->contentImageWithHighlight())
-        _contentImageWithHighlight = [PAL::allocUIImageInstance() initWithCGImage:indicator->contentImageWithHighlight()->nativeImage()->platformImage().get() scale:scale orientation:UIImageOrientationDownMirrored];
+        _contentImageWithHighlight = adoptNS([PAL::allocUIImageInstance() initWithCGImage:protect(indicator->contentImageWithHighlight())->platformImage().get() scale:scale orientation:UIImageOrientationDownMirrored]);
     if (indicator->contentImage())
-        _contentImage = [PAL::allocUIImageInstance() initWithCGImage:indicator->contentImage()->nativeImage()->platformImage().get() scale:scale orientation:UIImageOrientationUp];
+        _contentImage = adoptNS([PAL::allocUIImageInstance() initWithCGImage:protect(indicator->contentImage())->platformImage().get() scale:scale orientation:UIImageOrientationUp]);
 
     if (indicator->contentImageWithoutSelection()) {
-        auto nativeImage = indicator->contentImageWithoutSelection()->nativeImage();
-        if (nativeImage) {
-            _contentImageWithoutSelection = [PAL::allocUIImageInstance() initWithCGImage:nativeImage->platformImage().get() scale:scale orientation:UIImageOrientationUp];
+        if (RefPtr nativeImage = indicator->contentImageWithoutSelection()) {
+            _contentImageWithoutSelection = adoptNS([PAL::allocUIImageInstance() initWithCGImage:nativeImage->platformImage().get() scale:scale orientation:UIImageOrientationUp]);
             _contentImageWithoutSelectionRectInRootViewCoordinates = indicator->contentImageWithoutSelectionRectInRootViewCoordinates();
         }
     }
 
     if (indicator->options().contains(WebCore::TextIndicatorOption::ComputeEstimatedBackgroundColor))
-        _estimatedBackgroundColor = cocoaColor(indicator->estimatedBackgroundColor()).leakRef();
+        _estimatedBackgroundColor = cocoaColor(indicator->estimatedBackgroundColor());
 
     return self;
 }
@@ -890,7 +943,7 @@ static bool isLockdownModeEnabled()
     if (!(self = [super init]))
         return nil;
 
-    _dataInteractionImage = [PAL::allocUIImageInstance() initWithCGImage:image scale:scale orientation:UIImageOrientationDownMirrored];
+    _dataInteractionImage = adoptNS([PAL::allocUIImageInstance() initWithCGImage:image scale:scale orientation:UIImageOrientationDownMirrored]);
 
     return self;
 }
@@ -901,28 +954,28 @@ static bool isLockdownModeEnabled()
 @end
 #endif
 
-NSString *WebElementDOMNodeKey =            @"WebElementDOMNode";
-NSString *WebElementFrameKey =              @"WebElementFrame";
-NSString *WebElementImageKey =              @"WebElementImage";
-NSString *WebElementImageAltStringKey =     @"WebElementImageAltString";
-NSString *WebElementImageRectKey =          @"WebElementImageRect";
-NSString *WebElementImageURLKey =           @"WebElementImageURL";
-NSString *WebElementIsSelectedKey =         @"WebElementIsSelected";
-NSString *WebElementLinkLabelKey =          @"WebElementLinkLabel";
-NSString *WebElementLinkTargetFrameKey =    @"WebElementTargetFrame";
-NSString *WebElementLinkTitleKey =          @"WebElementLinkTitle";
-NSString *WebElementLinkURLKey =            @"WebElementLinkURL";
-NSString *WebElementMediaURLKey =           @"WebElementMediaURL";
-NSString *WebElementSpellingToolTipKey =    @"WebElementSpellingToolTip";
-NSString *WebElementTitleKey =              @"WebElementTitle";
-NSString *WebElementLinkIsLiveKey =         @"WebElementLinkIsLive";
-NSString *WebElementIsInScrollBarKey =      @"WebElementIsInScrollBar";
-NSString *WebElementIsContentEditableKey =  @"WebElementIsContentEditableKey";
+NSString * const WebElementDOMNodeKey =            @"WebElementDOMNode";
+NSString * const WebElementFrameKey =              @"WebElementFrame";
+NSString * const WebElementImageKey =              @"WebElementImage";
+NSString * const WebElementImageAltStringKey =     @"WebElementImageAltString";
+NSString * const WebElementImageRectKey =          @"WebElementImageRect";
+NSString * const WebElementImageURLKey =           @"WebElementImageURL";
+NSString * const WebElementIsSelectedKey =         @"WebElementIsSelected";
+NSString * const WebElementLinkLabelKey =          @"WebElementLinkLabel";
+NSString * const WebElementLinkTargetFrameKey =    @"WebElementTargetFrame";
+NSString * const WebElementLinkTitleKey =          @"WebElementLinkTitle";
+NSString * const WebElementLinkURLKey =            @"WebElementLinkURL";
+NSString * const WebElementMediaURLKey =           @"WebElementMediaURL";
+NSString * const WebElementSpellingToolTipKey =    @"WebElementSpellingToolTip";
+NSString * const WebElementTitleKey =              @"WebElementTitle";
+NSString * const WebElementLinkIsLiveKey =         @"WebElementLinkIsLive";
+NSString * const WebElementIsInScrollBarKey =      @"WebElementIsInScrollBar";
+NSString * const WebElementIsContentEditableKey =  @"WebElementIsContentEditableKey";
 
-NSString *WebViewProgressStartedNotification =          @"WebProgressStartedNotification";
-NSString *WebViewProgressEstimateChangedNotification =  @"WebProgressEstimateChangedNotification";
+NSString * const WebViewProgressStartedNotification =          @"WebProgressStartedNotification";
+NSString * const WebViewProgressEstimateChangedNotification =  @"WebProgressEstimateChangedNotification";
 #if !PLATFORM(IOS_FAMILY)
-NSString *WebViewProgressFinishedNotification =         @"WebProgressFinishedNotification";
+NSString * const WebViewProgressFinishedNotification =         @"WebProgressFinishedNotification";
 #else
 NSString * const WebViewProgressEstimatedProgressKey = @"WebProgressEstimatedProgressKey";
 NSString * const WebViewProgressBackgroundColorKey =   @"WebProgressBackgroundColorKey";
@@ -938,21 +991,21 @@ enum { WebViewVersion = 4 };
 
 #define timedLayoutSize 4096
 
-static RetainPtr<NSMutableSet>& NODELETE schemesWithRepresentationsSet()
+NODELETE static RetainPtr<NSMutableSet>& schemesWithRepresentationsSet()
 {
     static NeverDestroyed<RetainPtr<NSMutableSet>> schemesWithRepresentationsSet;
     return schemesWithRepresentationsSet;
 }
 
 #if !PLATFORM(IOS_FAMILY)
-NSString *_WebCanGoBackKey =            @"canGoBack";
-NSString *_WebCanGoForwardKey =         @"canGoForward";
-NSString *_WebEstimatedProgressKey =    @"estimatedProgress";
-NSString *_WebIsLoadingKey =            @"isLoading";
-NSString *_WebMainFrameIconKey =        @"mainFrameIcon";
-NSString *_WebMainFrameTitleKey =       @"mainFrameTitle";
-NSString *_WebMainFrameURLKey =         @"mainFrameURL";
-NSString *_WebMainFrameDocumentKey =    @"mainFrameDocument";
+NSString * const _WebCanGoBackKey =            @"canGoBack";
+NSString * const _WebCanGoForwardKey =         @"canGoForward";
+NSString * const _WebEstimatedProgressKey =    @"estimatedProgress";
+NSString * const _WebIsLoadingKey =            @"isLoading";
+NSString * const _WebMainFrameIconKey =        @"mainFrameIcon";
+NSString * const _WebMainFrameTitleKey =       @"mainFrameTitle";
+NSString * const _WebMainFrameURLKey =         @"mainFrameURL";
+NSString * const _WebMainFrameDocumentKey =    @"mainFrameDocument";
 #endif
 
 #if PLATFORM(IOS_FAMILY)
@@ -960,7 +1013,7 @@ NSString *WebQuickLookFileNameKey = @"WebQuickLookFileNameKey";
 NSString *WebQuickLookUTIKey      = @"WebQuickLookUTIKey";
 #endif
 
-NSString *_WebViewDidStartAcceleratedCompositingNotification = @"_WebViewDidStartAcceleratedCompositing";
+NSString * const _WebViewDidStartAcceleratedCompositingNotification = @"_WebViewDidStartAcceleratedCompositing";
 NSString * const WebViewWillCloseNotification = @"WebViewWillCloseNotification";
 
 @interface WebProgressItem : NSObject
@@ -996,7 +1049,7 @@ enum class WebListType {
 @interface WebTextListTouchBarViewController : NSViewController {
 @private
     WebListType _currentListType;
-    WebView *_webView;
+    __weak WebView *_webView;
 }
 
 @property (nonatomic) WebListType currentListType;
@@ -1044,13 +1097,12 @@ ALLOW_DEPRECATED_DECLARATIONS_END
 
 - (void)_selectList:(id)sender
 {
-    NSView *documentView = [[[_webView _selectedOrMainFrame] frameView] documentView];
-    if (![documentView isKindOfClass:[WebHTMLView class]])
+    RetainPtr webView = _webView;
+    RetainPtr webHTMLView = dynamic_objc_cast<WebHTMLView>([[[webView _selectedOrMainFrame] frameView] documentView]);
+    if (!webHTMLView)
         return;
 
-    RetainPtr webHTMLView = (WebHTMLView *)documentView;
-    NSSegmentedControl *insertListControl = (NSSegmentedControl *)self.view;
-    switch (insertListControl.selectedSegment) {
+    switch ([protect(checked_objc_cast<NSSegmentedControl>(self.view)) selectedSegment]) {
     case noListSegment:
         // There is no "remove list" edit command, but _insertOrderedList and _insertUnorderedList both
         // behave as toggles, so we can invoke the appropriate method depending on our _currentListType
@@ -1068,12 +1120,12 @@ ALLOW_DEPRECATED_DECLARATIONS_END
         break;
     }
 
-    [_webView _dismissTextTouchBarPopoverItemWithIdentifier:NSTouchBarItemIdentifierTextList];
+    [webView _dismissTextTouchBarPopoverItemWithIdentifier:NSTouchBarItemIdentifierTextList];
 }
 
 - (void)setCurrentListType:(WebListType)listType
 {
-    NSSegmentedControl *insertListControl = (NSSegmentedControl *)self.view;
+    RetainPtr insertListControl = checked_objc_cast<NSSegmentedControl>(self.view);
     switch (listType) {
     case WebListType::None:
         [insertListControl setSelected:YES forSegment:noListSegment];
@@ -1099,7 +1151,7 @@ ALLOW_DEPRECATED_DECLARATIONS_END
     NSTextAlignment _currentTextAlignment;
     RetainPtr<NSColor> _textColor;
     RetainPtr<WebTextListTouchBarViewController> _textListTouchBarViewController;
-    WebView *_webView;
+    __weak WebView *_webView;
 }
 
 @property (nonatomic) BOOL textIsBold;
@@ -1140,8 +1192,8 @@ ALLOW_DEPRECATED_DECLARATIONS_END
         self.textAlignments.action = @selector(_webChangeTextAlignment:);
 
     RetainPtr<NSColorPickerTouchBarItem> colorPickerItem;
-    if ([identifier isEqualToString:NSTouchBarItemIdentifierTextColorPicker] && [item isKindOfClass:[NSColorPickerTouchBarItem class]])
-        colorPickerItem = (NSColorPickerTouchBarItem *)item;
+    if ([identifier isEqualToString:NSTouchBarItemIdentifierTextColorPicker])
+        colorPickerItem = dynamic_objc_cast<NSColorPickerTouchBarItem>(item);
     if (isTextFormatItem)
         colorPickerItem = self.colorPickerItem;
     if (colorPickerItem) {
@@ -1181,19 +1233,20 @@ ALLOW_DEPRECATED_DECLARATIONS_END
 
 - (void)_webChangeTextStyle:(id)sender
 {
+    RetainPtr webView = _webView;
     if ([self.textStyle isSelectedForSegment:0] != _textIsBold) {
         _textIsBold = !_textIsBold;
-        [_webView _executeCoreCommandByName:@"ToggleBold" value:@""];
+        [webView _executeCoreCommandByName:@"ToggleBold" value:@""];
     }
 
     if ([self.textStyle isSelectedForSegment:1] != _textIsItalic) {
         _textIsItalic = !_textIsItalic;
-        [_webView _executeCoreCommandByName:@"ToggleItalic" value:@""];
+        [webView _executeCoreCommandByName:@"ToggleItalic" value:@""];
     }
 
     if ([self.textStyle isSelectedForSegment:2] != _textIsUnderlined) {
         _textIsUnderlined = !_textIsUnderlined;
-        [_webView _executeCoreCommandByName:@"ToggleUnderline" value:@""];
+        [webView _executeCoreCommandByName:@"ToggleUnderline" value:@""];
     }
 }
 
@@ -1205,29 +1258,30 @@ ALLOW_DEPRECATED_DECLARATIONS_END
 
 - (void)_webChangeTextAlignment:(id)sender
 {
+    RetainPtr webView = _webView;
     NSTextAlignment alignment = (NSTextAlignment)[self.textAlignments.cell tagForSegment:self.textAlignments.selectedSegment];
     switch (alignment) {
     case NSTextAlignmentLeft:
         _currentTextAlignment = NSTextAlignmentLeft;
-        [_webView alignLeft:sender];
+        [webView alignLeft:sender];
         break;
     case NSTextAlignmentRight:
         _currentTextAlignment = NSTextAlignmentRight;
-        [_webView alignRight:sender];
+        [webView alignRight:sender];
         break;
     case NSTextAlignmentCenter:
         _currentTextAlignment = NSTextAlignmentCenter;
-        [_webView alignCenter:sender];
+        [webView alignCenter:sender];
         break;
     case NSTextAlignmentJustified:
         _currentTextAlignment = NSTextAlignmentJustified;
-        [_webView alignJustified:sender];
+        [webView alignJustified:sender];
         break;
     default:
         break;
     }
 
-    [_webView _dismissTextTouchBarPopoverItemWithIdentifier:NSTouchBarItemIdentifierTextAlignment];
+    [webView _dismissTextTouchBarPopoverItemWithIdentifier:NSTouchBarItemIdentifierTextAlignment];
 }
 
 - (NSColor *)textColor
@@ -1244,13 +1298,13 @@ ALLOW_DEPRECATED_DECLARATIONS_END
 - (void)_webChangeColor:(id)sender
 {
     _textColor = self.colorPickerItem.color;
-    [_webView _executeCoreCommandByName:@"ForeColor" value:WebCore::serializationForHTML(WebCore::colorFromCocoaColor(_textColor.get())).createNSString().get()];
+    [protect(_webView) _executeCoreCommandByName:@"ForeColor" value:WebCore::serializationForHTML(WebCore::colorFromCocoaColor(_textColor.get())).createNSString().get()];
 }
 
 - (NSViewController *)textListViewController
 {
     if (!_textListTouchBarViewController)
-        _textListTouchBarViewController = adoptNS([[WebTextListTouchBarViewController alloc] initWithWebView:_webView]);
+        _textListTouchBarViewController = adoptNS([[WebTextListTouchBarViewController alloc] initWithWebView:protect(_webView)]);
     return _textListTouchBarViewController.get();
 }
 
@@ -1278,7 +1332,7 @@ static CFSetCallBacks NonRetainingSetCallbacks = {
     CFHash
 };
 
-static RetainPtr<CFMutableSetRef>& NODELETE allWebViewsSet()
+NODELETE static RetainPtr<CFMutableSetRef>& allWebViewsSet()
 {
     static NeverDestroyed<RetainPtr<CFMutableSetRef>> allWebViewsSet;
     return allWebViewsSet;
@@ -1347,7 +1401,7 @@ static RetainPtr<CFMutableSetRef>& NODELETE allWebViewsSet()
 
 - (void)_dispatchPendingLoadRequests
 {
-    webResourceLoadScheduler().servePendingRequests();
+    webResourceLoadScheduler()->servePendingRequests();
 }
 
 #if !PLATFORM(IOS_FAMILY)
@@ -1476,12 +1530,12 @@ static void WebKitInitializeGamepadProviderIfNecessary()
     }
 
     _private->group = WebViewGroup::getOrCreate(groupName, [_private->preferences _localStorageDatabasePath]);
-    _private->group->addWebView(self);
+    Ref group = *_private->group;
+    group->addWebView(self);
 
     auto storageProvider = PageStorageSessionProvider::create();
     WebCore::PageConfiguration pageConfiguration(
         WebCore::PageIdentifier::generate(),
-        std::nullopt,
         [[self preferences] privateBrowsingEnabled] ? PAL::SessionID::legacyPrivateSessionID() : PAL::SessionID::defaultSessionID(),
         makeUniqueRef<WebEditorClient>(self),
         LegacySocketProvider::create(),
@@ -1535,12 +1589,13 @@ static void WebKitInitializeGamepadProviderIfNecessary()
     pageConfiguration.alternativeTextClient = makeUnique<WebAlternativeTextClient>(self);
     pageConfiguration.databaseProvider = WebDatabaseProvider::singleton();
     pageConfiguration.pluginInfoProvider = WebPluginInfoProvider::singleton();
-    pageConfiguration.storageNamespaceProvider = _private->group->storageNamespaceProvider();
-    pageConfiguration.visitedLinkStore = _private->group->visitedLinkStore();
+    pageConfiguration.storageNamespaceProvider = group->storageNamespaceProvider();
+    pageConfiguration.visitedLinkStore = group->visitedLinkStore();
     _private->page = WebCore::Page::create(WTF::move(pageConfiguration));
-    storageProvider->setPage(*_private->page);
+    Ref page = *_private->page;
+    storageProvider->setPage(page);
 
-    _private->page->setGroupName(groupName);
+    page->setGroupName(groupName);
 
 #if ENABLE(GEOLOCATION)
     WebCore::provideGeolocationTo(_private->page.get(), WebGeolocationClient::create(self));
@@ -1552,15 +1607,16 @@ static void WebKitInitializeGamepadProviderIfNecessary()
     WebCore::provideMediaKeySystemTo(*_private->page.get(), WebMediaKeySystemClient::singleton());
 #endif
 
-    _private->inspectorController = LegacyWebPageInspectorController::create(*_private->page);
+    _private->inspectorController = LegacyWebPageInspectorController::create(page);
 #if ENABLE(REMOTE_INSPECTOR)
-    _private->inspectorDebuggable = LegacyWebPageDebuggable::create(*_private->inspectorController, *_private->page);
-    _private->inspectorDebuggable->init();
-    _private->inspectorDebuggable->setInspectable(true);
+    _private->inspectorDebuggable = LegacyWebPageDebuggable::create(protect(*_private->inspectorController), page);
+    Ref inspectorDebuggable = *_private->inspectorDebuggable;
+    inspectorDebuggable->init();
+    inspectorDebuggable->setInspectable(true);
 #endif
 
-    _private->page->setCanStartMedia([self window]);
-    _private->page->settings().setLocalStorageDatabasePath([[self preferences] _localStorageDatabasePath]);
+    page->setCanStartMedia([self window]);
+    protect(_private->page->settings())->setLocalStorageDatabasePath([[self preferences] _localStorageDatabasePath]);
 
 #if PLATFORM(IOS_FAMILY)
     // Preserve the behavior we had before <rdar://problem/7580867>
@@ -1582,9 +1638,9 @@ static void WebKitInitializeGamepadProviderIfNecessary()
     [WebFrame _createMainFrameWithPage:_private->page.get() frameName:frameName frameView:frameView.get()];
 
 #if PLATFORM(IOS_FAMILY)
-    NSRunLoop *runLoop = WebThreadNSRunLoop();
+    RetainPtr runLoop = WebThreadNSRunLoop();
 #else
-    NSRunLoop *runLoop = [NSRunLoop mainRunLoop];
+    RetainPtr runLoop = [NSRunLoop mainRunLoop];
 #endif
 
     if (WebKitLinkedOnOrAfter(WEBKIT_FIRST_VERSION_WITH_LOADING_DURING_COMMON_RUNLOOP_MODES))
@@ -1623,7 +1679,7 @@ static void WebKitInitializeGamepadProviderIfNecessary()
     // do this on the current thread on iOS, since the web thread could be blocked on the main thread,
     // and prefs need to be changed synchronously <rdar://problem/5841558>
     [self _preferencesChanged:prefs];
-    _private->page->settings().setFontFallbackPrefersPictographs(true);
+    protect(_private->page->settings())->setFontFallbackPrefersPictographs(true);
 #endif
 
     WebInstallMemoryPressureHandler();
@@ -1641,8 +1697,8 @@ static void WebKitInitializeGamepadProviderIfNecessary()
     if (!WebKitLinkedOnOrAfter(WEBKIT_FIRST_VERSION_WITHOUT_CONTENT_SNIFFING_FOR_FILE_URLS))
         WebCore::ResourceHandle::forceContentSniffing();
 
-    _private->page->setDeviceScaleFactor([self _deviceScaleFactor]);
-    _private->page->setUseColorAppearance(self._effectiveAppearanceIsDark, self._effectiveUserInterfaceLevelIsElevated);
+    page->setDeviceScaleFactor([self _deviceScaleFactor]);
+    page->setUseColorAppearance(self._effectiveAppearanceIsDark ? WebCore::UseDarkAppearance::Yes : WebCore::UseDarkAppearance::No, self._effectiveUserInterfaceLevelIsElevated ? WebCore::UseElevatedUserInterfaceLevel::Yes : WebCore::UseElevatedUserInterfaceLevel::No);
 
     [WebViewVisualIdentificationOverlay installForWebViewIfNeeded:self kind:@"WebView" deprecated:YES];
 
@@ -1668,7 +1724,7 @@ static void WebKitInitializeGamepadProviderIfNecessary()
     }
 #endif
 
-    _private = [[WebViewPrivate alloc] init];
+    _private = adoptNS([[WebViewPrivate alloc] init]);
     [self _commonInitializationWithFrameName:frameName groupName:groupName];
     [self setMaintainsBackForwardList: YES];
     return self;
@@ -1687,8 +1743,8 @@ static void WebKitInitializeGamepadProviderIfNecessary()
     auto extensions = adoptNS([[NSMutableSet alloc] init]);
     NSArray *MIMETypes = [self _supportedMIMETypes];
     NSEnumerator *enumerator = [MIMETypes objectEnumerator];
-    NSString *MIMEType;
-    while ((MIMEType = [enumerator nextObject]) != nil) {
+    RetainPtr<NSString> MIMEType;
+    while ((MIMEType = checked_objc_cast<NSString>([enumerator nextObject]))) {
         NSArray *extensionsForType = [[NSURLFileTypeMappings sharedMappings] extensionsForMIMEType:MIMEType];
         if (extensionsForType) {
             [extensions addObjectsFromArray:extensionsForType];
@@ -1726,7 +1782,7 @@ static void WebKitInitializeGamepadProviderIfNecessary()
     if (!self)
         return nil;
 
-    _private = [[WebViewPrivate alloc] init];
+    _private = adoptNS([[WebViewPrivate alloc] init]);
 
     if (!preferences)
         preferences = [WebPreferences standardPreferences];
@@ -1742,12 +1798,12 @@ static void WebKitInitializeGamepadProviderIfNecessary()
     [self addSubview:frameView.get()];
 
     _private->group = WebViewGroup::getOrCreate(groupName, [_private->preferences _localStorageDatabasePath]);
-    _private->group->addWebView(self);
+    Ref group = *_private->group;
+    group->addWebView(self);
 
     auto storageProvider = PageStorageSessionProvider::create();
     WebCore::PageConfiguration pageConfiguration(
         WebCore::PageIdentifier::generate(),
-        std::nullopt,
         [[self preferences] privateBrowsingEnabled] ? PAL::SessionID::legacyPrivateSessionID() : PAL::SessionID::defaultSessionID(),
         makeUniqueRef<WebEditorClient>(self),
         LegacySocketProvider::create(),
@@ -1788,8 +1844,8 @@ static void WebKitInitializeGamepadProviderIfNecessary()
 
     pageConfiguration.inspectorBackendClient = makeUnique<WebInspectorClient>(self);
     pageConfiguration.databaseProvider = WebDatabaseProvider::singleton();
-    pageConfiguration.storageNamespaceProvider = _private->group->storageNamespaceProvider();
-    pageConfiguration.visitedLinkStore = _private->group->visitedLinkStore();
+    pageConfiguration.storageNamespaceProvider = group->storageNamespaceProvider();
+    pageConfiguration.visitedLinkStore = group->visitedLinkStore();
     pageConfiguration.pluginInfoProvider = WebPluginInfoProvider::singleton();
 
     _private->page = WebCore::Page::create(WTF::move(pageConfiguration));
@@ -1801,33 +1857,36 @@ static void WebKitInitializeGamepadProviderIfNecessary()
     // We are ignoring the preferences object on fast path and just using Settings defaults (everything fancy off).
     // This matches how UIKit sets up the preferences. We need to set  default values for fonts though, <rdar://problem/6850611>.
     // This should be revisited later. There is some risk involved, _preferencesChanged used to show up badly in Shark.
-    _private->page->settings().setMinimumLogicalFontSize(9);
-    _private->page->settings().setDefaultFontSize([_private->preferences defaultFontSize]);
-    _private->page->settings().setDefaultFixedFontSize(13);
+    Ref settings = _private->page->settings();
+    settings->setMinimumLogicalFontSize(9);
+    settings->setDefaultFontSize([_private->preferences defaultFontSize]);
+    settings->setDefaultFixedFontSize(13);
     _private->page->settings().setAcceleratedDrawingEnabled([preferences acceleratedDrawingEnabled]);
 
-    _private->page->settings().setFontFallbackPrefersPictographs(true);
-    _private->page->settings().setPictographFontFamily("AppleColorEmoji"_s);
+    settings->setFontFallbackPrefersPictographs(true);
+    settings->setPictographFontFamily("AppleColorEmoji"_s);
 
     _private->page->settings().setScriptMarkupEnabled(false);
-    _private->page->settings().setScriptEnabled(true);
+    settings->setScriptEnabled(true);
 
     // FIXME: this is a workaround for <rdar://problem/11518688> REGRESSION: Quoted text font changes when replying to certain email
-    _private->page->settings().setStandardFontFamily([_private->preferences standardFontFamily]);
+    settings->setStandardFontFamily([_private->preferences standardFontFamily]);
 
     // FIXME: this is a workaround for <rdar://problem/11820090> Quoted text changes in size when replying to certain email
-    _private->page->settings().setMinimumFontSize([_private->preferences minimumFontSize]);
+    settings->setMinimumFontSize([_private->preferences minimumFontSize]);
 
     // This is a workaround for <rdar://problem/21309911>.
     _private->page->settings().setHttpEquivEnabled([_private->preferences httpEquivEnabled]);
 
-    _private->page->setGroupName(groupName);
+    Ref page = *_private->page;
+    page->setGroupName(groupName);
 
-    _private->inspectorController = LegacyWebPageInspectorController::create(*_private->page);
+    _private->inspectorController = LegacyWebPageInspectorController::create(page);
 #if ENABLE(REMOTE_INSPECTOR)
-    _private->inspectorDebuggable = LegacyWebPageDebuggable::create(*_private->inspectorController, *_private->page);
-    _private->inspectorDebuggable->init();
-    _private->inspectorDebuggable->setInspectable(isInternalInstall());
+    _private->inspectorDebuggable = LegacyWebPageDebuggable::create(protect(*_private->inspectorController), page);
+    Ref inspectorDebuggable = *_private->inspectorDebuggable;
+    inspectorDebuggable->init();
+    inspectorDebuggable->setInspectable(isInternalInstall());
 #endif
 
     [self _updateScreenScaleFromWindow];
@@ -1856,7 +1915,7 @@ static void WebKitInitializeGamepadProviderIfNecessary()
 
 - (void)_replaceCurrentHistoryItem:(WebHistoryItem *)item
 {
-    auto* frame = [self _mainCoreFrame];
+    RefPtr frame = [self _mainCoreFrame];
     if (frame)
         frame->loader().history().replaceCurrentItem(core(item));
 }
@@ -1879,11 +1938,11 @@ static void WebKitInitializeGamepadProviderIfNecessary()
 - (void)updateLayoutIgnorePendingStyleSheets
 {
     WebThreadRun(^{
-        for (WebCore::Frame* frame = [self _mainCoreFrame]; frame; frame = frame->tree().traverseNext()) {
-            auto* localFrame = dynamicDowncast<WebCore::LocalFrame>(frame);
+        for (RefPtr<WebCore::Frame> frame = [self _mainCoreFrame]; frame; frame = frame->tree().traverseNext()) {
+            RefPtr localFrame = dynamicDowncast<WebCore::LocalFrame>(frame);
             if (!localFrame)
                 continue;
-            auto *document = localFrame->document();
+            RefPtr document = localFrame->document();
             if (document)
                 document->updateLayout(WebCore::LayoutOptions::IgnorePendingStylesheets);
         }
@@ -1914,8 +1973,8 @@ static void WebKitInitializeGamepadProviderIfNecessary()
 - (void)_startDrag:(const WebCore::DragItem&)dragItem
 {
     auto& dragImage = dragItem.image;
-    auto image = dragImage.get().unsafeGet();
-    RefPtr<WebCore::TextIndicator> textIndicator = dragImage.textIndicator();
+    RetainPtr image = dragImage.platformImage();
+    RefPtr textIndicator = dragItem.textIndicator;
 
     if (textIndicator)
         _private->textIndicatorData = adoptNS([[WebUITextIndicatorData alloc] initWithImage:image textIndicator:WTF::move(textIndicator) scale:_private->page->deviceScaleFactor()]);
@@ -1923,7 +1982,7 @@ static void WebKitInitializeGamepadProviderIfNecessary()
         _private->textIndicatorData = adoptNS([[WebUITextIndicatorData alloc] initWithImage:image scale:_private->page->deviceScaleFactor()]);
     _private->draggedLinkURL = dragItem.url.isEmpty() ? RetainPtr<NSURL>() : dragItem.url.createNSURL();
     _private->draggedLinkTitle = dragItem.title.isEmpty() ? nil : dragItem.title.createNSString().get();
-    _private->dragPreviewFrameInRootViewCoordinates = dragItem.dragPreviewFrameInRootViewCoordinates;
+    _private->dragPreviewFrameInMainFrameViewCoordinates = dragItem.dragPreviewFrameInMainFrameViewCoordinates;
     _private->dragSourceAction = kit(dragItem.sourceAction);
 }
 
@@ -1958,7 +2017,7 @@ static void WebKitInitializeGamepadProviderIfNecessary()
 
 - (CGRect)_draggedElementBounds
 {
-    return _private->dragPreviewFrameInRootViewCoordinates;
+    return _private->dragPreviewFrameInMainFrameViewCoordinates;
 }
 
 - (WebUITextIndicatorData *)_getDataInteractionData
@@ -2037,7 +2096,7 @@ static void WebKitInitializeGamepadProviderIfNecessary()
     WebThreadLock();
     _private->page->dragController().dragEnded();
     _private->dataOperationTextIndicator = nullptr;
-    _private->dragPreviewFrameInRootViewCoordinates = CGRectNull;
+    _private->dragPreviewFrameInMainFrameViewCoordinates = CGRectNull;
     _private->dragSourceAction = WebDragSourceActionNone;
     _private->draggedLinkTitle = nil;
     _private->draggedLinkURL = nil;
@@ -2144,21 +2203,21 @@ static void WebKitInitializeGamepadProviderIfNecessary()
 
 static NSMutableSet *knownPluginMIMETypes()
 {
-    static NSMutableSet *mimeTypes = [[NSMutableSet alloc] init];
+    static NeverDestroyed<RetainPtr<NSMutableSet>> mimeTypes = adoptNS([[NSMutableSet alloc] init]);
 
-    return mimeTypes;
+    return mimeTypes.get();
 }
 
 + (void)_registerPluginMIMEType:(NSString *)MIMEType
 {
     [WebView registerViewClass:[WebHTMLView class] representationClass:[WebHTMLRepresentation class] forMIMEType:MIMEType];
-    [knownPluginMIMETypes() addObject:MIMEType];
+    [protect(knownPluginMIMETypes()) addObject:MIMEType];
 }
 
 + (void)_unregisterPluginMIMEType:(NSString *)MIMEType
 {
     [self _unregisterViewClassAndRepresentationClassForMIMEType:MIMEType];
-    [knownPluginMIMETypes() removeObject:MIMEType];
+    [protect(knownPluginMIMETypes()) removeObject:MIMEType];
 }
 
 + (BOOL)_viewClass:(Class *)vClass andRepresentationClass:(Class *)rClass forMIMEType:(NSString *)MIMEType allowingPlugins:(BOOL)allowPlugins
@@ -2193,7 +2252,7 @@ static NSMutableSet *knownPluginMIMETypes()
                 return NO;
 
             // If the MIME type is a known plug-in we might not want to load it.
-            if (!allowPlugins && [knownPluginMIMETypes() containsObject:MIMEType]) {
+            if (!allowPlugins && [protect(knownPluginMIMETypes()) containsObject:MIMEType]) {
                 BOOL isSupportedByWebKit = [[WebHTMLView supportedNonImageMIMETypes] containsObject:MIMEType] ||
                     [[WebHTMLView supportedMIMETypes] containsObject:MIMEType];
 
@@ -2273,9 +2332,9 @@ static NSMutableSet *knownPluginMIMETypes()
 {
     WebThreadRun(^{
         WebFrame *mainFrame = [self mainFrame];
-        auto* coreMainFrame = core(mainFrame);
+        RefPtr coreMainFrame = core(mainFrame);
         if (coreMainFrame) {
-            auto* document = coreMainFrame->document();
+            RefPtr document = coreMainFrame->document();
             if (document)
                 document->dispatchWindowEvent(WebCore::Event::create(WebCore::eventNames().unloadEvent, WebCore::Event::CanBubble::No, WebCore::Event::IsCancelable::No));
         }
@@ -2284,13 +2343,13 @@ static NSMutableSet *knownPluginMIMETypes()
 
 - (DOMCSSStyleDeclaration *)styleAtSelectionStart
 {
-    auto* mainFrame = [self _mainCoreFrame];
+    RefPtr mainFrame = [self _mainCoreFrame];
     if (!mainFrame)
         return nil;
     RefPtr<WebCore::EditingStyle> editingStyle = WebCore::EditingStyle::styleAtSelectionStart(mainFrame->selection().selection());
     if (!editingStyle)
         return nil;
-    auto* style = editingStyle->style();
+    RefPtr style = editingStyle->style();
     if (!style)
         return nil;
     return kit(&style->ensureCSSStyleProperties());
@@ -2300,7 +2359,7 @@ static NSMutableSet *knownPluginMIMETypes()
 {
     if (!_private->page)
         return 0;
-    return _private->page->renderTreeSize();
+    return protect(_private->page)->renderTreeSize();
 }
 
 - (void)_dispatchTileDidDraw:(CALayer*)tile
@@ -2343,16 +2402,16 @@ static NSMutableSet *knownPluginMIMETypes()
     _private->mainViewIsScrollingOrZooming = NO;
     [self setDefersCallbacks:NO];
     [[self mainFrame] setTimeoutsPaused:NO];
-    if (auto* view = [self _mainCoreFrame]->view())
+    if (RefPtr view = [self _mainCoreFrame]->view())
         view->resumeVisibleImageAnimationsIncludingSubframes();
 }
 
 - (void)_setResourceLoadSchedulerSuspended:(BOOL)suspend
 {
     if (suspend)
-        webResourceLoadScheduler().suspendPendingRequests();
+        webResourceLoadScheduler()->suspendPendingRequests();
     else
-        webResourceLoadScheduler().resumePendingRequests();
+        webResourceLoadScheduler()->resumePendingRequests();
 }
 
 + (BOOL)_isUnderMemoryPressure
@@ -2429,7 +2488,7 @@ static bool fastDocumentTeardownEnabled()
         return;
 
     _private->inspectorDebuggable->detachFromPage();
-    _private->inspectorController->willDestroyPage(*_private->page);
+    protect(_private->inspectorController)->willDestroyPage(protect(*_private->page));
 
     [[NSNotificationCenter defaultCenter] postNotificationName:WebViewWillCloseNotification object:self];
 
@@ -2451,7 +2510,7 @@ static bool fastDocumentTeardownEnabled()
     _private->closing = YES;
 #endif
 
-    if (auto* mainFrame = [self _mainCoreFrame])
+    if (RefPtr mainFrame = [self _mainCoreFrame])
         mainFrame->loader().detachFromParent();
 
     [self setHostWindow:nil];
@@ -2476,7 +2535,7 @@ static bool fastDocumentTeardownEnabled()
     [self removeDragCaret];
 #endif
 
-    _private->group->removeWebView(self);
+    protect(_private->group)->removeWebView(self);
 
     // Deleteing the WebCore::Page will clear the back/forward cache so we call destroy on
     // all the plug-ins in the back/forward cache to break any retain cycles.
@@ -2491,7 +2550,7 @@ static bool fastDocumentTeardownEnabled()
 #endif
 
     if (_private->renderingUpdateScheduler) {
-        _private->renderingUpdateScheduler->invalidate();
+        protect(_private->renderingUpdateScheduler)->invalidate();
         _private->renderingUpdateScheduler = nullptr;
     }
 
@@ -2571,7 +2630,7 @@ static bool fastDocumentTeardownEnabled()
 
     auto request = adoptNS([[NSURLRequest alloc] initWithURL:URL]);
 ALLOW_DEPRECATED_DECLARATIONS_BEGIN
-    return [WebDownload _downloadWithRequest:request.get() delegate:_private->downloadDelegate directory:nil];
+    return [WebDownload _downloadWithRequest:request.get() delegate:protect(_private->downloadDelegate) directory:nil];
 ALLOW_DEPRECATED_DECLARATIONS_END
 }
 
@@ -2589,7 +2648,7 @@ ALLOW_DEPRECATED_DECLARATIONS_END
 {
     if (!_private || !_private->page)
         return NO;
-    return _private->page->useDarkAppearance();
+    return protect(_private->page)->useDarkAppearance();
 }
 
 - (void)_setUseDarkAppearance:(BOOL)useDarkAppearance
@@ -2610,7 +2669,7 @@ ALLOW_DEPRECATED_DECLARATIONS_END
 {
     if (!_private || !_private->page)
         return;
-    [self _setUseDarkAppearance:_private->page->useDarkAppearance() useElevatedUserInterfaceLevel:useElevatedUserInterfaceLevel];
+    [self _setUseDarkAppearance:protect(_private->page)->useDarkAppearance() useElevatedUserInterfaceLevel:useElevatedUserInterfaceLevel];
 }
 
 - (void)_setUseDarkAppearance:(BOOL)useDarkAppearance useInactiveAppearance:(BOOL)useInactiveAppearance
@@ -2623,7 +2682,7 @@ ALLOW_DEPRECATED_DECLARATIONS_END
 {
     if (!_private || !_private->page)
         return;
-    _private->page->setUseColorAppearance(useDarkAppearance, useElevatedUserInterfaceLevel);
+    protect(_private->page)->setUseColorAppearance(useDarkAppearance ? WebCore::UseDarkAppearance::Yes : WebCore::UseDarkAppearance::No, useElevatedUserInterfaceLevel ? WebCore::UseElevatedUserInterfaceLevel::Yes : WebCore::UseElevatedUserInterfaceLevel::No);
 }
 
 + (void)_setIconLoadingEnabled:(BOOL)enabled
@@ -2676,7 +2735,7 @@ ALLOW_DEPRECATED_DECLARATIONS_END
 
 - (void)setAllowsRemoteInspection:(BOOL)allow
 {
-    _private->inspectorDebuggable->setInspectable(allow);
+    protect(_private->inspectorDebuggable)->setInspectable(allow);
 }
 
 - (void)setShowingInspectorIndication:(BOOL)showing
@@ -2722,8 +2781,8 @@ ALLOW_DEPRECATED_DECLARATIONS_END
     // CallUIDelegate returns nil if UIDelegate is nil or doesn't respond to the selector. So we need to check that here
     // to distinguish between using defaultMenuItems or the delegate really returning nil to say "no context menu".
     SEL selector = @selector(webView:contextMenuItemsForElement:defaultMenuItems:);
-    if (_private->UIDelegate && [_private->UIDelegate respondsToSelector:selector]) {
-        menuItems = CallUIDelegate(self, selector, element, defaultMenuItems);
+    if (_private->UIDelegate && [protect(_private->UIDelegate) respondsToSelector:selector]) {
+        menuItems = dynamic_objc_cast<NSArray>(CallUIDelegate(self, selector, element, defaultMenuItems));
         if (!menuItems)
             return nil;
     }
@@ -2733,8 +2792,10 @@ ALLOW_DEPRECATED_DECLARATIONS_END
         return nil;
 
     auto menu = adoptNS([[NSMenu alloc] init]);
-    for (unsigned i = 0; i < count; i++)
-        [menu addItem:[menuItems.get() objectAtIndex:i]];
+    for (unsigned i = 0; i < count; i++) {
+        if (RetainPtr item = dynamic_objc_cast<NSMenuItem>([menuItems.get() objectAtIndex:i]))
+            [menu addItem:item];
+    }
 
     return menu.autorelease();
 }
@@ -2777,7 +2838,7 @@ ALLOW_DEPRECATED_DECLARATIONS_END
             // If this item is showing , save away its current scroll and form state,
             // since that might have changed since loading and it is normally not saved
             // until we leave that page.
-            if (auto* localMainFrame = dynamicDowncast<WebCore::LocalFrame>(otherView->_private->page->mainFrame()))
+            if (RefPtr localMainFrame = dynamicDowncast<WebCore::LocalFrame>(otherView->_private->page->mainFrame()))
                 localMainFrame->loader().history().saveDocumentAndScrollState();
         }
         Ref newItem = otherBackForward->itemAtIndex(i)->copy();
@@ -2788,7 +2849,7 @@ ALLOW_DEPRECATED_DECLARATIONS_END
 
     ASSERT(newItemToGoTo);
     if (RefPtr localMainFrame = dynamicDowncast<WebCore::LocalFrame>(_private->page->mainFrame()))
-        _private->page->goToItem(*localMainFrame, *newItemToGoTo, WebCore::FrameLoadType::IndexedBackForward, WebCore::ShouldTreatAsContinuingLoad::No);
+        protect(_private->page)->goToItem(*localMainFrame, *newItemToGoTo, WebCore::FrameLoadType::IndexedBackForward, WebCore::ShouldTreatAsContinuingLoad::No);
 }
 
 - (void)_setFormDelegate: (id<WebFormDelegate>)delegate
@@ -2818,13 +2879,13 @@ ALLOW_DEPRECATED_DECLARATIONS_END
 
 - (id)_formDelegateForSelector:(SEL)selector
 {
-    id delegate = self->_private->formDelegate;
+    RetainPtr<id> delegate = self->_private->formDelegate;
     if ([delegate respondsToSelector:selector])
-        return delegate;
+        return delegate.autorelease();
 
     delegate = [WebDefaultFormDelegate sharedFormDelegate];
     if ([delegate respondsToSelector:selector])
-        return delegate;
+        return delegate.autorelease();
 
     return nil;
 }
@@ -2925,9 +2986,10 @@ ALLOW_DEPRECATED_DECLARATIONS_END
     DeprecatedGlobalSettings::setWebSQLEnabled([preferences webSQLEnabled]);
     DatabaseManager::singleton().setIsAvailable([preferences databasesEnabled]);
     settings.setLocalStorageDatabasePath([preferences _localStorageDatabasePath]);
-    _private->page->setSessionID([preferences privateBrowsingEnabled] ? PAL::SessionID::legacyPrivateSessionID() : PAL::SessionID::defaultSessionID());
-    _private->page->setBroadcastChannelRegistry(WebBroadcastChannelRegistry::getOrCreate([preferences privateBrowsingEnabled]));
-    _private->group->storageNamespaceProvider().setSessionIDForTesting([preferences privateBrowsingEnabled] ? PAL::SessionID::legacyPrivateSessionID() : PAL::SessionID::defaultSessionID());
+    Ref page = *_private->page;
+    page->setSessionID([preferences privateBrowsingEnabled] ? PAL::SessionID::legacyPrivateSessionID() : PAL::SessionID::defaultSessionID());
+    page->setBroadcastChannelRegistry(WebBroadcastChannelRegistry::getOrCreate([preferences privateBrowsingEnabled]));
+    protect(protect(_private->group)->storageNamespaceProvider())->setSessionIDForTesting([preferences privateBrowsingEnabled] ? PAL::SessionID::legacyPrivateSessionID() : PAL::SessionID::defaultSessionID());
 
 #if PLATFORM(MAC)
     // This parses the user stylesheet synchronously so anything that may affect it should be done first.
@@ -2944,7 +3006,7 @@ ALLOW_DEPRECATED_DECLARATIONS_END
 #endif
 
 #if ENABLE(LEGACY_ENCRYPTED_MEDIA)
-    _private->page->setMediaKeysStorageDirectory([preferences mediaKeysStorageDirectory]);
+    page->setMediaKeysStorageDirectory([preferences mediaKeysStorageDirectory]);
 #endif
 
     // FIXME: Is this relevent to WebKitLegacy? If not, we should remove it.
@@ -2955,14 +3017,14 @@ ALLOW_DEPRECATED_DECLARATIONS_END
         [self _setZoomMultiplier:_private->zoomMultiplier isTextOnly:zoomsTextOnly];
 
 #if PLATFORM(IOS_FAMILY)
-    if (auto tileCache = self.window.tileCache) {
+    if (RefPtr tileCache = [[self window] tileCache]) {
         tileCache->setTileBordersVisible(preferences.showDebugBorders);
         tileCache->setTilePaintCountersVisible(preferences.showRepaintCounter);
         tileCache->setAcceleratedDrawingEnabled(preferences.acceleratedDrawingEnabled);
     }
     [WAKView _setInterpolationQuality:[preferences _interpolationQuality]];
 #endif
-    _private->page->settingsDidChange();
+    page->settingsDidChange();
 }
 
 static inline IMP getMethod(id o, SEL s)
@@ -2977,7 +3039,7 @@ static inline IMP getMethod(id o, SEL s)
         return nil;
 
     if (!_private->UIKitDelegateForwarder)
-        _private->UIKitDelegateForwarder = adoptNS([[_WebSafeForwarder alloc] initWithTarget:_private->UIKitDelegate defaultTarget:[WebDefaultUIKitDelegate sharedUIKitDelegate]]);
+        _private->UIKitDelegateForwarder = adoptNS([[_WebSafeForwarder alloc] initWithTarget:protect(_private->UIKitDelegate) defaultTarget:[WebDefaultUIKitDelegate sharedUIKitDelegate]]);
     return _private->UIKitDelegateForwarder.get();
 }
 #endif
@@ -3072,7 +3134,7 @@ static inline IMP getMethod(id o, SEL s)
     // It would be nice to get rid of this code and transition all clients to using didLayout instead of
     // didFirstLayoutInFrame and didFirstVisuallyNonEmptyLayoutInFrame. In the meantime, this is required
     // for backwards compatibility.
-    auto* page = core(self);
+    RefPtr page = core(self);
     if (page) {
         OptionSet<WebCore::LayoutMilestone> milestones { WebCore::LayoutMilestone::DidFirstLayout };
 #if PLATFORM(IOS_FAMILY)
@@ -3141,7 +3203,7 @@ IGNORE_WARNINGS_END
         return nil;
 #endif
     if (!_private->policyDelegateForwarder)
-        _private->policyDelegateForwarder = adoptNS([[_WebSafeForwarder alloc] initWithTarget:_private->policyDelegate defaultTarget:[WebDefaultPolicyDelegate sharedPolicyDelegate]]);
+        _private->policyDelegateForwarder = adoptNS([[_WebSafeForwarder alloc] initWithTarget:protect(_private->policyDelegate) defaultTarget:[WebDefaultPolicyDelegate sharedPolicyDelegate]]);
     return _private->policyDelegateForwarder.get();
 }
 
@@ -3152,20 +3214,20 @@ IGNORE_WARNINGS_END
         return nil;
 #endif
     if (!_private->UIDelegateForwarder)
-        _private->UIDelegateForwarder = adoptNS([[_WebSafeForwarder alloc] initWithTarget:_private->UIDelegate defaultTarget:[WebDefaultUIDelegate sharedUIDelegate]]);
+        _private->UIDelegateForwarder = adoptNS([[_WebSafeForwarder alloc] initWithTarget:protect(_private->UIDelegate) defaultTarget:[WebDefaultUIDelegate sharedUIDelegate]]);
     return _private->UIDelegateForwarder.get();
 }
 
 #if PLATFORM(IOS_FAMILY)
 - (id)_UIDelegateForSelector:(SEL)selector
 {
-    id delegate = self->_private->UIDelegate;
+    RetainPtr<id> delegate = self->_private->UIDelegate;
     if ([delegate respondsToSelector:selector])
-        return delegate;
+        return delegate.autorelease();
 
     delegate = [WebDefaultUIDelegate sharedUIDelegate];
     if ([delegate respondsToSelector:selector])
-        return delegate;
+        return delegate.autorelease();
 
     return nil;
 }
@@ -3183,7 +3245,7 @@ IGNORE_WARNINGS_END
         return nil;
 
     if (!_private->editingDelegateForwarder)
-        _private->editingDelegateForwarder = adoptNS([[_WebSafeForwarder alloc] initWithTarget:_private->editingDelegate defaultTarget:[WebDefaultEditingDelegate sharedEditingDelegate]]);
+        _private->editingDelegateForwarder = adoptNS([[_WebSafeForwarder alloc] initWithTarget:protect(_private->editingDelegate) defaultTarget:[WebDefaultEditingDelegate sharedEditingDelegate]]);
     return _private->editingDelegateForwarder.get();
 }
 
@@ -3259,7 +3321,7 @@ IGNORE_WARNINGS_END
 + (NSString *)_decodeData:(NSData *)data
 {
     WebCore::HTMLNames::init(); // this method is used for importing bookmarks at startup, so HTMLNames are likely to be uninitialized yet
-    return WebCore::TextResourceDecoder::create("text/html"_s)->decodeAndFlush(span(data)).createNSString().autorelease(); // bookmark files are HTML
+    return WebCore::TextResourceDecoder::create(WebCore::TextResourceDecoder::ContentType::HTML)->decodeAndFlush(span(data)).createNSString().autorelease(); // bookmark files are HTML
 }
 
 - (void)_pushPerformingProgrammaticFocus
@@ -3339,7 +3401,7 @@ IGNORE_WARNINGS_END
         if (RefPtr documentFullscreen = document->fullscreenIfExists()) {
             if (RefPtr element = documentFullscreen->fullscreenElement()) {
                 SEL selector = @selector(webView:closeFullScreenWithListener:);
-                if ([_private->UIDelegate respondsToSelector:selector]) {
+                if ([protect(_private->UIDelegate) respondsToSelector:selector]) {
                     auto listener = adoptNS([[WebKitFullScreenListener alloc] initWithElement:element.get() initialCompletionHandler:nullptr finalCompletionHandler:nullptr]);
                     CallUIDelegate(self, selector, listener.get());
                 } else if (_private->newFullscreenController && [_private->newFullscreenController isFullScreen])
@@ -3424,11 +3486,11 @@ IGNORE_WARNINGS_END
     if (!_private->page)
         return nil;
 
-    auto* localMainFrame = dynamicDowncast<WebCore::LocalFrame>(_private->page->mainFrame());
+    RefPtr localMainFrame = dynamicDowncast<WebCore::LocalFrame>(_private->page->mainFrame());
     if (!localMainFrame)
         return nil;
 
-    if (auto storageSession = localMainFrame->loader().networkingContext()->storageSession()->platformSession())
+    if (auto storageSession = protect(protect(localMainFrame->loader().networkingContext())->storageSession())->platformSession())
         cachedResponse = WebCore::cachedResponseForRequest(storageSession, request.get());
     else
         cachedResponse = [[NSURLCache sharedURLCache] cachedResponseForRequest:request.get()];
@@ -3443,7 +3505,7 @@ IGNORE_WARNINGS_END
     [pasteboard _web_writeImage:(NSImage *)(domElement ? nil : [element objectForKey:WebElementImageKey])
                         element:domElement
                             URL:linkURL ? linkURL : (NSURL *)[element objectForKey:WebElementImageURLKey]
-                          title:[element objectForKey:WebElementImageAltStringKey]
+                          title:dynamic_objc_cast<NSString>([element objectForKey:WebElementImageAltStringKey])
                         archive:[[element objectForKey:WebElementDOMNodeKey] webArchive]
                           types:types
                          source:nil];
@@ -3451,8 +3513,8 @@ IGNORE_WARNINGS_END
 
 - (void)_writeLinkElement:(NSDictionary *)element withPasteboardTypes:(NSArray *)types toPasteboard:(NSPasteboard *)pasteboard
 {
-    [pasteboard _web_writeURL:[element objectForKey:WebElementLinkURLKey]
-                     andTitle:[element objectForKey:WebElementLinkLabelKey]
+    [pasteboard _web_writeURL:dynamic_objc_cast<NSURL>([element objectForKey:WebElementLinkURLKey])
+                     andTitle:dynamic_objc_cast<NSString>([element objectForKey:WebElementLinkLabelKey])
                         types:types];
 }
 
@@ -3546,7 +3608,7 @@ IGNORE_WARNINGS_END
 
 - (void)caretChanged
 {
-    [_private->_caretChangeListener caretChanged];
+    [protect(_private->_caretChangeListener) caretChanged];
     auto copy = adoptNS([_private->_caretChangeListeners copy]);
     for (id <WebCaretChangeListener> listener in copy.get()) {
         [listener caretChanged];
@@ -3678,11 +3740,8 @@ IGNORE_WARNINGS_END
     }
 
     // Ask plug-ins in child frames
-    NSArray *childFrames = [frame childFrames];
-    unsigned childCount = [childFrames count];
-    unsigned childIndex;
-    for (childIndex = 0; childIndex < childCount; childIndex++) {
-        if ([self _locked_plugInsAreRunningInFrame:[childFrames objectAtIndex:childIndex]])
+    for (RetainPtr childFrame : makeVector<RetainPtr<WebFrame>>([frame childFrames])) {
+        if ([self _locked_plugInsAreRunningInFrame:childFrame])
             return YES;
     }
 
@@ -3703,12 +3762,8 @@ IGNORE_WARNINGS_END
         [[(WebHTMLView *)documentView _pluginController] performSelector:selector];
 
     // Send the message to plug-ins in child frames
-    NSArray *childFrames = [frame childFrames];
-    unsigned childCount = [childFrames count];
-    unsigned childIndex;
-    for (childIndex = 0; childIndex < childCount; childIndex++) {
-        [self _locked_recursivelyPerformPlugInSelector:selector inFrame:[childFrames objectAtIndex:childIndex]];
-    }
+    for (RetainPtr childFrame : makeVector<RetainPtr<WebFrame>>([frame childFrames]))
+        [self _locked_recursivelyPerformPlugInSelector:selector inFrame:childFrame];
 }
 
 - (void)_destroyAllPlugIns
@@ -3745,14 +3800,14 @@ IGNORE_WARNINGS_END
 {
     WebThreadLock();
 
-    auto* mainCoreFrame = [self _mainCoreFrame];
-    for (auto* frame = mainCoreFrame; frame; frame = dynamicDowncast<WebCore::LocalFrame>(frame->tree().traverseNext())) {
-        auto* coreView = frame ? frame->view() : 0;
+    RefPtr mainCoreFrame = [self _mainCoreFrame];
+    for (RefPtr frame = mainCoreFrame; frame; frame = dynamicDowncast<WebCore::LocalFrame>(frame->tree().traverseNext())) {
+        RefPtr coreView = frame ? frame->view() : nullptr;
         if (!coreView)
             continue;
 
         // Get the GraphicsLayer for this widget.
-        WebCore::GraphicsLayer* layerForWidget = coreView->graphicsLayerForPlatformWidget(pluginView);
+        RefPtr layerForWidget = coreView->graphicsLayerForPlatformWidget(pluginView);
         if (!layerForWidget)
             continue;
 
@@ -3760,7 +3815,7 @@ IGNORE_WARNINGS_END
             layerForWidget->setContentsToPlatformLayer(layer, WebCore::GraphicsLayer::ContentsLayerPurpose::Media);
             // We need to make sure the layer hierarchy change is applied immediately.
             if (mainCoreFrame->view())
-                mainCoreFrame->view()->flushCompositingStateIncludingSubframes();
+                protect(mainCoreFrame->view())->flushCompositingStateIncludingSubframes();
             return YES;
         }
     }
@@ -3777,21 +3832,21 @@ IGNORE_WARNINGS_END
 
 - (void)_attachScriptDebuggerToAllFrames
 {
-    for (WebCore::Frame* frame = [self _mainCoreFrame]; frame; frame = frame->tree().traverseNext()) {
-        auto* localFrame = dynamicDowncast<WebCore::LocalFrame>(frame);
+    for (RefPtr<WebCore::Frame> frame = [self _mainCoreFrame]; frame; frame = frame->tree().traverseNext()) {
+        RefPtr localFrame = dynamicDowncast<WebCore::LocalFrame>(frame);
         if (!localFrame)
             continue;
-        [kit(localFrame) _attachScriptDebugger];
+        [protect(kit(localFrame.get())) _attachScriptDebugger];
     }
 }
 
 - (void)_detachScriptDebuggerFromAllFrames
 {
-    for (WebCore::Frame* frame = [self _mainCoreFrame]; frame; frame = frame->tree().traverseNext()) {
-        auto* localFrame = dynamicDowncast<WebCore::LocalFrame>(frame);
+    for (RefPtr<WebCore::Frame> frame = [self _mainCoreFrame]; frame; frame = frame->tree().traverseNext()) {
+        RefPtr localFrame = dynamicDowncast<WebCore::LocalFrame>(frame);
         if (!localFrame)
             continue;
-        [kit(localFrame) _detachScriptDebugger];
+        [protect(kit(localFrame.get())) _detachScriptDebugger];
     }
 }
 
@@ -3838,7 +3893,7 @@ IGNORE_WARNINGS_END
 {
     if (!_private->page)
         return;
-    return _private->page->setDefersLoading(defer);
+    return protect(_private->page)->setDefersLoading(defer);
 }
 
 #if PLATFORM(IOS_FAMILY)
@@ -3872,7 +3927,7 @@ IGNORE_WARNINGS_END
 + (NSArray *)_productivityDocumentMIMETypes
 {
 #if USE(QUICK_LOOK)
-    return [WebCore::QLPreviewGetSupportedMIMETypesSet() allObjects];
+    return [WebCore::QLPreviewGetSupportedMIMETypesSetSingleton() allObjects];
 #else
     return nil;
 #endif
@@ -3892,10 +3947,11 @@ IGNORE_WARNINGS_END
 {
     ASSERT(WebThreadIsLocked());
     _private->fixedLayoutSize = size;
-    if (auto* mainFrame = core([self mainFrame])) {
+    if (RefPtr mainFrame = core([self mainFrame])) {
+        Ref view = *mainFrame->view();
         WebCore::IntSize newSize(size);
-        mainFrame->view()->setFixedLayoutSize(newSize);
-        mainFrame->view()->setUseFixedLayout(!newSize.isEmpty());
+        view->setFixedLayoutSize(newSize);
+        view->setUseFixedLayout(!newSize.isEmpty());
         [self setNeedsDisplay:YES];
     }
 }
@@ -3918,8 +3974,8 @@ IGNORE_WARNINGS_END
         _private->pendingFixedPositionLayoutRect = CGRectNull;
     }
 
-    if (auto* mainFrame = core([self mainFrame]))
-        mainFrame->view()->setCustomFixedPositionLayoutRect(newRect);
+    if (RefPtr mainFrame = core([self mainFrame]))
+        protect(mainFrame->view())->setCustomFixedPositionLayoutRect(newRect);
 }
 
 - (void)_setCustomFixedPositionLayoutRectInWebThread:(CGRect)rect synchronize:(BOOL)synchronize
@@ -3960,15 +4016,15 @@ IGNORE_WARNINGS_END
 {
     ASSERT(WebThreadIsLocked());
 
-    if (auto* coreFrame = [self _mainCoreFrame])
+    if (RefPtr coreFrame = [self _mainCoreFrame])
         coreFrame->viewportOffsetChanged(WebCore::LocalFrame::IncrementalScrollOffset);
 }
 
 - (void)_overflowScrollPositionChangedTo:(CGPoint)offset forNode:(DOMNode *)domNode isUserScroll:(BOOL)userScroll
 {
     // Find the frame
-    auto* node = core(domNode);
-    auto* frame = node->document().frame();
+    RefPtr node = core(domNode);
+    RefPtr frame = node->document().frame();
     if (!frame)
         return;
 
@@ -3985,11 +4041,11 @@ IGNORE_WARNINGS_END
 
 - (NSArray *)_touchEventRegions
 {
-    auto* frame = [self _mainCoreFrame];
+    RefPtr frame = [self _mainCoreFrame];
     if (!frame)
         return nil;
 
-    auto* document = frame->document();
+    RefPtr document = frame->document();
     if (!document)
         return nil;
 
@@ -4044,14 +4100,14 @@ IGNORE_WARNINGS_END
 
 - (WebTextIterator *)textIteratorForRect:(NSRect)rect
 {
-    auto* coreFrame = [self _mainCoreFrame];
+    RefPtr coreFrame = [self _mainCoreFrame];
     if (!coreFrame)
         return nil;
 
     auto intRect = WebCore::enclosingIntRect(rect);
     auto range = WebCore::VisibleSelection(coreFrame->visiblePositionForPoint(intRect.minXMinYCorner()),
         coreFrame->visiblePositionForPoint(intRect.maxXMaxYCorner())).toNormalizedRange();
-    return adoptNS([[WebTextIterator alloc] initWithRange:kit(range)]).autorelease();
+    return adoptNS([[WebTextIterator alloc] initWithRange:protect(kit(range))]).autorelease();
 }
 
 #if !PLATFORM(IOS_FAMILY)
@@ -4059,7 +4115,7 @@ IGNORE_WARNINGS_END
 {
     if (!_private->page)
         return;
-    _private->page->clearUndoRedoOperations();
+    protect(_private->page)->clearUndoRedoOperations();
 }
 #endif
 
@@ -4071,12 +4127,12 @@ IGNORE_WARNINGS_END
     RefPtr focusedOrMainFrame = page->focusController().focusedOrMainFrame();
     if (!focusedOrMainFrame)
         return;
-    focusedOrMainFrame->editor().command(name).execute(value);
+    protect(focusedOrMainFrame->editor())->command(name).execute(value);
 }
 
 - (void)_clearMainFrameName
 {
-    if (auto* localMainFrame = dynamicDowncast<WebCore::LocalFrame>(_private->page->mainFrame()))
+    if (RefPtr localMainFrame = dynamicDowncast<WebCore::LocalFrame>(_private->page->mainFrame()))
         localMainFrame->tree().clearName();
 }
 
@@ -4095,7 +4151,7 @@ IGNORE_WARNINGS_END
 
 - (void)setMemoryCacheDelegateCallsEnabled:(BOOL)enabled
 {
-    _private->page->setMemoryCacheClientCallsEnabled(enabled);
+    protect(_private->page)->setMemoryCacheClientCallsEnabled(enabled);
 }
 
 - (BOOL)areMemoryCacheDelegateCallsEnabled
@@ -4114,12 +4170,12 @@ IGNORE_WARNINGS_END
 
 - (BOOL)_isUsingAcceleratedCompositing
 {
-    auto* coreFrame = [self _mainCoreFrame];
-    for (WebCore::Frame* frame = coreFrame; frame; frame = frame->tree().traverseNext(coreFrame)) {
-        auto* localFrame = dynamicDowncast<WebCore::LocalFrame>(frame);
+    RefPtr coreFrame = [self _mainCoreFrame];
+    for (RefPtr<WebCore::Frame> frame = coreFrame; frame; frame = frame->tree().traverseNext(coreFrame.get())) {
+        RefPtr localFrame = dynamicDowncast<WebCore::LocalFrame>(frame);
         if (!localFrame)
             continue;
-        NSView *documentView = [[kit(localFrame) frameView] documentView];
+        RetainPtr documentView = [[protect(kit(localFrame.get())) frameView] documentView];
         if ([documentView isKindOfClass:[WebHTMLView class]] && [(WebHTMLView *)documentView _isUsingAcceleratedCompositing])
             return YES;
     }
@@ -4155,7 +4211,7 @@ IGNORE_WARNINGS_END
 - (NSDictionary *)_contentsOfUserInterfaceItem:(NSString *)userInterfaceItem
 {
     if ([userInterfaceItem isEqualToString:@"validationBubble"]) {
-        auto* validationBubble = _private->formValidationBubble.get();
+        RefPtr validationBubble = _private->formValidationBubble;
         String message = validationBubble ? validationBubble->message() : emptyString();
         double fontSize = validationBubble ? validationBubble->fontSize() : 0;
         return @{ userInterfaceItem: @{ @"message": message.createNSString().get(), @"fontSize": @(fontSize) } };
@@ -4167,17 +4223,17 @@ IGNORE_WARNINGS_END
 - (void)_setObscuredTopContentInsetForTesting:(float)top right:(float)right bottom:(float)bottom left:(float)left
 {
     if (_private && _private->page)
-        _private->page->setObscuredContentInsets({ top, right, bottom, left });
+        protect(_private->page)->setObscuredContentInsets({ top, right, bottom, left });
 }
 
 - (BOOL)_isSoftwareRenderable
 {
-    auto* coreFrame = [self _mainCoreFrame];
-    for (WebCore::Frame* frame = coreFrame; frame; frame = frame->tree().traverseNext(coreFrame)) {
-        auto* localFrame = dynamicDowncast<WebCore::LocalFrame>(frame);
+    RefPtr coreFrame = [self _mainCoreFrame];
+    for (RefPtr<WebCore::Frame> frame = coreFrame; frame; frame = frame->tree().traverseNext(coreFrame.get())) {
+        RefPtr localFrame = dynamicDowncast<WebCore::LocalFrame>(frame);
         if (!localFrame)
             continue;
-        if (auto* view = localFrame->view()) {
+        if (RefPtr view = localFrame->view()) {
             if (!view->isSoftwareRenderable())
                 return NO;
         }
@@ -4188,14 +4244,14 @@ IGNORE_WARNINGS_END
 
 - (void)setTracksRepaints:(BOOL)flag
 {
-    auto* coreFrame = [self _mainCoreFrame];
-    if (auto* view = coreFrame->view())
+    RefPtr coreFrame = [self _mainCoreFrame];
+    if (RefPtr view = coreFrame->view())
         view->setTracksRepaints(flag);
 }
 
 - (BOOL)isTrackingRepaints
 {
-    auto* coreFrame = [self _mainCoreFrame];
+    RefPtr coreFrame = [self _mainCoreFrame];
     if (auto* view = coreFrame->view())
         return view->isTrackingRepaints();
 
@@ -4204,18 +4260,18 @@ IGNORE_WARNINGS_END
 
 - (void)resetTrackedRepaints
 {
-    auto* coreFrame = [self _mainCoreFrame];
-    if (auto* view = coreFrame->view())
+    RefPtr coreFrame = [self _mainCoreFrame];
+    if (RefPtr view = coreFrame->view())
         view->resetTrackedRepaints();
 }
 
 - (NSArray *)trackedRepaintRects
 {
-    auto view = self._mainCoreFrame->view();
+    RefPtr view = self._mainCoreFrame->view();
     if (!view || !view->isTrackingRepaints())
         return nil;
     return createNSArray(view->trackedRepaintRects(), [] (auto& rect) {
-        return [NSValue valueWithRect:snappedIntRect(WebCore::LayoutRect { rect })];
+        return makeNSValue<CGRect>(snappedIntRect(WebCore::LayoutRect { rect }));
     }).autorelease();
 }
 
@@ -4271,9 +4327,9 @@ IGNORE_WARNINGS_END
 {
     if (_private && _private->page)
 #if PLATFORM(IOS_FAMILY)
-        _private->page->focusController().setActive([[self window] isKeyWindow]);
+        protect(_private->page->focusController())->setActive([[self window] isKeyWindow]);
 #else
-        _private->page->focusController().setActive([[self window] _hasKeyAppearance]);
+        protect(_private->page->focusController())->setActive([[self window] _hasKeyAppearance]);
 #endif
 }
 
@@ -4289,7 +4345,7 @@ IGNORE_WARNINGS_END
         return;
 
     auto userScript = makeUnique<WebCore::UserScript>(source, url, makeVector<String>(includeMatchPatternStrings), makeVector<String>(excludeMatchPatternStrings), injectionTime == WebInjectAtDocumentStart ? WebCore::UserScriptInjectionTime::DocumentStart : WebCore::UserScriptInjectionTime::DocumentEnd, injectedFrames == WebInjectInAllFrames ? WebCore::UserContentInjectedFrames::InjectInAllFrames : WebCore::UserContentInjectedFrames::InjectInTopFrameOnly);
-    viewGroup->userContentController().addUserScript(*core(world), WTF::move(userScript));
+    viewGroup->userContentController().addUserScript(protect(*core(world)), WTF::move(userScript));
 }
 
 + (void)_addUserStyleSheetToGroup:(NSString *)groupName world:(WebScriptWorld *)world source:(NSString *)source url:(NSURL *)url includeMatchPatternStrings:(NSArray *)includeMatchPatternStrings excludeMatchPatternStrings:(NSArray *)excludeMatchPatternStrings injectedFrames:(WebUserContentInjectedFrames)injectedFrames
@@ -4304,7 +4360,7 @@ IGNORE_WARNINGS_END
         return;
 
     auto styleSheet = makeUnique<WebCore::UserStyleSheet>(source, url, makeVector<String>(includeMatchPatternStrings), makeVector<String>(excludeMatchPatternStrings), injectedFrames == WebInjectInAllFrames ? WebCore::UserContentInjectedFrames::InjectInAllFrames : WebCore::UserContentInjectedFrames::InjectInTopFrameOnly);
-    viewGroup->userContentController().addUserStyleSheet(*core(world), WTF::move(styleSheet), WebCore::InjectInExistingDocuments);
+    viewGroup->userContentController().addUserStyleSheet(protect(*core(world)), WTF::move(styleSheet), WebCore::InjectInExistingDocuments);
 }
 
 + (void)_removeUserScriptFromGroup:(NSString *)groupName world:(WebScriptWorld *)world url:(NSURL *)url
@@ -4313,14 +4369,14 @@ IGNORE_WARNINGS_END
     if (group.isEmpty())
         return;
 
-    auto* viewGroup = WebViewGroup::get(group);
+    RefPtr viewGroup = WebViewGroup::get(group);
     if (!viewGroup)
         return;
 
     if (!world)
         return;
 
-    viewGroup->userContentController().removeUserScript(*core(world), url);
+    viewGroup->userContentController().removeUserScript(protect(*core(world)), url);
 }
 
 + (void)_removeUserStyleSheetFromGroup:(NSString *)groupName world:(WebScriptWorld *)world url:(NSURL *)url
@@ -4329,14 +4385,14 @@ IGNORE_WARNINGS_END
     if (group.isEmpty())
         return;
 
-    auto* viewGroup = WebViewGroup::get(group);
+    RefPtr viewGroup = WebViewGroup::get(group);
     if (!viewGroup)
         return;
 
     if (!world)
         return;
 
-    viewGroup->userContentController().removeUserStyleSheet(*core(world), url);
+    viewGroup->userContentController().removeUserStyleSheet(protect(*core(world)), url);
 }
 
 + (void)_removeUserScriptsFromGroup:(NSString *)groupName world:(WebScriptWorld *)world
@@ -4345,14 +4401,14 @@ IGNORE_WARNINGS_END
     if (group.isEmpty())
         return;
 
-    auto* viewGroup = WebViewGroup::get(group);
+    RefPtr viewGroup = WebViewGroup::get(group);
     if (!viewGroup)
         return;
 
     if (!world)
         return;
 
-    viewGroup->userContentController().removeUserScripts(*core(world));
+    viewGroup->userContentController().removeUserScripts(protect(*core(world)));
 }
 
 + (void)_removeUserStyleSheetsFromGroup:(NSString *)groupName world:(WebScriptWorld *)world
@@ -4361,14 +4417,14 @@ IGNORE_WARNINGS_END
     if (group.isEmpty())
         return;
 
-    auto* viewGroup = WebViewGroup::get(group);
+    RefPtr viewGroup = WebViewGroup::get(group);
     if (!viewGroup)
         return;
 
     if (!world)
         return;
 
-    viewGroup->userContentController().removeUserStyleSheets(*core(world));
+    viewGroup->userContentController().removeUserStyleSheets(protect(*core(world)));
 }
 
 + (void)_removeAllUserContentFromGroup:(NSString *)groupName
@@ -4377,7 +4433,7 @@ IGNORE_WARNINGS_END
     if (group.isEmpty())
         return;
 
-    auto* viewGroup = WebViewGroup::get(group);
+    RefPtr viewGroup = WebViewGroup::get(group);
     if (!viewGroup)
         return;
 
@@ -4414,7 +4470,7 @@ IGNORE_WARNINGS_END
 {
     [self hideFormValidationMessage];
 
-    _private->page->setPageScaleFactor(scale, WebCore::IntPoint(origin));
+    protect(_private->page)->setPageScaleFactor(scale, WebCore::IntPoint(origin));
 }
 
 - (float)_viewScaleFactor
@@ -4424,11 +4480,11 @@ IGNORE_WARNINGS_END
 
 - (void)_setUseFixedLayout:(BOOL)fixed
 {
-    auto* coreFrame = [self _mainCoreFrame];
+    RefPtr coreFrame = [self _mainCoreFrame];
     if (!coreFrame)
         return;
 
-    auto* view = coreFrame->view();
+    RefPtr view = coreFrame->view();
     if (!view)
         return;
 
@@ -4440,11 +4496,11 @@ IGNORE_WARNINGS_END
 #if !PLATFORM(IOS_FAMILY)
 - (void)_setFixedLayoutSize:(NSSize)size
 {
-    auto* coreFrame = [self _mainCoreFrame];
+    RefPtr coreFrame = [self _mainCoreFrame];
     if (!coreFrame)
         return;
 
-    auto* view = coreFrame->view();
+    RefPtr view = coreFrame->view();
     if (!view)
         return;
 
@@ -4455,11 +4511,11 @@ IGNORE_WARNINGS_END
 
 - (BOOL)_useFixedLayout
 {
-    auto* coreFrame = [self _mainCoreFrame];
+    RefPtr coreFrame = [self _mainCoreFrame];
     if (!coreFrame)
         return NO;
 
-    auto* view = coreFrame->view();
+    RefPtr view = coreFrame->view();
     if (!view)
         return NO;
 
@@ -4469,11 +4525,11 @@ IGNORE_WARNINGS_END
 #if !PLATFORM(IOS_FAMILY)
 - (NSSize)_fixedLayoutSize
 {
-    auto* coreFrame = [self _mainCoreFrame];
+    RefPtr coreFrame = [self _mainCoreFrame];
     if (!coreFrame)
         return WebCore::IntSize();
 
-    auto* view = coreFrame->view();
+    RefPtr view = coreFrame->view();
     if (!view)
         return WebCore::IntSize();
 
@@ -4483,7 +4539,7 @@ IGNORE_WARNINGS_END
 
 - (void)_setPaginationMode:(WebPaginationMode)paginationMode
 {
-    auto* page = core(self);
+    RefPtr page = core(self);
     if (!page)
         return;
 
@@ -4513,7 +4569,7 @@ IGNORE_WARNINGS_END
 
 - (WebPaginationMode)_paginationMode
 {
-    auto* page = core(self);
+    RefPtr page = core(self);
     if (!page)
         return WebPaginationModeUnpaginated;
 
@@ -4536,7 +4592,7 @@ IGNORE_WARNINGS_END
 
 - (void)_listenForLayoutMilestones:(WebLayoutMilestones)layoutMilestones
 {
-    auto* page = core(self);
+    RefPtr page = core(self);
     if (!page)
         return;
 
@@ -4545,7 +4601,7 @@ IGNORE_WARNINGS_END
 
 - (WebLayoutMilestones)_layoutMilestones
 {
-    auto* page = core(self);
+    RefPtr page = core(self);
     if (!page)
         return 0;
 
@@ -4562,17 +4618,17 @@ IGNORE_WARNINGS_END
 - (void)_setIsVisible:(BOOL)isVisible
 {
     if (_private->page)
-        _private->page->setIsVisible(isVisible);
+        protect(_private->page)->setIsVisible(isVisible);
 }
 
 - (void)_setVisibilityState:(WebPageVisibilityState)visibilityState isInitialState:(BOOL)isInitialState
 {
     UNUSED_PARAM(isInitialState);
 
-    if (_private->page) {
-        _private->page->setIsVisible(visibilityState == WebPageVisibilityStateVisible);
+    if (RefPtr page = _private->page) {
+        page->setIsVisible(visibilityState == WebPageVisibilityStateVisible);
         if (visibilityState == WebPageVisibilityStatePrerender)
-            _private->page->setIsPrerender();
+            page->setIsPrerender();
     }
 }
 
@@ -4590,7 +4646,7 @@ IGNORE_WARNINGS_END
 
 - (void)_setPaginationBehavesLikeColumns:(BOOL)behavesLikeColumns
 {
-    auto* page = core(self);
+    RefPtr page = core(self);
     if (!page)
         return;
 
@@ -4602,7 +4658,7 @@ IGNORE_WARNINGS_END
 
 - (BOOL)_paginationBehavesLikeColumns
 {
-    auto* page = core(self);
+    RefPtr page = core(self);
     if (!page)
         return NO;
 
@@ -4611,7 +4667,7 @@ IGNORE_WARNINGS_END
 
 - (void)_setPageLength:(CGFloat)pageLength
 {
-    auto* page = core(self);
+    RefPtr page = core(self);
     if (!page)
         return;
 
@@ -4623,7 +4679,7 @@ IGNORE_WARNINGS_END
 
 - (CGFloat)_pageLength
 {
-    auto* page = core(self);
+    RefPtr page = core(self);
     if (!page)
         return 1;
 
@@ -4632,7 +4688,7 @@ IGNORE_WARNINGS_END
 
 - (void)_setGapBetweenPages:(CGFloat)pageGap
 {
-    auto* page = core(self);
+    RefPtr page = core(self);
     if (!page)
         return;
 
@@ -4643,7 +4699,7 @@ IGNORE_WARNINGS_END
 
 - (CGFloat)_gapBetweenPages
 {
-    auto* page = core(self);
+    RefPtr page = core(self);
     if (!page)
         return 0;
 
@@ -4661,7 +4717,7 @@ IGNORE_WARNINGS_END
 
 - (NSUInteger)_pageCount
 {
-    auto* page = core(self);
+    RefPtr page = core(self);
     if (!page)
         return 0;
 
@@ -4680,8 +4736,8 @@ IGNORE_WARNINGS_END
 
     _private->customDeviceScaleFactor = customScaleFactor;
 
-    if (_private->page && oldScaleFactor != [self _deviceScaleFactor])
-        _private->page->setDeviceScaleFactor([self _deviceScaleFactor]);
+    if (RefPtr page = _private->page; page && oldScaleFactor != [self _deviceScaleFactor])
+        page->setDeviceScaleFactor([self _deviceScaleFactor]);
 }
 #endif
 
@@ -4708,7 +4764,7 @@ IGNORE_WARNINGS_END
 
     WebPlatformStrategies::initializeIfNecessary();
 
-    webResourceLoadScheduler().setSerialLoadingEnabled(serialize);
+    webResourceLoadScheduler()->setSerialLoadingEnabled(serialize);
 }
 
 + (BOOL)_HTTPPipeliningEnabled
@@ -4723,7 +4779,7 @@ IGNORE_WARNINGS_END
 
 - (void)_setPortsForUpgradingInsecureSchemeForTesting:(uint16_t)insecureUpgradePort withSecurePort:(uint16_t)secureUpgradePort
 {
-    auto* page = core(self);
+    RefPtr page = core(self);
     if (!page)
         return;
 
@@ -4841,7 +4897,7 @@ IGNORE_WARNINGS_END
     if (!_private || !_private->page)
         return;
 
-    _private->page->setUseColorAppearance(self._effectiveAppearanceIsDark, self._effectiveUserInterfaceLevelIsElevated);
+    protect(_private->page)->setUseColorAppearance(self._effectiveAppearanceIsDark ? WebCore::UseDarkAppearance::Yes : WebCore::UseDarkAppearance::No, self._effectiveUserInterfaceLevelIsElevated ? WebCore::UseElevatedUserInterfaceLevel::Yes : WebCore::UseElevatedUserInterfaceLevel::No);
 }
 #endif
 
@@ -4861,7 +4917,7 @@ IGNORE_WARNINGS_END
 - (void)_setFontFallbackPrefersPictographs:(BOOL)flag
 {
     if (_private->page)
-        _private->page->settings().setFontFallbackPrefersPictographs(flag);
+        protect(_private->page->settings())->setFontFallbackPrefersPictographs(flag);
 }
 
 #if HAVE(TOUCH_BAR)
@@ -4873,7 +4929,7 @@ IGNORE_WARNINGS_END
 
 - (BOOL)shouldRequestCandidates
 {
-    auto* coreFrame = core([self _selectedOrMainFrame]);
+    RefPtr coreFrame = core([self _selectedOrMainFrame]);
     if (!coreFrame)
         return NO;
 
@@ -4916,20 +4972,21 @@ IGNORE_WARNINGS_END
     _target = target;
     _defaultTarget = defaultTarget;
 #if PLATFORM(IOS_FAMILY)
-    _asyncForwarder = [[_WebSafeAsyncForwarder alloc] initWithForwarder:self];
+    _asyncForwarder = adoptNS([[_WebSafeAsyncForwarder alloc] initWithForwarder:self]);
 #endif
     return self;
 }
 
 #if PLATFORM(IOS_FAMILY)
-@synthesize asyncForwarder = _asyncForwarder;
+- (id)asyncForwarder
+{
+    return _asyncForwarder.get();
+}
 
 - (void)dealloc
 {
     _target = nil;
     _defaultTarget = nil;
-    [_asyncForwarder release];
-    _asyncForwarder = nil;
 
     [super dealloc];
 }
@@ -4942,6 +4999,7 @@ IGNORE_WARNINGS_END
 
 - (void)forwardInvocation:(NSInvocation *)invocation
 {
+    RetainPtr target = _target;
 #if PLATFORM(IOS_FAMILY)
     if (WebThreadIsCurrent()) {
         [invocation retainArguments];
@@ -4949,17 +5007,18 @@ IGNORE_WARNINGS_END
         return;
     }
 #endif
-    if ([_target respondsToSelector:invocation.selector]) {
+    if ([target respondsToSelector:invocation.selector]) {
         @try {
-            [invocation invokeWithTarget:_target];
+            [invocation invokeWithTarget:target];
         } @catch(id exception) {
             ReportDiscardedDelegateException(invocation.selector, exception);
         }
         return;
     }
 
-    if ([_defaultTarget respondsToSelector:invocation.selector])
-        [invocation invokeWithTarget:_defaultTarget];
+    RetainPtr defaultTarget = _defaultTarget;
+    if ([defaultTarget respondsToSelector:invocation.selector])
+        [invocation invokeWithTarget:defaultTarget];
 
     // Do nothing quietly if method not implemented.
 }
@@ -4967,13 +5026,13 @@ IGNORE_WARNINGS_END
 #if PLATFORM(IOS_FAMILY)
 - (BOOL)respondsToSelector:(SEL)aSelector
 {
-    return [_defaultTarget respondsToSelector:aSelector];
+    return [protect(_defaultTarget) respondsToSelector:aSelector];
 }
 #endif
 
 - (NSMethodSignature *)methodSignatureForSelector:(SEL)aSelector
 {
-    return [_defaultTarget methodSignatureForSelector:aSelector];
+    return [protect(_defaultTarget) methodSignatureForSelector:aSelector];
 }
 
 @end
@@ -4997,17 +5056,17 @@ IGNORE_WARNINGS_END
             [forwarder forwardInvocation:invocation.get()];
         });
     } else
-        [_forwarder forwardInvocation:invocation];
+        [protect(_forwarder) forwardInvocation:invocation];
 }
 
 - (BOOL)respondsToSelector:(SEL)aSelector
 {
-    return [_forwarder respondsToSelector:aSelector];
+    return [protect(_forwarder) respondsToSelector:aSelector];
 }
 
 - (NSMethodSignature *)methodSignatureForSelector:(SEL)aSelector
 {
-    return [_forwarder methodSignatureForSelector:aSelector];
+    return [protect(_forwarder) methodSignatureForSelector:aSelector];
 }
 
 @end
@@ -5035,7 +5094,7 @@ IGNORE_WARNINGS_END
     WTF::RefCountDebuggerBase::enableThreadingChecksGlobally();
 
     WTF::setProcessPrivileges(allPrivileges());
-    WebCore::NetworkStorageSession::permitProcessToUseCookieAPI(true);
+    WebCore::CookieStorageSession::permitProcessToUseCookieAPI(true);
 
 #if !PLATFORM(IOS_FAMILY)
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(_applicationWillTerminate) name:NSApplicationWillTerminateNotification object:NSApp];
@@ -5218,7 +5277,7 @@ IGNORE_WARNINGS_END
 {
     NSMutableDictionary *viewTypes = [WebFrameView _viewTypesAllowImageTypeOmission:YES];
     NSEnumerator *enumerator = [viewTypes keyEnumerator];
-    id key;
+    RetainPtr<id> key;
     auto array = adoptNS([[NSMutableArray alloc] init]);
 
     while ((key = [enumerator nextObject])) {
@@ -5233,17 +5292,17 @@ IGNORE_WARNINGS_END
 {
     auto viewTypes = adoptNS([[WebFrameView _viewTypesAllowImageTypeOmission:YES] copy]);
     NSEnumerator *enumerator = [viewTypes keyEnumerator];
-    id key;
+    RetainPtr<id> key;
     while ((key = [enumerator nextObject])) {
         if ([viewTypes objectForKey:key] == [WebHTMLView class])
-            [WebView _unregisterViewClassAndRepresentationClassForMIMEType:key];
+            [WebView _unregisterViewClassAndRepresentationClassForMIMEType:checked_objc_cast<NSString>(key)];
     }
 
     int i, count = [MIMETypes count];
     for (i = 0; i < count; i++) {
         [WebView registerViewClass:[WebHTMLView class]
                 representationClass:[WebHTMLRepresentation class]
-                forMIMEType:[MIMETypes objectAtIndex:i]];
+                forMIMEType:checked_objc_cast<NSString>([MIMETypes objectAtIndex:i])];
     }
 }
 
@@ -5274,7 +5333,7 @@ IGNORE_WARNINGS_END
 #endif
         ASSERT([arguments objectForKey:@"frame"]);
         NSValue *frameValue = [arguments objectForKey:@"frame"];
-        NSRect frame = (frameValue ? [frameValue rectValue] : NSZeroRect);
+        NSRect frame = (frameValue ? nsValueAs<CGRect>(frameValue) : CGRectZero);
         NSString *frameName = [arguments objectForKey:@"frameName"];
         NSString *groupName = [arguments objectForKey:@"groupName"];
         self = [self initWithFrame:frame frameName:frameName groupName:groupName];
@@ -5345,32 +5404,32 @@ static bool needsWebViewInitThreadWorkaround()
     WebView *result = nil;
 
     @try {
-        NSString *frameName;
-        NSString *groupName;
-        WebPreferences *preferences;
+        RetainPtr<NSString> frameName;
+        RetainPtr<NSString> groupName;
+        RetainPtr<WebPreferences> preferences;
         BOOL useBackForwardList = NO;
         BOOL allowsUndo = YES;
 
         result = [super initWithCoder:decoder];
-        result->_private = [[WebViewPrivate alloc] init];
+        result->_private = adoptNS([[WebViewPrivate alloc] init]);
 
         // We don't want any of the archived subviews. The subviews will always
         // be created in _commonInitializationFrameName:groupName:.
         [[result subviews] makeObjectsPerformSelector:@selector(removeFromSuperview)];
 
         if ([decoder allowsKeyedCoding]) {
-            frameName = [decoder decodeObjectForKey:@"FrameName"];
-            groupName = [decoder decodeObjectForKey:@"GroupName"];
-            preferences = [decoder decodeObjectForKey:@"Preferences"];
+            frameName = dynamic_objc_cast<NSString>([decoder decodeObjectForKey:@"FrameName"]);
+            groupName = dynamic_objc_cast<NSString>([decoder decodeObjectForKey:@"GroupName"]);
+            preferences = dynamic_objc_cast<WebPreferences>([decoder decodeObjectForKey:@"Preferences"]);
             useBackForwardList = [decoder decodeBoolForKey:@"UseBackForwardList"];
             if ([decoder containsValueForKey:@"AllowsUndo"])
                 allowsUndo = [decoder decodeBoolForKey:@"AllowsUndo"];
         } else {
             int version;
             [decoder decodeValueOfObjCType:@encode(int) at:&version size:sizeof(int)];
-            frameName = [decoder decodeObject];
-            groupName = [decoder decodeObject];
-            preferences = [decoder decodeObject];
+            frameName = dynamic_objc_cast<NSString>([decoder decodeObject]);
+            groupName = dynamic_objc_cast<NSString>([decoder decodeObject]);
+            preferences = dynamic_objc_cast<WebPreferences>([decoder decodeObject]);
             if (version > 1)
                 [decoder decodeValuesOfObjCTypes:"c", &useBackForwardList];
             // The allowsUndo field is no longer written out in encodeWithCoder, but since there are
@@ -5379,16 +5438,9 @@ static bool needsWebViewInitThreadWorkaround()
                 [decoder decodeValuesOfObjCTypes:"c", &allowsUndo];
         }
 
-        if (![frameName isKindOfClass:[NSString class]])
-            frameName = nil;
-        if (![groupName isKindOfClass:[NSString class]])
-            groupName = nil;
-        if (![preferences isKindOfClass:[WebPreferences class]])
-            preferences = nil;
-
-        LOG(Encoding, "FrameName = %@, GroupName = %@, useBackForwardList = %d\n", frameName, groupName, (int)useBackForwardList);
+        LOG(Encoding, "FrameName = %@, GroupName = %@, useBackForwardList = %d\n", frameName.get(), groupName.get(), (int)useBackForwardList);
         [result _commonInitializationWithFrameName:frameName groupName:groupName];
-        static_cast<BackForwardList&>([result page]->backForward().client()).setEnabled(useBackForwardList);
+        protect(downcast<BackForwardList>([result page]->backForward().client()))->setEnabled(useBackForwardList);
         result->_private->allowsUndo = allowsUndo;
         if (preferences)
             [result setPreferences:preferences];
@@ -5412,7 +5464,7 @@ static bool needsWebViewInitThreadWorkaround()
     // Restore the subviews we set aside.
     self._subviewsIvar = originalSubviews;
 
-    BOOL useBackForwardList = _private->page && static_cast<BackForwardList&>(_private->page->backForward().client()).enabled();
+    BOOL useBackForwardList = _private->page && downcast<BackForwardList>(_private->page->backForward().client()).enabled();
     if ([encoder allowsKeyedCoding]) {
         [encoder encodeObject:[[self mainFrame] name] forKey:@"FrameName"];
         [encoder encodeObject:[self groupName] forKey:@"GroupName"];
@@ -5443,10 +5495,14 @@ static bool needsWebViewInitThreadWorkaround()
     // carried out before we are dealloc'd.
     @autoreleasepool {
 
+        if (_private) {
 #if PLATFORM(IOS_FAMILY)
-        if (_private)
-            [_private->_geolocationProvider stopTrackingWebView:self];
+            [protect(_private->_geolocationProvider) stopTrackingWebView:self];
 #endif
+#if ENABLE(GEOLOCATION)
+            [self _unregisterFromGeolocationProvider];
+#endif
+        }
 
         [[NSNotificationCenter defaultCenter] removeObserver:self];
 
@@ -5459,10 +5515,10 @@ static bool needsWebViewInitThreadWorkaround()
 
 #if PLATFORM(MAC)
         if ([self _needsFrameLoadDelegateRetainQuirk])
-            [_private->frameLoadDelegate release];
+            // Retaining the member just to release it would be pointless.
+            SUPPRESS_UNRETAINED_ARG [_private->frameLoadDelegate release];
 #endif
 
-        [_private release];
         // [super dealloc] can end up dispatching against _private (3466082)
         _private = nil;
     }
@@ -5477,7 +5533,7 @@ static bool needsWebViewInitThreadWorkaround()
 
 #if PLATFORM(IOS_FAMILY)
     if (_private->renderingUpdateScheduler) {
-        _private->renderingUpdateScheduler->invalidate();
+        protect(_private->renderingUpdateScheduler)->invalidate();
         _private->renderingUpdateScheduler = nullptr;
     }
 #endif
@@ -5569,8 +5625,9 @@ static bool needsWebViewInitThreadWorkaround()
         [window setAcceptsMouseMovedEvents:YES];
         [window _setShouldPostEventNotifications:YES];
     } else if (!_private->closed) {
-        _private->page->setCanStartMedia(false);
-        _private->page->setIsInWindow(false);
+        RefPtr page = _private->page;
+        page->setCanStartMedia(false);
+        page->setIsInWindow(false);
     }
 
     if (window != [self window]) {
@@ -5590,12 +5647,13 @@ static bool needsWebViewInitThreadWorkaround()
         return;
 
     if ([self window]) {
-        _private->page->setCanStartMedia(true);
-        _private->page->setIsInWindow(true);
+        Ref page = *_private->page;
+        page->setCanStartMedia(true);
+        page->setIsInWindow(true);
 
 #if PLATFORM(IOS_FAMILY)
         auto preferences = self.preferences;
-        if (auto tileCache = self.window.tileCache) {
+        if (RefPtr tileCache = [[self window] tileCache]) {
             tileCache->setTileBordersVisible(preferences.showDebugBorders);
             tileCache->setTilePaintCountersVisible(preferences.showRepaintCounter);
             tileCache->setAcceleratedDrawingEnabled(preferences.acceleratedDrawingEnabled);
@@ -5608,7 +5666,7 @@ static bool needsWebViewInitThreadWorkaround()
 #endif
 
 #if PLATFORM(MAC)
-    _private->page->setDeviceScaleFactor([self _deviceScaleFactor]);
+    protect(_private->page)->setDeviceScaleFactor([self _deviceScaleFactor]);
 
     if (_private->immediateActionController) {
         NSImmediateActionGestureRecognizer *recognizer = [_private->immediateActionController immediateActionRecognizer];
@@ -5627,12 +5685,12 @@ static bool needsWebViewInitThreadWorkaround()
 #if !PLATFORM(IOS_FAMILY)
 - (void)doWindowDidChangeScreen
 {
-    if (_private && _private->page) {
+    if (RefPtr page = _private ? _private->page : nullptr) {
         // Try to find the refresh rate from the display refresh monitor, since
         // we don't have any other easy way to access it from here.
         auto displayID = WebCore::displayID(self.window.screen);
-        auto nominalFramesPerSecond = WebCore::DisplayRefreshMonitorManager::sharedManager().nominalFramesPerSecondForDisplay(displayID, _private->page->chrome().client().displayRefreshMonitorFactory());
-        _private->page->chrome().windowScreenDidChange(displayID, nominalFramesPerSecond);
+        auto nominalFramesPerSecond = WebCore::DisplayRefreshMonitorManager::sharedManager().nominalFramesPerSecondForDisplay(displayID, page->chrome().client().displayRefreshMonitorFactory());
+        page->chrome().windowScreenDidChange(displayID, nominalFramesPerSecond);
     }
 }
 
@@ -5665,9 +5723,9 @@ static bool needsWebViewInitThreadWorkaround()
     // Send a change screen to make sure the initial displayID is set
     [self doWindowDidChangeScreen];
 
-    if (_private && _private->page) {
-        _private->page->resumeScriptedAnimations();
-        _private->page->setIsVisible(true);
+    if (RefPtr page = _private ? _private->page : nullptr) {
+        page->resumeScriptedAnimations();
+        page->setIsVisible(true);
     }
 }
 
@@ -5678,9 +5736,9 @@ static bool needsWebViewInitThreadWorkaround()
 
 - (void)_windowWillOrderOffScreen:(NSNotification *)notification
 {
-    if (_private && _private->page) {
-        _private->page->suspendScriptedAnimations();
-        _private->page->setIsVisible(false);
+    if (RefPtr page = _private ? _private->page : nullptr) {
+        page->suspendScriptedAnimations();
+        page->setIsVisible(false);
     }
 }
 
@@ -5697,7 +5755,7 @@ static bool needsWebViewInitThreadWorkaround()
     if (oldBackingScaleFactor == newBackingScaleFactor)
         return;
 
-    _private->page->setDeviceScaleFactor(newBackingScaleFactor);
+    protect(_private->page)->setDeviceScaleFactor(newBackingScaleFactor);
 }
 
 - (void)_windowDidChangeOcclusionState:(NSNotification *)notification
@@ -5725,7 +5783,7 @@ static bool needsWebViewInitThreadWorkaround()
     else
         scaleFactor = WebCore::screenScaleFactor();
 
-    _private->page->setDeviceScaleFactor(scaleFactor);
+    protect(_private->page)->setDeviceScaleFactor(scaleFactor);
 }
 #endif // PLATFORM(IOS_FAMILY)
 
@@ -5860,7 +5918,7 @@ static bool needsWebViewInitThreadWorkaround()
 #if PLATFORM(MAC)
     if ([self _needsFrameLoadDelegateRetainQuirk]) {
         [delegate retain];
-        [_private->frameLoadDelegate release];
+        SUPPRESS_UNRETAINED_ARG [_private->frameLoadDelegate release];
     }
 #else
     [_private->frameLoadDelegateForwarder clearTarget];
@@ -5882,11 +5940,11 @@ static bool needsWebViewInitThreadWorkaround()
     if (!_private || !_private->page)
         return nil;
 
-    auto* localMainFrame = dynamicDowncast<WebCore::LocalFrame>(_private->page->mainFrame());
+    RefPtr localMainFrame = dynamicDowncast<WebCore::LocalFrame>(_private->page->mainFrame());
     if (!localMainFrame)
         return nil;
 
-    return kit(localMainFrame);
+    return kit(localMainFrame.get());
 }
 
 - (WebFrame *)selectedFrame
@@ -5907,7 +5965,7 @@ static bool needsWebViewInitThreadWorkaround()
 {
     if (!_private->page)
         return nil;
-    BackForwardList& list = static_cast<BackForwardList&>(_private->page->backForward().client());
+    BackForwardList& list = downcast<BackForwardList>(_private->page->backForward().client());
     if (!list.enabled())
         return nil;
     return kit(&list);
@@ -5917,7 +5975,7 @@ static bool needsWebViewInitThreadWorkaround()
 {
     if (!_private->page)
         return;
-    static_cast<BackForwardList&>(_private->page->backForward().client()).setEnabled(flag);
+    protect(downcast<BackForwardList>(_private->page->backForward().client()))->setEnabled(flag);
 }
 
 - (BOOL)goBack
@@ -5928,10 +5986,10 @@ static bool needsWebViewInitThreadWorkaround()
 #if PLATFORM(IOS_FAMILY)
     if (WebThreadIsCurrent() || !WebThreadIsEnabled())
 #endif
-    return _private->page->backForward().goBack();
+    return protect(_private->page->backForward())->goBack();
 #if PLATFORM(IOS_FAMILY)
     WebThreadRun(^{
-        _private->page->backForward().goBack();
+        protect(_private->page->backForward())->goBack();
     });
     // FIXME: <rdar://problem/9157572> -[WebView goBack] and -goForward always return YES when called from the main thread
     return YES;
@@ -5946,10 +6004,10 @@ static bool needsWebViewInitThreadWorkaround()
 #if PLATFORM(IOS_FAMILY)
     if (WebThreadIsCurrent() || !WebThreadIsEnabled())
 #endif
-    return _private->page->backForward().goForward();
+    return protect(_private->page->backForward())->goForward();
 #if PLATFORM(IOS_FAMILY)
     WebThreadRun(^{
-        _private->page->backForward().goForward();
+        protect(_private->page->backForward())->goForward();
     });
     // FIXME: <rdar://problem/9157572> -[WebView goBack] and -goForward always return YES when called from the main thread
     return YES;
@@ -5963,7 +6021,7 @@ static bool needsWebViewInitThreadWorkaround()
 
     ASSERT(item);
     if (RefPtr localMainFrame = dynamicDowncast<WebCore::LocalFrame>(_private->page->mainFrame()))
-        _private->page->goToItem(*localMainFrame, *core(item), WebCore::FrameLoadType::IndexedBackForward, WebCore::ShouldTreatAsContinuingLoad::No);
+        protect(_private->page)->goToItem(*localMainFrame, protect(*core(item)), WebCore::FrameLoadType::IndexedBackForward, WebCore::ShouldTreatAsContinuingLoad::No);
     return YES;
 }
 
@@ -5987,7 +6045,7 @@ static bool needsWebViewInitThreadWorkaround()
 
     // FIXME: It might be nice to rework this code so that _private->zoomMultiplier doesn't exist
     // and instead the zoom factors stored in Frame are used.
-    auto* coreFrame = [self _mainCoreFrame];
+    RefPtr coreFrame = [self _mainCoreFrame];
     if (coreFrame) {
         if (_private->zoomsTextOnly)
             coreFrame->setPageAndTextZoomFactors(1, multiplier);
@@ -6100,7 +6158,7 @@ static bool needsWebViewInitThreadWorkaround()
 
     _private->userAgent = String();
     if (_private->page)
-        _private->page->userAgentChanged();
+        protect(_private->page)->userAgentChanged();
 }
 
 - (NSString *)applicationNameForUserAgent
@@ -6149,7 +6207,7 @@ static bool needsWebViewInitThreadWorkaround()
     NSString *oldEncoding = [self customTextEncodingName];
     if (encoding == oldEncoding || [encoding isEqualToString:oldEncoding])
         return;
-    if (auto* mainFrame = [self _mainCoreFrame])
+    if (RefPtr mainFrame = [self _mainCoreFrame])
         mainFrame->loader().reloadWithOverrideEncoding(encoding);
 }
 
@@ -6196,10 +6254,10 @@ static bool needsWebViewInitThreadWorkaround()
 {
     WebCoreThreadViolationCheckRoundThree();
 
-    auto* coreFrame = [self _mainCoreFrame];
+    RefPtr coreFrame = [self _mainCoreFrame];
     if (!coreFrame)
         return nil;
-    return coreFrame->script().windowScriptObject();
+    return protect(coreFrame->script())->windowScriptObject();
 }
 
 - (String)_userAgentString
@@ -6223,13 +6281,13 @@ static bool needsWebViewInitThreadWorkaround()
     if (hostWindow == _private->hostWindow)
         return;
 
-    auto* coreFrame = [self _mainCoreFrame];
+    RefPtr coreFrame = [self _mainCoreFrame];
 #if !PLATFORM(IOS_FAMILY)
-    for (WebCore::Frame* frame = coreFrame; frame; frame = frame->tree().traverseNext(coreFrame)) {
-        auto* localFrame = dynamicDowncast<WebCore::LocalFrame>(frame);
+    for (RefPtr<WebCore::Frame> frame = coreFrame; frame; frame = frame->tree().traverseNext(coreFrame.get())) {
+        RefPtr localFrame = dynamicDowncast<WebCore::LocalFrame>(frame);
         if (!localFrame)
             continue;
-        [[[kit(localFrame) frameView] documentView] viewWillMoveToHostWindow:hostWindow];
+        [[[protect(kit(localFrame.get())) frameView] documentView] viewWillMoveToHostWindow:hostWindow];
     }
     if (_private->hostWindow && [self window] != _private->hostWindow)
         [[NSNotificationCenter defaultCenter] removeObserver:self name:NSWindowWillCloseNotification object:_private->hostWindow.get()];
@@ -6237,14 +6295,14 @@ static bool needsWebViewInitThreadWorkaround()
         [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(_windowWillClose:) name:NSWindowWillCloseNotification object:hostWindow];
 #endif
     _private->hostWindow = hostWindow;
-    for (WebCore::Frame* frame = coreFrame; frame; frame = frame->tree().traverseNext(coreFrame)) {
-        auto* localFrame = dynamicDowncast<WebCore::LocalFrame>(frame);
+    for (RefPtr<WebCore::Frame> frame = coreFrame; frame; frame = frame->tree().traverseNext(coreFrame.get())) {
+        RefPtr localFrame = dynamicDowncast<WebCore::LocalFrame>(frame);
         if (!localFrame)
             continue;
-        [[[kit(localFrame) frameView] documentView] viewDidMoveToHostWindow];
+        [[[protect(kit(localFrame.get())) frameView] documentView] viewDidMoveToHostWindow];
     }
 #if !PLATFORM(IOS_FAMILY)
-    _private->page->setDeviceScaleFactor([self _deviceScaleFactor]);
+    protect(_private->page)->setDeviceScaleFactor([self _deviceScaleFactor]);
 #endif
 }
 
@@ -6332,7 +6390,7 @@ static bool needsWebViewInitThreadWorkaround()
 
 - (NSDragOperation)draggingUpdated:(id <NSDraggingInfo>)draggingInfo
 {
-    auto* page = core(self);
+    RefPtr page = core(self);
     if (!page)
         return NSDragOperationNone;
 
@@ -6349,7 +6407,7 @@ static bool needsWebViewInitThreadWorkaround()
 
 - (void)draggingExited:(id <NSDraggingInfo>)draggingInfo
 {
-    auto* page = core(self);
+    RefPtr page = core(self);
     if (!page)
         return;
 
@@ -6404,12 +6462,11 @@ static bool needsWebViewInitThreadWorkaround()
                 if (errorOrNil)
                     return;
 
-                RunLoop::mainSingleton().dispatch([self, path = RetainPtr<NSString>(fileURL.path), fileNames, fileCount, dragData] {
+                RunLoop::mainSingleton().dispatch([strongSelf = protect(self), path = RetainPtr<NSString>(fileURL.path), fileNames, fileCount, dragData] {
                     fileNames->append(path.get());
                     if (fileNames->size() == fileCount) {
                         dragData->setFileNames(*fileNames);
-                        RefPtr localMainFrame = dynamicDowncast<WebCore::LocalFrame>(_private->page->mainFrame());
-                        core(self)->dragController().performDragOperation(WebCore::DragData { *dragData }, *localMainFrame);
+                        core(strongSelf)->dragController().performDragOperation(WebCore::DragData { *dragData }, *protect(dynamicDowncast<WebCore::LocalFrame>(strongSelf->_private->page->mainFrame())));
                         delete dragData;
                         delete fileNames;
                     }
@@ -6460,7 +6517,8 @@ static bool needsWebViewInitThreadWorkaround()
 
 #if !PLATFORM(IOS_FAMILY)
     NSResponder *previousFirstResponder = [[self window] _oldFirstResponderBeforeBecoming];
-    BOOL fromOutside = ![previousFirstResponder isKindOfClass:[NSView class]] || (![(NSView *)previousFirstResponder isDescendantOf:self] && previousFirstResponder != self);
+    RetainPtr previousFirstResponderView = dynamic_objc_cast<NSView>(previousFirstResponder);
+    BOOL fromOutside = !previousFirstResponderView || (![previousFirstResponderView isDescendantOf:self] && previousFirstResponder != self);
 
     if ([window keyViewSelectionDirection] == NSSelectingPrevious) {
         NSView *previousValidKeyView = [self previousValidKeyView];
@@ -6513,11 +6571,11 @@ static bool needsWebViewInitThreadWorkaround()
 
 static WebFrame *incrementFrame(WebFrame *frame, WebFindOptions options = 0)
 {
-    auto* coreFrame = core(frame);
+    RefPtr coreFrame = core(frame);
     WebCore::CanWrap canWrap = options & WebFindOptionsWrapAround ? WebCore::CanWrap::Yes : WebCore::CanWrap::No;
-    return kit((options & WebFindOptionsBackwards)
+    return kit(protect((options & WebFindOptionsBackwards)
         ? dynamicDowncast<WebCore::LocalFrame>(coreFrame->tree().traversePrevious(canWrap))
-        : dynamicDowncast<WebCore::LocalFrame>(coreFrame->tree().traverseNext(canWrap)));
+        : dynamicDowncast<WebCore::LocalFrame>(coreFrame->tree().traverseNext(canWrap))));
 }
 
 - (BOOL)searchFor:(NSString *)string direction:(BOOL)forward caseSensitive:(BOOL)caseFlag wrap:(BOOL)wrapFlag
@@ -6542,17 +6600,19 @@ static WebFrame *incrementFrame(WebFrame *frame, WebFindOptions options = 0)
     WebCoreThreadViolationCheckRoundThree();
 
     if (_private->group)
-        _private->group->removeWebView(self);
+        protect(_private->group)->removeWebView(self);
 
     _private->group = WebViewGroup::getOrCreate(groupName, [_private->preferences _localStorageDatabasePath]);
-    _private->group->addWebView(self);
+    Ref group = *_private->group;
+    group->addWebView(self);
 
     if (!_private->page)
         return;
 
-    _private->page->setUserContentProviderForWebKitLegacy(_private->group->userContentController());
-    _private->page->setVisitedLinkStore(_private->group->visitedLinkStore());
-    _private->page->setGroupName(groupName);
+    Ref page = *_private->page;
+    page->setUserContentProviderForWebKitLegacy(_private->group->userContentController());
+    page->setVisitedLinkStore(_private->group->visitedLinkStore());
+    page->setGroupName(groupName);
 }
 
 - (NSString *)groupName
@@ -6615,7 +6675,7 @@ static WebFrame *incrementFrame(WebFrame *frame, WebFindOptions options = 0)
 - (void)moveDragCaretToPoint:(NSPoint)point
 {
 #if ENABLE(DRAG_SUPPORT)
-    if (auto* page = core(self))
+    if (RefPtr page = core(self))
         page->dragController().placeDragCaret(WebCore::IntPoint([self convertPoint:point toView:nil]));
 #endif
 }
@@ -6623,7 +6683,7 @@ static WebFrame *incrementFrame(WebFrame *frame, WebFindOptions options = 0)
 - (void)removeDragCaret
 {
 #if ENABLE(DRAG_SUPPORT)
-    if (auto* page = core(self))
+    if (RefPtr page = core(self))
         page->dragController().dragEnded();
 #endif
 }
@@ -6633,7 +6693,7 @@ static WebFrame *incrementFrame(WebFrame *frame, WebFindOptions options = 0)
 {
     WebCoreThreadViolationCheckRoundThree();
 
-    NSURL *url;
+    RetainPtr<NSURL> url;
     if ([URLString hasPrefix:@"/"])
         url = [NSURL fileURLWithPath:URLString isDirectory:NO];
     else
@@ -6644,7 +6704,7 @@ static WebFrame *incrementFrame(WebFrame *frame, WebFindOptions options = 0)
 
 - (NSString *)mainFrameURL
 {
-    WebDataSource *ds;
+    RetainPtr<WebDataSource> ds;
     ds = [[self mainFrame] provisionalDataSource];
     if (!ds)
         ds = [[self mainFrame] _dataSource];
@@ -6697,11 +6757,11 @@ ALLOW_DEPRECATED_DECLARATIONS_END
 - (NSURL *)mainFrameIconURL
 {
     WebFrame *mainFrame = [self mainFrame];
-    auto* coreMainFrame = core(mainFrame);
+    RefPtr coreMainFrame = core(mainFrame);
     if (!coreMainFrame)
         return nil;
 
-    auto* documentLoader = coreMainFrame->loader().documentLoader();
+    RefPtr documentLoader = coreMainFrame->loader().documentLoader();
     if (!documentLoader)
         return nil;
 
@@ -6816,7 +6876,7 @@ ALLOW_DEPRECATED_DECLARATIONS_END
     return nil;
 }
 
-constexpr WebCore::TextCheckingType NODELETE coreTextCheckingType(NSTextCheckingType type)
+NODELETE constexpr WebCore::TextCheckingType coreTextCheckingType(NSTextCheckingType type)
 {
     switch (type) {
     case NSTextCheckingTypeCorrection:
@@ -6854,8 +6914,8 @@ static WebCore::TextCheckingResult textCheckingResultFromNSTextCheckingResult(NS
     id candidate = candidates[index];
     ASSERT([candidate isKindOfClass:[NSTextCheckingResult class]]);
 
-    if (auto* coreFrame = core(self._selectedOrMainFrame))
-        coreFrame->editor().client()->handleAcceptedCandidateWithSoftSpaces(textCheckingResultFromNSTextCheckingResult((NSTextCheckingResult *)candidate));
+    if (RefPtr coreFrame = core(self._selectedOrMainFrame))
+        protect(coreFrame->editor().client())->handleAcceptedCandidateWithSoftSpaces(textCheckingResultFromNSTextCheckingResult((NSTextCheckingResult *)candidate));
 }
 
 - (void)candidateListTouchBarItem:(NSCandidateListTouchBarItem *)anItem changedCandidateListVisibility:(BOOL)isVisible
@@ -6864,8 +6924,8 @@ static WebCore::TextCheckingResult textCheckingResultFromNSTextCheckingResult(NS
         return;
 
     if (isVisible) {
-        if (auto* coreFrame = core([self _selectedOrMainFrame]))
-            coreFrame->editor().client()->requestCandidatesForSelection(coreFrame->selection().selection());
+        if (RefPtr coreFrame = core([self _selectedOrMainFrame]))
+            protect(coreFrame->editor().client())->requestCandidatesForSelection(coreFrame->selection().selection());
     }
 
     [self updateTouchBar];
@@ -6877,7 +6937,7 @@ static WebFrameView *containingFrameView(NSView *view)
 {
     while (view && ![view isKindOfClass:[WebFrameView class]])
         view = [view superview];
-    return (WebFrameView *)view;
+    return checked_objc_cast<WebFrameView>(view);
 }
 
 #if !PLATFORM(IOS_FAMILY)
@@ -6940,9 +7000,9 @@ static WebFrameView *containingFrameView(NSView *view)
 
 - (WebFrame *)_focusedFrame
 {
-    NSResponder *resp = [[self window] firstResponder];
-    if (resp && [resp isKindOfClass:[NSView class]] && [(NSView *)resp isDescendantOf:[[self mainFrame] frameView]]) {
-        RetainPtr frameView = containingFrameView((NSView *)resp);
+    RetainPtr responderView = dynamic_objc_cast<NSView>([[self window] firstResponder]);
+    if (responderView && [responderView isDescendantOf:[[self mainFrame] frameView]]) {
+        RetainPtr frameView = containingFrameView(responderView);
         ASSERT(frameView);
         return [frameView.get() webFrame];
     }
@@ -7043,7 +7103,7 @@ static WebFrameView *containingFrameView(NSView *view)
 #endif
         return NO;
 
-    return _private->page->backForward().canGoBackOrForward(-1);
+    return protect(_private->page->backForward())->canGoBackOrForward(-1);
 }
 
 - (BOOL)canGoForward
@@ -7056,7 +7116,7 @@ static WebFrameView *containingFrameView(NSView *view)
 #endif
         return NO;
 
-    return !!_private->page->backForward().canGoBackOrForward(1);
+    return !!protect(_private->page->backForward())->canGoBackOrForward(1);
 }
 
 - (IBAction)goBack:(id)sender
@@ -7103,7 +7163,7 @@ static WebFrameView *containingFrameView(NSView *view)
 
         WebFrameView *mainFrameView = [frame frameView];
         float scale = [[mainFrameView documentView] scale];
-        auto plainWhiteView = adoptNS([[WebPlainWhiteView alloc] initWithFrame:NSZeroRect]);
+        RetainPtr plainWhiteView = adoptNS([[WebPlainWhiteView alloc] initWithFrame:CGRectZero]);
         [plainWhiteView setScale:scale];
         [plainWhiteView setFrame:[mainFrameView bounds]];
         [mainFrameView _setDocumentView:plainWhiteView.get()];
@@ -7286,13 +7346,13 @@ static WebFrameView *containingFrameView(NSView *view)
 - (void)scheduleInRunLoop:(NSRunLoop *)runLoop forMode:(NSString *)mode
 {
     if (runLoop && mode)
-        core(self)->addSchedulePair(SchedulePair::create(runLoop, (CFStringRef)mode));
+        protect(core(self))->addSchedulePair(SchedulePair::create(runLoop, (CFStringRef)mode));
 }
 
 - (void)unscheduleFromRunLoop:(NSRunLoop *)runLoop forMode:(NSString *)mode
 {
     if (runLoop && mode)
-        core(self)->removeSchedulePair(SchedulePair::create(runLoop, (CFStringRef)mode));
+        protect(core(self))->removeSchedulePair(SchedulePair::create(runLoop, (CFStringRef)mode));
 }
 
 static BOOL findString(NSView <WebDocumentSearching> *searchView, NSString *string, WebFindOptions options)
@@ -7365,7 +7425,7 @@ static BOOL findString(NSView <WebDocumentSearching> *searchView, NSString *stri
 {
     if (!_private->page)
         return nil;
-    return kit(_private->page->rangeOfString(string, makeSimpleRange(core(previousRange)), coreOptions(options)));
+    return kit(protect(_private->page)->rangeOfString(string, makeSimpleRange(protect(core(previousRange))), coreOptions(options)));
 }
 
 - (void)setMainFrameDocumentReady:(BOOL)mainFrameDocumentReady
@@ -7424,7 +7484,7 @@ static BOOL findString(NSView <WebDocumentSearching> *searchView, NSString *stri
 
 - (BOOL)shouldClose
 {
-    auto* coreFrame = [self _mainCoreFrame];
+    RefPtr coreFrame = [self _mainCoreFrame];
     if (!coreFrame)
         return YES;
     return coreFrame->loader().shouldClose();
@@ -7452,7 +7512,7 @@ static NSAppleEventDescriptor* aeDescFromJSValue(JSC::JSGlobalObject* lexicalGlo
     if (jsValue.isObject()) {
         JSObject* object = jsValue.getObject();
         if (object->inherits<DateInstance>()) {
-            DateInstance* date = static_cast<DateInstance*>(object);
+            DateInstance* date = downcast<DateInstance>(object);
             double ms = date->internalNumber();
             if (!std::isnan(ms)) {
                 CFAbsoluteTime utcSeconds = ms / 1000 - kCFAbsoluteTimeIntervalSince1970;
@@ -7463,11 +7523,11 @@ static NSAppleEventDescriptor* aeDescFromJSValue(JSC::JSGlobalObject* lexicalGlo
         } else if (object->inherits<JSArray>()) {
             static NeverDestroyed<HashSet<JSObject*>> visitedElems;
             if (visitedElems.get().add(object).isNewEntry) {
-                JSArray* array = static_cast<JSArray*>(object);
+                JSArray* array = downcast<JSArray>(object);
                 aeDesc = [NSAppleEventDescriptor listDescriptor];
                 unsigned numItems = array->length();
                 for (unsigned i = 0; i < numItems; ++i)
-                    [aeDesc insertDescriptor:aeDescFromJSValue(lexicalGlobalObject, array->get(lexicalGlobalObject, i)) atIndex:0];
+                    [aeDesc insertDescriptor:protect(aeDescFromJSValue(lexicalGlobalObject, array->get(lexicalGlobalObject, i))) atIndex:0];
                 visitedElems.get().remove(object);
                 return aeDesc;
             }
@@ -7487,16 +7547,17 @@ static NSAppleEventDescriptor* aeDescFromJSValue(JSC::JSGlobalObject* lexicalGlo
 
 - (NSAppleEventDescriptor *)aeDescByEvaluatingJavaScriptFromString:(NSString *)script
 {
-    auto* coreFrame = [self _mainCoreFrame];
+    RefPtr coreFrame = [self _mainCoreFrame];
     if (!coreFrame)
         return nil;
     if (!coreFrame->document())
         return nil;
-    JSC::JSValue result = coreFrame->script().executeScriptIgnoringException(script, JSC::SourceTaintedOrigin::Untainted, true);
+    CheckedRef scriptController = coreFrame->script();
+    JSC::JSValue result = scriptController->executeScriptIgnoringException(script, JSC::SourceTaintedOrigin::Untainted, true);
     if (!result) // FIXME: pass errors
         return 0;
-    JSC::JSLockHolder lock(coreFrame->script().globalObject(WebCore::mainThreadNormalWorldSingleton()));
-    return aeDescFromJSValue(coreFrame->script().globalObject(WebCore::mainThreadNormalWorldSingleton()), result);
+    JSC::JSLockHolder lock(scriptController->globalObject(WebCore::mainThreadNormalWorldSingleton()));
+    return aeDescFromJSValue(scriptController->globalObject(WebCore::mainThreadNormalWorldSingleton()), result);
 }
 #endif
 
@@ -7577,16 +7638,16 @@ static NSAppleEventDescriptor* aeDescFromJSValue(JSC::JSGlobalObject* lexicalGlo
             RetainPtr<NSView<WebMultipleTextMatches>> documentView = (NSView <WebMultipleTextMatches> *)view;
             NSRect documentViewVisibleRect = [documentView.get() visibleRect];
             for (NSValue *rect in [documentView.get() rectsForTextMatches]) {
-                NSRect r = [rect rectValue];
+                NSRect r = nsValueAs<CGRect>(rect);
                 // Clip rect to document view's visible rect so rect is confined to subframe
-                r = NSIntersectionRect(r, documentViewVisibleRect);
-                if (NSIsEmptyRect(r))
+                r = CGRectIntersection(r, documentViewVisibleRect);
+                if (CGRectIsEmpty(r))
                     continue;
 
                 @autoreleasepool {
                     // Convert rect to our coordinate system
                     r = [documentView.get() convertRect:r toView:self];
-                    [result addObject:[NSValue valueWithRect:r]];
+                    [result addObject:protect(makeNSValue(r))];
                 }
             }
         }
@@ -7662,7 +7723,7 @@ static NSAppleEventDescriptor* aeDescFromJSValue(JSC::JSGlobalObject* lexicalGlo
 - (void)setMediaVolume:(float)volume
 {
     if (_private->page)
-        _private->page->setMediaVolume(volume);
+        protect(_private->page)->setMediaVolume(volume);
 }
 
 - (float)mediaVolume
@@ -7676,13 +7737,13 @@ static NSAppleEventDescriptor* aeDescFromJSValue(JSC::JSGlobalObject* lexicalGlo
 - (void)suspendAllMediaPlayback
 {
     if (_private->page)
-        _private->page->suspendAllMediaPlayback();
+        protect(_private->page)->suspendAllMediaPlayback();
 }
 
 - (void)resumeAllMediaPlayback
 {
     if (_private->page)
-        _private->page->resumeAllMediaPlayback();
+        protect(_private->page)->resumeAllMediaPlayback();
 }
 
 #if PLATFORM(MAC)
@@ -7710,7 +7771,7 @@ static NSAppleEventDescriptor* aeDescFromJSValue(JSC::JSGlobalObject* lexicalGlo
 #if PLATFORM(IOS_FAMILY)
 - (void)removeVisitedLink:(NSURL *)url
 {
-    _private->group->visitedLinkStore().removeVisitedLink(URL(url).string().createNSString().get());
+    protect(_private->group->visitedLinkStore())->removeVisitedLink(URL(url).string().createNSString().get());
 }
 #endif
 
@@ -7740,7 +7801,7 @@ static NSAppleEventDescriptor* aeDescFromJSValue(JSC::JSGlobalObject* lexicalGlo
 #endif
 
     SEL selector = @selector(webView:drawHeaderInRect:);
-    if (![_private->UIDelegate respondsToSelector:selector])
+    if (![protect(_private->UIDelegate) respondsToSelector:selector])
         return;
 
     NSGraphicsContext *currentContext = [NSGraphicsContext currentContext];
@@ -7763,7 +7824,7 @@ static NSAppleEventDescriptor* aeDescFromJSValue(JSC::JSGlobalObject* lexicalGlo
 #endif
 
     SEL selector = @selector(webView:drawFooterInRect:);
-    if (![_private->UIDelegate respondsToSelector:selector])
+    if (![protect(_private->UIDelegate) respondsToSelector:selector])
         return;
 
     NSGraphicsContext *currentContext = [NSGraphicsContext currentContext];
@@ -7864,15 +7925,15 @@ static NSAppleEventDescriptor* aeDescFromJSValue(JSC::JSGlobalObject* lexicalGlo
 
 - (DOMRange *)editableDOMRangeForPoint:(NSPoint)point
 {
-    auto* page = core(self);
+    RefPtr page = core(self);
     if (!page)
         return nil;
 
-    auto* localMainFrame = dynamicDowncast<WebCore::LocalFrame>(page->mainFrame());
+    RefPtr localMainFrame = dynamicDowncast<WebCore::LocalFrame>(page->mainFrame());
     if (!localMainFrame)
         return nil;
 
-    return kit(localMainFrame->editor().rangeForPoint(WebCore::IntPoint([self convertPoint:point toView:nil])));
+    return kit(protect(localMainFrame->editor())->rangeForPoint(WebCore::IntPoint([self convertPoint:point toView:nil])));
 }
 
 - (BOOL)_shouldChangeSelectedDOMRange:(DOMRange *)currentRange toDOMRange:(DOMRange *)proposedRange affinity:(NSSelectionAffinity)selectionAffinity stillSelecting:(BOOL)flag
@@ -7892,12 +7953,12 @@ static NSAppleEventDescriptor* aeDescFromJSValue(JSC::JSGlobalObject* lexicalGlo
 
 - (void)setSelectedDOMRange:(DOMRange *)range affinity:(NSSelectionAffinity)selectionAffinity
 {
-    auto* coreFrame = core([self _selectedOrMainFrame]);
+    RefPtr coreFrame = core([self _selectedOrMainFrame]);
     if (!coreFrame)
         return;
 
     if (range == nil)
-        coreFrame->selection().clear();
+        protect(coreFrame->selection())->clear();
     else {
         // Derive the frame to use from the range passed in.
         // Using _selectedOrMainFrame could give us a different document than
@@ -7906,13 +7967,13 @@ static NSAppleEventDescriptor* aeDescFromJSValue(JSC::JSGlobalObject* lexicalGlo
         if (!coreFrame)
             return;
 
-        coreFrame->selection().setSelectedRange(makeSimpleRange(*core(range)), core(selectionAffinity), WebCore::FrameSelection::ShouldCloseTyping::Yes);
+        protect(coreFrame->selection())->setSelectedRange(makeSimpleRange(protect(*core(range))), core(selectionAffinity), WebCore::FrameSelection::ShouldCloseTyping::Yes);
     }
 }
 
 - (DOMRange *)selectedDOMRange
 {
-    auto* coreFrame = core([self _selectedOrMainFrame]);
+    RefPtr coreFrame = core([self _selectedOrMainFrame]);
     if (!coreFrame)
         return nil;
     return kit(coreFrame->selection().selection().toNormalizedRange());
@@ -7920,7 +7981,7 @@ static NSAppleEventDescriptor* aeDescFromJSValue(JSC::JSGlobalObject* lexicalGlo
 
 - (NSSelectionAffinity)selectionAffinity
 {
-    auto* coreFrame = core([self _selectedOrMainFrame]);
+    RefPtr coreFrame = core([self _selectedOrMainFrame]);
     if (!coreFrame)
         return NSSelectionAffinityDownstream;
     return kit(coreFrame->selection().selection().affinity());
@@ -7929,7 +7990,7 @@ static NSAppleEventDescriptor* aeDescFromJSValue(JSC::JSGlobalObject* lexicalGlo
 - (void)setEditable:(BOOL)flag
 {
     if ([self isEditable] != flag && _private->page) {
-        _private->page->setEditable(flag);
+        protect(_private->page)->setEditable(flag);
         if (!_private->tabKeyCyclesThroughElementsChanged)
             _private->page->setTabKeyCyclesThroughElements(!flag);
 #if PLATFORM(MAC)
@@ -7939,13 +8000,13 @@ static NSAppleEventDescriptor* aeDescFromJSValue(JSC::JSGlobalObject* lexicalGlo
             });
         }
 #endif
-        auto* mainFrame = [self _mainCoreFrame];
+        RefPtr mainFrame = [self _mainCoreFrame];
         if (mainFrame) {
             if (flag) {
-                mainFrame->editor().applyEditingStyleToBodyElement();
+                protect(mainFrame->editor())->applyEditingStyleToBodyElement();
                 // If the WebView is made editable and the selection is empty, set it to something.
                 if (![self selectedDOMRange])
-                    mainFrame->selection().setSelectionFromNone();
+                    protect(mainFrame->selection())->setSelectionFromNone();
             }
         }
     }
@@ -8032,8 +8093,9 @@ static NSAppleEventDescriptor* aeDescFromJSValue(JSC::JSGlobalObject* lexicalGlo
 - (void)registerForEditingDelegateNotification:(NSString *)name selector:(SEL)selector
 {
     NSNotificationCenter *defaultCenter = [NSNotificationCenter defaultCenter];
-    if ([_private->editingDelegate respondsToSelector:selector])
-        [defaultCenter addObserver:_private->editingDelegate selector:selector name:name object:self];
+    RetainPtr editingDelegate = _private->editingDelegate;
+    if ([editingDelegate respondsToSelector:selector])
+        [defaultCenter addObserver:editingDelegate selector:selector name:name object:self];
 }
 
 - (void)setEditingDelegate:(id)delegate
@@ -8044,11 +8106,12 @@ static NSAppleEventDescriptor* aeDescFromJSValue(JSC::JSGlobalObject* lexicalGlo
     NSNotificationCenter *defaultCenter = [NSNotificationCenter defaultCenter];
 
     // remove notifications from current delegate
-    [defaultCenter removeObserver:_private->editingDelegate name:WebViewDidBeginEditingNotification object:self];
-    [defaultCenter removeObserver:_private->editingDelegate name:WebViewDidChangeNotification object:self];
-    [defaultCenter removeObserver:_private->editingDelegate name:WebViewDidEndEditingNotification object:self];
-    [defaultCenter removeObserver:_private->editingDelegate name:WebViewDidChangeTypingStyleNotification object:self];
-    [defaultCenter removeObserver:_private->editingDelegate name:WebViewDidChangeSelectionNotification object:self];
+    RetainPtr editingDelegate = _private->editingDelegate;
+    [defaultCenter removeObserver:editingDelegate name:WebViewDidBeginEditingNotification object:self];
+    [defaultCenter removeObserver:editingDelegate name:WebViewDidChangeNotification object:self];
+    [defaultCenter removeObserver:editingDelegate name:WebViewDidEndEditingNotification object:self];
+    [defaultCenter removeObserver:editingDelegate name:WebViewDidChangeTypingStyleNotification object:self];
+    [defaultCenter removeObserver:editingDelegate name:WebViewDidChangeSelectionNotification object:self];
 
     _private->editingDelegate = delegate;
     _private->editingDelegateForwarder = nil;
@@ -8265,9 +8328,9 @@ static NSAppleEventDescriptor* aeDescFromJSValue(JSC::JSGlobalObject* lexicalGlo
 - (void)deleteSelection
 {
     WebFrame *webFrame = [self _selectedOrMainFrame];
-    auto* coreFrame = core(webFrame);
+    RefPtr coreFrame = core(webFrame);
     if (coreFrame)
-        coreFrame->editor().deleteSelectionWithSmartDelete([(WebHTMLView *)[[webFrame frameView] documentView] _canSmartCopyOrDelete]);
+        protect(coreFrame->editor())->deleteSelectionWithSmartDelete([protect(dynamic_objc_cast<WebHTMLView>([[webFrame frameView] documentView])) _canSmartCopyOrDelete]);
 }
 
 - (void)applyStyle:(DOMCSSStyleDeclaration *)style
@@ -8275,11 +8338,11 @@ static NSAppleEventDescriptor* aeDescFromJSValue(JSC::JSGlobalObject* lexicalGlo
     // We don't know enough at this level to pass in a relevant WebUndoAction; we'd have to
     // change the API to allow this.
     WebFrame *webFrame = [self _selectedOrMainFrame];
-    if (auto* coreFrame = core(webFrame)) {
+    if (RefPtr coreFrame = core(webFrame)) {
         if (RefPtr styleProperties = dynamicDowncast<WebCore::CSSStyleProperties>(core(style))) {
             // FIXME: We shouldn't have to make a copy here.
             Ref<WebCore::MutableStyleProperties> properties(styleProperties->copyProperties());
-            coreFrame->editor().applyStyle(properties.ptr());
+            protect(coreFrame->editor())->applyStyle(properties.ptr());
         }
     }
 }
@@ -8327,11 +8390,11 @@ FORWARD(toggleUnderline)
 
 - (void)insertDictationPhrases:(NSArray *)dictationPhrases metadata:(id)metadata
 {
-    auto* coreFrame = core([self _selectedOrMainFrame]);
+    RefPtr coreFrame = core([self _selectedOrMainFrame]);
     if (!coreFrame)
         return;
 
-    coreFrame->editor().insertDictationPhrases(vectorForDictationPhrasesArray(dictationPhrases), metadata);
+    protect(coreFrame->editor())->insertDictationPhrases(vectorForDictationPhrasesArray(dictationPhrases), metadata);
 }
 #endif
 
@@ -8342,8 +8405,8 @@ FORWARD(toggleUnderline)
 
 - (NSDictionary *)typingAttributes
 {
-    if (auto* coreFrame = core([self _selectedOrMainFrame]))
-        return coreFrame->editor().fontAttributesAtSelectionStart().createDictionary().autorelease();
+    if (RefPtr coreFrame = core([self _selectedOrMainFrame]))
+        return protect(coreFrame->editor())->fontAttributesAtSelectionStart().createDictionary().autorelease();
 
     return nil;
 }
@@ -8364,7 +8427,7 @@ FORWARD(toggleUnderline)
 
 - (BOOL)_selectionIsCaret
 {
-    auto* coreFrame = core([self _selectedOrMainFrame]);
+    RefPtr coreFrame = core([self _selectedOrMainFrame]);
     if (!coreFrame)
         return NO;
     return coreFrame->selection().isCaret();
@@ -8372,21 +8435,21 @@ FORWARD(toggleUnderline)
 
 - (BOOL)_selectionIsAll
 {
-    auto* coreFrame = core([self _selectedOrMainFrame]);
+    RefPtr coreFrame = core([self _selectedOrMainFrame]);
     if (!coreFrame)
         return NO;
-    return coreFrame->selection().isAll(WebCore::CanCrossEditingBoundary);
+    return protect(coreFrame->selection())->isAll(WebCore::EditingBoundaryCrossingRule::CanCross);
 }
 
 - (void)_simplifyMarkup:(DOMNode *)startNode endNode:(DOMNode *)endNode
 {
-    auto* coreFrame = core([self mainFrame]);
+    RefPtr coreFrame = core([self mainFrame]);
     if (!coreFrame || !startNode)
         return;
-    auto* coreStartNode= core(startNode);
+    RefPtr coreStartNode = core(startNode);
     if (&coreStartNode->document() != coreFrame->document())
         return;
-    return coreFrame->editor().simplifyMarkup(coreStartNode, core(endNode));
+    return protect(coreFrame->editor())->simplifyMarkup(coreStartNode.get(), protect(core(endNode)));
 }
 
 + (void)_setCacheModel:(WebCacheModel)cacheModel
@@ -8626,7 +8689,7 @@ FORWARD(toggleUnderline)
     ASSERT([element isKindOfClass:[NSDictionary class]]);
 
     WebDataSource *dataSource = [(WebFrame *)[element objectForKey:WebElementFrameKey] dataSource];
-    auto request = adoptNS([[dataSource request] copy]);
+    RetainPtr request = checked_objc_cast<NSURLRequest>(adoptNS([[dataSource request] copy]));
     ASSERT(request);
 
     [self _openNewWindowWithRequest:request.get()];
@@ -8646,7 +8709,7 @@ FORWARD(toggleUnderline)
 
     NSPasteboard *pasteboard = [NSPasteboard pasteboardWithUniqueName];
     [pasteboard declareTypes:@[WebCore::legacyStringPasteboardTypeSingleton()] owner:nil];
-    auto s = adoptNS([selectedString mutableCopy]);
+    RetainPtr s = checked_objc_cast<NSMutableString>(adoptNS([selectedString mutableCopy]));
     const unichar nonBreakingSpaceCharacter = 0xA0;
     NSString *nonBreakingSpaceString = [NSString stringWithCharacters:&nonBreakingSpaceCharacter length:1];
     [s replaceOccurrencesOfString:nonBreakingSpaceString withString:@" " options:0 range:NSMakeRange(0, [s length])];
@@ -8762,11 +8825,11 @@ FORWARD(toggleUnderline)
 
 - (void)_clearCredentials
 {
-    auto* frame = [self _mainCoreFrame];
+    RefPtr frame = [self _mainCoreFrame];
     if (!frame)
         return;
 
-    auto* networkingContext = frame->loader().networkingContext();
+    RefPtr networkingContext = frame->loader().networkingContext();
     if (!networkingContext)
         return;
 
@@ -8794,7 +8857,7 @@ FORWARD(toggleUnderline)
     if (!_private->renderingUpdateScheduler)
         _private->renderingUpdateScheduler = makeUnique<WebViewRenderingUpdateScheduler>(self);
 
-    _private->renderingUpdateScheduler->scheduleRenderingUpdate();
+    protect(_private->renderingUpdateScheduler)->scheduleRenderingUpdate();
 }
 
 - (void)_updateRendering
@@ -8804,9 +8867,9 @@ FORWARD(toggleUnderline)
     [self _synchronizeCustomFixedPositionLayoutRect];
 #endif
 
-    if (_private->page) {
-        _private->page->updateRendering();
-        _private->page->finalizeRenderingUpdate({ });
+    if (RefPtr page = _private->page) {
+        page->updateRendering();
+        page->finalizeRenderingUpdate({ });
     }
 }
 
@@ -8821,26 +8884,26 @@ FORWARD(toggleUnderline)
 
 - (void)_didCompleteRenderingUpdateDisplay
 {
-    if (_private->page) {
-        _private->page->didUpdateRendering();
-        _private->page->didCompleteRenderingUpdateDisplay();
+    if (RefPtr page = _private->page) {
+        page->didUpdateRendering();
+        page->didCompleteRenderingUpdateDisplay();
     }
 
     if (_private->renderingUpdateScheduler)
-        _private->renderingUpdateScheduler->didCompleteRenderingUpdateDisplay();
+        protect(_private->renderingUpdateScheduler)->didCompleteRenderingUpdateDisplay();
 }
 
 - (void)_didCompleteRenderingFrame
 {
     if (_private->page)
-        _private->page->didCompleteRenderingFrame();
+        protect(_private->page)->didCompleteRenderingFrame();
 }
 
 - (BOOL)_flushCompositingChanges
 {
-    auto* frame = [self _mainCoreFrame];
+    RefPtr frame = [self _mainCoreFrame];
     if (frame && frame->view())
-        return frame->view()->flushCompositingStateIncludingSubframes();
+        return protect(frame->view())->flushCompositingStateIncludingSubframes();
 
     return YES;
 }
@@ -8868,7 +8931,7 @@ FORWARD(toggleUnderline)
         }
 
         // First exit Fullscreen for the old videoElement.
-        [_private->fullscreenController videoElement]->exitFullscreen();
+        protect([_private->fullscreenController videoElement].get())->exitFullscreen();
         _private->fullscreenControllersExiting.append(std::exchange(_private->fullscreenController, nil));
     }
 
@@ -8910,7 +8973,7 @@ FORWARD(toggleUnderline)
     if (!_private->playbackSessionModel)
         return false;
 
-    auto* mediaElement = _private->playbackSessionModel->mediaElement();
+    RefPtr mediaElement = _private->playbackSessionModel->mediaElement();
     if (!mediaElement)
         return false;
 
@@ -8924,10 +8987,10 @@ FORWARD(toggleUnderline)
 
     if (!_private->playbackSessionModel)
         _private->playbackSessionModel = WebCore::PlaybackSessionModelMediaElement::create();
-    _private->playbackSessionModel->setMediaElement(&mediaElement.get());
+    protect(_private->playbackSessionModel)->setMediaElement(protect(mediaElement.get()).ptr());
 
     if (!_private->playbackSessionInterface)
-        _private->playbackSessionInterface = WebCore::PlaybackSessionInterfaceMac::create(*_private->playbackSessionModel);
+        _private->playbackSessionInterface = WebCore::PlaybackSessionInterfaceMac::create(*protect(_private->playbackSessionModel));
 
     [self updateTouchBar];
 }
@@ -8937,8 +9000,8 @@ FORWARD(toggleUnderline)
     if (!_private->playbackSessionModel || !_private->playbackSessionModel->mediaElement())
         return;
 
-    _private->playbackSessionModel->setMediaElement(nullptr);
-    _private->playbackSessionInterface->invalidate();
+    protect(_private->playbackSessionModel)->setMediaElement(nullptr);
+    protect(_private->playbackSessionInterface)->invalidate();
 
     _private->playbackSessionModel = nullptr;
     _private->playbackSessionInterface = nullptr;
@@ -8950,7 +9013,7 @@ FORWARD(toggleUnderline)
     if (!_private->playbackSessionModel)
         return;
 
-    _private->playbackSessionModel->mediaEngineChanged();
+    protect(_private->playbackSessionModel)->mediaEngineChanged();
 }
 
 #endif // PLATFORM(MAC)
@@ -8990,15 +9053,15 @@ FORWARD(toggleUnderline)
 - (void)handleAcceptedAlternativeText:(NSString*)text
 {
     WebFrame *webFrame = [self _selectedOrMainFrame];
-    auto* coreFrame = core(webFrame);
+    RefPtr coreFrame = core(webFrame);
     if (coreFrame)
-        coreFrame->editor().handleAlternativeTextUIResult(text);
+        protect(coreFrame->editor())->handleAlternativeTextUIResult(text);
 }
 #endif
 
 - (void)_getWebCoreDictationAlternatives:(Vector<WebCore::DictationAlternative>&)alternatives fromTextAlternatives:(const Vector<WebCore::TextAlternativeWithRange>&)alternativesWithRange
 {
-    for (auto& alternativeWithRange : alternativesWithRange) {
+    for (auto& alternativeWithRange : borrow(alternativesWithRange)) {
         if (auto dictationContext = _private->m_alternativeTextUIController->addAlternatives(alternativeWithRange.alternatives.get()))
             alternatives.append({ alternativeWithRange.range, *dictationContext });
     }
@@ -9020,7 +9083,7 @@ FORWARD(toggleUnderline)
 
 - (Vector<String>)_dictationAlternatives:(WebCore::DictationContext)dictationContext
 {
-    return makeVector<String>(_private->m_alternativeTextUIController->alternativesForContext(dictationContext).alternativeStrings);
+    return makeVector<String>([protect(_private->m_alternativeTextUIController->alternativesForContext(dictationContext)) alternativeStrings]);
 }
 
 #if ENABLE(SERVICE_CONTROLS)
@@ -9068,8 +9131,8 @@ FORWARD(toggleUnderline)
         [self _setTextIndicator:textIndicator withLifetime:WebCore::TextIndicatorLifetime::Permanent];
     }, [self](WebCore::FloatRect rectInRootViewCoordinates) {
         return [self _convertRectFromRootView:rectInRootViewCoordinates];
-    }, [self]() {
-        [self _clearTextIndicatorWithAnimation:WebCore::TextIndicatorDismissalAnimation::FadeOut];
+    }, [strongSelf = protect(self)]() {
+        [strongSelf _clearTextIndicatorWithAnimation:WebCore::TextIndicatorDismissalAnimation::FadeOut];
     });
 }
 
@@ -9095,20 +9158,20 @@ FORWARD(toggleUnderline)
 
     NSRect textBoundingRectInWindowCoordinates = [self convertRect:[self _convertRectFromRootView:textIndicator.textBoundingRectInRootViewCoordinates()] toView:nil];
     NSRect textBoundingRectInScreenCoordinates = [self.window convertRectToScreen:textBoundingRectInWindowCoordinates];
-    _private->textIndicatorWindow->setTextIndicator(textIndicator, NSRectToCGRect(textBoundingRectInScreenCoordinates), lifetime);
+    protect(_private->textIndicatorWindow)->setTextIndicator(textIndicator, NSRectToCGRect(textBoundingRectInScreenCoordinates), lifetime);
 }
 
 - (void)_clearTextIndicatorWithAnimation:(WebCore::TextIndicatorDismissalAnimation)animation
 {
     if (_private->textIndicatorWindow)
-        _private->textIndicatorWindow->clearTextIndicator(WebCore::TextIndicatorDismissalAnimation::FadeOut);
+        protect(_private->textIndicatorWindow)->clearTextIndicator(WebCore::TextIndicatorDismissalAnimation::FadeOut);
     _private->textIndicatorWindow = nullptr;
 }
 
 - (void)_setTextIndicatorAnimationProgress:(float)progress
 {
     if (_private->textIndicatorWindow)
-        _private->textIndicatorWindow->setAnimationProgress(progress);
+        protect(_private->textIndicatorWindow)->setAnimationProgress(progress);
 }
 
 - (void)_prepareForDictionaryLookup
@@ -9161,7 +9224,7 @@ FORWARD(toggleUnderline)
 #if PLATFORM(MAC)
     double minimumFontSize = _private->page ? _private->page->settings().minimumFontSize() : 0;
     _private->formValidationBubble = WebCore::ValidationBubble::create(self, message, { minimumFontSize });
-    _private->formValidationBubble->showRelativeTo(WebCore::enclosingIntRect([self _convertRectFromRootView:anchorRect]));
+    protect(_private->formValidationBubble)->showRelativeTo(WebCore::enclosingIntRect([self _convertRectFromRootView:anchorRect]));
 #else
     UNUSED_PARAM(message);
     UNUSED_PARAM(anchorRect);
@@ -9177,7 +9240,7 @@ FORWARD(toggleUnderline)
 - (WebMediaPlaybackTargetPicker *) _devicePicker
 {
     if (!_private->m_playbackTargetPicker)
-        _private->m_playbackTargetPicker = WebMediaPlaybackTargetPicker::create(self, *_private->page);
+        _private->m_playbackTargetPicker = WebMediaPlaybackTargetPicker::create(self, *protect(_private->page));
 
     return _private->m_playbackTargetPicker.get();
 }
@@ -9233,7 +9296,7 @@ FORWARD(toggleUnderline)
         }
 
         if ([item.identifier isEqualToString:NSTouchBarItemIdentifierTextFormat]) {
-            for (NSTouchBarItem *childItem in ((NSGroupTouchBarItem *)item).groupTouchBar.items) {
+            for (NSTouchBarItem *childItem in [protect(checked_objc_cast<NSGroupTouchBarItem>(item)) groupTouchBar].items) {
                 if ([childItem.identifier isEqualToString:identifier]) {
                     foundItem = childItem;
                     break;
@@ -9322,17 +9385,16 @@ FORWARD(toggleUnderline)
 
 - (BOOL)_isRichlyEditable
 {
-    NSView *documentView = self._selectedOrMainFrame.frameView.documentView;
-    if (![documentView isKindOfClass:[WebHTMLView class]])
+    RetainPtr webHTMLView = dynamic_objc_cast<WebHTMLView>(self._selectedOrMainFrame.frameView.documentView);
+    if (!webHTMLView)
         return NO;
 
-    RetainPtr webHTMLView = (WebHTMLView *)documentView;
     return webHTMLView.get()._isEditable && webHTMLView.get()._canEditRichly;
 }
 
 - (NSTouchBar *)textTouchBar
 {
-    auto* coreFrame = core([self _selectedOrMainFrame]);
+    RefPtr coreFrame = core([self _selectedOrMainFrame]);
     if (!coreFrame)
         return nil;
 
@@ -9342,7 +9404,7 @@ FORWARD(toggleUnderline)
     return self._isRichlyEditable ? _private->_richTextTouchBar.get() : _private->_plainTextTouchBar.get();
 }
 
-static NSTextAlignment NODELETE nsTextAlignmentFromRenderStyle(const WebCore::Style::ComputedStyle* style)
+NODELETE static NSTextAlignment nsTextAlignmentFromRenderStyle(const WebCore::Style::ComputedStyle* style)
 {
     NSTextAlignment textAlignment;
     switch (style->textAlignOutOfLine()) {
@@ -9383,15 +9445,14 @@ static NSTextAlignment NODELETE nsTextAlignmentFromRenderStyle(const WebCore::St
         return;
     }
 
-    NSView *documentView = [[[self _selectedOrMainFrame] frameView] documentView];
-    if (![documentView isKindOfClass:[WebHTMLView class]])
+    RetainPtr webHTMLView = dynamic_objc_cast<WebHTMLView>([[[self _selectedOrMainFrame] frameView] documentView]);
+    if (!webHTMLView)
         return;
 
-    RetainPtr webHTMLView = (WebHTMLView *)documentView;
     if (![webHTMLView.get() _isEditable])
         return;
 
-    auto* coreFrame = core([self _selectedOrMainFrame]);
+    RefPtr coreFrame = core([self _selectedOrMainFrame]);
     if (!coreFrame)
         return;
 
@@ -9418,7 +9479,7 @@ static NSTextAlignment NODELETE nsTextAlignmentFromRenderStyle(const WebCore::St
         _private->_passwordTextCandidateListTouchBarItem = adoptNS([[NSCandidateListTouchBarItem alloc] initWithIdentifier:NSTouchBarItemIdentifierCandidateList]);
         [_private->_passwordTextCandidateListTouchBarItem setDelegate:self];
 
-        coreFrame->editor().client()->requestCandidatesForSelection(coreFrame->selection().selection());
+        protect(coreFrame->editor().client())->requestCandidatesForSelection(coreFrame->selection().selection());
     }
 
     if (!_private->_richTextTouchBar) {
@@ -9457,13 +9518,13 @@ static NSTextAlignment NODELETE nsTextAlignmentFromRenderStyle(const WebCore::St
         const VisibleSelection& selection = coreFrame->selection().selection();
         if (!selection.isNone()) {
             RefPtr<Node> nodeToRemove;
-            if (auto* style = coreFrame->editor().styleForSelectionStart(nodeToRemove)) {
+            if (CheckedPtr style = protect(coreFrame->editor())->styleForSelectionStart(nodeToRemove)) {
                 [_private->_textTouchBarItemController setTextIsBold:style->fontWeightOutOfLine().isConsideredBold()];
                 [_private->_textTouchBarItemController setTextIsItalic:style->fontStyleOutOfLine().isConsideredItalic()];
 
                 RefPtr<EditingStyle> typingStyle = coreFrame->selection().typingStyle();
                 if (typingStyle && typingStyle->style()) {
-                    String value = typingStyle->style()->getPropertyValue(CSSPropertyWebkitTextDecorationsInEffect);
+                    String value = protect(typingStyle->style())->getPropertyValue(CSSPropertyID::WebkitTextDecorationsInEffect);
                     [_private->_textTouchBarItemController setTextIsUnderlined:value.contains("underline"_s)];
                 } else
                     [_private->_textTouchBarItemController setTextIsUnderlined:style->textDecorationLineInEffectOutOfLine().hasUnderline()];
@@ -9474,7 +9535,7 @@ static NSTextAlignment NODELETE nsTextAlignmentFromRenderStyle(const WebCore::St
 
                 [_private->_textTouchBarItemController setCurrentTextAlignment:nsTextAlignmentFromRenderStyle(style)];
 
-                RefPtr enclosingListElement = enclosingList(selection.start().deprecatedNode());
+                RefPtr enclosingListElement = enclosingList(protect(selection.start().deprecatedNode()));
                 if (enclosingListElement) {
                     if (is<HTMLUListElement>(*enclosingListElement))
                         [[_private->_textTouchBarItemController webTextListTouchBarViewController] setCurrentListType:WebListType::Unordered];
@@ -9502,7 +9563,7 @@ static NSTextAlignment NODELETE nsTextAlignmentFromRenderStyle(const WebCore::St
 
     if (![_private->mediaTouchBarProvider playbackControlsController]) {
         ASSERT(_private->playbackSessionInterface);
-        RetainPtr manager = _private->playbackSessionInterface->playBackControlsManager();
+        RetainPtr manager = protect(_private->playbackSessionInterface)->playBackControlsManager();
         [_private->mediaTouchBarProvider setPlaybackControlsController:(id <AVTouchBarPlaybackControlsControlling>)manager.get()];
         [_private->mediaPlaybackControlsView setPlaybackControlsController:(id <AVTouchBarPlaybackControlsControlling>)manager.get()];
     }
@@ -9514,14 +9575,12 @@ static NSTextAlignment NODELETE nsTextAlignmentFromRenderStyle(const WebCore::St
     if (!_private->_canCreateTouchBars)
         return;
 
-    auto* coreFrame = core([self _selectedOrMainFrame]);
+    RefPtr coreFrame = core([self _selectedOrMainFrame]);
     if (!coreFrame)
         return;
 
     NSTouchBar *touchBar = nil;
-    NSView *documentView = [[[self _selectedOrMainFrame] frameView] documentView];
-    if ([documentView isKindOfClass:[WebHTMLView class]]) {
-        RetainPtr webHTMLView = (WebHTMLView *)documentView;
+    if (RetainPtr webHTMLView = dynamic_objc_cast<WebHTMLView>([[[self _selectedOrMainFrame] frameView] documentView])) {
         if ([webHTMLView.get() _isEditable]) {
             [self updateTextTouchBar];
             touchBar = [self textTouchBar];
@@ -9566,7 +9625,7 @@ static NSTextAlignment NODELETE nsTextAlignmentFromRenderStyle(const WebCore::St
 
 - (NSCandidateListTouchBarItem *)candidateList
 {
-    auto* coreFrame = core([self _selectedOrMainFrame]);
+    RefPtr coreFrame = core([self _selectedOrMainFrame]);
     if (!coreFrame)
         return nil;
 
@@ -9692,11 +9751,26 @@ static NSTextAlignment NODELETE nsTextAlignmentFromRenderStyle(const WebCore::St
     return nil;
 }
 
+- (void)_registerWithGeolocationProvider
+{
+    if (!_private || !_private->_geolocationProvider)
+        return;
+    _private->_isRegisteredWithGeolocationProvider = YES;
+    [protect(_private->_geolocationProvider) registerWebView:self];
+}
+
+- (void)_unregisterFromGeolocationProvider
+{
+    if (!_private || !std::exchange(_private->_isRegisteredWithGeolocationProvider, NO))
+        return;
+    [protect(_private->_geolocationProvider) unregisterWebView:self];
+}
+
 - (void)_geolocationDidChangePosition:(WebGeolocationPosition *)position
 {
 #if ENABLE(GEOLOCATION)
     if (_private && _private->page)
-        WebCore::GeolocationController::from(_private->page.get())->positionChanged(core(position));
+        protect(WebCore::GeolocationController::from(_private->page.get()))->positionChanged(core(position));
 #endif // ENABLE(GEOLOCATION)
 }
 
@@ -9705,7 +9779,7 @@ static NSTextAlignment NODELETE nsTextAlignmentFromRenderStyle(const WebCore::St
 #if ENABLE(GEOLOCATION)
     if (_private && _private->page) {
         auto geolocatioError = WebCore::GeolocationError::create(WebCore::GeolocationError::PositionUnavailable, errorMessage);
-        WebCore::GeolocationController::from(_private->page.get())->errorOccurred(geolocatioError.get());
+        protect(WebCore::GeolocationController::from(_private->page.get()))->errorOccurred(geolocatioError.get());
     }
 #endif // ENABLE(GEOLOCATION)
 }
@@ -9714,7 +9788,7 @@ static NSTextAlignment NODELETE nsTextAlignmentFromRenderStyle(const WebCore::St
 - (void)_resetAllGeolocationPermission
 {
 #if ENABLE(GEOLOCATION)
-    auto* frame = [self _mainCoreFrame];
+    RefPtr frame = [self _mainCoreFrame];
     if (frame)
         frame->resetAllGeolocationPermission();
 #endif
@@ -9728,7 +9802,7 @@ static NSTextAlignment NODELETE nsTextAlignmentFromRenderStyle(const WebCore::St
 {
     if (_private && !_private->_notificationProvider) {
         _private->_notificationProvider = notificationProvider;
-        [_private->_notificationProvider registerWebView:self];
+        [protect(_private->_notificationProvider) registerWebView:self];
     }
 }
 
@@ -9761,7 +9835,7 @@ static NSTextAlignment NODELETE nsTextAlignmentFromRenderStyle(const WebCore::St
     if (!page)
         return 0;
     JSContextRef context = [[self mainFrame] globalContext];
-    auto* notification = WebCore::JSNotification::toWrapped(toJS(context)->vm(), toJS(toJS(context), jsNotification));
+    RefPtr notification = WebCore::JSNotification::toWrapped(toJS(context)->vm(), toJS(toJS(context), jsNotification));
     return notification->identifier().toString().createNSString().autorelease();
 #else
     return nil;
@@ -9773,7 +9847,7 @@ static NSTextAlignment NODELETE nsTextAlignmentFromRenderStyle(const WebCore::St
 #if ENABLE(NOTIFICATIONS)
     RefPtr page = _private->page;
     if (page)
-        static_cast<WebNotificationClient*>(WebCore::NotificationController::clientFrom(*page))->clearNotificationPermissionState();
+        downcast<WebNotificationClient>(WebCore::NotificationController::clientFrom(*page))->clearNotificationPermissionState();
 #endif
 }
 @end
@@ -9825,7 +9899,7 @@ static NSTextAlignment NODELETE nsTextAlignmentFromRenderStyle(const WebCore::St
 
 - (NSArray<DOMElement *> *)_editableElementsInRect:(CGRect)rect
 {
-    auto* page = core(self);
+    RefPtr page = core(self);
     if (!page)
         return @[];
     return createNSArray(page->editableElementsInRect(rect), [] (auto&& coreElement) {
@@ -9835,7 +9909,7 @@ static NSTextAlignment NODELETE nsTextAlignmentFromRenderStyle(const WebCore::St
 
 - (void)revealCurrentSelection
 {
-    if (auto* page = core(self))
+    if (RefPtr page = core(self))
         page->revealCurrentSelection();
 }
 
@@ -9891,7 +9965,7 @@ void WebInstallMemoryPressureHandler(void)
     if (!snapshot)
         return nil;
 
-    return [[NSImage alloc] initWithCGImage:snapshot.get() size:NSZeroSize];
+    return adoptNS([[NSImage alloc] initWithCGImage:snapshot.get() size:NSZeroSize]).leakRef();
 }
 @end
 #endif

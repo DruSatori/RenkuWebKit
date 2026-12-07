@@ -32,9 +32,7 @@
 #include <wtf/TZoneMalloc.h>
 #include <wtf/WeakRef.h>
 
-namespace WebCore {
-
-namespace Style {
+namespace WebCore::Style {
 
 class Resolver;
 
@@ -69,12 +67,12 @@ public:
     void invalidate();
     void clearEntriesAffectedByViewportUnits();
 
-    void NODELETE ref() const;
+    NODELETE void ref() const;
     void deref() const;
 
 private:
     template<typename Callback>
-    void removeAllMatching(const Callback& matches);
+    void removeAllMatching(NOESCAPE const Callback&);
 
     void sweep();
 
@@ -84,5 +82,4 @@ private:
     unsigned m_additionsSinceLastSweep { 0 };
 };
 
-}
 }

@@ -52,6 +52,7 @@
 #import "SimpleRange.h"
 #import "TypedElementDescendantIteratorInlines.h"
 #import <QuartzCore/QuartzCore.h>
+#import <wtf/Borrow.h>
 #import <wtf/HashSet.h>
 #import <wtf/OptionSet.h>
 #import <wtf/RefPtr.h>
@@ -75,7 +76,7 @@ void ImageOverlayController::updateDataDetectorHighlights(const HTMLElement& ove
     }
 
     HashSet<Ref<HTMLElement>> dataDetectorResultElementsWithHighlights;
-    for (auto& containerAndHighlight : m_dataDetectorContainersAndHighlights) {
+    for (auto& containerAndHighlight : borrow(m_dataDetectorContainersAndHighlights)) {
         if (containerAndHighlight.first)
             dataDetectorResultElementsWithHighlights.add(*containerAndHighlight.first);
     }
@@ -83,8 +84,9 @@ void ImageOverlayController::updateDataDetectorHighlights(const HTMLElement& ove
     if (dataDetectorResultElementsWithHighlights == dataDetectorResultElements)
         return;
 
-    RefPtr mainFrameView = m_page->mainFrame().virtualView();
-    if (!mainFrameView)
+    RefPtr rootFrame { overlayHost.document().rootFrame() };
+    RefPtr rootView { rootFrame ? rootFrame->view() : nullptr };
+    if (!rootView)
         return;
 
     RefPtr frameView = overlayHost.document().view();
@@ -93,32 +95,33 @@ void ImageOverlayController::updateDataDetectorHighlights(const HTMLElement& ove
 
     m_activeDataDetectorHighlight = nullptr;
     m_dataDetectorContainersAndHighlights = WTF::map(dataDetectorResultElements, [&](auto& element) {
-        CGRect elementBounds = element->renderer()->absoluteBoundingBoxRect();
-        elementBounds.origin = mainFrameView->windowToContents(frameView->contentsToWindow(roundedIntPoint(elementBounds.origin)));
+        CGRect elementBounds = protect(element->renderer())->absoluteBoundingBoxRect();
+        elementBounds.origin = rootView->windowToContents(frameView->contentsToWindow(roundedIntPoint(elementBounds.origin)));
 
         // FIXME: We should teach DataDetectorHighlight to render quads instead of always falling back to axis-aligned bounding rects.
-        auto highlight = adoptCF(PAL::softLink_DataDetectors_DDHighlightCreateWithRectsInVisibleRectWithStyleScaleAndDirection(nullptr, &elementBounds, 1, mainFrameView->visibleContentRect(), static_cast<DDHighlightStyle>(DDHighlightStyleBubbleStandard) | static_cast<DDHighlightStyle>(DDHighlightStyleStandardIconArrow), YES, NSWritingDirectionNatural, NO, YES, 0));
+        RetainPtr highlight { adoptCF(PAL::softLink_DataDetectors_DDHighlightCreateWithRectsInVisibleRectWithStyleScaleAndDirection(nullptr, &elementBounds, 1, DataDetection::visibleContentRectForHighlights(*rootView), static_cast<DDHighlightStyle>(DDHighlightStyleBubbleStandard) | static_cast<DDHighlightStyle>(DDHighlightStyleStandardIconArrow), YES, NSWritingDirectionNatural, NO, YES, 0)) };
         return ContainerAndHighlight { element, DataDetectorHighlight::createForImageOverlay(*this, WTF::move(highlight), *makeRangeSelectingNode(element.get())) };
     });
 }
 
-bool ImageOverlayController::platformHandleMouseEvent(const PlatformMouseEvent& event)
+bool ImageOverlayController::platformHandleMouseEvent(const PageOverlay& overlay, const PlatformMouseEvent& event)
 {
-    RefPtr mainFrameView = m_page->mainFrame().virtualView();
-    if (!mainFrameView)
+    RefPtr rootFrame { overlay.associatedFrame() };
+    RefPtr rootView { rootFrame ? rootFrame->view() : nullptr };
+    if (!rootView || rootFrame != rootFrameForHost(m_hostElementForDataDetectors))
         return false;
 
     RefPtr<HTMLElement> activeDataDetectorElement;
     auto previousActiveHighlight = std::exchange(m_activeDataDetectorHighlight, nullptr);
-    auto mousePositionInContents = mainFrameView->windowToContents(event.position());
+    auto mousePositionInContents = rootView->windowToContents(event.position());
     bool mouseIsOverActiveDataDetectorHighlightButton = false;
 
-    for (auto& [element, highlight] : m_dataDetectorContainersAndHighlights) {
+    for (auto& [element, highlight] : borrow(m_dataDetectorContainersAndHighlights)) {
         if (!element)
             continue;
 
         Boolean isOverButton = NO;
-        if (!PAL::softLink_DataDetectors_DDHighlightPointIsOnHighlight(highlight->highlight(), mousePositionInContents, &isOverButton))
+        if (!PAL::softLink_DataDetectors_DDHighlightPointIsOnHighlight(protect(highlight->highlight()), mousePositionInContents, &isOverButton))
             continue;
 
         mouseIsOverActiveDataDetectorHighlightButton = isOverButton;
@@ -131,19 +134,19 @@ bool ImageOverlayController::platformHandleMouseEvent(const PlatformMouseEvent& 
         if (previousActiveHighlight)
             previousActiveHighlight->fadeOut();
 
-        if (m_activeDataDetectorHighlight) {
-            m_overlay->layer().addChild(m_activeDataDetectorHighlight->layer());
-            m_activeDataDetectorHighlight->fadeIn();
+        if (RefPtr activeDataDetectorHighlight = m_activeDataDetectorHighlight) {
+            protect(overlay.layer())->addChild(activeDataDetectorHighlight->layer());
+            activeDataDetectorHighlight->fadeIn();
         }
     }
 
     if (event.type() == PlatformEvent::Type::MousePressed && mouseIsOverActiveDataDetectorHighlightButton)
-        return handleDataDetectorAction(*activeDataDetectorElement, flooredIntPoint(mousePositionInContents));
+        return handleDataDetectorAction(*activeDataDetectorElement, flooredIntPoint(event.position()));
 
     return false;
 }
 
-bool ImageOverlayController::handleDataDetectorAction(const HTMLElement& element, const IntPoint& locationInContents)
+bool ImageOverlayController::handleDataDetectorAction(const HTMLElement& element, const IntPoint& locationInWindow)
 {
     RefPtr frame = element.document().frame();
     if (!frame)
@@ -171,7 +174,7 @@ bool ImageOverlayController::handleDataDetectorAction(const HTMLElement& element
     if (!renderer)
         return false;
 
-    m_page->chrome().client().handleClickForDataDetectionResult({ WTF::move(dataDetectionResult), frameView->contentsToWindow(renderer->absoluteBoundingBoxRect()) }, frameView->contentsToWindow(locationInContents));
+    m_page->chrome().client().handleClickForDataDetectionResult({ WTF::move(dataDetectionResult), frameView->contentsToMainFrameView(renderer->absoluteBoundingBoxRect()) }, frameView->contentsToMainFrameView(frameView->windowToContents(locationInWindow)));
     return true;
 }
 
@@ -188,25 +191,31 @@ void ImageOverlayController::textRecognitionResultsChanged(HTMLElement& element)
         return;
 
     clearDataDetectorHighlights();
-    uninstallPageOverlayIfNeeded();
+    updateOverlays();
 }
 
-bool NODELETE ImageOverlayController::hasActiveDataDetectorHighlightForTesting() const
+NODELETE bool ImageOverlayController::hasActiveDataDetectorHighlightForTesting() const
 {
     return !!m_activeDataDetectorHighlight;
 }
 
 void ImageOverlayController::elementUnderMouseDidChange(LocalFrame& frame, Element* elementUnderMouse)
 {
-    if (m_activeDataDetectorHighlight)
+    Ref rootFrame { frame.rootFrame() };
+    RefPtr hostRootFrame { rootFrameForHost(m_hostElementForDataDetectors) };
+
+    if (m_activeDataDetectorHighlight && hostRootFrame && rootFrame->tree().isDescendantOf(hostRootFrame.get()))
         return;
 
     if (!elementUnderMouse && m_hostElementForDataDetectors && frame.document() != &m_hostElementForDataDetectors->document())
         return;
 
     if (!elementUnderMouse || !ImageOverlay::isInsideOverlay(*elementUnderMouse)) {
+        if (hostRootFrame && hostRootFrame != rootFrame.ptr() && hostRootFrame->tree().isDescendantOf(rootFrame.ptr()))
+            return;
+
         m_hostElementForDataDetectors = nullptr;
-        uninstallPageOverlayIfNeeded();
+        updateOverlays();
         return;
     }
 
@@ -214,14 +223,14 @@ void ImageOverlayController::elementUnderMouseDidChange(LocalFrame& frame, Eleme
     if (!imageOverlayHost) {
         ASSERT_NOT_REACHED();
         m_hostElementForDataDetectors = nullptr;
-        uninstallPageOverlayIfNeeded();
+        updateOverlays();
         return;
     }
 
     if (!ImageOverlay::hasOverlay(*imageOverlayHost)) {
         ASSERT_NOT_REACHED();
         m_hostElementForDataDetectors = nullptr;
-        uninstallPageOverlayIfNeeded();
+        updateOverlays();
         return;
     }
 
@@ -232,12 +241,21 @@ void ImageOverlayController::elementUnderMouseDidChange(LocalFrame& frame, Eleme
 
     if (m_dataDetectorContainersAndHighlights.isEmpty()) {
         m_hostElementForDataDetectors = nullptr;
-        uninstallPageOverlayIfNeeded();
+        updateOverlays();
         return;
     }
 
     m_hostElementForDataDetectors = imageOverlayHost.releaseNonNull();
-    installPageOverlayIfNeeded();
+    updateOverlays();
+}
+
+void ImageOverlayController::mouseDidLeaveLocalRoot(const LocalFrame& rootFrame)
+{
+    if (rootFrameForHost(m_hostElementForDataDetectors) != &rootFrame)
+        return;
+
+    clearDataDetectorHighlights();
+    updateOverlays();
 }
 
 #pragma mark - DataDetectorHighlightClient

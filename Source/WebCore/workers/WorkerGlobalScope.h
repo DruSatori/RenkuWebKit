@@ -28,8 +28,10 @@
 
 #include <JavaScriptCore/ConsoleMessage.h>
 #include <WebCore/CacheStorageConnection.h>
+#include <WebCore/CanBeCrossOriginIsolated.h>
 #include <WebCore/ClientOrigin.h>
 #include <WebCore/ImageBitmap.h>
+#include <WebCore/NetworkLoadPolicy.h>
 #include <WebCore/ReportingClient.h>
 #include <WebCore/ScriptExecutionContext.h>
 #include <WebCore/Settings.h>
@@ -59,6 +61,7 @@ class MessagePortChannelProvider;
 class Performance;
 class ReportingScope;
 class ScheduledAction;
+class Scheduler;
 class ScriptBuffer;
 class ScriptBufferSourceProvider;
 class TrustedScriptURL;
@@ -72,6 +75,7 @@ class WorkerSWClientConnection;
 class WorkerStorageConnection;
 class WorkerStorageConnection;
 class WorkerThread;
+struct SecurityPolicyViolationEventInit;
 struct WorkerParameters;
 
 enum class ViolationReportType : uint8_t;
@@ -99,6 +103,7 @@ public:
     void suspend() final;
     void resume() final;
     GraphicsClient* graphicsClient() final;
+    ReportingClient* reportingClient() final { return this; }
 
 
     USING_CAN_MAKE_WEAKPTR(EventTarget);
@@ -113,7 +118,7 @@ public:
     WorkerSWClientConnection& swClientConnection();
     void updateServiceWorkerClientData() final;
 
-    Ref<WorkerThread> thread() const;
+    WEBCORE_EXPORT Ref<WorkerThread> thread() const;
 
     using ScriptExecutionContext::hasPendingActivity;
 
@@ -124,7 +129,7 @@ public:
     virtual ExceptionOr<void> importScripts(const FixedVector<Variant<Ref<TrustedScriptURL>, String>>& urls);
     WorkerNavigator& navigator();
 
-    void NODELETE setIsOnline(bool);
+    NODELETE void setIsOnline(bool);
     bool isOnline() const { return m_isOnline; }
 
     ExceptionOr<int> setTimeout(std::unique_ptr<ScheduledAction>, int timeout, FixedVector<JSC::Strong<JSC::Unknown>>&& arguments);
@@ -133,18 +138,20 @@ public:
     void clearInterval(int timeoutId);
 
     bool isSecureContext() const final;
-    bool NODELETE crossOriginIsolated() const final;
+    NODELETE bool crossOriginIsolated() const final;
 
-    WorkerNavigator* optionalNavigator() const { return m_navigator.get(); }
-    WorkerLocation* optionalLocation() const { return m_location.get(); }
+    WorkerNavigator* optionalNavigator() const LIFETIME_BOUND { return m_navigator.get(); }
+    WorkerLocation* optionalLocation() const LIFETIME_BOUND { return m_location.get(); }
 
     void addConsoleMessage(std::unique_ptr<Inspector::ConsoleMessage>&&) final;
 
-    SecurityOrigin& topOrigin() const final { return m_topOrigin.get(); }
+    SecurityOrigin& topOrigin() const LIFETIME_BOUND final { return m_topOrigin.get(); }
+    bool hasUnpartitionedStorageAccess() const final { return m_hasUnpartitionedStorageAccess; }
 
     Crypto& crypto();
-    Performance& NODELETE performance() const;
-    ReportingScope& reportingScope() const { return m_reportingScope.get(); }
+    NODELETE Performance& performance() const;
+    Scheduler& scheduler();
+    ReportingScope& reportingScope() const LIFETIME_BOUND { return m_reportingScope.get(); }
 
     void prepareForDestruction() override;
 
@@ -156,10 +163,12 @@ public:
     CSSValuePool& cssValuePool() final;
     CSSFontSelector* cssFontSelector() final;
     Ref<FontFaceSet> fonts();
-    RefPtr<FontLoadRequest> fontLoadRequest(const String& url, bool isSVG, bool isInitiatingElementInUserAgentShadowTree, LoadedFromOpaqueSource) final;
+    RefPtr<FontLoadRequest> fontLoadRequest(const CSS::URL&, bool isSVG, bool isInitiatingElementInUserAgentShadowTree) final;
     void beginLoadingFontSoon(FontLoadRequest&) final;
 
-    const SettingsValues& settingsValues() const LIFETIME_BOUND final { return m_settingsValues; }
+    NODELETE const SettingsValues& settingsValues() const LIFETIME_BOUND final { return m_settingsValues; }
+
+    const NetworkLoadPolicy& networkLoadPolicy() const LIFETIME_BOUND final { return m_networkLoadPolicy; }
 
     FetchOptions::Credentials credentials() const { return m_credentials; }
 
@@ -167,7 +176,7 @@ public:
     static void releaseMemoryInWorkers(Synchronous);
     static void dumpGCHeapForWorkers();
 
-    void NODELETE setMainScriptSourceProvider(ScriptBufferSourceProvider&);
+    NODELETE void setMainScriptSourceProvider(ScriptBufferSourceProvider&);
     void addImportedScriptSourceProvider(const URL&, ScriptBufferSourceProvider&);
 
     ClientOrigin clientOrigin() const { return { topOrigin().data(), securityOrigin()->data() }; }
@@ -177,6 +186,8 @@ public:
     String agentClusterID() const final { return m_agentClusterID; }
 
     void reportErrorToWorkerObject(const String&);
+
+    void enqueueSecurityPolicyViolationEvent(SecurityPolicyViolationEventInit&&);
 
 protected:
     WorkerGlobalScope(WorkerThreadType, const WorkerParameters&, Ref<SecurityOrigin>&&, WorkerThread&, Ref<SecurityOrigin>&& topOrigin, IDBClient::IDBConnectionProxy*, SocketProvider*, std::unique_ptr<WorkerClient>&&);
@@ -199,10 +210,11 @@ private:
 
     URL parseURL(const String&) const final;
     String userAgent(const URL&) const final;
+    String navigatorPlatform() const final { return m_navigatorPlatform; }
 
     EventTarget* errorEventTarget() final;
     String resourceRequestIdentifier() const final { return m_inspectorIdentifier; }
-    SocketProvider* NODELETE socketProvider() final;
+    NODELETE SocketProvider* socketProvider() final;
     RefPtr<RTCDataChannelRemoteHandlerConnection> createRTCDataChannelRemoteHandlerConnection() final;
 
     bool shouldBypassMainWorldContentSecurityPolicy() const final { return m_shouldBypassMainWorldContentSecurityPolicy; }
@@ -220,12 +232,15 @@ private:
     URL m_ownerURL;
     String m_inspectorIdentifier;
     String m_userAgent;
+    String m_navigatorPlatform;
 
     const RefPtr<WorkerLocation> m_location;
     const RefPtr<WorkerNavigator> m_navigator;
 
     bool m_isOnline;
     bool m_shouldBypassMainWorldContentSecurityPolicy;
+    bool m_isSecureContext;
+    const bool m_hasUnpartitionedStorageAccess;
 
     const Ref<SecurityOrigin> m_topOrigin;
 
@@ -236,6 +251,7 @@ private:
     RefPtr<Performance> m_performance;
     const Ref<ReportingScope> m_reportingScope;
     mutable RefPtr<Crypto> m_crypto;
+    RefPtr<Scheduler> m_scheduler;
 
     WeakPtr<ScriptBufferSourceProvider> m_mainScriptSourceProvider;
     MemoryCompactRobinHoodHashMap<URL, WeakHashSet<ScriptBufferSourceProvider>> m_importedScriptsSourceProviders;
@@ -250,6 +266,8 @@ private:
     WorkerType m_workerType;
     FetchOptions::Credentials m_credentials;
     String m_agentClusterID;
+    const NetworkLoadPolicy m_networkLoadPolicy;
+    const CanBeCrossOriginIsolated m_canBeCrossOriginIsolated;
     const RefPtr<WorkerStorageConnection> m_storageConnection;
     RefPtr<WorkerFileSystemStorageConnection> m_fileSystemStorageConnection;
 };

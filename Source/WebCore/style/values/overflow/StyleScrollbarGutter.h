@@ -28,8 +28,7 @@
 
 #include <WebCore/StyleValueTypes.h>
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 // <'scrollbar-gutter'> = auto | stable && both-edges?
 // https://www.w3.org/TR/css-overflow-3/#propdef-scrollbar-gutter
@@ -53,7 +52,7 @@ struct ScrollbarGutter {
     constexpr bool isStable() const { return m_type == Type::Stable; }
     constexpr bool isStableBothEdges() const { return m_type == Type::StableBothEdges; }
 
-    template<typename... F> decltype(auto) switchOn(F&&... f) const
+    template<typename... F> decltype(auto) switchOn(NOESCAPE F&&... f) const
     {
         auto visitor = WTF::makeVisitor(std::forward<F>(f)...);
 
@@ -77,9 +76,8 @@ private:
 
 // MARK: - Conversion
 
-template<> struct CSSValueConversion<ScrollbarGutter> { ScrollbarGutter NODELETE operator()(BuilderState&, const CSSValue&); };
+template<> struct CSSValueConversion<ScrollbarGutter> { ScrollbarGutter operator()(BuilderState&, const CSSValue&); };
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style
 
 DEFINE_VARIANT_LIKE_CONFORMANCE(WebCore::Style::ScrollbarGutter)

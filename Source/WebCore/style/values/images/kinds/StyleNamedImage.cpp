@@ -30,13 +30,19 @@
 
 #include "CSSNamedImageValue.h"
 #include "DeprecatedCSSOMValue.h"
-#include "NamedImageGeneratedImage.h"
+#include "GraphicsContext.h"
+#include "ImageBuffer.h"
+#include "RenderElement.h"
+#include "Theme.h"
 
-namespace WebCore {
-namespace Style {
+#if ENABLE(ADAPTIVE_DARK_MODE)
+#include <WebKitAdditions/AXCustomColorModeController.h>
+#endif
+
+namespace WebCore::Style {
 
 NamedImage::NamedImage(CustomIdent&& name)
-    : GeneratedImage { Type::NamedImage, NamedImage::isFixedSize }
+    : GeneratedImage { Type::NamedImage }
     , m_name { WTF::move(name) }
 {
 }
@@ -73,15 +79,42 @@ void NamedImage::load(CachedResourceLoader&, const ResourceLoaderOptions&)
 {
 }
 
-RefPtr<WebCore::Image> NamedImage::image(const RenderElement* renderer, const FloatSize& size, const GraphicsContext&, bool) const
+NODELETE static WTF::String adjustNamedImage(const RenderElement& renderer, const AtomString& name)
 {
-    if (!renderer)
-        return &WebCore::Image::nullImage();
+#if ENABLE(ADAPTIVE_DARK_MODE)
+    return AXCustomColorModeController::adjustNamedImage(renderer, name);
+#else
+    UNUSED_PARAM(renderer);
+    return name;
+#endif
+}
 
+ImageDrawResult NamedImage::draw(GraphicsContext& context, const RenderElement& renderer, const ImageDrawDescriptor& descriptor, const FloatRect& destination, const FloatRect& source, bool) const
+{
+    auto size = descriptor.concreteObjectSize.size() * descriptor.concreteObjectSize.zoom();
     if (size.isEmpty())
-        return nullptr;
+        return ImageDrawResult::DidNothing;
 
-    return NamedImageGeneratedImage::create(m_name.value, size);
+    return drawIntoDestination(context, descriptor, destination, source, [&](GraphicsContext& context) {
+        Theme::singleton().drawNamedImage(adjustNamedImage(renderer, m_name.value), context, destination.size());
+        return ImageDrawResult::DidDraw;
+    });
+}
+
+ImageDrawResult NamedImage::drawAsPattern(GraphicsContext& context, const RenderElement& renderer, const ImageDrawDescriptor& descriptor, const FloatRect& destination, const FloatRect& tile, const AffineTransform& patternTransform, const FloatPoint& phase, const FloatSize& spacing, bool) const
+{
+    auto size = descriptor.concreteObjectSize.size() * descriptor.concreteObjectSize.zoom();
+    if (size.isEmpty() || context.paintingDisabled())
+        return ImageDrawResult::DidNothing;
+
+    RefPtr imageBuffer = context.createAlignedImageBuffer(size);
+    if (!imageBuffer)
+        return ImageDrawResult::DidNothing;
+
+    Theme::singleton().drawNamedImage(adjustNamedImage(renderer, m_name.value), imageBuffer->context(), size);
+    context.drawPattern(*imageBuffer, destination, tile, patternTransform, phase, spacing, descriptor.rasterDrawingOptions());
+
+    return ImageDrawResult::DidDraw;
 }
 
 bool NamedImage::knownToBeOpaque(const RenderElement&) const
@@ -89,10 +122,4 @@ bool NamedImage::knownToBeOpaque(const RenderElement&) const
     return false;
 }
 
-FloatSize NamedImage::fixedSize(const RenderElement&) const
-{
-    return { };
-}
-
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

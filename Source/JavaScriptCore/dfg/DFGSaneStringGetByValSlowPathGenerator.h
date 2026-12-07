@@ -32,20 +32,20 @@
 #include "DFGSpeculativeJIT.h"
 #include <wtf/Vector.h>
 
-namespace JSC { namespace DFG {
+namespace JSC::DFG {
 
 class SaneStringGetByValSlowPathGenerator final : public JumpingSlowPathGenerator<MacroAssembler::Jump> {
     WTF_MAKE_SEQUESTERED_ARENA_ALLOCATED(SaneStringGetByValSlowPathGenerator);
 public:
     SaneStringGetByValSlowPathGenerator(
-        const MacroAssembler::Jump& from, SpeculativeJIT* jit, JSValueRegs resultRegs, JITCompiler::LinkableConstant globalObject, GPRReg baseReg, GPRReg propertyReg)
+        const MacroAssembler::Jump& from, SpeculativeJIT* jit, GPRReg resultGPR, JITCompiler::LinkableConstant globalObject, GPRReg baseReg, GPRReg propertyReg)
         : JumpingSlowPathGenerator<MacroAssembler::Jump>(from, jit)
-        , m_resultRegs(resultRegs)
+        , m_resultGPR(resultGPR)
         , m_globalObject(globalObject)
         , m_baseReg(baseReg)
         , m_propertyReg(propertyReg)
     {
-        jit->silentSpillAllRegistersImpl(false, m_plans, extractResult(resultRegs));
+        jit->silentSpillAllRegistersImpl(false, m_plans, resultGPR);
     }
     
 private:
@@ -57,23 +57,23 @@ private:
             MacroAssembler::LessThan, m_propertyReg, MacroAssembler::TrustedImm32(0));
         
         jit->move(
-            MacroAssembler::TrustedImm64(JSValue::encode(jsUndefined())), m_resultRegs.gpr());
+            MacroAssembler::TrustedImm64(JSValue::encode(jsUndefined())), m_resultGPR);
         jumpTo(jit);
         
         isNeg.link(jit);
 
-        jit->callOperationWithSilentSpill(m_plans, operationGetByValStringInt, extractResult(m_resultRegs), m_globalObject, m_baseReg, m_propertyReg);
+        jit->callOperationWithSilentSpill(m_plans, operationGetByValStringInt, m_resultGPR, m_globalObject, m_baseReg, m_propertyReg);
         
         jumpTo(jit);
     }
 
-    JSValueRegs m_resultRegs;
+    GPRReg m_resultGPR { InvalidGPRReg };
     JITCompiler::LinkableConstant m_globalObject;
     GPRReg m_baseReg;
     GPRReg m_propertyReg;
     Vector<SilentRegisterSavePlan, 2> m_plans;
 };
 
-} } // namespace JSC::DFG
+} // namespace JSC::DFG
 
 #endif // ENABLE(DFG_JIT)

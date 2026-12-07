@@ -32,6 +32,8 @@
 #include "CBORReader.h"
 #include "CBORWriter.h"
 
+#include <wtf/Borrow.h>
+
 namespace WebCore {
 
 std::optional<AuthenticationExtensionsClientInputs> AuthenticationExtensionsClientInputs::fromCBOR(std::span<const uint8_t> buffer)
@@ -48,6 +50,9 @@ std::optional<AuthenticationExtensionsClientInputs> AuthenticationExtensionsClie
     it = decodedMap.find(cbor::CBORValue("credProps"));
     if (it != decodedMap.end() && it->second.isBool())
         clientInputs.credProps = it->second.getBool();
+    it = decodedMap.find(cbor::CBORValue("crossDeviceFallbackUrl"));
+    if (it != decodedMap.end() && it->second.isString())
+        clientInputs.crossDeviceFallbackURL = it->second.getString();
     it = decodedMap.find(cbor::CBORValue("largeBlob"));
     if (it != decodedMap.end() && it->second.isMap()) {
         const auto& largeBlobMap = it->second.getMap();
@@ -63,7 +68,7 @@ std::optional<AuthenticationExtensionsClientInputs> AuthenticationExtensionsClie
 
         largeBlobIt = largeBlobMap.find(cbor::CBORValue("write"));
         if (largeBlobIt != largeBlobMap.end() && largeBlobIt->second.isByteString())
-            largeBlob.write = BufferSource(ArrayBuffer::create(largeBlobIt->second.getByteString()));
+            largeBlob.write = BufferSource(ArrayBuffer::create(borrow(largeBlobIt->second.getByteString())->span()));
 
         clientInputs.largeBlob = largeBlob;
     }
@@ -78,6 +83,8 @@ Vector<uint8_t> AuthenticationExtensionsClientInputs::toCBOR() const
         clientInputsMap[cbor::CBORValue("appid")] = cbor::CBORValue(appid);
     if (credProps)
         clientInputsMap[cbor::CBORValue("credProps")] = cbor::CBORValue(*credProps);
+    if (!crossDeviceFallbackURL.isEmpty())
+        clientInputsMap[cbor::CBORValue("crossDeviceFallbackUrl")] = cbor::CBORValue(crossDeviceFallbackURL);
     if (largeBlob) {
         cbor::CBORValue::MapValue largeBlobMap;
         if (!largeBlob->support.isNull())
@@ -105,7 +112,7 @@ Vector<uint8_t> AuthenticationExtensionsClientInputs::toCBOR() const
 
         if (prf->evalByCredential) {
             cbor::CBORValue::MapValue evalByCredentialMap;
-            for (const auto& entry : *prf->evalByCredential) {
+            for (const auto& entry : borrow(*prf->evalByCredential)) {
                 cbor::CBORValue::MapValue valuesMap;
                 valuesMap[cbor::CBORValue("first")] = cbor::CBORValue(entry.value.first);
                 if (entry.value.second)

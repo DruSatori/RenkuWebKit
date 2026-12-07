@@ -37,51 +37,31 @@
 #include "MutationObserver.h"
 #include "NodeDocument.h"
 #include "OpportunisticTaskScheduler.h"
-#include "SecurityOrigin.h"
 #include "ThreadGlobalData.h"
 #include "ThreadTimers.h"
 #include <wtf/RobinHoodHashMap.h>
 #include <wtf/RunLoop.h>
 #include <wtf/TZoneMallocInlines.h>
-#include <wtf/text/MakeString.h>
 
 namespace WebCore {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(WindowEventLoop);
 
-static MemoryCompactRobinHoodHashMap<String, CheckedPtr<WindowEventLoop>>& NODELETE windowEventLoopMap()
+NODELETE static MemoryCompactRobinHoodHashMap<String, CheckedPtr<WindowEventLoop>>& windowEventLoopMap()
 {
     RELEASE_ASSERT(isMainThread());
     static NeverDestroyed<MemoryCompactRobinHoodHashMap<String, CheckedPtr<WindowEventLoop>>> map;
     return map.get();
 }
 
-static String agentClusterKeyOrNullIfUnique(const SecurityOrigin& origin)
+Ref<WindowEventLoop> WindowEventLoop::eventLoopForAgentCluster(const String& agentClusterID)
 {
-    auto computeKey = [&] {
-        // https://html.spec.whatwg.org/multipage/webappapis.html#obtain-agent-cluster-key
-        if (origin.isOpaque())
-            return origin.toString();
-        RegistrableDomain registrableDomain { origin.data() };
-        if (registrableDomain.isEmpty())
-            return origin.toString();
-        return makeString(origin.protocol(), "://"_s, registrableDomain.string());
-    };
-    auto key = computeKey();
-    if (key.isEmpty() || key == "null"_s)
-        return { };
-    return key;
-}
-
-Ref<WindowEventLoop> WindowEventLoop::eventLoopForSecurityOrigin(const SecurityOrigin& origin)
-{
-    auto key = agentClusterKeyOrNullIfUnique(origin);
-    if (key.isNull())
+    if (agentClusterID.isEmpty())
         return create({ });
 
-    auto addResult = windowEventLoopMap().add(key, nullptr);
+    auto addResult = windowEventLoopMap().add(agentClusterID, nullptr);
     if (addResult.isNewEntry) [[unlikely]] {
-        auto newEventLoop = create(key);
+        auto newEventLoop = create(agentClusterID);
         addResult.iterator->value = newEventLoop.ptr();
         return newEventLoop;
     }
@@ -122,7 +102,7 @@ bool WindowEventLoop::isContextThread() const
 MicrotaskQueue& WindowEventLoop::microtaskQueue()
 {
     if (!m_microtaskQueue)
-        m_microtaskQueue = MicrotaskQueue::create(commonVM(), *this);
+        lazyInitialize(m_microtaskQueue, MicrotaskQueue::create(commonVM(), *this));
     return *m_microtaskQueue;
 }
 
@@ -211,8 +191,27 @@ std::optional<MonotonicTime> WindowEventLoop::nextScheduledWorkTime() const
     return *timerTime < *renderingTime ? *timerTime : *renderingTime;
 }
 
+void WindowEventLoop::addAssociatedContext(ScriptExecutionContext& context)
+{
+    EventLoop::addAssociatedContext(context);
+    m_nextRenderingTimeCache = std::nullopt;
+}
+
+void WindowEventLoop::removeAssociatedContext(ScriptExecutionContext& context)
+{
+    EventLoop::removeAssociatedContext(context);
+    m_nextRenderingTimeCache = std::nullopt;
+}
+
 std::optional<MonotonicTime> WindowEventLoop::nextRenderingTime() const
 {
+    // Page::nextRenderingUpdateTimestamp() always returns the next update tick strictly
+    // after "now", so a previously computed tick remains correct for as long as "now"
+    // hasn't reached it yet, and self-invalidates the moment it does. The cache is also
+    // invalidated whenever a context is associated with or disassociated from this loop.
+    if (m_nextRenderingTimeCache && MonotonicTime::now() < *m_nextRenderingTimeCache)
+        return *m_nextRenderingTimeCache;
+
     std::optional<MonotonicTime> nextRenderingTime;
     const_cast<WindowEventLoop*>(this)->forEachAssociatedContext([&](ScriptExecutionContext& context) {
         RefPtr document = dynamicDowncast<Document>(context);
@@ -227,6 +226,7 @@ std::optional<MonotonicTime> WindowEventLoop::nextRenderingTime() const
         if (!nextRenderingTime || *renderingUpdateTimeForPage < *nextRenderingTime)
             nextRenderingTime = *renderingUpdateTimeForPage;
     });
+    m_nextRenderingTimeCache = nextRenderingTime;
     return nextRenderingTime;
 }
 
@@ -273,7 +273,7 @@ void WindowEventLoop::removeMutationObserversForContext(ScriptExecutionContext& 
 
     auto disconnectMatching = [&](HashSet<Ref<MutationObserver>>& observers) {
         observers.removeIf([&](auto& observer) {
-            auto* observerContext = observer->callback().scriptExecutionContext();
+            RefPtr observerContext = observer->callback().scriptExecutionContext();
             if (observerContext && observerContext != &context)
                 return false;
             observer->disconnect();
@@ -307,7 +307,7 @@ CustomElementQueue& WindowEventLoop::backupElementQueue()
         });
     }
     if (!m_customElementQueue)
-        m_customElementQueue = makeUnique<CustomElementQueue>();
+        lazyInitialize(m_customElementQueue, makeUnique<CustomElementQueue>());
     return *m_customElementQueue;
 }
 

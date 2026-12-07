@@ -93,7 +93,7 @@
 #include "FTLState.h"
 #endif
 
-namespace JSC { namespace DFG {
+namespace JSC::DFG {
 
 namespace {
 
@@ -108,7 +108,7 @@ void dumpAndVerifyGraph(Graph& graph, const char* text, bool forceDump = false)
         validate(graph, modeForFinalValidate);
 }
 
-Profiler::CompilationKind NODELETE profilerCompilationKindForMode(JITCompilationMode mode)
+NODELETE Profiler::CompilationKind profilerCompilationKindForMode(JITCompilationMode mode)
 {
     switch (mode) {
     case JITCompilationMode::InvalidCompilation:
@@ -379,9 +379,13 @@ Plan::CompilationPath Plan::compileInThreadImpl()
         // Ideally, these would be run to fixpoint with the object allocation sinking phase.
         if (Options::usePutStackSinking())
             RUN_PHASE(performPutStackSinking);
+        changed = false;
         RUN_PHASE(performArgumentsElimination);
-        if (Options::usePutStackSinking())
-            RUN_PHASE(performPutStackSinking);
+        // Only run if performArgumentsElimination did something.
+        if (changed) {
+            if (Options::usePutStackSinking())
+                RUN_PHASE(performPutStackSinking);
+        }
         
         RUN_PHASE(performConstantHoisting);
         RUN_PHASE(performGlobalCSE);
@@ -573,6 +577,7 @@ CompilationResult Plan::finalize()
     // GC is deferred when this function is called.
     ASSERT(m_vm->heap.isDeferred());
 
+    ReoptimizationMode reoptimizationMode = CountReoptimization;
     CompilationResult result = [&] {
         if (m_finalizer->isFailed()) {
             CODEBLOCK_LOG_EVENT(m_codeBlock, "dfgFinalize", ("failed"));
@@ -592,6 +597,8 @@ CompilationResult Plan::finalize()
 
         if (!reallyAdd(m_codeBlock->jitCode()->dfgCommon())) {
             CODEBLOCK_LOG_EVENT(m_codeBlock, "dfgFinalize", ("invalidated"));
+            if (m_watchpoints.hasInvalidatedSingleton())
+                reoptimizationMode = DontCountReoptimization;
             return CompilationResult::CompilationInvalidated;
         }
 
@@ -634,7 +641,7 @@ CompilationResult Plan::finalize()
     // We will establish new references from the code block to things. So, we need a barrier.
     m_vm->writeBarrier(m_codeBlock);
 
-    m_callback->compilationDidComplete(m_codeBlock, m_profiledDFGCodeBlock, result);
+    m_callback->compilationDidComplete(m_codeBlock, m_profiledDFGCodeBlock, result, reoptimizationMode);
 
     return result;
 }
@@ -739,12 +746,15 @@ void Plan::cleanMustHandleValuesIfNecessary()
 
 std::unique_ptr<JITData> Plan::tryFinalizeJITData(const DFG::JITCode& jitCode)
 {
-    auto osrExitThunk = m_vm->getCTIStub(osrExitGenerationThunkGenerator).retagged<OSRExitPtrTag>();
-    auto exits = JITData::ExitVector::createWithSizeAndConstructorArguments(jitCode.m_osrExit.size(), osrExitThunk);
-    return JITData::tryCreate(*m_vm, m_codeBlock, jitCode, WTF::move(exits));
+    JITData::ExitJumpTable exitJumpTable;
+    if (isUnlinked()) {
+        auto osrExitThunk = m_vm->getCTIStub(osrExitGenerationThunkGenerator).retagged<OSRExitPtrTag>();
+        exitJumpTable = JITData::ExitJumpTable::createWithSizeAndConstructorArguments(jitCode.m_osrExits.size(), osrExitThunk.code());
+    }
+    return JITData::tryCreate(*m_vm, m_codeBlock, jitCode, WTF::move(exitJumpTable));
 }
 
-} } // namespace JSC::DFG
+} // namespace JSC::DFG
 
 #endif // ENABLE(DFG_JIT)
 

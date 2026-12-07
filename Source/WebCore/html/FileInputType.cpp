@@ -26,6 +26,7 @@
 #include "ContainerNodeInlines.h"
 #include "DOMFormData.h"
 #include "DirectoryFileListCreator.h"
+#include "DocumentView.h"
 #include "DragData.h"
 #include "ElementInlines.h"
 #include "ElementRareData.h"
@@ -39,7 +40,9 @@
 #include "HTMLNames.h"
 #include "Icon.h"
 #include "InputTypeNames.h"
+#include "LocalDOMWindow.h"
 #include "LocalFrame.h"
+#include "LocalFrameView.h"
 #include "LocalizedStrings.h"
 #include "MIMETypeRegistry.h"
 #include "RenderFileUploadControl.h"
@@ -47,7 +50,7 @@
 #include "Settings.h"
 #include "ShadowRoot.h"
 #include "UserAgentParts.h"
-#include "UserGestureIndicator.h"
+#include <JavaScriptCore/ConsoleTypes.h>
 #include <wtf/FileHandle.h>
 #include <wtf/FileSystem.h>
 #include <wtf/TZoneMallocInlines.h>
@@ -84,9 +87,8 @@ FileInputType::~FileInputType()
 
 std::pair<Vector<FileChooserFileInfo>, String> FileInputType::filesFromFormControlState(const FormControlState& state)
 {
-    Vector<FileChooserFileInfo> files;
     size_t size = state.size() - 1;
-    files.reserveInitialCapacity(size / 2);
+    Vector<FileChooserFileInfo> files(ReserveCapacityTag { }, size / 2);
     for (size_t i = 0; i < size; i += 2)
         files.append({ state[i], { }, state[i + 1] });
 
@@ -105,8 +107,7 @@ FormControlState FileInputType::saveFormControlState() const
 
     auto length = Checked<size_t>(m_fileList->files().size()) * Checked<size_t>(2) + Checked<size_t>(1);
 
-    Vector<AtomString> stateVector;
-    stateVector.reserveInitialCapacity(length);
+    Vector<AtomString> stateVector(ReserveCapacityTag { }, length);
     for (auto& file : m_fileList->files()) {
         stateVector.append(AtomString { file->path() });
         stateVector.append(AtomString { file->name() });
@@ -118,6 +119,11 @@ FormControlState FileInputType::saveFormControlState() const
 void FileInputType::restoreFormControlState(const FormControlState& state)
 {
     auto [files, displayString] = filesFromFormControlState(state);
+    bool canRestoreFiles = std::ranges::all_of(files, [](auto& file) {
+        return File::wasPathRegisteredByThisProcess(file.path);
+    });
+    if (!canRestoreFiles)
+        return;
     filesChosen(files, displayString);
 }
 
@@ -162,8 +168,11 @@ void FileInputType::handleDOMActivateEvent(Event& event)
     if (element()->isDisabledFormControl())
         return;
 
-    if (!UserGestureIndicator::processingUserGesture())
+    RefPtr window = element()->document().window();
+    if (!window || !window->consumeTransientActivation()) {
+        protect(element()->document())->addConsoleMessage(MessageSource::Security, MessageLevel::Warning, "File chooser dialog can only be shown with a user activation."_s);
         return;
+    }
 
     showPicker();
     event.setDefaultHandled();
@@ -172,6 +181,10 @@ void FileInputType::handleDOMActivateEvent(Event& event)
 void FileInputType::showPicker()
 {
     ASSERT(element());
+
+    // The settings read the element's box, which a style change may have dirtied.
+    protect(element()->document())->updateLayoutIgnorePendingStylesheets();
+
     if (auto* chrome = this->chrome()) {
         applyFileChooserSettings();
         chrome->runOpenPanel(*protect(element()->document().frame()), *protect(m_fileChooser));
@@ -183,11 +196,10 @@ bool FileInputType::allowsShowPickerAcrossFrames()
     return true;
 }
 
-RenderPtr<RenderElement> FileInputType::createInputRenderer(Style::ComputedStyle&& style)
+RenderPtr<RenderElement> FileInputType::createInputRenderer(UniqueRef<Style::ComputedStyle>&& style)
 {
     ASSERT(element());
-    // FIXME: https://github.com/llvm/llvm-project/pull/142471 Moving style is not unsafe.
-    SUPPRESS_UNCOUNTED_ARG return createRenderer<RenderFileUploadControl>(*protect(element()), WTF::move(style));
+    return createRenderer<RenderFileUploadControl>(*protect(element()), WTF::move(style));
 }
 
 bool FileInputType::canSetStringValue() const
@@ -243,7 +255,7 @@ void FileInputType::createShadowSubtree()
     disabledStateChanged();
 }
 
-static RefPtr<HTMLInputElement> NODELETE fileSelectorButton(const Element& element)
+NODELETE static RefPtr<HTMLInputElement> fileSelectorButton(const Element& element)
 {
     auto* root = element.userAgentShadowRoot();
     return root ? downcast<HTMLInputElement>(root->firstChild()) : nullptr;
@@ -305,6 +317,8 @@ FileChooserSettings FileInputType::fileChooserSettings() const
 #if ENABLE(MEDIA_CAPTURE)
     settings.mediaCaptureType = element->mediaCaptureType();
 #endif
+    settings.elementRectInMainFrameViewCoordinates = element->boundingBoxInMainFrameViewCoordinates();
+
     return settings;
 }
 
@@ -405,7 +419,7 @@ void FileInputType::filesChosen(const Vector<FileChooserFileInfo>& paths, const 
     }
 
     Ref creator = DirectoryFileListCreator::create([weakThis = WeakPtr { *this }, icon = RefPtr { icon }](Ref<FileList>&& fileList) mutable {
-        ASSERT(isMainThread());
+        RELEASE_ASSERT(isMainThread());
         RefPtr protectedThis = weakThis.get();
         if (!protectedThis)
             return;

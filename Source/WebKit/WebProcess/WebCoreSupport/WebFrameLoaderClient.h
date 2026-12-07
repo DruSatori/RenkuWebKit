@@ -29,6 +29,7 @@
 #include <WebCore/NavigationIdentifier.h>
 #include <WebCore/ReferrerPolicy.h>
 #include <WebCore/SandboxFlags.h>
+#include <WebCore/UserGestureTokenIdentifier.h>
 #include <optional>
 #include <wtf/Forward.h>
 #include <wtf/Function.h>
@@ -57,12 +58,13 @@ struct FrameTreeSyncSerializationData;
 namespace WebKit {
 
 class WebFrame;
+struct JSHandleInfo;
 struct NavigationActionData;
 struct WebsitePoliciesData;
 
 class WebFrameLoaderClient {
 public:
-    WebFrame& webFrame() const { return m_frame.get(); }
+    WebFrame& webFrame() const LIFETIME_BOUND { return m_frame.get(); }
 
     std::optional<NavigationActionData> navigationActionData(const WebCore::NavigationAction&, const WebCore::ResourceRequest&, const WebCore::ResourceResponse& redirectResponse, const String& clientRedirectSourceForHistory, std::optional<WebCore::NavigationIdentifier>, std::optional<WebCore::HitTestResult>&&, bool hasOpener, WebCore::NavigationUpgradeToHTTPSBehavior, WebCore::SandboxFlags) const;
 
@@ -81,12 +83,16 @@ protected:
     void updateOpener(std::optional<WebCore::FrameIdentifier>);
     void setPrinting(bool printing, WebCore::FloatSize pageSize, WebCore::FloatSize originalPageSize, float maximumShrinkRatio, WebCore::AdjustViewSize);
 
-    void broadcastAllFrameTreeSyncDataToOtherProcesses(WebCore::FrameTreeSyncData&);
-    void broadcastFrameTreeSyncDataToOtherProcesses(const WebCore::FrameTreeSyncSerializationData&);
+    void broadcastFrameTreeSyncDataToOtherProcesses(WebCore::FrameTreeSyncSerializationData&&);
 
-    void didNotifyUserActivation(MonotonicTime);
+    void didNotifyUserActivation(MonotonicTime, std::optional<WebCore::UserGestureTokenIdentifier> forcedActivationToken);
     void didConsumeUserActivation();
+    void didRevokeForcedUserActivation(WebCore::UserGestureTokenIdentifier);
     void didHandleFirstUserGesture(MonotonicTime);
+
+#if PLATFORM(MAC) || HAVE(UIKIT_WITH_MOUSE_SUPPORT)
+    static std::optional<JSHandleInfo> jsHandleInfoForHitTestResult(const std::optional<WebCore::HitTestResult>&);
+#endif
 
     const Ref<WebFrame> m_frame;
     ScopeExit<Function<void()>> m_frameInvalidator;

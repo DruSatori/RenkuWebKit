@@ -32,7 +32,7 @@
 #include "DFGPhase.h"
 #include "JSCJSValueInlines.h"
 
-namespace JSC { namespace DFG {
+namespace JSC::DFG {
 
 namespace {
 
@@ -108,7 +108,7 @@ private:
         dataLogLnIf(verboseFixPointLoops, "Iterated ", counter, " times in propagateToFixpoint.");
     }
     
-    bool NODELETE setPrediction(SpeculatedType prediction)
+    NODELETE bool setPrediction(SpeculatedType prediction)
     {
         ASSERT(m_currentNode->hasResult());
         
@@ -121,14 +121,14 @@ private:
         return m_currentNode->predict(prediction);
     }
     
-    bool NODELETE mergePrediction(SpeculatedType prediction)
+    NODELETE bool mergePrediction(SpeculatedType prediction)
     {
         ASSERT(m_currentNode->hasResult());
         
         return m_currentNode->predict(prediction);
     }
 
-    bool NODELETE setTuplePrediction(SpeculatedType prediction, unsigned index)
+    NODELETE bool setTuplePrediction(SpeculatedType prediction, unsigned index)
     {
         ASSERT(index < m_currentNode->tupleSize());
 
@@ -141,7 +141,7 @@ private:
         return mergeSpeculation(speculation, prediction);
     }
 
-    bool NODELETE mergeTuplePrediction(SpeculatedType prediction, unsigned index)
+    NODELETE bool mergeTuplePrediction(SpeculatedType prediction, unsigned index)
     {
         ASSERT(index < m_currentNode->tupleSize());
 
@@ -159,7 +159,7 @@ private:
         return updatedPrediction;
     }
     
-    SpeculatedType NODELETE speculatedDoubleTypeForPrediction(SpeculatedType value)
+    NODELETE SpeculatedType speculatedDoubleTypeForPrediction(SpeculatedType value)
     {
         SpeculatedType result = SpecDoubleReal;
         if (value & SpecDoubleImpureNaN)
@@ -171,7 +171,7 @@ private:
         return result;
     }
 
-    SpeculatedType NODELETE speculatedDoubleTypeForPredictions(SpeculatedType left, SpeculatedType right)
+    NODELETE SpeculatedType speculatedDoubleTypeForPredictions(SpeculatedType left, SpeculatedType right)
     {
         return speculatedDoubleTypeForPrediction(mergeSpeculations(left, right));
     }
@@ -236,10 +236,6 @@ private:
             if (prediction) {
                 if (isFullNumberOrBooleanSpeculationExpectingDefined(prediction))
                     changed |= mergePrediction(SpecInt32Only);
-#if USE(BIGINT32)
-                else if (m_graph.unaryArithShouldSpeculateBigInt32(node, m_pass))
-                    changed |= mergePrediction(SpecBigInt32);
-#endif
                 else if (m_graph.unaryArithShouldSpeculateHeapBigInt(node))
                     changed |= mergePrediction(SpecHeapBigInt);
                 else if (isBigIntSpeculation(prediction))
@@ -271,10 +267,6 @@ private:
                     // left or right is definitely something other than a number.
                     changed |= mergePrediction(SpecString);
                 }
-#if USE(BIGINT32)
-                else if (m_graph.binaryArithShouldSpeculateBigInt32(node, m_pass))
-                    changed |= mergePrediction(SpecBigInt32);
-#endif
                 else if (m_graph.binaryArithShouldSpeculateHeapBigInt(node))
                     changed |= mergePrediction(SpecHeapBigInt);
                 else if (isBigIntSpeculation(left) && isBigIntSpeculation(right))
@@ -346,10 +338,6 @@ private:
                     else
                         changed |= mergePrediction(speculatedDoubleTypeForPredictions(left, right));
                 }
-#if USE(BIGINT32)
-                else if (m_graph.binaryArithShouldSpeculateBigInt32(node, m_pass))
-                    changed |= mergePrediction(SpecBigInt32);
-#endif
                 else if (m_graph.binaryArithShouldSpeculateHeapBigInt(node))
                     changed |= mergePrediction(SpecHeapBigInt);
                 else if (isBigIntSpeculation(left) && isBigIntSpeculation(right))
@@ -379,10 +367,6 @@ private:
                     else
                         changed |= mergePrediction(speculatedDoubleTypeForPrediction(prediction));
                 }
-#if USE(BIGINT32)
-                else if (m_graph.unaryArithShouldSpeculateBigInt32(node, m_pass))
-                    changed |= mergePrediction(SpecBigInt32);
-#endif
                 else if (m_graph.unaryArithShouldSpeculateHeapBigInt(node))
                     changed |= mergePrediction(SpecHeapBigInt);
                 else if (isBigIntSpeculation(prediction))
@@ -412,10 +396,6 @@ private:
                     else
                         changed |= mergePrediction(speculatedDoubleTypeForPrediction(prediction));
                 }
-#if USE(BIGINT32)
-                else if (node->op() == ToNumeric && m_graph.unaryArithShouldSpeculateBigInt32(node, m_pass))
-                    changed |= mergePrediction(SpecBigInt32);
-#endif
                 else if (node->op() == ToNumeric && m_graph.unaryArithShouldSpeculateHeapBigInt(node))
                     changed |= mergePrediction(SpecHeapBigInt);
                 else if (node->op() == ToNumeric && isBigIntSpeculation(prediction))
@@ -457,9 +437,10 @@ private:
                     changed |= mergePrediction(SpecInt32Only);
                 else if (m_graph.unaryArithShouldSpeculateInt52(node, m_pass))
                     changed |= mergePrediction(SpecInt52Any);
-                else if (isBytecodeNumberSpeculation(prediction))
-                    changed |= mergePrediction(speculatedDoubleTypeForPrediction(node->child1()->prediction()));
-                else {
+                else if (isNotCellNorBigIntSpeculation(prediction)) {
+                    // Fixup computes this negation on doubles, so an Int32 prediction would make every Int32 speculation on the result fail.
+                    changed |= mergePrediction(speculatedDoubleTypeForPrediction(prediction));
+                } else {
                     changed |= mergePrediction(SpecInt32Only);
                     if (node->op() == ValueNegate && node->mayHaveBigIntResult())
                         changed |= mergePrediction(SpecBigInt);
@@ -500,17 +481,13 @@ private:
                 // prediction propagation logic and rely solely on the result type.
                 if (isFullNumberOrBooleanSpeculationExpectingDefined(left)
                     && isFullNumberOrBooleanSpeculationExpectingDefined(right)) {
-                    if (m_graph.binaryArithShouldSpeculateInt32(node, m_pass))
+                    if (m_graph.mulShouldSpeculateInt32(node, m_pass))
                         changed |= mergePrediction(SpecInt32Only);
                     else if (m_graph.binaryArithShouldSpeculateInt52(node, m_pass))
                         changed |= mergePrediction(SpecInt52Any);
                     else
                         changed |= mergePrediction(speculatedDoubleTypeForPredictions(left, right));
                 }
-#if USE(BIGINT32)
-                else if (op == ValueMul && m_graph.binaryArithShouldSpeculateBigInt32(node, m_pass))
-                    changed |= mergePrediction(SpecBigInt32);
-#endif
                 else if (op == ValueMul && m_graph.binaryArithShouldSpeculateHeapBigInt(node))
                     changed |= mergePrediction(SpecHeapBigInt);
                 else if (op == ValueMul && isBigIntSpeculation(left) && isBigIntSpeculation(right))
@@ -557,6 +534,17 @@ private:
                         || (right & SpecBigInt)))
                         changed |= mergePrediction(SpecBigInt);
                 }
+            }
+            break;
+        }
+
+        case ArithSign: {
+            SpeculatedType childPrediction = node->child1()->prediction();
+            if (childPrediction) {
+                if (isInt32OrBooleanSpeculation(childPrediction))
+                    changed |= mergePrediction(SpecInt32Only);
+                else
+                    changed |= mergePrediction(speculatedDoubleTypeForPrediction(childPrediction));
             }
             break;
         }
@@ -694,13 +682,6 @@ private:
                     break;
                 }
 
-#if USE(BIGINT32)
-                if (node->child1()->shouldSpeculateBigInt32()) {
-                    changed |= mergePrediction(SpecBigInt32);
-                    break;
-                }
-#endif
-
                 if (node->child1()->shouldSpeculateHeapBigInt()) {
                     changed |= mergePrediction(SpecHeapBigInt);
                     break;
@@ -835,7 +816,7 @@ private:
                 
             if (isFullNumberSpeculation(left)
                 && isFullNumberSpeculation(right)
-                && !m_graph.binaryArithShouldSpeculateInt32(node, m_pass)
+                && !m_graph.mulShouldSpeculateInt32(node, m_pass)
                 && !m_graph.binaryArithShouldSpeculateInt52(node, m_pass))
                 ballot = VoteDouble;
             else
@@ -893,7 +874,14 @@ private:
                 
             m_graph.voteNode(node->child1(), ballot, weight);
             break;
-                
+
+        case ArithSign:
+            if (node->child1()->shouldSpeculateNumber() && !node->child1()->shouldSpeculateInt32OrBoolean())
+                m_graph.voteNode(node->child1(), VoteDouble, weight);
+            else
+                m_graph.voteNode(node->child1(), VoteValue, weight);
+            break;
+
         case ArithSqrt:
         case ArithUnary:
             if (node->child1()->shouldSpeculateNumber())
@@ -1066,6 +1054,7 @@ private:
         case Construct:
         case DirectConstruct:
         case CallVarargs:
+        case CallVarargsWithSpread:
         case CallDirectEval:
         case TailCallVarargsInlinedCaller:
         case ConstructVarargs:
@@ -1095,7 +1084,8 @@ private:
         case ExtractValueFromWeakMapGet: 
         case DataViewGetInt:
         case DataViewGetFloat:
-        case DateGetInt32OrNaN: {
+        case DateGetInt32OrNaN:
+        case DateGetMilliseconds: {
             setPrediction(m_currentNode->getHeapPrediction());
             break;
         }
@@ -1307,7 +1297,6 @@ private:
         case IsUndefinedOrNull:
         case IsBoolean:
         case IsNumber:
-        case IsBigInt:
         case NumberIsInteger:
         case GlobalIsNaN:
         case NumberIsNaN:
@@ -1330,6 +1319,7 @@ private:
             break;
         }
         case MapGet:
+        case DateGetStorage:
         case GetButterfly:
         case GetIndexedPropertyStorage:
         case AllocatePropertyStorage:
@@ -1448,7 +1438,8 @@ private:
             break;
         }
 
-        case NewTypedArrayBuffer: {
+        case NewTypedArrayBuffer:
+        case GetTypedArrayBuffer: {
             setPrediction(SpecObjectOther);
             break;
         }
@@ -1475,6 +1466,11 @@ private:
 
         case NewWeakSet: {
             setPrediction(SpecWeakSetObject);
+            break;
+        }
+
+        case NewProxyObject: {
+            setPrediction(SpecProxyObject);
             break;
         }
 
@@ -1651,6 +1647,7 @@ private:
         case ArithDiv:
         case ArithMod:
         case ArithAbs:
+        case ArithSign:
         case GetByVal:
         case MultiGetByVal:
         case ToThis:
@@ -1743,7 +1740,7 @@ private:
         case RecordRegExpCachedResult:
         case CallDOM: {
             // This node should never be visible at this stage of compilation.
-            DFG_CRASH(m_graph, m_currentNode, "Unexpected node during prediction propagation");
+            DFG_CRASH(m_graph, m_currentNode, "Unexpected node during prediction propagation"_s);
             break;
         }
         
@@ -1833,6 +1830,8 @@ private:
         case ExitOK:
         case VarargsLength:
         case LoadVarargs:
+        case VarargsLengthWithSpread:
+        case LoadVarargsWithSpread:
         case ForwardVarargs:
         case PutDynamicVar:
         case NukeStructureAndSetButterfly:
@@ -1850,6 +1849,7 @@ private:
         case FilterSetPrivateBrandStatus:
         case ClearCatchLocals:
         case DataViewSet:
+        case TypedArraySet:
         case InvalidationPoint:
         case ObjectAssign:
         case ResolvePromiseFirstResolving:
@@ -1940,7 +1940,7 @@ bool performPredictionPropagation(Graph& graph)
     return runPhase<PredictionPropagationPhase>(graph);
 }
 
-} } // namespace JSC::DFG
+} // namespace JSC::DFG
 
 #endif // ENABLE(DFG_JIT)
 

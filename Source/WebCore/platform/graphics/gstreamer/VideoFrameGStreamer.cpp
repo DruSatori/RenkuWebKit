@@ -24,14 +24,15 @@
 
 #if ENABLE(VIDEO) && USE(GSTREAMER)
 
-#include "BitmapImage.h"
 #include "GLContext.h"
 #include "GStreamerCommon.h"
 #include "GStreamerVideoFrameConverter.h"
 #include "GraphicsContext.h"
 #include "ImageGStreamer.h"
 #include "ImageOrientation.h"
+#include "NativeImage.h"
 #include "PixelBuffer.h"
+#include "PlanarImageConverter.h"
 #include "PlatformDisplay.h"
 #include "VideoFrameContentHint.h"
 #include "VideoPixelFormat.h"
@@ -144,10 +145,14 @@ VideoFrameGStreamer::Info VideoFrameGStreamer::infoFromCaps(const GRefPtr<GstCap
     return { videoInfo, { } };
 }
 
-RefPtr<VideoFrame> VideoFrame::createFromPixelBuffer(Ref<PixelBuffer>&& pixelBuffer, PlatformVideoColorSpace&&)
+RefPtr<VideoFrame> VideoFrame::createFromPixelBuffer(Ref<PixelBuffer>&& pixelBuffer, Init&& init)
 {
+    VideoFrameGStreamer::CreateOptions options;
+    options.rotation = init.rotation;
+    options.isMirrored = init.isMirrored;
+    options.presentationTime = init.presentationTime;
     // Setting the colorSpace on the caps leads to VP8 full-cycle webcodecs test failures, so don't do that for the time being.
-    return VideoFrameGStreamer::createFromPixelBuffer(WTF::move(pixelBuffer), { }, 1, { }, { });
+    return VideoFrameGStreamer::createFromPixelBuffer(WTF::move(pixelBuffer), { }, 1, options, { });
 }
 
 static RefPtr<ImageGStreamer> convertSampleToImage(const GRefPtr<GstSample>& sample, const GstVideoInfo& videoInfo)
@@ -169,6 +174,9 @@ static RefPtr<ImageGStreamer> convertSampleToImage(const GRefPtr<GstSample>& sam
 
 RefPtr<VideoFrame> VideoFrame::fromNativeImage(NativeImage& image)
 {
+    if (!ensureGStreamerInitialized()) [[unlikely]]
+        return nullptr;
+
     ensureVideoFrameDebugCategoryInitialized();
     GST_CAT_DEBUG(GST_CAT_PERFORMANCE, "Creating VideoFrame from native image");
 
@@ -229,124 +237,256 @@ RefPtr<VideoFrame> VideoFrame::fromNativeImage(NativeImage& image)
     return VideoFrameGStreamer::create(WTF::move(sample), { { width, height }, WTF::move(info) });
 }
 
-static void copyToGstBufferPlane(std::span<uint8_t> destination, const GstVideoInfo& info, size_t planeIndex, std::span<const uint8_t> source, size_t height, uint32_t bytesPerRowSource)
+// width and height count the samples of the plane, each made of channels bytes.
+static bool copyToGstBufferPlane(std::span<uint8_t> destination, const GstVideoInfo& info, size_t planeIndex, std::span<const uint8_t> source, const ComputedPlaneLayout& layout, size_t width, size_t height, uint8_t channels)
 {
     WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN; // GLib port
-    auto destinationOffset = GST_VIDEO_INFO_PLANE_OFFSET(&info, planeIndex);
-    uint32_t bytesPerRowDestination = GST_VIDEO_INFO_PLANE_STRIDE(&info, planeIndex);
+    size_t destinationOffset = GST_VIDEO_INFO_PLANE_OFFSET(&info, planeIndex);
+    size_t destinationStride = GST_VIDEO_INFO_PLANE_STRIDE(&info, planeIndex);
     WTF_ALLOW_UNSAFE_BUFFER_USAGE_END; // GLib port
-    gsize sourceOffset = 0;
-    auto count = std::min(bytesPerRowSource, bytesPerRowDestination);
-    for (size_t i = 0; i < height; ++i) {
-        auto sourceSpan = source.subspan(sourceOffset, count);
-        auto destinationSpan = destination.subspan(destinationOffset, count);
-        memcpySpan(destinationSpan, sourceSpan);
-        sourceOffset += bytesPerRowSource;
-        destinationOffset += bytesPerRowDestination;
+    auto sourcePlane = PlanarImageConverter::makePlane(source, layout.destinationOffset, layout.destinationStride, width, height, PlanarImageConverter::eightBit, channels);
+    auto destinationPlane = PlanarImageConverter::makePlane(destination, destinationOffset, destinationStride, width, height, PlanarImageConverter::eightBit, channels);
+    if (!sourcePlane || !destinationPlane || !PlanarImageConverter::copyPlane(*sourcePlane, *destinationPlane)) {
+        GST_WARNING("Plane %zu doesn't fit in the source or destination buffer", planeIndex);
+        return false;
     }
+    return true;
 }
 
-RefPtr<VideoFrame> VideoFrame::createNV12(std::span<const uint8_t> span, size_t width, size_t height, const ComputedPlaneLayout& planeY, const ComputedPlaneLayout& planeUV, PlatformVideoColorSpace&& colorSpace)
+static VideoFrameGStreamer::CreateOptions createOptionsWithInit(size_t width, size_t height, const GstVideoInfo& info, const VideoFrame::Init& init)
+{
+    VideoFrameGStreamer::CreateOptions options { { static_cast<int>(width), static_cast<int>(height) }, { { info } } };
+    options.rotation = init.rotation;
+    options.isMirrored = init.isMirrored;
+    options.presentationTime = init.presentationTime;
+    return options;
+}
+
+RefPtr<VideoFrame> VideoFrame::createNV12(std::span<const uint8_t> span, size_t width, size_t height, const ComputedPlaneLayout& planeY, const ComputedPlaneLayout& planeUV, Init&& init)
 {
     ensureVideoFrameDebugCategoryInitialized();
     GST_TRACE("Creating VideoFrame from NV12 raw buffer");
 
     GstVideoInfo info;
     gst_video_info_set_format(&info, GST_VIDEO_FORMAT_NV12, width, height);
-    fillVideoInfoColorimetryFromColorSpace(&info, colorSpace);
+    fillVideoInfoColorimetryFromColorSpace(&info, init.colorSpace);
 
     GRefPtr buffer = adoptGRef(gst_buffer_new_allocate(nullptr, GST_VIDEO_INFO_SIZE(&info), nullptr));
     {
         GstMappedBuffer mappedBuffer(buffer, GST_MAP_WRITE);
         auto destinationSpan = mappedBuffer.mutableSpan<uint8_t>();
-        copyToGstBufferPlane(destinationSpan, info, 0, span, height, planeY.sourceWidthBytes);
-        copyToGstBufferPlane(destinationSpan, info, 1, span.subspan(planeUV.destinationOffset), height / 2, planeUV.sourceWidthBytes);
+        constexpr auto subsampling = PlanarImageConverter::ChromaSubsampling::HorizontalAndVertical;
+        if (!copyToGstBufferPlane(destinationSpan, info, 0, span, planeY, width, height, 1)
+            || !copyToGstBufferPlane(destinationSpan, info, 1, span, planeUV, PlanarImageConverter::chromaWidth(subsampling, width), PlanarImageConverter::chromaHeight(subsampling, height), 2))
+            return nullptr;
     }
     gst_buffer_add_video_meta(buffer.get(), GST_VIDEO_FRAME_FLAG_NONE, GST_VIDEO_FORMAT_NV12, width, height);
 
     GRefPtr caps = adoptGRef(gst_video_info_to_caps(&info));
     GRefPtr sample = adoptGRef(gst_sample_new(buffer.get(), caps.get(), nullptr, nullptr));
-    return VideoFrameGStreamer::create(WTF::move(sample), { { static_cast<int>(width), static_cast<int>(height) }, { { info } } }, WTF::move(colorSpace));
+    return VideoFrameGStreamer::create(WTF::move(sample), createOptionsWithInit(width, height, info, init), WTF::move(init.colorSpace));
 }
 
-#define CREATE_RGBA_FRAME(format)                                                                   \
-    GstVideoInfo info;                                                                              \
-    gst_video_info_set_format(&info, format, width, height);                                        \
-    fillVideoInfoColorimetryFromColorSpace(&info, colorSpace);                                      \
-    GRefPtr buffer = adoptGRef(gst_buffer_new_allocate(nullptr, GST_VIDEO_INFO_SIZE(&info), nullptr)); \
-    gst_buffer_fill(buffer.get(), plane.destinationOffset, span.data(), span.size_bytes());         \
-    gst_buffer_add_video_meta(buffer.get(), GST_VIDEO_FRAME_FLAG_NONE, format, width, height);      \
-    GRefPtr caps = adoptGRef(gst_video_info_to_caps(&info));                                           \
-    GRefPtr sample = adoptGRef(gst_sample_new(buffer.get(), caps.get(), nullptr, nullptr));            \
-    return VideoFrameGStreamer::create(WTF::move(sample), { { static_cast<int>(width), static_cast<int>(height) }, { { info } } }, WTF::move(colorSpace))
-
-RefPtr<VideoFrame> VideoFrame::createRGBA(std::span<const uint8_t> span, size_t width, size_t height, const ComputedPlaneLayout& plane, PlatformVideoColorSpace&& colorSpace)
+static RefPtr<VideoFrame> createRGBFrame(GstVideoFormat format, std::span<const uint8_t> span, size_t width, size_t height, const ComputedPlaneLayout& plane, VideoFrame::Init&& init)
 {
     ensureVideoFrameDebugCategoryInitialized();
-    GST_TRACE("Creating VideoFrame from RGBA raw buffer");
-    CREATE_RGBA_FRAME(GST_VIDEO_FORMAT_RGBA);
+    GST_TRACE("Creating VideoFrame from %s raw buffer", gst_video_format_to_string(format));
+
+    GstVideoInfo info;
+    gst_video_info_set_format(&info, format, width, height);
+    fillVideoInfoColorimetryFromColorSpace(&info, init.colorSpace);
+
+    GRefPtr buffer = adoptGRef(gst_buffer_new_allocate(nullptr, GST_VIDEO_INFO_SIZE(&info), nullptr));
+    {
+        GstMappedBuffer mappedBuffer(buffer, GST_MAP_WRITE);
+        auto destinationSpan = mappedBuffer.mutableSpan<uint8_t>();
+        constexpr uint8_t rgbaChannelCount = 4;
+        if (!copyToGstBufferPlane(destinationSpan, info, 0, span, plane, width, height, rgbaChannelCount))
+            return nullptr;
+    }
+
+    gst_buffer_add_video_meta(buffer.get(), GST_VIDEO_FRAME_FLAG_NONE, format, width, height);
+    GRefPtr caps = adoptGRef(gst_video_info_to_caps(&info));
+    GRefPtr sample = adoptGRef(gst_sample_new(buffer.get(), caps.get(), nullptr, nullptr));
+    return VideoFrameGStreamer::create(WTF::move(sample), createOptionsWithInit(width, height, info, init), WTF::move(init.colorSpace));
 }
 
-RefPtr<VideoFrame> VideoFrame::createBGRA(std::span<const uint8_t> span, size_t width, size_t height, const ComputedPlaneLayout& plane, PlatformVideoColorSpace&& colorSpace)
+RefPtr<VideoFrame> VideoFrame::createRGBA(std::span<const uint8_t> span, size_t width, size_t height, const ComputedPlaneLayout& plane, Init&& init)
 {
-    ensureVideoFrameDebugCategoryInitialized();
-    GST_TRACE("Creating VideoFrame from BGRA raw buffer");
-    CREATE_RGBA_FRAME(GST_VIDEO_FORMAT_BGRA);
+    return createRGBFrame(GST_VIDEO_FORMAT_RGBA, span, width, height, plane, WTF::move(init));
 }
 
-#undef CREATE_RGBA_FRAME
+RefPtr<VideoFrame> VideoFrame::createBGRA(std::span<const uint8_t> span, size_t width, size_t height, const ComputedPlaneLayout& plane, Init&& init)
+{
+    return createRGBFrame(GST_VIDEO_FORMAT_BGRA, span, width, height, plane, WTF::move(init));
+}
 
-RefPtr<VideoFrame> VideoFrame::createI420(std::span<const uint8_t> span, size_t width, size_t height, const ComputedPlaneLayout& planeY, const ComputedPlaneLayout& planeU, const ComputedPlaneLayout& planeV, PlatformVideoColorSpace&& colorSpace)
+// The fourth byte of RGBX and BGRX is padding: it is kept as is but ignored, frames are always opaque.
+RefPtr<VideoFrame> VideoFrame::createRGBX(std::span<const uint8_t> span, size_t width, size_t height, const ComputedPlaneLayout& plane, Init&& init)
+{
+    return createRGBFrame(GST_VIDEO_FORMAT_RGBx, span, width, height, plane, WTF::move(init));
+}
+
+RefPtr<VideoFrame> VideoFrame::createBGRX(std::span<const uint8_t> span, size_t width, size_t height, const ComputedPlaneLayout& plane, Init&& init)
+{
+    return createRGBFrame(GST_VIDEO_FORMAT_BGRx, span, width, height, plane, WTF::move(init));
+}
+
+RefPtr<VideoFrame> VideoFrame::createI420(std::span<const uint8_t> span, size_t width, size_t height, const ComputedPlaneLayout& planeY, const ComputedPlaneLayout& planeU, const ComputedPlaneLayout& planeV, Init&& init)
 {
     ensureVideoFrameDebugCategoryInitialized();
     GST_TRACE("Creating VideoFrame from I420 raw buffer");
     GstVideoInfo info;
     gst_video_info_set_format(&info, GST_VIDEO_FORMAT_I420, width, height);
-    fillVideoInfoColorimetryFromColorSpace(&info, colorSpace);
+    fillVideoInfoColorimetryFromColorSpace(&info, init.colorSpace);
 
     GRefPtr buffer = adoptGRef(gst_buffer_new_allocate(nullptr, GST_VIDEO_INFO_SIZE(&info), nullptr));
     gst_buffer_memset(buffer.get(), 0, 0, span.size_bytes());
     {
         GstMappedBuffer mappedBuffer(buffer, GST_MAP_WRITE);
         auto destinationSpan = mappedBuffer.mutableSpan<uint8_t>();
-        auto stride = ((height + 1) / 2);
-        // The source planes are laid out for the coded size; use each plane's coded offset (as the
-        // NV12 path does) rather than deriving it from the visible height, otherwise a frame whose
-        // codedHeight exceeds visibleRect.height reads the chroma planes from the wrong offset.
-        copyToGstBufferPlane(destinationSpan, info, GST_VIDEO_COMP_Y, span, height, planeY.sourceWidthBytes);
-        copyToGstBufferPlane(destinationSpan, info, GST_VIDEO_COMP_U, span.subspan(planeU.destinationOffset), stride, planeU.sourceWidthBytes);
-        copyToGstBufferPlane(destinationSpan, info, GST_VIDEO_COMP_V, span.subspan(planeV.destinationOffset), stride, planeV.sourceWidthBytes);
+        constexpr auto subsampling = PlanarImageConverter::ChromaSubsampling::HorizontalAndVertical;
+        auto chromaWidth = PlanarImageConverter::chromaWidth(subsampling, width);
+        auto chromaHeight = PlanarImageConverter::chromaHeight(subsampling, height);
+        if (!copyToGstBufferPlane(destinationSpan, info, GST_VIDEO_COMP_Y, span, planeY, width, height, 1)
+            || !copyToGstBufferPlane(destinationSpan, info, GST_VIDEO_COMP_U, span, planeU, chromaWidth, chromaHeight, 1)
+            || !copyToGstBufferPlane(destinationSpan, info, GST_VIDEO_COMP_V, span, planeV, chromaWidth, chromaHeight, 1))
+            return nullptr;
     }
     gst_buffer_add_video_meta(buffer.get(), GST_VIDEO_FRAME_FLAG_NONE, GST_VIDEO_FORMAT_I420, width, height);
 
     GRefPtr caps = adoptGRef(gst_video_info_to_caps(&info));
     GRefPtr sample = adoptGRef(gst_sample_new(buffer.get(), caps.get(), nullptr, nullptr));
-    return VideoFrameGStreamer::create(WTF::move(sample), { { static_cast<int>(width), static_cast<int>(height) }, { { info } } }, WTF::move(colorSpace));
+    return VideoFrameGStreamer::create(WTF::move(sample), createOptionsWithInit(width, height, info, init), WTF::move(init.colorSpace));
 }
 
-RefPtr<VideoFrame> VideoFrame::createI420A(std::span<const uint8_t> span, size_t width, size_t height, const ComputedPlaneLayout& planeY, const ComputedPlaneLayout& planeU, const ComputedPlaneLayout& planeV, const ComputedPlaneLayout& planeA, PlatformVideoColorSpace&& colorSpace)
+RefPtr<VideoFrame> VideoFrame::createI420A(std::span<const uint8_t> span, size_t width, size_t height, const ComputedPlaneLayout& planeY, const ComputedPlaneLayout& planeU, const ComputedPlaneLayout& planeV, const ComputedPlaneLayout& planeA, Init&& init)
 {
     GstVideoInfo info;
     gst_video_info_set_format(&info, GST_VIDEO_FORMAT_A420, width, height);
-    fillVideoInfoColorimetryFromColorSpace(&info, colorSpace);
+    fillVideoInfoColorimetryFromColorSpace(&info, init.colorSpace);
 
     GRefPtr buffer = adoptGRef(gst_buffer_new_allocate(nullptr, GST_VIDEO_INFO_SIZE(&info), nullptr));
     gst_buffer_memset(buffer.get(), 0, 0, span.size_bytes());
     {
         GstMappedBuffer mappedBuffer(buffer, GST_MAP_WRITE);
         auto destinationSpan = mappedBuffer.mutableSpan<uint8_t>();
-        auto stride = ((height + 1) / 2);
-        // Use each plane's coded offset rather than deriving it from the visible height (see createI420).
-        copyToGstBufferPlane(destinationSpan, info, GST_VIDEO_COMP_Y, span, height, planeY.sourceWidthBytes);
-        copyToGstBufferPlane(destinationSpan, info, GST_VIDEO_COMP_U, span.subspan(planeU.destinationOffset), stride, planeU.sourceWidthBytes);
-        copyToGstBufferPlane(destinationSpan, info, GST_VIDEO_COMP_V, span.subspan(planeV.destinationOffset), stride, planeV.sourceWidthBytes);
-        copyToGstBufferPlane(destinationSpan, info, GST_VIDEO_COMP_A, span.subspan(planeA.destinationOffset), height, planeA.sourceWidthBytes);
+        constexpr auto subsampling = PlanarImageConverter::ChromaSubsampling::HorizontalAndVertical;
+        auto chromaWidth = PlanarImageConverter::chromaWidth(subsampling, width);
+        auto chromaHeight = PlanarImageConverter::chromaHeight(subsampling, height);
+        if (!copyToGstBufferPlane(destinationSpan, info, GST_VIDEO_COMP_Y, span, planeY, width, height, 1)
+            || !copyToGstBufferPlane(destinationSpan, info, GST_VIDEO_COMP_U, span, planeU, chromaWidth, chromaHeight, 1)
+            || !copyToGstBufferPlane(destinationSpan, info, GST_VIDEO_COMP_V, span, planeV, chromaWidth, chromaHeight, 1)
+            || !copyToGstBufferPlane(destinationSpan, info, GST_VIDEO_COMP_A, span, planeA, width, height, 1))
+            return nullptr;
     }
     gst_buffer_add_video_meta(buffer.get(), GST_VIDEO_FRAME_FLAG_NONE, GST_VIDEO_FORMAT_A420, width, height);
 
     GRefPtr caps = adoptGRef(gst_video_info_to_caps(&info));
     GRefPtr sample = adoptGRef(gst_sample_new(buffer.get(), caps.get(), nullptr, nullptr));
-    return VideoFrameGStreamer::create(WTF::move(sample), { { static_cast<int>(width), static_cast<int>(height) }, { { info } } }, WTF::move(colorSpace));
+    return VideoFrameGStreamer::create(WTF::move(sample), createOptionsWithInit(width, height, info, init), WTF::move(init.colorSpace));
+}
+
+// GStreamer formats whose planes hold the same bytes as the WebCodecs planar formats.
+static std::optional<GstVideoFormat> gstVideoFormatForPlanarYUV(VideoPixelFormat format)
+{
+    switch (format) {
+    case VideoPixelFormat::I420:
+        return GST_VIDEO_FORMAT_I420;
+    case VideoPixelFormat::I422:
+        return GST_VIDEO_FORMAT_Y42B;
+    case VideoPixelFormat::I444:
+        return GST_VIDEO_FORMAT_Y444;
+#if G_BYTE_ORDER == G_LITTLE_ENDIAN
+    case VideoPixelFormat::I420P10:
+        return GST_VIDEO_FORMAT_I420_10LE;
+    case VideoPixelFormat::I420P12:
+        return GST_VIDEO_FORMAT_I420_12LE;
+    case VideoPixelFormat::I422P10:
+        return GST_VIDEO_FORMAT_I422_10LE;
+    case VideoPixelFormat::I422P12:
+        return GST_VIDEO_FORMAT_I422_12LE;
+    case VideoPixelFormat::I444P10:
+        return GST_VIDEO_FORMAT_Y444_10LE;
+    case VideoPixelFormat::I444P12:
+        return GST_VIDEO_FORMAT_Y444_12LE;
+#else
+    case VideoPixelFormat::I420P10:
+        return GST_VIDEO_FORMAT_I420_10BE;
+    case VideoPixelFormat::I420P12:
+        return GST_VIDEO_FORMAT_I420_12BE;
+    case VideoPixelFormat::I422P10:
+        return GST_VIDEO_FORMAT_I422_10BE;
+    case VideoPixelFormat::I422P12:
+        return GST_VIDEO_FORMAT_I422_12BE;
+    case VideoPixelFormat::I444P10:
+        return GST_VIDEO_FORMAT_Y444_10BE;
+    case VideoPixelFormat::I444P12:
+        return GST_VIDEO_FORMAT_Y444_12BE;
+#endif
+    case VideoPixelFormat::I420A:
+    case VideoPixelFormat::I420AP10:
+    case VideoPixelFormat::I420AP12:
+    case VideoPixelFormat::I422A:
+    case VideoPixelFormat::I422AP10:
+    case VideoPixelFormat::I422AP12:
+    case VideoPixelFormat::I444A:
+    case VideoPixelFormat::I444AP10:
+    case VideoPixelFormat::I444AP12:
+    case VideoPixelFormat::NV12:
+    case VideoPixelFormat::RGBA:
+    case VideoPixelFormat::RGBX:
+    case VideoPixelFormat::BGRA:
+    case VideoPixelFormat::BGRX:
+        return { };
+    }
+    ASSERT_NOT_REACHED();
+    return { };
+}
+
+RefPtr<VideoFrame> VideoFrame::createPlanarYUV(VideoPixelFormat format, std::span<const uint8_t> span, size_t width, size_t height, std::span<const ComputedPlaneLayout> layouts, Init&& init)
+{
+    ensureVideoFrameDebugCategoryInitialized();
+    auto layout = planarYUVFormatLayout(format);
+    auto gstFormat = gstVideoFormatForPlanarYUV(format);
+    if (!layout || !gstFormat || !width || !height || layouts.size() != 3)
+        return nullptr;
+    GST_TRACE("Creating VideoFrame from %s raw buffer", gst_video_format_to_string(*gstFormat));
+
+    GstVideoInfo info;
+    if (!gst_video_info_set_format(&info, *gstFormat, width, height))
+        return nullptr;
+    fillVideoInfoColorimetryFromColorSpace(&info, init.colorSpace);
+
+    GRefPtr buffer = adoptGRef(gst_buffer_new_allocate(nullptr, GST_VIDEO_INFO_SIZE(&info), nullptr));
+    if (!buffer)
+        return nullptr;
+    {
+        GstMappedBuffer mappedBuffer(buffer, GST_MAP_WRITE);
+        if (!mappedBuffer)
+            return nullptr;
+        auto destination = mappedBuffer.mutableSpan<uint8_t>();
+        auto sampleFormat = layout->format;
+        for (unsigned plane = 0; plane < layouts.size(); ++plane) {
+            WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN; // GLib port
+            size_t planeWidth = GST_VIDEO_INFO_COMP_WIDTH(&info, plane);
+            size_t planeHeight = GST_VIDEO_INFO_COMP_HEIGHT(&info, plane);
+            size_t destinationOffset = GST_VIDEO_INFO_PLANE_OFFSET(&info, plane);
+            size_t destinationStride = GST_VIDEO_INFO_PLANE_STRIDE(&info, plane);
+            WTF_ALLOW_UNSAFE_BUFFER_USAGE_END;
+            auto sourcePlane = PlanarImageConverter::makePlane(span, layouts[plane].destinationOffset, layouts[plane].destinationStride, planeWidth, planeHeight, sampleFormat);
+            auto destinationPlane = PlanarImageConverter::makePlane(destination, destinationOffset, destinationStride, planeWidth, planeHeight, sampleFormat);
+            if (!sourcePlane || !destinationPlane || !PlanarImageConverter::copyPlane(*sourcePlane, *destinationPlane)) {
+                GST_WARNING("%s plane %u doesn't fit in the source or destination buffer", gst_video_format_to_string(*gstFormat), plane);
+                return nullptr;
+            }
+        }
+    }
+    gst_buffer_add_video_meta(buffer.get(), GST_VIDEO_FRAME_FLAG_NONE, *gstFormat, width, height);
+
+    GRefPtr caps = adoptGRef(gst_video_info_to_caps(&info));
+    GRefPtr sample = adoptGRef(gst_sample_new(buffer.get(), caps.get(), nullptr, nullptr));
+    return VideoFrameGStreamer::create(WTF::move(sample), createOptionsWithInit(width, height, info, init), WTF::move(init.colorSpace));
 }
 
 static inline void setBufferFields(GstBuffer* buffer, const MediaTime& presentationTime, double frameRate)
@@ -405,8 +545,15 @@ RefPtr<VideoFrameGStreamer> VideoFrameGStreamer::createFromPixelBuffer(Ref<Pixel
     ensureVideoFrameDebugCategoryInitialized();
     auto size = pixelBuffer->size();
 
+    // GStreamer video frames have straight alpha. ImageGStreamer draws them as unpremultiplied.
+    auto pixelFormat = pixelBuffer->format().pixelFormat;
+    ASSERT(pixelBuffer->format().alphaFormat == AlphaPremultiplication::Unpremultiplied || pixelFormat == PixelFormat::RGBX8 || pixelFormat == PixelFormat::BGRX8);
+
     GstVideoFormat format;
-    switch (pixelBuffer->format().pixelFormat) {
+    switch (pixelFormat) {
+    case PixelFormat::RGBX8:
+        format = GST_VIDEO_FORMAT_RGBx;
+        break;
     case PixelFormat::RGBA8:
         format = GST_VIDEO_FORMAT_RGBA;
         break;
@@ -429,7 +576,7 @@ RefPtr<VideoFrameGStreamer> VideoFrameGStreamer::createFromPixelBuffer(Ref<Pixel
     auto width = size.width();
     auto height = size.height();
 
-    auto formatName = CStringView::unsafeFromUTF8(gst_video_format_to_string(format));
+    auto formatName = UTF8CStringView::unsafeFromUTF8(gst_video_format_to_string(format));
     GST_CAT_DEBUG(GST_CAT_PERFORMANCE, "Creating %s VideoFrame from pixel buffer", formatName.utf8());
 
     int frameRateNumerator, frameRateDenominator;
@@ -475,16 +622,23 @@ RefPtr<VideoFrameGStreamer> VideoFrameGStreamer::createFromPixelBuffer(Ref<Pixel
         info = infoFromCaps(outputCaps);
         GRefPtr buffer = gst_sample_get_buffer(sample.get());
         auto outputBuffer = webkitGstBufferSetVideoFrameMetadata(WTF::move(buffer), options.timeMetadata, options.rotation, options.isMirrored, options.contentHint);
+        if (!outputBuffer)
+            return nullptr;
         setBufferFields(outputBuffer.get(), options.presentationTime, frameRate);
         sample = adoptGRef(gst_sample_make_writable(sample.leakRef()));
         gst_sample_set_buffer(sample.get(), outputBuffer.get());
     } else {
         auto outputBuffer = webkitGstBufferSetVideoFrameMetadata(WTF::move(buffer), options.timeMetadata, options.rotation, options.isMirrored, options.contentHint);
+        if (!outputBuffer)
+            return nullptr;
         gst_buffer_add_video_meta(outputBuffer.get(), GST_VIDEO_FRAME_FLAG_NONE, format, width, height);
         setBufferFields(outputBuffer.get(), options.presentationTime, frameRate);
         sample = adoptGRef(gst_sample_new(outputBuffer.get(), caps.get(), nullptr, nullptr));
         info = infoFromCaps(caps);
     }
+
+    if (!colorSpace.isValid())
+        colorSpace = videoColorSpaceFromCaps(gst_sample_get_caps(sample.get()));
 
     CreateOptions newOptions = options;
     newOptions.info = WTF::move(info);
@@ -553,7 +707,7 @@ void VideoFrameGStreamer::setMaxFrameRate(double maxFrameRate)
 
 void VideoFrameGStreamer::setPresentationTime(const MediaTime& presentationTime)
 {
-    updateTimestamp(presentationTime, VideoFrame::ShouldCloneWithDifferentTimestamp::No);
+    updateTimestamp(presentationTime, VideoFrame::ShouldClone::No);
     auto buffer = gst_sample_get_buffer(m_sample.get());
     GST_BUFFER_PTS(buffer) = GST_BUFFER_DTS(buffer) = toGstClockTime(presentationTime);
 }
@@ -563,6 +717,8 @@ void VideoFrameGStreamer::setMetadata(std::optional<VideoFrameTimeMetadata> meta
     GRefPtr buffer = gst_sample_get_buffer(m_sample.get());
     RELEASE_ASSERT(buffer);
     auto modifiedBuffer = webkitGstBufferSetVideoFrameMetadata(WTF::move(buffer), metadata, rotation(), isMirrored(), hint, colorSpace);
+    if (!modifiedBuffer)
+        return;
     m_sample = adoptGRef(gst_sample_make_writable(m_sample.leakRef()));
     gst_sample_set_buffer(m_sample.get(), modifiedBuffer.get());
 }
@@ -589,7 +745,7 @@ static void copyPlane(std::span<uint8_t>& destination, const std::span<uint8_t>&
     }
 }
 
-void VideoFrame::copyTo(std::span<uint8_t> destination, VideoPixelFormat pixelFormat, Vector<ComputedPlaneLayout>&& computedPlaneLayout, CompletionHandler<void(std::optional<Vector<PlaneLayout>>&&)>&& callback)
+void VideoFrame::copyTo(std::span<uint8_t> destination, VideoPixelFormat pixelFormat, ColorSpace, Vector<ComputedPlaneLayout>&& computedPlaneLayout, CompletionHandler<void(std::optional<Vector<PlaneLayout>>&&)>&& callback)
 {
     ensureVideoFrameDebugCategoryInitialized();
     auto& self = downcast<VideoFrameGStreamer>(*this);
@@ -627,7 +783,7 @@ void VideoFrame::copyTo(std::span<uint8_t> destination, VideoPixelFormat pixelFo
     }
 
 #ifndef GST_DISABLE_GST_DEBUG
-    GST_CAT_DEBUG(GST_CAT_PERFORMANCE, "Copying frame data to %s pixel format", convertVideoPixelFormatToString(pixelFormat).ascii().data());
+    GST_CAT_DEBUG(GST_CAT_PERFORMANCE, "Copying frame data to %s pixel format", makeLossyASCIICString(convertVideoPixelFormatToString(pixelFormat)).data());
 #endif
     if (pixelFormat == VideoPixelFormat::NV12) {
         auto spanPlaneLayoutY = computedPlaneLayout[GST_VIDEO_COMP_Y];
@@ -658,7 +814,7 @@ void VideoFrame::copyTo(std::span<uint8_t> destination, VideoPixelFormat pixelFo
         auto widthY = inputFrame.componentWidth(GST_VIDEO_COMP_Y);
         PlaneLayout planeLayoutY { spanPlaneLayoutY.destinationOffset, spanPlaneLayoutY.destinationStride ? spanPlaneLayoutY.destinationStride : widthY };
         auto planeY = inputFrame.planeData(GST_VIDEO_COMP_Y);
-        auto bytesPerRowY = inputFrame.width() % 2 ? inputFrame.planeStride(GST_VIDEO_COMP_Y) : inputFrame.width();
+        auto bytesPerRowY = inputFrame.planeStride(GST_VIDEO_COMP_Y);
         copyPlane(destination, planeY, bytesPerRowY, spanPlaneLayoutY);
 
         auto spanPlaneLayoutU = computedPlaneLayout[GST_VIDEO_COMP_U];
@@ -686,7 +842,7 @@ void VideoFrame::copyTo(std::span<uint8_t> destination, VideoPixelFormat pixelFo
             auto widthA = inputFrame.componentWidth(GST_VIDEO_COMP_A);
             PlaneLayout planeLayoutA { spanPlaneLayoutA.destinationOffset, spanPlaneLayoutA.destinationStride ? spanPlaneLayoutA.destinationStride : widthA };
             auto planeA = inputFrame.planeData(GST_VIDEO_COMP_A);
-            auto bytesPerRowA = inputFrame.width() % 2 ? inputFrame.planeStride(GST_VIDEO_COMP_A) : inputFrame.width();
+            auto bytesPerRowA = inputFrame.planeStride(GST_VIDEO_COMP_A);
             copyPlane(destination, planeA, bytesPerRowA, spanPlaneLayoutA);
             planeLayouts.append(planeLayoutA);
         }
@@ -695,20 +851,69 @@ void VideoFrame::copyTo(std::span<uint8_t> destination, VideoPixelFormat pixelFo
         return;
     }
 
-    if (pixelFormat == VideoPixelFormat::RGBA || pixelFormat == VideoPixelFormat::BGRA) {
-        ComputedPlaneLayout planeLayout;
-        if (!computedPlaneLayout.isEmpty())
-            planeLayout = computedPlaneLayout[0];
-        auto plane = inputFrame.planeData(0);
-        auto bytesPerRow = inputFrame.componentStride(0);
-        copyPlane(destination, plane, bytesPerRow, planeLayout);
+    if (auto layout = planarYUVFormatLayout(pixelFormat)) {
+        // The frame's planes must already be in the requested format: only RGB destinations are converted.
+        auto frameFormat = static_cast<GstVideoFormat>(inputFrame.format());
+        if (gstVideoFormatForPlanarYUV(pixelFormat) != frameFormat || computedPlaneLayout.size() != 3) {
+            GST_WARNING("Cannot copy a %s frame to %s", gst_video_format_to_string(frameFormat), makeLossyASCIICString(convertVideoPixelFormatToString(pixelFormat)).data());
+            callback({ });
+            return;
+        }
+
+        auto sampleFormat = layout->format;
+        size_t sampleSize = sampleFormat.sampleSize();
         Vector<PlaneLayout> planeLayouts;
-        planeLayouts.append({ planeLayout.destinationOffset, planeLayout.destinationStride ? planeLayout.destinationStride : 4 * inputFrame.width() });
+        for (unsigned plane = 0; plane < computedPlaneLayout.size(); ++plane) {
+            auto& planeLayout = computedPlaneLayout[plane];
+            auto framePlane = PlanarImageConverter::makePlane(std::span<const uint8_t> { inputFrame.planeData(plane) }, 0, inputFrame.planeStride(plane), inputFrame.componentWidth(plane), inputFrame.planeHeight(plane), sampleFormat);
+            size_t width = planeLayout.sourceWidthBytes / sampleSize;
+            std::optional<PlanarImageConverter::SourcePlane> sourcePlane;
+            if (framePlane && !(planeLayout.sourceLeftBytes % sampleSize) && !(planeLayout.sourceWidthBytes % sampleSize))
+                sourcePlane = PlanarImageConverter::subplane(*framePlane, planeLayout.sourceLeftBytes / sampleSize, planeLayout.sourceTop, width, planeLayout.sourceHeight);
+            auto destinationPlane = PlanarImageConverter::makePlane(destination, planeLayout.destinationOffset, planeLayout.destinationStride, width, planeLayout.sourceHeight, sampleFormat);
+            if (!sourcePlane || !destinationPlane || !PlanarImageConverter::copyPlane(*sourcePlane, *destinationPlane)) {
+                GST_WARNING("%s plane %u doesn't fit in the frame or destination", makeLossyASCIICString(convertVideoPixelFormatToString(pixelFormat)).data(), plane);
+                callback({ });
+                return;
+            }
+            planeLayouts.append({ planeLayout.destinationOffset, planeLayout.destinationStride });
+        }
         callback(WTF::move(planeLayouts));
         return;
     }
 
-    // FIXME: Handle I422, I444, RGBX and BGRX formats.
+    if (pixelFormat == VideoPixelFormat::RGBA || pixelFormat == VideoPixelFormat::BGRA) {
+        auto rgbFormat = pixelFormat == VideoPixelFormat::RGBA ? GST_VIDEO_FORMAT_RGBA : GST_VIDEO_FORMAT_BGRA;
+        std::optional<GstMappedFrame> convertedFrame;
+        if (static_cast<GstVideoFormat>(inputFrame.format()) != rgbFormat) {
+            auto convertedSample = self.convert(rgbFormat, IntSize { inputFrame.width(), inputFrame.height() });
+            if (!convertedSample) {
+                GST_WARNING("Could not convert the frame to %s", gst_video_format_to_string(rgbFormat));
+                callback({ });
+                return;
+            }
+            convertedFrame.emplace(convertedSample, GST_MAP_READ);
+            if (!*convertedFrame) {
+                GST_WARNING("Could not map the converted frame");
+                callback({ });
+                return;
+            }
+        }
+        auto& rgbFrame = convertedFrame ? *convertedFrame : inputFrame;
+
+        ComputedPlaneLayout planeLayout;
+        if (!computedPlaneLayout.isEmpty())
+            planeLayout = computedPlaneLayout[0];
+        auto plane = rgbFrame.planeData(0);
+        auto bytesPerRow = rgbFrame.componentStride(0);
+        copyPlane(destination, plane, bytesPerRow, planeLayout);
+        Vector<PlaneLayout> planeLayouts;
+        planeLayouts.append({ planeLayout.destinationOffset, planeLayout.destinationStride ? planeLayout.destinationStride : 4 * rgbFrame.width() });
+        callback(WTF::move(planeLayouts));
+        return;
+    }
+
+    // FIXME: Handle RGBX and BGRX formats.
     callback({ });
 }
 
@@ -721,6 +926,12 @@ RefPtr<NativeImage> VideoFrame::copyNativeImage() const
     if (!image)
         return nullptr;
     return NativeImage::create(image->image());
+}
+
+bool VideoFrame::is10bits() const
+{
+    auto& gstFrame = downcast<VideoFrameGStreamer>(*this);
+    return GST_VIDEO_FORMAT_INFO_DEPTH(gstFrame.info().finfo, 0) == 10;
 }
 
 GRefPtr<GstSample> VideoFrameGStreamer::resizedSample(const IntSize& destinationSize)
@@ -740,7 +951,7 @@ GRefPtr<GstSample> VideoFrameGStreamer::convert(GstVideoFormat format, const Int
 
     auto width = destinationSize.width();
     auto height = destinationSize.height();
-    auto formatName = CStringView::unsafeFromUTF8(gst_video_format_to_string(format));
+    auto formatName = UTF8CStringView::unsafeFromUTF8(gst_video_format_to_string(format));
     GRefPtr outputCaps = adoptGRef(gst_caps_new_simple("video/x-raw", "format", G_TYPE_STRING, formatName.utf8(), "width", G_TYPE_INT, width, "height", G_TYPE_INT, height, "framerate", GST_TYPE_FRACTION, frameRateNumerator, frameRateDenominator, nullptr));
 
     if (colorSpace) {
@@ -812,7 +1023,8 @@ void VideoFrameGStreamer::setMemoryTypeFromCaps()
     m_memoryType = MemoryType::System;
 }
 
-#if USE(GBM) && GST_CHECK_VERSION(1, 24, 0)
+#if USE(GBM)
+#if GST_CHECK_VERSION(1, 24, 0)
 RefPtr<DMABufBuffer> VideoFrameGStreamer::getDMABuf()
 {
     if (m_memoryType != MemoryType::DMABuf)
@@ -851,8 +1063,8 @@ RefPtr<DMABufBuffer> VideoFrameGStreamer::getDMABuf()
         WTF_ALLOW_UNSAFE_BUFFER_USAGE_END;
     }
 
-    IntSize size(videoMeta->width, videoMeta->height);
     const auto& videoInfo = info();
+    IntSize size(GST_VIDEO_INFO_WIDTH(&videoInfo), GST_VIDEO_INFO_HEIGHT(&videoInfo));
     auto dmabufFormat = this->dmaBufFormat();
     uint64_t modifier = dmabufFormat ? dmabufFormat->second : DRM_FORMAT_MOD_INVALID;
     uint32_t fourcc = 0;
@@ -882,6 +1094,79 @@ RefPtr<DMABufBuffer> VideoFrameGStreamer::getDMABuf()
     gst_mini_object_set_qdata(memory, dmabufQuark, dmabuf.ptr(), [](gpointer data) {
         static_cast<DMABufBuffer*>(data)->deref();
     });
+
+    return dmabuf;
+}
+#endif
+
+Ref<DMABufBuffer> VideoFrameGStreamer::dmabufForQualcommDecoder(const IntSize& size) const
+{
+    // The buffers produced by the Qualcomm decoder contain a single GstMemory which stores the
+    // GBM FD pointing to the decoded frame. The frame format is YUV (NV12). As this is stored
+    // in a single memory the existing DMABuf/YUV layer buffers cannot be used for rendering. So
+    // we rely on the EXT_YUV_target OpenGL ES extension to convert it to a RGB texture for
+    // rendering.
+    auto* buffer = gst_sample_get_buffer(m_sample.get());
+    auto* memory = gst_buffer_peek_memory(buffer, 0);
+    ASSERT(gst_is_fd_memory(memory));
+
+    int fd = gst_fd_memory_get_fd(memory);
+
+    Vector<UnixFileDescriptor> fds;
+    fds.append(UnixFileDescriptor(fd, UnixFileDescriptor::Borrow));
+    fds.append(UnixFileDescriptor(fd, UnixFileDescriptor::Borrow));
+    Vector<uint32_t> offsets;
+    offsets.append(0);
+    Vector<uint32_t> strides;
+
+    // Use stride and plane offsets from GstVideoMeta if available. The Qualcomm decoder
+    // populates these from the C2HandleGBM with the exact values for the allocated GBM buffer,
+    // including the correct UV plane offset (which accounts for slice height alignment).
+    // Providing explicit plane 1 attributes avoids the EGL driver needing to consult the
+    // GBM metadata buffer (meta_buffer_fd) to locate the UV plane, which it cannot access
+    // when importing via EGL_LINUX_DMA_BUF_EXT, causing intermittent green frames.
+    if (const auto* videoMeta = gst_buffer_get_video_meta(buffer); videoMeta && videoMeta->n_planes >= 2) {
+        WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN; // GLib port
+        strides.append(videoMeta->stride[0]);
+        offsets.append(videoMeta->offset[1]);
+        strides.append(videoMeta->stride[1]);
+        WTF_ALLOW_UNSAFE_BUFFER_USAGE_END; // GLib port
+    } else {
+        uint32_t stride = WTF::roundUpToMultipleOf(128, size.width());
+        strides.append(stride);
+        offsets.append(stride * size.height());
+        strides.append(stride);
+    }
+
+    auto dmabufFormat = this->dmaBufFormat();
+    RELEASE_ASSERT(dmabufFormat);
+
+    // Specify DRM_FORMAT_MOD_LINEAR to tell the driver the buffer uses a linear layout.
+    // Without this, the Qualcomm Adreno driver tries to query the GBM metadata buffer
+    // to determine the buffer format (linear vs UBWC/compressed), which fails because
+    // meta_buffer_fd is unavailable through the standard DMA-BUF import path.
+    uint64_t modifier = DRM_FORMAT_MOD_LINEAR;
+    uint32_t fourcc = dmabufFormat->first;
+
+    Ref dmabuf = DMABufBuffer::create({ size, fourcc, WTF::move(fds), WTF::move(offsets), WTF::move(strides), modifier });
+
+    // The driver converts YUV to RGB while sampling, so it needs the frame colorimetry.
+    const auto& videoInfo = info();
+    const auto& colorimetry = GST_VIDEO_INFO_COLORIMETRY(&videoInfo);
+    std::optional<DMABufBuffer::ColorSpace> colorSpace = DMABufBuffer::ColorSpace::Bt601;
+    if (gst_video_colorimetry_matches(&colorimetry, GST_VIDEO_COLORIMETRY_BT709))
+        colorSpace = DMABufBuffer::ColorSpace::Bt709;
+    else if (gst_video_colorimetry_matches(&colorimetry, GST_VIDEO_COLORIMETRY_BT2020) || gst_video_colorimetry_matches(&colorimetry, GST_VIDEO_COLORIMETRY_BT2100_PQ))
+        colorSpace = DMABufBuffer::ColorSpace::Bt2020;
+    else if (gst_video_colorimetry_matches(&colorimetry, GST_VIDEO_COLORIMETRY_SMPTE240M))
+        colorSpace = std::nullopt;
+
+    if (colorSpace) {
+        dmabuf->setColorSpace(*colorSpace);
+
+        auto sampleRange = colorimetry.range == GST_VIDEO_COLOR_RANGE_0_255 ? DMABufBuffer::SampleRange::Full : DMABufBuffer::SampleRange::Narrow;
+        dmabuf->setSampleRange(sampleRange);
+    }
 
     return dmabuf;
 }

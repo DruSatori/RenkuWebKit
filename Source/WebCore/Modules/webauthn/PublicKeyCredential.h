@@ -56,11 +56,11 @@ template<typename> class ExceptionOr;
 
 class PublicKeyCredential final : public BasicCredential {
 public:
-    static Ref<PublicKeyCredential> create(Ref<AuthenticatorResponse>&&);
+    NODELETE static Ref<PublicKeyCredential> create(Ref<AuthenticatorResponse>&&);
 
-    ArrayBuffer& NODELETE rawId() const;
-    AuthenticatorResponse& response() const { return m_response; }
-    AuthenticatorAttachment NODELETE authenticatorAttachment() const;
+    NODELETE ArrayBuffer& rawId() const;
+    AuthenticatorResponse& response() const LIFETIME_BOUND { return m_response; }
+    NODELETE AuthenticatorAttachment authenticatorAttachment() const;
     AuthenticationExtensionsClientOutputs getClientExtensionResults() const;
     PublicKeyCredentialJSON toJSON();
 

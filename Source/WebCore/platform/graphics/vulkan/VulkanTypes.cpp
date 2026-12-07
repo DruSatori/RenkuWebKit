@@ -36,8 +36,9 @@
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
 #include <wtf/Scope.h>
-#include <wtf/text/CStringView.h>
+#include <wtf/posix/POSIXExtras.h>
 #include <wtf/text/StringBuilder.h>
+#include <wtf/text/UTF8CStringView.h>
 
 #if USE(GBM)
 #include "DRMDeviceManager.h"
@@ -59,9 +60,9 @@
 namespace WebCore {
 namespace Vulkan {
 
-ApplicationInfo::ApplicationInfo(const char* applicationName, uint32_t apiVersion)
+ApplicationInfo::ApplicationInfo(UTF8CStringView applicationName, uint32_t apiVersion)
 {
-    value().pApplicationName = applicationName;
+    value().pApplicationName = applicationName.utf8();
     value().apiVersion = apiVersion;
 }
 
@@ -182,8 +183,10 @@ const Vector<VkLayerProperties>& Instance::availableLayers()
             return { };
         }
 
+#if !RELEASE_LOG_DISABLED
         for (const auto& item : result)
             RELEASE_LOG_DEBUG(Vulkan, "Available layer: %s (spec %" PRIu32 ", version %" PRIu32 ")", item.layerName, item.specVersion, item.implementationVersion);
+#endif
 
         return result;
     })();
@@ -194,7 +197,7 @@ bool Instance::hasLayers(std::span<const char* const> layerNames)
 {
     return std::ranges::all_of(layerNames, [](auto* layerName) -> bool {
         return availableLayers().containsIf([layerName](const auto& layer) -> bool {
-            return CStringView::unsafeFromUTF8(layerName) == CStringView::unsafeFromUTF8(layer.layerName);
+            return UTF8CStringView::unsafeFromUTF8(layerName) == UTF8CStringView::unsafeFromUTF8(layer.layerName);
         });
     });
 }
@@ -225,7 +228,7 @@ bool Instance::hasExtensions(const Vector<VkExtensionProperties>& availableExten
 {
     return std::ranges::all_of(extensionNames, [&availableExtensions](auto* extensionName) -> bool {
         return availableExtensions.containsIf([extensionName](const auto& extension) -> bool {
-            return CStringView::unsafeFromUTF8(extensionName) == CStringView::unsafeFromUTF8(extension.extensionName);
+            return UTF8CStringView::unsafeFromUTF8(extensionName) == UTF8CStringView::unsafeFromUTF8(extension.extensionName);
         });
     });
 }
@@ -326,8 +329,8 @@ static UnixFileDescriptor drmFileDescriptorForGBMDisplay()
         return { gbm_device_get_fd(device->device()), UnixFileDescriptor::Borrow };
 
     const auto& device = deviceManager.mainDevice();
-    const CString& deviceNode = device.renderNode.isNull() ? device.primaryNode : device.renderNode;
-    return { open(deviceNode.data(), O_RDWR | O_CLOEXEC), UnixFileDescriptor::Adopt };
+    auto& deviceNode = device.renderNode.isNull() ? device.primaryNode : device.renderNode;
+    return { posixOpen(deviceNode, O_RDWR | O_CLOEXEC), UnixFileDescriptor::Adopt };
 }
 #endif // USE(GBM)
 
@@ -518,6 +521,7 @@ static VkBool32 debugUtilsMessengerHandleMessage(VkDebugUtilsMessageSeverityFlag
             RELEASE_ASSERT_NOT_REACHED();
         }
     }();
+    UNUSED_VARIABLE(logLevel);
 
     StringBuilder messageTypeString;
     if (messageTypes & VK_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT)
@@ -530,9 +534,9 @@ static VkBool32 debugUtilsMessengerHandleMessage(VkDebugUtilsMessageSeverityFlag
     messageTypeString.shrink(messageTypeString.length() - 2);
 
     if (data->pMessageIdName)
-        RELEASE_LOG_WITH_LEVEL(Vulkan, logLevel, "[%s: %s] %s", data->pMessageIdName, messageTypeString.toString().utf8().data(), data->pMessage);
+        RELEASE_LOG_WITH_LEVEL(Vulkan, logLevel, "[%s: %s] %s", data->pMessageIdName, makeUTF8CString(messageTypeString.toString()), data->pMessage);
     else
-        RELEASE_LOG_WITH_LEVEL(Vulkan, logLevel, "[%s] %s", messageTypeString.toString().utf8().data(), data->pMessage);
+        RELEASE_LOG_WITH_LEVEL(Vulkan, logLevel, "[%s] %s", makeUTF8CString(messageTypeString.toString()), data->pMessage);
 
     return VK_FALSE;
 }
@@ -546,12 +550,14 @@ VkResult Instance::installDebugMessenger()
     createInfo->pfnUserCallback = debugUtilsMessengerHandleMessage;
     createInfo->messageType = VK_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT | VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT | VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT;
     createInfo->messageSeverity = VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT;
+#if !LOG_DISABLED || !RELEASE_LOG_DISABLED
     if (LOG_CHANNEL(Vulkan).level >= WTFLogLevel::Info)
         createInfo->messageSeverity |= VK_DEBUG_UTILS_MESSAGE_SEVERITY_INFO_BIT_EXT;
     if (LOG_CHANNEL(Vulkan).level >= WTFLogLevel::Warning)
         createInfo->messageSeverity |= VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT;
     if (LOG_CHANNEL(Vulkan).level >= WTFLogLevel::Debug)
         createInfo->messageSeverity |= VK_DEBUG_UTILS_MESSAGE_SEVERITY_VERBOSE_BIT_EXT;
+#endif
 
     return vkCreateDebugUtilsMessengerEXT(ptr(), createInfo.ptr(), nullptr, &m_debugMessenger);
 }

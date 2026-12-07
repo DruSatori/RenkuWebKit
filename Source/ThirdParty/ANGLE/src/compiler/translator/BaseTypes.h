@@ -1008,6 +1008,10 @@ enum TQualifier
     // constant_id.
     EvqSpecConst,
 
+    // Metal [[barycentric_coord]] input, only generated internally by the Metal translator.
+    // In Fragment inputs.
+    EvqBaryCoordInternal,
+
     // end of list
     EvqLast
 };
@@ -1015,6 +1019,24 @@ enum TQualifier
 inline bool IsQualifierUnspecified(TQualifier qualifier)
 {
     return (qualifier == EvqTemporary || qualifier == EvqGlobal);
+}
+
+inline bool IsPrivate(TQualifier qualifier)
+{
+    switch (qualifier)
+    {
+        case EvqTemporary:
+        case EvqGlobal:
+        case EvqConst:
+        case EvqParamIn:
+        case EvqParamOut:
+        case EvqParamInOut:
+        case EvqParamConst:
+            // Every other qualifier denotes a shader interface variable
+            return true;
+        default:
+            return false;
+    }
 }
 
 inline bool IsStorageBuffer(TQualifier qualifier)
@@ -1532,6 +1554,7 @@ inline const char *getQualifierString(TQualifier q)
     case EvqTessEvaluationOut:         return "out";
     case EvqTessCoord:                 return "TessCoord";
     case EvqSpecConst:                 return "const";
+    case EvqBaryCoordInternal:         return "BaryCoordInternal";
     default: UNREACHABLE();            return "unknown qualifier";
     }
     // clang-format on

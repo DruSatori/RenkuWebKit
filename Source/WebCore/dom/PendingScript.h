@@ -43,7 +43,7 @@ class ScriptElement;
 class PendingScript final : public RefCounted<PendingScript>, public LoadableScriptClient {
 public:
     static Ref<PendingScript> create(ScriptElement&, LoadableScript&);
-    static Ref<PendingScript> create(ScriptElement&, TextPosition scriptStartPosition);
+    NODELETE static Ref<PendingScript> create(ScriptElement&, TextPosition scriptStartPosition);
 
     virtual ~PendingScript();
 
@@ -56,8 +56,8 @@ public:
 
     bool watchingForLoad() const { return needsLoading() && m_client; }
 
-    ScriptElement& element() { return m_element.get(); }
-    const ScriptElement& element() const { return m_element.get(); }
+    ScriptElement& element() LIFETIME_BOUND { return m_element.get(); }
+    const ScriptElement& element() const LIFETIME_BOUND { return m_element.get(); }
 
     LoadableScript* loadableScript() const;
     bool needsLoading() const { return loadableScript(); }
@@ -78,7 +78,7 @@ private:
 
     const Ref<ScriptElement> m_element;
     TextPosition m_startingPosition; // Only used for inline script tags.
-    RefPtr<LoadableScript> m_loadableScript;
+    const RefPtr<LoadableScript> m_loadableScript;
     CheckedPtr<PendingScriptClient> m_client;
 };
 

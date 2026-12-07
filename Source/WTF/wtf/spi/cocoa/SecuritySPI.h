@@ -83,7 +83,6 @@ enum {
 #endif
 
 #if PLATFORM(IOS_FAMILY)
-extern const CFStringRef kSecCodeInfoUnique;
 
 OSStatus SecStaticCodeCreateWithPath(CFURLRef, SecCSFlags, SecStaticCodeRef * CF_RETURNS_RETAINED);
 OSStatus SecCodeCopySigningInformation(SecStaticCodeRef, SecCSFlags, CFDictionaryRef * CF_RETURNS_RETAINED);
@@ -115,7 +114,6 @@ SecTaskRef SecTaskCreateFromSelf(CFAllocatorRef);
 CFStringRef SecTaskCopySigningIdentifier(SecTaskRef, CFErrorRef *);
 CFTypeRef SecTaskCopyValueForEntitlement(SecTaskRef, CFStringRef entitlement, CFErrorRef*);
 uint32_t SecTaskGetCodeSignStatus(SecTaskRef);
-SecIdentityRef SecIdentityCreate(CFAllocatorRef, SecCertificateRef, SecKeyRef);
 SecAccessControlRef SecAccessControlCreateFromData(CFAllocatorRef, CFDataRef, CFErrorRef*);
 CFDataRef SecAccessControlCopyData(SecAccessControlRef);
 
@@ -123,7 +121,7 @@ CFDataRef SecKeyCopySubjectPublicKeyInfo(SecKeyRef);
 
 OSStatus SecCodeValidateFileResource(SecStaticCodeRef, CFStringRef, CFDataRef, SecCSFlags);
 
-bool SecQWACTLSBindingVerify(CFDataRef, SecTrustRef, SecTrustRef* CF_RETURNS_RETAINED, CFErrorRef*);
+CF_RETURNS_RETAINED SecTrustRef SecTrustCreateAndVerifyQWACTLSBinding(CFDataRef, SecTrustRef, CFErrorRef* CF_RETURNS_RETAINED);
 
 WTF_EXTERN_C_END
 
@@ -146,12 +144,6 @@ CF_RETURNS_RETAINED CFPropertyListRef SecTrustCopyPropertyListRepresentation(Sec
 CF_RETURNS_RETAINED SecTrustRef SecTrustCreateFromPropertyListRepresentation(CFPropertyListRef trustPlist, CFErrorRef *);
 #endif
 
-CF_RETURNS_RETAINED CFDictionaryRef SecTrustCopyInfo(SecTrustRef);
-
 OSStatus SecTrustSetClientAuditToken(SecTrustRef, CFDataRef);
-
-extern const CFStringRef kSecTrustInfoExtendedValidationKey;
-extern const CFStringRef kSecTrustInfoCompanyNameKey;
-extern const CFStringRef kSecTrustInfoRevocationKey;
 
 WTF_EXTERN_C_END

@@ -53,7 +53,7 @@ class AuthenticatorPresenterCoordinator : public RefCountedAndCanMakeWeakPtr<Aut
     WTF_MAKE_TZONE_ALLOCATED(AuthenticatorPresenterCoordinator);
     WTF_MAKE_NONCOPYABLE(AuthenticatorPresenterCoordinator);
 public:
-    using TransportSet = HashSet<WebCore::AuthenticatorTransport, WTF::IntHash<WebCore::AuthenticatorTransport>, WTF::StrongEnumHashTraits<WebCore::AuthenticatorTransport>>;
+    using TransportSet = HashSet<WebCore::AuthenticatorTransport, WTF::IntHash<WebCore::AuthenticatorTransport>>;
     using CredentialRequestHandler = Function<void(ASCAppleIDCredential *, NSError *)>;
 
     static Ref<AuthenticatorPresenterCoordinator> create(const AuthenticatorManager&, const String& rpId, const TransportSet&, WebCore::ClientDataType, const String& username);
@@ -75,9 +75,9 @@ private:
     AuthenticatorPresenterCoordinator(const AuthenticatorManager&, const String& rpId, const TransportSet&, WebCore::ClientDataType, const String& username);
 
     WeakPtr<AuthenticatorManager> m_manager;
-    RetainPtr<ASCAuthorizationPresentationContext> m_context;
-    RetainPtr<ASCAuthorizationPresenter> m_presenter;
-    RetainPtr<WKASCAuthorizationPresenterDelegate> m_presenterDelegate;
+    const RetainPtr<ASCAuthorizationPresentationContext> m_context;
+    const RetainPtr<ASCAuthorizationPresenter> m_presenter;
+    const RetainPtr<WKASCAuthorizationPresenterDelegate> m_presenterDelegate;
     Function<void()> m_delayedPresentation;
 #if HAVE(ASC_AUTH_UI)
     bool m_delayedPresentationNeedsSecurityKey { false };

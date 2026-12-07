@@ -40,12 +40,14 @@
 #import "WKPreferences.h"
 #import "WKPreferencesPrivate.h"
 #import "WKWebViewConfigurationPrivate.h"
+#import "WebExtensionContentRuleListBlockedLoadInfo.h"
 #import "WebExtensionContext.h"
 #import "WebExtensionDataRecord.h"
 #import "WebPageProxy.h"
 #import "_WKFeatureInternal.h"
 #import <WebCore/ContentRuleListResults.h>
 #import <wtf/BlockPtr.h>
+#import <wtf/Borrow.h>
 #import <wtf/CallbackAggregator.h>
 #import <wtf/FileSystem.h>
 #import <wtf/text/WTFString.h>
@@ -108,7 +110,7 @@ namespace WebKit {
 void WebExtensionController::initializePlatform()
 {
     ASSERT(!m_webExtensionControllerHelper);
-    m_webExtensionControllerHelper = [[_WKWebExtensionControllerHelper alloc] initWithWebExtensionController:*this];
+    lazyInitialize(m_webExtensionControllerHelper, adoptNS([[_WKWebExtensionControllerHelper alloc] initWithWebExtensionController:*this]));
 }
 
 void WebExtensionController::getDataRecords(OptionSet<WebExtensionDataType> dataTypes, CompletionHandler<void(Vector<Ref<WebExtensionDataRecord>>)>&& completionHandler)
@@ -127,7 +129,7 @@ void WebExtensionController::getDataRecords(OptionSet<WebExtensionDataType> data
         completionHandler(records);
     });
 
-    auto uniqueIdentifiers = FileSystem::listDirectory(m_configuration->storageDirectory());
+    const Vector uniqueIdentifiers = FileSystem::listDirectory(m_configuration->storageDirectory());
     for (auto& uniqueIdentifier : uniqueIdentifiers) {
         String displayName;
         if (!WebExtensionContext::readDisplayNameFromState(stateFilePath(uniqueIdentifier), displayName)) {
@@ -147,7 +149,7 @@ void WebExtensionController::getDataRecords(OptionSet<WebExtensionDataType> data
                 continue;
             }
 
-            calculateStorageSize(*storage, dataType, makeBlockPtr([recordHolder, aggregator, uniqueIdentifier, displayName, dataType, record = Ref { record }](Expected<size_t, WebExtensionError>&& result) mutable {
+            calculateStorageSize(*storage, dataType, makeBlockPtr([recordHolder, aggregator, uniqueIdentifier, displayName, dataType, record = Ref { record }](std::expected<size_t, WebExtensionError>&& result) mutable {
                 if (!result)
                     record->addError(result.error().createNSString().get(), dataType);
                 else
@@ -167,7 +169,7 @@ void WebExtensionController::getDataRecord(OptionSet<WebExtensionDataType> dataT
     String matchingUniqueIdentifier;
     String displayName;
 
-    auto uniqueIdentifiers = FileSystem::listDirectory(m_configuration->storageDirectory());
+    const Vector uniqueIdentifiers = FileSystem::listDirectory(m_configuration->storageDirectory());
     for (auto& uniqueIdentifier : uniqueIdentifiers) {
         if (uniqueIdentifier == extensionContext.uniqueIdentifier() && WebExtensionContext::readDisplayNameFromState(stateFilePath(uniqueIdentifier), displayName)) {
             matchingUniqueIdentifier = uniqueIdentifier;
@@ -197,7 +199,7 @@ void WebExtensionController::getDataRecord(OptionSet<WebExtensionDataType> dataT
             continue;
         }
 
-        calculateStorageSize(*storage, dataType, makeBlockPtr([recordHolder, aggregator, matchingUniqueIdentifier, displayName, dataType, record = Ref { record }](Expected<size_t, WebExtensionError>&& result) mutable {
+        calculateStorageSize(*storage, dataType, makeBlockPtr([recordHolder, aggregator, matchingUniqueIdentifier, displayName, dataType, record = Ref { record }](std::expected<size_t, WebExtensionError>&& result) mutable {
             if (!result)
                 record->addError(result.error().createNSString().get(), dataType);
             else
@@ -217,7 +219,7 @@ void WebExtensionController::removeData(OptionSet<WebExtensionDataType> dataType
         completionHandler();
     });
 
-    for (Ref record : records) {
+    for (Ref record : borrow(records)) {
         auto uniqueIdentifier = record.get().uniqueIdentifier();
         for (auto dataType : dataTypes) {
             RefPtr extensionContext = this->extensionContext(uniqueIdentifier);
@@ -228,7 +230,7 @@ void WebExtensionController::removeData(OptionSet<WebExtensionDataType> dataType
                 continue;
             }
 
-            removeStorage(*storage, dataType, makeBlockPtr([aggregator, uniqueIdentifier, dataType, record = Ref { record }](Expected<void, WebExtensionError>&& result) mutable {
+            removeStorage(*storage, dataType, makeBlockPtr([aggregator, uniqueIdentifier, dataType, record = Ref { record }](std::expected<void, WebExtensionError>&& result) mutable {
                 if (!result)
                     record->addError(result.error().createNSString().get(), dataType);
                 else {
@@ -270,7 +272,7 @@ void WebExtensionController::handleContentRuleListNotification(WebPageProxyIdent
 {
     bool savedMatchedRule = false;
 
-    for (const auto& result : results.results) {
+    for (const auto& result : borrow(results.results)) {
         auto contentRuleListIdentifier = result.first;
         for (Ref context : m_extensionContexts) {
             if (context->uniqueIdentifier() != contentRuleListIdentifier)
@@ -381,6 +383,20 @@ void WebExtensionController::resourceLoadDidCompleteWithError(WebPageProxyIdenti
     for (Ref context : m_extensionContexts)
         context->resourceLoadDidCompleteWithError(pageID, loadInfo, response, error);
 }
+
+#if ENABLE(CONTENT_EXTENSIONS)
+void WebExtensionController::resourceLoadWasBlockedByContentRuleList(WebPageProxyIdentifier pageID, const WebExtensionContentRuleListBlockedLoadInfo& info)
+{
+    for (auto& identifier : borrow(info.blockingContentRuleListIdentifiers)) {
+        for (Ref context : m_extensionContexts) {
+            if (context->uniqueIdentifier() == identifier) {
+                context->resourceLoadWasBlockedByDeclarativeNetRequest(pageID, info);
+                break;
+            }
+        }
+    }
+}
+#endif
 
 // MARK: Inspector
 

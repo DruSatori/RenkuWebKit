@@ -53,6 +53,7 @@
 #import "RenderBoxInlines.h"
 #import "RenderBoxModelObjectInlines.h"
 #import "RenderButton.h"
+#import "RenderElementInlines.h"
 #import "RenderMenuList.h"
 #import "RenderMeter.h"
 #import "RenderObjectInlines.h"
@@ -71,10 +72,12 @@
 #import "UserAgentStyleSheets.h"
 #import <CoreGraphics/CoreGraphics.h>
 #import <algorithm>
+#import <pal/cocoa/SPIConstants.h>
 #import <pal/spi/cf/CoreTextSPI.h>
 #import <pal/spi/cocoa/FeatureFlagsSPI.h>
 #import <pal/system/ios/UserInterfaceIdiom.h>
 #import <wtf/Language.h>
+#import <wtf/cocoa/RuntimeApplicationChecksCocoa.h>
 
 #if ENABLE(APPLE_PAY)
 #import "ApplePayButtonPart.h"
@@ -110,12 +113,12 @@ static constexpr auto switchCornerRadiusFraction = 0.f;
 
 #if ENABLE(FORM_CONTROL_REFRESH)
 
-static bool NODELETE formControlRefreshEnabled(const RenderObject& renderer)
+NODELETE static bool formControlRefreshEnabled(const RenderObject& renderer)
 {
     return renderer.settings().formControlRefreshEnabled();
 }
 
-static bool NODELETE formControlRefreshEnabled(const Element* element)
+NODELETE static bool formControlRefreshEnabled(const Element* element)
 {
     if (!element)
         return false;
@@ -125,13 +128,13 @@ static bool NODELETE formControlRefreshEnabled(const Element* element)
 
 static Color colorCompositedOverCanvasColor(const Color& color, OptionSet<StyleColorOptions> styleColorOptions)
 {
-    const auto backingColor = RenderTheme::singleton().systemColor(CSSValueCanvas, styleColorOptions);
+    const auto backingColor = RenderTheme::singleton().systemColor(CSSValueID::Canvas, styleColorOptions);
     return blendSourceOver(backingColor, color);
 }
 
 static Color colorCompositedOverCanvasColor(CSSValueID cssValue, OptionSet<StyleColorOptions> styleColorOptions)
 {
-    const auto backingColor = RenderTheme::singleton().systemColor(CSSValueCanvas, styleColorOptions);
+    const auto backingColor = RenderTheme::singleton().systemColor(CSSValueID::Canvas, styleColorOptions);
     const auto foregroundColor = RenderTheme::singleton().systemColor(cssValue, styleColorOptions);
     return blendSourceOver(backingColor, foregroundColor);
 }
@@ -143,8 +146,8 @@ static void drawFocusRingForPathForVectorBasedControls(const RenderObject& box, 
 
     // macOS controls have never honored outline offset.
 #if PLATFORM(IOS_FAMILY)
-    auto deviceScaleFactor = box.style().deviceScaleFactor();
-    auto outlineOffset = Style::evaluate<float>(box.style().usedOutlineOffset(), box.style().usedZoomForLength(), deviceScaleFactor);
+    auto deviceScaleFactor = box.document().deviceScaleFactor();
+    auto outlineOffset = Style::evaluate<float>(Style::effectiveOutlineOffset(protect(box.style())), box.style().usedZoomForLength(), deviceScaleFactor);
 
     if (outlineOffset > 0) {
         const auto center = rect.center();
@@ -155,7 +158,7 @@ static void drawFocusRingForPathForVectorBasedControls(const RenderObject& box, 
     }
 #endif
 
-    auto focusRingColor = RenderTheme::singleton().focusRingColor(box.styleColorOptions() | StyleColorOptions::UseSystemAppearance);
+    auto focusRingColor = RenderTheme::singleton().focusRingColor(box.styleColorOptions(StyleColorOptionsPurpose::Rendering) | StyleColorOptions::UseSystemAppearance);
 
     // We pass 0.f as the border thickness because the parameter is not used by
     // the context. It will determine an appropriate value for us.
@@ -166,7 +169,7 @@ static void drawFocusRingForPathForVectorBasedControls(const RenderObject& box, 
 
 static Color highContrastOutlineColor(OptionSet<StyleColorOptions> styleColorOptions)
 {
-    auto labelColor = RenderTheme::singleton().systemColor(CSSValueAppleSystemLabel, styleColorOptions);
+    auto labelColor = RenderTheme::singleton().systemColor(CSSValueID::AppleSystemLabel, styleColorOptions);
     return labelColor.colorWithAlphaMultipliedBy(0.65f);
 }
 
@@ -219,19 +222,19 @@ constexpr auto logicalSwitchHeight = 31.f;
 constexpr auto logicalSwitchHeight = 18.f;
 #endif
 
-static float easeInOut(float progress)
+NODELETE static float easeInOut(float progress)
 {
     return -2.0f * pow(progress, 3.0f) + 3.0f * pow(progress, 2.0f);
 }
 
-static float switchTrackScale(const FloatSize& size, bool isVertical, float logicalSwitchWidthForMode)
+NODELETE static float switchTrackScale(const FloatSize& size, bool isVertical, float logicalSwitchWidthForMode)
 {
     auto switchWidth = isVertical ? logicalSwitchHeight : logicalSwitchWidthForMode;
     auto switchHeight = isVertical ? logicalSwitchWidthForMode : logicalSwitchHeight;
     return std::min(size.width() / switchWidth, size.height() / switchHeight);
 }
 
-static const FloatRect switchTrackRect(const FloatRect& rect, float scale, bool isVertical, float logicalSwitchWidthForMode)
+NODELETE static const FloatRect switchTrackRect(const FloatRect& rect, float scale, bool isVertical, float logicalSwitchWidthForMode)
 {
     auto logicalHeight = logicalSwitchHeight * scale;
     auto logicalWidth = logicalSwitchWidthForMode * scale;
@@ -241,7 +244,7 @@ static const FloatRect switchTrackRect(const FloatRect& rect, float scale, bool 
     return isVertical ? logicalRect.transposedRect() : logicalRect;
 }
 
-static HTMLInputElement& switchElement(const RenderObject& renderer)
+NODELETE static HTMLInputElement& switchElement(const RenderObject& renderer)
 {
     return downcast<HTMLInputElement>(*renderer.node());
 }
@@ -256,8 +259,8 @@ static const FloatRoundedRect switchTrackRoundedRect(const FloatRect& trackRect,
 
 static Color switchTrackColor(const RenderObject& renderer)
 {
-    const Style::ComputedStyle& style = renderer.style();
-    auto styleColorOptions = renderer.styleColorOptions() | StyleColorOptions::UseSystemAppearance;
+    CheckedRef style = renderer.style();
+    auto styleColorOptions = renderer.styleColorOptions(StyleColorOptionsPurpose::Rendering) | StyleColorOptions::UseSystemAppearance;
     Ref element = switchElement(renderer);
 
     auto isOn = element->isSwitchVisuallyOn();
@@ -268,9 +271,9 @@ static Color switchTrackColor(const RenderObject& renderer)
     // FIXME: rdar://118163161 UIKit would expose _switchOffColor ideally.
 
 #if PLATFORM(MAC)
-    auto cssColorValueForOnState = CSSValueAppleSystemControlAccent;
+    auto cssColorValueForOnState = CSSValueID::AppleSystemControlAccent;
 #else
-    auto cssColorValueForOnState = CSSValueAppleSystemGreen;
+    auto cssColorValueForOnState = CSSValueID::AppleSystemGreen;
 #endif
 
     Color offColor = SRGBA<uint8_t> { 120, 120, 128, 41 }; // alpha of .16f
@@ -281,9 +284,9 @@ static Color switchTrackColor(const RenderObject& renderer)
 #if ENABLE(FORM_CONTROL_REFRESH) && (!PLATFORM(VISION) || ENABLE(AX_ZOOM_ADJUSTMENTS))
     if (formControlRefreshEnabled(renderer)) {
 #if PLATFORM(MAC)
-        static constexpr auto cssColorValueForOffState = CSSValueAppleSystemQuaternaryLabel;
+        static constexpr auto cssColorValueForOffState = CSSValueID::AppleSystemQuaternaryLabel;
 #else
-        static constexpr auto cssColorValueForOffState = CSSValueAppleSystemTertiaryLabel;
+        static constexpr auto cssColorValueForOffState = CSSValueID::AppleSystemTertiaryLabel;
 #endif
         const auto modernOffColor = colorCompositedOverCanvasColor(cssColorValueForOffState, styleColorOptions);
 
@@ -311,7 +314,7 @@ static Color switchTrackColor(const RenderObject& renderer)
     auto useAccentColor = true;
     UNUSED_VARIABLE(style);
 #else
-    auto useAccentColor = !style.accentColor().isAuto();
+    auto useAccentColor = !style->accentColor().isAuto();
 #endif
 
 #if ENABLE(FORM_CONTROL_REFRESH) && (!PLATFORM(VISION) || ENABLE(AX_ZOOM_ADJUSTMENTS))
@@ -322,12 +325,12 @@ static Color switchTrackColor(const RenderObject& renderer)
     isWindowActive = states.contains(ControlStyle::State::WindowActive);
 
     if (!isWindowActive) {
-        const auto quinary = RenderTheme::singleton().systemColor(CSSValueAppleSystemQuinaryLabel, styleColorOptions);
+        const auto quinary = RenderTheme::singleton().systemColor(CSSValueID::AppleSystemQuinaryLabel, styleColorOptions);
         on = blendSourceOver(offColor, quinary);
     }
 #endif
     if (useAccentColor && isWindowActive)
-        on = RenderThemeCocoa::singleton().controlTintColorWithContrast(renderer.style(), styleColorOptions);
+        on = RenderThemeCocoa::singleton().controlTintColorWithContrast(style, styleColorOptions);
 #else
     auto on = useAccentColor ? RenderThemeCocoa::singleton().controlTintColor(renderer.style(), styleColorOptions) : systemColor;
 #endif
@@ -416,7 +419,7 @@ static constexpr auto switchDisabledOpacity = 0.5f;
 static constexpr FloatSize idealSwitchSize = { 64, 28 };
 static constexpr auto logicalRefreshedSwitchWidth = logicalSwitchHeight * (idealSwitchSize.width() / idealSwitchSize.height());
 
-static float thumbHeightForLogicalTrackHeight(float logicalTrackHeight)
+NODELETE static float thumbHeightForLogicalTrackHeight(float logicalTrackHeight)
 {
 #if PLATFORM(IOS_FAMILY)
     return 0.85714285714f * logicalTrackHeight; // ratio of 6:7
@@ -466,7 +469,7 @@ static Path continuousRoundedRectFromRoundedRect(const FloatRoundedRect& rounded
 #if PLATFORM(MAC)
 static void adjustSwitchColorForPressedState(Color& color, OptionSet<StyleColorOptions> styleColorOptions)
 {
-    const auto pressedOverlay = RenderTheme::singleton().systemColor(CSSValueAppleSystemQuaternaryLabel, styleColorOptions);
+    const auto pressedOverlay = RenderTheme::singleton().systemColor(CSSValueID::AppleSystemQuaternaryLabel, styleColorOptions);
     color = blendSourceOver(color, pressedOverlay);
 }
 #endif
@@ -477,7 +480,7 @@ static Color liquidGlassSwitchThumbColor(const RenderObject& renderer)
 
     const auto states = RenderTheme::singleton().extractControlStyleStatesForRenderer(renderer);
     const auto isEnabled = states.contains(ControlStyle::State::Enabled);
-    const auto isDarkMode = renderer.styleColorOptions().contains(StyleColorOptions::UseDarkAppearance);
+    const auto isDarkMode = renderer.styleColorOptions(StyleColorOptionsPurpose::Rendering).contains(StyleColorOptions::UseDarkAppearance);
 
     Color color = Color::white;
     if (!isDarkMode)
@@ -620,7 +623,7 @@ static bool renderThemePaintLiquidGlassSwitchThumb(OptionSet<ControlStyle::State
         thumbRect = FloatRect { trackRect.x() + thumbMargin, thumbLogicalLeft, thumbHeight, thumbWidth };
     FloatRoundedRect thumbRoundedRect(thumbRect, thumbRadii);
 
-    const auto styleColorOptions = renderer.styleColorOptions();
+    const auto styleColorOptions = renderer.styleColorOptions(StyleColorOptionsPurpose::Rendering);
 
     auto thumbColor = liquidGlassSwitchThumbColor(renderer);
     auto roundedTrackRect = switchTrackRoundedRect(trackRect, isVertical, switchCornerRadiusFraction);
@@ -661,7 +664,7 @@ static bool renderThemePaintLiquidGlassSwitchThumb(OptionSet<ControlStyle::State
     context.restore();
 
     if (Theme::singleton().userPreferredContrast() == InterfaceContrastPreference::MoreContrast)
-        drawHighContrastOutline(context, thumbPath, renderer.styleColorOptions());
+        drawHighContrastOutline(context, thumbPath, renderer.styleColorOptions(StyleColorOptionsPurpose::Rendering));
 #else
     const auto shadowColor = SRGBA<uint8_t> { 0, 0, 0, static_cast<uint8_t>(30.63 * shadowOpacityMultiplier) }; // opacity 0.12f
     context.setDropShadow({ FloatSize { 0, 2.5 }, 6 * usedZoom, shadowColor, ShadowRadiusMode::Default });
@@ -686,7 +689,7 @@ static bool renderThemePaintLiquidGlassSwitchTrack(OptionSet<ControlStyle::State
     GraphicsContextStateSaver stateSaver(context);
 
     auto color = switchTrackColor(renderer);
-    const auto styleColorOptions = renderer.styleColorOptions();
+    const auto styleColorOptions = renderer.styleColorOptions(StyleColorOptionsPurpose::Rendering);
 #if PLATFORM(MAC)
     if (states.contains(ControlStyle::State::Pressed) && isEnabled)
         adjustSwitchColorForPressedState(color, styleColorOptions);
@@ -847,7 +850,7 @@ constexpr int kThumbnailBorderCornerRadius = 1;
 constexpr int kVisibleBackgroundImageWidth = 1;
 constexpr int kMultipleThumbnailShrinkSize = 2;
 
-static inline bool NODELETE canShowCapsLockIndicator()
+NODELETE static inline bool canShowCapsLockIndicator()
 {
 #if HAVE(ACCELERATED_TEXT_INPUT)
     if (redesignedTextCursorEnabled())
@@ -875,7 +878,7 @@ bool RenderThemeCocoa::shouldHaveCapsLockIndicator(const HTMLInputElement& eleme
 
 Color RenderThemeCocoa::pictureFrameColor(const RenderElement& buttonRenderer)
 {
-    return systemColor(CSSValueAppleSystemControlBackground, buttonRenderer.styleColorOptions());
+    return systemColor(CSSValueID::AppleSystemControlBackground, buttonRenderer.styleColorOptions(StyleColorOptionsPurpose::Rendering));
 }
 
 void RenderThemeCocoa::paintFileUploadIconDecorations(const RenderElement&, const RenderElement& buttonRenderer, const PaintInfo& paintInfo, const FloatRect& rect, Icon* icon, FileUploadDecorations fileUploadDecorations)
@@ -897,7 +900,7 @@ void RenderThemeCocoa::paintFileUploadIconDecorations(const RenderElement&, cons
         thumbnailRect.contract(kMultipleThumbnailShrinkSize, kMultipleThumbnailShrinkSize);
 
         // Background picture frame and simple background icon with a gradient matching the button.
-        auto backgroundImageColor = protect(buttonRenderer.style())->visitedDependentBackgroundColor();
+        auto backgroundImageColor = protect(buttonRenderer.style())->visitedDependentUsedBackgroundColor({ }, StyleColorOptionsPurpose::Rendering);
         paintInfo.context().fillRoundedRect(FloatRoundedRect(thumbnailPictureFrameRect, cornerSize, cornerSize, cornerSize, cornerSize), pictureFrameColor);
         paintInfo.context().fillRect(thumbnailRect, backgroundImageColor);
 
@@ -914,7 +917,7 @@ void RenderThemeCocoa::paintFileUploadIconDecorations(const RenderElement&, cons
 
 Seconds RenderThemeCocoa::animationRepeatIntervalForProgressBar(const RenderProgress& renderer) const
 {
-    return protect(renderer.page())->preferredRenderingUpdateInterval();
+    return renderer.page().preferredRenderingUpdateInterval();
 }
 
 #if ENABLE(APPLE_PAY)
@@ -932,7 +935,7 @@ void RenderThemeCocoa::adjustApplePayButtonStyle(Style::ComputedStyle& style, co
     style.setMinHeight(Style::MinimumSize::Fixed { applePayButtonMinimumHeight });
 
     if (!style.hasExplicitlySetBorderRadius()) {
-        auto radius = Style::LengthPercentage<CSS::Nonnegative>::Dimension { static_cast<float>(PKApplePayButtonDefaultCornerRadius) };
+        auto radius = Style::LengthPercentage<CSS::Nonnegative>::Dimension { static_cast<float>(PAL::PKApplePayButtonDefaultCornerRadius) };
         style.setBorderRadius({ radius, radius });
     }
 }
@@ -1262,12 +1265,12 @@ static const String& macOSFullscreenMediaControlsStyleSheet()
 }
 #endif // HAVE(MATERIAL_HOSTING)
 
-Vector<String, 2> RenderThemeCocoa::mediaControlsStyleSheets(const HTMLMediaElement& mediaElement)
+Vector<String, 4> RenderThemeCocoa::mediaControlsStyleSheets(const HTMLMediaElement& mediaElement)
 {
     if (m_mediaControlsStyleSheet.isEmpty())
         m_mediaControlsStyleSheet = StringImpl::createWithoutCopying(ModernMediaControlsUserAgentStyleSheet);
 
-    auto mediaControlsStyleSheets = Vector<String, 2>::from(m_mediaControlsStyleSheet);
+    auto mediaControlsStyleSheets = Vector<String, 4>::from(m_mediaControlsStyleSheet);
 
 #if HAVE(MATERIAL_HOSTING)
     // FIXME (153018199): Glass material styles can be added directly to ModernMediaControlsUserAgentStyleSheet
@@ -1324,7 +1327,7 @@ String RenderThemeCocoa::mediaControlsFormattedStringForDuration(const double du
 
     BEGIN_BLOCK_OBJC_EXCEPTIONS
     if (!m_durationFormatter) {
-        m_durationFormatter = adoptNS([NSDateComponentsFormatter new]);
+        lazyInitialize(m_durationFormatter, adoptNS([NSDateComponentsFormatter new]));
         m_durationFormatter.get().unitsStyle = NSDateComponentsFormatterUnitsStyleFull;
         m_durationFormatter.get().allowedUnits = NSCalendarUnitHour | NSCalendarUnitMinute | NSCalendarUnitSecond;
         m_durationFormatter.get().formattingContext = NSFormattingContextStandalone;
@@ -1404,9 +1407,9 @@ Color RenderThemeCocoa::controlTintColor(const Style::ComputedStyle& style, Opti
         return style.usedAccentColor(options);
 
 #if PLATFORM(MAC)
-    auto cssColorValue = CSSValueAppleSystemControlAccent;
+    auto cssColorValue = CSSValueID::AppleSystemControlAccent;
 #else
-    auto cssColorValue = CSSValueAppleSystemBlue;
+    auto cssColorValue = CSSValueID::AppleSystemBlue;
 #endif
     return systemColor(cssColorValue, options | StyleColorOptions::UseSystemAppearance);
 }
@@ -1450,7 +1453,7 @@ void RenderThemeCocoa::adjustRepaintRect(const RenderBox& renderer, FloatRect& r
 {
     auto repaintRect = rect;
     inflateRectForControlRenderer(renderer, repaintRect);
-    renderer.flipForWritingMode(repaintRect);
+    renderer.physicalToBlockStartRelative(repaintRect);
     rect = repaintRect;
 }
 
@@ -1461,7 +1464,7 @@ bool RenderThemeCocoa::controlSupportsTints(const RenderElement& box) const
 #if PLATFORM(MAC)
     switch (box.style().usedAppearance()) {
     case StyleAppearance::Button:
-        return isSubmitStyleButton(box.element());
+        return isSubmitStyleButton(protect(box.element()));
     case StyleAppearance::Checkbox:
     case StyleAppearance::Radio:
         return isChecked(box) || isIndeterminate(box);
@@ -1600,7 +1603,7 @@ static Color checkboxRadioIndicatorColorForVectorBasedControls(const Color& tint
     auto indicatorColor = foregroundColorForBackgroundColor(tintColor);
 #if PLATFORM(MAC)
     const auto isWindowActive = states.contains(ControlStyle::State::WindowActive);
-    indicatorColor = isWindowActive ? indicatorColor : RenderTheme::singleton().systemColor(CSSValueAppleSystemLabel, styleColorOptions);
+    indicatorColor = isWindowActive ? indicatorColor : RenderTheme::singleton().systemColor(CSSValueID::AppleSystemLabel, styleColorOptions);
 #else
     UNUSED_PARAM(styleColorOptions);
 #endif
@@ -1643,7 +1646,7 @@ static void drawShapeWithBorder(GraphicsContext& context, float deviceScaleFacto
     // Despite the border and background being painted with the same clip, the background
     // may bleed past the border unless we scale it down slightly.
 
-    const auto shrunkRect = shrinkRectByOneDevicePixel(context, LayoutRect(boundingRect), deviceScaleFactor);
+    const auto shrunkRect = Paint::shrinkRectByOneDevicePixel(context, LayoutRect(boundingRect), deviceScaleFactor);
     const auto backgroundScale = shrunkRect.size() / boundingRect.size();
 
     context.clipPath(path);
@@ -1661,7 +1664,7 @@ static void drawShapeWithBorder(GraphicsContext& context, float deviceScaleFacto
     context.strokePath(path);
 }
 
-static RefPtr<Gradient> checkboxRadioBackgroundGradientForVectorBasedControls(const FloatRect& rect, OptionSet<ControlStyle::State> states)
+static RefPtr<const Gradient> checkboxRadioBackgroundGradientForVectorBasedControls(const FloatRect& rect, OptionSet<ControlStyle::State> states)
 {
     // FIXME: This is just a copy of RenderThemeIOS::checkboxRadioBackgroundGradient(...). Refactor to remove this duplicate code.
     bool isPressed = states.contains(ControlStyle::State::Pressed);
@@ -1669,10 +1672,11 @@ static RefPtr<Gradient> checkboxRadioBackgroundGradientForVectorBasedControls(co
         return nullptr;
 
     bool isEmpty = !states.containsAny({ ControlStyle::State::Checked, ControlStyle::State::Indeterminate });
-    auto gradient = Gradient::create(Gradient::LinearData { rect.minXMinYCorner(), rect.maxXMaxYCorner() }, { ColorInterpolationMethod::SRGB { }, AlphaPremultiplication::Unpremultiplied });
-    gradient->addColorStop({ 0.0f, DisplayP3<float> { 0, 0, 0, isEmpty ? 0.05f : 0.125f } });
-    gradient->addColorStop({ 1.0f, DisplayP3<float> { 0, 0, 0, 0 } });
-    return gradient;
+    GradientColorStops stops { std::array {
+        DisplayP3<float> { 0, 0, 0, isEmpty ? 0.05f : 0.125f },
+        DisplayP3<float> { 0, 0, 0, 0 },
+    } };
+    return Gradient::create(Gradient::LinearData { rect.minXMinYCorner(), rect.maxXMaxYCorner() }, { ColorInterpolationMethod::SRGB { }, AlphaPremultiplication::Unpremultiplied }, GradientSpreadMethod::Pad, WTF::move(stops));
 }
 
 constexpr auto checkboxCornerRadiusRatio = 5.5f / checkboxRadioSizeForVectorBasedControls;
@@ -1723,7 +1727,7 @@ static void paintCheckboxRadioInnerShadowForVectorBasedControls(const PaintInfo&
 
 static Color checkboxRadioBorderColorForVectorBasedControls(OptionSet<ControlStyle::State> states, OptionSet<StyleColorOptions> styleColorOptions)
 {
-    const auto defaultBorderColor = RenderTheme::singleton().systemColor(CSSValueAppleSystemSecondaryLabel, styleColorOptions);
+    const auto defaultBorderColor = RenderTheme::singleton().systemColor(CSSValueID::AppleSystemSecondaryLabel, styleColorOptions);
 
     if (!states.contains(ControlStyle::State::Enabled))
         return defaultBorderColor.colorWithAlphaMultipliedBy(checkboxRadioBorderDisabledOpacityForVectorBasedControls);
@@ -1739,7 +1743,7 @@ static Color adjustCheckboxRadioBackgroundColorDisabledState(const Color& backgr
 #if PLATFORM(IOS_FAMILY)
     const auto isEmpty = !states.containsAny({ ControlStyle::State::Checked, ControlStyle::State::Indeterminate });
     if (PAL::currentUserInterfaceIdiomIsVision()) {
-        auto disabledBackgroundColor = RenderTheme::singleton().systemColor(isEmpty ? CSSValueWebkitControlBackground : CSSValueAppleSystemOpaqueTertiaryFill, styleColorOptions);
+        auto disabledBackgroundColor = RenderTheme::singleton().systemColor(isEmpty ? CSSValueID::WebkitControlBackground : CSSValueID::AppleSystemOpaqueTertiaryFill, styleColorOptions);
         return colorCompositedOverCanvasColor(disabledBackgroundColor, styleColorOptions);
     }
 #else
@@ -1762,14 +1766,14 @@ Color RenderThemeCocoa::checkboxRadioBackgroundColorForVectorBasedControls(const
         return colorCompositedOverCanvasColor(backgroundColor, styleColorOptions);
     }
 
-    backgroundColor = isEmpty ? systemColor(CSSValueWebkitControlBackground, styleColorOptions) : tintColor;
+    backgroundColor = isEmpty ? systemColor(CSSValueID::WebkitControlBackground, styleColorOptions) : tintColor;
 #else
     const auto isWindowActive = states.contains(ControlStyle::State::WindowActive);
 
     if (isEmpty)
-        backgroundColor = systemColor(CSSValueWebkitControlBackground, styleColorOptions);
+        backgroundColor = systemColor(CSSValueID::WebkitControlBackground, styleColorOptions);
     else if (!isWindowActive)
-        backgroundColor = systemColor(CSSValueAppleSystemTertiaryFill, styleColorOptions);
+        backgroundColor = systemColor(CSSValueID::AppleSystemTertiaryFill, styleColorOptions);
     else
         backgroundColor = tintColor;
 #endif
@@ -1799,7 +1803,7 @@ static RoundedShape roundedShape(const FloatRect& rect, const float cornerRadius
 
 static bool nodeIsDateOrTimeRelatedInput(Node* node)
 {
-    if (RefPtr input = dynamicDowncast<HTMLInputElement>(node)) {
+    if (auto* input = dynamicDowncast<HTMLInputElement>(node)) {
         return input->isDateField()
         || input->isDateTimeLocalField()
         || input->isMonthField()
@@ -1872,14 +1876,14 @@ static constexpr auto searchFieldDecorationWithDropdownEmSizeLTR = 1.5f;
 static constexpr auto searchFieldDecorationWithDropdownEmSizeRTL = 1.7f;
 #endif
 
-static bool NODELETE searchFieldCanBeCapsule(const RenderElement& box, const FloatRect& rect, float pixelsPerEm, bool supportsResults)
+NODELETE static bool searchFieldCanBeCapsule(const RenderElement& box, const FloatRect& rect, float pixelsPerEm, bool supportsResults)
 {
     // Depending on dimensions and styles, it might not be possible to make the control
     // capsule-shaped in a reasonable manner, or it may look especially strange with a
     // capsule shape. We check for these cases below.
 
-    CheckedRef style = box.style();
-    const auto isVertical = style->writingMode().isVertical();
+    auto& style = box.style();
+    const auto isVertical = style.writingMode().isVertical();
     const auto inlineLength = isVertical ? rect.height() : rect.width();
     const auto boxLength = isVertical ? rect.width() : rect.height();
     const auto borderRadius = boxLength / 2.f;
@@ -1890,7 +1894,7 @@ static bool NODELETE searchFieldCanBeCapsule(const RenderElement& box, const Flo
         return false;
 
 #if PLATFORM(MAC)
-    const auto isInlineFlipped = style->writingMode().isInlineFlipped();
+    const auto isInlineFlipped = style.writingMode().isInlineFlipped();
     const auto sizeWithDropdown = isInlineFlipped ? searchFieldDecorationWithDropdownEmSizeRTL : searchFieldDecorationWithDropdownEmSizeLTR;
 
     const auto effectiveSearchFieldDecorationEmSize = supportsResults ? sizeWithDropdown : searchFieldDecorationEmSize;
@@ -1949,7 +1953,7 @@ static constexpr auto defaultCornerRadiusForTextBasedControls = 5.f;
 
 static RoundedShape shapeForSliderThumb(const RenderElement& box, const FloatRect& rect, ShouldComputePath computePath = ShouldComputePath::Yes)
 {
-    const auto deviceScaleFactor = protect(box.document())->deviceScaleFactor();
+    const auto deviceScaleFactor = box.document().deviceScaleFactor();
 
     const auto snappedRect = snapRectToDevicePixels(LayoutRect(rect), deviceScaleFactor);
     const auto cornerRadius = std::min(snappedRect.width(), snappedRect.height()) / 2.f;
@@ -1989,14 +1993,14 @@ bool RenderThemeCocoa::paintCheckboxForVectorBasedControls(const RenderElement& 
     GraphicsContextStateSaver stateSaver { context };
 
     auto controlStates = RenderTheme::singleton().extractControlStyleStatesForRenderer(box);
-    auto deviceScaleFactor = protect(box.document())->deviceScaleFactor();
-    auto styleColorOptions = box.styleColorOptions();
+    auto deviceScaleFactor = box.document().deviceScaleFactor();
+    auto styleColorOptions = box.styleColorOptions(StyleColorOptionsPurpose::Rendering);
     auto usedZoom = box.style().usedZoom();
 
     const auto isEnabled = controlStates.contains(ControlStyle::State::Enabled);
     const auto isPressed = controlStates.contains(ControlStyle::State::Pressed);
 
-    auto backgroundColor = checkboxRadioBackgroundColorForVectorBasedControls(box.style(), controlStates, styleColorOptions);
+    auto backgroundColor = checkboxRadioBackgroundColorForVectorBasedControls(protect(box.style()), controlStates, styleColorOptions);
     const auto indicatorColor = checkboxRadioIndicatorColorForVectorBasedControls(backgroundColor, controlStates, styleColorOptions);
 
     if (!isEnabled)
@@ -2079,7 +2083,7 @@ bool RenderThemeCocoa::paintCheckboxForVectorBasedControls(const RenderElement& 
 
 #if PLATFORM(MAC)
     if (Theme::singleton().userPreferredContrast() == InterfaceContrastPreference::MoreContrast)
-        drawHighContrastOutline(context, path, box.styleColorOptions());
+        drawHighContrastOutline(context, path, box.styleColorOptions(StyleColorOptionsPurpose::Rendering));
 #endif
 
     return true;
@@ -2107,14 +2111,14 @@ bool RenderThemeCocoa::paintRadioForVectorBasedControls(const RenderElement& box
     const auto paintRect = radioShape.boundingRect;
 
     const auto controlStates = RenderTheme::singleton().extractControlStyleStatesForRenderer(box);
-    const auto deviceScaleFactor = protect(box.document())->deviceScaleFactor();
-    const auto styleColorOptions = box.styleColorOptions();
+    const auto deviceScaleFactor = box.document().deviceScaleFactor();
+    const auto styleColorOptions = box.styleColorOptions(StyleColorOptionsPurpose::Rendering);
     const auto usedZoom = box.style().usedZoom();
 
     const auto isEnabled = controlStates.contains(ControlStyle::State::Enabled);
     const auto isPressed = controlStates.contains(ControlStyle::State::Pressed);
 
-    auto backgroundColor = checkboxRadioBackgroundColorForVectorBasedControls(box.style(), controlStates, styleColorOptions);
+    auto backgroundColor = checkboxRadioBackgroundColorForVectorBasedControls(protect(box.style()), controlStates, styleColorOptions);
     const auto indicatorColor = checkboxRadioIndicatorColorForVectorBasedControls(backgroundColor, controlStates, styleColorOptions);
 
     if (!isEnabled)
@@ -2148,7 +2152,7 @@ bool RenderThemeCocoa::paintRadioForVectorBasedControls(const RenderElement& box
 
 #if PLATFORM(MAC)
     if (Theme::singleton().userPreferredContrast() == InterfaceContrastPreference::MoreContrast)
-        drawHighContrastOutline(context, boundingPath, box.styleColorOptions());
+        drawHighContrastOutline(context, boundingPath, box.styleColorOptions(StyleColorOptionsPurpose::Rendering));
 #endif
     } else if (!isVision) {
         const auto borderColor = checkboxRadioBorderColorForVectorBasedControls(controlStates, styleColorOptions);
@@ -2170,7 +2174,7 @@ bool RenderThemeCocoa::paintButtonForVectorBasedControls(const RenderElement& bo
 
     CheckedRef style = box.style();
     const auto deviceScaleFactor = protect(box.document())->deviceScaleFactor();
-    const auto styleColorOptions = box.styleColorOptions();
+    const auto styleColorOptions = box.styleColorOptions(StyleColorOptionsPurpose::Rendering);
 
     const auto zoomScale = style->usedZoom();
     const auto borderWidth = zoomScale;
@@ -2181,16 +2185,16 @@ bool RenderThemeCocoa::paintButtonForVectorBasedControls(const RenderElement& bo
     Color backgroundColor;
 
     if (box.theme().isDefault(box))
-        backgroundColor = controlTintColorWithContrast(box.style(), styleColorOptions);
+        backgroundColor = controlTintColorWithContrast(protect(box.style()), styleColorOptions);
     else {
         auto isWindowActive = true;
 #if PLATFORM(MAC)
         isWindowActive = states.contains(ControlStyle::State::WindowActive);
 #endif
         if (isSubmitStyleButton(protect(box.element())) && isWindowActive)
-            backgroundColor = controlTintColorWithContrast(box.style(), styleColorOptions);
+            backgroundColor = controlTintColorWithContrast(protect(box.style()), styleColorOptions);
         else
-            backgroundColor = colorCompositedOverCanvasColor(CSSValueAppleSystemOpaqueSecondaryFill, styleColorOptions);
+            backgroundColor = colorCompositedOverCanvasColor(CSSValueID::AppleSystemOpaqueSecondaryFill, styleColorOptions);
     }
 
     if (!isEnabled)
@@ -2210,9 +2214,9 @@ bool RenderThemeCocoa::paintButtonForVectorBasedControls(const RenderElement& bo
 
 #if PLATFORM(MAC)
     const auto userPrefersContrast = Theme::singleton().userPreferredContrast() == InterfaceContrastPreference::MoreContrast;
-    const auto borderColor = userPrefersContrast ? highContrastOutlineColor(styleColorOptions) : systemColor(CSSValueWebkitControlBackground, styleColorOptions);
+    const auto borderColor = userPrefersContrast ? highContrastOutlineColor(styleColorOptions) : systemColor(CSSValueID::WebkitControlBackground, styleColorOptions);
 #else
-    const auto borderColor = systemColor(CSSValueWebkitControlBackground, styleColorOptions);
+    const auto borderColor = systemColor(CSSValueID::WebkitControlBackground, styleColorOptions);
 #endif
 
     drawShapeWithBorder(context, deviceScaleFactor, path, boundingRect, backgroundColor, borderWidth, borderColor);
@@ -2259,7 +2263,7 @@ bool RenderThemeCocoa::paintColorWellForVectorBasedControls(const RenderElement&
     const auto radius = std::min(rect.width(), rect.height()) / 2.f;
     const FloatRoundedRect boundingRoundedRect(rect, CornerRadii(radius));
 
-    auto backgroundColor = systemColor(CSSValueAppleSystemQuinaryLabel, box.styleColorOptions());
+    auto backgroundColor = systemColor(CSSValueID::AppleSystemQuinaryLabel, box.styleColorOptions(StyleColorOptionsPurpose::Rendering));
 
     if (!isEnabled)
         backgroundColor = backgroundColor.colorWithAlphaMultipliedBy(0.5f);
@@ -2270,7 +2274,7 @@ bool RenderThemeCocoa::paintColorWellForVectorBasedControls(const RenderElement&
     if (Theme::singleton().userPreferredContrast() == InterfaceContrastPreference::MoreContrast) {
         Path path;
         path.addRoundedRect(boundingRoundedRect);
-        drawHighContrastOutline(context, path, box.styleColorOptions());
+        drawHighContrastOutline(context, path, box.styleColorOptions(StyleColorOptionsPurpose::Rendering));
     }
 #endif
 
@@ -2293,7 +2297,7 @@ bool RenderThemeCocoa::paintColorWellSwatchForVectorBasedControls(const RenderEl
     GraphicsContextStateSaver stateSaver(context);
 
     auto inputValueIsOpaque = true;
-    auto primarySwatchColor = box.style().backgroundColor().resolvedColor();
+    auto primarySwatchColor = protect(box.style())->usedBackgroundColorResolvingCurrentColor();
     auto secondarySwatchColor = primarySwatchColor;
 
     const auto borderWidth = box.style().usedZoom() * 0.5f;
@@ -2419,11 +2423,8 @@ bool RenderThemeCocoa::paintColorWellDecorationsForVectorBasedControls(const Ren
         DisplayP3<float> { 1.00, 0.96, 0.00, 1 },
         DisplayP3<float> { 1.00, 0.00, 0.00, 1 },
     };
-    constexpr int numColorStops = std::size(colorStops);
 
-    Ref gradient = Gradient::create(Gradient::ConicData { rect.center(), 0 }, { ColorInterpolationMethod::SRGB { }, AlphaPremultiplication::Unpremultiplied });
-    for (int i = 0; i < numColorStops; ++i)
-        gradient->addColorStop({ i * 1.0f / (numColorStops - 1), colorStops[i] });
+    Ref gradient = Gradient::create(Gradient::ConicData { rect.center(), 0 }, { ColorInterpolationMethod::SRGB { }, AlphaPremultiplication::Unpremultiplied }, GradientSpreadMethod::Pad, GradientColorStops { colorStops });
 
     FloatRect strokeRect = rect;
     strokeRect.inflate(-strokeThickness / 2.0f);
@@ -2454,7 +2455,7 @@ bool RenderThemeCocoa::adjustInnerSpinButtonStyleForVectorBasedControls(Style::C
     // change according to the height of the inner container.
 
     const auto logicalWidthEm = style.writingMode().isVertical() ? 1.5f : 1.f;
-    const auto pixelsPerEm = Style::emToPx<float>(logicalWidthEm, style);
+    const auto pixelsPerEm = Style::emToPx<float>(logicalWidthEm, style, protect(element->document()));
 
     style.setLogicalWidth(Style::PreferredSize::Fixed { pixelsPerEm });
     style.setLogicalHeight(CSS::Keyword::Auto { });
@@ -2563,7 +2564,7 @@ static PathWithSize spinButtonIndicatorPath(ControlSize controlSize)
     }
 }
 
-static float NODELETE spinButtonDividerWidthRatioForControlSize(ControlSize controlSize)
+NODELETE static float spinButtonDividerWidthRatioForControlSize(ControlSize controlSize)
 {
     switch (controlSize) {
     case ControlSize::Micro:
@@ -2580,7 +2581,7 @@ static float NODELETE spinButtonDividerWidthRatioForControlSize(ControlSize cont
     }
 }
 
-static ControlSize NODELETE spinButtonControlSizeForHeight(float size)
+NODELETE static ControlSize spinButtonControlSizeForHeight(float size)
 {
     if (size < 16)
         return ControlSize::Micro;
@@ -2596,7 +2597,7 @@ static ControlSize NODELETE spinButtonControlSizeForHeight(float size)
     return ControlSize::ExtraLarge;
 }
 
-static float NODELETE spinButtonIndicatorWidthRatio(ControlSize controlSize)
+NODELETE static float spinButtonIndicatorWidthRatio(ControlSize controlSize)
 {
     switch (controlSize) {
     case ControlSize::Micro:
@@ -2613,7 +2614,7 @@ static float NODELETE spinButtonIndicatorWidthRatio(ControlSize controlSize)
     }
 }
 
-static FloatRect spinButtonRectForContentRect(const RenderElement& box, const FloatRect& contentRect)
+NODELETE static FloatRect spinButtonRectForContentRect(const RenderElement& box, const FloatRect& contentRect)
 {
     const auto isHorizontal = !box.writingMode().isVertical();
     const auto isInlineFlipped = box.writingMode().isInlineFlipped();
@@ -2675,7 +2676,7 @@ bool RenderThemeCocoa::paintInnerSpinButtonForVectorBasedControls(const RenderEl
 
     CheckedRef style = box.style();
     const auto usedZoom = style->usedZoom();
-    const auto styleColorOptions = box.styleColorOptions();
+    const auto styleColorOptions = box.styleColorOptions(StyleColorOptionsPurpose::Rendering);
 
     const auto controlStates = extractControlStyleStatesForRenderer(box);
     const auto isEnabled = controlStates.contains(ControlStyle::State::Enabled);
@@ -2683,10 +2684,10 @@ bool RenderThemeCocoa::paintInnerSpinButtonForVectorBasedControls(const RenderEl
     const auto isSpinningUp = controlStates.contains(ControlStyle::State::SpinUp);
     const auto isWindowActive = controlStates.contains(ControlStyle::State::WindowActive);
 
-    const auto cssValueForIndicatorColor = isWindowActive ? CSSValueAppleSystemLabel : CSSValueAppleSystemSecondaryLabel;
+    const auto cssValueForIndicatorColor = isWindowActive ? CSSValueID::AppleSystemLabel : CSSValueID::AppleSystemSecondaryLabel;
 
-    auto backgroundColor = systemColor(CSSValueAppleSystemQuinaryLabel, styleColorOptions);
-    auto dividerColor = systemColor(CSSValueAppleSystemQuaternaryLabel, styleColorOptions);
+    auto backgroundColor = systemColor(CSSValueID::AppleSystemQuinaryLabel, styleColorOptions);
+    auto dividerColor = systemColor(CSSValueID::AppleSystemQuaternaryLabel, styleColorOptions);
     auto indicatorColor = systemColor(cssValueForIndicatorColor, styleColorOptions);
 
     if (!isEnabled) {
@@ -2860,7 +2861,7 @@ bool RenderThemeCocoa::adjustTextFieldStyleForVectorBasedControls(Style::Compute
     return true;
 }
 
-static ControlSize NODELETE listButtonControlSizeForBlockSize(float size)
+NODELETE static ControlSize listButtonControlSizeForBlockSize(float size)
 {
     if (size < 9)
         return ControlSize::Micro;
@@ -2876,7 +2877,7 @@ static ControlSize NODELETE listButtonControlSizeForBlockSize(float size)
     return ControlSize::ExtraLarge;
 }
 
-static FloatSize NODELETE listButtonIndicatorSize(ControlSize controlSize)
+NODELETE static FloatSize listButtonIndicatorSize(ControlSize controlSize)
 {
     switch (controlSize) {
     case ControlSize::Micro:
@@ -2892,7 +2893,7 @@ static FloatSize NODELETE listButtonIndicatorSize(ControlSize controlSize)
 }
 
 #if PLATFORM(MAC)
-static float NODELETE listButtonCornerRadius(ControlSize controlSize)
+NODELETE static float listButtonCornerRadius(ControlSize controlSize)
 {
     switch (controlSize) {
     case ControlSize::Micro:
@@ -3063,9 +3064,9 @@ static bool paintTextAreaOrTextField(const RenderElement& box, const PaintInfo& 
 
     CheckedRef style = box.style();
     const auto usedZoom = style->usedZoom();
+    RefPtr input = dynamicDowncast<HTMLInputElement>(box.element());
 
 #if PLATFORM(MAC)
-    RefPtr input = dynamicDowncast<HTMLInputElement>(box.element());
     const auto hasInnerButton = input && (input->hasDataList() || input->isNumberField());
     const auto cornerRadius = hasInnerButton ? cornerRadiusForConcentricTextBasedControl(box, rect) : defaultCornerRadiusForTextBasedControls * usedZoom;
 #else
@@ -3079,13 +3080,20 @@ static bool paintTextAreaOrTextField(const RenderElement& box, const PaintInfo& 
     }
 #endif
 
-    const auto styleColorOptions = box.styleColorOptions();
-    auto backgroundColor = style->visitedDependentBackgroundColor();
+    const auto styleColorOptions = box.styleColorOptions(StyleColorOptionsPurpose::Rendering);
+
+    // Only honor the renderer's background-color for autofill (forced via an !important UA rule); otherwise
+    // animation/transition backgrounds would bleed into the native control (author backgrounds devolve it first).
+    bool isAutofilled = input && (input->autofilled() || input->autofilledAndViewable() || input->autofilledAndObscured());
+    bool shouldUseStyleBackgroundColor = isAutofilled || !linkedOnOrAfterSDKWithBehavior(SDKAlignedBehavior::DevolvableWidgets);
+    auto backgroundColor = shouldUseStyleBackgroundColor
+        ? style->visitedDependentUsedBackgroundColor({ }, StyleColorOptionsPurpose::Rendering)
+        : RenderTheme::singleton().systemColor(CSSValueID::Canvas, styleColorOptions);
 #if PLATFORM(MAC)
     const auto prefersContrast = Theme::singleton().userPreferredContrast() == InterfaceContrastPreference::MoreContrast;
-    auto borderColor = prefersContrast ? highContrastOutlineColor(styleColorOptions) : RenderTheme::singleton().systemColor(CSSValueAppleSystemContainerBorder, styleColorOptions);
+    auto borderColor = prefersContrast ? highContrastOutlineColor(styleColorOptions) : RenderTheme::singleton().systemColor(CSSValueID::AppleSystemContainerBorder, styleColorOptions);
 #else
-    auto borderColor = RenderTheme::singleton().systemColor(CSSValueAppleSystemContainerBorder, styleColorOptions);
+    auto borderColor = RenderTheme::singleton().systemColor(CSSValueID::AppleSystemContainerBorder, styleColorOptions);
 #endif
 
     const auto states = RenderTheme::singleton().extractControlStyleStatesForRenderer(box);
@@ -3097,7 +3105,7 @@ static bool paintTextAreaOrTextField(const RenderElement& box, const PaintInfo& 
     Path path;
     path.addContinuousRoundedRect(rect, cornerRadius, cornerRadius);
 
-    const auto deviceScaleFactor = protect(box.document())->deviceScaleFactor();
+    const auto deviceScaleFactor = box.document().deviceScaleFactor();
     drawShapeWithBorder(context, deviceScaleFactor, path, rect, backgroundColor, borderThicknessForTextBasedControl * usedZoom, borderColor);
 
     if (controlIsFocusedWithOutlineStyleAutoForVectorBasedControls(box))
@@ -3156,6 +3164,8 @@ static void applyCommonButtonPaddingToStyleForVectorBasedControls(Style::Compute
 
 // FIXME: This is a copy of RenderThemeMeasureTextClient from RenderThemeIOS. Refactor to remove duplicate code.
 class RenderThemeMeasureTextClientForVectorBasedControls : public MeasureTextClient {
+    // Stack-only: holds a reference to a FontCascade that must outlive it.
+    WTF_FORBID_HEAP_ALLOCATION;
 public:
     RenderThemeMeasureTextClientForVectorBasedControls(const FontCascade& font, const Style::ComputedStyle& style)
         : m_font(font)
@@ -3169,7 +3179,7 @@ public:
     }
 private:
     const FontCascade& m_font;
-    const Style::ComputedStyle& m_style;
+    const CheckedRef<const Style::ComputedStyle> m_style;
 };
 
 static void adjustInputElementButtonStyleForVectorBasedControls(Style::ComputedStyle& style, const HTMLInputElement& inputElement)
@@ -3193,7 +3203,7 @@ static void adjustInputElementButtonStyleForVectorBasedControls(Style::ComputedS
 #endif
 
     // Enforce the width and set the box-sizing to content-box to not conflict with the padding.
-    FontCascade font = style.fontCascade();
+    FontCascade font { style.fontCascade() };
 
     float estimatedMaximumWidth = localizedDateCache().estimatedMaximumWidthForDateType(dateType, font, RenderThemeMeasureTextClientForVectorBasedControls(font, style));
 
@@ -3205,16 +3215,16 @@ static void adjustInputElementButtonStyleForVectorBasedControls(Style::ComputedS
     }
 }
 
-#endif
-
 static void adjustSelectListButtonStyleForVectorBasedControls(Style::ComputedStyle& style)
 {
     // FIXME: This is a copy of adjustSelectListButtonStyle(...) from RenderThemeIOS. Refactor to remove duplicate code.
-#if PLATFORM(IOS_FAMILY)
     applyCommonButtonPaddingToStyleForVectorBasedControls(style);
-#endif
-    style.setLineHeight(CSS::Keyword::Normal { });
+
+    style.setLineHeight(Style::ComputedStyle::initialLineHeight());
+    style.setTextAutosizingAdjustedLineHeight(Style::ComputedStyle::initialLineHeight());
 }
+
+#endif
 
 bool RenderThemeCocoa::adjustMenuListStyleForVectorBasedControls(Style::ComputedStyle& style, const Element* element) const
 {
@@ -3224,8 +3234,13 @@ bool RenderThemeCocoa::adjustMenuListStyleForVectorBasedControls(Style::Computed
     RenderTheme::adjustMenuListStyle(style, element);
 
     if (!style.hasExplicitlySetColor()) {
-        const auto styleColorOptions = protect(element->document())->styleColorOptions(&style);
-        style.setColor(buttonTextColor(styleColorOptions, !element->isDisabledFormControl()));
+        const auto styleColorOptionsForComputedStyle = protect(element->document())->styleColorOptions(&style, StyleColorOptionsPurpose::ComputedStyle);
+        style.setColor(buttonTextColor(styleColorOptionsForComputedStyle, !element->isDisabledFormControl()));
+
+#if ENABLE(ADAPTIVE_DARK_MODE)
+        const auto styleColorOptionsForRendering = protect(element->document())->styleColorOptions(&style, StyleColorOptionsPurpose::Rendering);
+        style.setOverrideColor(buttonTextColor(styleColorOptionsForRendering, !element->isDisabledFormControl()));
+#endif
     }
 
     style.setWhiteSpaceCollapse(WhiteSpaceCollapse::Preserve);
@@ -3233,8 +3248,10 @@ bool RenderThemeCocoa::adjustMenuListStyleForVectorBasedControls(Style::Computed
     style.setBoxShadow(CSS::Keyword::None  { });
 
     // Enforce "line-height: normal" as long as this element isn't a non-select element using `-webkit-appearance: menulist`.
-    if (element && is<HTMLSelectElement>(*element))
+    if (element && is<HTMLSelectElement>(*element)) {
         style.setLineHeight(CSS::Keyword::Normal { });
+        style.setTextAutosizingAdjustedLineHeight(CSS::Keyword::Normal { });
+    }
 
     return true;
 }
@@ -3290,7 +3307,7 @@ bool RenderThemeCocoa::paintMenuListButtonForVectorBasedControls(const RenderEle
 
 Color RenderThemeCocoa::buttonTextColor(OptionSet<StyleColorOptions> options, bool enabled) const
 {
-    const auto cssValue = enabled ? CSSValueAppleSystemLabel : CSSValueAppleSystemTertiaryLabel;
+    const auto cssValue = enabled ? CSSValueID::AppleSystemLabel : CSSValueID::AppleSystemTertiaryLabel;
     return systemColor(cssValue, options);
 }
 
@@ -3304,15 +3321,23 @@ bool RenderThemeCocoa::adjustButtonStyleForVectorBasedControls(Style::ComputedSt
 #endif
 
     auto isEnabled = true;
-    if (RefPtr input = dynamicDowncast<HTMLFormControlElement>(element))
+    if (auto* input = dynamicDowncast<HTMLFormControlElement>(element))
         isEnabled = !input->isDisabledFormControl();
 
-    const auto styleColorOptions = protect(element->document())->styleColorOptions(&style);
+    auto setColor = [&] {
+        const auto styleColorOptionsForComputedStyle = protect(element->document())->styleColorOptions(&style, StyleColorOptionsPurpose::ComputedStyle);
+        style.setColor(buttonTextColor(styleColorOptionsForComputedStyle, isEnabled));
+
+#if ENABLE(ADAPTIVE_DARK_MODE)
+        const auto styleColorOptionsForRendering = protect(element->document())->styleColorOptions(&style, StyleColorOptionsPurpose::Rendering);
+        style.setOverrideColor(buttonTextColor(styleColorOptionsForRendering, isEnabled));
+#endif
+    };
 
     auto adjustStyleForSubmitButton = [&] {
         style.setInsideSubmitButton(true);
 #if PLATFORM(MAC)
-        style.setColor(buttonTextColor(styleColorOptions, isEnabled));
+        setColor();
 #endif
     };
 
@@ -3320,15 +3345,17 @@ bool RenderThemeCocoa::adjustButtonStyleForVectorBasedControls(Style::ComputedSt
         if (isSubmitStyleButton(element))
             adjustStyleForSubmitButton();
         else
-            style.setColor(buttonTextColor(styleColorOptions, isEnabled));
+            setColor();
     }
 
 #if PLATFORM(IOS_FAMILY)
     constexpr auto controlBaseHeight = 20.0f;
     constexpr auto controlBaseFontSize = 11.0f;
 
+    // FIXME: unzoomedUsedSize() doesn't quite match 1em due to minimum font size restrictions. Likely this should use `Style::emToPx<int>(controlBaseHeight / controlBaseFontSize, style)` instead.
+
     if (!style.logicalWidth().isSpecified() || style.logicalHeight().isAuto()) {
-        auto minimumHeight = controlBaseHeight / controlBaseFontSize * style.fontDescription().unzoomedComputedSize();
+        auto minimumHeight = controlBaseHeight / controlBaseFontSize * style.fontDescription().unzoomedUsedSize();
         if (auto fixedValue = style.logicalMinHeight().tryFixed())
             minimumHeight = std::max(minimumHeight, fixedValue->resolveZoom(Style::ZoomFactor::none()));
         // FIXME: This may need to be a layout time adjustment to support various
@@ -3364,26 +3391,31 @@ bool RenderThemeCocoa::adjustMenuListButtonStyleForVectorBasedControls(Style::Co
         return false;
 
     if (!style.hasExplicitlySetColor()) {
-        const auto styleColorOptions = protect(element->document())->styleColorOptions(&style);
-        style.setColor(buttonTextColor(styleColorOptions, !element->isDisabledFormControl()));
-    }
+        const auto styleColorOptionsForComputedStyle = protect(element->document())->styleColorOptions(&style, StyleColorOptionsPurpose::ComputedStyle);
+        style.setColor(buttonTextColor(styleColorOptionsForComputedStyle, !element->isDisabledFormControl()));
 
-    const auto isNonMultipleSelectElement = is<HTMLSelectElement>(*element) && !element->hasAttributeWithoutSynchronization(HTMLNames::multipleAttr);
-    if (isNonMultipleSelectElement)
-        adjustSelectListButtonStyleForVectorBasedControls(style);
+#if ENABLE(ADAPTIVE_DARK_MODE)
+        const auto styleColorOptionsForRendering = protect(element->document())->styleColorOptions(&style, StyleColorOptionsPurpose::Rendering);
+        style.setOverrideColor(buttonTextColor(styleColorOptionsForRendering, !element->isDisabledFormControl()));
+#endif
+    }
 
 #if PLATFORM(IOS_FAMILY)
     const int menuListMinHeight = 15;
     const float menuListBaseHeight = 20;
     const float menuListBaseFontSize = 11;
 
+    // FIXME: unzoomedUsedSize() doesn't quite match 1em due to minimum font size restrictions. Likely this should use `Style::emToPx<int>(menuListBaseHeight / menuListBaseFontSize, style)` instead.
+
     if (style.logicalHeight().isAuto())
-        style.setLogicalMinHeight(Style::MinimumSize::Fixed { static_cast<float>(std::max(menuListMinHeight, static_cast<int>(menuListBaseHeight / menuListBaseFontSize * style.fontDescription().unzoomedComputedSize()))) });
+        style.setLogicalMinHeight(Style::MinimumSize::Fixed { static_cast<float>(std::max(menuListMinHeight, static_cast<int>(menuListBaseHeight / menuListBaseFontSize * style.fontDescription().unzoomedUsedSize()))) });
     else
         style.setLogicalMinHeight(Style::MinimumSize::Fixed { static_cast<float>(menuListMinHeight) });
 
-    if (isNonMultipleSelectElement)
+    if (is<HTMLSelectElement>(*element)) {
+        adjustSelectListButtonStyleForVectorBasedControls(style);
         return true;
+    }
 
     if (RefPtr input = dynamicDowncast<HTMLInputElement>(*element))
         adjustInputElementButtonStyleForVectorBasedControls(style, *input);
@@ -3406,12 +3438,18 @@ bool RenderThemeCocoa::paintMenuListButtonDecorationsForVectorBasedControls(cons
     GraphicsContextStateSaver stateSaver(context);
 
     CheckedRef style = box.style();
-    auto styleColorOptions = box.styleColorOptions();
+    auto styleColorOptions = box.styleColorOptions(StyleColorOptionsPurpose::Rendering);
 
     Path glyphPath;
     FloatSize glyphSize;
 
-    if (box.isRenderMenuList() && downcast<HTMLSelectElement>(element)->multiple()) {
+#if PLATFORM(IOS_FAMILY)
+    bool paintsEllipsis = box.isRenderMenuList() && downcast<HTMLSelectElement>(element)->multiple();
+#else
+    bool paintsEllipsis = false;
+#endif
+
+    if (paintsEllipsis) {
         constexpr int length = 18;
         constexpr int count = 3;
         constexpr int padding = 12;
@@ -3470,7 +3508,7 @@ bool RenderThemeCocoa::paintMenuListButtonDecorationsForVectorBasedControls(cons
     glyphOrigin.setY(logicalRect.center().y() - glyphBlockSize / 2.0f);
 
     auto zoom = style->usedZoomForLength();
-    auto deviceScaleFactor = style->deviceScaleFactor();
+    auto deviceScaleFactor = box.document().deviceScaleFactor();
 
     auto glyphPaddingEnd = logicalRect.width();
     if (auto fixedPaddingEnd = style->paddingEnd().tryFixed())
@@ -3478,15 +3516,15 @@ bool RenderThemeCocoa::paintMenuListButtonDecorationsForVectorBasedControls(cons
 
     // Add popup internal start padding for symmetry.
     if (is<RenderMenuList>(box)) {
-        auto internalPadding = popupInternalPaddingBox(style.get());
+        auto internalPadding = popupInternalPaddingBox(style.get(), deviceScaleFactor);
         if (auto paddingStart = internalPadding.start(style->writingMode()).tryFixed())
             glyphPaddingEnd += Style::evaluate<float>(*paddingStart, style->usedZoomForLength());
     }
 
     if (!style->writingMode().isInlineFlipped())
-        glyphOrigin.setX(logicalRect.maxX() - glyphInlineSize - Style::evaluate<float>(style->usedBorderWidthEnd(), zoom, deviceScaleFactor) - glyphPaddingEnd);
+        glyphOrigin.setX(logicalRect.maxX() - glyphInlineSize - Style::evaluate<float>(Style::effectiveBorderWidths(style.get()).end(style->writingMode()), zoom, deviceScaleFactor) - glyphPaddingEnd);
     else
-        glyphOrigin.setX(logicalRect.x() + Style::evaluate<float>(style->usedBorderWidthEnd(), zoom, deviceScaleFactor) + glyphPaddingEnd);
+        glyphOrigin.setX(logicalRect.x() + Style::evaluate<float>(Style::effectiveBorderWidths(style.get()).end(style->writingMode()), zoom, deviceScaleFactor) + glyphPaddingEnd);
 
     if (!isHorizontalWritingMode)
         glyphOrigin = glyphOrigin.transposedPoint();
@@ -3508,7 +3546,7 @@ bool RenderThemeCocoa::adjustMeterStyleForVectorBasedControls(Style::ComputedSty
     return false;
 }
 
-static constexpr auto cssValueForProgressAndMeterTrackColor = CSSValueAppleSystemOpaqueFill;
+static constexpr auto cssValueForProgressAndMeterTrackColor = CSSValueID::AppleSystemOpaqueFill;
 
 bool RenderThemeCocoa::paintMeterForVectorBasedControls(const RenderElement& renderer, const PaintInfo& paintInfo, const FloatRect& rect)
 {
@@ -3527,7 +3565,7 @@ bool RenderThemeCocoa::paintMeterForVectorBasedControls(const RenderElement& ren
     float cornerRadius = std::min(rect.width(), rect.height()) / 2.0f;
     FloatRoundedRect roundedFillRect(rect, CornerRadii(cornerRadius));
 
-    auto styleColorOptions = renderer.styleColorOptions();
+    auto styleColorOptions = renderer.styleColorOptions(StyleColorOptionsPurpose::Rendering);
     auto isHorizontalWritingMode = renderer.writingMode().isHorizontal();
 
 #if PLATFORM(MAC)
@@ -3536,7 +3574,7 @@ bool RenderThemeCocoa::paintMeterForVectorBasedControls(const RenderElement& ren
     if (userPrefersContrast)
         context.save();
     else
-        context.fillRoundedRect(roundedFillRect, systemColor(CSSValueWebkitControlBackground, styleColorOptions));
+        context.fillRoundedRect(roundedFillRect, systemColor(CSSValueID::WebkitControlBackground, styleColorOptions));
 #endif
 
     roundedFillRect.inflateWithRadii(-nativeControlBorderInlineSizeForVectorBasedControls);
@@ -3558,16 +3596,16 @@ bool RenderThemeCocoa::paintMeterForVectorBasedControls(const RenderElement& ren
     fillRect.move(gaugeRegionPosition);
     roundedFillRect.setRect(fillRect);
 
-    auto colorCSSValueID = CSSValueInvalid;
+    auto colorCSSValueID = CSSValueID::Invalid;
     switch (element->gaugeRegion()) {
     case HTMLMeterElement::GaugeRegion::Optimum:
-        colorCSSValueID = CSSValueAppleSystemGreen;
+        colorCSSValueID = CSSValueID::AppleSystemGreen;
         break;
     case HTMLMeterElement::GaugeRegion::Suboptimal:
-        colorCSSValueID = CSSValueAppleSystemYellow;
+        colorCSSValueID = CSSValueID::AppleSystemYellow;
         break;
     case HTMLMeterElement::GaugeRegion::EvenLessGood:
-        colorCSSValueID = CSSValueAppleSystemRed;
+        colorCSSValueID = CSSValueID::AppleSystemRed;
         break;
     }
 
@@ -3648,8 +3686,8 @@ bool RenderThemeCocoa::paintListButtonForVectorBasedControls(const RenderElement
     if (!renderBox)
         return true;
 
-    if (RefPtr shadowHost = box.element()->shadowHost()) {
-        CheckedPtr hostStyle = shadowHost->existingComputedStyle();
+    if (auto* shadowHost = box.element()->shadowHost()) {
+        auto* hostStyle = shadowHost->existingComputedStyle();
         if (hostStyle->usedAppearance() == StyleAppearance::None)
             return false;
     }
@@ -3683,14 +3721,14 @@ bool RenderThemeCocoa::paintListButtonForVectorBasedControls(const RenderElement
     const auto isEnabled = states.contains(ControlStyle::State::Enabled);
     const auto isPressed = states.contains(ControlStyle::State::Pressed);
 
-    const auto styleColorOptions = box.styleColorOptions();
+    const auto styleColorOptions = box.styleColorOptions(StyleColorOptionsPurpose::Rendering);
 
 #if PLATFORM(MAC)
     const auto effectiveCornerRadius = listButtonCornerRadius(controlSize) * usedZoom;
-    auto backgroundColor = systemColor(CSSValueAppleSystemQuaternaryLabel, styleColorOptions);
+    auto backgroundColor = systemColor(CSSValueID::AppleSystemQuaternaryLabel, styleColorOptions);
 #endif
 
-    auto indicatorColor = systemColor(CSSValueAppleSystemLabel, styleColorOptions);
+    auto indicatorColor = systemColor(CSSValueID::AppleSystemLabel, styleColorOptions);
 
     if (!isEnabled) {
         indicatorColor = indicatorColor.colorWithAlphaMultipliedBy(kDisabledControlAlpha);
@@ -3735,7 +3773,7 @@ bool RenderThemeCocoa::adjustProgressBarStyleForVectorBasedControls(Style::Compu
     return false;
 }
 
-static constexpr auto cssValueForInactiveBarFill = CSSValueAppleSystemTertiaryLabel;
+static constexpr auto cssValueForInactiveBarFill = CSSValueID::AppleSystemTertiaryLabel;
 
 bool RenderThemeCocoa::paintProgressBarForVectorBasedControls(const RenderElement& renderer, const PaintInfo& paintInfo, const FloatRect& rect)
 {
@@ -3749,7 +3787,7 @@ bool RenderThemeCocoa::paintProgressBarForVectorBasedControls(const RenderElemen
     auto& context = paintInfo.context();
     GraphicsContextStateSaver stateSaver(context);
 
-    auto styleColorOptions = renderer.styleColorOptions();
+    auto styleColorOptions = renderer.styleColorOptions(StyleColorOptionsPurpose::Rendering);
     auto isHorizontalWritingMode = renderer.writingMode().isHorizontal();
 
     constexpr auto barBlockSize = 8.f;
@@ -3787,7 +3825,7 @@ bool RenderThemeCocoa::paintProgressBarForVectorBasedControls(const RenderElemen
 
     FloatRoundedRect roundedTrackBorderRect(roundedTrackRect);
     roundedTrackBorderRect.inflateWithRadii(nativeControlBorderInlineSizeForVectorBasedControls);
-    context.fillRoundedRect(roundedTrackBorderRect, systemColor(CSSValueWebkitControlBackground, styleColorOptions));
+    context.fillRoundedRect(roundedTrackBorderRect, systemColor(CSSValueID::WebkitControlBackground, styleColorOptions));
 
     context.fillRoundedRect(roundedTrackRect, systemColor(cssValueForProgressAndMeterTrackColor, styleColorOptions));
 
@@ -3831,7 +3869,7 @@ bool RenderThemeCocoa::paintProgressBarForVectorBasedControls(const RenderElemen
 #if PLATFORM(MAC)
     isWindowActive = extractControlStyleStatesForRenderer(renderer).contains(ControlStyle::State::WindowActive);
 #endif
-    const auto fillColor = isWindowActive ? controlTintColorWithContrast(renderer.style(), styleColorOptions) : systemColor(cssValueForInactiveBarFill, styleColorOptions);
+    const auto fillColor = isWindowActive ? controlTintColorWithContrast(protect(renderer.style()), styleColorOptions) : systemColor(cssValueForInactiveBarFill, styleColorOptions);
 
     FloatRect barRect(barInlineStart, barBlockStart, barInlineSize, barBlockSize);
     context.fillRoundedRect(FloatRoundedRect(isHorizontalWritingMode ? barRect : barRect.transposedRect(), barCornerRadii), fillColor.colorWithAlphaMultipliedBy(alpha));
@@ -3839,7 +3877,7 @@ bool RenderThemeCocoa::paintProgressBarForVectorBasedControls(const RenderElemen
     return true;
 }
 
-static bool hasVisibleSliderThumbDescendant(const RenderElement& box)
+NODELETE static bool hasVisibleSliderThumbDescendant(const RenderElement& box)
 {
     CheckedPtr renderBox = dynamicDowncast<RenderBox>(box);
     if (!renderBox)
@@ -3851,7 +3889,7 @@ static bool hasVisibleSliderThumbDescendant(const RenderElement& box)
     CheckedRef style = renderBox->style();
     const auto usedAppearance = style->usedAppearance();
     const auto isSliderThumb = usedAppearance == StyleAppearance::SliderThumbHorizontal || usedAppearance == StyleAppearance::SliderThumbVertical;
-    if (isSliderThumb && style->usedVisibility() == Visibility::Visible)
+    if (isSliderThumb && renderBox->usedStyle().visibility() == UsedVisibility::Visible)
         return true;
 
     return false;
@@ -3934,7 +3972,7 @@ static void paintSliderTicksForVectorBasedControls(const RenderElement& box, con
 
             // Snap the tick to device pixels along the sliding axis so that it lines up with the slider thumb,
             // but keep the width and height equal so that it remains a circle.
-            const auto deviceScaleFactor = protect(box.document())->deviceScaleFactor();
+            const auto deviceScaleFactor = box.document().deviceScaleFactor();
             tickRect = snapRectToDevicePixels(LayoutRect(tickRect), deviceScaleFactor);
 
             if (isHorizontal)
@@ -4014,16 +4052,16 @@ bool RenderThemeCocoa::paintSliderTrackForVectorBasedControls(const RenderElemen
 
     outerBorder.inflateWithRadii(nativeControlBorderInlineSizeForVectorBasedControls * usedZoom);
 
-    auto styleColorOptions = box.styleColorOptions();
+    auto styleColorOptions = box.styleColorOptions(StyleColorOptionsPurpose::Rendering);
 
-    auto borderColor = systemColor(CSSValueWebkitControlBackground, styleColorOptions);
-    auto trackColor = systemColor(CSSValueAppleSystemOpaqueFill, styleColorOptions);
+    auto borderColor = systemColor(CSSValueID::WebkitControlBackground, styleColorOptions);
+    auto trackColor = systemColor(CSSValueID::AppleSystemOpaqueFill, styleColorOptions);
 
 #if PLATFORM(MAC)
     const auto isWindowActive = states.contains(ControlStyle::State::WindowActive);
-    auto fillColor = isWindowActive ? controlTintColorWithContrast(box.style(), styleColorOptions) : systemColor(cssValueForInactiveBarFill, styleColorOptions);
+    auto fillColor = isWindowActive ? controlTintColorWithContrast(protect(box.style()), styleColorOptions) : systemColor(cssValueForInactiveBarFill, styleColorOptions);
 #else
-    auto fillColor = controlTintColorWithContrast(box.style(), styleColorOptions);
+    auto fillColor = controlTintColorWithContrast(protect(box.style()), styleColorOptions);
 #endif
     auto unadjustedFillColor = fillColor;
 
@@ -4073,7 +4111,7 @@ bool RenderThemeCocoa::paintSliderTrackForVectorBasedControls(const RenderElemen
         float height = trackClip.height();
         float newHeight = height * valueRatio;
         if (needsAdditionalLength)
-            newHeight += tickLength * additionalLength;
+            newHeight += additionalLength;
 
         if (box.writingMode().isHorizontal() || box.writingMode().isInlineFlipped())
             trackClip.setY(trackClip.y() + height - newHeight);
@@ -4090,8 +4128,8 @@ bool RenderThemeCocoa::paintSliderTrackForVectorBasedControls(const RenderElemen
         auto tickColorOn = foregroundColorForBackgroundColor(unadjustedFillColor);
         tickColorOn = isEnabled ? tickColorOn : tickColorOn.colorWithAlphaMultipliedBy(kDisabledControlAlpha);
 
-        const auto cssValueForTickOffColor = isEnabled ? CSSValueAppleSystemTertiaryLabel : CSSValueAppleSystemQuaternaryLabel;
-        const auto tickColorOff = systemColor(cssValueForTickOffColor, box.styleColorOptions());
+        const auto cssValueForTickOffColor = isEnabled ? CSSValueID::AppleSystemTertiaryLabel : CSSValueID::AppleSystemQuaternaryLabel;
+        const auto tickColorOff = systemColor(cssValueForTickOffColor, box.styleColorOptions(StyleColorOptionsPurpose::Rendering));
 
         paintSliderTicksForVectorBasedControls(box, paintInfo, rect, isThumbVisible, tickColorOn, tickColorOff);
     }
@@ -4161,7 +4199,7 @@ bool RenderThemeCocoa::paintSliderThumbForVectorBasedControls(const RenderElemen
 
 #if PLATFORM(MAC)
     const auto states = extractControlStyleStatesForRenderer(box);
-    const auto styleColorOptions = box.styleColorOptions();
+    const auto styleColorOptions = box.styleColorOptions(StyleColorOptionsPurpose::Rendering);
 
     if (states.contains(ControlStyle::State::Pressed))
         thumbColor = colorWithContrastOverlay(thumbColor, styleColorOptions, 0.08f);
@@ -4211,26 +4249,26 @@ bool RenderThemeCocoa::paintSearchFieldForVectorBasedControls(const RenderElemen
 
     const auto path = optionalPath.value();
 
-    const auto styleColorOptions = box.styleColorOptions();
+    const auto styleColorOptions = box.styleColorOptions(StyleColorOptionsPurpose::Rendering);
 
-    const auto& style = box.style();
-    const auto borderThickness = style.usedZoom();
-    auto backgroundColor = style.backgroundColor().resolvedColor();
+    CheckedRef style = box.style();
+    const auto borderThickness = style->usedZoom();
+    auto backgroundColor = style->usedBackgroundColorResolvingCurrentColor(StyleColorOptionsPurpose::Rendering);
 
     const auto states = RenderTheme::singleton().extractControlStyleStatesForRenderer(box);
     const auto isEnabled = states.contains(ControlStyle::State::Enabled);
 
 #if PLATFORM(MAC)
     auto userPrefersContrast = Theme::singleton().userPreferredContrast() == InterfaceContrastPreference::MoreContrast;
-    auto isDarkMode = box.styleColorOptions().contains(StyleColorOptions::UseDarkAppearance);
+    auto isDarkMode = styleColorOptions.contains(StyleColorOptions::UseDarkAppearance);
     Color borderColor;
     if (userPrefersContrast)
         borderColor = highContrastOutlineColor(styleColorOptions);
     else
-        borderColor = isDarkMode ? Color::transparentBlack : RenderTheme::singleton().systemColor(CSSValueAppleSystemQuinaryLabel, styleColorOptions);
+        borderColor = isDarkMode ? Color::transparentBlack : RenderTheme::singleton().systemColor(CSSValueID::AppleSystemQuinaryLabel, styleColorOptions);
 #else
     auto userPrefersContrast = false;
-    auto borderColor = RenderTheme::singleton().systemColor(CSSValueWebkitControlBackground, styleColorOptions);
+    auto borderColor = RenderTheme::singleton().systemColor(CSSValueID::WebkitControlBackground, styleColorOptions);
 #endif
     if (!isEnabled) {
         backgroundColor = backgroundColor.colorWithAlphaMultipliedBy(0.5f);
@@ -4267,7 +4305,7 @@ bool RenderThemeCocoa::adjustSearchFieldCancelButtonStyleForVectorBasedControls(
     if (!formControlRefreshEnabled(element))
         return false;
 
-    auto pixelsPerEm = Style::emToPx<float>(1, style);
+    auto pixelsPerEm = Style::emToPx<float>(1, style, protect(element->document()));
     style.setWidth(Style::PreferredSize::Fixed { searchFieldDecorationEmSize * pixelsPerEm });
     style.setHeight(Style::PreferredSize::Fixed { searchFieldDecorationEmSize * pixelsPerEm });
     return true;
@@ -4328,10 +4366,10 @@ bool RenderThemeCocoa::paintSearchFieldCancelButtonForVectorBasedControls(const 
     glyphPath.transform(transform);
 
     auto isEnabled = true;
-    if (RefPtr input = dynamicDowncast<HTMLInputElement>(protect(box.element())->shadowHost()))
+    if (RefPtr input = dynamicDowncast<HTMLInputElement>(box.element()->shadowHost()))
         isEnabled = !input->isDisabledFormControl();
 
-    const auto styleColorOptions = box.styleColorOptions();
+    const auto styleColorOptions = box.styleColorOptions(StyleColorOptionsPurpose::Rendering);
     const auto isDarkMode = styleColorOptions.contains(StyleColorOptions::UseDarkAppearance);
 
     Color fillColor;
@@ -4360,7 +4398,7 @@ bool RenderThemeCocoa::adjustSearchFieldDecorationPartStyleForVectorBasedControl
     if (!formControlRefreshEnabled(element))
         return false;
 
-    auto pixelsPerEm = Style::emToPx<float>(1, style);
+    auto pixelsPerEm = Style::emToPx<float>(1, style, protect(element->document()));
 
 #if PLATFORM(MAC)
     RefPtr input = dynamicDowncast<HTMLInputElement>(element->shadowHost());
@@ -4385,7 +4423,7 @@ bool RenderThemeCocoa::paintSearchFieldDecorationPartForVectorBasedControls(cons
     if (!formControlRefreshEnabled(box))
         return false;
 
-    auto styleColorOptions = box.styleColorOptions();
+    auto styleColorOptions = box.styleColorOptions(StyleColorOptionsPurpose::Rendering);
     auto isDarkMode = styleColorOptions.contains(StyleColorOptions::UseDarkAppearance);
 
     RefPtr input = dynamicDowncast<HTMLInputElement>(box.element()->shadowHost());
@@ -4560,13 +4598,13 @@ bool RenderThemeCocoa::paintPlatformResizerForVectorBasedControls(const RenderLa
     path.addRoundedRect(wideBarRect);
     path.addRoundedRect(smallBarRect);
 
-    const auto styleColorOptions = renderer.styleColorOptions();
+    const auto styleColorOptions = renderer.styleColorOptions(StyleColorOptionsPurpose::Rendering);
 
     Color resizerColor;
     if (Theme::singleton().userPreferredContrast() == InterfaceContrastPreference::MoreContrast)
         resizerColor = highContrastOutlineColor(styleColorOptions);
     else
-        resizerColor = systemColor(CSSValueAppleSystemSecondaryLabel, styleColorOptions);
+        resizerColor = systemColor(CSSValueID::AppleSystemSecondaryLabel, styleColorOptions);
 
     auto rotation = -piOverFourFloat;
     if (renderer.shouldPlaceVerticalScrollbarOnLeft())
@@ -4651,7 +4689,7 @@ Color RenderThemeCocoa::submitButtonTextColor(const RenderText& textRenderer) co
         }
     }
 
-    const auto tintColor = controlTintColorWithContrast(textRenderer.style(), textRenderer.styleColorOptions());
+    const auto tintColor = controlTintColorWithContrast(protect(textRenderer.style()), textRenderer.styleColorOptions(StyleColorOptionsPurpose::Rendering));
     auto textColor = foregroundColorForBackgroundColor(tintColor);
     if (!isEnabled)
         textColor = textColor.colorWithAlphaMultipliedBy(textColor != Color::white ? 0.3f : 0.6f);
@@ -5315,7 +5353,7 @@ bool RenderThemeCocoa::paintSwitch(const RenderElement& renderer, const PaintInf
         return RenderTheme::paintSwitch(renderer, paintInfo, rect);
 #endif
 
-    return renderThemePaintSwitch(extractControlStyleStatesForRenderer(renderer), renderer, paintInfo, rect, platformFocusRingColor(renderer.styleColorOptions()), switchCornerRadiusFraction);
+    return renderThemePaintSwitch(extractControlStyleStatesForRenderer(renderer), renderer, paintInfo, rect, platformFocusRingColor(renderer.styleColorOptions(StyleColorOptionsPurpose::Rendering)), switchCornerRadiusFraction);
 }
 
 void RenderThemeCocoa::paintPlatformResizer(const RenderLayerModelObject& renderer, GraphicsContext& context, const LayoutRect& resizerCornerRect)

@@ -29,6 +29,7 @@
 #include <WebCore/MessagePortIdentifier.h>
 #include <WebCore/MessageWithMessagePorts.h>
 #include <WebCore/ProcessIdentifier.h>
+#include <wtf/CompletionHandler.h>
 #include <wtf/HashSet.h>
 #include <wtf/RefCountedAndCanMakeWeakPtr.h>
 #include <wtf/WeakPtr.h>
@@ -50,16 +51,16 @@ public:
     const MessagePortIdentifier& port1() const LIFETIME_BOUND { return m_ports[0]; }
     const MessagePortIdentifier& port2() const LIFETIME_BOUND { return m_ports[1]; }
 
-    WEBCORE_EXPORT std::optional<ProcessIdentifier> NODELETE processForPort(const MessagePortIdentifier&);
-    WEBCORE_EXPORT bool NODELETE includesPort(const MessagePortIdentifier&);
+    NODELETE WEBCORE_EXPORT std::optional<ProcessIdentifier> processForPort(const MessagePortIdentifier&);
+    NODELETE WEBCORE_EXPORT bool includesPort(const MessagePortIdentifier&);
     void entanglePortWithProcess(const MessagePortIdentifier&, ProcessIdentifier);
     void disentanglePort(const MessagePortIdentifier&);
     void closePort(const MessagePortIdentifier&, MessagePortStatus);
-    bool postMessageToRemote(MessageWithMessagePorts&&, const MessagePortIdentifier& remoteTarget);
+    bool postMessageToRemote(MessageWithMessagePorts&&, const MessagePortIdentifier& remoteTarget, CompletionHandlerCallingScope&& blobURLsInFlight);
 
     void takeAllMessagesForPort(const MessagePortIdentifier&, CompletionHandler<void(Vector<MessageWithMessagePorts>&&, CompletionHandler<void()>&&)>&&);
 
-    WEBCORE_EXPORT bool NODELETE hasAnyMessagesPendingOrInFlight() const;
+    NODELETE WEBCORE_EXPORT bool hasAnyMessagesPendingOrInFlight() const;
 
     uint64_t beingTransferredCount();
 
@@ -70,11 +71,13 @@ public:
 private:
     MessagePortChannel(MessagePortChannelRegistry&, const MessagePortIdentifier& port1, const MessagePortIdentifier& port2);
 
+    using PendingMessage = std::pair<MessageWithMessagePorts, CompletionHandlerCallingScope>;
+
     std::array<MessagePortIdentifier, 2> m_ports;
     std::array<MessagePortStatus, 2> m_status { MessagePortStatus::Open, MessagePortStatus::Open };
     std::array<std::optional<ProcessIdentifier>, 2> m_processes;
     std::array<RefPtr<MessagePortChannel>, 2> m_entangledToProcessProtectors;
-    std::array<Vector<MessageWithMessagePorts>, 2> m_pendingMessages;
+    std::array<Vector<PendingMessage>, 2> m_pendingMessages;
     std::array<HashSet<Ref<MessagePortChannel>>, 2> m_pendingMessagePortTransfers;
     std::array<RefPtr<MessagePortChannel>, 2> m_pendingMessageProtectors;
     uint64_t m_messageBatchesInFlight { 0 };

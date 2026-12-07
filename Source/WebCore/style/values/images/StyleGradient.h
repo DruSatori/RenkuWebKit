@@ -29,6 +29,7 @@
 
 #include <WebCore/CSSGradient.h>
 #include <WebCore/StyleColor.h>
+#include <WebCore/StyleGradientColorInterpolationMethod.h>
 #include <WebCore/StylePosition.h>
 #include <WebCore/StylePrimitiveNumericTypes.h>
 
@@ -47,12 +48,6 @@ using Vertical                     = CSS::Vertical;
 
 using RadialGradientExtent         = CSS::RadialGradientExtent;
 using PrefixedRadialGradientExtent = CSS::PrefixedRadialGradientExtent;
-
-// MARK: - Gradient Color Interpolation Definitions.
-
-using GradientColorInterpolationMethod = CSS::GradientColorInterpolationMethod;
-
-template<> inline constexpr bool TreatAsNonConverting<GradientColorInterpolationMethod> = true;
 
 // MARK: - Gradient Color Stop Definitions.
 
@@ -369,29 +364,32 @@ DEFINE_TYPE_MAPPING(CSS::ConicGradient, ConicGradient)
 
 using Gradient = Variant<
     // Linear
-    FunctionNotation<CSSValueLinearGradient, LinearGradient>,
-    FunctionNotation<CSSValueRepeatingLinearGradient, LinearGradient>,
-    FunctionNotation<CSSValueWebkitLinearGradient, PrefixedLinearGradient>,
-    FunctionNotation<CSSValueWebkitRepeatingLinearGradient, PrefixedLinearGradient>,
-    FunctionNotation<CSSValueWebkitGradient, DeprecatedLinearGradient>,
+    FunctionNotation<CSSValueID::LinearGradient, LinearGradient>,
+    FunctionNotation<CSSValueID::RepeatingLinearGradient, LinearGradient>,
+    FunctionNotation<CSSValueID::WebkitLinearGradient, PrefixedLinearGradient>,
+    FunctionNotation<CSSValueID::WebkitRepeatingLinearGradient, PrefixedLinearGradient>,
+    FunctionNotation<CSSValueID::WebkitGradient, DeprecatedLinearGradient>,
 
     // Radial
-    FunctionNotation<CSSValueRadialGradient, RadialGradient>,
-    FunctionNotation<CSSValueRepeatingRadialGradient, RadialGradient>,
-    FunctionNotation<CSSValueWebkitRadialGradient, PrefixedRadialGradient>,
-    FunctionNotation<CSSValueWebkitRepeatingRadialGradient, PrefixedRadialGradient>,
-    FunctionNotation<CSSValueWebkitGradient, DeprecatedRadialGradient>,
+    FunctionNotation<CSSValueID::RadialGradient, RadialGradient>,
+    FunctionNotation<CSSValueID::RepeatingRadialGradient, RadialGradient>,
+    FunctionNotation<CSSValueID::WebkitRadialGradient, PrefixedRadialGradient>,
+    FunctionNotation<CSSValueID::WebkitRepeatingRadialGradient, PrefixedRadialGradient>,
+    FunctionNotation<CSSValueID::WebkitGradient, DeprecatedRadialGradient>,
 
     // Conic
-    FunctionNotation<CSSValueConicGradient, ConicGradient>,
-    FunctionNotation<CSSValueRepeatingConicGradient, ConicGradient>
+    FunctionNotation<CSSValueID::ConicGradient, ConicGradient>,
+    FunctionNotation<CSSValueID::RepeatingConicGradient, ConicGradient>
 >;
 
 // Creates a platform gradient from the style representation.
-Ref<WebCore::Gradient> createPlatformGradient(const Gradient&, const FloatSize&, const Style::ComputedStyle&);
+Ref<const WebCore::Gradient> createPlatformGradient(const Gradient&, const FloatSize&, const Style::ComputedStyle&);
 
 // Returns whether it caching based on the gradient's stops is allowed.
 WEBCORE_EXPORT bool stopsAreCacheable(const Gradient&);
+
+// Returns whether any of the gradient's stops depend on currentColor.
+bool containsCurrentColor(const Gradient&);
 
 // Returns whether the gradient is opaque.
 bool isOpaque(const Gradient&, const Style::ComputedStyle&);

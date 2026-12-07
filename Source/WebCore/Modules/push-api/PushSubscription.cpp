@@ -35,6 +35,7 @@
 #include "ScriptExecutionContext.h"
 #include "ServiceWorkerContainer.h"
 #include <JavaScriptCore/ArrayBuffer.h>
+#include <wtf/Borrow.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/text/Base64.h>
 
@@ -96,7 +97,7 @@ ExceptionOr<RefPtr<JSC::ArrayBuffer>> PushSubscription::getKey(PushEncryptionKey
         }
     }();
 
-    auto buffer = ArrayBuffer::tryCreate(source);
+    auto buffer = ArrayBuffer::tryCreate(borrow(source)->span());
     if (!buffer)
         return Exception { ExceptionCode::OutOfMemoryError };
     return buffer;
@@ -104,13 +105,13 @@ ExceptionOr<RefPtr<JSC::ArrayBuffer>> PushSubscription::getKey(PushEncryptionKey
 
 void PushSubscription::unsubscribe(ScriptExecutionContext& scriptExecutionContext, DOMPromiseDeferred<IDLBoolean>&& promise)
 {
-    scriptExecutionContext.eventLoop().queueTask(TaskSource::Networking, [this, protectedThis = Ref { *this }, pushSubscriptionIdentifier = m_data.identifier, promise = WTF::move(promise)]() mutable {
+    protect(scriptExecutionContext.eventLoop())->queueTask(TaskSource::Networking, [this, protectedThis = Ref { *this }, pushSubscriptionIdentifier = m_data.identifier, promise = WTF::move(promise)]() mutable {
         if (!m_pushSubscriptionOwner) {
             promise.resolve(false);
             return;
         }
 
-        protect(m_pushSubscriptionOwner)->unsubscribeFromPushService(pushSubscriptionIdentifier, WTF::move(promise));
+        m_pushSubscriptionOwner->unsubscribeFromPushService(pushSubscriptionIdentifier, WTF::move(promise));
     });
 }
 
@@ -120,8 +121,8 @@ PushSubscriptionJSON PushSubscription::toJSON() const
         endpoint(),
         expirationTime(),
         Vector<KeyValuePair<String, String>> {
-            { "p256dh"_s, base64URLEncodeToString(clientECDHPublicKey()) },
-            { "auth"_s, base64URLEncodeToString(sharedAuthenticationSecret()) }
+            { "p256dh"_s, base64URLEncodeToString(borrow(clientECDHPublicKey())->span()) },
+            { "auth"_s, base64URLEncodeToString(borrow(sharedAuthenticationSecret())->span()) }
         }
     };
 }

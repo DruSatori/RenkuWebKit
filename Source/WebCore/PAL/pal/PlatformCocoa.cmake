@@ -20,6 +20,7 @@ list(APPEND PAL_PUBLIC_HEADERS
     cocoa/AVKitSoftLink.h
     cocoa/AccessibilitySoftLink.h
     cocoa/AppSSOSoftLink.h
+    cocoa/CompositorServicesSoftLink.h
     cocoa/ContactsSoftLink.h
     cocoa/CoreMLSoftLink.h
     cocoa/CoreMaterialSoftLink.h
@@ -32,15 +33,18 @@ list(APPEND PAL_PUBLIC_HEADERS
     cocoa/MediaToolboxSoftLink.h
     cocoa/NaturalLanguageSoftLink.h
     cocoa/OpenGLSoftLinkCocoa.h
+    cocoa/PDFKitSoftLink.h
     cocoa/PassKitSoftLink.h
     cocoa/QuartzCoreSoftLink.h
     cocoa/RevealSoftLink.h
+    cocoa/SPIConstants.h
     cocoa/ScreenTimeSoftLink.h
     cocoa/SpeechSoftLink.h
     cocoa/TranslationUIServicesSoftLink.h
     cocoa/UsageTrackingSoftLink.h
     cocoa/VisionKitCoreSoftLink.h
     cocoa/VisionSoftLink.h
+    cocoa/WebContentAnalysisSoftLink.h
     cocoa/WebContentRestrictionsSoftLink.h
     cocoa/WebPrivacySoftLink.h
     cocoa/WritingToolsUISoftLink.h
@@ -78,6 +82,7 @@ list(APPEND PAL_PUBLIC_HEADERS
     spi/cg/CoreGraphicsSPI.h
     spi/cg/ImageIOSPI.h
 
+    spi/cocoa/ARKitSPI.h
     spi/cocoa/AVAssetWriterSPI.h
     spi/cocoa/AVFoundationSPI.h
     spi/cocoa/AVKitSPI.h
@@ -89,12 +94,15 @@ list(APPEND PAL_PUBLIC_HEADERS
     spi/cocoa/AudioToolboxSPI.h
     spi/cocoa/AuthKitSPI.h
     spi/cocoa/CommonCryptoSPI.h
+    spi/cocoa/CompositorServicesSPI.h
     spi/cocoa/ContactsSPI.h
     spi/cocoa/CoreCryptoSPI.h
     spi/cocoa/CoreMaterialSPI.h
+    spi/cocoa/CoreMotionSPI.h
     spi/cocoa/CoreServicesSPI.h
     spi/cocoa/CoreTelephonySPI.h
     spi/cocoa/CryptoKitPrivateSPI.h
+    spi/cocoa/DataDetectorsCoreDFASPI.h
     spi/cocoa/DataDetectorsCoreSPI.h
     spi/cocoa/FeatureFlagsSPI.h
     spi/cocoa/FilePortSPI.h
@@ -113,10 +121,8 @@ list(APPEND PAL_PUBLIC_HEADERS
     spi/cocoa/NSCalendarDateSPI.h
     spi/cocoa/NSExtensionSPI.h
     spi/cocoa/NSFileManagerSPI.h
-    spi/cocoa/NSFileSizeFormatterSPI.h
     spi/cocoa/NSKeyedUnarchiverSPI.h
     spi/cocoa/NSProgressSPI.h
-    spi/cocoa/NSStringSPI.h
     spi/cocoa/NSTouchBarSPI.h
     spi/cocoa/NSURLConnectionSPI.h
     spi/cocoa/NSURLDownloadSPI.h
@@ -155,44 +161,11 @@ list(APPEND PAL_PUBLIC_HEADERS
 
     spi/mac/CoreUISPI.h
     spi/mac/DataDetectorsSPI.h
-    spi/mac/IOKitSPIMac.h
-    spi/mac/MediaRemoteSPI.h
-    spi/mac/PowerLogSPI.h
-    spi/mac/QuickLookMacSPI.h
-
-    system/cocoa/RegexHelper.h
-    system/cocoa/SleepDisablerCocoa.h
-
-    system/ios/UserInterfaceIdiom.h
-
-    system/mac/DefaultSearchProvider.h
-    system/mac/PopupMenu.h
-    system/mac/SystemSleepListenerMac.h
-    system/mac/WebPanel.h
-)
-
-list(APPEND PAL_UNIFIED_SOURCE_LIST_FILES
-    "SourcesCocoa.txt"
-)
-
-list(APPEND PAL_PRIVATE_INCLUDE_DIRECTORIES
-    "${CMAKE_SOURCE_DIR}/Source/ThirdParty/libwebrtc/Source"
-    "${PAL_DIR}/pal/avfoundation"
-    "${PAL_DIR}/pal/cf"
-    "${PAL_DIR}/pal/cocoa"
-    "${PAL_DIR}/pal/spi/cf"
-    "${PAL_DIR}/pal/spi/cg"
-    "${PAL_DIR}/pal/spi/cocoa"
-    "${PAL_DIR}/pal/spi/mac"
-)
-
-
-if (WEBKIT_SDK_IS_MACOS)
-
-list(APPEND PAL_PUBLIC_HEADERS
     spi/mac/HIServicesSPI.h
     spi/mac/HIToolboxSPI.h
+    spi/mac/IOKitSPIMac.h
     spi/mac/LookupSPI.h
+    spi/mac/MediaRemoteSPI.h
     spi/mac/NSAppearanceSPI.h
     spi/mac/NSApplicationSPI.h
     spi/mac/NSCellSPI.h
@@ -224,16 +197,47 @@ list(APPEND PAL_PUBLIC_HEADERS
     spi/mac/NSViewSPI.h
     spi/mac/NSWindowSPI.h
     spi/mac/PIPSPI.h
+    spi/mac/PowerLogSPI.h
     spi/mac/QuarantineSPI.h
+    spi/mac/QuickLookMacSPI.h
     spi/mac/TelephonyUtilitiesSPI.h
 
+    system/cocoa/RegexHelper.h
+    system/cocoa/SleepDisablerCocoa.h
+
+    system/ios/UserInterfaceIdiom.h
+
+    system/mac/DefaultSearchProvider.h
+    system/mac/PopupMenu.h
+    system/mac/SystemSleepListenerMac.h
+    system/mac/WebPanel.h
 )
+
+list(APPEND PAL_UNIFIED_SOURCE_LIST_FILES
+    "SourcesCocoa.txt"
+)
+
+list(APPEND PAL_PRIVATE_INCLUDE_DIRECTORIES
+    "${CMAKE_SOURCE_DIR}/Source/ThirdParty/libwebrtc/Source"
+    "${PAL_DIR}/pal/avfoundation"
+    "${PAL_DIR}/pal/cf"
+    "${PAL_DIR}/pal/cocoa"
+    "${PAL_DIR}/pal/spi/cf"
+    "${PAL_DIR}/pal/spi/cg"
+    "${PAL_DIR}/pal/spi/cocoa"
+    "${PAL_DIR}/pal/spi/mac"
+)
+
+
+if (WEBKIT_SDK_IS_MACOS)
 
 list(APPEND PAL_UNIFIED_SOURCE_LIST_FILES
     "SourcesMac.txt"
 )
 
-else ()
+endif ()
+
+if (WEBKIT_SDK_IS_IOS_FAMILY)
 
 
 list(APPEND PAL_PUBLIC_HEADERS

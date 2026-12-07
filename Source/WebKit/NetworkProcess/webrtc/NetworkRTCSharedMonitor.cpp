@@ -55,7 +55,7 @@ void NetworkRTCSharedMonitor::addListener(NetworkRTCMonitor& monitor)
     if (m_didReceiveResults)
         monitor.onNetworksChanged(m_networkList, m_ipv4, m_ipv6);
 
-    bool shouldStart = m_observers.isEmptyIgnoringNullReferences();
+    bool shouldStart = m_observers.computeIsEmpty();
     m_observers.add(monitor);
 
     RELEASE_LOG(WebRTC, "NetworkRTCSharedMonitor::addListener shouldStart=%d didReceiveResults=%d listener=%p", shouldStart, m_didReceiveResults, &monitor);
@@ -78,7 +78,7 @@ void NetworkRTCSharedMonitor::removeListener(NetworkRTCMonitor& monitor)
 {
     m_observers.remove(monitor);
 
-    bool shouldStop = m_observers.isEmptyIgnoringNullReferences();
+    bool shouldStop = m_observers.computeIsEmpty();
 
     RELEASE_LOG(WebRTC, "NetworkRTCSharedMonitor::removeListener shouldStop=%d listener=%p", shouldStop, &monitor);
 
@@ -108,18 +108,17 @@ void NetworkRTCSharedMonitor::updateNetworks()
     auto aggregator = IPAddressCallbackAggregator::create([] (auto&& ipv4, auto&& ipv6, auto&& networkList) mutable {
         NetworkRTCSharedMonitor::singleton().onGatheredNetworks(WTF::move(ipv4), WTF::move(ipv6), WTF::move(networkList));
     });
-    Ref protectedQueue = m_queue;
-    protectedQueue->dispatch([aggregator] {
+    m_queue->dispatch([aggregator] {
         bool useIPv4 = true;
         if (auto address = NetworkRTCMonitor::getDefaultIPAddress(useIPv4))
             aggregator->setIPv4(WTF::move(*address));
     });
-    protectedQueue->dispatch([aggregator] {
+    m_queue->dispatch([aggregator] {
         bool useIPv4 = false;
         if (auto address = NetworkRTCMonitor::getDefaultIPAddress(useIPv4))
             aggregator->setIPv6(WTF::move(*address));
     });
-    protectedQueue->dispatch([aggregator] {
+    m_queue->dispatch([aggregator] {
         aggregator->setNetworkMap(NetworkRTCMonitor::gatherNetworkMap());
     });
 }

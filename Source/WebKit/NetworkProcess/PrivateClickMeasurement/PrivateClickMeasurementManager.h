@@ -57,9 +57,10 @@ public:
     void clearForRegistrableDomain(RegistrableDomain&&, CompletionHandler<void()>&&) final;
     void migratePrivateClickMeasurementFromLegacyStorage(PrivateClickMeasurement&&, PrivateClickMeasurementAttributionType) final;
     void setDebugModeIsEnabled(bool) final;
+    void setPrivateRelayEnforcementIsEnabled(bool) final;
     void firePendingAttributionRequests();
 
-    void toStringForTesting(CompletionHandler<void(String)>&&) const final;
+    void toStringForTesting(CompletionHandler<void(String&&)>&&) const final;
     void setOverrideTimerForTesting(bool value) final { m_isRunningTest = value; }
     void setTokenPublicKeyURLForTesting(URL&&) final;
     void setTokenSignatureURLForTesting(URL&&) final;
@@ -76,8 +77,8 @@ public:
 private:
     PrivateClickMeasurementManager(UniqueRef<PCM::Client>&&, const String& storageDirectory, const ApplicationBundleIdentifiersOrAuditToken&);
 
-    PCM::Store& store();
-    const PCM::Store& store() const;
+    PCM::Store& store() LIFETIME_BOUND;
+    const PCM::Store& store() const LIFETIME_BOUND;
     void initializeStore() const;
     void startTimer(Seconds);
     void getTokenPublicKey(PrivateClickMeasurement&&, WebCore::PCM::AttributionReportEndpoint, PrivateClickMeasurement::PcmDataCarried, Function<void(PrivateClickMeasurement&& attribution, const String& publicKeyBase64URL)>&&);
@@ -94,6 +95,7 @@ private:
     void clearExpired();
     bool featureEnabled() const;
     bool debugModeEnabled() const;
+    bool shouldBypassPrivateRelay() const;
     Seconds randomlyBetweenFifteenAndThirtyMinutes() const;
 
     RunLoop::Timer m_firePendingAttributionRequestsTimer;

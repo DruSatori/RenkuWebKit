@@ -22,12 +22,14 @@
 
 enum class WebCore::LockHistory : bool;
 enum class WebCore::LockBackForwardList : bool;
+enum class WebCore::ReplaceIfNotCompletelyLoaded : bool;
 
 [RValue] struct WebKit::LoadParameters {
     WebCore::PublicSuffix publicSuffix;
     std::optional<WebCore::NavigationIdentifier> navigationID;
     std::optional<WebCore::FrameIdentifier> frameIdentifier;
     [EncodeRequestBody] WebCore::ResourceRequest request;
+    WebCore::ResourceResponse redirectResponseForInspector;
     WebKit::SandboxExtensionHandle sandboxExtensionHandle;
     RefPtr<WebCore::SharedBuffer> data;
 
@@ -43,9 +45,12 @@ enum class WebCore::LockBackForwardList : bool;
     WebKit::UserData userData;
     WebCore::LockHistory lockHistory;
     WebCore::LockBackForwardList lockBackForwardList;
+    RefPtr<WebKit::FrameState> currentHistoryItemForReattach;
+    WebCore::NavigationHistoryBehavior navigationHistoryBehavior;
+    WebCore::ReplaceIfNotCompletelyLoaded replaceIfNotCompletelyLoaded;
     WebCore::SubstituteData::SessionHistoryVisibility sessionHistoryVisibility
     String clientRedirectSourceForHistory;
-    WebCore::SandboxFlags effectiveSandboxFlags;
+    std::optional<WebCore::SandboxFlags> effectiveSandboxFlags;
     WebCore::ReferrerPolicy effectiveReferrerPolicy;
     std::optional<WebCore::OwnerPermissionsPolicyData> ownerPermissionsPolicy;
     std::optional<WebKit::NavigatingToAppBoundDomain> isNavigatingToAppBoundDomain;
@@ -57,6 +62,7 @@ enum class WebCore::LockBackForwardList : bool;
     std::optional<double> dataDetectionReferenceDate;
 #endif
     bool isRequestFromClientOrUserInput;
+    bool hasCrossOriginRedirect;
     bool hadUserGesture;
     WebCore::NavigationUpgradeToHTTPSBehavior navigationUpgradeToHTTPSBehavior;
     bool isHandledByAboutSchemeHandler;
@@ -67,4 +73,6 @@ enum class WebCore::LockBackForwardList : bool;
     uint64_t requiredCookiesVersion;
     std::optional<WebCore::NavigationRequester> requester;
     std::optional<WebCore::ResourceRequest> originalRequest;
+    std::optional<WebCore::RegistrableDomain> unpartitionedStorageSite;
+    std::optional<WebCore::AgentClusterAssignment> agentClusterAssignment;
 };

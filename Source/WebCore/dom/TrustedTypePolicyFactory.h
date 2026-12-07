@@ -43,7 +43,7 @@ class ScriptExecutionContext;
 class TrustedTypePolicyFactory : public ScriptWrappable, public RefCounted<TrustedTypePolicyFactory>, public ContextDestructionObserver {
     WTF_MAKE_TZONE_ALLOCATED(TrustedTypePolicyFactory);
 public:
-    static Ref<TrustedTypePolicyFactory> create(ScriptExecutionContext&);
+    NODELETE static Ref<TrustedTypePolicyFactory> create(ScriptExecutionContext&);
     ~TrustedTypePolicyFactory();
 
     // ContextDestructionObserver.
@@ -51,9 +51,9 @@ public:
     void deref() const final { RefCounted::deref(); }
 
     ExceptionOr<Ref<TrustedTypePolicy>> createPolicy(ScriptExecutionContext&, const String& policyName, const TrustedTypePolicyOptions&);
-    bool NODELETE isHTML(JSC::JSValue) const;
-    bool NODELETE isScript(JSC::JSValue) const;
-    bool NODELETE isScriptURL(JSC::JSValue) const;
+    NODELETE bool isHTML(JSC::JSValue) const;
+    NODELETE bool isScript(JSC::JSValue) const;
+    NODELETE bool isScriptURL(JSC::JSValue) const;
     Ref<TrustedHTML> emptyHTML() const;
     Ref<TrustedScript> emptyScript() const;
 
@@ -61,7 +61,7 @@ public:
     String getPropertyType(const String& tagName, const String& property, const String& elementNamespace) const;
 
     RefPtr<TrustedTypePolicy> defaultPolicy() const { return m_defaultPolicy; }
-    TrustedTypePolicy* defaultPolicyConcurrently() const { return m_defaultPolicy.get(); }
+    TrustedTypePolicy* defaultPolicyConcurrently() const LIFETIME_BOUND { return m_defaultPolicy.get(); }
 
 private:
     TrustedTypePolicyFactory(ScriptExecutionContext&);

@@ -26,6 +26,7 @@
 #import "config.h"
 #import "SearchPopupMenuCocoa.h"
 
+#import <wtf/cocoa/TypeCastsCocoa.h>
 #import <wtf/cocoa/VectorCocoa.h>
 
 namespace WebCore {
@@ -35,7 +36,7 @@ static NSString * const itemsKey = @"items";
 static NSString * const searchesKey = @"searches";
 static NSString * const searchStringKey = @"searchString";
 
-static NSString *searchFieldRecentSearchesPlistPath(NSString *baseDirectory)
+static RetainPtr<NSString> searchFieldRecentSearchesPlistPath(NSString *baseDirectory)
 {
     return [baseDirectory stringByAppendingPathComponent:@"RecentSearches.plist"];
 }
@@ -129,11 +130,11 @@ void saveRecentSearchesToFile(const String& name, const Vector<RecentSearch>& se
 
     RetainPtr nsDirectory = directory.createNSString();
     RetainPtr<NSDictionary> recentSearchesPlist = readSearchFieldRecentSearchesPlist(nsDirectory.get());
-    RetainPtr<NSMutableDictionary> itemsDictionary = [recentSearchesPlist objectForKey:itemsKey];
+    RetainPtr itemsDictionary = dynamic_objc_cast<NSMutableDictionary>([recentSearchesPlist objectForKey:itemsKey]);
 
     // The NSMutableDictionary method we use to read the property list guarantees we get only
     // mutable containers, but it does not guarantee the file has a dictionary as expected.
-    if (![itemsDictionary isKindOfClass:[NSDictionary class]]) {
+    if (!itemsDictionary) {
         itemsDictionary = adoptNS([[NSMutableDictionary alloc] init]);
         recentSearchesPlist = adoptNS([[NSDictionary alloc] initWithObjectsAndKeys:itemsDictionary.get(), itemsKey, nil]);
     }
@@ -142,7 +143,7 @@ void saveRecentSearchesToFile(const String& name, const Vector<RecentSearch>& se
         [itemsDictionary removeObjectForKey:name.createNSString().get()];
     else {
         auto items = createNSArray(searchItems, [] (auto& item) {
-            return adoptNS([[NSDictionary alloc] initWithObjectsAndKeys:item.string.createNSString().get(), searchStringKey, toNSDateFromSystemClock(item.time), dateKey, nil]);
+            return adoptNS([[NSDictionary alloc] initWithObjectsAndKeys:item.string.createNSString().get(), searchStringKey, protect(toNSDateFromSystemClock(item.time)).get(), dateKey, nil]);
         });
         [itemsDictionary setObject:adoptNS([[NSDictionary alloc] initWithObjectsAndKeys:items.get(), searchesKey, nil]).get() forKey:name.createNSString().get()];
     }

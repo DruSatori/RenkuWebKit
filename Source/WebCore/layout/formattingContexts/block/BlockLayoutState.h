@@ -30,8 +30,7 @@
 #include <WebCore/StyleTextBoxEdge.h>
 #include <algorithm>
 
-namespace WebCore {
-namespace Layout {
+namespace WebCore::Layout {
 
 class BlockFormattingContext;
 
@@ -42,6 +41,8 @@ public:
         size_t maximumLines { 0 };
         bool shouldDiscardOverflow { false };
         bool isLegacy { true };
+        bool isStableTextWrap { false };
+        bool shouldTrimEndAtClampPoint { false };
     };
     enum class TextBoxTrimSide : bool {
         Start,
@@ -127,5 +128,4 @@ inline BlockLayoutState::BlockLayoutState(PlacedFloats& placedFloats, MarginStat
 {
 }
 
-}
 }

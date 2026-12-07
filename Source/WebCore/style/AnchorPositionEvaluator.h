@@ -56,7 +56,7 @@ class RenderLayerModelObject;
 class RenderElement;
 class RenderView;
 
-enum CSSPropertyID : uint16_t;
+enum class CSSPropertyID : uint16_t;
 
 namespace Style {
 class ComputedStyle;
@@ -83,9 +83,9 @@ public:
 class AnchorScrollAdjuster {
 public:
     AnchorScrollAdjuster(RenderBox& anchored, const RenderBoxModelObject& defaultAnchor);
-    RenderBox* NODELETE anchored() const;
+    NODELETE RenderBox* anchored() const;
 
-    inline bool NODELETE isEmpty() const;
+    NODELETE inline bool isEmpty() const;
     bool mayNeedAdjustment() const { return m_needsXAdjustment | m_needsYAdjustment; }
     bool mayNeedXAdjustment() const { return m_needsXAdjustment; }
     bool mayNeedYAdjustment() const { return m_needsYAdjustment; }
@@ -101,7 +101,7 @@ public:
     inline void addStickySnapshot(const RenderBoxModelObject& sticky);
 
     enum Diff : uint8_t { New, SnapshotsDiffer, SnapshotsMatch };
-    bool NODELETE recaptureDiffers(const AnchorScrollAdjuster&) const; // Snapshot differences can require invalidation.
+    NODELETE bool recaptureDiffers(const AnchorScrollAdjuster&) const; // Snapshot differences can require invalidation.
     void removeMatchingSnapshots(const AnchorScrollAdjuster&);
 
     void setFallbackLimits(const RenderBox& anchored);
@@ -190,7 +190,7 @@ struct AnchorPositionedToAnchorEntry {
     WTF_MAKE_STRUCT_TZONE_ALLOCATED(AnchorPositionedToAnchorEntry);
 };
 
-using AnchorPositionedToAnchorMap = HashMap<WeakStyleable, AnchorPositionedToAnchorEntry>;
+using AnchorPositionedToAnchorMap = SingleThreadWeakHashMap<const RenderElement, AnchorPositionedToAnchorEntry>;
 using AnchorToAnchorPositionedMap = SingleThreadWeakHashMap<const RenderBoxModelObject, Vector<Ref<Element>>>;
 
 class AnchorPositionEvaluator {
@@ -211,9 +211,9 @@ public:
 
     static AnchorToAnchorPositionedMap makeAnchorPositionedForAnchorMap(AnchorPositionedToAnchorMap&);
 
-    static bool NODELETE isAnchorPositioned(const Style::ComputedStyle&);
-    static bool NODELETE isStyleTimeAnchorPositioned(const Style::ComputedStyle&);
-    static bool NODELETE isLayoutTimeAnchorPositioned(const Style::ComputedStyle&);
+    NODELETE static bool isAnchorPositioned(const Style::ComputedStyle&);
+    NODELETE static bool isStyleTimeAnchorPositioned(const Style::ComputedStyle&);
+    NODELETE static bool isLayoutTimeAnchorPositioned(const Style::ComputedStyle&);
 
     static CSSPropertyID resolvePositionTryFallbackProperty(CSSPropertyID, WritingMode, const BuilderPositionTryFallback&);
     static CSSValueID resolvePositionTryFallbackValueForSelfPosition(CSSPropertyID, CSSValueID, WritingMode, const BuilderPositionTryFallback&);

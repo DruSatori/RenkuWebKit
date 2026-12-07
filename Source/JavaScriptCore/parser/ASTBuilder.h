@@ -70,8 +70,6 @@ class ASTBuilder {
             , m_initAssignments(initAssignments)
             , m_op(op)
         {
-            ASSERT(m_divot.offset >= m_divot.lineStartOffset);
-            ASSERT(m_start.offset >= m_start.lineStartOffset);
         }
         ExpressionNode* m_node;
         JSTextPosition m_start;
@@ -138,7 +136,6 @@ public:
     JSC::SourceElements* createSourceElements() { return new (m_parserArena) JSC::SourceElements(); }
 
     int features() const { return m_scope.m_features; }
-    int numConstants() const { return m_scope.m_numConstants; }
 
     ExpressionNode* makeAssignNode(const JSTokenLocation&, ExpressionNode* left, Operator, ExpressionNode* right, bool leftHasAssignments, bool rightHasAssignments, const JSTextPosition& start, const JSTextPosition& divot, const JSTextPosition& end);
     ExpressionNode* makePrefixNode(const JSTokenLocation&, ExpressionNode*, Operator, const JSTextPosition& start, const JSTextPosition& divot, const JSTextPosition& end);
@@ -168,10 +165,16 @@ public:
 
         return new (m_parserArena) LogicalNotNode(location, expr);
     }
-    ExpressionNode* createUnaryPlus(const JSTokenLocation& location, ExpressionNode* expr) { return new (m_parserArena) UnaryPlusNode(location, expr); }
+    ExpressionNode* createUnaryPlus(const JSTokenLocation& location, ExpressionNode* expr)
+    {
+        // Unary plus is ToNumber, which is the identity for Number. For anything else, it is observable.
+        if (expr->resultDescriptor().definitelyIsNumber())
+            return expr;
+
+        return new (m_parserArena) UnaryPlusNode(location, expr);
+    }
     ExpressionNode* createVoid(const JSTokenLocation& location, ExpressionNode* expr)
     {
-        incConstants();
         return new (m_parserArena) VoidNode(location, expr);
     }
     ExpressionNode* createThisExpr(const JSTokenLocation& location)
@@ -195,76 +198,75 @@ public:
         return new (m_parserArena) NewTargetNode(location);
     }
     ExpressionNode* createImportMetaExpr(const JSTokenLocation& location, ExpressionNode* expr) { return new (m_parserArena) ImportMetaNode(location, expr); }
+    void setIsParenthesized(ExpressionNode* expr) { expr->setIsParenthesized(); }
     bool isMetaProperty(ExpressionNode* node) { return node->isMetaProperty(); }
     bool isNewTarget(ExpressionNode* node) { return node->isNewTarget(); }
     bool isImportMeta(ExpressionNode* node) { return node->isImportMeta(); }
-    ExpressionNode* createResolve(const JSTokenLocation& location, const Identifier& ident, const JSTextPosition& start, const JSTextPosition& end, const bool needToCheckUsesArguments = true)
+    ExpressionNode* createResolve(const JSTokenLocation& location, UniquedStringImpl* uid, const JSTextPosition& start, const JSTextPosition& end, const bool needToCheckUsesArguments = true)
     {
-        if (needToCheckUsesArguments && m_vm.propertyNames->arguments == ident)
+        if (needToCheckUsesArguments && uid == Identifiers::argumentsAtom().impl())
             usesArguments();
 
-        if (ident.isSymbol()) {
-            auto entry = m_vm.bytecodeIntrinsicRegistry().lookup(ident);
+        if (uid->isSymbol()) {
+            SUPPRESS_UNCOUNTED_ARG auto entry = m_vm.bytecodeIntrinsicRegistry().lookup(uid);
             if (entry)
-                return new (m_parserArena) BytecodeIntrinsicNode(BytecodeIntrinsicNode::Type::Constant, location, entry.value(), ident, nullptr, start, start, end);
+                return new (m_parserArena) BytecodeIntrinsicNode(BytecodeIntrinsicNode::Type::Constant, location, entry.value(), uid, nullptr, start, start, end);
         }
 
-        return new (m_parserArena) ResolveNode(location, ident, start);
+        return new (m_parserArena) ResolveNode(location, uid, start);
     }
-    ExpressionNode* createPrivateIdentifierNode(const JSTokenLocation& location, const Identifier& ident)
+    ExpressionNode* createPrivateIdentifierNode(const JSTokenLocation& location, UniquedStringImpl* uid)
     {
-        return new (m_parserArena) PrivateIdentifierNode(location, ident);
+        return new (m_parserArena) PrivateIdentifierNode(location, uid);
     }
     ExpressionNode* createObjectLiteral(const JSTokenLocation& location) { return new (m_parserArena) ObjectLiteralNode(location); }
     ExpressionNode* createObjectLiteral(const JSTokenLocation& location, PropertyListNode* properties) { return new (m_parserArena) ObjectLiteralNode(location, properties); }
 
     ExpressionNode* createArray(const JSTokenLocation& location, int elisions)
     {
-        if (elisions)
-            incConstants();
         return new (m_parserArena) ArrayNode(location, elisions);
     }
 
     ExpressionNode* createArray(const JSTokenLocation& location, ElementNode* elems) { return new (m_parserArena) ArrayNode(location, elems); }
+    ExpressionNode* createConstantArray(const JSTokenLocation& location, std::span<const JSValue> values, std::span<const unsigned> int32DoubleLiteralIndices, IndexingType indexingType)
+    {
+        return new (m_parserArena) ArrayNode(location, new (m_parserArena) ConstantArrayElements(values, int32DoubleLiteralIndices, indexingType));
+    }
+    ExpressionNode* createConstantArrayElement(const JSTokenLocation& location, JSValue value, SourceCodeRepresentation representation)
+    {
+        return ConstantArrayElements::createNode(m_parserArena, location, value, representation);
+    }
     ExpressionNode* createArray(const JSTokenLocation& location, int elisions, ElementNode* elems)
     {
-        if (elisions)
-            incConstants();
         return new (m_parserArena) ArrayNode(location, elisions, elems);
     }
     ExpressionNode* createDoubleExpr(const JSTokenLocation& location, double d)
     {
-        incConstants();
         return new (m_parserArena) DoubleNode(location, d);
     }
     ExpressionNode* createIntegerExpr(const JSTokenLocation& location, double d)
     {
-        incConstants();
         return new (m_parserArena) IntegerNode(location, d);
     }
-    
-    ExpressionNode* createBigInt(const JSTokenLocation& location, const Identifier* bigInt, uint8_t radix)
+
+    ExpressionNode* createBigInt(const JSTokenLocation& location, UniquedStringImpl* bigInt, uint8_t radix)
     {
-        incConstants();
-        return new (m_parserArena) BigIntNode(location, *bigInt, radix);
+        return new (m_parserArena) BigIntNode(location, bigInt, radix);
     }
 
-    ExpressionNode* createString(const JSTokenLocation& location, const Identifier* string)
+    ExpressionNode* createString(const JSTokenLocation& location, UniquedStringImpl* string)
     {
         ASSERT(string);
-        incConstants();
-        return new (m_parserArena) StringNode(location, *string);
+        return new (m_parserArena) StringNode(location, string);
     }
 
     ExpressionNode* createBoolean(const JSTokenLocation& location, bool b)
     {
-        incConstants();
         return new (m_parserArena) BooleanNode(location, b);
     }
 
     ExpressionNode* createNull(const JSTokenLocation& location)
     {
-        incConstants();
         return new (m_parserArena) NullNode(location);
     }
 
@@ -278,12 +280,12 @@ public:
         return node;
     }
 
-    ExpressionNode* createDotAccess(const JSTokenLocation& location, ExpressionNode* base, const Identifier* property, DotType type, const JSTextPosition& start, const JSTextPosition& divot, const JSTextPosition& end)
+    ExpressionNode* createDotAccess(const JSTokenLocation& location, ExpressionNode* base, UniquedStringImpl* property, DotType type, const JSTextPosition& start, const JSTextPosition& divot, const JSTextPosition& end)
     {
         if (base->isSuperNode())
             usesSuperProperty();
-        
-        DotAccessorNode* node = new (m_parserArena) DotAccessorNode(location, base, *property, type);
+
+        DotAccessorNode* node = new (m_parserArena) DotAccessorNode(location, base, property, type);
         setExceptionLocation(node, start, divot, end);
         return node;
     }
@@ -302,7 +304,7 @@ public:
         return node;
     }
 
-    TemplateStringNode* createTemplateString(const JSTokenLocation& location, const Identifier* cooked, const Identifier* raw)
+    TemplateStringNode* createTemplateString(const JSTokenLocation& location, UniquedStringImpl* cooked, UniquedStringImpl* raw)
     {
         return new (m_parserArena) TemplateStringNode(location, cooked, raw);
     }
@@ -345,12 +347,12 @@ public:
         return node;
     }
 
-    ExpressionNode* createRegExp(const JSTokenLocation& location, const Identifier& pattern, const Identifier& flags, const JSTextPosition& start, bool skipSyntaxCheck)
+    ExpressionNode* createRegExp(const JSTokenLocation& location, UniquedStringImpl* pattern, UniquedStringImpl* flags, const JSTextPosition& start, bool skipSyntaxCheck)
     {
-        if (!skipSyntaxCheck && Yarr::hasError(Yarr::checkSyntax(pattern.string(), flags.string())))
+        if (!skipSyntaxCheck && Yarr::hasError(Yarr::checkSyntax(StringView { pattern }, StringView { flags })))
             return nullptr;
         RegExpNode* node = new (m_parserArena) RegExpNode(location, pattern, flags);
-        int size = pattern.length() + 2; // + 2 for the two /'s
+        int size = pattern->length() + 2; // + 2 for the two /'s
         JSTextPosition end = start + size;
         setExceptionLocation(node, start, end, end);
         return node;
@@ -382,16 +384,16 @@ public:
         return new (m_parserArena) ConditionalNode(location, condition, lhs, rhs);
     }
 
-    ExpressionNode* createAssignResolve(const JSTokenLocation& location, const Identifier& ident, ExpressionNode* rhs, const JSTextPosition& start, const JSTextPosition& divot, const JSTextPosition& end, AssignmentContext assignmentContext)
+    ExpressionNode* createAssignResolve(const JSTokenLocation& location, UniquedStringImpl* uid, ExpressionNode* rhs, const JSTextPosition& start, const JSTextPosition& divot, const JSTextPosition& end, AssignmentContext assignmentContext)
     {
         if (rhs->isBaseFuncExprNode()) {
             auto metadata = static_cast<BaseFuncExprNode*>(rhs)->metadata();
-            metadata->setEcmaName(ident);
+            metadata->setEcmaName(uid);
         } else if (rhs->isClassExprNode())
-            static_cast<ClassExprNode*>(rhs)->setEcmaName(ident);
+            static_cast<ClassExprNode*>(rhs)->setEcmaName(uid);
         if (assignmentContext == AssignmentContext::AwaitUsingDeclarationStatement)
             usesAwait();
-        AssignResolveNode* node = new (m_parserArena) AssignResolveNode(location, ident, rhs, assignmentContext);
+        AssignResolveNode* node = new (m_parserArena) AssignResolveNode(location, uid, rhs, assignmentContext);
         setExceptionLocation(node, start, divot, end);
         return node;
     }
@@ -417,76 +419,76 @@ public:
         return node;
     }
 
-    DefineFieldNode* createDefineField(const JSTokenLocation& location, const Identifier& ident, ExpressionNode* initializer, DefineFieldNode::Type type)
+    DefineFieldNode* createDefineField(const JSTokenLocation& location, UniquedStringImpl* uid, ExpressionNode* initializer, DefineFieldNode::Type type)
     {
         if (initializer && type != DefineFieldNode::Type::ComputedName) {
             if (initializer->isBaseFuncExprNode())
-                static_cast<BaseFuncExprNode*>(initializer)->metadata()->setEcmaName(ident);
+                static_cast<BaseFuncExprNode*>(initializer)->metadata()->setEcmaName(uid);
             else if (initializer->isClassExprNode())
-                static_cast<ClassExprNode*>(initializer)->setEcmaName(ident);
+                static_cast<ClassExprNode*>(initializer)->setEcmaName(uid);
         }
-        return new (m_parserArena) DefineFieldNode(location, ident, initializer, type);
+        return new (m_parserArena) DefineFieldNode(location, uid, initializer, type);
     }
 
     ClassExprNode* createClassExpr(const JSTokenLocation& location, const ParserClassInfo<ASTBuilder>& classInfo, VariableEnvironment&& classHeadEnvironment, VariableEnvironment&& classEnvironment, ExpressionNode* constructor,
         ExpressionNode* parentClass, PropertyListNode* classElements, const JSTextPosition& start, const JSTextPosition& divot, const JSTextPosition& end)
     {
-        SourceCode source = m_sourceCode->subExpression(classInfo.startOffset, classInfo.endOffset, classInfo.startLine, classInfo.startColumn);
-        ClassExprNode* node = new (m_parserArena) ClassExprNode(location, *classInfo.className, source, WTF::move(classHeadEnvironment), WTF::move(classEnvironment), constructor, parentClass, classElements);
+        SourceCode source = m_sourceCode->subExpression(classInfo.startOffset, classInfo.endOffset);
+        SUPPRESS_UNCOUNTED_ARG ClassExprNode* node = new (m_parserArena) ClassExprNode(location, classInfo.className, source, WTF::move(classHeadEnvironment), WTF::move(classEnvironment), constructor, parentClass, classElements);
         setExceptionLocation(node, start, divot, end);
         return node;
     }
 
     ExpressionNode* createFunctionExpr(const JSTokenLocation& location, const ParserFunctionInfo<ASTBuilder>& functionInfo)
     {
-        FuncExprNode* result = new (m_parserArena) FuncExprNode(location, *functionInfo.name, functionInfo.body,
-            m_sourceCode->subExpression(functionInfo.startOffset, functionInfo.endOffset, functionInfo.startLine, functionInfo.parametersStartColumn));
-        functionInfo.body->setLoc(functionInfo.startLine, functionInfo.endLine, location.startOffset, location.lineStartOffset);
+        SUPPRESS_UNCOUNTED_ARG FuncExprNode* result = new (m_parserArena) FuncExprNode(location, functionInfo.name, functionInfo.body,
+            m_sourceCode->subExpression(functionInfo.startOffset, functionInfo.endOffset));
+        functionInfo.body->setStartOffset(location.startOffset);
         return result;
     }
 
-    ExpressionNode* createGeneratorFunctionBody(const JSTokenLocation& location, const ParserFunctionInfo<ASTBuilder>& functionInfo, const Identifier& name)
+    ExpressionNode* createGeneratorFunctionBody(const JSTokenLocation& location, const ParserFunctionInfo<ASTBuilder>& functionInfo, UniquedStringImpl* name)
     {
         FuncExprNode* result = static_cast<FuncExprNode*>(createFunctionExpr(location, functionInfo));
-        if (!name.isNull())
+        if (name)
             result->metadata()->setEcmaName(name);
         return result;
     }
 
-    ExpressionNode* createAsyncFunctionBody(const JSTokenLocation& location, const ParserFunctionInfo<ASTBuilder>& functionInfo, SourceParseMode parseMode, const Identifier& name)
+    ExpressionNode* createAsyncFunctionBody(const JSTokenLocation& location, const ParserFunctionInfo<ASTBuilder>& functionInfo, SourceParseMode parseMode, UniquedStringImpl* name)
     {
         if (parseMode == SourceParseMode::AsyncArrowFunctionBodyMode) {
-            SourceCode source = m_sourceCode->subExpression(functionInfo.startOffset, functionInfo.body->isArrowFunctionBodyExpression() ? functionInfo.endOffset - 1 : functionInfo.endOffset, functionInfo.startLine, functionInfo.parametersStartColumn);
-            FuncExprNode* result = new (m_parserArena) FuncExprNode(location, *functionInfo.name, functionInfo.body, source);
-            if (!name.isNull())
+            SourceCode source = m_sourceCode->subExpression(functionInfo.startOffset, functionInfo.body->isArrowFunctionBodyExpression() ? functionInfo.endOffset - 1 : functionInfo.endOffset);
+            SUPPRESS_UNCOUNTED_ARG FuncExprNode* result = new (m_parserArena) FuncExprNode(location, functionInfo.name, functionInfo.body, source);
+            if (name)
                 result->metadata()->setEcmaName(name);
-            functionInfo.body->setLoc(functionInfo.startLine, functionInfo.endLine, location.startOffset, location.lineStartOffset);
+            functionInfo.body->setStartOffset(location.startOffset);
             return result;
         }
         FuncExprNode* result =  static_cast<FuncExprNode*>(createFunctionExpr(location, functionInfo));
-        if (!name.isNull())
+        if (name)
             result->metadata()->setEcmaName(name);
         return result;
     }
 
     ExpressionNode* createMethodDefinition(const JSTokenLocation& location, const ParserFunctionInfo<ASTBuilder>& functionInfo)
     {
-        MethodDefinitionNode* result = new (m_parserArena) MethodDefinitionNode(location, *functionInfo.name, functionInfo.body,
-            m_sourceCode->subExpression(functionInfo.startOffset, functionInfo.endOffset, functionInfo.startLine, functionInfo.parametersStartColumn));
-        functionInfo.body->setLoc(functionInfo.startLine, functionInfo.endLine, location.startOffset, location.lineStartOffset);
+        SUPPRESS_UNCOUNTED_ARG MethodDefinitionNode* result = new (m_parserArena) MethodDefinitionNode(location, functionInfo.name, functionInfo.body,
+            m_sourceCode->subExpression(functionInfo.startOffset, functionInfo.endOffset));
+        functionInfo.body->setStartOffset(location.startOffset);
         return result;
     }
     
     FunctionMetadataNode* createFunctionMetadata(
         const JSTokenLocation& startLocation, const JSTokenLocation& endLocation, 
-        unsigned startColumn, unsigned endColumn, unsigned functionStart, int functionNameStart,
+        unsigned functionStart, int functionNameStart,
         int parametersStart, ImplementationVisibility implementationVisibility, LexicallyScopedFeatures lexicallyScopedFeatures,
         ConstructorKind constructorKind, SuperBinding superBinding,
         unsigned parameterCount,
         SourceParseMode mode, bool isArrowFunctionBodyExpression)
     {
         return new (m_parserArena) FunctionMetadataNode(
-            m_parserArena, startLocation, endLocation, startColumn, endColumn, functionStart,
+            m_parserArena, startLocation, endLocation, functionStart,
             functionNameStart, parametersStart, implementationVisibility,
             lexicallyScopedFeatures, constructorKind, superBinding,
             parameterCount, mode, isArrowFunctionBodyExpression);
@@ -495,9 +497,9 @@ public:
     ExpressionNode* createArrowFunctionExpr(const JSTokenLocation& location, const ParserFunctionInfo<ASTBuilder>& functionInfo)
     {
         usesArrowFunction();
-        SourceCode source = m_sourceCode->subExpression(functionInfo.startOffset, functionInfo.body->isArrowFunctionBodyExpression() ? functionInfo.endOffset - 1 : functionInfo.endOffset, functionInfo.startLine, functionInfo.parametersStartColumn);
-        ArrowFuncExprNode* result = new (m_parserArena) ArrowFuncExprNode(location, *functionInfo.name, functionInfo.body, source);
-        functionInfo.body->setLoc(functionInfo.startLine, functionInfo.endLine, location.startOffset, location.lineStartOffset);
+        SourceCode source = m_sourceCode->subExpression(functionInfo.startOffset, functionInfo.body->isArrowFunctionBodyExpression() ? functionInfo.endOffset - 1 : functionInfo.endOffset);
+        SUPPRESS_UNCOUNTED_ARG ArrowFuncExprNode* result = new (m_parserArena) ArrowFuncExprNode(location, functionInfo.name, functionInfo.body, source);
+        functionInfo.body->setStartOffset(location.startOffset);
         return result;
     }
 
@@ -507,51 +509,51 @@ public:
     ArgumentListNode* createArgumentsList(const JSTokenLocation& location, ArgumentListNode* args, ExpressionNode* arg) { return new (m_parserArena) ArgumentListNode(location, args, arg); }
 
     NEVER_INLINE PropertyNode* createGetterOrSetterProperty(const JSTokenLocation& location, PropertyNode::Type type,
-        const Identifier* name, const ParserFunctionInfo<ASTBuilder>& functionInfo, ClassElementTag tag)
+        UniquedStringImpl* name, const ParserFunctionInfo<ASTBuilder>& functionInfo, ClassElementTag tag)
     {
         ASSERT(name);
-        functionInfo.body->setLoc(functionInfo.startLine, functionInfo.endLine, location.startOffset, location.lineStartOffset);
-        functionInfo.body->setEcmaName(*name);
-        SourceCode source = m_sourceCode->subExpression(functionInfo.startOffset, functionInfo.endOffset, functionInfo.startLine, functionInfo.parametersStartColumn);
-        MethodDefinitionNode* methodDef = new (m_parserArena) MethodDefinitionNode(location, m_vm.propertyNames->nullIdentifier, functionInfo.body, source);
-        return new (m_parserArena) PropertyNode(*name, methodDef, type, SuperBinding::Needed, tag);
+        functionInfo.body->setStartOffset(location.startOffset);
+        functionInfo.body->setEcmaName(name);
+        SourceCode source = m_sourceCode->subExpression(functionInfo.startOffset, functionInfo.endOffset);
+        MethodDefinitionNode* methodDef = new (m_parserArena) MethodDefinitionNode(location, nullptr, functionInfo.body, source);
+        return new (m_parserArena) PropertyNode(name, methodDef, type, SuperBinding::Needed, tag);
     }
 
     NEVER_INLINE PropertyNode* createGetterOrSetterProperty(const JSTokenLocation& location, PropertyNode::Type type,
         ExpressionNode* name, const ParserFunctionInfo<ASTBuilder>& functionInfo, ClassElementTag tag)
     {
         ASSERT(name);
-        functionInfo.body->setLoc(functionInfo.startLine, functionInfo.endLine, location.startOffset, location.lineStartOffset);
-        SourceCode source = m_sourceCode->subExpression(functionInfo.startOffset, functionInfo.endOffset, functionInfo.startLine, functionInfo.parametersStartColumn);
-        MethodDefinitionNode* methodDef = new (m_parserArena) MethodDefinitionNode(location, m_vm.propertyNames->nullIdentifier, functionInfo.body, source);
+        functionInfo.body->setStartOffset(location.startOffset);
+        SourceCode source = m_sourceCode->subExpression(functionInfo.startOffset, functionInfo.endOffset);
+        MethodDefinitionNode* methodDef = new (m_parserArena) MethodDefinitionNode(location, nullptr, functionInfo.body, source);
         return new (m_parserArena) PropertyNode(name, methodDef, type, SuperBinding::Needed, tag);
     }
 
     NEVER_INLINE PropertyNode* createGetterOrSetterProperty(VM& vm, ParserArena& parserArena, const JSTokenLocation& location, PropertyNode::Type type,
         double name, const ParserFunctionInfo<ASTBuilder>& functionInfo, ClassElementTag tag)
     {
-        functionInfo.body->setLoc(functionInfo.startLine, functionInfo.endLine, location.startOffset, location.lineStartOffset);
-        const Identifier& ident = parserArena.identifierArena().makeNumericIdentifier(vm, name);
-        functionInfo.body->setEcmaName(ident);
-        SourceCode source = m_sourceCode->subExpression(functionInfo.startOffset, functionInfo.endOffset, functionInfo.startLine, functionInfo.parametersStartColumn);
-        MethodDefinitionNode* methodDef = new (m_parserArena) MethodDefinitionNode(location, vm.propertyNames->nullIdentifier, functionInfo.body, source);
-        return new (m_parserArena) PropertyNode(ident, methodDef, type, SuperBinding::Needed, tag);
+        functionInfo.body->setStartOffset(location.startOffset);
+        SUPPRESS_UNCOUNTED_LOCAL UniquedStringImpl* uid = parserArena.identifierArena().makeNumericIdentifier(vm, name);
+        functionInfo.body->setEcmaName(uid);
+        SourceCode source = m_sourceCode->subExpression(functionInfo.startOffset, functionInfo.endOffset);
+        MethodDefinitionNode* methodDef = new (m_parserArena) MethodDefinitionNode(location, nullptr, functionInfo.body, source);
+        return new (m_parserArena) PropertyNode(uid, methodDef, type, SuperBinding::Needed, tag);
     }
 
-    PropertyNode* createProperty(const Identifier* propertyName, PropertyNode::Type type, SuperBinding superBinding, ClassElementTag tag)
+    PropertyNode* createProperty(UniquedStringImpl* propertyName, PropertyNode::Type type, SuperBinding superBinding, ClassElementTag tag)
     {
-        return new (m_parserArena) PropertyNode(*propertyName, type, superBinding, tag);
+        return new (m_parserArena) PropertyNode(propertyName, type, superBinding, tag);
     }
-    PropertyNode* createProperty(const Identifier* propertyName, ExpressionNode* node, PropertyNode::Type type, SuperBinding superBinding, InferName inferName, ClassElementTag tag)
+    PropertyNode* createProperty(UniquedStringImpl* propertyName, ExpressionNode* node, PropertyNode::Type type, SuperBinding superBinding, InferName inferName, ClassElementTag tag)
     {
         if (inferName == InferName::Allowed) {
             if (node->isBaseFuncExprNode()) {
                 auto metadata = static_cast<BaseFuncExprNode*>(node)->metadata();
-                metadata->setEcmaName(*propertyName);
+                metadata->setEcmaName(propertyName);
             } else if (node->isClassExprNode())
-                static_cast<ClassExprNode*>(node)->setEcmaName(*propertyName);
+                static_cast<ClassExprNode*>(node)->setEcmaName(propertyName);
         }
-        return new (m_parserArena) PropertyNode(*propertyName, node, type, superBinding, tag);
+        return new (m_parserArena) PropertyNode(propertyName, node, type, superBinding, tag);
     }
     PropertyNode* createProperty(ExpressionNode* node, PropertyNode::Type type, SuperBinding superBinding, ClassElementTag tag)
     {
@@ -562,7 +564,7 @@ public:
         return new (m_parserArena) PropertyNode(parserArena.identifierArena().makeNumericIdentifier(vm, propertyName), node, type, superBinding, tag);
     }
     PropertyNode* createProperty(ExpressionNode* propertyName, ExpressionNode* node, PropertyNode::Type type, SuperBinding superBinding, ClassElementTag tag) { return new (m_parserArena) PropertyNode(propertyName, node, type, superBinding, tag); }
-    PropertyNode* createProperty(const Identifier* identifier, ExpressionNode* propertyName, ExpressionNode* node, PropertyNode::Type type, SuperBinding superBinding, ClassElementTag tag) { return new (m_parserArena) PropertyNode(*identifier, propertyName, node, type, superBinding, tag); }
+    PropertyNode* createProperty(UniquedStringImpl* identifier, ExpressionNode* propertyName, ExpressionNode* node, PropertyNode::Type type, SuperBinding superBinding, ClassElementTag tag) { return new (m_parserArena) PropertyNode(identifier, propertyName, node, type, superBinding, tag); }
     PropertyListNode* createPropertyList(const JSTokenLocation& location, PropertyNode* property) { return new (m_parserArena) PropertyListNode(location, property); }
     PropertyListNode* createPropertyList(const JSTokenLocation& location, PropertyNode* property, PropertyListNode* tail) { return new (m_parserArena) PropertyListNode(location, property, tail); }
 
@@ -593,79 +595,79 @@ public:
 
     StatementNode* createFuncDeclStatement(const JSTokenLocation& location, const ParserFunctionInfo<ASTBuilder>& functionInfo)
     {
-        FuncDeclNode* decl = new (m_parserArena) FuncDeclNode(location, *functionInfo.name, functionInfo.body,
-            m_sourceCode->subExpression(functionInfo.startOffset, functionInfo.endOffset, functionInfo.startLine, functionInfo.parametersStartColumn));
-        if (*functionInfo.name == m_vm.propertyNames->arguments)
+        SUPPRESS_UNCOUNTED_ARG FuncDeclNode* decl = new (m_parserArena) FuncDeclNode(location, functionInfo.name, functionInfo.body,
+            m_sourceCode->subExpression(functionInfo.startOffset, functionInfo.endOffset));
+        if (functionInfo.name == Identifiers::argumentsAtom().impl())
             usesArguments();
-        functionInfo.body->setLoc(functionInfo.startLine, functionInfo.endLine, location.startOffset, location.lineStartOffset);
+        functionInfo.body->setStartOffset(location.startOffset);
         return decl;
     }
 
     StatementNode* createClassDeclStatement(const JSTokenLocation& location, ClassExprNode* classExpression,
-        const JSTextPosition& classStart, const JSTextPosition& classEnd, unsigned startLine, unsigned endLine)
+        const JSTextPosition& classStart, const JSTextPosition& classEnd)
     {
-        ExpressionNode* assign = createAssignResolve(location, classExpression->name(), classExpression, classStart, classStart + 1, classEnd, AssignmentContext::DeclarationStatement);
+        SUPPRESS_UNCOUNTED_ARG ExpressionNode* assign = createAssignResolve(location, classExpression->name(), classExpression, classStart, classStart + 1, classEnd, AssignmentContext::DeclarationStatement);
         ClassDeclNode* decl = new (m_parserArena) ClassDeclNode(location, assign);
-        decl->setLoc(startLine, endLine, location.startOffset, location.lineStartOffset);
+        decl->setStartOffset(location.startOffset);
         return decl;
     }
 
-    StatementNode* createBlockStatement(const JSTokenLocation& location, JSC::SourceElements* elements, int startLine, int endLine, VariableEnvironment&& lexicalVariables, DeclarationStacks::FunctionStack&& functionStack)
+    StatementNode* createBlockStatement(const JSTokenLocation& location, JSC::SourceElements* elements, VariableEnvironment&& lexicalVariables, DeclarationStacks::FunctionStack&& functionStack)
     {
         BlockNode* block = new (m_parserArena) BlockNode(location, elements, WTF::move(lexicalVariables), WTF::move(functionStack));
-        block->setLoc(startLine, endLine, location.startOffset, location.lineStartOffset);
+        block->setStartOffset(location.startOffset);
         return block;
     }
 
-    StatementNode* createExprStatement(const JSTokenLocation& location, ExpressionNode* expr, const JSTextPosition& start, int end)
+    StatementNode* createExprStatement(const JSTokenLocation& location, ExpressionNode* expr, const JSTextPosition& start)
     {
         ExprStatementNode* result = new (m_parserArena) ExprStatementNode(location, expr);
-        result->setLoc(start.line, end, start.offset, start.lineStartOffset);
+        result->setStartOffset(start);
         return result;
     }
 
-    StatementNode* createIfStatement(const JSTokenLocation& location, ExpressionNode* condition, StatementNode* trueBlock, StatementNode* falseBlock, int start, int end)
+    StatementNode* createIfStatement(const JSTokenLocation& location, ExpressionNode* condition, StatementNode* trueBlock, StatementNode* falseBlock)
     {
         IfElseNode* result = new (m_parserArena) IfElseNode(location, condition, trueBlock, falseBlock);
-        result->setLoc(start, end, location.startOffset, location.lineStartOffset);
+        result->setStartOffset(location.startOffset);
         return result;
     }
 
-    StatementNode* createForLoop(const JSTokenLocation& location, ExpressionNode* initializer, ExpressionNode* condition, ExpressionNode* iter, StatementNode* statements, int start, int end, VariableEnvironment&& lexicalVariables, bool initializerContainsClosure)
+    StatementNode* createForLoop(const JSTokenLocation& location, ExpressionNode* initializer, ExpressionNode* condition, ExpressionNode* iter, StatementNode* statements, VariableEnvironment&& lexicalVariables, bool initializerContainsClosure)
     {
         ForNode* result = new (m_parserArena) ForNode(location, initializer, condition, iter, statements, WTF::move(lexicalVariables), initializerContainsClosure);
-        result->setLoc(start, end, location.startOffset, location.lineStartOffset);
+        result->setStartOffset(location.startOffset);
         return result;
     }
 
-    StatementNode* createForInLoop(const JSTokenLocation& location, ExpressionNode* lhs, ExpressionNode* iter, StatementNode* statements, const JSTokenLocation&, const JSTextPosition& eStart, const JSTextPosition& eDivot, const JSTextPosition& eEnd, int start, int end, VariableEnvironment&& lexicalVariables)
+    StatementNode* createForInLoop(const JSTokenLocation& location, ExpressionNode* lhs, ExpressionNode* iter, StatementNode* statements, const JSTokenLocation&, const JSTextPosition& eStart, const JSTextPosition& eDivot, const JSTextPosition& eEnd, VariableEnvironment&& lexicalVariables)
     {
         ForInNode* result = new (m_parserArena) ForInNode(location, lhs, iter, statements, WTF::move(lexicalVariables));
-        result->setLoc(start, end, location.startOffset, location.lineStartOffset);
+        result->setStartOffset(location.startOffset);
         setExceptionLocation(result, eStart, eDivot, eEnd);
         return result;
     }
     
-    StatementNode* createForInLoop(const JSTokenLocation& location, DestructuringPatternNode* pattern, ExpressionNode* iter, StatementNode* statements, const JSTokenLocation& declLocation, const JSTextPosition& eStart, const JSTextPosition& eDivot, const JSTextPosition& eEnd, int start, int end, VariableEnvironment&& lexicalVariables)
+    StatementNode* createForInLoop(const JSTokenLocation& location, DestructuringPatternNode* pattern, ExpressionNode* iter, StatementNode* statements, const JSTokenLocation& declLocation, const JSTextPosition& eStart, const JSTextPosition& eDivot, const JSTextPosition& eEnd, VariableEnvironment&& lexicalVariables)
     {
         auto lexpr = new (m_parserArena) DestructuringAssignmentNode(declLocation, pattern, nullptr);
-        return createForInLoop(location, lexpr, iter, statements, declLocation, eStart, eDivot, eEnd, start, end, WTF::move(lexicalVariables));
+        return createForInLoop(location, lexpr, iter, statements, declLocation, eStart, eDivot, eEnd, WTF::move(lexicalVariables));
     }
     
-    StatementNode* createForOfLoop(bool isForAwait, const JSTokenLocation& location, ExpressionNode* lhs, ExpressionNode* iter, StatementNode* statements, const JSTokenLocation&, const JSTextPosition& eStart, const JSTextPosition& eDivot, const JSTextPosition& eEnd, int start, int end, VariableEnvironment&& lexicalVariables)
+    StatementNode* createForOfLoop(bool isForAwait, const JSTokenLocation& location, ExpressionNode* lhs, ExpressionNode* iter, StatementNode* statements, const JSTokenLocation&, const JSTextPosition& eStart, const JSTextPosition& eDivot, const JSTextPosition& eEnd, VariableEnvironment&& lexicalVariables)
     {
         ForOfNode* result = new (m_parserArena) ForOfNode(isForAwait, location, lhs, iter, statements, WTF::move(lexicalVariables));
-        result->setLoc(start, end, location.startOffset, location.lineStartOffset);
+        result->setStartOffset(location.startOffset);
         setExceptionLocation(result, eStart, eDivot, eEnd);
         if (isForAwait)
             usesAwait();
         return result;
     }
     
-    StatementNode* createForOfLoop(bool isForAwait, const JSTokenLocation& location, DestructuringPatternNode* pattern, ExpressionNode* iter, StatementNode* statements, const JSTokenLocation& declLocation, const JSTextPosition& eStart, const JSTextPosition& eDivot, const JSTextPosition& eEnd, int start, int end, VariableEnvironment&& lexicalVariables)
+    StatementNode* createForOfLoop(bool isForAwait, const JSTokenLocation& location, DestructuringPatternNode* pattern, ExpressionNode* iter, StatementNode* statements, const JSTokenLocation& declLocation, const JSTextPosition& eStart, const JSTextPosition& eDivot, const JSTextPosition& eEnd, VariableEnvironment&& lexicalVariables)
     {
         auto lexpr = new (m_parserArena) DestructuringAssignmentNode(declLocation, pattern, nullptr);
-        return createForOfLoop(isForAwait, location, lexpr, iter, statements, declLocation, eStart, eDivot, eEnd, start, end, WTF::move(lexicalVariables));
+        return createForOfLoop(isForAwait, location, lexpr, iter, statements, declLocation, eStart, eDivot, eEnd, WTF::move(lexicalVariables));
     }
 
     bool isBindingNode(const DestructuringPattern& pattern)
@@ -715,113 +717,113 @@ public:
 
     StatementNode* createEmptyStatement(const JSTokenLocation& location) { return new (m_parserArena) EmptyStatementNode(location); }
 
-    StatementNode* createDeclarationStatement(const JSTokenLocation& location, ExpressionNode* expr, int start, int end)
+    StatementNode* createDeclarationStatement(const JSTokenLocation& location, ExpressionNode* expr)
     {
         StatementNode* result;
         result = new (m_parserArena) DeclarationStatement(location, expr);
-        result->setLoc(start, end, location.startOffset, location.lineStartOffset);
+        result->setStartOffset(location.startOffset);
         return result;
     }
 
-    ExpressionNode* createEmptyVarExpression(const JSTokenLocation& location, const Identifier& identifier)
+    ExpressionNode* createEmptyVarExpression(const JSTokenLocation& location, UniquedStringImpl* uid)
     {
-        return new (m_parserArena) EmptyVarExpression(location, identifier);
+        return new (m_parserArena) EmptyVarExpression(location, uid);
     }
 
-    ExpressionNode* createEmptyLetExpression(const JSTokenLocation& location, const Identifier& identifier)
+    ExpressionNode* createEmptyLetExpression(const JSTokenLocation& location, UniquedStringImpl* uid)
     {
-        return new (m_parserArena) EmptyLetExpression(location, identifier);
+        return new (m_parserArena) EmptyLetExpression(location, uid);
     }
 
     StatementNode* createReturnStatement(const JSTokenLocation& location, ExpressionNode* expression, const JSTextPosition& start, const JSTextPosition& end)
     {
         ReturnNode* result = new (m_parserArena) ReturnNode(location, expression);
         setExceptionLocation(result, start, end, end);
-        result->setLoc(start.line, end.line, start.offset, start.lineStartOffset);
+        result->setStartOffset(start);
         return result;
     }
 
-    StatementNode* createBreakStatement(const JSTokenLocation& location, const Identifier* ident, const JSTextPosition& start, const JSTextPosition& end)
+    StatementNode* createBreakStatement(const JSTokenLocation& location, UniquedStringImpl* uid, const JSTextPosition& start, const JSTextPosition& end)
     {
-        BreakNode* result = new (m_parserArena) BreakNode(location, *ident);
+        BreakNode* result = new (m_parserArena) BreakNode(location, uid);
         setExceptionLocation(result, start, end, end);
-        result->setLoc(start.line, end.line, start.offset, start.lineStartOffset);
+        result->setStartOffset(start);
         return result;
     }
 
-    StatementNode* createContinueStatement(const JSTokenLocation& location, const Identifier* ident, const JSTextPosition& start, const JSTextPosition& end)
+    StatementNode* createContinueStatement(const JSTokenLocation& location, UniquedStringImpl* uid, const JSTextPosition& start, const JSTextPosition& end)
     {
-        ContinueNode* result = new (m_parserArena) ContinueNode(location, *ident);
+        ContinueNode* result = new (m_parserArena) ContinueNode(location, uid);
         setExceptionLocation(result, start, end, end);
-        result->setLoc(start.line, end.line, start.offset, start.lineStartOffset);
+        result->setStartOffset(start);
         return result;
     }
 
-    StatementNode* createTryStatement(const JSTokenLocation& location, StatementNode* tryBlock, DestructuringPatternNode* catchPattern, StatementNode* catchBlock, StatementNode* finallyBlock, int startLine, int endLine, VariableEnvironment&& catchEnvironment)
+    StatementNode* createTryStatement(const JSTokenLocation& location, StatementNode* tryBlock, DestructuringPatternNode* catchPattern, StatementNode* catchBlock, StatementNode* finallyBlock, VariableEnvironment&& catchEnvironment)
     {
         TryNode* result = new (m_parserArena) TryNode(location, tryBlock, catchPattern, catchBlock, WTF::move(catchEnvironment), finallyBlock);
-        result->setLoc(startLine, endLine, location.startOffset, location.lineStartOffset);
+        result->setStartOffset(location.startOffset);
         return result;
     }
 
-    StatementNode* createSwitchStatement(const JSTokenLocation& location, ExpressionNode* expr, ClauseListNode* firstClauses, CaseClauseNode* defaultClause, ClauseListNode* secondClauses, int startLine, int endLine, VariableEnvironment&& lexicalVariables, DeclarationStacks::FunctionStack&& functionStack)
+    StatementNode* createSwitchStatement(const JSTokenLocation& location, ExpressionNode* expr, ClauseListNode* firstClauses, CaseClauseNode* defaultClause, ClauseListNode* secondClauses, VariableEnvironment&& lexicalVariables, DeclarationStacks::FunctionStack&& functionStack)
     {
         CaseBlockNode* cases = new (m_parserArena) CaseBlockNode(firstClauses, defaultClause, secondClauses);
         SwitchNode* result = new (m_parserArena) SwitchNode(location, expr, cases, WTF::move(lexicalVariables), WTF::move(functionStack));
-        result->setLoc(startLine, endLine, location.startOffset, location.lineStartOffset);
+        result->setStartOffset(location.startOffset);
         return result;
     }
 
-    StatementNode* createWhileStatement(const JSTokenLocation& location, ExpressionNode* expr, StatementNode* statement, int startLine, int endLine)
+    StatementNode* createWhileStatement(const JSTokenLocation& location, ExpressionNode* expr, StatementNode* statement)
     {
         WhileNode* result = new (m_parserArena) WhileNode(location, expr, statement);
-        result->setLoc(startLine, endLine, location.startOffset, location.lineStartOffset);
+        result->setStartOffset(location.startOffset);
         return result;
     }
 
-    StatementNode* createDoWhileStatement(const JSTokenLocation& location, StatementNode* statement, ExpressionNode* expr, int startLine, int endLine)
+    StatementNode* createDoWhileStatement(const JSTokenLocation& location, StatementNode* statement, ExpressionNode* expr)
     {
         DoWhileNode* result = new (m_parserArena) DoWhileNode(location, statement, expr);
-        result->setLoc(startLine, endLine, location.startOffset, location.lineStartOffset);
+        result->setStartOffset(location.startOffset);
         return result;
     }
 
-    StatementNode* createLabelStatement(const JSTokenLocation& location, const Identifier* ident, StatementNode* statement, const JSTextPosition& start, const JSTextPosition& end)
+    StatementNode* createLabelStatement(const JSTokenLocation& location, UniquedStringImpl* uid, StatementNode* statement, const JSTextPosition& start, const JSTextPosition& end)
     {
-        LabelNode* result = new (m_parserArena) LabelNode(location, *ident, statement);
+        LabelNode* result = new (m_parserArena) LabelNode(location, uid, statement);
         setExceptionLocation(result, start, end, end);
         return result;
     }
 
-    StatementNode* createWithStatement(const JSTokenLocation& location, ExpressionNode* expr, StatementNode* statement, unsigned start, const JSTextPosition& end, unsigned startLine, unsigned endLine)
+    StatementNode* createWithStatement(const JSTokenLocation& location, ExpressionNode* expr, StatementNode* statement, unsigned start, const JSTextPosition& end)
     {
         usesWith();
         WithNode* result = new (m_parserArena) WithNode(location, expr, statement, end, end - start);
-        result->setLoc(startLine, endLine, location.startOffset, location.lineStartOffset);
+        result->setStartOffset(location.startOffset);
         return result;
     }    
     
     StatementNode* createThrowStatement(const JSTokenLocation& location, ExpressionNode* expr, const JSTextPosition& start, const JSTextPosition& end)
     {
         ThrowNode* result = new (m_parserArena) ThrowNode(location, expr);
-        result->setLoc(start.line, end.line, start.offset, start.lineStartOffset);
+        result->setStartOffset(start);
         setExceptionLocation(result, start, end, end);
         return result;
     }
     
-    StatementNode* createDebugger(const JSTokenLocation& location, int startLine, int endLine)
+    StatementNode* createDebugger(const JSTokenLocation& location)
     {
         DebuggerStatementNode* result = new (m_parserArena) DebuggerStatementNode(location);
-        result->setLoc(startLine, endLine, location.startOffset, location.lineStartOffset);
+        result->setStartOffset(location.startOffset);
         return result;
     }
 
-    ModuleNameNode* createModuleName(const JSTokenLocation& location, const Identifier& moduleName)
+    ModuleNameNode* createModuleName(const JSTokenLocation& location, UniquedStringImpl* moduleName)
     {
         return new (m_parserArena) ModuleNameNode(location, moduleName);
     }
 
-    ImportSpecifierNode* createImportSpecifier(const JSTokenLocation& location, const Identifier& importedName, const Identifier& localName)
+    ImportSpecifierNode* createImportSpecifier(const JSTokenLocation& location, UniquedStringImpl* importedName, UniquedStringImpl* localName)
     {
         return new (m_parserArena) ImportSpecifierNode(location, importedName, localName);
     }
@@ -841,7 +843,7 @@ public:
         return new (m_parserArena) ImportAttributesListNode();
     }
 
-    void appendImportAttribute(ImportAttributesListNode* attributesList, const Identifier& key, const Identifier& value)
+    void appendImportAttribute(ImportAttributesListNode* attributesList, UniquedStringImpl* key, UniquedStringImpl* value)
     {
         attributesList->append(key, value);
     }
@@ -856,7 +858,7 @@ public:
         return new (m_parserArena) ExportAllDeclarationNode(location, moduleName, importAttributesList);
     }
 
-    StatementNode* createExportDefaultDeclaration(const JSTokenLocation& location, StatementNode* declaration, const Identifier& localName)
+    StatementNode* createExportDefaultDeclaration(const JSTokenLocation& location, StatementNode* declaration, UniquedStringImpl* localName)
     {
         return new (m_parserArena) ExportDefaultDeclarationNode(location, declaration, localName);
     }
@@ -871,7 +873,7 @@ public:
         return new (m_parserArena) ExportNamedDeclarationNode(location, exportSpecifierList, moduleName, importAttributesList);
     }
 
-    ExportSpecifierNode* createExportSpecifier(const JSTokenLocation& location, const Identifier& localName, const Identifier& exportedName)
+    ExportSpecifierNode* createExportSpecifier(const JSTokenLocation& location, UniquedStringImpl* localName, UniquedStringImpl* exportedName)
     {
         return new (m_parserArena) ExportSpecifierNode(location, localName, exportedName);
     }
@@ -987,8 +989,6 @@ public:
     void assignmentStackAppend(int& assignmentStackDepth, ExpressionNode* node, const JSTextPosition& start, const JSTextPosition& divot, int assignmentCount, Operator op)
     {
         assignmentStackDepth++;
-        ASSERT(start.offset >= start.lineStartOffset);
-        ASSERT(divot.offset >= divot.lineStartOffset);
         m_assignmentInfoStack.append(AssignmentInfo(node, start, divot, assignmentCount, op));
     }
 
@@ -1003,7 +1003,7 @@ public:
     }
 
     PropertyNode::Type getType(const Property& property) const { return property->type(); }
-    bool isUnderscoreProtoSetter(const Property& property) const { return PropertyNode::isUnderscoreProtoSetter(m_vm, *property); }
+    bool isUnderscoreProtoSetter(const Property& property) const { return PropertyNode::isUnderscoreProtoSetter(*property); }
     bool isResolve(ExpressionNode* expr) const { return expr->isResolveNode(); }
 
     ExpressionNode* createDestructuringAssignment(const JSTokenLocation& location, DestructuringPattern pattern, ExpressionNode* initializer)
@@ -1042,21 +1042,21 @@ public:
         return new (m_parserArena) ObjectPatternNode();
     }
 
-    void appendObjectPatternEntry(ObjectPattern node, const JSTokenLocation& location, bool wasString, const Identifier& identifier, DestructuringPattern pattern, ExpressionNode* defaultValue)
+    void appendObjectPatternEntry(ObjectPattern node, const JSTokenLocation& location, bool wasString, UniquedStringImpl* identifier, DestructuringPattern pattern, ExpressionNode* defaultValue)
     {
         node->appendEntry(location, identifier, wasString, pattern, defaultValue, ObjectPatternNode::BindingType::Element);
         tryInferNameInPattern(pattern, defaultValue);
     }
 
-    void appendObjectPatternEntry(VM& vm, ObjectPattern node, const JSTokenLocation& location, ExpressionNode* propertyExpression, DestructuringPattern pattern, ExpressionNode* defaultValue)
+    void appendObjectPatternEntry(ObjectPattern node, const JSTokenLocation& location, ExpressionNode* propertyExpression, DestructuringPattern pattern, ExpressionNode* defaultValue)
     {
-        node->appendEntry(vm, location, propertyExpression, pattern, defaultValue, ObjectPatternNode::BindingType::Element);
+        node->appendEntry(location, propertyExpression, pattern, defaultValue, ObjectPatternNode::BindingType::Element);
         tryInferNameInPattern(pattern, defaultValue);
     }
     
-    void appendObjectPatternRestEntry(VM& vm, ObjectPattern node, const JSTokenLocation& location, DestructuringPattern pattern)
+    void appendObjectPatternRestEntry(ObjectPattern node, const JSTokenLocation& location, DestructuringPattern pattern)
     {
-        node->appendEntry(vm, location, nullptr, pattern, nullptr, ObjectPatternNode::BindingType::RestElement);
+        node->appendEntry(location, nullptr, pattern, nullptr, ObjectPatternNode::BindingType::RestElement);
     }
 
     void setContainsObjectRestElement(ObjectPattern node, bool containsRestElement)
@@ -1074,7 +1074,7 @@ public:
         setExceptionLocation(node, divotStart, divot, divotEnd);
     }
 
-    BindingPattern createBindingLocation(const JSTokenLocation&, const Identifier& boundProperty, const JSTextPosition& start, const JSTextPosition& end, AssignmentContext context)
+    BindingPattern createBindingLocation(const JSTokenLocation&, UniquedStringImpl* boundProperty, const JSTextPosition& start, const JSTextPosition& end, AssignmentContext context)
     {
         if (context == AssignmentContext::AwaitUsingDeclarationStatement)
             usesAwait();
@@ -1124,31 +1124,25 @@ public:
 
 private:
     struct Scope {
-        Scope()
-            : m_features(0)
-            , m_numConstants(0)
-        {
-        }
-        int m_features;
-        int m_numConstants;
+        Scope() = default;
+
+        int m_features { 0 };
     };
 
     void checkArgumentsLengthModification(const ExpressionNode* node)
     {
         // Since we exclude pattern `arguments.length` to enable ArgumentsFeature,
         // we need re-enable ArgumentsFeature for `arguments.length` modification.
-        if (node && node->isArgumentsLengthAccess(m_vm))
+        if (node && node->isArgumentsLengthAccess())
             usesArguments();
     }
 
     static void setExceptionLocation(ThrowableExpressionData* node, const JSTextPosition& divotStart, const JSTextPosition& divot, const JSTextPosition& divotEnd)
     {
         ASSERT(divot && divotStart && divotEnd);
-        ASSERT(divot.offset >= divot.lineStartOffset);
         node->setExceptionSourceCode(divot, divotStart, divotEnd);
     }
 
-    void incConstants() { m_scope.m_numConstants++; }
     void usesThis() { m_scope.m_features |= ThisFeature; }
     void usesArrowFunction() { m_scope.m_features |= ArrowFunctionFeature; }
     void usesArguments() { m_scope.m_features |= ArgumentsFeature; }
@@ -1170,7 +1164,7 @@ private:
     {
         return new (m_parserArena) DoubleNode(location, d);
     }
-    ExpressionNode* createBigIntWithSign(const JSTokenLocation& location, const Identifier& bigInt, uint8_t radix, bool sign)
+    ExpressionNode* createBigIntWithSign(const JSTokenLocation& location, UniquedStringImpl* bigInt, uint8_t radix, bool sign)
     {
         return new (m_parserArena) BigIntNode(location, bigInt, radix, sign);
     }
@@ -1197,24 +1191,24 @@ private:
             return;
 
         if (pattern->isBindingNode()) {
-            const Identifier& ident = static_cast<BindingNode*>(pattern)->boundProperty();
-            tryInferNameInPatternWithIdentifier(ident, defaultValue);
+            SUPPRESS_UNCOUNTED_LOCAL UniquedStringImpl* uid = static_cast<BindingNode*>(pattern)->boundProperty();
+            tryInferNameInPatternWithIdentifier(uid, defaultValue);
         } else if (pattern->isAssignmentElementNode()) {
             const ExpressionNode* assignmentTarget = static_cast<AssignmentElementNode*>(pattern)->assignmentTarget();
-            if (assignmentTarget->isResolveNode()) {
-                const Identifier& ident = static_cast<const ResolveNode*>(assignmentTarget)->identifier();
-                tryInferNameInPatternWithIdentifier(ident, defaultValue);
+            if (assignmentTarget->isResolveNode() && !assignmentTarget->isParenthesized()) {
+                SUPPRESS_UNCOUNTED_LOCAL UniquedStringImpl* uid = static_cast<const ResolveNode*>(assignmentTarget)->ident();
+                tryInferNameInPatternWithIdentifier(uid, defaultValue);
             }
         }
     }
 
-    void tryInferNameInPatternWithIdentifier(const Identifier& ident, ExpressionNode* defaultValue)
+    void tryInferNameInPatternWithIdentifier(UniquedStringImpl* uid, ExpressionNode* defaultValue)
     {
         if (defaultValue->isBaseFuncExprNode()) {
             auto metadata = static_cast<BaseFuncExprNode*>(defaultValue)->metadata();
-            metadata->setEcmaName(ident);
+            metadata->setEcmaName(uid);
         } else if (defaultValue->isClassExprNode())
-            static_cast<ClassExprNode*>(defaultValue)->setEcmaName(ident);
+            static_cast<ClassExprNode*>(defaultValue)->setEcmaName(uid);
     }
 
     VM& m_vm;
@@ -1232,7 +1226,7 @@ ExpressionNode* ASTBuilder::makeTypeOfNode(const JSTokenLocation& location, Expr
 {
     if (expr->isResolveNode()) {
         ResolveNode* resolve = static_cast<ResolveNode*>(expr);
-        return new (m_parserArena) TypeOfResolveNode(location, resolve->identifier(), start, divot, end);
+        return new (m_parserArena) TypeOfResolveNode(location, resolve->ident(), start, divot, end);
     }
     return new (m_parserArena) TypeOfValueNode(location, expr);
 }
@@ -1252,7 +1246,7 @@ ExpressionNode* ASTBuilder::makeDeleteNode(const JSTokenLocation& location, Expr
         return new (m_parserArena) DeleteValueNode(location, expr);
     if (expr->isResolveNode()) {
         ResolveNode* resolve = static_cast<ResolveNode*>(expr);
-        return new (m_parserArena) DeleteResolveNode(location, resolve->identifier(), divot, start, end);
+        return new (m_parserArena) DeleteResolveNode(location, resolve->ident(), divot, start, end);
     }
     if (expr->isBracketAccessorNode()) {
         BracketAccessorNode* bracket = static_cast<BracketAccessorNode*>(expr);
@@ -1261,7 +1255,7 @@ ExpressionNode* ASTBuilder::makeDeleteNode(const JSTokenLocation& location, Expr
     ASSERT(expr->isDotAccessorNode());
     checkArgumentsLengthModification(expr);
     DotAccessorNode* dot = static_cast<DotAccessorNode*>(expr);
-    return new (m_parserArena) DeleteDotNode(location, dot->base(), dot->identifier(), divot, start, end);
+    return new (m_parserArena) DeleteDotNode(location, dot->base(), dot->ident(), divot, start, end);
 }
 
 ExpressionNode* ASTBuilder::makeNegateNode(const JSTokenLocation& location, ExpressionNode* n)
@@ -1288,30 +1282,17 @@ ExpressionNode* ASTBuilder::makeBitwiseNotNode(const JSTokenLocation& location, 
 
 ExpressionNode* ASTBuilder::makePowNode(const JSTokenLocation& location, ExpressionNode* expr1, ExpressionNode* expr2, bool rightHasAssignments)
 {
-    auto* strippedExpr1 = expr1->stripUnaryPlus();
-    auto* strippedExpr2 = expr2->stripUnaryPlus();
-
-    if (strippedExpr1->isNumber() && strippedExpr2->isNumber()) {
-        const NumberNode& numberExpr1 = static_cast<NumberNode&>(*strippedExpr1);
-        const NumberNode& numberExpr2 = static_cast<NumberNode&>(*strippedExpr2);
+    if (expr1->isNumber() && expr2->isNumber()) {
+        const NumberNode& numberExpr1 = static_cast<NumberNode&>(*expr1);
+        const NumberNode& numberExpr2 = static_cast<NumberNode&>(*expr2);
         return createNumberFromBinaryOperation(location, operationMathPow(numberExpr1.value(), numberExpr2.value()), numberExpr1, numberExpr2);
     }
-
-    if (strippedExpr1->isNumber())
-        expr1 = strippedExpr1;
-    if (strippedExpr2->isNumber())
-        expr2 = strippedExpr2;
 
     return new (m_parserArena) PowNode(location, expr1, expr2, rightHasAssignments);
 }
 
 ExpressionNode* ASTBuilder::makeMultNode(const JSTokenLocation& location, ExpressionNode* expr1, ExpressionNode* expr2, bool rightHasAssignments)
 {
-    // FIXME: Unary + change the evaluation order.
-    // https://bugs.webkit.org/show_bug.cgi?id=159968
-    expr1 = expr1->stripUnaryPlus();
-    expr2 = expr2->stripUnaryPlus();
-
     if (expr1->isNumber() && expr2->isNumber()) {
         const NumberNode& numberExpr1 = static_cast<NumberNode&>(*expr1);
         const NumberNode& numberExpr2 = static_cast<NumberNode&>(*expr2);
@@ -1319,21 +1300,16 @@ ExpressionNode* ASTBuilder::makeMultNode(const JSTokenLocation& location, Expres
     }
 
     if (expr1->isNumber() && static_cast<NumberNode*>(expr1)->value() == 1)
-        return new (m_parserArena) UnaryPlusNode(location, expr2);
+        return createUnaryPlus(location, expr2);
 
     if (expr2->isNumber() && static_cast<NumberNode*>(expr2)->value() == 1)
-        return new (m_parserArena) UnaryPlusNode(location, expr1);
+        return createUnaryPlus(location, expr1);
 
     return new (m_parserArena) MultNode(location, expr1, expr2, rightHasAssignments);
 }
 
 ExpressionNode* ASTBuilder::makeDivNode(const JSTokenLocation& location, ExpressionNode* expr1, ExpressionNode* expr2, bool rightHasAssignments)
 {
-    // FIXME: Unary + change the evaluation order.
-    // https://bugs.webkit.org/show_bug.cgi?id=159968
-    expr1 = expr1->stripUnaryPlus();
-    expr2 = expr2->stripUnaryPlus();
-
     if (expr1->isNumber() && expr2->isNumber()) {
         const NumberNode& numberExpr1 = static_cast<NumberNode&>(*expr1);
         const NumberNode& numberExpr2 = static_cast<NumberNode&>(*expr2);
@@ -1347,11 +1323,6 @@ ExpressionNode* ASTBuilder::makeDivNode(const JSTokenLocation& location, Express
 
 ExpressionNode* ASTBuilder::makeModNode(const JSTokenLocation& location, ExpressionNode* expr1, ExpressionNode* expr2, bool rightHasAssignments)
 {
-    // FIXME: Unary + change the evaluation order.
-    // https://bugs.webkit.org/show_bug.cgi?id=159968
-    expr1 = expr1->stripUnaryPlus();
-    expr2 = expr2->stripUnaryPlus();
-
     if (expr1->isNumber() && expr2->isNumber()) {
         const NumberNode& numberExpr1 = static_cast<NumberNode&>(*expr1);
         const NumberNode& numberExpr2 = static_cast<NumberNode&>(*expr2);
@@ -1373,11 +1344,6 @@ ExpressionNode* ASTBuilder::makeAddNode(const JSTokenLocation& location, Express
 
 ExpressionNode* ASTBuilder::makeSubNode(const JSTokenLocation& location, ExpressionNode* expr1, ExpressionNode* expr2, bool rightHasAssignments)
 {
-    // FIXME: Unary + change the evaluation order.
-    // https://bugs.webkit.org/show_bug.cgi?id=159968
-    expr1 = expr1->stripUnaryPlus();
-    expr2 = expr2->stripUnaryPlus();
-
     if (expr1->isNumber() && expr2->isNumber()) {
         const NumberNode& numberExpr1 = static_cast<NumberNode&>(*expr1);
         const NumberNode& numberExpr2 = static_cast<NumberNode&>(*expr2);
@@ -1467,7 +1433,6 @@ ExpressionNode* ASTBuilder::makeStaticBlockFunctionCallNode(const JSTokenLocatio
 
 ExpressionNode* ASTBuilder::makeFunctionCallNode(const JSTokenLocation& location, ExpressionNode* func, bool previousBaseWasSuper, ArgumentsNode* args, const JSTextPosition& divotStart, const JSTextPosition& divot, const JSTextPosition& divotEnd, size_t callOrApplyChildDepth, bool isOptionalCall)
 {
-    ASSERT(divot.offset >= divot.lineStartOffset);
     if (func->isSuperNode())
         usesSuperCall();
 
@@ -1475,18 +1440,15 @@ ExpressionNode* ASTBuilder::makeFunctionCallNode(const JSTokenLocation& location
         ASSERT(!isOptionalCall);
         BytecodeIntrinsicNode* intrinsic = static_cast<BytecodeIntrinsicNode*>(func);
         if (intrinsic->type() == BytecodeIntrinsicNode::Type::Constant && intrinsic->entry().type() == BytecodeIntrinsicRegistry::Type::Emitter)
-            return new (m_parserArena) BytecodeIntrinsicNode(BytecodeIntrinsicNode::Type::Function, location, intrinsic->entry(), intrinsic->identifier(), args, divot, divotStart, divotEnd);
+            return new (m_parserArena) BytecodeIntrinsicNode(BytecodeIntrinsicNode::Type::Function, location, intrinsic->entry(), intrinsic->ident(), args, divot, divotStart, divotEnd);
     }
 
-    if (func->isOptionalChain()) {
+    if (isOptionalCall && func->isOptionalChain()) {
         OptionalChainNode* optionalChain = static_cast<OptionalChainNode*>(func);
         if (optionalChain->expr()->isLocation()) {
             ASSERT(!optionalChain->expr()->isResolveNode());
-            // We must take care to preserve our `this` value in cases like `a?.b?.()` and `(a?.b)()`, respectively.
-            if (isOptionalCall)
-                return makeFunctionCallNode(location, optionalChain->expr(), previousBaseWasSuper, args, divotStart, divot, divotEnd, callOrApplyChildDepth, isOptionalCall);  
-            optionalChain->setExpr(makeFunctionCallNode(location, optionalChain->expr(), previousBaseWasSuper, args, divotStart, divot, divotEnd, callOrApplyChildDepth, isOptionalCall));
-            return optionalChain;
+            // We must take care to preserve our `this` value in cases like `a?.b?.()`.
+            return makeFunctionCallNode(location, optionalChain->expr(), previousBaseWasSuper, args, divotStart, divot, divotEnd, callOrApplyChildDepth, isOptionalCall);
         }
     }
 
@@ -1494,12 +1456,12 @@ ExpressionNode* ASTBuilder::makeFunctionCallNode(const JSTokenLocation& location
         return new (m_parserArena) FunctionCallValueNode(location, func, args, divot, divotStart, divotEnd, isOptionalCall);
     if (func->isResolveNode()) {
         ResolveNode* resolve = static_cast<ResolveNode*>(func);
-        const Identifier& identifier = resolve->identifier();
-        if (identifier == m_vm.propertyNames->eval && !isOptionalCall) {
+        UniquedStringImpl* uid = resolve->ident();
+        if (uid == Identifiers::evalAtom().impl() && !isOptionalCall) {
             usesEval();
             return new (m_parserArena) EvalFunctionCallNode(location, args, divot, divotStart, divotEnd);
         }
-        return new (m_parserArena) FunctionCallResolveNode(location, identifier, args, divot, divotStart, divotEnd, isOptionalCall);
+        return new (m_parserArena) FunctionCallResolveNode(location, uid, args, divot, divotStart, divotEnd, isOptionalCall);
     }
     if (func->isBracketAccessorNode()) {
         BracketAccessorNode* bracket = static_cast<BracketAccessorNode*>(func);
@@ -1510,15 +1472,15 @@ ExpressionNode* ASTBuilder::makeFunctionCallNode(const JSTokenLocation& location
     ASSERT(func->isDotAccessorNode());
     DotAccessorNode* dot = static_cast<DotAccessorNode*>(func);
     FunctionCallDotNode* node = nullptr;
-    if (!previousBaseWasSuper && (dot->identifier() == m_vm.propertyNames->builtinNames().callPublicName() || dot->identifier() == m_vm.propertyNames->builtinNames().callPrivateName()))
-        node = new (m_parserArena) CallFunctionCallDotNode(location, dot->base(), dot->identifier(), dot->type(), args, divot, divotStart, divotEnd, isOptionalCall, callOrApplyChildDepth);
-    else if (!previousBaseWasSuper && (dot->identifier() == m_vm.propertyNames->builtinNames().applyPublicName() || dot->identifier() == m_vm.propertyNames->builtinNames().applyPrivateName())) {
+    if (!previousBaseWasSuper && (dot->ident() == Identifiers::callAtom().impl() || dot->ident() == Identifiers::callPrivateName().impl()))
+        node = new (m_parserArena) CallFunctionCallDotNode(location, dot->base(), dot->ident(), dot->type(), args, divot, divotStart, divotEnd, isOptionalCall, callOrApplyChildDepth);
+    else if (!previousBaseWasSuper && (dot->ident() == Identifiers::applyAtom().impl() || dot->ident() == Identifiers::applyPrivateName().impl())) {
         // FIXME: This check is only needed because we haven't taught the bytecode generator to inline
         // Reflect.apply yet. See https://bugs.webkit.org/show_bug.cgi?id=190668.
-        if (!dot->base()->isResolveNode() || static_cast<ResolveNode*>(dot->base())->identifier() != m_vm.propertyNames->Reflect)
-            node = new (m_parserArena) ApplyFunctionCallDotNode(location, dot->base(), dot->identifier(), dot->type(), args, divot, divotStart, divotEnd, isOptionalCall, callOrApplyChildDepth);
-    } else if (!previousBaseWasSuper 
-        && dot->identifier() == m_vm.propertyNames->hasOwnProperty
+        if (!dot->base()->isResolveNode() || static_cast<ResolveNode*>(dot->base())->ident() != Identifiers::ReflectAtom().impl())
+            node = new (m_parserArena) ApplyFunctionCallDotNode(location, dot->base(), dot->ident(), dot->type(), args, divot, divotStart, divotEnd, isOptionalCall, callOrApplyChildDepth);
+    } else if (!previousBaseWasSuper
+        && dot->ident() == Identifiers::hasOwnPropertyAtom().impl()
         && args->m_listNode
         && args->m_listNode->m_expr
         && args->m_listNode->m_expr->isResolveNode()
@@ -1528,10 +1490,16 @@ ExpressionNode* ASTBuilder::makeFunctionCallNode(const JSTokenLocation& location
         // <resolveNode|thisNode>.hasOwnProperty(<resolveNode>)
         // i.e:
         // o.hasOwnProperty(p)
-        node = new (m_parserArena) HasOwnPropertyFunctionCallDotNode(location, dot->base(), dot->identifier(), dot->type(), args, divot, divotStart, divotEnd, isOptionalCall);
+        node = new (m_parserArena) HasOwnPropertyFunctionCallDotNode(location, dot->base(), dot->ident(), dot->type(), args, divot, divotStart, divotEnd, isOptionalCall);
+    } else if (dot->ident() == Identifiers::constructAtom().impl()
+        && dot->base()->isResolveNode()
+        && static_cast<ResolveNode*>(dot->base())->ident() == Identifiers::ReflectAtom().impl()
+        && args->m_listNode
+        && args->m_listNode->m_next) {
+        node = new (m_parserArena) ReflectConstructFunctionCallDotNode(location, dot->base(), dot->ident(), dot->type(), args, divot, divotStart, divotEnd, isOptionalCall);
     }
     if (!node)
-        node = new (m_parserArena) FunctionCallDotNode(location, dot->base(), dot->identifier(), dot->type(), args, divot, divotStart, divotEnd, isOptionalCall);
+        node = new (m_parserArena) FunctionCallDotNode(location, dot->base(), dot->ident(), dot->type(), args, divot, divotStart, divotEnd, isOptionalCall);
     node->setSubexpressionInfo(dot->divot(), dot->divotEnd().offset);
     return node;
 }
@@ -1635,26 +1603,30 @@ ExpressionNode* ASTBuilder::makeAssignNode(const JSTokenLocation& location, Expr
         ResolveNode* resolve = static_cast<ResolveNode*>(loc);
 
         if (op == Operator::Equal) {
-            if (expr->isBaseFuncExprNode()) {
-                auto metadata = static_cast<BaseFuncExprNode*>(expr)->metadata();
-                metadata->setEcmaName(resolve->identifier());
-            } else if (expr->isClassExprNode())
-                static_cast<ClassExprNode*>(expr)->setEcmaName(resolve->identifier());
-            AssignResolveNode* node = new (m_parserArena) AssignResolveNode(location, resolve->identifier(), expr, AssignmentContext::AssignmentExpression);
+            if (!resolve->isParenthesized()) {
+                if (expr->isBaseFuncExprNode()) {
+                    auto metadata = static_cast<BaseFuncExprNode*>(expr)->metadata();
+                    SUPPRESS_UNCOUNTED_ARG metadata->setEcmaName(resolve->ident());
+                } else if (expr->isClassExprNode())
+                    SUPPRESS_UNCOUNTED_ARG static_cast<ClassExprNode*>(expr)->setEcmaName(resolve->ident());
+            }
+            AssignResolveNode* node = new (m_parserArena) AssignResolveNode(location, resolve->ident(), expr, AssignmentContext::AssignmentExpression);
             setExceptionLocation(node, start, divot, end);
             return node;
         }
 
         if (op == Operator::CoalesceEq || op == Operator::OrEq || op == Operator::AndEq) {
-            if (expr->isBaseFuncExprNode()) {
-                auto metadata = static_cast<BaseFuncExprNode*>(expr)->metadata();
-                metadata->setEcmaName(resolve->identifier());
-            } else if (expr->isClassExprNode())
-                static_cast<ClassExprNode*>(expr)->setEcmaName(resolve->identifier());
-            return new (m_parserArena) ShortCircuitReadModifyResolveNode(location, resolve->identifier(), op, expr, exprHasAssignments, divot, start, end);
+            if (!resolve->isParenthesized()) {
+                if (expr->isBaseFuncExprNode()) {
+                    auto metadata = static_cast<BaseFuncExprNode*>(expr)->metadata();
+                    SUPPRESS_UNCOUNTED_ARG metadata->setEcmaName(resolve->ident());
+                } else if (expr->isClassExprNode())
+                    SUPPRESS_UNCOUNTED_ARG static_cast<ClassExprNode*>(expr)->setEcmaName(resolve->ident());
+            }
+            return new (m_parserArena) ShortCircuitReadModifyResolveNode(location, resolve->ident(), op, expr, exprHasAssignments, divot, start, end);
         }
 
-        return new (m_parserArena) ReadModifyResolveNode(location, resolve->identifier(), op, expr, exprHasAssignments, divot, start, end);
+        return new (m_parserArena) ReadModifyResolveNode(location, resolve->ident(), op, expr, exprHasAssignments, divot, start, end);
     }
 
     if (loc->isBracketAccessorNode()) {
@@ -1678,15 +1650,15 @@ ExpressionNode* ASTBuilder::makeAssignNode(const JSTokenLocation& location, Expr
     DotAccessorNode* dot = static_cast<DotAccessorNode*>(loc);
 
     if (op == Operator::Equal)
-        return new (m_parserArena) AssignDotNode(location, dot->base(), dot->identifier(), dot->type(), expr, exprHasAssignments, dot->divot(), start, end);
+        return new (m_parserArena) AssignDotNode(location, dot->base(), dot->ident(), dot->type(), expr, exprHasAssignments, dot->divot(), start, end);
 
     if (op == Operator::CoalesceEq || op == Operator::OrEq || op == Operator::AndEq) {
-        auto* node = new (m_parserArena) ShortCircuitReadModifyDotNode(location, dot->base(), dot->identifier(), dot->type(), op, expr, exprHasAssignments, divot, start, end);
+        auto* node = new (m_parserArena) ShortCircuitReadModifyDotNode(location, dot->base(), dot->ident(), dot->type(), op, expr, exprHasAssignments, divot, start, end);
         node->setSubexpressionInfo(dot->divot(), dot->divotEnd().offset);
         return node;
     }
 
-    ReadModifyDotNode* node = new (m_parserArena) ReadModifyDotNode(location, dot->base(), dot->identifier(), dot->type(), op, expr, exprHasAssignments, divot, start, end);
+    ReadModifyDotNode* node = new (m_parserArena) ReadModifyDotNode(location, dot->base(), dot->ident(), dot->type(), op, expr, exprHasAssignments, divot, start, end);
     node->setSubexpressionInfo(dot->divot(), dot->divotEnd().offset);
     return node;
 }

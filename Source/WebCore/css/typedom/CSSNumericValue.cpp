@@ -83,8 +83,7 @@ template<typename T> static ExceptionOr<Ref<CSSNumericValue>> convertToException
 
 static ExceptionOr<Vector<Ref<CSSNumericValue>>> reifyMathExpressions(const CSSCalc::Children& nodes)
 {
-    Vector<Ref<CSSNumericValue>> values;
-    values.reserveInitialCapacity(nodes.size());
+    Vector<Ref<CSSNumericValue>> values(ReserveCapacityTag { }, nodes.size());
     for (auto& node : nodes) {
         CSS_NUMERIC_RETURN_IF_EXCEPTION(value, CSSNumericValue::reifyMathExpression(node));
         values.append(WTF::move(value));
@@ -193,7 +192,7 @@ static Ref<CSSNumericValue> negate(Ref<CSSNumericValue>&& value)
     // https://drafts.css-houdini.org/css-typed-om/#cssmath-negate-a-cssnumericvalue
     if (auto* mathNegate = dynamicDowncast<CSSMathNegate>(value.get()))
         return mathNegate->value();
-    if (auto* unitValue = dynamicDowncast<CSSUnitValue>(value.get()))
+    if (RefPtr unitValue = dynamicDowncast<CSSUnitValue>(value))
         return CSSUnitValue::create(-unitValue->value(), unitValue->unitEnum());
     return CSSMathNegate::create(WTF::move(value));
 }
@@ -201,10 +200,10 @@ static Ref<CSSNumericValue> negate(Ref<CSSNumericValue>&& value)
 static ExceptionOr<Ref<CSSNumericValue>> invert(Ref<CSSNumericValue>&& value)
 {
     // https://drafts.css-houdini.org/css-typed-om/#cssmath-invert-a-cssnumericvalue
-    if (auto* mathInvert = dynamicDowncast<CSSMathInvert>(value.get()))
+    if (RefPtr mathInvert = dynamicDowncast<CSSMathInvert>(value))
         return protect(mathInvert->value());
 
-    if (auto* unitValue = dynamicDowncast<CSSUnitValue>(value.get())) {
+    if (RefPtr unitValue = dynamicDowncast<CSSUnitValue>(value)) {
         if (unitValue->unitEnum() == CSSUnitType::Number) {
             if (unitValue->value() == 0.0 || unitValue->value() == -0.0)
                 return Exception { ExceptionCode::RangeError };
@@ -216,7 +215,7 @@ static ExceptionOr<Ref<CSSNumericValue>> invert(Ref<CSSNumericValue>&& value)
 }
 
 template<typename T>
-static RefPtr<CSSNumericValue> operationOnValuesOfSameUnit(T&& operation, const Vector<Ref<CSSNumericValue>>& values)
+static RefPtr<CSSNumericValue> operationOnValuesOfSameUnit(NOESCAPE const T& operation, const Vector<Ref<CSSNumericValue>>& values)
 {
     bool allValuesHaveSameUnit = values.size() && std::ranges::all_of(values, [&](auto& value) {
         auto* unitValue = dynamicDowncast<CSSUnitValue>(value.get());
@@ -307,8 +306,7 @@ ExceptionOr<Ref<CSSNumericValue>> CSSNumericValue::mul(FixedVector<CSSNumberish>
 
 ExceptionOr<Ref<CSSNumericValue>> CSSNumericValue::div(FixedVector<CSSNumberish>&& values)
 {
-    Vector<Ref<CSSNumericValue>> invertedValues;
-    invertedValues.reserveInitialCapacity(values.size());
+    Vector<Ref<CSSNumericValue>> invertedValues(ReserveCapacityTag { }, values.size());
     for (auto&& value : WTF::move(values)) {
         CSS_NUMERIC_RETURN_IF_EXCEPTION(inverted, invert(rectifyNumberish(WTF::move(value))));
         invertedValues.append(WTF::move(inverted));
@@ -380,8 +378,7 @@ bool CSSNumericValue::equals(FixedVector<CSSNumberish>&& values)
 {
     // https://drafts.css-houdini.org/css-typed-om/#dom-cssnumericvalue-equals
     auto numericValues = WTF::map(WTF::move(values), rectifyNumberish);
-    // FIXME: Drop SUPPRESS_UNCOUNTED_LAMBDA_CAPTURE once <rdar://150855062> is fixed.
-    SUPPRESS_UNCOUNTED_LAMBDA_CAPTURE return std::ranges::all_of(numericValues, [&](auto& value) {
+    return std::ranges::all_of(numericValues, [&](auto& value) {
         return this->equals(value.get());
     });
 }
@@ -430,8 +427,7 @@ ExceptionOr<Ref<CSSUnitValue>> CSSNumericValue::to(CSSUnitType unit)
 ExceptionOr<Ref<CSSMathSum>> CSSNumericValue::toSum(FixedVector<String>&& units)
 {
     UNUSED_PARAM(units);
-    Vector<CSSUnitType> parsedUnits;
-    parsedUnits.reserveInitialCapacity(units.size());
+    Vector<CSSUnitType> parsedUnits(ReserveCapacityTag { }, units.size());
     for (auto& unit : units) {
         auto parsedUnit = CSSUnitValue::parseUnit(unit);
         if (parsedUnit == CSSUnitType::Unknown)
@@ -442,8 +438,7 @@ ExceptionOr<Ref<CSSMathSum>> CSSNumericValue::toSum(FixedVector<String>&& units)
     if (!sumValue)
         return Exception { ExceptionCode::TypeError, "Could not create a sum value"_s };
 
-    Vector<Ref<CSSNumericValue>> values;
-    values.reserveInitialCapacity(sumValue->size());
+    Vector<Ref<CSSNumericValue>> values(ReserveCapacityTag { }, sumValue->size());
     for (auto& addend : *sumValue) {
         auto cssUnitValue = createCSSUnitValueFromAddend(addend);
         if (!cssUnitValue)
@@ -453,7 +448,7 @@ ExceptionOr<Ref<CSSMathSum>> CSSNumericValue::toSum(FixedVector<String>&& units)
 
     if (parsedUnits.isEmpty()) {
         std::ranges::sort(values, [](auto& a, auto& b) {
-            return is_lt(compareSpans(downcast<CSSUnitValue>(a)->unitSerialization().span(), downcast<CSSUnitValue>(b)->unitSerialization().span()));
+            return is_lt(compareSpans(downcast<CSSUnitValue>(a).unitSerialization().span(), downcast<CSSUnitValue>(b).unitSerialization().span()));
         });
         return CSSMathSum::create(WTF::move(values));
     }
@@ -462,7 +457,7 @@ ExceptionOr<Ref<CSSMathSum>> CSSNumericValue::toSum(FixedVector<String>&& units)
     for (auto& parsedUnit : parsedUnits) {
         auto temp = CSSUnitValue::create(0, parsedUnit);
         for (size_t i = 0; i < values.size();) {
-            auto value = downcast<CSSUnitValue>(values[i]);
+            Ref value = downcast<CSSUnitValue>(values[i]);
             if (auto convertedValue = value->convertTo(parsedUnit)) {
                 temp->setValue(temp->value() + convertedValue->value());
                 values.removeAt(i);
@@ -481,6 +476,15 @@ ExceptionOr<Ref<CSSMathSum>> CSSNumericValue::toSum(FixedVector<String>&& units)
 // https://drafts.css-houdini.org/css-typed-om/#dom-cssnumericvalue-parse
 ExceptionOr<Ref<CSSNumericValue>> CSSNumericValue::parse(Document& document, String&& cssText)
 {
+    auto reifyNumericToken = [](const auto& token) -> ExceptionOr<Ref<CSSNumericValue>> {
+        if (token.type() == CSSParserTokenType::DimensionToken && !CSSNumericType::create(token.unitType()))
+            return Exception { ExceptionCode::SyntaxError, "Failed to parse CSS text"_s };
+        return convertToExceptionOrNumericValue(CSSUnitValue::create(token.numericValue(), token.unitType()));
+    };
+
+    if (auto token = lexNumericToken(StringView { cssText }.trim(isASCIIWhitespace<char16_t>)))
+        return reifyNumericToken(*token);
+
     CSSTokenizer tokenizer(cssText);
     auto range = tokenizer.tokenRange();
     range.consumeWhitespace();
@@ -498,15 +502,11 @@ ExceptionOr<Ref<CSSNumericValue>> CSSNumericValue::parse(Document& document, Str
     switch (componentValueRange.peek().type()) {
     case CSSParserTokenType::DimensionToken:
     case CSSParserTokenType::NumberToken:
-    case CSSParserTokenType::PercentageToken: {
-        auto& token = componentValueRange.consumeIncludingWhitespace();
-        if (token.type() == CSSParserTokenType::DimensionToken && !CSSNumericType::create(token.unitType()))
-            return Exception { ExceptionCode::SyntaxError, "Failed to parse CSS text"_s };
-        return convertToExceptionOrNumericValue(CSSUnitValue::create(token.numericValue(), token.unitType()));
-    }
+    case CSSParserTokenType::PercentageToken:
+        return reifyNumericToken(componentValueRange.consumeIncludingWhitespace());
     case CSSParserTokenType::FunctionToken: {
         auto functionID = componentValueRange.peek().functionId();
-        if (functionID == CSSValueCalc || functionID == CSSValueMin || functionID == CSSValueMax || functionID == CSSValueClamp) {
+        if (functionID == CSSValueID::Calc || functionID == CSSValueID::Min || functionID == CSSValueID::Max || functionID == CSSValueID::Clamp) {
             // FIXME: The spec is unclear on what context to use when parsing in CSSNumericValue so for the time-being, we use `Category::LengthPercentage`, as it is the most permissive.
             // See https://github.com/w3c/csswg-drafts/issues/10753
 

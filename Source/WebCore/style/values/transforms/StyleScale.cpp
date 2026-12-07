@@ -31,8 +31,7 @@
 #include "StylePrimitiveNumericTypes+CSSValueConversion.h"
 #include "StylePrimitiveNumericTypes+CSSValueCreation.h"
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 using namespace CSS::Literals;
 
@@ -51,7 +50,7 @@ auto CSSValueConversion<Scale>::operator()(BuilderState& state, const CSSValue& 
 
     if (auto* keywordValue = dynamicDowncast<CSSKeywordValue>(value)) {
         switch (keywordValue->valueID()) {
-        case CSSValueNone:
+        case CSSValueID::None:
             return CSS::Keyword::None { };
         default:
             state.setCurrentPropertyInvalidAtComputedValueTime();
@@ -116,5 +115,4 @@ auto ToPlatform<Scale>::operator()(const Scale& value, const FloatSize& size, Zo
     return nullptr;
 }
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

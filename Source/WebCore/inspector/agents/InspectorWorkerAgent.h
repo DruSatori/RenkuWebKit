@@ -47,6 +47,8 @@ class InspectorWorkerAgent : public InspectorAgentBase, public Inspector::Worker
     WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(InspectorWorkerAgent);
 
 public:
+    OVERRIDE_ABSTRACT_CAN_MAKE_CHECKEDPTR(CanMakeThreadSafeCheckedPtr);
+
     ~InspectorWorkerAgent();
 
     Inspector::WorkerFrontendDispatcher& frontendDispatcher() LIFETIME_BOUND { return m_frontendDispatcher; }
@@ -58,6 +60,7 @@ public:
     // WorkerBackendDispatcherHandler
     Inspector::Protocol::ErrorStringOr<void> enable();
     Inspector::Protocol::ErrorStringOr<void> disable();
+    Inspector::Protocol::ErrorStringOr<void> setBootstrapScript(const String& source);
     Inspector::Protocol::ErrorStringOr<void> initialized(const String& workerId);
     Inspector::Protocol::ErrorStringOr<void> sendMessageToWorker(const String& workerId, const String& message);
 
@@ -65,6 +68,8 @@ public:
     bool shouldWaitForDebuggerOnStart() const { return m_enabled; }
     void workerStarted(WorkerInspectorProxy&);
     void workerTerminated(WorkerInspectorProxy&);
+
+    const String& bootstrapScript() const LIFETIME_BOUND { return m_bootstrapScript; }
 
 protected:
     InspectorWorkerAgent(WebAgentContext&);
@@ -79,7 +84,7 @@ private:
         WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(PageChannel);
 
     public:
-        static Ref<PageChannel> create(InspectorWorkerAgent&);
+        NODELETE static Ref<PageChannel> create(InspectorWorkerAgent&);
 
         void ref() const final { ThreadSafeRefCounted::ref(); }
         void deref() const final { ThreadSafeRefCounted::deref(); }
@@ -103,6 +108,7 @@ private:
     const Ref<Inspector::WorkerBackendDispatcher> m_backendDispatcher;
 
     MemoryCompactRobinHoodHashMap<String, WeakPtr<WorkerInspectorProxy>> m_connectedProxies;
+    String m_bootstrapScript;
     bool m_enabled { false };
 };
 

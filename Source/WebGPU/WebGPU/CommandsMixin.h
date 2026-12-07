@@ -25,7 +25,13 @@
 
 #pragma once
 
-namespace WebGPU {
+#if !__has_feature(objc_arc)
+#error This header requires ARC. Include it only from files compiled with -fobjc-arc.
+#endif
+
+#import <optional>
+
+namespace WebGPU::Metal {
 
 class Buffer;
 class Device;
@@ -40,11 +46,13 @@ public:
     };
 
 protected:
-    bool NODELETE prepareTheEncoderState() const;
+    NODELETE bool prepareTheEncoderState() const;
     NSString* encoderStateName() const;
-    static bool NODELETE computedSizeOverflows(const Buffer&, uint64_t offset, uint64_t& size);
+    // The size of the buffer range at the offset: the size, or the rest of the buffer for std::nullopt.
+    // std::nullopt when the range does not fit in the buffer.
+    NODELETE static std::optional<uint64_t> bufferRangeSize(const Buffer&, uint64_t offset, std::optional<uint64_t> size);
 
     EncoderState m_state { EncoderState::Open };
 };
 
-} // namespace WebGPU
+} // namespace WebGPU::Metal

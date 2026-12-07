@@ -48,6 +48,7 @@
 #include "WasmBBQDisassembler.h"
 #include "WasmBaselineData.h"
 #include "WasmCallProfile.h"
+#include "WasmCallee.h"
 #include "WasmCallingConvention.h"
 #include "WasmCompilationMode.h"
 #include "WasmFormat.h"
@@ -68,10 +69,11 @@
 #include <wtf/Compiler.h>
 #include <wtf/HashFunctions.h>
 #include <wtf/MathExtras.h>
+#include <wtf/RecursableLambda.h>
 #include <wtf/StdLibExtras.h>
 #include <wtf/text/MakeString.h>
 
-namespace JSC { namespace Wasm {
+namespace JSC::Wasm {
 
 namespace BBQJITImpl {
 
@@ -621,11 +623,6 @@ const MacroAssembler::Label& ControlData::loopLabel() const
     return m_loopLabel;
 }
 
-void ControlData::touch(LocalOrTempIndex local)
-{
-    m_touchedLocals.add(local);
-}
-
 void ControlData::fillLabels(CCallHelpers::Label label)
 {
     for (auto& box : m_labels)
@@ -687,8 +684,11 @@ BBQJIT::BBQJIT(CompilationContext& compilationContext, const RTT& signature, Mod
 
     CallInformation callInfo = wasmCallingConvention().callInformationFor(signature, CallRole::Callee);
 
-    // Allocate callee save register spaces.
-    for (size_t i = 0, size = RegisterAtOffsetList::bbqCalleeSaveRegisters().registerCount(); i < size; ++i)
+    // The frame is laid out before local types are known, so this reserves room for the most
+    // pinned locals assignPinnedLocals() could later choose.
+    m_calleeSaves = RegisterAtOffsetList(RegisterSet::bbqCalleeSaveRegisters());
+    size_t calleeSaveSlots = m_calleeSaves.registerCount() + maxPinnedLocals();
+    for (size_t i = 0; i < calleeSaveSlots; ++i)
         allocateStack(Value::fromPointer(nullptr));
 
     ASSERT(callInfo.params.size() == m_functionSignature->argumentCount());
@@ -705,7 +705,7 @@ BBQJIT::BBQJIT(CompilationContext& compilationContext, const RTT& signature, Mod
     m_localAndCalleeSaveStorage = m_frameSizeForValidation; // All stack slots allocated so far are locals.
 
     unsigned ipintFrameBytes = m_profiledCallee.maxFrameSizeInV128() * sizeof(v128_t);
-    unsigned bbqCalleeSaveBytes = RegisterAtOffsetList::bbqCalleeSaveRegisters().registerCount() * sizeof(UCPURegister);
+    unsigned bbqCalleeSaveBytes = calleeSaveSlots * sizeof(UCPURegister);
     unsigned calleeStackBytes = std::max<unsigned>(m_profiledCallee.maxCalleeStackSize(), WTF::roundUpToMultipleOf<stackAlignmentBytes()>(WasmCallingConvention::headerSizeInBytes));
     unsigned scratchSpillBytes = (gprSetBuilder.numberOfSetRegisters() + fprSetBuilder.numberOfSetRegisters()) * tempSlotSize;
     m_frameSize = alignedFrameSize(bbqCalleeSaveBytes + ipintFrameBytes + calleeStackBytes + scratchSpillBytes);
@@ -986,24 +986,35 @@ void BBQJIT::emitZeroExtendAddressOperand(bool is64Bit, Value operand)
 
 [[nodiscard]] PartialResult BBQJIT::getLocal(uint32_t localIndex, Value& result)
 {
-    // Currently, we load locals as temps, which basically prevents register allocation of locals.
-    // This is probably not ideal, we have infrastructure to support binding locals to registers, but
-    // we currently can't track local versioning (meaning we can get SSA-style issues where assigning
-    // to a local also updates all previous uses).
-    result = topValue(m_parser->typeOfLocal(localIndex).kind());
-    Location resultLocation = allocate(result);
-    emitLoad(Value::fromLocal(m_parser->typeOfLocal(localIndex).kind(), localIndex), resultLocation);
+    TypeKind type = m_parser->typeOfLocal(localIndex).kind();
+    result = Value::fromLocal(type, localIndex);
+    m_localsOnExpressionStack.set(localIndex);
     LOG_INSTRUCTION("GetLocal", localIndex, RESULT(result));
     return { };
 }
 
+void BBQJIT::assignToLocal(Value local, Value value)
+{
+    Location destination = locationOf(local);
+
+    Location source = value.isTemp() ? locationOf(value) : Location::none();
+    if (source.isRegister() && source != destination && !isPinnedLocalRegister(destination)) {
+        unbind(value, source);
+        if (destination.isRegister())
+            unbind(local, destination);
+        destination = bind(local, source);
+    } else
+        emitMove(value, destination);
+
+    if (destination.isRegister())
+        emitStore(local.type(), destination, canonicalSlot(local));
+}
+
 [[nodiscard]] PartialResult BBQJIT::setLocal(uint32_t localIndex, Value value)
 {
-    if (!value.isConst())
-        loadIfNecessary(value);
+    evacuateLocal(localIndex);
     Value local = Value::fromLocal(m_parser->typeOfLocal(localIndex).kind(), localIndex);
-    Location localLocation = locationOf(local);
-    emitStore(value, localLocation);
+    assignToLocal(local, value);
     consume(value);
     LOG_INSTRUCTION("SetLocal", localIndex, value);
     return { };
@@ -1011,24 +1022,8 @@ void BBQJIT::emitZeroExtendAddressOperand(bool is64Bit, Value operand)
 
 [[nodiscard]] PartialResult BBQJIT::teeLocal(uint32_t localIndex, Value value, Value& result)
 {
-    auto type = m_parser->typeOfLocal(localIndex);
-    Value local = Value::fromLocal(type.kind(), localIndex);
-    if (value.isConst()) {
-        Location localLocation = locationOf(local);
-        emitStore(value, localLocation);
-        consume(value);
-        result = topValue(type.kind());
-        Location resultLocation = allocate(result);
-        emitMoveConst(value, resultLocation);
-    } else {
-        Location srcLocation = loadIfNecessary(value);
-        Location localLocation = locationOf(local);
-        emitStore(value, localLocation);
-        consume(value);
-        result = topValue(type.kind());
-        Location resultLocation = allocate(result);
-        emitMove(type.kind(), srcLocation, resultLocation);
-    }
+    WASM_FAIL_IF_HELPER_FAILS(setLocal(localIndex, value));
+    WASM_FAIL_IF_HELPER_FAILS(getLocal(localIndex, result));
     LOG_INSTRUCTION("TeeLocal", localIndex, value, RESULT(result));
     return { };
 }
@@ -1750,13 +1745,13 @@ void BBQJIT::pushArrayNewFromSegment(ArraySegmentOperation operation, TypeSignat
         if (isRefType(elementType.unpacked())) {
             // A reference has to move whole or the concurrent collector could read a torn JSValue, which
             // a byte-wise copy does not promise.
-            emitCCall(&operationWasmArrayCopyRefs, arguments);
+            emitCCall(&B3::operationGCSafeMemoryMove, arguments);
 
             // emitWriteBarrier() allocates its own scratches, so stage the cell somewhere they cannot take.
             emitMove(dst, Location::fromGPR(wasmScratchGPR));
             emitWriteBarrier(wasmScratchGPR);
         } else
-            emitCCall(&B3::operationMemoryCopy, arguments);
+            emitCCall(&B3::operationMemoryMove, arguments);
 
         isEmpty.link(m_jit);
     }
@@ -1850,11 +1845,32 @@ void BBQJIT::pushArrayNewFromSegment(ArraySegmentOperation operation, TypeSignat
 
 [[nodiscard]] PartialResult BBQJIT::addAnyConvertExtern(ExpressionType reference, ExpressionType& result)
 {
-    Vector<Value, 8> arguments = {
-        reference
-    };
+    GPRReg resultGPR;
+    {
+        ScratchScope<1, 0> scratches(*this);
+        resultGPR = scratches.gpr(0);
+        if (reference.isConst())
+            emitMoveConst(reference, Location::fromGPR(resultGPR));
+        else
+            emitMove(reference.type(), loadIfNecessary(reference), Location::fromGPR(resultGPR));
+
+        JumpList done;
+        done.append(m_jit.branchIfInt32(resultGPR, DoNotHaveTagRegisters));
+        done.append(m_jit.branchIfNotNumber(resultGPR, DoNotHaveTagRegisters));
+        JumpList slowPath;
+        slowPath.append(m_jit.jump());
+        MacroAssembler::Label doneLabel(m_jit);
+        done.link(m_jit);
+        m_slowPaths.append({ origin(), WTF::move(slowPath), WTF::move(doneLabel), copyBindings(), [resultGPR](BBQJIT&, CCallHelpers& jit) {
+            jit.prepareWasmCallOperation(GPRInfo::wasmContextInstancePointer);
+            jit.setupArguments<decltype(operationWasmAnyConvertExtern)>(resultGPR);
+            jit.callOperation<OperationPtrTag>(operationWasmAnyConvertExtern);
+            jit.move(GPRInfo::returnValueGPR, resultGPR);
+        } });
+        consume(reference);
+    }
     result = topValue(TypeKind::Anyref);
-    emitCCall(&operationWasmAnyConvertExtern, arguments, result);
+    bind(result, Location::fromGPR(resultGPR));
 
     LOG_INSTRUCTION("AnyConvertExtern", reference, RESULT(result));
     return { };
@@ -3247,35 +3263,7 @@ void BBQJIT::emitEntryTierUpCheck()
 #if ENABLE(WEBASSEMBLY_OMGJIT)
     static_assert(GPRInfo::nonPreservedNonArgumentGPR0 == wasmScratchGPR);
 
-    // By default every function entry bumps the BBQ->OMG tier-up counter by a flat amount, so tier-up
-    // is driven purely by call count. That over-optimizes tiny straight-line functions that are called
-    // often but do little work per call: they are cheap in BBQ yet still pay a full OMG compile,
-    // flooding the compiler threads during warm-up. Furthermore, they do not get significant benefit
-    // typically because (1) BBQ and OMG both needs to pay the same function prologue / epilogue cost
-    // so if the body is tiny, progression is small, and (2) tiny functions will be inlined from the
-    // hot callers and they will fully inline them. After that, compiled tiny functions will not be called.
-    //
-    // When wasmOMGEntryIncrementSizeReference is set we make the entry increment work-proportional by
-    // scaling it down for functions smaller than the reference size (never above the flat increment,
-    // so medium/large functions tier up exactly as before). Loop back-edges already increment per
-    // iteration, so genuinely hot small functions still reach OMG.
-    //
-    // Per-entry increment vs the default flat +15 (defaults: functionEntryIncrement 15, reference 128):
-    //
-    //   function size |  count
-    //   --------------+-------
-    //        8 B      |   +1
-    //       32 B      |   +3
-    //       64 B      |   +7
-    //      100 B      |  +11
-    //      128 B      |  +15   (cutover)
-    //      256 B      |  +15
-    //
-    int32_t entryIncrement = TierUpCount::functionEntryIncrement();
-    if (int32_t reference = Options::wasmOMGEntryIncrementSizeReference()) {
-        int32_t size = static_cast<int32_t>(std::min<size_t>(m_function.data.size(), std::numeric_limits<int32_t>::max()));
-        entryIncrement = std::clamp<int32_t>((static_cast<int64_t>(size) * TierUpCount::functionEntryIncrement()) / reference, 1, TierUpCount::functionEntryIncrement());
-    }
+    int32_t entryIncrement = TierUpCount::callIncrement(m_profiledCallee.expectedFunctionCost());
     m_jit.move(TrustedImmPtr(std::bit_cast<uintptr_t>(&m_callee.tierUpCounter().m_counter)), wasmScratchGPR);
     Jump tierUp = m_jit.branchAdd32(CCallHelpers::PositiveOrZero, TrustedImm32(entryIncrement), Address(wasmScratchGPR));
     MacroAssembler::Label tierUpResume = m_jit.label();
@@ -3343,8 +3331,14 @@ void BBQJIT::emitEntryTierUpCheck()
     m_jit.add32(TrustedImm32(1), CCallHelpers::Address(GPRInfo::jitDataRegister, BaselineData::offsetOfTotalCount()));
 
     LocalOrTempIndex i = 0;
-    for (; i < m_arguments.size(); ++i)
-        flushValue(Value::fromLocal(m_parser->typeOfLocal(i).kind(), i));
+    for (; i < m_arguments.size(); ++i) {
+        Value local = Value::fromLocal(m_parser->typeOfLocal(i).kind(), i);
+        Location incoming = locationOf(local);
+        Location slot = canonicalSlot(local);
+        emitMove(local, slot);
+        unbind(local, incoming);
+        bind(local, slot);
+    }
 
     // Zero all locals that aren't initialized by arguments.
     enum class ClearMode { Zero, JSNull };
@@ -3447,8 +3441,7 @@ void BBQJIT::emitEntryTierUpCheck()
     flushZeroClear();
     JIT_COMMENT(m_jit, "initialize locals done");
 
-    for (size_t i = 0; i < m_functionSignature->argumentCount(); i ++)
-        m_topLevel.touch(i); // Ensure arguments are flushed to persistent locations when this block ends.
+    loadPinnedLocals();
 
     emitEntryTierUpCheck();
 
@@ -3497,6 +3490,11 @@ MacroAssembler::Label BBQJIT::addLoopOSREntrypoint()
     // it returns the address of the loop we're jumping to in wasmScratchGPR (so we don't interfere with
     // anything we just loaded from the scratch buffer into a register)
     m_jit.probe(tagCFunction<JITProbePtrTag>(operationWasmLoopOSREnterBBQJIT), nullptr);
+
+    for (const PinnedLocal& pinned : m_pinnedLocals) {
+        Value local = Value::fromLocal(m_localTypes[pinned.index], pinned.index);
+        emitStore(local.type(), pinned.location, canonicalSlot(local));
+    }
 
     // We expect the loop address to be populated by the probe operation.
     static_assert(wasmScratchGPR == GPRInfo::nonPreservedNonArgumentGPR0);
@@ -3597,13 +3595,18 @@ StackMap BBQJIT::makeStackMap(const ControlData& data, std::span<const TypedExpr
             ASSERT(!entry.controlData.implicitSlots());
     }
 
+    auto repFor = [&](const TypedExpression& expr) ALWAYS_INLINE_LAMBDA {
+        ASSERT(!expr.value().isLocal());
+        return OSREntryValue(toB3Rep(locationOf(expr.value())), toB3Type(expr.type().kind()));
+    };
+
     for (size_t i = 0; i < m_parser->controlStack().size(); ++i) {
         for (const TypedExpression& expr : m_parser->enclosedSliceOf(i))
-            stackMap[stackMapIndex++] = OSREntryValue(toB3Rep(locationOf(expr.value())), toB3Type(expr.type().kind()));
+            stackMap[stackMapIndex++] = repFor(expr);
     }
 
     for (const TypedExpression& expr : enclosingStack)
-        stackMap[stackMapIndex++] = OSREntryValue(toB3Rep(locationOf(expr.value())), toB3Type(expr.type().kind()));
+        stackMap[stackMapIndex++] = repFor(expr);
     for (unsigned i = 0; i < data.argumentLocations().size(); i++)
         stackMap[stackMapIndex++] = OSREntryValue(toB3Rep(data.argumentLocations()[i]), toB3Type(data.argumentType(i).kind()));
 
@@ -3636,7 +3639,7 @@ void BBQJIT::emitLoopTierUpCheckAndOSREntryData(const ControlData& data, std::sp
     static_assert(sizeof(TierUpCount::TriggerReason) == 1, "branchTest8 assumes this size");
 
     Jump forceOSREntry = m_jit.branchTest8(ResultCondition::NonZero, CCallHelpers::AbsoluteAddress(forceEntryTrigger));
-    Jump tierUp = m_jit.branchAdd32(ResultCondition::PositiveOrZero, TrustedImm32(TierUpCount::loopIncrement()), CCallHelpers::Address(wasmScratchGPR));
+    Jump tierUp = m_jit.branchAdd32(ResultCondition::PositiveOrZero, TrustedImm32(TierUpCount::loopIncrement(m_profiledCallee.expectedLoopIterationCost(loopIndex))), CCallHelpers::Address(wasmScratchGPR));
     MacroAssembler::Label tierUpResume = m_jit.label();
 
     OSREntryData* osrEntryDataPtr = &osrEntryData;
@@ -3952,7 +3955,7 @@ void BBQJIT::prepareForExceptions()
     }
 }
 
-[[nodiscard]] PartialResult BBQJIT::addReturn(const ControlData& data, std::span<const TypedExpression> returnValues)
+[[nodiscard]] PartialResult BBQJIT::addReturn(const ControlData&, std::span<const TypedExpression> returnValues)
 {
     // Use the function signature from the parser
     ASSERT(m_parser);
@@ -3977,15 +3980,7 @@ void BBQJIT::prepareForExceptions()
     for (const auto& value : returnValues)
         consume(value);
 
-    const ControlData& enclosingBlock = !m_parser->controlStack().size() ? data : currentControlData();
-    for (LocalOrTempIndex localIndex : enclosingBlock.m_touchedLocals) {
-        Value local = Value::fromLocal(m_localTypes[localIndex], localIndex);
-        if (locationOf(local).isRegister()) {
-            // Flush all locals without emitting stores (since we're leaving anyway)
-            unbind(local, locationOf(local));
-            bind(local, canonicalSlot(local));
-        }
-    }
+    unbindAllLocals();
 
     emitRestoreCalleeSaves();
     m_jit.emitFunctionEpilogue();
@@ -4091,8 +4086,7 @@ void BBQJIT::prepareForExceptions()
                 jumpTable->at(index) = linkBuffer.locationOf<JSSwitchPtrTag>(*labels[index]);
         });
     } else {
-        Vector<std::tuple<uint32_t, size_t>, 16> runs;
-        runs.reserveInitialCapacity(runCount);
+        Vector<std::tuple<uint32_t, size_t>, 16> runs(ReserveCapacityTag { }, runCount);
         for (unsigned i = 0; i < targets.size(); ) {
             unsigned start = i;
             while (i < targets.size() && targets[i] == targets[start])
@@ -4134,6 +4128,7 @@ void BBQJIT::prepareForExceptions()
 
     const auto& blockSignature = entryData.signature();
     unsigned returnCount = blockSignature.returnCount();
+    auto blockResults = enclosedStack.last(returnCount);
     if (unreachable) {
         // Parser pre-allocated empty result slots at the top of enclosedStack.
         unsigned offset = enclosedStack.size() - returnCount;
@@ -4146,7 +4141,7 @@ void BBQJIT::prepareForExceptions()
 
     switch (entryData.blockType()) {
     case BlockType::TopLevel:
-        entryData.flushAndSingleExit(*this, entryData, enclosedStack, false, true, unreachable);
+        entryData.flushAndSingleExit(*this, entryData, blockResults, false, true, unreachable);
         entryData.linkJumps(&m_jit);
         for (unsigned i = 0; i < returnCount; ++i) {
             // Make sure we expect the stack values in the correct locations.
@@ -4163,19 +4158,19 @@ void BBQJIT::prepareForExceptions()
         return addReturn(entryData, enclosedStack);
     case BlockType::Loop:
         entryData.convertLoopToBlock();
-        entryData.flushAndSingleExit(*this, entryData, enclosedStack, false, true, unreachable);
+        entryData.flushAndSingleExit(*this, entryData, blockResults, false, true, unreachable);
         entryData.linkJumpsTo(entryData.loopLabel(), &m_jit);
         m_outerLoops.takeLast();
         break;
     case BlockType::Try:
     case BlockType::Catch:
         --m_tryCatchDepth;
-        entryData.flushAndSingleExit(*this, entryData, enclosedStack, false, true, unreachable);
+        entryData.flushAndSingleExit(*this, entryData, blockResults, false, true, unreachable);
         entryData.linkJumps(&m_jit);
         break;
     case BlockType::TryTable: {
         // normal execution: jump past the handlers
-        entryData.flushAndSingleExit(*this, entryData, enclosedStack, false, true, unreachable);
+        entryData.flushAndSingleExit(*this, entryData, blockResults, false, true, unreachable);
         entryData.addBranch(m_jit.jump());
         // similar to IPInt, we make a handler section to avoid jumping into random parts of code and not having
         // a real landing pad
@@ -4190,7 +4185,7 @@ void BBQJIT::prepareForExceptions()
         break;
     }
     default:
-        entryData.flushAndSingleExit(*this, entryData, enclosedStack, false, true, unreachable);
+        entryData.flushAndSingleExit(*this, entryData, blockResults, false, true, unreachable);
         entryData.linkJumps(&m_jit);
         break;
     }
@@ -4249,7 +4244,12 @@ void BBQJIT::flushValue(Value value)
     Location currentLocation = locationOf(value);
     Location slot = canonicalSlot(value);
 
-    emitMove(value, slot);
+    if (!value.isLocal())
+        emitMove(value, slot);
+
+    if (isPinnedLocalRegister(currentLocation))
+        return;
+
     unbind(value, currentLocation);
     bind(value, slot);
 }
@@ -4281,13 +4281,7 @@ void BBQJIT::loadWebAssemblyGlobalState(GPRReg wasmBaseMemoryPointer, GPRReg was
 
 void BBQJIT::flushRegistersForException()
 {
-    // Flush all locals.
-    m_gprAllocator.flushIf(*this, [&](GPRReg, const RegisterBinding& binding) {
-        return binding.toValue().isLocal();
-    });
-    m_fprAllocator.flushIf(*this, [&](FPRReg, const RegisterBinding& binding) {
-        return binding.toValue().isLocal();
-    });
+    flushAllLocals();
 }
 
 void BBQJIT::flushRegisters()
@@ -4396,8 +4390,7 @@ void BBQJIT::saveValuesAcrossCallAndPassArguments(const Args& arguments, const C
     }
 
     // Finally, we parallel-move arguments to the parameter locations.
-    WTF::Vector<Location, 8> parameterLocations;
-    parameterLocations.reserveInitialCapacity(callInfo.params.size());
+    WTF::Vector<Location, 8> parameterLocations(ReserveCapacityTag { }, callInfo.params.size());
     for (unsigned i = 0; i < callInfo.params.size(); i++) {
         auto type = signature.argumentType(i);
         auto parameterLocation = Location::fromArgumentLocation(callInfo.params[i], type.kind());
@@ -4458,10 +4451,8 @@ void BBQJIT::emitTailCall(FunctionSpaceIndex functionIndexSpace, const RTT& sign
     ASSERT(callInfo.results.size() == wasmCallerInfo.results.size());
     ASSERT(arguments.size() == callInfo.params.size());
 
-    Vector<Value, 8> resolvedArguments;
-    resolvedArguments.reserveInitialCapacity(arguments.size() + isX86());
-    Vector<Location, 8> parameterLocations;
-    parameterLocations.reserveInitialCapacity(arguments.size() + isX86());
+    Vector<Value, 8> resolvedArguments(ReserveCapacityTag { }, arguments.size() + isX86());
+    Vector<Location, 8> parameterLocations(ReserveCapacityTag { }, arguments.size() + isX86());
 
     // Save the old Frame Pointer for later and make sure the return address gets saved to its canonical location.
     emitRestoreCalleeSaves();
@@ -4476,7 +4467,7 @@ void BBQJIT::emitTailCall(FunctionSpaceIndex functionIndexSpace, const RTT& sign
         int32_t topSource = -static_cast<int32_t>(m_frameSize);
         for (unsigned i = 0; i < arguments.size(); i++) {
             if (!arguments[i].value().isConst()) {
-                Location loc = locationOf(arguments[i]);
+                Location loc = tailCallArgumentSource(arguments[i]);
                 if (loc.isStack())
                     topSource = std::max(topSource, loc.asStackOffset() + static_cast<int32_t>(sizeof(Register)));
             }
@@ -4502,13 +4493,13 @@ void BBQJIT::emitTailCall(FunctionSpaceIndex functionIndexSpace, const RTT& sign
     UNREACHABLE_FOR_PLATFORM();
 #endif
 
-    // We don't need to restore any callee saves because we don't use them with the current register allocator.
-    // If we did we'd want to do that here because we could clobber their stack slots when shuffling the parameters into place below.
+    // Callee saves were restored above, before the shuffle could write over their slots, so a pinned
+    // local's register holds the caller's value by now and the local must come from its slot.
     for (unsigned i = 0; i < arguments.size(); i ++) {
         if (arguments[i].value().isConst())
             resolvedArguments.append(arguments[i].value());
         else
-            resolvedArguments.append(Value::pinned(arguments[i].value().type(), locationOf(arguments[i])));
+            resolvedArguments.append(Value::pinned(arguments[i].value().type(), tailCallArgumentSource(arguments[i])));
 
         consume(arguments[i]);
     }
@@ -4688,8 +4679,7 @@ void BBQJIT::emitIndirectCall(const char* opcode, unsigned callProfileIndex, con
         profilingDone.link(m_jit);
     }
 
-    m_jit.loadPtr(CCallHelpers::Address(importableFunction, WasmToWasmImportableFunction::offsetOfEntrypointLoadLocation()), wasmScratchGPR);
-    m_jit.call(CCallHelpers::Address(wasmScratchGPR), WasmEntryPtrTag);
+    m_jit.call(CCallHelpers::Address(importableFunction, WasmToWasmImportableFunction::offsetOfEntrypoint()), WasmEntryPtrTag);
 
     // Read results before restoring SP since results are at the bottom of the
     // arg/result area, addressable from the callee's SP.
@@ -4726,11 +4716,21 @@ void BBQJIT::emitIndirectTailCall(const char* opcode, const Value& callee, GPRRe
 
     emitRestoreCalleeSaves();
 
+#if CPU(ARM64)
+    auto preserved = callingConvention.argumentGPRs();
+    preserved.add(importableFunction, IgnoreVectors);
+    if constexpr (isARM64E())
+        preserved.add(callingConvention.prologueScratchGPRs[0], IgnoreVectors);
+    ScratchScope<1, 0> scratches(*this, WTF::move(preserved));
+    GPRReg callerFramePointer = scratches.gpr(0);
+    scratches.unbindPreserved();
+#endif
+
     {
         int32_t topSource = -static_cast<int32_t>(m_frameSize);
         for (unsigned i = 0; i < arguments.size(); i++) {
             if (!arguments[i].value().isConst()) {
-                Location loc = locationOf(arguments[i]);
+                Location loc = tailCallArgumentSource(arguments[i]);
                 if (loc.isStack())
                     topSource = std::max(topSource, loc.asStackOffset() + static_cast<int32_t>(sizeof(Register)));
             }
@@ -4738,21 +4738,27 @@ void BBQJIT::emitIndirectTailCall(const char* opcode, const Value& callee, GPRRe
         Checked<int32_t> topSourceOffsetFromFP = static_cast<int32_t>(roundUpToMultipleOf<stackAlignmentBytes()>(topSource));
 
         m_jit.loadPtr(CCallHelpers::Address(importableFunction, WasmToWasmImportableFunction::offsetOfTargetInstance()), wasmScratchGPR);
-        Jump isSameInstance = m_jit.branchPtr(RelationalCondition::Equal, wasmScratchGPR, GPRInfo::wasmContextInstancePointer);
+        // We need a restore frame if the wasm instance is different or if the call goes out to JS.
+        // In the latter case JS can grow wasm memory, invalidating memory base cached in a callee save register.
+        Jump needsRestoreFrame = m_jit.branchPtr(RelationalCondition::NotEqual, wasmScratchGPR, GPRInfo::wasmContextInstancePointer);
+        // FIXME: consider overloading WasmCallableFunction::targetInstance to hold a JSFunction when the
+        // callee exits to JS. The instance comparison above would then fail for a JS import on its own and
+        // this second test could go away. See also OMGIRGenerator::emitIndirectCall().
+        m_jit.loadPtr(CCallHelpers::Address(importableFunction, WasmToWasmImportableFunction::offsetOfBoxedCallee()), wasmScratchGPR);
+        Jump skipRestoreFrame = branchIfCalleeNotWasmToJS(m_jit, wasmScratchGPR);
+        needsRestoreFrame.link(m_jit);
         emitRestoreInstanceFrameIfNeeded(m_jit, GPRInfo::wasmContextInstancePointer, callerStackSize, m_frameSize, topSourceOffsetFromFP, wasmScratchGPR, wasmBaseMemoryPointer);
         m_jit.loadPtr(CCallHelpers::Address(importableFunction, WasmToWasmImportableFunction::offsetOfTargetInstance()), GPRInfo::wasmContextInstancePointer);
         loadWebAssemblyGlobalState(wasmBaseMemoryPointer, wasmBoundsCheckingSizeRegister);
-        isSameInstance.link(m_jit);
+        skipRestoreFrame.link(m_jit);
     }
 
     m_jit.loadPtr(CCallHelpers::Address(importableFunction, WasmToWasmImportableFunction::offsetOfBoxedCallee()), wasmScratchGPR);
     m_jit.storeWasmCalleeToCalleeCallFrame(wasmScratchGPR);
 
-    Vector<Value, 8> resolvedArguments;
     const unsigned calleeArgument = 1;
-    resolvedArguments.reserveInitialCapacity(arguments.size() + calleeArgument + isX86() * 2);
-    Vector<Location, 8> parameterLocations;
-    parameterLocations.reserveInitialCapacity(arguments.size() + calleeArgument + isX86() * 2);
+    Vector<Value, 8> resolvedArguments(ReserveCapacityTag { }, arguments.size() + calleeArgument + isX86() * 2);
+    Vector<Location, 8> parameterLocations(ReserveCapacityTag { }, arguments.size() + calleeArgument + isX86() * 2);
 
     // It's ok if we clobber our Wasm::Callee at this point since we can't hit a GC safepoint / throw an exception until we've tail called into the callee.
     // FIXME: We should just have addCallIndirect put this in the right place to begin with.
@@ -4767,13 +4773,6 @@ void BBQJIT::emitIndirectTailCall(const char* opcode, const Value& callee, GPRRe
     resolvedArguments.append(Value::pinned(pointerType(), Location::fromStack(sizeof(Register))));
     parameterLocations.append(Location::fromStack(tailCallStackOffsetFromFP + Checked<int>(sizeof(Register))));
 #elif CPU(ARM64)
-    auto preserved = callingConvention.argumentGPRs();
-    preserved.add(importableFunction, IgnoreVectors);
-    if constexpr (isARM64E())
-        preserved.add(callingConvention.prologueScratchGPRs[0], IgnoreVectors);
-    ScratchScope<1, 0> scratches(*this, WTF::move(preserved));
-    GPRReg callerFramePointer = scratches.gpr(0);
-    scratches.unbindPreserved();
     m_jit.loadPairPtr(MacroAssembler::framePointerRegister, callerFramePointer, MacroAssembler::linkRegister);
 #else
     UNREACHABLE_FOR_PLATFORM();
@@ -4783,7 +4782,7 @@ void BBQJIT::emitIndirectTailCall(const char* opcode, const Value& callee, GPRRe
         if (arguments[i].value().isConst())
             resolvedArguments.append(arguments[i].value());
         else
-            resolvedArguments.append(Value::pinned(arguments[i].value().type(), locationOf(arguments[i])));
+            resolvedArguments.append(Value::pinned(arguments[i].value().type(), tailCallArgumentSource(arguments[i])));
 
         // This isn't really needed but it's nice to have good book keeping.
         consume(arguments[i]);
@@ -4830,8 +4829,7 @@ void BBQJIT::emitIndirectTailCall(const char* opcode, const Value& callee, GPRRe
     UNREACHABLE_FOR_PLATFORM();
 #endif
 
-    m_jit.loadPtr(CCallHelpers::Address(importableFunction, WasmToWasmImportableFunction::offsetOfEntrypointLoadLocation()), importableFunction);
-    m_jit.farJump(CCallHelpers::Address(importableFunction), WasmEntryPtrTag);
+    m_jit.farJump(CCallHelpers::Address(importableFunction, WasmToWasmImportableFunction::offsetOfEntrypoint()), WasmEntryPtrTag);
     LOG_INSTRUCTION(opcode, callee, arguments);
 
     // Because we're returning, we need to consume all elements of the
@@ -4840,6 +4838,7 @@ void BBQJIT::emitIndirectTailCall(const char* opcode, const Value& callee, GPRRe
 
     for (const auto& value : m_parser->expressionStack())
         consume(value);
+    unbindAllLocals();
 }
 
 [[nodiscard]] PartialResult BBQJIT::addCallIndirect(unsigned callProfileIndex, unsigned tableIndex, const RTT& signature, ArgumentList& args, ResultList& results, CallType callType)
@@ -4909,8 +4908,8 @@ void BBQJIT::emitIndirectTailCall(const char* opcode, const Value& callee, GPRRe
 #if CPU(ARM64)
                 m_jit.addLeftShift64(callableFunctionBuffer, calleeIndexLocation.asGPR(), TrustedImm32(getLSBSet(sizeof(FuncRefTable::Function))), importableFunction);
 #else
-                m_jit.lshiftPtr(TrustedImm32(getLSBSet(sizeof(FuncRefTable::Function))), calleeIndexLocation.asGPR());
-                m_jit.addPtr(callableFunctionBuffer, calleeIndexLocation.asGPR(), importableFunction);
+                m_jit.lshiftPtr(calleeIndexLocation.asGPR(), TrustedImm32(getLSBSet(sizeof(FuncRefTable::Function))), importableFunction);
+                m_jit.addPtr(callableFunctionBuffer, importableFunction);
 #endif
             } else {
                 m_jit.move(TrustedImmPtr(sizeof(FuncRefTable::Function)), importableFunction);
@@ -4954,12 +4953,6 @@ void BBQJIT::emitIndirectTailCall(const char* opcode, const Value& callee, GPRRe
 {
     LOG_INSTRUCTION("Unreachable");
     emitThrowException(ExceptionType::Unreachable);
-    return { };
-}
-
-[[nodiscard]] PartialResult BBQJIT::addCrash()
-{
-    m_jit.breakpoint();
     return { };
 }
 
@@ -5017,6 +5010,15 @@ ALWAYS_INLINE void BBQJIT::willParseOpcode()
     m_fprAllocator.assertAllValidRegistersAreUnlocked();
 
 #if ASSERT_ENABLED
+    for (size_t i = 0; i < m_parser->controlStack().size(); ++i) {
+        for (const TypedExpression& expr : m_parser->enclosedSliceOf(i))
+            ASSERT(!expr.value().isLocal());
+    }
+    for (const TypedExpression& expr : m_parser->expressionStack()) {
+        if (expr.value().isLocal())
+            ASSERT(m_localsOnExpressionStack.get(expr.value().asLocal()));
+    }
+
     if (shouldFuseBranchCompare && isCompareOpType(m_prevOpcode)
         && (m_parser->currentOpcode() == OpType::BrIf || m_parser->currentOpcode() == OpType::If)) {
         m_prevOpcode = m_parser->currentOpcode();
@@ -5025,8 +5027,6 @@ ALWAYS_INLINE void BBQJIT::willParseOpcode()
     for (Value value : m_justPoppedStack) {
         // Temps should have been consumed, we should have removed them from this list.
         ASSERT_WITH_MESSAGE(!value.isTemp(), "Temp(%u) was not consumed by the instruction that popped it!", value.asTemp());
-
-        ASSERT(!value.isLocal()); // Change this if/when we start register-allocating locals.
     }
     m_prevOpcode = m_parser->currentOpcode();
     m_justPoppedStack.clear();
@@ -5422,7 +5422,11 @@ bool BBQJIT::usesSIMD()
 }
 
 void BBQJIT::dump(const ControlStack&, const Stack*) { }
-void BBQJIT::didFinishParsingLocals() { }
+
+void BBQJIT::didFinishParsingLocals()
+{
+    assignPinnedLocals();
+}
 
 void BBQJIT::didPopValueFromStack(Value value, ASCIILiteral)
 {
@@ -5535,17 +5539,12 @@ void BBQJIT::emitShuffle(Vector<Value, N, OverflowHandler>& srcVector, Vector<Lo
     ASSERT(srcVector.size() == dstVector.size());
 
 #if ASSERT_ENABLED
+    // Destinations must not overlap, or one move would overwrite another's result. Sources may
+    // repeat: two moves that only read the same place need no ordering between them.
     for (size_t i = 0; i < dstVector.size(); ++i) {
+        ASSERT(!dstVector[i].isNone());
         for (size_t j = i + 1; j < dstVector.size(); ++j)
             ASSERT(!Location::rangesOverlap(dstVector[i], srcVector[i].size(), dstVector[j], srcVector[j].size()));
-    }
-
-    // This algorithm assumes at most one cycle: https://xavierleroy.org/publi/parallel-move.pdf
-    for (size_t i = 0; i < srcVector.size(); ++i) {
-        for (size_t j = i + 1; j < srcVector.size(); ++j) {
-            ASSERT(srcVector[i].isConst() || srcVector[j].isConst()
-                || locationOf(srcVector[i]) != locationOf(srcVector[j]));
-        }
     }
 #endif
 
@@ -5554,13 +5553,198 @@ void BBQJIT::emitShuffle(Vector<Value, N, OverflowHandler>& srcVector, Vector<Lo
         return;
     }
 
-    // For multi-value return, a parallel move might be necessary. This is comparatively complex
-    // and slow, so we limit it to this slow path.
-    Vector<ShuffleStatus, N, OverflowHandler> statusVector(FillWith { }, srcVector.size(), ShuffleStatus::ToMove);
-    for (unsigned i = 0; i < srcVector.size(); i ++) {
-        if (statusVector[i] == ShuffleStatus::ToMove)
-            emitShuffleMove(srcVector, dstVector, statusVector, i);
+    auto otherSourcesUnder = [&](auto& sources, auto& destinations, size_t index) {
+        for (size_t i = 0; i < sources.size(); ++i) {
+            if (i != index && Location::rangesOverlap(locationOf(sources[i]), sources[i].size(), destinations[index], sources[index].size()))
+                return true;
+        }
+        return false;
+    };
+
+    // The walk breaks a cycle by copying a pending source to wasmScratchFPR or
+    // wasmScratchGPR, so at most one copied source per register class may be pending at a time.
+    // That holds if every source lies under at most one destination other than its own. A source
+    // may lie under more if its move writes a register that no other source reads: that move waits
+    // on nothing, so it is never pending.
+    auto walk = [&](auto& sources, auto& destinations) {
+#if ASSERT_ENABLED
+        for (size_t i = 0; i < sources.size(); ++i) {
+            if (destinations[i].isRegister() && !otherSourcesUnder(sources, destinations, i))
+                continue;
+            Location srcLocation = locationOf(sources[i]);
+            unsigned count = 0;
+            for (size_t j = 0; j < destinations.size(); ++j) {
+                if (j != i && Location::rangesOverlap(srcLocation, sources[i].size(), destinations[j], sources[j].size()))
+                    ++count;
+            }
+            ASSERT(count <= 1);
+        }
+#endif
+        Vector<ShuffleStatus, N, OverflowHandler> statusVector(FillWith { }, sources.size(), ShuffleStatus::ToMove);
+        auto emitShuffleMove = recursableLambda([&](auto self, unsigned index) -> void {
+            Location srcLocation = locationOf(sources[index]);
+            Location dst = destinations[index];
+            if (srcLocation == dst)
+                return;
+
+            uint32_t dstSize = sources[index].size();
+            statusVector[index] = ShuffleStatus::BeingMoved;
+            for (unsigned i = 0; i < sources.size(); ++i) {
+                // A source that overlaps its own destination needs no temp, since emitMove reads all
+                // of the source before writing any of the destination.
+                if (i == index)
+                    continue;
+                // A constant has location None, which overlaps nothing since no destination is None.
+                if (!Location::rangesOverlap(locationOf(sources[i]), sources[i].size(), dst, dstSize))
+                    continue;
+                switch (statusVector[i]) {
+                case ShuffleStatus::ToMove:
+                    self(i);
+                    break;
+                case ShuffleStatus::BeingMoved: {
+                    Location temp = sources[i].isFloat() ? Location::fromFPR(wasmScratchFPR) : Location::fromGPR(wasmScratchGPR);
+                    emitMove(sources[i], temp);
+                    sources[i] = Value::pinned(sources[i].type(), temp);
+                    break;
+                }
+                case ShuffleStatus::Moved:
+                    break;
+                }
+            }
+            emitMove(sources[index], dst);
+            statusVector[index] = ShuffleStatus::Moved;
+        });
+        for (unsigned i = 0; i < sources.size(); ++i) {
+            if (statusVector[i] == ShuffleStatus::ToMove)
+                emitShuffleMove(i);
+        }
+    };
+
+    // Destinations are disjoint and 8-byte aligned, so only a v128 stack source can lie under two
+    // of them. A rewritten move to the stack is split into 8-byte halves, each a destination of its
+    // own, which can push another v128 source over the limit, so each split goes on a worklist that
+    // recounts the sources under it.
+    auto piecesUnder = [&](size_t source, size_t destination, int32_t pieceSize) -> unsigned {
+        if (source == destination)
+            return 0;
+
+        if (!dstVector[destination].isStack())
+            return 0;
+
+        unsigned count = 0;
+        Location srcLocation = locationOf(srcVector[source]);
+        int32_t dstSize = srcVector[destination].size();
+        for (int32_t offset = 0; offset < dstSize; offset += pieceSize) {
+            if (Location::rangesOverlap(srcLocation, srcVector[source].size(), Location::fromStack(dstVector[destination].asStackOffset() + offset), pieceSize))
+                ++count;
+        }
+        return count;
+    };
+
+    // A move can need a rewrite only if all of the following hold:
+    // 1. src is a v128 value
+    // 2. src is on the stack
+    // 3. dst is not a register, or it is a register that another move reads.
+    Vector<size_t, N, OverflowHandler> moveCandidates;
+    for (size_t i = 0; i < srcVector.size(); ++i) {
+        if (srcVector[i].type() != TypeKind::V128 || !locationOf(srcVector[i]).isStack())
+            continue;
+        if (!dstVector[i].isRegister() || otherSourcesUnder(srcVector, dstVector, i))
+            moveCandidates.append(i);
     }
+
+    BitVector rewrite;
+    Vector<size_t, N, OverflowHandler> moveWorklist;
+    Vector<unsigned, N, OverflowHandler> pieceCounts(FillWith { }, srcVector.size(), 0u);
+    auto countPiece = [&](size_t index, unsigned count) {
+        pieceCounts[index] += count;
+        if (pieceCounts[index] < 2 || rewrite.get(index))
+            return;
+        rewrite.set(index);
+        if (dstVector[index].isStack())
+            moveWorklist.append(index);
+    };
+
+    // Count every destination as one whole piece; each split below then adds its difference exactly once.
+    for (size_t i : moveCandidates) {
+        for (size_t j = 0; j < dstVector.size(); ++j)
+            countPiece(i, piecesUnder(i, j, srcVector[j].size()));
+    }
+
+    while (!moveWorklist.isEmpty()) {
+        size_t split = moveWorklist.takeLast();
+
+        // split's move is emitted as two 8-byte moves, so recount each remaining candidate with its
+        // destination as two pieces.
+        for (size_t i : moveCandidates) {
+            if (!rewrite.get(i))
+                countPiece(i, piecesUnder(i, split, static_cast<int32_t>(sizeof(Register))) - piecesUnder(i, split, srcVector[split].size()));
+        }
+    }
+    if (rewrite.isEmpty()) {
+        walk(srcVector, dstVector);
+        return;
+    }
+
+    // A source copied away goes below every frame slot the shuffle touches, and above every slot it
+    // addresses from SP, which is m_frameSize below FP.
+    int32_t frameBottom = -static_cast<int32_t>(m_frameSize);
+    int32_t spillOffset = -static_cast<int32_t>(WTF::roundUpToMultipleOf<tempSlotSize>(m_frameSizeForValidation));
+    int32_t spillFloor = frameBottom;
+    auto reserve = [&](Location location, int32_t size) {
+        if (location.isStack())
+            spillOffset = std::min(spillOffset, location.asStackOffset());
+        else if (location.isStackArgument())
+            spillFloor = std::max(spillFloor, frameBottom + location.asStackArgumentOffset() + size);
+    };
+    for (size_t i = 0; i < srcVector.size(); ++i) {
+        reserve(locationOf(srcVector[i]), srcVector[i].size());
+        reserve(dstVector[i], srcVector[i].size());
+    }
+    spillOffset = -static_cast<int32_t>(WTF::roundUpToMultipleOf<tempSlotSize>(static_cast<uint32_t>(-spillOffset)));
+
+    // Split each move whose source lies under two other destinations into 8-byte halves or, if it
+    // writes a register that another move reads, copy its source away first.
+    Vector<Value, N, OverflowHandler> sources;
+    Vector<Location, N, OverflowHandler> destinations;
+    Vector<std::pair<Location, Location>, N, OverflowHandler> copies;
+    for (size_t i = 0; i < srcVector.size(); ++i) {
+        Value src = srcVector[i];
+        Location dst = dstVector[i];
+        if (!rewrite.get(i)) {
+            sources.append(src);
+            destinations.append(dst);
+            continue;
+        }
+        Location srcLocation = locationOf(src);
+        if (dst.isStack()) {
+            for (int32_t half = 0; half < static_cast<int32_t>(src.size()); half += sizeof(Register)) {
+                sources.append(Value::pinned(TypeKind::I64, Location::fromStack(srcLocation.asStackOffset() + half)));
+                destinations.append(Location::fromStack(dst.asStackOffset() + half));
+            }
+            continue;
+        }
+        size_t copyIndex = copies.findIf([&](auto& copy) {
+            return copy.first == srcLocation;
+        });
+        if (copyIndex == notFound) {
+            // Only a tail call gets here, since only its destinations can lie unevenly over v128
+            // slots. Each copied source is a distinct 16-byte slot of this frame inside the callee's
+            // outgoing area, so the copies need at most calleeStackSize - callerStackSize bytes and
+            // at most m_frameSizeForValidation bytes. The frame keeps calleeStackSize below
+            // m_frameSizeForValidation, and callerStackSize covers at least the 48-byte header,
+            // which leaves room for the copies plus the callee slot addressed from SP.
+            spillOffset -= tempSlotSize;
+            RELEASE_ASSERT(spillOffset >= spillFloor);
+            Location temp = Location::fromStack(spillOffset);
+            emitMove(src, temp);
+            copyIndex = copies.size();
+            copies.append({ srcLocation, temp });
+        }
+        sources.append(Value::pinned(src.type(), copies[copyIndex].second));
+        destinations.append(dst);
+    }
+    walk(sources, destinations);
 }
 
 ControlData& BBQJIT::currentControlData()
@@ -5599,8 +5783,6 @@ Location BBQJIT::allocateWithHint(Value value, Location hint)
     else
         result = Location::fromGPR(m_gprAllocator.allocate(*this, RegisterBinding::fromValue(value), nextLRUKey(), hint.isGPR() ? hint.asGPR() : InvalidGPRReg));
 
-    if (value.isLocal())
-        currentControlData().touch(value.asLocal());
     if (Options::verboseBBQJITAllocation()) [[unlikely]]
         dataLogLn("BBQ\tAllocated ", value, " with type ", makeString(value.type()), " to ", result);
     return bind(value, result);
@@ -5645,10 +5827,8 @@ Location BBQJIT::loadIfNecessary(Value value)
             dataLogLn("BBQ\tLoading local ", value, " to ", loc);
         Location dst = allocate(value); // Find a register to store this value. Might spill older values if we run out.
         emitLoad(value.type(), loc, dst); // Generate the load instructions to move the value into the register.
-        if (value.isLocal())
-            currentControlData().touch(value.asLocal());
         loc = dst;
-    } else
+    } else if (ownsRegister(loc))
         increaseLRUKey(loc);
     ASSERT(loc.isRegister());
     return loc;
@@ -5687,7 +5867,9 @@ Location BBQJIT::bind(Value value, Location loc)
 
     // Some callers have already updated the allocator to bind value to loc. But if not, we should do that bookkeeping now.
     if (loc.isRegister()) {
-        if (value.isFloat()) {
+        if (!ownsRegister(loc)) {
+            ASSERT(value.isLocal() && isPinnedLocalRegister(loc));
+        } else if (value.isFloat()) {
             if (m_fprAllocator.freeRegisters().contains(loc.asFPR(), Width::Width128))
                 m_fprAllocator.bind(loc.asFPR(), RegisterBinding::fromValue(value), std::nullopt);
             ASSERT(bindingFor(loc.asFPR()) == RegisterBinding::fromValue(value));
@@ -5715,10 +5897,13 @@ void BBQJIT::unbind(Value value, Location loc)
 {
     // Unbind a value from a location. Doesn't touch the LRU, but updates the register set
     // and local/temp tables accordingly.
-    if (loc.isFPR())
+    if (!ownsRegister(loc))
+        ASSERT_IMPLIES(loc.isRegister(), !m_pinnedLocalRegisters.contains(loc.asReg(), IgnoreVectors));
+    else if (loc.isFPR())
         m_fprAllocator.unbind(loc.asFPR());
-    else if (loc.isGPR())
+    else
         m_gprAllocator.unbind(loc.asGPR());
+
     if (value.isLocal())
         m_locals[value.asLocal()] = m_localSlots[value.asLocal()];
     else if (value.isTemp())
@@ -5745,6 +5930,149 @@ void BBQJIT::unbindAllRegisters()
 
     for (auto reg : m_fprAllocator.validRegisters())
         doUnbind(reg);
+}
+
+void BBQJIT::flushAllLocals()
+{
+    m_gprAllocator.flushIf(*this, [](GPRReg, const RegisterBinding& binding) {
+        return binding.toValue().isLocal();
+    });
+    m_fprAllocator.flushIf(*this, [](FPRReg, const RegisterBinding& binding) {
+        return binding.toValue().isLocal();
+    });
+}
+
+void BBQJIT::assignPinnedLocals()
+{
+    unsigned budget = maxPinnedLocals();
+    if (!budget)
+        return;
+
+    const auto& hotLocals = m_profiledCallee.hotLocals();
+
+    // Candidates come from the callee-save bank, so a call preserves a pinned local for free.
+    //
+    // The JSValue tag registers are deliberately left in, though specialRegisters() withholds them
+    // from every other allocator: JIT'd JavaScript expects them across a call, but wasm never reads
+    // them. Taking them is safe only because they land in this function's callee-save list, so the
+    // prologue, the epilogue and an unwind past this frame all recover the caller's values.
+    RegisterSet candidates = RegisterSet::vmCalleeSaveRegisters();
+    candidates.exclude(RegisterSet::stackRegisters());
+    candidates.exclude(RegisterSet::reservedHardwareRegisters());
+    candidates.exclude(RegisterSet::wasmPinnedRegisters());
+    candidates.exclude(RegisterSet::bbqCalleeSaveRegisters());
+
+    for (uint32_t localIndex : hotLocals) {
+        if (m_pinnedLocals.size() >= budget)
+            break;
+        if (localIndex == FunctionIPIntMetadataGenerator::noHotLocal)
+            break;
+        if (localIndex >= m_localTypes.size())
+            continue;
+
+        TypeKind type = m_localTypes[localIndex];
+        // A callee-save FPR keeps only its low 64 bits across a call, which loses half a vector.
+        if (type == TypeKind::V128)
+            continue;
+
+        bool wantFloat = isFloatingPointType(type);
+        Reg reg;
+        for (Reg candidate : candidates) {
+            if (candidate.isFPR() == wantFloat) {
+                reg = candidate;
+                break;
+            }
+        }
+        if (!reg)
+            continue;
+
+        candidates.remove(reg);
+        m_pinnedLocalRegisters.add(reg, IgnoreVectors);
+        Location location = reg.isGPR() ? Location::fromGPR(reg.gpr()) : Location::fromFPR(reg.fpr());
+        m_pinnedLocals.append(PinnedLocal { localIndex, location });
+
+        if (Options::verboseBBQJITAllocation()) [[unlikely]]
+            dataLogLn("BBQ\tPinned local ", localIndex, " to ", location);
+    }
+
+    if (m_pinnedLocals.isEmpty())
+        return;
+
+    RegisterSet saves = RegisterSet::bbqCalleeSaveRegisters();
+    saves.merge(m_pinnedLocalRegisters);
+    m_calleeSaves = RegisterAtOffsetList(saves);
+
+    RELEASE_ASSERT(m_calleeSaves.registerCount() <= RegisterSet::bbqCalleeSaveRegisters().numberOfSetRegisters() + maxPinnedLocals());
+}
+
+void BBQJIT::loadPinnedLocals()
+{
+    for (const PinnedLocal& pinned : m_pinnedLocals) {
+        Value local = Value::fromLocal(m_localTypes[pinned.index], pinned.index);
+        ASSERT(locationOf(local) == canonicalSlot(local) || locationOf(local) == pinned.location);
+        emitLoad(local.type(), canonicalSlot(local), pinned.location);
+        bind(local, pinned.location);
+    }
+}
+
+#if ASSERT_ENABLED
+void BBQJIT::assertPinnedLocalsAreResident()
+{
+    for (const PinnedLocal& pinned : m_pinnedLocals)
+        ASSERT(locationOf(Value::fromLocal(m_localTypes[pinned.index], pinned.index)) == pinned.location);
+}
+#endif
+
+void BBQJIT::unbindAllLocals()
+{
+    auto doUnbind = [&](Reg reg) {
+        Value value = bindingFor(reg).toValue();
+        if (value.isLocal())
+            unbind(value, locationOfWithoutBinding(value));
+    };
+
+    for (auto reg : m_gprAllocator.validRegisters())
+        doUnbind(reg);
+
+    for (auto reg : m_fprAllocator.validRegisters())
+        doUnbind(reg);
+}
+
+Location BBQJIT::tailCallArgumentSource(Value value)
+{
+    Location location = locationOf(value);
+    if (isPinnedLocalRegister(location))
+        return canonicalSlot(value);
+    return location;
+}
+
+void BBQJIT::evacuateLocal(uint32_t localIndex)
+{
+    if (!m_localsOnExpressionStack.get(localIndex))
+        return;
+    m_localsOnExpressionStack.clear(localIndex);
+
+    ControlData& control = currentControlData();
+    auto expressionStack = m_parser->expressionStack();
+
+    Value source = Value::fromLocal(m_localTypes[localIndex], localIndex);
+    for (unsigned i = 0; i < expressionStack.size(); ++i) {
+        Value& value = expressionStack[i].value();
+        if (!value.isLocal() || value.asLocal() != localIndex)
+            continue;
+
+        Value evacuated = Value::fromTemp(value.type(), static_cast<LocalOrTempIndex>(control.enclosedHeight() + control.implicitSlots() + i));
+        Location sourceLocation = locationOf(source);
+        // Nothing reads the old value after this loop, so the first entry takes the register over.
+        // A pinned register stays put: the write that follows lands directly in it.
+        if (source.isLocal() && sourceLocation.isRegister() && !isPinnedLocalRegister(sourceLocation)) {
+            unbind(source, sourceLocation);
+            bind(evacuated, sourceLocation);
+        } else
+            emitMove(source, allocate(evacuated));
+        value = evacuated;
+        source = evacuated;
+    }
 }
 
 Location BBQJIT::canonicalSlot(Value value)
@@ -5849,7 +6177,7 @@ void BBQJIT::emitArrayElementAddress(StorageType elementType, Value array, Value
 
 } // namespace JSC::Wasm::BBQJITImpl
 
-Expected<std::unique_ptr<InternalFunction>, String> parseAndCompileBBQ(CompilationContext& compilationContext, IPIntCallee& profiledCallee, BBQCallee& callee, const FunctionData& function, const RTT& signature, Vector<UnlinkedWasmToWasmCall>& unlinkedWasmToWasmCalls, Module& module, CalleeGroup& calleeGroup, const ModuleInformation& info, MemoryMode mode, FunctionCodeIndex functionIndex)
+std::expected<std::unique_ptr<InternalFunction>, String> parseAndCompileBBQ(CompilationContext& compilationContext, IPIntCallee& profiledCallee, BBQCallee& callee, const FunctionData& function, const RTT& signature, Vector<UnlinkedWasmToWasmCall>& unlinkedWasmToWasmCalls, Module& module, CalleeGroup& calleeGroup, const ModuleInformation& info, MemoryMode mode, FunctionCodeIndex functionIndex)
 {
     CompilerTimingScope totalTime("BBQ"_s, "Total BBQ"_s);
 
@@ -5874,6 +6202,7 @@ Expected<std::unique_ptr<InternalFunction>, String> parseAndCompileBBQ(Compilati
 
     result->exceptionHandlers = irGenerator.takeExceptionHandlers();
     result->outgoingJITDirectCallees = irGenerator.takeDirectCallees();
+    result->entrypoint.calleeSaveRegisters = irGenerator.calleeSaveRegisters();
     compilationContext.catchEntrypoints = irGenerator.takeCatchEntrypoints();
     compilationContext.pcToCodeOriginMapBuilder = irGenerator.takePCToCodeOriginMapBuilder();
     compilationContext.bbqDisassembler = irGenerator.takeDisassembler();
@@ -5883,21 +6212,21 @@ Expected<std::unique_ptr<InternalFunction>, String> parseAndCompileBBQ(Compilati
 
 void BBQJIT::emitPushCalleeSaves()
 {
-    size_t stackSizeForCalleeSaves = WTF::roundUpToMultipleOf<stackAlignmentBytes()>(RegisterAtOffsetList::bbqCalleeSaveRegisters().registerCount() * sizeof(UCPURegister));
+    size_t stackSizeForCalleeSaves = WTF::roundUpToMultipleOf<stackAlignmentBytes()>(m_calleeSaves.registerCount() * sizeof(UCPURegister));
 #if CPU(X86_64) || CPU(ARM64)
     m_jit.subPtr(GPRInfo::callFrameRegister, TrustedImm32(stackSizeForCalleeSaves), MacroAssembler::stackPointerRegister);
 #else
     m_jit.subPtr(GPRInfo::callFrameRegister, TrustedImm32(stackSizeForCalleeSaves), wasmScratchGPR);
     m_jit.move(wasmScratchGPR, MacroAssembler::stackPointerRegister);
 #endif
-    m_jit.emitSaveCalleeSavesFor(&RegisterAtOffsetList::bbqCalleeSaveRegisters());
+    m_jit.emitSaveCalleeSavesFor(&m_calleeSaves);
 }
 
 void BBQJIT::emitRestoreCalleeSaves()
 {
-    m_jit.emitRestoreCalleeSavesFor(&RegisterAtOffsetList::bbqCalleeSaveRegisters());
+    m_jit.emitRestoreCalleeSavesFor(&m_calleeSaves);
 }
 
-} } // namespace JSC::Wasm
+} // namespace JSC::Wasm
 
 #endif // ENABLE(WEBASSEMBLY_OMGJIT)

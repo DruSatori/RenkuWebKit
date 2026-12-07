@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2024 Samuel Weinig <sam@webkit.org>
+ * Copyright (C) 2024-2026 Samuel Weinig <sam@webkit.org>
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions
@@ -25,18 +25,23 @@
 #include "config.h"
 #include "CSSPropertyParserConsumer+Image.h"
 
+#include "CSSAbsoluteColor.h"
 #include "CSSCalcSymbolTable.h"
 #include "CSSCanvasValue.h"
 #include "CSSColor.h"
 #include "CSSColorImageValue.h"
+#include "CSSColorInlines.h"
+#include "CSSColorInterpolationMethod.h"
 #include "CSSCrossfadeValue.h"
 #include "CSSCursorImageValue.h"
 #include "CSSFilterImageValue.h"
+#include "CSSFreeformGradientValue.h"
 #include "CSSGradientValue.h"
 #include "CSSImageSetOptionValue.h"
 #include "CSSImageSetValue.h"
 #include "CSSImageValue.h"
 #include "CSSLightDarkImageValue.h"
+#include "CSSMeshGradientValue.h"
 #include "CSSNamedImageValue.h"
 #include "CSSPaintImageValue.h"
 #include "CSSParserContext.h"
@@ -44,6 +49,7 @@
 #include "CSSPrimitiveNumericTypes.h"
 #include "CSSPropertyParserConsumer+AngleDefinitions.h"
 #include "CSSPropertyParserConsumer+AnglePercentageDefinitions.h"
+#include "CSSPropertyParserConsumer+Background.h"
 #include "CSSPropertyParserConsumer+CSSPrimitiveValueResolver.h"
 #include "CSSPropertyParserConsumer+Color.h"
 #include "CSSPropertyParserConsumer+ColorInterpolationMethod.h"
@@ -58,6 +64,7 @@
 #include "CSSPropertyParserConsumer+Position.h"
 #include "CSSPropertyParserConsumer+Primitives.h"
 #include "CSSPropertyParserConsumer+ResolutionDefinitions.h"
+#include "CSSPropertyParserConsumer+Shapes.h"
 #include "CSSPropertyParserConsumer+String.h"
 #include "CSSPropertyParserConsumer+URL.h"
 #include "CSSPropertyParserOptions.h"
@@ -67,10 +74,10 @@
 #include "CSSValueList.h"
 #include "CSSValuePool.h"
 #include "CSSVariableData.h"
+#include <array>
 #include <wtf/SortedArrayMap.h>
 
-namespace WebCore {
-namespace CSSPropertyParserHelpers {
+namespace WebCore::CSSPropertyParserHelpers {
 
 // Used by radial gradient consumers internally.
 enum class ShapeKeyword : bool { Circle, Ellipse };
@@ -84,7 +91,7 @@ template<CSSValueID zeroValue, CSSValueID oneHundredValue> static std::optional<
             return CSS::NumberOrPercentage<> { CSS::PercentageRaw<> { 0 } };
         if (consumeIdent<oneHundredValue>(range))
             return CSS::NumberOrPercentage<> { CSS::PercentageRaw<> { 100 } };
-        if (consumeIdent<CSSValueCenter>(range))
+        if (consumeIdent<CSSValueID::Center>(range))
             return CSS::NumberOrPercentage<> { CSS::PercentageRaw<> { 50 } };
         return std::nullopt;
     }
@@ -93,11 +100,11 @@ template<CSSValueID zeroValue, CSSValueID oneHundredValue> static std::optional<
 
 static std::optional<CSS::DeprecatedGradientPosition> consumeDeprecatedGradientPosition(CSSParserTokenRange& range, CSS::PropertyParserState& state)
 {
-    auto horizontal = consumeDeprecatedGradientPositionComponent<CSSValueLeft, CSSValueRight>(range, state);
+    auto horizontal = consumeDeprecatedGradientPositionComponent<CSSValueID::Left, CSSValueID::Right>(range, state);
     if (!horizontal)
         return std::nullopt;
 
-    auto vertical = consumeDeprecatedGradientPositionComponent<CSSValueTop, CSSValueBottom>(range, state);
+    auto vertical = consumeDeprecatedGradientPositionComponent<CSSValueID::Top, CSSValueID::Bottom>(range, state);
     if (!vertical)
         return std::nullopt;
 
@@ -106,7 +113,7 @@ static std::optional<CSS::DeprecatedGradientPosition> consumeDeprecatedGradientP
 
 static std::optional<CSS::Color> consumeDeprecatedGradientStopColor(CSSParserTokenRange& range, CSS::PropertyParserState& state)
 {
-    if (range.peek().id() == CSSValueCurrentcolor)
+    if (range.peek().id() == CSSValueID::Currentcolor)
         return std::nullopt;
     return consumeUnresolvedColor(range, state);
 }
@@ -115,9 +122,9 @@ static std::optional<CSS::GradientDeprecatedColorStop> consumeDeprecatedGradient
 {
     auto id = range.peek().functionId();
     switch (id) {
-    case CSSValueFrom:
-    case CSSValueTo:
-    case CSSValueColorStop:
+    case CSSValueID::From:
+    case CSSValueID::To:
+    case CSSValueID::ColorStop:
         break;
 
     default:
@@ -127,13 +134,13 @@ static std::optional<CSS::GradientDeprecatedColorStop> consumeDeprecatedGradient
     auto args = consumeFunction(range);
     std::optional<CSS::GradientDeprecatedColorStopPosition> position;
     switch (id) {
-    case CSSValueFrom:
+    case CSSValueID::From:
         position = CSS::NumberRaw<> { 0 };
         break;
-    case CSSValueTo:
+    case CSSValueID::To:
         position = CSS::NumberRaw<> { 1 };
         break;
-    case CSSValueColorStop: {
+    case CSSValueID::ColorStop: {
         auto numberOrPercentage = MetaConsumer<CSS::Number<>, CSS::Percentage<>>::consume(args, state);
         if (!numberOrPercentage)
             return std::nullopt;
@@ -192,7 +199,7 @@ static RefPtr<CSSValue> consumeDeprecatedLinearGradient(CSSParserTokenRange& ran
         return nullptr;
 
     return CSSGradientValue::create(
-        FunctionNotation<CSSValueWebkitGradient, CSS::DeprecatedLinearGradient> {
+        FunctionNotation<CSSValueID::WebkitGradient, CSS::DeprecatedLinearGradient> {
             .parameters = {
                 .colorInterpolationMethod = CSS::GradientColorInterpolationMethod::legacyMethod(AlphaPremultiplication::Premultiplied),
                 .gradientLine = { WTF::move(*first), WTF::move(*second) },
@@ -237,7 +244,7 @@ static RefPtr<CSSValue> consumeDeprecatedRadialGradient(CSSParserTokenRange& ran
         return nullptr;
 
     return CSSGradientValue::create(
-        FunctionNotation<CSSValueWebkitGradient, CSS::DeprecatedRadialGradient> {
+        FunctionNotation<CSSValueID::WebkitGradient, CSS::DeprecatedRadialGradient> {
             .parameters = {
                 .colorInterpolationMethod = CSS::GradientColorInterpolationMethod::legacyMethod(AlphaPremultiplication::Premultiplied),
                 .gradientBox = {
@@ -255,9 +262,9 @@ static RefPtr<CSSValue> consumeDeprecatedRadialGradient(CSSParserTokenRange& ran
 static RefPtr<CSSValue> consumeDeprecatedGradient(CSSParserTokenRange& range, CSS::PropertyParserState& state)
 {
     switch (range.consumeIncludingWhitespace().id()) {
-    case CSSValueLinear:
+    case CSSValueID::Linear:
         return consumeDeprecatedLinearGradient(range, state);
-    case CSSValueRadial:
+    case CSSValueID::Radial:
         return consumeDeprecatedRadialGradient(range, state);
     default:
         return nullptr;
@@ -274,7 +281,7 @@ static std::optional<CSS::Color> consumeStopColor(CSSParserTokenRange& range, CS
     return consumeUnresolvedColor(range, state);
 }
 
-template<SupportsColorHints supportsColorHints, typename Stop, typename Consumer> static std::optional<CSS::GradientColorStopList<Stop>> consumeColorStopList(CSSParserTokenRange& range, CSS::PropertyParserState& state, Consumer&& consumeStopPosition)
+template<SupportsColorHints supportsColorHints, typename Stop, typename Consumer> static std::optional<CSS::GradientColorStopList<Stop>> consumeColorStopList(CSSParserTokenRange& range, CSS::PropertyParserState& state, NOESCAPE const Consumer& consumeStopPosition)
 {
     typename CSS::GradientColorStopList<Stop>::Container stops;
 
@@ -330,9 +337,21 @@ template<SupportsColorHints supportsColorHints> static std::optional<CSS::Gradie
     });
 }
 
+// https://www.w3.org/TR/css-color-4/#color-interpolation-method
 static bool stopColorIs8Bit(const CSS::Color& color)
 {
-    return color.isKeyword() || color.absoluteColor().tryGetAsSRGBABytes();
+    return color.switchOn(
+        [](const CSS::ResolvedColor& resolved) { return !!resolved.value.tryGetAsSRGBABytes(); },
+        [](const CSS::KeywordColor&) { return true; },
+        [](const CSS::HexColor&) { return true; },
+        [](const CSS::AbsoluteColor<RGBFunctionLegacy<CSS::Number<>>>&) { return true; },
+        [](const CSS::AbsoluteColor<RGBFunctionLegacy<CSS::Percentage<>>>&) { return true; },
+        [](const CSS::AbsoluteColor<RGBFunctionModernAbsolute>&) { return true; },
+        [](const CSS::AbsoluteColor<HSLFunctionLegacy>&) { return true; },
+        [](const CSS::AbsoluteColor<HSLFunctionModern>&) { return true; },
+        [](const CSS::AbsoluteColor<HWBFunction>&) { return true; },
+        [](const auto&) { return false; }
+    );
 }
 
 static bool stopColorIs8Bit(const Markable<CSS::Color>& color)
@@ -340,7 +359,24 @@ static bool stopColorIs8Bit(const Markable<CSS::Color>& color)
     return !color || stopColorIs8Bit(*color);
 }
 
-template<typename Stop> static CSS::GradientColorInterpolationMethod computeGradientColorInterpolationMethod(std::optional<ColorInterpolationMethod> parsedColorInterpolationMethod, const CSS::GradientColorStopList<Stop>& stops)
+static CSS::GradientColorInterpolationMethod computeGradientColorInterpolationMethod(std::optional<CSS::ColorInterpolationMethod> parsedColorInterpolationMethod, CSS::GradientColorInterpolationMethod::Default defaultColorInterpolationMethod)
+{
+    if (parsedColorInterpolationMethod)
+        return { .method = *parsedColorInterpolationMethod, .defaultMethod = defaultColorInterpolationMethod };
+
+    switch (defaultColorInterpolationMethod) {
+    case CSS::GradientColorInterpolationMethod::Default::SRGB:
+        return { .method = { ColorInterpolationMethod::SRGB { }, AlphaPremultiplication::Premultiplied }, .defaultMethod = defaultColorInterpolationMethod };
+
+    case CSS::GradientColorInterpolationMethod::Default::OKLab:
+        return { .method = { ColorInterpolationMethod::OKLab { }, AlphaPremultiplication::Premultiplied }, .defaultMethod = defaultColorInterpolationMethod };
+    }
+
+    ASSERT_NOT_REACHED();
+    return { .method = { ColorInterpolationMethod::SRGB { }, AlphaPremultiplication::Premultiplied }, .defaultMethod = defaultColorInterpolationMethod };
+}
+
+template<typename Stop> static CSS::GradientColorInterpolationMethod computeGradientColorInterpolationMethod(std::optional<CSS::ColorInterpolationMethod> parsedColorInterpolationMethod, const CSS::GradientColorStopList<Stop>& stops)
 {
     // We detect whether stops use legacy vs. non-legacy CSS color syntax using the following rules:
     //  - A CSSValueID is always considered legacy since all keyword based colors are considered legacy by the spec.
@@ -358,19 +394,7 @@ template<typename Stop> static CSS::GradientColorInterpolationMethod computeGrad
         break;
     }
 
-    if (parsedColorInterpolationMethod)
-        return { *parsedColorInterpolationMethod, defaultColorInterpolationMethod };
-
-    switch (defaultColorInterpolationMethod) {
-    case CSS::GradientColorInterpolationMethod::Default::SRGB:
-        return { { ColorInterpolationMethod::SRGB { }, AlphaPremultiplication::Premultiplied }, defaultColorInterpolationMethod };
-
-    case CSS::GradientColorInterpolationMethod::Default::OKLab:
-        return { { ColorInterpolationMethod::OKLab { }, AlphaPremultiplication::Premultiplied }, defaultColorInterpolationMethod };
-    }
-
-    ASSERT_NOT_REACHED();
-    return { { ColorInterpolationMethod::SRGB { }, AlphaPremultiplication::Premultiplied }, defaultColorInterpolationMethod };
+    return computeGradientColorInterpolationMethod(parsedColorInterpolationMethod, defaultColorInterpolationMethod);
 }
 
 // MARK: Compat <gradient> values
@@ -390,13 +414,13 @@ template<CSSValueID Name> static RefPtr<CSSValue> consumePrefixedLinearGradient(
     // see https://www.w3.org/TR/2011/WD-css3-images-20110217/#linear-gradients.
 
     static constexpr SortedArrayMap verticalMap { WTF::toArray<std::pair<CSSValueID, CSS::Vertical>>({
-        { CSSValueTop, CSS::Vertical { CSS::Keyword::Top { } } },
-        { CSSValueBottom, CSS::Vertical { CSS::Keyword::Bottom { } } },
+        { CSSValueID::Top, CSS::Vertical { CSS::Keyword::Top { } } },
+        { CSSValueID::Bottom, CSS::Vertical { CSS::Keyword::Bottom { } } },
     }) };
 
     static constexpr SortedArrayMap horizontalMap { WTF::toArray<std::pair<CSSValueID, CSS::Horizontal>>({
-        { CSSValueLeft, CSS::Horizontal { CSS::Keyword::Left { } } },
-        { CSSValueRight, CSS::Horizontal { CSS::Keyword::Right { } } },
+        { CSSValueID::Left, CSS::Horizontal { CSS::Keyword::Left { } } },
+        { CSSValueID::Right, CSS::Horizontal { CSS::Keyword::Right { } } },
     }) };
 
     auto consumeKeywordGradientLineKnownHorizontal = [&](CSSParserTokenRange& range, CSS::Horizontal knownHorizontal) -> CSS::PrefixedLinearGradient::GradientLine {
@@ -413,16 +437,16 @@ template<CSSValueID Name> static RefPtr<CSSValue> consumePrefixedLinearGradient(
 
     auto consumeKeywordGradientLine = [&](CSSParserTokenRange& range) -> std::optional<CSS::PrefixedLinearGradient::GradientLine> {
         switch (range.peek().id()) {
-        case CSSValueLeft:
+        case CSSValueID::Left:
             range.consumeIncludingWhitespace();
             return consumeKeywordGradientLineKnownHorizontal(range, CSS::Horizontal { CSS::Keyword::Left { } });
-        case CSSValueRight:
+        case CSSValueID::Right:
             range.consumeIncludingWhitespace();
             return consumeKeywordGradientLineKnownHorizontal(range, CSS::Horizontal { CSS::Keyword::Right { } });
-        case CSSValueTop:
+        case CSSValueID::Top:
             range.consumeIncludingWhitespace();
             return consumeKeywordGradientLineKnownVertical(range, CSS::Vertical { CSS::Keyword::Top { } });
-        case CSSValueBottom:
+        case CSSValueID::Bottom:
             range.consumeIncludingWhitespace();
             return consumeKeywordGradientLineKnownVertical(range, CSS::Vertical { CSS::Keyword::Bottom { } });
         default:
@@ -478,17 +502,17 @@ template<CSSValueID Name> static RefPtr<CSSValue> consumePrefixedRadialGradient(
     // see https://www.w3.org/TR/2011/WD-css3-images-20110217/#radial-gradients.
 
     static constexpr SortedArrayMap shapeMap { WTF::toArray<std::pair<CSSValueID, ShapeKeyword>>({
-        { CSSValueCircle, ShapeKeyword::Circle },
-        { CSSValueEllipse, ShapeKeyword::Ellipse },
+        { CSSValueID::Circle, ShapeKeyword::Circle },
+        { CSSValueID::Ellipse, ShapeKeyword::Ellipse },
     }) };
 
     static constexpr SortedArrayMap extentMap { WTF::toArray<std::pair<CSSValueID, CSS::PrefixedRadialGradient::Extent>>({
-        { CSSValueContain, CSS::PrefixedRadialGradient::Extent { CSS::Keyword::Contain { } } },
-        { CSSValueCover, CSS::PrefixedRadialGradient::Extent { CSS::Keyword::Cover { } } },
-        { CSSValueClosestSide, CSS::PrefixedRadialGradient::Extent { CSS::Keyword::ClosestSide { } } },
-        { CSSValueClosestCorner, CSS::PrefixedRadialGradient::Extent { CSS::Keyword::ClosestCorner { } } },
-        { CSSValueFarthestSide, CSS::PrefixedRadialGradient::Extent { CSS::Keyword::FarthestSide { } } },
-        { CSSValueFarthestCorner, CSS::PrefixedRadialGradient::Extent { CSS::Keyword::FarthestCorner { } } },
+        { CSSValueID::Contain, CSS::PrefixedRadialGradient::Extent { CSS::Keyword::Contain { } } },
+        { CSSValueID::Cover, CSS::PrefixedRadialGradient::Extent { CSS::Keyword::Cover { } } },
+        { CSSValueID::ClosestSide, CSS::PrefixedRadialGradient::Extent { CSS::Keyword::ClosestSide { } } },
+        { CSSValueID::ClosestCorner, CSS::PrefixedRadialGradient::Extent { CSS::Keyword::ClosestCorner { } } },
+        { CSSValueID::FarthestSide, CSS::PrefixedRadialGradient::Extent { CSS::Keyword::FarthestSide { } } },
+        { CSSValueID::FarthestCorner, CSS::PrefixedRadialGradient::Extent { CSS::Keyword::FarthestCorner { } } },
     }) };
 
     auto position = consumeOneOrTwoComponentPositionUnresolved(range, state);
@@ -602,13 +626,13 @@ template<CSSValueID Name> static RefPtr<CSSValue> consumeLinearGradient(CSSParse
     // )
 
     static constexpr SortedArrayMap verticalMap { WTF::toArray<std::pair<CSSValueID, CSS::Vertical>>({
-        { CSSValueTop, CSS::Vertical { CSS::Keyword::Top { } } },
-        { CSSValueBottom, CSS::Vertical { CSS::Keyword::Bottom { } } },
+        { CSSValueID::Top, CSS::Vertical { CSS::Keyword::Top { } } },
+        { CSSValueID::Bottom, CSS::Vertical { CSS::Keyword::Bottom { } } },
     }) };
 
     static constexpr SortedArrayMap horizontalMap { WTF::toArray<std::pair<CSSValueID, CSS::Horizontal>>({
-        { CSSValueLeft, CSS::Horizontal { CSS::Keyword::Left { } } },
-        { CSSValueRight, CSS::Horizontal { CSS::Keyword::Right { } } },
+        { CSSValueID::Left, CSS::Horizontal { CSS::Keyword::Left { } } },
+        { CSSValueID::Right, CSS::Horizontal { CSS::Keyword::Right { } } },
     }) };
 
     auto consumeKeywordGradientLineKnownHorizontal = [&](CSSParserTokenRange& range, CSS::Horizontal knownHorizontal) -> CSS::LinearGradient::GradientLine {
@@ -624,20 +648,20 @@ template<CSSValueID Name> static RefPtr<CSSValue> consumeLinearGradient(CSSParse
     };
 
     auto consumeKeywordGradientLine = [&](CSSParserTokenRange& range) -> std::optional<CSS::LinearGradient::GradientLine> {
-        ASSERT(range.peek().id() == CSSValueTo);
+        ASSERT(range.peek().id() == CSSValueID::To);
         range.consumeIncludingWhitespace();
 
         switch (range.peek().id()) {
-        case CSSValueLeft:
+        case CSSValueID::Left:
             range.consumeIncludingWhitespace();
             return consumeKeywordGradientLineKnownHorizontal(range, CSS::Horizontal { CSS::Keyword::Left { } });
-        case CSSValueRight:
+        case CSSValueID::Right:
             range.consumeIncludingWhitespace();
             return consumeKeywordGradientLineKnownHorizontal(range, CSS::Horizontal { CSS::Keyword::Right { } });
-        case CSSValueTop:
+        case CSSValueID::Top:
             range.consumeIncludingWhitespace();
             return consumeKeywordGradientLineKnownVertical(range, CSS::Vertical { CSS::Keyword::Top { } });
-        case CSSValueBottom:
+        case CSSValueID::Bottom:
             range.consumeIncludingWhitespace();
             return consumeKeywordGradientLineKnownVertical(range, CSS::Vertical { CSS::Keyword::Bottom { } });
         default:
@@ -645,9 +669,9 @@ template<CSSValueID Name> static RefPtr<CSSValue> consumeLinearGradient(CSSParse
         }
     };
 
-    std::optional<ColorInterpolationMethod> colorInterpolationMethod;
+    std::optional<CSS::ColorInterpolationMethod> colorInterpolationMethod;
 
-    if (range.peek().id() == CSSValueIn) {
+    if (range.peek().id() == CSSValueID::In) {
         colorInterpolationMethod = consumeColorInterpolationMethod(range, state);
         if (!colorInterpolationMethod)
             return nullptr;
@@ -660,14 +684,14 @@ template<CSSValueID Name> static RefPtr<CSSValue> consumeLinearGradient(CSSParse
 
     if (auto angle = MetaConsumer<CSS::Angle<>>::consume(range, state, { .unitlessZeroAngle = UnitlessZeroQuirk::Allow }))
         gradientLine = WTF::move(angle);
-    else if (range.peek().id() == CSSValueTo) {
+    else if (range.peek().id() == CSSValueID::To) {
         auto keywordGradientLine = consumeKeywordGradientLine(range);
         if (!keywordGradientLine)
             return nullptr;
         gradientLine = WTF::move(*keywordGradientLine);
     }
 
-    if (gradientLine && !colorInterpolationMethod && range.peek().id() == CSSValueIn) {
+    if (gradientLine && !colorInterpolationMethod && range.peek().id() == CSSValueID::In) {
         colorInterpolationMethod = consumeColorInterpolationMethod(range, state);
         if (!colorInterpolationMethod)
             return nullptr;
@@ -706,22 +730,22 @@ template<CSSValueID Name> static RefPtr<CSSValue> consumeRadialGradient(CSSParse
     // )
 
     static constexpr SortedArrayMap shapeMap { WTF::toArray<std::pair<CSSValueID, ShapeKeyword>>({
-        { CSSValueCircle, ShapeKeyword::Circle },
-        { CSSValueEllipse, ShapeKeyword::Ellipse },
+        { CSSValueID::Circle, ShapeKeyword::Circle },
+        { CSSValueID::Ellipse, ShapeKeyword::Ellipse },
     }) };
 
     static constexpr SortedArrayMap extentMap { WTF::toArray<std::pair<CSSValueID, CSS::RadialGradient::Extent>>({
-        { CSSValueClosestSide, CSS::RadialGradient::Extent { CSS::Keyword::ClosestSide { } } },
-        { CSSValueClosestCorner, CSS::RadialGradient::Extent { CSS::Keyword::ClosestCorner { } } },
-        { CSSValueFarthestSide, CSS::RadialGradient::Extent { CSS::Keyword::FarthestSide { } } },
-        { CSSValueFarthestCorner, CSS::RadialGradient::Extent { CSS::Keyword::FarthestCorner { } } },
+        { CSSValueID::ClosestSide, CSS::RadialGradient::Extent { CSS::Keyword::ClosestSide { } } },
+        { CSSValueID::ClosestCorner, CSS::RadialGradient::Extent { CSS::Keyword::ClosestCorner { } } },
+        { CSSValueID::FarthestSide, CSS::RadialGradient::Extent { CSS::Keyword::FarthestSide { } } },
+        { CSSValueID::FarthestCorner, CSS::RadialGradient::Extent { CSS::Keyword::FarthestCorner { } } },
     }) };
 
     static constexpr auto defaultExtent = CSS::RadialGradient::Extent { CSS::Keyword::FarthestCorner { } };
 
-    std::optional<ColorInterpolationMethod> colorInterpolationMethod;
+    std::optional<CSS::ColorInterpolationMethod> colorInterpolationMethod;
 
-    if (range.peek().id() == CSSValueIn) {
+    if (range.peek().id() == CSSValueID::In) {
         colorInterpolationMethod = consumeColorInterpolationMethod(range, state);
         if (!colorInterpolationMethod)
             return nullptr;
@@ -781,13 +805,13 @@ template<CSSValueID Name> static RefPtr<CSSValue> consumeRadialGradient(CSSParse
     }
 
     std::optional<CSS::Position> position;
-    if (consumeIdent<CSSValueAt>(range)) {
+    if (consumeIdent<CSSValueID::At>(range)) {
         position = consumePositionUnresolved(range, state);
         if (!position)
             return nullptr;
     }
 
-    if ((shape || size || position) && !colorInterpolationMethod && range.peek().id() == CSSValueIn) {
+    if ((shape || size || position) && !colorInterpolationMethod && range.peek().id() == CSSValueID::In) {
         colorInterpolationMethod = consumeColorInterpolationMethod(range, state);
         if (!colorInterpolationMethod)
             return nullptr;
@@ -918,9 +942,9 @@ template<CSSValueID Name> static RefPtr<CSSValue> consumeConicGradient(CSSParser
     //   <angular-color-stop-list>
     // )
 
-    std::optional<ColorInterpolationMethod> colorInterpolationMethod;
+    std::optional<CSS::ColorInterpolationMethod> colorInterpolationMethod;
 
-    if (range.peek().id() == CSSValueIn) {
+    if (range.peek().id() == CSSValueID::In) {
         colorInterpolationMethod = consumeColorInterpolationMethod(range, state);
         if (!colorInterpolationMethod)
             return nullptr;
@@ -930,20 +954,20 @@ template<CSSValueID Name> static RefPtr<CSSValue> consumeConicGradient(CSSParser
     // https://drafts.csswg.org/css-images-4/#typedef-conic-gradient-syntax
 
     std::optional<CSS::Angle<>> angle;
-    if (consumeIdent<CSSValueFrom>(range)) {
+    if (consumeIdent<CSSValueID::From>(range)) {
         angle = MetaConsumer<CSS::Angle<>>::consume(range, state, { .unitlessZeroAngle = UnitlessZeroQuirk::Allow });
         if (!angle)
             return nullptr;
     }
 
     std::optional<CSS::Position> position;
-    if (consumeIdent<CSSValueAt>(range)) {
+    if (consumeIdent<CSSValueID::At>(range)) {
         position = consumePositionUnresolved(range, state);
         if (!position)
             return nullptr;
     }
 
-    if ((angle || position) && !colorInterpolationMethod && range.peek().id() == CSSValueIn) {
+    if ((angle || position) && !colorInterpolationMethod && range.peek().id() == CSSValueID::In) {
         colorInterpolationMethod = consumeColorInterpolationMethod(range, state);
         if (!colorInterpolationMethod)
             return nullptr;
@@ -974,34 +998,326 @@ template<CSSValueID Name> static RefPtr<CSSValue> consumeConicGradient(CSSParser
     );
 }
 
-// MARK: <cross-fade()>
+// MARK: <mesh-gradient()>
+// https://github.com/w3c/csswg-drafts/pull/14655
 
-static RefPtr<CSSValue> consumeCrossFade(CSSParserTokenRange& args, CSS::PropertyParserState& state, CSSValueID functionId)
+static std::optional<CSS::MeshGradientRelativeControlPoint> consumeMeshGradientRelativeControlPoint(CSSParserTokenRange& range, CSS::PropertyParserState& state)
 {
-    // FIXME: The current CSS Images spec has a pretty different construction than is being parsed here:
-    //
-    //    cross-fade() = cross-fade( <cf-image># )
-    //    <cf-image> = <percentage [0,100]>? && [ <image> | <color> ]
-    //
-    //  https://drafts.csswg.org/css-images-4/#funcdef-cross-fade
+    // <mesh-relative-control-point> = <coordinate-pair> [from origin]?
 
-    auto fromImageValueOrNone = consumeImageOrNone(args, state);
-    if (!fromImageValueOrNone || !consumeCommaIncludingWhitespace(args))
-        return nullptr;
-    auto toImageValueOrNone = consumeImageOrNone(args, state);
-    if (!toImageValueOrNone || !consumeCommaIncludingWhitespace(args))
+    auto rangeCopy = range;
+
+    auto offset = consumeCoordinatePair(rangeCopy, state);
+    if (!offset)
+        return { };
+
+    std::optional<CSS::Keyword::Origin> anchor;
+    if (consumeIdent<CSSValueID::From>(rangeCopy)) {
+        if (!consumeIdent<CSSValueID::Origin>(rangeCopy))
+            return { };
+        anchor = CSS::Keyword::Origin { };
+    }
+
+    range = rangeCopy;
+
+    return CSS::MeshGradientRelativeControlPoint {
+        .offset = WTF::move(*offset),
+        .anchor = WTF::move(anchor),
+    };
+}
+
+template<typename ControlPoints> static std::optional<ControlPoints> consumeMeshGradientControlPoints(CSSParserTokenRange& range, NOESCAPE const auto& consumeControlPoint)
+{
+    // [ with <control-point> [ / <control-point> ]{0,3} ]?
+
+    if (!consumeIdent<CSSValueID::With>(range))
+        return ControlPoints { };
+
+    typename ControlPoints::value_type::Container controlPoints;
+    do {
+        auto controlPoint = consumeControlPoint(range);
+        if (!controlPoint)
+            return { };
+        controlPoints.append(WTF::move(*controlPoint));
+    } while (controlPoints.size() < 4 && consumeSlashIncludingWhitespace(range));
+
+    return ControlPoints { WTF::move(controlPoints) };
+}
+
+static std::optional<CSS::MeshGradientPoint> consumeMeshGradientPoint(CSSParserTokenRange& range, CSS::PropertyParserState& state)
+{
+    // <mesh-point> = <color> [ <mesh-absolute-position> | <mesh-relative-position> ]?
+
+    auto color = consumeUnresolvedColor(range, state);
+    if (!color)
+        return { };
+
+    std::optional<CSS::MeshGradientPoint::Location> location;
+
+    if (consumeIdent<CSSValueID::By>(range)) {
+        // <mesh-relative-position> = by <coordinate-pair> [ with <mesh-relative-control-point> [ / <mesh-relative-control-point> ]{0,3} ]?
+
+        auto offset = consumeCoordinatePair(range, state);
+        if (!offset)
+            return { };
+
+        auto controlPoints = consumeMeshGradientControlPoints<CSS::MeshGradientRelativePosition::ControlPoints>(range, [&](auto& range) {
+            return consumeMeshGradientRelativeControlPoint(range, state);
+        });
+        if (!controlPoints)
+            return { };
+
+        location = CSS::MeshGradientRelativePosition {
+            .offset = WTF::move(*offset),
+            .controlPoints = WTF::move(*controlPoints),
+        };
+    } else if (auto position = consumePositionUnresolved(range, state)) {
+        // <mesh-absolute-position> = <position> [ with <position> [ / <position> ]{0,3} ]?
+
+        auto controlPoints = consumeMeshGradientControlPoints<CSS::MeshGradientAbsolutePosition::ControlPoints>(range, [&](auto& range) {
+            return consumePositionUnresolved(range, state);
+        });
+        if (!controlPoints)
+            return { };
+
+        location = CSS::MeshGradientAbsolutePosition {
+            .position = WTF::move(*position),
+            .controlPoints = WTF::move(*controlPoints),
+        };
+    }
+
+    return CSS::MeshGradientPoint {
+        .color = WTF::move(*color),
+        .location = WTF::move(location),
+    };
+}
+
+static RefPtr<CSSValue> consumeMeshGradient(CSSParserTokenRange& range, CSS::PropertyParserState& state)
+{
+    // mesh-gradient( [ <color-interpolation-method> || <color> ]?,
+    //                <mesh-point>#{2,} [ ';' <mesh-point>#{2,} ]+
+    //              )
+    // <mesh-point> = <color> [ <mesh-absolute-position> | <mesh-relative-position> ]?
+    // <mesh-absolute-position> = <position> [ with <position> [ / <position> ]{0,3} ]?
+    // <mesh-relative-position> = by <coordinate-pair> [ with <mesh-relative-control-point> [ / <mesh-relative-control-point> ]{0,3} ]?
+    // <mesh-relative-control-point> = <coordinate-pair> [from origin]?
+
+    if (!state.context.cssMeshGradientsEnabled)
         return nullptr;
 
-    auto numberOrPercentage = MetaConsumer<CSS::Number<CSS::ClosedUnitRangeClampBoth>, CSS::Percentage<CSS::ClosedPercentageRangeClampBoth>>::consume(args, state);
-    if (!numberOrPercentage)
+    // FIXME: A lone <color> is ambiguous between the prelude and the first <mesh-point> so the prelude is
+    // only recognized when it contains a <color-interpolation-method>.
+
+    std::optional<CSS::ColorInterpolationMethod> colorInterpolationMethod;
+    Markable<CSS::Color> backgroundColor;
+
+    auto preludeRange = range;
+    if (preludeRange.peek().id() == CSSValueID::In) {
+        colorInterpolationMethod = consumeColorInterpolationMethod(preludeRange, state);
+        if (!colorInterpolationMethod)
+            return nullptr;
+
+        if (preludeRange.peek().type() != CommaToken) {
+            auto preludeColor = consumeUnresolvedColor(preludeRange, state);
+            if (!preludeColor)
+                return nullptr;
+            backgroundColor = WTF::move(*preludeColor);
+        }
+    } else if (auto preludeColor = consumeUnresolvedColor(preludeRange, state); preludeColor && preludeRange.peek().id() == CSSValueID::In) {
+        colorInterpolationMethod = consumeColorInterpolationMethod(preludeRange, state);
+        if (!colorInterpolationMethod)
+            return nullptr;
+        backgroundColor = WTF::move(*preludeColor);
+    }
+
+    if (colorInterpolationMethod) {
+        if (!consumeCommaIncludingWhitespace(preludeRange))
+            return nullptr;
+        range = preludeRange;
+    }
+
+    CSS::MeshGradientRows::Container rows;
+    CSS::MeshGradientRow::Container row;
+    while (true) {
+        auto point = consumeMeshGradientPoint(range, state);
+        if (!point)
+            return nullptr;
+        row.append(WTF::move(*point));
+
+        if (consumeCommaIncludingWhitespace(range))
+            continue;
+
+        rows.append(CSS::MeshGradientRow { std::exchange(row, { }) });
+
+        if (range.atEnd())
+            break;
+        if (!consumeSemicolon(range))
+            return nullptr;
+    }
+
+    // A mesh needs at least two rows and two columns, and rows of equal length.
+    if (rows.size() < 2 || rows[0].size() < 2)
+        return nullptr;
+    for (auto& meshRow : rows) {
+        if (meshRow.size() != rows[0].size())
+            return nullptr;
+    }
+
+    auto defaultColorInterpolationMethod = CSS::GradientColorInterpolationMethod::Default::SRGB;
+    if (!stopColorIs8Bit(backgroundColor))
+        defaultColorInterpolationMethod = CSS::GradientColorInterpolationMethod::Default::OKLab;
+    for (auto& meshRow : rows) {
+        for (auto& point : meshRow) {
+            if (!stopColorIs8Bit(point.color))
+                defaultColorInterpolationMethod = CSS::GradientColorInterpolationMethod::Default::OKLab;
+        }
+    }
+
+    return CSSMeshGradientValue::create({
+        .parameters = {
+            .colorInterpolationMethod = computeGradientColorInterpolationMethod(colorInterpolationMethod, defaultColorInterpolationMethod),
+            .backgroundColor = WTF::move(backgroundColor),
+            .rows = { WTF::move(rows) },
+        }
+    });
+}
+
+// MARK: <freeform-gradient()>
+// https://github.com/w3c/csswg-drafts/pull/14655
+
+static std::optional<CSS::FreeformGradientColorStop> consumeFreeformGradientColorStop(CSSParserTokenRange& range, CSS::PropertyParserState& state)
+{
+    // <freeform-color-stop> = <color> <position> [ / <number> ]?
+
+    auto color = consumeUnresolvedColor(range, state);
+    if (!color)
+        return { };
+
+    auto position = consumePositionUnresolved(range, state);
+    if (!position)
+        return { };
+
+    std::optional<CSS::Number<>> weight;
+    if (consumeSlashIncludingWhitespace(range)) {
+        weight = MetaConsumer<CSS::Number<>>::consume(range, state);
+        if (!weight)
+            return { };
+    }
+
+    return CSS::FreeformGradientColorStop {
+        .color = WTF::move(*color),
+        .position = WTF::move(*position),
+        .weight = WTF::move(weight),
+    };
+}
+
+static RefPtr<CSSValue> consumeFreeformGradient(CSSParserTokenRange& range, CSS::PropertyParserState& state)
+{
+    // freeform-gradient( <color-interpolation-method>? , <freeform-color-stop># )
+    // <freeform-color-stop> = <color> <position> [ / <number> ]?
+
+    if (!state.context.cssFreeformGradientsEnabled)
         return nullptr;
 
-    return CSSCrossfadeValue::create(
-        fromImageValueOrNone.releaseNonNull(),
-        toImageValueOrNone.releaseNonNull(),
-        WTF::move(*numberOrPercentage),
-        functionId == CSSValueWebkitCrossFade
-    );
+    std::optional<CSS::ColorInterpolationMethod> colorInterpolationMethod;
+    if (range.peek().id() == CSSValueID::In) {
+        colorInterpolationMethod = consumeColorInterpolationMethod(range, state);
+        if (!colorInterpolationMethod)
+            return nullptr;
+        if (!consumeCommaIncludingWhitespace(range))
+            return nullptr;
+    }
+
+    CSS::FreeformGradientColorStops::Container stops;
+    do {
+        auto stop = consumeFreeformGradientColorStop(range, state);
+        if (!stop)
+            return nullptr;
+        stops.append(WTF::move(*stop));
+    } while (consumeCommaIncludingWhitespace(range));
+
+    auto defaultColorInterpolationMethod = CSS::GradientColorInterpolationMethod::Default::SRGB;
+    for (auto& stop : stops) {
+        if (!stopColorIs8Bit(stop.color))
+            defaultColorInterpolationMethod = CSS::GradientColorInterpolationMethod::Default::OKLab;
+    }
+
+    return CSSFreeformGradientValue::create({
+        .parameters = {
+            .colorInterpolationMethod = computeGradientColorInterpolationMethod(colorInterpolationMethod, defaultColorInterpolationMethod),
+            .stops = { WTF::move(stops) },
+        }
+    });
+}
+
+// MARK: <-webkit-cross-fade()>
+
+static RefPtr<CSSValue> consumeWebkitCrossfade(CSSParserTokenRange& args, CSS::PropertyParserState& state)
+{
+    // <-webkit-cross-fade()> = -webkit-cross-fade( [ <image> | none ] , [ <image> | none ] , [ <number [0,1]> | <percentage [0,100]> ] )
+
+    auto from = consumeUnresolvedImageOrNone(args, state);
+    if (!from || !consumeCommaIncludingWhitespace(args))
+        return nullptr;
+    auto to = consumeUnresolvedImageOrNone(args, state);
+    if (!to || !consumeCommaIncludingWhitespace(args))
+        return nullptr;
+    auto progress = MetaConsumer<CSS::Number<CSS::ClosedUnitRangeClampBoth>, CSS::Percentage<CSS::ClosedPercentageRangeClampBoth>>::consume(args, state);
+    if (!progress)
+        return nullptr;
+
+    return CSSCrossfadeValue::create(CSS::WebkitCrossfadeFunction {
+        .parameters = CSS::WebkitCrossfade {
+            .from = WTF::move(*from),
+            .to = WTF::move(*to),
+            .progress = CSS::WebkitCrossfade::Progress { WTF::move(*progress) },
+        }
+    });
+}
+
+static std::optional<CSS::Crossfade::Component> consumeCrossfadeComponent(CSSParserTokenRange& args, CSS::PropertyParserState& state)
+{
+    // <cross-fade-component> = [ <image> | <color> ] && <percentage [0,100]>?
+    // https://drafts.csswg.org/css-images-4/#funcdef-cross-fade
+
+    // FIXME: Add support for <color> parameter.
+
+    auto percentage = MetaConsumer<CSS::Crossfade::Component::Percentage>::consume(args, state);
+
+    RefPtr image = consumeImage(args, state);
+    if (!image)
+        return std::nullopt;
+
+    if (!percentage)
+        percentage = MetaConsumer<CSS::Crossfade::Component::Percentage>::consume(args, state);
+
+    return CSS::Crossfade::Component {
+        .image = { image.releaseNonNull() },
+        .percentage = WTF::move(percentage)
+    };
+}
+
+static RefPtr<CSSValue> consumeCrossfade(CSSParserTokenRange& args, CSS::PropertyParserState& state)
+{
+    // <cross-fade()> = cross-fade( <cross-fade-component># )
+    // https://drafts.csswg.org/css-images-4/#funcdef-cross-fade
+
+    CommaSeparatedVector<CSS::Crossfade::Component> components;
+    do {
+        auto component = consumeCrossfadeComponent(args, state);
+        if (!component)
+            return nullptr;
+        components.value.append(WTF::move(*component));
+    } while (consumeCommaIncludingWhitespace(args));
+
+    if (!args.atEnd())
+        return nullptr;
+
+    return CSSCrossfadeValue::create(CSS::CrossfadeFunction {
+        .parameters = CSS::Crossfade {
+            .components = WTF::move(components)
+        }
+    });
 }
 
 // MARK: <-webkit-canvas()>
@@ -1092,7 +1408,7 @@ static RefPtr<CSSValue> consumeCustomPaint(CSSParserTokenRange& args, CSS::Prope
 // https://w3c.github.io/csswg-drafts/css-images-4/#image-set-notation
 
 struct ImageSetTypeFunctionRaw {
-    FunctionNotation<CSSValueType, CSS::String> value;
+    FunctionNotation<CSSValueID::Type, CSS::String> value;
 
     bool operator==(const ImageSetTypeFunctionRaw&) const = default;
 };
@@ -1104,7 +1420,7 @@ struct ImageSetTypeFunctionRawKnownTokenTypeFunctionConsumer {
     static std::optional<ImageSetTypeFunctionRaw> consume(CSSParserTokenRange& range, CSS::PropertyParserState&, CSSCalcSymbolsAllowed, CSSPropertyParserOptions)
     {
         ASSERT(range.peek().type() == FunctionToken);
-        if (range.peek().functionId() != CSSValueType)
+        if (range.peek().functionId() != CSSValueID::Type)
             return { };
 
         auto rangeCopy = range;
@@ -1115,7 +1431,7 @@ struct ImageSetTypeFunctionRawKnownTokenTypeFunctionConsumer {
             return { };
 
         range = rangeCopy;
-        return ImageSetTypeFunctionRaw { FunctionNotation<CSSValueType, CSS::String> { WTF::move(*result) } };
+        return ImageSetTypeFunctionRaw { FunctionNotation<CSSValueID::Type, CSS::String> { WTF::move(*result) } };
     }
 };
 
@@ -1136,7 +1452,7 @@ static RefPtr<CSSImageSetOptionValue> consumeImageSetOption(CSSParserTokenRange&
         return nullptr;
 
     std::optional<CSS::Resolution<>> resolution;
-    std::optional<FunctionNotation<CSSValueType, CSS::String>> type;
+    std::optional<FunctionNotation<CSSValueID::Type, CSS::String>> type;
 
     // Optional resolution and type in any order.
     for (size_t i = 0; i < 2 && !range.atEnd(); ++i) {
@@ -1185,6 +1501,56 @@ static RefPtr<CSSValue> consumeImageSet(CSSParserTokenRange& args, CSS::Property
 // MARK: <image>
 // https://drafts.csswg.org/css-images-4/#image-values
 
+static constexpr std::array allImageFunctions = {
+    CSSValueID::ConicGradient,
+    CSSValueID::CrossFade,
+    CSSValueID::Filter,
+    CSSValueID::Image,
+    CSSValueID::ImageSet,
+    CSSValueID::LightDark,
+    CSSValueID::LinearGradient,
+    CSSValueID::Paint,
+    CSSValueID::RadialGradient,
+    CSSValueID::RepeatingConicGradient,
+    CSSValueID::RepeatingLinearGradient,
+    CSSValueID::RepeatingRadialGradient,
+    CSSValueID::WebkitCanvas,
+    CSSValueID::WebkitCrossFade,
+    CSSValueID::WebkitFilter,
+    CSSValueID::WebkitGradient,
+    CSSValueID::WebkitImageSet,
+    CSSValueID::WebkitLinearGradient,
+    CSSValueID::WebkitNamedImage,
+    CSSValueID::WebkitRadialGradient,
+    CSSValueID::WebkitRepeatingLinearGradient,
+    CSSValueID::WebkitRepeatingRadialGradient,
+};
+static_assert(std::size(allImageFunctions) == allImageFunctionsCount);
+
+Vector<CSSValueID, allImageFunctionsCount> enabledImageFunctions(const CSSParserContext& context)
+{
+    Vector<CSSValueID, allImageFunctionsCount> result;
+    for (auto functionId : allImageFunctions) {
+        if (functionId == CSSValueID::Paint && !context.cssPaintingAPIEnabled)
+            continue;
+        result.append(functionId);
+    }
+    return result;
+}
+
+static void validateImageFunction(CSSValueID functionId, const CSSParserContext& context)
+{
+    UNUSED_PARAM(functionId);
+    UNUSED_PARAM(context);
+#if ASSERT_ENABLED
+    if (std::ranges::find(allImageFunctions, functionId) == allImageFunctions.end())
+        return;
+
+    auto enabledFunctionIds = enabledImageFunctions(context);
+    RELEASE_ASSERT(std::ranges::find(enabledFunctionIds, functionId) != enabledFunctionIds.end());
+#endif
+}
+
 RefPtr<CSSValue> consumeImage(CSSParserTokenRange& range, CSS::PropertyParserState& state, OptionSet<AllowedImageType> allowedImageTypes)
 {
     if (range.peek().type() == StringToken && allowedImageTypes.contains(AllowedImageType::RawStringAsURL)) {
@@ -1196,12 +1562,14 @@ RefPtr<CSSValue> consumeImage(CSSParserTokenRange& range, CSS::PropertyParserSta
     }
 
     if (range.peek().type() == FunctionToken) {
+        auto functionId = range.peek().functionId();
         auto consumeImageFunction = [&](auto consumer) -> RefPtr<CSSValue> {
             auto rangeCopy = range;
             auto args = consumeFunction(rangeCopy);
             RefPtr result = consumer(args);
             if (!result || !args.atEnd())
                 return nullptr;
+            validateImageFunction(functionId, state.context);
             range = rangeCopy;
             return result;
         };
@@ -1218,49 +1586,52 @@ RefPtr<CSSValue> consumeImage(CSSParserTokenRange& range, CSS::PropertyParserSta
             return consumeImageFunction(consumer);
         };
 
-        auto functionId = range.peek().functionId();
         switch (functionId) {
-        case CSSValueRadialGradient:
-            return consumeGeneratedImage([&](auto& args) { return consumeRadialGradient<CSSValueRadialGradient>(args, state); });
-        case CSSValueRepeatingRadialGradient:
-            return consumeGeneratedImage([&](auto& args) { return consumeRadialGradient<CSSValueRepeatingRadialGradient>(args, state); });
-        case CSSValueWebkitLinearGradient:
-            return consumeGeneratedImage([&](auto& args) { return consumePrefixedLinearGradient<CSSValueWebkitLinearGradient>(args, state); });
-        case CSSValueWebkitRepeatingLinearGradient:
-            return consumeGeneratedImage([&](auto& args) { return consumePrefixedLinearGradient<CSSValueWebkitRepeatingLinearGradient>(args, state); });
-        case CSSValueRepeatingLinearGradient:
-            return consumeGeneratedImage([&](auto& args) { return consumeLinearGradient<CSSValueRepeatingLinearGradient>(args, state); });
-        case CSSValueLinearGradient:
-            return consumeGeneratedImage([&](auto& args) { return consumeLinearGradient<CSSValueLinearGradient>(args, state); });
-        case CSSValueWebkitGradient:
+        case CSSValueID::RadialGradient:
+            return consumeGeneratedImage([&](auto& args) { return consumeRadialGradient<CSSValueID::RadialGradient>(args, state); });
+        case CSSValueID::RepeatingRadialGradient:
+            return consumeGeneratedImage([&](auto& args) { return consumeRadialGradient<CSSValueID::RepeatingRadialGradient>(args, state); });
+        case CSSValueID::WebkitLinearGradient:
+            return consumeGeneratedImage([&](auto& args) { return consumePrefixedLinearGradient<CSSValueID::WebkitLinearGradient>(args, state); });
+        case CSSValueID::WebkitRepeatingLinearGradient:
+            return consumeGeneratedImage([&](auto& args) { return consumePrefixedLinearGradient<CSSValueID::WebkitRepeatingLinearGradient>(args, state); });
+        case CSSValueID::RepeatingLinearGradient:
+            return consumeGeneratedImage([&](auto& args) { return consumeLinearGradient<CSSValueID::RepeatingLinearGradient>(args, state); });
+        case CSSValueID::LinearGradient:
+            return consumeGeneratedImage([&](auto& args) { return consumeLinearGradient<CSSValueID::LinearGradient>(args, state); });
+        case CSSValueID::WebkitGradient:
             return consumeGeneratedImage([&](auto& args) { return consumeDeprecatedGradient(args, state); });
-        case CSSValueWebkitRadialGradient:
-            return consumeGeneratedImage([&](auto& args) { return consumePrefixedRadialGradient<CSSValueWebkitRadialGradient>(args, state); });
-        case CSSValueWebkitRepeatingRadialGradient:
-            return consumeGeneratedImage([&](auto& args) { return consumePrefixedRadialGradient<CSSValueWebkitRepeatingRadialGradient>(args, state); });
-        case CSSValueConicGradient:
-            return consumeGeneratedImage([&](auto& args) { return consumeConicGradient<CSSValueConicGradient>(args, state); });
-        case CSSValueRepeatingConicGradient:
-            return consumeGeneratedImage([&](auto& args) { return consumeConicGradient<CSSValueRepeatingConicGradient>(args, state); });
-        case CSSValueWebkitCrossFade:
-            return consumeGeneratedImage([&](auto& args) { return consumeCrossFade(args, state, functionId); });
-        case CSSValueCrossFade:
-            return consumeGeneratedImage([&](auto& args) { return consumeCrossFade(args, state, functionId); });
-        case CSSValueWebkitCanvas:
+        case CSSValueID::WebkitRadialGradient:
+            return consumeGeneratedImage([&](auto& args) { return consumePrefixedRadialGradient<CSSValueID::WebkitRadialGradient>(args, state); });
+        case CSSValueID::WebkitRepeatingRadialGradient:
+            return consumeGeneratedImage([&](auto& args) { return consumePrefixedRadialGradient<CSSValueID::WebkitRepeatingRadialGradient>(args, state); });
+        case CSSValueID::ConicGradient:
+            return consumeGeneratedImage([&](auto& args) { return consumeConicGradient<CSSValueID::ConicGradient>(args, state); });
+        case CSSValueID::RepeatingConicGradient:
+            return consumeGeneratedImage([&](auto& args) { return consumeConicGradient<CSSValueID::RepeatingConicGradient>(args, state); });
+        case CSSValueID::MeshGradient:
+            return consumeGeneratedImage([&](auto& args) { return consumeMeshGradient(args, state); });
+        case CSSValueID::FreeformGradient:
+            return consumeGeneratedImage([&](auto& args) { return consumeFreeformGradient(args, state); });
+        case CSSValueID::WebkitCrossFade:
+            return consumeGeneratedImage([&](auto& args) { return consumeWebkitCrossfade(args, state); });
+        case CSSValueID::CrossFade:
+            return consumeGeneratedImage([&](auto& args) { return consumeCrossfade(args, state); });
+        case CSSValueID::WebkitCanvas:
             return consumeGeneratedImage([&](auto& args) { return consumeWebkitCanvas(args); });
-        case CSSValueWebkitNamedImage:
+        case CSSValueID::WebkitNamedImage:
             return consumeGeneratedImage([&](auto& args) { return consumeWebkitNamedImage(args); });
-        case CSSValueImage:
+        case CSSValueID::Image:
             return consumeGeneratedImage([&](auto& args) { return consumeColorImage(args, state); });
-        case CSSValueLightDark:
-            return consumeImageFunction([&](auto& args) { return consumeLightDarkImage(args, state, allowedImageTypes); });
-        case CSSValueWebkitFilter:
-        case CSSValueFilter:
+        case CSSValueID::LightDark:
+            return consumeImageFunction([&](auto& args) { return consumeLightDarkImage(args, state, allowedImageTypes - AllowedImageType::RawStringAsURL); });
+        case CSSValueID::WebkitFilter:
+        case CSSValueID::Filter:
             return consumeGeneratedImage([&](auto& args) { return consumeFilterImage(args, state); });
-        case CSSValuePaint:
+        case CSSValueID::Paint:
             return consumeGeneratedImage([&](auto& args) { return consumeCustomPaint(args, state); });
-        case CSSValueImageSet:
-        case CSSValueWebkitImageSet:
+        case CSSValueID::ImageSet:
+        case CSSValueID::WebkitImageSet:
             return consumeImageSetImage([&](auto& args) { return consumeImageSet(args, state, (allowedImageTypes | AllowedImageType::RawStringAsURL) - AllowedImageType::ImageSet); });
         default:
             break;
@@ -1268,7 +1639,7 @@ RefPtr<CSSValue> consumeImage(CSSParserTokenRange& range, CSS::PropertyParserSta
     }
 
     if (allowedImageTypes.contains(AllowedImageType::URLFunction)) {
-        if (auto imageURL = consumeURLRaw(range, state, { AllowedURLModifiers::CrossOrigin, AllowedURLModifiers::ReferrerPolicy }))
+        if (auto imageURL = consumeURLRaw(range, state, { AllowedURLModifiers::CrossOrigin, AllowedURLModifiers::Integrity, AllowedURLModifiers::ReferrerPolicy, AllowedURLModifiers::Param }))
             return CSSImageValue::create(WTF::move(*imageURL));
     }
 
@@ -1279,10 +1650,21 @@ RefPtr<CSSValue> consumeImage(CSSParserTokenRange& range, CSS::PropertyParserSta
 
 RefPtr<CSSValue> consumeImageOrNone(CSSParserTokenRange& range, CSS::PropertyParserState& state, OptionSet<AllowedImageType> allowedImageTypes)
 {
-    if (range.peek().id() == CSSValueNone && allowedImageTypes.contains(AllowedImageType::GeneratedImage))
+    if (range.peek().id() == CSSValueID::None && allowedImageTypes.contains(AllowedImageType::GeneratedImage))
         return consumeIdent(range);
     return consumeImage(range, state, allowedImageTypes);
 }
 
-} // namespace CSSPropertyParserHelpers
-} // namespace WebCore
+std::optional<CSS::ImageOrNone> consumeUnresolvedImageOrNone(CSSParserTokenRange& range, CSS::PropertyParserState& state, OptionSet<AllowedImageType> allowedImageTypes)
+{
+    if (range.peek().id() == CSSValueID::None && allowedImageTypes.contains(AllowedImageType::GeneratedImage)) {
+        range.consumeIncludingWhitespace();
+        return CSS::ImageOrNone { CSS::Keyword::None { } };
+    }
+    RefPtr image = consumeImage(range, state, allowedImageTypes);
+    if (!image)
+        return std::nullopt;
+    return CSS::ImageOrNone { CSS::ImageWrapper { image.releaseNonNull() } };
+}
+
+} // namespace WebCore::CSSPropertyParserHelpers

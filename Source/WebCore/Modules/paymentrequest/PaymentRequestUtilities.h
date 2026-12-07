@@ -31,7 +31,7 @@
 
 namespace WebCore {
 
-bool NODELETE isValidDecimalMonetaryValue(StringView);
+NODELETE bool isValidDecimalMonetaryValue(StringView);
 
 } // namespace WebCore
 

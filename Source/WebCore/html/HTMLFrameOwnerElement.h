@@ -40,20 +40,20 @@ public:
     virtual ~HTMLFrameOwnerElement();
 
     Frame* contentFrame() const { return m_contentFrame.get(); }
-    WEBCORE_EXPORT WindowProxy* NODELETE contentWindow() const;
-    WEBCORE_EXPORT Document* NODELETE contentDocument() const;
+    NODELETE WEBCORE_EXPORT WindowProxy* contentWindow() const;
+    NODELETE WEBCORE_EXPORT Document* contentDocument() const;
 
-    WEBCORE_EXPORT void NODELETE setContentFrame(Frame&);
-    void NODELETE clearContentFrame();
+    NODELETE WEBCORE_EXPORT void setContentFrame(Frame&);
+    NODELETE void clearContentFrame();
 
     void disconnectContentFrame();
 
     // Most subclasses use RenderWidget (either RenderEmbeddedObject or RenderIFrame)
     // except for HTMLObjectElement and HTMLEmbedElement which may return any
     // RenderElement when using fallback content.
-    RenderWidget* NODELETE renderWidget() const;
+    NODELETE RenderWidget* renderWidget() const;
 
-    Document* NODELETE getSVGDocument() const;
+    NODELETE Document* getSVGDocument() const;
 
     virtual ScrollbarMode scrollingMode() const { return ScrollbarMode::Auto; }
 

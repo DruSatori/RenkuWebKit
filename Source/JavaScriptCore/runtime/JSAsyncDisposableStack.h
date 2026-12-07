@@ -72,7 +72,7 @@ public:
     static JSAsyncDisposableStack* createWithInitialValues(VM&);
     static JSAsyncDisposableStack* create(VM&, Structure*);
 
-    bool NODELETE disposed();
+    NODELETE bool disposed();
 
 private:
     JSAsyncDisposableStack(VM& vm, Structure* structure)

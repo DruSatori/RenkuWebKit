@@ -25,23 +25,27 @@
 
 #pragma once
 
-#if (OS(MACOS) || USE(APPLE_INTERNAL_SDK)) && !PLATFORM(MACCATALYST) && !PLATFORM(IOS_FAMILY_SIMULATOR)
+#if ENABLE(LIB_JSC_TOOLS)
 
-#include <mach/mach.h>
 #include <memory>
 #include <span>
 #include <stdint.h>
 #include <string_view>
+#include <sys/types.h>
 #include <wtf/DataLog.h>
 #include <wtf/HexNumber.h>
+#include <wtf/MonotonicTime.h>
 #include <wtf/RefPtr.h>
+#include <wtf/Seconds.h>
 #include <wtf/Vector.h>
 
-namespace JSC {
-namespace Corpse {
+#if OS(DARWIN)
+#include <mach/mach.h>
+#endif
+
+namespace JSC::Corpse {
 class Process;
 class Snapshot;
-}
 }
 
 namespace JSCToolsTest {
@@ -54,8 +58,31 @@ extern unsigned suitesSkipped;
 // Only suites whose name contains this substring run. Null runs all of them.
 extern const char* suiteFilter;
 
-bool beginSuite(const char* name);
+extern bool verbose;
+
 void skipSuite(const char* name, const char* why);
+
+// Announces a suite, times it, and reports on the way out. Destroyed on every path out
+// of a suite, including the early returns a suite takes when it cannot set itself up.
+class SuiteTracer {
+public:
+    explicit SuiteTracer(const char* name);
+    ~SuiteTracer();
+
+    SuiteTracer(const SuiteTracer&) = delete;
+    SuiteTracer& operator=(const SuiteTracer&) = delete;
+    SuiteTracer(SuiteTracer&&) = delete;
+    SuiteTracer& operator=(SuiteTracer&&) = delete;
+
+    bool shouldRun() const { return m_shouldRun; }
+
+private:
+    const char* m_name;
+    MonotonicTime m_start;
+    bool m_shouldRun;
+};
+
+Seconds totalSuiteTime();
 
 // Nothing is printed for a passing assertion: a passing run should be quiet, and
 // a failing one should say only what failed.
@@ -94,6 +121,8 @@ void skipSuite(const char* name, const char* why);
         } \
     } while (0)
 
+#if OS(DARWIN)
+
 // The number of names in this task's Mach port name space. Used to show that a
 // sequence of operations leaves no port behind.
 unsigned machPortNameCount();
@@ -103,6 +132,12 @@ unsigned machPortNameCount();
 // under that same name rather than a new name, so a right that is taken and never
 // given back shows up here and not in machPortNameCount().
 unsigned machPortSendRightCount(mach_port_t);
+
+#endif // OS(DARWIN)
+
+// Kills a child this process spawned and reaps it, so that it neither outlives the
+// test nor lingers as a zombie.
+void killChild(pid_t);
 
 // Attaches to this process and takes a corpse of it. That is what lets a test
 // check what a corpse reports against what this process already knows about
@@ -156,4 +191,4 @@ private:
 
 } // namespace JSCToolsTest
 
-#endif // (OS(MACOS) || USE(APPLE_INTERNAL_SDK)) && !PLATFORM(MACCATALYST) && !PLATFORM(IOS_FAMILY_SIMULATOR)
+#endif // ENABLE(LIB_JSC_TOOLS)

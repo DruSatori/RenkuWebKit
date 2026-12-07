@@ -60,8 +60,8 @@ public:
 private:
     ScreenOrientation(Document*);
 
-    Document* NODELETE document() const;
-    ScreenOrientationManager* NODELETE manager() const;
+    NODELETE Document* document() const;
+    NODELETE ScreenOrientationManager* manager() const;
 
     bool shouldListenForChangeNotification() const;
 
@@ -70,16 +70,17 @@ private:
 
     // ScreenOrientationManagerObserver
     void screenOrientationDidChange(ScreenOrientationType) final;
+    Document* observedDocument() const final;
 
     // EventTarget
     enum EventTargetInterfaceType eventTargetInterface() const final { return EventTargetInterfaceType::ScreenOrientation; }
-    ScriptExecutionContext* NODELETE scriptExecutionContext() const final;
+    NODELETE ScriptExecutionContext* scriptExecutionContext() const final;
     void refEventTarget() final { RefCounted::ref(); }
     void derefEventTarget() final { RefCounted::deref(); }
     void eventListenersDidChange() final;
 
     // ActiveDOMObject.
-    bool NODELETE virtualHasPendingActivity() const final;
+    NODELETE bool virtualHasPendingActivity() const final;
     void suspend(ReasonForSuspension) final;
     void resume() final;
     void stop() final;

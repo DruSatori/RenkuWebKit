@@ -49,17 +49,20 @@
 #import "WebPage.h"
 #import "WebProcess.h"
 #import <WebCore/LocalFrameInlines.h>
+#import <WebCore/Page.h>
 #import <WebCore/SecurityOrigin.h>
+#import <WebCore/ServiceWorkerThread.h>
 #import <WebCore/UserGestureIndicator.h>
 #import <wtf/BlockPtr.h>
 #import <wtf/CallbackAggregator.h>
+#import <wtf/RunLoop.h>
 #import <wtf/text/MakeString.h>
 
 
 namespace WebKit {
 
 enum class IsDefaultReply : bool { No, Yes };
-using ReplyCallbackAggregator = EagerCallbackAggregator<void(id, IsDefaultReply)>;
+using ReplyCallbackAggregator = EagerCallbackAggregator<void(RetainPtr<id>, IsDefaultReply)>;
 
 }
 
@@ -94,576 +97,103 @@ using ReplyCallbackAggregator = EagerCallbackAggregator<void(id, IsDefaultReply)
 
 namespace WebKit {
 
-JSValue *WebExtensionAPIRuntimeBase::reportError(String errorMessage, JSGlobalContextRef contextRef, NOESCAPE const Function<void()>& handler)
+JSValueRef toWebAPI(JSContextRef context, const WebExtensionMessageSenderParameters& parameters)
 {
-    ASSERT(!errorMessage.isEmpty());
-    ASSERT(contextRef);
+    JSObjectRef result = JSObjectMake(context, 0, 0);
 
-    RELEASE_LOG_ERROR(Extensions, "Runtime error reported: %" PUBLIC_LOG_STRING, errorMessage.utf8().data());
+    if (parameters.extensionUniqueIdentifier)
+        JSObjectSetProperty(context, result, toJSString(idKey).get(), toJSValueRef(context, parameters.extensionUniqueIdentifier.value()), 0, nullptr);
 
-    JSContext *context = [JSContext contextWithJSGlobalContextRef:contextRef];
+    if (parameters.tabParameters)
+        JSObjectSetProperty(context, result, toJSString(tabKey).get(), toJSValueRef(context, toWebAPI(parameters.tabParameters.value())), 0, nullptr);
 
-    auto *result = [JSValue valueWithNewErrorFromMessage:errorMessage.createNSString().get() inContext:context];
+    // The window identifier is omitted for senders without a window, like background pages.
+    if (isValid(parameters.windowIdentifier))
+        JSObjectSetProperty(context, result, toJSString(windowIdKey).get(), JSValueMakeNumber(context, toWebAPI(parameters.windowIdentifier.value())), 0, nullptr);
 
-    m_lastErrorAccessed = false;
-    m_lastError = result;
+    // The frame identifier is only included when tab is included.
+    if (parameters.frameIdentifier && parameters.tabParameters)
+        JSObjectSetProperty(context, result, toJSString(frameIdKey).get(), JSValueMakeNumber(context, toWebAPI(parameters.frameIdentifier.value())), 0, nullptr);
 
-    if (handler) {
-        errorMessage = makeString("Unchecked runtime.lastError: "_s, errorMessage);
-        handler();
+    if (parameters.url.isValid()) {
+        JSObjectSetProperty(context, result, toJSString(urlKey).get(), toJSValueRef(context, parameters.url.string()), 0, nullptr);
+        JSObjectSetProperty(context, result, toJSString(originKey).get(), toJSValueRef(context, WebCore::SecurityOrigin::create(parameters.url)->toString()), 0, nullptr);
     }
 
-    if (!m_lastErrorAccessed) {
-        // Log the error to the console if it wasn't checked in the callback.
-        JSValue *consoleErrorFunction = context.globalObject[@"console"][@"error"];
-        [consoleErrorFunction callWithArguments:@[[JSValue valueWithNewErrorFromMessage:errorMessage.createNSString().get() inContext:context]]];
-
-        if (handler)
-            RELEASE_LOG_DEBUG(Extensions, "Unchecked runtime.lastError");
-    }
-
-    m_lastErrorAccessed = false;
-    m_lastError = nil;
+    if (parameters.documentIdentifier)
+        JSObjectSetProperty(context, result, toJSString(documentIdKey).get(), toJSValueRef(context, parameters.documentIdentifier->toString()), 0, nullptr);
 
     return result;
 }
 
-JSValue *WebExtensionAPIRuntimeBase::reportError(const String& errorMessage, WebExtensionCallbackHandler& callback)
+bool WebExtensionContextProxy::isBackgroundServiceWorkerStillActivating()
 {
-    return reportError(errorMessage, callback.globalContext(), [&]() {
-        callback.call();
+    bool isStillActivating = false;
+    m_extensionContentFrames.forEach([&](auto& frame) {
+        if (isStillActivating)
+            return;
+
+        RefPtr page = frame.page() ? frame.page()->corePage() : nullptr;
+        if (!page || !page->isServiceWorkerPage())
+            return;
+
+        RefPtr serviceWorkerThread = page->serviceWorkerThread();
+        if (serviceWorkerThread && !serviceWorkerThread->hasFinishedFiringActivateEvent())
+            isStillActivating = true;
     });
+
+    return isStillActivating;
 }
 
-bool WebExtensionAPIRuntime::parseConnectOptions(NSDictionary *options, std::optional<String>& name, const String& sourceKey, NSString **outExceptionString)
+void WebExtensionContextProxy::internalDispatchRuntimeMessageEvent(WebExtensionContentWorldType contentWorldType, const WebExtensionMessage& message, const std::optional<WebExtensionMessageTargetParameters>& targetParameters, const WebExtensionMessageSenderParameters& senderParameters, bool userGesture, CompletionHandler<void(std::optional<WebExtensionMessage>&& reply)>&& completionHandler)
 {
-    static NSDictionary<NSString *, id> *types = @{
-        nameKey: NSString.class,
-    };
-
-    if (!validateDictionary(options, sourceKey.createNSString().get(), nil, types, outExceptionString))
-        return false;
-
-    if (NSString *nameString = options[nameKey])
-        name = nameString;
-
-    return true;
+    static constexpr unsigned backgroundServiceWorkerActivationMaxPollAttempts = 400;
+    dispatchRuntimeMessageEventOnceBackgroundServiceWorkerIsActive(contentWorldType, message, targetParameters, senderParameters, userGesture, WTF::move(completionHandler), backgroundServiceWorkerActivationMaxPollAttempts);
 }
 
-bool WebExtensionAPIRuntime::isPropertyAllowed(const ASCIILiteral& name, WebPage*)
-{
-    Ref extensionContext = this->extensionContext();
-    if (extensionContext->isUnsupportedAPI(propertyPath(), name)) [[unlikely]]
-        return false;
-
-    if (name == "connectNative"_s || name == "sendNativeMessage"_s)
-        return extensionContext->hasPermission("nativeMessaging"_s);
-
-    ASSERT_NOT_REACHED();
-    return false;
-}
-
-NSURL *WebExtensionAPIRuntime::getURL(const String& resourcePath, NSString **outExceptionString)
-{
-    // Documentation: https://developer.mozilla.org/docs/Mozilla/Add-ons/WebExtensions/API/runtime/getURL
-
-    return URL { extensionContext().baseURL(), resourcePath }.createNSURL().autorelease();
-}
-
-RefPtr<JSON::Object> WebExtensionAPIRuntime::getManifest()
-{
-    // Documentation: https://developer.mozilla.org/docs/Mozilla/Add-ons/WebExtensions/API/runtime/getManifest
-
-    return protect(extensionContext())->manifest();
-}
-
-String WebExtensionAPIRuntime::getVersion()
-{
-    RefPtr manifest = protect(extensionContext())->manifest();
-    return manifest ? manifest->getString(versionKey) : nullString();
-}
-
-String WebExtensionAPIRuntime::runtimeIdentifier()
-{
-    // Documentation: https://developer.mozilla.org/docs/Mozilla/Add-ons/WebExtensions/API/runtime/id
-
-    return extensionContext().uniqueIdentifier();
-}
-
-void WebExtensionAPIRuntime::getPlatformInfo(Ref<WebExtensionCallbackHandler>&& callback)
-{
-    // Documentation: https://developer.mozilla.org/docs/Mozilla/Add-ons/WebExtensions/API/runtime/getPlatformInfo
-
-#if PLATFORM(MAC)
-    static constexpr auto osValue = "mac"_s;
-#elif PLATFORM(IOS_FAMILY)
-    static constexpr auto osValue = "ios"_s;
-#else
-    static constexpr auto osValue = "unknown"_s;
-#endif
-
-#if CPU(X86_64)
-    static constexpr auto archValue = "x86-64"_s;
-#elif CPU(ARM) || CPU(ARM64)
-    static constexpr auto archValue = "arm"_s;
-#else
-    static constexpr auto archValue = "unknown"_s;
-#endif
-
-    auto globalContext = callback->globalContext();
-    // This is a safer cpp false positive (rdar://163760990).
-    SUPPRESS_UNCOUNTED_ARG callback->call(fromObject(callback->globalContext(), {
-        { "os"_s, Protected(globalContext, JSValueMakeString(globalContext, toJSString(osValue).get())) },
-        { "arch"_s, Protected(globalContext, JSValueMakeString(globalContext, toJSString(archValue).get())) }
-    }));
-}
-
-void WebExtensionAPIRuntime::getBackgroundPage(Ref<WebExtensionCallbackHandler>&& callback)
-{
-    // Documentation: https://developer.mozilla.org/docs/Mozilla/Add-ons/WebExtensions/API/runtime/getBackgroundPage
-
-    if (auto backgroundPage = extensionContext().backgroundPage()) {
-        callback->call(toWindowObject(callback->globalContext(), *backgroundPage));
-        return;
-    }
-
-    WebProcess::singleton().sendWithAsyncReply(Messages::WebExtensionContext::RuntimeGetBackgroundPage(), [protectedThis = Ref { *this }, callback = WTF::move(callback)](Expected<std::optional<WebCore::PageIdentifier>, WebExtensionError>&& result) {
-        if (!result) {
-            callback->reportError(result.error().createNSString().get());
-            return;
-        }
-
-        if (!result.value()) {
-            callback->call(JSValueMakeNull(callback->globalContext()));
-            return;
-        }
-
-        RefPtr page = WebProcess::singleton().webPage(result.value().value());
-        if (!page) {
-            callback->call(JSValueMakeNull(callback->globalContext()));
-            return;
-        }
-
-        callback->call(toWindowObject(callback->globalContext(), *page));
-    }, extensionContext().identifier());
-}
-
-double WebExtensionAPIRuntime::getFrameId(JSValue *target)
-{
-    // Documentation: https://developer.mozilla.org/docs/Mozilla/Add-ons/WebExtensions/API/runtime/getFrameId
-
-    if (!target)
-        return WebExtensionFrameConstants::None;
-
-    RefPtr frame = WebFrame::contentFrameForWindowOrFrameElement(target.context.JSGlobalContextRef, target.JSValueRef);
-    if (!frame)
-        return WebExtensionFrameConstants::None;
-
-    return toWebAPI(toWebExtensionFrameIdentifier(*frame));
-}
-
-String WebExtensionAPIRuntime::getDocumentId(JSValue *target, NSString **outExceptionString)
-{
-    // Documentation: https://github.com/w3c/webextensions/blob/main/proposals/runtime_get_document_id.md
-
-    RefPtr frame = target ? WebFrame::contentFrameForWindowOrFrameElement(target.context.JSGlobalContextRef, target.JSValueRef) : nullptr;
-    if (!frame) {
-        *outExceptionString = toErrorString(nullString(), @"target", @"is not a valid window or frame element").createNSString().autorelease();
-        return String();
-    }
-
-    auto documentIdentifier = toDocumentIdentifier(*frame);
-    if (!documentIdentifier) {
-        *outExceptionString = toErrorString(nullString(), nullString(), @"an unexpected error occurred").createNSString().autorelease();
-        return String();
-    }
-
-    return documentIdentifier.value().toString();
-}
-
-void WebExtensionAPIRuntime::setUninstallURL(URL, Ref<WebExtensionCallbackHandler>&& callback)
-{
-    // Documentation: https://developer.mozilla.org/docs/Mozilla/Add-ons/WebExtensions/API/runtime/setUninstallURL
-
-    // FIXME: rdar://58000001 Consider implementing runtime.setUninstallURL(), matching the behavior of other browsers.
-
-    callback->call();
-}
-
-void WebExtensionAPIRuntime::openOptionsPage(Ref<WebExtensionCallbackHandler>&& callback)
-{
-    // Documentation: https://developer.mozilla.org/docs/Mozilla/Add-ons/WebExtensions/API/runtime/openOptionsPage
-
-    WebProcess::singleton().sendWithAsyncReply(Messages::WebExtensionContext::RuntimeOpenOptionsPage(), [protectedThis = Ref { *this }, callback = WTF::move(callback)](Expected<void, WebExtensionError>&& result) {
-        if (!result) {
-            callback->reportError(result.error().createNSString().get());
-            return;
-        }
-
-        callback->call();
-    }, extensionContext().identifier());
-}
-
-void WebExtensionAPIRuntime::reload()
-{
-    // Documentation: https://developer.mozilla.org/docs/Mozilla/Add-ons/WebExtensions/API/runtime/reload
-
-    WebProcess::singleton().send(Messages::WebExtensionContext::RuntimeReload(), extensionContext().identifier());
-}
-
-JSValue *WebExtensionAPIRuntime::lastError()
-{
-    // Documentation: https://developer.mozilla.org/docs/Mozilla/Add-ons/WebExtensions/API/runtime/lastError
-
-    m_lastErrorAccessed = true;
-
-    return m_lastError.get();
-}
-
-void WebExtensionAPIRuntime::sendMessage(WebPageProxyIdentifier webPageProxyIdentifier, WebFrame& frame, const String& extensionID, const String& messageJSON, NSDictionary *options, Ref<WebExtensionCallbackHandler>&& callback, NSString **outExceptionString)
-{
-    // Documentation: https://developer.mozilla.org/docs/Mozilla/Add-ons/WebExtensions/API/runtime/sendMessage
-
-    if (messageJSON.length() > webExtensionMaxMessageLength) {
-        *outExceptionString = toErrorString(nullString(), @"message", @"it exceeded the maximum allowed length").createNSString().autorelease();
-        return;
-    }
-
-    auto documentIdentifier = toDocumentIdentifier(frame);
-    if (!documentIdentifier) {
-        *outExceptionString = toErrorString(nullString(), nullString(), @"an unexpected error occured").createNSString().autorelease();
-        return;
-    }
-
-    // No options are supported currently.
-
-    WebExtensionMessageSenderParameters senderParameters {
-        extensionContext().uniqueIdentifier(),
-        std::nullopt, // tabParameters
-        toWebExtensionFrameIdentifier(frame),
-        webPageProxyIdentifier,
-        contentWorldType(),
-        frame.url(),
-        documentIdentifier.value(),
-    };
-
-    bool userGesture = WebCore::UserGestureIndicator::processingUserGesture();
-    WebProcess::singleton().sendWithAsyncReply(Messages::WebExtensionContext::RuntimeSendMessage(extensionID, messageJSON, senderParameters, userGesture), [protectedThis = Ref { *this }, callback = WTF::move(callback)](Expected<String, WebExtensionError>&& result) {
-        if (!result) {
-            callback->reportError(result.error().createNSString().get());
-            return;
-        }
-
-        callback->call(fromJSON(callback->globalContext(), JSON::Value::parseJSON(result.value())));
-    }, extensionContext().identifier());
-}
-
-RefPtr<WebExtensionAPIPort> WebExtensionAPIRuntime::connect(WebPageProxyIdentifier webPageProxyIdentifier, WebFrame& frame, JSContextRef context, const String& extensionID, NSDictionary *options, NSString **outExceptionString)
-{
-    // Documentation: https://developer.mozilla.org/docs/Mozilla/Add-ons/WebExtensions/API/runtime/connect
-
-    auto documentIdentifier = toDocumentIdentifier(frame);
-    if (!documentIdentifier) {
-        *outExceptionString = toErrorString(nullString(), nullString(), @"an unexpected error occured").createNSString().autorelease();
-        return nullptr;
-    }
-
-    std::optional<String> name;
-    if (!parseConnectOptions(options, name, @"options", outExceptionString))
-        return nullptr;
-
-    String resolvedName = name.value_or(nullString());
-
-    WebExtensionMessageSenderParameters senderParameters {
-        extensionContext().uniqueIdentifier(),
-        std::nullopt, // tabParameters
-        toWebExtensionFrameIdentifier(frame),
-        webPageProxyIdentifier,
-        contentWorldType(),
-        frame.url(),
-        documentIdentifier.value(),
-    };
-
-    Ref port = WebExtensionAPIPort::create(*this, webPageProxyIdentifier, WebExtensionContentWorldType::Main, resolvedName);
-
-    bool userGesture = WebCore::UserGestureIndicator::processingUserGesture();
-    WebProcess::singleton().sendWithAsyncReply(Messages::WebExtensionContext::RuntimeConnect(extensionID, port->channelIdentifier(), resolvedName, senderParameters, userGesture), [=, this, protectedThis = Ref { *this }, globalContext = JSRetainPtr { JSContextGetGlobalContext(context) }](Expected<void, WebExtensionError>&& result) {
-        if (result)
-            return;
-
-        port->setError(protect(runtime())->reportError(result.error().createNSString().get(), globalContext.get()));
-        port->disconnect();
-    }, extensionContext().identifier());
-
-    return port;
-}
-
-void WebExtensionAPIRuntime::sendNativeMessage(WebFrame& frame, const String& applicationID, const String& messageJSON, Ref<WebExtensionCallbackHandler>&& callback)
-{
-    // Documentation: https://developer.mozilla.org/docs/Mozilla/Add-ons/WebExtensions/API/runtime/sendNativeMessage
-
-    WebProcess::singleton().sendWithAsyncReply(Messages::WebExtensionContext::RuntimeSendNativeMessage(applicationID, messageJSON), [protectedThis = Ref { *this }, callback = WTF::move(callback)](Expected<String, WebExtensionError>&& result) {
-        if (!result) {
-            callback->reportError(result.error().createNSString().get());
-            return;
-        }
-
-        callback->call(fromJSON(callback->globalContext(), JSON::Value::parseJSON(result.value())));
-    }, extensionContext().identifier());
-}
-
-RefPtr<WebExtensionAPIPort> WebExtensionAPIRuntime::connectNative(WebPageProxyIdentifier webPageProxyIdentifier, JSContextRef context, const String& applicationID)
-{
-    // Documentation: https://developer.mozilla.org/docs/Mozilla/Add-ons/WebExtensions/API/runtime/connectNative
-
-    Ref port = WebExtensionAPIPort::create(*this, webPageProxyIdentifier, WebExtensionContentWorldType::Native, applicationID);
-
-    WebProcess::singleton().sendWithAsyncReply(Messages::WebExtensionContext::RuntimeConnectNative(applicationID, port->channelIdentifier(), webPageProxyIdentifier), [=, this, protectedThis = Ref { *this }, globalContext = JSRetainPtr { JSContextGetGlobalContext(context) }](Expected<void, WebExtensionError>&& result) {
-        if (result)
-            return;
-
-        port->setError(protect(runtime())->reportError(result.error().createNSString().get(), globalContext.get()));
-        port->disconnect();
-    }, extensionContext().identifier());
-
-    return port;
-}
-
-void WebExtensionAPIWebPageRuntime::sendMessage(WebPage& page, WebFrame& frame, const String& extensionID, const String& messageJSON, NSDictionary *options, Ref<WebExtensionCallbackHandler>&& callback, NSString **outExceptionString)
-{
-    // Documentation: https://developer.mozilla.org/docs/Mozilla/Add-ons/WebExtensions/API/runtime/sendMessage
-
-    if (messageJSON.length() > webExtensionMaxMessageLength) {
-        *outExceptionString = toErrorString(nullString(), @"message", @"it exceeded the maximum allowed length").createNSString().autorelease();
-        return;
-    }
-
-    auto documentIdentifier = toDocumentIdentifier(frame);
-    if (!documentIdentifier) {
-        *outExceptionString = toErrorString(nullString(), nullString(), @"an unexpected error occured").createNSString().autorelease();
-        return;
-    }
-
-    WebExtensionMessageSenderParameters senderParameters {
-        std::nullopt, // unique identifer
-        std::nullopt, // tabParameters
-        toWebExtensionFrameIdentifier(frame),
-        page.webPageProxyIdentifier(),
-        WebExtensionContentWorldType::WebPage,
-        frame.url(),
-        documentIdentifier.value(),
-    };
-
-    RefPtr destinationExtensionContext = page.webExtensionControllerProxy()->extensionContext(extensionID);
-    if (!destinationExtensionContext) {
-        // Respond after a random delay to prevent the page from easily detecting if extensions are not installed.
-        callAfterRandomDelay([callback = WTF::move(callback)]() {
-            callback->call();
-        });
-
-        return;
-    }
-
-    WebProcess::singleton().sendWithAsyncReply(Messages::WebExtensionContext::RuntimeWebPageSendMessage(extensionID, messageJSON, senderParameters), [protectedThis = Ref { *this }, callback = WTF::move(callback)](Expected<String, WebExtensionError>&& result) {
-        if (!result) {
-            callback->call();
-            return;
-        }
-
-        callback->call(fromJSON(callback->globalContext(), JSON::Value::parseJSON(result.value())));
-    }, destinationExtensionContext->identifier());
-}
-
-RefPtr<WebExtensionAPIPort> WebExtensionAPIWebPageRuntime::connect(WebPage& page, WebFrame& frame, JSContextRef context, const String& extensionID, NSDictionary *options, NSString **outExceptionString)
-{
-    // Documentation: https://developer.mozilla.org/docs/Mozilla/Add-ons/WebExtensions/API/runtime/connect
-
-    std::optional<String> name;
-    if (!WebExtensionAPIRuntime::parseConnectOptions(options, name, @"options", outExceptionString))
-        return nullptr;
-
-    auto documentIdentifier = toDocumentIdentifier(frame);
-    if (!documentIdentifier) {
-        *outExceptionString = toErrorString(nullString(), nullString(), @"an unexpected error occured").createNSString().autorelease();
-        return nullptr;
-    }
-
-    String resolvedName = name.value_or(nullString());
-
-    WebExtensionMessageSenderParameters senderParameters {
-        std::nullopt, // unique identifier
-        std::nullopt, // tabParameters
-        toWebExtensionFrameIdentifier(frame),
-        page.webPageProxyIdentifier(),
-        WebExtensionContentWorldType::WebPage,
-        frame.url(),
-        documentIdentifier.value(),
-    };
-
-    RefPtr destinationExtensionContext = page.webExtensionControllerProxy()->extensionContext(extensionID);
-    if (!destinationExtensionContext) {
-        // Return a port that cant send messages, and disconnect after a random delay to prevent the page from easily detecting if extensions are not installed.
-        Ref port = WebExtensionAPIPort::create(*this, resolvedName);
-
-        callAfterRandomDelay([=]() {
-            port->disconnect();
-        });
-
-        return port;
-    }
-
-    Ref port = WebExtensionAPIPort::create(contentWorldType(), protect(runtime()), *destinationExtensionContext, page.webPageProxyIdentifier(), WebExtensionContentWorldType::Main, resolvedName);
-
-    WebProcess::singleton().sendWithAsyncReply(Messages::WebExtensionContext::RuntimeWebPageConnect(extensionID, port->channelIdentifier(), resolvedName, senderParameters), [=, this, protectedThis = Ref { *this }, globalContext = JSRetainPtr { JSContextGetGlobalContext(context) }](Expected<void, WebExtensionError>&& result) {
-        if (result)
-            return;
-
-        port->setError(protect(runtime())->reportError(result.error().createNSString().get(), globalContext.get()));
-        port->disconnect();
-    }, destinationExtensionContext->identifier());
-
-    return port;
-}
-
-WebExtensionAPIEvent& WebExtensionAPIRuntime::onMessage()
-{
-    // Documentation: https://developer.mozilla.org/docs/Mozilla/Add-ons/WebExtensions/API/runtime/onMessage
-
-    if (!m_onMessage)
-        m_onMessage = WebExtensionAPIEvent::create(*this, WebExtensionEventListenerType::RuntimeOnMessage);
-
-    return *m_onMessage;
-}
-
-WebExtensionAPIEvent& WebExtensionAPIRuntime::onConnect()
-{
-    // Documentation: https://developer.mozilla.org/docs/Mozilla/Add-ons/WebExtensions/API/runtime/onConnect
-
-    if (!m_onConnect)
-        m_onConnect = WebExtensionAPIEvent::create(*this, WebExtensionEventListenerType::RuntimeOnConnect);
-
-    return *m_onConnect;
-}
-
-WebExtensionAPIEvent& WebExtensionAPIRuntime::onInstalled()
-{
-    // Documentation: https://developer.mozilla.org/docs/Mozilla/Add-ons/WebExtensions/API/runtime/onInstalled
-
-    if (!m_onInstalled)
-        m_onInstalled = WebExtensionAPIEvent::create(*this, WebExtensionEventListenerType::RuntimeOnInstalled);
-
-    return *m_onInstalled;
-}
-
-WebExtensionAPIEvent& WebExtensionAPIRuntime::onStartup()
-{
-    // Documentation: https://developer.mozilla.org/docs/Mozilla/Add-ons/WebExtensions/API/runtime/onStartup
-
-    if (!m_onStartup)
-        m_onStartup = WebExtensionAPIEvent::create(*this, WebExtensionEventListenerType::RuntimeOnStartup);
-
-    return *m_onStartup;
-}
-
-WebExtensionAPIEvent& WebExtensionAPIRuntime::onConnectExternal()
-{
-    // Documentation: https://developer.mozilla.org/docs/Mozilla/Add-ons/WebExtensions/API/runtime/onConnectExternal
-
-    if (!m_onConnectExternal)
-        m_onConnectExternal = WebExtensionAPIEvent::create(*this,  WebExtensionEventListenerType::RuntimeOnConnectExternal);
-
-    return *m_onConnectExternal;
-}
-
-WebExtensionAPIEvent& WebExtensionAPIRuntime::onMessageExternal()
-{
-    // Documentation: https://developer.mozilla.org/docs/Mozilla/Add-ons/WebExtensions/API/runtime/onMessageExternal
-
-    if (!m_onMessageExternal)
-        m_onMessageExternal = WebExtensionAPIEvent::create(*this, WebExtensionEventListenerType::RuntimeOnMessageExternal);
-
-    return *m_onMessageExternal;
-}
-
-NSDictionary *toWebAPI(const WebExtensionMessageSenderParameters& parameters)
-{
-    NSMutableDictionary *result = [NSMutableDictionary dictionary];
-
-    if (parameters.extensionUniqueIdentifier)
-        result[idKey] = parameters.extensionUniqueIdentifier.value().createNSString().get();
-
-    if (parameters.tabParameters)
-        result[tabKey] = toWebAPI(parameters.tabParameters.value());
-
-    // The frame identifier is only included when tab is included.
-    if (parameters.frameIdentifier && parameters.tabParameters)
-        result[frameIdKey] = @(toWebAPI(parameters.frameIdentifier.value()));
-
-    if (parameters.url.isValid()) {
-        result[urlKey] = parameters.url.string().createNSString().get();
-        result[originKey] = WebCore::SecurityOrigin::create(parameters.url)->toString().createNSString().get();
-    }
-
-    if (parameters.documentIdentifier.isValid())
-        result[documentIdKey] = parameters.documentIdentifier.toString().createNSString().get();
-
-    return [result copy];
-}
-
-static bool matches(WebFrame& frame, const std::optional<WebExtensionMessageTargetParameters>& targetParameters)
-{
-    if (!targetParameters)
-        return true;
-
-    // Skip all pages / frames / documents that don't match the target parameters.
-    auto& pageProxyIdentifier = targetParameters.value().pageProxyIdentifier;
-    if (pageProxyIdentifier && pageProxyIdentifier != frame.page()->webPageProxyIdentifier())
-        return false;
-
-    auto& frameIdentifier = targetParameters.value().frameIdentifier;
-    if (frameIdentifier && !matchesFrame(frameIdentifier.value(), frame))
-        return false;
-
-    if (auto& documentIdentifier = targetParameters.value().documentIdentifier) {
-        auto frameDocumentIdentifier = toDocumentIdentifier(frame);
-        if (!frameDocumentIdentifier)
-            return false;
-
-        if (documentIdentifier != frameDocumentIdentifier)
-            return false;
-    }
-
-    return true;
-}
-
-void WebExtensionContextProxy::internalDispatchRuntimeMessageEvent(WebExtensionContentWorldType contentWorldType, const String& messageJSON, const std::optional<WebExtensionMessageTargetParameters>& targetParameters, const WebExtensionMessageSenderParameters& senderParameters, bool userGesture, CompletionHandler<void(String&& replyJSON)>&& completionHandler)
+void WebExtensionContextProxy::dispatchRuntimeMessageEventOnceBackgroundServiceWorkerIsActive(WebExtensionContentWorldType contentWorldType, WebExtensionMessage message, std::optional<WebExtensionMessageTargetParameters> targetParameters, WebExtensionMessageSenderParameters senderParameters, bool userGesture, CompletionHandler<void(std::optional<WebExtensionMessage>&& reply)>&& completionHandler, unsigned remainingActivationPollAttempts)
 {
     if (!hasDOMWrapperWorld(contentWorldType)) {
-        // A null reply to the completionHandler means no listeners replied.
-        completionHandler({ });
+        // A missing reply to the completionHandler means no listeners replied.
+        completionHandler(std::nullopt);
         return;
     }
 
-    id message = parseJSON(messageJSON.createNSString().get(), JSONOptions::FragmentsAllowed);
-    auto *senderInfo = toWebAPI(senderParameters);
+    if (remainingActivationPollAttempts && isBackgroundServiceWorkerStillActivating()) {
+        static constexpr auto backgroundServiceWorkerActivationPollInterval = 5_ms;
+        RunLoop::mainSingleton().dispatchAfter(backgroundServiceWorkerActivationPollInterval, [this, protectedThis = Ref { *this }, contentWorldType, message, targetParameters, senderParameters, userGesture, completionHandler = WTF::move(completionHandler), remainingActivationPollAttempts] mutable {
+            dispatchRuntimeMessageEventOnceBackgroundServiceWorkerIsActive(contentWorldType, WTF::move(message), WTF::move(targetParameters), WTF::move(senderParameters), userGesture, WTF::move(completionHandler), remainingActivationPollAttempts - 1);
+        });
+        return;
+    }
+
     auto sourceContentWorldType = senderParameters.contentWorldType;
 
-    auto callbackAggregator = ReplyCallbackAggregator::create([completionHandler = WTF::move(completionHandler)](JSValue *replyMessage, IsDefaultReply defaultReply) mutable {
+    // A reply uses the format the sender chose.
+    bool useStructuredCloneForReply = !!message.structuredClone();
+
+    auto callbackAggregator = ReplyCallbackAggregator::create([completionHandler = WTF::move(completionHandler), useStructuredCloneForReply](JSValue *replyMessage, IsDefaultReply defaultReply) mutable {
+        // A missing reply to the completionHandler means no listeners replied.
         if (defaultReply == IsDefaultReply::Yes) {
-            // A null reply to the completionHandler means no listeners replied.
-            completionHandler({ });
+            completionHandler(std::nullopt);
             return;
         }
 
-        auto *replyMessageJSON = encodeJSONString(replyMessage, JSONOptions::FragmentsAllowed);
-        if (replyMessageJSON.length > webExtensionMaxMessageLength)
-            replyMessageJSON = @"";
+        std::optional<WebExtensionMessage> reply;
+        if (useStructuredCloneForReply && replyMessage) {
+            JSValueRef exception = nullptr;
+            reply = serializeMessage(replyMessage.context.JSGlobalContextRef, replyMessage.JSValueRef, true, &exception);
+        } else if (replyMessage) {
+            auto json = toJSONString(replyMessage.context.JSGlobalContextRef, replyMessage.JSValueRef);
+            if (!json.isNull())
+                reply = WebExtensionMessage { WTF::move(json) };
+        }
 
-        // Ensure a real reply is never null, so the completionHandler can make the distinction.
-        if (!replyMessageJSON)
-            replyMessageJSON = @"";
+        // A reply that can't be serialized or is too large is still a reply, just with no value.
+        if (!reply || reply->length() > webExtensionMaxMessageLength)
+            reply = WebExtensionMessage { String { emptyString() } };
 
-        completionHandler(replyMessageJSON);
+        completionHandler(WTF::move(reply));
     }, nil, IsDefaultReply::Yes);
 
     // This ObjC wrapper is need for the inner reply block, which is required to be a compiled block.
@@ -671,19 +201,20 @@ void WebExtensionContextProxy::internalDispatchRuntimeMessageEvent(WebExtensionC
 
     bool anyListenerHandledMessage = false;
     enumerateFramesAndNamespaceObjects([&, callbackAggregatorWrapper = RetainPtr { callbackAggregatorWrapper }](WebFrame& frame, WebExtensionAPINamespace& namespaceObject) {
-        // Don't send the message to any listeners in the sender's page.
-        if (senderParameters.pageProxyIdentifier == frame.page()->webPageProxyIdentifier())
+        // Don't send the message to any listeners in the sender's page. A web page sender can share its page with
+        // extension frames (e.g. an iframe in an offscreen document), so only skip the sender's own frame for those.
+        if (shouldSkipFrameForRuntimeEvent(senderParameters, frame))
             return;
 
         // Skip all frames that don't match the target parameters.
-        if (!matches(frame, targetParameters))
+        if (!matchesTarget(frame, targetParameters))
             return;
 
-        WebExtensionAPIEvent::ListenerVector listeners;
-        if (sourceContentWorldType == WebExtensionContentWorldType::WebPage)
-            listeners = protect(namespaceObject.runtime())->onMessageExternal().listeners();
-        else
-            listeners = protect(namespaceObject.runtime())->onMessage().listeners();
+        const Vector listeners = [&] {
+            if (sourceContentWorldType == WebExtensionContentWorldType::WebPage)
+                return protect(namespaceObject.runtime())->onMessageExternal().listeners();
+            return protect(namespaceObject.runtime())->onMessage().listeners();
+        }();
 
         if (listeners.isEmpty())
             return;
@@ -698,8 +229,9 @@ void WebExtensionContextProxy::internalDispatchRuntimeMessageEvent(WebExtensionC
             // Using BlockPtr for this call does not work, since JSValue needs a compiled block
             // with a signature to translate the JS function arguments. Having the block capture
             // callbackAggregatorWrapper ensures that callbackAggregator remains in scope.
-            auto returnValue = listener->call(toJSValueRef(listener->globalContext(), message), toJSValueRef(listener->globalContext(), senderInfo), toJSValueRef(listener->globalContext(), ^(JSValue *replyMessage) {
-                callbackAggregatorWrapper.get().aggregator(replyMessage, IsDefaultReply::No);
+            auto senderInfo = toWebAPI(listener->globalContext(), senderParameters);
+            auto returnValue = listener->call(message.toJSValue(listener->globalContext()), senderInfo, toJSValueRef(listener->globalContext(), ^(JSValue *replyMessage) {
+                protect(callbackAggregatorWrapper.get().aggregator).get()(replyMessage, IsDefaultReply::No);
             }));
 
             if (JSValueIsBoolean(listener->globalContext(), returnValue) && JSValueToBoolean(listener->globalContext(), returnValue)) {
@@ -714,7 +246,7 @@ void WebExtensionContextProxy::internalDispatchRuntimeMessageEvent(WebExtensionC
             anyListenerHandledMessage = true;
 
             auto resolveBlock = ^(JSValue *replyMessage) {
-                callbackAggregatorWrapper.get().aggregator(replyMessage, IsDefaultReply::No);
+                protect(callbackAggregatorWrapper.get().aggregator).get()(replyMessage, IsDefaultReply::No);
             };
 
             auto rejectBlock = ^(JSValue *error) {
@@ -727,134 +259,6 @@ void WebExtensionContextProxy::internalDispatchRuntimeMessageEvent(WebExtensionC
 
     if (!anyListenerHandledMessage)
         callbackAggregator.get()(nil, IsDefaultReply::Yes);
-}
-
-void WebExtensionContextProxy::dispatchRuntimeMessageEvent(WebExtensionContentWorldType contentWorldType, const String& messageJSON, const std::optional<WebExtensionMessageTargetParameters>& targetParameters, const WebExtensionMessageSenderParameters& senderParameters, bool userGesture, CompletionHandler<void(String&& replyJSON)>&& completionHandler)
-{
-    switch (contentWorldType) {
-    case WebExtensionContentWorldType::Main:
-#if ENABLE(INSPECTOR_EXTENSIONS)
-    case WebExtensionContentWorldType::Inspector:
-#endif
-        internalDispatchRuntimeMessageEvent(contentWorldType, messageJSON, targetParameters, senderParameters, userGesture, WTF::move(completionHandler));
-        return;
-
-    case WebExtensionContentWorldType::ContentScript:
-        internalDispatchRuntimeMessageEvent(contentWorldType, messageJSON, targetParameters, senderParameters, userGesture, WTF::move(completionHandler));
-        return;
-
-    case WebExtensionContentWorldType::Native:
-    case WebExtensionContentWorldType::WebPage:
-        ASSERT_NOT_REACHED();
-        return;
-    }
-}
-
-void WebExtensionContextProxy::internalDispatchRuntimeConnectEvent(WebExtensionContentWorldType contentWorldType, WebExtensionPortChannelIdentifier channelIdentifier, const String& name, const std::optional<WebExtensionMessageTargetParameters>& targetParameters, const WebExtensionMessageSenderParameters& senderParameters, bool userGesture, CompletionHandler<void(HashCountedSet<WebPageProxyIdentifier>&&)>&& completionHandler)
-{
-    if (!hasDOMWrapperWorld(contentWorldType)) {
-        completionHandler({ });
-        return;
-    }
-
-    HashCountedSet<WebPageProxyIdentifier> firedEventCounts;
-    auto sourceContentWorldType = senderParameters.contentWorldType;
-
-    enumerateFramesAndNamespaceObjects([&](auto& frame, auto& namespaceObject) {
-        // Don't send the event to any listeners in the sender's page.
-        auto webPageProxyIdentifier = frame.page()->webPageProxyIdentifier();
-        if (senderParameters.pageProxyIdentifier == webPageProxyIdentifier)
-            return;
-
-        // Skip all frames that don't match the target parameters.
-        if (!matches(frame, targetParameters))
-            return;
-
-        WebExtensionAPIEvent::ListenerVector listeners;
-        if (sourceContentWorldType == WebExtensionContentWorldType::WebPage)
-            listeners = namespaceObject.runtime().onConnectExternal().listeners();
-        else
-            listeners = namespaceObject.runtime().onConnect().listeners();
-
-        if (listeners.isEmpty())
-            return;
-
-        firedEventCounts.add(webPageProxyIdentifier, listeners.size());
-
-        std::optional<WebCore::UserGestureIndicator> gestureIndicator;
-        if (userGesture) {
-            RefPtr coreFrame = frame.coreLocalFrame();
-            gestureIndicator.emplace(WebCore::IsProcessingUserGesture::Yes, protect(coreFrame ? coreFrame->document() : nullptr));
-        }
-
-        auto globalContext = frame.jsContextForWorld(toDOMWrapperWorld(contentWorldType));
-        for (auto& listener : listeners) {
-            Ref port = WebExtensionAPIPort::create(namespaceObject, frame.page()->webPageProxyIdentifier(), sourceContentWorldType, channelIdentifier, name, senderParameters);
-            listener->call(toJS(globalContext, port.ptr()));
-        }
-    }, toDOMWrapperWorld(contentWorldType));
-
-    completionHandler(WTF::move(firedEventCounts));
-}
-
-void WebExtensionContextProxy::dispatchRuntimeConnectEvent(WebExtensionContentWorldType contentWorldType, WebExtensionPortChannelIdentifier channelIdentifier, const String& name, const std::optional<WebExtensionMessageTargetParameters>& targetParameters, const WebExtensionMessageSenderParameters& senderParameters, bool userGesture, CompletionHandler<void(HashCountedSet<WebPageProxyIdentifier>&&)>&& completionHandler)
-{
-    switch (contentWorldType) {
-    case WebExtensionContentWorldType::Main:
-#if ENABLE(INSPECTOR_EXTENSIONS)
-    case WebExtensionContentWorldType::Inspector:
-#endif
-        internalDispatchRuntimeConnectEvent(contentWorldType, channelIdentifier, name, targetParameters, senderParameters, userGesture, WTF::move(completionHandler));
-        return;
-
-    case WebExtensionContentWorldType::ContentScript:
-        internalDispatchRuntimeConnectEvent(contentWorldType, channelIdentifier, name, targetParameters, senderParameters, userGesture, WTF::move(completionHandler));
-        return;
-
-    case WebExtensionContentWorldType::Native:
-    case WebExtensionContentWorldType::WebPage:
-        ASSERT_NOT_REACHED();
-        return;
-    }
-}
-
-inline NSString *toWebAPI(WebExtensionContext::InstallReason installReason)
-{
-    switch (installReason) {
-    case WebExtensionContext::InstallReason::None:
-        ASSERT_NOT_REACHED();
-        return nil;
-
-    case WebExtensionContext::InstallReason::ExtensionInstall:
-        return @"install";
-
-    case WebExtensionContext::InstallReason::ExtensionUpdate:
-        return @"update";
-
-    case WebExtensionContext::InstallReason::BrowserUpdate:
-        return @"browser_update";
-    }
-}
-
-void WebExtensionContextProxy::dispatchRuntimeInstalledEvent(WebExtensionContext::InstallReason installReason, String previousVersion)
-{
-    NSDictionary *details;
-
-    if (installReason == WebExtensionContext::InstallReason::ExtensionUpdate)
-        details = @{ reasonKey: toWebAPI(installReason), previousVersionKey: previousVersion.createNSString().get() };
-    else
-        details = @{ reasonKey: toWebAPI(installReason) };
-
-    enumerateNamespaceObjects([&](auto& namespaceObject) {
-        namespaceObject.runtime().onInstalled().invokeListenersWithArgument(details);
-    });
-}
-
-void WebExtensionContextProxy::dispatchRuntimeStartupEvent()
-{
-    enumerateNamespaceObjects([&](auto& namespaceObject) {
-        namespaceObject.runtime().onStartup().invokeListeners();
-    });
 }
 
 } // namespace WebKit

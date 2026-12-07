@@ -54,7 +54,7 @@ public:
 
     bool hasLastData() override;
     RefPtr<Event> getLastEvent() override;
-    DeviceClient& NODELETE client() final;
+    NODELETE DeviceClient& client() final;
 
     static DeviceMotionController* from(Page*);
     static bool isActiveAt(Page*);

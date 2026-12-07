@@ -43,7 +43,7 @@ bool GCIncomingRefCounted<T>::addIncomingReference(JSCell* cell)
     ASSERT(Heap::heap(incomingReferenceAt(0)) == Heap::heap(cell));
     
     if (hasSingleton()) {
-        Vector<JSCell*>* vector = new Vector<JSCell*>();
+        auto* vector = new VectorOfCells();
         vector->append(singleton());
         vector->append(cell);
         m_encodedPointer = std::bit_cast<uintptr_t>(vector);
@@ -57,7 +57,7 @@ bool GCIncomingRefCounted<T>::addIncomingReference(JSCell* cell)
 
 template<typename T>
 template<typename FilterFunctionType>
-bool GCIncomingRefCounted<T>::filterIncomingReferences(FilterFunctionType&& filterFunction)
+bool GCIncomingRefCounted<T>::filterIncomingReferences(NOESCAPE const FilterFunctionType& filterFunction)
 {
     constexpr bool verbose = false;
     

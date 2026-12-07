@@ -26,17 +26,23 @@
 #include "config.h"
 
 #include "APICast.h"
+#include "BuiltinNames.h"
+#include "Completion.h"
 #include "JSGlobalObjectInlines.h"
+#include "JSMarkingConstraintPrivate.h"
+#include "JSPromise.h"
 #include "MarkedVector.h"
+#include "SourceProfiler.h"
 #include <JavaScriptCore/JSContextRefPrivate.h>
 #include <JavaScriptCore/JSObjectRefPrivate.h>
 #include <JavaScriptCore/JavaScript.h>
 #include <thread>
 #include <wtf/DataLog.h>
-#include <wtf/Expected.h>
 #include <wtf/MainThread.h>
+#include <wtf/NeverDestroyed.h>
 #include <wtf/Noncopyable.h>
 #include <wtf/NumberOfCores.h>
+#include <wtf/Scope.h>
 #include <wtf/Vector.h>
 #include <wtf/text/MakeString.h>
 #include <wtf/text/StringCommon.h>
@@ -63,7 +69,7 @@ public:
     }
 
     APIString(const String& string)
-        : APIString(string.utf8().data())
+        : APIString(makeUTF8CString(string).legacyCStringPointer())
     {
     }
 
@@ -118,6 +124,7 @@ public:
     int run(const char* filter);
 
     void basicSymbol();
+    void staticIdentifiers();
     void symbolsTypeof();
     void symbolsDescription();
     void symbolsGetPropertyForKey();
@@ -133,11 +140,14 @@ public:
     void topCallFrameAccess();
     void markedJSValueArrayAndGC();
     void classDefinitionWithJSSubclass();
+    void classDefinitionRetainsParentClass();
     void proxyReturnedWithJSSubclassing();
     void testJSObjectSetOnGlobalObjectSubclassDefinition();
+    void heapMembershipChanges();
     void testBigInt();
+    void sourceProfiler();
 
-    int NODELETE failed() const { return m_failed; }
+    NODELETE int failed() const { return m_failed; }
 
 private:
 
@@ -145,14 +155,14 @@ private:
     bool check(bool condition, Strings... message);
 
     template<typename JSFunctor, typename APIFunctor>
-    void checkJSAndAPIMatch(const JSFunctor&, const APIFunctor&, const char* description);
+    void checkJSAndAPIMatch(NOESCAPE const JSFunctor&, NOESCAPE const APIFunctor&, const char* description);
 
     void checkIsBigIntType(JSValueRef);
 
     void checkThrownException(JSValueRef* exception, const ASCIILiteral& expectedMessage, const char* description);
 
     // Helper methods.
-    using ScriptResult = Expected<JSValueRef, JSValueRef>;
+    using ScriptResult = std::expected<JSValueRef, JSValueRef>;
     ScriptResult evaluateScript(const char* script, JSObjectRef thisObject = nullptr);
     template<typename... ArgumentTypes>
     ScriptResult callFunction(const char* functionSource, ArgumentTypes... arguments);
@@ -233,7 +243,7 @@ bool TestAPI::check(bool condition, Strings... messages)
 }
 
 template<typename JSFunctor, typename APIFunctor>
-void TestAPI::checkJSAndAPIMatch(const JSFunctor& jsFunctor, const APIFunctor& apiFunctor, const char* description)
+void TestAPI::checkJSAndAPIMatch(NOESCAPE const JSFunctor& jsFunctor, NOESCAPE const APIFunctor& apiFunctor, const char* description)
 {
     JSValueRef exception = nullptr;
     JSValueRef result = apiFunctor(&exception);
@@ -301,6 +311,31 @@ void TestAPI::basicSymbol()
     auto result = evaluateScript("Symbol('dope');");
     check(JSValueGetType(context, result.value()) == kJSTypeSymbol, "dope get type is a symbol");
     check(JSValueIsSymbol(context, result.value()), "dope is a symbol");
+}
+
+void TestAPI::staticIdentifiers()
+{
+    auto& builtinNames = JSC::BuiltinNames::singleton();
+
+#define CHECK_WELL_KNOWN_SYMBOL(name) \
+    check(builtinNames.lookUpWellKnownSymbol(String(#name ""_s)) == JSC::Identifiers::name##Symbol().impl(), "@@" #name " finds Identifiers::" #name "Symbol()"); \
+    check(JSC::Identifiers::name##Atom().impl()->isStatic(), #name " is a static atom");
+    JSC_COMMON_PRIVATE_IDENTIFIERS_EACH_WELL_KNOWN_SYMBOL(CHECK_WELL_KNOWN_SYMBOL)
+    JSC_COMMON_PRIVATE_IDENTIFIERS_EACH_EXPLICIT_RESOURCE_MANAGEMENT_WELL_KNOWN_SYMBOL(CHECK_WELL_KNOWN_SYMBOL)
+#undef CHECK_WELL_KNOWN_SYMBOL
+
+#define CHECK_PRIVATE_NAME(name) \
+    check(JSC::BuiltinNames::lookUpPrivateName(builtinNames.privateNameSet(), String(#name ""_s)) == JSC::Identifiers::name##PrivateName().impl(), "@" #name " finds Identifiers::" #name "PrivateName()"); \
+    check(JSC::Identifiers::name##Atom() == builtinNames.name##PublicName() && JSC::Identifiers::name##Atom().impl()->isStatic(), #name " public name is a static atom");
+    JSC_COMMON_PRIVATE_IDENTIFIERS_EACH_PROPERTY_NAME(CHECK_PRIVATE_NAME)
+    JSC_FOREACH_BUILTIN_FUNCTION_NAME(CHECK_PRIVATE_NAME)
+#undef CHECK_PRIVATE_NAME
+
+    check(JSC::BuiltinNames::lookUpPrivateName(builtinNames.privateNameSet(), String("$vm"_s)) == JSC::Identifiers::dollarVMPrivateName().impl(), "@$vm finds Identifiers::dollarVMPrivateName()");
+    check(&JSC::Identifiers::lengthAtom().string() == &WTF::AtomStrings::lengthAtom(), "Identifiers::lengthAtom() views WTF::AtomStrings::lengthAtom()");
+    check(AtomString("length"_s).impl() == JSC::Identifiers::lengthAtom().impl(), "\"length\" atomizes to the static atom");
+    check(JSC::Identifiers::emptyIdentifier().isEmpty() && !JSC::Identifiers::emptyIdentifier().isNull(), "emptyIdentifier() is empty");
+    check(JSC::Identifiers::nullIdentifier().isNull(), "nullIdentifier() is null");
 }
 
 void TestAPI::symbolsTypeof()
@@ -671,6 +706,32 @@ void TestAPI::classDefinitionWithJSSubclass()
     JSClassRelease(jsClass);
 }
 
+void TestAPI::classDefinitionRetainsParentClass()
+{
+    // A JSClass must retain its JSClassDefinition.parentClass. Otherwise, releasing
+    // the caller's reference to the parent leaves the child with a dangling pointer
+    // that is dereferenced when the child materializes its prototype chain.
+    JSClassDefinition parentDefinition = kJSClassDefinitionEmpty;
+    parentDefinition.className = "Parent";
+    JSClassRef parentClass = JSClassCreate(&parentDefinition);
+
+    JSClassDefinition childDefinition = kJSClassDefinitionEmpty;
+    childDefinition.className = "Child";
+    childDefinition.parentClass = parentClass;
+    JSClassRef childClass = JSClassCreate(&childDefinition);
+
+    // Drop the caller's reference to the parent. If the child did not retain it, the
+    // OpaqueJSClass is now freed and the child holds a dangling parentClass pointer.
+    JSClassRelease(parentClass);
+
+    // Making an object of the child class walks the parent chain to build the
+    // prototype, dereferencing parentClass. This is a use-after-free without the fix.
+    JSObjectRef object = JSObjectMake(context, childClass, nullptr);
+    check(JSValueIsObject(context, object), "creating an object of a class with a released parent class should succeed");
+
+    JSClassRelease(childClass);
+}
+
 void TestAPI::proxyReturnedWithJSSubclassing()
 {
     const static JSClassDefinition definition = kJSClassDefinitionEmpty;
@@ -721,6 +782,60 @@ void TestAPI::testJSObjectSetOnGlobalObjectSubclassDefinition()
     JSObjectSetProperty(context, globalObject, propertyName, newObject, 0, nullptr);
 
     check(JSEvaluateScript(context, propertyName, globalObject, nullptr, 1, nullptr) == newObject, "Setting a property on a custom global object should set the property");
+}
+
+static void countMarkingConstraintRun(JSMarkerRef, void* userData)
+{
+    static_cast<std::atomic<unsigned>*>(userData)->fetch_add(1, std::memory_order_relaxed);
+}
+
+void TestAPI::heapMembershipChanges()
+{
+    // VMs created and destroyed on several threads at once, each adding a marking constraint in between: their heaps
+    // join their Collector, add the constraint and leave it. With useGlobalGC every heap joins the one global
+    // Collector, which cannot yet collect several heaps at once, so nothing collects. Otherwise each VM keeps its own
+    // Collector busy, so that adding the constraint and leaving find a collection queued and wait for it.
+    bool shouldCollect = !JSC::Options::useGlobalGC();
+    auto requestAsyncCollection = [](JSGlobalContextRef context) {
+        JSC::VM& vm = toJS(context)->vm();
+        JSC::JSLockHolder locker(vm);
+        vm.heap.collectAsync();
+    };
+
+    std::atomic<unsigned> constraintsThatNeverRan { 0 };
+    Vector<Ref<Thread>> threads;
+    for (unsigned i = WTF::numberOfProcessorCores(); i--;) {
+        threads.append(Thread::create("Heap membership test thread"_s, [&] {
+            for (unsigned iteration = 0; iteration < 20; ++iteration) {
+                JSContextGroupRef group = JSContextGroupCreate();
+                JSGlobalContextRef context = JSGlobalContextCreateInGroup(group, nullptr);
+                std::atomic<unsigned> constraintRuns { 0 };
+
+                if (shouldCollect)
+                    requestAsyncCollection(context);
+                JSContextGroupAddMarkingConstraint(group, countMarkingConstraintRun, &constraintRuns);
+
+                JSStringRef script = JSStringCreateWithUTF8CString("let array = []; for (let i = 0; i < 100; ++i) array.push({ i }); array.length");
+                JSEvaluateScript(context, script, nullptr, nullptr, 0, nullptr);
+                JSStringRelease(script);
+
+                if (shouldCollect) {
+                    JSSynchronousGarbageCollectForDebugging(context);
+                    if (!constraintRuns.load())
+                        constraintsThatNeverRan++;
+                    // Leave with a collection queued.
+                    requestAsyncCollection(context);
+                }
+
+                JSGlobalContextRelease(context);
+                JSContextGroupRelease(group);
+            }
+        }));
+    }
+    for (auto& thread : threads)
+        thread->waitForCompletion();
+
+    check(!constraintsThatNeverRan.load(), "a marking constraint added while a collection is queued runs in the next full collection");
 }
 
 void TestAPI::checkThrownException(JSValueRef* exception, const ASCIILiteral& expectedMessage, const char* description)
@@ -1170,6 +1285,81 @@ void TestAPI::testBigInt()
 }
 
 
+static String sourceFromPayload(const JSC::SourceProfiler::Payload& payload)
+{
+    if (payload.sourceCharSize == JSC::SourceProfiler::CharacterSize::Char8Bit)
+        return unsafeMakeSpan(static_cast<const Latin1Character*>(payload.sourceStr), payload.sourceLength);
+    return unsafeMakeSpan(static_cast<const char16_t*>(payload.sourceStr), payload.sourceLength);
+}
+
+void TestAPI::sourceProfiler()
+{
+    using JSC::SourceProfiler::Type;
+
+    struct ProfiledSource {
+        Type type;
+        String source;
+        unsigned order;
+    };
+    static NeverDestroyed<Vector<ProfiledSource>> profiledSources;
+    static unsigned profileCounter;
+    profiledSources->clear();
+    profileCounter = 0;
+    {
+        auto resetHook = makeScopeExit([] {
+            JSC::SourceProfiler::g_profilerHook = nullptr;
+        });
+        JSC::SourceProfiler::g_profilerHook = [](Type type, const JSC::SourceProfiler::Payload* payload) {
+            profiledSources->append({ type, sourceFromPayload(*payload), ++profileCounter });
+        };
+
+        check(!!evaluateScript("var programTestBlurb = 'PROGRAM_TEST_BLURB';"), "program should evaluate");
+        check(!!evaluateScript("(function () { return 'FUNCTION_TEST_BLURB'; })();"), "function should evaluate");
+        check(!!evaluateScript("(function () { return eval(\"var evalDirectTestBlurb = 'EVAL_DIRECT_TEST_BLURB'; evalDirectTestBlurb\"); })();"), "direct eval should evaluate");
+        check(!!evaluateScript("(0, eval)(\"var evalIndirectTestBlurb = 'EVAL_INDIRECT_TEST_BLURB'; evalIndirectTestBlurb\");"), "indirect eval should evaluate");
+        {
+            JSC::JSGlobalObject* globalObject = context;
+            JSC::VM& vm = globalObject->vm();
+            JSC::JSLockHolder locker(vm);
+            auto source = JSC::makeSource("export var moduleTestBlurb = 'MODULE_TEST_BLURB';"_s, JSC::SourceOrigin { URL { "file:///sourceProfilerModule.js"_s } }, JSC::SourceTaintedOrigin::Untainted, "sourceProfilerModule.js"_s, TextPosition(), JSC::SourceProviderSourceType::Module);
+            JSC::JSPromise* promise = JSC::loadAndEvaluateModule(globalObject, WTF::move(source), nullptr);
+            vm.drainMicrotasks();
+            check(promise->status() == JSC::JSPromise::Status::Fulfilled, "module should load and evaluate");
+        }
+    }
+
+    auto checkProfile = [&](Type type, ASCIILiteral blurb, unsigned expectedOrder, const char* description) {
+        const ProfiledSource* match = nullptr;
+        unsigned matchCount = 0;
+        for (const auto& entry : profiledSources.get()) {
+            if (entry.type == type && entry.source.contains(blurb)) {
+                match = &entry;
+                ++matchCount;
+            }
+        }
+        if (!check(matchCount == 1, "SourceProfiler should see ", description, " source once"))
+            return;
+        check(match->order == expectedOrder, "SourceProfiler should see ", description, " source in order ", expectedOrder, ", got ", match->order);
+    };
+
+    // The hook fires for all source JSC compiles, not just the sources under test. In order, the profiles are:
+    //  1. Program:  `var programTestBlurb = 'PROGRAM_TEST_BLURB';` -- The program under test.
+    //  2. Program:  `(function () { return 'FUNCTION_TEST_BLURB'; })();` -- Script containing the function.
+    //  3. Function: `() { return 'FUNCTION_TEST_BLURB'; }` -- The function under test.
+    //  4. Program:  `(function () { return eval("var evalDirectTestBlurb = 'EVAL_DIRECT_TEST_BLURB'; ..."); })();` -- Script containing the function with the eval.
+    //  5. Function: `() { return eval("var evalDirectTestBlurb = 'EVAL_DIRECT_TEST_BLURB'; ..."); }` -- Function containing the eval.
+    //  6. Eval:     `var evalDirectTestBlurb = 'EVAL_DIRECT_TEST_BLURB'; evalDirectTestBlurb` -- The direct eval under test.
+    //  7. Program:  `(0, eval)("var evalIndirectTestBlurb = 'EVAL_INDIRECT_TEST_BLURB'; ...");` -- Script containing the indirect eval.
+    //  8. Eval:     `var evalIndirectTestBlurb = 'EVAL_INDIRECT_TEST_BLURB'; evalIndirectTestBlurb` -- The indirect eval under test.
+    //  9. Module:   `export var moduleTestBlurb = 'MODULE_TEST_BLURB';` -- The module under test.
+    checkProfile(Type::Program, "PROGRAM_TEST_BLURB"_s, 1, "program");
+    checkProfile(Type::Function, "FUNCTION_TEST_BLURB"_s, 3, "function");
+    checkProfile(Type::Eval, "EVAL_DIRECT_TEST_BLURB"_s, 6, "direct eval");
+    checkProfile(Type::Eval, "EVAL_INDIRECT_TEST_BLURB"_s, 8, "indirect eval");
+    checkProfile(Type::Module, "MODULE_TEST_BLURB"_s, 9, "module");
+
+    profiledSources->clear();
+}
 
 void initializeWTFForTesting(void)
 {
@@ -1205,6 +1395,7 @@ int testCAPIViaCpp(const char* filter)
 
     RUN(topCallFrameAccess());
     RUN(basicSymbol());
+    RUN(staticIdentifiers());
     RUN(symbolsTypeof());
     RUN(symbolsDescription());
     RUN(symbolsGetPropertyForKey());
@@ -1219,15 +1410,27 @@ int testCAPIViaCpp(const char* filter)
     RUN(promiseEarlyHandledRejections());
     RUN(markedJSValueArrayAndGC());
     RUN(classDefinitionWithJSSubclass());
+    RUN(classDefinitionRetainsParentClass());
     RUN(proxyReturnedWithJSSubclassing());
     RUN(testJSObjectSetOnGlobalObjectSubclassDefinition());
+    RUN(heapMembershipChanges());
+
+    static Atomic<int> failed { 0 };
+
+    // The SourceProfiler test's impact is process-wide, and may interfere with other tests.
+    // So run this before the worker threads below start evaluating scripts.
+    if (shouldRun("sourceProfiler()")) {
+        TestAPI tester;
+        tester.sourceProfiler();
+        dataLog("sourceProfiler(): OK!\n");
+        failed.exchangeAdd(tester.failed());
+    }
 
     if (tasks.isEmpty())
-        return 0;
+        return failed.load();
 
     Lock lock;
 
-    static Atomic<int> failed { 0 };
     Vector<Ref<Thread>> threads;
     for (unsigned i = filter ? 1 : WTF::numberOfProcessorCores(); i--;) {
         threads.append(Thread::create(

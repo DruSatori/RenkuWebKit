@@ -90,6 +90,10 @@ private:
     bool isPanorama() const;
 #endif
 
+#if ENABLE(IMAGE_ELEMENT_IMMERSIVE)
+    std::optional<float> focalLengthIn35mm() const final;
+#endif
+
 #if ENABLE(SPATIAL_IMAGE_DETECTION)
     bool isSpatial() const;
     std::optional<unsigned> spatialEyeFrameIndex(const CFStringRef) const;
@@ -102,7 +106,7 @@ private:
     std::atomic<bool> m_isXBitmapImage { false };
     mutable EncodedDataStatus m_encodedDataStatus { EncodedDataStatus::Unknown };
     String m_uti;
-    RetainPtr<CGImageSourceRef> m_nativeDecoder;
+    const RetainPtr<CGImageSourceRef> m_nativeDecoder;
 };
 
 } // namespace WebCore

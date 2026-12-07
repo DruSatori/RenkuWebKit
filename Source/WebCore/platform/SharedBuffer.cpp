@@ -83,10 +83,10 @@ std::optional<Ref<FragmentedSharedBuffer>> FragmentedSharedBuffer::fromIPCData(I
         if (useUnixDomainSockets || !handle.has_value() || handle->size() < minimumPageSize)
             return std::nullopt;
 
-        RefPtr sharedMemoryBuffer = SharedMemory::map(WTF::move(handle.value()), SharedMemory::Protection::ReadOnly);
+        RefPtr sharedMemoryBuffer = SharedMemory::mapTransfer(WTF::move(handle.value()));
         if (!sharedMemoryBuffer)
             return std::nullopt;
-        return SharedBuffer::create(sharedMemoryBuffer->span());
+        return sharedMemoryBuffer->createIsolatedSharedBuffer(sharedMemoryBuffer->size());
     });
 }
 
@@ -108,8 +108,7 @@ FragmentedSharedBuffer::FragmentedSharedBuffer(size_t size, const DataSegmentVec
 
 static Vector<uint8_t> combineSegmentsData(const FragmentedSharedBuffer::DataSegmentVector& segments, size_t size)
 {
-    Vector<uint8_t> combinedData;
-    combinedData.reserveInitialCapacity(size);
+    Vector<uint8_t> combinedData(ReserveCapacityTag { }, size);
     for (auto& segment : segments)
         combinedData.append(segment.segment->span());
     ASSERT(combinedData.size() == size);
@@ -153,8 +152,7 @@ auto FragmentedSharedBuffer::toIPCData() const -> IPCData
 
 Vector<uint8_t> FragmentedSharedBuffer::copyData() const
 {
-    Vector<uint8_t> data;
-    data.reserveInitialCapacity(size());
+    Vector<uint8_t> data(ReserveCapacityTag { }, size());
     forEachSegment([&data](auto span) {
         data.append(span);
     });
@@ -193,8 +191,7 @@ Ref<SharedBuffer> FragmentedSharedBuffer::getContiguousData(size_t position, siz
     ASSERT(element.segment->size() > offsetInSegment);
     if (element.segment->size() - offsetInSegment >= length)
         return SharedBufferDataView { element.segment.copyRef(), offsetInSegment, length }.createSharedBuffer();
-    Vector<uint8_t> combinedData;
-    combinedData.reserveInitialCapacity(length);
+    Vector<uint8_t> combinedData(ReserveCapacityTag { }, length);
     combinedData.append(element.segment->span().subspan(offsetInSegment));
 
     for (skip(elements, 1); combinedData.size() < length && !elements.empty(); skip(elements, 1)) {
@@ -534,10 +531,20 @@ Ref<DataSegment> DataSegment::create(Vector<uint8_t>&& data)
     return adoptRef(*new DataSegment(WTF::move(data)));
 }
 
+DataSegment::DataSegment(Vector<uint8_t>&& data)
+    : m_immutableData(WTF::move(data))
+{
+}
+
 #if USE(CF)
 Ref<DataSegment> DataSegment::create(RetainPtr<CFDataRef>&& data)
 {
     return adoptRef(*new DataSegment(WTF::move(data)));
+}
+
+DataSegment::DataSegment(RetainPtr<CFDataRef>&& data)
+    : m_immutableData(WTF::move(data))
+{
 }
 #endif
 
@@ -546,12 +553,22 @@ Ref<DataSegment> DataSegment::create(GRefPtr<GBytes>&& data)
 {
     return adoptRef(*new DataSegment(WTF::move(data)));
 }
+
+DataSegment::DataSegment(GRefPtr<GBytes>&& data)
+    : m_immutableData(WTF::move(data))
+{
+}
 #endif
 
 #if USE(GSTREAMER)
 Ref<DataSegment> DataSegment::create(RefPtr<GstMappedOwnedBuffer>&& data)
 {
     return adoptRef(*new DataSegment(WTF::move(data)));
+}
+
+DataSegment::DataSegment(RefPtr<GstMappedOwnedBuffer>&& data)
+    : m_immutableData(WTF::move(data))
+{
 }
 #endif
 
@@ -560,6 +577,11 @@ Ref<DataSegment> DataSegment::create(sk_sp<SkData>&& data)
 {
     return adoptRef(*new DataSegment(WTF::move(data)));
 }
+
+DataSegment::DataSegment(sk_sp<SkData>&& data)
+    : m_immutableData(WTF::move(data))
+{
+}
 #endif
 
 Ref<DataSegment> DataSegment::create(FileSystem::MappedFileData&& data)
@@ -567,10 +589,32 @@ Ref<DataSegment> DataSegment::create(FileSystem::MappedFileData&& data)
     return adoptRef(*new DataSegment(WTF::move(data)));
 }
 
+DataSegment::DataSegment(FileSystem::MappedFileData&& data)
+    : m_immutableData(WTF::move(data))
+{
+}
+
 Ref<DataSegment> DataSegment::create(Provider&& provider)
 {
     return adoptRef(*new DataSegment(WTF::move(provider)));
 }
+
+DataSegment::DataSegment(Provider&& provider)
+    : m_immutableData(WTF::move(provider))
+{
+}
+
+Ref<DataSegment> DataSegment::create(std::unique_ptr<JSC::ArrayBufferContents>&& data)
+{
+    return adoptRef(*new DataSegment(WTF::move(data)));
+}
+
+DataSegment::DataSegment(std::unique_ptr<JSC::ArrayBufferContents>&& data)
+    : m_immutableData(WTF::move(data))
+{
+}
+
+DataSegment::~DataSegment() = default;
 
 std::span<const uint8_t> DataSegment::span() const LIFETIME_BOUND
 {
@@ -589,7 +633,8 @@ std::span<const uint8_t> DataSegment::span() const LIFETIME_BOUND
         [](const sk_sp<SkData>& data) -> std::span<const uint8_t> { return WebCore::span(data); },
 #endif
         [](const FileSystem::MappedFileData& data) { return data.span(); },
-        [](const Provider& provider) { return provider.span(); }
+        [](const Provider& provider) { return provider.span(); },
+        [](const std::unique_ptr<JSC::ArrayBufferContents>& data) { return data->span(); }
     );
     return WTF::visit(visitor, m_immutableData);
 }

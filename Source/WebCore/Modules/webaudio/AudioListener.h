@@ -32,7 +32,7 @@
 #include "AudioArray.h"
 #include "FloatPoint3D.h"
 #include <wtf/Ref.h>
-#include <wtf/RefCounted.h>
+#include <wtf/ThreadSafeRefCounted.h>
 
 namespace WebCore {
 
@@ -41,8 +41,10 @@ class BaseAudioContext;
 template<typename> class ExceptionOr;
 
 // AudioListener maintains the state of the listener in the audio scene as defined in the OpenAL specification.
+// It is ref'd from the audio thread (PannerNode), so refcounting must be atomic. Destruction is
+// marshalled to the main thread because releasing the AudioParams must happen there.
 
-class AudioListener : public RefCounted<AudioListener> {
+class AudioListener : public ThreadSafeRefCounted<AudioListener, WTF::DestructionThread::Main> {
 public:
     static Ref<AudioListener> create(BaseAudioContext& context)
     {
@@ -50,15 +52,15 @@ public:
     }
     ~AudioListener();
 
-    AudioParam& positionX() { return m_positionX.get(); }
-    AudioParam& positionY() { return m_positionY.get(); }
-    AudioParam& positionZ() { return m_positionZ.get(); }
-    AudioParam& forwardX() { return m_forwardX.get(); }
-    AudioParam& forwardY() { return m_forwardY.get(); }
-    AudioParam& forwardZ() { return m_forwardZ.get(); }
-    AudioParam& upX() { return m_upX.get(); }
-    AudioParam& upY() { return m_upY.get(); }
-    AudioParam& upZ() { return m_upZ.get(); }
+    AudioParam& positionX() LIFETIME_BOUND { return m_positionX.get(); }
+    AudioParam& positionY() LIFETIME_BOUND { return m_positionY.get(); }
+    AudioParam& positionZ() LIFETIME_BOUND { return m_positionZ.get(); }
+    AudioParam& forwardX() LIFETIME_BOUND { return m_forwardX.get(); }
+    AudioParam& forwardY() LIFETIME_BOUND { return m_forwardY.get(); }
+    AudioParam& forwardZ() LIFETIME_BOUND { return m_forwardZ.get(); }
+    AudioParam& upX() LIFETIME_BOUND { return m_upX.get(); }
+    AudioParam& upY() LIFETIME_BOUND { return m_upY.get(); }
+    AudioParam& upZ() LIFETIME_BOUND { return m_upZ.get(); }
 
     // Position
     ExceptionOr<void> setPosition(float x, float y, float z);
@@ -71,7 +73,7 @@ public:
     FloatPoint3D upVector() const;
 
     bool hasSampleAccurateValues() const;
-    bool NODELETE shouldUseARate() const;
+    NODELETE bool shouldUseARate() const;
 
     std::span<const float> positionXValues(size_t framesToProcess);
     std::span<const float> positionYValues(size_t framesToProcess);

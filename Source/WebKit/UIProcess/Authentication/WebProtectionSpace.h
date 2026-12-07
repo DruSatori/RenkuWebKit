@@ -39,13 +39,13 @@ public:
     }
     
     const String& protocol() const LIFETIME_BOUND;
-    const String& NODELETE host() const LIFETIME_BOUND;
-    int NODELETE port() const;
-    const String& NODELETE realm() const LIFETIME_BOUND;
-    bool NODELETE isProxy() const;
-    WebCore::ProtectionSpace::ServerType NODELETE serverType() const;
+    NODELETE const String& host() const LIFETIME_BOUND;
+    NODELETE int port() const;
+    NODELETE const String& realm() const LIFETIME_BOUND;
+    NODELETE bool isProxy() const;
+    NODELETE WebCore::ProtectionSpace::ServerType serverType() const;
     bool receivesCredentialSecurely() const;
-    WebCore::ProtectionSpace::AuthenticationScheme NODELETE authenticationScheme() const;
+    NODELETE WebCore::ProtectionSpace::AuthenticationScheme authenticationScheme() const;
 
     const WebCore::ProtectionSpace& protectionSpace() const LIFETIME_BOUND { return m_coreProtectionSpace; }
 

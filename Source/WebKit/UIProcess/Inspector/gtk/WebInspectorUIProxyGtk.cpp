@@ -75,7 +75,7 @@ void WebInspectorUIProxy::setClient(std::unique_ptr<WebInspectorUIProxyClient>&&
 void WebInspectorUIProxy::updateInspectorWindowTitle() const
 {
     ASSERT(m_inspectorWindow);
-    webkitInspectorWindowSetSubtitle(WEBKIT_INSPECTOR_WINDOW(m_inspectorWindow.get()), !m_inspectedURLString.isEmpty() ? m_inspectedURLString.utf8().data() : nullptr);
+    webkitInspectorWindowSetSubtitle(WEBKIT_INSPECTOR_WINDOW(m_inspectorWindow.get()), !m_inspectedURLString.isEmpty() ? UTF8CStringView { makeUTF8CString(m_inspectedURLString) } : UTF8CStringView { });
 }
 
 static unsigned long long exceededDatabaseQuota(WKPageRef, WKFrameRef, WKSecurityOriginRef, WKStringRef, WKStringRef, unsigned long long, unsigned long long, unsigned long long currentDatabaseUsage, unsigned long long expectedUsage, const void*)
@@ -187,11 +187,12 @@ RefPtr<WebPageProxy> WebInspectorUIProxy::platformCreateFrontendPage()
     preferences->setDeveloperExtrasEnabled(true);
     preferences->setLogsPageMessagesToSystemConsoleEnabled(true);
 #endif
+    // The Find banner and Search sidebar use the legacy results=N attribute for recent searches.
+    preferences->setSearchInputResultsAttributeEnabled(true);
     preferences->setAllowTopNavigationToDataURLs(true);
     preferences->setJavaScriptRuntimeFlags({
     });
-    if (m_underTest)
-        preferences->setHiddenPageDOMTimerThrottlingEnabled(false);
+    preferences->setHiddenPageDOMTimerThrottlingEnabled(false);
     Ref inspectedPagePreferences = protect(inspectedPage())->preferences();
     preferences->setAcceleratedCompositingEnabled(inspectedPagePreferences->acceleratedCompositingEnabled());
     preferences->setForceCompositingMode(inspectedPagePreferences->forceCompositingMode());
@@ -207,6 +208,15 @@ RefPtr<WebPageProxy> WebInspectorUIProxy::platformCreateFrontendPage()
     pageConfiguration->setWebsiteDataStore(websiteDataStore.ptr());
     m_inspectorView.reset(GTK_WIDGET(webkitWebViewBaseCreate(*pageConfiguration.ptr())));
     g_signal_connect(m_inspectorView.get(), "destroy", G_CALLBACK(inspectorViewDestroyed), this);
+
+    if (m_underTest) {
+        GtkAllocation allocation = { 0, 0, static_cast<int>(initialWindowWidth), static_cast<int>(initialWindowHeight) };
+#if USE(GTK4)
+        gtk_widget_size_allocate(m_inspectorView.get(), &allocation, -1);
+#else
+        gtk_widget_size_allocate(m_inspectorView.get(), &allocation);
+#endif
+    }
 
     WKPageUIClientV2 uiClient = {
         { 2, this },
@@ -326,8 +336,9 @@ void WebInspectorUIProxy::platformCreateFrontendWindow()
 
 void WebInspectorUIProxy::platformCloseFrontendPageAndWindow()
 {
-    if (m_inspectorView) {
-        g_signal_handlers_disconnect_by_func(m_inspectorView.get(), reinterpret_cast<void*>(inspectorViewDestroyed), this);
+    // Sink and release the floating ref in case nothing took ownership of the view.
+    if (GRefPtr inspectorView = m_inspectorView.get()) {
+        g_signal_handlers_disconnect_by_func(inspectorView.get(), reinterpret_cast<void*>(inspectorViewDestroyed), this);
         m_inspectorView = nullptr;
     }
 
@@ -530,7 +541,7 @@ void WebInspectorUIProxy::platformStartWindowDrag()
     notImplemented();
 }
 
-void WebInspectorUIProxy::platformSave(Vector<WebCore::InspectorFrontendClient::SaveData>&& saveDatas, bool forceSaveAs)
+void WebInspectorUIProxy::platformSave(WebCore::InspectorFrontendClient::SaveMode, Vector<WebCore::InspectorFrontendClient::SaveData>&& saveDatas, bool forceSaveAs)
 {
     ASSERT(saveDatas.size() == 1);
     UNUSED_PARAM(forceSaveAs);
@@ -552,7 +563,7 @@ void WebInspectorUIProxy::platformSave(Vector<WebCore::InspectorFrontendClient::
     // unfortunately.
     URL url { saveDatas[0].url };
     // Strip leading / character.
-    gtk_file_chooser_set_current_name(chooser, url.path().substring(1).utf8().data());
+    gtk_file_chooser_set_current_name(chooser, makeUTF8CString(url.path().substring(1)).legacyCStringPointer());
 
     if (gtk_native_dialog_run(GTK_NATIVE_DIALOG(dialog.get())) != GTK_RESPONSE_ACCEPT)
         return;

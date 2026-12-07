@@ -32,8 +32,10 @@
 
 #if BENABLE(LIBPAS)
 #include "bmalloc_heap_config.h"
+#include "tagged_bmalloc_heap_utils.h"
 #include "pas_page_sharing_pool.h"
 #include "pas_platform.h"
+#include "pas_prefault_supply.h"
 #include "pas_probabilistic_guard_malloc_allocator.h"
 #include "pas_scavenger.h"
 #include "pas_thread_local_cache.h"
@@ -55,7 +57,7 @@ static const bmalloc_type primitiveGigacageType = BMALLOC_TYPE_INITIALIZER(1, 1,
 } // anonymous namespace
 
 pas_primitive_heap_ref gigacageHeaps[static_cast<size_t>(Gigacage::NumberOfKinds)] = {
-    BMALLOC_AUXILIARY_HEAP_REF_INITIALIZER(&primitiveGigacageType, pas_bmalloc_heap_ref_kind_non_compact),
+    BMALLOC_AUXILIARY_HEAP_REF_INITIALIZER(&primitiveGigacageType),
 };
 #endif
 
@@ -64,9 +66,67 @@ void* mallocOutOfLine(size_t size, CompactAllocationMode mode, HeapKind kind)
     return malloc(size, mode, kind);
 }
 
+void* tryMallocWithBackgroundPrefault(size_t size, CompactAllocationMode mode)
+{
+    void* result = tryMalloc(size, mode);
+#if BUSE(LIBPAS)
+    pas_prefault_supply_request_fault_in(result, size);
+#endif
+    return result;
+}
+
+void* mallocWithBackgroundPrefault(size_t size, CompactAllocationMode mode)
+{
+    void* result = malloc(size, mode);
+#if BUSE(LIBPAS)
+    pas_prefault_supply_request_fault_in(result, size);
+#endif
+    return result;
+}
+
 void freeOutOfLine(void* object, HeapKind kind)
 {
+#if BUSE(LIBPAS)
+    BUNUSED(kind);
+    if (bmalloc_try_deallocate_casual(object))
+        return;
+    // We stuff this in the out-of-line path because we expect it to never be
+    // hit in non-hardened WebContent processes, where we're most performance-
+    // sensitive. In processes where MTE is enabled, we can absorb the cost.
+    if (tagged_bmalloc_try_deallocate_inline_only(object))
+        return;
+    tagged_bmalloc_deallocate_casual(object);
+#else
     free(object, kind);
+#endif
+}
+
+void* tryReallocOutOfLine(void* object, size_t newSize)
+{
+#if BUSE(LIBPAS)
+    // Even with MTE enabled, a non-compact object may ultimately be served by
+    // either the bmalloc_heap or the tagged_bmalloc_heap: only objects that
+    // are *actually* tagged will route to the latter.
+    // As of time of writing the only non-compact objects which won't be tagged
+    // are those above PAS_MAX_MTE_TAGGABLE_OBJECT_SIZE; these are served
+    // from the bmalloc_heap like usual, and delegated to libmalloc instead.
+    if (tagged_bmalloc_owns_object(object))
+        return tagged_bmalloc_try_reallocate(object, newSize, pas_reallocate_free_if_successful);
+    return bmalloc_try_reallocate_inline(object, newSize, pas_reallocate_free_if_successful);
+#else
+    return tryRealloc(object, newSize, CompactAllocationMode::NonCompact);
+#endif
+}
+
+void* reallocOutOfLine(void* object, size_t newSize)
+{
+#if BUSE(LIBPAS)
+    if (tagged_bmalloc_owns_object(object))
+        return tagged_bmalloc_reallocate(object, newSize, pas_reallocate_free_if_successful);
+    return bmalloc_reallocate_inline(object, newSize, pas_reallocate_free_if_successful);
+#else
+    return realloc(object, newSize, CompactAllocationMode::NonCompact);
+#endif
 }
 
 void* tryLargeZeroedMemalignVirtual(size_t requiredAlignment, size_t requestedSize, CompactAllocationMode mode, HeapKind kind)
@@ -117,7 +177,8 @@ void scavengeThisThread()
 #if BENABLE(LIBPAS)
     pas_thread_local_cache_shrink(pas_thread_local_cache_try_get(),
                                   pas_lock_is_not_held);
-#elif BUSE(MIMALLOC)
+#endif
+#if BUSE(MIMALLOC)
     mi_theap_collect(mi_theap_get_default(), /* force */ true);
 #endif
 }
@@ -126,8 +187,9 @@ void scavenge()
 {
 #if BENABLE(LIBPAS)
     pas_scavenger_run_synchronously_now();
+#endif
     scavengeThisThread();
-#elif BUSE(MIMALLOC)
+#if BUSE(MIMALLOC)
     mi_collect(/* force */ true);
 #endif
     if (SystemHeap* systemHeap = SystemHeap::tryGetIfShouldSupplantBmalloc()) {
@@ -139,17 +201,6 @@ void scavenge()
 bool isEnabled(HeapKind)
 {
     return !Environment::get()->shouldBmallocAllocateThroughSystemHeap();
-}
-
-bool isMTEEnabled(HeapKind kind)
-{
-    BUNUSED_PARAM(kind);
-#if PAS_BMALLOC && defined(PAS_ENABLE_MTE) && PAS_ENABLE_MTE
-    // MTE is not currently enabled for the Gigacage
-    return isEnabled(kind) && kind == HeapKind::Primary && pas_mte_is_mte_enabled();
-#else
-    return false;
-#endif
 }
 
 #if BOS(DARWIN)

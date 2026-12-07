@@ -173,16 +173,16 @@ public:
 
     // FIXME(183535): Considering adding && getter for better performance.
     // These will all fatally assert if the type doesn't match.
-    SimpleValue NODELETE getSimpleValue() const;
-    bool NODELETE getBool() const;
-    const int64_t& NODELETE getInteger() const;
-    const int64_t& NODELETE getUnsigned() const;
-    const int64_t& NODELETE getNegative() const;
-    const BinaryValue& NODELETE getByteString() const;
+    NODELETE SimpleValue getSimpleValue() const;
+    NODELETE bool getBool() const;
+    NODELETE const int64_t& getInteger() const;
+    NODELETE const int64_t& getUnsigned() const;
+    NODELETE const int64_t& getNegative() const;
+    NODELETE const BinaryValue& getByteString() const;
     // Returned string may contain NUL characters.
-    const String& NODELETE getString() const;
-    const ArrayValue& NODELETE getArray() const;
-    const MapValue& NODELETE getMap() const;
+    NODELETE const String& getString() const;
+    NODELETE const ArrayValue& getArray() const;
+    NODELETE const MapValue& getMap() const;
 
 private:
     Type m_type;

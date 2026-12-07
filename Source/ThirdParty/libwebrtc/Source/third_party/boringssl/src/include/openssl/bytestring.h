@@ -238,6 +238,7 @@ OPENSSL_EXPORT int CBS_get_u64_decimal(CBS *cbs, uint64_t *out);
 #define CBS_ASN1_OBJECT 0x6u
 #define CBS_ASN1_ENUMERATED 0xau
 #define CBS_ASN1_UTF8STRING 0xcu
+#define CBS_ASN1_RELATIVE_OID 0xdu
 #define CBS_ASN1_SEQUENCE (0x10u | CBS_ASN1_CONSTRUCTED)
 #define CBS_ASN1_SET (0x11u | CBS_ASN1_CONSTRUCTED)
 #define CBS_ASN1_NUMERICSTRING 0x12u
@@ -719,6 +720,17 @@ OPENSSL_EXPORT int CBB_add_asn1_relative_oid_from_text(CBB *cbb,
                                                        const char *text,
                                                        size_t len);
 
+// CBB_add_asn1_relative_oid_from_der_to_text reads `data_len` bytes of
+// DER-encoded ASN.1 RELATIVE-OID contents (not including the element framing)
+// from `data` and writes the ASCII representation (e.g., "32473.1") to `cbb`
+// (without a trailing NUL byte). It returns one on success and zero on
+// failure.
+//
+// This function may fail if `data` is an invalid RELATIVE-OID, or if any OID
+// components are too large.
+OPENSSL_EXPORT int CBB_add_asn1_relative_oid_from_der_to_text(
+    CBB *cbb, const uint8_t *data, size_t data_len);
+
 // CBB_add_asn1_oid_component appends a single OID component to `cbb`.
 // It returns one on success and zero on error.
 //
@@ -774,7 +786,8 @@ extern "C++" {
 
 BSSL_NAMESPACE_BEGIN
 
-using ScopedCBB = internal::StackAllocated<CBB, void, CBB_zero, CBB_cleanup>;
+BORINGSSL_MAKE_STACK_TRAITS(CBB, CBB_zero, CBB_cleanup)
+using ScopedCBB = internal::StackAllocated<CBB>;
 
 BSSL_NAMESPACE_END
 

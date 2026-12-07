@@ -38,8 +38,7 @@
 #include "StylePrimitiveNumericTypes+CSSValueCreation.h"
 #include "StylePrimitiveNumericTypes+Serialization.h"
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 // MARK: - Conversion
 
@@ -54,11 +53,11 @@ auto CSSValueConversion<BackgroundSize>::operator()(BuilderState& state, const C
 
     if (RefPtr keywordValue = dynamicDowncast<CSSKeywordValue>(value)) {
         switch (keywordValue->valueID()) {
-        case CSSValueAuto:
+        case CSSValueID::Auto:
             return CSS::Keyword::Auto { };
-        case CSSValueCover:
+        case CSSValueID::Cover:
             return CSS::Keyword::Cover { };
-        case CSSValueContain:
+        case CSSValueID::Contain:
             return CSS::Keyword::Contain { };
         default:
             break;
@@ -142,5 +141,4 @@ auto Blending<BackgroundSize>::blend(const BackgroundSize& a, const BackgroundSi
     };
 }
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

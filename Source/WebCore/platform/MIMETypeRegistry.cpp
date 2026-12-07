@@ -29,9 +29,11 @@
 
 #include "DeprecatedGlobalSettings.h"
 #include "HTTPParsers.h"
+#include "MIMEType.h"
 #include "MediaPlayer.h"
 #include "ThreadGlobalData.h"
 #include <ranges>
+#include <wtf/FileSystem.h>
 #include <wtf/FixedVector.h>
 #include <wtf/HashMap.h>
 #include <wtf/MainThread.h>
@@ -39,6 +41,7 @@
 #include <wtf/SortedArrayMap.h>
 #include <wtf/StdLibExtras.h>
 #include <wtf/TZoneMallocInlines.h>
+#include <wtf/URL.h>
 #include <wtf/Vector.h>
 #include <wtf/text/MakeString.h>
 
@@ -64,7 +67,6 @@
 #endif
 
 #if HAVE(AVASSETREADER)
-#include "ContentType.h"
 #include "ImageDecoderAVFObjC.h"
 #endif
 
@@ -425,6 +427,17 @@ String MIMETypeRegistry::mediaMIMETypeForExtension(StringView extension)
     return mimeTypeForExtension(extension);
 }
 
+std::optional<MIMEType> MIMETypeRegistry::mediaMIMETypeForURL(const URL& url)
+{
+    RELEASE_ASSERT(isMainThread());
+
+    auto lastPathComponent = url.lastPathComponent();
+    size_t position = lastPathComponent.reverseFind('.');
+    if (position == notFound)
+        return std::nullopt;
+    return MIMEType::parse(mediaMIMETypeForExtension(lastPathComponent.substring(position + 1)));
+}
+
 String MIMETypeRegistry::mimeTypeForPath(StringView path)
 {
 #if PLATFORM(HAIKU)
@@ -453,9 +466,8 @@ String MIMETypeRegistry::mimeTypeForPath(StringView path)
         && !equalLettersIgnoringASCIICase(attributeType, "application/octet-stream"_s))
         return attributeType;
 #endif
-    auto position = path.reverseFind('.');
-    if (position != notFound) {
-        auto result = mimeTypeForExtension(path.substring(position + 1));
+    if (auto extension = FileSystem::pathExtension(path); !extension.isEmpty()) {
+        auto result = mimeTypeForExtension(extension);
         if (result.length())
             return result;
     }
@@ -518,7 +530,7 @@ std::unique_ptr<MIMETypeRegistryThreadGlobalData> MIMETypeRegistry::createMIMETy
         String mimeType = MIMETypeForImageType(supportedType.get());
         if (mimeType.isEmpty())
             continue;
-        supportedImageMIMETypesForEncoding.add(mimeType);
+        supportedImageMIMETypesForEncoding.add(WTF::move(mimeType));
     }
 #else
     HashSet<String, ASCIICaseInsensitiveHash> supportedImageMIMETypesForEncoding = std::initializer_list<String> {
@@ -702,6 +714,10 @@ static constexpr SortedArraySet gltfMIMETypeSet { WTF::toArray<ComparableLetters
     "model/gltf-binary"_s, // The official glTF binary (.glb) format: https://www.iana.org/assignments/media-types/model/gltf-binary
 }) };
 
+static constexpr SortedArraySet stlMIMETypeSet { WTF::toArray<ComparableLettersLiteral>({
+    "model/stl"_s, // The official type: https://www.iana.org/assignments/media-types/model/stl
+}) };
+
 FixedVector<ASCIILiteral> MIMETypeRegistry::usdMIMETypes()
 {
     return makeFixedVector(usdMIMETypeSet.array());
@@ -722,13 +738,18 @@ bool MIMETypeRegistry::isGLTFMIMEType(const String& mimeType)
     return gltfMIMETypeSet.contains(mimeType);
 }
 
+bool MIMETypeRegistry::isSTLMIMEType(const String& mimeType)
+{
+    return stlMIMETypeSet.contains(mimeType);
+}
+
 bool MIMETypeRegistry::isSupportedModelMIMEType(const String& mimeType)
 {
-    return MIMETypeRegistry::isUSDMIMEType(mimeType) || MIMETypeRegistry::isGLTFMIMEType(mimeType);
+    return MIMETypeRegistry::isUSDMIMEType(mimeType) || MIMETypeRegistry::isGLTFMIMEType(mimeType) || MIMETypeRegistry::isSTLMIMEType(mimeType);
 }
 
 // FIXME: Not great that CURL needs this concept; other platforms do not.
-static String NODELETE normalizedImageMIMEType(const String& mimeType)
+NODELETE static String normalizedImageMIMEType(const String& mimeType)
 {
 #if USE(CURL)
     // FIXME: Since this is only used in isSupportedImageMIMEType, we should consider removing the non-image types below.
@@ -945,6 +966,6 @@ bool MIMETypeRegistry::isWebArchiveMIMEType(const String& mimeType)
         }
     };
 
-    return webArchiveMIMETypes.get().isValidValue(mimeType) ? webArchiveMIMETypes.get().contains(mimeType) : false;
+    return !mimeType.isNull() && webArchiveMIMETypes.get().contains(mimeType);
 }
 } // namespace WebCore

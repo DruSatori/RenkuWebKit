@@ -34,6 +34,7 @@
 #include "SVGNames.h"
 #include "SVGPathUtilities.h"
 #include "SVGPoint.h"
+#include "SVGTextPathElement.h"
 #include "Settings.h"
 #include "StyleComputedStyle+GettersInlines.h"
 #include "StylePropertiesInlines.h"
@@ -46,7 +47,7 @@ WTF_MAKE_TZONE_ALLOCATED_IMPL(SVGPathElement);
 
 class PathCache {
 public:
-    static PathCache& NODELETE singleton();
+    NODELETE static PathCache& singleton();
 
     std::optional<DataRef<SVGPathByteStream::Data>> get(const AtomString& attributeValue) const;
     void add(const AtomString& attributeValue, DataRef<SVGPathByteStream::Data>);
@@ -98,7 +99,7 @@ void PathCache::clear()
 }
 
 inline SVGPathElement::SVGPathElement(const QualifiedName& tagName, Document& document)
-    : SVGGeometryElement(tagName, document, makeUniqueRef<PropertyRegistry>(*this))
+    : SVGGeometryElement(tagName, document, PropertyRegistry::singleton())
 {
     ASSERT(hasTagName(SVGNames::pathTag));
 
@@ -118,12 +119,13 @@ void SVGPathElement::attributeChanged(const QualifiedName& name, const AtomStrin
 {
     if (name == SVGNames::dAttr) {
         auto& cache = PathCache::singleton();
+        Ref pathBaseVal = protect(m_path)->baseVal();
         if (newValue.isEmpty())
-            protect(m_path)->baseVal()->clearByteStreamData();
+            pathBaseVal->clearByteStreamData();
         else if (auto data = cache.get(newValue))
-            protect(m_path)->baseVal()->updateByteStreamData(WTF::move(data.value()));
-        else if (protect(m_path)->baseVal()->parse(newValue))
-            cache.add(newValue, protect(m_path)->baseVal()->existingPathByteStream().data());
+            pathBaseVal->updateByteStreamData(WTF::move(data.value()));
+        else if (pathBaseVal->parse(newValue))
+            cache.add(newValue, pathBaseVal->existingPathByteStream().data());
         else
             protect(protect(document())->svgExtensions())->reportError(makeString("Problem parsing d=\""_s, newValue, "\""_s));
     }
@@ -141,7 +143,7 @@ void SVGPathElement::svgAttributeChanged(const QualifiedName& attrName)
     if (PropertyRegistry::isKnownAttribute(attrName)) {
         ASSERT(attrName == SVGNames::dAttr);
         InstanceInvalidationGuard guard(*this);
-        invalidateMPathDependencies();
+        invalidatePathDependencies();
 
         if (auto* path = dynamicDowncast<RenderSVGPath>(renderer()))
             path->setNeedsShapeUpdate();
@@ -149,9 +151,10 @@ void SVGPathElement::svgAttributeChanged(const QualifiedName& attrName)
         if (auto* path = dynamicDowncast<LegacyRenderSVGPath>(renderer()))
             path->setNeedsShapeUpdate();
 
-        updateSVGRendererForElementChange();
         if (document().settings().cssDPropertyEnabled())
-            setPresentationalHintStyleIsDirty();
+            invalidatePresentationalHintStyle(attrName);
+        else
+            updateSVGRendererForElementChange();
         invalidateResourceImageBuffersIfNeeded();
         return;
     }
@@ -159,27 +162,29 @@ void SVGPathElement::svgAttributeChanged(const QualifiedName& attrName)
     SVGGeometryElement::svgAttributeChanged(attrName);
 }
 
-void SVGPathElement::invalidateMPathDependencies()
+void SVGPathElement::invalidatePathDependencies()
 {
-    // <mpath> can only reference <path> but this dependency is not handled in
-    // markForLayoutAndParentResourceInvalidation so we update any mpath dependencies manually.
+    // <mpath> and <textPath> dependencies are not handled in markForLayoutAndParentResourceInvalidation
+    // when this <path> has no renderer, so we update them manually.
     for (auto& element : referencingElements()) {
         if (RefPtr mpathElement = dynamicDowncast<SVGMPathElement>(element.get()))
             mpathElement->targetPathChanged();
+        else if (RefPtr textPathElement = dynamicDowncast<SVGTextPathElement>(element.get()))
+            textPathElement->updateSVGRendererForElementChange();
     }
 }
 
 Node::NeedsPostConnectionSteps SVGPathElement::insertionSteps(InsertionType insertionType, ContainerNode& parentOfInsertedTree)
 {
     auto result = SVGGeometryElement::insertionSteps(insertionType, parentOfInsertedTree);
-    invalidateMPathDependencies();
+    invalidatePathDependencies();
     return result;
 }
 
 void SVGPathElement::removingSteps(RemovalType removalType, ContainerNode& oldParentOfRemovedTree)
 {
     SVGGeometryElement::removingSteps(removalType, oldParentOfRemovedTree);
-    invalidateMPathDependencies();
+    invalidatePathDependencies();
 }
 
 float SVGPathElement::getTotalLength() const
@@ -229,7 +234,7 @@ FloatRect SVGPathElement::getBBox(StyleUpdateStrategy styleUpdateStrategy)
     return { };
 }
 
-RenderPtr<RenderElement> SVGPathElement::createElementRenderer(Style::ComputedStyle&& style, const RenderTreePosition&)
+RenderPtr<RenderElement> SVGPathElement::createElementRenderer(UniqueRef<Style::ComputedStyle>&& style, const RenderTreePosition&)
 {
     if (document().settings().layerBasedSVGEngineEnabled())
         return createRenderer<RenderSVGPath>(*this, WTF::move(style));
@@ -281,7 +286,7 @@ void SVGPathElement::collectExtraStyleForPresentationalHints(MutableStylePropert
 {
     if (!document().settings().cssDPropertyEnabled())
         return;
-    if (!style.hasProperty(CSSPropertyD))
+    if (!style.hasProperty(CSSPropertyID::D))
         collectDPresentationalHint(style);
 }
 
@@ -298,7 +303,7 @@ void SVGPathElement::collectDPresentationalHint(MutableStyleProperties& style)
 
 void SVGPathElement::pathDidChange()
 {
-    invalidateMPathDependencies();
+    invalidatePathDependencies();
 }
 
 }

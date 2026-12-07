@@ -35,7 +35,7 @@ class ScopeChainIterator;
 class SymbolTable;
 class WatchpointSet;
 
-using TDZEnvironment = UncheckedKeyHashSet<RefPtr<UniquedStringImpl>, IdentifierRepHash>;
+using TDZEnvironment = HashSet<RefPtr<UniquedStringImpl>, IdentifierRepHash>;
 
 class JSScope : public JSNonFinalObject {
 public:
@@ -53,27 +53,27 @@ public:
     friend class LLIntOffsetsExtractor;
     static size_t offsetOfNext();
 
-    static JSObject* NODELETE objectAtScope(JSScope*);
+    NODELETE static JSObject* objectAtScope(JSScope*);
 
     static JSObject* resolve(JSGlobalObject*, JSScope*, const Identifier&);
     static JSValue resolveScopeForHoistingFuncDeclInEval(JSGlobalObject*, JSScope*, const Identifier&);
     static ResolveOp abstractResolve(JSGlobalObject*, size_t depthOffset, JSScope*, const Identifier&, GetOrPut, ResolveType, InitializationMode);
 
     static bool hasConstantScope(ResolveType);
-    static JSScope* NODELETE constantScopeForCodeBlock(ResolveType, CodeBlock*);
+    NODELETE static JSScope* constantScopeForCodeBlock(ResolveType, CodeBlock*);
 
     static void collectClosureVariablesUnderTDZ(JSScope*, TDZEnvironment& result, PrivateNameEnvironment&);
 
     DECLARE_VISIT_CHILDREN;
 
-    bool NODELETE isVarScope();
-    bool NODELETE isLexicalScope();
-    bool NODELETE isModuleScope();
-    bool NODELETE isCatchScope();
-    bool NODELETE isCatchScopeWithSimpleParameter();
-    bool NODELETE isFunctionNameScopeObject();
+    NODELETE bool isVarScope();
+    NODELETE bool isLexicalScope();
+    NODELETE bool isModuleScope();
+    NODELETE bool isCatchScope();
+    NODELETE bool isCatchScopeWithSimpleParameter();
+    NODELETE bool isFunctionNameScopeObject();
 
-    bool NODELETE isNestedLexicalScope();
+    NODELETE bool isNestedLexicalScope();
 
     ScopeChainIterator begin();
     ScopeChainIterator end();
@@ -81,7 +81,7 @@ public:
 
     JSObject* globalThis();
 
-    SymbolTable* NODELETE symbolTable();
+    NODELETE SymbolTable* symbolTable();
 
 protected:
     JSScope(VM&, Structure*, JSScope* next);

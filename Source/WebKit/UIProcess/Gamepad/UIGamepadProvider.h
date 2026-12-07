@@ -57,7 +57,7 @@ public:
     Vector<GamepadData> gamepadStates() const;
 
 #if PLATFORM(COCOA)
-    static void NODELETE setUsesGameControllerFramework();
+    NODELETE static void setUsesGameControllerFramework();
 #endif
 
     Vector<std::optional<GamepadData>> snapshotGamepads();

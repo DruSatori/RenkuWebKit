@@ -29,19 +29,32 @@
 #include <JavaScriptCore/InspectorAgentBase.h>
 #include <JavaScriptCore/InspectorBackendDispatchers.h>
 #include <JavaScriptCore/InspectorFrontendDispatchers.h>
+#include <wtf/CheckedPtr.h>
 #include <wtf/Noncopyable.h>
 #include <wtf/TZoneMalloc.h>
+#include <wtf/Vector.h>
 
 namespace JSC {
 class Profile;
+class VM;
+}
+
+namespace WTF {
+class Stopwatch;
 }
 
 namespace Inspector {
 
-class JS_EXPORT_PRIVATE InspectorScriptProfilerAgent final : public InspectorAgentBase, public ScriptProfilerBackendDispatcherHandler, public JSC::Debugger::ProfilingClient {
+// Note: This uses CanMakeThreadSafeCheckedPtr because a JSC::JSGlobalObject (and thus its
+// JSGlobalObjectInspectorController, which keeps CheckedPtrs to its agents) may get destroyed
+// on a different thread than the one it got created on, when the VM is torn down.
+class JS_EXPORT_PRIVATE InspectorScriptProfilerAgent final : public InspectorAgentBase, public ScriptProfilerBackendDispatcherHandler, public JSC::Debugger::ProfilingClient, public CanMakeThreadSafeCheckedPtr<InspectorScriptProfilerAgent> {
     WTF_MAKE_NONCOPYABLE(InspectorScriptProfilerAgent);
     WTF_MAKE_TZONE_ALLOCATED(InspectorScriptProfilerAgent);
+    WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(InspectorScriptProfilerAgent);
 public:
+    OVERRIDE_ABSTRACT_CAN_MAKE_CHECKEDPTR(CanMakeThreadSafeCheckedPtr);
+
     InspectorScriptProfilerAgent(AgentContext&);
     ~InspectorScriptProfilerAgent() final;
 
@@ -59,9 +72,20 @@ public:
     void didEvaluateScript(Seconds, JSC::ProfilingReason) final;
 
 private:
+    void installProfilingClient();
+    void clearProfilingClientFromAllDebuggers();
     void addEvent(Seconds startTime, Seconds endTime, JSC::ProfilingReason);
     void trackingComplete();
-    void stopSamplingWhenDisconnecting();
+    void stopSamplingWhenDisconnecting(DisconnectReason);
+
+#if ENABLE(SAMPLING_PROFILER)
+    using SamplingAgents = Vector<CheckedPtr<InspectorScriptProfilerAgent>>;
+    enum class ShouldPauseSampling : bool { No, Yes };
+
+    void startSampling(WTF::Stopwatch&);
+    Ref<Protocol::ScriptProfiler::Samples> stopSampling();
+    static void distributeStackTraces(JSC::VM&, const SamplingAgents&, ShouldPauseSampling);
+#endif
 
     const UniqueRef<ScriptProfilerFrontendDispatcher> m_frontendDispatcher;
     const Ref<ScriptProfilerBackendDispatcher> m_backendDispatcher;
@@ -69,6 +93,9 @@ private:
     bool m_tracking { false };
 #if ENABLE(SAMPLING_PROFILER)
     bool m_enabledSamplingProfiler { false };
+    // Samples attributed to this agent so far, including ones that another agent sampling the same VM
+    // took out of the shared SamplingProfiler.
+    RefPtr<JSON::ArrayOf<Protocol::ScriptProfiler::StackTrace>> m_stackTraces;
 #endif
     bool m_activeEvaluateScript { false };
 };

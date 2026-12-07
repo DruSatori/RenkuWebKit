@@ -35,11 +35,11 @@ namespace WebCore {
 
 class WebGLShaderPrecisionFormat : public RefCounted<WebGLShaderPrecisionFormat> {
 public:
-    static Ref<WebGLShaderPrecisionFormat> NODELETE create(GCGLint rangeMin, GCGLint rangeMax, GCGLint precision);
+    NODELETE static Ref<WebGLShaderPrecisionFormat> create(GCGLint rangeMin, GCGLint rangeMax, GCGLint precision);
 
-    GCGLint NODELETE rangeMin() const;
-    GCGLint NODELETE rangeMax() const;
-    GCGLint NODELETE precision() const;
+    NODELETE GCGLint rangeMin() const;
+    NODELETE GCGLint rangeMax() const;
+    NODELETE GCGLint precision() const;
 
 private:
     WebGLShaderPrecisionFormat(GCGLint rangeMin, GCGLint rangeMax, GCGLint precision);

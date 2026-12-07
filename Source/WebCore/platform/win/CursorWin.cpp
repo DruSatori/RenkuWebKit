@@ -29,9 +29,9 @@
 
 #include "BitmapInfo.h"
 #include "HWndDC.h"
-#include "Image.h"
-#include "ImageAdapter.h"
 #include "IntPoint.h"
+#include "NativeImage.h"
+#include "NativeImageWin.h"
 #include <wtf/win/GDIObject.h>
 
 #include <windows.h>
@@ -55,28 +55,28 @@ SharedCursor::~SharedCursor()
     DestroyIcon(m_nativeCursor);
 }
 
-static Ref<SharedCursor> createSharedCursor(Image* img, const IntPoint& hotSpot)
+static Ref<SharedCursor> createSharedCursor(NativeImage& image, const IntPoint& hotSpot)
 {
-    IntPoint effectiveHotSpot = determineHotSpot(img, hotSpot);
-    BitmapInfo cursorImage = BitmapInfo::create(IntSize(img->width(), img->height()));
+    auto cursorSize = image.size();
+    BitmapInfo cursorImage = BitmapInfo::createBottomUp(cursorSize);
 
     HWndDC dc(0);
     auto workingDC = adoptGDIObject(::CreateCompatibleDC(dc));
     auto hCursor = adoptGDIObject(::CreateDIBSection(dc, &cursorImage, DIB_RGB_COLORS, nullptr, 0, 0));
 
-    img->adapter().getHBITMAP(hCursor.get());
+    drawNativeImageIntoHBITMAP(image, hCursor.get());
     HBITMAP hOldBitmap = (HBITMAP)SelectObject(workingDC.get(), hCursor.get());
     SetBkMode(workingDC.get(), TRANSPARENT);
     SelectObject(workingDC.get(), hOldBitmap);
 
     Vector<unsigned char, 128> maskBits;
-    maskBits.fill(0xff, (img->width() + 7) / 8 * img->height());
-    auto hMask = adoptGDIObject(::CreateBitmap(img->width(), img->height(), 1, 1, maskBits.span().data()));
+    maskBits.fill(0xff, (cursorSize.width() + 7) / 8 * cursorSize.height());
+    auto hMask = adoptGDIObject(::CreateBitmap(cursorSize.width(), cursorSize.height(), 1, 1, maskBits.span().data()));
 
     ICONINFO ii;
     ii.fIcon = FALSE;
-    ii.xHotspot = effectiveHotSpot.x();
-    ii.yHotspot = effectiveHotSpot.y();
+    ii.xHotspot = hotSpot.x();
+    ii.yHotspot = hotSpot.y();
     ii.hbmMask = hMask.get();
     ii.hbmColor = hCursor.get();
 
@@ -88,13 +88,13 @@ static Ref<SharedCursor> loadSharedCursor(HINSTANCE hInstance, LPCWSTR lpCursorN
     return SharedCursor::create(::LoadCursorW(hInstance, lpCursorName));
 }
 
-static Ref<SharedCursor> loadCursorByName(const char* name, int x, int y)
+static Ref<SharedCursor> loadCursorByName(StringView name, int x, int y)
 {
-    IntPoint hotSpot(x, y);
-    RefPtr<Image> cursorImage(ImageAdapter::loadPlatformResource(name));
-    if (cursorImage && !cursorImage->isNull())
-        return createSharedCursor(cursorImage.get(), hotSpot);
-    return loadSharedCursor(0, IDC_ARROW);
+    RefPtr nativeImage = NativeImage::createFromPlatformResource(name);
+    if (!nativeImage)
+        return loadSharedCursor(0, IDC_ARROW);
+
+    return createSharedCursor(*nativeImage, determineHotSpot(nativeImage->size(), IntPoint { x, y }));
 }
 
 void Cursor::ensurePlatformCursor() const
@@ -132,49 +132,49 @@ void Cursor::ensurePlatformCursor() const
         m_platformCursor = loadSharedCursor(0, IDC_SIZEALL);
         break;
     case Type::MiddlePanning:
-        m_platformCursor = loadCursorByName("panIcon", 8, 8);
+        m_platformCursor = loadCursorByName("panIcon"_s, 8, 8);
         break;
     case Type::EastResize:
         m_platformCursor = loadSharedCursor(0, IDC_SIZEWE);
         break;
     case Type::EastPanning:
-        m_platformCursor = loadCursorByName("panEastCursor", 7, 7);
+        m_platformCursor = loadCursorByName("panEastCursor"_s, 7, 7);
         break;
     case Type::NorthResize:
         m_platformCursor = loadSharedCursor(0, IDC_SIZENS);
         break;
     case Type::NorthPanning:
-        m_platformCursor = loadCursorByName("panNorthCursor", 7, 7);
+        m_platformCursor = loadCursorByName("panNorthCursor"_s, 7, 7);
         break;
     case Type::NorthEastResize:
         m_platformCursor = loadSharedCursor(0, IDC_SIZENESW);
         break;
     case Type::NorthEastPanning:
-        m_platformCursor = loadCursorByName("panNorthEastCursor", 7, 7);
+        m_platformCursor = loadCursorByName("panNorthEastCursor"_s, 7, 7);
         break;
     case Type::NorthWestResize:
         m_platformCursor = loadSharedCursor(0, IDC_SIZENWSE);
         break;
     case Type::NorthWestPanning:
-        m_platformCursor = loadCursorByName("panNorthWestCursor", 7, 7);
+        m_platformCursor = loadCursorByName("panNorthWestCursor"_s, 7, 7);
         break;
     case Type::SouthResize:
         m_platformCursor = loadSharedCursor(0, IDC_SIZENS);
         break;
     case Type::SouthPanning:
-        m_platformCursor = loadCursorByName("panSouthCursor", 7, 7);
+        m_platformCursor = loadCursorByName("panSouthCursor"_s, 7, 7);
         break;
     case Type::SouthEastResize:
         m_platformCursor = loadSharedCursor(0, IDC_SIZENWSE);
         break;
     case Type::SouthEastPanning:
-        m_platformCursor = loadCursorByName("panSouthEastCursor", 7, 7);
+        m_platformCursor = loadCursorByName("panSouthEastCursor"_s, 7, 7);
         break;
     case Type::SouthWestResize:
         m_platformCursor = loadSharedCursor(0, IDC_SIZENESW);
         break;
     case Type::SouthWestPanning:
-        m_platformCursor = loadCursorByName("panSouthWestCursor", 7, 7);
+        m_platformCursor = loadCursorByName("panSouthWestCursor"_s, 7, 7);
         break;
     case Type::WestResize:
         m_platformCursor = loadSharedCursor(0, IDC_SIZEWE);
@@ -186,7 +186,7 @@ void Cursor::ensurePlatformCursor() const
         m_platformCursor = loadSharedCursor(0, IDC_SIZEWE);
         break;
     case Type::WestPanning:
-        m_platformCursor = loadCursorByName("panWestCursor", 7, 7);
+        m_platformCursor = loadCursorByName("panWestCursor"_s, 7, 7);
         break;
     case Type::NorthEastSouthWestResize:
         m_platformCursor = loadSharedCursor(0, IDC_SIZENESW);
@@ -203,7 +203,7 @@ void Cursor::ensurePlatformCursor() const
         m_platformCursor = loadSharedCursor(0, IDC_SIZENS);
         break;
     case Type::VerticalText:
-        m_platformCursor = loadCursorByName("verticalTextCursor", 7, 7);
+        m_platformCursor = loadCursorByName("verticalTextCursor"_s, 7, 7);
         break;
     case Type::Progress:
         m_platformCursor = loadSharedCursor(0, IDC_APPSTARTING);
@@ -213,16 +213,16 @@ void Cursor::ensurePlatformCursor() const
         m_platformCursor = loadSharedCursor(0, IDC_NO);
         break;
     case Type::ZoomIn:
-        m_platformCursor = loadCursorByName("zoomInCursor", 7, 7);
+        m_platformCursor = loadCursorByName("zoomInCursor"_s, 7, 7);
         break;
     case Type::ZoomOut:
-        m_platformCursor = loadCursorByName("zoomOutCursor", 7, 7);
+        m_platformCursor = loadCursorByName("zoomOutCursor"_s, 7, 7);
         break;
     case Type::Custom:
-        if (m_image->isNull())
-            m_platformCursor = loadSharedCursor(0, IDC_ARROW);
+        if (RefPtr image = m_image; image && !image->size().isEmpty())
+            m_platformCursor = createSharedCursor(*image, m_hotSpot);
         else
-            m_platformCursor = createSharedCursor(m_image.get(), m_hotSpot);
+            m_platformCursor = loadSharedCursor(0, IDC_ARROW);
         break;
     case Type::Invalid:
     default:

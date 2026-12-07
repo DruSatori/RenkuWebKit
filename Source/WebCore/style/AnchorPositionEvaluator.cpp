@@ -31,6 +31,7 @@
 #include "ContainerNodeInlines.h"
 #include "Document.h"
 #include "Element.h"
+#include "LayoutIntegrationLineLayout.h"
 #include "Node.h"
 #include "NodeRenderStyle.h"
 #include "PopoverData.h"
@@ -38,8 +39,8 @@
 #include "RenderBoxInlines.h"
 #include "RenderBlock.h"
 #include "RenderBoxModelObjectInlines.h"
+#include "RenderElementInlines.h"
 #include "RenderFragmentedFlow.h"
-#include "RenderInline.h"
 #include "RenderLayer.h"
 #include "RenderLayerCompositor.h"
 #include "RenderObjectInlines.h"
@@ -67,7 +68,7 @@ AnchorScrollSnapshot::AnchorScrollSnapshot(LayoutPoint snapshot)
 inline LayoutSize AnchorScrollSnapshot::adjustmentForCurrentScrollPosition() const
 {
     if (m_scroller)
-        return m_scrollSnapshot - m_scroller->scrollPosition();
+        return m_scrollSnapshot - protect(m_scroller)->scrollPosition();
     return { };
 }
 
@@ -79,7 +80,7 @@ AnchorStickySnapshot::AnchorStickySnapshot(const RenderBoxModelObject& sticky, L
 inline LayoutSize AnchorStickySnapshot::adjustmentForCurrentScrollPosition() const
 {
     if (m_sticky && m_sticky->isStickilyPositioned())
-        return m_sticky->stickyPositionOffset() - m_stickySnapshot;
+        return protect(m_sticky)->stickyPositionOffset() - m_stickySnapshot;
     // If the box is no longer sticky positioned, just compensate for the snapshotted value against zero.
     return -m_stickySnapshot;
 }
@@ -92,33 +93,33 @@ inline bool AnchorScrollAdjuster::isEmpty() const
 AnchorScrollAdjuster::AnchorScrollAdjuster(RenderBox& anchored, const RenderBoxModelObject& defaultAnchor)
     : m_anchored(anchored)
 {
-    auto& style = anchored.style();
+    CheckedRef style = anchored.style();
 
-    auto compensatedAxes = style.anchorFunctionScrollCompensatedAxes();
+    auto compensatedAxes = style->anchorFunctionScrollCompensatedAxes();
     m_needsXAdjustment = compensatedAxes.contains(BoxAxis::Horizontal);
     m_needsYAdjustment = compensatedAxes.contains(BoxAxis::Vertical);
 
     auto containingWritingMode = anchored.container()->style().writingMode();
-    if (auto positionAreaValue = style.positionArea().tryValue()) {
-        if (positionAreaValue->coordMatchedTrackForAxis(BoxAxis::Horizontal, containingWritingMode, style.writingMode()) != Style::PositionAreaTrack::SpanAll)
+    if (auto positionAreaValue = style->positionArea().tryValue()) {
+        if (positionAreaValue->coordMatchedTrackForAxis(BoxAxis::Horizontal, containingWritingMode, style->writingMode()) != Style::PositionAreaTrack::SpanAll)
             m_needsXAdjustment |= true;
         else {
             if (containingWritingMode.isHorizontal()) {
-                auto alignment = style.justifySelf();
+                auto alignment = style->justifySelf();
                 m_needsXAdjustment |= alignment.isAuto() || alignment.isNormal() || alignment.isAnchorCenter();
             } else {
-                auto alignment = style.alignSelf();
+                auto alignment = style->alignSelf();
                 m_needsXAdjustment |= alignment.isAuto() || alignment.isNormal() || alignment.isAnchorCenter();
             }
         }
-        if (positionAreaValue->coordMatchedTrackForAxis(BoxAxis::Vertical, containingWritingMode, style.writingMode()) != Style::PositionAreaTrack::SpanAll)
+        if (positionAreaValue->coordMatchedTrackForAxis(BoxAxis::Vertical, containingWritingMode, style->writingMode()) != Style::PositionAreaTrack::SpanAll)
             m_needsYAdjustment |= true;
         else {
             if (containingWritingMode.isHorizontal()) {
-                auto alignment = style.alignSelf();
+                auto alignment = style->alignSelf();
                 m_needsYAdjustment |= alignment.isAuto() || alignment.isNormal() || alignment.isAnchorCenter();
             } else {
-                auto alignment = style.justifySelf();
+                auto alignment = style->justifySelf();
                 m_needsYAdjustment |= alignment.isAuto() || alignment.isNormal() || alignment.isAnchorCenter();
             }
         }
@@ -126,16 +127,16 @@ AnchorScrollAdjuster::AnchorScrollAdjuster(RenderBox& anchored, const RenderBoxM
 
     if (!m_needsXAdjustment) {
         m_needsXAdjustment = containingWritingMode.isHorizontal()
-            ? style.justifySelf().isAnchorCenter()
-            : style.alignSelf().isAnchorCenter();
+            ? style->justifySelf().isAnchorCenter()
+            : style->alignSelf().isAnchorCenter();
     }
     if (!m_needsYAdjustment) {
         m_needsYAdjustment = containingWritingMode.isHorizontal()
-            ? style.alignSelf().isAnchorCenter()
-            : style.justifySelf().isAnchorCenter();
+            ? style->alignSelf().isAnchorCenter()
+            : style->justifySelf().isAnchorCenter();
     }
 
-    m_isHidden = style.isForceHidden();
+    m_isHidden = style->isForceHiddenByPositionVisibility();
 
     if (auto anchorBox = dynamicDowncast<RenderBox>(defaultAnchor)) {
         if (CheckedPtr chainedAnchor = Style::AnchorPositionEvaluator::defaultAnchorForBox(*anchorBox))
@@ -201,7 +202,8 @@ LayoutSize AnchorScrollAdjuster::accumulateAdjustments(const RenderView& renderV
             ASSERT(defaultAnchorBox); // We shouldn't exist if there's no default anchor.
             if (defaultAnchorBox) {
                 // The anchor may itself be scroll-compensated. Recurse if needed.
-                if (auto chainedAdjuster = renderView.layoutContext().anchorScrollAdjusterFor(*defaultAnchorBox))
+                CheckedRef layoutContext = renderView.layoutContext();
+                if (auto chainedAdjuster = layoutContext->anchorScrollAdjusterFor(*defaultAnchorBox))
                     scrollAdjustment += chainedAdjuster->accumulateAdjustments(renderView, *defaultAnchorBox);
             }
         }
@@ -248,7 +250,7 @@ bool AnchorScrollAdjuster::invalidateForScroller(const RenderBox& scroller)
         }
     }
     if (anchoredNeedsInvalidation) {
-        m_anchored->setNeedsLayout();
+        protect(m_anchored)->setNeedsLayout();
         ASSERT(m_anchored->element());
         if (CheckedPtr element = m_anchored->element())
             element->invalidateForAnchorRectChange();
@@ -279,12 +281,13 @@ static inline void clearAnchorScrollSnapshots(RenderBox& anchored, bool clearAnc
 {
     if (!anchored.layer()->anchorScrollAdjustment())
         return;
-    anchored.layoutContext().unregisterAnchorScrollAdjusterFor(anchored, clearAnchorScrollAdjustment);
+    protect(anchored.layoutContext())->unregisterAnchorScrollAdjusterFor(anchored, clearAnchorScrollAdjustment);
 }
 
 static inline bool isFixed(const RenderBoxModelObject& box)
 {
-    return box.layer() && box.layer()->behavesAsFixed();
+    CheckedPtr layer = box.layer() ? : box.enclosingLayer();
+    return layer && layer->behavesAsFixed();
 }
 
 void AnchorPositionEvaluator::captureScrollSnapshots(RenderBox& anchored, bool invalidateStyleForScrollPositionChanges)
@@ -310,8 +313,6 @@ void AnchorPositionEvaluator::captureScrollSnapshots(RenderBox& anchored, bool i
         if (auto* box = dynamicDowncast<RenderBox>(ancestor.get())) {
             if (box->hasPotentiallyScrollableOverflow())
                 adjuster.addScrollSnapshot(*box);
-            if (isFixed(*box))
-                isFixedAnchor = true;
             if (box->isStickilyPositioned())
                 adjuster.addStickySnapshot(*box);
         }
@@ -321,16 +322,17 @@ void AnchorPositionEvaluator::captureScrollSnapshots(RenderBox& anchored, bool i
     bool isFixedAnchored = isFixed(anchored);
     if (isFixedAnchored != isFixedAnchor && !isFixed(*containingBlock)) {
         auto direction = isFixedAnchored ? AnchorScrollAdjuster::Direction::Normal : AnchorScrollAdjuster::Direction::Reverse;
-        adjuster.addViewportSnapshot(anchored.view(), direction);
+        adjuster.addViewportSnapshot(protect(anchored.view()), direction);
         // Check if we're already nested in a scroll-adjusted container, and if so unwind any shared scroll adjustments.
         for (CheckedPtr ancestor = anchored.parent(); ancestor && ancestor != containingBlock; ancestor = ancestor->parent()) {
             auto* box = dynamicDowncast<RenderBox>(ancestor.get());
             if (!box || !box->layer() || !box->layer()->anchorScrollAdjustment())
                 continue;
-            if (auto* ancestorAdjuster = box->layoutContext().anchorScrollAdjusterFor(*box)) {
+            CheckedRef layoutContext = box->layoutContext();
+            if (auto* ancestorAdjuster = layoutContext->anchorScrollAdjusterFor(*box)) {
                 adjuster.removeMatchingSnapshots(*ancestorAdjuster);
                 // We use the presence of the adjustment on fixedpos as a compositing signal.
-                anchored.layer()->setAnchorScrollAdjustment({ });
+                protect(anchored.layer())->setAnchorScrollAdjustment({ });
                 clearAdjustmentIfEmpty = false;
             }
         }
@@ -343,22 +345,22 @@ void AnchorPositionEvaluator::captureScrollSnapshots(RenderBox& anchored, bool i
         || anchored.style().positionVisibility().contains(PositionVisibilityValue::NoOverflow))
         adjuster.setFallbackLimits(anchored);
 
-    auto captureDiff = anchored.layoutContext().registerAnchorScrollAdjuster(WTF::move(adjuster));
+    auto captureDiff = protect(anchored.layoutContext())->registerAnchorScrollAdjuster(WTF::move(adjuster));
     if (invalidateStyleForScrollPositionChanges && AnchorScrollAdjuster::SnapshotsDiffer == captureDiff && anchored.style().usesAnchorFunctions()) {
         // Scroll positions changed since the last capture, which means anchor() resolution needs updating.
         if (CheckedPtr element = anchored.element())
             element->invalidateForAnchorRectChange();
     }
-    protect(anchored)->layer()->setAnchorScrollAdjustment({ });
+    protect(anchored.layer())->setAnchorScrollAdjustment({ });
 }
 
 void AnchorPositionEvaluator::updateScrollAdjustments(RenderView& renderView)
 {
     // https://drafts.csswg.org/css-anchor-position-1/#scroll
-    auto& layoutContext = renderView.layoutContext();
+    CheckedRef layoutContext = renderView.layoutContext();
     bool needsRecompositing = false;
 
-    for (auto adjuster : layoutContext.anchorScrollAdjusters()) {
+    for (auto adjuster : layoutContext->anchorScrollAdjusters()) {
         CheckedPtr anchored = adjuster.anchored();
         if (!anchored || !anchored->layer()) {
             ASSERT_NOT_REACHED(); // RenderBox failed to clean up.
@@ -366,7 +368,7 @@ void AnchorPositionEvaluator::updateScrollAdjustments(RenderView& renderView)
         }
 
         LayoutSize scrollOffset = adjuster.accumulateAdjustments(renderView, *anchored);
-        if (!anchored->layer()->setAnchorScrollAdjustment(scrollOffset))
+        if (!protect(anchored->layer())->setAnchorScrollAdjustment(scrollOffset))
             continue;
 
         bool shouldBeHidden = false;
@@ -391,8 +393,8 @@ void AnchorPositionEvaluator::updateScrollAdjustments(RenderView& renderView)
             needsRecompositing = true;
     };
 
-    if (needsRecompositing && !layoutContext.isInLayout())
-        renderView.compositor().scheduleCompositingLayerUpdate();
+    if (needsRecompositing && !layoutContext->isInLayout())
+        protect(renderView.compositor())->scheduleCompositingLayerUpdate();
 }
 
 
@@ -403,20 +405,20 @@ static const ScopedName& implicitAnchorElementName()
     return name;
 }
 
-static BoxAxis NODELETE mapInsetPropertyToPhysicalAxis(CSSPropertyID id, const WritingMode writingMode)
+NODELETE static BoxAxis mapInsetPropertyToPhysicalAxis(CSSPropertyID id, const WritingMode writingMode)
 {
     switch (id) {
-    case CSSPropertyLeft:
-    case CSSPropertyRight:
+    case CSSPropertyID::Left:
+    case CSSPropertyID::Right:
         return BoxAxis::Horizontal;
-    case CSSPropertyTop:
-    case CSSPropertyBottom:
+    case CSSPropertyID::Top:
+    case CSSPropertyID::Bottom:
         return BoxAxis::Vertical;
-    case CSSPropertyInsetInlineStart:
-    case CSSPropertyInsetInlineEnd:
+    case CSSPropertyID::InsetInlineStart:
+    case CSSPropertyID::InsetInlineEnd:
         return mapAxisLogicalToPhysical(writingMode, LogicalBoxAxis::Inline);
-    case CSSPropertyInsetBlockStart:
-    case CSSPropertyInsetBlockEnd:
+    case CSSPropertyID::InsetBlockStart:
+    case CSSPropertyID::InsetBlockEnd:
         return mapAxisLogicalToPhysical(writingMode, LogicalBoxAxis::Block);
     default:
         ASSERT_NOT_REACHED();
@@ -424,20 +426,20 @@ static BoxAxis NODELETE mapInsetPropertyToPhysicalAxis(CSSPropertyID id, const W
     }
 }
 
-static LogicalBoxAxis NODELETE mapInsetPropertyToLogicalAxis(CSSPropertyID id, const WritingMode writingMode)
+NODELETE static LogicalBoxAxis mapInsetPropertyToLogicalAxis(CSSPropertyID id, const WritingMode writingMode)
 {
     switch (id) {
-    case CSSPropertyLeft:
-    case CSSPropertyRight:
+    case CSSPropertyID::Left:
+    case CSSPropertyID::Right:
         return writingMode.isHorizontal() ? LogicalBoxAxis::Inline : LogicalBoxAxis::Block;
-    case CSSPropertyTop:
-    case CSSPropertyBottom:
+    case CSSPropertyID::Top:
+    case CSSPropertyID::Bottom:
         return writingMode.isHorizontal() ? LogicalBoxAxis::Block : LogicalBoxAxis::Inline;
-    case CSSPropertyInsetInlineStart:
-    case CSSPropertyInsetInlineEnd:
+    case CSSPropertyID::InsetInlineStart:
+    case CSSPropertyID::InsetInlineEnd:
         return LogicalBoxAxis::Inline;
-    case CSSPropertyInsetBlockStart:
-    case CSSPropertyInsetBlockEnd:
+    case CSSPropertyID::InsetBlockStart:
+    case CSSPropertyID::InsetBlockEnd:
         return LogicalBoxAxis::Block;
     default:
         ASSERT_NOT_REACHED();
@@ -448,23 +450,23 @@ static LogicalBoxAxis NODELETE mapInsetPropertyToLogicalAxis(CSSPropertyID id, c
 // Physical sides (left/right/top/bottom) can only be used in certain inset properties. "For example,
 // left is usable in left, right, or the logical inset properties that refer to the horizontal axis."
 // See: https://drafts.csswg.org/css-anchor-position-1/#typedef-anchor-side
-static bool NODELETE anchorSideMatchesInsetProperty(CSSValueID anchorSideID, BoxAxis physicalAxis)
+NODELETE static bool anchorSideMatchesInsetProperty(CSSValueID anchorSideID, BoxAxis physicalAxis)
 {
     switch (anchorSideID) {
-    case CSSValueID::CSSValueInside:
-    case CSSValueID::CSSValueOutside:
-    case CSSValueID::CSSValueStart:
-    case CSSValueID::CSSValueEnd:
-    case CSSValueID::CSSValueSelfStart:
-    case CSSValueID::CSSValueSelfEnd:
-    case CSSValueID::CSSValueCenter:
-    case CSSValueID::CSSValueInvalid: // percentage
+    case CSSValueID::Inside:
+    case CSSValueID::Outside:
+    case CSSValueID::Start:
+    case CSSValueID::End:
+    case CSSValueID::SelfStart:
+    case CSSValueID::SelfEnd:
+    case CSSValueID::Center:
+    case CSSValueID::Invalid: // percentage
         return true;
-    case CSSValueID::CSSValueTop:
-    case CSSValueID::CSSValueBottom:
+    case CSSValueID::Top:
+    case CSSValueID::Bottom:
         return BoxAxis::Vertical == physicalAxis;
-    case CSSValueID::CSSValueLeft:
-    case CSSValueID::CSSValueRight:
+    case CSSValueID::Left:
+    case CSSValueID::Right:
         return BoxAxis::Horizontal == physicalAxis;
     default:
         ASSERT_NOT_REACHED();
@@ -476,8 +478,8 @@ static LayoutRect boxBoundingBoxInContainer(const RenderBoxModelObject& box, con
 {
     bool wasFixed = false;
     auto localRect = [&]() -> LayoutRect {
-        if (CheckedPtr inlineBox = dynamicDowncast<RenderInline>(&box))
-            return inlineBox->linesBoundingBox();
+        if (box.isInlineBox())
+            return box.borderBoxRectInContainer();
         return box.borderBoundingBox();
     }();
     // FIXME: figure out if OverscrollClamp is still needed.
@@ -486,13 +488,12 @@ static LayoutRect boxBoundingBoxInContainer(const RenderBoxModelObject& box, con
 
     if (wasFixed) {
         // Undo the scrolling transform applied by RenderView when the box is fixed positioned.
-        boundingBox.moveBy(-box.frame().view()->scrollPositionRespectingCustomFixedPosition());
+        boundingBox.moveBy(-protect(box.frame().view())->scrollPositionRespectingCustomFixedPosition());
     }
 
-    if (box.containingBlock() == container.containingBlock()) {
-        // Account for 'position: relative' inline containing blocks by shifting back down into them.
-        if (CheckedPtr ancestorInline = dynamicDowncast<RenderInline>(&container))
-            boundingBox.moveBy(-ancestorInline->firstInlineBoxTopLeft()); // FIXME: Handle RTL.
+    if (container.isInlineBox()) {
+        // Mapping into an inline box ends up in the coordinate space of its containing block, so shift back down into the inline box.
+        boundingBox.moveBy(-downcast<RenderBoxModelObject>(container).firstFragmentBorderBoxRect().location()); // FIXME: Handle RTL.
     }
 
     if (auto ancestorBox = dynamicDowncast<RenderBox>(container)) // Zero out containing block scroll position.
@@ -525,16 +526,18 @@ static LayoutRect boundingRectForFragmentedAnchor(const RenderBoxModelObject& an
     // Compute the bounding box of the fragments.
     // Location is relative to the fragmented flow.
     CheckedPtr anchorRenderBox = dynamicDowncast<RenderBox>(&anchorBox);
-    if (!anchorRenderBox)
-        anchorRenderBox = anchorBox.containingBlock();
+    if (!anchorRenderBox) {
+        // An inline box anchor is in the coordinate space of its block container.
+        anchorRenderBox = LayoutIntegration::LineLayout::blockContainer(anchorBox);
+    }
 
     LayoutPoint offsetRelativeToFragmentedFlow = fragmentedFlow.mapFromLocalToFragmentedFlow(anchorRenderBox.get(), { }).location();
     auto unfragmentedBorderBox = anchorBox.borderBoundingBox();
     unfragmentedBorderBox.moveBy(offsetRelativeToFragmentedFlow);
-    fragmentedFlow.flipForWritingMode(unfragmentedBorderBox); // Convert to RenderLayer coords.
+    fragmentedFlow.blockStartRelativeToPhysical(unfragmentedBorderBox); // Convert to RenderLayer coords.
 
     auto fragmentsBoundingBox = fragmentedFlow.fragmentsBoundingBox(unfragmentedBorderBox);
-    fragmentedFlow.flipForWritingMode(fragmentsBoundingBox); // Convert to RenderBox coords.
+    fragmentedFlow.physicalToBlockStartRelative(fragmentsBoundingBox); // Convert to RenderBox coords.
 
     // Now convert to physical coordinates (top/left origin) and walk up.
     // RenderFragmentedFlow doesn't have a usable frame rect, so use its container's content rect.
@@ -599,24 +602,24 @@ LayoutRect AnchorPositionEvaluator::computeAnchorRectRelativeToContainingBlock(C
     return anchorBox;
 }
 
-static bool inline NODELETE isInsetPropertyContainerStartSide(CSSPropertyID insetPropertyID, PositionedLayoutConstraints& constraints)
+NODELETE static bool inline isInsetPropertyContainerStartSide(CSSPropertyID insetPropertyID, PositionedLayoutConstraints& constraints)
 {
     switch (insetPropertyID) {
-    case CSSPropertyLeft:
+    case CSSPropertyID::Left:
         return constraints.containingWritingMode().isAnyLeftToRight();
-    case CSSPropertyRight:
+    case CSSPropertyID::Right:
         return !constraints.containingWritingMode().isAnyLeftToRight();
-    case CSSPropertyTop:
+    case CSSPropertyID::Top:
         return constraints.containingWritingMode().isAnyTopToBottom();
-    case CSSPropertyBottom:
+    case CSSPropertyID::Bottom:
         return !constraints.containingWritingMode().isAnyTopToBottom();
-    case CSSPropertyInsetInlineStart:
+    case CSSPropertyID::InsetInlineStart:
         return !constraints.selfWritingMode().isInlineOpposing(constraints.containingWritingMode());
-    case CSSPropertyInsetInlineEnd:
+    case CSSPropertyID::InsetInlineEnd:
         return constraints.selfWritingMode().isInlineOpposing(constraints.containingWritingMode());
-    case CSSPropertyInsetBlockStart:
+    case CSSPropertyID::InsetBlockStart:
         return !constraints.selfWritingMode().isBlockOpposing(constraints.containingWritingMode());
-    case CSSPropertyInsetBlockEnd:
+    case CSSPropertyID::InsetBlockEnd:
         return constraints.selfWritingMode().isBlockOpposing(constraints.containingWritingMode());
     default:
         ASSERT_NOT_REACHED();
@@ -624,30 +627,30 @@ static bool inline NODELETE isInsetPropertyContainerStartSide(CSSPropertyID inse
     }
 }
 
-static CSSPropertyID NODELETE getOppositeInset(CSSPropertyID propertyID)
+NODELETE static CSSPropertyID getOppositeInset(CSSPropertyID propertyID)
 {
     switch (propertyID) {
-    case CSSPropertyLeft:
-        return CSSPropertyRight;
-    case CSSPropertyRight:
-        return CSSPropertyLeft;
-    case CSSPropertyTop:
-        return CSSPropertyBottom;
-    case CSSPropertyBottom:
-        return CSSPropertyTop;
+    case CSSPropertyID::Left:
+        return CSSPropertyID::Right;
+    case CSSPropertyID::Right:
+        return CSSPropertyID::Left;
+    case CSSPropertyID::Top:
+        return CSSPropertyID::Bottom;
+    case CSSPropertyID::Bottom:
+        return CSSPropertyID::Top;
 
-    case CSSPropertyInsetInlineStart:
-        return CSSPropertyInsetInlineEnd;
-    case CSSPropertyInsetInlineEnd:
-        return CSSPropertyInsetInlineStart;
-    case CSSPropertyInsetBlockStart:
-        return CSSPropertyInsetBlockEnd;
-    case CSSPropertyInsetBlockEnd:
-        return CSSPropertyInsetBlockStart;
+    case CSSPropertyID::InsetInlineStart:
+        return CSSPropertyID::InsetInlineEnd;
+    case CSSPropertyID::InsetInlineEnd:
+        return CSSPropertyID::InsetInlineStart;
+    case CSSPropertyID::InsetBlockStart:
+        return CSSPropertyID::InsetBlockEnd;
+    case CSSPropertyID::InsetBlockEnd:
+        return CSSPropertyID::InsetBlockStart;
 
     default:
         ASSERT_NOT_REACHED();
-        return CSSPropertyInsetBlockStart;
+        return CSSPropertyID::InsetBlockStart;
     }
 }
 
@@ -683,31 +686,31 @@ static std::pair<CSSPropertyID, bool> applyTryTacticsToInset(CSSPropertyID prope
         case PositionTryFallback::Tactic::FlipStart:
             propertyID = [&] {
                 switch (propertyID) {
-                case CSSPropertyInsetInlineStart:
-                    return CSSPropertyInsetBlockStart;
-                case CSSPropertyInsetInlineEnd:
-                    return CSSPropertyInsetBlockEnd;
-                case CSSPropertyInsetBlockStart:
-                    return CSSPropertyInsetInlineStart;
-                case CSSPropertyInsetBlockEnd:
-                    return CSSPropertyInsetInlineEnd;
+                case CSSPropertyID::InsetInlineStart:
+                    return CSSPropertyID::InsetBlockStart;
+                case CSSPropertyID::InsetInlineEnd:
+                    return CSSPropertyID::InsetBlockEnd;
+                case CSSPropertyID::InsetBlockStart:
+                    return CSSPropertyID::InsetInlineStart;
+                case CSSPropertyID::InsetBlockEnd:
+                    return CSSPropertyID::InsetInlineEnd;
 
-                case CSSPropertyLeft:
+                case CSSPropertyID::Left:
                     return writingMode.isAnyLeftToRight() == writingMode.isAnyTopToBottom()
-                        ? CSSPropertyTop : CSSPropertyBottom;
-                case CSSPropertyRight:
+                        ? CSSPropertyID::Top : CSSPropertyID::Bottom;
+                case CSSPropertyID::Right:
                     return writingMode.isAnyLeftToRight() == writingMode.isAnyTopToBottom()
-                        ? CSSPropertyBottom : CSSPropertyTop;
-                case CSSPropertyTop:
+                        ? CSSPropertyID::Bottom : CSSPropertyID::Top;
+                case CSSPropertyID::Top:
                     return writingMode.isAnyLeftToRight() == writingMode.isAnyTopToBottom()
-                        ? CSSPropertyLeft : CSSPropertyRight;
-                case CSSPropertyBottom:
+                        ? CSSPropertyID::Left : CSSPropertyID::Right;
+                case CSSPropertyID::Bottom:
                     return writingMode.isAnyLeftToRight() == writingMode.isAnyTopToBottom()
-                        ? CSSPropertyRight : CSSPropertyLeft;
+                        ? CSSPropertyID::Right : CSSPropertyID::Left;
 
                 default:
                     ASSERT_NOT_REACHED();
-                    return CSSPropertyInsetBlockStart;
+                    return CSSPropertyID::InsetBlockStart;
                 }
             }();
             break;
@@ -734,29 +737,29 @@ static LayoutUnit computeInsetValue(CSSPropertyID insetPropertyID, CheckedRef<co
         if (std::holds_alternative<CSSValueID>(anchorSide)) {
             auto anchorSideID = std::get<CSSValueID>(anchorSide);
             switch (anchorSideID) {
-            case CSSValueCenter:
+            case CSSValueID::Center:
                 return 0.5;
-            case CSSValueStart:
+            case CSSValueID::Start:
                 return 0;
-            case CSSValueEnd:
+            case CSSValueID::End:
                 return 1;
-            case CSSValueSelfStart:
+            case CSSValueID::SelfStart:
                 return constraints.isOpposing() ? 1 : 0;
-            case CSSValueSelfEnd:
+            case CSSValueID::SelfEnd:
                 return constraints.isOpposing() ? 0 : 1;
 
-            case CSSValueTop:
+            case CSSValueID::Top:
                 return constraints.containingWritingMode().isAnyTopToBottom() ? 0 : 1;
-            case CSSValueBottom:
+            case CSSValueID::Bottom:
                 return constraints.containingWritingMode().isAnyTopToBottom() ? 1 : 0;
-            case CSSValueLeft:
+            case CSSValueID::Left:
                 return constraints.containingWritingMode().isAnyLeftToRight() ? 0 : 1;
-            case CSSValueRight:
+            case CSSValueID::Right:
                 return constraints.containingWritingMode().isAnyLeftToRight() ? 1 : 0;
 
-            case CSSValueInside:
+            case CSSValueID::Inside:
                 return isInsetPropertyContainerStartSide(insetPropertyID, constraints) != isFlipped ? 0 : 1;
-            case CSSValueOutside:
+            case CSSValueID::Outside:
                 return isInsetPropertyContainerStartSide(insetPropertyID, constraints) != isFlipped ? 1 : 0;
 
             default:
@@ -820,7 +823,7 @@ CheckedPtr<RenderBoxModelObject> AnchorPositionEvaluator::findAnchorForAnchorFun
     if (!scopedAnchorName)
         return { };
 
-    auto resolvedAnchorName = ResolvedScopedName::createFromScopedName(protect(styleable.element), *scopedAnchorName);
+    auto resolvedAnchorName = ResolvedScopedName::createFromScopedName(styleable.element, *scopedAnchorName);
 
     // Collect anchor names that this element refers to in anchor() or anchor-size()
     bool isNewAnchorName = anchorPositionedState.anchorNames.add(resolvedAnchorName).isNewEntry;
@@ -913,43 +916,43 @@ std::optional<double> AnchorPositionEvaluator::evaluate(BuilderState& builderSta
 
 // Returns the default anchor size dimension to use when it is not specified in
 // anchor-size(). This matches the axis of the property that anchor-size() is used in.
-static AnchorSizeDimension NODELETE defaultDimensionForPropertyID(CSSPropertyID propertyID)
+NODELETE static AnchorSizeDimension defaultDimensionForPropertyID(CSSPropertyID propertyID)
 {
     switch (propertyID) {
-    case CSSPropertyWidth:
-    case CSSPropertyMinWidth:
-    case CSSPropertyMaxWidth:
-    case CSSPropertyLeft:
-    case CSSPropertyRight:
-    case CSSPropertyMarginLeft:
-    case CSSPropertyMarginRight:
+    case CSSPropertyID::Width:
+    case CSSPropertyID::MinWidth:
+    case CSSPropertyID::MaxWidth:
+    case CSSPropertyID::Left:
+    case CSSPropertyID::Right:
+    case CSSPropertyID::MarginLeft:
+    case CSSPropertyID::MarginRight:
         return AnchorSizeDimension::Width;
 
-    case CSSPropertyHeight:
-    case CSSPropertyMinHeight:
-    case CSSPropertyMaxHeight:
-    case CSSPropertyTop:
-    case CSSPropertyBottom:
-    case CSSPropertyMarginTop:
-    case CSSPropertyMarginBottom:
+    case CSSPropertyID::Height:
+    case CSSPropertyID::MinHeight:
+    case CSSPropertyID::MaxHeight:
+    case CSSPropertyID::Top:
+    case CSSPropertyID::Bottom:
+    case CSSPropertyID::MarginTop:
+    case CSSPropertyID::MarginBottom:
         return AnchorSizeDimension::Height;
 
-    case CSSPropertyBlockSize:
-    case CSSPropertyMinBlockSize:
-    case CSSPropertyMaxBlockSize:
-    case CSSPropertyInsetBlockStart:
-    case CSSPropertyInsetBlockEnd:
-    case CSSPropertyMarginBlockStart:
-    case CSSPropertyMarginBlockEnd:
+    case CSSPropertyID::BlockSize:
+    case CSSPropertyID::MinBlockSize:
+    case CSSPropertyID::MaxBlockSize:
+    case CSSPropertyID::InsetBlockStart:
+    case CSSPropertyID::InsetBlockEnd:
+    case CSSPropertyID::MarginBlockStart:
+    case CSSPropertyID::MarginBlockEnd:
         return AnchorSizeDimension::Block;
 
-    case CSSPropertyInlineSize:
-    case CSSPropertyMinInlineSize:
-    case CSSPropertyMaxInlineSize:
-    case CSSPropertyInsetInlineStart:
-    case CSSPropertyInsetInlineEnd:
-    case CSSPropertyMarginInlineStart:
-    case CSSPropertyMarginInlineEnd:
+    case CSSPropertyID::InlineSize:
+    case CSSPropertyID::MinInlineSize:
+    case CSSPropertyID::MaxInlineSize:
+    case CSSPropertyID::InsetInlineStart:
+    case CSSPropertyID::InsetInlineEnd:
+    case CSSPropertyID::MarginInlineStart:
+    case CSSPropertyID::MarginInlineEnd:
         return AnchorSizeDimension::Inline;
 
     default:
@@ -959,7 +962,7 @@ static AnchorSizeDimension NODELETE defaultDimensionForPropertyID(CSSPropertyID 
 }
 
 // Convert anchor size dimension to the physical dimension (width or height).
-static BoxAxis NODELETE anchorSizeDimensionToPhysicalDimension(AnchorSizeDimension dimension, const Style::ComputedStyle& style, const Style::ComputedStyle& containerStyle)
+NODELETE static BoxAxis anchorSizeDimensionToPhysicalDimension(AnchorSizeDimension dimension, const Style::ComputedStyle& style, const Style::ComputedStyle& containerStyle)
 {
     switch (dimension) {
     case AnchorSizeDimension::Width:
@@ -1055,7 +1058,7 @@ std::optional<double> AnchorPositionEvaluator::evaluateSize(BuilderState& builde
 static const RenderElement* penultimateContainingBlockChainElement(const RenderElement& descendant, const RenderElement& ancestor)
 {
     auto* currentElement = &descendant;
-    for (auto* nextElement = currentElement->container(); nextElement; nextElement = nextElement->container()) {
+    for (CheckedPtr nextElement = currentElement->container(); nextElement; nextElement = nextElement->container()) {
         if (nextElement == &ancestor)
             return currentElement;
         currentElement = nextElement;
@@ -1083,7 +1086,7 @@ static CheckedPtr<const Element> anchorScopeForAnchorName(const RenderElement& r
         if (Style::NameScope::Type::None == currentAncestorAnchorScope.type)
             continue;
 
-        auto styleScope = Scope::forOrdinal(*currentAncestor, currentAncestorAnchorScope.scopeOrdinal);
+        CheckedPtr styleScope = Scope::forOrdinal(*currentAncestor, currentAncestorAnchorScope.scopeOrdinal);
         ASSERT(styleScope);
         if (anchorName.scopeIdentifier() != styleScope->identifier())
             continue;
@@ -1115,8 +1118,8 @@ static TopLayerStatus computeTopLayerStatus(const RenderElement& anchored, const
         return nullptr;
     };
 
-    auto* anchoredRoot = topLayerRoot(anchored);
-    auto* anchorRoot = topLayerRoot(anchor);
+    CheckedPtr anchoredRoot = topLayerRoot(anchored);
+    CheckedPtr anchorRoot = topLayerRoot(anchor);
     if (anchoredRoot == anchorRoot)
         return TopLayerStatus::Same;
     if (!anchoredRoot)
@@ -1169,7 +1172,7 @@ static bool isAcceptableAnchorElement(const RenderBoxModelObject& anchorRenderer
         CheckedPtr containingBlock = anchorPositionedRenderer->container();
         ASSERT(containingBlock);
 
-        auto* penultimateElement = penultimateContainingBlockChainElement(anchorRenderer, *containingBlock);
+        CheckedPtr penultimateElement = penultimateContainingBlockChainElement(anchorRenderer, *containingBlock);
         if (!penultimateElement)
             return false;
 
@@ -1191,11 +1194,11 @@ static RefPtr<Element> findImplicitAnchor(const Styleable& anchorPositioned)
         // "The implicit anchor element of a pseudo-element is its originating element, unless otherwise specified."
         // https://drafts.csswg.org/css-anchor-position-1/#implicit
         if (anchorPositioned.pseudoElementIdentifier)
-            return anchorPositioned.element;
+            return anchorPositioned.element.ptr();
 
         // https://html.spec.whatwg.org/multipage/popover.html#the-popover-attribute
         // 24. Set element's implicit anchor element to invoker.
-        if (auto popoverData = anchorPositioned.element.popoverData())
+        if (auto popoverData = anchorPositioned.element->popoverData())
             return popoverData->invoker();
 
         return nullptr;
@@ -1220,7 +1223,7 @@ static RefPtr<Element> findLastAcceptableAnchorWithName(ResolvedScopedName ancho
     const auto& anchors = anchorsForAnchorName.get(anchorName);
 
     for (auto& anchor : anchors | std::views::reverse) {
-        if (isAcceptableAnchorElement(anchor.get(), anchorPositioned, anchorName))
+        if (isAcceptableAnchorElement(protect(anchor.get()), anchorPositioned, anchorName))
             return anchor->element();
     }
 
@@ -1235,16 +1238,16 @@ static AnchorsForAnchorName collectAnchorsForAnchorName(const Document& document
     AnchorsForAnchorName anchorsForAnchorName;
 
     auto& anchors = document.renderView()->anchors();
-    for (auto& anchorRenderer : anchors) {
-        CheckedPtr anchorElement = anchorRenderer.element();
+    for (CheckedRef anchorRenderer : anchors) {
+        CheckedPtr anchorElement = anchorRenderer->element();
         ASSERT(anchorElement);
 
-        for (auto& scopedName : anchorRenderer.style().anchorNames()) {
+        for (auto& scopedName : anchorRenderer->style().anchorNames()) {
             auto resolvedScopedName = ResolvedScopedName::createFromScopedName(*anchorElement, scopedName);
 
             anchorsForAnchorName.ensure(resolvedScopedName, [&] {
                 return AnchorsForAnchorName::MappedType { };
-            }).iterator->value.append(anchorRenderer);
+            }).iterator->value.append(anchorRenderer.get());
         }
     }
 
@@ -1310,7 +1313,7 @@ void AnchorPositionEvaluator::updateAnchorPositioningStatesAfterInterleavedLayou
                     });
                 }
 
-                anchorPositionedToAnchorMap.set(*anchorPositioned, AnchorPositionedToAnchorEntry {
+                anchorPositionedToAnchorMap.set(renderer, AnchorPositionedToAnchorEntry {
                     .anchors = WTF::move(anchors)
                 });
             }
@@ -1354,7 +1357,7 @@ void AnchorPositionEvaluator::updateAnchorPositioningStatesAfterInterleavedLayou
         if (!anchorPositionedRenderer)
             continue;
 
-        auto it = anchorPositionedToAnchorMap.find(*anchorPositioned);
+        auto it = anchorPositionedToAnchorMap.find(*anchorPositionedRenderer);
         if (it == anchorPositionedToAnchorMap.end())
             continue;
         auto& anchorPositionedToAnchorEntry = it->value;
@@ -1425,8 +1428,8 @@ auto AnchorPositionEvaluator::makeAnchorPositionedForAnchorMap(AnchorPositionedT
 {
     AnchorToAnchorPositionedMap map;
 
-    for (auto& [weakStyleable, anchors] : toAnchorMap) {
-        auto styleable = weakStyleable.styleable();
+    for (auto [anchorPositionedRenderer, anchors] : toAnchorMap) {
+        auto styleable = Styleable::fromRenderer(protect(anchorPositionedRenderer));
         if (!styleable)
             continue;
 
@@ -1435,13 +1438,13 @@ auto AnchorPositionEvaluator::makeAnchorPositionedForAnchorMap(AnchorPositionedT
                 continue;
 
             // FIXME: change AnchorToAnchorPositionedMap to use Styleable instead.
-            RefPtr element = &styleable->element;
+            RefPtr element = styleable->element.ptr();
             if (styleable->pseudoElementIdentifier)
                 element = element->pseudoElementIfExists(*styleable->pseudoElementIdentifier);
             if (!element)
                 continue;
 
-            map.ensure(*anchor.renderer, [&] {
+            map.ensure(*protect(anchor.renderer), [&] {
                 return Vector<Ref<Element>> { };
             }).iterator->value.append(*element);
         }
@@ -1473,33 +1476,33 @@ bool AnchorPositionEvaluator::isLayoutTimeAnchorPositioned(const Style::Computed
     return style.justifySelf().isAnchorCenter() || style.alignSelf().isAnchorCenter();
 }
 
-static CSSPropertyID NODELETE flipHorizontal(CSSPropertyID propertyID)
+NODELETE static CSSPropertyID flipHorizontal(CSSPropertyID propertyID)
 {
     switch (propertyID) {
-    case CSSPropertyLeft:
-        return CSSPropertyRight;
-    case CSSPropertyRight:
-        return CSSPropertyLeft;
-    case CSSPropertyMarginLeft:
-        return CSSPropertyMarginRight;
-    case CSSPropertyMarginRight:
-        return CSSPropertyMarginLeft;
+    case CSSPropertyID::Left:
+        return CSSPropertyID::Right;
+    case CSSPropertyID::Right:
+        return CSSPropertyID::Left;
+    case CSSPropertyID::MarginLeft:
+        return CSSPropertyID::MarginRight;
+    case CSSPropertyID::MarginRight:
+        return CSSPropertyID::MarginLeft;
     default:
         return propertyID;
     }
 }
 
-static CSSPropertyID NODELETE flipVertical(CSSPropertyID propertyID)
+NODELETE static CSSPropertyID flipVertical(CSSPropertyID propertyID)
 {
     switch (propertyID) {
-    case CSSPropertyTop:
-        return CSSPropertyBottom;
-    case CSSPropertyBottom:
-        return CSSPropertyTop;
-    case CSSPropertyMarginTop:
-        return CSSPropertyMarginBottom;
-    case CSSPropertyMarginBottom:
-        return CSSPropertyMarginTop;
+    case CSSPropertyID::Top:
+        return CSSPropertyID::Bottom;
+    case CSSPropertyID::Bottom:
+        return CSSPropertyID::Top;
+    case CSSPropertyID::MarginTop:
+        return CSSPropertyID::MarginBottom;
+    case CSSPropertyID::MarginBottom:
+        return CSSPropertyID::MarginTop;
     default:
         return propertyID;
     }
@@ -1511,38 +1514,38 @@ static CSSPropertyID flipStart(CSSPropertyID propertyID, WritingMode writingMode
 
     auto flippedLogical = [&] {
         switch (logicalProperty) {
-        case CSSPropertyInsetBlockStart:
-            return CSSPropertyInsetInlineStart;
-        case CSSPropertyInsetBlockEnd:
-            return CSSPropertyInsetInlineEnd;
-        case CSSPropertyBlockSize:
-            return CSSPropertyInlineSize;
-        case CSSPropertyMinBlockSize:
-            return CSSPropertyMinInlineSize;
-        case CSSPropertyMaxBlockSize:
-            return CSSPropertyMaxInlineSize;
-        case CSSPropertyInsetInlineStart:
-            return CSSPropertyInsetBlockStart;
-        case CSSPropertyInsetInlineEnd:
-            return CSSPropertyInsetBlockEnd;
-        case CSSPropertyInlineSize:
-            return CSSPropertyBlockSize;
-        case CSSPropertyMinInlineSize:
-            return CSSPropertyMinBlockSize;
-        case CSSPropertyMaxInlineSize:
-            return CSSPropertyMaxBlockSize;
-        case CSSPropertyMarginBlockStart:
-            return CSSPropertyMarginInlineStart;
-        case CSSPropertyMarginBlockEnd:
-            return CSSPropertyMarginInlineEnd;
-        case CSSPropertyMarginInlineStart:
-            return CSSPropertyMarginBlockStart;
-        case CSSPropertyMarginInlineEnd:
-            return CSSPropertyMarginBlockEnd;
-        case CSSPropertyAlignSelf:
-            return CSSPropertyJustifySelf;
-        case CSSPropertyJustifySelf:
-            return CSSPropertyAlignSelf;
+        case CSSPropertyID::InsetBlockStart:
+            return CSSPropertyID::InsetInlineStart;
+        case CSSPropertyID::InsetBlockEnd:
+            return CSSPropertyID::InsetInlineEnd;
+        case CSSPropertyID::BlockSize:
+            return CSSPropertyID::InlineSize;
+        case CSSPropertyID::MinBlockSize:
+            return CSSPropertyID::MinInlineSize;
+        case CSSPropertyID::MaxBlockSize:
+            return CSSPropertyID::MaxInlineSize;
+        case CSSPropertyID::InsetInlineStart:
+            return CSSPropertyID::InsetBlockStart;
+        case CSSPropertyID::InsetInlineEnd:
+            return CSSPropertyID::InsetBlockEnd;
+        case CSSPropertyID::InlineSize:
+            return CSSPropertyID::BlockSize;
+        case CSSPropertyID::MinInlineSize:
+            return CSSPropertyID::MinBlockSize;
+        case CSSPropertyID::MaxInlineSize:
+            return CSSPropertyID::MaxBlockSize;
+        case CSSPropertyID::MarginBlockStart:
+            return CSSPropertyID::MarginInlineStart;
+        case CSSPropertyID::MarginBlockEnd:
+            return CSSPropertyID::MarginInlineEnd;
+        case CSSPropertyID::MarginInlineStart:
+            return CSSPropertyID::MarginBlockStart;
+        case CSSPropertyID::MarginInlineEnd:
+            return CSSPropertyID::MarginBlockEnd;
+        case CSSPropertyID::AlignSelf:
+            return CSSPropertyID::JustifySelf;
+        case CSSPropertyID::JustifySelf:
+            return CSSPropertyID::AlignSelf;
         default:
             return propertyID;
         }
@@ -1580,28 +1583,28 @@ CSSValueID AnchorPositionEvaluator::resolvePositionTryFallbackValueForSelfPositi
 {
     // Implements the bullet starting "For the self-alignment properties" from step 4 of https://drafts.csswg.org/css-anchor-position-1/#swap-due-to-a-try-tactic.
 
-    ASSERT(propertyID == CSSPropertyAlignSelf || propertyID == CSSPropertyJustifySelf);
+    ASSERT(propertyID == CSSPropertyID::AlignSelf || propertyID == CSSPropertyID::JustifySelf);
 
     auto flipSidedPosition = [](auto position) -> CSSValueID {
         // Swap to the "opposite" position if the current position is "sided".
         // If there is no opposite value, nothing is changed.
         switch (position) {
-        case CSSValueStart:
-            return CSSValueEnd;
-        case CSSValueEnd:
-            return CSSValueStart;
-        case CSSValueSelfStart:
-            return CSSValueSelfEnd;
-        case CSSValueSelfEnd:
-            return CSSValueSelfStart;
-        case CSSValueFlexStart:
-            return CSSValueFlexEnd;
-        case CSSValueFlexEnd:
-            return CSSValueFlexStart;
-        case CSSValueLeft:
-            return CSSValueRight;
-        case CSSValueRight:
-            return CSSValueLeft;
+        case CSSValueID::Start:
+            return CSSValueID::End;
+        case CSSValueID::End:
+            return CSSValueID::Start;
+        case CSSValueID::SelfStart:
+            return CSSValueID::SelfEnd;
+        case CSSValueID::SelfEnd:
+            return CSSValueID::SelfStart;
+        case CSSValueID::FlexStart:
+            return CSSValueID::FlexEnd;
+        case CSSValueID::FlexEnd:
+            return CSSValueID::FlexStart;
+        case CSSValueID::Left:
+            return CSSValueID::Right;
+        case CSSValueID::Right:
+            return CSSValueID::Left;
         default:
             return position;
         }
@@ -1614,10 +1617,10 @@ CSSValueID AnchorPositionEvaluator::resolvePositionTryFallbackValueForSelfPositi
         // So if we're resolving `justify-self` (which later gets swapped with `align-self`),
         // and the position is `left`/`right`, resolve it to `self-start`/`self-end`.
         switch (position) {
-        case CSSValueLeft:
-            return writingMode.bidiDirection() == TextDirection::LTR ? CSSValueSelfStart : CSSValueSelfEnd;
-        case CSSValueRight:
-            return writingMode.bidiDirection() == TextDirection::LTR ? CSSValueSelfEnd : CSSValueSelfStart;
+        case CSSValueID::Left:
+            return writingMode.bidiDirection() == TextDirection::LTR ? CSSValueID::SelfStart : CSSValueID::SelfEnd;
+        case CSSValueID::Right:
+            return writingMode.bidiDirection() == TextDirection::LTR ? CSSValueID::SelfEnd : CSSValueID::SelfStart;
         default:
             return position;
         }
@@ -1626,23 +1629,23 @@ CSSValueID AnchorPositionEvaluator::resolvePositionTryFallbackValueForSelfPositi
     for (auto tactic : fallback.tactics) {
         switch (tactic) {
         case PositionTryFallback::Tactic::FlipBlock:
-            if (propertyID == CSSPropertyAlignSelf)
+            if (propertyID == CSSPropertyID::AlignSelf)
                 position = flipSidedPosition(position);
             break;
         case PositionTryFallback::Tactic::FlipInline:
-            if (propertyID == CSSPropertyJustifySelf)
+            if (propertyID == CSSPropertyID::JustifySelf)
                 position = flipSidedPosition(position);
             break;
         case PositionTryFallback::Tactic::FlipX:
-            if (propertyID == (writingMode.isHorizontal() ? CSSPropertyJustifySelf : CSSPropertyAlignSelf))
+            if (propertyID == (writingMode.isHorizontal() ? CSSPropertyID::JustifySelf : CSSPropertyID::AlignSelf))
                 position = flipSidedPosition(position);
             break;
         case PositionTryFallback::Tactic::FlipY:
-            if (propertyID == (writingMode.isHorizontal() ? CSSPropertyAlignSelf : CSSPropertyJustifySelf))
+            if (propertyID == (writingMode.isHorizontal() ? CSSPropertyID::AlignSelf : CSSPropertyID::JustifySelf))
                 position = flipSidedPosition(position);
             break;
         case PositionTryFallback::Tactic::FlipStart:
-            if (propertyID == CSSPropertyJustifySelf)
+            if (propertyID == CSSPropertyID::JustifySelf)
                 position = flipStart(writingMode, position);
             break;
         }
@@ -1661,8 +1664,8 @@ bool AnchorPositionEvaluator::overflowsInsetModifiedContainingBlock(const Render
     inlineConstraints.computeInsets();
     blockConstraints.computeInsets();
 
-    auto anchorInlineSize = anchoredBox.logicalWidth() + anchoredBox.marginStart() + anchoredBox.marginEnd();
-    auto anchorBlockSize = anchoredBox.logicalHeight() + anchoredBox.marginBefore() + anchoredBox.marginAfter();
+    auto anchorInlineSize = anchoredBox.logicalWidth() + anchoredBox.marginStart(anchoredBox.writingMode()) + anchoredBox.marginEnd(anchoredBox.writingMode());
+    auto anchorBlockSize = anchoredBox.logicalHeight() + anchoredBox.marginBefore(anchoredBox.writingMode()) + anchoredBox.marginAfter(anchoredBox.writingMode());
 
     return inlineConstraints.insetModifiedContainingSize() < anchorInlineSize
         || blockConstraints.insetModifiedContainingSize() < anchorBlockSize;
@@ -1674,7 +1677,7 @@ bool AnchorPositionEvaluator::isDefaultAnchorInvisibleOrClippedByInterveningBoxe
     if (!defaultAnchor)
         return false;
 
-    if (defaultAnchor->style().usedVisibility() == Visibility::Hidden)
+    if (defaultAnchor->usedStyle().scriptObservableVisibility() == UsedVisibility::Hidden)
         return true;
 
     CheckedPtr anchorBox = dynamicDowncast<RenderBox>(*defaultAnchor);
@@ -1683,19 +1686,15 @@ bool AnchorPositionEvaluator::isDefaultAnchorInvisibleOrClippedByInterveningBoxe
     // "An anchor box anchor is clipped by intervening boxes relative to a positioned box abspos relying on it if anchor’s ink overflow
     // rectangle is fully clipped by a box which is an ancestor of anchor but a descendant of abspos’s containing block."
 
-    auto localAnchorRect = [&] {
-        if (anchorBox)
-            return anchorBox->visualOverflowRect();
-        return downcast<RenderInline>(*defaultAnchor).linesVisualOverflowBoundingBox();
-    }();
-    auto* anchoredContainingBlock = anchoredBox.container();
+    auto localAnchorRect = defaultAnchor->visualOverflowRect();
+    CheckedPtr anchoredContainingBlock = anchoredBox.container();
 
     auto anchorRect = defaultAnchor->localToAbsoluteQuad(FloatQuad { localAnchorRect }).boundingBox();
 
-    for (auto* anchorAncestor = defaultAnchor->container(); anchorAncestor && anchorAncestor != anchoredContainingBlock; anchorAncestor = anchorAncestor->container()) {
+    for (CheckedPtr anchorAncestor = defaultAnchor->container(); anchorAncestor && anchorAncestor != anchoredContainingBlock; anchorAncestor = anchorAncestor->container()) {
         if (!anchorAncestor->hasNonVisibleOverflow())
             continue;
-        auto* clipAncestor = dynamicDowncast<RenderBox>(*anchorAncestor);
+        CheckedPtr clipAncestor = dynamicDowncast<RenderBox>(*anchorAncestor);
         if (!clipAncestor)
             continue;
         auto localClipRect = clipAncestor->overflowClipRect({ });
@@ -1778,7 +1777,7 @@ CheckedPtr<RenderBoxModelObject> AnchorPositionEvaluator::defaultAnchorForBox(co
         return nullptr;
 
     auto& anchorPositionedMap = box.document().styleScope().anchorPositionedToAnchorMap();
-    auto it = anchorPositionedMap.find(*styleable);
+    auto it = anchorPositionedMap.find(box);
     if (it == anchorPositionedMap.end())
         return nullptr;
     auto& anchors = it->value;
@@ -1786,11 +1785,11 @@ CheckedPtr<RenderBoxModelObject> AnchorPositionEvaluator::defaultAnchorForBox(co
     if (!anchors.allAnchorsPositioned)
         return nullptr;
 
-    auto anchorName = defaultAnchorName(box.style());
+    auto anchorName = defaultAnchorName(protect(box.style()));
     if (!anchorName)
         return nullptr;
 
-    auto resolvedAnchorName = ResolvedScopedName::createFromScopedName(protect(styleable->element), *anchorName);
+    auto resolvedAnchorName = ResolvedScopedName::createFromScopedName(styleable->element, *anchorName);
 
     for (auto& anchor : anchors.anchors) {
         if (resolvedAnchorName == anchor.name)
@@ -1803,12 +1802,12 @@ HashMap<WeakStyleable, size_t> AnchorPositionEvaluator::recordLastSuccessfulPosi
 {
     HashMap<WeakStyleable, size_t> lastSuccessfulPositionOptionMap;
 
-    for (const auto& positionTryBox : positionTryBoxes) {
+    for (CheckedRef positionTryBox : positionTryBoxes) {
         auto styleable = Styleable::fromRenderer(positionTryBox);
         if (!styleable)
             continue;
 
-        if (auto usedPositionOptionIndex = positionTryBox.style().usedPositionOptionIndex())
+        if (auto usedPositionOptionIndex = positionTryBox->style().usedPositionOptionIndex())
             lastSuccessfulPositionOptionMap.add(*styleable, *usedPositionOptionIndex);
     }
 

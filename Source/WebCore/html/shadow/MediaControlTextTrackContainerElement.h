@@ -47,7 +47,7 @@ class TextTrack;
 class TextTrackCue;
 class VTTCue;
 
-using CueInterval = PODInterval<MediaTime, TextTrackCue*>;
+using CueInterval = PODInterval<MediaTime, CheckedPtr<TextTrackCue>>;
 using CueList = Vector<CueInterval>;
 
 class MediaControlTextTrackContainerElement final
@@ -82,7 +82,7 @@ private:
     explicit MediaControlTextTrackContainerElement(Document&, HTMLMediaElement&);
 
     // Element
-    RenderPtr<RenderElement> createElementRenderer(Style::ComputedStyle&&, const RenderTreePosition&) final;
+    RenderPtr<RenderElement> createElementRenderer(UniqueRef<Style::ComputedStyle>&&, const RenderTreePosition&) final;
 
     // TextTrackRepresentationClient
     RefPtr<NativeImage> createTextTrackRepresentationImage() final;
@@ -95,6 +95,9 @@ private:
     void updateActiveCuesFontSize();
     void updateTextStrokeStyle();
     void processActiveVTTCue(VTTCue&);
+#if PLATFORM(IOS_FAMILY)
+    void updateDisplayedCaptionsForAccessibility(const CueList&);
+#endif
     void updateTextTrackStyle();
 
     void hide();
@@ -109,7 +112,7 @@ private:
     uint64_t logIdentifier() const final;
     WTFLogChannel& logChannel() const final;
     ASCIILiteral logClassName() const final { return "MediaControlTextTrackContainerElement"_s; }
-    mutable RefPtr<Logger> m_logger;
+    const RefPtr<Logger> m_logger;
     mutable uint64_t m_logIdentifier { 0 };
 #endif
 

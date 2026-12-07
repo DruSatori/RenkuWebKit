@@ -33,13 +33,14 @@
 #include <wtf/ReducedResolutionSeconds.h>
 #include <wtf/Seconds.h>
 #include <wtf/URL.h>
+#include <wtf/text/CString.h>
 #include <wtf/text/WTFString.h>
 
 namespace WTF {
 
 static constexpr size_t printBufferSize = 100; // large enough for any integer or floating point value in string format, including trailing null character
 
-static inline bool NODELETE hasFractions(double val)
+NODELETE static inline bool hasFractions(double val)
 {
     static constexpr double s_epsilon = 0.0001;
     int ival = truncateDoubleToInt32(val);
@@ -131,9 +132,21 @@ TextStream& TextStream::operator<<(const AtomString& string)
     return *this;
 }
 
-TextStream& TextStream::operator<<(const CString& string)
+TextStream& TextStream::operator<<(const UTF8CString& string)
 {
-    m_text.append(string);
+    m_text.append(string.span());
+    return *this;
+}
+
+TextStream& TextStream::operator<<(const Latin1CString& string)
+{
+    m_text.append(string.span());
+    return *this;
+}
+
+TextStream& TextStream::operator<<(const ASCIICString& string)
+{
+    m_text.append(string.span());
     return *this;
 }
 

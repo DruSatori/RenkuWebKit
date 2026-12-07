@@ -25,7 +25,7 @@
 
 #pragma once
 
-#include <JavaScriptCore/CommonIdentifiers.h>
+#include <JavaScriptCore/BuiltinNames.h>
 #include <JavaScriptCore/GenericArgumentsImpl.h>
 #include <JavaScriptCore/JSLexicalEnvironment.h>
 #include <JavaScriptCore/Watchpoint.h>
@@ -74,7 +74,7 @@ public:
         return m_totalLength;
     }
     
-    uint32_t length(JSGlobalObject*) const;
+    uint64_t length(JSGlobalObject*) const;
     
     bool isMappedArgument(uint32_t i) const
     {
@@ -147,7 +147,7 @@ public:
 
     static JSArray* fastSlice(JSGlobalObject*, ScopedArguments*, uint64_t startIndex, uint64_t count);
 
-    JS_EXPORT_PRIVATE bool NODELETE isIteratorProtocolFastAndNonObservable();
+    NODELETE JS_EXPORT_PRIVATE bool isIteratorProtocolFastAndNonObservable();
 
     DECLARE_INFO;
     

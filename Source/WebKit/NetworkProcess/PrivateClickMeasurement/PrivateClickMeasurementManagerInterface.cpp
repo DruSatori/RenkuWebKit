@@ -74,9 +74,13 @@ FUNCTION(setDebugModeIsEnabled)
 ARGUMENTS(bool)
 END
 
+FUNCTION(setPrivateRelayEnforcementIsEnabled)
+ARGUMENTS(bool)
+END
+
 FUNCTION(toStringForTesting)
 ARGUMENTS()
-REPLY(String)
+REPLY(String&&)
 END
 
 FUNCTION(setOverrideTimerForTesting)
@@ -151,7 +155,7 @@ static PCM::EncodedMessage encodeReplyImpl(T&& payload)
     return encoder.takeBuffer();
 }
 
-PCM::EncodedMessage toStringForTesting::encodeReply(String reply)
+PCM::EncodedMessage toStringForTesting::encodeReply(String&& reply)
 {
     return encodeReplyImpl(WTF::move(reply));
 }
@@ -169,6 +173,7 @@ bool messageTypeSendsReply(MessageType messageType)
     case MessageType::HandleAttribution:
     case MessageType::MigratePrivateClickMeasurementFromLegacyStorage:
     case MessageType::SetDebugModeIsEnabled:
+    case MessageType::SetPrivateRelayEnforcementIsEnabled:
     case MessageType::SetOverrideTimerForTesting:
     case MessageType::SetTokenPublicKeyURLForTesting:
     case MessageType::SetTokenSignatureURLForTesting:
@@ -192,7 +197,7 @@ bool messageTypeSendsReply(MessageType messageType)
     return false;
 }
 
-static RefPtr<PrivateClickMeasurementManager>& NODELETE managerPointer()
+NODELETE static RefPtr<PrivateClickMeasurementManager>& managerPointer()
 {
     static NeverDestroyed<RefPtr<PrivateClickMeasurementManager>> manager;
     return manager.get();
@@ -204,7 +209,7 @@ void initializePCMStorageInDirectory(const String& storageDirectory, const Strin
     managerPointer() = PrivateClickMeasurementManager::create(makeUniqueRef<PCM::DaemonClient>(), storageDirectory, std::make_pair(applicationBundleIdentifier, secondaryApplicationBundleIdentifier));
 }
 
-static PrivateClickMeasurementManager& NODELETE daemonManagerSingleton()
+NODELETE static PrivateClickMeasurementManager& daemonManagerSingleton()
 {
     ASSERT(managerPointer());
     return *managerPointer();
@@ -243,6 +248,26 @@ static void handlePCMMessageSetDebugModeIsEnabled(const Daemon::Connection& conn
 #endif
 }
 
+static void handlePCMMessageSetPrivateRelayEnforcementIsEnabled(const Daemon::Connection& connection, std::span<const uint8_t> encodedMessage)
+{
+#if PLATFORM(COCOA)
+    Daemon::Decoder decoder(encodedMessage);
+    std::optional<bool> enabled;
+    decoder >> enabled;
+    if (!enabled) [[unlikely]]
+        return;
+
+    auto& connectionSet = DaemonConnectionSet::singleton();
+    bool privateRelayEnforcementWasEnabled = connectionSet.privateRelayEnforcementEnabled();
+    connectionSet.setConnectedNetworkProcessHasPrivateRelayEnforcementEnabled(connection, *enabled);
+    if (privateRelayEnforcementWasEnabled != connectionSet.privateRelayEnforcementEnabled())
+        daemonManagerSingleton().setPrivateRelayEnforcementIsEnabled(*enabled);
+#else
+    UNUSED_PARAM(connection);
+    UNUSED_PARAM(encodedMessage);
+#endif
+}
+
 template<typename Info>
 void handlePCMMessageWithReply(std::span<const uint8_t> encodedMessage, CompletionHandler<void(PCM::EncodedMessage&&)>&& replySender)
 {
@@ -254,7 +279,7 @@ void handlePCMMessageWithReply(std::span<const uint8_t> encodedMessage, Completi
         return;
 
     typename Info::Reply completionHandler { [replySender = WTF::move(replySender)] (auto&&... args) mutable {
-        replySender(Info::encodeReply(args...));
+        replySender(Info::encodeReply(std::forward<decltype(args)>(args)...));
     }};
 
     IPC::callMemberFunction(&daemonManagerSingleton(), Info::MemberFunction, WTF::move(*arguments), WTF::move(completionHandler));
@@ -283,6 +308,9 @@ void decodeMessageAndSendToManager(const Daemon::Connection& connection, Message
         break;
     case PCM::MessageType::SetDebugModeIsEnabled:
         handlePCMMessageSetDebugModeIsEnabled(connection, encodedMessage);
+        break;
+    case PCM::MessageType::SetPrivateRelayEnforcementIsEnabled:
+        handlePCMMessageSetPrivateRelayEnforcementIsEnabled(connection, encodedMessage);
         break;
     case PCM::MessageType::MigratePrivateClickMeasurementFromLegacyStorage:
         handlePCMMessage<MessageInfo::migratePrivateClickMeasurementFromLegacyStorage>(encodedMessage);

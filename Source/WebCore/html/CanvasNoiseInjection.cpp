@@ -44,7 +44,7 @@ void CanvasNoiseInjection::clearDirtyRect()
     m_postProcessDirtyRect = { };
 }
 
-static inline bool NODELETE isIndexInBounds(int size, int index)
+NODELETE static inline bool isIndexInBounds(int size, int index)
 {
     ASSERT(index <= size);
     return index < size;
@@ -96,7 +96,7 @@ static std::pair<std::array<int, 4>, std::array<int, 4>> boundingNeighbors(int i
     auto bufferSize = bytes.size_bytes();
     auto pixelIndex = index / bytesPerPixel;
     bool isInTopRow = pixelIndex < static_cast<size_t>(size.width());
-    bool isInBottomRow = pixelIndex > static_cast<size_t>((size.height() - 1) * size.width());
+    bool isInBottomRow = pixelIndex >= static_cast<size_t>((size.height() - 1) * size.width());
     bool isInLeftColumn = !(pixelIndex % size.width());
     bool isInRightColumn = (pixelIndex % size.width()) == static_cast<unsigned>(size.width()) - 1;
     bool isInTopLeftCorner = isInTopRow && isInLeftColumn;
@@ -208,7 +208,7 @@ void CanvasNoiseInjection::postProcessDirtyCanvasBuffer(ImageBuffer* imageBuffer
     m_postProcessDirtyRect = { };
 }
 
-static std::pair<int, int> NODELETE lowerAndUpperBound(int component1, int component2, int component3)
+NODELETE static std::pair<int, int> lowerAndUpperBound(int component1, int component2, int component3)
 {
     if (component1 <= component3) {
         if (component1 == component2 || component2 == component3)
@@ -230,7 +230,7 @@ static std::pair<int, int> NODELETE lowerAndUpperBound(int component1, int compo
     return { component2, component2 };
 }
 
-static void NODELETE adjustNeighborColorBounds(std::array<int, 4>& neighborColor1, const std::array<int, 4>& color, std::array<int, 4>& neighborColor2)
+NODELETE static void adjustNeighborColorBounds(std::array<int, 4>& neighborColor1, const std::array<int, 4>& color, std::array<int, 4>& neighborColor2)
 {
     auto [redLowerBound, redUpperBound] = lowerAndUpperBound(neighborColor1[0], color[0], neighborColor2[0]);
     auto [greenLowerBound, greenUpperBound] = lowerAndUpperBound(neighborColor1[1], color[1], neighborColor2[1]);

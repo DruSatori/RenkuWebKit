@@ -28,7 +28,7 @@
 
 #if ENABLE(MEDIA_SOURCE)
 
-#include "DestinationColorSpace.h"
+#include "ColorSpace.h"
 #include "MediaPlayer.h"
 #include "MediaSourcePrivate.h"
 #include "MediaSourcePrivateClient.h"
@@ -86,11 +86,10 @@ MediaPlayer::SupportsType MockMediaPlayerMediaSource::supportsType(const MediaEn
     if (parameters.platformType != PlatformMediaDecodingType::MediaSource)
         return MediaPlayer::SupportsType::IsNotSupported;
 
-    auto containerType = parameters.type.containerType().convertToASCIILowercase();
-    if (containerType.isEmpty() || !mimeTypeCache().contains(containerType))
+    if (!parameters.type || !mimeTypeCache().contains(parameters.type->essence()))
         return MediaPlayer::SupportsType::IsNotSupported;
 
-    auto codecs = parameters.type.parameter(ContentType::codecsParameter());
+    auto codecs = parameters.type->parameter("codecs"_s);
     if (codecs.isEmpty())
         return MediaPlayer::SupportsType::MayBeSupported;
 
@@ -164,6 +163,13 @@ void MockMediaPlayerMediaSource::characteristicsFromMediaSourceChanged()
     assertIsMainThread();
     if (RefPtr player = m_player.get())
         player->characteristicChanged();
+}
+
+void MockMediaPlayerMediaSource::seekableRangesFromMediaSourceChanged()
+{
+    assertIsMainThread();
+    if (RefPtr player = m_player.get())
+        player->seekableTimeRangesChanged();
 }
 
 void MockMediaPlayerMediaSource::setPageIsVisible(bool)
@@ -327,9 +333,9 @@ std::optional<VideoPlaybackQualityMetrics> MockMediaPlayerMediaSource::videoPlay
     return mediaSourcePrivate ? mediaSourcePrivate->videoPlaybackQualityMetrics() : std::nullopt;
 }
 
-DestinationColorSpace MockMediaPlayerMediaSource::colorSpace()
+ColorSpace MockMediaPlayerMediaSource::colorSpace()
 {
-    return DestinationColorSpace::SRGB();
+    return ColorSpace::SRGB();
 }
 
 }

@@ -32,7 +32,6 @@ namespace WebCore {
 
 SkiaRecordingResult::SkiaRecordingResult(sk_sp<SkPicture>&& picture, SkiaRecordingData&& recordingData, const IntRect& recordRect, RenderingMode renderingMode, bool contentsOpaque, float contentsScale)
     : m_picture(WTF::move(picture))
-    , m_imageToFenceMap(WTF::move(recordingData.imageToFenceMap))
     , m_atlasLayouts(WTF::move(recordingData.atlasLayouts))
     , m_imageSetFingerprint(recordingData.imageSetFingerprint)
     , m_recordRect(recordRect)
@@ -47,19 +46,6 @@ SkiaRecordingResult::~SkiaRecordingResult() = default;
 Ref<SkiaRecordingResult> SkiaRecordingResult::create(sk_sp<SkPicture>&& picture, SkiaRecordingData&& recordingData, const IntRect& recordRect, RenderingMode renderingMode, bool contentsOpaque, float contentsScale)
 {
     return adoptRef(*new SkiaRecordingResult(WTF::move(picture), WTF::move(recordingData), recordRect, renderingMode, contentsOpaque, contentsScale));
-}
-
-bool SkiaRecordingResult::hasFences()
-{
-    Locker locker { m_imageToFenceMapLock };
-    return !m_imageToFenceMap.isEmpty();
-}
-
-void SkiaRecordingResult::waitForFenceIfNeeded(const SkImage& image)
-{
-    Locker locker { m_imageToFenceMapLock };
-    if (auto fence = m_imageToFenceMap.get(&image))
-        fence->serverWait();
 }
 
 } // namespace WebCore

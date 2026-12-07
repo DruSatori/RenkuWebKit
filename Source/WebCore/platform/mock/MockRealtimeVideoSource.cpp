@@ -4,28 +4,23 @@
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions
  * are met:
- *
  * 1. Redistributions of source code must retain the above copyright
  *    notice, this list of conditions and the following disclaimer.
  * 2. Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer
- *    in the documentation and/or other materials provided with the
- *    distribution.
- * 3. Neither the name of Google Inc. nor the names of its contributors
- *    may be used to endorse or promote products derived from this
- *    software without specific prior written permission.
+ *    notice, this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
  *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
- * "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
- * LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
- * A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
- * OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
- * SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
- * LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
- * DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
- * THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * THIS SOFTWARE IS PROVIDED BY APPLE INC. AND ITS CONTRIBUTORS ``AS IS''
+ * AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO,
+ * THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
+ * PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL APPLE INC. OR ITS CONTRIBUTORS
+ * BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+ * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+ * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+ * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+ * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+ * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF
+ * THE POSSIBILITY OF SUCH DAMAGE.
  */
 
 #include "config.h"
@@ -80,7 +75,7 @@ CaptureSourceOrError MockRealtimeVideoSource::create(String&& deviceID, AtomStri
 }
 #endif
 
-static ThreadSafeWeakHashSet<MockRealtimeVideoSource>& NODELETE allMockRealtimeVideoSource()
+NODELETE static ThreadSafeWeakHashSet<MockRealtimeVideoSource>& allMockRealtimeVideoSource()
 {
     static NeverDestroyed<ThreadSafeWeakHashSet<MockRealtimeVideoSource>> videoSources;
     return videoSources;
@@ -104,8 +99,8 @@ const FontCascade& MockRealtimeVideoSource::DrawingState::timeFont()
         return *m_timeFont;
 
     auto& description = fontDescription();
-    description.setSpecifiedSize(m_baseFontSize);
     description.setComputedSize(m_baseFontSize);
+    description.setUsedSize(m_baseFontSize);
     m_timeFont = { FontCascadeDescription { description } };
     m_timeFont->update(nullptr);
 
@@ -118,8 +113,8 @@ const FontCascade& MockRealtimeVideoSource::DrawingState::bipBopFont()
         return *m_bipBopFont;
 
     auto& description = fontDescription();
-    description.setSpecifiedSize(m_bipBopFontSize);
     description.setComputedSize(m_bipBopFontSize);
+    description.setUsedSize(m_bipBopFontSize);
     m_bipBopFont = { FontCascadeDescription { description } };
     m_bipBopFont->update(nullptr);
 
@@ -132,8 +127,8 @@ const FontCascade& MockRealtimeVideoSource::DrawingState::statsFont()
         return *m_statsFont;
 
     auto& description = fontDescription();
-    description.setSpecifiedSize(m_statsFontSize);
     description.setComputedSize(m_statsFontSize);
+    description.setUsedSize(m_statsFontSize);
     m_statsFont = { FontCascadeDescription { description } };
     m_statsFont->update(nullptr);
 
@@ -270,7 +265,7 @@ auto MockRealtimeVideoSource::takePhotoInternal(PhotoSettings&&) -> Ref<TakePhot
         return TakePhotoNativePromise::createAndReject("Already taking photo"_s);
 
     {
-        Locker lock { m_imageBufferLock };
+        Locker lock { m_frameGenerationLock };
         invalidateDrawingState();
     }
 
@@ -339,7 +334,7 @@ const RealtimeMediaSourceSettings& MockRealtimeVideoSource::settings()
     if (mockCamera())
         settings.setFacingMode(facingMode());
     else {
-        settings.setDisplaySurface(mockScreen() ? DisplaySurfaceType::Monitor : DisplaySurfaceType::Window);
+        settings.setDisplaySurface(toDisplaySurfaceType(mockDisplayDeviceType()));
         settings.setLogicalSurface(false);
     }
     settings.setDeviceId(hashedId());
@@ -380,8 +375,10 @@ const RealtimeMediaSourceSettings& MockRealtimeVideoSource::settings()
             settings.setTorch(torch());
         }
 
-        if (canBePowerEfficient())
+        if (canBePowerEfficient()) {
+            Locker lock { m_frameGenerationLock };
             settings.setPowerEfficient(m_preset ? m_preset->isEfficient() : false);
+        }
         supportedConstraints.setSupportsPowerEfficient(true);
 
         supportedConstraints.setSupportsBackgroundBlur(true);
@@ -401,15 +398,23 @@ void MockRealtimeVideoSource::applyFrameRateAndZoomWithPreset(double frameRate, 
 {
     UNUSED_PARAM(zoom);
     ASSERT(m_beingConfigured);
-    m_preset = WTF::move(preset);
-    if (m_preset)
-        setIntrinsicSize(m_preset->size());
+    std::optional<IntSize> intrinsicSize;
+    {
+        Locker lock { m_frameGenerationLock };
+        m_preset = WTF::move(preset);
+        if (m_preset)
+            intrinsicSize = m_preset->size();
+    }
+    if (intrinsicSize)
+        setIntrinsicSize(*intrinsicSize);
     if (isProducingData())
         startCaptureTimer(frameRate);
 }
 
 IntSize MockRealtimeVideoSource::captureSize() const
 {
+    assertIsHeld(m_frameGenerationLock);
+
     return m_preset ? m_preset->size() : this->size();
 }
 
@@ -420,7 +425,7 @@ VideoFrameRotation MockRealtimeVideoSource::videoFrameRotation() const
 
 void MockRealtimeVideoSource::invalidateDrawingState()
 {
-    assertIsHeld(m_imageBufferLock);
+    assertIsHeld(m_frameGenerationLock);
 
     m_imageBuffer = nullptr;
     m_drawingState = { };
@@ -428,7 +433,7 @@ void MockRealtimeVideoSource::invalidateDrawingState()
 
 MockRealtimeVideoSource::DrawingState& MockRealtimeVideoSource::drawingState()
 {
-    assertIsHeld(m_imageBufferLock);
+    assertIsHeld(m_frameGenerationLock);
 
     if (!m_drawingState)
         m_drawingState = { DrawingState(captureSize().height() * .08) };
@@ -440,7 +445,7 @@ void MockRealtimeVideoSource::settingsDidChange(OptionSet<RealtimeMediaSourceSet
 {
     m_currentSettings = std::nullopt;
     if (settings.containsAny({ RealtimeMediaSourceSettings::Flag::Width, RealtimeMediaSourceSettings::Flag::Height })) {
-        Locker lock { m_imageBufferLock };
+        Locker lock { m_frameGenerationLock };
         invalidateDrawingState();
     }
 
@@ -479,18 +484,24 @@ void MockRealtimeVideoSource::startProducingData()
 #endif
 
     startCaptureTimer();
+
+    Locker lock { m_frameGenerationLock };
     m_startTime = MonotonicTime::now();
 }
 
 void MockRealtimeVideoSource::stopProducingData()
 {
     stopCaptureTimer();
+
+    Locker lock { m_frameGenerationLock };
     m_elapsedTime += MonotonicTime::now() - m_startTime;
     m_startTime = MonotonicTime::nan();
 }
 
 Seconds MockRealtimeVideoSource::elapsedTime()
 {
+    assertIsHeld(m_frameGenerationLock);
+
     if (m_startTime.isNaN())
         return m_elapsedTime;
 
@@ -581,7 +592,7 @@ void MockRealtimeVideoSource::drawBoxes(GraphicsContext& context)
 
 void MockRealtimeVideoSource::drawText(GraphicsContext& context)
 {
-    assertIsHeld(m_imageBufferLock);
+    assertIsHeld(m_frameGenerationLock);
 
     unsigned milliseconds = lround(elapsedTime().milliseconds());
     unsigned seconds = milliseconds / 1000 % 60;
@@ -595,30 +606,30 @@ void MockRealtimeVideoSource::drawText(GraphicsContext& context)
     context.setFillColor(Color::white);
     context.setTextDrawingMode(TextDrawingMode::Fill);
     auto string = makeString(pad('0', 2, hours), ':', pad('0', 2, minutes), ':', pad('0', 2, seconds), '.', pad('0', 3, milliseconds % 1000));
-    context.drawText(drawingState.timeFont(), TextRun(StringView(string)), timeLocation);
+    context.drawText(drawingState.timeFont(), TextRun { string }, timeLocation);
 
     string = makeString(pad('0', 6, m_frameNumber++));
     timeLocation.move(0, drawingState.baseFontSize());
-    context.drawText(drawingState.timeFont(), TextRun(StringView(string)), timeLocation);
+    context.drawText(drawingState.timeFont(), TextRun { string }, timeLocation);
 
     FloatPoint statsLocation(captureSize.width() * .45, captureSize.height() * .75);
     string = makeString("Requested frame rate: "_s, FormattedNumber::fixedWidth(frameRate(), 1), " fps"_s);
-    context.drawText(drawingState.statsFont(), TextRun(StringView(string)), statsLocation);
+    context.drawText(drawingState.statsFont(), TextRun { string }, statsLocation);
 
     statsLocation.move(0, drawingState.statsFontSize());
     string = makeString("Observed frame rate: "_s, FormattedNumber::fixedWidth(observedFrameRate(), 1), " fps"_s);
-    context.drawText(drawingState.statsFont(), TextRun(StringView(string)), statsLocation);
+    context.drawText(drawingState.statsFont(), TextRun { string }, statsLocation);
 
     auto size = this->size();
     statsLocation.move(0, drawingState.statsFontSize());
     string = makeString("Size: "_s, size.width(), " x "_s, size.height());
-    context.drawText(drawingState.statsFont(), TextRun(StringView(string)), statsLocation);
+    context.drawText(drawingState.statsFont(), TextRun { string }, statsLocation);
 
     String deviceString;
     if (mockCamera()) {
         statsLocation.move(0, drawingState.statsFontSize());
         string = makeString("Preset size: "_s, captureSize.width(), " x "_s, captureSize.height());
-        context.drawText(drawingState.statsFont(), TextRun(StringView(string)), statsLocation);
+        context.drawText(drawingState.statsFont(), TextRun { string }, statsLocation);
 
         ASCIILiteral camera;
         switch (facingMode()) {
@@ -649,31 +660,36 @@ void MockRealtimeVideoSource::drawText(GraphicsContext& context)
         deviceString = "Unknown capture"_s;
 
     statsLocation.move(0, drawingState.statsFontSize());
-    context.drawText(drawingState.statsFont(), TextRun(string), statsLocation);
+    context.drawText(drawingState.statsFont(), TextRun { string }, statsLocation);
 
     FloatPoint bipBopLocation(captureSize.width() * .6, captureSize.height() * .6);
     unsigned frameMod = m_frameNumber % 60;
     if (frameMod <= 15) {
         context.setFillColor(Color::cyan);
         String bip("Bip"_s);
-        context.drawText(drawingState.bipBopFont(), TextRun(StringView(bip)), bipBopLocation);
+        context.drawText(drawingState.bipBopFont(), TextRun { bip }, bipBopLocation);
     } else if (frameMod > 30 && frameMod <= 45) {
         context.setFillColor(Color::yellow);
         String bop("Bop"_s);
-        context.drawText(drawingState.bipBopFont(), TextRun(StringView(bop)), bipBopLocation);
+        context.drawText(drawingState.bipBopFont(), TextRun { bop }, bipBopLocation);
     }
 }
 
 void MockRealtimeVideoSource::delaySamples(Seconds delta)
 {
-    m_delayUntil = MonotonicTime::now() + delta;
+    // generateFrame() reads and clears m_delayUntil on m_runLoop's thread, so set it there too
+    // rather than synchronizing it. The deadline is computed here so it is unaffected by how
+    // long the dispatch takes to run.
+    m_runLoop->dispatch([this, protectedThis = Ref { *this }, delayUntil = MonotonicTime::now() + delta] {
+        m_delayUntil = delayUntil;
+    });
 }
 
 RefPtr<ImageBuffer> MockRealtimeVideoSource::generatePhoto()
 {
-    ASSERT(!isMainThread());
+    assertIsCurrent(m_runLoop.get());
 
-    Locker lock { m_imageBufferLock };
+    Locker lock { m_frameGenerationLock };
     invalidateDrawingState();
     auto currentImage = generateFrameInternal();
     invalidateDrawingState();
@@ -683,7 +699,7 @@ RefPtr<ImageBuffer> MockRealtimeVideoSource::generatePhoto()
 
 RefPtr<ImageBuffer> MockRealtimeVideoSource::generateFrameInternal()
 {
-    assertIsHeld(m_imageBufferLock);
+    assertIsHeld(m_frameGenerationLock);
 
     RefPtr buffer = imageBufferInternal();
     if (!buffer)
@@ -707,7 +723,7 @@ RefPtr<ImageBuffer> MockRealtimeVideoSource::generateFrameInternal()
 
 void MockRealtimeVideoSource::generateFrame()
 {
-    ASSERT(!isMainThread());
+    assertIsCurrent(m_runLoop.get());
 
     if (m_delayUntil) {
         if (m_delayUntil < MonotonicTime::now())
@@ -715,28 +731,28 @@ void MockRealtimeVideoSource::generateFrame()
         m_delayUntil = MonotonicTime();
     }
 
-    Locker lock { m_imageBufferLock };
+    Locker lock { m_frameGenerationLock };
     generateFrameInternal();
 }
 
 ImageBuffer* MockRealtimeVideoSource::imageBuffer()
 {
-    Locker lock { m_imageBufferLock };
+    Locker lock { m_frameGenerationLock };
     return imageBufferInternal();
 }
 
 ImageBuffer* MockRealtimeVideoSource::imageBufferInternal()
 {
-    assertIsHeld(m_imageBufferLock);
+    assertIsHeld(m_frameGenerationLock);
 
     if (m_imageBuffer)
         return m_imageBuffer.get();
 
-    m_imageBuffer = ImageBuffer::create(captureSize(), RenderingMode::Unaccelerated, RenderingPurpose::Unspecified, 1, DestinationColorSpace::SRGB(), PixelFormat::BGRA8);
+    m_imageBuffer = ImageBuffer::create(captureSize(), RenderingMode::Unaccelerated, RenderingPurpose::Unspecified, 1, ColorSpace::SRGB(), PixelFormat::BGRA8);
     if (!m_imageBuffer)
         return nullptr;
 
-    m_imageBuffer->context().setStrokeThickness(1);
+    protect(m_imageBuffer)->context().setStrokeThickness(1);
 
     return m_imageBuffer.get();
 }
@@ -769,7 +785,7 @@ void MockRealtimeVideoSource::orientationChanged(IntDegrees orientation)
     if (m_isUsingRotationAngleForHorizonLevelDisplayChanged)
         return;
 
-    auto deviceOrientation = m_deviceOrientation;
+    auto deviceOrientation = m_deviceOrientation.load();
     switch (orientation) {
     case 0:
         m_deviceOrientation = VideoFrame::Rotation::None;

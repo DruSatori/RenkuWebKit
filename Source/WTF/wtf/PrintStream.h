@@ -56,7 +56,7 @@ inline const char* boolForPrinting(const std::optional<bool>& value)
 class PrintStream {
     WTF_DEPRECATED_MAKE_FAST_ALLOCATED(PrintStream); WTF_MAKE_NONCOPYABLE(PrintStream);
 public:
-    WTF_EXPORT_PRIVATE PrintStream();
+    NODELETE WTF_EXPORT_PRIVATE PrintStream();
     WTF_EXPORT_PRIVATE virtual ~PrintStream();
 
     WTF_EXPORT_PRIVATE void printf(const char* format, ...) WTF_ATTRIBUTE_PRINTF(2, 3);
@@ -114,14 +114,20 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 }
 WTF_EXPORT_PRIVATE void printInternal(PrintStream&, StringView);
-WTF_EXPORT_PRIVATE void printInternal(PrintStream&, const CString&);
+// A PrintStream's contents are read back as UTF-8 (see StringPrintStream::toString()), so Latin-1
+// is transcoded on the way in. A CStringBase does not know its encoding and therefore cannot be
+// printed: use one of the CString aliases below.
+void printInternal(PrintStream&, const CStringBase&) = delete;
+WTF_EXPORT_PRIVATE void printInternal(PrintStream&, const UTF8CString&);
+WTF_EXPORT_PRIVATE void printInternal(PrintStream&, const Latin1CString&);
+WTF_EXPORT_PRIVATE void printInternal(PrintStream&, const ASCIICString&);
 WTF_EXPORT_PRIVATE void printInternal(PrintStream&, const String&);
 WTF_EXPORT_PRIVATE void printInternal(PrintStream&, const AtomString&);
 WTF_EXPORT_PRIVATE void printInternal(PrintStream&, const StringImpl*);
 WTF_EXPORT_PRIVATE void printInternal(PrintStream&, std::span<const char8_t>);
+WTF_EXPORT_PRIVATE void printInternal(PrintStream&, const char8_t*);
 inline void printInternal(PrintStream& out, char* value) { printInternal(out, static_cast<const char*>(value)); }
-inline void printInternal(PrintStream& out, CString& value) { printInternal(out, static_cast<const CString&>(value)); }
-inline void printInternal(PrintStream& out, String& value) { printInternal(out, static_cast<const String&>(value)); }
+WTF_EXPORT_PRIVATE void printInternal(PrintStream&, String&);
 inline void printInternal(PrintStream& out, StringImpl* value) { printInternal(out, static_cast<const StringImpl*>(value)); }
 
 WTF_EXPORT_PRIVATE void printInternal(PrintStream&, bool);
@@ -147,7 +153,7 @@ WTF_EXPORT_PRIVATE void printInternal(PrintStream&, MemoryDump);
 WTF_EXPORT_PRIVATE void printInternal(PrintStream&, FixedWidthDouble);
 
 template<typename... Values>
-class ConditionalDump {
+class WTF_VIEW_TYPE ConditionalDump {
 public:
     explicit ConditionalDump(bool shouldPrint, const Values&... values)
         : m_shouldPrint(shouldPrint)
@@ -202,7 +208,7 @@ public:
 
     void dump(PrintStream& out) const
     {
-        if (auto str = enumName(m_e); !str.empty())
+        if (auto str = enumName(m_e); !str.isEmpty())
             out.print(str);
         else
             out.print(m_default);
@@ -238,9 +244,9 @@ void printInternal(PrintStream& out, const Dumpable auto& value)
     }
 
 #define MAKE_PRINT_METHOD_ADAPTOR(Name, Type, method) \
-    class Name {                                 \
+    class WTF_VIEW_TYPE Name {                   \
     public:                                      \
-        Name(const Type& value)                  \
+        Name(const Type& value LIFETIME_BOUND)   \
             : m_value(value)                     \
         {                                        \
         }                                        \
@@ -254,7 +260,7 @@ void printInternal(PrintStream& out, const Dumpable auto& value)
 
 #define MAKE_PRINT_METHOD(Type, dumpMethod, method) \
     MAKE_PRINT_METHOD_ADAPTOR(DumperFor_##method, Type, dumpMethod);    \
-    DumperFor_##method method() const { return DumperFor_##method(*this); }
+    DumperFor_##method method() const LIFETIME_BOUND { return DumperFor_##method(*this); }
 
 // Use an adaptor-based dumper for characters to avoid situations where
 // you've "compressed" an integer to a character and it ends up printing
@@ -263,7 +269,7 @@ WTF_EXPORT_PRIVATE void dumpCharacter(PrintStream&, char);
 MAKE_PRINT_ADAPTOR(CharacterDump, char, dumpCharacter);
 
 template<typename T>
-class PointerDump {
+class WTF_VIEW_TYPE PointerDump {
 public:
     PointerDump(const T* ptr)
         : m_ptr(ptr)
@@ -303,9 +309,9 @@ void printInternal(PrintStream& out, const Ref<T>& value)
 }
 
 template<typename T, typename U>
-class ValueInContext {
+class WTF_VIEW_TYPE ValueInContext {
 public:
-    ValueInContext(const T& value, U* context)
+    ValueInContext(const T& value LIFETIME_BOUND, U* context)
         : m_value(&value)
         , m_context(context)
     {
@@ -322,13 +328,13 @@ private:
 };
 
 template<typename T, typename U>
-ValueInContext<T, U> inContext(const T& value, U* context)
+ValueInContext<T, U> inContext(const T& value LIFETIME_BOUND, U* context)
 {
     return ValueInContext<T, U>(value, context);
 }
 
 template<typename T, typename U>
-class PointerDumpInContext {
+class WTF_VIEW_TYPE PointerDumpInContext {
 public:
     PointerDumpInContext(const T* ptr, U* context)
         : m_ptr(ptr)
@@ -356,9 +362,9 @@ PointerDumpInContext<T, U> pointerDumpInContext(const T* ptr, U* context)
 }
 
 template<typename T, typename U>
-class ValueIgnoringContext {
+class WTF_VIEW_TYPE ValueIgnoringContext {
 public:
-    ValueIgnoringContext(const U& value)
+    ValueIgnoringContext(const U& value LIFETIME_BOUND)
         : m_value(&value)
     {
     }
@@ -374,7 +380,7 @@ private:
 };
 
 template<typename T, typename U>
-ValueIgnoringContext<T, U> ignoringContext(const U& value)
+ValueIgnoringContext<T, U> ignoringContext(const U& value LIFETIME_BOUND)
 {
     return ValueIgnoringContext<T, U>(value);
 }

@@ -34,7 +34,9 @@
 #include "SecurityFlags.h"
 #include "StreamConnectionEncoder.h"
 #include "Helpers/Test.h"
+#include <WebCore/QuirkTable.h>
 #include <WebCore/ShareableResource.h>
+#include <WebCore/TransformationMatrix.h>
 #include <limits>
 #include <wtf/StdLibExtras.h>
 
@@ -781,23 +783,23 @@ TEST(ArgumentCoderShareableResourceHandle, OverflowingOffsetAndSizeIsRejectedNot
 TEST(ArgumentCoderSecurityFlags, SecureDefaultRoundTrips)
 {
     IPC::Encoder encoder(IPC::MessageName::IPCTester_EmptyMessage, 0);
-    encoder << WebKit::SecurityFlags { };
+    encoder << WebKit::SecurityFlags::Storage { };
 
     auto decoder = IPC::Decoder::create(encoder.span(), { });
     ASSERT_TRUE(decoder);
 
-    auto flags = decoder->decode<WebKit::SecurityFlags>();
+    auto flags = decoder->decode<WebKit::SecurityFlags::Storage>();
     ASSERT_TRUE(flags.has_value());
-    EXPECT_TRUE(*flags == WebKit::SecurityFlags { });
+    EXPECT_TRUE(*flags == WebKit::SecurityFlags::Storage { });
 }
 
 TEST(ArgumentCoderSecurityFlags, DisabledFlagRoundTrips)
 {
-    std::array<uint64_t, WebKit::SecurityFlags::ipcWordCount> words { };
+    std::array<uint64_t, WebKit::SecurityFlags::Storage::ipcWordCount> words { };
     words[0] |= 1ULL;
-    auto original = WebKit::SecurityFlags::fromDisabledFlagsForIPC(words);
+    auto original = WebKit::SecurityFlags::Storage::fromDisabledFlagsForIPC(words);
     ASSERT_TRUE(original.has_value());
-    EXPECT_FALSE(*original == WebKit::SecurityFlags { });
+    EXPECT_FALSE(*original == WebKit::SecurityFlags::Storage { });
 
     IPC::Encoder encoder(IPC::MessageName::IPCTester_EmptyMessage, 0);
     encoder << *original;
@@ -805,7 +807,7 @@ TEST(ArgumentCoderSecurityFlags, DisabledFlagRoundTrips)
     auto decoder = IPC::Decoder::create(encoder.span(), { });
     ASSERT_TRUE(decoder);
 
-    auto flags = decoder->decode<WebKit::SecurityFlags>();
+    auto flags = decoder->decode<WebKit::SecurityFlags::Storage>();
     ASSERT_TRUE(flags.has_value());
     EXPECT_TRUE(*flags == *original);
     EXPECT_EQ(flags->disabledFlagsForIPC(), words);
@@ -815,11 +817,11 @@ TEST(ArgumentCoderSecurityFlags, BitBelongingToNoFlagIsRejectedNotCrashed)
 {
     // A flag count that fills the last word leaves no bit for this test to set, and flagCount / 64 would then
     // index one past the end.
-    if constexpr (!(WebKit::SecurityFlags::flagCount % 64))
+    if constexpr (!(WebKit::SecurityFlags::Storage::flagCount % 64))
         GTEST_SKIP() << "every bit belongs to a flag at this flag count";
     else {
-        std::array<uint64_t, WebKit::SecurityFlags::ipcWordCount> words { };
-        words[WebKit::SecurityFlags::flagCount / 64] |= 1ULL << (WebKit::SecurityFlags::flagCount % 64);
+        std::array<uint64_t, WebKit::SecurityFlags::Storage::ipcWordCount> words { };
+        words[WebKit::SecurityFlags::Storage::flagCount / 64] |= 1ULL << (WebKit::SecurityFlags::Storage::flagCount % 64);
 
         IPC::Encoder encoder(IPC::MessageName::IPCTester_EmptyMessage, 0);
         encoder << words;
@@ -827,9 +829,200 @@ TEST(ArgumentCoderSecurityFlags, BitBelongingToNoFlagIsRejectedNotCrashed)
         auto decoder = IPC::Decoder::create(encoder.span(), { });
         ASSERT_TRUE(decoder);
 
-        auto flags = decoder->decode<WebKit::SecurityFlags>();
+        auto flags = decoder->decode<WebKit::SecurityFlags::Storage>();
         EXPECT_FALSE(flags.has_value());
     }
+}
+
+template<size_t expectedDoubleCount>
+static void testTransformationMatrixCoding(const WebCore::TransformationMatrix& matrix)
+{
+    IPC::Encoder encoder(IPC::MessageName::IPCTester_EmptyMessage, 0);
+    encoder << matrix;
+
+    constexpr size_t messageHeaderSize = 16;
+    size_t expectedSize = calculateEncodedSize(messageHeaderSize, EncodedValue<uint8_t, 1> { });
+    if constexpr (expectedDoubleCount)
+        expectedSize = calculateEncodedSize(expectedSize, EncodedValue<double, expectedDoubleCount> { });
+    EXPECT_EQ(expectedSize, encoder.span().size());
+
+    auto decoder = IPC::Decoder::create(encoder.span(), { });
+    ASSERT_TRUE(decoder);
+    auto decoded = decoder->decode<WebCore::TransformationMatrix>();
+    ASSERT_TRUE(decoded.has_value());
+
+    EXPECT_TRUE(matrix == *decoded);
+}
+
+TEST(ArgumentCoderTransformationMatrix, IdentityCostsOnlyTheVariantTag)
+{
+    testTransformationMatrixCoding<0>(WebCore::TransformationMatrix { });
+}
+
+TEST(ArgumentCoderTransformationMatrix, Translation2DCostsTwoDoubles)
+{
+    testTransformationMatrixCoding<2>(WebCore::TransformationMatrix { 10.5, -20.25 });
+
+    WebCore::TransformationMatrix zeroZ;
+    zeroZ.translate3d(1.0, 2.0, 0.0);
+    testTransformationMatrixCoding<2>(zeroZ);
+}
+
+TEST(ArgumentCoderTransformationMatrix, Translation3DCostsThreeDoubles)
+{
+    WebCore::TransformationMatrix translated3D;
+    translated3D.translate3d(1.0, 2.0, 3.0);
+    testTransformationMatrixCoding<3>(translated3D);
+}
+
+TEST(ArgumentCoderTransformationMatrix, AffineCostsSixDoubles)
+{
+    testTransformationMatrixCoding<6>(WebCore::TransformationMatrix { 6.0, 5.0, 4.0, 3.0, 2.0, 1.0 });
+}
+
+TEST(ArgumentCoderTransformationMatrix, NonAffineCostsSixteenDoubles)
+{
+    testTransformationMatrixCoding<16>(WebCore::TransformationMatrix {
+        16.0, 15.0, 14.0, 13.0,
+        12.0, 11.0, 10.0, 9.0,
+        8.0, 7.0, 6.0, 5.0,
+        4.0, 3.0, 2.0, 1.0
+    });
+}
+
+static WebCore::QuirkMatchPattern quirkMatchPattern(ASCIILiteral string)
+{
+    auto pattern = WebCore::QuirkMatchPattern::parse(string);
+    EXPECT_TRUE(pattern.has_value());
+    return WTF::move(*pattern);
+}
+
+TEST(ArgumentCoderQuirkTable, RoundTripsEveryField)
+{
+    WebCore::QuirkBehavior behavior;
+    behavior.id = WebCore::QuirkBehaviorID::NeedsYouTubeCaptionQuirk;
+    behavior.script = "script"_s;
+    behavior.userAgent = "userAgent"_s;
+    behavior.chromeCompatibilityVersion = "123"_s;
+    behavior.cookieNames = { "a"_s, "b"_s };
+    behavior.styleSheet = "body { color: red; }"_s;
+    behavior.elementSelector = ".element"_s;
+    behavior.documentSelector = "#document"_s;
+    behavior.secondaryURL = { quirkMatchPattern("*://*.example.com/*"_s) };
+
+    WebCore::Quirk quirk;
+    quirk.matches = { quirkMatchPattern("*://*.theguardian.com/*"_s), quirkMatchPattern("*://*.theguardian.*/*"_s) };
+    quirk.embeddedMatches = { quirkMatchPattern("*://*.youtube.com/*"_s) };
+    quirk.excludeMatches = { quirkMatchPattern("https://www.theguardian.com/excluded/*"_s) };
+    quirk.queryContains = "query"_s;
+    quirk.fragmentContains = "fragment"_s;
+    quirk.environment = WebCore::URLEnvironment::LensApp;
+    quirk.behaviors = { WTF::move(behavior) };
+
+    WebCore::Quirk withoutEnvironment;
+    withoutEnvironment.matches = { quirkMatchPattern("*://example.com/*"_s) };
+
+    WebCore::QuirkTable table;
+    table.quirks = { WTF::move(quirk), WTF::move(withoutEnvironment) };
+
+    IPC::Encoder encoder(IPC::MessageName::IPCTester_EmptyMessage, 0);
+    encoder << table;
+    auto decoder = IPC::Decoder::create(encoder.span(), { });
+    ASSERT_TRUE(decoder);
+    auto decoded = decoder->decode<WebCore::QuirkTable>();
+    ASSERT_TRUE(decoded.has_value());
+
+    EXPECT_EQ(table.quirks, decoded->quirks);
+}
+
+TEST(ArgumentCoderQuirkTable, DecodedPatternsKeepMatching)
+{
+    WebCore::Quirk quirk;
+    quirk.matches = { quirkMatchPattern("*://*.theguardian.*/*"_s), quirkMatchPattern("*://*.example.com/path/*"_s) };
+    WebCore::QuirkTable table;
+    table.quirks = { WTF::move(quirk) };
+
+    IPC::Encoder encoder(IPC::MessageName::IPCTester_EmptyMessage, 0);
+    encoder << table;
+    auto decoder = IPC::Decoder::create(encoder.span(), { });
+    ASSERT_TRUE(decoder);
+    auto decoded = decoder->decode<WebCore::QuirkTable>();
+    ASSERT_TRUE(decoded.has_value());
+    ASSERT_EQ(1u, decoded->quirks.size());
+
+    auto matches = [&](ASCIILiteral url) {
+        return WebCore::anyPatternMatches(decoded->quirks[0].matches.span(), WebCore::URLMatchContext { URL { url } });
+    };
+    EXPECT_TRUE(matches("https://www.theguardian.com/film"_s));
+    EXPECT_TRUE(matches("https://www.theguardian.co.uk/film"_s));
+    EXPECT_TRUE(matches("https://sub.example.com/path/x"_s));
+    EXPECT_FALSE(matches("https://sub.example.com/other"_s));
+    EXPECT_FALSE(matches("https://www.example.org/"_s));
+}
+
+TEST(ArgumentCoderQuirkTable, MalformedPatternRejectsTheWholeTable)
+{
+    WebCore::Quirk quirk;
+    quirk.matches = { quirkMatchPattern("*://*.example.com/*"_s) };
+    WebCore::QuirkTable table;
+    table.quirks = { quirk };
+
+    IPC::Encoder encoder(IPC::MessageName::IPCTester_EmptyMessage, 0);
+    encoder << table;
+    Vector<uint8_t> bytes { encoder.span() };
+
+    auto original = "*://*.example.com/*"_s;
+    auto found = std::search(bytes.begin(), bytes.end(), original.span8().begin(), original.span8().end());
+    ASSERT_NE(bytes.end(), found);
+    *found = 'f'; // "f://*.example.com/*" has no valid scheme.
+
+    auto decoder = IPC::Decoder::create(bytes.span(), { });
+    ASSERT_TRUE(decoder);
+    EXPECT_FALSE(decoder->decode<WebCore::QuirkTable>().has_value());
+}
+
+TEST(ArgumentCoderQuirkTable, NumberOfIDsIsNotADecodableBehaviorID)
+{
+    WebCore::QuirkBehavior behavior;
+    behavior.id = WebCore::QuirkBehaviorID::NumberOfIDs;
+    IPC::Encoder encoder(IPC::MessageName::IPCTester_EmptyMessage, 0);
+    encoder << behavior;
+    auto decoder = IPC::Decoder::create(encoder.span(), { });
+    ASSERT_TRUE(decoder);
+    EXPECT_FALSE(decoder->decode<WebCore::QuirkBehavior>().has_value());
+}
+
+static NEVER_INLINE void encodeBoolArgument(IPC::Encoder& encoder, bool value)
+{
+    encoder << value;
+}
+
+TEST(ArgumentCoderBool, NonCanonicalBoolIsEncodedAsTrue)
+{
+    // Calling a BOOL API through an untyped objc_msgSend() or -performSelector:withObject: leaves
+    // the whole register in the bool argument. Call a bool function the same way.
+    auto encodeUntypedArgument = std::bit_cast<void(*)(IPC::Encoder&, uintptr_t)>(&encodeBoolArgument);
+
+    IPC::Encoder encoder(IPC::MessageName::IPCTester_EmptyMessage, 0);
+    encodeUntypedArgument(encoder, 0x12345603);
+
+    auto decoder = IPC::Decoder::create(encoder.span(), { });
+    ASSERT_TRUE(decoder);
+    auto value = decoder->decode<bool>();
+    ASSERT_TRUE(value.has_value());
+    EXPECT_TRUE(*value);
+    EXPECT_TRUE(decoder->isValid());
+}
+
+TEST(ArgumentCoderBool, NonCanonicalByteIsRejected)
+{
+    IPC::Encoder encoder(IPC::MessageName::IPCTester_EmptyMessage, 0);
+    encoder << static_cast<uint8_t>(0x50);
+
+    auto decoder = IPC::Decoder::create(encoder.span(), { });
+    ASSERT_TRUE(decoder);
+    EXPECT_FALSE(decoder->decode<bool>().has_value());
+    EXPECT_FALSE(decoder->isValid());
 }
 
 } // namespace TestWebKitAPI

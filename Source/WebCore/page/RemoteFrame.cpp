@@ -30,8 +30,9 @@
 #include "AutoplayPolicy.h"
 #include "Document.h"
 #include "FrameDestructionObserverInlines.h"
-#include "HTMLFrameOwnerElement.h"
 #include "FrameInlines.h"
+#include "FrameLoader.h"
+#include "HTMLFrameOwnerElement.h"
 #include "NodeDocument.h"
 #include "Page.h"
 #include "PrivateClickMeasurement.h"
@@ -41,6 +42,7 @@
 #include "ResourceTiming.h"
 #include "SecurityOrigin.h"
 #include "WebsitePolicies.h"
+#include <wtf/Borrow.h>
 #include <wtf/CompletionHandler.h>
 #include <wtf/HexNumber.h>
 #include <wtf/text/StringBuilder.h>
@@ -66,8 +68,7 @@ RemoteFrame::RemoteFrame(Page& page, ClientCreator&& clientCreator, FrameIdentif
     , m_colorSchemePreference(ColorSchemePreference::NoPreference)
 {
     setView(RemoteFrameView::create(*this));
-
-    page.didAttachRemoteFrame();
+    updateViewScrollPositionFromFrameTreeSyncData();
 }
 
 RemoteFrame::~RemoteFrame()
@@ -104,8 +105,11 @@ void RemoteFrame::didFinishLoadInAnotherProcess()
 {
     m_preventsParentFromBeingComplete = false;
 
-    if (RefPtr ownerElement = this->ownerElement())
-        protect(ownerElement->document())->checkCompleted();
+    if (RefPtr ownerElement = this->ownerElement()) {
+        Ref document = ownerElement->document();
+        document->checkCompleted();
+        document->checkLoadComplete();
+    }
 }
 
 bool RemoteFrame::preventsParentFromBeingComplete() const
@@ -160,11 +164,39 @@ void RemoteFrame::setView(RefPtr<RemoteFrameView>&& view)
     m_view = WTF::move(view);
 }
 
+void RemoteFrame::updateViewScrollPositionFromFrameTreeSyncData()
+{
+    if (RefPtr view = m_view)
+        view->scrollTo(frameTreeSyncData().frameViewportInfo.scrollPosition);
+}
+
 void RemoteFrame::frameDetached()
 {
+    // Unload handlers can re-enter.
+    if (std::exchange(m_hasStartedDetaching, true))
+        return;
+
+    detachLocalDescendants();
     m_client->frameDetached();
     m_window->frameDetached();
     detachFromPage();
+}
+
+void RemoteFrame::detachLocalDescendants()
+{
+    Vector<Ref<Frame>> children(ReserveCapacityTag { }, tree().childCount());
+    for (RefPtr child = tree().lastChild(); child; child = child->tree().previousSibling())
+        children.append(*child);
+    for (auto& child : borrow(children)) {
+        if (RefPtr localChild = dynamicDowncast<LocalFrame>(child.get()))
+            localChild->loader().detachFromParent();
+        else {
+            // Detaching it would unload a same-site grandchild before its parent.
+            Ref remoteChild = downcast<RemoteFrame>(child.get());
+            remoteChild->client().destroyProvisionalFrame();
+            remoteChild->detachLocalDescendants();
+        }
+    }
 }
 
 String RemoteFrame::renderTreeAsText(size_t baseIndent, OptionSet<RenderAsTextFlag> behavior)
@@ -228,9 +260,16 @@ std::optional<DocumentSecurityPolicy> RemoteFrame::frameDocumentSecurityPolicy()
     return frameTreeSyncData().frameDocumentSecurityPolicy;
 }
 
+std::optional<AgentClusterIdentifier> RemoteFrame::frameAgentClusterIdentifier() const
+{
+    auto& securityPolicy = frameTreeSyncData().frameDocumentSecurityPolicy;
+    return securityPolicy ? securityPolicy->agentClusterIdentifier : std::nullopt;
+}
+
 bool RemoteFrame::frameDocumentIsSandboxedOrigin() const
 {
-    return frameTreeSyncData().frameDocumentIsSandboxedOrigin;
+    auto& securityPolicy = frameTreeSyncData().frameDocumentSecurityPolicy;
+    return securityPolicy && securityPolicy->isSandboxedOrigin;
 }
 
 String RemoteFrame::frameURLProtocol() const
@@ -255,10 +294,10 @@ ColorSchemePreference RemoteFrame::colorSchemePreference() const
     return m_colorSchemePreference;
 }
 
-float RemoteFrame::usedZoomForChild(const Frame& child) const
+float RemoteFrame::frameOwnerZoomFactorForChild(const Frame& child) const
 {
     if (RefPtr info = frameTreeSyncData().frameGeometry.childrenFrameLayoutInfo.get(child.frameID()))
-        return info->usedZoom();
+        return info->frameOwnerZoomFactor();
 
     return 1.0;
 }

@@ -48,7 +48,7 @@ struct CreateShareableBitmapResult {
 };
 }
 
-static std::optional<CreateShareableBitmapResult> createShareableBitmapForNativeImage(const NativeImage& image, const DestinationColorSpace& fallbackColorSpace)
+static std::optional<CreateShareableBitmapResult> createShareableBitmapForNativeImage(const NativeImage& image, const ColorSpace& fallbackColorSpace)
 {
     RefPtr<ShareableBitmap> bitmap;
     PlatformImagePtr platformImage;
@@ -60,14 +60,21 @@ static std::optional<CreateShareableBitmapResult> createShareableBitmapForNative
 
     // If we failed to create ShareableBitmap or PlatformImage, fall back to image-draw method.
     if (!platformImage) {
-        bitmap = ShareableBitmap::createFromImageDraw(image, fallbackColorSpace);
+        auto colorSpace = fallbackColorSpace;
+#if USE(CG) && ENABLE(DESTINATION_COLOR_SPACE_DISPLAY_P3)
+        // ShareableBitmap would use 16-bit float extended sRGB for images in other color models
+        // (e.g. gray or CMYK).
+        if (!colorSpace.asRGBModelMayBeExtended() && CGImageGetBitsPerComponent(image.platformImage().get()) <= 8)
+            colorSpace = ColorSpace::DisplayP3();
+#endif
+        bitmap = ShareableBitmap::createFromImageDraw(image, colorSpace);
         if (bitmap)
             platformImage = bitmap->createPlatformImage(DontCopyBackingStore, ShouldInterpolate::Yes);
 
         // If createGraphicsContext() failed because the image fallbackColorSpace is not
         // supported for output, fallback to SRGB.
         if (!platformImage) {
-            bitmap = ShareableBitmap::createFromImageDraw(image, DestinationColorSpace::SRGB());
+            bitmap = ShareableBitmap::createFromImageDraw(image, ColorSpace::SRGB());
             if (bitmap)
                 platformImage = bitmap->createPlatformImage(DontCopyBackingStore, ShouldInterpolate::Yes);
         }
@@ -99,7 +106,7 @@ Ref<RemoteNativeImageProxy> RemoteResourceCacheProxy::createNativeImage(const In
     return nativeImage;
 }
 
-RemoteGradientIdentifier RemoteResourceCacheProxy::recordGradientUse(Gradient& gradient)
+RemoteGradientIdentifier RemoteResourceCacheProxy::recordGradientUse(const Gradient& gradient)
 {
     auto result = m_gradients.ensure(&gradient, [] {
         return RemoteGradientIdentifier::generate();
@@ -108,6 +115,32 @@ RemoteGradientIdentifier RemoteResourceCacheProxy::recordGradientUse(Gradient& g
     if (result.isNewEntry) {
         gradient.addObserver(m_resourceObserverWeakFactory.createWeakPtr(static_cast<RenderingResourceObserver&>(*this)).releaseNonNull());
         m_remoteRenderingBackendProxy->cacheGradient(gradient, identifier);
+    }
+    return identifier;
+}
+
+RemoteFreeformGradientIdentifier RemoteResourceCacheProxy::recordFreeformGradientUse(FreeformGradient& gradient)
+{
+    auto result = m_freeformGradients.ensure(&gradient, [] {
+        return RemoteFreeformGradientIdentifier::generate();
+    });
+    auto identifier = result.iterator->value;
+    if (result.isNewEntry) {
+        gradient.addObserver(m_resourceObserverWeakFactory.createWeakPtr(static_cast<RenderingResourceObserver&>(*this)).releaseNonNull());
+        m_remoteRenderingBackendProxy->cacheFreeformGradient(gradient, identifier);
+    }
+    return identifier;
+}
+
+RemoteMeshGradientIdentifier RemoteResourceCacheProxy::recordMeshGradientUse(MeshGradient& gradient)
+{
+    auto result = m_meshGradients.ensure(&gradient, [] {
+        return RemoteMeshGradientIdentifier::generate();
+    });
+    auto identifier = result.iterator->value;
+    if (result.isNewEntry) {
+        gradient.addObserver(m_resourceObserverWeakFactory.createWeakPtr(static_cast<RenderingResourceObserver&>(*this)).releaseNonNull());
+        m_remoteRenderingBackendProxy->cacheMeshGradient(gradient, identifier);
     }
     return identifier;
 }
@@ -133,7 +166,7 @@ void RemoteResourceCacheProxy::recordFilterUse(Filter& filter)
     }
 }
 
-bool RemoteResourceCacheProxy::recordNativeImageUse(const NativeImage& image, const DestinationColorSpace& fallbackColorSpace)
+bool RemoteResourceCacheProxy::recordNativeImageUse(const NativeImage& image, const ColorSpace& fallbackColorSpace)
 {
     if (isMainRunLoop())
         WebProcess::singleton().deferNonVisibleProcessEarlyMemoryCleanupTimer();
@@ -185,7 +218,7 @@ RemoteNativeImageReadReference RemoteResourceCacheProxy::recordSharedNativeImage
     return image.newReadReference();
 }
 
-void RemoteResourceCacheProxy::recordFontUse(Font& font)
+void RemoteResourceCacheProxy::recordFontUse(FontBase& font)
 {
     if (RefPtr platformData = font.platformData().customPlatformData())
         recordFontCustomPlatformDataUse(*platformData);
@@ -274,6 +307,20 @@ void RemoteResourceCacheProxy::willDestroyGradient(const Gradient& gradient)
     auto identifier = m_gradients.take(&gradient);
     RELEASE_ASSERT(identifier);
     m_remoteRenderingBackendProxy->releaseGradient(*identifier);
+}
+
+void RemoteResourceCacheProxy::willDestroyFreeformGradient(const FreeformGradient& gradient)
+{
+    auto identifier = m_freeformGradients.take(&gradient);
+    RELEASE_ASSERT(identifier);
+    m_remoteRenderingBackendProxy->releaseFreeformGradient(*identifier);
+}
+
+void RemoteResourceCacheProxy::willDestroyMeshGradient(const MeshGradient& gradient)
+{
+    auto identifier = m_meshGradients.take(&gradient);
+    RELEASE_ASSERT(identifier);
+    m_remoteRenderingBackendProxy->releaseMeshGradient(*identifier);
 }
 
 void RemoteResourceCacheProxy::willDestroyPathImpl(const PathImpl& path)
@@ -368,6 +415,8 @@ void RemoteResourceCacheProxy::releaseMemory()
     m_resourceObserverWeakFactory.revokeAll();
     m_filters.clear();
     m_gradients.clear();
+    m_freeformGradients.clear();
+    m_meshGradients.clear();
     m_paths.clear();
     m_displayLists.clear();
     releaseFonts();
@@ -379,6 +428,8 @@ void RemoteResourceCacheProxy::disconnect()
     m_resourceObserverWeakFactory.revokeAll();
     m_filters.clear();
     m_gradients.clear();
+    m_freeformGradients.clear();
+    m_meshGradients.clear();
     m_paths.clear();
     m_displayLists.clear();
     releaseFonts();

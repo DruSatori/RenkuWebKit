@@ -11,6 +11,26 @@
 namespace WebCore {
 namespace Style {
 
+inline Style::TestEnumeration ComputedStyleProperties::testCodegenGroupVariantFirst() const
+{
+    return static_cast<Style::TestEnumeration>(level1->testCodegenGroupVariantFirst);
+}
+
+inline Style::TestEnumeration ComputedStyleProperties::testCodegenGroupVariantSecond() const
+{
+    return static_cast<Style::TestEnumeration>(level1->testCodegenGroupVariantSecond);
+}
+
+inline Style::TestEnumeration ComputedStyleProperties::testCodegenSubgroupVariantFirst() const
+{
+    return static_cast<Style::TestEnumeration>(level1->testCodegenSubgroupVariantFirst);
+}
+
+inline Style::TestEnumeration ComputedStyleProperties::testCodegenSubgroupVariantSecond() const
+{
+    return static_cast<Style::TestEnumeration>(level1->testCodegenSubgroupVariantSecond);
+}
+
 inline const Style::Color& ComputedStyleProperties::testColor() const
 {
     return level1->testColor;
@@ -18,7 +38,7 @@ inline const Style::Color& ComputedStyleProperties::testColor() const
 
 inline decltype(auto) ComputedStyleProperties::testColorResolver() const
 {
-    return ColorPropertyResolver<ColorPropertyTraits<PropertyNameConstant<CSSPropertyTestColor>>> { *this };
+    return ColorPropertyResolver<ColorPropertyTraits<PropertyNameConstant<CSSPropertyID::TestColor>>> { *this };
 }
 
 inline const Style::Color& ComputedStyleProperties::testColorAllowsTypesAbsolute() const
@@ -28,7 +48,7 @@ inline const Style::Color& ComputedStyleProperties::testColorAllowsTypesAbsolute
 
 inline decltype(auto) ComputedStyleProperties::testColorAllowsTypesAbsoluteResolver() const
 {
-    return ColorPropertyResolver<ColorPropertyTraits<PropertyNameConstant<CSSPropertyTestColorAllowsTypesAbsolute>>> { *this };
+    return ColorPropertyResolver<ColorPropertyTraits<PropertyNameConstant<CSSPropertyID::TestColorAllowsTypesAbsolute>>> { *this };
 }
 
 inline const Style::Color& ComputedStyleProperties::testColorPropertyWithVisitedLinkSupport() const
@@ -43,7 +63,7 @@ inline const Style::Color& ComputedStyleProperties::visitedLinkTestColorProperty
 
 inline decltype(auto) ComputedStyleProperties::testColorPropertyWithVisitedLinkSupportResolver() const
 {
-    return ColorPropertyResolver<ColorPropertyTraits<PropertyNameConstant<CSSPropertyTestColorPropertyWithVisitedLinkSupport>>> { *this };
+    return ColorPropertyResolver<ColorPropertyTraits<PropertyNameConstant<CSSPropertyID::TestColorPropertyWithVisitedLinkSupport>>> { *this };
 }
 
 inline Style::TestEnumeration ComputedStyleProperties::testRenderStyleGetterNodeleteFalse() const
@@ -151,22 +171,22 @@ inline Style::Number<> ComputedStyleProperties::logicalTestLogicalPropertyGroupP
     return logicalTestLogicalPropertyGroupPhysicalVertical(writingMode());
 }
 
-inline const Color& ColorPropertyTraits<PropertyNameConstant<CSSPropertyTestColor>>::color(const ComputedStyleProperties& style)
+inline const Color& ColorPropertyTraits<PropertyNameConstant<CSSPropertyID::TestColor>>::color(const ComputedStyleProperties& style)
 {
     return style.testColor();
 }
 
-inline const Color& ColorPropertyTraits<PropertyNameConstant<CSSPropertyTestColorAllowsTypesAbsolute>>::color(const ComputedStyleProperties& style)
+inline const Color& ColorPropertyTraits<PropertyNameConstant<CSSPropertyID::TestColorAllowsTypesAbsolute>>::color(const ComputedStyleProperties& style)
 {
     return style.testColorAllowsTypesAbsolute();
 }
 
-inline const Color& ColorPropertyTraits<PropertyNameConstant<CSSPropertyTestColorPropertyWithVisitedLinkSupport>>::color(const ComputedStyleProperties& style)
+inline const Color& ColorPropertyTraits<PropertyNameConstant<CSSPropertyID::TestColorPropertyWithVisitedLinkSupport>>::color(const ComputedStyleProperties& style)
 {
     return style.testColorPropertyWithVisitedLinkSupport();
 }
 
-inline const Color& ColorPropertyTraits<PropertyNameConstant<CSSPropertyTestColorPropertyWithVisitedLinkSupport>>::visitedLinkColor(const ComputedStyleProperties& style)
+inline const Color& ColorPropertyTraits<PropertyNameConstant<CSSPropertyID::TestColorPropertyWithVisitedLinkSupport>>::visitedLinkColor(const ComputedStyleProperties& style)
 {
     return style.visitedLinkTestColorPropertyWithVisitedLinkSupport();
 }

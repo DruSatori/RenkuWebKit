@@ -123,8 +123,6 @@ testing/MockContentFilterManager.cpp
 testing/MockContentFilterSettings.cpp
 testing/MockParentalControlsURLFilter.mm @nonARC
 
-workers/service/ServiceWorkerRoute.mm @nonARC
-
 // DerivedSources. The four gperf outputs (CSSPropertyNames, HTTPHeaderNames,
 // SelectorPseudoClassAndCompatibilityElementMap, SelectorPseudoElementMap) are
 // not listed: gperf emits TOTAL_KEYWORDS / wordlist / lookup at file scope with
@@ -134,12 +132,15 @@ JSMediaConfiguration.cpp
 JSRTCRtpCodingParameters.cpp
 JSWebXRHitTestResult.cpp
 JSWebXRHitTestSource.cpp
+JSWebXRPlane.cpp
+JSWebXRPlaneSet.cpp
 JSWebXRRay.cpp
 JSWebXRTransientInputHitTestResult.cpp
 JSWebXRTransientInputHitTestSource.cpp
 JSXRHitTestOptionsInit.cpp
 JSXRHitTestTrackableType.cpp
 JSXRLayerInit.cpp
+JSXRPlaneOrientation.cpp
 JSXRRayDirectionInit.cpp
 JSXRTransientInputHitTestOptionsInit.cpp
 MathMLNames.cpp

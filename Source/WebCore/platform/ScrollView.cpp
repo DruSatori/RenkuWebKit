@@ -32,8 +32,8 @@
 #include "GraphicsContext.h"
 #include "GraphicsLayer.h"
 #include "HostWindow.h"
-#include "ImageAdapter.h"
 #include "Logging.h"
+#include "NativeImage.h"
 #include "PlatformMouseEvent.h"
 #include "PlatformWheelEvent.h"
 #include "ScrollAnimator.h"
@@ -143,6 +143,8 @@ void ScrollView::setScrollbarModes(ScrollbarMode horizontalMode, ScrollbarMode v
         platformSetScrollbarModes();
     else
         updateScrollbars(scrollPosition());
+
+    scrollbarModesDidChange();
 }
 
 void ScrollView::scrollbarModes(ScrollbarMode& horizontalMode, ScrollbarMode& verticalMode) const
@@ -225,31 +227,36 @@ void ScrollView::setContentsScrollPosition(const IntPoint& position, const Scrol
     setScrollPosition(position, options);
 }
 
-FloatRect ScrollView::exposedContentRect() const
+ViewFloatRect ScrollView::exposedViewRect() const
 {
 #if PLATFORM(IOS_FAMILY)
     if (platformWidget())
-        return platformExposedContentRect();
+        return contentsToView(inContentsSpace(platformExposedContentRect()));
 #endif
-    
+
     RefPtr parent = this->parent();
     if (!parent)
-        return m_delegatedScrollingGeometry ? m_delegatedScrollingGeometry->exposedContentRect : FloatRect();
+        return m_delegatedScrollingGeometry ? m_delegatedScrollingGeometry->exposedViewRect : ViewFloatRect { };
 
-    IntRect parentViewExtentContentRect = enclosingIntRect(parent->exposedContentRect());
-    IntRect selfExtentContentRect = rootViewToContents(parentViewExtentContentRect);
-    selfExtentContentRect.intersect(boundsRect());
-    return selfExtentContentRect;
+    auto parentExposedRect = inContentsSpace(enclosingIntRect(parent->exposedContentRect().raw()));
+    auto selfExposedContentsRect = rootViewToContents(parent->contentsToRootView(parentExposedRect));
+    selfExposedContentsRect.intersect(viewToContents(inViewSpace(boundsRect())));
+    return contentsToView(inContentsSpace(FloatRect { selfExposedContentsRect.raw() }));
 }
 
-void ScrollView::setExposedContentRect(const FloatRect& rect)
+ContentsFloatRect ScrollView::exposedContentRect() const
+{
+    return viewToContents(exposedViewRect());
+}
+
+void ScrollView::setExposedViewRect(const ViewFloatRect& rect)
 {
     ASSERT(!platformWidget());
 
     if (!m_delegatedScrollingGeometry)
         m_delegatedScrollingGeometry = DelegatedScrollingGeometry();
 
-    m_delegatedScrollingGeometry->exposedContentRect = rect;
+    m_delegatedScrollingGeometry->exposedViewRect = rect;
 }
 
 void ScrollView::adjustExposedContentRectForProgrammaticScroll(ScrollPosition newPosition)
@@ -257,14 +264,17 @@ void ScrollView::adjustExposedContentRectForProgrammaticScroll(ScrollPosition ne
     if (!m_delegatedScrollingGeometry)
         return;
 
-    if (parent())
+    // The stored rect is in view space, which only moves with the scroll position when it's also contents space.
+    if (!delegatesScrollingToNativeView())
         return;
 
     FloatSize delta = newPosition - scrollPosition();
     if (delta.isZero())
         return;
 
-    m_delegatedScrollingGeometry->exposedContentRect.move(delta);
+    auto movedRect = m_delegatedScrollingGeometry->exposedViewRect.raw();
+    movedRect.move(delta);
+    m_delegatedScrollingGeometry->exposedViewRect = inViewSpace(movedRect);
 }
 
 FloatSize ScrollView::unobscuredContentSize() const
@@ -448,7 +458,7 @@ void ScrollView::cacheCurrentScrollState()
     m_cachedScrollPosition = scrollPosition();
 #if PLATFORM(IOS_FAMILY)
     m_cachedUnobscuredContentRect = unobscuredContentRect();
-    m_cachedExposedContentRect = exposedContentRect();
+    m_cachedExposedContentRect = exposedContentRect().raw();
 #endif
 }
 
@@ -547,6 +557,8 @@ void ScrollView::setScrollPosition(const ScrollPosition& scrollPosition, const S
 
     if (prohibitsScrolling())
         return;
+
+    setCurrentScrollRelativity(scrollRelativityFor(options.snapPointSelectionMethod));
 
     if (scrollAnimationStatus() == ScrollAnimationStatus::Animating) {
         scrollAnimator().cancelAnimations();
@@ -687,6 +699,7 @@ void ScrollView::updateScrollbars(const ScrollPosition& desiredPosition)
 
         LOG_WITH_STREAM(Layout, stream << "ScrollView " << this << " updateScrollbars - docSize " << docSize << " visible size " << visibleSize() << " fullVisibleSize " << fullVisibleSize);
 
+        // These are in contents coordinates, so a zoomed-in page gets a scrollbar for the content the view no longer covers.
         if (hScroll == ScrollbarMode::Auto)
             newHasHorizontalScrollbar = docSize.width() > visibleWidth();
         if (vScroll == ScrollbarMode::Auto)
@@ -954,12 +967,26 @@ void ScrollView::scrollContentsSlowPath(const IntRect& updateRect)
     hostWindow()->invalidateContentsForSlowScroll(updateRect);
 }
 
+// The insets and the header stay in view coordinates when the page scale is applied above the contents, while
+// the scroll position scales, so the translation splits in two:
+//     view = insetOffset + (contents - scrollPosition()) * scale
+// At scale 1 this is just documentScrollPositionRelativeToViewOrigin().
+IntSize ScrollView::viewToContentsInsetOffset() const
+{
+    auto obscuredContentInsets = this->obscuredContentInsets(InsetType::WebCoreOrPlatformInset);
+    // The header sits above the document rather than in it, and isn't zoomed, so it belongs in this term.
+    return IntSize(insetForLeftScrollbarSpace() + obscuredContentInsets.left(), obscuredContentInsets.top() + headerHeight());
+}
+
 IntPoint ScrollView::viewToContents(const IntPoint& point) const
 {
     if (delegatesScrollingToNativeView())
         return point;
 
-    return point + toIntSize(documentScrollPositionRelativeToViewOrigin());
+    if (visibleContentScaleFactor() == 1)
+        return point + toIntSize(documentScrollPositionRelativeToViewOrigin());
+
+    return roundedIntPoint(viewToContents(FloatPoint { point }));
 }
 
 IntPoint ScrollView::contentsToView(const IntPoint& point) const
@@ -967,7 +994,10 @@ IntPoint ScrollView::contentsToView(const IntPoint& point) const
     if (delegatesScrollingToNativeView())
         return point;
 
-    return point - toIntSize(documentScrollPositionRelativeToViewOrigin());
+    if (visibleContentScaleFactor() == 1)
+        return point - toIntSize(documentScrollPositionRelativeToViewOrigin());
+
+    return roundedIntPoint(contentsToView(FloatPoint { point }));
 }
 
 FloatPoint ScrollView::viewToContents(const FloatPoint& point) const
@@ -975,7 +1005,12 @@ FloatPoint ScrollView::viewToContents(const FloatPoint& point) const
     if (delegatesScrollingToNativeView())
         return point;
 
-    return point + toIntSize(documentScrollPositionRelativeToViewOrigin());
+    float scale = visibleContentScaleFactor();
+    if (scale == 1)
+        return point + toIntSize(documentScrollPositionRelativeToViewOrigin());
+
+    auto contentsPoint = (point - FloatSize { viewToContentsInsetOffset() }).scaled(1 / scale);
+    return contentsPoint + toFloatSize(scrollPosition());
 }
 
 DoublePoint ScrollView::viewToContents(const DoublePoint& point) const
@@ -983,21 +1018,40 @@ DoublePoint ScrollView::viewToContents(const DoublePoint& point) const
     if (delegatesScrollingToNativeView())
         return point;
 
-    return point + toDoubleSize(documentScrollPositionRelativeToViewOrigin());
+    double scale = visibleContentScaleFactor();
+    if (scale == 1)
+        return point + toDoubleSize(documentScrollPositionRelativeToViewOrigin());
+
+    auto insetOffset = viewToContentsInsetOffset();
+    auto contentsPoint = DoublePoint { point.x() - insetOffset.width(), point.y() - insetOffset.height() }.scaled(1 / scale);
+    return contentsPoint + toDoubleSize(scrollPosition());
 }
 
 FloatPoint ScrollView::contentsToView(const FloatPoint& point) const
 {
     if (delegatesScrollingToNativeView())
         return point;
-    return point - toFloatSize(documentScrollPositionRelativeToViewOrigin());
+
+    float scale = visibleContentScaleFactor();
+    if (scale == 1)
+        return point - toFloatSize(documentScrollPositionRelativeToViewOrigin());
+
+    auto viewPoint = (point - toFloatSize(scrollPosition())).scaled(scale);
+    return viewPoint + FloatSize { viewToContentsInsetOffset() };
 }
 
 DoublePoint ScrollView::contentsToView(const DoublePoint& point) const
 {
     if (delegatesScrollingToNativeView())
         return point;
-    return point - toDoubleSize(documentScrollPositionRelativeToViewOrigin());
+
+    double scale = visibleContentScaleFactor();
+    if (scale == 1)
+        return point - toDoubleSize(documentScrollPositionRelativeToViewOrigin());
+
+    auto insetOffset = viewToContentsInsetOffset();
+    auto viewPoint = (point - toDoubleSize(scrollPosition())).scaled(scale);
+    return viewPoint + DoubleSize { static_cast<double>(insetOffset.width()), static_cast<double>(insetOffset.height()) };
 }
 
 IntRect ScrollView::viewToContents(IntRect rect) const
@@ -1005,8 +1059,12 @@ IntRect ScrollView::viewToContents(IntRect rect) const
     if (delegatesScrollingToNativeView())
         return rect;
 
-    rect.moveBy(documentScrollPositionRelativeToViewOrigin());
-    return rect;
+    if (visibleContentScaleFactor() == 1) {
+        rect.moveBy(documentScrollPositionRelativeToViewOrigin());
+        return rect;
+    }
+
+    return enclosingIntRect(viewToContents(FloatRect { rect }));
 }
 
 FloatRect ScrollView::viewToContents(FloatRect rect) const
@@ -1014,7 +1072,15 @@ FloatRect ScrollView::viewToContents(FloatRect rect) const
     if (delegatesScrollingToNativeView())
         return rect;
 
-    rect.moveBy(documentScrollPositionRelativeToViewOrigin());
+    float scale = visibleContentScaleFactor();
+    if (scale == 1) {
+        rect.moveBy(documentScrollPositionRelativeToViewOrigin());
+        return rect;
+    }
+
+    // The size scales along with the location, since a view pixel covers less content once it's magnified.
+    rect.setLocation(viewToContents(rect.location()));
+    rect.setSize(rect.size().scaled(1 / scale));
     return rect;
 }
 
@@ -1023,8 +1089,12 @@ IntRect ScrollView::contentsToView(IntRect rect) const
     if (delegatesScrollingToNativeView())
         return rect;
 
-    rect.moveBy(-documentScrollPositionRelativeToViewOrigin());
-    return rect;
+    if (visibleContentScaleFactor() == 1) {
+        rect.moveBy(-documentScrollPositionRelativeToViewOrigin());
+        return rect;
+    }
+
+    return enclosingIntRect(contentsToView(FloatRect { rect }));
 }
 
 FloatRect ScrollView::contentsToView(FloatRect rect) const
@@ -1032,7 +1102,14 @@ FloatRect ScrollView::contentsToView(FloatRect rect) const
     if (delegatesScrollingToNativeView())
         return rect;
 
-    rect.moveBy(-documentScrollPositionRelativeToViewOrigin());
+    float scale = visibleContentScaleFactor();
+    if (scale == 1) {
+        rect.moveBy(-documentScrollPositionRelativeToViewOrigin());
+        return rect;
+    }
+
+    rect.setLocation(contentsToView(rect.location()));
+    rect.setSize(rect.size().scaled(scale));
     return rect;
 }
 
@@ -1331,7 +1408,10 @@ void ScrollView::setFrameRect(const IntRect& newRect)
     Widget::setFrameRect(newRect);
     frameRectsChanged();
 
-    if (!m_useFixedLayout && oldRect.size() != newRect.size())
+    if (oldRect.size() == newRect.size())
+        return;
+
+    if (!m_useFixedLayout)
         availableContentSizeChanged(AvailableSizeChangeReason::AreaSizeChanged);
     else
         updateScrollbars(scrollPosition());
@@ -1447,9 +1527,9 @@ void ScrollView::paintScrollCorner(GraphicsContext& context, const IntRect& corn
     ScrollbarTheme::theme().paintScrollCorner(*this, context, cornerRect);
 }
 
-void ScrollView::paintScrollbar(GraphicsContext& context, Scrollbar& bar, const IntRect& rect)
+void ScrollView::paintScrollbar(GraphicsContext& context, Scrollbar& bar, const IntRect& rect, OptionSet<ScrollbarPaintBehavior> paintBehavior)
 {
-    bar.paint(context, rect);
+    bar.paint(context, rect, paintBehavior);
 }
 
 void ScrollView::invalidateScrollCornerRect(const IntRect& rect)
@@ -1457,26 +1537,27 @@ void ScrollView::invalidateScrollCornerRect(const IntRect& rect)
     invalidateRect(rect);
 }
 
-void ScrollView::paintScrollbars(GraphicsContext& context, const IntRect& rect)
+bool ScrollView::shouldPaintScrollbars(OptionSet<ScrollbarPaintBehavior> paintBehavior) const
 {
-    if (m_horizontalScrollbar && !layerForHorizontalScrollbar())
-        paintScrollbar(context, *m_horizontalScrollbar.get(), rect);
-    if (m_verticalScrollbar && !layerForVerticalScrollbar())
-        paintScrollbar(context, *m_verticalScrollbar.get(), rect);
-
-    if (layerForScrollCorner())
-        return;
-
-    paintScrollCorner(context, scrollCornerRect());
+    if (m_scrollbarsSuppressed || (!m_horizontalScrollbar && !m_verticalScrollbar))
+        return false;
+    if (paintBehavior.contains(ScrollbarPaintBehavior::IncludeComposited))
+        return true;
+    return (m_horizontalScrollbar && !layerForHorizontalScrollbar()) || (m_verticalScrollbar && !layerForVerticalScrollbar()) || !layerForScrollCorner();
 }
 
 void ScrollView::paintPanScrollIcon(GraphicsContext& context)
 {
-    static NeverDestroyed<Ref<Image>> panScrollIcon = ImageAdapter::loadPlatformResource("panIcon");
+    static NeverDestroyed<RefPtr<NativeImage>> panScrollIcon = NativeImage::createFromPlatformResource("panIcon"_s);
+    RefPtr icon = panScrollIcon.get();
+    if (!icon)
+        return;
+
     IntPoint iconGCPoint = m_panScrollIconPoint;
     if (parent())
         iconGCPoint = protect(parent())->windowToContents(iconGCPoint);
-    context.drawImage(panScrollIcon.get(), iconGCPoint);
+
+    context.drawNativeImage(*icon, iconGCPoint);
 }
 
 void ScrollView::paint(GraphicsContext& context, const IntRect& rect, SecurityOriginPaintPolicy securityOriginPaintPolicy, RegionContext* regionContext)
@@ -1520,7 +1601,8 @@ void ScrollView::paint(GraphicsContext& context, const IntRect& rect, SecurityOr
 #endif
 
     // Now paint the scrollbars.
-    if (!m_scrollbarsSuppressed && (m_horizontalScrollbar || m_verticalScrollbar)) {
+    auto paintBehavior = scrollbarPaintBehavior();
+    if (shouldPaintScrollbars(paintBehavior)) {
         GraphicsContextStateSaver stateSaver(context);
         IntRect scrollViewDirtyRect = rect;
         IntRect visibleAreaWithScrollbars(location(), unobscuredContentRectIncludingScrollbars().size());
@@ -1529,7 +1611,13 @@ void ScrollView::paint(GraphicsContext& context, const IntRect& rect, SecurityOr
         scrollViewDirtyRect.moveBy(-location());
         context.clip(IntRect(IntPoint(), visibleAreaWithScrollbars.size()));
 
-        paintScrollbars(context, scrollViewDirtyRect);
+        bool paintCompositedScrollbars = paintBehavior.contains(ScrollbarPaintBehavior::IncludeComposited);
+        if (m_horizontalScrollbar && (paintCompositedScrollbars || !layerForHorizontalScrollbar()))
+            paintScrollbar(context, *m_horizontalScrollbar.get(), scrollViewDirtyRect, paintBehavior);
+        if (m_verticalScrollbar && (paintCompositedScrollbars || !layerForVerticalScrollbar()))
+            paintScrollbar(context, *m_verticalScrollbar.get(), scrollViewDirtyRect, paintBehavior);
+        if (paintCompositedScrollbars || !layerForScrollCorner())
+            paintScrollCorner(context, scrollCornerRect());
     }
 
     // Paint the panScroll Icon

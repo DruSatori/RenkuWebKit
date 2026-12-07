@@ -191,6 +191,10 @@ public:
     void add32(TrustedImm32 imm, RegisterID src, RegisterID dest)
     {
         auto immediate = imm.m_value;
+        if (!immediate) {
+            zeroExtend32ToWord(src, dest);
+            return;
+        }
         if (auto tuple = tryExtractShiftedImm(immediate)) {
             auto [u12, shift, inverted] = tuple.value();
             if (!inverted)
@@ -322,6 +326,10 @@ public:
     void add64(TrustedImm32 imm, RegisterID src, RegisterID dest)
     {
         auto immediate = imm.m_value;
+        if (!immediate) {
+            move(src, dest);
+            return;
+        }
         if (auto tuple = tryExtractShiftedImm(immediate)) {
             auto [u12, shift, inverted] = tuple.value();
             if (!inverted)
@@ -352,6 +360,10 @@ public:
     void add64(TrustedImm64 imm, RegisterID src, RegisterID dest)
     {
         auto immediate = imm.m_value;
+        if (!immediate) {
+            move(src, dest);
+            return;
+        }
         if (auto tuple = tryExtractShiftedImm(immediate)) {
             auto [u12, shift, inverted] = tuple.value();
             if (!inverted)
@@ -441,7 +453,7 @@ public:
     void add64(RegisterID src, Address dest)
     {
         load64(dest, getCachedDataTempRegisterIDAndInvalidate());
-        m_assembler.add<64>(src, dataTempRegister, dataTempRegister);
+        m_assembler.add<64>(dataTempRegister, dataTempRegister, src);
         store64(dataTempRegister, dest);
     }
 
@@ -490,6 +502,8 @@ public:
 
     void and32(TrustedImm32 imm, RegisterID src, RegisterID dest)
     {
+        if (!imm.m_value)
+            return move(TrustedImm32(0), dest);
         if (imm.m_value == -1)
             return zeroExtend32ToWord(src, dest);
 
@@ -500,6 +514,7 @@ public:
             return;
         }
 
+        ASSERT(src != dataTempRegister);
         move(imm, getCachedDataTempRegisterIDAndInvalidate());
         m_assembler.and_<32>(dest, src, dataTempRegister);
     }
@@ -513,6 +528,7 @@ public:
             return;
         }
 
+        ASSERT(src != dataTempRegister);
         move(imm, getCachedDataTempRegisterIDAndInvalidate());
         m_assembler.and_<32, S>(dest, src, dataTempRegister);
     }
@@ -536,8 +552,12 @@ public:
 
     void and64(TrustedImm64 imm, RegisterID src, RegisterID dest)
     {
+        if (!imm.m_value)
+            return move(TrustedImm32(0), dest);
         if (imm.m_value == -1)
             return move(src, dest);
+        if (imm.m_value == 0xffffffffLL)
+            return zeroExtend32ToWord(src, dest);
 
         LogicalImmediate logicalImm = LogicalImmediate::create64(imm.m_value);
 
@@ -546,6 +566,7 @@ public:
             return;
         }
 
+        ASSERT(src != dataTempRegister);
         move(imm, getCachedDataTempRegisterIDAndInvalidate());
         m_assembler.and_<64>(dest, src, dataTempRegister);
     }
@@ -557,6 +578,8 @@ public:
 
     void and64(TrustedImm32 imm, RegisterID src, RegisterID dest)
     {
+        if (!imm.m_value)
+            return move(TrustedImm32(0), dest);
         if (imm.m_value == -1)
             return move(src, dest);
 
@@ -567,6 +590,7 @@ public:
             return;
         }
 
+        ASSERT(src != dataTempRegister);
         signExtend32ToPtr(imm, getCachedDataTempRegisterIDAndInvalidate());
         m_assembler.and_<64>(dest, src, dataTempRegister);
     }
@@ -587,18 +611,7 @@ public:
 
     void and64(TrustedImm64 imm, RegisterID dest)
     {
-        if (imm.m_value == -1)
-            return;
-
-        LogicalImmediate logicalImm = LogicalImmediate::create64(std::bit_cast<uint64_t>(imm.m_value));
-
-        if (logicalImm.isValid()) {
-            m_assembler.and_<64>(dest, dest, logicalImm);
-            return;
-        }
-
-        move(imm, getCachedDataTempRegisterIDAndInvalidate());
-        m_assembler.and_<64>(dest, dest, dataTempRegister);
+        and64(imm, dest, dest);
     }
 
     // Bit operations:
@@ -1028,6 +1041,8 @@ public:
 
     void lshift32(RegisterID src, TrustedImm32 imm, RegisterID dest)
     {
+        if (!(imm.m_value & 0x1f))
+            return zeroExtend32ToWord(src, dest);
         m_assembler.lsl<32>(dest, src, imm.m_value & 0x1f);
     }
 
@@ -1060,7 +1075,7 @@ public:
 
     void lshift64(RegisterID src, TrustedImm32 imm, RegisterID dest)
     {
-        if (!imm.m_value) [[unlikely]]
+        if (!(imm.m_value & 0x3f)) [[unlikely]]
             return move(src, dest);
         m_assembler.lsl<64>(dest, src, imm.m_value & 0x3f);
     }
@@ -1283,6 +1298,11 @@ public:
 
     void or32(TrustedImm32 imm, RegisterID src, RegisterID dest)
     {
+        if (!imm.m_value)
+            return zeroExtend32ToWord(src, dest);
+        if (imm.m_value == -1)
+            return move(imm, dest);
+
         LogicalImmediate logicalImm = LogicalImmediate::create32(imm.m_value);
 
         if (logicalImm.isValid()) {
@@ -1325,8 +1345,8 @@ public:
 
     void or32(TrustedImm32 imm, Address address)
     {
-        load32(address, getCachedDataTempRegisterIDAndInvalidate());
-        or32(imm, dataTempRegister, dataTempRegister);
+        load32(address, getCachedMemoryTempRegisterIDAndInvalidate());
+        or32(imm, memoryTempRegister, getCachedDataTempRegisterIDAndInvalidate());
         store32(dataTempRegister, address);
     }
 
@@ -1368,6 +1388,11 @@ public:
 
     void or64(TrustedImm32 imm, RegisterID src, RegisterID dest)
     {
+        if (!imm.m_value)
+            return move(src, dest);
+        if (imm.m_value == -1)
+            return move(TrustedImm64(-1), dest);
+
         LogicalImmediate logicalImm = LogicalImmediate::create64(static_cast<intptr_t>(static_cast<int64_t>(imm.m_value)));
 
         if (logicalImm.isValid()) {
@@ -1381,6 +1406,11 @@ public:
 
     void or64(TrustedImm64 imm, RegisterID src, RegisterID dest)
     {
+        if (!imm.m_value)
+            return move(src, dest);
+        if (imm.m_value == -1)
+            return move(imm, dest);
+
         LogicalImmediate logicalImm = LogicalImmediate::create64(imm.m_value);
 
         if (logicalImm.isValid()) {
@@ -1388,25 +1418,20 @@ public:
             return;
         }
 
+        ASSERT(src != dataTempRegister);
         move(imm, getCachedDataTempRegisterIDAndInvalidate());
         m_assembler.orr<64>(dest, src, dataTempRegister);
     }
 
     void or64(TrustedImm64 imm, RegisterID dest)
     {
-        LogicalImmediate logicalImm = LogicalImmediate::create64(static_cast<intptr_t>(static_cast<int64_t>(imm.m_value)));
-
-        if (logicalImm.isValid()) {
-            m_assembler.orr<64>(dest, dest, logicalImm);
-            return;
-        }
-
-        move(imm, getCachedDataTempRegisterIDAndInvalidate());
-        m_assembler.orr<64>(dest, dest, dataTempRegister);
+        or64(imm, dest, dest);
     }
 
     void rotateRight32(RegisterID src, TrustedImm32 imm, RegisterID dest)
     {
+        if (!(imm.m_value & 31))
+            return zeroExtend32ToWord(src, dest);
         m_assembler.ror<32>(dest, src, imm.m_value & 31);
     }
 
@@ -1422,7 +1447,7 @@ public:
 
     void rotateRight64(RegisterID src, TrustedImm32 imm, RegisterID dest)
     {
-        if (!imm.m_value) [[unlikely]]
+        if (!(imm.m_value & 63)) [[unlikely]]
             return move(src, dest);
         m_assembler.ror<64>(dest, src, imm.m_value & 63);
     }
@@ -1444,6 +1469,8 @@ public:
 
     void rshift32(RegisterID src, TrustedImm32 imm, RegisterID dest)
     {
+        if (!(imm.m_value & 0x1f))
+            return zeroExtend32ToWord(src, dest);
         m_assembler.asr<32>(dest, src, imm.m_value & 0x1f);
     }
 
@@ -1470,7 +1497,7 @@ public:
     
     void rshift64(RegisterID src, TrustedImm32 imm, RegisterID dest)
     {
-        if (!imm.m_value) [[unlikely]]
+        if (!(imm.m_value & 0x3f)) [[unlikely]]
             return move(src, dest);
         m_assembler.asr<64>(dest, src, imm.m_value & 0x3f);
     }
@@ -1503,6 +1530,10 @@ public:
     void sub32(RegisterID left, TrustedImm32 imm, RegisterID dest)
     {
         auto immediate = imm.m_value;
+        if (!immediate) {
+            zeroExtend32ToWord(left, dest);
+            return;
+        }
         if (auto tuple = tryExtractShiftedImm(immediate)) {
             auto [u12, shift, inverted] = tuple.value();
             if (!inverted)
@@ -1575,6 +1606,10 @@ public:
     void sub64(RegisterID left, TrustedImm32 imm, RegisterID dest)
     {
         auto immediate = imm.m_value;
+        if (!immediate) {
+            move(left, dest);
+            return;
+        }
         if (auto tuple = tryExtractShiftedImm(immediate)) {
             auto [u12, shift, inverted] = tuple.value();
             if (!inverted)
@@ -1595,6 +1630,10 @@ public:
     void sub64(RegisterID left, TrustedImm64 imm, RegisterID dest)
     {
         auto immediate = imm.m_value;
+        if (!immediate) {
+            move(left, dest);
+            return;
+        }
         if (auto tuple = tryExtractShiftedImm(immediate)) {
             auto [u12, shift, inverted] = tuple.value();
             if (!inverted)
@@ -1624,6 +1663,8 @@ public:
     
     void urshift32(RegisterID src, TrustedImm32 imm, RegisterID dest)
     {
+        if (!(imm.m_value & 0x1f))
+            return zeroExtend32ToWord(src, dest);
         m_assembler.lsr<32>(dest, src, imm.m_value & 0x1f);
     }
 
@@ -1650,7 +1691,7 @@ public:
     
     void urshift64(RegisterID src, TrustedImm32 imm, RegisterID dest)
     {
-        if (!imm.m_value) [[unlikely]]
+        if (!(imm.m_value & 0x3f)) [[unlikely]]
             return move(src, dest);
         m_assembler.lsr<64>(dest, src, imm.m_value & 0x3f);
     }
@@ -1688,7 +1729,9 @@ public:
 
     void xor32(TrustedImm32 imm, RegisterID src, RegisterID dest)
     {
-        if (imm.m_value == -1)
+        if (!imm.m_value)
+            zeroExtend32ToWord(src, dest);
+        else if (imm.m_value == -1)
             m_assembler.mvn<32>(dest, src);
         else {
             LogicalImmediate logicalImm = LogicalImmediate::create32(imm.m_value);
@@ -1698,6 +1741,7 @@ public:
                 return;
             }
 
+            ASSERT(src != dataTempRegister);
             move(imm, getCachedDataTempRegisterIDAndInvalidate());
             m_assembler.eor<32>(dest, src, dataTempRegister);
         }
@@ -1727,7 +1771,9 @@ public:
 
     void xor64(TrustedImm64 imm, RegisterID src, RegisterID dest)
     {
-        if (imm.m_value == -1)
+        if (!imm.m_value)
+            move(src, dest);
+        else if (imm.m_value == -1)
             m_assembler.mvn<64>(dest, src);
         else {
             LogicalImmediate logicalImm = LogicalImmediate::create64(imm.m_value);
@@ -1737,6 +1783,7 @@ public:
                 return;
             }
 
+            ASSERT(src != dataTempRegister);
             move(imm, getCachedDataTempRegisterIDAndInvalidate());
             m_assembler.eor<64>(dest, src, dataTempRegister);
         }
@@ -1749,7 +1796,9 @@ public:
 
     void xor64(TrustedImm32 imm, RegisterID src, RegisterID dest)
     {
-        if (imm.m_value == -1)
+        if (!imm.m_value)
+            move(src, dest);
+        else if (imm.m_value == -1)
             m_assembler.mvn<64>(dest, src);
         else {
             LogicalImmediate logicalImm = LogicalImmediate::create64(static_cast<intptr_t>(static_cast<int64_t>(imm.m_value)));
@@ -1759,6 +1808,7 @@ public:
                 return;
             }
 
+            ASSERT(src != dataTempRegister);
             signExtend32ToPtr(imm, getCachedDataTempRegisterIDAndInvalidate());
             m_assembler.eor<64>(dest, src, dataTempRegister);
         }
@@ -1827,6 +1877,14 @@ public:
         m_assembler.ldr<64>(dest, address.base, memoryTempRegister);
     }
 
+    void load64(ExtendedAddress address, RegisterID dest)
+    {
+        moveToCachedReg(TrustedImmPtr(reinterpret_cast<void*>(address.offset)), cachedMemoryTempRegister());
+        m_assembler.ldr<64>(dest, memoryTempRegister, address.base, Assembler::UXTX, 3);
+        if (dest == memoryTempRegister)
+            cachedMemoryTempRegister().invalidate();
+    }
+
     void load64(const void* address, RegisterID dest)
     {
         load<64>(address, dest);
@@ -1881,11 +1939,13 @@ public:
 
     void loadPair32(PreIndexAddress src, RegisterID dest1, RegisterID dest2)
     {
+        ASSERT(dest1 != dest2); // If it is the same, ldp becomes illegal instruction.
         m_assembler.ldp<32>(dest1, dest2, src.base, PairPreIndex(src.index));
     }
 
     void loadPair32(PostIndexAddress src, RegisterID dest1, RegisterID dest2)
     {
+        ASSERT(dest1 != dest2); // If it is the same, ldp becomes illegal instruction.
         m_assembler.ldp<32>(dest1, dest2, src.base, PairPostIndex(src.index));
     }
 
@@ -1902,7 +1962,7 @@ public:
             return;
         }
         loadFloat(Address(src, offset.m_value), dest1);
-        loadFloat(Address(src, offset.m_value + 8), dest2);
+        loadFloat(Address(src, offset.m_value + 4), dest2);
     }
 
     void loadPairFloat(Address src, FPRegisterID dest1, FPRegisterID dest2)
@@ -1933,11 +1993,13 @@ public:
 
     void loadPair64(PreIndexAddress src, RegisterID dest1, RegisterID dest2)
     {
+        ASSERT(dest1 != dest2); // If it is the same, ldp becomes illegal instruction.
         m_assembler.ldp<64>(dest1, dest2, src.base, PairPreIndex(src.index));
     }
 
     void loadPair64(PostIndexAddress src, RegisterID dest1, RegisterID dest2)
     {
+        ASSERT(dest1 != dest2); // If it is the same, ldp becomes illegal instruction.
         m_assembler.ldp<64>(dest1, dest2, src.base, PairPostIndex(src.index));
     }
 
@@ -2547,7 +2609,7 @@ public:
             return;
         }
         storeFloat(src1, Address(dest, offset.m_value));
-        storeFloat(src2, Address(dest, offset.m_value + 8));
+        storeFloat(src2, Address(dest, offset.m_value + 4));
     }
 
     void storePairFloat(FPRegisterID src1, FPRegisterID src2, Address dest)
@@ -2826,7 +2888,10 @@ public:
 
     void getEffectiveAddress(BaseIndex address, RegisterID dest)
     {
-        m_assembler.add<64>(dest, address.base, address.index, Assembler::LSL, address.scale);
+        if (address.extend == Extend::None)
+            m_assembler.add<64>(dest, address.base, address.index, Assembler::LSL, address.scale);
+        else
+            m_assembler.add<64>(dest, address.base, address.index, indexExtendType(address), address.scale);
         if (address.offset)
             add64(TrustedImm32(address.offset), dest);
     }
@@ -3161,7 +3226,7 @@ public:
 
     void loadVector(BaseIndex address, FPRegisterID dest)
     {
-        if (address.scale == TimesOne || address.scale == TimesEight) {
+        if (address.scale == TimesOne) {
             if (auto baseGPR = tryFoldBaseAndOffsetPart(address)) {
                 m_assembler.ldr<128>(dest, baseGPR.value(), address.index, indexExtendType(address), address.scale);
                 return;
@@ -3248,7 +3313,7 @@ public:
 
     void loadFloat16(BaseIndex address, FPRegisterID dest)
     {
-        if (address.scale == TimesOne || address.scale == TimesFour) {
+        if (address.scale == TimesOne || address.scale == TimesTwo) {
             if (auto baseGPR = tryFoldBaseAndOffsetPart(address)) {
                 m_assembler.ldr<16>(dest, baseGPR.value(), address.index, indexExtendType(address), address.scale);
                 return;
@@ -4088,7 +4153,7 @@ public:
     void storeVector(FPRegisterID src, BaseIndex address)
     {
         ASSERT(Options::useWasmSIMD());
-        if (address.scale == TimesOne || address.scale == TimesEight) {
+        if (address.scale == TimesOne) {
             if (auto baseGPR = tryFoldBaseAndOffsetPart(address)) {
                 m_assembler.str<128>(src, baseGPR.value(), address.index, indexExtendType(address), address.scale);
                 return;
@@ -4111,7 +4176,7 @@ public:
 
     void storeFloat16(FPRegisterID src, BaseIndex address)
     {
-        if (address.scale == TimesOne || address.scale == TimesFour) {
+        if (address.scale == TimesOne || address.scale == TimesTwo) {
             if (auto baseGPR = tryFoldBaseAndOffsetPart(address)) {
                 m_assembler.str<16>(src, baseGPR.value(), address.index, indexExtendType(address), address.scale);
                 return;
@@ -4230,6 +4295,7 @@ public:
 
     void popPair(RegisterID dest1, RegisterID dest2)
     {
+        ASSERT(dest1 != dest2); // If it is the same, ldp becomes illegal instruction.
         m_assembler.ldp<64>(dest1, dest2, ARM64Registers::sp, PairPostIndex(16));
     }
 
@@ -4263,7 +4329,7 @@ public:
 
     void pushToSave(Address address)
     {
-        load32(address, getCachedDataTempRegisterIDAndInvalidate());
+        load64(address, getCachedDataTempRegisterIDAndInvalidate());
         pushToSave(dataTempRegister);
     }
 
@@ -4455,7 +4521,7 @@ public:
             else
                 m_assembler.cmn<64>(left, u12, shift);
         } else {
-            moveToCachedReg(right, dataMemoryTempRegister());
+            moveToCachedReg(TrustedImm64(right.m_value), dataMemoryTempRegister());
             m_assembler.cmp<64>(left, dataTempRegister);
         }
         m_assembler.csel<64>(dest, thenCase, elseCase, ARM64Condition(cond));
@@ -4586,7 +4652,7 @@ public:
             else
                 m_assembler.cmn<64>(left, u12, shift);
         } else {
-            moveToCachedReg(right, dataMemoryTempRegister());
+            moveToCachedReg(TrustedImm64(right.m_value), dataMemoryTempRegister());
             m_assembler.cmp<64>(left, dataTempRegister);
         }
         m_assembler.fcsel<64>(dest, thenCase, elseCase, ARM64Condition(cond));
@@ -4711,6 +4777,15 @@ public:
         return Jump(makeBranch(cond));
     }
 
+    // Compares left against (right << amount).
+    Jump branch64LeftShift(RelationalCondition cond, RegisterID left, RegisterID right, TrustedImm32 amount)
+    {
+        ASSERT(left != ARM64Registers::sp);
+        ASSERT(right != ARM64Registers::sp);
+        m_assembler.cmp<64>(left, right, Assembler::LSL, amount.m_value);
+        return Jump(makeBranch(cond));
+    }
+
     Jump branch64(RelationalCondition cond, RegisterID left, TrustedImm32 right)
     {
         auto immediate = right.m_value;
@@ -4730,7 +4805,7 @@ public:
             else
                 m_assembler.cmn<64>(left, u12, shift);
         } else {
-            moveToCachedReg(right, dataMemoryTempRegister());
+            moveToCachedReg(TrustedImm64(right.m_value), dataMemoryTempRegister());
             m_assembler.cmp<64>(left, dataTempRegister);
         }
         return Jump(makeBranch(cond));
@@ -4774,8 +4849,8 @@ public:
 
     Jump branch64(RelationalCondition cond, AbsoluteAddress left, RegisterID right)
     {
-        load64(left.m_ptr, getCachedDataTempRegisterIDAndInvalidate());
-        return branch64(cond, dataTempRegister, right);
+        load64(left.m_ptr, getCachedMemoryTempRegisterIDAndInvalidate());
+        return branch64(cond, memoryTempRegister, right);
     }
 
     Jump branch64(RelationalCondition cond, Address left, RegisterID right)
@@ -4874,10 +4949,16 @@ public:
             if (logicalImm.isValid())
                 m_assembler.tst<32>(reg, logicalImm);
             else {
+                ASSERT(reg != dataTempRegister);
                 move(mask, getCachedDataTempRegisterIDAndInvalidate());
                 m_assembler.tst<32>(reg, dataTempRegister);
             }
         }
+    }
+
+    void test32(ResultCondition, RegisterID reg, TrustedImm32 mask = TrustedImm32(-1))
+    {
+        test32(reg, mask);
     }
 
     Jump branch(ResultCondition cond)
@@ -4940,7 +5021,7 @@ public:
             if ((cond == Zero) || (cond == NonZero))
                 return Jump(makeCompareAndBranch<64>(static_cast<ZeroCondition>(cond), reg));
             m_assembler.tst<64>(reg, reg);
-        } else if (hasOneBitSet(mask.m_value) && ((cond == Zero) || (cond == NonZero)))
+        } else if (hasOneBitSet(static_cast<int64_t>(mask.m_value)) && ((cond == Zero) || (cond == NonZero)))
             return Jump(makeTestBitAndBranch(reg, getLSBSet(mask.m_value), static_cast<ZeroCondition>(cond)));
         else {
             LogicalImmediate logicalImm = LogicalImmediate::create64(mask.m_value);
@@ -4950,6 +5031,7 @@ public:
                 return Jump(makeBranch(cond));
             }
 
+            ASSERT(reg != dataTempRegister);
             signExtend32ToPtr(mask, getCachedDataTempRegisterIDAndInvalidate());
             m_assembler.tst<64>(reg, dataTempRegister);
         }
@@ -4972,6 +5054,7 @@ public:
                 return Jump(makeBranch(cond));
             }
 
+            ASSERT(reg != dataTempRegister);
             move(mask, getCachedDataTempRegisterIDAndInvalidate());
             m_assembler.tst<64>(reg, dataTempRegister);
         }
@@ -4986,20 +5069,20 @@ public:
 
     Jump branchTest64(ResultCondition cond, Address address, TrustedImm32 mask = TrustedImm32(-1))
     {
-        load64(address, getCachedDataTempRegisterIDAndInvalidate());
-        return branchTest64(cond, dataTempRegister, mask);
+        load64(address, getCachedMemoryTempRegisterIDAndInvalidate());
+        return branchTest64(cond, memoryTempRegister, mask);
     }
 
     Jump branchTest64(ResultCondition cond, BaseIndex address, TrustedImm32 mask = TrustedImm32(-1))
     {
-        load64(address, getCachedDataTempRegisterIDAndInvalidate());
-        return branchTest64(cond, dataTempRegister, mask);
+        load64(address, getCachedMemoryTempRegisterIDAndInvalidate());
+        return branchTest64(cond, memoryTempRegister, mask);
     }
 
     Jump branchTest64(ResultCondition cond, AbsoluteAddress address, TrustedImm32 mask = TrustedImm32(-1))
     {
-        load64(address.m_ptr, getCachedDataTempRegisterIDAndInvalidate());
-        return branchTest64(cond, dataTempRegister, mask);
+        load64(address.m_ptr, memoryTempRegister);
+        return branchTest64(cond, memoryTempRegister, mask);
     }
 
     Jump branchTest8(ResultCondition cond, Address address, TrustedImm32 mask = TrustedImm32(-1))
@@ -5056,9 +5139,9 @@ public:
         move(TrustedImmPtr(reinterpret_cast<void*>(address.offset)), getCachedMemoryTempRegisterIDAndInvalidate());
 
         if (MacroAssemblerHelpers::isUnsigned<MacroAssemblerARM64>(cond))
-            m_assembler.ldrh(memoryTempRegister, memoryTempRegister, address.base);
+            m_assembler.ldrh(memoryTempRegister, memoryTempRegister, address.base, Assembler::UXTX, 1);
         else
-            m_assembler.ldrsh<32>(memoryTempRegister, memoryTempRegister, address.base);
+            m_assembler.ldrsh<32>(memoryTempRegister, memoryTempRegister, address.base, Assembler::UXTX, 1);
 
         return branchTest32(cond, memoryTempRegister, mask16);
     }
@@ -5184,7 +5267,7 @@ public:
             return Jump(makeBranch(cond));
         }
 
-        move(imm, getCachedDataTempRegisterIDAndInvalidate());
+        signExtend32ToPtr(imm, getCachedDataTempRegisterIDAndInvalidate());
         return branchAdd64(cond, op1, dataTempRegister, dest);
     }
 
@@ -5265,25 +5348,25 @@ public:
     Jump branchNeg32(ResultCondition cond, RegisterID dest)
     {
         m_assembler.neg<32, S>(dest, dest);
-        return Jump(makeBranch(cond));
+        return Jump(makeBranchAfterSubtract(cond));
     }
 
     Jump branchNeg64(ResultCondition cond, RegisterID srcDest)
     {
         m_assembler.neg<64, S>(srcDest, srcDest);
-        return Jump(makeBranch(cond));
+        return Jump(makeBranchAfterSubtract(cond));
     }
 
     Jump branchSub32(ResultCondition cond, RegisterID dest)
     {
         m_assembler.neg<32, S>(dest, dest);
-        return Jump(makeBranch(cond));
+        return Jump(makeBranchAfterSubtract(cond));
     }
 
     Jump branchSub32(ResultCondition cond, RegisterID op1, RegisterID op2, RegisterID dest)
     {
         m_assembler.sub<32, S>(dest, op1, op2);
-        return Jump(makeBranch(cond));
+        return Jump(makeBranchAfterSubtract(cond));
     }
 
     Jump branchSub32(ResultCondition cond, RegisterID op1, TrustedImm32 imm, RegisterID dest)
@@ -5295,7 +5378,7 @@ public:
                 m_assembler.sub<32, S>(dest, op1, u12, shift);
             else
                 m_assembler.add<32, S>(dest, op1, u12, shift);
-            return Jump(makeBranch(cond));
+            return Jump(makeBranchAfterSubtract(cond));
         }
 
         signExtend32ToPtr(imm, getCachedDataTempRegisterIDAndInvalidate());
@@ -5315,7 +5398,7 @@ public:
     Jump branchSub64(ResultCondition cond, RegisterID op1, RegisterID op2, RegisterID dest)
     {
         m_assembler.sub<64, S>(dest, op1, op2);
-        return Jump(makeBranch(cond));
+        return Jump(makeBranchAfterSubtract(cond));
     }
 
     Jump branchSub64(ResultCondition cond, RegisterID op1, TrustedImm32 imm, RegisterID dest)
@@ -5327,10 +5410,10 @@ public:
                 m_assembler.sub<64, S>(dest, op1, u12, shift);
             else
                 m_assembler.add<64, S>(dest, op1, u12, shift);
-            return Jump(makeBranch(cond));
+            return Jump(makeBranchAfterSubtract(cond));
         }
 
-        move(imm, getCachedDataTempRegisterIDAndInvalidate());
+        signExtend32ToPtr(imm, getCachedDataTempRegisterIDAndInvalidate());
         return branchSub64(cond, op1, dataTempRegister, dest);
     }
 
@@ -5686,6 +5769,11 @@ public:
         return Jump(makeBranch(cond));
     }
 
+    void setOnFlags(RelationalCondition cond, RegisterID dest)
+    {
+        m_assembler.cset<32>(dest, ARM64Condition(cond));
+    }
+
     void test32(ResultCondition cond, RegisterID src, RegisterID mask, RegisterID dest)
     {
         m_assembler.tst<32>(src, mask);
@@ -5727,6 +5815,7 @@ public:
         if (mask.m_value == -1)
             m_assembler.tst<64>(src, src);
         else {
+            ASSERT(src != dataTempRegister);
             signExtend32ToPtr(mask, getCachedDataTempRegisterIDAndInvalidate());
             m_assembler.tst<64>(src, dataTempRegister);
         }
@@ -6690,7 +6779,7 @@ public:
     void vectorRelaxedMin(SIMDInfo simdInfo, FPRegisterID left, FPRegisterID right, FPRegisterID dest)
     {
         // Relaxed min allows implementation-defined NaN behavior
-        // ARM64 fmin returns the non-NaN operand if one is NaN, or NaN if both are NaN
+        // ARM64 fmin propagates NaN (FMINNM, not FMIN, returns the non-NaN operand)
         ASSERT(scalarTypeIsFloatingPoint(simdInfo.lane));
         m_assembler.vectorFmin(dest, left, right, simdInfo.lane);
     }
@@ -6698,7 +6787,7 @@ public:
     void vectorRelaxedMax(SIMDInfo simdInfo, FPRegisterID left, FPRegisterID right, FPRegisterID dest)
     {
         // Relaxed max allows implementation-defined NaN behavior
-        // ARM64 fmax returns the non-NaN operand if one is NaN, or NaN if both are NaN
+        // ARM64 fmax propagates NaN (FMAXNM, not FMAX, returns the non-NaN operand)
         ASSERT(scalarTypeIsFloatingPoint(simdInfo.lane));
         m_assembler.vectorFmax(dest, left, right, simdInfo.lane);
     }
@@ -6730,14 +6819,10 @@ public:
             // SDOT Vd.4S, Vn.16B, Vm.16B: for each i32 lane, accumulate sum of 4 signed 8-bit products.
             // SDOT accumulates into Vd, so we need addend in dest before the instruction.
             // Handle cases where dest overlaps with a or b to avoid clobbering inputs.
-            if (dest == a) {
-                moveVector(a, scratch1);
+            if (dest == a || dest == b) {
+                moveVector(dest, scratch1);
                 moveVector(addend, dest);
-                m_assembler.sdotv(dest, scratch1, b);
-            } else if (dest == b) {
-                moveVector(b, scratch1);
-                moveVector(addend, dest);
-                m_assembler.sdotv(dest, a, scratch1);
+                m_assembler.sdotv(dest, dest == a ? scratch1 : a, dest == b ? scratch1 : b);
             } else {
                 moveVector(addend, dest);
                 m_assembler.sdotv(dest, a, b);
@@ -6773,6 +6858,8 @@ public:
             m_assembler.vectorFmax(dest, left, right, simdInfo.lane);
         else {
             ASSERT(simdInfo.signMode != SIMDSignMode::None);
+            // SMAX and UMAX have no 64-bit element form.
+            ASSERT(simdInfo.lane != SIMDLane::i64x2);
             if (simdInfo.signMode == SIMDSignMode::Signed)
                 m_assembler.smax(dest, left, right, simdInfo.lane);
             else
@@ -6786,6 +6873,8 @@ public:
             m_assembler.vectorFmin(dest, left, right, simdInfo.lane);
         else {
             ASSERT(simdInfo.signMode != SIMDSignMode::None);
+            // SMIN and UMIN have no 64-bit element form.
+            ASSERT(simdInfo.lane != SIMDLane::i64x2);
             if (simdInfo.signMode == SIMDSignMode::Signed)
                 m_assembler.smin(dest, left, right, simdInfo.lane);
             else
@@ -6803,7 +6892,7 @@ public:
 
         // each bit in lane is 1 if left > right
         m_assembler.fcmgt(scratch, left, right, simdInfo.lane);
-        // 1 means use left
+        // 1 means use right
         m_assembler.bsl(scratch, right, left);
         moveVector(scratch, dest);
 
@@ -6814,8 +6903,10 @@ public:
         ASSERT(scalarTypeIsFloatingPoint(simdInfo.lane));
         ASSERT(left != scratch);
         ASSERT(right != scratch);
-        // right > left, dest = left
+        // right > left, dest = right
+        // each bit in lane is 1 if right > left
         m_assembler.fcmgt(scratch, right, left, simdInfo.lane);
+        // 1 means use right
         m_assembler.bsl(scratch, right, left);
         moveVector(scratch, dest);
     }
@@ -7087,6 +7178,9 @@ public:
     void vectorReverse(SIMDInfo simdInfo, TrustedImm32 groupSize, FPRegisterID input, FPRegisterID dest)
     {
         ASSERT(scalarTypeIsIntegral(simdInfo.lane));
+        // REV16 requires 8-bit elements, and REV32 and REV64 have no 64-bit element form,
+        // so the element must be smaller than the group being reversed.
+        ASSERT(elementByteSize(simdInfo.lane) < static_cast<unsigned>(groupSize.m_value));
         switch (groupSize.m_value) {
         case 2:
             m_assembler.rev16(dest, input, simdInfo.lane);
@@ -7247,7 +7341,13 @@ public:
         m_assembler.addpv(dst, a, b, simdInfo.lane);
     }
 
-    void vectorAvgRound(SIMDInfo simdInfo, FPRegisterID a, FPRegisterID b, FPRegisterID dest) { m_assembler.urhadd(dest, a, b, simdInfo.lane); }
+    void vectorAvgRound(SIMDInfo simdInfo, FPRegisterID a, FPRegisterID b, FPRegisterID dest)
+    {
+        ASSERT(scalarTypeIsIntegral(simdInfo.lane));
+        // URHADD has no 64-bit element form.
+        ASSERT(simdInfo.lane != SIMDLane::i64x2);
+        m_assembler.urhadd(dest, a, b, simdInfo.lane);
+    }
     
     void vectorMulSat(FPRegisterID a, FPRegisterID b, FPRegisterID dest)
     {
@@ -7271,7 +7371,6 @@ public:
     void vectorSwizzle(FPRegisterID a, FPRegisterID control, FPRegisterID dest) { m_assembler.tbl(dest, a, control); }
     void vectorSwizzle2(FPRegisterID a, FPRegisterID b, FPRegisterID control, FPRegisterID dest)
     {
-        RELEASE_ASSERT(b == a + 1);
         m_assembler.tbl2(dest, a, b, control);
     }
 
@@ -7440,6 +7539,22 @@ public:
         Assembler::replaceWithJump(instructionStart.dataLocation(), destination.dataLocation());
     }
 
+    template<PtrTag startTag, PtrTag destTag>
+    static void replaceWithCall(CodeLocationLabel<startTag> instructionStart, CodeLocationLabel<destTag> destination)
+    {
+        Assembler::replaceWithCall(instructionStart.dataLocation(), destination.dataLocation());
+    }
+
+    static constexpr ptrdiff_t callReplacementSize()
+    {
+        return Assembler::callReplacementSize();
+    }
+
+    static constexpr ptrdiff_t jumpReplacementSize()
+    {
+        return Assembler::jumpReplacementSize();
+    }
+
     template<PtrTag startTag>
     static void replaceWithNops(CodeLocationLabel<startTag> instructionStart, size_t memoryToFillWithNopsInBytes)
     {
@@ -7531,6 +7646,14 @@ protected:
     ALWAYS_INLINE Jump makeBranch(RelationalCondition cond) { return makeBranch(ARM64Condition(cond)); }
     ALWAYS_INLINE Jump makeBranch(ResultCondition cond) { return makeBranch(ARM64Condition(cond)); }
     ALWAYS_INLINE Jump makeBranch(DoubleCondition cond) { return makeBranch(ARM64Condition(cond)); }
+
+    // AArch64 subtraction sets C when there is no borrow, whereas Carry means borrow on x86.
+    ALWAYS_INLINE Jump makeBranchAfterSubtract(ResultCondition cond)
+    {
+        if (cond == Carry)
+            return makeBranch(Assembler::ConditionCC);
+        return makeBranch(cond);
+    }
 
     template <int dataSize>
     ALWAYS_INLINE Jump makeCompareAndBranch(ZeroCondition cond, RegisterID reg)
@@ -7767,7 +7890,8 @@ protected:
 
             if ((addressAsInt & (~maskHalfWord0)) == (currentRegisterContents & (~maskHalfWord0))) {
                 m_assembler.movk<64>(memoryTempRegister, addressAsInt & maskHalfWord0, 0);
-                cachedMemoryTempRegister().setValue(reinterpret_cast<intptr_t>(address));
+                if (dest != memoryTempRegister)
+                    cachedMemoryTempRegister().setValue(reinterpret_cast<intptr_t>(address));
                 if constexpr (datasize == 16)
                     m_assembler.ldrh(dest, memoryTempRegister, ARM64Registers::zr);
                 else
@@ -8016,7 +8140,7 @@ protected:
     template<int datasize>
     void storeCond(RegisterID src, RegisterID dest, RegisterID result)
     {
-        m_assembler.stxr<datasize>(src, dest, result);
+        m_assembler.stxr<datasize>(result, src, dest);
     }
     
     template<int datasize>
@@ -8060,9 +8184,9 @@ protected:
         Jump done = jump();
         
         failure.link(this);
-        move(tmp, expectedAndResult);
         storeCondRel<datasize>(tmp, simpleAddress, result);
         branchTest32(NonZero, result).linkTo(reloop, this);
+        move(tmp, expectedAndResult);
         move(TrustedImm32(cond == Failure), result);
         
         done.link(this);
@@ -8183,8 +8307,11 @@ protected:
     RegisterID extractSimpleAddress(BaseIndex address)
     {
         RegisterID result = getCachedMemoryTempRegisterIDAndInvalidate();
-        lshift64(address.index, TrustedImm32(address.scale), result);
-        add64(address.base, result);
+        if (address.extend == Extend::None) {
+            lshift64(address.index, TrustedImm32(address.scale), result);
+            add64(address.base, result);
+        } else
+            m_assembler.add<64>(result, address.base, address.index, indexExtendType(address), address.scale);
         add64(TrustedImm32(address.offset), result);
         return result;
     }

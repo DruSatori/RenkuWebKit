@@ -38,7 +38,7 @@
 IGNORE_RETURN_TYPE_WARNINGS_BEGIN
 #endif
 
-namespace JSC { namespace B3 {
+namespace JSC::B3 {
 
 static constexpr uint32_t tupleFlag = 1ul << (std::numeric_limits<uint32_t>::digits - 1);
 static constexpr uint32_t tupleIndexMask = tupleFlag - 1;
@@ -104,6 +104,7 @@ inline constexpr TypeKind simdB3ScalarTypeKind(SIMDLane lane)
         RELEASE_ASSERT_NOT_REACHED();
         return Int64;
     }
+    RELEASE_ASSERT_NOT_REACHED();
 }
 
 inline Type simdB3ScalarType(SIMDLane lane)
@@ -176,7 +177,7 @@ inline size_t sizeofType(Type type)
     ASSERT_NOT_REACHED();
 }
 
-} } // namespace JSC::B3
+} // namespace JSC::B3
 
 namespace WTF {
 

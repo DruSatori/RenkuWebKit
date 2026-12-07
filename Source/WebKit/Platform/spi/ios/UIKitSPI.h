@@ -67,8 +67,12 @@ DECLARE_SYSTEM_HEADER
 #import <UIKit/UIPopoverPresentationController_Private.h>
 #import <UIKit/UIPresentationController_Private.h>
 #import <UIKit/UIPress_Private.h>
+#if HAVE(UIKIT_PRINTING)
 #import <UIKit/UIPrintPageRenderer_Private.h>
+#endif
 #import <UIKit/UIResponder_Private.h>
+#import <UIKit/UISceneConfiguration_Private.h>
+#import <UIKit/UISceneSessionActivationRequest_Private.h>
 #import <UIKit/UIScene_Private.h>
 #import <UIKit/UIScrollEvent_Private.h>
 #import <UIKit/UIScrollView_ForWebKitOnly.h>
@@ -151,6 +155,8 @@ DECLARE_SYSTEM_HEADER
 #if PLATFORM(VISION)
 #import <UIKit/UIActivityViewController_Private.h>
 #import <UIKit/UIView+SpatialComputing.h>
+#import <UIKit/UIWindowSceneGeometry_Private.h>
+#import <UIKit/_UIVolumetricWindowSceneActivationRequestOptions_ForUIFrameworksOnly.h>
 #endif
 
 #if HAVE(UITOOLTIPINTERACTION)
@@ -442,9 +448,11 @@ typedef struct CGSVGDocument *CGSVGDocumentRef;
 @property (nonatomic, setter=_setMagnifierEnabled:) BOOL _magnifierEnabled;
 @end
 
+#if HAVE(UIKIT_PRINTING)
 @interface UIPrintPageRenderer ()
 @property (readonly) UIPrintRenderingQuality requestedRenderingQuality;
 @end
+#endif
 
 @interface UIResponder ()
 - (void)_wheelChangedWithEvent:(UIEvent *)event;
@@ -597,9 +605,6 @@ typedef enum {
 - (/* nullable */ UIPresentationController *)_existingPresentationControllerImmediate:(BOOL)immediate effective:(BOOL)effective;
 @end
 
-extern NSString * const UIPresentationControllerDismissalTransitionDidEndNotification;
-extern NSString * const UIPresentationControllerDismissalTransitionDidEndCompletedKey;
-
 @interface _UIViewControllerTransitionContext : NSObject <UIViewControllerContextTransitioning>
 - (id <UIViewControllerTransitionCoordinator>)_transitionCoordinator;
 @end
@@ -658,6 +663,8 @@ extern NSString * const UIPresentationControllerDismissalTransitionDidEndComplet
 
 #if PLATFORM(VISION)
 
+#import <Spatial/Spatial.h>
+
 typedef NS_ENUM(NSInteger, _UIPlatterGroundingShadowVisibility) {
     _UIPlatterGroundingShadowVisibilityAutomatic = 0,
     _UIPlatterGroundingShadowVisibilityVisible = 1,
@@ -666,6 +673,11 @@ typedef NS_ENUM(NSInteger, _UIPlatterGroundingShadowVisibility) {
 
 @interface UIView (SpatialComputing)
 @property (nonatomic, setter=_setPreferredGroundingShadowVisibility:) _UIPlatterGroundingShadowVisibility _preferredGroundingShadowVisibility;
+@property (nonatomic, setter=_setClipsToREBounds:) BOOL _clipsToREBounds;
+@end
+
+@interface UIWindowSceneGeometry ()
+@property (nonatomic, readonly) SPSize3D _size;
 @end
 
 #endif
@@ -1039,6 +1051,22 @@ typedef NS_OPTIONS(NSInteger, UIWKDocumentRequestFlags) {
 @interface UIScene ()
 @property (nonatomic, readonly) NSString *_sceneIdentifier;
 @end
+
+@interface UISceneConfiguration ()
++ (instancetype)_internalConfigurationWithRole:(UISceneSessionRole)sessionRole sceneClass:(Class)sceneClass delegateClass:(Class)delegateClass storyboard:(UIStoryboard *)storyboard;
+@end
+
+@interface UISceneSessionActivationRequest ()
++ (instancetype)_requestWithConfiguration:(UISceneConfiguration *)configuration;
+@end
+
+#if PLATFORM(VISION)
+
+@interface _UIVolumetricWindowSceneActivationRequestOptions : UIWindowSceneActivationRequestOptions
+@property (nonatomic, assign, setter=_setInternal:, getter=_isInternal) BOOL _internal;
+@end
+
+#endif // PLATFORM(VISION)
 
 #if HAVE(UIKIT_WITH_MOUSE_SUPPORT)
 @interface UITouch ()
@@ -1424,42 +1452,9 @@ BOOL UIKeyboardEnabledInputModesAllowOneToManyShortcuts(void);
 BOOL UIKeyboardEnabledInputModesAllowChineseTransliterationForText(NSString *);
 BOOL UIKeyboardIsRightToLeftInputModeActive(void);
 
-extern NSString * const UIWindowDidMoveToScreenNotification;
-extern NSString * const UIWindowDidRotateNotification;
-extern NSString * const UIWindowNewScreenUserInfoKey;
-extern NSString * const UIWindowWillRotateNotification;
-
-extern NSString * const UIKeyboardPrivateDidRequestDismissalNotification;
-
 extern NSString * const UIKeyboardIsLocalUserInfoKey;
 
-BOOL _UIApplicationIsExtension(void);
-
 void UIImageDataWriteToSavedPhotosAlbum(NSData *imageData, id completionTarget, SEL completionSelector, void *contextInfo);
-
-extern const NSString *UIPreviewDataLink;
-extern const NSString *UIPreviewDataDDResult;
-extern const NSString *UIPreviewDataDDContext;
-
-extern const NSString *UIPreviewDataAttachmentList;
-extern const NSString *UIPreviewDataAttachmentIndex;
-
-extern NSString * const UIPreviewDataAttachmentListIsContentManaged;
-
-UIEdgeInsets UIEdgeInsetsAdd(UIEdgeInsets lhs, UIEdgeInsets rhs, UIRectEdge);
-
-extern NSString *const UIBacklightLevelChangedNotification;
-
-extern NSString * const NSTextEncodingNameDocumentOption;
-extern NSString * const NSBaseURLDocumentOption;
-extern NSString * const NSTimeoutDocumentOption;
-extern NSString * const NSWebPreferencesDocumentOption;
-extern NSString * const NSWebResourceLoadDelegateDocumentOption;
-extern NSString * const NSTextSizeMultiplierDocumentOption;
-
-extern NSNotificationName const _UISceneWillBeginSystemSnapshotSequence;
-extern NSNotificationName const _UISceneDidCompleteSystemSnapshotSequence;
-extern NSNotificationName const _UIWindowSceneEnhancedWindowingModeChanged;
 
 extern CGRect UIRectInsetEdges(CGRect, UIRectEdge edges, CGFloat v);
 extern CGRect UIRectInset(CGRect, CGFloat top, CGFloat right, CGFloat bottom, CGFloat left);

@@ -88,7 +88,7 @@ class CDMInstanceFairPlayStreamingAVFObjC final : public CDMInstance, public AVC
 public:
     USING_CAN_MAKE_WEAKPTR(CanMakeWeakPtr<CDMInstanceFairPlayStreamingAVFObjC>);
 
-    static Ref<CDMInstanceFairPlayStreamingAVFObjC> create(const CDMPrivateFairPlayStreaming&);
+    NODELETE static Ref<CDMInstanceFairPlayStreamingAVFObjC> create(const CDMPrivateFairPlayStreaming&);
     virtual ~CDMInstanceFairPlayStreamingAVFObjC() = default;
 
     // AVContentKeySessionDelegateClient.
@@ -96,7 +96,7 @@ public:
     void deref() const final { CDMInstance::deref(); }
 
     static bool supportsPersistableState();
-    static bool NODELETE supportsPersistentKeys();
+    NODELETE static bool supportsPersistentKeys();
     static bool supportsMediaCapability(const CDMMediaCapability&);
     static bool mimeTypeIsPlayable(const String&);
 
@@ -113,7 +113,7 @@ public:
 
     NSURL *storageURL() const { return m_storageURL.get(); }
     bool persistentStateAllowed() const { return m_persistentStateAllowed; }
-    SharedBuffer* serverCertificate() const { return m_serverCertificate.get(); }
+    SharedBuffer* serverCertificate() const LIFETIME_BOUND { return m_serverCertificate.get(); }
     AVContentKeySession *contentKeySession();
 
     RetainPtr<AVContentKeyRequest> takeUnexpectedKeyRequestForInitializationData(const String& initDataType, SharedBuffer& initData);
@@ -149,7 +149,7 @@ public:
 
 #if !RELEASE_LOG_DISABLED
     void setLogIdentifier(uint64_t logIdentifier) final { m_logIdentifier = logIdentifier; }
-    const Logger& logger() const { return m_logger; };
+    const Logger& logger() const LIFETIME_BOUND { return m_logger; };
     uint64_t logIdentifier() const { return m_logIdentifier; }
     ASCIILiteral logClassName() const { return "CDMInstanceFairPlayStreamingAVFObjC"_s; }
 #endif
@@ -162,8 +162,8 @@ private:
     void handleUnexpectedRequests(Vector<RetainPtr<AVContentKeyRequest>>&&);
 
     WeakPtr<CDMInstanceClient> m_client;
-    RetainPtr<AVContentKeySession> m_session;
-    RetainPtr<WebCoreFPSContentKeySessionDelegate> m_delegate;
+    const RetainPtr<AVContentKeySession> m_session;
+    const RetainPtr<WebCoreFPSContentKeySessionDelegate> m_delegate;
     RefPtr<SharedBuffer> m_serverCertificate;
     bool m_persistentStateAllowed { true };
     RetainPtr<NSURL> m_storageURL;
@@ -185,7 +185,7 @@ class CDMInstanceSessionFairPlayStreamingAVFObjC final
 public:
     USING_CAN_MAKE_WEAKPTR(AVContentKeySessionDelegateClient);
 
-    static Ref<CDMInstanceSessionFairPlayStreamingAVFObjC> create(Ref<CDMInstanceFairPlayStreamingAVFObjC>&&);
+    NODELETE static Ref<CDMInstanceSessionFairPlayStreamingAVFObjC> create(Ref<CDMInstanceFairPlayStreamingAVFObjC>&&);
     virtual ~CDMInstanceSessionFairPlayStreamingAVFObjC();
 
     // ContentKeyGroupDataSource, AVContentKeySessionDelegateClient.
@@ -247,7 +247,7 @@ private:
     void updateKeyStatuses();
     void nextRequest();
 
-    AVContentKeyRequest* NODELETE lastKeyRequest() const;
+    NODELETE AVContentKeyRequest* lastKeyRequest() const;
     Vector<RetainPtr<AVContentKey>> contentKeys() const;
     Vector<RetainPtr<AVContentKeyRequest>> contentKeyRequests() const;
 
@@ -260,7 +260,7 @@ private:
 
 #if !RELEASE_LOG_DISABLED
     void setLogIdentifier(uint64_t logIdentifier) final { m_logIdentifier = logIdentifier; }
-    const Logger& logger() const { return m_logger; };
+    const Logger& logger() const LIFETIME_BOUND { return m_logger; };
     uint64_t logIdentifier() const { return m_logIdentifier; }
     ASCIILiteral logClassName() const { return "CDMInstanceSessionFairPlayStreamingAVFObjC"_s; }
 #endif
@@ -275,7 +275,7 @@ private:
 
     const Ref<CDMInstanceFairPlayStreamingAVFObjC> m_instance;
     const RetainPtr<WebAVContentKeyGrouping> m_group;
-    RetainPtr<AVContentKeySession> m_session;
+    const RetainPtr<AVContentKeySession> m_session;
     std::optional<Request> m_currentRequest;
     const RetainPtr<WebCoreFPSContentKeySessionDelegate> m_delegate;
     Vector<RetainPtr<NSData>> m_expiredSessions;

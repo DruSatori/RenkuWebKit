@@ -21,7 +21,6 @@
 #pragma once
 
 #include <WebCore/MediaQuery.h>
-#include <WebCore/MediaQueryParserContext.h>
 #include <memory>
 #include <wtf/Forward.h>
 #include <wtf/Vector.h>
@@ -51,7 +50,7 @@ public:
     WEBCORE_EXPORT ~MediaList();
 
     bool isSupportedPropertyIndex(unsigned index) const { return index < length(); }
-    WEBCORE_EXPORT unsigned length() const;
+    NODELETE WEBCORE_EXPORT unsigned length() const;
     WEBCORE_EXPORT String item(unsigned index) const;
     WEBCORE_EXPORT ExceptionOr<void> deleteMedium(const String& oldMedium);
     WEBCORE_EXPORT void appendMedium(const String& newMedium);
@@ -59,11 +58,11 @@ public:
     WEBCORE_EXPORT String mediaText() const;
     WEBCORE_EXPORT void setMediaText(const String&);
 
-    CSSRule* NODELETE parentRule() const;
-    CSSStyleSheet* NODELETE parentStyleSheet() const;
+    NODELETE CSSRule* parentRule() const;
+    NODELETE CSSStyleSheet* parentStyleSheet() const;
     void detachFromParent();
 
-    const MQ::MediaQueryList& NODELETE mediaQueries() const;
+    NODELETE const MQ::MediaQueryList& mediaQueries() const;
 
 private:
     MediaList(CSSStyleSheet* parentSheet);

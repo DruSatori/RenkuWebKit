@@ -101,7 +101,7 @@ public:
         return oldStructure();
     }
     
-    Structure* NODELETE oldStructureForTransition() const;
+    NODELETE Structure* oldStructureForTransition() const;
     
     Structure* newStructure() const
     {
@@ -109,11 +109,11 @@ public:
         return m_newStructure;
     }
     
-    void NODELETE fixTransitionToReplaceIfNecessary();
+    void fixTransitionToReplaceIfNecessary();
 
-    bool NODELETE writesStructures() const;
-    bool NODELETE reallocatesStorage() const;
-    bool NODELETE makesCalls() const;
+    NODELETE bool writesStructures() const;
+    NODELETE bool reallocatesStorage() const;
+    NODELETE bool makesCalls() const;
     
     const ObjectPropertyConditionSet& conditionSet() const LIFETIME_BOUND { return m_conditionSet; }
     

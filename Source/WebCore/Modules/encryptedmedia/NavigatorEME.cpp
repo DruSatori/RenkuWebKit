@@ -40,6 +40,7 @@
 #include "Logging.h"
 #include "MediaKeySystemRequest.h"
 #include <JavaScriptCore/HeapCellInlines.h>
+#include <wtf/Borrow.h>
 #include <wtf/text/StringBuilder.h>
 
 namespace WTF {
@@ -97,6 +98,18 @@ void NavigatorEME::requestMediaKeySystemAccess(Navigator& navigator, Document& d
         return;
     }
 
+    // 3. Let document be the calling context's Document.
+    // 4. Let origin be the origin of document.
+    // 5. Let promise be a new promise.
+    // 6. Run the following steps in parallel:
+    // 6.1. If keySystem is not one of the Key Systems supported by the user agent, reject promise with a NotSupportedError.
+    //      String comparison is case-sensitive.
+    if (!CDM::supportsKeySystem(keySystem)) {
+        infoLog(logger, identifier, "Rejected: keySystem(", keySystem, ") not supported");
+        promise->reject(ExceptionCode::NotSupportedError);
+        return;
+    }
+
     auto request = MediaKeySystemRequest::create(document, keySystem, WTF::move(promise));
     request->setAllowCallback([keySystem, supportedConfigurations = WTF::move(supportedConfigurations), weakDocument = WeakPtr { document }, logger = WTF::move(logger), identifier = WTF::move(identifier)](String&& mediaKeysHashSalt, RefPtr<DeferredPromise>&& promise) mutable {
         RefPtr document = weakDocument.get();
@@ -107,19 +120,6 @@ void NavigatorEME::requestMediaKeySystemAccess(Navigator& navigator, Document& d
         }
 
         document->postTask([promise = WTF::move(promise), keySystem, logger = WTF::move(logger), identifier = WTF::move(identifier), supportedConfigurations = WTF::move(supportedConfigurations), mediaKeysHashSalt = WTF::move(mediaKeysHashSalt)] (ScriptExecutionContext& context) mutable {
-            // 3. Let document be the calling context's Document.
-            // 4. Let origin be the origin of document.
-            // 5. Let promise be a new promise.
-            // 6. Run the following steps in parallel:
-            // 6.1. If keySystem is not one of the Key Systems supported by the user agent, reject promise with a NotSupportedError.
-            //      String comparison is case-sensitive.
-            if (!CDM::supportsKeySystem(keySystem)) {
-                infoLog(logger, identifier, "Rejected: keySystem(", keySystem, ") not supported");
-                if (promise)
-                    promise->reject(ExceptionCode::NotSupportedError);
-                return;
-            }
-
             // 6.2. Let implementation be the implementation of keySystem.
             auto& document = downcast<Document>(context);
             auto implementation = CDM::create(document, keySystem, mediaKeysHashSalt);
@@ -136,7 +136,7 @@ static void tryNextSupportedConfiguration(Document& document, RefPtr<CDM>&& impl
         // 6.3.1. Let candidate configuration be the value.
         // 6.3.2. Let supported configuration be the result of executing the Get Supported Configuration
         //        algorithm on implementation, candidate configuration, and origin.
-        MediaKeySystemConfiguration candidateConfiguration = WTF::move(supportedConfigurations.first());
+        MediaKeySystemConfiguration candidateConfiguration = WTF::move(borrow(supportedConfigurations)->first());
         supportedConfigurations.removeAt(0);
 
         CDM::SupportedConfigurationCallback callback = [weakDocument = WeakPtr { document }, implementation = implementation, supportedConfigurations = WTF::move(supportedConfigurations), promise, logger = WTF::move(logger), identifier = WTF::move(identifier)] (std::optional<MediaKeySystemConfiguration> supportedConfiguration) mutable {

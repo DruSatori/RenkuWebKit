@@ -71,7 +71,7 @@ public:
     void scheduleTransactionStep(SQLTransaction&);
     void inProgressTransactionCompleted();
 
-    bool hasPendingTransaction();
+    NODELETE bool hasPendingTransaction();
 
     bool hasPendingCreationEvent() const { return m_hasPendingCreationEvent; }
     void setHasPendingCreationEvent(bool value) { m_hasPendingCreationEvent = value; }
@@ -79,7 +79,7 @@ public:
     void didCommitWriteTransaction();
     bool didExceedQuota();
 
-    SQLTransactionCoordinator& NODELETE transactionCoordinator();
+    NODELETE SQLTransactionCoordinator& transactionCoordinator();
 
     // Direct support for the DOM API
     String version() const;
@@ -91,23 +91,23 @@ public:
     String stringIdentifierIsolatedCopy() const;
     String displayNameIsolatedCopy() const;
     String expectedVersionIsolatedCopy() const;
-    unsigned long long NODELETE estimatedSize() const;
+    NODELETE unsigned long long estimatedSize() const;
     String fileNameIsolatedCopy() const;
     DatabaseDetails details() const;
-    SQLiteDatabase& sqliteDatabase() { return m_sqliteDatabase; }
+    SQLiteDatabase& sqliteDatabase() LIFETIME_BOUND { return m_sqliteDatabase; }
 
-    void NODELETE disableAuthorizer();
-    void NODELETE enableAuthorizer();
-    void NODELETE setAuthorizerPermissions(int);
-    bool NODELETE lastActionChangedDatabase();
-    bool NODELETE lastActionWasInsert();
-    void NODELETE resetDeletes();
-    bool NODELETE hadDeletes();
-    void NODELETE resetAuthorizer();
+    NODELETE void disableAuthorizer();
+    NODELETE void enableAuthorizer();
+    NODELETE void setAuthorizerPermissions(int);
+    NODELETE bool lastActionChangedDatabase();
+    NODELETE bool lastActionWasInsert();
+    NODELETE void resetDeletes();
+    NODELETE bool hadDeletes();
+    NODELETE void resetAuthorizer();
 
-    DatabaseContext& databaseContext() { return m_databaseContext; }
-    DatabaseThread& NODELETE databaseThread();
-    Document& document() { return m_document; }
+    DatabaseContext& databaseContext() LIFETIME_BOUND { return m_databaseContext; }
+    NODELETE DatabaseThread& databaseThread();
+    Document& document() LIFETIME_BOUND { return m_document; }
     void logErrorMessage(const String& message);
 
     Vector<String> tableNames();

@@ -29,13 +29,13 @@
 
 #include "AXObjectCache.h"
 #include "AccessibilityObject.h"
-#include "BorderShape.h"
+#include "BitmapImage.h"
+#include "BorderShapePainter.h"
 #include "ContainerNodeInlines.h"
 #include "Document.h"
 #include "ElementAncestorIteratorInlines.h"
 #include "ElementInlines.h"
 #include "ElementRuleCollector.h"
-#include "FloatSizeHash.h"
 #include "FrameSnapshotting.h"
 #include "GeometryUtilities.h"
 #include "HTMLAnchorElement.h"
@@ -46,6 +46,7 @@
 #include "HTMLInputElement.h"
 #include "HTMLLabelElement.h"
 #include "HitTestResult.h"
+#include "IntRectHash.h"
 #include "LayoutShape.h"
 #include "LegacyRenderSVGShape.h"
 #include "LegacyRenderSVGShapeInlines.h"
@@ -59,7 +60,11 @@
 #include "PseudoClassChangeInvalidation.h"
 #include "RenderAncestorIterator.h"
 #include "RenderBoxInlines.h"
+#include "RenderChildIterator.h"
+#include "RenderElementInlines.h"
+#include "RenderElementStyleInlines.h"
 #include "RenderImage.h"
+#include "RenderImageResource.h"
 #include "RenderLayer.h"
 #include "RenderLayerBacking.h"
 #include "RenderObjectStyle.h"
@@ -68,8 +73,10 @@
 #include "Settings.h"
 #include "SimpleRange.h"
 #include "SliderThumbElement.h"
+#include "StyleImage.h"
 #include "StyleResolver.h"
 #include "TextIterator.h"
+#include <wtf/Borrow.h>
 #include <wtf/NeverDestroyed.h>
 #include <wtf/text/MakeString.h>
 #include "FrameDestructionObserverInlines.h"
@@ -85,10 +92,10 @@ InteractionRegion::~InteractionRegion() = default;
 
 class InteractionRegionPathCache {
 public:
-    static InteractionRegionPathCache& NODELETE singleton();
+    NODELETE static InteractionRegionPathCache& singleton();
 
-    std::optional<Path> get(const Image&, const FloatSize&);
-    void add(const Image&, const FloatSize&, Path);
+    std::optional<Path> get(const Image&, const IntRect&, ImageOrientation, const ImageRenditionOptions&);
+    void add(const Image&, const IntRect&, ImageOrientation, const ImageRenditionOptions&, Path);
 
     void clear();
 
@@ -97,7 +104,14 @@ private:
 
     InteractionRegionPathCache() = default;
 
-    WeakHashMap<const Image, HashMap<FloatSize, Path>> m_imageCache;
+    struct Entry {
+        IntRect rect;
+        ImageOrientation orientation;
+        ImageRenditionOptions rendition;
+        Path path;
+    };
+
+    WeakHashMap<const Image, Vector<Entry>> m_imageCache;
 };
 
 InteractionRegionPathCache& InteractionRegionPathCache::singleton()
@@ -106,18 +120,30 @@ InteractionRegionPathCache& InteractionRegionPathCache::singleton()
     return cache;
 }
 
-std::optional<Path> InteractionRegionPathCache::get(const Image& image, const FloatSize& size)
+std::optional<Path> InteractionRegionPathCache::get(const Image& image, const IntRect& rect, ImageOrientation orientation, const ImageRenditionOptions& rendition)
 {
-    if (auto cacheBySize = m_imageCache.getOptional(image))
-        return cacheBySize->getOptional(size);
+    if (rect.isEmpty())
+        return std::nullopt;
+
+    auto iterator = m_imageCache.find(image);
+    if (iterator == m_imageCache.end())
+        return std::nullopt;
+
+    for (auto& entry : borrow(iterator->value)) {
+        if (entry.rect == rect && entry.orientation == orientation && entry.rendition == rendition)
+            return entry.path;
+    }
     return std::nullopt;
 }
 
-void InteractionRegionPathCache::add(const Image& image, const FloatSize& size, Path path)
+void InteractionRegionPathCache::add(const Image& image, const IntRect& rect, ImageOrientation orientation, const ImageRenditionOptions& rendition, Path path)
 {
+    if (rect.isEmpty())
+        return;
+
     m_imageCache.ensure(image, [] {
-        return HashMap<FloatSize, Path>();
-    }).iterator->value.add(size, path);
+        return Vector<Entry>();
+    }).iterator->value.append({ rect, orientation, rendition, WTF::move(path) });
 }
 
 void InteractionRegionPathCache::clear()
@@ -130,7 +156,7 @@ void InteractionRegion::clearCache()
     InteractionRegionPathCache::singleton().clear();
 }
 
-static bool NODELETE hasInteractiveCursorType(Element& element)
+NODELETE static bool hasInteractiveCursorType(Element& element)
 {
     auto* renderer = element.renderer();
     auto* style = renderer ? &renderer->style() : nullptr;
@@ -145,7 +171,7 @@ static bool NODELETE hasInteractiveCursorType(Element& element)
         || cursorType == CursorType::VerticalText;
 }
 
-static bool NODELETE shouldAllowElement(const Element& element)
+NODELETE static bool shouldAllowElement(const Element& element)
 {
     if (is<HTMLFieldSetElement>(element))
         return false;
@@ -188,6 +214,39 @@ static bool shouldAllowAccessibilityRoleAsPointerCursorReplacement(const Element
     }
 }
 
+static bool shouldAllowAccessibilityRoleAsButtonOrLinkReplacement(const Element& element)
+{
+    switch (AccessibilityObject::ariaRoleToWebCoreRole(element.attributeWithoutSynchronization(HTMLNames::roleAttr))) {
+    case AccessibilityRole::Button:
+    case AccessibilityRole::Link:
+        return true;
+    default:
+        return false;
+    }
+}
+
+static Ref<Element> interactiveElementForRegion(Element& element, const RenderObject& styleRenderer)
+{
+    bool isLabelable = [&] {
+        RefPtr htmlElement = dynamicDowncast<HTMLElement>(element);
+        return htmlElement && htmlElement->isLabelable();
+    }();
+    // Content that paints its own box keeps its own region inside an ARIA button or link.
+    bool canMatchOnRole = !styleRenderer.hasVisibleBoxDecorations();
+    for (RefPtr<ContainerNode> node = &element; node; node = node->parentInComposedTree()) {
+        RefPtr ancestor = dynamicDowncast<Element>(node);
+        if (!ancestor)
+            continue;
+        bool matchedButton = is<HTMLButtonElement>(*ancestor);
+        RefPtr label = dynamicDowncast<HTMLLabelElement>(*ancestor);
+        bool matchedLabel = label && (isLabelable || hasInteractiveCursorType(*label) || label->control());
+        bool matchedLink = ancestor->isLink();
+        if (matchedButton || matchedLabel || matchedLink || (canMatchOnRole && shouldAllowAccessibilityRoleAsButtonOrLinkReplacement(*ancestor)))
+            return ancestor.releaseNonNull();
+    }
+    return element;
+}
+
 static bool elementMatchesHoverRules(Element& element)
 {
     bool foundHoverRules = false;
@@ -199,9 +258,10 @@ static bool elementMatchesHoverRules(Element& element)
         if (!invalidationRuleSets)
             continue;
 
-        for (auto& invalidationRuleSet : *invalidationRuleSets) {
+        for (auto& invalidationRuleSet : borrow(*invalidationRuleSets)) {
             element.document().userActionElements().setHovered(element, invalidationRuleSet.isNegation == Style::IsNegation::No);
-            Style::ElementRuleCollector ruleCollector(element, *invalidationRuleSet.ruleSet, nullptr, SelectorChecker::Mode::StyleInvalidation);
+            Ref ruleSet = *invalidationRuleSet.ruleSet;
+            Style::ElementRuleCollector ruleCollector(element, ruleSet, nullptr, SelectorChecker::Mode::StyleInvalidation);
             if (ruleCollector.matchesAnyAuthorRules()) {
                 foundHoverRules = true;
                 break;
@@ -241,7 +301,7 @@ static bool shouldAllowNonInteractiveCursorForElement(const Element& element)
     return false;
 }
 
-static bool NODELETE shouldGetOcclusion(const RenderElement& renderer)
+NODELETE static bool shouldGetOcclusion(const RenderElement& renderer)
 {
     if (auto* renderLayerModelObject = dynamicDowncast<RenderBox>(renderer)) {
         if (renderLayerModelObject->hasLayer() && renderLayerModelObject->layer()->isComposited())
@@ -257,16 +317,20 @@ static bool NODELETE shouldGetOcclusion(const RenderElement& renderer)
     return false;
 }
 
-static bool hasTransparentContainerStyle(const Style::ComputedStyle& style)
+static bool hasTransparentBoxDecorations(const Style::ComputedStyle& style)
 {
     return !style.hasBackground()
         && !style.hasOutline()
         && style.boxShadow().isNone()
         && style.clipPath().isNone()
-        && !style.hasExplicitlySetBorderRadius()
         // No visible borders or borders that do not create a complete box.
         && (!style.border().hasVisibleBorder()
-            || !(style.usedBorderTopWidth() && style.usedBorderRightWidth() && style.usedBorderBottomWidth() && style.usedBorderLeftWidth()));
+            || !(Style::effectiveBorderWidths(style).top() && Style::effectiveBorderWidths(style).right() && Style::effectiveBorderWidths(style).bottom() && Style::effectiveBorderWidths(style).left()));
+}
+
+static bool hasTransparentContainerStyle(const Style::ComputedStyle& style)
+{
+    return hasTransparentBoxDecorations(style) && !style.hasExplicitlySetBorderRadius();
 }
 
 static bool canTweakShapeForStyle(const Style::ComputedStyle& style)
@@ -301,22 +365,105 @@ static bool styleIsChallengingToHighlight(const Style::ComputedStyle& style)
     return colorIsChallengingToHighlight(colorResolver.colorResolvingCurrentColor(*color));
 }
 
-static bool isGuardContainer(const Element& element)
+static bool fillsContainer(const RenderBox& box, const RenderBox& container)
 {
-    bool isButton = is<HTMLButtonElement>(element);
-    bool isLink = element.isLink();
-    if (!isButton && !isLink)
+    return box.container() == &container && box.borderBoxRectInContainer() == container.borderBoxRect();
+}
+
+static CheckedPtr<const RenderBox> backgroundPaintedBySibling(const RenderElement& renderer, float maximumArea)
+{
+    CheckedPtr box = dynamicDowncast<RenderBox>(renderer);
+    if (!box)
+        return nullptr;
+
+    FloatSize size = box->borderBoxSize();
+    if (size.area() > maximumArea)
+        return nullptr;
+
+    CheckedPtr parent = dynamicDowncast<RenderBox>(box->parent());
+    if (!parent || !fillsContainer(*box, *parent))
+        return nullptr;
+
+    for (CheckedRef sibling : childrenOfType<RenderBox>(*parent)) {
+        if (sibling.ptr() == box.get())
+            continue;
+
+        CheckedPtr<const RenderBox> container = parent;
+        for (CheckedPtr candidate = sibling.ptr(); candidate && fillsContainer(*candidate, *container); candidate = childrenOfType<RenderBox>(*candidate).first()) {
+            // The region takes the background's border shape, which a clip-path would not match.
+            if (!candidate->style().clipPath().isNone())
+                break;
+
+            if (candidate->hasVisibleBoxDecorations()
+                && candidate->usedPointerEvents() == PointerEvents::None
+                && candidate->usedStyle().visibility() == UsedVisibility::Visible
+                && !candidate->style().isEffectivelyTransparent())
+                return candidate;
+            container = candidate;
+        }
+    }
+
+    return nullptr;
+}
+
+static bool guardedChildHasRegionInOwnLayer(const Element& container, Element& child, float maximumInteractionArea)
+{
+    CheckedPtr box = dynamicDowncast<RenderBox>(child.renderer());
+    CheckedPtr layer = box ? box->layer() : nullptr;
+    if (!layer || !layer->isComposited() || layer->backing()->paintsIntoCompositedAncestor())
         return false;
 
-    if (!element.firstElementChild()
-        || element.firstElementChild() != element.lastElementChild())
+    // The child's own box must add a region. It doesn't if it's an <svg>, an iframe or a plugin, or if it can't be hit.
+    if (box->isRenderOrLegacyRenderSVGRoot() || box->isRenderWidget() || !box->visibleToHitTesting())
         return false;
 
-    if (!element.renderer())
+    // The region must belong to the container instead of the child itself.
+    if (interactiveElementForRegion(child, *box).ptr() != &container)
         return false;
 
-    CheckedRef renderer = *element.renderer();
-    return hasTransparentContainerStyle(renderer->style());
+    FloatSize size = box->borderBoxSize();
+    return !size.isEmpty() && size.area() <= maximumInteractionArea;
+}
+
+enum class GuardContainerStatus : uint8_t {
+    No,
+    Yes,
+    YesWithCompositedContent,
+};
+
+struct GuardContainer {
+    GuardContainerStatus status { GuardContainerStatus::No };
+    // Set, with the status No, when a sibling paints the container's background, which then shapes the region.
+    CheckedPtr<const RenderBox> siblingBackground { };
+};
+
+static GuardContainer guardContainerStatus(const Element& element, const RenderElement& renderer, float maximumInteractionArea)
+{
+    if (!is<HTMLButtonElement>(element) && !element.isLink())
+        return { };
+
+    RefPtr child = element.firstElementChild();
+    if (!child || child != element.lastElementChild())
+        return { };
+
+    CheckedRef style = renderer.style();
+    if (!hasTransparentContainerStyle(style)) {
+        if (!hasTransparentBoxDecorations(style) || renderer.usedStyle().hasBorderRadius())
+            return { };
+
+        CheckedPtr childRenderer = child->renderer();
+        if (!childRenderer || hasTransparentBoxDecorations(protect(childRenderer->style())))
+            return { };
+    }
+
+    // A guard container lets its child shape the region, unless a sibling already paints its background.
+    if (CheckedPtr siblingBackground = backgroundPaintedBySibling(renderer, maximumInteractionArea))
+        return { GuardContainerStatus::No, WTF::move(siblingBackground) };
+
+    if (guardedChildHasRegionInOwnLayer(element, *child, maximumInteractionArea))
+        return { GuardContainerStatus::YesWithCompositedContent };
+
+    return { GuardContainerStatus::Yes };
 }
 
 static FloatSize boundingSize(const RenderObject& renderer, const std::optional<AffineTransform>& transform)
@@ -334,33 +481,71 @@ static FloatSize boundingSize(const RenderObject& renderer, const std::optional<
     return size;
 }
 
+static LayoutRect imagePaintRect(const RenderImage& renderImage)
+{
+    if (!renderImage.imageResource().naturalDimensions().hasUsableAspectRatio())
+        return renderImage.contentBoxRect();
+
+    return renderImage.computePaintRectForObjectViewBox(renderImage.replacedContentRect());
+}
+
+static FloatRect iconImageRect(const RenderImage& renderImage, const std::optional<AffineTransform>& transform)
+{
+    FloatRect rect = imagePaintRect(renderImage);
+    if (!transform)
+        return rect;
+
+    FloatSize borderBoxSize = renderImage.borderBoxSize();
+    if (transform->a() < 0)
+        rect.setX(borderBoxSize.width() - rect.maxX());
+    if (transform->d() < 0)
+        rect.setY(borderBoxSize.height() - rect.maxY());
+    rect.scale(transform->xScale(), transform->yScale());
+    return rect;
+}
+
 static bool cachedImageIsPhoto(const CachedImage& cachedImage)
 {
     if (cachedImage.errorOccurred())
         return false;
 
-    RefPtr image = cachedImage.image();
-    if (!image || !image->isBitmapImage())
+    RefPtr bitmapImage = dynamicDowncast<BitmapImage>(cachedImage.image());
+    if (!bitmapImage)
         return false;
 
-    if (image->nativeImage() && image->nativeImage()->hasAlpha())
+    RefPtr nativeImage = bitmapImage->nativeImage();
+    if (!nativeImage)
         return false;
 
-    return true;
+    return !nativeImage->hasAlpha();
 }
 
 static RefPtr<Image> findIconImage(const RenderObject& renderer)
 {
     if (const auto& renderImage = dynamicDowncast<RenderImage>(renderer)) {
-        if (!renderImage->cachedImage() || renderImage->cachedImage()->errorOccurred())
+        if (!renderImage->cachedImage() || renderImage->cachedImage()->errorOccurred() || !renderImage->imageResource().styleImage())
             return nullptr;
 
-        RefPtr image = protect(*renderImage->cachedImage())->imageForRenderer(renderImage);
+        auto paintRect = snappedIntRect(imagePaintRect(*renderImage));
+        if (paintRect.isEmpty() || !enclosingIntRect(renderImage->contentBoxRect()).contains(paintRect))
+            return nullptr;
+
+        RefPtr image = protect(*renderImage->cachedImage())->image();
         if (!image)
             return nullptr;
 
-        if (image->isSVGImageForContainer()
-            || (image->isBitmapImage() && image->nativeImage() && image->nativeImage()->hasAlpha()))
+        if (image->isSVGImage())
+            return image;
+
+        RefPtr bitmapImage = dynamicDowncast<BitmapImage>(*image);
+        if (!bitmapImage)
+            return nullptr;
+
+        RefPtr nativeImage = bitmapImage->nativeImage();
+        if (!nativeImage)
+            return nullptr;
+
+        if (nativeImage->hasAlpha())
             return image;
     }
 
@@ -378,6 +563,17 @@ static std::optional<std::pair<Ref<SVGSVGElement>, Ref<SVGGraphicsElement>>> fin
     return std::nullopt;
 }
 
+static RefPtr<Element> hostElementForGeneratedText(const RenderObject& renderer)
+{
+    if (!renderer.isRenderText())
+        return nullptr;
+
+    CheckedPtr ancestor = renderer.firstNonAnonymousAncestor();
+    if (!ancestor || !ancestor->isPseudoElement())
+        return nullptr;
+    return ancestor->generatingElement();
+}
+
 #if ENABLE(INTERACTION_REGION_TEXT_CONTENT)
 static String interactionRegionTextContentForNode(Node& node)
 {
@@ -387,40 +583,31 @@ static String interactionRegionTextContentForNode(Node& node)
 }
 #endif
 
-std::optional<InteractionRegion> interactionRegionForRenderedRegion(const RenderObject& regionRenderer, const FloatRect& bounds, const FloatSize& clipOffset, const std::optional<AffineTransform>& transform)
+std::optional<RenderedInteractionRegion> interactionRegionForRenderedRegion(const RenderObject& regionRenderer, const FloatRect& bounds, const FloatSize& clipOffset, const std::optional<AffineTransform>& transform)
 {
     if (bounds.isEmpty())
         return std::nullopt;
 
-    if (!regionRenderer.node())
-        return std::nullopt;
+    RefPtr regionNode = regionRenderer.node();
 
-    RefPtr originalElement = dynamicDowncast<Element>(regionRenderer.node());
+    // The decorations and the other properties read below aren't inherited. Text reads them from its parent.
+    CheckedRef<const RenderObject> styleRenderer = regionRenderer.isRenderText() ? *regionRenderer.parent() : regionRenderer;
+
+    RefPtr originalElement = dynamicDowncast<Element>(regionNode);
     if (originalElement && originalElement->isPseudoElement())
         return std::nullopt;
 
     RefPtr matchedElement = originalElement;
-    if (!matchedElement)
-        matchedElement = regionRenderer.node()->parentElement();
+    if (!regionNode) {
+        if (styleRenderer->style().isEffectivelyTransparent())
+            return std::nullopt;
+        matchedElement = hostElementForGeneratedText(regionRenderer);
+    } else if (!matchedElement)
+        matchedElement = regionNode->parentElement();
     if (!matchedElement)
         return std::nullopt;
 
-    bool isLabelable = [&] {
-        RefPtr htmlElement = dynamicDowncast<HTMLElement>(matchedElement);
-        return htmlElement && htmlElement->isLabelable();
-    }();
-    for (RefPtr<ContainerNode> node = matchedElement; node; node = node->parentInComposedTree()) {
-        RefPtr element = dynamicDowncast<Element>(node);
-        if (!element)
-            continue;
-        bool matchedButton = is<HTMLButtonElement>(*element);
-        bool matchedLabel = isLabelable && is<HTMLLabelElement>(*element);
-        bool matchedLink = element->isLink();
-        if (matchedButton || matchedLabel || matchedLink) {
-            matchedElement = element;
-            break;
-        }
-    }
+    matchedElement = interactiveElementForRegion(*matchedElement, styleRenderer.get());
 
     if (!shouldAllowElement(*matchedElement))
         return std::nullopt;
@@ -452,7 +639,8 @@ std::optional<InteractionRegion> interactionRegionForRenderedRegion(const Render
 
     auto viewportSize = FloatSize(pageView->baseLayoutViewportSize());
     auto viewportArea = viewportSize.area();
-    bool isTooBigForInteraction = bounds.area() > viewportArea / 3;
+    auto maximumInteractionArea = viewportArea / 3;
+    bool isTooBigForInteraction = bounds.area() > maximumInteractionArea;
     bool isTooBigForOcclusion = bounds.area() > viewportArea * 3;
 
     auto nodeIdentifier = matchedElement->nodeIdentifier();
@@ -483,7 +671,7 @@ std::optional<InteractionRegion> interactionRegionForRenderedRegion(const Render
 
     if (!hasListener || !(hasPointer || detectedHoverRules) || isTooBigForInteraction) {
         if (isOriginalMatch && shouldGetOcclusion(renderer.get()) && !isTooBigForOcclusion) {
-            return { {
+            return RenderedInteractionRegion { {
                 InteractionRegion::Type::Occlusion,
                 nodeIdentifier,
                 bounds
@@ -499,7 +687,7 @@ std::optional<InteractionRegion> interactionRegionForRenderedRegion(const Render
     float minimumContentHintArea = 200 * 200;
     bool needsContentHint = bounds.area() > minimumContentHintArea;
     if (needsContentHint) {
-        if (auto* renderImage = dynamicDowncast<RenderImage>(regionRenderer)) {
+        if (CheckedPtr renderImage = dynamicDowncast<RenderImage>(regionRenderer)) {
             isPhoto = [&]() -> bool {
 #if ENABLE(VIDEO)
                 if (is<RenderVideo>(renderImage))
@@ -510,7 +698,7 @@ std::optional<InteractionRegion> interactionRegionForRenderedRegion(const Render
 
                 return cachedImageIsPhoto(protect(*renderImage->cachedImage()));
             }();
-        } else if (auto& backgroundLayers = regionRenderer.style().backgroundLayers(); Style::hasImageInAnyLayer(backgroundLayers)) {
+        } else if (auto& backgroundLayers = styleRenderer->style().backgroundLayers(); Style::hasImageInAnyLayer(backgroundLayers)) {
             isPhoto = [&]() -> bool {
                 RefPtr backgroundImage = backgroundLayers.usedFirst().image().tryStyleImage();
                 if (!backgroundImage || !backgroundImage->cachedImage())
@@ -521,14 +709,18 @@ std::optional<InteractionRegion> interactionRegionForRenderedRegion(const Render
         }
     }
 
-    bool matchedElementIsGuardContainer = isGuardContainer(*matchedElement);
+    auto guardContainer = guardContainerStatus(*matchedElement, renderer.get(), maximumInteractionArea);
+    bool matchedElementIsGuardContainer = guardContainer.status != GuardContainerStatus::No;
 
     if (isOriginalMatch && matchedElementIsGuardContainer) {
-        return { {
-            InteractionRegion::Type::Guard,
-            nodeIdentifier,
-            bounds
-        } };
+        return RenderedInteractionRegion {
+            .region = {
+                InteractionRegion::Type::Guard,
+                nodeIdentifier,
+                bounds
+            },
+            .guardsCompositedContent = guardContainer.status == GuardContainerStatus::YesWithCompositedContent
+        };
     }
 
     // The parent will get its own InteractionRegion.
@@ -551,8 +743,10 @@ std::optional<InteractionRegion> interactionRegionForRenderedRegion(const Render
     float cornerRadius = 0;
     OptionSet<InteractionRegion::CornerMask> maskedCorners { };
     std::optional<Path> clipPath;
+    bool shapeIsInset = false;
 
-    CheckedRef style = regionRenderer.style();
+    CheckedPtr<const RenderBox> backgroundBox = isOriginalMatch ? guardContainer.siblingBackground.get() : nullptr;
+    CheckedRef style = styleRenderer->style();
     CheckedPtr<const RenderBox> regionRendererBox;
 
     if (auto basicShapePath = style->clipPath().tryBasicShape(); !hasRotationOrShear && originalElement && basicShapePath) {
@@ -564,23 +758,28 @@ std::optional<InteractionRegion> interactionRegionForRenderedRegion(const Render
 
         clipPath = path;
     } else if (iconImage && originalElement) {
-        auto size = boundingSize(regionRenderer, transform);
+        CheckedRef renderImage = downcast<RenderImage>(regionRenderer);
+        auto imageRect = snappedIntRect(LayoutRect(iconImageRect(renderImage, transform)));
+        Ref styleImage = *renderImage->imageResource().styleImage();
+        auto orientation = renderImage->imageOrientation();
+        auto rendition = styleImage->renditionOptionsForRenderer(renderImage);
         auto generateAndCachePath = [&] {
-            LayoutRect imageRect(FloatPoint(), size);
-            Ref shape = LayoutShape::createRasterShape(iconImage.get(), 0, imageRect, imageRect, WritingMode(), 0);
+            Ref shape = LayoutShape::createRasterShape(styleImage, renderImage, 0, imageRect, imageRect, WritingMode(), 0, renderImage->concreteObjectSizeForInteractionRegion());
             LayoutShape::DisplayPaths paths;
             shape->buildDisplayPaths(paths);
             auto path = paths.shape;
-            InteractionRegionPathCache::singleton().add(*iconImage.get(), size, path);
+            InteractionRegionPathCache::singleton().add(*iconImage.get(), imageRect, orientation, rendition, path);
             return path;
         };
-        auto cachedPath = InteractionRegionPathCache::singleton().get(*iconImage.get(), size);
+        auto cachedPath = InteractionRegionPathCache::singleton().get(*iconImage.get(), imageRect, orientation, rendition);
         auto path = cachedPath ? *cachedPath : generateAndCachePath();
 
         if (!clipOffset.isZero())
             path.translate(clipOffset);
 
         clipPath = path;
+
+        shapeIsInset = imagePaintRect(renderImage) != renderImage->borderBoxRect();
     } else if (svgClipElements) {
         auto& [svgSVGElement, shapeElement] = *svgClipElements;
         auto path = shapeElement->toClipPath();
@@ -608,7 +807,8 @@ std::optional<InteractionRegion> interactionRegionForRenderedRegion(const Render
 
         clipPath = path;
     } else if ((regionRendererBox = dynamicDowncast<RenderBox>(regionRenderer))) {
-        auto borderShape = BorderShape::shapeForBorderRect(regionRendererBox->style(), regionRendererBox->borderBoxRect());
+        CheckedRef shapeBox = backgroundBox ? *backgroundBox : *regionRendererBox;
+        auto borderShape = Paint::BorderShapePainter::shapeForBorderRect(shapeBox->usedStyle(), shapeBox->borderBoxRect());
         auto borderRadii = borderShape.radii();
         auto minRadius = borderRadii.minimumRadius();
         auto maxRadius = borderRadii.maximumRadius();
@@ -641,6 +841,7 @@ std::optional<InteractionRegion> interactionRegionForRenderedRegion(const Render
 
     bool canTweakShape = !isPhoto
         && !clipPath
+        && !backgroundBox
         && canTweakShapeForStyle(style.get());
 
     auto adjustForTheme = false;
@@ -677,7 +878,7 @@ std::optional<InteractionRegion> interactionRegionForRenderedRegion(const Render
                 if (!clipOffset.isZero())
                     adjustedPath.translate(clipOffset);
 
-                RetainPtr intersectingPath = adoptCF(CGPathCreateCopyByIntersectingPath(adjustedPath.platformPath(), clipPath->platformPath(), false));
+                RetainPtr intersectingPath = adoptCF(CGPathCreateCopyByIntersectingPath(protect(adjustedPath.platformPath()), protect(clipPath->platformPath()), false));
                 clipPath = { PathCG::create(adoptCF(CGPathCreateMutableCopy(intersectingPath.get()))) };
 
                 // No need for continuous corners if we're already going to clip.
@@ -700,7 +901,10 @@ std::optional<InteractionRegion> interactionRegionForRenderedRegion(const Render
             rect.inflate(regionRenderer.document().settings().interactionRegionInlinePadding());
     }
 
-    return { {
+    // A background painted by a sibling counts as the region's own decoration.
+    bool hasNoVisualBorders = !regionRenderer.hasVisibleBoxDecorations() && !backgroundBox;
+
+    return RenderedInteractionRegion { {
         InteractionRegion::Type::Interaction,
         nodeIdentifier,
         rect,
@@ -710,9 +914,9 @@ std::optional<InteractionRegion> interactionRegionForRenderedRegion(const Render
         clipPath,
         useContinuousCorners,
 #if ENABLE(INTERACTION_REGION_TEXT_CONTENT)
-        interactionRegionTextContentForNode(*regionRenderer.node())
+        regionNode ? interactionRegionTextContentForNode(*regionNode) : String { }
 #endif
-    } };
+    }, shapeIsInset, hasNoVisualBorders };
 }
 
 TextStream& operator<<(TextStream& ts, const InteractionRegion& interactionRegion)

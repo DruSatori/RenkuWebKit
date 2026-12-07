@@ -50,8 +50,10 @@ class FireDetail {
 public:
     virtual ~FireDetail() = default;
     // This can't be pure virtual as it breaks our Dumpable concept.
-    // FIXME: Make this virtual after we stop suppporting the Montery Clang.
+    // FIXME: Make this pure virtual after we stop supporting the Monterey Clang.
     virtual void dump(PrintStream&) const { }
+
+    virtual bool isSingletonInvalidation() const { return false; }
 };
 
 class JS_EXPORT_PRIVATE StringFireDetail final : public FireDetail {
@@ -66,6 +68,22 @@ public:
 private:
     explicit StringFireDetail(ClangVTableWorkaroundTag);
 
+    const char* m_string;
+};
+
+// Fired when a value inferred to be unique stops being unique. That happens at most once per
+// inferred value, so code compiled afterwards cannot be invalidated for the same reason.
+class SingletonInvalidationFireDetail final : public FireDetail {
+public:
+    SingletonInvalidationFireDetail(const char* string)
+        : m_string(string)
+    {
+    }
+
+    void dump(PrintStream& out) const final { out.print(m_string); }
+    bool isSingletonInvalidation() const final { return true; }
+
+private:
     const char* m_string;
 };
 
@@ -133,10 +151,10 @@ public:
         : m_type(type)
     { }
 
-    void operator delete(Watchpoint*, std::destroying_delete_t);
+    JS_EXPORT_PRIVATE void operator delete(Watchpoint*, std::destroying_delete_t);
 
 protected:
-    ~Watchpoint();
+    JS_EXPORT_PRIVATE ~Watchpoint();
 
 private:
     friend class WatchpointSet;
@@ -144,7 +162,7 @@ private:
     friend struct DFG::ArrayBufferViewWatchpointAdaptor;
     void fire(VM&, const FireDetail&);
     template<typename Func>
-    void runWithDowncast(const Func&);
+    void runWithDowncast(NOESCAPE const Func&);
 
     Type m_type;
 };
@@ -206,7 +224,7 @@ public:
     // As a convenience, this will ignore 0. That's because code paths in the DFG
     // that create speculation watchpoints may choose to bail out if speculation
     // had already been terminated.
-    void NODELETE add(Watchpoint*);
+    NODELETE void add(Watchpoint*);
     
     // Force the watchpoint set to behave as if it was being watched even if no
     // watchpoints have been installed. This will result in invalidation if the
@@ -272,7 +290,7 @@ protected:
 
 private:
     void fireAllWatchpoints(VM&, const FireDetail&);
-    void NODELETE take(WatchpointSet* other);
+    NODELETE void take(WatchpointSet* other);
     
     friend class InlineWatchpointSet;
 
@@ -340,7 +358,7 @@ public:
         return !hasBeenInvalidated();
     }
     
-    void add(Watchpoint*);
+    JS_EXPORT_PRIVATE void add(Watchpoint*);
     
     void startWatching()
     {
@@ -356,6 +374,8 @@ public:
     void fireAll(VM& vm, T fireDetails)
     {
         if (isFat()) {
+            if (fat()->state() != IsWatched)
+                return;
             protect(fat())->fireAll(vm, fireDetails);
             return;
         }
@@ -501,7 +521,7 @@ private:
     }
 
     JS_EXPORT_PRIVATE WatchpointSet* inflateSlow();
-    JS_EXPORT_PRIVATE void NODELETE freeFat();
+    JS_EXPORT_PRIVATE void freeFat();
     
     uintptr_t m_data;
 };
@@ -514,7 +534,7 @@ public:
     {
     }
 
-    JS_EXPORT_PRIVATE void NODELETE takeWatchpointsToFire(WatchpointSet*);
+    NODELETE JS_EXPORT_PRIVATE void takeWatchpointsToFire(WatchpointSet*);
 
 protected:
     WatchpointSet& watchpointsToFire() { return m_watchpointsToFire; }

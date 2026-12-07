@@ -40,12 +40,15 @@ class RenderGrid;
 namespace Layout {
 class ElementBox;
 struct GridLayoutConstraints;
-struct UsedTrackSizes;
+struct UsedTrackPositions;
 }
 
 namespace LayoutIntegration {
 
+DECLARE_ALLOCATOR_WITH_HEAP_IDENTIFIER(LayoutIntegration_GridLayout);
+
 class GridLayout {
+    WTF_DEPRECATED_MAKE_FAST_ALLOCATED_WITH_HEAP_IDENTIFIER(GridLayout, LayoutIntegration_GridLayout);
 public:
     GridLayout(RenderGrid&);
     ~GridLayout();
@@ -54,10 +57,6 @@ public:
 
     void layout();
 
-    // A GFC layout marks the legacy grid as placed and sets the grid area of each item, but
-    // leaves the rest of the legacy grid state (e.g. its grid matrix) untouched. Reverts that
-    // partial state so a subsequent legacy (non-GFC) layout treats the grid as needing a fresh
-    // layout, for example re-placing items to rebuild its tracks.
     static void invalidateFormattingContextRootRenderer(RenderGrid&);
 
     std::pair<LayoutUnit, LayoutUnit> computeIntrinsicWidths();
@@ -65,11 +64,17 @@ public:
     friend WTF::TextStream& operator<<(WTF::TextStream&, const GridLayout&);
 
 private:
-    void updateGridItemRenderers();
-    void updateFormattingContextRootRenderer(const Layout::GridLayoutConstraints&, const Layout::UsedTrackSizes&, const Layout::GridItemRects&);
-    void layoutOutOfFlowBoxes(const Layout::UsedTrackSizes&);
+    using GridItemBorderBoxRects = Vector<LayoutRect, 4>;
+    GridItemBorderBoxRects gridItemBorderBoxRects() const;
+
+    void updateGridItemRenderers(const GridItemBorderBoxRects& previousGridItemRects);
+    void updateFormattingContextRootRendererBeforeLayout();
+    void clearGridItemGridAreas();
+    void updateGridItemGridAreas(const Layout::UsedTrackPositions&, const Layout::GridItemRects&);
+    void updateFormattingContextRootRenderer(LayoutUnit usedBlockContentSize, const Layout::GridItemRects&, size_t autoRepeatColumnsCount, size_t autoRepeatRowsCount, size_t leadingImplicitColumnsCount, size_t leadingImplicitRowsCount, const BitVector& collapsedColumnTracks, const BitVector& collapsedRowTracks);
+    void layoutOutOfFlowBoxes(const Layout::UsedTrackPositions&);
     void updateOverflow(RenderGrid&);
-    void populateGridPositionsForOutOfFlowLayout(const Layout::UsedTrackSizes&);
+    void populateGridPositionsForOutOfFlowLayout(const Layout::UsedTrackPositions&);
 
     const Layout::ElementBox& gridBox() const { return *m_gridBox; }
     Layout::ElementBox& gridBox() { return *m_gridBox; }

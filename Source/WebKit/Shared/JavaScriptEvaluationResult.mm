@@ -29,12 +29,13 @@
 #import "WKDOMNodeSnapshotInternal.h"
 #import "WKJSHandleInternal.h"
 #import "_WKJSHandle.h"
+#import <wtf/Borrow.h>
 
 namespace WebKit {
 
 class JavaScriptEvaluationResult::ObjCExtractor {
 public:
-    Map NODELETE takeMap() { return WTF::move(m_map); }
+    NODELETE Map takeMap() { return WTF::move(m_map); }
     JSObjectID addObjectToMap(id);
     bool failed() const { return m_failed; }
 private:
@@ -99,7 +100,7 @@ RetainPtr<id> JavaScriptEvaluationResult::toID()
         instantiatedObjects.add(identifier, inserter.toID(WTF::move(value)));
 
     for (auto [vector, array] : inserter.takeArrays()) {
-        for (auto identifier : vector) {
+        for (auto identifier : borrow(vector)) {
             if (RetainPtr element = instantiatedObjects.get(identifier))
                 [array addObject:element.get()];
             else

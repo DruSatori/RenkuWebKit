@@ -56,8 +56,8 @@ public:
 
     size_t decodeQueueSize() const { return codecQueueSize(); }
 
-    WebCodecsVideoFrameOutputCallback& outputCallbackConcurrently() { return m_output.get(); }
-    WebCodecsErrorCallback& errorCallbackConcurrently() { return m_error.get(); }
+    WebCodecsVideoFrameOutputCallback& outputCallbackConcurrently() LIFETIME_BOUND { return m_output.get(); }
+    WebCodecsErrorCallback& errorCallbackConcurrently() LIFETIME_BOUND { return m_error.get(); }
 
     ExceptionOr<void> configure(ScriptExecutionContext&, WebCodecsVideoDecoderConfig&&);
     ExceptionOr<void> decode(Ref<WebCodecsEncodedVideoChunk>&&);
@@ -69,11 +69,11 @@ public:
 
 private:
     WebCodecsVideoDecoder(ScriptExecutionContext&, Init&&);
-    size_t maximumCodecOperationsEnqueued() const final { return 4; }
+    size_t maximumCodecOperationsEnqueued() const final { return 16; }
 
     // ActiveDOMObject.
     void stop() final;
-    void NODELETE suspend(ReasonForSuspension) final;
+    NODELETE void suspend(ReasonForSuspension) final;
 
     // EventTarget.
     enum EventTargetInterfaceType eventTargetInterface() const final { return EventTargetInterfaceType::WebCodecsVideoDecoder; }

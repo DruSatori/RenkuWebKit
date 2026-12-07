@@ -24,8 +24,6 @@ namespace angle
 {
 std::string GetExecutablePath()
 {
-    std::string result;
-
     uint32_t size = 0;
     _NSGetExecutablePath(nullptr, &size);
 
@@ -56,6 +54,15 @@ double GetCurrentSystemTime()
 
     double secondCoeff = timebaseInfo.numer * 1e-9 / timebaseInfo.denom;
     return secondCoeff * mach_absolute_time();
+}
+
+uint64_t GetCurrentSystemTimeNs()
+{
+    mach_timebase_info_data_t timebaseInfo;
+    mach_timebase_info(&timebaseInfo);
+
+    double nanosecondCoeff = static_cast<double>(timebaseInfo.numer) / timebaseInfo.denom;
+    return static_cast<uint64_t>(nanosecondCoeff * mach_absolute_time());
 }
 
 void SetCurrentThreadName(const char *name)

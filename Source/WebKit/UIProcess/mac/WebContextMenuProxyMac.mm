@@ -55,15 +55,12 @@
 #import <pal/spi/mac/NSSharingServicePickerSPI.h>
 #import <pal/spi/mac/NSWindowSPI.h>
 #import <wtf/BlockPtr.h>
+#import <wtf/Borrow.h>
 #import <wtf/RetainPtr.h>
 #import <wtf/cocoa/SpanCocoa.h>
 
 #if ENABLE(WK_WEB_EXTENSIONS)
 #import "WebExtensionController.h"
-#endif
-
-#if HAVE(APPKIT_GESTURES_SUPPORT)
-#import <WebKitAdditions/AppKitUtilities.h>
 #endif
 
 @interface WKUserDataWrapper : NSObject {
@@ -292,6 +289,8 @@ void WebContextMenuProxyMac::setupServicesMenu()
         isPDFAttachment = attachment->utiType() == String(UTTypePDF.identifier);
     NSArray *items = nil;
     RetainPtr<NSItemProvider> itemProvider;
+    // FIXME: Adopt -[NSItemProvider initWithObject:] or -registerDataRepresentationForTypeIdentifier:.
+ALLOW_DEPRECATED_DECLARATIONS_BEGIN
     if (hasControlledImage) {
         if (attachment)
             itemProvider = adoptNS([[NSItemProvider alloc] initWithItem:attachment->associatedElementNSData().get() typeIdentifier:attachment->utiType().createNSString().get()]);
@@ -315,6 +314,7 @@ void WebContextMenuProxyMac::setupServicesMenu()
         LOG_ERROR("No service controlled item represented in the context");
         return;
     }
+ALLOW_DEPRECATED_DECLARATIONS_END
 
     RetainPtr<NSSharingServicePicker> picker = adoptNS([[NSSharingServicePicker alloc] initWithItems:items]);
     [picker setStyle:hasControlledImage || isPDFAttachment ? NSSharingServicePickerStyleRollover : NSSharingServicePickerStyleTextSelection];
@@ -328,7 +328,7 @@ void WebContextMenuProxyMac::setupServicesMenu()
     imageRect = [webView convertRect:imageRect toView:nil];
     imageRect = [retainPtr([webView window]) convertRectToScreen:imageRect];
     [[WKSharingServicePickerDelegate sharedSharingServicePickerDelegate] setSourceFrame:imageRect];
-    [[WKSharingServicePickerDelegate sharedSharingServicePickerDelegate] setAttachmentID:m_context.controlledImageAttachmentID()];
+    [[WKSharingServicePickerDelegate sharedSharingServicePickerDelegate] setAttachmentID:m_context.controlledImageAttachmentID().createNSString().get()];
 
     m_menu = adoptNS([[picker menu] copy]);
 
@@ -338,14 +338,17 @@ void WebContextMenuProxyMac::setupServicesMenu()
     appendRemoveBackgroundItemToControlledImageMenuIfNeeded();
 
     // Explicitly add a menu item for each telephone number that is in the selection.
-    Vector<RetainPtr<NSMenuItem>> telephoneNumberMenuItems;
+    const Vector telephoneNumberMenuItems = [&] {
+        Vector<RetainPtr<NSMenuItem>> telephoneNumberMenuItems;
 
-    for (auto& telephoneNumber : m_context.selectedTelephoneNumbers()) {
-        if (RetainPtr item = menuItemForTelephoneNumber(telephoneNumber)) {
-            [item setIndentationLevel:1];
-            telephoneNumberMenuItems.append(WTF::move(item));
+        for (auto& telephoneNumber : m_context.selectedTelephoneNumbers()) {
+            if (RetainPtr item = menuItemForTelephoneNumber(telephoneNumber)) {
+                [item setIndentationLevel:1];
+                telephoneNumberMenuItems.append(WTF::move(item));
+            }
         }
-    }
+        return telephoneNumberMenuItems;
+    }();
 
     if (!telephoneNumberMenuItems.isEmpty()) {
         if (m_menu)
@@ -507,7 +510,7 @@ RetainPtr<NSMenuItem> WebContextMenuProxyMac::createShareMenuItem(ShareMenuItemT
     if (hitTestData.imageSharedMemory) {
         if (usePlaceholder)
             [items addObject:adoptNS([[NSImage alloc] init]).get()];
-        else if (auto image = adoptNS([[NSImage alloc] initWithData:protect(*hitTestData.imageSharedMemory)->toNSData().get()])) {
+        else if (RetainPtr image = createCocoaImageRestrictedToSupportedTypes(protect(*hitTestData.imageSharedMemory)->toNSData().get())) {
             RetainPtr title = hitTestData.imageText.createNSString();
             if (![title length])
                 title = WEB_UI_NSSTRING(@"Image", "Fallback title for images in the share sheet");
@@ -546,7 +549,7 @@ RetainPtr<NSMenuItem> WebContextMenuProxyMac::createShareMenuItem(ShareMenuItemT
 
 void WebContextMenuProxyMac::cancelTracking()
 {
-    [protect(m_menu) cancelTracking];
+    [protect(m_menu) cancelTrackingWithoutAnimation];
 }
 
 void WebContextMenuProxyMac::show()
@@ -820,7 +823,7 @@ void WebContextMenuProxyMac::getContextMenuFromItems(const Vector<WebContextMenu
     std::optional<WebContextMenuItemData> lookUpImageItem;
 
 #if ENABLE(IMAGE_ANALYSIS)
-    for (auto& item : filteredItems) {
+    for (auto& item : borrow(filteredItems)) {
         switch (item.action()) {
         case ContextMenuItemTagLookUpImage: {
             ASSERT(!lookUpImageItem);
@@ -869,7 +872,7 @@ void WebContextMenuProxyMac::getContextMenuFromItems(const Vector<WebContextMenu
     auto insertMenuItem = makeBlockPtr([protectedThis = Ref { *this }, weakPage = WeakPtr { page() }, imageURL = WTF::move(imageURL), imageBitmap = WTF::move(imageBitmap), lookUpImageItem = WTF::move(lookUpImageItem), copySubjectItem = WTF::move(copySubjectItem), completionHandler = WTF::move(completionHandler), itemsRemaining = filteredItems.size(), menu = WTF::move(menu), sparseMenuItems](NSMenuItem *item, NSUInteger index) mutable {
         ASSERT(index < [sparseMenuItems count]);
         ASSERT(![sparseMenuItems pointerAtIndex:index]);
-        [sparseMenuItems replacePointerAtIndex:index withPointer:item];
+        [sparseMenuItems replacePointerAtIndex:index withPointer:(__bridge void *)item];
         if (--itemsRemaining)
             return;
 
@@ -918,9 +921,10 @@ void WebContextMenuProxyMac::getContextMenuFromItems(const Vector<WebContextMenu
         completionHandler(menu.get());
     });
 
-    for (size_t i = 0; i < filteredItems.size(); ++i) {
+    Borrow borrowedItems = filteredItems;
+    for (size_t i = 0; i < borrowedItems->size(); ++i) {
         [sparseMenuItems addPointer:nullptr];
-        getContextMenuItem(filteredItems[i], [insertMenuItem, i](NSMenuItem *menuItem) {
+        getContextMenuItem(borrowedItems[i], [insertMenuItem, i](NSMenuItem *menuItem) {
             insertMenuItem(menuItem, i);
         });
     }
@@ -1034,10 +1038,10 @@ void WebContextMenuProxyMac::showContextMenuWithItems(Vector<Ref<WebContextMenuI
     auto webView = m_webView.get();
     NSPoint locationInWindowCoordinates = [webView convertPoint:m_context.menuLocation() toView:nil];
 
-    if (m_context.inputSource() == WebEventInputSource::Automation) {
+    if (m_context.inputSource() == WebEventInputSource::Touch) {
 #if HAVE(APPKIT_GESTURES_SUPPORT)
         NSPoint locationInScreenCoordinates = [[webView window] convertPointToScreen:locationInWindowCoordinates];
-        RetainPtr screenRelativeContext = [_NSViewMenuContext menuContextWithLocation:locationInScreenCoordinates source:ContextMenuRequestSourceForAutomation];
+        RetainPtr screenRelativeContext = [_NSViewMenuContext menuContextWithLocation:locationInScreenCoordinates source:_NSViewMenuRequestSourceTouch];
         [NSMenu _popUpContextMenu:m_menu.get() withContext:screenRelativeContext.get() forView:webView.get() completionBlock:nil];
 #else
         RELEASE_ASSERT_NOT_REACHED();
@@ -1146,7 +1150,7 @@ RetainPtr<NSArray> WebContextMenuProxyMac::platformData() const
 WKCaptionStyleMenuController *WebContextMenuProxyMac::captionStyleMenuController()
 {
     if (!m_captionStyleMenuController) {
-        m_captionStyleMenuController = [WKCaptionStyleMenuController menuController];
+        lazyInitialize(m_captionStyleMenuController, retainPtr([WKCaptionStyleMenuController menuController]));
         [m_captionStyleMenuController setDelegate:RetainPtr { menuDelegate() }.get()];
     }
     return m_captionStyleMenuController.get();
@@ -1155,7 +1159,7 @@ WKCaptionStyleMenuController *WebContextMenuProxyMac::captionStyleMenuController
 WKMenuDelegate *WebContextMenuProxyMac::menuDelegate()
 {
     if (!m_menuDelegate)
-        m_menuDelegate = adoptNS([[WKMenuDelegate alloc] initWithMenuProxy:*this]);
+        lazyInitialize(m_menuDelegate, adoptNS([[WKMenuDelegate alloc] initWithMenuProxy:*this]));
     return m_menuDelegate.get();
 }
 
@@ -1166,7 +1170,7 @@ void WebContextMenuProxyMac::didShowContextMenu(NSMenu *)
 
 void WebContextMenuProxyMac::didDismissContextMenu(NSMenu *menu)
 {
-    protect(page())->didDismissContextMenu();
+    protect(page())->didDismissContextMenu(frameInfo());
 
     if (m_captionStyleMenuController && [m_captionStyleMenuController hasAncestor:menu])
         captionStyleMenuDidClose();
@@ -1174,19 +1178,24 @@ void WebContextMenuProxyMac::didDismissContextMenu(NSMenu *menu)
 
 void WebContextMenuProxyMac::captionStyleMenuSetPreviewProfileID(const String& profileID)
 {
-    protect(page())->setCaptionDisplaySettingsPreviewProfileID(m_frameInfo, profileID);
+    RefPtr page = this->page();
+    page->setCaptionDisplaySettingsPreviewProfileID(page->processContainingFrame(m_frameInfo.frameID), profileID);
 }
 
 void WebContextMenuProxyMac::captionStyleMenuWillOpen()
 {
-    if (auto identifier = m_context.mediaElementIdentifier())
-        protect(page())->showCaptionDisplaySettingsPreview(m_frameInfo, *identifier);
+    if (auto identifier = m_context.mediaElementIdentifier()) {
+        RefPtr page = this->page();
+        page->showCaptionDisplaySettingsPreview(page->processContainingFrame(m_frameInfo.frameID), *identifier);
+    }
 }
 
 void WebContextMenuProxyMac::captionStyleMenuDidClose()
 {
-    if (auto identifier = m_context.mediaElementIdentifier())
-        protect(page())->hideCaptionDisplaySettingsPreview(m_frameInfo, *identifier);
+    if (auto identifier = m_context.mediaElementIdentifier()) {
+        RefPtr page = this->page();
+        page->hideCaptionDisplaySettingsPreview(page->processContainingFrame(m_frameInfo.frameID), *identifier);
+    }
 }
 
 } // namespace WebKit

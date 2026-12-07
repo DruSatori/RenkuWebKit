@@ -37,8 +37,7 @@
 #include "StyleResolvedColor.h"
 #include <wtf/text/TextStream.h>
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 // MARK: - Conversion
 
@@ -73,11 +72,11 @@ Color toStyleColor(const CSS::RelativeAlphaColor& unresolved, ColorResolutionSta
 
 // MARK: - Resolve
 
-WebCore::Color resolveColor(const RelativeAlphaColor& value, const WebCore::Color& currentColor)
+WebCore::Color resolveColor(const RelativeAlphaColor& value, const ResolvedColors& resolvedColors)
 {
     return resolveNoConversionDataRequired(
         CSS::RelativeAlphaColorResolver {
-            .origin = value.origin.resolveColor(currentColor),
+            .origin = value.origin.resolveColor(resolvedColors),
             .alpha = value.alpha
         }
     );
@@ -96,12 +95,8 @@ void serializationForCSSTokenization(StringBuilder& builder, const CSS::Serializ
 {
     builder.append("alpha(from "_s);
     serializationForCSSTokenization(builder, context, value.origin);
-
-    if (value.alpha) {
-        builder.append(" / "_s);
-        CSS::serializationForCSS(builder, context, *value.alpha);
-    }
-
+    builder.append(" / "_s);
+    CSS::serializationForCSS(builder, context, value.alpha);
     builder.append(')');
 }
 
@@ -116,12 +111,7 @@ WTF::String serializationForCSSTokenization(const CSS::SerializationContext& con
 
 WTF::TextStream& operator<<(WTF::TextStream& ts, const RelativeAlphaColor& value)
 {
-    return ts << "alpha(from "_s << value.origin;
-    if (value.alpha)
-        ts << " / "_s << *value.alpha;
-    ts << ")"_s;
-    return ts;
+    return ts << "alpha(from "_s << value.origin << " / "_s << value.alpha << ")"_s;
 }
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

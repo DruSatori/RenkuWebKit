@@ -305,9 +305,6 @@ typedef CF_ENUM (int32_t, CGStyleType)
 #endif
 };
 
-extern const const CFStringRef kCGConstrainedDynamicRange;
-extern const const CFStringRef kCGContentEDRStrength;
-
 #if PLATFORM(MAC)
 
 typedef CF_ENUM(uint32_t, CGSNotificationType) {
@@ -333,6 +330,9 @@ typedef struct CGRenderingState *CGRenderingStateRef;
 typedef struct CGGState *CGGStateRef;
 typedef struct CGStyle *CGStyleRef;
 
+typedef struct CGNotificationCenter *CGNotificationCenterRef;
+typedef void (*CGNotificationCallback)(CGNotificationCenterRef, void* info, CFStringRef name, const void* object, CFDictionaryRef auxInfo);
+
 #if ENABLE(UNIFIED_PDF)
 
 typedef CF_OPTIONS(uint32_t, CGPDFAreaOfInterest) {
@@ -352,9 +352,6 @@ WTF_EXTERN_C_END
 #if ENABLE(PDF_PLUGIN) && HAVE(INCREMENTAL_PDF_APIS)
 
 WTF_EXTERN_C_BEGIN
-
-extern const off_t kCGDataProviderIndeterminateSize;
-extern const CFStringRef kCGDataProviderHasHighLatency;
 
 typedef void (*CGDataProviderGetByteRangesCallback)(void *info,
     CFMutableArrayRef buffers, const CFRange *ranges, size_t count);
@@ -401,6 +398,11 @@ WTF_EXTERN_C_BEGIN
 bool CGColorTransformConvertColorComponents(CGColorTransformRef, CGColorSpaceRef, CGColorRenderingIntent, const CGFloat srcComponents[], CGFloat dstComponents[]);
 CGColorRef CGColorTransformConvertColor(CGColorTransformRef, CGColorRef, CGColorRenderingIntent);
 CGColorTransformRef CGColorTransformCreate(CGColorSpaceRef, CFDictionaryRef attributes);
+
+extern const CFStringRef kCGImageWillDeallocate;
+unsigned CGImageGetIdentifier(CGImageRef);
+CGNotificationCenterRef CGImageNotificationCenter(void);
+void CGNotificationCenterAddCallback(CGNotificationCenterRef, CGNotificationCallback, void* info, CFStringRef name, const void*);
 
 CGAffineTransform CGContextGetBaseCTM(CGContextRef);
 CGCompositeOperation CGContextGetCompositeOperation(CGContextRef);
@@ -452,11 +454,11 @@ CGStyleRef CGGStateGetStyle(CGGStateRef);
 CGStyleType CGStyleGetType(CGStyleRef);
 const void *CGStyleGetData(CGStyleRef);
 CGColorRef CGStyleGetColor(CGStyleRef);
-bool CGColorSpaceEqualToColorSpace(CGColorSpaceRef, CGColorSpaceRef);
 CFStringRef CGColorSpaceCopyICCProfileDescription(CGColorSpaceRef);
 
 #if HAVE(IOSURFACE)
 CGContextRef CGIOSurfaceContextCreate(IOSurfaceRef, size_t, size_t, size_t, size_t, CGColorSpaceRef, CGBitmapInfo);
+CGContextRef CGIOSurfaceContextCreateWithOptions(IOSurfaceRef, size_t, size_t, size_t, size_t, CGColorSpaceRef, CGBitmapInfo, CFDictionaryRef);
 CGImageRef CGIOSurfaceContextCreateImage(CGContextRef);
 CGImageRef CGIOSurfaceContextCreateImageReference(CGContextRef);
 CGColorSpaceRef CGIOSurfaceContextGetColorSpace(CGContextRef);
@@ -499,8 +501,6 @@ CGGradientRef CGGradientCreateWithColorsAndOptions(CGColorSpaceRef, CFArrayRef, 
 CGPatternRef CGPatternCreateWithImageTransformStep(CGImageRef, CGAffineTransform,
     CGFloat xStep, CGFloat yStep, CGPatternTiling);
 #endif
-
-extern const CFStringRef kCGGradientInterpolatesPremultiplied;
 
 CGStyleRef CGStyleCreateShadow2(CGSize offset, CGFloat radius, CGColorRef);
 #if HAVE(CGSTYLE_COLORMATRIX_BLUR)

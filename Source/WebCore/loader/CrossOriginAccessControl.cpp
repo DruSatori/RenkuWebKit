@@ -30,6 +30,7 @@
 #include "CachedResourceRequest.h"
 #include "CrossOriginEmbedderPolicy.h"
 #include "CrossOriginPreflightResultCache.h"
+#include "DocumentIsolationPolicy.h"
 #include "DocumentLoader.h"
 #include "DocumentPage.h"
 #include "DocumentSecurityOrigin.h"
@@ -44,6 +45,7 @@
 #include "SecurityPolicy.h"
 #include <mutex>
 #include <ranges>
+#include <wtf/Borrow.h>
 #include <wtf/NeverDestroyed.h>
 #include <wtf/RuntimeApplicationChecks.h>
 #include <wtf/text/AtomString.h>
@@ -95,7 +97,7 @@ ResourceRequest createAccessControlPreflightRequest(const ResourceRequest& reque
     updateRequestForAccessControl(preflightRequest, securityOrigin, StoredCredentialsPolicy::DoNotUse);
     preflightRequest.setHTTPMethod("OPTIONS"_s);
     preflightRequest.setHTTPHeaderField(HTTPHeaderName::AccessControlRequestMethod, request.httpMethod());
-    preflightRequest.setPriority(request.priority());
+    preflightRequest.setInternalPriority(request.internalPriority());
     preflightRequest.setFirstPartyForCookies(request.firstPartyForCookies());
     preflightRequest.setIsAppInitiated(request.isAppInitiated());
     if (!referrer.isNull())
@@ -115,7 +117,7 @@ ResourceRequest createAccessControlPreflightRequest(const ResourceRequest& reque
         StringBuilder headerBuffer;
 
         bool appendComma = false;
-        for (const auto& headerField : unsafeHeaders) {
+        for (const auto& headerField : borrow(unsafeHeaders)) {
             if (appendComma)
                 headerBuffer.append(',');
             else
@@ -143,6 +145,22 @@ ResourceRequest createAccessControlPreflightRequest(const ResourceRequest& reque
     }
 
     return preflightRequest;
+}
+
+// https://fetch.spec.whatwg.org/#http-network-or-cache-fetch, step 8.3.
+StoredCredentialsPolicy storedCredentialsPolicyForCredentialsMode(FetchOptions::Credentials credentials, ResourceResponse::Tainting responseTainting)
+{
+    switch (credentials) {
+    case FetchOptions::Credentials::Include:
+        return StoredCredentialsPolicy::Use;
+    case FetchOptions::Credentials::SameOrigin:
+        if (responseTainting == ResourceResponse::Tainting::Basic)
+            return StoredCredentialsPolicy::Use;
+        break;
+    case FetchOptions::Credentials::Omit:
+        break;
+    }
+    return StoredCredentialsPolicy::DoNotUse;
 }
 
 // https://html.spec.whatwg.org/multipage/urls-and-fetching.html#create-a-potential-cors-request
@@ -174,19 +192,12 @@ CachedResourceRequest createPotentialAccessControlRequest(ResourceRequest&& requ
         ? FetchOptions::Credentials::Omit : equalLettersIgnoringASCIICase(crossOriginAttribute, "use-credentials"_s)
         ? FetchOptions::Credentials::Include : FetchOptions::Credentials::SameOrigin;
     options.credentials = credentials;
-    switch (credentials) {
-    case FetchOptions::Credentials::Include:
-        options.storedCredentialsPolicy = StoredCredentialsPolicy::Use;
-        break;
-    case FetchOptions::Credentials::SameOrigin:
-        options.storedCredentialsPolicy = protect(document.securityOrigin())->canRequest(request.url(), OriginAccessPatternsForWebProcess::singleton()) ? StoredCredentialsPolicy::Use : StoredCredentialsPolicy::DoNotUse;
-        break;
-    case FetchOptions::Credentials::Omit:
-        options.storedCredentialsPolicy = StoredCredentialsPolicy::DoNotUse;
-    }
+    auto responseTainting = protect(document.securityOrigin())->canRequest(request.url(), OriginAccessPatternsForWebProcess::singleton()) ? ResourceResponse::Tainting::Basic : ResourceResponse::Tainting::Cors;
+    options.storedCredentialsPolicy = storedCredentialsPolicyForCredentialsMode(credentials, responseTainting);
 
+    auto storedCredentialsPolicy = options.storedCredentialsPolicy;
     CachedResourceRequest cachedRequest { WTF::move(request), WTF::move(options) };
-    updateRequestForAccessControl(cachedRequest.resourceRequest(), protect(document.securityOrigin()).get(), options.storedCredentialsPolicy);
+    updateRequestForAccessControl(cachedRequest.resourceRequest(), protect(document.securityOrigin()).get(), storedCredentialsPolicy);
     return cachedRequest;
 }
 
@@ -267,7 +278,7 @@ bool CrossOriginAccessControlCheckDisabler::crossOriginAccessControlCheckEnabled
     return m_accessControlCheckEnabled;
 }
 
-Expected<void, String> passesAccessControlCheck(const ResourceResponse& response, StoredCredentialsPolicy storedCredentialsPolicy, const SecurityOrigin& securityOrigin, const CrossOriginAccessControlCheckDisabler* checkDisabler)
+std::expected<void, String> passesAccessControlCheck(const ResourceResponse& response, StoredCredentialsPolicy storedCredentialsPolicy, const SecurityOrigin& securityOrigin, const CrossOriginAccessControlCheckDisabler* checkDisabler)
 {
     // A wildcard Access-Control-Allow-Origin can not be used if credentials are to be sent,
     // even with Access-Control-Allow-Credentials set to true.
@@ -296,7 +307,7 @@ Expected<void, String> passesAccessControlCheck(const ResourceResponse& response
     return { };
 }
 
-Expected<void, String> validatePreflightResponse(PAL::SessionID sessionID, const ResourceRequest& request, const ResourceResponse& response, StoredCredentialsPolicy storedCredentialsPolicy, const SecurityOrigin& topOrigin, const SecurityOrigin& securityOrigin, const CrossOriginAccessControlCheckDisabler* checkDisabler)
+std::expected<void, String> validatePreflightResponse(PAL::SessionID sessionID, const ResourceRequest& request, const ResourceResponse& response, StoredCredentialsPolicy storedCredentialsPolicy, const SecurityOrigin& topOrigin, const SecurityOrigin& securityOrigin, const CrossOriginAccessControlCheckDisabler* checkDisabler)
 {
     if (!response.isSuccessful())
         return makeUnexpected(makeString("Preflight response is not successful. Status code: "_s, response.httpStatusCode()));
@@ -320,9 +331,9 @@ Expected<void, String> validatePreflightResponse(PAL::SessionID sessionID, const
 }
 
 // https://fetch.spec.whatwg.org/#cross-origin-resource-policy-internal-check
-static inline bool shouldCrossOriginResourcePolicyCancelLoad(CrossOriginEmbedderPolicyValue coep, const SecurityOrigin& origin, bool isResponseNull, const URL& responseURL, const String& crossOriginResourcePolicyHeaderValue, ForNavigation forNavigation, const OriginAccessPatterns& patterns)
+static inline bool shouldCrossOriginResourcePolicyCancelLoad(CrossOriginEmbedderPolicyValue coep, DocumentIsolationPolicyValue documentIsolationPolicy, const SecurityOrigin& origin, bool isResponseNull, const URL& responseURL, const String& crossOriginResourcePolicyHeaderValue, IncludesCredentials requestIncludesCredentials, ForNavigation forNavigation, const OriginAccessPatterns& patterns)
 {
-    if (forNavigation == ForNavigation::Yes && coep != CrossOriginEmbedderPolicyValue::RequireCORP)
+    if (forNavigation == ForNavigation::Yes && coep == CrossOriginEmbedderPolicyValue::UnsafeNone)
         return false;
 
     if (isResponseNull || origin.canRequest(responseURL, patterns))
@@ -331,8 +342,14 @@ static inline bool shouldCrossOriginResourcePolicyCancelLoad(CrossOriginEmbedder
     auto policy = parseCrossOriginResourcePolicyHeader(crossOriginResourcePolicyHeaderValue);
 
     // https://fetch.spec.whatwg.org/#cross-origin-resource-policy-internal-check (step 4).
-    if ((policy == CrossOriginResourcePolicy::None || policy == CrossOriginResourcePolicy::Invalid) && coep == CrossOriginEmbedderPolicyValue::RequireCORP)
-        return true;
+    if (policy == CrossOriginResourcePolicy::None || policy == CrossOriginResourcePolicy::Invalid) {
+        if (coep == CrossOriginEmbedderPolicyValue::RequireCORP || documentIsolationPolicy == DocumentIsolationPolicyValue::IsolateAndRequireCORP)
+            return true;
+        if (coep == CrossOriginEmbedderPolicyValue::Credentialless && (requestIncludesCredentials == IncludesCredentials::Yes || forNavigation == ForNavigation::Yes))
+            return true;
+        if (documentIsolationPolicy == DocumentIsolationPolicyValue::IsolateAndCredentialless && requestIncludesCredentials == IncludesCredentials::Yes)
+            return true;
+    }
 
     if (policy == CrossOriginResourcePolicy::SameOrigin)
         return true;
@@ -349,19 +366,62 @@ static inline bool shouldCrossOriginResourcePolicyCancelLoad(CrossOriginEmbedder
     return false;
 }
 
-std::optional<ResourceError> validateCrossOriginResourcePolicy(CrossOriginEmbedderPolicyValue coep, const SecurityOrigin& origin, const URL& requestURL, bool isResponseNull, const URL& responseURL, const String& crossOriginResourcePolicyHeaderValue, ForNavigation forNavigation, const OriginAccessPatterns& patterns)
+std::optional<ResourceError> validateCrossOriginResourcePolicy(CrossOriginEmbedderPolicyValue coep, DocumentIsolationPolicyValue documentIsolationPolicy, const SecurityOrigin& origin, const URL& requestURL, bool isResponseNull, const URL& responseURL, const String& crossOriginResourcePolicyHeaderValue, IncludesCredentials requestIncludesCredentials, ForNavigation forNavigation, const OriginAccessPatterns& patterns)
 {
-    if (shouldCrossOriginResourcePolicyCancelLoad(coep, origin, isResponseNull, responseURL, crossOriginResourcePolicyHeaderValue, forNavigation, patterns))
+    if (shouldCrossOriginResourcePolicyCancelLoad(coep, documentIsolationPolicy, origin, isResponseNull, responseURL, crossOriginResourcePolicyHeaderValue, requestIncludesCredentials, forNavigation, patterns))
         return ResourceError { errorDomainWebKitInternal, 0, requestURL, makeString("Cancelled load to "_s, responseURL.stringCenterEllipsizedToLength(), " because it violates the resource's Cross-Origin-Resource-Policy response header."_s), ResourceError::Type::AccessControl };
     return std::nullopt;
 }
 
-std::optional<ResourceError> validateCrossOriginResourcePolicy(CrossOriginEmbedderPolicyValue coep, const SecurityOrigin& origin, const URL& requestURL, const ResourceResponse& response, ForNavigation forNavigation, const OriginAccessPatterns& patterns)
+std::optional<ResourceError> validateCrossOriginResourcePolicy(CrossOriginEmbedderPolicyValue coep, DocumentIsolationPolicyValue documentIsolationPolicy, const SecurityOrigin& origin, const URL& requestURL, const ResourceResponse& response, ForNavigation forNavigation, const OriginAccessPatterns& patterns)
 {
     bool isReponseNull = response.isNull();
     String crossOriginResourcePolicyHeaderValue = isReponseNull ? nullString() : response.httpHeaderField(HTTPHeaderName::CrossOriginResourcePolicy);
     URL responseURL = isReponseNull ? URL { } : response.url();
-    return validateCrossOriginResourcePolicy(coep, origin, requestURL, isReponseNull, responseURL, crossOriginResourcePolicyHeaderValue, forNavigation, patterns);
+    return validateCrossOriginResourcePolicy(coep, documentIsolationPolicy, origin, requestURL, isReponseNull, responseURL, crossOriginResourcePolicyHeaderValue, response.requestIncludesCredentials(), forNavigation, patterns);
+}
+
+std::optional<ResourceError> performCrossOriginResourcePolicyCheck(const CrossOriginEmbedderPolicy& embedderPolicy, const DocumentIsolationPolicy& documentIsolationPolicy, const SecurityOrigin& origin, const URL& requestURL, const ResourceResponse& response, ForNavigation forNavigation, const OriginAccessPatterns& patterns, const CORPViolationReportContext* reportContext)
+{
+    bool isResponseNull = response.isNull();
+    String crossOriginResourcePolicyHeaderValue = isResponseNull ? nullString() : response.httpHeaderField(HTTPHeaderName::CrossOriginResourcePolicy);
+    URL responseURL = isResponseNull ? URL { } : response.url();
+    return performCrossOriginResourcePolicyCheck(embedderPolicy, documentIsolationPolicy, origin, requestURL, isResponseNull, responseURL, crossOriginResourcePolicyHeaderValue, response.requestIncludesCredentials(), forNavigation, patterns, reportContext);
+}
+
+std::optional<ResourceError> performCrossOriginResourcePolicyCheck(const CrossOriginEmbedderPolicy& embedderPolicy, const DocumentIsolationPolicy& documentIsolationPolicy, const SecurityOrigin& origin, const URL& requestURL, bool isResponseNull, const URL& responseURL, const String& crossOriginResourcePolicyHeaderValue, IncludesCredentials requestIncludesCredentials, ForNavigation forNavigation, const OriginAccessPatterns& patterns, const CORPViolationReportContext* reportContext)
+{
+    auto check = [&](CrossOriginEmbedderPolicyValue embedderPolicyValue, DocumentIsolationPolicyValue documentIsolationPolicyValue) {
+        return validateCrossOriginResourcePolicy(embedderPolicyValue, documentIsolationPolicyValue, origin, requestURL, isResponseNull, responseURL, crossOriginResourcePolicyHeaderValue, requestIncludesCredentials, forNavigation, patterns);
+    };
+
+    // A response that is blocked without either policy is not reported.
+    if (auto error = check(CrossOriginEmbedderPolicyValue::UnsafeNone, DocumentIsolationPolicyValue::None))
+        return error;
+
+    if (reportContext) {
+        if (embedderPolicy.reportOnlyValue != CrossOriginEmbedderPolicyValue::UnsafeNone && check(embedderPolicy.reportOnlyValue, DocumentIsolationPolicyValue::None))
+            sendCOEPCORPViolation(reportContext->client, reportContext->contextURL, embedderPolicy.reportOnlyReportingEndpoint, COEPDisposition::Reporting, reportContext->destination, reportContext->blockedURL);
+        if (documentIsolationPolicy.reportOnlyValue != DocumentIsolationPolicyValue::None && check(CrossOriginEmbedderPolicyValue::UnsafeNone, documentIsolationPolicy.reportOnlyValue))
+            sendDocumentIsolationPolicyCORPViolation(reportContext->client, reportContext->contextURL, documentIsolationPolicy.reportOnlyReportingEndpoint, COEPDisposition::Reporting, reportContext->destination, reportContext->blockedURL);
+    }
+
+    // A response that both policies block gets a report for each.
+    std::optional<ResourceError> error;
+    if (embedderPolicy.value != CrossOriginEmbedderPolicyValue::UnsafeNone) {
+        error = check(embedderPolicy.value, DocumentIsolationPolicyValue::None);
+        if (error && reportContext)
+            sendCOEPCORPViolation(reportContext->client, reportContext->contextURL, embedderPolicy.reportingEndpoint, COEPDisposition::Enforce, reportContext->destination, reportContext->blockedURL);
+    }
+    if (documentIsolationPolicy.value != DocumentIsolationPolicyValue::None) {
+        if (auto documentIsolationPolicyError = check(CrossOriginEmbedderPolicyValue::UnsafeNone, documentIsolationPolicy.value)) {
+            if (reportContext)
+                sendDocumentIsolationPolicyCORPViolation(reportContext->client, reportContext->contextURL, documentIsolationPolicy.reportingEndpoint, COEPDisposition::Enforce, reportContext->destination, reportContext->blockedURL);
+            if (!error)
+                error = WTF::move(documentIsolationPolicyError);
+        }
+    }
+    return error;
 }
 
 std::optional<ResourceError> validateRangeRequestedFlag(const ResourceRequest& request, const ResourceResponse& response)

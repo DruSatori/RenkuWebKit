@@ -8,6 +8,9 @@
 //
 
 #include "libANGLE/renderer/vulkan/vk_utils.h"
+
+#include <array>
+
 #include "common/unsafe_buffers.h"
 
 #include "common/span.h"
@@ -356,7 +359,7 @@ MemoryProperties::MemoryProperties() : mMemoryProperties{} {}
 void MemoryProperties::init(VkPhysicalDevice physicalDevice)
 {
     ASSERT(mMemoryProperties.memoryTypeCount == 0);
-    vkGetPhysicalDeviceMemoryProperties(physicalDevice, &mMemoryProperties);
+    VK_CALL(vkGetPhysicalDeviceMemoryProperties, physicalDevice, &mMemoryProperties);
     ASSERT(mMemoryProperties.memoryTypeCount > 0);
 }
 
@@ -738,8 +741,9 @@ angle::Result InitExternalSharedFDMemory(
     buffer->getMemoryRequirements(device, &externalMemoryRequirements);
 
     VkMemoryFdPropertiesKHR memoryFdProperties = {};
-    vkGetMemoryFdPropertiesKHR(device, externalMemoryHandleType, sharedBufferFD,
-                               &memoryFdProperties);
+    memoryFdProperties.sType                   = VK_STRUCTURE_TYPE_MEMORY_FD_PROPERTIES_KHR;
+    VK_CALL(vkGetMemoryFdPropertiesKHR, device, externalMemoryHandleType, sharedBufferFD,
+            &memoryFdProperties);
     externalMemoryRequirements.memoryTypeBits = memoryFdProperties.memoryTypeBits;
 
     VkImportMemoryFdInfoKHR importMemoryFdInfo = {};
@@ -769,9 +773,9 @@ angle::Result GetHostPointerMemoryRequirements(ErrorContext *context,
     externalMemoryHostProperties.pNext = nullptr;
 
     // Get properties for external memory host pointer
-    vkGetMemoryHostPointerPropertiesEXT(device,
-                                        VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT,
-                                        hostPtr, &externalMemoryHostProperties);
+    VK_CALL(vkGetMemoryHostPointerPropertiesEXT, device,
+            VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT, hostPtr,
+            &externalMemoryHostProperties);
 
     // Buffer memory type bits should be compatible with host pointer memory type bits
     memRequirements.memoryTypeBits =
@@ -889,63 +893,63 @@ void GarbageObject::destroy(Renderer *renderer)
     switch (mHandleType)
     {
         case HandleType::Semaphore:
-            vkDestroySemaphore(device, (VkSemaphore)mHandle, nullptr);
+            VK_CALL(vkDestroySemaphore, device, (VkSemaphore)mHandle, nullptr);
             break;
         case HandleType::CommandBuffer:
             // Command buffers are pool allocated.
             UNREACHABLE();
             break;
         case HandleType::Event:
-            vkDestroyEvent(device, (VkEvent)mHandle, nullptr);
+            VK_CALL(vkDestroyEvent, device, (VkEvent)mHandle, nullptr);
             break;
         case HandleType::Fence:
-            vkDestroyFence(device, (VkFence)mHandle, nullptr);
+            VK_CALL(vkDestroyFence, device, (VkFence)mHandle, nullptr);
             break;
         case HandleType::DeviceMemory:
-            vkFreeMemory(device, (VkDeviceMemory)mHandle, nullptr);
+            VK_CALL(vkFreeMemory, device, (VkDeviceMemory)mHandle, nullptr);
             break;
         case HandleType::Buffer:
-            vkDestroyBuffer(device, (VkBuffer)mHandle, nullptr);
+            VK_CALL(vkDestroyBuffer, device, (VkBuffer)mHandle, nullptr);
             break;
         case HandleType::BufferView:
-            vkDestroyBufferView(device, (VkBufferView)mHandle, nullptr);
+            VK_CALL(vkDestroyBufferView, device, (VkBufferView)mHandle, nullptr);
             break;
         case HandleType::Image:
-            vkDestroyImage(device, (VkImage)mHandle, nullptr);
+            VK_CALL(vkDestroyImage, device, (VkImage)mHandle, nullptr);
             break;
         case HandleType::ImageView:
-            vkDestroyImageView(device, (VkImageView)mHandle, nullptr);
+            VK_CALL(vkDestroyImageView, device, (VkImageView)mHandle, nullptr);
             break;
         case HandleType::ShaderModule:
-            vkDestroyShaderModule(device, (VkShaderModule)mHandle, nullptr);
+            VK_CALL(vkDestroyShaderModule, device, (VkShaderModule)mHandle, nullptr);
             break;
         case HandleType::PipelineLayout:
-            vkDestroyPipelineLayout(device, (VkPipelineLayout)mHandle, nullptr);
+            VK_CALL(vkDestroyPipelineLayout, device, (VkPipelineLayout)mHandle, nullptr);
             break;
         case HandleType::RenderPass:
-            vkDestroyRenderPass(device, (VkRenderPass)mHandle, nullptr);
+            VK_CALL(vkDestroyRenderPass, device, (VkRenderPass)mHandle, nullptr);
             break;
         case HandleType::Pipeline:
-            vkDestroyPipeline(device, (VkPipeline)mHandle, nullptr);
+            VK_CALL(vkDestroyPipeline, device, (VkPipeline)mHandle, nullptr);
             break;
         case HandleType::DescriptorSetLayout:
-            vkDestroyDescriptorSetLayout(device, (VkDescriptorSetLayout)mHandle, nullptr);
+            VK_CALL(vkDestroyDescriptorSetLayout, device, (VkDescriptorSetLayout)mHandle, nullptr);
             break;
         case HandleType::Sampler:
             // Samplers are never garbage collected.
             UNREACHABLE();
             break;
         case HandleType::DescriptorPool:
-            vkDestroyDescriptorPool(device, (VkDescriptorPool)mHandle, nullptr);
+            VK_CALL(vkDestroyDescriptorPool, device, (VkDescriptorPool)mHandle, nullptr);
             break;
         case HandleType::Framebuffer:
-            vkDestroyFramebuffer(device, (VkFramebuffer)mHandle, nullptr);
+            VK_CALL(vkDestroyFramebuffer, device, (VkFramebuffer)mHandle, nullptr);
             break;
         case HandleType::CommandPool:
-            vkDestroyCommandPool(device, (VkCommandPool)mHandle, nullptr);
+            VK_CALL(vkDestroyCommandPool, device, (VkCommandPool)mHandle, nullptr);
             break;
         case HandleType::QueryPool:
-            vkDestroyQueryPool(device, (VkQueryPool)mHandle, nullptr);
+            VK_CALL(vkDestroyQueryPool, device, (VkQueryPool)mHandle, nullptr);
             break;
         case HandleType::Allocation:
             vma::FreeMemory(renderer->getAllocator().getHandle(), (VmaAllocation)mHandle);
@@ -960,7 +964,7 @@ void GarbageObject::destroy(Renderer *renderer)
 
 void MakeDebugUtilsLabel(GLenum source, const char *marker, VkDebugUtilsLabelEXT *label)
 {
-    static constexpr angle::ColorF kLabelColors[6] = {
+    static constexpr std::array<angle::ColorF, 6> kLabelColors = {
         angle::ColorF(1.0f, 0.5f, 0.5f, 1.0f),  // DEBUG_SOURCE_API
         angle::ColorF(0.5f, 1.0f, 0.5f, 1.0f),  // DEBUG_SOURCE_WINDOW_SYSTEM
         angle::ColorF(0.5f, 0.5f, 1.0f, 1.0f),  // DEBUG_SOURCE_SHADER_COMPILER
@@ -970,12 +974,12 @@ void MakeDebugUtilsLabel(GLenum source, const char *marker, VkDebugUtilsLabelEXT
     };
 
     int colorIndex = source - GL_DEBUG_SOURCE_API;
-    ASSERT(colorIndex >= 0 && static_cast<size_t>(colorIndex) < ArraySize(kLabelColors));
+    ASSERT(colorIndex >= 0 && static_cast<size_t>(colorIndex) < kLabelColors.size());
 
     label->sType      = VK_STRUCTURE_TYPE_DEBUG_UTILS_LABEL_EXT;
     label->pNext      = nullptr;
     label->pLabelName = marker;
-    ANGLE_UNSAFE_TODO(kLabelColors[colorIndex]).writeData(label->color);
+    kLabelColors[colorIndex].writeData(label->color);
 }
 
 angle::Result SetDebugUtilsObjectName(ContextVk *contextVk,
@@ -994,7 +998,7 @@ angle::Result SetDebugUtilsObjectName(ContextVk *contextVk,
     if (vkSetDebugUtilsObjectNameEXT)
     {
         ANGLE_VK_TRY(contextVk,
-                     vkSetDebugUtilsObjectNameEXT(renderer->getDevice(), &objectNameInfo));
+                     VK_CALL(vkSetDebugUtilsObjectNameEXT, renderer->getDevice(), &objectNameInfo));
     }
     return angle::Result::Continue;
 }
@@ -1190,18 +1194,27 @@ PFN_vkGetAndroidHardwareBufferPropertiesANDROID vkGetAndroidHardwareBufferProper
 PFN_vkGetMemoryAndroidHardwareBufferANDROID vkGetMemoryAndroidHardwareBufferANDROID = nullptr;
 #    endif
 
-#    define GET_INSTANCE_FUNC(vkName)                                                          \
-        do                                                                                     \
-        {                                                                                      \
-            vkName = reinterpret_cast<PFN_##vkName>(vkGetInstanceProcAddr(instance, #vkName)); \
-            ASSERT(vkName);                                                                    \
+// VK_KHR_pipeline_binary
+PFN_vkGetPipelineKeyKHR vkGetPipelineKeyKHR                           = nullptr;
+PFN_vkCreatePipelineBinariesKHR vkCreatePipelineBinariesKHR           = nullptr;
+PFN_vkDestroyPipelineBinaryKHR vkDestroyPipelineBinaryKHR             = nullptr;
+PFN_vkGetPipelineBinaryDataKHR vkGetPipelineBinaryDataKHR             = nullptr;
+PFN_vkReleaseCapturedPipelineDataKHR vkReleaseCapturedPipelineDataKHR = nullptr;
+
+#    define GET_INSTANCE_FUNC(vkName)                                                              \
+        do                                                                                         \
+        {                                                                                          \
+            vkName =                                                                               \
+                reinterpret_cast<PFN_##vkName>(VK_CALL(vkGetInstanceProcAddr, instance, #vkName)); \
+            ASSERT(vkName);                                                                        \
         } while (0)
 
-#    define GET_DEVICE_FUNC(vkName)                                                        \
-        do                                                                                 \
-        {                                                                                  \
-            vkName = reinterpret_cast<PFN_##vkName>(vkGetDeviceProcAddr(device, #vkName)); \
-            ASSERT(vkName);                                                                \
+#    define GET_DEVICE_FUNC(vkName)                                                            \
+        do                                                                                     \
+        {                                                                                      \
+            vkName =                                                                           \
+                reinterpret_cast<PFN_##vkName>(VK_CALL(vkGetDeviceProcAddr, device, #vkName)); \
+            ASSERT(vkName);                                                                    \
         } while (0)
 
 // VK_KHR_shared_presentable_image
@@ -1228,16 +1241,31 @@ PFN_vkCmdSetPatchControlPointsEXT vkCmdSetPatchControlPointsEXT           = null
 PFN_vkCmdSetPrimitiveRestartEnableEXT vkCmdSetPrimitiveRestartEnableEXT   = nullptr;
 PFN_vkCmdSetRasterizerDiscardEnableEXT vkCmdSetRasterizerDiscardEnableEXT = nullptr;
 
+// VK_EXT_extended_dynamic_state3
+PFN_vkCmdSetColorWriteMaskEXT vkCmdSetColorWriteMaskEXT                       = nullptr;
+PFN_vkCmdSetColorBlendEnableEXT vkCmdSetColorBlendEnableEXT                   = nullptr;
+PFN_vkCmdSetColorBlendEquationEXT vkCmdSetColorBlendEquationEXT               = nullptr;
+PFN_vkCmdSetSampleMaskEXT vkCmdSetSampleMaskEXT                               = nullptr;
+PFN_vkCmdSetAlphaToCoverageEnableEXT vkCmdSetAlphaToCoverageEnableEXT         = nullptr;
+PFN_vkCmdSetRasterizationSamplesEXT vkCmdSetRasterizationSamplesEXT           = nullptr;
+PFN_vkCmdSetAlphaToOneEnableEXT vkCmdSetAlphaToOneEnableEXT                   = nullptr;
+PFN_vkCmdSetDepthClipNegativeOneToOneEXT vkCmdSetDepthClipNegativeOneToOneEXT = nullptr;
+PFN_vkCmdSetDepthClampEnableEXT vkCmdSetDepthClampEnableEXT                   = nullptr;
+PFN_vkCmdSetPolygonModeEXT vkCmdSetPolygonModeEXT                             = nullptr;
+PFN_vkCmdSetLogicOpEnableEXT vkCmdSetLogicOpEnableEXT                         = nullptr;
+PFN_vkCmdSetTessellationDomainOriginEXT vkCmdSetTessellationDomainOriginEXT   = nullptr;
+PFN_vkCmdSetColorBlendAdvancedEXT vkCmdSetColorBlendAdvancedEXT               = nullptr;
+PFN_vkCmdSetProvokingVertexModeEXT vkCmdSetProvokingVertexModeEXT             = nullptr;
+PFN_vkCmdSetRasterizationStreamEXT vkCmdSetRasterizationStreamEXT             = nullptr;
+PFN_vkCmdSetLineRasterizationModeEXT vkCmdSetLineRasterizationModeEXT         = nullptr;
+PFN_vkCmdSetLineStippleEnableEXT vkCmdSetLineStippleEnableEXT                 = nullptr;
+
 // VK_EXT_vertex_input_dynamic_state
 PFN_vkCmdSetVertexInputEXT vkCmdSetVertexInputEXT = nullptr;
 
 // VK_KHR_dynamic_rendering
 PFN_vkCmdBeginRenderingKHR vkCmdBeginRenderingKHR = nullptr;
 PFN_vkCmdEndRenderingKHR vkCmdEndRenderingKHR     = nullptr;
-
-// VK_KHR_dynamic_rendering_local_read
-PFN_vkCmdSetRenderingAttachmentLocationsKHR vkCmdSetRenderingAttachmentLocationsKHR       = nullptr;
-PFN_vkCmdSetRenderingInputAttachmentIndicesKHR vkCmdSetRenderingInputAttachmentIndicesKHR = nullptr;
 
 // VK_KHR_fragment_shading_rate
 PFN_vkGetPhysicalDeviceFragmentShadingRatesKHR vkGetPhysicalDeviceFragmentShadingRatesKHR = nullptr;
@@ -1363,6 +1391,53 @@ void InitExtendedDynamicState2EXTFunctions(VkDevice device)
     GET_DEVICE_FUNC(vkCmdSetRasterizerDiscardEnableEXT);
 }
 
+// VK_EXT_extended_dynamic_state3
+void InitExtendedDynamicState3EXTFunctions(VkDevice device)
+{
+    GET_DEVICE_FUNC(vkCmdSetColorWriteMaskEXT);
+    GET_DEVICE_FUNC(vkCmdSetColorBlendEnableEXT);
+    GET_DEVICE_FUNC(vkCmdSetColorBlendEquationEXT);
+    GET_DEVICE_FUNC(vkCmdSetSampleMaskEXT);
+    GET_DEVICE_FUNC(vkCmdSetAlphaToCoverageEnableEXT);
+    GET_DEVICE_FUNC(vkCmdSetRasterizationSamplesEXT);
+    GET_DEVICE_FUNC(vkCmdSetAlphaToOneEnableEXT);
+    GET_DEVICE_FUNC(vkCmdSetDepthClampEnableEXT);
+    GET_DEVICE_FUNC(vkCmdSetPolygonModeEXT);
+    GET_DEVICE_FUNC(vkCmdSetLogicOpEnableEXT);
+    GET_DEVICE_FUNC(vkCmdSetTessellationDomainOriginEXT);
+}
+
+// VK_EXT_extended_dynamic_state3 + VK_EXT_depth_clip_control
+void InitExtendedDynamicState3EXTWithDepthClipControlEXTFunctions(VkDevice device)
+{
+    GET_DEVICE_FUNC(vkCmdSetDepthClipNegativeOneToOneEXT);
+}
+
+// VK_EXT_extended_dynamic_state3 + VK_EXT_blend_operation_advanced
+void InitExtendedDynamicState3EXTWithBlendOperationAdvancedEXTFunctions(VkDevice device)
+{
+    GET_DEVICE_FUNC(vkCmdSetColorBlendAdvancedEXT);
+}
+
+// VK_EXT_extended_dynamic_state3 + VK_EXT_provoking_vertex
+void InitExtendedDynamicState3EXTWithProvokingVertexEXTFunctions(VkDevice device)
+{
+    GET_DEVICE_FUNC(vkCmdSetProvokingVertexModeEXT);
+}
+
+// VK_EXT_extended_dynamic_state3 + VK_EXT_transform_feedback
+void InitExtendedDynamicState3EXTWithTransformFeedbackEXTFunctions(VkDevice device)
+{
+    GET_DEVICE_FUNC(vkCmdSetRasterizationStreamEXT);
+}
+
+// VK_EXT_extended_dynamic_state3 + VK_EXT_line_rasterization
+void InitExtendedDynamicState3EXTWithLineRasterizationEXTFunctions(VkDevice device)
+{
+    GET_DEVICE_FUNC(vkCmdSetLineRasterizationModeEXT);
+    GET_DEVICE_FUNC(vkCmdSetLineStippleEnableEXT);
+}
+
 // VK_EXT_vertex_input_dynamic_state
 void InitVertexInputDynamicStateEXTFunctions(VkDevice device)
 {
@@ -1374,13 +1449,6 @@ void InitDynamicRenderingFunctions(VkDevice device)
 {
     GET_DEVICE_FUNC(vkCmdBeginRenderingKHR);
     GET_DEVICE_FUNC(vkCmdEndRenderingKHR);
-}
-
-// VK_KHR_dynamic_rendering_local_read
-void InitDynamicRenderingLocalReadFunctions(VkDevice device)
-{
-    GET_DEVICE_FUNC(vkCmdSetRenderingAttachmentLocationsKHR);
-    GET_DEVICE_FUNC(vkCmdSetRenderingInputAttachmentIndicesKHR);
 }
 
 // VK_KHR_fragment_shading_rate
@@ -1449,6 +1517,15 @@ void InitExternalMemoryHostFunctions(VkDevice device)
 void InitBufferDeviceAddressFunctions(VkDevice device)
 {
     GET_DEVICE_FUNC(vkGetBufferDeviceAddressKHR);
+}
+
+void InitPipelineBinaryKHRFunctions(VkDevice device)
+{
+    GET_DEVICE_FUNC(vkGetPipelineKeyKHR);
+    GET_DEVICE_FUNC(vkCreatePipelineBinariesKHR);
+    GET_DEVICE_FUNC(vkDestroyPipelineBinaryKHR);
+    GET_DEVICE_FUNC(vkGetPipelineBinaryDataKHR);
+    GET_DEVICE_FUNC(vkReleaseCapturedPipelineDataKHR);
 }
 
 #    undef GET_INSTANCE_FUNC
@@ -1526,7 +1603,7 @@ GLenum CalculateGenerateMipmapFilter(ContextVk *contextVk, angle::FormatID forma
 }
 
 bool HasRequiredGlobalPriority(const VkQueueFamilyGlobalPriorityProperties &globalPriorityProperty,
-                               VkQueueGlobalPriorityEXT requiredGlobalPriority)
+                               VkQueueGlobalPriority requiredGlobalPriority)
 {
     for (uint32_t i = 0; i < globalPriorityProperty.priorityCount; i++)
     {
@@ -1798,6 +1875,104 @@ VkLogicOp GetLogicOp(const GLenum logicOp)
     return static_cast<VkLogicOp>(logicOp - GL_CLEAR);
 }
 
+VkBlendOp GetBlendOp(const gl::BlendEquationType blendOp)
+{
+    switch (blendOp)
+    {
+        case gl::BlendEquationType::Add:
+            return VK_BLEND_OP_ADD;
+        case gl::BlendEquationType::Subtract:
+            return VK_BLEND_OP_SUBTRACT;
+        case gl::BlendEquationType::ReverseSubtract:
+            return VK_BLEND_OP_REVERSE_SUBTRACT;
+        case gl::BlendEquationType::Min:
+            return VK_BLEND_OP_MIN;
+        case gl::BlendEquationType::Max:
+            return VK_BLEND_OP_MAX;
+        case gl::BlendEquationType::Multiply:
+            return VK_BLEND_OP_MULTIPLY_EXT;
+        case gl::BlendEquationType::Screen:
+            return VK_BLEND_OP_SCREEN_EXT;
+        case gl::BlendEquationType::Overlay:
+            return VK_BLEND_OP_OVERLAY_EXT;
+        case gl::BlendEquationType::Darken:
+            return VK_BLEND_OP_DARKEN_EXT;
+        case gl::BlendEquationType::Lighten:
+            return VK_BLEND_OP_LIGHTEN_EXT;
+        case gl::BlendEquationType::Colordodge:
+            return VK_BLEND_OP_COLORDODGE_EXT;
+        case gl::BlendEquationType::Colorburn:
+            return VK_BLEND_OP_COLORBURN_EXT;
+        case gl::BlendEquationType::Hardlight:
+            return VK_BLEND_OP_HARDLIGHT_EXT;
+        case gl::BlendEquationType::Softlight:
+            return VK_BLEND_OP_SOFTLIGHT_EXT;
+        case gl::BlendEquationType::Difference:
+            return VK_BLEND_OP_DIFFERENCE_EXT;
+        case gl::BlendEquationType::Exclusion:
+            return VK_BLEND_OP_EXCLUSION_EXT;
+        case gl::BlendEquationType::HslHue:
+            return VK_BLEND_OP_HSL_HUE_EXT;
+        case gl::BlendEquationType::HslSaturation:
+            return VK_BLEND_OP_HSL_SATURATION_EXT;
+        case gl::BlendEquationType::HslColor:
+            return VK_BLEND_OP_HSL_COLOR_EXT;
+        case gl::BlendEquationType::HslLuminosity:
+            return VK_BLEND_OP_HSL_LUMINOSITY_EXT;
+        default:
+            UNREACHABLE();
+            return VK_BLEND_OP_ADD;
+    }
+}
+
+VkBlendFactor GetBlendFactor(const gl::BlendFactorType blendFactor)
+{
+    switch (blendFactor)
+    {
+        case gl::BlendFactorType::Zero:
+            return VK_BLEND_FACTOR_ZERO;
+        case gl::BlendFactorType::One:
+            return VK_BLEND_FACTOR_ONE;
+        case gl::BlendFactorType::SrcColor:
+            return VK_BLEND_FACTOR_SRC_COLOR;
+        case gl::BlendFactorType::DstColor:
+            return VK_BLEND_FACTOR_DST_COLOR;
+        case gl::BlendFactorType::OneMinusSrcColor:
+            return VK_BLEND_FACTOR_ONE_MINUS_SRC_COLOR;
+        case gl::BlendFactorType::SrcAlpha:
+            return VK_BLEND_FACTOR_SRC_ALPHA;
+        case gl::BlendFactorType::OneMinusSrcAlpha:
+            return VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+        case gl::BlendFactorType::DstAlpha:
+            return VK_BLEND_FACTOR_DST_ALPHA;
+        case gl::BlendFactorType::OneMinusDstAlpha:
+            return VK_BLEND_FACTOR_ONE_MINUS_DST_ALPHA;
+        case gl::BlendFactorType::OneMinusDstColor:
+            return VK_BLEND_FACTOR_ONE_MINUS_DST_COLOR;
+        case gl::BlendFactorType::SrcAlphaSaturate:
+            return VK_BLEND_FACTOR_SRC_ALPHA_SATURATE;
+        case gl::BlendFactorType::ConstantColor:
+            return VK_BLEND_FACTOR_CONSTANT_COLOR;
+        case gl::BlendFactorType::ConstantAlpha:
+            return VK_BLEND_FACTOR_CONSTANT_ALPHA;
+        case gl::BlendFactorType::OneMinusConstantColor:
+            return VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_COLOR;
+        case gl::BlendFactorType::OneMinusConstantAlpha:
+            return VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_ALPHA;
+        case gl::BlendFactorType::Src1Color:
+            return VK_BLEND_FACTOR_SRC1_COLOR;
+        case gl::BlendFactorType::Src1Alpha:
+            return VK_BLEND_FACTOR_SRC1_ALPHA;
+        case gl::BlendFactorType::OneMinusSrc1Color:
+            return VK_BLEND_FACTOR_ONE_MINUS_SRC1_COLOR;
+        case gl::BlendFactorType::OneMinusSrc1Alpha:
+            return VK_BLEND_FACTOR_ONE_MINUS_SRC1_ALPHA;
+        default:
+            UNREACHABLE();
+            return VK_BLEND_FACTOR_ZERO;
+    }
+}
+
 void GetOffset(const gl::Offset &glOffset, VkOffset3D *vkOffset)
 {
     vkOffset->x = glOffset.x;
@@ -1974,7 +2149,7 @@ void GetExtentsAndLayerCount(gl::TextureType textureType,
     }
 }
 
-vk::LevelIndex GetLevelIndex(gl::LevelIndex levelGL, gl::LevelIndex baseLevel)
+vk::LevelIndex GetLevelIndex(gl::OwnerLevel levelGL, gl::OwnerLevel baseLevel)
 {
     ASSERT(baseLevel <= levelGL);
     return vk::LevelIndex(levelGL.get() - baseLevel.get());
@@ -2089,9 +2264,9 @@ GLuint GetSampleCount(VkSampleCountFlags supportedCounts, GLuint requestedCount)
     return 0;
 }
 
-gl::LevelIndex GetLevelIndex(vk::LevelIndex levelVk, gl::LevelIndex baseLevel)
+gl::OwnerLevel GetLevelIndex(vk::LevelIndex levelVk, gl::OwnerLevel baseLevel)
 {
-    return gl::LevelIndex(levelVk.get() + baseLevel.get());
+    return baseLevel + levelVk.get();
 }
 
 GLenum ConvertVkFixedRateToGLFixedRate(const VkImageCompressionFixedRateFlagsEXT vkCompressionRate)

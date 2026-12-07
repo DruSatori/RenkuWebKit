@@ -79,7 +79,6 @@ public:
     virtual std::optional<GstElementFactoryListType> audioVideoDecoderFactoryListType() const { return std::nullopt; }
     virtual Vector<String> disallowedWebAudioDecoders() const { return { }; }
     virtual unsigned getAdditionalPlaybinFlags() const { return 0; }
-    virtual bool shouldParseIncomingLibWebRTCBitStream() const { return true; }
 
     virtual bool needsBufferingPercentageCorrection() const { return false; }
     // Returns name of the queried GstElement, or nullptr if no element was queried.
@@ -97,14 +96,6 @@ public:
     virtual bool analyzeWebKitMediaSrcCustomEvent(GRefPtr<GstEvent>) const;
     // Returning rate.
     virtual std::optional<double> processWebKitMediaSrcCustomEvent(GRefPtr<GstEvent>, bool handledByAnyStream, bool handledByAllTheStreams) const;
-
-    // Subclass must return true if it wants to override the default behaviour of sibling platforms.
-    virtual bool processWebAudioSilentBuffer(GstBuffer* buffer) const
-    {
-        GST_BUFFER_FLAG_SET(buffer, GST_BUFFER_FLAG_GAP);
-        GST_BUFFER_FLAG_SET(buffer, GST_BUFFER_FLAG_DROPPABLE);
-        return false;
-    }
 
     [[nodiscard]] virtual GRefPtr<GstCaps> videoSinkGLCapsFormat() const { return nullptr; }
     virtual bool isVideoCapsGLCompatible(const GRefPtr<GstCaps>&) const { return true; }
@@ -131,7 +122,7 @@ class GStreamerQuirksManager : public RefCounted<GStreamerQuirksManager> {
 public:
     static GStreamerQuirksManager& singleton();
 
-    static RefPtr<GStreamerQuirksManager> createForTesting()
+    static Ref<GStreamerQuirksManager> createForTesting()
     {
         return adoptRef(*new GStreamerQuirksManager(true, false));
     }
@@ -139,7 +130,7 @@ public:
     bool isEnabled() const;
 
     GstElement* createAudioSink();
-    GstElement* createWebAudioSink();
+    GstElement* createWebAudioSink(const String& deviceId = { }, const GRefPtr<GstDevice>& = { });
     void configureElement(GstElement*, OptionSet<ElementRuntimeCharacteristics>&&);
     std::optional<bool> isHardwareAccelerated(GstElementFactory*) const;
     GstElementFactoryListType audioVideoDecoderFactoryListType() const;
@@ -159,16 +150,12 @@ public:
 
     unsigned getAdditionalPlaybinFlags() const;
 
-    bool shouldParseIncomingLibWebRTCBitStream() const;
-
     bool needsBufferingPercentageCorrection() const;
     // Returns name of the queried GstElement, or nullptr if no element was queried.
     ASCIILiteral queryBufferingPercentage(MediaPlayerPrivateGStreamer*, const GRefPtr<GstQuery>&) const;
     int correctBufferingPercentage(MediaPlayerPrivateGStreamer*, int originalBufferingPercentage, GstBufferingMode) const;
     void resetBufferingPercentage(MediaPlayerPrivateGStreamer*, int bufferingPercentage) const;
     void setupBufferingPercentageCorrection(MediaPlayerPrivateGStreamer*, GstState currentState, GstState newState, GRefPtr<GstElement>&&) const;
-
-    void processWebAudioSilentBuffer(GstBuffer*) const;
 
     bool needsCustomInstantRateChange() const;
     // Returning processed and didInstantRateChange.

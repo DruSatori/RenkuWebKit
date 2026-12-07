@@ -1,7 +1,7 @@
 /*
  * Copyright (C) 2004, 2005, 2007, 2008 Nikolas Zimmermann <zimmermann@kde.org>
  * Copyright (C) 2004, 2005, 2006, 2007, 2008 Rob Buis <buis@kde.org>
- * Copyright (C) 2018-2019 Apple Inc. All rights reserved.
+ * Copyright (C) 2018-2026 Apple Inc. All rights reserved.
  * Copyright (C) 2015 Google Inc. All rights reserved.
  *
  * This library is free software; you can redistribute it and/or
@@ -41,6 +41,7 @@
 #include "SVGRect.h"
 #include "SVGTextQuery.h"
 #include "XMLNames.h"
+#include <wtf/MathExtras.h>
 #include <wtf/NeverDestroyed.h>
 #include <wtf/TZoneMallocInlines.h>
 
@@ -48,81 +49,93 @@ namespace WebCore {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(SVGTextContentElement);
  
-SVGTextContentElement::SVGTextContentElement(const QualifiedName& tagName, Document& document, UniqueRef<SVGPropertyRegistry>&& propertyRegistry)
-    : SVGGraphicsElement(tagName, document, WTF::move(propertyRegistry))
+SVGTextContentElement::SVGTextContentElement(const QualifiedName& tagName, Document& document, const SVGPropertyRegistry& propertyRegistry)
+    : SVGGraphicsElement(tagName, document, propertyRegistry)
 {
     static bool didRegistration = false;
     if (!didRegistration) [[unlikely]] {
         didRegistration = true;
-        PropertyRegistry::registerProperty<SVGNames::textLengthAttr, &SVGTextContentElement::m_textLength>();
+        PropertyRegistry::registerProperty<SVGNames::textLengthAttr, &SVGTextContentElement::m_textLength>(SVGLengthMode::Other, SVGLengthNegativeValuesMode::Forbid);
         PropertyRegistry::registerProperty<SVGNames::lengthAdjustAttr, SVGLengthAdjustType, &SVGTextContentElement::m_lengthAdjust>();
     }
 }
 
-unsigned SVGTextContentElement::getNumberOfChars()
+int SVGTextContentElement::numberOfCharsForBindings()
 {
-    protect(document())->updateLayoutIgnorePendingStylesheets({ LayoutOptions::TreatContentVisibilityHiddenAsVisible, LayoutOptions::TreatContentVisibilityAutoAsVisible }, this);
-    return SVGTextQuery(protect(renderer()).get()).numberOfCharacters();
+    return clampTo<int>(numberOfChars());
+}
+
+static SVGTextQuery textQuery(SVGTextContentElement& element)
+{
+    protect(element.document())->updateLayoutIgnorePendingStylesheets({ LayoutOptions::TreatContentVisibilityHiddenAsVisible, LayoutOptions::TreatContentVisibilityAutoAsVisible }, &element);
+    CheckedPtr renderer = element.renderer();
+    return renderer ? SVGTextQuery(*renderer) : SVGTextQuery { };
+}
+
+unsigned SVGTextContentElement::numberOfChars()
+{
+    return textQuery(*this).numberOfCharacters();
 }
 
 float SVGTextContentElement::getComputedTextLength()
 {
-    protect(document())->updateLayoutIgnorePendingStylesheets({ LayoutOptions::TreatContentVisibilityHiddenAsVisible, LayoutOptions::TreatContentVisibilityAutoAsVisible }, this);
-    return SVGTextQuery(protect(renderer()).get()).textLength();
+    return textQuery(*this).textLength();
 }
 
 ExceptionOr<float> SVGTextContentElement::getSubStringLength(unsigned charnum, unsigned nchars)
 {
-    unsigned numberOfChars = getNumberOfChars();
-    if (charnum >= numberOfChars)
+    auto query = textQuery(*this);
+    if (charnum >= query.numberOfCharacters())
         return Exception { ExceptionCode::IndexSizeError };
 
-    nchars = std::min(nchars, numberOfChars - charnum);
-    return SVGTextQuery(protect(renderer()).get()).subStringLength(charnum, nchars);
+    nchars = std::min(nchars, query.numberOfCharacters() - charnum);
+    return query.subStringLength(charnum, nchars);
 }
 
 ExceptionOr<Ref<SVGPoint>> SVGTextContentElement::getStartPositionOfChar(unsigned charnum)
 {
-    if (charnum >= getNumberOfChars())
+    auto query = textQuery(*this);
+    if (charnum >= query.numberOfCharacters())
         return Exception { ExceptionCode::IndexSizeError };
 
-    return SVGPoint::create(SVGTextQuery(protect(renderer()).get()).startPositionOfCharacter(charnum));
+    return SVGPoint::create(query.startPositionOfCharacter(charnum));
 }
 
 ExceptionOr<Ref<SVGPoint>> SVGTextContentElement::getEndPositionOfChar(unsigned charnum)
 {
-    if (charnum >= getNumberOfChars())
+    auto query = textQuery(*this);
+    if (charnum >= query.numberOfCharacters())
         return Exception { ExceptionCode::IndexSizeError };
 
-    return SVGPoint::create(SVGTextQuery(protect(renderer()).get()).endPositionOfCharacter(charnum));
+    return SVGPoint::create(query.endPositionOfCharacter(charnum));
 }
 
 ExceptionOr<Ref<SVGRect>> SVGTextContentElement::getExtentOfChar(unsigned charnum)
 {
-    if (charnum >= getNumberOfChars())
+    auto query = textQuery(*this);
+    if (charnum >= query.numberOfCharacters())
         return Exception { ExceptionCode::IndexSizeError };
 
-    return SVGRect::create(SVGTextQuery(protect(renderer()).get()).extentOfCharacter(charnum));
+    return SVGRect::create(query.extentOfCharacter(charnum));
 }
 
 ExceptionOr<float> SVGTextContentElement::getRotationOfChar(unsigned charnum)
 {
-    if (charnum >= getNumberOfChars())
+    auto query = textQuery(*this);
+    if (charnum >= query.numberOfCharacters())
         return Exception { ExceptionCode::IndexSizeError };
 
-    return SVGTextQuery(protect(renderer()).get()).rotationOfCharacter(charnum);
+    return query.rotationOfCharacter(charnum);
 }
 
 int SVGTextContentElement::getCharNumAtPosition(DOMPointInit&& pointInit)
 {
-    protect(document())->updateLayoutIgnorePendingStylesheets({ LayoutOptions::TreatContentVisibilityHiddenAsVisible, LayoutOptions::TreatContentVisibilityAutoAsVisible }, this);
-    FloatPoint transformPoint {static_cast<float>(pointInit.x), static_cast<float>(pointInit.y)};
-    return SVGTextQuery(protect(renderer()).get()).characterNumberAtPosition(transformPoint);
+    return textQuery(*this).characterNumberAtPosition({ static_cast<float>(pointInit.x), static_cast<float>(pointInit.y) });
 }
 
 ExceptionOr<void> SVGTextContentElement::selectSubString(unsigned charnum, unsigned nchars)
 {
-    unsigned numberOfChars = getNumberOfChars();
+    unsigned numberOfChars = this->numberOfChars();
     if (charnum >= numberOfChars)
         return Exception { ExceptionCode::IndexSizeError };
 
@@ -158,10 +171,10 @@ void SVGTextContentElement::collectPresentationalHintsForAttribute(const Qualifi
 {
     if (name.matches(XMLNames::spaceAttr)) {
         if (value == "preserve"_s)
-            addPropertyToPresentationalHintStyle(style, CSSPropertyWhiteSpaceCollapse, CSSValuePreserve);
+            addPropertyToPresentationalHintStyle(style, CSSPropertyID::WhiteSpaceCollapse, CSSValueID::Preserve);
         else
-            addPropertyToPresentationalHintStyle(style, CSSPropertyWhiteSpaceCollapse, CSSValueCollapse);
-        addPropertyToPresentationalHintStyle(style, CSSPropertyTextWrapMode, CSSValueNowrap);
+            addPropertyToPresentationalHintStyle(style, CSSPropertyID::WhiteSpaceCollapse, CSSValueID::Collapse);
+        addPropertyToPresentationalHintStyle(style, CSSPropertyID::TextWrapMode, CSSValueID::Nowrap);
         return;
     }
 

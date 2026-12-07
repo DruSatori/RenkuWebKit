@@ -52,10 +52,10 @@ public:
     WEBCORE_EXPORT ActiveDOMCallback(ScriptExecutionContext*);
     WEBCORE_EXPORT virtual ~ActiveDOMCallback();
 
-    WEBCORE_EXPORT bool NODELETE canInvokeCallback() const;
+    NODELETE WEBCORE_EXPORT bool canInvokeCallback() const;
 
-    WEBCORE_EXPORT bool NODELETE activeDOMObjectsAreSuspended() const;
-    WEBCORE_EXPORT bool NODELETE activeDOMObjectAreStopped() const;
+    NODELETE WEBCORE_EXPORT bool activeDOMObjectsAreSuspended() const;
+    NODELETE WEBCORE_EXPORT bool activeDOMObjectAreStopped() const;
     
     virtual void visitJSFunctionInGCThread(JSC::AbstractSlotVisitor&) { }
     virtual void visitJSFunctionInGCThread(JSC::SlotVisitor&) { }

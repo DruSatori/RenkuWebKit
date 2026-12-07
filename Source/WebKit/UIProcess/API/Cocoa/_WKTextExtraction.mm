@@ -30,6 +30,7 @@
 #import "WKSecurityOriginInternal.h"
 #import "WKWebViewInternal.h"
 #import <WebKit/WKError.h>
+#import <wtf/Borrow.h>
 #import <wtf/HashSet.h>
 #import <wtf/RetainPtr.h>
 
@@ -48,6 +49,7 @@
 
     _dataDetectorTypes = _WKTextExtractionDataDetectorNone;
     _filterOptions = _WKTextExtractionFilterAll;
+    _textRecognitionPolicy = _WKTextExtractionTextRecognitionPolicyAllText;
     _includeURLs = YES;
     _includeRects = YES;
     _includeTagName = NO;
@@ -56,6 +58,8 @@
     _eventListenerCategories = _WKTextExtractionEventListenerCategoryAll;
     _includeAccessibilityAttributes = YES;
     _includeTextInAutoFilledControls = NO;
+    _includeSameOriginSubframes = YES;
+    _includeClippedContent = YES;
     _skipNearlyTransparentContent = YES;
     _targetRect = CGRectNull;
     _maxWordsPerParagraph = NSUIntegerMax;
@@ -184,7 +188,7 @@
     return self;
 }
 
-- (Expected<std::optional<WebKit::ExtractedNodeInfo>, String>)resolveContainerForSearchText:(NSString *)searchText
+- (std::expected<std::optional<WebKit::ExtractedNodeInfo>, String>)resolveContainerForSearchText:(NSString *)searchText
 {
     if (!searchText.length)
         return { std::nullopt };
@@ -201,7 +205,7 @@
         return { containers.first() };
 
     std::optional<WebKit::ExtractedNodeInfo> interactiveContainer;
-    for (auto& container : containers) {
+    for (auto& container : borrow(containers)) {
         if (container.interactivity != WebKit::ExtractedNodeInfo::IsInteractive::Yes)
             continue;
 

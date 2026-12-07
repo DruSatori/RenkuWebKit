@@ -31,7 +31,7 @@
 #include <wtf/Noncopyable.h>
 #include <wtf/text/CString.h>
 
-namespace JSC { namespace B3 {
+namespace JSC::B3 {
 
 class Procedure;
 
@@ -45,9 +45,9 @@ private:
     Procedure& m_procedure;
     ASCIILiteral m_name;
     CompilerTimingScope m_timingScope;
-    CString m_dumpBefore;
+    UTF8CString m_dumpBefore;
 };
 
-} } // namespace JSC::B3
+} // namespace JSC::B3
 
 #endif // ENABLE(B3_JIT)

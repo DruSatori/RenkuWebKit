@@ -25,6 +25,7 @@
 
 #pragma once
 
+#include <WebCore/EventTargetInlines.h>
 #include <WebCore/Node.h>
 #include <wtf/HashCountedSet.h>
 #include <wtf/RawPtrTraits.h>
@@ -49,7 +50,7 @@ public:
     }
 
 private:
-    WEBCORE_EXPORT static HashCountedSet<EventTarget*>& NODELETE map();
+    NODELETE WEBCORE_EXPORT static HashCountedSet<EventTarget*>& map();
 };
 
 template <typename T>
@@ -61,13 +62,19 @@ public:
     GCReachableRef(T& object)
         : m_ptr(&object)
     {
-        GCReachableRefMap::add(*m_ptr);
+        GCReachableRefMap::add(object);
+    }
+
+    GCReachableRef(Ref<T>&& object)
+        : m_ptr(WTF::move(object))
+    {
+        SUPPRESS_UNCOUNTED_ARG GCReachableRefMap::add(*m_ptr);
     }
 
     ~GCReachableRef()
     {
-        if (m_ptr)
-            GCReachableRefMap::remove(*m_ptr);
+        if (RefPtr<EventTarget> target = WTF::move(m_ptr))
+            GCReachableRefMap::remove(*target);
     }
 
     GCReachableRef(GCReachableRef&& other)

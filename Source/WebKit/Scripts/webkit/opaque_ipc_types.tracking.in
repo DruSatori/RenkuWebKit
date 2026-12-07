@@ -108,7 +108,7 @@
 [NeedsReview] AliasParam WebKit::CoreIPCSecTrustData::InfoOption Variant<WebKit::CoreIPCDate, WebKit::CoreIPCString, bool, WebKit::CoreIPCSecTrustData::RevocationInfoArray, WebKit::CoreIPCSecTrustData::InfoSubDict>
 [NeedsReview] AliasParam WebKit::CoreIPCSecTrustData::InfoType Vector<std::pair<WebKit::CoreIPCString, WebKit::CoreIPCSecTrustData::InfoOption>>
 [Legacy] AliasParam WebKit::CoreIPCSecTrustData::PolicyArrayOfData Vector<WebKit::CoreIPCData>
-[Legacy] AliasParam WebKit::CoreIPCSecTrustData::PolicyVariant Variant<bool, WebKit::CoreIPCString, WebKit::CoreIPCSecTrustData::PolicyArrayOfNumbers, WebKit::CoreIPCSecTrustData::PolicyArrayOfStrings, WebKit::CoreIPCSecTrustData::PolicyArrayOfData, WebKit::CoreIPCSecTrustData::PolicyArrayOfArrayContainingDateOrNumbers, WebKit::CoreIPCSecTrustData::PolicyDictionaryValueIsNumber>
+[Legacy] AliasParam WebKit::CoreIPCSecTrustData::PolicyVariant Variant<bool, WebKit::CoreIPCString, WebKit::CoreIPCSecTrustData::PolicyArrayOfNumbers, WebKit::CoreIPCSecTrustData::PolicyArrayOfStrings, WebKit::CoreIPCSecTrustData::PolicyArrayOfData, WebKit::CoreIPCSecTrustData::PolicyArrayOfArrayContainingDateOrNumbers, WebKit::CoreIPCSecTrustData::PolicyDictionaryValueIsNumberOrArrayOfNumbers>
 [Legacy] AliasParam WebKit::CoreIPCSecTrustData::PolicyOption Vector<std::pair<WebKit::CoreIPCString, WebKit::CoreIPCSecTrustData::PolicyVariant>>
 [Legacy] AliasParam WebKit::CoreIPCSecTrustData::PolicyValue Variant<WebKit::CoreIPCString, WebKit::CoreIPCSecTrustData::PolicyOption>
 [Legacy] AliasParam WebKit::CoreIPCSecTrustData::PolicyType Vector<std::pair<WebKit::CoreIPCString, WebKit::CoreIPCSecTrustData::PolicyValue>>
@@ -119,8 +119,8 @@
 [Legacy] AliasParam WebKit::SharedVideoFrame::Buffer Variant<std::nullptr_t, WebKit::RemoteVideoFrameReadReference, MachSendRight, WebCore::IntSize>
 
 # [UnsafeWrapper] in single line format as they are all unique types
-[Legacy] MessageParamReply WebPageProxy.ModelElementSizeDidChange result Expected<MachSendRight, WebCore::ResourceError>
-[Legacy] MessageParamReply UserMediaCaptureManagerProxy.TakePhoto result Expected<std::pair<Vector<uint8_t>, String>, String>
+[Legacy] MessageParamReply WebPageProxy.ModelElementSizeDidChange result std::expected<MachSendRight, WebCore::ResourceError>
+[Legacy] MessageParamReply UserMediaCaptureManagerProxy.TakePhoto result std::expected<std::pair<Vector<uint8_t>, String>, String>
 [Legacy] MessageParam NetworkProcess.SetProxyConfigData proxyConfigurations Vector<std::pair<Vector<uint8_t>, std::optional<WTF::UUID>>>
 [Legacy] StructureParam WebKit::HTTPBody::Element.data Variant<Vector<uint8_t>, WebKit::HTTPBody::Element::FileData, String>
 [Legacy] StructureParam WebCore::SerializedPlatformDataCueValue::Data.value Variant<std::nullptr_t, RetainPtr<NSString>, RetainPtr<NSDate>, RetainPtr<NSNumber>, RetainPtr<NSData>>
@@ -146,10 +146,6 @@
     [Legacy] MessageParam LibWebRTCCodecs.SetEncodingConfiguration description
     [Legacy] MessageParam LibWebRTCCodecsProxy.DecodeFrame data
     [Legacy] MessageParam LibWebRTCCodecsProxy.SetDecoderFormatDescription description
-
-    [Legacy] MessageParam LogStream.LogOnBehalfOfWebContent logCategory
-    [Legacy] MessageParam LogStream.LogOnBehalfOfWebContent logChannel
-    [Legacy] MessageParam LogStream.LogOnBehalfOfWebContent logString
 
     [Legacy] MessageParam NetworkRTCProvider.SendToSocket data
     [Legacy] MessageParam NetworkSocketChannel.SendData data
@@ -183,7 +179,6 @@
     [Legacy] StructureParam WebKit::CoreIPCSecKeychainItem.dataReference()
     [Legacy] StructureParam WebKit::CoreIPCSecTrust.dataReference()
     [Legacy] StructureParam WebKit::CoreIPCCFCharacterSet.dataReference()
-    [Legacy] StructureParam WebKit::SandboxExtensionImpl.getSerializedFormat()
     [Legacy] StructureParam WebCore::BufferSource.span()
     [Legacy] StructureParam WebCore::PixelBufferSourceView.bytes()
     [Legacy] StructureParam JSC::ArrayBufferContents.span()
@@ -237,6 +232,7 @@
     [Legacy] MessageParamReply WebProcessProxy.SerializeAndWrapCryptoKey wrappedKey
     [Legacy] MessageParamReply WebProcessProxy.UnwrapCryptoKey key
     [Legacy] MessageParamReply RemoteBuffer.GetMappedRange data
+    [NotSentFromWebContent] MessageParamReply RemoteBuffer.MapAsync data
     [Legacy] StructureParam WebCore::CryptoKeyData.key
     [Legacy] StructureParam WebKit::FrameState.stateObjectData
     [Legacy] StructureParam WebKit::WebPushMessage.pushData
@@ -264,8 +260,6 @@
     [Legacy] StructureParam WebCore::PushSubscriptionData.sharedAuthenticationSecret
     [Legacy] StructureParam WebCore::SerializedScriptValueInternals.data
     [Legacy] StructureParam WebCore::ThreadSafeDataBufferImpl.m_data
-    [Legacy] StructureParam WebCore::WebCodecsEncodedAudioChunkData.buffer
-    [Legacy] StructureParam WebCore::WebCodecsEncodedVideoChunkData.buffer
     [Legacy] StructureParam WebCore::WrappedCryptoKey.encryptedKey
     [Legacy] StructureParam JSC::ArrayBuffer.toVector()
     [Legacy] StructureParam WebCore::MockWebAuthenticationConfiguration::HidConfiguration.pinProtocols
@@ -278,6 +272,11 @@
     [NotSentFromWebContent] MessageParamReply WebPageProxy.BindRemoteAccessibilityFrames token
     [NotSentFromWebContent] MessageParamReply WebPageProxy.LoadSynchronousURLSchemeTask data
     [NotSentFromWebContent] MessageParamReply NetworkConnectionToWebProcess.PerformSynchronousLoad data
+}
+
+[UnsafeWrapper] Ref<WebCore::SharedBuffer> {
+    [Legacy] StructureParam WebCore::WebCodecsEncodedAudioChunkData.buffer
+    [Legacy] StructureParam WebCore::WebCodecsEncodedVideoChunkData.buffer
 }
 
 [UnsafeWrapper] Vector<unsigned char> {
@@ -320,7 +319,7 @@
 [SafeWrapper] StructureParam IPC::ConnectionHandle.m_handle MachSendRight
 
 [UnsafeWrapper] std::optional<MachSendRight> {
-    [Legacy] MessageParamReply RemoteMediaPlayerProxy.NativeImageForCurrentTime sendRight
+    [NotSentFromWebContent] MessageParamReply RemoteImageBufferSet.FrontBufferForExternalRead surface
 }
 
 [UnsafeWrapper] MachSendRight {
@@ -341,13 +340,17 @@
     [Legacy] StructureParam WTF::MachSendRightAnnotated.sendRight
 
     [NotSentFromWebContent] MessageParam WebPage.SetObscuredContentInsetsFenced machSendRight
+    [NotSentFromWebContent] MessageParamReply RemoteCompositorIntegration.PrepareForDisplay displayBuffer
     [NotSentFromWebContent] MessageParamReply RemoteGraphicsContextGL.PrepareForDisplay displayBuffer
+    [NotSentFromWebContent] MessageParamReply RemoteImageBuffer.PrepareForDisplay displayBuffer
+
+    [NeedsReview] MessageParam WebProcessProxy.SetTaskNamePort taskNamePort
+    [NeedsReview] MessageParam ModelProcessModelPlayerProxy.SetPortalHostedLayerContents surface
 }
 
 [UnsafeWrapper] Vector<MachSendRight> {
     [Legacy] StructureParam WebCore::DynamicContentScalingDisplayList.takeSurfaces()
 
-    [NotSentFromWebContent] MessageParamReply RemoteCompositorIntegration.RecreateRenderBuffers renderBuffers
     [NotSentFromWebContent] MessageParamReply RemoteGPU.CreateModelBacking renderBuffers
     [NotSentFromWebContent] MessageParamReply RemoteMesh.UpdateRenderBuffers renderBuffers
 }
@@ -392,7 +395,6 @@
 
 [UnsafeWrapper] std::span<const char> {
     [Legacy] StructureParam WebKit::RTCPacketOptions::SerializableData.srtpAuthKey
-    [Legacy] StructureParam WTF::CString.span()
 }
 
 # Shared Memory
@@ -407,7 +409,6 @@
     [Legacy] MessageParamReply WebPage.GetResourceDataFromFrame buffer
     [Legacy] MessageParamReply WebPage.GetAccessibilityTreeData dataReference
     [SecurityGatedReply] MessageParamReply WebPage.GetWebArchiveOfFrame dataReference
-    [SecurityGatedReply] MessageParamReply WebPage.GetWebArchiveOfFrameWithFileName dataReference
     [SecurityGatedReply] MessageParamReply WebPage.GetWebArchiveData dataReference
 }
 
@@ -467,8 +468,6 @@
 
 [UnsafeWrapper] WebCore::SharedMemory::Handle {
     [Legacy] MessageParam WebPageProxy.SaveImageToLibrary handle
-    [Legacy] MessageParam WebPageProxy.SetPromisedDataForImage imageHandle
-    [Legacy] MessageParam WebPageProxy.SetPromisedDataForImage archiveHandle
     [Legacy] MessageParam LibWebRTCCodecsProxy.SetSharedVideoFrameMemory storageHandle
     [Legacy] MessageParam RemoteGraphicsContext.SetSharedVideoFrameMemory storageHandle
     [Legacy] MessageParam RemoteGraphicsContextGL.SetSharedVideoFrameMemory storageHandle
@@ -479,6 +478,10 @@
     [Legacy] MessageParam RemoteSampleBufferDisplayLayer.SetSharedVideoFrameMemory storageHandle
     [Legacy] MessageParam RemoteAudioDestinationManager.CreateAudioDestination frameCount
     [Legacy] MessageParam RemoteVideoFrameObjectHeap.SetSharedVideoFrameMemory storageHandle
+
+    # The same shared video frame memory RemoteDevice.SetSharedVideoFrameMemory above carries, for the
+    # frames copyExternalImageToTexture copies from a video element or a WebCodecs frame.
+    [Legacy] MessageParam RemoteQueue.SetSharedVideoFrameMemory storageHandle
 
     [NotSentFromWebContent] MessageParam VisitedLinkTableController.SetVisitedLinkTable handle
     [NotSentFromWebContent] MessageParam WebSWClientConnection.SetSWOriginTableSharedMemory handle
@@ -510,8 +513,14 @@
     [Legacy] StructureParam WebKit::CoreIPCCFType.object()
 }
 
+[UnsafeWrapper] WebKit::ImageBufferBackendHandle {
+    [Legacy] MessageParam RemoteRenderingBackend.CreateMappableImageBuffer backingStore
+}
+
 [UnsafeWrapper] std::optional<WebKit::ImageBufferBackendHandle> {
-    [Legacy] MessageParam RemoteImageBufferProxy.DidCreateBackend handle
+    [NeedsReview] MessageParam WebProcessProxy.CommitOffscreenCanvasPlaceholderFrame layerContentsHandle
+    [NeedsReview] MessageParamReply GPUProcess.SinkCompletedSnapshotToIOSurface handle
+    [Legacy] MessageParamReply RemoteImageBuffer.GetBackendHandle handle
     [Legacy] MessageParamReply WebPage.TakeSnapshot image
     [Legacy] StructureParam WebKit::RemoteLayerBackingStoreProperties.m_bufferHandle
     [Legacy] StructureParam WebKit::BufferSetBackendHandle.bufferHandle

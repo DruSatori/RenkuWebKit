@@ -45,6 +45,7 @@
 #include <WebCore/RealtimeMediaSourceCenter.h>
 #include <WebCore/VideoFrameCV.h>
 #include <WebCore/WebAudioBufferList.h>
+#include <wtf/Borrow.h>
 #include <wtf/NativePromise.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/UniqueRef.h>
@@ -108,7 +109,7 @@ public:
         }
     }
 
-    bool NODELETE isObservingMedia() const { return m_isObservingMedia; }
+    NODELETE bool isObservingMedia() const { return m_isObservingMedia; }
 
     void whenReady(UserMediaCaptureManagerProxy::CreateSourceCallback&& createCallback)
     {
@@ -122,8 +123,8 @@ public:
         });
     }
 
-    bool NODELETE isUsingSource(const RealtimeMediaSource& source) const { return m_source.ptr() == &source; }
-    RealtimeMediaSource& NODELETE source() { return m_source; }
+    NODELETE bool isUsingSource(const RealtimeMediaSource& source) const { return m_source.ptr() == &source; }
+    NODELETE RealtimeMediaSource& source() { return m_source; }
 
     void audioUnitWillStart() final
     {
@@ -175,11 +176,6 @@ public:
     void setShouldApplyRotation() { m_source->setShouldApplyRotation(); }
     void setIsInBackground(bool value) { m_source->setIsInBackground(value); }
 
-    bool isPowerEfficient()
-    {
-        return m_source->isPowerEfficient();
-    }
-
     bool updateVideoConstraints(const WebCore::MediaConstraints& constraints)
     {
         m_videoConstraints = constraints;
@@ -215,7 +211,7 @@ public:
 
     void queueAndProcessSerialAction(Function<Ref<GenericPromise>()>&& action)
     {
-        ASSERT(isMainRunLoop());
+        RELEASE_ASSERT(isMainRunLoop());
 
         Ref pendingAction = WTF::move(m_pendingAction);
         m_pendingAction = pendingAction->isResolved() ? action() : pendingAction->whenSettled(RunLoop::mainSingleton(), WTF::move(action));
@@ -376,7 +372,7 @@ private:
         Ref source = m_source;
         auto deviceType = source->deviceType();
 
-        if ((deviceType == CaptureDevice::DeviceType::Screen || deviceType == CaptureDevice::DeviceType::Window) && m_videoConstraints && updateVideoConstraints(*m_videoConstraints)) {
+        if (m_isObservingMedia && CaptureDevice::isVideoScreenShare(deviceType) && m_videoConstraints && updateVideoConstraints(*m_videoConstraints)) {
             source->removeVideoFrameObserver(*this);
             source->addVideoFrameObserver(*this, { m_widthConstraint, m_heightConstraint }, m_frameRateConstraint);
         }
@@ -435,14 +431,14 @@ private:
         if (m_resourceOwner)
             frame.setOwnershipIdentity(m_resourceOwner);
 
-        RefPtr videoFrameObjectHeap = m_videoFrameObjectHeap;
-        if (!videoFrameObjectHeap) {
+        if (!m_videoFrameObjectHeap) {
             m_connection->send(Messages::RemoteCaptureSampleManager::VideoFrameAvailableCV(m_id, frame.pixelBuffer(), frame.rotation(), frame.isMirrored(), frame.presentationTime(), metadata), 0);
             return;
         }
 
-        auto properties = videoFrameObjectHeap->add(frame);
-        m_connection->send(Messages::RemoteCaptureSampleManager::VideoFrameAvailable(m_id, properties, metadata), 0);
+        auto properties = RemoteVideoFrameProxy::properties(frame);
+        auto reference = m_videoFrameObjectHeap->add(frame);
+        m_connection->send(Messages::RemoteCaptureSampleManager::VideoFrameAvailable(m_id, reference, properties, metadata), 0);
     }
 
     bool preventSourceFromEnding()
@@ -462,14 +458,14 @@ private:
     const Ref<RealtimeMediaSource> m_source;
     std::unique_ptr<ProducerSharedCARingBuffer> m_ringBuffer;
     std::optional<CAAudioStreamDescription> m_description;
-    std::unique_ptr<ImageRotationSessionVT> m_rotationSession;
+    const std::unique_ptr<ImageRotationSessionVT> m_rotationSession;
     std::unique_ptr<IPC::Semaphore> m_captureSemaphore;
     std::optional<ConsumerSharedCARingBufferHandle> m_audioHandle;
     int64_t m_writeOffset { 0 };
     int64_t m_remainingFrameCount { 0 };
     size_t m_frameChunkSize { 0 };
     MediaTime m_startTime;
-    RefPtr<RemoteVideoFrameObjectHeap> m_videoFrameObjectHeap;
+    const RefPtr<RemoteVideoFrameObjectHeap> m_videoFrameObjectHeap;
 #if PLATFORM(IOS_FAMILY)
     Function<void()> m_providePresentingApplicationPIDFunction;
 #endif
@@ -529,7 +525,7 @@ CaptureSourceOrError UserMediaCaptureManagerProxy::createMicrophoneSource(const 
     return source;
 }
 
-static bool NODELETE canCaptureFromMultipleCameras()
+NODELETE static bool canCaptureFromMultipleCameras()
 {
 #if PLATFORM(IOS_FAMILY)
     return false;
@@ -592,6 +588,7 @@ void UserMediaCaptureManagerProxy::createMediaSourceForCaptureDeviceWithConstrai
         break;
     case WebCore::CaptureDevice::DeviceType::Screen:
     case WebCore::CaptureDevice::DeviceType::Window:
+    case WebCore::CaptureDevice::DeviceType::BrowserTab:
         sourceOrError = RealtimeMediaSourceCenter::singleton().displayCaptureFactory().createDisplayCaptureSource(device, WTF::move(hashSalts), nullptr, pageIdentifier);
         break;
     case WebCore::CaptureDevice::DeviceType::SystemAudio:
@@ -634,7 +631,7 @@ void UserMediaCaptureManagerProxy::createMediaSourceForCaptureDeviceWithConstrai
     }
 
     MESSAGE_CHECK_COMPLETION(constraints->mandatoryConstraints.isValid(), completionHandler({ "Invalid mandatoryConstraints"_s, WebCore::MediaAccessDenialReason::InvalidConstraint }, { }, { }));
-    for (const auto& advancedConstraint : constraints->advancedConstraints)
+    for (const auto& advancedConstraint : borrow(constraints->advancedConstraints))
         MESSAGE_CHECK_COMPLETION(advancedConstraint.isValid(), completionHandler({ "Invalid advancedConstraints"_s, WebCore::MediaAccessDenialReason::InvalidConstraint }, { }, { }));
 
     proxy->applyConstraints(WTF::move(mediaConstraints), [weakProxy = WeakPtr { proxy }, completionHandler = WTF::move(completionHandler), completeSetup = WTF::move(completeSetup)](auto&& error) mutable {
@@ -656,27 +653,56 @@ void UserMediaCaptureManagerProxy::startProducingData(RealtimeMediaSourceIdentif
     if (!proxy)
         return;
 
-    if (!m_connectionProxy->setCaptureAttributionString()) {
-        RELEASE_LOG_ERROR(WebRTC, "Unable to set capture attribution, failing capture.");
+    Ref source = proxy->source();
+    if (auto failure = applyCaptureEnvironment(source->deviceType(), pageIdentifier)) {
+        if (*failure == CaptureEnvironmentFailure::NoMediaEnvironment)
+            source->captureFailed();
         return;
     }
 
-    Ref source = proxy->source();
+    m_connectionProxy->startProducingData(source->deviceType(), pageIdentifier);
+    proxy->start();
+}
+
+auto UserMediaCaptureManagerProxy::applyCaptureEnvironment(CaptureDevice::DeviceType deviceType, WebCore::PageIdentifier pageIdentifier) -> std::optional<CaptureEnvironmentFailure>
+{
+    if (!m_connectionProxy->setCaptureAttributionString()) {
+        RELEASE_LOG_ERROR(WebRTC, "Unable to set capture attribution, failing capture.");
+        return CaptureEnvironmentFailure::NoAttribution;
+    }
 
 #if ENABLE(APP_PRIVACY_REPORT)
     m_connectionProxy->setTCCIdentity();
 #endif
 #if ENABLE(EXTENSION_CAPABILITIES) && !PLATFORM(IOS_FAMILY_SIMULATOR)
     bool hasValidMediaEnvironmentOrIdentity = m_connectionProxy->setCurrentMediaEnvironment(pageIdentifier) || RealtimeMediaSourceCenter::singleton().hasIdentity();
-    if (!hasValidMediaEnvironmentOrIdentity && source->deviceType() == CaptureDevice::DeviceType::Camera
+    if (!hasValidMediaEnvironmentOrIdentity && deviceType == CaptureDevice::DeviceType::Camera
         && WTF::processHasEntitlement("com.apple.developer.web-browser-engine.rendering"_s)) {
         RELEASE_LOG_ERROR(WebRTC, "Unable to set media environment, failing capture.");
-        source->captureFailed();
+        return CaptureEnvironmentFailure::NoMediaEnvironment;
+    }
+#else
+    UNUSED_PARAM(deviceType);
+    UNUSED_PARAM(pageIdentifier);
+#endif // ENABLE(EXTENSION_CAPABILITIES) && !PLATFORM(IOS_FAMILY_SIMULATOR)
+    return std::nullopt;
+}
+
+void UserMediaCaptureManagerProxy::reapplyCaptureEnvironment(WebCore::PageIdentifier pageIdentifier)
+{
+    for (Ref proxy : m_proxies.values()) {
+        Ref source = proxy->source();
+        auto sourcePageIdentifier = source->pageIdentifier();
+        if (!sourcePageIdentifier || *sourcePageIdentifier != pageIdentifier || !source->isProducingData())
+            continue;
+
+        if (applyCaptureEnvironment(source->deviceType(), pageIdentifier))
+            RELEASE_LOG_ERROR(WebRTC, "UserMediaCaptureManagerProxy::reapplyCaptureEnvironment failed for a running capture");
+#if PLATFORM(IOS_FAMILY)
+        m_connectionProxy->providePresentingApplicationPID(pageIdentifier);
+#endif
         return;
     }
-#endif // ENABLE(EXTENSION_CAPABILITIES) && !PLATFORM(IOS_FAMILY_SIMULATOR)
-    m_connectionProxy->startProducingData(source->deviceType(), pageIdentifier);
-    proxy->start();
 }
 
 void UserMediaCaptureManagerProxy::stopProducingData(RealtimeMediaSourceIdentifier id)
@@ -739,7 +765,7 @@ void UserMediaCaptureManagerProxy::applyConstraints(RealtimeMediaSourceIdentifie
     }
 
     MESSAGE_CHECK(constraints.mandatoryConstraints.isValid());
-    for (const auto& advancedConstraint : constraints.advancedConstraints)
+    for (const auto& advancedConstraint : borrow(constraints.advancedConstraints))
         MESSAGE_CHECK(advancedConstraint.isValid());
 
     proxy->applyConstraints(WTF::move(constraints), [id, proxy, connection = protect(m_connectionProxy->connection())](auto&& result) {
@@ -833,12 +859,6 @@ void UserMediaCaptureManagerProxy::setIsInBackground(RealtimeMediaSourceIdentifi
 {
     if (RefPtr proxy = m_proxies.get(sourceID))
         proxy->setIsInBackground(isInBackground);
-}
-
-void UserMediaCaptureManagerProxy::isPowerEfficient(WebCore::RealtimeMediaSourceIdentifier sourceID, CompletionHandler<void(bool)>&& callback)
-{
-    RefPtr proxy = m_proxies.get(sourceID);
-    callback(proxy && proxy->isPowerEfficient());
 }
 
 void UserMediaCaptureManagerProxy::clear()

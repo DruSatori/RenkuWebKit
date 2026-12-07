@@ -39,26 +39,26 @@ namespace WebCore {
 class WebCodecsImageTrackList final : public RefCounted<WebCodecsImageTrackList> {
     WTF_MAKE_TZONE_ALLOCATED(WebCodecsImageTrackList);
 public:
-    static Ref<WebCodecsImageTrackList> create();
+    NODELETE static Ref<WebCodecsImageTrackList> create();
 
     void setTrackList(Vector<Ref<WebCodecsImageTrack>>&&);
     void clearTrackList(const Exception&);
     bool isEstablished() const { return length() > 0; }
 
     using ReadyPromise = DOMPromiseProxy<IDLUndefined>;
-    ReadyPromise& ready() { return m_readyPromise.get(); }
+    ReadyPromise& ready() LIFETIME_BOUND { return m_readyPromise.get(); }
 
     size_t length() const { return m_list.size(); };
     int selectedIndex() const { return m_selectedIndex; }
-    RefPtr<WebCodecsImageTrack> selectedTrack() const;
+    NODELETE RefPtr<WebCodecsImageTrack> selectedTrack() const;
 
-    RefPtr<WebCodecsImageTrack> item(unsigned index) const;
+    NODELETE RefPtr<WebCodecsImageTrack> item(unsigned index) const;
     bool isSupportedPropertyIndex(unsigned index) const { return index < length(); }
 
 private:
     WebCodecsImageTrackList();
 
-    UniqueRef<ReadyPromise> m_readyPromise;
+    const UniqueRef<ReadyPromise> m_readyPromise;
     int m_selectedIndex { -1 };
     Vector<Ref<WebCodecsImageTrack>> m_list;
 };

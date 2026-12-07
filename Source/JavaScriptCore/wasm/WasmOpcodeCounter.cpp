@@ -40,8 +40,7 @@
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
-namespace JSC {
-namespace Wasm {
+namespace JSC::Wasm {
 
 WasmOpcodeCounter& WasmOpcodeCounter::singleton()
 {
@@ -55,7 +54,7 @@ WasmOpcodeCounter& WasmOpcodeCounter::singleton()
 
 
 template<typename OpcodeType, typename OpcodeTypeDump, typename IsRegisteredOpcodeFunctor>
-void WasmOpcodeCounter::dump(Atomic<uint64_t>* counter, NumberOfRegisteredOpcodes numberOfRegisteredOpcode, CounterSize counterSize, const IsRegisteredOpcodeFunctor& isRegisteredOpcodeFunctor, const char* prefix, const char* suffix)
+void WasmOpcodeCounter::dump(Atomic<uint64_t>* counter, NumberOfRegisteredOpcodes numberOfRegisteredOpcode, CounterSize counterSize, NOESCAPE const IsRegisteredOpcodeFunctor& isRegisteredOpcodeFunctor, const char* prefix, const char* suffix)
 {
     struct Pair {
         OpcodeType opcode;
@@ -141,7 +140,6 @@ void WasmOpcodeCounter::increment(OpType op)
     m_baseOpcodeCounter[(uint8_t)op].exchangeAdd(1);
 }
 
-} // namespace JSC
 } // namespace JSC::Wasm
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END

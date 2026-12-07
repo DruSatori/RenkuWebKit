@@ -32,9 +32,7 @@
 #include <wtf/TZoneMalloc.h>
 #include <wtf/Vector.h>
 
-namespace WebCore {
-namespace Style {
-namespace Calculation {
+namespace WebCore::Style::Calculation {
 
 // `Style::Calculation::Tree` is a reduced representation of `CSSCalc::Tree` used in cases where everything else (e.g all non-canonical dimensions) has been resolved except percentages, which can't be resolved until they are used as they need some value to resolve against. Currently, these are only used by the `Length` type to represent <length-percentage> values, but are implemented generically so can be used for any <*-percentage> type if the need ever arises.
 
@@ -114,6 +112,14 @@ struct Dimension {
     bool operator==(const Dimension&) const = default;
 };
 
+// The `size` keyword of calc-size(). Carries no value because it stands for the used value of the
+// calc-size basis, which is not known until layout resolves it.
+struct Size {
+    static constexpr bool isLeaf = true;
+
+    bool operator==(const Size&) const = default;
+};
+
 template<typename Op> struct IndirectNode {
     UniqueRef<Op> op;
 
@@ -132,6 +138,7 @@ using Node = Variant<
     Number,
     Percentage,
     Dimension,
+    Size,
     IndirectNode<Sum>,
     IndirectNode<Product>,
     IndirectNode<Negate>,
@@ -207,21 +214,21 @@ struct Children {
     Children& operator=(Vector<Child>&&);
     ~Children();
 
-    iterator begin() LIFETIME_BOUND;
-    iterator end() LIFETIME_BOUND;
-    reverse_iterator rbegin() LIFETIME_BOUND;
-    reverse_iterator rend() LIFETIME_BOUND;
+    NODELETE iterator begin() LIFETIME_BOUND;
+    NODELETE iterator end() LIFETIME_BOUND;
+    NODELETE reverse_iterator rbegin() LIFETIME_BOUND;
+    NODELETE reverse_iterator rend() LIFETIME_BOUND;
 
-    const_iterator begin() const LIFETIME_BOUND;
-    const_iterator end() const LIFETIME_BOUND;
-    const_reverse_iterator rbegin() const LIFETIME_BOUND;
-    const_reverse_iterator rend() const LIFETIME_BOUND;
+    NODELETE const_iterator begin() const LIFETIME_BOUND;
+    NODELETE const_iterator end() const LIFETIME_BOUND;
+    NODELETE const_reverse_iterator rbegin() const LIFETIME_BOUND;
+    NODELETE const_reverse_iterator rend() const LIFETIME_BOUND;
 
-    bool isEmpty() const;
-    size_t size() const;
+    NODELETE bool isEmpty() const;
+    NODELETE size_t size() const;
 
-    Child& operator[](size_t i) LIFETIME_BOUND;
-    const Child& operator[](size_t i) const LIFETIME_BOUND;
+    NODELETE Child& operator[](size_t i) LIFETIME_BOUND;
+    NODELETE const Child& operator[](size_t i) const LIFETIME_BOUND;
 
     bool operator==(const Children&) const = default;
 };
@@ -233,6 +240,11 @@ struct Tree {
 };
 
 size_t computeDepth(const Tree&);
+
+// Distinct from computeDepth(): substitution multiplies a tree rather than deepening it, so the two
+// bound different things.
+size_t computeNodeCount(const Tree&);
+size_t computeNodeCount(const Child&);
 
 // Math Operators.
 
@@ -432,7 +444,7 @@ struct Atan2 {
 
 // Exponential Functions - https://drafts.csswg.org/css-values-4/#exponent-funcs
 struct Pow {
-    WTF_MAKE_STRUCT_TZONE_ALLOCATED(Atan2);
+    WTF_MAKE_STRUCT_TZONE_ALLOCATED(Pow);
     static constexpr auto op = CSSCalc::Operator::Pow;
 
     Child a;
@@ -575,9 +587,9 @@ template<typename Op> Child makeChild(Op&& op)
 
 // Convenience constructors
 
-Child number(double value);
-Child percentage(double value);
-Child dimension(double value);
+NODELETE Child number(double value);
+NODELETE Child percentage(double value);
+NODELETE Child dimension(double value);
 Child add(Child&& a, Child&& b);
 Child multiply(Child&& a, Child&& b);
 Child subtract(Child&& a, Child&& b);
@@ -822,9 +834,7 @@ Child::Child(T&& value)
 {
 }
 
-} // namespace Calculation
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style::Calculation
 
 namespace std {
 

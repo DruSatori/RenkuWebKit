@@ -341,7 +341,7 @@ void InbandTextTrackPrivateAVF::processCue(CFArrayRef attributedStrings, CFArray
 
 void InbandTextTrackPrivateAVF::processAttributedStrings(CFArrayRef attributedStrings, const MediaTime& time)
 {
-    ASSERT(isMainThread());
+    RELEASE_ASSERT(isMainThread());
     CFIndex count = attributedStrings ? CFArrayGetCount(attributedStrings) : 0;
 
     if (count)
@@ -508,7 +508,7 @@ bool InbandTextTrackPrivateAVF::processVTTFileHeader(CMFormatDescriptionRef form
         return false;
 
     auto identifier = LOGIDENTIFIER;
-    notifyMainThreadClient([headerData = WTF::move(headerData), identifier, this](auto& client) {
+    notifyMainThreadClient([headerData = WTF::move(headerData), identifier, this, protectedThis = Ref { *this }](auto& client) {
         // A WebVTT header is terminated by "One or more WebVTT line terminators" so append two line feeds to make sure the parser
         // reccognizes this string as a full header.
         auto header = makeString(headerData, "\n\n"_s);
@@ -522,7 +522,7 @@ bool InbandTextTrackPrivateAVF::processVTTFileHeader(CMFormatDescriptionRef form
 
 void InbandTextTrackPrivateAVF::processVTTSample(CMSampleBufferRef sampleBuffer, const MediaTime& presentationTime)
 {
-    CMFormatDescriptionRef formatDescription;
+    RetainPtr<CMFormatDescriptionRef> formatDescription;
     if (!readVTTSampleBuffer(sampleBuffer, formatDescription))
         return;
 
@@ -550,7 +550,7 @@ void InbandTextTrackPrivateAVF::processVTTSample(CMSampleBufferRef sampleBuffer,
         }
 
         if (!m_haveReportedVTTHeader && formatDescription)
-            m_haveReportedVTTHeader = processVTTFileHeader(formatDescription);
+            m_haveReportedVTTHeader = processVTTFileHeader(formatDescription.get());
 
         if (type == ISOWebVTTCue::boxTypeName()) {
             ISOWebVTTCue cueData = ISOWebVTTCue(presentationTime, PAL::toMediaTime(timingInfo.duration));
@@ -585,7 +585,7 @@ void InbandTextTrackPrivateAVF::processVTTSamples(CFArrayRef nativeSamples, cons
     }
 }
 
-bool InbandTextTrackPrivateAVF::readVTTSampleBuffer(CMSampleBufferRef sampleBuffer, CMFormatDescriptionRef& formatDescription)
+bool InbandTextTrackPrivateAVF::readVTTSampleBuffer(CMSampleBufferRef sampleBuffer, RetainPtr<CMFormatDescriptionRef>& formatDescription)
 {
 #if OS(WINDOWS) && HAVE(AVCFPLAYERITEM_CALLBACK_VERSION_2)
     return false;

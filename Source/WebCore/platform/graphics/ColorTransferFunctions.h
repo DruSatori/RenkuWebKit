@@ -1,5 +1,6 @@
 /*
  * Copyright (C) 2021 Apple Inc. All rights reserved.
+ * Copyright (C) 2026 Samuel Weinig <sam@webkit.org>
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions
@@ -36,155 +37,180 @@ enum class TransferFunctionMode : uint8_t {
     Unclamped
 };
 
-template<typename T, TransferFunctionMode mode>
-struct A98RGBTransferFunction {
+// With `sign` as the sign of the component `c`, and `threshold` applying to the magnitude of `c`, a gamma encoded component goes to linear as:
+//
+//     c / slope                                        up to `threshold`
+//     sign * ((|c| + offset) / scale) ^ exponent       past it
+//
+// and a linear component goes to gamma encoded as:
+//
+//     c * slope                                        up to `linearThreshold`
+//     sign * (scale * |c| ^ (1 / exponent) - offset)   past it
+template<typename T>
+struct ParametricTransferFunction {
+    T threshold;
+    T linearThreshold;
+    T slope;
+    T scale;
+    T offset;
+    T exponent;
+};
+
+template<typename T, TransferFunctionMode mode, ParametricTransferFunction<T> parameters>
+struct PiecewiseTransferFunction {
+    static constexpr ParametricTransferFunction<T> parametric = parameters;
+
     static T toGammaEncoded(T);
     static T toLinear(T);
 };
 
+// https://drafts.csswg.org/css-color-4/#predefined-a98-rgb
 template<typename T, TransferFunctionMode mode>
-struct ProPhotoRGBTransferFunction {
-    static constexpr T gamma = 1.8;
+struct A98RGBTransferFunction : PiecewiseTransferFunction<T, mode, ParametricTransferFunction<T> {
+    .threshold = 0,
+    .linearThreshold = 0,
+    .slope = 1,
+    .scale = 1,
+    .offset = 0,
+    .exponent = 563.0 / 256.0,
+}> { };
 
+// https://drafts.csswg.org/css-color-4/#predefined-prophoto-rgb
+template<typename T, TransferFunctionMode mode>
+struct ProPhotoRGBTransferFunction : PiecewiseTransferFunction<T, mode, ParametricTransferFunction<T> {
+    .threshold = 16.0 / 512.0,
+    .linearThreshold = 1.0 / 512.0,
+    .slope = 16,
+    .scale = 1,
+    .offset = 0,
+    .exponent = 1.8,
+}> { };
+
+// https://drafts.csswg.org/css-color-4/#predefined-rec2020
+template<typename T, TransferFunctionMode mode>
+struct Rec2020TransferFunction : PiecewiseTransferFunction<T, mode, ParametricTransferFunction<T> {
+    .threshold = 0,
+    .linearThreshold = 0,
+    .slope = 1,
+    .scale = 1,
+    .offset = 0,
+    .exponent = 2.4,
+}> { };
+
+// https://drafts.csswg.org/css-color-4/#predefined-sRGB
+template<typename T, TransferFunctionMode mode>
+struct SRGBTransferFunction : PiecewiseTransferFunction<T, mode, ParametricTransferFunction<T> {
+    .threshold = 0.04045,
+    .linearThreshold = 0.0031308,
+    .slope = 12.92,
+    .scale = 1.055,
+    .offset = 0.055,
+    .exponent = 2.4,
+}> { };
+
+// https://drafts.csswg.org/css-color-hdr-1/#valdef-color-rec2100-pq
+template<typename T, TransferFunctionMode mode>
+struct Rec2100PQTransferFunction {
     static T toGammaEncoded(T);
     static T toLinear(T);
 };
 
+// https://drafts.csswg.org/css-color-hdr-1/#valdef-color-rec2100-hlg
 template<typename T, TransferFunctionMode mode>
-struct Rec2020TransferFunction {
-    static constexpr T alpha = 1.09929682680944;
-    static constexpr T beta = 0.018053968510807;
-    static constexpr T gamma = 0.45;
-
+struct Rec2100HLGTransferFunction {
     static T toGammaEncoded(T);
     static T toLinear(T);
 };
 
-template<typename T, TransferFunctionMode mode>
-struct SRGBTransferFunction {
-    static T toGammaEncoded(T);
-    static T toLinear(T);
-};
-
-// MARK: A98RGBTransferFunction.
-
-template<typename T, TransferFunctionMode mode> T A98RGBTransferFunction<T, mode>::toGammaEncoded(T c)
+template<typename T, TransferFunctionMode mode, ParametricTransferFunction<T> parameters>
+T PiecewiseTransferFunction<T, mode, parameters>::toGammaEncoded(T c)
 {
-    auto sign = std::signbit(c) ? -1.0f : 1.0f;
-    auto result = std::pow(std::abs(c), 256.0f / 563.0f) * sign;
+    auto magnitude = std::abs(c);
+    T result = magnitude <= parameters.linearThreshold ? c * parameters.slope : std::copysign(parameters.scale * std::pow(magnitude, 1 / parameters.exponent) - parameters.offset, c);
     if constexpr (mode == TransferFunctionMode::Clamped)
         return clampTo<T>(result, 0, 1);
     return result;
 }
 
-template<typename T, TransferFunctionMode mode> T A98RGBTransferFunction<T, mode>::toLinear(T c)
+template<typename T, TransferFunctionMode mode, ParametricTransferFunction<T> parameters>
+T PiecewiseTransferFunction<T, mode, parameters>::toLinear(T c)
 {
-    auto sign = std::signbit(c) ? -1.0f : 1.0f;
-    auto result = std::pow(std::abs(c), 563.0f / 256.0f) * sign;
+    auto magnitude = std::abs(c);
+    T result = magnitude <= parameters.threshold ? c / parameters.slope : std::copysign(std::pow((magnitude + parameters.offset) / parameters.scale, parameters.exponent), c);
     if constexpr (mode == TransferFunctionMode::Clamped)
         return clampTo<T>(result, 0, 1);
     return result;
 }
 
-// MARK: ProPhotoRGBTransferFunction.
+struct Rec2100PQConstants {
+    static constexpr double n = 2610.0 / 16384.0;
+    static constexpr double m = 2523.0 / 32.0;
+    static constexpr double c1 = 3424.0 / 4096.0;
+    static constexpr double c2 = 2413.0 / 128.0;
+    static constexpr double c3 = 2392.0 / 128.0;
 
-template<typename T, TransferFunctionMode mode> T ProPhotoRGBTransferFunction<T, mode>::toGammaEncoded(T c)
+    // Ratio of HDR reference white (203 cd/m²) to PQ peak (10,000 cd/m²).
+    static constexpr double referenceWhiteToPeak = 203.0 / 10000.0;
+};
+
+template<typename T, TransferFunctionMode mode>
+T Rec2100PQTransferFunction<T, mode>::toGammaEncoded(T c)
 {
-    if constexpr (mode == TransferFunctionMode::Clamped) {
-        if (c < 1.0 / 512.0)
-            return 16.0 * c;
+    using C = Rec2100PQConstants;
 
-        return clampTo<T>(std::pow(c, 1.0 / gamma), 0, 1);
-    } else {
-        if (std::abs(c) < 1.0 / 512.0)
-            return 16.0 * c;
-
-        float sign = std::signbit(c) ? -1.0 : 1.0;
-        return std::pow(c, 1.0 / gamma) * sign;
-    }
+    auto xn = std::pow(std::abs(c) * C::referenceWhiteToPeak, C::n);
+    T result = std::copysign(std::pow((C::c1 + C::c2 * xn) / (1 + C::c3 * xn), C::m), c);
+    if constexpr (mode == TransferFunctionMode::Clamped)
+        return clampTo<T>(result, 0, 1);
+    return result;
 }
 
-template<typename T, TransferFunctionMode mode> T ProPhotoRGBTransferFunction<T, mode>::toLinear(T c)
+template<typename T, TransferFunctionMode mode>
+T Rec2100PQTransferFunction<T, mode>::toLinear(T c)
 {
-    if constexpr (mode == TransferFunctionMode::Clamped) {
-        if (c <= 16.0 / 512.0)
-            return c / 16.0;
+    using C = Rec2100PQConstants;
 
-        return clampTo<T>(std::pow(c, gamma), 0, 1);
-    } else {
-        if (std::abs(c) <= 16.0 / 512.0)
-            return c / 16.0;
-
-        float sign = std::signbit(c) ? -1.0 : 1.0;
-        return std::pow(c, gamma) * sign;
-    }
+    auto xm = std::pow(std::abs(c), 1 / C::m);
+    auto x = std::pow(std::max(xm - C::c1, 0.0) / (C::c2 - C::c3 * xm), 1 / C::n);
+    T result = std::copysign(x / C::referenceWhiteToPeak, c);
+    if constexpr (mode == TransferFunctionMode::Clamped)
+        return clampTo<T>(result, 0, 1);
+    return result;
 }
 
-// MARK: Rec2020TransferFunction.
+struct Rec2100HLGConstants {
+    static constexpr double a = 0.17883277;
+    static constexpr double b = 1 - 4 * a;
+    static constexpr double c = 0.55991073;
 
-template<typename T, TransferFunctionMode mode> T Rec2020TransferFunction<T, mode>::toGammaEncoded(T c)
+    // Scales scene light so that 18% grey encodes to 0.38 and media white to 0.75.
+    static constexpr double scale = 3.7743;
+};
+
+template<typename T, TransferFunctionMode mode>
+T Rec2100HLGTransferFunction<T, mode>::toGammaEncoded(T c)
 {
-    if constexpr (mode == TransferFunctionMode::Clamped) {
-        if (c <= beta)
-            return 4.5f * c;
+    using C = Rec2100HLGConstants;
 
-        return clampTo<T>(alpha * std::pow(c, gamma) - (alpha - 1.0f), 0, 1);
-    } else {
-        if (std::abs(c) <= beta)
-            return 4.5f * c;
-
-        float sign = std::signbit(c) ? -1.0 : 1.0;
-        return (alpha * std::pow(c, gamma) - (alpha - 1.0)) * sign;
-    }
+    double e = std::abs(c) / C::scale;
+    double encoded = e <= 1.0 / 12.0 ? std::sqrt(3 * e) : C::a * std::log(12 * e - C::b) + C::c;
+    T result = std::copysign(encoded, c);
+    if constexpr (mode == TransferFunctionMode::Clamped)
+        return clampTo<T>(result, 0, 1);
+    return result;
 }
 
-template<typename T, TransferFunctionMode mode> T Rec2020TransferFunction<T, mode>::toLinear(T c)
+template<typename T, TransferFunctionMode mode>
+T Rec2100HLGTransferFunction<T, mode>::toLinear(T c)
 {
-    if constexpr (mode == TransferFunctionMode::Clamped) {
-        if (c < beta * 4.5f)
-            return c / 4.5f;
-        return clampTo<T>(std::pow((c + alpha - 1.0) / alpha, 1.0 / gamma), 0, 1);
-    } else {
-        if (std::abs(c) < beta * 4.5f)
-            return c / 4.5f;
+    using C = Rec2100HLGConstants;
 
-        float sign = std::signbit(c) ? -1.0 : 1.0;
-        return std::pow((c + alpha - 1.0) / alpha, 1.0 / gamma) * sign;
-    }
+    double e = std::abs(c);
+    double linear = e <= 0.5 ? e * e / 3 : (std::exp((e - C::c) / C::a) + C::b) / 12;
+    T result = std::copysign(linear * C::scale, c);
+    if constexpr (mode == TransferFunctionMode::Clamped)
+        return clampTo<T>(result, 0, 1);
+    return result;
 }
 
-// MARK: SRGBTransferFunction.
-
-template<typename T, TransferFunctionMode mode> T SRGBTransferFunction<T, mode>::toGammaEncoded(T c)
-{
-    if constexpr (mode == TransferFunctionMode::Clamped) {
-        if (c < 0.0031308f)
-            return std::max<T>(12.92f * c, 0);
-        return clampTo<T>(1.055f * std::pow(c, 1.0f / 2.4f) - 0.055f, 0, 1);
-    } else {
-        auto sign = std::signbit(c) ? -1.0f : 1.0f;
-        c = std::abs(c);
-
-        if (c < 0.0031308f)
-            return 12.92f * c * sign;
-        return (1.055f * std::pow(c, 1.0f / 2.4f) - 0.055f) * sign;
-    }
-}
-
-template<typename T, TransferFunctionMode mode> T SRGBTransferFunction<T, mode>::toLinear(T c)
-{
-    if constexpr (mode == TransferFunctionMode::Clamped) {
-        if (c <= 0.04045f)
-            return std::max<float>(c / 12.92f, 0);
-        return clampTo<float>(std::pow((c + 0.055f) / 1.055f, 2.4f), 0, 1);
-    } else {
-        auto sign = std::signbit(c) ? -1.0f : 1.0f;
-        c = std::abs(c);
-
-        if (c <= 0.04045f)
-            return c / 12.92f * sign;
-        return std::pow((c + 0.055f) / 1.055f, 2.4f) * sign;
-    }
-}
-
-}
+} // namespace WebCore

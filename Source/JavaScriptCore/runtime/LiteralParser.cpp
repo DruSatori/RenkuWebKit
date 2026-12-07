@@ -28,13 +28,18 @@
 #include "LiteralParser.h"
 
 #include "CodeBlock.h"
+#include "DecimalNumberScanner.h"
+#include "GCMemoryOperations.h"
 #include "JSArray.h"
 #include "JSCInlines.h"
-#include "JSONAtomStringCacheInlines.h"
+#include "JSONCacheInlines.h"
 #include "Lexer.h"
 #include "ObjectConstructor.h"
+#include "ParseInt.h"
+#include "SourceCharacters.h"
 #include <wtf/ASCIICType.h>
 #include <wtf/Range.h>
+#include <wtf/TZoneMallocInlines.h>
 #include <wtf/text/FastCharacterComparison.h>
 #include <wtf/text/MakeString.h>
 
@@ -43,6 +48,8 @@
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
 namespace JSC {
+
+WTF_MAKE_TZONE_ALLOCATED_IMPL(JSONCache);
 
 template<typename CharType, JSONReviverMode reviverMode>
 inline const CharType* LiteralParser<CharType, reviverMode>::Lexer::currentTokenStart() const
@@ -61,6 +68,16 @@ inline const CharType* LiteralParser<CharType, reviverMode>::Lexer::currentToken
 }
 
 template<typename CharType, JSONReviverMode reviverMode>
+LiteralParser<CharType, reviverMode>::LiteralParser(JSGlobalObject* globalObject, std::span<const CharType> characters, ParserMode mode, CodeBlock* nullOrCodeBlock)
+    : m_globalObject(globalObject)
+    , m_nullOrCodeBlock(nullOrCodeBlock)
+    , m_jsonCache(globalObject->vm().jsonCache())
+    , m_lexer(characters, mode)
+    , m_mode(mode)
+{
+}
+
+template<typename CharType, JSONReviverMode reviverMode>
 bool LiteralParser<CharType, reviverMode>::tryJSONPParse(Vector<JSONPData>& results, bool needsFullSourceInfo)
     requires (reviverMode == JSONReviverMode::Disabled)
 {
@@ -74,7 +91,7 @@ bool LiteralParser<CharType, reviverMode>::tryJSONPParse(Vector<JSONPData>& resu
         // Unguarded next to start off the lexer
         Identifier name = Identifier::fromString(vm, m_lexer.currentToken()->identifier());
         JSONPPathEntry entry;
-        if (name == vm.propertyNames->varKeyword) {
+        if (name == Identifiers::varAtom()) {
             if (m_lexer.next() != TokIdentifier)
                 return false;
             entry.m_type = JSONPPathEntryTypeDeclareVar;
@@ -170,41 +187,43 @@ ALWAYS_INLINE bool LiteralParser<CharType, reviverMode>::equalIdentifier(Uniqued
 }
 
 template<typename CharType, JSONReviverMode reviverMode>
-ALWAYS_INLINE AtomStringImpl* LiteralParser<CharType, reviverMode>::existingIdentifier(VM& vm, typename Lexer::LiteralParserTokenPtr token)
+ALWAYS_INLINE AtomStringImpl* LiteralParser<CharType, reviverMode>::existingIdentifier(VM& vm, JSONCache& cache, typename Lexer::LiteralParserTokenPtr token)
 {
     if (token->type == TokIdentifier)
-        return vm.jsonAtomStringCache.existingIdentifier(token->identifier());
+        return cache.existingIdentifier(vm, token->identifier());
     ASSERT(token->type == TokString);
     if (token->stringIs8Bit)
-        return vm.jsonAtomStringCache.existingIdentifier(token->string8());
-    return vm.jsonAtomStringCache.existingIdentifier(token->string16());
+        return cache.existingIdentifier(vm, token->string8());
+    return cache.existingIdentifier(vm, token->string16());
 }
 
 template<typename CharType, JSONReviverMode reviverMode>
 ALWAYS_INLINE Identifier LiteralParser<CharType, reviverMode>::makeIdentifier(VM& vm, typename Lexer::LiteralParserTokenPtr token)
 {
     if (token->type == TokIdentifier)
-        return Identifier::fromString(vm, vm.jsonAtomStringCache.makeIdentifier(token->identifier()));
+        return Identifier::fromString(vm, m_jsonCache.makeIdentifier(vm, token->identifier()));
     ASSERT(token->type == TokString);
     if (token->stringIs8Bit)
-        return Identifier::fromString(vm, vm.jsonAtomStringCache.makeIdentifier(token->string8()));
-    return Identifier::fromString(vm, vm.jsonAtomStringCache.makeIdentifier(token->string16()));
+        return Identifier::fromString(vm, m_jsonCache.makeIdentifier(vm, token->string8()));
+    return Identifier::fromString(vm, m_jsonCache.makeIdentifier(vm, token->string16()));
 }
 
 template<typename CharType, JSONReviverMode reviverMode>
-ALWAYS_INLINE JSString* LiteralParser<CharType, reviverMode>::makeJSString(VM& vm, typename Lexer::LiteralParserTokenPtr token)
+ALWAYS_INLINE JSString* LiteralParser<CharType, reviverMode>::makeJSString(VM& vm, JSONCache& cache)
 {
+    auto token = m_lexer.currentToken();
+    bool isSourceText = m_lexer.currentStringIsSourceText();
     if (token->stringIs8Bit)
-        return vm.jsonAtomStringCache.makeJSString(token->string8());
-    return vm.jsonAtomStringCache.makeJSString(token->string16());
+        return cache.makeJSString(vm, token->string8(), isSourceText);
+    return cache.makeJSString(vm, token->string16(), isSourceText);
 }
 
-[[maybe_unused]] static ALWAYS_INLINE bool NODELETE cannotBeIdentPartOrEscapeStart(Latin1Character)
+NODELETE [[maybe_unused]] static ALWAYS_INLINE bool cannotBeIdentPartOrEscapeStart(Latin1Character)
 {
     RELEASE_ASSERT_NOT_REACHED();
 }
 
-[[maybe_unused]] static ALWAYS_INLINE bool NODELETE cannotBeIdentPartOrEscapeStart(char16_t)
+NODELETE [[maybe_unused]] static ALWAYS_INLINE bool cannotBeIdentPartOrEscapeStart(char16_t)
 {
     RELEASE_ASSERT_NOT_REACHED();
 }
@@ -732,9 +751,26 @@ static constexpr const bool safeStringLatin1CharactersInStrictJSON[256] = {
 };
 
 template <typename CharType>
-static ALWAYS_INLINE bool NODELETE isJSONWhiteSpace(const CharType& c)
+NODELETE static ALWAYS_INLINE bool isJSONWhiteSpace(const CharType& c)
 {
     return tokenTypesOfLatin1Characters[static_cast<uint8_t>(c)] == TokErrorSpace && isLatin1(c);
+}
+
+// Scans (0 | [1-9][0-9]*) from a digit and returns the end of the scan. The value can wrap beyond
+// maxMantissaDigitsForDecimalNumber digits, so the caller must check the length before using it.
+template<typename CharType>
+static ALWAYS_INLINE const CharType* scanJSONIntegerDigits(const CharType* ptr, const CharType* end, uint64_t& accumulated)
+{
+    ASSERT(ptr < end && isASCIIDigit(*ptr));
+    auto character = *ptr++;
+    accumulated = character - '0';
+    if (character != '0') {
+        while (ptr < end && isASCIIDigit(*ptr)) {
+            accumulated = accumulated * 10 + (*ptr - '0');
+            ++ptr;
+        }
+    }
+    return ptr;
 }
 
 template<typename CharType, JSONReviverMode reviverMode>
@@ -885,6 +921,139 @@ ALWAYS_INLINE TokenType LiteralParser<CharType, reviverMode>::Lexer::nextMaybeId
     return result;
 }
 
+template<typename CharType, JSONReviverMode reviverMode>
+ALWAYS_INLINE TokenType LiteralParser<CharType, reviverMode>::Lexer::nextAfterValue()
+{
+    if constexpr (reviverMode == JSONReviverMode::Enabled)
+        return next();
+    if (m_ptr < m_end) [[likely]] {
+        TokenType type;
+        switch (*m_ptr) {
+        case ',':
+            type = TokComma;
+            break;
+        case '}':
+            type = TokRBrace;
+            break;
+        case ']':
+            type = TokRBracket;
+            break;
+        default:
+            return next();
+        }
+        ++m_ptr;
+#if ASSERT_ENABLED
+        m_currentTokenID++;
+#endif
+        m_currentToken.type = type;
+        return type;
+    }
+    return next();
+}
+
+template<typename CharType, JSONReviverMode reviverMode>
+ALWAYS_INLINE TokenType LiteralParser<CharType, reviverMode>::Lexer::nextValueStart()
+{
+    if constexpr (reviverMode == JSONReviverMode::Disabled) {
+        if (m_ptr < m_end && *m_ptr == '{') [[likely]] {
+            ++m_ptr;
+#if ASSERT_ENABLED
+            m_currentTokenID++;
+#endif
+            m_currentToken.type = TokLBrace;
+            return TokLBrace;
+        }
+    }
+    return next();
+}
+
+template<typename CharType, JSONReviverMode reviverMode>
+ALWAYS_INLINE TokenType LiteralParser<CharType, reviverMode>::Lexer::nextString()
+{
+    if constexpr (reviverMode == JSONReviverMode::Enabled)
+        return next();
+    ASSERT(peek() == '"');
+#if ASSERT_ENABLED
+    m_currentTokenID++;
+#endif
+    m_currentToken.type = TokError;
+    return lexString<JSONIdentifierHint::Unknown>(m_currentToken, '"');
+}
+
+template<typename CharType, JSONReviverMode reviverMode>
+ALWAYS_INLINE TokenType LiteralParser<CharType, reviverMode>::Lexer::nextNumber()
+{
+    if constexpr (reviverMode == JSONReviverMode::Enabled)
+        return next();
+    ASSERT(peek() == '-' || isASCIIDigit(peek()));
+#if ASSERT_ENABLED
+    m_currentTokenID++;
+#endif
+    m_currentToken.type = TokError;
+    return lexNumber(m_currentToken);
+}
+
+template<typename CharType, JSONReviverMode reviverMode>
+ALWAYS_INLINE bool LiteralParser<CharType, reviverMode>::Lexer::consumeColon()
+{
+    if constexpr (reviverMode == JSONReviverMode::Enabled)
+        return next() == TokColon;
+    if (m_ptr < m_end && *m_ptr == ':') [[likely]] {
+        ++m_ptr;
+        return true;
+    }
+    return next() == TokColon;
+}
+
+template<typename CharType, JSONReviverMode reviverMode>
+ALWAYS_INLINE bool LiteralParser<CharType, reviverMode>::Lexer::tryConsumeStringEqualTo(std::span<const Latin1Character> expected)
+{
+    ASSERT(m_mode == StrictJSON);
+    constexpr size_t stride8 = SIMD::stride<uint8_t>;
+    const CharType* body = m_ptr + 1;
+    if (sizeof(CharType) == 1 && expected.size() < stride8) {
+        if (m_end - body < static_cast<ptrdiff_t>(stride8) || *m_ptr != '"')
+            return false;
+        auto index = findUnsafeJSONStringCharacter<uint8_t>(SIMD::load(std::bit_cast<const uint8_t*>(body)));
+        if (!index || *index != expected.size() || body[expected.size()] != '"')
+            return false;
+    } else {
+        if (m_end - body <= static_cast<ptrdiff_t>(expected.size()) || *m_ptr != '"')
+            return false;
+        const CharType* terminator = body + expected.size();
+        if (*terminator != '"' || findUnsafeStringCharacter(body, terminator, '"') != terminator)
+            return false;
+    }
+    if (!WTF::equal(expected.data(), std::span { body, expected.size() }))
+        return false;
+    m_ptr = body + expected.size() + 1;
+    return true;
+}
+
+template<typename CharType, JSONReviverMode reviverMode>
+ALWAYS_INLINE bool LiteralParser<CharType, reviverMode>::Lexer::currentStringIsSourceText() const
+{
+    // The token only points into the source when the string had no escapes. Only strict JSON quotes
+    // every string with '"' and escapes every character that needs it.
+    if (m_mode != StrictJSON)
+        return false;
+    if constexpr (sizeof(CharType) == 1)
+        return m_currentToken.stringStart8 == m_currentStringStart + 1;
+    else
+        return !m_currentToken.stringIs8Bit && m_currentToken.stringStart16 == m_currentStringStart + 1;
+}
+
+template<typename CharType, JSONReviverMode reviverMode>
+ALWAYS_INLINE void LiteralParser<CharType, reviverMode>::Lexer::cacheString(JSONCache& cache, JSString* string)
+{
+    if constexpr (sizeof(CharType) == 1) {
+        if (!currentStringIsSourceText())
+            return;
+        cache.addString(currentStringSource(), m_ptr - m_currentStringStart, string);
+    } else
+        UNUSED_PARAM(cache), UNUSED_PARAM(string);
+}
+
 template <>
 ALWAYS_INLINE void setParserTokenString<Latin1Character>(LiteralParserToken<Latin1Character>& token, const Latin1Character* string)
 {
@@ -899,10 +1068,8 @@ ALWAYS_INLINE void setParserTokenString<char16_t>(LiteralParserToken<char16_t>& 
     token.stringStart16 = string;
 }
 
-enum class SafeStringCharacterSet { Strict, Sloppy };
-
 template <SafeStringCharacterSet set>
-static ALWAYS_INLINE bool NODELETE isSafeStringCharacter(Latin1Character c, Latin1Character terminator)
+NODELETE static ALWAYS_INLINE bool isSafeStringCharacter(Latin1Character c, Latin1Character terminator)
 {
     if constexpr (set == SafeStringCharacterSet::Strict)
         return safeStringLatin1CharactersInStrictJSON[c];
@@ -911,7 +1078,7 @@ static ALWAYS_INLINE bool NODELETE isSafeStringCharacter(Latin1Character c, Lati
 }
 
 template <SafeStringCharacterSet set>
-static ALWAYS_INLINE bool NODELETE isSafeStringCharacter(char16_t c, char16_t terminator)
+NODELETE static ALWAYS_INLINE bool isSafeStringCharacter(char16_t c, char16_t terminator)
 {
     if (!isLatin1(c))
         return true;
@@ -919,7 +1086,7 @@ static ALWAYS_INLINE bool NODELETE isSafeStringCharacter(char16_t c, char16_t te
 }
 
 template <SafeStringCharacterSet set>
-static ALWAYS_INLINE bool NODELETE isSafeStringCharacterForIdentifier(char16_t c, char16_t terminator)
+NODELETE static ALWAYS_INLINE bool isSafeStringCharacterForIdentifier(char16_t c, char16_t terminator)
 {
     if constexpr (set == SafeStringCharacterSet::Strict)
         return isSafeStringCharacter<set>(static_cast<Latin1Character>(c), static_cast<Latin1Character>(terminator)) || !isLatin1(c);
@@ -927,64 +1094,61 @@ static ALWAYS_INLINE bool NODELETE isSafeStringCharacterForIdentifier(char16_t c
         return (c >= ' ' && isLatin1(c) && c != '\\' && c != terminator) || (c == '\t');
 }
 
+template<SafeStringCharacterSet set, typename UnsignedType, typename VectorType>
+static ALWAYS_INLINE auto findUnsafeStringCharacterInVector(VectorType input, UnsignedType terminator)
+{
+    if constexpr (set == SafeStringCharacterSet::Strict) {
+        ASSERT_UNUSED(terminator, terminator == '"');
+        return findUnsafeJSONStringCharacter<UnsignedType>(input);
+    } else {
+        auto quotes = SIMD::equal(input, SIMD::splat<UnsignedType>(terminator));
+        auto escapes = SIMD::equal(input, SIMD::splat<UnsignedType>('\\'));
+        auto controls = SIMD::lessThan(input, SIMD::splat<UnsignedType>(' '));
+        auto notTabs = SIMD::bitNot(SIMD::equal(input, SIMD::splat<UnsignedType>('\t')));
+        auto controlsExceptTabs = SIMD::bitAnd(notTabs, controls);
+        return SIMD::findFirstNonZeroIndex(SIMD::bitOr(quotes, escapes, controlsExceptTabs));
+    }
+}
+
+template<SafeStringCharacterSet set, typename CharType>
+static ALWAYS_INLINE const CharType* findUnsafeStringCharacterInRange(const CharType* start, const CharType* end, CharType terminator)
+{
+    using UnsignedType = SameSizeUnsignedInteger<CharType>;
+    auto vectorMatch = [&](auto input) ALWAYS_INLINE_LAMBDA {
+        return findUnsafeStringCharacterInVector<set>(input, static_cast<UnsignedType>(terminator));
+    };
+    auto scalarMatch = [&](CharType character) ALWAYS_INLINE_LAMBDA {
+        return !isSafeStringCharacter<set>(character, terminator);
+    };
+    return SIMD::find(std::span { start, end }, vectorMatch, scalarMatch);
+}
+
+template<typename CharType, JSONReviverMode reviverMode>
+ALWAYS_INLINE const CharType* LiteralParser<CharType, reviverMode>::Lexer::findUnsafeStringCharacter(const CharType* start, const CharType* end, CharType terminator) const
+{
+    if (m_mode == StrictJSON)
+        return findUnsafeStringCharacterInRange<SafeStringCharacterSet::Strict>(start, end, terminator);
+    return findUnsafeStringCharacterInRange<SafeStringCharacterSet::Sloppy>(start, end, terminator);
+}
+
 template<typename CharType, JSONReviverMode reviverMode>
 template <JSONIdentifierHint hint>
 ALWAYS_INLINE TokenType LiteralParser<CharType, reviverMode>::Lexer::lexString(LiteralParserToken<CharType>& token, CharType terminator)
 {
-    ++m_ptr;
+    m_currentStringStart = m_ptr++;
     const CharType* runStart = m_ptr;
 
-    if (m_mode == StrictJSON) {
-        ASSERT(terminator == '"');
-        if constexpr (hint == JSONIdentifierHint::MaybeIdentifier) {
+    if constexpr (hint == JSONIdentifierHint::MaybeIdentifier) {
+        if (m_mode == StrictJSON) {
+            ASSERT(terminator == '"');
             while (m_ptr < m_end && isSafeStringCharacterForIdentifier<SafeStringCharacterSet::Strict>(*m_ptr, terminator))
                 ++m_ptr;
         } else {
-            using UnsignedType = SameSizeUnsignedInteger<CharType>;
-            constexpr auto quoteMask = SIMD::splat<UnsignedType>('"');
-            constexpr auto escapeMask = SIMD::splat<UnsignedType>('\\');
-            constexpr auto controlMask = SIMD::splat<UnsignedType>(' ');
-            auto vectorMatch = [&](auto input) ALWAYS_INLINE_LAMBDA {
-                auto quotes = SIMD::equal(input, quoteMask);
-                auto escapes = SIMD::equal(input, escapeMask);
-                auto controls = SIMD::lessThan(input, controlMask);
-                auto mask = SIMD::bitOr(quotes, escapes, controls);
-                return SIMD::findFirstNonZeroIndex(mask);
-            };
-
-            auto scalarMatch = [&](CharType character) ALWAYS_INLINE_LAMBDA {
-                return !isSafeStringCharacter<SafeStringCharacterSet::Strict>(character, terminator);
-            };
-
-            m_ptr = SIMD::find(std::span { m_ptr, m_end }, vectorMatch, scalarMatch);
-        }
-    } else {
-        if constexpr (hint == JSONIdentifierHint::MaybeIdentifier) {
             while (m_ptr < m_end && isSafeStringCharacterForIdentifier<SafeStringCharacterSet::Sloppy>(*m_ptr, terminator))
                 ++m_ptr;
-        } else {
-            using UnsignedType = SameSizeUnsignedInteger<CharType>;
-            auto quoteMask = SIMD::splat<UnsignedType>(terminator);
-            constexpr auto escapeMask = SIMD::splat<UnsignedType>('\\');
-            constexpr auto controlMask = SIMD::splat<UnsignedType>(' ');
-            constexpr auto tabMask = SIMD::splat<UnsignedType>('\t');
-            auto vectorMatch = [&](auto input) ALWAYS_INLINE_LAMBDA {
-                auto quotes = SIMD::equal(input, quoteMask);
-                auto escapes = SIMD::equal(input, escapeMask);
-                auto controls = SIMD::lessThan(input, controlMask);
-                auto notTabs = SIMD::bitNot(SIMD::equal(input, tabMask));
-                auto controlsExceptTabs = SIMD::bitAnd(notTabs, controls);
-                auto mask = SIMD::bitOr(quotes, escapes, controlsExceptTabs);
-                return SIMD::findFirstNonZeroIndex(mask);
-            };
-
-            auto scalarMatch = [&](auto character) ALWAYS_INLINE_LAMBDA {
-                return !isSafeStringCharacter<SafeStringCharacterSet::Sloppy>(character, terminator);
-            };
-
-            m_ptr = SIMD::find(std::span { m_ptr, m_end }, vectorMatch, scalarMatch);
         }
-    }
+    } else
+        m_ptr = findUnsafeStringCharacter(m_ptr, m_end, terminator);
 
     if (m_ptr < m_end && *m_ptr == terminator) [[likely]] {
         setParserTokenString<CharType>(token, runStart);
@@ -995,115 +1159,191 @@ ALWAYS_INLINE TokenType LiteralParser<CharType, reviverMode>::Lexer::lexString(L
     return lexStringSlow(token, runStart, terminator);
 }
 
+template<typename CharType>
+static constexpr size_t escapedStringBufferRoom = SIMD::stride<SameSizeUnsignedInteger<CharType>> + 1;
+
+// The character that each single-character escape stands for, indexed by the character after the backslash, or 0.
+static constexpr auto singleCharacterEscapes = [] {
+    std::array<Latin1Character, 256> table { };
+    table['"'] = '"';
+    table['\\'] = '\\';
+    table['/'] = '/';
+    table['b'] = '\b';
+    table['f'] = '\f';
+    table['n'] = '\n';
+    table['r'] = '\r';
+    table['t'] = '\t';
+    return table;
+}();
+
+template<typename CharType>
+NODELETE static ALWAYS_INLINE Latin1Character decodeSingleCharacterEscape(CharType escaped)
+{
+    if (!isLatin1(escaped))
+        return { };
+    return singleCharacterEscapes[escaped];
+}
+
 template<typename CharType, JSONReviverMode reviverMode>
 TokenType LiteralParser<CharType, reviverMode>::Lexer::lexStringSlow(LiteralParserToken<CharType>& token, const CharType* runStart, CharType terminator)
 {
-    m_builder.clear();
-    goto slowPathBegin;
-    do {
-        runStart = m_ptr;
-        if (m_mode == StrictJSON) {
-            while (m_ptr < m_end && isSafeStringCharacter<SafeStringCharacterSet::Strict>(*m_ptr, terminator))
-                ++m_ptr;
-        } else {
-            while (m_ptr < m_end && isSafeStringCharacter<SafeStringCharacterSet::Sloppy>(*m_ptr, terminator))
-                ++m_ptr;
-        }
-
-        if (!m_builder.isEmpty())
-            m_builder.append(std::span { runStart, m_ptr });
-
-slowPathBegin:
-        if ((m_mode != SloppyJSON) && m_ptr < m_end && *m_ptr == '\\') {
-            if (m_builder.isEmpty() && runStart < m_ptr)
-                m_builder.append(std::span { runStart, m_ptr });
-            ++m_ptr;
-            if (m_ptr >= m_end) {
-                m_lexErrorMessage = "Unterminated string"_s;
-                return TokError;
-            }
-            switch (*m_ptr) {
-                case '"':
-                    m_builder.append('"');
-                    m_ptr++;
-                    break;
-                case '\\':
-                    m_builder.append('\\');
-                    m_ptr++;
-                    break;
-                case '/':
-                    m_builder.append('/');
-                    m_ptr++;
-                    break;
-                case 'b':
-                    m_builder.append('\b');
-                    m_ptr++;
-                    break;
-                case 'f':
-                    m_builder.append('\f');
-                    m_ptr++;
-                    break;
-                case 'n':
-                    m_builder.append('\n');
-                    m_ptr++;
-                    break;
-                case 'r':
-                    m_builder.append('\r');
-                    m_ptr++;
-                    break;
-                case 't':
-                    m_builder.append('\t');
-                    m_ptr++;
-                    break;
-
-                case 'u':
-                    if ((m_end - m_ptr) < 5) { 
-                        m_lexErrorMessage = "\\u must be followed by 4 hex digits"_s;
-                        return TokError;
-                    } // uNNNN == 5 characters
-                    for (int i = 1; i < 5; i++) {
-                        if (!isASCIIHexDigit(m_ptr[i])) {
-                            m_lexErrorMessage = makeString("\"\\"_s, std::span { m_ptr, 5 }, "\" is not a valid unicode escape"_s);
-                            return TokError;
-                        }
-                    }
-                    m_builder.append(JSC::Lexer<CharType>::convertUnicode(m_ptr[1], m_ptr[2], m_ptr[3], m_ptr[4]));
-                    m_ptr += 5;
-                    break;
-
-                default:
-                    if (*m_ptr == '\'' && m_mode != StrictJSON) {
-                        m_builder.append('\'');
-                        m_ptr++;
-                        break;
-                    }
-                    m_lexErrorMessage = makeString("Invalid escape character "_s, span(*m_ptr));
-                    return TokError;
-            }
-        }
-    } while ((m_mode != SloppyJSON) && m_ptr != runStart && (m_ptr < m_end) && *m_ptr != terminator);
-
-    if (m_ptr >= m_end || *m_ptr != terminator) {
+    switch (m_mode) {
+    case StrictJSON:
+        return lexStringWithEscapes<SafeStringCharacterSet::Strict>(token, runStart, terminator);
+    case JSONP:
+        return lexStringWithEscapes<SafeStringCharacterSet::Sloppy>(token, runStart, terminator);
+    case SloppyJSON:
+        // The eval pre-parser leaves every string it cannot take directly from the source to the full parser.
         m_lexErrorMessage = "Unterminated string"_s;
         return TokError;
     }
+    RELEASE_ASSERT_NOT_REACHED();
+}
 
-    if (m_builder.isEmpty()) {
-        setParserTokenString<CharType>(token, runStart);
-        token.stringOrIdentifierLength = m_ptr - runStart;
-    } else {
-        if (m_builder.is8Bit()) {
-            token.stringIs8Bit = 1;
-            token.stringStart8 = m_builder.span8().data();
-        } else {
-            token.stringIs8Bit = 0;
-            token.stringStart16 = m_builder.span16().data();
+template<typename CharType, JSONReviverMode reviverMode>
+template<SafeStringCharacterSet set>
+ALWAYS_INLINE TokenType LiteralParser<CharType, reviverMode>::Lexer::lexStringWithEscapes(LiteralParserToken<CharType>& token, const CharType* runStart, CharType terminator)
+{
+    const CharType* ptr = m_ptr;
+    if (ptr >= m_end || (*ptr != '\\' && !isSafeStringCharacter<set>(*ptr, terminator))) [[unlikely]]
+        return lexStringError(ptr);
+
+    size_t length = ptr - runStart;
+    size_t needed = length + escapedStringBufferRoom<CharType>;
+    if (m_unescapedCharacters.size() < needed)
+        m_unescapedCharacters.grow(needed);
+    memcpySpan(m_unescapedCharacters.mutableSpan().first(length), std::span { runStart, length });
+    return lexStringWithEscapesImpl<set>(token, m_unescapedCharacters, length, ptr, terminator);
+}
+
+template<typename CharType, JSONReviverMode reviverMode>
+template<SafeStringCharacterSet set, typename OutputCharType>
+TokenType LiteralParser<CharType, reviverMode>::Lexer::lexStringWithEscapesImpl(LiteralParserToken<CharType>& token, Vector<OutputCharType>& characters, size_t length, const CharType* ptr, CharType terminator)
+{
+    static_assert(sizeof(OutputCharType) >= sizeof(CharType));
+    using UnsignedType = SameSizeUnsignedInteger<CharType>;
+    constexpr size_t stride = SIMD::stride<UnsignedType>;
+    constexpr size_t room = escapedStringBufferRoom<CharType>;
+    const CharType* end = m_end;
+
+    // Writes go at most room characters past length before the room is checked again. Decoding never makes the string
+    // longer, so the buffer never needs more than the characters decoded so far plus the rest of the input.
+    size_t maximumCapacity = length + (end - ptr) + room;
+    SUPPRESS_UNBORROWED_LOCAL OutputCharType* buffer = characters.mutableSpan().data();
+    size_t capacity = characters.size();
+    ASSERT(capacity >= length);
+    auto reserve = [&](size_t needed) ALWAYS_INLINE_LAMBDA {
+        if (needed > capacity) [[unlikely]] {
+            ASSERT(needed <= maximumCapacity);
+            size_t newCapacity = std::min(std::max(needed, capacity * 2), maximumCapacity);
+            characters.grow(newCapacity);
+            buffer = characters.mutableSpan().data();
+            capacity = characters.size();
         }
-        token.stringOrIdentifierLength = m_builder.length();
+    };
+    reserve(length + room);
+
+    while (true) {
+        if (ptr >= end) [[unlikely]]
+            break;
+        CharType character = *ptr;
+        if (character == terminator) {
+            m_ptr = ptr + 1;
+            if constexpr (sizeof(OutputCharType) == 1) {
+                token.stringIs8Bit = 1;
+                token.stringStart8 = buffer;
+            } else {
+                token.stringIs8Bit = 0;
+                token.stringStart16 = buffer;
+            }
+            token.stringOrIdentifierLength = length;
+            token.type = TokString;
+            return TokString;
+        }
+        if (character == '\\') {
+            if (end - ptr < 2) [[unlikely]]
+                break;
+            CharType escaped = ptr[1];
+            if (escaped == 'u') {
+                if (end - ptr < 6 || !isASCIIHexDigit(ptr[2]) || !isASCIIHexDigit(ptr[3]) || !isASCIIHexDigit(ptr[4]) || !isASCIIHexDigit(ptr[5])) [[unlikely]]
+                    break;
+                char16_t unicode = convertUnicode(ptr[2], ptr[3], ptr[4], ptr[5]);
+                if constexpr (sizeof(OutputCharType) == 1) {
+                    if (!isLatin1(unicode)) {
+                        size_t needed = length + room;
+                        if (m_widenedUnescapedCharacters.size() < needed)
+                            m_widenedUnescapedCharacters.grow(needed);
+                        StringImpl::copyCharacters(m_widenedUnescapedCharacters.mutableSpan().first(length), std::span<const Latin1Character> { buffer, length });
+                        return lexStringWithEscapesImpl<set>(token, m_widenedUnescapedCharacters, length, ptr, terminator);
+                    }
+                }
+                buffer[length++] = unicode;
+                ptr += 6;
+            } else if (Latin1Character decoded = decodeSingleCharacterEscape(escaped)) {
+                buffer[length++] = decoded;
+                ptr += 2;
+            } else if (set == SafeStringCharacterSet::Sloppy && escaped == '\'') {
+                buffer[length++] = '\'';
+                ptr += 2;
+            } else [[unlikely]]
+                break;
+        } else if (isSafeStringCharacter<set>(character, terminator)) {
+            // lexString stops at characters outside Latin-1 when it scans for an identifier.
+            buffer[length++] = character;
+            ++ptr;
+        } else [[unlikely]]
+            break;
+
+        if constexpr (sizeof(OutputCharType) != sizeof(CharType)) {
+            const CharType* runEnd = findUnsafeStringCharacterInRange<set>(ptr, end, terminator);
+            size_t runLength = runEnd - ptr;
+            reserve(length + runLength + room);
+            StringImpl::copyCharacters(unsafeMakeSpan(buffer + length, runLength), unsafeMakeSpan(ptr, runLength));
+            ptr = runEnd;
+            length += runLength;
+        } else {
+            // When input and output characters are the same, we do check and copy in the same tight loop.
+            // Microbenchmarks showed this is faster.
+            while (true) {
+                if (static_cast<size_t>(end - ptr) < stride) {
+                    while (ptr < end && isSafeStringCharacter<set>(*ptr, terminator))
+                        buffer[length++] = *ptr++;
+                    break;
+                }
+                auto input = SIMD::load(std::bit_cast<const UnsignedType*>(ptr));
+                SIMD::store(input, std::bit_cast<UnsignedType*>(buffer + length));
+                if (auto index = findUnsafeStringCharacterInVector<set>(input, static_cast<UnsignedType>(terminator))) {
+                    ptr += *index;
+                    length += *index;
+                    break;
+                }
+                ptr += stride;
+                length += stride;
+                reserve(length + room);
+            }
+        }
+        reserve(length + room);
     }
-    token.type = TokString;
-    ++m_ptr;
-    return TokString;
+
+    return lexStringError(ptr);
+}
+
+template<typename CharType, JSONReviverMode reviverMode>
+NEVER_INLINE TokenType LiteralParser<CharType, reviverMode>::Lexer::lexStringError(const CharType* ptr)
+{
+    m_ptr = ptr;
+    if (ptr >= m_end || *ptr != '\\' || m_end - ptr < 2) {
+        m_lexErrorMessage = "Unterminated string"_s;
+        return TokError;
+    }
+    const CharType* escaped = ptr + 1;
+    if (*escaped != 'u')
+        m_lexErrorMessage = makeString("Invalid escape character "_s, span(*escaped));
+    else if (m_end - escaped < 5)
+        m_lexErrorMessage = "\\u must be followed by 4 hex digits"_s;
+    else
+        m_lexErrorMessage = makeString("\"\\"_s, std::span { escaped, 5 }, "\" is not a valid unicode escape"_s);
+    return TokError;
 }
 
 template<typename CharType, JSONReviverMode reviverMode>
@@ -1133,24 +1373,15 @@ TokenType LiteralParser<CharType, reviverMode>::Lexer::lexNumber(LiteralParserTo
     auto* start = m_ptr; // Do not include '-'.
 
     // (0 | [1-9][0-9]*)
-    uint32_t accumulated = 0;
-    if (m_ptr < m_end && isASCIIDigit(*m_ptr)) [[likely]] {
-        auto character = *m_ptr++;
-        accumulated = character - '0';
-        if (character != '0') {
-            // [0-9]*
-            while (m_ptr < m_end && isASCIIDigit(*m_ptr)) {
-                accumulated = accumulated * 10 + (*m_ptr - '0');
-                ++m_ptr;
-            }
-        }
-    } else {
+    uint64_t accumulated = 0;
+    if (m_ptr < m_end && isASCIIDigit(*m_ptr)) [[likely]]
+        m_ptr = scanJSONIntegerDigits(m_ptr, m_end, accumulated);
+    else {
         m_lexErrorMessage = "Invalid number"_s;
         return TokError;
     }
 
-    const int numberOfDigitsForSafeInt32 = 9; // The numbers from -999999999 to 999999999 are always in range of Int32.
-    if (m_ptr < m_end && (*m_ptr != '.' && *m_ptr != 'e' && *m_ptr != 'E') && (m_ptr - start) <= numberOfDigitsForSafeInt32) {
+    if (m_ptr < m_end && (*m_ptr != '.' && *m_ptr != 'e' && *m_ptr != 'E') && static_cast<size_t>(m_ptr - start) <= numberOfDigitsForSafeInt32) {
         int32_t result = static_cast<int32_t>(accumulated);
 
         if (!negative) [[likely]] {
@@ -1166,6 +1397,22 @@ TokenType LiteralParser<CharType, reviverMode>::Lexer::lexNumber(LiteralParserTo
         token.type = TokNumberInt32;
         token.int32Token = -result;
         return TokNumberInt32;
+    }
+
+    return lexDouble(token, initial, start, accumulated);
+}
+
+// Out of line, so that lexing the integers that most JSON numbers are does not pay for converting doubles.
+template<typename CharType, JSONReviverMode reviverMode>
+NEVER_INLINE TokenType LiteralParser<CharType, reviverMode>::Lexer::lexDouble(LiteralParserToken<CharType>& token, const CharType* initial, const CharType* start, uint64_t integer)
+{
+    bool negative = initial != start;
+    if (auto decimal = scanDecimalNumber<DecimalFractionSyntax::RequiresDigit>(start, m_ptr, m_end, integer)) {
+        double value = WTF::parseDoubleFromDecimalDigits(decimal->mantissa, decimal->exponent, decimal->digitCount);
+        m_ptr = decimal->end;
+        token.type = TokNumber;
+        token.numberToken = negative ? -value : value;
+        return TokNumber;
     }
 
     size_t parsedLength = 0;
@@ -1245,28 +1492,28 @@ ALWAYS_INLINE JSValue LiteralParser<CharType, reviverMode>::parsePrimitiveValue(
 {
     switch (m_lexer.currentToken()->type) {
     case TokString: {
-        JSString* result = makeJSString(vm, m_lexer.currentToken());
-        m_lexer.next();
+        JSString* result = makeJSString(vm, m_jsonCache);
+        m_lexer.nextAfterValue();
         return result;
     }
     case TokNumberInt32: {
         JSValue result = jsNumber(m_lexer.currentToken()->int32Token);
-        m_lexer.next();
+        m_lexer.nextAfterValue();
         return result;
     }
     case TokNumber: {
         JSValue result = jsNumber(m_lexer.currentToken()->numberToken);
-        m_lexer.next();
+        m_lexer.nextAfterValue();
         return result;
     }
     case TokNull:
-        m_lexer.next();
+        m_lexer.nextAfterValue();
         return jsNull();
     case TokTrue:
-        m_lexer.next();
+        m_lexer.nextAfterValue();
         return jsBoolean(true);
     case TokFalse:
-        m_lexer.next();
+        m_lexer.nextAfterValue();
         return jsBoolean(false);
     case TokRBracket:
         m_parseErrorMessage = "Unexpected token ']'"_s;
@@ -1336,8 +1583,10 @@ JSValue LiteralParser<CharType, reviverMode>::parseRecursivelyEntry(VM& vm)
     if (!Options::useRecursiveJSONParse()) [[unlikely]]
         return parse(vm, StartParseExpression, nullptr);
     TokenType type = m_lexer.currentToken()->type;
-    if (type == TokLBrace || type == TokLBracket)
+    if (type == TokLBrace || type == TokLBracket) {
+        JSONCache::ParsingScope parsingScope(m_jsonCache);
         return parseRecursively<ParserMode::StrictJSON>(vm, std::bit_cast<uint8_t*>(vm.softStackLimit()));
+    }
     return parsePrimitiveValue(vm);
 }
 
@@ -1379,16 +1628,16 @@ JSValue LiteralParser<CharType, reviverMode>::evalRecursivelyEntry(VM& vm)
 template<typename CharType, JSONReviverMode reviverMode>
 JSArray* LiteralParser<CharType, reviverMode>::materializeArray(VM& vm, unsigned stackBase)
 {
+    unsigned length = m_elementStack.size() - stackBase;
+    RELEASE_ASSERT(length);
+
     auto scope = DECLARE_THROW_SCOPE(vm);
 
-    unsigned length = m_elementStack.size() - stackBase;
-    JSValue* values = m_elementStack.begin() + stackBase;
-    ASSERT(length);
+    auto values = unsafeMakeSpan(m_elementStack.begin() + stackBase, length);
 
     // putDirectIndex would have discovered this while growing the butterfly one element at a time.
     IndexingType indexingType = ArrayWithInt32;
-    for (unsigned i = 0; i < length; ++i) {
-        JSValue value = values[i];
+    for (JSValue value : values) {
         if (value.isInt32())
             continue;
         if (value.isDouble()) {
@@ -1399,22 +1648,47 @@ JSArray* LiteralParser<CharType, reviverMode>::materializeArray(VM& vm, unsigned
         break;
     }
 
-    {
-        ObjectInitializationScope initializationScope(vm);
-        Structure* structure = m_globalObject->arrayStructureForIndexingTypeDuringAllocation(indexingType);
-        if (JSArray* array = JSArray::tryCreateUninitializedRestricted(initializationScope, structure, length)) [[likely]] {
-            for (unsigned i = 0; i < length; ++i)
-                array->initializeIndex(initializationScope, i, values[i]);
-            return array;
+    Structure* structure = m_globalObject->arrayStructureForIndexingTypeDuringAllocation(indexingType);
+    IndexingType actualIndexingType = structure->indexingType();
+    if (!hasAnyArrayStorage(actualIndexingType) && length <= MAX_STORAGE_VECTOR_LENGTH) [[likely]] {
+        ASSERT(!structure->outOfLineCapacity());
+        unsigned vectorLength = Butterfly::optimalContiguousVectorLength(static_cast<size_t>(0), length);
+        void* memory = vm.auxiliarySpace().allocate(
+            vm,
+            Butterfly::totalSize(0, 0, true, vectorLength * sizeof(EncodedJSValue)),
+            nullptr, AllocationFailureMode::ReturnNull);
+        if (memory) [[likely]] {
+            Butterfly* butterfly = Butterfly::fromBase(memory, 0, 0);
+            butterfly->setVectorLength(vectorLength);
+            butterfly->setPublicLength(length);
+            if (hasDouble(actualIndexingType)) {
+                // JSON has no NaN, so every element can be stored as a double.
+                auto data = unsafeMakeSpan(butterfly->contiguousDouble().data(), length);
+                for (unsigned i = 0; i < length; ++i)
+                    data[i] = values[i].asNumber();
+            } else {
+                auto dst = unsafeMakeSpan(std::bit_cast<JSValue*>(butterfly->contiguous().data()), length);
+                if (length == 1)
+                    dst[0] = values[0];
+                else if (length <= 4) {
+                    dst[0] = values[0];
+                    dst[1] = values[1];
+                    dst[length - 2] = values[length - 2];
+                    dst[length - 1] = values[length - 1];
+                } else
+                    memcpySpan(dst, values);
+            }
+            Butterfly::clearRange(actualIndexingType, butterfly, length, vectorLength);
+            return JSArray::createWithButterfly(vm, nullptr, structure, butterfly);
         }
     }
 
-    // Lengths beyond what a contiguous vector can hold, and allocation failures, grow an empty array
-    // instead so that they report out of memory rather than crashing.
+    // Array storage shapes take the general path, and so do lengths beyond what a contiguous vector
+    // can hold and allocation failures, which have to report out of memory rather than crash.
     JSArray* array = constructEmptyArray(m_globalObject, nullptr);
     RETURN_IF_EXCEPTION(scope, nullptr);
-    for (unsigned i = 0; i < length; ++i) {
-        array->putDirectIndex(m_globalObject, i, values[i]);
+    for (auto [i, value] : indexedRange(values)) {
+        array->putDirectIndex(m_globalObject, i, value);
         RETURN_IF_EXCEPTION(scope, nullptr);
     }
     return array;
@@ -1429,102 +1703,305 @@ JSValue LiteralParser<CharType, reviverMode>::parseRecursively(VM& vm, uint8_t* 
         return parse(vm, StartParseExpression, nullptr);
 
     auto scope = DECLARE_THROW_SCOPE(vm);
+    JSONCache& jsonCache = m_jsonCache;
     TokenType type = m_lexer.currentToken()->type;
-    if (type == TokLBracket) {
-        TokenType type = m_lexer.next();
-        if (type == TokRBracket) {
-            m_lexer.next();
-            RELEASE_AND_RETURN(scope, constructEmptyArray(m_globalObject, nullptr));
-        }
+    // Objects are parsed by this lambda, which has a single call site in the element loop below, so that the
+    // objects in an array are parsed in the array's frame rather than by a recursive call each.
+    auto parseObject = [&] ALWAYS_INLINE_LAMBDA -> JSValue {
+        ASSERT(m_lexer.currentToken()->type == TokLBrace);
+        JSObject* object = constructEmptyObject(m_globalObject);
 
-        // Elements are collected first so that the array is allocated once at its final length and
-        // indexing type, rather than growing a butterfly once per element.
-        unsigned stackBase = m_elementStack.size();
-        while (true) {
-            JSValue value;
-            if (type == TokLBrace || type == TokLBracket)
-                value = parseRecursively<parserMode>(vm, stackLimit);
-            else
-                value = parsePrimitiveValue(vm);
-            EXCEPTION_ASSERT((!!scope.exception() || !m_parseErrorMessage.isNull()) == !value);
-            if (!value) [[unlikely]] {
-                m_elementStack.shrink(stackBase);
-                return { };
-            }
-            m_elementStack.append(value);
-            if (m_elementStack.hasOverflowed()) [[unlikely]] {
-                m_elementStack.shrink(stackBase);
-                throwOutOfMemoryError(m_globalObject, scope);
-                return { };
-            }
+        struct ExistingProperty {
+            Structure* structure;
+            PropertyOffset offset;
+        };
 
-            type = m_lexer.currentToken()->type;
-            if (type == TokComma) {
-                type = m_lexer.next();
-                if (type == TokRBracket) [[unlikely]] {
-                    m_parseErrorMessage = "Unexpected comma at the end of array expression"_s;
-                    m_elementStack.shrink(stackBase);
-                    return { };
+        // Dispatching on the first character skips the generic token dispatch that
+        // parsePrimitiveValue would otherwise repeat on the token type.
+        auto parseValue = [&, &vm = vm](bool lookUpCachedStrings) ALWAYS_INLINE_LAMBDA -> JSValue {
+            UNUSED_PARAM(lookUpCachedStrings);
+            switch (m_lexer.peek()) {
+            case '"': {
+                if constexpr (parserMode == StrictJSON && sizeof(CharType) == 1) {
+                    if (lookUpCachedStrings) {
+                        if (auto* entry = jsonCache.findOrCreateString(vm, m_lexer.remaining(), StructureID())) {
+                            m_lexer.advance(entry->textLength());
+                            m_lexer.nextAfterValue();
+                            return entry->string();
+                        }
+                    }
                 }
-                continue;
+                if (m_lexer.nextString() == TokString) [[likely]] {
+                    JSString* result = makeJSString(vm, jsonCache);
+                    if constexpr (parserMode == StrictJSON && sizeof(CharType) == 1)
+                        m_lexer.cacheString(jsonCache, result);
+                    m_lexer.nextAfterValue();
+                    return result;
+                }
+                return parsePrimitiveValue(vm);
+            }
+            case '-':
+            case '0': case '1': case '2': case '3': case '4':
+            case '5': case '6': case '7': case '8': case '9':
+                if (m_lexer.nextNumber() == TokNumberInt32) [[likely]] {
+                    JSValue result = jsNumber(m_lexer.currentToken()->int32Token);
+                    m_lexer.nextAfterValue();
+                    return result;
+                }
+                return parsePrimitiveValue(vm);
+            default: {
+                TokenType type = m_lexer.next();
+                if (type == TokLBrace || type == TokLBracket)
+                    return parseRecursively<parserMode>(vm, stackLimit);
+                return parsePrimitiveValue(vm);
+            }
+            }
+        };
+
+        // Objects from JSON are JSFinalObjects that rarely have duplicate keys and usually share an existing
+        // Structure, so adding a property is a store plus a StructureID swap with no generic put machinery.
+        auto putWithTransition = [&, &vm = vm](StructureID originalStructureID, StructureID newStructureID, PropertyOffset offset, JSValue value) ALWAYS_INLINE_LAMBDA {
+            ASSERT(object->structureID() == originalStructureID);
+            Structure* originalStructure = originalStructureID.decode();
+            Structure* newStructure = newStructureID.decode();
+            // Both capacities are zero while the properties still fit in inline storage, which
+            // is the common case, and reading them means touching two Structures.
+            if (offset >= firstOutOfLineOffset) [[unlikely]] {
+                if (originalStructure->outOfLineCapacity() != newStructure->outOfLineCapacity()) {
+                    ASSERT(newStructure != originalStructure);
+                    Butterfly* newButterfly = object->allocateMoreOutOfLineStorage(vm, originalStructure->outOfLineCapacity(), newStructure->outOfLineCapacity());
+                    object->nukeStructureAndSetButterfly(vm, originalStructureID, newButterfly);
+                }
             }
 
-            if (type != TokRBracket) [[unlikely]] {
-                setErrorMessageForToken(TokRBracket);
-                m_elementStack.shrink(stackBase);
+            validateOffset(offset);
+            ASSERT(newStructure->isValidOffset(offset));
+            // This assertion verifies that the concurrent GC won't read garbage if the concurrentGC
+            // is running at the same time we put without transitioning.
+            ASSERT(!object->getDirect(offset) || !JSValue::encode(object->getDirect(offset)));
+            // A property addition transition keeps the cell's type, inline flags, and indexing type,
+            // so only the StructureID changes, and one barrier covers both stores.
+            ASSERT(newStructure->typeInfo().type() == originalStructure->typeInfo().type());
+            ASSERT(newStructure->typeInfo().inlineTypeFlags() == originalStructure->typeInfo().inlineTypeFlags());
+            ASSERT(newStructure->indexingModeIncludingHistory() == originalStructure->indexingModeIncludingHistory());
+            ASSERT(!newStructure->mayBePrototype()); // There is no way to make it prototype object.
+            object->putDirectWithoutBarrier(offset, value);
+            object->setStructureIDDirectly(newStructureID);
+            vm.writeBarrier(object);
+        };
+
+        auto finishObject = [&](TokenType type) ALWAYS_INLINE_LAMBDA -> JSValue {
+            if (type != TokRBrace) [[unlikely]] {
+                setErrorMessageForToken(TokRBrace);
                 return { };
             }
+            m_lexer.nextAfterValue();
+            return object;
+        };
 
-            m_lexer.next();
-            break;
-        }
+        Structure* structure = object->structure();
+        // The index of the current Structure in JSONCache's name table. A name entry stores the index of the
+        // Structure it transitions to, so the next key's lookup does not wait on hashing that Structure's ID.
+        unsigned structureNameIndex = 0;
+        if constexpr (parserMode == StrictJSON)
+            structureNameIndex = JSONCache::nameIndex(StructureID::encode(structure));
+        auto existingProperty = [&](Structure* structure, PropertyOffset offset) ALWAYS_INLINE_LAMBDA {
+            if constexpr (parserMode == StrictJSON)
+                structureNameIndex = JSONCache::nameIndex(StructureID::encode(structure));
+            return ExistingProperty { structure, offset };
+        };
 
-        JSArray* array = materializeArray(vm, stackBase);
-        m_elementStack.shrink(stackBase);
-        RETURN_IF_EXCEPTION(scope, { });
-        return array;
-    }
-
-    ASSERT(type == TokLBrace);
-    JSObject* object = constructEmptyObject(m_globalObject);
-    if constexpr (sizeof(CharType) == 2)
-        type = m_lexer.nextMaybeIdentifier();
-    else
-        type = m_lexer.next();
-
-    bool isPropertyKey = type == TokString;
-    if constexpr (parserMode != StrictJSON)
-        isPropertyKey |= type == TokIdentifier;
-
-    if (isPropertyKey) {
+        bool afterComma = false;
         while (true) {
-            struct ExistingProperty {
-                Structure* structure;
-                PropertyOffset offset;
-            };
+            if constexpr (parserMode == StrictJSON) {
+                // JSON.parse will encounter the same-shaped objects repeatedly, so the next key is likely one that an
+                // existing transition adds, and it can be compared against the source directly. This loop reads such
+                // keys, and string values found in JSONCache, through a local cursor, which unlike the lexer's position
+                // can stay in a register. The lexer gets the position back only for values that it has to read.
+                StructureID structureID = StructureID::encode(structure);
+                const CharType* cursor = m_lexer.ptr();
+                const CharType* end = m_lexer.end();
+                while (true) {
+                    if (cursor < end && *cursor != '"') [[unlikely]] {
+                        while (cursor < end && isJSONWhiteSpace(*cursor))
+                            ++cursor;
+                    }
+                    auto* entry = jsonCache.findName(structureID, structureNameIndex, std::span { cursor, static_cast<size_t>(end - cursor) });
+                    if (!entry)
+                        break;
+                    cursor += entry->textLength;
+                    StructureID newStructureID = entry->to.value();
+                    PropertyOffset offset = entry->offset;
+                    structureNameIndex = entry->toNameIndex;
 
-            auto* originalStructure = object->structure();
+                    // The name text ends at the colon. Whitespace after it, which only indented JSON has, is left to
+                    // the lexer, so that compact JSON does not pay for checking it here.
+                    JSValue value;
+                    if (cursor < end) [[likely]] {
+                        if (*cursor == '"') {
+                            if constexpr (sizeof(CharType) == 1) {
+                                std::span source { cursor, static_cast<size_t>(end - cursor) };
+                                if (auto* stringEntry = jsonCache.findOrCreateString(vm, source, newStructureID)) {
+                                    value = stringEntry->string();
+                                    cursor += stringEntry->textLength();
+                                }
+                            }
+                        } else if (isASCIIDigit(*cursor)) {
+                            auto endsProperty = [&](const CharType* position) ALWAYS_INLINE_LAMBDA {
+                                return position < end && (*position == ',' || *position == '}');
+                            };
+                            uint64_t integer;
+                            const CharType* digits = scanJSONIntegerDigits(cursor, end, integer);
+                            if (static_cast<size_t>(digits - cursor) <= numberOfDigitsForSafeInt32 && endsProperty(digits)) {
+                                value = jsNumber(static_cast<int32_t>(integer));
+                                cursor = digits;
+                            } else if (auto decimal = scanDecimalNumber<DecimalFractionSyntax::RequiresDigit>(cursor, digits, end, integer); decimal && endsProperty(decimal->end)) {
+                                value = jsNumber(WTF::parseDoubleFromDecimalDigits(decimal->mantissa, decimal->exponent, decimal->digitCount));
+                                cursor = decimal->end;
+                            }
+                        }
+                    }
+
+                    TokenType type;
+                    if (value) {
+                        putWithTransition(structureID, newStructureID, offset, value);
+                        structureID = newStructureID;
+                        if (cursor < end) [[likely]] {
+                            if (*cursor == ',') {
+                                ++cursor;
+                                afterComma = true;
+                                continue;
+                            }
+                            if (*cursor == '}') {
+                                m_lexer.setPtr(cursor + 1);
+                                m_lexer.nextAfterValue();
+                                return object;
+                            }
+                        }
+                        m_lexer.setPtr(cursor);
+                        type = m_lexer.next();
+                    } else {
+                        // JSONCache keeps the Structure alive only while the entry stays in it. Parsing the value can
+                        // evict the entry and run a GC, and conservative scanning does not recognize a StructureID.
+                        EnsureStillAliveScope newStructureScope(newStructureID.decode());
+                        m_lexer.setPtr(cursor);
+                        value = parseValue(/* lookUpCachedStrings */ false);
+                        EXCEPTION_ASSERT((!!scope.exception() || !m_parseErrorMessage.isNull()) == !value);
+                        if (!value) [[unlikely]]
+                            return { };
+                        putWithTransition(structureID, newStructureID, offset, value);
+                        structureID = newStructureID;
+                        type = m_lexer.currentToken()->type;
+                    }
+
+                    cursor = m_lexer.ptr();
+                    if (type == TokComma) [[likely]] {
+                        afterComma = true;
+                        continue;
+                    }
+                    return finishObject(type);
+                }
+                m_lexer.setPtr(cursor);
+                structure = structureID.decode();
+            }
+
+            std::optional<ExistingProperty> consumedProperty;
+            if constexpr (parserMode == StrictJSON) {
+                if (Structure* transition = structure->trySingleTransition()) {
+                    SUPPRESS_UNCOUNTED_LOCAL UniquedStringImpl* name = transition->transitionPropertyName();
+                    if (transition->transitionKind() == TransitionKind::PropertyAddition
+                        && !transition->transitionPropertyAttributes()
+                        && !name->isSymbol()
+                        && name->is8Bit()
+                        && m_lexer.tryConsumeStringEqualTo(name->span8())) {
+                        PropertyOffset offset = transition->transitionOffset();
+                        jsonCache.addName(structure, transition, offset);
+                        consumedProperty = existingProperty(transition, offset);
+                    }
+                }
+            }
+
+            if (!consumedProperty) {
+                TokenType type;
+                if (sizeof(CharType) == 2 && !afterComma)
+                    type = m_lexer.nextMaybeIdentifier();
+                else
+                    type = m_lexer.next();
+                bool isPropertyKey = type == TokString;
+                if constexpr (parserMode != StrictJSON)
+                    isPropertyKey |= type == TokIdentifier;
+                if (!isPropertyKey) [[unlikely]] {
+                    if (afterComma) {
+                        m_parseErrorMessage = "Property name must be a string literal"_s;
+                        return { };
+                    }
+                    return finishObject(type);
+                }
+            }
+
+            ASSERT(object->structure() == structure);
+            auto* originalStructure = structure;
             auto property = [&, &vm = vm] ALWAYS_INLINE_LAMBDA -> Variant<ExistingProperty, Identifier> {
+                if (consumedProperty)
+                    return *consumedProperty;
                 if (Structure* transition = originalStructure->trySingleTransition()) {
                     // This check avoids hash lookup and refcount churn in the common case of a matching single transition.
                     SUPPRESS_UNCOUNTED_ARG if (transition->transitionKind() == TransitionKind::PropertyAddition
                         && !transition->transitionPropertyAttributes()
                         && equalIdentifier(transition->transitionPropertyName(), m_lexer.currentToken())) {
                         if constexpr (parserMode == StrictJSON)
-                            return ExistingProperty { transition, transition->transitionOffset() };
-                        else if (transition->transitionPropertyName() != vm.propertyNames->underscoreProto && m_visitedUnderscoreProto.isEmpty())
-                            return ExistingProperty { transition, transition->transitionOffset() };
+                            return existingProperty(transition, transition->transitionOffset());
+                        else if (transition->transitionPropertyName() != Identifiers::underscoreProtoAtom() && m_visitedUnderscoreProto.isEmpty())
+                            return existingProperty(transition, transition->transitionOffset());
                     }
                 } else if (!originalStructure->isDictionary()) {
+                    bool isCacheable = false;
+                    if constexpr (parserMode == StrictJSON) {
+                        auto token = m_lexer.currentToken();
+                        auto tryCachedTransition = [&]<typename KeyCharacterType>(std::span<const KeyCharacterType> key) ALWAYS_INLINE_LAMBDA -> Structure* {
+                            isCacheable = true;
+                            Structure* transition = jsonCache.getTransition(originalStructure, key);
+#if ASSERT_ENABLED
+                            if (transition) {
+                                PropertyOffset expectedOffset = 0;
+                                RefPtr<AtomStringImpl> expectedName = key.empty() ? RefPtr { emptyAtom().impl() } : AtomStringImpl::lookUp(key);
+                                ASSERT(expectedName);
+                                ASSERT(Structure::addPropertyTransitionToExistingStructure(originalStructure, expectedName.get(), 0, expectedOffset) == transition);
+                                ASSERT(expectedOffset == transition->transitionOffset());
+                            }
+#endif
+                            return transition;
+                        };
+                        Structure* transition = nullptr;
+                        if (token->type == TokString) {
+                            if (token->stringIs8Bit)
+                                transition = tryCachedTransition(token->string8());
+                            else if constexpr (sizeof(CharType) == 2)
+                                transition = tryCachedTransition(token->string16());
+                        }
+                        if (transition) {
+                            PropertyOffset offset = transition->transitionOffset();
+                            jsonCache.addPrefixedName(originalStructure, transition, offset);
+                            return existingProperty(transition, offset);
+                        }
+                    }
                     // This check avoids refcount churn in the common case of a cached Identifier.
-                    if (SUPPRESS_UNCOUNTED_LOCAL AtomStringImpl* ident = existingIdentifier(vm, m_lexer.currentToken())) {
+                    if (SUPPRESS_UNCOUNTED_LOCAL AtomStringImpl* ident = existingIdentifier(vm, jsonCache, m_lexer.currentToken())) {
                         PropertyOffset offset = 0;
                         Structure* newStructure = Structure::addPropertyTransitionToExistingStructure(originalStructure, ident, 0, offset);
                         if (newStructure) [[likely]] {
-                            if constexpr (parserMode == StrictJSON)
-                                return ExistingProperty { newStructure, offset };
-                            else if (newStructure->transitionPropertyName() != vm.propertyNames->underscoreProto && m_visitedUnderscoreProto.isEmpty())
-                                return ExistingProperty { newStructure, offset };
+                            if constexpr (parserMode == StrictJSON) {
+                                if (isCacheable) {
+                                    auto token = m_lexer.currentToken();
+                                    if (sizeof(CharType) == 1 || token->stringIs8Bit)
+                                        jsonCache.addTransition(originalStructure, newStructure, token->string8());
+                                    else
+                                        jsonCache.addTransition(originalStructure, newStructure, token->string16());
+                                    jsonCache.addPrefixedName(originalStructure, newStructure, offset);
+                                }
+                                return existingProperty(newStructure, offset);
+                            } else if (newStructure->transitionPropertyName() != Identifiers::underscoreProtoAtom() && m_visitedUnderscoreProto.isEmpty())
+                                return existingProperty(newStructure, offset);
                         }
                         return Identifier::fromString(vm, ident);
                     }
@@ -1533,17 +2010,12 @@ JSValue LiteralParser<CharType, reviverMode>::parseRecursively(VM& vm, uint8_t* 
                 return makeIdentifier(vm, m_lexer.currentToken());
             }();
 
-            if (m_lexer.next() != TokColon) [[unlikely]] {
+            if (!m_lexer.consumeColon()) [[unlikely]] {
                 setErrorMessageForToken(TokColon);
                 return { };
             }
 
-            type = m_lexer.next();
-            JSValue value;
-            if (type == TokLBrace || type == TokLBracket)
-                value = parseRecursively<parserMode>(vm, stackLimit);
-            else
-                value = parsePrimitiveValue(vm);
+            JSValue value = parseValue(/* lookUpCachedStrings */ true);
             EXCEPTION_ASSERT((!!scope.exception() || !m_parseErrorMessage.isNull()) == !value);
             if (!value) [[unlikely]]
                 return { };
@@ -1555,42 +2027,19 @@ JSValue LiteralParser<CharType, reviverMode>::parseRecursively(VM& vm, uint8_t* 
                 if (object->structure() != originalStructure && std::holds_alternative<ExistingProperty>(property)) [[unlikely]]
                     property = Identifier::fromUid(vm, std::get<ExistingProperty>(property).structure->transitionPropertyName());
             } else {
-                // StrictJSON can skip this entirely! There is no replacer/reviver and __proto__ setters in
-                // a strict JSON value cannot run user code, so the parent object's structure is guaranteed not to have
-                // transitioned during the recursive parse of `value`.
+                // A strict JSON value cannot run user code, so parsing it cannot have changed the parent's Structure.
                 ASSERT(object->structure() == originalStructure);
             }
 
-            // When creating JSON object in this fast path, we know the following.
-            //   1. The object is definitely JSFinalObject.
-            //   2. The object rarely has duplicate properties.
-            //   3. Many same-shaped objects would be created from JSON. Thus very likely, there is already an existing Structure.
-            // Let's make the above case super fast, and fallback to the normal implementation when it is not true.
             if (std::holds_alternative<ExistingProperty>(property)) {
                 auto& [newStructure, offset] = std::get<ExistingProperty>(property);
-
-                Butterfly* newButterfly = object->butterfly();
-                // Both capacities are zero while the properties still fit in inline storage, which
-                // is the common case, and reading them means touching two Structures.
-                if (offset >= firstOutOfLineOffset && originalStructure->outOfLineCapacity() != newStructure->outOfLineCapacity()) [[unlikely]] {
-                    ASSERT(newStructure != originalStructure);
-                    newButterfly = object->allocateMoreOutOfLineStorage(vm, originalStructure->outOfLineCapacity(), newStructure->outOfLineCapacity());
-                    object->nukeStructureAndSetButterfly(vm, originalStructure->id(), newButterfly);
-                }
-
-                validateOffset(offset);
-                ASSERT(newStructure->isValidOffset(offset));
-
-                // This assertion verifies that the concurrent GC won't read garbage if the concurrentGC
-                // is running at the same time we put without transitioning.
-                ASSERT(!object->getDirect(offset) || !JSValue::encode(object->getDirect(offset)));
-                object->putDirectOffset(vm, offset, value);
-                object->setStructure(vm, newStructure);
-                ASSERT(!newStructure->mayBePrototype()); // There is no way to make it prototype object.
+                ASSERT(newStructure != originalStructure);
+                putWithTransition(StructureID::encode(originalStructure), StructureID::encode(newStructure), offset, value);
+                structure = newStructure;
             } else {
                 ASSERT(std::holds_alternative<Identifier>(property));
                 auto& ident = std::get<Identifier>(property);
-                if (parserMode != StrictJSON && ident == vm.propertyNames->underscoreProto) [[unlikely]] {
+                if (parserMode != StrictJSON && ident == Identifiers::underscoreProtoAtom()) [[unlikely]] {
                     if (!m_visitedUnderscoreProto.add(object).isNewEntry) [[unlikely]] {
                         m_parseErrorMessage = "Attempted to redefine __proto__ property"_s;
                         return { };
@@ -1603,38 +2052,81 @@ JSValue LiteralParser<CharType, reviverMode>::parseRecursively(VM& vm, uint8_t* 
                     RETURN_IF_EXCEPTION(scope, { });
                 } else
                     object->putDirect(vm, ident, value);
+                structure = object->structure();
+                if constexpr (parserMode == StrictJSON)
+                    structureNameIndex = JSONCache::nameIndex(StructureID::encode(structure));
             }
 
-            type = m_lexer.currentToken()->type;
-            if (type == TokComma) {
-                type = m_lexer.next();
-                bool isPropertyKey = type == TokString;
-                if constexpr (parserMode != StrictJSON)
-                    isPropertyKey |= type == TokIdentifier;
-                if (!isPropertyKey) [[unlikely]] {
-                    m_parseErrorMessage = "Property name must be a string literal"_s;
-                    return { };
-                }
+            TokenType separator = m_lexer.currentToken()->type;
+            if (separator == TokComma) {
+                afterComma = true;
                 continue;
             }
+            return finishObject(separator);
+        }
+    };
 
-            if (type != TokRBrace) [[unlikely]] {
-                setErrorMessageForToken(TokRBrace);
+    bool isArray = type == TokLBracket;
+    ASSERT(isArray || type == TokLBrace);
+    unsigned stackBase = 0;
+    if (isArray) {
+        type = m_lexer.next();
+        if (type == TokRBracket) {
+            m_lexer.nextAfterValue();
+            RELEASE_AND_RETURN(scope, constructEmptyArray(m_globalObject, nullptr));
+        }
+        // Elements are collected first so that the array is allocated once at its final length and
+        // indexing type, rather than growing a butterfly once per element.
+        stackBase = m_elementStack.size();
+    }
+
+    while (true) {
+        JSValue value;
+        if (type == TokLBrace)
+            value = parseObject();
+        else if (type == TokLBracket)
+            value = parseRecursively<parserMode>(vm, stackLimit);
+        else
+            value = parsePrimitiveValue(vm);
+        if (!isArray)
+            return value;
+        EXCEPTION_ASSERT((!!scope.exception() || !m_parseErrorMessage.isNull()) == !value);
+        if (!value) [[unlikely]] {
+            m_elementStack.shrink(stackBase);
+            return { };
+        }
+        m_elementStack.append(value);
+        if (m_elementStack.hasOverflowed()) [[unlikely]] {
+            m_elementStack.shrink(stackBase);
+            throwOutOfMemoryError(m_globalObject, scope);
+            return { };
+        }
+
+        type = m_lexer.currentToken()->type;
+        if (type == TokComma) {
+            type = m_lexer.nextValueStart();
+            if (type == TokRBracket) [[unlikely]] {
+                m_parseErrorMessage = "Unexpected comma at the end of array expression"_s;
+                m_elementStack.shrink(stackBase);
                 return { };
             }
-
-            m_lexer.next();
-            return object;
+            continue;
         }
+
+        if (type != TokRBracket) [[unlikely]] {
+            setErrorMessageForToken(TokRBracket);
+            m_elementStack.shrink(stackBase);
+            return { };
+        }
+
+        m_lexer.nextAfterValue();
+        break;
     }
 
-    if (type != TokRBrace) [[unlikely]] {
-        setErrorMessageForToken(TokRBrace);
-        return { };
-    }
-
-    m_lexer.next();
-    return object;
+    JSArray* array = materializeArray(vm, stackBase);
+    m_elementStack.shrink(stackBase);
+    RETURN_IF_EXCEPTION(scope, { });
+    return array;
 }
 
 constexpr unsigned maximumRangesStackRecursion = 4500;
@@ -1767,7 +2259,7 @@ JSValue LiteralParser<CharType, reviverMode>::parse(VM& vm, ParserState initialS
                     if (!primitive) [[unlikely]]
                         return { };
 
-                    if (m_mode != StrictJSON && ident == vm.propertyNames->underscoreProto) [[unlikely]] {
+                    if (m_mode != StrictJSON && ident == Identifiers::underscoreProtoAtom()) [[unlikely]] {
                         ASSERT(!sourceRanges);
                         if (!m_visitedUnderscoreProto.add(object).isNewEntry) [[unlikely]] {
                             m_parseErrorMessage = "Attempted to redefine __proto__ property"_s;
@@ -1862,7 +2354,7 @@ JSValue LiteralParser<CharType, reviverMode>::parse(VM& vm, ParserState initialS
         {
             JSObject* object = asObject(m_objectStack.last());
             Identifier ident = m_identifierStack.takeLast();
-            if (m_mode != StrictJSON && ident == vm.propertyNames->underscoreProto) [[unlikely]] {
+            if (m_mode != StrictJSON && ident == Identifiers::underscoreProtoAtom()) [[unlikely]] {
                 ASSERT(!sourceRanges);
                 if (!m_visitedUnderscoreProto.add(object).isNewEntry) [[unlikely]] {
                     m_parseErrorMessage = "Attempted to redefine __proto__ property"_s;

@@ -26,23 +26,37 @@
 #pragma once
 
 #include <WebCore/DisplayList.h>
+#include <WebCore/Element.h>
+#include <WebCore/FloatSize.h>
+#include <wtf/Ref.h>
 
 namespace WebCore {
 
 class Element;
 
+struct CanvasElementSnapshot {
+    Ref<const DisplayList::DisplayList> displayList;
+    FloatSize size;
+};
+
 class CanvasElementImage : public RefCounted<CanvasElementImage> {
 public:
-    static Ref<CanvasElementImage> create(Ref<const DisplayList::DisplayList>&&);
+    NODELETE static Ref<CanvasElementImage> create(CanvasElementSnapshot&&, Ref<Element>&&);
 
-    double width() const;
-    double height() const;
-    void close();
+    double width() const { return size().width(); }
+    double height() const { return size().height(); }
+    NODELETE void close();
+
+    const CanvasElementSnapshot& snapshot() const LIFETIME_BOUND { return m_snapshot; }
+    const DisplayList::DisplayList& displayList() const LIFETIME_BOUND { return m_snapshot.displayList; }
+    FloatSize size() const { return m_snapshot.size; }
+    Element& element() const { return m_element; }
 
 private:
-    CanvasElementImage(Ref<const DisplayList::DisplayList>&&);
+    CanvasElementImage(CanvasElementSnapshot&&, Ref<Element>&&);
 
-    Ref<const DisplayList::DisplayList> m_displayList;
+    CanvasElementSnapshot m_snapshot;
+    Ref<Element> m_element;
 };
 
 using CanvasElementImageSource = Variant<Ref<Element>, Ref<CanvasElementImage>>;

@@ -32,10 +32,12 @@
 #include <WebCore/HTTPHeaderMap.h>
 #include <WebCore/IntRect.h>
 #include <WebCore/ResourceLoadPriority.h>
+#include <WebCore/ThirdPartyCookieBlockingMode.h>
 #include <optional>
 #include <wtf/EnumTraits.h>
 #include <wtf/Platform.h>
 #include <wtf/TZoneMalloc.h>
+#include <wtf/TypeCasts.h>
 #include <wtf/URL.h>
 #include <wtf/WallTime.h>
 
@@ -73,7 +75,7 @@ public:
     struct RequestData {
         RequestData() { }
 
-        RequestData(URL&& url, URL&& firstPartyForCookies, double timeoutInterval, String&& httpMethod, HTTPHeaderMap&& httpHeaderFields, Vector<String>&& responseContentDispositionEncodingFallbackArray, ResourceRequestCachePolicy cachePolicy, SameSiteDisposition sameSiteDisposition, ResourceLoadPriority priority, ResourceRequestRequester requester, bool allowCookies, bool isTopSite, bool isAppInitiated = true, bool privacyProxyFailClosedForUnreachableNonMainHosts = false, bool useAdvancedPrivacyProtections = false, bool didFilterLinkDecoration = false, bool isPrivateTokenUsageByThirdPartyAllowed = false, bool wasSchemeOptimisticallyUpgraded = false, IPAddressSpace targetAddressSpace = IPAddressSpace::Public)
+        RequestData(URL&& url, URL&& firstPartyForCookies, double timeoutInterval, String&& httpMethod, HTTPHeaderMap&& httpHeaderFields, Vector<String>&& responseContentDispositionEncodingFallbackArray, ResourceRequestCachePolicy cachePolicy, SameSiteDisposition sameSiteDisposition, ResourceLoadPriority internalPriority, ResourceRequestRequester requester, bool allowCookies, bool isTopSite, bool isAppInitiated = true, bool privacyProxyFailClosedForUnreachableNonMainHosts = false, bool useAdvancedPrivacyProtections = false, bool didFilterLinkDecoration = false, bool isPrivateTokenUsageByThirdPartyAllowed = false, bool wasSchemeOptimisticallyUpgraded = false, IPAddressSpace targetAddressSpace = IPAddressSpace::Public, ThirdPartyCookieBlockingDecision latchedThirdPartyCookieBlockingDecision = ThirdPartyCookieBlockingDecision::None)
             : m_url(WTF::move(url))
             , m_firstPartyForCookies(WTF::move(firstPartyForCookies))
             , m_timeoutInterval(timeoutInterval)
@@ -82,7 +84,7 @@ public:
             , m_responseContentDispositionEncodingFallbackArray(WTF::move(responseContentDispositionEncodingFallbackArray))
             , m_cachePolicy(cachePolicy)
             , m_sameSiteDisposition(sameSiteDisposition)
-            , m_priority(priority)
+            , m_internalPriority(internalPriority)
             , m_requester(requester)
             , m_isTopSite(isTopSite)
             , m_allowCookies(allowCookies)
@@ -93,6 +95,7 @@ public:
             , m_isPrivateTokenUsageByThirdPartyAllowed(isPrivateTokenUsageByThirdPartyAllowed)
             , m_wasSchemeOptimisticallyUpgraded(wasSchemeOptimisticallyUpgraded)
             , m_targetAddressSpace(targetAddressSpace)
+            , m_latchedThirdPartyCookieBlockingDecision(latchedThirdPartyCookieBlockingDecision)
         {
         }
 
@@ -110,7 +113,7 @@ public:
         Vector<String> m_responseContentDispositionEncodingFallbackArray;
         ResourceRequestCachePolicy m_cachePolicy { ResourceRequestCachePolicy::UseProtocolCachePolicy };
         SameSiteDisposition m_sameSiteDisposition { SameSiteDisposition::Unspecified };
-        ResourceLoadPriority m_priority { ResourceLoadPriority::Low };
+        ResourceLoadPriority m_internalPriority { ResourceLoadPriority::Low };
         ResourceRequestRequester m_requester { ResourceRequestRequester::Unspecified };
         bool m_isTopSite : 1 { false };
         bool m_allowCookies : 1 { false };
@@ -121,6 +124,7 @@ public:
         bool m_isPrivateTokenUsageByThirdPartyAllowed : 1 { false };
         bool m_wasSchemeOptimisticallyUpgraded : 1 { false };
         IPAddressSpace m_targetAddressSpace { IPAddressSpace::Public };
+        ThirdPartyCookieBlockingDecision m_latchedThirdPartyCookieBlockingDecision { ThirdPartyCookieBlockingDecision::None };
     };
 
     ResourceRequestBase(RequestData&& requestData)
@@ -187,7 +191,7 @@ public:
     WEBCORE_EXPORT void addHTTPHeaderField(const String& name, const String& value);
     WEBCORE_EXPORT void addHTTPHeaderFieldIfNotPresent(HTTPHeaderName, const String&);
     void removeHTTPHeaderField(const String& name);
-    void removeHTTPHeaderField(HTTPHeaderName);
+    WEBCORE_EXPORT void removeHTTPHeaderField(HTTPHeaderName);
 
     WEBCORE_EXPORT bool hasHTTPHeaderField(HTTPHeaderName) const;
 
@@ -236,8 +240,9 @@ public:
     WEBCORE_EXPORT bool allowCookies() const;
     WEBCORE_EXPORT void setAllowCookies(bool);
 
-    WEBCORE_EXPORT ResourceLoadPriority priority() const;
-    WEBCORE_EXPORT void setPriority(ResourceLoadPriority);
+    // https://fetch.spec.whatwg.org/#request-internal-priority
+    WEBCORE_EXPORT ResourceLoadPriority internalPriority() const;
+    WEBCORE_EXPORT void setInternalPriority(ResourceLoadPriority);
 
     WEBCORE_EXPORT String cachePartition() const;
     bool shouldBlockThirdPartyStorage() const { return m_shouldBlockThirdPartyStorage; }
@@ -273,8 +278,8 @@ public:
     void upgradeInsecureRequest();
     void upgradeInsecureRequestIfNeeded(ShouldUpgradeLocalhostAndIPAddress, const std::optional<uint16_t>&);
 
-    WEBCORE_EXPORT static double NODELETE defaultTimeoutInterval(); // May return 0 when using platform default.
-    WEBCORE_EXPORT static void NODELETE setDefaultTimeoutInterval(double);
+    NODELETE WEBCORE_EXPORT static double defaultTimeoutInterval(); // May return 0 when using platform default.
+    NODELETE WEBCORE_EXPORT static void setDefaultTimeoutInterval(double);
 
     WEBCORE_EXPORT static bool equal(const ResourceRequest&, const ResourceRequest&);
 
@@ -288,13 +293,16 @@ public:
     WEBCORE_EXPORT void setUseAdvancedPrivacyProtections(bool);
 
     bool didFilterLinkDecoration() const { return m_requestData.m_didFilterLinkDecoration; }
-    WEBCORE_EXPORT void NODELETE setDidFilterLinkDecoration(bool);
+    NODELETE WEBCORE_EXPORT void setDidFilterLinkDecoration(bool);
 
     bool isPrivateTokenUsageByThirdPartyAllowed() const { return m_requestData.m_isPrivateTokenUsageByThirdPartyAllowed; }
-    void NODELETE setIsPrivateTokenUsageByThirdPartyAllowed(bool);
+    NODELETE void setIsPrivateTokenUsageByThirdPartyAllowed(bool);
 
     bool wasSchemeOptimisticallyUpgraded() const { return m_requestData.m_wasSchemeOptimisticallyUpgraded; }
-    void NODELETE setWasSchemeOptimisticallyUpgraded(bool);
+    NODELETE void setWasSchemeOptimisticallyUpgraded(bool);
+
+    ThirdPartyCookieBlockingDecision latchedThirdPartyCookieBlockingDecision() const { return m_requestData.m_latchedThirdPartyCookieBlockingDecision; }
+    NODELETE WEBCORE_EXPORT void setLatchedThirdPartyCookieBlockingDecision(ThirdPartyCookieBlockingDecision);
 
 protected:
     // Used when ResourceRequest is initialized from a platform representation of the request
@@ -337,7 +345,7 @@ protected:
     bool m_hiddenFromInspector : 1;
 
 private:
-    const ResourceRequest& NODELETE asResourceRequest() const;
+    NODELETE const ResourceRequest& asResourceRequest() const;
 
     WEBCORE_EXPORT static double s_defaultTimeoutInterval;
 };
@@ -392,3 +400,8 @@ template<> struct EnumTraitsForPersistence<WebCore::ResourceRequestRequester> {
 };
 
 } // namespace WTF
+
+SPECIALIZE_TYPE_TRAITS_BEGIN(WebCore::ResourceRequest)
+    // ResourceRequest is the only subclass of ResourceRequestBase.
+    static bool isType(const WebCore::ResourceRequestBase&) { return true; }
+SPECIALIZE_TYPE_TRAITS_END()

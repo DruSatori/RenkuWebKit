@@ -42,9 +42,7 @@
 #include <wtf/MathExtras.h>
 #include <wtf/StdLibExtras.h>
 
-namespace WebCore {
-namespace Style {
-namespace Calculation {
+namespace WebCore::Style::Calculation {
 
 struct ToCSSConversionOptions {
     CSSCalc::CanonicalDimension::Dimension canonicalDimension;
@@ -55,7 +53,7 @@ struct ToStyleConversionOptions {
     CSSCalc::EvaluationOptions evaluation;
 };
 
-static auto toCSS(const Random::Fixed&, const ToCSSConversionOptions&) -> CSSCalc::Random::Sharing;
+NODELETE static CSSCalc::Random::Sharing toCSS(const Random::Fixed&, const ToCSSConversionOptions&);
 static auto toCSS(const CSS::Keyword::None&, const ToCSSConversionOptions&) -> CSS::Keyword::None;
 static auto toCSS(const CalcMix::Item&, const ToCSSConversionOptions&) -> CSSCalc::CalcMix::Item;
 static auto toCSS(const Vector<CalcMix::Item>&, const ToCSSConversionOptions&) -> Vector<CSSCalc::CalcMix::Item>;
@@ -66,6 +64,7 @@ static auto toCSS(const Child&, const ToCSSConversionOptions&) -> CSSCalc::Child
 static auto toCSS(const Number&, const ToCSSConversionOptions&) -> CSSCalc::Child;
 static auto toCSS(const Percentage&, const ToCSSConversionOptions&) -> CSSCalc::Child;
 static auto toCSS(const Dimension&, const ToCSSConversionOptions&) -> CSSCalc::Child;
+static auto toCSS(const Size&, const ToCSSConversionOptions&) -> CSSCalc::Child;
 template<typename CalculationOp> auto toCSS(const IndirectNode<CalculationOp>&, const ToCSSConversionOptions&) -> CSSCalc::Child;
 
 static auto toStyle(const CSSCalc::Random::Sharing&, const ToStyleConversionOptions&) -> Random::Fixed;
@@ -88,7 +87,7 @@ static auto toStyle(const CSSCalc::IndirectNode<CSSCalc::AnchorSize>&, const ToS
 static auto toStyle(const CSSCalc::IndirectNode<CSSCalc::Deg2Rad>&, const ToStyleConversionOptions&) -> Child;
 template<typename Op> auto toStyle(const CSSCalc::IndirectNode<Op>&, const ToStyleConversionOptions&) -> Child;
 
-static CSSCalc::CanonicalDimension::Dimension NODELETE determineCanonicalDimension(CSS::Category category)
+NODELETE static CSSCalc::CanonicalDimension::Dimension determineCanonicalDimension(CSS::Category category)
 {
     switch (category) {
     case CSS::Category::LengthPercentage:
@@ -120,7 +119,7 @@ CSSCalc::Random::Sharing toCSS(const Random::Fixed& randomFixed, const ToCSSConv
     return CSSCalc::Random::SharingFixed { randomFixed.baseValue };
 }
 
-CSS::Keyword::None NODELETE toCSS(const CSS::Keyword::None& none, const ToCSSConversionOptions&)
+NODELETE CSS::Keyword::None toCSS(const CSS::Keyword::None& none, const ToCSSConversionOptions&)
 {
     return none;
 }
@@ -165,6 +164,11 @@ CSSCalc::Child toCSS(const Number& number, const ToCSSConversionOptions&)
 CSSCalc::Child toCSS(const Percentage& percentage, const ToCSSConversionOptions& options)
 {
     return CSSCalc::makeChild(CSSCalc::Percentage { .value = percentage.value, .hint = CSSCalc::Type::determinePercentHint(options.simplification.category) });
+}
+
+CSSCalc::Child toCSS(const Size&, const ToCSSConversionOptions&)
+{
+    return CSSCalc::makeChild(CSSCalc::Symbol { .id = CSSValueID::Size, .unit = CSSUnitType::Px });
 }
 
 CSSCalc::Child toCSS(const Dimension& root, const ToCSSConversionOptions& options)
@@ -219,7 +223,7 @@ std::optional<Child> toStyle(const std::optional<CSSCalc::Child>& optionalChild,
     return std::nullopt;
 }
 
-CSS::Keyword::None NODELETE toStyle(const CSS::Keyword::None& none, const ToStyleConversionOptions&)
+NODELETE CSS::Keyword::None toStyle(const CSS::Keyword::None& none, const ToStyleConversionOptions&)
 {
     return none;
 }
@@ -289,8 +293,13 @@ Child toStyle(const CSSCalc::NonCanonicalDimension&, const ToStyleConversionOpti
     return number(0);
 }
 
-Child toStyle(const CSSCalc::Symbol&, const ToStyleConversionOptions&)
+Child toStyle(const CSSCalc::Symbol& root, const ToStyleConversionOptions&)
 {
+    // `size` is the one symbol the Tree can hold, since it resolves at used value time rather than
+    // during conversion.
+    if (root.id == CSSValueID::Size)
+        return Size { };
+
     ASSERT_NOT_REACHED("Unevaluated symbols are not supported in the Tree");
     return number(0);
 }
@@ -382,6 +391,4 @@ Tree toStyle(const CSSCalc::Tree& tree, const ToStyleOptions& toStyleOptions)
     return Tree { toStyle(simplifiedTree.root, conversionOptions) };
 }
 
-} // namespace Calculation
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style::Calculation

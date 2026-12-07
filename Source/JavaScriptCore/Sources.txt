@@ -138,7 +138,6 @@ b3/B3EliminateCommonSubexpressions.cpp
 b3/B3EliminateDeadCode.cpp
 b3/B3EliminateWasmGCAllocations.cpp
 b3/B3EnsureLoopPreHeaders.cpp
-b3/B3EstimateStaticExecutionCounts.cpp
 b3/B3ExtractValue.cpp
 b3/B3FenceValue.cpp
 b3/B3FixSSA.cpp
@@ -171,6 +170,7 @@ b3/B3ReduceDoubleToFloat.cpp
 b3/B3ReduceStrength.cpp
 b3/B3SIMDValue.cpp
 b3/B3SlotBaseValue.cpp
+b3/B3SpecializeSelect.cpp
 b3/B3StackmapGenerationParams.cpp
 b3/B3StackmapSpecial.cpp
 b3/B3StackmapValue.cpp
@@ -518,6 +518,7 @@ heap/CellAttributes.cpp
 heap/CellContainer.cpp
 heap/CodeBlockSet.cpp
 heap/CollectionScope.cpp
+heap/Collector.cpp
 heap/CollectorPhase.cpp
 heap/CompleteSubspace.cpp
 heap/ConservativeRoots.cpp
@@ -538,7 +539,6 @@ heap/GigacageAlignedMemoryAllocator.cpp
 heap/Heap.cpp
 heap/HeapCell.cpp
 heap/HeapCellType.cpp
-heap/HeapHelperPool.cpp
 heap/HeapProfiler.cpp
 heap/HeapSnapshot.cpp
 heap/HeapSnapshotBuilder.cpp
@@ -645,7 +645,6 @@ jit/ExecutableAllocator.cpp
 jit/ExecutableMemoryHandle.cpp
 jit/GCAwareJITStubRoutine.cpp
 jit/GdbJIT.cpp
-jit/GPRInfo.cpp
 jit/ICStats.cpp
 jit/JIT.cpp
 jit/JITAddGenerator.cpp
@@ -679,7 +678,6 @@ jit/JITSubGenerator.cpp
 jit/JITThunks.cpp
 jit/JITToDFGDeferredCompilationCallback.cpp
 jit/JITWorklist.cpp
-jit/JITWorklistThread.cpp
 jit/PCToCodeOriginMap.cpp
 jit/PolymorphicCallStubRoutine.cpp
 jit/Reg.cpp
@@ -713,9 +711,10 @@ parser/Nodes.cpp
 parser/NodesAnalyzeModule.cpp
 parser/Parser.cpp @no-unify-when(bundle<=8) @cost:4
 parser/ParserArena.cpp
+parser/SourceCharacters.cpp
 parser/SourceProvider.cpp
 parser/SourceProviderCache.cpp
-parser/SourceTaintedOrigin.cpp
+parser/SourceTaintedness.cpp
 parser/UnlinkedSourceCode.cpp
 parser/VariableEnvironment.cpp
 
@@ -779,7 +778,6 @@ runtime/ClassInfo.cpp
 runtime/ClonedArguments.cpp
 runtime/CodeCache.cpp
 runtime/CodeSpecializationKind.cpp
-runtime/CommonIdentifiers.cpp
 runtime/CommonSlowPaths.cpp
 runtime/CompilationResult.cpp
 runtime/Completion.cpp
@@ -842,6 +840,7 @@ runtime/GetPutInfo.cpp
 runtime/GetterSetter.cpp
 runtime/GlobalExecutable.cpp
 runtime/HasOwnPropertyCache.cpp
+runtime/HelperThreadPool.cpp
 runtime/Identifier.cpp
 runtime/ImportMap.cpp
 runtime/IndexingType.cpp
@@ -862,7 +861,7 @@ runtime/IntlDisplayNamesPrototype.cpp
 runtime/IntlDurationFormat.cpp @no-unify // Confine U_HIDE_DRAFT_API's effect in this file.
 runtime/IntlDurationFormatConstructor.cpp
 runtime/IntlDurationFormatPrototype.cpp
-runtime/IntlListFormat.cpp @no-unify // Confine U_HIDE_DRAFT_API's effect in this file.
+runtime/IntlListFormat.cpp
 runtime/IntlListFormatConstructor.cpp
 runtime/IntlListFormatPrototype.cpp
 runtime/IntlLocale.cpp
@@ -946,6 +945,7 @@ runtime/JSModuleLoader.cpp
 runtime/JSModuleNamespaceObject.cpp
 runtime/JSModuleRecord.cpp
 runtime/JSNativeStdFunction.cpp
+runtime/JSONCache.cpp
 runtime/JSONObject.cpp
 runtime/JSObject.cpp
 runtime/JSOrderedHashTable.cpp
@@ -959,7 +959,6 @@ runtime/JSPromiseReaction.cpp
 runtime/JSPropertyNameEnumerator.cpp
 runtime/JSRawJSONObject.cpp
 runtime/JSRegExpStringIterator.cpp
-runtime/JSRemoteFunction.cpp
 runtime/JSRunLoopTimer.cpp
 runtime/JSScope.cpp
 runtime/JSSegmentedVariableObject.cpp
@@ -1037,11 +1036,7 @@ runtime/PropertySlot.cpp
 runtime/PropertyTable.cpp
 runtime/ProxyConstructor.cpp
 runtime/ProxyObject.cpp
-runtime/ProxyRevoke.cpp
 runtime/RandomizingFuzzerAgent.cpp
-runtime/ShadowRealmObject.cpp
-runtime/ShadowRealmConstructor.cpp
-runtime/ShadowRealmPrototype.cpp
 runtime/ReflectObject.cpp
 runtime/RegExp.cpp
 runtime/RegExpCache.cpp
@@ -1240,6 +1235,7 @@ wasm/js/WebAssemblyPromising.cpp
 wasm/js/JSWebAssemblyRuntimeError.cpp
 wasm/js/JSWebAssemblySuspendError.cpp
 wasm/js/JSWebAssemblyStruct.cpp
+wasm/js/JSWebAssemblySuspendingWrapper.cpp
 wasm/js/WebAssemblySuspending.cpp
 wasm/js/JSWebAssemblyTable.cpp
 wasm/js/JSWebAssemblyTag.cpp

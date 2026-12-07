@@ -52,13 +52,13 @@ struct CachedFunctionExecutableMetadata {
 };
 
 struct CachedFunctionExecutableOffsets {
-    static ptrdiff_t NODELETE codeBlockForCallOffset();
-    static ptrdiff_t NODELETE codeBlockForConstructOffset();
-    static ptrdiff_t NODELETE metadataOffset();
+    NODELETE static ptrdiff_t codeBlockForCallOffset();
+    NODELETE static ptrdiff_t codeBlockForConstructOffset();
+    NODELETE static ptrdiff_t metadataOffset();
 };
 
 struct CachedWriteBarrierOffsets {
-    static ptrdiff_t NODELETE ptrOffset();
+    NODELETE static ptrdiff_t ptrOffset();
 };
 
 struct CachedPtrOffsets {
@@ -85,7 +85,7 @@ public:
 
     ~Decoder();
 
-    VM& NODELETE vm() { return m_vm; }
+    NODELETE VM& vm() { return m_vm; }
     size_t size() const;
 
     ptrdiff_t offsetOf(const void*);
@@ -95,7 +95,7 @@ public:
     CompactTDZEnvironmentMap::Handle handleForTDZEnvironment(CompactTDZEnvironment*) const;
     void setHandleForTDZEnvironment(CompactTDZEnvironment*, const CompactTDZEnvironmentMap::Handle&);
     void addLeafExecutable(const UnlinkedFunctionExecutable*, ptrdiff_t);
-    RefPtr<SourceProvider> NODELETE provider() const;
+    NODELETE RefPtr<SourceProvider> provider() const;
 
     template<typename Functor>
     void addFinalizer(const Functor&);
@@ -105,10 +105,10 @@ private:
 
     VM& m_vm;
     const Ref<CachedBytecode> m_cachedBytecode;
-    UncheckedKeyHashMap<ptrdiff_t, void*> m_offsetToPtrMap;
+    HashMap<ptrdiff_t, void*> m_offsetToPtrMap;
     Vector<std::function<void()>> m_finalizers;
-    UncheckedKeyHashMap<CompactTDZEnvironment*, CompactTDZEnvironmentMap::Handle> m_environmentToHandleMap;
-    RefPtr<SourceProvider> m_provider;
+    HashMap<CompactTDZEnvironment*, CompactTDZEnvironmentMap::Handle> m_environmentToHandleMap;
+    const RefPtr<SourceProvider> m_provider;
 };
 
 JS_EXPORT_PRIVATE RefPtr<CachedBytecode> encodeCodeBlock(VM&, const SourceCodeKey&, const UnlinkedCodeBlock*);

@@ -50,7 +50,7 @@ public:
         return adoptRef(*new HitTestingTransformState(other));
     }
 
-    void translate(int x, int y);
+    NODELETE void translate(int x, int y);
     void applyTransform(const TransformationMatrix& transformFromContainer);
 
     FloatPoint mappedPoint() const;
@@ -59,7 +59,7 @@ public:
     LayoutRect boundsOfMappedArea() const;
     LayoutRect boundsOfMappedQuad() const;
 
-    void NODELETE flatten();
+    NODELETE void flatten();
 
     FloatPoint m_lastPlanarPoint;
     FloatQuad m_lastPlanarQuad;

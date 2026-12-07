@@ -27,8 +27,7 @@
 #include <WebCore/RenderStyleConstants.h>
 #include <WebCore/StylePrimitiveNumericTypes.h>
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 using namespace CSS::Literals;
 
@@ -116,7 +115,7 @@ struct ContainIntrinsicSize {
         RELEASE_ASSERT_NOT_REACHED();
     }
 
-    template<typename... F> decltype(auto) switchOn(F&&... f) const
+    template<typename... F> decltype(auto) switchOn(NOESCAPE F&&... f) const
     {
         auto visitor = WTF::makeVisitor(std::forward<F>(f)...);
 
@@ -155,11 +154,10 @@ template<> struct CSSValueConversion<ContainIntrinsicSize> { auto operator()(Bui
 // MARK: - Blending
 
 template<> struct Blending<ContainIntrinsicSize> {
-    bool NODELETE canBlend(const ContainIntrinsicSize&, const ContainIntrinsicSize&);
-    auto blend(const ContainIntrinsicSize&, const ContainIntrinsicSize&, const BlendingContext&) -> ContainIntrinsicSize;
+    NODELETE bool canBlend(const ContainIntrinsicSize&, const ContainIntrinsicSize&);
+    NODELETE ContainIntrinsicSize blend(const ContainIntrinsicSize&, const ContainIntrinsicSize&, const BlendingContext&);
 };
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style
 
 DEFINE_VARIANT_LIKE_CONFORMANCE(WebCore::Style::ContainIntrinsicSize);

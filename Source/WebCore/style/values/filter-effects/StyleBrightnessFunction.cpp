@@ -36,12 +36,11 @@
 #include "StylePrimitiveNumericTypes+Conversions.h"
 #include "StylePrimitiveNumericTypes+Evaluation.h"
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 Brightness Brightness::passthroughForInterpolation()
 {
-    return { .value = CSSFilterFunctionDescriptor<CSSValueBrightness>::initialValueForInterpolation };
+    return { .value = CSSFilterFunctionDescriptor<CSSValueID::Brightness>::initialValueForInterpolation };
 }
 
 bool Brightness::transformColor(SRGBA<float>& color) const
@@ -71,7 +70,7 @@ auto ToStyle<CSS::Brightness>::operator()(const CSS::Brightness& value, const Bu
             }
         ) };
     }
-    return { .value = CSSFilterFunctionDescriptor<CSSValueBrightness>::defaultValue };
+    return { .value = CSSFilterFunctionDescriptor<CSSValueID::Brightness>::defaultValue };
 }
 
 // MARK: - Blending
@@ -81,7 +80,7 @@ auto Blending<Brightness>::blend(const Brightness& from, const Brightness& to, c
     // Accumulate needs to be special cased for filter functions with "initial values
     // for interpolation of 1" to use the formula "Vresult = Va + Vb - 1".
     // https://drafts.csswg.org/filter-effects/#accumulation
-    static_assert(CSSFilterFunctionDescriptor<CSSValueBrightness>::initialValueForInterpolation == 1_css_number);
+    static_assert(CSSFilterFunctionDescriptor<CSSValueID::Brightness>::initialValueForInterpolation == 1_css_number);
 
     if (context.compositeOperation == CompositeOperation::Accumulate) {
         return { Brightness::Parameter {
@@ -109,5 +108,4 @@ auto ToPlatform<Brightness>::operator()(const Brightness& value) -> Ref<FilterOp
     return BasicComponentTransferFilterOperation::create(Style::evaluate<double>(value), filterFunctionOperationType<BrightnessFunction::name>());
 }
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

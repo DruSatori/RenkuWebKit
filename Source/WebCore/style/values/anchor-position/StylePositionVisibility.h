@@ -26,12 +26,13 @@
 
 #include <WebCore/StyleValueTypes.h>
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
-// <'position-visibility'> = always | [ anchors-valid || anchors-visible || no-overflow ]
+// <'position-visibility'> = always | [ anchor-valid || anchor-visible || no-overflow ]
 // https://drafts.csswg.org/css-anchor-position-1/#propdef-position-visibility
-
+// Plural keywords (anchors-valid, anchors-visible) were renamed to singular, but
+// keeping them for compatibility reason. Anchor positioning code treats the plural
+// and singular keywords as the same.
 enum class PositionVisibilityValue : uint8_t {
     AnchorsValid,
     AnchorValid,
@@ -47,7 +48,6 @@ struct PositionVisibility : EnumSetOrKeywordBase<PositionVisibility, PositionVis
     constexpr bool isAlways() const { return isKeyword(); }
 };
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style
 
 DEFINE_VARIANT_LIKE_CONFORMANCE(WebCore::Style::PositionVisibility)

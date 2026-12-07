@@ -48,10 +48,16 @@
 namespace WebCore {
 
 static std::atomic<unsigned> workerThreadCounter { 0 };
+static WorkerThread::GlobalScopeCreatedCallback* globalScopeCreatedCallbackForTesting;
 
 unsigned WorkerThread::workerThreadCount()
 {
     return workerThreadCounter;
+}
+
+void WorkerThread::setGlobalScopeCreatedCallbackForTesting(GlobalScopeCreatedCallback* callback)
+{
+    globalScopeCreatedCallbackForTesting = callback;
 }
 
 WorkerParameters WorkerParameters::isolatedCopy() const
@@ -61,7 +67,9 @@ WorkerParameters WorkerParameters::isolatedCopy() const
         ownerURL.isolatedCopy(),
         name.isolatedCopy(),
         inspectorIdentifier.isolatedCopy(),
+        inspectorBootstrapScript.isolatedCopy(),
         userAgent.isolatedCopy(),
+        navigatorPlatform.isolatedCopy(),
         isOnline,
         contentSecurityPolicyResponseHeaders.isolatedCopy(),
         shouldBypassMainWorldContentSecurityPolicy,
@@ -77,7 +85,12 @@ WorkerParameters WorkerParameters::isolatedCopy() const
         clientIdentifier,
         advancedPrivacyProtections,
         noiseInjectionHashSalt,
-        agentClusterID.isolatedCopy()
+        agentClusterID.isolatedCopy(),
+        networkLoadPolicy.isolatedCopy(),
+        isSecureContext,
+        hasUnpartitionedStorageAccess,
+        canBeCrossOriginIsolated,
+        documentIsolationPolicy.isolatedCopy()
     };
 }
 
@@ -134,9 +147,11 @@ Ref<Thread> WorkerThread::createThread()
         return Thread::currentSingleton();
     }
 
-    // WorkerOrWorkletThread::workerOrWorkletThread destroys the worker and expects a single reference to this.
-    SUPPRESS_UNCOUNTED_LAMBDA_CAPTURE return Thread::create(threadName(), [this] {
-        workerOrWorkletThread();
+    return Thread::create(threadName(), [protectedThis = Ref { *this }] mutable {
+        protectedThis->workerOrWorkletThread();
+
+        // Release this reference on the main thread, where the worker is destroyed.
+        callOnMainThread([protectedThis = WTF::move(protectedThis)] { });
     }, ThreadType::JavaScript);
 }
 
@@ -159,13 +174,21 @@ void WorkerThread::evaluateScriptIfNecessary(String& exceptionMessage)
 
     Ref globalScope = *this->globalScope();
 
+    // A worker that was stopped before its global scope was created does not evaluate its script, and
+    // nothing clears its script. A callback that created the global object would keep the global scope alive.
+    if (globalScopeCreatedCallbackForTesting && !protect(globalScope->script())->isExecutionForbidden())
+        globalScopeCreatedCallbackForTesting(globalScope);
+
+    if (!m_startupData->params.inspectorBootstrapScript.isEmpty())
+        protect(globalScope->script())->evaluateInspectorBootstrapScript(m_startupData->params.inspectorBootstrapScript);
+
     WeakPtr<ScriptBufferSourceProvider> sourceProvider;
     if (m_startupData->params.workerType == WorkerType::Classic) {
         ScriptSourceCode sourceCode(m_startupData->sourceCode, URL(m_startupData->params.scriptURL));
         sourceProvider = downcast<ScriptBufferSourceProvider>(sourceCode.provider());
 
         NakedPtr<JSC::Exception> uncaughtException;
-        auto parseResult = globalScope->script()->evaluate(sourceCode, uncaughtException, &exceptionMessage);
+        auto parseResult = protect(globalScope->script())->evaluate(sourceCode, uncaughtException, &exceptionMessage);
         if (uncaughtException && !globalScope->vm().isTerminationException(uncaughtException)) {
             // Per the spec, if the script has a parse error, fire a simple Event at
             // the Worker object rather than an ErrorEvent.
@@ -173,7 +196,7 @@ void WorkerThread::evaluateScriptIfNecessary(String& exceptionMessage)
                 globalScope->reportErrorToWorkerObject(exceptionMessage);
             else {
                 JSC::JSLockHolder lock(globalScope->vm());
-                reportException(globalScope->script()->globalScopeWrapper(), uncaughtException);
+                reportException(protect(globalScope->script())->globalScopeWrapper(), uncaughtException);
             }
         }
         finishedEvaluatingScript();
@@ -182,7 +205,7 @@ void WorkerThread::evaluateScriptIfNecessary(String& exceptionMessage)
         auto scriptFetcher = WorkerScriptFetcher::create(WTF::move(parameters), globalScope->credentials(), globalScope->destination(), globalScope->referrerPolicy());
         ScriptSourceCode sourceCode(m_startupData->sourceCode, URL(m_startupData->params.scriptURL), { }, { }, JSC::SourceProviderSourceType::Module, scriptFetcher.copyRef());
         sourceProvider = downcast<ScriptBufferSourceProvider>(sourceCode.provider());
-        bool success = globalScope->script()->loadModuleSynchronously(scriptFetcher.get(), sourceCode);
+        bool success = protect(globalScope->script())->loadModuleSynchronously(scriptFetcher.get(), sourceCode);
         if (success) {
             if (auto error = scriptFetcher->error()) {
                 if (std::optional<LoadableScript::ConsoleMessage> message = error->consoleMessage)
@@ -191,7 +214,7 @@ void WorkerThread::evaluateScriptIfNecessary(String& exceptionMessage)
                     exceptionMessage = "Importing a module script failed."_s;
                 globalScope->reportErrorToWorkerObject(exceptionMessage);
             } else if (!scriptFetcher->wasCanceled()) {
-                globalScope->script()->linkAndEvaluateModule(scriptFetcher.get(), sourceCode, &exceptionMessage);
+                protect(globalScope->script())->linkAndEvaluateModule(scriptFetcher.get(), sourceCode, &exceptionMessage);
                 finishedEvaluatingScript();
             }
         }
@@ -207,7 +230,7 @@ void WorkerThread::evaluateScriptIfNecessary(String& exceptionMessage)
 
 WorkerGlobalScope* WorkerThread::globalScope()
 {
-    ASSERT(!thread() || thread() == &Thread::currentSingleton());
+    RELEASE_ASSERT(!thread() || thread() == &Thread::currentSingleton());
     return downcast<WorkerGlobalScope>(WorkerOrWorkletThread::globalScope());
 }
 

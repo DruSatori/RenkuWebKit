@@ -31,9 +31,11 @@
 #include "APIPageHandle.h"
 #include "APIUIClient.h"
 #include "AuthenticatorManager.h"
+#include "AuxiliaryProcessMessages.h"
 #include "DownloadProxyMap.h"
 #include "DrawingAreaProxy.h"
 #include "GPUProcessConnectionParameters.h"
+#include "GPUProcessProxy.h"
 #include "GoToBackForwardItemParameters.h"
 #include "JavaScriptEvaluationResult.h"
 #include "LoadParameters.h"
@@ -60,6 +62,7 @@
 #include "TextChecker.h"
 #include "TextCheckerState.h"
 #include "UserData.h"
+#include "ValidationProcedures.h"
 #include "WebAutomationSession.h"
 #include "WebBackForwardCache.h"
 #include "WebBackForwardListFrameItem.h"
@@ -89,6 +92,7 @@
 #include "WebUserContentControllerProxy.h"
 #include "WebsiteData.h"
 #include "WebsiteDataFetchOption.h"
+#include <WebCore/AXObjectTypes.h>
 #include <WebCore/AudioSession.h>
 #include <WebCore/CryptoKey.h>
 #include <WebCore/DiagnosticLoggingClient.h>
@@ -104,6 +108,7 @@
 #include <WebCore/SerializedCryptoKeyWrap.h>
 #include <WebCore/SerializedScriptValue.h>
 #include <WebCore/SharedMemory.h>
+#include <WebCore/StorageUtilities.h>
 #include <WebCore/SuddenTermination.h>
 #include <WebCore/WrappedCryptoKey.h>
 #include <algorithm>
@@ -111,6 +116,8 @@
 #include <pal/system/Sound.h>
 #include <ranges>
 #include <stdio.h>
+#include <wtf/Borrow.h>
+#include <wtf/FileSystem.h>
 #include <wtf/NeverDestroyed.h>
 #include <wtf/ProcessPrivilege.h>
 #include <wtf/RunLoop.h>
@@ -136,6 +143,15 @@
 
 #if ENABLE(GPU_PROCESS)
 #include "APIPageConfiguration.h"
+#endif
+
+#if ENABLE(OFFSCREEN_CANVAS) && ENABLE(GPU_PROCESS)
+#include "GPUProcessMessages.h"
+#include "GPUProcessProxy.h"
+#if PLATFORM(COCOA)
+#include "RemoteLayerBackingStore.h"
+#include "RemoteLayerTreeDrawingAreaProxy.h"
+#endif
 #endif
 
 #if ENABLE(MEDIA_STREAM)
@@ -166,6 +182,9 @@
 #define MESSAGE_CHECK(assertion) MESSAGE_CHECK_BASE(assertion, connection())
 #define MESSAGE_CHECK_URL(url) MESSAGE_CHECK_BASE(checkURLReceivedFromWebProcess(url), connection())
 #define MESSAGE_CHECK_COMPLETION(assertion, completion) MESSAGE_CHECK_COMPLETION_BASE(assertion, connection(), completion)
+
+#define EXTRACT_WITH_MESSAGE_CHECK(name, untrusted, ...) \
+    EXTRACT_WITH_MESSAGE_CHECK_BASE(connection(), name, untrusted, (void)0, __VA_ARGS__)
 
 #define WEBPROCESSPROXY_RELEASE_LOG(channel, fmt, ...) RELEASE_LOG(channel, "%p - [PID=%i] WebProcessProxy::" fmt, static_cast<const void*>(this), processID(), ##__VA_ARGS__)
 #define WEBPROCESSPROXY_RELEASE_LOG_WITH_THIS(channel, thisPtr, fmt, ...) RELEASE_LOG(channel, "%p - [PID=%i] WebProcessProxy::" fmt, static_cast<const void*>(WTF::getPtr(thisPtr)), thisPtr->processID(), ##__VA_ARGS__)
@@ -235,7 +254,7 @@ void WebProcessProxy::didStopRunningProcess()
     --s_runningProcessCount;
 }
 
-static bool isMainThreadOrCheckDisabled()
+NODELETE static bool isMainThreadOrCheckDisabled()
 {
     if (RunLoop::isMain()) [[likely]]
         return true;
@@ -252,9 +271,18 @@ static bool isMainThreadOrCheckDisabled()
 
 WebProcessProxy::WebProcessProxyMap& WebProcessProxy::allProcessMap()
 {
-    ASSERT(isMainThreadOrCheckDisabled());
+    RELEASE_ASSERT(isMainThreadOrCheckDisabled());
     static NeverDestroyed<WebProcessProxy::WebProcessProxyMap> map;
     return map;
+}
+
+// The accessibility mode every web content process should be in. When one web content process changes mode,
+// it reports to us (the UI process). Then, if needed, the mode is updated and broadcast to other web content processes.
+static WebCore::AccessibilityMode& webContentAccessibilityModeStorage()
+{
+    ASSERT(isMainRunLoop());
+    static WebCore::AccessibilityMode mode { };
+    return mode;
 }
 
 Vector<Ref<WebProcessProxy>> WebProcessProxy::allProcesses()
@@ -278,7 +306,7 @@ Ref<WebProcessProxy> WebProcessProxy::fromConnection(const IPC::Connection& conn
 
 auto WebProcessProxy::globalPageMap() -> WebPageProxyMap&
 {
-    ASSERT(isMainThreadOrCheckDisabled());
+    RELEASE_ASSERT(isMainThreadOrCheckDisabled());
     static NeverDestroyed<WebPageProxyMap> pageMap;
     return pageMap;
 }
@@ -338,6 +366,56 @@ unsigned WebProcessProxy::remotePageCount() const
     return m_remotePages.computeSize();
 }
 
+void WebProcessProxy::accessibilityModeDidChange(WebCore::AccessibilityMode mode)
+{
+    // A web process reporting the mode it just transitioned to. It must not be echoed back. That process
+    // already has the mode, and the echo would arrive asynchronously, potentially after the process
+    // deliberately turned accessibility back off (which Internals::resetToConsistentState does between
+    // layout tests).
+    setAccessibilityModeForWebContent(mode, /* processToSkip */ this);
+}
+
+WebCore::AccessibilityMode WebProcessProxy::accessibilityModeForWebContent()
+{
+    ASSERT(isMainRunLoop());
+    return webContentAccessibilityModeStorage();
+}
+
+void WebProcessProxy::setAccessibilityModeForWebContent(WebCore::AccessibilityMode mode, const WebProcessProxy* processToSkip)
+{
+    ASSERT(isMainRunLoop());
+
+    // This only allows the mode to increase. resetAccessibilityModeForTesting is the only way it decreases, and it does
+    // so through direct assignment rather than through here.
+    if (WebCore::accessibilityModeRank(mode) <= WebCore::accessibilityModeRank(webContentAccessibilityModeStorage()))
+        return;
+
+    webContentAccessibilityModeStorage() = mode;
+
+    // All web content processes should now be notified of the mode change.
+    for (Ref process : allProcesses()) {
+        if (process.ptr() == processToSkip)
+            continue;
+        process->send(Messages::WebProcess::SetAccessibilityMode(mode), 0);
+    }
+
+#if ENABLE(ACCESSIBILITY_LOCAL_FRAME)
+    // Frame geometry is per-page and is only computed while accessibility is on, so every page needs a
+    // fresh one now that it is.
+    for (Ref page : globalPages())
+        page->scheduleAccessibilityFrameGeometryUpdate();
+#endif
+}
+
+void WebProcessProxy::resetAccessibilityModeForTesting()
+{
+    ASSERT(isMainRunLoop());
+    // Assigned directly rather than going through setAccessibilityModeForWebContent, which only ever
+    // raises the mode. Tests share one UI process, so a test that turns accessibility on has to be able
+    // to put this back or it would change the behavior of every test that follows it.
+    webContentAccessibilityModeStorage() = WebCore::AccessibilityMode::Off;
+}
+
 void WebProcessProxy::forWebPagesWithOrigin(PAL::SessionID sessionID, const SecurityOriginData& origin, NOESCAPE const Function<void(WebPageProxy&)>& callback)
 {
     for (Ref page : globalPages()) {
@@ -347,18 +425,18 @@ void WebProcessProxy::forWebPagesWithOrigin(PAL::SessionID sessionID, const Secu
     }
 }
 
-void WebProcessProxy::addAllowedFirstPartyForCookies(const WebCore::RegistrableDomain& domain, LoadedWebArchive loadedWebArchive)
+void WebProcessProxy::addAllowedFirstPartyForCookies(const WebCore::Site& site, LoadedWebArchive loadedWebArchive)
 {
-    m_allowedFirstPartiesForCookies.second.add(domain);
+    m_allowedFirstPartiesForCookies.second.add(site);
     if (loadedWebArchive == LoadedWebArchive::Yes)
         m_allowedFirstPartiesForCookies.first = LoadedWebArchive::Yes;
 }
 
-Ref<WebProcessProxy> WebProcessProxy::create(WebProcessPool& processPool, WebsiteDataStore* websiteDataStore, LockdownMode lockdownMode, EnhancedSecurity enhancedSecurity, IsPrewarmed isPrewarmed, CrossOriginMode crossOriginMode, ShouldLaunchProcess shouldLaunchProcess)
+Ref<WebProcessProxy> WebProcessProxy::create(WebProcessPool& processPool, WebsiteDataStore* websiteDataStore, LockdownMode lockdownMode, EnhancedSecurity enhancedSecurity, IsPrewarmed isPrewarmed, ProcessCrossOriginIsolation crossOriginIsolation, ShouldLaunchProcess shouldLaunchProcess)
 {
-    Ref proxy = adoptRef(*new WebProcessProxy(processPool, websiteDataStore, isPrewarmed, crossOriginMode, lockdownMode, enhancedSecurity));
+    Ref proxy = adoptRef(*new WebProcessProxy(processPool, websiteDataStore, isPrewarmed, crossOriginIsolation, lockdownMode, enhancedSecurity));
 #if PLATFORM(MAC) && USE(RUNNINGBOARD)
-    // FIXME: disable jetsam boost on prewarmed processes always, not just when SI is enabled.
+    // FIXME(rdar://188839922): disable jetsam boost on prewarmed processes always, not just when SI is enabled.
     if (isPrewarmed == IsPrewarmed::Yes && WebProcessPool::hasAnyProcessPoolUsedSiteIsolation())
         proxy->setJetsamBoostEnabled(false);
 #endif
@@ -413,10 +491,12 @@ void WebProcessProxy::reclaimProcessesIfNeeded()
 
 Ref<WebProcessProxy> WebProcessProxy::createForRemoteWorkers(RemoteWorkerType workerType, WebProcessPool& processPool, Site&& site, WebsiteDataStore& websiteDataStore, CrossOriginMode crossOriginMode, LockdownMode lockdownMode, EnhancedSecurity enhancedSecurity)
 {
-    Ref proxy = adoptRef(*new WebProcessProxy(processPool, &websiteDataStore, IsPrewarmed::No, crossOriginMode, lockdownMode, enhancedSecurity));
+    Ref proxy = adoptRef(*new WebProcessProxy(processPool, &websiteDataStore, IsPrewarmed::No, processCrossOriginIsolationForBrowsingContextGroup(crossOriginMode), lockdownMode, enhancedSecurity));
     proxy->m_committedSites.add(site);
-    proxy->m_remoteWorkerSites.add(site);
+    proxy->m_remoteWorkerDomains.add(site.domain());
     proxy->m_site = WTF::move(site);
+    // Workers are placed by top site, so this process also runs third-party workers from sites it has no record of.
+    proxy->m_hostedSiteTracking = HostedSiteTracking::AnySite;
     proxy->enableRemoteWorkers(workerType, processPool.userContentControllerForRemoteWorkers());
     proxy->didStartRunningProcess();
     proxy->connect();
@@ -424,11 +504,12 @@ Ref<WebProcessProxy> WebProcessProxy::createForRemoteWorkers(RemoteWorkerType wo
     return proxy;
 }
 
-WebProcessProxy::WebProcessProxy(WebProcessPool& processPool, WebsiteDataStore* websiteDataStore, IsPrewarmed isPrewarmed, CrossOriginMode crossOriginMode, LockdownMode lockdownMode, EnhancedSecurity enhancedSecurity)
+WebProcessProxy::WebProcessProxy(WebProcessPool& processPool, WebsiteDataStore* websiteDataStore, IsPrewarmed isPrewarmed, ProcessCrossOriginIsolation crossOriginIsolation, LockdownMode lockdownMode, EnhancedSecurity enhancedSecurity)
     : AuxiliaryProcessProxy("WebProcess"_s, processPool.shouldTakeUIBackgroundAssertion() ? ShouldTakeUIBackgroundAssertion::Yes : ShouldTakeUIBackgroundAssertion::No
     , processPool.alwaysRunsAtBackgroundPriority() ? AlwaysRunsAtBackgroundPriority::Yes : AlwaysRunsAtBackgroundPriority::No)
     , m_backgroundResponsivenessTimer(makeUniqueRef<BackgroundProcessResponsivenessTimer>(*this))
-    , m_processPool(processPool, isPrewarmed == IsPrewarmed::Yes ? IsWeak::Yes : IsWeak::No)
+    , m_processPool(processPool)
+    , m_processPoolKeepAlive(isPrewarmed == IsPrewarmed::Yes ? nullptr : &processPool)
 #if HAVE(DISPLAY_LINK)
     , m_displayLinkClient(makeUniqueRef<DisplayLinkProcessProxyClient>())
 #endif
@@ -441,7 +522,7 @@ WebProcessProxy::WebProcessProxy(WebProcessPool& processPool, WebsiteDataStore* 
     , m_isPrewarmed(isPrewarmed == IsPrewarmed::Yes)
     , m_lockdownMode(lockdownMode)
     , m_enhancedSecurity(enhancedSecurity)
-    , m_crossOriginMode(crossOriginMode)
+    , m_crossOriginIsolation(crossOriginIsolation)
     , m_shutdownPreventingScopeCounter([weakThis = WeakPtr { *this }](RefCounterEvent event) {
         if (RefPtr protectedThis = weakThis; protectedThis && event == RefCounterEvent::Decrement)
             protectedThis->maybeShutDown();
@@ -479,6 +560,10 @@ WebProcessProxy::~WebProcessProxy()
     RELEASE_ASSERT(isMainThreadOrCheckDisabled());
     WEBPROCESSPROXY_RELEASE_LOG(Process, "destructor:");
 
+#if ENABLE(OFFSCREEN_CANVAS) && ENABLE(GPU_PROCESS)
+    removeOffscreenCanvasPlaceholdersForProcess(coreProcessIdentifier());
+#endif
+
     // ~AuxiliaryProcessProxy() replies to pending messages after our members are gone; a reply
     // handler that upgrades its still-live WeakPtr<WebProcessProxy> would then touch freed members
     // (e.g. m_pagesPendingClose). Cancel them now, while our state is intact.
@@ -508,7 +593,7 @@ WebProcessProxy::~WebProcessProxy()
 #endif
 
     auto isResponsiveCallbacks = WTF::move(m_isResponsiveCallbacks);
-    for (auto& callback : isResponsiveCallbacks)
+    for (auto& callback : borrow(isResponsiveCallbacks))
         callback(false);
 
     while (m_numberOfTimesSuddenTerminationWasDisabled-- > 0)
@@ -525,7 +610,38 @@ void WebProcessProxy::platformDestroy()
 
 void WebProcessProxy::addSharedProcessDomain(const RegistrableDomain& domain)
 {
-    m_sharedProcessDomains.add(domain);
+    if (m_sharedProcessDomains.add(domain).isNewEntry)
+        sendHostedDomainsToNetworkProcess();
+}
+
+std::optional<HashSet<RegistrableDomain>> WebProcessProxy::hostedDomains() const
+{
+    if (m_hostedSiteTracking != HostedSiteTracking::Recorded)
+        return std::nullopt;
+
+    auto domains = m_sharedProcessDomains;
+    for (auto& site : m_committedSites) {
+        if (!site.isEmpty())
+            domains.add(site.domain());
+    }
+    return domains;
+}
+
+void WebProcessProxy::setMayHostAnySite()
+{
+    if (std::exchange(m_hostedSiteTracking, HostedSiteTracking::AnySite) == HostedSiteTracking::AnySite)
+        return;
+    sendHostedDomainsToNetworkProcess();
+}
+
+// Sent ahead of the AddAllowedFirstPartyForCookies that every load waits for, on the same connection.
+void WebProcessProxy::sendHostedDomainsToNetworkProcess()
+{
+    RefPtr dataStore = m_websiteDataStore;
+    if (!dataStore)
+        return;
+    if (RefPtr networkProcess = dataStore->networkProcessIfExists())
+        networkProcess->send(Messages::NetworkProcess::SetHostedDomains(coreProcessIdentifier(), hostedDomains()), 0);
 }
 
 void WebProcessProxy::setIsolatedProcessType(IsolatedProcessType isolatedProcessType, std::optional<WebCore::Site> mainFrameSite)
@@ -541,14 +657,29 @@ void WebProcessProxy::setIsolatedProcessType(IsolatedProcessType isolatedProcess
     m_mainFrameSite = mainFrameSite;
 }
 
+void WebProcessProxy::setCOOPCacheOrigin(const SecurityOriginData& origin)
+{
+    m_coopCacheOrigin = origin;
+    m_isCOOPCacheOriginUnconfirmed = false;
+}
+
+void WebProcessProxy::markCOOPCacheOriginAsUnconfirmed()
+{
+    ASSERT(m_coopCacheOrigin);
+    m_isCOOPCacheOriginUnconfirmed = true;
+}
+
 void WebProcessProxy::setIsInProcessCache(bool value, WillShutDown willShutDown)
 {
     WEBPROCESSPROXY_RELEASE_LOG(Process, "setIsInProcessCache(%d)", value);
     if (value) {
         RELEASE_ASSERT(m_pageMap.isEmpty());
-        RELEASE_ASSERT(m_suspendedPages.isEmptyIgnoringNullReferences());
-        RELEASE_ASSERT(m_provisionalPages.isEmptyIgnoringNullReferences());
+        RELEASE_ASSERT(m_suspendedPages.computeIsEmpty());
+        RELEASE_ASSERT(m_provisionalPages.computeIsEmpty());
         m_previouslyApprovedFilePaths.clear();
+        m_isCOOPCacheOriginUnconfirmed = false;
+        m_audibleMediaActivity = std::nullopt;
+        m_mediaStreamingActivity = std::nullopt;
     }
 
     ASSERT(m_isInProcessCache != value);
@@ -572,7 +703,7 @@ void WebProcessProxy::setIsInProcessCache(bool value, WillShutDown willShutDown)
     if (m_isInProcessCache) {
         // WebProcessProxy objects normally keep the process pool alive but we do not want this to be the case
         // for cached processes or it would leak the pool.
-        m_processPool.setIsWeak(IsWeak::Yes);
+        m_processPoolKeepAlive = nullptr;
 #if ENABLE(WEBASSEMBLY_DEBUGGER) && ENABLE(REMOTE_INSPECTOR)
         // Destroy the debuggable so LLDB detaches cleanly. It will be recreated when the
         // process exits cache via wasmDebugServerReady(). Also send ResetServer to the
@@ -584,7 +715,7 @@ void WebProcessProxy::setIsInProcessCache(bool value, WillShutDown willShutDown)
 #endif
     } else {
         RELEASE_ASSERT(m_processPool);
-        m_processPool.setIsWeak(IsWeak::No);
+        m_processPoolKeepAlive = m_processPool.get();
     }
 
     updateRuntimeStatistics();
@@ -679,7 +810,8 @@ void WebProcessProxy::removeProvisionalPageProxy(ProvisionalPageProxy& provision
     ASSERT(m_provisionalPages.contains(provisionalPage));
     m_provisionalPages.remove(provisionalPage);
     updateRegistrationWithDataStore();
-    if (m_provisionalPages.isEmptyIgnoringNullReferences()) {
+    if (m_provisionalPages.computeIsEmpty()) {
+        m_isCOOPCacheOriginUnconfirmed = false;
         if (RefPtr page = provisionalPage.page())
             reportProcessDisassociatedWithPageIfNecessary(page->identifier());
         maybeShutDown();
@@ -695,6 +827,7 @@ void WebProcessProxy::addRemotePageProxy(RemotePageProxy& remotePage)
     m_remotePages.add(remotePage);
     updateRegistrationWithDataStore();
     initializePreferencesForGPUAndNetworkProcesses(*protect(remotePage.page()));
+    updateNearSuspendedAssertionPolicy();
 }
 
 void WebProcessProxy::removeRemotePageProxy(RemotePageProxy& remotePage)
@@ -703,8 +836,11 @@ void WebProcessProxy::removeRemotePageProxy(RemotePageProxy& remotePage)
         page->processDidBecomeResponsive(*this);
     WEBPROCESSPROXY_RELEASE_LOG(Loading, "removeRemotePageProxy: remotePage=%p", &remotePage);
     m_remotePages.remove(remotePage);
+    updateAudibleMediaAssertions();
+    updateMediaStreamingActivity();
     updateRegistrationWithDataStore();
-    if (m_remotePages.isEmptyIgnoringNullReferences())
+    updateNearSuspendedAssertionPolicy();
+    if (m_remotePages.computeIsEmpty())
         maybeShutDown();
 }
 
@@ -723,8 +859,8 @@ void WebProcessProxy::getLaunchOptions(ProcessLauncher::LaunchOptions& launchOpt
         launchOptions.extraInitializationData.add<HashTranslatorASCIILiteral>("is-prewarmed"_s, "1"_s);
 
 #if PLATFORM(PLAYSTATION)
-    launchOptions.processPath = m_processPool->webProcessPath();
-    launchOptions.userId = m_processPool->userId();
+    launchOptions.processPath = processPool().webProcessPath();
+    launchOptions.userId = processPool().userId();
 #endif
 
     if (processPool().shouldMakeNextWebProcessLaunchFailForTesting()) {
@@ -766,7 +902,7 @@ bool WebProcessProxy::shouldSendPendingMessage(const IPC::Encoder& encoder)
         if (loadParameters && resourceDirectoryURL && pageID && checkAssumedReadAccessToResourceURL) {
             if (RefPtr page = WebProcessProxy::webPage(*pageID)) {
                 auto url = loadParameters->request.url();
-                page->maybeInitializeSandboxExtensionHandle(static_cast<WebProcessProxy&>(*this), url, *resourceDirectoryURL,  *checkAssumedReadAccessToResourceURL, [weakThis = WeakPtr { *this }, destinationID, loadParameters = WTF::move(loadParameters)] (std::optional<SandboxExtension::Handle>&& sandboxExtension) mutable {
+                page->maybeInitializeSandboxExtensionHandle(*this, url, *resourceDirectoryURL,  *checkAssumedReadAccessToResourceURL, [weakThis = WeakPtr { *this }, destinationID, loadParameters = WTF::move(loadParameters)](std::optional<SandboxExtension::Handle>&& sandboxExtension) mutable {
                     RefPtr protectedThis = weakThis;
                     if (!protectedThis)
                         return;
@@ -799,11 +935,11 @@ bool WebProcessProxy::shouldSendPendingMessage(const IPC::Encoder& encoder)
                 return;
             if (sandboxExtension)
                 parameters->sandboxExtensionHandle = WTF::move(*sandboxExtension);
-            protectedThis->send(Messages::WebPage::GoToBackForwardItem(WTF::move(*parameters)), destinationID);
+            protectedThis->sendWithAsyncReply(Messages::WebPage::GoToBackForwardItem(WTF::move(*parameters)), [](FrameTraversalResult) { }, destinationID);
         };
         if (RefPtr page = WebProcessProxy::webPage(*pageID)) {
             if (RefPtr item = WebBackForwardListItem::itemForID(*frameState->itemID))
-                page->maybeInitializeSandboxExtensionHandle(static_cast<WebProcessProxy&>(*this), URL { item->url() }, item->resourceDirectoryURL(), true, WTF::move(completionHandler));
+                page->maybeInitializeSandboxExtensionHandle(*this, URL { item->url() }, item->resourceDirectoryURL(), true, WTF::move(completionHandler));
         } else
             completionHandler(std::nullopt);
         return false;
@@ -875,10 +1011,14 @@ void WebProcessProxy::shutDown()
 
     m_isShuttingDown = true;
 
+#if ENABLE(OFFSCREEN_CANVAS) && ENABLE(GPU_PROCESS)
+    removeOffscreenCanvasPlaceholdersForProcess(coreProcessIdentifier());
+#endif
+
     didStopRunningProcess();
 
     if (m_isInProcessCache) {
-        processPool().webProcessCache().removeProcess(*this, WebProcessCache::ShouldShutDownProcess::No);
+        protect(processPool().webProcessCache())->removeProcess(*this, WebProcessCache::ShouldShutDownProcess::No);
         ASSERT(!m_isInProcessCache);
     }
 
@@ -905,6 +1045,12 @@ void WebProcessProxy::shutDown()
 
     for (Ref page : mainPages())
         page->disconnectFramesFromPage();
+
+#if ENABLE(GPU_PROCESS)
+    // Any frame this process was asked to record into a snapshot will not be recorded now.
+    if (RefPtr gpuProcess = GPUProcessProxy::singletonIfCreated())
+        gpuProcess->abandonSnapshotFramesOwnedBy(coreProcessIdentifier());
+#endif
 
     m_userInitiatedActionMap.clear();
 
@@ -955,7 +1101,8 @@ WebPageProxy* WebProcessProxy::webPageWithActiveXRSession()
 {
     for (WeakRef weakPage : globalPageMap().values()) {
         Ref page = weakPage.get();
-        if (page->xrSystem() && page->xrSystem()->hasActiveSession())
+        RefPtr xrSystem = page->xrSystem();
+        if (xrSystem && xrSystem->hasActiveSession())
             return weakPage.ptr();
     }
     return nullptr;
@@ -983,33 +1130,45 @@ Ref<WebPageProxy> WebProcessProxy::createWebPage(PageClient& pageClient, Ref<API
     return webPage;
 }
 
+static bool pageWantsNearSuspendedAssertion(WebPageProxy& page)
+{
+    Ref preferences = page.preferences();
+    return preferences->shouldTakeNearSuspendedAssertions() || !preferences->pageVisibilityBasedProcessSuppressionEnabled();
+}
+
+static bool pageWantsNearSuspendedAssertionDroppedAfterDelay(WebPageProxy& page)
+{
+    Ref preferences = page.preferences();
+    return preferences->shouldDropNearSuspendedAssertionAfterDelay() && preferences->pageVisibilityBasedProcessSuppressionEnabled();
+}
+
 bool WebProcessProxy::shouldTakeNearSuspendedAssertion() const
 {
 #if USE(RUNNINGBOARD)
-    if (m_pageMap.isEmpty()) {
-        // The setting come from pages but this process has no page, we thus use the default
-        // setting value.
+    auto pages = this->pages();
+    if (pages.isEmpty())
         return defaultShouldTakeNearSuspendedAssertion();
-    }
-
-    for (auto& page : m_pageMap.values()) {
-        Ref preferences = page->preferences();
-        bool processSuppressionEnabled = preferences->pageVisibilityBasedProcessSuppressionEnabled();
-        bool nearSuspendedAssertionsEnabled = preferences->shouldTakeNearSuspendedAssertions();
-        if (nearSuspendedAssertionsEnabled || !processSuppressionEnabled)
-            return true;
-    }
-#endif
+    return std::ranges::any_of(pages, pageWantsNearSuspendedAssertion);
+#else
     return false;
+#endif
 }
 
 bool WebProcessProxy::shouldDropNearSuspendedAssertionAfterDelay() const
 {
-    if (m_pageMap.isEmpty()) {
-        // The setting come from pages but this process has no page, we thus use the default setting value.
+    auto pages = this->pages();
+    if (pages.isEmpty())
         return defaultShouldDropNearSuspendedAssertionAfterDelay();
-    }
-    return std::ranges::any_of(m_pageMap.values(), [](auto& page) { return page->preferences().shouldDropNearSuspendedAssertionAfterDelay(); });
+    return std::ranges::all_of(pages, [](auto& page) {
+        return !pageWantsNearSuspendedAssertion(page) || pageWantsNearSuspendedAssertionDroppedAfterDelay(page);
+    });
+}
+
+void WebProcessProxy::updateNearSuspendedAssertionPolicy()
+{
+    Ref throttler = this->throttler();
+    throttler->setShouldTakeNearSuspendedAssertion(shouldTakeNearSuspendedAssertion());
+    throttler->setShouldDropNearSuspendedAssertionAfterDelay(shouldDropNearSuspendedAssertionAfterDelay());
 }
 
 void WebProcessProxy::addExistingWebPage(WebPageProxy& webPage, BeginsUsingDataStore beginsUsingDataStore)
@@ -1039,9 +1198,7 @@ void WebProcessProxy::addExistingWebPage(WebPageProxy& webPage, BeginsUsingDataS
 
     logger().setEnabled(this, isAlwaysOnLoggingAllowed());
 
-    Ref protectedThrottler = throttler();
-    protectedThrottler->setShouldTakeNearSuspendedAssertion(shouldTakeNearSuspendedAssertion());
-    protectedThrottler->setShouldDropNearSuspendedAssertionAfterDelay(shouldDropNearSuspendedAssertionAfterDelay());
+    updateNearSuspendedAssertionPolicy();
 
     updateRegistrationWithDataStore();
     updateBackgroundResponsivenessTimer();
@@ -1061,7 +1218,7 @@ void WebProcessProxy::markIsNoLongerInPrewarmedPool()
 
     m_isPrewarmed = false;
     RELEASE_ASSERT(m_processPool);
-    m_processPool.setIsWeak(IsWeak::No);
+    m_processPoolKeepAlive = m_processPool.get();
 
 #if PLATFORM(MAC) && USE(RUNNINGBOARD)
     setJetsamBoostEnabled(true);
@@ -1094,6 +1251,7 @@ void WebProcessProxy::removeWebPage(WebPageProxy& webPage, EndsUsingDataStore en
 
     removeVisitedLinkStoreUser(webPage.visitedLinkStore(), webPage.identifier());
     updateRegistrationWithDataStore();
+    updateNearSuspendedAssertionPolicy();
     updateAudibleMediaAssertions();
     updateMediaStreamingActivity();
     updateBackgroundResponsivenessTimer();
@@ -1142,9 +1300,48 @@ bool WebProcessProxy::hasCommittedClientOrigin(const WebCore::ClientOrigin& clie
     if (m_committedClientOrigins.contains(clientOrigin))
         return true;
 
-    // A remote-worker process is authenticated only for the top-site partitions it hosts workers
-    // for, not for those workers' own (possibly cross-site) origins, so validate the top site here.
-    return m_remoteWorkerSites.contains(Site { clientOrigin.topOrigin });
+    // A remote-worker process is authenticated only for the top-domain partitions it hosts workers
+    // for, not for those workers' own (possibly cross-site) origins, so validate the top domain here.
+    // The network process assigns workers to processes by registrable domain, regardless of scheme.
+    return m_remoteWorkerDomains.contains(RegistrableDomain { clientOrigin.topOrigin });
+}
+
+// Terminates only on positive evidence that no page this process participates in can speak for the
+// site: an inconclusive answer from any of them, or no page to ask, has to be tolerated.
+WebProcessProxy::FirstPartyAccessResult WebProcessProxy::participatesInPageWithFirstPartySite(const WebCore::Site& site) const
+{
+    bool askedAnyPage = false;
+    bool anyAnswerInconclusive = false;
+    auto mainFrameProcessAllowsSite = [&](WebPageProxy& page) {
+        RefPtr mainFrame = page.mainFrame();
+        if (!mainFrame)
+            return false;
+        askedAnyPage = true;
+        switch (protect(mainFrame->process())->allowsFirstPartyAccess(site.domain())) {
+        case FirstPartyAccessResult::Pass:
+            return true;
+        case FirstPartyAccessResult::SilentFailure:
+            anyAnswerInconclusive = true;
+            return false;
+        case FirstPartyAccessResult::HardFailure:
+            return false;
+        }
+        RELEASE_ASSERT_NOT_REACHED();
+    };
+
+    for (Ref page : pages()) {
+        if (mainFrameProcessAllowsSite(page))
+            return FirstPartyAccessResult::Pass;
+    }
+
+    for (Ref remotePage : m_remotePages) {
+        if (RefPtr page = remotePage->page(); page && mainFrameProcessAllowsSite(*page))
+            return FirstPartyAccessResult::Pass;
+    }
+
+    if (anyAnswerInconclusive || !askedAnyPage)
+        return FirstPartyAccessResult::SilentFailure;
+    return FirstPartyAccessResult::HardFailure;
 }
 
 void WebProcessProxy::didCommitLoadClientOrigin(WebCore::ClientOrigin&& clientOrigin)
@@ -1152,21 +1349,31 @@ void WebProcessProxy::didCommitLoadClientOrigin(WebCore::ClientOrigin&& clientOr
     m_committedClientOrigins.add(WTF::move(clientOrigin));
 }
 
+bool WebProcessProxy::hasCommittedStorageClientOrigin(const WebCore::ClientOrigin& clientOrigin) const
+{
+    return m_committedStorageClientOrigins.contains(clientOrigin) || hasCommittedClientOrigin(clientOrigin);
+}
+
+void WebProcessProxy::didCommitStorageClientOrigin(WebCore::ClientOrigin&& clientOrigin)
+{
+    m_committedStorageClientOrigins.add(WTF::move(clientOrigin));
+}
+
 void WebProcessProxy::didBecomeRemoteWorkerHostForSite(const WebCore::Site& site)
 {
-    m_remoteWorkerSites.add(site);
+    m_remoteWorkerDomains.add(site.domain());
 }
 
 void WebProcessProxy::addVisitedLinkStoreUser(VisitedLinkStore& visitedLinkStore, WebPageProxyIdentifier pageID)
 {
     auto& users = m_visitedLinkStoresWithUsers.ensure(visitedLinkStore, [] {
-        return HashSet<WebPageProxyIdentifier> { };
+        return HashCountedSet<WebPageProxyIdentifier> { };
     }).iterator->value;
 
-    ASSERT(!users.contains(pageID));
+    bool hadUsers = !users.isEmpty();
     users.add(pageID);
 
-    if (users.size() == 1)
+    if (!hadUsers)
         visitedLinkStore.addProcess(*this);
 }
 
@@ -1203,7 +1410,7 @@ void WebProcessProxy::assumeReadAccessToBaseURL(WebPageProxy& page, const String
     // Get url's base URL to add to m_localPathsWithAssumedReadAccess.
     auto baseURL = url.truncatedForUseAsBase();
     auto path = baseURL.fileSystemPath();
-    WEBPROCESSPROXY_RELEASE_LOG(Sandbox, "assumeReadAccessToBaseURL(%u): path = %" PRIVATE_LOG_STRING, baseURL.isValid() ? WTF::URLHash::hash(baseURL) : 0, path.utf8().data());
+    WEBPROCESSPROXY_RELEASE_LOG(Sandbox, "assumeReadAccessToBaseURL(%u): path = %" PRIVATE_LOG_STRING, baseURL.isValid() ? WTF::URLHash::hash(baseURL) : 0, makeUTF8CString(path));
     if (path.isNull())
         return completionHandler();
 
@@ -1211,13 +1418,14 @@ void WebProcessProxy::assumeReadAccessToBaseURL(WebPageProxy& page, const String
     if (!dataStore)
         return completionHandler();
     auto afterAllowAccess = [weakThis = WeakPtr { *this }, weakPage = WeakPtr { page }, path, completionHandler = WTF::move(completionHandler)] mutable {
-        if (!weakThis || !weakPage)
+        RefPtr page = weakPage;
+        if (!weakThis || !page)
             return completionHandler();
 
         // Client loads an alternate string. This doesn't grant universal file read, but the web process is assumed
         // to have read access to this directory already.
         weakThis->m_localPathsWithAssumedReadAccess.add(path);
-        weakPage->addPreviouslyVisitedPath(path);
+        page->addPreviouslyVisitedPath(path);
         completionHandler();
     };
 
@@ -1246,7 +1454,7 @@ void WebProcessProxy::assumeReadAccessToBaseURLs(WebPageProxy& page, const Vecto
     if (!dataStore)
         return completionHandler();
     Vector<String> paths;
-    for (auto& urlString : urls) {
+    for (auto& urlString : borrow(urls)) {
         URL url { urlString };
         if (!url.protocolIsFile())
             continue;
@@ -1266,14 +1474,15 @@ void WebProcessProxy::assumeReadAccessToBaseURLs(WebPageProxy& page, const Vecto
 
     auto messagePaths = paths;
     protect(dataStore->networkProcess())->sendWithAsyncReply(Messages::NetworkProcess::AllowFilesAccessFromWebProcess(coreProcessIdentifier(), WTF::move(messagePaths)), [weakThis = WeakPtr { *this }, weakPage = WeakPtr { page }, paths = WTF::move(paths), completionHandler = WTF::move(completionHandler)] mutable {
-        if (!weakThis || !weakPage)
+        RefPtr page = weakPage;
+        if (!weakThis || !page)
             return completionHandler();
 
         // Client loads an alternate string. This doesn't grant universal file read, but the web process is assumed
         // to have read access to this directory already.
-        for (auto& path : paths) {
+        for (auto& path : borrow(paths)) {
             weakThis->m_localPathsWithAssumedReadAccess.add(path);
-            weakPage->addPreviouslyVisitedPath(path);
+            page->addPreviouslyVisitedPath(path);
         }
         completionHandler();
     });
@@ -1293,7 +1502,7 @@ bool WebProcessProxy::hasAssumedReadAccessToURL(const URL& url) const
     auto startsWithURLPath = [&path, protectedThis = RefPtr { this }](const String& assumedAccessPath) {
         // There are no ".." components, because URL removes those.
         WEBPROCESSPROXY_RELEASE_LOG_WITH_THIS(Sandbox, protectedThis, "hasAssumedReadAccessToURL: checking if url is contained in url(%u) with assumed access", WTF::URLHash::hash(URL::fileURLWithFileSystemPath(assumedAccessPath)));
-        return path.startsWith(assumedAccessPath);
+        return FileSystem::pathIsSameOrDescendantOf(path, assumedAccessPath);
     };
 
     auto& platformPaths = platformPathsWithAssumedReadAccess();
@@ -1359,15 +1568,12 @@ bool WebProcessProxy::fullKeyboardAccessEnabled()
 {
     return false;
 }
-
-bool WebProcessProxy::shouldDisableJITCage() const
-{
-    return false;
-}
 #endif // !PLATFORM(COCOA)
 
 void WebProcessProxy::getNetworkProcessConnection(CompletionHandler<void(NetworkProcessConnectionInfo&&)>&& reply)
 {
+    MESSAGE_CHECK_COMPLETION(!m_isPrintProcess, reply({ }));
+
     RefPtr dataStore = websiteDataStore();
     if (!dataStore) {
         ASSERT_NOT_REACHED();
@@ -1409,6 +1615,95 @@ void WebProcessProxy::gpuProcessConnectionDidBecomeUnresponsive(GPUProcessConnec
         process->childConnectionDidBecomeUnresponsive();
 }
 
+// A frame hosted in another process was painted into a snapshot here. Received by the process rather
+// than a page, because the frame may be going away along with the last of this process's frames in
+// the page, and a request that reached nothing would leave the snapshot waiting for it.
+void WebProcessProxy::drawFrameToSnapshot(WebCore::FrameIdentifier frameID, const WebCore::IntRect& rectRelativeToVisibleContent, RemoteSnapshotIdentifier snapshotIdentifier, WebCore::RenderingMode renderingMode, const WebCore::FloatSize& scale)
+{
+    MESSAGE_CHECK(renderingMode == WebCore::RenderingMode::DisplayList || renderingMode == WebCore::RenderingMode::PDFDocument);
+
+    // Nothing can be waiting for a snapshot the GPU process does not have.
+    RefPtr gpuProcess = GPUProcessProxy::singletonIfCreated();
+    if (!gpuProcess)
+        return;
+
+    // Gone since it was painted, so it draws nothing.
+    RefPtr frame = WebFrameProxy::webFrame(frameID);
+    RefPtr parentFrame = frame ? frame->parentFrame() : nullptr;
+    if (!parentFrame) {
+        gpuProcess->abandonSnapshotFrame(snapshotIdentifier, frameID);
+        return;
+    }
+
+    // Only the process that painted the frame's parent can have painted the frame. The parent may also
+    // have moved to another process since it was painted, so the frame draws nothing either way.
+    if (&parentFrame->process() != this) {
+        WEBPROCESSPROXY_RELEASE_LOG_ERROR(Process, "drawFrameToSnapshot: asked for a frame whose parent is hosted elsewhere");
+        gpuProcess->abandonSnapshotFrame(snapshotIdentifier, frameID);
+        return;
+    }
+
+    Ref frameProcess = frame->process();
+    if (!frameProcess->canSendMessage()) {
+        gpuProcess->abandonSnapshotFrame(snapshotIdentifier, frameID);
+        return;
+    }
+
+    // Told before the frame's process is asked, so that the frame is abandoned if that process goes
+    // away first: either by the GPU process, if it had connected there, or by shutDown(), on this same
+    // connection so that it cannot overtake this.
+    gpuProcess->snapshotFrameWillBeDrawnByProcess(snapshotIdentifier, frameID, frameProcess->coreProcessIdentifier());
+    // Also while the frame's process is waiting on this one, as it does for alert(), since this
+    // process may itself be blocked waiting for the snapshot.
+    frameProcess->send(Messages::WebProcess::DrawFrameToSnapshot(frameID, rectRelativeToVisibleContent, snapshotIdentifier, renderingMode, scale), 0, IPC::SendOption::DispatchMessageEvenWhenWaitingForUnboundedSyncReply);
+}
+
+#if HAVE(IOSURFACE)
+
+RefPtr<WebPageProxy> WebProcessProxy::pageHostedAs(WebCore::PageIdentifier pageID)
+{
+    for (Ref page : pages()) {
+        if (page->hasWebPageInProcess(*this, pageID))
+            return page;
+    }
+    for (auto& remotePage : remotePages()) {
+        RefPtr page = remotePage ? remotePage->page() : nullptr;
+        if (page && page->hasWebPageInProcess(*this, pageID))
+            return page;
+    }
+    return nullptr;
+}
+
+void WebProcessProxy::completeDisplayOnlyImage(WebCore::PageIdentifier pageID, RemoteSnapshotIdentifier imageIdentifier, WebCore::FrameIdentifier rootFrameIdentifier, float scale, const WebCore::ColorSpace& colorSpace, CompletionHandler<void(bool)>&& completionHandler)
+{
+    // Otherwise a compromised process could cash in a rendering it did not ask for, and have this
+    // page display it.
+    MESSAGE_CHECK_COMPLETION(imageIdentifier.processIdentifier() == coreProcessIdentifier(), completionHandler(false));
+
+    RefPtr page = pageHostedAs(pageID);
+    if (!page) {
+        completionHandler(false);
+        return;
+    }
+    page->completeDisplayOnlyImage(imageIdentifier, rootFrameIdentifier, scale, colorSpace, WTF::move(completionHandler));
+}
+
+void WebProcessProxy::releaseDisplayOnlyImage(WebCore::PageIdentifier pageID, RemoteSnapshotIdentifier imageIdentifier)
+{
+    // Otherwise a compromised process could drop a rendering another site is displaying.
+    MESSAGE_CHECK(imageIdentifier.processIdentifier() == coreProcessIdentifier());
+
+    if (RefPtr page = pageHostedAs(pageID))
+        page->releaseDisplayOnlyImage(imageIdentifier);
+
+    // The GPU process drops its side when the rendering is drawn, but the snapshot may never have
+    // been completed: a transition can be skipped before every frame has come in.
+    if (RefPtr gpuProcess = GPUProcessProxy::singletonIfCreated())
+        gpuProcess->releaseSnapshot(imageIdentifier);
+}
+
+#endif // HAVE(IOSURFACE)
+
 void WebProcessProxy::gpuProcessDidFinishLaunching()
 {
     for (Ref page : pages())
@@ -1428,7 +1723,7 @@ void WebProcessProxy::gpuProcessExited(ProcessTerminationReason reason)
 void WebProcessProxy::createModelProcessConnection(IPC::Connection::Handle&& connectionIdentifier)
 {
     bool anyPageHasModelProcessEnabled = false;
-    for (auto& page : m_pageMap.values())
+    for (Ref page : pages())
         anyPageHasModelProcessEnabled |= page->preferences().modelElementEnabled() && page->preferences().modelProcessEnabled();
     MESSAGE_CHECK(anyPageHasModelProcessEnabled);
 
@@ -1443,7 +1738,7 @@ void WebProcessProxy::createModelProcessConnection(IPC::Connection::Handle&& con
 
 void WebProcessProxy::modelProcessDidFinishLaunching()
 {
-    for (auto& page : m_pageMap.values())
+    for (Ref page : pages())
         page->modelProcessDidFinishLaunching();
 }
 
@@ -1451,7 +1746,7 @@ void WebProcessProxy::modelProcessExited(ProcessTerminationReason reason)
 {
     WEBPROCESSPROXY_RELEASE_LOG_ERROR(Process, "modelProcessExited: reason=%" PUBLIC_LOG_STRING, processTerminationReasonToString(reason).characters());
 
-    for (auto& page : m_pageMap.values())
+    for (Ref page : pages())
         page->modelProcessExited(reason);
 }
 
@@ -1507,16 +1802,17 @@ bool WebProcessProxy::handleRemoteObjectRegistryMessage(IPC::Connection& connect
         return false;
 
     WebPageProxyIdentifier pageID(decoder.destinationID());
-    if (!isAssociatedWithPage(pageID))
-        return false;
 
     RefPtr page = WebPageProxy::fromIdentifier(pageID);
     if (!page)
+        return true;
+
+    if (!isAssociatedWithPage(pageID))
         return false;
 
     RefPtr registry = page->uiRemoteObjectRegistry();
     if (!registry)
-        return false;
+        return true;
 
     registry->didReceiveMessage(connection, decoder);
     return true;
@@ -1538,8 +1834,6 @@ bool WebProcessProxy::dispatchMessage(IPC::Connection& connection, IPC::Decoder&
     if (messageName == Messages::WebFrameProxy::messageReceiverName()) {
         if (RefPtr frame = FrameIdentifier::isValidIdentifier(decoder.destinationID()) ? WebFrameProxy::webFrame(FrameIdentifier(decoder.destinationID())) : nullptr)
             frame->didReceiveMessage(connection, decoder);
-        else
-            WebFrameProxy::sendCancelReply(connection, decoder);
         return true;
     }
 #if ENABLE(VIDEO) || ENABLE(WEB_AUDIO)
@@ -1583,16 +1877,68 @@ ProcessTerminationReason WebProcessProxy::terminationReason() const
 
 void WebProcessProxy::didClose(IPC::Connection& connection)
 {
+    didClose(connection, processID());
+}
+
+void WebProcessProxy::didClose(IPC::Connection& connection, ProcessID pid)
+{
 #if OS(DARWIN)
     WEBPROCESSPROXY_RELEASE_LOG_ERROR(Process, "didClose: (web process %d crash)", connection.remoteProcessID());
 #else
     WEBPROCESSPROXY_RELEASE_LOG_ERROR(Process, "didClose (web process crash)");
 #endif
 
-    processDidTerminateOrFailedToLaunch(terminationReason());
+    processDidTerminateOrFailedToLaunch(terminationReason(), pid);
 }
 
-void WebProcessProxy::processDidTerminateOrFailedToLaunch(ProcessTerminationReason reason)
+struct PageProcessTermination {
+    Ref<WebPageProxy> page;
+    ProcessTerminationScope scope;
+    Vector<Ref<RemotePageProxy>> remotePages;
+};
+
+// Must run before shutDown(), which disconnects the frames and remote pages that this inspects.
+// Pages whose main frame was in this process come first, so their clients are notified first.
+Vector<PageProcessTermination> WebProcessProxy::classifyAffectedPagesUponTermination() const
+{
+    auto affectedPages = WTF::map(mainPages(), [](auto&& page) {
+        return PageProcessTermination { WTF::move(page), ProcessTerminationScope::MainFrame, { } };
+    });
+
+    auto ensurePage = [&](Ref<WebPageProxy>&& page) -> PageProcessTermination& {
+        auto index = affectedPages.findIf([&](auto& termination) {
+            return termination.page.ptr() == page.ptr();
+        });
+        if (index != notFound)
+            return affectedPages[index];
+        affectedPages.append(PageProcessTermination { WTF::move(page), ProcessTerminationScope::NoFrames, { } });
+        return affectedPages.last();
+    };
+
+    for (Ref remotePage : m_remotePages) {
+        RefPtr page = remotePage->page();
+        if (!page || page->isClosed())
+            continue;
+        if (auto& termination = ensurePage(page.releaseNonNull()); termination.scope != ProcessTerminationScope::MainFrame)
+            termination.remotePages.append(WTF::move(remotePage));
+    }
+
+    // A provisional main frame load that took over the page's RemotePageProxy in this process
+    // removed it from m_remotePages, so look for the page's committed frames here too.
+    for (Ref provisionalPage : m_provisionalPages) {
+        if (RefPtr page = provisionalPage->page(); page && !page->isClosed() && page->hasCommittedFrameInProcess(*this))
+            ensurePage(page.releaseNonNull());
+    }
+
+    for (auto& termination : borrow(affectedPages)) {
+        if (termination.scope != ProcessTerminationScope::MainFrame && protect(termination.page)->hasCommittedFrameInProcess(*this))
+            termination.scope = ProcessTerminationScope::Subframes;
+    }
+
+    return affectedPages;
+}
+
+void WebProcessProxy::processDidTerminateOrFailedToLaunch(ProcessTerminationReason reason, ProcessID pid)
 {
     WEBPROCESSPROXY_RELEASE_LOG_ERROR(Process, "processDidTerminateOrFailedToLaunch: reason=%" PUBLIC_LOG_STRING, processTerminationReasonToString(reason).characters());
 
@@ -1600,19 +1946,36 @@ void WebProcessProxy::processDidTerminateOrFailedToLaunch(ProcessTerminationReas
     // to be deleted before we can finish our work.
     Ref protectedThis { *this };
 
-    auto pages = mainPages();
+    const Vector pages = mainPages();
 
-    Vector<Ref<ProvisionalPageProxy>> provisionalPages;
-    m_provisionalPages.forEach([&] (auto& page) {
-        provisionalPages.append(page);
-    });
+    const Vector provisionalPages = [&] {
+        Vector<Ref<ProvisionalPageProxy>> provisionalPages;
+        m_provisionalPages.forEach([&](auto& page) {
+            provisionalPages.append(page);
+        });
+        return provisionalPages;
+    }();
+
+    auto affectedPages = classifyAffectedPagesUponTermination();
 
     auto isResponsiveCallbacks = std::exchange(m_isResponsiveCallbacks, { });
-    for (auto& callback : isResponsiveCallbacks)
+    for (auto& callback : borrow(isResponsiveCallbacks))
         callback(false);
 
+    Ref processPool = this->processPool();
+    if (auto& handler = processPool->webProcessTerminationHandlerForTesting())
+        handler(pid, reason);
+
     if (isStandaloneServiceWorkerProcess())
-        protect(processPool())->serviceWorkerProcessCrashed(*this, reason);
+        processPool->serviceWorkerProcessCrashed(pid, reason);
+
+    for (auto& page : pages)
+        page->markProcessesIneligibleForWebProcessCache();
+
+#if ENABLE(WEBDRIVER_BIDI)
+    if (RefPtr automationSession = processPool->automationSession())
+        automationSession->webProcessDidTerminate(coreProcessIdentifier());
+#endif
 
     shutDown();
 
@@ -1629,9 +1992,9 @@ void WebProcessProxy::processDidTerminateOrFailedToLaunch(ProcessTerminationReas
         routingArbitrator->processDidTerminate();
 #endif
 
-    // There is a nested transaction in WebPageProxy::resetStateAfterProcessExited() that we don't want to commit before the client call below (dispatchProcessDidTerminate).
+    // There is a nested transaction in WebPageProxy::resetStateAfterProcessExited() that we don't want to commit before the client calls below.
     auto pageLoadStateTransactions = WTF::map(pages, [&](auto& page) {
-        auto transaction = page->pageLoadState().transaction();
+        auto transaction = protect(page->pageLoadState())->transaction();
         page->resetStateAfterProcessTermination(reason);
         return transaction;
     });
@@ -1639,11 +2002,32 @@ void WebProcessProxy::processDidTerminateOrFailedToLaunch(ProcessTerminationReas
     for (auto& provisionalPage : provisionalPages)
         provisionalPage->processDidTerminate();
 
-    for (auto& page : pages)
-        page->dispatchProcessDidTerminate(*this, reason);
+    for (auto& termination : borrow(affectedPages)) {
+        Ref page = termination.page;
+        if (termination.scope == ProcessTerminationScope::MainFrame) {
+            page->mainFrameProcessDidTerminate(*this);
+            continue;
+        }
+        page->nonMainFrameProcessDidTerminate(*this);
+        // Clear termination.remotePages now so disconnected RemotePageProxy objects are destroyed
+        // before client callbacks run.
+        termination.remotePages.clear();
+    }
 
-    for (Ref remotePage : m_remotePages)
-        remotePage->processDidTerminate(*this, reason);
+    // Notify clients only after updating every affected page, because a callback can reload or
+    // close other pages.
+    for (const auto& termination : borrow(affectedPages))
+        protect(termination.page)->dispatchProcessDidTerminate(pid, termination.scope, reason);
+}
+
+bool WebProcessProxy::detectAndHandleTermination()
+{
+    if (state() != State::Running || !wasTerminated())
+        return false;
+
+    WEBPROCESSPROXY_RELEASE_LOG_ERROR(Process, "detectAndHandleTermination: process exited before its connection was closed");
+    processDidTerminateOrFailedToLaunch(terminationReason(), processID());
+    return true;
 }
 
 void WebProcessProxy::didReceiveInvalidMessage(IPC::Connection& connection, IPC::MessageName messageName, const Vector<uint32_t>& indexOfObjectFailingDecoding)
@@ -1652,12 +2036,15 @@ void WebProcessProxy::didReceiveInvalidMessage(IPC::Connection& connection, IPC:
 
     WebProcessPool::didReceiveInvalidMessage(messageName);
 
+    // terminate() can clear the process identifier.
+    auto pid = processID();
+
     // Terminate the WebContent process.
     terminate(messageName);
 
     // Since we've invalidated the connection we'll never get a IPC::Connection::Client::didClose
     // callback so we'll explicitly call it here instead.
-    didClose(connection);
+    didClose(connection, pid);
 }
 
 void WebProcessProxy::didBecomeUnresponsive()
@@ -1674,7 +2061,7 @@ void WebProcessProxy::didBecomeUnresponsive()
         page->processDidBecomeUnresponsive(*this);
 
     bool isWebProcessResponsive = false;
-    for (auto& callback : isResponsiveCallbacks)
+    for (auto& callback : borrow(isResponsiveCallbacks))
         callback(isWebProcessResponsive);
 
     // If the web process becomes unresponsive and only runs service/shared workers, kill it ourselves since there are no native clients to do it.
@@ -1740,7 +2127,7 @@ void WebProcessProxy::didFinishLaunching(ProcessLauncher* launcher, IPC::Connect
 
     if (didTerminate) {
         WEBPROCESSPROXY_RELEASE_LOG_ERROR(Process, "didFinishLaunching: Invalid connection identifier (web process failed to launch)");
-        processDidTerminateOrFailedToLaunch(terminationReason());
+        processDidTerminateOrFailedToLaunch(terminationReason(), processID());
         return;
     }
 
@@ -1774,9 +2161,7 @@ void WebProcessProxy::didFinishLaunching(ProcessLauncher* launcher, IPC::Connect
     }
 #endif // USE(RUNNINGBOARD) && PLATFORM(MAC)
 
-    Ref protectedThrottler = throttler();
-    protectedThrottler->setShouldTakeNearSuspendedAssertion(shouldTakeNearSuspendedAssertion());
-    protectedThrottler->setShouldDropNearSuspendedAssertionAfterDelay(shouldDropNearSuspendedAssertionAfterDelay());
+    updateNearSuspendedAssertionPolicy();
 
 #if PLATFORM(COCOA)
     unblockAccessibilityServerIfNeeded();
@@ -1809,7 +2194,7 @@ void WebProcessProxy::addPreviouslyApprovedFileURLsFromFrameStateTree(const Fram
     URL originalURL { frameState.originalURLString };
     if (originalURL.protocolIsFile())
         addPreviouslyApprovedFileURL(originalURL);
-    for (auto& child : frameState.children)
+    for (auto& child : borrow(frameState.children))
         addPreviouslyApprovedFileURLsFromFrameStateTree(child.get());
 }
 
@@ -1831,7 +2216,7 @@ bool WebProcessProxy::hasGrantedSandboxExtensionForFile(const URL& url) const
 
 void WebProcessProxy::recordUserGestureAuthorizationToken(PageIdentifier pageID, WTF::UUID authorizationToken)
 {
-    if (!UserInitiatedActionByAuthorizationTokenMap::isValidKey(authorizationToken) || !authorizationToken)
+    if (!authorizationToken)
         return;
 
     m_userInitiatedActionByAuthorizationTokenMap.ensure(pageID, [] {
@@ -1906,12 +2291,17 @@ void WebProcessProxy::didDestroyUserGestureToken(PageIdentifier pageID, UserGest
 
 bool WebProcessProxy::canBeAddedToWebProcessCache() const
 {
+    if (m_isPrintProcess) {
+        WEBPROCESSPROXY_RELEASE_LOG(Process, "canBeAddedToWebProcessCache: Not adding to process cache because the process is the print process");
+        return false;
+    }
+
     if (isRunningServiceWorkers()) {
         WEBPROCESSPROXY_RELEASE_LOG(Process, "canBeAddedToWebProcessCache: Not adding to process cache because the process is running workers");
         return false;
     }
 
-    if (m_crossOriginMode == CrossOriginMode::Isolated) {
+    if (crossOriginMode() == CrossOriginMode::Isolated) {
         WEBPROCESSPROXY_RELEASE_LOG(Process, "canBeAddedToWebProcessCache: Not adding to process cache because the process is cross-origin isolated");
         return false;
     }
@@ -1957,9 +2347,9 @@ void WebProcessProxy::maybeShutDown()
 bool WebProcessProxy::canTerminateAuxiliaryProcess()
 {
     if (!m_pageMap.isEmpty()
-        || !m_remotePages.isEmptyIgnoringNullReferences()
-        || !m_suspendedPages.isEmptyIgnoringNullReferences()
-        || !m_provisionalPages.isEmptyIgnoringNullReferences()
+        || !m_remotePages.computeIsEmpty()
+        || !m_suspendedPages.computeIsEmpty()
+        || !m_provisionalPages.computeIsEmpty()
         || m_frameProcessCount
         || m_isInProcessCache
         || m_shutdownPreventingScopeCounter.value()) {
@@ -2081,9 +2471,11 @@ void WebProcessProxy::requestTermination(ProcessTerminationReason reason, std::o
     Ref protectedThis { *this };
     WEBPROCESSPROXY_RELEASE_LOG_ERROR(Process, "requestTermination: reason=%" PUBLIC_LOG_STRING, processTerminationReasonToString(reason).characters());
 
+    // terminate() can clear the process identifier.
+    auto pid = processID();
     AuxiliaryProcessProxy::terminate(invalidMessageName);
 
-    processDidTerminateOrFailedToLaunch(reason);
+    processDidTerminateOrFailedToLaunch(reason, pid);
 }
 
 void WebProcessProxy::enableSuddenTermination()
@@ -2144,7 +2536,7 @@ RefPtr<API::Object> WebProcessProxy::transformHandlesToObjects(API::Object* obje
             }
         }
 
-        WebProcessProxy& NODELETE process() const { return m_webProcessProxy; }
+        NODELETE WebProcessProxy& process() const { return m_webProcessProxy; }
 
         WeakRef<WebProcessProxy> m_webProcessProxy;
     };
@@ -2191,7 +2583,7 @@ void WebProcessProxy::sendPrepareToSuspend(IsSuspensionImminent isSuspensionImmi
     WEBPROCESSPROXY_RELEASE_LOG(ProcessSuspension, "sendPrepareToSuspend: isSuspensionImminent=%d", isSuspensionImminent == IsSuspensionImminent::Yes);
     sendWithAsyncReply(Messages::WebProcess::PrepareToSuspend(isSuspensionImminent == IsSuspensionImminent::Yes, MonotonicTime::now() + Seconds(remainingRunTime)), WTF::move(completionHandler), 0, { }, ShouldStartProcessThrottlerActivity::No);
 
-    for (Ref page : pages()) {
+    for (Ref page : mainPages()) {
         if (RefPtr drawingArea = page->drawingArea())
             drawingArea->hideContentUntilPendingUpdate();
     }
@@ -2255,7 +2647,7 @@ void WebProcessProxy::didChangeThrottleState(ProcessThrottleState type)
         m_backgroundToken = nullptr;
 #if PLATFORM(IOS_FAMILY)
         for (Ref page : pages())
-            page->processWillBecomeSuspended();
+            page->processWillBecomeSuspended(protect(*this));
 #endif
         break;
 
@@ -2271,7 +2663,7 @@ void WebProcessProxy::didChangeThrottleState(ProcessThrottleState type)
         m_backgroundToken = nullptr;
 #if PLATFORM(IOS_FAMILY)
         for (Ref page : pages())
-            page->processWillBecomeForeground();
+            page->processWillBecomeForeground(protect(*this));
 #endif
         break;
     }
@@ -2291,7 +2683,7 @@ void WebProcessProxy::didDropLastAssertion()
 void WebProcessProxy::prepareToDropLastAssertion(CompletionHandler<void()>&& completionHandler)
 {
 #if !ENABLE(NON_VISIBLE_WEBPROCESS_MEMORY_CLEANUP_TIMER) && ENABLE(WEBPROCESS_CACHE)
-    if (isInProcessCache() || !m_suspendedPages.isEmptyIgnoringNullReferences() || (canTerminateAuxiliaryProcess() && canBeAddedToWebProcessCache())) {
+    if (isInProcessCache() || !m_suspendedPages.computeIsEmpty() || (canTerminateAuxiliaryProcess() && canBeAddedToWebProcessCache())) {
         // We avoid freeing caches if:
         //
         //  1. The process is already in the WebProcess cache.
@@ -2313,12 +2705,12 @@ void WebProcessProxy::prepareToDropLastAssertion(CompletionHandler<void()>&& com
 
 void WebProcessProxy::updateAudibleMediaAssertions()
 {
-    bool hasAudibleMainPage = std::ranges::any_of(pages(), [](auto& page) {
+    bool hasAudibleMainPage = std::ranges::any_of(mainPages(), [](auto& page) {
 #if ENABLE(EXTENSION_CAPABILITIES)
         if (page->preferences().mediaCapabilityGrantsEnabled())
             return false;
 #endif
-        return page->isPlayingAudio();
+        return page->mainFrameMediaState().contains(MediaProducerMediaState::IsPlayingAudio);
     });
     bool hasAudibleRemotePage = std::ranges::any_of(remotePages(), [](auto& remotePage) {
 #if ENABLE(EXTENSION_CAPABILITIES)
@@ -2329,7 +2721,7 @@ void WebProcessProxy::updateAudibleMediaAssertions()
 #endif
         return remotePage ? remotePage->mediaState().contains(MediaProducerMediaState::IsPlayingAudio) : false;
     });
-    bool hasAudibleWebPage = hasAudibleMainPage || hasAudibleRemotePage;
+    bool hasAudibleWebPage = canSendMessage() && (hasAudibleMainPage || hasAudibleRemotePage);
 
     if (!!m_audibleMediaActivity == hasAudibleWebPage)
         return;
@@ -2348,13 +2740,13 @@ void WebProcessProxy::updateAudibleMediaAssertions()
 
 void WebProcessProxy::updateMediaStreamingActivity()
 {
-    bool hasMediaStreamingMainPage = std::ranges::any_of(pages(), [](auto& page) {
-        return page->hasMediaStreaming();
+    bool hasMediaStreamingMainPage = std::ranges::any_of(mainPages(), [](auto& page) {
+        return page->mainFrameMediaState().contains(MediaProducerMediaState::HasStreamingActivity);
     });
     bool hasMediaStreamingRemotePage = std::ranges::any_of(remotePages(), [](auto& remotePage) {
         return remotePage ? remotePage->mediaState().contains(MediaProducerMediaState::HasStreamingActivity) : false;
     });
-    bool hasMediaStreamingWebPage = hasMediaStreamingMainPage || hasMediaStreamingRemotePage;
+    bool hasMediaStreamingWebPage = canSendMessage() && (hasMediaStreamingMainPage || hasMediaStreamingRemotePage);
 
     if (isSuspended())
         hasMediaStreamingWebPage = false;
@@ -2456,10 +2848,26 @@ void WebProcessProxy::memoryPressureStatusChanged(SystemMemoryPressureStatus sta
 
 void WebProcessProxy::updateWebProcessSuspensionDelay()
 {
-    for (Ref page : pages())
-        page->updateWebProcessSuspensionDelay();
+    for (Ref page : pages()) {
+        // Ignore pages that only reference this process from the back/forward cache.
+        if (page->isActivityTarget(*this))
+            page->updateWebProcessSuspensionDelay();
+    }
 }
 
+#endif
+
+#if PLATFORM(COCOA)
+void WebProcessProxy::processIsReadyToExit()
+{
+    if (pageCount() || provisionalPageCount() || remotePageCount() || m_shutdownPreventingScopeCounter.value()) {
+        WEBPROCESSPROXY_RELEASE_LOG(Process, "processIsReadyToExit: Not terminating WebProcess because it is in use (pageCount=%u, provisionalPageCount=%u, remotePageCount=%u, shutdownPreventingScopeCount=%zu)", pageCount(), provisionalPageCount(), remotePageCount(), m_shutdownPreventingScopeCounter.value());
+        return;
+    }
+
+    WEBPROCESSPROXY_RELEASE_LOG(Process, "processIsReadyToExit: Terminating WebProcess because it is idle and under memory pressure");
+    requestTermination(ProcessTerminationReason::IdleExit);
+}
 #endif
 
 void WebProcessProxy::didExceedActiveMemoryLimit()
@@ -2556,21 +2964,24 @@ const MemoryCompactLookupOnlyRobinHoodHashSet<String>& WebProcessProxy::platform
 }
 #endif
 
-void WebProcessProxy::didCollectPrewarmInformation(const WebCore::RegistrableDomain& domain, const WebCore::PrewarmInformation& prewarmInformation)
+void WebProcessProxy::didCollectPrewarmInformation(IPC::Untrusted<WebCore::RegistrableDomain>&& untrustedDomain, const WebCore::PrewarmInformation& prewarmInformation)
 {
+    EXTRACT_WITH_MESSAGE_CHECK(domain, untrustedDomain, ProcessSpeaksForDomain { *this });
     MESSAGE_CHECK(!domain.isEmpty());
     protect(processPool())->didCollectPrewarmInformation(domain, prewarmInformation);
 }
 
-void WebProcessProxy::didCompleteAutofill(const WebCore::Site& site)
+void WebProcessProxy::didCompleteAutofill(IPC::Untrusted<WebCore::Site>&& untrustedSite)
 {
+    EXTRACT_WITH_MESSAGE_CHECK(site, untrustedSite, ProcessSpeaksForDomain { *this });
     MESSAGE_CHECK(!site.isEmpty());
     if (RefPtr dataStore = websiteDataStore())
         protect(dataStore->isolatedSiteStore())->addSite(site, IsolatedSiteStore::Signal::Autofill);
 }
 
-void WebProcessProxy::didObserveFirstPartyUserGesture(const WebCore::Site& site)
+void WebProcessProxy::didObserveFirstPartyUserGesture(IPC::Untrusted<WebCore::Site>&& untrustedSite)
 {
+    EXTRACT_WITH_MESSAGE_CHECK(site, untrustedSite, ProcessParticipatesInPageWithSite { *this });
     MESSAGE_CHECK(!site.isEmpty());
     if (RefPtr dataStore = websiteDataStore())
         protect(dataStore->isolatedSiteStore())->addSite(site, IsolatedSiteStore::Signal::FirstPartyUserGesture);
@@ -2579,6 +2990,11 @@ void WebProcessProxy::didObserveFirstPartyUserGesture(const WebCore::Site& site)
 void WebProcessProxy::activePagesDomainsForTesting(CompletionHandler<void(Vector<String>&&)>&& completionHandler)
 {
     sendWithAsyncReply(Messages::WebProcess::GetActivePagesOriginsForTesting(), WTF::move(completionHandler));
+}
+
+void WebProcessProxy::unhandledMessagesForTesting(CompletionHandler<void(std::optional<uint64_t>, Vector<String>&&)>&& completionHandler)
+{
+    sendWithAsyncReply(Messages::WebProcess::GetUnhandledMessagesForTesting(), WTF::move(completionHandler));
 }
 
 #if ENABLE(NOTIFY_BLOCKING)
@@ -2596,27 +3012,40 @@ void WebProcessProxy::didStartProvisionalLoadForMainFrame(const URL& url)
     updateSiteForMainFrameNavigation(url);
 }
 
-void WebProcessProxy::didCommitMainFrameLoadWithoutSiteIsolation(const URL& url)
+void WebProcessProxy::didCommitMainFrameLoad(const URL& url)
 {
     RELEASE_ASSERT(!isInProcessCache());
 
-    // We need to update site state both in didStartProvisionalLoad and didCommitMainFrameLoad when
-    // Site Isolation is disabled. For instance:
-    //
-    // - Process A starts a provisional load
-    // - Response forces a BCG switch (e.g. due to COOP response header)
-    // - Process B commits the load after the BCG switch
-    //
-    // Now both process A and B have to update the sites associated with their WebProcessProxy. This
-    // code takes care of updating the state for process B.
-    //
-    // This is not necessary when site isolation is enabled, since that goes down a different site
-    // update path even in the case of a BCG switch (didStartUsingProcessForSiteIsolation).
-    updateSiteForMainFrameNavigation(url);
+    if (!m_sharedPreferencesForWebProcess.siteIsolationEnabled) {
+        // We need to update site state both in didStartProvisionalLoad and didCommitMainFrameLoad when
+        // Site Isolation is disabled. For instance:
+        //
+        // - Process A starts a provisional load
+        // - Response forces a BCG switch (e.g. due to COOP response header)
+        // - Process B commits the load after the BCG switch
+        //
+        // Now both process A and B have to update the sites associated with their WebProcessProxy. This
+        // code takes care of updating the state for process B.
+        //
+        // This is not necessary when site isolation is enabled, since that goes down a different site
+        // update path even in the case of a BCG switch (didStartUsingProcessForSiteIsolation).
+        updateSiteForMainFrameNavigation(url);
+    }
+
+    m_isCOOPCacheOriginUnconfirmed = false;
+
+    if (m_coopCacheOrigin && !url.protocolIsAbout() && SecurityOriginData::fromURL(url) != *m_coopCacheOrigin) {
+        WEBPROCESSPROXY_RELEASE_LOG(ProcessSwapping, "didCommitMainFrameLoad: Main frame committed a different origin, process is no longer eligible for the WebProcess cache");
+        m_coopCacheOrigin = std::nullopt;
+        setIneligbleForWebProcessCache();
+    }
 }
 
 void WebProcessProxy::updateSiteForMainFrameNavigation(const URL& url)
 {
+    if (firstPartyAccessIsAnswerable(*this))
+        return;
+
     // This process has been used for several registrable domains already.
     if (!m_site && m_site.error() == SiteState::MultipleSites)
         return;
@@ -2659,11 +3088,15 @@ void WebProcessProxy::didStartUsingProcessForSiteIsolation(const std::optional<W
         m_sharedProcessDomains.clear();
         m_site = makeUnexpected(SiteState::SharedProcess);
         m_sharedProcessMainFrameSite = mainFrameSite;
+        m_hostedSiteTracking = std::max(m_hostedSiteTracking, HostedSiteTracking::Recorded);
+        sendHostedDomainsToNetworkProcess();
         return;
     }
     ASSERT(m_site ? (m_site.value().isEmpty() || m_site.value() == *site || !m_hasCommittedAnyProvisionalLoads) : (m_site.error() == SiteState::NotYetSpecified || m_site.error() == SiteState::MultipleSites));
     m_committedSites.add(*site);
     m_site = *site;
+    m_hostedSiteTracking = std::max(m_hostedSiteTracking, HostedSiteTracking::Recorded);
+    sendHostedDomainsToNetworkProcess();
 }
 
 unsigned WebProcessProxy::suspendedPageCount() const
@@ -2882,7 +3315,7 @@ void WebProcessProxy::createSpeechRecognitionServer(SpeechRecognitionServerIdent
 {
     RefPtr<WebPageProxy> targetPage;
     for (Ref page : pages()) {
-        if (page->webPageIDInMainFrameProcess() == identifier) {
+        if (page->hasWebPageInProcess(*this, identifier)) {
             targetPage = WTF::move(page);
             break;
         }
@@ -2909,8 +3342,10 @@ void WebProcessProxy::createSpeechRecognitionServer(SpeechRecognitionServerIdent
 
     m_speechRecognitionServerMap.ensure(identifier, [&]() {
 #if ENABLE(MEDIA_STREAM)
-        auto createRealtimeMediaSource = [weakPage = WeakPtr { targetPage }](WebCore::SpeechRecognitionConnectionClientIdentifier clientIdentifier) {
-            return weakPage ? weakPage->createRealtimeMediaSourceForSpeechRecognition(clientIdentifier) : CaptureSourceOrError { { "Page is invalid"_s, WebCore::MediaAccessDenialReason::InvalidAccess } };
+        auto createRealtimeMediaSource = [weakPage = WeakPtr { targetPage }, weakThis = WeakPtr { *this }, identifier](WebCore::SpeechRecognitionConnectionClientIdentifier clientIdentifier) {
+            RefPtr page = weakPage;
+            RefPtr protectedThis = weakThis;
+            return page && protectedThis ? page->createRealtimeMediaSourceForSpeechRecognition(*protectedThis, identifier, clientIdentifier) : CaptureSourceOrError { { "Page is invalid"_s, WebCore::MediaAccessDenialReason::InvalidAccess } };
         };
         Ref speechRecognitionServer = SpeechRecognitionServer::create(*this, identifier, WTF::move(permissionChecker), WTF::move(checkIfMockCaptureDevicesEnabled), WTF::move(createRealtimeMediaSource));
 #else
@@ -2949,6 +3384,19 @@ void WebProcessProxy::muteCaptureInPagesExcept(WebCore::PageIdentifier pageID)
     }
 #else
     UNUSED_PARAM(pageID);
+#endif
+}
+
+void WebProcessProxy::muteCaptureInPagesExcept(const WebProcessProxy& process, WebCore::PageIdentifier pageIDInProcess)
+{
+#if PLATFORM(COCOA)
+    for (Ref page : globalPages()) {
+        if (!page->hasWebPageInProcess(process, pageIDInProcess))
+            page->setMediaStreamCaptureMuted(true);
+    }
+#else
+    UNUSED_PARAM(process);
+    UNUSED_PARAM(pageIDInProcess);
 #endif
 }
 
@@ -3002,6 +3450,7 @@ void WebProcessProxy::establishRemoteWorkerContext(RemoteWorkerType workerType, 
     updateSharedPreferences(store);
     WEBPROCESSPROXY_RELEASE_LOG(Loading, "establishRemoteWorkerContext: Started (workerType=%" PUBLIC_LOG_STRING ")", workerType == RemoteWorkerType::ServiceWorker ? "service" : "shared");
     auto& remoteWorkerInformation = workerType == RemoteWorkerType::ServiceWorker ? m_serviceWorkerInformation : m_sharedWorkerInformation;
+    remoteWorkerInformation->didRequestContext = true;
     sendWithAsyncReply(Messages::WebProcess::EstablishRemoteWorkerContextConnectionToNetworkProcess { workerType, processPool().defaultPageGroup().pageGroupID(), remoteWorkerInformation->remoteWorkerPageProxyID, remoteWorkerInformation->remoteWorkerPageID, store, site, serviceWorkerPageIdentifier, remoteWorkerInformation->initializationData, workerCrossOriginEmbedderPolicy }, [weakThis = WeakPtr { *this }, workerType, completionHandler = WTF::move(completionHandler)]() mutable {
 #if RELEASE_LOG_DISABLED
         UNUSED_PARAM(workerType);
@@ -3014,9 +3463,9 @@ void WebProcessProxy::establishRemoteWorkerContext(RemoteWorkerType workerType, 
 
 void WebProcessProxy::setRemoteWorkerUserAgent(const String& userAgent)
 {
-    if (m_serviceWorkerInformation)
+    if (m_serviceWorkerInformation && m_serviceWorkerInformation->didRequestContext)
         send(Messages::WebSWContextManagerConnection::SetUserAgent { userAgent }, 0);
-    if (m_sharedWorkerInformation)
+    if (m_sharedWorkerInformation && m_sharedWorkerInformation->didRequestContext)
         send(Messages::WebSharedWorkerContextManagerConnection::SetUserAgent { userAgent }, 0);
 }
 
@@ -3024,9 +3473,9 @@ void WebProcessProxy::updateRemoteWorkerPreferencesStore(const WebPreferencesSto
 {
     updateSharedPreferences(store);
 
-    if (m_serviceWorkerInformation)
+    if (m_serviceWorkerInformation && m_serviceWorkerInformation->didRequestContext)
         send(Messages::WebSWContextManagerConnection::UpdatePreferencesStore { store }, 0);
-    if (m_sharedWorkerInformation)
+    if (m_sharedWorkerInformation && m_sharedWorkerInformation->didRequestContext)
         send(Messages::WebSharedWorkerContextManagerConnection::UpdatePreferencesStore { store }, 0);
 }
 
@@ -3039,8 +3488,7 @@ void WebProcessProxy::updateRemoteWorkerProcessAssertion(RemoteWorkerType worker
 
     WEBPROCESSPROXY_RELEASE_LOG(ProcessSuspension, "updateRemoteWorkerProcessAssertion: workerType=%" PUBLIC_LOG_STRING, workerType == RemoteWorkerType::SharedWorker ? "shared" : "service");
 
-    // FIXME: Drop SUPPRESS_UNCOUNTED_LAMBDA_CAPTURE once <rdar://150855062> is fixed.
-    SUPPRESS_UNCOUNTED_LAMBDA_CAPTURE bool shouldTakeForegroundActivity = std::ranges::any_of(workerInformation->clientProcesses, [&](auto& process) {
+    bool shouldTakeForegroundActivity = std::ranges::any_of(workerInformation->clientProcesses, [&](auto& process) {
         return &process != this && !!process.m_foregroundToken;
     });
     if (shouldTakeForegroundActivity) {
@@ -3049,8 +3497,7 @@ void WebProcessProxy::updateRemoteWorkerProcessAssertion(RemoteWorkerType worker
         return;
     }
 
-    // FIXME: Drop SUPPRESS_UNCOUNTED_LAMBDA_CAPTURE once <rdar://150855062> is fixed.
-    SUPPRESS_UNCOUNTED_LAMBDA_CAPTURE bool shouldTakeBackgroundActivity = std::ranges::any_of(workerInformation->clientProcesses, [&](auto& process) {
+    bool shouldTakeBackgroundActivity = std::ranges::any_of(workerInformation->clientProcesses, [&](auto& process) {
         return &process != this && !!process.m_backgroundToken;
     });
     if (shouldTakeBackgroundActivity) {
@@ -3089,6 +3536,15 @@ void WebProcessProxy::unregisterRemoteWorkerClientProcess(RemoteWorkerType worke
     WEBPROCESSPROXY_RELEASE_LOG(Worker, "unregisterWorkerClientProcess: workerType=%" PUBLIC_LOG_STRING ", clientProcess=%p, clientPID=%d", workerType == RemoteWorkerType::SharedWorker ? "shared" : "service", &proxy, proxy.processID());
     workerInformation->clientProcesses.remove(proxy);
     updateRemoteWorkerProcessAssertion(workerType);
+}
+
+bool WebProcessProxy::hasSharedWorkerClientProcessWithPages() const
+{
+    if (!m_sharedWorkerInformation)
+        return false;
+    return std::ranges::any_of(m_sharedWorkerInformation->clientProcesses, [](auto& process) {
+        return process.pageCount() || process.provisionalPageCount();
+    });
 }
 
 bool WebProcessProxy::hasServiceWorkerForegroundActivityForTesting() const
@@ -3179,6 +3635,14 @@ void WebProcessProxy::enableRemoteWorkers(RemoteWorkerType workerType, const Web
     updateRemoteWorkerProcessAssertion(workerType);
 }
 
+std::optional<WebPageProxyIdentifier> WebProcessProxy::remoteWorkerPageProxyID(RemoteWorkerType workerType) const
+{
+    auto& workerInformation = workerType == RemoteWorkerType::SharedWorker ? m_sharedWorkerInformation : m_serviceWorkerInformation;
+    if (!workerInformation)
+        return std::nullopt;
+    return workerInformation->remoteWorkerPageProxyID;
+}
+
 #if !USE(GLIB)
 void WebProcessProxy::systemBeep()
 {
@@ -3186,8 +3650,10 @@ void WebProcessProxy::systemBeep()
 }
 #endif
 
-void WebProcessProxy::getNotifications(const URL& registrationURL, const String& tag, CompletionHandler<void(Vector<NotificationData>&&)>&& callback)
+void WebProcessProxy::getNotifications(IPC::Untrusted<URL>&& untrustedRegistrationURL, const String& tag, CompletionHandler<void(Vector<NotificationData>&&)>&& callback)
 {
+    auto registrationURL = WTF::move(untrustedRegistrationURL).unsafeExtractWithoutValidation(IPC::UnvalidatedReason::NeedsReview);
+
     if (RefPtr websiteDataStore = m_websiteDataStore; websiteDataStore->hasClientGetDisplayedNotifications()) {
         auto callbackHandlingTags = [tag, callback = WTF::move(callback)] (Vector<NotificationData>&& notifications) mutable {
             if (tag.isEmpty()) {
@@ -3196,7 +3662,7 @@ void WebProcessProxy::getNotifications(const URL& registrationURL, const String&
             }
 
             Vector<NotificationData> filteredNotifications;
-            for (auto& notification : notifications) {
+            for (auto& notification : borrow(notifications)) {
                 if (tag == notification.tag)
                     filteredNotifications.append(notification);
             }
@@ -3262,6 +3728,10 @@ void WebProcessProxy::unwrapCryptoKey(WrappedCryptoKey&& wrappedKey, CompletionH
 
 WebProcessProxy::FirstPartyAccessResult WebProcessProxy::allowsFirstPartyAccess(const WebCore::RegistrableDomain& domain) const
 {
+    // A web archive's documents have whatever origins the archive claims, which the UI process cannot verify.
+    if (hasCommittedWebArchive())
+        return FirstPartyAccessResult::Pass;
+
     if (m_site)
         return domain == m_site->domain() ? FirstPartyAccessResult::Pass : FirstPartyAccessResult::HardFailure;
 
@@ -3280,9 +3750,13 @@ WebProcessProxy::FirstPartyAccessResult WebProcessProxy::allowsFirstPartyAccess(
     RELEASE_ASSERT_NOT_REACHED();
 }
 
-void WebProcessProxy::setAppBadgeFromWorker(const SecurityOriginData& origin, std::optional<uint64_t> badge)
+void WebProcessProxy::setAppBadgeFromWorker(IPC::Untrusted<WebCore::SecurityOriginData>&& untrustedOrigin, std::optional<uint64_t> badge)
 {
-    MESSAGE_CHECK(allowsFirstPartyAccess(WebCore::RegistrableDomain { origin }) == FirstPartyAccessResult::Pass);
+    // A web archive can claim any origin, so it must not badge the app of one.
+    if (hasCommittedWebArchive())
+        return;
+
+    EXTRACT_WITH_MESSAGE_CHECK(origin, untrustedOrigin, ProcessSpeaksForDomain { *this, ShouldCheckWithoutSiteIsolation::Yes });
     if (RefPtr dataStore = websiteDataStore())
         dataStore->workerUpdatedAppBadge(origin, badge);
 }
@@ -3303,7 +3777,7 @@ const WeakHashSet<WebProcessProxy>* WebProcessProxy::sharedWorkerClientProcesses
 
 void WebProcessProxy::permissionChanged(WebCore::PermissionName permissionName, const WebCore::SecurityOriginData& topOrigin)
 {
-    auto webProcessPools = WebKit::WebProcessPool::allProcessPools();
+    const Vector webProcessPools = WebKit::WebProcessPool::allProcessPools();
 
     for (auto& webProcessPool : webProcessPools) {
         for (Ref webProcessProxy : webProcessPool->processes())
@@ -3328,7 +3802,7 @@ Logger& WebProcessProxy::logger()
 {
     if (!m_logger) {
         Ref logger = Logger::create(this);
-        m_logger = logger.copyRef();
+        lazyInitialize(m_logger, logger.copyRef());
         logger->setEnabled(this, isAlwaysOnLoggingAllowed());
     }
     return *m_logger;
@@ -3539,13 +4013,13 @@ void WebProcessProxy::setResourceMonitorRuleLists(RefPtr<WebCompiledContentRuleL
 std::optional<SandboxExtension::Handle> WebProcessProxy::sandboxExtensionForFile(const String& fileName) const
 {
     auto handle = m_fileSandboxExtensions.getOptional(fileName);
-    WEBPROCESSPROXY_RELEASE_LOG(Sandbox, "sandboxExtensionForFile: %" PRIVATE_LOG_STRING ", has cached extension: %d", fileName.utf8().data(), !!handle);
+    WEBPROCESSPROXY_RELEASE_LOG(Sandbox, "sandboxExtensionForFile: %" PRIVATE_LOG_STRING ", has cached extension: %d", makeUTF8CString(fileName), !!handle);
     return handle;
 }
 
 void WebProcessProxy::addSandboxExtensionForFile(const String& fileName, SandboxExtension::Handle handle)
 {
-    WEBPROCESSPROXY_RELEASE_LOG(Sandbox, "addSandboxExtensionForFile: %" PRIVATE_LOG_STRING, fileName.utf8().data());
+    WEBPROCESSPROXY_RELEASE_LOG(Sandbox, "addSandboxExtensionForFile: %" PRIVATE_LOG_STRING, makeUTF8CString(fileName));
     m_fileSandboxExtensions.add(fileName, handle);
 }
 
@@ -3554,7 +4028,7 @@ void WebProcessProxy::clearSandboxExtensions()
     m_fileSandboxExtensions.clear();
 }
 
-void WebProcessProxy::didPostMessage(WebPageProxyIdentifier pageID, UserContentControllerIdentifier identifier, FrameInfoData&& frameInfo, ScriptMessageHandlerIdentifier handlerID, JavaScriptEvaluationResult&& message, CompletionHandler<void(Expected<WebKit::JavaScriptEvaluationResult, String>&&)>&& completionHandler)
+void WebProcessProxy::didPostMessage(WebPageProxyIdentifier pageID, UserContentControllerIdentifier identifier, FrameInfoData&& frameInfo, ScriptMessageHandlerIdentifier handlerID, JavaScriptEvaluationResult&& message, CompletionHandler<void(std::expected<WebKit::JavaScriptEvaluationResult, String>&&)>&& completionHandler)
 {
     RefPtr page = WebPageProxy::fromIdentifier(pageID);
     if (!page)
@@ -3567,7 +4041,7 @@ void WebProcessProxy::didPostMessage(WebPageProxyIdentifier pageID, UserContentC
     controller->didPostMessage(*page, WTF::move(frameInfo), handlerID, WTF::move(message), WTF::move(completionHandler));
 }
 
-void WebProcessProxy::didPostLegacySynchronousMessage(WebPageProxyIdentifier pageID, UserContentControllerIdentifier identifier, FrameInfoData&& frameInfo, ScriptMessageHandlerIdentifier handlerID, JavaScriptEvaluationResult&& message, CompletionHandler<void(Expected<JavaScriptEvaluationResult, String>&&)>&& completionHandler)
+void WebProcessProxy::didPostLegacySynchronousMessage(WebPageProxyIdentifier pageID, UserContentControllerIdentifier identifier, FrameInfoData&& frameInfo, ScriptMessageHandlerIdentifier handlerID, JavaScriptEvaluationResult&& message, CompletionHandler<void(std::expected<JavaScriptEvaluationResult, String>&&)>&& completionHandler)
 {
     didPostMessage(pageID, identifier, WTF::move(frameInfo), handlerID, WTF::move(message), WTF::move(completionHandler));
 }
@@ -3672,14 +4146,298 @@ void WebProcessProxy::updateWasmDebuggerTarget()
 #if ENABLE(IPC_TESTING_API)
 void WebProcessProxy::takeInvalidMessageStringForTesting(CompletionHandler<void(String&&)>&& callback)
 {
-    ASCIILiteral error = protect(connection())->takeErrorString();
-    String errorString = !error.isNull() ? String::fromUTF8(error) : emptyString();
-    callback(WTF::move(errorString));
+    String error = protect(connection())->takeErrorString();
+    if (error.isNull())
+        error = emptyString();
+    callback(WTF::move(error));
 }
 #endif
 
+#if ENABLE(OFFSCREEN_CANVAS) && ENABLE(GPU_PROCESS)
+struct OffscreenCanvasPlaceholderFrame {
+    WebCore::ImageBufferTransferHandle transferHandle;
+    WebCore::PlaceholderFrameIdentifier frame;
+    bool originClean { false };
+    bool opaque { false };
+};
+
+struct OffscreenCanvasPlaceholder {
+    WTF_MAKE_STRUCT_TZONE_ALLOCATED(OffscreenCanvasPlaceholder);
+
+    Markable<WebCore::ProcessIdentifier> owner; // Always set.
+    WebCore::PlaceholderFrameIdentifier lastFrame;
+    bool frameInFlightToOwner { false };
+    std::optional<OffscreenCanvasPlaceholderFrame> pendingFrame { };
+    // The layer displaying the placeholder, so that a committed frame can be applied to it directly.
+    Markable<WebCore::PlatformLayerIdentifier> layerID { };
+    Markable<WebPageProxyIdentifier> pageID { };
+};
+
+WTF_MAKE_STRUCT_TZONE_ALLOCATED_IMPL(OffscreenCanvasPlaceholder);
+
+static void releaseTransferredImageBuffers(Vector<WebCore::ImageBufferTransferIdentifier>&& identifiers)
+{
+    if (identifiers.isEmpty())
+        return;
+    if (RefPtr gpuProcess = GPUProcessProxy::singletonIfCreated())
+        gpuProcess->send(Messages::GPUProcess::ReleaseTransferredImageBuffers(WTF::move(identifiers)), 0);
+}
+
+// The placeholder's process was never told about a pending frame, so it cannot be claiming it.
+static void releasePendingFrames(const Vector<UniqueRef<OffscreenCanvasPlaceholder>>& placeholders)
+{
+    releaseTransferredImageBuffers(WTF::compactMap(placeholders, [](auto& placeholder) -> std::optional<WebCore::ImageBufferTransferIdentifier> {
+        if (!placeholder->pendingFrame)
+            return std::nullopt;
+        return placeholder->pendingFrame->transferHandle.identifier;
+    }));
+}
+
+// Where to deliver frames committed to each placeholder. Process wide because frames can come from
+// any process the canvas was transferred to.
+static HashMap<WebCore::PlaceholderRenderingContextIdentifier, UniqueRef<OffscreenCanvasPlaceholder>>& offscreenCanvasPlaceholders()
+{
+    RELEASE_ASSERT(isMainThreadOrCheckDisabled());
+    static NeverDestroyed<HashMap<WebCore::PlaceholderRenderingContextIdentifier, UniqueRef<OffscreenCanvasPlaceholder>>> placeholders;
+    return placeholders;
+}
+
+static RefPtr<WebProcessProxy> liveProcessForIdentifier(WebCore::ProcessIdentifier identifier)
+{
+    RefPtr process = WebProcessProxy::processForIdentifier(identifier);
+    if (!process || process->state() == AuxiliaryProcessProxy::State::Terminated)
+        return nullptr;
+    return process;
+}
+
+void WebProcessProxy::offscreenCanvasPlaceholderCreated(WebCore::PlaceholderRenderingContextIdentifier identifier)
+{
+    auto result = offscreenCanvasPlaceholders().add(identifier, makeUniqueRef<OffscreenCanvasPlaceholder>(OffscreenCanvasPlaceholder { coreProcessIdentifier(), { } }));
+    // A fresh UUID never collides, so this process is trying to take over another's placeholder.
+    MESSAGE_CHECK(result.isNewEntry);
+}
+
+void WebProcessProxy::offscreenCanvasPlaceholderDestroyed(WebCore::PlaceholderRenderingContextIdentifier identifier)
+{
+    auto& placeholders = offscreenCanvasPlaceholders();
+    auto placeholder = placeholders.find(identifier);
+    if (placeholder == placeholders.end())
+        return;
+    MESSAGE_CHECK(placeholder->value->owner == coreProcessIdentifier());
+    if (auto& pendingFrame = placeholder->value->pendingFrame)
+        releaseTransferredImageBuffers({ pendingFrame->transferHandle.identifier });
+    placeholders.remove(placeholder);
+}
+
+void WebProcessProxy::setOffscreenCanvasPlaceholderLayer(WebCore::PlaceholderRenderingContextIdentifier identifier, WebPageProxyIdentifier pageID, std::optional<WebCore::PlatformLayerIdentifier> layerID)
+{
+    auto& placeholders = offscreenCanvasPlaceholders();
+    auto placeholder = placeholders.find(identifier);
+    if (placeholder == placeholders.end())
+        return;
+    MESSAGE_CHECK(placeholder->value->owner == coreProcessIdentifier());
+    placeholder->value->layerID = layerID;
+    placeholder->value->pageID = layerID ? std::optional { pageID } : std::nullopt;
+}
+
+#if PLATFORM(COCOA)
+// Optional: when there is no layer to target, the rendering update that the placeholder's process
+// schedules delivers the frame instead.
+static void applyFrameToOffscreenCanvasPlaceholderLayer(const OffscreenCanvasPlaceholder& placeholder, ImageBufferBackendHandle&& handle, WebCore::PlaceholderFrameIdentifier frame, bool opaque)
+{
+    if (!placeholder.layerID)
+        return;
+    RefPtr page = WebProcessProxy::webPage(*placeholder.pageID);
+    if (!page)
+        return;
+    RefPtr drawingArea = dynamicDowncast<RemoteLayerTreeDrawingAreaProxy>(page->drawingArea());
+    if (!drawingArea)
+        return;
+    drawingArea->setLayerContentsFromAnotherProcess(*placeholder.layerID, RemoteLayerBackingStoreProperties(WTF::move(handle), frame, opaque));
+}
+#endif
+
+void WebProcessProxy::removeOffscreenCanvasPlaceholdersForProcess(WebCore::ProcessIdentifier processIdentifier)
+{
+    Vector<UniqueRef<OffscreenCanvasPlaceholder>> removed;
+    offscreenCanvasPlaceholders().removeIf([&](auto& entry) {
+        if (entry.value->owner != processIdentifier)
+            return false;
+        removed.append(WTF::move(entry.value));
+        return true;
+    });
+    releasePendingFrames(removed);
+}
+
+static void sendOffscreenCanvasPlaceholderFrameToOwner(WebCore::PlaceholderRenderingContextIdentifier, WebProcessProxy& owner, OffscreenCanvasPlaceholderFrame&&);
+
+static void offscreenCanvasPlaceholderFrameHandledByOwner(WebCore::PlaceholderRenderingContextIdentifier identifier, WebCore::ImageBufferTransferIdentifier transferIdentifier, bool handled)
+{
+    // Not handled means the owner exited first.
+    if (!handled)
+        releaseTransferredImageBuffers({ transferIdentifier });
+
+    auto placeholder = offscreenCanvasPlaceholders().find(identifier);
+    if (placeholder == offscreenCanvasPlaceholders().end())
+        return;
+
+    auto next = std::exchange(placeholder->value->pendingFrame, std::nullopt);
+    RefPtr owner = handled ? liveProcessForIdentifier(*placeholder->value->owner) : nullptr;
+    if (!next || !owner) {
+        placeholder->value->frameInFlightToOwner = false;
+        if (next)
+            releaseTransferredImageBuffers({ next->transferHandle.identifier });
+        return;
+    }
+    sendOffscreenCanvasPlaceholderFrameToOwner(identifier, *owner, WTF::move(*next));
+}
+
+static void sendOffscreenCanvasPlaceholderFrameToOwner(WebCore::PlaceholderRenderingContextIdentifier identifier, WebProcessProxy& owner, OffscreenCanvasPlaceholderFrame&& frame)
+{
+    auto transferIdentifier = frame.transferHandle.identifier;
+    owner.sendWithAsyncReply(Messages::WebProcess::CommitOffscreenCanvasPlaceholderFrame(identifier, WTF::move(frame.transferHandle), frame.frame, frame.originClean, frame.opaque), [identifier, transferIdentifier](bool handled) {
+        offscreenCanvasPlaceholderFrameHandledByOwner(identifier, transferIdentifier, handled);
+    });
+}
+
+// A frame as committed by a process the canvas was transferred to.
+struct CommittedOffscreenCanvasPlaceholderFrame {
+    WTF_MAKE_STRUCT_TZONE_ALLOCATED(CommittedOffscreenCanvasPlaceholderFrame);
+
+    WebCore::ImageBufferTransferHandle transferHandle;
+    std::optional<ImageBufferBackendHandle> layerContentsHandle;
+    bool originClean { false };
+    bool opaque { false };
+    CompletionHandler<void(bool placeholderMayExist)> completionHandler;
+};
+
+WTF_MAKE_STRUCT_TZONE_ALLOCATED_IMPL(CommittedOffscreenCanvasPlaceholderFrame);
+
+static HashMap<WebCore::PlaceholderRenderingContextIdentifier, UniqueRef<CommittedOffscreenCanvasPlaceholderFrame>>& offscreenCanvasPlaceholderFramesAwaitingOwner()
+{
+    RELEASE_ASSERT(isMainThreadOrCheckDisabled());
+    static NeverDestroyed<HashMap<WebCore::PlaceholderRenderingContextIdentifier, UniqueRef<CommittedOffscreenCanvasPlaceholderFrame>>> frames;
+    return frames;
+}
+
+static void commitFrameToOffscreenCanvasPlaceholder(WebCore::PlaceholderRenderingContextIdentifier identifier, CommittedOffscreenCanvasPlaceholderFrame&& committedFrame)
+{
+    auto& placeholders = offscreenCanvasPlaceholders();
+    auto placeholder = placeholders.find(identifier);
+    RefPtr destination = placeholder != placeholders.end() ? liveProcessForIdentifier(*placeholder->value->owner) : nullptr;
+    if (!destination) {
+        releaseTransferredImageBuffers({ committedFrame.transferHandle.identifier });
+        return committedFrame.completionHandler(false);
+    }
+    committedFrame.completionHandler(true);
+
+    auto frame = placeholder->value->lastFrame.increment();
+
+    // Set the buffer to the layer immediately rather than waiting for a rendering update round trip.
+#if PLATFORM(COCOA)
+    if (committedFrame.layerContentsHandle)
+        applyFrameToOffscreenCanvasPlaceholderLayer(placeholder->value.get(), WTF::move(*committedFrame.layerContentsHandle), frame, committedFrame.opaque);
+#endif
+
+    // Without a GPU process the buffer went with it; frames resume once one relaunches.
+    RefPtr gpuProcess = GPUProcessProxy::singletonIfCreated();
+    if (!gpuProcess)
+        return;
+
+    // Eagerly transfer ownership of the buffer in case the sending process crashes.
+    gpuProcess->send(Messages::GPUProcess::HandOverTransferredImageBuffers({ committedFrame.transferHandle.identifier }, destination->coreProcessIdentifier()), 0);
+
+    OffscreenCanvasPlaceholderFrame placeholderFrame { WTF::move(committedFrame.transferHandle), frame, committedFrame.originClean, committedFrame.opaque };
+    if (placeholder->value->frameInFlightToOwner) {
+        // Queue the newest frame while the in flight one is processed, releasing the pending one if it exists, since it's been superceeded.
+        if (auto superseded = std::exchange(placeholder->value->pendingFrame, WTF::move(placeholderFrame)))
+            releaseTransferredImageBuffers({ superseded->transferHandle.identifier });
+        return;
+    }
+    placeholder->value->frameInFlightToOwner = true;
+    sendOffscreenCanvasPlaceholderFrameToOwner(identifier, *destination, WTF::move(placeholderFrame));
+}
+
+void WebProcessProxy::commitOffscreenCanvasPlaceholderFrame(WebCore::RemotePlaceholderRenderingContextIdentifier&& identifier, WebCore::ImageBufferTransferHandle&& transferHandle, std::optional<ImageBufferBackendHandle>&& layerContentsHandle, bool originClean, bool opaque, CompletionHandler<void(bool)>&& completionHandler)
+{
+    auto placeholderIdentifier = identifier.object();
+    CommittedOffscreenCanvasPlaceholderFrame frame { WTF::move(transferHandle), WTF::move(layerContentsHandle), originClean, opaque, WTF::move(completionHandler) };
+    if (offscreenCanvasPlaceholders().contains(placeholderIdentifier))
+        return commitFrameToOffscreenCanvasPlaceholder(placeholderIdentifier, WTF::move(frame));
+
+    RefPtr owner = liveProcessForIdentifier(identifier.processIdentifier());
+    if (!owner) {
+        releaseTransferredImageBuffers({ frame.transferHandle.identifier });
+        return frame.completionHandler(false);
+    }
+
+    // An unknown placeholder is not treated as an attack: it may have been destroyed, or its owner's
+    // registration may not have arrived. Hold on to the most recent buffer while we do a round trip
+    // to the source process to flush out the pending registration case.
+    auto result = offscreenCanvasPlaceholderFramesAwaitingOwner().ensure(placeholderIdentifier, [&] {
+        return makeUniqueRef<CommittedOffscreenCanvasPlaceholderFrame>(WTF::move(frame));
+    });
+    if (result.isNewEntry) {
+        owner->sendWithAsyncReply(Messages::AuxiliaryProcess::MainThreadPing(), [placeholderIdentifier] {
+            if (auto frame = offscreenCanvasPlaceholderFramesAwaitingOwner().take(placeholderIdentifier))
+                commitFrameToOffscreenCanvasPlaceholder(placeholderIdentifier, WTF::move(*frame));
+        });
+    } else {
+        auto superseded = std::exchange(result.iterator->value.get(), WTF::move(frame));
+        releaseTransferredImageBuffers({ superseded.transferHandle.identifier });
+        superseded.completionHandler(true);
+    }
+}
+#endif
+
+void WebProcessProxy::ensureMediaKeysStorageDirectory(WebCore::FrameIdentifier frameID)
+{
+    WEBPROCESSPROXY_RELEASE_LOG(Media, "ensureMediaKeysStorageDirectory: frameID = %" PRIu64, frameID.toUInt64());
+
+    RefPtr frame = WebFrameProxy::webFrame(frameID);
+    if (!frame) {
+        WEBPROCESSPROXY_RELEASE_LOG_ERROR(Media, "ensureMediaKeysStorageDirectory: frame not found");
+        return;
+    }
+    MESSAGE_CHECK(frame->process() == *this);
+    RefPtr page = frame->page();
+    if (!page) {
+        WEBPROCESSPROXY_RELEASE_LOG_ERROR(Media, "ensureMediaKeysStorageDirectory: page not found");
+        return;
+    }
+    if (page->sessionID().isEphemeral())
+        return;
+
+    Ref dataStore = page->websiteDataStore();
+    auto mediaKeysStorageSalt = dataStore->mediaKeysStorageSalt();
+    auto& resolvedDirectories = dataStore->resolvedDirectories();
+    String mediaKeysStorageDirectory = resolvedDirectories.mediaKeysStorageDirectory;
+    if (mediaKeysStorageDirectory.isEmpty())
+        return;
+    auto origin = frame->documentSecurityOriginData();
+
+    auto originDirectoryName = WebCore::StorageUtilities::encodeSecurityOriginForFileName(mediaKeysStorageSalt, origin);
+    auto originDirectory = FileSystem::pathByAppendingComponent(mediaKeysStorageDirectory, originDirectoryName);
+    WebCore::StorageUtilities::writeOriginToFile(FileSystem::pathByAppendingComponent(originDirectory, "origin"_s), WebCore::ClientOrigin { origin, origin });
+}
+
+WebCore::CertificateInfo WebProcessProxy::certificateInfoForHostAndPort(const String& hostAndPort) const
+{
+    return m_hostAndPortToCertificateInfo.get(hostAndPort);
+}
+
+void WebProcessProxy::setCertificateInfoForHostAndPort(String&& hostAndPort, WebCore::CertificateInfo&& certificateInfo)
+{
+    if (hostAndPort.isNull())
+        return;
+
+    // FIXME: This has no corresponding remove call. It is bounded by the number of distinct hosts and ports loaded in this process.
+    m_hostAndPortToCertificateInfo.set(WTF::move(hostAndPort), WTF::move(certificateInfo));
+}
+
 } // namespace WebKit
 
+#undef EXTRACT_WITH_MESSAGE_CHECK
 #undef MESSAGE_CHECK
 #undef MESSAGE_CHECK_URL
 #undef MESSAGE_CHECK_COMPLETION

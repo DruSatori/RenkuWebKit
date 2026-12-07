@@ -95,6 +95,7 @@ def run_test(args, test_name, overwrite_expected):
         logging.info('Capture finished, comparing files')
         logging.warning('OpenCL capturing is not included in the comparison.')
         files = sorted(fn for fn in os.listdir(temp_dir))
+
         expected_dir = os.path.join(SCRIPT_DIR, 'expected')
         expected_files = sorted(fn for fn in os.listdir(expected_dir) if not fn.startswith('.'))
 
@@ -148,7 +149,7 @@ def main():
 
     angle_test_util.Initialize('angle_end2end_tests')
 
-    test_name = 'CapturedTest*/ES3_Vulkan'
+    test_name = 'CapturedTest*/ES3_Vulkan*'
     had_error = False
     try:
         if not run_test(args, test_name, args.overwrite_expected):

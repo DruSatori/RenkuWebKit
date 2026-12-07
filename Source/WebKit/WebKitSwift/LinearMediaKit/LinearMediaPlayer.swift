@@ -29,14 +29,10 @@ public import RealityKit
 import UIKit
 import os
 
-#if canImport(AVKit, _version: 1270)
 #if USE_APPLE_INTERNAL_SDK
 @_spi(LinearMediaKit) public import AVKit
 #else
 public import AVKit_SPI
-#endif
-#else
-import LinearMediaKit
 #endif
 
 extension Logger {
@@ -391,7 +387,7 @@ extension WKSLinearMediaPlayer {
             "\(#function)\(self.logIdentifier, privacy: .public): spatialVideoMetadata; making peculiar spatial entity"
         )
 
-        swiftOnlyData.peculiarEntity?.screenMode = spatialImmersive ? .immersive : .portal
+        swiftOnlyData.peculiarEntity?.screenMode = spatialImmersive ? .full : .portal
         // FIXME (147782145): Define a clang module for XPC to be used in Public SDK builds
         #if USE_APPLE_INTERNAL_SDK && canImport(XPC)
         swiftOnlyData.videoReceiverEndpointObserver = swiftOnlyData.peculiarEntity?.videoReceiverEndpointPublisher

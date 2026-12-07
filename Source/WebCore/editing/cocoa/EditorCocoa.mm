@@ -78,6 +78,7 @@
 #import <pal/spi/cocoa/NSAttributedStringSPI.h>
 #import <ranges>
 #import <wtf/BlockObjCExceptions.h>
+#import <wtf/Borrow.h>
 #import <wtf/HashSet.h>
 #import <wtf/cocoa/NSURLExtras.h>
 #import <wtf/cocoa/SpanCocoa.h>
@@ -85,6 +86,11 @@
 #import <wtf/text/MakeString.h>
 
 namespace WebCore {
+
+Vector<BlockPresentationIntent> Editor::blockPresentationIntentsAtSelectionStart() const
+{
+    return blockPresentationIntentsAtPosition(document().selection().selection().start());
+}
 
 String Editor::selectionInHTMLFormat()
 {
@@ -98,7 +104,7 @@ String Editor::selectionInHTMLFormat()
 void Editor::getPasteboardTypesAndDataForAttachment(Element& element, Vector<std::pair<String, RefPtr<SharedBuffer>>>& outTypesAndData)
 {
     auto elementRange = makeRangeSelectingNode(element);
-    client()->getClientPasteboardData(elementRange, outTypesAndData);
+    protect(client())->getClientPasteboardData(elementRange, outTypesAndData);
 
     outTypesAndData.append(std::make_pair(PasteboardCustomData::cocoaType(), PasteboardCustomData { protect(element.document())->originIdentifierForPasteboard(), { } }.createSharedBuffer()));
 
@@ -181,7 +187,7 @@ static RetainPtr<NSAttributedString> attributedStringByReplacingRemoteFrameMarke
             break;
 
         // Replace back to front so that each range stays valid as earlier ones are substituted.
-        for (auto& [range, frameIdentifier] : markers | std::views::reverse) {
+        for (auto& [range, frameIdentifier] : borrow(markers).get() | std::views::reverse) {
             RetainPtr<NSAttributedString> content;
             if (replacedFrameIdentifiers.add(frameIdentifier).isNewEntry) {
                 if (auto it = contentByFrameIdentifier.find(frameIdentifier); it != contentByFrameIdentifier.end())
@@ -223,7 +229,7 @@ void Editor::writeSelectionToPasteboard(Pasteboard& pasteboard)
         if (!document->isTextDocument()) {
             content.dataInWebArchiveFormat = selectionInWebArchiveFormat();
             HashMap<FrameIdentifier, AttributedString> remoteFrameContent;
-            if (RefPtr page = document->page(); page && page->hasRemoteFrames()) {
+            if (RefPtr page = document->page(); page && page->mainFrame().tree().containsRemoteFrame()) {
                 LegacyWebArchive::ArchiveOptions options {
                     LegacyWebArchive::ShouldSaveScriptsFromMemoryCache::Yes,
                     LegacyWebArchive::ShouldArchiveSubframes::No
@@ -233,12 +239,12 @@ void Editor::writeSelectionToPasteboard(Pasteboard& pasteboard)
                 if (content.webArchive && localFrame) {
                     auto selectedSubframeIdentifiers = protect(content.webArchive)->subframeIdentifiers();
                     if (!selectedSubframeIdentifiers.isEmpty() && localFrame->tree().containsRemoteFrame())
-                        remoteFrameContent = client()->collectAttributedStringsForRemoteFrames(localFrame->frameID(), selectedSubframeIdentifiers);
+                        remoteFrameContent = protect(client())->collectAttributedStringsForRemoteFrames(localFrame->frameID(), selectedSubframeIdentifiers);
                 }
             }
             populateRichTextDataIfNeeded(content, document, remoteFrameContent);
         }
-        client()->getClientPasteboardData(selectedRange(), content.clientTypesAndData);
+        protect(client())->getClientPasteboardData(selectedRange(), content.clientTypesAndData);
     }
 
     if (!document->isTextDocument())
@@ -261,7 +267,7 @@ void Editor::writeSelection(PasteboardWriterData& pasteboardWriterData)
         populateRichTextDataIfNeeded(webContent, document);
         webContent.dataInHTMLFormat = selectionInHTMLFormat();
     }
-    client()->getClientPasteboardData(selectedRange(), webContent.clientTypesAndData);
+    protect(client())->getClientPasteboardData(selectedRange(), webContent.clientTypesAndData);
     webContent.dataInStringFormat = stringSelectionForPasteboardWithImageAltText();
 
     pasteboardWriterData.setWebContent(WTF::move(webContent));
@@ -325,7 +331,7 @@ RefPtr<SharedBuffer> Editor::dataInRTFDFormat(NSAttributedString *string)
     ASSERT(!containsRemoteFrameContentMarkers(string));
 
     BEGIN_BLOCK_OBJC_EXCEPTIONS
-    return SharedBuffer::create(retainPtr([string RTFDFromRange:NSMakeRange(0, length) documentAttributes:@{ }]).get());
+    return SharedBuffer::create(retainPtr([string dataFromRange:NSMakeRange(0, length) documentAttributes:@{ NSDocumentTypeDocumentAttribute: NSRTFDTextDocumentType } error:nil]).get());
     END_BLOCK_OBJC_EXCEPTIONS
 
     return nullptr;
@@ -340,7 +346,7 @@ RefPtr<SharedBuffer> Editor::dataInRTFFormat(NSAttributedString *string)
     ASSERT(!containsRemoteFrameContentMarkers(string));
 
     BEGIN_BLOCK_OBJC_EXCEPTIONS
-    return SharedBuffer::create(retainPtr([string RTFFromRange:NSMakeRange(0, length) documentAttributes:@{ }]).get());
+    return SharedBuffer::create(retainPtr([string dataFromRange:NSMakeRange(0, length) documentAttributes:@{ NSDocumentTypeDocumentAttribute: NSRTFTextDocumentType } error:nil]).get());
     END_BLOCK_OBJC_EXCEPTIONS
 
     return nullptr;
@@ -371,7 +377,7 @@ void Editor::takeFindStringFromSelection()
     platformStrategies()->pasteboardStrategy()->setTypes(types, NSPasteboardNameFind, context.get());
     platformStrategies()->pasteboardStrategy()->setStringForType(WTF::move(stringFromSelection), legacyStringPasteboardTypeSingleton(), NSPasteboardNameFind, context.get());
 #else
-    if (auto* client = this->client()) {
+    if (CheckedPtr client = this->client()) {
         // Since the find pasteboard doesn't exist on iOS, WebKit maintains its own notion of the latest find string,
         // which SPI clients may respect when presenting find-in-page UI.
         client->updateStringForFind(stringFromSelection);
@@ -453,7 +459,7 @@ void Editor::replaceNodeFromPasteboard(Node& node, const String& pasteboardName,
     // FIXME: How can this hard-coded pasteboard name be right, given that the passed-in pasteboard has a name?
     // FIXME: We can also remove `setInsertionPasteboard` altogether once Mail compose on macOS no longer uses WebKitLegacy,
     // since it's only implemented for WebKitLegacy on macOS, and the only known client is Mail compose.
-    client()->setInsertionPasteboard(NSPasteboardNameGeneral);
+    protect(client())->setInsertionPasteboard(NSPasteboardNameGeneral);
 #endif
 
     bool chosePlainText;
@@ -464,7 +470,7 @@ void Editor::replaceNodeFromPasteboard(Node& node, const String& pasteboardName,
     }
 
 #if PLATFORM(MAC)
-    client()->setInsertionPasteboard({ });
+    protect(client())->setInsertionPasteboard({ });
 #endif
 }
 

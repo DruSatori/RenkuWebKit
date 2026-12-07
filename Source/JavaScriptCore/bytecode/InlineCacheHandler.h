@@ -80,10 +80,11 @@ public:
 
     // If this returns false then we are requesting a reset of the owning PropertyInlineCache.
     bool reconcileWeakReferencesAtGCEnd(VM&);
+    bool hasDeadWeakReferenceAtGCEnd(VM&) const;
 
     void dump(PrintStream&) const;
 
-    static Ref<InlineCacheHandler> createNonHandlerSlowPath(CodePtr<JITStubRoutinePtrTag>);
+    static Ref<InlineCacheHandler> createSlowPathForRepatchingIC(CodePtr<JITStubRoutinePtrTag>);
 
     void addOwner(CodeBlock*);
     void removeOwner(CodeBlock*);
@@ -167,7 +168,7 @@ protected:
             WriteBarrierBase<Unknown>* m_moduleVariableSlot;
         } s3;
     } u;
-    RefPtr<PolymorphicAccessJITStubRoutine> m_stubRoutine;
+    const RefPtr<PolymorphicAccessJITStubRoutine> m_stubRoutine;
     RefPtr<AccessCase> m_accessCase;
     std::unique_ptr<PropertyInlineCacheClearingWatchpoint> m_watchpoint;
 };

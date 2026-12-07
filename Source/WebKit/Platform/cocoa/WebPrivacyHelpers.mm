@@ -29,18 +29,20 @@
 #if ENABLE(ADVANCED_PRIVACY_PROTECTIONS)
 
 #import "Logging.h"
-#import "RestrictedOpenerType.h"
 #import "WKContentRuleListStoreInternal.h"
 #import <WebCore/DNS.h>
 #import <WebCore/LinkDecorationFilteringData.h>
-#import <WebCore/NetworkStorageSession.h>
 #import <WebCore/OrganizationStorageAccessPromptQuirk.h>
 #import <WebCore/ResourceRequest.h>
+#import <WebCore/TrackingPreventionTypes.h>
 #import <numeric>
+#import <pal/cocoa/SPIConstants.h>
 #import <pal/spi/cf/CFNetworkSPI.h>
 #import <pal/spi/cocoa/NetworkSPI.h>
+#import <pal/spi/cocoa/WebPrivacySPI.h>
 #import <time.h>
 #import <wtf/BlockPtr.h>
+#import <wtf/Borrow.h>
 #import <wtf/MonotonicTime.h>
 #import <wtf/NeverDestroyed.h>
 #import <wtf/RobinHoodHashMap.h>
@@ -51,21 +53,6 @@
 #import <wtf/posix/SocketPOSIX.h>
 #import <wtf/text/MakeString.h>
 #import <pal/cocoa/WebPrivacySoftLink.h>
-
-#if USE(APPLE_INTERNAL_SDK) && __has_include(<WebKitAdditions/WebPrivacyHelpersAdditions.mm>)
-#import <WebKitAdditions/WebPrivacyHelpersAdditions.mm>
-#endif
-
-#if !defined(IS_REQUEST_UNCONDITIONALLY_BLOCKABLE)
-#define IS_REQUEST_UNCONDITIONALLY_BLOCKABLE(domain) false
-#endif
-
-#if HAVE(SYSTEM_SUPPORT_FOR_ADVANCED_PRIVACY_PROTECTIONS)
-#if !defined(WebKit_libnetworkLibrary_SoftLinked)
-SOFT_LINK_LIBRARY_OPTIONAL(libnetwork)
-#endif
-SOFT_LINK_OPTIONAL(libnetwork, nw_context_set_tracker_lookup_callback, void, __cdecl, (nw_context_t, nw_context_tracker_lookup_callback_t))
-#endif
 
 @interface WKWebPrivacyNotificationListener : NSObject
 
@@ -85,21 +72,21 @@ SOFT_LINK_OPTIONAL(libnetwork, nw_context_set_tracker_lookup_callback, void, __c
     _callback = callback;
 
     if (PAL::isWebPrivacyFrameworkAvailable())
-        [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(didUpdate:) name:PAL::get_WebPrivacy_WPResourceDataChangedNotificationNameSingleton() object:nil];
+        [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(didUpdate:) name:PAL::WPResourceDataChangedNotificationName object:nil];
     return self;
 }
 
 - (void)dealloc
 {
     if (PAL::isWebPrivacyFrameworkAvailable())
-        [[NSNotificationCenter defaultCenter] removeObserver:self name:PAL::get_WebPrivacy_WPResourceDataChangedNotificationNameSingleton() object:nil];
+        [[NSNotificationCenter defaultCenter] removeObserver:self name:PAL::WPResourceDataChangedNotificationName object:nil];
     [super dealloc];
 }
 
 - (void)didUpdate:(NSNotification *)notification
 {
     ASSERT(PAL::isWebPrivacyFrameworkAvailable());
-    RetainPtr type = dynamic_objc_cast<NSNumber>([retainPtr(notification.userInfo) objectForKey:PAL::get_WebPrivacy_WPNotificationUserInfoResourceTypeKeySingleton()]);
+    RetainPtr type = dynamic_objc_cast<NSNumber>([retainPtr(notification.userInfo) objectForKey:PAL::WPNotificationUserInfoResourceTypeKey]);
     if (!type)
         return;
 
@@ -113,9 +100,9 @@ namespace WebKit {
 
 Ref<ListDataObserver> ListDataControllerBase::observeUpdates(Function<void()>&& callback)
 {
-    ASSERT(RunLoop::isMain());
+    RELEASE_ASSERT(RunLoop::isMain());
     if (!m_notificationListener) {
-        m_notificationListener = adoptNS([[WKWebPrivacyNotificationListener alloc] initWithType:static_cast<WPResourceType>(resourceTypeValue()) callback:^{
+        lazyInitialize(m_notificationListener, adoptNS([[WKWebPrivacyNotificationListener alloc] initWithType:static_cast<WPResourceType>(resourceTypeValue()) callback:^{
             updateList([weakThis = WeakPtr { *this }] {
                 RefPtr protectedThis = weakThis.get();
                 if (!protectedThis)
@@ -124,7 +111,7 @@ Ref<ListDataObserver> ListDataControllerBase::observeUpdates(Function<void()>&& 
                     observer.invokeCallback();
                 });
             });
-        }]);
+        }]));
     }
     Ref observer = ListDataObserver::create(WTF::move(callback));
     m_observers.add(observer.get());
@@ -156,7 +143,7 @@ unsigned LinkDecorationFilteringController::resourceTypeValue() const
 
 void LinkDecorationFilteringController::updateList(CompletionHandler<void()>&& completionHandler)
 {
-    ASSERT(RunLoop::isMain());
+    RELEASE_ASSERT(RunLoop::isMain());
     if (!PAL::isWebPrivacyFrameworkAvailable()) {
         completionHandler();
         return;
@@ -227,8 +214,9 @@ void requestLinkDecorationFilteringData(LinkFilteringRulesCallback&& callback)
         }
 
         auto callbacks = std::exchange(lookupCallbacks.get(), { });
-        for (int i = callbacks.size() - 1; i >= 0; --i) {
-            auto& callback = callbacks[i];
+        Borrow borrowedCallbacks = callbacks;
+        for (int i = borrowedCallbacks->size() - 1; i >= 0; --i) {
+            auto& callback = borrowedCallbacks[i];
             if (i)
                 callback(Vector { result });
             else
@@ -273,7 +261,7 @@ static Vector<URL> quirkPagesArrayToVector(NSArray<NSString *> *triggerPages)
 
 void StorageAccessPromptQuirkController::updateList(CompletionHandler<void()>&& completionHandler)
 {
-    ASSERT(RunLoop::isMain());
+    RELEASE_ASSERT(RunLoop::isMain());
     if (!PAL::isWebPrivacyFrameworkAvailable() || ![PAL::getWPResourcesClassSingleton() instancesRespondToSelector:@selector(requestStorageAccessPromptQuirksData:completionHandler:)]) {
         RunLoop::mainSingleton().dispatch(WTF::move(completionHandler));
         return;
@@ -315,7 +303,7 @@ unsigned StorageAccessUserAgentStringQuirkController::resourceTypeValue() const
 
 void StorageAccessUserAgentStringQuirkController::updateList(CompletionHandler<void()>&& completionHandler)
 {
-    ASSERT(RunLoop::isMain());
+    RELEASE_ASSERT(RunLoop::isMain());
     if (!PAL::isWebPrivacyFrameworkAvailable() || ![PAL::getWPResourcesClassSingleton() instancesRespondToSelector:@selector(requestStorageAccessUserAgentStringQuirksData:completionHandler:)]) {
         RunLoop::mainSingleton().dispatch(WTF::move(completionHandler));
         return;
@@ -345,94 +333,36 @@ void StorageAccessUserAgentStringQuirkController::updateList(CompletionHandler<v
     }];
 }
 
-RestrictedOpenerDomainsController& RestrictedOpenerDomainsController::singleton()
-{
-    static MainRunLoopNeverDestroyed<RestrictedOpenerDomainsController> sharedInstance;
-    return sharedInstance.get();
-}
-
-RestrictedOpenerDomainsController::RestrictedOpenerDomainsController()
-{
-    scheduleNextUpdate(ContinuousApproximateTime::now());
-    update();
-
-    m_notificationListener = adoptNS([[WKWebPrivacyNotificationListener alloc] initWithType:static_cast<WPResourceType>(WPResourceTypeRestrictedOpenerDomains) callback:^{
-        update();
-    }]);
-}
-
-static RestrictedOpenerType NODELETE restrictedOpenerType(WPRestrictedOpenerType type)
-{
-    switch (type) {
-    case WPRestrictedOpenerTypeNoOpener: return RestrictedOpenerType::NoOpener;
-    case WPRestrictedOpenerTypePostMessageAndClose: return RestrictedOpenerType::PostMessageAndClose;
-    default: return RestrictedOpenerType::Unrestricted;
-    }
-}
-
-void RestrictedOpenerDomainsController::scheduleNextUpdate(ContinuousApproximateTime now)
-{
-    // Allow the list to be re-requested from the server sometime between [24, 26) hours from now.
-    static WeakRandom random;
-    m_nextScheduledUpdateTime = now + 24_h + random.get() * 2_h;
-}
-
-void RestrictedOpenerDomainsController::update()
-{
-    ASSERT(RunLoop::isMain());
-    if (!PAL::isWebPrivacyFrameworkAvailable() || ![PAL::getWPResourcesClassSingleton() instancesRespondToSelector:@selector(requestRestrictedOpenerDomains:completionHandler:)])
-        return;
-
-    auto options = adoptNS([PAL::allocWPResourceRequestOptionsInstance() init]);
-    [options setAfterUpdates:NO];
-
-    [[PAL::getWPResourcesClassSingleton() sharedInstance] requestRestrictedOpenerDomains:options.get() completionHandler:^(NSArray<WPRestrictedOpenerDomain *> *domains, NSError *error) {
-        if (error) {
-            RELEASE_LOG_ERROR(ResourceLoadStatistics, "Failed to request restricted opener domains from WebPrivacy");
-            return;
-        }
-
-        HashMap<WebCore::RegistrableDomain, RestrictedOpenerType> restrictedOpenerTypes;
-        restrictedOpenerTypes.reserveInitialCapacity(domains.count);
-
-        for (WPRestrictedOpenerDomain *domainInfo in domains) {
-            auto registrableDomain = WebCore::RegistrableDomain::fromRawString(domainInfo.domain);
-            if (registrableDomain.isEmpty())
-                continue;
-            restrictedOpenerTypes.add(registrableDomain, restrictedOpenerType(domainInfo.openerType));
-        }
-
-        m_restrictedOpenerTypes = WTF::move(restrictedOpenerTypes);
-    }];
-}
-
-RestrictedOpenerType RestrictedOpenerDomainsController::lookup(const WebCore::RegistrableDomain& domain) const
-{
-    auto now = ContinuousApproximateTime::now();
-    if (now > m_nextScheduledUpdateTime) {
-        auto mutableThis = const_cast<RestrictedOpenerDomainsController*>(this);
-        mutableThis->scheduleNextUpdate(now);
-        mutableThis->update();
-    }
-
-    auto it = m_restrictedOpenerTypes.find(domain);
-    return it == m_restrictedOpenerTypes.end() ? RestrictedOpenerType::Unrestricted : it->value;
-}
-
 HighValueFraudTargetDomainsController& HighValueFraudTargetDomainsController::singleton()
 {
     static MainRunLoopNeverDestroyed<HighValueFraudTargetDomainsController> sharedInstance;
     return sharedInstance.get();
 }
 
+static constexpr Seconds highValueFraudTargetDomainsInitialRetryDelay = 1_min;
+static constexpr Seconds highValueFraudTargetDomainsMaximumRetryDelay = 30_min;
+
 HighValueFraudTargetDomainsController::HighValueFraudTargetDomainsController()
+    : m_retryTimer(RunLoop::mainSingleton(), "HighValueFraudTargetDomainsController::RetryTimer"_s, [this] { update(); })
+    , m_nextRetryDelay(highValueFraudTargetDomainsInitialRetryDelay)
 {
     scheduleNextUpdate(ContinuousApproximateTime::now());
     update();
 
-    m_notificationListener = adoptNS([[WKWebPrivacyNotificationListener alloc] initWithType:static_cast<WPResourceType>(WPResourceTypeHighValueFraudTargetDomains) callback:^{
+    lazyInitialize(m_notificationListener, adoptNS([[WKWebPrivacyNotificationListener alloc] initWithType:static_cast<WPResourceType>(WPResourceTypeHighValueFraudTargetDomains) callback:^{
         update();
-    }]);
+    }]));
+}
+
+void HighValueFraudTargetDomainsController::scheduleRetryAfterFailure(NSError *error)
+{
+    ASSERT(RunLoop::isMain());
+    if (m_retryTimer.isActive())
+        return;
+
+    RELEASE_LOG_ERROR(SiteIsolation, "HighValueFraudTargetDomainsController::scheduleRetryAfterFailure: Request failed (domain: %{public}@, code: %ld), retrying in %.0f seconds.", error.domain, static_cast<long>(error.code), m_nextRetryDelay.seconds());
+    m_retryTimer.startOneShot(m_nextRetryDelay);
+    m_nextRetryDelay = std::min(m_nextRetryDelay * 2, highValueFraudTargetDomainsMaximumRetryDelay);
 }
 
 void HighValueFraudTargetDomainsController::scheduleNextUpdate(ContinuousApproximateTime now)
@@ -455,15 +385,24 @@ void HighValueFraudTargetDomainsController::update()
     [options setAfterUpdates:NO];
 
     auto requestStartTime = MonotonicTime::now();
+    if (!m_didReceiveInitialData) {
+        if (!m_initialRequestStartTime)
+            m_initialRequestStartTime = requestStartTime;
+        ++m_initialRequestCount;
+    }
     [[PAL::getWPResourcesClassSingleton() sharedInstance] requestHighValueFraudTargetDomains:options.get() completionHandler:^(NSArray<WPHighValueFraudTargetDomain *> *domains, NSError *error) {
         if (m_hasInjectedDomainsForTesting)
             return;
 
         auto elapsed = MonotonicTime::now() - requestStartTime;
         if (error) {
-            RELEASE_LOG_ERROR(ResourceLoadStatistics, "Failed to request high-value fraud target domains from WebPrivacy after %.1f ms: %@", elapsed.milliseconds(), error);
+            RELEASE_LOG_ERROR(SiteIsolation, "Failed to request high-value fraud target domains from WebPrivacy after %.1f ms: %@", elapsed.milliseconds(), error);
+            scheduleRetryAfterFailure(error);
             return;
         }
+
+        m_retryTimer.stop();
+        m_nextRetryDelay = highValueFraudTargetDomainsInitialRetryDelay;
 
         HashSet<WebCore::RegistrableDomain> highValueDomains;
         highValueDomains.reserveInitialCapacity(domains.count);
@@ -478,9 +417,9 @@ void HighValueFraudTargetDomainsController::update()
         m_domains = WTF::move(highValueDomains);
 
         if (std::exchange(m_didReceiveInitialData, true))
-            RELEASE_LOG(ResourceLoadStatistics, "HighValueFraudTargetDomainsController::update: Reloaded %u high-value fraud target domain(s) from WebPrivacy in %.1f ms.", m_domains.size(), elapsed.milliseconds());
+            RELEASE_LOG(SiteIsolation, "HighValueFraudTargetDomainsController::update: Reloaded %u high-value fraud target domain(s) from WebPrivacy in %.1f ms.", m_domains.size(), elapsed.milliseconds());
         else
-            RELEASE_LOG(ResourceLoadStatistics, "HighValueFraudTargetDomainsController::update: Loaded initial %u high-value fraud target domain(s) from WebPrivacy in %.1f ms.", m_domains.size(), elapsed.milliseconds());
+            RELEASE_LOG(SiteIsolation, "HighValueFraudTargetDomainsController::update: Loaded initial %u high-value fraud target domain(s) from WebPrivacy in %.1f ms (%.1f ms and %u request(s) since the first request).", m_domains.size(), elapsed.milliseconds(), (MonotonicTime::now() - m_initialRequestStartTime.value_or(requestStartTime)).milliseconds(), m_initialRequestCount);
     }];
 }
 
@@ -498,11 +437,12 @@ bool HighValueFraudTargetDomainsController::contains(const WebCore::RegistrableD
 
 void HighValueFraudTargetDomainsController::setDomainsForTesting(HashSet<WebCore::RegistrableDomain>&& domains)
 {
-    ASSERT(RunLoop::isMain());
+    RELEASE_ASSERT(RunLoop::isMain());
     m_domains = WTF::move(domains);
     m_didReceiveInitialData = true;
     // Keep update() from replacing the injected list with real data from WebPrivacy.
     m_hasInjectedDomainsForTesting = true;
+    m_retryTimer.stop();
 }
 
 ResourceMonitorURLsController& ResourceMonitorURLsController::singleton()
@@ -516,33 +456,26 @@ void ResourceMonitorURLsController::setContentRuleListStore(API::ContentRuleList
     m_contentRuleListStore = &store;
 }
 
-void ResourceMonitorURLsController::prepare(CompletionHandler<void(WKContentRuleList*, bool)>&& completionHandler)
+bool ResourceMonitorURLsController::canRequestContentRuleList() const
 {
-    ASSERT(RunLoop::isMain());
-    if (!PAL::isWebPrivacyFrameworkAvailable() || ![PAL::getWPResourcesClassSingleton() instancesRespondToSelector:@selector(prepareResourceMonitorRulesForStore:completionHandler:)]) {
-        completionHandler(nullptr, false);
-        return;
-    }
+    return PAL::isWebPrivacyFrameworkAvailable() && [PAL::getWPResourcesClassSingleton() instancesRespondToSelector:@selector(prepareResourceMonitorRulesForStore:completionHandler:)];
+}
 
-    static MainRunLoopNeverDestroyed<Vector<CompletionHandler<void(WKContentRuleList*, bool)>, 1>> lookupCompletionHandlers;
-    lookupCompletionHandlers->append(WTF::move(completionHandler));
-    if (lookupCompletionHandlers->size() > 1)
-        return;
-
+void ResourceMonitorURLsController::requestContentRuleList(PrepareCompletionHandler&& completionHandler)
+{
     Ref<API::ContentRuleListStore> store = m_contentRuleListStore ? *m_contentRuleListStore : API::ContentRuleListStore::defaultStoreSingleton();
 
-    [[PAL::getWPResourcesClassSingleton() sharedInstance] prepareResourceMonitorRulesForStore:protect(wrapper(store.get())).get() completionHandler:^(WKContentRuleList *list, bool updated, NSError *error) {
+    [[PAL::getWPResourcesClassSingleton() sharedInstance] prepareResourceMonitorRulesForStore:protect(wrapper(store.get())).get() completionHandler:makeBlockPtr([completionHandler = WTF::move(completionHandler)](WKContentRuleList *list, bool updated, NSError *error) mutable {
         if (error)
             RELEASE_LOG_ERROR(ResourceMonitoring, "Failed to request resource monitor urls from WebPrivacy: %@", error);
 
-        for (auto& completionHandler : std::exchange(lookupCompletionHandlers.get(), { }))
-            completionHandler(list, updated);
-    }];
+        completionHandler(list, updated);
+    }).get()];
 }
 
 void ResourceMonitorURLsController::getSource(CompletionHandler<void(String&&)>&& completionHandler)
 {
-    ASSERT(RunLoop::isMain());
+    RELEASE_ASSERT(RunLoop::isMain());
     if (!PAL::isWebPrivacyFrameworkAvailable() || ![PAL::getWPResourcesClassSingleton() instancesRespondToSelector:@selector(requestResourceMonitorRulesSource:completionHandler:)]) {
         completionHandler({ });
         return;
@@ -560,6 +493,34 @@ void ResourceMonitorURLsController::getSource(CompletionHandler<void(String&&)>&
         for (auto& completionHandler : std::exchange(lookupCompletionHandlers.get(), { }))
             completionHandler(source);
     }];
+}
+
+TrackingPreventionContentRuleListController& TrackingPreventionContentRuleListController::singleton()
+{
+    static MainRunLoopNeverDestroyed<TrackingPreventionContentRuleListController> sharedInstance;
+    return sharedInstance.get();
+}
+
+unsigned TrackingPreventionContentRuleListController::resourceTypeValue() const
+{
+    return WPResourceTypeDefaultTrackerBlockRules;
+}
+
+bool TrackingPreventionContentRuleListController::canRequestContentRuleList() const
+{
+    return PAL::isWebPrivacyFrameworkAvailable() && [PAL::getWPResourcesClassSingleton() instancesRespondToSelector:@selector(loadDefaultContentRuleListForStore:completionHandler:)];
+}
+
+void TrackingPreventionContentRuleListController::requestContentRuleList(PrepareCompletionHandler&& completionHandler)
+{
+    Ref<API::ContentRuleListStore> store = API::ContentRuleListStore::defaultStoreSingleton();
+
+    [[PAL::getWPResourcesClassSingleton() sharedInstance] loadDefaultContentRuleListForStore:protect(wrapper(store.get())).get() completionHandler:makeBlockPtr([completionHandler = WTF::move(completionHandler)](WKContentRuleList *list, NSError *error) mutable {
+        if (error)
+            RELEASE_LOG_ERROR(ResourceLoadStatistics, "Failed to load the tracking prevention content rule list from WebPrivacy: %@", error);
+
+        completionHandler(list);
+    }).get()];
 }
 
 #if HAVE(SYSTEM_SUPPORT_FOR_ADVANCED_PRIVACY_PROTECTIONS)
@@ -595,11 +556,20 @@ class TrackerAddressLookupInfo {
 public:
     enum class CanBlock : bool { No, Yes };
 
+    // Single lock shared by both tracker lookup tables below, guarding their population, refresh,
+    // and lookups. A raw pointer into a table can never escape its critical section because the
+    // matchingInfo() helpers that return such pointers are private to their classes.
+    static Lock& trackerLookupLock()
+    {
+        static Lock lock;
+        return lock;
+    }
+
     TrackerAddressLookupInfo(WebCore::IPAddress&& network, unsigned netMaskLength, String&& owner, String&& host, CanBlock canBlock)
         : m_network { WTF::move(network) }
         , m_netMaskLength { netMaskLength }
-        , m_owner { owner.utf8() }
-        , m_host { host.utf8() }
+        , m_owner { makeUTF8CString(owner) }
+        , m_host { makeUTF8CString(host) }
         , m_canBlock { canBlock }
     {
     }
@@ -607,18 +577,18 @@ public:
     TrackerAddressLookupInfo(WPNetworkAddressRange *range)
         : m_network { ipAddress(range.address).value() }
         , m_netMaskLength { static_cast<unsigned>(range.netMaskLength) }
-        , m_owner { range.owner.UTF8String }
-        , m_host { range.host.UTF8String }
+        , m_owner { range.owner }
+        , m_host { range.host }
         , m_canBlock { CanBlock::Yes } // FIXME: Grab this from WPNetworkAddressRange as well, once it's available.
     {
     }
 
     TrackerAddressLookupInfo() = default;
 
-    const CString& NODELETE owner() const { return m_owner; }
-    const CString& NODELETE host() const { return m_host; }
+    NODELETE const UTF8CString& owner() const { return m_owner; }
+    NODELETE const UTF8CString& host() const { return m_host; }
 
-    CanBlock NODELETE canBlock() const { return m_canBlock; }
+    NODELETE CanBlock canBlock() const { return m_canBlock; }
 
     static void populateIfNeeded()
     {
@@ -636,6 +606,7 @@ public:
                     return;
                 }
 
+                Locker locker { trackerLookupLock() };
                 version4List().clear();
                 version6List().clear();
 
@@ -659,7 +630,28 @@ public:
         });
     }
 
-    static const TrackerAddressLookupInfo* find(const WebCore::IPAddress& address)
+    // Looks up the entry matching address and, while holding the lock, invokes function with it,
+    // returning whether a match was found. The entry reference passed to function is valid only for
+    // the duration of the call (while the lock is held) and must not escape it.
+    template<typename Function>
+    static bool find(const WebCore::IPAddress& address, NOESCAPE const Function& function)
+    {
+        Locker locker { trackerLookupLock() };
+        auto* info = matchingInfo(address);
+        if (!info)
+            return false;
+        function(*info);
+        return true;
+    }
+
+    static bool contains(const WebCore::IPAddress& address)
+    {
+        Locker locker { trackerLookupLock() };
+        return matchingInfo(address);
+    }
+
+private:
+    static const TrackerAddressLookupInfo* matchingInfo(const WebCore::IPAddress& address) WTF_REQUIRES_LOCK(trackerLookupLock())
     {
         auto& list = address.isIPv4() ? version4List() : version6List();
         if (list.isEmpty())
@@ -688,17 +680,17 @@ public:
             }
         }
 
-        if (list[upper].contains(address))
+        Borrow borrowedList = list;
+        if (borrowedList[upper].containsAddress(address))
             return &list[upper];
 
-        if (upper != lower && list[lower].contains(address))
+        if (upper != lower && borrowedList[lower].containsAddress(address))
             return &list[lower];
 
         return nullptr;
     }
 
-private:
-    static Vector<TrackerAddressLookupInfo>& version4List()
+    static Vector<TrackerAddressLookupInfo>& version4List() WTF_REQUIRES_LOCK(trackerLookupLock())
     {
         static NeverDestroyed sharedList = [] {
             return Vector<TrackerAddressLookupInfo> { };
@@ -706,7 +698,7 @@ private:
         return sharedList.get();
     }
 
-    static Vector<TrackerAddressLookupInfo>& version6List()
+    static Vector<TrackerAddressLookupInfo>& version6List() WTF_REQUIRES_LOCK(trackerLookupLock())
     {
         static NeverDestroyed sharedList = [] {
             return Vector<TrackerAddressLookupInfo> { };
@@ -714,39 +706,33 @@ private:
         return sharedList.get();
     }
 
-    bool contains(const WebCore::IPAddress& address) const
+    bool containsAddress(const WebCore::IPAddress& address) const
     {
         return m_network.matchingNetMaskLength(address) >= m_netMaskLength;
     }
 
     WebCore::IPAddress m_network { WTF::HashTableEmptyValue };
     unsigned m_netMaskLength { 0 };
-    CString m_owner;
-    CString m_host;
+    UTF8CString m_owner;
+    UTF8CString m_host;
     CanBlock m_canBlock { CanBlock::No };
 };
 
 class TrackerDomainLookupInfo {
 public:
-    enum class CanBlock : uint8_t { No, WithAdvancedPrivacyProtections, WithDefaultProtections };
-
-    TrackerDomainLookupInfo(String&& owner, CanBlock canBlock)
-        : m_owner { owner.utf8() }
-        , m_canBlock { canBlock }
-    {
-    }
+    enum class CanBlock : uint8_t { No, WithAdvancedPrivacyProtections };
 
     TrackerDomainLookupInfo(WPTrackingDomain *domain)
-        : m_owner { domain.owner.UTF8String }
+        : m_owner { domain.owner }
         , m_canBlock { domain.canBlock ? CanBlock::WithAdvancedPrivacyProtections : CanBlock::No }
     {
     }
 
     TrackerDomainLookupInfo() = default;
 
-    const CString& NODELETE owner() const { return m_owner; }
+    NODELETE const UTF8CString& owner() const { return m_owner; }
 
-    CanBlock NODELETE canBlock() const { return m_canBlock; }
+    NODELETE CanBlock canBlock() const { return m_canBlock; }
 
     static void populateIfNeeded()
     {
@@ -770,36 +756,56 @@ public:
                     return;
                 }
 
-                Locker locker { domainListLock };
-
+                // Readers walk this map and read the entries' CStrings under
+                // TrackerAddressLookupInfo::trackerLookupLock() (via find()/contains()), so the
+                // writer must hold it too — otherwise it races the map structure and frees CString
+                // buffers out from under a concurrent reader.
+                Locker locker { TrackerAddressLookupInfo::trackerLookupLock() };
                 for (WPTrackingDomain *domain in domains)
                     list().set(String::fromLatin1([domain.host UTF8String]), TrackerDomainLookupInfo { domain });
             }];
         });
     }
 
-    static const TrackerDomainLookupInfo find(String host)
+    // Looks up the entry for host and, while holding the lock, invokes function with it if it names
+    // a known tracker (a matching entry with a non-empty owner), returning whether it did. The entry
+    // reference passed to function is valid only for the duration of the call and must not escape it.
+    template<typename Function>
+    static bool find(const String& host, NOESCAPE const Function& function)
     {
-        Locker locker { domainListLock };
-        if (!list().isValidKey(host))
-            return { };
-        return list().get(host);
+        Locker locker { TrackerAddressLookupInfo::trackerLookupLock() };
+        auto* info = matchingInfo(host);
+        if (!info || !info->owner().length())
+            return false;
+        function(*info);
+        return true;
+    }
+
+    static bool contains(const String& host)
+    {
+        Locker locker { TrackerAddressLookupInfo::trackerLookupLock() };
+        auto* info = matchingInfo(host);
+        return info && info->owner().length();
     }
 
 private:
-    static Lock domainListLock;
+    static const TrackerDomainLookupInfo* matchingInfo(const String& host) WTF_REQUIRES_LOCK(TrackerAddressLookupInfo::trackerLookupLock())
+    {
+        if (!list().isValidKey(host))
+            return nullptr;
+        auto it = list().find(host);
+        return it != list().end() ? &it->value : nullptr;
+    }
 
-    static MemoryCompactRobinHoodHashMap<String, TrackerDomainLookupInfo>& NODELETE list() WTF_REQUIRES_LOCK(domainListLock)
+    NODELETE static MemoryCompactRobinHoodHashMap<String, TrackerDomainLookupInfo>& list() WTF_REQUIRES_LOCK(TrackerAddressLookupInfo::trackerLookupLock())
     {
         static NeverDestroyed<MemoryCompactRobinHoodHashMap<String, TrackerDomainLookupInfo>> map;
         return map.get();
     }
 
-    CString m_owner;
+    UTF8CString m_owner;
     CanBlock m_canBlock { CanBlock::No };
 };
-
-Lock TrackerDomainLookupInfo::domainListLock;
 
 void configureForAdvancedPrivacyProtections(NSURLSession *session)
 {
@@ -817,26 +823,36 @@ void configureForAdvancedPrivacyProtections(NSURLSession *session)
     TrackerAddressLookupInfo::populateIfNeeded();
     TrackerDomainLookupInfo::populateIfNeeded();
 
-    auto* setTrackerLookupCallback = nw_context_set_tracker_lookup_callbackPtr();
-    if (!setTrackerLookupCallback)
-        return;
+    nw_context_set_tracker_lookup_callback(context.get(), ^(nw_endpoint_t endpoint, const char** hostName, const char** owner, bool* canBlock) {
+        // The networking stack reads *owner and *hostName after this block returns (it copies them
+        // before the next lookup on this thread), so the strings must outlive the block without
+        // being tied to the lookup lists, which are refreshed on the WebPrivacy thread. Hold them in
+        // per-thread UTF8CStrings: each holds its own reference to the entry's CStringBuffer, which is
+        // thread-safe ref-counted, so the buffer stays alive when a refresh drops the entry. NeverDestroyed
+        // avoids an exit-time destructor; each assignment releases the previous reference.
+        static thread_local NeverDestroyed<UTF8CString> lastOwner;
+        static thread_local NeverDestroyed<UTF8CString> lastHost;
 
-    setTrackerLookupCallback(context.get(), ^(nw_endpoint_t endpoint, const char** hostName, const char** owner, bool* canBlock) {
         if (auto address = ipAddress(endpoint)) {
-            if (auto* info = TrackerAddressLookupInfo::find(*address)) {
-                *owner = info->owner().data();
-                *hostName = info->host().data();
-                *canBlock = info->canBlock() != TrackerAddressLookupInfo::CanBlock::No;
-            }
+            bool matched = TrackerAddressLookupInfo::find(*address, [&](auto& info) {
+                lastOwner.get() = info.owner();
+                lastHost.get() = info.host();
+                *owner = lastOwner.get().legacyCStringPointer();
+                *hostName = lastHost.get().legacyCStringPointer();
+                *canBlock = info.canBlock() != TrackerAddressLookupInfo::CanBlock::No;
+            });
+            if (matched)
+                return;
         }
 
         if (auto host = hostname(endpoint)) {
             auto domain = WebCore::RegistrableDomain { URL { makeString("http://"_s, String::fromLatin1(*host)) } };
-            if (auto info = TrackerDomainLookupInfo::find(domain.string()); info.owner().length()) {
-                *owner = info.owner().data();
+            TrackerDomainLookupInfo::find(domain.string(), [&](auto& info) {
+                lastOwner.get() = info.owner();
+                *owner = lastOwner.get().legacyCStringPointer();
                 *hostName = *host;
                 *canBlock = info.canBlock() != TrackerDomainLookupInfo::CanBlock::No;
-            }
+            });
         }
     });
 }
@@ -847,39 +863,23 @@ bool isKnownTrackerAddressOrDomain(StringView host)
     TrackerDomainLookupInfo::populateIfNeeded();
 
     if (auto address = URL::hostIsIPAddress(host) ? WebCore::IPAddress::fromString(host.toStringWithoutCopying()) : std::nullopt) {
-        if (TrackerAddressLookupInfo::find(*address))
+        if (TrackerAddressLookupInfo::contains(*address))
             return true;
     }
 
     auto domain = WebCore::RegistrableDomain { URL { makeString("http://"_s, host) } };
-    return TrackerDomainLookupInfo::find(domain.string()).owner().length();
+    return TrackerDomainLookupInfo::contains(domain.string());
 }
 
 WebCore::IsKnownCrossSiteTracker isRequestToKnownCrossSiteTracker(const WebCore::ResourceRequest& request)
 {
     return request.isThirdParty() && isKnownTrackerAddressOrDomain(request.url().host()) ? WebCore::IsKnownCrossSiteTracker::Yes : WebCore::IsKnownCrossSiteTracker::No;
 }
-
-bool isRequestBlockable(const WebCore::ResourceRequest& request)
-{
-    TrackerAddressLookupInfo::populateIfNeeded();
-    TrackerDomainLookupInfo::populateIfNeeded();
-
-    auto domain = WebCore::RegistrableDomain { URL { makeString("http://"_s, request.url().host()) } };
-    if (domain == "tainted.example" || IS_REQUEST_UNCONDITIONALLY_BLOCKABLE(domain))
-        return true;
-
-    if (auto info = TrackerDomainLookupInfo::find(domain.string()); info.owner().length()) {
-        return info.canBlock() == TrackerDomainLookupInfo::CanBlock::WithDefaultProtections;
-    }
-    return false;
-}
 #else
 
 void configureForAdvancedPrivacyProtections(NSURLSession *) { }
 bool isKnownTrackerAddressOrDomain(StringView) { return false; }
 WebCore::IsKnownCrossSiteTracker isRequestToKnownCrossSiteTracker(const WebCore::ResourceRequest&) { return WebCore::IsKnownCrossSiteTracker::No; }
-bool isRequestBlockable(const WebCore::ResourceRequest&) { return false; }
 
 #endif
 
@@ -917,7 +917,7 @@ static WebCore::ScriptTrackingPrivacyFlags allowedScriptTrackingCategories(WPScr
 
 void ScriptTrackingPrivacyController::updateList(CompletionHandler<void()>&& completion)
 {
-    ASSERT(RunLoop::isMain());
+    RELEASE_ASSERT(RunLoop::isMain());
 #if ENABLE(SCRIPT_TRACKING_PRIVACY_PROTECTIONS)
     if (!PAL::isWebPrivacyFrameworkAvailable() || ![PAL::getWPResourcesClassSingleton() instancesRespondToSelector:@selector(requestFingerprintingScripts:completionHandler:)]) {
         RunLoop::mainSingleton().dispatch(WTF::move(completion));
@@ -966,11 +966,6 @@ void ScriptTrackingPrivacyController::updateList(CompletionHandler<void()>&& com
 #endif
 }
 
-WPResourceType ScriptTrackingPrivacyController::resourceType() const
-{
-    return WPResourceTypeFingerprintingScripts;
-}
-
 unsigned ScriptTrackingPrivacyController::resourceTypeValue() const
 {
     return WPResourceTypeFingerprintingScripts;
@@ -986,7 +981,7 @@ void ScriptTrackingPrivacyController::didUpdateCachedListData()
 
 void ConsistentPrivacyQuirkController::updateList(CompletionHandler<void()>&& completion)
 {
-    ASSERT(RunLoop::isMain());
+    RELEASE_ASSERT(RunLoop::isMain());
 #if ENABLE(SCRIPT_TRACKING_PRIVACY_PROTECTIONS)
     if (!PAL::isWebPrivacyFrameworkAvailable() || ![PAL::getWPResourcesClassSingleton() instancesRespondToSelector:@selector(requestFingerprintingScripts:completionHandler:)]) {
         RunLoop::mainSingleton().dispatch(WTF::move(completion));

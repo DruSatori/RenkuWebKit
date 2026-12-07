@@ -280,7 +280,7 @@ void linkPolymorphicCall(VM& vm, JSCell* owner, CallFrame* callFrame, CallLinkIn
 
 #if ENABLE(JIT)
 
-static ECMAMode NODELETE ecmaModeFor(PutByKind putByKind)
+NODELETE static ECMAMode ecmaModeFor(PutByKind putByKind)
 {
     switch (putByKind) {
     case PutByKind::ByIdSloppy:
@@ -328,7 +328,9 @@ static void repatchSlowPathCall(CodeBlock* codeBlock, PropertyInlineCache& prope
         handlerIC->m_slowOperation = newCalleeFunction.retagged<OperationPtrTag>();
         return;
     }
-    ftlThunkAwareRepatchCall(codeBlock, downcast<RepatchingPropertyInlineCache>(propertyCache).m_slowPathCallLocation, newCalleeFunction);
+    auto& repatchingIC = downcast<RepatchingPropertyInlineCache>(propertyCache);
+    repatchingIC.m_slowOperation = newCalleeFunction.retagged<OperationPtrTag>();
+    ftlThunkAwareRepatchCall(codeBlock, repatchingIC.m_slowPathCallLocation, newCalleeFunction);
 }
 
 enum InlineCacheAction {
@@ -360,7 +362,7 @@ static InlineCacheAction actionForCell(VM& vm, JSCell* cell)
     return AttemptToCache;
 }
 
-static bool NODELETE forceICFailure(JSGlobalObject*)
+NODELETE static bool forceICFailure(JSGlobalObject*)
 {
     return Options::forceICFailure();
 }
@@ -377,16 +379,16 @@ ALWAYS_INLINE static void fireWatchpointsAndClearStubIfNeeded(VM& vm, PropertyIn
     }
 }
 
-CacheableIdentifier nonStringPrimitiveKeyForSubscript(VM& vm, JSValue subscript)
+CacheableIdentifier nonStringPrimitiveKeyForSubscript(JSValue subscript)
 {
     if (subscript.isUndefined())
-        return CacheableIdentifier::createFromImmortalIdentifier(vm.propertyNames->undefinedKeyword.impl());
+        return CacheableIdentifier::createFromImmortalIdentifier(Identifiers::undefinedAtom().impl());
     if (subscript.isNull())
-        return CacheableIdentifier::createFromImmortalIdentifier(vm.propertyNames->nullKeyword.impl());
+        return CacheableIdentifier::createFromImmortalIdentifier(Identifiers::nullKeywordAtom().impl());
     if (subscript.isTrue())
-        return CacheableIdentifier::createFromImmortalIdentifier(vm.propertyNames->trueKeyword.impl());
+        return CacheableIdentifier::createFromImmortalIdentifier(Identifiers::trueAtom().impl());
     if (subscript.isFalse())
-        return CacheableIdentifier::createFromImmortalIdentifier(vm.propertyNames->falseKeyword.impl());
+        return CacheableIdentifier::createFromImmortalIdentifier(Identifiers::falseAtom().impl());
     return { };
 }
 
@@ -398,27 +400,27 @@ struct NonStringPrimitiveKeyInfo {
     AccessCase::AccessType transitionType;
 };
 
-static std::optional<NonStringPrimitiveKeyInfo> nonStringPrimitiveKeyInfoForUID(VM& vm, UniquedStringImpl* uid)
+static std::optional<NonStringPrimitiveKeyInfo> nonStringPrimitiveKeyInfoForUID(UniquedStringImpl* uid)
 {
-    if (uid == vm.propertyNames->undefinedKeyword.impl()) {
+    if (uid == Identifiers::undefinedAtom().impl()) {
         return NonStringPrimitiveKeyInfo {
             uid, AccessCase::IndexedUndefinedKeyLoad, AccessCase::IndexedUndefinedKeyMiss,
             AccessCase::IndexedUndefinedKeyReplace, AccessCase::IndexedUndefinedKeyTransition
         };
     }
-    if (uid == vm.propertyNames->nullKeyword.impl()) {
+    if (uid == Identifiers::nullKeywordAtom().impl()) {
         return NonStringPrimitiveKeyInfo {
             uid, AccessCase::IndexedNullKeyLoad, AccessCase::IndexedNullKeyMiss,
             AccessCase::IndexedNullKeyReplace, AccessCase::IndexedNullKeyTransition
         };
     }
-    if (uid == vm.propertyNames->trueKeyword.impl()) {
+    if (uid == Identifiers::trueAtom().impl()) {
         return NonStringPrimitiveKeyInfo {
             uid, AccessCase::IndexedTrueKeyLoad, AccessCase::IndexedTrueKeyMiss,
             AccessCase::IndexedTrueKeyReplace, AccessCase::IndexedTrueKeyTransition
         };
     }
-    if (uid == vm.propertyNames->falseKeyword.impl()) {
+    if (uid == Identifiers::falseAtom().impl()) {
         return NonStringPrimitiveKeyInfo {
             uid, AccessCase::IndexedFalseKeyLoad, AccessCase::IndexedFalseKeyMiss,
             AccessCase::IndexedFalseKeyReplace, AccessCase::IndexedFalseKeyTransition
@@ -427,7 +429,7 @@ static std::optional<NonStringPrimitiveKeyInfo> nonStringPrimitiveKeyInfoForUID(
     return std::nullopt;
 }
 
-inline CodePtr<CFunctionPtrTag> NODELETE appropriateGetByOptimizeFunction(GetByKind kind)
+NODELETE inline CodePtr<CFunctionPtrTag> appropriateGetByOptimizeFunction(GetByKind kind)
 {
     switch (kind) {
     case GetByKind::ById:
@@ -448,7 +450,7 @@ inline CodePtr<CFunctionPtrTag> NODELETE appropriateGetByOptimizeFunction(GetByK
     RELEASE_ASSERT_NOT_REACHED();
 }
 
-inline CodePtr<CFunctionPtrTag> NODELETE appropriateGetByGaveUpFunction(GetByKind kind)
+NODELETE inline CodePtr<CFunctionPtrTag> appropriateGetByGaveUpFunction(GetByKind kind)
 {
     switch (kind) {
     case GetByKind::ById:
@@ -488,8 +490,8 @@ static InlineCacheAction tryCacheGetBy(JSGlobalObject* globalObject, CodeBlock* 
 
         RefPtr<AccessCase> newCase;
 
-        if (propertyName == vm.propertyNames->length) {
-            auto lengthPropertyName = CacheableIdentifier::createFromImmortalIdentifier(vm.propertyNames->length.impl());
+        if (propertyName == Identifiers::lengthAtom()) {
+            auto lengthPropertyName = CacheableIdentifier::createFromImmortalIdentifier(Identifiers::lengthAtom().impl());
             if (isJSArray(baseCell)) {
                 if (propertyCache.cacheType() == CacheType::Unset
                     && slot.slotBase() == baseCell
@@ -527,9 +529,9 @@ static InlineCacheAction tryCacheGetBy(JSGlobalObject* globalObject, CodeBlock* 
             }
         }
 
-        if (!newCase && propertyName == vm.propertyNames->lastIndex) {
+        if (!newCase && propertyName == Identifiers::lastIndexAtom()) {
             if (is<RegExpObject>(baseCell))
-                newCase = AccessCase::create(vm, codeBlock, AccessCase::RegExpLastIndexLoad, CacheableIdentifier::createFromImmortalIdentifier(vm.propertyNames->lastIndex.impl()));
+                newCase = AccessCase::create(vm, codeBlock, AccessCase::RegExpLastIndexLoad, CacheableIdentifier::createFromImmortalIdentifier(Identifiers::lastIndexAtom().impl()));
         }
 
         if (!propertyName.isSymbol() && baseCell->inherits<JSModuleNamespaceObject>() && !slot.isUnset()) {
@@ -598,7 +600,7 @@ static InlineCacheAction tryCacheGetBy(JSGlobalObject* globalObject, CodeBlock* 
 
             RefPtr<PolyProtoAccessChain> prototypeAccessChain;
 
-            PropertyOffset offset = slot.isUnset() ? invalidOffset : slot.cachedOffset();
+            PropertyOffset offset = slot.isUnset() || slot.isCustom() ? invalidOffset : slot.cachedOffset();
 
             if (slot.isCustom() && slot.slotBase() == baseValue) {
                 // To cache self customs, we must disallow dictionaries because we
@@ -614,7 +616,7 @@ static InlineCacheAction tryCacheGetBy(JSGlobalObject* globalObject, CodeBlock* 
                     return GiveUpOnCache;
 
                 if (structure->isDictionary()) {
-                    if (structure->hasBeenFlattenedBefore())
+                    if (!structure->canFlattenForCaching())
                         return GiveUpOnCache;
                     structure->flattenDictionaryStructure(vm, uncheckedDowncast<JSObject>(baseCell));
                     return RetryCacheLater; // We may have changed property offsets.
@@ -665,6 +667,14 @@ static InlineCacheAction tryCacheGetBy(JSGlobalObject* globalObject, CodeBlock* 
                     }
                 }
             }
+
+            // Dictionaries were flattened above, except one that canFlattenForCaching() rejects, which stays a
+            // dictionary. A custom with no backing property in the slot base's structure
+            // (invalidOffset, such as one served from a static property table) is shadowed by adding that
+            // property, which on a dictionary happens in place with no structure transition, leaving the
+            // constant custom getter recorded here stale.
+            if (slot.isCacheableCustom() && slot.slotBase()->structure()->isDictionary() && !isValidOffset(slot.cachedOffset()))
+                return GiveUpOnCache;
 
             JSFunction* getter = nullptr;
             if (slot.isCacheableGetter())
@@ -717,7 +727,7 @@ static InlineCacheAction tryCacheGetBy(JSGlobalObject* globalObject, CodeBlock* 
         if (isNonStringPrimitiveKey) {
             if (!newCase)
                 return GiveUpOnCache;
-            auto keyInfo = nonStringPrimitiveKeyInfoForUID(vm, propertyName.uid());
+            auto keyInfo = nonStringPrimitiveKeyInfoForUID(propertyName.uid());
             ASSERT(keyInfo);
             switch (newCase->type()) {
             case AccessCase::Load:
@@ -762,6 +772,12 @@ void repatchGetBy(JSGlobalObject* globalObject, CodeBlock* codeBlock, JSValue ba
             break;
         case GetByKind::ByValWithThis:
             repatchSlowPathCall(codeBlock, propertyCache, operationGetByValWithThisMegamorphic);
+            break;
+        case GetByKind::PrivateName:
+            repatchSlowPathCall(codeBlock, propertyCache, operationGetPrivateNameMegamorphic);
+            break;
+        case GetByKind::PrivateNameById:
+            repatchSlowPathCall(codeBlock, propertyCache, operationGetPrivateNameByIdMegamorphic);
             break;
         default:
             RELEASE_ASSERT_NOT_REACHED();
@@ -946,7 +962,7 @@ void repatchArrayGetByVal(JSGlobalObject* globalObject, CodeBlock* codeBlock, JS
     }
 }
 
-static CodePtr<CFunctionPtrTag> NODELETE appropriatePutByGaveUpFunction(PutByKind putByKind)
+NODELETE static CodePtr<CFunctionPtrTag> appropriatePutByGaveUpFunction(PutByKind putByKind)
 {
     switch (putByKind) {
     case PutByKind::ByIdStrict:
@@ -987,7 +1003,7 @@ void repatchPutBySlowPathCall(CodeBlock* codeBlock, PropertyInlineCache& propert
     repatchSlowPathCall(codeBlock, propertyCache, appropriatePutByGaveUpFunction(kind));
 }
 
-static CodePtr<CFunctionPtrTag> NODELETE appropriatePutByOptimizeFunction(PutByKind putByKind)
+NODELETE static CodePtr<CFunctionPtrTag> appropriatePutByOptimizeFunction(PutByKind putByKind)
 {
     switch (putByKind) {
     case PutByKind::ByIdStrict:
@@ -1038,10 +1054,10 @@ static InlineCacheAction tryCachePutBy(JSGlobalObject* globalObject, CodeBlock* 
 
         RefPtr<AccessCase> newCase;
 
-        if (propertyName == vm.propertyNames->length) {
+        if (propertyName == Identifiers::lengthAtom()) {
             if (baseCell->type() == ArrayType)
                 newCase = AccessCase::create(vm, codeBlock, AccessCase::ArrayLengthStore, propertyName);
-        } else if (propertyName == vm.propertyNames->lastIndex) {
+        } else if (propertyName == Identifiers::lastIndexAtom()) {
             if (is<RegExpObject>(baseCell))
                 newCase = AccessCase::create(vm, codeBlock, AccessCase::RegExpLastIndexStore, propertyName);
         }
@@ -1183,6 +1199,8 @@ static InlineCacheAction tryCachePutBy(JSGlobalObject* globalObject, CodeBlock* 
                 case PutByKind::DefinePrivateNameById:
                 case PutByKind::DefinePrivateNameByVal:
                     ASSERT(ident.isPrivateName());
+                    if (!oldStructure->privateElementAdditionsAreCacheable())
+                        return RetryCacheLater;
                     break;
                 case PutByKind::ByIdDirectStrict:
                 case PutByKind::ByIdDirectSloppy:
@@ -1205,6 +1223,13 @@ static InlineCacheAction tryCachePutBy(JSGlobalObject* globalObject, CodeBlock* 
                 // function pointer.
                 auto cacheStatus = prepareChainForCaching(globalObject, baseCell, propertyName.uid(), slot.base());
                 if (!cacheStatus)
+                    return GiveUpOnCache;
+
+                // prepareChainForCaching leaves a dictionary that canFlattenForCaching() rejects as a dictionary.
+                // A custom with no backing property in the base's structure (invalidOffset, such as one served from
+                // a static property table) is shadowed by adding that property, which on a dictionary happens in
+                // place with no structure transition, leaving this cache stale.
+                if (!isValidOffset(slot.cachedOffset()) && slot.base()->structure()->isDictionary())
                     return GiveUpOnCache;
 
                 if (slot.base() != baseValue) {
@@ -1293,7 +1318,7 @@ static InlineCacheAction tryCachePutBy(JSGlobalObject* globalObject, CodeBlock* 
         if (isNonStringPrimitiveKey) {
             if (!newCase)
                 return GiveUpOnCache;
-            auto keyInfo = nonStringPrimitiveKeyInfoForUID(vm, propertyName.uid());
+            auto keyInfo = nonStringPrimitiveKeyInfoForUID(propertyName.uid());
             ASSERT(keyInfo);
             switch (newCase->type()) {
             case AccessCase::Replace:
@@ -1491,6 +1516,21 @@ void repatchArrayPutByVal(JSGlobalObject* globalObject, CodeBlock* codeBlock, JS
     }
 }
 
+NODELETE inline CodePtr<CFunctionPtrTag> appropriateDeleteByGaveUpFunction(DelByKind kind)
+{
+    switch (kind) {
+    case DelByKind::ByIdStrict:
+        return operationDeleteByIdStrictGaveUp;
+    case DelByKind::ByIdSloppy:
+        return operationDeleteByIdSloppyGaveUp;
+    case DelByKind::ByValStrict:
+        return operationDeleteByValStrictGaveUp;
+    case DelByKind::ByValSloppy:
+        return operationDeleteByValSloppyGaveUp;
+    }
+    RELEASE_ASSERT_NOT_REACHED();
+}
+
 static InlineCacheAction tryCacheDeleteBy(JSGlobalObject* globalObject, CodeBlock* codeBlock, DeletePropertySlot& slot, JSValue baseValue, Structure* oldStructure, CacheableIdentifier propertyName, PropertyInlineCache& propertyCache, DelByKind, ECMAMode ecmaMode)
 {
     VM& vm = globalObject->vm();
@@ -1564,24 +1604,61 @@ void repatchDeleteBy(JSGlobalObject* globalObject, CodeBlock* codeBlock, DeleteP
 
     if (tryCacheDeleteBy(globalObject, codeBlock, slot, baseValue, oldStructure, propertyName, propertyCache, kind, ecmaMode) == GiveUpOnCache) {
         LOG_IC((ICEvent::DelByReplaceWithGeneric, baseValue.classInfoOrNull()));
-        switch (kind) {
-        case DelByKind::ByIdStrict:
-            repatchSlowPathCall(codeBlock, propertyCache, operationDeleteByIdStrictGaveUp);
-            break;
-        case DelByKind::ByIdSloppy:
-            repatchSlowPathCall(codeBlock, propertyCache, operationDeleteByIdSloppyGaveUp);
-            break;
-        case DelByKind::ByValStrict:
-            repatchSlowPathCall(codeBlock, propertyCache, operationDeleteByValStrictGaveUp);
-            break;
-        case DelByKind::ByValSloppy:
-            repatchSlowPathCall(codeBlock, propertyCache, operationDeleteByValSloppyGaveUp);
-            break;
-        }
+        repatchSlowPathCall(codeBlock, propertyCache, appropriateDeleteByGaveUpFunction(kind));
     }
 }
 
-inline CodePtr<CFunctionPtrTag> NODELETE appropriateInByOptimizeFunction(InByKind kind)
+static InlineCacheAction tryCacheArrayDeleteByVal(JSGlobalObject* globalObject, CodeBlock* codeBlock, JSValue baseValue, JSValue index, PropertyInlineCache& propertyCache, ECMAMode ecmaMode)
+{
+    ASSERT(baseValue.isCell());
+
+    if (forceICFailure(globalObject))
+        return GiveUpOnCache;
+
+    if (!index.isInt32())
+        return RetryCacheLater;
+
+    VM& vm = globalObject->vm();
+    AccessGenerationResult result;
+
+    {
+        GCSafeConcurrentJSLocker locker(codeBlock->m_lock, vm);
+
+        JSCell* base = baseValue.asCell();
+        if (base->type() != FinalObjectType && base->type() != ArrayType)
+            return RetryCacheLater;
+        ASSERT(base->methodTable()->deletePropertyByIndex == JSObject::deletePropertyByIndex);
+
+        AccessCase::AccessType accessType;
+        switch (base->indexingMode()) {
+        case ALL_WRITABLE_INT32_INDEXING_TYPES:
+            accessType = AccessCase::IndexedInt32Delete;
+            break;
+        case ALL_WRITABLE_DOUBLE_INDEXING_TYPES:
+            ASSERT(Options::allowDoubleShape());
+            accessType = AccessCase::IndexedDoubleDelete;
+            break;
+        case ALL_WRITABLE_CONTIGUOUS_INDEXING_TYPES:
+            accessType = AccessCase::IndexedContiguousDelete;
+            break;
+        default:
+            return RetryCacheLater;
+        }
+
+        result = propertyCache.addAccessCase(locker, globalObject, codeBlock, ecmaMode, nullptr, AccessCase::create(vm, codeBlock, accessType, nullptr));
+    }
+
+    fireWatchpointsAndClearStubIfNeeded(vm, propertyCache, codeBlock, result);
+    return result.shouldGiveUpNow() ? GiveUpOnCache : RetryCacheLater;
+}
+
+void repatchArrayDeleteByVal(JSGlobalObject* globalObject, CodeBlock* codeBlock, JSValue base, JSValue index, PropertyInlineCache& propertyCache, DelByKind kind, ECMAMode ecmaMode)
+{
+    if (tryCacheArrayDeleteByVal(globalObject, codeBlock, base, index, propertyCache, ecmaMode) == GiveUpOnCache)
+        repatchSlowPathCall(codeBlock, propertyCache, appropriateDeleteByGaveUpFunction(kind));
+}
+
+NODELETE inline CodePtr<CFunctionPtrTag> appropriateInByOptimizeFunction(InByKind kind)
 {
     switch (kind) {
     case InByKind::ById:
@@ -1594,7 +1671,7 @@ inline CodePtr<CFunctionPtrTag> NODELETE appropriateInByOptimizeFunction(InByKin
     RELEASE_ASSERT_NOT_REACHED();
 }
 
-inline CodePtr<CFunctionPtrTag> NODELETE appropriateInByGaveUpFunction(InByKind kind)
+NODELETE inline CodePtr<CFunctionPtrTag> appropriateInByGaveUpFunction(InByKind kind)
 {
     switch (kind) {
     case InByKind::ById:
@@ -1746,8 +1823,8 @@ void repatchInBy(JSGlobalObject* globalObject, CodeBlock* codeBlock, JSObject* b
         case InByKind::ByVal:
             repatchSlowPathCall(codeBlock, propertyCache, operationInByValMegamorphic);
             break;
-        default:
-            RELEASE_ASSERT_NOT_REACHED();
+        case InByKind::PrivateName:
+            repatchSlowPathCall(codeBlock, propertyCache, operationHasPrivateNameMegamorphic);
             break;
         }
         break;
@@ -1862,6 +1939,9 @@ static InlineCacheAction tryCacheSetPrivateBrand(
         if (oldStructure->isDictionary())
             return RetryCacheLater;
 
+        if (!oldStructure->privateElementAdditionsAreCacheable())
+            return RetryCacheLater;
+
         InlineCacheAction action = actionForCell(vm, base);
         if (action != AttemptToCache)
             return action;
@@ -1870,6 +1950,8 @@ static InlineCacheAction tryCacheSetPrivateBrand(
         if (!newStructure)
             return RetryCacheLater;
         if (newStructure->isDictionary())
+            return GiveUpOnCache;
+        if (base->structureID() != newStructure->id())
             return GiveUpOnCache;
         ASSERT(newStructure->previousID() == oldStructure);
         ASSERT(newStructure->transitionKind() == TransitionKind::SetBrand);

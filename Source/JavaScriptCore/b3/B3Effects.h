@@ -30,7 +30,7 @@
 #include "B3HeapRange.h"
 #include <wtf/PrintStream.h>
 
-namespace JSC { namespace B3 {
+namespace JSC::B3 {
 
 enum class Mutability : uint8_t {
     Mutable,
@@ -154,13 +154,13 @@ public:
 
     // Returns true if reordering instructions with these respective effects would change program
     // behavior in an observable way.
-    bool NODELETE interferes(const Effects&) const;
+    NODELETE bool interferes(const Effects&) const;
     
     friend bool operator==(const Effects&, const Effects&) = default;
 
     JS_EXPORT_PRIVATE void dump(PrintStream& out) const;
 };
 
-} } // namespace JSC::B3
+} // namespace JSC::B3
 
 #endif // ENABLE(B3_JIT)

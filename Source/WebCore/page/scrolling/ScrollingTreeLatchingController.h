@@ -38,33 +38,38 @@ namespace WebCore {
 class PlatformWheelEvent;
 enum class WheelEventProcessingSteps : uint8_t;
 
+enum class LatchedToUnscrollableRoot : bool { No, Yes };
+
 class ScrollingTreeLatchingController {
 public:
     struct ScrollingNodeAndProcessingSteps {
         ScrollingNodeID scrollingNodeID;
         OptionSet<WheelEventProcessingSteps> processingSteps;
+        LatchedToUnscrollableRoot latchedToUnscrollableRoot { LatchedToUnscrollableRoot::No };
     };
 
-    ScrollingTreeLatchingController();
+    NODELETE ScrollingTreeLatchingController();
 
     void receivedWheelEvent(const PlatformWheelEvent&, OptionSet<WheelEventProcessingSteps>, bool allowLatching);
 
     std::optional<ScrollingNodeAndProcessingSteps> latchingDataForEvent(const PlatformWheelEvent&, bool allowLatching) const;
     void nodeDidHandleEvent(ScrollingNodeID, OptionSet<WheelEventProcessingSteps>, const PlatformWheelEvent&, bool allowLatching);
+    void latchToUnscrollableRoot(ScrollingNodeID rootNodeID, OptionSet<WheelEventProcessingSteps>, bool allowLatching);
 
-    std::optional<ScrollingNodeID> latchedNodeID() const;
-    std::optional<ScrollingNodeAndProcessingSteps> latchedNodeAndSteps() const;
+    NODELETE std::optional<ScrollingNodeID> latchedNodeID() const;
+    NODELETE std::optional<ScrollingNodeAndProcessingSteps> latchedNodeAndSteps() const;
+    NODELETE bool isLatchedToUnscrollableRoot() const;
 
-    void nodeWasRemoved(ScrollingNodeID);
-    void clearLatchedNode();
+    NODELETE void nodeWasRemoved(ScrollingNodeID);
+    NODELETE void clearLatchedNode();
 
 private:
-    bool latchedNodeHasRecentInteraction() const;
+    bool latchedNodeHasRecentInteraction() const WTF_REQUIRES_LOCK(m_latchedNodeLock);
 
     mutable Lock m_latchedNodeLock;
     std::optional<ScrollingNodeAndProcessingSteps> m_latchedNodeAndSteps WTF_GUARDED_BY_LOCK(m_latchedNodeLock);
-    std::optional<OptionSet<WheelEventProcessingSteps>> m_processingStepsForCurrentGesture;
-    MonotonicTime m_lastLatchedNodeInterationTime;
+    std::optional<OptionSet<WheelEventProcessingSteps>> m_processingStepsForCurrentGesture WTF_GUARDED_BY_LOCK(m_latchedNodeLock);
+    MonotonicTime m_lastLatchedNodeInterationTime WTF_GUARDED_BY_LOCK(m_latchedNodeLock);
 };
 
 }

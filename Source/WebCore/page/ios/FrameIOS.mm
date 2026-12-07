@@ -76,6 +76,7 @@
 #import "WAKWindow.h"
 #import <JavaScriptCore/JSLock.h>
 #import <wtf/BlockObjCExceptions.h>
+#import <wtf/Borrow.h>
 #import <wtf/cocoa/VectorCocoa.h>
 #import <wtf/text/TextStream.h>
 #import <wtf/unicode/CharacterNames.h>
@@ -189,7 +190,7 @@ CGRect LocalFrame::renderRectForPoint(CGPoint point, bool* isReplaced, float* fo
         return CGRectZero;
 
     // FIXME: Why this layer check?
-    RenderLayer* layer = m_doc->renderBox()->layer();
+    CheckedPtr layer = m_doc->renderBox()->layer();
     if (!layer)
         return CGRectZero;
 
@@ -200,18 +201,16 @@ CGRect LocalFrame::renderRectForPoint(CGPoint point, bool* isReplaced, float* fo
     if (!node)
         return CGRectZero;
 
-    RenderObject* hitRenderer = node->renderer();
-    RenderObject* renderer = hitRenderer;
+    CheckedPtr hitRenderer = node->renderer();
+    CheckedPtr renderer = hitRenderer;
 #if RECT_LOGGING
     printf("\n%f %f\n", point.x, point.y);
 #endif
     while (renderer && !renderer->isBody() && !renderer->isDocumentElementRenderer()) {
 #if RECT_LOGGING
         CGRect rect = renderer->absoluteBoundingBoxRect(true);
-        if (renderer->node()) {
-            const char *nodeName = renderer->node()->nodeName().ascii().data();
-            printf("%s %f %f %f %f\n", nodeName, rect.origin.x, rect.origin.y, rect.size.width, rect.size.height);
-        }
+        if (renderer->node())
+            SAFE_PRINTF("%s %f %f %f %f\n", makeUTF8CString(renderer->node()->nodeName()), rect.origin.x, rect.origin.y, rect.size.width, rect.size.height);
 #endif
         if (renderer->isRenderBlock() || renderer->isNonReplacedAtomicInlineLevelBox() || renderer->isBlockLevelReplacedOrAtomicInline()) {
             *isReplaced = renderer->isBlockLevelReplacedOrAtomicInline();
@@ -224,7 +223,7 @@ CGRect LocalFrame::renderRectForPoint(CGPoint point, bool* isReplaced, float* fo
             }
 #endif
             IntRect targetRect = renderer->absoluteBoundingBoxRect(true);
-            for (Widget* currView = &(renderer->view().frameView()); currView && currView != view(); currView = currView->parent())
+            for (RefPtr<Widget> currView = &renderer->view().frameView(); currView && currView != view(); currView = currView->parent())
                 targetRect = currView->convertToContainingView(targetRect);
 
             return targetRect;
@@ -235,7 +234,7 @@ CGRect LocalFrame::renderRectForPoint(CGPoint point, bool* isReplaced, float* fo
     return CGRectZero;
 }
 
-Node* LocalFrame::deepestNodeAtLocation(const FloatPoint& viewportLocation)
+RefPtr<Node> LocalFrame::deepestNodeAtLocation(const FloatPoint& viewportLocation)
 {
     IntPoint center;
     HitTestResult hitTestResult;
@@ -291,9 +290,9 @@ RefPtr<Node> LocalFrame::approximateNodeAtViewportLocationLegacy(const FloatPoin
                 if (nodeBounds) {
                     // This is a check to see whether this node is an area element. The only way this can happen is if this is the first check.
                     if (node == hitTestResult.innerNode() && node != hitTestResult.innerNonSharedNode() && is<HTMLAreaElement>(*node))
-                        *nodeBounds = snappedIntRect(downcast<HTMLAreaElement>(*node).computeRect(hitTestResult.innerNonSharedNode()->renderer()));
-                    else if (node && node->renderer())
-                        *nodeBounds = node->renderer()->absoluteBoundingBoxRect(true);
+                        *nodeBounds = snappedIntRect(downcast<HTMLAreaElement>(*node).computeRect(protect(hitTestResult.innerNonSharedNode()->renderer())));
+                    else if (CheckedPtr renderer = node ? node->renderer() : nullptr)
+                        *nodeBounds = renderer->absoluteBoundingBoxRect(true);
                 }
 
                 return node;
@@ -314,7 +313,7 @@ RefPtr<Node> LocalFrame::nodeRespondingToScrollWheelEvents(const FloatPoint& vie
 
         Node* scrollingAncestor = nullptr;
         for (RefPtr node = hitTestResult.innerNode(); node && node != terminationNode && !node->hasTagName(HTMLNames::bodyTag); node = node->parentNode()) {
-            RenderObject* renderer = node->renderer();
+            CheckedPtr renderer = node->renderer();
             if (!renderer)
                 continue;
 
@@ -323,11 +322,11 @@ RefPtr<Node> LocalFrame::nodeRespondingToScrollWheelEvents(const FloatPoint& vie
                 continue;
             }
 
-            auto& style = renderer->style();
+            CheckedRef style = renderer->style();
 
             if (renderer->hasNonVisibleOverflow()
-                && (style.overflowY() == Overflow::Auto || style.overflowY() == Overflow::Scroll
-                || style.overflowX() == Overflow::Auto || style.overflowX() == Overflow::Scroll)) {
+                && (style->overflowY() == Overflow::Auto || style->overflowY() == Overflow::Scroll
+                || style->overflowX() == Overflow::Auto || style->overflowX() == Overflow::Scroll)) {
                 scrollingAncestor = node;
             }
         }
@@ -351,7 +350,7 @@ int LocalFrame::preferredHeight() const
     if (!body)
         return 0;
 
-    auto* block = dynamicDowncast<RenderBlock>(body->renderer());
+    CheckedPtr block = dynamicDowncast<RenderBlock>(body->renderer());
     if (!block)
         return 0;
 
@@ -375,7 +374,7 @@ IntRect LocalFrame::caretRect()
     VisibleSelection visibleSelection = selection().selection();
     if (visibleSelection.isNone())
         return { };
-    return visibleSelection.isCaret() ? selection().absoluteCaretBounds() : VisiblePosition(visibleSelection.end()).absoluteCaretBounds();
+    return visibleSelection.isCaret() ? protect(selection())->absoluteCaretBounds() : VisiblePosition(visibleSelection.end()).absoluteCaretBounds();
 }
 
 IntRect LocalFrame::rectForScrollToVisible()
@@ -489,7 +488,8 @@ NSArray *LocalFrame::interpretationsForCurrentRoot() const
     RefPtr root = selection().isNone() ? document()->bodyOrFrameset() : selection().selection().rootEditableElement();
     auto rangeOfRootContents = makeRangeSelectingNodeContents(*root);
 
-    auto markersInRoot = protect(document())->markers().markersInRange(rangeOfRootContents, DocumentMarkerType::DictationPhraseWithAlternatives);
+    CheckedRef markers = protect(document())->markers();
+    auto markersInRoot = markers->markersInRange(rangeOfRootContents, DocumentMarkerType::DictationPhraseWithAlternatives);
 
     // There are no phrases with alternatives, so there is just one interpretation.
     if (markersInRoot.isEmpty())
@@ -498,7 +498,7 @@ NSArray *LocalFrame::interpretationsForCurrentRoot() const
     // The number of interpretations will be i1 * i2 * ... * iN, where iX is the number of interpretations for the Xth phrase with alternatives.
     size_t interpretationsCount = 1;
 
-    for (auto& marker : markersInRoot)
+    for (auto& marker : borrow(markersInRoot))
         interpretationsCount *= std::get<Vector<String>>(marker->data()).size() + 1;
 
     Vector<Vector<char16_t>> interpretations;
@@ -508,8 +508,8 @@ NSArray *LocalFrame::interpretationsForCurrentRoot() const
 
     unsigned combinationsSoFar = 1;
 
-    for (auto& node : intersectingNodes(rangeOfRootContents)) {
-        for (auto& marker : protect(document())->markers().markersFor(node, DocumentMarkerType::DictationPhraseWithAlternatives)) {
+    for (Ref node : intersectingNodes(rangeOfRootContents)) {
+        for (auto& marker : markers->markersFor(node, DocumentMarkerType::DictationPhraseWithAlternatives)) {
             auto& alternatives = std::get<Vector<String>>(marker->data());
 
             auto rangeForMarker = makeSimpleRange(node, *marker);
@@ -517,7 +517,7 @@ NSArray *LocalFrame::interpretationsForCurrentRoot() const
             if (auto precedingTextRange = makeSimpleRange(precedingTextStartPosition, rangeForMarker.start)) {
                 String precedingText = plainText(*precedingTextRange);
                 if (!precedingText.isEmpty()) {
-                    for (auto& interpretation : interpretations)
+                    for (auto& interpretation : borrow(interpretations))
                         append(interpretation, precedingText);
                 }
             }
@@ -527,9 +527,9 @@ NSArray *LocalFrame::interpretationsForCurrentRoot() const
             for (size_t i = 0; i < interpretationsCount; ++i) {
                 size_t indexOfInterpretationForCurrentMarker = (i / combinationsSoFar) % interpretationsCountForCurrentMarker;
                 if (!indexOfInterpretationForCurrentMarker)
-                    append(interpretations[i], visibleTextForMarker);
+                    append(borrow(interpretations)[i], visibleTextForMarker);
                 else
-                    append(interpretations[i], alternatives[i % alternatives.size()]);
+                    append(borrow(interpretations)[i], copy(alternatives[i % alternatives.size()]));
             }
 
             combinationsSoFar *= interpretationsCountForCurrentMarker;
@@ -542,13 +542,13 @@ NSArray *LocalFrame::interpretationsForCurrentRoot() const
     if (auto range = makeSimpleRange(precedingTextStartPosition, rangeOfRootContents.end)) {
         String textAfterLastMarker = plainText(*range);
         if (!textAfterLastMarker.isEmpty()) {
-            for (auto& interpretation : interpretations)
+            for (auto& interpretation : borrow(interpretations))
                 append(interpretation, textAfterLastMarker);
         }
     }
 
     return createNSArray(interpretations, [] (auto& interpretation) {
-        return adoptNS([[NSString alloc] initWithCharacters:reinterpret_cast<const unichar*>(interpretation.span().data()) length:interpretation.size()]);
+        return adoptNS([[NSString alloc] initWithCharacters:reinterpret_cast<const unichar*>(borrow(interpretation)->span().data()) length:interpretation.size()]);
     }).autorelease();
 }
 
@@ -557,19 +557,19 @@ void LocalFrame::viewportOffsetChanged(ViewportOffsetChangeType changeType)
     LOG_WITH_STREAM(Scrolling, stream << "Frame::viewportOffsetChanged - " << (changeType == IncrementalScrollOffset ? "incremental" : "completed"));
 
     if (changeType == IncrementalScrollOffset) {
-        if (RenderView* root = contentRenderer())
-            root->compositor().didChangeVisibleRect();
+        if (CheckedPtr root = contentRenderer())
+            protect(root->compositor())->didChangeVisibleRect();
     }
 
     if (changeType == CompletedScrollOffset) {
-        if (RenderView* root = contentRenderer())
-            root->compositor().updateCompositingLayers(CompositingUpdateType::OnScroll);
+        if (CheckedPtr root = contentRenderer())
+            protect(root->compositor())->updateCompositingLayers(CompositingUpdateType::OnScroll);
     }
 }
 
 bool LocalFrame::containsTiledBackingLayers() const
 {
-    if (RenderView* root = contentRenderer())
+    if (CheckedPtr root = contentRenderer())
         return root->compositor().hasNonMainLayersWithTiledBacking();
 
     return false;
@@ -579,7 +579,7 @@ void LocalFrame::overflowScrollPositionChangedForNode(const IntPoint& position, 
 {
     LOG_WITH_STREAM(Scrolling, stream << "Frame::overflowScrollPositionChangedForNode " << node << " position " << position);
 
-    RenderObject* renderer = node->renderer();
+    CheckedPtr renderer = node->renderer();
     if (!renderer || !renderer->hasLayer())
         return;
 
@@ -598,8 +598,8 @@ void LocalFrame::overflowScrollPositionChangedForNode(const IntPoint& position, 
 
 void LocalFrame::resetAllGeolocationPermission()
 {
-    if (document()->window())
-        protect(document())->window()->resetAllGeolocationPermission();
+    if (RefPtr window = document()->window())
+        window->resetAllGeolocationPermission();
 
     for (RefPtr child = tree().firstChild(); child; child = child->tree().nextSibling()) {
         auto* localChild = dynamicDowncast<LocalFrame>(child.get());

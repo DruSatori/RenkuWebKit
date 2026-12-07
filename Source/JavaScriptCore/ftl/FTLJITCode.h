@@ -54,8 +54,8 @@ public:
 
     void initializeB3Code(CodeRef<JSEntryPtrTag>);
     void initializeB3Byproducts(std::unique_ptr<OpaqueByproducts>);
-    void NODELETE initializeAddressForCall(CodePtr<JSEntryPtrTag>);
-    void NODELETE initializeAddressForArityCheck(CodePtr<JSEntryPtrTag>);
+    NODELETE void initializeAddressForCall(CodePtr<JSEntryPtrTag>);
+    NODELETE void initializeAddressForArityCheck(CodePtr<JSEntryPtrTag>);
     
     void validateReferences(const TrackedReferences&) override;
 
@@ -80,6 +80,22 @@ public:
     int osrExitLocalsOffset() const { return m_osrExitLocalsOffset; }
     void setOSRExitLocalsOffset(int offset) { m_osrExitLocalsOffset = offset; }
 
+    OSRExit osrExit(unsigned index) const { return m_osrExits.at(index, *this); }
+    CodeLocationLabel<JSInternalPtrTag> osrExitEntrance(const OSRExit& exit) const
+    {
+        return CodeLocationLabel<JSEntryPtrTag>(m_b3Code.code()).labelAtOffset<JSInternalPtrTag>(exit.m_entranceOffset);
+    }
+    unsigned osrExitIndexForReturnPC(void* returnPC) const
+    {
+        uintptr_t entrance = reinterpret_cast<uintptr_t>(returnPC) - DFG::osrExitEntranceSize;
+        return m_osrExits.indexForEntranceOffset(entrance - m_b3Code.code().dataLocation<uintptr_t>(), *this);
+    }
+
+    OSRExitDescriptor& appendOSRExitDescriptor(DataFormat profileDataFormat, MethodOfGettingAValueProfile valueProfile)
+    {
+        return osrExitDescriptors.alloc(osrExitDescriptors.size(), profileDataFormat, valueProfile);
+    }
+
     unsigned numberOfCompiledDFGNodes() const { return m_numberOfCompiledDFGNodes; }
     void setNumberOfCompiledDFGNodes(unsigned numberOfCompiledDFGNodes)
     {
@@ -87,7 +103,8 @@ public:
     }
     
     DFG::CommonData common;
-    Vector<OSRExit> m_osrExit;
+    OSRExitStream m_osrExits;
+    DFG::OSRExitStubs m_osrExitStubs;
     RegisterAtOffsetList m_calleeSaveRegisters;
     SegmentedVector<OSRExitDescriptor, 8> osrExitDescriptors;
     Vector<EncodedJSValue> osrExitConstants;

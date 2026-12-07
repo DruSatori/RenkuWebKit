@@ -91,6 +91,7 @@ static constexpr unsigned bitWidthForMaxBytecodeStructLength = WTF::getMSBSet(ma
 
 #define FOR_EACH_OPCODE_WITH_VALUE_PROFILE(macro) \
     macro(OpCallVarargs) \
+    macro(OpCallVarargsWithSpread) \
     macro(OpConstructVarargs) \
     macro(OpSuperConstructVarargs) \
     macro(OpGetByVal) \
@@ -126,6 +127,7 @@ static constexpr unsigned bitWidthForMaxBytecodeStructLength = WTF::getMSBSet(ma
     macro(OpAsyncIteratorOpen) \
     macro(OpAsyncIteratorNext) \
     macro(OpCallVarargs) \
+    macro(OpCallVarargsWithSpread) \
     macro(OpTailCallVarargs) \
     macro(OpConstructVarargs) \
     macro(OpSuperConstructVarargs) \
@@ -235,6 +237,7 @@ inline bool isBranch(OpcodeID opcodeID)
     case op_jnstricteq:
     case op_jbelow:
     case op_jbeloweq:
+    case op_iterator_close_check:
     case op_switch_imm:
     case op_switch_char:
     case op_switch_string:
@@ -276,8 +279,8 @@ inline bool isThrow(OpcodeID opcodeID)
     }
 }
 
-unsigned NODELETE metadataSize(OpcodeID);
-unsigned NODELETE metadataAlignment(OpcodeID);
+NODELETE unsigned metadataSize(OpcodeID);
+NODELETE unsigned metadataAlignment(OpcodeID);
 
 } // namespace JSC
 

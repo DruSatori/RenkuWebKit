@@ -31,6 +31,7 @@
 #include "MessageReceiver.h"
 #include "MessageSender.h"
 #include "PolicyDecision.h"
+#include "PolicyListenerIdentifier.h"
 #include "TransactionID.h"
 #include "WKBase.h"
 #include "WebLocalFrameLoaderClient.h"
@@ -43,6 +44,7 @@
 #include <WebCore/LayerHostingContextIdentifier.h>
 #include <WebCore/LocalFrameLoaderClient.h>
 #include <WebCore/MarkupExclusionRule.h>
+#include <WebCore/PendingNavigateEventIdentifier.h>
 #include <WebCore/ProcessIdentifier.h>
 #include <WebCore/ScriptExecutionContextIdentifier.h>
 #include <WebCore/ShareableBitmap.h>
@@ -91,6 +93,7 @@ enum class ShouldFocusElement : bool;
 
 struct FocusEventData;
 struct GlobalWindowIdentifier;
+struct ScrollRectToVisibleOptions;
 
 struct JSHandleIdentifierType;
 using WebProcessJSHandleIdentifier = ObjectIdentifier<JSHandleIdentifierType>;
@@ -111,13 +114,14 @@ class WebMouseEvent;
 class WebPage;
 class WebRemoteFrameClient;
 
+enum class DidCacheOutgoingDocument : bool;
+
+struct BackForwardItemIdentifiers;
 struct FrameInfoData;
 struct FrameTreeNodeData;
 struct JSHandleInfo;
 struct ProvisionalFrameCreationParameters;
 struct WebsitePoliciesData;
-
-enum class WithCertificateInfo : bool { No, Yes };
 
 class WebFrame : public API::ObjectImpl<API::Object::Type::BundleFrame>, public IPC::MessageReceiver, public IPC::MessageSender {
 public:
@@ -138,30 +142,35 @@ public:
     WebPage* page() const;
 
     static WebFrame* webFrame(std::optional<WebCore::FrameIdentifier>);
-    static WebFrame* NODELETE fromCoreFrame(const WebCore::Frame&);
-    WebCore::LocalFrame* NODELETE coreLocalFrame() const;
-    WebCore::RemoteFrame* NODELETE coreRemoteFrame() const;
-    WebCore::Frame* NODELETE coreFrame() const;
+    NODELETE static WebFrame* fromCoreFrame(const WebCore::Frame&);
+    NODELETE WebCore::LocalFrame* coreLocalFrame() const;
+    NODELETE WebCore::RemoteFrame* coreRemoteFrame() const;
+    NODELETE WebCore::Frame* coreFrame() const;
 
     void createProvisionalFrame(ProvisionalFrameCreationParameters&&);
     void commitProvisionalFrame();
     void destroyProvisionalFrame();
-    void loadDidCommitInAnotherProcess(WebCore::ProcessIdentifier hostingProcessID, std::optional<WebCore::LayerHostingContextIdentifier>);
-    WebCore::LocalFrame* provisionalFrame() { return m_provisionalFrame.get(); }
+    void stopLoadingDueToProcessSwap(WebCore::NavigationIdentifier);
+    void updateSandboxFlags(WebCore::SandboxFlags);
+    void didAddHistoryItemToBackForwardItem(WebCore::BackForwardFrameItemIdentifier, WebCore::BackForwardItemIdentifier);
+    DidCacheOutgoingDocument loadDidCommitInAnotherProcess(WebCore::ProcessIdentifier hostingProcessID, std::optional<WebCore::LayerHostingContextIdentifier>, std::optional<BackForwardItemIdentifiers>&& cacheIdentifiers);
+    WebCore::LocalFrame* provisionalFrame() LIFETIME_BOUND { return m_provisionalFrame.get(); }
 
     Awaitable<std::optional<FrameInfoData>> getFrameInfo();
-    FrameInfoData info(WithCertificateInfo = WithCertificateInfo::No) const;
-    FrameTreeNodeData frameTreeData() const;
+    FrameInfoData info() const;
+    std::optional<FrameTreeNodeData> frameTreeData() const;
 
     WebCore::FrameIdentifier frameID() const { return m_frameID; }
 
     enum class ForNavigationAction : bool { No, Yes };
-    // A non-null initiating document marks this as a download attribute check. Such a check outlives the
-    // navigation that started it, so it also carries the load it was made for: the frame's policy document
-    // loader at the time, which a newer navigation can replace before the decision arrives.
-    uint64_t setUpPolicyListener(WebCore::FramePolicyFunction&&, ForNavigationAction, Markable<WebCore::ScriptExecutionContextIdentifier> downloadAttributeInitiatingDocument = { }, SingleThreadWeakPtr<WebCore::DocumentLoader>&& downloadAttributePolicyDocumentLoader = { });
+    // A check that does not navigate this frame outlives whatever the frame does next, so it carries the
+    // document that made it: once the frame has a different document, the check can no longer be honored. A
+    // download attribute check also carries the load it was made for, which a newer navigation can replace.
+    enum class PolicyCheckKind : uint8_t { Navigation, DownloadAttribute, NewWindow };
+    PolicyListenerIdentifier setUpPolicyListener(WebCore::FramePolicyFunction&&, ForNavigationAction, PolicyCheckKind, Markable<WebCore::ScriptExecutionContextIdentifier> initiatingDocument = { }, SingleThreadWeakPtr<WebCore::DocumentLoader>&& downloadAttributePolicyDocumentLoader = { });
     void invalidatePolicyListeners();
-    void didReceivePolicyDecision(uint64_t listenerID, PolicyDecision&&);
+    void didReceivePolicyDecision(PolicyListenerIdentifier, PolicyDecision&&);
+    bool dispatchPendingNavigateEventAfterNavigationPolicy(WebCore::PendingNavigateEventIdentifier);
 
     void didFinishLoadInAnotherProcess();
     void removeFromTree();
@@ -178,14 +187,14 @@ public:
     WebCore::IntSize size() const;
 
     // WKBundleFrame API and SPI functions
-    bool NODELETE isMainFrame() const;
+    NODELETE bool isMainFrame() const;
     bool isRootFrame() const;
     String name() const;
     URL url() const;
     WebCore::CertificateInfo certificateInfo() const;
     String innerText() const;
     bool isFrameSet() const;
-    RefPtr<WebFrame> NODELETE parentFrame() const;
+    NODELETE RefPtr<WebFrame> parentFrame() const;
     Ref<API::Array> childFrames();
     JSGlobalContextRef jsContext();
     JSGlobalContextRef jsContextForWorld(WebCore::DOMWrapperWorld&);
@@ -213,7 +222,7 @@ public:
     RefPtr<InjectedBundleHitTestResult> hitTest(const WebCore::IntPoint, OptionSet<WebCore::HitTestRequest::Type> = defaultHitTestRequestTypes()) const;
 
     bool getDocumentBackgroundColor(double* red, double* green, double* blue, double* alpha);
-    bool NODELETE containsAnyFormElements() const;
+    NODELETE bool containsAnyFormElements() const;
     bool containsAnyFormControls() const;
     void stopLoading();
     void setAccessibleName(const AtomString&);
@@ -243,20 +252,20 @@ public:
 
 #if PLATFORM(COCOA)
     typedef bool (*FrameFilterFunction)(WKBundleFrameRef, WKBundleFrameRef subframe, void* context);
-    RetainPtr<CFDataRef> webArchiveData(FrameFilterFunction, void* context, const Vector<WebCore::MarkupExclusionRule>& exclusionRules = { }, const String& mainResourceFileName = { });
+    RetainPtr<CFDataRef> webArchiveData(FrameFilterFunction, void* context);
 #endif
 
     RefPtr<WebImage> createSelectionSnapshot() const;
 
-#if ENABLE(TWO_PHASE_CLICKS)
+#if ENABLE(TWO_PHASE_CLICKS) || ENABLE(UI_SIDE_COMPOSITING)
     std::optional<TransactionID> firstLayerTreeTransactionIDAfterDidCommitLoad() const { return m_firstLayerTreeTransactionIDAfterDidCommitLoad; }
     void setFirstLayerTreeTransactionIDAfterDidCommitLoad(TransactionID transactionID) { m_firstLayerTreeTransactionIDAfterDidCommitLoad = transactionID; }
 #endif
 
-    WebLocalFrameLoaderClient* NODELETE localFrameLoaderClient() const;
+    NODELETE WebLocalFrameLoaderClient* localFrameLoaderClient() const;
 
-    WebRemoteFrameClient* NODELETE remoteFrameClient() const;
-    WebFrameLoaderClient* NODELETE frameLoaderClient() const;
+    NODELETE WebRemoteFrameClient* remoteFrameClient() const;
+    NODELETE WebFrameLoaderClient* frameLoaderClient() const;
 
 #if ENABLE(APP_BOUND_DOMAINS)
     bool shouldEnableInAppBrowserPrivacyProtections();
@@ -277,7 +286,7 @@ public:
     WebCore::HandleUserInputEventResult handleMouseEvent(const WebMouseEvent&);
     bool handleKeyEvent(const WebKeyboardEvent&);
 
-    bool NODELETE isFocused() const;
+    NODELETE bool isFocused() const;
 
     String frameTextForTesting(bool);
 
@@ -288,7 +297,6 @@ public:
     bool wasRemovedInAnotherProcess() const { return m_wasRemovedInAnotherProcess; }
 
     void didReceiveMessage(IPC::Connection&, IPC::Decoder&);
-    static void sendCancelReply(IPC::Connection&, IPC::Decoder&);
 
     void setAppBadge(const WebCore::SecurityOriginData&, std::optional<uint64_t> badge);
 
@@ -308,6 +316,7 @@ public:
     void requestContainerJSHandleForExtractedText(WebCore::TextExtraction::ExtractedText&&, CompletionHandler<void(std::optional<JSHandleInfo>&&)>&&);
     void requestContainerJSHandleForSearchTexts(Vector<String>&&, std::optional<WebCore::NodeIdentifier>&&, CompletionHandler<void(std::optional<JSHandleInfo>&&)>&&);
     void requestContentFrameIdentifierForNode(WebCore::NodeIdentifier, CompletionHandler<void(std::optional<WebCore::FrameIdentifier>&&)>&&);
+    void findFirstConnectedNode(Vector<WebCore::NodeIdentifier>&&, CompletionHandler<void(std::optional<WebCore::NodeIdentifier>)>&&);
 
     void getSelectorPathsForNode(JSHandleInfo&&, CompletionHandler<void(Vector<HashSet<String>>&&)>&&);
     void getNodeForSelectorPaths(Vector<HashSet<String>>&&, CompletionHandler<void(std::optional<JSHandleInfo>&&)>&&);
@@ -329,6 +338,7 @@ private:
 
     void findFocusableElementDescendingIntoRemoteFrame(WebCore::FocusDirection, const WebCore::FocusEventData&, WebCore::ShouldFocusElement, CompletionHandler<void(WebCore::FoundElementInRemoteFrame)>&&);
     void findFocusableElementContinuingFromFrame(WebCore::FocusDirection, WebCore::FrameIdentifier, const WebCore::FocusEventData&, WebCore::ShouldFocusElement);
+    void scrollRectToVisibleContinuingFromFrame(WebCore::FrameIdentifier, const WebCore::IntRect&, const WebCore::ScrollRectToVisibleOptions&);
 
     CheckedRef<FrameInspectorTarget> ensureInspectorTarget();
 
@@ -340,13 +350,14 @@ private:
 
     struct PolicyCheck {
         ForNavigationAction forNavigationAction { ForNavigationAction::No };
-        Markable<WebCore::ScriptExecutionContextIdentifier> downloadAttributeInitiatingDocument;
+        PolicyCheckKind kind { PolicyCheckKind::Navigation };
+        Markable<WebCore::ScriptExecutionContextIdentifier> initiatingDocument;
         SingleThreadWeakPtr<WebCore::DocumentLoader> downloadAttributePolicyDocumentLoader;
         WebCore::FramePolicyFunction policyFunction;
     };
-    HashMap<uint64_t, PolicyCheck> m_pendingPolicyChecks;
+    HashMap<PolicyListenerIdentifier, PolicyCheck> m_pendingPolicyChecks;
 
-    bool shouldHonorDownloadAttributePolicyCheck(const PolicyCheck&) const;
+    bool initiatingDocumentIsStillCurrent(const PolicyCheck&) const;
     bool newerNavigationOwnsDownloadAttributePolicyCheckLoad(const PolicyCheck&) const;
 
     std::optional<DownloadID> m_policyDownloadID;
@@ -355,7 +366,7 @@ private:
     bool m_wasRemovedInAnotherProcess { false };
     bool m_hasAppliedInitialRemoteFrameRect { false };
 
-#if ENABLE(TWO_PHASE_CLICKS)
+#if ENABLE(TWO_PHASE_CLICKS) || ENABLE(UI_SIDE_COMPOSITING)
     std::optional<TransactionID> m_firstLayerTreeTransactionIDAfterDidCommitLoad;
 #endif
     std::optional<NavigatingToAppBoundDomain> m_isNavigatingToAppBoundDomain;
@@ -363,7 +374,7 @@ private:
     Markable<WebCore::LayerHostingContextIdentifier> m_layerHostingContextIdentifier;
     Markable<WebCore::FrameIdentifier> m_frameIDBeforeProvisionalNavigation;
 
-    std::unique_ptr<FrameInspectorTarget> m_inspectorTarget;
+    const std::unique_ptr<FrameInspectorTarget> m_inspectorTarget;
 };
 
 RefPtr<WebCore::ShareableBitmap> shareableBitmapFromImageData(WebCore::ImageData&);

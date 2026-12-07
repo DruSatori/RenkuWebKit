@@ -38,6 +38,8 @@
 
 #import <pal/cocoa/PassKitSoftLink.h>
 
+SPECIALIZE_OBJC_TYPE_TRAITS(PKPaymentInstallmentItem, PAL::getPKPaymentInstallmentItemClassSingleton())
+
 namespace WebCore {
 
 static String fromDecimalNumber(NSDecimalNumber *number)
@@ -50,7 +52,7 @@ static String fromDecimalNumber(NSDecimalNumber *number)
     return [numberFormatter stringFromNumber:number];
 }
 
-static std::optional<ApplePaySetupFeatureType> NODELETE applePaySetupFeatureType(PKPaymentSetupFeatureType featureType)
+NODELETE static std::optional<ApplePaySetupFeatureType> applePaySetupFeatureType(PKPaymentSetupFeatureType featureType)
 {
     switch (featureType) {
     case PKPaymentSetupFeatureTypeApplePay:
@@ -65,7 +67,7 @@ static std::optional<ApplePaySetupFeatureType> NODELETE applePaySetupFeatureType
     }
 }
 
-static PKPaymentSetupFeatureType NODELETE platformFeatureType(ApplePaySetupFeatureType featureType)
+NODELETE static PKPaymentSetupFeatureType platformFeatureType(ApplePaySetupFeatureType featureType)
 {
     switch (featureType) {
     case ApplePaySetupFeatureType::ApplePay:
@@ -75,7 +77,7 @@ static PKPaymentSetupFeatureType NODELETE platformFeatureType(ApplePaySetupFeatu
     }
 }
 
-static ApplePayInstallmentItemType NODELETE applePayItemType(PKInstallmentItemType itemType)
+NODELETE static ApplePayInstallmentItemType applePayItemType(PKInstallmentItemType itemType)
 {
     switch (itemType) {
     case PKInstallmentItemTypeGeneric:
@@ -91,7 +93,7 @@ static ApplePayInstallmentItemType NODELETE applePayItemType(PKInstallmentItemTy
     }
 }
 
-static PKInstallmentItemType NODELETE platformItemType(ApplePayInstallmentItemType itemType)
+NODELETE static PKInstallmentItemType platformItemType(ApplePayInstallmentItemType itemType)
 {
     switch (itemType) {
     case ApplePayInstallmentItemType::Generic:
@@ -107,7 +109,7 @@ static PKInstallmentItemType NODELETE platformItemType(ApplePayInstallmentItemTy
     }
 }
 
-static ApplePayInstallmentRetailChannel NODELETE applePayRetailChannel(PKInstallmentRetailChannel retailChannel)
+NODELETE static ApplePayInstallmentRetailChannel applePayRetailChannel(PKInstallmentRetailChannel retailChannel)
 {
     switch (retailChannel) {
     case PKInstallmentRetailChannelUnknown:
@@ -121,7 +123,7 @@ static ApplePayInstallmentRetailChannel NODELETE applePayRetailChannel(PKInstall
     }
 }
 
-static PKInstallmentRetailChannel NODELETE platformRetailChannel(ApplePayInstallmentRetailChannel retailChannel)
+NODELETE static PKInstallmentRetailChannel platformRetailChannel(ApplePayInstallmentRetailChannel retailChannel)
 {
     switch (retailChannel) {
     case ApplePayInstallmentRetailChannel::Unknown:
@@ -138,8 +140,7 @@ static PKInstallmentRetailChannel NODELETE platformRetailChannel(ApplePayInstall
 static RetainPtr<id> makeNSArrayElement(const ApplePayInstallmentItem& item)
 {
     ASSERT(PAL::getPKPaymentInstallmentItemClassSingleton());
-    // FIXME: This is a safer cpp false positive.
-    SUPPRESS_UNRETAINED_ARG auto installmentItem = adoptNS([PAL::allocPKPaymentInstallmentItemInstance() init]);
+    RetainPtr installmentItem = adoptNS([PAL::allocPKPaymentInstallmentItemInstance() init]);
     [installmentItem setInstallmentItemType:platformItemType(item.type)];
     [installmentItem setAmount:protect(toDecimalNumber(item.amount)).get()];
     [installmentItem setCurrencyCode:item.currencyCode.createNSString().get()];
@@ -151,11 +152,10 @@ static RetainPtr<id> makeNSArrayElement(const ApplePayInstallmentItem& item)
 
 static std::optional<ApplePayInstallmentItem> makeVectorElement(const ApplePayInstallmentItem*, id arrayElement)
 {
-    // FIXME: This is a static analysis false positive (rdar://160259918).
-    SUPPRESS_UNRETAINED_ARG if (![arrayElement isKindOfClass:PAL::getPKPaymentInstallmentItemClassSingleton()])
+    RetainPtr item = dynamic_objc_cast<PKPaymentInstallmentItem>(arrayElement);
+    if (!item)
         return std::nullopt;
 
-    PKPaymentInstallmentItem *item = arrayElement;
     return ApplePayInstallmentItem {
         applePayItemType([item installmentItemType]),
         fromDecimalNumber(retainPtr([item amount]).get()),
@@ -237,7 +237,7 @@ PaymentInstallmentConfiguration::PaymentInstallmentConfiguration(RetainPtr<PKPay
 {
 }
 
-const std::optional<ApplePayInstallmentConfiguration>& NODELETE PaymentInstallmentConfiguration::applePayInstallmentConfiguration() const
+NODELETE const std::optional<ApplePayInstallmentConfiguration>& PaymentInstallmentConfiguration::applePayInstallmentConfiguration() const
 {
     return m_configuration;
 }

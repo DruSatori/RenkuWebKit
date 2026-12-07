@@ -155,17 +155,32 @@ WI.BoxModelDetailsSectionRow = class BoxModelDetailsSectionRow extends WI.Detail
 
         function createValueElement(type, value, name, propertyName)
         {
-            // Check if the value is a float and whether it should be rounded.
-            let floatValue = parseFloat(value);
-            let shouldRoundValue = !isNaN(floatValue) && (floatValue % 1 !== 0);
+            const maximumValueLength = 8;
 
-            if (isNaN(floatValue))
-                value = figureDash;
+            let floatValue = parseFloat(value);
+            let displayValue = figureDash;
+
+            if (!isNaN(floatValue)) {
+                displayValue = (floatValue % 1 !== 0) ? ("~" + floatValue.maxDecimals(2)) : String(value);
+
+                if (displayValue.length > maximumValueLength) {
+                    let integerValue = "~" + floatValue.maxDecimals(0);
+
+                    if (integerValue.length <= maximumValueLength)
+                        displayValue = integerValue;
+                    else {
+                        let exponentialValue = "~" + floatValue.toExponential(1);
+                        displayValue = exponentialValue.length < integerValue.length ? exponentialValue : integerValue;
+                    }
+                }
+            }
 
             let element = document.createElement(type);
-            element.textContent = shouldRoundValue ? ("~" + Math.round(floatValue * 100) / 100) : value;
-            if (shouldRoundValue)
+            element.textContent = displayValue;
+
+            if (displayValue !== String(value) && displayValue !== figureDash)
                 element.title = value;
+
             element.addEventListener("dblclick", this._startEditing.bind(this, element, name, propertyName, style), false);
             return element;
         }
@@ -463,7 +478,7 @@ WI.BoxModelDetailsSectionRow = class BoxModelDetailsSectionRow extends WI.Detail
         this._refresh();
     }
 
-    _applyUserInput(element, userInput, previousContent, context, commitEditor)
+    async _applyUserInput(element, userInput, previousContent, context, commitEditor)
     {
         if (commitEditor && userInput === previousContent) {
             // Nothing changed, so cancel.
@@ -486,7 +501,7 @@ WI.BoxModelDetailsSectionRow = class BoxModelDetailsSectionRow extends WI.Detail
 
         if (this._getPropertyValue(computedStyle, "box-sizing") === "border-box" && (styleProperty === "width" || styleProperty === "height")) {
             if (!userInput.match(/px$/)) {
-                console.error("For elements with box-sizing: border-box, only absolute content area dimensions can be applied");
+                console.assert(false, userInput);
                 return;
             }
 
@@ -510,20 +525,16 @@ WI.BoxModelDetailsSectionRow = class BoxModelDetailsSectionRow extends WI.Detail
                 setBorderStyleProperty = borderStyleProperty;
         }
 
-        WI.RemoteObject.resolveNode(this._nodeStyles.node).then((object) => {
-            function inspectedPage_node_toggleInlineStyleProperty(styleProperty, userInput, setBorderStyleProperty) {
-                if (setBorderStyleProperty)
-                    this.style.setProperty(setBorderStyleProperty, "solid", "important");
-                this.style.setProperty(styleProperty, userInput, "important");
-            }
+        using object = await WI.RemoteObject.resolveNode(this._nodeStyles.node);
 
-            let didToggle = () => {
-                this._nodeStyles.refresh();
-            };
+        function inspectedPage_node_toggleInlineStyleProperty(styleProperty, userInput, setBorderStyleProperty) {
+            if (setBorderStyleProperty)
+                this.style.setProperty(setBorderStyleProperty, "solid", "important");
+            this.style.setProperty(styleProperty, userInput, "important");
+        }
+        await object.callFunction(inspectedPage_node_toggleInlineStyleProperty, [styleProperty, userInput, setBorderStyleProperty]);
 
-            object.callFunction(inspectedPage_node_toggleInlineStyleProperty, [styleProperty, userInput, setBorderStyleProperty], false, didToggle);
-            object.release();
-        });
+        this._nodeStyles.refresh();
     }
 
     _editingCommitted(element, userInput, previousContent, context)

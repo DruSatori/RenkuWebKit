@@ -28,9 +28,11 @@
 
 #import "TimeBasedEvictionMode.h"
 #import "UnifiedOriginStorageLevel.h"
+#import "WKObject.h"
 #import <WebCore/SecurityOriginData.h>
-#import <WebCore/WebCoreObjCExtras.h>
+#import <wtf/Borrow.h>
 #import <wtf/RetainPtr.h>
+#import <wtf/text/CString.h>
 
 static void checkURLArgument(NSURL *url)
 {
@@ -73,7 +75,7 @@ static void checkURLArgument(NSURL *url)
 
     auto uuid = WTF::UUID::fromNSUUID(identifier);
     if (!uuid || !uuid->isValid())
-        [NSException raise:NSInvalidArgumentException format:@"Identifier (%s) is invalid for data store", String([identifier UUIDString]).utf8().data()];
+        [NSException raise:NSInvalidArgumentException format:@"Identifier (%@) is invalid for data store", identifier.UUIDString];
 
     API::Object::constructInWrapper<WebKit::WebsiteDataStoreConfiguration>(self, *uuid);
 
@@ -95,10 +97,10 @@ static void checkURLArgument(NSURL *url)
     return self;
 }
 
+WK_OBJECT_DEALLOC_ON_MAIN_THREAD(_WKWebsiteDataStoreConfiguration);
+
 - (void)dealloc
 {
-    if (WebCoreObjCScheduleDeallocateOnMainRunLoop(_WKWebsiteDataStoreConfiguration.class, self))
-        return;
     SUPPRESS_UNRETAINED_ARG _configuration->~WebsiteDataStoreConfiguration();
     [super dealloc];
 }
@@ -420,7 +422,7 @@ static void checkURLArgument(NSURL *url)
     protect(_configuration.get())->setGeneralStorageDirectory(url.path);
 }
 
-static _WKUnifiedOriginStorageLevel NODELETE toWKUnifiedOriginStorageLevel(WebKit::UnifiedOriginStorageLevel level)
+NODELETE static _WKUnifiedOriginStorageLevel toWKUnifiedOriginStorageLevel(WebKit::UnifiedOriginStorageLevel level)
 {
     switch (level) {
     case WebKit::UnifiedOriginStorageLevel::None:
@@ -432,7 +434,7 @@ static _WKUnifiedOriginStorageLevel NODELETE toWKUnifiedOriginStorageLevel(WebKi
     }
 }
 
-static WebKit::UnifiedOriginStorageLevel NODELETE toUnifiedOriginStorageLevel(_WKUnifiedOriginStorageLevel wkLevel)
+NODELETE static WebKit::UnifiedOriginStorageLevel toUnifiedOriginStorageLevel(_WKUnifiedOriginStorageLevel wkLevel)
 {
     switch (wkLevel) {
     case _WKUnifiedOriginStorageLevelNone:
@@ -579,15 +581,14 @@ static WebKit::UnifiedOriginStorageLevel NODELETE toUnifiedOriginStorageLevel(_W
 {
     auto& origins = _configuration->mockPushSubscriptionOriginsForTesting();
     RetainPtr result = adoptNS([[NSMutableArray alloc] initWithCapacity:origins.size()]);
-    for (auto& origin : origins)
+    for (auto& origin : borrow(origins))
         [result addObject:origin.toString().createNSString().get()];
     return result.autorelease();
 }
 
 - (void)setMockPushSubscriptionOriginsForTesting:(NSArray<NSString *> *)originStrings
 {
-    Vector<WebCore::SecurityOriginData> origins;
-    origins.reserveInitialCapacity(originStrings.count);
+    Vector<WebCore::SecurityOriginData> origins(ReserveCapacityTag { }, originStrings.count);
     for (NSString *originString in originStrings) {
         auto origin = WebCore::SecurityOriginData::fromURL(URL { String { originString } });
         if (origin.isNull() || origin.isOpaque())
@@ -726,6 +727,23 @@ static WebKit::UnifiedOriginStorageLevel NODELETE toUnifiedOriginStorageLevel(_W
     UNUSED_PARAM(enabled);
 #if ENABLE(DECLARATIVE_WEB_PUSH)
     _configuration->setIsDeclarativeWebPushEnabled(enabled);
+#endif
+}
+
+- (BOOL)isBuiltInNotificationsEnabled
+{
+#if ENABLE(WEB_PUSH_NOTIFICATIONS)
+    return _configuration->isBuiltInNotificationsEnabled();
+#else
+    return NO;
+#endif
+}
+
+- (void)setIsBuiltInNotificationsEnabled:(BOOL)enabled
+{
+    UNUSED_PARAM(enabled);
+#if ENABLE(WEB_PUSH_NOTIFICATIONS)
+    _configuration->setIsBuiltInNotificationsEnabled(enabled);
 #endif
 }
 
@@ -975,6 +993,16 @@ static WebKit::UnifiedOriginStorageLevel NODELETE toUnifiedOriginStorageLevel(_W
 - (void)setQualifiedServerTrustDebugEnabledForTesting:(BOOL)enabled
 {
     _configuration->setQualifiedServerTrustDebugEnabledForTesting(enabled);
+}
+
+- (BOOL)isolatedSiteStoreUserSignalsEnabled
+{
+    return _configuration->isolatedSiteStoreUserSignalsEnabled();
+}
+
+- (void)setIsolatedSiteStoreUserSignalsEnabled:(BOOL)enabled
+{
+    _configuration->setIsolatedSiteStoreUserSignalsEnabled(enabled);
 }
 
 - (NSUUID *)identifier

@@ -31,8 +31,8 @@ namespace WebCore {
 class FloatRect;
 class FloatSize;
 class GraphicsContext;
-class ImageBuffer;
 class IntSize;
+class NativeImage;
 
 struct ControlStyle;
 
@@ -41,17 +41,17 @@ using IntOutsets = RectEdges<int>;
 
 namespace SwitchMacUtilities {
 
-IntSize NODELETE cellSize(NSControlSize);
-FloatSize NODELETE visualCellSize(IntSize, const ControlStyle&);
-IntOutsets NODELETE cellOutsets(NSControlSize);
-IntOutsets NODELETE visualCellOutsets(NSControlSize, bool);
-FloatRect NODELETE rectForBounds(const FloatRect&);
-NSString *NODELETE coreUISizeForControlSize(const NSControlSize);
-float NODELETE easeInOut(float);
-FloatRect NODELETE rectWithTransposedSize(const FloatRect&, bool);
+NODELETE IntSize cellSize(NSControlSize);
+NODELETE FloatSize visualCellSize(IntSize, const ControlStyle&);
+NODELETE IntOutsets cellOutsets(NSControlSize);
+NODELETE IntOutsets visualCellOutsets(NSControlSize, bool);
+NODELETE FloatRect rectForBounds(const FloatRect&);
+NODELETE NSString *coreUISizeForControlSize(const NSControlSize);
+NODELETE float easeInOut(float);
+NODELETE FloatRect rectWithTransposedSize(const FloatRect&, bool);
 FloatRect trackRectForBounds(const FloatRect&, const FloatSize&);
 void rotateContextForVerticalWritingMode(GraphicsContext&, const FloatRect&);
-RefPtr<ImageBuffer> trackMaskImage(GraphicsContext&, FloatSize, float, bool, NSString *);
+RefPtr<NativeImage> trackMaskImage(GraphicsContext&, FloatSize, float, bool, NSString *);
 
 } // namespace SwitchMacUtilities
 

@@ -33,7 +33,7 @@
 #include <wtf/SequesteredMalloc.h>
 #include <wtf/TZoneMalloc.h>
 
-namespace JSC { namespace B3 {
+namespace JSC::B3 {
 
 namespace Air {
 struct Inst;
@@ -119,7 +119,7 @@ private:
     // Constructs and returns the Inst representing the branch that this will use.
     Air::Inst hiddenBranch(const Air::Inst&) const;
 
-    void forEachArg(Air::Inst&, const ScopedLambda<Air::Inst::EachArgCallback>&) final;
+    void forEachArg(Air::Inst&, NOESCAPE const ScopedLambda<Air::Inst::EachArgCallback>&) final;
     bool isValid(Air::Inst&) final;
     bool admitsStack(Air::Inst&, unsigned argIndex) final;
     bool admitsExtendedOffsetAddr(Air::Inst&, unsigned) final;
@@ -138,7 +138,7 @@ private:
     unsigned m_numCheckArgs;
 };
 
-} } // namespace JSC::B3
+} // namespace JSC::B3
 
 namespace WTF {
 

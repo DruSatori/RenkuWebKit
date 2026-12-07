@@ -63,7 +63,7 @@ Ref<MathMLPresentationElement> MathMLPresentationElement::create(const Qualified
     return adoptRef(*new MathMLPresentationElement(tagName, document));
 }
 
-RenderPtr<RenderElement> MathMLPresentationElement::createElementRenderer(Style::ComputedStyle&& style, const RenderTreePosition& insertionPosition)
+RenderPtr<RenderElement> MathMLPresentationElement::createElementRenderer(UniqueRef<Style::ComputedStyle>&& style, const RenderTreePosition& insertionPosition)
 {
     if (hasTagName(mtableTag))
         return createRenderer<RenderMathMLTable>(*this, WTF::move(style));
@@ -248,8 +248,8 @@ void MathMLPresentationElement::attributeChanged(const QualifiedName& name, cons
 {
     if (name == mathvariantAttr && acceptsLegacyMathVariantAttribute()) {
         m_mathVariant = std::nullopt;
-        if (renderer())
-            MathMLStyle::resolveMathMLStyleTree(renderer());
+        if (CheckedPtr renderer = this->renderer())
+            MathMLStyle::resolveMathMLStyleTree(renderer);
     }
 
     MathMLElement::attributeChanged(name, oldValue, newValue, attributeModificationReason);

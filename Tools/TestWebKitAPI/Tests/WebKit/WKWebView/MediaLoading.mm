@@ -27,8 +27,15 @@
 
 #import "Helpers/cocoa/HTTPServer.h"
 #import "Helpers/PlatformUtilities.h"
+#import "Helpers/cocoa/TestNavigationDelegate.h"
 #import "Helpers/cocoa/TestUIDelegate.h"
 #import "Helpers/cocoa/TestWKWebView.h"
+#import "TestURLSchemeHandler.h"
+#import <WebKit/WKPreferencesRefPrivate.h>
+#import <WebKit/WKRetainPtr.h>
+#import <WebKit/WKString.h>
+#import <WebKit/WKURLSchemeTask.h>
+#import <WebKit/WKWebpagePreferencesPrivate.h>
 #import <wtf/cocoa/VectorCocoa.h>
 #import <wtf/text/MakeString.h>
 
@@ -59,7 +66,7 @@ TEST(MediaLoading, UserAgentStringCRABS)
     HTTPServer server([&](Connection connection) mutable {
         connection.receiveHTTPRequest([&] (auto&& request) {
             auto userAgent = parseUserAgent(request);
-            EXPECT_STREQ("User-Agent: TestWebKitAPI", userAgent.utf8().data());
+            EXPECT_EQ("User-Agent: TestWebKitAPI"_s, userAgent);
 
             receivedMediaRequest = true;
         });
@@ -83,7 +90,7 @@ TEST(MediaLoading, UserAgentStringHLS)
     HTTPServer mediaServer([&](Connection connection) mutable {
         connection.receiveHTTPRequest([connection, &receivedMediaRequest] (Vector<char>&& request) {
             auto userAgent = parseUserAgent(request);
-            EXPECT_STREQ("User-Agent: TestWebKitAPI", userAgent.utf8().data());
+            EXPECT_EQ("User-Agent: TestWebKitAPI"_s, userAgent);
             receivedMediaRequest = true;
         });
     });
@@ -92,7 +99,7 @@ TEST(MediaLoading, UserAgentStringHLS)
     HTTPServer manifestServer([&](Connection connection) mutable {
         connection.receiveHTTPRequest([connection, mediaServerPort, &receivedManifestRequest] (Vector<char>&& request) {
             auto userAgent = parseUserAgent(request);
-            EXPECT_STREQ("User-Agent: TestWebKitAPI", userAgent.utf8().data());
+            EXPECT_EQ("User-Agent: TestWebKitAPI"_s, userAgent);
 
             auto payload = makeString(
                 "#EXTM3U\n"
@@ -237,6 +244,346 @@ TEST(MediaLoading, LockdownModeHLS)
     RetainPtr webView = adoptNS([[TestWKWebView alloc] initWithFrame:NSMakeRect(0, 0, 300, 300) configuration:configuration.get() addToWindow:YES]);
     [webView loadRequest:server.request()];
     EXPECT_WK_STREQ([webView _test_waitForAlert], "playing");
+}
+
+TEST(MediaLoading, UnansweredCustomSchemeRequestTimesOut)
+{
+    RetainPtr handler = adoptNS([[TestURLSchemeHandler alloc] init]);
+    RetainPtr configuration = adoptNS([[WKWebViewConfiguration alloc] init]);
+    [configuration setURLSchemeHandler:handler.get() forURLScheme:@"unanswered"];
+    [configuration setMediaTypesRequiringUserActionForPlayback:WKAudiovisualMediaTypeNone];
+
+    auto preferences = (__bridge WKPreferencesRef)[configuration preferences];
+    WKPreferencesSetUInt32ValueForKeyForTesting(preferences, 500, adoptWK(WKStringCreateWithUTF8CString("MediaResourceLoadTimeoutForTesting")).get());
+
+    __block RetainPtr<id<WKURLSchemeTask>> unansweredTask;
+    __block bool receivedMediaRequest = false;
+
+    [handler setStartURLSchemeTaskHandler:^(WKWebView *, id<WKURLSchemeTask> task) {
+        if ([task.request.URL.path isEqualToString:@"/main.html"]) {
+            NSString *html = @"<video autoplay muted "
+                "onerror=\"window.webkit.messageHandlers.testHandler.postMessage('error')\" "
+                "src='/video.mp4'></video>";
+            RetainPtr response = adoptNS([[NSURLResponse alloc] initWithURL:task.request.URL MIMEType:@"text/html" expectedContentLength:html.length textEncodingName:nil]);
+            [task didReceiveResponse:response.get()];
+            [task didReceiveData:[html dataUsingEncoding:NSUTF8StringEncoding]];
+            [task didFinish];
+            return;
+        }
+
+        // Deliberately never respond to the media request.
+        unansweredTask = task;
+        receivedMediaRequest = true;
+    }];
+
+    RetainPtr webView = adoptNS([[TestWKWebView alloc] initWithFrame:NSMakeRect(0, 0, 300, 300) configuration:configuration.get() addToWindow:YES]);
+
+    __block bool receivedErrorEvent = false;
+    [webView performAfterReceivingMessage:@"error" action:^{
+        receivedErrorEvent = true;
+    }];
+
+    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"unanswered:///main.html"]]];
+
+    Util::run(&receivedErrorEvent);
+    EXPECT_TRUE(receivedMediaRequest);
+    EXPECT_TRUE(!!unansweredTask);
+
+    webView.get().UIDelegate = nil;
+}
+
+static constexpr auto autoplayWithSoundGestureHTML =
+    "<video id='video' src='/video-with-audio.mp4' muted playsinline style='width:300px; height:200px'></video>"
+    "<script>"
+    "let video = document.getElementById('video');"
+    "function unmuteAndPlayWithUserGesture()"
+    "{"
+        "video.muted = false;"
+        "video.play();"
+    "}"
+    "function muteWithUserGesture()"
+    "{"
+        "video.muted = true;"
+    "}"
+    "function muteAfterZeroingVolumeWithUserGesture()"
+    "{"
+        "video.volume = 0;"
+        "video.muted = true;"
+    "}"
+    "function pauseWithUserGesture()"
+    "{"
+        "video.pause();"
+    "}"
+    "function playWithUserGesture()"
+    "{"
+        "video.play();"
+    "}"
+    "function isPlayingWithSound()"
+    "{"
+        "return !video.paused && !video.muted && !!video.volume;"
+    "}"
+    "addEventListener('load', async () => {"
+        "if (video.readyState < HTMLMediaElement.HAVE_METADATA) {"
+            "await new Promise((resolve, reject) => {"
+                "video.addEventListener('loadedmetadata', resolve, { once: true });"
+                "video.addEventListener('error', reject, { once: true });"
+            "}).catch(() => { });"
+        "}"
+        "alert(video.readyState < HTMLMediaElement.HAVE_METADATA ? 'no metadata' : 'ready');"
+    "});"
+    "</script>"_s;
+
+static constexpr auto autoplayWithSoundTargetHTML =
+    "<video id='video' src='/video-with-audio.mp4' playsinline style='width:300px; height:200px'></video>"
+    "<script>"
+    "let video = document.getElementById('video');"
+    "addEventListener('load', async () => {"
+        "if (video.readyState < HTMLMediaElement.HAVE_METADATA) {"
+            "await new Promise((resolve, reject) => {"
+                "video.addEventListener('loadedmetadata', resolve, { once: true });"
+                "video.addEventListener('error', reject, { once: true });"
+            "}).catch(() => { });"
+        "}"
+        "if (video.readyState < HTMLMediaElement.HAVE_METADATA) {"
+            "alert('no metadata');"
+            "return;"
+        "}"
+        "video.play().then(() => alert('played'), error => alert(error.name));"
+    "});"
+    "</script>"_s;
+
+static constexpr auto autoplayWithSoundIframeHostHTML =
+    "<iframe src='https://ads.example.com/second' style='width:300px; height:200px'></iframe>"_s;
+
+static constexpr auto autoplayWithSoundGestureIframeHostHTML =
+    "<iframe src='https://ads.example.com/first' style='width:300px; height:200px'></iframe>"_s;
+
+static HTTPServer autoplayWithSoundTestServer()
+{
+    RetainPtr videoData = [NSData dataWithContentsOfURL:[NSBundle.test_resourcesBundle URLForResource:@"video-with-audio" withExtension:@"mp4"]];
+    return HTTPServer({
+        { "/first"_s, { { { "Content-Type"_s, "text/html"_s } }, autoplayWithSoundGestureHTML } },
+        { "/second"_s, { { { "Content-Type"_s, "text/html"_s } }, autoplayWithSoundTargetHTML } },
+        { "/iframe-host"_s, { { { "Content-Type"_s, "text/html"_s } }, autoplayWithSoundIframeHostHTML } },
+        { "/gesture-iframe-host"_s, { { { "Content-Type"_s, "text/html"_s } }, autoplayWithSoundGestureIframeHostHTML } },
+        { "/video-with-audio.mp4"_s, { { { "Content-Type"_s, "video/mp4"_s } }, videoData.get() } },
+    }, HTTPServer::Protocol::HttpsProxy);
+}
+
+class AutoplayWithSoundTester {
+public:
+    enum class AutoplayPolicy : bool { Default, Deny };
+
+    explicit AutoplayWithSoundTester(AutoplayPolicy autoplayPolicy = AutoplayPolicy::Default)
+        : m_server(autoplayWithSoundTestServer())
+    {
+        RetainPtr configuration = m_server.httpsProxyConfiguration();
+        [configuration setMediaTypesRequiringUserActionForPlayback:WKAudiovisualMediaTypeAudio];
+#if PLATFORM(IOS_FAMILY)
+        // Without this, requiresFullscreenForVideoPlayback() denies before the quirk is consulted.
+        [configuration setAllowsInlineMediaPlayback:YES];
+#endif
+
+        m_navigationDelegate = adoptNS([TestNavigationDelegate new]);
+        [m_navigationDelegate allowAnyTLSCertificate];
+
+        if (autoplayPolicy == AutoplayPolicy::Deny) {
+            m_navigationDelegate.get().decidePolicyForNavigationActionWithPreferences = ^(WKNavigationAction *, WKWebpagePreferences *preferences, void (^decisionHandler)(WKNavigationActionPolicy, WKWebpagePreferences *)) {
+                preferences._autoplayPolicy = _WKWebsiteAutoplayPolicyDeny;
+                decisionHandler(WKNavigationActionPolicyAllow, preferences);
+            };
+        }
+
+        m_uiDelegate = adoptNS([TestUIDelegate new]);
+        m_uiDelegate.get().runJavaScriptAlertPanelWithMessage = ^(WKWebView *, NSString *message, WKFrameInfo *, void (^completionHandler)(void)) {
+            m_alertMessage = message;
+            m_receivedAlert = true;
+            completionHandler();
+        };
+
+        m_webView = adoptNS([[TestWKWebView alloc] initWithFrame:NSMakeRect(0, 0, 300, 300) configuration:configuration.get() addToWindow:YES]);
+        [m_webView setNavigationDelegate:m_navigationDelegate.get()];
+        [m_webView setUIDelegate:m_uiDelegate.get()];
+
+#if PLATFORM(IOS_FAMILY)
+        if (autoplayPolicy == AutoplayPolicy::Deny) {
+            // Deny makes Document::requiresUserGestureForVideoPlayback() true, which on iOS also
+            // adds RequireUserGestureForLoad, so neither video would ever load the metadata this
+            // test needs. WKWebView sets this preference while initializing, so clear it after.
+            auto preferences = (__bridge WKPreferencesRef)[configuration preferences];
+            WKPreferencesSetBoolValueForKeyForTesting(preferences, false, adoptWK(WKStringCreateWithUTF8CString("RequiresUserGestureToLoadVideo")).get());
+        }
+#endif
+    }
+
+    TestWKWebView *webView() const { return m_webView.get(); }
+
+    NSString *waitForAlert()
+    {
+        Util::run(&m_receivedAlert);
+        m_receivedAlert = false;
+        return m_alertMessage.autorelease();
+    }
+
+    void loadGesturePage()
+    {
+        [m_webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://www.cbssports.com/first"]]];
+        EXPECT_WK_STREQ("ready", waitForAlert());
+
+        // Audible playback is denied outright from a hidden page, before the quirk is consulted.
+        EXPECT_WK_STREQ("visible", [m_webView objectByEvaluatingJavaScript:@"document.visibilityState"]);
+    }
+
+    void loadGesturePageInCrossOriginFrame()
+    {
+        [m_webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://www.cbssports.com/gesture-iframe-host"]]];
+        EXPECT_WK_STREQ("ready", waitForAlert());
+    }
+
+    void waitUntilPlayingWithSound()
+    {
+        EXPECT_TRUE(Util::waitFor([&] {
+            return [[m_webView objectByEvaluatingJavaScript:@"isPlayingWithSound()"] boolValue];
+        }));
+    }
+
+private:
+    HTTPServer m_server;
+    RetainPtr<TestWKWebView> m_webView;
+    RetainPtr<TestNavigationDelegate> m_navigationDelegate;
+    RetainPtr<TestUIDelegate> m_uiDelegate;
+    RetainPtr<NSString> m_alertMessage;
+    bool m_receivedAlert { false };
+};
+
+TEST(MediaLoading, QuirkCarriesAutoplayWithSoundForwardAcrossNavigation)
+{
+    AutoplayWithSoundTester tester;
+    tester.loadGesturePage();
+
+    [tester.webView() objectByEvaluatingJavaScriptWithUserGesture:@"unmuteAndPlayWithUserGesture()"];
+    [tester.webView() evaluateJavaScript:@"location.href = '/second'" completionHandler:nil];
+
+    EXPECT_WK_STREQ("played", tester.waitForAlert());
+}
+
+TEST(MediaLoading, QuirkDoesNotCarryAutoplayWithSoundForwardIntoACrossOriginFrame)
+{
+    AutoplayWithSoundTester tester;
+    tester.loadGesturePage();
+
+    [tester.webView() objectByEvaluatingJavaScriptWithUserGesture:@"unmuteAndPlayWithUserGesture()"];
+
+    [tester.webView() evaluateJavaScript:@"location.href = '/iframe-host'" completionHandler:nil];
+
+    EXPECT_WK_STREQ("NotAllowedError", tester.waitForAlert());
+}
+
+TEST(MediaLoading, QuirkDoesNotArmAutoplayWithSoundFromACrossOriginFrame)
+{
+    AutoplayWithSoundTester tester;
+    tester.loadGesturePageInCrossOriginFrame();
+
+    RetainPtr childFrame = [tester.webView() firstChildFrame];
+    ASSERT_TRUE(!!childFrame);
+    [tester.webView() objectByEvaluatingJavaScriptWithUserGesture:@"unmuteAndPlayWithUserGesture()" inFrame:childFrame.get()];
+
+    [tester.webView() evaluateJavaScript:@"location.href = '/second'" completionHandler:nil];
+
+    EXPECT_WK_STREQ("NotAllowedError", tester.waitForAlert());
+}
+
+TEST(MediaLoading, QuirkDoesNotCarryAutoplayWithSoundForwardAcrossOrigins)
+{
+    AutoplayWithSoundTester tester;
+    tester.loadGesturePage();
+
+    [tester.webView() objectByEvaluatingJavaScriptWithUserGesture:@"unmuteAndPlayWithUserGesture()"];
+
+    // Both hosts match the quirk, so only the origin check can deny this.
+    [tester.webView() evaluateJavaScript:@"location.href = 'https://video.cbssports.com/second'" completionHandler:nil];
+
+    EXPECT_WK_STREQ("NotAllowedError", tester.waitForAlert());
+}
+
+TEST(MediaLoading, QuirkDoesNotCarryAutoplayWithSoundForwardAcrossReload)
+{
+    AutoplayWithSoundTester tester;
+    tester.loadGesturePage();
+
+    [tester.webView() objectByEvaluatingJavaScriptWithUserGesture:@"unmuteAndPlayWithUserGesture()"];
+    [tester.webView() evaluateJavaScript:@"location.href = '/second'" completionHandler:nil];
+    EXPECT_WK_STREQ("played", tester.waitForAlert());
+
+    [tester.webView() reload];
+    EXPECT_WK_STREQ("NotAllowedError", tester.waitForAlert());
+}
+
+TEST(MediaLoading, QuirkDoesNotCarryAutoplayWithSoundForwardAfterUserMutes)
+{
+    AutoplayWithSoundTester tester;
+    tester.loadGesturePage();
+
+    [tester.webView() objectByEvaluatingJavaScriptWithUserGesture:@"unmuteAndPlayWithUserGesture()"];
+
+    tester.waitUntilPlayingWithSound();
+    [tester.webView() objectByEvaluatingJavaScriptWithUserGesture:@"muteWithUserGesture()"];
+
+    [tester.webView() evaluateJavaScript:@"location.href = '/second'" completionHandler:nil];
+    EXPECT_WK_STREQ("NotAllowedError", tester.waitForAlert());
+}
+
+TEST(MediaLoading, QuirkDoesNotCarryAutoplayWithSoundForwardAfterUserMutesWhilePaused)
+{
+    AutoplayWithSoundTester tester;
+    tester.loadGesturePage();
+
+    [tester.webView() objectByEvaluatingJavaScriptWithUserGesture:@"unmuteAndPlayWithUserGesture()"];
+
+    tester.waitUntilPlayingWithSound();
+    [tester.webView() objectByEvaluatingJavaScriptWithUserGesture:@"pauseWithUserGesture()"];
+    [tester.webView() objectByEvaluatingJavaScriptWithUserGesture:@"muteWithUserGesture()"];
+
+    [tester.webView() evaluateJavaScript:@"location.href = '/second'" completionHandler:nil];
+    EXPECT_WK_STREQ("NotAllowedError", tester.waitForAlert());
+}
+
+TEST(MediaLoading, QuirkDoesNotCarryAutoplayWithSoundForwardAfterUserMutesAZeroVolumeElement)
+{
+    AutoplayWithSoundTester tester;
+    tester.loadGesturePage();
+
+    [tester.webView() objectByEvaluatingJavaScriptWithUserGesture:@"unmuteAndPlayWithUserGesture()"];
+
+    tester.waitUntilPlayingWithSound();
+    [tester.webView() objectByEvaluatingJavaScriptWithUserGesture:@"muteAfterZeroingVolumeWithUserGesture()"];
+
+    [tester.webView() evaluateJavaScript:@"location.href = '/second'" completionHandler:nil];
+    EXPECT_WK_STREQ("NotAllowedError", tester.waitForAlert());
+}
+
+TEST(MediaLoading, QuirkDoesNotCarryAutoplayWithSoundForwardAfterAPlayGestureAlone)
+{
+    AutoplayWithSoundTester tester;
+    tester.loadGesturePage();
+
+    [tester.webView() objectByEvaluatingJavaScript:@"video.muted = false"];
+    [tester.webView() objectByEvaluatingJavaScriptWithUserGesture:@"playWithUserGesture()"];
+    tester.waitUntilPlayingWithSound();
+
+    [tester.webView() evaluateJavaScript:@"location.href = '/second'" completionHandler:nil];
+    EXPECT_WK_STREQ("NotAllowedError", tester.waitForAlert());
+}
+
+TEST(MediaLoading, QuirkDoesNotOverrideAnExplicitDenyAutoplayPolicy)
+{
+    AutoplayWithSoundTester tester { AutoplayWithSoundTester::AutoplayPolicy::Deny };
+    tester.loadGesturePage();
+
+    [tester.webView() objectByEvaluatingJavaScriptWithUserGesture:@"unmuteAndPlayWithUserGesture()"];
+    [tester.webView() evaluateJavaScript:@"location.href = '/second'" completionHandler:nil];
+
+    EXPECT_WK_STREQ("NotAllowedError", tester.waitForAlert());
 }
 
 } // namespace TestWebKitAPI

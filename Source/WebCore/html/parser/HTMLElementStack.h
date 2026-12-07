@@ -54,15 +54,15 @@ public:
         ElementRecord(HTMLStackItem&&, std::unique_ptr<ElementRecord>);
         ~ElementRecord();
 
-        Element& element() const { return m_item.element(); }
-        ContainerNode& node() const { return m_item.node(); }
+        Element& element() const LIFETIME_BOUND { return m_item.element(); }
+        ContainerNode& node() const LIFETIME_BOUND { return m_item.node(); }
         ElementName elementName() const { return m_item.elementName(); }
         HTMLStackItem& stackItem() LIFETIME_BOUND { return m_item; }
         const HTMLStackItem& stackItem() const LIFETIME_BOUND { return m_item; }
 
         void replaceElement(HTMLStackItem&&);
 
-        bool NODELETE isAbove(ElementRecord&) const;
+        NODELETE bool isAbove(ElementRecord&) const;
 
         ElementRecord* next() const LIFETIME_BOUND { return m_next.get(); }
 
@@ -80,16 +80,15 @@ public:
 
     // Inlining this function is a (small) performance win on the parsing
     // benchmark.
-    Element& top() const { return m_top->element(); }
-    ContainerNode& topNode() const { return m_top->node(); }
+    Element& top() const LIFETIME_BOUND { return m_top->element(); }
+    ContainerNode& topNode() const LIFETIME_BOUND { return m_top->node(); }
     ElementName topElementName() const { return m_top->elementName(); }
     HTMLStackItem& topStackItem() const LIFETIME_BOUND { return m_top->stackItem(); }
 
-    HTMLStackItem* NODELETE oneBelowTop() const LIFETIME_BOUND;
-    ElementRecord& NODELETE topRecord() const LIFETIME_BOUND;
-    ElementRecord* NODELETE find(Element&) const LIFETIME_BOUND;
-    ElementRecord* NODELETE furthestBlockForFormattingElement(Element&) const LIFETIME_BOUND;
-    ElementRecord* NODELETE topmost(ElementName) const LIFETIME_BOUND;
+    NODELETE ElementRecord& topRecord() const LIFETIME_BOUND;
+    NODELETE ElementRecord* find(Element&) const LIFETIME_BOUND;
+    NODELETE ElementRecord* furthestBlockForFormattingElement(Element&) const LIFETIME_BOUND;
+    NODELETE ElementRecord* topmost(ElementName) const LIFETIME_BOUND;
 
     bool containsTemplateElement() const { return m_templateElementCount; }
 
@@ -115,32 +114,31 @@ public:
     void popHTMLBodyElement();
     void popAll();
 
-    static bool NODELETE isMathMLTextIntegrationPoint(HTMLStackItem&);
+    NODELETE static bool isMathMLTextIntegrationPoint(HTMLStackItem&);
     static bool isHTMLIntegrationPoint(HTMLStackItem&);
 
     void remove(Element&);
     void removeHTMLHeadElement(Element&);
 
-    bool NODELETE contains(Element&) const;
+    NODELETE bool contains(Element&) const;
 
-    bool NODELETE inScope(Element&) const;
-    bool NODELETE inScope(ElementName) const;
-    bool NODELETE inListItemScope(ElementName) const;
-    bool NODELETE inTableScope(ElementName) const;
-    bool NODELETE hasAnyInTableScope(std::initializer_list<ElementName> targetElements) const;
-    bool NODELETE inButtonScope(ElementName) const;
-    bool NODELETE inSelectScope(ElementName) const;
+    NODELETE bool inScope(Element&) const;
+    NODELETE bool inScope(ElementName) const;
+    NODELETE bool inListItemScope(ElementName) const;
+    NODELETE bool inTableScope(ElementName) const;
+    NODELETE bool hasAnyInTableScope(std::initializer_list<ElementName> targetElements) const;
+    NODELETE bool inButtonScope(ElementName) const;
 
-    bool NODELETE hasNumberedHeaderElementInScope() const;
+    NODELETE bool hasNumberedHeaderElementInScope() const;
 
-    bool NODELETE hasOnlyOneElement() const;
-    bool NODELETE secondElementIsHTMLBodyElement() const;
-    bool NODELETE hasTemplateInHTMLScope() const;
-    Element& NODELETE htmlElement() const;
-    Element& NODELETE headElement() const;
-    Element& NODELETE bodyElement() const;
+    NODELETE bool hasOnlyOneElement() const;
+    NODELETE bool secondElementIsHTMLBodyElement() const;
+    NODELETE bool hasTemplateInHTMLScope() const;
+    NODELETE Element& htmlElement() const;
+    NODELETE Element& headElement() const;
+    NODELETE Element& bodyElement() const;
 
-    ContainerNode& NODELETE rootNode() const;
+    NODELETE ContainerNode& rootNode() const;
 
 #if ENABLE(TREE_DEBUGGING)
     void show();

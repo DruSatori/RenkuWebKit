@@ -52,7 +52,7 @@ public:
 private:
     explicit WakeLock(Document*);
 
-    Document* NODELETE document();
+    NODELETE Document* document();
 
     bool m_wasPreviouslyAuthorizedDueToTransientActivation { false };
 };

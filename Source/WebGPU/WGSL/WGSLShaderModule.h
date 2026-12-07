@@ -36,12 +36,18 @@
 #include "WGSL.h"
 #include "WGSLEnums.h"
 
+#include <wtf/Borrow.h>
 #include <wtf/HashSet.h>
 #include <wtf/OptionSet.h>
 #include <wtf/text/StringHash.h>
 #include <wtf/text/WTFString.h>
 
 namespace WGSL {
+
+namespace AST {
+class CallExpression;
+class IndexAccessExpression;
+}
 
 class ShaderModule : public AST::DiagnosticContainer {
     WTF_MAKE_TZONE_ALLOCATED(ShaderModule);
@@ -54,7 +60,6 @@ public:
         : m_source(source)
         , m_configuration(configuration)
     {
-        initializeOverloads();
     }
 
     const String& source() const LIFETIME_BOUND { return m_source; }
@@ -65,6 +70,7 @@ public:
     TypeStore& types() LIFETIME_BOUND { return m_types; }
     AST::Builder& astBuilder() LIFETIME_BOUND { return m_astBuilder; }
 
+    CallGraph& callGraph() { return *m_callGraph; }
     const CallGraph& callGraph() const { return *m_callGraph; }
     void setCallGraph(CallGraph&& callGraph)
     {
@@ -161,10 +167,121 @@ public:
     bool usesZeroWorkgroupVar() const { return m_usesZeroWorkgroupVar; }
     void setUsesZeroWorkgroupVar() { m_usesZeroWorkgroupVar = true; }
 
+    bool usesBufferView() const { return m_usesBufferView; }
+    void setUsesBufferView() { m_usesBufferView = true; }
+
+    bool usesSubSatU32() const { return m_usesSubSatU32; }
+    void setUsesSubSatU32() { m_usesSubSatU32 = true; }
+
+    struct BufferViewBoundsBinding {
+        const AST::CallExpression* bufferViewCall { nullptr };
+        AST::Expression* boundsExpr { nullptr };
+        unsigned argumentIndex { 0 };
+    };
+
+    void clearBufferViewBindings()
+    {
+        m_boundBufferViewsForIndexAccess.clear();
+        m_boundBufferViewsForCall.clear();
+        m_bufferViewBoundsSizeExprs.clear();
+    }
+
+    void setBoundBufferViewForIndexAccess(const AST::IndexAccessExpression* access, BufferViewBoundsBinding&& binding)
+    {
+        m_boundBufferViewsForIndexAccess.set(access, WTF::move(binding));
+    }
+    const BufferViewBoundsBinding* boundBufferViewForIndexAccess(const AST::IndexAccessExpression* access) const
+    {
+        auto it = m_boundBufferViewsForIndexAccess.find(access);
+        return it == m_boundBufferViewsForIndexAccess.end() ? nullptr : &it->value;
+    }
+
+    void addBoundBufferViewForCall(const AST::CallExpression* call, BufferViewBoundsBinding&& binding)
+    {
+        m_boundBufferViewsForCall.add(call, Vector<BufferViewBoundsBinding> { }).iterator->value.append(WTF::move(binding));
+    }
+    const Vector<BufferViewBoundsBinding>* boundBufferViewsForCall(const AST::CallExpression* call) const
+    {
+        auto it = m_boundBufferViewsForCall.find(call);
+        return it == m_boundBufferViewsForCall.end() ? nullptr : &it->value;
+    }
+
+    void setBufferViewBoundsSizeExpr(const AST::Expression* sizeExpr, const AST::CallExpression* bufferViewCall)
+    {
+        m_bufferViewBoundsSizeExprs.set(sizeExpr, bufferViewCall);
+    }
+    const AST::CallExpression* bufferViewForBoundsSizeExpr(const AST::Expression* sizeExpr) const
+    {
+        return m_bufferViewBoundsSizeExprs.get(sizeExpr);
+    }
+
+    struct BufferViewCheck {
+        uint64_t minBytes { 0 };
+        unsigned requiredAlign { 1 };
+        unsigned arrayOffset { 0 };
+        uint64_t arrayStride { 0 };
+        bool isArrayView { false };
+        AST::Expression* offsetExpr { nullptr };
+        AST::Expression* sizeExpr { nullptr };
+        SourceSpan span { SourceSpan::empty() };
+    };
+
+    static std::optional<Error> validateBufferViewBounds(const BufferViewCheck&, std::optional<uint64_t> bufferSize, std::optional<int64_t> rawOffset, std::optional<int64_t> rawSize);
+
+    struct ParamBufferViewCheck {
+        unsigned parameterIndex { 0 };
+        BufferViewCheck check;
+    };
+
+    struct ResolvedBufferViewCheck {
+        std::optional<unsigned> fixedBufferSize;
+        AST::Expression* overrideBufferSizeExpr { nullptr };
+        BufferViewCheck check;
+    };
+
+    void addParamBufferViewCheck(const AST::Function* fn, const ParamBufferViewCheck& check)
+    {
+        m_paramBufferViewChecks.add(fn, Vector<ParamBufferViewCheck> { }).iterator->value.append(check);
+    }
+    const Vector<ParamBufferViewCheck>* paramBufferViewChecks(const AST::Function* fn) const
+    {
+        auto it = m_paramBufferViewChecks.find(fn);
+        return it == m_paramBufferViewChecks.end() ? nullptr : &it->value;
+    }
+
+    void addResolvedBufferViewCheck(const AST::Function* fn, const ResolvedBufferViewCheck& check)
+    {
+        m_resolvedBufferViewChecks.add(fn, Vector<ResolvedBufferViewCheck> { }).iterator->value.append(check);
+    }
+    const Vector<ResolvedBufferViewCheck>* resolvedBufferViewChecks(const AST::Function* fn) const
+    {
+        auto it = m_resolvedBufferViewChecks.find(fn);
+        return it == m_resolvedBufferViewChecks.end() ? nullptr : &it->value;
+    }
+
+    void addUnsizedBufferMinSize(const AST::Function* fn, const AST::Variable* globalVar, uint64_t minBytes)
+    {
+        auto& map = m_unsizedBufferMinSizes.add(fn, HashMap<const AST::Variable*, uint64_t> { }).iterator->value;
+        auto it = map.find(globalVar);
+        if (it == map.end())
+            map.add(globalVar, minBytes);
+        else
+            it->value = std::max(it->value, minBytes);
+    }
+    const HashMap<const AST::Variable*, uint64_t>* unsizedBufferMinSizes(const AST::Function* fn) const
+    {
+        auto it = m_unsizedBufferMinSizes.find(fn);
+        return it == m_unsizedBufferMinSizes.end() ? nullptr : &it->value;
+    }
+
     template<typename T>
     std::enable_if_t<std::is_base_of_v<AST::Node, T>, void> replace(T* current, T&& replacement)
     {
         RELEASE_ASSERT(current->kind() == replacement.kind());
+        if (!m_activeCompilationScopes) {
+            *current = WTF::move(replacement);
+            return;
+        }
         std::swap(*current, replacement);
         m_replacements.append([current, replacement = std::forward<T>(replacement)]() mutable {
             std::exchange(*current, WTF::move(replacement));
@@ -174,6 +291,10 @@ public:
     template<typename T>
     std::enable_if_t<std::is_fundamental_v<T> || std::is_enum_v<T>, void> replace(T* current, T&& replacement)
     {
+        if (!m_activeCompilationScopes) {
+            *current = WTF::move(replacement);
+            return;
+        }
         std::swap(*current, replacement);
         m_replacements.append([current, replacement = WTF::move(replacement)]() mutable {
             std::exchange(*current, WTF::move(replacement));
@@ -183,10 +304,13 @@ public:
     template<typename CurrentType, typename ReplacementType>
     std::enable_if_t<sizeof(CurrentType) < sizeof(ReplacementType) || std::is_same_v<ReplacementType, AST::Expression>, void> replace(CurrentType& current, ReplacementType& replacement)
     {
-        m_replacements.append([&current, currentCopy = current]() mutable {
-            std::bit_cast<AST::IdentityExpression*>(&current)->~IdentityExpression();
-            new (std::bit_cast<void*>(&current)) CurrentType(WTF::move(currentCopy));
-        });
+        static_assert(sizeof(AST::IdentityExpression) <= sizeof(CurrentType));
+        if (m_activeCompilationScopes) {
+            m_replacements.append([&current, currentCopy = current] mutable {
+                std::bit_cast<AST::IdentityExpression*>(&current)->~IdentityExpression();
+                new (std::bit_cast<void*>(&current)) CurrentType(WTF::move(currentCopy));
+            });
+        }
 
         current.~CurrentType();
         new (std::bit_cast<void*>(&current)) AST::IdentityExpression(replacement.span(), replacement);
@@ -195,10 +319,12 @@ public:
     template<typename CurrentType, typename ReplacementType>
     std::enable_if_t<sizeof(CurrentType) >= sizeof(ReplacementType) && !std::is_same_v<ReplacementType, AST::Expression>, void> replace(CurrentType& current, ReplacementType& replacement)
     {
-        m_replacements.append([&current, currentCopy = current]() mutable {
-            std::bit_cast<ReplacementType*>(&current)->~ReplacementType();
-            new (std::bit_cast<void*>(&current)) CurrentType(WTF::move(currentCopy));
-        });
+        if (m_activeCompilationScopes) {
+            m_replacements.append([&current, currentCopy = current] mutable {
+                std::bit_cast<ReplacementType*>(&current)->~ReplacementType();
+                new (std::bit_cast<void*>(&current)) CurrentType(WTF::move(currentCopy));
+            });
+        }
 
         current.~CurrentType();
         new (std::bit_cast<void*>(&current)) ReplacementType(replacement);
@@ -209,9 +335,11 @@ public:
     {
         auto& vector = const_cast<Vector<T, size>&>(constVector);
         auto last = vector.takeLast();
-        m_replacements.append([&vector, last]() mutable {
-            vector.append(WTF::move(last));
-        });
+        if (m_activeCompilationScopes) {
+            m_replacements.append([&vector, last] mutable {
+                vector.append(WTF::move(last));
+            });
+        }
         return last;
     }
 
@@ -220,9 +348,11 @@ public:
     {
         auto& vector = const_cast<Vector<U, size>&>(constVector);
         vector.append(std::forward<T>(value));
-        m_replacements.append([&vector]() {
-            vector.takeLast();
-        });
+        if (m_activeCompilationScopes) {
+            m_replacements.append([&vector] {
+                vector.takeLast();
+            });
+        }
     }
 
     template<typename T, size_t size>
@@ -230,9 +360,11 @@ public:
     {
         auto& vector = const_cast<Vector<T, size>&>(constVector);
         vector.insert(position, std::forward<T>(value));
-        m_replacements.append([&vector, position]() {
-            vector.removeAt(position);
-        });
+        if (m_activeCompilationScopes) {
+            m_replacements.append([&vector, position] {
+                vector.removeAt(position);
+            });
+        }
     }
 
     template<typename T, size_t size, typename T2, size_t size2>
@@ -240,19 +372,23 @@ public:
     {
         auto& vector = const_cast<Vector<T, size>&>(constVector);
         vector.insertVector(position, value);
-        m_replacements.append([&vector, position, length = value.size()]() {
-            vector.removeAt(position, length);
-        });
+        if (m_activeCompilationScopes) {
+            m_replacements.append([&vector, position, length = value.size()] {
+                vector.removeAt(position, length);
+            });
+        }
     }
 
     template<typename T, size_t size>
     void remove(const Vector<T, size>& constVector, size_t position)
     {
         auto& vector = const_cast<Vector<T, size>&>(constVector);
-        auto entry = vector[position];
-        m_replacements.append([&vector, position, entry]() mutable {
-            vector.insert(position, entry);
-        });
+        if (m_activeCompilationScopes) {
+            auto entry = vector[position];
+            m_replacements.append([&vector, position, entry] mutable {
+                vector.insert(position, entry);
+            });
+        }
         vector.removeAt(position);
     }
 
@@ -260,10 +396,20 @@ public:
     void clear(const Vector<T, size>& constVector)
     {
         auto& vector = const_cast<Vector<T, size>&>(constVector);
-        m_replacements.append([&vector, contents = WTF::move(vector)]() mutable {
-            vector = contents;
-        });
+        if (m_activeCompilationScopes) {
+            m_replacements.append([&vector, contents = WTF::move(vector)] mutable {
+                vector = WTF::move(contents);
+            });
+        }
         vector.clear();
+    }
+
+    void beginCompilationScope() { ++m_activeCompilationScopes; }
+    void endCompilationScope()
+    {
+        ASSERT(m_activeCompilationScopes);
+        if (!--m_activeCompilationScopes)
+            m_replacements.shrinkCapacity(0);
     }
 
     size_t currentReplacementSize() const
@@ -275,9 +421,9 @@ public:
     {
         if (m_replacements.size() == limit)
             return;
-        for (size_t i = m_replacements.size() - 1; i >= limit; --i)
-            m_replacements[i]();
-        m_replacements.shrinkCapacity(limit);
+        for (size_t i = m_replacements.size(); i-- > limit; )
+            borrow(m_replacements)[i]();
+        m_replacements.shrink(limit);
     }
 
     OptionSet<Extension>& enabledExtensions() LIFETIME_BOUND { return m_enabledExtensions; }
@@ -292,24 +438,36 @@ public:
     }
     bool hasFeature(const String& featureName) const { return m_configuration.supportedFeatures.contains(featureName); }
 
+    using OverrideValidator = Function<std::optional<Error>(const HashMap<String, ConstantValue>&)>;
+
     template<typename Validator>
     void addOverrideValidation(Validator&& validator)
     {
         m_overrideValidations.append(WTF::move(validator));
     }
 
+    size_t currentOverrideValidationsSize() const
+    {
+        return m_overrideValidations.size();
+    }
+
+    void revertOverrideValidations(size_t size)
+    {
+        m_overrideValidations.shrink(size);
+    }
+
     std::optional<Error> validateOverrides(const PrepareResult&, HashMap<String, ConstantValue>&);
 
     const OverloadedDeclaration* lookupOverload(const String&) const;
+    const Vector<OverloadCandidate>& overloadCandidates(const OverloadedDeclaration&) const;
 
     void addOverride(AST::Variable& variable) { m_overrides.append(&variable); }
     bool containsOverride(const String& key) const;
 
     Result<ConstantValue> ensureOverrideValue(const AST::Expression&, const HashMap<String, ConstantValue>&) const;
+    size_t memoryFootprint() const;
 
 private:
-    void initializeOverloads();
-
     String m_source;
     bool m_usesExternalTextures { false };
     bool m_usesPackArray { false };
@@ -339,6 +497,14 @@ private:
     bool m_usesFtoi { false };
     bool m_usesInsertBits { false };
     bool m_usesZeroWorkgroupVar { false };
+    bool m_usesBufferView { false };
+    bool m_usesSubSatU32 { false };
+    HashMap<const AST::IndexAccessExpression*, BufferViewBoundsBinding> m_boundBufferViewsForIndexAccess;
+    HashMap<const AST::CallExpression*, Vector<BufferViewBoundsBinding>> m_boundBufferViewsForCall;
+    HashMap<const AST::Expression*, const AST::CallExpression*> m_bufferViewBoundsSizeExprs;
+    HashMap<const AST::Function*, Vector<ParamBufferViewCheck>> m_paramBufferViewChecks;
+    HashMap<const AST::Function*, Vector<ResolvedBufferViewCheck>> m_resolvedBufferViewChecks;
+    HashMap<const AST::Function*, HashMap<const AST::Variable*, uint64_t>> m_unsizedBufferMinSizes;
     OptionSet<Extension> m_enabledExtensions;
     OptionSet<LanguageFeature> m_requiredFeatures;
     Configuration m_configuration;
@@ -348,9 +514,9 @@ private:
     AST::Builder m_astBuilder;
     std::optional<CallGraph> m_callGraph;
     Vector<std::function<void()>> m_replacements;
-    HashSet<uint32_t, DefaultHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> m_pipelineOverrideIds;
-    Vector<Function<std::optional<Error>(const HashMap<String, ConstantValue>&)>> m_overrideValidations;
-    HashMap<String, OverloadedDeclaration> m_overloadedOperations;
+    unsigned m_activeCompilationScopes { 0 };
+    HashSet<uint32_t> m_pipelineOverrideIds;
+    Vector<OverrideValidator> m_overrideValidations;
     Vector<AST::Variable*> m_overrides;
 };
 

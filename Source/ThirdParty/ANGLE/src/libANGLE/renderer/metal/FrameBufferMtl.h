@@ -44,6 +44,11 @@ class FramebufferMtl : public FramebufferImpl
                                 const GLenum *attachments,
                                 const gl::Rectangle &area) override;
 
+    angle::Result ensureAttachmentsInitialized(const gl::Context *context,
+                                               const gl::DrawBufferMask &colorAttachments,
+                                               bool depth,
+                                               bool stencil) override;
+
     angle::Result clear(const gl::Context *context, GLbitfield mask) override;
     angle::Result clearBufferfv(const gl::Context *context,
                                 GLenum buffer,
@@ -89,6 +94,8 @@ class FramebufferMtl : public FramebufferImpl
     angle::Result getSamplePosition(const gl::Context *context,
                                     size_t index,
                                     GLfloat *xy) const override;
+
+    void onAttachmentDetached(const gl::Context *context, size_t dirtyBit) override;
 
     RenderTargetMtl *getColorReadRenderTarget(const gl::Context *context) const;
     RenderTargetMtl *getDepthRenderTarget() const { return mDepthRenderTarget; }
@@ -138,6 +145,11 @@ class FramebufferMtl : public FramebufferImpl
                                bool blitStencilBuffer,
                                GLenum filter,
                                const mtl::BlitParams &baseParams);
+    bool canInitializeAttachmentsWithLoadOp(const gl::Context *context,
+                                            const gl::DrawBufferMask &colorAttachments,
+                                            bool depth,
+                                            bool stencil) const;
+
     angle::Result clearImpl(const gl::Context *context,
                             gl::DrawBufferMask clearColorBuffers,
                             mtl::ClearRectParams *clearOpts);
@@ -220,6 +232,7 @@ class FramebufferMtl : public FramebufferImpl
 #endif
 
     mtl::RenderPassDesc mRenderPassDesc;
+    bool mRenderPassDescChangedBeforeSyncState = false;
 
     const mtl::Format *mRenderPassFirstColorAttachmentFormat = nullptr;
     bool mRenderPassAttachmentsSameColorType                 = false;

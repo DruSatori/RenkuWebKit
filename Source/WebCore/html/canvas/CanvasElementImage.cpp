@@ -28,24 +28,15 @@
 
 namespace WebCore {
 
-Ref<CanvasElementImage> CanvasElementImage::create(Ref<const DisplayList::DisplayList>&& displayList)
+Ref<CanvasElementImage> CanvasElementImage::create(CanvasElementSnapshot&& snapshot, Ref<Element>&& element)
 {
-    return adoptRef(*new CanvasElementImage(WTF::move(displayList)));
+    return adoptRef(*new CanvasElementImage(WTF::move(snapshot), WTF::move(element)));
 }
 
-CanvasElementImage::CanvasElementImage(Ref<const DisplayList::DisplayList>&& displayList)
-    : m_displayList(WTF::move(displayList))
+CanvasElementImage::CanvasElementImage(CanvasElementSnapshot&& snapshot, Ref<Element>&& element)
+    : m_snapshot(WTF::move(snapshot))
+    , m_element(WTF::move(element))
 {
-}
-
-double CanvasElementImage::width() const
-{
-    return 0;
-}
-
-double CanvasElementImage::height() const
-{
-    return 0;
 }
 
 void CanvasElementImage::close()

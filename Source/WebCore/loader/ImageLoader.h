@@ -41,6 +41,8 @@ class Page;
 class RenderImageResource;
 struct ImageCandidate;
 
+enum class ImageRequestState : uint8_t;
+
 template<typename T, typename Counter> class EventSender;
 using ImageEventSender = EventSender<ImageLoader, SingleThreadWeakPtrImpl>;
 
@@ -53,7 +55,7 @@ public:
     virtual ~ImageLoader();
 
     // CachedResourceClient.
-    void NODELETE ref() const final;
+    NODELETE void ref() const final;
     void deref() const final;
 
     // This function should be called when the element is attached to a document; starts
@@ -75,7 +77,10 @@ public:
 
     bool imageComplete() const { return m_imageComplete; }
 
-    CachedImage* image() const { return m_image.get(); }
+    // https://html.spec.whatwg.org/multipage/images.html#img-req-state
+    ImageRequestState currentRequestState() const;
+
+    CachedImage* image() const LIFETIME_BOUND { return m_image.get(); }
     void clearImage(); // Cancels pending load events, and doesn't dispatch new ones.
     
     size_t pendingDecodePromisesCountForTesting() const { return m_decodingPromises.size(); }
@@ -114,7 +119,7 @@ private:
     void dispatchPendingLoadEvent();
     void dispatchPendingErrorEvent();
 
-    RenderImageResource* NODELETE renderImageResource();
+    NODELETE RenderImageResource* renderImageResource();
     void updateRenderer();
 
     void clearImageWithoutConsideringPendingLoadEvent();
@@ -130,6 +135,7 @@ private:
     void setImageCompleteAndMaybeUpdateRenderer();
 
     VisibleInViewportState imageVisibleInViewport(const Document&) const override;
+    void scheduleRenderingUpdateForImage(CachedImage&) final;
 
     WeakRef<Element, WeakPtrImplWithEventTargetData> m_element;
     CachedResourceHandle<CachedImage> m_image;

@@ -28,8 +28,7 @@
 #include <WebCore/StylePosition.h>
 #include <WebCore/StyleValueTypes.h>
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 // <'offset-position'> = auto | normal | <position>
 // https://drafts.fxtf.org/motion/#propdef-offset-position
@@ -50,7 +49,7 @@ struct OffsetPosition {
     std::optional<Position> tryPosition() const { return isPosition() ? std::make_optional(std::get<Position>(m_value)) : std::nullopt; }
 
     template<typename> bool holdsAlternative() const;
-    template<typename... F> decltype(auto) switchOn(F&&...) const;
+    template<typename... F> decltype(auto) switchOn(NOESCAPE F&&...) const;
 
     bool operator==(const OffsetPosition&) const = default;
 
@@ -67,7 +66,7 @@ template<typename T> bool OffsetPosition::holdsAlternative() const
     return std::holds_alternative<T>(m_value);
 }
 
-template<typename... F> decltype(auto) OffsetPosition::switchOn(F&&... f) const
+template<typename... F> decltype(auto) OffsetPosition::switchOn(NOESCAPE F&&... f) const
 {
     return WTF::switchOn(m_value, std::forward<F>(f)...);
 }
@@ -79,7 +78,7 @@ template<> struct CSSValueConversion<OffsetPosition> { auto operator()(BuilderSt
 // MARK: - Blending
 
 template<> struct Blending<OffsetPosition> {
-    bool NODELETE canBlend(const OffsetPosition&, const OffsetPosition&);
+    NODELETE bool canBlend(const OffsetPosition&, const OffsetPosition&);
     auto requiresInterpolationForAccumulativeIteration(const OffsetPosition&, const OffsetPosition&) -> bool;
     auto blend(const OffsetPosition&, const OffsetPosition&, const BlendingContext&) -> OffsetPosition;
 };
@@ -94,7 +93,6 @@ template<> struct Evaluation<OffsetPosition, AcceleratedEffectOffsetPosition> {
 
 #endif
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style
 
 DEFINE_VARIANT_LIKE_CONFORMANCE(WebCore::Style::OffsetPosition)

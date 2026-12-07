@@ -14,17 +14,10 @@ dfg/DFGNode.h
 dfg/DFGPromotedHeapLocation.h
 ftl/FTLFormattedValue.h
 ftl/FTLState.h
-heap/AbstractSlotVisitor.h
-heap/Heap.h
 heap/HeapProfiler.h
-heap/HeapSnapshotBuilder.h
-heap/SlotVisitor.h
 inspector/InspectorBackendDispatchers.h
-inspector/JSGlobalObjectConsoleClient.h
-inspector/JSGlobalObjectInspectorController.h
 jit/JIT.h
 jit/JITCode.h
-jit/JITWorklistThread.h
 parser/Parser.h
 parser/ParserArena.h
 runtime/ArrayConstructor.cpp
@@ -38,7 +31,6 @@ runtime/GetPutInfo.h
 runtime/JSArrayBufferConstructor.cpp
 runtime/JSCConfig.h
 runtime/JSGlobalObject.h
-runtime/JSGlobalObjectInlines.h
 runtime/PropertySlot.h
 runtime/StringReplaceCache.h
 runtime/Structure.h

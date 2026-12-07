@@ -42,6 +42,7 @@
 #include "InlineIteratorLogicalOrderTraversal.h"
 #include "InlineIteratorTextBox.h"
 #include "InlineRunAndOffset.h"
+#include "LayoutIntegrationLineLayout.h"
 #include "Logging.h"
 #include "NodeTraversal.h"
 #include "PositionIterator.h"
@@ -50,7 +51,6 @@
 #include "RenderBoxInlines.h"
 #include "RenderFlexibleBox.h"
 #include "RenderGrid.h"
-#include "RenderInline.h"
 #include "RenderIterator.h"
 #include "RenderLineBreak.h"
 #include "RenderObjectInlines.h"
@@ -88,26 +88,28 @@ static bool hasInlineRun(RenderObject& renderer)
     return false;
 }
 
-static Node* nextRenderedEditable(SUPPRESS_UNCHECKED_LOCAL Node* node)
+static RefPtr<Node> nextRenderedEditable(SUPPRESS_UNCHECKED_LOCAL Node* node)
 {
-    while ((node = nextLeafNode(protect(node)))) {
-        CheckedPtr renderer = node->renderer();
-        if (!renderer || !node->hasEditableStyle())
+    RefPtr currentNode = node;
+    while ((currentNode = nextLeafNode(currentNode))) {
+        CheckedPtr renderer = currentNode->renderer();
+        if (!renderer || !currentNode->hasEditableStyle())
             continue;
         if (hasInlineRun(*renderer))
-            return node;
+            return currentNode;
     }
     return nullptr;
 }
 
-static Node* previousRenderedEditable(SUPPRESS_UNCHECKED_LOCAL Node* node)
+static RefPtr<Node> previousRenderedEditable(SUPPRESS_UNCHECKED_LOCAL Node* node)
 {
-    while ((node = previousLeafNode(protect(node)))) {
-        CheckedPtr renderer = node->renderer();
-        if (!renderer || !node->hasEditableStyle())
+    RefPtr currentNode = node;
+    while ((currentNode = previousLeafNode(currentNode))) {
+        CheckedPtr renderer = currentNode->renderer();
+        if (!renderer || !currentNode->hasEditableStyle())
             continue;
         if (hasInlineRun(*renderer))
-            return node;
+            return currentNode;
     }
     return nullptr;
 }
@@ -453,17 +455,23 @@ Position Position::next(PositionMoveType moveType) const
 
 int Position::uncheckedPreviousOffset(const Node* n, unsigned current)
 {
-    return n->renderer() ? n->renderer()->previousOffset(current) : current - 1;
+    if (CheckedPtr renderer = n->renderer())
+        return renderer->previousOffset(current);
+    return current - 1;
 }
 
 int Position::uncheckedPreviousOffsetForBackwardDeletion(const Node* n, unsigned current)
 {
-    return n->renderer() ? n->renderer()->previousOffsetForBackwardDeletion(current) : current - 1;
+    if (CheckedPtr renderer = n->renderer())
+        return renderer->previousOffsetForBackwardDeletion(current);
+    return current - 1;
 }
 
 int Position::uncheckedNextOffset(const Node* n, unsigned current)
 {
-    return n->renderer() ? n->renderer()->nextOffset(current) : current + 1;
+    if (CheckedPtr renderer = n->renderer())
+        return renderer->nextOffset(current);
+    return current + 1;
 }
 
 bool Position::atFirstEditingPositionForNode() const
@@ -503,11 +511,11 @@ bool Position::atLastEditingPositionForNode() const
 //    positions are both non editable.
 bool Position::atEditingBoundary() const
 {
-    Position nextPosition = downstream(CanCrossEditingBoundary);
+    Position nextPosition = downstream(EditingBoundaryCrossingRule::CanCross);
     if (atFirstEditingPositionForNode() && nextPosition.isNotNull() && !protect(nextPosition.deprecatedNode())->hasEditableStyle())
         return true;
 
-    Position prevPosition = upstream(CanCrossEditingBoundary);
+    Position prevPosition = upstream(EditingBoundaryCrossingRule::CanCross);
     if (atLastEditingPositionForNode() && prevPosition.isNotNull() && !protect(prevPosition.deprecatedNode())->hasEditableStyle())
         return true;
 
@@ -524,8 +532,9 @@ RefPtr<Node> Position::parentEditingBoundary() const
     if (!documentElement)
         return nullptr;
 
+    bool anchorHasEditableStyle = protect(m_anchorNode)->hasEditableStyle();
     RefPtr boundary = m_anchorNode;
-    while (boundary != documentElement && boundary->nonShadowBoundaryParentNode() && protect(m_anchorNode)->hasEditableStyle() == protect(boundary->parentNode())->hasEditableStyle())
+    while (boundary != documentElement && boundary->nonShadowBoundaryParentNode() && anchorHasEditableStyle == protect(boundary->parentNode())->hasEditableStyle())
         boundary = boundary->nonShadowBoundaryParentNode();
     
     return boundary;
@@ -633,21 +642,22 @@ static bool endsOfNodeAreVisuallyDistinctPositions(Node* node)
     if (!node->hasChildNodes())
         return true;
 
-    return !Position::hasRenderedNonAnonymousDescendantsWithHeight(downcast<RenderElement>(*node->renderer()));
+    return !Position::hasRenderedNonAnonymousDescendantsWithHeight(downcast<RenderElement>(*protect(node->renderer())));
 }
 
-static Node* enclosingVisualBoundary(SUPPRESS_UNCHECKED_LOCAL Node* node)
+static RefPtr<Node> enclosingVisualBoundary(SUPPRESS_UNCHECKED_LOCAL Node* node)
 {
-    while (node && !endsOfNodeAreVisuallyDistinctPositions(protect(node)))
-        node = node->parentNode();
+    RefPtr currentNode = node;
+    while (currentNode && !endsOfNodeAreVisuallyDistinctPositions(currentNode))
+        currentNode = currentNode->parentNode();
 
-    return node;
+    return currentNode;
 }
 
 // The first-letter and remaining text are separate renderers but share one DOM
 // text node. upstream/downstream must not cross this boundary, just like they
 // must not cross visually distinct node boundaries.
-static bool crossesFirstLetterBoundary(const RenderObject& renderer, const PositionIterator& current, const PositionIterator& previousLastVisible)
+NODELETE static bool crossesFirstLetterBoundary(const RenderObject& renderer, const PositionIterator& current, const PositionIterator& previousLastVisible)
 {
     auto* textFragment = dynamicDowncast<RenderTextFragment>(renderer);
     if (!textFragment || !textFragment->firstLetter())
@@ -708,7 +718,7 @@ Position Position::upstream(EditingBoundaryCrossingRule rule) const
             // Don't change editability.
             bool currentEditable = currentNode->hasEditableStyle();
             if (startEditable != currentEditable) {
-                if (rule == CannotCrossEditingBoundary)
+                if (rule == EditingBoundaryCrossingRule::CannotCross)
                     break;
                 boundaryCrossed = true;
             }
@@ -729,7 +739,7 @@ Position Position::upstream(EditingBoundaryCrossingRule rule) const
         if (!renderer || renderer->style().visibility() != Visibility::Visible)
             continue;
 
-        if (rule == CanCrossEditingBoundary && boundaryCrossed) {
+        if (rule == EditingBoundaryCrossingRule::CanCross && boundaryCrossed) {
             lastVisible = currentPosition;
             break;
         }
@@ -816,7 +826,7 @@ Position Position::downstream(EditingBoundaryCrossingRule rule) const
             // Don't change editability.
             bool currentEditable = currentNode->hasEditableStyle();
             if (startEditable != currentEditable) {
-                if (rule == CannotCrossEditingBoundary)
+                if (rule == EditingBoundaryCrossingRule::CannotCross)
                     break;
                 boundaryCrossed = true;
             }
@@ -847,7 +857,7 @@ Position Position::downstream(EditingBoundaryCrossingRule rule) const
         if (!renderer || renderer->style().visibility() != Visibility::Visible)
             continue;
 
-        if (rule == CanCrossEditingBoundary && boundaryCrossed) {
+        if (rule == EditingBoundaryCrossingRule::CanCross && boundaryCrossed) {
             lastVisible = currentPosition;
             break;
         }
@@ -929,7 +939,7 @@ bool Position::hasRenderedNonAnonymousDescendantsWithHeight(const RenderElement&
         auto shouldSkip = [&] {
             if (descendant->nonPseudoNode())
                 return false;
-            CheckedPtr renderElement = dynamicDowncast<RenderElement>(*descendant);
+            auto* renderElement = dynamicDowncast<RenderElement>(*descendant);
             return !renderElement || !renderElement->isFirstLetter();
         };
         if (shouldSkip())
@@ -949,8 +959,9 @@ bool Position::hasRenderedNonAnonymousDescendantsWithHeight(const RenderElement&
                 return true;
             continue;
         }
-        if (CheckedPtr renderInline = dynamicDowncast<RenderInline>(*descendant)) {
-            if ((renderInline->isFirstLetter() || isEmptyInline(*renderInline)) && boundingBoxLogicalHeight(renderInline->linesBoundingBox()))
+        if (descendant->isInlineBox()) {
+            CheckedRef inlineBox = downcast<RenderBoxModelObject>(*descendant);
+            if ((inlineBox->isFirstLetter() || isEmptyInline(inlineBox.get())) && boundingBoxLogicalHeight(inlineBox->borderBoxRectInContainer()))
                 return true;
             continue;
         }
@@ -1174,9 +1185,10 @@ Position Position::trailingWhitespacePosition(Affinity, bool considerNonCollapsi
     VisiblePosition v(*this);
     char16_t c = v.characterAfter();
     // The space must not be in another paragraph and it must be editable.
-    if (!isEndOfParagraph(v) && v.next(CannotCrossEditingBoundary).isNotNull())
+    if (!isEndOfParagraph(v) && v.next(EditingBoundaryCrossingRule::CannotCross).isNotNull()) {
         if (considerNonCollapsibleWhitespace ? (isASCIIWhitespace(c) || c == noBreakSpace) : deprecatedIsCollapsibleWhitespace(c))
             return *this;
+    }
     
     return { };
 }
@@ -1186,7 +1198,7 @@ InlineBoxAndOffset Position::inlineBoxAndOffset(Affinity affinity) const
     return inlineBoxAndOffset(affinity, primaryDirection());
 }
 
-static bool isNonTextLeafChild(RenderObject& object)
+NODELETE static bool isNonTextLeafChild(RenderObject& object)
 {
     if (auto* renderElement = dynamicDowncast<RenderElement>(object))
         return !renderElement->firstChild();
@@ -1195,9 +1207,13 @@ static bool isNonTextLeafChild(RenderObject& object)
 
 static InlineIterator::TextBoxIterator searchAheadForBetterMatch(RenderText& renderer)
 {
-    CheckedPtr container = renderer.containingBlock();
+    // Look for a better match in the same inline formatting context.
+    CheckedPtr lineLayout = LayoutIntegration::LineLayout::containing(renderer);
+    if (!lineLayout)
+        return { };
+    CheckedRef formattingContextRoot = lineLayout->flow();
     CheckedPtr<RenderObject> next = &renderer;
-    while ((next = next->nextInPreOrder(container.get()))) {
+    while ((next = next->nextInPreOrder(formattingContextRoot.ptr()))) {
         if (is<RenderBlock>(next))
             return { };
         if (next->isBR())
@@ -1217,7 +1233,7 @@ static Position downstreamIgnoringEditingBoundaries(Position position)
     Position lastPosition;
     while (position != lastPosition) {
         lastPosition = position;
-        position = position.downstream(CanCrossEditingBoundary);
+        position = position.downstream(EditingBoundaryCrossingRule::CanCross);
     }
     return position;
 }
@@ -1227,26 +1243,26 @@ static Position upstreamIgnoringEditingBoundaries(Position position)
     Position lastPosition;
     while (position != lastPosition) {
         lastPosition = position;
-        position = position.upstream(CanCrossEditingBoundary);
+        position = position.upstream(EditingBoundaryCrossingRule::CanCross);
     }
     return position;
 }
 
-std::pair<RenderObject*, unsigned> Position::rendererAndOffset() const
+std::pair<CheckedPtr<RenderObject>, unsigned> Position::rendererAndOffset() const
 {
     RefPtr node = anchorNode();
     if (!node)
         return { nullptr, 0 };
-    auto* renderer = node->renderer();
+    CheckedPtr renderer = node->renderer();
     if (!renderer)
         return { nullptr, 0 };
     unsigned offset = deprecatedEditingOffset();
     CheckedPtr textFragment = dynamicDowncast<RenderTextFragment>(*renderer);
     if (!textFragment || !textFragment->firstLetter())
-        return { renderer, offset };
+        return { WTF::move(renderer), offset };
 
     if (offset >= textFragment->start() && textFragment->text().length())
-        return { renderer, offset - textFragment->start() };
+        return { WTF::move(renderer), offset - textFragment->start() };
 
     // It looks like we are on the first letter renderer.
     CheckedPtr firstLetterRenderer = dynamicDowncast<RenderText>(textFragment->firstLetter()->firstChild());
@@ -1259,14 +1275,14 @@ std::pair<RenderObject*, unsigned> Position::rendererAndOffset() const
     auto firstLetterStart = textFragment->start() - firstLetterRenderer->text().length();
     if (offset < firstLetterStart)
         return { nullptr, 0 };
-    return { firstLetterRenderer, offset - firstLetterStart };
+    return { WTF::move(firstLetterRenderer), offset - firstLetterStart };
 }
 
-std::pair<RenderText*, unsigned> Position::resolvedTextRendererAndOffset() const
+std::pair<CheckedPtr<RenderText>, unsigned> Position::resolvedTextRendererAndOffset() const
 {
     auto [renderer, offset] = rendererAndOffset();
-    if (auto* renderText = dynamicDowncast<RenderText>(renderer))
-        return { renderText, offset };
+    if (CheckedPtr renderText = dynamicDowncast<RenderText>(WTF::move(renderer)))
+        return { WTF::move(renderText), offset };
     return { nullptr, 0 };
 }
 
@@ -1461,7 +1477,7 @@ void Position::debugPosition(ASCIILiteral msg) const
     if (isNull())
         SAFE_FPRINTF(stderr, "Position [%s]: null\n", msg);
     else
-        SAFE_FPRINTF(stderr, "Position [%s]: %s [%p] at %d\n", msg, deprecatedNode()->nodeName().utf8(), deprecatedNode(), m_offset);
+        SAFE_FPRINTF(stderr, "Position [%s]: %s [%p] at %d\n", msg, makeUTF8CString(deprecatedNode()->nodeName()), deprecatedNode(), m_offset);
 }
 
 String Position::debugDescription() const
@@ -1640,8 +1656,8 @@ TextStream& operator<<(TextStream& ts, const Position& position)
 
 Node* commonInclusiveAncestor(const Position& a, const Position& b)
 {
-    RefPtr nodeA = a.containerNode();
-    RefPtr nodeB = b.containerNode();
+    auto* nodeA = a.containerNode();
+    auto* nodeB = b.containerNode();
     if (!nodeA || !nodeB)
         return nullptr;
     return commonInclusiveAncestor<ComposedTree>(*nodeA, *nodeB);
@@ -1698,7 +1714,7 @@ template<TreeType treeType> std::partial_ordering treeOrder(const Position& a, c
     RefPtr bContainer = b.containerNode();
 
     if (!aContainer || !bContainer) {
-        if (!commonInclusiveAncestor<treeType>(*protect(a.anchorNode()), *protect(b.anchorNode())))
+        if (!commonInclusiveAncestor<treeType>(*a.anchorNode(), *b.anchorNode()))
             return std::partial_ordering::unordered;
         if (!aContainer && !bContainer && a.anchorType() == b.anchorType())
             return std::partial_ordering::equivalent;

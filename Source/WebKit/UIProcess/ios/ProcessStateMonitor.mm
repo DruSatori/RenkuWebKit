@@ -32,6 +32,7 @@
 #import "NetworkProcessMessages.h"
 #import "ProcessAssertion.h"
 #import "RunningBoardServicesSPI.h"
+#import <pal/cocoa/SPIConstants.h>
 #import <wtf/cocoa/RuntimeApplicationChecksCocoa.h>
 #import <wtf/TZoneMallocInlines.h>
 
@@ -53,12 +54,12 @@ RefPtr<ProcessStateMonitor> ProcessStateMonitor::create(Function<void(bool)>&& b
 
 ProcessStateMonitor::ProcessStateMonitor(Function<void(bool)>&& becomeSuspendedHandler)
     : m_becomeSuspendedHandler(WTF::move(becomeSuspendedHandler))
-    , m_suspendTimer(RunLoop::mainSingleton(), "ProcessStateMonitor::SuspendTimer"_s, [this] { suspendTimerFired(); })
+    , m_suspendTimer(RunLoop::mainSingleton(), "ProcessStateMonitor::SuspendTimer"_s, this, &ProcessStateMonitor::suspendTimerFired)
 {
     RELEASE_LOG(ProcessSuspension, "%p - ProcessStateMonitor::ProcessStateMonitor", this);
     RELEASE_ASSERT(RunLoop::isMain());
 
-    m_rbsMonitor = [RBSProcessMonitor monitorWithConfiguration:[weakThis = WeakPtr { *this }](id<RBSProcessMonitorConfiguring> config) mutable {
+    lazyInitialize(m_rbsMonitor, retainPtr([RBSProcessMonitor monitorWithConfiguration:[weakThis = WeakPtr { *this }](id<RBSProcessMonitorConfiguring> config) mutable {
         RBSProcessStateDescriptor *descriptor = [RBSProcessStateDescriptor descriptor];
         [descriptor setValues:RBSProcessStateValueLegacyAssertions | RBSProcessStateValueModernAssertions];
         [config setStateDescriptor:descriptor];
@@ -69,7 +70,7 @@ ProcessStateMonitor::ProcessStateMonitor(Function<void(bool)>&& becomeSuspendedH
                     weakThis->checkRemainingRunTime();
             });
         }];
-    }];
+    }]));
 
     checkRemainingRunTime();
 }
@@ -136,7 +137,7 @@ void ProcessStateMonitor::checkRemainingRunTime()
 #if !PLATFORM(IOS_FAMILY_SIMULATOR)
     // runTime is meaningful only on device.
     double remainingRunTime = [[[RBSProcessHandle currentProcess] activeLimitations] runTime];
-    if (remainingRunTime == RBSProcessTimeLimitationNone)
+    if (remainingRunTime == PAL::RBSProcessTimeLimitationNone)
         return processDidBecomeRunning();
 
     if (remainingRunTime <= maxPrepareForSuspensionDelayInSecond)

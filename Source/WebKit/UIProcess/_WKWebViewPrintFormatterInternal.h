@@ -25,7 +25,9 @@
 
 #import "_WKWebViewPrintFormatter.h"
 
-#if PLATFORM(IOS_FAMILY)
+#if HAVE(UIKIT_PRINTING)
+
+#import <optional>
 
 @interface UIPrintFormatter ()
 - (CGRect)_pageContentRect:(BOOL)firstPage;
@@ -36,21 +38,12 @@
 - (BOOL)_shouldDrawUsingBitmap;
 - (void)_setSnapshotPaperRect:(CGRect)paperRect;
 - (void)_setPrintedDocument:(CGPDFDocumentRef)printedDocument;
+// Measured from the paper's edge.
+- (void)_setExplicitPageMargin:(std::optional<UIEdgeInsets>)explicitPageMargin;
 - (void)_setPrintPreviewImage:(CGImageRef)printPreviewImage;
 - (void)_invalidatePrintRenderingState;
 
 - (void)_waitForPrintedDocumentOrImage;
 @end
 
-@protocol _WKWebViewPrintProvider <NSObject>
-
-@property (nonatomic, readonly) BOOL _wk_printFormatterRequiresMainThread;
-
-- (NSUInteger)_wk_pageCountForPrintFormatter:(_WKWebViewPrintFormatter *)printFormatter;
-- (void)_wk_requestDocumentForPrintFormatter:(_WKWebViewPrintFormatter *)printFormatter;
-
-@optional
-- (void)_wk_requestImageForPrintFormatter:(_WKWebViewPrintFormatter *)printFormatter;
-@end
-
-#endif // PLATFORM(IOS_FAMILY)
+#endif // HAVE(UIKIT_PRINTING)

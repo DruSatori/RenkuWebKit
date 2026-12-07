@@ -31,13 +31,12 @@
 #include <WebCore/StyleValueTypes.h>
 #include <WebCore/StyleVisualBox.h>
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
-// <'overflow-clip-margin'> = <visual-box> || <length [0,∞]>
+// <'overflow-clip-margin'> = <visual-box> || <length>
 // https://drafts.csswg.org/css-overflow/#overflow-clip-margin
 struct OverflowClipMargin {
-    using Length = Style::Length<CSS::Nonnegative, float>;
+    using Length = Style::Length<CSS::All, float>;
 
     OverflowClipMargin(CSS::ValueLiteral<CSS::LengthUnit::Px> length)
         : m_value { length }
@@ -59,7 +58,7 @@ struct OverflowClipMargin {
     {
     }
 
-    template<typename... F> decltype(auto) switchOn(F&&... f) const
+    template<typename... F> decltype(auto) switchOn(NOESCAPE F&&... f) const
     {
         return WTF::switchOn(m_value, std::forward<F>(f)...);
     }
@@ -76,7 +75,6 @@ template<> struct CSSValueConversion<OverflowClipMargin> {
     auto operator()(BuilderState&, const CSSValue&) -> OverflowClipMargin;
 };
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style
 
 DEFINE_VARIANT_LIKE_CONFORMANCE(WebCore::Style::OverflowClipMargin)

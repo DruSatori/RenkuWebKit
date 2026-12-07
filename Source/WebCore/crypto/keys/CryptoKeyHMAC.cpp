@@ -30,12 +30,13 @@
 #include "CryptoAlgorithmRegistry.h"
 #include "ExceptionOr.h"
 #include "JsonWebKey.h"
+#include <wtf/Borrow.h>
 #include <wtf/text/Base64.h>
 #include <wtf/text/WTFString.h>
 
 namespace WebCore {
 
-static std::optional<size_t> NODELETE getKeyLengthFromHash(CryptoAlgorithmIdentifier hash)
+NODELETE static std::optional<size_t> getKeyLengthFromHash(CryptoAlgorithmIdentifier hash)
 {
     switch (hash) {
     case CryptoAlgorithmIdentifier::SHA_1:
@@ -96,7 +97,7 @@ RefPtr<CryptoKeyHMAC> CryptoKeyHMAC::importRaw(size_t lengthBits, CryptoAlgorith
     return adoptRef(new CryptoKeyHMAC(WTF::move(keyData), hash, extractable, usages));
 }
 
-RefPtr<CryptoKeyHMAC> CryptoKeyHMAC::importJwk(size_t lengthBits, CryptoAlgorithmIdentifier hash, JsonWebKey&& keyData, bool extractable, CryptoKeyUsageBitmap usages, CheckAlgCallback&& callback)
+RefPtr<CryptoKeyHMAC> CryptoKeyHMAC::importJwk(size_t lengthBits, CryptoAlgorithmIdentifier hash, JsonWebKey&& keyData, bool extractable, CryptoKeyUsageBitmap usages, NOESCAPE const CheckAlgCallback& callback)
 {
     if (keyData.kty != "oct"_s)
         return nullptr;
@@ -121,7 +122,7 @@ JsonWebKey CryptoKeyHMAC::exportJwk() const
 {
     JsonWebKey result;
     result.kty = "oct"_s;
-    result.k = base64URLEncodeToString(m_key);
+    result.k = base64URLEncodeToString(borrow(m_key)->span());
     result.key_ops = usages();
     result.usages = usagesBitmap();
     result.ext = extractable();

@@ -36,14 +36,14 @@ class Document;
 
 class TextTrackCueList : public RefCounted<TextTrackCueList> {
 public:
-    static Ref<TextTrackCueList> create();
+    NODELETE static Ref<TextTrackCueList> create();
 
     void didMoveToNewDocument(Document&);
 
     bool isSupportedPropertyIndex(unsigned index) const { return index < length(); }
     unsigned length() const;
-    TextTrackCue* NODELETE item(unsigned index) const;
-    TextTrackCue* NODELETE getCueById(const String&) const;
+    NODELETE TextTrackCue* item(unsigned index) const;
+    NODELETE TextTrackCue* getCueById(const String&) const;
 
     unsigned cueIndex(const TextTrackCue&) const;
 
@@ -59,7 +59,7 @@ private:
     TextTrackCueList() = default;
 
     Vector<Ref<TextTrackCue>> m_vector;
-    RefPtr<TextTrackCueList> m_activeCues;
+    const RefPtr<TextTrackCueList> m_activeCues;
 };
 
 inline unsigned TextTrackCueList::length() const

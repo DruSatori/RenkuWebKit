@@ -9,6 +9,7 @@
 
 #include <stdint.h>
 #include <webgpu/webgpu.h>
+#include <array>
 #include <limits>
 
 #include "libANGLE/Constants.h"
@@ -101,7 +102,9 @@ struct PackedDepthStencilState final
 constexpr size_t kPackedDepthStencilStateSize = sizeof(PackedDepthStencilState);
 static_assert(kPackedDepthStencilStateSize == 24, "Size mismatch");
 
-constexpr uint32_t kVertexFormatBitCount = 5;
+// WGPUVertexFormat values go up to 0x29 (WGPUVertexFormat_Unorm8x4BGRA).
+constexpr uint32_t kVertexFormatBitCount = 6;
+static_assert(WGPUVertexFormat_Unorm8x4BGRA < (1u << kVertexFormatBitCount));
 
 // A maximum offset of 4096 covers almost every Vulkan driver on desktop (80%) and mobile (99%). The
 // next highest values to meet native drivers are 16 bits or 32 bits.
@@ -117,7 +120,7 @@ struct PackedVertexAttribute final
     uint16_t offset : kAttributeOffsetMaxBits;
     uint16_t enabled : 1;
     uint8_t format : kVertexFormatBitCount;
-    uint8_t pad1 : 3;
+    uint8_t pad1 : 2;
     uint8_t shaderLocation;
     uint16_t stride : kVertexAttributeStrideBits;
 };
@@ -153,6 +156,7 @@ class RenderPipelineDesc final
     bool setColorAttachmentFormat(size_t colorIndex, WGPUTextureFormat format);
     bool setDepthStencilAttachmentFormat(WGPUTextureFormat format);
     bool setDepthFunc(WGPUCompareFunction compareFunc);
+    bool setDepthWriteEnabled(bool enabled);
     bool setStencilFrontFunc(WGPUCompareFunction compareFunc);
     bool setStencilFrontOps(WGPUStencilOperation failOp,
                             WGPUStencilOperation depthFailOp,
@@ -173,8 +177,8 @@ class RenderPipelineDesc final
                                  RenderPipelineHandle *pipelineOut) const;
 
   private:
-    PackedVertexAttribute mVertexAttributes[gl::MAX_VERTEX_ATTRIBS];
-    PackedColorTargetState mColorTargetStates[gl::IMPLEMENTATION_MAX_DRAW_BUFFERS];
+    std::array<PackedVertexAttribute, gl::MAX_VERTEX_ATTRIBS> mVertexAttributes;
+    std::array<PackedColorTargetState, gl::IMPLEMENTATION_MAX_DRAW_BUFFERS> mColorTargetStates;
     PackedDepthStencilState mDepthStencilState;
     PackedPrimitiveState mPrimitiveState;
     uint8_t mPad0[3];

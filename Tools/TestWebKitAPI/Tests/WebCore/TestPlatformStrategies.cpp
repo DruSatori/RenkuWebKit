@@ -58,7 +58,6 @@ public:
     void servePendingRequests(ResourceLoadPriority) final { }
     void suspendPendingRequests() final { }
     void resumePendingRequests() final { }
-    void startPingLoad(LocalFrame&, ResourceRequest&, const HTTPHeaderMap&, const FetchOptions&, ContentSecurityPolicyImposition, PingLoadCompletionHandler&&) final { }
     void preconnectTo(FrameLoader&, ResourceRequest&&, StoredCredentialsPolicy, ShouldPreconnectAsFirstParty, PreconnectCompletionHandler&&) final { }
     void setCaptureExtraNetworkLoadMetricsEnabled(bool) final { }
     bool isOnLine() const final { return true; }
@@ -103,6 +102,9 @@ public:
     int getNumberOfFiles(const String&, const PasteboardContext*) final { return 0; }
     int64_t addTypes(const Vector<String>&, const String&, const PasteboardContext*) final { return 0; }
     int64_t setTypes(const Vector<String>&, const String&, const PasteboardContext*) final { return 0; }
+#if PLATFORM(MAC)
+    int64_t setTypesForImageCopy(const Vector<String>&, SharedBuffer*, const String&, const String&, const PasteboardContext*) final { return 0; }
+#endif
     int64_t setBufferForType(SharedBuffer*, const String&, const String&, const PasteboardContext*) final { return 0; }
     int64_t setURL(const PasteboardURL&, const String&, const PasteboardContext*) final { return 0; }
     int64_t setColor(const Color&, const String&, const PasteboardContext*) final { return 0; }

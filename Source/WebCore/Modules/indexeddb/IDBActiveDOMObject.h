@@ -32,7 +32,7 @@ namespace WebCore {
 
 class IDBActiveDOMObject : public ActiveDOMObject {
 public:
-    Thread& originThread() const { return m_originThread.get(); }
+    Thread& originThread() const LIFETIME_BOUND { return m_originThread.get(); }
 
     void contextDestroyed() final {
         ASSERT(canCurrentThreadAccessThreadLocalData(originThread()));
@@ -42,9 +42,7 @@ public:
     }
 
     template<typename T, typename... Parameters, typename... Arguments>
-    inline void performCallbackOnOriginThread(T&, void (T::*)(Parameters...), Arguments&&...);
-
-    inline void callFunctionOnOriginThread(Function<void()>&&);
+    inline void performCallbackOnOriginThread(Ref<T>&&, void (T::*)(Parameters...), Arguments&&...);
 
 protected:
     IDBActiveDOMObject(ScriptExecutionContext* context)

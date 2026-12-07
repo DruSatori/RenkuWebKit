@@ -124,20 +124,26 @@ void WebSharedWorkerServerToContextConnection::launchSharedWorker(WebSharedWorke
     if (!connection)
         return;
 
-    connection->networkProcess().addAllowedFirstPartyForCookies(connection->webProcessIdentifier(), WebCore::RegistrableDomain::uncheckedCreateFromHost(sharedWorker.origin().topOrigin.host()), LoadedWebArchive::No, [] { });
+    NetworkProcess::singleton().addAllowedFirstPartyDomainForCookies(connection->webProcessIdentifier(), WebCore::RegistrableDomain::uncheckedCreateFromHost(sharedWorker.origin().topOrigin.host()), LoadedWebArchive::No, [] { });
 
     CONTEXT_CONNECTION_RELEASE_LOG("launchSharedWorker: sharedWorkerIdentifier=%" PRIu64, sharedWorker.identifier().toUInt64());
     sharedWorker.markAsRunning();
     auto initializationData = sharedWorker.initializationData();
     if (auto contextIdentifier = initializationData.clientIdentifier) {
         initializationData.clientIdentifier = WebCore::ScriptExecutionContextIdentifier { contextIdentifier->object(), *webProcessIdentifier() };
-        if (RefPtr serviceWorkerOldConnection = connection->networkProcess().webProcessConnection(contextIdentifier->processIdentifier())) {
+        if (RefPtr serviceWorkerOldConnection = NetworkProcess::singleton().webProcessConnection(contextIdentifier->processIdentifier())) {
             if (RefPtr swOldConnection = serviceWorkerOldConnection->swConnection()) {
                 if (auto clientData = swOldConnection->gatherClientData(*contextIdentifier)) {
                     swOldConnection->unregisterServiceWorkerClient(*contextIdentifier);
                     if (RefPtr swNewConnection = connection->swConnection()) {
                         clientData->serviceWorkerClientData.identifier = *initializationData.clientIdentifier;
-                        swNewConnection->registerServiceWorkerClient(WTF::move(clientData->clientOrigin), WTF::move(clientData->serviceWorkerClientData), clientData->controllingServiceWorkerRegistrationIdentifier, WTF::move(clientData->userAgent));
+                        // This record's ClientOrigin was checked against the process that registered it, in
+                        // WebSWServerConnection::registerServiceWorkerClient(). It is now moving to this connection's
+                        // process, chosen by an identifier from the process that fetched the worker script, so check
+                        // the top origin against this process instead of going through the IPC handler.
+                        ASSERT(clientData->serviceWorkerClientData.identifier.processIdentifier() == swNewConnection->identifier());
+                        if (swNewConnection->checkTopOrigin(clientData->clientOrigin.topOrigin))
+                            swNewConnection->registerServiceWorkerClientInternal(WTF::move(clientData->clientOrigin), WTF::move(clientData->serviceWorkerClientData), clientData->controllingServiceWorkerRegistrationIdentifier, WTF::move(clientData->userAgent), WebCore::SWServer::IsBeingCreatedClient::No);
                     }
                 }
             }
@@ -166,7 +172,7 @@ void WebSharedWorkerServerToContextConnection::postConnectEvent(const WebSharedW
     // SharedWorkers follow a different flow than normal MessagePort events
     // We pre-record the destination so impending message checks pass.
     if (RefPtr connection = m_connection.get()) {
-        Ref networkProcess = connection->networkProcess();
+        Ref networkProcess = NetworkProcess::singleton();
         CheckedRef registry = networkProcess->messagePortChannelRegistry();
         registry->recordPendingTransferDestination(port.first, connection->webProcessIdentifier());
     }
@@ -181,7 +187,7 @@ void WebSharedWorkerServerToContextConnection::terminateSharedWorker(const WebSh
 
 void WebSharedWorkerServerToContextConnection::addSharedWorkerObject(WebCore::SharedWorkerObjectIdentifier sharedWorkerObjectIdentifier)
 {
-    CONTEXT_CONNECTION_RELEASE_LOG("addSharedWorkerObject: sharedWorkerObjectIdentifier=%" PUBLIC_LOG_STRING, sharedWorkerObjectIdentifier.toString().utf8().data());
+    CONTEXT_CONNECTION_RELEASE_LOG("addSharedWorkerObject: sharedWorkerObjectIdentifier=%" PUBLIC_LOG_STRING, makeUTF8CString(sharedWorkerObjectIdentifier.toString()));
     auto& sharedWorkerObjects = m_sharedWorkerObjects.ensure(sharedWorkerObjectIdentifier.processIdentifier(), [] { return HashSet<WebCore::SharedWorkerObjectIdentifier> { }; }).iterator->value;
     ASSERT(!sharedWorkerObjects.contains(sharedWorkerObjectIdentifier));
     sharedWorkerObjects.add(sharedWorkerObjectIdentifier);
@@ -190,7 +196,7 @@ void WebSharedWorkerServerToContextConnection::addSharedWorkerObject(WebCore::Sh
         RefPtr connection = m_connection.get();
         auto identifier = webProcessIdentifier();
         if (connection && identifier)
-            connection->networkProcess().send(Messages::NetworkProcessProxy::RegisterRemoteWorkerClientProcess { RemoteWorkerType::SharedWorker, sharedWorkerObjectIdentifier.processIdentifier(), *identifier }, 0);
+            NetworkProcess::singleton().send(Messages::NetworkProcessProxy::RegisterRemoteWorkerClientProcess { RemoteWorkerType::SharedWorker, sharedWorkerObjectIdentifier.processIdentifier(), *identifier }, 0);
     }
 
     m_idleTerminationTimer.stop();
@@ -198,7 +204,7 @@ void WebSharedWorkerServerToContextConnection::addSharedWorkerObject(WebCore::Sh
 
 void WebSharedWorkerServerToContextConnection::removeSharedWorkerObject(WebCore::SharedWorkerObjectIdentifier sharedWorkerObjectIdentifier)
 {
-    CONTEXT_CONNECTION_RELEASE_LOG("removeSharedWorkerObject: sharedWorkerObjectIdentifier=%" PUBLIC_LOG_STRING, sharedWorkerObjectIdentifier.toString().utf8().data());
+    CONTEXT_CONNECTION_RELEASE_LOG("removeSharedWorkerObject: sharedWorkerObjectIdentifier=%" PUBLIC_LOG_STRING, makeUTF8CString(sharedWorkerObjectIdentifier.toString()));
     auto it = m_sharedWorkerObjects.find(sharedWorkerObjectIdentifier.processIdentifier());
     ASSERT(it != m_sharedWorkerObjects.end());
     if (it == m_sharedWorkerObjects.end())
@@ -212,7 +218,7 @@ void WebSharedWorkerServerToContextConnection::removeSharedWorkerObject(WebCore:
         RefPtr connection = m_connection.get();
         auto identifier = webProcessIdentifier();
         if (connection && identifier)
-            connection->networkProcess().send(Messages::NetworkProcessProxy::UnregisterRemoteWorkerClientProcess { RemoteWorkerType::SharedWorker, sharedWorkerObjectIdentifier.processIdentifier(), *identifier }, 0);
+            NetworkProcess::singleton().send(Messages::NetworkProcessProxy::UnregisterRemoteWorkerClientProcess { RemoteWorkerType::SharedWorker, sharedWorkerObjectIdentifier.processIdentifier(), *identifier }, 0);
     }
 
 

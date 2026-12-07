@@ -30,6 +30,7 @@
 #include "ASTScopedVisitorInlines.h"
 #include "Constraints.h"
 #include "WGSLShaderModule.h"
+#include <wtf/Borrow.h>
 #include <wtf/CheckedArithmetic.h>
 #include <wtf/MathExtras.h>
 #include <wtf/text/MakeString.h>
@@ -59,10 +60,11 @@ public:
     void visit(AST::Parameter&) override;
     void visit(AST::VariableStatement&) override;
     void visit(AST::IdentifierExpression&) override;
+    void visit(AST::CallExpression&) override;
 
 private:
-    using Builtins = HashSet<Builtin, WTF::IntHash<Builtin>, WTF::StrongEnumHashTraits<Builtin>>;
-    using Locations = HashSet<uint64_t, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>>;
+    using Builtins = HashSet<Builtin, WTF::IntHash<Builtin>>;
+    using Locations = HashSet<uint64_t>;
 
     void collectGlobals();
     void validateResources(const CallGraph::EntryPoint&);
@@ -78,6 +80,7 @@ private:
 
     ShaderModule& m_shaderModule;
     HashSet<const CallGraph::Global*> m_usedGlobals { };
+    Vector<CallGraph::TextureSamplerPair> m_textureSamplerPairs { };
     ShaderStage m_stage { ShaderStage::Vertex };
 };
 
@@ -97,7 +100,9 @@ void IOValidator::validateIO()
         CHECK(visit(entryPoint.function));
 
         const_cast<CallGraph::EntryPoint&>(entryPoint).usedGlobals.addAll(m_usedGlobals);
+        const_cast<CallGraph::EntryPoint&>(entryPoint).textureSamplerPairs = WTF::move(m_textureSamplerPairs);
         m_usedGlobals.clear();
+        m_textureSamplerPairs.clear();
 
         CHECK(validateResources(entryPoint));
     }
@@ -126,32 +131,41 @@ void IOValidator::collectGlobals()
 void IOValidator::visit(AST::Function& function)
 {
     HashSet<const CallGraph::Global*> usedGlobals;
+    Vector<CallGraph::TextureSamplerPair> textureSamplerPairs;
     for (auto& callee : m_shaderModule.callGraph().callees(function)) {
         if (!callee.usedGlobals.isEmpty()) {
             usedGlobals.addAll(callee.usedGlobals);
+            for (auto& pair : borrow(callee.textureSamplerPairs))
+                textureSamplerPairs.appendIfNotContains(pair);
             continue;
         }
 
         visit(*callee.target);
         const_cast<CallGraph::Callee&>(callee).usedGlobals.addAll(m_usedGlobals);
+        const_cast<CallGraph::Callee&>(callee).textureSamplerPairs = m_textureSamplerPairs;
         usedGlobals.addAll(m_usedGlobals);
+        for (auto& pair : borrow(m_textureSamplerPairs))
+            textureSamplerPairs.appendIfNotContains(pair);
         m_usedGlobals.clear();
+        m_textureSamplerPairs.clear();
     }
 
     m_usedGlobals.addAll(usedGlobals);
+    for (auto& pair : borrow(textureSamplerPairs))
+        m_textureSamplerPairs.appendIfNotContains(pair);
     AST::Visitor::visit(function);
 }
 
 void IOValidator::visit(AST::VariableStatement& statement)
 {
-    introduceVariable(statement.variable().name(), nullptr);
     AST::Visitor::visit(statement);
+    introduceVariable(statement.variable().name(), nullptr);
 }
 
 void IOValidator::visit(AST::Parameter& parameter)
 {
-    introduceVariable(parameter.name(), nullptr);
     AST::Visitor::visit(parameter);
+    introduceVariable(parameter.name(), nullptr);
 }
 
 void IOValidator::visit(AST::IdentifierExpression& identifier)
@@ -185,10 +199,84 @@ void IOValidator::visit(AST::IdentifierExpression& identifier)
     m_usedGlobals.add(*variable);
 }
 
+static bool isTextureBinding(const Type* type)
+{
+    if (!type)
+        return false;
+    if (std::holds_alternative<Types::Texture>(*type) || std::holds_alternative<Types::TextureDepth>(*type) || std::holds_alternative<Types::TextureStorage>(*type))
+        return true;
+    auto* primitive = std::get_if<Types::Primitive>(type);
+    return primitive && primitive->kind == Types::Primitive::TextureExternal;
+}
+
+static bool isSamplerBinding(const Type* type)
+{
+    if (!type)
+        return false;
+    auto* primitive = std::get_if<Types::Primitive>(type);
+    return primitive && (primitive->kind == Types::Primitive::Sampler || primitive->kind == Types::Primitive::SamplerComparison);
+}
+
+static bool takesTextureAndSampler(const String& builtin)
+{
+    return builtin == "textureGather"_s
+        || builtin == "textureGatherCompare"_s
+        || builtin == "textureSample"_s
+        || builtin == "textureSampleBaseClampToEdge"_s
+        || builtin == "textureSampleBias"_s
+        || builtin == "textureSampleCompare"_s
+        || builtin == "textureSampleCompareLevel"_s
+        || builtin == "textureSampleGrad"_s
+        || builtin == "textureSampleLevel"_s;
+}
+
+void IOValidator::visit(AST::CallExpression& call)
+{
+    AST::Visitor::visit(call);
+
+    // Only the type checker knows whether a call names a builtin or a user function, and it
+    // records that as the resolved target.
+    if (!takesTextureAndSampler(call.resolvedTarget()))
+        return;
+
+    const CallGraph::Global* texture = nullptr;
+    const CallGraph::Global* sampler = nullptr;
+    for (auto& argument : call.arguments()) {
+        auto* identifier = dynamicDowncast<AST::IdentifierExpression>(argument);
+        if (!identifier)
+            continue;
+        auto* global = readVariable(identifier->identifier());
+        // FIXME: a texture or a sampler reaching the builtin through a function parameter
+        // resolves to no global, so the pair goes unrecorded. Tracking those needs the pair
+        // analysis to run over the call graph rather than over each function in isolation.
+        if (!global || !*global)
+            continue;
+        auto* storeType = (*global)->declaration->storeType();
+        if (isTextureBinding(storeType))
+            texture = *global;
+        else if (isSamplerBinding(storeType))
+            sampler = *global;
+    }
+
+    if (!texture || !sampler || !texture->resource || !sampler->resource)
+        return;
+
+    m_textureSamplerPairs.appendIfNotContains(CallGraph::TextureSamplerPair { *texture->resource, *sampler->resource });
+}
+
 void IOValidator::validateResources(const CallGraph::EntryPoint& entryPoint)
 {
     HashMap<std::pair<unsigned, unsigned>, const CallGraph::Global*> usedGlobals;
+    const CallGraph::Global* usedImmediateGlobal = nullptr;
     for (auto* global : entryPoint.usedGlobals) {
+        if (global->declaration && global->declaration->addressSpace() == AddressSpace::Immediate) {
+            if (usedImmediateGlobal) [[unlikely]] {
+                error(global->declaration->span(), "entry point '"_s, entryPoint.originalName, "' uses multiple immediate variables: '"_s, usedImmediateGlobal->declaration->originalName(), "' and '"_s, global->declaration->originalName(), '\'');
+                return;
+            }
+            usedImmediateGlobal = global;
+        }
+
         if (!global->resource)
             continue;
 
@@ -317,6 +405,7 @@ case Builtin::__case: \
     CASE(FragDepth, TYPE_CHECK(f32), Fragment, Output)
     CASE(FrontFacing, TYPE_CHECK(bool), Fragment, Input)
     CASE(GlobalInvocationId, VEC_CHECK(3, u32), Compute, Input)
+    CASE(GlobalInvocationIndex, TYPE_CHECK(u32), Compute, Input)
     CASE(InstanceIndex, TYPE_CHECK(u32), Vertex, Input)
     CASE(LocalInvocationId, VEC_CHECK(3, u32), Compute, Input)
     CASE(LocalInvocationIndex, TYPE_CHECK(u32), Compute, Input)
@@ -378,8 +467,11 @@ case Builtin::__case: \
     }
     CASE(VertexIndex, TYPE_CHECK(u32), Vertex, Input)
     CASE(WorkgroupId, VEC_CHECK(3, u32), Compute, Input)
+    CASE(WorkgroupIndex, TYPE_CHECK(u32), Compute, Input)
     CASE2(SampleMask, TYPE_CHECK(u32), Fragment, Input, Fragment, Output)
     CASE2(Position, VEC_CHECK(4, f32), Vertex, Output, Fragment, Input)
+    case Builtin::ThreadsPerThreadgroup:
+        RELEASE_ASSERT_NOT_REACHED();
     }
 
     auto result = builtins.add(builtin);
@@ -438,6 +530,23 @@ void IOValidator::validateStructIO(ShaderStage stage, const Types::Struct& struc
         }
 
         if (auto location = member.location()) {
+            if (auto blendSrc = member.blendSrc()) {
+                if (stage != ShaderStage::Fragment || direction != Direction::Output) [[unlikely]] {
+                    error(span, "@blend_src can only be used for fragment shader output"_s);
+                    return;
+                }
+
+                // The @blend_src(0) and @blend_src(1) members share @location(0), so only
+                // count the location once.
+                if (*blendSrc) {
+                    Locations blendSrcLocations;
+                    validateLocationIO(span, type, stage, *location, blendSrcLocations);
+                    if (hasError()) [[unlikely]]
+                        return;
+                    continue;
+                }
+            }
+
             validateLocationIO(span, type, stage, *location, locations);
             if (hasError()) [[unlikely]]
                 return;

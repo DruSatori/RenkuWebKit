@@ -35,7 +35,7 @@ namespace WebKit {
 
 typedef HashMap<String, bool> BoolOverridesMap;
 
-static BoolOverridesMap& NODELETE boolTestRunnerOverridesMap()
+NODELETE static BoolOverridesMap& boolTestRunnerOverridesMap()
 {
     static NeverDestroyed<BoolOverridesMap> map;
     return map;
@@ -52,7 +52,7 @@ void WebPreferencesStore::removeTestRunnerOverrides()
 }
 
 template<typename MappedType>
-static MappedType valueForKey(const WebPreferencesStore::ValueMap& values, const WebPreferencesStore::ValueMap& overriddenDefaults, const String& key)
+NODELETE SUPPRESS_NODELETE static MappedType valueForKey(const WebPreferencesStore::ValueMap& values, const WebPreferencesStore::ValueMap& overriddenDefaults, const String& key)
 {
     auto valuesIt = values.find(key);
     if (valuesIt != values.end() && std::holds_alternative<MappedType>(valuesIt->value))
@@ -96,7 +96,7 @@ bool WebPreferencesStore::setBoolValueForKey(const String& key, bool value)
     return setValueForKey<bool>(m_values, m_overriddenDefaults, key, value);
 }
 
-bool WebPreferencesStore::getBoolValueForKey(const String& key) const
+SUPPRESS_NODELETE bool WebPreferencesStore::getBoolValueForKey(const String& key) const
 {
     // FIXME: Extend overriding to other key types used from TestRunner.
     auto it = boolTestRunnerOverridesMap().find(key);
@@ -128,9 +128,9 @@ double WebPreferencesStore::getDoubleValueForKey(const String& key) const
 
 // Overridden Defaults
 
-void WebPreferencesStore::setOverrideDefaultsStringValueForKey(const String& key, String value)
+void WebPreferencesStore::setOverrideDefaultsStringValueForKey(const String& key, String&& value)
 {
-    m_overriddenDefaults.set(key, Value(value));
+    m_overriddenDefaults.set(key, Value(WTF::move(value)));
 }
 
 void WebPreferencesStore::setOverrideDefaultsBoolValueForKey(const String& key, bool value)
@@ -195,7 +195,7 @@ void WebPreferencesStore::logNonDefaultValues() const
         checkEntry(key, value);
 
     if (!nonDefaultPrefs.isEmpty())
-        RELEASE_LOG(Loading, "WebPreferencesStore: non-default preferences: %" PUBLIC_LOG_STRING, nonDefaultPrefs.toString().utf8().data());
+        RELEASE_LOG(Loading, "WebPreferencesStore: non-default preferences: %" PUBLIC_LOG_STRING, makeUTF8CString(nonDefaultPrefs.toString()));
 #endif
 }
 

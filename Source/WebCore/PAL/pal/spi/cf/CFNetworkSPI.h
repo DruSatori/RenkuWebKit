@@ -123,7 +123,6 @@ struct nw_path_evaluator;
 typedef struct nw_path_evaluator *nw_path_evaluator_t;
 #endif // OS_OBJECT_USE_OBJC
 
-#if HAVE(NW_PROXY_CONFIG) || HAVE(SYSTEM_SUPPORT_FOR_ADVANCED_PRIVACY_PROTECTIONS)
 typedef void (^nw_context_tracker_lookup_callback_t)(nw_endpoint_t endpoint, const char **tracker_name, const char **tracker_owner, bool *can_block);
 
 #ifdef __cplusplus
@@ -131,10 +130,11 @@ extern "C" {
 #endif
 DISPATCH_RETURNS_RETAINED dispatch_data_t nw_proxy_config_copy_agent_data(nw_proxy_config_t);
 void nw_proxy_config_get_identifier(nw_proxy_config_t, uuid_t out_identifier);
+OS_OBJECT_RETURNS_RETAINED nw_proxy_config_t nw_proxy_config_create_with_agent_data(const uint8_t* bytes, size_t length, const uuid_t identifier);
+void nw_context_set_tracker_lookup_callback(nw_context_t, nw_context_tracker_lookup_callback_t);
 #ifdef __cplusplus
 }
 #endif
-#endif // HAVE(NW_PROXY_CONFIG) || HAVE(SYSTEM_SUPPORT_FOR_ADVANCED_PRIVACY_PROTECTIONS)
 
 #ifdef __cplusplus
 extern "C" {
@@ -150,6 +150,8 @@ bool nw_resolver_set_update_handler(nw_resolver_t, dispatch_queue_t, nw_resolver
 bool nw_resolver_cancel(nw_resolver_t);
 void nw_context_set_privacy_level(nw_context_t, nw_context_privacy_level_t);
 void nw_parameters_set_context(nw_parameters_t, nw_context_t);
+void nw_parameters_add_custom_proxy_config(nw_parameters_t, nw_proxy_config_t);
+void nw_parameters_clear_custom_proxy_configs(nw_parameters_t);
 OS_OBJECT_RETURNS_RETAINED nw_path_evaluator_t nw_path_create_evaluator_for_endpoint(nw_endpoint_t, nw_parameters_t);
 OS_OBJECT_RETURNS_RETAINED nw_path_t nw_path_evaluator_copy_path(nw_path_evaluator_t);
 OS_OBJECT_RETURNS_RETAINED nw_resolver_t nw_resolver_create_with_path(nw_path_t);
@@ -205,6 +207,25 @@ typedef enum {
     nw_connection_privacy_stance_failed = 3,
     nw_connection_privacy_stance_direct = 4,
 } nw_connection_privacy_stance_t;
+
+typedef enum {
+    nw_proxy_type_http = 2001,
+    nw_proxy_type_https = 2002,
+    nw_proxy_type_socksv4 = 3001,
+    nw_proxy_type_socksv5 = 3002,
+    nw_proxy_type_shoes = 3003,
+    nw_proxy_type_http_connect = 3004,
+    nw_proxy_type_https_transparent = 4001,
+    nw_proxy_type_http_connect_over_tls = 4002,
+} nw_proxy_type_t;
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+nw_proxy_type_t nw_proxy_config_get_type(nw_proxy_config_t);
+#ifdef __cplusplus
+}
+#endif
 
 #if defined(__OBJC__)
 
@@ -363,7 +384,6 @@ typedef NS_ENUM(NSInteger, NSURLSessionCompanionProxyPreference) {
 @end
 
 @interface NSURLSessionTask ()
-- (void)_adoptEffectiveConfiguration:(NSURLSessionConfiguration *) newConfiguration;
 - (NSDictionary *)_timingData;
 @property (readwrite, copy) NSString *_pathToDownloadTaskFile;
 @property (copy) NSString *_storagePartitionIdentifier;
@@ -373,9 +393,6 @@ typedef NS_ENUM(NSInteger, NSURLSessionCompanionProxyPreference) {
 #endif
 #if ENABLE(SERVER_PRECONNECT)
 @property (nonatomic, assign) BOOL _preconnect;
-#endif
-#if ENABLE(INSPECTOR_NETWORK_THROTTLING)
-@property (readwrite, assign) int64_t _bytesPerSecondLimit;
 #endif
 @end
 
@@ -474,13 +491,7 @@ CFCachedURLResponseRef CFURLCacheCopyResponseForRequest(CFURLCacheRef, CFURLRequ
 void CFHTTPCookieStorageDeleteAllCookies(CFHTTPCookieStorageRef);
 CFDataRef _CFCachedURLResponseGetMemMappedData(CFCachedURLResponseRef);
 
-extern CFStringRef const kCFHTTPCookieLocalFileDomain;
 extern const CFStringRef kCFHTTPVersion1_1;
-extern const CFStringRef kCFURLRequestAllowAllPOSTCaching;
-extern const CFStringRef _kCFURLCachePartitionKey;
-extern const CFStringRef _kCFURLConnectionPropertyShouldSniff;
-extern const CFStringRef _kCFURLStorageSessionIsPrivate;
-extern const CFStringRef kCFStreamSocketSecurityLevelTLSv1_2;
 extern const CFStringRef kCFURLRequestContentDecoderSkipURLCheck;
 
 CFHTTPCookieStorageRef _CFHTTPCookieStorageGetDefault(CFAllocatorRef);
@@ -526,12 +537,6 @@ Boolean _CFHostIsDomainTopLevel(CFStringRef domain);
 void _CFURLRequestCreateArchiveList(CFAllocatorRef, CFURLRequestRef, CFIndex* version, CFTypeRef** objects, CFIndex* objectCount, CFDictionaryRef* protocolProperties);
 CFMutableURLRequestRef _CFURLRequestCreateFromArchiveList(CFAllocatorRef, CFIndex version, CFTypeRef* objects, CFIndex objectCount, CFDictionaryRef protocolProperties);
 void CFURLRequestSetProxySettings(CFMutableURLRequestRef, CFDictionaryRef);
-
-CFN_EXPORT const CFStringRef kCFStreamPropertyCONNECTProxy;
-CFN_EXPORT const CFStringRef kCFStreamPropertyCONNECTProxyHost;
-CFN_EXPORT const CFStringRef kCFStreamPropertyCONNECTProxyPort;
-CFN_EXPORT const CFStringRef kCFStreamPropertyCONNECTAdditionalHeaders;
-CFN_EXPORT const CFStringRef kCFStreamPropertyCONNECTResponse;
 
 CFN_EXPORT void _CFHTTPMessageSetResponseURL(CFHTTPMessageRef, CFURLRef);
 CFN_EXPORT void _CFHTTPMessageSetResponseProxyURL(CFHTTPMessageRef, CFURLRef);

@@ -50,9 +50,9 @@ public:
 
     virtual ~DeviceOrientationEvent();
 
-    std::optional<double> NODELETE alpha() const;
-    std::optional<double> NODELETE beta() const;
-    std::optional<double> NODELETE gamma() const;
+    NODELETE std::optional<double> alpha() const;
+    NODELETE std::optional<double> beta() const;
+    NODELETE std::optional<double> gamma() const;
 
 #if PLATFORM(IOS_FAMILY)
     std::optional<double> compassHeading() const;
@@ -60,7 +60,7 @@ public:
 
     void initDeviceOrientationEvent(const AtomString& type, bool bubbles, bool cancelable, std::optional<double> alpha, std::optional<double> beta, std::optional<double> gamma, std::optional<double> compassHeading, std::optional<double> compassAccuracy);
 #else
-    std::optional<bool> NODELETE absolute() const;
+    NODELETE std::optional<bool> absolute() const;
 
     void initDeviceOrientationEvent(const AtomString& type, bool bubbles, bool cancelable, std::optional<double> alpha, std::optional<double> beta, std::optional<double> gamma, std::optional<bool> absolute);
 #endif

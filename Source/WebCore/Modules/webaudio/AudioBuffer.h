@@ -36,6 +36,7 @@
 #include <JavaScriptCore/TypedArrayAdaptersForwardDeclarations.h>
 #include <wtf/FixedVector.h>
 #include <wtf/Lock.h>
+#include <wtf/ThreadSafeRefCounted.h>
 
 namespace WebCore {
 
@@ -44,7 +45,9 @@ class JSDOMGlobalObject;
 class WebCoreOpaqueRoot;
 template<typename> class ExceptionOr;
 
-class AudioBuffer : public ScriptWrappable, public RefCounted<AudioBuffer> {
+// Destruction is marshalled to the main thread because the final deref may happen on the audio
+// thread, and releasing the channels touches Float32Array / JS wrappers.
+class AudioBuffer : public ScriptWrappable, public ThreadSafeRefCounted<AudioBuffer, WTF::DestructionThread::Main> {
     WTF_MAKE_TZONE_ALLOCATED(AudioBuffer);
 public:
     enum class LegacyPreventDetaching : bool { No, Yes };
@@ -64,7 +67,7 @@ public:
     size_t length() const { return hasDetachedChannelBuffer() ? 0 : m_originalLength; }
     double duration() const { return length() / static_cast<double>(sampleRate()); }
 
-    void markBuffersAsNonDetachable();
+    NODELETE void markBuffersAsNonDetachable();
 
     // Channel data access
     unsigned numberOfChannels() const { return m_channels.size(); }
@@ -74,7 +77,7 @@ public:
 
     // Native channel data access.
     RefPtr<Float32Array> channelData(unsigned channelIndex);
-    std::span<float> rawChannelData(unsigned channelIndex) LIFETIME_BOUND;
+    NODELETE std::span<float> rawChannelData(unsigned channelIndex) LIFETIME_BOUND;
     void zero();
 
     // Because an AudioBuffer has a JavaScript wrapper, which will be garbage collected, it may take a while for this object to be deleted.
@@ -82,16 +85,16 @@ public:
     // Careful! Only call this when the page unloads, after the AudioContext is no longer processing.
     void releaseMemory();
 
-    size_t memoryCost() const;
+    NODELETE size_t memoryCost() const;
 
     template<typename Visitor> void visitChannelWrappersInGCThread(Visitor&);
 
-    bool copyTo(AudioBuffer&) const;
+    NODELETE bool copyTo(AudioBuffer&) const;
 
     enum class ShouldCopyChannelData : bool { No, Yes };
     Ref<AudioBuffer> clone(ShouldCopyChannelData = ShouldCopyChannelData::Yes) const;
     
-    bool topologyMatches(const AudioBuffer&) const;
+    NODELETE bool topologyMatches(const AudioBuffer&) const;
 
     void increaseNoiseInjectionMultiplier(float amount = 0.001) { m_noiseInjectionMultiplier += amount; }
     float noiseInjectionMultiplier() const { return m_noiseInjectionMultiplier; }
@@ -102,7 +105,7 @@ private:
 
     void invalidate();
 
-    bool hasDetachedChannelBuffer() const;
+    NODELETE bool hasDetachedChannelBuffer() const;
 
     void applyNoiseIfNeeded();
 
@@ -120,6 +123,6 @@ private:
     float m_noiseInjectionMultiplier { 0 };
 };
 
-WebCoreOpaqueRoot NODELETE root(AudioBuffer*);
+NODELETE WebCoreOpaqueRoot root(AudioBuffer*);
 
 } // namespace WebCore

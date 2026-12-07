@@ -84,6 +84,7 @@
 #include <wtf/Threading.h>
 #include <wtf/WTFProcess.h>
 #include <wtf/text/StringCommon.h>
+#include <wtf/text/UTF8CStringView.h>
 
 // We don't have a NO_RETURN_DUE_TO_EXIT, nor should we. That's ridiculous.
 inline bool hiddenTruthBecauseNoReturnIsStupid() { return true; }
@@ -124,7 +125,7 @@ extern Lock crashLock;
     if (__x == __y) \
         break; \
     crashLock.lock(); \
-    WTFReportAssertionFailure(__FILE__, __LINE__, WTF_PRETTY_FUNCTION, toCString(#x " == " #y, " (" #x " == ", __x, ", " #y " == ", __y, ")").data()); \
+    WTFReportAssertionFailure(__FILE__, __LINE__, WTF_PRETTY_FUNCTION, toUTF8CString(#x " == " #y, " (" #x " == ", __x, ", " #y " == ", __y, ")").legacyCStringPointer()); \
     CRASH(); \
 } while (false)
 
@@ -132,28 +133,28 @@ extern Lock crashLock;
 
 #define RUN(test)                                           \
     do {                                                    \
-        CString testStr = toCString(PREFIX #test);          \
-        if (!shouldRun(config, testStr.data()))             \
+        auto testStr = toUTF8CString(PREFIX #test);          \
+        if (!shouldRun(config, testStr))                    \
             break;                                          \
         tasks.append(                                       \
             createSharedTask<void()>(                       \
                 [=]() {                                     \
-                    dataLog(toCString(testStr, "...\n"));   \
+                    dataLog(toUTF8CString(testStr, "...\n"));   \
                     test;                                   \
-                    dataLog(toCString(testStr, ": OK!\n")); \
+                    dataLog(toUTF8CString(testStr, ": OK!\n")); \
                 }));                                        \
     } while (false);
 
 #define RUN_UNARY(test, values) \
     for (auto a : values) {                             \
-        CString testStr = toCString(PREFIX #test, "(", a.name, ")"); \
-        if (!shouldRun(config, testStr.data()))         \
+        auto testStr = toUTF8CString(PREFIX #test, "(", a.name, ")"); \
+        if (!shouldRun(config, testStr))                \
             continue;                                   \
         tasks.append(createSharedTask<void()>(          \
             [=] () {                                    \
-                dataLog(toCString(testStr, "...\n"));   \
+                dataLog(toUTF8CString(testStr, "...\n"));   \
                 test(a.value);                          \
-                dataLog(toCString(testStr, ": OK!\n")); \
+                dataLog(toUTF8CString(testStr, ": OK!\n")); \
             }));                                        \
     }
 
@@ -165,7 +166,7 @@ extern Lock crashLock;
 #endif
 
 #define RUN_NOW(test) do {                      \
-        if (!shouldRun(config, #test))          \
+        if (!shouldRun(config, #test ""_s))     \
             break;                              \
         dataLog(PREFIX #test "...\n");          \
         {                                       \
@@ -178,14 +179,14 @@ extern Lock crashLock;
 #define RUN_BINARY(test, valuesA, valuesB) \
     for (auto a : valuesA) {                                \
         for (auto b : valuesB) {                            \
-            CString testStr = toCString(PREFIX #test, "(", a.name, ", ", b.name, ")"); \
-            if (!shouldRun(config, testStr.data()))         \
+            auto testStr = toUTF8CString(PREFIX #test, "(", a.name, ", ", b.name, ")"); \
+            if (!shouldRun(config, testStr))                \
                 continue;                                   \
             tasks.append(createSharedTask<void()>(          \
                 [=] () {                                    \
-                    dataLog(toCString(testStr, "...\n"));   \
+                    dataLog(toUTF8CString(testStr, "...\n"));   \
                     test(a.value, b.value);                 \
-                    dataLog(toCString(testStr, ": OK!\n")); \
+                    dataLog(toUTF8CString(testStr, ": OK!\n")); \
                 }));                                        \
         }                                                   \
     }
@@ -193,14 +194,14 @@ extern Lock crashLock;
     for (auto a : valuesA) {                                    \
         for (auto b : valuesB) {                                \
             for (auto c : valuesC) {                            \
-                CString testStr = toCString(PREFIX #test, "(", a.name, ", ", b.name, ",", c.name, ")"); \
-                if (!shouldRun(config, testStr.data()))         \
+                auto testStr = toUTF8CString(PREFIX #test, "(", a.name, ", ", b.name, ",", c.name, ")"); \
+                if (!shouldRun(config, testStr))                \
                     continue;                                   \
                 tasks.append(createSharedTask<void()>(          \
                     [=] () {                                    \
-                        dataLog(toCString(testStr, "...\n"));   \
+                        dataLog(toUTF8CString(testStr, "...\n"));   \
                         test(a.value, b.value, c.value);        \
-                        dataLog(toCString(testStr, ": OK!\n")); \
+                        dataLog(toUTF8CString(testStr, ": OK!\n")); \
                     }));                                        \
             }                                                   \
         }                                                       \
@@ -266,10 +267,10 @@ inline void lowerToAirForTesting(Procedure& proc)
 }
 
 template<typename Func>
-void checkDisassembly(Compilation& compilation, const Func& func, const CString& failText)
+void checkDisassembly(Compilation& compilation, NOESCAPE const Func& func, const UTF8CString& failText)
 {
-    CString disassembly = compilation.disassembly();
-    if (func(disassembly.data()))
+    auto disassembly = compilation.disassembly();
+    if (func(disassembly))
         return;
     
     crashLock.lock();
@@ -284,22 +285,45 @@ inline void checkUsesInstruction(Compilation& compilation, const char* text, boo
 {
     checkDisassembly(
         compilation,
-        [&] (const char* disassembly) -> bool {
+        [&] (UTF8CStringView disassembly) -> bool {
             if (regex)
-                return std::regex_match(disassembly, std::regex(text, std::regex::extended));
-            return strstr(disassembly, text);
+                return std::regex_match(disassembly.utf8(), std::regex(text, std::regex::extended));
+            return contains(disassembly.span(), byteCast<char8_t>(unsafeSpan(text)));
         },
-        toCString("Expected to find ", text, " but didnt!"));
+        toUTF8CString("Expected to find ", text, " but didnt!"));
 }
 
 inline void checkDoesNotUseInstruction(Compilation& compilation, const char* text)
 {
     checkDisassembly(
         compilation,
-        [&] (const char* disassembly) -> bool {
-            return !strstr(disassembly, text);
+        [&] (UTF8CStringView disassembly) -> bool {
+            return !contains(disassembly.span(), byteCast<char8_t>(unsafeSpan(text)));
         },
-        toCString("Did not expected to find ", text, " but it's there!"));
+        toUTF8CString("Did not expected to find ", text, " but it's there!"));
+}
+
+// Counts whole mnemonics, so "smull" does not also count "smull2" and "addp" does not count "faddp".
+inline void checkInstructionCount(Compilation& compilation, const char* mnemonic, unsigned expected)
+{
+    checkDisassembly(
+        compilation,
+        [&](UTF8CStringView disassembly) -> bool {
+            auto span = byteCast<char>(disassembly.span());
+            std::string_view haystack { span.data(), span.size() };
+            std::string_view needle { mnemonic };
+            unsigned count = 0;
+            for (size_t position = haystack.find(needle); position != std::string_view::npos; position = haystack.find(needle, position + 1)) {
+                size_t end = position + needle.size();
+                if (position && isASCIIAlphanumeric(haystack[position - 1]))
+                    continue;
+                if (end < haystack.size() && isASCIIAlphanumeric(haystack[end]))
+                    continue;
+                ++count;
+            }
+            return count == expected;
+        },
+        toUTF8CString("Expected ", expected, " occurrences of ", mnemonic));
 }
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
@@ -564,6 +588,7 @@ struct TestConfig {
 void run(const TestConfig* filter);
 
 void testBitAndSExt32(int32_t value, int64_t mask);
+void testBitAndSExt32WithOtherUse(int32_t value, int64_t mask);
 void testUbfx32ShiftAnd();
 void testUbfx32AndShift();
 void testUbfx64ShiftAnd();
@@ -608,6 +633,7 @@ void testBitAndZeroShiftRightArgImmMask32();
 void testBitAndZeroShiftRightArgImmMask64();
 void testBasicSelect();
 void testSelectTest();
+void testSelectTestHighBits();
 void testAddWithLeftShift32();
 void testAddWithRightShift32();
 void testAddWithUnsignedRightShift32();
@@ -664,6 +690,8 @@ void testCheckSelect();
 void testCheckSelectCheckSelect();
 void testCheckSelectAndCSE();
 void testCheckSelectAndDeadCheckCSE();
+void testCheckSelectWithPhiBeforeCheck();
+void testCheckSelectWithUpsilonBeforeCheck();
 void testPowDoubleByIntegerLoop(double xOperand, int32_t yOperand);
 double b3Pow(double x, int y);
 void testTruncOrHigh();
@@ -702,6 +730,7 @@ void testBranchBitAndImmFusion(B3::Opcode valueModifier, Type valueType, int64_t
 void testTerminalPatchpointThatNeedsToBeSpilled();
 void testTerminalPatchpointThatNeedsToBeSpilled2();
 void testPatchpointTerminalReturnValue(bool successIsRare);
+void testPrologueGeneratorLatePath();
 void testMemoryFence();
 void testStoreFence();
 void testLoadFence();
@@ -960,6 +989,22 @@ void testBranchEqualOrUnorderedFloatImms(float, float);
 void testBranchEqualOrUnorderedFloatWithUselessDoubleConversion(float, float);
 void testBranchFold(int value);
 void testDiamondFold(int value);
+void testPhiFoldChain();
+void testPhiFoldKeepsUpsilonBeforeFoldedBranch();
+void testPhiFoldUpsilonAwayFromJoin();
+void testPhiFoldLoopUnderConstantBranch(bool enterLoop);
+void testPhiFoldLoopInvariantPhis();
+void testPhiFoldDeadLoopSelfReference(bool useBitXor);
+void testPhiFoldDeadIrreducibleCycle();
+void testPhiFoldDeadLoopFeedingBranch();
+void testPhiFoldCheckAlwaysExitsBeforePhi();
+void testPhiFoldEqualConstantFromBackEdge();
+void testPhiFoldDeadLoopWithStalePredecessor();
+void testPhiFoldInBlockReachedOnlyByRetreatingEdge(bool swapArms);
+void testPhiFoldConstantInBlockReachedOnlyByRetreatingEdge(bool swapArms);
+void testPhiFoldInputFromMergedBlock(bool swapArms);
+void testPhiFoldDeadLoopHeaderEnteredFromRoot();
+void testPhiFoldLoopPhiTrivialAfterLatch();
 void testBranchNotEqualFoldPtr(intptr_t value);
 void testBranchEqualFoldPtr(intptr_t value);
 void testBranchLoadPtr();
@@ -998,6 +1043,7 @@ void testPatchpointWithAnyResult();
 void testSimpleCheck();
 void testCheckFalse();
 void testCheckTrue();
+void testCheckTrueBeforeTerminalWithResult();
 void testCheckLessThan();
 void testCheckMegaCombo();
 void testCheckTrickyMegaCombo();
@@ -1138,6 +1184,14 @@ void testMulArgDouble(double);
 void testMulArgsDouble(double, double);
 void testMulNegArgsDouble();
 void testMulNegArgsFloat();
+void testMulNegArgArgDouble();
+void testMulArgNegArgDouble();
+void testMulNegArgArgFloat();
+void testMulArgNegArgFloat();
+void testMulNegArgArgInt32();
+void testMulNegNegArgsDouble();
+void testMulNegArgArgDoubleMultiUse();
+void testMulNegArgArgDoubleAcrossBlocks(bool);
 void testCallSimpleDouble(double, double);
 void testCallSimpleFloat(float, float);
 void testCallFunctionWithHellaDoubleArguments();
@@ -1194,6 +1248,8 @@ void testSwitchSameCaseAsDefault();
 void testSwitchChillDiv(unsigned degree, unsigned gap);
 void testSwitchTargettingSameBlock();
 void testSwitchTargettingSameBlockFoldPathConstant();
+void testBranchOnPhiOfTakenComparesFoldPathConstant();
+void testSwitchOnConstant(int64_t key, bool is64Bit);
 void testSwitchSparseI64RangeOverflow();
 void testTruncFold(int64_t value);
 void testZExt32(int32_t value);
@@ -1280,6 +1336,10 @@ void testDepend32();
 void testDepend64();
 void testWasmBoundsCheck(unsigned offset);
 void testWasmAddress();
+void testWasmAddressWithConstantIndex();
+void testWasmAddressZeroExtendScaledIndex();
+void testWasmAddressZeroExtend32BitShiftWraps();
+void testWasmAddressScaledIndexWithLockedShlChild();
 void testFastTLSLoad();
 void testFastTLSStore();
 void testDoubleLiteralComparison(double, double);
@@ -1379,7 +1439,14 @@ void testCSELoadAfterStoreDiamond(bool flag);
 void testCSELoadAcrossLoopBackEdge(unsigned count);
 void testCSELoopHeaderLoadFromBackEdgeStore(unsigned count);
 
-bool shouldRun(const TestConfig*, const char* testName);
+void testFixSSALocalOnly();
+void testFixSSADiamondSetInOneArm(bool flag);
+void testFixSSADiamondJoinPhi(bool flag);
+void testFixSSADominatorChain(bool flag);
+void testFixSSAGetBeforeSet(bool flag);
+void testFixSSASetFromGetInSameBlock(bool flag);
+
+bool shouldRun(const TestConfig*, UTF8CStringView testName);
 
 void testLoadPreIndex32();
 void testLoadPreIndex64();
@@ -1459,16 +1526,18 @@ void testSShrCompare64(int64_t);
 void testInt52RoundTripUnary(int32_t);
 void testInt52RoundTripBinary();
 void testTruncSShrAddUnalignedConstant();
+void testTruncSShrShlSExt32(int32_t);
 
 void testMulHigh32();
 void testMulHigh64();
 void testUMulHigh32();
 void testUMulHigh64();
 
-void testMemoryCopy();
-void testMemoryCopyConstant();
-void testMemoryFill();
-void testMemoryFillConstant();
+void testMemoryMove();
+void testMemoryMoveConstant();
+void testMemoryMoveShort(bool usesSIMD);
+void testMemoryFill(B3::Opcode, bool isGCSafe, bool usesSIMD);
+void testGCSafeMemoryMove(bool usesSIMD);
 
 void testLoadImmutable();
 
@@ -1500,6 +1569,15 @@ void testCCmpNegatedAnd32(int32_t, int32_t);
 void testCCmpNegatedOr32(int32_t, int32_t);
 void testCCmpMixedWidth32And64(int32_t, int64_t, int32_t);
 void testCCmpMixedWidth64And32(int64_t, int32_t);
+void testCCmpChainRollback(int32_t, int32_t, int32_t, int32_t, int32_t, int32_t);
+void testXorOrCompareChain32(B3::Opcode, int32_t, int32_t, int32_t, int32_t);
+void testXorOrCompareChain64(B3::Opcode, int64_t, int64_t, int64_t);
+void testXorOrCompareChainZExt64(int64_t, int32_t);
+void testXorOrCompareChainBitImmediate32(int32_t, int32_t);
+void testXorOrCompareChainBranch64(int64_t, int64_t, int64_t, int64_t);
+void testXorOrCompareChainBranchEqualZero32(int32_t, int32_t, int32_t, int32_t);
+void testXorOrCompareChainSharedLeaf32(int32_t, int32_t, int32_t, int32_t);
+void testXorOrCompareChainLoads64(unsigned, unsigned);
 
 // ARM64 fccmp tests (floating-point conditional compare)
 void testFCCmpAndDouble(double, double, double, double);
@@ -1516,11 +1594,15 @@ void testFCCmpNegatedAndDouble(double, double, double, double);
 
 // SIMD XOR+rotate pattern matching
 void testVectorXorRotateRight64();
+void testVectorXorRotateRight64ShiftKindAndAmount();
 void testVectorXor3();
 void testVectorDotProductSplatOne();
+void testVectorReplaceLaneOfZeroWithLoad();
+void testVectorDotProductSum();
 void testVectorShrZipToExtend();
 void testVectorShrZipToExtendI32();
 void testVectorShrZipToExtendI64();
+void testVectorShrZipWithMismatchedLane();
 
 // SIMD VectorUnzip/Zip/Transpose/Reverse B3 opcodes
 void testVectorUnzipEven();

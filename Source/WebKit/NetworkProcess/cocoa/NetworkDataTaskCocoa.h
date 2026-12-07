@@ -85,19 +85,19 @@ public:
     std::optional<WebCore::PageIdentifier> pageID() const final { return m_pageID; }
     std::optional<WebPageProxyIdentifier> webPageProxyID() const final { return m_webPageProxyID; }
 
-    bool isInitiatedByDedicatedWorker() const final { return m_isInitiatedByDedicatedWorker; }
+    bool isInitiatedByWorker() const final { return m_isInitiatedByWorker; }
 
     bool navigationLosesFrameSpecificStorageAccess() const final { return m_navigationLosesFrameSpecificStorageAccess; }
 
     String description() const override;
 
-    void setH2PingCallback(const URL&, CompletionHandler<void(Expected<WTF::Seconds, WebCore::ResourceError>&&)>&&) override;
+    void setH2PingCallback(const URL&, CompletionHandler<void(std::expected<WTF::Seconds, WebCore::ResourceError>&&)>&&) override;
     void setPriority(WebCore::ResourceLoadPriority) override;
-#if ENABLE(INSPECTOR_NETWORK_THROTTLING)
-    void setEmulatedConditions(const std::optional<int64_t>& bytesPerSecondLimit) override;
-#endif
 
     void checkTAO(const WebCore::ResourceResponse&);
+
+    OptionSet<WebCore::AdvancedPrivacyProtections> advancedPrivacyProtections() const { return m_advancedPrivacyProtections; }
+    void needsCompressionDictionary(std::span<const uint8_t> sha256, CompletionHandler<void(RefPtr<WebCore::SharedBuffer>&&)>&&);
 
 private:
     NetworkDataTaskCocoa(NetworkSession&, NetworkDataTaskClient&, const NetworkLoadParameters&);
@@ -106,6 +106,9 @@ private:
     void applySniffingPoliciesAndBindRequestToInferfaceIfNeeded(RetainPtr<NSURLRequest>&, bool shouldContentSniff, WebCore::ContentEncodingSniffingPolicy);
 
     void updateFirstPartyInfoForSession(const URL&);
+
+    void updateCompressionDictionaryForRedirect(WebCore::ResourceRequest&);
+    void failForUnavailableCompressionDictionary();
 
     NSURLSessionTask* task() const final;
     WebCore::StoredCredentialsPolicy storedCredentialsPolicy() const final { return m_storedCredentialsPolicy; }
@@ -116,7 +119,7 @@ private:
 
     WeakPtr<SessionWrapper> m_sessionWrapper;
     RefPtr<SandboxExtension> m_sandboxExtension;
-    RetainPtr<NSURLSessionDataTask> m_task;
+    const RetainPtr<NSURLSessionDataTask> m_task;
     WebCore::NetworkLoadMetrics m_networkLoadMetrics;
     Markable<WebCore::FrameIdentifier> m_frameID;
     Markable<WebCore::PageIdentifier> m_pageID;
@@ -124,8 +127,11 @@ private:
 
     bool m_isForMainResourceNavigationForAnyFrame { false };
     bool m_navigationLosesFrameSpecificStorageAccess { false };
-    RefPtr<WebCore::SecurityOrigin> m_sourceOrigin;
+    bool m_siteIsolationEnabled { false };
+    const RefPtr<WebCore::SecurityOrigin> m_sourceOrigin;
     uint64_t m_requiredCookiesVersion { 0 };
+    const OptionSet<WebCore::AdvancedPrivacyProtections> m_advancedPrivacyProtections;
+    std::optional<CompressionDictionaryParameters> m_compressionDictionary;
 };
 
 WebCore::Credential serverTrustCredential(const WebCore::AuthenticationChallenge&);

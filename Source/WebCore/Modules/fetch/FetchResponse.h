@@ -81,13 +81,14 @@ public:
 
     Type type() const { return filteredResponse().type(); }
     const String& url() const;
+    const URL& firstURL() const LIFETIME_BOUND { return m_internalResponse.isRedirected() ? m_requestURL : m_internalResponse.url(); }
     bool redirected() const { return filteredResponse().isRedirected(); }
     int status() const { return filteredResponse().httpStatusCode(); }
     bool ok() const { return filteredResponse().isSuccessful(); }
     const String& statusText() const LIFETIME_BOUND { return filteredResponse().httpStatusText(); }
 
-    const FetchHeaders& headers() const { return m_headers; }
-    FetchHeaders& headers() { return m_headers; }
+    const FetchHeaders& headers() const LIFETIME_BOUND { return m_headers; }
+    FetchHeaders& headers() LIFETIME_BOUND { return m_headers; }
     ExceptionOr<Ref<FetchResponse>> clone(JSDOMGlobalObject&);
 
     void consumeBodyAsStream() final;
@@ -118,7 +119,7 @@ public:
 
     const HTTPHeaderMap& internalResponseHeaders() const LIFETIME_BOUND { return m_internalResponse.httpHeaderFields(); }
 
-    bool NODELETE isCORSSameOrigin() const;
+    NODELETE bool isCORSSameOrigin() const;
     bool hasWasmMIMEType() const;
     std::optional<ResourceLoaderIdentifier> resourceLoaderIdentifier() const { return m_resourceLoaderIdentifier; }
 
@@ -128,7 +129,7 @@ public:
 
     void setIsNavigationPreload(bool isNavigationPreload) { m_isNavigationPreload = isNavigationPreload; }
     bool isAvailableNavigationPreload() const { return m_isNavigationPreload && m_loader && !m_loader->hasLoader() && !hasReadableStreamBody(); }
-    void NODELETE markAsUsedForPreload();
+    NODELETE void markAsUsedForPreload();
     bool isUsedForPreload() const { return m_isUsedForPreload; }
 
     void setBodyLoader(UniqueRef<FetchResponseBodyLoader>&&);
@@ -144,7 +145,7 @@ private:
     void stop() final;
     void loadBody() final;
 
-    const ResourceResponse& NODELETE filteredResponse() const;
+    NODELETE const ResourceResponse& filteredResponse() const;
     void setNetworkLoadMetrics(const NetworkLoadMetrics& metrics) { m_networkLoadMetrics = metrics; }
     void closeStream();
 
@@ -154,7 +155,7 @@ private:
     class Loader final : public RefCounted<Loader>, public FetchLoaderClient {
         WTF_MAKE_TZONE_ALLOCATED(Loader);
     public:
-        static Ref<Loader> create(FetchResponse&, NotificationCallback&&, RefPtr<ReadableStreamToSharedBufferSink>&&);
+        NODELETE static Ref<Loader> create(FetchResponse&, NotificationCallback&&, RefPtr<ReadableStreamToSharedBufferSink>&&);
         ~Loader();
 
         // FetchLoaderClient.
@@ -191,13 +192,14 @@ private:
         const RefPtr<ReadableStreamToSharedBufferSink> m_pendingUpload;
     };
 
-    Loader* loader() const { return m_loader.get(); }
+    Loader* loader() const LIFETIME_BOUND { return m_loader.get(); }
 
     mutable std::optional<ResourceResponse> m_filteredResponse;
     ResourceResponse m_internalResponse;
     RefPtr<Loader> m_loader;
     std::unique_ptr<FetchResponseBodyLoader> m_bodyLoader;
     mutable String m_responseURL;
+    URL m_requestURL;
     std::optional<ResourceLoaderIdentifier> m_resourceLoaderIdentifier;
     // Opaque responses will padd their body size when used with Cache API.
     uint64_t m_bodySizeWithPadding { 0 };

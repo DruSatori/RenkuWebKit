@@ -61,7 +61,7 @@ public:
 
     void updateSharedTimer();
     void fireTimersInNestedEventLoop();
-    void NODELETE breakFireLoopForRenderingUpdate();
+    NODELETE void breakFireLoopForRenderingUpdate();
 
     unsigned nextHeapInsertionCount() { return m_currentHeapInsertionOrder++; }
 

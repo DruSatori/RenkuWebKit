@@ -26,11 +26,17 @@
 #include "config.h"
 #include "EventRegion.h"
 
+#include "ContainerNodeInlines.h"
+#include "DocumentQuirks.h"
+#include "ElementInlines.h"
 #include "EventTrackingRegions.h"
+#include "FrameTree.h"
 #include "HTMLFormControlElement.h"
+#include "LocalFrame.h"
 #include "Logging.h"
 #include "Path.h"
 #include "PathUtilities.h"
+#include "Quirks.h"
 #include "RenderAncestorIterator.h"
 #include "RenderBox.h"
 #include "RenderElementInlines.h"
@@ -54,21 +60,7 @@ EventRegionContext::~EventRegionContext() = default;
 
 void EventRegionContext::unite(const FloatRoundedRect& roundedRect, const RenderObject& renderer, const Style::ComputedStyle& style, bool overrideUserModifyIsEditable, ContributeToInteractionRegions contributeToInteractionRegions)
 {
-    auto transformAndClipIfNeeded = [&](auto input, auto transform) {
-        if (m_transformStack.isEmpty() && m_clipStack.isEmpty())
-            return input;
-
-        auto transformedAndClippedInput = m_transformStack.isEmpty() ? input : transform(m_transformStack.last(), input);
-        if (!m_clipStack.isEmpty())
-            transformedAndClippedInput.intersect(m_clipStack.last());
-
-        return transformedAndClippedInput;
-    };
-
-    auto region = transformAndClipIfNeeded(approximateAsRegion(roundedRect), [](auto affineTransform, auto region) {
-        return affineTransform.mapRegion(region);
-    });
-    m_eventRegion.unite(region, renderer, style, overrideUserModifyIsEditable);
+    m_eventRegion.unite(transformAndClip(approximateAsRegion(roundedRect)), renderer, style, overrideUserModifyIsEditable);
 
 #if ENABLE(INTERACTION_REGIONS_IN_EVENT_REGION)
     if (contributeToInteractionRegions == ContributeToInteractionRegions::No)
@@ -77,11 +69,14 @@ void EventRegionContext::unite(const FloatRoundedRect& roundedRect, const Render
     auto rect = roundedRect.rect();
     if (auto* modelObject = dynamicDowncast<RenderLayerModelObject>(renderer))
         rect = snapRectToDevicePixelsIfNeeded(rect, *modelObject);
-    auto layerBounds = transformAndClipIfNeeded(rect, [](auto affineTransform, auto rect) {
-        return affineTransform.mapRect(rect);
-    });
+    // Same transform and clip as transformAndClip().
+    auto layerBounds = rect;
+    if (!m_transformStack.isEmpty())
+        layerBounds = m_transformStack.last().mapRect(layerBounds);
+    if (!m_clipStack.isEmpty())
+        layerBounds.intersect(m_clipStack.last());
 
-    // Same transform as `transformAndClipIfNeeded`.
+    // Same transform as transformAndClip().
     std::optional<AffineTransform> transform;
     if (!m_transformStack.isEmpty()) {
         transform = m_transformStack.last();
@@ -100,6 +95,26 @@ void EventRegionContext::unite(const FloatRoundedRect& roundedRect, const Render
 #endif
 }
 
+Region EventRegionContext::transformAndClip(Region&& region) const
+{
+    if (!m_transformStack.isEmpty())
+        region = m_transformStack.last().mapRegion(region);
+    if (!m_clipStack.isEmpty())
+        region.intersect(m_clipStack.last());
+    return WTF::move(region);
+}
+
+bool EventRegionContext::uniteWouldNotChangeRegions(const FloatRect& rect, const RenderObject& renderer, const Style::ComputedStyle& style, bool overrideUserModifyIsEditable) const
+{
+#if ENABLE(INTERACTION_REGIONS_IN_EVENT_REGION)
+    if (renderer.page().shouldBuildInteractionRegions())
+        return false;
+#endif
+    auto region = approximateAsRegion(FloatRoundedRect(rect));
+    auto transformedAndClippedRegion = transformAndClip(WTF::move(region));
+    return m_eventRegion.uniteWouldNotChangeRegions(transformedAndClippedRegion, renderer, style, overrideUserModifyIsEditable);
+}
+
 bool EventRegionContext::contains(const IntRect& rect) const
 {
     if (m_transformStack.isEmpty())
@@ -108,9 +123,98 @@ bool EventRegionContext::contains(const IntRect& rect) const
     return m_eventRegion.contains(m_transformStack.last().mapRect(rect));
 }
 
+#if ENABLE(TOUCH_EVENT_REGIONS)
+static void addRendererAndAncestors(SingleThreadWeakHashSet<const RenderElement>& renderers, const RenderElement* renderer)
+{
+    for (CheckedPtr current = renderer; current; current = current->parent()) {
+        if (!renderers.add(*current).isNewEntry)
+            return;
+    }
+}
+
+static constexpr unsigned maximumTouchEventTargetCountForSubtreePruning = 64;
+
+static std::optional<SingleThreadWeakHashSet<const RenderElement>> computeTouchEventTargetAncestors(const Document& document)
+{
+    // Mouse listeners are not always in touchEventTargets() when the simulated mouse quirk applies.
+    if (document.quirks().mayDispatchSimulatedMouseEvents())
+        return std::nullopt;
+
+    SingleThreadWeakHashSet<const RenderElement> ancestors;
+    unsigned targetCount = 0;
+    auto addTarget = [&](Node& target) {
+        if (++targetCount > maximumTouchEventTargetCountForSubtreePruning)
+            return false;
+
+        RefPtr element = dynamicDowncast<Element>(target);
+        if (!element)
+            return true;
+
+        if (CheckedPtr renderer = element->renderer()) {
+            // Exclude renderer itself; its own style already carries its listener types.
+            CheckedPtr parent = renderer->parent();
+            addRendererAndAncestors(ancestors, parent.get());
+            return true;
+        }
+
+        // The children of a display: contents element can be in anonymous boxes, which don't
+        // inherit its types.
+        return !element->hasDisplayContents();
+    };
+
+    for (auto entry : document.touchEventTargetsIncludingSubframeDocuments()) {
+        Ref target = entry.key;
+        if (!addTarget(target))
+            return std::nullopt;
+    }
+#if ENABLE(IOS_TOUCH_EVENTS)
+    for (auto entry : document.touchEventHandlers()) {
+        Ref target = entry.key;
+        if (!addTarget(target))
+            return std::nullopt;
+    }
+#endif
+
+    // Reach subframe owners so non-composited subframes still paint into this event region.
+    if (RefPtr frame = document.frame()) {
+        for (RefPtr child = frame->tree().firstChild(); child; child = child->tree().nextSibling()) {
+            CheckedPtr ownerRenderer = child->ownerRenderer();
+            if (!ownerRenderer)
+                continue;
+
+            CheckedPtr parent = ownerRenderer->parent();
+            addRendererAndAncestors(ancestors, parent.get());
+        }
+    }
+
+    return ancestors;
+}
+
+bool EventRegionContext::mayHaveDescendantTouchEventTargets(const RenderElement& renderer)
+{
+    Ref<const Document> document = renderer.document();
+    auto& ancestors = m_knownTouchEventTargetAncestors.ensure(document, [&] {
+        return computeTouchEventTargetAncestors(document);
+    }).iterator->value;
+    return !ancestors || ancestors->contains(renderer);
+}
+
+bool EventRegionContext::touchEventListenerRegionsContain(const IntRect& rect, OptionSet<EventListenerRegionType> eventListenerRegionTypes) const
+{
+    // Descendants are clipped at least as much as this box.
+    auto mappedRect = m_transformStack.isEmpty() ? rect : m_transformStack.last().mapRect(rect);
+    if (!m_clipStack.isEmpty())
+        mappedRect.intersect(m_clipStack.last());
+    if (mappedRect.isEmpty())
+        return true;
+
+    return m_eventRegion.touchEventListenerRegionsContain(mappedRect, eventListenerRegionTypes);
+}
+#endif
+
 #if ENABLE(INTERACTION_REGIONS_IN_EVENT_REGION)
 
-static std::optional<FloatRect> guardRectForRegionBounds(const InteractionRegion& region)
+static std::optional<FloatRect> guardRectForRegionBounds(const InteractionRegion& region, bool shapeIsInset)
 {
     constexpr int minimumSize = 20;
     constexpr int occlusionMargin = 10;
@@ -133,7 +237,7 @@ static std::optional<FloatRect> guardRectForRegionBounds(const InteractionRegion
         isSmallRect = true;
     }
 
-    if (isSmallRect || isComplexShape)
+    if (isSmallRect || isComplexShape || shapeIsInset)
         return guardRect;
 
     return std::nullopt;
@@ -144,60 +248,68 @@ void EventRegionContext::uniteInteractionRegions(const RenderObject& renderer, c
     if (!renderer.page().shouldBuildInteractionRegions())
         return;
 
-    if (auto interactionRegion = interactionRegionForRenderedRegion(renderer, layerBounds, clipOffset, transform)) {
-        auto rectForTracking = enclosingIntRect(interactionRegion->rectInLayerCoordinates);
+    if (auto renderedRegion = interactionRegionForRenderedRegion(renderer, layerBounds, clipOffset, transform)) {
+        auto& [interactionRegion, shapeIsInset, hasNoVisualBorders, guardsCompositedContent] = *renderedRegion;
+        auto rectForTracking = enclosingIntRect(interactionRegion.rectInLayerCoordinates);
 
-        if (interactionRegion->type == InteractionRegion::Type::Occlusion) {
+        if (interactionRegion.type == InteractionRegion::Type::Occlusion) {
             auto result = m_occlusionRects.add(rectForTracking);
             if (!result.isNewEntry)
                 return;
 
-            m_interactionRegions.append(*interactionRegion);
+            m_interactionRegions.append(interactionRegion);
             return;
         }
 
-        if (interactionRegion->type == InteractionRegion::Type::Guard) {
+        if (interactionRegion.type == InteractionRegion::Type::Guard) {
+            if (guardsCompositedContent)
+                m_guardContainersWithCompositedContent.add(interactionRegion.nodeIdentifier);
+
             auto result = m_guardRects.add(rectForTracking, Inflated::No);
             if (!result.isNewEntry)
                 return;
 
-            m_interactionRegions.append(*interactionRegion);
+            m_interactionRegions.append(interactionRegion);
             return;
         }
 
-        auto result = m_interactionRectsAndContentHints.set(rectForTracking, interactionRegion->contentHint);
-        if (!result.isNewEntry)
-            return;
+        auto result = m_interactionRectsAndContentHints.set(rectForTracking, interactionRegion.contentHint);
+        bool defaultContentHint = interactionRegion.contentHint == InteractionRegion::ContentHint::Default;
+        if (!result.isNewEntry) {
+            if (!defaultContentHint || !sharesRectWithContainerAncestor(renderer, rectForTracking, interactionRegion.nodeIdentifier))
+                return;
+            m_hasRegionSharingRectWithContainer = true;
+        }
 
-        bool defaultContentHint = interactionRegion->contentHint == InteractionRegion::ContentHint::Default;
-        if (defaultContentHint && shouldConsolidateInteractionRegion(renderer, rectForTracking, interactionRegion->nodeIdentifier))
+        if (defaultContentHint && shouldConsolidateInteractionRegion(renderer, rectForTracking, interactionRegion.nodeIdentifier)) {
+            m_consolidatedElements.add(interactionRegion.nodeIdentifier);
             return;
+        }
 
         // This region might be a container we can remove later.
-        bool hasNoVisualBorders = !renderer.hasVisibleBoxDecorations();
         if (hasNoVisualBorders) {
             if (auto* renderElement = dynamicDowncast<RenderElement>(renderer))
                 m_containerRemovalCandidates.add(renderElement->element()->nodeIdentifier());
         }
 
-        auto discoveredAddResult = m_discoveredRegionsByElement.add(interactionRegion->nodeIdentifier, Vector<InteractionRegion>());
-        discoveredAddResult.iterator->value.append(*interactionRegion);
+        auto discoveredAddResult = m_discoveredRegionsByElement.add(interactionRegion.nodeIdentifier, Vector<InteractionRegion>());
+        discoveredAddResult.iterator->value.append(interactionRegion);
         if (!discoveredAddResult.isNewEntry)
             return;
 
-        auto guardRect = guardRectForRegionBounds(*interactionRegion);
+        auto guardRect = guardRectForRegionBounds(interactionRegion, shapeIsInset);
         if (guardRect) {
             auto result = m_guardRects.add(enclosingIntRect(guardRect.value()), Inflated::Yes);
             if (result.isNewEntry) {
                 m_interactionRegions.append({
                     InteractionRegion::Type::Guard,
-                    interactionRegion->nodeIdentifier,
+                    interactionRegion.nodeIdentifier,
                     guardRect.value()
                 });
             }
         }
 
-        m_interactionRegions.append(*interactionRegion);
+        m_interactionRegions.append(interactionRegion);
     }
 }
 
@@ -264,22 +376,58 @@ bool EventRegionContext::shouldConsolidateInteractionRegion(const RenderObject& 
     return false;
 }
 
-void EventRegionContext::convertGuardContainersToInteractionIfNeeded(float minimumCornerRadius)
+bool EventRegionContext::sharesRectWithContainerAncestor(const RenderObject& renderer, const IntRect& bounds, const NodeIdentifier& nodeIdentifier) const
 {
-    for (auto& region : m_interactionRegions) {
-        if (region.type != InteractionRegion::Type::Guard)
+    if (!renderer.hasVisibleBoxDecorations())
+        return false;
+
+    for (auto& ancestor : ancestorsOfType<RenderElement>(renderer)) {
+        if (!ancestor.element())
             continue;
 
-        if (!m_discoveredRegionsByElement.contains(region.nodeIdentifier)) {
-            auto rectForTracking = enclosingIntRect(region.rectInLayerCoordinates);
-            auto result = m_interactionRectsAndContentHints.add(rectForTracking, region.contentHint);
-            if (result.isNewEntry) {
-                region.type = InteractionRegion::Type::Interaction;
-                region.cornerRadius = minimumCornerRadius;
-                m_discoveredRegionsByElement.add(region.nodeIdentifier, Vector<InteractionRegion>({ region }));
-            }
+        auto ancestorElementIdentifier = ancestor.element()->nodeIdentifier();
+        auto discoveredIterator = m_discoveredRegionsByElement.find(ancestorElementIdentifier);
+        if (discoveredIterator == m_discoveredRegionsByElement.end()) {
+            if (ancestor.hasVisibleBoxDecorations())
+                return false;
+            continue;
         }
+
+        auto& discoveredRegions = discoveredIterator->value;
+        return nodeIdentifier != ancestorElementIdentifier
+            && m_containerRemovalCandidates.contains(ancestorElementIdentifier)
+            && discoveredRegions.size() == 1
+            && enclosingIntRect(discoveredRegions.first().rectInLayerCoordinates) == bounds;
     }
+
+    return false;
+}
+
+void EventRegionContext::resolveGuardContainers(float minimumCornerRadius)
+{
+    m_interactionRegions.removeAllMatching([&](auto& region) {
+        if (region.type != InteractionRegion::Type::Guard)
+            return false;
+
+        if (m_discoveredRegionsByElement.contains(region.nodeIdentifier))
+            return false;
+
+        if (m_consolidatedElements.contains(region.nodeIdentifier))
+            return true;
+
+        // The guarded child's region is in its own composited layer, which this context can't see.
+        if (m_guardContainersWithCompositedContent.contains(region.nodeIdentifier))
+            return false;
+
+        auto rectForTracking = enclosingIntRect(region.rectInLayerCoordinates);
+        auto result = m_interactionRectsAndContentHints.add(rectForTracking, region.contentHint);
+        if (result.isNewEntry) {
+            region.type = InteractionRegion::Type::Interaction;
+            region.cornerRadius = minimumCornerRadius;
+            m_discoveredRegionsByElement.add(region.nodeIdentifier, Vector<InteractionRegion>({ region }));
+        }
+        return false;
+    });
 }
 
 void EventRegionContext::shrinkWrapInteractionRegions()
@@ -301,23 +449,23 @@ void EventRegionContext::shrinkWrapInteractionRegions()
         }
 
         FloatRect layerBounds;
-        bool canUseSingleRect = true;
+        Region coveredRegion;
         Vector<InteractionRegion> toAddAfterMerge;
-        Vector<FloatRect> discoveredRects;
-        Vector<Path> discoveredClipPaths;
+        Vector<FloatRect> discoveredRects(ReserveCapacityTag { }, discoveredRegions.size());
+        Vector<Path> discoveredClipPaths(ReserveCapacityTag { }, discoveredRegions.size());
 
-        discoveredRects.reserveInitialCapacity(discoveredRegions.size());
-        discoveredClipPaths.reserveInitialCapacity(discoveredRegions.size());
+        // Small gaps don't prevent the regions from filling a single rect.
+        constexpr float looseCoverageMargin = 3;
 
         for (const auto& discoveredRegion : discoveredRegions) {
             auto previousArea = layerBounds.area();
             auto rect = discoveredRegion.rectInLayerCoordinates;
-            auto overlap = rect;
-            overlap.intersect(layerBounds);
             layerBounds.unite(rect);
             auto growth = layerBounds.area() - previousArea;
-            if (growth > rect.area() - overlap.area() + std::numeric_limits<float>::epsilon())
-                canUseSingleRect = false;
+
+            auto coveredRect = rect;
+            coveredRect.inflate(looseCoverageMargin);
+            coveredRegion.unite(enclosingIntRect(coveredRect));
 
             auto rectForTracking = enclosingIntRect(rect);
             auto hint = m_interactionRectsAndContentHints.get(rectForTracking);
@@ -341,10 +489,21 @@ void EventRegionContext::shrinkWrapInteractionRegions()
                     Path path;
                     path.addContinuousRoundedRect(discoveredRegion.rectInLayerCoordinates, discoveredRegion.cornerRadius);
                     discoveredClipPaths.append(path);
+                } else if (discoveredRegion.cornerRadius != region.cornerRadius && discoveredRegion.maskedCorners.isEmpty()) {
+                    // Shrink wrapping uses the merged region's corner radius.
+                    Path path;
+                    path.addRoundedRect(rect, { discoveredRegion.cornerRadius, discoveredRegion.cornerRadius });
+                    discoveredClipPaths.append(path);
                 } else
                     discoveredRects.append(rect);
             }
         }
+
+        auto layerBoundsForTracking = enclosingIntRect(layerBounds);
+        bool canUseSingleRect = coveredRegion.contains(layerBoundsForTracking);
+        // The clip path of this region is relative to its own rect, and only describes its own shape.
+        if (region.clipPath && layerBoundsForTracking != enclosingIntRect(region.rectInLayerCoordinates))
+            canUseSingleRect = false;
 
         if (canUseSingleRect)
             region.rectInLayerCoordinates = layerBounds;
@@ -364,15 +523,23 @@ void EventRegionContext::shrinkWrapInteractionRegions()
         }
 
         auto finalRegionRectForTracking = enclosingIntRect(region.rectInLayerCoordinates);
-        auto originalIndex = i;
+
+        // Do not insert a new region if it creates a duplicated Interaction Rect, use its content hint instead.
+        bool hasDuplicatedRect = toAddAfterMerge.containsIf([&](const auto& extraRegion) {
+            return enclosingIntRect(extraRegion.rectInLayerCoordinates) == finalRegionRectForTracking;
+        });
+        if (hasDuplicatedRect)
+            region.contentHint = m_interactionRectsAndContentHints.get(finalRegionRectForTracking);
+
+        bool coversRegionsWithContentHint = canUseSingleRect && !region.clipPath;
+        auto contentHint = region.contentHint;
         for (auto& extraRegion : toAddAfterMerge) {
             auto extraRectForTracking = enclosingIntRect(extraRegion.rectInLayerCoordinates);
-            // Do not insert a new region if it creates a duplicated Interaction Rect.
-            if (finalRegionRectForTracking == extraRectForTracking) {
-                m_interactionRegions[originalIndex].contentHint = m_interactionRectsAndContentHints.get(extraRectForTracking);
+            if (finalRegionRectForTracking == extraRectForTracking)
                 continue;
-            }
             extraRegion.contentHint = m_interactionRectsAndContentHints.get(extraRectForTracking);
+            if (coversRegionsWithContentHint && extraRegion.contentHint == contentHint)
+                continue;
             m_interactionRegions.insert(++i, WTF::move(extraRegion));
         }
     }
@@ -414,11 +581,24 @@ void EventRegionContext::removeSuperfluousInteractionRegions()
     });
 }
 
+void EventRegionContext::removeInteractionRegionsWithDuplicatedRects()
+{
+    HashSet<IntRect> interactionRects;
+    m_interactionRegions.removeAllMatching([&](auto& region) {
+        if (region.type != InteractionRegion::Type::Interaction)
+            return false;
+        return !interactionRects.add(enclosingIntRect(region.rectInLayerCoordinates)).isNewEntry;
+    });
+}
+
 void EventRegionContext::copyInteractionRegionsToEventRegion(float minimumCornerRadius)
 {
-    convertGuardContainersToInteractionIfNeeded(minimumCornerRadius);
+    resolveGuardContainers(minimumCornerRadius);
     removeSuperfluousInteractionRegions();
     shrinkWrapInteractionRegions();
+    // A region that shares its container's rect duplicates the container's region if the container was kept.
+    if (m_hasRegionSharingRectWithContainer)
+        removeInteractionRegionsWithDuplicatedRects();
     m_eventRegion.appendInteractionRegions(m_interactionRegions);
 }
 
@@ -469,6 +649,7 @@ EventRegion::EventRegion(Region&& region
 {
 }
 
+// Keep uniteWouldNotChangeRegions() in sync with this function.
 void EventRegion::unite(const Region& region, const RenderObject& renderer, const Style::ComputedStyle& style, bool overrideUserModifyIsEditable)
 {
     if (renderer.usedPointerEvents() == PointerEvents::None)
@@ -483,7 +664,13 @@ void EventRegion::unite(const Region& region, const RenderObject& renderer, cons
         subtractAutoFromTouchActions(region);
 #endif
 
-    uniteEventListeners(region, style.eventListenerRegionTypes());
+    auto eventListenerRegionTypes = style.eventListenerRegionTypes();
+#if ENABLE(WHEEL_EVENT_REGIONS)
+    // A listbox scrolls on the main thread, so wheel events over it need to be handled synchronously, like those over a non-passive wheel event listener.
+    if (renderer.isRenderListBox())
+        eventListenerRegionTypes.add(EventListenerRegionType::NonPassiveWheel);
+#endif
+    uniteEventListeners(region, eventListenerRegionTypes);
 
 #if ENABLE(EDITABLE_REGION)
     if (m_editableRegion && (overrideUserModifyIsEditable || style.usedUserModify() != UserModify::ReadOnly)) {
@@ -753,6 +940,90 @@ void EventRegion::uniteEventListeners(const Region& region, OptionSet<EventListe
     UNUSED_PARAM(eventListenerRegionTypes);
 #endif
 }
+
+bool EventRegion::uniteWouldNotChangeRegions(const Region& region, const RenderObject& renderer, const Style::ComputedStyle& style, bool overrideUserModifyIsEditable) const
+{
+    if (renderer.usedPointerEvents() == PointerEvents::None)
+        return true;
+
+#if ENABLE(TOUCH_ACTION_REGIONS)
+    // unite() adds touch-action region slots even for an empty region.
+    if (!style.usedTouchAction().isAuto())
+        return false;
+#endif
+
+    if (region.isEmpty())
+        return true;
+
+    if (!m_region.contains(region))
+        return false;
+
+#if ENABLE(TOUCH_ACTION_REGIONS)
+    for (auto& touchActionRegion : m_touchActionRegions) {
+        if (touchActionRegion.intersects(region))
+            return false;
+    }
+#endif
+
+#if ENABLE(WHEEL_EVENT_REGIONS) || ENABLE(TOUCH_EVENT_REGIONS)
+    auto eventListenerRegionTypes = style.eventListenerRegionTypes();
+#endif
+#if ENABLE(WHEEL_EVENT_REGIONS)
+    if (renderer.isRenderListBox())
+        eventListenerRegionTypes.add(EventListenerRegionType::NonPassiveWheel);
+    if (eventListenerRegionTypes.contains(EventListenerRegionType::Wheel) && !m_wheelEventListenerRegion.contains(region))
+        return false;
+    if (eventListenerRegionTypes.contains(EventListenerRegionType::NonPassiveWheel) && !m_nonPassiveWheelEventListenerRegion.contains(region))
+        return false;
+#endif
+#if ENABLE(TOUCH_EVENT_REGIONS)
+    if (containsTouchEventType(eventListenerRegionTypes)) {
+        if (!m_touchEventListenerRegion.asynchronousDispatchRegion.contains(region))
+            return false;
+        auto& synchronousRegions = m_touchEventListenerRegion.eventSpecificSynchronousDispatchRegions;
+        for (auto eventType : eventListenerRegionTypes) {
+            if (!isNonPassiveTouchEventType(eventType))
+                continue;
+            auto it = synchronousRegions.find(eventTypeForEventListenerType(eventType));
+            if (it == synchronousRegions.end() || !it->value.contains(region))
+                return false;
+        }
+    }
+#endif
+
+#if ENABLE(EDITABLE_REGION)
+    if (m_editableRegion && (overrideUserModifyIsEditable || style.usedUserModify() != UserModify::ReadOnly) && !m_editableRegion->contains(region))
+        return false;
+#else
+    UNUSED_PARAM(overrideUserModifyIsEditable);
+#endif
+
+#if !ENABLE(TOUCH_ACTION_REGIONS) && !ENABLE(WHEEL_EVENT_REGIONS) && !ENABLE(TOUCH_EVENT_REGIONS) && !ENABLE(EDITABLE_REGION)
+    UNUSED_PARAM(style);
+#endif
+    return true;
+}
+
+#if ENABLE(TOUCH_EVENT_REGIONS)
+bool EventRegion::touchEventListenerRegionsContain(const IntRect& rect, OptionSet<EventListenerRegionType> eventListenerRegionTypes) const
+{
+    if (!containsTouchEventType(eventListenerRegionTypes))
+        return true;
+
+    if (!m_touchEventListenerRegion.asynchronousDispatchRegion.contains(rect))
+        return false;
+
+    auto& synchronousRegions = m_touchEventListenerRegion.eventSpecificSynchronousDispatchRegions;
+    for (auto eventType : eventListenerRegionTypes) {
+        if (!isNonPassiveTouchEventType(eventType))
+            continue;
+        auto it = synchronousRegions.find(eventTypeForEventListenerType(eventType));
+        if (it == synchronousRegions.end() || !it->value.contains(rect))
+            return false;
+    }
+    return true;
+}
+#endif
 
 #if ENABLE(TOUCH_EVENT_REGIONS)
 TrackingType EventRegion::eventTrackingTypeForPoint(EventTrackingRegionsEventType event, const IntPoint& point) const

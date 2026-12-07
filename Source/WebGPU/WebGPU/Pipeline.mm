@@ -26,8 +26,14 @@
 #import "Pipeline.h"
 
 #import "APIConversions.h"
+#import "Device.h"
+#import "Instance.h"
 #import "ShaderModule.h"
 #import "WGSLShaderModule.h"
+#import <memory>
+#import <wtf/BlockPtr.h>
+#import <wtf/Borrow.h>
+#import <wtf/Scope.h>
 
 #if !defined(NDEBUG) || (defined(ENABLE_LIBFUZZER) && ENABLE_LIBFUZZER && defined(ASAN_ENABLED) && ASAN_ENABLED)
 #include <csignal>
@@ -38,9 +44,13 @@
 #include <wtf/text/StringBuilder.h>
 #endif
 
-namespace WebGPU {
+namespace WebGPU::Metal {
 
-std::optional<LibraryCreationResult> createLibrary(id<MTLDevice> device, const ShaderModule& shaderModule, PipelineLayout* pipelineLayout, const String& entryPoint, NSString *label, std::span<const WGPUConstantEntry> constants, BufferBindingSizesForPipeline& mininumBufferSizes, NSError **error, String& metalShaderSource)
+#if !defined(NDEBUG) || (defined(ENABLE_LIBFUZZER) && ENABLE_LIBFUZZER && defined(ASAN_ENABLED) && ASAN_ENABLED)
+static bool enablePsoLogging();
+#endif
+
+std::optional<PreparedLibrary> prepareLibrary(const ShaderModule& shaderModule, PipelineLayout* pipelineLayout, const String& entryPoint, NSString *label, std::span<const WebGPU::ConstantEntry> constants, BufferBindingSizesForPipeline& mininumBufferSizes, NSError **error)
 {
     HashMap<String, WGSL::ConstantValue> wgslConstantValues;
 
@@ -51,13 +61,14 @@ std::optional<LibraryCreationResult> createLibrary(id<MTLDevice> device, const S
         if (const RefPtr pipelineLayoutHint = shaderModule.pipelineLayoutHint(entryPoint)) {
             if (*pipelineLayoutHint == *pipelineLayout) {
                 if (const auto* entryPointInformation = shaderModule.entryPointInformation(entryPoint))
-                    return { { shaderModule.library(), *entryPointInformation,  wgslConstantValues } };
+                    return { { shaderModule.library(), { }, label, { }, *entryPointInformation, wgslConstantValues } };
             }
         }
     }
 
-    auto* ast = shaderModule.ast();
-    RELEASE_ASSERT(ast);
+    auto ast = shaderModule.ast();
+    if (!ast)
+        return std::nullopt;
 
     std::optional<WGSL::PipelineLayout> wgslPipelineLayout { std::nullopt };
     if (pipelineLayout && pipelineLayout->numberOfBindGroupLayouts())
@@ -77,8 +88,8 @@ std::optional<LibraryCreationResult> createLibrary(id<MTLDevice> device, const S
 
     const auto& entryPointInformation = iterator->value;
 
-    for (const auto entry : constants) {
-        auto keyEntry = fromAPI(entry.key);
+    for (const auto& entry : constants) {
+        auto& keyEntry = entry.key;
         auto indexIterator = entryPointInformation.specializationConstants.find(keyEntry);
         if (indexIterator == entryPointInformation.specializationConstants.end()) {
             // Per WebGPU spec: providing a value for an override declared in the
@@ -158,20 +169,180 @@ std::optional<LibraryCreationResult> createLibrary(id<MTLDevice> device, const S
     }
     auto& msl = std::get<String>(generationResult);
 
-    auto library = ShaderModule::createLibrary(device, msl, label, error, WGSL::DeviceState {
+    return { { nil, msl, label, WGSL::DeviceState {
         .appleGPUFamily = shaderModule.device().appleGPUFamily(),
         .shaderValidationEnabled = shaderModule.device().isShaderValidationEnabled(),
         .usesInvariant = entryPointInformation.usesInvariant
-    });
-    if (error && *error)
-        return { };
+    }, entryPointInformation, wgslConstantValues } };
+}
 
+LibraryCompileRequest libraryCompileRequest(const PreparedLibrary& preparedLibrary)
+{
+    return {
+        preparedLibrary.library,
+        preparedLibrary.msl.createNSString().get(),
+        preparedLibrary.label.createNSString().get(),
+        preparedLibrary.deviceState
+    };
+}
+
+id<MTLLibrary> compileLibrary(id<MTLDevice> device, const LibraryCompileRequest& request, NSError **error)
+{
+    if (request.cachedLibrary)
+        return request.cachedLibrary;
+
+    return ShaderModule::createLibrary(device, request.msl, request.label, error, request.deviceState);
+}
+
+// The instance that the Metal completion handler of an asynchronous compile holds. Instance::destroy()
+// waits for every compile to signal that its handler no longer holds the instance, so the handler
+// never releases the last reference to the instance on Metal's threads. It signals when it is
+// destroyed, after it has released the instance, so a handler that is never called signals too.
+class AsyncCompileInstance {
+    WTF_MAKE_NONCOPYABLE(AsyncCompileInstance);
+public:
+    explicit AsyncCompileInstance(Instance& instance)
+        : m_instance(&instance)
+        , m_completions(instance.didStartAsyncCompile())
+    {
+    }
+
+    AsyncCompileInstance(AsyncCompileInstance&&) = default;
+
+    ~AsyncCompileInstance()
+    {
+        m_instance = nullptr;
+        if (m_completions)
+            m_completions->signal();
+    }
+
+    // The returned reference must be released before this is destroyed.
+    RefPtr<Instance> take() { return std::exchange(m_instance, nullptr); }
+
+private:
+    RefPtr<Instance> m_instance;
+    Box<Semaphore> m_completions;
+};
+
+template<typename Result>
+static CompletionHandler<void(Result, NSError *)> callOnWebGPUThread(Instance& instance, CompletionHandler<void(Result, NSError *)>&& callback)
+{
+    using Callback = CompletionHandler<void(Result, NSError *)>;
+
+    auto* callbackToHopBack = new Callback(WTF::move(callback));
+    // Metal runs its completion handlers on its own queues, so the returned handler is called on an
+    // arbitrary thread. It is the hop below which returns to the thread `callback` was created on.
+    return Callback { [asyncCompileInstance = AsyncCompileInstance { instance }, callbackToHopBack](Result result, NSError *error) mutable {
+        asyncCompileInstance.take()->scheduleWork([callbackToHopBack, result, error] mutable {
+            std::unique_ptr<Callback> callback(callbackToHopBack);
+            (*callback)(result, error);
+        });
+    }, CompletionHandlerCallThread::AnyThread };
+}
+
+void compileLibraryAsync(id<MTLDevice> device, Instance& instance, const LibraryCompileRequest& request, CompletionHandler<void(id<MTLLibrary>, NSError *)>&& callback)
+{
+    // A library which was already compiled needs no hop: this is still running on the WebGPU thread.
+    if (request.cachedLibrary) {
+        callback(request.cachedLibrary, nil);
+        return;
+    }
+
+    // nil device here means the device is either lost or destroyed, all which report no error
+    if (!device) {
+        callback(nil, nil);
+        return;
+    }
+
+    ShaderModule::createLibraryAsync(device, request.msl, request.label, request.deviceState, callOnWebGPUThread<id<MTLLibrary>>(instance, WTF::move(callback)));
+}
+
+void createComputePipelineStateAsync(id<MTLDevice> device, Instance& instance, MTLComputePipelineDescriptor *descriptor, CompletionHandler<void(id<MTLComputePipelineState>, NSError *)>&& callback)
+{
+    // See the comment in compileLibraryAsync(): a lost device is nil and would never call back.
+    if (!device) {
+        callback(nil, nil);
+        return;
+    }
+
+    [device newComputePipelineStateWithDescriptor:descriptor options:MTLPipelineOptionNone completionHandler:makeBlockPtr([hopBack = callOnWebGPUThread<id<MTLComputePipelineState>>(instance, WTF::move(callback))](id<MTLComputePipelineState> computePipelineState, MTLComputePipelineReflection *, NSError *error) mutable {
+        hopBack(computePipelineState, error);
+    }).get()];
+}
+
+void createRenderPipelineStateAsync(id<MTLDevice> device, Instance& instance, MTLRenderPipelineDescriptor *descriptor, CompletionHandler<void(id<MTLRenderPipelineState>, NSError *)>&& callback)
+{
+    // See the comment in compileLibraryAsync(): a lost device is nil and would never call back.
+    if (!device) {
+        callback(nil, nil);
+        return;
+    }
+
+    [device newRenderPipelineStateWithDescriptor:descriptor completionHandler:makeBlockPtr([hopBack = callOnWebGPUThread<id<MTLRenderPipelineState>>(instance, WTF::move(callback))](id<MTLRenderPipelineState> renderPipelineState, NSError *error) mutable {
+        hopBack(renderPipelineState, error);
+    }).get()];
+}
+
+ScopeExit<Function<void()>> scopedErrorReporting(Device& device, bool suppressErrors)
+{
+    bool wasErrorReportingPaused = device.pauseErrorReporting(suppressErrors);
+    return makeScopeExit(Function<void()> { [protectedDevice = protect(device), wasErrorReportingPaused] {
+        protectedDevice->pauseErrorReporting(wasErrorReportingPaused);
+    } });
+}
+
+Device::LibraryCompilation Device::asynchronousIfPossible()
+{
 #if !defined(NDEBUG) || (defined(ENABLE_LIBFUZZER) && ENABLE_LIBFUZZER && defined(ASAN_ENABLED) && ASAN_ENABLED)
-    metalShaderSource = msl;
-#else
-    UNUSED_PARAM(metalShaderSource);
+    if (enablePsoLogging())
+        return LibraryCompilation::Synchronous;
 #endif
-    return { { library, entryPointInformation, wgslConstantValues } };
+    return LibraryCompilation::Asynchronous;
+}
+
+void Device::compileLibrary(const LibraryCompileRequest& request, LibraryCompilation libraryCompilation, CompletionHandler<void(id<MTLLibrary>, NSError *)>&& callback)
+{
+    if (libraryCompilation == LibraryCompilation::Asynchronous) {
+        if (RefPtr protectedInstance = weakInstance()) {
+            compileLibraryAsync(m_device, *protectedInstance, request, WTF::move(callback));
+            return;
+        }
+    }
+
+    NSError *error = nil;
+    id<MTLLibrary> library = WebGPU::Metal::compileLibrary(m_device, request, &error);
+    callback(library, error);
+}
+
+void Device::createComputePipelineState(MTLComputePipelineDescriptor *descriptor, String&& shaderSource, LibraryCompilation libraryCompilation, CompletionHandler<void(id<MTLComputePipelineState>)>&& callback)
+{
+    auto reportError = [](NSError *error) {
+        if (error)
+            WTFLogAlways("Pipeline state creation error: %@", error); // NOLINT
+    };
+
+    if (libraryCompilation == LibraryCompilation::Asynchronous) {
+        if (RefPtr protectedInstance = weakInstance()) {
+            createComputePipelineStateAsync(m_device, *protectedInstance, descriptor, [reportError, callback = WTF::move(callback)](id<MTLComputePipelineState> computePipelineState, NSError *error) mutable {
+                reportError(error);
+                callback(computePipelineState);
+            });
+            return;
+        }
+    }
+
+    NSError *error = nil;
+#if !defined(NDEBUG) || (defined(ENABLE_LIBFUZZER) && ENABLE_LIBFUZZER && defined(ASAN_ENABLED) && ASAN_ENABLED)
+    dumpMetalReproCaseComputePSO(WTF::move(shaderSource), descriptor.computeFunction.name);
+#else
+    UNUSED_PARAM(shaderSource);
+#endif
+    id<MTLComputePipelineState> computePipelineState = [m_device newComputePipelineStateWithDescriptor:descriptor options:MTLPipelineOptionNone reflection:nil error:&error];
+#if !defined(NDEBUG) || (defined(ENABLE_LIBFUZZER) && ENABLE_LIBFUZZER && defined(ASAN_ENABLED) && ASAN_ENABLED)
+    clearMetalPSORepro();
+#endif
+    reportError(error);
+    callback(computePipelineState);
 }
 
 id<MTLFunction> createFunction(id<MTLLibrary> library, const WGSL::Reflection::EntryPointInformation& entryPointInformation, NSString *label)
@@ -194,7 +365,7 @@ NSString* errorValidatingBindGroup(const BindGroup& bindGroup, const BufferBindi
 
     auto& bindGroupLayoutEntries = bindGroupLayout->entries();
     for (const auto& resourceVector : bindGroup.resources()) {
-        for (const auto& resource : resourceVector.resourceUsages) {
+        for (const auto& resource : borrow(resourceVector.resourceUsages)) {
             auto bindingIndex = resource.binding;
             auto* buffer = get_if<RefPtr<Buffer>>(&resource.resource);
             if (!buffer)
@@ -205,7 +376,7 @@ NSString* errorValidatingBindGroup(const BindGroup& bindGroup, const BufferBindi
                 return [NSString stringWithFormat:@"Buffer size is missing for binding at index %u bind group", bindingIndex];
 
             uint64_t bufferSize = 0;
-            if (auto* bufferBinding = get_if<WGPUBufferBindingLayout>(&it->value.bindingLayout))
+            if (auto* bufferBinding = get_if<BindGroupLayout::BufferBindingLayout>(&it->value.bindingLayout))
                 bufferSize = bufferBinding->minBindingSize;
             if (mininumBufferSizes) {
                 if (auto bufferSizeIt = mininumBufferSizes->find(it->value.binding); bufferSizeIt != mininumBufferSizes->end()) {
@@ -283,7 +454,7 @@ static String psoPreamble()
 static void printPsoOnProgramExit(int sig)
 {
     if (psoReproStringBuilder().length())
-        /* NOLINT */ WTFLogAlways("// ------------------------------------------------------------------------\n// Dumping Metal repro case:\n// ------------------------------------------------------------------------\n%s\n// ------------------------------------------------------------------------\n// End of repro case\n// ------------------------------------------------------------------------", psoReproStringBuilder().toString().utf8().data());
+        /* NOLINT */ SAFE_WTFLOGALWAYS("// ------------------------------------------------------------------------\n// Dumping Metal repro case:\n// ------------------------------------------------------------------------\n%s\n// ------------------------------------------------------------------------\n// End of repro case\n// ------------------------------------------------------------------------", makeUTF8CString(psoReproStringBuilder().toString()));
 
     if (existingSigabortHandlers()[sig])
         existingSigabortHandlers()[sig](sig);
@@ -556,4 +727,4 @@ void clearMetalPSORepro()
 
 #endif
 
-} // namespace WebGPU
+} // namespace WebGPU::Metal

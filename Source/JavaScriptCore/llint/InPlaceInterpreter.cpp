@@ -37,7 +37,7 @@
 #include "Opcode.h"
 #include "WriteBarrier.h"
 
-namespace JSC { namespace IPInt {
+namespace JSC::IPInt {
 
 #define VALIDATE_IPINT_OPCODE_FROM_BASE(dispatchBase, width, opcode, name) \
 do { \
@@ -61,7 +61,7 @@ do { \
 #define VALIDATE_IPINT_GC_OPCODE(opcode, name) VALIDATE_IPINT_OPCODE_FROM_BASE(ipint_struct_new_validate, alignIPInt, opcode, name)
 #define VALIDATE_IPINT_CONVERSION_OPCODE(opcode, name) VALIDATE_IPINT_OPCODE_FROM_BASE(ipint_i32_trunc_sat_f32_s_validate, alignIPInt, opcode, name)
 #define VALIDATE_IPINT_SIMD_OPCODE(opcode, name) VALIDATE_IPINT_OPCODE_FROM_BASE(ipint_simd_v128_load_mem_validate, alignIPInt, opcode, name)
-#define VALIDATE_IPINT_ATOMIC_OPCODE(opcode, name) VALIDATE_IPINT_ATOMIC_OPCODE_FROM_BASE(ipint_memory_atomic_notify_atomic_validate, alignAtomicIPInt, opcode, name)
+#define VALIDATE_IPINT_ATOMIC_OPCODE(opcode, name) VALIDATE_IPINT_ATOMIC_OPCODE_FROM_BASE(ipint_memory_atomic_notify_atomic_validate, alignIPInt, opcode, name)
 #define VALIDATE_IPINT_ARGUMINT_OPCODE(opcode, name) VALIDATE_IPINT_OPCODE_FROM_BASE(ipint_argumINT_a0_validate, alignArgumInt, opcode, name)
 #define VALIDATE_IPINT_MINT_CALL_OPCODE(opcode, name) VALIDATE_IPINT_OPCODE_FROM_BASE(ipint_mint_a0_validate, alignMInt, opcode, name)
 #define VALIDATE_IPINT_MINT_RETURN_OPCODE(opcode, name) VALIDATE_IPINT_OPCODE_FROM_BASE(ipint_mint_r0_validate, alignMInt, opcode, name)
@@ -75,7 +75,8 @@ do { \
     v(ipint_atomic_dispatch_base, ipint_memory_atomic_notify_atomic_validate) \
 
 
-void initialize()
+// FIXME: Remove once Clang fixes Thread Safety scaling (rdar://192171252).
+void initialize() WTF_IGNORES_THREAD_SAFETY_ANALYSIS
 {
 #if !ENABLE(C_LOOP) && (CPU(ADDRESS64) && (CPU(ARM64) || CPU(X86_64)))
 
@@ -111,6 +112,6 @@ void verifyInitialization()
 #endif
 }
 
-} } // namespace JSC::IPInt
+} // namespace JSC::IPInt
 
 #endif // ENABLE(WEBASSEMBLY)

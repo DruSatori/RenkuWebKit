@@ -28,9 +28,10 @@
 
 #include "Chrome.h"
 #include "ChromeClient.h"
-#include "DestinationColorSpace.h"
+#include "ColorSpace.h"
 #include "Document.h"
 #include "DocumentPage.h"
+#include "EventLoop.h"
 #include "GPUAdapter.h"
 #include "GPUCanvasConfiguration.h"
 #include "GPUDevice.h"
@@ -44,20 +45,24 @@
 #include "InspectorInstrumentation.h"
 #include "NativeImage.h"
 #include "Page.h"
+#include "PlaceholderRenderingContextSource.h"
 #include "PlatformCALayerDelegatedContents.h"
+#include "PlatformDynamicRangeLimit.h"
 #include "PlatformScreen.h"
 #include "RenderBox.h"
 #include "RenderingUpdateScheduler.h"
 #include "ScreenProperties.h"
+#include "ScriptExecutionContext.h"
 #include "Settings.h"
+#include "VideoFrame.h"
 #include <wtf/TZoneMallocInlines.h>
-#include <wtf/threads/BinarySemaphore.h>
+#include <wtf/ThreadSafeRefCounted.h>
 
 namespace WebCore {
 
 class GPUDisplayBufferDisplayDelegate final : public GraphicsLayerContentsDisplayDelegate {
 public:
-    static Ref<GPUDisplayBufferDisplayDelegate> create(bool isOpaque = true, float contentsScale = 1)
+    NODELETE static Ref<GPUDisplayBufferDisplayDelegate> create(bool isOpaque = true, float contentsScale = 1)
     {
         return adoptRef(*new GPUDisplayBufferDisplayDelegate(isOpaque, contentsScale));
     }
@@ -74,11 +79,11 @@ public:
             layer.setOpaque(m_isOpaque);
         if (m_displayBuffer) {
             layer.setContentsFormat(m_contentsFormat);
-            layer.setDelegatedContents({ MachSendRight { m_displayBuffer }, { }, std::nullopt });
+            layer.setDelegatedContents({ MachSendRight { m_displayBuffer }, { } });
         } else
             layer.clearContents();
     }
-    GraphicsLayerCompositingCoordinatesOrientation NODELETE orientation() const final
+    NODELETE GraphicsLayerCompositingCoordinatesOrientation orientation() const final
     {
         return GraphicsLayerCompositingCoordinatesOrientation::TopDown;
     }
@@ -94,15 +99,17 @@ public:
 
         m_displayBuffer = MachSendRight { displayBuffer };
     }
-    void NODELETE setContentsFormat(ContentsFormat contentsFormat)
+    NODELETE void setContentsFormat(ContentsFormat contentsFormat)
     {
         m_contentsFormat = contentsFormat;
     }
-    void NODELETE setOpaque(bool opaque)
+    NODELETE ContentsFormat contentsFormat() const { return m_contentsFormat; }
+    NODELETE bool isOpaque() const { return m_isOpaque; }
+    NODELETE void setOpaque(bool opaque)
     {
         m_isOpaque = opaque;
     }
-    bool hasExtendedRange() const
+    NODELETE bool hasExtendedRange() const
     {
 #if ENABLE(PIXEL_FORMAT_RGBA16F)
         return m_contentsFormat == ContentsFormat::RGBA16F;
@@ -122,6 +129,64 @@ private:
     ContentsFormat m_contentsFormat { ContentsFormat::RGBA8 };
 };
 
+#if HAVE(SUPPORT_HDR_DISPLAY)
+struct ScreenHeadroom {
+    float maxEDRHeadroom { 1.f };
+    bool suppressEDR { false };
+
+    NODELETE friend bool operator==(const ScreenHeadroom&, const ScreenHeadroom&) = default;
+};
+
+static ScreenHeadroom gatherScreenHeadroom()
+{
+    assertIsMainThread();
+    ScreenHeadroom result;
+    auto screen = PlatformScreen::singleton();
+    for (const auto& screenData : screen->screenProperties().screenDataMap.values()) {
+        result.maxEDRHeadroom = std::max(result.maxEDRHeadroom, screenData.currentEDRHeadroom);
+        result.suppressEDR |= screenData.suppressEDR;
+    }
+    return result;
+}
+
+class GPUOffMainThreadScreenHeadroom final : public ThreadSafeRefCounted<GPUOffMainThreadScreenHeadroom> {
+public:
+    NODELETE static Ref<GPUOffMainThreadScreenHeadroom> create() { return adoptRef(*new GPUOffMainThreadScreenHeadroom); }
+
+    // Screen properties are only available on the main thread, but this must never wait on it: the main
+    // thread can itself be blocked on the calling worker, e.g. while terminating it. Returns the last
+    // value the main thread gathered, if any, and asks it for a fresh one. didChange runs on the main
+    // thread when the fresh value differs from the one returned.
+    std::optional<ScreenHeadroom> read(Function<void(ScreenHeadroom)>&& didChange)
+    {
+        Locker locker { m_lock };
+        if (!m_isRefreshing) {
+            m_isRefreshing = true;
+            callOnMainThread([protectedThis = Ref { *this }, didChange = WTF::move(didChange)] {
+                auto headroom = gatherScreenHeadroom();
+                bool changed;
+                {
+                    Locker locker { protectedThis->m_lock };
+                    changed = protectedThis->m_headroom != headroom;
+                    protectedThis->m_headroom = headroom;
+                    protectedThis->m_isRefreshing = false;
+                }
+                if (changed)
+                    didChange(headroom);
+            });
+        }
+        return m_headroom;
+    }
+
+private:
+    GPUOffMainThreadScreenHeadroom() = default;
+
+    Lock m_lock;
+    std::optional<ScreenHeadroom> m_headroom WTF_GUARDED_BY_LOCK(m_lock);
+    bool m_isRefreshing WTF_GUARDED_BY_LOCK(m_lock) { false };
+};
+#endif // HAVE(SUPPORT_HDR_DISPLAY)
+
 WTF_MAKE_TZONE_ALLOCATED_IMPL(GPUCanvasContextCocoa);
 
 std::unique_ptr<GPUCanvasContext> GPUCanvasContext::create(CanvasBase& canvas, GPU& gpu, Document* document)
@@ -132,7 +197,7 @@ std::unique_ptr<GPUCanvasContext> GPUCanvasContext::create(CanvasBase& canvas, G
     return context;
 }
 
-static GPUPresentationContextDescriptor NODELETE presentationContextDescriptor(GPUCompositorIntegration& compositorIntegration)
+NODELETE static GPUPresentationContextDescriptor presentationContextDescriptor(GPUCompositorIntegration& compositorIntegration)
 {
     return GPUPresentationContextDescriptor {
         compositorIntegration,
@@ -141,13 +206,14 @@ static GPUPresentationContextDescriptor NODELETE presentationContextDescriptor(G
 
 std::unique_ptr<GPUCanvasContextCocoa> GPUCanvasContextCocoa::create(CanvasBase& canvas, GPU& gpu, Document* document)
 {
-    RefPtr compositorIntegration = gpu.createCompositorIntegration();
+    Ref backing = gpu.backing();
+    RefPtr compositorIntegration = GPU::createCompositorIntegration(backing);
     if (!compositorIntegration)
         return nullptr;
-    RefPtr presentationContext = gpu.createPresentationContext(presentationContextDescriptor(*compositorIntegration));
+    RefPtr presentationContext = GPU::createPresentationContext(backing, presentationContextDescriptor(*compositorIntegration));
     if (!presentationContext)
         return nullptr;
-    return std::unique_ptr<GPUCanvasContextCocoa>(new GPUCanvasContextCocoa(canvas, compositorIntegration.releaseNonNull(), presentationContext.releaseNonNull(), document));
+    return std::unique_ptr<GPUCanvasContextCocoa>(new GPUCanvasContextCocoa(canvas, WTF::move(backing), compositorIntegration.releaseNonNull(), presentationContext.releaseNonNull(), document));
 }
 
 static GPUIntegerCoordinate getCanvasWidth(const GPUCanvasContext::CanvasType& canvas)
@@ -185,30 +251,28 @@ GPUCanvasContext::CanvasType GPUCanvasContextCocoa::htmlOrOffscreenCanvas() cons
     return downcast<OffscreenCanvas>(canvasBase());
 }
 
-GPUCanvasContextCocoa::GPUCanvasContextCocoa(CanvasBase& canvas, Ref<GPUCompositorIntegration>&& compositorIntegration, Ref<GPUPresentationContext>&& presentationContext, Document* document)
+GPUCanvasContextCocoa::GPUCanvasContextCocoa(CanvasBase& canvas, Ref<WebGPUIntegration>&& integration, Ref<GPUCompositorIntegration>&& compositorIntegration, Ref<GPUPresentationContext>&& presentationContext, Document* document)
     : GPUCanvasContext(canvas)
     , m_layerContentsDisplayDelegate(GPUDisplayBufferDisplayDelegate::create())
+    , m_integration(WTF::move(integration))
     , m_compositorIntegration(WTF::move(compositorIntegration))
     , m_presentationContext(WTF::move(presentationContext))
     , m_width(getCanvasWidth(htmlOrOffscreenCanvas()))
     , m_height(getCanvasHeight(htmlOrOffscreenCanvas()))
-#if HAVE(SUPPORT_HDR_DISPLAY)
-    , m_screenPropertiesChangedObserver(ScreenPropertiesChangedObserver::create([weakThis = WeakPtr { *this }](PlatformDisplayID displayID) {
-        RefPtr protectedThis = weakThis.get();
-        if (!protectedThis)
-            return;
-
-        Ref screen = PlatformScreen::singleton();
-        if (auto* screenData = screen->screenData(displayID))
-            protectedThis->updateScreenHeadroom(screenData->currentEDRHeadroom, screenData->suppressEDR);
-    }))
-#endif // HAVE(SUPPORT_HDR_DISPLAY)
 {
 #if HAVE(SUPPORT_HDR_DISPLAY)
-    if (document)
-        document->addScreenPropertiesChangedObserver(protect(*m_screenPropertiesChangedObserver));
-    else
-        m_screenPropertiesChangedObserver = nullptr;
+    if (document) {
+        lazyInitialize(m_screenPropertiesChangedObserver, ScreenPropertiesChangedObserver::create([weakThis = WeakPtr { *this }](PlatformDisplayID displayID) {
+            RefPtr protectedThis = weakThis.get();
+            if (!protectedThis)
+                return;
+
+            Ref screen = PlatformScreen::singleton();
+            if (auto* screenData = screen->screenData(displayID))
+                protectedThis->updateScreenHeadroom(screenData->currentEDRHeadroom, screenData->suppressEDR);
+        }));
+        document->addScreenPropertiesChangedObserver(*m_screenPropertiesChangedObserver);
+    }
 #else
     UNUSED_PARAM(document);
 #endif
@@ -216,6 +280,7 @@ GPUCanvasContextCocoa::GPUCanvasContextCocoa(CanvasBase& canvas, Ref<GPUComposit
 
 GPUCanvasContextCocoa::~GPUCanvasContextCocoa()
 {
+    protect(m_presentationContext)->unconfigure();
     CanvasRenderingContext::updateMemoryCost(0);
 
     if (auto configuration = std::exchange(m_configuration, std::nullopt))
@@ -223,47 +288,12 @@ GPUCanvasContextCocoa::~GPUCanvasContextCocoa()
 }
 
 #if HAVE(SUPPORT_HDR_DISPLAY)
-static float NODELETE interpolateHeadroom(float headroomForLow, float headroomForHigh, float limit, float limitLow, float limitHigh)
-{
-    if (headroomForHigh <= headroomForLow || limitHigh <= limitLow)
-        return headroomForHigh;
-    return std::lerp(headroomForLow, headroomForHigh, (limit - limitLow) / (limitHigh - limitLow));
-}
-
-float GPUCanvasContextCocoa::computeContentsHeadroom()
-{
-    if (m_currentEDRHeadroom <= 1.f)
-        return m_currentEDRHeadroom;
-
-    if (m_dynamicRangeLimit == PlatformDynamicRangeLimit::noLimit())
-        return m_currentEDRHeadroom;
-
-    constexpr auto forcedStandardHeadroom = 1.0000001f;
-
-    if (m_dynamicRangeLimit == PlatformDynamicRangeLimit::standard())
-        return forcedStandardHeadroom;
-
-    auto limitValue = m_dynamicRangeLimit.value();
-
-    if (m_suppressEDR) {
-        if (limitValue >= PlatformDynamicRangeLimit::constrained().value())
-            return m_currentEDRHeadroom;
-        return interpolateHeadroom(forcedStandardHeadroom, m_currentEDRHeadroom, limitValue, PlatformDynamicRangeLimit::standard().value(), PlatformDynamicRangeLimit::constrained().value());
-    }
-
-    constexpr auto maxConstrainedHeadroom = 1.6f;
-    auto suppressedHeadroom = std::min(maxConstrainedHeadroom, m_currentEDRHeadroom);
-    if (limitValue <= PlatformDynamicRangeLimit::constrained().value())
-        return interpolateHeadroom(forcedStandardHeadroom, suppressedHeadroom, limitValue, PlatformDynamicRangeLimit::standard().value(), PlatformDynamicRangeLimit::constrained().value());
-    return interpolateHeadroom(suppressedHeadroom, m_currentEDRHeadroom, limitValue, PlatformDynamicRangeLimit::constrained().value(), PlatformDynamicRangeLimit::noLimit().value());
-}
-
 void GPUCanvasContextCocoa::updateContentsHeadroom()
 {
     if (!m_layerContentsDisplayDelegate->hasExtendedRange())
         return;
 
-    m_compositorIntegration->updateContentsHeadroom(computeContentsHeadroom());
+    protect(m_compositorIntegration)->updateContentsHeadroom(headroomForDynamicRangeLimit(m_dynamicRangeLimit, m_currentEDRHeadroom, m_suppressEDR));
 }
 
 void GPUCanvasContextCocoa::updateHeadroomFromScreenProperties()
@@ -286,29 +316,28 @@ void GPUCanvasContextCocoa::updateScreenHeadroomFromScreenPropertiesIfNeeded()
     if (!m_layerContentsDisplayDelegate->hasExtendedRange())
         return;
 
-    float maxEDRHeadroom = 1.f;
-    bool suppressEDR = false;
-
-    auto gatherScreenProperties = [&] {
-        auto screen = PlatformScreen::singleton();
-        for (const auto& screenData : screen->screenProperties().screenDataMap.values()) {
-            maxEDRHeadroom = std::max(maxEDRHeadroom, screenData.currentEDRHeadroom);
-            suppressEDR |= screenData.suppressEDR;
-        }
-    };
-
+    ScreenHeadroom headroom;
     if (isMainThread())
-        gatherScreenProperties();
+        headroom = gatherScreenHeadroom();
     else {
-        BinarySemaphore semaphore;
-        callOnMainThread([&gatherScreenProperties, &semaphore] {
-            gatherScreenProperties();
-            semaphore.signal();
+        if (!m_offMainThreadScreenHeadroom)
+            lazyInitialize(m_offMainThreadScreenHeadroom, GPUOffMainThreadScreenHeadroom::create());
+        RefPtr scriptExecutionContext = protect(canvasBase())->scriptExecutionContext();
+        if (!scriptExecutionContext)
+            return;
+        auto cachedHeadroom = m_offMainThreadScreenHeadroom->read([contextIdentifier = scriptExecutionContext->identifier(), weakThis = WeakPtr { *this }](ScreenHeadroom headroom) mutable {
+            ScriptExecutionContext::postTaskTo(contextIdentifier, [weakThis = WTF::move(weakThis), headroom](ScriptExecutionContext&) {
+                if (RefPtr protectedThis = weakThis.get())
+                    protectedThis->updateScreenHeadroom(headroom.maxEDRHeadroom, headroom.suppressEDR);
+            });
         });
-        semaphore.wait();
+        // Until the main thread first answers, keep the current headroom; didChange applies its answer.
+        if (!cachedHeadroom)
+            return;
+        headroom = *cachedHeadroom;
     }
 
-    updateScreenHeadroom(maxEDRHeadroom, suppressEDR);
+    updateScreenHeadroom(headroom.maxEDRHeadroom, headroom.suppressEDR);
 }
 
 #if ENABLE(PIXEL_FORMAT_RGBA16F)
@@ -326,9 +355,7 @@ void GPUCanvasContextCocoa::setDynamicRangeLimit(PlatformDynamicRangeLimit dynam
 
 std::optional<double> GPUCanvasContextCocoa::getEffectiveDynamicRangeLimitValue() const
 {
-    auto limitValue = m_dynamicRangeLimit.value();
-    auto suppressValue = m_suppressEDR ? PlatformDynamicRangeLimit::constrained().value() : PlatformDynamicRangeLimit::noLimit().value();
-    return std::min(limitValue, suppressValue);
+    return effectiveDynamicRangeLimit(m_dynamicRangeLimit, m_suppressEDR).value();
 }
 #endif // ENABLE(PIXEL_FORMAT_RGBA16F)
 #endif // HAVE(SUPPORT_HDR_DISPLAY)
@@ -369,7 +396,7 @@ void GPUCanvasContextCocoa::didUpdateCanvasSizeProperties(bool)
     }
 }
 
-static PixelFormat readbackPixelFormat(PixelFormat format)
+NODELETE static PixelFormat readbackPixelFormat(PixelFormat format)
 {
     // ImageBufferCGBitmapBackend only supports BGRA8 and RGBA16F.
 #if ENABLE(PIXEL_FORMAT_RGBA16F)
@@ -381,6 +408,14 @@ static PixelFormat readbackPixelFormat(PixelFormat format)
     return PixelFormat::BGRA8;
 }
 
+static void drawDisplayBufferImage(NativeImage& image, ImageBuffer& buffer)
+{
+    auto& context = buffer.context();
+    GraphicsContextStateSaver stateSaver(context);
+    context.setImageInterpolationQuality(InterpolationQuality::DoNotInterpolate);
+    context.drawNativeImage(image, FloatRect { { }, buffer.logicalSize() }, FloatRect { { }, image.size() }, { CompositeOperator::Copy });
+}
+
 RefPtr<ImageBuffer> GPUCanvasContextCocoa::surfaceBufferToImageBuffer(SurfaceBuffer sourceBuffer)
 {
     RefPtr scriptExecutionContext = protect(canvasBase())->scriptExecutionContext();
@@ -389,42 +424,41 @@ RefPtr<ImageBuffer> GPUCanvasContextCocoa::surfaceBufferToImageBuffer(SurfaceBuf
     const auto size = canvasBase().size();
     if (size.isEmpty())
         return nullptr;
+    RefPtr image = m_configuration ? surfaceBufferToNativeImage(sourceBuffer) : nullptr;
     if (!m_readDisplayBuffer) {
         m_readDisplayBuffer = ImageBuffer::create(size, RenderingMode::Accelerated, RenderingPurpose::Canvas, 1, colorSpace(), readbackPixelFormat(pixelFormat()), scriptExecutionContext->graphicsClient());
         updateMemoryCost();
     }
     RefPtr<ImageBuffer> buffer = m_readDisplayBuffer;
-
-    if (!m_configuration)
+    if (!buffer || !image)
         return buffer;
+    drawDisplayBufferImage(*image, *buffer);
+    return buffer;
+}
+
+uint32_t GPUCanvasContextCocoa::displayBufferIndexForReading(SurfaceBuffer sourceBuffer)
+{
+    ASSERT(m_configuration);
 
     // FIXME: https://bugs.webkit.org/show_bug.cgi?id=294654 - OffscreenCanvas may not reflect the display the OffscreenCanvas is displayed on during background / resume
 #if HAVE(SUPPORT_HDR_DISPLAY)
     updateScreenHeadroomFromScreenPropertiesIfNeeded();
 #endif
 
-    if (m_configuration->lastPresentedFrameIndex && (sourceBuffer == SurfaceBuffer::DisplayBufferForInspector || !m_compositingResultsNeedsUpdating)) {
-        if (buffer) {
-            buffer->flushDrawingContext();
-            m_compositorIntegration->paintCompositedResultsToCanvas(*buffer, *m_configuration->lastPresentedFrameIndex);
-        }
-        return buffer;
-    }
+    if (m_configuration->lastPresentedFrameIndex && (sourceBuffer == SurfaceBuffer::DisplayBufferForInspector || !m_compositingResultsNeedsUpdating))
+        return *m_configuration->lastPresentedFrameIndex;
 
+    // The frame is presented before it is read. The read is sent after the presentation, so it
+    // reads the presented frame.
     auto frameCount = m_configuration->frameCount;
-    m_compositorIntegration->prepareForDisplay(frameCount, [weakThis = WeakPtr { *this }, frameCount, buffer] {
+    protect(m_compositorIntegration)->prepareForDisplay(frameCount, [weakThis = WeakPtr { *this }](MachSendRight&&, std::optional<uint32_t> replacedRenderBufferIndex) {
         RefPtr protectedThis = weakThis.get();
         if (!protectedThis)
             return;
-
-        RefPtr base = protectedThis->canvasBase();
-        base->clearCopiedImage();
-        if (buffer && protectedThis->m_configuration) {
-            buffer->flushDrawingContext();
-            protectedThis->m_compositorIntegration->paintCompositedResultsToCanvas(*buffer, frameCount);
-        }
+        if (replacedRenderBufferIndex)
+            protect(protectedThis->m_presentationContext)->renderBufferWasReplaced(*replacedRenderBufferIndex);
     });
-    return buffer;
+    return frameCount;
 }
 
 RefPtr<NativeImage> GPUCanvasContextCocoa::surfaceBufferToNativeImage(SurfaceBuffer sourceBuffer)
@@ -434,19 +468,33 @@ RefPtr<NativeImage> GPUCanvasContextCocoa::surfaceBufferToNativeImage(SurfaceBuf
     bool useCache = sourceBuffer != SurfaceBuffer::DisplayBufferForInspector;
     if (useCache && m_readDisplayBufferImage)
         return m_readDisplayBufferImage;
-    RefPtr imageBuffer = surfaceBufferToImageBuffer(sourceBuffer);
-    if (!imageBuffer)
+    const auto size = canvasBase().size();
+    if (size.isEmpty())
         return nullptr;
-    // The copy is what GraphicsContext::drawImageBuffer would make for each individual draw of a
-    // deferred context. It is cached here, as the read buffer is discarded whenever the contents
-    // of the canvas change.
-    RefPtr image = imageBuffer->copyNativeImage();
+    RefPtr<NativeImage> image;
+    if (m_configuration)
+        image = protect(m_compositorIntegration)->copyNativeImage(displayBufferIndexForReading(sourceBuffer));
+    else {
+        // The drawing buffer of an unconfigured context is transparent black.
+        image = ImageBuffer::sinkIntoNativeImage(ImageBuffer::create(size, RenderingMode::Unaccelerated, RenderingPurpose::Unspecified, 1, colorSpace(), PixelFormat::BGRA8));
+    }
+    // The image is cached, as reading the display buffer again would make a new copy. The cached
+    // image is discarded whenever the contents of the canvas change.
     if (!useCache)
         return image;
     m_readDisplayBufferImage = WTF::move(image);
     updateMemoryCost();
     return m_readDisplayBufferImage;
 }
+
+#if ENABLE(MEDIA_STREAM) || ENABLE(WEB_CODECS)
+RefPtr<VideoFrame> GPUCanvasContextCocoa::surfaceBufferToVideoFrame(SurfaceBuffer sourceBuffer)
+{
+    if (!m_configuration || canvasBase().size().isEmpty())
+        return nullptr;
+    return protect(m_compositorIntegration)->copyVideoFrame(displayBufferIndexForReading(sourceBuffer));
+}
+#endif
 
 RefPtr<ImageBuffer> GPUCanvasContextCocoa::transferToImageBuffer()
 {
@@ -461,16 +509,53 @@ RefPtr<ImageBuffer> GPUCanvasContextCocoa::transferToImageBuffer()
         return nullptr;
     Ref<ImageBuffer> bufferRef = buffer.releaseNonNull();
     if (m_configuration) {
-        m_compositorIntegration->paintCompositedResultsToCanvas(bufferRef, m_configuration->frameCount);
+        auto frameCount = m_configuration->frameCount;
         m_currentTexture = nullptr;
-        m_presentationContext->present(m_configuration->frameCount, true);
+        // The frame has to be presented before it can be read. For a texture format the surface
+        // cannot hold as it stands, such as rgba16float, presenting is the step that converts the
+        // rendered frame into the surface being read here, so reading first hands back a frame
+        // that has not been drawn yet.
+        Ref compositorIntegration = m_compositorIntegration;
+        compositorIntegration->prepareForDisplay(frameCount, [weakThis = WeakPtr { *this }](MachSendRight&&, std::optional<uint32_t> replacedRenderBufferIndex) {
+            RefPtr protectedThis = weakThis.get();
+            if (!protectedThis)
+                return;
+            if (replacedRenderBufferIndex)
+                protect(protectedThis->m_presentationContext)->renderBufferWasReplaced(*replacedRenderBufferIndex);
+        });
+        if (RefPtr image = compositorIntegration->copyNativeImage(frameCount))
+            drawDisplayBufferImage(*image, bufferRef);
+        // Transferring a frame away ends it, so the texture the page drew into expires and the next
+        // getCurrentTexture() has to hand back a new one.
+        protect(m_presentationContext)->present();
         m_configuration->lastPresentedFrameIndex = std::nullopt;
+        m_configuration->lastPresentedDisplayBuffer = { };
         m_readDisplayBuffer = nullptr;
         m_readDisplayBufferImage = nullptr;
         updateMemoryCost();
     }
     return bufferRef;
 }
+
+bool GPUCanvasContextCocoa::hasFrameForPlaceholder() const
+{
+    if (!m_configuration)
+        return true;
+    return m_configuration->lastPresentedFrameIndex || m_compositingResultsNeedsUpdating;
+}
+
+#if ENABLE(OFFSCREEN_CANVAS)
+bool GPUCanvasContextCocoa::commitToPlaceholder(PlaceholderRenderingContextSource& source, const std::optional<IntRect>&)
+{
+    if (!m_configuration || !m_configuration->lastPresentedFrameIndex || !m_configuration->lastPresentedDisplayBuffer)
+        return false;
+#if HAVE(SUPPORT_HDR_DISPLAY)
+    updateScreenHeadroomFromScreenPropertiesIfNeeded();
+#endif
+    Ref canvas = canvasBase();
+    return source.setPlaceholderSurface(m_configuration->lastPresentedDisplayBuffer, m_layerContentsDisplayDelegate->contentsFormat(), canvas->size(), canvas->originClean(), m_layerContentsDisplayDelegate->isOpaque());
+}
+#endif
 
 GPUCanvasContext::CanvasType GPUCanvasContextCocoa::canvas()
 {
@@ -486,25 +571,25 @@ static bool equalConfigurations(const auto& a, const auto& b)
         && a.colorSpace     == b.colorSpace;
 }
 
-static DestinationColorSpace toWebCoreColorSpace(const PredefinedColorSpace& colorSpace, const GPUCanvasToneMapping& toneMapping)
+static ColorSpace toWebCoreColorSpace(const PredefinedColorSpace& colorSpace, const GPUCanvasToneMapping& toneMapping)
 {
     switch (colorSpace) {
     case PredefinedColorSpace::SRGB:
-        return toneMapping.mode == GPUCanvasToneMappingMode::Standard ? DestinationColorSpace::SRGB() : DestinationColorSpace::ExtendedSRGB();
+        return toneMapping.mode == GPUCanvasToneMappingMode::Standard ? ColorSpace::SRGB() : ColorSpace::ExtendedSRGB();
     case PredefinedColorSpace::SRGBLinear:
-        return toneMapping.mode == GPUCanvasToneMappingMode::Standard ? DestinationColorSpace::LinearSRGB() : DestinationColorSpace::ExtendedLinearSRGB();
+        return toneMapping.mode == GPUCanvasToneMappingMode::Standard ? ColorSpace::LinearSRGB() : ColorSpace::ExtendedLinearSRGB();
 #if ENABLE(PREDEFINED_COLOR_SPACE_DISPLAY_P3)
     case PredefinedColorSpace::DisplayP3:
-        return toneMapping.mode == GPUCanvasToneMappingMode::Standard ? DestinationColorSpace::DisplayP3() : DestinationColorSpace::ExtendedDisplayP3();
+        return toneMapping.mode == GPUCanvasToneMappingMode::Standard ? ColorSpace::DisplayP3() : ColorSpace::ExtendedDisplayP3();
     case PredefinedColorSpace::DisplayP3Linear:
-        return toneMapping.mode == GPUCanvasToneMappingMode::Standard ? DestinationColorSpace::LinearDisplayP3() : DestinationColorSpace::ExtendedLinearDisplayP3();
+        return toneMapping.mode == GPUCanvasToneMappingMode::Standard ? ColorSpace::LinearDisplayP3() : ColorSpace::ExtendedLinearDisplayP3();
 #endif
     }
 
-    return DestinationColorSpace::SRGB();
+    return ColorSpace::SRGB();
 }
 
-static WebGPU::TextureFormat NODELETE computeTextureFormat(GPUTextureFormat format, GPUCanvasToneMappingMode toneMappingMode)
+NODELETE static WebGPU::TextureFormat computeTextureFormat(GPUTextureFormat format, GPUCanvasToneMappingMode toneMappingMode)
 {
     // Force Bgra8unorm to both: clamp color values to SDR, and opt out of CALayer HDR.
     if (format == GPUTextureFormat::Rgba16float && toneMappingMode == GPUCanvasToneMappingMode::Standard)
@@ -513,7 +598,7 @@ static WebGPU::TextureFormat NODELETE computeTextureFormat(GPUTextureFormat form
     return WebCore::convertToBacking(format);
 }
 
-static bool NODELETE isSupportedContextFormat(GPUTextureFormat format)
+NODELETE static bool isSupportedContextFormat(GPUTextureFormat format)
 {
     return format == GPUTextureFormat::Bgra8unorm || format == GPUTextureFormat::Rgba8unorm || format == GPUTextureFormat::Rgba16float;
 }
@@ -541,6 +626,20 @@ ExceptionOr<void> GPUCanvasContextCocoa::configure(GPUCanvasConfiguration&& conf
     if (!isSupportedContextFormat(configuration.format))
         return Exception { ExceptionCode::TypeError, "GPUCanvasContext.configure: Unsupported context format."_s };
 
+    // The device and the objects that present it have to come from the same integration. A canvas
+    // that outlived its GPU process holds objects from a lost one, so a device from the integration
+    // that replaced it brings new ones.
+    Ref integration = protect(configuration.device)->integration();
+    if (integration.ptr() != m_integration.ptr()) {
+        RefPtr compositorIntegration = GPU::createCompositorIntegration(integration);
+        RefPtr presentationContext = compositorIntegration ? GPU::createPresentationContext(integration, presentationContextDescriptor(*compositorIntegration)) : nullptr;
+        if (!presentationContext)
+            return Exception { ExceptionCode::InvalidStateError, "GPUCanvasContext.configure: Unable to configure."_s };
+        m_integration = WTF::move(integration);
+        m_compositorIntegration = compositorIntegration.releaseNonNull();
+        m_presentationContext = presentationContext.releaseNonNull();
+    }
+
     if (configuration.toneMapping.mode != GPUCanvasToneMappingMode::Standard) {
 #if ENABLE(HDR_FOR_WEBGPU)
         RefPtr scriptExecutionContext = protect(canvasBase())->scriptExecutionContext();
@@ -561,12 +660,16 @@ ExceptionOr<void> GPUCanvasContextCocoa::configure(GPUCanvasConfiguration&& conf
     m_currentEDRHeadroom = 0.f;
     m_suppressEDR = false;
 #endif // HAVE(SUPPORT_HDR_DISPLAY)
-    auto renderBuffers = m_compositorIntegration->recreateRenderBuffers(m_width, m_height, toWebCoreColorSpace(configuration.colorSpace, configuration.toneMapping), configuration.alphaMode == GPUCanvasAlphaMode::Premultiplied ? WebCore::AlphaPremultiplication::Premultiplied : WebCore::AlphaPremultiplication::Unpremultiplied, textureFormat, is<OffscreenCanvas>(canvasBase()) ? 1 : 3, configuration.device->backing());
+    auto renderBufferCount = protect(m_compositorIntegration)->recreateRenderBuffers(m_width, m_height, toWebCoreColorSpace(configuration.colorSpace, configuration.toneMapping), configuration.alphaMode == GPUCanvasAlphaMode::Premultiplied ? WebCore::AlphaPremultiplication::Premultiplied : WebCore::AlphaPremultiplication::Unpremultiplied, textureFormat, protect(configuration.device->backing()));
     // FIXME: This ASSERT() is wrong. It's totally possible for the IPC to the GPU process to timeout if the GPUP is busy, and return nothing here.
-    ASSERT(!renderBuffers.isEmpty());
+    ASSERT(renderBufferCount);
+
+#if HAVE(SUPPORT_HDR_DISPLAY)
+    updateScreenHeadroomFromScreenPropertiesIfNeeded();
+#endif
 
     bool reportValidationErrors = !dueToReshape;
-    if (!m_presentationContext->configure(configuration, m_width, m_height, reportValidationErrors))
+    if (!protect(m_presentationContext)->configure(configuration, m_width, m_height, reportValidationErrors))
         return Exception { ExceptionCode::InvalidStateError, "GPUCanvasContext.configure: Unable to configure."_s };
 
     m_layerContentsDisplayDelegate->setOpaque(configuration.alphaMode == GPUCanvasAlphaMode::Opaque);
@@ -578,10 +681,12 @@ ExceptionOr<void> GPUCanvasContextCocoa::configure(GPUCanvasConfiguration&& conf
         configuration.colorSpace,
         configuration.toneMapping,
         configuration.alphaMode,
-        WTF::move(renderBuffers),
+        renderBufferCount,
         0,
         std::nullopt,
+        { },
     };
+    updateMemoryCost();
     if (!dueToReshape)
         InspectorInstrumentation::didChangeGPUDeviceClientNodes(m_configuration->device);
     return { };
@@ -601,7 +706,7 @@ void GPUCanvasContextCocoa::unconfigure()
     }
     m_framePacer.reset();
     m_lastPreferredFrameRate = std::nullopt;
-    m_presentationContext->unconfigure();
+    protect(m_presentationContext)->unconfigure();
     auto configuration = std::exchange(m_configuration, std::nullopt);
     m_currentTexture = nullptr;
     m_readDisplayBuffer = nullptr;
@@ -641,8 +746,25 @@ ExceptionOr<Ref<GPUTexture>> GPUCanvasContextCocoa::getCurrentTexture()
         return currentTexture.releaseNonNull();
 
     willUpdateDisplayBufferContents();
-    m_currentTexture = m_presentationContext->getCurrentTexture(m_configuration->frameCount);
+    m_currentTexture = protect(m_presentationContext)->getCurrentTexture(m_configuration->frameCount);
     currentTexture = m_currentTexture;
+
+    // The texture expires once the task it was handed out in has run to completion, so that the
+    // next task draws a new frame instead of drawing over the frame this one has finished. Presenting
+    // expires it too, but that happens later in the rendering update than the animation frame
+    // callbacks do, so waiting for it would hand the same texture, and the previous frame's contents,
+    // to the first animation frame callback that asks for one.
+    if (RefPtr scriptExecutionContext = protect(canvasBase())->scriptExecutionContext()) {
+        protect(scriptExecutionContext->eventLoop())->queueTask(TaskSource::WebGPU, [weakThis = WeakPtr { *this }, texture = currentTexture] {
+            RefPtr protectedThis = weakThis.get();
+            // Anything which expired the texture in the meantime, presenting above all, has already
+            // moved on to a new frame.
+            if (!protectedThis || protectedThis->m_currentTexture != texture)
+                return;
+            protectedThis->expireCurrentTexture();
+        });
+    }
+
     return currentTexture.releaseNonNull();
 }
 
@@ -662,10 +784,10 @@ bool GPUCanvasContextCocoa::isOpaque() const
     return true;
 }
 
-DestinationColorSpace GPUCanvasContextCocoa::colorSpace() const
+ColorSpace GPUCanvasContextCocoa::colorSpace() const
 {
     if (!m_configuration)
-        return DestinationColorSpace::SRGB();
+        return ColorSpace::SRGB();
 
     return toWebCoreColorSpace(m_configuration->colorSpace, m_configuration->toneMapping);
 }
@@ -675,6 +797,13 @@ RefPtr<GraphicsLayerContentsDisplayDelegate> GPUCanvasContextCocoa::layerContent
     return m_layerContentsDisplayDelegate.ptr();
 }
 
+void GPUCanvasContextCocoa::expireCurrentTexture()
+{
+    if (RefPtr currentTexture = m_currentTexture)
+        currentTexture->destroy();
+    m_currentTexture = nullptr;
+}
+
 void GPUCanvasContextCocoa::present(uint32_t frameIndex)
 {
     if (!m_configuration)
@@ -682,11 +811,9 @@ void GPUCanvasContextCocoa::present(uint32_t frameIndex)
 
     m_compositingResultsNeedsUpdating = false;
     m_configuration->lastPresentedFrameIndex = frameIndex;
-    m_configuration->frameCount = (m_configuration->frameCount + 1) % m_configuration->renderBuffers.size();
-    if (RefPtr currentTexture = m_currentTexture)
-        currentTexture->destroy();
-    m_currentTexture = nullptr;
-    m_presentationContext->present(frameIndex);
+    m_configuration->frameCount = (m_configuration->frameCount + 1) % m_configuration->renderBufferCount;
+    expireCurrentTexture();
+    protect(m_presentationContext)->present();
 }
 
 void GPUCanvasContextCocoa::prepareForDisplay()
@@ -696,16 +823,19 @@ void GPUCanvasContextCocoa::prepareForDisplay()
     m_readDisplayBuffer = nullptr;
     m_readDisplayBufferImage = nullptr;
     updateMemoryCost();
-    ASSERT(m_configuration->frameCount < m_configuration->renderBuffers.size());
+    ASSERT(m_configuration->frameCount < m_configuration->renderBufferCount);
 
     auto frameIndex = m_configuration->frameCount;
-    m_compositorIntegration->prepareForDisplay(frameIndex, [weakThis = WeakPtr { *this }, frameIndex] {
+    protect(m_compositorIntegration)->prepareForDisplay(frameIndex, [weakThis = WeakPtr { *this }, frameIndex](MachSendRight&& displayBuffer, std::optional<uint32_t> replacedRenderBufferIndex) {
         RefPtr protectedThis = weakThis.get();
         if (!protectedThis)
             return;
-        if (frameIndex >= protectedThis->m_configuration->renderBuffers.size())
+        if (replacedRenderBufferIndex)
+            protect(protectedThis->m_presentationContext)->renderBufferWasReplaced(*replacedRenderBufferIndex);
+        if (frameIndex >= protectedThis->m_configuration->renderBufferCount)
             return;
-        protectedThis->m_layerContentsDisplayDelegate->setDisplayBuffer(protectedThis->m_configuration->renderBuffers[frameIndex]);
+        protectedThis->m_configuration->lastPresentedDisplayBuffer = WTF::move(displayBuffer);
+        protectedThis->m_layerContentsDisplayDelegate->setDisplayBuffer(protectedThis->m_configuration->lastPresentedDisplayBuffer);
         protectedThis->present(frameIndex);
         protectedThis->updateFramePacing();
     });
@@ -727,8 +857,9 @@ void GPUCanvasContextCocoa::updateFramePacing()
         m_framePacer.setDisplayNominalFramesPerSecond(*nominal);
 
     auto now = MonotonicTime::now();
-    auto gpuCost = m_compositorIntegration->lastFrameGPUCost();
-    m_framePacer.recordFrame(gpuCost, now);
+    auto gpuCost = protect(m_compositorIntegration)->lastFrameGPUCost();
+    auto presentStall = protect(m_compositorIntegration)->lastFramePresentStall();
+    m_framePacer.recordFrame(gpuCost, presentStall, now);
 
     if (!m_isRegisteredForPacing) {
         page->addGPUCanvasRequestingRenderingUpdatePacing(*this);
@@ -763,12 +894,18 @@ void GPUCanvasContextCocoa::updateMemoryCost() const
 {
     // Computes only a rough ballpark figure to drive garbage collection.
     size_t newMemoryCost = 0;
-    if (m_readDisplayBuffer)
-        newMemoryCost += m_readDisplayBuffer->memoryCost();
+    if (m_configuration) {
+        size_t bytesPerPixel = m_configuration->format == GPUTextureFormat::Rgba16float ? 8 : 4;
+        CheckedSize surfaceBytes = CheckedSize { m_width } * m_height * bytesPerPixel;
+        size_t perBufferCost = surfaceBytes.hasOverflowed() ? std::numeric_limits<size_t>::max() / 4 : std::max<size_t>(surfaceBytes.value(), 64 * KB);
+        newMemoryCost += perBufferCost * m_configuration->renderBufferCount;
+    }
+    if (RefPtr readDisplayBuffer = m_readDisplayBuffer)
+        newMemoryCost += readDisplayBuffer->memoryCost();
     if (RefPtr image = m_readDisplayBufferImage)
         newMemoryCost += image->sizeInBytes();
-    if (m_currentTexture)
-        newMemoryCost += m_currentTexture->memoryCost();
+    if (RefPtr currentTexture = m_currentTexture)
+        newMemoryCost += currentTexture->estimatedMemoryCost();
     CanvasRenderingContext::updateMemoryCost(newMemoryCost);
 }
 

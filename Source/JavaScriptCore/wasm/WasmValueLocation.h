@@ -36,9 +36,7 @@
 #include <wtf/PrintStream.h>
 #include <wtf/TZoneMalloc.h>
 
-namespace JSC {
-
-namespace Wasm {
+namespace JSC::Wasm {
 
 class ValueLocation {
     WTF_MAKE_TZONE_ALLOCATED(ValueLocation);
@@ -55,10 +53,10 @@ public:
     {
     }
 
-    explicit ValueLocation(JSValueRegs regs)
+    explicit ValueLocation(GPRReg gpr)
         : m_kind(GPRRegister)
     {
-        u.jsr = regs;
+        u.gpr = gpr;
     }
 
     explicit ValueLocation(FPRReg reg)
@@ -90,10 +88,10 @@ public:
     bool isStack() const { return kind() == Stack; }
     bool isStackArgument() const { return kind() == StackArgument; }
 
-    JSValueRegs jsr() const
+    GPRReg gpr() const
     {
         ASSERT(isGPR());
-        return u.jsr;
+        return u.gpr;
     }
 
     FPRReg fpr() const
@@ -118,7 +116,7 @@ public:
 
 private:
     union U {
-        JSValueRegs jsr;
+        GPRReg gpr;
         FPRReg fpr;
         intptr_t offsetFromFP;
         intptr_t offsetFromSP;
@@ -133,7 +131,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
     Kind m_kind;
 };
 
-} } // namespace JSC::Wasm
+} // namespace JSC::Wasm
 
 namespace WTF {
 

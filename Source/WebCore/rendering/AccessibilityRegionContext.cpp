@@ -31,7 +31,6 @@
 #include "FrameInlines.h"
 #include "RenderBox.h"
 #include "RenderBoxModelObject.h"
-#include "RenderInline.h"
 #include "RenderLineBreak.h"
 #include "RenderObjectDocument.h"
 #include "RenderText.h"
@@ -45,7 +44,7 @@ WTF_MAKE_TZONE_ALLOCATED_IMPL(AccessibilityRegionContext);
 
 AccessibilityRegionContext::~AccessibilityRegionContext()
 {
-    WeakPtr<AXObjectCache> cache;
+    CheckedPtr<AXObjectCache> cache;
     // Release all accumulated RenderText frames to the cache.
     for (auto renderTextToFrame : m_accumulatedRenderTextRects) {
         if (!cache) {
@@ -56,14 +55,14 @@ AccessibilityRegionContext::~AccessibilityRegionContext()
         if (cache) {
             // Every RenderText should reference the same AXObjectCache (the canonical one).
             ASSERT(cache.get() == renderTextToFrame.key.document().axObjectCache());
-            cache->onPaint(renderTextToFrame.key, enclosingIntRect(renderTextToFrame.value));
+            cache->onPaint(protect(renderTextToFrame.key), enclosingIntRect(renderTextToFrame.value));
         }
     }
 }
 
-void AccessibilityRegionContext::takeBounds(const RenderInline& renderInline, LayoutRect&& paintRect)
+void AccessibilityRegionContext::takeBoundsForInlineBox(const RenderBoxModelObject& inlineBox, LayoutRect&& paintRect)
 {
-    takeBoundsInternal(renderInline, enclosingIntRect(mapRect(WTF::move(paintRect))));
+    takeBoundsInternal(inlineBox, enclosingIntRect(mapRect(WTF::move(paintRect))));
 }
 
 void AccessibilityRegionContext::takeBounds(const RenderBox& renderBox, LayoutPoint paintOffset)
@@ -73,7 +72,10 @@ void AccessibilityRegionContext::takeBounds(const RenderBox& renderBox, LayoutPo
         return;
     }
     auto mappedPaintRect = enclosingIntRect(mapRect(LayoutRect(paintOffset, renderBox.borderBoxSize())));
-    takeBoundsInternal(renderBox, WTF::move(mappedPaintRect));
+    // Map the box's local coordinates like its paint rect, so that its path can be mapped without walking its ancestors.
+    auto localToPaintRect = m_transformStack.isEmpty() ? AffineTransform() : m_transformStack.last();
+    localToPaintRect.translate(paintOffset.x(), paintOffset.y());
+    takeBoundsInternal(renderBox, WTF::move(mappedPaintRect), &localToPaintRect);
 }
 
 void AccessibilityRegionContext::takeBounds(const RenderView& renderView, LayoutPoint&& paintOffset)
@@ -107,24 +109,24 @@ void AccessibilityRegionContext::takeBounds(const RenderLineBreak* renderLineBre
     takeBoundsInternal(*renderLineBreak, WTF::move(mappedPaintRect));
 }
 
-void AccessibilityRegionContext::takeBounds(const RenderInline* renderInline, LayoutRect&& paintRect)
-{
-    if (renderInline)
-        takeBounds(*renderInline, WTF::move(paintRect));
-};
-
-void AccessibilityRegionContext::takeBoundsInternal(const RenderBoxModelObject& renderObject, IntRect&& paintRect)
+void AccessibilityRegionContext::takeBoundsInternal(const RenderBoxModelObject& renderObject, IntRect&& paintRect, AffineTransform* localToPaintRect)
 {
 #if ENABLE(ACCESSIBILITY_LOCAL_FRAME)
     // We want to cache element rects without scroll applied (that's handled by AXFrameGeometry), so don't apply contentsToView.
     UNUSED_PARAM(renderObject);
 #else
-    if (RefPtr view = renderObject.document().view())
+    if (RefPtr view = renderObject.document().view()) {
+        auto contentsLocation = paintRect.location();
         paintRect = view->contentsToRootView(paintRect);
+        if (localToPaintRect) {
+            auto offset = paintRect.location() - contentsLocation;
+            *localToPaintRect = AffineTransform::makeTranslation(FloatSize(offset)) * *localToPaintRect;
+        }
+    }
 #endif
 
     if (CheckedPtr cache = protect(renderObject.document())->axObjectCache())
-        cache->onPaint(renderObject, WTF::move(paintRect));
+        cache->onPaint(renderObject, WTF::move(paintRect), localToPaintRect);
 }
 
 // Note that this function takes the bounds of a textbox that is associated with a RenderText, and not the RenderText itself.
@@ -166,17 +168,19 @@ void AccessibilityRegionContext::onPaint(const ScrollView& scrollView)
     }
 
     auto relativeFrame = frameView->frameRectShrunkByInset();
+#if ENABLE(ACCESSIBILITY_LOCAL_FRAME)
+    // frameScreenPosition accounts for the frame's position in its parent, so remove it, preserving any inset offset
+    // (matching AccessibilityScrollView::elementRect()). Don't key this off ownerElement(): the frame rect of a
+    // site-isolated iframe still holds its position in the parent, but its owner element is in another process.
+    auto frameOrigin = frameView->frameRect().location();
+    relativeFrame.move(-frameOrigin.x(), -frameOrigin.y());
+#else
     // Only normalize the rect to the root view if this scrollview isn't already associated with the root view (i.e. it has a frame owner).
     if (RefPtr frameOwnerElement = frameView->frame().ownerElement()) {
-        if (RefPtr ownerDocumentFrameView = frameOwnerElement->document().view()) {
-#if ENABLE(ACCESSIBILITY_LOCAL_FRAME)
-            // Zero out the iframe position since frameScreenPosition accounts for it.
-            relativeFrame.setLocation(IntPoint());
-#else
+        if (RefPtr ownerDocumentFrameView = frameOwnerElement->document().view())
             relativeFrame = ownerDocumentFrameView->contentsToRootView(relativeFrame);
-#endif
-        }
     }
+#endif
 
     if (CheckedPtr cache = frameView->axObjectCache())
         cache->onPaint(*frameView, WTF::move(relativeFrame));

@@ -112,6 +112,9 @@ public:
     void finishedParsing();
 
     void insertDoctype(AtomHTMLToken&&);
+    void insertProcessingInstruction(AtomHTMLToken&&);
+    void insertProcessingInstructionOnDocument(AtomHTMLToken&&);
+    void insertProcessingInstructionOnHTMLHtmlElement(AtomHTMLToken&&);
     void insertComment(AtomHTMLToken&&);
     void insertCommentOnDocument(AtomHTMLToken&&);
     void insertCommentOnHTMLHtmlElement(AtomHTMLToken&&);
@@ -123,7 +126,7 @@ public:
     void insertFormattingElement(AtomHTMLToken&&);
     void insertHTMLHeadElement(AtomHTMLToken&&);
     void insertHTMLBodyElement(AtomHTMLToken&&);
-    void insertHTMLFormElement(AtomHTMLToken&&);
+    void insertHTMLFormElement(AtomHTMLToken&&, bool isParsingTemplateContents);
     void insertScriptElement(AtomHTMLToken&&);
     void insertTextNode(const String&);
     void insertForeignElement(AtomHTMLToken&&, const AtomString& namespaceURI);
@@ -141,10 +144,10 @@ public:
 
     HTMLStackItem createElementFromSavedToken(const HTMLStackItem&);
 
-    bool NODELETE shouldFosterParent() const;
+    NODELETE bool shouldFosterParent() const;
     void fosterParent(Ref<Node>&&);
 
-    std::optional<unsigned> NODELETE indexOfFirstUnopenFormattingElement() const;
+    NODELETE std::optional<unsigned> indexOfFirstUnopenFormattingElement() const;
     void reconstructTheActiveFormattingElements();
 
     void generateImpliedEndTags();
@@ -156,11 +159,10 @@ public:
     bool hasReachedMaxDOMTreeDepth() const { return m_hasReachedMaxDOMTreeDepth; }
 
     bool isEmpty() const { return !m_openElements.stackDepth(); }
-    Element& currentElement() const { return m_openElements.top(); }
-    ContainerNode& currentNode() const { return m_openElements.topNode(); }
+    Element& currentElement() const LIFETIME_BOUND { return m_openElements.top(); }
+    ContainerNode& currentNode() const LIFETIME_BOUND { return m_openElements.topNode(); }
     ElementName currentElementName() const { return m_openElements.topElementName(); }
     HTMLStackItem& currentStackItem() const LIFETIME_BOUND { return m_openElements.topStackItem(); }
-    HTMLStackItem* oneBelowTop() const LIFETIME_BOUND { return m_openElements.oneBelowTop(); }
     TreeScope& treeScopeForCurrentNode();
     ContainerNode& containerForCurrentNode();
     Document& ownerDocumentForCurrentNode();
@@ -168,12 +170,12 @@ public:
     HTMLFormattingElementList& activeFormattingElements() const LIFETIME_BOUND { return m_activeFormattingElements; }
     bool currentIsRootNode() { return &m_openElements.topNode() == &m_openElements.rootNode(); }
 
-    Element& head() const { return m_head.element(); }
+    Element& head() const LIFETIME_BOUND { return m_head.element(); }
     HTMLStackItem& headStackItem() LIFETIME_BOUND { return m_head; }
 
     void setForm(HTMLFormElement*);
-    HTMLFormElement* form() const { return m_form.get(); }
-    RefPtr<HTMLFormElement> NODELETE takeForm();
+    HTMLFormElement* form() const LIFETIME_BOUND { return m_form.get(); }
+    NODELETE RefPtr<HTMLFormElement> takeForm();
 
     OptionSet<ParserContentPolicy> parserContentPolicy() { return m_parserContentPolicy; }
 
@@ -192,7 +194,7 @@ public:
         SetForScope<bool> m_redirectAttachToFosterParentChange;
     };
 
-    static bool NODELETE isFormattingTag(TagName);
+    NODELETE static bool isFormattingTag(TagName);
 
 private:
     Document& document() const { return m_document; }
@@ -206,7 +208,7 @@ private:
 
     void attachLater(Ref<ContainerNode>&& parent, Ref<Node>&& child, bool selfClosing = false);
 
-    void findFosterSite(HTMLConstructionSiteTask&);
+    void recordFosterSite(HTMLConstructionSiteTask&);
 
     std::tuple<RefPtr<HTMLElement>, RefPtr<JSCustomElementInterface>, RefPtr<CustomElementRegistry>> createHTMLElementOrFindCustomElementInterface(AtomHTMLToken&);
     Ref<HTMLElement> createHTMLElement(AtomHTMLToken&);
@@ -232,7 +234,7 @@ private:
     TaskQueue m_taskQueue;
 
     OptionSet<ParserContentPolicy> m_parserContentPolicy;
-    RefPtr<CustomElementRegistry> m_registry;
+    const RefPtr<CustomElementRegistry> m_registry;
     bool m_isParsingFragment;
 
     // http://www.whatwg.org/specs/web-apps/current-work/multipage/tokenization.html#parsing-main-intable

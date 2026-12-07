@@ -26,6 +26,8 @@
 #include "config.h"
 #include "PlatformXRSystem.h"
 
+#include "ValidationProcedures.h"
+
 #if ENABLE(WEBXR)
 
 #include "GPUProcessProxy.h"
@@ -41,6 +43,8 @@
 #include <wtf/TZoneMallocInlines.h>
 
 #define MESSAGE_CHECK(assertion, connection) MESSAGE_CHECK_BASE(assertion, connection)
+#define EXTRACT_WITH_MESSAGE_CHECK_COMPLETION(name, untrusted, completion, ...) \
+    EXTRACT_WITH_MESSAGE_CHECK_BASE(connection, name, untrusted, completion, __VA_ARGS__)
 #define MESSAGE_CHECK_COMPLETION(assertion, connection, completion) MESSAGE_CHECK_COMPLETION_BASE(assertion, connection, completion)
 
 namespace WebKit {
@@ -109,7 +113,7 @@ void PlatformXRSystem::ensureImmersiveSessionActivity()
     if (siteIsolationEnabled) {
         if (std::holds_alternative<Ref<ProcessActivityGroup>>(m_immersiveSessionActivity))
             return;
-        m_immersiveSessionActivity = page->activityGroupContext().foregroundProcessActivityGroup(activityName);
+        m_immersiveSessionActivity = protect(page->activityGroupContext())->foregroundProcessActivityGroup(activityName);
         return;
     }
 
@@ -160,9 +164,11 @@ static bool checkFeaturesConsent(const std::optional<PlatformXR::Device::Feature
     return result;
 }
 
-void PlatformXRSystem::requestPermissionOnSessionFeatures(IPC::Connection& connection, const WebCore::SecurityOriginData& securityOriginData, PlatformXR::SessionMode mode, const PlatformXR::Device::FeatureList& granted, const PlatformXR::Device::FeatureList& consentRequired, const PlatformXR::Device::FeatureList& consentOptional, const PlatformXR::Device::FeatureList& requiredFeaturesRequested, const PlatformXR::Device::FeatureList& optionalFeaturesRequested, CompletionHandler<void(std::optional<PlatformXR::Device::FeatureList>&&)>&& completionHandler)
+void PlatformXRSystem::requestPermissionOnSessionFeatures(IPC::Connection& connection, IPC::Untrusted<WebCore::SecurityOriginData>&& untrustedOrigin, PlatformXR::SessionMode mode, const PlatformXR::Device::FeatureList& granted, const PlatformXR::Device::FeatureList& consentRequired, const PlatformXR::Device::FeatureList& consentOptional, const PlatformXR::Device::FeatureList& requiredFeaturesRequested, const PlatformXR::Device::FeatureList& optionalFeaturesRequested, CompletionHandler<void(std::optional<PlatformXR::Device::FeatureList>&&)>&& completionHandler)
 {
     ASSERT(RunLoop::isMain());
+
+    EXTRACT_WITH_MESSAGE_CHECK_COMPLETION(securityOriginData, untrustedOrigin, completionHandler(std::nullopt), ProcessSpeaksForDomain { connection });
 
     RefPtr page = m_page.get();
     if (!page) {
@@ -181,23 +187,23 @@ void PlatformXRSystem::requestPermissionOnSessionFeatures(IPC::Connection& conne
         return;
     }
 
-    MESSAGE_CHECK_COMPLETION(m_immersiveSessionState == ImmersiveSessionState::Idle || m_immersiveSessionState == ImmersiveSessionState::SessionEndingFromWebContent, connection, completionHandler({ }));
+    MESSAGE_CHECK_COMPLETION(m_immersiveSessionState == ImmersiveSessionState::Idle || m_immersiveSessionState == ImmersiveSessionState::SessionEndingFromWebContent || m_immersiveSessionState == ImmersiveSessionState::SessionEndingFromSystem, connection, completionHandler({ }));
     setImmersiveSessionState(ImmersiveSessionState::RequestingPermissions, [](bool) mutable { });
     m_immersiveSessionGrantedFeatures = std::nullopt;
 
     xrCoordinator->requestPermissionOnSessionFeatures(*page, securityOriginData, mode, granted, consentRequired, consentOptional, requiredFeaturesRequested, optionalFeaturesRequested, [weakThis = WeakPtr { *this }, mode, securityOriginData, consentRequired, completionHandler = WTF::move(completionHandler)](std::optional<PlatformXR::Device::FeatureList>&& grantedFeatures) mutable {
         ASSERT(RunLoop::isMain());
-        auto* rawThis = weakThis.get();
-        if (rawThis && PlatformXR::isImmersive(mode)) {
+        RefPtr protectedThis = weakThis;
+        if (protectedThis && PlatformXR::isImmersive(mode)) {
             if (checkFeaturesConsent(consentRequired, grantedFeatures)) {
-                rawThis->m_immersiveSessionMode = mode;
-                rawThis->m_immersiveSessionGrantedFeatures = grantedFeatures;
-                rawThis->m_immersiveSessionSecurityOriginData = securityOriginData;
-                rawThis->setImmersiveSessionState(ImmersiveSessionState::PermissionsGranted, [grantedFeatures = WTF::move(grantedFeatures), completionHandler = WTF::move(completionHandler)](bool) mutable {
+                protectedThis->m_immersiveSessionMode = mode;
+                protectedThis->m_immersiveSessionGrantedFeatures = grantedFeatures;
+                protectedThis->m_immersiveSessionSecurityOriginData = securityOriginData;
+                protectedThis->setImmersiveSessionState(ImmersiveSessionState::PermissionsGranted, [grantedFeatures = WTF::move(grantedFeatures), completionHandler = WTF::move(completionHandler)](bool) mutable {
                     completionHandler(WTF::move(grantedFeatures));
                 });
             } else {
-                rawThis->invalidateImmersiveSessionState();
+                protectedThis->invalidateImmersiveSessionState();
                 completionHandler(WTF::move(grantedFeatures));
             }
         } else
@@ -205,7 +211,7 @@ void PlatformXRSystem::requestPermissionOnSessionFeatures(IPC::Connection& conne
     });
 }
 
-void PlatformXRSystem::initializeTrackingAndRendering(IPC::Connection& connection, std::optional<WebCore::WebGPU::TextureFormat> colorFormat, std::optional<WebCore::WebGPU::TextureFormat> depthStencilFormat)
+void PlatformXRSystem::initializeTrackingAndRendering(IPC::Connection& connection, std::optional<::WebGPU::TextureFormat> colorFormat, std::optional<::WebGPU::TextureFormat> depthStencilFormat)
 {
     ASSERT(RunLoop::isMain());
     MESSAGE_CHECK(m_immersiveSessionMode, connection);
@@ -220,6 +226,8 @@ void PlatformXRSystem::initializeTrackingAndRendering(IPC::Connection& connectio
     auto* xrCoordinator = PlatformXRSystem::xrCoordinator();
     if (!xrCoordinator)
         return;
+
+    m_immersiveSessionProcess = WebProcessProxy::fromConnection(connection).get();
 
     setImmersiveSessionState(ImmersiveSessionState::SessionRunning, [](bool) mutable { });
 
@@ -238,7 +246,16 @@ void PlatformXRSystem::initializeTrackingAndRendering(IPC::Connection& connectio
 void PlatformXRSystem::shutDownTrackingAndRendering(IPC::Connection& connection)
 {
     ASSERT(RunLoop::isMain());
-    MESSAGE_CHECK(m_immersiveSessionState == ImmersiveSessionState::SessionRunning, connection);
+    if (m_immersiveSessionState != ImmersiveSessionState::SessionRunning) {
+        // The page can end the session while the system is ending it. This then crosses SessionDidEnd, which the
+        // web process won't answer with didCompleteShutdownTriggeredBySystem, so this is its answer.
+        RefPtr process = m_processCompletingShutdownTriggeredBySystem;
+        MESSAGE_CHECK(process && process->hasConnection(connection), connection);
+        m_processCompletingShutdownTriggeredBySystem = nullptr;
+        if (m_immersiveSessionState == ImmersiveSessionState::SessionEndingFromSystem)
+            setImmersiveSessionState(ImmersiveSessionState::Idle, [](bool) mutable { });
+        return;
+    }
 
     RefPtr page = m_page.get();
     if (!page)
@@ -246,6 +263,9 @@ void PlatformXRSystem::shutDownTrackingAndRendering(IPC::Connection& connection)
 
     if (auto* xrCoordinator = PlatformXRSystem::xrCoordinator())
         xrCoordinator->endSessionIfExists(*page);
+    // A coordinator can end the session synchronously and send SessionDidEnd, which this process won't answer.
+    if (RefPtr process = m_processCompletingShutdownTriggeredBySystem; process && process->hasConnection(connection))
+        m_processCompletingShutdownTriggeredBySystem = nullptr;
     setImmersiveSessionState(ImmersiveSessionState::SessionEndingFromWebContent, [](bool) mutable { });
 }
 
@@ -294,8 +314,57 @@ void PlatformXRSystem::submitFrame(IPC::Connection& connection)
     }
 }
 
+#if ENABLE(WEBXR_LAYERS)
+void PlatformXRSystem::deleteLayer(IPC::Connection&, PlatformXR::LayerHandle handle)
+{
+    ASSERT(RunLoop::isMain());
+    if (m_immersiveSessionState != ImmersiveSessionState::SessionRunning)
+        return;
+
+    RefPtr page = m_page;
+    if (!page)
+        return;
+
+    if (auto* xrCoordinator = PlatformXRSystem::xrCoordinator())
+        xrCoordinator->deleteLayer(*page, handle);
+}
+#endif
+
+#if ENABLE(WEBXR_ANCHORS)
+void PlatformXRSystem::createAnchor(const PlatformXR::Pose& pose, CompletionHandler<void(std::expected<PlatformXR::AnchorIdentifier, WebCore::ExceptionData>)>&& passedCompletionHandler)
+{
+    auto completionHandler = [passedCompletionHandler = WTF::move(passedCompletionHandler)](WebCore::ExceptionOr<PlatformXR::AnchorIdentifier> exceptionOrValue) mutable {
+        if (exceptionOrValue.hasException()) {
+            auto exception = exceptionOrValue.releaseException();
+            passedCompletionHandler(makeUnexpected(WebCore::ExceptionData { exception.code(), exception.releaseMessage() }));
+        } else
+            passedCompletionHandler(exceptionOrValue.releaseReturnValue());
+    };
+    RefPtr page = m_page;
+    if (!page) {
+        completionHandler(WebCore::Exception { WebCore::ExceptionCode::InvalidStateError });
+        return;
+    }
+    auto* xrCoordinator = PlatformXRSystem::xrCoordinator();
+    if (!xrCoordinator) {
+        completionHandler(WebCore::Exception { WebCore::ExceptionCode::InvalidStateError });
+        return;
+    }
+    xrCoordinator->createAnchor(*page, pose, WTF::move(completionHandler));
+}
+
+void PlatformXRSystem::deleteAnchor(PlatformXR::AnchorIdentifier identifier)
+{
+    RefPtr page = m_page;
+    if (!page)
+        return;
+    if (auto* xrCoordinator = PlatformXRSystem::xrCoordinator())
+        xrCoordinator->deleteAnchor(*page, identifier);
+}
+#endif
+
 #if ENABLE(WEBXR_HIT_TEST)
-void PlatformXRSystem::requestHitTestSource(const PlatformXR::HitTestOptions& hitTestOptions, CompletionHandler<void(Expected<PlatformXR::HitTestSource, WebCore::ExceptionData>)>&& passedCompletionHandler)
+void PlatformXRSystem::requestHitTestSource(const PlatformXR::HitTestOptions& hitTestOptions, CompletionHandler<void(std::expected<PlatformXR::HitTestSource, WebCore::ExceptionData>)>&& passedCompletionHandler)
 {
     auto completionHandler = [passedCompletionHandler = WTF::move(passedCompletionHandler)](WebCore::ExceptionOr<PlatformXR::HitTestSource> exceptionOrValue) mutable {
         if (exceptionOrValue.hasException()) {
@@ -326,7 +395,7 @@ void PlatformXRSystem::deleteHitTestSource(PlatformXR::HitTestSource source)
         xrCoordinator->deleteHitTestSource(*page, source);
 }
 
-void PlatformXRSystem::requestTransientInputHitTestSource(const PlatformXR::TransientInputHitTestOptions& hitTestOptions, CompletionHandler<void(Expected<PlatformXR::TransientInputHitTestSource, WebCore::ExceptionData>)>&& passedCompletionHandler)
+void PlatformXRSystem::requestTransientInputHitTestSource(const PlatformXR::TransientInputHitTestOptions& hitTestOptions, CompletionHandler<void(std::expected<PlatformXR::TransientInputHitTestSource, WebCore::ExceptionData>)>&& passedCompletionHandler)
 {
     auto completionHandler = [passedCompletionHandler = WTF::move(passedCompletionHandler)](WebCore::ExceptionOr<PlatformXR::TransientInputHitTestSource> exceptionOrValue) mutable {
         if (exceptionOrValue.hasException()) {
@@ -361,7 +430,13 @@ void PlatformXRSystem::deleteTransientInputHitTestSource(PlatformXR::TransientIn
 void PlatformXRSystem::didCompleteShutdownTriggeredBySystem(IPC::Connection& connection)
 {
     ASSERT(RunLoop::isMain());
-    MESSAGE_CHECK(m_immersiveSessionState == ImmersiveSessionState::SessionEndingFromSystem, connection);
+    // This answers the SessionDidEnd sent by sessionDidEnd(), so only the process it was sent to can send it, once.
+    RefPtr process = m_processCompletingShutdownTriggeredBySystem;
+    MESSAGE_CHECK(process && process->hasConnection(connection), connection);
+    m_processCompletingShutdownTriggeredBySystem = nullptr;
+    // The page can request a new session before this arrives, which moves the state on.
+    if (m_immersiveSessionState != ImmersiveSessionState::SessionEndingFromSystem)
+        return;
     setImmersiveSessionState(ImmersiveSessionState::Idle, [](bool) mutable { });
 }
 
@@ -376,7 +451,10 @@ void PlatformXRSystem::sessionDidEnd(XRDeviceIdentifier deviceIdentifier)
         if (!page)
             return;
 
-        protect(page->legacyMainFrameProcess())->send(Messages::PlatformXRSystemProxy::SessionDidEnd(deviceIdentifier), page->webPageIDInMainFrameProcess());
+        protectedThis->sendToImmersiveSessionProcess(Messages::PlatformXRSystemProxy::SessionDidEnd(deviceIdentifier));
+        // Unless the web process ended the session itself, it answers with didCompleteShutdownTriggeredBySystem.
+        if (protectedThis->m_immersiveSessionProcess && protectedThis->m_immersiveSessionState != ImmersiveSessionState::SessionEndingFromWebContent)
+            protectedThis->m_processCompletingShutdownTriggeredBySystem = protectedThis->m_immersiveSessionProcess;
         protectedThis->m_immersiveSessionActivity = { };
         // If this is called when the session is running, the ending of the session is triggered by the system side
         // and we should set the state to SessionEndingFromSystem. We expect the web process to send a
@@ -397,7 +475,7 @@ void PlatformXRSystem::sessionDidUpdateVisibilityState(XRDeviceIdentifier device
         if (!page)
             return;
 
-        protect(page->legacyMainFrameProcess())->send(Messages::PlatformXRSystemProxy::SessionDidUpdateVisibilityState(deviceIdentifier, visibilityState), page->webPageIDInMainFrameProcess());
+        protectedThis->sendToImmersiveSessionProcess(Messages::PlatformXRSystemProxy::SessionDidUpdateVisibilityState(deviceIdentifier, visibilityState));
     });
 }
 
@@ -412,13 +490,28 @@ void PlatformXRSystem::sessionDidInitializeRendering(XRDeviceIdentifier deviceId
         if (!page)
             return;
 
-        protect(page->legacyMainFrameProcess())->send(Messages::PlatformXRSystemProxy::SessionDidInitializeRendering(deviceIdentifier, width, height, arrayLength), page->webPageIDInMainFrameProcess());
+        protectedThis->sendToImmersiveSessionProcess(Messages::PlatformXRSystemProxy::SessionDidInitializeRendering(deviceIdentifier, width, height, arrayLength));
     });
+}
+
+template<typename Message>
+void PlatformXRSystem::sendToImmersiveSessionProcess(Message&& message)
+{
+    RefPtr page = m_page;
+    if (!page)
+        return;
+
+    RefPtr process = m_immersiveSessionProcess;
+    if (!process)
+        return;
+    process->send(std::forward<Message>(message), page->webPageIDInProcess(*process));
 }
 
 void PlatformXRSystem::setImmersiveSessionState(ImmersiveSessionState state, CompletionHandler<void(bool)>&& completion)
 {
     m_immersiveSessionState = state;
+    if (state == ImmersiveSessionState::Idle)
+        m_immersiveSessionProcess = nullptr;
 #if PLATFORM(COCOA)
     RefPtr page = m_page.get();
     if (!page || page->isClosed()) {
@@ -430,8 +523,10 @@ void PlatformXRSystem::setImmersiveSessionState(ImmersiveSessionState state, Com
     case ImmersiveSessionState::Idle:
     case ImmersiveSessionState::RequestingPermissions:
         break;
-    case ImmersiveSessionState::PermissionsGranted:
-        return GPUProcessProxy::getOrCreate()->webXRPromptAccepted(page->ensureRunningProcess().processIdentity(), WTF::move(completion));
+    case ImmersiveSessionState::PermissionsGranted: {
+        Ref gpuProcess = GPUProcessProxy::getOrCreate();
+        return gpuProcess->webXRPromptAccepted(protect(page->ensureRunningProcess())->processIdentity(), WTF::move(completion));
+    }
     case ImmersiveSessionState::SessionRunning:
     case ImmersiveSessionState::SessionEndingFromWebContent:
     case ImmersiveSessionState::SessionEndingFromSystem:
@@ -469,6 +564,7 @@ PlatformXRCoordinator* PlatformXRSystem::xrCoordinator()
 
 } // namespace WebKit
 
+#undef EXTRACT_WITH_MESSAGE_CHECK_COMPLETION
 #undef MESSAGE_CHECK_COMPLETION
 #undef MESSAGE_CHECK
 

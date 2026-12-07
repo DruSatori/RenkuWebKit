@@ -54,33 +54,33 @@ public:
     WEBCORE_EXPORT ~ThreadGlobalData();
     void destroy(); // called on workers to clean up the ThreadGlobalData before the thread exits.
 
-    const CachedResourceRequestInitiatorTypes& cachedResourceRequestInitiatorTypes()
+    const CachedResourceRequestInitiatorTypes& cachedResourceRequestInitiatorTypes() LIFETIME_BOUND
     {
         ASSERT(!m_destroyed);
         if (!m_cachedResourceRequestInitiatorTypes) [[unlikely]]
             initializeCachedResourceRequestInitiatorTypes();
         return *m_cachedResourceRequestInitiatorTypes;
     }
-    EventNames& eventNames()
+    EventNames& eventNames() LIFETIME_BOUND
     {
         ASSERT(!m_destroyed);
         if (!m_eventNames) [[unlikely]]
             initializeEventNames();
         return *m_eventNames;
     }
-    QualifiedNameCache& qualifiedNameCache()
+    QualifiedNameCache& qualifiedNameCache() LIFETIME_BOUND
     {
         ASSERT(!m_destroyed);
         if (!m_qualifiedNameCache) [[unlikely]]
             initializeQualifiedNameCache();
         return *m_qualifiedNameCache;
     }
-    const MIMETypeRegistryThreadGlobalData& mimeTypeRegistryThreadGlobalData()
+    const MIMETypeRegistryThreadGlobalData& mimeTypeRegistryThreadGlobalData() LIFETIME_BOUND
     {
         ASSERT(!m_destroyed);
-        if (!m_MIMETypeRegistryThreadGlobalData) [[unlikely]]
+        if (!m_mimeTypeRegistryThreadGlobalData) [[unlikely]]
             initializeMimeTypeRegistryThreadGlobalData();
-        return *m_MIMETypeRegistryThreadGlobalData;
+        return *m_mimeTypeRegistryThreadGlobalData;
     }
 
     ThreadTimers& threadTimers() LIFETIME_BOUND { return m_threadTimers; }
@@ -95,7 +95,7 @@ public:
     bool isInRemoveAllEventListeners() const { return m_isInRemoveAllEventListeners; }
     void setIsInRemoveAllEventListeners(bool value) { m_isInRemoveAllEventListeners = value; }
 
-    FontCache& fontCache()
+    FontCache& fontCache() LIFETIME_BOUND
     {
         ASSERT(!m_destroyed);
         if (!m_fontCache) [[unlikely]]
@@ -103,8 +103,8 @@ public:
         return *m_fontCache;
     }
 
-    FontCache* fontCacheIfExists() { return m_fontCache.get(); }
-    FontCache* fontCacheIfNotDestroyed() { return m_destroyed ? nullptr : &fontCache(); }
+    FontCache* fontCacheIfExists() LIFETIME_BOUND { return m_fontCache.get(); }
+    FontCache* fontCacheIfNotDestroyed() LIFETIME_BOUND { return m_destroyed ? nullptr : &fontCache(); }
 
 private:
     bool m_destroyed { false };
@@ -115,12 +115,12 @@ private:
     WEBCORE_EXPORT void initializeMimeTypeRegistryThreadGlobalData();
     WEBCORE_EXPORT void initializeFontCache();
 
-    std::unique_ptr<CachedResourceRequestInitiatorTypes> m_cachedResourceRequestInitiatorTypes;
-    std::unique_ptr<EventNames> m_eventNames;
+    const std::unique_ptr<CachedResourceRequestInitiatorTypes> m_cachedResourceRequestInitiatorTypes;
+    const std::unique_ptr<EventNames> m_eventNames;
     const UniqueRef<ThreadTimers> m_threadTimers;
-    std::unique_ptr<QualifiedNameCache> m_qualifiedNameCache;
+    const std::unique_ptr<QualifiedNameCache> m_qualifiedNameCache;
     JSC::JSGlobalObject* m_currentState { nullptr };
-    std::unique_ptr<MIMETypeRegistryThreadGlobalData> m_MIMETypeRegistryThreadGlobalData;
+    const std::unique_ptr<MIMETypeRegistryThreadGlobalData> m_mimeTypeRegistryThreadGlobalData;
     std::unique_ptr<FontCache> m_fontCache;
 
 #ifndef NDEBUG

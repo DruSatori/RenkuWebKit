@@ -31,8 +31,10 @@
 #import <wtf/ContinuousApproximateTime.h>
 #import <wtf/Function.h>
 #import <wtf/HashSet.h>
+#import <wtf/MonotonicTime.h>
 #import <wtf/Ref.h>
 #import <wtf/RetainPtr.h>
+#import <wtf/RunLoop.h>
 #import <wtf/Vector.h>
 #import <wtf/WeakHashSet.h>
 #import <wtf/text/WTFString.h>
@@ -41,11 +43,9 @@
 #if ENABLE(ADVANCED_PRIVACY_PROTECTIONS)
 #import <WebCore/LinkDecorationFilteringData.h>
 #import <WebCore/OrganizationStorageAccessPromptQuirk.h>
-#ifdef __OBJC__
-#import <pal/spi/cocoa/WebPrivacySPI.h>
-#endif
 #endif
 
+OBJC_CLASS NSError;
 OBJC_CLASS WKWebPrivacyNotificationListener;
 OBJC_CLASS NSURLSession;
 OBJC_CLASS WKContentRuleList;
@@ -59,12 +59,9 @@ namespace WebKit {
 
 #if ENABLE(ADVANCED_PRIVACY_PROTECTIONS)
 
-enum class RestrictedOpenerType : uint8_t;
-
 void configureForAdvancedPrivacyProtections(NSURLSession *);
 bool isKnownTrackerAddressOrDomain(StringView host);
 WebCore::IsKnownCrossSiteTracker isRequestToKnownCrossSiteTracker(const WebCore::ResourceRequest&);
-bool isRequestBlockable(const WebCore::ResourceRequest&);
 void requestLinkDecorationFilteringData(CompletionHandler<void(Vector<WebCore::LinkDecorationFilteringData>&&)>&&);
 
 class ListDataObserver : public RefCountedAndCanMakeWeakPtr<ListDataObserver> {
@@ -98,7 +95,7 @@ protected:
     virtual void updateList(CompletionHandler<void()>&&) = 0;
     virtual unsigned resourceTypeValue() const = 0;
 
-    RetainPtr<WKWebPrivacyNotificationListener> m_notificationListener;
+    const RetainPtr<WKWebPrivacyNotificationListener> m_notificationListener;
     WeakHashSet<ListDataObserver> m_observers;
     bool m_wasInitialized { false };
 };
@@ -116,8 +113,7 @@ public:
     {
         m_wasInitialized = true;
         setCachedListData(WTF::move(data));
-        // FIXME: This is a safer cpp false positive (rdar://161384112).
-        SUPPRESS_FORWARD_DECL_ARG m_observers.forEach([](ListDataObserver& observer) {
+        m_observers.forEach([](ListDataObserver& observer) {
             observer.invokeCallback();
         });
     }
@@ -165,27 +161,6 @@ private:
     void updateList(CompletionHandler<void()>&&) final;
     void didUpdateCachedListData() final;
     unsigned resourceTypeValue() const final;
-#ifdef __OBJC__
-    // FIXME: Remove when WebPrivacyHelpersAdditions.mm no longer depends on it.
-    WPResourceType NODELETE resourceType() const;
-#endif
-};
-
-class RestrictedOpenerDomainsController {
-public:
-    static RestrictedOpenerDomainsController& singleton();
-
-    RestrictedOpenerType lookup(const WebCore::RegistrableDomain&) const;
-
-private:
-    friend class NeverDestroyed<RestrictedOpenerDomainsController, MainRunLoopAccessTraits>;
-    RestrictedOpenerDomainsController();
-    void scheduleNextUpdate(ContinuousApproximateTime);
-    void update();
-
-    RetainPtr<WKWebPrivacyNotificationListener> m_notificationListener;
-    HashMap<WebCore::RegistrableDomain, RestrictedOpenerType> m_restrictedOpenerTypes;
-    ContinuousApproximateTime m_nextScheduledUpdateTime;
 };
 
 class HighValueFraudTargetDomainsController {
@@ -200,32 +175,87 @@ private:
     HighValueFraudTargetDomainsController();
     void scheduleNextUpdate(ContinuousApproximateTime);
     void update();
+    void scheduleRetryAfterFailure(NSError *);
 
-    RetainPtr<WKWebPrivacyNotificationListener> m_notificationListener;
+    const RetainPtr<WKWebPrivacyNotificationListener> m_notificationListener;
     HashSet<WebCore::RegistrableDomain> m_domains;
     ContinuousApproximateTime m_nextScheduledUpdateTime;
+    RunLoop::Timer m_retryTimer;
+    Seconds m_nextRetryDelay;
+    std::optional<MonotonicTime> m_initialRequestStartTime;
+    unsigned m_initialRequestCount { 0 };
     bool m_didReceiveInitialData { false };
     bool m_hasInjectedDomainsForTesting { false };
 };
 
-class ResourceMonitorURLsController {
+template<typename... Arguments>
+class WebPrivacyContentRuleListController {
 public:
-    static ResourceMonitorURLsController& NODELETE singleton();
+    using PrepareCompletionHandler = CompletionHandler<void(WKContentRuleList *, Arguments...)>;
 
-    void prepare(CompletionHandler<void(WKContentRuleList *, bool)>&&);
+    virtual ~WebPrivacyContentRuleListController() = default;
+
+    void prepare(PrepareCompletionHandler&& completionHandler)
+    {
+        RELEASE_ASSERT(RunLoop::isMain());
+        if (!canRequestContentRuleList()) {
+            completionHandler(nullptr, Arguments { }...);
+            return;
+        }
+
+        m_pendingCompletionHandlers.append(WTF::move(completionHandler));
+        if (m_pendingCompletionHandlers.size() > 1)
+            return;
+
+        requestContentRuleList([this](WKContentRuleList *list, Arguments... arguments) {
+            for (auto& completionHandler : std::exchange(m_pendingCompletionHandlers, { }))
+                completionHandler(list, arguments...);
+        });
+    }
+
+private:
+    virtual bool canRequestContentRuleList() const = 0;
+    virtual void requestContentRuleList(PrepareCompletionHandler&&) = 0;
+
+    Vector<PrepareCompletionHandler, 1> m_pendingCompletionHandlers;
+};
+
+class ResourceMonitorURLsController : public WebPrivacyContentRuleListController<bool> {
+public:
+    NODELETE static ResourceMonitorURLsController& singleton();
+
     void getSource(CompletionHandler<void(String&&)>&&);
 
     void setContentRuleListStore(API::ContentRuleListStore&);
-    API::ContentRuleListStore* contentRuleListStore() const { return m_contentRuleListStore; }
+    API::ContentRuleListStore* contentRuleListStore() const LIFETIME_BOUND { return m_contentRuleListStore; }
 
 private:
     friend class NeverDestroyed<ResourceMonitorURLsController, MainRunLoopAccessTraits>;
     ResourceMonitorURLsController() = default;
 
+    bool canRequestContentRuleList() const final;
+    void requestContentRuleList(PrepareCompletionHandler&&) final;
+
     RefPtr<API::ContentRuleListStore> m_contentRuleListStore;
 };
 
 #define HAVE_RESOURCE_MONITOR_URLS_GET_SOURCE 1
+
+class TrackingPreventionContentRuleListController : public ListDataControllerBase, public WebPrivacyContentRuleListController<> {
+public:
+    NODELETE static TrackingPreventionContentRuleListController& singleton();
+
+private:
+    friend class NeverDestroyed<TrackingPreventionContentRuleListController, MainRunLoopAccessTraits>;
+    TrackingPreventionContentRuleListController() = default;
+
+    bool hasCachedListData() const final { return false; }
+    void updateList(CompletionHandler<void()>&& completionHandler) final { completionHandler(); }
+    unsigned resourceTypeValue() const final;
+
+    bool canRequestContentRuleList() const final;
+    void requestContentRuleList(PrepareCompletionHandler&&) final;
+};
 
 class ConsistentPrivacyQuirkController : public ListDataController<ConsistentPrivacyQuirkController, ScriptTrackingPrivacyRules> {
 private:

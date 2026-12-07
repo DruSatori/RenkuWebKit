@@ -25,12 +25,16 @@
 
 #pragma once
 
+#include <WebCore/AlphaPremultiplication.h>
+#include <WebCore/AudioSampleFormat.h>
 #include <WebCore/FloatSize.h>
 #include <WebCore/FourCC.h>
 #include <WebCore/ImmersiveVideoMetadata.h>
+#include <WebCore/MediaChannelLayout.h>
 #include <WebCore/MediaPlayerEnums.h>
 #include <WebCore/PlatformVideoColorSpace.h>
 #include <WebCore/SharedBuffer.h>
+#include <WebCore/VideoPixelFormat.h>
 #include <wtf/Ref.h>
 #include <wtf/RefPtr.h>
 #include <wtf/ThreadSafeRefCounted.h>
@@ -58,6 +62,12 @@ String convertEnumerationToString(TrackInfoTrackType);
 enum class EncryptionBoxType : uint8_t {
     CommonEncryptionTrackEncryptionBox,
     TransportStreamEncryptionInitData
+};
+
+// Number of fields per frame.
+enum class PlatformVideoFieldCount : uint8_t {
+    Progressive = 1,
+    Interlaced = 2
 };
 
 // Ordering of the two fields of an interlaced frame, both temporally and within
@@ -140,8 +150,9 @@ private:
     friend struct IPC::ArgumentCoder<TrackInfo>;
     Variant<Ref<AudioInfo>, Ref<VideoInfo>> toVariant() const
     {
-        if (isAudio())
+        if (isAudio()) {
             return const_cast<AudioInfo&>(downcast<AudioInfo>(*this));
+        }
         return const_cast<VideoInfo&>(downcast<VideoInfo>(*this));
     }
 
@@ -156,16 +167,39 @@ struct VideoSpecificInfoData {
     FloatSize displaySize { };
     uint8_t bitDepth { 8 };
     PlatformVideoColorSpace colorSpace { };
-    // Number of fields per frame: 1 for progressive content, 2 for interlaced.
-    std::optional<uint8_t> fieldCount { };
+    std::optional<PlatformVideoFieldCount> fieldCount { };
     std::optional<PlatformVideoFieldDetail> fieldDetail { };
     Vector<TrackInfo::AtomData> extensionAtoms { };
+    std::optional<uint8_t> reorderQueueMaxSize { };
+    std::optional<VideoPixelFormat> pixelFormat { };
+    bool hasSeparateAlphaStream { false };
+    // Set when the compressed stream carries alpha in-band.
+    std::optional<AlphaPremultiplication> alphaChannelMode { };
 
 #if PLATFORM(VISION)
     std::optional<ImmersiveVideoMetadata> immersiveVideoMetadata { };
 #endif
 
-    bool operator==(const VideoSpecificInfoData&) const = default;
+    bool operator==(const VideoSpecificInfoData& other) const
+    {
+#if PLATFORM(VISION)
+        if (immersiveVideoMetadata != other.immersiveVideoMetadata)
+            return false;
+#endif
+        return size == other.size
+            && displaySize == other.displaySize
+            && bitDepth == other.bitDepth
+            && colorSpace == other.colorSpace
+            && fieldCount == other.fieldCount
+            && fieldDetail == other.fieldDetail
+            && std::ranges::equal(extensionAtoms, other.extensionAtoms, [](auto& atom, auto& otherAtom) {
+                return atom.first == otherAtom.first && atom.second.get() == otherAtom.second.get();
+            })
+            && reorderQueueMaxSize == other.reorderQueueMaxSize
+            && pixelFormat == other.pixelFormat
+            && hasSeparateAlphaStream == other.hasSeparateAlphaStream
+            && alphaChannelMode == other.alphaChannelMode;
+    }
 };
 
 using VideoInfoData = std::pair<TrackInfoData, VideoSpecificInfoData>;
@@ -180,8 +214,13 @@ public:
     const FloatSize& displaySize() const LIFETIME_BOUND { return m_data.displaySize; }
     uint8_t bitDepth() const { return m_data.bitDepth; }
     const PlatformVideoColorSpace& colorSpace() const LIFETIME_BOUND { return m_data.colorSpace; }
-    std::optional<uint8_t> fieldCount() const { return m_data.fieldCount; }
+    std::optional<PlatformVideoFieldCount> fieldCount() const { return m_data.fieldCount; }
     std::optional<PlatformVideoFieldDetail> fieldDetail() const { return m_data.fieldDetail; }
+    std::optional<uint8_t> reorderQueueMaxSize() const { return m_data.reorderQueueMaxSize; }
+    std::optional<VideoPixelFormat> pixelFormat() const { return m_data.pixelFormat; }
+    bool isDecoded() const { return !!m_data.pixelFormat; }
+    bool hasSeparateAlphaStream() const { return m_data.hasSeparateAlphaStream; }
+    std::optional<AlphaPremultiplication> alphaChannelMode() const { return m_data.alphaChannelMode; }
 
     const Vector<AtomData>& extensionAtoms() const LIFETIME_BOUND { return m_data.extensionAtoms; }
 
@@ -218,6 +257,8 @@ struct AudioSpecificInfoData {
     uint8_t bitDepth { 16 };
 
     RefPtr<SharedBuffer> cookieData { };
+    std::optional<AudioSampleFormat> sampleFormat { };
+    std::optional<MediaChannelLayout> channelLayout { };
 
     bool operator==(const AudioSpecificInfoData&) const = default;
 };
@@ -234,6 +275,9 @@ public:
     uint8_t bitDepth() const { return m_data.bitDepth; }
 
     RefPtr<SharedBuffer> cookieData() const { return m_data.cookieData; }
+    std::optional<AudioSampleFormat> sampleFormat() const { return m_data.sampleFormat; }
+    bool isDecoded() const { return !!m_data.sampleFormat; }
+    std::optional<MediaChannelLayout> channelLayout() const { return m_data.channelLayout; }
 
     AudioInfoData toAudioInfoData() const
     {

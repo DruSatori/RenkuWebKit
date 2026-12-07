@@ -37,6 +37,7 @@
 #include "LegacyRenderSVGResource.h"
 #include "LegacyRenderSVGTransformableContainer.h"
 #include "NodeName.h"
+#include "RenderElementInlines.h"
 #include "RenderSVGTransformableContainer.h"
 #include "SVGDocumentExtensions.h"
 #include "SVGElementTypeHelpers.h"
@@ -59,7 +60,7 @@ namespace WebCore {
 WTF_MAKE_TZONE_ALLOCATED_IMPL(SVGUseElement);
 
 inline SVGUseElement::SVGUseElement(const QualifiedName& tagName, Document& document)
-    : SVGGraphicsElement(tagName, document, makeUniqueRef<PropertyRegistry>(*this))
+    : SVGGraphicsElement(tagName, document, PropertyRegistry::singleton())
     , SVGURIReference(this)
 {
     ASSERT(hasCustomStyleResolveCallbacks());
@@ -68,10 +69,10 @@ inline SVGUseElement::SVGUseElement(const QualifiedName& tagName, Document& docu
     static bool didRegistration = false;
     if (!didRegistration) [[unlikely]] {
         didRegistration = true;
-        PropertyRegistry::registerProperty<SVGNames::xAttr, &SVGUseElement::m_x>();
-        PropertyRegistry::registerProperty<SVGNames::yAttr, &SVGUseElement::m_y>();
-        PropertyRegistry::registerProperty<SVGNames::widthAttr, &SVGUseElement::m_width>();
-        PropertyRegistry::registerProperty<SVGNames::heightAttr, &SVGUseElement::m_height>();
+        PropertyRegistry::registerProperty<SVGNames::xAttr, &SVGUseElement::m_x>(SVGLengthMode::Width);
+        PropertyRegistry::registerProperty<SVGNames::yAttr, &SVGUseElement::m_y>(SVGLengthMode::Height);
+        PropertyRegistry::registerProperty<SVGNames::widthAttr, &SVGUseElement::m_width>(SVGLengthMode::Width, SVGLengthNegativeValuesMode::Forbid);
+        PropertyRegistry::registerProperty<SVGNames::heightAttr, &SVGUseElement::m_height>(SVGLengthMode::Height, SVGLengthNegativeValuesMode::Forbid);
     }
 }
 
@@ -160,13 +161,13 @@ FloatRect SVGUseElement::getBBox(StyleUpdateStrategy styleUpdateStrategy)
         return { };
 
     if (document().settings().layerBasedSVGEngineEnabled()) {
-        auto* transformableContainer = dynamicDowncast<RenderSVGTransformableContainer>(renderer());
+        CheckedPtr transformableContainer = dynamicDowncast<RenderSVGTransformableContainer>(renderer());
         ASSERT(transformableContainer);
         bbox.move(transformableContainer->additionalContainerTranslation());
         return bbox;
     }
 
-    auto* transformableContainer = dynamicDowncast<LegacyRenderSVGTransformableContainer>(renderer());
+    CheckedPtr transformableContainer = dynamicDowncast<LegacyRenderSVGTransformableContainer>(renderer());
     ASSERT(transformableContainer && transformableContainer->isObjectBoundingBoxValid());
     bbox.move(transformableContainer->additionalTranslation());
     return bbox;
@@ -220,7 +221,7 @@ void SVGUseElement::svgAttributeChanged(const QualifiedName& attrName)
     SVGGraphicsElement::svgAttributeChanged(attrName);
 }
 
-static inline bool NODELETE isDisallowedElement(const SVGElement& element)
+NODELETE static inline bool isDisallowedElement(const SVGElement& element)
 {
     using namespace ElementNames;
 
@@ -257,7 +258,7 @@ static inline bool NODELETE isDisallowedElement(const SVGElement& element)
     return true;
 }
 
-static inline bool NODELETE isDisallowedElement(const Element& element)
+NODELETE static inline bool isDisallowedElement(const Element& element)
 {
     auto* svgElement = dynamicDowncast<SVGElement>(element);
     return !svgElement || isDisallowedElement(*svgElement);
@@ -291,7 +292,7 @@ void SVGUseElement::updateUserAgentShadowTree()
     AtomString targetID;
     RefPtr target = findTarget(&targetID);
     if (!target) {
-        treeScopeForSVGReferences().addPendingSVGResource(targetID, *this);
+        protect(treeScopeForSVGReferences())->addPendingSVGResource(targetID, *this);
         return;
     }
 
@@ -323,16 +324,16 @@ RefPtr<SVGElement> SVGUseElement::targetClone() const
     return root ? downcast<SVGElement>(root->firstChild()) : nullptr;
 }
 
-RenderPtr<RenderElement> SVGUseElement::createElementRenderer(Style::ComputedStyle&& style, const RenderTreePosition&)
+RenderPtr<RenderElement> SVGUseElement::createElementRenderer(UniqueRef<Style::ComputedStyle>&& style, const RenderTreePosition&)
 {
-    if (style.display() == Style::DisplayType::Contents)
+    if (style->display() == Style::DisplayType::Contents)
         return nullptr;
     if (document().settings().layerBasedSVGEngineEnabled())
         return createRenderer<RenderSVGTransformableContainer>(*this, WTF::move(style));
     return createRenderer<LegacyRenderSVGTransformableContainer>(*this, WTF::move(style));
 }
 
-static bool NODELETE isDirectReference(const SVGElement& element)
+NODELETE static bool isDirectReference(const SVGElement& element)
 {
     using namespace SVGNames;
     return element.hasTagName(circleTag)
@@ -344,10 +345,10 @@ static bool NODELETE isDirectReference(const SVGElement& element)
         || element.hasTagName(textTag);
 }
 
-SVGGraphicsElement* SVGUseElement::visibleTargetGraphicsElement() const
+RefPtr<SVGGraphicsElement> SVGUseElement::visibleTargetGraphicsElement() const
 {
     RefPtr clone = this->targetClone();
-    auto* targetElement = dynamicDowncast<SVGGraphicsElement>(clone.get());
+    RefPtr targetElement = dynamicDowncast<SVGGraphicsElement>(clone.get());
     if (!targetElement)
         return nullptr;
 
@@ -355,8 +356,8 @@ SVGGraphicsElement* SVGUseElement::visibleTargetGraphicsElement() const
     if (!renderer)
         return nullptr;
 
-    auto& style = renderer->style();
-    if (style.display() == Style::DisplayType::None || style.usedVisibility() != Visibility::Visible)
+    CheckedRef style = renderer->style();
+    if (style->display() == Style::DisplayType::None || renderer->usedStyle().visibility() != UsedVisibility::Visible)
         return nullptr;
 
     // Spec: "If a <use> element is a child of a clipPath element, it must directly
@@ -402,56 +403,32 @@ RenderElement* SVGUseElement::rendererClipChild() const
     return targetClone->renderer();
 }
 
-static inline void disassociateAndRemoveClones(const Vector<Ref<Element>>& clones)
+// Elements that aren't cloned into the shadow tree. Symbol elements inside the subtree are left out for two reasons:
+// 1) They are invisible and don't need to be cloned to get correct rendering. 2) expandSymbolElementsInShadowTree
+// will turn them into <svg> elements, which is correct for symbol elements directly referenced by use elements,
+// but incorrect for ones that just happen to be in a subtree.
+static bool shouldCloneChild(const Node& node)
 {
-    for (Ref clone : clones) {
-        for (Ref descendant : descendantsOfType<SVGElement>(clone.get()))
-            descendant->setCorrespondingElement(nullptr);
-        if (RefPtr svgClone = dynamicDowncast<SVGElement>(clone.get()))
-            svgClone->setCorrespondingElement(nullptr);
-        clone->remove();
-    }
+    auto* element = dynamicDowncast<Element>(node);
+    return !element || !(isDisallowedElement(*element) || is<SVGSymbolElement>(*element));
 }
 
-static void removeDisallowedElementsFromSubtree(SVGElement& subtree)
+static void associateClonesWithOriginals(ContainerNode& clone, const ContainerNode& original)
 {
-    // Remove disallowed elements after the fact rather than not cloning them in the first place.
-    // This optimizes for the normal case where none of those elements are present.
-
-    // This function is used only on elements in subtrees that are not yet in documents, so
-    // mutation events are not a factor; there are no event listeners to handle those events.
-    // Assert that it's not in a document to make sure callers are still using it this way.
-    ASSERT(!subtree.isConnected());
-
-    Vector<Ref<Element>> disallowedElements;
-    for (auto it = descendantsOfType<Element>(subtree).begin(); it; ) {
-        if (isDisallowedElement(*it)) {
-            disallowedElements.append(protect(*it));
-            it.traverseNextSkippingChildren();
+    // The clone was made with the same shouldCloneChild filter, so skipping the original's filtered children
+    // keeps the two child lists aligned.
+    RefPtr cloneChild = clone.firstChild();
+    for (RefPtr originalChild = original.firstChild(); originalChild && cloneChild; originalChild = originalChild->nextSibling()) {
+        if (!shouldCloneChild(*originalChild))
             continue;
+        if (RefPtr svgClone = dynamicDowncast<SVGElement>(*cloneChild)) {
+            svgClone->setCorrespondingElement(downcast<SVGElement>(originalChild));
+            ASSERT(!svgClone->shadowRoot() || svgClone->shadowRoot()->mode() == ShadowRootMode::UserAgent);
         }
-        ++it;
+        if (RefPtr cloneContainer = dynamicDowncast<ContainerNode>(*cloneChild))
+            associateClonesWithOriginals(*cloneContainer, downcast<ContainerNode>(*originalChild));
+        cloneChild = cloneChild->nextSibling();
     }
-
-    disassociateAndRemoveClones(disallowedElements);
-}
-
-static void removeSymbolElementsFromSubtree(SVGElement& subtree)
-{
-    // Symbol elements inside the subtree should not be cloned for two reasons: 1) They are invisible and
-    // don't need to be cloned to get correct rendering. 2) expandSymbolElementsInShadowTree will turn them
-    // into <svg> elements, which is correct for symbol elements directly referenced by use elements,
-    // but incorrect for ones that just happen to be in a subtree.
-    Vector<Ref<Element>> symbolElements;
-    for (auto it = descendantsOfType<Element>(subtree).begin(); it; ) {
-        if (is<SVGSymbolElement>(*it)) {
-            symbolElements.append(protect(*it));
-            it.traverseNextSkippingChildren();
-            continue;
-        }
-        ++it;
-    }
-    disassociateAndRemoveClones(symbolElements);
 }
 
 static void associateClonesWithOriginals(SVGElement& clone, SVGElement& original)
@@ -460,11 +437,8 @@ static void associateClonesWithOriginals(SVGElement& clone, SVGElement& original
     // The clone is new and so it's not installed in a parent yet.
     ASSERT(!clone.parentNode());
 
-    // The loop below works because we are associating these clones immediately, before
-    // doing transformations like removing disallowed elements or expanding elements.
     clone.setCorrespondingElement(&original);
-    for (auto pair : descendantsOfType<SVGElement>(clone, original))
-        protect(pair.first)->setCorrespondingElement(Ref { pair.second }.ptr());
+    associateClonesWithOriginals(static_cast<ContainerNode&>(clone), original);
 }
 
 static void associateReplacementCloneWithOriginal(SVGElement& replacementClone, SVGElement& originalClone)
@@ -493,7 +467,7 @@ RefPtr<SVGElement> SVGUseElement::findTarget(AtomString* targetID) const
     RefPtr correspondingElement = this->correspondingElement();
     Ref original = correspondingElement ? downcast<SVGUseElement>(*correspondingElement) : *this;
 
-    auto targetResult = targetElementFromIRIString(original->href(), original->treeScope(), protect(original->externalDocument()).get());
+    auto targetResult = targetElementFromIRIString(original->href(), protect(original->treeScope()), protect(original->externalDocument()).get());
     if (targetID) {
         *targetID = WTF::move(targetResult.identifier);
         // If the reference is external, don't return the target ID to the caller.
@@ -527,11 +501,10 @@ RefPtr<SVGElement> SVGUseElement::findTarget(AtomString* targetID) const
 
 void SVGUseElement::cloneTarget(ContainerNode& container, SVGElement& target) const
 {
-    Ref targetClone = downcast<SVGElement>(target.cloneElementWithChildren(protect(document()), nullptr));
+    Ref targetClone = downcast<SVGElement>(target.cloneElementWithoutChildren(protect(document()), nullptr));
     ScriptDisallowedScope::EventAllowedScope eventAllowedScope { targetClone };
+    target.cloneChildNodes(protect(document()), nullptr, targetClone, shouldCloneChild);
     associateClonesWithOriginals(targetClone.get(), target);
-    removeDisallowedElementsFromSubtree(targetClone.get());
-    removeSymbolElementsFromSubtree(targetClone.get());
     transferSizeAttributesToTargetClone(targetClone.get());
     container.appendChild(targetClone);
 }
@@ -545,7 +518,6 @@ static void cloneDataAndChildren(SVGElement& replacementClone, SVGElement& origi
     replacementClone.cloneDataFromElement(originalClone);
     originalClone.cloneChildNodes(protect(replacementClone.document()), nullptr, replacementClone);
     associateReplacementClonesWithOriginals(replacementClone, originalClone);
-    removeDisallowedElementsFromSubtree(replacementClone);
 }
 
 void SVGUseElement::expandUseElementsInShadowTree() const
@@ -662,11 +634,13 @@ void SVGUseElement::updateExternalDocument()
 {
     URL externalDocumentURL;
     Ref<Document> document = this->document();
-    // FIXME: This early exit should be removed once the ASSERT(!url.protocolIsData()) is removed from isExternalURIReference().
-    if (document->encodingParseURL(href()).protocolIsData())
-        return;
-    if (isConnected() && isExternalURIReference(href(), document))
-        externalDocumentURL = document->encodingParseURL(href());
+    if (isConnected()) {
+        auto url = document->encodingParseURL(href());
+        // FIXME: This data: check should be removed once the ASSERT(!url.protocolIsData()) is removed from isExternalURIReference().
+        // A data: href never has an external document, so fall through to release any previously loaded one.
+        if (!url.protocolIsData() && isExternalURIReference(href(), document))
+            externalDocumentURL = WTF::move(url);
+    }
 
     if (externalDocumentURL == (m_externalDocument ? protect(*m_externalDocument)->url() : URL()))
         return;

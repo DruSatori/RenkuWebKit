@@ -40,8 +40,8 @@ struct AcceleratedEffectOffsetRotate {
 
 // MARK: - Blending
 
-bool NODELETE canBlend(const AcceleratedEffectOffsetRotate&, const AcceleratedEffectOffsetRotate&);
-AcceleratedEffectOffsetRotate NODELETE blend(const AcceleratedEffectOffsetRotate&, const AcceleratedEffectOffsetRotate&, const BlendingContext&);
+NODELETE bool canBlend(const AcceleratedEffectOffsetRotate&, const AcceleratedEffectOffsetRotate&);
+NODELETE AcceleratedEffectOffsetRotate blend(const AcceleratedEffectOffsetRotate&, const AcceleratedEffectOffsetRotate&, const BlendingContext&);
 
 } // namespace WebCore
 

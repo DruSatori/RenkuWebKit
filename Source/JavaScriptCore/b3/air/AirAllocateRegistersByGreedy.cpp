@@ -54,7 +54,7 @@
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
-namespace JSC { namespace B3 { namespace Air {
+namespace JSC::B3::Air {
 
 namespace Greedy {
 
@@ -118,7 +118,7 @@ enum InsertionPhase : unsigned {
     SpillMoveFrom,
 };
 
-static bool NODELETE verbose() { return Options::airGreedyRegAllocVerbose(); }
+NODELETE static bool verbose() { return Options::airGreedyRegAllocVerbose(); }
 
 // Terminology / core data-structures:
 //
@@ -199,34 +199,56 @@ static constexpr unsigned spillCostSizeBias = 25000 * PointOffsets::PointsPerIns
 
 class LiveRange {
 public:
+    // Nearly every Tmp gets a live range and nearly every range is a handful of intervals, so an
+    // out-of-line buffer here would be one malloc per Tmp. A contiguous buffer also suits the
+    // conflict queries, which iterate the intervals and are by far the hottest reader.
+    using Intervals = Vector<Interval, 4>;
+
     LiveRange() = default;
 
-    inline void NODELETE validate()
+    NODELETE inline void validate(bool isDescending = false)
     {
 #if ASSERT_ENABLED
         size_t size = 0;
         Interval* prevInterval = nullptr;
         for (auto& interval : m_intervals) {
             ASSERT(interval.begin() < interval.end());
-            ASSERT(!prevInterval || prevInterval->end() < interval.begin());
+            if (prevInterval)
+                ASSERT(isDescending ? interval.end() < prevInterval->begin() : prevInterval->end() < interval.begin());
             size += interval.distance();
             prevInterval = &interval;
         }
         ASSERT(size == m_size);
+#else
+        UNUSED_PARAM(isDescending);
 #endif
     }
 
-    // interval must come before all the intervals already in this LiveRange.
-    void prepend(Interval interval)
+    // Adds an interval to a range being built by a backwards walk over the code. The intervals are
+    // held in descending order until finishDescendingBuild() puts them the right way round, so that
+    // what would be a front insertion is an append. Only lowestSoFar() may read the range while it
+    // is in this state.
+    void prependDescending(Interval interval)
     {
         ASSERT(interval);
-        if (m_intervals.isEmpty() || interval.end() < m_intervals.first().begin())
-            m_intervals.prepend(interval);
+        if (m_intervals.isEmpty() || interval.end() < m_intervals.last().begin())
+            m_intervals.append(interval);
         else {
-            ASSERT(interval.end() == m_intervals.first().begin());
-            m_intervals.first() |= interval;
+            ASSERT(interval.end() == m_intervals.last().begin());
+            m_intervals.last() |= interval;
         }
         m_size += interval.distance();
+        validate(true);
+    }
+
+    NODELETE const Interval& lowestSoFar() const
+    {
+        return m_intervals.last();
+    }
+
+    void finishDescendingBuild()
+    {
+        m_intervals.reverse();
         validate();
     }
 
@@ -244,17 +266,17 @@ public:
         validate();
     }
 
-    const Deque<Interval>& NODELETE intervals() const
+    NODELETE const Intervals& intervals() const
     {
         return m_intervals;
     }
 
-    size_t NODELETE size() const
+    NODELETE size_t size() const
     {
         return m_size;
     }
 
-    bool NODELETE contains(Point point) const
+    NODELETE bool contains(Point point) const
     {
         for (auto& interval : m_intervals) {
             if (interval.end() <= point)
@@ -264,7 +286,7 @@ public:
         return false;
     }
 
-    bool NODELETE overlaps(const LiveRange& other) const
+    NODELETE bool overlaps(const LiveRange& other) const
     {
         auto otherIter = other.intervals().begin();
         auto otherEnd = other.intervals().end();
@@ -370,7 +392,7 @@ public:
     }
 
 private:
-    Deque<Interval> m_intervals;
+    Intervals m_intervals;
     size_t m_size { 0 }; // Sum of the distances over m_intervals
 };
 
@@ -407,7 +429,7 @@ private:
     static constexpr size_t tmpIndexShift = rangeSizeShift - tmpIndexBits;
     static_assert(!tmpIndexShift);
 
-    inline void NODELETE packPriority(uint64_t val, size_t numBits, size_t shift, bool reverse)
+    NODELETE inline void packPriority(uint64_t val, size_t numBits, size_t shift, bool reverse)
     {
         const uint64_t mask = (1ull << numBits) - 1;
         val &= mask;
@@ -433,9 +455,9 @@ public:
         packPriority(tmp.tmpIndex(), tmpIndexBits, tmpIndexShift, true);
     }
 
-    Tmp NODELETE tmp() { return m_tmp; }
+    NODELETE Tmp tmp() { return m_tmp; }
 
-    Stage NODELETE stage() const
+    NODELETE Stage stage() const
     {
         const uint64_t mask = (1 << stageBits) - 1;
         uint64_t stageReversed = m_priority >> stageShift;
@@ -450,7 +472,7 @@ public:
 
     // The packed priority is built so that a numerically greater value is more urgent, which is the
     // order PriorityQueue serves.
-    friend bool NODELETE operator<(const TmpPriority& left, const TmpPriority& right)
+    NODELETE friend bool operator<(const TmpPriority& left, const TmpPriority& right)
     {
         return left.m_priority < right.m_priority;
     }
@@ -480,7 +502,7 @@ public:
             , tmp(pair.second)
         { }
 
-        bool NODELETE operator<(const AllocatedInterval& other) const
+        NODELETE bool operator<(const AllocatedInterval& other) const
         {
             return this->interval.end() < other.interval.end();
         }
@@ -494,6 +516,13 @@ public:
     void add(Tmp tmp, LiveRange& range)
     {
         ASSERT(!hasConflict(range, Width64)); // Can't add overlapping LiveRanges
+
+        // The first range can build the tree directly from its intervals in one pass.
+        if (m_allocations.isEmpty()) {
+            m_allocations = AllocatedIntervalSet(range.intervals().span(), tmp);
+            return;
+        }
+
         for (auto& interval : range.intervals()) {
             ASSERT(interval != Interval()); // Strict ordering requires no empty intervals.
             m_allocations.insert(interval, tmp);
@@ -512,7 +541,7 @@ public:
             m_allocations.erase(interval);
     }
 
-    bool NODELETE hasConflict(LiveRange& range, Width width)
+    NODELETE bool hasConflict(LiveRange& range, Width width)
     {
         for (auto interval : range.intervals()) {
             if (m_allocations.hasOverlap(interval))
@@ -532,7 +561,7 @@ public:
     //
     // func is allowed to modify this RegisterRange, e.g. by calling evict().
     // func must not modify 'range' for the duration of this forEachConflict invocation.
-    void forEachConflict(const LiveRange& range, Width width, const Invocable<IterationStatus(AllocatedInterval&)> auto& func)
+    void forEachConflict(const LiveRange& range, Width width, NOESCAPE const Invocable<IterationStatus(AllocatedInterval&)> auto& func)
     {
         auto status = forEachConflictImpl(m_allocations, range, func);
         if (width > Width64) [[unlikely]] {
@@ -541,7 +570,7 @@ public:
         }
     }
 
-    bool NODELETE isEmpty() const
+    NODELETE bool isEmpty() const
     {
         return m_allocations.isEmpty() && m_allocationsHigh64.isEmpty();
     }
@@ -566,7 +595,7 @@ public:
     }
 
 private:
-    static IterationStatus forEachConflictImpl(AllocatedIntervalSet& allocatedSet, const LiveRange& range, const Invocable<IterationStatus(AllocatedInterval&)> auto& func)
+    static IterationStatus forEachConflictImpl(AllocatedIntervalSet& allocatedSet, const LiveRange& range, NOESCAPE const Invocable<IterationStatus(AllocatedInterval&)> auto& func)
     {
         for (auto interval : range.intervals()) {
             while (true) {
@@ -619,7 +648,7 @@ public:
         ASSERT_NOT_REACHED();
     }
 
-    void removeAllMatching(const Invocable<bool(Tmp)> auto& predicate)
+    void removeAllMatching(NOESCAPE const Invocable<bool(Tmp)> auto& predicate)
     {
         ASSERT(!m_isSorted);
         for (size_t i = 0; i < m_entries.size(); ) {
@@ -676,7 +705,9 @@ private:
         }
     };
 
-    Vector<Entry> m_entries;
+    // Most Tmps that are coalescable at all have just one or two partners, and this list lives in
+    // the per-Tmp map, so an out-of-line buffer here is another malloc per Tmp.
+    Vector<Entry, 2> m_entries;
 #if ASSERT_ENABLED
     bool m_isSorted { false };
 #endif
@@ -721,7 +752,7 @@ struct TmpData {
         return std::min(cost, maxSpillableSpillCost);
     }
 
-    void NODELETE validate()
+    NODELETE void validate()
     {
         ASSERT(!!assigned == (stage == Stage::Assigned));
         ASSERT(liveRange.intervals().isEmpty() == !liveRange.size());
@@ -758,7 +789,7 @@ public:
         }
     }
 
-    const List& NODELETE useDefs() const { return m_instPoints; }
+    NODELETE const List& useDefs() const { return m_instPoints; }
 
     void dump(PrintStream& out) const
     {
@@ -945,10 +976,10 @@ public:
 
     bool shouldDumpFunction() const
     {
-        const char* filter = Options::airGreedyRegAllocDumpFunction();
+        const char8_t* filter = Options::airGreedyRegAllocDumpFunction();
         if (!filter)
             return false;
-        return m_code.proc().name().find(String::fromLatin1(filter)) != notFound;
+        return m_code.proc().name().find(String { filter }) != notFound;
     }
 
     void dump(PrintStream& out) const
@@ -1004,7 +1035,7 @@ private:
         });
     }
 
-    bool NODELETE shouldSpillEverything()
+    NODELETE bool shouldSpillEverything()
     {
         if (!Options::airGreedyRegAllocSpillsEverything())
             return false;
@@ -1028,7 +1059,7 @@ private:
         ASSERT(m_allAllowedRegisters == m_code.mutableRegs().toScalarRegisterSet());
     }
 
-    void NODELETE buildIndices()
+    NODELETE void buildIndices()
     {
         Point headPosition = 0;
         Point tailPosition = 0;
@@ -1046,7 +1077,7 @@ private:
         m_stats[GP].numInsts += (tailPosition + 1) / PointOffsets::PointsPerInst;
     }
 
-    void forEachBlockInLiveRange(const LiveRange& liveRange, const Invocable<IterationStatus(BasicBlock*)> auto& func)
+    void forEachBlockInLiveRange(const LiveRange& liveRange, NOESCAPE const Invocable<IterationStatus(BasicBlock*)> auto& func)
     {
         for (auto& interval : liveRange.intervals()) {
             size_t blockIdx = findBlockIndexContainingPoint(interval.begin());
@@ -1079,55 +1110,55 @@ private:
         return m_code[findBlockIndexContainingPoint(point)];
     }
 
-    Point NODELETE positionOfHead(BasicBlock* block) const
+    NODELETE Point positionOfHead(BasicBlock* block) const
     {
         Point point = m_blockToHeadPoint[block];
         ASSERT(pointAtOffset(point, PointOffsets::Pre) == point);
         return point;
     }
 
-    Point NODELETE positionOfTail(BasicBlock* block)
+    NODELETE Point positionOfTail(BasicBlock* block)
     {
         Point point = positionOfHead(block) + block->size() * PointOffsets::PointsPerInst - 1;
         ASSERT(pointAtOffset(point, PointOffsets::Post) == point);
         return point;
     }
 
-    static size_t NODELETE instIndex(Point positionOfHead, Point point)
+    NODELETE static size_t instIndex(Point positionOfHead, Point point)
     {
         return (point - positionOfHead) / PointOffsets::PointsPerInst;
     }
 
-    static Point NODELETE pointAtOffset(Point point, PointOffsets offset)
+    NODELETE static Point pointAtOffset(Point point, PointOffsets offset)
     {
         static_assert(!(PointOffsets::PointsPerInst & (PointOffsets::PointsPerInst - 1)));
         return (point & ~(PointOffsets::PointsPerInst - 1)) + offset;
     }
 
-    static Point NODELETE positionOfEarly(Point positionOfHead, unsigned instIndex)
+    NODELETE static Point positionOfEarly(Point positionOfHead, unsigned instIndex)
     {
         ASSERT(!(positionOfHead % PointOffsets::PointsPerInst));
         return positionOfHead + instIndex * PointOffsets::PointsPerInst + PointOffsets::Early;
     }
 
-    static Point NODELETE positionOfLate(Point positionOfHead, unsigned instIndex)
+    NODELETE static Point positionOfLate(Point positionOfHead, unsigned instIndex)
     {
         ASSERT(!(positionOfHead % PointOffsets::PointsPerInst));
         return positionOfHead + instIndex * PointOffsets::PointsPerInst + PointOffsets::Late;
     }
 
-    static Point NODELETE positionOfEarly(Interval interval)
+    NODELETE static Point positionOfEarly(Interval interval)
     {
         return pointAtOffset(interval.begin(), PointOffsets::Early);
     }
 
-    static Interval NODELETE earlyInterval(Point positionOfEarly)
+    NODELETE static Interval earlyInterval(Point positionOfEarly)
     {
         ASSERT((positionOfEarly % PointOffsets::PointsPerInst) == PointOffsets::Early);
         return Interval(positionOfEarly);
     }
 
-    static Interval NODELETE lateInterval(Point positionOfEarly)
+    NODELETE static Interval lateInterval(Point positionOfEarly)
     {
         ASSERT((positionOfEarly % PointOffsets::PointsPerInst) == PointOffsets::Early);
         return Interval(positionOfEarly + (PointOffsets::Late - PointOffsets::Early));
@@ -1177,14 +1208,14 @@ private:
         return m_useCounts.isConstDef<bank>(AbsoluteTmpMapper<bank>::absoluteIndex(tmp));
     }
 
-    Reg NODELETE assignedReg(Tmp tmp)
+    NODELETE Reg assignedReg(Tmp tmp)
     {
         return m_map[tmp].assigned;
     }
 
     // Returns the stack slot a Tmp should use if spilled. Otherwise, returns nullptr.
     template<Bank bank>
-    StackSlot* NODELETE spillSlot(Tmp tmp)
+    NODELETE StackSlot* spillSlot(Tmp tmp)
     {
         TmpData& tmpData = m_map.get<bank>(tmp);
         if (tmpData.stage == Stage::Spilled) {
@@ -1195,7 +1226,7 @@ private:
         return nullptr;
     }
 
-    StackSlot* NODELETE spillSlot(Tmp tmp)
+    NODELETE StackSlot* spillSlot(Tmp tmp)
     {
         ASSERT(tmp.isGP() || tmp.isFP());
         return tmp.isGP() ? spillSlot<GP>(tmp) : spillSlot<FP>(tmp);
@@ -1209,7 +1240,7 @@ private:
         tmpData.spillSlotTableIndex = m_spillSlotTable.size() - 1;
     }
 
-    float NODELETE adjustedBlockFrequency(BasicBlock* block)
+    NODELETE float adjustedBlockFrequency(BasicBlock* block)
     {
         float freq = block->frequency();
         if (!m_fastBlocks.saw(block)) [[unlikely]]
@@ -1218,7 +1249,7 @@ private:
     }
 
     template<Bank bank>
-    Width NODELETE widthForConflicts(Tmp tmp)
+    NODELETE Width widthForConflicts(Tmp tmp)
     {
         if constexpr (bank == GP)
             return Width64;
@@ -1340,10 +1371,10 @@ private:
             if (activeEnds[tmp])
                 return true;
             // Tmp may have had a dead def at point (e.g. clobber).
-            auto& intervals = m_map[tmp].liveRange.intervals();
-            if (intervals.isEmpty())
+            const LiveRange& liveRange = m_map[tmp].liveRange;
+            if (liveRange.intervals().isEmpty())
                 return false;
-            return intervals.first().contains(point);
+            return liveRange.lowestSoFar().contains(point);
         };
 
         auto assertPinnedRegsAreLive = [&]() {
@@ -1385,7 +1416,7 @@ private:
             Point end = activeEnds[tmp];
             if (!end) [[unlikely]]
                 end = point + 1; // Dead def / clobber
-            m_map[tmp].liveRange.prepend({ point, end });
+            m_map[tmp].liveRange.prependDescending({ point, end });
             activeEnds[tmp] = 0;
         };
 
@@ -1554,7 +1585,11 @@ private:
         m_code.pinnedRegisters().forEachReg([&](Reg reg) {
             Tmp tmp = Tmp(reg);
             ASSERT(activeEnds[tmp] == funcEndPoint + 1 && !m_map[tmp].liveRange.size());
-            m_map[tmp].liveRange.prepend({ 0, activeEnds[tmp] });
+            m_map[tmp].liveRange.prependDescending({ 0, activeEnds[tmp] });
+        });
+
+        m_map.forEachValue([](TmpData& data) {
+            data.liveRange.finishDescendingBuild();
         });
 
 #if ASSERT_ENABLED
@@ -1628,7 +1663,7 @@ private:
         }
 
         // Calls func with the TmpList for any intervals in this map that overlaps with the given range.
-        IterationStatus forEachOverlap(const LiveRange& range, const Invocable<IterationStatus(const TmpList&)> auto& func) const
+        IterationStatus forEachOverlap(const LiveRange& range, NOESCAPE const Invocable<IterationStatus(const TmpList&)> auto& func) const
         {
             for (auto interval : range.intervals()) {
                 while (true) {
@@ -1647,7 +1682,7 @@ private:
         }
 
         // Calls func with both TmpLists for each pair of overlapping intervals in a and b.
-        static IterationStatus forEachPairwiseOverlap(const LivenessMap& a, const LivenessMap& b, const Invocable<IterationStatus(const TmpList&, const TmpList&)> auto& func)
+        static IterationStatus forEachPairwiseOverlap(const LivenessMap& a, const LivenessMap& b, NOESCAPE const Invocable<IterationStatus(const TmpList&, const TmpList&)> auto& func)
         {
             const LivenessMap* smaller = &a;
             const LivenessMap* larger = &b;
@@ -1709,34 +1744,34 @@ private:
         static constexpr uint32_t isIndexBit = 1u << 31;
         static constexpr uint32_t indexMask = isIndexBit - 1;
 
-        static bool NODELETE isSingleton(EncodedTmpList idx) { return !(idx.m_value & isIndexBit); }
+        NODELETE static bool isSingleton(EncodedTmpList idx) { return !(idx.m_value & isIndexBit); }
 
-        static EncodedTmpList NODELETE encodeSingleton(Tmp tmp)
+        NODELETE static EncodedTmpList encodeSingleton(Tmp tmp)
         {
             unsigned tIdx = tmp.tmpIndex();
             ASSERT(tIdx < isIndexBit);
             return { tIdx };
         }
 
-        static Tmp NODELETE decodeSingleton(EncodedTmpList encoded)
+        NODELETE static Tmp decodeSingleton(EncodedTmpList encoded)
         {
             ASSERT(isSingleton(encoded));
             return Tmp::tmpForIndex(bank, encoded.m_value);
         }
 
-        static EncodedTmpList NODELETE encodeIndex(size_t index)
+        NODELETE static EncodedTmpList encodeIndex(size_t index)
         {
             ASSERT(index <= indexMask);
             return { isIndexBit | static_cast<uint32_t>(index) };
         }
 
-        static unsigned NODELETE decodeIndex(EncodedTmpList encoded)
+        NODELETE static unsigned decodeIndex(EncodedTmpList encoded)
         {
             ASSERT(!isSingleton(encoded));
             return encoded.m_value & indexMask;
         }
 
-        const TmpList& NODELETE decodeTmpList(EncodedTmpList encodedList) const
+        NODELETE const TmpList& decodeTmpList(EncodedTmpList encodedList) const
         {
             if (isSingleton(encodedList)) [[likely]] {
                 m_singletonScratch[0] = decodeSingleton(encodedList);
@@ -1844,19 +1879,19 @@ private:
             other.m_members.clear();
         }
 
-        const Vector<Tmp>& NODELETE members() const { return m_members; }
-        size_t NODELETE size() const { return m_members.size(); }
-        bool NODELETE isEmpty() const { return m_members.isEmpty(); }
+        NODELETE const Vector<Tmp>& members() const { return m_members; }
+        NODELETE size_t size() const { return m_members.size(); }
+        NODELETE bool isEmpty() const { return m_members.isEmpty(); }
         LiveRange buildLiveRange() const { return m_liveness.buildLiveRange(); }
 
         using TmpList = typename LivenessMap<bank>::TmpList;
 
-        IterationStatus forEachOverlap(const LiveRange& range, const Invocable<IterationStatus(const TmpList&)> auto& func) const
+        IterationStatus forEachOverlap(const LiveRange& range, NOESCAPE const Invocable<IterationStatus(const TmpList&)> auto& func) const
         {
             return m_liveness.forEachOverlap(range, func);
         }
 
-        static IterationStatus forEachPairwiseOverlap(const AffinityGroup& a, const AffinityGroup& b, const Invocable<IterationStatus(const TmpList&, const TmpList&)> auto& func)
+        static IterationStatus forEachPairwiseOverlap(const AffinityGroup& a, const AffinityGroup& b, NOESCAPE const Invocable<IterationStatus(const TmpList&, const TmpList&)> auto& func)
         {
             return LivenessMap<bank>::forEachPairwiseOverlap(a.m_liveness, b.m_liveness, func);
         }
@@ -2216,7 +2251,7 @@ private:
         m_map.append(tmp, TmpData());
         TmpData& tmpData = m_map[tmp];
         if (interval)
-            tmpData.liveRange.prepend(interval);
+            tmpData.liveRange.append(interval);
         tmpData.useDefCost = useDefCost;
         tmpData.validate();
         return tmp;
@@ -2308,7 +2343,7 @@ private:
                     StringPrintStream out;
                     out.println("Pop: ", entry, " tmp: ", tmpData);
                     dumpRegRanges<bank>(out);
-                    dataLog(out.toCString());
+                    dataLog(out.toUTF8CString());
                 }
                 switch (tmpData.stage) {
                 case Stage::Unspillable:
@@ -2432,7 +2467,7 @@ private:
             }
             out.println("Code:", m_code);
             out.println("Register Allocator State:\n", pointerDump(this));
-            dataLogLn(out.toCString());
+            dataLogLn(out.toUTF8CString());
             RELEASE_ASSERT_NOT_REACHED();
         };
 
@@ -2910,7 +2945,7 @@ private:
     // uses or defs the given tmp, up to the end of the basic block.
     // Returns the unprocessed portion of the interval (if interval spans multiple blocks).
     // `cursor` can be used to perform a "sort-merge join" when the caller is making queries over a sorted set of intervals for the same tmp
-    Interval forEachUseDefWithin(Tmp tmp, Interval interval, size_t& cursor, const Invocable<void(Point, Inst&, BasicBlock&)> auto& func)
+    Interval forEachUseDefWithin(Tmp tmp, Interval interval, size_t& cursor, NOESCAPE const Invocable<void(Point, Inst&, BasicBlock&)> auto& func)
     {
         auto& useDefs = m_useDefLists[tmp].useDefs();
 
@@ -3040,7 +3075,7 @@ private:
         return true;
     }
 
-    static unsigned NODELETE stackSlotMinimumWidth(Width width)
+    NODELETE static unsigned stackSlotMinimumWidth(Width width)
     {
         if (width <= Width32)
             return 4;
@@ -3079,7 +3114,7 @@ private:
         tmpData.validate();
     }
 
-    bool NODELETE queueContainsOnlySpills()
+    NODELETE bool queueContainsOnlySpills()
     {
         for (auto& elem : m_queue) {
             if (elem.stage() != Stage::Spill)
@@ -3602,7 +3637,7 @@ private:
         dataLogLnIf(verbose(), "AroundLoop fixup: nonLoop=", nonLoopTmp, " loop=", loopTmp, " header=BB", *header);
     }
 
-    bool NODELETE mayBeCoalescable(Inst& inst)
+    NODELETE bool mayBeCoalescable(Inst& inst)
     {
         switch (inst.kind.opcode) {
         case Move:
@@ -3722,7 +3757,7 @@ void allocateRegistersByGreedy(Code& code)
     allocator.run();
 }
 
-} } } // namespace JSC::B3::Air
+} // namespace JSC::B3::Air
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 

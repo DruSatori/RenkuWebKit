@@ -50,6 +50,8 @@ public:
         Microphone,
         SpeakerSelection,
         DisplayCapture,
+        DeferredFetch,
+        DeferredFetchMinimal,
         Gamepad,
         Geolocation,
         Payment,
@@ -71,14 +73,17 @@ public:
 #endif
         PrivateToken,
         StorageAccess,
+        LocalNetwork,
+        LoopbackNetwork,
+        CrossOriginIsolated,
         Invalid
     };
     enum class ShouldReportViolation : bool { No, Yes };
-    static bool isFeatureEnabled(Feature, const Document&, ShouldReportViolation = ShouldReportViolation::Yes);
-    bool NODELETE inheritedPolicyValueForFeature(Feature) const;
+    WEBCORE_EXPORT static bool isFeatureEnabled(Feature, const Document&, ShouldReportViolation = ShouldReportViolation::Yes);
+    NODELETE bool inheritedPolicyValueForFeature(Feature) const;
 
     // InheritedPolicy contains enabled features.
-    using InheritedPolicy = HashSet<Feature, IntHash<Feature>, WTF::StrongEnumHashTraits<Feature>>;
+    using InheritedPolicy = HashSet<Feature, IntHash<Feature>>;
     PermissionsPolicy(const InheritedPolicy& inheritedPolicy)
         : m_inheritedPolicy(inheritedPolicy)
     {
@@ -86,7 +91,7 @@ public:
     InheritedPolicy inheritedPolicy() const { return m_inheritedPolicy; }
 
     // https://w3c.github.io/webappsec-permissions-policy/#policy-directives
-    using PolicyDirective = HashMap<Feature, Allowlist, IntHash<Feature>, WTF::StrongEnumHashTraits<Feature>>;
+    using PolicyDirective = HashMap<Feature, Allowlist, IntHash<Feature>>;
     static PolicyDirective processPermissionsPolicyAttribute(const HTMLIFrameElement&);
 
 private:

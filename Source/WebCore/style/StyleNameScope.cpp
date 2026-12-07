@@ -31,16 +31,15 @@
 #include "StyleBuilderChecking.h"
 #include <wtf/text/TextStream.h>
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 auto CSSValueConversion<NameScope>::operator()(BuilderState& state, const CSSValue& value) -> NameScope
 {
     if (auto* keywordValue = dynamicDowncast<CSSKeywordValue>(value)) {
         switch (keywordValue->valueID()) {
-        case CSSValueNone:
+        case CSSValueID::None:
             return CSS::Keyword::None { };
-        case CSSValueAll:
+        case CSSValueID::All:
             return { CSS::Keyword::All { }, state.styleScopeOrdinal() };
         default:
             state.setCurrentPropertyInvalidAtComputedValueTime();
@@ -63,5 +62,4 @@ auto CSSValueConversion<NameScope>::operator()(BuilderState& state, const CSSVal
     };
 }
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

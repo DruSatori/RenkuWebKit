@@ -25,10 +25,11 @@
 
 #pragma once
 
+#include "BufferSource.h"
 #include "EventTarget.h"
 #include "GPUIntegralTypes.h"
-#include "WebGPUComputePassEncoder.h"
 #include <JavaScriptCore/Uint32Array.h>
+#include <WebCore/WebGPUCppAPI.h>
 #include <optional>
 #include <wtf/Ref.h>
 #include <wtf/RefCountedAndCanMakeWeakPtr.h>
@@ -48,12 +49,12 @@ template<typename> class ExceptionOr;
 
 class GPUComputePassEncoder : public RefCountedAndCanMakeWeakPtr<GPUComputePassEncoder> {
 public:
-    static Ref<GPUComputePassEncoder> create(Ref<WebGPU::ComputePassEncoder>&& backing, GPUCommandEncoder& commandEncoder)
+    static Ref<GPUComputePassEncoder> create(Ref<::WebGPU::ComputePassEncoder>&& backing, String&& label, GPUCommandEncoder& commandEncoder)
     {
-        return adoptRef(*new GPUComputePassEncoder(WTF::move(backing), commandEncoder));
+        return adoptRef(*new GPUComputePassEncoder(WTF::move(backing), WTF::move(label), commandEncoder));
     }
 
-    String NODELETE label() const;
+    NODELETE String label() const;
     void setLabel(String&&);
 
     void setPipeline(const GPUComputePipeline&);
@@ -70,21 +71,24 @@ public:
         GPUSize64 dynamicOffsetsDataStart,
         GPUSize32 dynamicOffsetsDataLength);
 
+    ExceptionOr<void> setImmediates(GPUSize32 rangeOffset, BufferSource&& data, GPUSize64 dataOffset, std::optional<GPUSize64>);
+
     void pushDebugGroup(String&& groupLabel);
     void popDebugGroup();
     void insertDebugMarker(String&& markerLabel);
 
-    WebGPU::ComputePassEncoder& backing() { return m_backing; }
-    const WebGPU::ComputePassEncoder& backing() const { return m_backing; }
+    ::WebGPU::ComputePassEncoder& backing() LIFETIME_BOUND { return m_backing; }
+    const ::WebGPU::ComputePassEncoder& backing() const LIFETIME_BOUND { return m_backing; }
 
-    GPUDevice* device() const;
+    NODELETE GPUDevice* device() const;
 
     bool hasActiveInspectorCanvasCallTracer() const;
 
 private:
-    GPUComputePassEncoder(Ref<WebGPU::ComputePassEncoder>&&, GPUCommandEncoder&);
+    GPUComputePassEncoder(Ref<::WebGPU::ComputePassEncoder>&&, String&& label, GPUCommandEncoder&);
 
-    Ref<WebGPU::ComputePassEncoder> m_backing;
+    Ref<::WebGPU::ComputePassEncoder> m_backing;
+    String m_label;
     WeakPtr<GPUDevice, WeakPtrImplWithEventTargetData> m_device;
     std::optional<String> m_overrideLabel;
 };

@@ -30,11 +30,13 @@
 #include <WebCore/EditingBehavior.h>
 #include <WebCore/EditingStyle.h>
 #include <WebCore/EditorInsertAction.h>
+#include <WebCore/EditorInternalCommand.h>
 #include <WebCore/FindOptions.h>
 #include <WebCore/FrameSelection.h>
 #include <WebCore/LocalFrame.h>
 #include <WebCore/PasteboardWriterData.h>
 #include <WebCore/ScrollView.h>
+#include <WebCore/SimpleRange.h>
 #include <WebCore/Text.h>
 #include <WebCore/TextChecking.h>
 #include <WebCore/TextEventInputType.h>
@@ -71,7 +73,6 @@ class DocumentMarker;
 class EditCommand;
 class EditCommandComposition;
 class EditorClient;
-class EditorInternalCommand;
 class File;
 class HTMLElement;
 class HTMLImageElement;
@@ -81,7 +82,6 @@ class KillRing;
 class LocalFrame;
 class Pasteboard;
 class PasteboardWriterData;
-class RenderInline;
 class RenderLayer;
 class FragmentedSharedBuffer;
 class Font;
@@ -96,6 +96,7 @@ class TextPlaceholderElement;
 class CachedMatchFinder;
 class WritingSuggestionData;
 
+struct BlockPresentationIntent;
 struct CompositionHighlight;
 struct DictationAlternative;
 struct FontAttributes;
@@ -209,15 +210,15 @@ public:
         AsQuotation = 1 << 2,
     };
 
-    WEBCORE_EXPORT EditorClient* NODELETE client() const;
+    NODELETE WEBCORE_EXPORT EditorClient* client() const;
     WEBCORE_EXPORT TextCheckerClient* textChecker() const;
 
-    CompositeEditCommand* lastEditCommand() { return m_lastEditCommand.get(); }
+    CompositeEditCommand* lastEditCommand() LIFETIME_BOUND { return m_lastEditCommand.get(); }
 
-    Document& NODELETE document() const;
+    NODELETE Document& document() const;
 
-    WEBCORE_EXPORT void NODELETE ref() const;
-    WEBCORE_EXPORT void deref() const;
+    SWIFT_UNSAFE NODELETE WEBCORE_EXPORT void ref() const;
+    SWIFT_UNSAFE WEBCORE_EXPORT void deref() const;
 
     void handleKeyboardEvent(KeyboardEvent&);
     void handleInputMethodKeydown(KeyboardEvent&);
@@ -237,7 +238,7 @@ public:
     WEBCORE_EXPORT bool canCopy() const;
     WEBCORE_EXPORT bool canDelete() const;
     WEBCORE_EXPORT bool canSmartCopyOrDelete();
-    bool NODELETE shouldSmartDelete();
+    NODELETE bool shouldSmartDelete();
     bool canCopyFont() const;
 
     enum class FromMenuOrKeyBinding : bool { No, Yes };
@@ -255,9 +256,8 @@ public:
     WEBCORE_EXPORT void copyURL(const URL&, const String& title);
     void copyURL(const URL&, const String& title, Pasteboard&);
     PasteboardWriterData::URLData pasteboardWriterURL(const URL&, const String& title);
-#if !PLATFORM(IOS_FAMILY)
+
     WEBCORE_EXPORT void copyImage(const HitTestResult&);
-#endif
 
     void renderLayerDidScroll(const RenderLayer&);
     void revealSelectionIfNeededAfterLoadingImageForElement(HTMLImageElement&);
@@ -288,6 +288,7 @@ public:
     WEBCORE_EXPORT RefPtr<Node> increaseSelectionListLevelUnordered();
     WEBCORE_EXPORT void decreaseSelectionListLevel();
     WEBCORE_EXPORT void changeSelectionListType();
+    WEBCORE_EXPORT void applyBlockPresentationIntent(const BlockPresentationIntent&);
    
     void removeFormattingAndStyle();
 
@@ -332,8 +333,8 @@ public:
 
     class Command {
     public:
-        WEBCORE_EXPORT Command();
-        Command(const EditorInternalCommand*, EditorCommandSource, Document&);
+        NODELETE WEBCORE_EXPORT Command();
+        NODELETE Command(const EditorInternalCommand*, EditorCommandSource, Document&);
 
         WEBCORE_EXPORT bool execute(const String& parameter = String(), Event* triggeringEvent = nullptr) const;
         WEBCORE_EXPORT bool execute(Event* triggeringEvent) const;
@@ -370,14 +371,15 @@ public:
     WEBCORE_EXPORT void toggleContinuousSpellChecking();
     bool isGrammarCheckingEnabled();
     void toggleGrammarChecking();
-    void ignoreSpelling();
-    void learnSpelling();
+    void ignoreSpelling(const std::optional<SimpleRange>& = std::nullopt);
+    void learnSpelling(const std::optional<SimpleRange>& = std::nullopt);
     int spellCheckerDocumentTag();
     WEBCORE_EXPORT bool isSelectionUngrammatical();
     String misspelledSelectionString() const;
     String misspelledWordAtCaretOrRange(Node* clickedNode) const;
     Vector<String> guessesForMisspelledWord(const String&) const;
     TextCheckingGuesses guessesForMisspelledOrUngrammatical();
+    TextCheckingGuesses guessesForMisspelledOrUngrammatical(const SimpleRange&);
     bool isSpellCheckingEnabledInFocusedNode() const;
     bool isSpellCheckingEnabledFor(Node*) const;
     WEBCORE_EXPORT void markMisspellingsAfterTypingToWord(const VisiblePosition& wordStart, const VisibleSelection& selectionAfterTyping, AllowTextReplacement);
@@ -445,8 +447,8 @@ public:
     WEBCORE_EXPORT bool getCompositionSelection(unsigned& selectionStart, unsigned& selectionEnd) const;
     bool hasDeadKeyComposition() const;
 
-    // getting international text input composition state (for use by LegacyInlineTextBox)
-    Text* compositionNode() const { return m_compositionNode.get(); }
+    // getting international text input composition state (for use by text painting)
+    Text* compositionNode() const LIFETIME_BOUND { return m_compositionNode.get(); }
     unsigned compositionStart() const { return m_compositionStart; }
     unsigned compositionEnd() const { return m_compositionEnd; }
     bool compositionUsesCustomUnderlines() const { return !m_customCompositionUnderlines.isEmpty(); }
@@ -471,9 +473,9 @@ public:
     VisibleSelection selectionForCommand(Event*);
 
     PAL::KillRing& killRing() const LIFETIME_BOUND { return m_killRing; }
-    SpellChecker& spellChecker() const { return m_spellChecker; }
+    SpellChecker& spellChecker() const LIFETIME_BOUND { return m_spellChecker; }
 
-    EditingBehavior NODELETE behavior() const;
+    NODELETE EditingBehavior behavior() const;
 
     WEBCORE_EXPORT std::optional<SimpleRange> selectedRange();
 
@@ -527,7 +529,7 @@ public:
     bool shouldChangeSelection(const VisibleSelection& oldSelection, const VisibleSelection& newSelection, Affinity, bool stillSelecting) const;
     WEBCORE_EXPORT unsigned countMatchesForText(const String&, const std::optional<SimpleRange>&, FindOptions, unsigned limit, bool markMatches, Vector<SimpleRange>*);
     WEBCORE_EXPORT unsigned markAllMatchesForText(const String&, FindOptions, unsigned limit);
-    WEBCORE_EXPORT void textMatchMarkersWereCleared();
+    NODELETE WEBCORE_EXPORT void textMatchMarkersWereCleared();
     bool markedTextMatchesAreHighlighted() const;
     WEBCORE_EXPORT void setMarkedTextMatchesAreHighlighted(bool);
 
@@ -585,7 +587,7 @@ public:
     WEBCORE_EXPORT void toggleSmartLists();
 #endif
 
-    WEBCORE_EXPORT bool isAlternativeTextUIActive() const;
+    NODELETE WEBCORE_EXPORT bool isAlternativeTextUIActive() const;
 
 #if PLATFORM(COCOA)
     WEBCORE_EXPORT bool isSmartListsEnabled();
@@ -598,6 +600,7 @@ public:
     WEBCORE_EXPORT FontAttributes fontAttributesAtSelectionStart();
 
 #if PLATFORM(COCOA)
+    WEBCORE_EXPORT Vector<BlockPresentationIntent> blockPresentationIntentsAtSelectionStart() const;
     WEBCORE_EXPORT String stringSelectionForPasteboard();
     String stringSelectionForPasteboardWithImageAltText();
     void takeFindStringFromSelection();
@@ -612,7 +615,7 @@ public:
     static RefPtr<SharedBuffer> dataInRTFDFormat(NSAttributedString *);
     static RefPtr<SharedBuffer> dataInRTFFormat(NSAttributedString *);
 
-    static bool NODELETE writingSuggestionsSupportsSuffix();
+    NODELETE static bool writingSuggestionsSupportsSuffix();
 #endif
 
 #if PLATFORM(MAC)
@@ -621,9 +624,10 @@ public:
 
     bool canCopyExcludingStandaloneImages() const;
 
+    WEBCORE_EXPORT void writeImageToPasteboard(Pasteboard&, Element& imageElement, const URL&, const String& title);
+
 #if !PLATFORM(WIN)
     WEBCORE_EXPORT void writeSelectionToPasteboard(Pasteboard&);
-    WEBCORE_EXPORT void writeImageToPasteboard(Pasteboard&, Element& imageElement, const URL&, const String& title);
     void writeSelection(PasteboardWriterData&);
 #endif
 
@@ -668,8 +672,8 @@ public:
     WritingSuggestionData* writingSuggestionData() const LIFETIME_BOUND { return m_writingSuggestionData.get(); }
     bool isInsertingTextForWritingSuggestion() const { return m_isInsertingTextForWritingSuggestion; }
 
-    RenderInline* NODELETE writingSuggestionRenderer() const;
-    void NODELETE setWritingSuggestionRenderer(RenderInline&);
+    NODELETE RenderBoxModelObject* writingSuggestionRenderer() const;
+    NODELETE void setWritingSuggestionRenderer(RenderBoxModelObject&);
 
     WEBCORE_EXPORT void closeTyping();
 
@@ -767,7 +771,7 @@ private:
 #endif
 
     std::unique_ptr<WritingSuggestionData> m_writingSuggestionData;
-    SingleThreadWeakPtr<RenderInline> m_writingSuggestionRenderer;
+    SingleThreadWeakPtr<RenderBoxModelObject> m_writingSuggestionRenderer;
     bool m_isInsertingTextForWritingSuggestion { false };
 
     VisibleSelection m_mark;
@@ -795,7 +799,7 @@ private:
     HashSet<Ref<HTMLImageElement>> m_imageElementsToLoadBeforeRevealingSelection;
 
     std::unique_ptr<CachedMatchFinder> m_matchFinder;
-};
+} SWIFT_SHARED_REFERENCE(.ref, .deref) SWIFT_RETURNED_AS_UNRETAINED_BY_DEFAULT;
 
 inline void Editor::setStartNewKillRingSequence(bool flag)
 {

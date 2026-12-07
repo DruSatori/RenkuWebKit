@@ -90,8 +90,8 @@ SOFT_LINK_CLASS(UIKit, UIPhysicalKeyboardEvent)
 
     for (UIView *subview in self.subviews.reverseObjectEnumerator) {
         CGPoint convertedPoint = [subview convertPoint:point fromView:self];
-        if (RetainPtr frontmostView = [subview _wtr_frontmostViewAtPoint:convertedPoint])
-            return frontmostView.unsafeGet();
+        if (auto* frontmostView = [subview _wtr_frontmostViewAtPoint:convertedPoint])
+            return frontmostView;
     }
 
     if (![self.layer.presentationLayer containsPoint:point])
@@ -244,8 +244,7 @@ static Vector<String> parseModifierArray(JSContextRef context, JSValueRef arrayV
         return { };
     JSObjectRef array = const_cast<JSObjectRef>(arrayValue);
     unsigned length = arrayLength(context, array);
-    Vector<String> modifiers;
-    modifiers.reserveInitialCapacity(length);
+    Vector<String> modifiers(ReserveCapacityTag { }, length);
     for (unsigned i = 0; i < length; ++i)
         modifiers.append(toWTFString(context, JSObjectGetPropertyAtIndex(context, array, i, nullptr)));
     return modifiers;
@@ -337,9 +336,9 @@ void UIScriptControllerIOS::retrieveSpeakSelectionContent(JSValueRef callback)
     }).get()];
 }
 
-JSRetainPtr<JSStringRef> UIScriptControllerIOS::accessibilitySpeakSelectionContent() const
+RefPtr<OpaqueJSString> UIScriptControllerIOS::accessibilitySpeakSelectionContent() const
 {
-    return adopt(JSStringCreateWithCFString((CFStringRef)webView().accessibilitySpeakSelectionContent));
+    return adoptRef(JSStringCreateWithCFString((CFStringRef)webView().accessibilitySpeakSelectionContent));
 }
 
 void UIScriptControllerIOS::simulateAccessibilitySettingsChangeNotification(JSValueRef callback)
@@ -701,6 +700,8 @@ void UIScriptControllerIOS::typeCharacterUsingHardwareKeyboard(JSStringRef chara
 {
     unsigned callbackID = m_context->prepareForAsyncTask(callback, CallbackTypeNonPersistent);
 
+    TestController::singleton().restoreDefaultKeyboardInputModeIfNeeded();
+
     // Assumes that the keyboard is already shown.
     [[HIDEventGenerator sharedHIDEventGenerator] keyPress:toWTFString(character).createNSString().get() completionBlock:makeBlockPtr([protectedThis = Ref { *this }, callbackID] {
         if (protectedThis->m_context)
@@ -723,6 +724,7 @@ void UIScriptControllerIOS::rawKeyDown(JSStringRef key)
 {
     // Key can be either a single Unicode code point or the name of a special key (e.g. "downArrow").
     // HIDEventGenerator knows how to map these special keys to the appropriate keycode.
+    TestController::singleton().restoreDefaultKeyboardInputModeIfNeeded();
     [[HIDEventGenerator sharedHIDEventGenerator] keyDown:toWTFString(key).createNSString().get()];
     [[HIDEventGenerator sharedHIDEventGenerator] sendMarkerHIDEventWithCompletionBlock:^{ /* Do nothing */ }];
 }
@@ -741,6 +743,8 @@ void UIScriptControllerIOS::keyDown(JSStringRef character, JSValueRef modifierAr
     // HIDEventGenerator knows how to map these special keys to the appropriate keycode.
     auto inputString = toWTFString(character);
     auto modifierFlags = parseModifierArray(m_context->jsContext(), modifierArray);
+
+    TestController::singleton().restoreDefaultKeyboardInputModeIfNeeded();
 
     for (auto& modifierFlag : modifierFlags)
         [[HIDEventGenerator sharedHIDEventGenerator] keyDown:modifierFlag.createNSString().get()];
@@ -781,19 +785,19 @@ void UIScriptControllerIOS::dismissFilePicker(JSValueRef callback)
     }).get()];
 }
 
-JSRetainPtr<JSStringRef> UIScriptControllerIOS::selectFormPopoverTitle() const
+RefPtr<OpaqueJSString> UIScriptControllerIOS::selectFormPopoverTitle() const
 {
-    return adopt(JSStringCreateWithCFString((CFStringRef)webView().selectFormPopoverTitle));
+    return adoptRef(JSStringCreateWithCFString((CFStringRef)webView().selectFormPopoverTitle));
 }
 
-JSRetainPtr<JSStringRef> UIScriptControllerIOS::textContentType() const
+RefPtr<OpaqueJSString> UIScriptControllerIOS::textContentType() const
 {
-    return adopt(JSStringCreateWithCFString((CFStringRef)(webView().textContentTypeForTesting ?: @"")));
+    return adoptRef(JSStringCreateWithCFString((CFStringRef)(webView().textContentTypeForTesting ?: @"")));
 }
 
-JSRetainPtr<JSStringRef> UIScriptControllerIOS::formInputLabel() const
+RefPtr<OpaqueJSString> UIScriptControllerIOS::formInputLabel() const
 {
-    return adopt(JSStringCreateWithCFString((CFStringRef)webView().formInputLabel));
+    return adoptRef(JSStringCreateWithCFString((CFStringRef)webView().formInputLabel));
 }
 
 void UIScriptControllerIOS::selectFormAccessoryPickerRow(long rowIndex)
@@ -1168,19 +1172,19 @@ JSObjectRef UIScriptControllerIOS::inputViewBoundsInWebView() const
     return JSValueToObject(m_context->jsContext(), [JSValue valueWithObject:toNSDictionary(boundsInWebView) inContext:[JSContext contextWithJSGlobalContextRef:m_context->jsContext()]].JSValueRef, nullptr);
 }
 
-JSRetainPtr<JSStringRef> UIScriptControllerIOS::scrollingTreeAsText() const
+RefPtr<OpaqueJSString> UIScriptControllerIOS::scrollingTreeAsText() const
 {
-    return adopt(JSStringCreateWithCFString((CFStringRef)[webView() _scrollingTreeAsText]));
+    return adoptRef(JSStringCreateWithCFString((CFStringRef)[webView() _scrollingTreeAsText]));
 }
 
-JSRetainPtr<JSStringRef> UIScriptControllerIOS::uiViewTreeAsText() const
+RefPtr<OpaqueJSString> UIScriptControllerIOS::uiViewTreeAsText() const
 {
-    return adopt(JSStringCreateWithCFString((CFStringRef)[webView() _uiViewTreeAsText]));
+    return adoptRef(JSStringCreateWithCFString((CFStringRef)[webView() _uiViewTreeAsText]));
 }
 
-JSRetainPtr<JSStringRef> UIScriptControllerIOS::uiViewTreeAsTextForViewWithLayerID(unsigned long long layerID) const
+RefPtr<OpaqueJSString> UIScriptControllerIOS::uiViewTreeAsTextForViewWithLayerID(unsigned long long layerID) const
 {
-    return adopt(JSStringCreateWithCFString((CFStringRef)[webView() _uiViewTreeAsTextForViewWithLayerID:layerID]));
+    return adoptRef(JSStringCreateWithCFString((CFStringRef)[webView() _uiViewTreeAsTextForViewWithLayerID:layerID]));
 }
 
 bool UIScriptControllerIOS::mayContainEditableElementsInRect(unsigned x, unsigned y, unsigned width, unsigned height)
@@ -1579,7 +1583,7 @@ void UIScriptControllerIOS::setFocusStartsInputSessionPolicy(JSStringRef policyJ
     else if (policyString == "auto"_s)
         webView.get().focusStartsInputSessionPolicy = _WKFocusStartsInputSessionPolicyAuto;
     else
-        NSLog(@"setFocusStartsInputSessionPolicy received an invalid policy `%s`.", policyString.utf8().data());
+        SAFE_WTFLOGALWAYS("setFocusStartsInputSessionPolicy received an invalid policy `%s`.", makeUTF8CString(policyString));
 }
 
 // FIXME: Write this in terms of HIDEventGenerator once we know how to reset caps lock state
@@ -1619,7 +1623,7 @@ bool UIScriptControllerIOS::isAnimatingDragCancel() const
     return webView()._animatingDragCancel;
 }
 
-JSRetainPtr<JSStringRef> UIScriptControllerIOS::selectionCaretBackgroundColor() const
+RefPtr<OpaqueJSString> UIScriptControllerIOS::selectionCaretBackgroundColor() const
 {
     UIColor *backgroundColor = nil;
 #if HAVE(UI_TEXT_SELECTION_DISPLAY_INTERACTION)
@@ -1631,7 +1635,7 @@ JSRetainPtr<JSStringRef> UIScriptControllerIOS::selectionCaretBackgroundColor() 
         return nil;
 
     auto serialization = WebCoreTestSupport::serializationForCSS(backgroundColor).createCFString();
-    return adopt(JSStringCreateWithCFString(serialization.get()));
+    return adoptRef(JSStringCreateWithCFString(serialization.get()));
 }
 
 JSObjectRef UIScriptControllerIOS::tapHighlightViewRect() const
@@ -1673,6 +1677,8 @@ void UIScriptControllerIOS::setHardwareKeyboardAttached(bool attached)
 {
     GSEventSetHardwareKeyboardAttached(attached, 0);
     TestController::singleton().setIsInHardwareKeyboardMode(attached);
+    if (attached)
+        TestController::singleton().restoreDefaultKeyboardInputModeIfNeeded();
 }
 
 void UIScriptControllerIOS::setShowKeyboardAfterElementFocusDelay(double delay)
@@ -1842,15 +1848,15 @@ UITextSelectionDisplayInteraction *UIScriptControllerIOS::textSelectionDisplayIn
 #endif
 
 
-JSRetainPtr<JSStringRef> UIScriptControllerIOS::scrollbarStateForScrollingNodeID(unsigned long long scrollingNodeID, unsigned long long processID, bool isVertical) const
+RefPtr<OpaqueJSString> UIScriptControllerIOS::scrollbarStateForScrollingNodeID(unsigned long long scrollingNodeID, unsigned long long processID, bool isVertical) const
 {
-    return adopt(JSStringCreateWithCFString((CFStringRef) [webView() _scrollbarState:scrollingNodeID processID:processID isVertical:isVertical]));
+    return adoptRef(JSStringCreateWithCFString((CFStringRef) [webView() _scrollbarState:scrollingNodeID processID:processID isVertical:isVertical]));
 }
 
-JSRetainPtr<JSStringRef> UIScriptControllerIOS::frontmostViewAtPoint(int x, int y)
+RefPtr<OpaqueJSString> UIScriptControllerIOS::frontmostViewAtPoint(int x, int y)
 {
     if (RetainPtr view = [platformContentView() _wtr_frontmostViewAtPoint:CGPointMake(x, y)])
-        return adopt(JSStringCreateWithUTF8CString(class_getName([view class])));
+        return adoptRef(JSStringCreateWithUTF8CString(class_getName([view class])));
 
     return nil;
 }

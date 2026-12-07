@@ -34,7 +34,7 @@
 #include <wtf/DataLog.h>
 #include <wtf/StringPrintStream.h>
 
-namespace JSC { namespace B3 {
+namespace JSC::B3 {
 
 PhaseScope::PhaseScope(Procedure& procedure, ASCIILiteral name)
     : m_procedure(procedure)
@@ -47,19 +47,19 @@ PhaseScope::PhaseScope(Procedure& procedure, ASCIILiteral name)
     }
 
     if (shouldSaveIRBeforePhase())
-        m_dumpBefore = toCString(procedure);
+        m_dumpBefore = toUTF8CString(procedure);
 }
 
 PhaseScope::~PhaseScope()
 {
     m_procedure.setLastPhaseName(m_name);
     if (shouldValidateIRAtEachPhase())
-        validate(m_procedure, m_dumpBefore.data());
+        validate(m_procedure, m_dumpBefore);
 
     if (Options::dumpIonGraph()) [[unlikely]]
         m_procedure.appendIonGraphPass(m_name);
 }
 
-} } // namespace JSC::B3
+} // namespace JSC::B3
 
 #endif // ENABLE(B3_JIT)

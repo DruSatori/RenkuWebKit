@@ -42,7 +42,7 @@ class LegacyRenderSVGShape : public LegacyRenderSVGModelObject {
     WTF_MAKE_TZONE_ALLOCATED(LegacyRenderSVGShape);
     WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(LegacyRenderSVGShape);
 public:
-    friend FloatRect SVGRenderSupport::calculateApproximateStrokeBoundingBox(const RenderElement&);
+    friend FloatRect SVGRenderSupport::calculateApproximateStrokeBoundingBox(const RenderElement&, StrokeBoundingBoxPurpose);
 
     enum class ShapeType : uint8_t {
         Empty,
@@ -58,7 +58,7 @@ public:
         GlobalCoordinateSpace,
         LocalCoordinateSpace
     };
-    LegacyRenderSVGShape(Type, SVGGraphicsElement&, Style::ComputedStyle&&);
+    LegacyRenderSVGShape(Type, SVGGraphicsElement&, UniqueRef<Style::ComputedStyle>&&);
     virtual ~LegacyRenderSVGShape();
 
     inline SVGGraphicsElement& graphicsElement() const;
@@ -92,15 +92,15 @@ protected:
     Path& ensurePath() LIFETIME_BOUND;
 
     virtual void updateShapeFromElement() = 0;
-    virtual bool NODELETE isEmpty() const;
+    NODELETE virtual bool isEmpty() const;
     virtual bool shapeDependentStrokeContains(const FloatPoint&, PointCoordinateSpace = GlobalCoordinateSpace);
     virtual bool shapeDependentFillContains(const FloatPoint&, const WindRule) const;
     float strokeWidth() const;
     float strokeWidthForMarkerUnits() const;
 
     inline bool hasNonScalingStroke() const;
-    AffineTransform nonScalingStrokeTransform() const;
-    Path* nonScalingStrokePath(const Path*, const AffineTransform&) const;
+    AffineTransform computeNonScalingStrokeTransform() const;
+    Path nonScalingStrokePath(const Path&, const AffineTransform&) const;
 
     virtual FloatRect adjustStrokeBoundingBoxForMarkersAndZeroLengthLinecaps(RepaintRectCalculation, FloatRect strokeBoundingBox) const { return strokeBoundingBox; }
 
@@ -113,6 +113,7 @@ private:
     // Hit-detection separated for the fill and the stroke
     bool fillContains(const FloatPoint&, bool requiresFill = true, const WindRule fillRule = WindRule::NonZero);
     bool strokeContains(const FloatPoint&, bool requiresStroke = true);
+    FloatRect hitTestStrokeBoundingBox() const;
 
     FloatRect repaintRectInLocalCoordinates(RepaintRectCalculation = RepaintRectCalculation::Fast) const final;
     FloatRect decoratedBoundingBox() const final;
@@ -135,6 +136,8 @@ private:
     bool setupNonScalingStrokeContext(AffineTransform&, GraphicsContextStateSaver&);
 
     FloatRect calculateApproximateStrokeBoundingBox() const;
+    // Upper bound on strokeBoundingBox(), computed without stroking the path.
+    std::optional<FloatRect> boundOfStrokeBoundingBox() const;
     
     std::unique_ptr<Path> createPath() const;
 
@@ -149,6 +152,7 @@ protected:
     FloatRect m_fillBoundingBox;
     mutable Markable<FloatRect> m_strokeBoundingBox;
     mutable Markable<FloatRect> m_approximateStrokeBoundingBox;
+    mutable Markable<FloatRect> m_hitTestStrokeBoundingBox;
 private:
     FloatRect m_repaintBoundingBox;
 

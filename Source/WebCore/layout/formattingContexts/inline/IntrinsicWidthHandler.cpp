@@ -34,10 +34,9 @@
 #include "TextOnlySimpleLineBuilder.h"
 #include <wtf/unicode/CharacterNames.h>
 
-namespace WebCore {
-namespace Layout {
+namespace WebCore::Layout {
 
-static bool NODELETE isBoxEligibleForNonLineBuilderMinimumWidth(const ElementBox& box)
+NODELETE static bool isBoxEligibleForNonLineBuilderMinimumWidth(const ElementBox& box)
 {
     // Note that hanging trailing content needs line builder (combination of wrapping is allowed but whitespace is preserved).
     auto& style = box.style();
@@ -51,12 +50,15 @@ static bool isContentEligibleForNonLineBuilderMaximumWidth(const ElementBox& roo
 {
     if (inlineItemList.size() != 1 || rootBox.style().textIndent() != Style::ComputedStyle::initialTextIndent())
         return false;
+    // 'white-space-trim' may have discarded the items of the other children.
+    if (rootBox.firstChild() != rootBox.lastChild())
+        return false;
 
     auto* inlineTextItem = dynamicDowncast<InlineTextItem>(inlineItemList[0]);
     return inlineTextItem && !inlineTextItem->isWhitespace();
 }
 
-static bool NODELETE isSubtreeEligibleForNonLineBuilderMinimumWidth(const ElementBox& root)
+NODELETE static bool isSubtreeEligibleForNonLineBuilderMinimumWidth(const ElementBox& root)
 {
     auto isSimpleBreakableContent = isBoxEligibleForNonLineBuilderMinimumWidth(root);
     for (auto* child = root.firstChild(); child && isSimpleBreakableContent; child = child->nextSibling()) {
@@ -71,7 +73,7 @@ static bool NODELETE isSubtreeEligibleForNonLineBuilderMinimumWidth(const Elemen
     return isSimpleBreakableContent;
 }
 
-static bool NODELETE isContentEligibleForNonLineBuilderMinimumWidth(const ElementBox& rootBox, const InlineContentCache::InlineItems& inlineItems, bool mayUseSimplifiedTextOnlyInlineLayout)
+NODELETE static bool isContentEligibleForNonLineBuilderMinimumWidth(const ElementBox& rootBox, const InlineContentCache::InlineItems& inlineItems, bool mayUseSimplifiedTextOnlyInlineLayout)
 {
     auto isEligible = (mayUseSimplifiedTextOnlyInlineLayout && isBoxEligibleForNonLineBuilderMinimumWidth(rootBox)) || (!mayUseSimplifiedTextOnlyInlineLayout && isSubtreeEligibleForNonLineBuilderMinimumWidth(rootBox));
     if (!isEligible || !mayUseSimplifiedTextOnlyInlineLayout || !inlineItems.hasInlineBoxes())
@@ -97,7 +99,7 @@ static bool NODELETE isContentEligibleForNonLineBuilderMinimumWidth(const Elemen
     return false;
 }
 
-static bool NODELETE mayUseContentWidthBetweenLineBreaksAsMaximumSize(const ElementBox& rootBox, const InlineItemList& inlineItemList)
+NODELETE static bool mayUseContentWidthBetweenLineBreaksAsMaximumSize(const ElementBox& rootBox, const InlineItemList& inlineItemList)
 {
     if (!TextUtil::shouldPreserveSpacesAndTabs(rootBox))
         return false;
@@ -116,11 +118,12 @@ IntrinsicWidthHandler::IntrinsicWidthHandler(InlineFormattingContext& inlineForm
 {
     auto initializeRangeAndTextOnlyBuilderEligibility = [&] {
         m_inlineItemRange = { 0, inlineItems.content().size() };
-        m_mayUseSimplifiedTextOnlyInlineLayoutInRange = TextOnlySimpleLineBuilder::isEligibleForSimplifiedInlineLayoutByStyle(formattingContextRoot());
+        m_mayUseSimplifiedTextOnlyInlineLayoutInRange = TextOnlySimpleLineBuilder::isEligibleForSimplifiedInlineLayoutByStyle(protect(formattingContextRoot()));
         if (!m_mayUseSimplifiedTextOnlyInlineLayoutInRange)
             return;
 
-        m_mayUseSimplifiedTextOnlyInlineLayoutInRange = inlineItems.hasTextAndLineBreakOnlyContent() && !inlineItems.requiresVisualReordering();
+        // The text style is taken from the root and the inline boxes.
+        m_mayUseSimplifiedTextOnlyInlineLayoutInRange = inlineItems.hasTextAndLineBreakOnlyContent() && !inlineItems.hasTextWithStyleOfItsOwn() && !inlineItems.requiresVisualReordering();
         if (!m_mayUseSimplifiedTextOnlyInlineLayoutInRange)
             return;
         // Non-bidi text only content maybe nested inside inline boxes e.g. <div>simple text</div>, <div><span>simple text inside inline box</span></div> or
@@ -140,8 +143,9 @@ IntrinsicWidthHandler::IntrinsicWidthHandler(InlineFormattingContext& inlineForm
         for (size_t index = 0; index < inlineBoxCount; ++index) {
             auto& inlineItem = inlineItemList[index];
             auto isNestingInlineBox = inlineItem.isInlineBoxStart() && inlineItemList[inlineItems.size() - 1 - index].isInlineBoxEnd();
-            auto& inlineBoxGeometry = formattingContext().geometryForBox(inlineItem.layoutBox());
-            m_mayUseSimplifiedTextOnlyInlineLayoutInRange = isNestingInlineBox && !inlineBoxGeometry.horizontalMarginBorderAndPadding() && inlineBoxGeometry.marginStart() >= 0 && inlineBoxGeometry.marginEnd() >= 0 && TextOnlySimpleLineBuilder::isEligibleForSimplifiedInlineLayoutByStyle(inlineItem.layoutBox());
+            CheckedRef layoutBox = inlineItem.layoutBox();
+            auto& inlineBoxGeometry = formattingContext().geometryForBox(layoutBox);
+            m_mayUseSimplifiedTextOnlyInlineLayoutInRange = isNestingInlineBox && !inlineBoxGeometry.horizontalMarginBorderAndPadding() && inlineBoxGeometry.marginStart() >= 0 && inlineBoxGeometry.marginEnd() >= 0 && TextOnlySimpleLineBuilder::isEligibleForSimplifiedInlineLayoutByStyle(layoutBox);
             if (!m_mayUseSimplifiedTextOnlyInlineLayoutInRange)
                 return;
         }
@@ -160,12 +164,12 @@ std::optional<InlineLayoutUnit> IntrinsicWidthHandler::minimumContentSizeForBrea
     if (!m_mayUseSimplifiedTextOnlyInlineLayoutInRange)
         return { };
 
-    auto& lineBuilderRoot = this->lineBuilderRoot();
-    auto& lineBuilderRootStyle = lineBuilderRoot.style();
+    CheckedRef lineBuilderRoot = this->lineBuilderRoot();
+    CheckedRef lineBuilderRootStyle = lineBuilderRoot->style();
     auto isEligibleForBreakSpacesFastPath = [&] {
-        if (lineBuilderRootStyle.whiteSpaceCollapse() != WhiteSpaceCollapse::BreakSpaces)
+        if (lineBuilderRootStyle->whiteSpaceCollapse() != WhiteSpaceCollapse::BreakSpaces)
             return false;
-        if (&lineBuilderRootStyle != &lineBuilderRoot.firstLineStyle())
+        if (lineBuilderRootStyle.ptr() != &lineBuilderRoot->firstLineStyle())
             return false;
         if (!TextUtil::isWrappingAllowed(lineBuilderRootStyle))
             return false;
@@ -233,8 +237,10 @@ InlineLayoutUnit IntrinsicWidthHandler::lineBuilderMinimumContentSize()
 
 InlineLayoutUnit IntrinsicWidthHandler::minimumContentSize()
 {
-    if (isContentEligibleForNonLineBuilderMinimumWidth(formattingContextRoot(), m_inlineItems, m_mayUseSimplifiedTextOnlyInlineLayoutInRange))
-        return simplifiedMinimumWidth(formattingContextRoot());
+    // The simplified minimum width takes each image by itself, which does not work where images stick to the content next to them.
+    auto mayUseSimplifiedMinimumWidth = formattingContext().quirks().hasSoftWrapOpportunityAroundImages(IntrinsicWidthMode::Minimum) && isContentEligibleForNonLineBuilderMinimumWidth(formattingContextRoot(), m_inlineItems, m_mayUseSimplifiedTextOnlyInlineLayoutInRange);
+    if (mayUseSimplifiedMinimumWidth)
+        return simplifiedMinimumWidth(protect(formattingContextRoot()));
 
     if (auto minimumContentSize = minimumContentSizeForBreakSpaces()) {
 #ifndef NDEBUG
@@ -260,7 +266,7 @@ InlineLayoutUnit IntrinsicWidthHandler::maximumContentSize()
     auto mayCacheLayoutResult = m_mayUseSimplifiedTextOnlyInlineLayoutInRange && !m_inlineItemRange.startIndex() ? MayCacheLayoutResult::Yes : MayCacheLayoutResult::No;
     auto maximumContentSize = InlineLayoutUnit { };
 
-    if (isContentEligibleForNonLineBuilderMaximumWidth(formattingContextRoot(), inlineItemList()))
+    if (isContentEligibleForNonLineBuilderMaximumWidth(protect(formattingContextRoot()), inlineItemList()))
         maximumContentSize = simplifiedMaximumWidth(mayCacheLayoutResult);
     else if (m_mayUseSimplifiedTextOnlyInlineLayoutInRange) {
         if (m_maximumContentWidthBetweenLineBreaks && mayUseContentWidthBetweenLineBreaksAsMaximumSize(formattingContextRoot(), inlineItemList())) {
@@ -281,6 +287,51 @@ InlineLayoutUnit IntrinsicWidthHandler::maximumContentSize()
     return maximumContentSize;
 }
 
+static InlineLayoutUnit lineLogicalWidthWithFloats(const InlineFormattingContext& formattingContext, IntrinsicWidthMode intrinsicWidthMode, const LineLayoutResult::PlacedFloatList& placedFloats, InlineLayoutUnit lineContentLogicalWidth)
+{
+    if (placedFloats.isEmpty())
+        return lineContentLogicalWidth;
+
+    auto floatMarginBoxWidth = [&](const ElementBox& floatBox) {
+        return std::max(InlineLayoutUnit { }, formattingContext.formattingUtils().intrinsicMarginBoxWidth(floatBox, intrinsicWidthMode));
+    };
+
+    if (intrinsicWidthMode == IntrinsicWidthMode::Minimum) {
+        // A float that does not fit next to the content goes below it.
+        auto lineLogicalWidth = lineContentLogicalWidth;
+        for (auto& floatItem : placedFloats) {
+            CheckedRef floatBox = downcast<ElementBox>(floatItem.layoutBox());
+            lineLogicalWidth = std::max(lineLogicalWidth, floatMarginBoxWidth(floatBox.get()));
+        }
+        return lineLogicalWidth;
+    }
+
+    // Floats line up next to the content until one clears the floats before it. That float goes below them and, since a float may not
+    // be placed higher than an earlier one, so does every float after it. These line up next to each other, but not next to the content.
+    auto isLeftToRight = formattingContext.root().writingMode().isBidiLTR();
+    auto lineLogicalWidth = InlineLayoutUnit { };
+    auto contentWidthNextToFloats = lineContentLogicalWidth;
+    auto startFloatsWidth = InlineLayoutUnit { };
+    auto endFloatsWidth = InlineLayoutUnit { };
+    for (auto& floatItem : placedFloats) {
+        CheckedRef floatBox = downcast<ElementBox>(floatItem.layoutBox());
+        auto clear = floatBox->style().clear();
+        auto clearsStartFloats = clear == Clear::Both || clear == Clear::InlineStart || clear == (isLeftToRight ? Clear::Left : Clear::Right);
+        auto clearsEndFloats = clear == Clear::Both || clear == Clear::InlineEnd || clear == (isLeftToRight ? Clear::Right : Clear::Left);
+        if ((clearsStartFloats && startFloatsWidth) || (clearsEndFloats && endFloatsWidth)) {
+            lineLogicalWidth = std::max(lineLogicalWidth, contentWidthNextToFloats + startFloatsWidth + endFloatsWidth);
+            contentWidthNextToFloats = { };
+            startFloatsWidth = { };
+            endFloatsWidth = { };
+        }
+        if (floatItem.isStartPositioned())
+            startFloatsWidth += floatMarginBoxWidth(floatBox.get());
+        else
+            endFloatsWidth += floatMarginBoxWidth(floatBox.get());
+    }
+    return std::max(lineLogicalWidth, contentWidthNextToFloats + startFloatsWidth + endFloatsWidth);
+}
+
 InlineLayoutUnit IntrinsicWidthHandler::computedIntrinsicWidthForConstraint(IntrinsicWidthMode intrinsicWidthMode, AbstractLineBuilder& lineBuilder, MayCacheLayoutResult mayCacheLayoutResult)
 {
     auto layoutRange = m_inlineItemRange;
@@ -298,35 +349,23 @@ InlineLayoutUnit IntrinsicWidthHandler::computedIntrinsicWidthForConstraint(Intr
 
     while (true) {
         auto lineLayoutResult = lineBuilder.layoutInlineContent({ layoutRange, { 0.f, 0.f, availableWidth, 0.f } }, previousLine, isFirstFormattedLineCandidate);
-        auto floatContentWidth = [&] {
-            auto leftWidth = InlineLayoutUnit { };
-            auto rightWidth = InlineLayoutUnit { };
-            for (auto& floatItem : lineLayoutResult.floatContent.placedFloats) {
-                mayCacheLayoutResult = MayCacheLayoutResult::No;
-                auto marginBoxRect = BoxGeometry::marginBoxRect(floatItem.boxGeometry());
-                if (floatItem.isStartPositioned())
-                    leftWidth = std::max<InlineLayoutUnit>(leftWidth, marginBoxRect.right());
-                else
-                    rightWidth = std::max<InlineLayoutUnit>(rightWidth, availableWidth - marginBoxRect.left());
-            }
-            return InlineLayoutUnit { leftWidth + rightWidth };
-        };
-
         auto lineContentLogicalWidth = [&] {
-            auto contentWidth = lineLayoutResult.lineGeometry.logicalTopLeft.x() + lineLayoutResult.contentGeometry.logicalWidth + floatContentWidth();
-            if (lineLayoutResult.runs.isEmpty())
-                return contentWidth;
-            auto& leadingRun = lineLayoutResult.runs.first();
-            if (leadingRun.isListMarkerOutside())
-                contentWidth -= leadingRun.logicalRight();
-            return contentWidth;
+            if (!lineLayoutResult.hasContentfulInFlowContent()) {
+                // Nothing on this line is indented by text-indent: floats sit at the start of the line and out-of-flow boxes take no room on it.
+                return InlineLayoutUnit { };
+            }
+            return lineLayoutResult.lineGeometry.logicalTopLeft.x() + lineLayoutResult.contentGeometry.logicalWidth;
         }();
-        maximumContentWidth = std::max(maximumContentWidth, lineContentLogicalWidth);
-        contentWidthBetweenLineBreaks.current += (lineContentLogicalWidth + lineLayoutResult.hangingContent.logicalWidth);
+
+        if (!lineLayoutResult.floatContent.placedFloats.isEmpty())
+            mayCacheLayoutResult = MayCacheLayoutResult::No;
+        auto lineLogicalWidth = lineLogicalWidthWithFloats(formattingContext(), intrinsicWidthMode, lineLayoutResult.floatContent.placedFloats, lineContentLogicalWidth);
+        maximumContentWidth = std::max(maximumContentWidth, lineLogicalWidth);
+        contentWidthBetweenLineBreaks.current += (lineLogicalWidth + lineLayoutResult.hangingContent.logicalWidth);
         if (lineLayoutResult.endsWithLineBreak())
             contentWidthBetweenLineBreaks = { std::max(contentWidthBetweenLineBreaks.maximum, contentWidthBetweenLineBreaks.current), { } };
 
-        layoutRange.start = InlineFormattingUtils::leadingInlineItemPositionForNextLine(lineLayoutResult.inlineItemRange.end, previousLineEnd, !lineLayoutResult.floatContent.hasIntrusiveFloat.isEmpty() || !lineLayoutResult.floatContent.placedFloats.isEmpty(), layoutRange.end);
+        layoutRange.start = InlineFormattingUtils::leadingInlineItemPositionForNextLine(lineLayoutResult, previousLineEnd, layoutRange.end);
         if (layoutRange.isEmpty()) {
             auto cacheLineBreakingResultForSubsequentLayoutIfApplicable = [&] {
                 m_maximumIntrinsicWidthResultForSingleLine = { };
@@ -352,8 +391,8 @@ InlineLayoutUnit IntrinsicWidthHandler::simplifiedMinimumWidth(const ElementBox&
 {
     auto maximumWidth = InlineLayoutUnit { };
 
-    for (auto* child = root.firstChild(); child; child = child->nextInFlowSibling()) {
-        if (auto* inlineTextBox = dynamicDowncast<InlineTextBox>(*child)) {
+    for (CheckedPtr child = root.firstInFlowChild(); child; child = child->nextInFlowSibling()) {
+        if (CheckedPtr inlineTextBox = dynamicDowncast<InlineTextBox>(*child)) {
             ASSERT(inlineTextBox->style().whiteSpaceCollapse() != WhiteSpaceCollapse::Preserve);
             auto& fontCascade = inlineTextBox->style().fontCascade();
             auto contentLength = inlineTextBox->content().length();
@@ -372,7 +411,7 @@ InlineLayoutUnit IntrinsicWidthHandler::simplifiedMinimumWidth(const ElementBox&
             continue;
         }
         if (child->isAtomicInlineBox() || child->isReplacedBox()) {
-            maximumWidth = std::max<InlineLayoutUnit>(maximumWidth, formattingContext().geometryForBox(*child).marginBoxWidth());
+            maximumWidth = std::max(maximumWidth, formattingContext().formattingUtils().intrinsicMarginBoxWidth(downcast<ElementBox>(*child), IntrinsicWidthMode::Minimum));
             continue;
         }
         auto isInlineBoxWithInlineContent = child->isInlineBox() && !child->isLineBreakBox();
@@ -390,12 +429,12 @@ InlineLayoutUnit IntrinsicWidthHandler::simplifiedMaximumWidth(MayCacheLayoutRes
 {
     ASSERT(formattingContextRoot().firstChild() && formattingContextRoot().firstChild() == formattingContextRoot().lastChild());
     auto& inlineTextItem = downcast<InlineTextItem>(inlineItemList()[0]);
-    auto& style = inlineTextItem.firstLineStyle();
+    CheckedRef style = inlineTextItem.firstLineStyle();
 
     auto contentLogicalWidth = [&] {
         if (auto width = inlineTextItem.width())
             return *width;
-        return TextUtil::width(inlineTextItem, style.fontCascade(), { });
+        return TextUtil::width(inlineTextItem, style->fontCascade(), { });
     }();
     if (mayCacheLayoutResult == MayCacheLayoutResult::No)
         return contentLogicalWidth;
@@ -462,5 +501,3 @@ const ElementBox& IntrinsicWidthHandler::lineBuilderRoot() const
 }
 
 }
-}
-

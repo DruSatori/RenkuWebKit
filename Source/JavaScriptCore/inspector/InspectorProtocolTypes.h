@@ -27,19 +27,16 @@
 #pragma once
 
 #include <wtf/Assertions.h>
-#include <wtf/Expected.h>
 #include <wtf/JSONValues.h>
 #include <wtf/Vector.h>
 #include <wtf/text/WTFString.h>
 
-namespace Inspector {
-
-namespace Protocol {
+namespace Inspector::Protocol {
 
 using ErrorString = String;
 
 template <typename T>
-using ErrorStringOr = Expected<T, ErrorString>;
+using ErrorStringOr = std::expected<T, ErrorString>;
 
 template<typename> struct BindingTraits;
 
@@ -93,6 +90,4 @@ template<typename T> Ref<JSON::ArrayOf<JSON::Value>> buildArray(const Vector<T>&
     return array;
 }
 
-}
-
-} // namespace Inspector
+} // namespace Inspector::Protocol

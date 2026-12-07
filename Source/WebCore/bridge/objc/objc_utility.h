@@ -33,8 +33,7 @@
 
 OBJC_CLASS NSString;
 
-namespace JSC {
-namespace Bindings {
+namespace JSC::Bindings {
 
 typedef union {
     CFTypeRef objectValue;
@@ -71,10 +70,10 @@ class RootObject;
 
 ObjcValue convertValueToObjcValue(JSGlobalObject*, JSValue, ObjcValueType);
 JSValue convertNSStringToString(JSGlobalObject* lexicalGlobalObject, NSString *nsstring);
+JSValue convertObjcValueToValue(JSGlobalObject*, id, RootObject*);
 JSValue convertObjcValueToValue(JSGlobalObject*, void* buffer, ObjcValueType, RootObject*);
 ObjcValueType objcValueTypeForType(const char *type);
 
 Exception *throwError(JSGlobalObject*, ThrowScope&, NSString *message);
 
-} // namespace Bindings
-} // namespace JSC
+} // namespace JSC::Bindings

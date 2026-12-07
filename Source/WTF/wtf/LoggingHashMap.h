@@ -54,7 +54,7 @@ public:
     typedef typename HashMap::AddResult AddResult;
 
 private:
-    typedef typename HashMap::MappedTraits::PeekType MappedPeekType;
+    typedef typename MappedTraitsArg::PeekType MappedPeekType;
 
 public:
 
@@ -75,7 +75,7 @@ public:
     }
     
     LoggingHashMap(LoggingHashMap&& other)
-        : m_map(other.m_map)
+        : m_map(WTF::move(other.m_map))
     {
         dataLog("auto* ", m_id, " = new HashMap(WTF::move(*", other.m_id, "));");
     }
@@ -84,12 +84,14 @@ public:
     {
         dataLog("*", m_id, " = *", other.m_id, ";\n");
         m_map = other.m_map;
+        return *this;
     }
     
     LoggingHashMap& operator=(LoggingHashMap&& other)
     {
         dataLog("*", m_id, " = WTF::move(*", other.m_id, ");\n");
         m_map = WTF::move(other.m_map);
+        return *this;
     }
     
     void swap(LoggingHashMap& other)
@@ -129,7 +131,7 @@ public:
         else
             string.print("    RELEASE_ASSERT(iter != ", m_id, "->end());\n");
         string.print("}\n");
-        dataLog(string.toCString());
+        dataLog(string.toUTF8CString());
         return result;
     }
     
@@ -146,7 +148,7 @@ public:
         else
             string.print("    RELEASE_ASSERT(iter != ", m_id, "->end());\n");
         string.print("}\n");
-        dataLog(string.toCString());
+        dataLog(string.toUTF8CString());
         return result;
     }
     
@@ -176,8 +178,8 @@ public:
         string.print(", ");
         LoggingValueTraits::print(string, passedValue);
         string.print(");\n");
-        dataLog(string.toCString());
-        return set(key, std::forward<PassedType>(passedValue));
+        dataLog(string.toUTF8CString());
+        return m_map.set(key, std::forward<PassedType>(passedValue));
     }
     
     template<typename PassedType>
@@ -189,8 +191,8 @@ public:
         string.print(", ");
         LoggingValueTraits::print(string, passedValue);
         string.print(");\n");
-        dataLog(string.toCString());
-        return set(WTF::move(key), std::forward<PassedType>(passedValue));
+        dataLog(string.toUTF8CString());
+        return m_map.set(WTF::move(key), std::forward<PassedType>(passedValue));
     }
     
     template<typename PassedType>
@@ -202,8 +204,8 @@ public:
         string.print(", ");
         LoggingValueTraits::print(string, passedValue);
         string.print(");\n");
-        dataLog(string.toCString());
-        return add(key, std::forward<PassedType>(passedValue));
+        dataLog(string.toUTF8CString());
+        return m_map.add(key, std::forward<PassedType>(passedValue));
     }
     
     template<typename PassedType>
@@ -215,8 +217,8 @@ public:
         string.print(", ");
         LoggingValueTraits::print(string, passedValue);
         string.print(");\n");
-        dataLog(string.toCString());
-        return add(WTF::move(key), std::forward<PassedType>(passedValue));
+        dataLog(string.toUTF8CString());
+        return m_map.add(WTF::move(key), std::forward<PassedType>(passedValue));
     }
     
     template<typename PassedType>
@@ -232,7 +234,7 @@ public:
     }
     
     template<typename Func>
-    AddResult ensure(const KeyType& key, Func&& func) LIFETIME_BOUND
+    AddResult ensure(const KeyType& key, NOESCAPE const Func& func) LIFETIME_BOUND
     {
         StringPrintStream string;
         string.print(m_id, "->ensure(");
@@ -251,12 +253,12 @@ public:
         if (!didCallFunctor)
             LoggingValueTraits::print(string, MappedTraitsArg::emptyValue());
         string.print("; });\n");
-        dataLog(string.toCString());
+        dataLog(string.toUTF8CString());
         return result;
     }
     
     template<typename Func>
-    AddResult ensure(KeyType&& key, Func&& func) LIFETIME_BOUND
+    AddResult ensure(KeyType&& key, NOESCAPE const Func& func) LIFETIME_BOUND
     {
         StringPrintStream string;
         string.print(m_id, "->ensure(");
@@ -275,7 +277,7 @@ public:
         if (!didCallFunctor)
             LoggingValueTraits::print(string, MappedTraitsArg::emptyValue());
         string.print("; });\n");
-        dataLog(string.toCString());
+        dataLog(string.toUTF8CString());
         return result;
     }
     
@@ -285,7 +287,7 @@ public:
         string.print(m_id, "->remove(");
         LoggingKeyTraits::print(string, key);
         string.print(");\n");
-        dataLog(string.toCString());
+        dataLog(string.toUTF8CString());
         return m_map.remove(key);
     }
     

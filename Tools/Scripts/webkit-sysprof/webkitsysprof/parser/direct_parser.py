@@ -1,37 +1,75 @@
+import gzip
 import mmap
 import os
+import re
 import struct
 import logging
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple, Union
+
+from ..mounts import MountDevice, MountInfoEntry, parse_mountinfo, parse_proc_mounts
 
 _MAGIC = 0xFDCA975E
 _FILE_HEADER_SIZE = 256
 _FRAME_HEADER_SIZE = 24
 _FRAME_ALIGN = 8
 
+_FRAME_SAMPLE = 2
+_FRAME_MAP = 3
+_FRAME_PROCESS = 4
 _FRAME_CTRDEF = 8
 _FRAME_CTRSET = 9
 _FRAME_MARK = 10
+_FRAME_FILE_CHUNK = 13
 
-# Frame types considered "data" by libsysprof when guessing a capture's end
-# time (everything except TIMESTAMP, CTRDEF, FILE_CHUNK, JITMAP, METADATA,
-# and OVERLAY).
+# Frame types libsysprof counts when guessing a capture's end time: all but
+# TIMESTAMP, CTRDEF, FILE_CHUNK, JITMAP, METADATA and OVERLAY.
 _DATA_FRAME_TYPES = {2, 3, 4, 5, 6, 9, 10, 12, 14, 16, 17}
 
 _COUNTER_TYPE_DOUBLE = 1
 
+# Symbols sysprof resolved at record time, bundled (usually gzipped) into the capture.
+# Layout is SysprofPackedSymbol: (addr_begin, addr_end, pid, name_offset, tag_offset,
+# padding) records sorted by (pid, addr_begin), then the string table.
+_SYMBOLS_FILE_NAMES = ("__symbols__.gz", "__symbols__")
+_PACKED_SYMBOL_SIZE = 32
 
-def parse(file_path: str, marks: bool, counters: bool) -> Dict[str, Any]:
-    assert marks or counters
+# The recording kernel's /proc/kallsyms, bundled the same way. sysprof does not fold
+# kernel symbols into __symbols__, so it is decoded separately.
+_KALLSYMS_FILE_NAMES = ("/proc/kallsyms.gz", "/proc/kallsyms")
+
+_BUNDLED_FILE_NAMES = _SYMBOLS_FILE_NAMES + _KALLSYMS_FILE_NAMES
+
+# The recording machine's /proc/mounts and each profiled process's
+# /proc/<pid>/mountinfo, used to translate container paths (see ../mounts).
+_PROC_MOUNTS_FILE_NAMES = ("/proc/mounts.gz", "/proc/mounts")
+_MOUNTINFO_PATH_RE = re.compile(r"^/proc/(\d+)/mountinfo(\.gz)?$")
+
+
+def parse(
+    file_path: str,
+    marks: bool,
+    counters: bool,
+    stacktraces: bool = False,
+    processes: bool = False,
+) -> Dict[str, Any]:
+    """Stack traces bring the processes along, as their stacks are named by them."""
+    assert marks or counters or stacktraces or processes
 
     with open(file_path, "rb") as fileobj:
         with mmap.mmap(fileobj.fileno(), 0, access=mmap.ACCESS_READ) as data:
-            return _parse_capture(data, file_path, marks, counters)
+            return _parse_capture(
+                data, file_path, marks, counters, stacktraces, processes
+            )
 
 
 def _parse_capture(
-    data: mmap.mmap, file_path: str, marks: bool, counters: bool
+    data: mmap.mmap,
+    file_path: str,
+    marks: bool,
+    counters: bool,
+    stacktraces: bool = False,
+    processes: bool = False,
 ) -> Dict[str, Any]:
     logging.info("Parsing .syscap file...")
     magic, version_bits = struct.unpack_from("<II", data, 0)
@@ -50,6 +88,11 @@ def _parse_capture(
     parsed_marks: List[Dict[str, Any]] = []
     counter_defs: Dict[int, Dict[str, Any]] = {}
     counter_order: List[int] = []
+    parsed_stacktraces: List[Dict[str, Any]] = []
+    maps_by_pid: Dict[int, List[Dict[str, Any]]] = {}
+    parsed_processes: Dict[int, str] = {}
+    bundled_chunks: Dict[str, List[bytes]] = {}
+    completed_bundled_chunks: set = set()
 
     for offset, length, frame_type, time in frames:
         if frame_type in _DATA_FRAME_TYPES and time > guessed_end_nsec:
@@ -68,8 +111,22 @@ def _parse_capture(
             _parse_ctrdef(data, offset, counter_defs, counter_order)
         elif frame_type == _FRAME_CTRSET and counters:
             _parse_ctrset(data, offset, length, time, counter_defs)
+        elif frame_type == _FRAME_SAMPLE and stacktraces:
+            parsed_stacktraces.append(_parse_sample(data, offset, length, time))
+        elif frame_type == _FRAME_MAP and stacktraces:
+            _parse_map(data, offset, length, maps_by_pid)
+        elif frame_type == _FRAME_PROCESS and (stacktraces or processes):
+            _parse_process(data, offset, length, parsed_processes)
+        elif frame_type == _FRAME_FILE_CHUNK and stacktraces:
+            _accumulate_bundled_file_chunk(
+                data, offset, length, bundled_chunks, completed_bundled_chunks
+            )
 
     parsed_marks.sort(key=lambda mark: (mark["group"], mark["name"], mark["end_time"]))
+    bundled_symbols_by_pid = _decode_bundled_symbols(bundled_chunks)
+    kernel_symbols = _decode_kallsyms(bundled_chunks)
+    host_mount_devices = _decode_host_mount_devices(bundled_chunks)
+    mounts_by_pid = _decode_mounts_by_pid(bundled_chunks)
 
     parsed_counters = [
         {
@@ -91,6 +148,13 @@ def _parse_capture(
         },
         "marks": parsed_marks,
         "counters": parsed_counters,
+        "stacktraces": parsed_stacktraces,
+        "maps": maps_by_pid,
+        "processes": parsed_processes,
+        "symbols": bundled_symbols_by_pid,
+        "kernel_symbols": kernel_symbols,
+        "host_mount_devices": host_mount_devices,
+        "mounts_by_pid": mounts_by_pid,
     }
 
 
@@ -112,9 +176,8 @@ def _index_frames(data: mmap.mmap) -> List[Tuple[int, int, int, int]]:
 def _parse_mark(
     data: mmap.mmap, offset: int, length: int, duration: int, end_time: int
 ) -> Dict[str, Any]:
-    # The frame header is len, cpu, pid, time, so the process that emitted the mark
-    # is four bytes in. The group names its kind, e.g. "WebKit (Web)", which two
-    # processes of one kind share.
+    # Frame header is len, cpu, pid, time. The group (e.g. "WebKit (Web)") is shared
+    # by processes of one kind, so the pid tells them apart.
     (pid,) = struct.unpack_from("<i", data, offset + 4)
     group = _read_cstring(data, offset + 32, 24) or ""
     name = _read_cstring(data, offset + 56, 40) or ""
@@ -127,6 +190,193 @@ def _parse_mark(
         "group": group,
         "pid": pid,
     }
+
+
+def _parse_sample(
+    data: mmap.mmap, offset: int, length: int, time: int
+) -> Dict[str, Any]:
+    # SysprofCaptureSample: frame, n_addrs:16 + padding:16, tid, addrs[n_addrs].
+    # Addresses are the raw stack, innermost frame first.
+    (pid,) = struct.unpack_from("<i", data, offset + 4)
+    n_addrs_and_padding, tid = struct.unpack_from("<Ii", data, offset + 24)
+    n_addrs = n_addrs_and_padding & 0xFFFF
+    # Clamp to the frame length so a corrupt n_addrs cannot read into the next frame.
+    n_addrs = min(n_addrs, max(0, (length - 32) // 8))
+    addresses = list(struct.unpack_from(f"<{n_addrs}Q", data, offset + 32))
+    return {"pid": pid, "tid": tid, "time": time, "addresses": addresses}
+
+
+def _parse_map(
+    data: mmap.mmap,
+    offset: int,
+    length: int,
+    maps_by_pid: Dict[int, List[Dict[str, Any]]],
+) -> None:
+    # SysprofCaptureMap: frame, start, end, offset, inode, filename.
+    (pid,) = struct.unpack_from("<i", data, offset + 4)
+    start, end, file_offset, inode = struct.unpack_from("<QQQQ", data, offset + 24)
+    filename = _read_cstring(data, offset + 56, length - 56) or ""
+    maps_by_pid.setdefault(pid, []).append(
+        {
+            "start": start,
+            "end": end,
+            "offset": file_offset,
+            "inode": inode,
+            "filename": filename,
+        }
+    )
+
+
+def _parse_process(
+    data: mmap.mmap, offset: int, length: int, processes: Dict[int, str]
+) -> None:
+    # SysprofCaptureProcess: frame, cmdline. Frames arrive in time order, so a pid
+    # that re-execs keeps its latest cmdline.
+    (pid,) = struct.unpack_from("<i", data, offset + 4)
+    processes[pid] = _read_cstring(data, offset + 24, length - 24) or ""
+
+
+def _is_wanted_bundled_path(path: str) -> bool:
+    """Whether `path` is a bundled file this reader uses. Others (glxinfo.gz,
+    cpuinfo.gz, ...) are skipped rather than buffered."""
+    return (
+        path in _BUNDLED_FILE_NAMES
+        or path in _PROC_MOUNTS_FILE_NAMES
+        or _MOUNTINFO_PATH_RE.match(path) is not None
+    )
+
+
+def _accumulate_bundled_file_chunk(
+    data: mmap.mmap,
+    offset: int,
+    length: int,
+    chunks_by_path: Dict[str, List[bytes]],
+    completed_paths: set,
+) -> None:
+    # SysprofCaptureFileChunk: frame, is_last:1 + padding1:15 + len:16, path[256],
+    # data[len]. A file spans several chunks with the last one flagged. Chunks after
+    # is_last would be a second file of the same name, so they are ignored.
+    (is_last_and_len,) = struct.unpack_from("<I", data, offset + 24)
+    is_last = bool(is_last_and_len & 0x1)
+    chunk_len = (is_last_and_len >> 16) & 0xFFFF
+    path = _read_cstring(data, offset + 28, 256) or ""
+    if path not in completed_paths and _is_wanted_bundled_path(path):
+        chunk_start = offset + 284
+        chunk_end = chunk_start + chunk_len
+        chunk = bytes(data[chunk_start:chunk_end])
+        chunks_by_path.setdefault(path, []).append(chunk)
+        if is_last:
+            completed_paths.add(path)
+
+
+def _decode_bundled_file(
+    chunks_by_path: Dict[str, List[bytes]], gz_name: str, raw_name: str
+) -> Optional[bytes]:
+    if chunks_by_path.get(gz_name):
+        try:
+            return gzip.decompress(b"".join(chunks_by_path[gz_name]))
+        except OSError:
+            # Truncated blob from a capture cut off mid-write.
+            return None
+    if chunks_by_path.get(raw_name):
+        return b"".join(chunks_by_path[raw_name])
+    return None
+
+
+def _decode_bundled_symbols(
+    chunks_by_path: Dict[str, List[bytes]],
+) -> Dict[int, List[Tuple[int, int, str]]]:
+    blob = _decode_bundled_file(chunks_by_path, *_SYMBOLS_FILE_NAMES)
+    return _parse_packed_symbols(blob) if blob else {}
+
+
+def _decode_kallsyms(chunks_by_path: Dict[str, List[bytes]]) -> List[Tuple[int, str]]:
+    blob = _decode_bundled_file(chunks_by_path, *_KALLSYMS_FILE_NAMES)
+    return _parse_kallsyms(blob) if blob else []
+
+
+def _decode_host_mount_devices(
+    chunks_by_path: Dict[str, List[bytes]],
+) -> List[MountDevice]:
+    blob = _decode_bundled_file(chunks_by_path, *_PROC_MOUNTS_FILE_NAMES)
+    return parse_proc_mounts(blob.decode("utf-8", errors="replace")) if blob else []
+
+
+def _decode_mounts_by_pid(
+    chunks_by_path: Dict[str, List[bytes]],
+) -> Dict[int, List[MountInfoEntry]]:
+    mounts_by_pid: Dict[int, List[MountInfoEntry]] = {}
+    for path in chunks_by_path:
+        match = _MOUNTINFO_PATH_RE.match(path)
+        if match is None:
+            continue
+        gz_path = path if path.endswith(".gz") else path + ".gz"
+        raw_path = path[: -len(".gz")] if path.endswith(".gz") else path
+        blob = _decode_bundled_file(chunks_by_path, gz_path, raw_path)
+        if blob:
+            mounts_by_pid[int(match.group(1))] = parse_mountinfo(
+                blob.decode("utf-8", errors="replace")
+            )
+    return mounts_by_pid
+
+
+def _parse_kallsyms(blob: bytes) -> List[Tuple[int, str]]:
+    # Lines are "<address> <type> <name> [module]". Like sysprof, keep only the first
+    # of several aliases at one address.
+    entries: List[Tuple[int, str]] = []
+    last_address: Optional[int] = None
+    for line in blob.decode("utf-8", errors="replace").splitlines():
+        fields = line.split()
+        if len(fields) < 3:
+            continue
+        try:
+            address = int(fields[0], 16)
+        except ValueError:
+            continue
+        if address == last_address:
+            continue
+        entries.append((address, fields[2]))
+        last_address = address
+    entries.sort()
+    return entries
+
+
+def _parse_packed_symbols(blob: bytes) -> Dict[int, List[Tuple[int, int, str]]]:
+    by_pid: Dict[int, List[Tuple[int, int, str]]] = {}
+    offset = 0
+    while offset + _PACKED_SYMBOL_SIZE <= len(blob):
+        try:
+            addr_begin, addr_end, pid, name_offset, tag_offset, _padding = (
+                struct.unpack_from("<QQIIII", blob, offset)
+            )
+        except struct.error:
+            break
+        offset += _PACKED_SYMBOL_SIZE
+
+        # An all-zero record ends the table. The string table follows.
+        if addr_begin == 0 and addr_end == 0 and pid == 0 and name_offset == 0:
+            break
+
+        name = _read_cstring(blob, name_offset, len(blob) - name_offset)
+        if not name:
+            continue
+
+        # The tag is sysprof's "nick" (e.g. the owning library, see
+        # sysprof_bundled_symbolizer_symbolize()), folded in as "name (nick)".
+        # An empty tag means no nick.
+        tag = (
+            _read_cstring(blob, tag_offset, len(blob) - tag_offset)
+            if tag_offset
+            else ""
+        )
+        if tag:
+            name = f"{name} ({tag})"
+
+        by_pid.setdefault(pid, []).append((addr_begin, addr_end, name))
+
+    for entries in by_pid.values():
+        entries.sort()
+    return by_pid
 
 
 def _parse_ctrdef(
@@ -188,7 +438,9 @@ def _parse_ctrset(
             counter["values"].append({"time": time, "offset": time, "value": value})
 
 
-def _read_cstring(data: mmap.mmap, offset: int, max_len: int) -> Optional[str]:
+def _read_cstring(
+    data: Union[mmap.mmap, bytes], offset: int, max_len: int
+) -> Optional[str]:
     end = offset + max_len
     field = bytes(data[offset:end])
     terminator = field.find(b"\x00")

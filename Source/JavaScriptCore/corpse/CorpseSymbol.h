@@ -25,10 +25,9 @@
 
 #pragma once
 
-#if (OS(MACOS) || USE(APPLE_INTERNAL_SDK)) && !PLATFORM(MACCATALYST) && !PLATFORM(IOS_FAMILY_SIMULATOR)
+#if ENABLE(LIB_JSC_TOOLS)
 
 #include <JavaScriptCore/CorpseAddress.h>
-#include <mach/mach.h>
 #include <stdint.h>
 #include <string>
 #include <string_view>
@@ -37,9 +36,9 @@
 // Enable for more detailed error messages on what may have caused a symbol lookup failure.
 #define CORPSE_SYMBOL_LOOKUP_DIAGNOSTICS 0
 
-namespace JSC {
-namespace Corpse {
+namespace JSC::Corpse {
 
+class Memory;
 class Snapshot;
 
 // A symbol looked up in a corpse by name. The lookup happens on construction.
@@ -56,7 +55,7 @@ class Snapshot;
 class Symbol {
     WTF_MAKE_TZONE_ALLOCATED(Symbol);
 public:
-    Symbol(const Snapshot&, const char* name);
+    Symbol(Snapshot&, const char* name);
 
     const std::string& name() const { return m_name; }
 
@@ -64,8 +63,8 @@ public:
     bool isValid() const { return static_cast<bool>(m_address); }
 
 private:
-    Address lookUpName(const Snapshot&);
-    Address resolveInImage(mach_port_t, Address loadAddress, std::string_view name);
+    Address lookUpName(Snapshot&);
+    Address resolveInImage(Memory&, Address loadAddress, std::string_view name);
     bool hasReadBudget(size_t length);
 
 #if CORPSE_SYMBOL_LOOKUP_DIAGNOSTICS
@@ -107,7 +106,6 @@ private:
     size_t m_readBudget { 0 };
 };
 
-} // namespace Corpse
-} // namespace JSC
+} // namespace JSC::Corpse
 
-#endif // (OS(MACOS) || USE(APPLE_INTERNAL_SDK)) && !PLATFORM(MACCATALYST) && !PLATFORM(IOS_FAMILY_SIMULATOR)
+#endif // ENABLE(LIB_JSC_TOOLS)

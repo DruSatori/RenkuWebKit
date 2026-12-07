@@ -32,8 +32,6 @@
 #include "RenderLayerFilters.h"
 
 #include "CSSFilterRenderer.h"
-#include "CachedSVGDocument.h"
-#include "CachedSVGDocumentReference.h"
 #include "ContainerNodeInlines.h"
 #include "GraphicsContextSwitcher.h"
 #include "LegacyRenderSVGResourceFilter.h"
@@ -41,6 +39,7 @@
 #include "RenderObjectInlines.h"
 #include "RenderSVGShape.h"
 #include "SVGTransformComputation.h"
+#include "Settings.h"
 #include "StyleComputedStyle+GettersInlines.h"
 #include "StyleTransformResolver.h"
 #include <wtf/NeverDestroyed.h>
@@ -50,14 +49,13 @@ namespace WebCore {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(RenderLayerFilters);
 
-Ref<RenderLayerFilters> RenderLayerFilters::create(RenderLayer& layer, FloatSize scale)
+Ref<RenderLayerFilters> RenderLayerFilters::create(RenderLayer& layer)
 {
-    return adoptRef(*new RenderLayerFilters(layer, scale));
+    return adoptRef(*new RenderLayerFilters(layer));
 }
 
-RenderLayerFilters::RenderLayerFilters(RenderLayer& layer, FloatSize scale)
+RenderLayerFilters::RenderLayerFilters(RenderLayer& layer)
     : m_layer(&layer)
-    , m_filterScale(scale)
 {
 }
 
@@ -81,19 +79,6 @@ bool RenderLayerFilters::hasSourceImage() const
     return m_targetSwitcher && m_targetSwitcher->hasSourceImage();
 }
 
-void RenderLayerFilters::notifyFinished(CachedResource&, const NetworkLoadMetrics&, LoadWillContinueInAnotherProcess)
-{
-    CheckedPtr layer = m_layer.get();
-    if (!layer)
-        return;
-
-    // FIXME: This really shouldn't have to invalidate layer composition,
-    // but tests like css3/filters/effect-reference-delete.html fail if that doesn't happen.
-    if (RefPtr enclosingElement = layer->enclosingElement())
-        enclosingElement->invalidateStyleAndLayerComposition();
-    layer->renderer().repaint();
-}
-
 void RenderLayerFilters::updateReferenceFilterClients(const Style::Filter& filter)
 {
     removeReferenceFilterClients();
@@ -101,25 +86,18 @@ void RenderLayerFilters::updateReferenceFilterClients(const Style::Filter& filte
     for (auto& value : filter) {
         WTF::switchOn(value,
             [&](const Style::FilterReference& filterReference) {
-                RefPtr documentReference = filterReference.cachedSVGDocumentReference;
-                if (RefPtr cachedSVGDocument = documentReference ? documentReference->document() : nullptr) {
-                    // Reference is external; wait for notifyFinished().
-                    cachedSVGDocument->addClient(*this);
-                    m_externalSVGReferences.append(cachedSVGDocument.releaseNonNull());
-                } else {
-                    // Reference is internal; add layer as a client so we can trigger filter repaint on SVG attribute change.
-                    CheckedPtr layer = m_layer.get();
-                    if (!layer)
-                        return;
-                    RefPtr filterElement = layer->renderer().document().getElementById(filterReference.cachedFragment);
-                    if (!filterElement)
-                        return;
-                    CheckedPtr renderer = dynamicDowncast<LegacyRenderSVGResourceFilter>(filterElement->renderer());
-                    if (!renderer)
-                        return;
-                    renderer->addClientRenderLayer(*layer);
-                    m_internalSVGReferences.append(filterElement.releaseNonNull());
-                }
+                // Add layer as a client so we can trigger filter repaint on SVG attribute change.
+                CheckedPtr layer = m_layer.get();
+                if (!layer)
+                    return;
+                RefPtr filterElement = protect(layer->renderer().document())->getElementById(filterReference.cachedFragment);
+                if (!filterElement)
+                    return;
+                CheckedPtr renderer = dynamicDowncast<LegacyRenderSVGResourceFilter>(filterElement->renderer());
+                if (!renderer)
+                    return;
+                renderer->addClientRenderLayer(*layer);
+                m_internalSVGReferences.append(filterElement.releaseNonNull());
             },
             []<CSSValueID C, typename T>(const FunctionNotation<C, T>&) { }
         );
@@ -128,11 +106,6 @@ void RenderLayerFilters::updateReferenceFilterClients(const Style::Filter& filte
 
 void RenderLayerFilters::removeReferenceFilterClients()
 {
-    for (auto& resourceHandle : m_externalSVGReferences)
-        resourceHandle->removeClient(*this);
-
-    m_externalSVGReferences.clear();
-
     if (CheckedPtr layer = m_layer.get()) {
         for (auto& filterElement : m_internalSVGReferences) {
             if (CheckedPtr renderer = filterElement->renderer())
@@ -140,12 +113,6 @@ void RenderLayerFilters::removeReferenceFilterClients()
         }
     }
     m_internalSVGReferences.clear();
-}
-
-bool RenderLayerFilters::isIdentity(RenderElement& renderer)
-{
-    const auto& filter = renderer.style().filter();
-    return CSSFilterRenderer::isIdentity(renderer, filter);
 }
 
 IntOutsets RenderLayerFilters::calculateOutsets(RenderElement& renderer, const FloatRect& targetBoundingBox)
@@ -160,7 +127,7 @@ IntOutsets RenderLayerFilters::calculateOutsets(RenderElement& renderer, const F
 
 GraphicsContext* RenderLayerFilters::beginFilterEffect(RenderElement& renderer, GraphicsContext& context, OptionSet<PaintBehavior> paintBehavior, const LayoutRect& filterBoxRect, const LayoutRect& dirtyRect, const LayoutRect& layerRepaintRect, const LayoutRect& clipRect, NOESCAPE const Function<void(GraphicsContext&)>& applyAdditionalDestinationClip)
 {
-    auto preferredFilterRenderingModes = renderer.page().preferredFilterRenderingModes(context);
+    auto preferredFilterRenderingModes = protect(renderer.page())->preferredFilterRenderingModes(context);
     auto outsets = calculateOutsets(renderer, filterBoxRect);
 
     auto dirtyFilterRegion = dirtyRect;
@@ -203,9 +170,10 @@ GraphicsContext* RenderLayerFilters::beginFilterEffect(RenderElement& renderer, 
     if (usesSVGUserSpace)
         referenceBox = enclosingLayoutRect(renderer.objectBoundingBox());
 
-    auto filterScale = m_filterScale;
+    auto deviceScaleFactor = renderer.page().deviceScaleFactor();
+    auto filterScale = FloatSize { deviceScaleFactor, deviceScaleFactor };
     if (usesSVGUserSpace)
-        filterScale = m_filterScale * SVGTransformComputation(downcast<RenderLayerModelObject>(renderer)).calculateAccumulatedSVGAncestorTransformScale();
+        filterScale = (filterScale * SVGTransformComputation(downcast<RenderLayerModelObject>(renderer)).computeAccumulatedSVGAncestorTransformScale()).expandedTo(context.scaleFactor());
 
     auto geometry = FilterGeometry {
         .referenceBox = referenceBox,
@@ -228,7 +196,7 @@ GraphicsContext* RenderLayerFilters::beginFilterEffect(RenderElement& renderer, 
         m_lastUnclampedFilterScale = filterScale;
         hasUpdatedBackingStore = true;
     } else if (!usesSVGUserSpace && filterRegion != m_filter->filterRegion()) {
-        m_filter->setFilterRegion(filterRegion);
+        protect(m_filter)->setFilterRegion(filterRegion);
         hasUpdatedBackingStore = true;
     }
 
@@ -245,7 +213,10 @@ GraphicsContext* RenderLayerFilters::beginFilterEffect(RenderElement& renderer, 
         return nullptr;
 
     Ref filter = *m_filter;
-    if (!filter->hasFilterThatMovesPixels())
+    // Like the legacy engine, paint the whole SVG source graphic, so the result does not depend on the dirty rect.
+    if (usesSVGUserSpace)
+        m_repaintRect = filterRegion;
+    else if (!filter->hasFilterThatMovesPixels())
         m_repaintRect = dirtyRect;
     else if (hasUpdatedBackingStore || !hasSourceImage())
         m_repaintRect = filterRegion;
@@ -269,10 +240,10 @@ GraphicsContext* RenderLayerFilters::beginFilterEffect(RenderElement& renderer, 
 
         // SVG spec: color-interpolation-filters defaults to linearRGB, so SVG filter
         // operations should happen in linear color space. Match legacy SVG filter behavior.
-        auto colorSpace = DestinationColorSpace::SRGB();
+        auto colorSpace = ColorSpace::SRGB();
 #if !USE(CAIRO)
         if (usesSVGUserSpace)
-            colorSpace = DestinationColorSpace::LinearSRGB();
+            colorSpace = ColorSpace::LinearSRGB();
 #endif
 
         m_targetSwitcher = GraphicsContextSwitcher::create(context, sourceImageRect, colorSpace, { WTF::move(filter) });
@@ -292,11 +263,11 @@ void RenderLayerFilters::applyFilterEffect(GraphicsContext& destinationContext)
 
     ASSERT(m_targetSwitcher);
 
-    auto colorSpace = DestinationColorSpace::SRGB();
+    auto colorSpace = ColorSpace::SRGB();
 #if !USE(CAIRO)
     if (CheckedPtr layer = m_layer.get()) {
         if (layer->renderer().isSVGLayerAwareRenderer() && !layer->renderer().isRenderSVGRoot())
-            colorSpace = DestinationColorSpace::LinearSRGB();
+            colorSpace = ColorSpace::LinearSRGB();
     }
 #endif
 

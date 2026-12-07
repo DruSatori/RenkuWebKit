@@ -26,7 +26,7 @@
 #include "config.h"
 #include "CorpseThreadTest.h"
 
-#if (OS(MACOS) || USE(APPLE_INTERNAL_SDK)) && !PLATFORM(MACCATALYST) && !PLATFORM(IOS_FAMILY_SIMULATOR)
+#if ENABLE(LIB_JSC_TOOLS)
 
 #include "LibJSCToolsTestUtilities.h"
 
@@ -42,7 +42,8 @@ using JSC::Corpse::Thread;
 
 void testThreads()
 {
-    if (!beginSuite("Thread"))
+    SuiteTracer tracer("Thread");
+    if (!tracer.shouldRun())
         return;
 
     static constexpr const char* alphaName = "jsctools alpha";
@@ -114,4 +115,4 @@ void testThreads()
 
 } // namespace JSCToolsTest
 
-#endif // (OS(MACOS) || USE(APPLE_INTERNAL_SDK)) && !PLATFORM(MACCATALYST) && !PLATFORM(IOS_FAMILY_SIMULATOR)
+#endif // ENABLE(LIB_JSC_TOOLS)

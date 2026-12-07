@@ -47,14 +47,14 @@ class WebSocketChannelClient;
 
 class ThreadableWebSocketChannelClientWrapper : public ThreadSafeRefCountedAndCanMakeThreadSafeWeakPtr<ThreadableWebSocketChannelClientWrapper> {
 public:
-    static Ref<ThreadableWebSocketChannelClientWrapper> create(ScriptExecutionContext&, WebSocketChannelClient&);
+    NODELETE static Ref<ThreadableWebSocketChannelClientWrapper> create(ScriptExecutionContext&, WebSocketChannelClient&);
 
-    WorkerThreadableWebSocketChannel::Peer* NODELETE peer() const;
+    NODELETE WorkerThreadableWebSocketChannel::Peer* peer() const;
     void didCreateWebSocketChannel(Ref<WorkerThreadableWebSocketChannel::Peer>&&);
     void clearPeer();
 
-    bool NODELETE failedWebSocketChannelCreation() const;
-    void NODELETE setFailedWebSocketChannelCreation();
+    NODELETE bool failedWebSocketChannelCreation() const;
+    NODELETE void setFailedWebSocketChannelCreation();
 
     // Subprotocol and extensions will be available when didConnect() callback is invoked.
     String subprotocol() const;
@@ -62,7 +62,7 @@ public:
     String extensions() const;
     void setExtensions(const String&);
 
-    void clearClient();
+    NODELETE void clearClient();
 
     void didConnect();
     void didReceiveMessage(String&& message);
@@ -73,7 +73,7 @@ public:
     void didReceiveMessageError(String&& reason);
     void didUpgradeURL();
 
-    void NODELETE suspend();
+    NODELETE void suspend();
     void resume();
 
 private:

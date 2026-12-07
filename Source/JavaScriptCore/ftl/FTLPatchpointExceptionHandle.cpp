@@ -34,7 +34,7 @@
 #include "FTLOSRExitHandle.h"
 #include "FTLState.h"
 
-namespace JSC { namespace FTL {
+namespace JSC::FTL {
 
 using namespace DFG;
 
@@ -78,7 +78,7 @@ void PatchpointExceptionHandle::scheduleExitCreationForUnwind(
     
     RefPtr<OSRExitHandle> handle = createHandle(GenericUnwind, params);
 
-    handle->m_jitCode->m_osrExit[handle->m_index].m_exceptionHandlerCallSiteIndex = callSiteIndex;
+    m_state.osrExits[handle->m_index].m_exceptionHandlerCallSiteIndex = callSiteIndex;
 
     HandlerInfo handler = m_handler;
     auto* plan = &m_state.graph.m_plan;
@@ -116,7 +116,7 @@ Ref<OSRExitHandle> PatchpointExceptionHandle::createHandle(
         m_state, kind, m_origin, params, m_dfgNodeIndex, m_offset);
 }
 
-} } // namespace JSC::FTL
+} // namespace JSC::FTL
 
 #endif // ENABLE(FTL_JIT)
 

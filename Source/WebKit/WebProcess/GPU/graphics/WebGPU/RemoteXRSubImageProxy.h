@@ -27,67 +27,58 @@
 
 #if ENABLE(GPU_PROCESS)
 
+#include "RemoteDeviceProxy.h"
 #include "RemoteGPUProxy.h"
 #include "WebGPUIdentifier.h"
-#include <WebCore/WebGPUXRSubImage.h>
-
-namespace WebCore {
-class ImageBuffer;
-class NativeImage;
-namespace WebGPU {
-class Device;
-}
-}
+#include <WebCore/WebGPUCppAPI.h>
+#include <WebCore/WebGPUDevice.h>
 
 namespace WebKit::WebGPU {
 
-class ConvertToBackingContext;
 class RemoteTextureProxy;
 
-class RemoteXRSubImageProxy final : public WebCore::WebGPU::XRSubImage {
+class RemoteXRSubImageProxy final : public ::WebGPU::XRSubImage {
     WTF_MAKE_TZONE_ALLOCATED(RemoteXRSubImageProxy);
 public:
-    static Ref<RemoteXRSubImageProxy> create(Ref<RemoteGPUProxy>&& parent, ConvertToBackingContext& convertToBackingContext, WebGPUIdentifier identifier)
+    // The device is the one of the XR binding, which creates the textures of the sub-image.
+    static Ref<RemoteXRSubImageProxy> create(RemoteDeviceProxy& device, WebGPUXRSubImageIdentifier identifier)
     {
-        return adoptRef(*new RemoteXRSubImageProxy(WTF::move(parent), convertToBackingContext, identifier));
+        return adoptRef(*new RemoteXRSubImageProxy(device, identifier));
     }
 
     virtual ~RemoteXRSubImageProxy();
 
-    RemoteGPUProxy& parent() { return m_parent; }
-    RemoteGPUProxy& root() { return m_parent; }
+    RemoteGPUProxy& parent() LIFETIME_BOUND { return m_parent; }
+    RemoteGPUProxy& root() LIFETIME_BOUND { return m_parent; }
+    WebGPUXRSubImageIdentifier backing() const { return m_backing; }
+
+    RefPtr<::WebGPU::Texture> colorTexture() final;
+    RefPtr<::WebGPU::Texture> depthStencilTexture() final;
+    void setLabel(String&&) final { }
+    bool isValid() const final;
 
 private:
-    friend class DowncastConvertToBackingContext;
-
-    RemoteXRSubImageProxy(Ref<RemoteGPUProxy>&&, ConvertToBackingContext&, WebGPUIdentifier);
+    RemoteXRSubImageProxy(RemoteDeviceProxy&, WebGPUXRSubImageIdentifier);
 
     RemoteXRSubImageProxy(const RemoteXRSubImageProxy&) = delete;
     RemoteXRSubImageProxy(RemoteXRSubImageProxy&&) = delete;
     RemoteXRSubImageProxy& operator=(const RemoteXRSubImageProxy&) = delete;
     RemoteXRSubImageProxy& operator=(RemoteXRSubImageProxy&&) = delete;
 
-    bool isRemoteXRSubImageProxy() const final { return true; }
-
-    WebGPUIdentifier backing() const { return m_backing; }
-    RefPtr<WebCore::WebGPU::Texture> colorTexture() final;
-    RefPtr<WebCore::WebGPU::Texture> depthStencilTexture() final;
-    RefPtr<WebCore::WebGPU::Texture> motionVectorTexture() final;
-
     template<typename T>
     [[nodiscard]] IPC::Error send(T&& message)
     {
-        return protect(root().streamClientConnection())->send(WTF::move(message), backing());
+        return protect(root().streamClientConnection())->send(std::forward<T>(message), backing());
     }
     template<typename T>
     [[nodiscard]] IPC::Connection::SendSyncResult<T> sendSync(T&& message)
     {
-        return protect(root().streamClientConnection())->sendSync(WTF::move(message), backing());
+        return protect(root().streamClientConnection())->sendSync(std::forward<T>(message), backing());
     }
 
-    WebGPUIdentifier m_backing;
-    const Ref<ConvertToBackingContext> m_convertToBackingContext;
+    WebGPUXRSubImageIdentifier m_backing;
     const Ref<RemoteGPUProxy> m_parent;
+    const Ref<RemoteDeviceProxy> m_device;
 
     const RefPtr<RemoteTextureProxy> m_currentTexture;
     const RefPtr<RemoteTextureProxy> m_currentDepthTexture;
@@ -96,7 +87,8 @@ private:
 } // namespace WebKit::WebGPU
 
 SPECIALIZE_TYPE_TRAITS_BEGIN(WebKit::WebGPU::RemoteXRSubImageProxy)
-    static bool isType(const WebCore::WebGPU::XRSubImage& image) { return image.isRemoteXRSubImageProxy(); }
+    // In the Web Process, every WebGPU::XRSubImage is a RemoteXRSubImageProxy.
+    static bool isType(const ::WebGPU::XRSubImage&) { return true; }
 SPECIALIZE_TYPE_TRAITS_END()
 
 #endif // ENABLE(GPU_PROCESS)

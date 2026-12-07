@@ -41,6 +41,7 @@
 #include "SecurityOrigin.h"
 #include "URLKeepingBlobAlive.h"
 #include <mutex>
+#include <wtf/Borrow.h>
 #include <wtf/CrossThreadQueue.h>
 #include <wtf/CrossThreadTask.h>
 #include <wtf/HashCountedSet.h>
@@ -56,13 +57,13 @@ namespace WebCore {
 
 using BlobURLOriginMap = HashMap<String, Ref<SecurityOrigin>>;
 
-static BlobURLOriginMap& NODELETE originMap()
+NODELETE static BlobURLOriginMap& originMap()
 {
     static MainThreadNeverDestroyed<BlobURLOriginMap> map;
     return map;
 }
 
-static HashCountedSet<String>& NODELETE blobURLReferencesMap()
+NODELETE static HashCountedSet<String>& blobURLReferencesMap()
 {
     static MainThreadNeverDestroyed<HashCountedSet<String>> map;
     return map;
@@ -109,7 +110,7 @@ void ThreadableBlobRegistry::registerInternalBlobURL(const URL& url, Vector<Blob
         blobRegistry()->registerInternalBlobURL(url, WTF::move(blobParts), contentType);
         return;
     }
-    for (auto& part : blobParts)
+    for (auto& part : borrow(blobParts))
         part.detachFromCurrentThread();
     callOnMainThread([url = url.isolatedCopy(), blobParts = WTF::move(blobParts), contentType = contentType.isolatedCopy()]() mutable {
         blobRegistry()->registerInternalBlobURL(url, WTF::move(blobParts), contentType);
@@ -118,7 +119,7 @@ void ThreadableBlobRegistry::registerInternalBlobURL(const URL& url, Vector<Blob
 
 static void unregisterBlobURLOriginIfNecessaryOnMainThread(const URL& url)
 {
-    ASSERT(isMainThread());
+    RELEASE_ASSERT(isMainThread());
     if (!isBlobURLContainingNullOrigin(url))
         return;
 
@@ -234,6 +235,13 @@ void ThreadableBlobRegistry::unregisterBlobURLHandle(const URL& url, const std::
 RefPtr<SecurityOrigin> ThreadableBlobRegistry::getCachedOrigin(const URL& url)
 {
     ASSERT(url.protocolIsBlob());
+
+    // Only blob URLs with a null origin are cached (addToOriginMapIfNecessary), so any other one needs
+    // no wait on the main thread, which may itself be waiting on this thread (an AudioWorklet loading
+    // a blob: module while its context starts rendering).
+    if (!isBlobURLContainingNullOrigin(url))
+        return nullptr;
+
     RefPtr<SecurityOrigin> cachedOrigin;
 
     bool wasOnMainThread = isMainThread();
@@ -243,9 +251,6 @@ RefPtr<SecurityOrigin> ThreadableBlobRegistry::getCachedOrigin(const URL& url)
     });
     if (cachedOrigin)
         return cachedOrigin;
-
-    if (!isBlobURLContainingNullOrigin(url))
-        return nullptr;
 
     // If we do not have a cached origin for null blob URLs, we use an opaque origin.
     return SecurityOrigin::createOpaque();

@@ -55,27 +55,27 @@ namespace WebKit {
 
 #pragma mark - Conversions from web types to platform types.
 
-CocoaWritingToolsBehavior NODELETE convertToCocoaWritingToolsBehavior(WebCore::WritingTools::Behavior);
+NODELETE CocoaWritingToolsBehavior convertToCocoaWritingToolsBehavior(WebCore::WritingTools::Behavior);
 
-WTRequestedTool NODELETE convertToPlatformRequestedTool(WebCore::WritingTools::RequestedTool);
+NODELETE WTRequestedTool convertToPlatformRequestedTool(WebCore::WritingTools::RequestedTool);
 
-WTTextSuggestionState NODELETE convertToPlatformTextSuggestionState(WebCore::WritingTools::TextSuggestionState);
+NODELETE WTTextSuggestionState convertToPlatformTextSuggestionState(WebCore::WritingTools::TextSuggestionState);
 
 RetainPtr<WTContext> convertToPlatformContext(const WebCore::WritingTools::Context&);
 
 #pragma mark - Conversions from platform types to web types.
 
-WebCore::WritingTools::Behavior NODELETE convertToWebWritingToolsBehavior(CocoaWritingToolsBehavior);
+NODELETE WebCore::WritingTools::Behavior convertToWebWritingToolsBehavior(CocoaWritingToolsBehavior);
 
-WebCore::WritingTools::RequestedTool NODELETE convertToWebRequestedTool(WTRequestedTool);
+NODELETE WebCore::WritingTools::RequestedTool convertToWebRequestedTool(WTRequestedTool);
 
-WebCore::WritingTools::TextSuggestionState NODELETE convertToWebTextSuggestionState(WTTextSuggestionState);
+NODELETE WebCore::WritingTools::TextSuggestionState convertToWebTextSuggestionState(WTTextSuggestionState);
 
-WebCore::WritingTools::Action NODELETE convertToWebAction(WTAction);
+NODELETE WebCore::WritingTools::Action convertToWebAction(WTAction);
 
-WebCore::WritingTools::SessionType NODELETE convertToWebSessionType(WTSessionType);
+NODELETE WebCore::WritingTools::SessionType convertToWebSessionType(WTSessionType);
 
-WebCore::WritingTools::SessionCompositionType NODELETE convertToWebCompositionSessionType(WTCompositionSessionType);
+NODELETE WebCore::WritingTools::SessionCompositionType convertToWebCompositionSessionType(WTCompositionSessionType);
 
 std::optional<WebCore::WritingTools::Context> convertToWebContext(WTContext *);
 

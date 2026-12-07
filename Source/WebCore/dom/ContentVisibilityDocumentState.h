@@ -28,6 +28,7 @@
 #include "IntersectionObserver.h"
 #include <wtf/TZoneMalloc.h>
 #include <wtf/WeakHashMap.h>
+#include <wtf/WeakHashSet.h>
 
 namespace WebCore {
 
@@ -46,10 +47,12 @@ class ContentVisibilityDocumentState {
 public:
     static void observe(Element&);
     static void unobserve(Element&);
+    static void rendererWillBeDestroyed(Element&);
+    void finishRenderTreeUpdate();
 
     void updateContentRelevancyForScrollIfNeeded(const Element& scrollAnchor);
 
-    bool hasObservationTargets() const { return m_observer && protect(m_observer)->hasObservationTargets(); }
+    bool hasObservationTargets() const { return m_observer && m_observer->hasObservationTargets(); }
 
     DidUpdateAnyContentRelevancy updateRelevancyOfContentVisibilityElements(OptionSet<ContentRelevancy>) const;
     HadInitialVisibleContentVisibilityDetermination determineInitialVisibleContentVisibility() const;
@@ -65,9 +68,10 @@ private:
 
     IntersectionObserver* intersectionObserver(Document&);
 
-    RefPtr<IntersectionObserver> m_observer;
+    const RefPtr<IntersectionObserver> m_observer;
 
     WeakHashMap<Element, ViewportProximity, WeakPtrImplWithEventTargetData> m_elementViewportProximities;
+    WeakHashSet<Element, WeakPtrImplWithEventTargetData> m_elementsWithRetainedRelevancy;
 };
 
 } // namespace

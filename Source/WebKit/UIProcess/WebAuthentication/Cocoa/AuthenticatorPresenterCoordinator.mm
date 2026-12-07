@@ -30,7 +30,9 @@
 
 #import "AuthenticatorManager.h"
 #import "WKASCAuthorizationPresenterDelegate.h"
+#import <pal/cocoa/SPIConstants.h>
 #import <wtf/BlockPtr.h>
+#import <wtf/Borrow.h>
 #import <wtf/TZoneMallocInlines.h>
 #import <wtf/cocoa/SpanCocoa.h>
 
@@ -50,7 +52,7 @@ AuthenticatorPresenterCoordinator::AuthenticatorPresenterCoordinator(const Authe
     : m_manager(manager)
 {
 #if HAVE(ASC_AUTH_UI)
-    m_context = adoptNS([allocASCAuthorizationPresentationContextInstance() initWithRequestContext:nullptr appIdentifier:nullptr]);
+    lazyInitialize(m_context, adoptNS([allocASCAuthorizationPresentationContextInstance() initWithRequestContext:nullptr appIdentifier:nullptr]));
     if ([getASCAuthorizationPresentationContextClassSingleton() instancesRespondToSelector:@selector(setServiceName:)])
         [m_context setServiceName:rpId.createNSString().get()];
 
@@ -71,26 +73,27 @@ AuthenticatorPresenterCoordinator::AuthenticatorPresenterCoordinator(const Authe
         break;
     }
 
-    m_presenterDelegate = adoptNS([[WKASCAuthorizationPresenterDelegate alloc] initWithCoordinator:*this]);
-    m_presenter = adoptNS([allocASCAuthorizationPresenterInstance() init]);
+    lazyInitialize(m_presenterDelegate, adoptNS([[WKASCAuthorizationPresenterDelegate alloc] initWithCoordinator:*this]));
+    lazyInitialize(m_presenter, adoptNS([allocASCAuthorizationPresenterInstance() init]));
     [m_presenter setDelegate:m_presenterDelegate.get()];
 
-    auto completionHandler = makeBlockPtr([manager = m_manager] (id<ASCCredentialProtocol> credential, NSError *error) mutable {
+    auto completionHandler = makeBlockPtr([weakManager = m_manager](id<ASCCredentialProtocol> credential, NSError *error) mutable {
         if (credential || !error)
             return;
 
         LOG_ERROR("Couldn't complete the authenticator presentation context: %@", error);
         // This block can be executed in another thread.
-        RunLoop::mainSingleton().dispatch([manager] () mutable {
-            if (manager)
+        RunLoop::mainSingleton().dispatch([weakManager = WTF::move(weakManager)] mutable {
+            if (RefPtr manager = weakManager)
                 manager->cancel();
         });
     });
 
     if (type == ClientDataType::Get && transports.contains(AuthenticatorTransport::Internal)) {
         m_delayedPresentationNeedsSecurityKey = (transports.contains(AuthenticatorTransport::Usb) || transports.contains(AuthenticatorTransport::Nfc));
-        m_delayedPresentation = [completionHandler = WTF::move(completionHandler), this] {
-            [m_presenter presentAuthorizationWithContext:m_context.get() completionHandler:completionHandler.get()];
+        m_delayedPresentation = [completionHandler = WTF::move(completionHandler), weakThis = WeakPtr { *this }] {
+            if (RefPtr protectedThis = weakThis)
+                [protectedThis->m_presenter presentAuthorizationWithContext:protectedThis->m_context.get() completionHandler:completionHandler.get()];
         };
         return;
     }
@@ -114,32 +117,32 @@ void AuthenticatorPresenterCoordinator::updatePresenter(WebAuthenticationStatus 
 #if HAVE(ASC_AUTH_UI)
     switch (status) {
     case WebAuthenticationStatus::PinBlocked: {
-        auto error = adoptNS([[NSError alloc] initWithDomain:ASCAuthorizationErrorDomain code:ASCAuthorizationErrorAuthenticatorPermanentlyLocked userInfo:nil]);
+        RetainPtr error = adoptNS([[NSError alloc] initWithDomain:PAL::ASCAuthorizationErrorDomain code:ASCAuthorizationErrorAuthenticatorPermanentlyLocked userInfo:nil]);
         [m_presenter updateInterfaceForUserVisibleError:error.get()];
         break;
     }
     case WebAuthenticationStatus::PinAuthBlocked: {
-        auto error = adoptNS([[NSError alloc] initWithDomain:ASCAuthorizationErrorDomain code:ASCAuthorizationErrorAuthenticatorTemporarilyLocked userInfo:nil]);
+        RetainPtr error = adoptNS([[NSError alloc] initWithDomain:PAL::ASCAuthorizationErrorDomain code:ASCAuthorizationErrorAuthenticatorTemporarilyLocked userInfo:nil]);
         [m_presenter updateInterfaceForUserVisibleError:error.get()];
         break;
     }
     case WebAuthenticationStatus::PinInvalid: {
-        auto error = adoptNS([[NSError alloc] initWithDomain:ASCAuthorizationErrorDomain code:ASCAuthorizationErrorPINInvalid userInfo:nil]);
+        RetainPtr error = adoptNS([[NSError alloc] initWithDomain:PAL::ASCAuthorizationErrorDomain code:ASCAuthorizationErrorPINInvalid userInfo:nil]);
         m_credentialRequestHandler(nil, error.get());
         break;
     }
     case WebAuthenticationStatus::PINTooShort: {
-        RetainPtr error = adoptNS([[NSError alloc] initWithDomain:ASCAuthorizationErrorDomain code:ASCAuthorizationErrorPINTooShort userInfo:nil]);
+        RetainPtr error = adoptNS([[NSError alloc] initWithDomain:PAL::ASCAuthorizationErrorDomain code:ASCAuthorizationErrorPINTooShort userInfo:nil]);
         m_credentialRequestHandler(nil, error.get());
         break;
     }
     case WebAuthenticationStatus::PINTooLong: {
-        RetainPtr error = adoptNS([[NSError alloc] initWithDomain:ASCAuthorizationErrorDomain code:ASCAuthorizationErrorPINTooLong userInfo:nil]);
+        RetainPtr error = adoptNS([[NSError alloc] initWithDomain:PAL::ASCAuthorizationErrorDomain code:ASCAuthorizationErrorPINTooLong userInfo:nil]);
         m_credentialRequestHandler(nil, error.get());
         break;
     }
     case WebAuthenticationStatus::MultipleNFCTagsPresent: {
-        auto error = adoptNS([[NSError alloc] initWithDomain:ASCAuthorizationErrorDomain code:ASCAuthorizationErrorMultipleNFCTagsPresent userInfo:nil]);
+        RetainPtr error = adoptNS([[NSError alloc] initWithDomain:PAL::ASCAuthorizationErrorDomain code:ASCAuthorizationErrorMultipleNFCTagsPresent userInfo:nil]);
         [m_presenter updateInterfaceForUserVisibleError:error.get()];
         break;
     }
@@ -151,27 +154,27 @@ void AuthenticatorPresenterCoordinator::updatePresenter(WebAuthenticationStatus 
             break;
         }
 
-        auto error = adoptNS([[NSError alloc] initWithDomain:ASCAuthorizationErrorDomain code:ASCAuthorizationErrorNoCredentialsFound userInfo:nil]);
-        [m_presenter presentError:error.get() forService:[m_context serviceName] completionHandler:makeBlockPtr([manager = m_manager] {
-            RunLoop::mainSingleton().dispatch([manager] () mutable {
-                if (manager)
+        RetainPtr error = adoptNS([[NSError alloc] initWithDomain:PAL::ASCAuthorizationErrorDomain code:ASCAuthorizationErrorNoCredentialsFound userInfo:nil]);
+        [m_presenter presentError:error.get() forService:[m_context serviceName] completionHandler:makeBlockPtr([weakManager = m_manager] {
+            RunLoop::mainSingleton().dispatch([weakManager] mutable {
+                if (RefPtr manager = weakManager)
                     manager->cancel();
             });
         }).get()];
         break;
     }
     case WebAuthenticationStatus::NoCredentialsFound: {
-        auto error = adoptNS([[NSError alloc] initWithDomain:ASCAuthorizationErrorDomain code:ASCAuthorizationErrorNoCredentialsFound userInfo:nil]);
+        RetainPtr error = adoptNS([[NSError alloc] initWithDomain:PAL::ASCAuthorizationErrorDomain code:ASCAuthorizationErrorNoCredentialsFound userInfo:nil]);
         [m_presenter updateInterfaceForUserVisibleError:error.get()];
         break;
     }
     case WebAuthenticationStatus::LAError: {
-        auto error = adoptNS([[NSError alloc] initWithDomain:ASCAuthorizationErrorDomain code:ASCAuthorizationErrorLAError userInfo:nil]);
+        RetainPtr error = adoptNS([[NSError alloc] initWithDomain:PAL::ASCAuthorizationErrorDomain code:ASCAuthorizationErrorLAError userInfo:nil]);
         [m_presenter updateInterfaceForUserVisibleError:error.get()];
         break;
     }
     case WebAuthenticationStatus::LAExcludeCredentialsMatched: {
-        auto error = adoptNS([[NSError alloc] initWithDomain:ASCAuthorizationErrorDomain code:ASCAuthorizationErrorLAExcludeCredentialsMatched userInfo:nil]);
+        RetainPtr error = adoptNS([[NSError alloc] initWithDomain:PAL::ASCAuthorizationErrorDomain code:ASCAuthorizationErrorLAExcludeCredentialsMatched userInfo:nil]);
         [m_presenter updateInterfaceForUserVisibleError:error.get()];
         break;
     }
@@ -221,7 +224,7 @@ void AuthenticatorPresenterCoordinator::selectAssertionResponse(Vector<Ref<Authe
         auto loginChoices = adoptNS([[NSMutableArray alloc] init]);
 
         m_credentials.clear();
-        for (auto& response : responses) {
+        for (auto& response : borrow(responses)) {
             if (!response->name())
                 continue;
 
@@ -241,7 +244,7 @@ void AuthenticatorPresenterCoordinator::selectAssertionResponse(Vector<Ref<Authe
 
     if (source == WebAuthenticationSource::Local) {
         m_credentials.clear();
-        for (auto& response : responses) {
+        for (auto& response : borrow(responses)) {
             RetainPtr<NSData> userHandle;
             if (response->userHandle())
                 userHandle = toNSData(response->userHandle()->span());
@@ -262,8 +265,8 @@ void AuthenticatorPresenterCoordinator::selectAssertionResponse(Vector<Ref<Authe
 
 void AuthenticatorPresenterCoordinator::requestLAContextForUserVerification(CompletionHandler<void(LAContext *)>&& completionHandler)
 {
-    if (m_laContext) {
-        completionHandler(m_laContext.get());
+    if (RetainPtr laContext = m_laContext) {
+        completionHandler(laContext.get());
         return;
     }
 

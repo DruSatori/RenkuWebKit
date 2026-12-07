@@ -1,0 +1,4 @@
+
+
+PASS drawElementImage does not draw cross-origin background images for before/after when modified
+

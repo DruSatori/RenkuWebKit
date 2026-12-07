@@ -28,8 +28,7 @@
 #include <WebCore/AcceleratedEffectOpacity.h>
 #include <WebCore/StylePrimitiveNumericTypes.h>
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 // <opacity-value> = <number [0,1]@(ignore-both-at-parse)> | <percentage [0,100]@(ignore-both-at-parse, converted-to-number)>
 // https://drafts.csswg.org/css-color-4/#typedef-opacity-opacity-value
@@ -75,12 +74,11 @@ DEFINE_TYPE_WRAPPER_GET(Opacity, value);
 #if ENABLE(THREADED_ANIMATIONS)
 
 template<> struct Evaluation<Opacity, AcceleratedEffectOpacity> {
-    auto operator()(const Opacity&) -> AcceleratedEffectOpacity;
+    NODELETE AcceleratedEffectOpacity operator()(const Opacity&);
 };
 
 #endif
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style
 
 DEFINE_TUPLE_LIKE_CONFORMANCE_FOR_TYPE_WRAPPER(WebCore::Style::Opacity)

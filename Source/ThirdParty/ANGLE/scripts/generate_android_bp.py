@@ -31,7 +31,7 @@ DMA_BUF_TARGET = "//src/libANGLE/renderer/vulkan:angle_android_vulkan_dma_buf"
 BLUEPRINT_COMMENT_PROPERTY = '__android_bp_comment'
 
 CURRENT_SDK_VERSION = 'current'
-MIN_SDK_VERSION = '28'
+MIN_SDK_VERSION = '35'
 TARGET_SDK_VERSION = '37'
 STL = 'libc++_static'
 
@@ -257,6 +257,9 @@ target_blockist = [
     '//build/rust/std:std',
     '//build/rust/gni_impl:rustc_print_cfg',
     '//third_party/rust/cxxbridge_cmd/v1:cxxbridge(//build/toolchain/linux:clang_x64_for_rust_host_build_tools)',
+
+    # Do not add chromium perfetto dependencies, use Android perfetto library instead
+    '//third_party/perfetto/src/tracing:client_api',
 ]
 
 third_party_target_allowlist = [
@@ -286,7 +289,12 @@ include_blocklist = [
     # rust ffi gen directory
     '//out/Android/gen/',
     '//out/Android/gen/src/',
-    '//out/Android/gen/third_party/angle/src/'
+    '//out/Android/gen/third_party/angle/src/',
+    # Do not add chromium perfetto dependencies. The include will be resolved by Android libperfetto_client_experimental
+    '//third_party/perfetto/include/',
+    '//out/Android/gen/third_party/perfetto/',
+    '//out/Android/gen/third_party/perfetto/build_config/',
+    '//third_party/protobuf/*',
 ]
 
 targets_using_jni = [
@@ -379,11 +387,15 @@ def gn_deps_to_blueprint_deps(abi, target, build_info):
         elif dep == '//third_party/zlib/google:compression_utils_portable':
             # Replace zlib by Android's zlib, compression_utils_portable is the root dependency
             shared_libs.append('libz')
-            static_libs.extend(['zlib_google_compression_utils_portable', 'cpufeatures'])
+            static_libs.extend(['zlib_google_compression_utils_portable'])
         elif dep == '//testing/gtest:gtest':
             static_libs.append('libgtest_ndk_c++')
         elif dep == '//testing/gmock:gmock':
             static_libs.append('libgmock_ndk')
+        elif dep == '//third_party/perfetto/src/tracing:client_api':
+            # Replace perfetto dependency with Android's prebuilt perfetto library
+            static_libs.append('libperfetto_client_experimental')
+
 
     return static_libs, shared_libs, defaults, whole_static_libs, generated_headers, header_libs
 
@@ -403,11 +415,23 @@ def gn_libs_to_blueprint_shared_libraries(target_info):
     return result
 
 
+def is_include_dir_blocklisted(include_dir):
+    norm_dir = include_dir.rstrip('/') + '/'
+    for entry in include_blocklist:
+        if entry.endswith('*'):
+            prefix = entry[:-1].rstrip('/') + '/'
+            if norm_dir.startswith(prefix):
+                return True
+        elif norm_dir == entry.rstrip('/') + '/':
+            return True
+    return False
+
+
 def gn_include_dirs_to_blueprint_include_dirs(target_info):
     result = []
     if 'include_dirs' in target_info:
         for include_dir in target_info['include_dirs']:
-            if len(include_dir) > 0 and include_dir not in include_blocklist:
+            if len(include_dir) > 0 and not is_include_dir_blocklisted(include_dir):
                 result.append(gn_path_to_blueprint_path(include_dir))
     return result
 
@@ -561,6 +585,7 @@ def library_target_to_blueprint(target, build_info) -> list[tuple[str, dict]]:
             bp['defaults'].append('angle_vendor_cc_defaults')
             bp['defaults'].append('angle_dma_buf_cc_defaults')
             bp['afdo'] = True
+            bp['required'] = ['angle_feature_config']
         bps_for_abis[abi] = bp
 
     common_bp = merge_bps(bps_for_abis)
@@ -1124,11 +1149,11 @@ def main():
         ],
         'license_text': [
             'LICENSE',
-            'src/common/third_party/xxhash/LICENSE',
-            'src/libANGLE/renderer/vulkan/shaders/src/third_party/ffx_spd/LICENSE',
+            'src/common/third_party/xxhash/src/LICENSE',
+            'src/libANGLE/renderer/vulkan/shaders/src/third_party/ffx_spd/src/LICENSE',
             'src/tests/test_utils/third_party/LICENSE',
-            'src/third_party/libXNVCtrl/LICENSE',
-            'src/third_party/volk/LICENSE.md',
+            'src/third_party/libxnvctrl/LICENSE',
+            'src/third_party/volk/src/LICENSE.md',
             'third_party/abseil-cpp/LICENSE',
             'third_party/glslang/LICENSE',
             'third_party/glslang/src/LICENSE.txt',
@@ -1173,31 +1198,6 @@ def main():
         'sub_dir': 'permissions',
     }))
 
-    blueprint_targets.append((
-        'java_defaults',
-        {
-            'name': 'ANGLE_java_defaults',
-            'sdk_version': 'system_current',
-            'target_sdk_version': TARGET_SDK_VERSION,
-            'min_sdk_version': MIN_SDK_VERSION,
-            'compile_multilib': 'both',
-            'use_embedded_native_libs': True,
-            'jni_libs': [
-                # hack: assume ABI_ARM
-                gn_target_to_blueprint_target(target, build_info[ABI_ARM][target])
-                for target in ROOT_TARGETS
-            ],
-            'aaptflags': [
-                '-0 .json',  # Don't compress *.json files
-                "--extra-packages com.android.angle.common",
-            ],
-            'srcs': [':ANGLE_srcs'],
-            'privileged': True,
-            'product_specific': True,
-            'owner': 'google',
-            'required': ['android.software.angle.xml'],
-        }))
-
     blueprint_targets.append(('android_library', {
         'name': 'ANGLE_library',
         'sdk_version': 'system_current',
@@ -1208,18 +1208,6 @@ def main():
         'aaptflags': ['-0 .json',],
         'manifest': 'src/android_system_settings/src/com/android/angle/AndroidManifest.xml',
         'static_libs': ['androidx.preference_preference',],
-    }))
-
-    blueprint_targets.append(('android_app', {
-        'name': 'ANGLE',
-        'defaults': ['ANGLE_java_defaults'],
-        'manifest': 'src/android_system_settings/src/com/android/angle/AndroidManifest.xml',
-        'static_libs': ['ANGLE_library'],
-        'optimize': {
-            'enabled': True,
-            'shrink': True,
-        },
-        'asset_dirs': ['src/android_system_settings/assets',],
     }))
 
     blueprint_targets.append((

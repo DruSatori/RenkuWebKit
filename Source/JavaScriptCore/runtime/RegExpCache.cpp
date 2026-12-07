@@ -38,10 +38,15 @@ namespace JSC {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(RegExpCache);
 
-RegExp* RegExpCache::lookup(VM&, const WTF::String& patternString, OptionSet<Yarr::Flags> flags)
+RegExp* RegExpCache::lookup(VM& vm, const WTF::String& patternString, OptionSet<Yarr::Flags> flags)
+{
+    return lookup(vm, patternString.impl(), flags);
+}
+
+RegExp* RegExpCache::lookup(VM&, StringImpl* patternString, OptionSet<Yarr::Flags> flags)
 {
     Locker locker { m_lock };
-    RegExpKey key(flags, patternString);
+    SUPPRESS_UNCOUNTED_ARG RegExpKey key(flags, patternString);
     return m_weakCache.get(key);
 }
 
@@ -59,6 +64,9 @@ RegExp* RegExpCache::lookupOrCreate(VM& vm, const String& patternString, OptionS
     vm.addRegExpToTrace(regExp);
 #endif
 
+    if (!regExp->isValid())
+        return regExp;
+
     {
         Locker locker { m_lock };
         weakAdd(m_weakCache, key, Weak<RegExp>(regExp, this));
@@ -73,11 +81,12 @@ RegExp* RegExpCache::ensureEmptyRegExpSlow(VM& vm)
     return regExp;
 }
 
-void RegExpCache::finalize(Handle<Unknown> handle, void*)
+WeakHandleOwner::FinalizeResult RegExpCache::finalize(Handle<Unknown> handle, void*)
 {
     Locker locker { m_lock };
     RegExp* regExp = static_cast<RegExp*>(handle.get().asCell());
     weakRemove(m_weakCache, regExp->key(), regExp);
+    return FinalizeResult::KeepImpl;
 }
 
 void RegExpCache::addToStrongCache(RegExp* regExp)

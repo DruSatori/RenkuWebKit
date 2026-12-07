@@ -77,14 +77,14 @@ private:
     void dumpHeader(PrintStream&, LinkBuffer&);
     
     struct DumpedOp {
-        DumpedOp(CodeOrigin codeOrigin, CString text)
+        DumpedOp(CodeOrigin codeOrigin, UTF8CString text)
             : codeOrigin(codeOrigin)
             , text(text)
         {
         }
         
         CodeOrigin codeOrigin;
-        CString text;
+        UTF8CString text;
     };
     void append(Vector<DumpedOp>&, StringPrintStream&, CodeOrigin&);
     Vector<DumpedOp> createDumpList(LinkBuffer&);
@@ -95,7 +95,7 @@ private:
     DumpContext m_dumpContext;
     MacroAssembler::Label m_startOfCode;
     Vector<MacroAssembler::Label> m_labelForBlockIndex;
-    UncheckedKeyHashMap<Node*, MacroAssembler::Label> m_labelForNode;
+    HashMap<Node*, MacroAssembler::Label> m_labelForNode;
     MacroAssembler::Label m_endOfMainPath;
     MacroAssembler::Label m_endOfCode;
 };

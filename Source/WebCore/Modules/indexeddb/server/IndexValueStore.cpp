@@ -32,9 +32,9 @@
 #include "MemoryIndex.h"
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/text/StringBuilder.h>
+#include <wtf/text/TextStream.h>
 
-namespace WebCore {
-namespace IDBServer {
+namespace WebCore::IDBServer {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(IndexValueStore);
 
@@ -165,7 +165,7 @@ Vector<IDBKeyData> IndexValueStore::findKeysWithValueKey(const IDBKeyData& value
 
 IDBKeyData IndexValueStore::lowestKeyWithRecordInRange(const IDBKeyRangeData& range) const
 {
-    LOG(IndexedDB, "IndexValueStore::lowestKeyWithRecordInRange - %s", range.loggingString().utf8().data());
+    LOG_WITH_STREAM(IndexedDB, stream << "IndexValueStore::lowestKeyWithRecordInRange - "_s << range.loggingString());
 
     if (range.isExactlyOneKey())
         return m_records.contains(range.lowerKey) ? range.lowerKey : IDBKeyData();
@@ -443,5 +443,4 @@ String IndexValueStore::loggingString() const
 }
 #endif
 
-} // namespace IDBServer
-} // namespace WebCore
+} // namespace WebCore::IDBServer

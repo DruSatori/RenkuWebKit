@@ -42,7 +42,7 @@ class FilterResults {
 public:
     WEBCORE_EXPORT FilterResults(std::unique_ptr<ImageBufferAllocator>&& = nullptr);
 
-    ImageBufferAllocator& allocator() const { return *m_allocator; }
+    ImageBufferAllocator& allocator() const LIFETIME_BOUND { return *m_allocator; }
 
     FilterImage* effectResult(FilterEffect&) const;
     void setEffectResult(FilterEffect&, std::span<const Ref<FilterImage>> inputs, Ref<FilterImage>&& result);
@@ -58,7 +58,7 @@ private:
     using FilterEffectSet = HashSet<Ref<FilterEffect>>;
     HashMap<Ref<FilterImage>, FilterEffectSet> m_resultReferences;
 
-    std::unique_ptr<ImageBufferAllocator> m_allocator;
+    const std::unique_ptr<ImageBufferAllocator> m_allocator;
 };
 
 using FilterResultsCreator = Function<std::unique_ptr<FilterResults>()>;

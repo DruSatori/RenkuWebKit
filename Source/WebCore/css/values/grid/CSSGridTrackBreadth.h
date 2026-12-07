@@ -26,8 +26,7 @@
 
 #include <WebCore/CSSPrimitiveNumericTypes.h>
 
-namespace WebCore {
-namespace CSS {
+namespace WebCore::CSS {
 
 // <track-breadth> = <length-percentage [0,∞]> | <flex [0,∞]> | min-content | max-content | auto
 // https://drafts.csswg.org/css-grid/#typedef-track-breadth
@@ -44,7 +43,7 @@ struct GridTrackBreadth {
     bool isMaxContent() const { return WTF::holdsAlternative<Keyword::MaxContent>(m_value); }
     bool isAuto() const { return WTF::holdsAlternative<Keyword::Auto>(m_value); }
 
-    template<typename... F> decltype(auto) switchOn(F&&... f) const
+    template<typename... F> decltype(auto) switchOn(NOESCAPE F&&... f) const
     {
         return WTF::switchOn(m_value, std::forward<F>(f)...);
     }
@@ -55,7 +54,6 @@ private:
     Variant<LengthPercentage<Nonnegative>, Flex<Nonnegative>, Keyword::MinContent, Keyword::MaxContent, Keyword::Auto> m_value;
 };
 
-} // namespace CSS
-} // namespace WebCore
+} // namespace WebCore::CSS
 
 DEFINE_VARIANT_LIKE_CONFORMANCE(WebCore::CSS::GridTrackBreadth)

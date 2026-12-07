@@ -49,10 +49,11 @@ class CachedFrameBase {
 public:
     void restore();
 
-    Document* document() const { return m_document.get(); }
-    FrameView* view() const { return m_view.get(); }
+    Document* document() const LIFETIME_BOUND { return m_document.get(); }
+    FrameView* view() const LIFETIME_BOUND { return m_view.get(); }
     const URL& url() const LIFETIME_BOUND { return m_url; }
     bool isMainFrame() { return m_isMainFrame; }
+    bool containsFrame(const Frame&) const;
 
 protected:
     CachedFrameBase(Frame&);
@@ -84,18 +85,19 @@ public:
     void destroy();
 
     WEBCORE_EXPORT void setCachedFramePlatformData(std::unique_ptr<CachedFramePlatformData>);
-    WEBCORE_EXPORT CachedFramePlatformData* NODELETE cachedFramePlatformData() LIFETIME_BOUND;
+    NODELETE WEBCORE_EXPORT CachedFramePlatformData* cachedFramePlatformData() LIFETIME_BOUND;
 
     HasInsecureContent hasInsecureContent() const;
-    UsedLegacyTLS NODELETE usedLegacyTLS() const;
-    WasPrivateRelayed NODELETE wasPrivateRelayed() const;
+    NODELETE UsedLegacyTLS usedLegacyTLS() const;
+    NODELETE WasPrivateRelayed wasPrivateRelayed() const;
 
     using CachedFrameBase::document;
     using CachedFrameBase::view;
     using CachedFrameBase::url;
-    DocumentLoader* documentLoader() const { return m_documentLoader.get(); }
+    using CachedFrameBase::containsFrame;
+    DocumentLoader* documentLoader() const LIFETIME_BOUND { return m_documentLoader.get(); }
 
-    size_t NODELETE descendantFrameCount() const;
+    NODELETE size_t descendantFrameCount() const;
 };
 
 } // namespace WebCore

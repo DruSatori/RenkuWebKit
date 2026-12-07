@@ -33,7 +33,7 @@
 #include <JavaScriptCore/WasmJS.h>
 #include <wtf/TZoneMalloc.h>
 
-namespace JSC { namespace Wasm {
+namespace JSC::Wasm {
 
 typedef MacroAssemblerCodeRef<JITThunkPtrTag> (*ThunkGenerator)(const AbstractLocker&);
 
@@ -64,8 +64,8 @@ class Thunks {
     WTF_MAKE_TZONE_ALLOCATED(Thunks);
     WTF_MAKE_NONCOPYABLE(Thunks);
 public:
-    static void NODELETE initialize();
-    static Thunks& NODELETE singleton();
+    NODELETE static void initialize();
+    NODELETE static Thunks& singleton();
 
     MacroAssemblerCodeRef<JITThunkPtrTag> stub(ThunkGenerator);
     MacroAssemblerCodeRef<JITThunkPtrTag> stub(const AbstractLocker&, ThunkGenerator);
@@ -74,10 +74,10 @@ public:
 private:
     Thunks() = default;
 
-    UncheckedKeyHashMap<ThunkGenerator, MacroAssemblerCodeRef<JITThunkPtrTag>> m_stubs;
+    HashMap<ThunkGenerator, MacroAssemblerCodeRef<JITThunkPtrTag>> m_stubs WTF_GUARDED_BY_LOCK(m_lock);
     Lock m_lock;
 };
 
-} } // namespace JSC::Wasm
+} // namespace JSC::Wasm
 
 #endif // ENABLE(WEBASSEMBLY) && ENABLE(JIT)

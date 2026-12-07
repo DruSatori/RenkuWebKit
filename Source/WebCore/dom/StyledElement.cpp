@@ -43,14 +43,17 @@
 #include "ElementRareData.h"
 #include "HTMLElement.h"
 #include "HTMLParserIdioms.h"
+#include "ImmutableStyleProperties.h"
 #include "InlineStylePropertyMap.h"
 #include "InspectorInstrumentation.h"
 #include "MutableStyleProperties.h"
 #include "SVGElement.h"
 #include "ScriptableDocumentParser.h"
+#include "StylePropertiesInlines.h"
 #include "StylePropertyMap.h"
 #include "StylePropertyShorthand.h"
 #include "StyleResolver.h"
+#include <wtf/Borrow.h>
 #include <wtf/HashFunctions.h>
 #include <wtf/TZoneMallocInlines.h>
 
@@ -86,7 +89,7 @@ CSSStyleProperties& StyledElement::cssomStyle()
 StylePropertyMap& StyledElement::ensureAttributeStyleMap()
 {
     if (!attributeStyleMap())
-        setAttributeStyleMap(InlineStylePropertyMap::create(*this));
+        initializeAttributeStyleMap(InlineStylePropertyMap::create(*this));
     return *attributeStyleMap();
 }
 
@@ -111,11 +114,27 @@ void StyledElement::attributeChanged(const QualifiedName& name, const AtomString
     if (oldValue != newValue) {
         if (name == styleAttr)
             styleAttributeChanged(newValue, reason);
-        else if (hasPresentationalHintsForAttribute(name)) {
-            elementData()->setPresentationalHintStyleIsDirty(true);
-            invalidateStyle();
-        }
+        else if (hasPresentationalHintsForAttribute(name))
+            presentationalHintsChanged(name);
     }
+}
+
+void StyledElement::invalidatePresentationalHintStyle(const QualifiedName& changedAttribute)
+{
+    ensureUniqueElementData();
+    presentationalHintsChanged(changedAttribute);
+}
+
+void StyledElement::presentationalHintsChanged(const QualifiedName& changedAttribute)
+{
+    if (changedAttribute == nullQName())
+        clearDirtyPresentationalHintAttributes();
+    else
+        trackDirtyPresentationalHintAttribute(changedAttribute);
+
+    elementData()->setPresentationalHintStyleIsDirty(true);
+    // Selectors that depend on a changed attribute are invalidated separately, by Style::AttributeChangeInvalidation.
+    Node::invalidateStyle(Style::Validity::InlineOrPresentationalHintStyleInvalid);
 }
 
 CSSStyleProperties* StyledElement::inlineStyleCSSOMWrapper()
@@ -129,7 +148,7 @@ CSSStyleProperties* StyledElement::inlineStyleCSSOMWrapper()
 
 static bool usesStyleBasedEditability(const StyleProperties& properties)
 {
-    return properties.getPropertyCSSValue(CSSPropertyWebkitUserModify);
+    return properties.getPropertyCSSValue(CSSPropertyID::WebkitUserModify);
 }
 
 void StyledElement::setInlineStyleFromString(const AtomString& newStyleString)
@@ -151,6 +170,12 @@ void StyledElement::setInlineStyleFromString(const AtomString& newStyleString)
         document().setHasElementUsingStyleBasedEditability();
 }
 
+bool StyledElement::isStyleAttributeAllowedByContentSecurityPolicy(const AtomString& styleString, OrdinalNumber startLineNumber)
+{
+    Ref policyDocument = document().contextDocument();
+    return protect(policyDocument->contentSecurityPolicy())->allowInlineStyle(policyDocument->url().string(), startLineNumber, styleString.string(), CheckUnsafeHashes::Yes, *this, nonce(), isInUserAgentShadowTree());
+}
+
 void StyledElement::styleAttributeChanged(const AtomString& newStyleString, AttributeModificationReason reason)
 {
     Ref document = this->document();
@@ -160,12 +185,12 @@ void StyledElement::styleAttributeChanged(const AtomString& newStyleString, Attr
 
     if (newStyleString.isNull())
         ensureMutableInlineStyle()->clear();
-    else if (reason == AttributeModificationReason::ByCloning || protect(document->contentSecurityPolicy())->allowInlineStyle(document->url().string(), startLineNumber, newStyleString.string(), CheckUnsafeHashes::Yes, *this, nonce(), isInUserAgentShadowTree()))
+    else if (reason == AttributeModificationReason::ByCloning || isStyleAttributeAllowedByContentSecurityPolicy(newStyleString, startLineNumber))
         setInlineStyleFromString(newStyleString);
 
     elementData()->setStyleAttributeIsDirty(false);
 
-    Node::invalidateStyle(Style::Validity::InlineStyleInvalid);
+    Node::invalidateStyle(Style::Validity::InlineOrPresentationalHintStyleInvalid);
     InspectorInstrumentation::didInvalidateStyleAttr(*this);
 }
 
@@ -199,7 +224,7 @@ void StyledElement::invalidateStyleAttribute()
     // Inline style invalidation optimization does not work if there are selectors targeting the style attribute
     // as some rule may start or stop matching.
     auto selectorsForStyleAttribute = styleResolver().ruleSets().selectorsForStyleAttribute();
-    auto validity = selectorsForStyleAttribute == Style::SelectorsForStyleAttribute::None ? Style::Validity::InlineStyleInvalid : Style::Validity::ElementInvalid;
+    auto validity = selectorsForStyleAttribute == Style::SelectorsForStyleAttribute::None ? Style::Validity::InlineOrPresentationalHintStyleInvalid : Style::Validity::ElementInvalid;
 
     Node::invalidateStyle(validity);
 
@@ -241,7 +266,7 @@ bool StyledElement::setInlineStyleProperty(CSSPropertyID propertyID, Ref<CSSValu
 
 bool StyledElement::setInlineStyleProperty(CSSPropertyID propertyID, const String& value, IsImportant important, bool* didFailParsing)
 {
-    bool changes = ensureMutableInlineStyle()->setProperty(propertyID, value, CSSParserContext(document()), important, didFailParsing);
+    bool changes = ensureMutableInlineStyle()->setProperty(propertyID, value, CSSParserContext(protect(document())), important, didFailParsing);
     if (changes)
         inlineStyleChanged();
     return changes;
@@ -249,7 +274,7 @@ bool StyledElement::setInlineStyleProperty(CSSPropertyID propertyID, const Strin
 
 bool StyledElement::setInlineStyleCustomProperty(const AtomString& property, const String& value, IsImportant important)
 {
-    bool changes = ensureMutableInlineStyle()->setCustomProperty(property.string(), value, CSSParserContext(document()), important);
+    bool changes = ensureMutableInlineStyle()->setCustomProperty(property.string(), value, CSSParserContext(protect(document())), important);
     if (changes)
         inlineStyleChanged();
     return changes;
@@ -257,7 +282,7 @@ bool StyledElement::setInlineStyleCustomProperty(const AtomString& property, con
 
 bool StyledElement::setInlineStyleCustomProperty(Ref<CSSValue>&& customPropertyValue, IsImportant important)
 {
-    bool changes = ensureMutableInlineStyle()->addParsedProperty(CSSProperty(CSSPropertyCustom, WTF::move(customPropertyValue), important));
+    bool changes = ensureMutableInlineStyle()->addParsedProperty(CSSProperty(CSSPropertyID::Custom, WTF::move(customPropertyValue), important));
     if (changes)
         inlineStyleChanged();
     return changes;
@@ -317,29 +342,132 @@ Attribute StyledElement::replaceURLsInAttributeValue(const Attribute& attribute,
     return Attribute { styleAttr, properties->asTextAtom(serializationContext) };
 }
 
-const ImmutableStyleProperties* StyledElement::presentationalHintStyle() const
+const StyleProperties* StyledElement::presentationalHintStyle() const
 {
     if (!elementData())
         return nullptr;
-    if (elementData()->presentationalHintStyleIsDirty())
+    if (elementData()->presentationalHintStyleIsDirty()) {
         const_cast<StyledElement&>(*this).rebuildPresentationalHintStyle();
+    }
     return elementData()->presentationalHintStyle();
+}
+
+void StyledElement::trackDirtyPresentationalHintAttribute(const QualifiedName& name)
+{
+    static constexpr size_t maximumDirtyAttributes = 8;
+
+    auto* dirtyAttributes = dirtyPresentationalHintAttributes();
+
+    if (elementData() && elementData()->presentationalHintStyleIsDirty()) {
+        // Dirty with no attributes tracked means every attribute gets collected again.
+        if (!dirtyAttributes || dirtyAttributes->isEmpty())
+            return;
+    } else if (dirtyAttributes)
+        dirtyAttributes->shrink(0);
+
+    // There has to be a style to replace properties in. This also keeps new elements from getting rare data.
+    bool canTrack = elementData() && elementData()->presentationalHintStyle() && hasIndependentPresentationalHintForAttribute(name);
+    if (!canTrack || (dirtyAttributes && dirtyAttributes->size() == maximumDirtyAttributes)) {
+        if (dirtyAttributes)
+            dirtyAttributes->shrink(0);
+        return;
+    }
+
+    if (dirtyAttributes && dirtyAttributes->contains(name))
+        return;
+    ensureDirtyPresentationalHintAttributes().append(name);
+}
+
+void StyledElement::clearDirtyPresentationalHintAttributes()
+{
+    if (auto* dirtyAttributes = dirtyPresentationalHintAttributes())
+        dirtyAttributes->shrink(0);
+}
+
+bool StyledElement::updatePresentationalHintStyleForDirtyAttributes()
+{
+    auto* dirtyAttributes = dirtyPresentationalHintAttributes();
+    if (!dirtyAttributes || dirtyAttributes->isEmpty())
+        return false;
+
+    bool didUpdate = [&] {
+        // The values of lazily synchronized attributes may not be current.
+        if (elementData()->animatedSVGAttributesAreDirty())
+            return false;
+
+        Ref changedStyle = MutableStyleProperties::create(isSVGElement() ? SVGAttributeMode : HTMLQuirksMode);
+        for (auto& name : borrow(*dirtyAttributes).get()) {
+            auto* attribute = findAttributeByName(name);
+            if (!attribute)
+                return false;
+            // An attribute that does not add exactly one property did not parse, or shares its property with another one.
+            auto propertyCount = changedStyle->propertyCount();
+            collectPresentationalHintsForAttribute(name, attribute->value(), changedStyle);
+            if (changedStyle->propertyCount() != propertyCount + 1)
+                return false;
+        }
+
+        return replacePresentationalHintStyleProperties(changedStyle);
+    }();
+
+    dirtyAttributes->shrink(0);
+    return didUpdate;
+}
+
+bool StyledElement::replacePresentationalHintStyleProperties(const StyleProperties& replacements)
+{
+    RefPtr existingStyle = elementData() ? elementData()->presentationalHintStyle() : nullptr;
+    if (!existingStyle)
+        return false;
+
+    for (auto replacement : replacements) {
+        if (existingStyle->findPropertyIndex(replacement.id()) == -1)
+            return false;
+    }
+
+    // The style becomes mutable the first time it changes, as inline style does.
+    Ref elementData = ensureUniqueElementData();
+    RefPtr mutableStyle = dynamicDowncast<MutableStyleProperties>(elementData->m_presentationalHintStyle);
+    if (!mutableStyle) {
+        mutableStyle = existingStyle->mutableCopy();
+        elementData->m_presentationalHintStyle = mutableStyle;
+    }
+
+    for (auto replacement : replacements)
+        mutableStyle->setProperty(replacement.toCSSProperty());
+    return true;
 }
 
 void StyledElement::rebuildPresentationalHintStyle()
 {
-    bool isSVG = isSVGElement();
-    auto style = MutableStyleProperties::create(isSVG ? SVGAttributeMode : HTMLQuirksMode);
-    for (auto& attribute : attributes())
-        collectPresentationalHintsForAttribute(attribute.name(), attribute.value(), style);
-    collectExtraStyleForPresentationalHints(style);
+    if (updatePresentationalHintStyleForDirtyAttributes()) {
+        elementData()->setPresentationalHintStyleIsDirty(false);
+        return;
+    }
 
     // ShareableElementData doesn't store presentation attribute style, so make sure we have a UniqueElementData.
     Ref elementData = ensureUniqueElementData();
 
+    // A style that changes after it was first built becomes mutable and keeps its identity (like inline style does).
+    bool hadStyle = !!elementData->m_presentationalHintStyle;
+    RefPtr existingMutableStyle = dynamicDowncast<MutableStyleProperties>(elementData->m_presentationalHintStyle);
+    if (existingMutableStyle)
+        existingMutableStyle->clear();
+
+    bool isSVG = isSVGElement();
+    Ref style = existingMutableStyle ? existingMutableStyle.releaseNonNull() : MutableStyleProperties::create(isSVG ? SVGAttributeMode : HTMLQuirksMode);
+    for (auto& attribute : attributes())
+        collectPresentationalHintsForAttribute(attribute.name(), attribute.value(), style);
+    collectExtraStyleForPresentationalHints(style);
+
     elementData->setPresentationalHintStyleIsDirty(false);
     if (style->isEmpty()) {
         elementData->m_presentationalHintStyle = nullptr;
+        return;
+    }
+
+    if (hadStyle) {
+        elementData->m_presentationalHintStyle = WTF::move(style);
         return;
     }
 
@@ -350,13 +478,13 @@ void StyledElement::rebuildPresentationalHintStyle()
         };
         if (isSVG) {
             // SVG style tends to have unique x/y properties. Don't spend effort trying to deduplicate them.
-            if (hasNonZeroProperty(CSSPropertyX))
+            if (hasNonZeroProperty(CSSPropertyID::X))
                 return false;
-            if (hasNonZeroProperty(CSSPropertyY))
+            if (hasNonZeroProperty(CSSPropertyID::Y))
                 return false;
-            if (hasNonZeroProperty(CSSPropertyCx))
+            if (hasNonZeroProperty(CSSPropertyID::Cx))
                 return false;
-            if (hasNonZeroProperty(CSSPropertyCy))
+            if (hasNonZeroProperty(CSSPropertyID::Cy))
                 return false;
         }
         return true;
@@ -389,10 +517,10 @@ void StyledElement::mapLanguageAttributeToLocale(const AtomString& value, Mutabl
 {
     if (!value.isEmpty()) {
         // Quote the locale id so it is treated as a string instead of as a CSS keyword.
-        addPropertyToPresentationalHintStyle(style, CSSPropertyWebkitLocale, serializeString(value));
+        addPropertyToPresentationalHintStyle(style, CSSPropertyID::WebkitLocale, serializeString(value));
     } else {
         // The empty string means the language is explicitly unknown.
-        addPropertyToPresentationalHintStyle(style, CSSPropertyWebkitLocale, CSSValueAuto);
+        addPropertyToPresentationalHintStyle(style, CSSPropertyID::WebkitLocale, CSSValueID::Auto);
     }
 }
 

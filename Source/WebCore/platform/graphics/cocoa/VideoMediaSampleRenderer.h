@@ -25,19 +25,20 @@
 
 #pragma once
 
-#include "FrameRateMonitor.h"
-#include "MediaPlayerEnums.h"
-#include "MediaReorderQueue.h"
-#include "ProcessIdentity.h"
-#include "SampleMap.h"
-#include "VideoPlaybackQualityMetrics.h"
-#include "WebAVSampleBufferListener.h"
+#include <WebCore/FrameRateMonitor.h>
+#include <WebCore/MediaPlayerEnums.h>
+#include <WebCore/MediaReorderQueue.h>
+#include <WebCore/ProcessIdentity.h>
+#include <WebCore/SampleMap.h>
+#include <WebCore/VideoPlaybackQualityMetrics.h>
+#include <WebCore/WebAVSampleBufferListener.h>
 #include <wtf/Deque.h>
 #include <wtf/Forward.h>
 #include <wtf/Function.h>
 #include <wtf/Lock.h>
 #include <wtf/LoggerHelper.h>
 #include <wtf/MonotonicTime.h>
+#include <wtf/NativePromise.h>
 #include <wtf/Ref.h>
 #include <wtf/RetainPtr.h>
 #include <wtf/ThreadSafeWeakPtr.h>
@@ -58,6 +59,7 @@ namespace WebCore {
 
 class EffectiveRateChangedListener;
 class MediaSample;
+class PixelBufferConverter;
 class WebCoreDecompressionSession;
 
 class VideoMediaSampleRenderer final
@@ -69,40 +71,42 @@ class VideoMediaSampleRenderer final
 {
 public:
     static Ref<VideoMediaSampleRenderer> create(WebSampleBufferVideoRendering *renderer, const Logger& logger, uint64_t logIdentifier) { return adoptRef(*new VideoMediaSampleRenderer(renderer, logger, logIdentifier)); }
-    ~VideoMediaSampleRenderer();
+    WEBCORE_EXPORT ~VideoMediaSampleRenderer();
 
     WTF_ABSTRACT_THREAD_SAFE_REF_COUNTED_AND_CAN_MAKE_WEAK_PTR_IMPL;
 
     using Preferences = VideoRendererPreferences;
-    bool NODELETE prefersDecompressionSession() const;
-    void NODELETE setPreferences(Preferences);
+    NODELETE bool prefersDecompressionSession() const;
+    NODELETE WEBCORE_EXPORT void setPreferences(Preferences);
     bool isUsingDecompressionSession() const { return m_isUsingDecompressionSession; }
+    bool managesDecodedFrames() const { return m_isUsingDecompressionSession || m_isReceivingDecodedSamples; }
+    bool isReceivingDecodedSamples() const { return m_lastEnqueuedSampleWasDecoded; }
 
     void setTimebase(RetainPtr<CMTimebaseRef>&&);
     RetainPtr<CMTimebaseRef> timebase() const;
 
     bool isReadyForMoreMediaData() const;
-    void requestMediaDataWhenReady(Function<void()>&&);
-    void enqueueSample(const MediaSample&, std::optional<MediaTime> minimumUpcomingTime);
+    Ref<GenericPromise> requestMediaDataWhenReady();
+    WEBCORE_EXPORT void enqueueSample(const MediaSample&, std::optional<MediaTime> minimumUpcomingTime);
     void stopRequestingMediaData();
 
-    void notifyFirstFrameAvailable(Function<void(const MediaTime&, double)>&&);
+    WEBCORE_EXPORT void notifyFirstFrameAvailable(Function<void(const MediaTime&, double)>&&);
     void notifyWhenHasAvailableVideoFrame(Function<void(const MediaTime&, double)>&&);
-    void notifyWhenDecodingErrorOccurred(Function<void(NSError *)>&&);
+    WEBCORE_EXPORT void notifyWhenDecodingErrorOccurred(Function<void(NSError *)>&&);
     void notifyWhenVideoRendererRequiresFlushToResumeDecoding(Function<void()>&&);
 
 #if HAVE(AVSAMPLEBUFFERVIDEORENDERER)
     Ref<GenericPromise> changeRenderer(WebSampleBufferVideoRendering *);
 #endif
 
-    void flush();
+    WEBCORE_EXPORT void flush();
     void shutdown();
 
     void expectMinimumUpcomingSampleBufferPresentationTime(const MediaTime&);
 
-    WebSampleBufferVideoRendering *NODELETE renderer() const;
+    NODELETE WebSampleBufferVideoRendering *renderer() const;
 
-    template <typename T> T* NODELETE as() const;
+    template <typename T> NODELETE T* as() const;
     template <> AVSampleBufferVideoRenderer* as() const;
     template <> AVSampleBufferDisplayLayer* as() const
     {
@@ -116,7 +120,7 @@ public:
     };
     DisplayedPixelBufferEntry copyDisplayedPixelBuffer();
 
-    unsigned NODELETE totalDisplayedFrames() const;
+    NODELETE unsigned totalDisplayedFrames() const;
     std::optional<VideoPlaybackQualityMetrics> videoPlaybackQualityMetrics() const;
 
     void setResourceOwner(const ProcessIdentity&);
@@ -126,7 +130,7 @@ public:
     void invalidateDecompressionSession();
 
 private:
-    VideoMediaSampleRenderer(WebSampleBufferVideoRendering *, const Logger&, uint64_t);
+    WEBCORE_EXPORT VideoMediaSampleRenderer(WebSampleBufferVideoRendering *, const Logger&, uint64_t);
 
     void clearTimebase();
     using TimebaseAndTimerSource = std::pair<RetainPtr<CMTimebaseRef>, OSObjectPtr<dispatch_source_t>>;
@@ -139,7 +143,10 @@ private:
 #endif
 
     void resetReadyForMoreMediaData();
+    void resolveRequestMediaDataIfNeeded();
     void initializeDecompressionSession();
+    void enqueueAlreadyDecodedSample(const MediaSample&);
+    Ref<const MediaSample> sampleWithCoreVideoPixelFormat(Ref<const MediaSample>&&);
     void decodeNextSampleIfNeeded();
     using FlushId = int;
     void decodedFrameAvailable(Ref<const MediaSample>&&, FlushId);
@@ -150,7 +157,7 @@ private:
         Displayed
     };
     DecodedFrameResult maybeQueueFrameForDisplay(const MediaTime&, const MediaSample&, FlushId);
-    void NODELETE flushCompressedSampleQueue();
+    void flushCompressedSampleQueue();
     void flushDecodedSampleQueue();
     void cancelTimer();
     void purgeDecodedSampleQueue(FlushId);
@@ -165,8 +172,8 @@ private:
     RetainPtr<CVPixelBufferRef> imageForSample(CMSampleBufferRef) const;
 
     void assignResourceOwner(const MediaSample&);
-    bool NODELETE areSamplesQueuesReadyForMoreMediaData(size_t waterMark) const;
-    size_t NODELETE compressedSamplesCount() const;
+    NODELETE bool areSamplesQueuesReadyForMoreMediaData(size_t waterMark) const;
+    NODELETE size_t compressedSamplesCount() const;
     void maybeBecomeReadyForMoreMediaData();
     bool shouldDecodeSample(const MediaSample&);
 
@@ -176,12 +183,13 @@ private:
 
     Ref<GuaranteedSerialFunctionDispatcher> dispatcher() const;
     void ensureOnDispatcher(Function<void()>&&) const;
-    void ensureOnDispatcherSync(Function<void()>&&) const;
+    void ensureOnDispatcherSync(NOESCAPE Function<void()>&&) const;
     dispatch_queue_t dispatchQueue() const;
-    RefPtr<WebCoreDecompressionSession> decompressionSession() const;
-    bool NODELETE useDecompressionSessionForProtectedFallback() const;
-    bool NODELETE useDecompressionSessionForProtectedContent() const;
-    bool NODELETE useStereoDecoding() const;
+    NODELETE RefPtr<WebCoreDecompressionSession> decompressionSession() const;
+    NODELETE bool useDecompressionSessionForProtectedFallback() const;
+    NODELETE bool useDecompressionSessionForProtectedContent() const;
+    NODELETE bool useStereoDecoding() const;
+    NODELETE bool requiresHardwareDecoder() const;
 
     // WebAVSampleBufferListenerClient
     void videoRendererDidReceiveError(WebSampleBufferVideoRendering *, NSError *) final;
@@ -211,10 +219,13 @@ private:
     std::atomic<uint32_t> m_compressedSamplesCount { 0 };
     std::atomic<uint32_t> m_pendingSamplesCount { 0 };
     MediaSampleReorderQueue m_decodedSampleQueue WTF_GUARDED_BY_CAPABILITY(dispatcher().get());
+    std::unique_ptr<PixelBufferConverter> m_pixelBufferConverter WTF_GUARDED_BY_CAPABILITY(dispatcher().get());
     RefPtr<WebCoreDecompressionSession> m_decompressionSession WTF_GUARDED_BY_LOCK(m_lock);
     bool m_decompressionSessionBlocked WTF_GUARDED_BY_CAPABILITY(mainThread) { false };
     bool m_decompressionSessionWasBlocked { false };
     std::atomic<bool> m_isUsingDecompressionSession { false };
+    std::atomic<bool> m_isReceivingDecodedSamples { false };
+    std::atomic<bool> m_lastEnqueuedSampleWasDecoded { false };
     bool m_isDecodingSample WTF_GUARDED_BY_CAPABILITY(dispatcher().get()) { false };
     bool m_isDisplayingSample WTF_GUARDED_BY_CAPABILITY(dispatcher().get()) { false };
     bool m_forceLateSampleToBeDisplayed WTF_GUARDED_BY_CAPABILITY(dispatcher().get()) { false };
@@ -225,7 +236,7 @@ private:
     bool m_notifiedFirstFrameAvailable WTF_GUARDED_BY_CAPABILITY(dispatcher().get()) { false };
     bool m_waitingForMoreMediaData WTF_GUARDED_BY_CAPABILITY(dispatcher().get()) { false };
     std::atomic<bool> m_waitingForMoreMediaDataPending { false };
-    Function<void()> m_readyForMoreMediaDataFunction WTF_GUARDED_BY_CAPABILITY(mainThread);
+    std::optional<GenericPromise::AutoRejectProducer> m_requestMediaDataProducer WTF_GUARDED_BY_CAPABILITY(mainThread);
     Preferences m_preferences;
     std::optional<uint32_t> m_currentCodec;
     std::atomic<bool> m_gotDecodingError { false };

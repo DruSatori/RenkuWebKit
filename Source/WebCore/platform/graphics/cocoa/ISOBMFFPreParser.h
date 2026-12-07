@@ -33,7 +33,6 @@
 #include <WebCore/SourceBufferParser.h>
 #include <optional>
 #include <span>
-#include <wtf/Expected.h>
 #include <wtf/Function.h>
 #include <wtf/Ref.h>
 #include <wtf/TZoneMalloc.h>
@@ -60,7 +59,7 @@ public:
 
     explicit ISOBMFFPreParser(ForwardDataCallback&&, TrackInfoCallback&& = { });
 
-    Expected<void, PlatformMediaError> appendData(Ref<const SharedBuffer>&&, AppendFlags = AppendFlags::None);
+    std::expected<void, PlatformMediaError> appendData(Ref<const SharedBuffer>&&, AppendFlags = AppendFlags::None);
 
     // Resets the segment parser loop state. Does NOT clear
     // m_firstInitializationSegmentReceived per the MSE spec
@@ -82,9 +81,9 @@ private:
         uint8_t headerSize; // 8 or 16
     };
 
-    static std::optional<BoxHeader> parseBoxHeader(std::span<const uint8_t>);
-    static bool isInitSegmentStartBox(FourCC);
-    static bool isMediaSegmentStartBox(FourCC);
+    NODELETE static std::optional<BoxHeader> parseBoxHeader(std::span<const uint8_t>);
+    NODELETE static bool isInitSegmentStartBox(FourCC);
+    NODELETE static bool isMediaSegmentStartBox(FourCC);
 
     ForwardDataCallback m_forwardDataCallback;
     TrackInfoCallback m_trackInfoCallback;

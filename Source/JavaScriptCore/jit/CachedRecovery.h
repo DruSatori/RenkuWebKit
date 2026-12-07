@@ -68,15 +68,15 @@ public:
         m_targets.clear();
     }
 
-    void setWantedJSValueRegs(JSValueRegs jsValueRegs)
+    void setWantedGPR(GPRReg gpr)
     {
         ASSERT(m_wantedFPR == InvalidFPRReg);
-        m_wantedJSValueRegs = jsValueRegs;
+        m_wantedGPR = gpr;
     }
 
     void setWantedFPR(FPRReg fpr)
     {
-        ASSERT(!m_wantedJSValueRegs);
+        ASSERT(m_wantedGPR == InvalidGPRReg);
         m_wantedFPR = fpr;
     }
 
@@ -104,20 +104,20 @@ public:
     // able to load a recovery. We only use it when a direct load is
     // currently impossible, to determine whether we should spill a
     // GPR or an FPR for loading this value.
-    bool NODELETE loadsIntoGPR() const;
-    bool NODELETE loadsIntoFPR() const;
+    NODELETE bool loadsIntoGPR() const;
+    NODELETE bool loadsIntoFPR() const;
 
     ValueRecovery recovery() const { return m_recovery; }
 
     void setRecovery(ValueRecovery recovery) { m_recovery = recovery; }
 
-    JSValueRegs wantedJSValueRegs() const { return m_wantedJSValueRegs; }
+    GPRReg wantedGPR() const { return m_wantedGPR; }
 
     FPRReg wantedFPR() const { return m_wantedFPR; }
 private:
     Vector<VirtualRegister, 1> m_targets;
     ValueRecovery m_recovery;
-    JSValueRegs m_wantedJSValueRegs;
+    GPRReg m_wantedGPR { InvalidGPRReg };
     FPRReg m_wantedFPR { InvalidFPRReg };
 };
 

@@ -37,14 +37,11 @@
 #include "page/UserAgentStringData.h"
 #include <algorithm>
 #include <random>
+#include <wtf/Borrow.h>
 #include <wtf/NeverDestroyed.h>
 #include <wtf/WeakRandomNumber.h>
 #include <wtf/text/MakeString.h>
 #include <wtf/text/WTFString.h>
-
-#if USE(GLIB)
-#include <wtf/glib/ChassisType.h>
-#endif
 
 #if OS(LINUX)
 #include "sys/utsname.h"
@@ -123,8 +120,6 @@ SUPPRESS_NODELETE bool NavigatorUAData::mobile() const
 
 #if PLATFORM(IOS_FAMILY)
     return !(PAL::currentUserInterfaceIdiomIsDesktop() || PAL::currentUserInterfaceIdiomIsVision());
-#elif USE(GLIB)
-    return chassisType() == WTF::ChassisType::Mobile;
 #else
     return false;
 #endif
@@ -181,7 +176,7 @@ void NavigatorUAData::getHighEntropyValues(const Vector<String>& hints, Navigato
         return;
     }
 
-    for (auto& hint : hints) {
+    for (auto& hint : borrow(hints)) {
         if (hint == "architecture")
             values.architecture = ""_s;
         else if (hint == "bitness")

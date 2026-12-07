@@ -21,19 +21,49 @@
 // ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF
 // THE POSSIBILITY OF SUCH DAMAGE.
 
-#if HAVE_APPKIT_GESTURES_SUPPORT
+#if compiler(>=6.4)
 
 import Foundation
 import WebKit_Internal
 import WebCore_Private
-
-// This is safe because all conformances to the protocol are safe as long as they don't
-// implement any of the requirements themselves.
-extension WebKit.WebPageProxy.SelectWithGestureCompletionHandler: @unsafe CxxCompletionHandler {
-    typealias Argument = WebKit.SelectWithGestureResult
-}
+import wtf
 
 extension WebKit.WebPageProxy {
+    #if HAVE_NEW_CODABLE
+    @MainActor
+    func runJavaScriptInMainFrame(
+        parameters: consuming WebKit.RunJavaScriptParameters,
+        wantsResult: Bool
+    ) async throws -> WebKit.JavaScriptEvaluationResult {
+        let parametersBox = unsafe CopyableBox(value: parameters)
+
+        let box = try await withCheckedThrowingContinuation { continuation in
+            // Guaranteed to be non-nil since `take` is only called once, here.
+            // swift-format-ignore: NeverForceUnwrap
+            unsafe runJavaScriptInMainFrame(
+                consuming: parametersBox.take()!,
+                wantsResult,
+                consuming: .init { result in
+                    do {
+                        let evaluationResult = try unsafe result.consume()
+                        let box = CopyableBox(value: evaluationResult)
+                        continuation.resume(returning: box)
+                    } catch {
+                        continuation.resume(throwing: error)
+                    }
+                }
+            )
+        }
+
+        // Guaranteed to be non-nil since `take` is only called once, here.
+        // swift-format-ignore: NeverForceUnwrap
+        return box.take()!
+    }
+    #endif // HAVE_NEW_CODABLE
+
+    #if hasAttribute(diagnose)
+    @diagnose(DeprecatedDeclaration, as: ignored, reason: "Uses __editorStateUnsafe() until Swift 6.5 is required")
+    #endif
     private borrowing func editorStateCopy() -> WebKit.EditorState {
         unsafe __editorStateUnsafe().pointee
     }
@@ -43,4 +73,4 @@ extension WebKit.WebPageProxy {
     }
 }
 
-#endif // HAVE_APPKIT_GESTURES_SUPPORT
+#endif // compiler(>=6.4)

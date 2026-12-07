@@ -81,7 +81,7 @@ void RemoteMediaResourceLoaderProxy::requestResource(RemoteMediaResourceIdentifi
     m_connection->send(Messages::RemoteMediaResourceLoader::LoadFailed(id, { WebCore::ResourceError::Type::Cancellation }), m_identifier.toUInt64());
 }
 
-void RemoteMediaResourceLoaderProxy::sendH2Ping(const URL& url, CompletionHandler<void(Expected<WTF::Seconds, WebCore::ResourceError>&&)>&& completionHandler)
+void RemoteMediaResourceLoaderProxy::sendH2Ping(const URL& url, CompletionHandler<void(std::expected<WTF::Seconds, WebCore::ResourceError>&&)>&& completionHandler)
 {
     assertIsCurrent(defaultQueue());
     m_platformLoader->sendH2Ping(url, WTF::move(completionHandler));
@@ -115,7 +115,11 @@ void RemoteMediaResourceLoaderProxy::dataSent(RemoteMediaResourceIdentifier id, 
 
 void RemoteMediaResourceLoaderProxy::dataReceived(RemoteMediaResourceIdentifier id, const WebCore::SharedBuffer& buffer)
 {
-    m_connection->sendWithAsyncReply(Messages::RemoteMediaResourceLoader::DataReceived(id, IPC::SharedBufferReference { buffer }), [] (auto&& bufferHandle) {
+    IPC::SharedBufferReference data { buffer };
+#if HAVE(SAFE_MEMORY_TRANSFER)
+    data.keepOwnershipInSender(WebCore::MemoryLedger::Media);
+#endif
+    m_connection->sendWithAsyncReply(Messages::RemoteMediaResourceLoader::DataReceived(id, WTF::move(data)), [](auto&& bufferHandle) {
         // Take ownership of shared memory and mark it as media-related memory.
         if (bufferHandle)
             bufferHandle->takeOwnershipOfMemory(WebCore::MemoryLedger::Media);

@@ -206,7 +206,7 @@ EventTrackingRegions ScrollingCoordinator::absoluteEventTrackingRegions() const
 
 void ScrollingCoordinator::frameViewFixedObjectsDidChange(LocalFrameView& frameView)
 {
-    ASSERT(isMainThread());
+    RELEASE_ASSERT(isMainThread());
     ASSERT(m_page);
 
     if (!coordinatesScrollingForFrameView(frameView))
@@ -261,7 +261,7 @@ Page* ScrollingCoordinator::page() const
 GraphicsLayer* ScrollingCoordinator::counterScrollingLayerForFrameView(LocalFrameView& frameView)
 {
     if (CheckedPtr renderView = frameView.frame().contentRenderer())
-        return renderView->compositor().fixedRootBackgroundLayer();
+        return protect(renderView->compositor())->fixedRootBackgroundLayer();
     return nullptr;
 }
 
@@ -293,7 +293,7 @@ GraphicsLayer* ScrollingCoordinator::rootContentsLayerForFrameView(LocalFrameVie
 
 void ScrollingCoordinator::frameViewRootLayerDidChange(LocalFrameView& frameView)
 {
-    ASSERT(isMainThread());
+    RELEASE_ASSERT(isMainThread());
     ASSERT(m_page);
 
     if (!coordinatesScrollingForFrameView(frameView))

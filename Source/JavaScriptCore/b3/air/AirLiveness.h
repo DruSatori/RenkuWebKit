@@ -34,7 +34,7 @@
 #include <wtf/SequesteredMalloc.h>
 #include <wtf/TZoneMalloc.h>
 
-namespace JSC { namespace B3 { namespace Air {
+namespace JSC::B3::Air {
 
 template<typename Adapter>
 class Liveness : public WTF::Liveness<Adapter> {
@@ -44,7 +44,7 @@ public:
         : WTF::Liveness<Adapter>(code.cfg(), code)
     {
         SuperSamplerScope samplingScope(false);
-        CompilerTimingScope timingScope("Air"_s, "Liveness"_s);
+        CompilerTimingScope timingScope("Air"_s, Adapter::name);
         WTF::Liveness<Adapter>::compute();
     }
 };
@@ -57,8 +57,7 @@ using TmpLiveness = Liveness<TmpLivenessAdapter<bank, minimumTemperature>>;
 typedef Liveness<TmpLivenessAdapter<GP>> GPLiveness;
 typedef Liveness<TmpLivenessAdapter<FP>> FPLiveness;
 typedef Liveness<UnifiedTmpLivenessAdapter> UnifiedTmpLiveness;
-typedef Liveness<StackSlotLivenessAdapter> StackSlotLiveness;
 
-} } } // namespace JSC::B3::Air
+} // namespace JSC::B3::Air
 
 #endif // ENABLE(B3_JIT)

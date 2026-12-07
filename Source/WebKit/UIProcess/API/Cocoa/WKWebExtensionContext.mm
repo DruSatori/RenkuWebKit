@@ -44,6 +44,7 @@
 #import "WebExtensionContext.h"
 #import "WebExtensionMatchPattern.h"
 #import <wtf/BlockPtr.h>
+#import <wtf/Borrow.h>
 #import <wtf/URLParser.h>
 #import <wtf/cocoa/VectorCocoa.h>
 
@@ -70,6 +71,10 @@ using CocoaMenuItem = UIMenuElement;
 #endif
 
 @implementation WKWebExtensionContext
+
+#if __has_include(<WebKitAdditions/WKWebExtensionContextAdditions.mm>)
+#import <WebKitAdditions/WKWebExtensionContextAdditions.mm>
+#endif
 
 #if ENABLE(WK_WEB_EXTENSIONS)
 
@@ -389,7 +394,7 @@ static inline NSSet<WKWebExtensionMatchPattern *> *toAPI(const WebKit::WebExtens
     return extensionContext->hasPermission(url, toImplNullable(tab, extensionContext.get()).get());
 }
 
-static inline WKWebExtensionContextPermissionStatus NODELETE toAPI(WebKit::WebExtensionContext::PermissionState status)
+NODELETE static inline WKWebExtensionContextPermissionStatus toAPI(WebKit::WebExtensionContext::PermissionState status)
 {
     switch (status) {
     case WebKit::WebExtensionContext::PermissionState::DeniedExplicitly:
@@ -409,7 +414,7 @@ static inline WKWebExtensionContextPermissionStatus NODELETE toAPI(WebKit::WebEx
     }
 }
 
-static inline WebKit::WebExtensionContext::PermissionState NODELETE toImpl(WKWebExtensionContextPermissionStatus status)
+NODELETE static inline WebKit::WebExtensionContext::PermissionState toImpl(WKWebExtensionContextPermissionStatus status)
 {
     switch (status) {
     case WKWebExtensionContextPermissionStatusDeniedExplicitly:
@@ -652,7 +657,7 @@ static inline WebKit::WebExtensionContext::PermissionState NODELETE toImpl(WKWeb
     extensionContext->clearUserGesture(toImpl(tab, extensionContext.get()));
 }
 
-static inline id<WKWebExtensionWindow> NODELETE toAPI(const RefPtr<WebKit::WebExtensionWindow>& window)
+NODELETE static inline id<WKWebExtensionWindow> toAPI(const RefPtr<WebKit::WebExtensionWindow>& window)
 {
     return window ? window->delegate() : nil;
 }
@@ -664,7 +669,7 @@ static inline NSArray *toAPI(const WebKit::WebExtensionContext::WindowVector& wi
 
     NSMutableArray *result = [[NSMutableArray alloc] initWithCapacity:windows.size()];
 
-    for (Ref window : windows) {
+    for (Ref window : borrow(windows)) {
         if (auto delegate = window->delegate())
             [result addObject:delegate];
     }
@@ -689,7 +694,7 @@ static inline NSSet *toAPI(const WebKit::WebExtensionContext::TabVector& tabs)
 
     NSMutableSet *result = [[NSMutableSet alloc] initWithCapacity:tabs.size()];
 
-    for (Ref tab : tabs) {
+    for (Ref tab : borrow(tabs)) {
         if (auto delegate = tab->delegate())
             [result addObject:delegate];
     }
@@ -744,7 +749,7 @@ static inline WebKit::WebExtensionContext::TabSet toImpl(NSArray<id<WKWebExtensi
     WebKit::WebExtensionContext::TabSet result;
     result.reserveInitialCapacity(tabs.count);
 
-    for (id tab in tabs)
+    for (id<WKWebExtensionTab> tab in tabs)
         result.addVoid(context.getOrCreateTab(tab));
 
     return result;
@@ -807,7 +812,7 @@ static inline WebKit::WebExtensionContext::TabSet toImpl(NSArray<id<WKWebExtensi
     extensionContext->didReplaceTab(toImpl(oldTab, extensionContext.get()), toImpl(newTab, extensionContext.get()));
 }
 
-static inline OptionSet<WebKit::WebExtensionTab::ChangedProperties> NODELETE toImpl(WKWebExtensionTabChangedProperties properties)
+NODELETE static inline OptionSet<WebKit::WebExtensionTab::ChangedProperties> toImpl(WKWebExtensionTabChangedProperties properties)
 {
     if (properties == WKWebExtensionTabChangedPropertiesNone)
         return { };
@@ -866,17 +871,30 @@ static inline OptionSet<WebKit::WebExtensionTab::ChangedProperties> NODELETE toI
 {
     NSParameterAssert([message isKindOfClass:NSString.class]);
 
-    protect(*_webExtensionContext)->sendTestMessage(message, argument);
+    String argumentJSON = encodeJSONString(argument, WebKit::JSONOptions::FragmentsAllowed);
+    protect(*_webExtensionContext)->sendTestMessage(message, argumentJSON);
 }
 
 - (void)_sendTestStartedWithArgument:(id)argument
 {
-    protect(*_webExtensionContext)->sendTestStarted(argument);
+    String argumentJSON = encodeJSONString(argument, WebKit::JSONOptions::FragmentsAllowed);
+    protect(*_webExtensionContext)->sendTestStarted(argumentJSON);
 }
 
 - (void)_sendTestFinishedWithArgument:(id)argument
 {
-    protect(*_webExtensionContext)->sendTestFinished(argument);
+    String argumentJSON = encodeJSONString(argument, WebKit::JSONOptions::FragmentsAllowed);
+    protect(*_webExtensionContext)->sendTestFinished(argumentJSON);
+}
+
+- (void)_reloadBackgroundContentForTesting
+{
+    protect(*_webExtensionContext)->reloadBackgroundContentForTesting();
+}
+
+- (void)_unloadBackgroundContentForTesting
+{
+    protect(*_webExtensionContext)->unloadBackgroundContentForTesting();
 }
 
 #if ENABLE(WK_WEB_EXTENSIONS_SIDEBAR)
@@ -899,6 +917,41 @@ static inline OptionSet<WebKit::WebExtensionTab::ChangedProperties> NODELETE toI
     return nil;
 }
 #endif // ENABLE(WK_WEB_EXTENSIONS_SIDEBAR)
+
+#if ENABLE(WK_WEB_EXTENSIONS_NOTIFICATIONS)
+- (void)_didClickNotificationWithIdentifier:(NSString *)identifier
+{
+    NSParameterAssert([identifier isKindOfClass:NSString.class]);
+
+    protect(*_webExtensionContext)->fireNotificationsClickedEventIfNeeded(identifier);
+}
+
+- (void)_didClickButtonAtIndex:(NSUInteger)buttonIndex forNotificationWithIdentifier:(NSString *)identifier
+{
+    NSParameterAssert([identifier isKindOfClass:NSString.class]);
+
+    protect(*_webExtensionContext)->fireNotificationsButtonClickedEventIfNeeded(identifier, buttonIndex);
+}
+
+- (void)_didCloseNotificationWithIdentifier:(NSString *)identifier byUser:(BOOL)byUser
+{
+    NSParameterAssert([identifier isKindOfClass:NSString.class]);
+
+    protect(*_webExtensionContext)->fireNotificationsClosedEventIfNeeded(identifier, byUser ? WebKit::WebExtensionContext::UserTriggered::Yes : WebKit::WebExtensionContext::UserTriggered::No);
+}
+#else
+- (void)_didClickNotificationWithIdentifier:(NSString *)identifier
+{
+}
+
+- (void)_didClickButtonAtIndex:(NSUInteger)buttonIndex forNotificationWithIdentifier:(NSString *)identifier
+{
+}
+
+- (void)_didCloseNotificationWithIdentifier:(NSString *)identifier byUser:(BOOL)byUser
+{
+}
+#endif
 
 #pragma mark WKObject protocol implementation
 
@@ -1312,9 +1365,29 @@ static inline OptionSet<WebKit::WebExtensionTab::ChangedProperties> NODELETE toI
 {
 }
 
+- (void)_reloadBackgroundContentForTesting
+{
+}
+
+- (void)_unloadBackgroundContentForTesting
+{
+}
+
 - (_WKWebExtensionSidebar *)sidebarForTab:(id<WKWebExtensionTab>)tab
 {
     return nil;
+}
+
+- (void)_didClickNotificationWithIdentifier:(NSString *)identifier
+{
+}
+
+- (void)_didClickButtonAtIndex:(NSUInteger)buttonIndex forNotificationWithIdentifier:(NSString *)identifier
+{
+}
+
+- (void)_didCloseNotificationWithIdentifier:(NSString *)identifier byUser:(BOOL)byUser
+{
 }
 
 #endif // ENABLE(WK_WEB_EXTENSIONS)

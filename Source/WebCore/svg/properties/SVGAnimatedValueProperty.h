@@ -45,7 +45,7 @@ public:
     {
         m_baseVal->detach();
         if (m_animVal)
-            m_animVal->detach();
+            protect(m_animVal)->detach();
     }
 
     // Used by SVGElement::parseAttribute().
@@ -53,13 +53,11 @@ public:
     {
         m_baseVal->setValue(baseVal);
         if (m_animVal)
-            m_animVal->setValue(baseVal);
+            protect(m_animVal)->setValue(baseVal);
     }
 
     // Used by the DOM.
-    const Ref<PropertyType>& baseVal() const { return m_baseVal; }
-
-    Ref<PropertyType>& baseVal() { return m_baseVal; }
+    const Ref<PropertyType>& baseVal() const LIFETIME_BOUND { return m_baseVal; }
 
     // Used by SVGAnimator::progress.
     void setAnimVal(const ValueType& animVal)
@@ -81,7 +79,7 @@ public:
     String animValAsString() const override
     {
         ASSERT(this->isAnimating() && m_animVal);
-        return m_animVal->valueAsString();
+        return protect(m_animVal)->valueAsString();
     }
 
     // Managing the relationship with the owner.
@@ -100,7 +98,7 @@ public:
     void startAnimation(SVGAttributeAnimator& animator) override
     {
         if (m_animVal)
-            m_animVal->setValue(m_baseVal->value());
+            protect(m_animVal)->setValue(m_baseVal->value());
         else
             ensureAnimVal();
         Base::startAnimation(animator);
@@ -112,7 +110,7 @@ public:
         if (!this->isAnimating())
             detachAnimVal();
         else if (m_animVal)
-            m_animVal->setValue(m_baseVal->value());
+            protect(m_animVal)->setValue(m_baseVal->value());
     }
 
     // Controlling the instance animation.
@@ -149,7 +147,7 @@ protected:
     {
     }
 
-    PropertyType& ensureAnimVal()
+    PropertyType& ensureAnimVal() LIFETIME_BOUND
     {
         if (!m_animVal)
             m_animVal = PropertyType::create(this, SVGPropertyAccess::ReadOnly, m_baseVal->value());
@@ -168,11 +166,11 @@ protected:
     void commitPropertyChange(SVGProperty* property) override
     {
         if (m_animVal)
-            m_animVal->setValue(m_baseVal->value());
+            protect(m_animVal)->setValue(m_baseVal->value());
         Base::commitPropertyChange(property);
     }
 
-    Ref<PropertyType> m_baseVal;
+    const Ref<PropertyType> m_baseVal;
     mutable RefPtr<PropertyType> m_animVal;
 };
 

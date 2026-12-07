@@ -34,8 +34,7 @@
 #include "StyleKeyword+CSSValueConversion.h"
 #include <wtf/text/TextStream.h>
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 // MARK: - Conversion
 
@@ -71,13 +70,13 @@ Color toStyleColor(const CSS::ColorLayers& unresolved, ColorResolutionState& sta
 
 // MARK: Resolve
 
-WebCore::Color resolveColor(const ColorLayers& colorLayers, const WebCore::Color& currentColor)
+WebCore::Color resolveColor(const ColorLayers& colorLayers, const ResolvedColors& resolvedColors)
 {
     return blendSourceOver(
         CSS::ColorLayersResolver {
             .blendMode = colorLayers.blendMode,
             .colors = colorLayers.colors.map([&](auto& color) {
-                return color.resolveColor(currentColor);
+                return color.resolveColor(resolvedColors);
             })
         }
     );
@@ -127,5 +126,4 @@ WTF::TextStream& operator<<(WTF::TextStream& ts, const ColorLayers& colorLayers)
     return ts;
 }
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

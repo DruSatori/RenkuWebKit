@@ -33,7 +33,7 @@
 #include <wtf/TZoneMalloc.h>
 #include <wtf/Vector.h>
 
-namespace JSC { namespace DFG {
+namespace JSC::DFG {
 
 class Graph;
 
@@ -50,7 +50,7 @@ public:
     const List& upsilonsOf(Node*) const;
     
     template<typename Functor>
-    void forAllIncomingValues(Node* node, const Functor& functor)
+    void forAllIncomingValues(Node* node, NOESCAPE const Functor& functor)
     {
         for (Node* upsilon : upsilonsOf(node))
             functor(upsilon->child1().node());
@@ -58,13 +58,13 @@ public:
     
     // This walks the Phi graph.
     template<typename Functor>
-    void forAllTransitiveIncomingValues(Node* node, const Functor& functor)
+    void forAllTransitiveIncomingValues(Node* node, NOESCAPE const Functor& functor)
     {
         if (node->op() != Phi) {
             functor(node);
             return;
         }
-        UncheckedKeyHashSet<Node*> seen;
+        HashSet<Node*> seen;
         Vector<Node*> worklist;
         seen.add(node);
         worklist.append(node);
@@ -83,9 +83,9 @@ public:
     }
     
 private:
-    UncheckedKeyHashMap<Node*, List> m_children;
+    HashMap<Node*, List> m_children;
 };
 
-} } // namespace JSC::DFG
+} // namespace JSC::DFG
 
 #endif // ENABLE(DFG_JIT)

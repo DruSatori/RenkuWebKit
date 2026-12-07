@@ -121,7 +121,7 @@ void ServiceWorkerGlobalScope::notifyServiceWorkerPageOfCreationIfNecessary()
     if (!serviceWorkerPage)
         return;
 
-    ASSERT(isMainThread());
+    RELEASE_ASSERT(isMainThread());
     serviceWorkerPage->setServiceWorkerGlobalScope(*this);
 
     if (RefPtr localMainFrame = dynamicDowncast<LocalFrame>(serviceWorkerPage->mainFrame())) {
@@ -153,7 +153,7 @@ void ServiceWorkerGlobalScope::skipWaiting(Ref<DeferredPromise>&& promise)
             connection->skipWaiting(identifier, [workerThread = WTF::move(workerThread), requestIdentifier] {
                 workerThread->runLoop().postTask([requestIdentifier](auto& context) {
                     auto& scope = downcast<ServiceWorkerGlobalScope>(context);
-                    scope.eventLoop().queueTask(TaskSource::DOMManipulation, [scope = Ref { scope }, requestIdentifier]() mutable {
+                    protect(scope.eventLoop())->queueTask(TaskSource::DOMManipulation, [scope = Ref { scope }, requestIdentifier]() mutable {
                         if (RefPtr promise = scope->m_pendingSkipWaitingPromises.take(requestIdentifier))
                             promise->resolve();
                     });
@@ -189,7 +189,7 @@ void ServiceWorkerGlobalScope::prepareForDestruction()
 // https://w3c.github.io/ServiceWorker/#update-service-worker-extended-events-set-algorithm
 void ServiceWorkerGlobalScope::updateExtendedEventsSet(ExtendableEvent* newEvent)
 {
-    ASSERT(isContextThread());
+    RELEASE_ASSERT(isContextThread());
     ASSERT(!newEvent || !newEvent->isBeingDispatched());
     bool hadPendingEvents = hasPendingEvents();
     m_extendedEvents.removeAllMatching([](auto& event) {
@@ -276,7 +276,7 @@ void ServiceWorkerGlobalScope::addConsoleMessage(MessageSource source, MessageLe
 CookieStore& ServiceWorkerGlobalScope::cookieStore()
 {
     if (!m_cookieStore)
-        m_cookieStore = CookieStore::create(this);
+        lazyInitialize(m_cookieStore, CookieStore::create(this));
     return *m_cookieStore;
 }
 

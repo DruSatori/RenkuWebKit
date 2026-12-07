@@ -29,7 +29,7 @@
 
 #include "DFGClobberize.h"
 
-namespace JSC { namespace DFG {
+namespace JSC::DFG {
 
 template<typename ReadFunctor, typename WriteFunctor, typename DefFunctor>
 class PreciseLocalClobberizeAdaptor {
@@ -92,7 +92,7 @@ public:
     
 private:
     template<typename Functor>
-    void callIfAppropriate(const Functor& functor, Operand operand)
+    void callIfAppropriate(NOESCAPE const Functor& functor, Operand operand)
     {
         if (operand.isLocal() && static_cast<unsigned>(operand.toLocal()) >= m_graph.block(0)->variablesAtHead.numberOfLocals())
             return;
@@ -161,16 +161,20 @@ private:
             readFrame(inlineCallFrame, numberOfArgumentsToSkip);
         };
 
-        auto readNewArrayWithSpreadNode = [&] (Node* arrayWithSpread) {
-            ASSERT(arrayWithSpread->op() == NewArrayWithSpread || arrayWithSpread->op() == PhantomNewArrayWithSpread);
-            BitVector* bitVector = arrayWithSpread->bitVector();
-            for (unsigned i = 0; i < arrayWithSpread->numChildren(); i++) {
-                if (bitVector->get(i)) {
-                    Node* child = m_graph.varArgChild(arrayWithSpread, i).node();
+        auto readSpreadOperands = [&](Node* node, unsigned base) {
+            BitVector* bitVector = node->bitVector();
+            for (unsigned i = base; i < node->numChildren(); i++) {
+                if (bitVector->get(i - base)) {
+                    Node* child = m_graph.varArgChild(node, i).node();
                     if (child->op() == PhantomSpread)
                         readSpread(child);
                 }
             }
+        };
+
+        auto readNewArrayWithSpreadNode = [&](Node* arrayWithSpread) {
+            ASSERT(arrayWithSpread->op() == NewArrayWithSpread || arrayWithSpread->op() == PhantomNewArrayWithSpread);
+            readSpreadOperands(arrayWithSpread, 0);
         };
 
         switch (m_node->op()) {
@@ -253,6 +257,22 @@ private:
             break;
         }
 
+        case CallVarargsWithSpread: {
+            readWorld(m_node);
+            readSpreadOperands(m_node, 2);
+            break;
+        }
+
+        case LoadVarargsWithSpread: {
+            readSpreadOperands(m_node, 1);
+            break;
+        }
+
+        case VarargsLengthWithSpread: {
+            readSpreadOperands(m_node, 0);
+            break;
+        }
+
         case GetArgument: {
             InlineCallFrame* inlineCallFrame = m_node->origin.semantic.inlineCallFrame();
             unsigned indexIncludingThis = m_node->argumentIndex();
@@ -286,13 +306,13 @@ private:
 template<typename ReadFunctor, typename WriteFunctor, typename DefFunctor>
 void preciseLocalClobberize(
     Graph& graph, Node* node,
-    const ReadFunctor& read, const WriteFunctor& write, const DefFunctor& def)
+    NOESCAPE const ReadFunctor& read, NOESCAPE const WriteFunctor& write, NOESCAPE const DefFunctor& def)
 {
     PreciseLocalClobberizeAdaptor<ReadFunctor, WriteFunctor, DefFunctor>
         adaptor(graph, node, read, write, def);
     clobberize(graph, node, adaptor);
 }
 
-} } // namespace JSC::DFG
+} // namespace JSC::DFG
 
 #endif // ENABLE(DFG_JIT)

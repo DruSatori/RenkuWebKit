@@ -42,6 +42,7 @@
 #include <WebCore/IntRect.h>
 #include <WebCore/MIMETypeRegistry.h>
 #include <WebCore/ScreenOrientationType.h>
+#include <wtf/Borrow.h>
 #include <wtf/CallbackAggregator.h>
 #include <wtf/CoroutineUtilities.h>
 #include <wtf/FileHandle.h>
@@ -129,7 +130,7 @@ void WebFullScreenManagerProxy::didEnterFullScreen(CompletionHandler<void(bool)>
 void WebFullScreenManagerProxy::callCloseCompletionHandlers()
 {
     auto closeMediaCallbacks = WTF::move(m_closeCompletionHandlers);
-    for (auto& callback : closeMediaCallbacks)
+    for (auto& callback : borrow(closeMediaCallbacks))
         callback();
 }
 
@@ -177,6 +178,20 @@ void WebFullScreenManagerProxy::closeFullScreen(IPC::Connection& connection)
     MESSAGE_CHECK_BASE(isFullScreenInSendingProcess(connection), connection);
     close();
 }
+
+#if PLATFORM(IOS_FAMILY)
+void WebFullScreenManagerProxy::beginRequestFullscreen()
+{
+    if (CheckedPtr client = m_client)
+        client->beginRequestFullscreen();
+}
+
+void WebFullScreenManagerProxy::endRequestFullscreen()
+{
+    if (CheckedPtr client = m_client)
+        client->endRequestFullscreen();
+}
+#endif
 
 void WebFullScreenManagerProxy::close()
 {
@@ -242,12 +257,20 @@ Awaitable<bool> WebFullScreenManagerProxy::enterFullScreen(IPC::Connection& conn
 {
     MESSAGE_CHECK_BASE_COROUTINE(isFrameInSendingProcess(frameID, connection), connection);
 
+#if ENABLE(DOCUMENT_PIP)
+    // https://wicg.github.io/document-picture-in-picture/#fullscreening-the-pip-window
+    // As stated in §3.2.4 Fullscreen, document picture-in-picture windows are disallowed from entering fullscreen.
+    if (RefPtr page = m_page)
+        MESSAGE_CHECK_BASE_COROUTINE(!page->isDocumentPictureInPicture(), connection);
+#endif
+
     m_fullScreenProcess = dynamicDowncast<WebProcessProxy>(AuxiliaryProcessProxy::fromConnection(connection));
     m_blocksReturnToFullscreenFromPictureInPicture = blocksReturnToFullscreenFromPictureInPicture;
 #if PLATFORM(IOS_FAMILY)
 #if ENABLE(VIDEO_USES_ELEMENT_FULLSCREEN)
     m_isVideoElement = mediaDetails.type == FullScreenMediaDetails::Type::Video;
 #endif
+    m_isProjectedVideo = mediaDetails.isProjectedVideo;
 #if ENABLE(QUICKLOOK_FULLSCREEN)
     m_mediaDetails = WTF::move(mediaDetails);
     m_launchInImmersive = mediaDetails.launchInImmersive;
@@ -261,9 +284,6 @@ Awaitable<bool> WebFullScreenManagerProxy::enterFullScreen(IPC::Connection& conn
     RefPtr webFrame = WebFrameProxy::webFrame(frameID);
     if (!webFrame)
         co_return false;
-
-    if (auto coordinates = co_await page->convertPointToMainFrameCoordinates({ 0, 0 }, webFrame->rootFrame()->frameID()))
-        m_rootFrameOriginInMainFrameCoordinates = IntPoint(*coordinates);
 
     {
         CheckedPtr client = m_client;
@@ -429,25 +449,22 @@ void WebFullScreenManagerProxy::prepareQuickLookImageURL(CompletionHandler<void(
 }
 #endif
 
-std::optional<std::pair<IntRect, IntRect>> WebFullScreenManagerProxy::convertFromRootViewToScreenCoordinates(std::pair<IntRect, IntRect> rectsInRootViewCoordinates)
+std::optional<std::pair<IntRect, IntRect>> WebFullScreenManagerProxy::convertFromMainFrameToScreenCoordinates(std::pair<IntRect, IntRect> rectsInMainFrameCoordinates)
 {
     RefPtr page = m_page.get();
     if (!page)
         return std::nullopt;
 
-    auto rectsInMainFrameCoordinates = rectsInRootViewCoordinates;
-    rectsInMainFrameCoordinates.first.moveBy(m_rootFrameOriginInMainFrameCoordinates);
-
     CheckedPtr client = m_client;
     if (!client)
         return std::nullopt;
     return { {
-        IntRect(client->convertMainFrameCoordinatesInFullscreenPlaceholderViewToScreen(*page, IntRect(rectsInMainFrameCoordinates.first))),
-        IntRect(page->syncRootViewToScreen(IntRect(rectsInMainFrameCoordinates.second)))
+        client->convertMainFrameCoordinatesInFullscreenPlaceholderViewToScreen(*page, rectsInMainFrameCoordinates.first),
+        page->syncRootViewToScreen(rectsInMainFrameCoordinates.second)
     } };
 }
 
-Awaitable<bool> WebFullScreenManagerProxy::beganEnterFullScreen(IPC::Connection& connection, FrameIdentifier frameID, IntRect initialFrameInRootViewCoordinates, IntRect finalFrameInRootViewCoordinates)
+Awaitable<bool> WebFullScreenManagerProxy::beganEnterFullScreen(IPC::Connection& connection, FrameIdentifier frameID, IntRect initialFrameInMainFrameCoordinates, IntRect finalFrameInMainFrameCoordinates)
 {
     MESSAGE_CHECK_BASE_COROUTINE(isFrameInSendingProcess(frameID, connection), connection);
     m_fullScreenFrameID = frameID;
@@ -456,7 +473,7 @@ Awaitable<bool> WebFullScreenManagerProxy::beganEnterFullScreen(IPC::Connection&
     if (!page)
         co_return false;
 
-    auto rectsInScreenCoordinates = convertFromRootViewToScreenCoordinates({ initialFrameInRootViewCoordinates, finalFrameInRootViewCoordinates });
+    auto rectsInScreenCoordinates = convertFromMainFrameToScreenCoordinates({ initialFrameInMainFrameCoordinates, finalFrameInMainFrameCoordinates });
     if (!rectsInScreenCoordinates)
         co_return false;
     auto [initialFrameInScreenCoordinates, finalFrameInScreenCoordinates] = *rectsInScreenCoordinates;
@@ -479,9 +496,9 @@ Awaitable<bool> WebFullScreenManagerProxy::beganEnterFullScreen(IPC::Connection&
     } };
 }
 
-Awaitable<void> WebFullScreenManagerProxy::beganExitFullScreen(IntRect initialFrameInRootViewCoordinates, IntRect finalFrameInRootViewCoordinates)
+Awaitable<void> WebFullScreenManagerProxy::beganExitFullScreen(IntRect initialFrameInMainFrameCoordinates, IntRect finalFrameInMainFrameCoordinates)
 {
-    auto rectsInScreenCoordinates = convertFromRootViewToScreenCoordinates({ finalFrameInRootViewCoordinates, initialFrameInRootViewCoordinates });
+    auto rectsInScreenCoordinates = convertFromMainFrameToScreenCoordinates({ finalFrameInMainFrameCoordinates, initialFrameInMainFrameCoordinates });
     if (!rectsInScreenCoordinates)
         co_return;
     auto [finalFrameInScreenCoordinates, initialFrameInScreenCoordinates] = *rectsInScreenCoordinates;

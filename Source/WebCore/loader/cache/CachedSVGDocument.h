@@ -36,7 +36,7 @@ public:
     explicit CachedSVGDocument(CachedResourceRequest&&, CachedSVGDocument&);
     virtual ~CachedSVGDocument();
 
-    SVGDocument* document() const { return m_document.get(); }
+    SVGDocument* document() const LIFETIME_BOUND { return m_document.get(); }
 
 private:
     bool mayTryReplaceEncodedData() const override { return true; }
@@ -46,7 +46,7 @@ private:
     void finishLoading(const FragmentedSharedBuffer*, const NetworkLoadMetrics&) override;
 
     RefPtr<SVGDocument> m_document;
-    RefPtr<TextResourceDecoder> m_decoder;
+    const RefPtr<TextResourceDecoder> m_decoder;
     const Ref<const Settings> m_settings;
 };
 

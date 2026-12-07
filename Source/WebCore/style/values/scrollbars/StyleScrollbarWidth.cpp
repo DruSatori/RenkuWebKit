@@ -30,8 +30,7 @@
 #include "DocumentQuirks.h"
 #include "StyleBuilderChecking.h"
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 // MARK: - Conversion
 
@@ -42,13 +41,13 @@ auto CSSValueConversion<ScrollbarWidth>::operator()(BuilderState& state, const C
         return ScrollbarWidth::Auto;
 
     switch (keywordValue->valueID()) {
-    case CSSValueAuto:
+    case CSSValueID::Auto:
         return ScrollbarWidth::Auto;
-    case CSSValueThin:
+    case CSSValueID::Thin:
         if (state.document().quirks().needsScrollbarWidthThinDisabledQuirk())
             return ScrollbarWidth::Auto;
         return ScrollbarWidth::Thin;
-    case CSSValueNone:
+    case CSSValueID::None:
         return ScrollbarWidth::None;
     default:
         state.setCurrentPropertyInvalidAtComputedValueTime();
@@ -56,5 +55,4 @@ auto CSSValueConversion<ScrollbarWidth>::operator()(BuilderState& state, const C
     }
 }
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

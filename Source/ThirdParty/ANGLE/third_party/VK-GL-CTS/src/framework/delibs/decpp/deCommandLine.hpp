@@ -200,7 +200,7 @@ public:
     bool contains(void) const;
 
     template <typename Name>
-    const typename TypedFieldTraits<Name>::ValueType &get(void) const;
+    const typename TypedFieldTraits<Name>::ValueType &get() const;
 
 private:
     TypedFieldMap(const TypedFieldMap &);
@@ -259,7 +259,7 @@ inline bool TypedFieldMap::contains(void) const
 }
 
 template <typename Name>
-inline const typename TypedFieldTraits<Name>::ValueType &TypedFieldMap::get(void) const
+inline const typename TypedFieldTraits<Name>::ValueType &TypedFieldMap::get() const
 {
     return *static_cast<typename TypedFieldTraits<Name>::ValueType *>(get(&typeid(Name)).value);
 }
@@ -449,7 +449,7 @@ public:
     }
 
     template <typename Option>
-    const typename TypedFieldTraits<Option>::ValueType &getOption(void) const
+    const typename TypedFieldTraits<Option>::ValueType &getOption() const
     {
         return m_options.get<Option>();
     }

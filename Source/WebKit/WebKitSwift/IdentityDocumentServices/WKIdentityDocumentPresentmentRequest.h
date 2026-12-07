@@ -28,6 +28,7 @@
 #if ENABLE(WEB_AUTHN)
 
 #import "WKIdentityDocumentPresentmentMobileDocumentRequest.h"
+#import "WKIdentityDocumentPresentmentOpenID4VPRequest.h"
 #import <Foundation/Foundation.h>
 
 NS_ASSUME_NONNULL_BEGIN
@@ -36,9 +37,9 @@ NS_ASSUME_NONNULL_BEGIN
 
 @property (nonatomic, strong, readonly) NSURL *origin;
 
-@property (nonatomic, strong, readonly) NSArray<WKIdentityDocumentPresentmentMobileDocumentRequest *> *mobileDocumentRequests;
+@property (nonatomic, strong, readonly) NSArray<id<WKIdentityDocumentPresentmentCredentialRequest>> *requests;
 
-- (instancetype)initWithOrigin:(NSURL *)origin mobileDocumentRequests:(NSArray<WKIdentityDocumentPresentmentMobileDocumentRequest *> *)mobileDocumentRequests NS_DESIGNATED_INITIALIZER;
+- (instancetype)initWithOrigin:(NSURL *)origin requests:(NSArray<id<WKIdentityDocumentPresentmentCredentialRequest>> *)requests NS_DESIGNATED_INITIALIZER;
 - (instancetype)init NS_UNAVAILABLE;
 
 @end

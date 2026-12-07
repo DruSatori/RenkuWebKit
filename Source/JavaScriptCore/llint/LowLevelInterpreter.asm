@@ -188,10 +188,6 @@ const ValueUndefined  = constexpr JSValue::ValueUndefined
 const ValueNull       = constexpr JSValue::ValueNull
 const TagNumber       = constexpr JSValue::NumberTag
 const NotCellMask     = constexpr JSValue::NotCellMask
-if BIGINT32
-    const TagBigInt32 = constexpr JSValue::BigInt32Tag
-    const MaskBigInt32 = constexpr JSValue::BigInt32Mask
-end
 const LowestOfHighBits = constexpr JSValue::LowestOfHighBits
 
 if LARGE_TYPED_ARRAYS
@@ -616,6 +612,8 @@ const ArrayStorageShape        = constexpr ArrayStorageShape
 const SlowPutArrayStorageShape = constexpr SlowPutArrayStorageShape
 const CopyOnWrite              = constexpr CopyOnWrite
 const ArrayWithUndecided       = constexpr ArrayWithUndecided
+const ArrayWithInt32           = constexpr ArrayWithInt32
+const ArrayWithContiguous      = constexpr ArrayWithContiguous
 
 # Type constants.
 const StructureType = constexpr StructureType
@@ -1303,33 +1301,29 @@ macro arrayProfile(offset, cell, metadata, scratch)
     storei scratch, offset + ArrayProfile::m_lastSeenStructureID[metadata]
 end
 
-# Note that index is already sign-extended to be a register width.
-macro getByValTypedArray(base, index, finishIntGetByVal, finishDoubleGetByVal, setLargeTypedArray, slowPath)
-    # First lets check if we even have a typed array. This lets us do some boilerplate up front.
+# Index must already be sign-extended to register width. On success, t2 holds the array type minus
+# FirstTypedArrayType, vector holds the caged data pointer, and base is clobbered.
+macro loadTypedArrayVector(base, index, typeLimit, setLargeTypedArray, vector, slowPath)
     loadb JSCell::m_type[base], t2
     subi FirstTypedArrayType, t2
-    biaeq t2, NumberOfTypedArrayTypesExcludingBigIntArraysAndDataView, slowPath
-    
-    # Sweet, now we know that we have a typed array. Do some basic things now.
+    biaeq t2, typeLimit, slowPath
 
     btbnz JSArrayBufferView::m_mode[base], (constexpr isResizableOrGrowableSharedMode), slowPath
     if LARGE_TYPED_ARRAYS
         bqaeq index, JSArrayBufferView::m_length[base], slowPath
         bqbeq index, SmallTypedArrayMaxLength, .smallTypedArray
-        setLargeTypedArray(t3)
+        setLargeTypedArray(vector)
 .smallTypedArray:
     else
         biaeq index, JSArrayBufferView::m_length[base], slowPath
     end
 
-    loadp JSArrayBufferView::m_vector[base], t3
-    # length and scratch are intentionally undefined on this branch because they are not used on other platforms.
-    if ARM64E
-        const length = t6
-        const scratch = t7
-        loadq JSArrayBufferView::m_length[base], length
-    end
-    cagedPrimitive(t3, length, base, scratch)
+    loadp JSArrayBufferView::m_vector[base], vector
+    cagedPrimitive(vector, base)
+end
+
+macro getByValTypedArray(base, index, finishIntGetByVal, finishDoubleGetByVal, setLargeTypedArray, slowPath)
+    loadTypedArrayVector(base, index, NumberOfTypedArrayTypesExcludingBigIntArraysAndDataView, setLargeTypedArray, t3, slowPath)
 
     # Now bisect through the various types:
     #    Int8ArrayType,
@@ -1343,7 +1337,7 @@ macro getByValTypedArray(base, index, finishIntGetByVal, finishDoubleGetByVal, s
     #    Float32ArrayType,
     #    Float64ArrayType,
     #
-    # Yet, we are not supporting BitInt64Array and BigUint64Array.
+    # BigInt64Array and BigUint64Array are excluded by loadTypedArrayVector above.
 
     bia t2, Uint16ArrayType - FirstTypedArrayType, .opGetByValAboveUint16Array
 
@@ -1370,7 +1364,7 @@ macro getByValTypedArray(base, index, finishIntGetByVal, finishDoubleGetByVal, s
     finishIntGetByVal(t0, t1)
 
 .opGetByValInt16ArrayOrUint16Array:
-    # We have either Int16ArrayType or Uint16ClampedArrayType.
+    # We have either Int16ArrayType or Uint16ArrayType.
     bia t2, Int16ArrayType - FirstTypedArrayType, .opGetByValUint16Array
 
     # We have Int16ArrayType.
@@ -1394,21 +1388,27 @@ macro getByValTypedArray(base, index, finishIntGetByVal, finishDoubleGetByVal, s
     finishIntGetByVal(t0, t1)
 
 .opGetByValUint32Array:
-    # We have Uint32ArrayType.
-    # This is the hardest part because of large unsigned values.
+    # We have Uint32ArrayType. A value above INT32_MAX does not fit in an int32 JSValue.
     loadi [t3, index, 4], t0
-    bilt t0, 0, slowPath # This case is still awkward to implement in LLInt.
+    bilt t0, 0, slowPath
     finishIntGetByVal(t0, t1)
 
 .opGetByValFloat16OrFloat32ArrayOrFloat64Array:
-    # We have one of Float16ArrayType, Float32ArrayType, or Float64ArrayType. Sadly, we cannot handle Float16Array and Float32Array
-    # inline yet. That would require some offlineasm changes.
-    bineq t2, Float64ArrayType - FirstTypedArrayType, slowPath
+    # We have one of Float16ArrayType, Float32ArrayType, or Float64ArrayType. Float16Array takes the slow path
+    # because offlineasm has no half-precision conversion.
+    bineq t2, Float64ArrayType - FirstTypedArrayType, .opGetByValNotFloat64Array
 
     # We have Float64ArrayType.
     loadd [t3, index, 8], ft0
+.opGetByValFinishDouble:
     bdnequn ft0, ft0, slowPath
     finishDoubleGetByVal(ft0, t0, t1, t2)
+
+.opGetByValNotFloat64Array:
+    bineq t2, Float32ArrayType - FirstTypedArrayType, slowPath
+    loadf [t3, index, 4], ft0
+    cf2d ft0, ft0
+    jmp .opGetByValFinishDouble
 end
 
 macro skipIfIsRememberedOrInEden(cell, slowPath)
@@ -1418,12 +1418,16 @@ macro skipIfIsRememberedOrInEden(cell, slowPath)
 .done:
 end
 
+macro branchIfInlineWatchpointSetIsStillValid(setData, scratch, stillValid)
+    loadp setData, scratch
+    bpeq scratch, InlineWatchpointSetThinInvalidated, .invalidated
+    btpnz scratch, InlineWatchpointSetThinFlag, stillValid
+    bbneq WatchpointSet::m_state[scratch], IsInvalidated, stillValid
+.invalidated:
+end
+
 macro notifyWrite(set, scratch, slow)
-    loadp InlineWatchpointSet::m_data[set], scratch
-    bpeq scratch, InlineWatchpointSetThinInvalidated, .done
-    btpnz scratch, InlineWatchpointSetThinFlag, slow
-    bbneq WatchpointSet::m_state[scratch], IsInvalidated, slow
-.done:
+    branchIfInlineWatchpointSetIsStillValid(InlineWatchpointSet::m_data[set], scratch, slow)
 end
 
 macro varReadOnlyCheck(slowPath, scratch)
@@ -1551,16 +1555,23 @@ end
     move cfr, a0
     move PC, a1
     cCall3(_llint_check_stack_and_vm_traps)
+
+    # Normally we'd use the exceptionSignal convention that restoreStateAfterCCall()
+    # checks for, but this slow path reports a throw by putting a CallFrame pointer
+    # in r1. Therefore, we need to test it here before PC is rebuilt, because r0 has
+    # a differently tagged sentinel value that must not have PB subtracted from it.
+    bpneq r1, 0, .stackCheckThrewException
     restoreStateAfterCCall()
+    jmp .stackHeightOKGetCodeBlock
 
-    bpeq r1, 0, .stackHeightOKGetCodeBlock
-
+.stackCheckThrewException:
     # We're throwing before the frame is fully set up. This frame will be
     # ignored by the unwinder. So, let's restore the callee saves before we
     # start unwinding. We need to do this before we change the cfr.
     restoreCalleeSavesUsedByLLInt()
 
     move r1, cfr
+    move 0, PC
     jmp _llint_throw_from_slow_path_trampoline
 
 .stackHeightOKGetCodeBlock:
@@ -1911,18 +1922,16 @@ else
 end
     doVMEntry(makeHostFunctionCall)
 if ARM64E
+    global _vmEntryToYarrJIT
+    _vmEntryToYarrJIT:
+        functionPrologue()
+        jmp t5, YarrEntryPtrTag
+
     global _vmEntryToYarrJITAfter
-end
-global _vmEntryToYarrJIT
-_vmEntryToYarrJIT:
-    functionPrologue()
-if ARM64E
-    jmp t5, YarrEntryPtrTag
     _vmEntryToYarrJITAfter:
+        functionEpilogue()
+        ret
 end
-    move cfr, sp
-    functionEpilogue()
-    ret
 
 # a0, a1, a2 are used. a3 contains function address.
 # EncodedJSValue(JIT_OPERATION_ATTRIBUTES*)(JSGlobalObject*, EncodedJSValue, PropertyName, void*);
@@ -1984,16 +1993,35 @@ if not C_LOOP
             # Because of ARM64 calling convention, stack-pointer is already 16-byte aligned.
             # Let's check address is aligned or not to use 16-byte zero-fill.
             assert(macro (ok)  btpz a0, (PtrSize * 2 - 1), ok end)
-            btpz address, (PtrSize * 2 - 1), .zeroFillLoop
+            btpz address, (PtrSize * 2 - 1), .zeroFillAligned
             # If it is not aligned, then store pointer-size and increment.
             emit "str xzr, [x1], #8" # address is a1, thus x1
             bpbeq a0, address, .zeroFillDone
+        .zeroFillAligned:
             assert(macro (ok)  btpz address, (PtrSize * 2 - 1), ok end)
+            # dc zva clears a whole zero block per instruction without reading memory, roughly
+            # twice the throughput of a store-pair loop. It is only usable when that block is one
+            # 64-byte cache line (DCZID_EL0.BS == 4) and unprivileged use is permitted
+            # (DCZID_EL0.DZP == 0); every other bit of the register is RES0, so both conditions
+            # hold exactly when it reads 4.
+            emit "mrs x2, dczid_el0" # scratch is a2, thus x2
+            bpneq scratch, 4, .zeroFillLoop
+        .zeroFillToBlock:
+            btpz address, 63, .zeroFillBlocks
+            emit "stp xzr, xzr, [x1], #16" # address is a1, thus x1
+            bpa a0, address, .zeroFillToBlock
+            jmp .zeroFillDone
+        .zeroFillBlocks:
+            emit "and x2, x0, #-64" # scratch = the last block boundary at or below the end
+            bpbeq scratch, address, .zeroFillLoop
+        .zeroFillBlockLoop:
+            emit "dc zva, x1" # address is a1, thus x1
+            addp 64, address
+            bpa scratch, address, .zeroFillBlockLoop
+            bpbeq a0, address, .zeroFillDone
         .zeroFillLoop:
-            # Use non-temporal store-pair (stnp) since these stack values are meaningless to the execution.
-            # Avoid polluting CPU cache by using stnp.
-            emit "stnp xzr, xzr, [x1]" # address is a1, thus x1
-            addp PtrSize * 2, address
+            # stp, not stnp: for regions this small the non-temporal hint measures slower.
+            emit "stp xzr, xzr, [x1], #16" # address is a1, thus x1
             bpa a0, address, .zeroFillLoop
         else
             move 0, scratch
@@ -2277,10 +2305,8 @@ slowPathOp(spread)
 slowPathOp(strcat)
 slowPathOp(throw_static_error)
 slowPathOp(typeof)
-slowPathOp(typeof_is_object)
 slowPathOp(unreachable)
 slowPathOp(new_promise)
-slowPathOp(new_generator)
 slowPathOp(new_async_function_generator)
 
 macro llintSlowPathOp(opcodeName)
@@ -2541,6 +2567,10 @@ llintOpWithMetadata(op_call_varargs, OpCallVarargs, macro (size, get, dispatch, 
     doCallVarargs(op_call_varargs, size, get, OpCallVarargs, m_valueProfile, m_dst, dispatch, metadata, _llint_slow_path_size_frame_for_varargs, _llint_slow_path_call_varargs, prepareForRegularCall, invokeForRegularCall, prepareForSlowRegularCall, dispatchAfterRegularCall)
 end)
 
+llintOpWithMetadata(op_call_varargs_with_spread, OpCallVarargsWithSpread, macro (size, get, dispatch, metadata, return)
+    doCallVarargs(op_call_varargs_with_spread, size, get, OpCallVarargsWithSpread, m_valueProfile, m_dst, dispatch, metadata, _llint_slow_path_size_frame_for_varargs_with_spread, _llint_slow_path_call_varargs_with_spread, prepareForRegularCall, invokeForRegularCall, prepareForSlowRegularCall, dispatchAfterRegularCall)
+end)
+
 llintOpWithMetadata(op_tail_call_varargs, OpTailCallVarargs, macro (size, get, dispatch, metadata, return)
     checkSwitchToJITForEpilogue()
     # We lie and perform the tail call instead of preparing it since we can't
@@ -2627,11 +2657,6 @@ end)
 
 
 llintOp(op_yield, OpYield, macro (unused, unused, unused)
-    notSupported()
-end)
-
-
-llintOp(op_create_generator_frame_environment, OpYield, macro (unused, unused, unused)
     notSupported()
 end)
 
@@ -2836,8 +2861,11 @@ op(checkpoint_osr_exit_from_inlined_call_trampoline, macro ()
         cCall2(_llint_slow_path_checkpoint_osr_exit_from_inlined_call)
 
         setupReturnToBaselineAfterCheckpointExitIfNeeded()
-        restoreStateAfterCCall()
+        # At this point, a throw would've been reported via VM::m_exception, not via the
+        # exceptionSignal convention that's checked in restoreStateAfterCCall(). Therefore,
+        # we need to check for exceptions accordingly here first, not through restoreStateAfterCCall().
         branchIfException(_llint_throw_from_slow_path_trampoline)
+        restoreStateAfterCCallWithoutExceptionCheck() # Exceptions have already been checked above.
 
         if ARM64E
             move r1, a0
@@ -2861,8 +2889,12 @@ op(checkpoint_osr_exit_trampoline, macro ()
         # We don't call saveStateForCCall() because we are going to use the bytecodeIndex from our side state.
         cCall2(_llint_slow_path_checkpoint_osr_exit)
         setupReturnToBaselineAfterCheckpointExitIfNeeded()
-        restoreStateAfterCCall()
+        # At this point, a throw would've been reported via VM::m_exception, not via the
+        # exceptionSignal convention that's checked in restoreStateAfterCCall(). Therefore,
+        # we need to check for exceptions accordingly here first, not through restoreStateAfterCCall().
         branchIfException(_llint_throw_from_slow_path_trampoline)
+        restoreStateAfterCCallWithoutExceptionCheck() # Exceptions have already been checked above.
+
         if ARM64E
             move r1, a0
             leap _g_config, a2
@@ -2887,8 +2919,12 @@ op(array_sort_comparator_return_trampoline, macro ()
         cCall2(_llint_slow_path_array_sort_comparator_return)
 
         setupReturnToBaselineAfterCheckpointExitIfNeeded()
-        restoreStateAfterCCall()
+        # At this point, a throw would've been reported via VM::m_exception, not via the
+        # exceptionSignal convention that's checked in restoreStateAfterCCall(). Therefore,
+        # we need to check for exceptions accordingly here first, not through restoreStateAfterCCall().
         branchIfException(_llint_throw_from_slow_path_trampoline)
+        restoreStateAfterCCallWithoutExceptionCheck() # Exceptions have already been checked above.
+
         if ARM64E
             move r1, a0
             leap _g_config, a2

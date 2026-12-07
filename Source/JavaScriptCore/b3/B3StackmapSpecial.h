@@ -33,7 +33,7 @@
 #include <wtf/SequesteredMalloc.h>
 #include <wtf/TZoneMalloc.h>
 
-namespace JSC { namespace B3 {
+namespace JSC::B3 {
 
 namespace Air { class Code; }
 
@@ -63,12 +63,12 @@ protected:
     void forEachArgImpl(
         unsigned numIgnoredB3Args, unsigned numIgnoredAirArgs,
         Air::Inst&, RoleMode, std::optional<unsigned> firstRecoverableIndex,
-        const ScopedLambda<Air::Inst::EachArgCallback>&, std::optional<Width> optionalDefArgWidth);
+        NOESCAPE const ScopedLambda<Air::Inst::EachArgCallback>&, std::optional<Width> optionalDefArgWidth);
 
     bool isValidImpl(
         unsigned numIgnoredB3Args, unsigned numIgnoredAirArgs,
         Air::Inst&);
-    bool NODELETE admitsStackImpl(
+    NODELETE bool admitsStackImpl(
         unsigned numIgnoredB3Args, unsigned numIgnoredAirArgs,
         Air::Inst&, unsigned argIndex);
 
@@ -77,11 +77,11 @@ protected:
         Air::GenerationContext&, unsigned numIgnoredB3Args, unsigned numIgnoredAirArgs, Air::Inst&);
 
     static bool isArgValidForType(const Air::Arg&, Type);
-    static bool NODELETE isArgValidForRep(Air::Code&, const Air::Arg&, const ValueRep&);
+    NODELETE static bool isArgValidForRep(Air::Code&, const Air::Arg&, const ValueRep&);
     static ValueRep repForArg(Air::Code&, const Air::Arg&);
 };
 
-} } // namespace JSC::B3
+} // namespace JSC::B3
 
 namespace WTF {
 

@@ -36,7 +36,7 @@
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
-namespace JSC { namespace DFG {
+namespace JSC::DFG {
 
 bool isSupported()
 {
@@ -80,7 +80,7 @@ bool mightInlineFunctionForCall(JITType jitType, CodeBlock* codeBlock)
             if (codeBlock->bytecodeCost() > Options::maximumFunctionForCallInlineCandidateBytecodeCostForDFG())
                 return false;
         } else {
-            if (codeBlock->bytecodeCost() > Options::maximumFunctionForCallInlineCandidateBytecodeCostForFTL())
+            if (codeBlock->bytecodeCostForFTLInlining() > Options::maximumFunctionForCallInlineCandidateBytecodeCostForFTL())
                 return false;
         }
     }
@@ -93,7 +93,7 @@ bool mightInlineFunctionForClosureCall(JITType jitType, CodeBlock* codeBlock)
             if (codeBlock->bytecodeCost() > Options::maximumFunctionForClosureCallInlineCandidateBytecodeCostForDFG())
                 return false;
         } else {
-            if (codeBlock->bytecodeCost() > Options::maximumFunctionForClosureCallInlineCandidateBytecodeCostForFTL())
+            if (codeBlock->bytecodeCostForFTLInlining() > Options::maximumFunctionForClosureCallInlineCandidateBytecodeCostForFTL())
                 return false;
         }
     }
@@ -106,7 +106,7 @@ bool mightInlineFunctionForConstruct(JITType jitType, CodeBlock* codeBlock)
             if (codeBlock->bytecodeCost() > Options::maximumFunctionForConstructInlineCandidateBytecodeCostForDFG())
                 return false;
         } else {
-            if (codeBlock->bytecodeCost() > Options::maximumFunctionForConstructInlineCandidateBytecodeCostForFTL())
+            if (codeBlock->bytecodeCostForFTLInlining() > Options::maximumFunctionForConstructInlineCandidateBytecodeCostForFTL())
                 return false;
         }
     }
@@ -117,7 +117,7 @@ bool canUseOSRExitFuzzing(CodeBlock* codeBlock)
     return codeBlock->ownerExecutable()->canUseOSRExitFuzzing();
 }
 
-static bool NODELETE verboseCapabilities()
+NODELETE static bool verboseCapabilities()
 {
     return verboseCompilationEnabled() || Options::verboseDFGFailure();
 }
@@ -127,7 +127,7 @@ inline void debugFail(CodeBlock* codeBlock, OpcodeID opcodeID, CapabilityLevel r
     dataLogLnIf(verboseCapabilities() && !canCompile(result), "DFG rejecting opcode in ", *codeBlock, " because of opcode ", opcodeNames[opcodeID]);
 }
 
-} } // namespace JSC::DFG
+} // namespace JSC::DFG
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 

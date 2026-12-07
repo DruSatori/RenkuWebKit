@@ -35,6 +35,7 @@
 #include "ScrollAnimationSmooth.h"
 #include "ScrollExtents.h"
 #include "ScrollableArea.h"
+#include <wtf/SetForScope.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/text/TextStream.h>
 
@@ -58,10 +59,10 @@ ScrollingEffectsController::ScrollingEffectsController(ScrollingEffectsControlle
 void ScrollingEffectsController::animationCallback(MonotonicTime currentTime)
 {
     if (m_currentAnimation) {
-        if (m_currentAnimation->isActive())
-            m_currentAnimation->serviceAnimation(currentTime);
+        if (CheckedRef currentAnimation = *m_currentAnimation; currentAnimation->isActive())
+            currentAnimation->serviceAnimation(currentTime);
 
-        if (m_currentAnimation && !m_currentAnimation->isActive())
+        if (m_currentAnimation && !protect(m_currentAnimation)->isActive())
             m_currentAnimation = nullptr;
     }
 
@@ -98,11 +99,11 @@ void ScrollingEffectsController::didStopKeyboardScrolling()
 
 bool ScrollingEffectsController::startKeyboardScroll(const KeyboardScroll& scrollData)
 {
-    if (m_currentAnimation)
-        m_currentAnimation->stop();
+    if (CheckedPtr animation = m_currentAnimation.get())
+        animation->stop();
 
     m_currentAnimation = makeUnique<ScrollAnimationKeyboard>(*this);
-    bool started = downcast<ScrollAnimationKeyboard>(*m_currentAnimation).startKeyboardScroll(scrollData);
+    bool started = protect(downcast<ScrollAnimationKeyboard>(*m_currentAnimation))->startKeyboardScroll(scrollData);
     LOG_WITH_STREAM(ScrollAnimations, stream << "ScrollingEffectsController " << this << " startAnimatedScrollToDestination " << *m_currentAnimation << " started " << started);
     return started;
 }
@@ -113,42 +114,58 @@ void ScrollingEffectsController::finishKeyboardScroll(bool immediate)
         animationKeyboard->finishKeyboardScroll(immediate);
 }
 
-bool ScrollingEffectsController::startAnimatedScrollToDestination(FloatPoint startOffset, FloatPoint destinationOffset)
+bool ScrollingEffectsController::startAnimatedScrollToDestination(FloatPoint startOffset, FloatPoint destinationOffset, ScrollAnimationCurve curve)
 {
-    if (m_currentAnimation)
-        m_currentAnimation->stop();
+    if (CheckedPtr animation = m_currentAnimation.get())
+        animation->stop();
 
     // We always create and attempt to start the animation. If it turns out to not need animating, then the animation
     // remains inactive, and we'll remove it on the next animationCallback().
     m_currentAnimation = makeUnique<ScrollAnimationSmooth>(*this);
-    bool started = downcast<ScrollAnimationSmooth>(*m_currentAnimation).startAnimatedScrollToDestination(startOffset, destinationOffset);
+    bool started = protect(downcast<ScrollAnimationSmooth>(*m_currentAnimation))->startAnimatedScrollToDestination(startOffset, destinationOffset, curve);
     LOG_WITH_STREAM(ScrollAnimations, stream << "ScrollingEffectsController " << this << " startAnimatedScrollToDestination " << *m_currentAnimation << " started " << started);
     return started;
 }
 
-bool ScrollingEffectsController::retargetAnimatedScroll(FloatPoint newDestinationOffset)
+bool ScrollingEffectsController::retargetAnimatedScroll(FloatPoint newDestinationOffset, ScrollAnimationCurve curve)
 {
-    CheckedPtr animationSmooth = dynamicDowncast<ScrollAnimationSmooth>(m_currentAnimation.get());
+    CheckedPtr animationSmooth = dynamicDowncast<ScrollAnimationSmooth>(m_currentAnimation);
     if (!animationSmooth)
         return false;
     
     LOG_WITH_STREAM(ScrollAnimations, stream << "ScrollingEffectsController " << this << " retargetAnimatedScroll to " << newDestinationOffset);
 
     ASSERT(animationSmooth->isActive());
-    return animationSmooth->retargetActiveAnimation(newDestinationOffset);
+    return animationSmooth->retargetActiveAnimation(newDestinationOffset, curve);
 }
 
 bool ScrollingEffectsController::retargetAnimatedScrollBy(FloatSize offset)
 {
-    if (!is<ScrollAnimationSmooth>(m_currentAnimation.get()) || !m_currentAnimation->isActive())
+    CheckedPtr currentAnimation = dynamicDowncast<ScrollAnimationSmooth>(m_currentAnimation);
+    if (!currentAnimation || !currentAnimation->isActive())
+        return false;
+
+    // A spring's destination is an edge of the document, so adding the delta to it would keep scrolling toward that edge.
+    // Let the caller scroll by the delta from the current position instead.
+    if (currentAnimation->curve() == ScrollAnimationCurve::Spring)
         return false;
 
     LOG_WITH_STREAM(ScrollAnimations, stream << "ScrollingEffectsController " << this << " retargetAnimatedScrollBy " << offset);
 
-    if (auto destinationOffset = m_currentAnimation->destinationOffset())
-        return m_currentAnimation->retargetActiveAnimation(*destinationOffset + offset);
+    // Scrolling by a delta isn't a scroll to an edge of the document, so it uses the default curve.
+    if (auto destinationOffset = currentAnimation->destinationOffset())
+        return currentAnimation->retargetActiveAnimation(*destinationOffset + offset, ScrollAnimationCurve::Default);
 
     return false;
+}
+
+std::optional<FloatPoint> ScrollingEffectsController::animatedScrollDestinationOffset() const
+{
+    CheckedPtr animation = dynamicDowncast<ScrollAnimationSmooth>(m_currentAnimation);
+    if (!animation || !animation->isActive())
+        return std::nullopt;
+
+    return animation->destinationOffset();
 }
 
 void ScrollingEffectsController::stopAnimatedNonRubberbandingScroll()
@@ -172,21 +189,41 @@ void ScrollingEffectsController::stopAnimatedNonRubberbandingScroll()
             return;
     }
 
-    m_currentAnimation->stop();
+    protect(m_currentAnimation)->stop();
 }
 
 void ScrollingEffectsController::stopAnimatedScroll()
 {
     LOG_WITH_STREAM(ScrollAnimations, stream << "ScrollingEffectsController " << this << " stopAnimatedScroll");
 
-    if (m_currentAnimation)
-        m_currentAnimation->stop();
+    if (CheckedPtr animation = m_currentAnimation.get())
+        animation->stop();
+}
+
+bool ScrollingEffectsController::isSpringAnimationRunning() const
+{
+    CheckedPtr animation = dynamicDowncast<ScrollAnimationSmooth>(m_currentAnimation);
+    return animation && animation->isActive() && animation->curve() == ScrollAnimationCurve::Spring;
+}
+
+void ScrollingEffectsController::stopSpringAnimation()
+{
+    if (!isSpringAnimationRunning())
+        return;
+
+    stopAnimatedScroll();
+
+    // Stopping partway can leave a scroll snap container between snap positions, so snap to the nearest one, as at the end of a scroll gesture.
+    if (usesScrollSnap() && m_scrollSnapState->transitionToSnapAnimationState(m_client.scrollExtents(), m_client.pageScaleFactor(), m_client.scrollOffset()))
+        startScrollSnapAnimation();
 }
 
 bool ScrollingEffectsController::startMomentumScrollWithInitialVelocity(const FloatPoint& initialOffset, const FloatSize& initialVelocity, const FloatSize& initialDelta, NOESCAPE const Function<FloatPoint(const FloatPoint&)>& destinationModifier)
 {
     if (m_currentAnimation) {
-        m_currentAnimation->stop();
+        // Replacing a running animation is a handoff, not the end of scrolling, so don't end scroll snapping.
+        SetForScope isReplacingAnimation(m_isReplacingMomentumAnimation, true);
+        protect(m_currentAnimation)->stop();
         if (!is<ScrollAnimationMomentum>(m_currentAnimation.get()))
             m_currentAnimation = nullptr;
     }
@@ -194,8 +231,13 @@ bool ScrollingEffectsController::startMomentumScrollWithInitialVelocity(const Fl
     if (!m_currentAnimation)
         m_currentAnimation = makeUnique<ScrollAnimationMomentum>(*this);
 
-    bool started = downcast<ScrollAnimationMomentum>(*m_currentAnimation).startAnimatedScrollWithInitialVelocity(initialOffset, initialVelocity, initialDelta, destinationModifier);
+    bool started = protect(downcast<ScrollAnimationMomentum>(*m_currentAnimation))->startAnimatedScrollWithInitialVelocity(initialOffset, initialVelocity, initialDelta, destinationModifier);
     LOG_WITH_STREAM(ScrollAnimations, stream << "ScrollingEffectsController::startMomentumScrollWithInitialVelocity() - animation " << *m_currentAnimation << " initialVelocity " << initialVelocity << " initialDelta " << initialDelta << " started " << started);
+
+    if (!started && usesScrollSnap() && m_isAnimatingScrollSnap) {
+        m_scrollSnapState->transitionToDestinationReachedState();
+        stopScrollSnapAnimation();
+    }
     return started;
 }
 
@@ -228,13 +270,13 @@ void ScrollingEffectsController::setIsAnimatingKeyboardScrolling(bool isAnimatin
 
 void ScrollingEffectsController::stopKeyboardScrolling()
 {
-    m_client.keyboardScrollingAnimator()->handleKeyUpEvent();
+    protect(m_client.keyboardScrollingAnimator())->handleKeyUpEvent();
 }
 
 void ScrollingEffectsController::contentsSizeChanged()
 {
-    if (m_currentAnimation)
-        m_currentAnimation->updateScrollExtents();
+    if (CheckedPtr animation = m_currentAnimation.get())
+        animation->updateScrollExtents();
 }
 
 bool ScrollingEffectsController::usesScrollSnap() const
@@ -302,6 +344,10 @@ bool ScrollingEffectsController::processWheelEventForKineticScrolling(const Plat
         kineticAnimation->stop();
     }
 
+    // Like fingers touching a trackpad, MayBegin only stops kinetic scrolling. It isn't a scroll, so it must not lower the velocity of the next one.
+    if (event.phase() == PlatformWheelEventPhase::MayBegin)
+        return false;
+
     if (!event.hasPreciseScrollingDeltas()) {
         m_scrollHistory.clear();
         m_previousKineticAnimationInfo.initialVelocity = FloatSize();
@@ -314,7 +360,7 @@ bool ScrollingEffectsController::processWheelEventForKineticScrolling(const Plat
         return false;
 
     if (m_currentAnimation && !is<ScrollAnimationKinetic>(m_currentAnimation.get())) {
-        m_currentAnimation->stop();
+        protect(m_currentAnimation)->stop();
         m_currentAnimation = nullptr;
         m_previousKineticAnimationInfo.initialVelocity = FloatSize();
     }
@@ -372,6 +418,10 @@ void ScrollingEffectsController::adjustDeltaForSnappingIfNeeded(float& deltaX, f
 void ScrollingEffectsController::updateGestureInProgressState(const PlatformWheelEvent& wheelEvent)
 {
 #if ENABLE(KINETIC_SCROLLING)
+    // A touch that may begin a scroll isn't one yet, and nothing ends it if it turns out to be a tap.
+    if (wheelEvent.phase() == PlatformWheelEventPhase::MayBegin)
+        return;
+
     m_inScrollGesture = wheelEvent.hasPreciseScrollingDeltas() && !wheelEvent.isEndOfNonMomentumScroll() && !wheelEvent.isTransitioningToMomentumScroll();
 #else
     UNUSED_PARAM(wheelEvent);
@@ -383,6 +433,10 @@ bool ScrollingEffectsController::handleWheelEvent(const PlatformWheelEvent& whee
 #if ENABLE(KINETIC_SCROLLING)
     if (processWheelEventForKineticScrolling(wheelEvent))
         return true;
+
+    // MayBegin doesn't scroll. Not being in a scroll gesture, it would otherwise snap to the closest snap point.
+    if (wheelEvent.phase() == PlatformWheelEventPhase::MayBegin)
+        return false;
 #endif
 
     auto scrollOffset = m_client.scrollOffset();
@@ -460,10 +514,11 @@ bool ScrollingEffectsController::isScrollSnapInProgress() const
     if (!usesScrollSnap())
         return false;
 
-    if (m_inScrollGesture || (m_currentAnimation && m_currentAnimation->isActive()))
+    if (m_inScrollGesture)
         return true;
 
-    return false;
+    CheckedPtr animation = m_currentAnimation.get();
+    return animation && animation->isActive();
 }
 #endif
 
@@ -550,7 +605,7 @@ void ScrollingEffectsController::scrollAnimationDidEnd(ScrollAnimation& animatio
 {
     LOG_WITH_STREAM(ScrollAnimations, stream << "ScrollingEffectsController " << this << " scrollAnimationDidEnd " << animation);
 
-    if (usesScrollSnap() && m_isAnimatingScrollSnap) {
+    if (usesScrollSnap() && m_isAnimatingScrollSnap && !m_isReplacingMomentumAnimation) {
         m_scrollSnapState->transitionToDestinationReachedState();
         stopScrollSnapAnimation();
     }

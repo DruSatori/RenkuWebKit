@@ -64,7 +64,7 @@ public:
 
     constexpr MediaPlatformType platformType() const final { return MediaPlatformType::GStreamer; }
 
-    AddStatus addSourceBuffer(const ContentType&, const MediaSourceConfiguration&, RefPtr<SourceBufferPrivate>&) override;
+    AddStatus addSourceBuffer(const MIMEType&, const MediaSourceConfiguration&, RefPtr<SourceBufferPrivate>&) override;
 
     void durationChanged(const MediaTime&) override;
     void markEndOfStream(EndOfStreamStatus) override;
@@ -140,7 +140,7 @@ private:
     //    - how {Audio,Video,Text}TrackList stores its tracks
     //    - prevents a potential out-of-bounds crash in TextTrackList
     //    Just like for IDs, we store known indices here to enforce uniqueness by player.
-    HashMap<TrackID, RegisteredTrack, WTF::IntHash<TrackID>, WTF::UnsignedWithZeroKeyHashTraits<TrackID>> m_trackRegistry;
+    HashMap<TrackID, RegisteredTrack> m_trackRegistry;
 };
 
 } // namespace WebCore

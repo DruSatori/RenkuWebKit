@@ -32,6 +32,7 @@ WI.DOMStorageObject = class DOMStorageObject extends WI.Object
         this._id = id;
         this._host = host;
         this._isLocalStorage = isLocalStorage;
+
         this._entries = new Map;
     }
 
@@ -40,6 +41,21 @@ WI.DOMStorageObject = class DOMStorageObject extends WI.Object
     get id() { return this._id; }
     get host() { return this._host; }
     get entries() { return this._entries; }
+
+    get target()
+    {
+        // Every frame has its own frame target, and all frames of an origin share its storage, so use any live one.
+        for (let frame of WI.networkManager.frames) {
+            if (frame.securityOrigin !== this._id.securityOrigin)
+                continue;
+
+            let target = frame.pageExecutionContext?.target;
+            if (target instanceof WI.FrameTarget && !target.isDestroyed && !target.isProvisional && target.hasDomain("DOMStorage"))
+                return target;
+        }
+
+        return WI.assumingMainTarget();
+    }
 
     saveIdentityToCookie(cookie)
     {
@@ -59,17 +75,13 @@ WI.DOMStorageObject = class DOMStorageObject extends WI.Object
             if (error)
                 return;
 
-            for (let [key, value] of entries) {
-                if (!key || !value)
-                    continue;
-
+            for (let [key, value] of entries)
                 this._entries.set(key, value);
-            }
 
             callback(error, entries);
         }
 
-        let target = WI.assumingMainTarget();
+        let target = this.target;
         target.DOMStorageAgent.getDOMStorageItems(this._id, innerCallback.bind(this));
     }
 
@@ -77,19 +89,19 @@ WI.DOMStorageObject = class DOMStorageObject extends WI.Object
     {
         console.assert(this._entries.has(key));
 
-        let target = WI.assumingMainTarget();
+        let target = this.target;
         return target.DOMStorageAgent.removeDOMStorageItem(this._id, key);
     }
 
     setItem(key, value)
     {
-        let target = WI.assumingMainTarget();
+        let target = this.target;
         return target.DOMStorageAgent.setDOMStorageItem(this._id, key, value);
     }
 
     clear()
     {
-        let target = WI.assumingMainTarget();
+        let target = this.target;
 
         // COMPATIBILITY (iOS 13.4): DOMStorage.clearDOMStorageItems did not exist yet.
         if (!target.hasCommand("DOMStorage.clearDOMStorageItems")) {

@@ -47,6 +47,7 @@
 #include <WebCore/TextIterator.h>
 #include <WebCore/VisibleUnits.h>
 #include <WebCore/WritingToolsTypes.h>
+#include <wtf/Borrow.h>
 #include <wtf/TZoneMallocInlines.h>
 
 namespace WebKit {
@@ -128,7 +129,7 @@ std::optional<WebCore::SimpleRange> TextAnimationController::contextRangeForText
     if (m_initialAnimationID == animationUUID)
         return unreplacedRangeForActiveWritingToolsSession();
 
-    for (auto animationRange : m_textAnimationRanges) {
+    for (auto animationRange : borrow(m_textAnimationRanges)) {
         if (animationRange.animationUUID == animationUUID) {
             if (auto fullSessionRange = contextRangeForActiveWritingToolsSession())
                 return WebCore::resolveCharacterRange(*fullSessionRange, animationRange.range, defaultTextAnimationControllerTextIteratorBehaviors);
@@ -177,7 +178,7 @@ void TextAnimationController::removeInitialTextAnimationForActiveWritingToolsSes
         protect(m_webPage.get())->removeTextAnimationForAnimationID(*initialAnimationID);
 }
 
-static WebCore::CharacterRange NODELETE remainingCharacterRange(WebCore::CharacterRange totalRange, WebCore::CharacterRange previousRange)
+NODELETE static WebCore::CharacterRange remainingCharacterRange(WebCore::CharacterRange totalRange, WebCore::CharacterRange previousRange)
 {
     if (totalRange.length < previousRange.length)
         return totalRange;
@@ -244,18 +245,21 @@ void TextAnimationController::addSourceTextAnimationForActiveWritingToolsSession
     }
 
     // On iOS this will search for the completion handler to pass the text indicator to so that the animation can continue.
-    protect(m_webPage.get())->addTextAnimationForAnimationID(sourceAnimationUUID, { WebCore::TextAnimationType::Source, runMode, WTF::UUID(WTF::UUID::emptyValue), sourceAnimationUUID, destinationAnimationUUID }, textIndicator, WTF::move(completionHandler));
+    protect(m_webPage.get())->addTextAnimationForAnimationID(sourceAnimationUUID, { WebCore::TextAnimationType::Source, runMode, { }, sourceAnimationUUID, destinationAnimationUUID }, textIndicator, WTF::move(completionHandler));
     m_activeAnimation = sourceAnimationUUID;
     m_textAnimationRanges.append({ sourceAnimationUUID, replaceCharacterRange });
 }
 
-void TextAnimationController::addDestinationTextAnimationForActiveWritingToolsSession(const WTF::UUID& sourceAnimationUUID, const WTF::UUID& destinationAnimationUUID, const std::optional<WebCore::CharacterRange>& characterRangeAfterReplace, const String& string)
+void TextAnimationController::addDestinationTextAnimationForActiveWritingToolsSession(Markable<WTF::UUID> sourceAnimationUUIDValue, Markable<WTF::UUID> destinationAnimationUUIDValue, const std::optional<WebCore::CharacterRange>& characterRangeAfterReplace, const String& string)
 {
     RefPtr webPage = m_webPage.get();
-    if (!characterRangeAfterReplace) {
+    if (!characterRangeAfterReplace || !sourceAnimationUUIDValue || !destinationAnimationUUIDValue) {
         webPage->didEndPartialIntelligenceTextAnimation();
         return;
     }
+
+    auto sourceAnimationUUID = *sourceAnimationUUIDValue;
+    auto destinationAnimationUUID = *destinationAnimationUUIDValue;
 
     auto sessionRange = contextRangeForActiveWritingToolsSession();
     if (!sessionRange) {
@@ -281,13 +285,14 @@ void TextAnimationController::addDestinationTextAnimationForActiveWritingToolsSe
     auto endPosition = makeContainerOffsetPosition(sessionRange->start);
     auto endBoundaryPoint = makeBoundaryPoint(endOfEditableContent(endPosition));
 
-    WTF::UUID unanimatedRangeUUID { WTF::UUID::emptyValue };
+    Markable<WTF::UUID> unanimatedRangeUUID;
     if (endBoundaryPoint) {
         auto unanimatedRange = makeSimpleRangeHelper(replacedRangeAfterReplace.end, *endBoundaryPoint);
 
         if (unanimatedRange) {
-            unanimatedRangeUUID = WTF::UUID::createVersion4();
-            m_unanimatedRangeData = { unanimatedRangeUUID, *unanimatedRange };
+            auto animationUUID = WTF::UUID::createVersion4();
+            unanimatedRangeUUID = animationUUID;
+            m_unanimatedRangeData = { animationUUID, *unanimatedRange };
         }
     }
 

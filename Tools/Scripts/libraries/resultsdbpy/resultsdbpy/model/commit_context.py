@@ -75,9 +75,14 @@ class CommitContext(object):
         repository_id = columns.Text(partition_key=True, required=True)
         branch = columns.Text(primary_key=True, required=True)
 
+    class RecentBranches(Model):
+        __table_name__ = 'commit_recent_branches'
+        repository_id = columns.Text(partition_key=True, required=True)
+        branch = columns.Text(primary_key=True, required=True)
+
     DEFAULT_BRANCH_KEY = 'default'
 
-    def __init__(self, redis, cassandra, cache_timeout=60 * 60 * 24 * 2):
+    def __init__(self, redis, cassandra, cache_timeout=60 * 60 * 24 * 2, branch_ttl=60 * 60 * 24 * 14):
         assert redis
         assert cassandra
 
@@ -85,10 +90,11 @@ class CommitContext(object):
         self.cassandra = cassandra
         self.repositories = {}
         self.cache_timeout = cache_timeout
+        self.branch_ttl = branch_ttl
         self.name = 'commit-identifiers'
 
         with self:
-            for table in [self.CommitByRef, self.CommitByUuidAscending, self.CommitByUuidDescending, self.Branches]:
+            for table in [self.CommitByRef, self.CommitByUuidAscending, self.CommitByUuidDescending, self.Branches, self.RecentBranches]:
                 self.cassandra.create_table(table)
 
     def __enter__(self):
@@ -135,14 +141,20 @@ class CommitContext(object):
         result = self.redis.get('commit_mapping:' + key)
         if result:
             try:
-                result = [Commit.from_json(element) for element in json.loads(result)]
+                return [Commit.from_json(element) for element in json.loads(result)]
             except ValueError:
-                result = None
-        if result is None:
-            result = function()
+                pass
+        result = function()
         if result:
             self.redis.set('commit_mapping:' + key, json.dumps(result, cls=Commit.Encoder), ex=self.cache_timeout)
         return result
+
+    @staticmethod
+    def _ref_cache_key(repository_id, ref):
+        return f'repository_id={repository_id}:ref={str(ref).lower()}'
+
+    def _forget_cached_ref(self, repository_id, ref):
+        self.redis.delete('commit_mapping:' + self._ref_cache_key(repository_id, ref))
 
     def register_repository(self, repository):
         if not isinstance(repository, Repository):
@@ -165,10 +177,7 @@ class CommitContext(object):
                     repository_id=repository_id, ref__gte=ref.lower(), ref__lte=(ref.lower() + 'g'),
                 )]
 
-        return self.run_function_through_redis_cache(
-            f'repository_id={repository_id}:ref={str(ref).lower()}',
-            callback,
-        )
+        return self.run_function_through_redis_cache(self._ref_cache_key(repository_id, ref), callback)
 
     def find_commits_by_uuid(self, repository_id, branch, uuid, limit=100):
         if branch is None:
@@ -299,9 +308,9 @@ class CommitContext(object):
                     repository_id=repository_id, branch__gte=branch, branch__lte=(branch + '~'),
                 )]
 
-            return [model.branch for model in self.cassandra.select_from_table(
-                self.Branches.__table_name__, limit=limit, repository_id=repository_id,
-            )]
+            return [self.repositories[repository_id].default_branch] + [model.branch for model in self.cassandra.select_from_table(
+                self.RecentBranches.__table_name__, limit=limit, repository_id=repository_id,
+            ) if model.branch != self.repositories[repository_id].default_branch]
 
     def register(self, configuration, commits, suite, test_results, timestamp=None):
         try:
@@ -332,6 +341,26 @@ class CommitContext(object):
             if commit.branch in ScmBase.DEFAULT_BRANCHES:
                 commit.branch = self.repositories[commit.repository_id].default_branch
 
+            refs = [ref_gen(commit) for key, ref_gen in (
+                ('revision', lambda commit: 'r{}'.format(commit.revision)),
+                ('hash', lambda commit: commit.hash),
+                ('identifier', str),
+            ) if getattr(commit, key)]
+
+            # Never overwrite an existing commit with an empty commit/author
+            if not all((commit.branch, commit.author, commit.message)):
+                for ref in refs:
+                    for row in self.cassandra.select_from_table(
+                        self.CommitByRef.__table_name__, limit=1,
+                        repository_id=commit.repository_id, ref=ref,
+                    ):
+                        existing = row.to_commit()
+                        commit.branch = commit.branch or existing.branch
+                        commit.author = commit.author or existing.author
+                        commit.message = commit.message or existing.message
+                    if commit.author and commit.message:
+                        break
+
             for table in [self.CommitByUuidAscending, self.CommitByUuidDescending]:
                 self.cassandra.insert_row(
                     table.__table_name__,
@@ -345,17 +374,10 @@ class CommitContext(object):
                     message=commit.message,
                 )
 
-            for key, ref_gen in (
-                ('revision', lambda commit: 'r{}'.format(commit.revision)),
-                ('hash', lambda commit: commit.hash),
-                ('identifier', str),
-            ):
-                if not getattr(commit, key):
-                    continue
-
+            for ref in refs:
                 self.cassandra.insert_row(
                     self.CommitByRef.__table_name__,
-                    ref=ref_gen(commit),
+                    ref=ref,
                     repository_id=commit.repository_id,
                     branch=commit.branch,
                     revision=commit.revision,
@@ -370,20 +392,32 @@ class CommitContext(object):
                 self.Branches.__table_name__,
                 repository_id=commit.repository_id, branch=commit.branch,
             )
+            self.cassandra.insert_row(
+                self.RecentBranches.__table_name__,
+                repository_id=commit.repository_id, branch=commit.branch,
+                ttl=self.branch_ttl,
+            )
             return commit
 
     def register_partial_commit(self, repository_id, ref=None, revision=None, hash=None, identifier=None, fast=True):
         if repository_id not in self.repositories:
             raise RuntimeError('{} is not a recognized repository')
 
+        reference = ref or revision or hash or identifier
         with self:
-            commits = self.find_commits_by_ref(repository_id=repository_id, ref=ref or revision or hash or identifier)
+            commits = self.find_commits_by_ref(repository_id=repository_id, ref=reference)
+            if commits and not fast and not commits[0].identifier:
+                # The cached lookup may predate the identifier, so check the database before asking the repository.
+                self._forget_cached_ref(repository_id, reference)
+                commits = self.find_commits_by_ref(repository_id=repository_id, ref=reference)
             if len(commits) > 1:
-                raise ScmBase.Exception(f'Multiple commits with the id {ref or revision or hash or identifier} exist in {repository_id}')
+                raise ScmBase.Exception(f'Multiple commits with the id {reference} exist in {repository_id}')
             if commits and (fast or commits[0].identifier):
                 return commits[0]
             commit = self.repositories[repository_id].commit(ref=ref, revision=revision, hash=hash, identifier=identifier, fast=fast)
-            return self.register_commit(commit)
+            commit = self.register_commit(commit)
+            self._forget_cached_ref(repository_id, reference)
+            return commit
 
     def url(self, commit):
         repo = self.repositories.get(commit.repository_id)

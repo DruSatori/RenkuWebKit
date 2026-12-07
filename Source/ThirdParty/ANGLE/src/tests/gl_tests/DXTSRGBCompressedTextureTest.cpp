@@ -7,7 +7,8 @@
 //   Tests for sRGB DXT textures (GL_EXT_texture_compression_s3tc_srgb)
 //
 
-#include "common/unsafe_buffers.h"
+#include <array>
+
 #include "test_utils/ANGLETest.h"
 #include "test_utils/gl_raii.h"
 
@@ -65,22 +66,22 @@ class DXTSRGBCompressedTextureTest : public ANGLETest<>
 
     void runTestChecks(const TestCase &test)
     {
-        GLColor actual[kWindowSize * kWindowSize] = {0};
+        std::array<GLColor, kWindowSize * kWindowSize> actual = {0};
         drawQuad(mTextureProgram, "position", 0.5f);
         ASSERT_GL_NO_ERROR();
-        glReadPixels(0, 0, kWindowSize, kWindowSize, GL_RGBA, GL_UNSIGNED_BYTE,
-                     reinterpret_cast<void *>(actual));
+        glReadPixels(0, 0, kWindowSize, kWindowSize, GL_RGBA, GL_UNSIGNED_BYTE, actual.data());
         ASSERT_GL_NO_ERROR();
         for (GLsizei y = 0; y < test.height; ++y)
         {
             for (GLsizei x = 0; x < test.width; ++x)
             {
-                GLColor exp = ANGLE_UNSAFE_TODO(
-                    reinterpret_cast<const GLColor *>(test.expected)[y * test.width + x]);
+                const size_t offset = (y * test.width + x) * 4;
+                GLColor exp(test.expected[offset], test.expected[offset + 1],
+                            test.expected[offset + 2], test.expected[offset + 3]);
                 size_t x_actual = (x * kWindowSize + kWindowSize / 2) / test.width;
                 size_t y_actual =
                     ((test.height - y - 1) * kWindowSize + kWindowSize / 2) / test.height;
-                GLColor act = ANGLE_UNSAFE_TODO(actual[y_actual * kWindowSize + x_actual]);
+                GLColor act = actual[y_actual * kWindowSize + x_actual];
                 EXPECT_COLOR_NEAR(exp, act, 2.0);
             }
         }
@@ -104,7 +105,7 @@ class DXTSRGBCompressedTextureTest : public ANGLETest<>
         ASSERT_GL_NO_ERROR();
 
         glCompressedTexImage2D(GL_TEXTURE_2D, 0, format, test.width, test.height, 0, test.dataSize,
-                               test.data);
+                               test.data.data());
         ASSERT_GL_NO_ERROR() << "glCompressedTexImage2D(format=" << format << ")";
         runTestChecks(test);
 
@@ -112,7 +113,7 @@ class DXTSRGBCompressedTextureTest : public ANGLETest<>
                                nullptr);
         ASSERT_GL_NO_ERROR() << "glCompressedTexImage2D(format=" << format << ", data=null)";
         glCompressedTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, test.width, test.height, format,
-                                  test.dataSize, test.data);
+                                  test.dataSize, test.data.data());
         ASSERT_GL_NO_ERROR() << "glCompressedTexSubImage2D(format=" << format << ")";
         runTestChecks(test);
 

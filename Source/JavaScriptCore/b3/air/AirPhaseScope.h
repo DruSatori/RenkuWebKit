@@ -31,7 +31,7 @@
 #include <wtf/Noncopyable.h>
 #include <wtf/text/CString.h>
 
-namespace JSC { namespace B3 { namespace Air {
+namespace JSC::B3::Air {
 
 class Code;
 
@@ -45,9 +45,9 @@ private:
     Code& m_code;
     ASCIILiteral m_name;
     CompilerTimingScope m_timingScope;
-    CString m_dumpBefore;
+    UTF8CString m_dumpBefore;
 };
 
-} } } // namespace JSC::B3::Air
+} // namespace JSC::B3::Air
 
 #endif // ENABLE(B3_JIT)

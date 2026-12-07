@@ -28,14 +28,13 @@
 #include "CSSAppleInvertLightnessFunction.h"
 #include "ColorMatrix.h"
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 // FIXME: This hueRotate code exists to allow AppleInvertLightness to perform hue rotation
 // on color values outside of the non-extended SRGB value range (0-1) to maintain the behavior of colors
 // prior to clamping being enforced. It should likely just use the existing hueRotateColorMatrix(amount)
 // in ColorMatrix.h
-static ColorComponents<float, 4> hueRotate(const ColorComponents<float, 4>& color, float amount)
+ColorComponents<float, 4> AppleInvertLightness::hueRotate(const ColorComponents<float, 4>& color, float amount)
 {
     auto [r, g, b, alpha] = color;
 
@@ -130,5 +129,4 @@ bool AppleInvertLightness::inverseTransformColor(SRGBA<float>& color) const
     return true;
 }
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

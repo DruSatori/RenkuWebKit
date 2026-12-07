@@ -29,6 +29,7 @@
 #include "GPUComputePipeline.h"
 #include "GPURenderPipeline.h"
 #include "InspectorCanvas.h"
+#include "InspectorObjectIdentifier.h"
 #include "JSExecState.h"
 #include "ScriptExecutionContext.h"
 #include "WebGLProgram.h"
@@ -36,7 +37,6 @@
 #include "WebGLSampler.h"
 #include "WebGLShader.h"
 #include <JavaScriptCore/ConsoleMessage.h>
-#include <JavaScriptCore/IdentifiersFactory.h>
 #include <JavaScriptCore/ScriptCallStack.h>
 #include <JavaScriptCore/ScriptCallStackFactory.h>
 #include <wtf/CallbackAggregator.h>
@@ -54,7 +54,7 @@ Ref<InspectorShaderProgram> InspectorShaderProgram::create(WebGLProgram& program
 }
 
 InspectorShaderProgram::InspectorShaderProgram(WebGLProgram& program, InspectorCanvas& inspectorCanvas)
-    : m_identifier(makeString("program:"_s, IdentifiersFactory::createIdentifier()))
+    : m_identifier(makeString("program:"_s, generateInspectorObjectIdentifierString()))
     , m_canvas(inspectorCanvas)
     , m_program(program)
 {
@@ -74,7 +74,7 @@ Ref<InspectorShaderProgram> InspectorShaderProgram::create(GPURenderPipeline& pi
 }
 
 InspectorShaderProgram::InspectorShaderProgram(GPUComputePipeline& pipeline, InspectorCanvas& inspectorCanvas)
-    : m_identifier(makeString("pipeline:"_s, IdentifiersFactory::createIdentifier()))
+    : m_identifier(makeString("pipeline:"_s, generateInspectorObjectIdentifierString()))
     , m_canvas(inspectorCanvas)
     , m_program(pipeline)
 {
@@ -82,7 +82,7 @@ InspectorShaderProgram::InspectorShaderProgram(GPUComputePipeline& pipeline, Ins
 }
 
 InspectorShaderProgram::InspectorShaderProgram(GPURenderPipeline& pipeline, InspectorCanvas& inspectorCanvas)
-    : m_identifier(makeString("pipeline:"_s, IdentifiersFactory::createIdentifier()))
+    : m_identifier(makeString("pipeline:"_s, generateInspectorObjectIdentifierString()))
     , m_canvas(inspectorCanvas)
     , m_program(pipeline)
 {
@@ -113,7 +113,7 @@ GPURenderPipeline* InspectorShaderProgram::renderPipeline() const
 
 #if ENABLE(WEBGL)
 
-static RefPtr<WebGLShader> shaderForType(WebGLProgram& program, Inspector::Protocol::Canvas::ShaderType shaderType)
+NODELETE static RefPtr<WebGLShader> shaderForType(WebGLProgram& program, Inspector::Protocol::Canvas::ShaderType shaderType)
 {
     switch (shaderType) {
     case Inspector::Protocol::Canvas::ShaderType::Fragment:
@@ -176,7 +176,8 @@ void InspectorShaderProgram::updateShader(Inspector::Protocol::Canvas::ShaderTyp
                 return;
             }
 
-            RefPtr context = dynamicDowncast<WebGLRenderingContextBase>(m_canvas->canvasContext());
+            Ref canvas = m_canvas.get();
+            RefPtr context = dynamicDowncast<WebGLRenderingContextBase>(canvas->canvasContext());
             if (!context) {
                 completionHandler(false);
                 return;
@@ -194,7 +195,7 @@ void InspectorShaderProgram::updateShader(Inspector::Protocol::Canvas::ShaderTyp
                 context->linkProgramWithoutInvalidatingAttribLocations(program.get());
             else {
                 auto errors = context->getShaderInfoLog(*shader);
-                RefPtr scriptContext = m_canvas->scriptExecutionContext();
+                RefPtr scriptContext = canvas->scriptExecutionContext();
                 for (auto error : StringView(errors).split('\n')) {
                     auto message = makeString("WebGL: "_s, error);
                     scriptContext->addConsoleMessage(makeUnique<ConsoleMessage>(MessageSource::Rendering, MessageType::Log, MessageLevel::Error, message));

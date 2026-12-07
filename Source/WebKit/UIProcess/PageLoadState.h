@@ -39,6 +39,7 @@ enum class ResourceResponseSource : uint8_t;
 namespace WebKit {
 
 class WebPageProxy;
+enum class ShouldClearProvisionalURL : bool;
 enum class Source;
 
 class PageLoadStateObserverBase : public AbstractRefCountedAndCanMakeWeakPtr<PageLoadStateObserverBase> {
@@ -130,7 +131,7 @@ public:
         URL url;
     };
 
-    void NODELETE ref() const;
+    NODELETE void ref() const;
     void deref() const;
 
     void addObserver(Observer&);
@@ -147,22 +148,25 @@ public:
     bool isFinished() const { return m_committedState.state == State::Finished; }
 
     bool hasUncommittedLoad() const { return isLoading(m_uncommittedState); }
+    bool hasUncommittedProvisionalLoad() const { return m_uncommittedState.state == State::Provisional; }
+    const PendingAPIRequest& uncommittedPendingAPIRequest() const LIFETIME_BOUND { return m_uncommittedState.pendingAPIRequest; }
 
     const URL& provisionalURL() const LIFETIME_BOUND { return m_committedState.provisionalURL; }
     const URL& url() const LIFETIME_BOUND { return m_committedState.url; }
     const WebCore::SecurityOriginData& origin() const LIFETIME_BOUND { return m_committedState.origin; }
     const URL& unreachableURL() const LIFETIME_BOUND { return m_committedState.unreachableURL; }
+    const URL& baseURL() const LIFETIME_BOUND { return m_committedState.baseURL; }
 
-    const URL& activeURL() const { return activeURL(m_committedState); }
+    const URL& activeURL() const LIFETIME_BOUND { return activeURL(m_committedState); }
 
     bool hasOnlySecureContent() const;
-    bool NODELETE hasNegotiatedLegacyTLS() const;
-    void NODELETE negotiatedLegacyTLS(const Transaction::Token&);
+    NODELETE bool hasNegotiatedLegacyTLS() const;
+    NODELETE void negotiatedLegacyTLS(const Transaction::Token&);
     bool wasPrivateRelayed() const { return m_committedState.wasPrivateRelayed; }
     String proxyName() { return m_committedState.proxyName; }
     WebCore::ResourceResponseSource source() { return m_committedState.source; }
 
-    double NODELETE estimatedProgress() const;
+    NODELETE double estimatedProgress() const;
     bool networkRequestsInProgress() const { return m_committedState.networkRequestsInProgress; }
 
     const WebCore::CertificateInfo& certificateInfo() const LIFETIME_BOUND { return m_committedState.certificateInfo; }
@@ -177,7 +181,7 @@ public:
     void clearPendingAPIRequest(const Transaction::Token&);
 
     void didStartProvisionalLoad(const Transaction::Token&, const URL&, const URL& unreachableURL);
-    void didExplicitOpen(const Transaction::Token&, const URL&);
+    void didExplicitOpen(const Transaction::Token&, const URL&, ShouldClearProvisionalURL);
     void didReceiveServerRedirectForProvisionalLoad(const Transaction::Token&, const URL&);
     void didFailProvisionalLoad(const Transaction::Token&);
 
@@ -185,35 +189,36 @@ public:
 
     void receivedQualifiedServerTrust(const Transaction::Token&, WebCore::CertificateInfo&&, WebCore::CertificateInfo&&);
 
-    void NODELETE didFinishLoad(const Transaction::Token&);
-    void NODELETE didFailLoad(const Transaction::Token&);
+    NODELETE void didFinishLoad(const Transaction::Token&);
+    NODELETE void didFailLoad(const Transaction::Token&);
 
     void didSameDocumentNavigation(const Transaction::Token&, const URL&);
 
     void setUnreachableURL(const Transaction::Token&, const URL&);
+    void setBaseURL(const Transaction::Token&, const URL&);
 
-    const String& NODELETE title() const LIFETIME_BOUND;
+    NODELETE const String& title() const LIFETIME_BOUND;
     void setTitle(const Transaction::Token&, String&&);
     void setTitleFromBrowsingWarning(const Transaction::Token&, const String&);
 
-    bool NODELETE canGoBack() const;
-    void NODELETE setCanGoBack(const Transaction::Token&, bool);
+    NODELETE bool canGoBack() const;
+    NODELETE void setCanGoBack(const Transaction::Token&, bool);
 
-    bool NODELETE canGoForward() const;
-    void NODELETE setCanGoForward(const Transaction::Token&, bool);
+    NODELETE bool canGoForward() const;
+    NODELETE void setCanGoForward(const Transaction::Token&, bool);
 
-    void NODELETE didStartProgress(const Transaction::Token&);
-    void NODELETE didChangeProgress(const Transaction::Token&, double);
-    void NODELETE didFinishProgress(const Transaction::Token&);
-    void NODELETE setNetworkRequestsInProgress(const Transaction::Token&, bool);
-    void NODELETE setHTTPFallbackInProgress(const Transaction::Token&, bool);
-    bool NODELETE httpFallbackInProgress();
+    NODELETE void didStartProgress(const Transaction::Token&);
+    NODELETE void didChangeProgress(const Transaction::Token&, double);
+    NODELETE void didFinishProgress(const Transaction::Token&);
+    NODELETE void setNetworkRequestsInProgress(const Transaction::Token&, bool);
+    NODELETE void setHTTPFallbackInProgress(const Transaction::Token&, bool);
+    NODELETE bool httpFallbackInProgress();
 
     void didSwapWebProcesses();
 
     bool committedHasInsecureContent() const { return m_committedState.hasInsecureContent; }
 
-    void NODELETE setHadSafeBrowsingWarning(const Transaction::Token&);
+    NODELETE void setHadSafeBrowsingWarning(const Transaction::Token&);
     bool committedHadSafeBrowsingWarning() const { return m_committedState.hadSafeBrowsingWarning; }
 
     // FIXME: We piggy-back off PageLoadState::Observer so that both WKWebView and WKObservablePageState
@@ -242,6 +247,7 @@ private:
         WebCore::SecurityOriginData origin;
 
         URL unreachableURL;
+        URL baseURL;
 
         String title;
         String titleFromBrowsingWarning;
@@ -263,10 +269,10 @@ private:
         WebCore::CertificateInfo qualifiedServerTrust;
     };
 
-    static bool NODELETE isLoading(const Data&);
-    static const URL& NODELETE activeURL(const Data&);
+    NODELETE static bool isLoading(const Data&);
+    NODELETE static const URL& activeURL(const Data&);
     static bool hasOnlySecureContent(const Data&);
-    static double NODELETE estimatedProgress(const Data&);
+    NODELETE static double estimatedProgress(const Data&);
 
     WebPageProxy& page() const { return m_webPageProxy.get(); }
 

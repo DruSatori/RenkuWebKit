@@ -85,27 +85,27 @@ public:
 
     void getStats(ScriptExecutionContext&, Ref<DeferredPromise>&&);
     void exportKeyingMaterial(ScriptExecutionContext&, BufferSource&& label, BufferSource&& context, uint32_t outputLength, Ref<DeferredPromise>&&);
-    DOMPromise& NODELETE ready();
-    WebTransportReliabilityMode NODELETE reliability();
-    WebTransportCongestionControl NODELETE congestionControl();
-    std::optional<uint16_t> NODELETE anticipatedConcurrentIncomingUnidirectionalStreams();
-    void NODELETE setAnticipatedConcurrentIncomingUnidirectionalStreams(std::optional<uint16_t>);
-    std::optional<uint16_t> NODELETE anticipatedConcurrentIncomingBidirectionalStreams();
-    void NODELETE setAnticipatedConcurrentIncomingBidirectionalStreams(std::optional<uint16_t>);
-    String& NODELETE protocol();
-    FetchHeaders* NODELETE responseHeaders();
-    DOMPromise& NODELETE closed();
-    DOMPromise& NODELETE draining();
+    NODELETE DOMPromise& ready();
+    NODELETE WebTransportReliabilityMode reliability();
+    NODELETE WebTransportCongestionControl congestionControl();
+    NODELETE std::optional<uint16_t> anticipatedConcurrentIncomingUnidirectionalStreams();
+    NODELETE void setAnticipatedConcurrentIncomingUnidirectionalStreams(std::optional<uint16_t>);
+    NODELETE std::optional<uint16_t> anticipatedConcurrentIncomingBidirectionalStreams();
+    NODELETE void setAnticipatedConcurrentIncomingBidirectionalStreams(std::optional<uint16_t>);
+    NODELETE String& protocol();
+    NODELETE FetchHeaders* responseHeaders();
+    NODELETE DOMPromise& closed();
+    NODELETE DOMPromise& draining();
     void close(WebTransportCloseInfo&&);
-    WebTransportDatagramDuplexStream& NODELETE datagrams();
+    NODELETE WebTransportDatagramDuplexStream& datagrams();
     void createBidirectionalStream(ScriptExecutionContext&, WebTransportSendStreamOptions&&, Ref<DeferredPromise>&&);
-    ReadableStream& NODELETE incomingBidirectionalStreams();
+    NODELETE ReadableStream& incomingBidirectionalStreams();
     void createUnidirectionalStream(ScriptExecutionContext&, WebTransportSendStreamOptions&&, Ref<DeferredPromise>&&);
-    ReadableStream& NODELETE incomingUnidirectionalStreams();
-    Ref<WebTransportSendGroup> createSendGroup();
-    static bool NODELETE supportsReliableOnly();
+    NODELETE ReadableStream& incomingUnidirectionalStreams();
+    NODELETE Ref<WebTransportSendGroup> createSendGroup();
+    NODELETE static bool supportsReliableOnly();
 
-    const Ref<WebTransportSession>& session() const { return m_session; };
+    const Ref<WebTransportSession>& session() const LIFETIME_BOUND { return m_session; };
     void datagramsWritableCreated(WebTransportDatagramsWritable&);
     void cleanupContext();
 
@@ -119,7 +119,7 @@ private:
     void cleanupWithSessionError();
 
     // ActiveDOMObject.
-    bool NODELETE virtualHasPendingActivity() const final;
+    NODELETE bool virtualHasPendingActivity() const final;
     void suspend(ReasonForSuspension) final;
 
     void receiveDatagram(std::span<const uint8_t>, bool, std::optional<Exception>&&) final;
@@ -153,7 +153,7 @@ private:
     std::optional<uint16_t> m_anticipatedConcurrentIncomingUnidirectionalStreams;
     std::optional<uint16_t> m_anticipatedConcurrentIncomingBidirectionalStreams;
     String m_protocol;
-    RefPtr<FetchHeaders> m_responseHeaders;
+    const RefPtr<FetchHeaders> m_responseHeaders;
     const PromiseAndWrapper m_closed;
     const PromiseAndWrapper m_draining;
     const Ref<WebTransportDatagramDuplexStream> m_datagrams;

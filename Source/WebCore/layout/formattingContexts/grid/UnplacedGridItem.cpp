@@ -27,24 +27,22 @@
 #include "UnplacedGridItem.h"
 
 #include "LayoutElementBox.h"
-#include "StyleComputedStyle+InitialInlines.h"
 
-namespace WebCore {
-namespace Layout {
+namespace WebCore::Layout {
 
 // Convert a 1-indexed explicit CSS grid line into a 0-indexed grid line.
 // https://www.w3.org/TR/css-grid-1/#line-placement
 //
-// Positive lines count forward from the start of the explicit grid: grid-column-start: 1 maps to 0.
-// Negative lines count backward from the *end* of the explicit grid: grid-column-start: -1 maps to
+// Positive lines count forward from the start of the explicit grid: line 1 maps to 0.
+// Negative lines count backward from the *end* of the explicit grid: line -1 maps to
 // the last line (explicitTrackCount). The mapping is a single linear formula that stays correct as
 // a negative line counts past the start edge into the leading implicit grid, producing a negative
-// index. For example, with 3 explicit columns (lines 0..3):
+// index. For example, with 3 explicit tracks (lines 0..3):
 //     -1 -> 3 (last line), -4 -> 0 (first line), -5 -> -1, -6 -> -2 (two lines before the start).
 // A negative index is not a valid matrix position on its own; GridFormattingContext computes the
 // most-negative line across all items and shifts every line forward by that magnitude (the number
-// of leading implicit tracks) so, e.g., -2 above maps to matrix column 0. See GridPosition::create().
-static int explicitLineToIndex(const Style::GridPosition& position, size_t explicitTrackCount)
+// of leading implicit tracks) so, e.g., -2 above maps to matrix index 0. See GridPosition::create().
+NODELETE static int explicitLineToIndex(const Style::GridPosition& position, size_t explicitTrackCount)
 {
     ASSERT(position.isExplicit());
     auto line = position.explicitPosition();
@@ -75,11 +73,7 @@ UnplacedGridItem::GridPosition UnplacedGridItem::GridPosition::create(const Styl
     int endLine = rawEndLine + static_cast<int>(leadingImplicitTracksCount);
 
     ASSERT(startLine >= 0 && endLine >= 0);
-    // The range is always forward. The span/auto branches derive endLine from startLine, and the
-    // explicit/explicit branch only reaches GFC for single-track placements: grid coverage requires
-    // the end line to be exactly one past the start (a distance of 1), so an inverted placement like
-    // grid-column: 3 / 1 stays on the legacy path and can never underflow span() here.
-    ASSERT(startLine <= endLine);
+    ASSERT(startLine < endLine);
     return DefinitePosition { static_cast<size_t>(startLine), static_cast<size_t>(endLine) };
 }
 
@@ -95,6 +89,16 @@ std::optional<std::pair<int, int>> UnplacedGridItem::resolveDefinitePosition(con
     if (start.isExplicit() && end.isExplicit()) {
         startLine = explicitLineToIndex(start, explicitTrackCount);
         endLine = explicitLineToIndex(end, explicitTrackCount);
+
+        // https://drafts.csswg.org/css-grid-1/#grid-placement-errors
+        // "If the placement for a grid item contains two lines, and the start line is further
+        // end-ward than the end line, swap the two lines."
+        if (startLine > endLine)
+            std::swap(startLine, endLine);
+        // "If the start line is equal to the end line, remove the end line." An item with only a
+        // start line occupies the one track after it.
+        else if (startLine == endLine)
+            endLine = startLine + 1;
     } else if (start.isExplicit() && end.isSpan()) {
         startLine = explicitLineToIndex(start, explicitTrackCount);
         endLine = startLine + end.spanPosition();
@@ -120,93 +124,45 @@ size_t UnplacedGridItem::GridPosition::span() const
     return std::get<AutoPosition>(m_position).span;
 }
 
-UnplacedGridItem::UnplacedGridItem(const ElementBox& layoutBox, Style::GridPosition columnStart, Style::GridPosition columnEnd,
-    Style::GridPosition rowStart, Style::GridPosition rowEnd, size_t explicitColumnCount, size_t explicitRowCount,
-    size_t leadingImplicitColumnsCount, size_t leadingImplicitRowsCount)
+UnplacedGridItem::UnplacedGridItem(const ElementBox& layoutBox, Style::GridPosition nonAutoFlowStart, Style::GridPosition nonAutoFlowEnd,
+    Style::GridPosition autoFlowStart, Style::GridPosition autoFlowEnd, size_t explicitNonAutoFlowTracksCount, size_t explicitAutoFlowTracksCount,
+    size_t leadingImplicitNonAutoFlowTracksCount, size_t leadingImplicitAutoFlowTracksCount)
     : m_layoutBox(layoutBox)
-    , m_columnPosition(GridPosition::create(columnStart, columnEnd, explicitColumnCount, leadingImplicitColumnsCount))
-    , m_rowPosition(GridPosition::create(rowStart, rowEnd, explicitRowCount, leadingImplicitRowsCount))
+    , m_nonAutoFlowPosition(GridPosition::create(nonAutoFlowStart, nonAutoFlowEnd, explicitNonAutoFlowTracksCount, leadingImplicitNonAutoFlowTracksCount))
+    , m_autoFlowPosition(GridPosition::create(autoFlowStart, autoFlowEnd, explicitAutoFlowTracksCount, leadingImplicitAutoFlowTracksCount))
 {
 }
 
-UnplacedGridItem::UnplacedGridItem(WTF::HashTableEmptyValueType)
-    : m_layoutBox(WTF::HashTableEmptyValue)
-    , m_columnPosition(GridPosition::create(Style::ComputedStyle::initialGridItemColumnStart(), Style::ComputedStyle::initialGridItemColumnEnd(), 0, 0))
-    , m_rowPosition(GridPosition::create(Style::ComputedStyle::initialGridItemRowStart(), Style::ComputedStyle::initialGridItemRowEnd(), 0, 0))
+bool UnplacedGridItem::hasDefiniteAutoFlowPosition() const
 {
+    return m_autoFlowPosition.isDefinite();
 }
 
-bool UnplacedGridItem::hasDefiniteRowPosition() const
+bool UnplacedGridItem::hasDefiniteNonAutoFlowPosition() const
 {
-    return m_rowPosition.isDefinite();
+    return m_nonAutoFlowPosition.isDefinite();
 }
 
-bool UnplacedGridItem::hasDefiniteColumnPosition() const
+size_t UnplacedGridItem::nonAutoFlowSpanSize() const
 {
-    return m_columnPosition.isDefinite();
+    return m_nonAutoFlowPosition.span();
 }
 
-bool UnplacedGridItem::hasAutoColumnPosition() const
+size_t UnplacedGridItem::autoFlowSpanSize() const
 {
-    return m_columnPosition.isAuto();
+    return m_autoFlowPosition.span();
 }
 
-bool UnplacedGridItem::hasAutoRowPosition() const
+WTF::Range<size_t> UnplacedGridItem::definiteAutoFlowRange() const
 {
-    return m_rowPosition.isAuto();
-}
-
-size_t UnplacedGridItem::columnSpanSize() const
-{
-    return m_columnPosition.span();
-}
-
-size_t UnplacedGridItem::rowSpanSize() const
-{
-    return m_rowPosition.span();
-}
-
-std::pair<size_t, size_t> UnplacedGridItem::definiteRowStartEnd() const
-{
-    auto& definitePosition = m_rowPosition.definitePosition();
+    auto& definitePosition = m_autoFlowPosition.definitePosition();
     return { definitePosition.startLine, definitePosition.endLine };
 }
 
-std::pair<size_t, size_t> UnplacedGridItem::definiteColumnStartEnd() const
+WTF::Range<size_t> UnplacedGridItem::definiteNonAutoFlowRange() const
 {
-    auto& definitePosition = m_columnPosition.definitePosition();
+    auto& definitePosition = m_nonAutoFlowPosition.definitePosition();
     return { definitePosition.startLine, definitePosition.endLine };
 }
 
-bool UnplacedGridItem::operator==(const UnplacedGridItem& other) const
-{
-    // Since the hash table empty value uses CheckedRef's empty value,
-    // we need to check if either |this| or |other| are the empty value
-    // so we do not compare the uninitialized ref.
-    bool isEmpty = isHashTableEmptyValue();
-    if (isEmpty)
-        return other.isHashTableEmptyValue();
-    if (other.isHashTableEmptyValue())
-        return isEmpty;
-
-    return m_layoutBox.ptr() == other.m_layoutBox.ptr() && m_columnPosition == other.m_columnPosition && m_rowPosition == other.m_rowPosition;
-}
-
-void add(Hasher& hasher, const WebCore::Layout::UnplacedGridItem& unplacedGridItem)
-{
-    addArgs(hasher, unplacedGridItem.m_layoutBox.ptr());
-
-    auto addPosition = [&](const auto& position) {
-        if (position.isDefinite()) {
-            auto& definitePosition = position.definitePosition();
-            addArgs(hasher, static_cast<size_t>(0), definitePosition.startLine, definitePosition.endLine);
-        } else
-            addArgs(hasher, static_cast<size_t>(1), position.span());
-    };
-    addPosition(unplacedGridItem.m_columnPosition);
-    addPosition(unplacedGridItem.m_rowPosition);
-}
-
-} // namespace Layout
-
-} // namespace WebCore
+} // namespace WebCore::Layout

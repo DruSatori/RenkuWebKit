@@ -288,7 +288,7 @@ public:
 
     void allowLimitedMatroska() { m_allowLimitedMatroska = true; }
 private:
-    TrackData* NODELETE trackDataForTrackNumber(uint64_t);
+    NODELETE TrackData* trackDataForTrackNumber(uint64_t);
     bool isSupportedVideoCodec(StringView);
     bool isSupportedAudioCodec(StringView);
     void flushPendingVideoSamples();
@@ -310,7 +310,7 @@ private:
     webm::Status OnBlockGroupEnd(const webm::ElementMetadata&, const webm::BlockGroup&);
     webm::Status OnFrame(const webm::FrameMetadata&, webm::Reader*, uint64_t* bytesRemaining) final;
 
-    const Logger* loggerPtr() const { return m_logger.get(); }
+    const Logger* loggerPtr() const LIFETIME_BOUND { return m_logger.get(); }
     const Logger& logger() const final { ASSERT(m_logger); return *m_logger.get(); }
     uint64_t logIdentifier() const final { return m_logIdentifier; }
     ASCIILiteral logClassName() const final { return "WebMParser"_s; }
@@ -347,16 +347,16 @@ class SourceBufferParserWebM
     , private LoggerHelper {
     WTF_MAKE_TZONE_ALLOCATED(SourceBufferParserWebM);
 public:
-    static MediaPlayerEnums::SupportsType isContentTypeSupported(const ContentType&, bool supportsLimitedMatroska = false);
+    static MediaPlayerEnums::SupportsType isMIMETypeSupported(const MIMEType&, bool supportsLimitedMatroska = false);
     static std::span<const ASCIILiteral> supportedMIMETypes();
     WEBCORE_EXPORT static RefPtr<SourceBufferParserWebM> create();
 
     ~SourceBufferParserWebM();
 
-    static bool NODELETE isAvailable();
+    NODELETE static bool isAvailable();
 
     Type type() const { return Type::WebM; }
-    WEBCORE_EXPORT Expected<void, PlatformMediaError> appendData(Ref<const SharedBuffer>&&, AppendFlags = AppendFlags::None) final;
+    WEBCORE_EXPORT std::expected<void, PlatformMediaError> appendData(Ref<const SharedBuffer>&&, AppendFlags = AppendFlags::None) final;
     void flushPendingMediaData() final;
     void resetParserState() final { m_parser.resetState(); }
     void invalidate() final;
@@ -386,7 +386,7 @@ private:
 
     void returnSamples(MediaSamplesBlock&&, CMFormatDescriptionRef);
 
-    const Logger* loggerPtr() const { return m_logger.get(); }
+    const Logger* loggerPtr() const LIFETIME_BOUND { return m_logger.get(); }
     const Logger& logger() const final { ASSERT(m_logger); return *m_logger.get(); }
     uint64_t logIdentifier() const final { return m_logIdentifier; }
     ASCIILiteral logClassName() const final { return "SourceBufferParserWebM"_s; }

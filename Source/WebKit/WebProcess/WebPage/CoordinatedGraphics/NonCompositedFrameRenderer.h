@@ -47,10 +47,7 @@ public:
 private:
     bool initialize();
 
-#if ENABLE(DAMAGE_TRACKING)
     void resetFrameDamage();
-#endif
-
     void addDirtyRect(const WebCore::IntRect&);
     void finishRenderingUpdate();
     void frameComplete();
@@ -69,9 +66,9 @@ private:
 #if PLATFORM(WPE) && ENABLE(WPE_PLATFORM) && (USE(GBM) || OS(ANDROID))
     void preferredBufferFormatsDidChange() override;
 #endif
-#if ENABLE(DAMAGE_TRACKING)
+#if ENABLE(DAMAGE_TESTING)
     void resetDamageHistoryForTesting() override;
-    void foreachRegionInDamageHistoryForTesting(Function<void(const WebCore::Region&)>&&) const override;
+    void foreachRegionInDamageHistoryForTesting(NOESCAPE const Function<void(const WebCore::Region&)>&) const override;
 #endif
 #if PLATFORM(GTK)
     void adjustTransientZoom(double, WebCore::FloatPoint, WebCore::FloatPoint) override;
@@ -81,13 +78,13 @@ private:
     void releaseMemory(WTF::Critical) override;
 
     const WeakRef<WebPage> m_webPage;
-    Ref<AcceleratedSurface> m_surface;
+    const Ref<AcceleratedSurface> m_surface;
     std::unique_ptr<WebCore::GLContext> m_context;
     bool m_pendingNotifyFrame { false };
     bool m_isWaitingForFrameComplete { false };
     bool m_shouldRenderFollowupFrame { false };
-#if ENABLE(DAMAGE_TRACKING)
     std::optional<WebCore::Damage> m_frameDamage;
+#if ENABLE(DAMAGE_TESTING)
     std::optional<Vector<WebCore::Region>> m_frameDamageHistoryForTesting;
 #endif
 };

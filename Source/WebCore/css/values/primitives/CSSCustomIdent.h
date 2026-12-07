@@ -29,18 +29,11 @@
 #include <WebCore/CSSValueTypes.h>
 #include <wtf/text/AtomString.h>
 
-namespace WebCore {
-namespace CSS {
+namespace WebCore::CSS {
 
 // https://drafts.csswg.org/css-values-4/#identifier-value
 struct CustomIdent {
     AtomString value;
-
-    std::optional<AtomString> tryResolved() const
-    {
-        // FIXME: When ident() function is added, only successfully resolve when there are no <integer> components.
-        return value;
-    }
 
     bool operator==(const CustomIdent&) const = default;
 };
@@ -57,7 +50,6 @@ WTF::TextStream& operator<<(WTF::TextStream&, const CustomIdent&);
 
 // MARK: - Hashing
 
-void NODELETE add(Hasher&, const CustomIdent&);
+NODELETE void add(Hasher&, const CustomIdent&);
 
-} // namespace CSS
-} // namespace WebCore
+} // namespace WebCore::CSS

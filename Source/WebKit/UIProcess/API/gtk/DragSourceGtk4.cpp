@@ -30,10 +30,11 @@
 
 #include "GtkUtilities.h"
 #include "WebKitWebViewBasePrivate.h"
-#include <WebCore/Image.h>
 #include <WebCore/NativeImage.h>
 #include <WebCore/PasteboardCustomData.h>
 #include <gtk/gtk.h>
+#include <wtf/glib/GLibExtras.h>
+#include <wtf/text/MakeString.h>
 
 namespace WebKit {
 using namespace WebCore;
@@ -49,16 +50,19 @@ DragSource::~DragSource()
         g_signal_handlers_disconnect_by_data(m_drag.get(), this);
 }
 
+static constexpr ASCIILiteral webViewDragKey = "wk-web-view-drag"_s;
+
+bool DragSource::isWebViewDrag(GdkDrag* drag)
+{
+    return drag && g_object_get_data(G_OBJECT(drag), webViewDragKey.characters());
+}
+
 static GRefPtr<GdkTexture> dragIconTexture(RefPtr<ShareableBitmap>&& iconImage)
 {
     if (!iconImage)
         return nullptr;
 
-    RefPtr image = iconImage->createImage();
-    if (!image)
-        return nullptr;
-
-    RefPtr nativeImage = image->currentNativeImage();
+    RefPtr nativeImage = iconImage->createNativeImage();
     if (!nativeImage)
         return nullptr;
 
@@ -69,6 +73,7 @@ static GRefPtr<GdkTexture> dragIconTexture(RefPtr<ShareableBitmap>&& iconImage)
 void DragSource::begin(SelectionData&& selectionData, OptionSet<DragOperation> operationMask, RefPtr<ShareableBitmap>&& image, IntPoint&& imageHotspot)
 {
     if (m_drag) {
+        g_signal_handlers_disconnect_by_data(m_drag.get(), this);
         gdk_drag_drop_done(m_drag.get(), FALSE);
         m_drag = nullptr;
     }
@@ -77,23 +82,21 @@ void DragSource::begin(SelectionData&& selectionData, OptionSet<DragOperation> o
 
     Vector<GdkContentProvider*> providers;
     if (m_selectionData->hasMarkup()) {
-        CString markup = m_selectionData->markup().utf8();
-        GRefPtr<GBytes> bytes = adoptGRef(g_bytes_new(markup.data(), markup.length()));
+        auto markup = makeUTF8CString(m_selectionData->markup());
+        GRefPtr bytes = gBytesNew(markup.span());
         providers.append(gdk_content_provider_new_for_bytes("text/html", bytes.get()));
     }
 
     if (m_selectionData->hasURIList()) {
-        CString uriList = m_selectionData->uriList().utf8();
-        GRefPtr<GBytes> bytes = adoptGRef(g_bytes_new(uriList.data(), uriList.length()));
+        auto uriList = makeUTF8CString(m_selectionData->uriList());
+        GRefPtr bytes = gBytesNew(uriList.span());
         providers.append(gdk_content_provider_new_for_bytes("text/uri-list", bytes.get()));
     }
 
     if (m_selectionData->hasURL()) {
-        CString urlString = m_selectionData->url().string().utf8();
-        gchar* url = g_strdup_printf("%s\n%s", urlString.data(), m_selectionData->hasText() ? m_selectionData->text().utf8().data() : urlString.data());
-        IGNORE_CLANG_WARNINGS_BEGIN("unsafe-buffer-usage-in-libc-call")
-        GRefPtr<GBytes> bytes = adoptGRef(g_bytes_new_take(url, strlen(url)));
-        IGNORE_CLANG_WARNINGS_END
+        const auto& urlString = m_selectionData->url().string();
+        auto url = makeUTF8CString(makeString(urlString, '\n', m_selectionData->hasText() ? m_selectionData->text() : urlString));
+        GRefPtr bytes = gBytesNew(url.span());
         providers.append(gdk_content_provider_new_for_bytes("_NETSCAPE_URL", bytes.get()));
     }
 
@@ -103,7 +106,7 @@ void DragSource::begin(SelectionData&& selectionData, OptionSet<DragOperation> o
     }
 
     if (m_selectionData->hasText())
-        providers.append(gdk_content_provider_new_typed(G_TYPE_STRING, m_selectionData->text().utf8().data()));
+        providers.append(gdk_content_provider_new_typed(G_TYPE_STRING, makeUTF8CString(m_selectionData->text()).legacyCStringPointer()));
 
     if (m_selectionData->canSmartReplace()) {
         GRefPtr<GBytes> bytes = adoptGRef(g_bytes_new(nullptr, 0));
@@ -119,11 +122,13 @@ void DragSource::begin(SelectionData&& selectionData, OptionSet<DragOperation> o
     auto* device = gdk_seat_get_pointer(gdk_display_get_default_seat(gtk_widget_get_display(m_webView)));
     GRefPtr<GdkContentProvider> provider = adoptGRef(gdk_content_provider_new_union(providers.mutableSpan().data(), providers.size()));
     m_drag = adoptGRef(gdk_drag_begin(surface, device, provider.get(), dragOperationToGdkDragActions(operationMask), 0, 0));
+    g_object_set_data(G_OBJECT(m_drag.get()), webViewDragKey.characters(), GINT_TO_POINTER(TRUE));
     g_signal_connect(m_drag.get(), "dnd-finished", G_CALLBACK(+[](GdkDrag* gtkDrag, gpointer userData) {
         auto& drag = *static_cast<DragSource*>(userData);
         if (drag.m_drag.get() != gtkDrag)
             return;
 
+        g_signal_handlers_disconnect_by_data(gtkDrag, userData);
         drag.m_selectionData = std::nullopt;
         drag.m_drag = nullptr;
 
@@ -144,6 +149,7 @@ void DragSource::begin(SelectionData&& selectionData, OptionSet<DragOperation> o
         if (drag.m_drag.get() != gtkDrag)
             return;
 
+        g_signal_handlers_disconnect_by_data(gtkDrag, userData);
         drag.m_selectionData = std::nullopt;
         drag.m_drag = nullptr;
     }), this);

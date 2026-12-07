@@ -151,27 +151,39 @@ private:
     ListType m_list;
 };
 
-ALWAYS_INLINE bool canUseMegamorphicGetByIdExcludingIndex(VM& vm, UniquedStringImpl* uid)
+ALWAYS_INLINE bool canUseMegamorphicGetByIdExcludingIndex(UniquedStringImpl* uid)
 {
-    return uid != vm.propertyNames->length && uid != vm.propertyNames->name && uid != vm.propertyNames->prototype && uid != vm.propertyNames->underscoreProto;
+    return uid != Identifiers::lengthAtom() && uid != Identifiers::nameAtom() && uid != Identifiers::prototypeAtom() && uid != Identifiers::underscoreProtoAtom();
 }
 
-inline bool canUseMegamorphicGetById(VM& vm, UniquedStringImpl* uid)
+inline bool canUseMegamorphicGetById(UniquedStringImpl* uid)
 {
-    return !parseIndex(*uid) && canUseMegamorphicGetByIdExcludingIndex(vm, uid);
+    return !parseIndex(*uid) && canUseMegamorphicGetByIdExcludingIndex(uid);
 }
 
-inline bool canUseMegamorphicInById(VM& vm, UniquedStringImpl* uid)
+inline bool canUseMegamorphicInById(UniquedStringImpl* uid)
 {
-    return canUseMegamorphicGetById(vm, uid);
+    return canUseMegamorphicGetById(uid);
 }
 
-inline bool canUseMegamorphicPutById(VM& vm, UniquedStringImpl* uid)
+inline bool canUseMegamorphicPutById(UniquedStringImpl* uid)
 {
-    return !parseIndex(*uid) && uid != vm.propertyNames->underscoreProto;
+    return !parseIndex(*uid) && uid != Identifiers::underscoreProtoAtom();
 }
 
-bool NODELETE canBeViaGlobalProxy(AccessCase::AccessType);
+NODELETE inline bool canUseMegamorphicPutFastPath(Structure* structure)
+{
+    while (true) {
+        if (structure->typeInfo().overridesGetPrototype() || structure->typeInfo().overridesPut() || structure->hasPolyProto())
+            return false;
+        JSValue prototype = structure->storedPrototype();
+        if (prototype.isNull())
+            return true;
+        structure = asObject(prototype)->structure();
+    }
+}
+
+NODELETE bool canBeViaGlobalProxy(AccessCase::AccessType);
 
 inline AccessGenerationResult::AccessGenerationResult(Kind kind, Ref<InlineCacheHandler>&& handler)
     : m_kind(kind)
@@ -182,14 +194,11 @@ inline AccessGenerationResult::AccessGenerationResult(Kind kind, Ref<InlineCache
 
 class InlineCacheCompiler {
 public:
-    InlineCacheCompiler([[maybe_unused]] JITType jitType, VM& vm, JSGlobalObject* globalObject, ECMAMode ecmaMode, PropertyInlineCache& propertyCache)
+    InlineCacheCompiler([[maybe_unused]] JITType, VM& vm, JSGlobalObject* globalObject, ECMAMode ecmaMode, PropertyInlineCache& propertyCache)
         : m_vm(vm)
         , m_globalObject(globalObject)
         , m_propertyCache(propertyCache)
         , m_ecmaMode(ecmaMode)
-#if ASSERT_ENABLED
-        , m_jitType(jitType)
-#endif
     {
     }
 
@@ -217,15 +226,17 @@ public:
 
     void restoreLiveRegistersFromStackForCallWithThrownException(const SpillState&);
     void restoreLiveRegistersFromStackForCall(const SpillState&, const RegisterSet& dontRestore = { });
+    void emitRestoreStackPointerAfterJSCall(GPRReg scratchGPR, const SpillState&);
+    void emitSlowPathCallForRepatchingIC();
 
     const ScalarRegisterSet& liveRegistersForCall();
 
-    DisposableCallSiteIndex NODELETE callSiteIndexForExceptionHandling();
+    NODELETE DisposableCallSiteIndex callSiteIndexForExceptionHandling();
 
     const HandlerInfo& originalExceptionHandler();
 
     bool needsToRestoreRegistersIfException() const { return m_needsToRestoreRegistersIfException; }
-    CallSiteIndex NODELETE originalCallSiteIndex() const;
+    NODELETE CallSiteIndex originalCallSiteIndex() const;
 
     void emitExplicitExceptionHandler();
 
@@ -254,12 +265,12 @@ public:
 
     ScratchRegisterAllocator makeDefaultScratchAllocator(GPRReg extraToLock = InvalidGPRReg);
 
-    // Fall through on success. Two kinds of failures are supported: fall-through, which means that we
-    // should try a different case; and failure, which means that this was the right case but it needs
+    // Return from the stub on success. Two kinds of failures are supported: fall-through, which means that
+    // we should try a different case; and failure, which means that this was the right case but it needs
     // help from the slow path.
     void generateWithGuard(unsigned index, AccessCase&, MacroAssembler::JumpList& fallThrough);
 
-    // Fall through on success, add a jump to the failure list on failure.
+    // Return from the stub on success, add a jump to the failure list on failure.
     void generateWithoutGuard(unsigned index, AccessCase&);
 
     static bool canEmitIntrinsicGetter(PropertyInlineCache&, JSFunction*, Structure*);
@@ -272,18 +283,20 @@ public:
     static MacroAssemblerCodeRef<JITThunkPtrTag> generateSlowPathCode(VM&, AccessType);
     static Ref<InlineCacheHandler> generateSlowPathHandler(VM&, AccessType);
 
-    static void NODELETE emitDataICPrologue(CCallHelpers&);
-    static void NODELETE emitDataICEpilogue(CCallHelpers&);
-    static void emitDataICPrepareForCall(CCallHelpers&);
-    static void emitDataICRestoreAfterCall(CCallHelpers&);
+    NODELETE static void emitICStubPrologue(CCallHelpers&);
+    NODELETE static void emitICStubEpilogue(CCallHelpers&);
+    static void emitICStubPrepareForCall(CCallHelpers&);
+    static void emitICStubRestoreAfterCall(CCallHelpers&);
     static CCallHelpers::Jump emitDataICCheckStructure(CCallHelpers&, GPRReg baseGPR, GPRReg scratchGPR);
-    static CCallHelpers::JumpList emitDataICCheckUid(CCallHelpers&, bool isSymbol, JSValueRegs, GPRReg scratchGPR);
+    static CCallHelpers::JumpList emitDataICCheckUid(CCallHelpers&, bool isSymbol, GPRReg, GPRReg scratchGPR);
     static void emitDataICJumpNextHandler(CCallHelpers&);
 
-    bool NODELETE useHandlerIC() const;
+    NODELETE bool useHandlerIC() const;
 
 private:
     CallSiteIndex callSiteIndexForExceptionHandlingOrOriginal();
+    void emitStoreCallSiteIndexForJSCall();
+    void emitStoreCallSiteIndexForCCall();
     const ScalarRegisterSet& liveRegistersToPreserveAtExceptionHandlingCallSite();
 
     AccessGenerationResult compileOneAccessCaseHandler(const Vector<AccessCase*, 16>&, CodeBlock*, AccessCase&, Vector<WatchpointSet*, 8>&&);
@@ -303,12 +316,8 @@ private:
     JSGlobalObject* const m_globalObject;
     PropertyInlineCache& m_propertyCache;
     const ECMAMode m_ecmaMode { ECMAMode::sloppy() };
-#if ASSERT_ENABLED
-    JITType m_jitType;
-#endif
     CCallHelpers* m_jit { nullptr };
     ScratchRegisterAllocator* m_allocator { nullptr };
-    MacroAssembler::JumpList m_success;
     MacroAssembler::JumpList m_failAndRepatch;
     MacroAssembler::JumpList m_failAndIgnore;
     ScratchRegisterAllocator::PreservedState m_preservedReusedRegisterState;
@@ -426,16 +435,21 @@ MacroAssemblerCodeRef<JITThunkPtrTag> deleteByValWithSymbolDeleteMissHandler();
 MacroAssemblerCodeRef<JITThunkPtrTag> checkPrivateBrandHandler();
 MacroAssemblerCodeRef<JITThunkPtrTag> setPrivateBrandHandler();
 
-bool NODELETE doesJSCalls(AccessCase::AccessType);
+NODELETE bool doesJSCalls(AccessCase::AccessType);
 
 #if CPU(X86_64)
-static constexpr size_t prologueSizeInBytesDataIC = 1;
+static constexpr size_t prologueSizeInBytesICStub = 1;
+// The call pushes the return address and the prologue pushes the frame pointer.
+static constexpr size_t stackSizeInBytesAfterICStubPrologue = 2 * sizeof(void*);
 #elif CPU(ARM64E)
-static constexpr size_t prologueSizeInBytesDataIC = 4;
+static constexpr size_t prologueSizeInBytesICStub = 4;
+static constexpr size_t stackSizeInBytesAfterICStubPrologue = 0;
 #elif CPU(ARM64)
-static constexpr size_t prologueSizeInBytesDataIC = 0;
+static constexpr size_t prologueSizeInBytesICStub = 0;
+static constexpr size_t stackSizeInBytesAfterICStubPrologue = 0;
 #elif CPU(RISCV64)
-static constexpr size_t prologueSizeInBytesDataIC = 0;
+static constexpr size_t prologueSizeInBytesICStub = 0;
+static constexpr size_t stackSizeInBytesAfterICStubPrologue = 0;
 #else
 #error "unsupported architecture"
 #endif

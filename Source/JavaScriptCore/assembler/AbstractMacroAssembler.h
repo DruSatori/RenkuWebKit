@@ -222,12 +222,12 @@ public:
         
         BaseIndex withOffset(int32_t additionalOffset)
         {
-            return BaseIndex(base, index, scale, offset + additionalOffset);
+            return BaseIndex(base, index, scale, offset + additionalOffset, extend);
         }
 
         BaseIndex withSwappedRegister(RegisterID left, RegisterID right)
         {
-            return BaseIndex(AbstractMacroAssembler::withSwappedRegister(base, left, right), AbstractMacroAssembler::withSwappedRegister(index, left, right), scale, offset);
+            return BaseIndex(AbstractMacroAssembler::withSwappedRegister(base, left, right), AbstractMacroAssembler::withSwappedRegister(index, left, right), scale, offset, extend);
         }
 
         friend bool operator==(const BaseIndex&, const BaseIndex&) = default;
@@ -454,6 +454,7 @@ public:
             : m_label(masm->m_assembler.label())
         {
             masm->invalidateAllTempRegisters();
+            ++masm->m_boundLabelCount;
         }
 
         friend bool operator==(const Label&, const Label&) = default;
@@ -555,7 +556,7 @@ public:
         {
         }
 
-        DataLabelCompact(AssemblerLabel label)
+        DataLabelCompact(const AssemblerLabel& label)
             : m_label(label)
         {
         }
@@ -590,7 +591,7 @@ public:
         {
         }
         
-        Call(AssemblerLabel jmp, Flags flags)
+        Call(const AssemblerLabel& jmp, Flags flags)
             : m_label(jmp)
             , m_flags(flags)
         {
@@ -644,14 +645,14 @@ public:
         Jump() = default;
 
 #if CPU(ARM64)
-        Jump(AssemblerLabel jmp, ARM64Assembler::JumpType type = ARM64Assembler::JumpNoCondition, ARM64Assembler::Condition condition = ARM64Assembler::ConditionInvalid)
+        Jump(const AssemblerLabel& jmp, ARM64Assembler::JumpType type = ARM64Assembler::JumpNoCondition, ARM64Assembler::Condition condition = ARM64Assembler::ConditionInvalid)
             : m_label(jmp)
             , m_type(type)
             , m_condition(condition)
         {
         }
 
-        Jump(AssemblerLabel jmp, ARM64Assembler::JumpType type, ARM64Assembler::Condition condition, bool is64Bit, ARM64Assembler::RegisterID compareRegister)
+        Jump(const AssemblerLabel& jmp, ARM64Assembler::JumpType type, ARM64Assembler::Condition condition, bool is64Bit, ARM64Assembler::RegisterID compareRegister)
             : m_label(jmp)
             , m_type(type)
             , m_condition(condition)
@@ -661,7 +662,7 @@ public:
             ASSERT((type == ARM64Assembler::JumpCompareAndBranch) || (type == ARM64Assembler::JumpCompareAndBranchFixedSize));
         }
 
-        Jump(AssemblerLabel jmp, ARM64Assembler::JumpType type, ARM64Assembler::Condition condition, unsigned bitNumber, ARM64Assembler::RegisterID compareRegister)
+        Jump(const AssemblerLabel& jmp, ARM64Assembler::JumpType type, ARM64Assembler::Condition condition, unsigned bitNumber, ARM64Assembler::RegisterID compareRegister)
             : m_label(jmp)
             , m_bitNumber(bitNumber)
             , m_type(type)
@@ -671,7 +672,7 @@ public:
             ASSERT((type == ARM64Assembler::JumpTestBit) || (type == ARM64Assembler::JumpTestBitFixedSize));
         }
 #else
-        Jump(AssemblerLabel jmp)    
+        Jump(const AssemblerLabel& jmp)
             : m_label(jmp)
         {
         }
@@ -688,6 +689,7 @@ public:
         void link(AbstractMacroAssemblerType* masm) const
         {
             masm->invalidateAllTempRegisters();
+            ++masm->m_boundLabelCount;
 
 #if ENABLE(DFG_REGISTER_ALLOCATION_VALIDATION)
             masm->checkRegisterAllocationAgainstBranchRange(m_label.offset(), masm->debugOffset());
@@ -705,8 +707,8 @@ public:
 #endif
         }
 
-        void linkTo(Label label, AbstractMacroAssemblerType& masm) const { linkTo(label, &masm); }
-        void linkTo(Label label, AbstractMacroAssemblerType* masm) const
+        void linkTo(const Label& label, AbstractMacroAssemblerType& masm) const { linkTo(label, &masm); }
+        void linkTo(const Label& label, AbstractMacroAssemblerType* masm) const
         {
 #if ENABLE(DFG_REGISTER_ALLOCATION_VALIDATION)
             masm->checkRegisterAllocationAgainstBranchRange(label.m_label.offset(), m_label.offset());
@@ -760,7 +762,7 @@ public:
         {
         }
 
-        explicit PatchableJump(Jump jump)
+        explicit PatchableJump(const Jump& jump)
             : m_jump(jump)
         {
         }
@@ -786,10 +788,9 @@ public:
 
         JumpList() = default;
 
-        JumpList(Jump jump)
+        JumpList(const Jump& jump)
         {
-            if (jump.isSet())
-                append(jump);
+            append(jump);
         }
 
         void link(AbstractMacroAssemblerType& masm) const { link(&masm); }
@@ -800,7 +801,7 @@ public:
                 m_jumps[i].link(masm);
         }
         
-        void linkTo(Label label, AbstractMacroAssemblerType* masm) const
+        void linkTo(const Label& label, AbstractMacroAssemblerType* masm) const
         {
             for (auto& jump : m_jumps)
                 jump.linkTo(label, masm);
@@ -813,7 +814,7 @@ public:
                 jump.linkThunk(label, masm);
         }
         
-        void append(Jump jump)
+        void append(const Jump& jump)
         {
             if (jump.isSet())
                 m_jumps.append(jump);
@@ -850,6 +851,7 @@ public:
 #if ENABLE(DFG_JIT)
     Label labelIgnoringWatchpoints()
     {
+        ++m_boundLabelCount;
         Label result;
         result.m_label = m_assembler.labelIgnoringWatchpoints();
         return result;
@@ -860,20 +862,35 @@ public:
         return label();
     }
 #endif
-    
+
     Label label()
     {
         return Label(this);
     }
-    
+
+    // Marks the current code offset for bookkeeping such as comments and size statistics. Unlike the
+    // other label functions it does not count toward boundLabelCount(), so it must never be a jump target.
+    Label offsetMarkerLabel()
+    {
+        Label result;
+        result.m_label = m_assembler.labelIgnoringWatchpoints();
+        return result;
+    }
+
+    // Incremented whenever a label is bound or a jump is linked at the current location. If neither this
+    // nor the code size changed since an earlier point, the current location is reached from that point
+    // only by falling through.
+    unsigned boundLabelCount() const { return m_boundLabelCount; }
+
     void padBeforePatch()
     {
         // Rely on the fact that asking for a label already does the padding.
         (void)label();
     }
-    
+
     Label watchpointLabel()
     {
+        ++m_boundLabelCount;
         Label result;
         result.m_label = m_assembler.labelForWatchpoint();
         return result;
@@ -954,7 +971,7 @@ public:
 #endif
 
     template<typename T, typename U>
-    static ptrdiff_t differenceBetween(T from, U to)
+    static ptrdiff_t differenceBetween(const T& from, const U& to)
     {
         return AssemblerType::getDifferenceBetweenLabels(from.m_label, to.m_label);
     }
@@ -973,29 +990,29 @@ public:
     }
 
     template<PtrTag tag>
-    static void linkJump(void* code, Jump jump, CodeLocationLabel<tag> target)
+    static void linkJump(void* code, const Jump& jump, CodeLocationLabel<tag> target)
     {
         AssemblerType::linkJump(code, jump.m_label, target.dataLocation());
     }
 
-    static void linkPointer(void* code, AssemblerLabel label, void* value)
+    static void linkPointer(void* code, const AssemblerLabel& label, void* value)
     {
         AssemblerType::linkPointer(code, label, value);
     }
 
     template<PtrTag tag>
-    static void linkPointer(void* code, AssemblerLabel label, CodePtr<tag> value)
+    static void linkPointer(void* code, const AssemblerLabel& label, CodePtr<tag> value)
     {
         AssemblerType::linkPointer(code, label, value.taggedPtr());
     }
 
     template<PtrTag tag>
-    static void* getLinkerAddress(void* code, AssemblerLabel label)
+    static void* getLinkerAddress(void* code, const AssemblerLabel& label)
     {
         return tagCodePtr<tag>(AssemblerType::getRelocatedAddress(code, label));
     }
 
-    static unsigned getLinkerCallReturnOffset(Call call)
+    static unsigned getLinkerCallReturnOffset(const Call& call)
     {
         return AssemblerType::getCallReturnOffset(call.m_label);
     }
@@ -1211,12 +1228,13 @@ protected:
         m_tempRegistersValidBits |= registerMask;
     }
 
-    void commentImpl(String&& str) { m_comments.append({ labelIgnoringWatchpoints(), WTF::move(str) }); }
+    void commentImpl(String&& str) { m_comments.append({ offsetMarkerLabel(), WTF::move(str) }); }
 
     friend class AllowMacroScratchRegisterUsage;
     friend class AllowMacroScratchRegisterUsageIf;
     template<typename T> friend class DisallowMacroScratchRegisterUsage;
     unsigned m_tempRegistersValidBits;
+    unsigned m_boundLabelCount { 0 };
     bool m_allowScratchRegister { true };
 
     Vector<std::pair<Label, String>> m_comments;

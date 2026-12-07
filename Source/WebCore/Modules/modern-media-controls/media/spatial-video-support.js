@@ -35,13 +35,23 @@ class SpatialVideoSupport extends MediaControllerSupport
         this._moved = false;
         this._lastX = 0;
         this._lastY = 0;
+        this._pinching = false;
+        this._needsPanAnchor = false;
+        this._activePointers = new Set;
+        this._pinchStartFieldOfView = 0;
         this._projection = "equirect360";
+        this._cameraFieldOfView = 0;
         this._maybeEnable();
+    }
+
+    get active()
+    {
+        return this._active;
     }
 
     get mediaEvents()
     {
-        return ["loadedmetadata", "resize", "webkitprojectionchanged"];
+        return ["loadedmetadata", "resize", "webkitprojectionchanged", "webkitcameraviewchanged"];
     }
 
     get tracksToMonitor()
@@ -50,12 +60,22 @@ class SpatialVideoSupport extends MediaControllerSupport
         return videoTracks ? [videoTracks] : [];
     }
 
+    shouldBeEnabled(controlsAvailable)
+    {
+        if (controlsAvailable)
+            return true;
+
+        return this.mediaController.media.webkitPresentationMode !== "picture-in-picture";
+    }
+
     enable()
     {
         const host = this.mediaController.host;
         if (!host || !host.spatialVideoRenderingEnabled)
             return;
         super.enable();
+        if (this._active === false)
+            this._maybeEnable();
     }
 
     handleEvent()
@@ -86,6 +106,8 @@ class SpatialVideoSupport extends MediaControllerSupport
             return;
         }
 
+        this._applyDeclaredCameraView(media);
+
         if (this._active) {
             if (resolved.projection === this._projection && resolved.fovDegrees === this._fovDegrees)
                 return;
@@ -106,11 +128,14 @@ class SpatialVideoSupport extends MediaControllerSupport
 
     _resolveProjection(media, host)
     {
-        const declared = ProjectionAttributeValues[media.getAttribute("x-webkit-projection")?.trim().toLowerCase()];
+        const keyword = media.getAttribute("projection")?.trim().toLowerCase();
+        const declared = Object.hasOwn(ProjectionAttributeValues, keyword) ? ProjectionAttributeValues[keyword] : null;
+        if (declared === PresentFlatMarker)
+            return null;
         if (declared)
             return { projection: declared, fovDegrees: null };
 
-        const fov = typeof host.spatialVideoHorizontalFieldOfView === "number" ? host.spatialVideoHorizontalFieldOfView : null;
+        const fov = typeof host.spatialVideoHorizontalFieldOfView === "number" ? host.spatialVideoHorizontalFieldOfView / SpatialVideoSupport.FieldOfViewScale : null;
         switch (host.spatialVideoProjectionKind) {
         case "Equirectangular":
             return { projection: "equirect360", fovDegrees: null };
@@ -121,6 +146,37 @@ class SpatialVideoSupport extends MediaControllerSupport
             return { projection: "wideFOV", fovDegrees: fov };
         }
         return null;
+    }
+
+    _applyDeclaredCameraView(media)
+    {
+        this._cameraFieldOfView = clampFieldOfView(media.defaultFieldOfView);
+        this._yaw = media.defaultYaw * Math.PI / 180;
+        this._pitch = clampPitch(media.defaultPitch * Math.PI / 180);
+        this._yawInDegrees = degreesAsGiven(media.defaultYaw, this._yaw);
+        this._pitchInDegrees = degreesAsGiven(media.defaultPitch, this._pitch);
+        this._reportedCamera = { yaw: media.defaultYaw, pitch: media.defaultPitch, fieldOfView: media.defaultFieldOfView };
+    }
+
+    // The element holds whatever was last reported to it, so a live value that differs from that is
+    // one a page assigned, and the renderer adopts it.
+    _adoptScriptedCameraView()
+    {
+        const media = this.mediaController.media;
+        const reported = this._reportedCamera;
+        if (!media || !reported || typeof media.yaw !== "number")
+            return;
+
+        if (media.yaw !== reported.yaw) {
+            this._yaw = media.yaw * Math.PI / 180;
+            this._yawInDegrees = degreesAsGiven(media.yaw, this._yaw);
+        }
+        if (media.pitch !== reported.pitch) {
+            this._pitch = clampPitch(media.pitch * Math.PI / 180);
+            this._pitchInDegrees = degreesAsGiven(media.pitch, this._pitch);
+        }
+        if (media.fieldOfView !== reported.fieldOfView)
+            this._cameraFieldOfView = clampFieldOfView(media.fieldOfView);
     }
 
     _enable()
@@ -157,6 +213,7 @@ class SpatialVideoSupport extends MediaControllerSupport
 
         this._installInteraction(canvas);
         this._active = true;
+        this._reportRendererActive(true);
         this._resize();
         this._startRenderLoops();
     }
@@ -214,6 +271,7 @@ class SpatialVideoSupport extends MediaControllerSupport
             gl.texParameterf(gl.TEXTURE_2D, anisoExtension.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(8, maxAniso));
         }
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([0, 0, 0, 255]));
+        this._applyMipmapLimit();
         return true;
     }
 
@@ -246,19 +304,79 @@ class SpatialVideoSupport extends MediaControllerSupport
     _buildMesh(projection)
     {
         const fov = this._fovDegrees;
+        let geometry;
         if (projection === "fisheye") {
-            this._mesh = this._makeFisheye(fov || 180);
+            geometry = this._makeFisheye(fov || 180);
             this._feather = SpatialVideoSupport.FeatherFraction;
         } else if (projection === "wideFOV") {
-            this._mesh = this._makeFisheye(fov || 150);
+            geometry = this._makeFisheye(fov || 150);
             this._feather = SpatialVideoSupport.FeatherFraction;
         } else if (projection === "equirect180") {
-            this._mesh = this._makeSphere(Math.PI);
+            geometry = this._makeSphere(Math.PI);
             this._feather = SpatialVideoSupport.FeatherFraction;
+        } else if (projection === "equiAngularCubemap") {
+            geometry = this._makeEquiAngularCubemap();
+            this._feather = 0;
         } else {
-            this._mesh = this._makeSphere(2 * Math.PI);
+            geometry = this._makeSphere(2 * Math.PI);
             this._feather = 0;
         }
+        this._mesh = this._uploadMesh(geometry);
+        this._applyMipmapLimit();
+    }
+
+    _applyMipmapLimit()
+    {
+        const gl = this._gl;
+        if (!this._texture)
+            return;
+        gl.bindTexture(gl.TEXTURE_2D, this._texture);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAX_LEVEL, this._maximumMipmapLevel());
+    }
+
+    _maximumMipmapLevel()
+    {
+        if (this._projection !== "equiAngularCubemap")
+            return SpatialVideoSupport.UnlimitedMipmapLevel;
+        const media = this.mediaController.media;
+        const face = Math.min(media.videoWidth / SpatialVideoSupport.CubemapColumns, media.videoHeight / SpatialVideoSupport.CubemapRows);
+        if (!face)
+            return SpatialVideoSupport.UnlimitedMipmapLevel;
+        return Math.max(0, Math.floor(Math.log2(Math.max(1, face / SpatialVideoSupport.MinimumCubemapFaceTexels))));
+    }
+
+    _makeEquiAngularCubemap(radius = 10)
+    {
+        const segments = 48, positions = [], texCoords = [], edges = [], indices = [];
+        const media = this.mediaController.media;
+        const tileWidth = 1 / SpatialVideoSupport.CubemapColumns, tileHeight = 1 / SpatialVideoSupport.CubemapRows;
+        const insetU = media.videoWidth ? 0.5 / media.videoWidth : 0;
+        const insetV = media.videoHeight ? 0.5 / media.videoHeight : 0;
+        for (const face of EquiAngularCubemapFaces) {
+            const base = positions.length / 3;
+            const minU = face.column * tileWidth + insetU, maxU = (face.column + 1) * tileWidth - insetU;
+            const minV = face.row * tileHeight + insetV, maxV = (face.row + 1) * tileHeight - insetV;
+            for (let i = 0; i <= segments; i++) {
+                const t = -1 + 2 * i / segments;
+                for (let j = 0; j <= segments; j++) {
+                    const s = -1 + 2 * j / segments;
+                    const direction = equiAngularCubemapDirection(face.axis, Math.tan(s * Math.PI / 4), Math.tan(t * Math.PI / 4));
+                    const length = Math.hypot(direction[0], direction[1], direction[2]);
+                    positions.push(radius * direction[0] / length, radius * direction[1] / length, radius * direction[2] / length);
+                    const [localU, localV] = rotateUnitSquare((s + 1) / 2, (1 - t) / 2, face.rotation);
+                    texCoords.push(minU + localU * (maxU - minU), minV + localV * (maxV - minV));
+                    edges.push(0);
+                }
+            }
+            const cols = segments + 1;
+            for (let i = 0; i < segments; i++) {
+                for (let j = 0; j < segments; j++) {
+                    const topLeft = base + i * cols + j, bottomLeft = topLeft + cols;
+                    indices.push(topLeft, topLeft + 1, bottomLeft, topLeft + 1, bottomLeft + 1, bottomLeft);
+                }
+            }
+        }
+        return { positions, texCoords, edges, indices };
     }
 
     _makeSphere(span, radius = 10)
@@ -282,7 +400,7 @@ class SpatialVideoSupport extends MediaControllerSupport
                 indices.push(topLeft, topLeft + 1, bottomLeft, topLeft + 1, bottomLeft + 1, bottomLeft);
             }
         }
-        return this._uploadMesh(positions, texCoords, edges, indices);
+        return { positions, texCoords, edges, indices };
     }
 
     _makeFisheye(fovDegrees, radius = 10)
@@ -306,10 +424,10 @@ class SpatialVideoSupport extends MediaControllerSupport
                 indices.push(topLeft, topLeft + 1, bottomLeft, topLeft + 1, bottomLeft + 1, bottomLeft);
             }
         }
-        return this._uploadMesh(positions, texCoords, edges, indices);
+        return { positions, texCoords, edges, indices };
     }
 
-    _uploadMesh(positions, texCoords, edges, indices)
+    _uploadMesh({ positions, texCoords, edges, indices })
     {
         const gl = this._gl;
         const position = gl.createBuffer();
@@ -334,12 +452,29 @@ class SpatialVideoSupport extends MediaControllerSupport
         container.style.touchAction = "none";
 
         this._onPointerDown = (event) => {
+            this._activePointers.add(event.pointerId);
+            if (this._pinching)
+                return;
+            // This already anchors the drag, so a pending re-anchor would only throw the first
+            // move away.
+            this._needsPanAnchor = false;
             this._dragging = true;
             this._moved = false;
             this._lastX = event.clientX;
             this._lastY = event.clientY;
         };
         this._onPointerMove = (event) => {
+            if (this._pinching)
+                return;
+            if (this._needsPanAnchor) {
+                this._needsPanAnchor = false;
+                // A finger left over from the pinch can pan from here, but only once it is the
+                // only one down: the pinch cleared _dragging and its pointer never went up.
+                this._dragging = this._activePointers.size === 1;
+                this._lastX = event.clientX;
+                this._lastY = event.clientY;
+                return;
+            }
             if (!this._dragging)
                 return;
             const dx = event.clientX - this._lastX, dy = event.clientY - this._lastY;
@@ -350,12 +485,12 @@ class SpatialVideoSupport extends MediaControllerSupport
             event.stopPropagation();
             this._yaw -= dx * SpatialVideoSupport.DragSpeed;
             this._pitch -= dy * SpatialVideoSupport.DragSpeed;
-            const pitchLimit = Math.PI / 2 - 0.01;
-            this._pitch = Math.max(-pitchLimit, Math.min(pitchLimit, this._pitch));
+            this._pitch = clampPitch(this._pitch);
             this._lastX = event.clientX;
             this._lastY = event.clientY;
         };
         this._onPointerUp = (event) => {
+            this._activePointers.delete(event.pointerId);
             if (this._moved) {
                 event.preventDefault();
                 event.stopPropagation();
@@ -369,11 +504,45 @@ class SpatialVideoSupport extends MediaControllerSupport
                 this._moved = false;
             }
         };
+        this._onWheel = (event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            this._cameraFieldOfView = clampFieldOfView(this._cameraFieldOfView + event.deltaY * SpatialVideoSupport.ZoomSpeed);
+        };
         container.addEventListener("pointerdown", this._onPointerDown, true);
         container.addEventListener("pointermove", this._onPointerMove, true);
         container.addEventListener("pointerup", this._onPointerUp, true);
         container.addEventListener("pointercancel", this._onPointerUp, true);
         container.addEventListener("click", this._onClick, true);
+        container.addEventListener("wheel", this._onWheel, true);
+
+        this._pinchGestureRecognizer = new PinchGestureRecognizer(container, this);
+        this._pinchGestureRecognizer.scaleThreshold = SpatialVideoSupport.PinchScaleThreshold;
+    }
+
+    gestureRecognizerStateDidChange(recognizer)
+    {
+        if (recognizer !== this._pinchGestureRecognizer)
+            return;
+
+        switch (recognizer.state) {
+        case GestureRecognizer.States.Began:
+            this._pinching = true;
+            this._dragging = false;
+            this._pinchStartFieldOfView = this._cameraFieldOfView;
+            break;
+        case GestureRecognizer.States.Changed:
+            this._cameraFieldOfView = clampFieldOfView(this._pinchStartFieldOfView / recognizer.scale);
+            break;
+        case GestureRecognizer.States.Ended:
+        case GestureRecognizer.States.Cancelled:
+        case GestureRecognizer.States.Failed:
+            if (this._pinching) {
+                this._pinching = false;
+                this._needsPanAnchor = true;
+            }
+            break;
+        }
     }
 
     _removeInteraction()
@@ -386,6 +555,15 @@ class SpatialVideoSupport extends MediaControllerSupport
         container.removeEventListener("pointerup", this._onPointerUp, true);
         container.removeEventListener("pointercancel", this._onPointerUp, true);
         container.removeEventListener("click", this._onClick, true);
+        container.removeEventListener("wheel", this._onWheel, true);
+        if (this._pinchGestureRecognizer) {
+            this._pinchGestureRecognizer.enabled = false;
+            this._pinchGestureRecognizer = null;
+        }
+        this._dragging = false;
+        this._pinching = false;
+        this._needsPanAnchor = false;
+        this._activePointers.clear();
         if (this._savedContainerTouchAction !== undefined)
             container.style.touchAction = this._savedContainerTouchAction;
     }
@@ -435,6 +613,9 @@ class SpatialVideoSupport extends MediaControllerSupport
     {
         if (!this._active)
             return;
+
+        this._adoptScriptedCameraView();
+
         const gl = this._gl;
 
         if (!this._useVideoFrameCallback && !this._uploadFrame())
@@ -448,7 +629,7 @@ class SpatialVideoSupport extends MediaControllerSupport
         gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
         gl.enable(gl.DEPTH_TEST);
 
-        const projection = perspective(SpatialVideoSupport.CameraFOV, this._canvas.width / this._canvas.height, 0.05, 100);
+        const projection = perspective(this._cameraFieldOfView, this._canvas.width / this._canvas.height, 0.05, 100);
         const view = mul4(rotX(this._pitch), rotY(this._yaw));
         gl.uniformMatrix4fv(this._mvpLocation, false, new Float32Array(mul4(projection, view)));
         gl.uniform1f(this._featherLocation, this._feather);
@@ -468,12 +649,37 @@ class SpatialVideoSupport extends MediaControllerSupport
         gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, mesh.index);
         gl.drawElements(gl.TRIANGLES, mesh.count, gl.UNSIGNED_SHORT, 0);
 
+        this._reportCamera();
+
         this._animationFrame = requestAnimationFrame(() => this._drawLoop());
+    }
+
+    _reportCamera()
+    {
+        const host = this.mediaController.host;
+        if (!host || typeof host.spatialCameraDidMove !== "function")
+            return;
+        const camera = {
+            yaw: degreesFor(this._yawInDegrees, this._yaw),
+            pitch: degreesFor(this._pitchInDegrees, this._pitch),
+            fieldOfView: this._cameraFieldOfView,
+        };
+        this._reportedCamera = camera;
+        host.spatialCameraDidMove(camera.yaw, camera.pitch, camera.fieldOfView);
+    }
+
+    _reportRendererActive(active)
+    {
+        const host = this.mediaController.host;
+        if (!host || typeof host.setSpatialVideoRendererActive !== "function")
+            return;
+        host.setSpatialVideoRendererActive(active);
     }
 
     _teardown()
     {
         this._active = false;
+        this._reportRendererActive(false);
         if (this._animationFrame)
             cancelAnimationFrame(this._animationFrame);
         const media = this.mediaController.media;
@@ -484,29 +690,106 @@ class SpatialVideoSupport extends MediaControllerSupport
             this._canvas.remove();
             this._canvas = null;
         }
+        this._gl = null;
+        this._program = null;
+        this._texture = null;
+        this._mesh = null;
+        this._mvpLocation = null;
+        this._featherLocation = null;
         if (media)
             media.style.visibility = "";
     }
 }
 
 SpatialVideoSupport.FeatherFraction = 0.12;
-SpatialVideoSupport.CameraFOV = 80;
+SpatialVideoSupport.FieldOfViewScale = 1000;
+SpatialVideoSupport.MinimumCameraFieldOfView = 30;
+SpatialVideoSupport.MaximumCameraFieldOfView = 110;
 SpatialVideoSupport.DragTolerance = 3;
+SpatialVideoSupport.PinchScaleThreshold = 0.02;
 SpatialVideoSupport.DragSpeed = 0.005;
+SpatialVideoSupport.ZoomSpeed = 0.1;
+SpatialVideoSupport.CubemapColumns = 3;
+SpatialVideoSupport.CubemapRows = 2;
+SpatialVideoSupport.MinimumCubemapFaceTexels = 8;
+SpatialVideoSupport.UnlimitedMipmapLevel = 1000;
+const PresentFlatMarker = "rectilinear";
 const ProjectionAttributeValues = {
+    "auto": null,
+    "rectilinear": PresentFlatMarker,
     "equirectangular": "equirect360",
-    "360": "equirect360",
-    "halfequirectangular": "equirect180",
-    "180": "equirect180",
-    "parametric": "wideFOV",
-    "wfov": "wideFOV",
+    "half-equirectangular": "equirect180",
     "fisheye": "fisheye",
+    "parametric": "wideFOV",
+    "equiangular-cubemap": "equiAngularCubemap",
 };
+
+const EquiAngularCubemapFaces = [
+    { axis: "left", column: 0, row: 0, rotation: 0 },
+    { axis: "front", column: 1, row: 0, rotation: 0 },
+    { axis: "right", column: 2, row: 0, rotation: 0 },
+    { axis: "down", column: 0, row: 1, rotation: 1 },
+    { axis: "back", column: 1, row: 1, rotation: 3 },
+    { axis: "up", column: 2, row: 1, rotation: 1 },
+];
+
+function equiAngularCubemapDirection(axis, u, v)
+{
+    switch (axis) {
+    case "front":
+        return [u, v, -1];
+    case "back":
+        return [-u, v, 1];
+    case "left":
+        return [-1, v, -u];
+    case "right":
+        return [1, v, u];
+    case "up":
+        return [u, 1, v];
+    case "down":
+        return [u, -1, -v];
+    }
+    return [u, v, -1];
+}
+
+function rotateUnitSquare(u, v, rotation)
+{
+    switch (rotation & 3) {
+    case 1:
+        return [v, 1 - u];
+    case 2:
+        return [1 - u, 1 - v];
+    case 3:
+        return [1 - v, u];
+    }
+    return [u, v];
+}
 
 function canvasSizeChanged(canvas)
 {
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     return canvas.width !== Math.floor(canvas.clientWidth * dpr) || canvas.height !== Math.floor(canvas.clientHeight * dpr);
+}
+
+function clampFieldOfView(degrees)
+{
+    return Math.max(SpatialVideoSupport.MinimumCameraFieldOfView, Math.min(SpatialVideoSupport.MaximumCameraFieldOfView, degrees));
+}
+
+function clampPitch(radians)
+{
+    const limit = Math.PI / 2 - 0.01;
+    return Math.max(-limit, Math.min(limit, radians));
+}
+
+function degreesAsGiven(degrees, radians)
+{
+    return degrees * Math.PI / 180 === radians ? { degrees, radians } : null;
+}
+
+function degreesFor(given, radians)
+{
+    return given && given.radians === radians ? given.degrees : radians * 180 / Math.PI;
 }
 
 function perspective(fovDegrees, aspect, near, far)

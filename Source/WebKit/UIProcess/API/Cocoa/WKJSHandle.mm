@@ -26,30 +26,30 @@
 #import "config.h"
 #import "WKJSHandleInternal.h"
 
+#import "APIFrameInfo.h"
 #import "APIJSHandle.h"
-#import "FrameInfoData.h"
 #import "WKContentWorldInternal.h"
 #import "WKFrameInfoInternal.h"
+#import "WKObject.h"
 #import "WKRemoteObjectCoder.h"
 #import "WebFrameProxy.h"
 #import "WebPageProxy.h"
-#import <WebCore/WebCoreObjCExtras.h>
 #import <WebCore/WebKitJSHandle.h>
 #import <wtf/BlockPtr.h>
 
 @implementation WKJSHandle
 
+WK_OBJECT_DEALLOC_ON_MAIN_THREAD(WKJSHandle);
+
 - (void)dealloc
 {
-    if (WebCoreObjCScheduleDeallocateOnMainRunLoop(WKJSHandle.class, self))
-        return;
     SUPPRESS_UNRETAINED_ARG _ref->API::JSHandle::~JSHandle();
     [super dealloc];
 }
 
 - (WKFrameInfo *)sourceFrame
 {
-    return wrapper(API::FrameInfo::create(WebKit::FrameInfoData { _ref->info().frameInfo })).autorelease();
+    return wrapper(_ref->sourceFrame());
 }
 
 - (WKContentWorld *)contentWorld
@@ -88,7 +88,7 @@
 
 - (id)copyWithZone:(NSZone *)zone
 {
-    return [self retain];
+    return retainPtr(self).leakRef();
 }
 
 - (API::Object&)_apiObject

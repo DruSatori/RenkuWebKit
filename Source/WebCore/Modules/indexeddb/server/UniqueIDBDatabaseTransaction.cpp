@@ -34,6 +34,7 @@
 #include "UniqueIDBDatabaseConnection.h"
 #include "UniqueIDBDatabaseManager.h"
 #include <algorithm>
+#include <wtf/Borrow.h>
 
 namespace WebCore {
 namespace IDBServer {
@@ -57,7 +58,7 @@ UniqueIDBDatabaseTransaction::UniqueIDBDatabaseTransaction(UniqueIDBDatabaseConn
     ASSERT(database());
 
     if (m_transactionInfo.mode() == IDBTransactionMode::Versionchange)
-        m_originalDatabaseInfo = makeUnique<IDBDatabaseInfo>(database()->info());
+        lazyInitialize(m_originalDatabaseInfo, makeUnique<IDBDatabaseInfo>(database()->info()));
 
     RefPtr databaseConnection = m_databaseConnection.get();
     if (!databaseConnection)
@@ -139,8 +140,7 @@ bool UniqueIDBDatabaseTransaction::shouldAbortDueToUnhandledRequestError(uint64_
         return false;
     }
 
-    auto pendingRequestResults = m_requestResults.subspan(handledRequestResultsCount);
-    return std::ranges::any_of(pendingRequestResults, [&](auto& error) {
+    return std::ranges::any_of(borrow(m_requestResults)->subspan(handledRequestResultsCount), [&](auto& error) {
         return !error.isNull();
     });
 }

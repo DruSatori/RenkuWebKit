@@ -30,6 +30,7 @@
 #import <CFNetwork/CFHTTPMessage.h>
 #import <CFNetwork/CFNetwork.h>
 #import <pal/spi/cf/CFNetworkSPI.h>
+#import <wtf/Borrow.h>
 #import <wtf/NeverDestroyed.h>
 #import <wtf/RetainPtr.h>
 #import <wtf/Vector.h>
@@ -42,11 +43,11 @@ namespace WebCoreTestSupport {
 
 static RetainPtr<CFURLResponseRef> createCFURLResponseFromResponseData(CFDataRef responseData)
 {
-    NSURLResponse *response;
+    RetainPtr<NSURLResponse> response;
     auto unarchiver = adoptNS([[NSKeyedUnarchiver alloc] initForReadingFromData:(__bridge NSData *)responseData error:nullptr]);
     unarchiver.get().decodingFailurePolicy = NSDecodingFailurePolicyRaiseException;
     @try {
-        response = [unarchiver decodeObjectOfClass:[NSURLResponse class] forKey:@"WebResourceResponse"]; // WebResourceResponseKey in WebResource.m
+        response = checked_objc_cast<NSURLResponse>([unarchiver decodeObjectOfClass:[NSURLResponse class] forKey:@"WebResourceResponse"]); // WebResourceResponseKey in WebResource.m
         [unarchiver finishDecoding];
     } @catch (NSException *exception) {
         LOG_ERROR("Failed to decode NS(HTTP)URLResponse: %@", exception);
@@ -54,9 +55,9 @@ static RetainPtr<CFURLResponseRef> createCFURLResponseFromResponseData(CFDataRef
     }
 
     if (![response isKindOfClass:[NSHTTPURLResponse class]])
-        return adoptCF(CFURLResponseCreate(kCFAllocatorDefault, (__bridge CFURLRef)response.URL, (__bridge CFStringRef)response.MIMEType, response.expectedContentLength, (__bridge CFStringRef)response.textEncodingName, kCFURLCacheStorageAllowed));
+        return adoptCF(CFURLResponseCreate(kCFAllocatorDefault, (__bridge CFURLRef)response.get().URL, (__bridge CFStringRef)response.get().MIMEType, response.get().expectedContentLength, (__bridge CFStringRef)response.get().textEncodingName, kCFURLCacheStorageAllowed));
 
-    RetainPtr httpResponse = checked_objc_cast<NSHTTPURLResponse>(response);
+    RetainPtr httpResponse = checked_objc_cast<NSHTTPURLResponse>(response.get());
 
     // NSURLResponse is not toll-free bridged to CFURLResponse.
     RetainPtr<CFHTTPMessageRef> httpMessage = adoptCF(CFHTTPMessageCreateResponse(kCFAllocatorDefault, httpResponse.get().statusCode, nullptr, kCFHTTPVersion1_1));
@@ -65,7 +66,7 @@ static RetainPtr<CFURLResponseRef> createCFURLResponseFromResponseData(CFDataRef
     for (NSString *headerField in [headerFields keyEnumerator])
         CFHTTPMessageSetHeaderFieldValue(httpMessage.get(), (__bridge CFStringRef)headerField, (__bridge CFStringRef)[headerFields objectForKey:headerField]);
 
-    return adoptCF(CFURLResponseCreateWithHTTPResponse(kCFAllocatorDefault, (__bridge CFURLRef)response.URL, httpMessage.get(), kCFURLCacheStorageAllowed));
+    return adoptCF(CFURLResponseCreateWithHTTPResponse(kCFAllocatorDefault, (__bridge CFURLRef)response.get().URL, httpMessage.get(), kCFURLCacheStorageAllowed));
 }
 
 static void convertMIMEType(CFMutableStringRef mimeType)
@@ -267,7 +268,7 @@ RetainPtr<CFStringRef> createXMLStringFromWebArchiveData(CFDataRef webArchiveDat
     CFStringFindAndReplace(string.get(), CFSTR("-//Apple Computer//"), CFSTR("-//Apple//"), CFRangeMake(0, CFStringGetLength(string.get())), 0);
 
 #if USE(QUICK_LOOK)
-    for (auto& replacement : quickLookURLReplacements())
+    for (auto& replacement : borrow(quickLookURLReplacements()))
         CFStringFindAndReplace(string.get(), replacement.first.get(), replacement.second.get(), CFRangeMake(0, CFStringGetLength(string.get())), 0);
     quickLookURLReplacements().clear();
 #endif

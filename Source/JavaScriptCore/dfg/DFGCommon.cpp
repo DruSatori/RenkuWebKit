@@ -33,14 +33,14 @@
 
 #if ENABLE(DFG_JIT)
 
-namespace JSC { namespace DFG {
+namespace JSC::DFG {
 
 FunctionAllowlist& ensureGlobalDFGAllowlist()
 {
     static LazyNeverDestroyed<FunctionAllowlist> dfgAllowlist;
     static std::once_flag initializeAllowlistFlag;
     std::call_once(initializeAllowlistFlag, [] {
-        const char* functionAllowlistFile = Options::dfgAllowlist();
+        const char8_t* functionAllowlistFile = Options::dfgAllowlist();
         dfgAllowlist.construct(functionAllowlistFile);
     });
     return dfgAllowlist;
@@ -52,7 +52,7 @@ FunctionAllowlist& ensureGlobalFTLAllowlist()
     static LazyNeverDestroyed<FunctionAllowlist> ftlAllowlist;
     static std::once_flag initializeAllowlistFlag;
     std::call_once(initializeAllowlistFlag, [] {
-        const char* functionAllowlistFile = Options::ftlAllowlist();
+        const char8_t* functionAllowlistFile = Options::ftlAllowlist();
         ftlAllowlist.construct(functionAllowlistFile);
     });
     return ftlAllowlist;
@@ -64,12 +64,8 @@ static Lock crashLock;
 // Use WTF_IGNORES_THREAD_SAFETY_ANALYSIS since the function keeps holding the lock when returning.
 void startCrashing() WTF_IGNORES_THREAD_SAFETY_ANALYSIS
 {
+    WTF::notifyCurrentThreadIsCrashing();
     crashLock.lock();
-}
-
-bool isCrashing()
-{
-    return crashLock.isLocked();
 }
 
 bool stringLessThan(StringImpl& a, StringImpl& b)
@@ -83,7 +79,7 @@ bool stringLessThan(StringImpl& a, StringImpl& b)
     return a.length() < b.length();
 }
 
-} } // namespace JSC::DFG
+} // namespace JSC::DFG
 
 namespace WTF {
 

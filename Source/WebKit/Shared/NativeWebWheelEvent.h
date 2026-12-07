@@ -87,7 +87,7 @@ public:
 #endif
 
 #if USE(APPKIT)
-    NSEvent* nativeEvent() const { return m_nativeEvent.get(); }
+    NSEvent* nativeEvent() const LIFETIME_BOUND { return m_nativeEvent.get(); }
 #elif PLATFORM(GTK)
     GdkEvent* nativeEvent() const { return m_nativeEvent.get(); }
 #elif PLATFORM(HAIKU)
@@ -102,7 +102,7 @@ private:
 #if USE(APPKIT)
     NativeWebWheelEvent(WebWheelEventInit&&, NSEvent *);
 
-    RetainPtr<NSEvent> m_nativeEvent;
+    const RetainPtr<NSEvent> m_nativeEvent;
 #elif PLATFORM(GTK) && USE(GTK4)
     NativeWebWheelEvent(WebWheelEventInit&&, GdkEvent*);
 
@@ -119,7 +119,10 @@ private:
 
     MSG m_nativeEvent;
 #else
-    explicit NativeWebWheelEvent(WebWheelEventInit&&);
+    explicit NativeWebWheelEvent(WebWheelEventInit&& init)
+        : WebWheelEvent(WTF::move(init.event), WTF::move(init.wheel))
+    {
+    }
 #endif
 };
 

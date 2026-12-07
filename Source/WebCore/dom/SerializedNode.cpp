@@ -65,15 +65,15 @@ static void addShadowRootIfNecessary(Element& element, std::optional<SerializedN
         return;
 
     element.addShadowRoot(WebCore::ShadowRoot::create(
-        Ref { element.document() }.get(),
+        element.document(),
         serializedRoot->openMode ? ShadowRootMode::Open : ShadowRootMode::Closed,
         serializedRoot->slotAssignmentMode,
         serializedRoot->delegatesFocus,
         WebCore::ShadowRoot::Clonable::Yes,
         serializedRoot->serializable,
         serializedRoot->availableToElementInternals,
-        nullptr,
-        serializedRoot->hasScopedCustomElementRegistry
+        serializedRoot->usesNullCustomElementRegistry ? nullptr : element.document().effectiveGlobalCustomElementRegistry(),
+        serializedRoot->keepsCustomElementRegistryNull
     ));
 }
 
@@ -88,7 +88,7 @@ Ref<Node> SerializedNode::deserialize(SerializedNode&& serializedNode, WebCore::
     Ref node = WTF::switchOn(WTF::move(serializedNode.data), [&] (SerializedNode::Text&& text) -> Ref<Node> {
         return WebCore::Text::create(document, WTF::move(text.data));
     }, [&] (SerializedNode::ProcessingInstruction&& instruction) -> Ref<Node> {
-        return WebCore::ProcessingInstruction::create(document, WTF::move(instruction.target), WTF::move(instruction.data));
+        return WebCore::ProcessingInstruction::createWithoutValidation(document, AtomString { WTF::move(instruction.target) }, WTF::move(instruction.data));
     }, [&] (SerializedNode::DocumentType&& type) -> Ref<Node> {
         return WebCore::DocumentType::create(document, type.name, type.publicId, type.systemId);
     }, [&] (SerializedNode::Comment&& comment) -> Ref<Node> {
@@ -100,12 +100,12 @@ Ref<Node> SerializedNode::deserialize(SerializedNode&& serializedNode, WebCore::
     }, [&] (SerializedNode::Document&& serializedDocument) -> Ref<Node> {
         return WebCore::Document::createCloned(
             serializedDocument.type,
-            document.settings(),
             serializedDocument.url,
             serializedDocument.baseURL,
-            serializedDocument.baseURLOverride,
+            serializedDocument.aboutBaseURL,
             serializedDocument.documentURI,
             document.compatibilityMode(),
+            document.parserContentPolicy(),
             document,
             RefPtr { document.securityOriginPolicy() }.get(),
             serializedDocument.contentType,

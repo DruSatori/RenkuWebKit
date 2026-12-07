@@ -47,6 +47,7 @@ class IntRect;
 class KeyboardEvent;
 class Node;
 class Page;
+class RemoteFrame;
 class TreeScope;
 
 struct FocusCandidate;
@@ -59,14 +60,15 @@ public:
     explicit FocusController(Page&, OptionSet<ActivityState>);
 
     WEBCORE_EXPORT void setFocusedFrame(Frame*, BroadcastFocusedFrame = BroadcastFocusedFrame::Yes);
+    WEBCORE_EXPORT void remoteFrameWillGainFocus(RemoteFrame&);
     Frame* focusedFrame() const { return m_focusedFrame.get(); }
     LocalFrame* localFocusedFrame() const { return dynamicDowncast<LocalFrame>(m_focusedFrame.get()); }
-    WEBCORE_EXPORT LocalFrame* NODELETE focusedOrMainFrame() const;
+    NODELETE WEBCORE_EXPORT LocalFrame* focusedOrMainFrame() const;
 
     WEBCORE_EXPORT bool setInitialFocus(FocusDirection, KeyboardEvent*);
     bool advanceFocus(FocusDirection, KeyboardEvent*, bool initialFocus = false);
 
-    WEBCORE_EXPORT bool setFocusedElement(Element*, Frame*, const FocusOptions& = { }, BroadcastFocusedElement = BroadcastFocusedElement::Yes);
+    WEBCORE_EXPORT bool setFocusedElement(Element*, Frame*, const FocusOptions& = { });
 
     void setActivityState(OptionSet<ActivityState>);
 
@@ -122,12 +124,12 @@ private:
     // @return The focus node that comes after/before start node.
     //
     // See http://www.w3.org/TR/html4/interact/forms.html#h-17.11.1
-    Element* findFocusableElementOrScopeOwner(FocusDirection, const FocusNavigationScope&, Node* start, const FocusEventData&);
+    RefPtr<Element> findFocusableElementOrScopeOwner(FocusDirection, const FocusNavigationScope&, Node* start, const FocusEventData&);
 
-    Element* findElementWithExactTabIndex(const FocusNavigationScope&, Node* start, int tabIndex, const FocusEventData&, FocusDirection);
+    RefPtr<Element> findElementWithExactTabIndex(const FocusNavigationScope&, Node* start, int tabIndex, const FocusEventData&, FocusDirection);
     
-    Element* nextFocusableElementOrScopeOwner(const FocusNavigationScope&, Node* start, const FocusEventData&);
-    Element* previousFocusableElementOrScopeOwner(const FocusNavigationScope&, Node* start, const FocusEventData&);
+    RefPtr<Element> nextFocusableElementOrScopeOwner(const FocusNavigationScope&, Node* start, const FocusEventData&);
+    RefPtr<Element> previousFocusableElementOrScopeOwner(const FocusNavigationScope&, Node* start, const FocusEventData&);
 
     bool advanceFocusDirectionallyInContainer(const ContainerNode&, const LayoutRect& startingRect, FocusDirection, const FocusEventData&);
     void findFocusCandidateInContainer(const ContainerNode&, const LayoutRect& startingRect, FocusDirection, const FocusEventData&, FocusCandidate& closest);
@@ -136,7 +138,6 @@ private:
 
     WeakRef<Page> m_page;
     WeakPtr<Frame> m_focusedFrame;
-    WeakPtr<LocalFrame> m_focusedFrameBeforeRemoteFocusBroadcast;
     bool m_isChangingFocusedFrame;
     OptionSet<ActivityState> m_activityState;
 

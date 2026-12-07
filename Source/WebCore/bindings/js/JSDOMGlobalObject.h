@@ -27,6 +27,7 @@
 #pragma once
 
 #include <JavaScriptCore/JSGlobalObject.h>
+#include <JavaScriptCore/ScriptFetchParameters.h>
 #include <JavaScriptCore/WeakGCMap.h>
 #include <WebCore/ProcessQualified.h>
 #include <wtf/Compiler.h>
@@ -36,7 +37,6 @@
 
 namespace JSC {
 
-class ScriptFetchParameters;
 class ScriptFetcher;
 class WebAssemblyCompileOptions;
 enum class JSPromiseRejectionOperation : unsigned;
@@ -79,8 +79,8 @@ public:
     DOMConstructors& constructors() LIFETIME_BOUND { return m_constructors; }
 
     // No locking is necessary for call sites that do not mutate the containers and are not on a GC thread.
-    const JSDOMStructureMap& structures() const LIFETIME_BOUND WTF_IGNORES_THREAD_SAFETY_ANALYSIS { ASSERT(!Thread::mayBeGCThread()); return m_structures; }
-    const DOMGuardedObjectSet& guardedObjects() const LIFETIME_BOUND WTF_IGNORES_THREAD_SAFETY_ANALYSIS { ASSERT(!Thread::mayBeGCThread()); return m_guardedObjects; }
+    const JSDOMStructureMap& structures() const LIFETIME_BOUND WTF_IGNORES_THREAD_SAFETY_ANALYSIS { ASSERT_WITH_SECURITY_IMPLICATION(!Thread::mayBeGCThread()); return m_structures; }
+    const DOMGuardedObjectSet& guardedObjects() const LIFETIME_BOUND WTF_IGNORES_THREAD_SAFETY_ANALYSIS { ASSERT_WITH_SECURITY_IMPLICATION(!Thread::mayBeGCThread()); return m_guardedObjects; }
     const DOMConstructors& constructors() const LIFETIME_BOUND { ASSERT(!Thread::mayBeGCThread()); return m_constructors; }
 
     // The following don't require grabbing the gcLock first and should only be called when the Heap says that mutators don't have to be fenced.
@@ -98,14 +98,13 @@ public:
 
     DECLARE_VISIT_CHILDREN;
 
-    DOMWrapperWorld& world() { return m_world.get(); }
+    DOMWrapperWorld& world() LIFETIME_BOUND { return m_world.get(); }
     bool worldIsNormal() const { return m_worldIsNormal; }
     static constexpr ptrdiff_t offsetOfWorldIsNormal() { return OBJECT_OFFSETOF(JSDOMGlobalObject, m_worldIsNormal); }
 
     JSBuiltinInternalFunctions& builtinInternalFunctions() LIFETIME_BOUND { return m_builtinInternalFunctions; }
 
     static void reportUncaughtExceptionAtEventLoop(JSGlobalObject*, JSC::Exception*);
-    static JSC::JSGlobalObject* deriveShadowRealmGlobalObject(JSC::JSGlobalObject*);
 
     void clearDOMGuardedObjects() const;
 
@@ -127,13 +126,13 @@ public:
     using ScriptErrorCallback = Function<void(const String& message, const String& sourceURL, unsigned lineNumber, unsigned columnNumber)>;
 
     void addScriptErrorCallback(ScriptErrorCallback&&);
-    bool hasScriptErrorCallbacks() const;
+    NODELETE bool hasScriptErrorCallbacks() const;
     void invokeScriptErrorCallbacks(const String& message, const String& sourceURL, unsigned lineNumber, unsigned columnNumber) const;
 
-    void addJSHandle(JSHandleIdentifier, JSC::JSObject&);
-    void refJSHandle(JSHandleIdentifier);
+    JSHandleIdentifier addJSHandle(JSC::JSObject&);
+    NODELETE void refJSHandle(JSHandleIdentifier);
     bool derefJSHandle(JSHandleIdentifier);
-    JSC::JSObject* jsHandle(JSHandleIdentifier) const;
+    NODELETE JSC::JSObject* jsHandle(JSHandleIdentifier) const;
 
 protected:
     JSDOMGlobalObject(JSC::VM&, JSC::Structure*, Ref<DOMWrapperWorld>&&, const JSC::GlobalObjectMethodTable* = nullptr);
@@ -152,6 +151,7 @@ protected:
     static JSC::JSValue moduleLoaderEvaluate(JSC::JSGlobalObject*, JSC::JSModuleLoader*, JSC::JSValue, JSC::JSValue, RefPtr<JSC::ScriptFetcher>, JSC::JSValue, JSC::JSValue);
     static JSC::JSPromise* moduleLoaderImportModule(JSC::JSGlobalObject*, JSC::JSModuleLoader*, JSC::JSString*, RefPtr<JSC::ScriptFetchParameters>, const JSC::SourceOrigin&, bool deferred);
     static JSC::JSObject* moduleLoaderCreateImportMetaProperties(JSC::JSGlobalObject*, JSC::JSModuleLoader*, JSC::JSValue, JSC::JSModuleRecord*, RefPtr<JSC::ScriptFetcher>);
+    NODELETE static bool moduleTypeIsAllowed(JSC::ScriptFetchParameters::Type);
 
     JSDOMStructureMap m_structures WTF_GUARDED_BY_LOCK(m_gcLock);
     DOMGuardedObjectSet m_guardedObjects WTF_GUARDED_BY_LOCK(m_gcLock);
@@ -179,6 +179,8 @@ private:
         size_t refCount { 0 };
     };
     HashMap<JSHandleIdentifier, JSHandleSlot> m_jsHandles WTF_GUARDED_BY_LOCK(m_gcLock);
+    // Keys are kept alive by the matching slot in m_jsHandles, so an address here is never stale.
+    HashMap<JSC::JSObject*, JSHandleIdentifier> m_jsHandleIdentifiers WTF_GUARDED_BY_LOCK(m_gcLock);
 };
 
 JSDOMGlobalObject* toJSDOMGlobalObject(ScriptExecutionContext&, DOMWrapperWorld&);

@@ -33,12 +33,12 @@ class StyleRuleProperty;
 
 class CSSPropertyRule final : public CSSRule {
 public:
-    static Ref<CSSPropertyRule> create(StyleRuleProperty&, CSSStyleSheet* parent);
+    NODELETE static Ref<CSSPropertyRule> create(StyleRuleProperty&, CSSStyleSheet* parent);
     virtual ~CSSPropertyRule();
 
-    String NODELETE name() const;
-    String NODELETE syntax() const;
-    bool NODELETE inherits() const;
+    NODELETE String name() const;
+    NODELETE String syntax() const;
+    NODELETE bool inherits() const;
     String initialValue() const;
 
     String cssText() const final;
@@ -46,7 +46,7 @@ public:
 private:
     CSSPropertyRule(StyleRuleProperty&, CSSStyleSheet*);
     StyleRuleType styleRuleType() const final { return StyleRuleType::Property; }
-    void NODELETE reattach(StyleRuleBase&) final;
+    void reattach(StyleRuleBase&) final;
 
     Ref<StyleRuleProperty> m_propertyRule;
 };

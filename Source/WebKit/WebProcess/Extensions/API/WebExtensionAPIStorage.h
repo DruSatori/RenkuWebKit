@@ -40,26 +40,24 @@ class WebExtensionAPIStorage : public WebExtensionAPIObject, public JSWebExtensi
     WEB_EXTENSION_DECLARE_JS_WRAPPER_CLASS(WebExtensionAPIStorage, storage, storage);
 
 public:
-#if PLATFORM(COCOA)
     bool isPropertyAllowed(const ASCIILiteral& propertyName, WebPage*);
 
-    WebExtensionAPIStorageArea& local();
-    WebExtensionAPIStorageArea& session();
-    WebExtensionAPIStorageArea& sync();
+    WebExtensionAPIStorageArea& local() LIFETIME_BOUND;
+    WebExtensionAPIStorageArea& session() LIFETIME_BOUND;
+    WebExtensionAPIStorageArea& sync() LIFETIME_BOUND;
 
-    WebExtensionAPIEvent& onChanged();
+    WebExtensionAPIEvent& onChanged() LIFETIME_BOUND;
 
 private:
     friend class WebExtensionContextProxy;
 
-    WebExtensionAPIStorageArea& storageAreaForType(WebExtensionDataType);
+    WebExtensionAPIStorageArea& storageAreaForType(WebExtensionDataType) LIFETIME_BOUND;
 
-    RefPtr<WebExtensionAPIStorageArea> m_local;
-    RefPtr<WebExtensionAPIStorageArea> m_session;
-    RefPtr<WebExtensionAPIStorageArea> m_sync;
+    const RefPtr<WebExtensionAPIStorageArea> m_local;
+    const RefPtr<WebExtensionAPIStorageArea> m_session;
+    const RefPtr<WebExtensionAPIStorageArea> m_sync;
 
-    RefPtr<WebExtensionAPIEvent> m_onChanged;
-#endif
+    const RefPtr<WebExtensionAPIEvent> m_onChanged;
 };
 
 } // namespace WebKit

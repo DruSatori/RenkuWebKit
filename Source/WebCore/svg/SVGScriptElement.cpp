@@ -26,6 +26,10 @@
 #include "ElementInlines.h"
 #include "Event.h"
 #include "EventNames.h"
+#include "HTMLParserIdioms.h"
+#include "ReferrerPolicy.h"
+#include "SVGElementTypeHelpers.h"
+#include "SVGNames.h"
 #include "ScriptElement.h"
 #include <wtf/TZoneMallocInlines.h>
 
@@ -34,7 +38,7 @@ namespace WebCore {
 WTF_MAKE_TZONE_ALLOCATED_IMPL(SVGScriptElement);
 
 inline SVGScriptElement::SVGScriptElement(const QualifiedName& tagName, Document& document, bool wasInsertedByParser, bool alreadyStarted)
-    : SVGElement(tagName, document, makeUniqueRef<PropertyRegistry>(*this))
+    : SVGElement(tagName, document, PropertyRegistry::singleton(), TypeFlag::HasDidMoveToNewDocument)
     , SVGURIReference(this)
     , ScriptElement(*this, wasInsertedByParser, alreadyStarted)
 {
@@ -72,7 +76,8 @@ void SVGScriptElement::svgAttributeChanged(const QualifiedName& attrName)
     InstanceInvalidationGuard guard(*this);
 
     if (SVGURIReference::isKnownAttribute(attrName)) {
-        handleSourceAttribute(href());
+        if (auto href = this->href(); !href.isEmpty())
+            handleSourceAttribute(href);
         return;
     }
 
@@ -142,6 +147,21 @@ void SVGScriptElement::didMoveToNewDocument(Document& oldDocument, Document& new
 void SVGScriptElement::eventListenersDidChange()
 {
     setHasRelevantLoadEventsListener(hasEventListeners(eventNames().errorEvent) || hasEventListeners(eventNames().loadEvent));
+}
+
+String SVGScriptElement::crossOrigin() const
+{
+    return parseCORSSettingsAttribute(attributeWithoutSynchronization(SVGNames::crossoriginAttr));
+}
+
+String SVGScriptElement::referrerPolicyForBindings() const
+{
+    return referrerPolicyToString(referrerPolicy());
+}
+
+ReferrerPolicy SVGScriptElement::referrerPolicy() const
+{
+    return parseReferrerPolicy(attributeWithoutSynchronization(SVGNames::referrerpolicyAttr), ReferrerPolicySource::ReferrerPolicyAttribute).value_or(ReferrerPolicy::EmptyString);
 }
 
 }

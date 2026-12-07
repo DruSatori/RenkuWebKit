@@ -56,22 +56,22 @@ WTF_MAKE_TZONE_ALLOCATED_IMPL(GStreamerVideoEncoderFactory);
 
 class GStreamerEncodedImageBuffer : public webrtc::EncodedImageBufferInterface {
 public:
-    static webrtc::scoped_refptr<GStreamerEncodedImageBuffer> create(std::span<const uint8_t> data)
+    static webrtc::scoped_refptr<GStreamerEncodedImageBuffer> create(Vector<uint8_t>&& data)
     {
-        return webrtc::make_ref_counted<GStreamerEncodedImageBuffer>(data);
+        return webrtc::make_ref_counted<GStreamerEncodedImageBuffer>(WTF::move(data));
     }
 
-    const uint8_t* data() const override { return m_data.data(); }
-    size_t size() const override { return m_data.size_bytes(); }
+    const uint8_t* data() const override { return m_data.span().data(); }
+    size_t size() const override { return m_data.size(); }
 
 protected:
-    GStreamerEncodedImageBuffer(std::span<const uint8_t> data)
-        : m_data(data)
+    GStreamerEncodedImageBuffer(Vector<uint8_t>&& data)
+        : m_data(WTF::move(data))
     {
     }
 
 private:
-    std::span<const uint8_t> m_data;
+    Vector<uint8_t> m_data;
 };
 
 class LibWebRTCGStreamerVideoEncoder final : public webrtc::VideoEncoder {
@@ -97,19 +97,19 @@ public:
 
         auto codecName = builder.toString();
         if (codecName.isEmpty()) {
-            gst_printerrln("Unable to create GStreamer video encoder for format %s", sdpVideoFormat.ToString().c_str());
+            SAFE_GST_PRINTERRLN("Unable to create GStreamer video encoder for format %s", UTF8CStringView::unsafeFromUTF8(sdpVideoFormat.ToString().c_str()));
             return;
         }
 
-        GST_INFO("Creating WebRTC video encoder for codec %s", codecName.ascii().data());
+        GST_INFO("Creating WebRTC video encoder for codec %s", makeLossyASCIICString(codecName).data());
         auto result = GStreamerVideoEncoder::create(codecName, config, [](auto&&) { }, [&](auto&& encodedFrame) {
             notifyEncodedFrame(WTF::move(encodedFrame));
         });
         if (!result) {
-            gst_printerrln("Unable to create GStreamer video encoder: %s", result.error().utf8().data());
+            SAFE_GST_PRINTERRLN("Unable to create GStreamer video encoder: %s", makeUTF8CString(result.error()));
             return;
         }
-        m_internalEncoder = WTF::move(*result);
+        lazyInitialize(m_internalEncoder, WTF::move(*result));
     }
 
     void notifyEncodedFrame(WebCore::VideoEncoder::EncodedFrame&& frame)
@@ -121,7 +121,7 @@ public:
             return;
 
         webrtc::EncodedImage encodedImage;
-        encodedImage.SetEncodedData(GStreamerEncodedImageBuffer::create(frame.data.span()));
+        encodedImage.SetEncodedData(GStreamerEncodedImageBuffer::create(WTF::move(frame.data)));
 
         encodedImage._encodedWidth = m_size.width();
         encodedImage._encodedHeight = m_size.height();
@@ -169,13 +169,13 @@ public:
                 mode = WebCore::VideoEncoderScalabilityMode::L1T3;
                 break;
             default:
-                gst_printerrln("Unsupported scalability mode for 1 spatial layer and %zu temporal layers", totalTemporalLayers);
+                SAFE_GST_PRINTERRLN("Unsupported scalability mode for 1 spatial layer and %zu temporal layers", totalTemporalLayers);
                 return;
             }
             break;
         }
         default:
-            gst_printerrln("Unsupported scalability mode for %zu spatial layers", totalSpatialLayers);
+            SAFE_GST_PRINTERRLN("Unsupported scalability mode for %zu spatial layers", totalSpatialLayers);
             return;
         }
         auto bitRateAllocation = WebCore::WebKitVideoEncoderBitRateAllocation::create(mode);
@@ -238,10 +238,13 @@ public:
 
         m_rtpTimestamps.add(frame.render_time_ms(), frame.rtp_timestamp());
 
+        auto sample = convertLibWebRTCVideoFrameToGStreamerSample(frame);
+        if (!sample)
+            return WEBRTC_VIDEO_CODEC_ENCODER_FAILURE;
+
         auto options = VideoFrameGStreamer::CreateOptions();
         options.rotation = videoRotationFromLibWebRTCVideoFrame(frame);
         auto colorSpace = colorSpaceFromLibWebRTCVideoFrame(frame);
-        auto sample = convertLibWebRTCVideoFrameToGStreamerSample(frame);
 
         if (auto size = getVideoResolutionFromCaps(gst_sample_get_caps(sample.get()))) [[likely]]
             options.presentationSize = roundedIntSize(*size);
@@ -273,11 +276,11 @@ public:
 private:
     webrtc::SdpVideoFormat m_sdpVideoFormat;
     webrtc::CodecSpecificInfo m_codecInfo;
-    RefPtr<WebCore::VideoEncoder> m_internalEncoder;
+    const RefPtr<WebCore::VideoEncoder> m_internalEncoder;
     webrtc::EncodedImageCallback* m_encodedImageCallback;
     IntSize m_size;
     std::optional<double> m_frameRate;
-    HashMap<int64_t, uint32_t, WTF::IntHash<int64_t>, WTF::UnsignedWithZeroKeyHashTraits<int64_t>> m_rtpTimestamps;
+    HashMap<int64_t, uint32_t> m_rtpTimestamps;
 };
 
 std::unique_ptr<webrtc::VideoEncoder> GStreamerVideoEncoderFactory::Create(const webrtc::Environment& environment, const webrtc::SdpVideoFormat& format)

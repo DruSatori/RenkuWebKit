@@ -30,8 +30,8 @@
 
 #import "CDMInstance.h"
 #import "CDMSessionAVContentKeySession.h"
-#import "ContentType.h"
 #import "Logging.h"
+#import "MIMEType.h"
 #import "MediaPlayerPrivateMediaSourceAVFObjC.h"
 #import "MediaSourcePrivateClient.h"
 #import "MediaStrategy.h"
@@ -98,19 +98,31 @@ void MediaSourcePrivateAVFObjC::setPlayer(MediaPlayerPrivateInterface* player)
     m_renderer = renderer.get();
     ensureOnDispatcher([protectedThis = Ref { *this }, renderer = WTF::move(renderer)] {
         for (Ref sourceBuffer : protectedThis->sourceBuffers())
-            downcast<SourceBufferPrivateAVFObjC>(sourceBuffer)->setAudioVideoRenderer(renderer);
+            downcast<SourceBufferPrivateAVFObjC>(sourceBuffer).setAudioVideoRenderer(renderer);
     });
 }
 
-MediaSourcePrivate::AddStatus MediaSourcePrivateAVFObjC::addSourceBuffer(const ContentType& contentType, const MediaSourceConfiguration& configuration, RefPtr<SourceBufferPrivate>& outPrivate)
+void MediaSourcePrivateAVFObjC::willShutdown()
 {
-    DEBUG_LOG(LOGIDENTIFIER, contentType);
+    ALWAYS_LOG(LOGIDENTIFIER);
+
+    RefPtr renderer = m_renderer.get();
+    if (!renderer)
+        return;
+    ensureOnDispatcher([renderer = renderer.releaseNonNull()] {
+        renderer->shutdown();
+    });
+}
+
+MediaSourcePrivate::AddStatus MediaSourcePrivateAVFObjC::addSourceBuffer(const MIMEType& mimeType, const MediaSourceConfiguration& configuration, RefPtr<SourceBufferPrivate>& outPrivate)
+{
+    DEBUG_LOG(LOGIDENTIFIER, mimeType);
 
     RefPtr renderer = m_renderer.get();
     if (!renderer)
         return AddStatus::InvalidState;
 
-    RefPtr parser = SourceBufferParser::create(contentType, configuration);
+    RefPtr parser = SourceBufferParser::create(mimeType, configuration);
     if (!parser)
         return AddStatus::NotSupported;
 #if !RELEASE_LOG_DISABLED
@@ -228,7 +240,7 @@ bool MediaSourcePrivateAVFObjC::needsVideoLayer() const
 {
     assertIsMainThread();
     return std::ranges::any_of(sourceBuffers(), [](auto& sourceBuffer) {
-        return downcast<SourceBufferPrivateAVFObjC>(sourceBuffer)->needsVideoLayer();
+        return downcast<SourceBufferPrivateAVFObjC>(sourceBuffer).needsVideoLayer();
     });
 }
 

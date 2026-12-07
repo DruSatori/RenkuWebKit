@@ -25,7 +25,7 @@
 
 #pragma once
 
-#if !PLATFORM(WPE) && !PLATFORM(GTK)
+#if !USE(ACCELERATED_SURFACE)
 
 #include <WebCore/IntSize.h>
 #include <WebCore/PlatformImage.h>
@@ -80,7 +80,7 @@ private:
     WebCore::IntSize m_size;
     float m_deviceScaleFactor { 1 };
 #if USE(CAIRO)
-    RefPtr<cairo_surface_t> m_surface;
+    const RefPtr<cairo_surface_t> m_surface;
     RefPtr<cairo_surface_t> m_scrollSurface;
     PAL::HysteresisActivity m_scrolledHysteresis;
 #elif USE(SKIA)
@@ -93,4 +93,4 @@ private:
 
 } // namespace WebKit
 
-#endif // !PLATFORM(WPE) && !PLATFORM(GTK)
+#endif // !USE(ACCELERATED_SURFACE)

@@ -44,6 +44,7 @@ if (is_android) {
       }
     }
   }
+
   android_library("native_test_java") {
     testonly = true
     sources = [
@@ -128,6 +129,7 @@ config("angle_common_test_utils_config") {
 
 template("angle_common_test_utils") {
   assert(defined(invoker.angle_util))
+
   angle_source_set(target_name) {
     testonly = true
     if (is_ios) {
@@ -231,6 +233,7 @@ angle_test("angle_unittests") {
     ":angle_test_expectations",
     "$angle_root:angle_static",
     "$angle_root:libfeature_support",
+    "$angle_root/util:angle_test_blob_cache",
     "$angle_root/util:angle_util_static",
   ]
 
@@ -285,6 +288,7 @@ if (is_win || is_linux || is_chromeos || is_android || is_fuchsia || is_apple) {
     sources = angle_end2end_tests_sources + [ "angle_end2end_tests_main.cpp" ]
     if (angle_enable_cl) {
       sources += [ "capture_tests/CapturedTestCL.cpp" ]
+      configs += [ "$angle_root:opencl_no_pragma_messages" ]
     }
     libs = []
     defines = []
@@ -328,6 +332,7 @@ if (is_win || is_linux || is_chromeos || is_android || is_fuchsia || is_apple) {
       "$angle_root:angle_gl_enum_utils",
       "$angle_root:angle_image_util",
       "$angle_root:translator",
+      "$angle_root/util:angle_test_blob_cache",
     ]
 
     if (angle_enable_cl) {
@@ -549,6 +554,10 @@ if (is_win || is_linux || is_chromeos || is_android || is_fuchsia || is_apple) {
       sources += angle_white_box_tests_win_sources
     }
 
+    if (angle_enable_gl) {
+      sources += angle_white_box_tests_gl_sources
+    }
+
     configs += [ "${angle_root}:libANGLE_config" ]
 
     deps = [
@@ -606,7 +615,7 @@ template("angle_perftests_common") {
       check_includes = false
     }
     sources = [
-      "../common/base/anglebase/trace_event/trace_event.h",
+      "../libANGLE/trace.h",
       "perf_tests/ANGLEComputeTestCL.cpp",
       "perf_tests/ANGLEComputeTestCL.h",
       "perf_tests/ANGLEPerfTest.cpp",
@@ -715,6 +724,11 @@ if (build_angle_perftests) {
       "$angle_spirv_tools_dir:spvtools_val",
     ]
 
+    if (angle_enable_vulkan) {
+      sources += angle_perf_tests_vulkan_sources
+      deps += [ "$angle_root/util:angle_test_blob_cache" ]
+    }
+
     data = [
       "$angle_root/scripts/process_angle_perf_results.py",
       "$angle_root/src/tests/py_utils/android_helper.py",
@@ -730,16 +744,6 @@ if (build_angle_perftests) {
 
     if (angle_build_mesa) {
       data_deps += [ "$angle_root/third_party/mesa" ]
-    }
-
-    if (is_win || is_linux || is_chromeos) {
-      data_deps += [ "${angle_root}/third_party/glmark2:glmark2_angle" ]
-    }
-    if (is_win && target_cpu != "arm64") {
-      data_deps += [ "${angle_root}/third_party/glmark2:glmark2_wgl" ]
-    }
-    if ((is_linux || is_chromeos) && angle_use_x11) {
-      data_deps += [ "${angle_root}/third_party/glmark2:glmark2_glx" ]
     }
   }
 }
@@ -1196,6 +1200,7 @@ if (build_angle_gles1_conform_tests) {
       ]
     }
   }
+
   source_set("angle_gles1_primtest_no_gtest") {
     configs += [
       ":angle_gles1_conform_support",
@@ -1263,6 +1268,7 @@ if (build_angle_gles1_conform_tests) {
       "${angle_root}:angle_backend_config",
     ]
   }
+
   source_set("angle_gles1_covegl_no_gtest_source") {
     configs += [
       ":angle_gles1_conform_support",
@@ -1612,6 +1618,12 @@ if (build_angle_deqp_tests && !is_fuchsia) {
 
   angle_deqp_source_set("angle_deqp_framework_common") {
     sources = deqp_framework_common_sources
+    if (is_win) {
+      sources += deqp_framework_common_win_sources
+    } else {
+      sources += deqp_framework_common_linux_sources
+    }
+
     public_configs = [ ":angle_deqp_framework_common_public_config" ]
     configs += [ ":angle_deqp_framework_common_private_config" ]
     public_deps = [
@@ -1681,6 +1693,7 @@ if (build_angle_deqp_tests && !is_fuchsia) {
     }
     sources = deqp_framework_platform_sources
     libs = []
+    public_deps = []
     if (is_win) {
       sources += [
         "$deqp_path/framework/platform/win32/tcuWGL.cpp",
@@ -1705,14 +1718,20 @@ if (build_angle_deqp_tests && !is_fuchsia) {
         ]
       } else if (angle_use_wayland) {
         sources += [
+          "$angle_root/src/tests/deqp_support/wayland/xdg-shell.h",
           "$deqp_path/framework/platform/lnx/wayland/tcuLnxWayland.cpp",
           "$deqp_path/framework/platform/lnx/wayland/tcuLnxWayland.hpp",
           "$deqp_path/framework/platform/lnx/wayland/tcuLnxWaylandEglDisplayFactory.cpp",
           "$deqp_path/framework/platform/lnx/wayland/tcuLnxWaylandEglDisplayFactory.hpp",
         ]
+        public_deps += [
+          "$wayland_gn_dir:wayland_client",
+          "$wayland_gn_dir:wayland_egl",
+          "$wayland_protocols_gn_dir:xdg_shell_protocol",
+        ]
       }
     }
-    public_deps = [
+    public_deps += [
       ":angle_deqp_framework_common",
       ":angle_deqp_framework_egl",
     ]
@@ -1755,11 +1774,13 @@ if (build_angle_deqp_tests && !is_fuchsia) {
     _api = target_name
 
     config_name = "angle_deqp_${_api}_config"
+
     config(config_name) {
       defines = invoker.defines
     }
 
     shared_library_name = "angle_deqp_lib${_api}"
+
     angle_shared_library(shared_library_name) {
       forward_variables_from(invoker,
                              [
@@ -1858,6 +1879,7 @@ if (build_angle_deqp_tests && !is_fuchsia) {
       target_name = "${_api}_${mustpass_suffix}"
       target_name = string_replace(target_name, "-", "_")
     }
+
     angle_deqp_gtest(target_name) {
       forward_variables_from(invoker, "*")
 
@@ -2085,6 +2107,7 @@ if (build_angle_deqp_tests && !is_fuchsia) {
     split_target = string_split(target_name, "_")
     _api = split_target[0]
     _rotate = split_target[1]
+
     angle_deqp_gtest(target_name) {
       forward_variables_from(invoker, "*")
 
@@ -2173,6 +2196,7 @@ group("angle_tests") {
     deps += [ ":angle_trace_perf_tests" ]
     deps += [ "capture_tests:angle_capture_tests_multi_frame_trace" ]
     deps += [ "capture_tests:angle_capture_tests_active_textures_trace" ]
+    deps += [ "capture_tests:angle_capture_tests_client_wait_sync_trace" ]
     if (angle_enable_cl) {
       deps += [ "capture_tests:angle_capture_tests_multi_frame_cl_trace" ]
     }

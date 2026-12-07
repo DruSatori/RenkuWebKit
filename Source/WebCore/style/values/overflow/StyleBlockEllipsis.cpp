@@ -29,8 +29,7 @@
 #include "CSSKeywordValue.h"
 #include "StyleBuilderChecking.h"
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 // MARK: - Conversion
 
@@ -38,10 +37,10 @@ auto CSSValueConversion<BlockEllipsis>::operator()(BuilderState& state, const CS
 {
     if (auto* keywordValue = dynamicDowncast<CSSKeywordValue>(value)) {
         switch (keywordValue->valueID()) {
-        case CSSValueNoEllipsis:
+        case CSSValueID::NoEllipsis:
             return CSS::Keyword::NoEllipsis { };
-        case CSSValueAuto:
-            return CSS::Keyword::Auto { };
+        case CSSValueID::Ellipsis:
+            return CSS::Keyword::Ellipsis { };
         default:
             state.setCurrentPropertyInvalidAtComputedValueTime();
             return CSS::Keyword::NoEllipsis { };
@@ -51,5 +50,4 @@ auto CSSValueConversion<BlockEllipsis>::operator()(BuilderState& state, const CS
     return toStyleFromCSSValue<String>(state, value);
 }
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

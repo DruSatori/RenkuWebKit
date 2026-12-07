@@ -58,6 +58,7 @@
 #import <mach/task.h>
 #import <ranges>
 #import <wtf/BlockPtr.h>
+#import <wtf/FileSystem.h>
 #import <wtf/OSObjectPtr.h>
 #import <wtf/StdLibExtras.h>
 #import <wtf/UUID.h>
@@ -136,8 +137,8 @@ static bool alertReceived = false;
 
 #if ASSERT_ENABLED
 namespace WTF {
-template<> bool isValidEnum<WebKit::WebPushD::PushMessageDisposition>(std::underlying_type_t<WebKit::WebPushD::PushMessageDisposition>) { return true; }
-template<> bool isValidEnum<WebCore::NotificationDirection>(std::underlying_type_t<WebCore::NotificationDirection>) { return true; }
+template<> bool isValidEnum<WebKit::WebPushD::PushMessageDisposition>(UnderlyingTypeWithBoolPromotedToUint8t<WebKit::WebPushD::PushMessageDisposition>) { return true; }
+template<> bool isValidEnum<WebCore::NotificationDirection>(UnderlyingTypeWithBoolPromotedToUint8t<WebCore::NotificationDirection>) { return true; }
 }
 #endif
 
@@ -153,11 +154,14 @@ static RetainPtr<NSURL> testWebPushDaemonLocation()
 enum LaunchOnlyOnce : BOOL { No, Yes };
 enum class InstallDataStoreDelegate : bool { No, Yes };
 enum class BuiltInNotificationsEnabled : bool { No, Yes };
+enum class BuiltInWebCenters : bool { No, Yes };
+
+static NSString * const testWebPushDaemonLabel = @"org.webkit.webpushtestdaemon";
 
 static NSDictionary<NSString *, id> *testWebPushDaemonPList(NSURL *storageLocation, LaunchOnlyOnce launchOnlyOnce)
 {
     return @{
-        @"Label" : @"org.webkit.webpushtestdaemon",
+        @"Label" : testWebPushDaemonLabel,
         @"LaunchOnlyOnce" : @(static_cast<BOOL>(launchOnlyOnce)),
         @"ThrottleInterval" : @(1),
         @"StandardErrorPath" : [storageLocation URLByAppendingPathComponent:@"daemon_stderr"].path,
@@ -188,10 +192,20 @@ static bool shouldSetupWebPushD()
     return shouldSetup;
 }
 
-static NSURL *setUpTestWebPushD(LaunchOnlyOnce launchOnlyOnce = LaunchOnlyOnce::Yes)
+class ScopedTestWebPushD {
+    WTF_MAKE_NONCOPYABLE(ScopedTestWebPushD);
+public:
+    explicit ScopedTestWebPushD(LaunchOnlyOnce = LaunchOnlyOnce::Yes);
+    ~ScopedTestWebPushD();
+
+private:
+    RetainPtr<NSURL> m_tempDirectory;
+};
+
+ScopedTestWebPushD::ScopedTestWebPushD(LaunchOnlyOnce launchOnlyOnce)
 {
     if (!shouldSetupWebPushD())
-        return nil;
+        return;
 
     NSFileManager *fileManager = [NSFileManager defaultManager];
     NSURL *tempDir = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:@"WebPushDaemonTest"] isDirectory:YES];
@@ -200,31 +214,29 @@ static NSURL *setUpTestWebPushD(LaunchOnlyOnce launchOnlyOnce = LaunchOnlyOnce::
         [fileManager removeItemAtURL:tempDir error:&error];
     EXPECT_NULL(error);
 
-    killFirstInstanceOfDaemon(@"webpushd");
-
     registerPlistWithLaunchD(testWebPushDaemonPList(tempDir, launchOnlyOnce), tempDir);
 
-    return tempDir;
+    m_tempDirectory = tempDir;
 }
 
 // Only works if the test daemon was registered with LaunchOnlyOnce::No.
 static BOOL restartTestWebPushD()
 {
-    return restartService(@"org.webkit.webpushtestdaemon", @"webpushd");
+    return restartService(testWebPushDaemonLabel, @"webpushd");
 }
 
-static void cleanUpTestWebPushD(NSURL *tempDir)
+ScopedTestWebPushD::~ScopedTestWebPushD()
 {
     if (!shouldSetupWebPushD())
         return;
 
-    killFirstInstanceOfDaemon(@"webpushd");
+    EXPECT_TRUE(stopTestDaemon(testWebPushDaemonLabel, @"webpushd"));
 
-    if (![[NSFileManager defaultManager] fileExistsAtPath:tempDir.path])
+    if (![[NSFileManager defaultManager] fileExistsAtPath:m_tempDirectory.get().path])
         return;
 
     NSError *error = nil;
-    [[NSFileManager defaultManager] removeItemAtURL:tempDir error:&error];
+    [[NSFileManager defaultManager] removeItemAtURL:m_tempDirectory.get() error:&error];
 
     if (error)
         NSLog(@"Error removing tempDir URL: %@", error);
@@ -399,6 +411,7 @@ template<> struct TestArgumentCoder<WebKit::WebPushD::WebPushDaemonConnectionCon
         encoder << configuration.pushPartitionString;
         encoder << configuration.dataStoreIdentifier;
         encoder << configuration.declarativeWebPushEnabled;
+        encoder << configuration.builtInNotificationsEnabled;
     }
 };
 
@@ -440,6 +453,28 @@ template<> struct TestArgumentCoder<WebCore::NotificationOptionsPayload> {
     }
 };
 
+template<> struct TestArgumentCoder<WebCore::NotificationData> {
+    static void encode(TestEncoder& encoder, const WebCore::NotificationData& data)
+    {
+        ASSERT(!data.contextIdentifier);
+        encoder << data.navigateURL;
+        encoder << data.title;
+        encoder << data.body;
+        encoder << data.iconURL;
+        encoder << data.tag;
+        encoder << data.language;
+        encoder << data.direction;
+        encoder << data.originString;
+        encoder << data.serviceWorkerRegistrationURL;
+        encoder << data.notificationID;
+        encoder << false; // contextIdentifier (std::nullopt)
+        encoder << data.sourceSession.toUInt64();
+        encoder << data.creationTime.secondsSinceEpoch().seconds();
+        encoder << data.data;
+        encoder << data.silent;
+    }
+};
+
 class WebPushXPCConnectionMessageSender {
 public:
     WebPushXPCConnectionMessageSender(xpc_connection_t connection)
@@ -461,8 +496,7 @@ private:
 
 OSObjectPtr<xpc_object_t> WebPushXPCConnectionMessageSender::messageDictionaryFromEncoder(TestEncoder&& encoder) const
 {
-    // FIXME: This is a false positive. <rdar://164843889>
-    SUPPRESS_RETAINPTR_CTOR_ADOPT OSObjectPtr dictionary = adoptOSObject(xpc_dictionary_create(nullptr, nullptr, 0));
+    OSObjectPtr dictionary = adoptOSObject(xpc_dictionary_create(nullptr, nullptr, 0));
 
     uint64_t protocolVersion = WebKit::WebPushD::protocolVersionValue;
     if (m_shouldIncrementProtocolVersionForTesting)
@@ -474,8 +508,7 @@ OSObjectPtr<xpc_object_t> WebPushXPCConnectionMessageSender::messageDictionaryFr
     OSObjectPtr dispatchData = adoptOSObject(dispatch_data_create(buffer.data(), buffer.size(), mainDispatchQueueSingleton(), ^{
         blockBytes.clear();
     }));
-    // FIXME: This is a false positive. <rdar://164843889>
-    SUPPRESS_RETAINPTR_CTOR_ADOPT OSObjectPtr encoderData = adoptOSObject(xpc_data_create_with_dispatch_data(dispatchData.get()));
+    OSObjectPtr encoderData = adoptOSObject(xpc_data_create_with_dispatch_data(dispatchData.get()));
 
     xpc_dictionary_set_value(dictionary.get(), WebKit::WebPushD::protocolEncodedMessageKey, encoderData.get());
 
@@ -539,8 +572,7 @@ static WebKit::WebPushD::WebPushDaemonConnectionConfiguration defaultWebPushDaem
 
 OSObjectPtr<xpc_connection_t> createAndConfigureConnectionToService(const char* serviceName, std::optional<WebKit::WebPushD::WebPushDaemonConnectionConfiguration> configuration = std::nullopt)
 {
-    // FIXME: This is a false positive. <rdar://164843889>
-    SUPPRESS_RETAINPTR_CTOR_ADOPT OSObjectPtr connection = adoptOSObject(xpc_connection_create_mach_service(serviceName, mainDispatchQueueSingleton(), 0));
+    OSObjectPtr connection = adoptOSObject(xpc_connection_create_mach_service(serviceName, mainDispatchQueueSingleton(), 0));
     xpc_connection_set_event_handler(connection.get(), ^(xpc_object_t) { });
     xpc_connection_activate(connection.get());
     auto sender = WebPushXPCConnectionMessageSender { connection.get() };
@@ -554,10 +586,9 @@ OSObjectPtr<xpc_connection_t> createAndConfigureConnectionToService(const char* 
 
 TEST(WebPushD, BasicCommunication)
 {
-    NSURL *tempDir = setUpTestWebPushD();
+    ScopedTestWebPushD testDaemon;
 
-    // FIXME: This is a false positive. <rdar://164843889>
-    SUPPRESS_RETAINPTR_CTOR_ADOPT OSObjectPtr connection = adoptOSObject(xpc_connection_create_mach_service("org.webkit.webpushtestdaemon.service", mainDispatchQueueSingleton(), 0));
+    OSObjectPtr connection = adoptOSObject(xpc_connection_create_mach_service("org.webkit.webpushtestdaemon.service", mainDispatchQueueSingleton(), 0));
 
     __block bool webPushDaemonDone = false;
     __block bool interrupted = false;
@@ -587,7 +618,6 @@ TEST(WebPushD, BasicCommunication)
 
     TestWebKitAPI::Util::run(&messageReplied);
     TestWebKitAPI::Util::run(&interrupted);
-    cleanUpTestWebPushD(tempDir);
 }
 
 static void clearWebsiteDataStore(WKWebsiteDataStore *store)
@@ -790,6 +820,16 @@ async function enableCloseAfterShow()
     return await promise;
 }
 
+async function enableLargeNotificationData()
+{
+    const channel = new MessageChannel();
+    const promise = new Promise((resolve) => {
+        channel.port1.onmessage = (event) => resolve(event.data);
+    });
+    globalRegistration.active.postMessage({ message: "enableLargeNotificationData", port: channel.port2 }, [channel.port2]);
+    return await promise;
+}
+
 async function getNotifications()
 {
     const channel = new MessageChannel();
@@ -817,6 +857,7 @@ static constexpr auto serviceWorkerScriptSource = R"SWRESOURCE(
 let globalPort;
 let showNotifications = true;
 let closeAfterShow = false;
+let largeNotificationData = false;
 
 function notificationToString(n)
 {
@@ -847,6 +888,9 @@ self.addEventListener("message", (event) => {
         port.postMessage(true);
     } else if (message === "enableCloseAfterShow") {
         closeAfterShow = true;
+        port.postMessage(true);
+    } else if (message === "enableLargeNotificationData") {
+        largeNotificationData = true;
         port.postMessage(true);
     } else if (message === "getNotifications" || closeAllNotifications) {
         registration.getNotifications().then((notifications) => {
@@ -909,7 +953,7 @@ self.addEventListener("push", async (event) => {
 
     try {
         if (showNotifications) {
-            await self.registration.showNotification("notification");
+            await self.registration.showNotification("notification", largeNotificationData ? { data: "x".repeat(2 * 1024 * 1024) } : undefined);
             if (closeAfterShow) {
                 let notifications = await registration.getNotifications();
                 notifications.forEach(n => n.close());
@@ -945,7 +989,7 @@ static void enableFeatureForPreferences(NSString *featureName, WKPreferences *pr
 class WebPushDTestWebView {
     WTF_DEPRECATED_MAKE_FAST_ALLOCATED(WebPushDTestWebView);
 public:
-    WebPushDTestWebView(const String& pushPartition, const std::optional<WTF::UUID>& dataStoreIdentifier, WKProcessPool *processPool, TestNotificationProvider& notificationProvider, ASCIILiteral html, InstallDataStoreDelegate installDataStoreDelegate, BuiltInNotificationsEnabled builtInNotificationsEnabled)
+    WebPushDTestWebView(const String& pushPartition, const std::optional<WTF::UUID>& dataStoreIdentifier, WKProcessPool *processPool, TestNotificationProvider& notificationProvider, ASCIILiteral html, InstallDataStoreDelegate installDataStoreDelegate, BuiltInNotificationsEnabled builtInNotificationsEnabled, BuiltInWebCenters builtInWebCenters = BuiltInWebCenters::No)
         : m_pushPartition(pushPartition)
         , m_dataStoreIdentifier(dataStoreIdentifier)
         , m_notificationProvider(notificationProvider)
@@ -986,6 +1030,8 @@ public:
 #if ENABLE(DECLARATIVE_WEB_PUSH)
         dataStoreConfiguration.get().isDeclarativeWebPushEnabled = YES;
 #endif
+        if (builtInWebCenters == BuiltInWebCenters::Yes)
+            dataStoreConfiguration.get().isBuiltInNotificationsEnabled = YES;
 
         // FIXME: This seems like it shouldn't be necessary, but _clearResourceLoadStatistics (called by clearWebsiteDataStore) doesn't seem to work.
         [[NSFileManager defaultManager] removeItemAtURL:[dataStoreConfiguration _resourceLoadStatisticsDirectory] error:nil];
@@ -1164,6 +1210,14 @@ public:
         ASSERT_TRUE([obj isEqual:@YES]);
     }
 
+    void enableLargeNotificationData()
+    {
+        NSError *error = nil;
+        id obj = [m_webView objectByCallingAsyncFunction:@"return await enableLargeNotificationData()" withArguments:@{ } error:&error];
+        ASSERT_FALSE(error);
+        ASSERT_TRUE([obj isEqual:@YES]);
+    }
+
     void enableCloseAfterShow()
     {
         NSError *error = nil;
@@ -1224,7 +1278,7 @@ public:
         __block bool webPushDaemonDone = false;
         sender.sendWithAsyncReplyWithoutUsingIPCConnection(Messages::PushClientConnection::InjectPushMessageForTesting(message), ^(const String& error) {
             if (!error.isEmpty())
-                NSLog(@"ERROR: %s", error.utf8().data());
+                SAFE_WTFLOGALWAYS("ERROR: %s", makeUTF8CString(error));
             webPushDaemonDone = true;
         });
         TestWebKitAPI::Util::run(&webPushDaemonDone);
@@ -1238,12 +1292,12 @@ public:
 
     _WKNotificationData *mostRecentNotification()
     {
-        return m_delegate.get().mostRecentNotification.unsafeGet();
+        return m_delegate.get().mostRecentNotification.autorelease();
     }
 
     NSURL *mostRecentActionURL()
     {
-        return m_delegate.get().mostRecentActionURL.unsafeGet();
+        return m_delegate.get().mostRecentActionURL.autorelease();
     }
 
     std::optional<uint64_t> mostRecentAppBadge()
@@ -1326,7 +1380,7 @@ public:
     {
         auto identifier = m_notificationProvider.lastNotificationDataStoreIdentifier();
         if (m_dataStoreIdentifier)
-            EXPECT_WK_STREQ(m_dataStoreIdentifier->toString().utf8().data(), identifier);
+            EXPECT_WK_STREQ(m_dataStoreIdentifier->toString(), identifier);
         else
             EXPECT_NULL(identifier);
     }
@@ -1339,6 +1393,80 @@ public:
         }];
         ASSERT_TRUE(m_notificationProvider.simulateNotificationClick());
         TestWebKitAPI::Util::run(&gotNotificationClick);
+    }
+
+    WebCore::NotificationData persistentNotificationData() const
+    {
+        WebCore::NotificationData notificationData;
+        notificationData.title = "Injected notification"_s;
+        notificationData.originString = m_origin;
+        notificationData.serviceWorkerRegistrationURL = URL { m_url.get() };
+        return notificationData;
+    }
+
+    void injectNotificationClick()
+    {
+        EXPECT_TRUE(injectNotificationClick(persistentNotificationData()));
+    }
+
+    // Returns whether webpushd queued the click.
+    bool injectNotificationClick(const WebCore::NotificationData& notificationData)
+    {
+        // This process connects directly and has the inject entitlement, so webpushd identifies it by
+        // bundleIdentifierOverride rather than by the host app audit token.
+        auto configuration = defaultWebPushDaemonConfiguration();
+        configuration.bundleIdentifierOverride = "com.apple.WebKit.TestWebKitAPI"_s;
+        configuration.pushPartitionString = m_pushPartition;
+        configuration.dataStoreIdentifier = dataStoreIdentifier();
+        auto utilityConnection = createAndConfigureConnectionToService("org.webkit.webpushtestdaemon.service", WTF::move(configuration));
+        auto sender = WebPushXPCConnectionMessageSender { utilityConnection.get() };
+
+        __block bool webPushDaemonDone = false;
+        __block bool injected = false;
+        sender.sendWithAsyncReplyWithoutUsingIPCConnection(Messages::PushClientConnection::InjectNotificationClickForTesting(notificationData), ^(bool result) {
+            injected = result;
+            webPushDaemonDone = true;
+        });
+        TestWebKitAPI::Util::run(&webPushDaemonDone);
+        return injected;
+    }
+
+    NSUInteger receivedMessageCount(NSString *message)
+    {
+        NSUInteger count = 0;
+        for (NSString *receivedMessage in [m_testMessageHandler receivedMessages]) {
+            if ([receivedMessage isEqualToString:message])
+                ++count;
+        }
+        return count;
+    }
+
+    void processPendingWebPushWork()
+    {
+        __block bool done = false;
+        [m_dataStore _processPendingWebPushWorkWithCompletionHandler:^{
+            done = true;
+        }];
+        TestWebKitAPI::Util::run(&done);
+    }
+
+    // Registers for the given service worker messages, runs processPendingWebPushWork(), and returns whether all of them arrived.
+    bool processPendingWebPushWorkExpectingMessages(NSArray<NSString *> *messages)
+    {
+        RetainPtr<NSMutableSet<NSString *>> remaining = adoptNS([[NSMutableSet alloc] initWithArray:messages]);
+        for (NSString *message in messages) {
+            [m_testMessageHandler addMessage:message withHandler:^{
+                [remaining removeObject:message];
+            }];
+        }
+
+        processPendingWebPushWork();
+
+        bool gotAllMessages = TestWebKitAPI::Util::waitFor([&] {
+            return ![remaining count];
+        });
+        EXPECT_TRUE(gotAllMessages) << "Missing service worker messages: " << [[remaining description] UTF8String];
+        return gotAllMessages;
     }
 
     void setITPTimeAdvance(unsigned daysToAdvance)
@@ -1418,12 +1546,13 @@ private:
 
 class WebPushDTest : public ::testing::Test {
 public:
-    WebPushDTest(LaunchOnlyOnce launchOnlyOnce = LaunchOnlyOnce::Yes, ASCIILiteral html = htmlSource, InstallDataStoreDelegate installDataStoreDelegate = InstallDataStoreDelegate::No, BuiltInNotificationsEnabled builtInNotificationsEnabled = BuiltInNotificationsEnabled::No)
-        : m_html(html)
+    WebPushDTest(LaunchOnlyOnce launchOnlyOnce = LaunchOnlyOnce::Yes, ASCIILiteral html = htmlSource, InstallDataStoreDelegate installDataStoreDelegate = InstallDataStoreDelegate::No, BuiltInNotificationsEnabled builtInNotificationsEnabled = BuiltInNotificationsEnabled::No, BuiltInWebCenters builtInWebCenters = BuiltInWebCenters::No)
+        : m_testDaemon(launchOnlyOnce)
+        , m_html(html)
         , m_installDataStoreDelegate(installDataStoreDelegate)
         , m_builtInNotificationsEnabled(builtInNotificationsEnabled)
+        , m_builtInWebCenters(builtInWebCenters)
     {
-        m_tempDirectory = retainPtr(setUpTestWebPushD(launchOnlyOnce));
     }
 
     void SetUp() override
@@ -1433,25 +1562,20 @@ public:
 
         m_notificationProvider = makeUnique<TestWebKitAPI::TestNotificationProvider>(Vector<WKNotificationManagerRef> { [processPool _notificationManagerForTesting], WKNotificationManagerGetSharedServiceWorkerNotificationManager() });
 
-        auto webView = makeUniqueRef<WebPushDTestWebView>(emptyString(), std::nullopt, processPool.get(), *m_notificationProvider, m_html, m_installDataStoreDelegate, m_builtInNotificationsEnabled);
+        auto webView = makeUniqueRef<WebPushDTestWebView>(emptyString(), std::nullopt, processPool.get(), *m_notificationProvider, m_html, m_installDataStoreDelegate, m_builtInNotificationsEnabled, m_builtInWebCenters);
         m_webViews.append(WTF::move(webView));
 
-        auto webViewWithIdentifier1 = makeUniqueRef<WebPushDTestWebView>(emptyString(), WTF::UUID::parse("0bf5053b-164c-4b7d-8179-832e6bf158df"_s), processPool.get(), *m_notificationProvider, m_html, m_installDataStoreDelegate, m_builtInNotificationsEnabled);
+        auto webViewWithIdentifier1 = makeUniqueRef<WebPushDTestWebView>(emptyString(), WTF::UUID::parse("0bf5053b-164c-4b7d-8179-832e6bf158df"_s), processPool.get(), *m_notificationProvider, m_html, m_installDataStoreDelegate, m_builtInNotificationsEnabled, m_builtInWebCenters);
         m_webViews.append(WTF::move(webViewWithIdentifier1));
 
-        auto webViewWithIdentifier2 = makeUniqueRef<WebPushDTestWebView>(emptyString(), WTF::UUID::parse("940e7729-738e-439f-a366-1a8719e23b2d"_s), processPool.get(), *m_notificationProvider, m_html, m_installDataStoreDelegate, m_builtInNotificationsEnabled);
+        auto webViewWithIdentifier2 = makeUniqueRef<WebPushDTestWebView>(emptyString(), WTF::UUID::parse("940e7729-738e-439f-a366-1a8719e23b2d"_s), processPool.get(), *m_notificationProvider, m_html, m_installDataStoreDelegate, m_builtInNotificationsEnabled, m_builtInWebCenters);
         m_webViews.append(WTF::move(webViewWithIdentifier2));
 
-        auto webViewWithPartition = makeUniqueRef<WebPushDTestWebView>("testPartition"_s, std::nullopt, processPool.get(), *m_notificationProvider, m_html, m_installDataStoreDelegate, m_builtInNotificationsEnabled);
+        auto webViewWithPartition = makeUniqueRef<WebPushDTestWebView>("testPartition"_s, std::nullopt, processPool.get(), *m_notificationProvider, m_html, m_installDataStoreDelegate, m_builtInNotificationsEnabled, m_builtInWebCenters);
         m_webViews.append(WTF::move(webViewWithPartition));
 
-        auto webViewWithPartitionAndIdentifier = makeUniqueRef<WebPushDTestWebView>("testPartition"_s, WTF::UUID::parse("940e7729-738e-439f-a366-1a8719e23b2d"_s), processPool.get(), *m_notificationProvider, m_html, m_installDataStoreDelegate, m_builtInNotificationsEnabled);
+        auto webViewWithPartitionAndIdentifier = makeUniqueRef<WebPushDTestWebView>("testPartition"_s, WTF::UUID::parse("940e7729-738e-439f-a366-1a8719e23b2d"_s), processPool.get(), *m_notificationProvider, m_html, m_installDataStoreDelegate, m_builtInNotificationsEnabled, m_builtInWebCenters);
         m_webViews.append(WTF::move(webViewWithPartitionAndIdentifier));
-    }
-
-    ~WebPushDTest()
-    {
-        cleanUpTestWebPushD(m_tempDirectory.get());
     }
 
     Vector<UniqueRef<WebPushDTestWebView>>& webViews() { return m_webViews; }
@@ -1463,9 +1587,9 @@ public:
         auto connection = createAndConfigureConnectionToService("org.webkit.webpushtestdaemon.service");
         auto sender = WebPushXPCConnectionMessageSender { connection.get() };
         bool webPushDaemonDone = false;
-        sender.sendWithAsyncReplyWithoutUsingIPCConnection(Messages::PushClientConnection::GetPushTopicsForTesting(), [&](Vector<String> enabled, Vector<String> ignored) {
-            enabledTopics = enabled;
-            ignoredTopics = ignored;
+        sender.sendWithAsyncReplyWithoutUsingIPCConnection(Messages::PushClientConnection::GetPushTopicsForTesting(), [&](Vector<String>&& enabled, Vector<String>&& ignored) {
+            enabledTopics = WTF::move(enabled);
+            ignoredTopics = WTF::move(ignored);
             webPushDaemonDone = true;
         });
         TestWebKitAPI::Util::run(&webPushDaemonDone);
@@ -1476,12 +1600,13 @@ public:
     size_t subscribedTopicsCount() { return getPushTopics().first.size(); }
 
 protected:
-    RetainPtr<NSURL> m_tempDirectory;
+    ScopedTestWebPushD m_testDaemon;
     std::unique_ptr<TestWebKitAPI::TestNotificationProvider> m_notificationProvider;
     Vector<UniqueRef<WebPushDTestWebView>> m_webViews;
     ASCIILiteral m_html;
     InstallDataStoreDelegate m_installDataStoreDelegate { InstallDataStoreDelegate::No };
     BuiltInNotificationsEnabled m_builtInNotificationsEnabled { BuiltInNotificationsEnabled::No };
+    BuiltInWebCenters m_builtInWebCenters { BuiltInWebCenters::No };
 };
 
 class WebPushDMultipleLaunchTest : public WebPushDTest {
@@ -1966,7 +2091,7 @@ TEST_F(WebPushDBuiltInTest, ShowAndGetNotifications)
     webPushDaemonDone = false;
     sender.sendWithAsyncReplyWithoutUsingIPCConnection(Messages::PushClientConnection::InjectPushMessageForTesting(message), ^(const String& error) {
         if (!error.isEmpty())
-            NSLog(@"ERROR: %s", error.utf8().data());
+            SAFE_WTFLOGALWAYS("ERROR: %s", makeUTF8CString(error));
         webPushDaemonDone = true;
     });
     TestWebKitAPI::Util::run(&webPushDaemonDone);
@@ -2165,6 +2290,143 @@ TEST_F(WebPushDBuiltInTest, ImplicitSilentPushTimerCausesUnsubscribe)
         ASSERT_EQ(subscribedTopicsCount(), webViews().size() - i);
         i++;
     }
+}
+
+class WebPushDBuiltInWebCentersTest : public WebPushDTest {
+public:
+    WebPushDBuiltInWebCentersTest()
+        : WebPushDTest(LaunchOnlyOnce::Yes, htmlSource, InstallDataStoreDelegate::Yes, BuiltInNotificationsEnabled::Yes, BuiltInWebCenters::Yes)
+    {
+        FileSystem::deleteNonEmptyDirectory(webCenterBundlesDirectory());
+    }
+
+    String webCenterBundlesDirectory()
+    {
+        String result;
+        auto connection = createAndConfigureConnectionToService("org.webkit.webpushtestdaemon.service");
+        auto sender = WebPushXPCConnectionMessageSender { connection.get() };
+        bool webPushDaemonDone = false;
+        sender.sendWithAsyncReplyWithoutUsingIPCConnection(Messages::PushClientConnection::GetWebCenterBundlesDirectoryForTesting(), [&](String path) {
+            result = WTF::move(path);
+            webPushDaemonDone = true;
+        });
+        TestWebKitAPI::Util::run(&webPushDaemonDone);
+        return result;
+    }
+
+    Vector<String> webCenterNotifications()
+    {
+        Vector<String> result;
+        auto connection = createAndConfigureConnectionToService("org.webkit.webpushtestdaemon.service");
+        auto sender = WebPushXPCConnectionMessageSender { connection.get() };
+        bool webPushDaemonDone = false;
+        sender.sendWithAsyncReplyWithoutUsingIPCConnection(Messages::PushClientConnection::GetWebCenterNotificationsForTesting(), [&](Vector<String> notifications) {
+            result = WTF::move(notifications);
+            webPushDaemonDone = true;
+        });
+        TestWebKitAPI::Util::run(&webPushDaemonDone);
+        return result;
+    }
+
+    String webCenterBundle(const String& centerIdentifier)
+    {
+        RetainPtr infoPlistPath = FileSystem::pathByAppendingComponents(webCenterBundlesDirectory(), std::initializer_list<StringView>({ centerIdentifier, "Contents"_s, "Info.plist"_s })).createNSString();
+        RetainPtr<NSDictionary> info = [NSDictionary dictionaryWithContentsOfFile:infoPlistPath.get()];
+        if (!info)
+            return { };
+        return makeString(String(info.get()[@"CFBundleIdentifier"]), '|', String(info.get()[@"CFBundleDisplayName"]), '|', String(info.get()[@"CFBundleName"]), '|', String(info.get()[@"CFBundlePackageType"]));
+    }
+
+    void setWebCenterNotificationsDisabled(const String& centerIdentifier, bool disabled)
+    {
+        auto connection = createAndConfigureConnectionToService("org.webkit.webpushtestdaemon.service");
+        auto sender = WebPushXPCConnectionMessageSender { connection.get() };
+        bool webPushDaemonDone = false;
+        sender.sendWithAsyncReplyWithoutUsingIPCConnection(Messages::PushClientConnection::SetWebCenterNotificationsDisabledForTesting(centerIdentifier, disabled), [&] {
+            webPushDaemonDone = true;
+        });
+        TestWebKitAPI::Util::run(&webPushDaemonDone);
+    }
+};
+
+TEST_F(WebPushDBuiltInWebCentersTest, ShowNotificationPostsToSiteWebCenter)
+{
+    auto& unpartitionedView = webViews().first();
+    unpartitionedView->subscribe();
+    unpartitionedView->injectPushMessage(@{ });
+    RetainPtr message = unpartitionedView->fetchPushMessage();
+    ASSERT_TRUE(message);
+    ASSERT_TRUE(unpartitionedView->expectDecryptedMessage(@"null data", message.get()));
+
+    auto notifications = webCenterNotifications();
+    ASSERT_EQ(notifications.size(), 1u);
+    EXPECT_WK_STREQ(notifications[0], "web.com.apple.WebKit.TestWebKitAPI@example.com|notification|example.com||headTruncateSubtitle|notificationData");
+
+    // A partitioned (Dock web app style) connection keeps today's behavior even when the data store opts in.
+    auto& partitionedView = webViews().last();
+    partitionedView->subscribe();
+    partitionedView->injectPushMessage(@{ });
+    message = partitionedView->fetchPushMessage();
+    ASSERT_TRUE(message);
+    ASSERT_TRUE(partitionedView->expectDecryptedMessage(@"null data", message.get()));
+
+    EXPECT_EQ(webCenterNotifications().size(), 1u);
+}
+
+TEST_F(WebPushDBuiltInWebCentersTest, ShowNotificationDropsOversizedNotificationData)
+{
+    auto& webView = webViews().first();
+    webView->subscribe();
+    webView->enableLargeNotificationData();
+    webView->injectPushMessage(@{ });
+    RetainPtr message = webView->fetchPushMessage();
+    ASSERT_TRUE(message);
+    ASSERT_TRUE(webView->expectDecryptedMessage(@"null data", message.get()));
+
+    auto notifications = webCenterNotifications();
+    ASSERT_EQ(notifications.size(), 1u);
+    EXPECT_WK_STREQ(notifications[0], "web.com.apple.WebKit.TestWebKitAPI@example.com|notification|example.com||headTruncateSubtitle|");
+}
+
+TEST_F(WebPushDBuiltInWebCentersTest, ShowNotificationCreatesSiteWebCenterBundle)
+{
+    static constexpr auto centerIdentifier = "web.com.apple.WebKit.TestWebKitAPI@example.com"_s;
+    EXPECT_TRUE(webCenterBundle(centerIdentifier).isEmpty());
+
+    auto& webView = webViews().first();
+    webView->subscribe();
+    webView->injectPushMessage(@{ });
+    RetainPtr message = webView->fetchPushMessage();
+    ASSERT_TRUE(message);
+    ASSERT_TRUE(webView->expectDecryptedMessage(@"null data", message.get()));
+
+    EXPECT_WK_STREQ(webCenterBundle(centerIdentifier), "example.com|example.com|example.com|BNDL");
+}
+
+TEST_F(WebPushDBuiltInWebCentersTest, ShowNotificationSkipsTurnedOffWebCenter)
+{
+    static constexpr auto centerIdentifier = "web.com.apple.WebKit.TestWebKitAPI@example.com"_s;
+    setWebCenterNotificationsDisabled(centerIdentifier, true);
+
+    auto& webView = webViews().first();
+    webView->subscribe();
+    webView->injectPushMessage(@{ });
+    RetainPtr message = webView->fetchPushMessage();
+    ASSERT_TRUE(message);
+    ASSERT_TRUE(webView->expectDecryptedMessage(@"null data", message.get()));
+
+    EXPECT_TRUE(webCenterNotifications().isEmpty());
+
+    setWebCenterNotificationsDisabled(centerIdentifier, false);
+
+    webView->injectPushMessage(@{ });
+    message = webView->fetchPushMessage();
+    ASSERT_TRUE(message);
+    ASSERT_TRUE(webView->expectDecryptedMessage(@"null data", message.get()));
+
+    auto notifications = webCenterNotifications();
+    ASSERT_EQ(notifications.size(), 1u);
+    EXPECT_WK_STREQ(notifications[0], "web.com.apple.WebKit.TestWebKitAPI@example.com|notification|example.com||headTruncateSubtitle|notificationData");
 }
 
 #endif // HAVE(FULL_FEATURED_USER_NOTIFICATIONS)
@@ -2769,7 +3031,7 @@ static size_t expectedSuccessfulMessages()
 // Directly message the daemon to do JSON parsing validation on the declarative message
 TEST(WebPushD, DeclarativeParsing)
 {
-    setUpTestWebPushD();
+    ScopedTestWebPushD testDaemon;
 
     auto utilityConnection = createAndConfigureConnectionToService("org.webkit.webpushtestdaemon.service");
 
@@ -2820,7 +3082,7 @@ TEST(WebPushD, DeclarativeParsing)
 // back into the client for showing the notification, etc.
 TEST(WebPushD, DeclarativeWebPushHandling)
 {
-    setUpTestWebPushD();
+    ScopedTestWebPushD testDaemon;
 
     RetainPtr dataStoreConfiguration = adoptNS([_WKWebsiteDataStoreConfiguration new]);
     dataStoreConfiguration.get().webPushMachServiceName = @"org.webkit.webpushtestdaemon.service";
@@ -2882,7 +3144,7 @@ TEST(WebPushD, DeclarativeWebPushHandling)
 
 TEST(WebPushD, WKWebPushDaemonConnectionRequestPushPermission)
 {
-    setUpTestWebPushD();
+    ScopedTestWebPushD testDaemon;
 
     RetainPtr configuration = adoptNS([[_WKWebPushDaemonConnectionConfiguration alloc] init]);
     configuration.get().machServiceName = @"org.webkit.webpushtestdaemon.service";
@@ -2915,7 +3177,7 @@ TEST(WebPushD, WKWebPushDaemonConnectionRequestPushPermission)
 
 TEST(WebPushD, WKWebPushDaemonConnectionPushNotifications)
 {
-    setUpTestWebPushD();
+    ScopedTestWebPushD testDaemon;
 
     RetainPtr configuration = adoptNS([[_WKWebPushDaemonConnectionConfiguration alloc] init]);
     configuration.get().machServiceName = @"org.webkit.webpushtestdaemon.service";
@@ -3082,7 +3344,7 @@ TEST(WebPushD, WKWebPushDaemonConnectionPushNotifications)
 
 TEST(WebPushD, WKWebPushDaemonConnectionSubscribeWithBadIPCVersionRaisesException)
 {
-    setUpTestWebPushD();
+    ScopedTestWebPushD testDaemon;
 
     auto utilityConnection = createAndConfigureConnectionToService("org.webkit.webpushtestdaemon.service");
     auto sender = WebPushXPCConnectionMessageSender { utilityConnection.get() };
@@ -3175,6 +3437,26 @@ public:
     }
 };
 
+#if HAVE(FULL_FEATURED_USER_NOTIFICATIONS)
+TEST_F(WebPushDBuiltInWebCentersTest, DeclarativePushNotificationIsShownOnSiteWebCenter)
+{
+    auto& view = webViews().first();
+    view->subscribe();
+
+    // json40 is mutable; the service worker retitles the proposed notification "Gotcha!".
+    view->injectDeclarativePushMessage(json40);
+    RetainPtr message = view->fetchPushMessage();
+    ASSERT_TRUE(message);
+    view->processPushMessage(message.get());
+
+    // An opted-in browser data store shows the resulting notification on the site's web center, through webpushd.
+    // The app's delegate isn't asked to show it (the test delegate RELEASE_ASSERTs if it is).
+    auto notifications = webCenterNotifications();
+    ASSERT_EQ(notifications.size(), 1u);
+    EXPECT_TRUE(notifications[0].startsWith("web.com.apple.WebKit.TestWebKitAPI@example.com|Gotcha!|"_s));
+}
+#endif // HAVE(FULL_FEATURED_USER_NOTIFICATIONS)
+
 TEST_F(WebPushDPushNotificationEventTest, Basic)
 {
     prep();
@@ -3231,6 +3513,85 @@ TEST_F(WebPushDPushNotificationEventTest, Basic)
 }
 
 #endif // ENABLE(DECLARATIVE_WEB_PUSH)
+
+TEST_F(WebPushDTest, PendingNotificationClickIsProcessedByMatchingDataStore)
+{
+    for (auto& view : webViews()) {
+        view->subscribe();
+        EXPECT_TRUE(view->hasPushSubscription());
+    }
+
+    // Each view has its own (push partition, data store identifier) pair, so a click queued for one
+    // view's subscription set must only be delivered to that view's data store.
+    for (auto& target : webViews()) {
+        target->injectNotificationClick();
+
+        for (auto& other : webViews()) {
+            if (other.ptr() != target.ptr())
+                other->processPendingWebPushWork();
+        }
+
+        EXPECT_TRUE(target->processPendingWebPushWorkExpectingMessages(@[ @"Received: notificationclick" ]));
+    }
+
+    // Each view was the target once, so each service worker got exactly one click.
+    for (auto& view : webViews())
+        EXPECT_EQ(view->receivedMessageCount(@"Received: notificationclick"), 1u);
+}
+
+static WebCore::NotificationData roundTripThroughDictionary(const WebCore::NotificationData& notificationData)
+{
+    RetainPtr dictionary = retainPtr(notificationData.dictionaryRepresentation());
+    auto result = WebCore::NotificationData::fromDictionary(dictionary.get());
+    EXPECT_TRUE(result);
+    return result ? *result : WebCore::NotificationData { };
+}
+
+TEST_F(WebPushDTest, NotificationClicksRoundTrippedThroughUserInfoKeepPersistence)
+{
+    auto& view = webViews().first();
+    view->subscribe();
+
+    // webpushd rebuilds a clicked notification's NotificationData from the userInfo it posted it with
+    // (dictionaryRepresentation()), so persistence has to survive that round trip.
+    auto pageNotification = view->persistentNotificationData();
+    pageNotification.serviceWorkerRegistrationURL = { };
+    auto roundTrippedPageNotification = roundTripThroughDictionary(pageNotification);
+    EXPECT_FALSE(roundTrippedPageNotification.isPersistent());
+
+    // A click on a persistent notification still reaches the service worker.
+    auto roundTrippedPersistentNotification = roundTripThroughDictionary(view->persistentNotificationData());
+    EXPECT_TRUE(roundTrippedPersistentNotification.isPersistent());
+    EXPECT_TRUE(view->injectNotificationClick(roundTrippedPersistentNotification));
+    EXPECT_TRUE(view->processPendingWebPushWorkExpectingMessages(@[ @"Received: notificationclick" ]));
+}
+
+TEST_F(WebPushDTest, InjectedClickOnNonPersistentNotificationIsRejected)
+{
+    auto& view = webViews().first();
+    view->subscribe();
+
+    // Only clicks on persistent notifications are queued, and webpushd reports when it drops one.
+    auto pageNotification = view->persistentNotificationData();
+    pageNotification.serviceWorkerRegistrationURL = { };
+    EXPECT_FALSE(view->injectNotificationClick(pageNotification));
+}
+
+TEST_F(WebPushDTest, MultipleQueuedNotificationClicksAreAllProcessed)
+{
+    auto& view = webViews().first();
+    view->subscribe();
+
+    static constexpr unsigned clickCount = 3;
+    for (unsigned i = 0; i < clickCount; ++i)
+        view->injectNotificationClick();
+
+    view->processPendingWebPushWork();
+    bool gotAllClicks = TestWebKitAPI::Util::waitFor([&] {
+        return view->receivedMessageCount(@"Received: notificationclick") == clickCount;
+    });
+    EXPECT_TRUE(gotAllClicks) << "Received " << view->receivedMessageCount(@"Received: notificationclick") << " clicks";
+}
 
 } // namespace TestWebKitAPI
 

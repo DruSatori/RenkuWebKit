@@ -36,12 +36,11 @@
 #include "StylePrimitiveNumericTypes+Conversions.h"
 #include "StylePrimitiveNumericTypes+Evaluation.h"
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 OpacityParameters OpacityParameters::passthroughForInterpolation()
 {
-    return { .value = CSSFilterFunctionDescriptor<CSSValueOpacity>::initialValueForInterpolation };
+    return { .value = CSSFilterFunctionDescriptor<CSSValueID::Opacity>::initialValueForInterpolation };
 }
 
 bool OpacityParameters::transformColor(SRGBA<float>& color) const
@@ -69,7 +68,7 @@ auto ToStyle<CSS::Opacity>::operator()(const CSS::Opacity& value, const BuilderS
             }
         ) };
     }
-    return { .value = CSSFilterFunctionDescriptor<CSSValueOpacity>::defaultValue };
+    return { .value = CSSFilterFunctionDescriptor<CSSValueID::Opacity>::defaultValue };
 }
 
 // MARK: - Blending
@@ -79,7 +78,7 @@ auto Blending<OpacityParameters>::blend(const OpacityParameters& from, const Opa
     // Accumulate needs to be special cased for filter functions with "initial values
     // for interpolation of 1" to use the formula "Vresult = Va + Vb - 1".
     // https://drafts.csswg.org/filter-effects/#accumulation
-    static_assert(CSSFilterFunctionDescriptor<CSSValueOpacity>::initialValueForInterpolation == 1_css_number);
+    static_assert(CSSFilterFunctionDescriptor<CSSValueID::Opacity>::initialValueForInterpolation == 1_css_number);
 
     if (context.compositeOperation == CompositeOperation::Accumulate) {
         return { OpacityParameters::Parameter {
@@ -107,5 +106,4 @@ auto ToPlatform<OpacityParameters>::operator()(const OpacityParameters& value) -
     return BasicComponentTransferFilterOperation::create(Style::evaluate<double>(value), filterFunctionOperationType<OpacityFunction::name>());
 }
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

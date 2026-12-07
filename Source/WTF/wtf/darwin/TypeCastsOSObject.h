@@ -33,13 +33,6 @@
 // See DispatchOSObject.h or NetworkOSObject.h for how to add support
 // for a new OSObject type.
 
-// Because ARC enablement is a compile-time choice, and we compile this header
-// both ways, we need a separate copy of our code when ARC is enabled.
-#if __has_feature(objc_arc)
-#define dynamicOSObjectCast dynamicOSObjectCastARC
-#define osObjectCast osObjectCastARC
-#endif
-
 namespace WTF {
 
 template<typename> struct OSObjectTypeCastTraits;
@@ -62,7 +55,8 @@ template<typename T> bool isOSObject(CFTypeRef);
 template<> inline bool isOSObject<OSObjectTypeCastTraits<TypeName>::BaseType>(CFTypeRef object) \
 { \
     RetainPtr cls = object_getClass(bridge_id_cast(object)); \
-    return class_conformsToProtocol(cls.get(), objc_getProtocol(ProtocolString)); \
+    RetainPtr protocol = objc_getProtocol(ProtocolString); \
+    return class_conformsToProtocol(cls.get(), protocol); \
 } \
 
 #ifdef __OBJC__

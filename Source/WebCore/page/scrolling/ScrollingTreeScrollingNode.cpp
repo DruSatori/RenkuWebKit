@@ -37,6 +37,7 @@
 #include "ScrollingStateTree.h"
 #include "ScrollingTree.h"
 #include "ScrollingTreeScrollingNodeDelegate.h"
+#include <wtf/Borrow.h>
 #include <wtf/Scope.h>
 #include <wtf/SetForScope.h>
 #include <wtf/TZoneMallocInlines.h>
@@ -208,7 +209,10 @@ bool ScrollingTreeScrollingNode::shouldRubberBandOnSide(BoxSide side, RectEdges<
 
 bool ScrollingTreeScrollingNode::shouldRubberBand(const PlatformWheelEvent& wheelEvent, EventTargeting eventTargeting) const
 {
-    if (isLatchedNode())
+    // A root latched while it couldn't scroll rubber-bands as if it weren't latched. Check that first: in the web process, the
+    // EventDispatcher queue clears the latch when the next gesture starts while the scrolling thread may be here, and checking
+    // isLatchedNode() first could then see the latch but miss, by the second check, that it was this kind of latch.
+    if (!scrollingTree()->isLatchedToUnscrollableRoot() && isLatchedNode())
         return true;
 
     if (eventTargeting == EventTargeting::NodeOnly)
@@ -346,6 +350,13 @@ std::optional<RubberbandingState> ScrollingTreeScrollingNode::captureRubberbandi
 }
 #endif
 
+Vector<PlatformLayerContainer, 2> ScrollingTreeScrollingNode::hitTestableScrollbarLayers() const
+{
+    if (m_delegate)
+        return m_delegate->hitTestableScrollbarLayers();
+    return { };
+}
+
 void ScrollingTreeScrollingNode::willStartAnimatedScroll()
 {
     scrollingTree()->scrollingTreeNodeWillStartAnimatedScroll(*this);
@@ -370,15 +381,21 @@ void ScrollingTreeScrollingNode::didStopWheelEventScroll()
         scrollingTree()->scrollingTreeNodeDidStopWheelEventScroll(*this);
 }
 
-bool ScrollingTreeScrollingNode::startAnimatedScrollToPosition(FloatPoint destinationPosition)
+bool ScrollingTreeScrollingNode::startAnimatedScrollToPosition(FloatPoint destinationPosition, ScrollAnimationCurve curve)
 {
-    return m_delegate ? m_delegate->startAnimatedScrollToPosition(destinationPosition) : false;
+    return m_delegate ? m_delegate->startAnimatedScrollToPosition(destinationPosition, curve) : false;
 }
 
 void ScrollingTreeScrollingNode::stopAnimatedScroll(EnumSet<AnimatedScrollType> scrollTypesToStop)
 {
     if (m_delegate)
         m_delegate->stopAnimatedScroll(scrollTypesToStop);
+}
+
+void ScrollingTreeScrollingNode::stopSpringAnimation()
+{
+    if (m_delegate)
+        m_delegate->stopSpringAnimation();
 }
 
 void ScrollingTreeScrollingNode::serviceScrollAnimation(MonotonicTime currentTime)
@@ -405,7 +422,7 @@ void ScrollingTreeScrollingNode::requestKeyboardScroll(const RequestedKeyboardSc
 
 void ScrollingTreeScrollingNode::handleScrollPositionRequests(const ScrollRequestData& requestedScrollData)
 {
-    for (auto& request : requestedScrollData)
+    for (auto& request : borrow(requestedScrollData))
         handleScrollPositionRequest(request);
 }
 
@@ -450,7 +467,12 @@ void ScrollingTreeScrollingNode::handleScrollPositionRequest(const RequestedScro
 
     auto destinationPosition = requestedScrollData.destinationPosition(currentScrollPosition());
     if (isAnimatedUpdate(requestedScrollData.requestType)) {
-        startAnimatedScrollToPosition(destinationPosition);
+        // The animation can complete synchronously (e.g. UIScrollView may not animate). Respond first, because
+        // the web process ignores scroll updates that arrive before the response to its latest request.
+        scopeExit.release();
+        if (tree)
+            tree->didHandleScrollRequestForNode(scrollingNodeID(), requestedScrollData.requestType, currentScrollPosition(), shouldFireScrollEnd, requestedScrollData.identifier);
+        startAnimatedScrollToPosition(destinationPosition, requestedScrollData.animationCurve);
         return;
     }
 
@@ -651,6 +673,16 @@ void ScrollingTreeScrollingNode::scrollbarMinimumThumbLengthDidChange(ScrollbarO
 {
     if (RefPtr tree = scrollingTree())
         tree->scrollingTreeNodeScrollbarMinimumThumbLengthDidChange(scrollingNodeID(), orientation, minimumThumbLength);
+}
+
+bool ScrollingTreeScrollingNode::allowsHorizontalScrolling() const
+{
+    return m_scrollableAreaParameters.allowsHorizontalScrolling;
+}
+
+bool ScrollingTreeScrollingNode::allowsVerticalScrolling() const
+{
+    return m_scrollableAreaParameters.allowsVerticalScrolling;
 }
 
 } // namespace WebCore

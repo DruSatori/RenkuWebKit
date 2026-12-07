@@ -31,18 +31,17 @@
 #include "StylePrimitiveNumericTypes+Blending.h"
 #include "StylePrimitiveNumericTypes+CSSValueConversion.h"
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 auto CSSValueConversion<SVGBaselineShift>::operator()(BuilderState& state, const CSSValue& value) -> SVGBaselineShift
 {
     if (RefPtr keywordValue = dynamicDowncast<CSSKeywordValue>(value)) {
         switch (keywordValue->valueID()) {
-        case CSSValueBaseline:
+        case CSSValueID::Baseline:
             return CSS::Keyword::Baseline { };
-        case CSSValueSub:
+        case CSSValueID::Sub:
             return CSS::Keyword::Sub { };
-        case CSSValueSuper:
+        case CSSValueID::Super:
             return CSS::Keyword::Super { };
         default:
             break;
@@ -80,5 +79,4 @@ auto Blending<SVGBaselineShift>::blend(const SVGBaselineShift& a, const SVGBasel
     return Style::blend(*a.tryLengthPercentage(), *b.tryLengthPercentage(), context);
 }
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

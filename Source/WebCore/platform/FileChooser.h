@@ -29,6 +29,7 @@
 
 #pragma once
 
+#include <WebCore/IntRect.h>
 #include <wtf/Platform.h>
 #include <wtf/RefCounted.h>
 #include <wtf/Vector.h>
@@ -62,6 +63,7 @@ struct FileChooserSettings {
 #if ENABLE(MEDIA_CAPTURE)
     MediaCaptureType mediaCaptureType { MediaCaptureType::MediaCaptureTypeNone };
 #endif
+    IntRect elementRectInMainFrameViewCoordinates;
 };
 
 class FileChooserClient {
@@ -77,7 +79,7 @@ public:
     static Ref<FileChooser> create(FileChooserClient&, const FileChooserSettings&);
     WEBCORE_EXPORT ~FileChooser();
 
-    void NODELETE invalidate();
+    NODELETE void invalidate();
 
     WEBCORE_EXPORT void chooseFile(const String& path);
     WEBCORE_EXPORT void chooseFiles(const Vector<String>& paths, const Vector<String>& replacementPaths = { });

@@ -25,15 +25,14 @@
 
 #pragma once
 
-#if (OS(MACOS) || USE(APPLE_INTERNAL_SDK)) && !PLATFORM(MACCATALYST) && !PLATFORM(IOS_FAMILY_SIMULATOR)
+#if ENABLE(LIB_JSC_TOOLS)
 
 #include <optional>
 #include <span>
 #include <stdint.h>
 #include <string_view>
 
-namespace JSC {
-namespace Corpse {
+namespace JSC::Corpse {
 
 // A forward byte parser over a local buffer. Every read reports whether it got
 // what it asked for, and a read that fails consumes nothing.
@@ -65,7 +64,6 @@ private:
     size_t m_position;
 };
 
-} // namespace Corpse
-} // namespace JSC
+} // namespace JSC::Corpse
 
-#endif // (OS(MACOS) || USE(APPLE_INTERNAL_SDK)) && !PLATFORM(MACCATALYST) && !PLATFORM(IOS_FAMILY_SIMULATOR)
+#endif // ENABLE(LIB_JSC_TOOLS)

@@ -40,6 +40,7 @@ Tests/WebKit/WKWebView/mac/ContextMenuDefaultItemsHaveTags.mm @nonARC @no-unify
 Tests/WebKit/WKWebView/mac/ContextMenuMouseEvents.mm @nonARC
 Tests/WebKit/WKWebView/mac/ContextMenuTests.mm @nonARC @no-unify
 Tests/WebKit/WKWebView/mac/CrossPartitionFileSchemeAccess.mm @nonARC @no-unify
+Tests/WebKit/WKWebView/mac/DataListTests.mm @nonARC
 Tests/WebKit/WKWebView/mac/DateInputTests.mm @nonARC
 Tests/WebKit/WKWebView/mac/DeviceScaleFactorOnBack.mm @nonARC
 Tests/WebKit/WKWebView/mac/DisableAutomaticSpellingCorrection.mm @nonARC
@@ -52,6 +53,8 @@ Tests/WebKit/WKWebView/mac/DragAndDropTestsMac.mm @nonARC
 Tests/WebKit/WKWebView/mac/DynamicDeviceScaleFactor.mm @nonARC
 Tests/WebKit/WKWebView/mac/EditableLegacyWebView.mm @nonARC
 Tests/WebKit/WKWebView/mac/ElementAtPointInWebFrame.mm @nonARC @no-unify
+Tests/WebKit/WKWebView/mac/FindMatchRects.mm @nonARC
+Tests/WebKit/WKWebView/mac/FindOverlay.mm @nonARC
 Tests/WebKit/WKWebView/mac/FirstResponderScrollingPosition.mm @nonARC @no-unify
 Tests/WebKit/WKWebView/mac/FirstResponderSuppression.mm @nonARC
 Tests/WebKit/WKWebView/mac/FontManagerTests.mm @nonARC @no-unify
@@ -83,6 +86,7 @@ Tests/WebKit/WKWebView/mac/MouseEventTests.mm @nonARC @no-unify
 Tests/WebKit/WKWebView/mac/NoPolicyDelegateResponse.mm @nonARC @no-unify
 Tests/WebKit/WKWebView/mac/NSResponderTests.mm @nonARC
 Tests/WebKit/WKWebView/mac/PageVisibilityStateWithWindowChanges.mm @nonARC @no-unify
+Tests/WebKit/WKWebView/mac/PopupMenuTests.mm @nonARC
 Tests/WebKit/WKWebView/mac/RenderedImageFromDOMNode.mm @nonARC @no-unify
 Tests/WebKit/WKWebView/mac/RenderedImageFromDOMRange.mm @nonARC @no-unify
 Tests/WebKit/WKWebView/mac/ScrollbarTests.mm @nonARC @no-unify
@@ -102,6 +106,7 @@ Tests/WebKit/WKWebView/mac/SubresourceErrorCrash.mm @nonARC
 Tests/WebKit/WKWebView/mac/TypingStyleCrash.mm @nonARC
 Tests/WebKit/WKWebView/mac/ViewportSizeForViewportUnits.mm @nonARC @no-unify
 Tests/WebKit/WKWebView/mac/WebScriptObjectDescription.mm @nonARC @no-unify
+Tests/WebKit/WKWebView/mac/WebScriptObjectNonASCIINames.mm @nonARC
 Tests/WebKit/WKWebView/mac/WebViewCanPasteURL.mm @nonARC
 Tests/WebKit/WKWebView/mac/WebViewCanPasteZeroPng.mm @nonARC
 Tests/WebKit/WKWebView/mac/WebViewCloseInsideDidFinishLoadForFrame.mm @nonARC @no-unify
@@ -112,6 +117,8 @@ Tests/WebKit/WKWebView/mac/WebViewScheduleInRunLoop.mm @nonARC @no-unify
 Tests/WebKit/WKWebView/mac/WillPerformClientRedirectToURLCrash.mm @nonARC @no-unify
 Tests/WebKit/WKWebView/mac/WillSendSubmitEvent.mm @nonARC @no-unify
 Tests/WebKit/WKWebView/mac/WindowlessWebViewWithMedia.mm @nonARC @no-unify
+Tests/WebKit/WKWebView/mac/WKInspectorAttachment.mm @nonARC @no-unify
 Tests/WebKit/WKWebView/mac/WKWebViewCoders.mm @nonARC
 Tests/WebKit/WKWebView/mac/WKWebViewMacEditingTests.mm @nonARC @no-unify
+Tests/WebKit/WKWebView/mac/WKWebViewMagnification.mm @nonARC
 Tests/WebKit/WKWebView/mac/WKWebViewTitlebarSeparatorTests.mm @nonARC

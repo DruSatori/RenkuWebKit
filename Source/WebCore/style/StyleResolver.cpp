@@ -36,6 +36,7 @@
 #include "CSSKeywordValueInlines.h"
 #include "CSSKeyframeRule.h"
 #include "CSSKeyframesRule.h"
+#include "CSSNestedDeclarations.h"
 #include "CSSPropertyNames.h"
 #include "CSSSelector.h"
 #include "CSSStyleRule.h"
@@ -106,8 +107,7 @@
 #include <wtf/Vector.h>
 #include <wtf/text/AtomStringHash.h>
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 using namespace HTMLNames;
 
@@ -136,10 +136,10 @@ public:
             m_rootElementStyle = document.initialContainingBlockStyle();
     }
 
-    const Element* NODELETE element() const { return m_element; }
+    NODELETE const Element* element() const { return m_element; }
 
     void setStyle(std::unique_ptr<Style::ComputedStyle> style) { m_style = WTF::move(style); }
-    Style::ComputedStyle* NODELETE style() const { return m_style.get(); }
+    NODELETE Style::ComputedStyle* style() const { return m_style.get(); }
     std::unique_ptr<Style::ComputedStyle> takeStyle() { return WTF::move(m_style); }
 
     void setParentStyle(std::unique_ptr<Style::ComputedStyle> parentStyle)
@@ -147,11 +147,11 @@ public:
         m_ownedParentStyle = WTF::move(parentStyle);
         m_parentStyle = m_ownedParentStyle.get();
     }
-    const Style::ComputedStyle* NODELETE parentStyle() const { return m_parentStyle; }
-    const Style::ComputedStyle* NODELETE parentHighlightStyle() const { return m_parentHighlightStyle; }
-    const Style::ComputedStyle* NODELETE rootElementStyle() const { return m_rootElementStyle; }
+    NODELETE const Style::ComputedStyle* parentStyle() const { return m_parentStyle; }
+    NODELETE const Style::ComputedStyle* parentHighlightStyle() const { return m_parentHighlightStyle; }
+    NODELETE const Style::ComputedStyle* rootElementStyle() const { return m_rootElementStyle; }
 
-    CheckedPtr<TreeResolutionState> NODELETE treeResolutionState() { return m_treeResolutionState; }
+    NODELETE CheckedPtr<TreeResolutionState> treeResolutionState() { return m_treeResolutionState; }
 
 private:
     const Element* m_element { };
@@ -218,7 +218,7 @@ void Resolver::addCurrentSVGFontFaceRules()
     if (document().svgExtensionsIfExists()) {
         auto& svgFontFaceElements = document().svgExtensionsIfExists()->svgFontFaceElements();
         for (Ref svgFontFaceElement : svgFontFaceElements)
-            protect(document())->fontSelector().addFontFaceRule(svgFontFaceElement->fontFaceRule(), svgFontFaceElement->isInUserAgentShadowTree());
+            protect(protect(document())->fontSelector())->addFontFaceRule(svgFontFaceElement->fontFaceRule(), svgFontFaceElement->isInUserAgentShadowTree());
     }
 }
 
@@ -226,7 +226,7 @@ void Resolver::appendAuthorStyleSheets(std::span<const Ref<CSSStyleSheet>> style
 {
     m_ruleSets.appendAuthorStyleSheets(styleSheets, &m_mediaQueryEvaluator, m_inspectorCSSOMWrappers);
 
-    if (auto renderView = document().renderView())
+    if (CheckedPtr renderView = document().renderView())
         renderView->style().fontCascade().update(&protect(document())->fontSelector());
 }
 
@@ -265,7 +265,7 @@ auto Resolver::initializeStateAndStyle(const Element& element, const ResolutionC
             state.style()->inheritFrom(*state.parentStyle());
     } else {
         state.setStyle(defaultStyleForElement(&element));
-        state.setParentStyle(Style::ComputedStyle::clonePtr(*state.style()));
+        state.setParentStyle(Style::ComputedStyle::clonePtr(protect(*state.style())));
     }
 
     // BuilderState::useSVGZoomRulesForLength equivalent
@@ -273,15 +273,15 @@ auto Resolver::initializeStateAndStyle(const Element& element, const ResolutionC
         state.style()->setUseSVGZoomRulesForLength(true);
 
     if (element.isLink()) {
-        auto& style = *state.style();
-        style.setIsLink(true);
-        InsideLink linkState = protect(document())->visitedLinkState().determineLinkState(element);
+        CheckedRef style = *state.style();
+        style->setIsLink(true);
+        InsideLink linkState = protect(protect(document())->visitedLinkState())->determineLinkState(element);
         if (linkState != InsideLink::NotInside) {
             bool forceVisited = InspectorInstrumentation::forcePseudoState(element, CSSSelector::PseudoClass::Visited);
             if (forceVisited)
                 linkState = InsideLink::InsideVisited;
         }
-        style.setInsideLink(linkState);
+        style->setInsideLink(linkState);
     }
 
     return state;
@@ -317,16 +317,17 @@ UnadjustedStyle Resolver::unadjustedStyleForElement(Element& element, const Reso
     if (state.parentStyle())
         matchedPseudoElements.add(state.parentStyle()->highlightPseudoElementTypes());
     if (matchedPseudoElements)
-        style.setHasPseudoStyles(matchedPseudoElements);
+        style.setHasPseudoStyles(matchedPseudoElements, collector.pseudoElementBoxGeneration());
 
     auto elementStyleRelations = commitRelationsToRenderStyle(style, element, collector.styleRelations());
 
-    applyMatchedProperties(state, collector.matchResult(), PropertyCascade::normalProperties());
+    Ref matchResult = collector.releaseMatchResult();
+    applyMatchedProperties(state, matchResult);
 
     return {
         .style = state.takeStyle(),
         .relations = WTF::move(elementStyleRelations),
-        .matchResult = collector.releaseMatchResult()
+        .matchResult = WTF::move(matchResult)
     };
 }
 
@@ -359,12 +360,14 @@ UnadjustedStyle Resolver::unadjustedStyleForCachedMatchResult(Element& element, 
     bool applyPartially = !cachedResult.changedProperties.ids.isEmpty();
 
     auto state = initializeStateAndStyle(element, context, applyPartially ? WTF::move(unadjustedStyle.style) : nullptr);
-    if (!applyPartially) {
+    if (applyPartially)
+        applyMatchedPropertiesPartially(state, protect(*unadjustedStyle.matchResult), WTF::move(cachedResult.changedProperties.ids));
+    else {
+        ASSERT(cachedResult.changedProperties.types == PropertyCascade::normalPropertyTypes());
         state.style()->copyPseudoElementBitsFrom(*unadjustedStyle.style);
         copyRelations(*state.style(), *unadjustedStyle.style);
+        applyMatchedProperties(state, protect(*unadjustedStyle.matchResult));
     }
-
-    applyMatchedProperties(state, protect(*unadjustedStyle.matchResult), WTF::move(cachedResult.changedProperties));
 
     return {
         .style = state.takeStyle(),
@@ -373,34 +376,61 @@ UnadjustedStyle Resolver::unadjustedStyleForCachedMatchResult(Element& element, 
     };
 }
 
-std::unique_ptr<Style::ComputedStyle> Resolver::styleForKeyframe(Element& element, const Style::ComputedStyle& elementStyle, const ResolutionContext& context, const StyleRuleKeyframe& keyframe, BlendingKeyframe& blendingKeyframe) const
+// animation-timing-function and animation-composition in a keyframe describe the composite operation
+// and timing function between this keyframe and the next. interpolate-size is not animatable.
+NODELETE static bool isAnimatedInKeyframe(CSSPropertyID property)
 {
-    // Add all the animating properties to the keyframe.
-    bool hasRevert = false;
+    switch (property) {
+    case CSSPropertyID::AnimationTimingFunction:
+    case CSSPropertyID::AnimationComposition:
+    case CSSPropertyID::InterpolateSize:
+        return false;
+    default:
+        return true;
+    }
+}
+
+static void addAnimatedProperties(BlendingKeyframe& blendingKeyframe, const StyleRuleKeyframe& keyframe, WritingMode writingMode)
+{
     for (auto propertyReference : keyframe.properties()) {
         auto unresolvedProperty = propertyReference.id();
-        // The animation-composition and animation-timing-function within keyframes are special
-        // because they are not animated; they just describe the composite operation and timing
-        // function between this keyframe and the next.
         if (CSSProperty::isDirectionAwareProperty(unresolvedProperty))
             blendingKeyframe.setContainsDirectionAwareProperty(true);
-        if (RefPtr value = propertyReference.value()) {
-            auto resolvedProperty = CSSProperty::resolveDirectionAwareProperty(unresolvedProperty, elementStyle.writingMode());
-            if (resolvedProperty != CSSPropertyAnimationTimingFunction && resolvedProperty != CSSPropertyAnimationComposition) {
-                if (RefPtr customValue = dynamicDowncast<CSSCustomPropertyValue>(*value))
-                    blendingKeyframe.addProperty(customValue->name());
-                else
-                    blendingKeyframe.addProperty(resolvedProperty);
-            }
-            if (isValueID(*value, CSSValueRevert))
-                hasRevert = true;
-        }
+
+        RefPtr value = propertyReference.value();
+        if (!value)
+            continue;
+
+        auto resolvedProperty = CSSProperty::resolveDirectionAwareProperty(unresolvedProperty, writingMode);
+        if (!isAnimatedInKeyframe(resolvedProperty))
+            continue;
+
+        if (RefPtr customValue = dynamicDowncast<CSSCustomPropertyValue>(*value))
+            blendingKeyframe.addProperty(customValue->name());
+        else
+            blendingKeyframe.addProperty(resolvedProperty);
     }
+}
+
+static bool hasRevertValue(const StyleRuleKeyframe& keyframe)
+{
+    for (auto propertyReference : keyframe.properties()) {
+        RefPtr value = propertyReference.value();
+        if (value && isValueID(*value, CSSValueID::Revert))
+            return true;
+    }
+    return false;
+}
+
+std::unique_ptr<Style::ComputedStyle> Resolver::styleForKeyframe(Element& element, const Style::ComputedStyle& elementStyle, const ResolutionContext& context, const StyleRuleKeyframe& keyframe, BlendingKeyframe& blendingKeyframe) const
+{
+    addAnimatedProperties(blendingKeyframe, keyframe, elementStyle.writingMode());
 
     auto state = State(element, nullptr, context.documentElementStyle, context.treeResolutionState.get());
 
     state.setStyle(Style::ComputedStyle::clonePtr(elementStyle));
-    state.setParentStyle(Style::ComputedStyle::clonePtr(context.parentStyle ? *context.parentStyle : elementStyle));
+    CheckedRef style = *state.style();
+    state.setParentStyle(Style::ComputedStyle::clonePtr(context.parentStyle ? *protect(context.parentStyle) : elementStyle));
 
     ElementRuleCollector collector(element, m_ruleSets, context.selectorMatchingState);
 
@@ -408,7 +438,7 @@ std::unique_ptr<Style::ComputedStyle> Resolver::styleForKeyframe(Element& elemen
     if (pseudoElementIdentifier)
         collector.setPseudoElementRequest(*pseudoElementIdentifier);
 
-    if (hasRevert) {
+    if (hasRevertValue(keyframe)) {
         // In the animation origin, 'revert' rolls back the cascaded value to the user level.
         // Therefore, we need to collect UA and user rules.
         collector.setMedium(m_mediaQueryEvaluator);
@@ -416,15 +446,20 @@ std::unique_ptr<Style::ComputedStyle> Resolver::styleForKeyframe(Element& elemen
         collector.matchUserRules();
     }
     collector.addAuthorKeyframeRules(keyframe);
-    Builder builder(*state.style(), builderContext(state), collector.matchResult());
+    Builder builder(style, builderContext(state), protect(collector.matchResult()));
     builder.state().setIsBuildingKeyframeStyle();
     builder.applyAllProperties();
+
+    // Ignore interpolate-size in keyframes. The element's computed value applies.
+    // https://drafts.csswg.org/css-values-5/#interpolate-size
+    style->setInterpolateSize(elementStyle.interpolateSize());
 
     if (state.style()->usesViewportUnits())
         element.document().setHasStyleWithViewportUnits();
 
-    Adjuster adjuster(document(), *state.parentStyle(), nullptr, !pseudoElementIdentifier ? &element : nullptr);
-    adjuster.adjust(*state.style());
+    CheckedRef parentStyle = *state.parentStyle();
+    Adjuster adjuster(document(), parentStyle, nullptr, !pseudoElementIdentifier ? &element : nullptr);
+    adjuster.adjust(style);
 
     blendingKeyframe.setHasPropertiesWithRevertRuleOrLayer(builder.state().hasRevertRuleOrLayerInKeyframeStyle());
 
@@ -447,23 +482,26 @@ static std::pair<SingleAnimationRangeName, Percentage<>> deprecatedStyleRuleKeyf
     return { offsetRangeName, offsetPercentage };
 }
 
-Vector<Ref<StyleRuleKeyframe>> Resolver::keyframeRulesForName(const AtomString& animationName, const TimingFunction* defaultTimingFunction) const
+RefPtr<StyleRuleKeyframes> Resolver::keyframesRuleForName(const AtomString& animationName) const
 {
     if (animationName.isEmpty())
-        return { };
+        return nullptr;
 
     m_keyframesRuleMap.checkConsistency();
 
-    // Check author map first then check user-agent map.
-    auto it = m_keyframesRuleMap.find(animationName);
-    if (it == m_keyframesRuleMap.end()) {
-        it = userAgentKeyframes().find(animationName);
-        if (it == userAgentKeyframes().end())
-            return { };
-    }
+    if (RefPtr rule = m_keyframesRuleMap.get(animationName))
+        return rule;
+    return userAgentKeyframes().get(animationName);
+}
+
+Vector<Ref<StyleRuleKeyframe>> Resolver::keyframeRulesForName(const AtomString& animationName, const TimingFunction* defaultTimingFunction) const
+{
+    RefPtr keyframesRule = keyframesRuleForName(animationName);
+    if (!keyframesRule)
+        return { };
 
     auto compositeOperationForKeyframe = [](Ref<StyleRuleKeyframe> keyframe) -> CompositeOperation {
-        if (auto compositeOperationCSSValue = keyframe->properties().getPropertyCSSValue(CSSPropertyAnimationComposition)) {
+        if (auto compositeOperationCSSValue = protect(keyframe->properties())->getPropertyCSSValue(CSSPropertyID::AnimationComposition)) {
             if (auto compositeOperation = toCompositeOperation(*compositeOperationCSSValue))
                 return *compositeOperation;
         }
@@ -471,7 +509,7 @@ Vector<Ref<StyleRuleKeyframe>> Resolver::keyframeRulesForName(const AtomString& 
     };
 
     auto timingFunctionForKeyframe = [&](Ref<StyleRuleKeyframe> keyframe) -> Ref<const TimingFunction> {
-        if (RefPtr timingFunctionCSSValue = keyframe->properties().getPropertyCSSValue(CSSPropertyAnimationTimingFunction)) {
+        if (RefPtr timingFunctionCSSValue = protect(keyframe->properties())->getPropertyCSSValue(CSSPropertyID::AnimationTimingFunction)) {
             if (RefPtr timingFunction = createTimingFunctionDeprecated(timingFunctionCSSValue.releaseNonNull()))
                 return timingFunction.releaseNonNull();
         }
@@ -491,7 +529,6 @@ Vector<Ref<StyleRuleKeyframe>> Resolver::keyframeRulesForName(const AtomString& 
         return timingFunction;
     };
 
-    Ref keyframesRule = it->value;
     auto* keyframes = &keyframesRule->keyframes();
 
     using KeyframeUniqueKey = std::tuple<SingleAnimationRangeName, double, Ref<const TimingFunction>, CompositeOperation>;
@@ -523,8 +560,8 @@ Vector<Ref<StyleRuleKeyframe>> Resolver::keyframeRulesForName(const AtomString& 
             auto [offsetRangeName, offsetPercentage] = deprecatedStyleRuleKeyframeKeyToStyle(key);
             KeyframeUniqueKey uniqueKey { offsetRangeName, offsetPercentage.value / 100, timingFunction, compositeOperation };
             if (RefPtr existingStyleRuleKeyframe = keyframesMap.get(uniqueKey)) {
-                protect(existingStyleRuleKeyframe->mutableProperties())->mergeAndOverrideOnConflict(originalKeyframe->properties());
-                if (existingStyleRuleKeyframe->keys()[0].rangeName == CSSValueNormal)
+                protect(existingStyleRuleKeyframe->mutableProperties())->mergeAndOverrideOnConflict(protect(originalKeyframe->properties()));
+                if (existingStyleRuleKeyframe->keys()[0].rangeName == CSSValueID::Normal)
                     continue;
                 deduplicatedKeyframes.removeFirstMatching([&](const auto& styleRuleKeyframe) {
                     return styleRuleKeyframe.ptr() == existingStyleRuleKeyframe;
@@ -533,7 +570,7 @@ Vector<Ref<StyleRuleKeyframe>> Resolver::keyframeRulesForName(const AtomString& 
             } else {
                 auto styleRuleKeyframe = StyleRuleKeyframe::create(MutableStyleProperties::create());
                 styleRuleKeyframe->setKey(key);
-                protect(styleRuleKeyframe->mutableProperties())->mergeAndOverrideOnConflict(originalKeyframe->properties());
+                protect(styleRuleKeyframe->mutableProperties())->mergeAndOverrideOnConflict(protect(originalKeyframe->properties()));
                 keyframesMap.set(uniqueKey, styleRuleKeyframe);
                 deduplicatedKeyframes.append(styleRuleKeyframe);
             }
@@ -553,19 +590,20 @@ bool Resolver::keyframeStylesForAnimation(Element& element, const Style::Compute
 
     // Construct and populate the style for each keyframe.
     for (auto& keyframeRule : keyframeRules) {
+        Ref properties = keyframeRule->properties();
         // Add this keyframe style to all the indicated key times
         for (auto& key : keyframeRule->keys()) {
             auto [offsetRangeName, offsetPercentage] = deprecatedStyleRuleKeyframeKeyToStyle(key);
             BlendingKeyframe blendingKeyframe({ offsetRangeName, offsetPercentage }, { nullptr });
             blendingKeyframe.setStyle(styleForKeyframe(element, elementStyle, context, keyframeRule.get(), blendingKeyframe));
-            if (RefPtr timingFunctionCSSValue = keyframeRule->properties().getPropertyCSSValue(CSSPropertyAnimationTimingFunction))
+            if (RefPtr timingFunctionCSSValue = properties->getPropertyCSSValue(CSSPropertyID::AnimationTimingFunction))
                 blendingKeyframe.setTimingFunction(createTimingFunctionDeprecated(timingFunctionCSSValue.releaseNonNull()));
-            if (RefPtr compositeOperationCSSValue = keyframeRule->properties().getPropertyCSSValue(CSSPropertyAnimationComposition)) {
+            if (RefPtr compositeOperationCSSValue = properties->getPropertyCSSValue(CSSPropertyID::AnimationComposition)) {
                 if (auto compositeOperation = toCompositeOperation(compositeOperationCSSValue.releaseNonNull()))
                     blendingKeyframe.setCompositeOperation(*compositeOperation);
             }
             list.insert(WTF::move(blendingKeyframe));
-            list.updatePropertiesMetadata(keyframeRule->properties());
+            list.updatePropertiesMetadata(properties);
         }
     }
 
@@ -599,19 +637,24 @@ static const Style::ComputedStyle* parentHighlightStyleIgnoringPendingUpdate(con
 
 std::optional<ResolvedStyle> Resolver::styleForPseudoElement(Element& element, const PseudoElementRequest& pseudoElementRequest, const ResolutionContext& context)
 {
-    auto parentHighlightStyle = context.parentHighlightStyle;
+    CheckedPtr parentHighlightStyle = context.parentHighlightStyle;
     if (!parentHighlightStyle && isHighlightPseudoElement(pseudoElementRequest.type()))
         parentHighlightStyle = parentHighlightStyleIgnoringPendingUpdate(element, pseudoElementRequest.identifier());
 
-    auto state = State(element, context.parentStyle, context.documentElementStyle, context.treeResolutionState.get(), parentHighlightStyle);
+    auto state = State(element, context.parentStyle, context.documentElementStyle, context.treeResolutionState.get(), parentHighlightStyle.get());
 
-    if (state.parentStyle()) {
-        state.setStyle(Style::ComputedStyle::createPtrWithRegisteredInitialValues(document().customPropertyRegistry()));
-        state.style()->inheritFrom(*state.parentStyle());
+    if (CheckedPtr existingParentStyle = state.parentStyle()) {
+        auto newStyle = Style::ComputedStyle::createPtrWithRegisteredInitialValues(document().customPropertyRegistry());
+        newStyle->inheritFrom(*existingParentStyle);
+        state.setStyle(WTF::move(newStyle));
     } else {
-        state.setStyle(defaultStyleForElement(&element));
-        state.setParentStyle(Style::ComputedStyle::clonePtr(*state.style()));
+        auto newStyle = defaultStyleForElement(&element);
+        state.setParentStyle(Style::ComputedStyle::clonePtr(*newStyle));
+        state.setStyle(WTF::move(newStyle));
     }
+
+    CheckedRef style = *state.style();
+    CheckedRef parentStyle = *state.parentStyle();
 
     ElementRuleCollector collector(element, m_ruleSets, context.selectorMatchingState);
     collector.setPseudoElementRequest(pseudoElementRequest);
@@ -621,6 +664,7 @@ std::optional<ResolvedStyle> Resolver::styleForPseudoElement(Element& element, c
     if (m_matchAuthorAndUserStyles) {
         collector.matchUserRules();
         collector.matchAuthorRules();
+        collector.matchQuirkRules();
     }
 
     ASSERT(!collector.matchedPseudoElements());
@@ -630,14 +674,15 @@ std::optional<ResolvedStyle> Resolver::styleForPseudoElement(Element& element, c
     if (collector.matchResult().isEmpty() && !state.parentHighlightStyle())
         return { };
 
-    state.style()->setPseudoElementIdentifier(pseudoElementRequest.identifier());
+    style->setPseudoElementIdentifier(pseudoElementRequest.identifier());
 
-    applyMatchedProperties(state, collector.matchResult(), PropertyCascade::normalProperties());
+    applyMatchedProperties(state, protect(collector.matchResult()));
 
-    Adjuster adjuster(document(), *state.parentStyle(), context.parentBoxStyle, nullptr);
-    adjuster.adjust(*state.style());
+    CheckedPtr parentBoxStyle = context.parentBoxStyle;
+    Adjuster adjuster(document(), parentStyle, parentBoxStyle.get(), nullptr);
+    adjuster.adjust(style);
 
-    Adjuster::adjustVisibilityForPseudoElement(*state.style(), element);
+    Adjuster::adjustVisibilityForPseudoElement(style, element);
 
     return ResolvedStyle { state.takeStyle(), nullptr, collector.releaseMatchResult() };
 }
@@ -648,21 +693,24 @@ std::unique_ptr<Style::ComputedStyle> Resolver::styleForPage(int pageIndex)
     if (!documentElement || !documentElement->renderStyle())
         return Style::ComputedStyle::createPtr();
 
-    auto state = State(*documentElement, document().initialContainingBlockStyle(), nullptr, nullptr);
+    // The page context inherits from the root element. https://drafts.csswg.org/css-page-3/#page-properties
+    CheckedPtr rootElementStyle = documentElement->renderStyle();
 
-    state.setStyle(Style::ComputedStyle::createPtr());
-    state.style()->inheritFrom(*state.rootElementStyle());
+    auto style = Style::ComputedStyle::createPtrWithRegisteredInitialValues(document().customPropertyRegistry());
+    style->inheritFrom(*rootElementStyle);
 
-    PageRuleCollector collector(m_ruleSets, documentElement->renderStyle()->writingMode());
+    PageRuleCollector collector(m_ruleSets, rootElementStyle->writingMode());
     collector.matchAllPageRules(pageIndex);
 
-    auto& result = collector.matchResult();
-
-    Builder builder(*state.style(), builderContext(state), result);
+    Builder builder(*style, {
+        .document = document(),
+        .parentStyle = rootElementStyle.get(),
+        .rootElementStyle = rootElementStyle.get(),
+        .element = documentElement,
+    }, collector.matchResult());
     builder.applyAllProperties();
 
-    // Now return the style.
-    return state.takeStyle();
+    return style;
 }
 
 std::unique_ptr<Style::ComputedStyle> Resolver::defaultStyleForElement(const Element* element)
@@ -671,12 +719,12 @@ std::unique_ptr<Style::ComputedStyle> Resolver::defaultStyleForElement(const Ele
 
     FontCascadeDescription fontDescription;
     fontDescription.setOneFamily(WebCore::FontFamily { standardFamily, FontFamilyKind::Generic });
-    fontDescription.setKeywordSizeFromIdentifier(CSSValueMedium);
+    fontDescription.setKeywordSizeFromIdentifier(CSSValueID::Medium);
 
-    auto size = fontSizeForKeyword(CSSValueMedium, false, protect(document()));
-    fontDescription.setSpecifiedSize(size);
-    auto computedFontSize = computedFontSizeFromSpecifiedSize(size, fontDescription.isAbsoluteSize(), is<SVGElement>(element), *style, protect(document()));
-    fontDescription.setComputedSize(computedFontSize.size, computedFontSize.usedZoomFactor);
+    auto size = fontSizeForKeyword(CSSValueID::Medium, false, protect(document()));
+    fontDescription.setComputedSize(size);
+    auto usedFontSize = usedFontSizeFromComputedSize(size, fontDescription.isAbsoluteSize(), is<SVGElement>(element), *style, protect(document()));
+    fontDescription.setUsedSize(usedFontSize.size, usedFontSize.zoomFactor);
 
     fontDescription.setShouldAllowUserInstalledFonts(settings().shouldAllowUserInstalledFonts() ? AllowUserInstalledFonts::Yes : AllowUserInstalledFonts::No);
     style->setFontDescription(WTF::move(fontDescription));
@@ -711,27 +759,31 @@ Vector<Ref<const StyleRule>> Resolver::pseudoStyleRulesForElement(const Element*
             collector.matchUserRules();
     }
 
-    if (m_matchAuthorAndUserStyles && (rulesToInclude & AuthorCSSRules))
+    if (m_matchAuthorAndUserStyles && (rulesToInclude & AuthorCSSRules)) {
         collector.matchAuthorRules();
+        collector.matchQuirkRules();
+    }
 
     return collector.matchedRuleList();
 }
 
 void Resolver::invalidateMatchedDeclarationsCache()
 {
-    m_matchedDeclarationsCache.invalidate();
+    protect(m_matchedDeclarationsCache)->invalidate();
 }
 
 void Resolver::clearCachedDeclarationsAffectedByViewportUnits()
 {
-    m_matchedDeclarationsCache.clearEntriesAffectedByViewportUnits();
+    protect(m_matchedDeclarationsCache)->clearEntriesAffectedByViewportUnits();
 }
 
-void Resolver::applyMatchedProperties(State& state, const MatchResult& matchResult, PropertyCascade::IncludedProperties&& includedProperties)
+void Resolver::applyMatchedProperties(State& state, const MatchResult& matchResult)
 {
     auto& style = *state.style();
     auto& parentStyle = *state.parentStyle();
     Ref element = *state.element();
+
+    auto includedProperties = PropertyCascade::normalProperties();
 
     unsigned cacheHash = MatchedDeclarationsCache::computeHash(matchResult, parentStyle.inheritedCustomProperties());
 
@@ -785,8 +837,8 @@ void Resolver::applyMatchedProperties(State& state, const MatchResult& matchResu
 
     if (hasUsableEntry && !cacheResult->entry.isUsableAfterHighPriorityProperties(style)) {
         // High-priority properties may affect resolution of other properties. Kick out the existing cache entry and try again.
-        m_matchedDeclarationsCache.remove(cacheHash);
-        applyMatchedProperties(state, matchResult, PropertyCascade::normalProperties());
+        protect(m_matchedDeclarationsCache)->remove(cacheHash);
+        applyMatchedProperties(state, matchResult);
         return;
     }
 
@@ -799,20 +851,43 @@ void Resolver::applyMatchedProperties(State& state, const MatchResult& matchResu
         m_matchedDeclarationsCache.add(style, parentStyle, cacheHash, matchResult);
 }
 
+void Resolver::applyMatchedPropertiesPartially(State& state, const MatchResult& matchResult, Vector<CSSPropertyID, 4>&& properties)
+{
+    ASSERT(!properties.isEmpty());
+    ASSERT(std::ranges::all_of(properties, MatchResultCache::canApplyPartially));
+
+    // The style is a copy of the element's previous style, so there is nothing to copy from the matched declarations cache,
+    // and the result is not added to it since it was not built from scratch.
+    Builder builder(*state.style(), builderContext(state), matchResult, PropertyCascade::IncludedProperties { .types = { }, .ids = WTF::move(properties) });
+    ASSERT(!builder.state().isBuildingHighlightStyle());
+
+    // Partially applied properties are always low-priority.
+    builder.applyNonHighPriorityProperties();
+    builder.adjustAfterApplying();
+
+    setGlobalStateAfterApplyingProperties(builder.state());
+}
+
 void Resolver::setGlobalStateAfterApplyingProperties(const BuilderState& builderState)
 {
     // FIXME: This stuff should be somewhere else.
-    auto* currentScope = builderState.element() ? &Scope::forNode(*builderState.element()) : nullptr;
-    for (auto& entry : builderState.registeredSubstitutionAttributes()) {
-        ruleSets().mutableFeatures().registerSubstitutionAttribute(entry.name);
-        // For attr() applied to a pseudo-element, the originating element's scope may be
-        // different from this resolver's (e.g. ::placeholder styled in a UA shadow scope, with
-        // the originating <input> in the document scope). Register there too so attribute
-        // changes on the originating element trigger AttributeChangeInvalidation; mark the entry
-        // as shadow-tree-affecting on the originating scope so we only invalidate the host's
-        // shadow subtree when a shadow-piercing rule is the source of the dependency.
-        if (CheckedPtr targetScope = entry.targetScope.get(); targetScope && targetScope.get() != currentScope)
-            const_cast<Scope&>(*targetScope).resolver().ruleSets().mutableFeatures().registerSubstitutionAttribute(entry.name, RuleFeatureSet::AffectsShadowTree::Yes);
+    auto& registeredSubstitutionAttributes = builderState.registeredSubstitutionAttributes();
+    CheckedPtr<const Scope> currentScope;
+    if (!registeredSubstitutionAttributes.isEmpty() && builderState.element())
+        currentScope = &Scope::forNode(*protect(builderState.element()));
+    for (auto& entry : registeredSubstitutionAttributes) {
+        // Register on the scope of the element the attribute is read from, which is where
+        // AttributeChangeInvalidation looks when that attribute changes. For attr() applied to a
+        // pseudo-element that may differ from the scope being styled (e.g. ::placeholder styled in
+        // a UA shadow scope, with the originating <input> in the document scope); remember that so
+        // we only invalidate the host's shadow subtree when a shadow-piercing rule is the source of
+        // the dependency.
+        CheckedPtr targetScope = entry.targetScope.get();
+        CheckedPtr scope = targetScope ? targetScope : currentScope;
+        if (!scope)
+            continue;
+        auto affectsShadowTree = scope != currentScope ? AttributeAffectsShadowTree::Yes : AttributeAffectsShadowTree::No;
+        scope->registerSubstitutionAttribute(entry.name, affectsShadowTree);
     }
     if (builderState.style().usesViewportUnits())
         document().setHasStyleWithViewportUnits();
@@ -908,9 +983,8 @@ const CustomFunctionRegistry* Resolver::customFunctionRegistry() const
 CustomFunctionRegistry& Resolver::ensureCustomFunctionRegistry()
 {
     if (!m_customFunctionRegistry)
-        m_customFunctionRegistry = makeUnique<CustomFunctionRegistry>();
+        lazyInitialize(m_customFunctionRegistry, makeUnique<CustomFunctionRegistry>());
     return *m_customFunctionRegistry;
 }
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

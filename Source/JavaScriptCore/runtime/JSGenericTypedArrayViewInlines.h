@@ -302,7 +302,17 @@ bool JSGenericTypedArrayView<Adaptor>::setFromTypedArray(JSGlobalObject* globalO
             return false;
 
         RELEASE_ASSERT(JSC::elementSize(Adaptor::typeValue) == JSC::elementSize(other->type()));
-        memmove(typedVector() + offset, std::bit_cast<typename Adaptor::Type*>(other->vector()) + objectOffset, length * elementSize);
+        auto* target = std::bit_cast<uint8_t*>(typedVector() + offset);
+        const auto* source = std::bit_cast<const uint8_t*>(std::bit_cast<typename Adaptor::Type*>(other->vector()) + objectOffset);
+        size_t byteLength = length * elementSize;
+        // %TypedArray%.prototype.slice copies bytes in ascending order, so a destination that
+        // overlaps and follows the source reads back its own writes instead of the original bytes.
+        if (type == CopyType::LeftToRight && source < target && target < source + byteLength) {
+            for (size_t i = 0; i < byteLength; ++i)
+                target[i] = source[i];
+            return true;
+        }
+        memmove(target, source, byteLength);
         return true;
     };
 
@@ -485,7 +495,7 @@ bool JSGenericTypedArrayView<Adaptor>::setFromArrayLike(JSGlobalObject* globalOb
     JSObject* source = sourceValue.toObject(globalObject);
     RETURN_IF_EXCEPTION(scope, { });
 
-    JSValue sourceLengthValue = source->get(globalObject, vm.propertyNames->length);
+    JSValue sourceLengthValue = source->get(globalObject, Identifiers::lengthAtom());
     RETURN_IF_EXCEPTION(scope, { });
     size_t sourceLength = sourceLengthValue.toLength(globalObject);
     RETURN_IF_EXCEPTION(scope, { });
@@ -963,7 +973,7 @@ template<typename Adaptor> inline bool JSGenericTypedArrayView<Adaptor>::canAcce
 
 template<typename Adaptor> inline Structure* JSGenericTypedArrayView<Adaptor>::createStructure(VM& vm, JSGlobalObject* globalObject, JSValue prototype)
 {
-    return Structure::create(vm, globalObject, prototype, TypeInfo(typeForTypedArrayType(Adaptor::typeValue), StructureFlags), info(), NonArray);
+    return Structure::create(vm, globalObject, prototype, TypeInfo(typeForTypedArrayType(Adaptor::typeValue), StructureFlags), info(), NonArray | MayHaveIndexedAccessors);
 }
 
 template<typename Adaptor> template<typename, SubspaceAccess access>
@@ -1322,7 +1332,7 @@ inline bool JSGenericTypedArrayView<Adaptor>::radixSortWithCounters(std::span<El
 
 template<typename PassedAdaptor> inline Structure* JSGenericResizableOrGrowableSharedTypedArrayView<PassedAdaptor>::createStructure(VM& vm, JSGlobalObject* globalObject, JSValue prototype)
 {
-    return Structure::create(vm, globalObject, prototype, TypeInfo(typeForTypedArrayType(Base::Adaptor::typeValue), StructureFlags), info(), NonArray);
+    return Structure::create(vm, globalObject, prototype, TypeInfo(typeForTypedArrayType(Base::Adaptor::typeValue), StructureFlags), info(), NonArray | MayHaveIndexedAccessors);
 }
 
 template<typename PassedAdaptor> inline bool JSGenericResizableOrGrowableSharedTypedArrayView<PassedAdaptor>::preventExtensions(JSObject* cell, JSGlobalObject* globalObject)

@@ -100,13 +100,13 @@ struct WEBCORE_EXPORT ModifyHeadersAction {
         using OperationVariant = Variant<AppendOperation, SetOperation, RemoveOperation>;
         OperationVariant operation;
 
-        static Expected<ModifyHeaderInfo, std::error_code> parse(const JSON::Value&);
+        static std::expected<ModifyHeaderInfo, std::error_code> parse(const JSON::Value&);
         ModifyHeaderInfo isolatedCopy() const &;
         ModifyHeaderInfo isolatedCopy() &&;
         friend bool operator==(const ModifyHeaderInfo&, const ModifyHeaderInfo&) = default;
         void serialize(Vector<uint8_t>&) const;
         static ModifyHeaderInfo deserialize(std::span<const uint8_t>);
-        static size_t NODELETE serializedLength(std::span<const uint8_t>);
+        NODELETE static size_t serializedLength(std::span<const uint8_t>);
         void applyToRequest(ResourceRequest&, HashMap<String, ModifyHeadersOperationType>&);
     };
 
@@ -129,13 +129,13 @@ struct WEBCORE_EXPORT ModifyHeadersAction {
     bool isEmptyValue() const { return hashTableType == HashTableType::Empty; }
     static constexpr bool safeToCompareToHashTableEmptyOrDeletedValue = true;
 
-    static Expected<ModifyHeadersAction, std::error_code> parse(const JSON::Object&);
+    static std::expected<ModifyHeadersAction, std::error_code> parse(const JSON::Object&);
     ModifyHeadersAction isolatedCopy() const &;
     ModifyHeadersAction isolatedCopy() &&;
     friend bool operator==(const ModifyHeadersAction&, const ModifyHeadersAction&) = default;
     void serialize(Vector<uint8_t>&) const;
     static ModifyHeadersAction deserialize(std::span<const uint8_t>);
-    static size_t NODELETE serializedLength(std::span<const uint8_t>);
+    NODELETE static size_t serializedLength(std::span<const uint8_t>);
     void applyToRequest(ResourceRequest&, HashMap<String, ModifyHeadersOperationType>&);
 };
 
@@ -165,25 +165,25 @@ struct WEBCORE_EXPORT RedirectAction {
                 bool replaceOnly { false };
                 String value;
 
-                static Expected<QueryKeyValue, std::error_code> parse(const JSON::Value&);
+                static std::expected<QueryKeyValue, std::error_code> parse(const JSON::Value&);
                 QueryKeyValue isolatedCopy() const & { return { key.isolatedCopy(), replaceOnly, value.isolatedCopy() }; }
                 QueryKeyValue isolatedCopy() && { return { WTF::move(key).isolatedCopy(), replaceOnly, WTF::move(value).isolatedCopy() }; }
                 friend bool operator==(const QueryKeyValue&, const QueryKeyValue&) = default;
                 void serialize(Vector<uint8_t>&) const;
                 static QueryKeyValue deserialize(std::span<const uint8_t>);
-                static size_t NODELETE serializedLength(std::span<const uint8_t>);
+                NODELETE static size_t serializedLength(std::span<const uint8_t>);
             };
 
             Vector<QueryKeyValue> addOrReplaceParams;
             Vector<String> removeParams;
 
-            static Expected<QueryTransform, std::error_code> parse(const JSON::Object&);
+            static std::expected<QueryTransform, std::error_code> parse(const JSON::Object&);
             QueryTransform isolatedCopy() const &;
             QueryTransform isolatedCopy() &&;
             friend bool operator==(const QueryTransform&, const QueryTransform&) = default;
             void serialize(Vector<uint8_t>&) const;
             static QueryTransform deserialize(std::span<const uint8_t>);
-            static size_t NODELETE serializedLength(std::span<const uint8_t>);
+            NODELETE static size_t serializedLength(std::span<const uint8_t>);
             void applyToURL(URL&) const;
         };
 
@@ -197,13 +197,13 @@ struct WEBCORE_EXPORT RedirectAction {
         String scheme;
         String username;
 
-        static Expected<URLTransformAction, std::error_code> parse(const JSON::Object&);
+        static std::expected<URLTransformAction, std::error_code> parse(const JSON::Object&);
         URLTransformAction isolatedCopy() const &;
         URLTransformAction isolatedCopy() &&;
         friend bool operator==(const URLTransformAction&, const URLTransformAction&) = default;
         void serialize(Vector<uint8_t>&) const;
         static URLTransformAction deserialize(std::span<const uint8_t>);
-        static size_t NODELETE serializedLength(std::span<const uint8_t>);
+        NODELETE static size_t serializedLength(std::span<const uint8_t>);
         void applyToURL(URL&) const;
     };
     struct URLAction {
@@ -217,10 +217,9 @@ struct WEBCORE_EXPORT RedirectAction {
     enum class HashTableType : uint8_t { Empty, Deleted, Full } hashTableType;
     using ActionVariant = Variant<ExtensionPathAction, RegexSubstitutionAction, URLTransformAction, URLAction>;
     ActionVariant action;
+    uint32_t priority { 0 };
 
-    RedirectAction(ActionVariant&& action)
-        : hashTableType(HashTableType::Full)
-        , action(WTF::move(action)) { }
+    RedirectAction(ActionVariant&&, uint32_t priority = 0);
 
     enum EmptyValueTag { EmptyValue };
     enum DeletedValueTag { DeletedValue };
@@ -230,27 +229,30 @@ struct WEBCORE_EXPORT RedirectAction {
     bool isEmptyValue() const { return hashTableType == HashTableType::Empty; }
     static constexpr bool safeToCompareToHashTableEmptyOrDeletedValue = true;
 
-    static Expected<RedirectAction, std::error_code> parse(const JSON::Object&, const String& urlFilter);
+    static std::expected<RedirectAction, std::error_code> parse(const JSON::Object&, const String& urlFilter);
     RedirectAction isolatedCopy() const &;
     RedirectAction isolatedCopy() &&;
     friend bool operator==(const RedirectAction&, const RedirectAction&) = default;
     void serialize(Vector<uint8_t>&) const;
     static RedirectAction deserialize(std::span<const uint8_t>);
-    static size_t NODELETE serializedLength(std::span<const uint8_t>);
+    NODELETE static size_t serializedLength(std::span<const uint8_t>);
     void applyToRequest(ResourceRequest&, const URL&);
     void modifyURL(URL& originalURL, const URL& extensionBaseURL);
+
+    // Whether the redirect only removes query parameters, so it can be applied together with another one.
+    bool onlyRemovesQueryParameters() const;
 };
 
 struct ReportIdentifierAction : public ActionWithStringMetadata<ReportIdentifierAction> {
     double identifier;
 
-    ReportIdentifierAction(String string)
+    ReportIdentifierAction(String&& string)
     : ActionWithStringMetadata<ReportIdentifierAction> { { WTF::move(string) } }
     , identifier(0)
     {
     }
 
-    ReportIdentifierAction(String string, double identifier)
+    ReportIdentifierAction(String&& string, double identifier)
     : ActionWithStringMetadata<ReportIdentifierAction> { { WTF::move(string) } }
     , identifier(identifier)
     {
@@ -347,7 +349,7 @@ inline void add(Hasher& hasher, const RedirectAction::URLTransformAction& action
 
 inline void add(Hasher& hasher, const RedirectAction& action)
 {
-    add(hasher, action.action);
+    add(hasher, action.action, action.priority);
 }
 
 inline void add(Hasher& hasher, const ModifyHeadersAction& action)

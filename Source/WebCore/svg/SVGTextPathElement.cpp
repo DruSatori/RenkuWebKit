@@ -24,7 +24,6 @@
 #include "SVGTextPathElement.h"
 
 #include "ContainerNodeInlines.h"
-#include "LegacyRenderSVGResource.h"
 #include "NodeName.h"
 #include "RenderSVGTextPath.h"
 #include "SVGDocumentExtensions.h"
@@ -33,7 +32,6 @@
 #include "SVGNames.h"
 #include "SVGParsingError.h"
 #include "SVGPathElement.h"
-#include "Settings.h"
 #include <wtf/NeverDestroyed.h>
 #include <wtf/TZoneMallocInlines.h>
 
@@ -42,7 +40,7 @@ namespace WebCore {
 WTF_MAKE_TZONE_ALLOCATED_IMPL(SVGTextPathElement);
 
 inline SVGTextPathElement::SVGTextPathElement(const QualifiedName& tagName, Document& document)
-    : SVGTextContentElement(tagName, document, makeUniqueRef<PropertyRegistry>(*this))
+    : SVGTextContentElement(tagName, document, PropertyRegistry::singleton())
     , SVGURIReference(this)
 {
     ASSERT(hasTagName(SVGNames::textPathTag));
@@ -50,9 +48,11 @@ inline SVGTextPathElement::SVGTextPathElement(const QualifiedName& tagName, Docu
     static bool didRegistration = false;
     if (!didRegistration) [[unlikely]] {
         didRegistration = true;
-        PropertyRegistry::registerProperty<SVGNames::startOffsetAttr, &SVGTextPathElement::m_startOffset>();
+        PropertyRegistry::registerProperty<SVGNames::startOffsetAttr, &SVGTextPathElement::m_startOffset>(SVGLengthMode::Other);
         PropertyRegistry::registerProperty<SVGNames::methodAttr, SVGTextPathMethodType, &SVGTextPathElement::m_method>();
         PropertyRegistry::registerProperty<SVGNames::spacingAttr, SVGTextPathSpacingType, &SVGTextPathElement::m_spacing>();
+        PropertyRegistry::registerProperty<SVGNames::pathAttr, &SVGTextPathElement::m_pathAttribute>();
+        PropertyRegistry::registerProperty<SVGNames::sideAttr, SVGTextPathSideType, &SVGTextPathElement::m_side>();
     }
 }
 
@@ -85,6 +85,19 @@ void SVGTextPathElement::attributeChanged(const QualifiedName& name, const AtomS
     case AttributeNames::spacingAttr:
         protect(m_spacing)->parseBaseVal<SVGTextPathSpacingType>(*this, newValue);
         break;
+    case AttributeNames::pathAttr: {
+        // Not an error when it fails to parse: SVG 2 keeps the valid portion, and parse()
+        // leaves behind whatever it built before the first error.
+        Ref pathAttribute = protect(m_pathAttribute)->baseVal();
+        if (newValue.isEmpty())
+            pathAttribute->clearByteStreamData();
+        else
+            pathAttribute->parse(newValue);
+        break;
+    }
+    case AttributeNames::sideAttr:
+        protect(m_side)->parseBaseVal<SVGTextPathSideType>(*this, newValue);
+        break;
     default:
         break;
     }
@@ -108,14 +121,23 @@ void SVGTextPathElement::svgAttributeChanged(const QualifiedName& attrName)
 
     if (SVGURIReference::isKnownAttribute(attrName)) {
         buildPendingResource();
-        updateSVGRendererForElementChange();
         return;
     }
 
     SVGTextContentElement::svgAttributeChanged(attrName);
 }
 
-RenderPtr<RenderElement> SVGTextPathElement::createElementRenderer(Style::ComputedStyle&& style, const RenderTreePosition&)
+const SVGPathByteStream& SVGTextPathElement::byteStreamForPathAttribute() const
+{
+    return Ref { m_pathAttribute }->currentPathByteStream();
+}
+
+Path SVGTextPathElement::pathForPathAttribute() const
+{
+    return Ref { m_pathAttribute }->currentPath();
+}
+
+RenderPtr<RenderElement> SVGTextPathElement::createElementRenderer(UniqueRef<Style::ComputedStyle>&& style, const RenderTreePosition&)
 {
     return createRenderer<RenderSVGTextPath>(*this, WTF::move(style));
 }
@@ -151,37 +173,27 @@ void SVGTextPathElement::buildPendingResource()
     if (!target.element) {
         // Do not register as pending if we are already pending this resource.
         Ref treeScope = treeScopeForSVGReferences();
-        if (treeScope->isPendingSVGResource(*this, target.identifier))
-            return;
-
-        if (!target.identifier.isEmpty()) {
+        if (!target.identifier.isEmpty() && !treeScope->isPendingSVGResource(*this, target.identifier)) {
             treeScope->addPendingSVGResource(target.identifier, *this);
             ASSERT(hasPendingResources());
         }
     } else if (RefPtr pathElement = dynamicDowncast<SVGPathElement>(*target.element))
         pathElement->addReferencingElement(*this);
 
-    if (document().settings().layerBasedSVGEngineEnabled())
-        return;
-
-    CheckedPtr renderer = this->renderer();
-    if (!renderer)
-        return;
-
-    LegacyRenderSVGResource::markForLayoutAndParentResourceInvalidation(*renderer);
+    updateSVGRendererForElementChange();
 }
 
 Node::NeedsPostConnectionSteps SVGTextPathElement::insertionSteps(InsertionType insertionType, ContainerNode& parentOfInsertedTree)
 {
-    SVGTextContentElement::insertionSteps(insertionType, parentOfInsertedTree);
-    if (!insertionType.connectedToDocument)
-        return NeedsPostConnectionSteps::No;
-    return NeedsPostConnectionSteps::Yes;
+    auto result = SVGTextContentElement::insertionSteps(insertionType, parentOfInsertedTree);
+    if (insertionType.connectedToDocument)
+        return NeedsPostConnectionSteps::Yes;
+    return result;
 }
 
 void SVGTextPathElement::postConnectionSteps()
 {
-    SVGTextContentElement::buildPendingResource();
+    SVGTextContentElement::postConnectionSteps();
     buildPendingResource();
 }
 

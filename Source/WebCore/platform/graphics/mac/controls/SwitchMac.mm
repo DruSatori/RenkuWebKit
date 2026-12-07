@@ -34,6 +34,7 @@
 #import "ImageBuffer.h"
 #import "LocalCurrentGraphicsContext.h"
 #import "LocalDefaultSystemAppearance.h"
+#import "NativeImage.h"
 #import "SwitchMacUtilities.h"
 #import <pal/spi/mac/CoreUISPI.h>
 #import <pal/spi/mac/NSAppearanceSPI.h>
@@ -64,7 +65,7 @@ FloatRect SwitchMac::rectForBounds(const FloatRect& bounds, const ControlStyle&)
     return SwitchMacUtilities::rectForBounds(bounds);
 }
 
-static RefPtr<ImageBuffer> createTrackStateImage(GraphicsContext& context, RefPtr<ImageBuffer> trackMaskImage, FloatSize trackRectSize, float deviceScaleFactor, const ControlStyle& style, bool isOn, bool isInlineFlipped, bool isVertical, bool isEnabled, bool isPressed, bool isInActiveWindow, bool needsOnOffLabels, NSString *coreUISize)
+static RefPtr<ImageBuffer> createTrackStateImage(GraphicsContext& context, const NativeImage& trackMaskImage, FloatSize trackRectSize, float deviceScaleFactor, const ControlStyle& style, bool isOn, bool isInlineFlipped, bool isVertical, bool isEnabled, bool isPressed, bool isInActiveWindow, bool needsOnOffLabels, NSString *coreUISize)
 {
     LocalDefaultSystemAppearance localAppearance(style.states.contains(ControlStyle::State::DarkAppearance), style.accentColor);
 
@@ -85,7 +86,7 @@ static RefPtr<ImageBuffer> createTrackStateImage(GraphicsContext& context, RefPt
     CGContextStateSaver stateSaver(cgContext.get());
 
     // FIXME: clipping in context() might not always be accurate for context().platformContext().
-    trackImage->context().clipToImageBuffer(*trackMaskImage, drawingTrackRect);
+    trackImage->context().clipToNativeImage(trackMaskImage, drawingTrackRect);
 
     [[NSAppearance currentDrawingAppearance] _drawInRect:drawingTrackRect context:cgContext.get() options:@{
         (__bridge NSString *)kCUIWidgetKey: (__bridge NSString *)kCUIWidgetSwitchFill,
@@ -166,14 +167,14 @@ void SwitchMac::drawTrack(GraphicsContext& context, const FloatRoundedRect& bord
         context.scale(style.zoomFactor);
     }
 
-    auto coreUISize = SwitchMacUtilities::coreUISizeForControlSize(controlSize);
+    RetainPtr coreUISize = SwitchMacUtilities::coreUISizeForControlSize(controlSize);
 
     auto maskImage = SwitchMacUtilities::trackMaskImage(context, inflatedTrackRect.size(), deviceScaleFactor, isInlineFlipped, coreUISize);
     if (!maskImage)
         return;
 
     auto createTrackImage = [&](bool isOn) {
-        return createTrackStateImage(context, maskImage, inflatedTrackRect.size(), deviceScaleFactor, style, isOn, isInlineFlipped, isVertical, isEnabled, isPressed, isInActiveWindow, needsOnOffLabels, coreUISize);
+        return createTrackStateImage(context, *maskImage, inflatedTrackRect.size(), deviceScaleFactor, style, isOn, isInlineFlipped, isVertical, isEnabled, isPressed, isInActiveWindow, needsOnOffLabels, coreUISize);
     };
 
     RefPtr<ImageBuffer> trackImageBuffer;
@@ -191,13 +192,11 @@ void SwitchMac::drawTrack(GraphicsContext& context, const FloatRoundedRect& bord
         trackImageBuffer = context.createImageBuffer(inflatedTrackRect.size(), deviceScaleFactor);
         if (!trackImageBuffer)
             return;
-        // This logic is from CrossfadeGeneratedImage.h, but we copy it to avoid some overhead and
-        // also because that class is not supposed to be used in GPUP.
         // FIXME: As above, not using context().platformContext() here is likely dubious.
         trackImageBuffer->context().setAlpha(1.0f - progress);
-        trackImageBuffer->context().drawConsumingImageBuffer(WTF::move(fromImage), IntPoint(), ImagePaintingOptions { CompositeOperator::SourceOver });
+        trackImageBuffer->context().drawConsumingImageBuffer(WTF::move(fromImage), IntPoint(), RasterDrawingOptions { CompositeOperator::SourceOver });
         trackImageBuffer->context().setAlpha(progress);
-        trackImageBuffer->context().drawConsumingImageBuffer(WTF::move(toImage), IntPoint(), ImagePaintingOptions { CompositeOperator::PlusLighter });
+        trackImageBuffer->context().drawConsumingImageBuffer(WTF::move(toImage), IntPoint(), RasterDrawingOptions { CompositeOperator::PlusLighter });
     }
 
     {
@@ -257,7 +256,7 @@ void SwitchMac::drawThumb(GraphicsContext& context, const FloatRoundedRect& bord
     auto drawingThumbLogicalX = drawingThumbIsLogicallyLeft ? drawingThumbLogicalXAxis - drawingThumbLogicalXAxisProgress : drawingThumbLogicalXAxisProgress;
     auto drawingThumbRect = NSMakeRect(drawingThumbLogicalX, 0, inflatedThumbRect.width(), inflatedThumbRect.height());
 
-    auto coreUISize = SwitchMacUtilities::coreUISizeForControlSize(controlSize);
+    RetainPtr coreUISize = SwitchMacUtilities::coreUISizeForControlSize(controlSize);
 
     auto maskImage = SwitchMacUtilities::trackMaskImage(context, inflatedTrackRect.size(), deviceScaleFactor, isInlineFlipped, coreUISize);
     if (!maskImage)
@@ -267,13 +266,13 @@ void SwitchMac::drawThumb(GraphicsContext& context, const FloatRoundedRect& bord
     if (!thumbImage)
         return;
 
-    auto cgContext = thumbImage->context().platformContext();
+    RetainPtr cgContext = thumbImage->context().platformContext();
 
     {
         CGContextStateSaver stateSaverTrack(cgContext);
 
         // FIXME: clipping in context() might not always be accurate for context().platformContext().
-        thumbImage->context().clipToImageBuffer(*maskImage, NSMakeRect(0, 0, inflatedTrackRect.width(), inflatedTrackRect.height()));
+        thumbImage->context().clipToNativeImage(*maskImage, NSMakeRect(0, 0, inflatedTrackRect.width(), inflatedTrackRect.height()));
 
         [[NSAppearance currentDrawingAppearance] _drawInRect:drawingThumbRect context:cgContext options:@{
             (__bridge NSString *)kCUIWidgetKey: (__bridge NSString *)kCUIWidgetSwitchKnob,

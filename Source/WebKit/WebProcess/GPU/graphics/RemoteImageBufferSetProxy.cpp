@@ -42,7 +42,7 @@ class RemoteImageBufferSetProxyFlushFence : public ThreadSafeRefCounted<RemoteIm
     WTF_MAKE_NONCOPYABLE(RemoteImageBufferSetProxyFlushFence);
     WTF_MAKE_TZONE_ALLOCATED_INLINE(RemoteImageBufferSetProxyFlushFence);
 public:
-    static Ref<RemoteImageBufferSetProxyFlushFence> NODELETE create(RenderingUpdateID renderingUpdateID, Seconds timeoutDuration)
+    NODELETE static Ref<RemoteImageBufferSetProxyFlushFence> create(RenderingUpdateID renderingUpdateID, Seconds timeoutDuration)
     {
         return adoptRef(*new RemoteImageBufferSetProxyFlushFence { renderingUpdateID, timeoutDuration });
     }
@@ -69,7 +69,7 @@ public:
         return std::exchange(m_handles, std::nullopt);
     }
 
-    RenderingUpdateID NODELETE renderingUpdateID() const { return m_renderingUpdateID; }
+    NODELETE RenderingUpdateID renderingUpdateID() const { return m_renderingUpdateID; }
 
 private:
     RemoteImageBufferSetProxyFlushFence(RenderingUpdateID renderingUpdateID, Seconds timeoutDuration)
@@ -253,8 +253,13 @@ std::unique_ptr<ThreadSafeImageBufferSetFlusher> RemoteImageBufferSetProxy::flus
         return nullptr;
     Ref pendingFlush = RemoteImageBufferSetProxyFlushFence::create(m_remoteRenderingBackendProxy->renderingUpdateID(), connection->defaultTimeoutDuration());
 
-    sendWithAsyncReply(Messages::RemoteImageBufferSet::EndPrepareForDisplay(m_remoteRenderingBackendProxy->renderingUpdateID()), [pendingFlush, generation = m_generation](ImageBufferSetPrepareBufferForDisplayOutputData outputData, RenderingUpdateID renderingUpdateID) {
+    sendWithAsyncReply(Messages::RemoteImageBufferSet::EndPrepareForDisplay(m_remoteRenderingBackendProxy->renderingUpdateID()), [protectedThis = Ref { *this }, pendingFlush, generation = m_generation](ImageBufferSetPrepareBufferForDisplayOutputData outputData, RenderingUpdateID renderingUpdateID) {
         RELEASE_ASSERT(!isMainRunLoop());
+
+        if (outputData.displayRequirement == SwapBuffersDisplayRequirement::NeedsFullDisplay) {
+            Locker locker { protectedThis->m_lock };
+            protectedThis->m_remoteFrontBufferIsMissing = true;
+        }
 
         BufferSetBackendHandle handle;
         handle.bufferHandle = WTF::move(outputData.backendHandle);
@@ -287,14 +292,15 @@ void RemoteImageBufferSetProxy::willPrepareForDisplay()
     if (m_remoteNeedsConfigurationUpdate) {
         send(Messages::RemoteImageBufferSet::UpdateConfiguration(m_configuration));
         ImageBufferParameters parameters { m_configuration.logicalSize, m_configuration.resolutionScale, m_configuration.colorSpace, m_configuration.bufferFormat, m_configuration.renderingPurpose };
-        auto transform = ImageBufferBackend::calculateBaseTransform(ImageBuffer::backendParameters(parameters));
-        m_context.emplace(m_configuration.colorSpace, m_configuration.contentsFormat, m_configuration.renderingMode, FloatRect { { }, m_configuration.logicalSize }, transform, m_contextIdentifier, *renderingBackend);
+        auto transform = ImageBufferBackend::calculateBaseTransform(parameters);
+        m_context.emplace(FloatRect { { }, m_configuration.logicalSize }, transform, m_configuration.colorSpace, m_configuration.contentsFormat, m_configuration.renderingMode, m_contextIdentifier, *renderingBackend);
     }
     m_remoteNeedsConfigurationUpdate = false;
 
     Locker locker { m_lock };
 
     m_prepareForDisplayIsPending = true;
+    m_remoteFrontBufferIsMissing = false;
 }
 
 void RemoteImageBufferSetProxy::setNeedsDisplay()
@@ -303,16 +309,26 @@ void RemoteImageBufferSetProxy::setNeedsDisplay()
         client->setNeedsDisplay();
 }
 
+bool RemoteImageBufferSetProxy::remoteFrontBufferIsMissing()
+{
+    Locker locker { m_lock };
+    return m_remoteFrontBufferIsMissing;
+}
+
 void RemoteImageBufferSetProxy::disconnect()
 {
     Locker locker { m_lock };
     m_prepareForDisplayIsPending = false;
+    // The remote buffers went away with the connection. Mark the front buffer missing so that the first
+    // prepare on the new connection repaints the whole layer, even if the dirty region from
+    // gpuProcessConnectionWasDestroyed() was already consumed by a rendering update on the old connection.
+    m_remoteFrontBufferIsMissing = true;
     m_generation++;
     m_remoteNeedsConfigurationUpdate = true;
     m_context = std::nullopt;
 }
 
-GraphicsContext& RemoteImageBufferSetProxy::context()
+GraphicsContext& RemoteImageBufferSetProxy::context() LIFETIME_BOUND
 {
     RELEASE_ASSERT(m_context);
     return *m_context;
@@ -333,6 +349,23 @@ std::optional<WebCore::DynamicContentScalingDisplayList> RemoteImageBufferSetPro
 }
 #endif
 
+#if ENABLE(MODEL_PROCESS) && ENABLE(SPATIAL_PORTAL)
+void RemoteImageBufferSetProxy::frontBufferForExternalRead(CompletionHandler<void(std::optional<MachSendRight>&&)>&& completionHandler)
+{
+    RefPtr connection = this->connection();
+    if (!connection) [[unlikely]] {
+        completionHandler(std::nullopt);
+        return;
+    }
+
+    // Unlike sendWithAsyncReply(), this replies on the connection's dispatcher, the main run loop.
+    auto replyID = connection->sendWithAsyncReply(Messages::RemoteImageBufferSet::FrontBufferForExternalRead(), WTF::move(completionHandler), identifier());
+
+    // A send that fails early leaves the completion handler with the caller.
+    if (!replyID && completionHandler)
+        completionHandler(std::nullopt);
+}
+#endif
 
 } // namespace WebKit
 

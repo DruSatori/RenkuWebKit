@@ -36,11 +36,11 @@
 #include <WebCore/ResourceTimingInformation.h>
 #include <WebCore/Timer.h>
 #include <wtf/CheckedPtr.h>
-#include <wtf/Expected.h>
 #include <wtf/HashMap.h>
 #include <wtf/ListHashSet.h>
 #include <wtf/RefCountedAndCanMakeWeakPtr.h>
 #include <wtf/RobinHoodHashSet.h>
+#include <wtf/WeakHashSet.h>
 #include <wtf/text/StringHash.h>
 
 namespace WebCore {
@@ -63,11 +63,10 @@ class DocumentLoader;
 class ImageLoader;
 class LocalFrame;
 class Page;
-class SVGImage;
 class Settings;
 
 template <typename T>
-using ResourceErrorOr = Expected<T, ResourceError>;
+using ResourceErrorOr = std::expected<T, ResourceError>;
 
 enum class CachePolicy : uint8_t;
 enum class ImageLoading : uint8_t { Immediate, DeferredUntilVisible };
@@ -90,7 +89,7 @@ friend class ResourceCacheValidationSuppressor;
 
 public:
     static Ref<CachedResourceLoader> create(DocumentLoader* documentLoader) { return adoptRef(*new CachedResourceLoader(documentLoader)); }
-    ~CachedResourceLoader();
+    WEBCORE_EXPORT ~CachedResourceLoader();
 
     ResourceErrorOr<RefPtr<CachedImage>> requestImage(CachedResourceRequest&&, ImageLoading = ImageLoading::Immediate);
     ResourceErrorOr<Ref<CachedCSSStyleSheet>> requestCSSStyleSheet(CachedResourceRequest&&);
@@ -131,8 +130,10 @@ public:
     typedef HashMap<String, CachedResourceHandle<CachedResource>> DocumentResourceMap;
     const DocumentResourceMap& allCachedResources() const LIFETIME_BOUND { return m_documentResources; }
 
-    void notifyFinished(const CachedResource&);
-    Vector<Ref<SVGImage>> allCachedSVGImages() const;
+    URL urlWithRequestedFragmentIdentifier(const CachedResource&) const;
+
+    void scheduleRenderingUpdateForImage(CachedImage&);
+    void updateRenderingOfImages();
 
     bool autoLoadImages() const { return m_autoLoadImages; }
     void setAutoLoadImages(bool);
@@ -145,16 +146,16 @@ public:
     
     CachePolicy cachePolicy(CachedResource::Type, const URL&) const;
     
-    LocalFrame* NODELETE frame() const; // Can be null
+    NODELETE LocalFrame* frame() const; // Can be null
     Document* document() const { return m_document.get(); } // Can be null
     void setDocument(Document* document) { m_document = document; }
-    void NODELETE clearDocumentLoader();
+    NODELETE void clearDocumentLoader();
     void loadDone(LoadCompletionType, bool shouldPerformPostLoadActions = true);
 
     WEBCORE_EXPORT void garbageCollectDocumentResources();
 
-    void NODELETE incrementRequestCount(const CachedResource&);
-    void NODELETE decrementRequestCount(const CachedResource&);
+    NODELETE void incrementRequestCount(const CachedResource&);
+    NODELETE void decrementRequestCount(const CachedResource&);
     int requestCount() const { return m_requestCount; }
 
     WEBCORE_EXPORT bool isPreloaded(const String& urlString) const;
@@ -168,13 +169,13 @@ public:
     bool updateRequestAfterRedirection(CachedResource::Type, ResourceRequest&, const ResourceLoaderOptions&, FetchMetadataSite, const URL& preRedirectURL, const URL& lastRedirectURL);
     bool allowedByContentSecurityPolicy(CachedResource::Type, const URL&, const ResourceLoaderOptions&, ContentSecurityPolicy::RedirectResponseReceived, const URL& preRedirectURL = URL(), bool shouldReportViolationAsConsoleMessage = true) const;
 
-    static const ResourceLoaderOptions& defaultCachedResourceOptions();
+    NODELETE static const ResourceLoaderOptions& defaultCachedResourceOptions();
 
     void documentDidFinishLoadEvent();
 
     ResourceTimingInformation& resourceTimingInformation() LIFETIME_BOUND { return m_resourceTimingInfo; }
 
-    KeepaliveRequestTracker& keepaliveRequestTracker() { return m_keepaliveRequestTracker.get(); }
+    KeepaliveRequestTracker& keepaliveRequestTracker() LIFETIME_BOUND { return m_keepaliveRequestTracker.get(); }
 
     Vector<CachedResourceHandle<CachedResource>> visibleResourcesToPrioritize();
 
@@ -193,9 +194,9 @@ private:
     Ref<CachedResource> loadResource(CachedResource::Type, PAL::SessionID, CachedResourceRequest&&, const CookieJar&, const Settings&, MayAddToMemoryCache);
 
     void prepareFetch(CachedResource::Type, CachedResourceRequest&);
-    void updateHTTPRequestHeaders(FrameLoader&, CachedResource::Type, CachedResourceRequest&);
+    void prepareHTTPNetworkOrCacheFetch(FrameLoader&, CachedResource::Type, CachedResourceRequest&);
 
-    bool canRequest(CachedResource::Type, const URL&, const ResourceLoaderOptions&, ForPreload, MixedContentChecker::IsUpgradable, bool isLinkPreload);
+    bool canRequest(CachedResource::Type, const URL&, const ResourceLoaderOptions&, ForPreload, MixedContentChecker::IsUpgradable, bool isLinkPreload, IPAddressSpace targetAddressSpace);
 
     enum RevalidationPolicy { Use, Revalidate, Reload, Load };
     RevalidationPolicy determineRevalidationPolicy(CachedResource::Type, CachedResourceRequest&, CachedResource* existingResource, ForPreload, ImageLoading) const;
@@ -204,19 +205,21 @@ private:
     Ref<CachedResource> updateCachedResourceWithCurrentRequest(const CachedResource&, CachedResourceRequest&&, PAL::SessionID, const CookieJar&, const Settings&);
 
     bool shouldContinueAfterNotifyingLoadedFromMemoryCache(const CachedResourceRequest&, CachedResource&, ResourceError&);
-    bool checkInsecureContent(CachedResource::Type, const URL&, MixedContentChecker::IsUpgradable) const;
+    void notifyInspectorOfFragmentIdentifier(CachedResource&, const String& fragmentIdentifier);
+    bool checkInsecureContent(CachedResource::Type, const URL&, MixedContentChecker::IsUpgradable, IPAddressSpace targetAddressSpace) const;
 
     void performPostLoadActions();
 
-    ImageLoading NODELETE clientDefersImage(const URL&) const;
+    NODELETE ImageLoading clientDefersImage(const URL&) const;
     void reloadImagesIfNotDeferred();
 
-    bool canRequestAfterRedirection(CachedResource::Type, const URL&, const ResourceLoaderOptions&, const URL& preRedirectURL) const;
+    bool canRequestAfterRedirection(CachedResource::Type, const URL&, const ResourceLoaderOptions&, const URL& preRedirectURL, IPAddressSpace targetAddressSpace) const;
     bool canRequestInContentDispositionAttachmentSandbox(CachedResource::Type, const URL&) const;
 
     MemoryCompactRobinHoodHashSet<URL> m_validatedURLs;
-    MemoryCompactRobinHoodHashSet<URL> m_cachedSVGImagesURLs;
+    WeakHashSet<CachedImage> m_imagesNeedingRenderingUpdate;
     mutable DocumentResourceMap m_documentResources;
+    HashMap<String, String> m_documentResourceFragmentIdentifiers;
     WeakPtr<Document, WeakPtrImplWithEventTargetData> m_document;
     SingleThreadWeakPtr<DocumentLoader> m_documentLoader;
 

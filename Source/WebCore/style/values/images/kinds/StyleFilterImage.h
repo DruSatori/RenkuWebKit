@@ -27,15 +27,17 @@
 
 #pragma once
 
-#include "CachedImageClient.h"
-#include "CachedResourceHandle.h"
 #include "StyleFilter.h"
 #include "StyleGeneratedImage.h"
+#include "StyleWrappingImageClient.h"
 
 namespace WebCore {
+
+class ImageBuffer;
+
 namespace Style {
 
-class FilterImage final : public GeneratedImage, private CachedImageClient {
+class FilterImage final : public GeneratedImage, private WrappingImageClient<FilterImage> {
     WTF_DEPRECATED_MAKE_FAST_ALLOCATED(FilterImage);
 public:
     static Ref<FilterImage> create(RefPtr<Image> image, Filter filter)
@@ -44,9 +46,9 @@ public:
     }
     virtual ~FilterImage();
 
-    // CachedResourceClient.
-    void ref() const final { GeneratedImage::ref(); }
-    void deref() const final { GeneratedImage::deref(); }
+    // ImageClient.
+    void ref() const override final { GeneratedImage::ref(); }
+    void deref() const override final { GeneratedImage::deref(); }
 
     bool operator==(const Image& other) const final;
     bool equals(const FilterImage&) const;
@@ -55,8 +57,6 @@ public:
     RefPtr<Image> inputImage() const { return m_image; }
     const Filter& filter() const LIFETIME_BOUND { return m_filter; }
 
-    static constexpr bool isFixedSize = true;
-
 private:
     explicit FilterImage(RefPtr<Image>&&, Filter&&);
 
@@ -64,24 +64,36 @@ private:
     Ref<DeprecatedCSSOMValue> computedStyleDeprecatedCSSOMValue(CSSValuePool&, const Style::ComputedStyle&, CSSStyleDeclaration&) const final;
     bool isPending() const final;
     void load(CachedResourceLoader&, const ResourceLoaderOptions&) final;
-    RefPtr<WebCore::Image> image(const RenderElement*, const FloatSize&, const GraphicsContext& destinationContext, bool isForFirstLine) const final;
+    ImageDrawResult draw(GraphicsContext&, const RenderElement&, const ImageDrawDescriptor&, const FloatRect& destination, const FloatRect& source, bool isForFirstLine) const final;
+    ImageDrawResult drawAsPattern(GraphicsContext&, const RenderElement&, const ImageDrawDescriptor&, const FloatRect& destination, const FloatRect& tile, const AffineTransform&, const FloatPoint& phase, const FloatSize& spacing, bool isForFirstLine) const final;
+    ImageDrawResult drawTiled(GraphicsContext&, const RenderElement&, const ImageDrawDescriptor&, const FloatRect& destination, const FloatPoint& phase, const FloatSize& tileSize, const FloatSize& spacing, bool isForFirstLine) const final;
+    ImageDrawResult drawNinePiece(GraphicsContext&, const RenderElement&, const ImageDrawDescriptor&, const NinePieceGeometry&) const final;
     bool knownToBeOpaque(const RenderElement&) const final;
-    FloatSize fixedSize(const RenderElement&) const final;
-    void didAddClient(RenderElement&) final { }
-    void didRemoveClient(RenderElement&) final { }
+    bool containsCurrentColor() const final;
+    bool canDrawAtSize(const RenderElement&, const FloatSize&) const final;
+    DecodingMode decodingModeForImageDraw(const RenderBoxModelObject&, const PaintInfo&) const final;
+    InterpolationQuality interpolationQualityForImageDraw(GraphicsContext&, const RenderElement&, ConcreteObjectSize, const void* layer, const LayoutSize&) const final;
+    NaturalDimensions naturalDimensions(const RenderElement&, const ImageSizingContext&) const final;
+    bool isAnimated() const override final;
+    bool hasAnimation() const override final;
+    void startAnimation() override final;
+    void stopAnimation() override final;
+    void clearAnimationOverride() override final;
+    void resetAnimation() override final;
+    bool hasHDRContent() const override final;
+    void sendInitialNotifications(ImageClient&, const Image& shownImage) const override final;
+    void didAddClient(ImageClient&) override final { updateIsClientOfInput(); }
+    void didRemoveClient(ImageClient&) override final { updateIsClientOfInput(); }
+    void updateIsClientOfInput();
 
-    // CachedImageClient.
-    void imageChanged(WebCore::CachedImage*, const IntRect* = nullptr) final;
+    friend class WrappingImageClient<FilterImage>;
+    static constexpr bool wrapsImageUnchanged = false;
 
-    RefPtr<Image> m_image;
+    RefPtr<ImageBuffer> resolvedImage(const RenderElement&, const FloatSize&, const GraphicsContext& destinationContext, bool isForFirstLine) const;
+
+    const RefPtr<Image> m_image;
     Filter m_filter;
-
-    // FIXME: Rather than caching and tracking the input image via WebCore::CachedImages, we should
-    // instead use a new, Style::Image specific notification, to allow correct tracking of
-    // nested images (e.g. the input image for a Style::FilterImage is a Style::CrossfadeImage
-    // where one of the inputs to the Style::CrossfadeImage is a Style::CachedImage).
-    CachedResourceHandle<WebCore::CachedImage> m_cachedImage;
-    bool m_inputImageIsReady;
+    bool m_isClientOfInput { false };
 };
 
 } // namespace Style

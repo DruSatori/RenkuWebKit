@@ -27,8 +27,7 @@
 #include <WebCore/StylePrimitiveNumeric.h>
 #include <wtf/Hasher.h>
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 // <'line-height'> = normal | <number [0,∞]> | <length-percentage [0,∞]>
 // NOTE: <length-percentage [0,∞]> gets converted to <length [0,∞]> at style building time by resolving any percentages against `font-size`.
@@ -47,7 +46,7 @@ struct LineHeight {
     constexpr std::optional<Length> tryLength() const { return holdsAlternative<Length>() ? std::optional { get<Length>(m_value) } : std::nullopt; }
     constexpr std::optional<Number> tryNumber() const { return holdsAlternative<Number>() ? std::optional { get<Number>(m_value) } : std::nullopt; }
 
-    template<typename... F> constexpr decltype(auto) switchOn(F&&... f) const
+    template<typename... F> constexpr decltype(auto) switchOn(NOESCAPE F&&... f) const
     {
         return WTF::switchOn(m_value, std::forward<F>(f)...);
     }
@@ -93,15 +92,15 @@ template<> struct CSSValueConversion<LineHeight> {
 // MARK: - Blending
 
 template<> struct Blending<LineHeight> {
-    bool NODELETE canBlend(const LineHeight&, const LineHeight&);
-    bool NODELETE requiresInterpolationForAccumulativeIteration(const LineHeight&, const LineHeight&);
+    NODELETE bool canBlend(const LineHeight&, const LineHeight&);
+    NODELETE bool requiresInterpolationForAccumulativeIteration(const LineHeight&, const LineHeight&);
     auto blend(const LineHeight&, const LineHeight&, const BlendingContext&) -> LineHeight;
 };
 
 // MARK: - Evaluation
 
 struct LineHeightEvaluationContext {
-    float computedFontSize;
+    float fontSize;
     float lineSpacing;
 };
 
@@ -109,7 +108,6 @@ template<> struct Evaluation<LineHeight, float> {
     auto operator()(const LineHeight&, LineHeightEvaluationContext, ZoomFactor) -> float;
 };
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style
 
 DEFINE_VARIANT_LIKE_CONFORMANCE(WebCore::Style::LineHeight)

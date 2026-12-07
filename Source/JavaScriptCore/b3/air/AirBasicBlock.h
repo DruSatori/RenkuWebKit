@@ -34,7 +34,7 @@
 #include <wtf/SequesteredMalloc.h>
 #include <wtf/TZoneMalloc.h>
 
-namespace JSC { namespace B3 {
+namespace JSC::B3 {
 
 template<typename> class GenericBlockInsertionSet;
 
@@ -127,7 +127,7 @@ public:
     PredecessorList& predecessors() LIFETIME_BOUND { return m_predecessors; }
 
     bool addPredecessor(BasicBlock*);
-    bool NODELETE removePredecessor(BasicBlock*);
+    NODELETE bool removePredecessor(BasicBlock*);
     bool replacePredecessor(BasicBlock* from, BasicBlock* to);
     bool containsPredecessor(BasicBlock* predecessor) const { return m_predecessors.contains(predecessor); }
 
@@ -179,6 +179,7 @@ inline DeepBasicBlockDump deepDump(const BasicBlock* block)
     return DeepBasicBlockDump(block);
 }
 
-} } } // namespace JSC::B3::Air
+} // namespace Air
+} // namespace JSC::B3
 
 #endif // ENABLE(B3_JIT)

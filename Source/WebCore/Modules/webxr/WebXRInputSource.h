@@ -59,48 +59,48 @@ public:
     using InputSource = PlatformXR::FrameData::InputSource;
     using InputSourceButton = PlatformXR::FrameData::InputSourceButton;
 
-    static Ref<WebXRInputSource> create(Document&, WebXRSession&, double timestamp, const InputSource&);
+    static Ref<WebXRInputSource> create(Document&, WebXRSession&, MonotonicTime timestamp, const InputSource&);
     ~WebXRInputSource();
 
     PlatformXR::InputSourceHandle handle() const { return m_source.handle; }
     XRHandedness handedness() const { return m_source.handedness; }
     XRTargetRayMode targetRayMode() const { return m_source.targetRayMode; };
-    WebXRSpace& targetRaySpace() const { return m_targetRaySpace.get(); };
-    WebXRSpace* gripSpace() const { return m_gripSpace.get(); }
+    WebXRSpace& targetRaySpace() const LIFETIME_BOUND { return m_targetRaySpace.get(); };
+    WebXRSpace* gripSpace() const LIFETIME_BOUND { return m_gripSpace.get(); }
     const Vector<String>& profiles() const LIFETIME_BOUND { return m_source.profiles; };
-    double connectTime() const { return m_connectTime; }
+    MonotonicTime connectTime() const { return m_connectTime; }
 #if ENABLE(GAMEPAD)
-    Gamepad* gamepad() const { return m_gamepad.ptr(); }
+    Gamepad* gamepad() const LIFETIME_BOUND { return m_gamepad.ptr(); }
 #endif
 
 #if ENABLE(WEBXR_HANDS)
-    WebXRHand* hand() const { return m_hand.get(); }
+    WebXRHand* hand() const LIFETIME_BOUND { return m_hand.get(); }
 #endif
 
-    void update(double timestamp, const InputSource&);
+    void update(MonotonicTime timestamp, const InputSource&);
     bool requiresInputSourceChange(const InputSource&);
     void disconnect();
 
     void pollEvents(Vector<Ref<XRInputSourceEvent>>&);
 
     // For GC reachablitiy.
-    WebXRSession* NODELETE session();
+    NODELETE WebXRSession* session();
 
 private:
-    WebXRInputSource(Document&, WebXRSession&, double timestamp, const InputSource&);
+    WebXRInputSource(Document&, WebXRSession&, MonotonicTime timestamp, const InputSource&);
 
     WeakPtr<WebXRSession> m_session;
     InputSource m_source;
     const Ref<WebXRInputSpace> m_targetRaySpace;
     RefPtr<WebXRInputSpace> m_gripSpace;
-    double m_connectTime { 0 };
+    MonotonicTime m_connectTime;
     bool m_connected { true };
 #if ENABLE(GAMEPAD)
     const Ref<Gamepad> m_gamepad;
 #endif
 
 #if ENABLE(WEBXR_HANDS)
-    RefPtr<WebXRHand> m_hand;
+    const RefPtr<WebXRHand> m_hand;
 #endif
 
     bool m_selectStarted { false };

@@ -28,8 +28,7 @@
 #include <WebCore/RenderStyleConstants.h>
 #include <WebCore/StyleValueTypes.h>
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 // <repeat-style> = repeat-x@(alias=[repeat no-repeat]) | repeat-y@(alias=[no-repeat repeat]) | [repeat | space | round | no-repeat]{1,2}
 // https://www.w3.org/TR/css-backgrounds-3/#typedef-repeat-style
@@ -39,7 +38,7 @@ struct RepeatStyle {
     FillRepeat x() const { return values.x(); }
     FillRepeat y() const { return values.y(); }
 
-    template<typename... F> decltype(auto) switchOn(F&&... f) const
+    template<typename... F> decltype(auto) switchOn(NOESCAPE F&&... f) const
     {
         auto visitor = WTF::makeVisitor(std::forward<F>(f)...);
 
@@ -58,9 +57,8 @@ struct RepeatStyle {
 
 // MARK: - Conversion
 
-template<> struct CSSValueConversion<RepeatStyle> { RepeatStyle NODELETE operator()(BuilderState&, const CSSValue&); };
+template<> struct CSSValueConversion<RepeatStyle> { RepeatStyle operator()(BuilderState&, const CSSValue&); };
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style
 
 DEFINE_VARIANT_LIKE_CONFORMANCE(WebCore::Style::RepeatStyle)

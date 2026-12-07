@@ -33,15 +33,16 @@
 
 #include "SocketStreamHandleClient.h"
 #include <CFNetwork/CFNetwork.h>
+#include <WebCore/CookieStorageSession.h>
 #include <WebCore/Credential.h>
 #include <WebCore/CredentialStorage.h>
 #include <WebCore/DeprecatedGlobalSettings.h>
 #include <WebCore/HTTPStatusCodes.h>
 #include <WebCore/Logging.h>
-#include <WebCore/NetworkStorageSession.h>
 #include <WebCore/ProtectionSpace.h>
 #include <WebCore/SocketStreamError.h>
 #include <WebCore/StorageSessionProvider.h>
+#include <pal/cocoa/SPIConstants.h>
 #include <pal/spi/cf/CFNetworkSPI.h>
 #include <wtf/Condition.h>
 #include <wtf/Lock.h>
@@ -54,9 +55,6 @@
 #if PLATFORM(IOS_FAMILY)
 #include <WebCore/WebCoreThreadInternal.h>
 #endif
-
-extern "C" const CFStringRef kCFStreamPropertySourceApplication;
-extern "C" const CFStringRef _kCFStreamSocketSetNoDelay;
 
 WTF_DECLARE_CF_TYPE_TRAIT(CFHTTPMessage);
 
@@ -71,7 +69,7 @@ static inline CFRunLoopRef callbacksRunLoop()
 #endif
 }
 
-static inline auto NODELETE callbacksRunLoopMode()
+NODELETE static inline auto callbacksRunLoopMode()
 {
     return kCFRunLoopCommonModes;
 }
@@ -91,7 +89,7 @@ SocketStreamHandleImpl::SocketStreamHandleImpl(const URL& url, SocketStreamHandl
     ASSERT(url.protocolIs("ws"_s) || url.protocolIs("wss"_s));
 
     URL httpsURL { makeString("https://"_s, m_url.host()) };
-    m_httpsURL = httpsURL.createCFURL();
+    lazyInitialize(m_httpsURL, httpsURL.createCFURL());
 
     // Don't check for HSTS violation for ephemeral sessions since
     // HSTS state should not transfer between regular and private browsing.
@@ -123,8 +121,10 @@ void SocketStreamHandleImpl::scheduleStreams()
     CFReadStreamSetClient(m_readStream.get(), static_cast<CFOptionFlags>(-1), readStreamCallback, &clientContext);
     CFWriteStreamSetClient(m_writeStream.get(), static_cast<CFOptionFlags>(-1), writeStreamCallback, &clientContext);
 
-    CFReadStreamScheduleWithRunLoop(m_readStream.get(), callbacksRunLoop(), callbacksRunLoopMode());
-    CFWriteStreamScheduleWithRunLoop(m_writeStream.get(), callbacksRunLoop(), callbacksRunLoopMode());
+    RetainPtr runLoopMode = callbacksRunLoopMode();
+    RetainPtr runLoop = callbacksRunLoop();
+    CFReadStreamScheduleWithRunLoop(m_readStream.get(), runLoop, runLoopMode);
+    CFWriteStreamScheduleWithRunLoop(m_writeStream.get(), runLoop, runLoopMode);
 
     CFReadStreamOpen(m_readStream.get());
     CFWriteStreamOpen(m_writeStream.get());
@@ -154,14 +154,6 @@ CFStringRef SocketStreamHandleImpl::copyPACExecutionDescription(void*)
     return CFSTR("WebSocket proxy PAC file execution");
 }
 
-struct MainThreadPACCallbackInfo {
-    MainThreadPACCallbackInfo(SocketStreamHandle* handle, CFArrayRef proxyList)
-        : handle(handle), proxyList(proxyList)
-    { }
-    RefPtr<SocketStreamHandle> handle;
-    CFArrayRef proxyList;
-};
-
 void SocketStreamHandleImpl::pacExecutionCallback(void* client, CFArrayRef proxyList, CFErrorRef)
 {
     SocketStreamHandleImpl* handle = static_cast<SocketStreamHandleImpl*>(client);
@@ -183,7 +175,7 @@ void SocketStreamHandleImpl::executePACFileURL(CFURLRef pacFileURL)
     // CFNetwork returns an empty proxy array for WebSocket schemes, so use m_httpsURL.
     CFStreamClientContext clientContext = { 0, this, retainSocketStreamHandle, releaseSocketStreamHandle, copyPACExecutionDescription };
     m_pacRunLoopSource = adoptCF(CFNetworkExecuteProxyAutoConfigurationURL(pacFileURL, m_httpsURL.get(), pacExecutionCallback, &clientContext));
-    CFRunLoopAddSource(callbacksRunLoop(), m_pacRunLoopSource.get(), callbacksRunLoopMode());
+    CFRunLoopAddSource(protect(callbacksRunLoop()), m_pacRunLoopSource.get(), protect(callbacksRunLoopMode()));
     m_connectingSubstate = ExecutingPACFile;
 }
 
@@ -192,7 +184,7 @@ void SocketStreamHandleImpl::removePACRunLoopSource()
     ASSERT(m_pacRunLoopSource);
 
     CFRunLoopSourceInvalidate(m_pacRunLoopSource.get());
-    CFRunLoopRemoveSource(callbacksRunLoop(), m_pacRunLoopSource.get(), callbacksRunLoopMode());
+    CFRunLoopRemoveSource(protect(callbacksRunLoop()), m_pacRunLoopSource.get(), protect(callbacksRunLoopMode()));
     m_pacRunLoopSource = 0;
 }
 
@@ -275,10 +267,10 @@ void SocketStreamHandleImpl::chooseProxyFromArray(CFArrayRef proxyArray)
 
 static void setCONNECTProxyForStream(CFReadStreamRef stream, CFStringRef proxyHost, CFNumberRef proxyPort)
 {
-    const void* proxyKeys[] = { kCFStreamPropertyCONNECTProxyHost, kCFStreamPropertyCONNECTProxyPort };
+    const void* proxyKeys[] = { PAL::kCFStreamPropertyCONNECTProxyHost, PAL::kCFStreamPropertyCONNECTProxyPort };
     const void* proxyValues[] = { proxyHost, proxyPort };
     auto connectDictionary = adoptCF(CFDictionaryCreate(kCFAllocatorDefault, proxyKeys, proxyValues, sizeof(proxyKeys) / sizeof(*proxyKeys), &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks));
-    CFReadStreamSetProperty(stream, kCFStreamPropertyCONNECTProxy, connectDictionary.get());
+    CFReadStreamSetProperty(stream, PAL::kCFStreamPropertyCONNECTProxy, connectDictionary.get());
 }
 
 static bool gLegacyTLSEnabled = false;
@@ -303,14 +295,15 @@ void SocketStreamHandleImpl::createStreams()
     CFReadStreamRef readStream = 0;
     CFWriteStreamRef writeStream = 0;
     CFStreamCreatePairWithSocketToHost(0, host.get(), port(), &readStream, &writeStream);
-    CFWriteStreamSetProperty(writeStream, _kCFStreamSocketSetNoDelay, kCFBooleanTrue);
+    CFWriteStreamSetProperty(writeStream, PAL::_kCFStreamSocketSetNoDelay, kCFBooleanTrue);
     if (m_auditData.sourceApplicationAuditData && m_auditData.sourceApplicationAuditData.get()) {
-        CFReadStreamSetProperty(readStream, kCFStreamPropertySourceApplication, m_auditData.sourceApplicationAuditData.get());
-        CFWriteStreamSetProperty(writeStream, kCFStreamPropertySourceApplication, m_auditData.sourceApplicationAuditData.get());
+        CFReadStreamSetProperty(readStream, PAL::kCFStreamPropertySourceApplication, m_auditData.sourceApplicationAuditData.get());
+        CFWriteStreamSetProperty(writeStream, PAL::kCFStreamPropertySourceApplication, m_auditData.sourceApplicationAuditData.get());
     }
 
-    m_readStream = adoptCF(readStream);
-    m_writeStream = adoptCF(writeStream);
+    // CFStreamCreatePairWithSocketToHost() returns both streams +1 through its out-parameters.
+    SUPPRESS_RETAINPTR_CTOR_ADOPT m_readStream = adoptCF(readStream);
+    SUPPRESS_RETAINPTR_CTOR_ADOPT m_writeStream = adoptCF(writeStream);
 
     switch (m_connectionType) {
     case Unknown:
@@ -341,7 +334,7 @@ void SocketStreamHandleImpl::createStreams()
         };
         const void* values[] = {
             host.get(),
-            gLegacyTLSEnabled ? kCFStreamSocketSecurityLevelNegotiatedSSL : kCFStreamSocketSecurityLevelTLSv1_2,
+            gLegacyTLSEnabled ? kCFStreamSocketSecurityLevelNegotiatedSSL : PAL::kCFStreamSocketSecurityLevelTLSv1_2,
             validateCertificateChain
         };
         RetainPtr<CFDictionaryRef> settings = adoptCF(CFDictionaryCreate(0, keys, values, std::size(keys), &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks));
@@ -356,7 +349,7 @@ bool SocketStreamHandleImpl::getStoredCONNECTProxyCredentials(const ProtectionSp
 
     // Try system credential storage first, matching HTTP behavior (CFNetwork only asks the client for password if it couldn't find it in Keychain).
     Credential storedCredential;
-    if (auto* storageSession = m_storageSessionProvider ? m_storageSessionProvider->storageSession() : nullptr) {
+    if (CheckedPtr storageSession = m_storageSessionProvider ? m_storageSessionProvider->storageSession() : nullptr) {
         storedCredential = CredentialStorage::getFromPersistentStorage(protectionSpace);
         if (storedCredential.isEmpty())
             storedCredential = storageSession->credentialStorage().get(m_credentialPartition, protectionSpace);
@@ -391,15 +384,15 @@ static ProtectionSpace::AuthenticationScheme authenticationSchemeFromAuthenticat
     
 static void setCONNECTProxyAuthorizationForStream(CFReadStreamRef stream, CFStringRef proxyAuthorizationString)
 {
-    auto originalCONNECTDictionary = adoptCF((CFDictionaryRef)CFReadStreamCopyProperty(stream, kCFStreamPropertyCONNECTProxy));
+    RetainPtr originalCONNECTDictionary = adoptCF((CFDictionaryRef)CFReadStreamCopyProperty(stream, PAL::kCFStreamPropertyCONNECTProxy));
     auto connectDictionary = adoptCF(CFDictionaryCreateMutableCopy(kCFAllocatorDefault, 0, originalCONNECTDictionary.get()));
 
     const void* headerFieldNames[] = { CFSTR("Proxy-Authorization") };
     const void* headerFieldValues[] = { proxyAuthorizationString };
     auto additionalHeaderFields = adoptCF(CFDictionaryCreate(kCFAllocatorDefault, headerFieldNames, headerFieldValues, sizeof(headerFieldNames) / sizeof(*headerFieldValues), &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks));
 
-    CFDictionarySetValue(connectDictionary.get(), kCFStreamPropertyCONNECTAdditionalHeaders, additionalHeaderFields.get());
-    CFReadStreamSetProperty(stream, kCFStreamPropertyCONNECTProxy, connectDictionary.get());
+    CFDictionarySetValue(connectDictionary.get(), PAL::kCFStreamPropertyCONNECTAdditionalHeaders, additionalHeaderFields.get());
+    CFReadStreamSetProperty(stream, PAL::kCFStreamPropertyCONNECTProxy, connectDictionary.get());
 }
 
 void SocketStreamHandleImpl::addCONNECTCredentials(CFHTTPMessageRef proxyResponse)
@@ -498,7 +491,7 @@ static void setResponseProxyURL(CFHTTPMessageRef message, CFURLRef proxyURL)
 
 static RetainPtr<CFHTTPMessageRef> copyCONNECTProxyResponse(CFReadStreamRef stream, CFURLRef responseURL, CFStringRef proxyHost, CFNumberRef proxyPort)
 {
-    auto message = adoptCF(checked_cf_cast<CFHTTPMessageRef>(CFReadStreamCopyProperty(stream, kCFStreamPropertyCONNECTResponse)));
+    RetainPtr message = adoptCF(checked_cf_cast<CFHTTPMessageRef>(CFReadStreamCopyProperty(stream, PAL::kCFStreamPropertyCONNECTResponse)));
     // CFNetwork needs URL to be set on response in order to handle authentication - even though it doesn't seem to make sense to provide ultimate target URL when authenticating to a proxy.
     // This is set by CFNetwork internally for normal HTTP responses, but not for proxies.
     _CFHTTPMessageSetResponseURL(message.get(), responseURL);
@@ -712,8 +705,10 @@ void SocketStreamHandleImpl::platformClose()
         return;
     }
 
-    CFReadStreamUnscheduleFromRunLoop(m_readStream.get(), callbacksRunLoop(), callbacksRunLoopMode());
-    CFWriteStreamUnscheduleFromRunLoop(m_writeStream.get(), callbacksRunLoop(), callbacksRunLoopMode());
+    RetainPtr runLoopMode = callbacksRunLoopMode();
+    RetainPtr runLoop = callbacksRunLoop();
+    CFReadStreamUnscheduleFromRunLoop(m_readStream.get(), runLoop, runLoopMode);
+    CFWriteStreamUnscheduleFromRunLoop(m_writeStream.get(), runLoop, runLoopMode);
 
     CFReadStreamClose(m_readStream.get());
     CFWriteStreamClose(m_writeStream.get());

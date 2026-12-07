@@ -35,8 +35,7 @@
 #include "StylePrimitiveNumericTypes+Logging.h"
 #include <wtf/text/TextStream.h>
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 #if ENABLE(THREADED_ANIMATIONS)
 
@@ -62,9 +61,9 @@ auto CSSValueConversion<OffsetPosition>::operator()(BuilderState& state, const C
 {
     if (auto* keywordValue = dynamicDowncast<CSSKeywordValue>(value)) {
         switch (keywordValue->valueID()) {
-        case CSSValueAuto:
+        case CSSValueID::Auto:
             return CSS::Keyword::Auto { };
-        case CSSValueNormal:
+        case CSSValueID::Normal:
             return CSS::Keyword::Normal { };
         default:
             state.setCurrentPropertyInvalidAtComputedValueTime();
@@ -123,5 +122,4 @@ auto Evaluation<OffsetPosition, AcceleratedEffectOffsetPosition>::operator()(con
 
 #endif
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

@@ -33,8 +33,7 @@
 #include "StyleComputedStyle+GettersInlines.h"
 #include "StylePrimitiveNumericTypes+CSSValueConversion.h"
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 StyleSelfAlignmentData AlignSelf::resolve(const Style::ComputedStyle* containerStyle) const
 {
@@ -58,7 +57,7 @@ StyleSelfAlignmentData AlignSelf::resolve(const Style::ComputedStyle* containerS
         ASSERT_NOT_REACHED();
         return { ItemPosition::Auto };
     case PrimaryKind::Normal:
-        return { ItemPosition::Normal };
+        return resolveOverflowPosition(ItemPosition::Normal);
     case PrimaryKind::Stretch:
         return { ItemPosition::Stretch };
     case PrimaryKind::Baseline:
@@ -99,33 +98,33 @@ auto CSSValueConversion<AlignSelf>::operator()(BuilderState& state, const CSSVal
     if (RefPtr keywordValue = dynamicDowncast<CSSKeywordValue>(value)) {
         switch (applyPositionTryFallbackTactics(state, keywordValue->valueID())) {
         // auto
-        case CSSValueAuto:
+        case CSSValueID::Auto:
             return CSS::Keyword::Auto { };
         // normal
-        case CSSValueNormal:
+        case CSSValueID::Normal:
             return CSS::Keyword::Normal { };
         // stretch
-        case CSSValueStretch:
+        case CSSValueID::Stretch:
             return CSS::Keyword::Stretch { };
         // <baseline-position>
-        case CSSValueBaseline:
+        case CSSValueID::Baseline:
             return CSS::Keyword::Baseline { };
         // <overflow-position>? <self-position>
-        case CSSValueCenter:
+        case CSSValueID::Center:
             return CSS::Keyword::Center { };
-        case CSSValueStart:
+        case CSSValueID::Start:
             return CSS::Keyword::Start { };
-        case CSSValueEnd:
+        case CSSValueID::End:
             return CSS::Keyword::End { };
-        case CSSValueSelfStart:
+        case CSSValueID::SelfStart:
             return CSS::Keyword::SelfStart { };
-        case CSSValueSelfEnd:
+        case CSSValueID::SelfEnd:
             return CSS::Keyword::SelfEnd { };
-        case CSSValueFlexStart:
+        case CSSValueID::FlexStart:
             return CSS::Keyword::FlexStart { };
-        case CSSValueFlexEnd:
+        case CSSValueID::FlexEnd:
             return CSS::Keyword::FlexEnd { };
-        case CSSValueAnchorCenter:
+        case CSSValueID::AnchorCenter:
             return CSS::Keyword::AnchorCenter { };
         default:
             state.setCurrentPropertyInvalidAtComputedValueTime();
@@ -139,7 +138,7 @@ auto CSSValueConversion<AlignSelf>::operator()(BuilderState& state, const CSSVal
 
     auto consumeAfterBaselinePositionPreference = [&](auto baselinePositionPreference, auto secondValueID) -> AlignSelf {
         switch (secondValueID) {
-        case CSSValueBaseline:
+        case CSSValueID::Baseline:
             return { CSS::Keyword::Baseline { }, { baselinePositionPreference } };
         default:
             state.setCurrentPropertyInvalidAtComputedValueTime();
@@ -149,21 +148,23 @@ auto CSSValueConversion<AlignSelf>::operator()(BuilderState& state, const CSSVal
 
     auto consumeAfterOverflowPosition = [&](auto overflowPosition, auto secondValueID) -> AlignSelf {
         switch (applyPositionTryFallbackTactics(state, secondValueID)) {
-        case CSSValueStart:
+        case CSSValueID::Normal:
+            return { CSS::Keyword::Normal { }, overflowPosition };
+        case CSSValueID::Start:
             return { CSS::Keyword::Start { }, overflowPosition };
-        case CSSValueEnd:
+        case CSSValueID::End:
             return { CSS::Keyword::End { }, overflowPosition };
-        case CSSValueCenter:
+        case CSSValueID::Center:
             return { CSS::Keyword::Center { }, overflowPosition };
-        case CSSValueSelfStart:
+        case CSSValueID::SelfStart:
             return { CSS::Keyword::SelfStart { }, overflowPosition };
-        case CSSValueSelfEnd:
+        case CSSValueID::SelfEnd:
             return { CSS::Keyword::SelfEnd { }, overflowPosition };
-        case CSSValueFlexStart:
+        case CSSValueID::FlexStart:
             return { CSS::Keyword::FlexStart { }, overflowPosition };
-        case CSSValueFlexEnd:
+        case CSSValueID::FlexEnd:
             return { CSS::Keyword::FlexEnd { }, overflowPosition };
-        case CSSValueAnchorCenter:
+        case CSSValueID::AnchorCenter:
             return { CSS::Keyword::AnchorCenter { }, overflowPosition };
         default:
             state.setCurrentPropertyInvalidAtComputedValueTime();
@@ -173,14 +174,14 @@ auto CSSValueConversion<AlignSelf>::operator()(BuilderState& state, const CSSVal
 
     switch (pair->first->valueID()) {
     // <baseline-position>
-    case CSSValueFirst:
+    case CSSValueID::First:
         return consumeAfterBaselinePositionPreference(CSS::Keyword::First { }, pair->second->valueID());
-    case CSSValueLast:
+    case CSSValueID::Last:
         return consumeAfterBaselinePositionPreference(CSS::Keyword::Last { }, pair->second->valueID());
     // <overflow-position>? <self-position>
-    case CSSValueUnsafe:
+    case CSSValueID::Unsafe:
         return consumeAfterOverflowPosition(CSS::Keyword::Unsafe { }, pair->second->valueID());
-    case CSSValueSafe:
+    case CSSValueID::Safe:
         return consumeAfterOverflowPosition(CSS::Keyword::Safe { }, pair->second->valueID());
     default:
         state.setCurrentPropertyInvalidAtComputedValueTime();
@@ -188,5 +189,4 @@ auto CSSValueConversion<AlignSelf>::operator()(BuilderState& state, const CSSVal
     }
 }
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

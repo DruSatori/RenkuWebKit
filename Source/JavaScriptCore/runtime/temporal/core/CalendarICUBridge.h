@@ -37,8 +37,7 @@
 #include <optional>
 #include <wtf/text/WTFString.h>
 
-namespace JSC {
-namespace TemporalCore {
+namespace JSC::TemporalCore {
 
 // CalendarFields — extracted calendar representation of an ISO date.
 // temporal_rs: icu4x AnyCalendarDate fields (year, month, day, era, monthCode)
@@ -132,7 +131,7 @@ enum class EcmaReferenceYearError : uint8_t {
     UseRegularIfConstrain,
 };
 
-Expected<int32_t, EcmaReferenceYearError> ecmaReferenceYear(CalendarID, uint8_t monthNumber, bool isLeapMonth, uint8_t day);
+std::expected<int32_t, EcmaReferenceYearError> ecmaReferenceYear(CalendarID, uint8_t monthNumber, bool isLeapMonth, uint8_t day);
 
 JS_EXPORT_PRIVATE std::optional<ASCIILiteral> canonicalizeEraInCalendar(CalendarID, StringView era);
 
@@ -142,5 +141,4 @@ JS_EXPORT_PRIVATE std::optional<int32_t> calendarDateArithmeticYearForEraYear(Ca
 
 JS_EXPORT_PRIVATE TemporalResult<ISO8601::PlainDate> nonISOCalendarDateToISO(CalendarID, std::optional<int32_t> year, uint8_t month, uint8_t day, std::optional<ParsedMonthCode>, TemporalOverflow);
 
-} // namespace TemporalCore
-} // namespace JSC
+} // namespace JSC::TemporalCore

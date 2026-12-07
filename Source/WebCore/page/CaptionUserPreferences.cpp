@@ -105,9 +105,9 @@ CaptionUserPreferences::CaptionDisplayMode CaptionUserPreferences::captionDispla
 void CaptionUserPreferences::setCaptionDisplayMode(CaptionUserPreferences::CaptionDisplayMode mode)
 {
     m_displayMode = mode;
-    if (testingMode() && mode != CaptionDisplayMode::AlwaysOn) {
-        setUserPrefersCaptions(false);
-        setUserPrefersSubtitles(false);
+    if (testingMode()) {
+        setUserPrefersCaptions(mode == CaptionDisplayMode::AlwaysOn);
+        setUserPrefersSubtitles(mode == CaptionDisplayMode::AlwaysOn);
     }
     notify();
 }
@@ -396,7 +396,7 @@ int CaptionUserPreferences::textTrackSelectionScore(TextTrack& track, CaptionDis
                 return 0;
         }
 
-        userPreferredCaptionLanguages = languageList;
+        userPreferredCaptionLanguages = WTF::move(languageList);
     }
 
     int trackScore = 0;

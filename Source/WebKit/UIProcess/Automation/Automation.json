@@ -72,6 +72,7 @@
                 "WindowNotFound",
                 "FrameNotFound",
                 "NodeNotFound",
+                "StaleNode",
                 "InvalidNodeIdentifier",
                 "InvalidElementState",
                 "NoJavaScriptDialog",
@@ -88,7 +89,14 @@
                 "UnableToUnloadExtension",
                 "NoSuchExtension",
                 "NoSuchUserContext",
-                "NoSuchScript"
+                "NoSuchScript",
+                "NoSuchHistoryEntry",
+                "NodeIsNotAnElement",
+                "UnableToSetFileInput",
+                "NoSuchHandle",
+                "NoSuchStoragePartition",
+                "UnderspecifiedStoragePartition",
+                "UnableToSetCookie"
             ]
         },
         {
@@ -100,6 +108,12 @@
                 "Eager",
                 "Normal"
             ]
+        },
+        {
+            "id": "JavaScriptDialogType",
+            "description": "The type of a JavaScript dialog.",
+            "type": "string",
+            "enum": ["alert", "beforeunload", "confirm", "prompt"]
         },
         {
             "id": "BrowsingContext",
@@ -334,7 +348,8 @@
             "description": "A new state for a specific input source. All state-related fields are optional and must be applicable to the InputSource referenced by 'sourceId'. If no state-related fields are specified, the state is assumed to remain the same as in the previous step (i.e., 'sustained').",
             "properties": [
                 { "name": "sourceId", "type": "string", "description": "The input source whose state is described by this object." },
-                { "name": "pressedCharKey", "type": "string", "optional": true, "description": "For 'keyboard' input sources, specifies a character key that has 'pressed' state. Unmentioned character keys are assumed to have a 'released' state." },
+                { "name": "pressedCharKey", "type": "string", "optional": true, "description": "Deprecated; use 'pressedCharKeys' instead, which can describe more than one character key being held down at once. For 'keyboard' input sources, specifies a character key that has 'pressed' state. Unmentioned character keys are assumed to have a 'released' state. Ignored if 'pressedCharKeys' is also present." },
+                { "name": "pressedCharKeys", "type": "array", "items": { "type": "string" }, "optional": true, "description": "For 'keyboard' input sources, specifies character keys that have a 'pressed' state, in the order they were pressed. Unmentioned character keys are assumed to have a 'released' state. Each entry must be a single unicode code point or a single grapheme cluster." },
                 { "name": "pressedVirtualKeys", "type": "array", "items": { "$ref": "VirtualKey" }, "optional": true, "description": "For 'keyboard' input sources, specifies virtual keys that have a 'pressed' state. Unmentioned virtual keys are assumed to have a 'released' state." },
                 { "name": "pressedButton", "$ref": "MouseButton", "optional": true, "description": "For 'mouse' input sources, specifies which mouse button has a 'pressed' state. Unmentioned mouse buttons are assumed to have a 'released' state. For 'touch' input sources, passing MouseButton::Left denotes a touch-down state." },
                 { "name": "mouseInteraction", "$ref": "MouseInteraction", "optional": true, "description": "For 'mouse' input sources, specifies which type of interaction took place. If unmentioned and the interaction cannot be determined through other heuristics, the state is dropped."},
@@ -403,6 +418,28 @@
                 "Path",
                 "ArchivePath",
                 "Base64"
+            ]
+        },
+        {
+            "id": "WebExtensionPageType",
+            "type": "string",
+            "description": "What a web extension page is used for.",
+            "enum": [
+                "Background",
+                "Popup",
+                "Offscreen",
+                "Sidebar",
+                "Tab"
+            ]
+        },
+        {
+            "id": "WebExtensionPage",
+            "type": "object",
+            "description": "A page that belongs to a loaded web extension.",
+            "properties": [
+                { "name": "handle", "$ref": "BrowsingContextHandle", "description": "Opaque handle for the page. Accepted wherever a browsing context handle is, such as evaluateJavaScriptFunction and sendInspectorMessage." },
+                { "name": "type", "$ref": "WebExtensionPageType", "description": "What the page is used for." },
+                { "name": "url", "type": "string", "description": "The URL loaded by the page at the time the command is handled." }
             ]
         },
         {
@@ -490,6 +527,15 @@
             "async": true
         },
         {
+            "name": "setPageZoomFactorOfBrowsingContext",
+            "description": "Sets the page zoom factor of the specified top-level browsing context, the same zoom applied by the browser's zoom in and zoom out commands. Text and layout reflow at the new size. This is not the page scale factor changed by pinch zooming.",
+            "parameters": [
+                { "name": "handle", "$ref": "BrowsingContextHandle", "description": "The handle for the browsing context whose page zoom factor should be set." },
+                { "name": "zoomFactor", "type": "number", "description": "The new page zoom factor, where <code>1.0</code> is 100%. Must be greater than zero." }
+            ],
+            "async": true
+        },
+        {
             "name": "maximizeWindowOfBrowsingContext",
             "description": "Causes the window of the specified browsing context to be maximized. This command implicitly exits fullscreen mode.",
             "parameters": [
@@ -512,7 +558,7 @@
                 { "name": "handle", "$ref": "BrowsingContextHandle", "description": "The handle for the browsing context that should be navigated." },
                 { "name": "url", "type": "string", "description": "The URL to load in the browsing context." },
                 { "name": "pageLoadStrategy", "$ref": "PageLoadStrategy", "optional": true, "description": "The page load strategy to use when determining when navigation is complete." },
-                { "name": "pageLoadTimeout", "type": "number", "optional": true, "description": "The timeout in milliseconds that the navigation is expected to be completed in, otherwise a <code>Timeout</code> error is returned." }
+                { "name": "pageLoadTimeout", "type": "number", "optional": true, "description": "The timeout in milliseconds that the navigation is expected to be completed in, otherwise a <code>Timeout</code> error is returned. A value of 2^53 - 1 (the maximum safe integer) or more means there is no timeout." }
             ],
             "async": true
         },
@@ -522,7 +568,7 @@
             "parameters": [
                 { "name": "handle", "$ref": "BrowsingContextHandle", "description": "The handle for the browsing context that should be navigated." },
                 { "name": "pageLoadStrategy", "$ref": "PageLoadStrategy", "optional": true, "description": "The page load strategy to use when determining when navigation is complete." },
-                { "name": "pageLoadTimeout", "type": "number", "optional": true, "description": "The timeout in milliseconds that the navigation is expected to be completed in, otherwise a <code>Timeout</code> error is returned." }
+                { "name": "pageLoadTimeout", "type": "number", "optional": true, "description": "The timeout in milliseconds that the navigation is expected to be completed in, otherwise a <code>Timeout</code> error is returned. A value of 2^53 - 1 (the maximum safe integer) or more means there is no timeout." }
             ],
             "async": true
         },
@@ -532,7 +578,7 @@
             "parameters": [
                 { "name": "handle", "$ref": "BrowsingContextHandle", "description": "The handle for the browsing context that should be navigated." },
                 { "name": "pageLoadStrategy", "$ref": "PageLoadStrategy", "optional": true, "description": "The page load strategy to use when determining when navigation is complete." },
-                { "name": "pageLoadTimeout", "type": "number", "optional": true, "description": "The timeout in milliseconds that the navigation is expected to be completed in, otherwise a <code>Timeout</code> error is returned." }
+                { "name": "pageLoadTimeout", "type": "number", "optional": true, "description": "The timeout in milliseconds that the navigation is expected to be completed in, otherwise a <code>Timeout</code> error is returned. A value of 2^53 - 1 (the maximum safe integer) or more means there is no timeout." }
             ],
             "async": true
         },
@@ -542,7 +588,7 @@
             "parameters": [
                 { "name": "handle", "$ref": "BrowsingContextHandle", "description": "The handle for the browsing context that should be reloaded." },
                 { "name": "pageLoadStrategy", "$ref": "PageLoadStrategy", "optional": true, "description": "The page load strategy to use when determining when navigation is complete." },
-                { "name": "pageLoadTimeout", "type": "number", "optional": true, "description": "The timeout in milliseconds that the navigation is expected to be completed in, otherwise a <code>Timeout</code> error is returned." }
+                { "name": "pageLoadTimeout", "type": "number", "optional": true, "description": "The timeout in milliseconds that the navigation is expected to be completed in, otherwise a <code>Timeout</code> error is returned. A value of 2^53 - 1 (the maximum safe integer) or more means there is no timeout." }
             ],
             "async": true
         },
@@ -553,7 +599,7 @@
                 { "name": "browsingContextHandle", "$ref": "BrowsingContextHandle", "description": "The handle for the browsing context in which wait for pending navigation to complete." },
                 { "name": "frameHandle", "$ref": "FrameHandle", "optional": true, "description": "The handle for the frame in which wait for pending navigation to complete. The main frame is used if this parameter empty string or excluded." },
                 { "name": "pageLoadStrategy", "$ref": "PageLoadStrategy", "optional": true, "description": "The page load strategy to use when determining when navigation is complete." },
-                { "name": "pageLoadTimeout", "type": "number", "optional": true, "description": "The timeout in milliseconds that the navigation is expected to be completed in, otherwise a <code>Timeout</code> error is returned." }
+                { "name": "pageLoadTimeout", "type": "number", "optional": true, "description": "The timeout in milliseconds that the navigation is expected to be completed in, otherwise a <code>Timeout</code> error is returned. A value of 2^53 - 1 (the maximum safe integer) or more means there is no timeout." }
             ],
             "async": true
         },
@@ -746,6 +792,16 @@
             ]
         },
         {
+            "name": "typeOfCurrentJavaScriptDialog",
+            "description": "Returns the type of the JavaScript dialog currently showing in a browsing context.",
+            "parameters": [
+                { "name": "browsingContextHandle", "$ref": "BrowsingContextHandle", "description": "The handle for the browsing context." }
+            ],
+            "returns": [
+                { "name": "type", "$ref": "JavaScriptDialogType", "description": "The type of the current JavaScript dialog." }
+            ]
+        },
+        {
             "name": "dismissCurrentJavaScriptDialog",
             "description": "Dismisses a JavaScript alert, confirm, or prompt dialog currently showing in a browsing context. Equivalent to clicking the 'Cancel' button.",
             "parameters": [
@@ -831,7 +887,8 @@
             "description": "Delete all cookies that are visible to the specified browsing context.",
             "parameters": [
                 { "name": "browsingContextHandle", "$ref": "BrowsingContextHandle", "description": "The handle for the browsing context." }
-            ]
+            ],
+            "async": true
         },
         {
             "name": "getSessionPermissions",
@@ -942,6 +999,20 @@
             "condition": "defined(WTF_PLATFORM_MAC) && WTF_PLATFORM_MAC",
             "parameters": [
                 { "name": "identifier", "type": "string", "description": "The identifier of the extension to unload." }
+            ],
+            "async": true
+        },
+        {
+            "name": "getWebExtensionPages",
+            "description": "Fetches the pages that belong to a loaded web extension, loading its background page first if it is unloaded. A service worker background is not a page, so it is not loaded or included.",
+            "platform": "macos",
+            "condition": "defined(WTF_PLATFORM_MAC) && WTF_PLATFORM_MAC",
+            "parameters": [
+                { "name": "identifier", "type": "string", "description": "The identifier of the extension." }
+            ],
+            "returns": [
+                { "name": "baseURL", "type": "string", "description": "The base URL of the extension's resources." },
+                { "name": "pages", "type": "array", "items": { "$ref": "WebExtensionPage" }, "description": "The extension's pages." }
             ],
             "async": true
         },

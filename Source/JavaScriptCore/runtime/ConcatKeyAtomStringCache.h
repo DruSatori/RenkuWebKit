@@ -53,7 +53,7 @@ public:
     { }
 
     template<typename Func>
-    JSString* getOrInsert(VM&, JSString*, JSString*, JSString*, const Func&);
+    JSString* getOrInsert(VM&, JSString*, JSString*, JSString*, NOESCAPE const Func&);
 
     struct CacheEntry {
         static constexpr ptrdiff_t offsetOfKey()
@@ -89,7 +89,7 @@ public:
 private:
     CodeBlock* m_owner { nullptr };
     std::array<CacheEntry, 2> m_quickCache { };
-    UncheckedKeyHashMap<Ref<AtomStringImpl>, JSString*> m_cache;
+    HashMap<Ref<AtomStringImpl>, JSString*> m_cache;
     Mode m_mode { Mode::Megamorphic };
     Lock m_lock;
 };

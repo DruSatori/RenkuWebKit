@@ -116,7 +116,7 @@ RetainPtr<NSArray> AVCaptureDeviceManager::currentCameras()
 void AVCaptureDeviceManager::updateCachedAVCaptureDevices()
 {
 #if HAVE(AVCAPTUREDEVICE)
-    ASSERT(!isMainThread());
+    releaseAssertIsCurrent(m_dispatchQueue);
     auto currentDevices = currentCameras();
     auto removedDevices = adoptNS([[NSMutableArray alloc] init]);
     for (AVCaptureDevice *cachedDevice in m_avCaptureDevices.get()) {
@@ -170,12 +170,12 @@ static inline bool isVideoDevice(AVCaptureDevice *device)
 
 Vector<CaptureDevice> AVCaptureDeviceManager::retrieveCaptureDevices()
 {
-    ASSERT(!isMainThread());
+    releaseAssertIsCurrent(m_dispatchQueue);
     if (!isAvailable())
         return { };
 
     if (!m_avCaptureDevices)
-        m_avCaptureDevices = adoptNS([[NSMutableArray alloc] init]);
+        lazyInitialize(m_avCaptureDevices, adoptNS([[NSMutableArray alloc] init]));
 
     updateCachedAVCaptureDevices();
 
@@ -228,7 +228,7 @@ Vector<CaptureDevice> AVCaptureDeviceManager::retrieveCaptureDevices()
 
 void AVCaptureDeviceManager::processRefreshedCaptureDevices(CompletionHandler<void()>&& callback, Vector<CaptureDevice>&& deviceList)
 {
-    ASSERT(isMainThread());
+    RELEASE_ASSERT(isMainThread());
 
     bool deviceHasChanged = m_devices.size() != deviceList.size();
     if (!deviceHasChanged) {
@@ -295,7 +295,8 @@ void AVCaptureDeviceManager::setUserPreferredCamera(CompletionHandler<void()>&& 
     if ([PAL::getAVCaptureDeviceClassSingleton() respondsToSelector:@selector(setUserPreferredCamera:)]) {
         m_dispatchQueue->dispatch([callback = WTF::move(callback)]() mutable {
             auto currentDevices = AVCaptureDeviceManager::singleton().currentCameras();
-            for (AVCaptureDevice *platformDevice in currentDevices.get()) {
+            // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
+            for (SUPPRESS_UNRETAINED_LOCAL AVCaptureDevice *platformDevice in currentDevices.get()) {
                 if (isVideoDevice(platformDevice) && [platformDevice position] == AVCaptureDevicePositionFront) {
                     [PAL::getAVCaptureDeviceClassSingleton() setUserPreferredCamera:platformDevice];
                     break;

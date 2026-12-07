@@ -49,7 +49,7 @@ class AudioSampleDataSource : public ThreadSafeRefCounted<AudioSampleDataSource,
 #endif
     {
 public:
-    static Ref<AudioSampleDataSource> create(size_t, LoggerHelper&, size_t waitToStartForPushCount = 2);
+    NODELETE static Ref<AudioSampleDataSource> create(size_t, LoggerHelper&, size_t waitToStartForPushCount = 2);
 
     ~AudioSampleDataSource();
 
@@ -63,7 +63,7 @@ public:
     enum PullMode { Copy, Mix };
     bool pullSamples(AudioBufferList&, size_t, uint64_t, double, PullMode);
 
-    bool pullAvailableSamplesAsChunks(AudioBufferList&, size_t frameCount, uint64_t timeStamp, Function<void()>&&);
+    bool pullAvailableSamplesAsChunks(AudioBufferList&, size_t frameCount, uint64_t timeStamp, NOESCAPE const Function<void()>&);
     bool pullAvailableSampleChunk(AudioBufferList&, size_t frameCount, uint64_t timeStamp, PullMode);
 
     void setVolume(float volume) { m_volume = volume; }
@@ -72,8 +72,8 @@ public:
     void setMuted(bool muted) { m_muted = muted; }
     bool muted() const { return m_muted; }
 
-    const CAAudioStreamDescription* inputDescription() const { return m_inputDescription ? &m_inputDescription.value() : nullptr; }
-    const CAAudioStreamDescription* outputDescription() const { return m_outputDescription ? &m_outputDescription.value() : nullptr; }
+    const CAAudioStreamDescription* inputDescription() const LIFETIME_BOUND { return m_inputDescription ? &m_inputDescription.value() : nullptr; }
+    const CAAudioStreamDescription* outputDescription() const LIFETIME_BOUND { return m_outputDescription ? &m_outputDescription.value() : nullptr; }
 
     void recomputeSampleOffset() { m_shouldComputeOutputSampleOffset = true; }
 
@@ -124,6 +124,7 @@ private:
     bool m_shouldComputeOutputSampleOffset { true };
 
     uint64_t m_readCount { 0 };
+    uint64_t m_lastReadFrame { 0 };
     enum { NoSeek = std::numeric_limits<uint64_t>::max() };
     std::atomic<uint64_t> m_seekTo { NoSeek };
 

@@ -38,8 +38,7 @@
 #include <wtf/URLParser.h>
 #include <wtf/text/WTFString.h>
 
-namespace WTF {
-namespace URLHelpers {
+namespace WTF::URLHelpers {
 
 constexpr unsigned urlBytesBufferLength = 2048;
 
@@ -68,7 +67,7 @@ void loadIDNAllowedScriptList()
 
 template<UScriptCode> bool isLookalikeCharacterOfScriptType(char32_t);
 
-template<> bool NODELETE isLookalikeCharacterOfScriptType<USCRIPT_ARMENIAN>(char32_t codePoint)
+template<> NODELETE bool isLookalikeCharacterOfScriptType<USCRIPT_ARMENIAN>(char32_t codePoint)
 {
     switch (codePoint) {
     case 0x0548: /* ARMENIAN CAPITAL LETTER VO */
@@ -85,7 +84,7 @@ template<> bool NODELETE isLookalikeCharacterOfScriptType<USCRIPT_ARMENIAN>(char
     }
 }
 
-template<> bool NODELETE isLookalikeCharacterOfScriptType<USCRIPT_TAMIL>(char32_t codePoint)
+template<> NODELETE bool isLookalikeCharacterOfScriptType<USCRIPT_TAMIL>(char32_t codePoint)
 {
     switch (codePoint) {
     case 0x0BE6: /* TAMIL DIGIT ZERO */
@@ -95,7 +94,7 @@ template<> bool NODELETE isLookalikeCharacterOfScriptType<USCRIPT_TAMIL>(char32_
     }
 }
 
-template<> bool NODELETE isLookalikeCharacterOfScriptType<USCRIPT_CANADIAN_ABORIGINAL>(char32_t codePoint)
+template<> NODELETE bool isLookalikeCharacterOfScriptType<USCRIPT_CANADIAN_ABORIGINAL>(char32_t codePoint)
 {
     switch (codePoint) {
     case 0x146D: /* CANADIAN SYLLABICS KI */
@@ -119,7 +118,7 @@ template<> bool NODELETE isLookalikeCharacterOfScriptType<USCRIPT_CANADIAN_ABORI
     }
 }
 
-template<> bool NODELETE isLookalikeCharacterOfScriptType<USCRIPT_THAI>(char32_t codePoint)
+template<> NODELETE bool isLookalikeCharacterOfScriptType<USCRIPT_THAI>(char32_t codePoint)
 {
     switch (codePoint) {
     case 0x0E01: // THAI CHARACTER KO KAI
@@ -141,7 +140,7 @@ bool isOfScriptType(char32_t codePoint)
     return script == ScriptType;
 }
 
-template<typename CharacterType> inline bool NODELETE isASCIIDigitOrValidHostCharacter(CharacterType charCode)
+template<typename CharacterType> NODELETE inline bool isASCIIDigitOrValidHostCharacter(CharacterType charCode)
 {
     if (!isASCIIDigitOrPunctuation(charCode))
         return false;
@@ -359,7 +358,7 @@ static bool isLookalikeCharacter(const std::optional<char32_t>& previousCodePoin
     }
 }
 
-static void NODELETE addScriptToIDNAllowedScriptList(int32_t script)
+NODELETE static void addScriptToIDNAllowedScriptList(int32_t script)
 {
     if (script >= 0 && script < scriptCodeLimit) {
         size_t index = script / 32;
@@ -368,7 +367,7 @@ static void NODELETE addScriptToIDNAllowedScriptList(int32_t script)
     }
 }
 
-static void NODELETE addScriptToIDNAllowedScriptList(UScriptCode script)
+NODELETE static void addScriptToIDNAllowedScriptList(UScriptCode script)
 {
     addScriptToIDNAllowedScriptList(static_cast<int32_t>(script));
 }
@@ -464,7 +463,7 @@ static inline bool isSecondLevelDomainNameAllowedByTLDRules(std::span<const char
             return isSecondLevelDomainNameAllowedByTLDRules(buffer.first(buffer.size() - suffixLength), function); \
     }
 
-static bool NODELETE isRussianDomainNameCharacter(char16_t ch)
+NODELETE static bool isRussianDomainNameCharacter(char16_t ch)
 {
     // Only modern Russian letters, digits and dashes are allowed.
     return (ch >= 0x0430 && ch <= 0x044f) || ch == 0x0451 || isASCIIDigit(ch) || ch == '-';
@@ -905,10 +904,9 @@ static String escapeUnsafeCharacters(const String& sourceBuffer)
     return String::adopt(WTF::move(outBuffer));
 }
 
-String userVisibleURL(const CString& url)
+String userVisibleURL(std::span<const char8_t> url)
 {
-    auto before = url.span();
-    size_t length = url.length();
+    size_t length = url.size();
 
     if (!length)
         return { };
@@ -923,7 +921,7 @@ String userVisibleURL(const CString& url)
 
     size_t afterIndex = 0;
     {
-        auto p = before;
+        auto p = url;
         for (size_t i = 0; i < length; i++) {
             unsigned char c = p[i];
             // unescape escape sequences that indicate bytes greater than 0x7f
@@ -986,11 +984,10 @@ String userVisibleURL(const CString& url)
         // FIXME: Is it good to ignore the failure of mapHostNames and keep result intact?
         auto mappedResult = mapHostNames(result, nullptr);
         if (!!mappedResult)
-            result = mappedResult;
+            result = WTF::move(mappedResult);
     }
 
     return escapeUnsafeCharacters(normalizedNFC(result));
 }
 
-} // namespace URLHelpers
-} // namespace WTF
+} // namespace WTF::URLHelpers

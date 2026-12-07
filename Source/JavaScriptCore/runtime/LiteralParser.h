@@ -41,8 +41,10 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 namespace JSC {
 
 class JSArray;
+class JSONCache;
 
 enum ParserMode : uint8_t { StrictJSON, SloppyJSON, JSONP };
+enum class SafeStringCharacterSet : uint8_t { Strict, Sloppy };
 enum class JSONReviverMode : uint8_t { Disabled, Enabled };
 
 enum JSONPPathEntryType : uint8_t {
@@ -80,7 +82,7 @@ struct JSONPData {
 class JSONRanges {
 public:
     struct Entry;
-    using Object = UncheckedKeyHashMap<RefPtr<UniquedStringImpl>, Entry, IdentifierRepHash>;
+    using Object = HashMap<RefPtr<UniquedStringImpl>, Entry, IdentifierRepHash>;
     using Array = Vector<Entry>;
     struct Entry {
         JSValue value;
@@ -131,18 +133,12 @@ template<typename CharacterType> struct LiteralParserToken {
 };
 
 template <typename CharType>
-ALWAYS_INLINE void NODELETE setParserTokenString(LiteralParserToken<CharType>&, const CharType* string);
+NODELETE ALWAYS_INLINE void setParserTokenString(LiteralParserToken<CharType>&, const CharType* string);
 
 template <typename CharType, JSONReviverMode reviverMode>
 class LiteralParser {
 public:
-    LiteralParser(JSGlobalObject* globalObject, std::span<const CharType> characters, ParserMode mode, CodeBlock* nullOrCodeBlock = nullptr)
-        : m_globalObject(globalObject)
-        , m_nullOrCodeBlock(nullOrCodeBlock)
-        , m_lexer(characters, mode)
-        , m_mode(mode)
-    {
-    }
+    LiteralParser(JSGlobalObject*, std::span<const CharType> characters, ParserMode, CodeBlock* nullOrCodeBlock = nullptr);
     
     String getErrorMessage()
     { 
@@ -221,7 +217,25 @@ private:
         
         TokenType next();
         TokenType nextMaybeIdentifier();
-        
+        TokenType nextAfterValue();
+        TokenType nextValueStart();
+        bool consumeColon();
+        CharType peek() const { return m_ptr < m_end ? *m_ptr : CharType { }; }
+        TokenType nextString();
+        TokenType nextNumber();
+        bool tryConsumeStringEqualTo(std::span<const Latin1Character>);
+        std::span<const CharType> remaining() const { return { m_ptr, static_cast<size_t>(m_end - m_ptr) }; }
+        void advance(unsigned length)
+        {
+            ASSERT(length <= static_cast<size_t>(m_end - m_ptr));
+            m_ptr += length;
+        }
+        // The source text of the current string token, from its opening quote.
+        std::span<const CharType> currentStringSource() const { return { m_currentStringStart, static_cast<size_t>(m_end - m_currentStringStart) }; }
+        // Whether the current string token is JSON text whose characters, between its quotes, are the string's characters.
+        bool currentStringIsSourceText() const;
+        void cacheString(JSONCache&, JSString*);
+
 #if !ASSERT_ENABLED
         using LiteralParserTokenPtr = const LiteralParserToken<CharType>*;
 
@@ -261,8 +275,14 @@ private:
 
         const CharType* ptr() const { return m_ptr; }
         const CharType* start() const { return m_start; }
-        inline const CharType* NODELETE currentTokenStart() const;
-        inline const CharType* NODELETE currentTokenEnd() const;
+        const CharType* end() const { return m_end; }
+        void setPtr(const CharType* ptr)
+        {
+            ASSERT(m_start <= ptr && ptr <= m_end);
+            m_ptr = ptr;
+        }
+        NODELETE inline const CharType* currentTokenStart() const;
+        NODELETE inline const CharType* currentTokenEnd() const;
         
     private:
         template<JSONIdentifierHint>
@@ -270,8 +290,15 @@ private:
         ALWAYS_INLINE TokenType lexIdentifier(LiteralParserToken<CharType>&);
         template<JSONIdentifierHint>
         ALWAYS_INLINE TokenType lexString(LiteralParserToken<CharType>&, CharType terminator);
+        ALWAYS_INLINE const CharType* findUnsafeStringCharacter(const CharType* start, const CharType* end, CharType terminator) const;
         TokenType lexStringSlow(LiteralParserToken<CharType>&, const CharType* runStart, CharType terminator);
+        template<SafeStringCharacterSet>
+        ALWAYS_INLINE TokenType lexStringWithEscapes(LiteralParserToken<CharType>&, const CharType* runStart, CharType terminator);
+        template<SafeStringCharacterSet, typename OutputCharType>
+        TokenType lexStringWithEscapesImpl(LiteralParserToken<CharType>&, Vector<OutputCharType>&, size_t length, const CharType*, CharType terminator);
+        TokenType lexStringError(const CharType*);
         ALWAYS_INLINE TokenType lexNumber(LiteralParserToken<CharType>&);
+        TokenType lexDouble(LiteralParserToken<CharType>&, const CharType* initial, const CharType* start, uint64_t integer);
         TokenType lexNumberError(LiteralParserToken<CharType>&);
 
         String m_lexErrorMessage;
@@ -279,10 +306,12 @@ private:
         ParserMode m_mode;
         const CharType* m_ptr;
         const CharType* m_end;
-        StringBuilder m_builder;
+        Vector<CharType> m_unescapedCharacters;
+        Vector<char16_t> m_widenedUnescapedCharacters;
         const CharType* m_start;
         const CharType* m_currentTokenStart { nullptr };
         const CharType* m_currentTokenEnd { nullptr };
+        const CharType* m_currentStringStart { nullptr };
 #if ASSERT_ENABLED
         unsigned m_currentTokenID { 0 };
 #endif
@@ -299,18 +328,19 @@ private:
     JSArray* materializeArray(VM&, unsigned stackBase);
 
     static ALWAYS_INLINE bool equalIdentifier(UniquedStringImpl*, typename Lexer::LiteralParserTokenPtr);
-    static ALWAYS_INLINE AtomStringImpl* existingIdentifier(VM&, typename Lexer::LiteralParserTokenPtr);
-    static ALWAYS_INLINE Identifier makeIdentifier(VM&, typename Lexer::LiteralParserTokenPtr);
-    static ALWAYS_INLINE JSString* makeJSString(VM&, typename Lexer::LiteralParserTokenPtr);
+    static ALWAYS_INLINE AtomStringImpl* existingIdentifier(VM&, JSONCache&, typename Lexer::LiteralParserTokenPtr);
+    ALWAYS_INLINE Identifier makeIdentifier(VM&, typename Lexer::LiteralParserTokenPtr);
+    ALWAYS_INLINE JSString* makeJSString(VM&, JSONCache&);
 
     void setErrorMessageForToken(TokenType);
 
     JSGlobalObject* const m_globalObject;
     CodeBlock* const m_nullOrCodeBlock;
+    JSONCache& m_jsonCache;
     Lexer m_lexer;
     const ParserMode m_mode;
     String m_parseErrorMessage;
-    UncheckedKeyHashSet<JSObject*> m_visitedUnderscoreProto;
+    HashSet<JSObject*> m_visitedUnderscoreProto;
     MarkedArgumentBuffer m_objectStack;
     MarkedArgumentBuffer m_elementStack;
     Vector<ParserState, 16, UnsafeVectorOverflow> m_stateStack;

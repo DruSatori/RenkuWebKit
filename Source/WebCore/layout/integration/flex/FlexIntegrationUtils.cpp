@@ -41,9 +41,7 @@
 #include "StylePrimitiveNumericTypes+Evaluation.h"
 #include <wtf/TZoneMallocInlines.h>
 
-namespace WebCore {
-
-namespace LayoutIntegration {
+namespace WebCore::LayoutIntegration {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(FlexItemContentCache);
 
@@ -66,16 +64,11 @@ void FlexIntegrationUtils::applyStretchedLogicalHeightToFlexItem(const FlexLayou
     // FIXME: This is fragile. RenderBoxes should be smart enough to determine their content logical height
     // correctly even when there's an overrideHeight.
     auto canSetFlexItemContentLogicalHeight = !is<RenderReplaced>(renderer) && !renderer->shouldComputeLogicalHeightFromAspectRatio();
-    if (!canSetFlexItemContentLogicalHeight) {
-        dirtyPercentHeightDescendantsWithinFlexItem(renderer);
-        layoutFlexItemForStretchedCrossSize(flexLayoutItem, blockSize, LogicalBoxAxis::Block);
-        return;
-    }
-
-    auto contentLogicalHeight = flexItemContentLogicalHeight(flexLayoutItem);
+    auto contentLogicalHeight = canSetFlexItemContentLogicalHeight ? std::make_optional(flexItemContentLogicalHeight(flexLayoutItem)) : std::nullopt;
     dirtyPercentHeightDescendantsWithinFlexItem(renderer);
     layoutFlexItemForStretchedCrossSize(flexLayoutItem, blockSize, LogicalBoxAxis::Block);
-    m_flexItemContentCache.setContentLogicalHeight(renderer, contentLogicalHeight);
+    if (contentLogicalHeight)
+        m_flexItemContentCache.setContentLogicalHeight(renderer, *contentLogicalHeight);
 }
 
 void FlexIntegrationUtils::layoutFlexItemForStretchedCrossSize(const FlexLayoutItem& flexLayoutItem, LayoutUnit crossSize, LogicalBoxAxis crossAxis)
@@ -85,7 +78,7 @@ void FlexIntegrationUtils::layoutFlexItemForStretchedCrossSize(const FlexLayoutI
         renderer->setOverridingBorderBoxLogicalHeight(crossSize);
     else
         renderer->setOverridingBorderBoxLogicalWidth(crossSize);
-    renderer->setChildNeedsLayout(MarkingBehavior::MarkOnlyThis);
+    renderer->setChildNeedsLayout(MarkingBehavior::OnlyThis);
     renderer->layoutIfNeeded();
 }
 
@@ -113,7 +106,7 @@ void FlexIntegrationUtils::layoutFlexItemWithMainSize(FlexLayoutItem& flexLayout
 {
     CheckedRef flexItem = flexLayoutItem.renderer;
 
-    FlexFormattingUtils::mainAxisIsFlexItemInlineAxis(flexItem) ? flexItem->setOverridingBorderBoxLogicalWidth(mainSize + flexItem->borderAndPaddingLogicalWidth())
+    flexLayoutItem.mainAxisIsInlineAxis ? flexItem->setOverridingBorderBoxLogicalWidth(mainSize + flexItem->borderAndPaddingLogicalWidth())
         : flexItem->setOverridingBorderBoxLogicalHeight(mainSize + flexItem->borderAndPaddingLogicalHeight());
     auto mainAxisContentExtentIncludingScrollbar = FlexFormattingUtils::isHorizontalFlow(flexBox()) ? flexItem->contentBoxWidth() + flexItem->verticalScrollbarWidth() : flexItem->contentBoxHeight() + flexItem->horizontalScrollbarHeight();
     auto mainSizeIsUnchanged = mainSize == mainAxisContentExtentIncludingScrollbar;
@@ -144,7 +137,7 @@ void FlexIntegrationUtils::layoutFlexItemWithMainSize(FlexLayoutItem& flexLayout
     };
 
     if (shouldMarkFlexItemForLayout())
-        flexItem->setChildNeedsLayout(MarkingBehavior::MarkOnlyThis);
+        flexItem->setChildNeedsLayout(MarkingBehavior::OnlyThis);
     else
         flexItem->markForPaginationRelayoutIfNeeded();
 
@@ -153,10 +146,8 @@ void FlexIntegrationUtils::layoutFlexItemWithMainSize(FlexLayoutItem& flexLayout
         flexLayoutState().setFlexItemHasCompletedLayout(flexItem);
     }
 
-    if (!flexLayoutItem.everHadLayout && flexItem->checkForRepaintDuringLayout()) {
+    if (!flexLayoutItem.everHadLayout && flexItem->checkForRepaintDuringLayout())
         flexItem->repaint();
-        flexItem->repaintOverhangingFloats(true);
-    }
 }
 
 FlexContainerUsedExtents FlexIntegrationUtils::updateFlexContainerLogicalHeight(LayoutUnit flexContentBlockExtent)
@@ -179,35 +170,53 @@ FlexContainerUsedExtents FlexIntegrationUtils::updateFlexContainerLogicalHeight(
 
 void FlexIntegrationUtils::setFlexItemGeometry(const FlexLayoutItem& flexLayoutItem, const LayoutPoint& location, bool isHorizontalFlow)
 {
-    // For vertical flows the flex algorithm works in flow-relative coordinates, so transpose back to physical here.
-    flexLayoutItem.renderer->setLocation(isHorizontalFlow ? location : location.transposedPoint());
-}
-
-void FlexIntegrationUtils::updateAutoMarginsInMainAxis(const FlexLayoutItem& flexLayoutItem, LayoutUnit autoMarginOffset)
-{
     CheckedRef flexItem = flexLayoutItem.renderer;
-    ASSERT(autoMarginOffset >= 0_lu);
-
-    if (FlexFormattingUtils::isHorizontalFlow(flexBox())) {
-        if (flexItem->style().marginLeft().isAuto())
-            flexItem->setMarginLeft(autoMarginOffset);
-        if (flexItem->style().marginRight().isAuto())
-            flexItem->setMarginRight(autoMarginOffset);
-    } else {
-        if (flexItem->style().marginTop().isAuto())
-            flexItem->setMarginTop(autoMarginOffset);
-        if (flexItem->style().marginBottom().isAuto())
-            flexItem->setMarginBottom(autoMarginOffset);
-    }
+    // For vertical flows the flex algorithm works in flow-relative coordinates, so transpose back to physical here.
+    flexItem->setLocation(isHorizontalFlow ? location : location.transposedPoint());
+    auto& margins = flexLayoutItem.margins;
+    flexItem->setMarginTop(margins.top());
+    flexItem->setMarginRight(margins.right());
+    flexItem->setMarginBottom(margins.bottom());
+    flexItem->setMarginLeft(margins.left());
 }
 
-bool FlexIntegrationUtils::updateAutoMarginsInCrossAxis(const FlexLayoutItem& flexLayoutItem, LayoutUnit& crossOffset, LayoutUnit availableAlignmentSpace)
+NODELETE static LayoutUnit resolvedAutoMargin(LayoutUnit freeSpaceForAutoMargins, unsigned numberOfAutoMargins, unsigned autoMarginIndex)
+{
+    return numberOfAutoMargins ? FlexFormattingUtils::evenlyDistributedFreeSpace(freeSpaceForAutoMargins, numberOfAutoMargins, autoMarginIndex) : 0_lu;
+}
+
+unsigned FlexIntegrationUtils::updateAutoMarginsInMainAxis(FlexLayoutItem& flexLayoutItem, LayoutUnit freeSpaceForAutoMargins, unsigned numberOfAutoMargins, unsigned autoMarginIndex)
+{
+    ASSERT(freeSpaceForAutoMargins >= 0_lu);
+
+    // freeSpaceForAutoMargins is evenly distributed over the line's numberOfAutoMargins auto margins, which resolve
+    // to their spaces in line order, so the margins add up to exactly freeSpaceForAutoMargins. This item's auto
+    // margins come at autoMarginIndex in that order; returns how many it has.
+    unsigned numberOfResolvedAutoMargins = 0;
+    CheckedRef style = flexLayoutItem.style();
+    auto& margins = flexLayoutItem.margins;
+    if (FlexFormattingUtils::isHorizontalFlow(flexBox())) {
+        if (style->marginLeft().isAuto())
+            margins.setLeft(resolvedAutoMargin(freeSpaceForAutoMargins, numberOfAutoMargins, autoMarginIndex + numberOfResolvedAutoMargins++));
+        if (style->marginRight().isAuto())
+            margins.setRight(resolvedAutoMargin(freeSpaceForAutoMargins, numberOfAutoMargins, autoMarginIndex + numberOfResolvedAutoMargins++));
+    } else {
+        if (style->marginTop().isAuto())
+            margins.setTop(resolvedAutoMargin(freeSpaceForAutoMargins, numberOfAutoMargins, autoMarginIndex + numberOfResolvedAutoMargins++));
+        if (style->marginBottom().isAuto())
+            margins.setBottom(resolvedAutoMargin(freeSpaceForAutoMargins, numberOfAutoMargins, autoMarginIndex + numberOfResolvedAutoMargins++));
+    }
+    return numberOfResolvedAutoMargins;
+}
+
+bool FlexIntegrationUtils::updateAutoMarginsInCrossAxis(FlexLayoutItem& flexLayoutItem, LayoutUnit& crossOffset, LayoutUnit availableAlignmentSpace)
 {
     // 9.6. (#13) Resolve cross-axis auto margins: if both cross-axis margins are auto, split the free space
     // between them; if only one is auto, give it all the free space so the item's outer cross size fills the line.
     CheckedRef flexItem = flexLayoutItem.renderer;
     ASSERT(!flexItem->isOutOfFlowPositioned());
     ASSERT(availableAlignmentSpace >= 0_lu);
+    auto& margins = flexLayoutItem.margins;
 
     bool isHorizontal = FlexFormattingUtils::isHorizontalFlow(flexBox());
     CheckedRef style = flexLayoutItem.style();
@@ -216,11 +225,11 @@ bool FlexIntegrationUtils::updateAutoMarginsInCrossAxis(const FlexLayoutItem& fl
     if (topOrLeft.isAuto() && bottomOrRight.isAuto()) {
         crossOffset += availableAlignmentSpace / 2;
         if (isHorizontal) {
-            flexItem->setMarginTop(availableAlignmentSpace / 2);
-            flexItem->setMarginBottom(availableAlignmentSpace / 2);
+            margins.setTop(availableAlignmentSpace / 2);
+            margins.setBottom(availableAlignmentSpace / 2);
         } else {
-            flexItem->setMarginLeft(availableAlignmentSpace / 2);
-            flexItem->setMarginRight(availableAlignmentSpace / 2);
+            margins.setLeft(availableAlignmentSpace / 2);
+            margins.setRight(availableAlignmentSpace / 2);
         }
         return true;
     }
@@ -243,9 +252,9 @@ bool FlexIntegrationUtils::updateAutoMarginsInCrossAxis(const FlexLayoutItem& fl
             crossOffset += availableAlignmentSpace;
 
         if (isHorizontal)
-            flexItem->setMarginTop(availableAlignmentSpace);
+            margins.setTop(availableAlignmentSpace);
         else
-            flexItem->setMarginLeft(availableAlignmentSpace);
+            margins.setLeft(availableAlignmentSpace);
         return true;
     }
 
@@ -254,9 +263,9 @@ bool FlexIntegrationUtils::updateAutoMarginsInCrossAxis(const FlexLayoutItem& fl
             crossOffset += availableAlignmentSpace;
 
         if (isHorizontal)
-            flexItem->setMarginBottom(availableAlignmentSpace);
+            margins.setBottom(availableAlignmentSpace);
         else
-            flexItem->setMarginRight(availableAlignmentSpace);
+            margins.setRight(availableAlignmentSpace);
         return true;
     }
     return false;
@@ -272,13 +281,27 @@ void FlexIntegrationUtils::invalidateFlexItemContentLogicalWidthsIfNeeded(const 
 {
     CheckedRef flexItem = flexLayoutItem.renderer;
     if (flexItem->shouldInvalidateContentWidths())
-        flexItem->invalidateContentLogicalWidths(MarkingBehavior::MarkOnlyThis);
+        flexItem->invalidateContentLogicalWidths(MarkingBehavior::OnlyThis);
 }
 
-LayoutUnit FlexIntegrationUtils::adjustBorderBoxLogicalWidthForBoxSizing(LayoutUnit computedLogicalWidth) const
+LayoutUnit FlexIntegrationUtils::adjustBorderBoxLogicalWidthForBoxSizing(const FlexLayoutItem& flexLayoutItem, LayoutUnit computedLogicalWidth) const
 {
-    return flexBox().adjustBorderBoxLogicalWidthForBoxSizing(computedLogicalWidth);
+    CheckedRef flexItem = flexLayoutItem.renderer;
+    return flexItem->adjustBorderBoxLogicalWidthForBoxSizing(computedLogicalWidth);
 }
+
+template<typename SizeType> LayoutUnit FlexIntegrationUtils::adjustBorderBoxCrossSizeForBoxSizing(const FlexLayoutItem& flexLayoutItem, const SizeType& crossSize, LayoutUnit computedCrossSize) const
+{
+    CheckedRef flexItem = flexLayoutItem.renderer;
+    auto containingBlockLogicalWidth = flexItem->containingBlockLogicalWidthForBoxSizing(crossSize);
+    if (flexLayoutItem.mainAxisIsInlineAxis)
+        return flexItem->adjustBorderBoxLogicalHeightForBoxSizing(crossSize, computedCrossSize, containingBlockLogicalWidth);
+    return flexItem->adjustBorderBoxLogicalWidthForBoxSizing(crossSize, computedCrossSize, containingBlockLogicalWidth);
+}
+
+template LayoutUnit FlexIntegrationUtils::adjustBorderBoxCrossSizeForBoxSizing<Style::PreferredSize>(const FlexLayoutItem&, const Style::PreferredSize&, LayoutUnit) const;
+template LayoutUnit FlexIntegrationUtils::adjustBorderBoxCrossSizeForBoxSizing<Style::MinimumSize>(const FlexLayoutItem&, const Style::MinimumSize&, LayoutUnit) const;
+template LayoutUnit FlexIntegrationUtils::adjustBorderBoxCrossSizeForBoxSizing<Style::MaximumSize>(const FlexLayoutItem&, const Style::MaximumSize&, LayoutUnit) const;
 
 void FlexIntegrationUtils::dirtyPercentHeightDescendantsWithinFlexItem(RenderBox& flexItem)
 {
@@ -364,8 +387,9 @@ LayoutUnit FlexIntegrationUtils::flexItemContentLogicalHeight(const FlexLayoutIt
 LayoutUnit FlexIntegrationUtils::computeBlockAxisContentSizeForFlexItem(const FlexLayoutItem& flexLayoutItem)
 {
     CheckedRef renderer = flexLayoutItem.renderer;
-    // Reuse the size cached in a previous layout while the item stays clean.
-    if (!renderer->needsLayout()) {
+    // Reuse the size cached in a previous layout while the item stays clean. Computing the container's intrinsic widths
+    // lays the item out at another width, so it leaves the cache alone.
+    if (!renderer->needsLayout() && !isComputingIntrinsicLogicalWidths()) {
         if (auto cachedBlockAxisContentSize = m_flexItemContentCache.blockAxisSize(renderer))
             return *cachedBlockAxisContentSize;
     }
@@ -373,8 +397,8 @@ LayoutUnit FlexIntegrationUtils::computeBlockAxisContentSizeForFlexItem(const Fl
     // Don't resolve percentages in children. This is especially important for the min-height calculation,
     // where we want percentages to be treated as auto. For flex-basis itself, this is not a problem because
     // by definition we have an indefinite flex basis here and thus percentages should not resolve.
-    auto percentResolveDisableScope = FlexPercentResolveDisabler { flexBox().view().frameView().layoutContext(), renderer };
-    renderer->setChildNeedsLayout(MarkingBehavior::MarkOnlyThis);
+    auto percentResolveDisableScope = FlexPercentResolveDisabler { protect(flexBox().view().frameView().layoutContext()), renderer };
+    renderer->setChildNeedsLayout(MarkingBehavior::OnlyThis);
     renderer->layoutIfNeeded();
     flexLayoutState().setFlexItemHasCompletedLayout(renderer);
 
@@ -386,7 +410,8 @@ LayoutUnit FlexIntegrationUtils::computeBlockAxisContentSizeForFlexItem(const Fl
     }();
 
     // Cache it so a later layout can skip re-laying-out this item while it stays clean, and record that we laid it out this iteration.
-    m_flexItemContentCache.setBlockAxisSize(renderer, blockAxisContentSize);
+    if (!isComputingIntrinsicLogicalWidths())
+        m_flexItemContentCache.setBlockAxisSize(renderer, blockAxisContentSize);
     return blockAxisContentSize;
 }
 
@@ -475,6 +500,47 @@ template bool FlexIntegrationUtils::flexItemMainSizeIsDefinite<Style::MinimumSiz
 template bool FlexIntegrationUtils::flexItemMainSizeIsDefinite<Style::MaximumSize>(const RenderBox&, const Style::MaximumSize&, const FlexLayoutState*);
 template bool FlexIntegrationUtils::flexItemMainSizeIsDefinite<Style::PreferredSize>(const RenderBox&, const Style::PreferredSize&, const FlexLayoutState*);
 
+template<typename SizeType> bool FlexIntegrationUtils::flexItemCrossSizeIsDefinite(const RenderBox& flexItem, const SizeType& size, const FlexLayoutState* flexLayoutState)
+{
+    if constexpr (!std::same_as<SizeType, Style::MaximumSize>) {
+        if (size.isAuto())
+            return false;
+    }
+
+    // Stretch is definite in the same cases as percentages, i.e. when the
+    // container's cross size is definite. We use a dummy percentage for stretch
+    // since computePercentageLogicalHeight evaluates the value as a percentage.
+    auto crossSizeIsDefinite = [&](const auto& sizeForPercentageComputation) {
+        if (!FlexFormattingUtils::mainAxisIsFlexItemInlineAxis(flexItem)) {
+            CheckedRef flexBox = downcast<RenderFlexibleBox>(*flexItem.parent());
+            return !flexBox->layoutContext().isComputingIntrinsicLogicalWidthFor(flexBox);
+        }
+        if (auto isDefinite = isFlexBoxBlockSizeDefiniteForFlexItem(flexItem, flexLayoutState))
+            return *isDefinite;
+        return bool(flexItem.computePercentageLogicalHeight(sizeForPercentageComputation));
+    };
+
+    if (size.isPercentOrCalculated())
+        return crossSizeIsDefinite(size);
+
+    if (size.isStretch())
+        return crossSizeIsDefinite(Style::PreferredSize { 0_css_percentage });
+
+    // FIXME: Support other intrinsic sizes (min-content, max-content, fit-content) here.
+    // Requires updating computeMainSizeFromAspectRatioUsing.
+    return size.isFixed();
+}
+
+template bool FlexIntegrationUtils::flexItemCrossSizeIsDefinite<Style::MinimumSize>(const RenderBox&, const Style::MinimumSize&, const FlexLayoutState*);
+template bool FlexIntegrationUtils::flexItemCrossSizeIsDefinite<Style::MaximumSize>(const RenderBox&, const Style::MaximumSize&, const FlexLayoutState*);
+template bool FlexIntegrationUtils::flexItemCrossSizeIsDefinite<Style::PreferredSize>(const RenderBox&, const Style::PreferredSize&, const FlexLayoutState*);
+
+bool FlexIntegrationUtils::flexItemHasComputableAspectRatioAndCrossSizeIsConsideredDefinite(const RenderBox& flexItem, const FlexLayoutState* flexLayoutState)
+{
+    return FlexFormattingUtils::flexItemHasComputableAspectRatio(flexItem)
+        && (flexItemCrossSizeIsDefinite(flexItem, FlexFormattingUtils::preferredCrossSizeLengthForFlexItem(flexItem), flexLayoutState) || FlexFormattingUtils::hasDefiniteCrossSizeForFlexItem(flexItem));
+}
+
 template<typename SizeType>
 std::optional<LayoutUnit> FlexIntegrationUtils::computeMainAxisExtentForFlexItem(const FlexLayoutItem& flexLayoutItem, const SizeType& size, LayoutUnit mainAxisSizeForLengthResolution)
 {
@@ -514,13 +580,14 @@ std::optional<LayoutUnit> FlexIntegrationUtils::computeMainAxisExtentForFlexItem
         // width is auto we can use its cached contribution instead.
         // (Compare code in RenderBlock::computeIntrinsicLogicalWidthContributions)
         if (flexLayoutItem.style().logicalWidth().isAuto() && !FlexFormattingUtils::flexItemHasAspectRatio(flexItem)) {
+            // The item's own min-width and max-width are its min and max main sizes, which the flex algorithm applies itself.
             if (size.isMinContent()) {
                 invalidateFlexItemContentLogicalWidthsIfNeeded(flexLayoutItem);
-                return flexItem->minContentLogicalWidthContribution() - flexItem->borderAndPaddingLogicalWidth();
+                return flexItem->intrinsicLogicalWidthContributionsIgnoringMinMax().first - flexItem->borderAndPaddingLogicalWidth();
             }
             if (size.isMaxContent()) {
                 invalidateFlexItemContentLogicalWidthsIfNeeded(flexLayoutItem);
-                return flexItem->maxContentLogicalWidthContribution() - flexItem->borderAndPaddingLogicalWidth();
+                return flexItem->intrinsicLogicalWidthContributionsIgnoringMinMax().second - flexItem->borderAndPaddingLogicalWidth();
             }
         }
         return flexItem->computeLogicalWidthUsing(size, mainAxisSizeForLengthResolution, flexBox()) - flexItem->borderAndPaddingLogicalWidth();
@@ -551,26 +618,42 @@ template std::optional<LayoutUnit> FlexIntegrationUtils::computeMainAxisExtentFo
 template std::optional<LayoutUnit> FlexIntegrationUtils::computeMainAxisExtentForFlexItem<Style::MaximumSize>(const FlexLayoutItem&, const Style::MaximumSize&, LayoutUnit);
 template std::optional<LayoutUnit> FlexIntegrationUtils::computeMainAxisExtentForFlexItem<Style::PreferredSize>(const FlexLayoutItem&, const Style::PreferredSize&, LayoutUnit);
 
+// The automatic minimum a calc-size() over an auto basis stands for, run through its calculation. The
+// extents here are content sizes, and box-sizing decides which box `size` is measured in.
+LayoutUnit FlexIntegrationUtils::resolveCalcSizeMainAxisExtentForFlexItem(const FlexLayoutItem& flexLayoutItem, const Style::UnevaluatedCalcSize& calcSize, LayoutUnit keywordMainAxisExtent, LayoutUnit mainAxisSizeForLengthResolution)
+{
+    CheckedRef flexItem = flexLayoutItem.renderer;
+    return flexLayoutItem.mainAxisIsInlineAxis
+        ? flexItem->resolveCalcSizeLogicalWidth(calcSize, keywordMainAxisExtent, mainAxisSizeForLengthResolution)
+        : flexItem->resolveCalcSizeLogicalHeight(calcSize, keywordMainAxisExtent, mainAxisSizeForLengthResolution);
+}
+
 // The item's max-content main-axis extent with its own main-axis border/padding removed — the flex base size for the
 // case that sizes the item under a content/max-content used flex basis. Measured with the content laid out under the
 // cross-size override (the scope invalidates the item's preferred widths so they recompute with it in place).
 LayoutUnit FlexIntegrationUtils::maxContentMainAxisExtentForFlexItem(const FlexLayoutItem& flexLayoutItem)
 {
     CheckedRef flexItem = flexLayoutItem.renderer;
+    if (CheckedPtr replaced = dynamicDowncast<RenderReplaced>(flexItem)) {
+        if (auto logicalWidth = replaced->stretchFitLogicalWidthWithoutNaturalSize())
+            return *logicalWidth;
+    }
     auto definiteCrossSizeScope = FlexItemDefiniteCrossSizeScope { flexItem, FlexItemDefiniteCrossSizeScope::InvalidateContentWidths::Yes };
     auto intrinsicWidthComputationScope = FlexItemIntrinsicWidthComputationScope { flexItem };
     auto mainAxisBorderAndPadding = FlexFormattingUtils::isHorizontalFlow(flexBox()) ? flexItem->horizontalBorderAndPaddingExtent() : flexItem->verticalBorderAndPaddingExtent();
-    return flexItem->maxContentLogicalWidthContribution() - mainAxisBorderAndPadding;
+    // The flex base size ignores the item's own min and max main sizes; its hypothetical main size applies them.
+    return flexItem->intrinsicLogicalWidthContributionsIgnoringMinMax().second - mainAxisBorderAndPadding;
 }
 
-// The item's raw min-content main-axis contribution (border/padding included), measured under the cross-size override
-// — used to floor a table flex item's min main size.
-LayoutUnit FlexIntegrationUtils::minContentMainAxisContributionForFlexItem(const FlexLayoutItem& flexLayoutItem)
+// The item's min-content main size (border and padding excluded, like the flex algorithm's other main sizes), measured
+// under the cross-size override. Used to floor a table flex item's min main size.
+LayoutUnit FlexIntegrationUtils::minContentMainAxisExtentForFlexItem(const FlexLayoutItem& flexLayoutItem)
 {
     auto definiteCrossSizeScope = FlexItemDefiniteCrossSizeScope { flexLayoutItem.renderer.get(), FlexItemDefiniteCrossSizeScope::InvalidateContentWidths::Yes };
     auto intrinsicWidthComputationScope = FlexItemIntrinsicWidthComputationScope { flexLayoutItem.renderer.get() };
     CheckedRef flexItem = flexLayoutItem.renderer;
-    return flexItem->minContentLogicalWidthContribution();
+    auto minContentContribution = flexItem->minContentLogicalWidthContribution();
+    return minContentContribution - flexItem->borderAndPaddingLogicalWidth();
 }
 
 LayoutUnit FlexIntegrationUtils::flexItemIntrinsicLogicalHeight(const FlexLayoutItem& flexLayoutItem, bool needToStretchLogicalHeight) const
@@ -604,7 +687,7 @@ LayoutUnit FlexIntegrationUtils::flexItemIntrinsicLogicalWidth(const FlexLayoutI
     RenderBox::LogicalExtentComputedValues values;
     {
         // This is an intrinsic width measurement like the ones in maxContentMainAxisExtentForFlexItem and
-        // minContentMainAxisContributionForFlexItem: a percentage resolved against this item while measuring it
+        // minContentMainAxisExtentForFlexItem: a percentage resolved against this item while measuring it
         // answers from the item's cross-size definiteness, not from how far the flex algorithm has got.
         auto intrinsicWidthComputationScope = FlexItemIntrinsicWidthComputationScope { flexItem };
         flexItem->computeLogicalWidth(values);
@@ -637,11 +720,10 @@ template<typename SizeType> std::optional<LayoutUnit> FlexIntegrationUtils::comp
 template std::optional<LayoutUnit> FlexIntegrationUtils::computePercentageLogicalHeightForFlexItem<Style::PreferredSize>(const FlexLayoutItem&, const Style::PreferredSize&) const;
 template std::optional<LayoutUnit> FlexIntegrationUtils::computePercentageLogicalHeightForFlexItem<Style::MinimumSize>(const FlexLayoutItem&, const Style::MinimumSize&) const;
 template std::optional<LayoutUnit> FlexIntegrationUtils::computePercentageLogicalHeightForFlexItem<Style::MaximumSize>(const FlexLayoutItem&, const Style::MaximumSize&) const;
-template std::optional<LayoutUnit> FlexIntegrationUtils::computePercentageLogicalHeightForFlexItem<Style::PreferredSize::Calc>(const FlexLayoutItem&, const Style::PreferredSize::Calc&) const;
 
-std::optional<bool> FlexIntegrationUtils::isFlexBoxBlockSizeDefiniteForFlexItem(const FlexLayoutItem& flexLayoutItem) const
+bool FlexIntegrationUtils::isComputingIntrinsicLogicalWidths() const
 {
-    return isFlexBoxBlockSizeDefiniteForFlexItem(flexLayoutItem.renderer.get(), &m_flexLayoutState);
+    return flexBox().layoutContext().isComputingIntrinsicLogicalWidthFor(flexBox());
 }
 
 template<typename SizeType> std::optional<LayoutUnit> FlexIntegrationUtils::computeLogicalHeightUsingForFlexItem(const FlexLayoutItem& flexLayoutItem, const SizeType& size) const
@@ -668,21 +750,14 @@ ScopedFlexBasisAsFlexItemMainSize::ScopedFlexBasisAsFlexItemMainSize(const FlexL
     : m_flexItem(flexLayoutItem.renderer)
     , m_mainAxisIsInlineAxis(flexLayoutItem.mainAxisIsInlineAxis)
 {
-    if (flexBasis.isAuto())
-        return;
-
     if (m_mainAxisIsInlineAxis)
         m_flexItem->setOverridingBorderBoxLogicalWidthForFlexBasisComputation(WTF::move(flexBasis));
     else
         m_flexItem->setOverridingBorderBoxLogicalHeightForFlexBasisComputation(WTF::move(flexBasis));
-    m_didOverride = true;
 }
 
 ScopedFlexBasisAsFlexItemMainSize::~ScopedFlexBasisAsFlexItemMainSize()
 {
-    if (!m_didOverride)
-        return;
-
     if (m_mainAxisIsInlineAxis)
         m_flexItem->clearOverridingLogicalWidthForFlexBasisComputation();
     else
@@ -707,30 +782,27 @@ static void setOrClearOverridingBorderBoxLogicalHeight(RenderBox& box, std::opti
 
 FlexItemDefiniteCrossSizeScope::FlexItemDefiniteCrossSizeScope(RenderBox& flexItem, InvalidateContentWidths invalidateContentWidths)
     : m_flexItem(flexItem)
+    , m_previousOverridingBorderBoxLogicalWidth(flexItem.overridingBorderBoxLogicalWidth())
+    , m_previousOverridingBorderBoxLogicalHeight(flexItem.overridingBorderBoxLogicalHeight())
 {
-    auto saveAndSetInlineSize = [&](std::optional<LayoutUnit> size) {
-        m_previousOverridingBorderBoxLogicalWidth = flexItem.overridingBorderBoxLogicalWidth();
-        m_shouldRestoreInlineSize = true;
-        setOrClearOverridingBorderBoxLogicalWidth(flexItem, size);
-    };
-    auto saveAndSetBlockSize = [&](std::optional<LayoutUnit> size) {
-        m_previousOverridingBorderBoxLogicalHeight = flexItem.overridingBorderBoxLogicalHeight();
-        m_shouldRestoreBlockSize = true;
-        setOrClearOverridingBorderBoxLogicalHeight(flexItem, size);
-    };
-
     if (!FlexFormattingUtils::hasDefiniteCrossSizeForFlexItem(flexItem)) {
         // No definite cross size to measure against, so make sure no stale overriding size is left in either axis.
-        saveAndSetInlineSize({ });
-        saveAndSetBlockSize({ });
+        flexItem.clearOverridingBorderBoxLogicalWidth();
+        flexItem.clearOverridingBorderBoxLogicalHeight();
         return;
     }
 
     auto crossSize = FlexFormattingUtils::innerCrossSizeForFlexItem(flexItem);
-    FlexFormattingUtils::mainAxisIsFlexItemInlineAxis(flexItem) ? saveAndSetBlockSize(crossSize) : saveAndSetInlineSize(crossSize);
+    if (FlexFormattingUtils::mainAxisIsFlexItemInlineAxis(flexItem)) {
+        flexItem.clearOverridingBorderBoxLogicalWidth();
+        flexItem.setOverridingBorderBoxLogicalHeight(crossSize);
+    } else {
+        flexItem.setOverridingBorderBoxLogicalWidth(crossSize);
+        flexItem.clearOverridingBorderBoxLogicalHeight();
+    }
 
     if (invalidateContentWidths == InvalidateContentWidths::Yes) {
-        flexItem.invalidateContentLogicalWidths(MarkingBehavior::MarkOnlyThis);
+        flexItem.invalidateContentLogicalWidths(MarkingBehavior::OnlyThis);
 #if ASSERT_ENABLED
         m_didInvalidateContentLogicalWidths = true;
 #endif
@@ -743,10 +815,8 @@ FlexItemDefiniteCrossSizeScope::~FlexItemDefiniteCrossSizeScope()
     if (m_didInvalidateContentLogicalWidths)
         ASSERT(!m_flexItem->hasInvalidContentLogicalWidths());
 #endif
-    if (m_shouldRestoreInlineSize)
-        setOrClearOverridingBorderBoxLogicalWidth(m_flexItem.get(), m_previousOverridingBorderBoxLogicalWidth);
-    if (m_shouldRestoreBlockSize)
-        setOrClearOverridingBorderBoxLogicalHeight(m_flexItem.get(), m_previousOverridingBorderBoxLogicalHeight);
+    setOrClearOverridingBorderBoxLogicalWidth(m_flexItem.get(), m_previousOverridingBorderBoxLogicalWidth);
+    setOrClearOverridingBorderBoxLogicalHeight(m_flexItem.get(), m_previousOverridingBorderBoxLogicalHeight);
 }
 
 FlexItemIntrinsicWidthComputationScope::FlexItemIntrinsicWidthComputationScope(RenderBox& flexItem)
@@ -754,5 +824,4 @@ FlexItemIntrinsicWidthComputationScope::FlexItemIntrinsicWidthComputationScope(R
 {
 }
 
-} // namespace LayoutIntegration
-} // namespace WebCore
+} // namespace WebCore::LayoutIntegration

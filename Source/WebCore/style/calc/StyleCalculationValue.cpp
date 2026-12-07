@@ -38,9 +38,7 @@
 #include <cmath>
 #include <wtf/text/TextStream.h>
 
-namespace WebCore {
-namespace Style {
-namespace Calculation {
+namespace WebCore::Style::Calculation {
 
 Ref<Value> Value::create(Tree&& tree)
 {
@@ -56,7 +54,12 @@ Value::~Value() = default;
 
 double Value::evaluate(CSS::Range range, double percentageBasis, ZoomFactor zoom) const
 {
-    auto result = Calculation::evaluate(m_tree, percentageBasis, zoom);
+    return evaluate(range, { .percentResolutionLength = percentageBasis, .usedZoom = zoom });
+}
+
+double Value::evaluate(CSS::Range range, const EvaluationOptions& options) const
+{
+    auto result = Calculation::evaluate(m_tree, options);
     if (std::isnan(result))
         return 0;
     return CSS::clampToRange<double>(result, range);
@@ -83,6 +86,4 @@ TextStream& operator<<(TextStream& ts, const Value& value)
     return ts << "calc("_s << value.tree() << ')';
 }
 
-} // namespace Calculation
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style::Calculation

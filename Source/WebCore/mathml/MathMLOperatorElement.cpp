@@ -109,8 +109,15 @@ MathMLOperatorElement::OperatorChar MathMLOperatorElement::parseOperatorChar(Str
 
 const MathMLOperatorElement::OperatorChar& MathMLOperatorElement::operatorChar()
 {
-    if (!m_operatorChar)
-        m_operatorChar = parseOperatorChar(textContent());
+    if (!m_operatorChar) {
+        // Per the MathML Core spec, the operator dictionary is only consulted
+        // when "the core operator contains only text content".
+        // https://w3c.github.io/mathml-core/#algorithm-for-determining-the-properties-of-an-embellished-operator
+        if (firstElementChild())
+            m_operatorChar.emplace();
+        else
+            m_operatorChar = parseOperatorChar(textContent());
+    }
     return m_operatorChar.value();
 }
 
@@ -155,7 +162,7 @@ const Property& MathMLOperatorElement::dictionaryProperty()
     return m_dictionaryProperty.value();
 }
 
-static const QualifiedName& NODELETE propertyFlagToAttributeName(MathMLOperatorDictionary::Flag flag)
+NODELETE static const QualifiedName& propertyFlagToAttributeName(MathMLOperatorDictionary::Flag flag)
 {
     switch (flag) {
     case Accent:
@@ -336,7 +343,7 @@ void MathMLOperatorElement::attributeChanged(const QualifiedName& name, const At
     MathMLTokenElement::attributeChanged(name, oldValue, newValue, attributeModificationReason);
 }
 
-RenderPtr<RenderElement> MathMLOperatorElement::createElementRenderer(Style::ComputedStyle&& style, const RenderTreePosition&)
+RenderPtr<RenderElement> MathMLOperatorElement::createElementRenderer(UniqueRef<Style::ComputedStyle>&& style, const RenderTreePosition&)
 {
     return createRenderer<RenderMathMLOperator>(RenderObject::Type::MathMLOperator, *this, WTF::move(style));
 }

@@ -97,18 +97,19 @@ WI.CanvasContentView = class CanvasContentView extends WI.ContentView
             let titles = header.appendChild(document.createElement("div"));
             titles.className = "titles";
 
-            let title = titles.appendChild(document.createElement("span"));
-            title.className = "title";
-            title.textContent = this.representedObject.displayName;
+            this._titleElement = titles.appendChild(document.createElement("span"));
+            this._titleElement.className = "title";
+            this._titleElement.textContent = this.representedObject.displayName;
 
             let subtitle = titles.appendChild(document.createElement("span"));
             subtitle.className = "subtitle";
             subtitle.textContent = WI.Canvas.displayNameForContextType(this.representedObject.contextType);
 
-            if (this.representedObject.contextAttributes.colorSpace) {
+            let colorSpace = this.representedObject.contextAttributes.colorSpace;
+            if (colorSpace) {
                 let subtitle = titles.appendChild(document.createElement("span"));
                 subtitle.className = "color-space";
-                subtitle.textContent = "(" + WI.Canvas.displayNameForColorSpace(this.representedObject.contextAttributes.colorSpace) + ")";
+                subtitle.textContent = "(" + (WI.Canvas.displayNameForColorSpace(colorSpace) || colorSpace) + ")";
             }
 
             let navigationBar = new WI.NavigationBar;
@@ -175,6 +176,9 @@ WI.CanvasContentView = class CanvasContentView extends WI.ContentView
     {
         super.layout();
 
+        if (this._titleElement)
+            this._titleElement.textContent = this.representedObject.displayName;
+
         if (this._pendingContent) {
             if (this._errorElement) {
                 this._errorElement.remove();
@@ -204,6 +208,7 @@ WI.CanvasContentView = class CanvasContentView extends WI.ContentView
     {
         super.attached();
 
+        this.representedObject.addEventListener(WI.Canvas.Event.NameChanged, this.needsLayout, this);
         this.representedObject.addEventListener(WI.Canvas.Event.SizeChanged, this._updateSize, this);
         this.representedObject.addEventListener(WI.Canvas.Event.MemoryChanged, this._updateMemoryCost, this);
         this.representedObject.addEventListener(WI.Canvas.Event.NodesChanged, this._updateCanvasNode, this);
@@ -224,6 +229,7 @@ WI.CanvasContentView = class CanvasContentView extends WI.ContentView
 
     detached()
     {
+        this.representedObject.removeEventListener(WI.Canvas.Event.NameChanged, this.needsLayout, this);
         this.representedObject.removeEventListener(WI.Canvas.Event.SizeChanged, this._updateSize, this);
         this.representedObject.removeEventListener(WI.Canvas.Event.MemoryChanged, this._updateMemoryCost, this);
         this.representedObject.removeEventListener(WI.Canvas.Event.NodesChanged, this._updateCanvasNode, this);
@@ -283,8 +289,7 @@ WI.CanvasContentView = class CanvasContentView extends WI.ContentView
 
         contextMenu.appendSeparator();
 
-        if (this._canvasNodes.length === 1)
-            WI.appendContextMenuItemsForDOMNode(contextMenu, this._canvasNodes[0]);
+        WI.appendContextMenuItemsForDOMNode(contextMenu, this._canvasNodes);
     }
 
     _showGridButtonClicked()

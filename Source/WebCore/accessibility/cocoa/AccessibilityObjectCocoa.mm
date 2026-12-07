@@ -30,6 +30,7 @@
 #if PLATFORM(COCOA)
 
 #import "AXObjectCacheInlines.h"
+#import "ChromeClient.h"
 #import "FontCascadeInlines.h"
 #import "StyleComputedStyle.h"
 #import "StyleShadow.h"
@@ -37,6 +38,7 @@
 #import "StyleTextShadow.h"
 #import "StyleVerticalAlign.h"
 #import "TextIterator.h"
+#import <pal/cocoa/SPIConstants.h>
 #import <wtf/cocoa/TypeCastsCocoa.h>
 
 #if PLATFORM(MAC)
@@ -44,10 +46,16 @@
 #import <AppKit/NSAccessibilityConstants.h>
 #else
 #import "StyleSpeakAs.h"
+#import "WAKResponder.h"
 #import "WebAccessibilityObjectWrapperIOS.h"
 #endif
 
 namespace WebCore {
+
+void AccessibilityObject::makeFirstResponderForPlatformWidget(ChromeClient& client, Widget& widget)
+{
+    client.makeFirstResponder((NSResponder *)protect(widget.platformWidget()).get());
+}
 
 Style::SpeakAs AccessibilityObject::speakAs() const
 {
@@ -99,7 +107,7 @@ static constexpr UniChar attachmentCharacterValue = 0xfffc;
 
 static void addObjectWrapperToArray(const AccessibilityObject& object, NSMutableArray *array)
 {
-    auto* wrapper = object.wrapper();
+    RetainPtr wrapper = object.wrapper();
     if (!wrapper)
         return;
 
@@ -131,7 +139,7 @@ static void attributedStringAppendWrapper(NSMutableAttributedString *attrString,
 #if PLATFORM(MAC)
         attributes:@{ NSAccessibilityAttachmentTextAttribute : (__bridge id)adoptCF(NSAccessibilityCreateAXUIElementRef(wrapper)).get() }
 #else
-        attributes:@{ AccessibilityTokenAttachment : wrapper }
+        attributes:@{ PAL::UIAccessibilityTokenAttachment : wrapper }
 #endif
     ]).get()];
 }
@@ -179,16 +187,13 @@ RetainPtr<NSAttributedString> AccessibilityObject::attributedStringForRange(cons
 
     auto contents = contentForRange(range, spellCheck);
     for (id content in contents.get()) {
-        auto item = retainPtr(content);
-        if ([item isKindOfClass:[WebAccessibilityObjectWrapper class]]) {
-            attributedStringAppendWrapper(result.get(), item.get());
+        if (RetainPtr wrapper = dynamic_objc_cast<WebAccessibilityObjectWrapper>(content)) {
+            attributedStringAppendWrapper(result.get(), wrapper);
             continue;
         }
 
-        if (![item isKindOfClass:[NSAttributedString class]])
-            continue;
-
-        [result appendAttributedString:item.get()];
+        if (RetainPtr attributedString = dynamic_objc_cast<NSAttributedString>(content))
+            [result appendAttributedString:attributedString];
     }
 
     return result;
@@ -219,7 +224,7 @@ RetainPtr<CTFontRef> AccessibilityObject::font() const
 FontOrientation AccessibilityObject::fontOrientation() const
 {
     if (CheckedPtr style = this->style())
-        return const_cast<Style::ComputedStyle*>(style.get())->fontAndGlyphOrientation().first;
+        return style->fontAndGlyphOrientation().first;
     return FontOrientation::Horizontal;
 }
 #endif

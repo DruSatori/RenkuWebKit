@@ -32,6 +32,7 @@
 #include "config.h"
 #include "RenderSVGModelObject.h"
 
+#include "OutlinePainter.h"
 #include "RenderElementInlines.h"
 #include "RenderGeometryMap.h"
 #include "RenderLayer.h"
@@ -55,14 +56,14 @@ namespace WebCore {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(RenderSVGModelObject);
 
-RenderSVGModelObject::RenderSVGModelObject(Type type, Document& document, Style::ComputedStyle&& style, OptionSet<SVGModelObjectFlag> typeFlags)
+RenderSVGModelObject::RenderSVGModelObject(Type type, Document& document, UniqueRef<Style::ComputedStyle>&& style, OptionSet<SVGModelObjectFlag> typeFlags)
     : RenderLayerModelObject(type, document, WTF::move(style), { }, typeFlags)
 {
     ASSERT(!isLegacyRenderSVGModelObject());
     ASSERT(isRenderSVGModelObject());
 }
 
-RenderSVGModelObject::RenderSVGModelObject(Type type, SVGElement& element, Style::ComputedStyle&& style, OptionSet<SVGModelObjectFlag> typeFlags)
+RenderSVGModelObject::RenderSVGModelObject(Type type, SVGElement& element, UniqueRef<Style::ComputedStyle>&& style, OptionSet<SVGModelObjectFlag> typeFlags)
     : RenderLayerModelObject(type, element, WTF::move(style), { }, typeFlags)
 {
     ASSERT(!isLegacyRenderSVGModelObject());
@@ -102,15 +103,16 @@ void RenderSVGModelObject::updateFromStyle()
     RenderLayerModelObject::updateFromStyle();
     updateHasSVGTransformFlags();
     if (!hasLayer())
-        updateLocalTransform();
+        updateCachedNominalTransform();
+    else
+        m_cachedNominalTransform = std::nullopt;
 }
 
-void RenderSVGModelObject::updateLocalTransform()
+void RenderSVGModelObject::updateCachedNominalTransform()
 {
-    TransformationMatrix transform;
-    auto referenceBoxRect = transformReferenceBoxRect(style());
-    applyTransform(transform, style(), referenceBoxRect, Style::TransformResolver::allTransformOperations);
-    m_localTransform = transform.toAffineTransform();
+    auto transform = computeNominalTransform();
+    auto oldTransform = std::exchange(m_cachedNominalTransform, transform);
+    invalidateNonScalingStrokeCachesInSubtreeForSVG(oldTransform, transform);
 }
 
 LayoutRect RenderSVGModelObject::overflowClipRect(const LayoutPoint&, OverlayScrollbarSizeRelevancy, PaintPhase) const
@@ -203,7 +205,7 @@ void RenderSVGModelObject::styleDidChange(Style::Difference diff, const Style::C
 
     // A non-layer renderer with a clip-path or a mask is an atomic paint boundary, so rebuild the
     // enclosing layer's DOM-order paint cache when either is added or removed.
-    if (oldStyle && (oldStyle->clipPath().isNone() != style().clipPath().isNone() || oldStyle->hasMask() != style().hasMask())) {
+    if (oldStyle && (oldStyle->clipPath().isNone() != style().clipPath().isNone() || oldStyle->hasMask() != protect(style())->hasMask())) {
         if (CheckedPtr layer = enclosingLayer(); layer && layer->isSVGLayer())
             layer->dirtyChildrenInDOMOrderForSVG();
     }
@@ -226,8 +228,8 @@ void RenderSVGModelObject::styleDidChange(Style::Difference diff, const Style::C
 
             // Outline properties
             if (newStyle.outlineStyle() != oldStyle.outlineStyle()
-                || newStyle.usedOutlineWidth() != oldStyle.usedOutlineWidth()
-                || newStyle.usedOutlineOffset() != oldStyle.usedOutlineOffset())
+                || Style::effectiveOutlineWidth(newStyle) != Style::effectiveOutlineWidth(oldStyle)
+                || Style::effectiveOutlineOffset(newStyle) != Style::effectiveOutlineOffset(oldStyle))
                 return true;
 
             // Resource references (clip-path, mask, filter)
@@ -245,16 +247,26 @@ void RenderSVGModelObject::styleDidChange(Style::Difference diff, const Style::C
             return false;
         };
 
-        if (visualOverflowStyleChanged(style(), *oldStyle))
+        if (visualOverflowStyleChanged(protect(style()), *oldStyle)) {
             m_cachedVisualOverflowRect = std::nullopt;
+            // The old area was repainted before the change. Unless layout follows, repaint the new one too.
+            CheckedPtr layer = this->layer();
+            if (layer) {
+                layer->setSelfAndDescendantsNeedPositionUpdate();
+                layer->setRepaintStatus(RepaintStatus::NeedsFullRepaint);
+            }
+            // A layer position update never repaints an SVG container itself, only its contents.
+            if ((!layer || layer->shouldSkipRepaintAfterLayoutForSVG()) && !needsLayout())
+                repaint();
+        }
     }
 
     // SVG masks are painted independent of the target renderers visibility.
     // FIXME: [LBSE] Upstream RenderElement changes
     // bool hasSVGMask = hasSVGMask();
     bool hasSVGMask = false;
-    if (hasSVGMask && hasLayer() && style().usedVisibility() != Visibility::Visible)
-        layer()->setHasVisibleContent();
+    if (hasSVGMask && hasLayer() && usedStyle().visibility() != UsedVisibility::Visible)
+        protect(layer())->setHasVisibleContent();
 }
 
 std::optional<FloatPoint3D> RenderSVGModelObject::cachedTransformOriginForReferenceBox(const Style::ComputedStyle& style, const FloatRect& referenceBox) const
@@ -308,7 +320,7 @@ void RenderSVGModelObject::addFocusRingRects(Vector<LayoutRect>& rects, const La
 
 // FloatRect::intersects does not consider horizontal or vertical lines (because of isEmpty()).
 // So special-case handling of such lines.
-static bool NODELETE intersectsAllowingEmpty(const FloatRect& r, const FloatRect& other)
+NODELETE static bool intersectsAllowingEmpty(const FloatRect& r, const FloatRect& other)
 {
     if (r.isEmpty() && other.isEmpty())
         return false;
@@ -321,7 +333,7 @@ static bool NODELETE intersectsAllowingEmpty(const FloatRect& r, const FloatRect
 
 // One of the element types that can cause graphics to be drawn onto the target canvas. Specifically: circle, ellipse,
 // image, line, path, polygon, polyline, rect, text and use.
-static bool NODELETE isGraphicsElement(const RenderElement& renderer)
+NODELETE static bool isGraphicsElement(const RenderElement& renderer)
 {
     return renderer.isRenderSVGShape() || renderer.isRenderSVGText() || renderer.isRenderSVGImage() || renderer.element()->hasTagName(SVGNames::useTag);
 }
@@ -381,20 +393,17 @@ bool RenderSVGModelObject::applyCachedClipAndScrollPosition(RepaintRects& rects,
     return intersects;
 }
 
-void RenderSVGModelObject::computeClipContentTransform(AffineTransform& transform) const
+AffineTransform RenderSVGModelObject::computeClipChildUserSpaceTransform() const
 {
-    if (isTransformed())
-        transform.multiply(computeRendererTransform());
+    auto transform = computeUserSpaceTransform();
 
     RefPtr useElement = dynamicDowncast<SVGUseElement>(protect(element()));
     if (!useElement)
-        return;
+        return transform;
 
-    if (CheckedPtr clipChildRenderer = useElement->rendererClipChild()) {
-        CheckedRef layerModelObject = downcast<RenderLayerModelObject>(*clipChildRenderer);
-        if (layerModelObject->isTransformed())
-            transform.multiply(layerModelObject->computeRendererTransform());
-    }
+    if (CheckedPtr clipChildRenderer = useElement->rendererClipChild())
+        transform.multiply(downcast<RenderLayerModelObject>(*clipChildRenderer).computeUserSpaceTransform());
+    return transform;
 }
 
 Path RenderSVGModelObject::computeClipPathGeometry() const
@@ -409,22 +418,7 @@ Path RenderSVGModelObject::computeClipPathGeometry() const
 
 void RenderSVGModelObject::paintSVGOutline(PaintInfo& paintInfo, const LayoutPoint& adjustedPaintOffset)
 {
-    paintOutline(paintInfo, LayoutRect(adjustedPaintOffset, borderBoxRectEquivalent().size()));
-}
-
-void RenderSVGModelObject::updateLayerTransform()
-{
-    // Transform-origin depends on box size, so we need to update the layer transform after layout.
-    if (hasLayer()) {
-        RenderLayerModelObject::updateLayerTransform();
-        return;
-    }
-    // Non-layered SVG renderers cache their transform in m_localTransform (via applyTransform()).
-    // Subclasses like RenderSVGViewportContainer compute supplemental transforms (viewBox, zoom, pan)
-    // in their updateLayerTransform() override before calling the base. We must refresh the cached
-    // local transform so that coordinate mapping (e.g. for scalingFactor computation) picks up
-    // the supplemental transform.
-    updateLocalTransform();
+    Paint::OutlinePainter { paintInfo }.paintOutline(*this, LayoutRect(adjustedPaintOffset, borderBoxRectEquivalent().size()));
 }
 
 } // namespace WebCore

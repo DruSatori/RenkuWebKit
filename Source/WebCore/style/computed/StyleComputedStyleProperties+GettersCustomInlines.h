@@ -69,6 +69,7 @@
 #include <WebCore/StyleNonInheritedData.h>
 #include <WebCore/StyleNonInheritedMiscData.h>
 #include <WebCore/StyleNonInheritedRareData.h>
+#include <WebCore/StyleResolvedColors.h>
 #include <WebCore/StyleSVGData.h>
 #include <WebCore/StyleSVGFillData.h>
 #include <WebCore/StyleSVGLayoutData.h>
@@ -97,8 +98,7 @@
 #include <WebCore/AppleVisualEffect.h>
 #endif
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 // FIXME: Support generating properties that have their storage spread out
 
@@ -131,9 +131,9 @@ inline TextOrientation ComputedStyleProperties::computedTextOrientation() const
 
 // FIXME: Support font properties.
 
-float ComputedStyleProperties::specifiedFontSize() const
+float ComputedStyleProperties::fontSize() const
 {
-    return fontDescription().specifiedSize();
+    return fontDescription().computedSize();
 }
 
 inline FontFamilies ComputedStyleProperties::fontFamily() const
@@ -266,101 +266,101 @@ inline TextSpacingTrim ComputedStyleProperties::textSpacingTrim() const
 
 inline WebkitLocale ComputedStyleProperties::locale() const
 {
-    return fontDescription().specifiedLocale();
+    return fontDescription().computedLocale();
 }
 
 // MARK: - Custom ColorPropertyTrait function definitions
 
-inline const Color& ColorPropertyTraits<PropertyNameConstant<CSSPropertyColor>>::color(const ComputedStyleProperties&)
+inline const Color& ColorPropertyTraits<PropertyNameConstant<CSSPropertyID::Color>>::color(const ComputedStyleProperties&)
 {
     // FIXME: This works because because `currentColor` will be resolved to `color()`. It would be slightly nicer if we could return an actual `Style::Color`, but `color()` is currently stored as a `WebCore::Color` and therefore we cannot return it as a reference.
     return Color::currentColor();
 }
 
-inline const Color& ColorPropertyTraits<PropertyNameConstant<CSSPropertyColor>>::visitedLinkColor(const ComputedStyleProperties&)
+inline const Color& ColorPropertyTraits<PropertyNameConstant<CSSPropertyID::Color>>::visitedLinkColor(const ComputedStyleProperties&)
 {
     // FIXME: This works because because `currentColor` will be resolved to `visitedLinkColor()`. It would be slightly nicer if we could return an actual `Style::Color`, but `visitedLinkColor()` is currently stored as a `WebCore::Color` and therefore we cannot return it as a reference.
     return Color::currentColor();
 }
 
-inline const Color& ColorPropertyTraits<PropertyNameConstant<CSSPropertyAccentColor>>::color(const ComputedStyleProperties& style)
+inline const Color& ColorPropertyTraits<PropertyNameConstant<CSSPropertyID::AccentColor>>::color(const ComputedStyleProperties& style)
 {
-    return style.accentColor().colorOrCurrentColor();
+    return style.accentColor().colorOrDefaultColor();
 }
 
-inline const Color& ColorPropertyTraits<PropertyNameConstant<CSSPropertyCaretColor>>::color(const ComputedStyleProperties& style)
+inline const Color& ColorPropertyTraits<PropertyNameConstant<CSSPropertyID::CaretColor>>::color(const ComputedStyleProperties& style)
 {
     return style.caretColor().colorOrCurrentColor();
 }
 
-inline const Color& ColorPropertyTraits<PropertyNameConstant<CSSPropertyCaretColor>>::visitedLinkColor(const ComputedStyleProperties& style)
+inline const Color& ColorPropertyTraits<PropertyNameConstant<CSSPropertyID::CaretColor>>::visitedLinkColor(const ComputedStyleProperties& style)
 {
     return style.visitedLinkCaretColor().colorOrCurrentColor();
 }
 
-inline const Color& ColorPropertyTraits<PropertyNameConstant<CSSPropertyFill>>::color(const ComputedStyleProperties& style)
+inline const Color& ColorPropertyTraits<PropertyNameConstant<CSSPropertyID::Fill>>::color(const ComputedStyleProperties& style)
 {
     return style.fill().colorDisregardingType();
 }
 
-inline const Color& ColorPropertyTraits<PropertyNameConstant<CSSPropertyFill>>::visitedLinkColor(const ComputedStyleProperties& style)
+inline const Color& ColorPropertyTraits<PropertyNameConstant<CSSPropertyID::Fill>>::visitedLinkColor(const ComputedStyleProperties& style)
 {
     return style.visitedLinkFill().colorDisregardingType();
 }
 
-inline const Color& ColorPropertyTraits<PropertyNameConstant<CSSPropertyStroke>>::color(const ComputedStyleProperties& style)
+inline const Color& ColorPropertyTraits<PropertyNameConstant<CSSPropertyID::Stroke>>::color(const ComputedStyleProperties& style)
 {
     return style.stroke().colorDisregardingType();
 }
 
-inline const Color& ColorPropertyTraits<PropertyNameConstant<CSSPropertyStroke>>::visitedLinkColor(const ComputedStyleProperties& style)
+inline const Color& ColorPropertyTraits<PropertyNameConstant<CSSPropertyID::Stroke>>::visitedLinkColor(const ComputedStyleProperties& style)
 {
     return style.visitedLinkStroke().colorDisregardingType();
 }
 
-inline WebCore::Color ColorPropertyTraits<PropertyNameConstant<CSSPropertyTextDecorationColor>>::colorResolvingCurrentColor(const ComputedStyleProperties& style)
+inline WebCore::Color ColorPropertyTraits<PropertyNameConstant<CSSPropertyID::TextDecorationColor>>::resolveColor(const ComputedStyleProperties& style, StyleColorOptionsPurpose purpose)
 {
     auto& result = style.textDecorationColor();
     if (result.isCurrentColor()) {
         if ((style.hasExplicitlySetStrokeWidth() && style.strokeWidth().isPossiblyPositive()) || style.textStrokeWidth().isPositive()) {
             // Prefer stroke color if possible but not if it's fully transparent.
             if (style.hasExplicitlySetStrokeColor()) {
-                auto strokeColor = style.strokeColor().resolveColor(style.color());
+                auto strokeColor = style.strokeColor().resolveColor(ResolvedColors::fromStyle(style, purpose));
                 if (strokeColor.isVisible())
                     return strokeColor;
             } else {
-                auto strokeColor = style.textStrokeColor().resolveColor(style.color());
+                auto strokeColor = style.textStrokeColor().resolveColor(ResolvedColors::fromStyle(style, purpose));
                 if (strokeColor.isVisible())
                     return strokeColor;
             }
         }
-        return style.color();
     }
-    return result.resolveColor(style.color());
+
+    return result.resolveColor(ResolvedColors::fromStyle(style, purpose));
 }
 
-inline WebCore::Color ColorPropertyTraits<PropertyNameConstant<CSSPropertyTextDecorationColor>>::visitedLinkColorResolvingCurrentColor(const ComputedStyleProperties& style)
+inline WebCore::Color ColorPropertyTraits<PropertyNameConstant<CSSPropertyID::TextDecorationColor>>::resolveVisitedLinkColor(const ComputedStyleProperties& style, StyleColorOptionsPurpose purpose)
 {
     auto& result = style.visitedLinkTextDecorationColor();
     if (result.isCurrentColor()) {
         if ((style.hasExplicitlySetStrokeWidth() && style.strokeWidth().isPossiblyPositive()) || style.textStrokeWidth().isPositive()) {
             // Prefer stroke color if possible but not if it's fully transparent.
             if (style.hasExplicitlySetStrokeColor()) {
-                auto strokeColor = style.visitedLinkStrokeColor().resolveColor(style.visitedLinkColor());
+                auto strokeColor = style.visitedLinkStrokeColor().resolveColor(ResolvedColors::fromVisitedLinkStyle(style, purpose));
                 if (strokeColor.isVisible())
                     return strokeColor;
             } else {
-                auto strokeColor = style.visitedLinkTextStrokeColor().resolveColor(style.visitedLinkColor());
+                auto strokeColor = style.visitedLinkTextStrokeColor().resolveColor(ResolvedColors::fromVisitedLinkStyle(style, purpose));
                 if (strokeColor.isVisible())
                     return strokeColor;
             }
         }
-        return style.visitedLinkColor();
     }
-    return result.resolveColor(style.visitedLinkColor());
+
+    return result.resolveColor(ResolvedColors::fromVisitedLinkStyle(style, purpose));
 }
 
-inline bool ColorPropertyTraits<PropertyNameConstant<CSSPropertyBackgroundColor>>::excludesVisitedLinkColor(const WebCore::Color& visitedLinkColor)
+inline bool ColorPropertyTraits<PropertyNameConstant<CSSPropertyID::BackgroundColor>>::excludesVisitedLinkColor(const WebCore::Color& visitedLinkColor)
 {
     // FIXME: Technically someone could explicitly specify the color transparent, but for now we'll just
     // assume that if the background color is transparent that it wasn't set. Note that it's weird that
@@ -370,5 +370,4 @@ inline bool ColorPropertyTraits<PropertyNameConstant<CSSPropertyBackgroundColor>
     return visitedLinkColor == WebCore::Color::transparentBlack;
 }
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

@@ -28,7 +28,6 @@
 
 #if ENABLE(OFFSCREEN_CANVAS)
 
-#include "BitmapImage.h"
 #include "CSSValuePool.h"
 #include "CanvasRenderingContext.h"
 #include "ContextDestructionObserverInlines.h"
@@ -39,6 +38,8 @@
 #include "EventNames.h"
 #include "GPU.h"
 #include "GPUCanvasContext.h"
+#include "GraphicsClient.h"
+#include "GraphicsLayerContentsDisplayDelegate.h"
 #include "HTMLCanvasElement.h"
 #include "ImageBitmap.h"
 #include "ImageBitmapRenderingContext.h"
@@ -51,8 +52,11 @@
 #include "MIMETypeRegistry.h"
 #include "OffscreenCanvasRenderingContext2D.h"
 #include "Page.h"
+#include "PixelBuffer.h"
 #include "PlaceholderRenderingContext.h"
 #include "ScriptTrackingPrivacyCategory.h"
+#include "UpdateElementGeometryOptions.h"
+#include "VideoFrame.h"
 #include "WorkerClient.h"
 #include "WorkerGlobalScope.h"
 #include "WorkerNavigator.h"
@@ -76,18 +80,64 @@ namespace WebCore {
 WTF_MAKE_TZONE_ALLOCATED_IMPL(DetachedOffscreenCanvas);
 WTF_MAKE_TZONE_ALLOCATED_IMPL(OffscreenCanvas);
 
-DetachedOffscreenCanvas::DetachedOffscreenCanvas(const IntSize& size, bool originClean, RefPtr<PlaceholderRenderingContextSource>&& placeholderSource)
-    : m_placeholderSource(WTF::move(placeholderSource))
+DetachedOffscreenCanvas::DetachedOffscreenCanvas(const IntSize& size, bool originClean, RefPtr<PlaceholderRenderingContextSource>&& placeholderSource, String&& inheritedLanguage, TextDirection inheritedDirection)
+    : m_placeholder(WTF::move(placeholderSource))
     , m_size(size)
     , m_originClean(originClean)
+    , m_inheritedLanguage(WTF::move(inheritedLanguage))
+    , m_inheritedDirection(inheritedDirection)
 {
 }
 
+DetachedOffscreenCanvas::DetachedOffscreenCanvas(const IntSize& size, bool originClean, std::optional<RemotePlaceholderRenderingContextIdentifier> placeholderIdentifier, String&& inheritedLanguage, TextDirection inheritedDirection)
+    : m_size(size)
+    , m_originClean(originClean)
+    , m_inheritedLanguage(WTF::move(inheritedLanguage))
+    , m_inheritedDirection(inheritedDirection)
+{
+    if (placeholderIdentifier)
+        m_placeholder = *placeholderIdentifier;
+}
+
+DetachedOffscreenCanvas::DetachedOffscreenCanvas(DetachedOffscreenCanvas&&) = default;
+DetachedOffscreenCanvas& DetachedOffscreenCanvas::operator=(DetachedOffscreenCanvas&&) = default;
 DetachedOffscreenCanvas::~DetachedOffscreenCanvas() = default;
 
-RefPtr<PlaceholderRenderingContextSource> DetachedOffscreenCanvas::takePlaceholderSource()
+std::unique_ptr<DetachedOffscreenCanvas> DetachedOffscreenCanvas::clone() const
 {
-    return WTF::move(m_placeholderSource);
+    return WTF::switchOn(m_placeholder,
+        [&](const RefPtr<PlaceholderRenderingContextSource>& source) {
+            return makeUnique<DetachedOffscreenCanvas>(m_size, m_originClean, RefPtr { source }, m_inheritedLanguage.isolatedCopy(), m_inheritedDirection);
+        },
+        [&](const RemotePlaceholderRenderingContextIdentifier& identifier) {
+            return makeUnique<DetachedOffscreenCanvas>(m_size, m_originClean, identifier, m_inheritedLanguage.isolatedCopy(), m_inheritedDirection);
+        });
+}
+
+std::optional<RemotePlaceholderRenderingContextIdentifier> DetachedOffscreenCanvas::placeholderIdentifier() const
+{
+    return WTF::switchOn(m_placeholder,
+        [](const RefPtr<PlaceholderRenderingContextSource>& source) -> std::optional<RemotePlaceholderRenderingContextIdentifier> {
+            if (!source)
+                return std::nullopt;
+            return source->remoteIdentifier();
+        },
+        [](const RemotePlaceholderRenderingContextIdentifier& identifier) -> std::optional<RemotePlaceholderRenderingContextIdentifier> {
+            return identifier;
+        });
+}
+
+RefPtr<PlaceholderRenderingContextSource> DetachedOffscreenCanvas::takePlaceholderSource(ScriptExecutionContext& context)
+{
+    if (auto* source = std::get_if<RefPtr<PlaceholderRenderingContextSource>>(&m_placeholder))
+        return WTF::move(*source);
+
+    // Creates a remote source even if this message ended same process, simplification to avoid needing a way to construct
+    // a new local source for this corner case.
+    auto* graphicsClient = context.graphicsClient();
+    if (!graphicsClient)
+        return nullptr;
+    return graphicsClient->createPlaceholderRenderingContextSource(std::get<RemotePlaceholderRenderingContextIdentifier>(m_placeholder));
 }
 
 bool OffscreenCanvas::enabledForContext(ScriptExecutionContext& context)
@@ -106,22 +156,33 @@ bool OffscreenCanvas::enabledForContext(ScriptExecutionContext& context)
 Ref<OffscreenCanvas> OffscreenCanvas::create(ScriptExecutionContext& scriptExecutionContext, unsigned width, unsigned height)
 {
     auto canvas = adoptRef(*new OffscreenCanvas(scriptExecutionContext, { static_cast<int>(width), static_cast<int>(height) }, nullptr));
+    if (RefPtr document = dynamicDowncast<Document>(scriptExecutionContext)) {
+        if (RefPtr documentElement = document->documentElement()) {
+            canvas->m_inheritedLanguage = documentElement->effectiveLang();
+            canvas->m_inheritedDirection = documentElement->effectiveTextDirection();
+        }
+    }
     canvas->suspendIfNeeded();
     return canvas;
 }
 
 Ref<OffscreenCanvas> OffscreenCanvas::create(ScriptExecutionContext& scriptExecutionContext, std::unique_ptr<DetachedOffscreenCanvas>&& detachedCanvas)
 {
-    Ref<OffscreenCanvas> clone = adoptRef(*new OffscreenCanvas(scriptExecutionContext, detachedCanvas->size(), detachedCanvas->takePlaceholderSource()));
+    Ref<OffscreenCanvas> clone = adoptRef(*new OffscreenCanvas(scriptExecutionContext, detachedCanvas->size(), detachedCanvas->takePlaceholderSource(scriptExecutionContext)));
     if (!detachedCanvas->originClean())
         clone->setOriginTainted();
+    clone->m_inheritedLanguage = AtomString { detachedCanvas->inheritedLanguage() };
+    clone->m_inheritedDirection = detachedCanvas->inheritedDirection();
     clone->suspendIfNeeded();
     return clone;
 }
 
 Ref<OffscreenCanvas> OffscreenCanvas::create(ScriptExecutionContext& scriptExecutionContext, PlaceholderRenderingContext& placeholder)
 {
-    auto offscreen = adoptRef(*new OffscreenCanvas(scriptExecutionContext, placeholder.size(), &placeholder.source()));
+    Ref offscreen = adoptRef(*new OffscreenCanvas(scriptExecutionContext, placeholder.size(), LocalPlaceholderRenderingContextSource::create(placeholder)));
+    Ref canvas = placeholder.canvas();
+    offscreen->m_inheritedLanguage = canvas->effectiveLang();
+    offscreen->m_inheritedDirection = canvas->effectiveTextDirection();
     offscreen->suspendIfNeeded();
     return offscreen;
 }
@@ -131,6 +192,14 @@ OffscreenCanvas::OffscreenCanvas(ScriptExecutionContext& scriptExecutionContext,
     , CanvasBase(WTF::move(size), scriptExecutionContext)
     , m_placeholderSource(WTF::move(placeholderSource))
 {
+    if (RefPtr source = m_placeholderSource) {
+        source->setRecommitHandler([weakThis = WeakPtr { *this }, contextIdentifier = scriptExecutionContext.identifier()] {
+            ScriptExecutionContext::postTaskTo(contextIdentifier, [weakThis](ScriptExecutionContext&) {
+                if (RefPtr canvas = weakThis.get())
+                    canvas->scheduleCommitToPlaceholderCanvas();
+            });
+        });
+    }
 }
 
 OffscreenCanvas::~OffscreenCanvas()
@@ -172,67 +241,66 @@ void OffscreenCanvas::setSizeForControllingContext(IntSize newSize)
 
 void OffscreenCanvas::didUpdateSizeProperties(bool sizeChanged)
 {
-    clearCopiedImage();
+#if USE(COORDINATED_GRAPHICS)
+    m_dirtyRectSinceCommit = std::nullopt;
+#endif
     if (m_context)
-        m_context->didUpdateCanvasSizeProperties(sizeChanged);
+        protect(m_context.get())->didUpdateCanvasSizeProperties(sizeChanged);
     notifyObserversCanvasResized();
     scheduleCommitToPlaceholderCanvas();
 }
 
-ExceptionOr<Ref<DOMMatrix>> OffscreenCanvas::getElementTransform(const CanvasElementImageSource&, DOMMatrix&)
+ExceptionOr<void> OffscreenCanvas::updateElementGeometry(const CanvasElementImageSource&, std::optional<UpdateElementGeometryOptions>)
 {
-    return Exception { ExceptionCode::InvalidStateError };
+    return Exception { ExceptionCode::NotSupportedError };
 }
 
-ExceptionOr<std::optional<OffscreenRenderingContext>> OffscreenCanvas::getContext(JSC::JSGlobalObject& state, RenderingContextType contextType, FixedVector<JSC::Strong<JSC::Unknown>>&& arguments)
+ExceptionOr<void> OffscreenCanvas::clearElementGeometry(const CanvasElementImageSource&)
 {
-    if (m_detached)
-        return Exception { ExceptionCode::InvalidStateError };
+    return Exception { ExceptionCode::NotSupportedError };
+}
 
-    // Dictionary conversion may run script, which may have detached this canvas.
-    auto shouldThrowForDetachedCanvas = [&]() -> ExceptionOr<void> {
-        if (m_detached) [[unlikely]]
+ExceptionOr<std::optional<OffscreenRenderingContext>> OffscreenCanvas::getContext(JSC::JSGlobalObject& state, RenderingContextType contextType, JSC::JSValue options)
+{
+    if (!options.isObject())
+        options = JSC::jsNull();
+
+    switch (contextType) {
+    case RenderingContextType::_2d: {
+        auto scope = DECLARE_THROW_SCOPE(state.vm());
+
+        auto settings = convert<IDLDictionary<CanvasRenderingContext2DSettings>>(state, options);
+        if (settings.hasException(scope)) [[unlikely]]
+            return Exception { ExceptionCode::ExistingExceptionError };
+
+        if (m_detached)
             return Exception { ExceptionCode::InvalidStateError };
-        return { };
-    };
-
-    if (contextType == RenderingContextType::_2d) {
-        if (!m_context) {
-            auto scope = DECLARE_THROW_SCOPE(state.vm());
-
-            auto settings = convert<IDLDictionary<CanvasRenderingContext2DSettings>>(state, arguments.isEmpty() ? JSC::jsUndefined() : (arguments[0].isObject() ? arguments[0].get() : JSC::jsNull()));
-            if (settings.hasException(scope)) [[unlikely]]
-                return Exception { ExceptionCode::ExistingExceptionError };
-
-            if (auto result = shouldThrowForDetachedCanvas(); result.hasException())
-                return result.releaseException();
-            if (!m_context)
-                m_context = OffscreenCanvasRenderingContext2D::create(*this, settings.releaseReturnValue());
-        }
+        if (!m_context)
+            m_context = OffscreenCanvasRenderingContext2D::create(*this, settings.releaseReturnValue());
         if (RefPtr context = dynamicDowncast<OffscreenCanvasRenderingContext2D>(m_context.get()))
             return { { context.releaseNonNull() } };
         return { { std::nullopt } };
     }
-    if (contextType == RenderingContextType::Bitmaprenderer) {
+    case RenderingContextType::Bitmaprenderer: {
+        auto scope = DECLARE_THROW_SCOPE(state.vm());
+
+        auto settings = convert<IDLDictionary<ImageBitmapRenderingContextSettings>>(state, options);
+        if (settings.hasException(scope)) [[unlikely]]
+            return Exception { ExceptionCode::ExistingExceptionError };
+
+        if (m_detached)
+            return Exception { ExceptionCode::InvalidStateError };
         if (!m_context) {
-            auto scope = DECLARE_THROW_SCOPE(state.vm());
-
-            auto settings = convert<IDLDictionary<ImageBitmapRenderingContextSettings>>(state, arguments.isEmpty() ? JSC::jsUndefined() : (arguments[0].isObject() ? arguments[0].get() : JSC::jsNull()));
-            if (settings.hasException(scope)) [[unlikely]]
-                return Exception { ExceptionCode::ExistingExceptionError };
-
-            if (auto result = shouldThrowForDetachedCanvas(); result.hasException())
-                return result.releaseException();
-            if (!m_context) {
-                m_context = ImageBitmapRenderingContext::create(*this, settings.releaseReturnValue());
-                downcast<ImageBitmapRenderingContext>(m_context.get())->transferFromImageBitmap(nullptr);
-            }
+            m_context = ImageBitmapRenderingContext::create(*this, settings.releaseReturnValue());
+            protect(downcast<ImageBitmapRenderingContext>(m_context))->transferFromImageBitmap(nullptr);
         }
         if (RefPtr context = dynamicDowncast<ImageBitmapRenderingContext>(m_context.get()))
             return { { context.releaseNonNull() } };
         return { { std::nullopt } };
     }
-    if (contextType == RenderingContextType::Webgpu) {
+    case RenderingContextType::Webgpu: {
+        if (m_detached)
+            return Exception { ExceptionCode::InvalidStateError };
 #if HAVE(WEBGPU_IMPLEMENTATION)
         if (!m_context) {
             auto scope = DECLARE_THROW_SCOPE(state.vm());
@@ -253,24 +321,23 @@ ExceptionOr<std::optional<OffscreenRenderingContext>> OffscreenCanvas::getContex
 #endif
         return { { std::nullopt } };
     }
+    case RenderingContextType::Webgl:
+    case RenderingContextType::Webgl2: {
 #if ENABLE(WEBGL)
-    if (contextType == RenderingContextType::Webgl || contextType == RenderingContextType::Webgl2) {
         auto webGLVersion = contextType == RenderingContextType::Webgl ? WebGLVersion::WebGL1 : WebGLVersion::WebGL2;
-        if (!m_context) {
-            auto scope = DECLARE_THROW_SCOPE(state.vm());
+        auto scope = DECLARE_THROW_SCOPE(state.vm());
 
-            auto attributes = convert<IDLDictionary<WebGLContextAttributes>>(state, arguments.isEmpty() ? JSC::jsUndefined() : (arguments[0].isObject() ? arguments[0].get() : JSC::jsNull()));
-            if (attributes.hasException(scope)) [[unlikely]]
-                return Exception { ExceptionCode::ExistingExceptionError };
+        auto attributes = convert<IDLDictionary<WebGLContextAttributes>>(state, options);
+        if (attributes.hasException(scope)) [[unlikely]]
+            return Exception { ExceptionCode::ExistingExceptionError };
 
-            if (auto result = shouldThrowForDetachedCanvas(); result.hasException())
-                return result.releaseException();
-            RefPtr scriptExecutionContext = this->scriptExecutionContext();
-            if (scriptExecutionContext) {
-                auto& settings = scriptExecutionContext->settingsValues();
-                if (!m_context && settings.webGLEnabled && (!is<WorkerGlobalScope>(scriptExecutionContext) || settings.allowWebGLInWorkers))
-                    m_context = WebGLRenderingContextBase::create(*this, attributes.releaseReturnValue(), webGLVersion);
-            }
+        if (m_detached)
+            return Exception { ExceptionCode::InvalidStateError };
+        RefPtr scriptExecutionContext = this->scriptExecutionContext();
+        if (scriptExecutionContext) {
+            auto& settings = scriptExecutionContext->settingsValues();
+            if (!m_context && settings.webGLEnabled && (!is<WorkerGlobalScope>(scriptExecutionContext) || settings.allowWebGLInWorkers))
+                m_context = WebGLRenderingContextBase::create(*this, attributes.releaseReturnValue(), webGLVersion);
         }
         if (webGLVersion == WebGLVersion::WebGL1) {
             if (RefPtr context = dynamicDowncast<WebGLRenderingContext>(m_context.get()))
@@ -280,24 +347,65 @@ ExceptionOr<std::optional<OffscreenRenderingContext>> OffscreenCanvas::getContex
                 return { { context.releaseNonNull() } };
         }
         return { { std::nullopt } };
-    }
+#else
+        return Exception { ExceptionCode::TypeError };
 #endif
+    }
+    }
 
-    return Exception { ExceptionCode::TypeError };
+    RELEASE_ASSERT_NOT_REACHED();
 }
 
-ExceptionOr<RefPtr<ImageBitmap>> OffscreenCanvas::transferToImageBitmap()
+#if ENABLE(MEDIA_STREAM) || ENABLE(WEB_CODECS)
+RefPtr<VideoFrame> OffscreenCanvas::toVideoFrame()
+{
+#if PLATFORM(COCOA) || USE(GSTREAMER)
+    if (!shouldInjectNoiseBeforeReadback()) {
+#if ENABLE(WEBGL)
+        if (RefPtr context = dynamicDowncast<WebGLRenderingContextBase>(m_context); context && isMainRunLoop())
+            return context->surfaceBufferToVideoFrame(CanvasRenderingContext::SurfaceBuffer::DrawingBuffer);
+#endif
+
+        if (RefPtr context = dynamicDowncast<GPUCanvasContext>(m_context)) {
+            if (RefPtr videoFrame = context->surfaceBufferToVideoFrame(CanvasRenderingContext::SurfaceBuffer::DrawingBuffer))
+                return videoFrame;
+        }
+    }
+
+    RefPtr imageBuffer = makeRenderingResultsAvailable();
+    if (!imageBuffer)
+        return nullptr;
+    auto pixelBuffer = imageBuffer->getPixelBuffer({ AlphaPremultiplication::Unpremultiplied, PixelFormat::BGRA8, ColorSpace::SRGB() }, { { }, imageBuffer->truncatedLogicalSize() });
+    if (!pixelBuffer)
+        return nullptr;
+    return VideoFrame::createFromPixelBuffer(pixelBuffer.releaseNonNull(), {
+        .presentationTime = { },
+        .colorSpace = {
+            .primaries = PlatformVideoColorPrimaries::Bt709,
+            .transfer = PlatformVideoTransferCharacteristics::Iec6196621,
+            .matrix = PlatformVideoMatrixCoefficients::Rgb,
+            .fullRange = true
+        }
+    });
+#else
+    return nullptr;
+#endif
+}
+#endif
+
+ExceptionOr<Ref<ImageBitmap>> OffscreenCanvas::transferToImageBitmap()
 {
     if (m_detached || !m_context)
         return Exception { ExceptionCode::InvalidStateError };
+    // An ImageBitmap cannot have a zero dimension, so there is nothing to hand back. This matches
+    // createImageBitmap() on a zero-sized canvas. https://html.spec.whatwg.org/#dom-offscreencanvas-transfertoimagebitmap
     if (size().isEmpty())
-        return { RefPtr<ImageBitmap> { nullptr } };
-    clearCopiedImage();
+        return Exception { ExceptionCode::InvalidStateError };
     bool bitmapOriginClean = originClean();
-    RefPtr buffer = m_context->transferToImageBuffer();
+    RefPtr buffer = protect(m_context.get())->transferToImageBuffer();
     if (!buffer)
         return Exception { ExceptionCode::UnknownError }; // UnknownError is used for DOM out-of-memory.
-    return { ImageBitmap::create(buffer.releaseNonNull(), bitmapOriginClean) };
+    return ImageBitmap::create(buffer.releaseNonNull(), bitmapOriginClean);
 }
 
 static String toEncodingMimeType(const String& mimeType)
@@ -307,7 +415,7 @@ static String toEncodingMimeType(const String& mimeType)
     return mimeType.convertToASCIILowercase();
 }
 
-static std::optional<double> NODELETE qualityFromDouble(double qualityNumber)
+NODELETE static std::optional<double> qualityFromDouble(double qualityNumber)
 {
     if (!(qualityNumber >= 0 && qualityNumber <= 1))
         return std::nullopt;
@@ -350,34 +458,23 @@ void OffscreenCanvas::convertToBlob(ImageEncodeOptions&& options, Ref<DeferredPr
 
 void OffscreenCanvas::willUpdateContents(const std::optional<FloatRect>& rect, ShouldApplyPostProcessingToDirtyRect shouldApplyPostProcessingToDirtyRect)
 {
-    clearCopiedImage();
+#if USE(COORDINATED_GRAPHICS)
+    if (!rect)
+        m_dirtyRectSinceCommit = std::nullopt;
+    else if (m_dirtyRectSinceCommit)
+        m_dirtyRectSinceCommit->unite(intersection(enclosingIntRect(*rect), IntRect { { }, size() }));
+#endif
     scheduleCommitToPlaceholderCanvas();
     CanvasBase::willUpdateContents(rect, shouldApplyPostProcessingToDirtyRect);
-}
-
-Image* OffscreenCanvas::copiedImage() const
-{
-    if (m_detached)
-        return nullptr;
-    if (m_copiedImage)
-        return m_copiedImage;
-    if (RefPtr image = const_cast<OffscreenCanvas*>(this)->copyNativeImage())
-        m_copiedImage = BitmapImage::create(WTF::move(image));
-    return m_copiedImage.get();
-}
-
-void OffscreenCanvas::clearCopiedImage() const
-{
-    m_copiedImage = nullptr;
 }
 
 SecurityOrigin* OffscreenCanvas::securityOrigin() const
 {
     Ref scriptExecutionContext = *canvasBaseScriptExecutionContext();
-    if (RefPtr globalScope = dynamicDowncast<WorkerGlobalScope>(scriptExecutionContext.get()))
-        return &globalScope->topOrigin();
+    if (is<WorkerGlobalScope>(scriptExecutionContext))
+        return &scriptExecutionContext->topOrigin();
 
-    return &downcast<Document>(scriptExecutionContext)->securityOrigin();
+    return &downcast<Document>(scriptExecutionContext).securityOrigin();
 }
 
 bool OffscreenCanvas::canDetach() const
@@ -394,7 +491,7 @@ std::unique_ptr<DetachedOffscreenCanvas> OffscreenCanvas::detach()
 
     m_detached = true;
 
-    auto detached = makeUnique<DetachedOffscreenCanvas>(size(), originClean(), WTF::move(m_placeholderSource));
+    auto detached = makeUnique<DetachedOffscreenCanvas>(size(), originClean(), WTF::move(m_placeholderSource), m_inheritedLanguage.string().isolatedCopy(), m_inheritedDirection);
     setSize(IntSize(0, 0));
     return detached;
 }
@@ -403,14 +500,40 @@ void OffscreenCanvas::commitToPlaceholderCanvas()
 {
     if (!m_placeholderSource)
         return;
-    if  (!m_context)
+    RefPtr context = m_context.get();
+    if (!context)
         return;
-    if (m_context->compositingResultsNeedUpdating())
-        m_context->prepareForDisplay();
-    RefPtr imageBuffer = m_context->surfaceBufferToImageBuffer(CanvasRenderingContext::SurfaceBuffer::DisplayBuffer);
-    if (!imageBuffer)
+    if (!context->hasFrameForPlaceholder())
         return;
-    protect(m_placeholderSource)->setPlaceholderBuffer(*imageBuffer, m_context->canvasBase().originClean(), m_context->isOpaque());
+#if USE(COORDINATED_GRAPHICS)
+    // Let the context make its display buffers with the GrContext of the placeholder layer, so they can go to the compositor as-is.
+    if (context->hasDisplayBuffersForPlaceholder() && protect(m_placeholderSource)->acceptsDisplayBuffer()) {
+        if (RefPtr delegate = context->layerContentsDisplayDelegate())
+            protect(m_placeholderSource)->prepareContentsDisplayDelegate(*delegate);
+    }
+#endif
+    if (context->compositingResultsNeedUpdating())
+        context->prepareForDisplay();
+#if USE(COORDINATED_GRAPHICS)
+    auto dirtyRect = std::exchange(m_dirtyRectSinceCommit, IntRect { });
+#else
+    std::optional<IntRect> dirtyRect;
+#endif
+    if (context->commitToPlaceholder(*protect(m_placeholderSource), dirtyRect))
+        return;
+    RefPtr imageBuffer = context->surfaceBufferToImageBuffer(CanvasRenderingContext::SurfaceBuffer::DisplayBuffer);
+    if (!imageBuffer) {
+#if USE(COORDINATED_GRAPHICS)
+        m_dirtyRectSinceCommit = std::nullopt;
+#endif
+        return;
+    }
+#if USE(COORDINATED_GRAPHICS)
+    // Canvas pixels match buffer pixels only at scale 1.
+    if (imageBuffer->resolutionScale() != 1)
+        dirtyRect = std::nullopt;
+#endif
+    protect(m_placeholderSource)->setPlaceholderBuffer(*imageBuffer, protect(context->canvasBase())->originClean(), context->isOpaque(), dirtyRect);
 }
 
 void OffscreenCanvas::scheduleCommitToPlaceholderCanvas()

@@ -31,17 +31,21 @@
 #include "GPUConnectionToWebProcessMessages.h"
 #include "GPUProcessConnection.h"
 #include "ModelConvertToBackingContext.h"
-#include "RemoteAdapterProxy.h"
 #include "RemoteCompositorIntegrationProxy.h"
+#include "RemoteDeviceProxy.h"
 #include "RemoteGPU.h"
 #include "RemoteGPUMessages.h"
 #include "RemoteGPUProxyMessages.h"
 #include "RemoteMeshProxy.h"
 #include "RemotePresentationContextProxy.h"
+#include "RemoteQueueProxy.h"
 #include "RemoteRenderingBackendProxy.h"
-#include "WebGPUConvertToBackingContext.h"
+#include "RemoteSharedResourceCacheProxy.h"
+#include "RemoteWebGPUInstanceProxy.h"
+#include "WebGPUDescriptorSerializers.h"
 #include "WebPage.h"
 #include "WebProcess.h"
+#include <WebCore/WebGPUCppAPI.h>
 #include <WebCore/WebGPUPresentationContextDescriptor.h>
 #include <WebCore/WebGPUSupportedFeatures.h>
 #include <WebCore/WebGPUSupportedLimits.h>
@@ -51,20 +55,23 @@ namespace WebKit {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(RemoteGPUProxy);
 
-RefPtr<RemoteGPUProxy> RemoteGPUProxy::create(WebGPU::ConvertToBackingContext& convertToBackingContext, ModelConvertToBackingContext& modelConvertToBackingContext, WebPage& page)
+RefPtr<RemoteGPUProxy> RemoteGPUProxy::create(ModelConvertToBackingContext& modelConvertToBackingContext, WebPage& page)
 {
-    return RemoteGPUProxy::create(convertToBackingContext, modelConvertToBackingContext, protect(page.ensureRemoteRenderingBackendProxy()), RunLoop::mainSingleton());
+    return RemoteGPUProxy::create(modelConvertToBackingContext, protect(page.ensureRemoteRenderingBackendProxy()), RunLoop::mainSingleton());
 }
 
-RefPtr<RemoteGPUProxy> RemoteGPUProxy::create(WebGPU::ConvertToBackingContext& convertToBackingContext, ModelConvertToBackingContext& modelConvertToBackingContext, RemoteRenderingBackendProxy& renderingBackend, SerialFunctionDispatcher& dispatcher)
+RefPtr<RemoteGPUProxy> RemoteGPUProxy::create(ModelConvertToBackingContext& modelConvertToBackingContext, RemoteRenderingBackendProxy& renderingBackend, SerialFunctionDispatcher& dispatcher)
 {
     constexpr size_t connectionBufferSizeLog2 = 21;
     auto connectionPair = IPC::StreamClientConnection::create(connectionBufferSizeLog2, WebProcess::singleton().gpuProcessTimeoutDuration());
     if (!connectionPair)
         return nullptr;
+    RefPtr renderingBackendIPCConnection = renderingBackend.gpuProcessIPCConnection();
+    if (!renderingBackendIPCConnection)
+        return nullptr;
     auto [clientConnection, serverConnectionHandle] = WTF::move(*connectionPair);
-    Ref instance = adoptRef(*new RemoteGPUProxy(convertToBackingContext, modelConvertToBackingContext, dispatcher));
-    instance->initializeIPC(WTF::move(clientConnection), renderingBackend.ensureBackendCreated(), WTF::move(serverConnectionHandle));
+    Ref instance = adoptRef(*new RemoteGPUProxy(modelConvertToBackingContext, renderingBackend, dispatcher));
+    instance->initializeIPC(WTF::move(clientConnection), *renderingBackendIPCConnection, WTF::move(serverConnectionHandle));
     // TODO: We must wait until initialized, because at the moment we cannot receive IPC messages
     // during wait while in synchronous stream send. Should be fixed as part of https://bugs.webkit.org/show_bug.cgi?id=217211.
     instance->waitUntilInitialized();
@@ -72,10 +79,10 @@ RefPtr<RemoteGPUProxy> RemoteGPUProxy::create(WebGPU::ConvertToBackingContext& c
 }
 
 
-RemoteGPUProxy::RemoteGPUProxy(WebGPU::ConvertToBackingContext& convertToBackingContext, ModelConvertToBackingContext& modelConvertToBackingContext, SerialFunctionDispatcher& dispatcher)
-    : m_convertToBackingContext(convertToBackingContext)
-    , m_modelConvertToBackingContext(modelConvertToBackingContext)
+RemoteGPUProxy::RemoteGPUProxy(ModelConvertToBackingContext& modelConvertToBackingContext, RemoteRenderingBackendProxy& renderingBackend, SerialFunctionDispatcher& dispatcher)
+    : m_modelConvertToBackingContext(modelConvertToBackingContext)
     , m_dispatcher(dispatcher)
+    , m_renderingBackend(renderingBackend)
 {
 }
 
@@ -84,22 +91,30 @@ RemoteGPUProxy::~RemoteGPUProxy()
     disconnectGpuProcessIfNeeded();
 }
 
-void RemoteGPUProxy::initializeIPC(Ref<IPC::StreamClientConnection>&& streamConnection, RemoteRenderingBackendIdentifier renderingBackend, IPC::StreamServerConnection::Handle&& serverHandle)
+void RemoteGPUProxy::initializeIPC(Ref<IPC::StreamClientConnection>&& streamConnection, IPC::Connection& renderingBackendIPCConnection, IPC::StreamServerConnection::Handle&& serverHandle)
 {
-    m_streamConnection = WTF::move(streamConnection);
-    protect(m_streamConnection)->open(*this, *this);
-    callOnMainRunLoopAndWait([&]() {
+    lazyInitialize(m_streamConnection, WTF::move(streamConnection));
+    m_streamConnection->open(*this, *this);
+    bool didCreateGPU = false;
+    callOnMainRunLoopAndWait([&] {
         Ref gpuProcessConnection = WebProcess::singleton().ensureGPUProcessConnection();
-        gpuProcessConnection->createGPU(m_backing, renderingBackend, WTF::move(serverHandle));
+        if (&gpuProcessConnection->connection() != &renderingBackendIPCConnection)
+            return;
+        gpuProcessConnection->createGPU(m_backing, m_renderingBackend->renderingBackendIdentifier(), WTF::move(serverHandle));
         m_gpuProcessConnection = gpuProcessConnection.get();
+        lazyInitialize(m_gpuProcessIPCConnection, Ref { gpuProcessConnection->connection() });
+        lazyInitialize(m_sharedResourceCache, gpuProcessConnection->sharedResourceCache());
+        didCreateGPU = true;
     });
+    if (!didCreateGPU)
+        abandonGPUProcess();
 }
 
 void RemoteGPUProxy::disconnectGpuProcessIfNeeded()
 {
     if (m_lost)
         return;
-    protect(m_streamConnection)->invalidate();
+    m_streamConnection->invalidate();
     // FIXME: deallocate m_streamConnection once the children work without the connection.
     ensureOnMainRunLoop([identifier = m_backing, weakGPUProcessConnection = WTF::move(m_gpuProcessConnection)]() {
         RefPtr gpuProcessConnection = weakGPUProcessConnection.get();
@@ -112,13 +127,29 @@ void RemoteGPUProxy::disconnectGpuProcessIfNeeded()
 void RemoteGPUProxy::didClose(IPC::Connection&)
 {
     ASSERT(m_streamConnection);
-    abandonGPUProcess();
+    gpuProcessConnectionDidClose();
 }
 
 void RemoteGPUProxy::abandonGPUProcess()
 {
-    protect(m_streamConnection)->invalidate();
+    m_streamConnection->invalidate();
     m_lost = true;
+}
+
+void RemoteGPUProxy::gpuProcessConnectionDidClose()
+{
+    Ref protectedThis { *this };
+    abandonGPUProcess();
+    // Each stream has its own Mach port and receive queue, so this connection can observe the GPU
+    // process exiting before GPUProcessConnection or RemoteRenderingBackendProxy has dispatched
+    // its own didClose(). Tear those down now so a replacement RemoteGPUProxy connects to a new
+    // GPU process and a rendering backend created on it.
+    if (RefPtr gpuProcessIPCConnection = m_gpuProcessIPCConnection) {
+        ensureOnMainRunLoop([gpuProcessIPCConnection] {
+            WebProcess::singleton().gpuProcessConnectionDidClose(*gpuProcessIPCConnection);
+        });
+        m_renderingBackend->gpuProcessConnectionDidClose(*gpuProcessIPCConnection);
+    }
 }
 
 void RemoteGPUProxy::dispatch(Function<void()>&& function)
@@ -141,81 +172,61 @@ void RemoteGPUProxy::wasCreated(bool didSucceed)
         abandonGPUProcess();
 }
 
-void RemoteGPUProxy::waitUntilInitialized()
+void RemoteGPUProxy::addUncapturedErrorListener(WebGPUDeviceIdentifier identifier, WebGPU::RemoteDeviceProxy& device)
 {
-    if (m_didInitialize)
-        return;
-    if (protect(m_streamConnection)->waitForAndDispatchImmediately<Messages::RemoteGPUProxy::WasCreated>(m_backing) == IPC::Error::NoError)
-        return;
-    abandonGPUProcess();
+    ASSERT(isCurrent());
+    // Forget the devices that went away while listening.
+    m_uncapturedErrorListeners.removeIf([](auto& entry) {
+        return !entry.value.get();
+    });
+    m_uncapturedErrorListeners.set(identifier, device);
 }
 
-void RemoteGPUProxy::requestAdapter(const WebCore::WebGPU::RequestAdapterOptions& options, CompletionHandler<void(RefPtr<WebCore::WebGPU::Adapter>&&)>&& callback)
+void RemoteGPUProxy::removeUncapturedErrorListener(WebGPUDeviceIdentifier identifier)
 {
-    if (m_lost) {
-        callback(nullptr);
-        return;
-    }
+    ASSERT(isCurrent());
+    m_uncapturedErrorListeners.remove(identifier);
+}
 
-    auto convertedOptions = m_convertToBackingContext->convertToBacking(options);
-    ASSERT(convertedOptions);
-    if (!convertedOptions) {
-        callback(nullptr);
+void RemoteGPUProxy::didGenerateUncapturedError(WebGPUDeviceIdentifier identifier, ::WebGPU::Error&& error)
+{
+    ASSERT(isCurrent());
+    // This message and the replies to the messages of the stream come on the same connection, and the
+    // connection dispatches them in the order the GPU process sent them.
+    auto iterator = m_uncapturedErrorListeners.find(identifier);
+    if (iterator == m_uncapturedErrorListeners.end())
+        return;
+    RefPtr device = iterator->value;
+    if (!device) {
+        m_uncapturedErrorListeners.remove(iterator);
         return;
     }
+    device->didGenerateUncapturedError(WTF::move(error));
+}
 
-    auto identifier = WebGPUIdentifier::generate();
-    auto sendResult = sendSync(Messages::RemoteGPU::RequestAdapter(*convertedOptions, identifier));
-    if (!sendResult.succeeded()) {
-        abandonGPUProcess();
-        callback(nullptr);
+void RemoteGPUProxy::waitUntilInitialized()
+{
+    if (m_didInitialize || m_lost)
         return;
-    }
-    auto [response] = sendResult.takeReply();
-    if (!response) {
-        callback(nullptr);
+    if (m_streamConnection->waitForAndDispatchImmediately<Messages::RemoteGPUProxy::WasCreated>(m_backing) == IPC::Error::NoError)
         return;
-    }
+    gpuProcessConnectionDidClose();
+}
 
-    Ref resultSupportedFeatures = WebCore::WebGPU::SupportedFeatures::create(WTF::move(response->features.features));
-    Ref resultSupportedLimits = WebCore::WebGPU::SupportedLimits::create(
-        response->limits.maxTextureDimension1D,
-        response->limits.maxTextureDimension2D,
-        response->limits.maxTextureDimension3D,
-        response->limits.maxTextureArrayLayers,
-        response->limits.maxBindGroups,
-        response->limits.maxBindGroupsPlusVertexBuffers,
-        response->limits.maxBindingsPerBindGroup,
-        response->limits.maxDynamicUniformBuffersPerPipelineLayout,
-        response->limits.maxDynamicStorageBuffersPerPipelineLayout,
-        response->limits.maxSampledTexturesPerShaderStage,
-        response->limits.maxSamplersPerShaderStage,
-        response->limits.maxStorageBuffersPerShaderStage,
-        response->limits.maxStorageTexturesPerShaderStage,
-        response->limits.maxUniformBuffersPerShaderStage,
-        response->limits.maxUniformBufferBindingSize,
-        response->limits.maxStorageBufferBindingSize,
-        response->limits.minUniformBufferOffsetAlignment,
-        response->limits.minStorageBufferOffsetAlignment,
-        response->limits.maxVertexBuffers,
-        response->limits.maxBufferSize,
-        response->limits.maxVertexAttributes,
-        response->limits.maxVertexBufferArrayStride,
-        response->limits.maxInterStageShaderVariables,
-        response->limits.maxColorAttachments,
-        response->limits.maxColorAttachmentBytesPerSample,
-        response->limits.maxComputeWorkgroupStorageSize,
-        response->limits.maxComputeInvocationsPerWorkgroup,
-        response->limits.maxComputeWorkgroupSizeX,
-        response->limits.maxComputeWorkgroupSizeY,
-        response->limits.maxComputeWorkgroupSizeZ,
-        response->limits.maxComputeWorkgroupsPerDimension,
-        response->limits.maxStorageBuffersInFragmentStage,
-        response->limits.maxStorageTexturesInFragmentStage,
-        response->limits.maxStorageBuffersInVertexStage,
-        response->limits.maxStorageTexturesInVertexStage
-    );
-    callback(WebGPU::RemoteAdapterProxy::create(WTF::move(response->name), WTF::move(resultSupportedFeatures), WTF::move(resultSupportedLimits), response->isFallbackAdapter, options.xrCompatible, *this, m_convertToBackingContext, identifier, response->subgroupMinSize, response->subgroupMaxSize));
+Ref<WebGPU::RemoteWebGPUInstanceProxy> RemoteGPUProxy::ensureInstance()
+{
+    // Only the dispatcher thread creates and replaces the instance, so it needs no lock.
+    assertIsCurrent(*this);
+    if (RefPtr instance = m_instance)
+        return instance.releaseNonNull();
+    Ref instance = WebGPU::RemoteWebGPUInstanceProxy::create(*this);
+    m_instance = instance.get();
+    return instance;
+}
+
+void RemoteGPUProxy::requestAdapter(const ::WebGPU::RequestAdapterOptions& options, CompletionHandler<void(RefPtr<::WebGPU::Adapter>&&)>&& callback)
+{
+    ensureInstance()->requestAdapter(options, WTF::move(callback));
 }
 
 RefPtr<WebKit::Mesh> RemoteGPUProxy::createModelBacking(unsigned width, unsigned height, WebModel::ImageAsset&& diffuseTexture, WebModel::ImageAsset&& specularTexture, bool standardDynamicRange, CompletionHandler<void(Vector<MachSendRight>&&)>&& callback)
@@ -225,6 +236,7 @@ RefPtr<WebKit::Mesh> RemoteGPUProxy::createModelBacking(unsigned width, unsigned
 
     auto sendResult = sendSync(Messages::RemoteGPU::CreateModelBacking(width, height, WTF::move(diffuseTexture), WTF::move(specularTexture), identifier, standardDynamicRange));
     if (!sendResult.succeeded()) {
+        gpuProcessConnectionDidClose();
         callback({ });
         return nullptr;
     }
@@ -234,7 +246,7 @@ RefPtr<WebKit::Mesh> RemoteGPUProxy::createModelBacking(unsigned width, unsigned
 
     UNUSED_PARAM(sendResult);
 
-    auto result = RemoteMeshProxy::create(root(), m_modelConvertToBackingContext, identifier);
+    auto result = RemoteMeshProxy::create(root(), m_modelConvertToBackingContext, identifier, WebCore::IntSize(static_cast<int>(width), static_cast<int>(height)), standardDynamicRange);
     result->setLabel("Placeholder model label"_s);
     return result;
 #else
@@ -246,153 +258,57 @@ RefPtr<WebKit::Mesh> RemoteGPUProxy::createModelBacking(unsigned width, unsigned
 #endif
 }
 
-RefPtr<WebCore::WebGPU::PresentationContext> RemoteGPUProxy::createPresentationContext(const WebCore::WebGPU::PresentationContextDescriptor& descriptor)
+RefPtr<::WebGPU::PresentationContext> RemoteGPUProxy::createPresentationContext(const WebCore::WebGPUPresentationContextDescriptor& descriptor)
 {
     // FIXME: Should we be consulting m_lost?
 
-    // FIXME: This is super yucky. We should solve this a better way. (For both WK1 and WK2.)
-    // Maybe PresentationContext needs a present() function?
-    Ref compositorIntegration = const_cast<WebGPU::RemoteCompositorIntegrationProxy&>(m_convertToBackingContext->convertToRawBacking(protect(descriptor.compositorIntegration).get()));
-
-    auto convertedDescriptor = m_convertToBackingContext->convertToBacking(descriptor);
+    auto convertedDescriptor = WebGPU::serialize(descriptor);
     if (!convertedDescriptor)
         return nullptr;
 
-    auto identifier = WebGPUIdentifier::generate();
+    auto identifier = WebGPUPresentationContextIdentifier::generate();
     auto sendResult = send(Messages::RemoteGPU::CreatePresentationContext(*convertedDescriptor, identifier));
     if (sendResult != IPC::Error::NoError)
         return nullptr;
 
-    Ref result = WebGPU::RemotePresentationContextProxy::create(*this, m_convertToBackingContext, identifier);
-    compositorIntegration->setPresentationContext(result);
-    return result;
+    return WebGPU::RemotePresentationContextProxy::create(*this, identifier);
 }
 
-RefPtr<WebCore::WebGPU::CompositorIntegration> RemoteGPUProxy::createCompositorIntegration()
+RefPtr<WebCore::WebGPUCompositorIntegration> RemoteGPUProxy::createCompositorIntegration()
 {
     // FIXME: Should we be consulting m_lost?
 
-    auto identifier = WebGPUIdentifier::generate();
+    auto identifier = WebGPUCompositorIntegrationIdentifier::generate();
     auto sendResult = send(Messages::RemoteGPU::CreateCompositorIntegration(identifier));
     if (sendResult != IPC::Error::NoError)
         return nullptr;
 
-    return WebGPU::RemoteCompositorIntegrationProxy::create(*this, m_convertToBackingContext, identifier);
+    return WebGPU::RemoteCompositorIntegrationProxy::create(*this, identifier);
 }
 
-void RemoteGPUProxy::paintToCanvas(WebCore::NativeImage&, const WebCore::IntSize&, WebCore::GraphicsContext&)
+void RemoteGPUProxy::copyExternalImageToTexture(::WebGPU::Queue& queue, const WebCore::WebGPUExternalImageSource& source, const WebCore::WebGPUImageCopyTextureTagged& destination, const ::WebGPU::Extent3D& copySize)
 {
-    ASSERT_NOT_REACHED();
+    // Every ::WebGPU::Queue in the Web Process is a RemoteQueueProxy.
+    downcast<WebGPU::RemoteQueueProxy>(queue).copyExternalImageToTexture(source, destination, copySize);
 }
 
-bool RemoteGPUProxy::isValid(const WebCore::WebGPU::CompositorIntegration&) const
+RefPtr<WebCore::NativeImage> RemoteGPUProxy::nativeImage(::WebGPU::Queue& queue, WebCore::VideoFrame& videoFrame)
 {
-    RELEASE_ASSERT_NOT_REACHED();
+    return downcast<WebGPU::RemoteQueueProxy>(queue).getNativeImage(videoFrame);
 }
-bool RemoteGPUProxy::isValid(const WebCore::WebGPU::Buffer&) const
+
+RefPtr<::WebGPU::ExternalTexture> RemoteGPUProxy::importExternalTexture(::WebGPU::Device& device, const WebCore::WebGPUExternalTextureDescriptor& descriptor)
 {
-    RELEASE_ASSERT_NOT_REACHED();
+    // Every ::WebGPU::Device in the Web Process is a RemoteDeviceProxy.
+    return downcast<WebGPU::RemoteDeviceProxy>(device).importExternalTexture(descriptor);
 }
-bool RemoteGPUProxy::isValid(const WebCore::WebGPU::Adapter&) const
+
+#if PLATFORM(COCOA) && ENABLE(VIDEO)
+void RemoteGPUProxy::updateExternalTexture(::WebGPU::Device& device, const ::WebGPU::ExternalTexture& externalTexture, const WebCore::MediaPlayerIdentifier& mediaPlayerIdentifier)
 {
-    RELEASE_ASSERT_NOT_REACHED();
+    downcast<WebGPU::RemoteDeviceProxy>(device).updateExternalTexture(externalTexture, mediaPlayerIdentifier);
 }
-bool RemoteGPUProxy::isValid(const WebCore::WebGPU::BindGroup&) const
-{
-    RELEASE_ASSERT_NOT_REACHED();
-}
-bool RemoteGPUProxy::isValid(const WebCore::WebGPU::BindGroupLayout&) const
-{
-    RELEASE_ASSERT_NOT_REACHED();
-}
-bool RemoteGPUProxy::isValid(const WebCore::WebGPU::CommandBuffer&) const
-{
-    RELEASE_ASSERT_NOT_REACHED();
-}
-bool RemoteGPUProxy::isValid(const WebCore::WebGPU::CommandEncoder&) const
-{
-    RELEASE_ASSERT_NOT_REACHED();
-}
-bool RemoteGPUProxy::isValid(const WebCore::WebGPU::ComputePassEncoder&) const
-{
-    RELEASE_ASSERT_NOT_REACHED();
-}
-bool RemoteGPUProxy::isValid(const WebCore::WebGPU::ComputePipeline&) const
-{
-    RELEASE_ASSERT_NOT_REACHED();
-}
-bool RemoteGPUProxy::isValid(const WebCore::WebGPU::Device&) const
-{
-    RELEASE_ASSERT_NOT_REACHED();
-}
-bool RemoteGPUProxy::isValid(const WebCore::WebGPU::ExternalTexture&) const
-{
-    RELEASE_ASSERT_NOT_REACHED();
-}
-bool RemoteGPUProxy::isValid(const WebCore::WebGPU::PipelineLayout&) const
-{
-    RELEASE_ASSERT_NOT_REACHED();
-}
-bool RemoteGPUProxy::isValid(const WebCore::WebGPU::PresentationContext&) const
-{
-    RELEASE_ASSERT_NOT_REACHED();
-}
-bool RemoteGPUProxy::isValid(const WebCore::WebGPU::QuerySet&) const
-{
-    RELEASE_ASSERT_NOT_REACHED();
-}
-bool RemoteGPUProxy::isValid(const WebCore::WebGPU::Queue&) const
-{
-    RELEASE_ASSERT_NOT_REACHED();
-}
-bool RemoteGPUProxy::isValid(const WebCore::WebGPU::RenderBundleEncoder&) const
-{
-    RELEASE_ASSERT_NOT_REACHED();
-}
-bool RemoteGPUProxy::isValid(const WebCore::WebGPU::RenderBundle&) const
-{
-    RELEASE_ASSERT_NOT_REACHED();
-}
-bool RemoteGPUProxy::isValid(const WebCore::WebGPU::RenderPassEncoder&) const
-{
-    RELEASE_ASSERT_NOT_REACHED();
-}
-bool RemoteGPUProxy::isValid(const WebCore::WebGPU::RenderPipeline&) const
-{
-    RELEASE_ASSERT_NOT_REACHED();
-}
-bool RemoteGPUProxy::isValid(const WebCore::WebGPU::Sampler&) const
-{
-    RELEASE_ASSERT_NOT_REACHED();
-}
-bool RemoteGPUProxy::isValid(const WebCore::WebGPU::ShaderModule&) const
-{
-    RELEASE_ASSERT_NOT_REACHED();
-}
-bool RemoteGPUProxy::isValid(const WebCore::WebGPU::Texture&) const
-{
-    RELEASE_ASSERT_NOT_REACHED();
-}
-bool RemoteGPUProxy::isValid(const WebCore::WebGPU::TextureView&) const
-{
-    RELEASE_ASSERT_NOT_REACHED();
-}
-bool RemoteGPUProxy::isValid(const WebCore::WebGPU::XRBinding&) const
-{
-    RELEASE_ASSERT_NOT_REACHED();
-}
-bool RemoteGPUProxy::isValid(const WebCore::WebGPU::XRSubImage&) const
-{
-    RELEASE_ASSERT_NOT_REACHED();
-}
-bool RemoteGPUProxy::isValid(const WebCore::WebGPU::XRProjectionLayer&) const
-{
-    RELEASE_ASSERT_NOT_REACHED();
-}
-bool RemoteGPUProxy::isValid(const WebCore::WebGPU::XRView&) const
-{
-    RELEASE_ASSERT_NOT_REACHED();
-}
+#endif
 
 } // namespace WebKit
 

@@ -48,7 +48,7 @@ namespace WebCore {
 static ExceptionOr<void> packAndPostMessage(JSDOMGlobalObject& globalObject, MessagePort& port, const String& type, JSC::JSValue value)
 {
     Ref vm = globalObject.vm();
-    Locker locker(vm->apiLock());
+    JSC::JSLockHolder lock(vm);
     auto catchScope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
 
     auto* data = JSC::constructEmptyObject(&globalObject);
@@ -61,11 +61,11 @@ static ExceptionOr<void> packAndPostMessage(JSDOMGlobalObject& globalObject, Mes
         return Exception { ExceptionCode::InvalidStateError, "Unable to post message"_s };
     JSC::Strong<JSC::JSString> strongType(vm.get(), jsType);
 
-    data->putDirect(vm.get(), vm->propertyNames->type, jsType);
+    data->putDirect(vm.get(), JSC::Identifiers::typeAtom(), jsType);
     if (catchScope.exception()) [[unlikely]]
         return Exception { ExceptionCode::InvalidStateError, "Unable to set value"_s };
 
-    data->putDirect(vm.get(), vm->propertyNames->value, value);
+    data->putDirect(vm.get(), JSC::Identifiers::valueAtom(), value);
     if (catchScope.exception()) [[unlikely]]
         return Exception { ExceptionCode::InvalidStateError, "Unable to set value"_s };
 
@@ -98,7 +98,7 @@ public:
                 return;
 
             auto& vm = globalObject.vm();
-            Locker locker(vm.apiLock());
+            JSC::JSLockHolder lock(vm);
             auto catchScope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
 
             bool didFail = false;
@@ -121,7 +121,7 @@ public:
         return source;
     }
 
-    void NODELETE ref() const final { RefCounted::ref(); }
+    NODELETE void ref() const final { RefCounted::ref(); }
     void deref() const final { RefCounted::deref(); }
 
 private:
@@ -135,10 +135,10 @@ private:
         Ref vm = globalObject.vm();
         auto catchScope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
 
-        auto typeValue = object.get(&globalObject, vm->propertyNames->type);
+        auto typeValue = object.get(&globalObject, JSC::Identifiers::typeAtom());
         if (catchScope.exception()) [[unlikely]]
             return false;
-        auto value = object.get(&globalObject, vm->propertyNames->value);
+        auto value = object.get(&globalObject, JSC::Identifiers::valueAtom());
         if (catchScope.exception()) [[unlikely]]
             return false;
 
@@ -178,8 +178,8 @@ private:
     }
 
     // ReadableStreamSource
-    void NODELETE setActive() final { };
-    void NODELETE setInactive() final { };
+    NODELETE void setActive() final { };
+    NODELETE void setInactive() final { };
 
     void doStart() final { startFinished(); }
     void doPull() final
@@ -227,7 +227,7 @@ public:
                 return;
 
             auto& vm = globalObject.vm();
-            Locker locker(vm.apiLock());
+            JSC::JSLockHolder lock(vm);
             auto catchScope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
 
             bool didFail = false;
@@ -262,10 +262,10 @@ private:
         Ref vm = globalObject.vm();
         auto catchScope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
 
-        auto typeValue = object.get(&globalObject, vm->propertyNames->type);
+        auto typeValue = object.get(&globalObject, JSC::Identifiers::typeAtom());
         if (catchScope.exception()) [[unlikely]]
             return false;
-        auto value = object.get(&globalObject, vm->propertyNames->value);
+        auto value = object.get(&globalObject, JSC::Identifiers::valueAtom());
         if (catchScope.exception()) [[unlikely]]
             return false;
 

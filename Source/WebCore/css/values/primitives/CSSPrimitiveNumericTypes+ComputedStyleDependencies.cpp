@@ -28,8 +28,7 @@
 #include "CSSPropertyNames.h"
 #include "ComputedStyleDependencies.h"
 
-namespace WebCore {
-namespace CSS {
+namespace WebCore::CSS {
 
 // MARK: - Computed Style Dependencies
 
@@ -43,11 +42,11 @@ void ComputedStyleDependenciesCollector<LengthUnit>::operator()(ComputedStyleDep
     case Rex:
     case Ric:
     case Rem:
-        dependencies.rootProperties.appendIfNotContains(CSSPropertyFontSize);
+        dependencies.rootProperties.appendIfNotContains(CSSPropertyID::FontSize);
         break;
     case Rlh:
-        dependencies.rootProperties.appendIfNotContains(CSSPropertyFontSize);
-        dependencies.rootProperties.appendIfNotContains(CSSPropertyLineHeight);
+        dependencies.rootProperties.appendIfNotContains(CSSPropertyID::FontSize);
+        dependencies.rootProperties.appendIfNotContains(CSSPropertyID::LineHeight);
         break;
     case Em:
     case QuirkyEm:
@@ -55,11 +54,11 @@ void ComputedStyleDependenciesCollector<LengthUnit>::operator()(ComputedStyleDep
     case Cap:
     case Ch:
     case Ic:
-        dependencies.properties.appendIfNotContains(CSSPropertyFontSize);
+        dependencies.properties.appendIfNotContains(CSSPropertyID::FontSize);
         break;
     case Lh:
-        dependencies.properties.appendIfNotContains(CSSPropertyFontSize);
-        dependencies.properties.appendIfNotContains(CSSPropertyLineHeight);
+        dependencies.properties.appendIfNotContains(CSSPropertyID::FontSize);
+        dependencies.properties.appendIfNotContains(CSSPropertyID::LineHeight);
         break;
     case Cqw:
     case Cqh:
@@ -106,5 +105,4 @@ void ComputedStyleDependenciesCollector<LengthUnit>::operator()(ComputedStyleDep
     }
 }
 
-} // namespace CSS
-} // namespace WebCore
+} // namespace WebCore::CSS

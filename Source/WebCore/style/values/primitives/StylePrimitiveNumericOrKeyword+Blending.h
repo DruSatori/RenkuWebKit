@@ -27,12 +27,12 @@
 #include "StylePrimitiveNumericOrKeyword.h"
 #include "StylePrimitiveNumericTypes+Blending.h"
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 // MARK: - Blending
 
-template<LengthPercentageOrKeywordDerived StyleType> struct Blending<StyleType> {
+// Base class shared with the SizeOrKeywordDerived types, which also accept calc-size().
+template<LengthPercentageOrKeywordDerived StyleType> struct NumericOrKeywordBlending {
     using Numeric = typename StyleType::Numeric;
     using Calc = typename StyleType::Calc;
 
@@ -53,5 +53,6 @@ template<LengthPercentageOrKeywordDerived StyleType> struct Blending<StyleType> 
     }
 };
 
-} // namespace Style
-} // namespace WebCore
+template<LengthPercentageOrKeywordDerived StyleType> struct Blending<StyleType> : NumericOrKeywordBlending<StyleType> { };
+
+} // namespace WebCore::Style

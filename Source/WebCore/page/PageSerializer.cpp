@@ -63,6 +63,7 @@
 #include "StyleSheetContents.h"
 #include "Text.h"
 #include <pal/text/TextEncoding.h>
+#include <wtf/Borrow.h>
 #include <wtf/text/CString.h>
 #include <wtf/text/MakeString.h>
 #include <wtf/text/StringBuilder.h>
@@ -80,7 +81,7 @@ static bool isCharsetSpecifyingNode(const HTMLMetaElement& element)
             continue;
         attributes.append({ StringView { attribute.name().localName() }, StringView { attribute.value() } });
     }
-    return HTMLMetaCharsetParser::encodingFromMetaAttributes(attributes).isValid();
+    return HTMLMetaCharsetParser::encodingFromMetaAttributes(borrow(attributes)->span()).isValid();
 }
 
 template<typename NodeType> static bool isCharsetSpecifyingNode(const NodeType& node)
@@ -94,7 +95,7 @@ static bool shouldIgnoreElement(const Element& element)
     return element.hasTagName(HTMLNames::scriptTag) || element.hasTagName(HTMLNames::noscriptTag) || isCharsetSpecifyingNode(element);
 }
 
-static const QualifiedName& NODELETE frameOwnerURLAttributeName(const HTMLFrameOwnerElement& frameOwner)
+NODELETE static const QualifiedName& frameOwnerURLAttributeName(const HTMLFrameOwnerElement& frameOwner)
 {
     // FIXME: We should support all frame owners including applets.
     return is<HTMLObjectElement>(frameOwner) ? HTMLNames::dataAttr : HTMLNames::srcAttr;
@@ -206,7 +207,7 @@ void PageSerializer::serializeFrame(LocalFrame* frame)
     m_resources.append({ url, document->suggestedMIMEType(), SharedBuffer::create(textEncoding.encode(text, PAL::UnencodableHandling::Entities)) });
     m_resourceURLs.add(url);
 
-    for (auto&& node : WTF::move(serializedNodes)) {
+    for (auto&& node : borrow(serializedNodes)) {
         RefPtr element = dynamicDowncast<Element>(WTF::move(node));
         if (!element)
             continue;
@@ -217,7 +218,7 @@ void PageSerializer::serializeFrame(LocalFrame* frame)
         if (RefPtr imageElement = dynamicDowncast<HTMLImageElement>(*element)) {
             auto url = document->encodingParseURL(imageElement->attributeWithoutSynchronization(HTMLNames::srcAttr));
             RefPtr cachedImage = imageElement->cachedImage();
-            addImageToResources(cachedImage, imageElement->renderer(), url);
+            addImageToResources(cachedImage, protect(imageElement->renderer()), url);
         } else if (RefPtr linkElement = dynamicDowncast<HTMLLinkElement>(*element)) {
             if (RefPtr sheet = linkElement->sheet()) {
                 auto url = document->encodingParseURL(linkElement->attributeWithoutSynchronization(HTMLNames::hrefAttr));
@@ -280,12 +281,12 @@ void PageSerializer::addImageToResources(CachedImage* image, RenderElement* imag
     if (!image || image->image() == &Image::nullImage())
         return;
 
-    RefPtr<FragmentedSharedBuffer> data = imageRenderer ? image->imageForRenderer(imageRenderer)->data() : 0;
+    RefPtr<FragmentedSharedBuffer> data = imageRenderer ? image->image()->data() : 0;
     if (!data)
         data = image->image()->data();
 
     if (!data) {
-        LOG_ERROR("No data for image %s", url.string().utf8().data());
+        LOG_ERROR("No data for image %s", makeUTF8CString(url.string()));
         return;
     }
 

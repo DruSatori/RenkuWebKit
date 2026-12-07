@@ -38,6 +38,11 @@
 #include "RemoteSharedResourceCache.h"
 #include "StreamConnectionWorkQueue.h"
 #include <WebCore/GraphicsContext.h>
+#if PLATFORM(COCOA)
+#include <WebCore/GraphicsLayerContentsDisplayDelegate.h>
+#include <WebCore/IOSurface.h>
+#include <WebCore/PlatformCALayerDelegatedContents.h>
+#endif
 #include <WebCore/RenderingResourceIdentifier.h>
 #include <wtf/StdLibExtras.h>
 
@@ -61,13 +66,49 @@ RemoteImageBuffer::RemoteImageBuffer(Ref<WebCore::ImageBuffer>&& imageBuffer, We
     , m_context(RemoteImageBufferGraphicsContext::create(m_imageBuffer, contextIdentifier, m_renderingBackend))
 {
     m_renderingBackend->sharedResourceCache().didCreateImageBuffer(m_imageBuffer->renderingPurpose(), m_imageBuffer->renderingMode());
-
-    // If the ImageBuffer was an error buffer, this will fail and nullopt will be sent, signaling
-    // allocation failure.
-    auto* sharing = m_imageBuffer->toBackendSharing();
-    auto handle = sharing ? downcast<ImageBufferBackendHandleSharing>(*sharing).createBackendHandle() : std::nullopt;
-    m_renderingBackend->streamConnection().send(Messages::RemoteImageBufferProxy::DidCreateBackend(WTF::move(handle)), m_identifier);
 }
+
+void RemoteImageBuffer::getEffectiveRenderingModeForTesting(CompletionHandler<void(std::optional<WebCore::RenderingMode>)>&& completionHandler)
+{
+    assertIsCurrent(workQueue());
+    completionHandler(m_imageBuffer->getEffectiveRenderingModeForTesting());
+}
+
+void RemoteImageBuffer::getBackendHandle(CompletionHandler<void(std::optional<ImageBufferBackendHandle>&&)>&& completionHandler)
+{
+    assertIsCurrent(workQueue());
+    auto* sharing = m_imageBuffer->toBackendSharing();
+    if (!sharing) {
+        completionHandler(std::nullopt);
+        return;
+    }
+    completionHandler(downcast<ImageBufferBackendHandleSharing>(*sharing).createBackendHandle());
+}
+
+#if PLATFORM(COCOA)
+void RemoteImageBuffer::prepareForDisplay(IPC::Semaphore&& finishedSignal, CompletionHandler<void(MachSendRight&&)>&& completionHandler)
+{
+    assertIsCurrent(workQueue());
+    Ref imageBuffer = m_imageBuffer;
+    RefPtr displayDelegate = m_displayDelegate;
+    if (!displayDelegate) {
+        displayDelegate = imageBuffer->layerContentsDisplayDelegate();
+        m_displayDelegate = displayDelegate;
+    } else
+        imageBuffer->prepareForDisplay();
+    auto contents = displayDelegate ? displayDelegate->delegatedContents() : std::nullopt;
+    if (!contents) {
+        completionHandler({ });
+        finishedSignal.signal();
+        return;
+    }
+    RefPtr finishedFence = WTF::move(contents->finishedFence);
+    completionHandler(WTF::move(contents->surface));
+    if (finishedFence)
+        finishedFence->waitFor(WebCore::delegatedContentsFinishedTimeout);
+    finishedSignal.signal();
+}
+#endif
 
 RemoteImageBuffer::~RemoteImageBuffer()
 {
@@ -80,8 +121,7 @@ RemoteImageBuffer::~RemoteImageBuffer()
     // Unwind the context's state stack before destruction, since calls to restore may not have
     // been flushed yet, or the web process may have terminated.
     auto& context = m_imageBuffer->context();
-    while (context.stackSize())
-        context.restore();
+    context.unwindStateStack();
 }
 
 void RemoteImageBuffer::startListeningForIPC()
@@ -108,8 +148,8 @@ void RemoteImageBuffer::getPixelBuffer(WebCore::PixelBufferFormat destinationFor
     assertIsCurrent(workQueue());
     auto memory = m_renderingBackend->sharedMemoryForGetPixelBuffer();
     MESSAGE_CHECK(memory, "No shared memory for getPixelBufferForImageBuffer");
-    MESSAGE_CHECK(WebCore::PixelBuffer::supportedPixelFormat(destinationFormat.pixelFormat), "Pixel format not supported");
-    MESSAGE_CHECK(m_imageBuffer->renderingMode() != RenderingMode::PDFDocument && m_imageBuffer->renderingMode() != RenderingMode::DisplayList, "Backend does not hold pixels");
+    MESSAGE_CHECK(WebCore::ImageBuffer::supportedPixelBufferFormats(destinationFormat.pixelFormat), "Pixel format not supported");
+    MESSAGE_CHECK(m_imageBuffer->renderingPurpose() != RenderingPurpose::LayerBacking, "We should not interact with the pixelBuffer for LayerBacking");
     WebCore::IntRect srcRect(srcPoint, srcSize);
     if (auto pixelBuffer = m_imageBuffer->getPixelBuffer(destinationFormat, srcRect)) {
         MESSAGE_CHECK(pixelBuffer->bytes().size() <= memory->size(), "Shmem for return of getPixelBuffer is too small");
@@ -134,7 +174,7 @@ void RemoteImageBuffer::putPixelBuffer(const WebCore::PixelBufferSourceView& pix
     assertIsCurrent(workQueue());
 
     MESSAGE_CHECK(m_imageBuffer->resolutionScale() == 1, "putPixelBuffer() should not be called if (resolutionScale() != 1)");
-    MESSAGE_CHECK(m_imageBuffer->renderingMode() != RenderingMode::PDFDocument && m_imageBuffer->renderingMode() != RenderingMode::DisplayList, "Backend does not hold pixels");
+    MESSAGE_CHECK(m_imageBuffer->renderingPurpose() != RenderingPurpose::LayerBacking, "We should not interact with the pixelBuffer for LayerBacking");
 
     WebCore::IntRect srcRect(srcPoint, srcSize);
     m_imageBuffer->putPixelBuffer(pixelBuffer, srcRect, destPoint, destFormat);
@@ -144,34 +184,12 @@ void RemoteImageBuffer::copyNativeImage(RenderingResourceIdentifier imageIdentif
 {
     assertIsCurrent(workQueue());
     RefPtr image = m_imageBuffer->copyNativeImage();
-    // FIXME: Handle OOM.
-    MESSAGE_CHECK(image, "OOM");
+    // The buffer may have failed to allocate, or the copy may fail.
+    if (!image)
+        image = RemoteRenderingBackend::createPlaceholderNativeImage();
+    MESSAGE_CHECK(image, "NativeImage could not be created");
     bool success = m_renderingBackend->remoteResourceCache().cacheNativeImage(imageIdentifier, image.releaseNonNull());
     MESSAGE_CHECK(success, "NativeImage already exists");
-}
-
-void RemoteImageBuffer::filteredNativeImage(Ref<WebCore::Filter> filter, CompletionHandler<void(std::optional<WebCore::ShareableBitmap::Handle>&&)>&& completionHandler)
-{
-    assertIsCurrent(workQueue());
-    std::optional<WebCore::ShareableBitmap::Handle> handle = [&]() -> std::optional<WebCore::ShareableBitmap::Handle> {
-        Ref imageBuffer = m_imageBuffer;
-        auto image = imageBuffer->filteredNativeImage(filter);
-        if (!image)
-            return std::nullopt;
-        auto imageSize = image->size();
-        auto bitmap = WebCore::ShareableBitmap::create({ imageSize, imageBuffer->colorSpace() });
-        if (!bitmap)
-            return std::nullopt;
-        auto handle = bitmap->createHandle();
-        if (m_renderingBackend->sharedResourceCache().resourceOwner())
-            handle->setOwnershipOfMemory(m_renderingBackend->sharedResourceCache().resourceOwner(), WebCore::MemoryLedger::Graphics);
-        auto context = bitmap->createGraphicsContext();
-        if (!context)
-            return std::nullopt;
-        context->drawNativeImage(*image, WebCore::FloatRect { { }, imageSize }, WebCore::FloatRect { { }, imageSize });
-        return handle;
-    }();
-    completionHandler(WTF::move(handle));
 }
 
 void RemoteImageBuffer::convertToLuminanceMask()
@@ -180,7 +198,7 @@ void RemoteImageBuffer::convertToLuminanceMask()
     m_imageBuffer->convertToLuminanceMask();
 }
 
-void RemoteImageBuffer::transformToColorSpace(const WebCore::DestinationColorSpace& colorSpace)
+void RemoteImageBuffer::transformToColorSpace(const WebCore::ColorSpace& colorSpace)
 {
     assertIsCurrent(workQueue());
     m_imageBuffer->transformToColorSpace(colorSpace);

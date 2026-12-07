@@ -47,9 +47,7 @@
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
-namespace JSC {
-
-namespace Wasm {
+namespace JSC::Wasm {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(Memory);
 
@@ -71,7 +69,7 @@ static bool isDeclarablePageCount(PageCount pageCount, AddressType addressType)
 }
 
 template<typename Func>
-static bool tryAllocate(VM& vm, const Func& allocate)
+static bool tryAllocate(VM& vm, NOESCAPE const Func& allocate)
 {
     unsigned numTries = 2;
     bool done = false;
@@ -198,6 +196,14 @@ RefPtr<Memory> Memory::tryCreate(VM& vm, PageCount initial, PageCount maximum, M
     }
     
     if (fastMemory) {
+#if OS(WINDOWS)
+        // The region is only reserved; commit the in-use bytes before the no-access guard below.
+        if (!BufferMemoryManager::tryMakeReadableAndWritable(fastMemory, initialBytes)) {
+            BufferMemoryManager::singleton().freeFastMemory(fastMemory);
+            BufferMemoryManager::singleton().freePhysicalBytes(initialBytes);
+            return nullptr;
+        }
+#endif
         constexpr bool readable = false;
         constexpr bool writable = false;
         OSAllocator::protect(fastMemory + initialBytes, BufferMemoryHandle::fastMappedBytes() - initialBytes, readable, writable);
@@ -249,6 +255,13 @@ RefPtr<Memory> Memory::tryCreate(VM& vm, PageCount initial, PageCount maximum, M
             return nullptr;
         }
 
+#if OS(WINDOWS)
+        if (!BufferMemoryManager::tryMakeReadableAndWritable(slowMemory, initialBytes)) {
+            BufferMemoryManager::singleton().freeGrowableBoundsCheckingMemory(slowMemory, reservedMaximumBytes);
+            BufferMemoryManager::singleton().freePhysicalBytes(initialBytes);
+            return nullptr;
+        }
+#endif
         constexpr bool readable = false;
         constexpr bool writable = false;
         OSAllocator::protect(slowMemory + initialBytes, reservedMaximumBytes - initialBytes, readable, writable);
@@ -270,7 +283,7 @@ bool Memory::addressIsInGrowableOrFastMemory(void* address)
     return BufferMemoryManager::singleton().isInGrowableOrFastMemory(address);
 }
 
-Expected<PageCount, GrowFailReason> Memory::growShared(VM& vm, PageCount delta)
+std::expected<PageCount, GrowFailReason> Memory::growShared(VM& vm, PageCount delta)
 {
     // Collections happen with the handle lock released, so a retry recomputes the target: another agent
     // may have grown this memory while we were unlocked, and delta is relative to whatever the size is now.
@@ -278,7 +291,7 @@ Expected<PageCount, GrowFailReason> Memory::growShared(VM& vm, PageCount delta)
     for (unsigned attempt = 1; ; ++attempt) {
         PageCount oldPageCount;
         PageCount newPageCount;
-        Expected<int64_t, GrowFailReason> result;
+        std::expected<int64_t, GrowFailReason> result;
         auto collection = BufferMemoryResult::Kind::Success;
         {
             std::optional<Locker<Lock>> locker;
@@ -327,7 +340,7 @@ Expected<PageCount, GrowFailReason> Memory::growShared(VM& vm, PageCount delta)
     }
 }
 
-Expected<PageCount, GrowFailReason> Memory::grow(VM& vm, PageCount delta)
+std::expected<PageCount, GrowFailReason> Memory::grow(VM& vm, PageCount delta)
 {
     if (!delta.isValid())
         return makeUnexpected(GrowFailReason::InvalidDelta);
@@ -388,9 +401,7 @@ Expected<PageCount, GrowFailReason> Memory::grow(VM& vm, PageCount delta)
         }
 
         memcpySpan(unsafeMakeSpan(static_cast<uint8_t*>(newMemory), desiredSize), m_handle->mutableSpan());
-        Ref newHandle = adoptRef(*new BufferMemoryHandle(newMemory, desiredSize, desiredSize, initial(), maximum(), sharingMode(), MemoryMode::BoundsChecking));
-        m_handle->transferAnchors(newHandle.get());
-        m_handle = WTF::move(newHandle);
+        m_handle->replaceAllocatedMemory(newMemory, desiredSize);
 
         ASSERT(basePointer() == newMemory);
         return success();
@@ -412,9 +423,10 @@ Expected<PageCount, GrowFailReason> Memory::grow(VM& vm, PageCount delta)
         uint8_t* startAddress = static_cast<uint8_t*>(memory) + size();
         
         dataLogLnIf(verbose, "Marking WebAssembly memory's ", RawPointer(memory), " as read+write in range [", RawPointer(startAddress), ", ", RawPointer(startAddress + extraBytes), ")");
-        constexpr bool readable = true;
-        constexpr bool writable = true;
-        OSAllocator::protect(startAddress, extraBytes, readable, writable);
+        if (!BufferMemoryManager::tryMakeReadableAndWritable(startAddress, extraBytes)) {
+            BufferMemoryManager::singleton().freePhysicalBytes(extraBytes);
+            return makeUnexpected(GrowFailReason::OutOfMemory);
+        }
         m_handle->updateSize(desiredSize);
         return success();
     }
@@ -450,9 +462,7 @@ void Memory::dump(PrintStream& out) const
     out.print("Memory at ", RawPointer(handle->memory()), ", size ", handle->size(), "B capacity ", handle->mappedCapacity(), "B, initial ", handle->initial(), " maximum ", handle->maximum(), " mode ", handle->mode(), " sharingMode ", handle->sharingMode());
 }
 
-} // namespace Wasm
-
-} // namespace JSC
+} // namespace JSC::Wasm
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 

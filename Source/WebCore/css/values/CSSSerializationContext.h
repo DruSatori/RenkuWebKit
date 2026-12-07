@@ -43,7 +43,7 @@ struct SerializationContext {
     bool shouldUseResolvedURLInCSSText = false;
 };
 
-WEBCORE_EXPORT const SerializationContext& NODELETE defaultSerializationContext();
+NODELETE WEBCORE_EXPORT const SerializationContext& defaultSerializationContext();
 
 } // namespace CSS
 } // namespace WebCore

@@ -31,6 +31,7 @@
 #include <wtf/CheckedPtr.h>
 #include <wtf/Lock.h>
 #include <wtf/Noncopyable.h>
+#include <wtf/ThreadAssertions.h>
 #include <wtf/TypeCasts.h>
 #include <wtf/WeakHashSet.h>
 #include <wtf/WeakPtr.h>
@@ -74,9 +75,9 @@ public:
     virtual ~CSSStyleSheet();
 
     CSSStyleSheet* parentStyleSheet() const final;
-    Node* NODELETE ownerNode() const final;
+    NODELETE Node* ownerNode() const final;
     MediaList* media() const final;
-    String NODELETE href() const final;
+    NODELETE String href() const final;
     String title() const final { return !m_title.isEmpty() ? m_title : String(); }
     bool disabled() const final { return m_isDisabled; }
     void setDisabled(bool) final;
@@ -96,29 +97,30 @@ public:
 
     bool wasMutated() const { return m_wasMutated; }
     bool wasConstructedByJS() const { return m_wasConstructedByJS; }
-    Document* NODELETE constructorDocument() const;
+    NODELETE Document* constructorDocument() const;
 
     // For CSSRuleList.
-    unsigned NODELETE length() const;
+    NODELETE unsigned length() const;
     CSSRule* item(unsigned index);
 
     void clearOwnerNode() final;
-    WEBCORE_EXPORT CSSImportRule* NODELETE ownerRule() const final;
-    URL NODELETE baseURL() const final;
+    NODELETE WEBCORE_EXPORT CSSImportRule* ownerRule() const final;
+    NODELETE URL baseURL() const final;
     bool isLoading() const final;
 
-    void clearOwnerRule();
+    NODELETE void clearOwnerRule();
 
     void removeAdoptingTreeScope(ContainerNode&);
     void addAdoptingTreeScope(ContainerNode&);
     const WeakHashSet<ContainerNode, WeakPtrImplWithEventTargetData>& adoptingTreeScopes() const LIFETIME_BOUND { return m_adoptingTreeScopes; }
 
     Document* ownerDocument() const;
-    CSSStyleSheet& rootStyleSheet();
-    const CSSStyleSheet& rootStyleSheet() const;
-    Style::Scope* NODELETE styleScope();
+    Ref<CSSStyleSheet> rootStyleSheet();
+    Ref<const CSSStyleSheet> rootStyleSheet() const;
+    NODELETE Style::Scope* styleScope();
 
-    const MQ::MediaQueryList& mediaQueries() const LIFETIME_BOUND { return m_mediaQueries; }
+    const MQ::MediaQueryList& mediaQueries() const LIFETIME_BOUND { return MQ::sourceOrEmpty(m_mediaQueries); }
+    const Box<const MQ::MediaQueryList>& sharedMediaQueries() const LIFETIME_BOUND { return m_mediaQueries; }
     void setMediaQueries(MQ::MediaQueryList&&);
     void setTitle(const String& title) { m_title = title; }
 
@@ -135,10 +137,10 @@ public:
         ~RuleMutationScope();
 
     private:
-        RefPtr<CSSStyleSheet> m_styleSheet;
+        const RefPtr<CSSStyleSheet> m_styleSheet;
         RuleMutationType m_mutationType;
         ContentsClonedForMutation m_contentsClonedForMutation;
-        RefPtr<StyleRuleKeyframes> m_insertedKeyframesRule;
+        const RefPtr<StyleRuleKeyframes> m_insertedKeyframesRule;
         String m_modifiedKeyframesRuleName;
     };
 
@@ -150,7 +152,7 @@ public:
     void clearChildRuleCSSOMWrappers();
     void reattachChildRuleCSSOMWrappers();
 
-    StyleSheetContents& contents() { return m_contents; }
+    StyleSheetContents& contents() LIFETIME_BOUND { return m_contents; }
 
     bool isInline() const { return m_isInlineStylesheet; }
     TextPosition startPosition() const { return m_startPosition; }
@@ -165,7 +167,7 @@ public:
 
     WebCoreOpaqueRoot opaqueRootForGCThread() override;
 
-    bool NODELETE isDetached() const;
+    NODELETE bool isDetached() const;
 
 private:
     CSSStyleSheet(Ref<StyleSheetContents>&&, CSSImportRule* ownerRule, std::optional<bool> isOriginClean);
@@ -186,18 +188,21 @@ private:
     bool m_wasConstructedByJS { false }; // constructed flag in the spec.
     std::optional<bool> m_isOriginClean;
     String m_title;
-    MQ::MediaQueryList m_mediaQueries;
+    Box<const MQ::MediaQueryList> m_mediaQueries;
     WeakPtr<Style::Scope> m_styleScope;
     WeakPtr<Document, WeakPtrImplWithEventTargetData> m_constructorDocument;
     WeakHashSet<ContainerNode, WeakPtrImplWithEventTargetData> m_adoptingTreeScopes;
 
     mutable Lock m_opaqueRootLockForGC;
-    CheckedPtr<Node> m_ownerNode;
+    // Only mutated on the main thread while holding m_opaqueRootLockForGC, so main-thread reads
+    // use assertIsOwnerThread() instead of locking; the GC thread must lock even to read.
+    CheckedPtr<Node> m_ownerNode WTF_GUARDED_BY_LOCK(m_opaqueRootLockForGC);
+    WTF_DECLARE_OWNER_THREAD_ASSERTIONS(m_opaqueRootLockForGC, mainThreadLike);
     CheckedPtr<CSSImportRule> m_ownerRule;
 
     TextPosition m_startPosition;
 
-    mutable RefPtr<MediaList> m_mediaCSSOMWrapper;
+    const RefPtr<MediaList> m_mediaCSSOMWrapper;
     mutable Vector<RefPtr<CSSRule>> m_childRuleCSSOMWrappers;
     mutable std::unique_ptr<CSSRuleList> m_ruleListCSSOMWrapper;
 };

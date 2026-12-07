@@ -98,24 +98,13 @@ struct IntegralTypedArrayAdaptor {
         return static_cast<Type>(value);
     }
 
-    static std::optional<Type> toNativeFromUint32WithoutCoercion(uint32_t value)
-    {
-        if (value > static_cast<uint32_t>(maxValue))
-            return std::nullopt;
-
-        return static_cast<Type>(value);
-    }
-
     static std::optional<Type> toNativeFromDoubleWithoutCoercion(double value)
     {
-        Type integer = static_cast<Type>(value);
+        Type integer = static_cast<Type>(truncateDoubleToInt64(value));
         if (static_cast<double>(integer) != value)
             return std::nullopt;
 
-        if (value < 0)
-            return toNativeFromInt32WithoutCoercion(static_cast<int32_t>(value));
-        
-        return toNativeFromUint32WithoutCoercion(static_cast<uint32_t>(value));
+        return integer;
     }
 };
 
@@ -168,7 +157,7 @@ struct FloatTypedArrayAdaptor {
 
     static std::optional<Type> toNativeFromInt32WithoutCoercion(int32_t value)
     {
-        return static_cast<Type>(value);
+        return toNativeFromDoubleWithoutCoercion(value);
     }
 
     static std::optional<Type> toNativeFromDoubleWithoutCoercion(double value)
@@ -207,7 +196,7 @@ struct BigIntTypedArrayAdaptor {
     static JSValue toJSValue(JSGlobalObject* globalObject, Type value)
     {
         ASSERT(globalObject);
-        return JSBigInt::makeHeapBigIntOrBigInt32(globalObject, value);
+        return JSBigInt::createFrom(globalObject, value);
     }
 
     static Type toNativeFromInt32(int32_t value)
@@ -336,11 +325,7 @@ struct Uint8ClampedAdaptor {
 
     static std::optional<Type> toNativeFromDoubleWithoutCoercion(double value)
     {
-        uint8_t integer = static_cast<uint8_t>(value);
-        if (static_cast<double>(integer) != value)
-            return std::nullopt;
-
-        return integer;
+        return Uint8Adaptor::toNativeFromDoubleWithoutCoercion(value);
     }
 
 private:
@@ -400,7 +385,7 @@ struct Float16Adaptor {
 
     static std::optional<Type> toNativeFromInt32WithoutCoercion(int32_t value)
     {
-        return static_cast<double>(value);
+        return toNativeFromDoubleWithoutCoercion(value);
     }
 
     static std::optional<Type> toNativeFromDoubleWithoutCoercion(double value)

@@ -59,7 +59,7 @@ void WakeLock::request(WakeLockType lockType, Ref<DeferredPromise>&& promise)
 {
     RefPtr document = this->document();
     if (!document || !document->isFullyActive() || !document->page()) {
-        promise->reject(Exception { ExceptionCode::NotAllowedError, "Document is not fully active"_s });
+        promise->reject(Exception { ExceptionCode::InvalidStateError, "Document is not fully active"_s });
         return;
     }
     if (!PermissionsPolicy::isFeatureEnabled(PermissionsPolicy::Feature::ScreenWakeLock, *document, PermissionsPolicy::ShouldReportViolation::Yes)) {
@@ -67,14 +67,14 @@ void WakeLock::request(WakeLockType lockType, Ref<DeferredPromise>&& promise)
         return;
     }
     if (document->visibilityState() == VisibilityState::Hidden) {
-        promise->reject(Exception { ExceptionCode::NotAllowedError, "Document is hidden"_s });
+        promise->reject(Exception { ExceptionCode::InvalidStateError, "Document is hidden"_s });
         return;
     }
 
     // FIXME: The permission check can likely be dropped once the specification gets updated to only
     // require transient activation (https://github.com/w3c/screen-wake-lock/pull/326).
     bool hasTransientActivation = document->window() && protect(document->window())->hasTransientActivation();
-    PermissionController::singleton().query(document->clientOrigin(), PermissionDescriptor { PermissionName::ScreenWakeLock }, *document->page(), PermissionQuerySource::Window, [this, protectedThis = Ref { *this }, document = Ref { *document }, hasTransientActivation, promise = WTF::move(promise), lockType](std::optional<PermissionState> permission) mutable {
+    PermissionController::singleton().query(document->clientOrigin(), PermissionDescriptor { PermissionName::ScreenWakeLock }, protect(document->page()), PermissionQuerySource::Window, [this, protectedThis = Ref { *this }, document = Ref { *document }, hasTransientActivation, promise = WTF::move(promise), lockType](std::optional<PermissionState> permission) mutable {
         if (!permission || *permission == PermissionState::Prompt) {
             if (hasTransientActivation || m_wasPreviouslyAuthorizedDueToTransientActivation) {
                 m_wasPreviouslyAuthorizedDueToTransientActivation = true;
@@ -89,11 +89,11 @@ void WakeLock::request(WakeLockType lockType, Ref<DeferredPromise>&& promise)
                 return;
             }
             if (!document->isFullyActive()) {
-                promise->reject(Exception { ExceptionCode::NotAllowedError, "Document is not fully active"_s });
+                promise->reject(Exception { ExceptionCode::AbortError, "Document is not fully active"_s });
                 return;
             }
             if (document->visibilityState() == VisibilityState::Hidden) {
-                promise->reject(Exception { ExceptionCode::NotAllowedError, "Document is hidden"_s });
+                promise->reject(Exception { ExceptionCode::InvalidStateError, "Document is hidden"_s });
                 return;
             }
             auto lock = WakeLockSentinel::create(document, lockType);

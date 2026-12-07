@@ -13,8 +13,10 @@ pub fn calculate_function_decl_order(
     ir_meta: &IRMeta,
     function_entries: &[Option<Block>],
 ) -> Vec<FunctionId> {
-    // Build the function call graph first.
-    let mut call_graph = vec![HashSet::new(); function_entries.len()];
+    // Build the function call graph first.  The call graph is a map of functions to the ones they
+    // call (callees).  To make the translation output stable, the set of callees is a vector (as
+    // opposed to an unstable data structure such as hash set).
+    let mut call_graph: Vec<Vec<FunctionId>> = vec![Vec::new(); function_entries.len()];
 
     traverser::visitor::for_each_function(
         &mut (FunctionId { id: 0 }, &mut call_graph),
@@ -26,7 +28,10 @@ pub fn calculate_function_decl_order(
             for instruction in &block.instructions {
                 let (opcode, _) = instruction.get_op_and_result(ir_meta);
                 if let &OpCode::Call(callee, _) = opcode {
-                    call_graph[current_function.id as usize].insert(callee);
+                    let callees = &mut call_graph[current_function.id as usize];
+                    if !callees.contains(&callee) {
+                        callees.push(callee);
+                    }
                 }
             }
 
@@ -131,6 +136,7 @@ pub fn duplicate_variable(ir_meta: &mut IRMeta, variable_id: VariableId) -> Vari
         variable.name,
         variable.type_id,
         variable.precision,
+        variable.precise,
         variable.decorations.clone(),
         variable.built_in,
         variable.initializer,
@@ -437,7 +443,28 @@ pub fn is_precision_applicable_to_type(ir_meta: &IRMeta, type_id: TypeId) -> boo
     while let Some(id) = ir_meta.get_type(base_type_id).get_element_type_id() {
         base_type_id = id;
     }
-    matches!(base_type_id, TYPE_ID_FLOAT | TYPE_ID_INT | TYPE_ID_UINT)
+    match ir_meta.get_type(base_type_id) {
+        Type::Scalar(basic_type) => {
+            // OpenGL ES Shading Language Version 3.20.0
+            // Literal constants do not have precision qualifiers. Neither do Boolean variables.
+            matches!(
+                basic_type,
+                BasicType::Float | BasicType::Int | BasicType::Uint | BasicType::AtomicCounter
+            )
+        }
+        Type::Image(_, _) => true,
+        Type::DeadCodeEliminated => false,
+        Type::Struct(_, _, _) => false,
+        _ => panic!("Unrecognized base_type!"),
+    }
+}
+
+pub fn unassigned_precision(ir_meta: &IRMeta, type_id: TypeId) -> Precision {
+    if is_precision_applicable_to_type(ir_meta, type_id) {
+        Precision::Unassigned
+    } else {
+        Precision::NotApplicable
+    }
 }
 
 // Helper to walk back the instructions starting from an id, in search of some origin.

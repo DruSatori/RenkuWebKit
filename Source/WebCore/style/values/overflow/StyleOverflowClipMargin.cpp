@@ -30,8 +30,7 @@
 #include "StyleKeyword+CSSValueConversion.h"
 #include "StylePrimitiveNumericTypes+CSSValueConversion.h"
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 auto CSSValueConversion<OverflowClipMargin>::operator()(BuilderState& state, const CSSValue& value) -> OverflowClipMargin
 {
@@ -42,9 +41,9 @@ auto CSSValueConversion<OverflowClipMargin>::operator()(BuilderState& state, con
 
     if (auto* keywordValue = dynamicDowncast<CSSKeywordValue>(value)) {
         switch (auto valueID = keywordValue->valueID(); valueID) {
-        case CSSValueBorderBox:
-        case CSSValueContentBox:
-        case CSSValuePaddingBox:
+        case CSSValueID::BorderBox:
+        case CSSValueID::ContentBox:
+        case CSSValueID::PaddingBox:
             return fromCSSValueID<VisualBox>(valueID);
         default:
             state.setCurrentPropertyInvalidAtComputedValueTime();
@@ -72,9 +71,9 @@ auto CSSValueConversion<OverflowClipMargin>::operator()(BuilderState& state, con
                 return 0_css_px;
             }
             switch (auto valueID = keywordValue->valueID(); valueID) {
-            case CSSValueBorderBox:
-            case CSSValueContentBox:
-            case CSSValuePaddingBox:
+            case CSSValueID::BorderBox:
+            case CSSValueID::ContentBox:
+            case CSSValueID::PaddingBox:
                 referenceBox = fromCSSValueID<VisualBox>(valueID);
                 break;
             default:
@@ -90,5 +89,4 @@ auto CSSValueConversion<OverflowClipMargin>::operator()(BuilderState& state, con
     return { *referenceBox, *length };
 }
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

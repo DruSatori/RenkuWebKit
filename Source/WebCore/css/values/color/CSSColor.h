@@ -33,8 +33,7 @@
 #include <WebCore/CSSValueTypes.h>
 #include <wtf/Markable.h>
 
-namespace WebCore {
-namespace CSS {
+namespace WebCore::CSS {
 
 // The following color kinds are forward declared and stored in UniqueRefs to
 // avoid unnecessarily growing the size of Color for the uncommon cases.
@@ -76,6 +75,9 @@ private:
         UniqueRef<AbsoluteColor<ColorRGBFunction<ExtendedLinearDisplayP3<float>>>>,
         UniqueRef<AbsoluteColor<ColorRGBFunction<ExtendedProPhotoRGB<float>>>>,
         UniqueRef<AbsoluteColor<ColorRGBFunction<ExtendedRec2020<float>>>>,
+        UniqueRef<AbsoluteColor<ColorRGBFunction<ExtendedRec2100Linear<float>>>>,
+        UniqueRef<AbsoluteColor<ColorRGBFunction<ExtendedRec2100HLG<float>>>>,
+        UniqueRef<AbsoluteColor<ColorRGBFunction<ExtendedRec2100PQ<float>>>>,
         UniqueRef<AbsoluteColor<ColorRGBFunction<ExtendedSRGBA<float>>>>,
         UniqueRef<AbsoluteColor<ColorRGBFunction<ExtendedLinearSRGBA<float>>>>,
         UniqueRef<AbsoluteColor<ColorXYZFunction<XYZA<float, WhitePoint::D50>>>>,
@@ -92,6 +94,9 @@ private:
         UniqueRef<RelativeColor<ColorRGBFunction<ExtendedLinearDisplayP3<float>>>>,
         UniqueRef<RelativeColor<ColorRGBFunction<ExtendedProPhotoRGB<float>>>>,
         UniqueRef<RelativeColor<ColorRGBFunction<ExtendedRec2020<float>>>>,
+        UniqueRef<RelativeColor<ColorRGBFunction<ExtendedRec2100Linear<float>>>>,
+        UniqueRef<RelativeColor<ColorRGBFunction<ExtendedRec2100HLG<float>>>>,
+        UniqueRef<RelativeColor<ColorRGBFunction<ExtendedRec2100PQ<float>>>>,
         UniqueRef<RelativeColor<ColorRGBFunction<ExtendedSRGBA<float>>>>,
         UniqueRef<RelativeColor<ColorRGBFunction<ExtendedLinearSRGBA<float>>>>,
         UniqueRef<RelativeColor<ColorXYZFunction<XYZA<float, WhitePoint::D50>>>>,
@@ -125,6 +130,9 @@ public:
     explicit Color(AbsoluteColor<ColorRGBFunction<ExtendedLinearDisplayP3<float>>>&&);
     explicit Color(AbsoluteColor<ColorRGBFunction<ExtendedProPhotoRGB<float>>>&&);
     explicit Color(AbsoluteColor<ColorRGBFunction<ExtendedRec2020<float>>>&&);
+    explicit Color(AbsoluteColor<ColorRGBFunction<ExtendedRec2100Linear<float>>>&&);
+    explicit Color(AbsoluteColor<ColorRGBFunction<ExtendedRec2100HLG<float>>>&&);
+    explicit Color(AbsoluteColor<ColorRGBFunction<ExtendedRec2100PQ<float>>>&&);
     explicit Color(AbsoluteColor<ColorRGBFunction<ExtendedSRGBA<float>>>&&);
     explicit Color(AbsoluteColor<ColorRGBFunction<ExtendedLinearSRGBA<float>>>&&);
     explicit Color(AbsoluteColor<ColorXYZFunction<XYZA<float, WhitePoint::D50>>>&&);
@@ -141,6 +149,9 @@ public:
     explicit Color(RelativeColor<ColorRGBFunction<ExtendedLinearDisplayP3<float>>>&&);
     explicit Color(RelativeColor<ColorRGBFunction<ExtendedProPhotoRGB<float>>>&&);
     explicit Color(RelativeColor<ColorRGBFunction<ExtendedRec2020<float>>>&&);
+    explicit Color(RelativeColor<ColorRGBFunction<ExtendedRec2100Linear<float>>>&&);
+    explicit Color(RelativeColor<ColorRGBFunction<ExtendedRec2100HLG<float>>>&&);
+    explicit Color(RelativeColor<ColorRGBFunction<ExtendedRec2100PQ<float>>>&&);
     explicit Color(RelativeColor<ColorRGBFunction<ExtendedSRGBA<float>>>&&);
     explicit Color(RelativeColor<ColorRGBFunction<ExtendedLinearSRGBA<float>>>&&);
     explicit Color(RelativeColor<ColorXYZFunction<XYZA<float, WhitePoint::D50>>>&&);
@@ -155,11 +166,11 @@ public:
 
     bool operator==(const Color&) const;
 
-    bool NODELETE isResolved() const;
+    NODELETE bool isResolved() const;
     std::optional<ResolvedColor> resolved() const;
-    bool NODELETE isKeyword() const;
+    NODELETE bool isKeyword() const;
     std::optional<KeywordColor> keyword() const;
-    bool NODELETE isHex() const;
+    NODELETE bool isHex() const;
     std::optional<HexColor> hex() const;
 
     // Return an absolute color if possible, otherwise an invalid color.
@@ -168,7 +179,7 @@ public:
 
     // This helper allows us to treat all the alternatives in ColorKind
     // as const references, pretending the UniqueRefs don't exist.
-    template<typename... F> decltype(auto) switchOn(F&&...) const;
+    template<typename... F> decltype(auto) switchOn(NOESCAPE F&&...) const;
 
 private:
     friend struct MarkableTraits<Color>;
@@ -182,6 +193,7 @@ private:
 
 WebCore::Color createColor(const Color&, PlatformColorResolutionState&);
 bool containsCurrentColor(const Color&);
+// NOTE: color scheme dependant color also includes AccentColor.
 bool containsColorSchemeDependentColor(const Color&);
 
 template<> struct Serialize<Color> { void operator()(StringBuilder&, const SerializationContext&, const Color&); };
@@ -189,8 +201,7 @@ template<> struct ComputedStyleDependenciesCollector<Color> { void operator()(Co
 template<> struct CSSValueChildrenVisitor<Color> { IterationStatus operator()(NOESCAPE const Function<IterationStatus(CSSValue&)>&, const Color&); };
 template<> struct DeprecatedCSSOMValueCreation<Color> { Ref<DeprecatedCSSOMValue> operator()(CSSValuePool&, CSSStyleDeclaration&, const Color&); };
 
-} // namespace CSS
-} // namespace WebCore
+} // namespace WebCore::CSS
 
 namespace WTF {
 

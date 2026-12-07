@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2006-2024 Apple Inc. All rights reserved.
+ * Copyright (C) 2006-2026 Apple Inc. All rights reserved.
  * Copyright (C) 2014 Google Inc. All rights reserved.
  * Copyright (C) 2012 Nokia Corporation and/or its subsidiary(-ies)
  *
@@ -43,6 +43,8 @@
 #include "HTMLTextAreaElement.h"
 #include "HTMLVideoElement.h"
 #include "ImageOverlay.h"
+#include "ImageTypes.h"
+#include "InlineIteratorLineBox.h"
 #include "LocalFrame.h"
 #include "LocalFrameInlines.h"
 #include "OriginAccessPatterns.h"
@@ -50,8 +52,8 @@
 #include "Range.h"
 #include "RenderBlockFlow.h"
 #include "RenderImage.h"
-#include "RenderInline.h"
 #include "RenderObjectStyle.h"
+#include "RenderedDocumentMarker.h"
 #include "SVGAElement.h"
 #include "SVGElementTypeHelpers.h"
 #include "SVGImageElement.h"
@@ -74,12 +76,6 @@ namespace WebCore {
 using namespace HTMLNames;
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(HitTestResult);
-
-static inline void appendToNodeSet(const HitTestResult::NodeSet& source, HitTestResult::NodeSet& destination)
-{
-    for (auto& node : source)
-        destination.add(node.copyRef());
-}
 
 HitTestResult::HitTestResult() = default;
 
@@ -125,11 +121,12 @@ HitTestResult::HitTestResult(const HitTestResult& other)
     , m_pseudoElementIdentifier(other.pseudoElementIdentifier())
 {
     // Only copy the NodeSet in case of list hit test.
-    if (other.m_listBasedTestResult) {
-        m_listBasedTestResult = makeUnique<NodeSet>();
-        appendToNodeSet(*other.m_listBasedTestResult, *m_listBasedTestResult);
-    }
+    // Use std::as_const so the NodeSet copy constructor is chosen over OrderedHashSet's container constructor.
+    if (other.m_listBasedTestResult)
+        m_listBasedTestResult = makeUnique<NodeSet>(std::as_const(*other.m_listBasedTestResult));
 }
+
+HitTestResult::HitTestResult(HitTestResult&&) = default;
 
 HitTestResult::~HitTestResult() = default;
 
@@ -146,15 +143,17 @@ HitTestResult& HitTestResult::operator=(const HitTestResult& other)
     m_pseudoElementIdentifier = other.pseudoElementIdentifier();
 
     // Only copy the NodeSet in case of list hit test.
-    if (other.m_listBasedTestResult) {
-        m_listBasedTestResult = makeUnique<NodeSet>();
-        appendToNodeSet(*other.m_listBasedTestResult, *m_listBasedTestResult);
-    }
+    if (other.m_listBasedTestResult)
+        m_listBasedTestResult = makeUnique<NodeSet>(std::as_const(*other.m_listBasedTestResult));
+    else
+        m_listBasedTestResult = nullptr;
 
     return *this;
 }
 
-static Node* NODELETE moveOutOfUserAgentShadowTree(Node& node)
+HitTestResult& HitTestResult::operator=(HitTestResult&&) = default;
+
+NODELETE static Node* moveOutOfUserAgentShadowTree(Node& node)
 {
     if (node.isInShadowTree()) {
         if (ShadowRoot* root = node.containingShadowRoot()) {
@@ -253,7 +252,7 @@ bool HitTestResult::isSelected() const
     if (!frame)
         return false;
 
-    return frame->selection().contains(m_hitTestLocation.point());
+    return protect(frame->selection())->contains(m_hitTestLocation.point());
 }
 
 bool HitTestResult::allowsFollowingLink() const
@@ -376,13 +375,11 @@ String HitTestResult::innerTextIfTruncated(TextDirection& dir) const
         if (!element)
             continue;
 
-        if (auto* block = dynamicDowncast<RenderBlockFlow>(element->renderer())) {
+        if (CheckedPtr block = dynamicDowncast<RenderBlockFlow>(element->renderer())) {
             if (block->style().textOverflow().isEllipsis()) {
-                for (auto lineBox = InlineIterator::firstLineBoxFor(*block); lineBox; lineBox.traverseNext()) {
-                    if (lineBox->hasEllipsis()) {
-                        dir = block->writingMode().computedTextDirection();
-                        return element->innerText();
-                    }
+                if (std::ranges::any_of(InlineIterator::lineBoxesFor(*block), &InlineIterator::LineBox::hasEllipsis)) {
+                    dir = block->writingMode().computedTextDirection();
+                    return element->innerText();
                 }
             }
             break;
@@ -416,32 +413,41 @@ String HitTestResult::altDisplayString() const
 
 RefPtr<Node> HitTestResult::nodeForImageData() const
 {
-    if (!m_innerNonSharedNode)
+    RefPtr innerNonSharedNode = m_innerNonSharedNode;
+    if (!innerNonSharedNode)
         return nullptr;
 
-    if (ImageOverlay::isInsideOverlay(*m_innerNonSharedNode))
-        return m_innerNonSharedNode->shadowHost();
-    
+    if (ImageOverlay::isInsideOverlay(*innerNonSharedNode))
+        return innerNonSharedNode->shadowHost();
+
 #if ENABLE(SERVICE_CONTROLS)
-    if (ImageControlsMac::isInsideImageControls(*m_innerNonSharedNode))
-        return m_innerNonSharedNode->shadowHost();
+    if (ImageControlsMac::isInsideImageControls(*innerNonSharedNode))
+        return innerNonSharedNode->shadowHost();
 #endif
 
-    return m_innerNonSharedNode;
+    return innerNonSharedNode;
 }
 
-Image* HitTestResult::image() const
+RenderImage* HitTestResult::renderImage() const
 {
     auto imageNode = nodeForImageData();
     if (!imageNode)
         return nullptr;
 
-    if (auto* image = dynamicDowncast<RenderImage>(imageNode->renderer())) {
-        if (image->cachedImage() && !image->cachedImage()->errorOccurred())
-            return protect(image->cachedImage())->imageForRenderer(image);
-    }
+    return dynamicDowncast<RenderImage>(imageNode->renderer());
+}
 
-    return nullptr;
+Image* HitTestResult::image() const
+{
+    CheckedPtr renderImage = this->renderImage();
+    if (!renderImage)
+        return nullptr;
+
+    RefPtr cachedImage = renderImage->cachedImage();
+    if (!cachedImage || cachedImage->errorOccurred())
+        return nullptr;
+
+    return cachedImage->image();
 }
 
 IntRect HitTestResult::imageRect() const
@@ -453,7 +459,7 @@ IntRect HitTestResult::imageRect() const
     if (!imageNode)
         return { };
 
-    return imageNode->renderBox()->absoluteContentQuad().enclosingBoundingBox();
+    return protect(imageNode->renderBox())->absoluteContentQuad().enclosingBoundingBox();
 }
 
 bool HitTestResult::hasEntireImage() const
@@ -478,7 +484,7 @@ URL HitTestResult::absoluteImageURL() const
     if (!imageNode)
         return { };
 
-    auto renderer = imageNode->renderer();
+    CheckedPtr renderer = imageNode->renderer();
     if (!renderer || !renderer->isImage())
         return { };
 
@@ -502,7 +508,7 @@ URL HitTestResult::absolutePDFURL() const
     if (!element)
         return URL();
 
-    auto url = protect(m_innerNonSharedNode)->document().encodingParseURL(element->url());
+    auto url = protect(m_innerNonSharedNode->document())->encodingParseURL(element->url());
     if (!url.isValid())
         return URL();
 
@@ -606,7 +612,7 @@ void HitTestResult::toggleMediaFullscreenState() const
 #if ENABLE(VIDEO)
     if (RefPtr mediaElement = this->mediaElement()) {
         if (mediaElement->isVideo() && mediaElement->supportsFullscreen(HTMLMediaElementEnums::VideoFullscreenModeStandard)) {
-            UserGestureIndicator indicator(IsProcessingUserGesture::Yes, &mediaElement->document());
+            UserGestureIndicator indicator(IsProcessingUserGesture::Yes, protect(mediaElement->document()).ptr());
             mediaElement->toggleStandardFullscreenState();
         }
     }
@@ -619,7 +625,7 @@ void HitTestResult::enterFullscreenForVideo() const
     RefPtr mediaElement(this->mediaElement());
     if (RefPtr videoElement = dynamicDowncast<HTMLVideoElement>(mediaElement)) {
         if (!videoElement->isFullscreen() && mediaElement->supportsFullscreen(HTMLMediaElementEnums::VideoFullscreenModeStandard)) {
-            UserGestureIndicator indicator(IsProcessingUserGesture::Yes, &mediaElement->document());
+            UserGestureIndicator indicator(IsProcessingUserGesture::Yes, protect(mediaElement->document()).ptr());
             videoElement->webkitEnterFullscreen();
         }
     }
@@ -643,7 +649,7 @@ void HitTestResult::toggleVideoViewer() const
     if (!videoElement || !mediaElement->supportsFullscreen(HTMLMediaElementEnums::VideoFullscreenModeInWindow))
         return;
 
-    UserGestureIndicator indicator(IsProcessingUserGesture::Yes, &mediaElement->document());
+    UserGestureIndicator indicator(IsProcessingUserGesture::Yes, protect(mediaElement->document()).ptr());
     auto newMode = videoElement->webkitPresentationMode() == HTMLVideoElement::VideoPresentationMode::InWindow ? HTMLVideoElement::VideoPresentationMode::Inline : HTMLVideoElement::VideoPresentationMode::InWindow;
 
     videoElement->webkitSetPresentationMode(newMode);
@@ -874,8 +880,9 @@ void HitTestResult::append(const HitTestResult& other, const HitTestRequest& req
         m_isOverWidget = other.isOverWidget();
     }
 
+    ASSERT(&other != this);
     if (other.m_listBasedTestResult)
-        appendToNodeSet(*other.m_listBasedTestResult, mutableListBasedTestResult());
+        mutableListBasedTestResult().addAll(*other.m_listBasedTestResult);
 }
 
 const HitTestResult::NodeSet& HitTestResult::listBasedTestResult() const
@@ -966,7 +973,7 @@ void HitTestResult::togglePictureInPictureForVideo() const
     if (!mediaElement || !videoElement || !mediaElement->supportsFullscreen(HTMLMediaElementEnums::VideoFullscreenModePictureInPicture))
         return;
 
-    UserGestureIndicator indicator(IsProcessingUserGesture::Yes, &mediaElement->document());
+    UserGestureIndicator indicator(IsProcessingUserGesture::Yes, protect(mediaElement->document()).ptr());
     if (videoElement->webkitPresentationMode() == HTMLVideoElement::VideoPresentationMode::PictureInPicture)
         videoElement->webkitSetPresentationMode(HTMLVideoElement::VideoPresentationMode::Inline);
     else
@@ -991,19 +998,19 @@ bool HitTestResult::isAnimating() const
 
 void HitTestResult::playAnimation() const
 {
-    setAllowsAnimation(true);
+    setAnimationOverride(ImageAnimationOverride::Play);
 }
 
 void HitTestResult::pauseAnimation() const
 {
-    setAllowsAnimation(false);
+    setAnimationOverride(ImageAnimationOverride::Pause);
 }
 
-void HitTestResult::setAllowsAnimation(bool allowAnimation) const
+void HitTestResult::setAnimationOverride(ImageAnimationOverride animationOverride) const
 {
     if (RefPtr imageElement = this->imageElement()) {
-        imageElement->setAllowsAnimation(allowAnimation);
-        if (auto* renderer = m_innerNonSharedNode->renderer())
+        imageElement->setAnimationOverride(animationOverride);
+        if (CheckedPtr renderer = m_innerNonSharedNode->renderer())
             renderer->repaint();
     }
 }

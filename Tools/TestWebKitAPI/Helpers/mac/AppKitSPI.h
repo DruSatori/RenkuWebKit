@@ -57,6 +57,7 @@ DECLARE_SYSTEM_HEADER
 
 #else
 
+@class CAContext;
 @class NSTextPlaceholder;
 
 @protocol NSTextInputClient_Async
@@ -67,6 +68,8 @@ DECLARE_SYSTEM_HEADER
 - (void)firstRectForCharacterRange:(NSRange)range completionHandler:(void(^)(NSRect firstRect, NSRange actualRange))completionHandler;
 
 @optional
+
+- (void)characterIndexForPoint:(NSPoint)point completionHandler:(void(^)(NSUInteger))completionHandler;
 
 - (void)insertTextPlaceholderWithSize:(CGSize)size completionHandler:(void (^)(NSTextPlaceholder *))completionHandler;
 
@@ -110,6 +113,10 @@ NSString * const NSInspectorBarTextAlignmentItemIdentifier = @"NSInspectorBarTex
 - (void)setInspectorBar:(NSInspectorBar *)bar;
 @end
 
+@interface NSWindow ()
+@property (readonly, nullable) CAContext *_windowLayerContext;
+@end
+
 @protocol NSScrollViewSeparatorTrackingAdapter
 @property (readonly) NSRect scrollViewFrame;
 @property (readonly) BOOL hasScrolledContentsUnderTitlebar;
@@ -120,8 +127,12 @@ NSString * const NSInspectorBarTextAlignmentItemIdentifier = @"NSInspectorBarTex
 @end
 
 @interface NSScrollPocket : NSView
+@property (readonly, strong) NSView *captureView;
 @property (copy, nullable) NSColor *captureColor;
 @property BOOL prefersSolidColorHardPocket;
+#if HAVE(LIQUID_GLASS_ADJUSTMENTS)
+@property BOOL allowsSeparator;
+#endif
 @end
 
 @interface NSImage (SPI)

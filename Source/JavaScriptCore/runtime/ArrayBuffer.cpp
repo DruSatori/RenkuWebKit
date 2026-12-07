@@ -80,7 +80,7 @@ Ref<SharedTask<void(void*)>> ArrayBuffer::primitiveGigacageDestructor()
 }
 
 template<typename Func>
-static bool tryAllocate(VM* vm, const Func& allocate)
+static bool tryAllocate(VM* vm, NOESCAPE const Func& allocate)
 {
     unsigned numTries = 2;
     bool success = false;
@@ -139,6 +139,13 @@ static RefPtr<BufferMemoryHandle> tryAllocateResizableMemory(VM* vm, size_t size
         return nullptr;
     }
 
+#if OS(WINDOWS)
+    if (!BufferMemoryManager::tryMakeReadableAndWritable(slowMemory, initialBytes)) {
+        BufferMemoryManager::singleton().freeGrowableBoundsCheckingMemory(slowMemory, maximumBytes);
+        BufferMemoryManager::singleton().freePhysicalBytes(initialBytes);
+        return nullptr;
+    }
+#endif
     constexpr bool readable = false;
     constexpr bool writable = false;
     OSAllocator::protect(slowMemory + initialBytes, maximumBytes - initialBytes, readable, writable);
@@ -247,7 +254,7 @@ void ArrayBufferContents::copyTo(ArrayBufferContents& other)
     ASSERT(other.m_maxByteLength <= MAX_ARRAY_BUFFER_SIZE);
 }
 
-void ArrayBufferContents::shareWith(ArrayBufferContents& other)
+void ArrayBufferContents::shareWith(ArrayBufferContents& other) const
 {
     ASSERT(!other.m_data);
     ASSERT(m_shared);
@@ -449,12 +456,12 @@ void ArrayBuffer::makeWasmMemory()
     ASSERT(!isDetachable());
 }
 
-void ArrayBuffer::refreshAfterWasmMemoryGrow(Wasm::Memory* memory)
+void ArrayBuffer::refreshAfterWasmMemoryGrow()
 {
     ASSERT(isWasmMemory());
 
     void* oldData = m_contents.data();
-    m_contents.refreshAfterWasmMemoryGrow(memory);
+    m_contents.refreshAfterWasmMemoryGrow();
     void* newData = m_contents.data();
     if (newData == oldData)
         return;
@@ -534,7 +541,7 @@ void ArrayBuffer::notifyDetaching(VM& vm)
 
 // Wasm JS API redefines the abstract operation HostGrowSharedArrayBuffer as follows:
 // https://webassembly.github.io/threads/js-api/index.html#abstract-operation-hostgrowsharedarraybuffer
-Expected<int64_t, GrowFailReason> ArrayBuffer::grow(VM& vm, size_t newByteLength)
+std::expected<int64_t, GrowFailReason> ArrayBuffer::grow(VM& vm, size_t newByteLength)
 {
     auto shared = m_contents.m_shared;
     if (!shared) [[unlikely]]
@@ -546,7 +553,7 @@ Expected<int64_t, GrowFailReason> ArrayBuffer::grow(VM& vm, size_t newByteLength
     return result;
 }
 
-Expected<int64_t, GrowFailReason> ArrayBuffer::resize(VM& vm, size_t newByteLength)
+std::expected<int64_t, GrowFailReason> ArrayBuffer::resize(VM& vm, size_t newByteLength)
 {
     RELEASE_ASSERT(!isWasmMemory());
 
@@ -599,9 +606,10 @@ Expected<int64_t, GrowFailReason> ArrayBuffer::resize(VM& vm, size_t newByteLeng
             uint8_t* startAddress = static_cast<uint8_t*>(memory) + memoryHandle->size();
 
             dataLogLnIf(ArrayBufferInternal::verbose, "Marking memory's ", RawPointer(memory), " as read+write in range [", RawPointer(startAddress), ", ", RawPointer(startAddress + bytesToAdd), ")");
-            constexpr bool readable = true;
-            constexpr bool writable = true;
-            OSAllocator::protect(startAddress, bytesToAdd, readable, writable);
+            if (!BufferMemoryManager::tryMakeReadableAndWritable(startAddress, bytesToAdd)) {
+                BufferMemoryManager::singleton().freePhysicalBytes(bytesToAdd);
+                return makeUnexpected(GrowFailReason::OutOfMemory);
+            }
         } else {
             size_t bytesToSubtract = memoryHandle->size() - desiredSize;
             ASSERT(bytesToSubtract);
@@ -650,7 +658,7 @@ RefPtr<ArrayBuffer> ArrayBuffer::tryCreateShared(VM& vm, size_t numElements, uns
 
 ArrayBuffer::~ArrayBuffer() { }
 
-Expected<int64_t, GrowFailReason> SharedArrayBufferContents::grow(VM& vm, size_t newByteLength, bool requirePageMultiple)
+std::expected<int64_t, GrowFailReason> SharedArrayBufferContents::grow(VM& vm, size_t newByteLength, bool requirePageMultiple)
 {
     if (!m_hasMaxByteLength)
         return makeUnexpected(GrowFailReason::GrowSharedUnavailable);
@@ -661,7 +669,7 @@ Expected<int64_t, GrowFailReason> SharedArrayBufferContents::grow(VM& vm, size_t
     constexpr unsigned maximumAttempts = 2;
     for (unsigned attempt = 1; ; ++attempt) {
         auto collection = BufferMemoryResult::Kind::Success;
-        Expected<int64_t, GrowFailReason> result;
+        std::expected<int64_t, GrowFailReason> result;
         {
             Locker locker { m_memoryHandle->lock() };
             result = tryGrow(locker, newByteLength, requirePageMultiple, collection);
@@ -681,7 +689,7 @@ Expected<int64_t, GrowFailReason> SharedArrayBufferContents::grow(VM& vm, size_t
     }
 }
 
-Expected<int64_t, GrowFailReason> SharedArrayBufferContents::tryGrow(const AbstractLocker& locker, size_t newByteLength, bool requirePageMultiple, BufferMemoryResult::Kind& collection)
+std::expected<int64_t, GrowFailReason> SharedArrayBufferContents::tryGrow(const AbstractLocker& locker, size_t newByteLength, bool requirePageMultiple, BufferMemoryResult::Kind& collection)
 {
     // Keep in mind that newByteLength may not be page-size-aligned. If the buffer is a Wasm memory, that is an error.
     size_t sizeInBytes = m_sizeInBytes.load(std::memory_order_seq_cst);
@@ -732,9 +740,10 @@ Expected<int64_t, GrowFailReason> SharedArrayBufferContents::tryGrow(const Abstr
         uint8_t* startAddress = static_cast<uint8_t*>(memory) + memoryHandle->size();
 
         dataLogLnIf(ArrayBufferInternal::verbose, "Marking memory's ", RawPointer(memory), " as read+write in range [", RawPointer(startAddress), ", ", RawPointer(startAddress + extraBytes), ")");
-        constexpr bool readable = true;
-        constexpr bool writable = true;
-        OSAllocator::protect(startAddress, extraBytes, readable, writable);
+        if (!BufferMemoryManager::tryMakeReadableAndWritable(startAddress, extraBytes)) {
+            BufferMemoryManager::singleton().freePhysicalBytes(extraBytes);
+            return makeUnexpected(GrowFailReason::OutOfMemory);
+        }
         memoryHandle->updateSize(desiredSize);
     }
 
@@ -775,17 +784,13 @@ std::optional<ArrayBufferContents> ArrayBufferContents::fromSpan(std::span<const
     return ArrayBufferContents { buffer, data.size_bytes(), std::nullopt, ArrayBuffer::primitiveGigacageDestructor() };
 }
 
-void ArrayBufferContents::refreshAfterWasmMemoryGrow(Wasm::Memory* memory)
+void ArrayBufferContents::refreshAfterWasmMemoryGrow()
 {
-#if ENABLE(WEBASSEMBLY)
     ASSERT(isResizableNonShared());
-    // If the memory is BoundChecking, the memory's handle is replaced with a different one when it grows.
-    m_memoryHandle = memory->handle();
-    m_data = memory->basePointer();
-    m_sizeInBytes = m_memoryHandle->size();
-#else
-    UNUSED_PARAM(memory);
-#endif
+    // A BoundsChecking memory handle's allocated memory block is replaced on grow.
+    RefPtr memoryHandle = m_memoryHandle;
+    m_data = memoryHandle->memory();
+    m_sizeInBytes = memoryHandle->size();
 }
 
 

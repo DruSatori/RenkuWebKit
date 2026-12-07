@@ -1,8 +1,8 @@
 {
   "doc/ExtensionSupport.md":
-    "72665e0563ce811abb1f2cbff4308474",
+    "1088913994cecb05694ab4301ff90a69",
   "scripts/egl_angle_ext.xml":
-    "b9a7eb420072ec27819ebf2d41c07748",
+    "f68aeff0938fca4ad03b7b72e4cba833",
   "scripts/extension_data/intel_630_linux.json":
     "3b86832de6a7095f4617e273cba6d45e",
   "scripts/extension_data/intel_630_win10.json":
@@ -20,15 +20,15 @@
   "scripts/extension_data/swiftshader_win10_gles1.json":
     "bea8e2106d62e1ea0e8938f150865a37",
   "scripts/gl_angle_ext.xml":
-    "d32731daaf2540f863533d09838b8065",
+    "fc346145012b6744a27199a3210f6f88",
   "scripts/registry_xml.py":
-    "29ecf37c754d1eb1e7fd0c42f53d3f22",
+    "2e4fed3d3ad4169fdca408a51be7b154",
   "src/libANGLE/gen_extensions.py":
     "b633607f7ec8333cd64234e5e10af145",
   "src/libANGLE/gles_extensions_autogen.cpp":
-    "d29f4e984f801b8cf8a4263ab83e4c03",
+    "623df3941e7e91b4d7b6d61509ed1654",
   "src/libANGLE/gles_extensions_autogen.h":
-    "6d2f1fd675faca5412176a9c402f3b7f",
+    "7ee8c054b0c67ed677b7c5fad327b91b",
   "third_party/EGL-Registry/src/api/egl.xml":
     "2056d54ea07156f1988ca1366bdee21a",
   "third_party/OpenCL-Docs/src/xml/cl.xml":

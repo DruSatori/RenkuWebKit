@@ -37,7 +37,7 @@ Ref<AtomStringImpl> Identifier::add8(VM& vm, std::span<const char16_t> s)
     }
     if (s.empty())
         return *static_cast<AtomStringImpl*>(StringImpl::empty());
-    return *AtomStringImpl::add(s);
+    return AtomStringImpl::add(s).releaseNonNull();
 }
 
 Identifier Identifier::from(VM& vm, unsigned value)
@@ -67,22 +67,5 @@ void Identifier::dump(PrintStream& out) const
     } else
         out.print("<null identifier>");
 }
-
-#ifndef NDEBUG
-
-void Identifier::checkCurrentAtomStringTable(VM& vm)
-{
-    // Check the identifier table accessible through the threadspecific matches the
-    // vm's identifier table.
-    ASSERT_UNUSED(vm, vm.atomStringTable() == Thread::currentSingleton().atomStringTable());
-}
-
-#else
-
-// These only exists so that our exports are the same for debug and release builds.
-// This would be an RELEASE_ASSERT_NOT_REACHED(), but we're in NDEBUG only code here!
-NO_RETURN_DUE_TO_CRASH void Identifier::checkCurrentAtomStringTable(VM&) { CRASH(); }
-
-#endif
 
 } // namespace JSC

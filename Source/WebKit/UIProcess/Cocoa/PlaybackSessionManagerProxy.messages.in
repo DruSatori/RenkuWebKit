@@ -36,7 +36,7 @@ messages -> PlaybackSessionManagerProxy {
     LegibleMediaSelectionOptionsChanged(WebCore::MediaPlayerClientIdentifier identifier, Vector<WebCore::MediaSelectionOption> options, uint64_t selectedIndex)
     AudioMediaSelectionIndexChanged(WebCore::MediaPlayerClientIdentifier identifier, uint64_t selectedIndex)
     LegibleMediaSelectionIndexChanged(WebCore::MediaPlayerClientIdentifier identifier, uint64_t selectedIndex)
-    ExternalPlaybackPropertiesChanged(WebCore::MediaPlayerClientIdentifier identifier, bool enabled, enum:uint8_t WebCore::PlaybackSessionModelExternalPlaybackTargetType targetType, String localizedDeviceName)
+    ExternalPlaybackPropertiesChanged(WebCore::MediaPlayerClientIdentifier identifier, bool enabled, enum:uint8_t WebCore::PlaybackSessionModelExternalPlaybackTargetType targetType, String localizedDeviceName, String localizedRouteName)
     WirelessVideoPlaybackDisabledChanged(WebCore::MediaPlayerClientIdentifier identifier, bool disabled)
     DurationChanged(WebCore::MediaPlayerClientIdentifier identifier, double duration)
     PlaybackStartedTimeChanged(WebCore::MediaPlayerClientIdentifier identifier, double playbackStartedTime)
@@ -47,6 +47,9 @@ messages -> PlaybackSessionManagerProxy {
     IsInWindowFullscreenActiveChanged(WebCore::MediaPlayerClientIdentifier identifier, bool isInWindow)
 #if HAVE(PIP_SKIP_PREROLL)
     CanSkipAdChanged(WebCore::MediaPlayerClientIdentifier identifier, bool value)
+#endif
+#if ENABLE(MEDIA_SESSION_CALL_TO_ACTION)
+    CallToActionChanged(WebCore::MediaPlayerClientIdentifier identifier, enum:uint8_t std::optional<WebCore::CallToActionLabel> label)
 #endif
 #if ENABLE(LINEAR_MEDIA_PLAYER)
     SupportsLinearMediaPlayerChanged(WebCore::MediaPlayerClientIdentifier identifier, bool supportsLinearMediaPlayer)

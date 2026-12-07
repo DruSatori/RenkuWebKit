@@ -33,7 +33,6 @@
 #include "WorkerThreadableWebSocketChannel.h"
 
 #include "Blob.h"
-#include "DedicatedWorkerGlobalScope.h"
 #include "Document.h"
 #include "DocumentInlines.h"
 #include "FrameDestructionObserverInlines.h"
@@ -49,6 +48,7 @@
 #include "WorkerThread.h"
 #include <JavaScriptCore/ArrayBuffer.h>
 #include <JavaScriptCore/VMManager.h>
+#include <wtf/Borrow.h>
 #include <wtf/MainThread.h>
 #include <wtf/StdLibExtras.h>
 #include <wtf/TZoneMallocInlines.h>
@@ -94,7 +94,7 @@ String WorkerThreadableWebSocketChannel::extensions()
     return m_workerClientWrapper->extensions();
 }
 
-void WorkerThreadableWebSocketChannel::send(CString&& message)
+void WorkerThreadableWebSocketChannel::send(UTF8CString&& message)
 {
     if (RefPtr bridge = m_bridge)
         bridge->send(WTF::move(message));
@@ -145,30 +145,30 @@ void WorkerThreadableWebSocketChannel::resume()
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(WorkerThreadableWebSocketChannel::Peer);
 
-WorkerThreadableWebSocketChannel::Peer::Peer(Ref<ThreadableWebSocketChannelClientWrapper>&& clientWrapper, ScriptExecutionContext& context, ScriptExecutionContextIdentifier workerContextIdentifier, const String& taskMode, SocketProvider& provider, IsInitiatedByDedicatedWorker isInitiatedByDedicatedWorker)
+WorkerThreadableWebSocketChannel::Peer::Peer(Ref<ThreadableWebSocketChannelClientWrapper>&& clientWrapper, ScriptExecutionContext& context, ScriptExecutionContextIdentifier workerContextIdentifier, const String& taskMode, SocketProvider& provider, IsInitiatedByWorker isInitiatedByWorker)
     : m_workerClientWrapper(clientWrapper.ptr())
-    , m_mainWebSocketChannel(ThreadableWebSocketChannel::create(downcast<Document>(context), *this, provider, isInitiatedByDedicatedWorker))
+    , m_mainWebSocketChannel(ThreadableWebSocketChannel::create(downcast<Document>(context), *this, provider, isInitiatedByWorker))
     , m_taskMode(taskMode)
     , m_workerContextIdentifier(workerContextIdentifier)
 {
-    ASSERT(isMainThread());
+    RELEASE_ASSERT(isMainThread());
 }
 
-Ref<WorkerThreadableWebSocketChannel::Peer> WorkerThreadableWebSocketChannel::Peer::create(Ref<ThreadableWebSocketChannelClientWrapper>&& clientWrapper, ScriptExecutionContext& context, ScriptExecutionContextIdentifier workerContextIdentifier, const String& taskMode, SocketProvider& provider, IsInitiatedByDedicatedWorker isInitiatedByDedicatedWorker)
+Ref<WorkerThreadableWebSocketChannel::Peer> WorkerThreadableWebSocketChannel::Peer::create(Ref<ThreadableWebSocketChannelClientWrapper>&& clientWrapper, ScriptExecutionContext& context, ScriptExecutionContextIdentifier workerContextIdentifier, const String& taskMode, SocketProvider& provider, IsInitiatedByWorker isInitiatedByWorker)
 {
-    return adoptRef(*new Peer(WTF::move(clientWrapper), context, workerContextIdentifier, taskMode, provider, isInitiatedByDedicatedWorker));
+    return adoptRef(*new Peer(WTF::move(clientWrapper), context, workerContextIdentifier, taskMode, provider, isInitiatedByWorker));
 }
 
 WorkerThreadableWebSocketChannel::Peer::~Peer()
 {
-    ASSERT(isMainThread());
+    RELEASE_ASSERT(isMainThread());
     if (RefPtr channel = m_mainWebSocketChannel)
         channel->disconnect();
 }
 
 WorkerThreadableWebSocketChannel::ConnectStatus WorkerThreadableWebSocketChannel::Peer::connect(const URL& url, const String& protocol)
 {
-    ASSERT(isMainThread());
+    RELEASE_ASSERT(isMainThread());
     RefPtr channel = m_mainWebSocketChannel;
     if (!channel)
         return WorkerThreadableWebSocketChannel::ConnectStatus::KO;
@@ -176,44 +176,44 @@ WorkerThreadableWebSocketChannel::ConnectStatus WorkerThreadableWebSocketChannel
     return channel->connect(url, protocol);
 }
 
-void WorkerThreadableWebSocketChannel::Peer::send(CString&& message)
+void WorkerThreadableWebSocketChannel::Peer::send(UTF8CString&& message)
 {
-    ASSERT(isMainThread());
+    RELEASE_ASSERT(isMainThread());
     if (RefPtr channel = m_mainWebSocketChannel)
         channel->send(WTF::move(message));
 }
 
 void WorkerThreadableWebSocketChannel::Peer::send(const ArrayBuffer& binaryData)
 {
-    ASSERT(isMainThread());
+    RELEASE_ASSERT(isMainThread());
     if (RefPtr channel = m_mainWebSocketChannel)
         channel->send(binaryData, 0, binaryData.byteLength());
 }
 
 void WorkerThreadableWebSocketChannel::Peer::send(Blob& binaryData)
 {
-    ASSERT(isMainThread());
+    RELEASE_ASSERT(isMainThread());
     if (RefPtr channel = m_mainWebSocketChannel)
         channel->send(binaryData);
 }
 
 void WorkerThreadableWebSocketChannel::Peer::close(int code, const String& reason)
 {
-    ASSERT(isMainThread());
+    RELEASE_ASSERT(isMainThread());
     if (RefPtr channel = m_mainWebSocketChannel)
         channel->close(code, reason);
 }
 
 void WorkerThreadableWebSocketChannel::Peer::fail(String&& reason)
 {
-    ASSERT(isMainThread());
+    RELEASE_ASSERT(isMainThread());
     if (RefPtr channel = m_mainWebSocketChannel)
         channel->fail(WTF::move(reason));
 }
 
 void WorkerThreadableWebSocketChannel::Peer::disconnect()
 {
-    ASSERT(isMainThread());
+    RELEASE_ASSERT(isMainThread());
     if (!m_mainWebSocketChannel)
         return;
     std::exchange(m_mainWebSocketChannel, nullptr)->disconnect();
@@ -221,21 +221,21 @@ void WorkerThreadableWebSocketChannel::Peer::disconnect()
 
 void WorkerThreadableWebSocketChannel::Peer::suspend()
 {
-    ASSERT(isMainThread());
+    RELEASE_ASSERT(isMainThread());
     if (RefPtr channel = m_mainWebSocketChannel)
         channel->suspend();
 }
 
 void WorkerThreadableWebSocketChannel::Peer::resume()
 {
-    ASSERT(isMainThread());
+    RELEASE_ASSERT(isMainThread());
     if (RefPtr channel = m_mainWebSocketChannel)
         channel->resume();
 }
 
 void WorkerThreadableWebSocketChannel::Peer::didConnect()
 {
-    ASSERT(isMainThread());
+    RELEASE_ASSERT(isMainThread());
 
     RefPtr workerClientWrapper = m_workerClientWrapper.get();
     if (!workerClientWrapper)
@@ -310,7 +310,7 @@ void WorkerThreadableWebSocketChannel::Peer::didStartClosingHandshake()
 
 void WorkerThreadableWebSocketChannel::Peer::didClose(uint64_t unhandledBufferedAmount, ClosingHandshakeCompletionStatus closingHandshakeCompletion, unsigned short code, const String& reason)
 {
-    ASSERT(isMainThread());
+    RELEASE_ASSERT(isMainThread());
     m_mainWebSocketChannel = nullptr;
 
     RefPtr workerClientWrapper = m_workerClientWrapper.get();
@@ -365,7 +365,7 @@ WorkerThreadableWebSocketChannel::Bridge::~Bridge()
     disconnect();
 }
 
-auto WorkerThreadableWebSocketChannel::Bridge::mainThreadInitialize(ScriptExecutionContext& context, WorkerThread& workerThread, ScriptExecutionContextIdentifier workerContextIdentifier, Ref<ThreadableWebSocketChannelClientWrapper>&& clientWrapper, const String& taskMode, Ref<SocketProvider>&& provider, IsInitiatedByDedicatedWorker isInitiatedByDedicatedWorker) -> RefPtr<Peer>
+auto WorkerThreadableWebSocketChannel::Bridge::mainThreadInitialize(ScriptExecutionContext& context, WorkerThread& workerThread, ScriptExecutionContextIdentifier workerContextIdentifier, Ref<ThreadableWebSocketChannelClientWrapper>&& clientWrapper, const String& taskMode, Ref<SocketProvider>&& provider, IsInitiatedByWorker isInitiatedByWorker) -> RefPtr<Peer>
 {
     ASSERT(isMainThread());
     ASSERT(context.isDocument());
@@ -374,7 +374,7 @@ auto WorkerThreadableWebSocketChannel::Bridge::mainThreadInitialize(ScriptExecut
     if (workerRunLoop.terminated())
         return nullptr;
 
-    return Peer::create(clientWrapper.copyRef(), context, workerContextIdentifier, taskMode, WTF::move(provider), isInitiatedByDedicatedWorker);
+    return Peer::create(clientWrapper.copyRef(), context, workerContextIdentifier, taskMode, WTF::move(provider), isInitiatedByWorker);
 }
 
 void WorkerThreadableWebSocketChannel::Bridge::initialize(WorkerGlobalScope& scope)
@@ -385,9 +385,8 @@ void WorkerThreadableWebSocketChannel::Bridge::initialize(WorkerGlobalScope& sco
     RefPtr<Peer> peer;
 
     BinarySemaphore semaphore;
-    auto isInitiatedByDedicatedWorker = is<DedicatedWorkerGlobalScope>(scope) ? IsInitiatedByDedicatedWorker::Yes : IsInitiatedByDedicatedWorker::No;
-    m_loaderProxy->postTaskToLoader([&semaphore, &peer, workerThread = Ref { scope.thread() }, workerContextIdentifier = scope.identifier(), workerClientWrapper = m_workerClientWrapper, taskMode = m_taskMode.isolatedCopy(), provider = m_socketProvider, isInitiatedByDedicatedWorker](ScriptExecutionContext& context) mutable {
-        peer = mainThreadInitialize(context, workerThread.get(), workerContextIdentifier, WTF::move(workerClientWrapper), taskMode, WTF::move(provider), isInitiatedByDedicatedWorker);
+    m_loaderProxy->postTaskToLoader([&semaphore, &peer, workerThread = Ref { scope.thread() }, workerContextIdentifier = scope.identifier(), workerClientWrapper = m_workerClientWrapper, taskMode = m_taskMode.isolatedCopy(), provider = m_socketProvider](ScriptExecutionContext& context) mutable {
+        peer = mainThreadInitialize(context, workerThread.get(), workerContextIdentifier, WTF::move(workerClientWrapper), taskMode, WTF::move(provider), IsInitiatedByWorker::Yes);
         semaphore.signal();
     });
     {
@@ -408,7 +407,7 @@ void WorkerThreadableWebSocketChannel::Bridge::connect(const URL& url, const Str
         return;
 
     m_loaderProxy->postTaskToLoader([peer = peer.releaseNonNull(), url = url.isolatedCopy(), protocol = protocol.isolatedCopy()](ScriptExecutionContext& context) {
-        ASSERT(isMainThread());
+        RELEASE_ASSERT(isMainThread());
 
         auto& document = downcast<Document>(context);
         
@@ -422,7 +421,7 @@ void WorkerThreadableWebSocketChannel::Bridge::connect(const URL& url, const Str
     });
 }
 
-void WorkerThreadableWebSocketChannel::Bridge::send(CString&& message)
+void WorkerThreadableWebSocketChannel::Bridge::send(UTF8CString&& message)
 {
     RefPtr peer = m_peer.get();
     if (!peer)
@@ -455,7 +454,7 @@ void WorkerThreadableWebSocketChannel::Bridge::send(const ArrayBuffer& binaryDat
         ASSERT(isMainThread());
         ASSERT_UNUSED(context, context.isDocument());
 
-        auto arrayBuffer = ArrayBuffer::create(data.span());
+        auto arrayBuffer = ArrayBuffer::create(borrow(data)->span());
         peer->send(arrayBuffer);
     });
 }
@@ -467,7 +466,7 @@ void WorkerThreadableWebSocketChannel::Bridge::send(Blob& binaryData)
         return;
 
     m_loaderProxy->postTaskToLoader([peer = peer.releaseNonNull(), url = binaryData.url().isolatedCopy(), type = binaryData.type().isolatedCopy(), size = binaryData.size(), memoryCost = binaryData.memoryCost()](ScriptExecutionContext& context) {
-        ASSERT(isMainThread());
+        RELEASE_ASSERT(isMainThread());
         ASSERT_UNUSED(context, context.isDocument());
 
         peer->send(Blob::deserialize(&context, url, type, size, memoryCost, { }));

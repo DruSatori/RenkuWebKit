@@ -66,9 +66,19 @@ class ModelPlayerTransformState;
 class SharedBuffer;
 class TransformationMatrix;
 
-class DestinationColorSpace;
+class ColorSpace;
 class FloatSize;
 struct ModelPlayerGraphicsLayerConfiguration;
+
+#if ENABLE(MODEL_ELEMENT_ENVIRONMENT_MAP)
+enum class EnvironmentMapKind : uint8_t { None, Default, Custom };
+#endif
+
+#if ENABLE(MODEL_PROCESS)
+struct ModelSceneGraphAsTextOptions {
+    bool includeAssetEntities { false };
+};
+#endif
 
 class WEBCORE_EXPORT ModelPlayer : public ThreadSafeRefCountedAndCanMakeThreadSafeWeakPtr<ModelPlayer, WTF::DestructionThread::Main> {
     WTF_MAKE_TZONE_ALLOCATED_EXPORT(ModelPlayer, WEBCORE_EXPORT);
@@ -76,22 +86,22 @@ public:
     virtual ~ModelPlayer();
 
     virtual ModelPlayerIdentifier identifier() const = 0;
-    virtual bool NODELETE isPlaceholder() const;
-    virtual bool NODELETE isWebModelPlayerInstance() const;
+    NODELETE virtual bool isPlaceholder() const;
+    NODELETE virtual bool isWebModelPlayerInstance() const;
 
     // Loading.
     virtual void load(NodeIdentifier, Model&, LayoutSize, bool) = 0;
     virtual void unload(NodeIdentifier);
-    virtual void NODELETE reload(NodeIdentifier, Model&, LayoutSize, ModelPlayerAnimationState&, std::unique_ptr<ModelPlayerTransformState>&&);
+    NODELETE virtual void reload(NodeIdentifier, Model&, LayoutSize, ModelPlayerAnimationState&, std::unique_ptr<ModelPlayerTransformState>&&);
 
     // Graphics.
     virtual void configureGraphicsLayer(GraphicsLayer&, ModelPlayerGraphicsLayerConfiguration&&) = 0;
-    virtual void NODELETE adoptContentsDisplayDelegateFrom(ModelPlayer&);
+    NODELETE virtual void adoptContentsDisplayDelegateFrom(ModelPlayer&);
 
-    virtual RefPtr<ImageBuffer> snapshotCurrentFrame(const FloatSize& deviceSize, const DestinationColorSpace&);
+    virtual RefPtr<ImageBuffer> snapshotCurrentFrame(const FloatSize& deviceSize, const ColorSpace&);
 
     // State changes.
-    virtual void NODELETE visibilityStateDidChange();
+    NODELETE virtual void visibilityStateDidChange();
     virtual void sizeDidChange(LayoutSize) = 0;
 
     // State accessors.
@@ -113,9 +123,9 @@ public:
     virtual void enterFullscreen() = 0;
 
     // Interaction.
-    virtual bool NODELETE supportsMouseInteraction();
-    virtual bool NODELETE supportsDragging();
-    virtual void NODELETE setInteractionEnabled(bool);
+    NODELETE virtual bool supportsMouseInteraction();
+    NODELETE virtual bool supportsDragging();
+    NODELETE virtual void setInteractionEnabled(bool);
     virtual void handleMouseDown(const LayoutPoint&, MonotonicTime) = 0;
     virtual void handleMouseMove(const LayoutPoint&, MonotonicTime) = 0;
     virtual void handleMouseUp(const LayoutPoint&, MonotonicTime) = 0;
@@ -153,7 +163,10 @@ public:
 #endif
 
 #if ENABLE(MODEL_ELEMENT_ENVIRONMENT_MAP)
-    virtual void setEnvironmentMap(Ref<SharedBuffer>&& data);
+    virtual void setEnvironmentMap(Ref<SharedBuffer>&& data, const URL& sourceURL);
+    virtual void disableEnvironmentMap();
+    virtual void enableSystemEnvironmentMap();
+    virtual String environmentMapForTesting() const;
 #endif
 
 #if ENABLE(MODEL_ELEMENT_PORTAL)
@@ -161,8 +174,19 @@ public:
 #endif
 
 #if ENABLE(SPATIAL_PORTAL)
-    virtual void setPortalTransform(PortalTransformKind);
+    virtual void configurePortalSelectionLayers(GraphicsLayer* selectionLayer, GraphicsLayer* selectionMaskLayer);
+    virtual void setSelectedPortalPromotedChild(std::optional<NodeIdentifier>);
+    virtual void setPortalTransform(const UsedPortalTransform&);
     virtual void setPortalAction(PortalActionKind);
+    virtual void setAnchor(NodeIdentifier, std::optional<NodeIdentifier> anchorNode, const String& placement);
+    virtual void setPortalPromotedChildren(const Vector<PortalPromotedChild>&);
+    virtual void portalPromotedChildDidPaint();
+#if ENABLE(INTERACTION_REGIONS_IN_EVENT_REGION)
+    virtual void portalPromotedChildEventRegionDidChange();
+#endif
+    virtual bool hostsPortalPromotedChild(NodeIdentifier) const;
+    virtual void setPromotedChildAnchor(NodeIdentifier rootNodeID, std::optional<NodeIdentifier> anchorNode, const String& placement);
+    virtual std::optional<TransformationMatrix> anchoredPromotedChildTransform(NodeIdentifier rootNodeID) const;
 #endif
 
 #if ENABLE(MODEL_ELEMENT_STAGE_MODE)
@@ -174,9 +198,19 @@ public:
     virtual void exitImmersivePresentation(CompletionHandler<void()>&&);
 #endif
 
+#if ENABLE(CONNECTED_VOLUMETRIC_SCENE)
+    virtual void enterVolumetricPresentation(CompletionHandler<void(std::optional<LayerHostingContextIdentifier>)>&&);
+    virtual void exitVolumetricPresentation();
+    virtual void updateVolumetricPresentationSize(const FloatSize&);
+#endif
+
 #if HAVE(SUPPORT_HDR_DISPLAY) && ENABLE(PIXEL_FORMAT_RGBA16F)
     virtual void setDynamicRangeLimit(PlatformDynamicRangeLimit, float, bool);
     virtual std::optional<double> getEffectiveDynamicRangeLimitValue() const;
+#endif
+
+#if ENABLE(MODEL_PROCESS)
+    virtual void sceneGraphAsTextForTesting(std::optional<NodeIdentifier> rootNode, Vector<std::pair<NodeIdentifier, String>>&& modelLabels, const ModelSceneGraphAsTextOptions&, CompletionHandler<void(String&&)>&&);
 #endif
 };
 

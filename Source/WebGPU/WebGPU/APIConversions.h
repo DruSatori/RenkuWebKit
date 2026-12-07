@@ -25,6 +25,10 @@
 
 #pragma once
 
+#if !__has_feature(objc_arc)
+#error This header requires ARC. Include it only from files compiled with -fobjc-arc.
+#endif
+
 #import "Adapter.h"
 #import "BindGroup.h"
 #import "BindGroupLayout.h"
@@ -52,157 +56,191 @@
 #import "XRProjectionLayer.h"
 #import "XRSubImage.h"
 #import "XRView.h"
+#import <algorithm>
 #import <wtf/BlockPtr.h>
 #import <wtf/SwiftBridging.h>
+#import <wtf/TypeCasts.h>
 #import <wtf/text/WTFString.h>
 
-namespace WebGPU {
+SPECIALIZE_TYPE_TRAITS_BEGIN(WebGPU::Metal::Adapter)
+    static bool isType(const WebGPU::Adapter&) { return true; }
+SPECIALIZE_TYPE_TRAITS_END()
 
-// FIXME: It would be cool if we didn't have to list all these overloads, but instead could do something like bridge_cast() in WTF.
+SPECIALIZE_TYPE_TRAITS_BEGIN(WebGPU::Metal::BindGroup)
+    static bool isType(const WebGPU::BindGroup&) { return true; }
+SPECIALIZE_TYPE_TRAITS_END()
 
-inline Adapter& fromAPI(WGPUAdapter adapter)
+SPECIALIZE_TYPE_TRAITS_BEGIN(WebGPU::Metal::BindGroupLayout)
+    static bool isType(const WebGPU::BindGroupLayout&) { return true; }
+SPECIALIZE_TYPE_TRAITS_END()
+
+SPECIALIZE_TYPE_TRAITS_BEGIN(WebGPU::Metal::Buffer)
+    static bool isType(const WebGPU::Buffer&) { return true; }
+SPECIALIZE_TYPE_TRAITS_END()
+
+SPECIALIZE_TYPE_TRAITS_BEGIN(WebGPU::Metal::CommandBuffer)
+    static bool isType(const WebGPU::CommandBuffer&) { return true; }
+SPECIALIZE_TYPE_TRAITS_END()
+
+SPECIALIZE_TYPE_TRAITS_BEGIN(WebGPU::Metal::CommandEncoder)
+    static bool isType(const WebGPU::CommandEncoder&) { return true; }
+SPECIALIZE_TYPE_TRAITS_END()
+
+SPECIALIZE_TYPE_TRAITS_BEGIN(WebGPU::Metal::ComputePassEncoder)
+    static bool isType(const WebGPU::ComputePassEncoder&) { return true; }
+SPECIALIZE_TYPE_TRAITS_END()
+
+SPECIALIZE_TYPE_TRAITS_BEGIN(WebGPU::Metal::ComputePipeline)
+    static bool isType(const WebGPU::ComputePipeline&) { return true; }
+SPECIALIZE_TYPE_TRAITS_END()
+
+SPECIALIZE_TYPE_TRAITS_BEGIN(WebGPU::Metal::Device)
+    static bool isType(const WebGPU::Device&) { return true; }
+SPECIALIZE_TYPE_TRAITS_END()
+
+SPECIALIZE_TYPE_TRAITS_BEGIN(WebGPU::Metal::ExternalTexture)
+    static bool isType(const WebGPU::ExternalTexture&) { return true; }
+SPECIALIZE_TYPE_TRAITS_END()
+
+SPECIALIZE_TYPE_TRAITS_BEGIN(WebGPU::Metal::Instance)
+    static bool isType(const WebGPU::Instance&) { return true; }
+SPECIALIZE_TYPE_TRAITS_END()
+
+SPECIALIZE_TYPE_TRAITS_BEGIN(WebGPU::Metal::PipelineLayout)
+    static bool isType(const WebGPU::PipelineLayout&) { return true; }
+SPECIALIZE_TYPE_TRAITS_END()
+
+SPECIALIZE_TYPE_TRAITS_BEGIN(WebGPU::Metal::QuerySet)
+    static bool isType(const WebGPU::QuerySet&) { return true; }
+SPECIALIZE_TYPE_TRAITS_END()
+
+SPECIALIZE_TYPE_TRAITS_BEGIN(WebGPU::Metal::Queue)
+    static bool isType(const WebGPU::Queue&) { return true; }
+SPECIALIZE_TYPE_TRAITS_END()
+
+SPECIALIZE_TYPE_TRAITS_BEGIN(WebGPU::Metal::RenderBundle)
+    static bool isType(const WebGPU::RenderBundle&) { return true; }
+SPECIALIZE_TYPE_TRAITS_END()
+
+SPECIALIZE_TYPE_TRAITS_BEGIN(WebGPU::Metal::RenderBundleEncoder)
+    static bool isType(const WebGPU::RenderBundleEncoder&) { return true; }
+SPECIALIZE_TYPE_TRAITS_END()
+
+SPECIALIZE_TYPE_TRAITS_BEGIN(WebGPU::Metal::RenderPassEncoder)
+    static bool isType(const WebGPU::RenderPassEncoder&) { return true; }
+SPECIALIZE_TYPE_TRAITS_END()
+
+SPECIALIZE_TYPE_TRAITS_BEGIN(WebGPU::Metal::RenderPipeline)
+    static bool isType(const WebGPU::RenderPipeline&) { return true; }
+SPECIALIZE_TYPE_TRAITS_END()
+
+SPECIALIZE_TYPE_TRAITS_BEGIN(WebGPU::Metal::Sampler)
+    static bool isType(const WebGPU::Sampler&) { return true; }
+SPECIALIZE_TYPE_TRAITS_END()
+
+SPECIALIZE_TYPE_TRAITS_BEGIN(WebGPU::Metal::ShaderModule)
+    static bool isType(const WebGPU::ShaderModule&) { return true; }
+SPECIALIZE_TYPE_TRAITS_END()
+
+SPECIALIZE_TYPE_TRAITS_BEGIN(WebGPU::Metal::PresentationContext)
+    static bool isType(const WebGPU::PresentationContext&) { return true; }
+SPECIALIZE_TYPE_TRAITS_END()
+
+SPECIALIZE_TYPE_TRAITS_BEGIN(WebGPU::Metal::XRBinding)
+    static bool isType(const WebGPU::XRBinding&) { return true; }
+SPECIALIZE_TYPE_TRAITS_END()
+
+SPECIALIZE_TYPE_TRAITS_BEGIN(WebGPU::Metal::XRSubImage)
+    static bool isType(const WebGPU::XRSubImage&) { return true; }
+SPECIALIZE_TYPE_TRAITS_END()
+
+SPECIALIZE_TYPE_TRAITS_BEGIN(WebGPU::Metal::XRProjectionLayer)
+    static bool isType(const WebGPU::XRProjectionLayer&) { return true; }
+SPECIALIZE_TYPE_TRAITS_END()
+
+SPECIALIZE_TYPE_TRAITS_BEGIN(WebGPU::Metal::XRView)
+    static bool isType(const WebGPU::XRView&) { return true; }
+SPECIALIZE_TYPE_TRAITS_END()
+
+namespace WebGPU::Metal {
+
+// A process has only one implementation of the C++ API, so the C++ API objects that WebGPU::Metal
+// receives are WebGPU::Metal objects.
+inline BindGroupLayout& metal(WebGPU::BindGroupLayout& bindGroupLayout)
 {
-    return static_cast<Adapter&>(*adapter);
+    return downcast<BindGroupLayout>(bindGroupLayout);
 }
 
-inline BindGroup& fromAPI(WGPUBindGroup bindGroup)
+inline PipelineLayout& metal(WebGPU::PipelineLayout& pipelineLayout)
 {
-    return static_cast<BindGroup&>(*bindGroup);
+    return downcast<PipelineLayout>(pipelineLayout);
 }
 
-inline BindGroupLayout& fromAPI(WGPUBindGroupLayout bindGroupLayout)
+inline ShaderModule& metal(WebGPU::ShaderModule& shaderModule)
 {
-    return static_cast<BindGroupLayout&>(*bindGroupLayout);
+    return downcast<ShaderModule>(shaderModule);
 }
 
-inline Buffer& fromAPI(WGPUBuffer buffer)
+inline Buffer& metal(WebGPU::Buffer& buffer)
 {
-    return static_cast<Buffer&>(*buffer);
+    return downcast<Buffer>(buffer);
 }
 
-inline CommandBuffer& fromAPI(WGPUCommandBuffer commandBuffer)
+inline Device& metal(WebGPU::Device& device)
 {
-    return static_cast<CommandBuffer&>(*commandBuffer);
+    return downcast<Device>(device);
 }
 
-inline CommandEncoder& fromAPI(WGPUCommandEncoder commandEncoder)
+inline ExternalTexture& metal(WebGPU::ExternalTexture& externalTexture)
 {
-    return static_cast<CommandEncoder&>(*commandEncoder);
+    return downcast<ExternalTexture>(externalTexture);
 }
 
-inline ComputePassEncoder& fromAPI(WGPUComputePassEncoder computePassEncoder)
+inline QuerySet& metal(WebGPU::QuerySet& querySet)
 {
-    return static_cast<ComputePassEncoder&>(*computePassEncoder);
+    return downcast<QuerySet>(querySet);
 }
 
-inline ComputePipeline& fromAPI(WGPUComputePipeline computePipeline)
+inline RenderBundle& metal(WebGPU::RenderBundle& renderBundle)
 {
-    return static_cast<ComputePipeline&>(*computePipeline);
+    return downcast<RenderBundle>(renderBundle);
 }
 
-inline Device& fromAPI(WGPUDevice device)
+inline Sampler& metal(WebGPU::Sampler& sampler)
 {
-    return static_cast<Device&>(*device);
+    return downcast<Sampler>(sampler);
 }
 
-inline ExternalTexture& fromAPI(WGPUExternalTexture texture)
+inline Texture& metal(WebGPU::Texture& texture)
 {
-    return static_cast<ExternalTexture&>(*texture);
+    return downcast<Texture>(texture);
 }
 
-inline Instance& fromAPI(WGPUInstance instance)
+inline TextureView& metal(WebGPU::TextureView& textureView)
 {
-    return static_cast<Instance&>(*instance);
+    return downcast<TextureView>(textureView);
 }
 
-inline PipelineLayout& fromAPI(WGPUPipelineLayout pipelineLayout)
+// For Swift, which cannot call the functions above: it does not see that the WebGPU::Metal classes
+// derive from the C++ API classes.
+inline Buffer& metal(const Ref<WebGPU::Buffer>& buffer)
 {
-    return static_cast<PipelineLayout&>(*pipelineLayout);
+    return metal(buffer.get());
 }
 
-inline QuerySet& fromAPI(WGPUQuerySet querySet)
+inline QuerySet& metal(const Ref<WebGPU::QuerySet>& querySet)
 {
-    return static_cast<QuerySet&>(*querySet);
+    return metal(querySet.get());
 }
 
-inline Queue& fromAPI(WGPUQueue queue)
+inline QuerySet* metalOrNull(const RefPtr<WebGPU::QuerySet>& querySet)
 {
-    return static_cast<Queue&>(*queue);
+    return querySet ? &metal(*querySet) : nullptr;
 }
 
-inline RenderBundle& fromAPI(WGPURenderBundle renderBundle)
+inline Texture& metal(const Ref<WebGPU::Texture>& texture)
 {
-    return static_cast<RenderBundle&>(*renderBundle);
-}
-
-inline RenderBundleEncoder& fromAPI(WGPURenderBundleEncoder renderBundleEncoder)
-{
-    return static_cast<RenderBundleEncoder&>(*renderBundleEncoder);
-}
-
-inline RenderPassEncoder& fromAPI(WGPURenderPassEncoder renderPassEncoder)
-{
-    return static_cast<RenderPassEncoder&>(*renderPassEncoder);
-}
-
-inline RenderPipeline& fromAPI(WGPURenderPipeline renderPipeline)
-{
-    return static_cast<RenderPipeline&>(*renderPipeline);
-}
-
-inline Sampler& fromAPI(WGPUSampler sampler)
-{
-    return static_cast<Sampler&>(*sampler);
-}
-
-inline ShaderModule& fromAPI(WGPUShaderModule shaderModule)
-{
-    return static_cast<ShaderModule&>(*shaderModule);
-}
-
-inline PresentationContext& fromAPI(WGPUSurface surface)
-{
-    return static_cast<PresentationContext&>(*surface);
-}
-
-inline PresentationContext& fromAPI(WGPUSwapChain swapChain)
-{
-    return static_cast<PresentationContext&>(*swapChain);
-}
-
-inline Texture& fromAPI(WGPUTexture texture)
-{
-    return static_cast<Texture&>(*texture);
-}
-
-inline TextureView& fromAPI(WGPUTextureView textureView)
-{
-    return static_cast<TextureView&>(*textureView);
-}
-
-inline XRBinding& fromAPI(WGPUXRBinding binding)
-{
-    return static_cast<XRBinding&>(*binding);
-}
-
-inline XRSubImage& fromAPI(WGPUXRSubImage subImage)
-{
-    return static_cast<XRSubImage&>(*subImage);
-}
-
-inline XRProjectionLayer& fromAPI(WGPUXRProjectionLayer layer)
-{
-    return static_cast<XRProjectionLayer&>(*layer);
-}
-
-inline XRView& fromAPI(WGPUXRView view)
-{
-    return static_cast<XRView&>(*view);
-}
-
-inline String fromAPI(const char* string)
-{
-    return String::fromUTF8(string);
+    return metal(texture.get());
 }
 
 template<typename R, typename... Args>
@@ -211,19 +249,4 @@ inline BlockPtr<R (Args...)> fromAPI(R (^ __strong &&block)(Args...))
     return makeBlockPtr(WTF::move(block));
 }
 
-template <typename T>
-inline T* releaseToAPI(Ref<T>&& pointer)
-{
-    return &pointer.leakRef();
-}
-
-template <typename T>
-inline T* releaseToAPI(RefPtr<T>&& pointer)
-{
-    // FIXME: We shouldn't need this, because invalid objects should be created instead of returning nullptr.
-    if (pointer)
-        return pointer.leakRef();
-    return nullptr;
-}
-
-} // namespace WebGPU
+} // namespace WebGPU::Metal

@@ -310,7 +310,7 @@ AXCoreObject::AccessibilityChildrenVector AXCoreObject::tabChildren()
 }
 
 #if ENABLE(INCLUDE_IGNORED_IN_CORE_AX_TREE)
-static bool NODELETE isValidChildForTable(AXCoreObject& object)
+NODELETE static bool isValidChildForTable(AXCoreObject& object)
 {
     auto role = object.role();
     // Tables can only have these roles as exposed-to-AT children.
@@ -492,30 +492,39 @@ std::optional<AXStitchGroup> AXCoreObject::stitchGroupFromGroups(const Vector<AX
     return { };
 }
 
+#if ENABLE_ACCESSIBILITY_LOCAL_FRAME
+// When a cross-frame child (i.e. a local frame's root) is ignored, e.g. via
+// role="presentation", hoist its content rather than returning the ignored root,
+// which would cause parent-child mismatches in the AT-exposed accessibility tree.
+static void appendCrossFrameContent(AXCoreObject::AccessibilityChildrenVector& out, AXCoreObject& crossFrameChild)
+{
+    if (!crossFrameChild.isIgnored()) {
+        out.append(crossFrameChild);
+        return;
+    }
+
+    for (auto& grandchild : crossFrameChild.stitchedUnignoredChildren()) {
+        // The hoisted content can itself contain a cross-frame child, e.g. when the presentational
+        // iframe's document contains another iframe, so resolve it rather than exposing the local frame.
+        if (RefPtr nestedCrossFrameChild = grandchild->crossFrameChildObject())
+            appendCrossFrameContent(out, *nestedCrossFrameChild);
+        else
+            out.append(grandchild);
+    }
+}
+#endif // ENABLE_ACCESSIBILITY_LOCAL_FRAME
+
 AXCoreObject::AccessibilityChildrenVector AXCoreObject::crossFrameUnignoredChildren()
 {
     AXCoreObject::AccessibilityChildrenVector result = stitchedUnignoredChildren();
 
 #if ENABLE_ACCESSIBILITY_LOCAL_FRAME
-    // When a cross-frame child (i.e. a local frame's root) is ignored, e.g. via
-    // role="presentation", hoist its content rather than returning the ignored root,
-    // which would cause parent-child mismatches in the AT-exposed accessibility tree.
-    // crossFrameParentObjectUnignored() is the matching parent-side hoist that keeps the
-    // hoisted content reciprocal.
-    auto appendCrossFrameContent = [](AccessibilityChildrenVector& out, AXCoreObject& crossFrameChild) {
-        if (crossFrameChild.isIgnored()) {
-            for (auto& grandchild : crossFrameChild.stitchedUnignoredChildren())
-                out.append(grandchild);
-        } else
-            out.append(crossFrameChild);
-    };
 
     if (result.isEmpty()) {
         if (RefPtr crossFrameChild = crossFrameChildObject())
             appendCrossFrameContent(result, *crossFrameChild);
     } else {
-        AccessibilityChildrenVector splicedResult;
-        splicedResult.reserveInitialCapacity(result.size());
+        AccessibilityChildrenVector splicedResult(ReserveCapacityTag { }, result.size());
         for (size_t i = 0; i < result.size(); i++) {
             if (RefPtr crossFrameChild = protect(result[i])->crossFrameChildObject())
                 appendCrossFrameContent(splicedResult, *crossFrameChild);
@@ -558,13 +567,15 @@ AXCoreObject* AXCoreObject::crossFrameParentObjectUnignored() const
     // presentational iframe). crossFrameParentObject() already returns an unignored object in the
     // parent frame, so it needs no further ignored check. Returning no parent causes lots of issues
     // for assistive technologies.
+    RefPtr<const AXCoreObject> child = this;
     for (RefPtr ancestor = parentObject(); ancestor; ancestor = ancestor->parentObject()) {
         if (!ancestor->isIgnored())
-            return ancestor.unsafeGet();
+            return child->parentObject();
 #if ENABLE_ACCESSIBILITY_LOCAL_FRAME
         if (auto* crossParent = ancestor->crossFrameParentObject())
             return crossParent;
 #endif
+        child = ancestor;
     }
 
 #if ENABLE_ACCESSIBILITY_LOCAL_FRAME
@@ -586,6 +597,18 @@ AXCoreObject::AccessibilityChildrenVector AXCoreObject::crossFrameChildrenInclud
 #endif // ENABLE(ACCESSIBILITY_LOCAL_FRAME)
 
     return result;
+}
+
+// Choosing between crossFrameChildrenIncludingIgnored() (a new vector) and childrenIncludingIgnored() (a reference) with a
+// conditional expression copies the children even when not crossing frames, which makes pre-order traversals of wide subtrees
+// (e.g. tables, whose rows are all children of the table) quadratic. Only make that copy when crossing frames.
+static const AXCoreObject::AccessibilityChildrenVector& childrenIncludingIgnoredMaybeCrossFrame(AXCoreObject& object, bool updateChildrenIfNeeded, bool includeCrossFrame, AXCoreObject::AccessibilityChildrenVector& crossFrameChildren)
+{
+    if (!includeCrossFrame)
+        return object.childrenIncludingIgnored(updateChildrenIfNeeded);
+
+    crossFrameChildren = object.crossFrameChildrenIncludingIgnored(updateChildrenIfNeeded);
+    return crossFrameChildren;
 }
 
 bool AXCoreObject::crossFrameIsAncestorOfObject(const AXCoreObject& axObject) const
@@ -611,7 +634,7 @@ AXCoreObject* AXCoreObject::parentObjectIncludingCrossFrame() const
 #endif
 }
 
-AXCoreObject* AXCoreObject::nextSiblingUnignored() const
+RefPtr<AXCoreObject> AXCoreObject::nextSiblingUnignored() const
 {
     RefPtr parent = parentObjectIncludingCrossFrame();
     if (!parent)
@@ -634,12 +657,12 @@ AXCoreObject* AXCoreObject::nextSiblingUnignored() const
             if (auto stitchedInto = sibling->stitchedIntoID(); stitchedInto && *stitchedInto != sibling->objectID())
                 continue;
         }
-        return sibling.unsafePtr();
+        return sibling.ptr();
     }
     return nullptr;
 }
 
-AXCoreObject* AXCoreObject::previousSiblingUnignored() const
+RefPtr<AXCoreObject> AXCoreObject::previousSiblingUnignored() const
 {
     RefPtr parent = parentObjectIncludingCrossFrame();
     if (!parent)
@@ -662,7 +685,7 @@ AXCoreObject* AXCoreObject::previousSiblingUnignored() const
             if (auto stitchedInto = sibling->stitchedIntoID(); stitchedInto && *stitchedInto != sibling->objectID())
                 continue;
         }
-        return sibling.unsafePtr();
+        return sibling.ptr();
     }
     return nullptr;
 }
@@ -690,7 +713,8 @@ RefPtr<AXCoreObject> AXCoreObject::nextInPreOrder(bool updateChildrenIfNeeded, A
 
 RefPtr<AXCoreObject> AXCoreObject::nextInPreOrder(bool updateChildrenIfNeeded , AXCoreObject* stayWithin, bool includeCrossFrame)
 {
-    const auto& children = includeCrossFrame ? crossFrameChildrenIncludingIgnored(updateChildrenIfNeeded) : childrenIncludingIgnored(updateChildrenIfNeeded);
+    AccessibilityChildrenVector crossFrameChildren;
+    const auto& children = childrenIncludingIgnoredMaybeCrossFrame(*this, updateChildrenIfNeeded, includeCrossFrame, crossFrameChildren);
 
     if (!children.isEmpty()) {
         auto role = this->role();
@@ -718,7 +742,8 @@ RefPtr<AXCoreObject> AXCoreObject::nextInPreOrder(bool updateChildrenIfNeeded , 
 #endif
 
         if (parent) {
-            const auto& siblings = includeCrossFrame ? parent->crossFrameChildrenIncludingIgnored(updateChildrenIfNeeded) : parent->childrenIncludingIgnored(updateChildrenIfNeeded);
+            AccessibilityChildrenVector crossFrameSiblings;
+            const auto& siblings = childrenIncludingIgnoredMaybeCrossFrame(*parent, updateChildrenIfNeeded, includeCrossFrame, crossFrameSiblings);
             size_t indexOfCurrent = current->indexInSiblings(siblings);
             if (indexOfCurrent != notFound && indexOfCurrent + 1 < siblings.size())
                 return siblings[indexOfCurrent + 1].copyRef();
@@ -792,7 +817,7 @@ RefPtr<AXCoreObject> AXCoreObject::previousInPreOrder(bool updateChildrenIfNeede
     return previous;
 }
 
-AXCoreObject* AXCoreObject::deepestLastChildIncludingIgnored(bool updateChildrenIfNeeded)
+RefPtr<AXCoreObject> AXCoreObject::deepestLastChildIncludingIgnored(bool updateChildrenIfNeeded)
 {
     const auto& children = childrenIncludingIgnored(updateChildrenIfNeeded);
     if (children.isEmpty())
@@ -805,7 +830,7 @@ AXCoreObject* AXCoreObject::deepestLastChildIncludingIgnored(bool updateChildren
             break;
         deepestChild = descendants[descendants.size() - 1];
     }
-    return deepestChild.unsafePtr();
+    return deepestChild;
 }
 
 size_t AXCoreObject::indexInSiblings(const AccessibilityChildrenVector& siblings) const
@@ -837,12 +862,13 @@ AXCoreObject* AXCoreObject::nextSiblingIncludingIgnored(bool updateChildrenIfNee
     if (!parent)
         return nullptr;
 
-    const auto& siblings = includeCrossFrame ? parent->crossFrameChildrenIncludingIgnored(updateChildrenIfNeeded) : parent->childrenIncludingIgnored(updateChildrenIfNeeded);
+    AccessibilityChildrenVector crossFrameSiblings;
+    const auto& siblings = childrenIncludingIgnoredMaybeCrossFrame(*parent, updateChildrenIfNeeded, includeCrossFrame, crossFrameSiblings);
     size_t indexOfThis = indexInSiblings(siblings);
     if (indexOfThis == notFound)
         return nullptr;
 
-    return indexOfThis + 1 < siblings.size() ? siblings[indexOfThis + 1].unsafePtr() : nullptr;
+    return indexOfThis + 1 < siblings.size() ? siblings[indexOfThis + 1].ptr() : nullptr;
 }
 
 RefPtr<AXCoreObject> AXCoreObject::previousSiblingIncludingIgnored(bool updateChildrenIfNeeded)
@@ -859,25 +885,6 @@ RefPtr<AXCoreObject> AXCoreObject::previousSiblingIncludingIgnored(bool updateCh
     return siblings[indexOfThis - 1].copyRef();
 }
 
-AXCoreObject* AXCoreObject::nextUnignoredSibling(bool updateChildrenIfNeeded, AXCoreObject* unignoredParent) const
-{
-    // In some contexts, we may have already computed the `unignoredParent`, which is what this parameter is.
-    // Ensure this is actually our parent.
-    AX_ASSERT(unignoredParent == parentObjectUnignored());
-
-    RefPtr parent = unignoredParent ? unignoredParent : parentObjectUnignored();
-    if (!parent)
-        return nullptr;
-    const auto& siblings = parent->unignoredChildren(updateChildrenIfNeeded);
-    size_t indexOfThis = siblings.findIf([this] (const Ref<AXCoreObject>& object) {
-        return object.ptr() == this;
-    });
-    if (indexOfThis == notFound)
-        return nullptr;
-
-    return indexOfThis + 1 < siblings.size() ? siblings[indexOfThis + 1].unsafePtr() : nullptr;
-}
-
 AXCoreObject* AXCoreObject::nextSiblingIncludingIgnoredOrParent() const
 {
     if (auto* nextSibling = nextSiblingIncludingIgnored(/* updateChildrenIfNeeded */ true))
@@ -889,13 +896,6 @@ String AXCoreObject::autoCompleteValue() const
 {
     String explicitValue = explicitAutoCompleteValue();
     return explicitValue.isEmpty() ? "none"_s : explicitValue;
-}
-
-String AXCoreObject::invalidStatus() const
-{
-    auto explicitValue = explicitInvalidStatus();
-    // "false" is the default if no invalid status is explicitly provided (e.g. via aria-invalid).
-    return explicitValue.isEmpty() ? "false"_s : explicitValue;
 }
 
 AXCoreObject::AccessibilityChildrenVector AXCoreObject::contents()
@@ -1029,9 +1029,9 @@ bool AXCoreObject::canHaveSelectedChildren() const
     case AccessibilityRole::Tree:
     case AccessibilityRole::TreeGrid:
     case AccessibilityRole::List:
-    // These roles are containers whose children are treated as selected by assistive
-    // technologies. We can get the "selected" item via aria-activedescendant or the
-    // focused element.
+    // A combobox's selected child is its aria-activedescendant. Menus can have selected children
+    // too (e.g. a base-appearance select's picker), and ATSPI treats their focused or active menu
+    // item as selected.
     case AccessibilityRole::Menu:
     case AccessibilityRole::MenuBar:
     case AccessibilityRole::ComboBox:
@@ -1068,19 +1068,23 @@ AXCoreObject::AccessibilityChildrenVector AXCoreObject::selectedChildren()
         return selectedListItems();
     case AccessibilityRole::Menu:
     case AccessibilityRole::MenuBar:
-        if (Accessibility::findAncestor(*this, /* includeSelf */ false, [] (const auto& ancestor) {
+#if USE(ATSPI)
+        // Outside of a pop-up button's menu (e.g. a base-appearance select's picker), ATSPI treats the focused
+        // or active menu item as the selected one, matching AccessibilityObject::isSelected().
+        if (!Accessibility::findAncestor(*this, /* includeSelf */ false, [] (const auto& ancestor) {
             return ancestor.isPopUpButton();
         })) {
-            for (const auto& child : unignoredChildren()) {
-                if (child->isSelected())
-                    return { { child } };
-            }
+            if (RefPtr descendant = activeDescendant())
+                return { { descendant.releaseNonNull() } };
+            if (RefPtr focusedElement = focusedUIElement())
+                return { { focusedElement.releaseNonNull() } };
             break;
         }
-        if (RefPtr descendant = activeDescendant())
-            return { { descendant.releaseNonNull() } };
-        if (RefPtr focusedElement = focusedUIElement())
-            return { { focusedElement.releaseNonNull() } };
+#endif // USE(ATSPI)
+        for (const auto& child : unignoredChildren()) {
+            if (child->isSelected())
+                return { { child } };
+        }
         break;
     case AccessibilityRole::MenuListPopup: {
         AccessibilityChildrenVector selectedItems;
@@ -1097,20 +1101,32 @@ AXCoreObject::AccessibilityChildrenVector AXCoreObject::selectedChildren()
     return { };
 }
 
+// Returns true once the selected option of a single-selection list box is found.
+static bool appendSelectedOptions(AXCoreObject& container, bool isMultiSelectable, AXCoreObject::AccessibilityChildrenVector& result)
+{
+    for (const auto& child : container.unignoredChildren()) {
+        if (child->isGroup()) {
+            if (appendSelectedOptions(child, isMultiSelectable, result))
+                return true;
+            continue;
+        }
+
+        if (!child->isListBoxOption() || !child->isSelected())
+            continue;
+
+        result.append(child);
+        if (!isMultiSelectable)
+            return true;
+    }
+    return false;
+}
+
 AXCoreObject::AccessibilityChildrenVector AXCoreObject::listboxSelectedChildren()
 {
     AX_ASSERT(role() == AccessibilityRole::ListBox);
 
     AccessibilityChildrenVector result;
-    bool isMulti = isMultiSelectable();
-    for (const auto& child : unignoredChildren()) {
-        if (!child->isListBoxOption() || !child->isSelected())
-            continue;
-
-        result.append(child);
-        if (!isMulti)
-            return result;
-    }
+    appendSelectedOptions(*this, isMultiSelectable(), result);
     return result;
 }
 
@@ -1414,7 +1430,7 @@ AXCoreObject* AXCoreObject::columnHeader()
     return nullptr;
 }
 
-AXCoreObject* AXCoreObject::rowHeader()
+RefPtr<AXCoreObject> AXCoreObject::rowHeader()
 {
     const auto& rowChildren = unignoredChildren();
     if (rowChildren.isEmpty())
@@ -1431,7 +1447,7 @@ AXCoreObject* AXCoreObject::rowHeader()
     for (const auto& child : rowChildren) {
         // We found a non-header cell, so this is not an entire row of headers -- return the original header cell.
         if (!isARIAGridRow && !child->hasElementName(ElementName::HTML_th))
-            return firstCell.unsafePtr();
+            return firstCell;
 
         // For grid rows, the first header encountered is the row header.
         if (isARIAGridRow && child->isRowHeader())
@@ -1497,17 +1513,6 @@ bool AXCoreObject::isTableCellInSameRowGroup(AXCoreObject& otherTableCell)
     return ancestorID && *ancestorID == otherTableCell.rowGroupAncestorID();
 }
 
-bool AXCoreObject::isTableCellInSameColGroup(AXCoreObject* tableCell)
-{
-    if (!tableCell)
-        return false;
-
-    auto columnRange = columnIndexRange();
-    auto otherColumnRange = tableCell->columnIndexRange();
-
-    return columnRange.first <= otherColumnRange.first + otherColumnRange.second;
-}
-
 bool AXCoreObject::isReplacedElement() const
 {
     // FIXME: Should this include <legend> and form control elements like TextIterator::isRendererReplacedElement does?
@@ -1546,7 +1551,7 @@ AXCoreObject::AccessibilityChildrenVector AXCoreObject::revealableContainers()
 bool AXCoreObject::containsOnlyStaticText() const
 {
     bool hasText = false;
-    RefPtr nonTextDescendant = Accessibility::findUnignoredDescendant(const_cast<AXCoreObject&>(*this), /* includeSelf */ false, [&] (auto& descendant) {
+    RefPtr nonTextDescendant = Accessibility::findUnignoredDescendant(const_cast<AXCoreObject&>(*this), /* includeSelf */ false, [&](auto& descendant) {
         if (descendant.isGroup()) {
             // Skip through groups to keep looking for text.
             return false;
@@ -1702,10 +1707,19 @@ unsigned AXCoreObject::hierarchicalLevel() const
 
 bool AXCoreObject::supportsPressAction() const
 {
-    if (role() == AccessibilityRole::Presentational || hasPointerEventsNone())
+    if (role() == AccessibilityRole::Presentational)
         return false;
 
-    if (isImplicitlyInteractive() || hasClickHandler())
+    // pointer-events:none only stops pointer input. Implicitly interactive elements, like buttons, can still be
+    // activated without a pointer (e.g. with the keyboard), so they're still pressable.
+    if (isImplicitlyInteractive())
+        return true;
+
+    // But for anything else, pointer-events:none is an explicit signal that it isn't meant to be clicked.
+    if (hasPointerEventsNone())
+        return false;
+
+    if (hasClickHandler())
         return true;
 
     if ((isStaticText() || isImage()) && !isIgnored()) {
@@ -1793,16 +1807,16 @@ bool AXCoreObject::supportsActiveDescendant() const
     }
 }
 
-AXCoreObject* AXCoreObject::activeDescendant() const
+RefPtr<AXCoreObject> AXCoreObject::activeDescendant() const
 {
     auto activeDescendants = relatedObjects(AXRelation::ActiveDescendant);
     AX_ASSERT(activeDescendants.size() <= 1);
     if (!activeDescendants.isEmpty())
-        return activeDescendants[0].unsafePtr();
+        return WTF::move(activeDescendants[0]);
     return nullptr;
 }
 
-AXCoreObject* AXCoreObject::selfOrFirstTextDescendant()
+RefPtr<AXCoreObject> AXCoreObject::selfOrFirstTextDescendant()
 {
     return Accessibility::findUnignoredDescendant(*this, /* includeSelf */ true, [] (auto& descendant) {
         return descendant.isStaticText();
@@ -1838,7 +1852,7 @@ String AXCoreObject::languageIncludingAncestors() const
 }
 
 #if PLATFORM(COCOA)
-static bool NODELETE isVisibleText(AccessibilityTextSource textSource)
+NODELETE static bool isVisibleText(AccessibilityTextSource textSource)
 {
     switch (textSource) {
     case AccessibilityTextSource::Visible:
@@ -1858,7 +1872,7 @@ static bool NODELETE isVisibleText(AccessibilityTextSource textSource)
     }
 }
 
-static bool NODELETE isDescriptiveText(AccessibilityTextSource textSource)
+NODELETE static bool isDescriptiveText(AccessibilityTextSource textSource)
 {
     switch (textSource) {
     case AccessibilityTextSource::Alternative:
@@ -1968,9 +1982,9 @@ String AXCoreObject::title(Vector<AccessibilityText>* computedText) const
             return title;
     }
 
-    // Static text should communicate its content through AXValue.
+    // Static text and the options of a list box should communicate their content through AXValue.
     // Meter elements should communicate their content via AXValueDescription.
-    if (isStaticText() || isMeter())
+    if (isStaticText() || isMeter() || (isListBoxOption() && elementName() == ElementName::HTML_option))
         return { };
 
     // A file upload button presents a challenge because it has button text and a value, but the
@@ -2013,16 +2027,19 @@ String AXCoreObject::title(Vector<AccessibilityText>* computedText) const
     return { };
 }
 
-AXCoreObject* AXCoreObject::titleUIElement() const
+RefPtr<AXCoreObject> AXCoreObject::titleUIElement() const
 {
     auto labels = relatedObjects(AXRelation::LabeledBy);
 #if PLATFORM(COCOA)
     // We impose the restriction that if there is more than one label, then we should return none.
     // FIXME: the behavior should be the same in all platforms.
-    return labels.size() == 1 ? labels.first().unsafePtr() : nullptr;
+    if (labels.size() != 1)
+        return nullptr;
 #else
-    return labels.size() ? labels.first().unsafePtr() : nullptr;
+    if (labels.isEmpty())
+        return nullptr;
 #endif
+    return WTF::move(labels.first());
 }
 
 String AXCoreObject::expandedTextValue() const
@@ -2183,10 +2200,10 @@ std::partial_ordering AXCoreObject::partialOrder(const AXCoreObject& other)
     // activate the failsafe loop exit unless something is 100% wrong.
     static constexpr unsigned maxIterations = Settings::defaultMaximumRenderTreeDepth * 2;
 
-    // ListHashSet chosen intentionally because it has O(1) lookup time. This is important
+    // OrderedHashSet chosen intentionally because it has O(1) lookup time. This is important
     // because we need to repeatedly query these lists, once every time we find a new ancestor.
-    ListHashSet<Ref<AXCoreObject>> ourAncestors;
-    ListHashSet<Ref<AXCoreObject>> otherAncestors;
+    OrderedHashSet<Ref<AXCoreObject>> ourAncestors;
+    OrderedHashSet<Ref<AXCoreObject>> otherAncestors;
     while (failsafeCounter < maxIterations && (current || otherCurrent)) {
         ++failsafeCounter;
 
@@ -2202,18 +2219,18 @@ std::partial_ordering AXCoreObject::partialOrder(const AXCoreObject& other)
             if (auto iterator = otherAncestors.find(parent); iterator != otherAncestors.end()) {
                 // If ourAncestors is empty (it has zero size), that means the shared ancestor is |current|'s
                 // parent, and thus the index to use is |current| position in the shared parent's children.
-                unsigned ourAncestorIndex = ourAncestors.size() ? ourAncestors.takeLast()->indexInParent() : current->indexInParent();
-                --iterator;
+                unsigned ourAncestorIndex = ourAncestors.size() ? ourAncestors.last()->indexInParent() : current->indexInParent();
                 // Similarly, it's possible the shared ancestor was the direct parent of |otherCurrent| —
-                // determine this by checking whether iterator == otherAncestors.end() after moving back one
-                // element.
-                unsigned otherAncestorIndex = iterator != otherAncestors.end() ? (*iterator)->indexInParent() : other.indexInParent();
+                // determine this by checking whether the shared ancestor is the first element of otherAncestors.
+                unsigned otherAncestorIndex = iterator != otherAncestors.begin() ? (*std::prev(iterator))->indexInParent() : other.indexInParent();
 
                 return orderingFromIndices(ourAncestorIndex, otherAncestorIndex);
             }
             current = parent.ptr();
-            AX_ASSERT(!ourAncestors.contains(parent));
-            ourAncestors.appendOrMoveToLast(WTF::move(parent));
+            if (!ourAncestors.add(WTF::move(parent)).isNewEntry) {
+                AX_ASSERT_NOT_REACHED();
+                break;
+            }
         } else {
             // We've reached the top of this frame's accessibility tree without finding a shared ancestor.
             current = nullptr;
@@ -2229,15 +2246,16 @@ std::partial_ordering AXCoreObject::partialOrder(const AXCoreObject& other)
 
             Ref parent = maybeParent.releaseNonNull();
             if (auto iterator = ourAncestors.find(parent); iterator != ourAncestors.end()) {
-                unsigned otherAncestorIndex = otherAncestors.size() ? otherAncestors.takeLast()->indexInParent() : otherCurrent->indexInParent();
-                --iterator;
-                unsigned ourAncestorIndex = iterator != ourAncestors.end() ? (*iterator)->indexInParent() : indexInParent();
+                unsigned otherAncestorIndex = otherAncestors.size() ? otherAncestors.last()->indexInParent() : otherCurrent->indexInParent();
+                unsigned ourAncestorIndex = iterator != ourAncestors.begin() ? (*std::prev(iterator))->indexInParent() : indexInParent();
 
                 return orderingFromIndices(ourAncestorIndex, otherAncestorIndex);
             }
             otherCurrent = parent.ptr();
-            AX_ASSERT(!otherAncestors.contains(parent));
-            otherAncestors.appendOrMoveToLast(WTF::move(parent));
+            if (!otherAncestors.add(WTF::move(parent)).isNewEntry) {
+                AX_ASSERT_NOT_REACHED();
+                break;
+            }
         } else {
             // We've reached the top of this frame's accessibility tree without finding a shared ancestor.
             otherCurrent = nullptr;
@@ -2258,7 +2276,7 @@ LineDecorationStyle::LineDecorationStyle(RenderObject& renderer)
     const CheckedRef style = renderer.style();
     auto decor = style->textDecorationLineInEffect();
     if (decor.containsAny({ Style::TextDecorationLine::Flag::Underline, Style::TextDecorationLine::Flag::LineThrough })) {
-        auto decorationStyles = TextDecorationPainter::stylesForRenderer(renderer, decor);
+        auto decorationStyles = Paint::TextDecorationPainter::stylesForRenderer(renderer, decor);
         if (decor.hasUnderline()) {
             hasUnderline = true;
             underlineColor = decorationStyles.underline.color;
@@ -2352,7 +2370,7 @@ bool performCustomActionPress(AXTreeID treeID, AXID targetID)
 {
     return retrieveValueFromMainThreadWithTimeoutAndDefault([treeID, targetID] () -> bool {
         if (WeakPtr<AXObjectCache> cache = AXTreeStore<AXObjectCache>::axObjectCacheForID(treeID)) {
-            if (RefPtr object = cache->objectForID(targetID))
+            if (RefPtr object = protect(cache)->objectForID(targetID))
                 return object->pressPreservingFocus();
         }
         return false;

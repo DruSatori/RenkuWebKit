@@ -34,7 +34,9 @@
 #import "WebPageCreationParameters.h"
 #import <WebCore/GraphicsLayer.h>
 #import <WebCore/LocalFrameView.h>
+#import <WebCore/Page.h>
 #import <WebCore/RenderLayerBacking.h>
+#import <WebCore/Settings.h>
 #import <wtf/TZoneMallocInlines.h>
 
 namespace WebKit {
@@ -55,7 +57,26 @@ DelegatedScrollingMode RemoteLayerTreeDrawingAreaMac::delegatedScrollingMode() c
     return DelegatedScrollingMode::DelegatedToWebKit;
 }
 
-void RemoteLayerTreeDrawingAreaMac::setColorSpace(std::optional<WebCore::DestinationColorSpace> colorSpace)
+bool RemoteLayerTreeDrawingAreaMac::usesDelegatedPageScaling() const
+{
+    RefPtr page = protect(m_webPage)->corePage();
+    return page && page->settings().unifiedMacZoomEnabled();
+}
+
+bool RemoteLayerTreeDrawingAreaMac::usesUIProcessFindOverlay() const
+{
+    Ref webPage { m_webPage };
+    RefPtr page { webPage->corePage() };
+    if (!page || !page->settings().findOverlayInUIProcessEnabled())
+        return false;
+#if ENABLE(PDF_PLUGIN)
+    if (webPage->mainFramePlugIn())
+        return false;
+#endif
+    return true;
+}
+
+void RemoteLayerTreeDrawingAreaMac::setColorSpace(std::optional<WebCore::ColorSpace> colorSpace)
 {
     m_displayColorSpace = colorSpace;
 
@@ -63,7 +84,7 @@ void RemoteLayerTreeDrawingAreaMac::setColorSpace(std::optional<WebCore::Destina
     // which causes PlatformCALayerRemote::updateBackingStore() to re-create backing stores with the new colorspace.
 }
 
-std::optional<WebCore::DestinationColorSpace> RemoteLayerTreeDrawingAreaMac::displayColorSpace() const
+std::optional<WebCore::ColorSpace> RemoteLayerTreeDrawingAreaMac::displayColorSpace() const
 {
     return m_displayColorSpace;
 }
@@ -91,7 +112,9 @@ void RemoteLayerTreeDrawingAreaMac::willCommitMainFrameData(MainFrameData& data)
     if (!frameView)
         return;
 
-    if (RefPtr renderViewGraphicsLayer = frameView->graphicsLayerForPageScale())
+    // The RenderView backing layer carries the page scale transform, and rootContentsLayer carries the tile
+    // resolution. They can't be the same layer, since rootContentsLayer has a non-zero position.
+    if (RefPtr renderViewGraphicsLayer = frameView->graphicsLayerForRenderViewBacking())
         data.pageScalingLayerID = renderViewGraphicsLayer->primaryLayerID();
 
     if (RefPtr scrolledContentsLayer = frameView->graphicsLayerForScrolledContents())

@@ -81,8 +81,9 @@ void PageDebugger::detachDebugger(bool isBeingDestroyed)
 {
     JSC::Debugger::detachDebugger(isBeingDestroyed);
 
-    if (protect(m_page)->debugger() == this)
-        m_page->setDebugger(nullptr);
+    Ref page = m_page;
+    if (page->debugger() == this)
+        page->setDebugger(nullptr);
     if (!isBeingDestroyed)
         recompileAllJSFunctions();
 }
@@ -97,14 +98,18 @@ void PageDebugger::didPause(JSGlobalObject* globalObject)
 {
     JSC::Debugger::didPause(globalObject);
 
-    setJavaScriptPaused(protect(m_page)->group(), true);
+    Ref page = m_page;
+    if (auto* client = page->inspectorController().inspectorBackendClient())
+        client->debuggerDidPause();
+
+    setJavaScriptPaused(protect(page->group()), true);
 }
 
 void PageDebugger::didContinue(JSGlobalObject* globalObject)
 {
     JSC::Debugger::didContinue(globalObject);
 
-    setJavaScriptPaused(protect(m_page)->group(), false);
+    setJavaScriptPaused(protect(protect(m_page)->group()), false);
 }
 
 void PageDebugger::runEventLoopWhilePaused()
@@ -149,6 +154,11 @@ bool PageDebugger::isContentScript(JSGlobalObject* state) const
     return &currentWorld(*state) != &mainThreadNormalWorldSingleton() || JSC::Debugger::isContentScript(state);
 }
 
+bool PageDebugger::isInternalScript(JSGlobalObject* state) const
+{
+    return currentWorld(*state).type() == DOMWrapperWorld::Type::Internal || JSC::Debugger::isInternalScript(state);
+}
+
 URL PageDebugger::sourceURLBase(JSGlobalObject* state) const
 {
     if (RefPtr context = uncheckedDowncast<JSDOMGlobalObject>(state)->scriptExecutionContext())
@@ -173,7 +183,7 @@ void PageDebugger::setJavaScriptPaused(const PageGroup& pageGroup, bool paused)
             setJavaScriptPaused(*localFrame, paused);
         }
 
-        if (auto* frontendClient = page->inspectorController().inspectorFrontendClient()) {
+        if (RefPtr frontendClient = page->inspectorController().inspectorFrontendClient()) {
             if (paused)
                 frontendClient->pagePaused();
             else
@@ -184,7 +194,7 @@ void PageDebugger::setJavaScriptPaused(const PageGroup& pageGroup, bool paused)
 
 void PageDebugger::setJavaScriptPaused(LocalFrame& frame, bool paused)
 {
-    if (!frame.script().canExecuteScripts(ReasonForCallingCanExecuteScripts::NotAboutToExecuteScript))
+    if (!protect(frame.script())->canExecuteScripts(ReasonForCallingCanExecuteScripts::NotAboutToExecuteScript))
         return;
 
     frame.script().setPaused(paused);

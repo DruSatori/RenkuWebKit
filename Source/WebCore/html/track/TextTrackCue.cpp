@@ -93,7 +93,7 @@ TextTrackCue* TextTrackCueBox::getCue() const
     return m_cue.get();
 }
 
-static inline bool NODELETE isLegalNode(Node& node)
+NODELETE static inline bool isLegalNode(Node& node)
 {
     return node.hasTagName(HTMLNames::bTag)
         || node.hasTagName(HTMLNames::brTag)
@@ -238,7 +238,7 @@ void TextTrackCue::didMoveToNewDocument(Document& newDocument)
     ActiveDOMObject::didMoveToNewDocument(newDocument);
     if (RefPtr cueNode = m_cueNode)
         cueNode->setTreeScopeRecursively(newDocument);
-    if (RefPtr displayTree = m_displayTree)
+    if (RefPtr displayTree = m_displayTree; displayTree && !displayTree->parentNode())
         displayTree->setTreeScopeRecursively(newDocument);
 }
 
@@ -275,7 +275,16 @@ void TextTrackCue::didChange(bool affectOrder)
 
 TextTrack* TextTrackCue::track() const
 {
+    assertIsOwnerThread();
     return m_track.get();
+}
+
+bool TextTrackCue::containsTrackAsOpaqueRootInGCThread(JSC::AbstractSlotVisitor& visitor) const
+{
+    Locker locker { m_trackLockForGC };
+    if (!m_track)
+        return false;
+    SUPPRESS_UNCHECKED_ARG return containsWebCoreOpaqueRoot(visitor, m_track.get());
 }
 
 void TextTrackCue::setTrack(TextTrack* track)
@@ -524,16 +533,6 @@ void TextTrackCue::rebuildDisplayTree()
             style->setTextContent(makeString(page->captionUserPreferencesStyleSheet(),
                 " ::"_s, UserAgentParts::cue(), "{font-size:"_s, m_fontSize, m_fontSizeIsImportant ? "px !important}"_s : "px}"_s));
             m_displayTree->appendChild(style);
-        }
-    }
-
-    if (track()) {
-        if (const auto& styleSheets = track()->styleSheets()) {
-            for (const auto& cssString : *styleSheets) {
-                Ref style = HTMLStyleElement::create(HTMLNames::styleTag, *document, false);
-                style->setTextContent(String { cssString });
-                m_displayTree->appendChild(WTF::move(style));
-            }
         }
     }
 

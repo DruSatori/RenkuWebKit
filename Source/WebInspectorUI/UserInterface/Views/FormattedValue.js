@@ -54,7 +54,7 @@ WI.FormattedValue.hasSimpleDisplay = function(object)
         return subtype === "null" || subtype === "regexp" || subtype === "date";
     }
 
-    console.assert(false, "All RemoteObject types should be handled above");
+    console.assert(false, object);
     return false;
 };
 
@@ -82,17 +82,20 @@ WI.FormattedValue.createElementForNode = function(object)
     span.className = "formatted-node";
 
     object.pushNodeToFrontend(function(nodeId) {
-        if (!nodeId) {
+        let domNode = WI.domManager.nodeForId(nodeId);
+        if (!domNode) {
             span.textContent = object.description;
             return;
         }
 
         var treeOutline = new WI.DOMTreeOutline;
         treeOutline.setVisible(true);
-        treeOutline.rootDOMNode = WI.domManager.nodeForId(nodeId);
+        treeOutline.rootDOMNode = domNode;
         if (!treeOutline.children[0].hasChildren)
             treeOutline.element.classList.add("single-node");
         span.appendChild(treeOutline.element);
+
+        WI.View.dispatchContentResizedEvent(span);
     });
 
     return span;
@@ -187,7 +190,7 @@ WI.FormattedValue.createElementForNodePreview = function(preview, {remoteObjectA
 
     // Remaining node types are often #text, #document, etc, with attribute nodes potentially being any string.
     if (!matches) {
-        console.assert(!value.startsWith("<"), "Unexpected node preview format: " + value);
+        console.assert(!value.startsWith("<"), value);
         span.textContent = value;
         return span;
     }

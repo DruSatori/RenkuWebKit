@@ -27,6 +27,7 @@
 #include "config.h"
 #include "IntlLocale.h"
 
+#include "IntlCache.h"
 #include "IntlDateTimeFormat.h"
 #include "IntlObjectInlines.h"
 #include "JSCInlines.h"
@@ -79,7 +80,7 @@ class LocaleIDBuilder final {
 public:
     bool initialize(const String&);
     bool canonicalize();
-    CString toCanonical();
+    ASCIICString toCanonical();
 
     void overrideLanguageScriptRegionVariants(StringView language, StringView script, StringView region, StringView variants = { });
     bool setKeywordValue(ASCIILiteral key, StringView value);
@@ -93,11 +94,11 @@ bool LocaleIDBuilder::initialize(const String& tag)
     if (!isStructurallyValidLanguageTag(tag))
         return false;
     ASSERT(tag.containsOnlyASCII());
-    m_buffer = localeIDBufferForLanguageTagWithNullTerminator(tag.ascii());
+    m_buffer = localeIDBufferForLanguageTagWithNullTerminator(makeLossyASCIICString(tag));
     return m_buffer.size();
 }
 
-CString LocaleIDBuilder::toCanonical()
+ASCIICString LocaleIDBuilder::toCanonical()
 {
     ASSERT(m_buffer.size());
 
@@ -105,7 +106,7 @@ CString LocaleIDBuilder::toCanonical()
     if (!buffer)
         return { };
 
-    return canonicalizeUnicodeExtensionsAfterICULocaleCanonicalization(WTF::move(buffer.value())).span();
+    return ASCIICString { canonicalizeUnicodeExtensionsAfterICULocaleCanonicalization(WTF::move(buffer.value())).span() };
 }
 
 bool LocaleIDBuilder::canonicalize()
@@ -339,6 +340,15 @@ void IntlLocale::initializeLocale(JSGlobalObject* globalObject, const String& ta
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
+    bool hasNoOptions = optionsValue.isUndefined();
+    if (hasNoOptions) {
+        if (auto* cached = vm.intlCache().findCachedLocaleWithoutOptions(tag)) {
+            m_localeID = cached->localeID;
+            m_nonUnicodeExtensions = cached->nonUnicodeExtensions;
+            return;
+        }
+    }
+
     JSObject* options = intlCoerceOptionsToObject(globalObject, optionsValue);
     RETURN_IF_EXCEPTION(scope, void());
 
@@ -353,28 +363,28 @@ void IntlLocale::initializeLocale(JSGlobalObject* globalObject, const String& ta
     // Transform (-t-) extensions are handled as ICU keywords and don't need this.
     m_nonUnicodeExtensions = extractNonUnicodeBCP47Extensions(tag);
 
-    String language = intlStringOption(globalObject, options, vm.propertyNames->language, { }, { }, { });
+    String language = intlStringOption(globalObject, options, Identifiers::languageAtom(), { }, { }, { });
     RETURN_IF_EXCEPTION(scope, void());
     if (!language.isNull() && !isUnicodeLanguageSubtag(language)) {
         throwRangeError(globalObject, scope, "language is not a well-formed language value"_s);
         return;
     }
 
-    String script = intlStringOption(globalObject, options, vm.propertyNames->script, { }, { }, { });
+    String script = intlStringOption(globalObject, options, Identifiers::scriptAtom(), { }, { }, { });
     RETURN_IF_EXCEPTION(scope, void());
     if (!script.isNull() && !isUnicodeScriptSubtag(script)) {
         throwRangeError(globalObject, scope, "script is not a well-formed script value"_s);
         return;
     }
 
-    String region = intlStringOption(globalObject, options, vm.propertyNames->region, { }, { }, { });
+    String region = intlStringOption(globalObject, options, Identifiers::regionAtom(), { }, { }, { });
     RETURN_IF_EXCEPTION(scope, void());
     if (!region.isNull() && !isUnicodeRegionSubtag(region)) {
         throwRangeError(globalObject, scope, "region is not a well-formed region value"_s);
         return;
     }
 
-    String variants = intlStringOption(globalObject, options, vm.propertyNames->variants, { }, { }, { });
+    String variants = intlStringOption(globalObject, options, Identifiers::variantsAtom(), { }, { }, { });
     RETURN_IF_EXCEPTION(scope, void());
     if (!variants.isNull()) {
         constexpr auto variantsErrorMessage = "variants is not a well-formed variants value"_s;
@@ -389,7 +399,7 @@ void IntlLocale::initializeLocale(JSGlobalObject* globalObject, const String& ta
                 return;
             }
         } else {
-            UncheckedKeyHashSet<String> seenVariants;
+            HashSet<String> seenVariants;
             for (auto variant : variantList) {
                 if (!isUnicodeVariantSubtag(variant)) [[unlikely]] {
                     throwRangeError(globalObject, scope, variantsErrorMessage);
@@ -413,7 +423,7 @@ void IntlLocale::initializeLocale(JSGlobalObject* globalObject, const String& ta
         localeID.overrideLanguageScriptRegionVariants(language, script, region, variants);
     }
 
-    String calendar = intlStringOption(globalObject, options, vm.propertyNames->calendar, { }, { }, { });
+    String calendar = intlStringOption(globalObject, options, Identifiers::calendarAtom(), { }, { }, { });
     RETURN_IF_EXCEPTION(scope, void());
     if (!calendar.isNull()) {
         if (!isUnicodeLocaleIdentifierType(calendar) || !localeID.setKeywordValue("calendar"_s, calendar)) {
@@ -422,7 +432,7 @@ void IntlLocale::initializeLocale(JSGlobalObject* globalObject, const String& ta
         }
     }
 
-    String collation = intlStringOption(globalObject, options, vm.propertyNames->collation, { }, { }, { });
+    String collation = intlStringOption(globalObject, options, Identifiers::collationAtom(), { }, { }, { });
     RETURN_IF_EXCEPTION(scope, void());
     if (!collation.isNull()) {
         if (!isUnicodeLocaleIdentifierType(collation) || !localeID.setKeywordValue("collation"_s, collation)) {
@@ -431,7 +441,7 @@ void IntlLocale::initializeLocale(JSGlobalObject* globalObject, const String& ta
         }
     }
 
-    String firstDayOfWeek = intlStringOption(globalObject, options, vm.propertyNames->firstDayOfWeek, { }, { }, { });
+    String firstDayOfWeek = intlStringOption(globalObject, options, Identifiers::firstDayOfWeekAtom(), { }, { }, { });
     RETURN_IF_EXCEPTION(scope, void());
     if (!firstDayOfWeek.isNull()) {
         auto fw = weekdayToString(firstDayOfWeek);
@@ -441,28 +451,28 @@ void IntlLocale::initializeLocale(JSGlobalObject* globalObject, const String& ta
         }
     }
 
-    String hourCycle = intlStringOption(globalObject, options, vm.propertyNames->hourCycle, { "h11"_s, "h12"_s, "h23"_s, "h24"_s }, "hourCycle must be \"h11\", \"h12\", \"h23\", or \"h24\""_s, { });
+    String hourCycle = intlStringOption(globalObject, options, Identifiers::hourCycleAtom(), { "h11"_s, "h12"_s, "h23"_s, "h24"_s }, "hourCycle must be \"h11\", \"h12\", \"h23\", or \"h24\""_s, { });
     RETURN_IF_EXCEPTION(scope, void());
     if (!hourCycle.isNull()) {
         bool success = localeID.setKeywordValue("hours"_s, hourCycle);
         ASSERT_UNUSED(success, success);
     }
 
-    String caseFirst = intlStringOption(globalObject, options, vm.propertyNames->caseFirst, { "upper"_s, "lower"_s, "false"_s }, "caseFirst must be either \"upper\", \"lower\", or \"false\""_s, { });
+    String caseFirst = intlStringOption(globalObject, options, Identifiers::caseFirstAtom(), { "upper"_s, "lower"_s, "false"_s }, "caseFirst must be either \"upper\", \"lower\", or \"false\""_s, { });
     RETURN_IF_EXCEPTION(scope, void());
     if (!caseFirst.isNull()) {
         bool success = localeID.setKeywordValue("colcasefirst"_s, caseFirst);
         ASSERT_UNUSED(success, success);
     }
 
-    TriState numeric = intlBooleanOption(globalObject, options, vm.propertyNames->numeric);
+    TriState numeric = intlBooleanOption(globalObject, options, Identifiers::numericAtom());
     RETURN_IF_EXCEPTION(scope, void());
     if (numeric != TriState::Indeterminate) {
         bool success = localeID.setKeywordValue("colnumeric"_s, numeric == TriState::True ? "yes"_s : "no"_s);
         ASSERT_UNUSED(success, success);
     }
 
-    String numberingSystem = intlStringOption(globalObject, options, vm.propertyNames->numberingSystem, { }, { }, { });
+    String numberingSystem = intlStringOption(globalObject, options, Identifiers::numberingSystemAtom(), { }, { }, { });
     RETURN_IF_EXCEPTION(scope, void());
     if (!numberingSystem.isNull()) {
         if (!isUnicodeLocaleIdentifierType(numberingSystem) || !localeID.setKeywordValue("numbers"_s, numberingSystem)) {
@@ -476,6 +486,9 @@ void IntlLocale::initializeLocale(JSGlobalObject* globalObject, const String& ta
         throwTypeError(globalObject, scope, "failed to initialize Locale"_s);
         return;
     }
+
+    if (hasNoOptions)
+        vm.intlCache().cacheLocaleWithoutOptions(tag, m_localeID, m_nonUnicodeExtensions);
 }
 
 // https://tc39.es/ecma402/#sec-Intl.Locale.prototype.maximize
@@ -665,7 +678,7 @@ const String& IntlLocale::language()
         if (!buffer.size())
             m_language = "und"_s;
         else
-            m_language = buffer.span();
+            m_language = String::fromLatin1(buffer.span());
     }
     return m_language;
 }
@@ -677,7 +690,7 @@ const String& IntlLocale::script()
         Vector<char, 4> buffer;
         auto status = callBufferProducingFunction(uloc_getScript, m_localeID.data(), buffer);
         ASSERT_UNUSED(status, U_SUCCESS(status));
-        m_script = buffer.span();
+        m_script = String::fromLatin1(buffer.span());
     }
     return m_script;
 }
@@ -689,7 +702,7 @@ const String& IntlLocale::region()
         Vector<char, 3> buffer;
         auto status = callBufferProducingFunction(uloc_getCountry, m_localeID.data(), buffer);
         ASSERT_UNUSED(status, U_SUCCESS(status));
-        m_region = buffer.span();
+        m_region = String::fromLatin1(buffer.span());
     }
     return m_region;
 }
@@ -805,7 +818,7 @@ JSArray* IntlLocale::calendars(JSGlobalObject* globalObject)
     const char* pointer;
     int32_t length = 0;
     while ((pointer = uenum_next(calendars.get(), &length, &status)) && U_SUCCESS(status)) {
-        String calendar(unsafeMakeSpan(pointer, static_cast<size_t>(length)));
+        String calendar = String::fromLatin1(unsafeMakeSpan(pointer, static_cast<size_t>(length)));
         if (auto mapped = mapICUCalendarKeywordToBCP47(calendar))
             calendar = WTF::move(mapped.value());
 
@@ -847,7 +860,7 @@ JSArray* IntlLocale::collations(JSGlobalObject* globalObject)
     const char* pointer;
     int32_t length = 0;
     while ((pointer = uenum_next(enumeration.get(), &length, &status)) && U_SUCCESS(status)) {
-        String collation(unsafeMakeSpan(pointer, static_cast<size_t>(length)));
+        String collation = String::fromLatin1(unsafeMakeSpan(pointer, static_cast<size_t>(length)));
         // 1.1.3 step 4, The values "standard" and "search" must be excluded from list.
         if (collation == "standard"_s || collation == "search"_s)
             continue;
@@ -960,7 +973,7 @@ JSValue IntlLocale::timeZones(JSGlobalObject* globalObject)
         return jsUndefined();
 
     UErrorCode status = U_ZERO_ERROR;
-    auto enumeration = std::unique_ptr<UEnumeration, ICUDeleter<uenum_close>>(ucal_openTimeZoneIDEnumeration(UCAL_ZONE_TYPE_CANONICAL, region.utf8().data(), nullptr, &status));
+    auto enumeration = std::unique_ptr<UEnumeration, ICUDeleter<uenum_close>>(ucal_openTimeZoneIDEnumeration(UCAL_ZONE_TYPE_CANONICAL, makeLossyASCIICString(region).data(), nullptr, &status));
     if (!U_SUCCESS(status)) {
         throwTypeError(globalObject, scope, "invalid locale"_s);
         return { };
@@ -969,7 +982,7 @@ JSValue IntlLocale::timeZones(JSGlobalObject* globalObject)
     int32_t length;
     const char* collation;
     while ((collation = uenum_next(enumeration.get(), &length, &status)) && U_SUCCESS(status))
-        elements.constructAndAppend(std::span { collation, static_cast<size_t>(length) });
+        elements.append(String::fromLatin1(unsafeMakeSpan(collation, static_cast<size_t>(length))));
     if (!U_SUCCESS(status)) {
         throwTypeError(globalObject, scope, "invalid locale"_s);
         return { };
@@ -1013,7 +1026,7 @@ JSObject* IntlLocale::textInfo(JSGlobalObject* globalObject)
     }
 
     JSObject* result = constructEmptyObject(globalObject);
-    result->putDirect(vm, Identifier::fromString(vm, "direction"_s), layoutString);
+    result->putDirect(vm, Identifiers::directionAtom(), layoutString);
     return result;
 }
 
@@ -1095,8 +1108,8 @@ JSObject* IntlLocale::weekInfo(JSGlobalObject* globalObject)
     RETURN_IF_EXCEPTION(scope, { });
 
     JSObject* result = constructEmptyObject(globalObject);
-    result->putDirect(vm, Identifier::fromString(vm, "firstDay"_s), jsNumber(convertUCalendarDaysOfWeekToMondayBasedDay(firstDayOfWeek)));
-    result->putDirect(vm, Identifier::fromString(vm, "weekend"_s), weekendArray);
+    result->putDirect(vm, Identifiers::firstDayAtom(), jsNumber(convertUCalendarDaysOfWeekToMondayBasedDay(firstDayOfWeek)));
+    result->putDirect(vm, Identifiers::weekendAtom(), weekendArray);
     return result;
 }
 

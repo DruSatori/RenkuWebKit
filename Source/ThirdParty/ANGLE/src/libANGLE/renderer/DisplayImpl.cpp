@@ -43,11 +43,6 @@ DisplayImpl::~DisplayImpl()
     ASSERT(mState.surfaceMap.empty());
 }
 
-egl::Error DisplayImpl::prepareForCall()
-{
-    return egl::NoError();
-}
-
 egl::Error DisplayImpl::releaseThread()
 {
     return egl::NoError();
@@ -77,6 +72,11 @@ egl::Error DisplayImpl::forceGPUSwitch(EGLint gpuIDHigh, EGLint gpuIDLow)
 egl::Error DisplayImpl::waitUntilWorkScheduled()
 {
     return egl::NoError();
+}
+
+egl::Error DisplayImpl::loseDevice()
+{
+    return egl::Error(EGL_BAD_ACCESS);
 }
 
 egl::Error DisplayImpl::validateClientBuffer(const egl::Config *configuration,

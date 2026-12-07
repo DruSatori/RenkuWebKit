@@ -29,56 +29,50 @@
 
 #include "RemoteTextureProxy.h"
 #include "WebGPUIdentifier.h"
-#include <WebCore/WebGPUTextureView.h>
+#include <WebCore/WebGPUCppAPI.h>
 #include <wtf/TZoneMalloc.h>
 
 namespace WebKit::WebGPU {
 
-class ConvertToBackingContext;
-
-class RemoteTextureViewProxy final : public WebCore::WebGPU::TextureView {
+class RemoteTextureViewProxy final : public ::WebGPU::TextureView {
     WTF_MAKE_TZONE_ALLOCATED(RemoteTextureViewProxy);
 public:
-    static Ref<RemoteTextureViewProxy> create(RemoteTextureProxy& parent, ConvertToBackingContext& convertToBackingContext, WebGPUIdentifier identifier)
+    static Ref<RemoteTextureViewProxy> create(RemoteTextureProxy& parent, WebGPUTextureViewIdentifier identifier)
     {
-        return adoptRef(*new RemoteTextureViewProxy(parent, convertToBackingContext, identifier));
+        return adoptRef(*new RemoteTextureViewProxy(parent, identifier));
     }
 
     virtual ~RemoteTextureViewProxy();
 
-    RemoteGPUProxy& root() const { return m_root; }
+    RemoteGPUProxy& root() const LIFETIME_BOUND { return m_root; }
+    WebGPUTextureViewIdentifier backing() const { return m_backing; }
+
+    void setLabel(String&&) final;
+    bool isValid() const final;
 
 private:
-    friend class DowncastConvertToBackingContext;
-
-    RemoteTextureViewProxy(RemoteTextureProxy&, ConvertToBackingContext&, WebGPUIdentifier);
+    RemoteTextureViewProxy(RemoteTextureProxy&, WebGPUTextureViewIdentifier);
 
     RemoteTextureViewProxy(const RemoteTextureViewProxy&) = delete;
     RemoteTextureViewProxy(RemoteTextureViewProxy&&) = delete;
     RemoteTextureViewProxy& operator=(const RemoteTextureViewProxy&) = delete;
     RemoteTextureViewProxy& operator=(RemoteTextureViewProxy&&) = delete;
 
-    bool isRemoteTextureViewProxy() const final { return true; }
-
-    WebGPUIdentifier backing() const { return m_backing; }
-    
     template<typename T>
     [[nodiscard]] IPC::Error send(T&& message)
     {
-        return protect(root().streamClientConnection())->send(WTF::move(message), backing());
+        return protect(root().streamClientConnection())->send(std::forward<T>(message), backing());
     }
 
-    void setLabelInternal(const String&) final;
-
-    WebGPUIdentifier m_backing;
-    const Ref<ConvertToBackingContext> m_convertToBackingContext;
+    WebGPUTextureViewIdentifier m_backing;
     const Ref<RemoteGPUProxy> m_root;
 };
 
 } // namespace WebKit::WebGPU
 
 SPECIALIZE_TYPE_TRAITS_BEGIN(WebKit::WebGPU::RemoteTextureViewProxy)
-    static bool isType(const WebCore::WebGPU::TextureView& view) { return view.isRemoteTextureViewProxy(); }
+    // In the Web Process, every WebGPU::TextureView is a RemoteTextureViewProxy.
+    static bool isType(const ::WebGPU::TextureView&) { return true; }
 SPECIALIZE_TYPE_TRAITS_END()
 
 #endif // ENABLE(GPU_PROCESS)

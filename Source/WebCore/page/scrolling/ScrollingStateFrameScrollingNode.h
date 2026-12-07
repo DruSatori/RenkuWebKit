@@ -81,12 +81,9 @@ public:
     FloatBoxExtent obscuredContentInsets() const { return m_obscuredContentInsets; }
     WEBCORE_EXPORT void setObscuredContentInsets(const FloatBoxExtent&);
 
-    // The target offset for rubber band animations when refresh controller is present.
-    // When non-zero, rubber banding will snap to this offset instead of the edge.
-#if HAVE(NSREFRESHCONTROLLER)
-    float topScrollStretchForRefreshController() const { return m_topScrollStretchForRefreshController; }
-    WEBCORE_EXPORT void setTopScrollStretchForRefreshController(float);
-#endif
+    // The horizontal space taken up by a vertical scrollbar placed on the left, which the contents are shifted right by.
+    int insetForLeftScrollbarSpace() const { return m_insetForLeftScrollbarSpace; }
+    WEBCORE_EXPORT void setInsetForLeftScrollbarSpace(int);
 
     const LayerRepresentation& rootContentsLayer() const LIFETIME_BOUND { return m_rootContentsLayer; }
     WEBCORE_EXPORT void setRootContentsLayer(const LayerRepresentation&);
@@ -129,7 +126,7 @@ public:
     bool overlayScrollbarsEnabled() const { return m_overlayScrollbarsEnabled; }
     WEBCORE_EXPORT void setOverlayScrollbarsEnabled(bool);
 
-    WEBCORE_EXPORT bool NODELETE isMainFrame() const;
+    NODELETE WEBCORE_EXPORT bool isMainFrame() const;
     
     void dumpProperties(WTF::TextStream&, OptionSet<ScrollingStateTreeAsTextBehavior>) const override;
 
@@ -177,9 +174,6 @@ private:
         int footerHeight,
         ScrollBehaviorForFixedElements&&,
         FloatBoxExtent&& obscuredContentInsets,
-#if HAVE(NSREFRESHCONTROLLER)
-        float topScrollStretchForRefreshController,
-#endif
         bool visualViewportIsSmallerThanLayoutViewport,
         bool asyncFrameOrOverflowScrollingEnabled,
         bool wheelEventGesturesBecomeNonBlocking,
@@ -189,7 +183,8 @@ private:
         FloatPoint minLayoutViewportOrigin,
         FloatPoint maxLayoutViewportOrigin,
         std::optional<FloatSize> overrideVisualViewportSize,
-        bool overlayScrollbarsEnabled
+        bool overlayScrollbarsEnabled,
+        int insetForLeftScrollbarSpace
     );
 
     ScrollingStateFrameScrollingNode(ScrollingStateTree&, ScrollingNodeType, ScrollingNodeID);
@@ -214,11 +209,9 @@ private:
 
     float m_frameScaleFactor { 1 };
     FloatBoxExtent m_obscuredContentInsets;
-#if HAVE(NSREFRESHCONTROLLER)
-    float m_topScrollStretchForRefreshController { 0 };
-#endif
     int m_headerHeight { 0 };
     int m_footerHeight { 0 };
+    int m_insetForLeftScrollbarSpace { 0 };
     ScrollBehaviorForFixedElements m_behaviorForFixed { ScrollBehaviorForFixedElements::StickToDocumentBounds };
     bool m_visualViewportIsSmallerThanLayoutViewport { false };
     bool m_asyncFrameOrOverflowScrollingEnabled { false };

@@ -47,14 +47,14 @@ public:
     explicit LibWebRTCNetwork(WebProcess&);
     ~LibWebRTCNetwork();
 
-    IPC::Connection* connection() { return m_connection.get(); }
+    IPC::Connection* connection() LIFETIME_BOUND { return m_connection.get(); }
     void setConnection(RefPtr<IPC::Connection>&&);
 
     void networkProcessCrashed() final;
     void setAsActive() final;
 
     WebRTCMonitor& monitor() LIFETIME_BOUND { return m_webNetworkMonitor; }
-    LibWebRTCSocketFactory& socketFactory() { return m_socketFactory; }
+    LibWebRTCSocketFactory& socketFactory() LIFETIME_BOUND { return m_socketFactory; }
 
     void disableNonLocalhostConnections() { socketFactory().disableNonLocalhostConnections(); }
 
@@ -63,7 +63,7 @@ public:
 private:
     void setSocketFactoryConnection();
 
-    void signalReadPacket(WebCore::LibWebRTCSocketIdentifier, std::span<const uint8_t>, const RTCNetwork::IPAddress&, uint16_t port, int64_t, WebRTCNetwork::EcnMarking);
+    void signalReadPacket(WebCore::LibWebRTCSocketIdentifier, std::span<const uint8_t>, const RTCNetwork::SocketAddress&, int64_t, WebRTCNetwork::EcnMarking);
     void signalSentPacket(WebCore::LibWebRTCSocketIdentifier, int64_t, int64_t);
     void signalAddressReady(WebCore::LibWebRTCSocketIdentifier, const RTCNetwork::SocketAddress&);
     void signalConnect(WebCore::LibWebRTCSocketIdentifier);

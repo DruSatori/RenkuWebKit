@@ -35,8 +35,7 @@
 #include "SystemFontDatabase.h"
 #include <wtf/text/TextStream.h>
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 // MARK: - Conversion
 
@@ -46,7 +45,7 @@ auto CSSValueConversion<FontFamilies>::operator()(BuilderState& state, const CSS
 
     if (RefPtr keywordValue = dynamicDowncast<CSSKeywordValue>(value)) {
         auto valueID = keywordValue->valueID();
-        if (valueID == CSSValueWebkitBody) {
+        if (valueID == CSSValueID::WebkitBody) {
             return {
                 AtomString { state.document().settings().standardFontFamily() },
                 FontFamilyKind::Specified
@@ -100,7 +99,7 @@ auto CSSValueConversion<FontFamilies>::operator()(BuilderState& state, const CSS
                 return { nullAtom(), FontFamilyKind::Generic };
 
             auto valueID = keywordValue->valueID();
-            if (valueID == CSSValueWebkitBody)
+            if (valueID == CSSValueID::WebkitBody)
                 return { AtomString { state.document().settings().standardFontFamily() }, FontFamilyKind::Specified };
 
             return { genericFontFamily(valueID), FontFamilyKind::Generic };
@@ -133,5 +132,4 @@ TextStream& operator<<(TextStream& ts, const FontFamily& fontFamily)
     return ts << fontFamily.value;
 }
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

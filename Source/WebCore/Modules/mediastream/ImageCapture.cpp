@@ -104,33 +104,14 @@ void ImageCapture::takePhoto(PhotoSettings&& settings, DOMPromiseDeferred<IDLInt
 
             ALWAYS_LOG_WITH_THIS(&capture, identifier, "resolving promise");
 
-            // FIXME: This is a static analysis false positive (rdar://146889777).
-            SUPPRESS_UNCOUNTED_ARG promise.resolve(Blob::create(capture.scriptExecutionContext(), WTF::move(get<0>(result.value())), WTF::move(get<1>(result.value()))));
+            promise.resolve(Blob::create(protect(capture.scriptExecutionContext()), WTF::move(get<0>(result.value())), WTF::move(get<1>(result.value()))));
         });
     });
 }
 
-// FIXME: Move this routine to VideoFrame.
-static ImageOrientation NODELETE videoFrameOrientation(const VideoFrame& videoFrame)
-{
-    switch (videoFrame.rotation()) {
-    case VideoFrame::Rotation::None:
-        return videoFrame.isMirrored() ? ImageOrientation::Orientation::OriginTopRight : ImageOrientation::Orientation::OriginTopLeft;
-    case VideoFrame::Rotation::Right:
-        return videoFrame.isMirrored() ? ImageOrientation::Orientation::OriginRightBottom : ImageOrientation::Orientation::OriginRightTop;
-    case VideoFrame::Rotation::UpsideDown:
-        return videoFrame.isMirrored() ? ImageOrientation::Orientation::OriginBottomLeft : ImageOrientation::Orientation::OriginBottomRight;
-    case VideoFrame::Rotation::Left:
-        return videoFrame.isMirrored() ? ImageOrientation::Orientation::OriginLeftTop : ImageOrientation::Orientation::OriginLeftBottom;
-    }
-    ASSERT_NOT_REACHED();
-    return ImageOrientation::Orientation::OriginTopLeft;
-}
-
 static Ref<ImageBitmap> createImageBitmapViaDrawing(Ref<ImageBuffer>&& imageBuffer, VideoFrame& videoFrame)
 {
-    bool shouldDiscardAlpha = false;
-    imageBuffer->context().drawVideoFrame(videoFrame, { { }, imageBuffer->backendSize() }, videoFrameOrientation(videoFrame), shouldDiscardAlpha);
+    imageBuffer->context().drawVideoFrame(videoFrame, { { }, imageBuffer->backendSize() }, ShouldDiscardAlpha::No, { videoFrame.orientation() });
 
     bool isOriginClean = true;
     return ImageBitmap::create(WTF::move(imageBuffer), isOriginClean);
@@ -138,7 +119,7 @@ static Ref<ImageBitmap> createImageBitmapViaDrawing(Ref<ImageBuffer>&& imageBuff
 
 static Ref<ImageBitmap> createImageBitmapFromNativeImage(Ref<ImageBuffer>&& imageBuffer, NativeImage& nativeImage, ImageOrientation orientation)
 {
-    imageBuffer->context().drawNativeImage(nativeImage, { { }, imageBuffer->backendSize() }, { { }, imageBuffer->backendSize() }, ImagePaintingOptions { orientation });
+    imageBuffer->context().drawNativeImage(nativeImage, { { }, imageBuffer->backendSize() }, { { }, imageBuffer->backendSize() }, RasterDrawingOptions { orientation });
 
     bool isOriginClean = true;
     return ImageBitmap::create(WTF::move(imageBuffer), isOriginClean);
@@ -146,10 +127,8 @@ static Ref<ImageBitmap> createImageBitmapFromNativeImage(Ref<ImageBuffer>&& imag
 
 static void createImageBitmap(VideoFrame& videoFrame, CompletionHandler<void(RefPtr<ImageBitmap>&&)>&& completionHandler)
 {
-    IntSize size { static_cast<int>(videoFrame.presentationSize().width()), static_cast<int>(videoFrame.presentationSize().height()) };
-    if (videoFrame.has90DegreeRotation())
-        size = { size.height(), size.width() };
-    auto imageBuffer = ImageBuffer::create(size, RenderingMode::Unaccelerated, RenderingPurpose::Unspecified, 1, DestinationColorSpace::SRGB(), PixelFormat::BGRA8);
+    auto size = videoFrame.rotatedSize();
+    auto imageBuffer = ImageBuffer::create(size, RenderingMode::Unaccelerated, RenderingPurpose::Unspecified, 1, ColorSpace::SRGB(), PixelFormat::BGRA8);
     if (!imageBuffer) {
         completionHandler({ });
         return;
@@ -168,7 +147,7 @@ static void createImageBitmap(VideoFrame& videoFrame, CompletionHandler<void(Ref
                 return;
             }
 
-            completionHandler(createImageBitmapFromNativeImage(WTF::move(imageBuffer), *image, videoFrameOrientation(videoFrame)));
+            completionHandler(createImageBitmapFromNativeImage(WTF::move(imageBuffer), *image, videoFrame->orientation()));
         });
         return;
     }
@@ -194,7 +173,7 @@ static void createImageBitmapOrException(VideoFrame& videoFrame, CompletionHandl
 
 class ImageCaptureVideoFrameObserver : public RealtimeMediaSource::VideoFrameObserver, public ThreadSafeRefCountedAndCanMakeThreadSafeWeakPtr<ImageCaptureVideoFrameObserver, WTF::DestructionThread::MainRunLoop> {
 public:
-    static Ref<ImageCaptureVideoFrameObserver> create(Ref<RealtimeMediaSource>&& source) { return adoptRef(*new ImageCaptureVideoFrameObserver(WTF::move(source))); }
+    NODELETE static Ref<ImageCaptureVideoFrameObserver> create(Ref<RealtimeMediaSource>&& source) { return adoptRef(*new ImageCaptureVideoFrameObserver(WTF::move(source))); }
     ~ImageCaptureVideoFrameObserver()
     {
         ASSERT(m_callbacks.isEmpty());
@@ -250,7 +229,7 @@ private:
 
     void processVideoFrame(VideoFrame& frame)
     {
-        ASSERT(isMainThread());
+        RELEASE_ASSERT(isMainThread());
         if (m_callbacks.isEmpty())
             return;
 

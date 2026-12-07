@@ -22,16 +22,14 @@
 
 #include <wtf/text/AtomString.h>
 
-namespace WebCore {
+namespace WebCore::InputTypeNames {
 
-namespace InputTypeNames {
-
-const AtomString& NODELETE button();
+NODELETE const AtomString& button();
 const AtomString& checkbox();
 const AtomString& color();
 const AtomString& date();
 const AtomString& datetimelocal();
-const AtomString& NODELETE email();
+NODELETE const AtomString& email();
 const AtomString& file();
 const AtomString& hidden();
 const AtomString& image();
@@ -40,15 +38,13 @@ const AtomString& number();
 const AtomString& password();
 const AtomString& radio();
 const AtomString& range();
-const AtomString& NODELETE reset();
-const AtomString& NODELETE search();
-const AtomString& NODELETE submit();
-const AtomString& NODELETE telephone();
-const AtomString& NODELETE text();
+NODELETE const AtomString& reset();
+NODELETE const AtomString& search();
+NODELETE const AtomString& submit();
+NODELETE const AtomString& telephone();
+NODELETE const AtomString& text();
 const AtomString& time();
-const AtomString& NODELETE url();
+NODELETE const AtomString& url();
 const AtomString& week();
 
-}
-
-} // namespace WebCore
+} // namespace WebCore::InputTypeNames

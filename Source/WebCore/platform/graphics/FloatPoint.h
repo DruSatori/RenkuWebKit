@@ -61,7 +61,7 @@ class FloatPoint {
 public:
     constexpr FloatPoint() = default;
     constexpr FloatPoint(float x, float y) : m_x(x), m_y(y) { }
-    WEBCORE_EXPORT FloatPoint(const IntPoint&);
+    NODELETE WEBCORE_EXPORT FloatPoint(const IntPoint&);
     explicit FloatPoint(const FloatSize& size) : m_x(size.width()), m_y(size.height()) { }
     explicit FloatPoint(const DoublePoint& point)
         : m_x(static_cast<float>(point.x())), m_y(static_cast<float>(point.y())) { }
@@ -69,7 +69,7 @@ public:
     static constexpr FloatPoint zero() { return FloatPoint(); }
     constexpr bool isZero() const { return !m_x && !m_y; }
 
-    WEBCORE_EXPORT static FloatPoint NODELETE narrowPrecision(double x, double y);
+    NODELETE WEBCORE_EXPORT static FloatPoint narrowPrecision(double x, double y);
 
     constexpr float x() const { return m_x; }
     constexpr float y() const { return m_y; }
@@ -137,7 +137,7 @@ public:
 
     void rotate(double angleInRadians, const FloatPoint& aboutPoint);
 
-    WEBCORE_EXPORT void NODELETE normalize();
+    NODELETE WEBCORE_EXPORT void normalize();
 
     constexpr float dot(const FloatPoint& a) const
     {
@@ -150,7 +150,7 @@ public:
         return m_x * a.y() - m_y * a.x();
     }
 
-    float slopeAngleRadians() const;
+    NODELETE float slopeAngleRadians() const;
 
     float length() const
     {
@@ -162,9 +162,9 @@ public:
         return m_x * m_x + m_y * m_y;
     }
 
-    WEBCORE_EXPORT FloatPoint constrainedBetween(const FloatPoint& min, const FloatPoint& max) const;
+    NODELETE WEBCORE_EXPORT FloatPoint constrainedBetween(const FloatPoint& min, const FloatPoint& max) const;
     
-    WEBCORE_EXPORT FloatPoint constrainedWithin(const FloatRect&) const;
+    NODELETE WEBCORE_EXPORT FloatPoint constrainedWithin(const FloatRect&) const;
 
     constexpr FloatPoint shrunkTo(const FloatPoint& other) const
     {
@@ -187,8 +187,8 @@ public:
     }
 
 #if USE(CG)
-    WEBCORE_EXPORT FloatPoint(const CGPoint&);
-    WEBCORE_EXPORT operator CGPoint() const;
+    NODELETE WEBCORE_EXPORT FloatPoint(const CGPoint&);
+    NODELETE WEBCORE_EXPORT operator CGPoint() const;
 #endif
 
 #if PLATFORM(HAIKU)
@@ -197,14 +197,16 @@ public:
 #endif
 
 #if PLATFORM(WIN)
-    WEBCORE_EXPORT FloatPoint(const POINT&);
+    NODELETE WEBCORE_EXPORT FloatPoint(const POINT&);
 #endif
 
-    WEBCORE_EXPORT FloatPoint NODELETE matrixTransform(const TransformationMatrix&) const;
-    WEBCORE_EXPORT FloatPoint matrixTransform(const AffineTransform&) const;
+    NODELETE WEBCORE_EXPORT FloatPoint matrixTransform(const TransformationMatrix&) const;
+    NODELETE WEBCORE_EXPORT FloatPoint matrixTransform(const AffineTransform&) const;
 
     static constexpr FloatPoint nanPoint();
     constexpr bool isNaN() const;
+
+    bool isFinite() const { return std::isfinite(m_x) && std::isfinite(m_y); }
 
     WEBCORE_EXPORT String toJSONString() const;
     WEBCORE_EXPORT Ref<JSON::Object> toJSONObject() const;

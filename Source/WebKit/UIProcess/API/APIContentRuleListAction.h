@@ -37,12 +37,12 @@ public:
     static Ref<ContentRuleListAction> create(WebCore::ContentRuleListResults::Result&&);
     virtual ~ContentRuleListAction();
 
-    bool NODELETE blockedLoad() const;
-    bool NODELETE madeHTTPS() const;
-    bool NODELETE blockedCookies() const;
-    bool NODELETE redirected() const;
-    bool NODELETE modifiedHeaders() const;
-    const Vector<WTF::String>& NODELETE notifications() const LIFETIME_BOUND;
+    NODELETE bool blockedLoad() const;
+    NODELETE bool madeHTTPS() const;
+    NODELETE bool blockedCookies() const;
+    NODELETE bool redirected() const;
+    NODELETE bool modifiedHeaders() const;
+    NODELETE const Vector<WTF::String>& notifications() const LIFETIME_BOUND;
 
 private:
     ContentRuleListAction(WebCore::ContentRuleListResults::Result&&);

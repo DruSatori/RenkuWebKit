@@ -13,7 +13,6 @@
 #include "libANGLE/Context.h"
 #include "libANGLE/Context.inl.h"
 #include "libANGLE/PixelLocalStorage.h"
-#include "libANGLE/renderer/OverlayImpl.h"
 #include "libANGLE/renderer/gl/BufferGL.h"
 #include "libANGLE/renderer/gl/CompilerGL.h"
 #include "libANGLE/renderer/gl/FenceNVGL.h"
@@ -97,14 +96,19 @@ ContextGL::ContextGL(const gl::State &state,
                      const std::shared_ptr<RendererGL> &renderer,
                      RobustnessVideoMemoryPurgeStatus robustnessVideoMemoryPurgeStatus)
     : ContextImpl(state, errorSet),
+      mRenderer(renderer),
+      mRobustnessVideoMemoryPurgeStatus(robustnessVideoMemoryPurgeStatus),
       // Maximum 3 cached depth initialization PBOs stored for now; can be changed in the future if
       // needed.
-      mDepthInitPBOs(/*max=*/3),
-      mRenderer(renderer),
-      mRobustnessVideoMemoryPurgeStatus(robustnessVideoMemoryPurgeStatus)
+      mDepthInitPBOs(/*max=*/3)
 {}
 
 ContextGL::~ContextGL() {}
+
+void ContextGL::onDestroy(const gl::Context *context)
+{
+    mDepthInitPBOs.Clear();
+}
 
 angle::Result ContextGL::initialize(const angle::ImageLoadContext &imageLoadContext)
 {
@@ -144,7 +148,7 @@ FramebufferImpl *ContextGL::createFramebuffer(const gl::FramebufferState &data)
         funcs->genFramebuffers(1, &fbo);
     }
 
-    return new FramebufferGL(data, fbo, false);
+    return new FramebufferGL(data, fbo, false, funcs, getStateManager());
 }
 
 TextureImpl *ContextGL::createTexture(const gl::TextureState &state)
@@ -186,6 +190,10 @@ VertexArrayImpl *ContextGL::createVertexArray(const gl::VertexArrayState &data,
 {
     const FunctionsGL *functions      = getFunctions();
     const angle::FeaturesGL &features = getFeaturesGL();
+    StateManagerGL *stateManager      = getStateManager();
+
+    GLuint vaoID           = 0;
+    bool vertexArrayOwnsID = false;
 
     // Use the shared default vertex array when forced to for workarounds
     // (syncAllVertexArraysToDefault) or for the frontend default vertex array so that client data
@@ -196,17 +204,17 @@ VertexArrayImpl *ContextGL::createVertexArray(const gl::VertexArrayState &data,
         (features.syncDefaultVertexArraysToDefault.enabled && data.isDefault() &&
          mState.areClientArraysEnabled()))
     {
-        StateManagerGL *stateManager = getStateManager();
-
-        return new VertexArrayGL(data, stateManager->getDefaultVAO(), vertexArrayBuffers,
-                                 stateManager->getDefaultVAOState());
+        vaoID             = stateManager->getDefaultVAO();
+        vertexArrayOwnsID = false;
     }
     else
     {
-        GLuint vao = 0;
-        functions->genVertexArrays(1, &vao);
-        return new VertexArrayGL(data, vao, vertexArrayBuffers);
+        functions->genVertexArrays(1, &vaoID);
+        vertexArrayOwnsID = true;
     }
+
+    VertexArrayStateGL *vaoState = stateManager->getOrCreateVAOState(vaoID);
+    return new VertexArrayGL(data, vaoID, vertexArrayOwnsID, vertexArrayBuffers, vaoState);
 }
 
 QueryImpl *ContextGL::createQuery(gl::QueryType type)
@@ -240,7 +248,12 @@ TransformFeedbackImpl *ContextGL::createTransformFeedback(const gl::TransformFee
 
 SamplerImpl *ContextGL::createSampler(const gl::SamplerState &state)
 {
-    return new SamplerGL(state, getFunctions(), getStateManager());
+    const FunctionsGL *functions = getFunctions();
+
+    GLuint sampler = 0;
+    functions->genSamplers(1, &sampler);
+
+    return new SamplerGL(state, sampler);
 }
 
 ProgramPipelineImpl *ContextGL::createProgramPipeline(const gl::ProgramPipelineState &data)
@@ -266,12 +279,6 @@ SemaphoreImpl *ContextGL::createSemaphore()
     functions->genSemaphoresEXT(1, &semaphore);
 
     return new SemaphoreGL(semaphore);
-}
-
-OverlayImpl *ContextGL::createOverlay(const gl::OverlayState &state)
-{
-    // Not implemented.
-    return new OverlayImpl(state);
 }
 
 angle::Result ContextGL::flush(const gl::Context *context)
@@ -301,9 +308,7 @@ ANGLE_INLINE angle::Result ContextGL::setDrawArraysState(const gl::Context *cont
         ANGLE_TRY(vaoGL->syncClientSideData(context, executable->getActiveAttribLocationsMask(),
                                             first, count, instanceCount));
 
-#if defined(ANGLE_STATE_VALIDATION_ENABLED)
-        ANGLE_TRY(vaoGL->validateState(context));
-#endif  // ANGLE_STATE_VALIDATION_ENABLED
+        validateState(StateTypes{StateType::GlobalState, StateType::VAOState});
     }
     else if (features.shiftInstancedArrayDataWithOffset.enabled && first == 0)
     {
@@ -365,10 +370,7 @@ ANGLE_INLINE angle::Result ContextGL::setDrawElementsState(const gl::Context *co
         ANGLE_TRY(stateManager->setPrimitiveRestartIndex(context, primitiveRestartIndex));
     }
 
-#if defined(ANGLE_STATE_VALIDATION_ENABLED)
-    const VertexArrayGL *vaoGL = GetImplAs<VertexArrayGL>(vao);
-    ANGLE_TRY(vaoGL->validateState(context));
-#endif  // ANGLE_STATE_VALIDATION_ENABLED
+    validateState(StateTypes{StateType::GlobalState, StateType::VAOState});
 
     return angle::Result::Continue;
 }
@@ -381,9 +383,7 @@ angle::Result ContextGL::drawArrays(const gl::Context *context,
     const gl::ProgramExecutable *executable = context->getState().getProgramExecutable();
     const GLsizei instanceCount             = GetDrawAdjustedInstanceCount(executable);
 
-#if defined(ANGLE_STATE_VALIDATION_ENABLED)
-    validateState();
-#endif
+    validateState(StateTypes{StateType::GlobalState});
 
     ANGLE_TRY(setDrawArraysState(context, first, count, instanceCount));
     if (!executable->usesMultiview())
@@ -418,7 +418,8 @@ angle::Result ContextGL::drawArraysInstanced(const gl::Context *context,
     return angle::Result::Continue;
 }
 
-gl::AttributesMask ContextGL::updateAttributesForBaseInstance(GLuint baseInstance)
+gl::AttributesMask ContextGL::updateAttributesForBaseInstance(const gl::Context *context,
+                                                              GLuint baseInstance)
 {
     const gl::ProgramExecutable *executable = getState().getProgramExecutable();
     gl::AttributesMask attribToUpdateMask;
@@ -444,7 +445,8 @@ gl::AttributesMask ContextGL::updateAttributesForBaseInstance(GLuint baseInstanc
                 // and that information is in VertexArrayGL.
                 // Assert that the buffer is non-null because this case isn't handled.
                 ASSERT(buffer);
-                getStateManager()->bindBuffer(gl::BufferBinding::Array, buffer->getBufferID());
+                getStateManager()->bindBuffer(gl::BufferBinding::Array, buffer->getBufferID(),
+                                              context->isHardenedContext());
                 if (attrib.format->isPureInt())
                 {
                     functions->vertexAttribIPointer(attribIndex, attrib.format->channelCount,
@@ -465,7 +467,7 @@ gl::AttributesMask ContextGL::updateAttributesForBaseInstance(GLuint baseInstanc
     return attribToUpdateMask;
 }
 
-void ContextGL::resetUpdatedAttributes(gl::AttributesMask attribMask)
+void ContextGL::resetUpdatedAttributes(const gl::Context *context, gl::AttributesMask attribMask)
 {
     const FunctionsGL *functions = getFunctions();
     for (size_t attribIndex : attribMask)
@@ -475,7 +477,8 @@ void ContextGL::resetUpdatedAttributes(gl::AttributesMask attribMask)
         const gl::Buffer *buffer =
             mState.getVertexArray()->getVertexArrayBuffer(attrib.bindingIndex);
         getStateManager()->bindBuffer(gl::BufferBinding::Array,
-                                      GetImplAs<BufferGL>(buffer)->getBufferID());
+                                      GetImplAs<BufferGL>(buffer)->getBufferID(),
+                                      context->isHardenedContext());
         if (attrib.format->isPureInt())
         {
             functions->vertexAttribIPointer(static_cast<GLuint>(attribIndex),
@@ -522,12 +525,13 @@ angle::Result ContextGL::drawArraysInstancedBaseInstance(const gl::Context *cont
         // pointer offset calling vertexAttribPointer Will refactor stateCache and pass baseInstance
         // to setDrawArraysState to set pointer offset
 
-        gl::AttributesMask attribToResetMask = updateAttributesForBaseInstance(baseInstance);
+        gl::AttributesMask attribToResetMask =
+            updateAttributesForBaseInstance(context, baseInstance);
 
         ANGLE_GL_TRY(context, functions->drawArraysInstanced(ToGLenum(mode), first, count,
                                                              adjustedInstanceCount));
 
-        resetUpdatedAttributes(attribToResetMask);
+        resetUpdatedAttributes(context, attribToResetMask);
     }
 
     mRenderer->markWorkSubmitted();
@@ -546,9 +550,7 @@ angle::Result ContextGL::drawElements(const gl::Context *context,
     const GLsizei instanceCount             = GetDrawAdjustedInstanceCount(executable);
     const void *drawIndexPtr                = nullptr;
 
-#if defined(ANGLE_STATE_VALIDATION_ENABLED)
-    validateState();
-#endif  // ANGLE_STATE_VALIDATION_ENABLED
+    validateState(StateTypes{StateType::GlobalState});
 
     ANGLE_TRY(setDrawElementsState(context, count, type, indices, instanceCount, &drawIndexPtr));
     if (!executable->usesMultiview())
@@ -579,9 +581,7 @@ angle::Result ContextGL::drawElementsBaseVertex(const gl::Context *context,
     const GLsizei instanceCount             = GetDrawAdjustedInstanceCount(executable);
     const void *drawIndexPtr                = nullptr;
 
-#if defined(ANGLE_STATE_VALIDATION_ENABLED)
-    validateState();
-#endif  // ANGLE_STATE_VALIDATION_ENABLED
+    validateState(StateTypes{StateType::GlobalState});
 
     ANGLE_TRY(setDrawElementsState(context, count, type, indices, instanceCount, &drawIndexPtr));
     if (!executable->usesMultiview())
@@ -617,6 +617,7 @@ angle::Result ContextGL::drawElementsInstanced(const gl::Context *context,
     ANGLE_GL_TRY(context,
                  getFunctions()->drawElementsInstanced(ToGLenum(mode), count, ToGLenum(type),
                                                        drawIndexPointer, adjustedInstanceCount));
+    mRenderer->markWorkSubmitted();
     return angle::Result::Continue;
 }
 
@@ -673,13 +674,14 @@ angle::Result ContextGL::drawElementsInstancedBaseVertexBaseInstance(const gl::C
     {
         // GL 3.3+ or GLES 3.2+
         // TODO(http://anglebug.com/42262554): same as above
-        gl::AttributesMask attribToResetMask = updateAttributesForBaseInstance(baseInstance);
+        gl::AttributesMask attribToResetMask =
+            updateAttributesForBaseInstance(context, baseInstance);
 
         ANGLE_GL_TRY(context, functions->drawElementsInstancedBaseVertex(
                                   ToGLenum(mode), count, ToGLenum(type), drawIndexPointer,
                                   adjustedInstanceCount, baseVertex));
 
-        resetUpdatedAttributes(attribToResetMask);
+        resetUpdatedAttributes(context, attribToResetMask);
     }
 
     mRenderer->markWorkSubmitted();
@@ -766,6 +768,7 @@ angle::Result ContextGL::drawElementsIndirect(const gl::Context *context,
 {
     ANGLE_GL_TRY(context,
                  getFunctions()->drawElementsIndirect(ToGLenum(mode), ToGLenum(type), indirect));
+    mRenderer->markWorkSubmitted();
     return angle::Result::Continue;
 }
 
@@ -1053,10 +1056,22 @@ void ContextGL::setMaxShaderCompilerThreads(GLuint count)
     mRenderer->setMaxShaderCompilerThreads(count);
 }
 
-void ContextGL::validateState() const
+void ContextGL::validateState(StateTypes statesToValidate)
 {
-    const StateManagerGL *stateManager = mRenderer->getStateManager();
-    stateManager->validateState();
+    if (getFeaturesGL().validateState.enabled)
+    {
+        if (statesToValidate[StateType::GlobalState])
+        {
+            StateManagerGL *stateManager = mRenderer->getStateManager();
+            stateManager->validateState();
+        }
+
+        if (statesToValidate[StateType::VAOState])
+        {
+            VertexArrayGL *vao = GetImplAs<VertexArrayGL>(mState.getVertexArray());
+            vao->validateState(getFunctions());
+        }
+    }
 }
 
 void ContextGL::setNeedsFlushBeforeDeleteTextures()
@@ -1106,7 +1121,8 @@ angle::Result ContextGL::getDepthInitPBO(const gl::Context *context,
 
     if (requestedSize > pbo.size)
     {
-        stateManager->bindBuffer(gl::BufferBinding::PixelUnpack, pbo.bufferID);
+        stateManager->bindBuffer(gl::BufferBinding::PixelUnpack, pbo.bufferID,
+                                 context->isHardenedContext());
 
         functions->bufferData(GL_PIXEL_UNPACK_BUFFER, requestedSize, nullptr, GL_STATIC_DRAW);
         GLubyte *mapPointer = static_cast<GLubyte *>(

@@ -35,8 +35,7 @@
 #include <WebCore/FloatQuad.h>
 #include <WebCore/LayoutRect.h>
 #include <WebCore/Path.h>
-#include <WebCore/TextIterator.h>
-#include <iterator>
+#include <WebCore/TextIteratorBehavior.h>
 #include <wtf/CompactUniquePtrTuple.h>
 #include <wtf/Forward.h>
 #include <wtf/Function.h>
@@ -64,10 +63,12 @@ WTF_ALLOW_COMPACT_POINTERS_TO_INCOMPLETE_TYPE(WebCore::AXObjectRareData);
 
 namespace WebCore {
 
+class ChromeClient;
 class HTMLTextFormControlElement;
 class IntPoint;
 class IntSize;
 class ScrollableArea;
+class TextIterator;
 
 enum class CommandType: uint8_t;
 
@@ -92,15 +93,15 @@ public:
     void addAncestorFlags(const OptionSet<AXAncestorFlag>& flags) { m_ancestorFlags.add(flags); }
     bool ancestorFlagsAreInitialized() const { return m_ancestorFlags.contains(AXAncestorFlag::FlagsInitialized); }
     // Computes the flags that this object matches (no traversal is done).
-    OptionSet<AXAncestorFlag> NODELETE computeAncestorFlags() const;
+    NODELETE OptionSet<AXAncestorFlag> computeAncestorFlags() const;
     // Computes the flags that this object and all ancestors match, traversing all the way to the root.
     OptionSet<AXAncestorFlag> computeAncestorFlagsWithTraversal() const;
     void initializeAncestorFlags(const OptionSet<AXAncestorFlag>&);
     bool hasAncestorMatchingFlag(AXAncestorFlag) const;
-    bool NODELETE matchesAncestorFlag(AXAncestorFlag) const;
+    NODELETE bool matchesAncestorFlag(AXAncestorFlag) const;
 
     bool hasRareData() const { return !!m_rareDataWithBitfields.pointer(); }
-    AXObjectRareData* rareData() const { return m_rareDataWithBitfields.pointer(); }
+    AXObjectRareData* rareData() const LIFETIME_BOUND { return m_rareDataWithBitfields.pointer(); }
     AXObjectRareData& ensureRareData();
     bool needsRareData() const { return isTable() || isExposedTableRow(); }
 
@@ -137,13 +138,15 @@ public:
     virtual bool isAccessibilityTableColumnInstance() const { return false; }
     virtual bool isAccessibilityListBoxInstance() const { return false; }
     virtual bool isAccessibilityListBoxOptionInstance() const { return false; }
+    virtual bool isAccessibilityProgressIndicatorInstance() const { return false; }
+    virtual bool isAccessibilitySliderInstance() const { return false; }
     bool isAXIsolatedObjectInstance() const final { return false; }
 
     bool isSecureField() const override { return false; }
     bool isContainedBySecureField() const;
     bool isNativeTextControl() const final { return nativeTextControl(); }
     // The <textarea> or text <input> whose value this object exposes, or null.
-    HTMLTextFormControlElement* nativeTextControl() const;
+    NODELETE HTMLTextFormControlElement* nativeTextControl() const;
     virtual bool isSearchField() const { return false; }
     bool isAttachment() const override { return false; }
 #if ENABLE(ATTACHMENT_ELEMENT)
@@ -191,7 +194,7 @@ public:
     // Table cell support.
     bool isTableCell() const override { return false; }
     bool isExposedTableCell() const override { return false; }
-    AXCoreObject* parentTableIfTableCell() const override { return nullptr; }
+    RefPtr<AXCoreObject> parentTableIfTableCell() const override { return nullptr; }
     // Returns the start location and row span of the cell.
     std::pair<unsigned, unsigned> rowIndexRange() const override { return { 0, 1 }; }
     // Returns the start location and column span of the cell.
@@ -205,9 +208,9 @@ public:
     unsigned columnIndex() const override { return 0; }
 
     // Table row support.
-    AccessibilityObject* parentTable() const override { return nullptr; }
+    RefPtr<AXCoreObject> parentTable() const override { return nullptr; }
     bool isTableRow() const override { return false; }
-    AXCoreObject* parentTableIfExposedTableRow() const override { return nullptr; };
+    RefPtr<AXCoreObject> parentTableIfExposedTableRow() const override { return nullptr; };
     bool isExposedTableRow() const override { return false; }
     unsigned rowIndex() const override { return 0; }
     bool ignoredByRowAncestor() const;
@@ -216,7 +219,7 @@ public:
     bool isARIAGridRow() const override { return false; }
     bool isARIATreeGridRow() const override { return false; }
     AccessibilityChildrenVector disclosedRows() override; // ARIATreeItem implementation. Table rows are handled in AccessibilityNodeObject();
-    AccessibilityObject* disclosedByRow() const override { return nullptr; }
+    RefPtr<AXCoreObject> disclosedByRow() const override { return nullptr; }
 
     void postMenuClosedNotificationIfNecessary() const;
 
@@ -243,6 +246,7 @@ public:
     bool isChecked() const override { return false; }
     bool isEnabled() const override { return false; }
     bool isSelected() const override;
+    String selectedOptionCheckmark() const final;
     bool isTabItemSelected() const;
     bool isFocused() const override { return false; }
     bool isIndeterminate() const override { return false; }
@@ -287,7 +291,7 @@ public:
     bool canSetSelectedAttribute() const override { return false; }
 
     Element* element() const final;
-    Node* NODELETE node() const override { return nullptr; }
+    NODELETE Node* node() const override { return nullptr; }
     RenderObject* renderer() const override { return nullptr; }
     CheckedPtr<RenderObject> rendererOrNearestAncestor() const;
     // Resolves the computed style if necessary (and safe to do so).
@@ -316,7 +320,7 @@ public:
     virtual float stepValueForRange() const { return 0.0f; }
     int layoutCount() const override { return 0; }
     double loadingProgress() const final;
-    WEBCORE_EXPORT static bool NODELETE isARIAControl(AccessibilityRole);
+    NODELETE WEBCORE_EXPORT static bool isARIAControl(AccessibilityRole);
     bool supportsCheckedState() const override;
 
     bool supportsARIAOwns() const override { return false; }
@@ -326,7 +330,9 @@ public:
     bool supportsHasPopup() const final;
     bool pressedIsPresent() const final;
     bool ariaIsMultiline() const;
-    String explicitInvalidStatus() const final;
+    String explicitInvalidStatus() const;
+    String invalidStatusIncludingInferred() const final;
+    RefPtr<AXCoreObject> formOwnerObject() const;
     bool supportsPressed() const;
     bool supportsExpanded() const final;
     bool supportsChecked() const final;
@@ -343,7 +349,7 @@ public:
 
     // This function checks if the object should be ignored when there's a modal dialog displayed.
     virtual bool ignoredFromModalPresence() const;
-    bool NODELETE isModalDescendant(Node&) const;
+    NODELETE bool isModalDescendant(Node&) const;
     bool isModalNode() const final;
 
     bool supportsSetSize() const final;
@@ -363,11 +369,10 @@ public:
     // Called on the AX object after the render tree determines which is the right AccessibilityRenderObject.
     virtual RefPtr<AccessibilityObject> elementAccessibilityHitTest(const IntPoint&) const;
 
-    AccessibilityObject* focusedUIElement() const final;
-    AccessibilityObject* focusedUIElementInAnyLocalFrame() const final;
+    RefPtr<AXCoreObject> focusedUIElement() const final;
+    RefPtr<AXCoreObject> focusedUIElementInAnyLocalFrame() const final;
 
     virtual AccessibilityObject* firstChild() const { return nullptr; }
-    virtual AccessibilityObject* lastChild() const { return nullptr; }
     virtual AccessibilityObject* previousSibling() const { return nullptr; }
     virtual AccessibilityObject* nextSibling() const { return nullptr; }
     AccessibilityObject* nextSiblingUnignored(unsigned limit = std::numeric_limits<unsigned>::max()) const;
@@ -390,7 +395,7 @@ public:
     Vector<SimpleRange> findTextRanges(const AccessibilitySearchTextCriteria&) const final;
     Vector<String> performTextOperation(const AccessibilityTextOperation&) final;
 
-    virtual AccessibilityObject* observableObject() const { return nullptr; }
+    virtual RefPtr<AccessibilityObject> observableObject() const { return nullptr; }
     virtual AccessibilityObject* controlForLabelElement() const { return nullptr; }
     AccessibilityObject* scrollBar(AccessibilityOrientation) override { return nullptr; }
     AccessibilityObject* internalLinkElement() const override { return nullptr; }
@@ -417,12 +422,18 @@ public:
 
     String description() const override { return { }; }
     virtual String helpText() const { return { }; }
-    String altTextFromAttributeOrStyle() const;
+    String altText() const;
+    String altTextFromContent() const;
+    // Only for pseudo-element boxes, whose alt text replaces their generated content as a whole. Empty marks it as decorative.
+    String altTextFromStyle() const;
 
     std::optional<String> textContent() const final;
     bool hasTextContent() const;
 #if PLATFORM(COCOA)
     bool hasAttributedText() const;
+    // Defined in AccessibilityObjectCocoa.mm: NSResponder is WAKResponder on iOS, which can
+    // only be completed in an Objective-C++ translation unit.
+    static void makeFirstResponderForPlatformWidget(ChromeClient&, Widget&);
 #endif
     String textContentPrefixFromListMarker() const override;
 
@@ -445,7 +456,6 @@ public:
     bool isReplacedElementForTextEmission() const final;
     bool isInUserAgentShadowTree() const final;
     bool isInsideNativeTextControl() const final;
-    AXTextRunLineID listMarkerLineID() const override { return { }; }
     String listMarkerText() const override { return { }; }
     FontOrientation fontOrientation() const final;
 #endif
@@ -501,10 +511,10 @@ public:
 
     static AccessibilityObject* anchorElementForNode(Node&);
     static AccessibilityObject* headingElementForNode(Node*);
-    virtual Element* anchorElement() const { return nullptr; }
+    virtual RefPtr<Element> anchorElement() const { return nullptr; }
     virtual RefPtr<Element> popoverTargetElement() const { return nullptr; }
     virtual RefPtr<Element> commandForElement() const { return nullptr; }
-    Element* actionElement() const override { return nullptr; }
+    RefPtr<Element> actionElement() const override { return nullptr; }
     virtual LayoutRect boundingBoxRect() const { return { }; }
     LayoutRect elementRect() const override = 0;
 #if PLATFORM(COCOA)
@@ -709,7 +719,7 @@ public:
     String doAXStringForRange(const CharacterRange&) const override { return { }; }
     IntRect doAXBoundsForRange(const CharacterRange&) const override { return { }; }
     IntRect doAXBoundsForRangeUsingCharacterOffset(const CharacterRange&) const override { return { }; }
-    static StringView listMarkerTextForNodeAndPosition(Node*, Position&&);
+    static String listMarkerTextForNodeAndPosition(Node*, Position&&);
 
     unsigned doAXLineForIndex(unsigned) final;
 
@@ -775,20 +785,20 @@ public:
 
     // Root components.
     std::optional<AccessibilityChildrenVector> mathRadicand() override { return std::nullopt; }
-    AXCoreObject* mathRootIndexObject() override { return nullptr; }
+    RefPtr<AXCoreObject> mathRootIndexObject() override { return nullptr; }
 
     // Under over components.
-    AXCoreObject* mathUnderObject() override { return nullptr; }
-    AXCoreObject* mathOverObject() override { return nullptr; }
+    RefPtr<AXCoreObject> mathUnderObject() override { return nullptr; }
+    RefPtr<AXCoreObject> mathOverObject() override { return nullptr; }
 
     // Fraction components.
-    AXCoreObject* mathNumeratorObject() override { return nullptr; }
-    AXCoreObject* mathDenominatorObject() override { return nullptr; }
+    RefPtr<AXCoreObject> mathNumeratorObject() override { return nullptr; }
+    RefPtr<AXCoreObject> mathDenominatorObject() override { return nullptr; }
 
     // Subscript/superscript components.
-    AXCoreObject* mathBaseObject() override { return nullptr; }
-    AXCoreObject* mathSubscriptObject() override { return nullptr; }
-    AXCoreObject* mathSuperscriptObject() override { return nullptr; }
+    RefPtr<AXCoreObject> mathBaseObject() override { return nullptr; }
+    RefPtr<AXCoreObject> mathSubscriptObject() override { return nullptr; }
+    RefPtr<AXCoreObject> mathSuperscriptObject() override { return nullptr; }
 
     // Fenced components.
     String mathFencedOpenString() const override { return String(); }
@@ -852,6 +862,7 @@ public:
 
     void clearIsIgnoredFromParentData() { m_isIgnoredFromParentData = { }; }
     void setIsIgnoredFromParentDataForChild(AccessibilityObject&);
+    AccessibilityIsIgnoredFromParentData computeIsIgnoredFromParentData();
 
     AccessibilityChildrenVector documentLinks() override { return AccessibilityChildrenVector(); }
 
@@ -883,83 +894,7 @@ public:
     virtual FloatRect localRect() const { return { }; }
     virtual bool isNonLayerSVGObject() const { return false; }
 
-    // When using the previousSibling and nextSibling methods, we can alternate between walking the DOM and the
-    // the render tree. There are complications with this, especially introduced by display:contents, which
-    // removes the renderer for the given object, and moves its render tree children up one level higher than they
-    // otherwise would've been on. This iterator abstracts over this complexity, ensuring each object is actually a
-    // sibling of the last.
-    class iterator {
-    public:
-        using iterator_category = std::bidirectional_iterator_tag;
-        using difference_type = std::ptrdiff_t;
-        using element_type = AccessibilityObject;
-        using pointer = AccessibilityObject*;
-        using reference = AccessibilityObject&;
-
-        iterator() = default;
-        iterator(const AccessibilityObject* object, const AccessibilityObject* displayContentsParent)
-            : m_current(object)
-            , m_displayContentsParent(displayContentsParent)
-        { }
-        iterator(const AccessibilityObject* object)
-            : iterator(object, object ? object->displayContentsParent() : nullptr)
-        { }
-        iterator(const AccessibilityObject* object, const AccessibilityObject& parent)
-            : iterator(object, parent.hasDisplayContents() ? &parent : nullptr)
-        { }
-
-        explicit operator bool() const { return m_current; }
-        AccessibilityObject& operator*() const { return const_cast<AccessibilityObject&>(*m_current); }
-        AccessibilityObject* operator->() const { return const_cast<AccessibilityObject*>(m_current.get()); }
-        AccessibilityObject* ptr() const { return const_cast<AccessibilityObject*>(m_current.get()); }
-        bool operator==(const iterator& other) const { return other.m_current == m_current; }
-
-        // Prefix increment operator (++iterator).
-        iterator& operator++()
-        {
-            m_current = m_current->nextSibling();
-            ensureContentsParentValidity();
-            return *this;
-        }
-
-        // Postfix increment operator (iterator++).
-        iterator operator++(int)
-        {
-            auto copy = *this;
-            ++(*this);
-            return copy;
-        }
-
-        // --iterator
-        iterator& operator--()
-        {
-            m_current = m_current->previousSibling();
-            ensureContentsParentValidity();
-            return *this;
-        }
-
-        // iterator--
-        iterator operator--(int)
-        {
-            auto copy = *this;
-            --(*this);
-            return copy;
-        }
-    private:
-        void ensureContentsParentValidity()
-        {
-            if (!m_current || !m_displayContentsParent)
-                return;
-            // The objects after a display: contents element's last child are its own siblings, since a
-            // display:contents element has no box for them to hang off. Stop rather than walking into them.
-            if (m_current->parentObject() != m_displayContentsParent.get())
-                m_current = nullptr;
-        }
-
-        RefPtr<const AccessibilityObject> m_current;
-        // If the original object had a display:contents parent, it is stored here. This is nullptr otherwise.
-        const RefPtr<const AccessibilityObject> m_displayContentsParent { nullptr };
-    }; // class iterator
+    class iterator;
 
 protected:
     explicit AccessibilityObject(AXID, AXObjectCache&);
@@ -974,7 +909,7 @@ protected:
     void markPlatformWrapperIgnoredStateDirty() const { };
 #endif
 
-    void setIsIgnoredFromParentData(AccessibilityIsIgnoredFromParentData& data) { m_isIgnoredFromParentData = data; }
+    void setIsIgnoredFromParentData(const AccessibilityIsIgnoredFromParentData& data) { m_isIgnoredFromParentData = data; }
     bool ignoredFromPresentationalRole() const;
 
     bool isAccessibilityObject() const override { return true; }
@@ -987,9 +922,9 @@ protected:
 
     virtual bool shouldIgnoreAttributeRole() const { return false; }
     virtual AccessibilityRole buttonRoleType() const;
-    bool NODELETE dispatchTouchEvent();
+    NODELETE bool dispatchTouchEvent();
 
-    static bool NODELETE isARIAInput(AccessibilityRole);
+    NODELETE static bool isARIAInput(AccessibilityRole);
 
     AccessibilityObject* radioGroupAncestor() const;
 
@@ -999,7 +934,7 @@ protected:
 #if ASSERT_ENABLED
     void verifyChildrenIndexInParent() const final { return AXCoreObject::verifyChildrenIndexInParent(m_children); }
 #endif
-    void NODELETE resetChildrenIndexInParent() const;
+    NODELETE void resetChildrenIndexInParent() const;
 
 private:
     ProcessID processID() const final { return legacyPresentingApplicationPID(); }
@@ -1072,24 +1007,6 @@ inline bool AccessibilityObject::hasAttributedText() const
 #endif
 
 AccessibilityObject* firstAccessibleObjectFromNode(const Node*, NOESCAPE const Function<bool(const AccessibilityObject&)>& isAccessible);
-
-class AXChildIterator {
-public:
-    AXChildIterator(const AccessibilityObject& parent)
-        : m_parent(parent)
-    { }
-
-    AccessibilityObject::iterator begin()
-    {
-        return AccessibilityObject::iterator { m_parent->firstChild(), m_parent.get() };
-    }
-    AccessibilityObject::iterator end()
-    {
-        return AccessibilityObject::iterator { };
-    }
-private:
-    const Ref<const AccessibilityObject> m_parent;
-}; // class AXChildIterator
 
 #if PLATFORM(COCOA)
 // Helpers to extract information from Style::ComputedStyle needed for accessibility purposes.

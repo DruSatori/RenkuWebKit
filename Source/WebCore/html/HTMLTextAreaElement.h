@@ -74,18 +74,18 @@ private:
     bool supportsReadOnly() const final { return true; }
 
     bool supportsPlaceholder() const final { return true; }
-    HTMLElement* placeholderElement() const final { return m_placeholder.get(); }
+    HTMLElement* placeholderElement() const LIFETIME_BOUND final { return m_placeholder.get(); }
     void updatePlaceholderText() final;
     bool isEmptyValue() const final { return value()->isEmpty(); }
 
-    bool NODELETE isOptionalFormControl() const final { return !isRequiredFormControl(); }
-    bool NODELETE isRequiredFormControl() const final { return isRequired(); }
+    NODELETE bool isOptionalFormControl() const final { return !isRequiredFormControl(); }
+    NODELETE bool isRequiredFormControl() const final { return isRequired(); }
 
     void defaultEventHandler(Event&) final;
     
     void subtreeHasChanged() final;
 
-    bool NODELETE isEnumeratable() const final { return true; }
+    NODELETE bool isEnumeratable() const final { return true; }
     bool isLabelable() const final { return true; }
 
     bool isInteractiveContent() const final { return true; }
@@ -101,10 +101,11 @@ private:
     void attributeChanged(const QualifiedName&, const AtomString& oldValue, const AtomString& newValue, AttributeModificationReason) final;
     bool hasPresentationalHintsForAttribute(const QualifiedName&) const final;
     void collectPresentationalHintsForAttribute(const QualifiedName&, const AtomString&, MutableStyleProperties&) final;
-    RenderPtr<RenderElement> createElementRenderer(Style::ComputedStyle&&, const RenderTreePosition&) final;
+    NODELETE bool supportsBaseAppearance(StyleAppearance) const final;
+    RenderPtr<RenderElement> createElementRenderer(UniqueRef<Style::ComputedStyle>&&, const RenderTreePosition&) final;
     bool appendFormData(DOMFormData&) final;
     void reset() final;
-    bool NODELETE hasCustomFocusLogic() const final { return true; }
+    NODELETE bool hasCustomFocusLogic() const final { return true; }
     int defaultTabIndex() const final { return 0; }
     bool isMouseFocusable() const final { return isFocusable(); }
     bool isKeyboardFocusable(const FocusEventData&) const final { return isFocusable(); }
@@ -125,7 +126,7 @@ private:
     bool tooLong(StringView valueOverride, NeedsToCheckDirtyFlag) const;
 
     RefPtr<TextControlInnerTextElement> innerTextElementCreatingShadowSubtreeIfNeeded() final;
-    Style::ComputedStyle createInnerTextStyle(const Style::ComputedStyle&) final;
+    UniqueRef<Style::ComputedStyle> createInnerTextStyle(const Style::ComputedStyle&) final;
     void copyNonAttributePropertiesFromElement(const Element&) final;
 
     bool willRespondToMouseClickEventsWithEditability(Editability) const final { return !isDisabledFormControl(); }

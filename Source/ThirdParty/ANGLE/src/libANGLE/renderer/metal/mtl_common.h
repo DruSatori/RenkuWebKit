@@ -105,6 +105,13 @@ constexpr uint32_t kMaxShaderXFBs = gl::IMPLEMENTATION_MAX_TRANSFORM_FEEDBACK_SE
 // for shared memory.
 constexpr size_t kSharedMemBufferMaxBufSizeHint = 256 * 1024;
 
+// Staging copies of texture uploads of up to kStagingBufferPoolMaxAllocationSize bytes come from
+// buffers of kStagingBufferPoolBufferSize bytes, which are reused once the GPU is done with them.
+// The offsets are aligned for every texel size that divides kStagingBufferPoolAlignment.
+constexpr size_t kStagingBufferPoolBufferSize        = 1024 * 1024;
+constexpr size_t kStagingBufferPoolMaxAllocationSize = 256 * 1024;
+constexpr size_t kStagingBufferPoolAlignment         = 16;
+
 constexpr size_t kDefaultAttributeSize = 4 * sizeof(float);
 
 // Metal limits
@@ -152,10 +159,8 @@ constexpr uint32_t kDriverUniformsBindingIndex = kDefaultAttribsBindingIndex + 1
 constexpr uint32_t kDefaultUniformsBindingIndex = kDefaultAttribsBindingIndex + 3;
 // Binding index for Transform Feedback Buffers (4)
 constexpr uint32_t kTransformFeedbackBindingIndex = kDefaultUniformsBindingIndex + 1;
-// Binding index for shadow samplers' compare modes
-constexpr uint32_t kShadowSamplerCompareModesBindingIndex = kTransformFeedbackBindingIndex + 4;
 // Binding index for UBO's argument buffer
-constexpr uint32_t kUBOArgumentBufferBindingIndex = kShadowSamplerCompareModesBindingIndex + 1;
+constexpr uint32_t kUBOArgumentBufferBindingIndex = kTransformFeedbackBindingIndex + 4;
 
 constexpr uint32_t kStencilMaskAll = 0xff;  // Only 8 bits stencil is supported
 

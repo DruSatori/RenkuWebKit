@@ -52,6 +52,7 @@
 #include "WebCoreOpaqueRoot.h"
 #include <JavaScriptCore/JSCJSValueInlines.h>
 #include <JavaScriptCore/Uint8Array.h>
+#include <wtf/Borrow.h>
 #include <wtf/Lock.h>
 #include <wtf/MainThread.h>
 #include <wtf/NeverDestroyed.h>
@@ -143,7 +144,7 @@ static size_t computeMemoryCost(const std::optional<Vector<BlobPartVariant>>& bl
 {
     size_t memoryCost = 0;
     if (blobPartVariants) {
-        for (auto& blobPartVariant : *blobPartVariants) {
+        for (auto& blobPartVariant : borrow(*blobPartVariants)) {
             WTF::switchOn(blobPartVariant,
                 [&](const Ref<Blob>& blob) {
                     memoryCost += blob->memoryCost();
@@ -167,7 +168,7 @@ static Vector<BlobPart> buildBlobData(std::optional<Vector<BlobPartVariant>>&& b
 {
     BlobBuilder builder(propertyBag.endings);
     if (blobPartVariants) {
-        for (auto& blobPartVariant : *blobPartVariants) {
+        for (auto& blobPartVariant : borrow(*blobPartVariants)) {
             WTF::switchOn(WTF::move(blobPartVariant),
                 [&](auto&& part) {
                     builder.append(WTF::move(part));
@@ -259,7 +260,7 @@ Ref<Blob> Blob::slice(long long start, long long end, const String& contentType)
             sliceMemoryCost = positiveEnd - positiveStart;
         ASSERT(sliceMemoryCost <= totalMemoryCost);
     }
-    auto blob = adoptRef(*new Blob(scriptExecutionContext(), m_internalURL, start, end, sliceMemoryCost, contentType));
+    Ref blob = adoptRef(*new Blob(protect(scriptExecutionContext()), m_internalURL, start, end, sliceMemoryCost, contentType));
     blob->suspendIfNeeded();
     return blob;
 }
@@ -309,7 +310,7 @@ void Blob::loadBlob(FileReaderLoader::ReadType readType, Function<void(BlobLoade
 
 void Blob::text(Ref<DeferredPromise>&& promise)
 {
-    loadBlob(FileReaderLoader::ReadAsText, [promise = WTF::move(promise)](BlobLoader& blobLoader) mutable {
+    loadBlob(FileReaderLoader::ReadAsUTF8Text, [promise = WTF::move(promise)](BlobLoader& blobLoader) mutable {
         if (auto optionalErrorCode = blobLoader.errorCode()) {
             promise->reject(Exception { *optionalErrorCode });
             return;
@@ -536,7 +537,7 @@ bool Blob::isNormalizedContentType(const String& contentType)
     return true;
 }
 
-bool Blob::isNormalizedContentType(const CString& contentType)
+bool Blob::isNormalizedContentType(const ASCIICString& contentType)
 {
     // FIXME: Do we really want to treat the empty string and null string as valid content types?
     for (auto character : contentType.span()) {

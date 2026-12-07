@@ -55,28 +55,25 @@ RenderTreeBuilder::SVG::SVG(RenderTreeBuilder& builder)
 
 void RenderTreeBuilder::SVG::attach(LegacyRenderSVGRoot& parent, RenderPtr<RenderObject> child, RenderObject* beforeChild)
 {
-    auto& childToAdd = *child;
+    CheckedRef childToAdd = *child;
     m_builder.attachToRenderElement(parent, WTF::move(child), beforeChild);
     SVGResourcesCache::clientWasAddedToTree(childToAdd);
 }
 
 void RenderTreeBuilder::SVG::attach(LegacyRenderSVGContainer& parent, RenderPtr<RenderObject> child, RenderObject* beforeChild)
 {
-    auto& childToAdd = *child;
+    CheckedRef childToAdd = *child;
     m_builder.attachToRenderElement(parent, WTF::move(child), beforeChild);
     SVGResourcesCache::clientWasAddedToTree(childToAdd);
 }
 
 void RenderTreeBuilder::SVG::attach(RenderSVGInline& parent, RenderPtr<RenderObject> child, RenderObject* beforeChild)
 {
-    auto& childToAdd = *child;
+    CheckedRef childToAdd = *child;
     m_builder.inlineBuilder().attach(parent, WTF::move(child), beforeChild);
 
-    if (!childToAdd.document().settings().layerBasedSVGEngineEnabled())
+    if (!childToAdd->document().settings().layerBasedSVGEngineEnabled())
         SVGResourcesCache::clientWasAddedToTree(childToAdd);
-
-    if (auto* textAncestor = RenderSVGText::locateRenderSVGTextAncestor(parent))
-        textAncestor->subtreeChildWasAdded(&childToAdd);
 }
 
 void RenderTreeBuilder::SVG::attach(RenderSVGRoot& parent, RenderPtr<RenderObject> child, RenderObject* beforeChild)
@@ -86,13 +83,11 @@ void RenderTreeBuilder::SVG::attach(RenderSVGRoot& parent, RenderPtr<RenderObjec
 
 void RenderTreeBuilder::SVG::attach(RenderSVGText& parent, RenderPtr<RenderObject> child, RenderObject* beforeChild)
 {
-    auto& childToAdd = *child;
+    CheckedRef childToAdd = *child;
     m_builder.blockFlowBuilder().attach(parent, WTF::move(child), beforeChild);
 
-    if (!childToAdd.document().settings().layerBasedSVGEngineEnabled())
+    if (!childToAdd->document().settings().layerBasedSVGEngineEnabled())
         SVGResourcesCache::clientWasAddedToTree(childToAdd);
-
-    parent.subtreeChildWasAdded(&childToAdd);
 }
 
 RenderPtr<RenderObject> RenderTreeBuilder::SVG::detach(LegacyRenderSVGRoot& parent, RenderObject& child, RenderTreeBuilder::WillBeDestroyed willBeDestroyed)
@@ -106,11 +101,7 @@ RenderPtr<RenderObject> RenderTreeBuilder::SVG::detach(RenderSVGText& parent, Re
     if (!child.document().settings().layerBasedSVGEngineEnabled())
         SVGResourcesCache::clientWillBeRemovedFromTree(child);
 
-    Vector<SVGTextLayoutAttributes*, 2> affectedAttributes;
-    parent.subtreeChildWillBeRemoved(&child, affectedAttributes);
-    auto takenChild = m_builder.blockBuilder().detach(parent, child, willBeDestroyed);
-    parent.subtreeChildWasRemoved(affectedAttributes);
-    return takenChild;
+    return m_builder.blockBuilder().detach(parent, child, willBeDestroyed);
 }
 
 RenderPtr<RenderObject> RenderTreeBuilder::SVG::detach(RenderSVGInline& parent, RenderObject& child, RenderTreeBuilder::WillBeDestroyed willBeDestroyed)
@@ -118,15 +109,7 @@ RenderPtr<RenderObject> RenderTreeBuilder::SVG::detach(RenderSVGInline& parent, 
     if (!child.document().settings().layerBasedSVGEngineEnabled())
         SVGResourcesCache::clientWillBeRemovedFromTree(child);
 
-    auto* textAncestor = RenderSVGText::locateRenderSVGTextAncestor(parent);
-    if (!textAncestor)
-        return m_builder.detachFromRenderElement(parent, child, willBeDestroyed);
-
-    Vector<SVGTextLayoutAttributes*, 2> affectedAttributes;
-    textAncestor->subtreeChildWillBeRemoved(&child, affectedAttributes);
-    auto takenChild = m_builder.detachFromRenderElement(parent, child, willBeDestroyed);
-    textAncestor->subtreeChildWasRemoved(affectedAttributes);
-    return takenChild;
+    return m_builder.detachFromRenderElement(parent, child, willBeDestroyed);
 }
 
 RenderPtr<RenderObject> RenderTreeBuilder::SVG::detach(LegacyRenderSVGContainer& parent, RenderObject& child, RenderTreeBuilder::WillBeDestroyed willBeDestroyed)
@@ -135,26 +118,26 @@ RenderPtr<RenderObject> RenderTreeBuilder::SVG::detach(LegacyRenderSVGContainer&
     return m_builder.detachFromRenderElement(parent, child, willBeDestroyed);
 }
 
-RenderSVGViewportContainer& RenderTreeBuilder::SVG::findOrCreateParentForChild(RenderSVGRoot& parent)
+CheckedRef<RenderSVGViewportContainer> RenderTreeBuilder::SVG::findOrCreateParentForChild(RenderSVGRoot& parent)
 {
-    if (auto* viewportContainer = parent.viewportContainer())
-        return *viewportContainer;
+    if (CheckedPtr viewportContainer = parent.viewportContainer())
+        return viewportContainer.releaseNonNull();
     return createViewportContainer(parent);
 }
 
-RenderSVGViewportContainer& RenderTreeBuilder::SVG::createViewportContainer(RenderSVGRoot& parent)
+CheckedRef<RenderSVGViewportContainer> RenderTreeBuilder::SVG::createViewportContainer(RenderSVGRoot& parent)
 {
-    auto viewportContainerStyle = Style::ComputedStyle::createAnonymousStyleWithDisplay(parent.style(), Style::ComputedStyle::initialDisplay());
-    viewportContainerStyle.setUsedZIndex(0); // Enforce a stacking context.
-    viewportContainerStyle.setTransformOriginX(0_css_px);
-    viewportContainerStyle.setTransformOriginY(0_css_px);
+    auto viewportContainerStyle = Style::ComputedStyle::createAnonymousStyleWithDisplay(protect(parent.style()), Style::ComputedStyle::initialDisplay());
+    viewportContainerStyle->setUsedZIndex(0); // Enforce a stacking context.
+    viewportContainerStyle->setTransformOriginX(0_css_px);
+    viewportContainerStyle->setTransformOriginY(0_css_px);
 
     auto viewportContainer = createRenderer<RenderSVGViewportContainer>(parent, WTF::move(viewportContainerStyle));
     viewportContainer->initializeStyle();
 
-    auto* viewportContainerRenderer = viewportContainer.get();
+    CheckedRef viewportContainerRenderer = *viewportContainer;
     m_builder.attachToRenderElement(parent, WTF::move(viewportContainer), nullptr);
-    return *viewportContainerRenderer;
+    return viewportContainerRenderer;
 }
 
 void RenderTreeBuilder::SVG::updateAfterDescendants(RenderSVGRoot& svgRoot)

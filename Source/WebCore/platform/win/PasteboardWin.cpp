@@ -41,8 +41,6 @@
 #include "HTMLParserIdioms.h"
 #include "HWndDC.h"
 #include "HitTestResult.h"
-#include "Image.h"
-#include "ImageAdapter.h"
 #include "LocalFrameInlines.h"
 #include "NotImplemented.h"
 #include "PasteboardStrategy.h"
@@ -416,13 +414,14 @@ void Pasteboard::read(PasteboardFileReader& reader, std::optional<size_t>)
         reader.readFilename(filename);
 }
 
-static bool writeURL(WCDataObject *data, const URL& url, String title, bool withPlainText, bool withHTML)
+static bool writeURL(WCDataObject *data, const URL& url, const String& passedTitle, bool withPlainText, bool withHTML)
 {
     ASSERT(data);
 
     if (url.isEmpty())
         return false;
 
+    String title = passedTitle;
     if (title.isEmpty()) {
         title = url.lastPathComponent().toString();
         if (title.isEmpty())
@@ -485,7 +484,7 @@ void Pasteboard::writeString(const String& type, const String& data)
 }
 
 #if ENABLE(DRAG_SUPPORT)
-void Pasteboard::setDragImage(DragImage, const IntPoint&)
+void Pasteboard::setDragImage(DragImage&&, const IntPoint&)
 {
     // Do nothing in Windows.
 }
@@ -713,7 +712,7 @@ void Pasteboard::writeURLToDataObject(const URL& kurl, const String& titleStr)
 
     String fsPath = fileSystemPathFromURLOrTitle(url, titleStr, ".URL"_s, true);
     auto contentString = makeString("[InternetShortcut]\r\nURL="_s, url, "\r\n"_s);
-    CString content = contentString.latin1();
+    auto content = makeLatin1CString(contentString);
 
     if (fsPath.length() <= 0)
         return;
@@ -800,43 +799,6 @@ void Pasteboard::write(const PasteboardURL& pasteboardURL)
 void Pasteboard::writeTrustworthyWebURLsPboardType(const PasteboardURL&)
 {
     notImplemented();
-}
-
-void Pasteboard::writeImage(Element& element, const URL&, const String&)
-{
-    if (!is<RenderImage>(element.renderer()))
-        return;
-
-    auto& renderer = downcast<RenderImage>(*element.renderer());
-    CachedImage* cachedImage = renderer.cachedImage();
-    if (!cachedImage || cachedImage->errorOccurred())
-        return;
-    Image* image = cachedImage->imageForRenderer(&renderer);
-    ASSERT(image);
-
-    clear();
-
-    HWndDC dc(0);
-    auto compatibleDC = adoptGDIObject(::CreateCompatibleDC(0));
-    auto sourceDC = adoptGDIObject(::CreateCompatibleDC(0));
-    auto resultBitmap = adoptGDIObject(::CreateCompatibleBitmap(dc, image->width(), image->height()));
-    HGDIOBJ oldBitmap = ::SelectObject(compatibleDC.get(), resultBitmap.get());
-
-    BitmapInfo bmInfo = BitmapInfo::create(IntSize(image->size()));
-
-    auto coreBitmap = adoptGDIObject(::CreateDIBSection(dc, &bmInfo, DIB_RGB_COLORS, 0, 0, 0));
-    HGDIOBJ oldSource = ::SelectObject(sourceDC.get(), coreBitmap.get());
-    image->adapter().getHBITMAP(coreBitmap.get());
-
-    ::BitBlt(compatibleDC.get(), 0, 0, image->width(), image->height(), sourceDC.get(), 0, 0, SRCCOPY);
-
-    ::SelectObject(sourceDC.get(), oldSource);
-    ::SelectObject(compatibleDC.get(), oldBitmap);
-
-    if (::OpenClipboard(m_owner)) {
-        ::SetClipboardData(CF_BITMAP, resultBitmap.leak());
-        ::CloseClipboard();
-    }
 }
 
 bool Pasteboard::canSmartReplace()
@@ -1090,10 +1052,10 @@ void Pasteboard::writeImageToDataObject(Element& element, const URL& url)
 {
     // Shove image data into a DataObject for use as a file
     CachedImage* cachedImage = getCachedImage(element);
-    if (!cachedImage || !cachedImage->imageForRenderer(element.renderer()) || !cachedImage->isLoaded())
+    if (!cachedImage || !cachedImage->image() || !cachedImage->isLoaded())
         return;
 
-    FragmentedSharedBuffer* imageBuffer = cachedImage->imageForRenderer(element.renderer())->data();
+    FragmentedSharedBuffer* imageBuffer = cachedImage->image()->data();
     if (!imageBuffer || !imageBuffer->size())
         return;
 
@@ -1144,8 +1106,31 @@ void Pasteboard::read(PasteboardWebContentReader&, WebContentReadingPolicy, std:
 {
 }
 
-void Pasteboard::write(const PasteboardImage&)
+void Pasteboard::write(PasteboardImage&& pasteboardImage)
 {
+    RefPtr bitmap = WTF::move(pasteboardImage.bitmap);
+    if (!bitmap)
+        return;
+
+    auto size = bitmap->size();
+    BitmapInfo bitmapInfo = BitmapInfo::create(size);
+    void* pixels = nullptr;
+    auto hBitmap = adoptGDIObject(::CreateDIBSection(nullptr, &bitmapInfo, DIB_RGB_COLORS, &pixels, nullptr, 0));
+    if (!hBitmap || !pixels)
+        return;
+
+    size_t rowLength = size.width() * 4;
+    auto destination = unsafeMakeSpan(static_cast<uint8_t*>(pixels), rowLength * size.height());
+    auto source = bitmap->span();
+    for (int y = 0; y < size.height(); ++y)
+        memcpySpan(destination.subspan((size.height() - 1 - y) * rowLength, rowLength), source.subspan(y * bitmap->bytesPerRow(), rowLength));
+
+    clear();
+
+    if (::OpenClipboard(m_owner)) {
+        ::SetClipboardData(CF_BITMAP, hBitmap.leak());
+        ::CloseClipboard();
+    }
 }
 
 void Pasteboard::write(const PasteboardBuffer&)

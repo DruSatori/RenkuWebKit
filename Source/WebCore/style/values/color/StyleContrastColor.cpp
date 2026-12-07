@@ -32,8 +32,7 @@
 #include "StyleColorResolutionState.h"
 #include <wtf/text/TextStream.h>
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 // MARK: - Conversion
 
@@ -60,11 +59,11 @@ Color toStyleColor(const CSS::ContrastColor& unresolved, ColorResolutionState& s
 
 // MARK: - Resolve
 
-WebCore::Color resolveColor(const ContrastColor& contrastColor, const WebCore::Color& currentColor)
+WebCore::Color resolveColor(const ContrastColor& contrastColor, const ResolvedColors& resolvedColors)
 {
     return resolve(
         CSS::ContrastColorResolver {
-            contrastColor.color.resolveColor(currentColor),
+            contrastColor.color.resolveColor(resolvedColors),
         }
     );
 }
@@ -99,5 +98,4 @@ WTF::TextStream& operator<<(WTF::TextStream& ts, const ContrastColor& contrastCo
     return ts << "contrast-color("_s << contrastColor.color << ")"_s;
 }
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

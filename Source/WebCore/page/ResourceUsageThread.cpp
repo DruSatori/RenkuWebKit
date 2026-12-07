@@ -30,6 +30,7 @@
 
 #include "CommonVM.h"
 #include <thread>
+#include <wtf/Borrow.h>
 #include <wtf/MainThread.h>
 #include <wtf/Vector.h>
 
@@ -96,7 +97,7 @@ void ResourceUsageThread::notifyObservers(ResourceUsageData&& data)
             pairs = copyToVector(resourceUsageThread.m_observers.values());
         }
 
-        for (auto& pair : pairs)
+        for (auto& pair : borrow(pairs))
             pair.second(data);
     });
 }
@@ -117,9 +118,9 @@ void ResourceUsageThread::createThreadIfNeeded()
         return;
 
     m_vm = &commonVM();
-    m_thread = Thread::create("WebCore: ResourceUsage"_s, [this] {
+    lazyInitialize(m_thread, Thread::create("WebCore: ResourceUsage"_s, [this] {
         threadBody();
-    });
+    }));
 }
 
 [[noreturn]] void ResourceUsageThread::threadBody()

@@ -36,6 +36,7 @@
 #import "WebExtensionAPIKeys.h"
 #import "WebExtensionContextMessages.h"
 #import "WebExtensionOffscreenDocumentParameters.h"
+#import "WebExtensionUtilities.h"
 #import "WebProcess.h"
 
 namespace WebKit {
@@ -56,11 +57,11 @@ void WebExtensionAPIOffscreen::createDocument(NSDictionary *details, Ref<WebExte
         return;
 
     WebExtensionOffscreenDocumentParameters parameters;
-    parameters.justification = details[justificationKey];
-    parameters.url = details[urlKey];
-    parameters.reasons = makeVector<String>(details[reasonsKey]);
+    parameters.justification = checked_objc_cast<NSString>(details[justificationKey]);
+    parameters.url = checked_objc_cast<NSString>(details[urlKey]);
+    parameters.reasons = makeVector<String>(checked_objc_cast<NSArray>(details[reasonsKey]));
 
-    WebProcess::singleton().sendWithAsyncReply(Messages::WebExtensionContext::OffscreenCreateDocument(parameters), [protectedThis = Ref { *this }, callback = WTF::move(callback)](Expected<void, WebExtensionError>&& result) {
+    WebProcess::singleton().sendWithAsyncReply(Messages::WebExtensionContext::OffscreenCreateDocument(parameters), [protectedThis = Ref { *this }, callback = WTF::move(callback)](std::expected<void, WebExtensionError>&& result) {
         if (!result) {
             callback->reportError(result.error().createNSString().get());
             return;
@@ -74,7 +75,7 @@ void WebExtensionAPIOffscreen::closeDocument(Ref<WebExtensionCallbackHandler>&& 
 {
     // https://developer.chrome.com/docs/extensions/reference/api/offscreen#method-closeDocument
 
-    WebProcess::singleton().sendWithAsyncReply(Messages::WebExtensionContext::OffscreenCloseDocument(), [protectedThis = Ref { *this }, callback = WTF::move(callback)](Expected<void, WebExtensionError>&& result) {
+    WebProcess::singleton().sendWithAsyncReply(Messages::WebExtensionContext::OffscreenCloseDocument(), [protectedThis = Ref { *this }, callback = WTF::move(callback)](std::expected<void, WebExtensionError>&& result) {
         if (!result) {
             callback->reportError(result.error().createNSString().get());
             return;
@@ -88,7 +89,7 @@ void WebExtensionAPIOffscreen::hasDocument(Ref<WebExtensionCallbackHandler>&& ca
 {
     // https://developer.chrome.com/docs/extensions/reference/api/offscreen#method-hasDocument
 
-    WebProcess::singleton().sendWithAsyncReply(Messages::WebExtensionContext::OffscreenHasDocument(), [protectedThis = Ref { *this }, callback = WTF::move(callback)](Expected<bool, WebExtensionError>&& result) {
+    WebProcess::singleton().sendWithAsyncReply(Messages::WebExtensionContext::OffscreenHasDocument(), [protectedThis = Ref { *this }, callback = WTF::move(callback)](std::expected<bool, WebExtensionError>&& result) {
         if (!result) {
             callback->reportError(result.error().createNSString().get());
             return;

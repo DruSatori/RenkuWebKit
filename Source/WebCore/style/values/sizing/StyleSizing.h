@@ -27,8 +27,7 @@
 #include <WebCore/StylePrimitiveNumericOrKeyword.h>
 #include <concepts>
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 // Compile-time analog of the `isIntrinsicOrStretch()` predicate shared by the sizing
 // types (PreferredSize, MinimumSize, MaximumSize, FlexBasis). It matches exactly the
@@ -41,5 +40,11 @@ concept IsIntrinsicOrStretchSizeKeyword = std::same_as<T, CSS::Keyword::MinConte
     || std::same_as<T, CSS::Keyword::Stretch>
     || std::same_as<T, CSS::Keyword::WebkitFillAvailable>;
 
-} // namespace Style
-} // namespace WebCore
+// The keywords that name a size, matching the computeSizingKeywordLogical*Using() overloads that
+// resolve them. min-intrinsic is the legacy spelling of min-content. The legacy intrinsic keyword is
+// not one of these, even though isSizingKeywordOrAuto() counts it, because nothing resolves it
+// through the sizing keyword path.
+template<typename T>
+concept IsSizingKeyword = IsIntrinsicOrStretchSizeKeyword<T> || std::same_as<T, CSS::Keyword::MinIntrinsic>;
+
+} // namespace WebCore::Style

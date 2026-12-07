@@ -33,6 +33,7 @@
 #include <WebCore/ContentSecurityPolicy.h>
 #include <WebCore/FrameIdentifier.h>
 #include <WebCore/ReferrerPolicy.h>
+#include <WebCore/RegistrableDomain.h>
 #include <WebCore/SecurityOriginData.h>
 #include <WebCore/ShouldRelaxThirdPartyCookieBlocking.h>
 #include <WebCore/Site.h>
@@ -77,6 +78,7 @@ class WebPageGroup;
 class WebPageProxy;
 class WebPreferences;
 class WebProcessPool;
+class WebProcessProxy;
 class WebUserContentControllerProxy;
 class WebsiteDataStore;
 
@@ -126,75 +128,81 @@ public:
         WebCore::SecurityOriginData securityOrigin;
         bool operator==(const OpenerInfo&) const;
     };
-    const std::optional<OpenerInfo>& NODELETE openerInfo() const;
+    NODELETE const std::optional<OpenerInfo>& openerInfo() const LIFETIME_BOUND;
     void setOpenerInfo(std::optional<OpenerInfo>&&);
     void consumeOpenerInfo();
 
-    const WebCore::Site& NODELETE openedSite() const;
+    NODELETE const WebCore::Site& openedSite() const LIFETIME_BOUND;
     void setOpenedSite(const WebCore::Site&);
 
     bool processInheritedFromOpener() const { return m_data.processInheritedFromOpener; }
     void setProcessInheritedFromOpener(bool value) { m_data.processInheritedFromOpener = value; }
 
-    const WTF::String& NODELETE openedMainFrameName() const;
+    NODELETE const WTF::String& openedMainFrameName() const LIFETIME_BOUND;
     void setOpenedMainFrameName(const WTF::String&);
 
+    NODELETE const WebCore::RegistrableDomain& openedByScriptDomain() const LIFETIME_BOUND;
+    void setOpenedByScriptDomain(WebCore::RegistrableDomain&&);
+
     WebCore::SandboxFlags initialSandboxFlags() const { return m_data.initialSandboxFlags; }
-    void NODELETE setInitialSandboxFlags(WebCore::SandboxFlags);
+    NODELETE void setInitialSandboxFlags(WebCore::SandboxFlags);
 
     WebCore::ReferrerPolicy initialReferrerPolicy() const { return m_data.initialReferrerPolicy; }
-    void NODELETE setInitialReferrerPolicy(WebCore::ReferrerPolicy);
+    NODELETE void setInitialReferrerPolicy(WebCore::ReferrerPolicy);
 
-    const std::optional<WebCore::WindowFeatures>& NODELETE windowFeatures() const;
+    NODELETE const std::optional<WebCore::WindowFeatures>& windowFeatures() const LIFETIME_BOUND;
     void setWindowFeatures(WebCore::WindowFeatures&&);
 
     WebKit::WebProcessPool& processPool() const;
     void setProcessPool(RefPtr<WebKit::WebProcessPool>&&);
 
-    WebKit::WebUserContentControllerProxy& userContentController() const;
+    WebKit::WebUserContentControllerProxy& userContentController() const LIFETIME_BOUND;
     void setUserContentController(RefPtr<WebKit::WebUserContentControllerProxy>&&);
 
 #if ENABLE(WK_WEB_EXTENSIONS)
-    const WTF::URL& NODELETE requiredWebExtensionBaseURL() const;
+    NODELETE const WTF::URL& requiredWebExtensionBaseURL() const LIFETIME_BOUND;
     void setRequiredWebExtensionBaseURL(WTF::URL&&);
 
-    WebKit::WebExtensionController* NODELETE webExtensionController() const;
+    NODELETE WebKit::WebExtensionController* webExtensionController() const;
     void setWebExtensionController(RefPtr<WebKit::WebExtensionController>&&);
 
-    WebKit::WebExtensionController* NODELETE weakWebExtensionController() const;
-    void NODELETE setWeakWebExtensionController(WebKit::WebExtensionController*);
+    NODELETE WebKit::WebExtensionController* weakWebExtensionController() const;
+    NODELETE void setWeakWebExtensionController(WebKit::WebExtensionController*);
 #endif
 
-    WebKit::WebPageGroup* NODELETE pageGroup();
+    NODELETE WebKit::WebPageGroup* pageGroup();
     void setPageGroup(RefPtr<WebKit::WebPageGroup>&&);
 
-    WebKit::WebPreferences& preferences() const;
+    WebKit::WebPreferences& preferences() const LIFETIME_BOUND;
     void setPreferences(RefPtr<WebKit::WebPreferences>&&);
 
-    WebKit::WebPageProxy* NODELETE relatedPage() const;
+    NODELETE WebKit::WebPageProxy* relatedPage() const;
     void setRelatedPage(WeakPtr<WebKit::WebPageProxy>&& relatedPage) { m_data.relatedPage = WTF::move(relatedPage); }
 
-    WebKit::WebPageProxy* NODELETE pageToCloneSessionStorageFrom() const;
-    void NODELETE setPageToCloneSessionStorageFrom(WeakPtr<WebKit::WebPageProxy>&&);
+    NODELETE WebKit::WebProcessProxy* preferredProcessFromOpener() const;
+    void setPreferredProcessFromOpener(WeakPtr<WebKit::WebProcessProxy>&& process) { m_data.preferredProcessFromOpener = WTF::move(process); }
 
-    WebKit::WebPageProxy* NODELETE alternateWebViewForNavigationGestures() const;
-    void NODELETE setAlternateWebViewForNavigationGestures(WeakPtr<WebKit::WebPageProxy>&&);
+    NODELETE WebKit::WebPageProxy* pageToCloneSessionStorageFrom() const;
+    NODELETE void setPageToCloneSessionStorageFrom(WeakPtr<WebKit::WebPageProxy>&&);
 
-    WebKit::VisitedLinkStore& visitedLinkStore() const;
+    NODELETE WebKit::WebPageProxy* alternateWebViewForNavigationGestures() const;
+    NODELETE void setAlternateWebViewForNavigationGestures(WeakPtr<WebKit::WebPageProxy>&&);
+
+    WebKit::VisitedLinkStore& visitedLinkStore() const LIFETIME_BOUND;
     void setVisitedLinkStore(RefPtr<WebKit::VisitedLinkStore>&&);
 
-    WebKit::WebsiteDataStore& websiteDataStore() const;
-    WebKit::WebsiteDataStore* NODELETE websiteDataStoreIfExists() const;
+    WebKit::WebsiteDataStore& websiteDataStore() const LIFETIME_BOUND;
+    NODELETE WebKit::WebsiteDataStore* websiteDataStoreIfExists() const;
     void setWebsiteDataStore(RefPtr<WebKit::WebsiteDataStore>&&);
 
-    WebsitePolicies& defaultWebsitePolicies() const;
+    WebsitePolicies& defaultWebsitePolicies() const LIFETIME_BOUND;
     void setDefaultWebsitePolicies(RefPtr<WebsitePolicies>&&);
 
 #if PLATFORM(IOS_FAMILY)
     bool canShowWhileLocked() const { return m_data.canShowWhileLocked; }
     void setCanShowWhileLocked(bool canShowWhileLocked) { m_data.canShowWhileLocked = canShowWhileLocked; }
 
-    const RetainPtr<_UIClickInteractionDriving>& clickInteractionDriverForTesting() const { return m_data.clickInteractionDriverForTesting; }
+    const RetainPtr<_UIClickInteractionDriving>& clickInteractionDriverForTesting() const LIFETIME_BOUND { return m_data.clickInteractionDriverForTesting; }
     void setClickInteractionDriverForTesting(RetainPtr<_UIClickInteractionDriving>&& driver) { m_data.clickInteractionDriverForTesting = WTF::move(driver); }
 
     bool inlineMediaPlaybackRequiresPlaysInlineAttribute() const { return m_data.inlineMediaPlaybackRequiresPlaysInlineAttribute; }
@@ -272,7 +280,7 @@ public:
 #endif
 
 #if ENABLE(APPLICATION_MANIFEST)
-    ApplicationManifest* NODELETE applicationManifest() const;
+    NODELETE ApplicationManifest* applicationManifest() const;
     void setApplicationManifest(RefPtr<ApplicationManifest>&&);
 #endif
 
@@ -340,7 +348,7 @@ public:
 
 #if ENABLE(APPLE_PAY)
     bool applePayEnabled() const;
-    void NODELETE setApplePayEnabled(bool);
+    NODELETE void setApplePayEnabled(bool);
 #endif
 
 #if ENABLE(APP_HIGHLIGHTS)
@@ -445,6 +453,7 @@ public:
     bool lockdownModeEnabled() const;
     
     bool isEnhancedSecurityEnabled() const;
+    bool isEnhancedSecurityEnabledByDefault(bool isLockdownModeActive) const;
 
     void setAllowTestOnlyIPC(bool enabled) { m_data.allowTestOnlyIPC = enabled; }
     bool allowTestOnlyIPC() const { return m_data.allowTestOnlyIPC; }
@@ -461,8 +470,8 @@ public:
     void setDelaysWebProcessLaunchUntilFirstLoad(bool);
     bool delaysWebProcessLaunchUntilFirstLoad() const;
 
-    void NODELETE setAllowPostingLegacySynchronousMessages(bool);
-    bool NODELETE allowPostingLegacySynchronousMessages() const;
+    NODELETE void setAllowPostingLegacySynchronousMessages(bool);
+    NODELETE bool allowPostingLegacySynchronousMessages() const;
 
     void setContentSecurityPolicyModeForExtension(WebCore::ContentSecurityPolicyModeForExtension mode) { m_data.contentSecurityPolicyModeForExtension = mode; }
     WebCore::ContentSecurityPolicyModeForExtension contentSecurityPolicyModeForExtension() const { return m_data.contentSecurityPolicyModeForExtension; }
@@ -471,6 +480,8 @@ public:
     bool backgroundTextExtractionEnabled() const { return m_data.backgroundTextExtractionEnabled; }
 
     WebKit::BrowsingContextGroup* preferredBrowsingContextGroup() const;
+
+    WebCore::CrossOriginMode crossOriginMode() const;
 
 #if PLATFORM(VISION)
 
@@ -508,7 +519,7 @@ private:
                     m_value = initializer();
                 return *m_value;
             }
-            T* getIfExists() const { return m_value.get(); }
+            T* getIfExists() const LIFETIME_BOUND { return m_value.get(); }
         private:
             mutable RefPtr<T> m_value;
         };
@@ -522,7 +533,7 @@ private:
         static WebKit::DragLiftDelay defaultDragLiftDelay();
 #endif
 #if PLATFORM(COCOA)
-        uintptr_t NODELETE defaultMediaTypesRequiringUserActionForPlayback();
+        NODELETE uintptr_t defaultMediaTypesRequiringUserActionForPlayback();
 #endif
 
         LazyInitializedRef<WebKit::WebProcessPool, createWebProcessPool> processPool;
@@ -539,10 +550,12 @@ private:
 #endif
         RefPtr<WebKit::WebPageGroup> pageGroup;
         WeakPtr<WebKit::WebPageProxy> relatedPage;
+        WeakPtr<WebKit::WebProcessProxy> preferredProcessFromOpener;
         Box<std::optional<OpenerInfo>> openerInfo;
         WebCore::Site openedSite;
         bool processInheritedFromOpener { false };
         WTF::String openedMainFrameName;
+        WebCore::RegistrableDomain openedByScriptDomain;
         std::optional<WebCore::WindowFeatures> windowFeatures;
         WebCore::SandboxFlags initialSandboxFlags;
         WebCore::ReferrerPolicy initialReferrerPolicy { WebCore::ReferrerPolicy::EmptyString };

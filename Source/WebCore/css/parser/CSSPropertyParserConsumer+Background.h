@@ -25,6 +25,7 @@
 
 #pragma once
 
+#include "CSSBorderRadius.h"
 #include <array>
 #include <optional>
 
@@ -38,13 +39,12 @@ struct BorderImageSlice;
 struct BorderImageSource;
 struct BorderImageWidth;
 struct BorderImage;
-struct BorderRadius;
 struct PropertyParserState;
 }
 
 class CSSParserTokenRange;
 class CSSValue;
-enum CSSPropertyID : uint16_t;
+enum class CSSPropertyID : uint16_t;
 
 namespace CSSPropertyParserHelpers {
 
@@ -62,6 +62,16 @@ std::optional<CSS::BorderRadius> consumeUnresolvedBorderRadius(CSSParserTokenRan
 
 // Non-standard -webkit-border-radius.
 std::optional<CSS::BorderRadius> consumeUnresolvedWebKitBorderRadius(CSSParserTokenRange&, CSS::PropertyParserState&);
+
+// <'border-top-radius'>, <'border-right-radius'>, <'border-bottom-radius'>, <'border-left-radius'>, and their logical equivalents.
+// <length-percentage [0,∞]>{1,2} [ / <length-percentage [0,∞]>{1,2} ]?
+// https://drafts.csswg.org/css-borders-4/#corner-sizing-side-shorthands
+std::optional<CSS::BorderRadiusSide> consumeUnresolvedBorderRadiusSide(CSSParserTokenRange&, CSS::PropertyParserState&);
+
+// <'border-top-left-radius'> and the other single corner radius longhands, which the
+// single corner shorthands also accept in the slash form of <'border-radius'>.
+// <length-percentage [0,∞]>{1,2} | <length-percentage [0,∞]> / <length-percentage [0,∞]>
+std::optional<CSS::BorderRadius::Corner> consumeUnresolvedBorderRadiusCorner(CSSParserTokenRange&, CSS::PropertyParserState&);
 
 // MARK: - Border Image
 

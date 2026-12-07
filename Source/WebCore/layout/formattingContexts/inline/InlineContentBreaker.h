@@ -100,11 +100,11 @@ public:
         void append(const InlineItem&, const Style::ComputedStyle&, InlineLayoutUnit logicalWidth, InlineLayoutUnit textSpacingAdjustment = 0.f);
         void appendTextContent(const InlineTextItem&, const Style::ComputedStyle&, InlineLayoutUnit logicalWidth);
         void setHangingContentWidth(InlineLayoutUnit logicalWidth) { m_hangingContentWidth = logicalWidth; }
-        void NODELETE setTrailingSoftHyphenWidth(InlineLayoutUnit);
+        NODELETE void setTrailingSoftHyphenWidth(InlineLayoutUnit);
         void setMinimumRequiredWidth(InlineLayoutUnit minimumRequiredWidth) { m_minimumRequiredWidth = minimumRequiredWidth; }
         void setHasShapedContent() { m_hasShapedContent = true; }
         bool hasShapedContent() const { return m_hasShapedContent; }
-        void reset();
+        NODELETE void reset();
 
         struct Run {
             Run(const InlineItem&, const Style::ComputedStyle&, InlineLayoutUnit offset, InlineLayoutUnit contentWidth, InlineLayoutUnit textSpacingAdjustment = 0.f);
@@ -116,7 +116,7 @@ public:
             InlineLayoutUnit contentWidth() const { return m_contentWidth; }
 
             const InlineItem& inlineItem;
-            const Style::ComputedStyle& style;
+            const CheckedRef<const Style::ComputedStyle> style;
             InlineLayoutUnit offset { 0 };
             InlineLayoutUnit textSpacingAdjustment { 0 };
             enum class ShapingBoundary : bool { Start, End };
@@ -131,7 +131,7 @@ public:
 
     private:
         void appendToRunList(const InlineItem&, const Style::ComputedStyle&, InlineLayoutUnit offset, InlineLayoutUnit contentWidth, InlineLayoutUnit textSpacingAdjustment = 0.f);
-        void NODELETE resetTrailingTrimmableContent();
+        NODELETE void resetTrailingTrimmableContent();
 
         RunList m_runs;
         InlineLayoutUnit m_logicalWidth { 0.f };
@@ -142,6 +142,7 @@ public:
         bool m_hasTextContent { false };
         bool m_isTextOnlyContent { true };
         bool m_isFullyTrimmable { false };
+        bool m_hasNonTrimmableContent { false };
         bool m_hasTrailingWordSeparator { false };
         bool m_hasTrailingSoftHyphen { false };
         bool m_hasShapedContent { false };
@@ -156,6 +157,7 @@ public:
         bool hasFullyTrimmableTrailingContent { false };
         bool hasContent { false };
         bool hasWrapOpportunityAtPreviousPosition { false };
+        bool hasBlockEllipsis { false };
     };
     Result processInlineContent(const ContinuousContent&, const LineStatus&);
     void setHyphenationDisabled(bool hyphenationIsDisabled) { m_hyphenationIsDisabled = hyphenationIsDisabled; }
@@ -186,6 +188,7 @@ private:
     std::optional<OverflowingTextContent::BreakingPosition> tryBreakingPreviousNonOverflowingRuns(const LineStatus&, const ContinuousContent::RunList&, size_t overflowingRunIndex, InlineLayoutUnit nonOverflowingContentWidth) const;
     std::optional<OverflowingTextContent::BreakingPosition> tryBreakingNextOverflowingRuns(const LineStatus&, const ContinuousContent::RunList&, size_t overflowingRunIndex, InlineLayoutUnit nonOverflowingContentWidth) const;
     std::optional<OverflowingTextContent::BreakingPosition> tryHyphenationAcrossOverflowingInlineTextItems(const LineStatus&, const ContinuousContent::RunList&, size_t overflowingRunIndex) const;
+    std::optional<size_t> overflowWrapOpportunityAfter(const ContinuousContent::RunList&, size_t runIndex, const LineStatus&) const;
 
     using WordBreakRule = TextUtil::WordBreakRule;
     EnumSet<WordBreakRule> wordBreakBehavior(const Style::ComputedStyle& style, bool hasWrapOpportunityAtPreviousPosition) const

@@ -29,16 +29,15 @@
 #if ENABLE(GPU_PROCESS)
 
 #include "RemoteBindGroupMessages.h"
-#include "WebGPUConvertToBackingContext.h"
+#include "WebGPUProxyIdentifiers.h"
 #include <wtf/TZoneMallocInlines.h>
 
 namespace WebKit::WebGPU {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(RemoteBindGroupProxy);
 
-RemoteBindGroupProxy::RemoteBindGroupProxy(RemoteDeviceProxy& parent, ConvertToBackingContext& convertToBackingContext, WebGPUIdentifier identifier)
+RemoteBindGroupProxy::RemoteBindGroupProxy(RemoteDeviceProxy& parent, WebGPUBindGroupIdentifier identifier)
     : m_backing(identifier)
-    , m_convertToBackingContext(convertToBackingContext)
     , m_parent(parent)
 {
 }
@@ -49,15 +48,21 @@ RemoteBindGroupProxy::~RemoteBindGroupProxy()
     UNUSED_VARIABLE(sendResult);
 }
 
-void RemoteBindGroupProxy::setLabelInternal(const String& label)
+void RemoteBindGroupProxy::setLabel(String&& label)
 {
-    auto sendResult = send(Messages::RemoteBindGroup::SetLabel(label));
+    auto sendResult = send(Messages::RemoteBindGroup::SetLabel(WTF::move(label)));
     UNUSED_VARIABLE(sendResult);
 }
 
-bool RemoteBindGroupProxy::updateExternalTextures(WebCore::WebGPU::ExternalTexture& externalTexture)
+bool RemoteBindGroupProxy::isValid() const
 {
-    auto convertedDescriptor = protect(m_convertToBackingContext)->convertToBacking(externalTexture);
+    // The Web Process cannot know. RemoteGPU::isValid() answers it for tests.
+    RELEASE_ASSERT_NOT_REACHED();
+}
+
+bool RemoteBindGroupProxy::updateExternalTextures(::WebGPU::ExternalTexture& externalTexture)
+{
+    auto convertedDescriptor = identifier(externalTexture);
     auto sendResult = sendSync(Messages::RemoteBindGroup::UpdateExternalTextures(WTF::move(convertedDescriptor)));
     auto [result] = sendResult.takeReplyOr(false);
     return result;

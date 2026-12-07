@@ -44,13 +44,13 @@ bool SVGAttributeAnimator::isAnimatedStylePropertyAnimator(const SVGElement& tar
 void SVGAttributeAnimator::invalidateStyle(SVGElement& targetElement)
 {
     SVGElement::InstanceInvalidationGuard guard(targetElement);
-    targetElement.setPresentationalHintStyleIsDirty();
+    targetElement.invalidatePresentationalHintStyle();
 }
 
 void SVGAttributeAnimator::applyAnimatedStylePropertyChange(SVGElement& element, CSSPropertyID id, const String& value)
 {
-    ASSERT(!element.deletionHasBegun());
-    ASSERT(id != CSSPropertyInvalid);
+    ASSERT_WITH_SECURITY_IMPLICATION(!element.deletionHasBegun());
+    ASSERT(id != CSSPropertyID::Invalid);
     
     if (!protect(element.ensureAnimatedSMILStyleProperties())->setProperty(id, value))
         return;
@@ -77,20 +77,19 @@ void SVGAttributeAnimator::applyAnimatedStylePropertyChange(SVGElement& targetEl
     
 void SVGAttributeAnimator::removeAnimatedStyleProperty(SVGElement& element, CSSPropertyID id)
 {
-    ASSERT(!element.deletionHasBegun());
-    ASSERT(id != CSSPropertyInvalid);
+    ASSERT_WITH_SECURITY_IMPLICATION(!element.deletionHasBegun());
+    ASSERT(id != CSSPropertyID::Invalid);
 
-    protect(element.ensureAnimatedSMILStyleProperties())->removeProperty(id);
+    RefPtr animatedSMILStyleProperties = element.animatedSMILStyleProperties();
+    if (!animatedSMILStyleProperties)
+        return;
+    animatedSMILStyleProperties->removeProperty(id);
     element.invalidateStyle();
 }
 
 void SVGAttributeAnimator::removeAnimatedStyleProperty(SVGElement& targetElement)
 {
     ASSERT(m_attributeName != anyQName());
-
-    // FIXME: Do we really need to check both isConnected and !parentNode?
-    if (!targetElement.isConnected() || !targetElement.parentNode())
-        return;
 
     CSSPropertyID id = cssPropertyID(m_attributeName.localName());
 
@@ -104,7 +103,7 @@ void SVGAttributeAnimator::removeAnimatedStyleProperty(SVGElement& targetElement
     
 void SVGAttributeAnimator::applyAnimatedPropertyChange(SVGElement& element, const QualifiedName& attributeName)
 {
-    ASSERT(!element.deletionHasBegun());
+    ASSERT_WITH_SECURITY_IMPLICATION(!element.deletionHasBegun());
     element.svgAttributeChanged(attributeName);
 }
 

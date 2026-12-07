@@ -163,23 +163,6 @@ public:
     WEBCORE_EXPORT void reject(ExceptionCode, const String& = { }, RejectAsHandled = RejectAsHandled::No);
 
     template<typename Callback>
-    void resolveWithCallback(Callback callback)
-    {
-        if (shouldIgnoreRequestToFulfill())
-            return;
-
-        ASSERT(deferred());
-        ASSERT(globalObject());
-        auto* lexicalGlobalObject = globalObject();
-        auto& vm = lexicalGlobalObject->vm();
-        JSC::JSLockHolder locker(vm);
-        auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
-        auto jsValue = callback(*globalObject());
-        DEFERRED_PROMISE_HANDLE_AND_RETURN_IF_EXCEPTION(scope, lexicalGlobalObject);
-        resolve(*lexicalGlobalObject, jsValue);
-    }
-
-    template<typename Callback>
     void fulfillWithCallback(Callback callback)
     {
         if (shouldIgnoreRequestToFulfill())
@@ -197,7 +180,7 @@ public:
     }
 
     template<typename Callback>
-    void rejectWithCallback(const Callback& callback, RejectAsHandled rejectAsHandled = RejectAsHandled::No)
+    void rejectWithCallback(NOESCAPE const Callback& callback, RejectAsHandled rejectAsHandled = RejectAsHandled::No)
     {
         if (shouldIgnoreRequestToFulfill())
             return;
@@ -213,7 +196,7 @@ public:
         reject(*lexicalGlobalObject, jsValue, rejectAsHandled);
     }
 
-    JSC::JSValue NODELETE promise() const;
+    NODELETE JSC::JSValue promise() const;
 
     void whenSettled(Function<void()>&& callback)
     {
@@ -290,32 +273,32 @@ public:
 
     void reject(RejectAsHandled rejectAsHandled = RejectAsHandled::No)
     {
-        m_promise->reject(rejectAsHandled);
+        protect(m_promise)->reject(rejectAsHandled);
     }
 
     template<typename... ErrorType> 
     void reject(ErrorType&&... error)
     {
-        m_promise->reject(std::forward<ErrorType>(error)...);
+        protect(m_promise)->reject(std::forward<ErrorType>(error)...);
     }
 
     template<typename Callback>
-    void rejectWithCallback(const Callback& callback, RejectAsHandled rejectAsHandled = RejectAsHandled::No)
+    void rejectWithCallback(NOESCAPE const Callback& callback, RejectAsHandled rejectAsHandled = RejectAsHandled::No)
     {
-        m_promise->rejectWithCallback(callback, rejectAsHandled);
+        protect(m_promise)->rejectWithCallback(callback, rejectAsHandled);
     }
 
     template<typename IDLType>
     void rejectType(typename IDLType::ParameterType value, RejectAsHandled rejectAsHandled = RejectAsHandled::No)
     {
-        m_promise->reject<IDLType>(std::forward<typename IDLType::ParameterType>(value), rejectAsHandled);
+        protect(m_promise)->reject<IDLType>(std::forward<typename IDLType::ParameterType>(value), rejectAsHandled);
     }
 
     JSC::JSValue promise() const { return m_promise->promise(); };
 
     void whenSettled(Function<void()>&& function)
     {
-        m_promise->whenSettled(WTF::move(function));
+        protect(m_promise)->whenSettled(WTF::move(function));
     }
 
 protected:
@@ -332,7 +315,7 @@ public:
 
     void resolve(typename IDLType::ParameterType value)
     {
-        m_promise->template resolve<IDLType>(std::forward<typename IDLType::ParameterType>(value));
+        protect(m_promise)->template resolve<IDLType>(std::forward<typename IDLType::ParameterType>(value));
     }
 
     template<typename U>
@@ -342,7 +325,8 @@ public:
             reject(result.releaseException());
             return;
         }
-        resolve(result.releaseReturnValue());
+        // The value is passed straight to the converter, which refs it before anything else can run.
+        SUPPRESS_UNCOUNTED_ARG SUPPRESS_UNCHECKED_ARG resolve(result.releaseReturnValue());
     }
 };
 
@@ -355,7 +339,7 @@ public:
 
     void resolve()
     { 
-        m_promise->resolve();
+        protect(m_promise)->resolve();
     }
 
     void settle(ExceptionOr<void>&& result)

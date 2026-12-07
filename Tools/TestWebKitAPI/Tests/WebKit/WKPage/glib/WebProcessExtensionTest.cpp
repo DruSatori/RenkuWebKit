@@ -20,7 +20,6 @@
 #include "config.h"
 #include "WebProcessTest.h"
 #include <JavaScriptCore/JSContextRef.h>
-#include <JavaScriptCore/JSRetainPtr.h>
 #include <fcntl.h>
 #include <gio/gio.h>
 #include <gio/gunixfdlist.h>
@@ -123,24 +122,24 @@ struct DelayedSignal {
 
     DelayedSignal(DelayedSignalType type, const char* str)
         : type(type)
-        , str(str)
+        , str(UTF8CString::unsafeFromUTF8(str))
     {
     }
 
     DelayedSignal(DelayedSignalType type, const char* str, const char* str2, const char* str3, gboolean b, gboolean b2)
         : type(type)
-        , str(str)
-        , str2(str2)
-        , str3(str3)
+        , str(UTF8CString::unsafeFromUTF8(str))
+        , str2(UTF8CString::unsafeFromUTF8(str2))
+        , str3(UTF8CString::unsafeFromUTF8(str3))
         , b(b)
         , b2(b2)
     {
     }
 
     DelayedSignalType type;
-    CString str;
-    CString str2;
-    CString str3;
+    UTF8CString str;
+    UTF8CString str2;
+    UTF8CString str3;
     gboolean b;
     gboolean b2;
     guint64 n;
@@ -171,7 +170,9 @@ static void documentLoadedCallback(WebKitWebPage* webPage, WebKitWebProcessExten
     G_GNUC_END_IGNORE_DEPRECATIONS;
 #endif
 
+    G_GNUC_BEGIN_IGNORE_DEPRECATIONS
     webkit_web_page_send_message_to_view(webPage, webkit_user_message_new("DocumentLoaded", nullptr), nullptr, nullptr, nullptr);
+    G_GNUC_END_IGNORE_DEPRECATIONS
 
     gpointer data = g_object_get_data(G_OBJECT(extension), "dbus-connection");
     if (data)
@@ -505,6 +506,7 @@ static gboolean pageMessageReceivedCallback(WebKitWebPage* webPage, WebKitUserMe
     }
 
     if (!g_strcmp0(messageName, "Test.AsyncPing")) {
+        G_GNUC_BEGIN_IGNORE_DEPRECATIONS
         webkit_web_page_send_message_to_view(webPage, webkit_user_message_new("Test.Ping", nullptr), nullptr,
             [](GObject* object, GAsyncResult* result, gpointer) {
                 auto* webPage = WEBKIT_WEB_PAGE(object);
@@ -514,6 +516,7 @@ static gboolean pageMessageReceivedCallback(WebKitWebPage* webPage, WebKitUserMe
                 g_assert_cmpstr(webkit_user_message_get_name(reply.get()), ==, "Test.Pong");
                 webkit_web_page_send_message_to_view(webPage, webkit_user_message_new("Test.AsyncPong", nullptr), nullptr, nullptr, nullptr);
             }, nullptr);
+        G_GNUC_END_IGNORE_DEPRECATIONS
         return TRUE;
     }
 
@@ -603,7 +606,9 @@ static char* echoCallback(const char* message)
 
 static void windowObjectCleared(WebKitScriptWorld* world, WebKitWebPage* page, WebKitFrame* frame, WebKitWebProcessExtension* extension)
 {
+    G_GNUC_BEGIN_IGNORE_DEPRECATIONS
     webkit_web_page_send_message_to_view(page, webkit_user_message_new("WindowObjectCleared", nullptr), nullptr, nullptr, nullptr);
+    G_GNUC_END_IGNORE_DEPRECATIONS
     GRefPtr<JSCContext> jsContext = adoptGRef(webkit_frame_get_js_context_for_script_world(frame, world));
     g_assert_true(JSC_IS_CONTEXT(jsContext.get()));
     GRefPtr<JSCValue> function = adoptGRef(jsc_value_new_function(jsContext.get(), "echo", G_CALLBACK(echoCallback), NULL, NULL, G_TYPE_STRING, 1, G_TYPE_STRING));
@@ -617,7 +622,9 @@ static void windowObjectCleared(WebKitScriptWorld* world, WebKitWebPage* page, W
 
 static void isolatedWorldWindowObjectCleared(WebKitScriptWorld* world, WebKitWebPage* page, WebKitFrame* frame, gpointer)
 {
+    G_GNUC_BEGIN_IGNORE_DEPRECATIONS
     webkit_web_page_send_message_to_view(page, webkit_user_message_new("WindowObjectClearedIsolatedWorld", nullptr), nullptr, nullptr, nullptr);
+    G_GNUC_END_IGNORE_DEPRECATIONS
 }
 
 static WebKitWebPage* getWebPage(WebKitWebProcessExtension* extension, uint64_t pageID, GDBusMethodInvocation* invocation)
@@ -737,16 +744,16 @@ static void dbusConnectionCreated(GObject*, GAsyncResult* result, gpointer userD
             emitDocumentLoaded(connection);
             break;
         case URIChangedSignal:
-            emitURIChanged(connection, delayedSignal.str.data());
+            emitURIChanged(connection, delayedSignal.str.legacyCStringPointer());
             break;
         case FormControlsAssociatedSignal:
-            emitFormControlsAssociated(connection, delayedSignal.str.data());
+            emitFormControlsAssociated(connection, delayedSignal.str.legacyCStringPointer());
             break;
         case FormSubmissionWillCompleteSignal:
-            emitFormSubmissionEvent(connection, "FormSubmissionWillComplete", delayedSignal.str.data(), delayedSignal.str2.data(), delayedSignal.str3.data(), delayedSignal.b, delayedSignal.b2);
+            emitFormSubmissionEvent(connection, "FormSubmissionWillComplete", delayedSignal.str.legacyCStringPointer(), delayedSignal.str2.legacyCStringPointer(), delayedSignal.str3.legacyCStringPointer(), delayedSignal.b, delayedSignal.b2);
             break;
         case FormSubmissionWillSendDOMEventSignal:
-            emitFormSubmissionEvent(connection, "FormSubmissionWillSendDOMEvent", delayedSignal.str.data(), delayedSignal.str2.data(), delayedSignal.str3.data(), delayedSignal.b, delayedSignal.b2);
+            emitFormSubmissionEvent(connection, "FormSubmissionWillSendDOMEvent", delayedSignal.str.legacyCStringPointer(), delayedSignal.str2.legacyCStringPointer(), delayedSignal.str3.legacyCStringPointer(), delayedSignal.b, delayedSignal.b2);
             break;
         }
     }

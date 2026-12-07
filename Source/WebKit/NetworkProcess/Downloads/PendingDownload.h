@@ -77,6 +77,7 @@ public:
     virtual ~PendingDownload();
 
     void cancel(CompletionHandler<void(std::span<const uint8_t>)>&&);
+    void setPendingDownloadLocation(const String& path, SandboxExtension::Handle&&, bool allowOverwrite);
 
 #if PLATFORM(COCOA)
 #if HAVE(MODERN_DOWNLOADPROGRESS)
@@ -100,7 +101,7 @@ private:
     void didReceiveBuffer(const WebCore::FragmentedSharedBuffer&) override { };
     void didFinishLoading(const WebCore::NetworkLoadMetrics&) override { };
     void didFailLoading(const WebCore::ResourceError&) override;
-    bool NODELETE isDownloadTriggeredWithDownloadAttribute() const;
+    NODELETE bool isDownloadTriggeredWithDownloadAttribute() const;
 
     // MessageSender.
     IPC::Connection* messageSenderConnection() const override;
@@ -115,7 +116,7 @@ private:
 
     const Ref<NetworkLoad> m_networkLoad;
     DownloadID m_downloadID;
-    RefPtr<IPC::Connection> m_parentProcessConnection;
+    const RefPtr<IPC::Connection> m_parentProcessConnection;
     bool m_isAllowedToAskUserForCredentials;
     bool m_isDownloadCancelled = false;
     WebCore::FromDownloadAttribute m_fromDownloadAttribute;
@@ -133,7 +134,7 @@ private:
 #endif
 
 #if HAVE(WEBCONTENTRESTRICTIONS)
-    RefPtr<WebCore::ParentalControlsURLFilter> m_urlFilter;
+    const RefPtr<WebCore::ParentalControlsURLFilter> m_urlFilter;
     bool m_wasBlockedDueToContentFilter : 1 { false };
 #endif
 };

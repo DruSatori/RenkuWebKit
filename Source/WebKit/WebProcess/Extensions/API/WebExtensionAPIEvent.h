@@ -36,20 +36,26 @@ OBJC_CLASS JSValue;
 
 namespace WebKit {
 
+struct JSListenerArgument {
+    const String& argument;
+    bool convertToJSON;
+};
+
 class WebExtensionAPIEvent : public WebExtensionAPIObject, public JSWebExtensionWrappable {
     WEB_EXTENSION_DECLARE_JS_WRAPPER_CLASS(WebExtensionAPIEvent, event, event);
 
 public:
     using ListenerVector = Vector<RefPtr<WebExtensionCallbackHandler>>;
 
-#if PLATFORM(COCOA)
     void invokeListeners();
+#if PLATFORM(COCOA)
     void invokeListenersWithArgument(id argument);
     void invokeListenersWithArgument(id argument1, id argument2);
     void invokeListenersWithArgument(id argument1, id argument2, id argument3);
 #endif
     void invokeListenersWithJSONArgument(const String& argument1);
     void invokeListenersWithJSONArgument(const String& argument1, const String& argument2);
+    void invokeListenersWithJSArgument(JSListenerArgument argument1, JSListenerArgument argument2);
 
     template<typename T>
     void invokeListenersWithParametersArgument(T& argument)
@@ -73,6 +79,7 @@ public:
     bool hasListener(RefPtr<WebExtensionCallbackHandler>);
 
     void removeAllListeners();
+    void addListenersToContext(WebExtensionContextProxy&);
 
     virtual ~WebExtensionAPIEvent()
     {
@@ -80,7 +87,7 @@ public:
     }
 
 private:
-    explicit WebExtensionAPIEvent(const WebExtensionAPIObject& parentObject, WebExtensionEventListenerType type)
+    explicit WebExtensionAPIEvent(WebExtensionAPIObject& parentObject, WebExtensionEventListenerType type)
         : WebExtensionAPIObject(parentObject)
         , m_type(type)
     {

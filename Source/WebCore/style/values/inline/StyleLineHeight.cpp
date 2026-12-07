@@ -36,13 +36,12 @@
 #include "StylePrimitiveNumericOrKeyword+CSSValueConversion.h"
 #include "StylePrimitiveNumericTypes+Evaluation.h"
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 auto CSSValueConversion<LineHeight>::operator()(BuilderState& state, const CSSValue& value, float multiplier) -> LineHeight
 {
     if (RefPtr keywordValue = dynamicDowncast<CSSKeywordValue>(value)) {
-        if (auto valueID = keywordValue->valueID(); valueID == CSSValueNormal || CSSPropertyParserHelpers::isSystemFontShorthand(valueID))
+        if (auto valueID = keywordValue->valueID(); valueID == CSSValueID::Normal || CSSPropertyParserHelpers::isSystemFontShorthand(valueID))
             return CSS::Keyword::Normal { };
 
         state.setCurrentPropertyInvalidAtComputedValueTime();
@@ -69,7 +68,7 @@ auto CSSValueConversion<LineHeight>::operator()(BuilderState& state, const CSSVa
 
     auto handlePercentage = [&](const auto& percentage) {
         auto textZoomFactor = ZoomFactor { state.zoomWithTextZoomFactor() };
-        auto percentageBasis = state.style().fontDescription().unzoomedComputedSize();
+        auto percentageBasis = state.style().fontDescription().unzoomedUsedSize();
 
         // FIXME: percentage should not be restricted to an integer here.
         auto percentageValue = static_cast<int>(percentage.value);
@@ -80,11 +79,12 @@ auto CSSValueConversion<LineHeight>::operator()(BuilderState& state, const CSSVa
     };
 
     auto handleCalc = [&](const auto& calc) {
-        auto textZoomFactor = ZoomFactor { state.zoomWithTextZoomFactor() };
-        auto percentageBasis = state.style().fontDescription().unzoomedComputedSize();
+        // Length leaves already had text zoom applied when they were resolved, so only the percentage basis needs it.
+        auto textZoomFactor = state.zoomWithTextZoomFactor();
+        auto percentageBasis = state.style().fontDescription().unzoomedUsedSize() * textZoomFactor;
 
         return CSS::clampingToRangeOf<LineHeight::Length>(
-            evaluate<float>(calc, percentageBasis, textZoomFactor) * multiplier
+            evaluate<float>(calc, percentageBasis, ZoomFactor::none()) * multiplier
         );
     };
 
@@ -173,10 +173,9 @@ auto Evaluation<LineHeight, float>::operator()(
             return evaluate<LayoutUnit>(length, zoom).toFloat();
         },
         [&](const LineHeight::Number& number) {
-            return LayoutUnit { number.value * LayoutUnit { context.computedFontSize } }.toFloat();
+            return LayoutUnit { number.value * LayoutUnit { context.fontSize } }.toFloat();
         }
     );
 }
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

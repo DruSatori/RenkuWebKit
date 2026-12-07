@@ -163,7 +163,7 @@ struct AssociatedProperty {
 
     AssociatedProperty(AtomString&& customPropertyName) : property { WTF::move(customPropertyName) } { }
     AssociatedProperty(const AtomString& customPropertyName) : property { customPropertyName } { }
-    AssociatedProperty(CSSPropertyID propertyID) : property { propertyID } { ASSERT(propertyID != CSSPropertyCustom); }
+    AssociatedProperty(CSSPropertyID propertyID) : property { propertyID } { ASSERT(propertyID != CSSPropertyID::Custom); }
 
     const AtomString& nameString() const LIFETIME_BOUND
     {
@@ -218,14 +218,14 @@ IGNORE_GCC_WARNINGS_END
     virtual RefPtr<CSSValue> toCSSValue() const { return m_propertyValue; }
     virtual RefPtr<CSSValue> toCSSValueWithProperty(CSSPropertyID) const;
 
-    const std::optional<AssociatedProperty>& associatedProperty() const { return m_associatedProperty; }
+    const std::optional<AssociatedProperty>& associatedProperty() const LIFETIME_BOUND { return m_associatedProperty; }
 
 protected:
     CSSStyleValue(RefPtr<CSSValue>&&, std::optional<AssociatedProperty>&& = std::nullopt);
     CSSStyleValue() = default;
 
     std::optional<AssociatedProperty> m_associatedProperty;
-    RefPtr<CSSValue> m_propertyValue;
+    const RefPtr<CSSValue> m_propertyValue;
 };
 
 } // namespace WebCore

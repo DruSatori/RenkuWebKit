@@ -24,12 +24,19 @@
 #include <WebCore/FontCascade.h>
 #include <WebCore/RenderObjectNode.h>
 #include <WebCore/RenderText.h>
-#include <WebCore/SVGTextLayoutAttributes.h>
+#include <WebCore/SVGTextMetrics.h>
 #include <WebCore/Text.h>
 
 namespace WebCore {
 
-class SVGInlineTextBox;
+struct SVGTextShapingRun {
+    unsigned start { 0 };
+    TextDirection direction { TextDirection::LTR };
+
+    friend bool operator==(const SVGTextShapingRun&, const SVGTextShapingRun&) = default;
+};
+
+using SVGTextShapingRuns = Vector<SVGTextShapingRun, 1>;
 
 class RenderSVGInlineText final : public RenderText {
     WTF_MAKE_TZONE_ALLOCATED(RenderSVGInlineText);
@@ -40,32 +47,25 @@ public:
 
     Text& textNode() const { return downcast<Text>(nodeForNonAnonymous()); }
 
-    bool characterStartsNewTextChunk(int position) const;
-    SVGTextLayoutAttributes* layoutAttributes() LIFETIME_BOUND { return &m_layoutAttributes; }
-    const SVGTextLayoutAttributes* layoutAttributes() const LIFETIME_BOUND { return &m_layoutAttributes; }
+    // Used by SVGTextLayoutAlgorithm, which measures only when the text, the font or the shaping runs change.
+    Vector<SVGTextMetrics>& textMetrics() LIFETIME_BOUND { return m_textMetrics; }
+    const Vector<SVGTextMetrics>& textMetrics() const LIFETIME_BOUND { return m_textMetrics; }
+    bool hasValidTextMetrics() const { return m_hasValidTextMetrics; }
+    void setHasValidTextMetrics(bool value) { m_hasValidTextMetrics = value; }
+    const SVGTextShapingRuns& shapingRuns() const LIFETIME_BOUND { return m_shapingRuns; }
+    void setShapingRuns(SVGTextShapingRuns&& runs) { m_shapingRuns = WTF::move(runs); }
 
-    // computeScalingFactor() returns the font-size scaling factor, ignoring the text-rendering mode.
-    // scalingFactor() takes it into account, and thus returns 1 whenever text-rendering is set to 'geometricPrecision'.
-    // Therefore if you need access to the vanilla scaling factor, use this method directly (e.g. for non-scaling-stroke).
-    static float computeScalingFactorForRenderer(const RenderObject&);
+    static float computeNonScalingStrokeScaleForRenderer(const RenderObject&);
 
     float scalingFactor() const { return m_scalingFactor; }
-    const FontCascade& scaledFont() const { return m_scaledFont; }
+    const FontCascade& scaledFont() const LIFETIME_BOUND { return m_scaledFont; }
     void updateScaledFont();
-    static bool computeNewScaledFontForStyle(const RenderObject&, const Style::ComputedStyle&, float& scalingFactor, FontCascade& scaledFont);
+    static void computeNewScaledFontForStyle(const RenderObject&, const Style::ComputedStyle&, float& scalingFactor, FontCascade& scaledFont);
 
     // Preserves floating point precision for the use in DRT. It knows how to round and does a better job than enclosingIntRect.
     FloatRect floatLinesBoundingBox() const;
 
-    void removeTextBox(LegacyInlineTextBox& box) { m_legacyLineBoxes.remove(box); }
-    LegacyInlineTextBox* createInlineTextBox() LIFETIME_BOUND { return m_legacyLineBoxes.createAndAppendLineBox(*this); }
-    void deleteLegacyLineBoxes();
-    LegacyInlineTextBox* firstLegacyTextBox() const LIFETIME_BOUND { return m_legacyLineBoxes.first(); }
-    void removeAndDestroyLegacyTextBoxes();
-    std::unique_ptr<LegacyInlineTextBox> createTextBox();
-
 private:
-    void willBeDestroyed() final;
     ASCIILiteral renderName() const override { return "RenderSVGInlineText"_s; }
 
     String originalText() const override;
@@ -77,11 +77,13 @@ private:
     IntRect linesBoundingBox() const override;
 
     void setTextInternal(const String&, bool force) final;
+    void setRenderedText(const String&) final;
 
     float m_scalingFactor;
     FontCascade m_scaledFont;
-    SVGTextLayoutAttributes m_layoutAttributes;
-    RenderTextLineBoxes m_legacyLineBoxes;
+    Vector<SVGTextMetrics> m_textMetrics;
+    SVGTextShapingRuns m_shapingRuns;
+    bool m_hasValidTextMetrics { false };
 };
 
 } // namespace WebCore

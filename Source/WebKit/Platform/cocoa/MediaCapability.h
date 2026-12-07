@@ -73,7 +73,7 @@ public:
     // ExtensionCapability
     String environmentIdentifier() const final;
 
-    BEMediaEnvironment *platformMediaEnvironment() const { return m_mediaEnvironment.get(); }
+    BEMediaEnvironment *platformMediaEnvironment() const LIFETIME_BOUND { return m_mediaEnvironment.get(); }
 
 private:
     explicit MediaCapability(URL&&, Kind);
@@ -81,7 +81,7 @@ private:
     URL m_webPageURL;
     Kind m_kind;
     State m_state { State::Inactive };
-    RetainPtr<BEMediaEnvironment> m_mediaEnvironment;
+    const RetainPtr<BEMediaEnvironment> m_mediaEnvironment;
 };
 
 } // namespace WebKit

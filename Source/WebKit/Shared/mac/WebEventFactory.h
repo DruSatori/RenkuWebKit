@@ -52,17 +52,16 @@ public:
     static WebMouseEventInit createWebMouseEvent(NSEvent *, NSEvent *lastPressureEvent, NSView *windowView, WebEventInputSource, WebCore::PlatformMouseEvent::CanInitiateDrag = WebCore::PlatformMouseEvent::CanInitiateDrag::Yes);
     static WebWheelEventInit createWebWheelEvent(NSEvent *, NSView *windowView);
     static WebKeyboardEventInit createWebKeyboardEvent(NSEvent *, bool handledByInputMethod, bool replacesSoftSpace, const Vector<WebCore::KeypressCommand>&);
-    static bool NODELETE shouldBeHandledAsContextClick(const WebCore::PlatformMouseEvent&);
 
 #if defined(__OBJC__)
-    static NSEventModifierFlags NODELETE toNSEventModifierFlags(OptionSet<WebKit::WebEventModifier>);
-    static NSInteger NODELETE toNSButtonNumber(WebKit::WebMouseEventButton);
+    NODELETE static NSEventModifierFlags toNSEventModifierFlags(OptionSet<WebKit::WebEventModifier>);
+    NODELETE static NSInteger toNSButtonNumber(WebKit::WebMouseEventButton);
 
-    static OptionSet<WebKit::WebEventModifier> NODELETE toWebEventModifierFlags(NSEventModifierFlags);
+    NODELETE static OptionSet<WebKit::WebEventModifier> toWebEventModifierFlags(NSEventModifierFlags);
 
     static WebEventPhase phaseForEvent(NSEvent *);
-    static WebEventPhase NODELETE phaseForNativeEventPhase(NSEventPhase);
-    static NSEventPhase NODELETE toNativeEventPhase(WebEventPhase);
+    NODELETE static WebEventPhase phaseForNativeEventPhase(NSEventPhase);
+    NODELETE static NSEventPhase toNativeEventPhase(WebEventPhase);
 #endif
 #endif // USE(APPKIT)
 };

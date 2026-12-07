@@ -815,9 +815,8 @@ void testLoad(B3::Type type, B3::Opcode opcode, InputType value)
         Procedure proc;
         BasicBlock* root = proc.addBlock();
 
-        root->appendNewControlValue(
-            proc, Return, Origin(),
-            root->appendNew<MemoryValue>(
+        root->clearSuccessors();
+        root->appendNew<Value>(proc, Return, Origin(), root->appendNew<MemoryValue>(
                 proc, opcode, type, Origin(),
                 root->appendNew<ConstPtrValue>(proc, Origin(), &value)));
 
@@ -830,9 +829,8 @@ void testLoad(B3::Type type, B3::Opcode opcode, InputType value)
         BasicBlock* root = proc.addBlock();
         auto arguments = cCallArgumentValues<void*>(proc, root);
 
-        root->appendNewControlValue(
-            proc, Return, Origin(),
-            root->appendNew<MemoryValue>(
+        root->clearSuccessors();
+        root->appendNew<Value>(proc, Return, Origin(), root->appendNew<MemoryValue>(
                 proc, opcode, type, Origin(),
                 arguments[0]));
 
@@ -845,9 +843,8 @@ void testLoad(B3::Type type, B3::Opcode opcode, InputType value)
         BasicBlock* root = proc.addBlock();
         auto arguments = cCallArgumentValues<void*>(proc, root);
 
-        root->appendNewControlValue(
-            proc, Return, Origin(),
-            root->appendNew<MemoryValue>(
+        root->clearSuccessors();
+        root->appendNew<Value>(proc, Return, Origin(), root->appendNew<MemoryValue>(
                 proc, opcode, type, Origin(),
                 arguments[0],
                 static_cast<int32_t>(sizeof(InputType))));
@@ -861,9 +858,8 @@ void testLoad(B3::Type type, B3::Opcode opcode, InputType value)
         BasicBlock* root = proc.addBlock();
         auto arguments = cCallArgumentValues<void*, intptr_t>(proc, root);
 
-        root->appendNewControlValue(
-            proc, Return, Origin(),
-            root->appendNew<MemoryValue>(
+        root->clearSuccessors();
+        root->appendNew<Value>(proc, Return, Origin(), root->appendNew<MemoryValue>(
                 proc, opcode, type, Origin(),
                 root->appendNew<Value>(
                     proc, Add, Origin(),
@@ -882,9 +878,8 @@ void testLoad(B3::Type type, B3::Opcode opcode, InputType value)
         BasicBlock* root = proc.addBlock();
         auto arguments = cCallArgumentValues<void*, intptr_t>(proc, root);
 
-        root->appendNewControlValue(
-            proc, Return, Origin(),
-            root->appendNew<MemoryValue>(
+        root->clearSuccessors();
+        root->appendNew<Value>(proc, Return, Origin(), root->appendNew<MemoryValue>(
                 proc, opcode, type, Origin(),
                 root->appendNew<Value>(
                     proc, Add, Origin(),
@@ -999,7 +994,8 @@ void testWasmAddressDoesNotCSE()
     UpsilonValue* takeB = b->appendNew<UpsilonValue>(proc, Origin(), b->appendNew<Const32Value>(proc, Origin(), 20));
     UpsilonValue* takeC = c->appendNew<UpsilonValue>(proc, Origin(), c->appendNew<Const32Value>(proc, Origin(), 30));
     for (auto* i : { a, b, c }) {
-        i->appendNewControlValue(proc, Jump, Origin(), FrequentedBlock(continuation));
+        i->setSuccessors(FrequentedBlock(continuation));
+        i->appendNew<Value>(proc, Jump, Origin());
         i->setSuccessors(FrequentedBlock(continuation));
     }
 
@@ -1012,7 +1008,8 @@ void testWasmAddressDoesNotCSE()
         0);
 
     auto* returnVal = address2;
-    continuation->appendNewControlValue(proc, Return, Origin(), returnVal);
+    continuation->clearSuccessors();
+    continuation->appendNew<Value>(proc, Return, Origin(), returnVal);
 
     takeA->setPhi(takenPhi);
     takeB->setPhi(takenPhi);
@@ -1110,7 +1107,8 @@ void testStoreAfterClobberExitsSideways()
     root->appendNew<WasmBoundsCheckValue>(proc, Origin(), pinnedSizeGPR, pointer, 0);
 
     root->appendNew<MemoryValue>(proc, Store, Origin(), root->appendNew<Const32Value>(proc, Origin(), 20), resultAddress, 0);
-    root->appendNewControlValue(proc, Return, Origin(), root->appendNew<Const32Value>(proc, Origin(), 30));
+    root->clearSuccessors();
+    root->appendNew<Value>(proc, Return, Origin(), root->appendNew<Const32Value>(proc, Origin(), 30));
 
     auto binary = compileProc(proc);
 
@@ -1157,7 +1155,8 @@ void testStoreAfterClobberDifferentWidth()
     auto* resultAddress = root->appendNew<WasmAddressValue>(proc, Origin(), pointer, pinnedBaseGPR);
     root->appendNew<MemoryValue>(proc, Store, Origin(), root->appendNew<ConstPtrValue>(proc, Origin(), -1), resultAddress, 0);
     root->appendNew<MemoryValue>(proc, Store, Origin(), root->appendNew<Const32Value>(proc, Origin(), 20), resultAddress, 0);
-    root->appendNewControlValue(proc, Return, Origin(), root->appendNew<Const32Value>(proc, Origin(), 30));
+    root->clearSuccessors();
+    root->appendNew<Value>(proc, Return, Origin(), root->appendNew<Const32Value>(proc, Origin(), 30));
 
     auto binary = compileProc(proc);
 
@@ -1206,11 +1205,13 @@ void testStoreAfterClobberDifferentWidthSuccessor()
     c->appendNew<MemoryValue>(proc, Store, Origin(), c->appendNew<Const32Value>(proc, Origin(), 30), resultAddress, 0);
 
     for (auto* i : { a, b, c }) {
-        i->appendNewControlValue(proc, Jump, Origin(), FrequentedBlock(continuation));
+        i->setSuccessors(FrequentedBlock(continuation));
+        i->appendNew<Value>(proc, Jump, Origin());
         i->setSuccessors(FrequentedBlock(continuation));
     }
 
-    continuation->appendNewControlValue(proc, Return, Origin(), continuation->appendNew<Const32Value>(proc, Origin(), 40));
+    continuation->clearSuccessors();
+    continuation->appendNew<Value>(proc, Return, Origin(), continuation->appendNew<Const32Value>(proc, Origin(), 40));
 
     auto binary = compileProc(proc);
 
@@ -1305,13 +1306,15 @@ void testStoreAfterClobberExitsSidewaysSuccessor()
     UpsilonValue* takeC = c->appendNew<UpsilonValue>(proc, Origin(), c->appendNew<Const64Value>(proc, Origin(), 30));
 
     for (auto* i : { a, b, c }) {
-        i->appendNewControlValue(proc, Jump, Origin(), FrequentedBlock(continuation));
+        i->setSuccessors(FrequentedBlock(continuation));
+        i->appendNew<Value>(proc, Jump, Origin());
         i->setSuccessors(FrequentedBlock(continuation));
     }
 
     auto* takenPhi = continuation->appendNew<Value>(proc, Phi, Int64, Origin());
     continuation->appendNew<MemoryValue>(proc, Store, Origin(), takenPhi, resultAddress, 0);
-    continuation->appendNewControlValue(proc, Return, Origin(), continuation->appendNew<Const32Value>(proc, Origin(), 40));
+    continuation->clearSuccessors();
+    continuation->appendNew<Value>(proc, Return, Origin(), continuation->appendNew<Const32Value>(proc, Origin(), 40));
 
     takeA->setPhi(takenPhi);
     takeB->setPhi(takenPhi);
@@ -1387,7 +1390,8 @@ void testNarrowLoad()
     BasicBlock* root = proc.addBlock();
     auto* value1 = root->appendNew<MemoryValue>(proc, Load, Int64, Origin(), root->appendNew<ArgumentRegValue>(proc, Origin(), GPRInfo::argumentGPR0));
     auto* value2 = root->appendNew<MemoryValue>(proc, Load, Int32, Origin(), root->appendNew<ArgumentRegValue>(proc, Origin(), GPRInfo::argumentGPR0));
-    root->appendNewControlValue(proc, Return, Origin(), root->appendNew<Value>(proc, Add, Int64, Origin(), value1, root->appendNew<Value>(proc, ZExt32, Int64, Origin(), value2)));
+    root->clearSuccessors();
+    root->appendNew<Value>(proc, Return, Origin(), root->appendNew<Value>(proc, Add, Int64, Origin(), value1, root->appendNew<Value>(proc, ZExt32, Int64, Origin(), value2)));
 
     uint64_t value = 0x1000000010000000ULL;
     CHECK_EQ(compileAndRun<uint64_t>(proc, &value), 0x1000000020000000ULL);
@@ -1401,7 +1405,8 @@ void testNarrowLoadClobber()
     auto* value1 = root->appendNew<MemoryValue>(proc, Load, Int64, Origin(), address);
     root->appendNew<MemoryValue>(proc, Store, Origin(), root->appendNew<Const64Value>(proc, Origin(), 0), address, 0);
     auto* value2 = root->appendNew<MemoryValue>(proc, Load, Int32, Origin(), root->appendNew<ArgumentRegValue>(proc, Origin(), GPRInfo::argumentGPR0));
-    root->appendNewControlValue(proc, Return, Origin(), root->appendNew<Value>(proc, Add, Int64, Origin(), value1, root->appendNew<Value>(proc, ZExt32, Int64, Origin(), value2)));
+    root->clearSuccessors();
+    root->appendNew<Value>(proc, Return, Origin(), root->appendNew<Value>(proc, Add, Int64, Origin(), value1, root->appendNew<Value>(proc, ZExt32, Int64, Origin(), value2)));
 
     uint64_t value = 0x1000000010000000ULL;
     CHECK_EQ(compileAndRun<uint64_t>(proc, &value), 0x1000000010000000ULL);
@@ -1416,7 +1421,8 @@ void testNarrowLoadClobberNarrow()
     auto* value1 = root->appendNew<MemoryValue>(proc, Load, Int64, Origin(), address);
     root->appendNew<MemoryValue>(proc, Store, Origin(), root->appendNew<Const32Value>(proc, Origin(), 0), address, 0);
     auto* value2 = root->appendNew<MemoryValue>(proc, Load, Int32, Origin(), root->appendNew<ArgumentRegValue>(proc, Origin(), GPRInfo::argumentGPR0));
-    root->appendNewControlValue(proc, Return, Origin(), root->appendNew<Value>(proc, Add, Int64, Origin(), value1, root->appendNew<Value>(proc, ZExt32, Int64, Origin(), value2)));
+    root->clearSuccessors();
+    root->appendNew<Value>(proc, Return, Origin(), root->appendNew<Value>(proc, Add, Int64, Origin(), value1, root->appendNew<Value>(proc, ZExt32, Int64, Origin(), value2)));
 
     uint64_t value = 0x1000000010000000ULL;
     CHECK_EQ(compileAndRun<uint64_t>(proc, &value), 0x1000000010000000ULL);
@@ -1431,7 +1437,8 @@ void testNarrowLoadNotClobber()
     auto* value1 = root->appendNew<MemoryValue>(proc, Load, Int64, Origin(), address);
     root->appendNew<MemoryValue>(proc, Store, Origin(), root->appendNew<Const32Value>(proc, Origin(), 0), address, 4);
     auto* value2 = root->appendNew<MemoryValue>(proc, Load, Int32, Origin(), root->appendNew<ArgumentRegValue>(proc, Origin(), GPRInfo::argumentGPR0));
-    root->appendNewControlValue(proc, Return, Origin(), root->appendNew<Value>(proc, Add, Int64, Origin(), value1, root->appendNew<Value>(proc, ZExt32, Int64, Origin(), value2)));
+    root->clearSuccessors();
+    root->appendNew<Value>(proc, Return, Origin(), root->appendNew<Value>(proc, Add, Int64, Origin(), value1, root->appendNew<Value>(proc, ZExt32, Int64, Origin(), value2)));
 
     uint64_t value = 0x1000000010000000ULL;
     CHECK_EQ(compileAndRun<uint64_t>(proc, &value), 0x1000000020000000ULL);
@@ -1445,7 +1452,8 @@ void testNarrowLoadUpper()
     auto* address = root->appendNew<ArgumentRegValue>(proc, Origin(), GPRInfo::argumentGPR0);
     auto* value1 = root->appendNew<MemoryValue>(proc, Load, Int64, Origin(), address);
     auto* value2 = root->appendNew<MemoryValue>(proc, Load, Int32, Origin(), address, 4);
-    root->appendNewControlValue(proc, Return, Origin(), root->appendNew<Value>(proc, Add, Int64, Origin(), value1, root->appendNew<Value>(proc, ZExt32, Int64, Origin(), value2)));
+    root->clearSuccessors();
+    root->appendNew<Value>(proc, Return, Origin(), root->appendNew<Value>(proc, Add, Int64, Origin(), value1, root->appendNew<Value>(proc, ZExt32, Int64, Origin(), value2)));
 
     uint64_t value = 0x2000000010000000ULL;
     CHECK_EQ(compileAndRun<uint64_t>(proc, &value), 0x2000000030000000ULL);
@@ -1468,7 +1476,8 @@ void testConstDoubleMove()
         for (uint8_t i = 0; i < UINT8_MAX; ++i) {
             Procedure proc;
             BasicBlock* root = proc.addBlock();
-            root->appendNewControlValue(proc, Return, Origin(), root->appendNew<ConstDoubleValue>(proc, Origin(), encode(i)));
+            root->clearSuccessors();
+            root->appendNew<Value>(proc, Return, Origin(), root->appendNew<ConstDoubleValue>(proc, Origin(), encode(i)));
             CHECK_EQ(compileAndRun<double>(proc), encode(i));
         }
     }
@@ -1493,7 +1502,8 @@ void testConstDoubleMove()
         for (uint8_t i = 0; i < UINT8_MAX; ++i) {
             Procedure proc;
             BasicBlock* root = proc.addBlock();
-            root->appendNewControlValue(proc, Return, Origin(), root->appendNew<ConstDoubleValue>(proc, Origin(), std::bit_cast<double>(encode(i))));
+            root->clearSuccessors();
+            root->appendNew<Value>(proc, Return, Origin(), root->appendNew<ConstDoubleValue>(proc, Origin(), std::bit_cast<double>(encode(i))));
             CHECK_EQ(std::bit_cast<uint64_t>(compileAndRun<double>(proc)), encode(i));
         }
     }
@@ -1515,7 +1525,8 @@ void testConstFloatMove()
     for (uint8_t i = 0; i < UINT8_MAX; ++i) {
         Procedure proc;
         BasicBlock* root = proc.addBlock();
-        root->appendNewControlValue(proc, Return, Origin(), root->appendNew<ConstFloatValue>(proc, Origin(), encode(i)));
+        root->clearSuccessors();
+        root->appendNew<Value>(proc, Return, Origin(), root->appendNew<ConstFloatValue>(proc, Origin(), encode(i)));
         CHECK_EQ(compileAndRun<float>(proc), encode(i));
     }
 }
@@ -1529,7 +1540,8 @@ void testSShrCompare32(int32_t constantValue)
         auto* shifted = root->appendNew<Value>(proc, SShr, Origin(), arguments[0], root->appendNew<Const32Value>(proc, Origin(), shiftAmount));
         auto* constant = root->appendNew<Const32Value>(proc, Origin(), constantValue);
         auto* comparison = root->appendNew<Value>(proc, opcode, Origin(), shifted, constant);
-        root->appendNewControlValue(proc, Return, Origin(), comparison);
+        root->clearSuccessors();
+        root->appendNew<Value>(proc, Return, Origin(), comparison);
         return compileProc(proc);
     };
 
@@ -1564,7 +1576,8 @@ void testSShrCompare64(int64_t constantValue)
         auto* shifted = root->appendNew<Value>(proc, SShr, Origin(), arguments[0], root->appendNew<Const32Value>(proc, Origin(), shiftAmount));
         auto* constant = root->appendNew<Const64Value>(proc, Origin(), constantValue);
         auto* comparison = root->appendNew<Value>(proc, opcode, Origin(), shifted, constant);
-        root->appendNewControlValue(proc, Return, Origin(), comparison);
+        root->clearSuccessors();
+        root->appendNew<Value>(proc, Return, Origin(), comparison);
         return compileProc(proc);
     };
 
@@ -1599,9 +1612,8 @@ void testMulHigh64()
     Value* argumentA = arguments[0];
     Value* argumentB = arguments[1];
 
-    root->appendNewControlValue(
-        proc, Return, Origin(),
-        root->appendNew<Value>(
+    root->clearSuccessors();
+    root->appendNew<Value>(proc, Return, Origin(), root->appendNew<Value>(
             proc, MulHigh, Origin(),
             argumentA,
             argumentB));
@@ -1619,9 +1631,8 @@ void testMulHigh32()
     BasicBlock* root = proc.addBlock();
     auto arguments = cCallArgumentValues<int32_t, int32_t>(proc, root);
 
-    root->appendNewControlValue(
-        proc, Return, Origin(),
-        root->appendNew<Value>(
+    root->clearSuccessors();
+    root->appendNew<Value>(proc, Return, Origin(), root->appendNew<Value>(
             proc, MulHigh, Origin(),
             arguments[0],
             arguments[1]));
@@ -1642,9 +1653,8 @@ void testUMulHigh64()
     Value* argumentA = arguments[0];
     Value* argumentB = arguments[1];
 
-    root->appendNewControlValue(
-        proc, Return, Origin(),
-        root->appendNew<Value>(
+    root->clearSuccessors();
+    root->appendNew<Value>(proc, Return, Origin(), root->appendNew<Value>(
             proc, UMulHigh, Origin(),
             argumentA,
             argumentB));
@@ -1662,9 +1672,8 @@ void testUMulHigh32()
     BasicBlock* root = proc.addBlock();
     auto arguments = cCallArgumentValues<uint32_t, uint32_t>(proc, root);
 
-    root->appendNewControlValue(
-        proc, Return, Origin(),
-        root->appendNew<Value>(
+    root->clearSuccessors();
+    root->appendNew<Value>(proc, Return, Origin(), root->appendNew<Value>(
             proc, UMulHigh, Origin(),
             arguments[0],
             arguments[1]));
@@ -1676,13 +1685,14 @@ void testUMulHigh32()
     }
 }
 
-void testMemoryCopy()
+void testMemoryMove()
 {
     Procedure proc;
     BasicBlock* root = proc.addBlock();
     auto arguments = cCallArgumentValues<void*, void*, void*>(proc, root);
-    root->appendNew<BulkMemoryValue>(proc, MemoryCopy, Origin(), arguments[0], arguments[1], arguments[2]);
-    root->appendNewControlValue(proc, Return, Origin());
+    root->appendNew<BulkMemoryValue>(proc, MemoryMove, Origin(), arguments[0], arguments[1], arguments[2]);
+    root->clearSuccessors();
+    root->appendNew<Value>(proc, Return, Origin());
 
     auto code = compileProc(proc);
     Vector<uint8_t> src(4096 + 1024);
@@ -1720,7 +1730,7 @@ void testMemoryCopy()
     }
 }
 
-void testMemoryCopyConstant()
+void testMemoryMoveConstant()
 {
     Vector<uint8_t> src(4096 + 1024);
     Vector<uint8_t> dst(4096 + 1024);
@@ -1729,8 +1739,9 @@ void testMemoryCopyConstant()
         Procedure proc;
         BasicBlock* root = proc.addBlock();
         auto arguments = cCallArgumentValues<void*, void*>(proc, root);
-        root->appendNew<BulkMemoryValue>(proc, MemoryCopy, Origin(), arguments[0], arguments[1], root->appendIntConstant(proc, Origin(), pointerType(), width));
-        root->appendNewControlValue(proc, Return, Origin());
+        root->appendNew<BulkMemoryValue>(proc, MemoryMove, Origin(), arguments[0], arguments[1], root->appendIntConstant(proc, Origin(), pointerType(), width));
+        root->clearSuccessors();
+        root->appendNew<Value>(proc, Return, Origin());
         auto code = compileProc(proc);
 
         for (auto a : int32Operands()) {
@@ -1758,48 +1769,162 @@ void testMemoryCopyConstant()
     }
 }
 
-void testMemoryFill()
+void testMemoryMoveShort(bool usesSIMD)
 {
-    Procedure proc;
+    Procedure proc(usesSIMD);
     BasicBlock* root = proc.addBlock();
-    auto arguments = cCallArgumentValues<void*, uint32_t, void*>(proc, root);
-    root->appendNew<BulkMemoryValue>(proc, MemoryFill, Origin(), arguments[0], arguments[1], arguments[2]);
-    root->appendNewControlValue(proc, Return, Origin());
-
+    auto arguments = cCallArgumentValues<void*, void*, void*>(proc, root);
+    root->appendNew<BulkMemoryValue>(proc, MemoryMove, Origin(), arguments[0], arguments[1], arguments[2]);
+    root->clearSuccessors();
+    root->appendNew<Value>(proc, Return, Origin());
     auto code = compileProc(proc);
-    Vector<uint8_t> src(4096 + 1024);
 
-    for (unsigned base = 1; base < 4096; base <<= 1) {
-        unsigned offset = 0;
-        for (auto a : int32Operands()) {
-            src.fill(0);
-            invoke<void>(*code, src.mutableSpan().data(), static_cast<uint8_t>(a.value), static_cast<uintptr_t>(base + offset));
-            for (unsigned i = 0; i < (base + offset); ++i)
-                CHECK_EQ(src[i], static_cast<uint8_t>(a.value));
-            CHECK_EQ(src[(base + offset)], 0);
-            ++offset;
+    constexpr unsigned padding = 16;
+    Vector<uint8_t> buffer(256);
+    auto reset = [&] {
+        for (unsigned i = 0; i < buffer.size(); ++i)
+            buffer[i] = static_cast<uint8_t>(i * 7 + 3);
+    };
+    auto expected = [](unsigned i) {
+        return static_cast<uint8_t>(i * 7 + 3);
+    };
+    for (unsigned count = 0; count <= 64; ++count) {
+        for (int shift : { -9, -1, 0, 1, 9, 80 }) {
+            reset();
+            uint8_t* destination = buffer.mutableSpan().data() + padding + 80 + shift;
+            uint8_t* source = buffer.mutableSpan().data() + padding + 80;
+            invoke<void>(*code, destination, source, static_cast<uintptr_t>(count));
+            unsigned destinationStart = padding + 80 + shift;
+            for (unsigned i = 0; i < buffer.size(); ++i) {
+                if (i >= destinationStart && i < destinationStart + count)
+                    CHECK_EQ(buffer[i], expected(i - destinationStart + padding + 80));
+                else
+                    CHECK_EQ(buffer[i], expected(i));
+            }
         }
     }
 }
 
-void testMemoryFillConstant()
+void testMemoryFill(B3::Opcode opcode, bool isGCSafe, bool usesSIMD)
 {
-    Vector<uint8_t> src(4096 + 1024);
+    unsigned elementSize = bytesForWidth(memoryFillWidth(opcode));
+    Type patternType = memoryFillPatternType(opcode);
 
-    for (unsigned width = 0; width < 128; ++width) {
-        for (auto a : int32Operands()) {
-            Procedure proc;
+    using Pattern = std::array<uint8_t, 16>;
+    Vector<Pattern> patterns;
+    patterns.constructAndAppend();
+    Pattern repeated;
+    repeated.fill(0x5a);
+    patterns.append(repeated);
+    for (unsigned seed = 1; seed <= 2; ++seed) {
+        Pattern distinct;
+        for (unsigned i = 0; i < distinct.size(); ++i)
+            distinct[i] = static_cast<uint8_t>(seed * 0x9d + i * 0x3b + 1);
+        patterns.append(distinct);
+    }
+
+    constexpr unsigned maxByteCount = 4096;
+    constexpr unsigned slack = 64;
+    Vector<uint64_t> storage((maxByteCount + 2 * slack) / sizeof(uint64_t));
+    uint8_t* buffer = reinterpret_cast<uint8_t*>(storage.mutableSpan().data());
+
+    auto compile = [&](std::optional<uint64_t> constantCount, const Pattern* constantPattern) {
+        Procedure proc(usesSIMD);
+        BasicBlock* root = proc.addBlock();
+        auto arguments = cCallArgumentValues<void*, void*, size_t>(proc, root);
+        Value* pattern;
+        if (!constantPattern)
+            pattern = root->appendNew<MemoryValue>(proc, Load, patternType, Origin(), arguments[1]);
+        else if (patternType == Int32)
+            pattern = root->appendNew<Const32Value>(proc, Origin(), std::bit_cast<std::array<int32_t, 4>>(*constantPattern)[0]);
+        else if (patternType == Int64)
+            pattern = root->appendNew<Const64Value>(proc, Origin(), std::bit_cast<std::array<int64_t, 2>>(*constantPattern)[0]);
+        else
+            pattern = root->appendNew<Const128Value>(proc, Origin(), std::bit_cast<v128_t>(*constantPattern));
+        Value* count = constantCount ? root->appendIntConstant(proc, Origin(), pointerType(), *constantCount) : arguments[2];
+        root->appendNew<BulkMemoryValue>(proc, opcode, Origin(), arguments[0], pattern, count, isGCSafe);
+        root->clearSuccessors();
+        root->appendNew<Value>(proc, Return, Origin());
+        return compileProc(proc);
+    };
+
+    Vector<unsigned> offsets { 0, elementSize };
+    if (!isGCSafe && elementSize > 1)
+        offsets.append(1);
+
+    auto check = [&](Compilation& code, const Pattern& pattern, uint64_t count) {
+        uint64_t byteCount = count * elementSize;
+        unsigned end = byteCount + 2 * slack;
+        for (unsigned offset : offsets) {
+            for (unsigned i = 0; i < end; ++i)
+                buffer[i] = static_cast<uint8_t>(0xcc ^ i);
+            invoke<void>(code, buffer + slack + offset, pattern.data(), static_cast<uintptr_t>(count));
+            for (unsigned i = 0; i < end; ++i) {
+                if (i >= slack + offset && i < slack + offset + byteCount)
+                    CHECK_EQ(buffer[i], pattern[(i - slack - offset) % elementSize]);
+                else
+                    CHECK_EQ(buffer[i], static_cast<uint8_t>(0xcc ^ i));
+            }
+        }
+    };
+
+    {
+        auto code = compile(std::nullopt, nullptr);
+        for (uint64_t count = 0; count <= 1100 / elementSize; ++count) {
+            for (auto& pattern : patterns)
+                check(*code, pattern, count);
+        }
+        for (auto& pattern : patterns)
+            check(*code, pattern, maxByteCount / elementSize);
+    }
+
+    Vector<uint64_t> constantCounts;
+    for (uint64_t count = 0; count <= 160 / elementSize; ++count)
+        constantCounts.append(count);
+    for (uint64_t byteCount : { 496, 512, 528, 1024 })
+        constantCounts.append(byteCount / elementSize);
+    for (uint64_t count : constantCounts) {
+        {
+            auto code = compile(count, nullptr);
+            for (auto& pattern : patterns)
+                check(*code, pattern, count);
+        }
+        for (auto& pattern : patterns) {
+            auto code = compile(count, &pattern);
+            check(*code, pattern, count);
+        }
+    }
+}
+
+void testGCSafeMemoryMove(bool usesSIMD)
+{
+    Vector<uint64_t> src(512 + 8);
+    for (unsigned words = 0; words <= 192; ++words) {
+        for (bool isConstant : { false, true }) {
+            Procedure proc(usesSIMD);
             BasicBlock* root = proc.addBlock();
-            auto arguments = cCallArgumentValues<void*>(proc, root);
-            root->appendNew<BulkMemoryValue>(proc, MemoryFill, Origin(), arguments[0], root->appendIntConstant(proc, Origin(), Int32, a.value), root->appendIntConstant(proc, Origin(), pointerType(), width));
-            root->appendNewControlValue(proc, Return, Origin());
+            auto arguments = cCallArgumentValues<void*, void*, size_t>(proc, root);
+            Value* count = isConstant ? root->appendIntConstant(proc, Origin(), pointerType(), words * 8) : static_cast<Value*>(root->appendNew<Value>(proc, Mul, Origin(), arguments[2], root->appendIntConstant(proc, Origin(), pointerType(), 8)));
+            root->appendNew<BulkMemoryValue>(proc, MemoryMove, Origin(), arguments[0], arguments[1], count, true);
+            root->clearSuccessors();
+            root->appendNew<Value>(proc, Return, Origin());
             auto code = compileProc(proc);
 
-            src.fill(0);
-            invoke<void>(*code, src.mutableSpan().data(), static_cast<uint8_t>(a.value));
-            for (unsigned i = 0; i < width; ++i)
-                CHECK_EQ(src[i], static_cast<uint8_t>(a.value));
-            CHECK_EQ(src[width], 0);
+            for (unsigned shift : { 0u, 1u, 3u }) {
+                for (unsigned i = 0; i < src.size(); ++i)
+                    src[i] = i;
+                invoke<void>(*code, src.mutableSpan().data() + shift, src.span().data(), static_cast<uintptr_t>(words));
+                for (unsigned i = 0; i < words; ++i)
+                    CHECK_EQ(src[i + shift], i);
+                CHECK_EQ(src[words + shift], words + shift);
+
+                for (unsigned i = 0; i < src.size(); ++i)
+                    src[i] = i;
+                invoke<void>(*code, src.mutableSpan().data(), src.span().data() + shift, static_cast<uintptr_t>(words));
+                for (unsigned i = 0; i < words; ++i)
+                    CHECK_EQ(src[i], i + shift);
+                CHECK_EQ(src[words], words);
+            }
         }
     }
 }
@@ -1816,7 +1941,8 @@ void testLoadImmutable()
     root->appendNew<MemoryValue>(proc, Store, Origin(), root->appendNew<Const32Value>(proc, Origin(), 0), arguments[1]);
     auto* value2 = root->appendNew<MemoryValue>(proc, Load, Int64, Origin(), arguments[0]);
     value2->setReadsMutability(B3::Mutability::Immutable);
-    root->appendNewControlValue(proc, Return, Origin(), root->appendNew<Value>(proc, Add, Origin(), value1, value2));
+    root->clearSuccessors();
+    root->appendNew<Value>(proc, Return, Origin(), root->appendNew<Value>(proc, Add, Origin(), value1, value2));
     auto code = compileProc(proc);
 
     memory.fill(42);
@@ -1839,17 +1965,14 @@ void testCCmpAnd32(int32_t a, int32_t b, int32_t c, int32_t d)
     Value* cmp2 = root->appendNew<Value>(proc, Equal, Origin(), arguments[2], arguments[3]);
     Value* condition = root->appendNew<Value>(proc, BitAnd, Origin(), cmp1, cmp2);
 
-    root->appendNewControlValue(
-        proc, Branch, Origin(), condition,
-        FrequentedBlock(thenCase), FrequentedBlock(elseCase));
+    root->setSuccessors(FrequentedBlock(thenCase), FrequentedBlock(elseCase));
+    root->appendNew<Value>(proc, Branch, Origin(), condition);
 
-    thenCase->appendNewControlValue(
-        proc, Return, Origin(),
-        thenCase->appendNew<Const32Value>(proc, Origin(), 1));
+    thenCase->clearSuccessors();
+    thenCase->appendNew<Value>(proc, Return, Origin(), thenCase->appendNew<Const32Value>(proc, Origin(), 1));
 
-    elseCase->appendNewControlValue(
-        proc, Return, Origin(),
-        elseCase->appendNew<Const32Value>(proc, Origin(), 0));
+    elseCase->clearSuccessors();
+    elseCase->appendNew<Value>(proc, Return, Origin(), elseCase->appendNew<Const32Value>(proc, Origin(), 0));
 
     int32_t expected = (a == b && c == d) ? 1 : 0;
     CHECK_EQ(compileAndRun<int32_t>(proc, a, b, c, d), expected);
@@ -1868,17 +1991,14 @@ void testCCmpAnd64(int64_t a, int64_t b, int64_t c, int64_t d)
     Value* cmp2 = root->appendNew<Value>(proc, Equal, Origin(), arguments[2], arguments[3]);
     Value* condition = root->appendNew<Value>(proc, BitAnd, Origin(), cmp1, cmp2);
 
-    root->appendNewControlValue(
-        proc, Branch, Origin(), condition,
-        FrequentedBlock(thenCase), FrequentedBlock(elseCase));
+    root->setSuccessors(FrequentedBlock(thenCase), FrequentedBlock(elseCase));
+    root->appendNew<Value>(proc, Branch, Origin(), condition);
 
-    thenCase->appendNewControlValue(
-        proc, Return, Origin(),
-        thenCase->appendNew<Const32Value>(proc, Origin(), 1));
+    thenCase->clearSuccessors();
+    thenCase->appendNew<Value>(proc, Return, Origin(), thenCase->appendNew<Const32Value>(proc, Origin(), 1));
 
-    elseCase->appendNewControlValue(
-        proc, Return, Origin(),
-        elseCase->appendNew<Const32Value>(proc, Origin(), 0));
+    elseCase->clearSuccessors();
+    elseCase->appendNew<Value>(proc, Return, Origin(), elseCase->appendNew<Const32Value>(proc, Origin(), 0));
 
     int32_t expected = (a == b && c == d) ? 1 : 0;
     CHECK_EQ(compileAndRun<int32_t>(proc, a, b, c, d), expected);
@@ -1897,17 +2017,14 @@ void testCCmpOr32(int32_t a, int32_t b, int32_t c, int32_t d)
     Value* cmp2 = root->appendNew<Value>(proc, Equal, Origin(), arguments[2], arguments[3]);
     Value* condition = root->appendNew<Value>(proc, BitOr, Origin(), cmp1, cmp2);
 
-    root->appendNewControlValue(
-        proc, Branch, Origin(), condition,
-        FrequentedBlock(thenCase), FrequentedBlock(elseCase));
+    root->setSuccessors(FrequentedBlock(thenCase), FrequentedBlock(elseCase));
+    root->appendNew<Value>(proc, Branch, Origin(), condition);
 
-    thenCase->appendNewControlValue(
-        proc, Return, Origin(),
-        thenCase->appendNew<Const32Value>(proc, Origin(), 1));
+    thenCase->clearSuccessors();
+    thenCase->appendNew<Value>(proc, Return, Origin(), thenCase->appendNew<Const32Value>(proc, Origin(), 1));
 
-    elseCase->appendNewControlValue(
-        proc, Return, Origin(),
-        elseCase->appendNew<Const32Value>(proc, Origin(), 0));
+    elseCase->clearSuccessors();
+    elseCase->appendNew<Value>(proc, Return, Origin(), elseCase->appendNew<Const32Value>(proc, Origin(), 0));
 
     int32_t expected = (a == b || c == d) ? 1 : 0;
     CHECK_EQ(compileAndRun<int32_t>(proc, a, b, c, d), expected);
@@ -1926,17 +2043,14 @@ void testCCmpOr64(int64_t a, int64_t b, int64_t c, int64_t d)
     Value* cmp2 = root->appendNew<Value>(proc, Equal, Origin(), arguments[2], arguments[3]);
     Value* condition = root->appendNew<Value>(proc, BitOr, Origin(), cmp1, cmp2);
 
-    root->appendNewControlValue(
-        proc, Branch, Origin(), condition,
-        FrequentedBlock(thenCase), FrequentedBlock(elseCase));
+    root->setSuccessors(FrequentedBlock(thenCase), FrequentedBlock(elseCase));
+    root->appendNew<Value>(proc, Branch, Origin(), condition);
 
-    thenCase->appendNewControlValue(
-        proc, Return, Origin(),
-        thenCase->appendNew<Const32Value>(proc, Origin(), 1));
+    thenCase->clearSuccessors();
+    thenCase->appendNew<Value>(proc, Return, Origin(), thenCase->appendNew<Const32Value>(proc, Origin(), 1));
 
-    elseCase->appendNewControlValue(
-        proc, Return, Origin(),
-        elseCase->appendNew<Const32Value>(proc, Origin(), 0));
+    elseCase->clearSuccessors();
+    elseCase->appendNew<Value>(proc, Return, Origin(), elseCase->appendNew<Const32Value>(proc, Origin(), 0));
 
     int32_t expected = (a == b || c == d) ? 1 : 0;
     CHECK_EQ(compileAndRun<int32_t>(proc, a, b, c, d), expected);
@@ -1959,17 +2073,14 @@ void testCCmpAndAnd32(int32_t a, int32_t b, int32_t c, int32_t d, int32_t e, int
     Value* cmp3 = root->appendNew<Value>(proc, Equal, Origin(), arguments[4], arguments[5]);
     Value* condition = root->appendNew<Value>(proc, BitAnd, Origin(), and1, cmp3);
 
-    root->appendNewControlValue(
-        proc, Branch, Origin(), condition,
-        FrequentedBlock(thenCase), FrequentedBlock(elseCase));
+    root->setSuccessors(FrequentedBlock(thenCase), FrequentedBlock(elseCase));
+    root->appendNew<Value>(proc, Branch, Origin(), condition);
 
-    thenCase->appendNewControlValue(
-        proc, Return, Origin(),
-        thenCase->appendNew<Const32Value>(proc, Origin(), 1));
+    thenCase->clearSuccessors();
+    thenCase->appendNew<Value>(proc, Return, Origin(), thenCase->appendNew<Const32Value>(proc, Origin(), 1));
 
-    elseCase->appendNewControlValue(
-        proc, Return, Origin(),
-        elseCase->appendNew<Const32Value>(proc, Origin(), 0));
+    elseCase->clearSuccessors();
+    elseCase->appendNew<Value>(proc, Return, Origin(), elseCase->appendNew<Const32Value>(proc, Origin(), 0));
 
     int32_t expected = (a == b && c == d && e == f) ? 1 : 0;
     CHECK_EQ(compileAndRun<int32_t>(proc, a, b, c, d, e, f), expected);
@@ -1991,17 +2102,14 @@ void testCCmpOrOr32(int32_t a, int32_t b, int32_t c, int32_t d, int32_t e, int32
     Value* cmp3 = root->appendNew<Value>(proc, Equal, Origin(), arguments[4], arguments[5]);
     Value* condition = root->appendNew<Value>(proc, BitOr, Origin(), or1, cmp3);
 
-    root->appendNewControlValue(
-        proc, Branch, Origin(), condition,
-        FrequentedBlock(thenCase), FrequentedBlock(elseCase));
+    root->setSuccessors(FrequentedBlock(thenCase), FrequentedBlock(elseCase));
+    root->appendNew<Value>(proc, Branch, Origin(), condition);
 
-    thenCase->appendNewControlValue(
-        proc, Return, Origin(),
-        thenCase->appendNew<Const32Value>(proc, Origin(), 1));
+    thenCase->clearSuccessors();
+    thenCase->appendNew<Value>(proc, Return, Origin(), thenCase->appendNew<Const32Value>(proc, Origin(), 1));
 
-    elseCase->appendNewControlValue(
-        proc, Return, Origin(),
-        elseCase->appendNew<Const32Value>(proc, Origin(), 0));
+    elseCase->clearSuccessors();
+    elseCase->appendNew<Value>(proc, Return, Origin(), elseCase->appendNew<Const32Value>(proc, Origin(), 0));
 
     int32_t expected = (a == b || c == d || e == f) ? 1 : 0;
     CHECK_EQ(compileAndRun<int32_t>(proc, a, b, c, d, e, f), expected);
@@ -2023,17 +2131,14 @@ void testCCmpAndOr32(int32_t a, int32_t b, int32_t c, int32_t d, int32_t e, int3
     Value* cmp3 = root->appendNew<Value>(proc, Equal, Origin(), arguments[4], arguments[5]);
     Value* condition = root->appendNew<Value>(proc, BitOr, Origin(), and1, cmp3);
 
-    root->appendNewControlValue(
-        proc, Branch, Origin(), condition,
-        FrequentedBlock(thenCase), FrequentedBlock(elseCase));
+    root->setSuccessors(FrequentedBlock(thenCase), FrequentedBlock(elseCase));
+    root->appendNew<Value>(proc, Branch, Origin(), condition);
 
-    thenCase->appendNewControlValue(
-        proc, Return, Origin(),
-        thenCase->appendNew<Const32Value>(proc, Origin(), 1));
+    thenCase->clearSuccessors();
+    thenCase->appendNew<Value>(proc, Return, Origin(), thenCase->appendNew<Const32Value>(proc, Origin(), 1));
 
-    elseCase->appendNewControlValue(
-        proc, Return, Origin(),
-        elseCase->appendNew<Const32Value>(proc, Origin(), 0));
+    elseCase->clearSuccessors();
+    elseCase->appendNew<Value>(proc, Return, Origin(), elseCase->appendNew<Const32Value>(proc, Origin(), 0));
 
     int32_t expected = ((a == b && c == d) || e == f) ? 1 : 0;
     CHECK_EQ(compileAndRun<int32_t>(proc, a, b, c, d, e, f), expected);
@@ -2054,17 +2159,14 @@ void testCCmnAnd32WithNegativeImm(int32_t a, int32_t b)
     Value* cmp2 = root->appendNew<Value>(proc, Equal, Origin(), arguments[1], root->appendNew<Const32Value>(proc, Origin(), -5));
     Value* condition = root->appendNew<Value>(proc, BitAnd, Origin(), cmp1, cmp2);
 
-    root->appendNewControlValue(
-        proc, Branch, Origin(), condition,
-        FrequentedBlock(thenCase), FrequentedBlock(elseCase));
+    root->setSuccessors(FrequentedBlock(thenCase), FrequentedBlock(elseCase));
+    root->appendNew<Value>(proc, Branch, Origin(), condition);
 
-    thenCase->appendNewControlValue(
-        proc, Return, Origin(),
-        thenCase->appendNew<Const32Value>(proc, Origin(), 1));
+    thenCase->clearSuccessors();
+    thenCase->appendNew<Value>(proc, Return, Origin(), thenCase->appendNew<Const32Value>(proc, Origin(), 1));
 
-    elseCase->appendNewControlValue(
-        proc, Return, Origin(),
-        elseCase->appendNew<Const32Value>(proc, Origin(), 0));
+    elseCase->clearSuccessors();
+    elseCase->appendNew<Value>(proc, Return, Origin(), elseCase->appendNew<Const32Value>(proc, Origin(), 0));
 
     int32_t expected = (a > 10 && b == -5) ? 1 : 0;
     CHECK_EQ(compileAndRun<int32_t>(proc, a, b), expected);
@@ -2084,17 +2186,14 @@ void testCCmnAnd64WithNegativeImm(int64_t a, int64_t b)
     Value* cmp2 = root->appendNew<Value>(proc, Equal, Origin(), arguments[1], root->appendNew<Const64Value>(proc, Origin(), -31));
     Value* condition = root->appendNew<Value>(proc, BitAnd, Origin(), cmp1, cmp2);
 
-    root->appendNewControlValue(
-        proc, Branch, Origin(), condition,
-        FrequentedBlock(thenCase), FrequentedBlock(elseCase));
+    root->setSuccessors(FrequentedBlock(thenCase), FrequentedBlock(elseCase));
+    root->appendNew<Value>(proc, Branch, Origin(), condition);
 
-    thenCase->appendNewControlValue(
-        proc, Return, Origin(),
-        thenCase->appendNew<Const32Value>(proc, Origin(), 1));
+    thenCase->clearSuccessors();
+    thenCase->appendNew<Value>(proc, Return, Origin(), thenCase->appendNew<Const32Value>(proc, Origin(), 1));
 
-    elseCase->appendNewControlValue(
-        proc, Return, Origin(),
-        elseCase->appendNew<Const32Value>(proc, Origin(), 0));
+    elseCase->clearSuccessors();
+    elseCase->appendNew<Value>(proc, Return, Origin(), elseCase->appendNew<Const32Value>(proc, Origin(), 0));
 
     int32_t expected = (a > 10 && b == -31) ? 1 : 0;
     CHECK_EQ(compileAndRun<int32_t>(proc, a, b), expected);
@@ -2114,17 +2213,14 @@ void testCCmpWithLargePositiveImm(int32_t a, int32_t b)
     Value* cmp2 = root->appendNew<Value>(proc, Equal, Origin(), arguments[1], root->appendNew<Const32Value>(proc, Origin(), 100));
     Value* condition = root->appendNew<Value>(proc, BitAnd, Origin(), cmp1, cmp2);
 
-    root->appendNewControlValue(
-        proc, Branch, Origin(), condition,
-        FrequentedBlock(thenCase), FrequentedBlock(elseCase));
+    root->setSuccessors(FrequentedBlock(thenCase), FrequentedBlock(elseCase));
+    root->appendNew<Value>(proc, Branch, Origin(), condition);
 
-    thenCase->appendNewControlValue(
-        proc, Return, Origin(),
-        thenCase->appendNew<Const32Value>(proc, Origin(), 1));
+    thenCase->clearSuccessors();
+    thenCase->appendNew<Value>(proc, Return, Origin(), thenCase->appendNew<Const32Value>(proc, Origin(), 1));
 
-    elseCase->appendNewControlValue(
-        proc, Return, Origin(),
-        elseCase->appendNew<Const32Value>(proc, Origin(), 0));
+    elseCase->clearSuccessors();
+    elseCase->appendNew<Value>(proc, Return, Origin(), elseCase->appendNew<Const32Value>(proc, Origin(), 0));
 
     int32_t expected = (a > 10 && b == 100) ? 1 : 0;
     CHECK_EQ(compileAndRun<int32_t>(proc, a, b), expected);
@@ -2144,17 +2240,14 @@ void testCCmpWithLargeNegativeImm(int32_t a, int32_t b)
     Value* cmp2 = root->appendNew<Value>(proc, Equal, Origin(), arguments[1], root->appendNew<Const32Value>(proc, Origin(), -100));
     Value* condition = root->appendNew<Value>(proc, BitAnd, Origin(), cmp1, cmp2);
 
-    root->appendNewControlValue(
-        proc, Branch, Origin(), condition,
-        FrequentedBlock(thenCase), FrequentedBlock(elseCase));
+    root->setSuccessors(FrequentedBlock(thenCase), FrequentedBlock(elseCase));
+    root->appendNew<Value>(proc, Branch, Origin(), condition);
 
-    thenCase->appendNewControlValue(
-        proc, Return, Origin(),
-        thenCase->appendNew<Const32Value>(proc, Origin(), 1));
+    thenCase->clearSuccessors();
+    thenCase->appendNew<Value>(proc, Return, Origin(), thenCase->appendNew<Const32Value>(proc, Origin(), 1));
 
-    elseCase->appendNewControlValue(
-        proc, Return, Origin(),
-        elseCase->appendNew<Const32Value>(proc, Origin(), 0));
+    elseCase->clearSuccessors();
+    elseCase->appendNew<Value>(proc, Return, Origin(), elseCase->appendNew<Const32Value>(proc, Origin(), 0));
 
     int32_t expected = (a > 10 && b == -100) ? 1 : 0;
     CHECK_EQ(compileAndRun<int32_t>(proc, a, b), expected);
@@ -2179,17 +2272,14 @@ void testCCmpSmartOperandOrdering32(int32_t a, int32_t b)
     Value* cmp2 = root->appendNew<Value>(proc, Equal, Origin(), arguments[1], root->appendNew<Const32Value>(proc, Origin(), 1000));
     Value* condition = root->appendNew<Value>(proc, BitAnd, Origin(), cmp1, cmp2);
 
-    root->appendNewControlValue(
-        proc, Branch, Origin(), condition,
-        FrequentedBlock(thenCase), FrequentedBlock(elseCase));
+    root->setSuccessors(FrequentedBlock(thenCase), FrequentedBlock(elseCase));
+    root->appendNew<Value>(proc, Branch, Origin(), condition);
 
-    thenCase->appendNewControlValue(
-        proc, Return, Origin(),
-        thenCase->appendNew<Const32Value>(proc, Origin(), 1));
+    thenCase->clearSuccessors();
+    thenCase->appendNew<Value>(proc, Return, Origin(), thenCase->appendNew<Const32Value>(proc, Origin(), 1));
 
-    elseCase->appendNewControlValue(
-        proc, Return, Origin(),
-        elseCase->appendNew<Const32Value>(proc, Origin(), 0));
+    elseCase->clearSuccessors();
+    elseCase->appendNew<Value>(proc, Return, Origin(), elseCase->appendNew<Const32Value>(proc, Origin(), 0));
 
     int32_t expected = (a == 5 && b == 1000) ? 1 : 0;
     CHECK_EQ(compileAndRun<int32_t>(proc, a, b), expected);
@@ -2209,17 +2299,14 @@ void testCCmpSmartOperandOrdering64(int64_t a, int64_t b)
     Value* cmp2 = root->appendNew<Value>(proc, Equal, Origin(), arguments[1], root->appendNew<Const64Value>(proc, Origin(), 5000));
     Value* condition = root->appendNew<Value>(proc, BitAnd, Origin(), cmp1, cmp2);
 
-    root->appendNewControlValue(
-        proc, Branch, Origin(), condition,
-        FrequentedBlock(thenCase), FrequentedBlock(elseCase));
+    root->setSuccessors(FrequentedBlock(thenCase), FrequentedBlock(elseCase));
+    root->appendNew<Value>(proc, Branch, Origin(), condition);
 
-    thenCase->appendNewControlValue(
-        proc, Return, Origin(),
-        thenCase->appendNew<Const32Value>(proc, Origin(), 1));
+    thenCase->clearSuccessors();
+    thenCase->appendNew<Value>(proc, Return, Origin(), thenCase->appendNew<Const32Value>(proc, Origin(), 1));
 
-    elseCase->appendNewControlValue(
-        proc, Return, Origin(),
-        elseCase->appendNew<Const32Value>(proc, Origin(), 0));
+    elseCase->clearSuccessors();
+    elseCase->appendNew<Value>(proc, Return, Origin(), elseCase->appendNew<Const32Value>(proc, Origin(), 0));
 
     int32_t expected = (a == 10 && b == 5000) ? 1 : 0;
     CHECK_EQ(compileAndRun<int32_t>(proc, a, b), expected);
@@ -2243,17 +2330,14 @@ void testCCmpOperandCommutation32(int32_t a, int32_t b)
     Value* cmp2 = root->appendNew<Value>(proc, GreaterThan, Origin(), arguments[1], root->appendNew<Const32Value>(proc, Origin(), 100));
     Value* condition = root->appendNew<Value>(proc, BitAnd, Origin(), cmp1, cmp2);
 
-    root->appendNewControlValue(
-        proc, Branch, Origin(), condition,
-        FrequentedBlock(thenCase), FrequentedBlock(elseCase));
+    root->setSuccessors(FrequentedBlock(thenCase), FrequentedBlock(elseCase));
+    root->appendNew<Value>(proc, Branch, Origin(), condition);
 
-    thenCase->appendNewControlValue(
-        proc, Return, Origin(),
-        thenCase->appendNew<Const32Value>(proc, Origin(), 1));
+    thenCase->clearSuccessors();
+    thenCase->appendNew<Value>(proc, Return, Origin(), thenCase->appendNew<Const32Value>(proc, Origin(), 1));
 
-    elseCase->appendNewControlValue(
-        proc, Return, Origin(),
-        elseCase->appendNew<Const32Value>(proc, Origin(), 0));
+    elseCase->clearSuccessors();
+    elseCase->appendNew<Value>(proc, Return, Origin(), elseCase->appendNew<Const32Value>(proc, Origin(), 0));
 
     int32_t expected = (15 == a && b > 100) ? 1 : 0;
     CHECK_EQ(compileAndRun<int32_t>(proc, a, b), expected);
@@ -2273,17 +2357,14 @@ void testCCmpOperandCommutation64(int64_t a, int64_t b)
     Value* cmp2 = root->appendNew<Value>(proc, Equal, Origin(), root->appendNew<Const64Value>(proc, Origin(), 20), arguments[1]);
     Value* condition = root->appendNew<Value>(proc, BitAnd, Origin(), cmp1, cmp2);
 
-    root->appendNewControlValue(
-        proc, Branch, Origin(), condition,
-        FrequentedBlock(thenCase), FrequentedBlock(elseCase));
+    root->setSuccessors(FrequentedBlock(thenCase), FrequentedBlock(elseCase));
+    root->appendNew<Value>(proc, Branch, Origin(), condition);
 
-    thenCase->appendNewControlValue(
-        proc, Return, Origin(),
-        thenCase->appendNew<Const32Value>(proc, Origin(), 1));
+    thenCase->clearSuccessors();
+    thenCase->appendNew<Value>(proc, Return, Origin(), thenCase->appendNew<Const32Value>(proc, Origin(), 1));
 
-    elseCase->appendNewControlValue(
-        proc, Return, Origin(),
-        elseCase->appendNew<Const32Value>(proc, Origin(), 0));
+    elseCase->clearSuccessors();
+    elseCase->appendNew<Value>(proc, Return, Origin(), elseCase->appendNew<Const32Value>(proc, Origin(), 0));
 
     int32_t expected = (a < 50 && 20 == b) ? 1 : 0;
     CHECK_EQ(compileAndRun<int32_t>(proc, a, b), expected);
@@ -2306,17 +2387,14 @@ void testCCmpCombinedOptimizations(int32_t a, int32_t b)
     Value* cmp2 = root->appendNew<Value>(proc, Equal, Origin(), arguments[1], root->appendNew<Const32Value>(proc, Origin(), 2000));
     Value* condition = root->appendNew<Value>(proc, BitAnd, Origin(), cmp1, cmp2);
 
-    root->appendNewControlValue(
-        proc, Branch, Origin(), condition,
-        FrequentedBlock(thenCase), FrequentedBlock(elseCase));
+    root->setSuccessors(FrequentedBlock(thenCase), FrequentedBlock(elseCase));
+    root->appendNew<Value>(proc, Branch, Origin(), condition);
 
-    thenCase->appendNewControlValue(
-        proc, Return, Origin(),
-        thenCase->appendNew<Const32Value>(proc, Origin(), 1));
+    thenCase->clearSuccessors();
+    thenCase->appendNew<Value>(proc, Return, Origin(), thenCase->appendNew<Const32Value>(proc, Origin(), 1));
 
-    elseCase->appendNewControlValue(
-        proc, Return, Origin(),
-        elseCase->appendNew<Const32Value>(proc, Origin(), 0));
+    elseCase->clearSuccessors();
+    elseCase->appendNew<Value>(proc, Return, Origin(), elseCase->appendNew<Const32Value>(proc, Origin(), 0));
 
     int32_t expected = (10 == a && b == 2000) ? 1 : 0;
     CHECK_EQ(compileAndRun<int32_t>(proc, a, b), expected);
@@ -2337,17 +2415,14 @@ void testCCmpZeroRegisterOptimization32(int32_t a, int32_t b)
     Value* cmp2 = root->appendNew<Value>(proc, GreaterThan, Origin(), arguments[1], root->appendNew<Const32Value>(proc, Origin(), 5));
     Value* condition = root->appendNew<Value>(proc, BitAnd, Origin(), cmp1, cmp2);
 
-    root->appendNewControlValue(
-        proc, Branch, Origin(), condition,
-        FrequentedBlock(thenCase), FrequentedBlock(elseCase));
+    root->setSuccessors(FrequentedBlock(thenCase), FrequentedBlock(elseCase));
+    root->appendNew<Value>(proc, Branch, Origin(), condition);
 
-    thenCase->appendNewControlValue(
-        proc, Return, Origin(),
-        thenCase->appendNew<Const32Value>(proc, Origin(), 1));
+    thenCase->clearSuccessors();
+    thenCase->appendNew<Value>(proc, Return, Origin(), thenCase->appendNew<Const32Value>(proc, Origin(), 1));
 
-    elseCase->appendNewControlValue(
-        proc, Return, Origin(),
-        elseCase->appendNew<Const32Value>(proc, Origin(), 0));
+    elseCase->clearSuccessors();
+    elseCase->appendNew<Value>(proc, Return, Origin(), elseCase->appendNew<Const32Value>(proc, Origin(), 0));
 
     int32_t expected = (a == 0 && b > 5) ? 1 : 0;
     CHECK_EQ(compileAndRun<int32_t>(proc, a, b), expected);
@@ -2367,17 +2442,14 @@ void testCCmpZeroRegisterOptimization64(int64_t a, int64_t b)
     Value* cmp2 = root->appendNew<Value>(proc, LessThan, Origin(), arguments[1], root->appendNew<Const64Value>(proc, Origin(), 100));
     Value* condition = root->appendNew<Value>(proc, BitAnd, Origin(), cmp1, cmp2);
 
-    root->appendNewControlValue(
-        proc, Branch, Origin(), condition,
-        FrequentedBlock(thenCase), FrequentedBlock(elseCase));
+    root->setSuccessors(FrequentedBlock(thenCase), FrequentedBlock(elseCase));
+    root->appendNew<Value>(proc, Branch, Origin(), condition);
 
-    thenCase->appendNewControlValue(
-        proc, Return, Origin(),
-        thenCase->appendNew<Const32Value>(proc, Origin(), 1));
+    thenCase->clearSuccessors();
+    thenCase->appendNew<Value>(proc, Return, Origin(), thenCase->appendNew<Const32Value>(proc, Origin(), 1));
 
-    elseCase->appendNewControlValue(
-        proc, Return, Origin(),
-        elseCase->appendNew<Const32Value>(proc, Origin(), 0));
+    elseCase->clearSuccessors();
+    elseCase->appendNew<Value>(proc, Return, Origin(), elseCase->appendNew<Const32Value>(proc, Origin(), 0));
 
     int32_t expected = (0 == a && b < 100) ? 1 : 0;
     CHECK_EQ(compileAndRun<int32_t>(proc, a, b), expected);
@@ -2400,17 +2472,14 @@ void testCCmpMixedAndOr32(int32_t a, int32_t b, int32_t c)
     Value* cmp3 = root->appendNew<Value>(proc, GreaterThan, Origin(), arguments[0], root->appendNew<Const32Value>(proc, Origin(), 100));
     Value* condition = root->appendNew<Value>(proc, BitOr, Origin(), andVal, cmp3);
 
-    root->appendNewControlValue(
-        proc, Branch, Origin(), condition,
-        FrequentedBlock(thenCase), FrequentedBlock(elseCase));
+    root->setSuccessors(FrequentedBlock(thenCase), FrequentedBlock(elseCase));
+    root->appendNew<Value>(proc, Branch, Origin(), condition);
 
-    thenCase->appendNewControlValue(
-        proc, Return, Origin(),
-        thenCase->appendNew<Const32Value>(proc, Origin(), 1));
+    thenCase->clearSuccessors();
+    thenCase->appendNew<Value>(proc, Return, Origin(), thenCase->appendNew<Const32Value>(proc, Origin(), 1));
 
-    elseCase->appendNewControlValue(
-        proc, Return, Origin(),
-        elseCase->appendNew<Const32Value>(proc, Origin(), 0));
+    elseCase->clearSuccessors();
+    elseCase->appendNew<Value>(proc, Return, Origin(), elseCase->appendNew<Const32Value>(proc, Origin(), 0));
 
     int32_t expected = ((a == b && b == c) || a > 100) ? 1 : 0;
     CHECK_EQ(compileAndRun<int32_t>(proc, a, b, c), expected);
@@ -2432,17 +2501,14 @@ void testCCmpMixedOrAnd32(int32_t a, int32_t b, int32_t c)
     Value* andVal = root->appendNew<Value>(proc, BitAnd, Origin(), cmp2, cmp3);
     Value* condition = root->appendNew<Value>(proc, BitOr, Origin(), cmp1, andVal);
 
-    root->appendNewControlValue(
-        proc, Branch, Origin(), condition,
-        FrequentedBlock(thenCase), FrequentedBlock(elseCase));
+    root->setSuccessors(FrequentedBlock(thenCase), FrequentedBlock(elseCase));
+    root->appendNew<Value>(proc, Branch, Origin(), condition);
 
-    thenCase->appendNewControlValue(
-        proc, Return, Origin(),
-        thenCase->appendNew<Const32Value>(proc, Origin(), 1));
+    thenCase->clearSuccessors();
+    thenCase->appendNew<Value>(proc, Return, Origin(), thenCase->appendNew<Const32Value>(proc, Origin(), 1));
 
-    elseCase->appendNewControlValue(
-        proc, Return, Origin(),
-        elseCase->appendNew<Const32Value>(proc, Origin(), 0));
+    elseCase->clearSuccessors();
+    elseCase->appendNew<Value>(proc, Return, Origin(), elseCase->appendNew<Const32Value>(proc, Origin(), 0));
 
     int32_t expected = (a < 0 || (b == c && c > 50)) ? 1 : 0;
     CHECK_EQ(compileAndRun<int32_t>(proc, a, b, c), expected);
@@ -2482,18 +2548,14 @@ void testCCmpNegatedAnd32(int32_t a, int32_t b)
         andResult,
         root->appendNew<Const32Value>(proc, Origin(), 0));
 
-    root->appendNewControlValue(
-        proc, Branch, Origin(),
-        negated,
-        FrequentedBlock(thenCase), FrequentedBlock(elseCase));
+    root->setSuccessors(FrequentedBlock(thenCase), FrequentedBlock(elseCase));
+    root->appendNew<Value>(proc, Branch, Origin(), negated);
 
-    thenCase->appendNewControlValue(
-        proc, Return, Origin(),
-        thenCase->appendNew<Const32Value>(proc, Origin(), 1));
+    thenCase->clearSuccessors();
+    thenCase->appendNew<Value>(proc, Return, Origin(), thenCase->appendNew<Const32Value>(proc, Origin(), 1));
 
-    elseCase->appendNewControlValue(
-        proc, Return, Origin(),
-        elseCase->appendNew<Const32Value>(proc, Origin(), 0));
+    elseCase->clearSuccessors();
+    elseCase->appendNew<Value>(proc, Return, Origin(), elseCase->appendNew<Const32Value>(proc, Origin(), 0));
 
     int32_t expected = !(a > 10 && b == 20) ? 1 : 0;
     CHECK_EQ(compileAndRun<int32_t>(proc, a, b), expected);
@@ -2533,18 +2595,14 @@ void testCCmpNegatedOr32(int32_t a, int32_t b)
         orResult,
         root->appendNew<Const32Value>(proc, Origin(), 0));
 
-    root->appendNewControlValue(
-        proc, Branch, Origin(),
-        negated,
-        FrequentedBlock(thenCase), FrequentedBlock(elseCase));
+    root->setSuccessors(FrequentedBlock(thenCase), FrequentedBlock(elseCase));
+    root->appendNew<Value>(proc, Branch, Origin(), negated);
 
-    thenCase->appendNewControlValue(
-        proc, Return, Origin(),
-        thenCase->appendNew<Const32Value>(proc, Origin(), 1));
+    thenCase->clearSuccessors();
+    thenCase->appendNew<Value>(proc, Return, Origin(), thenCase->appendNew<Const32Value>(proc, Origin(), 1));
 
-    elseCase->appendNewControlValue(
-        proc, Return, Origin(),
-        elseCase->appendNew<Const32Value>(proc, Origin(), 0));
+    elseCase->clearSuccessors();
+    elseCase->appendNew<Value>(proc, Return, Origin(), elseCase->appendNew<Const32Value>(proc, Origin(), 0));
 
     int32_t expected = !(a < 5 || b >= 100) ? 1 : 0;
     CHECK_EQ(compileAndRun<int32_t>(proc, a, b), expected);
@@ -2580,17 +2638,14 @@ void testCCmpMixedWidth32And64(int32_t a, int64_t b, int32_t c)
 
     Value* condition = root->appendNew<Value>(proc, BitAnd, Origin(), and1, cmp3);
 
-    root->appendNewControlValue(
-        proc, Branch, Origin(), condition,
-        FrequentedBlock(thenCase), FrequentedBlock(elseCase));
+    root->setSuccessors(FrequentedBlock(thenCase), FrequentedBlock(elseCase));
+    root->appendNew<Value>(proc, Branch, Origin(), condition);
 
-    thenCase->appendNewControlValue(
-        proc, Return, Origin(),
-        thenCase->appendNew<Const32Value>(proc, Origin(), 1));
+    thenCase->clearSuccessors();
+    thenCase->appendNew<Value>(proc, Return, Origin(), thenCase->appendNew<Const32Value>(proc, Origin(), 1));
 
-    elseCase->appendNewControlValue(
-        proc, Return, Origin(),
-        elseCase->appendNew<Const32Value>(proc, Origin(), 0));
+    elseCase->clearSuccessors();
+    elseCase->appendNew<Value>(proc, Return, Origin(), elseCase->appendNew<Const32Value>(proc, Origin(), 0));
 
     int32_t expected = (a == 5 && b == 1000 && c == 10) ? 1 : 0;
     CHECK_EQ(compileAndRun<int32_t>(proc, a, b, c), expected);
@@ -2616,28 +2671,234 @@ void testCCmpMixedWidth64And32(int64_t a, int32_t b)
 
     Value* condition = root->appendNew<Value>(proc, BitAnd, Origin(), cmp1, cmp2);
 
-    root->appendNewControlValue(
-        proc, Branch, Origin(), condition,
-        FrequentedBlock(thenCase), FrequentedBlock(elseCase));
+    root->setSuccessors(FrequentedBlock(thenCase), FrequentedBlock(elseCase));
+    root->appendNew<Value>(proc, Branch, Origin(), condition);
 
-    thenCase->appendNewControlValue(
-        proc, Return, Origin(),
-        thenCase->appendNew<Const32Value>(proc, Origin(), 1));
+    thenCase->clearSuccessors();
+    thenCase->appendNew<Value>(proc, Return, Origin(), thenCase->appendNew<Const32Value>(proc, Origin(), 1));
 
-    elseCase->appendNewControlValue(
-        proc, Return, Origin(),
-        elseCase->appendNew<Const32Value>(proc, Origin(), 0));
+    elseCase->clearSuccessors();
+    elseCase->appendNew<Value>(proc, Return, Origin(), elseCase->appendNew<Const32Value>(proc, Origin(), 0));
 
     int32_t expected = (a == 5000 && b == 10) ? 1 : 0;
     CHECK_EQ(compileAndRun<int32_t>(proc, a, b), expected);
+}
+
+// Regression for findCompareChain rollback: pre-fix, BitOr's BitXor-child
+// failure leaked an inner logic node, dropping LessThan from the chain.
+void testCCmpChainRollback(int32_t i, int32_t len, int32_t a, int32_t b, int32_t c, int32_t d)
+{
+    Procedure proc;
+    BasicBlock* root = proc.addBlock();
+    BasicBlock* thenCase = proc.addBlock();
+    BasicBlock* elseCase = proc.addBlock();
+    auto arguments = cCallArgumentValues<int32_t, int32_t, int32_t, int32_t, int32_t, int32_t>(proc, root);
+
+    Value* iLtLen = root->appendNew<Value>(proc, LessThan, Origin(), arguments[0], arguments[1]);
+    Value* eqAB = root->appendNew<Value>(proc, Equal, Origin(), arguments[2], arguments[3]);
+    Value* eqCD = root->appendNew<Value>(proc, Equal, Origin(), arguments[4], arguments[5]);
+    Value* innerAnd = root->appendNew<Value>(proc, BitAnd, Origin(), eqAB, eqCD);
+    Value* xorAC = root->appendNew<Value>(proc, BitXor, Origin(), arguments[2], arguments[4]);
+    Value* outerOr = root->appendNew<Value>(proc, BitOr, Origin(), innerAnd, xorAC);
+    Value* eqZero = root->appendNew<Value>(proc, Equal, Origin(),
+        outerOr, root->appendNew<Const32Value>(proc, Origin(), 0));
+    Value* condition = root->appendNew<Value>(proc, BitAnd, Origin(), iLtLen, eqZero);
+
+    root->setSuccessors(FrequentedBlock(thenCase), FrequentedBlock(elseCase));
+    root->appendNew<Value>(proc, Branch, Origin(), condition);
+
+    thenCase->clearSuccessors();
+    thenCase->appendNew<Value>(proc, Return, Origin(), thenCase->appendNew<Const32Value>(proc, Origin(), 1));
+
+    elseCase->clearSuccessors();
+    elseCase->appendNew<Value>(proc, Return, Origin(), elseCase->appendNew<Const32Value>(proc, Origin(), 0));
+
+    int zero = 0; // style checker complains about == 0
+    int32_t expected = (i < len && ((((a == b) & (c == d)) | (a ^ c)) == zero)) ? 1 : 0;
+    CHECK_EQ(compileAndRun<int32_t>(proc, i, len, a, b, c, d), expected);
+}
+
+static void checkUsesXorOrCompareChain(Compilation& compilation)
+{
+    if (!isARM64())
+        return;
+    checkUsesInstruction(compilation, "ccmp");
+    checkDoesNotUseInstruction(compilation, "eor");
+}
+
+void testXorOrCompareChain32(B3::Opcode opcode, int32_t a, int32_t b, int32_t c, int32_t d)
+{
+    Procedure proc;
+    BasicBlock* root = proc.addBlock();
+    auto arguments = cCallArgumentValues<int32_t, int32_t, int32_t, int32_t>(proc, root);
+    Value* difference = root->appendNew<Value>(proc, BitOr, Origin(),
+        root->appendNew<Value>(proc, BitXor, Origin(), arguments[0], arguments[1]),
+        root->appendNew<Value>(proc, BitXor, Origin(), arguments[2], arguments[3]));
+    root->appendNew<Value>(proc, Return, Origin(),
+        root->appendNew<Value>(proc, opcode, Origin(), difference, root->appendNew<Const32Value>(proc, Origin(), 0)));
+
+    auto code = compileProc(proc);
+    checkUsesXorOrCompareChain(*code);
+    bool allEqual = a == b && c == d;
+    CHECK_EQ(invoke<int32_t>(*code, a, b, c, d), (opcode == Equal) == allEqual ? 1 : 0);
+}
+
+void testXorOrCompareChain64(B3::Opcode opcode, int64_t a, int64_t b, int64_t c)
+{
+    // Mixes a constant only cmp can encode, a constant ccmp can encode, and a register operand.
+    constexpr int64_t wide = 0x123;
+    constexpr int64_t narrow = 7;
+    Procedure proc;
+    BasicBlock* root = proc.addBlock();
+    auto arguments = cCallArgumentValues<int64_t, int64_t, int64_t>(proc, root);
+    Value* difference = root->appendNew<Value>(proc, BitOr, Origin(),
+        root->appendNew<Value>(proc, BitOr, Origin(),
+            root->appendNew<Value>(proc, BitXor, Origin(), arguments[1], root->appendNew<Const64Value>(proc, Origin(), narrow)),
+            root->appendNew<Value>(proc, BitXor, Origin(), arguments[0], root->appendNew<Const64Value>(proc, Origin(), wide))),
+        root->appendNew<Value>(proc, BitXor, Origin(), arguments[2], arguments[0]));
+    root->appendNew<Value>(proc, Return, Origin(),
+        root->appendNew<Value>(proc, opcode, Origin(), difference, root->appendNew<Const64Value>(proc, Origin(), 0)));
+
+    auto code = compileProc(proc);
+    checkUsesXorOrCompareChain(*code);
+    bool allEqual = a == wide && b == narrow && c == a;
+    CHECK_EQ(invoke<int32_t>(*code, a, b, c), (opcode == Equal) == allEqual ? 1 : 0);
+}
+
+void testXorOrCompareChainZExt64(int64_t a, int32_t b)
+{
+    constexpr int64_t wide = 0x123456789abcLL;
+    constexpr int32_t narrow = 0x61;
+    Procedure proc;
+    BasicBlock* root = proc.addBlock();
+    auto arguments = cCallArgumentValues<int64_t, int32_t>(proc, root);
+    Value* difference = root->appendNew<Value>(proc, BitOr, Origin(),
+        root->appendNew<Value>(proc, BitXor, Origin(), arguments[0], root->appendNew<Const64Value>(proc, Origin(), wide)),
+        root->appendNew<Value>(proc, ZExt32, Origin(),
+            root->appendNew<Value>(proc, BitXor, Origin(), arguments[1], root->appendNew<Const32Value>(proc, Origin(), narrow))));
+    root->appendNew<Value>(proc, Return, Origin(),
+        root->appendNew<Value>(proc, Equal, Origin(), difference, root->appendNew<Const64Value>(proc, Origin(), 0)));
+
+    auto code = compileProc(proc);
+    checkUsesXorOrCompareChain(*code);
+    CHECK_EQ(invoke<int32_t>(*code, a, b), (a == wide && b == narrow) ? 1 : 0);
+}
+
+void testXorOrCompareChainBitImmediate32(int32_t a, int32_t b)
+{
+    // eor encodes these bitmask immediates directly, while cmp and ccmp would need both materialized.
+    constexpr int32_t first = 0x0f0f0f0f;
+    constexpr int32_t second = 0x30303030;
+    Procedure proc;
+    BasicBlock* root = proc.addBlock();
+    auto arguments = cCallArgumentValues<int32_t, int32_t>(proc, root);
+    Value* difference = root->appendNew<Value>(proc, BitOr, Origin(),
+        root->appendNew<Value>(proc, BitXor, Origin(), arguments[0], root->appendNew<Const32Value>(proc, Origin(), first)),
+        root->appendNew<Value>(proc, BitXor, Origin(), arguments[1], root->appendNew<Const32Value>(proc, Origin(), second)));
+    root->appendNew<Value>(proc, Return, Origin(),
+        root->appendNew<Value>(proc, Equal, Origin(), difference, root->appendNew<Const32Value>(proc, Origin(), 0)));
+
+    auto code = compileProc(proc);
+    if (isARM64())
+        checkDoesNotUseInstruction(*code, "ccmp");
+    CHECK_EQ(invoke<int32_t>(*code, a, b), (a == first && b == second) ? 1 : 0);
+}
+
+void testXorOrCompareChainBranch64(int64_t a, int64_t b, int64_t c, int64_t d)
+{
+    Procedure proc;
+    BasicBlock* root = proc.addBlock();
+    BasicBlock* thenCase = proc.addBlock();
+    BasicBlock* elseCase = proc.addBlock();
+    auto arguments = cCallArgumentValues<int64_t, int64_t, int64_t, int64_t>(proc, root);
+    Value* difference = root->appendNew<Value>(proc, BitOr, Origin(),
+        root->appendNew<Value>(proc, BitXor, Origin(), arguments[0], arguments[1]),
+        root->appendNew<Value>(proc, BitXor, Origin(), arguments[2], arguments[3]));
+    root->setSuccessors(FrequentedBlock(thenCase), FrequentedBlock(elseCase));
+    root->appendNew<Value>(proc, Branch, Origin(), difference);
+    thenCase->appendNew<Value>(proc, Return, Origin(), thenCase->appendNew<Const32Value>(proc, Origin(), 1));
+    elseCase->appendNew<Value>(proc, Return, Origin(), elseCase->appendNew<Const32Value>(proc, Origin(), 0));
+
+    auto code = compileProc(proc);
+    checkUsesXorOrCompareChain(*code);
+    CHECK_EQ(invoke<int32_t>(*code, a, b, c, d), (a == b && c == d) ? 0 : 1);
+}
+
+void testXorOrCompareChainBranchEqualZero32(int32_t a, int32_t b, int32_t c, int32_t d)
+{
+    Procedure proc;
+    BasicBlock* root = proc.addBlock();
+    BasicBlock* thenCase = proc.addBlock();
+    BasicBlock* elseCase = proc.addBlock();
+    auto arguments = cCallArgumentValues<int32_t, int32_t, int32_t, int32_t>(proc, root);
+    Value* difference = root->appendNew<Value>(proc, BitOr, Origin(),
+        root->appendNew<Value>(proc, BitXor, Origin(), arguments[0], arguments[1]),
+        root->appendNew<Value>(proc, BitXor, Origin(), arguments[2], arguments[3]));
+    Value* isZero = root->appendNew<Value>(proc, Equal, Origin(), difference, root->appendNew<Const32Value>(proc, Origin(), 0));
+    root->setSuccessors(FrequentedBlock(thenCase), FrequentedBlock(elseCase));
+    root->appendNew<Value>(proc, Branch, Origin(), isZero);
+    thenCase->appendNew<Value>(proc, Return, Origin(), thenCase->appendNew<Const32Value>(proc, Origin(), 1));
+    elseCase->appendNew<Value>(proc, Return, Origin(), elseCase->appendNew<Const32Value>(proc, Origin(), 0));
+
+    auto code = compileProc(proc);
+    checkUsesXorOrCompareChain(*code);
+    CHECK_EQ(invoke<int32_t>(*code, a, b, c, d), (a == b && c == d) ? 1 : 0);
+}
+
+void testXorOrCompareChainSharedLeaf32(int32_t a, int32_t b, int32_t c, int32_t d)
+{
+    Procedure proc;
+    BasicBlock* root = proc.addBlock();
+    auto arguments = cCallArgumentValues<int32_t, int32_t, int32_t, int32_t>(proc, root);
+    Value* shared = root->appendNew<Value>(proc, BitXor, Origin(), arguments[0], arguments[1]);
+    Value* difference = root->appendNew<Value>(proc, BitOr, Origin(),
+        shared, root->appendNew<Value>(proc, BitXor, Origin(), arguments[2], arguments[3]));
+    Value* isZero = root->appendNew<Value>(proc, Equal, Origin(), difference, root->appendNew<Const32Value>(proc, Origin(), 0));
+    root->appendNew<Value>(proc, Return, Origin(),
+        root->appendNew<Value>(proc, Add, Origin(), shared, isZero));
+
+    int32_t expected = static_cast<int32_t>(static_cast<uint32_t>(a ^ b) + ((a == b && c == d) ? 1 : 0));
+    CHECK_EQ(compileAndRun<int32_t>(proc, a, b, c, d), expected);
+}
+
+void testXorOrCompareChainLoads64(unsigned leafCount, unsigned mismatchIndex)
+{
+    constexpr unsigned maxLeafCount = 8;
+    constexpr unsigned maxFusedLeafCount = 5;
+    RELEASE_ASSERT(leafCount >= 2 && leafCount <= maxLeafCount);
+    std::array<int64_t, maxLeafCount * 2> pairs;
+    for (unsigned i = 0; i < leafCount; ++i) {
+        pairs[i * 2] = 0x1000 + i;
+        pairs[i * 2 + 1] = 0x1000 + i + (i == mismatchIndex ? 1 : 0);
+    }
+
+    Procedure proc;
+    BasicBlock* root = proc.addBlock();
+    Value* base = root->appendNew<ArgumentRegValue>(proc, Origin(), GPRInfo::argumentGPR0);
+    Value* difference = nullptr;
+    for (unsigned i = 0; i < leafCount; ++i) {
+        Value* leaf = root->appendNew<Value>(proc, BitXor, Origin(),
+            root->appendNew<MemoryValue>(proc, Load, Int64, Origin(), base, static_cast<int32_t>(sizeof(int64_t) * i * 2)),
+            root->appendNew<MemoryValue>(proc, Load, Int64, Origin(), base, static_cast<int32_t>(sizeof(int64_t) * (i * 2 + 1))));
+        difference = difference ? root->appendNew<Value>(proc, BitOr, Origin(), difference, leaf) : leaf;
+    }
+    root->appendNew<Value>(proc, Return, Origin(),
+        root->appendNew<Value>(proc, Equal, Origin(), difference, root->appendNew<Const64Value>(proc, Origin(), 0)));
+
+    auto code = compileProc(proc);
+    if (leafCount <= maxFusedLeafCount)
+        checkUsesXorOrCompareChain(*code);
+    else if (isARM64())
+        checkDoesNotUseInstruction(*code, "ccmp");
+    CHECK_EQ(invoke<int32_t>(*code, pairs.data()), mismatchIndex >= leafCount ? 1 : 0);
 }
 
 void testConstDoubleZero()
 {
     Procedure proc;
     BasicBlock* root = proc.addBlock();
-    root->appendNewControlValue(proc, Return, Origin(),
-        root->appendNew<ConstDoubleValue>(proc, Origin(), 0.0));
+    root->clearSuccessors();
+    root->appendNew<Value>(proc, Return, Origin(), root->appendNew<ConstDoubleValue>(proc, Origin(), 0.0));
     CHECK_EQ(compileAndRun<double>(proc), 0.0);
 }
 
@@ -2645,8 +2906,8 @@ void testConstDoubleNegativeZero()
 {
     Procedure proc;
     BasicBlock* root = proc.addBlock();
-    root->appendNewControlValue(proc, Return, Origin(),
-        root->appendNew<ConstDoubleValue>(proc, Origin(), -0.0));
+    root->clearSuccessors();
+    root->appendNew<Value>(proc, Return, Origin(), root->appendNew<ConstDoubleValue>(proc, Origin(), -0.0));
     double result = compileAndRun<double>(proc);
     CHECK_EQ(std::bit_cast<uint64_t>(result), 0x8000000000000000ULL);
 }
@@ -2655,8 +2916,8 @@ void testConstFloatZero()
 {
     Procedure proc;
     BasicBlock* root = proc.addBlock();
-    root->appendNewControlValue(proc, Return, Origin(),
-        root->appendNew<ConstFloatValue>(proc, Origin(), 0.0f));
+    root->clearSuccessors();
+    root->appendNew<Value>(proc, Return, Origin(), root->appendNew<ConstFloatValue>(proc, Origin(), 0.0f));
     CHECK_EQ(compileAndRun<float>(proc), 0.0f);
 }
 
@@ -2664,8 +2925,8 @@ void testConstFloatNegativeZero()
 {
     Procedure proc;
     BasicBlock* root = proc.addBlock();
-    root->appendNewControlValue(proc, Return, Origin(),
-        root->appendNew<ConstFloatValue>(proc, Origin(), -0.0f));
+    root->clearSuccessors();
+    root->appendNew<Value>(proc, Return, Origin(), root->appendNew<ConstFloatValue>(proc, Origin(), -0.0f));
     float result = compileAndRun<float>(proc);
     CHECK_EQ(std::bit_cast<uint32_t>(result), 0x80000000U);
 }
@@ -2678,7 +2939,8 @@ void testConstDoubleAddZero()
         auto arguments = cCallArgumentValues<double>(proc, root);
         Value* zero = root->appendNew<ConstDoubleValue>(proc, Origin(), 0.0);
         Value* result = root->appendNew<Value>(proc, Add, Origin(), arguments[0], zero);
-        root->appendNewControlValue(proc, Return, Origin(), result);
+        root->clearSuccessors();
+        root->appendNew<Value>(proc, Return, Origin(), result);
         CHECK_EQ(compileAndRun<double>(proc, input), expected);
     };
 
@@ -2695,7 +2957,8 @@ void testConstFloatAddZero()
         auto arguments = cCallArgumentValues<float>(proc, root);
         Value* zero = root->appendNew<ConstFloatValue>(proc, Origin(), 0.0f);
         Value* result = root->appendNew<Value>(proc, Add, Origin(), arguments[0], zero);
-        root->appendNewControlValue(proc, Return, Origin(), result);
+        root->clearSuccessors();
+        root->appendNew<Value>(proc, Return, Origin(), result);
         CHECK_EQ(compileAndRun<float>(proc, input), expected);
     };
 
@@ -2712,7 +2975,8 @@ void testConstDoubleCompareZero()
         auto arguments = cCallArgumentValues<double>(proc, root);
         Value* zero = root->appendNew<ConstDoubleValue>(proc, Origin(), 0.0);
         Value* result = root->appendNew<Value>(proc, Equal, Origin(), arguments[0], zero);
-        root->appendNewControlValue(proc, Return, Origin(), result);
+        root->clearSuccessors();
+        root->appendNew<Value>(proc, Return, Origin(), result);
         CHECK_EQ(compileAndRun<int32_t>(proc, input), expected);
     };
 
@@ -2730,7 +2994,8 @@ void testConstFloatCompareZero()
         auto arguments = cCallArgumentValues<float>(proc, root);
         Value* zero = root->appendNew<ConstFloatValue>(proc, Origin(), 0.0f);
         Value* result = root->appendNew<Value>(proc, Equal, Origin(), arguments[0], zero);
-        root->appendNewControlValue(proc, Return, Origin(), result);
+        root->clearSuccessors();
+        root->appendNew<Value>(proc, Return, Origin(), result);
         CHECK_EQ(compileAndRun<int32_t>(proc, input), expected);
     };
 
@@ -2748,7 +3013,8 @@ void testConstDoubleSelectZero()
         auto arguments = cCallArgumentValues<int32_t, double>(proc, root);
         Value* zero = root->appendNew<ConstDoubleValue>(proc, Origin(), 0.0);
         Value* result = root->appendNew<Value>(proc, Select, Origin(), arguments[0], arguments[1], zero);
-        root->appendNewControlValue(proc, Return, Origin(), result);
+        root->clearSuccessors();
+        root->appendNew<Value>(proc, Return, Origin(), result);
         CHECK_EQ(compileAndRun<double>(proc, selector, input), expected);
     };
 
@@ -2764,7 +3030,8 @@ void testConstFloatSelectZero()
         auto arguments = cCallArgumentValues<int32_t, float>(proc, root);
         Value* zero = root->appendNew<ConstFloatValue>(proc, Origin(), 0.0f);
         Value* result = root->appendNew<Value>(proc, Select, Origin(), arguments[0], arguments[1], zero);
-        root->appendNewControlValue(proc, Return, Origin(), result);
+        root->clearSuccessors();
+        root->appendNew<Value>(proc, Return, Origin(), result);
         CHECK_EQ(compileAndRun<float>(proc, selector, input), expected);
     };
 
@@ -2785,7 +3052,8 @@ void testConstDoubleMultipleZeroUses()
     Value* bPlusZero = root->appendNew<Value>(proc, Add, Origin(), arguments[1], zero);
     Value* result = root->appendNew<Value>(proc, Add, Origin(), aPlusZero, bPlusZero);
 
-    root->appendNewControlValue(proc, Return, Origin(), result);
+    root->clearSuccessors();
+    root->appendNew<Value>(proc, Return, Origin(), result);
 
     CHECK_EQ(compileAndRun<double>(proc, 2.5, 3.5), 6.0);
 }
@@ -2803,7 +3071,8 @@ void testConstFloatMultipleZeroUses()
     Value* bPlusZero = root->appendNew<Value>(proc, Add, Origin(), arguments[1], zero);
     Value* result = root->appendNew<Value>(proc, Add, Origin(), aPlusZero, bPlusZero);
 
-    root->appendNewControlValue(proc, Return, Origin(), result);
+    root->clearSuccessors();
+    root->appendNew<Value>(proc, Return, Origin(), result);
 
     CHECK_EQ(compileAndRun<float>(proc, 2.5f, 3.5f), 6.0f);
 }
@@ -2821,17 +3090,14 @@ void testFCCmpAndDouble(double a, double b, double c, double d)
     Value* cmp2 = root->appendNew<Value>(proc, Equal, Origin(), arguments[2], arguments[3]);
     Value* condition = root->appendNew<Value>(proc, BitAnd, Origin(), cmp1, cmp2);
 
-    root->appendNewControlValue(
-        proc, Branch, Origin(), condition,
-        FrequentedBlock(thenCase), FrequentedBlock(elseCase));
+    root->setSuccessors(FrequentedBlock(thenCase), FrequentedBlock(elseCase));
+    root->appendNew<Value>(proc, Branch, Origin(), condition);
 
-    thenCase->appendNewControlValue(
-        proc, Return, Origin(),
-        thenCase->appendNew<Const32Value>(proc, Origin(), 1));
+    thenCase->clearSuccessors();
+    thenCase->appendNew<Value>(proc, Return, Origin(), thenCase->appendNew<Const32Value>(proc, Origin(), 1));
 
-    elseCase->appendNewControlValue(
-        proc, Return, Origin(),
-        elseCase->appendNew<Const32Value>(proc, Origin(), 0));
+    elseCase->clearSuccessors();
+    elseCase->appendNew<Value>(proc, Return, Origin(), elseCase->appendNew<Const32Value>(proc, Origin(), 0));
 
     int32_t expected = (a == b && c == d) ? 1 : 0;
     CHECK_EQ(compileAndRun<int32_t>(proc, a, b, c, d), expected);
@@ -2850,17 +3116,14 @@ void testFCCmpOrDouble(double a, double b, double c, double d)
     Value* cmp2 = root->appendNew<Value>(proc, Equal, Origin(), arguments[2], arguments[3]);
     Value* condition = root->appendNew<Value>(proc, BitOr, Origin(), cmp1, cmp2);
 
-    root->appendNewControlValue(
-        proc, Branch, Origin(), condition,
-        FrequentedBlock(thenCase), FrequentedBlock(elseCase));
+    root->setSuccessors(FrequentedBlock(thenCase), FrequentedBlock(elseCase));
+    root->appendNew<Value>(proc, Branch, Origin(), condition);
 
-    thenCase->appendNewControlValue(
-        proc, Return, Origin(),
-        thenCase->appendNew<Const32Value>(proc, Origin(), 1));
+    thenCase->clearSuccessors();
+    thenCase->appendNew<Value>(proc, Return, Origin(), thenCase->appendNew<Const32Value>(proc, Origin(), 1));
 
-    elseCase->appendNewControlValue(
-        proc, Return, Origin(),
-        elseCase->appendNew<Const32Value>(proc, Origin(), 0));
+    elseCase->clearSuccessors();
+    elseCase->appendNew<Value>(proc, Return, Origin(), elseCase->appendNew<Const32Value>(proc, Origin(), 0));
 
     int32_t expected = (a == b || c == d) ? 1 : 0;
     CHECK_EQ(compileAndRun<int32_t>(proc, a, b, c, d), expected);
@@ -2879,17 +3142,14 @@ void testFCCmpAndFloat(float a, float b, float c, float d)
     Value* cmp2 = root->appendNew<Value>(proc, Equal, Origin(), arguments[2], arguments[3]);
     Value* condition = root->appendNew<Value>(proc, BitAnd, Origin(), cmp1, cmp2);
 
-    root->appendNewControlValue(
-        proc, Branch, Origin(), condition,
-        FrequentedBlock(thenCase), FrequentedBlock(elseCase));
+    root->setSuccessors(FrequentedBlock(thenCase), FrequentedBlock(elseCase));
+    root->appendNew<Value>(proc, Branch, Origin(), condition);
 
-    thenCase->appendNewControlValue(
-        proc, Return, Origin(),
-        thenCase->appendNew<Const32Value>(proc, Origin(), 1));
+    thenCase->clearSuccessors();
+    thenCase->appendNew<Value>(proc, Return, Origin(), thenCase->appendNew<Const32Value>(proc, Origin(), 1));
 
-    elseCase->appendNewControlValue(
-        proc, Return, Origin(),
-        elseCase->appendNew<Const32Value>(proc, Origin(), 0));
+    elseCase->clearSuccessors();
+    elseCase->appendNew<Value>(proc, Return, Origin(), elseCase->appendNew<Const32Value>(proc, Origin(), 0));
 
     int32_t expected = (a == b && c == d) ? 1 : 0;
     CHECK_EQ(compileAndRun<int32_t>(proc, a, b, c, d), expected);
@@ -2908,17 +3168,14 @@ void testFCCmpOrFloat(float a, float b, float c, float d)
     Value* cmp2 = root->appendNew<Value>(proc, Equal, Origin(), arguments[2], arguments[3]);
     Value* condition = root->appendNew<Value>(proc, BitOr, Origin(), cmp1, cmp2);
 
-    root->appendNewControlValue(
-        proc, Branch, Origin(), condition,
-        FrequentedBlock(thenCase), FrequentedBlock(elseCase));
+    root->setSuccessors(FrequentedBlock(thenCase), FrequentedBlock(elseCase));
+    root->appendNew<Value>(proc, Branch, Origin(), condition);
 
-    thenCase->appendNewControlValue(
-        proc, Return, Origin(),
-        thenCase->appendNew<Const32Value>(proc, Origin(), 1));
+    thenCase->clearSuccessors();
+    thenCase->appendNew<Value>(proc, Return, Origin(), thenCase->appendNew<Const32Value>(proc, Origin(), 1));
 
-    elseCase->appendNewControlValue(
-        proc, Return, Origin(),
-        elseCase->appendNew<Const32Value>(proc, Origin(), 0));
+    elseCase->clearSuccessors();
+    elseCase->appendNew<Value>(proc, Return, Origin(), elseCase->appendNew<Const32Value>(proc, Origin(), 0));
 
     int32_t expected = (a == b || c == d) ? 1 : 0;
     CHECK_EQ(compileAndRun<int32_t>(proc, a, b, c, d), expected);
@@ -2939,17 +3196,14 @@ void testFCCmpAndAndDouble(double a, double b, double c, double d, double e, dou
     Value* cmp3 = root->appendNew<Value>(proc, Equal, Origin(), arguments[4], arguments[5]);
     Value* condition = root->appendNew<Value>(proc, BitAnd, Origin(), and1, cmp3);
 
-    root->appendNewControlValue(
-        proc, Branch, Origin(), condition,
-        FrequentedBlock(thenCase), FrequentedBlock(elseCase));
+    root->setSuccessors(FrequentedBlock(thenCase), FrequentedBlock(elseCase));
+    root->appendNew<Value>(proc, Branch, Origin(), condition);
 
-    thenCase->appendNewControlValue(
-        proc, Return, Origin(),
-        thenCase->appendNew<Const32Value>(proc, Origin(), 1));
+    thenCase->clearSuccessors();
+    thenCase->appendNew<Value>(proc, Return, Origin(), thenCase->appendNew<Const32Value>(proc, Origin(), 1));
 
-    elseCase->appendNewControlValue(
-        proc, Return, Origin(),
-        elseCase->appendNew<Const32Value>(proc, Origin(), 0));
+    elseCase->clearSuccessors();
+    elseCase->appendNew<Value>(proc, Return, Origin(), elseCase->appendNew<Const32Value>(proc, Origin(), 0));
 
     int32_t expected = (a == b && c == d && e == f) ? 1 : 0;
     CHECK_EQ(compileAndRun<int32_t>(proc, a, b, c, d, e, f), expected);
@@ -2968,17 +3222,14 @@ void testFCCmpMixedIntDouble(int32_t a, int32_t b, double c, double d)
     Value* cmp2 = root->appendNew<Value>(proc, LessThan, Origin(), arguments[2], arguments[3]);
     Value* condition = root->appendNew<Value>(proc, BitAnd, Origin(), cmp1, cmp2);
 
-    root->appendNewControlValue(
-        proc, Branch, Origin(), condition,
-        FrequentedBlock(thenCase), FrequentedBlock(elseCase));
+    root->setSuccessors(FrequentedBlock(thenCase), FrequentedBlock(elseCase));
+    root->appendNew<Value>(proc, Branch, Origin(), condition);
 
-    thenCase->appendNewControlValue(
-        proc, Return, Origin(),
-        thenCase->appendNew<Const32Value>(proc, Origin(), 1));
+    thenCase->clearSuccessors();
+    thenCase->appendNew<Value>(proc, Return, Origin(), thenCase->appendNew<Const32Value>(proc, Origin(), 1));
 
-    elseCase->appendNewControlValue(
-        proc, Return, Origin(),
-        elseCase->appendNew<Const32Value>(proc, Origin(), 0));
+    elseCase->clearSuccessors();
+    elseCase->appendNew<Value>(proc, Return, Origin(), elseCase->appendNew<Const32Value>(proc, Origin(), 0));
 
     int32_t expected = (a == b && c < d) ? 1 : 0;
     CHECK_EQ(compileAndRun<int32_t>(proc, a, b, c, d), expected);
@@ -2997,17 +3248,14 @@ void testFCCmpMixedDoubleInt(double a, double b, int32_t c, int32_t d)
     Value* cmp2 = root->appendNew<Value>(proc, Equal, Origin(), arguments[2], arguments[3]);
     Value* condition = root->appendNew<Value>(proc, BitAnd, Origin(), cmp1, cmp2);
 
-    root->appendNewControlValue(
-        proc, Branch, Origin(), condition,
-        FrequentedBlock(thenCase), FrequentedBlock(elseCase));
+    root->setSuccessors(FrequentedBlock(thenCase), FrequentedBlock(elseCase));
+    root->appendNew<Value>(proc, Branch, Origin(), condition);
 
-    thenCase->appendNewControlValue(
-        proc, Return, Origin(),
-        thenCase->appendNew<Const32Value>(proc, Origin(), 1));
+    thenCase->clearSuccessors();
+    thenCase->appendNew<Value>(proc, Return, Origin(), thenCase->appendNew<Const32Value>(proc, Origin(), 1));
 
-    elseCase->appendNewControlValue(
-        proc, Return, Origin(),
-        elseCase->appendNew<Const32Value>(proc, Origin(), 0));
+    elseCase->clearSuccessors();
+    elseCase->appendNew<Value>(proc, Return, Origin(), elseCase->appendNew<Const32Value>(proc, Origin(), 0));
 
     int32_t expected = (a < b && c == d) ? 1 : 0;
     CHECK_EQ(compileAndRun<int32_t>(proc, a, b, c, d), expected);
@@ -3026,17 +3274,14 @@ void testFCCmpLessThanAndDouble(double a, double b, double c, double d)
     Value* cmp2 = root->appendNew<Value>(proc, LessThan, Origin(), arguments[2], arguments[3]);
     Value* condition = root->appendNew<Value>(proc, BitAnd, Origin(), cmp1, cmp2);
 
-    root->appendNewControlValue(
-        proc, Branch, Origin(), condition,
-        FrequentedBlock(thenCase), FrequentedBlock(elseCase));
+    root->setSuccessors(FrequentedBlock(thenCase), FrequentedBlock(elseCase));
+    root->appendNew<Value>(proc, Branch, Origin(), condition);
 
-    thenCase->appendNewControlValue(
-        proc, Return, Origin(),
-        thenCase->appendNew<Const32Value>(proc, Origin(), 1));
+    thenCase->clearSuccessors();
+    thenCase->appendNew<Value>(proc, Return, Origin(), thenCase->appendNew<Const32Value>(proc, Origin(), 1));
 
-    elseCase->appendNewControlValue(
-        proc, Return, Origin(),
-        elseCase->appendNew<Const32Value>(proc, Origin(), 0));
+    elseCase->clearSuccessors();
+    elseCase->appendNew<Value>(proc, Return, Origin(), elseCase->appendNew<Const32Value>(proc, Origin(), 0));
 
     int32_t expected = (a < b && c < d) ? 1 : 0;
     CHECK_EQ(compileAndRun<int32_t>(proc, a, b, c, d), expected);
@@ -3055,17 +3300,14 @@ void testFCCmpGreaterEqualOrDouble(double a, double b, double c, double d)
     Value* cmp2 = root->appendNew<Value>(proc, GreaterEqual, Origin(), arguments[2], arguments[3]);
     Value* condition = root->appendNew<Value>(proc, BitOr, Origin(), cmp1, cmp2);
 
-    root->appendNewControlValue(
-        proc, Branch, Origin(), condition,
-        FrequentedBlock(thenCase), FrequentedBlock(elseCase));
+    root->setSuccessors(FrequentedBlock(thenCase), FrequentedBlock(elseCase));
+    root->appendNew<Value>(proc, Branch, Origin(), condition);
 
-    thenCase->appendNewControlValue(
-        proc, Return, Origin(),
-        thenCase->appendNew<Const32Value>(proc, Origin(), 1));
+    thenCase->clearSuccessors();
+    thenCase->appendNew<Value>(proc, Return, Origin(), thenCase->appendNew<Const32Value>(proc, Origin(), 1));
 
-    elseCase->appendNewControlValue(
-        proc, Return, Origin(),
-        elseCase->appendNew<Const32Value>(proc, Origin(), 0));
+    elseCase->clearSuccessors();
+    elseCase->appendNew<Value>(proc, Return, Origin(), elseCase->appendNew<Const32Value>(proc, Origin(), 0));
 
     int32_t expected = (a >= b || c >= d) ? 1 : 0;
     CHECK_EQ(compileAndRun<int32_t>(proc, a, b, c, d), expected);
@@ -3085,17 +3327,14 @@ void testFCCmpNaN(double a, double b, double c, double d)
     Value* cmp2 = root->appendNew<Value>(proc, Equal, Origin(), arguments[2], arguments[3]);
     Value* condition = root->appendNew<Value>(proc, BitAnd, Origin(), cmp1, cmp2);
 
-    root->appendNewControlValue(
-        proc, Branch, Origin(), condition,
-        FrequentedBlock(thenCase), FrequentedBlock(elseCase));
+    root->setSuccessors(FrequentedBlock(thenCase), FrequentedBlock(elseCase));
+    root->appendNew<Value>(proc, Branch, Origin(), condition);
 
-    thenCase->appendNewControlValue(
-        proc, Return, Origin(),
-        thenCase->appendNew<Const32Value>(proc, Origin(), 1));
+    thenCase->clearSuccessors();
+    thenCase->appendNew<Value>(proc, Return, Origin(), thenCase->appendNew<Const32Value>(proc, Origin(), 1));
 
-    elseCase->appendNewControlValue(
-        proc, Return, Origin(),
-        elseCase->appendNew<Const32Value>(proc, Origin(), 0));
+    elseCase->clearSuccessors();
+    elseCase->appendNew<Value>(proc, Return, Origin(), elseCase->appendNew<Const32Value>(proc, Origin(), 0));
 
     int32_t expected = (a == b && c == d) ? 1 : 0;
     CHECK_EQ(compileAndRun<int32_t>(proc, a, b, c, d), expected);
@@ -3120,17 +3359,14 @@ void testFCCmpNegatedAndDouble(double a, double b, double c, double d)
         andResult,
         root->appendNew<Const32Value>(proc, Origin(), 0));
 
-    root->appendNewControlValue(
-        proc, Branch, Origin(), negated,
-        FrequentedBlock(thenCase), FrequentedBlock(elseCase));
+    root->setSuccessors(FrequentedBlock(thenCase), FrequentedBlock(elseCase));
+    root->appendNew<Value>(proc, Branch, Origin(), negated);
 
-    thenCase->appendNewControlValue(
-        proc, Return, Origin(),
-        thenCase->appendNew<Const32Value>(proc, Origin(), 1));
+    thenCase->clearSuccessors();
+    thenCase->appendNew<Value>(proc, Return, Origin(), thenCase->appendNew<Const32Value>(proc, Origin(), 1));
 
-    elseCase->appendNewControlValue(
-        proc, Return, Origin(),
-        elseCase->appendNew<Const32Value>(proc, Origin(), 0));
+    elseCase->clearSuccessors();
+    elseCase->appendNew<Value>(proc, Return, Origin(), elseCase->appendNew<Const32Value>(proc, Origin(), 0));
 
     int32_t expected = !(a < b && c < d) ? 1 : 0;
     CHECK_EQ(compileAndRun<int32_t>(proc, a, b, c, d), expected);

@@ -68,7 +68,6 @@
 #include "NodeRenderStyle.h"
 #include "Page.h"
 #include "Position.h"
-#include "RenderInline.h"
 #include "RenderText.h"
 #include "ScriptDisallowedScope.h"
 #include "ScriptElement.h"
@@ -87,6 +86,7 @@
 #include "UnicodeHelpers.h"
 #include "VisibleUnits.h"
 #include "markup.h"
+#include <wtf/Borrow.h>
 #include <wtf/IterationStatus.h>
 #include <wtf/NeverDestroyed.h>
 #include <wtf/RobinHoodHashSet.h>
@@ -108,15 +108,15 @@ class ReplacementFragment {
 public:
     ReplacementFragment(RefPtr<DocumentFragment>&&, const VisibleSelection&);
 
-    DocumentFragment* NODELETE fragment() { return m_fragment.get(); }
+    NODELETE DocumentFragment* fragment() { return m_fragment.get(); }
 
     Node* firstChild() const;
     Node* lastChild() const;
 
-    bool isEmpty() const;
+    NODELETE bool isEmpty() const;
     
-    bool NODELETE hasInterchangeNewlineAtStart() const { return m_hasInterchangeNewlineAtStart; }
-    bool NODELETE hasInterchangeNewlineAtEnd() const { return m_hasInterchangeNewlineAtEnd; }
+    NODELETE bool hasInterchangeNewlineAtStart() const { return m_hasInterchangeNewlineAtStart; }
+    NODELETE bool hasInterchangeNewlineAtEnd() const { return m_hasInterchangeNewlineAtEnd; }
     
     void removeNode(Node&);
     void removeNodePreservingChildren(Node&);
@@ -137,13 +137,13 @@ private:
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(ReplacementFragment);
 
-static bool NODELETE isInterchangeNewlineNode(const Node& node)
+NODELETE static bool isInterchangeNewlineNode(const Node& node)
 {
     auto* br = dynamicDowncast<HTMLBRElement>(node);
     return br && br->attributeWithoutSynchronization(classAttr) == AppleInterchangeNewline;
 }
 
-static bool NODELETE isInterchangeConvertedSpaceSpan(const Node& node)
+NODELETE static bool isInterchangeConvertedSpaceSpan(const Node& node)
 {
     auto* element = dynamicDowncast<HTMLElement>(node);
     return element && element->attributeWithoutSynchronization(classAttr) == AppleConvertedSpace;
@@ -275,11 +275,11 @@ void ReplacementFragment::removeContentsWithSideEffects()
         ++it;
     }
 
-    for (auto& element : elementsToRemove)
+    for (auto& element : borrow(elementsToRemove))
         removeNode(WTF::move(element));
 
-    for (auto& item : attributesToRemove)
-        item.first->removeAttribute(item.second);
+    for (auto& item : borrow(attributesToRemove))
+        protect(item.first)->removeAttribute(item.second);
 }
 
 bool ReplacementFragment::isEmpty() const
@@ -287,12 +287,12 @@ bool ReplacementFragment::isEmpty() const
     return (!m_fragment || !m_fragment->firstChild()) && !m_hasInterchangeNewlineAtStart && !m_hasInterchangeNewlineAtEnd;
 }
 
-Node *NODELETE ReplacementFragment::firstChild() const 
+NODELETE Node *ReplacementFragment::firstChild() const 
 { 
     return m_fragment ? m_fragment->firstChild() : 0; 
 }
 
-Node *NODELETE ReplacementFragment::lastChild() const 
+NODELETE Node *ReplacementFragment::lastChild() const 
 { 
     return m_fragment ? m_fragment->lastChild() : 0; 
 }
@@ -358,7 +358,7 @@ void ReplacementFragment::removeUnrenderedNodes(Node* holder)
             unrendered.append(*node);
     }
 
-    for (auto& node : unrendered)
+    for (auto& node : borrow(unrendered))
         removeNode(node);
 }
 
@@ -497,7 +497,7 @@ static bool hasMatchingQuoteLevel(VisiblePosition endOfExistingContent, VisibleP
 {
     Position existing = endOfExistingContent.deepEquivalent();
     Position inserted = endOfInsertedContent.deepEquivalent();
-    bool isInsideMailBlockquote = enclosingNodeOfType(inserted, isMailBlockquote, CanCrossEditingBoundary);
+    bool isInsideMailBlockquote = enclosingNodeOfType(inserted, isMailBlockquote, EditingBoundaryCrossingRule::CanCross);
     return isInsideMailBlockquote && (numEnclosingMailBlockquotes(existing) == numEnclosingMailBlockquotes(inserted));
 }
 
@@ -507,7 +507,7 @@ bool ReplaceSelectionCommand::shouldMergeStart(bool selectionStartWasStartOfPara
         return false;
     
     VisiblePosition startOfInsertedContent(positionAtStartOfInsertedContent());
-    VisiblePosition prev = startOfInsertedContent.previous(CannotCrossEditingBoundary);
+    VisiblePosition prev = startOfInsertedContent.previous(EditingBoundaryCrossingRule::CannotCross);
     if (prev.isNull())
         return false;
     
@@ -529,7 +529,7 @@ bool ReplaceSelectionCommand::shouldMergeStart(bool selectionStartWasStartOfPara
 bool ReplaceSelectionCommand::shouldMergeEnd(bool selectionEndWasEndOfParagraph)
 {
     VisiblePosition endOfInsertedContent(positionAtEndOfInsertedContent());
-    VisiblePosition next = endOfInsertedContent.next(CannotCrossEditingBoundary);
+    VisiblePosition next = endOfInsertedContent.next(EditingBoundaryCrossingRule::CannotCross);
     if (next.isNull())
         return false;
 
@@ -539,7 +539,7 @@ bool ReplaceSelectionCommand::shouldMergeEnd(bool selectionEndWasEndOfParagraph)
         && shouldMerge(endOfInsertedContent, next);
 }
 
-static bool NODELETE isMailPasteAsQuotationNode(const Node& node)
+NODELETE static bool isMailPasteAsQuotationNode(const Node& node)
 {
     return node.hasTagName(blockquoteTag) && downcast<Element>(node).attributeWithoutSynchronization(classAttr) == ApplePasteAsQuotation;
 }
@@ -573,7 +573,7 @@ bool ReplaceSelectionCommand::shouldMerge(const VisiblePosition& source, const V
         && !isBlock(*sourceNode) && !isBlock(*destinationNode);
 }
 
-static bool isLightEnoughToTreatAsBackground(double lightness)
+NODELETE static bool isLightEnoughToTreatAsBackground(double lightness)
 {
     return lightness > 0.6;
 }
@@ -615,8 +615,8 @@ static bool nodeTreeHasInlineStyleWithLegibleColorForInvertLightness(const Node&
 
     if (RefPtr element = dynamicDowncast<StyledElement>(node)) {
         if (RefPtr inlineStyle = element->inlineStyle()) {
-            currentTextLightness = lightnessIgnoringSemanticColors(inlineStyle->propertyAsColor(CSSPropertyColor));
-            currentBackgroundLightness = lightnessIgnoringSemanticColors(inlineStyle->propertyAsColor(CSSPropertyBackgroundColor));
+            currentTextLightness = lightnessIgnoringSemanticColors(inlineStyle->propertyAsColor(CSSPropertyID::Color));
+            currentBackgroundLightness = lightnessIgnoringSemanticColors(inlineStyle->propertyAsColor(CSSPropertyID::BackgroundColor));
         }
     }
 
@@ -713,7 +713,7 @@ void ReplaceSelectionCommand::removeRedundantStylesAndKeepStyleSpanInline(Insert
                     insertedNodes.didReplaceNode(htmlElement.get(), node.get());
                 } else if (newInlineStyle->extractConflictingImplicitStyleOfAttributes(*htmlElement, EditingStyle::ShouldPreserveWritingDirection::Yes, nullptr, attributes, EditingStyle::ShouldExtractMatchingStyle::No)) {
                     // e.g. <font size="3" style="font-size: 20px;"> is converted to <font style="font-size: 20px;">
-                    for (auto& attribute : attributes)
+                    for (auto& attribute : borrow(attributes))
                         removeNodeAttribute(*element, attribute);
                 }
             }
@@ -727,7 +727,7 @@ void ReplaceSelectionCommand::removeRedundantStylesAndKeepStyleSpanInline(Insert
                     return false;
                 if (isMailPasteAsQuotationNode(*context))
                     return true;
-                return enclosingNodeOfType(firstPositionInNode(*context), isMailBlockquote, CanCrossEditingBoundary);
+                return enclosingNodeOfType(firstPositionInNode(*context), isMailBlockquote, EditingBoundaryCrossingRule::CanCross);
             };
             if (hasBlockquoteNode())
                 newInlineStyle->removeStyleFromRulesAndContext(*element, protect(document().documentElement()).get());
@@ -774,14 +774,14 @@ void ReplaceSelectionCommand::removeRedundantStylesAndKeepStyleSpanInline(Insert
 
             // Mutate using the CSSOM wrapper so we get the same event behavior as a script.
             if (isBlock(*element))
-                protect(element->cssomStyle())->setPropertyInternal(CSSPropertyDisplay, "inline"_s, IsImportant::No);
+                protect(element->cssomStyle())->setPropertyInternal(CSSPropertyID::Display, "inline"_s, IsImportant::No);
             if (element->renderer() && element->renderer()->style().floating() != Float::None)
-                protect(element->cssomStyle())->setPropertyInternal(CSSPropertyFloat, noneAtom(), IsImportant::No);
+                protect(element->cssomStyle())->setPropertyInternal(CSSPropertyID::Float, noneAtom(), IsImportant::No);
         }
     }
 }
 
-static bool NODELETE isProhibitedParagraphChild(const QualifiedName& name)
+NODELETE static bool isProhibitedParagraphChild(const QualifiedName& name)
 {
     using namespace ElementNames;
 
@@ -882,7 +882,8 @@ void ReplaceSelectionCommand::makeInsertedContentRoundTrippableWithHTMLTreeBuild
 
 static inline bool hasRenderedText(const Text& text)
 {
-    return text.renderer() && text.renderer()->hasRenderedText();
+    CheckedPtr renderer = text.renderer();
+    return renderer && renderer->hasRenderedText();
 }
 
 void ReplaceSelectionCommand::moveNodeOutOfAncestor(Node& node, Node& ancestor, InsertedNodes& insertedNodes)
@@ -910,7 +911,7 @@ void ReplaceSelectionCommand::moveNodeOutOfAncestor(Node& node, Node& ancestor, 
             insertNodeBefore(WTF::move(protectedNode), *nodeToSplitTo);
     }
 
-    document().updateLayoutIgnorePendingStylesheets();
+    protect(document())->updateLayoutIgnorePendingStylesheets();
 
     bool safeToRemoveAncestor = true;
     for (RefPtr child = ancestor.firstChild(); child; child = child->nextSibling()) {
@@ -933,7 +934,7 @@ void ReplaceSelectionCommand::moveNodeOutOfAncestor(Node& node, Node& ancestor, 
 
 void ReplaceSelectionCommand::removeUnrenderedTextNodesAtEnds(InsertedNodes& insertedNodes)
 {
-    document().updateLayoutIgnorePendingStylesheets();
+    protect(document())->updateLayoutIgnorePendingStylesheets();
 
     RefPtr lastLeafInserted { insertedNodes.lastLeafInserted() };
     if (RefPtr text = dynamicDowncast<Text>(lastLeafInserted); text && !hasRenderedText(*text)
@@ -943,7 +944,7 @@ void ReplaceSelectionCommand::removeUnrenderedTextNodesAtEnds(InsertedNodes& ins
         removeNode(*lastLeafInserted);
     }
 
-    document().updateLayoutIgnorePendingStylesheets();
+    protect(document())->updateLayoutIgnorePendingStylesheets();
 
     // We don't have to make sure that firstNodeInserted isn't inside a select or script element
     // because it is a top level node in the fragment and the user can't insert into those elements.
@@ -976,7 +977,7 @@ static bool handleStyleSpansBeforeInsertion(ReplacementFragment& fragment, const
 
     // Handling the case where we are doing Paste as Quotation or pasting into quoted content is more complicated (see handleStyleSpans)
     // and doesn't receive the optimization.
-    if (isMailPasteAsQuotationNode(*topNode) || enclosingNodeOfType(firstPositionInOrBeforeNode(topNode.get()), isMailBlockquote, CanCrossEditingBoundary))
+    if (isMailPasteAsQuotationNode(*topNode) || enclosingNodeOfType(firstPositionInOrBeforeNode(topNode.get()), isMailBlockquote, EditingBoundaryCrossingRule::CanCross))
         return false;
 
     // Either there are no style spans in the fragment or a WebKit client has added content to the fragment
@@ -1032,7 +1033,7 @@ void ReplaceSelectionCommand::handleStyleSpans(InsertedNodes& insertedNodes)
     if (context && isMailPasteAsQuotationNode(*context))
         blockquoteNode = context;
     else
-        blockquoteNode = enclosingNodeOfType(firstPositionInNode(*context), isMailBlockquote, CanCrossEditingBoundary);
+        blockquoteNode = enclosingNodeOfType(firstPositionInNode(*context), isMailBlockquote, EditingBoundaryCrossingRule::CanCross);
 
     if (blockquoteNode)
         context = document().documentElement();
@@ -1142,7 +1143,7 @@ static bool isInlineNodeWithStyle(const Node& node)
 inline RefPtr<Node> nodeToSplitToAvoidPastingIntoInlineNodesWithStyle(const Position& insertionPos)
 {
     auto containingBlock = enclosingBlock(protect(insertionPos.containerNode()));
-    return highestEnclosingNodeOfType(insertionPos, isInlineNodeWithStyle, CannotCrossEditingBoundary, containingBlock.get());
+    return highestEnclosingNodeOfType(insertionPos, isInlineNodeWithStyle, EditingBoundaryCrossingRule::CannotCross, containingBlock.get());
 }
 
 bool ReplaceSelectionCommand::willApplyCommand()
@@ -1159,8 +1160,8 @@ static bool hasBlankLineBetweenParagraphs(Position& position)
     bool reachedBoundaryStart = false;
     bool reachedBoundaryEnd = false;
     VisiblePosition visiblePosition(position);
-    VisiblePosition previousPosition = visiblePosition.previous(CannotCrossEditingBoundary, &reachedBoundaryStart);
-    VisiblePosition nextPosition = visiblePosition.next(CannotCrossEditingBoundary, &reachedBoundaryStart);
+    VisiblePosition previousPosition = visiblePosition.previous(EditingBoundaryCrossingRule::CannotCross, &reachedBoundaryStart);
+    VisiblePosition nextPosition = visiblePosition.next(EditingBoundaryCrossingRule::CannotCross, &reachedBoundaryStart);
     bool hasLineBeforePosition = isEndOfLine(previousPosition);
     
     return !reachedBoundaryStart && !reachedBoundaryEnd && isBlankParagraph(visiblePosition) && hasLineBeforePosition && isStartOfLine(nextPosition);
@@ -1189,8 +1190,8 @@ void ReplaceSelectionCommand::doApply()
         m_matchStyle = false;
     
     if (m_matchStyle) {
-        m_insertionStyle = EditingStyle::create(selection.start());
-        protect(m_insertionStyle)->mergeTypingStyle(document());
+        lazyInitialize(m_insertionStyle, EditingStyle::create(selection.start()));
+        m_insertionStyle->mergeTypingStyle(document());
     }
 
     VisiblePosition visibleStart = selection.visibleStart();
@@ -1202,7 +1203,7 @@ void ReplaceSelectionCommand::doApply()
     RefPtr startBlock { enclosingBlock(protect(visibleStart.deepEquivalent().deprecatedNode())) };
 
     Position insertionPos = selection.start();
-    bool shouldHandleMailBlockquote = enclosingNodeOfType(insertionPos, isMailBlockquote, CanCrossEditingBoundary) && !m_ignoreMailBlockquote;
+    bool shouldHandleMailBlockquote = enclosingNodeOfType(insertionPos, isMailBlockquote, EditingBoundaryCrossingRule::CanCross) && !m_ignoreMailBlockquote;
     bool selectionIsPlainText = !selection.isContentRichlyEditable();
     RefPtr currentRoot { selection.rootEditableElement() };
 
@@ -1234,7 +1235,7 @@ void ReplaceSelectionCommand::doApply()
     } else {
         ASSERT(selection.isCaret());
         if (fragment.hasInterchangeNewlineAtStart()) {
-            VisiblePosition next = visibleStart.next(CannotCrossEditingBoundary);
+            VisiblePosition next = visibleStart.next(EditingBoundaryCrossingRule::CannotCross);
             if (isEndOfParagraph(visibleStart) && !isStartOfParagraph(visibleStart) && next.isNotNull())
                 setEndingSelection(next);
             else  {
@@ -1450,7 +1451,7 @@ void ReplaceSelectionCommand::doApply()
         RefPtr parent { endBR->parentNode() };
         insertedNodes.willRemoveNode(endBR.get());
         removeNode(*endBR);
-        document().updateLayoutIgnorePendingStylesheets();
+        protect(document())->updateLayoutIgnorePendingStylesheets();
         if (RefPtr nodeToRemove = highestNodeToRemoveInPruning(parent.get())) {
             insertedNodes.willRemovePossibleAncestorNode(nodeToRemove.get());
             removeNode(*nodeToRemove);
@@ -1525,7 +1526,7 @@ void ReplaceSelectionCommand::doApply()
     Position lastPositionToSelect;
     if (fragment.hasInterchangeNewlineAtEnd()) {
         VisiblePosition endOfInsertedContent = positionAtEndOfInsertedContent();
-        VisiblePosition next = endOfInsertedContent.next(CannotCrossEditingBoundary);
+        VisiblePosition next = endOfInsertedContent.next(EditingBoundaryCrossingRule::CannotCross);
 
         if (selectionEndWasEndOfParagraph || !isEndOfParagraph(endOfInsertedContent) || next.isNull()) {
             if (!isStartOfParagraph(endOfInsertedContent)) {
@@ -1539,7 +1540,7 @@ void ReplaceSelectionCommand::doApply()
                     // Use a default paragraph element (a plain div) for the empty paragraph, using the last paragraph
                     // block's style seems to annoy users.
                     insertParagraphSeparator(true, !shouldHandleMailBlockquote && highestEnclosingNodeOfType(endOfInsertedContent.deepEquivalent(),
-                        isMailBlockquote, CannotCrossEditingBoundary, protect(insertedNodes.firstNodeInserted()->parentNode()).get()));
+                        isMailBlockquote, EditingBoundaryCrossingRule::CannotCross, protect(insertedNodes.firstNodeInserted()->parentNode()).get()));
                 }
 
                 // Select up to the paragraph separator that was added.
@@ -1651,14 +1652,14 @@ void ReplaceSelectionCommand::addNewLinesForSmartReplace()
 
     bool reachedBoundaryStart = false;
     bool reachedBoundaryEnd = false;
-    VisiblePosition positionBeforeStart = startOfInsertedContent.previous(CannotCrossEditingBoundary, &reachedBoundaryStart);
-    VisiblePosition positionAfterEnd = endOfInsertedContent.next(CannotCrossEditingBoundary, &reachedBoundaryEnd);
+    VisiblePosition positionBeforeStart = startOfInsertedContent.previous(EditingBoundaryCrossingRule::CannotCross, &reachedBoundaryStart);
+    VisiblePosition positionAfterEnd = endOfInsertedContent.next(EditingBoundaryCrossingRule::CannotCross, &reachedBoundaryEnd);
 
     if (!reachedBoundaryStart && !reachedBoundaryEnd) {
         if (!isBlankParagraph(positionBeforeStart) && !isBlankParagraph(startOfInsertedContent) && isEndOfLine(positionBeforeStart) && !isEndOfEditableOrNonEditableContent(positionAfterEnd) && !isEndOfEditableOrNonEditableContent(endOfInsertedContent)) {
             setEndingSelection(startOfInsertedContent);
             insertParagraphSeparator();
-            auto newStart = endingSelection().visibleStart().previous(CannotCrossEditingBoundary, &reachedBoundaryStart);
+            auto newStart = endingSelection().visibleStart().previous(EditingBoundaryCrossingRule::CannotCross, &reachedBoundaryStart);
             if (!reachedBoundaryStart)
                 m_startOfInsertedContent = newStart.deepEquivalent();
         }
@@ -1666,8 +1667,8 @@ void ReplaceSelectionCommand::addNewLinesForSmartReplace()
 
     reachedBoundaryStart = false;
     reachedBoundaryEnd = false;
-    positionAfterEnd = endOfInsertedContent.next(CannotCrossEditingBoundary, &reachedBoundaryEnd);
-    positionBeforeStart = startOfInsertedContent.previous(CannotCrossEditingBoundary, &reachedBoundaryStart);
+    positionAfterEnd = endOfInsertedContent.next(EditingBoundaryCrossingRule::CannotCross, &reachedBoundaryEnd);
+    positionBeforeStart = startOfInsertedContent.previous(EditingBoundaryCrossingRule::CannotCross, &reachedBoundaryStart);
 
     if (!reachedBoundaryEnd && !reachedBoundaryStart) {
         if (!isBlankParagraph(positionAfterEnd) && !isBlankParagraph(endOfInsertedContent) && isStartOfLine(positionAfterEnd) && !isEndOfLine(positionAfterEnd) && !isEndOfEditableOrNonEditableContent(positionAfterEnd)) {
@@ -1893,7 +1894,7 @@ void ReplaceSelectionCommand::updateNodesInserted(Node *node)
 ReplacementFragment* ReplaceSelectionCommand::ensureReplacementFragment()
 {
     if (!m_replacementFragment)
-        m_replacementFragment = makeUnique<ReplacementFragment>(protect(m_documentFragment), endingSelection());
+        lazyInitialize(m_replacementFragment, makeUnique<ReplacementFragment>(protect(m_documentFragment), endingSelection()));
     return m_replacementFragment.get();
 }
 
@@ -2012,7 +2013,7 @@ void ReplaceSelectionCommand::updateDirectionForStartOfInsertedContentIfNeeded(c
 
         if (CheckedPtr renderer = blockContainer->renderer(); renderer && renderer->writingMode().bidiDirection() != newDirection) {
             auto directionValueID = toCSSValueID(*newDirection);
-            Ref style = EditingStyle::create(CSSPropertyDirection, directionValueID);
+            Ref style = EditingStyle::create(CSSPropertyID::Direction, directionValueID);
             applyStyle(style.ptr(), paragraphEnd, paragraphEnd, EditAction::SetBlockWritingDirection, ApplyStylePropertyLevel::ForceBlock);
             setNodeAttribute(*blockContainer, dirAttr, nameLiteral(directionValueID));
             restoreOriginalEndingSelection = true;
@@ -2047,19 +2048,19 @@ using ElementToStyleProperties = HashMap<Ref<StyledElement>, Vector<CSSPropertyI
 
         Ref document = node.document();
         Vector<CSSPropertyID, 3> propertiesToRemove;
-        if (auto inlineBackgroundColor = style->propertyAsColor(CSSPropertyBackgroundColor)) {
+        if (auto inlineBackgroundColor = style->propertyAsColor(CSSPropertyID::BackgroundColor)) {
             bool inlineColorIsValid = inlineBackgroundColor->isValid();
-            auto backgroundColor = inlineColorIsValid ? *inlineBackgroundColor : renderer->style().visitedDependentBackgroundColor();
+            auto backgroundColor = inlineColorIsValid ? *inlineBackgroundColor : protect(renderer->style())->visitedDependentUsedBackgroundColor();
             auto compositeOperator = document->compositeOperatorForBackgroundColor(backgroundColor, *renderer);
             if (compositeOperator != CompositeOperator::DestinationIn && compositeOperator != CompositeOperator::DestinationOut) {
                 bool inlineColorIsSemantic = inlineColorIsValid && inlineBackgroundColor->isSemantic();
                 if (inlineColorIsSemantic || !document->settings().punchOutWhiteBackgroundsInDarkMode() || !backgroundColor.isOpaque() || !isLightOrDarkNeutralBackgroundColor(backgroundColor))
                     return;
-                propertiesToRemove.append(CSSPropertyBackgroundColor);
+                propertiesToRemove.append(CSSPropertyID::BackgroundColor);
             }
         }
 
-        for (auto property : { CSSPropertyColor, CSSPropertyCaretColor }) {
+        for (auto property : { CSSPropertyID::Color, CSSPropertyID::CaretColor }) {
             auto color = style->propertyAsColor(property);
             if (!color)
                 continue;
@@ -2129,7 +2130,7 @@ void ReplaceSelectionCommand::removeForegroundColorsInDarkModeIfNeeded(const Ins
             continue;
 
         Ref newStyle = inlineStyle->mutableCopy();
-        newStyle->removeProperties(properties);
+        newStyle->removeProperties(borrow(properties)->span());
         setNodeAttribute(element, styleAttr, newStyle->asTextAtom(CSS::defaultSerializationContext()));
     }
 

@@ -35,12 +35,12 @@ namespace WebCore {
 class WebGLSync final : public WebGLObject {
 public:
     virtual ~WebGLSync();
-    static Ref<WebGLSync> createLost();
+    NODELETE static Ref<WebGLSync> createLost();
     static Ref<WebGLSync> create(WebGLRenderingContextBase&);
 
     void updateCache(WebGLRenderingContextBase&);
-    GCGLint NODELETE getCachedResult(GCGLenum pname) const;
-    bool NODELETE isSignaled() const;
+    NODELETE GCGLint getCachedResult(GCGLenum pname) const;
+    NODELETE bool isSignaled() const;
     void scheduleAllowCacheUpdate(WebGLRenderingContextBase&);
 
     bool isUsable() const { return object() && !isDeleted(); }

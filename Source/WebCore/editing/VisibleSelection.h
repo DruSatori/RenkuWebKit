@@ -41,15 +41,15 @@ enum class SelectionDirection : uint8_t { Forward, Backward, Right, Left };
 class VisibleSelection {
     WTF_DEPRECATED_MAKE_FAST_ALLOCATED(VisibleSelection);
 public:
-    WEBCORE_EXPORT VisibleSelection();
-    static const VisibleSelection& NODELETE emptySelection();
+    NODELETE WEBCORE_EXPORT VisibleSelection();
+    NODELETE static const VisibleSelection& emptySelection();
 
     static constexpr auto defaultAffinity = VisiblePosition::defaultAffinity;
 
-    VisibleSelection(const Position& anchor, const Position& focus, Affinity = defaultAffinity, Directionality = Directionality::None);
+    WEBCORE_EXPORT VisibleSelection(const Position& anchor, const Position& focus, Affinity = defaultAffinity, Directionality = Directionality::None);
 
     // FIXME: A caret selection never has direction so we should remove the Directionality argument from this function.
-    VisibleSelection(const Position&, Affinity, Directionality = Directionality::None);
+    WEBCORE_EXPORT VisibleSelection(const Position&, Affinity, Directionality = Directionality::None);
     WEBCORE_EXPORT VisibleSelection(const SimpleRange&, Affinity = defaultAffinity, Directionality = Directionality::None);
     // FIXME: A caret selection never has direction so we should remove the Directionality argument from this function.
     WEBCORE_EXPORT VisibleSelection(const VisiblePosition&, Directionality = Directionality::None);
@@ -70,8 +70,8 @@ public:
     // These functions return the values that were passed in, without the canonicalization done by VisiblePosition.
     // FIXME: When we expand granularity, we canonicalize as a side effect, so expanded values have been made canonical.
     // FIXME: Replace start/range/base/end/firstRange with these, renaming these to the shorter names.
-    const Position& NODELETE uncanonicalizedStart() const LIFETIME_BOUND;
-    const Position& NODELETE uncanonicalizedEnd() const LIFETIME_BOUND;
+    NODELETE const Position& uncanonicalizedStart() const LIFETIME_BOUND;
+    NODELETE const Position& uncanonicalizedEnd() const LIFETIME_BOUND;
     const Position& anchor() const LIFETIME_BOUND { return m_anchor; }
     const Position& focus() const LIFETIME_BOUND { return m_focus; }
     WEBCORE_EXPORT std::optional<SimpleRange> range() const;
@@ -98,9 +98,9 @@ public:
     bool isCaretOrRange() const { return !isNone(); }
     bool isNonOrphanedRange() const { return isRange() && !start().isOrphan() && !end().isOrphan(); }
     bool isNoneOrOrphaned() const { return isNone() || start().isOrphan() || end().isOrphan(); }
-    bool NODELETE isOrphan() const;
+    NODELETE bool isOrphan() const;
 
-    RefPtr<Document> NODELETE document() const;
+    NODELETE RefPtr<Document> document() const;
 
     bool isBaseFirst() const { return m_anchorIsFirst; }
 
@@ -112,6 +112,11 @@ public:
     void appendTrailingWhitespace();
 
     WEBCORE_EXPORT bool expandUsingGranularity(TextGranularity granularity);
+
+    // The endpoint of this selection that stays put when the selection is extended to `extent`: whichever
+    // one is further away, measured in characters. Extending moves the nearer endpoint, so a selection
+    // extended to a position inside itself shrinks rather than staying put.
+    WEBCORE_EXPORT Position endpointToPreserveWhenExtendedTo(const Position& extent) const;
 
     // FIXME: Rename to include the word "canonical" and remove the word "first" or remove.
     // We don't yet support multi-range selections, so we only ever have one range to return.
@@ -128,7 +133,7 @@ public:
 
     // Returns a shadow tree node for legacy shadow trees, a child of the
     // ShadowRoot node for new shadow trees, or 0 for non-shadow trees.
-    Node* NODELETE nonBoundaryShadowTreeRootNode() const;
+    NODELETE Node* nonBoundaryShadowTreeRootNode() const;
 
     WEBCORE_EXPORT bool isInPasswordField() const;
     WEBCORE_EXPORT bool isInAutoFilledAndViewableField() const;

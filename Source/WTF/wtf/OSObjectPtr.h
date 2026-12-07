@@ -32,12 +32,6 @@
 #include <wtf/StdLibExtras.h>
 #include <wtf/TypeTraits.h>
 
-// Because ARC enablement is a compile-time choice, and we compile this header
-// both ways, we need a separate copy of our code when ARC is enabled.
-#if __has_feature(objc_arc)
-#define adoptOSObject adoptOSObjectArc
-#endif
-
 namespace WTF {
 
 template<typename T, typename arcEnabled = ARCEnabled> struct DefaultOSObjectRetainTraits {
@@ -106,10 +100,6 @@ public:
             SUPPRESS_FORWARD_DECL_ARG RetainTraits::release(m_ptr);
     }
 
-    // Hash table deleted values, which are only constructed and never copied or destroyed.
-    constexpr OSObjectPtr(HashTableDeletedValueType) : m_ptr(hashTableDeletedValue()) { }
-    constexpr bool isHashTableDeletedValue() const { return m_ptr == hashTableDeletedValue(); }
-
     constexpr operator PtrType() const LIFETIME_BOUND { return m_ptr; }
     T get() const LIFETIME_BOUND { return m_ptr; }
 
@@ -119,8 +109,9 @@ public:
     OSObjectPtr(const OSObjectPtr& other)
         : m_ptr(other.m_ptr)
     {
+        // FIXME: Remove this suppression once rdar://190192936 is fixed.
         if (m_ptr)
-            RetainTraits::retain(m_ptr);
+            SUPPRESS_FORWARD_DECL_ARG RetainTraits::retain(m_ptr);
     }
 
     OSObjectPtr(OSObjectPtr&& other)
@@ -132,8 +123,9 @@ public:
     OSObjectPtr(T ptr)
         : m_ptr(WTF::move(ptr))
     {
+        // FIXME: Remove this suppression once rdar://190192936 is fixed.
         if (m_ptr)
-            RetainTraits::retain(m_ptr);
+            SUPPRESS_FORWARD_DECL_ARG RetainTraits::retain(m_ptr);
     }
 
     OSObjectPtr& operator=(const OSObjectPtr& other)
@@ -184,8 +176,6 @@ private:
     {
     }
 
-    static constexpr T hashTableDeletedValue() { return reinterpret_cast<T>(-1); }
-
     T m_ptr;
 };
 
@@ -199,8 +189,20 @@ template<typename T, typename RetainTraits> inline OSObjectPtr<T, RetainTraits> 
     return OSObjectPtr<T, RetainTraits> { typename OSObjectPtr<T, RetainTraits>::AdoptOSObject { }, WTF::move(ptr) };
 }
 
+template<typename T, typename RetainTraits>
+ALWAYS_INLINE CLANG_POINTER_CONVERSION OSObjectPtr<T, RetainTraits> protect(const OSObjectPtr<T, RetainTraits>& ptr)
+{
+    return ptr;
+}
+
+template<typename T, typename RetainTraits>
+OSObjectPtr<T, RetainTraits> protect(OSObjectPtr<T, RetainTraits>&&)
+{
+    static_assert(WTF::unreachableForType<T>, "Calling protect() on an rvalue is unnecessary; the caller already owns the value.");
+}
+
 template<typename T, typename U, typename RetainTraits>
-SUPPRESS_NODELETE ALWAYS_INLINE void NODELETE lazyInitialize(const OSObjectPtr<T, RetainTraits>& ptr, OSObjectPtr<U, RetainTraits>&& obj)
+NODELETE SUPPRESS_NODELETE ALWAYS_INLINE void lazyInitialize(const OSObjectPtr<T, RetainTraits>& ptr, OSObjectPtr<U, RetainTraits>&& obj)
 {
     RELEASE_ASSERT(!ptr);
     const_cast<OSObjectPtr<T, RetainTraits>&>(ptr) = std::move(obj); // NOLINT
@@ -211,7 +213,9 @@ template<typename T, typename RetainTraits> struct IsSmartPtr<OSObjectPtr<T, Ret
     static constexpr bool isNullable = true;
 };
 
-template<typename T, typename RetainTraits> struct HashTraits<OSObjectPtr<T, RetainTraits>> : SimpleClassHashTraits<OSObjectPtr<T, RetainTraits>> { };
+template<typename T, typename RetainTraits> struct HashTraits<OSObjectPtr<T, RetainTraits>> : GenericHashTraits<OSObjectPtr<T, RetainTraits>> {
+    static constexpr bool emptyValueIsZero = true;
+};
 template<typename T, typename RetainTraits> struct DefaultHash<OSObjectPtr<T, RetainTraits>> : PtrHash<OSObjectPtr<T, RetainTraits>> { };
 
 } // namespace WTF

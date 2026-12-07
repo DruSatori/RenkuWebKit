@@ -24,11 +24,16 @@
  */
 
 #import "config.h"
-#import "CMUtilities.h"
 #import "H264UtilitiesCocoa.h"
 
+#import "AnnexBUtilities.h"
 #import "BitReader.h"
+#import "CMUtilities.h"
+#import "FormatDescriptionUtilities.h"
+#import "H264Utilities.h"
+#import "Logging.h"
 #import "TrackInfo.h"
+#import <wtf/cf/TypeCastsCF.h>
 
 #import <pal/cf/CoreMediaSoftLink.h>
 
@@ -64,8 +69,7 @@ RefPtr<VideoInfo> createVideoInfoFromAVCC(std::span<const uint8_t> avcc)
     constexpr uint8_t kNAL_REF_IDC_SEQ_PARAM_SET = 0x80;
     constexpr uint8_t kNAL_REF_IDC_PIC_PARAM_SET = 0x60;
 
-    Vector<Vector<uint8_t>> paramSets;
-    paramSets.reserveInitialCapacity(numOfSequenceParameterSets + 1); // typical number of picture parameter set is 1.
+    Vector<Vector<uint8_t>> paramSets(ReserveCapacityTag { }, numOfSequenceParameterSets + 1); // typical number of picture parameter set is 1.
 
     for (size_t index = 0; index < numOfSequenceParameterSets; index++) {
         auto size = reader.read<uint16_t>();
@@ -108,18 +112,63 @@ RefPtr<VideoInfo> createVideoInfoFromAVCC(std::span<const uint8_t> avcc)
     if (PAL::CMVideoFormatDescriptionCreateFromH264ParameterSets(kCFAllocatorDefault, paramSetPtrs.size(), paramSetPtrs.span().data(), paramSetSizes.span().data(), lengthSize, &rawDescription))
         return nullptr;
     RetainPtr description = adoptCF(rawDescription);
-    auto dimensions = PAL::CMVideoFormatDescriptionGetDimensions(rawDescription);
-    auto presentationDimensions = PAL::CMVideoFormatDescriptionGetPresentationDimensions(rawDescription, true, true);
+    return createVideoInfoFromFormatDescription(description, findAVCCMaxNumReorderFrames(avcc));
+}
 
-    return VideoInfo::create({
-        {
-            .codecName = kCMVideoCodecType_H264
-        }, {
-            .size = { static_cast<float>(dimensions.width), static_cast<float>(dimensions.height) },
-            .displaySize = { static_cast<float>(presentationDimensions.width), static_cast<float>(presentationDimensions.height) },
-            .extensionAtoms = { FillWith { }, 1 , { computeBoxType(kCMVideoCodecType_H264), SharedBuffer::create(avcc) } },
-        }
-    });
+Vector<uint8_t> convertAVCCMSampleBufferToAnnexB(CMSampleBufferRef avccSampleBuffer, bool isKeyframe)
+{
+    return convertParameterSetsCMSampleBufferToAnnexB(avccSampleBuffer, isKeyframe, PAL::CMVideoFormatDescriptionGetH264ParameterSetAtIndex);
+}
+
+NODELETE static bool h264AnnexBSpsIsFollowedByPps(std::span<const uint8_t> data, const Vector<NaluIndex>& naluIndices, size_t spsIndex)
+{
+    if (spsIndex + 1 >= naluIndices.size())
+        return false;
+
+    auto& ppsIndex = naluIndices[spsIndex + 1];
+    return ppsIndex.payloadSize && h264NaluType(data[ppsIndex.payloadStartOffset]) == H264NaluType::Pps;
+}
+
+RefPtr<VideoInfo> createVideoInfoFromAVCAnnexBStream(std::span<const uint8_t> data, const Vector<NaluIndex>& naluIndices)
+{
+    auto spsIndex = findH264AnnexBSpsIndex(data, naluIndices);
+    if (spsIndex == notFound)
+        return nullptr;
+
+    if (!h264AnnexBSpsIsFollowedByPps(data, naluIndices, spsIndex)) {
+        RELEASE_LOG_ERROR(WebRTC, "createVideoInfoFromAVCAnnexBStream NAL unit following SPS is not PPS");
+        return nullptr;
+    }
+
+    std::array<std::span<const uint8_t>, 2> paramSets {
+        data.subspan(naluIndices[spsIndex].payloadStartOffset, naluIndices[spsIndex].payloadSize),
+        data.subspan(naluIndices[spsIndex + 1].payloadStartOffset, naluIndices[spsIndex + 1].payloadSize)
+    };
+    std::array<const uint8_t*, 2> paramSetPointers { paramSets[0].data(), paramSets[1].data() };
+    std::array<size_t, 2> paramSetSizes { paramSets[0].size(), paramSets[1].size() };
+
+    CMFormatDescriptionRef rawDescription = nullptr;
+    if (PAL::CMVideoFormatDescriptionCreateFromH264ParameterSets(kCFAllocatorDefault, paramSetPointers.size(), paramSetPointers.data(), paramSetSizes.data(), 4, &rawDescription) != noErr)
+        return nullptr;
+    RetainPtr description = adoptCF(rawDescription);
+    return createVideoInfoFromFormatDescription(description, findH264AnnexBMaxNumReorderFrames(data, naluIndices));
+}
+
+Vector<uint8_t> convertAVCAnnexBToLengthPrefixed(std::span<const uint8_t> data, const Vector<NaluIndex>& naluIndices)
+{
+    // FIXME: We basically assume that SPS is first and PPS is second. But there may be nalus between them, and SPS/PPS order is not guaranteed.
+    // We also need to validate what to do for a frame with only one SPS or only one PPS.
+    // For now, we skip all NAL units up to and including the SPS/PPS pair, if present, as parameter sets belong in the format description, not in the per-sample data.
+    size_t startIndex = 0;
+    auto spsIndex = findH264AnnexBSpsIndex(data, naluIndices);
+    if (spsIndex != notFound) {
+        if (h264AnnexBSpsIsFollowedByPps(data, naluIndices, spsIndex))
+            startIndex = spsIndex + 2;
+        else
+            RELEASE_LOG_ERROR(WebRTC, "convertAVCAnnexBToLengthPrefixed NAL unit following SPS is not PPS");
+    }
+
+    return annexBToLengthPrefixed(data, naluIndices.subspan(startIndex));
 }
 
 } // namespace WebCore

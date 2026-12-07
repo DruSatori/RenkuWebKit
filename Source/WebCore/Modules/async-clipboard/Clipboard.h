@@ -43,14 +43,14 @@ class PasteboardCustomData;
 class Clipboard final : public RefCounted<Clipboard>, public EventTarget {
     WTF_MAKE_TZONE_ALLOCATED(Clipboard);
 public:
-    static Ref<Clipboard> create(Navigator&);
+    NODELETE static Ref<Clipboard> create(Navigator&);
     ~Clipboard();
 
     enum EventTargetInterfaceType eventTargetInterface() const final;
-    ScriptExecutionContext* NODELETE scriptExecutionContext() const final;
+    NODELETE ScriptExecutionContext* scriptExecutionContext() const final;
 
-    LocalFrame* NODELETE frame() const;
-    Navigator* NODELETE navigator();
+    NODELETE LocalFrame* frame() const;
+    NODELETE Navigator* navigator();
 
     using RefCounted::ref;
     using RefCounted::deref;
@@ -75,7 +75,7 @@ private:
     void refEventTarget() final { ref(); }
     void derefEventTarget() final { deref(); }
 
-    Pasteboard& NODELETE activePasteboard();
+    NODELETE Pasteboard& activePasteboard();
 
     enum class SessionIsValid : bool { No, Yes };
     SessionIsValid updateSessionValidity();
@@ -103,7 +103,7 @@ private:
         Vector<std::optional<PasteboardCustomData>> m_dataToWrite;
         RefPtr<DeferredPromise> m_promise;
         unsigned m_pendingItemCount;
-        std::unique_ptr<Pasteboard> m_pasteboard;
+        const std::unique_ptr<Pasteboard> m_pasteboard;
         int64_t m_changeCountAtStart { 0 };
     };
 

@@ -48,10 +48,11 @@
 #include "B3Procedure.h"
 #include "B3ReduceDoubleToFloat.h"
 #include "B3ReduceStrength.h"
+#include "B3SpecializeSelect.h"
 #include "B3Validate.h"
 #include "CompilerTimingScope.h"
 
-namespace JSC { namespace B3 {
+namespace JSC::B3 {
 
 void prepareForGeneration(Procedure& procedure)
 {
@@ -84,6 +85,8 @@ void generateToAir(Procedure& procedure)
     
     if (procedure.optLevel() >= 2) {
         reduceDoubleToFloat(procedure);
+        if (Options::useB3SpecializeSelect())
+            specializeSelect(procedure);
         reduceStrength(procedure, ReduceStrengthPass::Initial);
         if (Options::useB3HoistLoopInvariantValues())
             hoistLoopInvariantValues(procedure);
@@ -109,7 +112,9 @@ void generateToAir(Procedure& procedure)
     } else if (procedure.optLevel() >= 1) {
         // FIXME: Explore better "quick mode" optimizations.
         reduceStrength(procedure, ReduceStrengthPass::Initial);
-    }
+        fixSSA(procedure);
+    } else
+        fixSSA(procedure);
 
     // This puts the IR in quirks mode.
     lowerMacros(procedure);
@@ -149,6 +154,6 @@ void generateToAir(Procedure& procedure)
     procedure.freeUnneededB3ValuesAfterLowering();
 }
 
-} } // namespace JSC::B3
+} // namespace JSC::B3
 
 #endif // ENABLE(B3_JIT)

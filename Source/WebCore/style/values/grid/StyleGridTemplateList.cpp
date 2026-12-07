@@ -36,8 +36,7 @@
 #include "StylePrimitiveNumericTypes+Serialization.h"
 #include <wtf/text/TextStream.h>
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 GridTemplateList::GridTemplateList(GridTrackList&& entries)
     : list { WTF::move(entries) }
@@ -244,7 +243,7 @@ auto CSSValueConversion<GridTemplateList>::operator()(BuilderState& state, const
     }
 
     if (auto* keywordValue = dynamicDowncast<CSSKeywordValue>(value)) {
-        if (keywordValue->valueID() == CSSValueNone)
+        if (keywordValue->valueID() == CSSValueID::None)
             return CSS::Keyword::None { };
 
         return GridTrackList {
@@ -405,5 +404,4 @@ TextStream& operator<<(TextStream& ts, const GridTrackEntry& entry)
     return ts;
 }
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

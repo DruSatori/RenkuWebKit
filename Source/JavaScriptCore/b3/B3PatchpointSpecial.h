@@ -29,7 +29,7 @@
 
 #include "B3StackmapSpecial.h"
 
-namespace JSC { namespace B3 {
+namespace JSC::B3 {
 
 // This is a special that recognizes that there are two uses of Patchpoint: Void and and non-Void.
 // In the Void case, the syntax of the Air Patch instruction is:
@@ -47,7 +47,7 @@ public:
     JS_EXPORT_PRIVATE ~PatchpointSpecial() final;
 
 private:
-    void forEachArg(Air::Inst&, const ScopedLambda<Air::Inst::EachArgCallback>&) final;
+    void forEachArg(Air::Inst&, NOESCAPE const ScopedLambda<Air::Inst::EachArgCallback>&) final;
     bool isValid(Air::Inst&) final;
     bool admitsStack(Air::Inst&, unsigned argIndex) final;
     bool admitsExtendedOffsetAddr(Air::Inst&, unsigned) final;
@@ -63,6 +63,6 @@ private:
     void deepDumpImpl(PrintStream&) const final;
 };
 
-} } // namespace JSC::B3
+} // namespace JSC::B3
 
 #endif // ENABLE(B3_JIT)

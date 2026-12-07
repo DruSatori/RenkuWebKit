@@ -24,9 +24,10 @@
 #include "JSCContextPrivate.h"
 #include "JSCExceptionPrivate.h"
 #include "JSCInlines.h"
-#include "JSRetainPtr.h"
+#include "JSStringRefPtr.h"
 #include "StrongInlines.h"
 #include <glib/gprintf.h>
+#include <wtf/glib/GMallocString.h>
 #include <wtf/glib/GUniquePtr.h>
 #include <wtf/glib/GWeakPtr.h>
 #include <wtf/glib/WTFGType.h>
@@ -41,15 +42,17 @@
  */
 
 struct _JSCExceptionPrivate {
+    // Never read: keeps the VM of jsException alive, since context is a weak pointer.
+    GRefPtr<JSCVirtualMachine> vm;
     GWeakPtr<JSCContext> context;
     JSC::Strong<JSC::JSObject> jsException;
     bool cached;
-    GUniquePtr<char> errorName;
-    GUniquePtr<char> message;
+    GMallocString errorName;
+    GMallocString message;
     unsigned lineNumber;
     unsigned columnNumber;
-    GUniquePtr<char> sourceURI;
-    GUniquePtr<char> backtrace;
+    GMallocString sourceURI;
+    GMallocString backtrace;
 };
 
 WEBKIT_DEFINE_FINAL_TYPE(JSCException, jsc_exception, G_TYPE_OBJECT, GObject)
@@ -65,6 +68,7 @@ GRefPtr<JSCException> jscExceptionCreate(JSCContext* context, JSValueRef jsExcep
     JSC::JSGlobalObject* globalObject = toJS(jsContext);
     Ref vm = globalObject->vm();
     JSC::JSLockHolder locker(vm);
+    exception->priv->vm = jsc_context_get_virtual_machine(context);
     exception->priv->jsException.set(vm, toJS(JSValueToObject(jsContext, jsException, nullptr)));
     // The context has a strong reference to the exception, so we can't ref the context. We use a weak
     // pointer instead to invalidate the exception if the context is destroyed before.
@@ -77,7 +81,27 @@ JSValueRef jscExceptionGetJSValue(JSCException* exception)
     return toRef(exception->priv->jsException.get());
 }
 
-void jscExceptionEnsureProperties(JSCException* exception)
+// Reading the exception object properties can run JavaScript code that throws. Those
+// exceptions are ignored and don't change the context exception.
+class IgnoreExceptionsScope {
+    WTF_MAKE_NONCOPYABLE(IgnoreExceptionsScope);
+public:
+    explicit IgnoreExceptionsScope(JSCContext* context)
+        : m_context(context)
+    {
+        jsc_context_push_exception_handler(m_context.get(), [](JSCContext*, JSCException*, gpointer) { }, nullptr, nullptr);
+    }
+
+    ~IgnoreExceptionsScope()
+    {
+        jsc_context_pop_exception_handler(m_context.get());
+    }
+
+private:
+    GRefPtr<JSCContext> m_context;
+};
+
+static void jscExceptionEnsureProperties(JSCException* exception)
 {
     JSCExceptionPrivate* priv = exception->priv;
     if (priv->cached)
@@ -85,13 +109,15 @@ void jscExceptionEnsureProperties(JSCException* exception)
 
     priv->cached = true;
 
+    ASSERT(priv->context);
+    IgnoreExceptionsScope ignoreExceptionsScope(priv->context.get());
     auto value = jscContextGetOrCreateValue(priv->context.get(), toRef(priv->jsException.get()));
     auto propertyValue = adoptGRef(jsc_value_object_get_property(value.get(), "name"));
     if (!jsc_value_is_undefined(propertyValue.get()))
-        priv->errorName.reset(jsc_value_to_string(propertyValue.get()));
+        priv->errorName = GMallocString::unsafeAdoptFromUTF8(jsc_value_to_string(propertyValue.get()));
     propertyValue = adoptGRef(jsc_value_object_get_property(value.get(), "message"));
     if (!jsc_value_is_undefined(propertyValue.get()))
-        priv->message.reset(jsc_value_to_string(propertyValue.get()));
+        priv->message = GMallocString::unsafeAdoptFromUTF8(jsc_value_to_string(propertyValue.get()));
     propertyValue = adoptGRef(jsc_value_object_get_property(value.get(), "line"));
     if (!jsc_value_is_undefined(propertyValue.get()))
         priv->lineNumber = jsc_value_to_int32(propertyValue.get());
@@ -100,10 +126,10 @@ void jscExceptionEnsureProperties(JSCException* exception)
         priv->columnNumber = jsc_value_to_int32(propertyValue.get());
     propertyValue = adoptGRef(jsc_value_object_get_property(value.get(), "sourceURL"));
     if (!jsc_value_is_undefined(propertyValue.get()))
-        priv->sourceURI.reset(jsc_value_to_string(propertyValue.get()));
+        priv->sourceURI = GMallocString::unsafeAdoptFromUTF8(jsc_value_to_string(propertyValue.get()));
     propertyValue = adoptGRef(jsc_value_object_get_property(value.get(), "stack"));
     if (!jsc_value_is_undefined(propertyValue.get()))
-        priv->backtrace.reset(jsc_value_to_string(propertyValue.get()));
+        priv->backtrace = GMallocString::unsafeAdoptFromUTF8(jsc_value_to_string(propertyValue.get()));
 }
 
 /**
@@ -179,7 +205,7 @@ JSCException* jsc_exception_new_with_name(JSCContext* context, const char* name,
     auto* jsContext = jscContextGetJSContext(context);
     JSValueRef jsMessage = nullptr;
     if (message) {
-        JSRetainPtr<JSStringRef> jsMessageString(Adopt, JSStringCreateWithUTF8CString(message));
+        RefPtr jsMessageString = adoptRef(JSStringCreateWithUTF8CString(message));
         jsMessage = JSValueMakeString(jsContext, jsMessageString.get());
     }
 
@@ -250,10 +276,11 @@ const char* jsc_exception_get_name(JSCException* exception)
     g_return_val_if_fail(JSC_IS_EXCEPTION(exception), nullptr);
 
     JSCExceptionPrivate* priv = exception->priv;
-    g_return_val_if_fail(priv->context, nullptr);
+    if (!priv->context)
+        return nullptr;
 
     jscExceptionEnsureProperties(exception);
-    return priv->errorName.get();
+    return priv->errorName.utf8();
 }
 
 /**
@@ -269,10 +296,11 @@ const char* jsc_exception_get_message(JSCException* exception)
     g_return_val_if_fail(JSC_IS_EXCEPTION(exception), nullptr);
 
     JSCExceptionPrivate* priv = exception->priv;
-    g_return_val_if_fail(priv->context, nullptr);
+    if (!priv->context)
+        return nullptr;
 
     jscExceptionEnsureProperties(exception);
-    return priv->message.get();
+    return priv->message.utf8();
 }
 
 /**
@@ -288,7 +316,8 @@ guint jsc_exception_get_line_number(JSCException* exception)
     g_return_val_if_fail(JSC_IS_EXCEPTION(exception), 0);
 
     JSCExceptionPrivate* priv = exception->priv;
-    g_return_val_if_fail(priv->context, 0);
+    if (!priv->context)
+        return 0;
 
     jscExceptionEnsureProperties(exception);
     return priv->lineNumber;
@@ -307,7 +336,8 @@ guint jsc_exception_get_column_number(JSCException* exception)
     g_return_val_if_fail(JSC_IS_EXCEPTION(exception), 0);
 
     JSCExceptionPrivate* priv = exception->priv;
-    g_return_val_if_fail(priv->context, 0);
+    if (!priv->context)
+        return 0;
 
     jscExceptionEnsureProperties(exception);
     return priv->columnNumber;
@@ -319,17 +349,18 @@ guint jsc_exception_get_column_number(JSCException* exception)
  *
  * Get the source URI of @exception.
  *
- * Returns: (nullable): the the source URI of @exception, or %NULL.
+ * Returns: (nullable): the source URI of @exception, or %NULL.
  */
 const char* jsc_exception_get_source_uri(JSCException* exception)
 {
     g_return_val_if_fail(JSC_IS_EXCEPTION(exception), nullptr);
 
     JSCExceptionPrivate* priv = exception->priv;
-    g_return_val_if_fail(priv->context, nullptr);
+    if (!priv->context)
+        return nullptr;
 
     jscExceptionEnsureProperties(exception);
-    return priv->sourceURI.get();
+    return priv->sourceURI.utf8();
 }
 
 /**
@@ -345,10 +376,11 @@ const char* jsc_exception_get_backtrace_string(JSCException* exception)
     g_return_val_if_fail(JSC_IS_EXCEPTION(exception), nullptr);
 
     JSCExceptionPrivate* priv = exception->priv;
-    g_return_val_if_fail(priv->context, nullptr);
+    if (!priv->context)
+        return nullptr;
 
     jscExceptionEnsureProperties(exception);
-    return priv->backtrace.get();
+    return priv->backtrace.utf8();
 }
 
 /**
@@ -364,8 +396,10 @@ char* jsc_exception_to_string(JSCException* exception)
     g_return_val_if_fail(JSC_IS_EXCEPTION(exception), nullptr);
 
     JSCExceptionPrivate* priv = exception->priv;
-    g_return_val_if_fail(priv->context, nullptr);
+    if (!priv->context)
+        return g_strdup("");
 
+    IgnoreExceptionsScope ignoreExceptionsScope(priv->context.get());
     auto value = jscContextGetOrCreateValue(priv->context.get(), toRef(priv->jsException.get()));
     return jsc_value_to_string(value.get());
 }
@@ -374,7 +408,7 @@ char* jsc_exception_to_string(JSCException* exception)
  * jsc_exception_report:
  * @exception: a #JSCException
  *
- * Return a report message of @exception, containing all the possible details such us
+ * Return a report message of @exception, containing all the possible details such as
  * source URI, line, column and backtrace, and formatted to be printed.
  *
  * Returns: (transfer full): a new string with the exception report
@@ -384,26 +418,27 @@ char* jsc_exception_report(JSCException* exception)
     g_return_val_if_fail(JSC_IS_EXCEPTION(exception), nullptr);
 
     JSCExceptionPrivate* priv = exception->priv;
-    g_return_val_if_fail(priv->context, nullptr);
+    if (!priv->context)
+        return g_strdup("");
 
     jscExceptionEnsureProperties(exception);
     auto report = StringBuilder();
     if (priv->sourceURI)
-        report.append(unsafeSpan(priv->sourceURI.get()));
+        report.append(priv->sourceURI.span());
     if (priv->lineNumber)
         report.append(':', priv->lineNumber);
     if (priv->columnNumber)
         report.append(':', priv->columnNumber);
     report.append(' ');
-    GUniquePtr<char> errorMessage(jsc_exception_to_string(exception));
+    auto errorMessage = GMallocString::unsafeAdoptFromUTF8(jsc_exception_to_string(exception));
     if (errorMessage)
-        report.append(unsafeSpan(errorMessage.get()));
+        report.append(errorMessage.span());
     report.append('\n');
 
     if (priv->backtrace) {
-        for (auto line : StringView::fromLatin1(priv->backtrace.get()).split('\n'))
+        for (auto line : String::fromUTF8(priv->backtrace.span()).split('\n'))
             report.append("  "_s, line, '\n');
     }
 
-    return g_strdup(report.toString().utf8().data());
+    return GMallocString { makeUTF8CString(report.toString()) }.leakUTF8();
 }

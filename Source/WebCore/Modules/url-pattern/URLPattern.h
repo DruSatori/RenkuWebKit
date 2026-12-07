@@ -53,6 +53,9 @@ public:
     WEBCORE_EXPORT static ExceptionOr<Ref<URLPattern>> create(URLPatternInput&&, String&& baseURL, URLPatternOptions&&);
     WEBCORE_EXPORT static ExceptionOr<Ref<URLPattern>> create(URLPatternInput&&, URLPatternOptions&&);
 
+    WEBCORE_EXPORT static ExceptionOr<Ref<URLPattern>> createWithoutRegExpSupport(URLPatternInput&&, String&& baseURL, URLPatternOptions&&);
+    WEBCORE_EXPORT bool testWithoutRegExp(const URL&) const;
+
     using Compatible = Variant<String, URLPatternInit, Ref<URLPattern>>;
     static ExceptionOr<Ref<URLPattern>> create(Compatible&&, const String&);
 
@@ -71,7 +74,7 @@ public:
     const String& search() const LIFETIME_BOUND { return m_searchComponent.patternString(); }
     const String& hash() const LIFETIME_BOUND { return m_hashComponent.patternString(); }
 
-    WEBCORE_EXPORT bool NODELETE hasRegExpGroups() const;
+    NODELETE WEBCORE_EXPORT bool hasRegExpGroups() const;
     bool shouldIgnoreCase() const { return m_shouldIgnoreCase; }
 
 private:
@@ -80,7 +83,8 @@ private:
     {
     }
 
-    ExceptionOr<void> compileAllComponents(URLPatternInit&&);
+    enum class CompileMode : bool { WithRegExp, WithoutRegExp };
+    ExceptionOr<void> compileAllComponents(URLPatternInit&&, CompileMode);
     ExceptionOr<std::optional<URLPatternResult>> match(Variant<URL, URLPatternInput>&&, String&& baseURLString) const;
 
     const bool m_shouldIgnoreCase;

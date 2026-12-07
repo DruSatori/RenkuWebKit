@@ -190,7 +190,7 @@ ExceptionOr<void> History::go(Document& document, int distance)
     if (!isDocumentFullyActive(frame.get()))
         return documentNotFullyActive();
 
-    ASSERT(isMainThread());
+    RELEASE_ASSERT(isMainThread());
 
     if (document.canNavigate(frame.get()) != CanNavigateState::Able)
         return { };
@@ -310,7 +310,7 @@ ExceptionOr<void> History::stateObjectAdded(RefPtr<SerializedScriptValue>&& data
 
     if (document->settings().navigationAPIEnabled()) {
         Ref navigation = protect(document->window())->navigation();
-        if (!navigation->dispatchPushReplaceReloadNavigateEvent(fullURL, historyBehavior == NavigationHistoryBehavior::Push ? NavigationNavigationType::Push : NavigationNavigationType::Replace, true, nullptr, data.get()))
+        if (navigation->dispatchPushReplaceReloadNavigateEvent(fullURL, historyBehavior == NavigationHistoryBehavior::Push ? NavigationNavigationType::Push : NavigationNavigationType::Replace, true, nullptr, data.get()).isNotCompleted())
             return { };
     }
 

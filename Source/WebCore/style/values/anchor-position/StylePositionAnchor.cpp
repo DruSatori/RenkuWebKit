@@ -27,27 +27,42 @@
 
 #include "CSSKeywordValue.h"
 #include "StyleBuilderState.h"
+#include "StyleCustomIdent.h"
 
-namespace WebCore {
-namespace Style {
+#if ENABLE(SPATIAL_PORTAL)
+#include "CSSPinnedAnchorNameValue.h"
+#endif
+
+namespace WebCore::Style {
 
 auto CSSValueConversion<PositionAnchor>::operator()(BuilderState& state, const CSSValue& value) -> PositionAnchor
 {
     if (auto* keywordValue = dynamicDowncast<CSSKeywordValue>(value)) {
         switch (keywordValue->valueID()) {
-        case CSSValueNormal:
+        case CSSValueID::Normal:
             return CSS::Keyword::Normal { };
-        case CSSValueNone:
+        case CSSValueID::None:
             return CSS::Keyword::None { };
-        case CSSValueAuto:
+        case CSSValueID::Auto:
             return CSS::Keyword::Auto { };
         default:
             break;
         }
     }
 
+#if ENABLE(SPATIAL_PORTAL)
+    if (RefPtr pinned = dynamicDowncast<CSSPinnedAnchorNameValue>(value)) {
+        return PinnedAnchorName {
+            AnchorName {
+                .name = toStyle(pinned->name(), state).value,
+                .scopeOrdinal = state.styleScopeOrdinal()
+            },
+            toStyle(pinned->attachment(), state)
+        };
+    }
+#endif
+
     return { toStyleFromCSSValue<AnchorName>(state, value) };
 }
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

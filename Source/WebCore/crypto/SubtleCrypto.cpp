@@ -76,6 +76,7 @@
 #include <JavaScriptCore/JSObjectInlines.h>
 #include <JavaScriptCore/JSString.h>
 #include <JavaScriptCore/ObjectConstructor.h>
+#include <wtf/Borrow.h>
 #include <wtf/text/WTFString.h>
 
 namespace WebCore {
@@ -129,7 +130,7 @@ static ExceptionOr<std::unique_ptr<CryptoAlgorithmParameters>> normalizeCryptoAl
 
     if (std::holds_alternative<String>(algorithmIdentifier)) {
         auto newParams = Strong<JSObject>(vm, JSC::constructEmptyObject(&state));
-        newParams->putDirect(vm, Identifier::fromString(vm, "name"_s), jsString(vm, std::get<String>(algorithmIdentifier)));
+        newParams->putDirect(vm, JSC::Identifiers::nameAtom(), jsString(vm, std::get<String>(algorithmIdentifier)));
         
         return normalizeCryptoAlgorithmParameters(state, newParams, operation);
     }
@@ -141,6 +142,8 @@ static ExceptionOr<std::unique_ptr<CryptoAlgorithmParameters>> normalizeCryptoAl
         return Exception { ExceptionCode::ExistingExceptionError };
     if (equalIgnoringASCIICase(params.returnValue().name, "RSAES-PKCS1-v1_5"_s))
         return Exception { ExceptionCode::NotSupportedError, RSAESPKCS1Deprecation };
+    if (equalIgnoringASCIICase(params.returnValue().name, "AES-CFB-8"_s))
+        return Exception { ExceptionCode::NotSupportedError, AESCFBDeprecation };
 
     auto identifier = CryptoAlgorithmRegistry::singleton().identifier(params.returnValue().name);
     if (!identifier) [[unlikely]]
@@ -275,11 +278,11 @@ static ExceptionOr<std::unique_ptr<CryptoAlgorithmParameters>> normalizeCryptoAl
         switch (*identifier) {
         case CryptoAlgorithmIdentifier::ECDH: {
             // Remove this hack once https://bugs.webkit.org/show_bug.cgi?id=169333 is fixed.
-            JSValue nameValue = value.get()->get(&state, Identifier::fromString(vm, "name"_s));
-            JSValue publicValue = value.get()->get(&state, Identifier::fromString(vm, "public"_s));
+            JSValue nameValue = value.get()->get(&state, JSC::Identifiers::nameAtom());
+            JSValue publicValue = value.get()->get(&state, JSC::Identifiers::publicAtom());
             JSObject* newValue = JSC::constructEmptyObject(&state);
-            newValue->putDirect(vm, Identifier::fromString(vm, "name"_s), nameValue);
-            newValue->putDirect(vm, Identifier::fromString(vm, "publicKey"_s), publicValue);
+            newValue->putDirect(vm, JSC::Identifiers::nameAtom(), nameValue);
+            newValue->putDirect(vm, JSC::Identifiers::publicKeyAtom(), publicValue);
 
             auto params = convertDictionary<CryptoAlgorithmEcdhKeyDeriveParamsInit>(state, newValue);
             if (params.hasException(scope)) [[unlikely]]
@@ -288,11 +291,11 @@ static ExceptionOr<std::unique_ptr<CryptoAlgorithmParameters>> normalizeCryptoAl
         }
         case CryptoAlgorithmIdentifier::X25519: {
             // Remove this hack once https://bugs.webkit.org/show_bug.cgi?id=169333 is fixed.
-            JSValue nameValue = value.get()->get(&state, Identifier::fromString(vm, "name"_s));
-            JSValue publicValue = value.get()->get(&state, Identifier::fromString(vm, "public"_s));
+            JSValue nameValue = value.get()->get(&state, JSC::Identifiers::nameAtom());
+            JSValue publicValue = value.get()->get(&state, JSC::Identifiers::publicAtom());
             JSObject* newValue = JSC::constructEmptyObject(&state);
-            newValue->putDirect(vm, Identifier::fromString(vm, "name"_s), nameValue);
-            newValue->putDirect(vm, Identifier::fromString(vm, "publicKey"_s), publicValue);
+            newValue->putDirect(vm, JSC::Identifiers::nameAtom(), nameValue);
+            newValue->putDirect(vm, JSC::Identifiers::publicKeyAtom(), publicValue);
 
             auto params = convertDictionary<CryptoAlgorithmX25519ParamsInit>(state, newValue);
             if (params.hasException(scope)) [[unlikely]]
@@ -416,7 +419,7 @@ static ExceptionOr<std::unique_ptr<CryptoAlgorithmParameters>> normalizeCryptoAl
     RELEASE_ASSERT_NOT_REACHED();
 }
 
-static CryptoKeyUsageBitmap NODELETE toCryptoKeyUsageBitmap(CryptoKeyUsage usage)
+NODELETE static CryptoKeyUsageBitmap toCryptoKeyUsageBitmap(CryptoKeyUsage usage)
 {
     switch (usage) {
     case CryptoKeyUsage::Encrypt:
@@ -440,7 +443,7 @@ static CryptoKeyUsageBitmap NODELETE toCryptoKeyUsageBitmap(CryptoKeyUsage usage
     RELEASE_ASSERT_NOT_REACHED();
 }
 
-static CryptoKeyUsageBitmap NODELETE toCryptoKeyUsageBitmap(const Vector<CryptoKeyUsage>& usages)
+NODELETE static CryptoKeyUsageBitmap toCryptoKeyUsageBitmap(const Vector<CryptoKeyUsage>& usages)
 {
     CryptoKeyUsageBitmap result = 0;
     // Maybe we shouldn't silently bypass duplicated usages?
@@ -481,7 +484,7 @@ static void rejectWithException(Ref<DeferredPromise>&& passedPromise, ExceptionC
     ASSERT_NOT_REACHED();
 }
 
-static void NODELETE normalizeJsonWebKey(JsonWebKey& webKey)
+NODELETE static void normalizeJsonWebKey(JsonWebKey& webKey)
 {
     // Maybe we shouldn't silently bypass duplicated usages?
     webKey.usages = webKey.key_ops ? toCryptoKeyUsageBitmap(webKey.key_ops.value()) : 0;
@@ -527,7 +530,7 @@ static Vector<uint8_t> copyToVector(BufferSource&& data)
     return data.span();
 }
 
-static bool NODELETE isSupportedExportKey(CryptoAlgorithmIdentifier identifier)
+NODELETE static bool isSupportedExportKey(CryptoAlgorithmIdentifier identifier)
 {
     switch (identifier) {
     case CryptoAlgorithmIdentifier::AES_CFB:
@@ -551,7 +554,7 @@ static bool NODELETE isSupportedExportKey(CryptoAlgorithmIdentifier identifier)
     }
 }
 
-RefPtr<DeferredPromise> getPromise(DeferredPromise* index, WeakPtr<SubtleCrypto> weakThis)
+RefPtr<DeferredPromise> getPromise(SubtleCrypto::PendingPromiseIdentifier index, WeakPtr<SubtleCrypto> weakThis)
 {
     if (weakThis)
         return weakThis->m_pendingPromises.take(index);
@@ -612,12 +615,12 @@ void SubtleCrypto::encrypt(JSC::JSGlobalObject& state, AlgorithmIdentifier&& alg
 
     auto algorithm = CryptoAlgorithmRegistry::singleton().create(key.algorithmIdentifier());
 
-    auto index = promise.ptr();
+    auto index = PendingPromiseIdentifier::generate();
     m_pendingPromises.add(index, WTF::move(promise));
     WeakPtr weakThis { *this };
     auto callback = [index, weakThis](const Vector<uint8_t>& cipherText) mutable {
         if (auto promise = getPromise(index, weakThis))
-            fulfillPromiseWithArrayBufferFromSpan(promise.releaseNonNull(), cipherText.span());
+            fulfillPromiseWithArrayBufferFromSpan(promise.releaseNonNull(), borrow(cipherText)->span());
     };
     auto exceptionCallback = [index, weakThis](ExceptionCode ec) mutable {
         if (auto promise = getPromise(index, weakThis))
@@ -652,12 +655,12 @@ void SubtleCrypto::decrypt(JSC::JSGlobalObject& state, AlgorithmIdentifier&& alg
 
     auto algorithm = CryptoAlgorithmRegistry::singleton().create(key.algorithmIdentifier());
 
-    auto index = promise.ptr();
+    auto index = PendingPromiseIdentifier::generate();
     m_pendingPromises.add(index, WTF::move(promise));
     WeakPtr weakThis { *this };
     auto callback = [index, weakThis](const Vector<uint8_t>& plainText) mutable {
         if (auto promise = getPromise(index, weakThis))
-            fulfillPromiseWithArrayBufferFromSpan(promise.releaseNonNull(), plainText.span());
+            fulfillPromiseWithArrayBufferFromSpan(promise.releaseNonNull(), borrow(plainText)->span());
     };
     auto exceptionCallback = [index, weakThis](ExceptionCode ec) mutable {
         if (auto promise = getPromise(index, weakThis))
@@ -690,12 +693,12 @@ void SubtleCrypto::sign(JSC::JSGlobalObject& state, AlgorithmIdentifier&& algori
 
     auto algorithm = CryptoAlgorithmRegistry::singleton().create(key.algorithmIdentifier());
 
-    auto index = promise.ptr();
+    auto index = PendingPromiseIdentifier::generate();
     m_pendingPromises.add(index, WTF::move(promise));
     WeakPtr weakThis { *this };
     auto callback = [index, weakThis](const Vector<uint8_t>& signature) mutable {
         if (auto promise = getPromise(index, weakThis))
-            fulfillPromiseWithArrayBufferFromSpan(promise.releaseNonNull(), signature.span());
+            fulfillPromiseWithArrayBufferFromSpan(promise.releaseNonNull(), borrow(signature)->span());
     };
     auto exceptionCallback = [index, weakThis](ExceptionCode ec) mutable {
         if (auto promise = getPromise(index, weakThis))
@@ -729,7 +732,7 @@ void SubtleCrypto::doVerify(JSC::JSGlobalObject& state, AlgorithmIdentifier&& al
 
     auto algorithm = CryptoAlgorithmRegistry::singleton().create(key.algorithmIdentifier());
 
-    auto index = promise.ptr();
+    auto index = PendingPromiseIdentifier::generate();
     m_pendingPromises.add(index, WTF::move(promise));
     WeakPtr weakThis { *this };
     auto callback = [index, weakThis](bool result) mutable {
@@ -757,12 +760,12 @@ void SubtleCrypto::digest(JSC::JSGlobalObject& state, AlgorithmIdentifier&& algo
 
     auto algorithm = CryptoAlgorithmRegistry::singleton().create(params->identifier);
 
-    auto index = promise.ptr();
+    auto index = PendingPromiseIdentifier::generate();
     m_pendingPromises.add(index, WTF::move(promise));
     WeakPtr weakThis { *this };
     auto callback = [index, weakThis](const Vector<uint8_t>& digest) mutable {
         if (auto promise = getPromise(index, weakThis))
-            fulfillPromiseWithArrayBufferFromSpan(promise.releaseNonNull(), digest.span());
+            fulfillPromiseWithArrayBufferFromSpan(promise.releaseNonNull(), borrow(digest)->span());
     };
     auto exceptionCallback = [index, weakThis](ExceptionCode ec) mutable {
         if (auto promise = getPromise(index, weakThis))
@@ -785,7 +788,7 @@ void SubtleCrypto::generateKey(JSC::JSGlobalObject& state, AlgorithmIdentifier&&
 
     auto algorithm = CryptoAlgorithmRegistry::singleton().create(params->identifier);
 
-    auto index = promise.ptr();
+    auto index = PendingPromiseIdentifier::generate();
     m_pendingPromises.add(index, WTF::move(promise));
     WeakPtr weakThis { *this };
     auto callback = [index, weakThis](KeyOrKeyPair&& keyOrKeyPair) mutable {
@@ -866,7 +869,7 @@ void SubtleCrypto::deriveKey(JSC::JSGlobalObject& state, AlgorithmIdentifier&& a
     auto importAlgorithm = CryptoAlgorithmRegistry::singleton().create(importParams->identifier);
     auto algorithm = CryptoAlgorithmRegistry::singleton().create(params->identifier);
 
-    auto index = promise.ptr();
+    auto index = PendingPromiseIdentifier::generate();
     m_pendingPromises.add(index, WTF::move(promise));
     WeakPtr weakThis { *this };
     auto callback = [index, weakThis, importAlgorithm = WTF::move(importAlgorithm), importParams = crossThreadCopyImportParams(*importParams), extractable, keyUsagesBitmap](const Vector<uint8_t>& derivedKey) mutable {
@@ -917,12 +920,12 @@ void SubtleCrypto::deriveBits(JSC::JSGlobalObject& state, AlgorithmIdentifier&& 
 
     auto algorithm = CryptoAlgorithmRegistry::singleton().create(params->identifier);
 
-    auto index = promise.ptr();
+    auto index = PendingPromiseIdentifier::generate();
     m_pendingPromises.add(index, WTF::move(promise));
     WeakPtr weakThis { *this };
     auto callback = [index, weakThis](const Vector<uint8_t>& derivedKey) mutable {
         if (auto promise = getPromise(index, weakThis))
-            fulfillPromiseWithArrayBufferFromSpan(promise.releaseNonNull(), derivedKey.span());
+            fulfillPromiseWithArrayBufferFromSpan(promise.releaseNonNull(), borrow(derivedKey)->span());
     };
     auto exceptionCallback = [index, weakThis](ExceptionCode ec) mutable {
         if (auto promise = getPromise(index, weakThis))
@@ -952,7 +955,7 @@ void SubtleCrypto::importKey(JSC::JSGlobalObject& state, KeyFormat format, KeyDa
 
     auto algorithm = CryptoAlgorithmRegistry::singleton().create(params->identifier);
 
-    auto index = promise.ptr();
+    auto index = PendingPromiseIdentifier::generate();
     m_pendingPromises.add(index, WTF::move(promise));
     WeakPtr weakThis { *this };
     auto callback = [index, weakThis](CryptoKey& key) mutable {
@@ -989,7 +992,7 @@ void SubtleCrypto::exportKey(KeyFormat format, CryptoKey& key, Ref<DeferredPromi
 
     auto algorithm = CryptoAlgorithmRegistry::singleton().create(key.algorithmIdentifier());
 
-    auto index = promise.ptr();
+    auto index = PendingPromiseIdentifier::generate();
     m_pendingPromises.add(index, WTF::move(promise));
     WeakPtr weakThis { *this };
     auto callback = [index, weakThis](SubtleCrypto::KeyFormat format, KeyData&& key) mutable {
@@ -999,7 +1002,7 @@ void SubtleCrypto::exportKey(KeyFormat format, CryptoKey& key, Ref<DeferredPromi
             case SubtleCrypto::KeyFormat::Pkcs8:
             case SubtleCrypto::KeyFormat::Raw: {
                 Vector<uint8_t>& rawKey = std::get<Vector<uint8_t>>(key);
-                fulfillPromiseWithArrayBufferFromSpan(promise.releaseNonNull(), rawKey.span());
+                fulfillPromiseWithArrayBufferFromSpan(promise.releaseNonNull(), borrow(rawKey)->span());
                 return;
             }
             case SubtleCrypto::KeyFormat::Jwk:
@@ -1063,7 +1066,7 @@ void SubtleCrypto::wrapKey(JSC::JSGlobalObject& state, KeyFormat format, CryptoK
 
     RefPtr context = scriptExecutionContext();
 
-    auto index = promise.ptr();
+    auto index = PendingPromiseIdentifier::generate();
     m_pendingPromises.add(index, WTF::move(promise));
     WeakPtr weakThis { *this };
     auto callback = [index, weakThis, wrapAlgorithm, wrappingKey = protect(wrappingKey), wrapParams = WTF::move(wrapParams), isEncryption, context, workQueue = m_workQueue](SubtleCrypto::KeyFormat format, KeyData&& key) mutable {
@@ -1083,13 +1086,13 @@ void SubtleCrypto::wrapKey(JSC::JSGlobalObject& state, KeyFormat format, CryptoK
             // FIXME: Converting to JS just to JSON-Stringify seems inefficient. We should find a way to go directly from the struct to JSON.
             auto jwk = toJS<IDLDictionary<JsonWebKey>>(*(promise->globalObject()), *(promise->globalObject()), WTF::move(std::get<JsonWebKey>(key)));
             String jwkString = JSONStringify(promise->globalObject(), jwk, 0);
-            bytes.append(jwkString.utf8(StrictConversion).span());
+            bytes.append(makeUTF8CString(jwkString, ConversionMode::Strict).span());
         }
         }
 
         auto callback = [index, weakThis](const Vector<uint8_t>& wrappedKey) mutable {
             if (auto promise = getPromise(index, weakThis))
-                fulfillPromiseWithArrayBufferFromSpan(promise.releaseNonNull(), wrappedKey.span());
+                fulfillPromiseWithArrayBufferFromSpan(promise.releaseNonNull(), borrow(wrappedKey)->span());
         };
         auto exceptionCallback = [index, weakThis](ExceptionCode ec) mutable {
             if (auto promise = getPromise(index, weakThis))
@@ -1168,7 +1171,7 @@ void SubtleCrypto::unwrapKey(JSC::JSGlobalObject& state, KeyFormat format, Buffe
         return;
     }
 
-    auto index = promise.ptr();
+    auto index = PendingPromiseIdentifier::generate();
     m_pendingPromises.add(index, WTF::move(promise));
     WeakPtr weakThis { *this };
     auto callback = [index, weakThis, format, importAlgorithm, unwrappedKeyAlgorithm = crossThreadCopyImportParams(*unwrappedKeyAlgorithm), extractable, keyUsagesBitmap](const Vector<uint8_t>& bytes) mutable {
@@ -1190,7 +1193,7 @@ void SubtleCrypto::unwrapKey(JSC::JSGlobalObject& state, KeyFormat format, Buffe
             auto scope = DECLARE_THROW_SCOPE(vm);
 
             JSLockHolder locker(vm);
-            auto jwkObject = JSONParse(&state, byteCast<Latin1Character>(bytes.span()));
+            auto jwkObject = JSONParse(&state, byteCast<Latin1Character>(borrow(bytes)->span()));
             if (!jwkObject) {
                 promise->reject(ExceptionCode::DataError, "WrappedKey cannot be converted to a JSON object"_s);
                 return;

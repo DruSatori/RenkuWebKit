@@ -33,21 +33,21 @@ namespace WebCore {
 class GridSpan {
 public:
 
-    static GridSpan untranslatedDefiniteGridSpan(int startLine, int endLine);
-    static GridSpan translatedDefiniteGridSpan(unsigned startLine, unsigned endLine);
-    static GridSpan indefiniteGridSpan();
+    NODELETE static GridSpan untranslatedDefiniteGridSpan(int startLine, int endLine);
+    NODELETE static GridSpan translatedDefiniteGridSpan(unsigned startLine, unsigned endLine);
+    NODELETE static GridSpan indefiniteGridSpan();
 
-    static GridSpan stackingAxisTranslatedDefiniteGridSpan();
+    NODELETE static GridSpan stackingAxisTranslatedDefiniteGridSpan();
 
     friend bool operator==(const GridSpan&, const GridSpan&) = default;
 
-    unsigned NODELETE integerSpan() const;
+    NODELETE unsigned integerSpan() const;
 
-    int NODELETE untranslatedStartLine() const;
-    int NODELETE untranslatedEndLine() const;
+    NODELETE int untranslatedStartLine() const;
+    NODELETE int untranslatedEndLine() const;
 
-    unsigned NODELETE startLine() const;
-    unsigned NODELETE endLine() const;
+    NODELETE unsigned startLine() const;
+    NODELETE unsigned endLine() const;
 
     struct GridSpanIterator {
         GridSpanIterator(unsigned value)
@@ -61,28 +61,28 @@ public:
         unsigned value;
     };
 
-    GridSpanIterator NODELETE begin() const;
+    NODELETE GridSpanIterator begin() const;
 
-    GridSpanIterator NODELETE end() const;
+    NODELETE GridSpanIterator end() const;
 
-    bool NODELETE isTranslatedDefinite() const;
-    bool NODELETE isIndefinite() const;
+    NODELETE bool isTranslatedDefinite() const;
+    NODELETE bool isIndefinite() const;
 
-    void NODELETE translate(unsigned offset);
+    NODELETE void translate(unsigned offset);
 
     // Moves this span to be in the same coordinate space as |parent|.
     // If reverse is specified, then swaps the direction to handle RTL/LTR changes.
-    void NODELETE translateTo(const GridSpan& parent, bool reverse);
+    NODELETE void translateTo(const GridSpan& parent, bool reverse);
 
-    void clamp(int max);
+    NODELETE void clamp(int max);
 
-    bool clamp(int min, int max);
+    NODELETE bool clamp(int min, int max);
 
 private:
 
     enum GridSpanType { UntranslatedDefinite, TranslatedDefinite, Indefinite };
 
-    GridSpan(int startLine, int endLine, GridSpanType);
+    NODELETE GridSpan(int startLine, int endLine, GridSpanType);
 
     int m_startLine;
     int m_endLine;

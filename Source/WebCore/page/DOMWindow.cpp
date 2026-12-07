@@ -33,6 +33,10 @@
 #include "CookieStore.h"
 #include "Crypto.h"
 #include "CustomElementRegistry.h"
+#include "DOMRect.h"
+#if ENABLE(DOCUMENT_PIP)
+#include "DocumentPictureInPicture.h"
+#endif
 #include "DocumentSecurityOrigin.h"
 #include "DocumentView.h"
 #include "ExceptionOr.h"
@@ -55,13 +59,17 @@
 #include "RemoteDOMWindow.h"
 #include "ResourceLoadObserver.h"
 #include "ScheduledAction.h"
+#include "Scheduler.h"
 #include "Screen.h"
 #include "SecurityOrigin.h"
+#include "Settings.h"
 #include "Site.h"
 #include "StyleMedia.h"
+#include "Viewport.h"
 #include "VisualViewport.h"
 #include "WebCoreOpaqueRoot.h"
 #include "WebKitPoint.h"
+#include "WindowFocusAllowedIndicator.h"
 #include "WindowProxy.h"
 #include "dom/SandboxFlags.h"
 #include "page/RemoteFrame.h"
@@ -100,7 +108,7 @@ ExceptionOr<RefPtr<SecurityOrigin>> DOMWindow::createTargetOriginForPostMessage(
 Location& DOMWindow::location()
 {
     if (!m_location)
-        m_location = Location::create(*this);
+        lazyInitialize(m_location, Location::create(*this));
     return *m_location;
 }
 
@@ -143,8 +151,15 @@ void DOMWindow::close()
     }
 
     RefPtr localFrame = dynamicDowncast<LocalFrame>(frame);
+#if ENABLE(DOCUMENT_PIP)
+    // https://wicg.github.io/document-picture-in-picture/#close-document-pip-window
+    // Document Picture-in-Picture windows skip checking whether unloading is user-canceled.
+    if (localFrame && !page->isDocumentPictureInPicture() && !localFrame->loader().shouldClose())
+        return;
+#else
     if (localFrame && !localFrame->loader().shouldClose())
         return;
+#endif
 
     ResourceLoadObserver::singleton().updateCentralStatisticsStore([] { });
 
@@ -172,11 +187,10 @@ WindowProxy* DOMWindow::opener() const
     if (!frame)
         return nullptr;
 
-    RefPtr openerFrame = frame->opener();
-    if (!openerFrame)
+    if (!frame->opener())
         return nullptr;
 
-    return &openerFrame->windowProxy();
+    return &frame->opener()->windowProxy();
 }
 
 WindowProxy* DOMWindow::top() const
@@ -273,12 +287,12 @@ ExceptionOr<History&> DOMWindow::history()
     return localThis->history();
 }
 
-ExceptionOr<CustomElementRegistry&> DOMWindow::ensureCustomElementRegistry()
+ExceptionOr<CustomElementRegistry&> DOMWindow::customElements()
 {
     auto* localThis = dynamicDowncast<LocalDOMWindow>(*this);
     if (!localThis)
         return Exception { ExceptionCode::SecurityError };
-    return localThis->ensureCustomElementRegistry();
+    return localThis->customElementRegistry();
 }
 
 ExceptionOr<BarProp&> DOMWindow::locationbar()
@@ -449,6 +463,16 @@ ExceptionOr<CookieStore&> DOMWindow::cookieStore()
     return localThis->cookieStore();
 }
 
+#if ENABLE(DOCUMENT_PIP)
+ExceptionOr<DocumentPictureInPicture&> DOMWindow::documentPictureInPicture()
+{
+    auto* localThis = dynamicDowncast<LocalDOMWindow>(*this);
+    if (!localThis)
+        return Exception { ExceptionCode::SecurityError };
+    return localThis->documentPictureInPicture();
+}
+#endif
+
 ExceptionOr<Screen&> DOMWindow::screen()
 {
     auto* localThis = dynamicDowncast<LocalDOMWindow>(*this);
@@ -471,6 +495,14 @@ ExceptionOr<StyleMedia&> DOMWindow::styleMedia()
     if (!localThis)
         return Exception { ExceptionCode::SecurityError };
     return localThis->styleMedia();
+}
+
+ExceptionOr<Viewport&> DOMWindow::viewport()
+{
+    RefPtr localThis = dynamicDowncast<LocalDOMWindow>(*this);
+    if (!localThis)
+        return Exception { ExceptionCode::SecurityError };
+    return localThis->viewport();
 }
 
 ExceptionOr<VisualViewport&> DOMWindow::visualViewport()
@@ -527,6 +559,22 @@ ExceptionOr<bool> DOMWindow::originAgentCluster() const
     if (!localThis)
         return Exception { ExceptionCode::SecurityError };
     return localThis->originAgentCluster();
+}
+
+bool DOMWindow::isWindowFocusAllowed(const LocalDOMWindow& incumbentWindow) const
+{
+    RefPtr frame = this->frame();
+    if (!frame)
+        return false;
+
+    RefPtr openerFrame = frame->opener();
+    if (openerFrame && openerFrame != frame && incumbentWindow.frame() == openerFrame) {
+        RefPtr page = openerFrame->page();
+        if (page && page->isVisibleAndActive())
+            return true;
+    }
+
+    return WindowFocusAllowedIndicator::windowFocusAllowed() || !frame->settings().windowFocusRestricted();
 }
 
 void DOMWindow::focus(LocalDOMWindow& incumbentWindow)
@@ -619,6 +667,14 @@ ExceptionOr<Crypto&> DOMWindow::crypto() const
     return localThis->crypto();
 }
 
+ExceptionOr<Scheduler&> DOMWindow::scheduler() const
+{
+    auto* localThis = dynamicDowncast<LocalDOMWindow>(*this);
+    if (!localThis)
+        return Exception { ExceptionCode::SecurityError };
+    return localThis->scheduler();
+}
+
 ExceptionOr<RefPtr<WindowProxy>> DOMWindow::open(LocalDOMWindow& activeWindow, LocalDOMWindow& firstWindow, const String& urlString, const AtomString& frameName, const String& windowFeaturesString)
 {
     auto* localThis = dynamicDowncast<LocalDOMWindow>(*this);
@@ -678,7 +734,7 @@ ExceptionOr<bool> DOMWindow::find(const String& string, bool caseSensitive, bool
     return localThis->find(string, caseSensitive, backwards, wrap, wholeWord, searchInFrames, showDialog);
 }
 
-ExceptionOr<int> DOMWindow::requestAnimationFrame(Ref<RequestAnimationFrameCallback>&& callback)
+ExceptionOr<unsigned> DOMWindow::requestAnimationFrame(Ref<RequestAnimationFrameCallback>&& callback)
 {
     auto* localThis = dynamicDowncast<LocalDOMWindow>(*this);
     if (!localThis)
@@ -686,7 +742,7 @@ ExceptionOr<int> DOMWindow::requestAnimationFrame(Ref<RequestAnimationFrameCallb
     return localThis->requestAnimationFrame(WTF::move(callback));
 }
 
-ExceptionOr<int> DOMWindow::webkitRequestAnimationFrame(Ref<RequestAnimationFrameCallback>&& callback)
+ExceptionOr<unsigned> DOMWindow::webkitRequestAnimationFrame(Ref<RequestAnimationFrameCallback>&& callback)
 {
     auto* localThis = dynamicDowncast<LocalDOMWindow>(*this);
     if (!localThis)
@@ -694,7 +750,7 @@ ExceptionOr<int> DOMWindow::webkitRequestAnimationFrame(Ref<RequestAnimationFram
     return localThis->webkitRequestAnimationFrame(WTF::move(callback));
 }
 
-ExceptionOr<void> DOMWindow::cancelAnimationFrame(int id)
+ExceptionOr<void> DOMWindow::cancelAnimationFrame(unsigned id)
 {
     auto* localThis = dynamicDowncast<LocalDOMWindow>(*this);
     if (!localThis)
@@ -703,7 +759,7 @@ ExceptionOr<void> DOMWindow::cancelAnimationFrame(int id)
     return { };
 }
 
-ExceptionOr<int> DOMWindow::requestIdleCallback(Ref<IdleRequestCallback>&& callback, const IdleRequestOptions& options)
+ExceptionOr<unsigned> DOMWindow::requestIdleCallback(Ref<IdleRequestCallback>&& callback, const IdleRequestOptions& options)
 {
     auto* localThis = dynamicDowncast<LocalDOMWindow>(*this);
     if (!localThis)
@@ -711,7 +767,7 @@ ExceptionOr<int> DOMWindow::requestIdleCallback(Ref<IdleRequestCallback>&& callb
     return localThis->requestIdleCallback(WTF::move(callback), options);
 }
 
-ExceptionOr<void> DOMWindow::cancelIdleCallback(int id)
+ExceptionOr<void> DOMWindow::cancelIdleCallback(unsigned id)
 {
     auto* localThis = dynamicDowncast<LocalDOMWindow>(*this);
     if (!localThis)
@@ -778,6 +834,14 @@ ExceptionOr<RefPtr<Element>> DOMWindow::matchingElementInFlatTree(Node& node, co
     return localThis->matchingElementInFlatTree(node, selectors);
 }
 
+ExceptionOr<Ref<DOMRect>> DOMWindow::convertRectToMainFrameCoordinates(const DOMRectInit& rect)
+{
+    auto* localThis = dynamicDowncast<LocalDOMWindow>(*this);
+    if (!localThis)
+        return Exception { ExceptionCode::SecurityError };
+    return localThis->convertRectToMainFrameCoordinates(rect);
+}
+
 ExceptionOr<void> DOMWindow::scrollBy(const ScrollToOptions& options) const
 {
     auto* localThis = dynamicDowncast<LocalDOMWindow>(*this);
@@ -832,22 +896,20 @@ ExceptionOr<void> DOMWindow::moveTo(int x, int y) const
     return { };
 }
 
-ExceptionOr<void> DOMWindow::resizeBy(int x, int y) const
+ExceptionOr<void> DOMWindow::resizeBy(int x, int y)
 {
-    auto* localThis = dynamicDowncast<LocalDOMWindow>(*this);
+    RefPtr localThis = dynamicDowncast<LocalDOMWindow>(*this);
     if (!localThis)
         return Exception { ExceptionCode::SecurityError };
-    localThis->resizeBy(x, y);
-    return { };
+    return localThis->resizeBy(x, y);
 }
 
-ExceptionOr<void> DOMWindow::resizeTo(int width, int height) const
+ExceptionOr<void> DOMWindow::resizeTo(int width, int height)
 {
-    auto* localThis = dynamicDowncast<LocalDOMWindow>(*this);
+    RefPtr localThis = dynamicDowncast<LocalDOMWindow>(*this);
     if (!localThis)
         return Exception { ExceptionCode::SecurityError };
-    localThis->resizeTo(width, height);
-    return { };
+    return localThis->resizeTo(width, height);
 }
 
 ExceptionOr<DOMSelection*> DOMWindow::getSelection()
@@ -951,13 +1013,13 @@ bool DOMWindow::isCurrentlyDisplayedInFrame() const
     return frame && frame->window() == this;
 }
 
-void DOMWindow::printErrorMessage(const String& message) const
+void DOMWindow::printErrorMessage(const String& message, MessageSource source) const
 {
     if (message.isEmpty())
         return;
 
     if (CheckedPtr frameConsole = console())
-        frameConsole->addMessage(MessageSource::JS, MessageLevel::Error, message);
+        frameConsole->addMessage(source, MessageLevel::Error, message);
 }
 
 String DOMWindow::crossDomainAccessErrorMessage(const LocalDOMWindow& activeWindow, IncludeTargetOrigin includeTargetOrigin)
@@ -966,15 +1028,21 @@ String DOMWindow::crossDomainAccessErrorMessage(const LocalDOMWindow& activeWind
     if (activeWindowURL.isNull())
         return String();
 
-    RefPtr remoteFrame = (m_type == DOMWindowType::Remote) ? dynamicDowncast<RemoteDOMWindow>(*this)->frame() : nullptr;
+    RefPtr remoteThis = dynamicDowncast<RemoteDOMWindow>(*this);
     RefPtr localDocument = documentIfLocal();
-    // We can't figure anything out if we are operating on a RemoteDOMWindow and don't have a remote frame
-    if (!localDocument && !remoteFrame)
+    // We can't figure anything out if we are a LocalDOMWindow that no longer has a document.
+    if (!localDocument && !remoteThis)
         return String();
     Ref activeOrigin = protect(activeWindow.document())->securityOrigin();
-    const Ref targetOrigin = localDocument ? localDocument->securityOrigin() : remoteFrame->frameDocumentSecurityOriginOrOpaque();
+    const Ref targetOrigin = localDocument ? localDocument->securityOrigin() : remoteThis->frameDocumentSecurityOriginOrOpaque();
+
+    RefPtr targetFrame = frame();
+    auto targetAgentClusterIdentifier = localDocument ? localDocument->agentClusterIdentifier() : targetFrame ? targetFrame->frameAgentClusterIdentifier() : std::nullopt;
+    if (activeOrigin->isSameOriginDomain(targetOrigin) && !isPlatformObjectSameOrigin(activeOrigin, protect(activeWindow.document())->agentClusterIdentifier(), targetOrigin, targetAgentClusterIdentifier))
+        return makeString("Blocked a frame with origin \""_s, activeOrigin->toString(), "\" from accessing a same-origin frame in a different agent cluster, likely due to Document-Isolation-Policy."_s);
+
     // A remote frame with an empty site may legitimately appear as same-origin.
-    ASSERT(!activeOrigin->isSameOriginDomain(targetOrigin) || (remoteFrame && Site { activeOrigin->data() }.isEmpty()));
+    ASSERT(!activeOrigin->isSameOriginDomain(targetOrigin) || (remoteThis && Site { activeOrigin->data() }.isEmpty()));
 
     // FIXME: This message, and other console messages, have extra newlines. Should remove them.
     String message;
@@ -985,9 +1053,8 @@ String DOMWindow::crossDomainAccessErrorMessage(const LocalDOMWindow& activeWind
 
     // Sandbox errors: Use the origin of the frames' location, rather than their actual origin (since we know that at least one will be "null").
     URL activeURL = protect(activeWindow.document())->url();
-    RefPtr<const SecurityOrigin> remoteFrameSecurityOrigin = (m_type == DOMWindowType::Remote) ? remoteFrame->frameDocumentSecurityOriginOrOpaque() : RefPtr<const SecurityOrigin>();
-    URL targetURL = localDocument ? localDocument->url() : remoteFrameSecurityOrigin->toURL();
-    bool targetSandboxed = localDocument ? localDocument->isSandboxed(SandboxFlag::Origin) : (remoteFrame && remoteFrame->frameDocumentIsSandboxedOrigin());
+    URL targetURL = localDocument ? localDocument->url() : targetOrigin->toURL();
+    bool targetSandboxed = localDocument ? localDocument->isSandboxed(SandboxFlag::Origin) : remoteThis->frameDocumentIsSandboxedOrigin();
 
     if (targetSandboxed || activeWindow.document()->isSandboxed(SandboxFlag::Origin)) {
         if (includeTargetOrigin == IncludeTargetOrigin::Yes)
@@ -1036,13 +1103,14 @@ bool DOMWindow::isInsecureScriptAccess(const LocalDOMWindow& activeWindow, const
 
         if (RefPtr frame = this->frame()) {
             if (RefPtr securityOrigin = frame->frameDocumentSecurityOrigin()) {
-                if (protect(protect(activeWindow.document())->securityOrigin())->isSameOriginDomain(*securityOrigin))
+                Ref activeDocument = *activeWindow.document();
+                if (isPlatformObjectSameOrigin(protect(activeDocument->securityOrigin()), activeDocument->agentClusterIdentifier(), *securityOrigin, frame->frameAgentClusterIdentifier()))
                     return false;
             }
         }
     }
 
-    activeWindow.printErrorMessage(crossDomainAccessErrorMessage(activeWindow, IncludeTargetOrigin::Yes));
+    activeWindow.printErrorMessage(crossDomainAccessErrorMessage(activeWindow, IncludeTargetOrigin::Yes), MessageSource::Security);
     return true;
 }
 

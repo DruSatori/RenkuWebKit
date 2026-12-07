@@ -27,11 +27,11 @@
 #pragma once
 
 #include "BytecodeBasicBlock.h"
-#include "BytecodeGeneratorBase.h"
 #include "CallLinkInfo.h"
 #include "ICStatusMap.h"
 #include "Instruction.h"
 #include "InstructionStream.h"
+#include "Label.h"
 #include "PropertyInlineCache.h"
 #include "WasmOps.h"
 
@@ -60,14 +60,13 @@ public:
 
     void dumpValue(VirtualRegister);
 
-    template<typename Traits>
-    void dumpValue(GenericBoundLabel<Traits>);
+    void dumpValue(BoundLabel);
 
     template<typename T>
     void dumpValue(T v) { m_out.print(v); }
 
 protected:
-    virtual CString registerName(VirtualRegister) const = 0;
+    virtual UTF8CString registerName(VirtualRegister) const = 0;
     virtual int outOfLineJumpOffset(typename InstructionStreamType::Offset) const = 0;
 
     BytecodeDumperBase(PrintStream& out)
@@ -99,11 +98,11 @@ protected:
 
     void dumpBytecode(const JSInstructionStream::Ref& it, const ICStatusMap&);
 
-    CString registerName(VirtualRegister) const override;
+    UTF8CString registerName(VirtualRegister) const override;
     int outOfLineJumpOffset(JSInstructionStream::Offset) const override;
 
 private:
-    virtual CString constantName(VirtualRegister) const;
+    virtual UTF8CString constantName(VirtualRegister) const;
 
     Block* m_block;
 };
@@ -125,7 +124,7 @@ public:
 private:
     using BytecodeDumper<Block>::BytecodeDumper;
 
-    ALWAYS_INLINE VM& NODELETE vm() const;
+    NODELETE ALWAYS_INLINE VM& vm() const;
 
     const Identifier& identifier(int index) const;
 };

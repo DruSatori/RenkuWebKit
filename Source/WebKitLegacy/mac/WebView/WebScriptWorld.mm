@@ -42,13 +42,15 @@
 @end
 
 using WorldMap = HashMap<SingleThreadWeakRef<WebCore::DOMWrapperWorld>, WebScriptWorld*>;
-static WorldMap& NODELETE allWorlds()
+NODELETE static WorldMap& allWorlds()
 {
     static WorldMap& map = *new WorldMap;
     return map;
 }
 
-@implementation WebScriptWorld
+@implementation WebScriptWorld {
+    RetainPtr<WebScriptWorldPrivate> _private;
+}
 
 - (id)initWithWorld:(Ref<WebCore::DOMWrapperWorld>&&)world
 {
@@ -56,7 +58,7 @@ static WorldMap& NODELETE allWorlds()
     if (!self)
         return nil;
 
-    _private = [[WebScriptWorldPrivate alloc] init];
+    _private = adoptNS([[WebScriptWorldPrivate alloc] init]);
     _private->world = WTF::move(world);
 
     ASSERT_ARG(world, !allWorlds().contains(*_private->world));
@@ -72,16 +74,13 @@ static WorldMap& NODELETE allWorlds()
 
 - (void)unregisterWorld
 {
-    _private->world->clearWrappers();
+    protect(_private->world)->clearWrappers();
 }
 
 - (void)dealloc
 {
     ASSERT(allWorlds().contains(*_private->world));
-    allWorlds().remove(*_private->world);
-
-    [_private release];
-    _private = nil;
+    allWorlds().remove(protect(*_private->world));
     [super dealloc];
 }
 

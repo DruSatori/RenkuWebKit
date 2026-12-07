@@ -69,6 +69,12 @@ static bool confirmShown;
 static bool promptShown;
 static size_t modalCount;
 
+static void resetSafeBrowsingFlags()
+{
+    warningShown = false;
+    didCloseCalled = false;
+}
+
 @interface SafeBrowsingNavigationDelegate : NSObject <WKNavigationDelegate, WKUIDelegatePrivate>
 @end
 
@@ -172,6 +178,8 @@ TEST(SafeBrowsing, Preference)
 
 static RetainPtr<WKWebView> safeBrowsingView()
 {
+    resetSafeBrowsingFlags();
+
     ClassMethodSwizzler swizzler(getSSBLookupContextClassSingleton(), @selector(sharedLookupContext), [TestLookupContext methodForSelector:@selector(sharedLookupContext)]);
 
     static RetainPtr delegate = adoptNS([SafeBrowsingNavigationDelegate new]);
@@ -227,6 +235,8 @@ TEST(SafeBrowsing, GoBack)
 
 TEST(SafeBrowsing, GoBackAfterRestoreFromSessionState)
 {
+    resetSafeBrowsingFlags();
+
     RetainPtr webView1 = adoptNS([WKWebView new]);
     [webView1 loadRequest:[NSURLRequest requestWithURL:[NSBundle.test_resourcesBundle URLForResource:@"simple" withExtension:@"html"]]];
     [webView1 _test_waitForDidFinishNavigation];
@@ -372,7 +382,7 @@ TEST(SafeBrowsing, URLObservation)
         if (urls.size() != expected.size())
             return;
         for (size_t i = 0; i < expected.size(); ++i)
-            EXPECT_STREQ(urls[i].string().utf8().data(), [expected[i] absoluteString].UTF8String);
+            EXPECT_WK_STREQ(urls[i].string(), [expected[i] absoluteString]);
     };
 
     {
@@ -456,9 +466,12 @@ TEST(SafeBrowsing, WKWebViewGoBack)
     [webView loadRequest:[NSURLRequest requestWithURL:resourceURL(@"simple3")]];
     while (![webView _safeBrowsingWarning])
         TestWebKitAPI::Util::spinRunLoop();
+    TestWebKitAPI::Util::run(&navigationFinished);
+
+    navigationFinished = false;
     [webView goBack];
     TestWebKitAPI::Util::run(&navigationFinished);
-    EXPECT_TRUE([[webView URL] isEqual:resourceURL(@"simple2")]);
+    EXPECT_WK_STREQ([[webView URL] absoluteString], [resourceURL(@"simple2") absoluteString]);
 }
 
 TEST(SafeBrowsing, WKWebViewGoBackIFrame)
@@ -512,7 +525,7 @@ TEST(SafeBrowsing, MissingFramework)
 
 TEST(SafeBrowsing, HangTimeout)
 {
-    DelayedLookupContext.delayDuration = 1000_s;
+    DelayedLookupContext.delayDuration = 1000;
     TestWebKitAPI::HTTPServer server({
         { "/test"_s, { "test"_s } },
     }, TestWebKitAPI::HTTPServer::Protocol::HttpsProxy);
@@ -533,7 +546,7 @@ TEST(SafeBrowsing, HangTimeout)
 
 TEST(SafeBrowsing, PostResponse)
 {
-    DelayedLookupContext.delayDuration = 25_ms;
+    DelayedLookupContext.delayDuration = 0.025;
     TestWebKitAPI::HTTPServer server({
         { "/test"_s, { "test"_s } },
     }, TestWebKitAPI::HTTPServer::Protocol::HttpsProxy);
@@ -555,7 +568,7 @@ TEST(SafeBrowsing, PostResponse)
 
 TEST(SafeBrowsing, PostResponseIframe)
 {
-    DelayedLookupContext.delayDuration = 25_ms;
+    DelayedLookupContext.delayDuration = 0.025;
     ClassMethodSwizzler swizzler(getSSBLookupContextClassSingleton(), @selector(sharedLookupContext), [DelayedLookupContext methodForSelector:@selector(sharedLookupContext)]);
 
     RetainPtr delegate = adoptNS([TestNavigationDelegate new]);
@@ -611,7 +624,7 @@ TEST(SafeBrowsing, PreresponseSafeBrowsingWarning)
 
 TEST(SafeBrowsing, PostResponseServerSideRedirect)
 {
-    DelayedLookupContext.delayDuration = 2_ms;
+    DelayedLookupContext.delayDuration = 0.002;
     TestWebKitAPI::HTTPServer server({
         { "/safe"_s, { 301, { { "Location"_s, "/redirectTarget"_s } } } },
         { "/redirectTarget"_s, { "hi"_s } },
@@ -706,7 +719,7 @@ TEST(SafeBrowsing, MultipleRedirectsLastPhishing)
 
 TEST(SafeBrowsing, PostResponseInjectedBundleSkipsDecidePolicyForResponse)
 {
-    DelayedLookupContext.delayDuration = 25_ms;
+    DelayedLookupContext.delayDuration = 0.025;
     TestWebKitAPI::HTTPServer server({
         { "/test"_s, { "test"_s } },
     });
@@ -728,7 +741,7 @@ TEST(SafeBrowsing, PostResponseInjectedBundleSkipsDecidePolicyForResponse)
 
 TEST(SafeBrowsing, WarningShownAfterCOOPProcessSwapWithSkippedResponse)
 {
-    DelayedLookupContext.delayDuration = 5_ms;
+    DelayedLookupContext.delayDuration = 0.005;
 
     TestWebKitAPI::HTTPServer server({
         { "/safe"_s, { "source"_s } },
@@ -766,7 +779,7 @@ TEST(SafeBrowsing, WarningShownAfterCOOPProcessSwapWithSkippedResponse)
 
 TEST(SafeBrowsing, WarningShownAfterCOOPProcessSwapWithSkippedResponseSlowLookup)
 {
-    DelayedLookupContext.delayDuration = 100_ms;
+    DelayedLookupContext.delayDuration = 0.1;
 
     TestWebKitAPI::HTTPServer server({
         { "/safe"_s, { "source"_s } },
@@ -803,7 +816,7 @@ TEST(SafeBrowsing, WarningShownAfterCOOPProcessSwapWithSkippedResponseSlowLookup
 
 TEST(SafeBrowsing, WarningShownAfterCOOPProcessSwap)
 {
-    DelayedLookupContext.delayDuration = 5_ms;
+    DelayedLookupContext.delayDuration = 0.005;
 
     TestWebKitAPI::HTTPServer server({
         { "/safe"_s, { "source"_s } },
@@ -841,7 +854,7 @@ TEST(SafeBrowsing, WarningShownAfterCOOPProcessSwap)
 
 TEST(SafeBrowsing, WarningShownAfterCOOPProcessSwapSlowLookup)
 {
-    DelayedLookupContext.delayDuration = 100_ms;
+    DelayedLookupContext.delayDuration = 0.1;
 
     TestWebKitAPI::HTTPServer server({
         { "/safe"_s, { "source"_s } },
@@ -879,7 +892,7 @@ TEST(SafeBrowsing, WarningShownAfterCOOPProcessSwapSlowLookup)
 
 TEST(SafeBrowsing, WarningShownWhenLookupCompletesBeforeResponse)
 {
-    DelayedLookupContext.delayDuration = 5_ms;
+    DelayedLookupContext.delayDuration = 0.005;
     RetainPtr handler = adoptNS([[TestURLSchemeHandler alloc] init]);
     RetainPtr configuration = adoptNS([[WKWebViewConfiguration alloc] init]);
     [configuration setURLSchemeHandler:handler.get() forURLScheme:@"sb"];
@@ -908,7 +921,7 @@ TEST(SafeBrowsing, WarningShownWhenLookupCompletesBeforeResponse)
 
 TEST(SafeBrowsing, WarningShownAfterRedirectWithLateResult)
 {
-    DelayedLookupContext.delayDuration = 5_ms;
+    DelayedLookupContext.delayDuration = 0.005;
     RetainPtr handler = adoptNS([[TestURLSchemeHandler alloc] init]);
     RetainPtr configuration = adoptNS([[WKWebViewConfiguration alloc] init]);
     [configuration setURLSchemeHandler:handler.get() forURLScheme:@"sb"];
@@ -944,7 +957,7 @@ TEST(SafeBrowsing, WarningShownAfterRedirectWithLateResult)
 
 TEST(SafeBrowsing, PostTimeout)
 {
-    DelayedLookupContext.delayDuration = 100_ms;
+    DelayedLookupContext.delayDuration = 0.1;
     TestWebKitAPI::HTTPServer server({
         { "/test"_s, { "test"_s } },
     }, TestWebKitAPI::HTTPServer::Protocol::HttpsProxy);
@@ -1027,7 +1040,7 @@ TEST(SafeBrowsing, ModalShownImmediatelyWhenNoCheck)
 
 TEST(SafeBrowsing, ModalDeferredDuringCheck)
 {
-    DelayedLookupContext.delayDuration = 1000_ms;
+    DelayedLookupContext.delayDuration = 1;
     TestWebKitAPI::HTTPServer server({
         { "/malicious"_s, { "<html><body><script>alert('deferred')</script><h1>Test</h1></body></html>"_s } },
     }, TestWebKitAPI::HTTPServer::Protocol::HttpsProxy);
@@ -1067,7 +1080,7 @@ TEST(SafeBrowsing, ModalDeferredDuringCheck)
 
 TEST(SafeBrowsing, DeferredModalShownWhenProceedingThroughWarning)
 {
-    DelayedLookupContext.delayDuration = 1000_ms;
+    DelayedLookupContext.delayDuration = 1;
     TestWebKitAPI::HTTPServer server({
         { "/malicious"_s, { "<html><body onload='alert(\"proceed test\")'><h1>Test</h1></body></html>"_s } },
     }, TestWebKitAPI::HTTPServer::Protocol::HttpsProxy);
@@ -1111,7 +1124,7 @@ TEST(SafeBrowsing, DeferredModalShownWhenProceedingThroughWarning)
 
 TEST(SafeBrowsing, DeferredModalSuppressedWhenGoingBack)
 {
-    DelayedLookupContext.delayDuration = 1000_ms;
+    DelayedLookupContext.delayDuration = 1;
     TestWebKitAPI::HTTPServer server({
         { "/malicious"_s, { "<html><body onload='alert(\"should not show\")'><h1>Phishing</h1></body></html>"_s } },
     }, TestWebKitAPI::HTTPServer::Protocol::HttpsProxy);
@@ -1156,7 +1169,7 @@ TEST(SafeBrowsing, DeferredModalSuppressedWhenGoingBack)
 
 TEST(SafeBrowsing, MultipleDeferredModalsShownInOrder)
 {
-    DelayedLookupContext.delayDuration = 1000_ms;
+    DelayedLookupContext.delayDuration = 1;
     TestWebKitAPI::HTTPServer server({
         { "/malicious"_s, { "<html><body onload='test()'><script>function test() { alert('first'); alert('second'); alert('third'); }</script></body></html>"_s } },
     }, TestWebKitAPI::HTTPServer::Protocol::HttpsProxy);
@@ -1196,14 +1209,14 @@ TEST(SafeBrowsing, MultipleDeferredModalsShownInOrder)
         TestWebKitAPI::Util::spinRunLoop();
 
     EXPECT_EQ(modalMessages.size(), 3u);
-    EXPECT_STREQ(modalMessages[0].utf8().data(), "first");
-    EXPECT_STREQ(modalMessages[1].utf8().data(), "second");
-    EXPECT_STREQ(modalMessages[2].utf8().data(), "third");
+    EXPECT_EQ(modalMessages[0], "first"_s);
+    EXPECT_EQ(modalMessages[1], "second"_s);
+    EXPECT_EQ(modalMessages[2], "third"_s);
 }
 
 TEST(SafeBrowsing, DeferredModalsClearedOnNavigation)
 {
-    DelayedLookupContext.delayDuration = 1000_ms;
+    DelayedLookupContext.delayDuration = 1;
     TestWebKitAPI::HTTPServer server({
         { "/malicious"_s, { "<html><body onload='alert(\"deferred\")'><h1>Test</h1></body></html>"_s } },
     }, TestWebKitAPI::HTTPServer::Protocol::HttpsProxy);
@@ -1273,7 +1286,7 @@ TEST(SafeBrowsing, ModalShownWhenCheckCompletesClean)
 
 TEST(SafeBrowsing, AllModalTypesProperlyDeferred)
 {
-    DelayedLookupContext.delayDuration = 1000_ms;
+    DelayedLookupContext.delayDuration = 1;
     TestWebKitAPI::HTTPServer server({
         { "/malicious"_s, { "<html><body onload='test()'><script>function test() { alert('test alert'); confirm('test confirm'); prompt('test prompt', 'default'); }</script></body></html>"_s } },
     }, TestWebKitAPI::HTTPServer::Protocol::HttpsProxy);
@@ -1321,9 +1334,9 @@ TEST(SafeBrowsing, AllModalTypesProperlyDeferred)
         TestWebKitAPI::Util::spinRunLoop();
 
     EXPECT_EQ(modalTypes.size(), 3u);
-    EXPECT_STREQ(modalTypes[0].utf8().data(), "alert");
-    EXPECT_STREQ(modalTypes[1].utf8().data(), "confirm");
-    EXPECT_STREQ(modalTypes[2].utf8().data(), "prompt");
+    EXPECT_EQ(modalTypes[0], "alert"_s);
+    EXPECT_EQ(modalTypes[1], "confirm"_s);
+    EXPECT_EQ(modalTypes[2], "prompt"_s);
 }
 
 TEST(SafeBrowsing, NavigationFromWarningPage)
@@ -1358,8 +1371,7 @@ TEST(SafeBrowsing, NavigationFromWarningPage)
         [task didFinish];
     }];
 
-    didCloseCalled = false;
-    warningShown = false;
+    resetSafeBrowsingFlags();
 
     [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"sb://host/phishing"]]];
 
@@ -1406,8 +1418,7 @@ TEST(SafeBrowsing, SetTimeoutNavigationFromWarningPage)
         [task didFinish];
     }];
 
-    didCloseCalled = false;
-    warningShown = false;
+    resetSafeBrowsingFlags();
 
     [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"sb://host/phishing"]]];
 
@@ -1422,7 +1433,7 @@ TEST(SafeBrowsing, SetTimeoutNavigationFromWarningPage)
 
 TEST(SafeBrowsing, DownloadDeferredAndBlockedBySafeBrowsing)
 {
-    DelayedLookupContext.delayDuration = 50_ms;
+    DelayedLookupContext.delayDuration = 0.05;
     TestWebKitAPI::HTTPServer server({
         { "/malicious"_s, { "download-content"_s } },
     }, TestWebKitAPI::HTTPServer::Protocol::HttpsProxy);
@@ -1456,7 +1467,7 @@ TEST(SafeBrowsing, DownloadDeferredAndBlockedBySafeBrowsingPostTimeout)
 {
     // Use a delay longer than the ~250ms listener timeout to verify the deferral
     // waits for the actual Safe Browsing result, not just the timeout.
-    DelayedLookupContext.delayDuration = 500_ms;
+    DelayedLookupContext.delayDuration = 0.5;
     TestWebKitAPI::HTTPServer server({
         { "/malicious"_s, { "download-content"_s } },
     }, TestWebKitAPI::HTTPServer::Protocol::HttpsProxy);
@@ -1488,7 +1499,7 @@ TEST(SafeBrowsing, DownloadDeferredAndBlockedBySafeBrowsingPostTimeout)
 
 TEST(SafeBrowsing, CleanDownloadProceedsAfterSafeBrowsingCheck)
 {
-    DelayedLookupContext.delayDuration = 50_ms;
+    DelayedLookupContext.delayDuration = 0.05;
     TestWebKitAPI::HTTPServer server({
         { "/safe"_s, { "download-content"_s } },
     }, TestWebKitAPI::HTTPServer::Protocol::HttpsProxy);
@@ -1518,7 +1529,7 @@ TEST(SafeBrowsing, CleanDownloadProceedsAfterSafeBrowsingCheck)
 
 TEST(SafeBrowsing, SubframeDownloadBlockedBySafeBrowsing)
 {
-    DelayedLookupContext.delayDuration = 50_ms;
+    DelayedLookupContext.delayDuration = 0.05;
     TestWebKitAPI::HTTPServer server({
         { "/safe"_s, { "<html><body><iframe src='https://evil.com/malicious'></iframe></body></html>"_s } },
         { "/malicious"_s, { "download-content"_s } },
@@ -1567,7 +1578,7 @@ TEST(SafeBrowsing, SubframeDownloadBlockedBySafeBrowsing)
 
 TEST(SafeBrowsing, NavigationActionDownloadDeferredBySafeBrowsing)
 {
-    DelayedLookupContext.delayDuration = 50_ms;
+    DelayedLookupContext.delayDuration = 0.05;
     TestWebKitAPI::HTTPServer server({
         { "/malicious"_s, { "content"_s } },
     }, TestWebKitAPI::HTTPServer::Protocol::HttpsProxy);

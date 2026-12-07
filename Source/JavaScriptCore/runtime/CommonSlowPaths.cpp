@@ -103,17 +103,19 @@ namespace JSC {
 
 #define END_IMPL() RETURN_TWO(pc, callFrame)
 
+#define THROW_IMPL() RETURN_TWO(pc, LLInt::exceptionSignal())
+
 #define THROW(exceptionToThrow) do {                        \
         throwException(globalObject, throwScope, exceptionToThrow); \
         RETURN_TO_THROW(pc);                          \
-        END_IMPL();                                         \
+        THROW_IMPL();                                       \
     } while (false)
 
 #define CHECK_EXCEPTION() do {                    \
         doExceptionFuzzingIfEnabled(globalObject, throwScope, "CommonSlowPaths", pc);   \
         if (throwScope.exception()) [[unlikely]] {   \
             RETURN_TO_THROW(pc);                     \
-            END_IMPL();                              \
+            THROW_IMPL();                            \
         }                                            \
     } while (false)
 
@@ -185,7 +187,7 @@ JSC_DEFINE_COMMON_SLOW_PATH(slow_path_create_this)
         }
     } else {
         // https://tc39.es/ecma262/#sec-getprototypefromconstructor
-        JSValue proto = constructorAsObject->get(globalObject, vm.propertyNames->prototype);
+        JSValue proto = constructorAsObject->get(globalObject, Identifiers::prototypeAtom());
         CHECK_EXCEPTION();
         if (proto.isObject())
             result = constructEmptyObject(globalObject, asObject(proto));
@@ -237,7 +239,7 @@ static JSClass* createInternalFieldObject(JSGlobalObject* globalObject, VM& vm, 
 
     Structure* structure = InternalFunction::createSubclassStructure(globalObject, constructorAsObject, baseStructure);
     RETURN_IF_EXCEPTION(scope, nullptr);
-    JSClass* result = JSClass::create(vm, structure);
+    JSClass* result = JSClass::create(vm, structure, bytecode.m_numberOfFrameSlots);
 
     JSFunction* constructor = dynamicDowncast<JSFunction>(constructorAsObject);
     if (constructor && constructor->canUseAllocationProfiles()) {
@@ -264,19 +266,11 @@ JSC_DEFINE_COMMON_SLOW_PATH(slow_path_create_async_generator)
     RETURN(createInternalFieldObject<JSAsyncGenerator>(globalObject, vm, codeBlock, bytecode, asObject(GET(bytecode.m_callee).jsValue()), globalObject->asyncGeneratorStructure()));
 }
 
-JSC_DEFINE_COMMON_SLOW_PATH(slow_path_new_generator)
-{
-    BEGIN();
-    auto bytecode = pc->as<OpNewGenerator>();
-    JSGenerator* result = JSGenerator::create(vm, globalObject->generatorStructure());
-    RETURN(result);
-}
-
 JSC_DEFINE_COMMON_SLOW_PATH(slow_path_new_async_function_generator)
 {
     BEGIN();
     auto bytecode = pc->as<OpNewAsyncFunctionGenerator>();
-    JSAsyncFunctionGenerator* result = JSAsyncFunctionGenerator::create(vm, globalObject->asyncFunctionGeneratorStructure());
+    JSAsyncFunctionGenerator* result = JSAsyncFunctionGenerator::create(vm, globalObject->asyncFunctionGeneratorStructure(), bytecode.m_numberOfFrameSlots);
     RETURN(result);
 }
 
@@ -286,7 +280,8 @@ JSC_DEFINE_COMMON_SLOW_PATH(slow_path_to_this)
     auto bytecode = pc->as<OpToThis>();
     auto& metadata = bytecode.metadata(codeBlock);
     JSValue v1 = GET(bytecode.m_srcDst).jsValue();
-    if (v1.isCell()) {
+    auto value = v1.toThis(globalObject, bytecode.m_ecmaMode);
+    if (v1.isObject() && value == v1) {
         StructureID myStructureID = v1.asCell()->structureID();
         StructureID otherStructureID = metadata.m_cachedStructureID;
         if (myStructureID != otherStructureID) {
@@ -305,7 +300,6 @@ JSC_DEFINE_COMMON_SLOW_PATH(slow_path_to_this)
     // different object that still has the same structure on the fast path since it'll produce
     // the same SpeculatedType. Therefore, we don't need to worry about value profiling on the
     // fast path.
-    auto value = v1.toThis(globalObject, bytecode.m_ecmaMode);
     RETURN_WITH_PROFILING_CUSTOM(bytecode.m_srcDst, value, PROFILE_VALUE(value));
 }
 
@@ -396,17 +390,13 @@ JSC_DEFINE_COMMON_SLOW_PATH(slow_path_to_string)
 }
 
 #if ENABLE(JIT)
-static void NODELETE updateArithProfileForUnaryArithOp(UnaryArithProfile& profile, JSValue result, JSValue operand)
+NODELETE static void updateArithProfileForUnaryArithOp(UnaryArithProfile& profile, JSValue result, JSValue operand)
 {
     profile.observeArg(operand);
     ASSERT(result.isNumber() || result.isBigInt());
 
     if (result.isHeapBigInt())
         profile.setObservedHeapBigInt();
-#if USE(BIGINT32)
-    else if (result.isBigInt32())
-        profile.setObservedBigInt32();
-#endif
     else {
         ASSERT(result.isNumber());
         if (!result.isInt32()) {
@@ -418,13 +408,8 @@ static void NODELETE updateArithProfileForUnaryArithOp(UnaryArithProfile& profil
                 profile.setObservedNegZeroDouble();
             else {
                 profile.setObservedNonNegZeroDouble();
-                
-                // The Int52 overflow check here intentionally omits 1ll << 51 as a valid negative Int52 value.
-                // Therefore, we will get a false positive if the result is that value. This is intentionally
-                // done to simplify the checking algorithm.
-                static const int64_t int52OverflowPoint = (1ll << 51);
-                int64_t int64Val = truncateDoubleToInt64(std::abs(doubleVal));
-                if (int64Val >= int52OverflowPoint)
+
+                if (ObservedResults::isInt52Overflow(doubleVal))
                     profile.setObservedInt52Overflow();
             }
         }
@@ -443,16 +428,6 @@ JSC_DEFINE_COMMON_SLOW_PATH(slow_path_negate)
     CHECK_EXCEPTION();
 
     auto& profile = codeBlock->unlinkedCodeBlock()->unaryArithProfile(bytecode.m_profileIndex);
-
-#if USE(BIGINT32)
-    if (primValue.isBigInt32()) {
-        JSValue result = JSBigInt::unaryMinus(globalObject, primValue.bigInt32AsInt32());
-        CHECK_EXCEPTION();
-        RETURN_WITH_PROFILING(result, {
-            updateArithProfileForUnaryArithOp(profile, result, operand);
-        });
-    }
-#endif
 
     if (primValue.isHeapBigInt()) {
         JSValue result = JSBigInt::unaryMinus(globalObject, primValue.asHeapBigInt());
@@ -485,21 +460,12 @@ static void updateArithProfileForBinaryArithOp(JSGlobalObject*, CodeBlock* codeB
             else {
                 profile.setObservedNonNegZeroDouble();
 
-                // The Int52 overflow check here intentionally omits 1ll << 51 as a valid negative Int52 value.
-                // Therefore, we will get a false positive if the result is that value. This is intentionally
-                // done to simplify the checking algorithm.
-                static const int64_t int52OverflowPoint = (1ll << 51);
-                int64_t int64Val = truncateDoubleToInt64(std::abs(doubleVal));
-                if (int64Val >= int52OverflowPoint)
+                if (ObservedResults::isInt52Overflow(doubleVal))
                     profile.setObservedInt52Overflow();
             }
         }
     } else if (result.isHeapBigInt())
         profile.setObservedHeapBigInt();
-#if USE(BIGINT32)
-    else if (result.isBigInt32())
-        profile.setObservedBigInt32();
-#endif
     else 
         profile.setObservedNonNumeric();
 }
@@ -823,13 +789,16 @@ ALWAYS_INLINE UGPRPair iteratorOpenTryFastImpl(VM& vm, JSGlobalObject* globalObj
     if (iterationMode != IterationMode::Generic && !canUseFastIterationMode(metadata.m_iterationMetadata.seenModes, iterationMode)) [[unlikely]]
         iterationMode = IterationMode::Generic;
 
+    // For-of and spread run no user code between opening the iterator and its first step, so an empty collection's
+    // iterator is never observed. Destructuring evaluates targets in between, and so can a debugger pause.
+    bool canShareExhaustedIterator = bytecode.m_isImmediatelyStepped && !codeBlock->wasCompiledWithDebuggingOpcodes();
+
     switch (iterationMode) {
     case IterationMode::FastArray: {
         // We should be good to go.
         metadata.m_iterationMetadata.seenModes = metadata.m_iterationMetadata.seenModes | IterationMode::FastArray;
-        GET(bytecode.m_next) = vm.fastArrayValuesSentinel();
-        auto* iteratedObject = uncheckedDowncast<JSObject>(iterable);
-        iterator = JSArrayIterator::create(vm, globalObject->arrayIteratorStructure(), iteratedObject, IterationKind::Values);
+        GET(bytecode.m_next) = jsNumber(0);
+        iterator = vm.fastArraySentinel();
         PROFILE_VALUE_IN(iterator.jsValue(), m_iteratorValueProfile);
         return encodeResult(pc, reinterpret_cast<void*>(static_cast<uintptr_t>(IterationMode::FastArray)));
     }
@@ -858,7 +827,10 @@ ALWAYS_INLINE UGPRPair iteratorOpenTryFastImpl(VM& vm, JSGlobalObject* globalObj
         metadata.m_iterationMetadata.seenModes = metadata.m_iterationMetadata.seenModes | IterationMode::FastMap;
         GET(bytecode.m_next) = vm.fastMapEntriesSentinel();
         auto* map = uncheckedDowncast<JSMap>(iterable);
-        iterator = JSMapIterator::create(vm, globalObject->mapIteratorStructure(), map, IterationKind::Entries);
+        if (canShareExhaustedIterator && !map->storage())
+            iterator = globalObject->exhaustedMapIterator();
+        else
+            iterator = JSMapIterator::create(vm, globalObject->mapIteratorStructure(), map, IterationKind::Entries);
         PROFILE_VALUE_IN(iterator.jsValue(), m_iteratorValueProfile);
         return encodeResult(pc, reinterpret_cast<void*>(static_cast<uintptr_t>(IterationMode::FastMap)));
     }
@@ -885,7 +857,10 @@ ALWAYS_INLINE UGPRPair iteratorOpenTryFastImpl(VM& vm, JSGlobalObject* globalObj
         metadata.m_iterationMetadata.seenModes = metadata.m_iterationMetadata.seenModes | IterationMode::FastSet;
         GET(bytecode.m_next) = vm.fastSetValuesSentinel();
         auto* set = uncheckedDowncast<JSSet>(iterable);
-        iterator = JSSetIterator::create(vm, globalObject->setIteratorStructure(), set, IterationKind::Values);
+        if (canShareExhaustedIterator && !set->storage())
+            iterator = globalObject->exhaustedSetIterator();
+        else
+            iterator = JSSetIterator::create(vm, globalObject->setIteratorStructure(), set, IterationKind::Values);
         PROFILE_VALUE_IN(iterator.jsValue(), m_iteratorValueProfile);
         return encodeResult(pc, reinterpret_cast<void*>(static_cast<uintptr_t>(IterationMode::FastSet)));
     }
@@ -908,9 +883,8 @@ ALWAYS_INLINE UGPRPair iteratorOpenTryFastImpl(VM& vm, JSGlobalObject* globalObj
 
     case IterationMode::FastString: {
         metadata.m_iterationMetadata.seenModes = metadata.m_iterationMetadata.seenModes | IterationMode::FastString;
-        GET(bytecode.m_next) = vm.fastStringValuesSentinel();
-        auto* string = asString(iterable);
-        iterator = JSStringIterator::create(vm, globalObject->stringIteratorStructure(), string);
+        GET(bytecode.m_next) = jsNumber(0);
+        iterator = vm.fastStringSentinel();
         PROFILE_VALUE_IN(iterator.jsValue(), m_iteratorValueProfile);
         return encodeResult(pc, reinterpret_cast<void*>(static_cast<uintptr_t>(IterationMode::FastString)));
     }
@@ -988,10 +962,10 @@ ALWAYS_INLINE UGPRPair asyncIteratorOpenTryFastImpl(VM& vm, JSGlobalObject* glob
         && symbolIterator == globalObject->linkTimeConstant(LinkTimeConstant::asyncIteratorPrototypeSymbolAsyncIterator)) {
         JSObject* iterableObject = asObject(iterable);
         PropertySlot slot(iterableObject, PropertySlot::InternalMethodType::VMInquiry, &vm);
-        bool found = iterableObject->getPropertySlot(globalObject, vm.propertyNames->next, slot);
+        bool found = iterableObject->getPropertySlot(globalObject, Identifiers::nextAtom(), slot);
         RETURN_IF_EXCEPTION(throwScope, encodeResult(nullptr, reinterpret_cast<void*>(static_cast<uintptr_t>(IterationMode::Generic))));
 
-        if (found && slot.isValue() && slot.getValue(globalObject, vm.propertyNames->next) == globalObject->linkTimeConstant(LinkTimeConstant::asyncGeneratorPrototypeNext))
+        if (found && slot.isValue() && slot.getValue(globalObject, Identifiers::nextAtom()) == globalObject->linkTimeConstant(LinkTimeConstant::asyncGeneratorPrototypeNext))
             iterationMode = IterationMode::FastAsyncGenerator;
         RETURN_IF_EXCEPTION(throwScope, encodeResult(nullptr, reinterpret_cast<void*>(static_cast<uintptr_t>(IterationMode::Generic))));
     }
@@ -1147,20 +1121,6 @@ ALWAYS_INLINE UGPRPair iteratorNextTryFastImpl(VM& vm, JSGlobalObject* globalObj
         return encodeResult(pc, reinterpret_cast<void*>(mode));
     }
 
-    if (auto stringIterator = dynamicDowncast<JSStringIterator>(iterator)) {
-        metadata.m_iterationMetadata.seenModes = metadata.m_iterationMetadata.seenModes | IterationMode::FastString;
-        JSString* value = stringIterator->nextWithAdvance(globalObject, vm);
-        CHECK_EXCEPTION();
-        bool done = !value;
-        GET(bytecode.m_done) = jsBoolean(done);
-        if (!done) {
-            PROFILE_VALUE_IN(value, m_valueValueProfile);
-            GET(bytecode.m_value) = value;
-        } else
-            GET(bytecode.m_value) = JSValue();
-        return encodeResult(pc, reinterpret_cast<void*>(IterationMode::FastString));
-    }
-
     RELEASE_ASSERT_NOT_REACHED();
 }
 
@@ -1180,6 +1140,107 @@ JSC_DEFINE_COMMON_SLOW_PATH(iterator_next_try_fast_wide32)
 {
     BEGIN();
     return iteratorNextTryFastImpl<Wide32>(vm, globalObject, codeBlock, callFrame, throwScope, pc);
+}
+
+template<OpcodeSize width>
+ALWAYS_INLINE UGPRPair iteratorNextFastArrayImpl(VM& vm, JSGlobalObject* globalObject, CodeBlock* codeBlock, CallFrame* callFrame, ThrowScope& throwScope, const JSInstruction* pc)
+{
+    auto bytecode = pc->asKnownWidth<OpIteratorNext, width>();
+    auto& metadata = bytecode.metadata(codeBlock);
+    ASSERT(GET(bytecode.m_iterator).jsValue() == vm.fastArraySentinel());
+
+    JSValue iterable = GET(bytecode.m_iterable).jsValue();
+    RELEASE_ASSERT(isJSArray(iterable));
+    auto* array = asArray(iterable);
+    metadata.m_iterableProfile.observeStructureID(array->structureID());
+    metadata.m_iterationMetadata.seenModes = metadata.m_iterationMetadata.seenModes | IterationMode::FastArray;
+
+    JSValue index = GET(bytecode.m_next).jsValue();
+    JSValue value;
+    bool hasNext = iteratorNextFastArray(globalObject, array, index, value);
+    GET(bytecode.m_next) = index;
+    CHECK_EXCEPTION();
+    GET(bytecode.m_done) = jsBoolean(!hasNext);
+    if (hasNext)
+        PROFILE_VALUE_IN(value, m_valueValueProfile);
+    GET(bytecode.m_value) = value;
+    END_IMPL();
+}
+
+JSC_DEFINE_COMMON_SLOW_PATH(iterator_next_fast_array_narrow)
+{
+    BEGIN();
+    return iteratorNextFastArrayImpl<Narrow>(vm, globalObject, codeBlock, callFrame, throwScope, pc);
+}
+
+JSC_DEFINE_COMMON_SLOW_PATH(iterator_next_fast_array_wide16)
+{
+    BEGIN();
+    return iteratorNextFastArrayImpl<Wide16>(vm, globalObject, codeBlock, callFrame, throwScope, pc);
+}
+
+JSC_DEFINE_COMMON_SLOW_PATH(iterator_next_fast_array_wide32)
+{
+    BEGIN();
+    return iteratorNextFastArrayImpl<Wide32>(vm, globalObject, codeBlock, callFrame, throwScope, pc);
+}
+
+template<OpcodeSize width>
+ALWAYS_INLINE UGPRPair iteratorNextFastStringImpl(VM& vm, JSGlobalObject* globalObject, CodeBlock* codeBlock, CallFrame* callFrame, ThrowScope& throwScope, const JSInstruction* pc)
+{
+    auto bytecode = pc->asKnownWidth<OpIteratorNext, width>();
+    auto& metadata = bytecode.metadata(codeBlock);
+    ASSERT(GET(bytecode.m_iterator).jsValue() == vm.fastStringSentinel());
+    metadata.m_iterationMetadata.seenModes = metadata.m_iterationMetadata.seenModes | IterationMode::FastString;
+
+    auto* string = asString(GET(bytecode.m_iterable).jsValue());
+    auto [value, nextPosition] = JSStringIterator::advance(globalObject, vm, string, GET(bytecode.m_next).jsValue().asInt32());
+    CHECK_EXCEPTION();
+    GET(bytecode.m_next) = jsNumber(nextPosition);
+    GET(bytecode.m_done) = jsBoolean(!value);
+    if (value)
+        PROFILE_VALUE_IN(value, m_valueValueProfile);
+    GET(bytecode.m_value) = value;
+    END_IMPL();
+}
+
+JSC_DEFINE_COMMON_SLOW_PATH(iterator_next_fast_string_narrow)
+{
+    BEGIN();
+    return iteratorNextFastStringImpl<Narrow>(vm, globalObject, codeBlock, callFrame, throwScope, pc);
+}
+
+JSC_DEFINE_COMMON_SLOW_PATH(iterator_next_fast_string_wide16)
+{
+    BEGIN();
+    return iteratorNextFastStringImpl<Wide16>(vm, globalObject, codeBlock, callFrame, throwScope, pc);
+}
+
+JSC_DEFINE_COMMON_SLOW_PATH(iterator_next_fast_string_wide32)
+{
+    BEGIN();
+    return iteratorNextFastStringImpl<Wide32>(vm, globalObject, codeBlock, callFrame, throwScope, pc);
+}
+
+JSC_DEFINE_COMMON_SLOW_PATH(slow_path_iterator_close_check)
+{
+    BEGIN();
+    auto bytecode = pc->as<OpIteratorCloseCheck>();
+    JSValue iterable = GET(bytecode.m_iterable).jsValue();
+    if (GET(bytecode.m_iterator).jsValue() == vm.fastStringSentinel()) {
+        RELEASE_ASSERT(iterable.isString());
+        auto* iterator = JSStringIterator::create(vm, globalObject->stringIteratorStructure(), asString(iterable));
+        iterator->setIndex(GET(bytecode.m_next).jsValue().asInt32());
+        GET(bytecode.m_iterator) = iterator;
+        END_IMPL();
+    }
+
+    ASSERT(GET(bytecode.m_iterator).jsValue() == vm.fastArraySentinel());
+    RELEASE_ASSERT(isJSArray(iterable));
+    auto* iterator = JSArrayIterator::create(vm, globalObject->arrayIteratorStructure(), asArray(iterable), IterationKind::Values);
+    iterator->setIndex(GET(bytecode.m_next).jsValue().asAnyInt());
+    GET(bytecode.m_iterator) = iterator;
+    END_IMPL();
 }
 
 JSC_DEFINE_COMMON_SLOW_PATH(slow_path_strcat)
@@ -1291,7 +1352,7 @@ JSC_DEFINE_COMMON_SLOW_PATH(slow_path_enumerator_in_by_val)
     CHECK_EXCEPTION();
     JSPropertyNameEnumerator* enumerator = uncheckedDowncast<JSPropertyNameEnumerator>(GET(bytecode.m_enumerator).jsValue());
     if (auto* base = baseValue.getObject()) {
-        if (mode == JSPropertyNameEnumerator::OwnStructureMode && base->structureID() == enumerator->cachedStructureID())
+        if (mode == JSPropertyNameEnumerator::OwnStructureMode && base->structureID() == enumerator->cachedStructureIDForNames())
             RETURN(jsBoolean(true));
 
         if (mode == JSPropertyNameEnumerator::IndexedMode)
@@ -1330,7 +1391,7 @@ JSC_DEFINE_COMMON_SLOW_PATH(slow_path_enumerator_has_own_property)
 
     JSPropertyNameEnumerator* enumerator = uncheckedDowncast<JSPropertyNameEnumerator>(GET(bytecode.m_enumerator).jsValue());
     if (auto* base = baseValue.getObject()) {
-        if (mode == JSPropertyNameEnumerator::OwnStructureMode && base->structureID() == enumerator->cachedStructureID())
+        if (mode == JSPropertyNameEnumerator::OwnStructureMode && base->structureID() == enumerator->cachedStructureIDForNames())
             RETURN(jsBoolean(true));
 
         if (mode == JSPropertyNameEnumerator::IndexedMode)

@@ -23,15 +23,13 @@
 #include "SVGAngleValue.h"
 
 #include "CSSParserContext.h"
-#include "CSSParserTokenRange.h"
+#include "CSSPrimitiveNumericTypes+Serialization.h"
 #include "CSSPropertyParserConsumer+AngleDefinitions.h"
-#include "CSSPropertyParserConsumer+MetaConsumer.h"
+#include "CSSPropertyParserConsumer+MetaParser.h"
 #include "CSSPropertyParserConsumer+NumberDefinitions.h"
-#include "CSSTokenizer.h"
 #include "ExceptionOr.h"
 #include <wtf/MathExtras.h>
 #include <wtf/TZoneMallocInlines.h>
-#include <wtf/text/MakeString.h>
 
 namespace WebCore {
 
@@ -76,27 +74,26 @@ void SVGAngleValue::setValue(float value)
     ASSERT_NOT_REACHED();
 }
 
-String SVGAngleValue::valueAsString() const
+static inline ASCIILiteral svgAngleTypeToUnitString(SVGAngleValue::Type type)
 {
-    switch (m_unitType) {
-    case SVG_ANGLETYPE_DEG:
-        return makeString(m_valueInSpecifiedUnits, "deg"_s);
-    case SVG_ANGLETYPE_RAD:
-        return makeString(m_valueInSpecifiedUnits, "rad"_s);
-    case SVG_ANGLETYPE_TURN:
-        return makeString(m_valueInSpecifiedUnits, "turn"_s);
-    case SVG_ANGLETYPE_GRAD:
-        return makeString(m_valueInSpecifiedUnits, "grad"_s);
-    case SVG_ANGLETYPE_UNSPECIFIED:
-    case SVG_ANGLETYPE_UNKNOWN:
-        return String::number(m_valueInSpecifiedUnits);
+    switch (type) {
+    case SVGAngleValue::SVG_ANGLETYPE_DEG:  return CSS::unitString(CSS::AngleUnit::Deg);
+    case SVGAngleValue::SVG_ANGLETYPE_RAD:  return CSS::unitString(CSS::AngleUnit::Rad);
+    case SVGAngleValue::SVG_ANGLETYPE_GRAD: return CSS::unitString(CSS::AngleUnit::Grad);
+    case SVGAngleValue::SVG_ANGLETYPE_TURN: return CSS::unitString(CSS::AngleUnit::Turn);
+    case SVGAngleValue::SVG_ANGLETYPE_UNSPECIFIED:
+    case SVGAngleValue::SVG_ANGLETYPE_UNKNOWN:
+        break;
     }
-
-    ASSERT_NOT_REACHED();
-    return String();
+    return { };
 }
 
-static inline SVGAngleValue::Type NODELETE cssAngleUnitToSVGAngleType(CSS::AngleUnit unit)
+String SVGAngleValue::valueAsString() const
+{
+    return CSS::formatCSSNumberValue(CSS::SerializableNumber { m_valueInSpecifiedUnits, svgAngleTypeToUnitString(m_unitType) });
+}
+
+NODELETE static inline SVGAngleValue::Type cssAngleUnitToSVGAngleType(CSS::AngleUnit unit)
 {
     switch (unit) {
     case CSS::AngleUnit::Deg:   return SVGAngleValue::SVG_ANGLETYPE_DEG;
@@ -108,7 +105,7 @@ static inline SVGAngleValue::Type NODELETE cssAngleUnitToSVGAngleType(CSS::Angle
     return SVGAngleValue::SVG_ANGLETYPE_UNKNOWN;
 }
 
-ExceptionOr<void> SVGAngleValue::setValueAsString(const String& value)
+ExceptionOr<void> SVGAngleValue::setValueAsString(StringView value)
 {
     if (value.isEmpty()) {
         m_unitType = SVG_ANGLETYPE_UNSPECIFIED;
@@ -127,22 +124,11 @@ ExceptionOr<void> SVGAngleValue::setValueAsString(const String& value)
         .context = parserContext
     };
 
-    CSSTokenizer tokenizer(value);
-    auto tokenRange = tokenizer.tokenRange();
-
-    // Leading whitespace is allowed; the consumers below take care of the trailing
-    // whitespace by way of CSSParserTokenRange::consumeIncludingWhitespace().
-    tokenRange.consumeWhitespace();
-
     // A unitless value must stay SVG_ANGLETYPE_UNSPECIFIED rather than becoming
     // SVG_ANGLETYPE_DEG, so consume <number> ahead of <angle>. The raw types are used
     // so that calc() is not consumed at all.
     // FIXME: Add support for calculated angles.
-    auto parsedValue = CSSPropertyParserHelpers::MetaConsumer<CSS::NumberRaw<>, CSS::AngleRaw<>>::consume(tokenRange, parserState, { });
-    if (!parsedValue || !tokenRange.atEnd())
-        return Exception { ExceptionCode::SyntaxError };
-
-    return WTF::switchOn(*parsedValue,
+    auto result = CSSPropertyParserHelpers::MetaParser<CSS::NumberRaw<>, CSS::AngleRaw<>>::parse(value, parserState,
         [&](const CSS::NumberRaw<>& number) -> ExceptionOr<void> {
             if (isFloatOverflow(number.value))
                 return Exception { ExceptionCode::SyntaxError };
@@ -158,6 +144,9 @@ ExceptionOr<void> SVGAngleValue::setValueAsString(const String& value)
             return { };
         }
     );
+    if (!result)
+        return Exception { ExceptionCode::SyntaxError };
+    return WTF::move(*result);
 }
 
 ExceptionOr<void> SVGAngleValue::newValueSpecifiedUnits(unsigned short unitType, float valueInSpecifiedUnits)

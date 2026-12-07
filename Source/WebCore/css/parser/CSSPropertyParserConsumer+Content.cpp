@@ -44,8 +44,7 @@
 #include "CSSValueList.h"
 #include "CSSValuePair.h"
 
-namespace WebCore {
-namespace CSSPropertyParserHelpers {
+namespace WebCore::CSSPropertyParserHelpers {
 
 static std::optional<CSS::Quotes> consumeUnresolvedQuotes(CSSParserTokenRange& range, CSS::PropertyParserState&)
 {
@@ -57,11 +56,11 @@ static std::optional<CSS::Quotes> consumeUnresolvedQuotes(CSSParserTokenRange& r
     CSSParserTokenRangeGuard guard { range };
 
     switch (range.peek().id()) {
-    case CSSValueNone:
+    case CSSValueID::None:
         range.consumeIncludingWhitespace();
         guard.commit();
         return CSS::Quotes { CSS::Keyword::None { } };
-    case CSSValueAuto:
+    case CSSValueID::Auto:
         range.consumeIncludingWhitespace();
         guard.commit();
         return CSS::Quotes { CSS::Keyword::Auto { } };
@@ -83,6 +82,8 @@ static std::optional<CSS::Quotes> consumeUnresolvedQuotes(CSSParserTokenRange& r
     }
     if (openClosePairs.isEmpty())
         return std::nullopt;
+
+    openClosePairs.value.shrinkToFit();
 
     guard.commit();
     return CSS::Quotes { WTF::move(openClosePairs) };
@@ -115,7 +116,7 @@ static std::optional<CSS::Content::CounterFunction> consumeUnresolvedContentCoun
         if (!counterStyle)
             return std::nullopt;
     } else
-        counterStyle = CSS::CounterStyle { CSS::Keyword { CSSValueDecimal } };
+        counterStyle = CSS::CounterStyle { CSS::Keyword { CSSValueID::Decimal } };
 
     if (!args.atEnd())
         return std::nullopt;
@@ -150,7 +151,7 @@ static std::optional<CSS::Content::CountersFunction> consumeUnresolvedContentCou
         if (!counterStyle)
             return std::nullopt;
     } else
-        counterStyle = CSS::CounterStyle { CSS::Keyword { CSSValueDecimal } };
+        counterStyle = CSS::CounterStyle { CSS::Keyword { CSSValueID::Decimal } };
 
     if (!args.atEnd())
         return std::nullopt;
@@ -160,41 +161,6 @@ static std::optional<CSS::Content::CountersFunction> consumeUnresolvedContentCou
             WTF::move(*customIdent),
             WTF::move(*separator),
             WTF::move(*counterStyle)
-        }
-    };
-}
-
-static std::optional<CSS::Content::LegacyAttrFunction> consumeUnresolvedContentLegacyAttrFunction(CSSParserTokenRange args, CSS::PropertyParserState& state)
-{
-    // FIXME: Remove this when removing the `cssAttrSubstitutionFunctionEnabled` setting.
-
-    if (args.peek().type() != IdentToken)
-        return std::nullopt;
-
-    auto token = args.consumeIncludingWhitespace();
-
-    auto attrName = [&] {
-        if (state.context.isHTMLDocument)
-            return CSS::CustomIdent { token.value().convertToASCIILowercaseAtom() };
-        return CSS::CustomIdent { token.value().toAtomString() };
-    }();
-
-    if (!args.atEnd() && !consumeCommaIncludingWhitespace(args))
-        return std::nullopt;
-
-    std::optional<CSS::String> fallback;
-    if (args.peek().type() == StringToken) {
-        token = args.consumeIncludingWhitespace();
-        fallback = CSS::String { token.value().toString() };
-    }
-
-    if (!args.atEnd())
-        return std::nullopt;
-
-    return CSS::Content::LegacyAttrFunction {
-        .parameters = {
-            WTF::move(attrName),
-            WTF::move(fallback),
         }
     };
 }
@@ -209,11 +175,11 @@ static std::optional<CSS::Content> consumeUnresolvedContent(CSSParserTokenRange&
     CSSParserTokenRangeGuard guard { range };
 
     switch (range.peek().id()) {
-    case CSSValueNone:
+    case CSSValueID::None:
         range.consumeIncludingWhitespace();
         guard.commit();
         return CSS::Content { CSS::Keyword::None { } };
-    case CSSValueNormal:
+    case CSSValueID::Normal:
         range.consumeIncludingWhitespace();
         guard.commit();
         return CSS::Content { CSS::Keyword::Normal { } };
@@ -228,15 +194,20 @@ static std::optional<CSS::Content> consumeUnresolvedContent(CSSParserTokenRange&
         if (auto image = consumeImage(range, state))
             return CSS::Content::Image { CSS::ImageWrapper { image.releaseNonNull() } };
 
-        if (auto quote = consumeSpecificUnresolvedIdent<CSS::Content::Quote::Value>(range))
+        if (auto quote = consumeSpecificUnresolvedIdent<CSS::Content::Quote::Type>(range))
             return CSS::Content::Quote { WTF::move(*quote) };
 
+        // Restricted to the UA stylesheet until they get an official name.
+        // See https://github.com/w3c/csswg-drafts/issues/14317
+        if (isUASheetBehavior(state.context.mode)) {
+            if (auto glyph = consumeSpecificUnresolvedIdent<CSS::Content::Glyph::Type>(range))
+                return CSS::Content::Glyph { WTF::move(*glyph) };
+        }
+
         switch (range.peek().functionId()) {
-        case CSSValueAttr:
-            return consumeUnresolvedContentLegacyAttrFunction(consumeFunction(range), state);
-        case CSSValueCounter:
+        case CSSValueID::Counter:
             return consumeUnresolvedContentCounterFunction(consumeFunction(range), state);
-        case CSSValueCounters:
+        case CSSValueID::Counters:
             return consumeUnresolvedContentCountersFunction(consumeFunction(range), state);
         default:
             break;
@@ -265,6 +236,7 @@ static std::optional<CSS::Content> consumeUnresolvedContent(CSSParserTokenRange&
             shouldEnd = shouldEnd || range.atEnd();
         } while (!shouldEnd);
 
+        result.value.shrinkToFit();
         return result;
     };
 
@@ -273,13 +245,6 @@ static std::optional<CSS::Content> consumeUnresolvedContent(CSSParserTokenRange&
             return CSS::Content::Text { WTF::move(*string) };
 
         // FIXME: <alt-content> should support <counter> as well.
-        switch (range.peek().functionId()) {
-        case CSSValueAttr:
-            return consumeUnresolvedContentLegacyAttrFunction(consumeFunction(range), state);
-        default:
-            break;
-        }
-
         return std::nullopt;
     };
 
@@ -294,6 +259,7 @@ static std::optional<CSS::Content> consumeUnresolvedContent(CSSParserTokenRange&
             result.value.append(WTF::move(*item));
         } while (!range.atEnd());
 
+        result.value.shrinkToFit();
         return result;
     };
 
@@ -327,5 +293,4 @@ RefPtr<CSSValue> consumeContent(CSSParserTokenRange& range, CSS::PropertyParserS
     return nullptr;
 }
 
-} // namespace CSSPropertyParserHelpers
-} // namespace WebCore
+} // namespace WebCore::CSSPropertyParserHelpers

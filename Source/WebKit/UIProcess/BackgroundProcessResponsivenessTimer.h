@@ -53,10 +53,10 @@ private:
     void timeoutTimerFired();
     void setResponsive(bool);
 
-    bool NODELETE shouldBeActive() const;
+    NODELETE bool shouldBeActive() const;
     bool isActive() const;
     void scheduleNextResponsivenessCheck();
-    ResponsivenessTimer::Client& NODELETE client() const;
+    NODELETE ResponsivenessTimer::Client& client() const;
 
     WeakRef<WebProcessProxy> m_webProcessProxy;
     Seconds m_checkingInterval;

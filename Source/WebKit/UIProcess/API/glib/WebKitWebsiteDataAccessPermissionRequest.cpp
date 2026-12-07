@@ -35,7 +35,7 @@ typedef WebKitPermissionRequestIface WebKitPermissionRequestInterface;
  * A permission request for accessing website data from third-party domains.
  *
  * WebKitWebsiteDataAccessPermissionRequest represents a request for
- * permission to allow a third-party domain access its cookies.
+ * permission to allow a third-party domain to access its cookies.
  *
  * When a WebKitWebsiteDataAccessPermissionRequest is not handled by the user,
  * it is denied by default.
@@ -46,8 +46,8 @@ typedef WebKitPermissionRequestIface WebKitPermissionRequestInterface;
 static void webkit_permission_request_interface_init(WebKitPermissionRequestInterface*);
 
 struct _WebKitWebsiteDataAccessPermissionRequestPrivate {
-    CString requestingDomain;
-    CString currentDomain;
+    UTF8CString requestingDomain;
+    UTF8CString currentDomain;
     CompletionHandler<void(bool)> completionHandler;
 };
 
@@ -95,8 +95,8 @@ static void webkit_website_data_access_permission_request_class_init(WebKitWebsi
 WebKitWebsiteDataAccessPermissionRequest* webkitWebsiteDataAccessPermissionRequestCreate(const WebCore::RegistrableDomain& requestingDomain, const WebCore::RegistrableDomain& currentDomain, CompletionHandler<void(bool)>&& completionHandler)
 {
     auto* websiteDataPermissionRequest = WEBKIT_WEBSITE_DATA_ACCESS_PERMISSION_REQUEST(g_object_new(WEBKIT_TYPE_WEBSITE_DATA_ACCESS_PERMISSION_REQUEST, nullptr));
-    websiteDataPermissionRequest->priv->requestingDomain = requestingDomain.string().utf8();
-    websiteDataPermissionRequest->priv->currentDomain = currentDomain.string().utf8();
+    websiteDataPermissionRequest->priv->requestingDomain = makeUTF8CString(requestingDomain.string());
+    websiteDataPermissionRequest->priv->currentDomain = makeUTF8CString(currentDomain.string());
     websiteDataPermissionRequest->priv->completionHandler = WTF::move(completionHandler);
     return websiteDataPermissionRequest;
 }
@@ -115,7 +115,7 @@ const char* webkit_website_data_access_permission_request_get_requesting_domain(
 {
     g_return_val_if_fail(WEBKIT_IS_WEBSITE_DATA_ACCESS_PERMISSION_REQUEST(request), nullptr);
 
-    return request->priv->requestingDomain.data();
+    return request->priv->requestingDomain.legacyCStringPointer();
 }
 
 /**
@@ -132,5 +132,5 @@ const char* webkit_website_data_access_permission_request_get_current_domain(Web
 {
     g_return_val_if_fail(WEBKIT_IS_WEBSITE_DATA_ACCESS_PERMISSION_REQUEST(request), nullptr);
 
-    return request->priv->currentDomain.data();
+    return request->priv->currentDomain.legacyCStringPointer();
 }

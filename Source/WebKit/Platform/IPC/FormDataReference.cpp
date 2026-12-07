@@ -30,11 +30,14 @@
 #include "PathsBlockedForSandboxExtensions.h"
 #endif
 
+#include <wtf/Borrow.h>
+
 namespace IPC {
 
-FormDataReference::FormDataReference(RefPtr<WebCore::FormData>&& data, Vector<WebKit::SandboxExtensionHandle>&& sandboxExtensionHandles)
+FormDataReference::FormDataReference(RefPtr<WebCore::FormData>&& data, Vector<WebKit::SandboxExtensionHandle>&& sandboxExtensionHandlesMoveIn)
     : m_data(WTF::move(data))
 {
+    const auto sandboxExtensionHandles = WTF::move(sandboxExtensionHandlesMoveIn);
     if (!m_data)
         return;
 
@@ -45,7 +48,7 @@ FormDataReference::FormDataReference(RefPtr<WebCore::FormData>&& data, Vector<We
 #if PLATFORM(COCOA)
             const String& path = fileData->filename;
             if (WebKit::pathIsBlockedForSandboxExtensions(path)) {
-                RELEASE_LOG(Process, "Form data file path was blocked for sandbox extension: %{private}s", path.utf8().data());
+                RELEASE_LOG(Process, "Form data file path was blocked for sandbox extension: %{private}s", makeUTF8CString(path));
                 m_data = nullptr;
                 break;
             }
@@ -80,7 +83,7 @@ Vector<WebKit::SandboxExtensionHandle> FormDataReference::sandboxExtensionHandle
             const String& path = fileData->filename;
 #if PLATFORM(COCOA)
             if (WebKit::pathIsBlockedForSandboxExtensions(path)) {
-                RELEASE_LOG(Process, "Form data file path was blocked for sandbox extension: %{private}s", path.utf8().data());
+                RELEASE_LOG(Process, "Form data file path was blocked for sandbox extension: %{private}s", makeUTF8CString(path));
                 return std::nullopt;
             }
 #endif // PLATFORM(COCOA)

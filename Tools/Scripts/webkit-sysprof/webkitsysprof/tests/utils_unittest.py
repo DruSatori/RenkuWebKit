@@ -1,10 +1,11 @@
-"""The helpers webkitsysprof.utils holds, which every command reads marks with."""
+"""Tests for webkitsysprof.utils."""
 
 import unittest
 
 from .helpers import SysprofTestCase, approx, mark, sysprof_data
 
 from webkitsysprof.utils import (
+    MarkIndex,
     UsageError,
     marks_in_time_order,
     merged_spans,
@@ -18,24 +19,53 @@ from webkitsysprof.utils import (
 )
 
 
+def _window(begin_msec, end_msec):
+    return msec_to_nsec(begin_msec), msec_to_nsec(end_msec)
+
+
 class UtilsTest(SysprofTestCase):
+    def test_the_marks_overlapping_a_window_are_the_ones_running_in_it(self):
+        index = MarkIndex(
+            [
+                mark("Enclosing", 0, 100),
+                mark("Early", 10, 12),
+                mark("Inside", 40, 60),
+                mark("Late", 90, 95),
+            ]
+        )
+
+        # In begin order. The enclosing mark is found past marks that end earlier.
+        self.assertEqual(
+            [found["name"] for found in index.marks_overlapping(*_window(30, 50))],
+            ["Enclosing", "Inside"],
+        )
+
+    def test_a_mark_touching_a_window_at_its_edge_does_not_overlap_it(self):
+        # Windows are half open, keeping neighbouring rows' marks out.
+        index = MarkIndex([mark("Before", 0, 10), mark("After", 20, 30)])
+
+        self.assertEqual(index.marks_overlapping(*_window(10, 20)), [])
+
+    def test_an_index_of_no_marks_has_none_overlapping_anything(self):
+        self.assertEqual(MarkIndex([]).marks_overlapping(*_window(0, 10)), [])
+
     def test_spans_are_merged_where_they_overlap_or_touch(self):
         self.assertEqual(
             merged_spans([(0, 5), (3, 8), (8, 9), (20, 25)]), [(0, 9), (20, 25)]
         )
-        # An empty span is no span at all, rather than one of no length in between.
+        # Empty spans are dropped.
         self.assertEqual(merged_spans([(5, 5), (10, 12)]), [(10, 12)])
         self.assertEqual(merged_spans([]), [])
 
     def test_a_timespan_bound_is_digits_and_nothing_else(self):
-        # int() would take every one of these and analyze a window nobody asked for.
+        # int() would accept most of these.
         for timespan in [
             "  5",
             "+5",
             "0-1_000",
             "5\n",
             "500-100",
-            # Of no length, so it encloses nothing between its bounds.
+            # Empty.
             "0-0",
             "500-500",
             "abc",
@@ -47,7 +77,7 @@ class UtilsTest(SysprofTestCase):
                 parse_timespan_argument(timespan)
 
     def test_percentiles_outside_the_range_of_the_quantiles_are_rejected(self):
-        # Percentile 0 used to index the list from the back and report P99 as P0.
+        # Percentile 0 used to index from the back and report P99 as P0.
         for percentile in [0, 100, -1]:
             with self.subTest(percentile=percentile), self.assertRaises(ValueError):
                 percentiles([1.0, 2.0, 3.0], [percentile])

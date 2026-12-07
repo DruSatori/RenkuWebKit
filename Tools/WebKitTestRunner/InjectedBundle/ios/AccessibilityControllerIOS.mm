@@ -70,10 +70,15 @@ bool AccessibilityController::addNotificationListener(JSContextRef context, JSVa
 
 bool AccessibilityController::removeNotificationListener()
 {
-    return false;
+    ASSERT(m_globalNotificationHandler);
+
+    [m_globalNotificationHandler stopObserving];
+    m_globalNotificationHandler.clear();
+
+    return true;
 }
 
-JSRetainPtr<JSStringRef> AccessibilityController::platformName()
+RefPtr<OpaqueJSString> AccessibilityController::platformName()
 {
     return WTR::createJSString("ios");
 }

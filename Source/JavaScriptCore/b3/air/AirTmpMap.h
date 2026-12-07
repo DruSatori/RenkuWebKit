@@ -31,7 +31,7 @@
 #include "AirTmp.h"
 #include <wtf/IndexMap.h>
 
-namespace JSC { namespace B3 { namespace Air {
+namespace JSC::B3::Air {
 
 // As an alternative to this, you could use IndexMap<Tmp::LinearlyIndexed, ...>, but this would fail
 // as soon as you added a new GP tmp.
@@ -97,12 +97,20 @@ public:
             m_fp.append(tmp, std::forward<PassedValue>(value));
     }
 
+    void forEachValue(NOESCAPE const Invocable<void(Value&)> auto& func)
+    {
+        for (size_t i = 0; i < m_gp.size(); ++i)
+            func(m_gp[i]);
+        for (size_t i = 0; i < m_fp.size(); ++i)
+            func(m_fp[i]);
+    }
+
 private:
     IndexMap<Tmp::AbsolutelyIndexed<GP>, Value> m_gp;
     IndexMap<Tmp::AbsolutelyIndexed<FP>, Value> m_fp;
 };
 
-} } } // namespace JSC::B3::Air
+} // namespace JSC::B3::Air
 
 #endif // ENABLE(B3_JIT)
 

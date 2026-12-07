@@ -18,6 +18,7 @@ function mac_process_webcontent_entitlements()
     if [[ "${WK_USE_RESTRICTED_ENTITLEMENTS}" == YES ]]
     then
         plistbuddy Add :com.apple.private.verified-jit bool YES
+        plistbuddy Add :com.apple.private.verified-jit-mode integer 1
         plistbuddy Add :com.apple.security.cs.single-jit bool YES
     fi
 
@@ -282,6 +283,16 @@ function mac_process_webpushd_entitlements()
         plistbuddy Add :com.apple.private.security.restricted-application-groups array
         plistbuddy Add :com.apple.private.security.restricted-application-groups:0 string group.com.apple.webkit.webpushd
     fi
+
+    if [[ "${WK_USE_RESTRICTED_ENTITLEMENTS}" == YES ]]
+    then
+        plistbuddy Add :com.apple.developer.hardened-process bool YES
+        if (( "${TARGET_MAC_OS_X_VERSION_MAJOR}" >= 260000 ))
+        then
+            plistbuddy Add :com.apple.security.hardened-process.checked-allocations.no-tagged-receive bool YES
+        fi
+        plistbuddy Add :com.apple.private.notificationcenter-webcenter bool YES
+    fi
 }
 
 # ========================================
@@ -324,6 +335,7 @@ function maccatalyst_process_webcontent_shared_entitlements()
 
     plistbuddy Add :com.apple.private.disable-log-mach-ports bool YES
 
+    notify_entitlements
     webcontent_sandbox_entitlements
 }
 
@@ -332,6 +344,7 @@ function maccatalyst_process_webcontent_entitlements()
     plistbuddy Add :com.apple.security.cs.allow-jit bool YES
 
     plistbuddy Add :com.apple.private.verified-jit bool YES
+    plistbuddy Add :com.apple.private.verified-jit-mode integer 1
     plistbuddy Add :com.apple.security.cs.single-jit bool YES
 
     maccatalyst_process_webcontent_shared_entitlements
@@ -461,6 +474,7 @@ function ios_family_process_webcontent_entitlements()
 {
     if [[ "${PLATFORM_NAME}" != watchos && "${PLATFORM_NAME}" != appletvos ]]; then
         plistbuddy Add :com.apple.private.verified-jit bool YES
+        plistbuddy Add :com.apple.private.verified-jit-mode integer 1
         if [[ "${PLATFORM_NAME}" == iphoneos ]]; then
             if (( $(( ${SDK_VERSION_ACTUAL} )) >= 170400 )); then
                 plistbuddy Add :com.apple.developer.cs.allow-jit bool YES
@@ -518,6 +532,7 @@ function ios_family_process_gpu_entitlements()
     plistbuddy Add :com.apple.private.coremedia.pidinheritance.allow bool YES
     plistbuddy Add :com.apple.private.memorystatus bool YES
     plistbuddy Add :com.apple.private.memory.ownership_transfer bool YES
+    plistbuddy Add :com.apple.private.metal.hardened-compiler bool YES
     plistbuddy Add :com.apple.private.network.socket-delegate bool YES
     plistbuddy Add :com.apple.private.webkit.use-xpc-endpoint bool YES
     plistbuddy Add :com.apple.runningboard.assertions.webkit bool YES
@@ -609,6 +624,8 @@ function ios_family_process_webpushd_entitlements()
     plistbuddy Add :com.apple.private.security.storage.os_eligibility.readonly bool YES
     plistbuddy Add :com.apple.security.exception.files.absolute-path.read-only array
     plistbuddy Add :com.apple.security.exception.files.absolute-path.read-only:0 string /private/var/db/os_eligibility/eligibility.plist
+    plistbuddy Add :com.apple.developer.hardened-process bool YES
+    plistbuddy Add :com.apple.security.hardened-process.checked-allocations.no-tagged-receive bool YES
 }
 
 function ios_family_process_network_entitlements()

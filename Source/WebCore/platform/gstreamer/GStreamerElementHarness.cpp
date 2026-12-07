@@ -152,7 +152,7 @@ GStreamerElementHarness::GStreamerElementHarness(GRefPtr<GstElement>&& element, 
 
     static Atomic<uint64_t> uniqueStreamId;
     auto name = makeString("src"_s, uniqueStreamId.exchangeAdd(1));
-    m_srcPad = gst_pad_new_from_static_template(&s_harnessSrcPadTemplate, name.ascii().data());
+    m_srcPad = gst_pad_new_from_static_template(&s_harnessSrcPadTemplate, makeLossyASCIICString(name).data());
     gst_pad_set_query_function_full(m_srcPad.get(), reinterpret_cast<GstPadQueryFunction>(+[](GstPad* pad, GstObject* parent, GstQuery* query) -> gboolean {
         auto& harness = *reinterpret_cast<GStreamerElementHarness*>(pad->querydata);
         return harness.srcQuery(pad, parent, query);
@@ -198,7 +198,7 @@ void GStreamerElementHarness::start(GRefPtr<GstCaps>&& inputCaps, std::optional<
 
     static Atomic<uint64_t> uniqueStreamId;
     auto streamId = makeString(unsafeSpan(GST_OBJECT_NAME(m_element.get())), '-', uniqueStreamId.exchangeAdd(1));
-    pushEvent(adoptGRef(gst_event_new_stream_start(streamId.ascii().data())));
+    pushEvent(adoptGRef(gst_event_new_stream_start(makeLossyASCIICString(streamId).data())));
 
     pushStickyEvents(WTF::move(inputCaps), WTF::move(segment));
     m_playing.store(true);
@@ -307,9 +307,9 @@ GStreamerElementHarness::Stream::Stream(GRefPtr<GstPad>&& pad, RefPtr<GStreamerE
 
     if (m_allowedOutputCaps) {
         GRefPtr<GstPadTemplate> padTemplate = gst_pad_template_new("sink", GST_PAD_SINK, GST_PAD_ALWAYS, m_allowedOutputCaps.get());
-        m_targetPad = gst_pad_new_from_template(padTemplate.get(), name.ascii().data());
+        m_targetPad = gst_pad_new_from_template(padTemplate.get(), makeLossyASCIICString(name).data());
     } else
-        m_targetPad = gst_pad_new_from_static_template(&s_harnessSinkPadTemplate, name.ascii().data());
+        m_targetPad = gst_pad_new_from_static_template(&s_harnessSinkPadTemplate, makeLossyASCIICString(name).data());
 
     auto result = gst_pad_link(m_pad.get(), m_targetPad.get());
     if (GST_PAD_LINK_FAILED(result))
@@ -442,6 +442,13 @@ bool GStreamerElementHarness::srcQuery(GstPad* pad, GstObject* parent, GstQuery*
             gst_query_set_caps_result(query, caps.get());
         break;
     }
+    case GST_QUERY_LATENCY:
+        if (!m_isLive.loadRelaxed()) {
+            result = gst_pad_query_default(pad, parent, query);
+            break;
+        }
+        gst_query_set_latency(query, TRUE, 0, GST_CLOCK_TIME_NONE);
+        break;
     default:
         result = gst_pad_query_default(pad, parent, query);
     }
@@ -700,7 +707,7 @@ std::span<const uint8_t> MermaidBuilder::span() const
 void GStreamerElementHarness::dumpGraph(ASCIILiteral filenamePrefix)
 {
 #ifndef GST_DISABLE_GST_DEBUG
-    auto dumpPath = CStringView::unsafeFromUTF8(g_getenv("WEBKIT_GST_HARNESS_DUMP_DIR"));
+    auto dumpPath = UTF8CStringView::unsafeFromUTF8(g_getenv("WEBKIT_GST_HARNESS_DUMP_DIR"));
     if (!dumpPath)
         return;
 

@@ -35,6 +35,7 @@
 #include "HTMLSpanElement.h"
 #include "NodeDocument.h"
 #include "NodeInlines.h"
+#include <wtf/Borrow.h>
 
 namespace WebCore {
 
@@ -53,7 +54,7 @@ static void swapInNodePreservingAttributesAndChildren(Ref<HTMLElement> newNode, 
     newNode->cloneDataFromElement(nodeToReplace);
     NodeVector children;
     collectChildNodes(nodeToReplace, children);
-    for (auto& child : children)
+    for (auto& child : borrow(children))
         newNode->appendChild(child);
 
     parentNode->insertBefore(newNode, &nodeToReplace);
@@ -65,7 +66,7 @@ void ReplaceNodeWithSpanCommand::doApply()
     if (!m_elementToReplace->isConnected())
         return;
     if (!m_spanElement)
-        m_spanElement = HTMLSpanElement::create(protect(m_elementToReplace->document()));
+        lazyInitialize(m_spanElement, HTMLSpanElement::create(protect(m_elementToReplace->document())));
     swapInNodePreservingAttributesAndChildren(protect(spanElement()).releaseNonNull(), m_elementToReplace);
 }
 

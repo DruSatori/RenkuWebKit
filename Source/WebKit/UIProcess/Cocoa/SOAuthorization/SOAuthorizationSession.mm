@@ -46,9 +46,11 @@
 #import <WebCore/HTTPParsers.h>
 #import <WebCore/ResourceResponse.h>
 #import <WebCore/SecurityOrigin.h>
+#import <pal/cocoa/SPIConstants.h>
 #import <wtf/BlockPtr.h>
 #import <wtf/Vector.h>
 #import <wtf/cocoa/RuntimeApplicationChecksCocoa.h>
+#import <wtf/cocoa/TypeCastsCocoa.h>
 
 #import <pal/cocoa/AppSSOSoftLink.h>
 
@@ -64,7 +66,7 @@ static constexpr auto Redirect = "Redirect"_s;
 static constexpr auto PopUp = "PopUp"_s;
 static constexpr auto SubFrame = "SubFrame"_s;
 
-static ASCIILiteral NODELETE toString(const SOAuthorizationSession::InitiatingAction& action)
+NODELETE static ASCIILiteral toString(const SOAuthorizationSession::InitiatingAction& action)
 {
     switch (action) {
     case SOAuthorizationSession::InitiatingAction::Redirect:
@@ -203,7 +205,7 @@ void SOAuthorizationSession::start()
 
 void SOAuthorizationSession::continueStartAfterGetAuthorizationHints(const String& hints)
 {
-    AUTHORIZATIONSESSION_RELEASE_LOG("continueStartAfterGetAuthorizationHints: (hints=%s)", hints.utf8().data());
+    AUTHORIZATIONSESSION_RELEASE_LOG("continueStartAfterGetAuthorizationHints: (hints=%s)", makeUTF8CString(hints));
 
     ASSERT(m_state == State::Active);
     RefPtr page = m_page.get();
@@ -249,9 +251,9 @@ void SOAuthorizationSession::beginAuthorizationIfReady()
     }
 
     RetainPtr<NSDictionary> authorizationOptions = @{
-        SOAuthorizationOptionUserActionInitiated: @(m_navigationAction->isProcessingUserGesture()),
-        SOAuthorizationOptionInitiatorOrigin: initiatorOrigin.createNSString().get(),
-        SOAuthorizationOptionInitiatingAction: @(static_cast<NSInteger>(m_action)),
+        PAL::SOAuthorizationOptionUserActionInitiated: @(m_navigationAction->isProcessingUserGesture()),
+        PAL::SOAuthorizationOptionInitiatorOrigin: initiatorOrigin.createNSString().get(),
+        PAL::SOAuthorizationOptionInitiatingAction: @(static_cast<NSInteger>(m_action)),
         kSOAuthorizationOptionInitiatingPath: initiatingPath.createNSString().get()
     };
 #if PLATFORM(IOS_FAMILY)
@@ -277,8 +279,12 @@ void SOAuthorizationSession::beginAuthorizationIfReady()
 #endif
 
     RetainPtr nsRequest = m_navigationAction->request().nsURLRequest(WebCore::HTTPBodyUpdatePolicy::UpdateHTTPBody);
+    // AppSSO declares the header fields and body nonnull, and gives the extension an empty dictionary and body for nil
+    // ones, so a request without them sends empty ones.
+    RetainPtr<NSDictionary> httpHeaders = nsRequest.get().allHTTPHeaderFields ?: @{ };
+    RetainPtr<NSData> httpBody = nsRequest.get().HTTPBody ?: [NSData data];
     AUTHORIZATIONSESSION_RELEASE_LOG("beginAuthorizationIfReady: Beginning authorization with AppSSO.");
-    [m_soAuthorization beginAuthorizationWithURL:retainPtr(nsRequest.get().URL).get() httpHeaders:retainPtr(nsRequest.get().allHTTPHeaderFields).get() httpBody:retainPtr(nsRequest.get().HTTPBody).get()];
+    [m_soAuthorization beginAuthorizationWithURL:retainPtr(nsRequest.get().URL).get() httpHeaders:httpHeaders.get() httpBody:httpBody.get()];
 }
 
 void SOAuthorizationSession::fallBackToWebPath(UserCancel userCancel)
@@ -393,7 +399,7 @@ void SOAuthorizationSession::presentViewController(SOAuthorizationViewController
     RefPtr page = m_page.get();
     if (!page || page->isClosed() || m_viewController) {
         AUTHORIZATIONSESSION_RELEASE_LOG("presentViewController: m_page=%p, m_page->isClosed=%d, m_viewController=%p", page.get(), page ? page->isClosed() : 0, m_viewController.get());
-        uiCallback(NO, adoptNS([[NSError alloc] initWithDomain:SOErrorDomain code:kSOErrorAuthorizationPresentationFailed userInfo:nil]).get());
+        uiCallback(NO, adoptNS([[NSError alloc] initWithDomain:PAL::SOErrorDomain code:kSOErrorAuthorizationPresentationFailed userInfo:nil]).get());
         return;
     }
 
@@ -402,18 +408,9 @@ void SOAuthorizationSession::presentViewController(SOAuthorizationViewController
     ASSERT(!m_sheetWindow);
     ASSERT(!m_sheetWindowWillCloseObserver);
 
-    // Let the client (e.g. Safari) present the authorization view controller within its own UI.
-    if (RetainPtr<NSViewController> presentingViewController = page->uiClient().presentingViewController()) {
-        AUTHORIZATIONSESSION_RELEASE_LOG("presentViewController: Presenting via client-provided view controller %p.", presentingViewController.get());
-        m_presentingViewController = presentingViewController;
-        [presentingViewController presentViewControllerAsSheet:m_viewController.get()];
-        uiCallback(YES, nil);
-        return;
-    }
-
     dismissModalSheetIfNecessary();
 
-    m_sheetWindow = [NSWindow windowWithContentViewController:m_viewController.get()];
+    m_sheetWindow = [NSWindow windowWithContentViewController:checked_objc_cast<NSViewController>(m_viewController.get())];
 
     m_sheetWindowWillCloseObserver = [[NSNotificationCenter defaultCenter] addObserverForName:NSWindowWillCloseNotification object:m_sheetWindow.get() queue:nil usingBlock:[weakThis = ThreadSafeWeakPtr { *this }] (NSNotification *) {
         auto protectedThis = weakThis.get();
@@ -427,7 +424,7 @@ void SOAuthorizationSession::presentViewController(SOAuthorizationViewController
     RetainPtr presentingWindow = page->platformWindow();
     if (!presentingWindow) {
         AUTHORIZATIONSESSION_RELEASE_LOG("presentViewController: No presenting window. Returning early.");
-        uiCallback(NO, adoptNS([[NSError alloc] initWithDomain:SOErrorDomain code:kSOErrorAuthorizationPresentationFailed userInfo:nil]).get());
+        uiCallback(NO, adoptNS([[NSError alloc] initWithDomain:PAL::SOErrorDomain code:kSOErrorAuthorizationPresentationFailed userInfo:nil]).get());
         return;
     }
 
@@ -445,7 +442,7 @@ void SOAuthorizationSession::presentViewController(SOAuthorizationViewController
         presentingViewController = [page->cocoaView() _wk_viewControllerForFullScreenPresentation];
 #endif
     if (!presentingViewController) {
-        uiCallback(NO, adoptNS([[NSError alloc] initWithDomain:SOErrorDomain code:kSOErrorAuthorizationPresentationFailed userInfo:nil]).get());
+        uiCallback(NO, adoptNS([[NSError alloc] initWithDomain:PAL::SOErrorDomain code:kSOErrorAuthorizationPresentationFailed userInfo:nil]).get());
         return;
     }
 
@@ -481,14 +478,6 @@ void SOAuthorizationSession::dismissViewController()
     }
 
 #if PLATFORM(MAC)
-    if (m_presentingViewController) {
-        AUTHORIZATIONSESSION_RELEASE_LOG("dismissViewController: Dismissing client-presented view controller %p.", m_presentingViewController.get());
-        [m_presentingViewController dismissViewController:m_viewController.get()];
-        m_presentingViewController = nullptr;
-        m_viewController = nullptr;
-        return;
-    }
-
     if (!m_sheetWindow) {
         ASSERT(!m_sheetWindowWillCloseObserver);
         AUTHORIZATIONSESSION_RELEASE_LOG("dismissViewController: No view controller or sheet window, so returning early.");

@@ -33,12 +33,11 @@
 #include "StylePrimitiveNumericTypes+Conversions.h"
 #include "StylePrimitiveNumericTypes+Evaluation.h"
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 Grayscale Grayscale::passthroughForInterpolation()
 {
-    return { .value = CSSFilterFunctionDescriptor<CSSValueGrayscale>::initialValueForInterpolation };
+    return { .value = CSSFilterFunctionDescriptor<CSSValueID::Grayscale>::initialValueForInterpolation };
 }
 
 bool Grayscale::transformColor(SRGBA<float>& color) const
@@ -66,7 +65,7 @@ auto ToStyle<CSS::Grayscale>::operator()(const CSS::Grayscale& value, const Buil
             }
         ) };
     }
-    return { .value = CSSFilterFunctionDescriptor<CSSValueGrayscale>::defaultValue };
+    return { .value = CSSFilterFunctionDescriptor<CSSValueID::Grayscale>::defaultValue };
 }
 
 // MARK: - Evaluation
@@ -84,5 +83,4 @@ auto ToPlatform<Grayscale>::operator()(const Grayscale& value) -> Ref<FilterOper
     return BasicColorMatrixFilterOperation::create(Style::evaluate<double>(value), filterFunctionOperationType<GrayscaleFunction::name>());
 }
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

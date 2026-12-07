@@ -41,7 +41,7 @@
 #include "WasmOperations.h"
 #include <wtf/TZoneMallocInlines.h>
 
-namespace JSC { namespace Wasm {
+namespace JSC::Wasm {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(Thunks);
 
@@ -145,8 +145,8 @@ MacroAssemblerCodeRef<JITThunkPtrTag> materializeBaselineDataGenerator(const Abs
 
     const unsigned extraPaddingBytes = 0;
     RegisterSet builder;
-    for (auto regs : wasmCallingConvention().jsrArgs)
-        builder.add(regs, IgnoreVectors);
+    for (auto gpr : wasmCallingConvention().gprArgs)
+        builder.add(gpr, IgnoreVectors);
     for (auto reg : wasmCallingConvention().fprArgs)
         builder.add(reg, Options::useWasmSIMD() ? Width128 : Width64);
 
@@ -186,8 +186,7 @@ MacroAssemblerCodeRef<JITThunkPtrTag> callPolymorphicCalleeGenerator(const Abstr
         found.link(jit);
         jit.add32(CCallHelpers::TrustedImm32(1), CCallHelpers::Address(GPRInfo::wasmContextInstancePointer, CallProfile::PolymorphicCallee::offsetOfData() + sizeof(CallProfile) * index + CallProfile::offsetOfCount()));
         jit.loadPtr(CCallHelpers::Address(GPRInfo::nonPreservedNonArgumentGPR1, WasmToWasmImportableFunction::offsetOfTargetInstance()), GPRInfo::wasmContextInstancePointer);
-        jit.loadPtr(CCallHelpers::Address(GPRInfo::nonPreservedNonArgumentGPR1, WasmToWasmImportableFunction::offsetOfEntrypointLoadLocation()), GPRInfo::nonPreservedNonArgumentGPR1);
-        jit.farJump(CCallHelpers::Address(GPRInfo::nonPreservedNonArgumentGPR1), WasmEntryPtrTag);
+        jit.farJump(CCallHelpers::Address(GPRInfo::nonPreservedNonArgumentGPR1, WasmToWasmImportableFunction::offsetOfEntrypoint()), WasmEntryPtrTag);
 
         next.link(jit);
     };
@@ -199,15 +198,14 @@ MacroAssemblerCodeRef<JITThunkPtrTag> callPolymorphicCalleeGenerator(const Abstr
     jit.orPtr(CCallHelpers::TrustedImm32(CallProfile::Megamorphic | CallProfile::Polymorphic), GPRInfo::wasmContextInstancePointer);
     jit.storePtr(GPRInfo::wasmContextInstancePointer, CCallHelpers::Address(GPRInfo::nonPreservedNonArgumentGPR0, CallProfile::offsetOfBoxedCallee()));
     jit.loadPtr(CCallHelpers::Address(GPRInfo::nonPreservedNonArgumentGPR1, WasmToWasmImportableFunction::offsetOfTargetInstance()), GPRInfo::wasmContextInstancePointer);
-    jit.loadPtr(CCallHelpers::Address(GPRInfo::nonPreservedNonArgumentGPR1, WasmToWasmImportableFunction::offsetOfEntrypointLoadLocation()), GPRInfo::nonPreservedNonArgumentGPR1);
-    jit.farJump(CCallHelpers::Address(GPRInfo::nonPreservedNonArgumentGPR1), WasmEntryPtrTag);
+    jit.farJump(CCallHelpers::Address(GPRInfo::nonPreservedNonArgumentGPR1, WasmToWasmImportableFunction::offsetOfEntrypoint()), WasmEntryPtrTag);
 
     needsPolyMaterialization.link(jit);
     jit.emitFunctionPrologue();
     const unsigned extraPaddingBytes = 0;
     RegisterSet builder;
-    for (auto regs : wasmCallingConvention().jsrArgs)
-        builder.add(regs, IgnoreVectors);
+    for (auto gpr : wasmCallingConvention().gprArgs)
+        builder.add(gpr, IgnoreVectors);
     for (auto reg : wasmCallingConvention().fprArgs)
         builder.add(reg, Options::useWasmSIMD() ? Width128 : Width64);
 
@@ -226,9 +224,8 @@ MacroAssemblerCodeRef<JITThunkPtrTag> callPolymorphicCalleeGenerator(const Abstr
     jit.emitFunctionEpilogue();
 
     jit.loadPtr(CCallHelpers::Address(GPRInfo::nonPreservedNonArgumentGPR1, WasmToWasmImportableFunction::offsetOfTargetInstance()), GPRInfo::wasmContextInstancePointer);
-    jit.loadPtr(CCallHelpers::Address(GPRInfo::nonPreservedNonArgumentGPR1, WasmToWasmImportableFunction::offsetOfEntrypointLoadLocation()), GPRInfo::nonPreservedNonArgumentGPR1);
     jit.untagReturnAddress();
-    jit.farJump(CCallHelpers::Address(GPRInfo::nonPreservedNonArgumentGPR1), WasmEntryPtrTag);
+    jit.farJump(CCallHelpers::Address(GPRInfo::nonPreservedNonArgumentGPR1, WasmToWasmImportableFunction::offsetOfEntrypoint()), WasmEntryPtrTag);
 
     LinkBuffer linkBuffer(jit, GLOBAL_THUNK_ID, LinkBuffer::Profile::WasmThunk);
     return FINALIZE_WASM_CODE(linkBuffer, JITThunkPtrTag, "callPolymorphicCalleeThunk"_s, "callPolymorphicCallee");
@@ -344,6 +341,7 @@ MacroAssemblerCodeRef<JITThunkPtrTag> Thunks::stub(ThunkGenerator generator)
 
 MacroAssemblerCodeRef<JITThunkPtrTag> Thunks::stub(const AbstractLocker& locker, ThunkGenerator generator)
 {
+    assertIsHeld(m_lock);
     ASSERT(!!generator);
     {
         auto addResult = m_stubs.add(generator, MacroAssemblerCodeRef<JITThunkPtrTag>());
@@ -368,6 +366,6 @@ MacroAssemblerCodeRef<JITThunkPtrTag> Thunks::existingStub(ThunkGenerator genera
     return MacroAssemblerCodeRef<JITThunkPtrTag>();
 }
 
-} } // namespace JSC::Wasm
+} // namespace JSC::Wasm
 
 #endif // ENABLE(WEBASSEMBLY) && ENABLE(JIT)

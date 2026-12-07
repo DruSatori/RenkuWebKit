@@ -803,7 +803,7 @@ shouldBe(JSON.stringify(Intl.DateTimeFormat('zh', { era: 'short', year: 'numeric
     {
         let dtf = new Intl.DateTimeFormat("en", {hour: "numeric", minute: "numeric", second: "numeric", fractionalSecondDigits: 1});
         shouldBe(dtf.format(t), `7:00:23.1 AM`);
-        shouldBe(JSON.stringify(dtf.resolvedOptions()), `{"locale":"en","calendar":"gregory","numberingSystem":"latn","timeZone":"America/Los_Angeles","hourCycle":"h12","hour12":true,"dayPeriod":"short","hour":"numeric","minute":"2-digit","second":"2-digit","fractionalSecondDigits":1}`);
+        shouldBe(JSON.stringify(dtf.resolvedOptions()), `{"locale":"en","calendar":"gregory","numberingSystem":"latn","timeZone":"America/Los_Angeles","hourCycle":"h12","hour12":true,"hour":"numeric","minute":"2-digit","second":"2-digit","fractionalSecondDigits":1}`);
     }
     shouldThrow(() => {
         new Intl.DateTimeFormat("en", {hour: "numeric", minute: "numeric", second: "numeric", fractionalSecondDigits: 0});
@@ -860,11 +860,14 @@ shouldBe(JSON.stringify(Intl.DateTimeFormat('zh', { era: 'short', year: 'numeric
     shouldBe(year.value, "2021")
 }
 
-shouldThrow(() => {
+{
+    let reads = 0;
     Function.prototype.__defineGetter__('prototype', function () {
-        this.call(0x1234);
+        reads++;
+        return Object.prototype;
     });
-    
+
     const dateTimeFormat = new Intl.DateTimeFormat();
-    1 instanceof dateTimeFormat.format;
-}, TypeError)
+    shouldBe(1 instanceof dateTimeFormat.format, false);
+    shouldBe(reads, 0);
+}

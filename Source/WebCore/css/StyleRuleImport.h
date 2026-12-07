@@ -21,17 +21,18 @@
 
 #pragma once
 
+#include <WebCore/CSSURL.h>
 #include <WebCore/CachedCSSStyleSheet.h>
 #include <WebCore/CachedResourceHandle.h>
 #include <WebCore/CachedStyleSheetClient.h>
 #include <WebCore/MediaQuery.h>
 #include <WebCore/StyleRule.h>
+#include <WebCore/StyleSheetContents.h>
 #include <wtf/TypeCasts.h>
 
 namespace WebCore {
 
 class CachedCSSStyleSheet;
-class StyleSheetContents;
 
 DECLARE_ALLOCATOR_WITH_HEAP_IDENTIFIER(StyleRuleImport);
 class StyleRuleImport final : public StyleRuleBase, public CanMakeWeakPtr<StyleRuleImport> {
@@ -42,7 +43,7 @@ public:
         bool conditionMatches { true };
     };
 
-    static Ref<StyleRuleImport> NODELETE create(const String& href, MQ::MediaQueryList&&, std::optional<CascadeLayerName>&&, SupportsCondition&&);
+    NODELETE static Ref<StyleRuleImport> create(CSS::URL&&, MQ::MediaQueryList&&, std::optional<CascadeLayerName>&&, SupportsCondition&&);
     ~StyleRuleImport();
 
     Ref<StyleRuleImport> copy() const { RELEASE_ASSERT_NOT_REACHED(); }
@@ -52,16 +53,18 @@ public:
     void clearParentStyleSheet() { m_parentStyleSheet = nullptr; }
     void cancelLoad();
 
-    String href() const { return m_strHref; }
-    StyleSheetContents* styleSheet() const { return m_styleSheet.get(); }
+    String href() const { return m_url.specified; }
+    const CSS::URLModifiers& modifiers() const LIFETIME_BOUND { return m_url.modifiers; }
+    StyleSheetContents* styleSheet() const LIFETIME_BOUND { return m_styleSheet.get(); }
 
-    bool NODELETE isLoading() const;
+    NODELETE bool isLoading() const;
     
-    const MQ::MediaQueryList& mediaQueries() const LIFETIME_BOUND { return m_mediaQueries; }
-    void setMediaQueries(MQ::MediaQueryList&& queries) { m_mediaQueries = WTF::move(queries); }
+    const MQ::MediaQueryList& mediaQueries() const LIFETIME_BOUND { return MQ::sourceOrEmpty(m_mediaQueries); }
+    const Box<const MQ::MediaQueryList>& sharedMediaQueries() const LIFETIME_BOUND { return m_mediaQueries; }
+    void setMediaQueries(MQ::MediaQueryList&& queries) { m_mediaQueries = MQ::makeShared(WTF::move(queries)); }
 
     void requestStyleSheet();
-    const CachedCSSStyleSheet* cachedCSSStyleSheet() const { return m_cachedSheet.get(); }
+    const CachedCSSStyleSheet* cachedCSSStyleSheet() const LIFETIME_BOUND { return m_cachedSheet.get(); }
 
     const std::optional<CascadeLayerName>& cascadeLayerName() const LIFETIME_BOUND { return m_cascadeLayerName; }
     const String& supportsText() const LIFETIME_BOUND { return m_supportsCondition.text; }
@@ -76,9 +79,9 @@ private:
             : m_ownerRule(ownerRule)
         { }
         virtual ~ImportedStyleSheetClient() = default;
-        void setCSSStyleSheet(const String& href, const URL& baseURL, ASCIILiteral charset, const CachedCSSStyleSheet* sheet) final
+        void setCSSStyleSheet(const String& href, const URL& baseURL, ASCIILiteral charset, const CachedCSSStyleSheet& sheet) final
         {
-            m_ownerRule->setCSSStyleSheet(href, baseURL, charset, sheet);
+            protect(m_ownerRule)->setCSSStyleSheet(href, baseURL, charset, sheet);
         }
 
         // CachedResourceClient.
@@ -89,16 +92,16 @@ private:
         WeakRef<StyleRuleImport> m_ownerRule;
     };
 
-    void setCSSStyleSheet(const String& href, const URL& baseURL, ASCIILiteral charset, const CachedCSSStyleSheet*);
+    void setCSSStyleSheet(const String& href, const URL& baseURL, ASCIILiteral charset, const CachedCSSStyleSheet&);
     friend class ImportedStyleSheetClient;
 
-    StyleRuleImport(const String& href, MQ::MediaQueryList&&, std::optional<CascadeLayerName>&&, SupportsCondition&&);
+    StyleRuleImport(CSS::URL&&, MQ::MediaQueryList&&, std::optional<CascadeLayerName>&&, SupportsCondition&&);
 
-    StyleSheetContents* m_parentStyleSheet { nullptr };
+    WeakPtr<StyleSheetContents> m_parentStyleSheet;
 
     ImportedStyleSheetClient m_styleSheetClient;
-    String m_strHref;
-    MQ::MediaQueryList m_mediaQueries;
+    CSS::URL m_url;
+    Box<const MQ::MediaQueryList> m_mediaQueries;
     RefPtr<StyleSheetContents> m_styleSheet;
     std::optional<CascadeLayerName> m_cascadeLayerName;
     CachedResourceHandle<CachedCSSStyleSheet> m_cachedSheet;

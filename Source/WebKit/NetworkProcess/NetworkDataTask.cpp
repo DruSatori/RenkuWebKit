@@ -76,14 +76,10 @@ Ref<NetworkDataTask> NetworkDataTask::create(NetworkSession& session, NetworkDat
 #endif
     }();
 
-#if ENABLE(INSPECTOR_NETWORK_THROTTLING)
-    dataTask->setEmulatedConditions(session.bytesPerSecondLimit());
-#endif
-
     return dataTask;
 }
 
-NetworkDataTask::NetworkDataTask(NetworkSession& session, NetworkDataTaskClient& client, const ResourceRequest& requestWithCredentials, StoredCredentialsPolicy storedCredentialsPolicy, bool shouldClearReferrerOnHTTPSToHTTPRedirect, bool dataTaskIsForMainFrameNavigation, bool isInitiatedByDedicatedWorker)
+NetworkDataTask::NetworkDataTask(NetworkSession& session, NetworkDataTaskClient& client, const ResourceRequest& requestWithCredentials, StoredCredentialsPolicy storedCredentialsPolicy, bool shouldClearReferrerOnHTTPSToHTTPRedirect, bool dataTaskIsForMainFrameNavigation, bool isInitiatedByWorker)
     : m_session(session)
     , m_client(client)
     , m_partition(requestWithCredentials.cachePartition())
@@ -92,9 +88,9 @@ NetworkDataTask::NetworkDataTask(NetworkSession& session, NetworkDataTaskClient&
     , m_firstRequest(requestWithCredentials)
     , m_shouldClearReferrerOnHTTPSToHTTPRedirect(shouldClearReferrerOnHTTPSToHTTPRedirect)
     , m_dataTaskIsForMainFrameNavigation(dataTaskIsForMainFrameNavigation)
-    , m_isInitiatedByDedicatedWorker(isInitiatedByDedicatedWorker)
+    , m_isInitiatedByWorker(isInitiatedByWorker)
 {
-    ASSERT(RunLoop::isMain());
+    RELEASE_ASSERT(RunLoop::isMain());
 
     if (!requestWithCredentials.url().isValid()) {
         scheduleFailure(FailureType::InvalidURL);
@@ -106,7 +102,7 @@ NetworkDataTask::NetworkDataTask(NetworkSession& session, NetworkDataTaskClient&
         return;
     }
 
-    if (!session.networkProcess().ftpEnabled()
+    if (!protect(NetworkProcess::singleton())->ftpEnabled()
         && requestWithCredentials.url().protocolIsInFTPFamily()) {
         scheduleFailure(FailureType::FTPDisabled);
         return;
@@ -117,12 +113,22 @@ NetworkDataTask::NetworkDataTask(NetworkSession& session, NetworkDataTaskClient&
 
 NetworkDataTask::~NetworkDataTask()
 {
-    ASSERT(RunLoop::isMain());
+    RELEASE_ASSERT(RunLoop::isMain());
     ASSERT(!m_client);
 
     if (CheckedPtr session = m_session.get())
         session->unregisterNetworkDataTask(*this);
 }
+
+#if ENABLE(INSPECTOR_NETWORK_THROTTLING)
+
+void NetworkDataTask::notifyEmulatedConditionsChanged()
+{
+    if (RefPtr client = m_client.get())
+        client->emulatedConditionsDidChange();
+}
+
+#endif // ENABLE(INSPECTOR_NETWORK_THROTTLING)
 
 bool NetworkDataTask::hasPendingStreamBody() const
 {
@@ -215,7 +221,7 @@ String NetworkDataTask::description() const
     return emptyString();
 }
 
-void NetworkDataTask::setH2PingCallback(const URL& url, CompletionHandler<void(Expected<WTF::Seconds, WebCore::ResourceError>&&)>&& completionHandler)
+void NetworkDataTask::setH2PingCallback(const URL& url, CompletionHandler<void(std::expected<WTF::Seconds, WebCore::ResourceError>&&)>&& completionHandler)
 {
     ASSERT_NOT_REACHED();
     completionHandler(makeUnexpected(internalError(url)));

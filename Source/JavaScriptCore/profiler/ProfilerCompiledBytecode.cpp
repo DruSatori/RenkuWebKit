@@ -30,9 +30,9 @@
 #include "ObjectConstructor.h"
 #include "ProfilerDumper.h"
 
-namespace JSC { namespace Profiler {
+namespace JSC::Profiler {
 
-CompiledBytecode::CompiledBytecode(const OriginStack& origin, const CString& description)
+CompiledBytecode::CompiledBytecode(const OriginStack& origin, const UTF8CString& description)
     : m_origin(origin)
     , m_description(description)
 {
@@ -50,5 +50,4 @@ Ref<JSON::Value> CompiledBytecode::toJSON(Dumper& dumper) const
     return result;
 }
 
-} } // namespace JSC::Profiler
-
+} // namespace JSC::Profiler

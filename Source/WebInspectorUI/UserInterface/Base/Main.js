@@ -239,9 +239,6 @@ WI.contentLoaded = function()
     WI.layoutMeasurementContainer = document.body.appendChild(document.createElement("div"));
     WI.layoutMeasurementContainer.id = "layout-measurement-container";
 
-    WI.settings.showJavaScriptTypeInformation.addEventListener(WI.Setting.Event.Changed, WI._showJavaScriptTypeInformationSettingChanged, WI);
-    WI.settings.enableControlFlowProfiler.addEventListener(WI.Setting.Event.Changed, WI._enableControlFlowProfilerSettingChanged, WI);
-    WI.settings.resourceCachingDisabled.addEventListener(WI.Setting.Event.Changed, WI._resourceCachingDisabledSettingChanged, WI);
     WI.settings.clearNetworkOnNavigate.addEventListener(WI.Setting.Event.Changed, WI._clearResourceDataOnNavigateSettingChanged, WI);
     WI.settings.experimentalAllowInspectingInspector.addEventListener(WI.Setting.Event.Changed, WI._allowInspectingInspectorSettingChanged, WI);
 
@@ -636,9 +633,20 @@ WI.initializeTarget = function(target)
         if (target.hasCommand("Page.setShowRulers") && WI.settings.showRulers.value)
             target.PageAgent.setShowRulers(true).catch((error) => {
                 // FIXME <rdar://105244623> iOS platforms without a matching legacy protocol definition will fall back to the local macOS protocol definition.
-                console.error(error);
+                console.assert(false, error);
             });
     }
+
+    if (target instanceof WI.FrameTarget && !WI._siteIsolationDetected) {
+        WI._siteIsolationDetected = true;
+        WI._updateSiteIsolationBanner();
+    }
+};
+
+WI.setSiteIsolationDisablingAvailable = function(available)
+{
+    WI._siteIsolationDisablingAvailable = available;
+    WI._updateSiteIsolationBanner();
 };
 
 WI.targetsAvailable = function()
@@ -680,7 +688,7 @@ WI._createTabContentViewForType = function(tabType)
 {
     let tabClass = WI._knownTabClassesByType.get(tabType);
     if (!tabClass) {
-        console.error("Unknown tab type", tabType);
+        console.assert(false, tabType);
         return null;
     }
 
@@ -1397,7 +1405,7 @@ WI.tabContentViewForRepresentedObject = function(representedObject, options = {}
 
     var tabContentViewClass = WI.tabContentViewClassForRepresentedObject(representedObject);
     if (!tabContentViewClass) {
-        console.error("Unknown representedObject, couldn't create TabContentView.", representedObject);
+        console.assert(false, representedObject);
         return null;
     }
 
@@ -1488,7 +1496,7 @@ WI.showSourceCode = function(sourceCode, options = {})
         representedObject = representedObject.resource || representedObject;
     }
 
-    let cookie = {};
+    let cookie = {forceUnformatted: options.forceUnformatted};
 
     let positionToReveal = options.positionToReveal;
     if (positionToReveal) {
@@ -1905,6 +1913,8 @@ WI._updateAccentColorClass = function()
         document.body.style.removeProperty("--selected-background-color-active");
         document.body.style.removeProperty("--selected-text-background-color");
     }
+
+    WI.notifications.dispatchEventToListeners(WI.Notification.SystemAppearanceDidChange);
 };
 
 WI._windowKeyDown = function(event)
@@ -2021,6 +2031,48 @@ WI._tabBrowserSizeDidChange = function()
     WI.quickConsole.updateLayout(WI.View.LayoutReason.Resize);
 };
 
+WI._updateSiteIsolationBanner = function()
+{
+    let shouldShowBanner = WI._siteIsolationDetected && !WI._siteIsolationBannerDismissed;
+    let shouldShowActionButton = !!WI._siteIsolationDisablingAvailable && !WI._siteIsolationDisablingRequested;
+
+    // WI.BannerView can't change its action button after creation.
+    if (WI._siteIsolationBanner && (!shouldShowBanner || WI._siteIsolationBannerShowsActionButton !== shouldShowActionButton)) {
+        WI.View.rootView().removeSubview(WI._siteIsolationBanner);
+        WI._siteIsolationBanner = null;
+        WI._tabBrowserSizeDidChange();
+    }
+
+    if (!shouldShowBanner || WI._siteIsolationBanner)
+        return;
+
+    WI._siteIsolationBanner = new WI.BannerView(WI.UIString("Some Web Inspector features don't work with Site Isolation yet"), {
+        actionButtonMessage: shouldShowActionButton ? WI.UIString("Reload Page Without Site Isolation") : null,
+        actionButtonToolTip: shouldShowActionButton ? WI.UIString("Reopens this page with Site Isolation off and closes the pop-ups that can still reach it.") : null,
+        showDismissButton: true,
+    });
+    WI._siteIsolationBannerShowsActionButton = shouldShowActionButton;
+    WI._siteIsolationBanner.addEventListener(WI.BannerView.Event.ActionButtonClicked, (event) => {
+        // Only ask once, since the application reopens the page in response.
+        if (WI._siteIsolationDisablingRequested)
+            return;
+
+        WI._siteIsolationDisablingRequested = true;
+        WI._updateSiteIsolationBanner();
+        InspectorFrontendHost.requestDisableSiteIsolation();
+    });
+    WI._siteIsolationBanner.addEventListener(WI.BannerView.Event.DismissButtonClicked, (event) => {
+        WI._siteIsolationBannerDismissed = true;
+        WI._updateSiteIsolationBanner();
+    });
+
+    // Span the whole window, below the tab bar.
+    let mainElement = document.getElementById("main");
+    mainElement.insertBefore(WI._siteIsolationBanner.element, mainElement.firstChild);
+    WI.View.rootView().addSubview(WI._siteIsolationBanner);
+    WI._tabBrowserSizeDidChange();
+};
+
 WI._consoleDrawerCollapsedStateDidChange = function(event)
 {
     WI._showingSplitConsoleSetting.value = WI.isShowingSplitConsole();
@@ -2084,7 +2136,7 @@ WI._domStorageWasInspected = function(event)
 
 WI._domNodeWasInspected = function(event)
 {
-    WI.domManager.highlightDOMNodeForTwoSeconds(event.data.node.id);
+    WI.domManager.highlightDOMNodeForTwoSeconds(event.data.node);
 
     InspectorFrontendHost.bringToFront();
 
@@ -2637,47 +2689,6 @@ WI._showTabAtIndexFromShortcut = function(i)
     }
 };
 
-WI._showJavaScriptTypeInformationSettingChanged = function(event)
-{
-    let shouldEnable = WI.settings.showJavaScriptTypeInformation.value;
-    for (let target of WI.targets) {
-        // FIXME: <https://webkit.org/b/298910> Add Runtime support for FrameTarget.
-        if (target instanceof WI.FrameTarget)
-            continue;
-
-        if (shouldEnable)
-            target.RuntimeAgent.enableTypeProfiler();
-        else
-            target.RuntimeAgent.disableTypeProfiler();
-    }
-};
-
-WI._enableControlFlowProfilerSettingChanged = function(event)
-{
-    let shouldEnable = WI.settings.enableControlFlowProfiler.value;
-    for (let target of WI.targets) {
-        // FIXME: <https://webkit.org/b/298910> Add Runtime support for FrameTarget.
-        if (target instanceof WI.FrameTarget)
-            continue;
-
-        if (shouldEnable)
-            target.RuntimeAgent.enableControlFlowProfiler();
-        else
-            target.RuntimeAgent.disableControlFlowProfiler();
-    }
-};
-
-WI._resourceCachingDisabledSettingChanged = function(event)
-{
-    for (let target of WI.targets) {
-        // FIXME: <https://webkit.org/b/298979> Add Network support for FrameTarget.
-        if (target instanceof WI.FrameTarget)
-            continue;
-
-        target.NetworkAgent.setResourceCachingDisabled(WI.settings.resourceCachingDisabled.value);
-    }
-};
-
 WI._clearResourceDataOnNavigateSettingChanged = function(event)
 {
     for (let target of WI.targets) {
@@ -2856,10 +2867,18 @@ WI.linkifyElement = function(linkElement, sourceCodeLocation, options = {}) {
         event.stopPropagation();
         event.preventDefault();
 
-        if (event.metaKey)
+        if (event.metaKey) {
             WI.showOriginalUnformattedSourceCodeLocation(sourceCodeLocation, options);
-        else
-            WI.showSourceCodeLocation(sourceCodeLocation, options);
+            return;
+        }
+
+        let stackTrace = options.stackTrace;
+        if (stackTrace?.callFrames.length > 1 || stackTrace?.parentStackTrace || stackTrace?.truncated) {
+            WI.StackTracePopover.present(stackTrace, linkElement);
+            return;
+        }
+
+        WI.showSourceCodeLocation(sourceCodeLocation, options);
     }
 
     linkElement.addEventListener("click", showSourceCodeLocation);
@@ -3090,26 +3109,39 @@ WI.archiveMainFrame = function()
     WI._downloadingPage = true;
     WI._updateDownloadTabBarButton();
 
+    // Under Site Isolation only the backend target's PageAgent archives frames in every process.
     let target = WI.assumingMainTarget();
-    target.PageAgent.archive((error, data) => {
-        WI._downloadingPage = false;
-        WI._updateDownloadTabBarButton();
+    if (WI.backendTarget && WI.networkManager.enabledPageForSiteIsolation && WI.backendTarget.hasCommand("Page.archive"))
+        target = WI.backendTarget;
 
-        if (error) {
-            WI.reportInternalError(error);
-            return;
+    let requested = false;
+    try {
+        target.PageAgent.archive((error, data) => {
+            WI._downloadingPage = false;
+            WI._updateDownloadTabBarButton();
+
+            if (error) {
+                WI.reportInternalError(error);
+                return;
+            }
+
+            let mainFrame = WI.networkManager.mainFrame;
+            let archiveName = mainFrame.mainResource.urlComponents.host || mainFrame.mainResource.displayName || "Archive";
+
+            const forceSaveAs = true;
+            WI.FileUtilities.save(WI.FileUtilities.SaveMode.SingleFile, {
+                suggestedName: archiveName + ".webarchive",
+                content: data,
+                base64Encoded: true,
+            }, forceSaveAs);
+        });
+        requested = true;
+    } finally {
+        if (!requested) {
+            WI._downloadingPage = false;
+            WI._updateDownloadTabBarButton();
         }
-
-        let mainFrame = WI.networkManager.mainFrame;
-        let archiveName = mainFrame.mainResource.urlComponents.host || mainFrame.mainResource.displayName || "Archive";
-
-        const forceSaveAs = true;
-        WI.FileUtilities.save(WI.FileUtilities.SaveMode.SingleFile, {
-            suggestedName: archiveName + ".webarchive",
-            content: data,
-            base64Encoded: true,
-        }, forceSaveAs);
-    });
+    }
 };
 
 WI.canArchiveMainFrame = function()
@@ -3171,15 +3203,14 @@ WI.reportInternalError = function(errorOrString, details = {})
     let error = errorOrString instanceof Error ? errorOrString : new Error(errorOrString);
     error.details = details;
 
+    // This assert allows us to stop the debugger at an internal exception. It doesn't re-throw
+    // exceptions because the original exception would be lost through window.onerror.
+    // This workaround can be removed once <https://webkit.org/b/158192> is fixed.
+    console.assert(false, error);
+
     // The error will be displayed in the Uncaught Exception Reporter sheet if DebugUI is enabled.
-    if (WI.isDebugUIEnabled()) {
-        // This assert allows us to stop the debugger at an internal exception. It doesn't re-throw
-        // exceptions because the original exception would be lost through window.onerror.
-        // This workaround can be removed once <https://webkit.org/b/158192> is fixed.
-        console.assert(false, "An internal exception was thrown.", error);
+    if (WI.isDebugUIEnabled())
         handleInternalException(error);
-    } else
-        console.error(error);
 };
 
 // Many places assume the "main" target has resources.

@@ -19,7 +19,6 @@
 #include "libANGLE/Display.h"
 #include "libANGLE/Query.h"
 #include "libANGLE/TransformFeedback.h"
-#include "libANGLE/renderer/OverlayImpl.h"
 #include "libANGLE/renderer/metal/BufferMtl.h"
 #include "libANGLE/renderer/metal/CompilerMtl.h"
 #include "libANGLE/renderer/metal/DisplayMtl.h"
@@ -40,6 +39,7 @@
 #include "libANGLE/renderer/metal/mtl_context_device.h"
 #include "libANGLE/renderer/metal/mtl_format_utils.h"
 #include "libANGLE/renderer/metal/mtl_utils.h"
+#include "libANGLE/trace.h"
 
 namespace rx
 {
@@ -116,23 +116,24 @@ bool IsTransformFeedbackOnly(const gl::State &glState)
     return glState.isTransformFeedbackActiveUnpaused() && glState.isRasterizerDiscardEnabled();
 }
 
-// This class constructs line loop's last segment buffer inside begin() method
-// and perform the draw of the line loop's last segment inside destructor
+// This class constructs line loop's last segment buffer inside begin() method. The last segment
+// is drawn by drawLastSegment(), which must only be called if the main draw was issued: when the
+// main draw is skipped, no render pipeline state is set on the render command encoder.
 class LineLoopLastSegmentHelper
 {
   public:
     LineLoopLastSegmentHelper() {}
 
-    ~LineLoopLastSegmentHelper()
+    void drawLastSegment()
     {
-        if (mLineLoopIndexBuffer.empty())
+        ASSERT(!mLineLoopIndexBuffer.empty());
+
+        mtl::RenderCommandEncoder *encoder = mContextMtl->getRenderCommandEncoder();
+        ASSERT(encoder && encoder->hasPipelineState());
+        if (!encoder || !encoder->hasPipelineState())
         {
             return;
         }
-
-        // Draw last segment of line loop here
-        mtl::RenderCommandEncoder *encoder = mContextMtl->getRenderCommandEncoder();
-        ASSERT(encoder);
         encoder->drawIndexed(MTLPrimitiveTypeLine, 2, MTLIndexTypeUInt32,
                              mLineLoopIndexBuffer.buffer(), mLineLoopIndexBuffer.offset());
     }
@@ -202,7 +203,23 @@ ContextMtl::ContextMtl(const gl::State &state,
       mContextDevice(GetOwnershipIdentity(attribs))
 {}
 
-ContextMtl::~ContextMtl() {}
+ContextMtl::~ContextMtl()
+{
+    while (!mBufferPools.empty())
+    {
+        (*mBufferPools.begin())->destroy(this);
+    }
+}
+
+void ContextMtl::registerBufferPool(mtl::BufferPool *pool)
+{
+    mBufferPools.insert(pool);
+}
+
+void ContextMtl::unregisterBufferPool(mtl::BufferPool *pool)
+{
+    mBufferPools.erase(pool);
+}
 
 angle::Result ContextMtl::initialize(const angle::ImageLoadContext &imageLoadContext)
 {
@@ -216,12 +233,18 @@ angle::Result ContextMtl::initialize(const angle::ImageLoadContext &imageLoadCon
     mDepthStencilDesc = {};
 
     mTriFanIndexBuffer.initialize(this, 0, mtl::kIndexBufferOffsetAlignment,
-                                  kMaxTriFanLineLoopBuffersPerFrame);
+                                  kMaxTriFanLineLoopBuffersPerFrame,
+                                  mtl::TrackBufferInContext::Yes);
     mLineLoopIndexBuffer.initialize(this, 0, mtl::kIndexBufferOffsetAlignment,
-                                    kMaxTriFanLineLoopBuffersPerFrame);
-    mLineLoopLastSegmentIndexBuffer.initialize(this, 2 * sizeof(uint32_t),
-                                               mtl::kIndexBufferOffsetAlignment,
-                                               kMaxTriFanLineLoopBuffersPerFrame);
+                                    kMaxTriFanLineLoopBuffersPerFrame,
+                                    mtl::TrackBufferInContext::Yes);
+    mLineLoopLastSegmentIndexBuffer.initialize(
+        this, 2 * sizeof(uint32_t), mtl::kIndexBufferOffsetAlignment,
+        kMaxTriFanLineLoopBuffersPerFrame, mtl::TrackBufferInContext::Yes);
+    // No limit on the number of buffers, since reaching it would wait for the GPU.
+    mStagingBufferPool.initialize(this, mtl::kStagingBufferPoolBufferSize,
+                                  mtl::kStagingBufferPoolAlignment, 0,
+                                  mtl::TrackBufferInContext::Yes);
 
     mContextDevice.set(mDisplay->getMetalDevice());
 
@@ -235,10 +258,12 @@ void ContextMtl::onDestroy(const gl::Context *context)
     mTriFanIndexBuffer.destroy(this);
     mLineLoopIndexBuffer.destroy(this);
     mLineLoopLastSegmentIndexBuffer.destroy(this);
+    mStagingBufferPool.destroy(this);
     mOcclusionQueryPool.destroy(this);
 
     mIncompleteTextures.onDestroy(context);
     mProvokingVertexHelper.onDestroy(this);
+    ASSERT(mBufferPools.empty());
     mDummyXFBRenderTexture = nullptr;
     mRasterizationRateMap.reset();
     mRasterizationRateMapTexture = nil;
@@ -261,6 +286,15 @@ angle::Result ContextMtl::finish(const gl::Context *context)
 {
     ANGLE_TRY(finishCommandBuffer());
     return checkCommandBufferError();
+}
+
+void ContextMtl::trimMemory(const gl::Context *context, gl::MemoryTrimLevel trimLevel)
+{
+    ANGLE_TRACE_EVENT("gpu.angle", __PRETTY_FUNCTION__);
+    for (mtl::BufferPool *pool : mBufferPools)
+    {
+        pool->trim(this);
+    }
 }
 
 ANGLE_INLINE angle::Result ContextMtl::resyncDrawFramebufferIfNeeded(const gl::Context *context)
@@ -376,14 +410,21 @@ angle::Result ContextMtl::drawLineLoopArraysNonInstanced(const gl::Context *cont
                                                          GLint first,
                                                          GLsizei count)
 {
-    // Generate line loop's last segment. It will be rendered when this function exits.
+    // Generate line loop's last segment. It will be rendered after the line strip below.
     LineLoopLastSegmentHelper lineloopHelper;
     // Line loop helper needs to generate last segment indices before rendering command encoder
     // starts.
     ANGLE_TRY(lineloopHelper.begin(context, &mLineLoopLastSegmentIndexBuffer, first, count,
                                    gl::DrawElementsType::InvalidEnum, nullptr));
 
-    return drawArraysImpl(context, gl::PrimitiveMode::LineStrip, first, count, 0, 0);
+    bool isNoOp = false;
+    ANGLE_TRY(drawArraysImpl(context, gl::PrimitiveMode::LineStrip, first, count, 0, 0, &isNoOp));
+    if (!isNoOp)
+    {
+        lineloopHelper.drawLastSegment();
+    }
+
+    return angle::Result::Continue;
 }
 
 angle::Result ContextMtl::drawLineLoopArrays(const gl::Context *context,
@@ -435,8 +476,16 @@ angle::Result ContextMtl::drawArraysImpl(const gl::Context *context,
                                          GLint first,
                                          GLsizei count,
                                          GLsizei instances,
-                                         GLuint baseInstance)
+                                         GLuint baseInstance,
+                                         bool *isNoOpOut)
 {
+    // Assume no draw call is issued until one is. Callers use this to tell whether the render
+    // command encoder has been set up for drawing.
+    if (isNoOpOut)
+    {
+        *isNoOpOut = true;
+    }
+
     // Real instances count. Zero means this is not instanced draw.
     GLsizei instanceCount = instances ? instances : 1;
 
@@ -481,6 +530,10 @@ angle::Result ContextMtl::drawArraysImpl(const gl::Context *context,
         bool isNoOp = false;                                                                       \
         ANGLE_TRY(setupDraw(context, first, count, instances, baseInstance,                        \
                             gl::DrawElementsType::InvalidEnum, nullptr, xfbPass, &isNoOp));        \
+        if (isNoOpOut)                                                                             \
+        {                                                                                          \
+            *isNoOpOut = isNoOp;                                                                   \
+        }                                                                                          \
         if (!isNoOp)                                                                               \
         {                                                                                          \
                                                                                                    \
@@ -600,13 +653,21 @@ angle::Result ContextMtl::drawLineLoopElementsNonInstancedNoPrimitiveRestart(
     gl::DrawElementsType type,
     const void *indices)
 {
-    // Generate line loop's last segment. It will be rendered when this function exits.
+    // Generate line loop's last segment. It will be rendered after the line strip below.
     LineLoopLastSegmentHelper lineloopHelper;
     // Line loop helper needs to generate index before rendering command encoder starts.
     ANGLE_TRY(
         lineloopHelper.begin(context, &mLineLoopLastSegmentIndexBuffer, 0, count, type, indices));
 
-    return drawElementsImpl(context, gl::PrimitiveMode::LineStrip, count, type, indices, 0, 0, 0);
+    bool isNoOp = false;
+    ANGLE_TRY(drawElementsImpl(context, gl::PrimitiveMode::LineStrip, count, type, indices, 0, 0, 0,
+                               &isNoOp));
+    if (!isNoOp)
+    {
+        lineloopHelper.drawLastSegment();
+    }
+
+    return angle::Result::Continue;
 }
 
 angle::Result ContextMtl::drawLineLoopElements(const gl::Context *context,
@@ -760,8 +821,16 @@ angle::Result ContextMtl::drawElementsImpl(const gl::Context *context,
                                            const void *indices,
                                            GLsizei instances,
                                            GLint baseVertex,
-                                           GLuint baseInstance)
+                                           GLuint baseInstance,
+                                           bool *isNoOpOut)
 {
+    // Assume no draw call is issued until one is. Callers use this to tell whether the render
+    // command encoder has been set up for drawing.
+    if (isNoOpOut)
+    {
+        *isNoOpOut = true;
+    }
+
     // Real instances count. Zero means this is not instanced draw.
     GLsizei instanceCount = instances ? instances : 1;
 
@@ -793,6 +862,10 @@ angle::Result ContextMtl::drawElementsImpl(const gl::Context *context,
     bool isNoOp = false;
     ANGLE_TRY(
         setupDraw(context, 0, count, instances, baseInstance, type, indices, false, &isNoOp));
+    if (isNoOpOut)
+    {
+        *isNoOpOut = isNoOp;
+    }
     if (!isNoOp)
     {
         MTLPrimitiveType mtlType = mtl::GetPrimitiveType(newMode);
@@ -1045,6 +1118,10 @@ gl::GraphicsResetStatus ContextMtl::getResetStatus()
     }
 #endif
 
+    if (mContextLost)
+    {
+        return gl::GraphicsResetStatus::UnknownContextReset;
+    }
     return gl::GraphicsResetStatus::NoError;
 }
 
@@ -1330,8 +1407,6 @@ angle::Result ContextMtl::syncState(const gl::Context *context,
                 // NOTE(hqle): this is part of EXT_multisample_compatibility.
                 // NOTE(hqle): MSAA feature.
                 break;
-            case gl::state::DIRTY_BIT_COVERAGE_MODULATION:
-                break;
             case gl::state::DIRTY_BIT_FRAMEBUFFER_SRGB_WRITE_CONTROL_MODE:
                 break;
             case gl::state::DIRTY_BIT_CURRENT_VALUES:
@@ -1340,6 +1415,10 @@ angle::Result ContextMtl::syncState(const gl::Context *context,
                 break;
             }
             case gl::state::DIRTY_BIT_PROVOKING_VERTEX:
+                break;
+            case gl::state::DIRTY_BIT_CLIP_CONTROL:
+                updateFrontFace(glState);
+                invalidateDriverUniforms();
                 break;
             case gl::state::DIRTY_BIT_EXTENDED:
                 updateExtendedState(glState, extendedDirtyBits);
@@ -1366,10 +1445,6 @@ void ContextMtl::updateExtendedState(const gl::State &glState,
     {
         switch (extendedDirtyBit)
         {
-            case gl::state::EXTENDED_DIRTY_BIT_CLIP_CONTROL:
-                updateFrontFace(glState);
-                invalidateDriverUniforms();
-                break;
             case gl::state::EXTENDED_DIRTY_BIT_CLIP_DISTANCES:
                 invalidateDriverUniforms();
                 break;
@@ -1432,7 +1507,10 @@ angle::Result ContextMtl::onUnMakeCurrent(const gl::Context *context)
     {
         GetImplAs<QueryMtl>(query)->onContextUnMakeCurrent(context);
     }
-    return checkCommandBufferError();
+    angle::Result result = checkCommandBufferError();
+    // A lost context is still released, so that it can be destroyed. It reports the loss through
+    // GL_CONTEXT_LOST and its reset status.
+    return mContextLost ? angle::Result::Continue : result;
 }
 
 // Native capabilities, unmodified by gl::Context.
@@ -1556,12 +1634,6 @@ SemaphoreImpl *ContextMtl::createSemaphore()
     return nullptr;
 }
 
-OverlayImpl *ContextMtl::createOverlay(const gl::OverlayState &state)
-{
-    // Not implemented.
-    return new OverlayImpl(state);
-}
-
 angle::Result ContextMtl::dispatchCompute(const gl::Context *context,
                                           GLuint numGroupsX,
                                           GLuint numGroupsY,
@@ -1654,8 +1726,8 @@ angle::Result ContextMtl::bindMetalRasterizationRateMap(gl::Context *context,
     if (auto *metalRenderbuffer = static_cast<RenderbufferMtl *>(renderbuffer))
     {
         FramebufferAttachmentRenderTarget *rtOut = nullptr;
-        gl::OwnImageIndex index(gl::ImageIndex::Make2D(0));
-        GLenum binding = 0;
+        gl::ImageIndex index                     = gl::ImageIndex::Make2D(0);
+        GLenum binding                           = 0;
         if (angle::Result::Continue ==
             metalRenderbuffer->getAttachmentRenderTarget(context, binding, index, 1, &rtOut))
         {
@@ -1820,7 +1892,7 @@ void ContextMtl::endEncoding(bool forceSaveRenderPassContent)
             mRenderEncoder.setStoreAction(MTLStoreActionStore);
         }
 
-        disableOcclusionQueryInRenderPass();
+        disableActiveOcclusionQueryInRenderPass();
 
         mOcclusionQueryPool.prepareRenderPassVisibilityPoolBuffer(this);
 
@@ -2099,6 +2171,11 @@ void ContextMtl::updateViewport(FramebufferMtl *framebufferMtl,
                                 float nearPlane,
                                 float farPlane)
 {
+    if (NeedToInvertDepthRange(nearPlane, farPlane))
+    {
+        // As in updateDepthRange(), the shader inverts the depth of a reversed range.
+        std::swap(nearPlane, farPlane);
+    }
     mViewport = mtl::GetViewport(viewport, framebufferMtl->getState().getDimensions().height,
                                  framebufferMtl->getFlipY(), nearPlane, farPlane);
     mDirtyBits.set(DIRTY_BIT_VIEWPORT);
@@ -2283,6 +2360,11 @@ angle::Result ContextMtl::onOcclusionQueryBegin(QueryMtl &query)
     ASSERT(!mOcclusionQueryResultBuffer);  // Frontend guarantees none active at the time.
     const mtl::BufferRef &resultBuffer = query.getVisibilityResultBuffer();
     bool isEnabledInRenderPass;
+
+    if (mRenderEncoder.valid() && !mOcclusionQueryPool.canAllocateQueryOffset(this))
+    {
+        endEncoding(true);
+    }
     if (mRenderEncoder.valid())
     {
         size_t resultOffset;
@@ -2309,7 +2391,7 @@ angle::Result ContextMtl::onOcclusionQueryBegin(QueryMtl &query)
 void ContextMtl::onOcclusionQueryEnd()
 {
     ASSERT(mOcclusionQueryResultBuffer);  // Frontend guarantees one active at the time.
-    disableOcclusionQueryInRenderPass();
+    disableActiveOcclusionQueryInRenderPass();
     mOcclusionQueryResultBuffer = nullptr;
 }
 
@@ -2321,7 +2403,7 @@ void ContextMtl::onOcclusionQueryDestroy(QueryMtl &query)
     mOcclusionQueryPool.discardQuery(query.getVisibilityResultBuffer());
 }
 
-void ContextMtl::disableOcclusionQueryInRenderPass()
+void ContextMtl::disableActiveOcclusionQueryInRenderPass()
 {
     if (mOcclusionQueryResultBuffer && mOcclusionQueryIsEnabledInRenderPass)
     {
@@ -2568,8 +2650,15 @@ angle::Result ContextMtl::setupDrawImpl(const gl::Context *context,
 
     if (mOcclusionQueryResultBuffer && !mOcclusionQueryIsEnabledInRenderPass)
     {
-        // The occlusion query is still active, and a new render pass has started.
-        // We need to continue the querying process in the new render encoder.
+        // The occlusion query is still active, and a new render pass has started or we have paused
+        // the querying process. We need to continue the querying process.
+        if (!mOcclusionQueryPool.canAllocateQueryOffset(this))
+        {
+            // The render pass visibility query offset limit has been reached. End the current
+            // encoding; the caller will retry with a new render encoder.
+            endEncoding(true);
+            return angle::Result::Continue;
+        }
         ANGLE_TRY(enableOcclusionQueryInRenderPass());
     }
 
@@ -2981,9 +3070,22 @@ angle::Result ContextMtl::checkIfPipelineChanged(const gl::Context *context,
 
 angle::Result ContextMtl::checkCommandBufferError()
 {
-    ANGLE_CHECK_GL_ALLOC(
-        this, mCmdBuffer.cmdQueue().popCmdBufferError() != MTLCommandBufferErrorOutOfMemory);
-    return angle::Result::Continue;
+    switch (mCmdBuffer.cmdQueue().popCmdBufferError())
+    {
+        case MTLCommandBufferErrorNone:
+            return angle::Result::Continue;
+        case MTLCommandBufferErrorOutOfMemory:
+            ANGLE_CHECK_GL_ALLOC(this, false);
+            return angle::Result::Stop;
+        default:
+            // The command buffer failed, so the device is lost. The context is lost at once, as on
+            // a reset, and reports GL_CONTEXT_LOST rather than an internal error. The other
+            // contexts of the display see the loss through the command queue.
+            mContextLost = true;
+            mErrors->markContextLost(gl::GraphicsResetStatus::UnknownContextReset);
+            ANGLE_CHECK(this, false, "Metal command buffer execution failed.", GL_CONTEXT_LOST);
+            return angle::Result::Stop;
+    }
 }
 
 }  // namespace rx

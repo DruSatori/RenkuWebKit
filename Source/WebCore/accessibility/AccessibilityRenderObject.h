@@ -55,8 +55,8 @@ class VisibleSelection;
 
 class AccessibilityRenderObject : public AccessibilityNodeObject {
 public:
-    static Ref<AccessibilityRenderObject> create(AXID, RenderObject&, AXObjectCache&);
-    static Ref<AccessibilityRenderObject> create(AXID, Node&, AXObjectCache&);
+    NODELETE static Ref<AccessibilityRenderObject> create(AXID, RenderObject&, AXObjectCache&);
+    NODELETE static Ref<AccessibilityRenderObject> create(AXID, Node&, AXObjectCache&);
     virtual ~AccessibilityRenderObject();
 
     // Returns true if the renderer changed.
@@ -90,12 +90,11 @@ public:
     int layoutCount() const final;
 
     AccessibilityObject* firstChild() const final;
-    AccessibilityObject* lastChild() const final;
     AccessibilityObject* previousSibling() const final;
     AccessibilityObject* nextSibling() const final;
     AccessibilityObject* parentObject() const override;
-    AccessibilityObject* observableObject() const override;
-    AccessibilityObject* titleUIElement() const final;
+    RefPtr<AccessibilityObject> observableObject() const override;
+    RefPtr<AXCoreObject> titleUIElement() const final;
 
 #if ENABLE_ACCESSIBILITY_LOCAL_FRAME
     AccessibilityObject* crossFrameParentObject() const final;
@@ -105,7 +104,7 @@ public:
     // Should be called on the root accessibility object to kick off a hit test.
     RefPtr<AXCoreObject> accessibilityHitTest(const IntPoint&) const final;
 
-    Element* anchorElement() const final;
+    RefPtr<Element> anchorElement() const final;
 
     LayoutRect boundingBoxRect() const final;
 
@@ -120,7 +119,6 @@ public:
     String selectedText() const final;
 #if ENABLE(ACCESSIBILITY_ISOLATED_TREE)
     AXTextRuns textRuns() final;
-    AXTextRunLineID listMarkerLineID() const final;
     String listMarkerText() const final;
 #endif
 
@@ -200,13 +198,13 @@ private:
     RefPtr<AccessibilityObject> elementAccessibilityHitTest(const IntPoint&) const override;
 
     bool renderObjectIsObservable(RenderObject&) const;
-    RenderObject* renderParentObject() const;
+    NODELETE RenderObject* renderParentObject() const;
     RenderObject* markerRenderer() const;
 
     bool isSVGImage() const;
     void detachRemoteSVGRoot();
     enum class CreateIfNecessary : bool { No, Yes };
-    AccessibilitySVGObject* remoteSVGRootElement(CreateIfNecessary) const;
+    RefPtr<AccessibilitySVGObject> remoteSVGRootElement(CreateIfNecessary) const;
     RefPtr<AccessibilityObject> remoteSVGElementHitTest(const IntPoint&) const;
     void offsetBoundingBoxForRemoteSVGElement(LayoutRect&) const;
 
@@ -225,10 +223,10 @@ private:
 
     bool inheritsPresentationalRole() const override;
 
-    bool NODELETE shouldGetTextFromNode(const TextUnderElementMode&) const;
+    NODELETE bool shouldGetTextFromNode(const TextUnderElementMode&) const;
 
 #if ENABLE(APPLE_PAY)
-    bool NODELETE isApplePayButton() const;
+    NODELETE bool isApplePayButton() const;
     ApplePayButtonType applePayButtonType() const;
     String applePayButtonDescription() const;
 #endif

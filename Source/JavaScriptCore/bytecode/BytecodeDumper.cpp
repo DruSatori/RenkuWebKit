@@ -51,12 +51,11 @@ void BytecodeDumperBase<InstructionStreamType>::printLocationAndOp(typename Inst
 template<typename InstructionStreamType>
 void BytecodeDumperBase<InstructionStreamType>::dumpValue(VirtualRegister reg)
 {
-    m_out.printf("%s", registerName(reg).data());
+    m_out.print(registerName(reg));
 }
 
 template<typename InstructionStreamType>
-template<typename Traits>
-void BytecodeDumperBase<InstructionStreamType>::dumpValue(GenericBoundLabel<Traits> label)
+void BytecodeDumperBase<InstructionStreamType>::dumpValue(BoundLabel label)
 {
     int target = label.target();
     if (!target)
@@ -65,15 +64,13 @@ void BytecodeDumperBase<InstructionStreamType>::dumpValue(GenericBoundLabel<Trai
     m_out.print(target, "(->", targetOffset, ")");
 }
 
-template void BytecodeDumperBase<JSInstructionStream>::dumpValue(GenericBoundLabel<JSGeneratorTraits>);
-
 template<class Block>
-CString BytecodeDumper<Block>::registerName(VirtualRegister r) const
+UTF8CString BytecodeDumper<Block>::registerName(VirtualRegister r) const
 {
     if (r.isConstant())
         return constantName(r);
 
-    return toCString(r);
+    return toUTF8CString(r);
 }
 
 template <class Block>
@@ -83,12 +80,12 @@ int BytecodeDumper<Block>::outOfLineJumpOffset(JSInstructionStream::Offset offse
 }
 
 template<class Block>
-CString BytecodeDumper<Block>::constantName(VirtualRegister reg) const
+UTF8CString BytecodeDumper<Block>::constantName(VirtualRegister reg) const
 {
     if (reg.toConstantIndex() >= (int) block()->constantRegisters().size())
-        return toCString("INVALID_CONSTANT(", reg, ")");
+        return toUTF8CString("INVALID_CONSTANT(", reg, ")");
     auto value = block()->getConstant(reg);
-    return toCString(value, "(", reg, ")");
+    return toUTF8CString(value, "(", reg, ")");
 }
 
 template<class Block>
@@ -152,7 +149,7 @@ void CodeBlockBytecodeDumper<Block>::dumpConstants()
                 sourceCodeRepresentationDescription = ": in source as link-time-constant";
                 break;
             }
-            this->m_out.printf("   k%u = %s%s\n", static_cast<unsigned>(i), toCString(constant.get()).data(), sourceCodeRepresentationDescription);
+            this->m_out.print("   k", static_cast<unsigned>(i), " = ", constant.get(), sourceCodeRepresentationDescription, "\n");
             ++i;
         }
     }
@@ -166,7 +163,7 @@ void CodeBlockBytecodeDumper<Block>::dumpExceptionHandlers()
         unsigned i = 0;
         do {
             const auto& handler = this->block()->exceptionHandler(i);
-            this->m_out.printf("\t %d: { start: [%4d] end: [%4d] target: [%4d] } %s\n", i + 1, handler.start, handler.end, handler.target, handler.typeName());
+            this->m_out.printf("\t %u: { start: [%4u] end: [%4u] target: [%4u] } %s\n", i + 1, handler.start, handler.end, handler.target, handler.typeName());
             ++i;
         } while (i < count);
     }
@@ -179,7 +176,7 @@ void CodeBlockBytecodeDumper<Block>::dumpSwitchJumpTables()
         this->m_out.printf("Switch Jump Tables:\n");
         unsigned i = 0;
         do {
-            this->m_out.printf("  %1d = {\n", i);
+            this->m_out.printf("  %1u = {\n", i);
             const auto& unlinkedTable = this->block()->unlinkedSwitchJumpTable(i);
             int entry = 0;
             auto end = unlinkedTable.m_branchOffsets.end();
@@ -210,10 +207,12 @@ void CodeBlockBytecodeDumper<Block>::dumpStringSwitchJumpTables()
         this->m_out.printf("\nString Switch Jump Tables:\n");
         unsigned i = 0;
         do {
-            this->m_out.printf("  %1d = {\n", i);
+            this->m_out.printf("  %1u = {\n", i);
             auto& unlinkedTable = this->block()->unlinkedStringSwitchJumpTable(i);
-            for (const auto& entry : unlinkedTable.m_offsetTable)
-                this->m_out.printf("\t\t\"%s\" => %04d\n", entry.key->utf8().data(), entry.value.m_branchOffset);
+            for (const auto& entry : unlinkedTable.m_offsetTable) {
+                this->m_out.print("\t\t\"", makeUTF8CString(*entry.key), "\" => ");
+                this->m_out.printf("%04d\n", entry.value.m_branchOffset);
+            }
             this->m_out.printf("\t\tdefault => %04d\n", unlinkedTable.m_defaultOffset);
             this->m_out.printf("      }\n");
             ++i;
@@ -241,7 +240,7 @@ static void dumpHeader(Block* block, const JSInstructionStream& instructions, Pr
 
     out.print(*block);
     out.printf(
-        ": %lu instructions (%lu 16-bit instructions, %lu 32-bit instructions, %lu instructions with metadata); %lu bytes (%lu metadata bytes); %d parameter(s); %d callee register(s); %d variable(s)",
+        ": %lu instructions (%lu 16-bit instructions, %lu 32-bit instructions, %lu instructions with metadata); %lu bytes (%lu metadata bytes); %u parameter(s); %u callee register(s); %u variable(s)",
         static_cast<unsigned long>(instructionCount),
         static_cast<unsigned long>(wide16InstructionCount),
         static_cast<unsigned long>(wide32InstructionCount),

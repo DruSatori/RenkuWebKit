@@ -39,13 +39,16 @@
 #include "SimpleRange.h"
 #include "StaticRange.h"
 #include <algorithm>
+#include <wtf/Borrow.h>
 
 namespace WebCore {
     
 void HighlightRegistry::initializeMapLike(DOMMapAdapter& map)
 {
-    for (auto& keyValue : m_map)
-        map.set<IDLDOMString, IDLInterface<Highlight>>(keyValue.key, keyValue.value);
+    for (auto& name : borrow(m_highlightNames)) {
+        if (RefPtr highlight = m_map.get(name))
+            map.set<IDLDOMString, IDLInterface<Highlight>>(name, *highlight);
+    }
 }
 
 Vector<HighlightHitResult> HighlightRegistry::highlightsFromPoint(Document& document, float x, float y, HighlightsFromPointOptions&& options)
@@ -79,7 +82,7 @@ Vector<HighlightHitResult> HighlightRegistry::highlightsFromPoint(Document& docu
 
         Vector<Ref<AbstractRange>> matchingRanges;
         auto highlightRanges = highlight->highlightRanges();
-        for (auto& highlightRange : highlightRanges) {
+        for (auto& highlightRange : borrow(highlightRanges)) {
             Ref abstractRange = highlightRange->range();
             if (abstractRange->collapsed())
                 continue;
@@ -127,7 +130,9 @@ void HighlightRegistry::setFromMapLike(AtomString&& key, Ref<Highlight>&& value)
         ASSERT(!m_highlightNames.contains(key));
         m_highlightNames.append(WTF::move(key));
     }
-    protect(addResult.iterator->value)->repaint();
+    Ref<Highlight> highlight = addResult.iterator->value;
+    highlight->setAllRangesNeedPositionUpdate();
+    highlight->repaint();
 }
 
 void HighlightRegistry::clear()

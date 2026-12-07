@@ -67,21 +67,21 @@ public:
 
     ServiceWorkerRegistrationIdentifier identifier() const { return m_registrationData.identifier; }
 
-    ServiceWorker* NODELETE installing();
-    ServiceWorker* NODELETE waiting();
-    ServiceWorker* NODELETE active();
+    NODELETE ServiceWorker* installing();
+    NODELETE ServiceWorker* waiting();
+    NODELETE ServiceWorker* active();
 
     bool isActive() const final { return !!m_activeWorker; }
 
-    ServiceWorker* NODELETE getNewestWorker() const;
+    NODELETE ServiceWorker* getNewestWorker() const;
 
-    const String& NODELETE scope() const;
+    NODELETE const String& scope() const;
 
-    ServiceWorkerUpdateViaCache NODELETE updateViaCache() const;
-    void NODELETE setUpdateViaCache(ServiceWorkerUpdateViaCache);
+    NODELETE ServiceWorkerUpdateViaCache updateViaCache() const;
+    NODELETE void setUpdateViaCache(ServiceWorkerUpdateViaCache);
 
-    WallTime NODELETE lastUpdateTime() const;
-    void NODELETE setLastUpdateTime(WallTime);
+    NODELETE WallTime lastUpdateTime() const;
+    NODELETE void setLastUpdateTime(WallTime);
 
     bool needsUpdate() const { return lastUpdateTime() && (WallTime::now() - lastUpdateTime()) > 86400_s; }
 
@@ -99,7 +99,7 @@ public:
     void queueTaskToFireUpdateFoundEvent();
 
     NavigationPreloadManager& navigationPreload();
-    ServiceWorkerContainer& container() { return m_container.get(); }
+    ServiceWorkerContainer& container() LIFETIME_BOUND { return m_container.get(); }
 
 #if ENABLE(NOTIFICATION_EVENT)
     struct GetNotificationOptions {
@@ -134,12 +134,12 @@ private:
     RefPtr<ServiceWorker> m_waitingWorker;
     RefPtr<ServiceWorker> m_activeWorker;
 
-    std::unique_ptr<NavigationPreloadManager> m_navigationPreload;
+    const std::unique_ptr<NavigationPreloadManager> m_navigationPreload;
 
-    RefPtr<CookieStoreManager> m_cookieStoreManager;
+    const RefPtr<CookieStoreManager> m_cookieStoreManager;
 };
 
-WebCoreOpaqueRoot NODELETE root(ServiceWorkerRegistration*);
+NODELETE WebCoreOpaqueRoot root(ServiceWorkerRegistration*);
 
 } // namespace WebCore
 

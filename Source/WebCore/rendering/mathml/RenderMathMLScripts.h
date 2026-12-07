@@ -39,28 +39,28 @@ class RenderMathMLScripts : public RenderMathMLRow {
     WTF_MAKE_TZONE_ALLOCATED(RenderMathMLScripts);
     WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(RenderMathMLScripts);
 public:
-    RenderMathMLScripts(Type, MathMLScriptsElement&, Style::ComputedStyle&&);
+    RenderMathMLScripts(Type, MathMLScriptsElement&, UniqueRef<Style::ComputedStyle>&&);
     virtual ~RenderMathMLScripts();
 
-    RenderMathMLOperator* unembellishedOperator() const final;
+    CheckedPtr<RenderMathMLOperator> unembellishedOperator() const final;
 
 protected:
     bool isRenderMathMLScripts() const override { return true; }
     ASCIILiteral renderName() const override { return "RenderMathMLScripts"_s; }
-    MathMLScriptsElement::ScriptType NODELETE scriptType() const;
-    void computeIntrinsicLogicalWidthContributions() override;
+    NODELETE MathMLScriptsElement::ScriptType scriptType() const;
+    std::pair<LayoutUnit, LayoutUnit> computeIntrinsicLogicalWidthContributions() override;
     void layoutBlock(RelayoutChildren, LayoutUnit pageLogicalHeight = 0_lu) override;
 
 private:
-    MathMLScriptsElement& NODELETE element() const;
+    NODELETE MathMLScriptsElement& element() const;
     std::optional<LayoutUnit> firstLineBaseline() const final;
     struct ReferenceChildren {
-        RenderBox* base;
-        RenderBox* prescriptDelimiter;
-        RenderBox* firstPostScript;
-        RenderBox* firstPreScript;
+        const CheckedPtr<RenderBox> base;
+        const CheckedPtr<RenderBox> prescriptDelimiter;
+        const CheckedPtr<RenderBox> firstPostScript;
+        const CheckedPtr<RenderBox> firstPreScript;
     };
-    std::optional<ReferenceChildren> validateAndGetReferenceChildren() const;
+    NODELETE std::optional<ReferenceChildren> validateAndGetReferenceChildren() const;
     LayoutUnit spaceAfterScript();
     LayoutUnit italicCorrection(const ReferenceChildren&);
     struct VerticalParameters {

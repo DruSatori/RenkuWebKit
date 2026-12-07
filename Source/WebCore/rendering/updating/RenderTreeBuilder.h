@@ -27,10 +27,12 @@
 
 #include "RenderTreePosition.h"
 #include "RenderWidget.h"
+#include <wtf/WeakHashSet.h>
 
 namespace WebCore {
 
 class RenderGrid;
+class RenderListItem;
 class RenderTreeUpdater;
 
 class RenderTreeBuilder {
@@ -42,9 +44,9 @@ public:
     // FIXME: Remove.
     static RenderTreeBuilder* current() { return s_current; }
 
-    const RenderView& view() const { return m_view; }
+    NODELETE const RenderView& view() const;
 
-    static bool NODELETE isRebuildRootForChildren(const RenderElement&);
+    NODELETE static bool isRebuildRootForChildren(const RenderElement&);
 
     void attach(RenderElement& parent, RenderPtr<RenderObject>, RenderObject* beforeChild = nullptr);
 
@@ -68,7 +70,14 @@ public:
     void destroyAndCleanUpAnonymousWrappers(RenderObject& child, const RenderElement* destroyRoot);
     void normalizeTreeAfterStyleChange(RenderElement&, Style::ComputedStyle& oldStyle);
 
+    // Fills in what the marker registration below collected. Called from RenderTreeUpdater::GeneratedContent.
+    void updateListMarkerContents();
+
 private:
+    // Collected while the tree is being built: a marker's text is made of its list item's list-item counter value,
+    // which is only settled once the tree is done changing.
+    void addListItemNeedingMarkerUpdate(RenderListItem&);
+
     static void markBoxForRelayoutAfterSplit(RenderBoxModelObject&);
 
     void attachInternal(RenderElement& parent, RenderPtr<RenderObject>, RenderObject* beforeChild);
@@ -91,9 +100,9 @@ private:
     void moveAllChildren(RenderBoxModelObject& from, RenderBoxModelObject& to, NormalizeAfterInsertion);
     void moveAllChildren(RenderBoxModelObject& from, RenderBoxModelObject& to, RenderObject* beforeChild, NormalizeAfterInsertion);
 
-    void removeFloatingObjects(RenderBlock&);
+    void removePlacedFloats(RenderBlock&);
 
-    RenderObject* splitAnonymousBoxesAroundChild(RenderBoxModelObject& parent, RenderObject& originalBeforeChild);
+    CheckedPtr<RenderObject> splitAnonymousBoxesAroundChild(RenderBoxModelObject& parent, RenderObject& originalBeforeChild);
     void createAnonymousWrappersForInlineContent(RenderBlock& parent, RenderObject* insertionPoint = nullptr);
     void removeAnonymousWrappersForInlineChildrenIfNeeded(RenderElement& parent);
 
@@ -109,6 +118,7 @@ private:
     class FormControls;
     class Block;
     class BlockFlow;
+    class Canvas;
     class Inline;
     class SVG;
 #if ENABLE(MATHML)
@@ -125,12 +135,14 @@ private:
     BlockFlow& blockFlowBuilder() LIFETIME_BOUND { return m_blockFlowBuilder; }
     Inline& inlineBuilder() LIFETIME_BOUND { return m_inlineBuilder; }
     SVG& svgBuilder() LIFETIME_BOUND { return m_svgBuilder; }
+    Canvas& canvasBuilder() LIFETIME_BOUND { return m_canvasBuilder; }
 #if ENABLE(MATHML)
     MathML& mathMLBuilder() LIFETIME_BOUND { return m_mathMLBuilder; }
 #endif
 
     WidgetHierarchyUpdatesSuspensionScope m_widgetHierarchyUpdatesSuspensionScope;
-    RenderView& m_view;
+    const CheckedRef<RenderView> m_view;
+    SingleThreadWeakHashSet<RenderListItem> m_listItemsNeedingMarkerUpdate;
     RenderTreeBuilder* m_previous { nullptr };
     static RenderTreeBuilder* s_current;
 
@@ -144,6 +156,7 @@ private:
     const UniqueRef<BlockFlow> m_blockFlowBuilder;
     const UniqueRef<Inline> m_inlineBuilder;
     const UniqueRef<SVG> m_svgBuilder;
+    const UniqueRef<Canvas> m_canvasBuilder;
 #if ENABLE(MATHML)
     const UniqueRef<MathML> m_mathMLBuilder;
 #endif

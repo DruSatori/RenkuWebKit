@@ -25,75 +25,94 @@
 
 #pragma once
 
-#include <WebCore/QuirkNames.h>
+#include <WebCore/QuirkMatchPattern.h>
+#include <WebCore/Quirks.h>
 #include <WebCore/QuirksData.h>
-#include <WebCore/URLMatch.h>
-#include <initializer_list>
 #include <optional>
+#include <wtf/Vector.h>
+#include <wtf/text/WTFString.h>
 
 namespace WebCore {
 
-class QuirkBehaviors {
-public:
-    constexpr QuirkBehaviors() = default;
-
-    consteval QuirkBehaviors(std::initializer_list<SiteSpecificQuirk> quirks)
-    {
-        for (auto quirk : quirks)
-            m_bits.set(static_cast<size_t>(quirk));
-    }
-
-    constexpr const QuirkBitSet& bits() const LIFETIME_BOUND { return m_bits; }
-
-private:
-    QuirkBitSet m_bits;
-};
-
-enum class IsTopDocument : bool { No, Yes };
-
-class QuirkURLMatch {
-public:
-    constexpr QuirkURLMatch(URLMatch match)
-        : m_kind(Kind::TopURL)
-        , m_match(match)
-    {
-    }
-
-    static constexpr QuirkURLMatch embeddedDocument(URLMatch match)
-    {
-        return QuirkURLMatch { Kind::EmbeddedDocument, match };
-    }
-
-    static constexpr QuirkURLMatch embeddedDocumentInTopMatch(URLMatch topMatch, URLMatch documentMatch)
-    {
-        return QuirkURLMatch { Kind::EmbeddedDocumentInTopURL, documentMatch, topMatch };
-    }
-
-    [[nodiscard]] WEBCORE_EXPORT bool matches(const URLMatchContext& topContext, const URLMatchContext& documentContext, IsTopDocument) const;
-
-private:
-    enum class Kind : uint8_t { TopURL, EmbeddedDocument, EmbeddedDocumentInTopURL };
-
-    constexpr QuirkURLMatch(Kind kind, URLMatch match, std::optional<URLMatch> topMatch = std::nullopt)
-        : m_kind(kind)
-        , m_match(match)
-        , m_topMatch(topMatch)
-    {
-    }
-
-    Kind m_kind;
-    URLMatch m_match;
-    std::optional<URLMatch> m_topMatch;
-};
-
 struct Quirk {
-    QuirkURLMatch match;
-    QuirkBehaviors behaviors { };
-    std::optional<QuirkSite> site { };
+    Vector<QuirkMatchPattern> matches;
+    Vector<QuirkMatchPattern> embeddedMatches;
+    Vector<QuirkMatchPattern> excludeMatches;
+    String queryContains;
+    String fragmentContains;
+    std::optional<URLEnvironment> environment;
 
+    Vector<QuirkBehavior> behaviors;
+
+    WEBCORE_EXPORT bool appliesTo(const URLMatchContext& topContext, const URLMatchContext& documentContext, IsTopDocument) const;
     void apply(QuirksData&) const;
+
+    friend bool operator==(const Quirk&, const Quirk&) = default;
 };
 
-WEBCORE_EXPORT QuirksData resolveSiteSpecificQuirks(const URL& topURL, const URL& documentURL, IsTopDocument);
+// The contents of QuirkTable.json, parsed at runtime; what quirkTable() and setQuirkTable() hold.
+struct QuirkTable {
+    Vector<Quirk> quirks;
+};
+
+enum class QuirkTableParseErrorKind : uint8_t {
+    InvalidDocument,
+    InvalidConstant,
+    InvalidConstantName,
+    UnknownConstant,
+    NamespaceReference,
+    InvalidRow,
+    InvalidBehavior,
+    UnknownField,
+    MissingField,
+    DisallowedField,
+    MissingMatches,
+    InvalidString,
+    InvalidStringArray,
+    InvalidMatchPattern,
+    InvalidEnvironment,
+    InvalidAvailableExpression,
+    InvalidOSVersion,
+    InvalidBehaviors,
+    UnknownBehavior,
+    DuplicateBehavior,
+    InvalidBugs,
+    DuplicateBug,
+    InvalidStyleDeclarations,
+};
+
+struct QuirkTableParseError {
+    struct Location {
+        std::optional<size_t> row;
+        String rowPattern;
+        std::optional<size_t> behavior;
+        std::optional<QuirkBehaviorID> behaviorID;
+    };
+
+    Location location;
+    QuirkTableParseErrorKind kind;
+    String field;
+    String value;
+
+    WEBCORE_EXPORT String description() const;
+};
+
+struct QuirkTableParseResult {
+    QuirkTable table;
+    Vector<QuirkTableParseError> errors;
+};
+
+WEBCORE_EXPORT QuirkTableParseResult parseQuirkTable(StringView json);
+
+WEBCORE_EXPORT String loadQuirkTableJSON();
+
+WEBCORE_EXPORT const QuirkTable& quirkTable();
+
+WEBCORE_EXPORT void setQuirkTable(QuirkTable&&);
+
+struct QuirkTableOverride {
+    WEBCORE_EXPORT static void install(QuirkTable&&);
+    WEBCORE_EXPORT static void restore();
+};
 
 } // namespace WebCore

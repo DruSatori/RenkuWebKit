@@ -45,8 +45,8 @@ private:
         return x * bytesPerPixel + y * rowBytes;
     }
 
-    int NODELETE xChannelIndex() const;
-    int NODELETE yChannelIndex() const;
+    NODELETE int xChannelIndex() const;
+    NODELETE int yChannelIndex() const;
 };
 
 } // namespace WebCore

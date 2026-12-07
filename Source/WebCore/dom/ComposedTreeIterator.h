@@ -95,7 +95,7 @@ inline ComposedTreeIterator<ContextInlineCapacity>::ComposedTreeIterator()
 template <size_t ContextInlineCapacity>
 inline ComposedTreeIterator<ContextInlineCapacity>& ComposedTreeIterator<ContextInlineCapacity>::traverseNext()
 {
-    if (RefPtr shadowRoot = context().iterator->shadowRoot()) {
+    if (RefPtr<ShadowRoot> shadowRoot = context().iterator->shadowRoot()) {
         traverseShadowRoot(*shadowRoot);
         return *this;
     }
@@ -179,8 +179,16 @@ public:
             : ComposedTreeIterator<ContextInlineCapacity>(root, current)
         { }
 
-        Iterator& operator++() { return static_cast<Iterator&>(ComposedTreeIterator<ContextInlineCapacity>::traverseNextSibling()); }
-        Iterator& operator--() { return static_cast<Iterator&>(ComposedTreeIterator<ContextInlineCapacity>::traversePreviousSibling()); }
+        Iterator& operator++()
+        {
+            ComposedTreeIterator<ContextInlineCapacity>::traverseNextSibling();
+            return *this;
+        }
+        Iterator& operator--()
+        {
+            ComposedTreeIterator<ContextInlineCapacity>::traversePreviousSibling();
+            return *this;
+        }
     };
 
     ComposedTreeChildAdapter(ContainerNode& parent)
@@ -257,11 +265,20 @@ inline Node* nextSiblingInComposedTreeIgnoringUserAgentShadow(Node& node)
     return node.nextSibling();
 }
 
+NODELETE inline ContainerNode* parentInComposedTreeIgnoringUserAgentShadow(Node& node)
+{
+    if (auto* slot = node.assignedSlot()) {
+        if (auto* shadowRoot = slot->containingShadowRoot(); shadowRoot && shadowRoot->mode() != ShadowRootMode::UserAgent)
+            return slot;
+    }
+    return node.parentOrShadowHostNode();
+}
+
 inline Node* nextSkippingChildrenInComposedTreeIgnoringUserAgentShadow(Node& node)
 {
     if (auto* sibling = nextSiblingInComposedTreeIgnoringUserAgentShadow(node))
         return sibling;
-    for (RefPtr ancestor = node.parentInComposedTree(); ancestor; ancestor = ancestor->parentInComposedTree()) {
+    for (RefPtr ancestor = parentInComposedTreeIgnoringUserAgentShadow(node); ancestor; ancestor = parentInComposedTreeIgnoringUserAgentShadow(*ancestor)) {
         if (auto* sibling = nextSiblingInComposedTreeIgnoringUserAgentShadow(*ancestor))
             return sibling;
     }
@@ -308,13 +325,13 @@ inline ComposedTreeIterator<ContextInlineCapacity>::ComposedTreeIterator(Contain
 
     if (auto* slot = dynamicDowncast<HTMLSlotElement>(root)) {
         if (auto* assignedNodes = slot->assignedNodes()) {
-            initializeContextStack(root, *assignedNodes->at(0));
+            initializeContextStack(root, *protect(assignedNodes->at(0)));
             return;
         }
     }
     if (RefPtr shadowRoot = root.shadowRoot()) {
         ElementAndTextDescendantIterator firstChild(*shadowRoot, ElementAndTextDescendantIterator::FirstChild);
-        initializeContextStack(root, firstChild ? *firstChild : root);
+        initializeContextStack(root, firstChild ? protect(*firstChild).get() : root);
         return;
     }
 
@@ -417,7 +434,7 @@ inline void ComposedTreeIterator<ContextInlineCapacity>::traverseNextInShadowTre
             RefPtr assignedNode = assignedNodes->at(0).get();
             ASSERT(assignedNode);
             ASSERT(is<Element>(assignedNode->parentNode()));
-            m_contextStack.append(Context(*dynamicDowncast<Element>(assignedNode->parentNode()), *assignedNode, *assignedNode, Context::Slotted));
+            m_contextStack.append(Context(*protect(assignedNode->parentNode()), *assignedNode, *assignedNode, Context::Slotted));
             return;
         }
     }
@@ -433,7 +450,7 @@ inline void ComposedTreeIterator<ContextInlineCapacity>::traverseNextLeavingCont
 {
     while (context().iterator == context().end && m_contextStack.size() > 1) {
         m_contextStack.removeLast();
-        if (RefPtr slot = dynamicDowncast<HTMLSlotElement>(current()); slot && advanceInSlot(1, *slot))
+        if (RefPtr<HTMLSlotElement> slot = dynamicDowncast<HTMLSlotElement>(current()); slot && advanceInSlot(1, *slot))
             return;
         if (context().iterator == context().end)
             return;
@@ -455,7 +472,7 @@ inline bool ComposedTreeIterator<ContextInlineCapacity>::advanceInSlot(int direc
     RefPtr slotNode = assignedNodes.at(context().slotNodeIndex).get();
     ASSERT(slotNode);
     ASSERT(is<Element>(slotNode->parentNode()));
-    m_contextStack.append(Context(*dynamicDowncast<Element>(slotNode->parentNode()), *slotNode, *slotNode, Context::Slotted));
+    m_contextStack.append(Context(*protect(slotNode->parentNode()), *slotNode, *slotNode, Context::Slotted));
     return true;
 }
 
@@ -467,7 +484,8 @@ inline void ComposedTreeIterator<ContextInlineCapacity>::traverseSiblingInSlot(i
 
     m_contextStack.removeLast();
 
-    if (!advanceInSlot(direction, downcast<HTMLSlotElement>(current())))
+    Ref<HTMLSlotElement> slot = downcast<HTMLSlotElement>(current());
+    if (!advanceInSlot(direction, slot))
         *this = { };
 }
 

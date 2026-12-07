@@ -59,10 +59,7 @@
 #import <pal/spi/cocoa/QuartzCoreSPI.h>
 #import <pal/spi/mac/NSEventSPI.h>
 #import <wtf/BlockObjCExceptions.h>
-
-#if HAVE(APPKIT_GESTURES_SUPPORT)
-#import <WebKitAdditions/AppKitUtilities.h>
-#endif
+#import <wtf/Borrow.h>
 
 static const double zoomOutBoost = 1.6;
 static const double zoomOutResistance = 0.10;
@@ -178,6 +175,23 @@ void ViewGestureController::handleMagnificationGesture(double scale, WebEventPha
         endMagnificationGesture();
 }
 
+void ViewGestureController::moveMagnificationOrigin(FloatPoint origin)
+{
+    if (m_activeGestureType != ViewGestureType::Magnification || !m_visibleContentRectIsValid || m_frameHandlesMagnificationGesture)
+        return;
+
+    RefPtr page = m_webPageProxy.get();
+    if (!page)
+        return;
+
+    auto obscuredContentInsets = page->obscuredContentInsets();
+    origin.move(-obscuredContentInsets.left(), -obscuredContentInsets.top());
+
+    willBeginGesture(ViewGestureType::Magnification);
+    m_magnificationOrigin = origin;
+    applyMagnification();
+}
+
 void ViewGestureController::handleSmartMagnificationGesture(FloatPoint gestureLocationInViewCoordinates)
 {
     if (m_activeGestureType != ViewGestureType::None)
@@ -203,6 +217,11 @@ void ViewGestureController::didCollectGeometryForSmartMagnificationGesture(Float
     double currentScaleFactor = page->pageScaleFactor();
 
     LOG_WITH_STREAM(ViewGestures, stream << "ViewGestureController::didCollectGeometryForSmartMagnificationGesture - gesture location " << gestureLocationInViewCoordinates << " absoluteTargetRect " << absoluteTargetRect);
+
+    if (page->delegatesScalingToUIProcess()) {
+        absoluteTargetRect.scale(currentScaleFactor);
+        visibleContentRect.scale(currentScaleFactor);
+    }
 
     auto unscaledTargetRect = absoluteTargetRect;
 
@@ -252,13 +271,21 @@ void ViewGestureController::didCollectGeometryForSmartMagnificationGesture(Float
     auto targetCenter = targetRect.center();
     targetOrigin.moveBy(-targetCenter);
 
+    // Where centering the target rect leaves the scroll position, for drawing areas that apply the page scale in
+    // the UI process: those can't take a destination as a layer translation, since their transform is a pure scale.
+    // This is the same conversion they make of `targetOrigin` in the other direction when the web process owns the
+    // scale, and `visibleContentRect` is in scaled content coordinates here (scaled by `currentScaleFactor` above).
+    auto targetScrollPosition = visibleContentRect.location();
+    targetScrollPosition.moveBy(-targetOrigin);
+    targetScrollPosition.scale(1. / targetMagnification);
+
     m_initialMagnification = page->pageScaleFactor();
     m_initialMagnificationOrigin = { };
 
     Ref drawingArea = *page->drawingArea();
     auto pageScaleFactor = page->pageScaleFactor();
     drawingArea->adjustTransientZoom(pageScaleFactor, scaledMagnificationOrigin(FloatPoint(), pageScaleFactor), m_magnificationOrigin);
-    drawingArea->commitTransientZoom(targetMagnification, targetOrigin);
+    drawingArea->commitTransientZoom(targetMagnification, targetOrigin, targetScrollPosition);
 
     m_lastSmartMagnificationUnscaledTargetRect = unscaledTargetRect;
     m_lastSmartMagnificationOrigin = gestureLocationInViewCoordinates;
@@ -280,8 +307,12 @@ bool ViewGestureController::PendingSwipeTracker::scrollEventCanInfluenceSwipe(co
 {
     if (!event.hasPreciseScrollingDeltas())
         return false;
+
 #if HAVE(APPKIT_GESTURES_SUPPORT)
-    return isSwipeTrackingFromScrollEventsEnabled(event);
+    if (event.nativeEvent())
+        return NSEvent.isSwipeTrackingFromScrollEventsEnabled;
+
+    return NSEvent.isTouchSwipeNavigationEnabled;
 #else
     return NSEvent.isSwipeTrackingFromScrollEventsEnabled;
 #endif
@@ -342,7 +373,7 @@ void ViewGestureController::trackSwipeGesture(PlatformScrollEvent event, SwipeDi
 FloatRect ViewGestureController::windowRelativeBoundsForCustomSwipeViews() const
 {
     FloatRect swipeArea;
-    for (const auto& view : m_customSwipeViews)
+    for (const auto& view : borrow(m_customSwipeViews))
         swipeArea.unite([view convertRect:[view bounds] toView:nil]);
     swipeArea.move(m_customSwipeViewsObscuredContentInsets.left(), m_customSwipeViewsObscuredContentInsets.bottom());
     swipeArea.contract({
@@ -355,13 +386,14 @@ FloatRect ViewGestureController::windowRelativeBoundsForCustomSwipeViews() const
 static RetainPtr<CALayer> leastCommonAncestorLayer(const Vector<RetainPtr<CALayer>>& layers)
 {
     Vector<Vector<RetainPtr<CALayer>>> liveLayerPathsFromRoot(layers.size());
+    Borrow borrowedLiveLayerPaths = liveLayerPathsFromRoot;
 
     size_t shortestPathLength = std::numeric_limits<size_t>::max();
 
     for (size_t layerIndex = 0; layerIndex < layers.size(); layerIndex++) {
         RetainPtr parent = [layers[layerIndex] superlayer];
         while (parent) {
-            liveLayerPathsFromRoot[layerIndex].insert(0, parent.get());
+            borrowedLiveLayerPaths[layerIndex].insert(0, parent.get());
             shortestPathLength = std::min(shortestPathLength, liveLayerPathsFromRoot[layerIndex].size());
             parent = parent.get().superlayer;
         }
@@ -470,7 +502,7 @@ void ViewGestureController::beginSwipeGesture(WebBackForwardListItem* targetItem
         });
         swipeArea.move(-obscuredContentInsets.left(), -obscuredContentInsets.bottom());
 
-        for (const auto& view : m_customSwipeViews) {
+        for (const auto& view : borrow(m_customSwipeViews)) {
             RetainPtr layer = [view layer];
             ASSERT(layer);
             m_currentSwipeLiveLayers.append(layer.get());
@@ -633,7 +665,7 @@ void ViewGestureController::handleSwipeGesture(WebBackForwardListItem* targetIte
     [m_swipeShadowLayer setTransform:CATransform3DMakeTranslation((swipingLeft ? 0 : width) + swipingLayerOffset, 0, 0)];
 
     if (swipingLeft) {
-        for (const auto& layer : m_currentSwipeLiveLayers)
+        for (const auto& layer : borrow(m_currentSwipeLiveLayers))
             [layer setTransform:CATransform3DMakeTranslation(swipingLayerOffset, 0, 0)];
     } else {
         [m_swipeLayer setTransform:CATransform3DMakeTranslation(width + swipingLayerOffset, 0, 0)];
@@ -685,7 +717,7 @@ void ViewGestureController::resetState()
         [m_swipeCancellationTracker setIsCancelled:YES];
     m_swipeCancellationTracker = nil;
 
-    for (const auto& layer : m_currentSwipeLiveLayers)
+    for (const auto& layer : borrow(m_currentSwipeLiveLayers))
         [layer setTransform:CATransform3DIdentity];
 
     [m_swipeSnapshotLayer removeFromSuperlayer];

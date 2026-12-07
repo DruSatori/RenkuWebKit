@@ -49,7 +49,9 @@ public:
     AccessibilityObject* webAreaObject() const final;
     void setNeedsToUpdateChildren() final { m_childrenDirty = true; }
 
-    RefPtr<AXRemoteFrame> remoteFrame() const { return m_remoteFrame; }
+    AXRemoteFrame* remoteFrame() const LIFETIME_BOUND { return m_remoteFrame.get(); }
+    // Binds the remote frame child to the process now hosting the frame, after the frame moved to another process.
+    void rebindRemoteFrame();
 
     String ownerDebugDescription() const;
     String extraDebugInfo() const final;
@@ -61,7 +63,7 @@ public:
 
     // The AXLocalFrame that proxies this hosted (iframe) frame's content in the parent frame's
     // accessibility tree. Only non-null on a FrameHost scroll view (i.e. when !isRoot()).
-    AXLocalFrame* localFrame() const { return m_localFrame.get(); }
+    AXLocalFrame* localFrame() const LIFETIME_BOUND { return m_localFrame.get(); }
 
     // Returns the screen position and transform for this frame.
     // Reads from the AXObjectCache's cached value, populated asynchronously via IPC.
@@ -69,7 +71,7 @@ public:
     AXFrameGeometry frameGeometry() const;
     IntPoint frameScreenPosition() const final { return frameGeometry().screenPosition; }
     AffineTransform frameScreenTransform() const final { return frameGeometry().screenTransform; }
-    IntPoint frameViewOriginScrollPosition() const;
+    NODELETE IntPoint frameViewOriginScrollPosition() const;
 
     bool isFrameGeometryInitialized() const final;
 
@@ -84,10 +86,15 @@ public:
     bool isHostingFrameInert() const;
     bool isHostingFrameRenderHidden() const;
     bool isIgnoredFromHostingFrame() const { return isHostingFrameHidden() || isHostingFrameInert() || isHostingFrameRenderHidden(); }
+    // The accessible name of the iframe element, which names the hosted frame's web area.
+    String hostingFrameName() const;
 #endif // ENABLE(ACCESSIBLITY_LOCAL_FRAME)
 
 private:
     explicit AccessibilityScrollView(AXID, ScrollView&, AXObjectCache&);
+#if ENABLE(ACCESSIBILITY_LOCAL_FRAME)
+    InheritedFrameState hostingFrameInheritedState() const { return { isHostingFrameHidden(), isHostingFrameInert(), isHostingFrameRenderHidden(), hostingFrameName() }; }
+#endif
     void detachRemoteParts(AccessibilityDetachmentType) final;
 
     ScrollView* currentScrollView() const;
@@ -113,6 +120,9 @@ private:
     bool canSetFocusAttribute() const final;
     bool isFocused() const final;
     void addLocalFrameChild();
+#if PLATFORM(COCOA)
+    void bindRemoteFrame(AXRemoteFrame&);
+#endif
     void addRemoteFrameChild();
     const AccessibilityScrollView* frameRootScrollView() const;
 
@@ -120,12 +130,12 @@ private:
     LocalFrameView* documentFrameView() const final;
     LayoutRect elementRect() const final;
     LayoutRect boundingBoxRect() const final { return elementRect(); }
-    AccessibilityObject* horizontalScrollbar() const { return m_horizontalScrollbar.get(); }
-    AccessibilityObject* verticalScrollbar() const { return m_verticalScrollbar.get(); }
+    AccessibilityObject* horizontalScrollbar() const LIFETIME_BOUND { return m_horizontalScrollbar.get(); }
+    AccessibilityObject* verticalScrollbar() const LIFETIME_BOUND { return m_verticalScrollbar.get(); }
     HTMLFrameOwnerElement* frameOwnerElement() const { return m_frameOwnerElement; }
 
     AccessibilityObject* firstChild() const final { return webAreaObject(); }
-    AccessibilityScrollbar* addChildScrollbar(Scrollbar*);
+    RefPtr<AccessibilityScrollbar> addChildScrollbar(Scrollbar*);
     void removeChildScrollbar(AccessibilityObject*);
 
     bool m_childrenDirty;
@@ -136,7 +146,7 @@ private:
     RefPtr<AccessibilityObject> m_horizontalScrollbar;
     RefPtr<AccessibilityObject> m_verticalScrollbar;
 #if ENABLE(ACCESSIBILITY_LOCAL_FRAME)
-    RefPtr<AXLocalFrame> m_localFrame;
+    const RefPtr<AXLocalFrame> m_localFrame;
     InheritedFrameState m_inheritedFrameState;
 #endif
     RefPtr<AXRemoteFrame> m_remoteFrame;

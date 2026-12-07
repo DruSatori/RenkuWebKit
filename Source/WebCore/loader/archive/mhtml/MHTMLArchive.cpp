@@ -47,7 +47,7 @@
 #include <time.h>
 #include <wtf/CryptographicallyRandomNumber.h>
 #include <wtf/DateMath.h>
-#include <wtf/GregorianDateTime.h>
+#include <wtf/PlainGregorianDateTime.h>
 #include <wtf/StdLibExtras.h>
 #include <wtf/text/Base64.h>
 #include <wtf/text/StringBuilder.h>
@@ -138,8 +138,7 @@ Ref<FragmentedSharedBuffer> MHTMLArchive::generateMHTMLData(Page* page)
     String boundary = generateRandomBoundary();
     String endOfResourceBoundary = makeString("--"_s, boundary, "\r\n"_s);
 
-    GregorianDateTime now;
-    now.setToCurrentLocalTime();
+    auto now = PlainGregorianDateTime::currentLocalTime();
     String dateString = makeRFC2822DateString(now.weekDay(), now.monthDay(), now.month(), now.year(), now.hour(), now.minute(), now.second(), now.utcOffsetInMinute());
 
     StringBuilder stringBuilder;
@@ -157,7 +156,7 @@ Ref<FragmentedSharedBuffer> MHTMLArchive::generateMHTMLData(Page* page)
     stringBuilder.append("\";\r\n\tboundary=\""_s, boundary, "\"\r\n\r\n"_s);
 
     ASSERT(stringBuilder.toString().containsOnlyASCII());
-    CString asciiString = stringBuilder.toString().utf8();
+    auto asciiString = makeUTF8CString(stringBuilder.toString());
     SharedBufferBuilder mhtmlData;
     mhtmlData.append(asciiString.span());
 
@@ -173,7 +172,7 @@ Ref<FragmentedSharedBuffer> MHTMLArchive::generateMHTMLData(Page* page)
 
         stringBuilder.append("\r\nContent-Transfer-Encoding: "_s, contentEncoding, "\r\nContent-Location: "_s, resource.url.string(), "\r\n\r\n"_s);
 
-        asciiString = stringBuilder.toString().utf8();
+        asciiString = makeUTF8CString(stringBuilder.toString());
         mhtmlData.append(asciiString.span());
 
         // FIXME: ideally we would encode the content as a stream without having to fetch it all.
@@ -197,7 +196,7 @@ Ref<FragmentedSharedBuffer> MHTMLArchive::generateMHTMLData(Page* page)
         }
     }
 
-    asciiString = makeString("--"_s, boundary, "--\r\n"_s).utf8();
+    asciiString = makeUTF8CString(makeString("--"_s, boundary, "--\r\n"_s));
     mhtmlData.append(asciiString.span());
 
     return mhtmlData.takeBuffer();

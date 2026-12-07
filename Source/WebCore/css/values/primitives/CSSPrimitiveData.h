@@ -32,8 +32,7 @@
 #include <type_traits>
 #include <wtf/EnumTraits.h>
 
-namespace WebCore {
-namespace CSS {
+namespace WebCore::CSS {
 
 // `PrimitiveData` is a bespoke implementation of `Variant<Numeric, Keywords...>`
 // optimized for memory use by allowing numeric types with multiple unit representations
@@ -171,10 +170,10 @@ template<Numeric N, SpecificKeyword... Ks> struct PrimitiveDataIndex {
 
     // MARK: Keyword
 
-    template<typename F> constexpr decltype(auto) visitKeyword(F&& f) const
+    template<typename F> constexpr decltype(auto) visitKeyword(NOESCAPE const F& f) const
     {
         ASSERT_UNDER_CONSTEXPR_CONTEXT(storage <= indexStorageForLastKeyword);
-        return Keywords::visitKeywordAtOffset(storage - indexStorageForFirstKeyword, std::forward<F>(f));
+        return Keywords::visitKeywordAtOffset(storage - indexStorageForFirstKeyword, f);
     }
 
     // MARK: Predicates
@@ -217,19 +216,22 @@ template<Numeric N, SpecificKeyword... Ks> struct PrimitiveDataIndex {
 
 // MARK: - Payload
 
+// FIXME: calc is ref'd and deref'd manually by PrimitiveData based on its index. Store it in a smart pointer instead.
 union PrimitiveDataPayload {
     double number;
-    CSSCalc::Value* calc;
+    SUPPRESS_UNCOUNTED_MEMBER CSSCalc::Value* calc;
 
     PrimitiveDataPayload(double number)
         : number { number }
     {
     }
 
-    PrimitiveDataPayload(CSSCalc::Value* calc)
-        : calc { calc }
+    PrimitiveDataPayload(UnevaluatedCalcBase&& unevaluatedCalc)
+        : calc { &unevaluatedCalc.leakRef() }
     {
     }
+
+    NODELETE WEBCORE_EXPORT UnevaluatedCalcBase unevaluatedCalc() const;
 };
 
 // MARK: - PrimitiveData
@@ -251,7 +253,7 @@ template<Numeric N, SpecificKeyword... Ks> struct PrimitiveData {
     }
 
     PrimitiveData(Calc calc)
-        : payload { &calc.leakRef() }
+        : payload { WTF::move(calc) }
         , index { calc }
     {
     }
@@ -451,8 +453,8 @@ template<Numeric N, SpecificKeyword... Ks> struct PrimitiveData {
 
     Calc asCalc() const
     {
-        ASSERT(isCalc());
-        return Calc { *payload.calc };
+        ASSERT_WITH_SECURITY_IMPLICATION(isCalc());
+        return Calc { payload.unevaluatedCalc() };
     }
 
     constexpr bool isRaw() const { return index.isRaw(); }
@@ -471,13 +473,13 @@ template<Numeric N, SpecificKeyword... Ks> struct PrimitiveData {
             return index.isKeyword(T { });
     }
 
-    template<typename F> decltype(auto) visit(F&& f) const
+    template<typename F> decltype(auto) visit(NOESCAPE const F& f) const
     {
         if (isRaw())
             return f(asRaw());
         if (isCalc())
             return f(asCalc());
-        return index.visitKeyword(std::forward<F>(f));
+        return index.visitKeyword(f);
     }
 
     void setAsMovedFrom()
@@ -490,5 +492,4 @@ template<Numeric N, SpecificKeyword... Ks> struct PrimitiveData {
     Index index;
 };
 
-} // namespace CSS
-} // namespace WebCore
+} // namespace WebCore::CSS

@@ -107,7 +107,7 @@ static String bundleIdentifierFromAuditToken(audit_token_t token)
     return WebKit::codeSigningIdentifier(token);
 }
 
-static bool isValidPushPartition(String partition)
+static bool isValidPushPartition(const String& partition)
 {
 #if PLATFORM(IOS)
     // We allow the client to not specify a partition at all at connection setup time. In this case,
@@ -146,7 +146,7 @@ RefPtr<PushClientConnection> PushClientConnection::create(xpc_connection_t conne
     audit_token_t peerAuditToken;
     xpc_connection_get_audit_token(connection, &peerAuditToken);
     if (bool peerHasPushInjectEntitlement = WTF::hasEntitlement(peerAuditToken, "com.apple.private.webkit.webpush.inject"_s))
-        return adoptRef(new PushClientConnection(connection, WTF::move(configuration.bundleIdentifierOverride), peerHasPushInjectEntitlement, WTF::move(configuration.pushPartitionString), WTF::move(configuration.dataStoreIdentifier), configuration.declarativeWebPushEnabled));
+        return adoptRef(new PushClientConnection(connection, WTF::move(configuration.bundleIdentifierOverride), peerHasPushInjectEntitlement, WTF::move(configuration.pushPartitionString), WTF::move(configuration.dataStoreIdentifier), configuration.declarativeWebPushEnabled, configuration.builtInNotificationsEnabled));
 
 #if USE(EXTENSIONKIT)
     pid_t pid = xpc_connection_get_pid(connection);
@@ -195,21 +195,31 @@ RefPtr<PushClientConnection> PushClientConnection::create(xpc_connection_t conne
     }
 
     if (!hasValidPushPartition) {
-        RELEASE_LOG_ERROR(Push, "PushClientConnection::create failed: invalid push partition %{public}s", pushPartition.utf8().data());
+        RELEASE_LOG_ERROR(Push, "PushClientConnection::create failed: invalid push partition %{public}s", makeUTF8CString(pushPartition));
         return nullptr;
     }
 
-    return adoptRef(new PushClientConnection(connection, WTF::move(hostAppCodeSigningIdentifier), hostAppHasPushInjectEntitlement, WTF::move(pushPartition), WTF::move(configuration.dataStoreIdentifier), configuration.declarativeWebPushEnabled));
+    return adoptRef(new PushClientConnection(connection, WTF::move(hostAppCodeSigningIdentifier), hostAppHasPushInjectEntitlement, WTF::move(pushPartition), WTF::move(configuration.dataStoreIdentifier), configuration.declarativeWebPushEnabled, configuration.builtInNotificationsEnabled));
 }
 
-PushClientConnection::PushClientConnection(xpc_connection_t connection, String&& hostAppCodeSigningIdentifier, bool hostAppHasPushInjectEntitlement, String&& pushPartitionString, std::optional<WTF::UUID>&& dataStoreIdentifier, bool declarativeWebPushEnabled)
+PushClientConnection::PushClientConnection(xpc_connection_t connection, String&& hostAppCodeSigningIdentifier, bool hostAppHasPushInjectEntitlement, String&& pushPartitionString, std::optional<WTF::UUID>&& dataStoreIdentifier, bool declarativeWebPushEnabled, bool builtInNotificationsEnabled)
     : m_xpcConnection(connection)
     , m_hostAppCodeSigningIdentifier(WTF::move(hostAppCodeSigningIdentifier))
     , m_hostAppHasPushInjectEntitlement(hostAppHasPushInjectEntitlement)
     , m_pushPartitionString(pushPartitionString)
     , m_dataStoreIdentifier(WTF::move(dataStoreIdentifier))
     , m_declarativeWebPushEnabled(declarativeWebPushEnabled)
+    , m_builtInNotificationsEnabled(builtInNotificationsEnabled)
 {
+}
+
+bool PushClientConnection::usesBuiltInWebCenters() const
+{
+#if PLATFORM(MAC)
+    return m_builtInNotificationsEnabled && m_pushPartitionString.isEmpty();
+#else
+    return false;
+#endif
 }
 
 PushClientConnection::~PushClientConnection()
@@ -223,7 +233,7 @@ void PushClientConnection::initializeConnection(WebPushDaemonConnectionConfigura
     RELEASE_LOG_ERROR(Push, "PushClientConnection::initializeConnection(%p): ignoring duplicate message", this);
 }
 
-void PushClientConnection::getPushTopicsForTesting(CompletionHandler<void(Vector<String>, Vector<String>)>&& completionHandler)
+void PushClientConnection::getPushTopicsForTesting(CompletionHandler<void(Vector<String>&&, Vector<String>&&)>&& completionHandler)
 {
     WebPushDaemon::singleton().getPushTopicsForTesting(*this, WTF::move(completionHandler));
 }
@@ -289,17 +299,17 @@ void PushClientConnection::getPendingPushMessages(CompletionHandler<void(const V
     WebPushDaemon::singleton().getPendingPushMessages(*this, WTF::move(replySender));
 }
 
-void PushClientConnection::subscribeToPushService(URL&& scopeURL, const Vector<uint8_t>& applicationServerKey, CompletionHandler<void(const Expected<WebCore::PushSubscriptionData, WebCore::ExceptionData>&)>&& replySender)
+void PushClientConnection::subscribeToPushService(URL&& scopeURL, const Vector<uint8_t>& applicationServerKey, CompletionHandler<void(const std::expected<WebCore::PushSubscriptionData, WebCore::ExceptionData>&)>&& replySender)
 {
     WebPushDaemon::singleton().subscribeToPushService(*this, WTF::move(scopeURL), applicationServerKey, WTF::move(replySender));
 }
 
-void PushClientConnection::unsubscribeFromPushService(URL&& scopeURL, std::optional<WebCore::PushSubscriptionIdentifier> identifier, CompletionHandler<void(const Expected<bool, WebCore::ExceptionData>&)>&& replySender)
+void PushClientConnection::unsubscribeFromPushService(URL&& scopeURL, std::optional<WebCore::PushSubscriptionIdentifier> identifier, CompletionHandler<void(const std::expected<bool, WebCore::ExceptionData>&)>&& replySender)
 {
     WebPushDaemon::singleton().unsubscribeFromPushService(*this, WTF::move(scopeURL), WTF::move(identifier), WTF::move(replySender));
 }
 
-void PushClientConnection::getPushSubscription(URL&& scopeURL, CompletionHandler<void(const Expected<std::optional<WebCore::PushSubscriptionData>, WebCore::ExceptionData>&)>&& replySender)
+void PushClientConnection::getPushSubscription(URL&& scopeURL, CompletionHandler<void(const std::expected<std::optional<WebCore::PushSubscriptionData>, WebCore::ExceptionData>&)>&& replySender)
 {
     WebPushDaemon::singleton().getPushSubscription(*this, WTF::move(scopeURL), WTF::move(replySender));
 }
@@ -360,7 +370,7 @@ void PushClientConnection::showNotification(const WebCore::NotificationData& not
 #endif
 }
 
-void PushClientConnection::getNotifications(const URL& registrationURL, const String& tag, CompletionHandler<void(Expected<Vector<WebCore::NotificationData>, WebCore::ExceptionData>&&)>&& completionHandler)
+void PushClientConnection::getNotifications(const URL& registrationURL, const String& tag, CompletionHandler<void(std::expected<Vector<WebCore::NotificationData>, WebCore::ExceptionData>&&)>&& completionHandler)
 {
 #if HAVE(FULL_FEATURED_USER_NOTIFICATIONS)
     WebPushDaemon::singleton().getNotifications(*this, registrationURL, tag, WTF::move(completionHandler));
@@ -394,9 +404,48 @@ void PushClientConnection::getAppBadgeForTesting(CompletionHandler<void(std::opt
 #endif
 }
 
+void PushClientConnection::getWebCenterNotificationsForTesting(CompletionHandler<void(Vector<String>&&)>&& completionHandler)
+{
+#if PLATFORM(MAC) && HAVE(FULL_FEATURED_USER_NOTIFICATIONS)
+    WebPushDaemon::singleton().getWebCenterNotificationsForTesting(*this, WTF::move(completionHandler));
+#else
+    completionHandler({ });
+#endif
+}
+
+void PushClientConnection::setWebCenterNotificationsDisabledForTesting(const String& centerIdentifier, bool disabled, CompletionHandler<void()>&& completionHandler)
+{
+#if PLATFORM(MAC) && HAVE(FULL_FEATURED_USER_NOTIFICATIONS)
+    WebPushDaemon::singleton().setWebCenterNotificationsDisabledForTesting(*this, centerIdentifier, disabled, WTF::move(completionHandler));
+#else
+    UNUSED_PARAM(centerIdentifier);
+    UNUSED_PARAM(disabled);
+    completionHandler();
+#endif
+}
+
+void PushClientConnection::getWebCenterBundlesDirectoryForTesting(CompletionHandler<void(String&&)>&& completionHandler)
+{
+#if PLATFORM(MAC) && HAVE(FULL_FEATURED_USER_NOTIFICATIONS)
+    WebPushDaemon::singleton().getWebCenterBundlesDirectoryForTesting(*this, WTF::move(completionHandler));
+#else
+    completionHandler({ });
+#endif
+}
+
 void PushClientConnection::setProtocolVersionForTesting(unsigned version, CompletionHandler<void()>&& completionHandler)
 {
     WebPushDaemon::singleton().setProtocolVersionForTesting(*this, version, WTF::move(completionHandler));
+}
+
+void PushClientConnection::getPendingNotificationClicks(CompletionHandler<void(Vector<WebCore::NotificationData>&&)>&& replySender)
+{
+    WebPushDaemon::singleton().getPendingNotificationClicks(*this, WTF::move(replySender));
+}
+
+void PushClientConnection::injectNotificationClickForTesting(WebCore::NotificationData&& notificationData, CompletionHandler<void(bool)>&& replySender)
+{
+    WebPushDaemon::singleton().injectNotificationClickForTesting(*this, WTF::move(notificationData), WTF::move(replySender));
 }
 
 void PushClientConnection::setServiceWorkerIsBeingInspected(URL&& scopeURL, bool isInspected, CompletionHandler<void()>&& completionHandler)

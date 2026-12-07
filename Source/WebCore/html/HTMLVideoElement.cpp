@@ -29,6 +29,7 @@
 #if ENABLE(VIDEO)
 
 #include "CSSPropertyNames.h"
+#include "CameraMovedEvent.h"
 #include "Chrome.h"
 #include "ChromeClient.h"
 #include "Document.h"
@@ -40,10 +41,12 @@
 #include "FrameDestructionObserverInlines.h"
 #include "HTMLImageLoader.h"
 #include "HTMLNames.h"
+#include "HTMLParserIdioms.h"
 #include "ImageBuffer.h"
+#include "ImmersiveVideoMetadata.h"
 #include "JSDOMPromiseDeferred.h"
 #include "JSVideoFrameRequestCallback.h"
-#include "LazyLoadVideoObserver.h"
+#include "LazyLoadElementObserver.h"
 #include "LocalDOMWindow.h"
 #include "LocalFrame.h"
 #include "Logging.h"
@@ -60,6 +63,9 @@
 #include "Settings.h"
 #include "ShareableBitmap.h"
 #include "VideoFrameMetadata.h"
+#include "VideoTrack.h"
+#include "VideoTrackConfiguration.h"
+#include "VideoTrackList.h"
 #include <wtf/NativePromise.h>
 #include <wtf/ReducedResolutionSeconds.h>
 #include <wtf/TZoneMallocInlines.h>
@@ -104,10 +110,7 @@ inline HTMLVideoElement::HTMLVideoElement(const QualifiedName& tagName, Document
     m_defaultPosterURL = AtomString { document.settings().defaultVideoPosterURL() };
 }
 
-HTMLVideoElement::~HTMLVideoElement()
-{
-    LazyLoadVideoObserver::unobserve(*this, protect(document()));
-}
+HTMLVideoElement::~HTMLVideoElement() = default;
 
 Ref<HTMLVideoElement> HTMLVideoElement::create(const QualifiedName& tagName, Document& document, bool createdByParser)
 {
@@ -117,7 +120,7 @@ Ref<HTMLVideoElement> HTMLVideoElement::create(const QualifiedName& tagName, Doc
     HTMLVideoElementPictureInPicture::providePictureInPictureTo(videoElement);
 #endif
 
-    LazyLoadVideoObserver::observe(videoElement);
+    LazyLoadElementObserver::observe(videoElement);
 
     videoElement->suspendIfNeeded();
     return videoElement;
@@ -130,10 +133,10 @@ Ref<HTMLVideoElement> HTMLVideoElement::create(Document& document)
 
 bool HTMLVideoElement::rendererIsNeeded(const Style::ComputedStyle& style)
 {
-    return HTMLElement::rendererIsNeeded(style); 
+    return HTMLElement::rendererIsNeeded(style);
 }
 
-RenderPtr<RenderElement> HTMLVideoElement::createElementRenderer(Style::ComputedStyle&& style, const RenderTreePosition&)
+RenderPtr<RenderElement> HTMLVideoElement::createElementRenderer(UniqueRef<Style::ComputedStyle>&& style, const RenderTreePosition&)
 {
     return createRenderer<RenderVideo>(*this, WTF::move(style));
 }
@@ -146,6 +149,7 @@ void HTMLVideoElement::didAttachRenderers()
         if (!m_imageLoader)
             lazyInitialize(m_imageLoader, makeUniqueWithoutRefCountedCheck<HTMLImageLoader>(*this));
         m_imageLoader->updateFromElement();
+        resumePosterLoadIfAlreadyVisible();
         if (CheckedPtr renderer = this->renderer())
             protect(renderer->imageResource())->setCachedImage(protect(m_imageLoader->image()));
     }
@@ -189,7 +193,7 @@ void HTMLVideoElement::computeAcceleratedRenderingStateAndUpdateMediaPlayer()
     // 311380@main added the viewport intersection to this condition. Some clients keep
     // displaying the video layer they host after scrolling it out of view or hiding their
     // web view, so for those ignore it as it was before.
-    bool isIntersectingViewport = m_isIntersectingViewport || protect(document())->quirks().shouldDisableMediaLayerTeardownOnPageVisibilityChangeQuirk();
+    bool isIntersectingViewport = this->isIntersectingViewport() || protect(document())->quirks().shouldDisableMediaLayerTeardownOnPageVisibilityChangeQuirk();
     bool canBeAccelerated = player->supportsAcceleratedRendering() && (isInFullScreen || (isIntersectingViewport && renderer && protect(renderer->view())->compositor().hasAcceleratedCompositing()));
     if (canBeAccelerated == m_renderingCanBeAccelerated)
         return;
@@ -208,10 +212,10 @@ bool HTMLVideoElement::canShowWhileLocked() const
 void HTMLVideoElement::collectPresentationalHintsForAttribute(const QualifiedName& name, const AtomString& value, MutableStyleProperties& style)
 {
     if (name == widthAttr) {
-        addHTMLLengthToStyle(style, CSSPropertyWidth, value);
+        addHTMLLengthToStyle(style, CSSPropertyID::Width, value);
         applyAspectRatioFromWidthAndHeightAttributesToStyle(value, attributeWithoutSynchronization(heightAttr), style);
     } else if (name == heightAttr) {
-        addHTMLLengthToStyle(style, CSSPropertyHeight, value);
+        addHTMLLengthToStyle(style, CSSPropertyID::Height, value);
         applyAspectRatioFromWidthAndHeightAttributesToStyle(attributeWithoutSynchronization(widthAttr), value, style);
     } else
         HTMLMediaElement::collectPresentationalHintsForAttribute(name, value, style);
@@ -231,7 +235,10 @@ void HTMLVideoElement::attributeChanged(const QualifiedName& name, const AtomStr
             if (!m_imageLoader)
                 lazyInitialize(m_imageLoader, makeUniqueWithoutRefCountedCheck<HTMLImageLoader>(*this));
             m_imageLoader->updateFromElementIgnoringPreviousError();
+            resumePosterLoadIfAlreadyVisible();
         } else {
+            if (m_imageLoader && m_imageLoader->isDeferred() && posterImageURL().isEmpty())
+                m_imageLoader->updateFromElementIgnoringPreviousError();
             if (CheckedPtr renderer = this->renderer()) {
                 protect(renderer->imageResource())->clearCachedImage();
                 renderer->updateFromElement();
@@ -240,14 +247,151 @@ void HTMLVideoElement::attributeChanged(const QualifiedName& name, const AtomStr
     } else {
         HTMLMediaElement::attributeChanged(name, oldValue, newValue, attributeModificationReason);
 
-        if (name == webkitprojectionAttr && oldValue != newValue && document().settings().spatialVideoRenderingEnabled())
+        if (name == projectionAttr && oldValue != newValue && document().settings().spatialVideoRenderingEnabled()) {
+            configureMediaControls();
             scheduleEvent(eventNames().webkitprojectionchangedEvent);
+        }
+
+        if ((name == fieldofviewAttr || name == yawAttr || name == pitchAttr) && document().settings().spatialVideoRenderingEnabled()) {
+            if (name == yawAttr)
+                m_cameraYaw = std::nullopt;
+            else if (name == pitchAttr)
+                m_cameraPitch = std::nullopt;
+            else
+                m_cameraFieldOfView = std::nullopt;
+            scheduleEvent(eventNames().webkitcameraviewchangedEvent);
+        }
 
 #if PLATFORM(IOS_FAMILY) && ENABLE(WIRELESS_PLAYBACK_TARGET)
         if (name == webkitairplayAttr)
             protect(mediaSession())->setWirelessVideoPlaybackDisabled(isWirelessPlaybackTargetDisabled());
 #endif
     }
+}
+
+void HTMLVideoElement::spatialCameraDidMove(double yaw, double pitch, double fieldOfView)
+{
+    if (m_cameraYaw == yaw && m_cameraPitch == pitch && m_cameraFieldOfView == fieldOfView)
+        return;
+
+    m_cameraYaw = yaw;
+    m_cameraPitch = pitch;
+    m_cameraFieldOfView = fieldOfView;
+
+    scheduleEvent(CameraMovedEvent::create(eventNames().cameramovedEvent, yaw, pitch, fieldOfView));
+}
+
+// The renderer adopts a scripted value on its next frame and reports back what it used, so these
+// store without clamping and the bounds stay in one place.
+void HTMLVideoElement::setYaw(double yaw)
+{
+    m_cameraYaw = yaw;
+}
+
+void HTMLVideoElement::setPitch(double pitch)
+{
+    m_cameraPitch = pitch;
+}
+
+void HTMLVideoElement::setFieldOfView(double fieldOfView)
+{
+    m_cameraFieldOfView = fieldOfView;
+}
+
+enum class DeclaredProjection : uint8_t { Auto, Rectilinear, Projection };
+
+// Mirrors _resolveProjection in spatial-video-support.js
+static DeclaredProjection declaredProjection(const AtomString& attributeValue)
+{
+    auto declared = attributeValue.string().trim(isASCIIWhitespace<char16_t>);
+    if (equalLettersIgnoringASCIICase(declared, "rectilinear"_s))
+        return DeclaredProjection::Rectilinear;
+    if (equalLettersIgnoringASCIICase(declared, "equirectangular"_s)
+        || equalLettersIgnoringASCIICase(declared, "half-equirectangular"_s)
+        || equalLettersIgnoringASCIICase(declared, "fisheye"_s)
+        || equalLettersIgnoringASCIICase(declared, "parametric"_s)
+        || equalLettersIgnoringASCIICase(declared, "equiangular-cubemap"_s))
+        return DeclaredProjection::Projection;
+    return DeclaredProjection::Auto;
+}
+
+static bool isRenderedProjectionKind(VideoProjectionMetadataKind kind)
+{
+    switch (kind) {
+    case VideoProjectionMetadataKind::Equirectangular:
+    case VideoProjectionMetadataKind::HalfEquirectangular:
+    case VideoProjectionMetadataKind::Parametric:
+    case VideoProjectionMetadataKind::AppleImmersiveVideo:
+        return true;
+    case VideoProjectionMetadataKind::Unknown:
+    case VideoProjectionMetadataKind::Rectilinear:
+    case VideoProjectionMetadataKind::EquiAngularCubemap:
+    case VideoProjectionMetadataKind::Pyramid:
+        return false;
+    }
+    ASSERT_NOT_REACHED();
+    return false;
+}
+
+bool HTMLVideoElement::hasSpatialVideoProjection() const
+{
+    if (!document().settings().spatialVideoRenderingEnabled())
+        return false;
+
+    switch (declaredProjection(attributeWithoutSynchronization(projectionAttr))) {
+    case DeclaredProjection::Rectilinear:
+        return false;
+    case DeclaredProjection::Projection:
+        return true;
+    case DeclaredProjection::Auto:
+        break;
+    }
+
+    RefPtr videoTracks = this->videoTracks();
+    if (!videoTracks)
+        return false;
+    RefPtr selectedTrack = videoTracks->selectedItem();
+    if (!selectedTrack)
+        return false;
+    Ref configuration = selectedTrack->configuration();
+    if (auto metadata = configuration->immersiveVideoMetadata())
+        return isRenderedProjectionKind(metadata->kind);
+    return false;
+}
+
+double HTMLVideoElement::defaultYaw() const
+{
+    return parseHTMLFloatingPointNumberValue(attributeWithoutSynchronization(yawAttr), 0);
+}
+
+double HTMLVideoElement::defaultPitch() const
+{
+    return parseHTMLFloatingPointNumberValue(attributeWithoutSynchronization(pitchAttr), 0);
+}
+
+double HTMLVideoElement::defaultFieldOfView() const
+{
+    return parseHTMLFloatingPointNumberValue(attributeWithoutSynchronization(fieldofviewAttr), defaultSpatialCameraFieldOfView);
+}
+
+double HTMLVideoElement::yaw() const
+{
+    return m_cameraYaw.value_or(defaultYaw());
+}
+
+double HTMLVideoElement::pitch() const
+{
+    return m_cameraPitch.value_or(defaultPitch());
+}
+
+double HTMLVideoElement::fieldOfView() const
+{
+    return m_cameraFieldOfView.value_or(defaultFieldOfView());
+}
+
+void HTMLVideoElement::setSpatialVideoRendererActive(bool active)
+{
+    m_spatialVideoRendererActive = active;
 }
 
 bool HTMLVideoElement::supportsFullscreen(HTMLMediaElementEnums::VideoFullscreenMode videoFullscreenMode) const
@@ -381,7 +525,7 @@ void HTMLVideoElement::mediaPlayerFirstVideoFrameAvailable()
     }
 }
 
-std::optional<DestinationColorSpace> HTMLVideoElement::colorSpace() const
+std::optional<ColorSpace> HTMLVideoElement::colorSpace() const
 {
     RefPtr player = this->player();
     if (!player)
@@ -390,7 +534,7 @@ std::optional<DestinationColorSpace> HTMLVideoElement::colorSpace() const
     return player->colorSpace();
 }
 
-RefPtr<ImageBuffer> HTMLVideoElement::createBufferForPainting(const FloatSize& size, RenderingMode renderingMode, const DestinationColorSpace& colorSpace, ImageBufferFormat pixelFormat) const
+RefPtr<ImageBuffer> HTMLVideoElement::createBufferForPainting(const FloatSize& size, RenderingMode renderingMode, const ColorSpace& colorSpace, ImageBufferFormat pixelFormat) const
 {
     CheckedPtr view = document().view();
     CheckedPtr root = view ? view->root() : nullptr;
@@ -463,7 +607,7 @@ ExceptionOr<void> HTMLVideoElement::webkitEnterFullscreen()
     if (isFullscreen())
         return { };
 
-    // Generate an exception if this isn't called in response to a user gesture, or if the 
+    // Generate an exception if this isn't called in response to a user gesture, or if the
     // element does not support fullscreen, or the element is changing fullscreen mode.
     if (!protect(mediaSession())->fullscreenPermitted() || !supportsFullscreen(HTMLMediaElementEnums::VideoFullscreenModeStandard) || isChangingVideoFullscreenMode())
         return Exception { ExceptionCode::InvalidStateError };
@@ -514,6 +658,7 @@ void HTMLVideoElement::didMoveToNewDocument(Document& oldDocument, Document& new
 {
     if (m_imageLoader)
         m_imageLoader->elementDidMoveToNewDocument(oldDocument);
+
     HTMLMediaElement::didMoveToNewDocument(oldDocument, newDocument);
 }
 
@@ -565,7 +710,7 @@ bool HTMLVideoElement::webkitSupportsPresentationMode(VideoPresentationMode mode
     return false;
 }
 
-static inline HTMLMediaElementEnums::VideoFullscreenMode NODELETE toFullscreenMode(HTMLVideoElement::VideoPresentationMode mode)
+NODELETE static inline HTMLMediaElementEnums::VideoFullscreenMode toFullscreenMode(HTMLVideoElement::VideoPresentationMode mode)
 {
     switch (mode) {
     case HTMLVideoElement::VideoPresentationMode::Fullscreen:
@@ -716,12 +861,27 @@ void HTMLVideoElement::didExitFullscreenOrPictureInPicture()
 }
 
 #if ENABLE(LINEAR_MEDIA_PLAYER)
+// External playback does not go through setFullscreenMode(), so it fires no
+// 'webkitpresentationmodechanged' and leaves webkitPresentationMode reading "inline". Sites whose
+// in-page captions we mirror need to know about it to decide when to mirror, so notify them here.
+// Quirked so the event is never dispatched anywhere else; see webkitIsInExternalPlayback in
+// HTMLVideoElement.idl.
+void HTMLVideoElement::scheduleExternalPlaybackChangedEventIfNeeded()
+{
+    if (!protect(document())->quirks().needsCaptionMirroringQuirk())
+        return;
+
+    scheduleEvent(eventNames().webkitexternalplaybackchangedEvent);
+}
+
 void HTMLVideoElement::didEnterExternalPlayback()
 {
     m_isInExternalPlayback = true;
 
     if (RefPtr player = this->player())
         player->setInFullscreenOrPictureInPicture(true);
+
+    scheduleExternalPlaybackChangedEventIfNeeded();
 }
 
 void HTMLVideoElement::didExitExternalPlayback()
@@ -730,6 +890,8 @@ void HTMLVideoElement::didExitExternalPlayback()
 
     if (RefPtr player = this->player())
         player->setInFullscreenOrPictureInPicture(false);
+
+    scheduleExternalPlaybackChangedEventIfNeeded();
 }
 #endif
 
@@ -827,15 +989,29 @@ void HTMLVideoElement::stop()
     HTMLMediaElement::stop();
 }
 
-void HTMLVideoElement::viewportIntersectionChanged(bool isIntersecting)
+void HTMLVideoElement::viewportIntersectionChanged()
 {
-    if (m_isIntersectingViewport == isIntersecting)
-        return;
-
-    m_isIntersectingViewport = isIntersecting;
-
-    isVisibleInViewportChanged();
     scheduleUpdateAcceleratedRenderingState();
+}
+
+void HTMLVideoElement::runLazyLoadResumptionSteps()
+{
+    HTMLMediaElement::runLazyLoadResumptionSteps();
+    loadDeferredPosterImage();
+}
+
+void HTMLVideoElement::loadDeferredPosterImage()
+{
+    if (m_imageLoader)
+        m_imageLoader->loadDeferredImage();
+}
+
+void HTMLVideoElement::resumePosterLoadIfAlreadyVisible()
+{
+    // A <video> is already observed from create(), so the observe() inside the image loader's
+    // deferral no-ops and no entry arrives for an on-screen video. Resume it here instead.
+    if (isIntersectingViewport())
+        loadDeferredPosterImage();
 }
 
 static void processVideoFrameMetadataTimestamps(VideoFrameMetadata& metadata, Performance& performance)
@@ -890,7 +1066,7 @@ void HTMLVideoElement::serviceRequestVideoFrameCallbacks(ReducedResolutionSecond
         if (RefPtr callback = std::exchange(request->callback, { }))
             callback->invoke(now.milliseconds(), *videoFrameMetadata);
     }
-    m_servicedVideoFrameRequests.clear();
+    m_servicedVideoFrameRequests.shrink(0);
 
     if (m_videoFrameRequests.isEmpty()) {
         if (RefPtr player = this->player())

@@ -34,8 +34,8 @@ public:
     SharedStringHashTable();
     ~SharedStringHashTable();
 
-    bool NODELETE add(WebCore::SharedStringHash);
-    bool NODELETE remove(WebCore::SharedStringHash);
+    NODELETE bool add(WebCore::SharedStringHash);
+    NODELETE bool remove(WebCore::SharedStringHash);
     void clear();
 };
 

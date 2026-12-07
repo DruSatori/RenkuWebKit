@@ -44,29 +44,29 @@ public:
     ~LargestContentfulPaint();
 
     // PaintTimingMixin
-    DOMHighResTimeStamp NODELETE paintTime() const;
-    std::optional<DOMHighResTimeStamp> NODELETE presentationTime() const;
+    NODELETE DOMHighResTimeStamp paintTime() const;
+    NODELETE std::optional<DOMHighResTimeStamp> presentationTime() const;
 
     // LargestContentfulPaint
-    DOMHighResTimeStamp NODELETE loadTime() const;
-    void NODELETE setLoadTime(DOMHighResTimeStamp);
+    NODELETE DOMHighResTimeStamp loadTime() const;
+    NODELETE void setLoadTime(DOMHighResTimeStamp);
 
-    DOMHighResTimeStamp NODELETE renderTime() const;
-    void NODELETE setRenderTime(DOMHighResTimeStamp);
+    NODELETE DOMHighResTimeStamp renderTime() const;
+    NODELETE void setRenderTime(DOMHighResTimeStamp);
 
-    DOMHighResTimeStamp NODELETE startTime() const final;
+    NODELETE DOMHighResTimeStamp startTime() const final;
 
-    unsigned NODELETE size() const;
-    void NODELETE setSize(unsigned);
+    NODELETE unsigned size() const;
+    NODELETE void setSize(unsigned);
 
-    String NODELETE id() const;
+    NODELETE String id() const;
     void setID(const String&);
 
-    String NODELETE url() const;
+    NODELETE String url() const;
     void setURLString(const String&);
 
     Element* element() const;
-    void setElement(Element*);
+    NODELETE void setElement(Element*);
 
     ASCIILiteral entryType() const final { return "largest-contentful-paint"_s; }
 

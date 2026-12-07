@@ -27,6 +27,10 @@
 
 #if ENABLE(WEB_AUTHN)
 
+#include <wtf/KeyValuePair.h>
+#include <wtf/Vector.h>
+#include <wtf/text/WTFString.h>
+
 namespace WebCore {
 
 struct AuthenticationExtensionsClientInputsJSON {
@@ -48,6 +52,7 @@ struct AuthenticationExtensionsClientInputsJSON {
     std::optional<bool> credProps;
     std::optional<LargeBlobInputsJSON> largeBlob;
     std::optional<PRFInputsJSON> prf;
+    String crossDeviceFallbackURL;
 };
 }
 

@@ -56,7 +56,7 @@ public:
 
     void clear();
 
-    void NODELETE ref() const;
+    NODELETE void ref() const;
     void deref() const;
 
     void receivedWheelEvent(const PlatformWheelEvent&);
@@ -66,9 +66,11 @@ public:
     LocalFrame* latchedFrame() const;
 
     // Returns true if no frame is latched, or latching is in the given frame (in which case latchedScroller will be non-null).
-    bool NODELETE latchingAllowsScrollingInFrame(const LocalFrame&, WeakPtr<ScrollableArea>& latchedScroller) const;
+    NODELETE bool latchingAllowsScrollingInFrame(const LocalFrame&, WeakPtr<ScrollableArea>& latchedScroller) const;
 
     void updateAndFetchLatchingStateForFrame(LocalFrame&, const PlatformWheelEvent&, RefPtr<Element>& latchedElement, WeakPtr<ScrollableArea>&, bool& isOverWidget);
+
+    bool fetchLatchedStateIfIndependentOfHitTest(const LocalFrame&, const PlatformWheelEvent&, RefPtr<Element>& latchedElement, WeakPtr<ScrollableArea>&, bool& isOverWidget) const;
 
     void removeLatchingStateForTarget(const Element&);
     void removeLatchingStateForFrame(const LocalFrame&);
@@ -86,9 +88,9 @@ private:
     void clearOrScheduleClearIfNeeded(const PlatformWheelEvent&);
     void clearTimerFired();
 
-    bool NODELETE hasStateForFrame(const LocalFrame&) const;
-    FrameState* NODELETE stateForFrame(const LocalFrame&);
-    const FrameState* NODELETE stateForFrame(const LocalFrame&) const;
+    NODELETE bool hasStateForFrame(const LocalFrame&) const;
+    NODELETE FrameState* stateForFrame(const LocalFrame&);
+    NODELETE const FrameState* stateForFrame(const LocalFrame&) const;
 
     bool shouldLatchToScrollableArea(const LocalFrame&, ScrollableArea*, FloatSize) const;
 

@@ -52,7 +52,6 @@
 #include <WebCore/LoaderStrategy.h>
 #include <WebCore/LocalFrameInlines.h>
 #include <WebCore/MediaStrategy.h>
-#include <WebCore/NetworkStorageSession.h>
 #include <WebCore/Page.h>
 #include <WebCore/PageGroup.h>
 #include <WebCore/PagePasteboardContext.h>
@@ -219,6 +218,15 @@ int64_t WebPlatformStrategies::setTypes(const Vector<String>& pasteboardTypes, c
     auto [newChangeCount] = sendResult.takeReplyOr(0);
     return newChangeCount;
 }
+
+#if PLATFORM(MAC)
+int64_t WebPlatformStrategies::setTypesForImageCopy(const Vector<String>& pasteboardTypes, SharedBuffer* originalImageData, const String& originalImageType, const String& pasteboardName, const PasteboardContext* context)
+{
+    auto sendResult = protect(WebProcess::singleton().parentProcessConnection())->sendSync(Messages::WebPasteboardProxy::SetPasteboardTypesForImageCopy(pasteboardName, pasteboardTypes, RefPtr { originalImageData }, originalImageType, pageIdentifier(context)), 0);
+    auto [newChangeCount] = sendResult.takeReplyOr(0);
+    return newChangeCount;
+}
+#endif
 
 int64_t WebPlatformStrategies::setBufferForType(SharedBuffer* buffer, const String& pasteboardType, const String& pasteboardName, const PasteboardContext* context)
 {

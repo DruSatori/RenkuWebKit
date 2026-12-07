@@ -64,7 +64,7 @@ public:
 private:
     friend NeverDestroyed<ResourceUsageThread>;
     ResourceUsageThread();
-    static ResourceUsageThread& NODELETE singleton();
+    NODELETE static ResourceUsageThread& singleton();
 
     void waitUntilObservers();
     void notifyObservers(ResourceUsageData&&);
@@ -74,11 +74,11 @@ private:
     void createThreadIfNeeded();
     [[noreturn]] void threadBody();
 
-    void platformSaveStateBeforeStarting();
+    NODELETE void platformSaveStateBeforeStarting();
     void platformCollectCPUData(JSC::VM*, ResourceUsageData&);
     void platformCollectMemoryData(JSC::VM*, ResourceUsageData&);
 
-    RefPtr<Thread> m_thread;
+    const RefPtr<Thread> m_thread;
     Lock m_observersLock;
     Condition m_condition;
     HashMap<void*, std::pair<ResourceUsageCollectionMode, std::function<void(const ResourceUsageData&)>>> m_observers WTF_GUARDED_BY_LOCK(m_observersLock);

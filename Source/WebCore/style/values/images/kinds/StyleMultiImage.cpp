@@ -45,8 +45,7 @@
 #include "StylePaintImage.h"
 #include <wtf/TZoneMallocInlines.h>
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(MultiImage);
 
@@ -55,7 +54,11 @@ MultiImage::MultiImage(Type type)
 {
 }
 
-MultiImage::~MultiImage() = default;
+MultiImage::~MultiImage()
+{
+    if (RefPtr selectedImage = m_selectedImage; selectedImage && !clients().isEmpty())
+        selectedImage->removeClient(*this);
+}
 
 bool MultiImage::equals(const MultiImage& other) const
 {
@@ -76,38 +79,30 @@ void MultiImage::load(CachedResourceLoader& loader, const ResourceLoaderOptions&
     if (is<GeneratedImage>(bestFitImage.image)) {
         m_selectedImage = bestFitImage.image;
         protect(m_selectedImage)->load(loader, options);
-        return;
-    }
-
-    if (RefPtr styleCachedImage = dynamicDowncast<CachedImage>(bestFitImage.image)) {
-        if (styleCachedImage->imageScaleFactor() == bestFitImage.scaleFactor.value)
+    } else if (RefPtr styleCachedImage = dynamicDowncast<CachedImage>(bestFitImage.image)) {
+        if (styleCachedImage->imageResolution() == bestFitImage.resolution)
             m_selectedImage = WTF::move(styleCachedImage);
         else
-            m_selectedImage = CachedImage::copyOverridingScaleFactor(*styleCachedImage, bestFitImage.scaleFactor.value);
+            m_selectedImage = CachedImage::copyOverridingResolution(*styleCachedImage, bestFitImage.resolution);
 
         if (protect(m_selectedImage)->isPending())
             protect(m_selectedImage)->load(loader, options);
-        return;
     }
+
+    if (RefPtr selectedImage = m_selectedImage; selectedImage && !clients().isEmpty())
+        selectedImage->addClient(*this);
 }
 
 WebCore::CachedImage* MultiImage::cachedImage() const
 {
     if (!m_selectedImage)
         return nullptr;
-    return protect(m_selectedImage)->cachedImage();
+    return m_selectedImage->cachedImage();
 }
 
-WrappedImagePtr MultiImage::data() const
+bool MultiImage::canRender(const RenderElement* renderer) const
 {
-    if (!m_selectedImage)
-        return nullptr;
-    return protect(m_selectedImage)->data();
-}
-
-bool MultiImage::canRender(const RenderElement* renderer, float multiplier) const
-{
-    return m_selectedImage && protect(m_selectedImage)->canRender(renderer, multiplier);
+    return m_selectedImage && protect(m_selectedImage)->canRender(renderer);
 }
 
 bool MultiImage::isLoaded(const RenderElement* renderer) const
@@ -117,71 +112,89 @@ bool MultiImage::isLoaded(const RenderElement* renderer) const
 
 bool MultiImage::errorOccurred() const
 {
-    return m_selectedImage && protect(m_selectedImage)->errorOccurred();
+    return m_selectedImage && m_selectedImage->errorOccurred();
 }
 
-FloatSize MultiImage::imageSize(const RenderElement* renderer, float multiplier, WebCore::CachedImage::SizeType sizeType) const
+bool MultiImage::hasDecodedImage() const
+{
+    return m_selectedImage && protect(m_selectedImage)->hasDecodedImage();
+}
+
+NaturalDimensions MultiImage::naturalDimensions(const RenderElement& renderer, const ImageSizingContext& context) const
 {
     if (!m_selectedImage)
-        return { };
-    return protect(m_selectedImage)->imageSize(renderer, multiplier, sizeType);
+        return NaturalDimensions::none();
+    return protect(m_selectedImage)->naturalDimensions(renderer, context);
 }
 
-bool MultiImage::imageHasRelativeWidth() const
-{
-    return m_selectedImage && protect(m_selectedImage)->imageHasRelativeWidth();
-}
-
-bool MultiImage::imageHasRelativeHeight() const
-{
-    return m_selectedImage && protect(m_selectedImage)->imageHasRelativeHeight();
-}
-
-void MultiImage::computeIntrinsicDimensions(const RenderElement* element, float& intrinsicWidth, float& intrinsicHeight, FloatSize& intrinsicRatio)
+ImageRenditionOptions MultiImage::renditionOptionsForRenderer(const RenderElement& renderer) const
 {
     if (!m_selectedImage)
-        return;
-    protect(m_selectedImage)->computeIntrinsicDimensions(element, intrinsicWidth, intrinsicHeight, intrinsicRatio);
+        return ImageRenditionOptions::withoutURL("No image is selected, so there is no URL"_s);
+    return protect(m_selectedImage)->renditionOptionsForRenderer(renderer);
 }
 
-bool MultiImage::usesImageContainerSize() const
+void MultiImage::didAddFirstClient()
 {
-    return m_selectedImage && protect(m_selectedImage)->usesImageContainerSize();
+    if (RefPtr selectedImage = m_selectedImage)
+        selectedImage->addClient(*this);
 }
 
-void MultiImage::setContainerContextForRenderer(const RenderElement& renderer, const FloatSize& containerSize, float containerZoom, const WTF::URL& url)
+void MultiImage::didRemoveLastClient()
+{
+    if (RefPtr selectedImage = m_selectedImage)
+        selectedImage->removeClient(*this);
+}
+
+void MultiImage::sendInitialNotifications(ImageClient& client, const Image& shownImage) const
+{
+    if (RefPtr selectedImage = m_selectedImage)
+        selectedImage->sendInitialNotifications(client, shownImage);
+}
+
+void MultiImage::addClientWaitingForAsyncDecoding(ImageClient&)
+{
+    if (RefPtr selectedImage = m_selectedImage)
+        selectedImage->addClientWaitingForAsyncDecoding(*this);
+}
+
+bool MultiImage::isClientWaitingForAsyncDecoding(const ImageClient&) const
+{
+    return m_selectedImage && protect(m_selectedImage)->isClientWaitingForAsyncDecoding(*this);
+}
+
+void MultiImage::removeAllClientsWaitingForAsyncDecoding()
+{
+    if (RefPtr selectedImage = m_selectedImage)
+        selectedImage->removeAllClientsWaitingForAsyncDecoding();
+}
+
+ImageDrawResult MultiImage::draw(GraphicsContext& context, const RenderElement& renderer, const ImageDrawDescriptor& descriptor, const FloatRect& destination, const FloatRect& source, bool isForFirstLine) const
 {
     if (!m_selectedImage)
-        return;
-    protect(m_selectedImage)->setContainerContextForRenderer(renderer, containerSize, containerZoom, url);
+        return ImageDrawResult::DidNothing;
+    return protect(m_selectedImage)->draw(context, renderer, descriptor, destination, source, isForFirstLine);
 }
 
-void MultiImage::addClient(RenderElement& renderer)
+ImageDrawResult MultiImage::drawAsPattern(GraphicsContext& context, const RenderElement& renderer, const ImageDrawDescriptor& descriptor, const FloatRect& destination, const FloatRect& tile, const AffineTransform& patternTransform, const FloatPoint& phase, const FloatSize& spacing, bool isForFirstLine) const
 {
     if (!m_selectedImage)
-        return;
-    protect(m_selectedImage)->addClient(renderer);
+        return ImageDrawResult::DidNothing;
+    return protect(m_selectedImage)->drawAsPattern(context, renderer, descriptor, destination, tile, patternTransform, phase, spacing, isForFirstLine);
 }
 
-void MultiImage::removeClient(RenderElement& renderer)
+ImageDrawResult MultiImage::drawTiled(GraphicsContext& context, const RenderElement& renderer, const ImageDrawDescriptor& descriptor, const FloatRect& destination, const FloatPoint& phase, const FloatSize& tileSize, const FloatSize& spacing, bool isForFirstLine) const
 {
     if (!m_selectedImage)
-        return;
-    protect(m_selectedImage)->removeClient(renderer);
+        return ImageDrawResult::DidNothing;
+    return protect(m_selectedImage)->drawTiled(context, renderer, descriptor, destination, phase, tileSize, spacing, isForFirstLine);
 }
 
-bool MultiImage::hasClient(RenderElement& renderer) const
+ImageDrawResult MultiImage::drawNinePiece(GraphicsContext& context, const RenderElement& renderer, const ImageDrawDescriptor& descriptor, const NinePieceGeometry& geometry) const
 {
     if (!m_selectedImage)
-        return false;
-    return protect(m_selectedImage)->hasClient(renderer);
-}
-
-RefPtr<WebCore::Image> MultiImage::image(const RenderElement* renderer, const FloatSize& size, const GraphicsContext& destinationContext, bool isForFirstLine) const
-{
-    if (!m_selectedImage)
-        return nullptr;
-    return protect(m_selectedImage)->image(renderer, size, destinationContext, isForFirstLine);
+        return ImageDrawResult::DidNothing;
+    return protect(m_selectedImage)->drawNinePiece(context, renderer, descriptor, geometry);
 }
 
 bool MultiImage::currentFrameIsComplete(const RenderElement* renderer) const
@@ -189,11 +202,11 @@ bool MultiImage::currentFrameIsComplete(const RenderElement* renderer) const
     return m_selectedImage && protect(m_selectedImage)->currentFrameIsComplete(renderer);
 }
 
-float MultiImage::imageScaleFactor() const
+Resolution<> MultiImage::imageResolution() const
 {
     if (!m_selectedImage)
         return 1;
-    return protect(m_selectedImage)->imageScaleFactor();
+    return protect(m_selectedImage)->imageResolution();
 }
 
 bool MultiImage::knownToBeOpaque(const RenderElement& renderer) const
@@ -201,5 +214,96 @@ bool MultiImage::knownToBeOpaque(const RenderElement& renderer) const
     return m_selectedImage && protect(m_selectedImage)->knownToBeOpaque(renderer);
 }
 
-} // namespace Style
-} // namespace WebCore
+bool MultiImage::canDraw(const RenderElement& renderer) const
+{
+    return m_selectedImage && protect(m_selectedImage)->canDraw(renderer);
+}
+
+bool MultiImage::canDrawAtSize(const RenderElement& renderer, const FloatSize& size) const
+{
+    return m_selectedImage && protect(m_selectedImage)->canDrawAtSize(renderer, size);
+}
+
+RefPtr<NativeImage> MultiImage::nativeImage(const RenderElement& renderer, const ImageDrawDescriptor& descriptor, float resolutionScale) const
+{
+    return m_selectedImage ? protect(m_selectedImage)->nativeImage(renderer, descriptor, resolutionScale) : nullptr;
+}
+
+std::optional<IntPoint> MultiImage::hotSpot() const
+{
+    return m_selectedImage ? protect(m_selectedImage)->hotSpot() : std::nullopt;
+}
+
+bool MultiImage::drawsSVGImage() const
+{
+    return m_selectedImage && protect(m_selectedImage)->drawsSVGImage();
+}
+
+bool MultiImage::hasHDRContent() const
+{
+    return m_selectedImage && protect(m_selectedImage)->hasHDRContent();
+}
+
+WTF::String MultiImage::accessibilityDescription() const
+{
+    if (!m_selectedImage)
+        return { };
+    return protect(m_selectedImage)->accessibilityDescription();
+}
+
+bool MultiImage::isAnimated() const
+{
+    return m_selectedImage && protect(m_selectedImage)->isAnimated();
+}
+
+void MultiImage::startAnimation()
+{
+    if (m_selectedImage)
+        protect(m_selectedImage)->startAnimation();
+}
+
+void MultiImage::stopAnimation()
+{
+    if (m_selectedImage)
+        protect(m_selectedImage)->stopAnimation();
+}
+
+void MultiImage::clearAnimationOverride()
+{
+    if (m_selectedImage)
+        protect(m_selectedImage)->clearAnimationOverride();
+}
+
+void MultiImage::resetAnimation()
+{
+    if (m_selectedImage)
+        protect(m_selectedImage)->resetAnimation();
+}
+
+DecodingMode MultiImage::decodingModeForImageDraw(const RenderBoxModelObject& renderer, const PaintInfo& paintInfo) const
+{
+    if (!m_selectedImage)
+        return Image::decodingModeForImageDraw(renderer, paintInfo);
+    return protect(m_selectedImage)->decodingModeForImageDraw(renderer, paintInfo);
+}
+
+InterpolationQuality MultiImage::interpolationQualityForImageDraw(GraphicsContext& context, const RenderElement& renderer, ConcreteObjectSize concreteObjectSize, const void* layer, const LayoutSize& size) const
+{
+    if (!m_selectedImage)
+        return Image::interpolationQualityForImageDraw(context, renderer, concreteObjectSize, layer, size);
+    return protect(m_selectedImage)->interpolationQualityForImageDraw(context, renderer, concreteObjectSize, layer, size);
+}
+
+FloatRect MultiImage::mapChangedRectToSource(const RenderElement& renderer, ConcreteObjectSize concreteObjectSize, const FloatRect& changedRect) const
+{
+    if (!m_selectedImage)
+        return Image::mapChangedRectToSource(renderer, concreteObjectSize, changedRect);
+    return protect(m_selectedImage)->mapChangedRectToSource(renderer, concreteObjectSize, changedRect);
+}
+
+bool MultiImage::containsCurrentColor() const
+{
+    return m_selectedImage && protect(m_selectedImage)->containsCurrentColor();
+}
+
+} // namespace WebCore::Style

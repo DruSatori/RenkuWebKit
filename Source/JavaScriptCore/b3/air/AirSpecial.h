@@ -36,7 +36,7 @@
 #include <wtf/TZoneMalloc.h>
 #include <wtf/text/CString.h>
 
-namespace JSC { namespace B3 { namespace Air {
+namespace JSC::B3::Air {
 
 class Code;
 struct GenerationContext;
@@ -53,9 +53,9 @@ public:
 
     Code& code() const { return *m_code; }
 
-    CString name() const;
+    UTF8CString name() const;
 
-    virtual void forEachArg(Inst&, const ScopedLambda<Inst::EachArgCallback>&) = 0;
+    virtual void forEachArg(Inst&, NOESCAPE const ScopedLambda<Inst::EachArgCallback>&) = 0;
     virtual bool isValid(Inst&) = 0;
     virtual bool admitsStack(Inst&, unsigned argIndex) = 0;
     virtual bool admitsExtendedOffsetAddr(Inst&, unsigned argIndex) = 0;
@@ -70,12 +70,12 @@ public:
     //    Air didn't duplicate code or that such duplication didn't cause any interesting changes to
     //    register assignment.
     //
-    // 2) Have the Special maintain a UncheckedKeyHashMap<Inst*, RegisterSet>. This works because the analysis
+    // 2) Have the Special maintain a HashMap<Inst*, RegisterSet>. This works because the analysis
     //    that feeds into this call is performed just before code generation and there is no way
     //    for the Vector<>'s that contain the Insts to be reallocated. This allows generate() to
-    //    consult the UncheckedKeyHashMap.
+    //    consult the HashMap.
     //
-    // 3) Hybrid: you could use (1) and fire up a UncheckedKeyHashMap if you see multiple calls.
+    // 3) Hybrid: you could use (1) and fire up a HashMap if you see multiple calls.
     //
     // Note that it's not possible to rely on reportUsedRegisters() being called in the same order
     // as generate(). If we could rely on that, then we could just have each Special instance
@@ -139,6 +139,6 @@ inline DeepSpecialDump deepDump(const Special* special)
     return DeepSpecialDump(special);
 }
 
-} } } // namespace JSC::B3::Air
+} // namespace JSC::B3::Air
 
 #endif // ENABLE(B3_JIT)

@@ -30,8 +30,7 @@
 #include "CSSKeywordValue.h"
 #include "StyleBuilderChecking.h"
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 // MARK: - Conversion
 
@@ -39,13 +38,13 @@ auto CSSValueConversion<GridAutoFlow>::operator()(BuilderState& state, const CSS
 {
     if (auto* keywordValue = dynamicDowncast<CSSKeywordValue>(value)) {
         switch (keywordValue->valueID()) {
-        case CSSValueNormal:
+        case CSSValueID::Normal:
             return CSS::Keyword::Normal { };
-        case CSSValueRow:
+        case CSSValueID::Row:
             return CSS::Keyword::Row { };
-        case CSSValueColumn:
+        case CSSValueID::Column:
             return CSS::Keyword::Column { };
-        case CSSValueDense:
+        case CSSValueID::Dense:
             return CSS::Keyword::Dense { };
         default:
             state.setCurrentPropertyInvalidAtComputedValueTime();
@@ -65,5 +64,4 @@ Ref<CSSValue> CSSValueCreation<GridAutoFlow>::operator()(CSSValuePool& pool, con
     return CSS::createCSSValue(pool, value);
 }
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

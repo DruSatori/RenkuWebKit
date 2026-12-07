@@ -35,9 +35,9 @@ public:
     static Ref<HTMLMetaElement> create(Document&);
     static Ref<HTMLMetaElement> create(const QualifiedName&, Document&);
 
-    const AtomString& NODELETE content() const;
-    const AtomString& NODELETE httpEquiv() const;
-    const AtomString& NODELETE name() const;
+    NODELETE const AtomString& content() const;
+    NODELETE const AtomString& httpEquiv() const;
+    NODELETE const AtomString& name() const;
 
     bool mediaAttributeMatches();
 

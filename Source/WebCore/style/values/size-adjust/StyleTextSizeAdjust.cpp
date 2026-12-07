@@ -27,22 +27,33 @@
 #include "config.h"
 #include "StyleTextSizeAdjust.h"
 
-#if ENABLE(TEXT_AUTOSIZING)
-
 #include "CSSKeywordValue.h"
+#include "Document.h"
+#include "Settings.h"
 #include "StyleBuilderChecking.h"
 #include "StylePrimitiveNumericTypes+CSSValueConversion.h"
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
+
+std::optional<float> TextSizeAdjust::usedFontSizeMultiplier(const Document& document) const
+{
+    if (!isPercentage() || !document.textAutosizingEnabled())
+        return { };
+
+    Ref settings = document.settings();
+    if (settings->textAutosizingUsesIdempotentMode() && !settings->idempotentModeAutosizingOnlyHonorsPercentages())
+        return { };
+
+    return multiplier();
+}
 
 auto CSSValueConversion<TextSizeAdjust>::operator()(BuilderState& state, const CSSValue& value) -> TextSizeAdjust
 {
     if (RefPtr keywordValue = dynamicDowncast<CSSKeywordValue>(value)) {
         switch (keywordValue->valueID()) {
-        case CSSValueAuto:
+        case CSSValueID::Auto:
             return CSS::Keyword::Auto { };
-        case CSSValueNone:
+        case CSSValueID::None:
             return CSS::Keyword::None { };
         default:
             break;
@@ -55,7 +66,4 @@ auto CSSValueConversion<TextSizeAdjust>::operator()(BuilderState& state, const C
     return toStyleFromCSSValue<Percentage<CSS::Nonnegative, float>>(state, value);
 }
 
-} // namespace Style
-} // namespace WebCore
-
-#endif // ENABLE(TEXT_AUTOSIZING)
+} // namespace WebCore::Style

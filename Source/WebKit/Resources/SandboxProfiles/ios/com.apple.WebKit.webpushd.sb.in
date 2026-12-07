@@ -25,7 +25,7 @@
 (deny default (with partial-symbolication))
 (allow system-audit file-read-metadata)
 
-(import "util.sb")
+(import "library.sb")
 
 (define (allow-read-write-directory-contents path)
     (if path
@@ -108,8 +108,7 @@
     (literal "/usr/local/lib/log")) ; <rdar://problem/36629495>
 
 ;; Security framework
-(allow mach-lookup (global-name "com.apple.SecurityServer")
-    (global-name "com.apple.ocspd"))
+(allow mach-lookup (global-name "com.apple.SecurityServer"))
 (allow file-read*
     (literal "/dev/urandom")
     (literal "/private/etc/master.passwd")

@@ -30,8 +30,7 @@
 #include <WebCore/StyleOverflowPosition.h>
 #include <WebCore/StyleValueTypes.h>
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 // <'align-content'> = normal | <baseline-position> | <content-distribution> | <overflow-position>? <content-position>
 // https://drafts.csswg.org/css-align/#propdef-align-content
@@ -63,7 +62,7 @@ struct AlignContent {
     constexpr bool isFirstBaseline() const { return primary() == PrimaryKind::Baseline && baselineAlignmentPreference() == BaselineAlignmentPreferenceKind::First; }
     constexpr bool isLastBaseline() const { return primary() == PrimaryKind::Baseline && baselineAlignmentPreference() == BaselineAlignmentPreferenceKind::Last; }
 
-    template<typename... F> constexpr decltype(auto) switchOn(F&&...) const;
+    template<typename... F> constexpr decltype(auto) switchOn(NOESCAPE F&&...) const;
 
     constexpr bool operator==(const AlignContent&) const = default;
 
@@ -218,7 +217,7 @@ constexpr bool AlignContent::isContentPosition(PrimaryKind primary)
     RELEASE_ASSERT_NOT_REACHED();
 }
 
-template<typename... F> constexpr decltype(auto) AlignContent::switchOn(F&&... f) const
+template<typename... F> constexpr decltype(auto) AlignContent::switchOn(NOESCAPE F&&... f) const
 {
     auto visitor = WTF::makeVisitor(std::forward<F>(f)...);
 
@@ -253,7 +252,6 @@ template<typename... F> constexpr decltype(auto) AlignContent::switchOn(F&&... f
 
 template<> struct CSSValueConversion<AlignContent> { auto operator()(BuilderState&, const CSSValue&) -> AlignContent; };
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style
 
 DEFINE_VARIANT_LIKE_CONFORMANCE(WebCore::Style::AlignContent)

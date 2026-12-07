@@ -32,18 +32,25 @@
 #include "config.h"
 #include "InspectorDOMDebuggerAgent.h"
 
+#include "Document.h"
 #include "Event.h"
 #include "EventTarget.h"
+#include "FrameDOMAgent.h"
+#include "FrameDebuggerAgent.h"
+#include "FrameDestructionObserverInlines.h"
+#include "FrameInspectorController.h"
 #include "InspectorDOMAgent.h"
 #include "InstrumentingAgents.h"
 #include "JSDOMGlobalObject.h"
 #include "JSDOMWrapperCache.h"
 #include "JSEvent.h"
 #include "JSEventListener.h"
+#include "LocalFrame.h"
 #include "RegisteredEventListener.h"
 #include "ResourceRequest.h"
 #include "ScriptDisallowedScope.h"
 #include "ScriptExecutionContext.h"
+#include "WebInjectedScriptManager.h"
 #include <JavaScriptCore/ContentSearchUtilities.h>
 #include <JavaScriptCore/InjectedScript.h>
 #include <JavaScriptCore/InjectedScriptManager.h>
@@ -64,11 +71,47 @@ InspectorDOMDebuggerAgent::InspectorDOMDebuggerAgent(WebAgentContext& context, I
     , m_backendDispatcher(Inspector::DOMDebuggerBackendDispatcher::create(protect(context.backendDispatcher), this))
     , m_injectedScriptManager(context.injectedScriptManager)
 {
-    if (m_debuggerAgent)
-        m_debuggerAgent->addListener(*this);
+    if (CheckedPtr agent = m_debuggerAgent)
+        agent->addListener(*this);
 }
 
 InspectorDOMDebuggerAgent::~InspectorDOMDebuggerAgent() = default;
+
+// FIXME: <https://webkit.org/b/328683> Remove once DOM breakpoints on page-tree nodes and event breakpoints
+// are served only by frame target agents.
+// Under site isolation PageDebugger is attached to nothing, so pauses scheduled on the page's
+// debugger agent are silently dropped; the frame's FrameDebugger is the attached one.
+// The page's InstrumentingAgents never has enabledFrameDebuggerAgent set (only
+// FrameDebuggerAgent::internalEnable sets it, on its own frame), so the fallback chain yields null
+// here rather than the page's slot.
+Inspector::InspectorDebuggerAgent* InspectorDOMDebuggerAgent::pausingDebuggerAgentForFrame(RefPtr<LocalFrame>&& frame) const
+{
+    if (frame) {
+        if (auto* frameDebuggerAgent = frame->inspectorController().instrumentingAgents().enabledFrameDebuggerAgent())
+            return frameDebuggerAgent;
+    }
+    return m_debuggerAgent.get();
+}
+
+Inspector::InspectorDebuggerAgent* InspectorDOMDebuggerAgent::pausingDebuggerAgent(ScriptExecutionContext& context) const
+{
+    RefPtr document = dynamicDowncast<Document>(context);
+    RefPtr<LocalFrame> frame = document ? document->frame() : nullptr;
+    return pausingDebuggerAgentForFrame(WTF::move(frame));
+}
+
+// `$event` is read back by evaluateOnCallFrame on the paused call frame's target, so it must be written
+// to that target's manager; FrameInspectorController owns one separate from the page's.
+Inspector::InjectedScriptManager& InspectorDOMDebuggerAgent::injectedScriptManagerForContext(ScriptExecutionContext& context) const
+{
+    if (RefPtr document = dynamicDowncast<Document>(context)) {
+        if (RefPtr frame = document->frame()) {
+            if (frame->inspectorController().instrumentingAgents().enabledFrameDebuggerAgent())
+                return downcast<Document>(context).frame()->inspectorController().injectedScriptManager();
+        }
+    }
+    return m_injectedScriptManager.get();
+}
 
 bool InspectorDOMDebuggerAgent::enabled() const
 {
@@ -118,8 +161,8 @@ void InspectorDOMDebuggerAgent::willDestroyFrontendAndBackend(Inspector::Disconn
 
 void InspectorDOMDebuggerAgent::discardAgent()
 {
-    if (m_debuggerAgent)
-        m_debuggerAgent->removeListener(*this);
+    if (CheckedPtr agent = m_debuggerAgent)
+        agent->removeListener(*this);
     m_debuggerAgent = nullptr;
 }
 
@@ -270,13 +313,31 @@ static JSC::JSGlobalObject* globalObjectFor(ScriptExecutionContext& scriptExecut
     return scriptExecutionContext.globalObject();
 }
 
+// FIXME: <https://webkit.org/b/323034> A main frame listener can have a breakpoint in both agents, and only the frame agent's applies.
+static RefPtr<JSC::Breakpoint> breakpointForEventListener(InstrumentingAgents& agents, Event& event, const RegisteredEventListener& registeredEventListener, bool* matchedPageDOMAgent = nullptr)
+{
+    Ref currentTarget = *event.currentTarget();
+    if (CheckedPtr frameDOMAgent = agents.persistentFrameDOMAgent()) {
+        if (auto breakpoint = frameDOMAgent->breakpointForEventListener(currentTarget, event.type(), registeredEventListener.callback(), registeredEventListener.useCapture()))
+            return breakpoint;
+    }
+    if (CheckedPtr domAgent = agents.persistentDOMAgent()) {
+        if (auto breakpoint = domAgent->breakpointForEventListener(currentTarget, event.type(), registeredEventListener.callback(), registeredEventListener.useCapture())) {
+            if (matchedPageDOMAgent)
+                *matchedPageDOMAgent = true;
+            return breakpoint;
+        }
+    }
+    return nullptr;
+}
+
 void InspectorDOMDebuggerAgent::willHandleEvent(ScriptExecutionContext& scriptExecutionContext, Event& event, const RegisteredEventListener& registeredEventListener)
 {
     // `event.target()->scriptExecutionContext()` can change between `willHandleEvent` and `didHandleEvent`. The passed
     // `scriptExecutionContext` parameter will always match in companion calls to `willHandleEvent` and
     // `didHandleEvent`, and will not be null.
     auto state = globalObjectFor(scriptExecutionContext, registeredEventListener.callback());
-    auto injectedScript = m_injectedScriptManager->injectedScriptFor(state);
+    auto injectedScript = CheckedRef { injectedScriptManagerForContext(scriptExecutionContext) }->injectedScriptFor(state);
     if (injectedScript.hasNoValue())
         return;
 
@@ -287,11 +348,12 @@ void InspectorDOMDebuggerAgent::willHandleEvent(ScriptExecutionContext& scriptEx
         injectedScript.setEventValue(toJS(state, deprecatedGlobalObjectForPrototype(state), event));
     }
 
-    if (!m_debuggerAgent->breakpointsActive())
+    CheckedPtr debuggerAgent = pausingDebuggerAgent(scriptExecutionContext);
+    if (!debuggerAgent->breakpointsActive())
         return;
 
     Ref agents = m_instrumentingAgents.get();
-    CheckedPtr domAgent = agents->persistentDOMAgent();
+    bool matchedPageDOMAgent = false;
 
     auto breakpoint = m_pauseOnAllListenersBreakpoint;
     if (!breakpoint) {
@@ -303,20 +365,29 @@ void InspectorDOMDebuggerAgent::willHandleEvent(ScriptExecutionContext& scriptEx
             }
         }
     }
-    if (!breakpoint && domAgent)
-        breakpoint = domAgent->breakpointForEventListener(*protect(event.currentTarget()), event.type(), registeredEventListener.callback(), registeredEventListener.useCapture());
+    if (!breakpoint)
+        breakpoint = breakpointForEventListener(agents, event, registeredEventListener, &matchedPageDOMAgent);
     if (!breakpoint)
         return;
 
     Ref<JSON::Object> eventData = JSON::Object::create();
     eventData->setString("eventName"_s, event.type());
-    if (domAgent) {
-        int eventListenerId = domAgent->idForEventListener(*protect(event.currentTarget()), event.type(), registeredEventListener.callback(), registeredEventListener.useCapture());
+    Ref currentTarget = *event.currentTarget();
+    Inspector::Protocol::DOM::EventListenerId eventListenerId = 0;
+    CheckedPtr frameDOMAgent = matchedPageDOMAgent ? nullptr : agents->persistentFrameDOMAgent();
+    if (frameDOMAgent) {
+        eventListenerId = frameDOMAgent->idForEventListener(currentTarget, event.type(), registeredEventListener.callback(), registeredEventListener.useCapture());
         if (eventListenerId)
-            eventData->setInteger("eventListenerId"_s, eventListenerId);
+            eventData->setBoolean("frameTarget"_s, true);
     }
+    if (!eventListenerId) {
+        if (CheckedPtr domAgent = agents->persistentDOMAgent())
+            eventListenerId = domAgent->idForEventListener(currentTarget, event.type(), registeredEventListener.callback(), registeredEventListener.useCapture());
+    }
+    if (eventListenerId)
+        eventData->setInteger("eventListenerId"_s, eventListenerId);
 
-    m_debuggerAgent->schedulePauseForSpecialBreakpoint(*breakpoint, Inspector::DebuggerFrontendDispatcher::Reason::Listener, WTF::move(eventData));
+    debuggerAgent->schedulePauseForSpecialBreakpoint(*breakpoint, Inspector::DebuggerFrontendDispatcher::Reason::Listener, WTF::move(eventData));
 }
 
 void InspectorDOMDebuggerAgent::didHandleEvent(ScriptExecutionContext& scriptExecutionContext, Event& event, const RegisteredEventListener& registeredEventListener)
@@ -325,7 +396,7 @@ void InspectorDOMDebuggerAgent::didHandleEvent(ScriptExecutionContext& scriptExe
     // could also be nullptr. The passed `scriptExecutionContext` parameter here will always match in companion calls to
     // `willHandleEvent` and `didHandleEvent`, and will not be null.
     auto state = globalObjectFor(scriptExecutionContext, registeredEventListener.callback());
-    auto injectedScript = m_injectedScriptManager->injectedScriptFor(state);
+    auto injectedScript = CheckedRef { injectedScriptManagerForContext(scriptExecutionContext) }->injectedScriptFor(state);
     if (injectedScript.hasNoValue())
         return;
 
@@ -336,7 +407,13 @@ void InspectorDOMDebuggerAgent::didHandleEvent(ScriptExecutionContext& scriptExe
         injectedScript.clearEventValue();
     }
 
-    if (!m_debuggerAgent->breakpointsActive())
+    // The frame's Debugger domain can be enabled between will/did (an iframe created from a listener
+    // reaches Debugger.enable), so the agent resolved here may not be the one willHandleEvent armed.
+    // Cancel on both candidates: an uncancelled arm occupies that debugger's only special-breakpoint
+    // slot for good, and cancelling an agent that never armed this breakpoint is a no-op.
+    CheckedPtr debuggerAgent = pausingDebuggerAgent(scriptExecutionContext);
+    CheckedPtr fallbackDebuggerAgent = m_debuggerAgent != debuggerAgent ? m_debuggerAgent : nullptr;
+    if (!debuggerAgent->breakpointsActive() && !(fallbackDebuggerAgent && fallbackDebuggerAgent->breakpointsActive()))
         return;
 
     auto breakpoint = m_pauseOnAllListenersBreakpoint;
@@ -351,18 +428,19 @@ void InspectorDOMDebuggerAgent::didHandleEvent(ScriptExecutionContext& scriptExe
     }
     if (!breakpoint) {
         Ref agents = m_instrumentingAgents.get();
-        if (CheckedPtr domAgent = agents->persistentDOMAgent())
-            breakpoint = domAgent->breakpointForEventListener(*protect(event.currentTarget()), event.type(), registeredEventListener.callback(), registeredEventListener.useCapture());
+        breakpoint = breakpointForEventListener(agents, event, registeredEventListener);
     }
     if (!breakpoint)
         return;
 
-    m_debuggerAgent->cancelPauseForSpecialBreakpoint(*breakpoint);
+    debuggerAgent->cancelPauseForSpecialBreakpoint(*breakpoint);
+    if (fallbackDebuggerAgent)
+        fallbackDebuggerAgent->cancelPauseForSpecialBreakpoint(*breakpoint);
 }
 
-void InspectorDOMDebuggerAgent::willFireTimer(bool oneShot)
+void InspectorDOMDebuggerAgent::willFireTimer(Inspector::InspectorDebuggerAgent* debuggerAgent, bool oneShot)
 {
-    if (!m_debuggerAgent->breakpointsActive())
+    if (!debuggerAgent || !debuggerAgent->breakpointsActive())
         return;
 
     auto breakpoint = oneShot ? m_pauseOnAllTimeoutsBreakpoint : m_pauseOnAllIntervalsBreakpoint;
@@ -370,56 +448,59 @@ void InspectorDOMDebuggerAgent::willFireTimer(bool oneShot)
         return;
 
     auto breakReason = oneShot ? Inspector::DebuggerFrontendDispatcher::Reason::Timeout : Inspector::DebuggerFrontendDispatcher::Reason::Interval;
-    m_debuggerAgent->schedulePauseForSpecialBreakpoint(*breakpoint, breakReason);
+    protect(debuggerAgent)->schedulePauseForSpecialBreakpoint(*breakpoint, breakReason);
 }
 
-void InspectorDOMDebuggerAgent::didFireTimer(bool oneShot)
+void InspectorDOMDebuggerAgent::didFireTimer(Inspector::InspectorDebuggerAgent* debuggerAgent, bool oneShot)
 {
-    if (!m_debuggerAgent->breakpointsActive())
+    if (!debuggerAgent || !debuggerAgent->breakpointsActive())
         return;
 
     auto breakpoint = oneShot ? m_pauseOnAllTimeoutsBreakpoint : m_pauseOnAllIntervalsBreakpoint;
     if (!breakpoint)
         return;
 
-    m_debuggerAgent->cancelPauseForSpecialBreakpoint(*breakpoint);
+    protect(debuggerAgent)->cancelPauseForSpecialBreakpoint(*breakpoint);
 }
 
-void InspectorDOMDebuggerAgent::willFireAnimationFrame()
+void InspectorDOMDebuggerAgent::willFireAnimationFrame(Inspector::InspectorDebuggerAgent* debuggerAgent)
 {
-    if (!m_debuggerAgent->breakpointsActive())
+    if (!debuggerAgent || !debuggerAgent->breakpointsActive())
         return;
 
     auto breakpoint = m_pauseOnAllAnimationFramesBreakpoint;
     if (!breakpoint)
         return;
 
-    m_debuggerAgent->schedulePauseForSpecialBreakpoint(*breakpoint, Inspector::DebuggerFrontendDispatcher::Reason::AnimationFrame);
+    protect(debuggerAgent)->schedulePauseForSpecialBreakpoint(*breakpoint, Inspector::DebuggerFrontendDispatcher::Reason::AnimationFrame);
 }
 
-void InspectorDOMDebuggerAgent::didFireAnimationFrame()
+void InspectorDOMDebuggerAgent::didFireAnimationFrame(Inspector::InspectorDebuggerAgent* debuggerAgent)
 {
-    if (!m_debuggerAgent->breakpointsActive())
+    if (!debuggerAgent || !debuggerAgent->breakpointsActive())
         return;
 
     auto breakpoint = m_pauseOnAllAnimationFramesBreakpoint;
     if (!breakpoint)
         return;
 
-    m_debuggerAgent->cancelPauseForSpecialBreakpoint(*breakpoint);
+    protect(debuggerAgent)->cancelPauseForSpecialBreakpoint(*breakpoint);
 }
 
-void InspectorDOMDebuggerAgent::willSendRequest(ResourceRequest& request)
+void InspectorDOMDebuggerAgent::willSendRequest(Inspector::InspectorDebuggerAgent* debuggerAgent, ResourceRequest& request)
 {
+    if (request.hiddenFromInspector())
+        return;
+
     if (request.requester() == ResourceRequestRequester::XHR || request.requester() == ResourceRequestRequester::Fetch)
         return;
 
-    breakOnURLIfNeeded(request.url().string());
+    breakOnURLIfNeeded(debuggerAgent, request.url().string());
 }
 
-void InspectorDOMDebuggerAgent::willSendRequestOfType(ResourceRequest& request)
+void InspectorDOMDebuggerAgent::willSendRequestOfType(Inspector::InspectorDebuggerAgent* debuggerAgent, ResourceRequest& request)
 {
-    willSendRequest(request);
+    willSendRequest(debuggerAgent, request);
 }
 
 Inspector::Protocol::ErrorStringOr<void> InspectorDOMDebuggerAgent::setURLBreakpoint(const String& url, std::optional<bool>&& isRegex, RefPtr<JSON::Object>&& options)
@@ -462,9 +543,9 @@ Inspector::Protocol::ErrorStringOr<void> InspectorDOMDebuggerAgent::removeURLBre
     return { };
 }
 
-void InspectorDOMDebuggerAgent::breakOnURLIfNeeded(const String& url)
+void InspectorDOMDebuggerAgent::breakOnURLIfNeeded(Inspector::InspectorDebuggerAgent* debuggerAgent, const String& url)
 {
-    if (!m_debuggerAgent->breakpointsActive())
+    if (!debuggerAgent || !debuggerAgent->breakpointsActive())
         return;
 
     // FIXME: <https://webkit.org/b/245053> Web Inspector: URL breakpoints should still be able to pause when script is disallowed
@@ -488,17 +569,17 @@ void InspectorDOMDebuggerAgent::breakOnURLIfNeeded(const String& url)
     Ref<JSON::Object> eventData = JSON::Object::create();
     eventData->setString("breakpointURL"_s, breakpointURL);
     eventData->setString("url"_s, url);
-    m_debuggerAgent->breakProgram(Inspector::DebuggerFrontendDispatcher::Reason::URL, WTF::move(eventData), WTF::move(breakpoint));
+    protect(debuggerAgent)->breakProgram(Inspector::DebuggerFrontendDispatcher::Reason::URL, WTF::move(eventData), WTF::move(breakpoint));
 }
 
-void InspectorDOMDebuggerAgent::willSendXMLHttpRequest(const String& url)
+void InspectorDOMDebuggerAgent::willSendXMLHttpRequest(Inspector::InspectorDebuggerAgent* debuggerAgent, const String& url)
 {
-    breakOnURLIfNeeded(url);
+    breakOnURLIfNeeded(debuggerAgent, url);
 }
 
-void InspectorDOMDebuggerAgent::willFetch(const String& url)
+void InspectorDOMDebuggerAgent::willFetch(Inspector::InspectorDebuggerAgent* debuggerAgent, const String& url)
 {
-    breakOnURLIfNeeded(url);
+    breakOnURLIfNeeded(debuggerAgent, url);
 }
 
 bool InspectorDOMDebuggerAgent::EventBreakpoint::matches(const String& eventName)

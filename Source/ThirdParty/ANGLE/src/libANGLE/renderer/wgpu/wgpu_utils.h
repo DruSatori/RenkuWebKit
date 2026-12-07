@@ -16,16 +16,15 @@
 #include "libANGLE/Error.h"
 #include "libANGLE/angletypes.h"
 
-#define ANGLE_WGPU_TRY(context, command)                                                     \
-    do                                                                                       \
-    {                                                                                        \
-        auto ANGLE_LOCAL_VAR = command;                                                      \
-        if (ANGLE_UNLIKELY(::rx::webgpu::IsWgpuError(ANGLE_LOCAL_VAR)))                      \
-        {                                                                                    \
-            (context)->handleError(GL_INVALID_OPERATION, "Internal WebGPU error.", __FILE__, \
-                                   ANGLE_FUNCTION, __LINE__);                                \
-            return angle::Result::Stop;                                                      \
-        }                                                                                    \
+#define ANGLE_WGPU_TRY(context, command)                                \
+    do                                                                  \
+    {                                                                   \
+        auto ANGLE_LOCAL_VAR = command;                                 \
+        if (ANGLE_UNLIKELY(::rx::webgpu::IsWgpuError(ANGLE_LOCAL_VAR))) \
+        {                                                               \
+            (context)->handleWgpuError();                               \
+            return angle::Result::Stop;                                 \
+        }                                                               \
     } while (0)
 
 #define ANGLE_WGPU_BEGIN_DEBUG_ERROR_SCOPE(context)                            \
@@ -263,10 +262,6 @@ GetImplType<T> *GetImpl(const T *glObject)
     return GetImplAs<GetImplType<T>>(glObject);
 }
 
-constexpr size_t kUnpackedDepthIndex   = gl::IMPLEMENTATION_MAX_DRAW_BUFFERS;
-constexpr size_t kUnpackedStencilIndex = gl::IMPLEMENTATION_MAX_DRAW_BUFFERS + 1;
-constexpr uint32_t kUnpackedColorBuffersMask =
-    angle::BitMask<uint32_t>(gl::IMPLEMENTATION_MAX_DRAW_BUFFERS);
 // WebGPU image level index.
 using LevelIndex = gl::LevelIndexWrapper<uint32_t>;
 
@@ -332,6 +327,9 @@ enum class RenderPassClosureReason
     CopyTextureToTexture,
     CopyImage,
     ClearWithDraw,
+    OcclusionQueryBegin,
+    OcclusionQueryResult,
+    BufferUpdate,
 
     InvalidEnum,
     EnumCount = InvalidEnum,
@@ -343,55 +341,6 @@ struct ClearValues
     uint32_t depthSlice;
     float depthValue;
     uint32_t stencilValue;
-};
-
-class ClearValuesArray final
-{
-  public:
-    ClearValuesArray();
-    ~ClearValuesArray();
-
-    ClearValuesArray(const ClearValuesArray &other);
-    ClearValuesArray &operator=(const ClearValuesArray &rhs);
-
-    void store(uint32_t index, const ClearValues &clearValues);
-
-    gl::DrawBufferMask getColorMask() const;
-    void reset()
-    {
-        mValues.fill({});
-        mEnabled.reset();
-    }
-    void reset(size_t index)
-    {
-        mValues[index] = {};
-        mEnabled.reset(index);
-    }
-    void resetDepth()
-    {
-        mValues[kUnpackedDepthIndex] = {};
-        mEnabled.reset(kUnpackedDepthIndex);
-    }
-    void resetStencil()
-    {
-        mValues[kUnpackedStencilIndex] = {};
-        mEnabled.reset(kUnpackedStencilIndex);
-    }
-    const ClearValues &operator[](size_t index) const { return mValues[index]; }
-
-    bool empty() const { return mEnabled.none(); }
-    bool any() const { return mEnabled.any(); }
-
-    bool test(size_t index) const { return mEnabled.test(index); }
-
-    float getDepthValue() const { return mValues[kUnpackedDepthIndex].depthValue; }
-    uint32_t getStencilValue() const { return mValues[kUnpackedStencilIndex].stencilValue; }
-    bool hasDepth() const { return mEnabled.test(kUnpackedDepthIndex); }
-    bool hasStencil() const { return mEnabled.test(kUnpackedStencilIndex); }
-
-  private:
-    gl::AttachmentArray<ClearValues> mValues;
-    gl::AttachmentsMask mEnabled;
 };
 
 struct PackedRenderPassColorAttachment
@@ -431,9 +380,11 @@ struct PackedRenderPassDescriptor
 bool operator==(const PackedRenderPassDescriptor &a, const PackedRenderPassDescriptor &b);
 bool operator!=(const PackedRenderPassDescriptor &a, const PackedRenderPassDescriptor &b);
 
+// The occlusion query set is optional: the occlusion queries of the render pass write to it.
 RenderPassEncoderHandle CreateRenderPass(const DawnProcTable *wgpu,
                                          webgpu::CommandEncoderHandle commandEncoder,
-                                         const webgpu::PackedRenderPassDescriptor &desc);
+                                         const webgpu::PackedRenderPassDescriptor &desc,
+                                         const webgpu::QuerySetHandle &occlusionQuerySet);
 
 void GenerateCaps(const WGPULimits &limitWgpu,
                   gl::Caps *glCaps,

@@ -31,8 +31,7 @@
 #include "StyleLengthResolution.h"
 #include "StylePrimitiveNumericTypes+CSSValueConversion.h"
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 // MARK: - Conversion
 
@@ -47,11 +46,11 @@ auto CSSValueConversion<WebkitTextStrokeWidth>::operator()(BuilderState& state, 
         };
 
         switch (keywordValue->valueID()) {
-        case CSSValueThin:
+        case CSSValueID::Thin:
             return convertFromEms(1.0 / 48.0);
-        case CSSValueMedium:
+        case CSSValueID::Medium:
             return convertFromEms(3.0 / 48.0);
-        case CSSValueThick:
+        case CSSValueID::Thick:
             return convertFromEms(5.0 / 48.0);
         default:
             state.setCurrentPropertyInvalidAtComputedValueTime();
@@ -62,5 +61,4 @@ auto CSSValueConversion<WebkitTextStrokeWidth>::operator()(BuilderState& state, 
     return toStyleFromCSSValue<WebkitTextStrokeWidth::Length>(state, value);
 }
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

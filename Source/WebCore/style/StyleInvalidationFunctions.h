@@ -31,31 +31,30 @@
 #include "StyleScope.h"
 #include "StyleScopeRuleSets.h"
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 template <typename TraverseFunction>
-inline void traverseRuleFeaturesInShadowTree(Element& element, TraverseFunction&& function)
+inline void traverseRuleFeaturesInShadowTree(Element& element, NOESCAPE const TraverseFunction& function)
 {
     if (!element.shadowRoot())
         return;
 
-    auto& shadowRuleSets = element.shadowRoot()->styleScope().resolver().ruleSets();
-    bool hasHostPseudoClassRule = shadowRuleSets.hasMatchingUserOrAuthorStyle([&] (auto& style) {
-        return !style.hostPseudoClassRules().isEmpty() || style.hasHostPseudoClassRulesMatchingInShadowTree();
+    auto& shadowRuleSets = protect(element.shadowRoot()->styleScope())->resolver().ruleSets();
+    bool hasRulesMatchingShadowHost = shadowRuleSets.hasMatchingUserOrAuthorStyle([&] (auto& style) {
+        return style.hasRulesMatchingShadowHost() || style.hasHostPseudoClassRulesMatchingInShadowTree();
     });
-    if (!hasHostPseudoClassRule)
+    if (!hasRulesMatchingShadowHost)
         return;
 
     function(shadowRuleSets.features(), false);
 }
 
 template <typename TraverseFunction>
-inline void traverseRuleFeaturesForSlotted(Element& element, TraverseFunction&& function)
+inline void traverseRuleFeaturesForSlotted(Element& element, NOESCAPE const TraverseFunction& function)
 {
     auto assignedShadowRoots = assignedShadowRootsIfSlotted(element);
     for (auto& assignedShadowRoot : assignedShadowRoots) {
-        auto& ruleSets = assignedShadowRoot->styleScope().resolver().ruleSets();
+        auto& ruleSets = protect(assignedShadowRoot->styleScope())->resolver().ruleSets();
         if (!ruleSets.hasMatchingUserOrAuthorStyle([] (auto& style) { return !style.slottedPseudoElementRules().isEmpty(); }))
             continue;
 
@@ -64,7 +63,7 @@ inline void traverseRuleFeaturesForSlotted(Element& element, TraverseFunction&& 
 }
 
 template <typename TraverseFunction>
-inline void traverseRuleFeatures(Element& element, TraverseFunction&& function)
+inline void traverseRuleFeatures(Element& element, NOESCAPE const TraverseFunction& function)
 {
     auto& ruleSets = element.styleResolver().ruleSets();
 
@@ -87,12 +86,10 @@ inline void traverseRuleFeatures(Element& element, TraverseFunction&& function)
 
     // Ensure that the containing tree resolver also exists so it doesn't get created in the middle of invalidation.
     if (element.isInShadowTree() && element.containingShadowRoot()) {
-        auto& host = *element.containingShadowRoot()->host();
-        if (host.isConnected())
-            Style::Scope::forNode(host).resolver();
+        Ref host = *element.containingShadowRoot()->host();
+        if (host->isConnected())
+            protect(Style::Scope::forNode(host))->resolver();
     }
 }
 
 }
-}
-

@@ -29,6 +29,7 @@
 #import "CoreIPCSecTrust.h"
 
 #import "Logging.h"
+#import <wtf/Borrow.h>
 #import <wtf/Compiler.h>
 #import <wtf/cocoa/TypeCastsCocoa.h>
 #import <wtf/text/MakeString.h>
@@ -72,7 +73,7 @@ CoreIPCSecTrust::PolicyOptionValueShape CoreIPCSecTrust::detectPolicyOptionShape
         if ([element isKindOfClass:NSArray.class])
             return PolicyOptionValueShape::ArrayOfArrayContainingDateOrNumber;
     } else if ([option isKindOfClass:NSDictionary.class])
-        return PolicyOptionValueShape::DictionaryValueIsNumber;
+        return PolicyOptionValueShape::DictionaryValueIsNumberOrArrayOfNumbers;
 
     RELEASE_LOG_ERROR(IPC, "CoreIPCSecTrust::detectPolicyOptionShape was unable to detect option's shape");
     ASSERT_NOT_REACHED();
@@ -94,25 +95,25 @@ static String updatePolicyVector(NSDictionary *policyOption, CoreIPCSecTrustData
         case CoreIPCSecTrust::PolicyOptionValueShape::Invalid:
             return makeString("policy shape for key "_s, (String)optionKey, "is invalid"_s);
         case CoreIPCSecTrust::PolicyOptionValueShape::Bool: {
-            if (![optionValue isKindOfClass:NSNumber.class])
+            RetainPtr value = dynamic_objc_cast<NSNumber>(optionValue);
+            if (!value)
                 return makeString("CoreIPCSecTrust::PolicyOptionValueShape::Bool unexpected type for key "_s, (String)optionKey);
-            RetainPtr<NSNumber> value = optionValue;
             CoreIPCSecTrustData::PolicyVariant v = static_cast<bool>([value boolValue]);
             policyVector.append(std::make_pair(WTF::move(k), WTF::move(v)));
             break;
         }
         case CoreIPCSecTrust::PolicyOptionValueShape::String: {
-            if (![optionValue isKindOfClass:NSString.class])
+            RetainPtr value = dynamic_objc_cast<NSString>(optionValue);
+            if (!value)
                 return makeString("CoreIPCSecTrust::PolicyOptionValueShape::String unexpected type for key "_s, (String)optionKey);
-            RetainPtr<NSString> value = optionValue;
             CoreIPCSecTrustData::PolicyVariant v = CoreIPCString(value.get());
             policyVector.append(std::make_pair(WTF::move(k), WTF::move(v)));
             break;
         }
         case CoreIPCSecTrust::PolicyOptionValueShape::ArrayOfNumbers: {
-            if (![optionValue isKindOfClass:NSArray.class])
+            RetainPtr value = dynamic_objc_cast<NSArray>(optionValue);
+            if (!value)
                 return makeString("CoreIPCSecTrust::PolicyOptionValueShape::ArrayOfNumbers unexpected type for key "_s, (String)optionKey, " (expecting NSArray)"_s);
-            RetainPtr<NSArray> value = optionValue;
             if (![value count])
                 return makeString("CoreIPCSecTrust::PolicyOptionValueShape::ArrayOfNumbers array length 0 for key "_s, (String)optionKey);
             if (!arrayElementsTheSameType(value.get(), NSNumber.class))
@@ -128,9 +129,9 @@ static String updatePolicyVector(NSDictionary *policyOption, CoreIPCSecTrustData
             break;
         }
         case CoreIPCSecTrust::PolicyOptionValueShape::ArrayOfStrings: {
-            if (![optionValue isKindOfClass:NSArray.class])
+            RetainPtr value = dynamic_objc_cast<NSArray>(optionValue);
+            if (!value)
                 return makeString("CoreIPCSecTrust::PolicyOptionValueShape::ArrayOfStrings unexpected type for key "_s, (String)optionKey, " (expecting NSArray)"_s);
-            RetainPtr<NSArray> value = optionValue;
             if (![value count])
                 return makeString("CoreIPCSecTrust::PolicyOptionValueShape::ArrayOfStrings array length 0 for key "_s, (String)optionKey);
             if (!arrayElementsTheSameType(value.get(), NSString.class))
@@ -146,9 +147,9 @@ static String updatePolicyVector(NSDictionary *policyOption, CoreIPCSecTrustData
             break;
         }
         case CoreIPCSecTrust::PolicyOptionValueShape::ArrayOfData: {
-            if (![optionValue isKindOfClass:NSArray.class])
+            RetainPtr value = dynamic_objc_cast<NSArray>(optionValue);
+            if (!value)
                 return makeString("CoreIPCSecTrust::PolicyOptionValueShape::ArrayOfData unexpected type for key %@ "_s, (String)optionKey, " (expecting NSArray)"_s);
-            RetainPtr<NSArray> value = optionValue;
             if (![value count])
                 return makeString("CoreIPCSecTrust::PolicyOptionValueShape::ArrayOfData array length 0 for key "_s, (String)optionKey);
             if (!arrayElementsTheSameType(value.get(), NSData.class))
@@ -164,9 +165,9 @@ static String updatePolicyVector(NSDictionary *policyOption, CoreIPCSecTrustData
             break;
         }
         case CoreIPCSecTrust::PolicyOptionValueShape::ArrayOfArrayContainingDateOrNumber: {
-            if (![optionValue isKindOfClass:NSArray.class])
+            RetainPtr value = dynamic_objc_cast<NSArray>(optionValue);
+            if (!value)
                 return makeString("CoreIPCSecTrust::PolicyOptionValueShape::ArrayOfArrayContainingDateOrNumber unexpected type for key "_s, (String)optionKey, " (expecting NSArray)"_s);
-            RetainPtr<NSArray> value = optionValue;
             if (![value count])
                 return makeString("CoreIPCSecTrust::PolicyOptionValueShape::ArrayOfArrayContainingDateOrNumber array length 0 for key "_s, (String)optionKey);
             if (!arrayElementsTheSameType(value.get(), NSArray.class))
@@ -183,12 +184,10 @@ static String updatePolicyVector(NSDictionary *policyOption, CoreIPCSecTrustData
                 innerVector.reserveCapacity(secondLevelArray.count);
 
                 for (id element in secondLevelArray) {
-                    if ([element isKindOfClass:NSNumber.class]) {
-                        RetainPtr<NSNumber> e = element;
+                    if (RetainPtr e = dynamic_objc_cast<NSNumber>(element)) {
                         Variant<WebKit::CoreIPCNumber, WebKit::CoreIPCDate> v = CoreIPCNumber(e.get());
                         innerVector.append(WTF::move(v));
-                    } else if ([element isKindOfClass:NSDate.class]) {
-                        RetainPtr<NSDate> d = element;
+                    } else if (RetainPtr d = dynamic_objc_cast<NSDate>(element)) {
                         Variant<WebKit::CoreIPCNumber, WebKit::CoreIPCDate> v = CoreIPCDate(d.get());
                         innerVector.append(WTF::move(v));
                     } else
@@ -200,21 +199,31 @@ static String updatePolicyVector(NSDictionary *policyOption, CoreIPCSecTrustData
             policyVector.append(std::make_pair(WTF::move(k), WTF::move(v)));
             break;
         }
-        case CoreIPCSecTrust::PolicyOptionValueShape::DictionaryValueIsNumber: {
-            if (![optionValue isKindOfClass:NSDictionary.class])
-                return makeString("CoreIPCSecTrust::PolicyOptionValueShape::DictionaryValueIsNumber unexpected type for key "_s, (String)optionKey, " (expecting NSDictionary)"_s);
-            RetainPtr<NSDictionary> d = optionValue;
-            CoreIPCSecTrustData::PolicyDictionaryValueIsNumber vector;
+        case CoreIPCSecTrust::PolicyOptionValueShape::DictionaryValueIsNumberOrArrayOfNumbers: {
+            RetainPtr d = dynamic_objc_cast<NSDictionary>(optionValue);
+            if (!d)
+                return makeString("CoreIPCSecTrust::PolicyOptionValueShape::DictionaryValueIsNumberOrArrayOfNumbers unexpected type for key "_s, (String)optionKey, " (expecting NSDictionary)"_s);
+            CoreIPCSecTrustData::PolicyDictionaryValueIsNumberOrArrayOfNumbers vector;
             vector.reserveCapacity([d count]);
             for (NSString* key in d.get()) {
                 if (![key isKindOfClass:NSString.class])
-                    return makeString("CoreIPCSecTrust::PolicyOptionValueShape::DictionaryValueIsNumber unexpected dictionary key type for key "_s, (String)optionKey, " (expecting NSString)"_s);
-                NSNumber *value = [d objectForKey:key];
-                if (![value isKindOfClass:NSNumber.class])
-                    return makeString("CoreIPCSecTrust::PolicyOptionValueShape::DictionaryValueIsNumber unexpected dictionary value type for key "_s, (String)optionKey, " (expecting NSNumber)"_s);
+                    return makeString("CoreIPCSecTrust::PolicyOptionValueShape::DictionaryValueIsNumberOrArrayOfNumbers unexpected dictionary key type for key "_s, (String)optionKey, " (expecting NSString)"_s);
                 CoreIPCString s { key };
-                CoreIPCNumber n { value };
-                vector.append(std::make_pair(WTF::move(s), WTF::move(n)));
+                id value = [d objectForKey:key];
+                if (RetainPtr number = dynamic_objc_cast<NSNumber>(value)) {
+                    vector.append(std::make_pair(WTF::move(s), CoreIPCNumber { number }));
+                    continue;
+                }
+                // Security's KeySize option holds an array of SecKeySubtype values for kSecAttrKeyTypeMLDSA.
+                RetainPtr array = dynamic_objc_cast<NSArray>(value);
+                if (!array || !arrayElementsTheSameType(array, NSNumber.class))
+                    return makeString("CoreIPCSecTrust::PolicyOptionValueShape::DictionaryValueIsNumberOrArrayOfNumbers unexpected dictionary value type for key "_s, (String)optionKey, " (expecting NSNumber or NSArray of NSNumber)"_s);
+                CoreIPCSecTrustData::PolicyArrayOfNumbers numbers;
+                numbers.reserveCapacity([array count]);
+                // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
+                for (SUPPRESS_UNRETAINED_LOCAL NSNumber *element in array.get())
+                    numbers.append(CoreIPCNumber { element });
+                vector.append(std::make_pair(WTF::move(s), WTF::move(numbers)));
             }
             CoreIPCSecTrustData::PolicyVariant v = WTF::move(vector);
             policyVector.append(std::make_pair(WTF::move(k), WTF::move(v)));
@@ -229,7 +238,7 @@ static String updatePolicyVector(NSDictionary *policyOption, CoreIPCSecTrustData
 
 #define RETURN_IF_OPTIONAL_ERROR \
     if (!optionalDataError.isNull()) { \
-        RELEASE_LOG_ERROR(IPC, "CoreIPCSecTrust optionalArrayOfDataHelper error: %s", optionalDataError.utf8().data()); \
+        RELEASE_LOG_ERROR(IPC, "CoreIPCSecTrust optionalArrayOfDataHelper error: %s", makeUTF8CString(optionalDataError)); \
         ASSERT_NOT_REACHED(); \
         return; \
     }
@@ -238,8 +247,7 @@ static String optionalArrayOfDataHelper(std::optional<Vector<CoreIPCData>>& toSe
 {
     if (![dict isKindOfClass:NSDictionary.class])
         return makeString("optionalArrayOfDataHelper was called with wrong argument"_s);
-    RetainPtr<NSArray> array = [dict objectForKey:topLevelKey];
-    if ([array isKindOfClass:NSArray.class]) {
+    if (RetainPtr array = dynamic_objc_cast<NSArray>([dict objectForKey:topLevelKey])) {
         Vector<CoreIPCData> vector;
         vector.reserveCapacity([array count]);
         for (NSData* item in array.get()) {
@@ -272,14 +280,13 @@ CoreIPCSecTrust::CoreIPCSecTrust(SecTrustRef trust)
 
     CoreIPCSecTrustData secTrustData { };
 
-    RetainPtr<NSDate> verifyDate = [dict objectForKey:@"verifyDate"];
-    if ([verifyDate isKindOfClass:NSDate.class]) {
+    if (RetainPtr verifyDate = dynamic_objc_cast<NSDate>([dict objectForKey:@"verifyDate"])) {
         CoreIPCDate d { verifyDate.get() };
         secTrustData.verifyDate = WTF::move(d);
     }
 
-    RetainPtr<NSNumber> result = [dict objectForKey:@"result"];
-    if (![result isKindOfClass:NSNumber.class]) {
+    RetainPtr result = dynamic_objc_cast<NSNumber>([dict objectForKey:@"result"]);
+    if (!result) {
         RELEASE_LOG_ERROR(IPC, "CoreIPCSecTrust 'result' value is nil or not an NSNumber and not optional");
         return;
     }
@@ -316,15 +323,14 @@ ALLOW_DEPRECATED_DECLARATIONS_BEGIN
         return;
     }
 ALLOW_DEPRECATED_DECLARATIONS_END
-    RetainPtr<NSNumber> anchorsOnly = [dict objectForKey:@"anchorsOnly"];
-    if (![anchorsOnly isKindOfClass:NSNumber.class]) {
+    RetainPtr anchorsOnly = dynamic_objc_cast<NSNumber>([dict objectForKey:@"anchorsOnly"]);
+    if (!anchorsOnly) {
         RELEASE_LOG_ERROR(IPC, "CoreIPCSecTrust 'anchorsOnly' value is nil or not an NSNumber and not optional");
         return;
     }
     secTrustData.anchorsOnly = [anchorsOnly boolValue];
 
-    RetainPtr<NSArray> certificates = [dict objectForKey:@"certificates"];
-    if ([certificates isKindOfClass:NSArray.class]) {
+    if (RetainPtr certificates = dynamic_objc_cast<NSArray>([dict objectForKey:@"certificates"])) {
         Vector<CoreIPCData> vector;
         vector.reserveCapacity([certificates count]);
         for (NSData* item in certificates.get()) {
@@ -339,8 +345,7 @@ ALLOW_DEPRECATED_DECLARATIONS_END
         secTrustData.certificates = WTF::move(vector);
     }
 
-    RetainPtr<NSArray> chain = [dict objectForKey:@"chain"];
-    if ([chain isKindOfClass:NSArray.class]) {
+    if (RetainPtr chain = dynamic_objc_cast<NSArray>([dict objectForKey:@"chain"])) {
         Vector<CoreIPCData> vector;
         vector.reserveCapacity([chain count]);
         for (NSData* item in chain.get()) {
@@ -355,8 +360,7 @@ ALLOW_DEPRECATED_DECLARATIONS_END
         secTrustData.chain = WTF::move(vector);
     }
 
-    RetainPtr<NSArray> details = [dict objectForKey:@"details"];
-    if ([details isKindOfClass:NSArray.class]) {
+    if (RetainPtr details = dynamic_objc_cast<NSArray>([dict objectForKey:@"details"])) {
         Vector<CoreIPCSecTrustData::Detail> vector;
         vector.reserveCapacity([details count]);
         for (NSDictionary *detail in details.get()) {
@@ -387,8 +391,7 @@ ALLOW_DEPRECATED_DECLARATIONS_END
         secTrustData.details = WTF::move(vector);
     }
 
-    RetainPtr<NSDictionary> info = [dict objectForKey:@"info"];
-    if ([info isKindOfClass:NSDictionary.class]) {
+    if (RetainPtr info = dynamic_objc_cast<NSDictionary>([dict objectForKey:@"info"])) {
         CoreIPCSecTrustData::InfoType vector;
         vector.reserveCapacity([info count]);
         for (NSString *key in info.get()) {
@@ -399,16 +402,15 @@ ALLOW_DEPRECATED_DECLARATIONS_END
             }
             CoreIPCString k { key };
             id value = [info objectForKey:key];
-            if ([value isKindOfClass:NSDate.class]) {
-                CoreIPCDate date { value };
+            if (RetainPtr dateValue = dynamic_objc_cast<NSDate>(value)) {
+                CoreIPCDate date { dateValue.get() };
                 CoreIPCSecTrustData::InfoOption v = WTF::move(date);
                 vector.append(std::make_pair(WTF::move(k), WTF::move(v)));
-            } else if ([value isKindOfClass:NSString.class]) {
-                CoreIPCString s { value };
+            } else if (RetainPtr stringValue = dynamic_objc_cast<NSString>(value)) {
+                CoreIPCString s { stringValue.get() };
                 CoreIPCSecTrustData::InfoOption v = WTF::move(s);
                 vector.append(std::make_pair(WTF::move(k), WTF::move(v)));
-            } else if ([value isKindOfClass:NSNumber.class]) {
-                RetainPtr<NSNumber> candidateBool = value;
+            } else if (RetainPtr candidateBool = dynamic_objc_cast<NSNumber>(value)) {
                 if ([candidateBool isEqualToNumber:@YES] || [candidateBool isEqualToNumber:@NO]) {
                     bool v = [candidateBool boolValue];
                     vector.append(std::make_pair(WTF::move(k), v));
@@ -417,8 +419,7 @@ ALLOW_DEPRECATED_DECLARATIONS_END
                     ASSERT_NOT_REACHED();
                     return;
                 }
-            } else if ([value isKindOfClass:NSArray.class]) {
-                RetainPtr<NSArray> revocationInfoArray = value;
+            } else if (RetainPtr revocationInfoArray = dynamic_objc_cast<NSArray>(value)) {
                 CoreIPCSecTrustData::RevocationInfoArray revocationInfo;
                 revocationInfo.reserveCapacity([revocationInfoArray count]);
 
@@ -459,8 +460,7 @@ ALLOW_DEPRECATED_DECLARATIONS_END
                             CoreIPCString subKeyString { subKey };
                             id subValue = [subDict objectForKey:subKey];
 
-                            if ([subValue isKindOfClass:NSNumber.class]) {
-                                RetainPtr<NSNumber> number = subValue;
+                            if (RetainPtr number = dynamic_objc_cast<NSNumber>(subValue)) {
                                 if ([number isEqualToNumber:@YES] || [number isEqualToNumber:@NO]) {
                                     CoreIPCSecTrustData::RevocationInfoSubDictValue v = [number boolValue];
                                     revocationSubDict.append(std::make_pair(WTF::move(subKeyString), WTF::move(v)));
@@ -469,12 +469,12 @@ ALLOW_DEPRECATED_DECLARATIONS_END
                                     CoreIPCSecTrustData::RevocationInfoSubDictValue v = WTF::move(n);
                                     revocationSubDict.append(std::make_pair(WTF::move(subKeyString), WTF::move(v)));
                                 }
-                            } else if ([subValue isKindOfClass:NSData.class]) {
-                                CoreIPCData data { subValue };
+                            } else if (RetainPtr subDataValue = dynamic_objc_cast<NSData>(subValue)) {
+                                CoreIPCData data { subDataValue.get() };
                                 CoreIPCSecTrustData::RevocationInfoSubDictValue v = WTF::move(data);
                                 revocationSubDict.append(std::make_pair(WTF::move(subKeyString), WTF::move(v)));
-                            } else if ([subValue isKindOfClass:NSDate.class]) {
-                                CoreIPCDate date { subValue };
+                            } else if (RetainPtr subDateValue = dynamic_objc_cast<NSDate>(subValue)) {
+                                CoreIPCDate date { subDateValue.get() };
                                 CoreIPCSecTrustData::RevocationInfoSubDictValue v = WTF::move(date);
                                 revocationSubDict.append(std::make_pair(WTF::move(subKeyString), WTF::move(v)));
                             } else {
@@ -493,8 +493,7 @@ ALLOW_DEPRECATED_DECLARATIONS_END
 
                 CoreIPCSecTrustData::InfoOption v = WTF::move(revocationInfo);
                 vector.append(std::make_pair(WTF::move(k), WTF::move(v)));
-            } else if ([value isKindOfClass:NSDictionary.class]) {
-                RetainPtr<NSDictionary> subDict = value;
+            } else if (RetainPtr subDict = dynamic_objc_cast<NSDictionary>(value)) {
                 CoreIPCSecTrustData::InfoSubDict infoSubDict;
                 infoSubDict.reserveCapacity([subDict count]);
                 for (NSString *subKey in subDict.get()) {
@@ -523,15 +522,14 @@ ALLOW_DEPRECATED_DECLARATIONS_END
         secTrustData.info = WTF::move(vector);
     }
 
-    RetainPtr<NSNumber> keychainsAllowed = [dict objectForKey:@"keychainsAllowed"];
-    if (![keychainsAllowed isKindOfClass:NSNumber.class]) {
+    RetainPtr keychainsAllowed = dynamic_objc_cast<NSNumber>([dict objectForKey:@"keychainsAllowed"]);
+    if (!keychainsAllowed) {
         RELEASE_LOG_ERROR(IPC, "CoreIPCSecTrust 'keychainsAllowed' value is nil or not an NSNumber and not optional");
         return;
     }
     secTrustData.keychainsAllowed = [keychainsAllowed boolValue];
 
-    RetainPtr<NSArray> policies = [dict objectForKey:@"policies"];
-    if ([policies isKindOfClass:NSArray.class]) {
+    if (RetainPtr policies = dynamic_objc_cast<NSArray>([dict objectForKey:@"policies"])) {
         Vector<CoreIPCSecTrustData::PolicyType> outerVector;
         outerVector.reserveCapacity([policies count]);
         for (NSDictionary *policy in policies.get()) {
@@ -549,16 +547,16 @@ ALLOW_DEPRECATED_DECLARATIONS_END
                     return;
                 }
                 id value = [policy objectForKey:key];
-                if ([value isKindOfClass:NSString.class]) {
+                if (RetainPtr stringValue = dynamic_objc_cast<NSString>(value)) {
                     CoreIPCString k { key };
-                    CoreIPCSecTrustData::PolicyValue v = CoreIPCString(value);
+                    CoreIPCSecTrustData::PolicyValue v = CoreIPCString(stringValue.get());
                     auto p = std::make_pair(WTF::move(k), WTF::move(v));
                     innerVector.append(WTF::move(p));
                 } else if ([value isKindOfClass:NSDictionary.class]) {
                     CoreIPCSecTrustData::PolicyOption policyVector;
                     String error = updatePolicyVector((NSDictionary *)value, policyVector);
                     if (!error.isNull()) {
-                        RELEASE_LOG_ERROR(IPC, "CoreIPCSecTrust updatePolicyVector error %s", error.utf8().data());
+                        RELEASE_LOG_ERROR(IPC, "CoreIPCSecTrust updatePolicyVector error %s", makeUTF8CString(error));
                         ASSERT_NOT_REACHED();
                         return;
                     }
@@ -590,8 +588,7 @@ ALLOW_DEPRECATED_DECLARATIONS_END
     optionalDataError = optionalArrayOfDataHelper(secTrustData.trustedLogs, dict, @"trustedLogs");
     RETURN_IF_OPTIONAL_ERROR;
 
-    RetainPtr<NSArray> exceptions = [dict objectForKey:@"exceptions"];
-    if ([exceptions isKindOfClass:NSArray.class]) {
+    if (RetainPtr exceptions = dynamic_objc_cast<NSArray>([dict objectForKey:@"exceptions"])) {
         Vector<CoreIPCSecTrustData::ExceptionType> vector;
         vector.reserveCapacity([exceptions count]);
         for (NSDictionary *exception in exceptions.get()) {
@@ -610,13 +607,12 @@ ALLOW_DEPRECATED_DECLARATIONS_END
                 }
                 CoreIPCString k { key };
                 id value = [exception objectForKey:key];
-                if ([value isKindOfClass:NSData.class]) {
-                    CoreIPCData data { value };
+                if (RetainPtr dataValue = dynamic_objc_cast<NSData>(value)) {
+                    CoreIPCData data { dataValue.get() };
                     Variant<CoreIPCNumber, CoreIPCData, bool> v = WTF::move(data);
                     auto p = std::make_pair(WTF::move(k), WTF::move(v));
                     innerVector.append(WTF::move(p));
-                } else if ([value isKindOfClass:NSNumber.class]) {
-                    RetainPtr<NSNumber> number = value;
+                } else if (RetainPtr number = dynamic_objc_cast<NSNumber>(value)) {
                     if ([number isEqualToNumber:@YES] || [number isEqualToNumber:@NO]) {
                         bool v = [number boolValue];
                         auto p = std::make_pair(WTF::move(k), v);
@@ -640,10 +636,21 @@ ALLOW_DEPRECATED_DECLARATIONS_END
     m_data = WTF::move(secTrustData);
 }
 
+static bool appendDataObject(NSMutableArray *array, const CoreIPCData& data, ASCIILiteral description)
+{
+    RetainPtr nsData = data.toID();
+    if (!nsData) {
+        RELEASE_LOG_ERROR(IPC, "CoreIPCSecTrust had a null value in %" PUBLIC_LOG_STRING, description.characters());
+        return false;
+    }
+    [array addObject:nsData.get()];
+    return true;
+}
+
 static RetainPtr<NSDictionary> createPolicyDictionary(const CoreIPCSecTrustData::PolicyOption& options)
 {
     RetainPtr<NSMutableDictionary> dict = adoptNS([[NSMutableDictionary alloc] initWithCapacity:options.size()]);
-    for (const auto& item : options) {
+    for (const auto& item : borrow(options)) {
         auto key = item.first.toID();
         RetainPtr<id> value;
 
@@ -656,33 +663,29 @@ static RetainPtr<NSDictionary> createPolicyDictionary(const CoreIPCSecTrustData:
             },
             [&] (const CoreIPCSecTrustData::PolicyArrayOfNumbers& a) {
                 RetainPtr array = adoptNS([[NSMutableArray alloc] initWithCapacity:a.size()]);
-                for (const auto& number : a)
+                for (const auto& number : borrow(a))
                     [array addObject:number.toID().get()];
                 value = array;
             },
             [&] (const CoreIPCSecTrustData::PolicyArrayOfStrings& a) {
                 RetainPtr array = adoptNS([[NSMutableArray alloc] initWithCapacity:a.size()]);
-                for (const auto& str : a)
+                for (const auto& str : borrow(a))
                     [array addObject:str.toID().get()];
                 value = array;
             },
             [&] (const CoreIPCSecTrustData::PolicyArrayOfData& a) {
                 RetainPtr array = adoptNS([[NSMutableArray alloc] initWithCapacity:a.size()]);
-                for (const auto& d : a) {
-                    if (RetainPtr nsD = d.toID())
-                        [array addObject:d.toID().get()];
-                    else {
-                        RELEASE_LOG_ERROR(IPC, "CoreIPCSecTrustData had an null value in policy dictionary");
-                        ASSERT_NOT_REACHED();
-                    }
+                for (const auto& d : borrow(a)) {
+                    if (!appendDataObject(array, d, "policy dictionary"_s))
+                        return;
                 }
                 value = array;
             },
             [&] (const CoreIPCSecTrustData::PolicyArrayOfArrayContainingDateOrNumbers& a) {
                 RetainPtr outerArray = adoptNS([[NSMutableArray alloc] initWithCapacity:a.size()]);
-                for (const Vector<Variant<CoreIPCNumber, CoreIPCDate>>& inner : a) {
+                for (const Vector<Variant<CoreIPCNumber, CoreIPCDate>>& inner : borrow(a)) {
                     RetainPtr innerArray = adoptNS([[NSMutableArray alloc] initWithCapacity:inner.size()]);
-                    for (const Variant<CoreIPCNumber, CoreIPCDate>& v : inner) {
+                    for (const Variant<CoreIPCNumber, CoreIPCDate>& v : borrow(inner)) {
                         WTF::switchOn(v,
                             [&] (const CoreIPCNumber& i) {
                                 [innerArray addObject:i.toID().get()];
@@ -696,32 +699,43 @@ static RetainPtr<NSDictionary> createPolicyDictionary(const CoreIPCSecTrustData:
                 }
                 value = outerArray;
             },
-            [&] (const CoreIPCSecTrustData::PolicyDictionaryValueIsNumber& a) {
+            [&](const CoreIPCSecTrustData::PolicyDictionaryValueIsNumberOrArrayOfNumbers& a) {
                 RetainPtr d = adoptNS([[NSMutableDictionary alloc] initWithCapacity:a.size()]);
-                for (const auto& i : a)
-                    [d setObject:i.second.toID().get() forKey:i.first.toID().get()];
+                for (const auto& i : borrow(a)) {
+                    RetainPtr<id> dictionaryValue = WTF::switchOn(i.second,
+                        [&](const CoreIPCNumber& number) -> RetainPtr<id> {
+                            return number.toID();
+                        },
+                        [&](const CoreIPCSecTrustData::PolicyArrayOfNumbers& numbers) -> RetainPtr<id> {
+                            RetainPtr array = adoptNS([[NSMutableArray alloc] initWithCapacity:numbers.size()]);
+                            for (const auto& number : borrow(numbers))
+                                [array addObject:number.toID()];
+                            return array;
+                        }
+                    );
+                    [d setObject:dictionaryValue forKey:i.first.toID()];
+                }
                 value = d;
             }
         );
+        if (!value)
+            return nullptr;
         [dict setObject:value.get() forKey:key.get()];
     }
     return dict;
 }
 
-static void addToDictFromOptionalDataHelper(const std::optional<Vector<CoreIPCData>>& opt, RetainPtr<NSMutableDictionary> dict, NSString* key)
+static bool addToDictFromOptionalDataHelper(const std::optional<Vector<CoreIPCData>>& opt, RetainPtr<NSMutableDictionary> dict, NSString* key)
 {
     if (!opt)
-        return;
+        return true;
     RetainPtr array = adoptNS([[NSMutableArray alloc] initWithCapacity:opt->size()]);
-    for (const CoreIPCData& d : *opt) {
-        if (RetainPtr nsD = d.toID())
-            [array addObject:nsD.get()];
-        else {
-            RELEASE_LOG_ERROR(IPC, "CoreIPCSecTrustData had an null value in data helper");
-            ASSERT_NOT_REACHED();
-        }
+    for (const CoreIPCData& d : borrow(*opt)) {
+        if (!appendDataObject(array, d, "data helper"_s))
+            return false;
     }
     [dict.get() setObject:array.get() forKey:key];
+    return true;
 }
 
 RetainPtr<SecTrustRef> CoreIPCSecTrust::createSecTrust() const
@@ -773,26 +787,18 @@ ALLOW_DEPRECATED_DECLARATIONS_END
 
     if (!m_data->certificates.isEmpty()) {
         RetainPtr certificates = adoptNS([[NSMutableArray alloc] initWithCapacity:m_data->certificates.size()]);
-        for (const CoreIPCData& cert : m_data->certificates) {
-            if (RetainPtr nsCert = cert.toID())
-                [certificates addObject:nsCert.get()];
-            else {
-                RELEASE_LOG_ERROR(IPC, "CoreIPCSecTrustData had an null value in certificates");
-                ASSERT_NOT_REACHED();
-            }
+        for (const CoreIPCData& cert : borrow(m_data->certificates)) {
+            if (!appendDataObject(certificates, cert, "certificates"_s))
+                return { nullptr };
         }
         [dict setObject:certificates.get() forKey:@"certificates"];
     }
 
     if (!m_data->chain.isEmpty()) {
         RetainPtr chain = adoptNS([[NSMutableArray alloc] initWithCapacity:m_data->chain.size()]);
-        for (const CoreIPCData& cert : m_data->chain) {
-            if (RetainPtr nsCert = cert.toID())
-                [chain addObject:nsCert.get()];
-            else {
-                RELEASE_LOG_ERROR(IPC, "CoreIPCSecTrustData had an null value in chain");
-                ASSERT_NOT_REACHED();
-            }
+        for (const CoreIPCData& cert : borrow(m_data->chain)) {
+            if (!appendDataObject(chain, cert, "chain"_s))
+                return { nullptr };
         }
         [dict setObject:chain.get() forKey:@"chain"];
     }
@@ -800,10 +806,10 @@ ALLOW_DEPRECATED_DECLARATIONS_END
     if (!m_data->policies.isEmpty()) {
         RetainPtr policies = adoptNS([[NSMutableArray alloc] initWithCapacity:m_data->policies.size()]);
 
-        for (const auto& policyType : m_data->policies) {
+        for (const auto& policyType : borrow(m_data->policies)) {
             if (!policyType.isEmpty()) {
                 RetainPtr policy = adoptNS([[NSMutableDictionary alloc] initWithCapacity:policyType.size()]);
-                for (const auto& typeValue : policyType) {
+                for (const auto& typeValue : borrow(policyType)) {
                     RetainPtr<id> value;
                     RetainPtr<NSString> key = typeValue.first.toID();
                     WTF::switchOn(typeValue.second,
@@ -811,10 +817,11 @@ ALLOW_DEPRECATED_DECLARATIONS_END
                             value = s.toID();
                         },
                         [&] (const CoreIPCSecTrustData::PolicyOption& options) {
-                            RetainPtr<NSDictionary> d = createPolicyDictionary(options);
-                            value = d;
+                            value = createPolicyDictionary(options);
                         }
                     );
+                    if (!value)
+                        return { nullptr };
                     [policy setObject:value.get() forKey:key.get()];
                 }
                 [policies addObject:policy.get()];
@@ -825,9 +832,9 @@ ALLOW_DEPRECATED_DECLARATIONS_END
 
     if (!m_data->details.isEmpty()) {
         RetainPtr details = adoptNS([[NSMutableArray alloc] initWithCapacity:m_data->details.size()]);
-        for (const auto& detail : m_data->details) {
+        for (const auto& detail : borrow(m_data->details)) {
             RetainPtr d = adoptNS([[NSMutableDictionary alloc] initWithCapacity:detail.size()]);
-            for (const auto& item : detail)
+            for (const auto& item : borrow(detail))
                 [d setObject:@(item.second) forKey:item.first.toID().get()];
             [details addObject:d.get()];
         }
@@ -839,7 +846,7 @@ ALLOW_DEPRECATED_DECLARATIONS_END
 
     if (m_data->info) {
         RetainPtr info = adoptNS([[NSMutableDictionary alloc] initWithCapacity:m_data->info->size()]);
-        for (const auto& pair : *m_data->info) {
+        for (const auto& pair : borrow(*m_data->info)) {
             RetainPtr<id> value;
             auto key = pair.first.toID();
             WTF::switchOn(pair.second,
@@ -854,11 +861,11 @@ ALLOW_DEPRECATED_DECLARATIONS_END
                 },
                 [&] (const CoreIPCSecTrustData::RevocationInfoArray& revocationInfoArray) {
                     RetainPtr array = adoptNS([[NSMutableArray alloc] initWithCapacity:revocationInfoArray.size()]);
-                    for (const auto& revocationEntry : revocationInfoArray) {
+                    for (const auto& revocationEntry : borrow(revocationInfoArray)) {
                         RetainPtr entryDict = adoptNS([[NSMutableDictionary alloc] initWithCapacity:revocationEntry.size()]);
-                        for (const auto& entryPair : revocationEntry) {
+                        for (const auto& entryPair : borrow(revocationEntry)) {
                             RetainPtr subDict = adoptNS([[NSMutableDictionary alloc] initWithCapacity:entryPair.second.size()]);
-                            for (const auto& subPair : entryPair.second) {
+                            for (const auto& subPair : borrow(entryPair.second)) {
                                 RetainPtr<id> subValue;
                                 WTF::switchOn(subPair.second,
                                     [&] (const bool& b) {
@@ -874,6 +881,10 @@ ALLOW_DEPRECATED_DECLARATIONS_END
                                         subValue = d.toID();
                                     }
                                 );
+                                if (!subValue) {
+                                    RELEASE_LOG_ERROR(IPC, "CoreIPCSecTrust had a null value in 'info' revocation sub-dictionary");
+                                    return;
+                                }
                                 [subDict setObject:subValue.get() forKey:subPair.first.toID().get()];
                             }
                             [entryDict setObject:subDict.get() forKey:entryPair.first.toID().get()];
@@ -884,26 +895,32 @@ ALLOW_DEPRECATED_DECLARATIONS_END
                 },
                 [&] (const CoreIPCSecTrustData::InfoSubDict& infoSubDict) {
                     RetainPtr subDict = adoptNS([[NSMutableDictionary alloc] initWithCapacity:infoSubDict.size()]);
-                    for (const auto& subPair : infoSubDict)
+                    for (const auto& subPair : borrow(infoSubDict))
                         [subDict setObject:@(subPair.second) forKey:subPair.first.toID().get()];
                     value = subDict;
                 }
             );
+            if (!value)
+                return { nullptr };
             [info setObject:value.get() forKey:key.get()];
         }
         [dict setObject:info.get() forKey:@"info"];
     }
 
-    addToDictFromOptionalDataHelper(m_data->responses, dict, @"responses");
-    addToDictFromOptionalDataHelper(m_data->scts, dict, @"scts");
-    addToDictFromOptionalDataHelper(m_data->anchors, dict, @"anchors");
-    addToDictFromOptionalDataHelper(m_data->trustedLogs, dict, @"trustedLogs");
+    // Not short circuited, so every helper still runs and logs, as before.
+    bool addedOptionalData = true;
+    addedOptionalData &= addToDictFromOptionalDataHelper(m_data->responses, dict, @"responses");
+    addedOptionalData &= addToDictFromOptionalDataHelper(m_data->scts, dict, @"scts");
+    addedOptionalData &= addToDictFromOptionalDataHelper(m_data->anchors, dict, @"anchors");
+    addedOptionalData &= addToDictFromOptionalDataHelper(m_data->trustedLogs, dict, @"trustedLogs");
+    if (!addedOptionalData)
+        return { nullptr };
 
     if (m_data->exceptions) {
         RetainPtr exceptions = adoptNS([[NSMutableArray alloc] initWithCapacity:m_data->exceptions->size()]);
-        for (const auto& e : *m_data->exceptions) {
+        for (const auto& e : borrow(*m_data->exceptions)) {
             RetainPtr exception = adoptNS([[NSMutableDictionary alloc] initWithCapacity:e.size()]);
-            for (const auto& item : e) {
+            for (const auto& item : borrow(e)) {
                 RetainPtr<id> value;
                 RetainPtr<NSString> key = item.first.toID();
                 WTF::switchOn(item.second,
@@ -917,6 +934,10 @@ ALLOW_DEPRECATED_DECLARATIONS_END
                         value = n.toID();
                     }
                 );
+                if (!value) {
+                    RELEASE_LOG_ERROR(IPC, "CoreIPCSecTrust had a null value in 'exceptions'");
+                    return { nullptr };
+                }
                 [exception setObject:value.get() forKey:key.get()];
             }
             [exceptions addObject:exception.get()];

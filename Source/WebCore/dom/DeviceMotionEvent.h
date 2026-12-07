@@ -64,10 +64,10 @@ public:
         return adoptRef(*new DeviceMotionEvent);
     }
 
-    std::optional<Acceleration> NODELETE acceleration() const;
-    std::optional<Acceleration> NODELETE accelerationIncludingGravity() const;
-    std::optional<RotationRate> NODELETE rotationRate() const;
-    std::optional<double> NODELETE interval() const;
+    NODELETE std::optional<Acceleration> acceleration() const;
+    NODELETE std::optional<Acceleration> accelerationIncludingGravity() const;
+    NODELETE std::optional<RotationRate> rotationRate() const;
+    NODELETE std::optional<double> interval() const;
 
     void initDeviceMotionEvent(const AtomString& type, bool bubbles, bool cancelable, std::optional<Acceleration>&&, std::optional<Acceleration>&&, std::optional<RotationRate>&&, std::optional<double>);
 

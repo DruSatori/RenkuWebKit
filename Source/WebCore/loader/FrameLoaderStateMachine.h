@@ -37,7 +37,7 @@ namespace WebCore {
 class FrameLoaderStateMachine {
     WTF_MAKE_NONCOPYABLE(FrameLoaderStateMachine);
 public:
-    FrameLoaderStateMachine();
+    NODELETE FrameLoaderStateMachine();
 
     // Once a load has been committed, the state may
     // alternate between CommittedFirstRealLoad and FirstLayoutDone.
@@ -50,12 +50,12 @@ public:
         FirstLayoutDone
     };
 
-    WEBCORE_EXPORT bool NODELETE committingFirstRealLoad() const;
-    bool NODELETE committedFirstRealDocumentLoad() const;
-    WEBCORE_EXPORT bool NODELETE creatingInitialEmptyDocument() const;
-    WEBCORE_EXPORT bool NODELETE isDisplayingInitialEmptyDocument() const;
-    WEBCORE_EXPORT bool NODELETE firstLayoutDone() const;
-    void NODELETE advanceTo(State);
+    NODELETE WEBCORE_EXPORT bool committingFirstRealLoad() const;
+    NODELETE bool committedFirstRealDocumentLoad() const;
+    NODELETE WEBCORE_EXPORT bool creatingInitialEmptyDocument() const;
+    NODELETE WEBCORE_EXPORT bool isDisplayingInitialEmptyDocument() const;
+    NODELETE WEBCORE_EXPORT bool firstLayoutDone() const;
+    NODELETE void advanceTo(State);
 
     State stateForDebugging() const { return m_state; }
 

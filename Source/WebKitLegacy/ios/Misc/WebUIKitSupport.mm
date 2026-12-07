@@ -59,7 +59,7 @@ static void LoadWebLocalizedStringsTimerCallback(CFRunLoopTimerRef timer, void *
 static void LoadWebLocalizedStrings()
 {
     auto timer = adoptCF(CFRunLoopTimerCreate(kCFAllocatorDefault, CFAbsoluteTimeGetCurrent(), 0, 0, 0, &LoadWebLocalizedStringsTimerCallback, NULL));
-    CFRunLoopAddTimer(CFRunLoopGetCurrent(), timer.get(), kCFRunLoopCommonModes);
+    CFRunLoopAddTimer(protect(CFRunLoopGetCurrent()), timer.get(), kCFRunLoopCommonModes);
 }
 
 void WebKitInitialize(void)
@@ -135,8 +135,7 @@ void WebKitSetEndBackgroundTaskBlock(EndBackgroundTaskBlock endBlock)
 
 CGPathRef WebKitCreatePathWithShrinkWrappedRects(NSArray* cgRects, CGFloat radius)
 {
-    Vector<FloatRect> rects;
-    rects.reserveInitialCapacity([cgRects count]);
+    Vector<FloatRect> rects(ReserveCapacityTag { }, [cgRects count]);
 
     for (NSValue *rectValue in cgRects) {
         CGRect cgRect;
@@ -147,7 +146,7 @@ CGPathRef WebKitCreatePathWithShrinkWrappedRects(NSArray* cgRects, CGFloat radiu
         rects.append(cgRect);
     }
 
-    return CGPathRetain(PathUtilities::pathWithShrinkWrappedRects(rects, radius).platformPath());
+    return CGPathRetain(protect(PathUtilities::pathWithShrinkWrappedRects(rects, radius).platformPath()));
 }
 
 #endif // PLATFORM(IOS_FAMILY)

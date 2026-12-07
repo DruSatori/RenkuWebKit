@@ -26,10 +26,9 @@
 
 #include <WebCore/StylePrimitiveNumericTypes.h>
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
-using SuperellipseFunction = FunctionNotation<CSSValueSuperellipse, Number<>>;
+using SuperellipseFunction = FunctionNotation<CSSValueID::Superellipse, Number<>>;
 
 // https://drafts.csswg.org/css-borders-4/#typedef-corner-shape-value
 struct CornerShapeValue {
@@ -61,7 +60,6 @@ template<> struct Blending<CornerShapeValue> {
 
 DEFINE_TYPE_WRAPPER_GET(CornerShapeValue, superellipse)
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style
 
 DEFINE_TUPLE_LIKE_CONFORMANCE_FOR_TYPE_WRAPPER(WebCore::Style::CornerShapeValue)

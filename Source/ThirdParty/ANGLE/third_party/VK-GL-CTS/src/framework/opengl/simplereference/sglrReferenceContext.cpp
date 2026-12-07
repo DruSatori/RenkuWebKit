@@ -185,6 +185,8 @@ tcu::TextureFormat toTextureFormat(const tcu::PixelFormat &pixelFmt)
         tcu::PixelFormat pixelFmt;
         tcu::TextureFormat texFmt;
     } pixelFormatMap[] = {
+        {tcu::PixelFormat(10, 10, 10, 2),
+         tcu::TextureFormat(tcu::TextureFormat::RGBA, tcu::TextureFormat::UNORM_INT_1010102_REV)},
         {tcu::PixelFormat(8, 8, 8, 8), tcu::TextureFormat(tcu::TextureFormat::RGBA, tcu::TextureFormat::UNORM_INT8)},
         {tcu::PixelFormat(8, 8, 8, 0), tcu::TextureFormat(tcu::TextureFormat::RGB, tcu::TextureFormat::UNORM_INT8)},
         {tcu::PixelFormat(4, 4, 4, 4),
@@ -3657,8 +3659,9 @@ void ReferenceContext::clear(uint32_t buffers)
             rr::getSubregion(stencilBuf, stencilArea.x(), stencilArea.y(), stencilArea.z(), stencilArea.w()));
         int stencilBits = getNumStencilBits(stencilBuf.raw().getFormat());
         int stencil     = maskStencil(stencilBits, m_clearStencil);
+        uint32_t mask   = deBitMask32(0, stencilBits);
 
-        if ((m_stencil[rr::FACETYPE_FRONT].writeMask & ((1u << stencilBits) - 1u)) != ((1u << stencilBits) - 1u))
+        if ((m_stencil[rr::FACETYPE_FRONT].writeMask & mask) != mask)
         {
             // Slow path where depth or stencil is masked out in write.
             for (int y = 0; y < access.raw().getDepth(); y++)

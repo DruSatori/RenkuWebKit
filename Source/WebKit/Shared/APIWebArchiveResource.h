@@ -51,11 +51,11 @@ public:
     static Ref<WebArchiveResource> create(RefPtr<WebCore::ArchiveResource>&&);
 
     Ref<API::Data> data();
-    WTF::String NODELETE url();
-    WTF::String NODELETE mimeType();
-    WTF::String NODELETE textEncoding();
+    NODELETE WTF::String url();
+    NODELETE WTF::String mimeType();
+    NODELETE WTF::String textEncoding();
 
-    WebCore::ArchiveResource* NODELETE coreArchiveResource();
+    NODELETE WebCore::ArchiveResource* coreArchiveResource();
 
 private:
     WebArchiveResource(API::Data*, const WTF::String& URL, const WTF::String& MIMEType, const WTF::String& textEncoding);

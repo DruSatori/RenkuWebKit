@@ -53,8 +53,8 @@ class JITCode;
 class JITCompiler;
 
 struct UnlinkedPropertyInlineCache : JSC::UnlinkedPropertyInlineCache {
-    CodeOrigin codeOrigin;
     CallSiteIndex callSiteIndex;
+    CodeOrigin codeOrigin;
 };
 
 struct UnlinkedCallLinkInfo : JSC::UnlinkedCallLinkInfo {
@@ -150,18 +150,20 @@ class JITData final : public ButterflyArray<JITData, HandlerPropertyInlineCache,
     friend class JSC::LLIntOffsetsExtractor;
 public:
     using Base = ButterflyArray<JITData, HandlerPropertyInlineCache, void*>;
-    using ExitVector = FixedVector<MacroAssemblerCodeRef<OSRExitPtrTag>>;
+    using ExitJumpTable = FixedVector<CodePtr<OSRExitPtrTag>>;
 
-    static constexpr ptrdiff_t offsetOfExits() { return OBJECT_OFFSETOF(JITData, m_exits); }
+    static constexpr ptrdiff_t offsetOfExitJumpTable() { return OBJECT_OFFSETOF(JITData, m_exitJumpTable); }
     static constexpr ptrdiff_t offsetOfIsInvalidated() { return OBJECT_OFFSETOF(JITData, m_isInvalidated); }
 
-    static std::unique_ptr<JITData> tryCreate(VM&, CodeBlock*, const JITCode&, ExitVector&& exits);
+    static std::unique_ptr<JITData> tryCreate(VM&, CodeBlock*, const JITCode&, ExitJumpTable&&);
 
-    void setExitCode(unsigned exitIndex, MacroAssemblerCodeRef<OSRExitPtrTag> code)
+    void appendExitStub(unsigned exitIndex, MacroAssemblerCodeRef<OSRExitPtrTag> code)
     {
-        m_exits[exitIndex] = WTF::move(code);
+        ASSERT(!m_exitStubs.containsIf([&](const OSRExitStub& stub) { return stub.exitIndex == exitIndex; }));
+        m_exitStubs.append({ exitIndex, WTF::move(code) });
     }
-    const MacroAssemblerCodeRef<OSRExitPtrTag>& exitCode(unsigned exitIndex) const { return m_exits[exitIndex]; }
+    void setExitJumpTableEntry(unsigned exitIndex, CodePtr<OSRExitPtrTag> code) { m_exitJumpTable[exitIndex] = code; }
+    const OSRExitStubs& exitStubs() const LIFETIME_BOUND { return m_exitStubs; }
 
     bool isInvalidated() const { return !!m_isInvalidated; }
 
@@ -196,7 +198,7 @@ public:
     static constexpr ptrdiff_t offsetOfTierUpTotalCount() { return OBJECT_OFFSETOF(JITData, m_tierUpCounter) + OBJECT_OFFSETOF(UpperTierExecutionCounter, m_totalCount); }
     static constexpr ptrdiff_t offsetOfNeverExecutedEntry() { return OBJECT_OFFSETOF(JITData, m_neverExecutedEntry); }
 
-    explicit JITData(unsigned propertyCacheSize, unsigned poolSize, const JITCode&, ExitVector&&);
+    explicit JITData(unsigned propertyCacheSize, unsigned poolSize, const JITCode&, ExitJumpTable&&);
 
     void reconcileWeakReferencesAtGCEnd()
     {
@@ -213,7 +215,8 @@ private:
     UpperTierExecutionCounter m_tierUpCounter;
     FixedVector<OptimizingCallLinkInfo> m_callLinkInfos;
     FixedVector<CodeBlockJettisoningWatchpoint> m_watchpoints;
-    ExitVector m_exits;
+    ExitJumpTable m_exitJumpTable;
+    OSRExitStubs m_exitStubs;
     uint8_t m_isInvalidated { 0 };
     uint8_t m_neverExecutedEntry { 1 };
 };
@@ -256,7 +259,7 @@ public:
     void optimizeAfterWarmUp(CodeBlock*);
     void optimizeSoon(CodeBlock*);
     void forceOptimizationSlowPathConcurrently(CodeBlock*);
-    void setOptimizationThresholdBasedOnCompilationResult(CodeBlock*, CompilationResult);
+    void setOptimizationThresholdBasedOnCompilationResult(CodeBlock*, CompilationResult, ReoptimizationMode = CountReoptimization);
 #endif // ENABLE(FTL_JIT)
     
     void validateReferences(const TrackedReferences&) final;
@@ -284,7 +287,20 @@ private:
 public:
     CommonData common;
     FixedVector<DFG::OSREntryData> m_osrEntry;
-    FixedVector<DFG::OSRExit> m_osrExit;
+    DFG::OSRExitStream m_osrExits;
+    CodeLocationLabel<JSInternalPtrTag> m_osrExitEntrances;
+
+    CodeLocationLabel<JSInternalPtrTag> osrExitEntrance(unsigned exitIndex)
+    {
+        return m_osrExitEntrances.labelAtOffset(exitIndex * osrExitEntranceSize);
+    }
+
+    unsigned osrExitIndexForReturnPC(void* returnPC) const
+    {
+        size_t offset = reinterpret_cast<uintptr_t>(returnPC) - m_osrExitEntrances.dataLocation<uintptr_t>();
+        ASSERT(offset && !(offset % osrExitEntranceSize));
+        return offset / osrExitEntranceSize - 1;
+    }
     FixedVector<DFG::SpeculationRecovery> m_speculationRecovery;
     FixedVector<SimpleJumpTable> m_switchJumpTables;
     FixedVector<StringJumpTable> m_stringSwitchJumpTables;
@@ -300,10 +316,10 @@ public:
     //
     // The key may not always be a target for OSR Entry but the list in the value is guaranteed
     // to be usable for OSR Entry.
-    UncheckedKeyHashMap<BytecodeIndex, FixedVector<BytecodeIndex>> tierUpInLoopHierarchy;
+    HashMap<BytecodeIndex, FixedVector<BytecodeIndex>> tierUpInLoopHierarchy;
 
     // Map each bytecode of CheckTierUpAndOSREnter to its stream index.
-    UncheckedKeyHashMap<BytecodeIndex, unsigned> bytecodeIndexToStreamIndex;
+    HashMap<BytecodeIndex, unsigned> bytecodeIndexToStreamIndex;
 
     enum class TriggerReason : uint8_t {
         DontTrigger,
@@ -314,7 +330,7 @@ public:
     // Map each bytecode of CheckTierUpAndOSREnter to its trigger forcing OSR Entry.
     // This can never be modified after it has been initialized since the addresses of the triggers
     // are used by the JIT.
-    UncheckedKeyHashMap<BytecodeIndex, TriggerReason> tierUpEntryTriggers;
+    HashMap<BytecodeIndex, TriggerReason> tierUpEntryTriggers;
 
     WriteBarrier<CodeBlock> m_osrEntryBlock;
     unsigned osrEntryRetry { 0 };
@@ -322,9 +338,9 @@ public:
 #endif // ENABLE(FTL_JIT)
 };
 
-inline std::unique_ptr<JITData> JITData::tryCreate(VM& vm, CodeBlock* codeBlock, const JITCode& jitCode, ExitVector&& exits)
+inline std::unique_ptr<JITData> JITData::tryCreate(VM& vm, CodeBlock* codeBlock, const JITCode& jitCode, ExitJumpTable&& exitJumpTable)
 {
-    auto result = std::unique_ptr<JITData> { createImpl(jitCode.m_unlinkedPropertyInlineCaches.size(), jitCode.m_linkerIR.size(), jitCode, WTF::move(exits)) };
+    auto result = std::unique_ptr<JITData> { createImpl(jitCode.m_unlinkedPropertyInlineCaches.size(), jitCode.m_linkerIR.size(), jitCode, WTF::move(exitJumpTable)) };
     if (result->tryInitialize(vm, codeBlock, jitCode))
         return result;
     return nullptr;

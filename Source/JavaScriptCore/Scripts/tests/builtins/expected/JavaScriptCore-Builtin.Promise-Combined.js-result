@@ -68,16 +68,18 @@ extern constinit const JSC::InlineAttribute s_builtinPromiseFulfillPromiseCodeIn
     macro(fulfillPromise, builtinPromiseFulfillPromise, 2) \
 
 #define JSC_FOREACH_BUILTIN_CODE(macro) \
-    macro(builtinPromiseFulfillPromiseCode, fulfillPromise, ASCIILiteral(), s_builtinPromiseFulfillPromiseCodeLength) \
-    macro(builtinPromiseRejectPromiseCode, rejectPromise, ASCIILiteral(), s_builtinPromiseRejectPromiseCodeLength) \
+    macro(builtinPromiseFulfillPromiseCode, fulfillPromise, fulfillPromisePublicName, s_builtinPromiseFulfillPromiseCodeLength) \
+    macro(builtinPromiseRejectPromiseCode, rejectPromise, rejectPromisePublicName, s_builtinPromiseRejectPromiseCodeLength) \
 
 #define JSC_FOREACH_BUILTIN_FUNCTION_NAME(macro) \
     macro(fulfillPromise) \
     macro(rejectPromise) \
 
+#define JSC_FOREACH_BUILTIN_OVERRIDDEN_NAME(macro) \
+
 #define JSC_FOREACH_BUILTIN_LINK_TIME_CONSTANT(macro) \
 
-#define DECLARE_BUILTIN_GENERATOR(codeName, functionName, overriddenName, argumentCount) \
+#define DECLARE_BUILTIN_GENERATOR(codeName, functionName, executableName, argumentCount) \
     JSC::FunctionExecutable* codeName##Generator(JSC::VM&);
 
 JSC_FOREACH_BUILTIN_CODE(DECLARE_BUILTIN_GENERATOR)
@@ -155,13 +157,13 @@ s_JSCCombinedCode + 336
 ;
 
 constinit const JSC::BuiltinSourceMetadata s_JSCBuiltinSourceMetadata[JSC::numberOfBuiltinCodes] = {
-    /* builtinPromiseFulfillPromiseCode */ { 336, 10, 2, 12, 0, 335, 333, 3, false, true },
-    /* builtinPromiseRejectPromiseCode */ { 337, 10, 2, 12, 0, 336, 334, 3, false, true },
+    /* builtinPromiseFulfillPromiseCode */ { 336, 10, 2, 3, false, true },
+    /* builtinPromiseRejectPromiseCode */ { 337, 10, 2, 3, false, true },
 };
 static_assert(2 == JSC::numberOfBuiltinCodes);
 
 
-#define DEFINE_BUILTIN_GENERATOR(codeName, functionName, overriddenName, argumentCount) \
+#define DEFINE_BUILTIN_GENERATOR(codeName, functionName, executableName, argumentCount) \
 JSC::FunctionExecutable* codeName##Generator(JSC::VM& vm) \
 {\
     return vm.builtinExecutables()->codeName##Executable()->link(vm, nullptr, vm.builtinExecutables()->codeName##Source(), std::nullopt, s_##codeName##Intrinsic); }

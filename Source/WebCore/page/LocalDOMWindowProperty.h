@@ -34,8 +34,8 @@ class LocalFrame;
 
 class LocalDOMWindowProperty {
 public:
-    WEBCORE_EXPORT LocalFrame* NODELETE frame() const;
-    LocalDOMWindow* NODELETE window() const;
+    NODELETE WEBCORE_EXPORT LocalFrame* frame() const;
+    NODELETE LocalDOMWindow* window() const;
 
 protected:
     explicit LocalDOMWindowProperty(LocalDOMWindow*);

@@ -94,7 +94,7 @@
 #include <JavaScriptCore/BytecodeConventions.h>
 #include <JavaScriptCore/CellContainerInlines.h>
 #include <JavaScriptCore/CodeSpecializationKind.h>
-#include <JavaScriptCore/CommonIdentifiers.h>
+#include <JavaScriptCore/BuiltinNames.h>
 #include <JavaScriptCore/ConstantMode.h>
 #include <JavaScriptCore/ConstructAbility.h>
 #include <JavaScriptCore/DeferredWorkTimer.h>
@@ -189,13 +189,12 @@
 #include "HTMLFrameOwnerElement.h"
 #if USE(CG)
 #include "IOSurfacePool.h"
-#include "IOSurfacePoolIdentifier.h"
 #endif
 #include "ImageBitmap.h"
 #include "ImageBuffer.h"
 #include "ImageBufferAllocator.h"
 #include "ImageBufferBackend.h"
-#include "ImageBufferBackendParameters.h"
+#include "ImageBufferParameters.h"
 #include "IntPointHash.h"
 #include "IntRectHash.h"
 #include "JSDOMConvertBase.h"
@@ -218,7 +217,6 @@
 #include "PlatformGraphicsContext.h"
 #include "Position.h"
 #include "ProcessIdentity.h"
-#include "ProcessSwapDisposition.h"
 #include "PushSubscriptionIdentifier.h"
 #include "PushSubscriptionOwner.h"
 #include "ScriptTrackingPrivacyCategory.h"

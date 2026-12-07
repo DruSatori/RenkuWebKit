@@ -68,6 +68,7 @@
 #include <algorithm>
 #include <pal/crypto/CryptoDigest.h>
 #include <pal/text/TextEncoding.h>
+#include <wtf/Borrow.h>
 #include <wtf/JSONValues.h>
 #include <wtf/SetForScope.h>
 #include <wtf/TZoneMallocInlines.h>
@@ -106,33 +107,25 @@ ContentSecurityPolicy::ContentSecurityPolicy(URL&& protectedURL, ContentSecurity
     updateSourceSelf(SecurityOrigin::create(m_protectedURL).get());
 }
 
-static ReportingClient* NODELETE reportingClientForContext(ScriptExecutionContext& scriptExecutionContext)
-{
-    if (auto* document = dynamicDowncast<Document>(scriptExecutionContext))
-        return document;
-
-    if (auto* workerGlobalScope = dynamicDowncast<WorkerGlobalScope>(scriptExecutionContext))
-        return workerGlobalScope;
-
-    return nullptr;
-}
-
 ContentSecurityPolicy::ContentSecurityPolicy(URL&& protectedURL, ScriptExecutionContext& scriptExecutionContext)
     : m_scriptExecutionContext(scriptExecutionContext)
-    , m_reportingClient { reportingClientForContext(scriptExecutionContext) }
+    , m_reportingClient { scriptExecutionContext.reportingClient() }
     , m_protectedURL { WTF::move(protectedURL) }
 {
     ASSERT(scriptExecutionContext.securityOrigin());
+    Ref securityOrigin = *scriptExecutionContext.securityOrigin();
     // CSP3 2.2.2: a policy's self-origin is the response URL's origin. Apply when the runtime
     // origin is opaque and the URL is http(s); local schemes inherit via Document::initSecurityContext.
-    bool hasOpaqueOriginWithResponseURL = scriptExecutionContext.securityOrigin()->isOpaque() && m_protectedURL.protocolIsInHTTPFamily();
+    bool hasOpaqueOriginWithResponseURL = securityOrigin->isOpaque() && m_protectedURL.protocolIsInHTTPFamily();
     if (hasOpaqueOriginWithResponseURL)
         updateSourceSelf(SecurityOrigin::create(m_protectedURL).get());
     else
-        updateSourceSelf(*protect(scriptExecutionContext.securityOrigin()));
+        updateSourceSelf(securityOrigin);
     // FIXME: handle the non-document case.
     if (auto* document = dynamicDowncast<Document>(scriptExecutionContext)) {
-        if (auto* page = document->page())
+        RefPtr page = document->page();
+        bool shouldApplyExtensionContentSecurityPolicy = LegacySchemeRegistry::schemeShouldBypassContentSecurityPolicy(securityOrigin->protocol()) || document->settings().contentSecurityPolicyExtensionModeAppliesToAllSchemesForTesting();
+        if (page && shouldApplyExtensionContentSecurityPolicy)
             m_contentSecurityPolicyModeForExtension = page->contentSecurityPolicyModeForExtension();
     }
 }
@@ -144,8 +137,9 @@ void ContentSecurityPolicy::copyStateFrom(const ContentSecurityPolicy* other, Sh
     if (m_hasAPIPolicy)
         return;
     ASSERT(m_policies.isEmpty());
+    m_contentSecurityPolicyModeForExtension = other->m_contentSecurityPolicyModeForExtension;
     m_sandboxFlags = other->m_sandboxFlags;
-    for (auto& policy : other->m_policies)
+    for (auto& policy : borrow(other->m_policies))
         didReceiveHeader(policy->header(), policy->headerType(), ContentSecurityPolicy::PolicyFrom::Inherited, String { });
     m_referrer = shouldMakeIsolatedCopy == ShouldMakeIsolatedCopy::Yes ? other->m_referrer.isolatedCopy() : other->m_referrer;
     m_httpStatusCode = other->m_httpStatusCode;
@@ -156,7 +150,7 @@ void ContentSecurityPolicy::inheritHeadersFrom(const ContentSecurityPolicyRespon
     if (m_hasAPIPolicy)
         return;
     ASSERT(m_policies.isEmpty());
-    for (auto& [header, headerType] : headers.m_headers)
+    for (auto& [header, headerType] : borrow(headers.m_headers))
         didReceiveHeader(header, headerType, PolicyFrom::Inherited, String { });
 }
 
@@ -165,7 +159,7 @@ void ContentSecurityPolicy::createPolicyForPluginDocumentFrom(const ContentSecur
     if (m_hasAPIPolicy)
         return;
     ASSERT(m_policies.isEmpty());
-    for (auto& policy : other.m_policies)
+    for (auto& policy : borrow(other.m_policies))
         didReceiveHeader(policy->header(), policy->headerType(), ContentSecurityPolicy::PolicyFrom::InheritedForPluginDocument, String { });
     m_referrer = other.m_referrer;
     m_httpStatusCode = other.m_httpStatusCode;
@@ -230,7 +224,7 @@ ContentSecurityPolicyResponseHeaders ContentSecurityPolicy::responseHeaders() co
 void ContentSecurityPolicy::didReceiveHeaders(const ContentSecurityPolicyResponseHeaders& headers, String&& referrer, ReportParsingErrors reportParsingErrors)
 {
     SetForScope isReportingEnabled(m_isReportingEnabled, reportParsingErrors == ReportParsingErrors::Yes);
-    for (auto& header : headers.m_headers)
+    for (auto& header : borrow(headers.m_headers))
         didReceiveHeader(header.first, header.second, ContentSecurityPolicy::PolicyFrom::HTTPHeader, String { });
     m_referrer = WTF::move(referrer);
     m_httpStatusCode = headers.m_httpStatusCode;
@@ -239,7 +233,7 @@ void ContentSecurityPolicy::didReceiveHeaders(const ContentSecurityPolicyRespons
 void ContentSecurityPolicy::didReceiveHeaders(const ContentSecurityPolicy& other, ReportParsingErrors reportParsingErrors)
 {
     SetForScope isReportingEnabled(m_isReportingEnabled, reportParsingErrors == ReportParsingErrors::Yes);
-    for (auto& policy : other.m_policies)
+    for (auto& policy : borrow(other.m_policies))
         didReceiveHeader(policy->header(), policy->headerType(), ContentSecurityPolicy::PolicyFrom::HTTPHeader, String { });
     m_referrer = other.m_referrer;
     m_httpStatusCode = other.m_httpStatusCode;
@@ -315,7 +309,7 @@ void ContentSecurityPolicy::applyPolicyToScriptExecutionContext()
 
     bool requiresTrustedTypesForScript = false;
     bool requiresTrustedTypesForScriptEnforced = false;
-    for (auto& policy : m_policies) {
+    for (auto& policy : borrow(m_policies)) {
         const ContentSecurityPolicyDirective* violatedDirective = policy->violatedDirectiveForUnsafeEval();
         if (violatedDirective && !violatedDirective->directiveList().isReportOnly()) {
             m_lastPolicyEvalDisabledErrorMessage = policy->evalDisabledErrorMessage();
@@ -368,7 +362,7 @@ bool ContentSecurityPolicy::allPoliciesWithDispositionAllow(Disposition disposit
     requires (!std::is_convertible_v<Predicate, ContentSecurityPolicy::ViolatedDirectiveCallback>)
 {
     bool isReportOnly = disposition == ContentSecurityPolicy::Disposition::ReportOnly;
-    for (auto& policy : m_policies) {
+    for (auto& policy : borrow(m_policies)) {
         if (policy->isReportOnly() != isReportOnly)
             continue;
         if ((policy.get()->*predicate)(args...))
@@ -378,7 +372,7 @@ bool ContentSecurityPolicy::allPoliciesWithDispositionAllow(Disposition disposit
 }
 
 template<typename Predicate, typename... Args>
-bool ContentSecurityPolicy::allPoliciesWithDispositionAllow(Disposition disposition, ViolatedDirectiveCallback&& callback, Predicate&& predicate, Args&&... args) const
+bool ContentSecurityPolicy::allPoliciesWithDispositionAllow(Disposition disposition, NOESCAPE const ViolatedDirectiveCallback& callback, Predicate&& predicate, Args&&... args) const
 {
     bool isReportOnly = disposition == ContentSecurityPolicy::Disposition::ReportOnly;
     bool isAllowed = true;
@@ -397,7 +391,7 @@ template<typename Predicate, typename... Args>
 bool ContentSecurityPolicy::allPoliciesAllow(NOESCAPE const ViolatedDirectiveCallback& callback, Predicate&& predicate, Args&&... args) const
 {
     bool isAllowed = true;
-    for (auto& policy : m_policies) {
+    for (auto& policy : borrow(m_policies)) {
         if (const ContentSecurityPolicyDirective* violatedDirective = (policy.get()->*predicate)(args...)) {
             if (!violatedDirective->directiveList().isReportOnly())
                 isAllowed = false;
@@ -410,10 +404,7 @@ bool ContentSecurityPolicy::allPoliciesAllow(NOESCAPE const ViolatedDirectiveCal
 static Vector<ResourceCryptographicDigest> parseSubResourceIntegrityIntoDigests(const String& subResourceIntegrity)
 {
     auto encodedDigests = parseIntegrityMetadata(subResourceIntegrity);
-    if (!encodedDigests)
-        return { };
-
-    return WTF::compactMap(*encodedDigests, [](auto& encodedDigest) {
+    return WTF::compactMap(encodedDigests, [](auto& encodedDigest) {
         return decodeEncodedResourceCryptographicDigest(encodedDigest);
     });
 }
@@ -423,7 +414,7 @@ static Vector<ContentSecurityPolicyHash> generateHashesForContent(const StringVi
     if (algorithms.isEmpty())
         return { };
 
-    CString utf8Content = content.utf8(StrictConversionReplacingUnpairedSurrogatesWithFFFD);
+    auto utf8Content = makeUTF8CString(content);
     Vector<ContentSecurityPolicyHash> hashes;
     for (auto algorithm : algorithms) {
         auto hash = cryptographicDigestForBytes(algorithm, byteCast<uint8_t>(utf8Content.span()));
@@ -493,7 +484,7 @@ bool ContentSecurityPolicy::shouldPerformEarlyCSPCheck() const
 {
     // We perform checks early if strict-dynamic is included in the CSP policy because
     // we have access to necessary information about the script that we do not have later on.
-    for (auto& policy : m_policies) {
+    for (auto& policy : borrow(m_policies)) {
         if (policy->strictDynamicIncluded())
             return true;
     }
@@ -503,6 +494,9 @@ bool ContentSecurityPolicy::shouldPerformEarlyCSPCheck() const
 bool ContentSecurityPolicy::allowScriptForStrictDynamic(const URL& sourceURL, const URL& contextURL, const OrdinalNumber& contextLine, const String& nonce, const String& subResourceIntegrity, const StringView& scriptContent, ParserInserted parserInserted) const
 {
     if (!shouldPerformEarlyCSPCheck() || m_policies.isEmpty())
+        return true;
+
+    if (!sourceURL.isEmpty() && LegacySchemeRegistry::schemeShouldBypassContentSecurityPolicy(sourceURL.protocol()))
         return true;
 
     auto handleViolatedDirective = [checkedThis = CheckedRef { *this }, &sourceURL, &contextURL, &contextLine, &scriptContent] (const ContentSecurityPolicyDirective& violatedDirective) {
@@ -628,7 +622,7 @@ bool ContentSecurityPolicy::allowPluginType(const String&, const String&, const 
 bool ContentSecurityPolicy::allowObjectFromSource(const URL& url, std::optional<TextPosition>&& sourcePosition, RedirectResponseReceived redirectResponseReceived, const URL& preRedirectURL) const
 {
     // Report deprecation of 'plugin-types' when an object/embed element is used
-    for (auto& policy : m_policies) {
+    for (auto& policy : borrow(m_policies)) {
         if (policy->hasPluginTypesDirective()) {
             reportDeprecatedDirective("plugin-types"_s);
             break;
@@ -793,7 +787,7 @@ AllowTrustedTypePolicy ContentSecurityPolicy::allowTrustedTypesPolicy(const Stri
     };
 
     auto isAllowed = true;
-    for (auto& policy : m_policies) {
+    for (auto& policy : borrow(m_policies)) {
         auto perPolicyDetails = AllowTrustedTypePolicy::Allowed;
         if (auto* violatedDirective = policy.get()->violatedDirectiveForTrustedTypesPolicy(value, isDuplicate, perPolicyDetails)) {
             if (!violatedDirective->directiveList().isReportOnly())
@@ -816,7 +810,7 @@ AllowTrustedTypePolicy ContentSecurityPolicy::allowTrustedTypesPolicy(const Stri
 // https://w3c.github.io/trusted-types/dist/spec/#does-sink-require-trusted-types
 bool ContentSecurityPolicy::requireTrustedTypesForSinkGroup(const String& sinkGroup, IncludeReportOnlyPolicies includeReportOnlyPolicies) const
 {
-    for (auto& policy : m_policies) {
+    for (auto& policy : borrow(m_policies)) {
         if (policy->requiresTrustedTypesForScript() && sinkGroup == "script"_s) {
             if (!policy->isReportOnly())
                 return true;
@@ -831,7 +825,7 @@ bool ContentSecurityPolicy::requireTrustedTypesForSinkGroup(const String& sinkGr
 bool ContentSecurityPolicy::allowMissingTrustedTypesForSinkGroup(const String& stringContext, const String& sink, const String& sinkGroup, StringView source) const
 {
     auto isAllowed = true;
-    for (auto& policy : m_policies) {
+    for (auto& policy : borrow(m_policies)) {
         if (policy->requiresTrustedTypesForScript() && sinkGroup == "script"_s) {
             if (!policy->isReportOnly())
                 isAllowed = false;
@@ -946,7 +940,7 @@ void ContentSecurityPolicy::reportViolation(const String& effectiveViolatedDirec
         blockedURI = createURLForReporting(preRedirectURL.isNull() ? URL { blockedURLString } : preRedirectURL, effectiveViolatedDirective, usesReportTo);
     }
 
-    info.documentURI = m_documentURL ? m_documentURL.value().strippedForUseAsReferrer().string : blockedURI;
+    info.url = m_documentURL ? m_documentURL.value().strippedForUseAsReferrer().string : blockedURI;
     info.sample = violatedDirectiveList.shouldReportSample(effectiveViolatedDirective) ? sourceContent.toString() : emptyString();
 
     // Line number and column number are only included when source file is set.
@@ -956,11 +950,14 @@ void ContentSecurityPolicy::reportViolation(const String& effectiveViolatedDirec
     }
 
     if (!m_client) {
-        RefPtr<Document> document = dynamicDowncast<Document>(m_scriptExecutionContext.get());
-        if (!document || !document->frame())
+        RefPtr scriptExecutionContext = m_scriptExecutionContext;
+        if (!isAnyOf<Document, WorkerGlobalScope>(scriptExecutionContext))
+            return;
+        if (auto* document = dynamicDowncast<Document>(*scriptExecutionContext); document && !document->frame())
             return;
 
-        info.documentURI = shouldReportProtocolOnly(document->url()) ? document->url().protocol().toString() : document->url().strippedForUseAsReferrer().string;
+        auto& contextURL = scriptExecutionContext->url();
+        info.url = shouldReportProtocolOnly(contextURL) ? contextURL.protocol().toString() : contextURL.strippedForUseAsReferrer().string;
 
         auto stack = createScriptCallStack(JSExecState::currentState(), 2);
         auto* callFrame = stack->firstNonNativeCallFrame();
@@ -970,7 +967,7 @@ void ContentSecurityPolicy::reportViolation(const String& effectiveViolatedDirec
             info.columnNumber = callFrame->columnNumber();
         }
     }
-    ASSERT(m_client || is<Document>(m_scriptExecutionContext.get()));
+    ASSERT((m_client || isAnyOf<Document, WorkerGlobalScope>(m_scriptExecutionContext.get())));
 
     // FIXME: Is it policy to not use the status code for HTTPS, or is that a bug?
     unsigned short httpStatusCode = m_selfSourceProtocol == "http"_s ? m_httpStatusCode : 0;
@@ -983,7 +980,7 @@ void ContentSecurityPolicy::reportViolation(const String& effectiveViolatedDirec
 
     // 1. Dispatch violation event.
     SecurityPolicyViolationEventInit violationEventInit;
-    violationEventInit.documentURI = info.documentURI;
+    violationEventInit.documentURI = info.url;
     violationEventInit.referrer = m_referrer;
     violationEventInit.blockedURI = blockedURI;
     violationEventInit.violatedDirective = effectiveViolatedDirective; // Historical alias to effectiveDirective: https://www.w3.org/TR/CSP3/#violation-events.
@@ -1005,20 +1002,20 @@ void ContentSecurityPolicy::reportViolation(const String& effectiveViolatedDirec
     auto reportBody = CSPViolationReportBody::create(SecurityPolicyViolationEventInit { violationEventInit });
 
     if (usesReportTo && m_reportingClient) {
-        m_reportingClient->notifyReportObservers(Report::create(reportBody->type(), info.documentURI, reportBody.copyRef()));
+        m_reportingClient->notifyReportObservers(Report::create(reportBody->type(), info.url, reportBody.copyRef()));
         endpointTokens = violatedDirectiveList.reportToTokens();
     } else
         endpointURIs = violatedDirectiveList.reportURIs();
 
     if (m_client)
         m_client->enqueueSecurityPolicyViolationEvent(WTF::move(violationEventInit));
-    else {
-        Ref document = downcast<Document>(*m_scriptExecutionContext);
-        if (element && &element->document() == document.ptr())
+    else if (RefPtr document = dynamicDowncast<Document>(*m_scriptExecutionContext)) {
+        if (element && &element->document() == document.get())
             element->enqueueSecurityPolicyViolationEvent(WTF::move(violationEventInit));
         else
             document->enqueueSecurityPolicyViolationEvent(WTF::move(violationEventInit));
-    }
+    } else
+        protect(downcast<WorkerGlobalScope>(*m_scriptExecutionContext))->enqueueSecurityPolicyViolationEvent(WTF::move(violationEventInit));
 
     // 2. Send violation report (if applicable).
     if (endpointURIs.isEmpty() && endpointTokens.isEmpty())
@@ -1031,7 +1028,7 @@ void ContentSecurityPolicy::reportViolation(const String& effectiveViolatedDirec
     auto reportURL = m_documentURL ? m_documentURL.value().strippedForUseAsReferrer().string : blockedURI;
 
     auto reportFormData = reportBody->createReportFormDataForViolation(usesReportTo, violatedDirectiveList.isReportOnly());
-    m_reportingClient->sendReportToEndpoints(m_protectedURL, endpointURIs, endpointTokens, WTF::move(reportFormData), ViolationReportType::ContentSecurityPolicy);
+    m_reportingClient->sendReportToEndpoints(m_protectedURL, borrow(endpointURIs)->span(), borrow(endpointTokens)->span(), WTF::move(reportFormData), ViolationReportType::ContentSecurityPolicy);
 }
 
 void ContentSecurityPolicy::reportUnsupportedDirective(const String& name) const
@@ -1271,7 +1268,7 @@ const HashAlgorithmSetCollection& ContentSecurityPolicy::hashesToReport()
 {
     if (m_hashesToReport.isEmpty()) {
         Vector<std::pair<HashAlgorithmSet, FixedVector<String>>> hashesToReport;
-        for (auto& policy : m_policies) {
+        for (auto& policy : borrow(m_policies)) {
             if (auto hash = policy->reportHash())
                 hashesToReport.append(std::make_pair(hash, policy->reportToTokens()));
         }

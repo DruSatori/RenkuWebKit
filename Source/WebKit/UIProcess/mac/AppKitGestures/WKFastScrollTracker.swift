@@ -34,15 +34,12 @@ struct WKFastScrollTracker {
     private var lastHorizontalDirection: Direction = .negative
     private var lastVerticalDirection: Direction = .negative
 
-    // Set when this gesture begins atop a live (decelerating) momentum. Unlike _caughtDeceleratingScroll it
-    // is not cleared by the async didEndSyntheticMomentumScrolling callback, so it remains valid until the
-    // gesture ends and consumes it.
+    // Set when this gesture begins atop a live (decelerating) momentum. Unlike the controller's
+    // caughtDeceleratingScroll, it is not cleared when the momentum ends, so it remains valid until the gesture ends and
+    // consumes it.
     private var caughtMomentum = false
 
     private var gestureStartLocation = CGPoint.zero
-
-    init() {
-    }
 
     // Advances the swipe chain for a swipe that just ended and returns the momentum multiplier to apply
     // to it (1 = unaccelerated): expire the chain if stale or not continuing a live momentum, break it on

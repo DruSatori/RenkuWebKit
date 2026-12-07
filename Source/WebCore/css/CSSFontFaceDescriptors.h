@@ -71,7 +71,7 @@ public:
 private:
     CSSFontFaceDescriptors(MutableStyleProperties&, CSSFontFaceRule&);
 
-    StyleRuleType NODELETE ruleType() const final;
+    NODELETE StyleRuleType ruleType() const final;
 };
 
 } // namespace WebCore

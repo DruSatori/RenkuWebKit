@@ -40,6 +40,7 @@
 
 namespace WebCore {
 class RegistrableDomain;
+class Report;
 class ResourceError;
 class ResourceRequest;
 class ResourceResponse;
@@ -73,15 +74,15 @@ public:
     void ref() const final { RefCounted::ref(); }
     void deref() const final { RefCounted::deref(); }
 
-    IPC::Connection& connection() { return m_connection.get(); }
+    IPC::Connection& connection() LIFETIME_BOUND { return m_connection.get(); }
 
     void writeBlobsToTemporaryFilesForIndexedDB(const Vector<String>& blobURLs, CompletionHandler<void(Vector<String>&& filePaths)>&&);
 
-    WebIDBConnectionToServer* existingIDBConnectionToServer() const { return m_webIDBConnection.get(); };
-    WebIDBConnectionToServer& idbConnectionToServer();
+    WebIDBConnectionToServer* existingIDBConnectionToServer() const LIFETIME_BOUND { return m_webIDBConnection.get(); };
+    WebIDBConnectionToServer& idbConnectionToServer() LIFETIME_BOUND;
 
-    WebSWClientConnection& serviceWorkerConnection();
-    WebSharedWorkerObjectConnection& sharedWorkerConnection();
+    WebSWClientConnection& serviceWorkerConnection() LIFETIME_BOUND;
+    WebSharedWorkerObjectConnection& sharedWorkerConnection() LIFETIME_BOUND;
 
 #if HAVE(AUDIT_TOKEN)
     void setNetworkProcessAuditToken(std::optional<audit_token_t> auditToken) { m_networkProcessAuditToken = auditToken; }
@@ -89,7 +90,7 @@ public:
 #endif
 
     WebCore::HTTPCookieAcceptPolicy cookieAcceptPolicy() const { return m_cookieAcceptPolicy; }
-    bool NODELETE cookiesEnabled() const;
+    NODELETE bool cookiesEnabled() const;
 
 #if HAVE(COOKIE_CHANGE_LISTENER_API)
     void cookiesAdded(const String& host, Vector<WebCore::Cookie>&&);
@@ -109,7 +110,6 @@ private:
     bool dispatchMessage(IPC::Connection&, IPC::Decoder&);
     bool dispatchSyncMessage(IPC::Connection&, IPC::Decoder&, UniqueRef<IPC::Encoder>&);
 
-    void didFinishPingLoad(WebCore::ResourceLoaderIdentifier pingLoadIdentifier, WebCore::ResourceError&&, WebCore::ResourceResponse&&);
     void didFinishPreconnection(WebCore::ResourceLoaderIdentifier preconnectionIdentifier, WebCore::ResourceError&&);
     void setOnLineState(bool isOnLine);
     void cookieAcceptPolicyChanged(WebCore::HTTPCookieAcceptPolicy);
@@ -126,6 +126,7 @@ private:
 #endif
 
     void broadcastConsoleMessage(MessageSource, MessageLevel, const String& message);
+    void notifyWorkerReportObservers(WebCore::ScriptExecutionContextIdentifier, Ref<WebCore::Report>&&);
 
     void storageAccessPermissionChanged(const WebCore::RegistrableDomain& topFrameDomain, const WebCore::RegistrableDomain& subFrameDomain);
 
@@ -138,7 +139,7 @@ private:
     RefPtr<WebIDBConnectionToServer> m_webIDBConnection;
 
     RefPtr<WebSWClientConnection> m_swConnection;
-    RefPtr<WebSharedWorkerObjectConnection> m_sharedWorkerConnection;
+    const RefPtr<WebSharedWorkerObjectConnection> m_sharedWorkerConnection;
     WebCore::HTTPCookieAcceptPolicy m_cookieAcceptPolicy;
 };
 

@@ -58,6 +58,7 @@
 #include <wtf/Hasher.h>
 #include <wtf/Int128.h>
 #include <wtf/MathExtras.h>
+#include <wtf/text/MakeString.h>
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
@@ -302,10 +303,11 @@ JSBigInt* JSBigInt::createFrom(JSGlobalObject* globalObject, double value)
     bool sign = value < 0; // -0 was already handled above.
     uint64_t doubleBits = std::bit_cast<uint64_t>(value);
     int32_t rawExponent = static_cast<int32_t>(doubleBits >> doublePhysicalMantissaSize) & 0x7ff;
-    ASSERT(rawExponent != 0x7ff); // Since value is integer, exponent should not be 0x7ff (full bits, used for infinity etc.).
-    ASSERT(rawExponent >= 0x3ff); // Since value is integer, exponent should be >= 0 + bias (0x3ff).
-    int32_t exponent = rawExponent - 0x3ff;
-    int32_t digits = exponent / digitBits + 1;
+    // value is an integer, so rawExponent is neither below the bias (that would be a fraction) nor
+    // the all-ones pattern that encodes infinity and NaN.
+    RELEASE_ASSERT(rawExponent >= 0x3ff && rawExponent < 0x7ff);
+    unsigned exponent = static_cast<unsigned>(rawExponent) - 0x3ff;
+    size_t digits = exponent / digitBits + 1;
     Vector<Digit, 64> resultVector(FillWith { }, digits, 0);
     auto result = resultVector.mutableSpan();
 
@@ -324,7 +326,7 @@ JSBigInt* JSBigInt::createFrom(JSGlobalObject* globalObject, double value)
 
     int32_t mantissaTopBit = doubleMantissaSize - 1; // 0-indexed.
     // 0-indexed position of most significant bit in the most significant digit.
-    int32_t msdTopBit = exponent % digitBits;
+    int32_t msdTopBit = static_cast<int32_t>(exponent % digitBits);
     // Number of unused bits in mantissa. We'll keep them shifted to the
     // left (i.e. most significant part) of the underlying uint64_t.
     int32_t remainingMantissaBits = 0;
@@ -343,7 +345,7 @@ JSBigInt* JSBigInt::createFrom(JSGlobalObject* globalObject, double value)
     }
     result[digits - 1] = digit;
     // Then fill in the rest of the digits.
-    for (int32_t digitIndex = digits - 2; digitIndex >= 0; digitIndex--) {
+    for (size_t digitIndex = digits - 1; digitIndex-- > 0;) {
         if (remainingMantissaBits > 0) {
             remainingMantissaBits -= digitBits;
             if constexpr (sizeof(Digit) == 4) {
@@ -434,7 +436,7 @@ private:
 };
 
 template<typename D>
-static std::span<D> NODELETE normalize(std::span<D> x)
+NODELETE static std::span<D> normalize(std::span<D> x)
 {
     while (!x.empty() && !x.back())
         x = x.first(x.size() - 1);
@@ -545,33 +547,13 @@ ALWAYS_INLINE JSBigInt::ImplResult::ImplResult(JSBigInt* heapBigInt)
     : payload(heapBigInt)
 { }
 
-#if USE(BIGINT32)
-ALWAYS_INLINE JSBigInt::ImplResult::ImplResult(Int32BigIntImpl& int32Impl)
-    : payload(jsBigInt32(int32Impl.m_value))
-{ }
-#endif
-
 ALWAYS_INLINE JSBigInt::ImplResult::ImplResult(JSValue value)
     : payload(value)
 { }
 
-static ALWAYS_INLINE JSValue NODELETE tryConvertToBigInt32(JSBigInt::ImplResult implResult)
-{
-    if (!implResult.payload)
-        return JSValue();
-    if (implResult.payload.isBigInt32())
-        return implResult.payload;
-    return tryConvertToBigInt32(implResult.payload.asHeapBigInt());
-}
-
 static ALWAYS_INLINE JSBigInt::ImplResult zeroImpl(VM& vm)
 {
-#if USE(BIGINT32)
-    UNUSED_PARAM(vm);
-    return jsBigInt32(0);
-#else
     return vm.heapBigIntConstantZero.get();
-#endif
 }
 
 template <typename BigIntImpl1, typename BigIntImpl2>
@@ -676,25 +658,8 @@ JSBigInt::ImplResult JSBigInt::exponentiateImpl(JSGlobalObject* globalObject, Bi
 
 JSValue JSBigInt::exponentiate(JSGlobalObject* globalObject, JSBigInt* base, JSBigInt* exponent)
 {
-    return tryConvertToBigInt32(exponentiateImpl(globalObject, HeapBigIntImpl { base }, HeapBigIntImpl { exponent }));
+    return exponentiateImpl(globalObject, HeapBigIntImpl { base }, HeapBigIntImpl { exponent }).payload;
 }
-
-#if USE(BIGINT32)
-JSValue JSBigInt::exponentiate(JSGlobalObject* globalObject, JSBigInt* base, int32_t exponent)
-{
-    return tryConvertToBigInt32(exponentiateImpl(globalObject, HeapBigIntImpl { base }, Int32BigIntImpl { exponent }));
-}
-
-JSValue JSBigInt::exponentiate(JSGlobalObject* globalObject, int32_t base, JSBigInt* exponent)
-{
-    return tryConvertToBigInt32(exponentiateImpl(globalObject, Int32BigIntImpl { base }, HeapBigIntImpl { exponent }));
-}
-
-JSValue JSBigInt::exponentiate(JSGlobalObject* globalObject, int32_t base, int32_t exponent)
-{
-    return tryConvertToBigInt32(exponentiateImpl(globalObject, Int32BigIntImpl { base }, Int32BigIntImpl { exponent }));
-}
-#endif
 
 #if CPU(REGISTER64)
 using TwoDigit = UInt128;
@@ -890,6 +855,40 @@ std::span<JSBigInt::Digit, N * 2> JSBigInt::squareCombaFixed(std::span<const Dig
     return result;
 }
 
+template<typename DigitType>
+static std::span<DigitType> clampedSubspan(std::span<DigitType> x, size_t offset, size_t length)
+{
+    if (offset >= x.size())
+        return { };
+    x = x.subspan(offset);
+    if (x.size() > length)
+        x = x.first(length);
+    return x;
+}
+
+ALWAYS_INLINE static std::span<JSBigInt::Digit> forEachSlidingColumn(std::span<const JSBigInt::Digit> xWindow, std::span<const JSBigInt::Digit> y, std::span<JSBigInt::Digit> result, NOESCAPE const Invocable<JSBigInt::Digit(std::span<const JSBigInt::Digit>)> auto& computeColumn)
+{
+    // Steady state
+    for (; !result.empty() && xWindow.size() >= y.size(); result = result.subspan(1), xWindow = xWindow.subspan(1))
+        result.front() = computeColumn(xWindow.first(y.size()));
+
+    // Shrinking
+    for (; !result.empty() && !xWindow.empty(); result = result.subspan(1), xWindow = xWindow.subspan(1))
+        result.front() = computeColumn(xWindow);
+
+    return result;
+}
+
+ALWAYS_INLINE static std::span<JSBigInt::Digit> accumulateSlidingColumns(std::span<const JSBigInt::Digit> xWindow, std::span<const JSBigInt::Digit> y, std::span<JSBigInt::Digit> result, DigitColumnAccumulator<CarryForm::Flags>& accumulator)
+{
+    return forEachSlidingColumn(xWindow, y, result, [&](std::span<const JSBigInt::Digit> xPart) ALWAYS_INLINE_LAMBDA {
+        auto yDigit = y.rbegin();
+        for (JSBigInt::Digit xDigit : xPart)
+            accumulator.mac(xDigit, *yDigit++);
+        return accumulator.storeAndShift();
+    });
+}
+
 std::span<JSBigInt::Digit> JSBigInt::multiplySingle(std::span<const Digit> multiplicand, Digit multiplier, std::span<Digit> result)
 {
     RELEASE_ASSERT(result.size() > multiplicand.size());
@@ -908,173 +907,184 @@ std::span<JSBigInt::Digit> JSBigInt::multiplySingle(std::span<const Digit> multi
 }
 
 // Z := X * Y.
-// O(n²) "schoolbook" multiplication algorithm. Optimized to minimize
+// O(n^2) "schoolbook" multiplication algorithm. Optimized to minimize
 // bounds and overflow checks: rather than looping over X for every digit
-// of Y (or vice versa), we loop over Z. The {BODY} macro above is what
-// computes one of Z's digits as a sum of the products of relevant digits
-// of X and Y. This yields a nearly 2x improvement compared to more obvious
+// of Y (or vice versa), we loop over Z. The foldProduct below is what folds
+// one product of relevant digits of X and Y into the digit of Z being
+// computed. This yields a nearly 2x improvement compared to more obvious
 // implementations.
 // This method is *highly* performance sensitive even for the advanced
 // algorithms, which use this as the base case of their recursive calls.
-#define MULTIPLY_BODY(min, max) \
-    do { \
-        for (uint32_t j = min; j <= max; j++) { \
-            auto [low, high] = digitMul(x[j], y[i - j]); \
-            zi = digitAdd(zi, low, carry); \
-            next = digitAdd(next, high, nextCarry); \
-        } \
-        result[i] = zi; \
-    } while (0)
-
-std::span<JSBigInt::Digit> JSBigInt::multiplySchoolbook(std::span<const Digit> xSpan, std::span<const Digit> ySpan, std::span<Digit> resultSpan)
+std::span<JSBigInt::Digit> JSBigInt::multiplySchoolbook(std::span<const Digit> x, std::span<const Digit> y, std::span<Digit> result)
 {
-    RELEASE_ASSERT(xSpan.size() >= ySpan.size());
-    RELEASE_ASSERT(resultSpan.size() >= xSpan.size() + ySpan.size());
-    RELEASE_ASSERT(xSpan.size());
-    RELEASE_ASSERT(ySpan.size());
+    RELEASE_ASSERT(!y.empty());
+    RELEASE_ASSERT(x.size() >= y.size());
+    // Rejecting a wrapped product length is what lets the compiler discharge the bound checks on
+    // the writes below, which it cannot do against a sum that might have overflowed.
+    size_t fullSize = x.size() + y.size();
+    RELEASE_ASSERT(fullSize >= y.size());
+    RELEASE_ASSERT(result.size() >= fullSize);
+    // Narrowing result to the digits this writes ties each column index to the span's own size, so
+    // the standard library's bound check on each write is hoisted out of the loops below.
+    result = result.first(fullSize);
 
-    const auto* x = xSpan.data();
-    const auto* y = ySpan.data();
-    auto* result = resultSpan.data();
+    // zi is the digit of Z being computed and next the carry into the one above it, each with its
+    // own carry counter. They live across columns, so foldProduct can take just the two digits.
+    Digit zi = 0, next = 0, nextCarry = 0, carry = 0;
+    auto foldProduct = [&](Digit xDigit, Digit yDigit) ALWAYS_INLINE_LAMBDA {
+        auto [low, high] = digitMul(xDigit, yDigit);
+        zi = digitAdd(zi, low, carry);
+        next = digitAdd(next, high, nextCarry);
+    };
 
-    Digit next = 0, nextCarry = 0, carry = 0;
+    auto xHead = x.first(y.size());
+    auto resultHead = result.first(y.size());
+
     // Unrolled first iteration: it's trivial.
     {
-        auto [low, high] = digitMul(x[0], y[0]);
-        result[0] = low;
+        auto [low, high] = digitMul(xHead[0], y[0]);
+        resultHead[0] = low;
         next = high;
     }
     size_t i = 1;
     // Unrolled second iteration: a little less setup.
-    if (i < ySpan.size()) {
-        Digit zi = next;
+    if (i < resultHead.size()) {
+        zi = next;
         next = 0;
-        MULTIPLY_BODY(0, 1);
+        for (size_t j = 0; j <= 1; j++)
+            foldProduct(xHead[j], y[i - j]);
+        resultHead[i] = zi;
         i++;
     }
 
-    // Main part: since xSpan.size() >= ySpan.size() > i, no bounds checks are needed.
-    for (; i < ySpan.size(); i++) {
+    // Main part: since x.size() >= y.size() > i, no bounds checks are needed.
+    for (; i < resultHead.size(); i++) {
         Digit temp = 0;
-        Digit zi = digitAdd(next, carry, temp);
+        zi = digitAdd(next, carry, temp);
         next = nextCarry + temp;
         carry = 0;
         nextCarry = 0;
-        MULTIPLY_BODY(0, i);
+        for (size_t j = 0; j <= i; j++)
+            foldProduct(xHead[j], y[i - j]);
+        resultHead[i] = zi;
     }
 
-    // Last part: i exceeds y now, we have to be careful about bounds.
-    size_t loopEnd = xSpan.size() + ySpan.size() - 2;
-    for (; i <= loopEnd; i++) {
-        size_t maxXIndex = std::min<size_t>(i, xSpan.size() - 1);
-        size_t maxYIndex = ySpan.size() - 1;
-        size_t minXIndex = i - maxYIndex;
+    // Last part: i exceeds y now, so each remaining column but the last is a sliding window.
+    forEachSlidingColumn(x.subspan(1), y, result.subspan(resultHead.size()), [&](std::span<const Digit> xPart) ALWAYS_INLINE_LAMBDA {
+        auto yDigit = y.rbegin();
         Digit temp = 0;
-        Digit zi = digitAdd(next, carry, temp);
+        zi = digitAdd(next, carry, temp);
         next = nextCarry + temp;
         carry = 0;
         nextCarry = 0;
-        MULTIPLY_BODY(minXIndex, maxXIndex);
-    }
+        for (Digit xDigit : xPart)
+            foldProduct(xDigit, *yDigit++);
+        return zi;
+    });
 
     // Write the last digit.
     Digit temp = 0;
-    result[i++] = digitAdd(next, carry, temp);
+    result.back() = digitAdd(next, carry, temp);
     ASSERT(!temp);
-    return resultSpan.first(i);
+    return result;
 }
 
-#undef MULTIPLY_BODY
-
 // For the needs of cachedMod, computes only the low result.size() digits of X * Y.
-void JSBigInt::multiplySpecialLow(std::span<const Digit> xSpan, std::span<const Digit> ySpan, std::span<Digit> resultSpan)
+void JSBigInt::multiplySpecialLow(std::span<const Digit> x, std::span<const Digit> y, std::span<Digit> result)
 {
-    RELEASE_ASSERT(ySpan.size() >= 1);
-    RELEASE_ASSERT(xSpan.size() >= 2);
-    RELEASE_ASSERT(xSpan.size() >= ySpan.size() - 1);
-    RELEASE_ASSERT(resultSpan.size());
-
-    const auto* x = xSpan.data();
-    const auto* y = ySpan.data();
-    auto* result = resultSpan.data();
+    RELEASE_ASSERT(y.size() >= 1);
+    RELEASE_ASSERT(x.size() >= 2);
+    RELEASE_ASSERT(x.size() >= y.size() - 1);
+    RELEASE_ASSERT(!result.empty());
 
     DigitColumnAccumulator<CarryForm::Flags> accumulator;
-    size_t lastColumn = resultSpan.size() - 1;
-    size_t mainEnd = std::min({ xSpan.size(), ySpan.size(), lastColumn });
+    size_t lastColumn = result.size() - 1;
     size_t column = 0;
 
     // Expanding phase: both operands still cover the whole column, so the term range is exactly
-    // [0, column] and needs no clamping.
-    for (; column < mainEnd; ++column) {
+    // [0, column] and needs no clamping. Narrowing all three spans to the length this runs for
+    // bounds every index by its own span's size, which is what the compiler can discharge.
+    auto xHead = x;
+    if (xHead.size() > y.size())
+        xHead = xHead.first(y.size());
+    if (xHead.size() > lastColumn)
+        xHead = xHead.first(lastColumn);
+    auto yHead = y.first(xHead.size());
+    auto resultHead = result.first(xHead.size());
+    for (; column < xHead.size(); ++column) {
         for (size_t j = 0; j <= column; ++j)
-            accumulator.mac(x[j], y[column - j]);
-        result[column] = accumulator.storeAndShift();
+            accumulator.mac(xHead[j], yHead[column - j]);
+        resultHead[column] = accumulator.storeAndShift();
     }
 
-    // Shrinking phase: the term range is clipped at both ends.
-    for (; column <= lastColumn; ++column) {
-        size_t maxYIndex = std::min<size_t>(column, ySpan.size() - 1);
-        size_t minXIndex = column - maxYIndex;
-        size_t maxXIndex = std::min<size_t>(column, xSpan.size() - 1);
-        for (size_t j = minXIndex; j <= maxXIndex; ++j)
-            accumulator.mac(x[j], y[column - j]);
+    // The expanding phase stops short of Y only when X or the result runs out first, so at most one
+    // column is still clipped at the Y end. Peel it, and the rest is the sliding window over X.
+    if (column < y.size() && column <= lastColumn) {
+        auto yPart = y.first(column + 1);
+        auto xPart = clampedSubspan(x, 0, yPart.size());
+        auto yDigit = yPart.rbegin();
+        for (Digit xDigit : xPart)
+            accumulator.mac(xDigit, *yDigit++);
         result[column] = accumulator.storeAndShift();
+        ++column;
     }
+
+    if (column > lastColumn)
+        return;
+
+    ASSERT(column >= y.size());
+    auto trailing = accumulateSlidingColumns(x.subspan(std::min(column + 1 - y.size(), x.size())), y, result.subspan(column), accumulator);
+    // Columns past the end of X have no terms of their own and only flush the accumulator.
+    for (Digit& digit : trailing)
+        digit = accumulator.storeAndShift();
 }
 
 // For the needs of cachedMod, computes only product digits from startPosition and onward.
 // result[startPosition] corresponds to product digit startPosition.
 // The accumulator state from positions below startPosition is lost, so the computed digits are an
 // *approximate* value.
-void JSBigInt::multiplySpecialHigh(std::span<const Digit> xSpan, std::span<const Digit> ySpan, std::span<Digit> resultSpan, size_t startPosition)
+void JSBigInt::multiplySpecialHigh(std::span<const Digit> x, std::span<const Digit> y, std::span<Digit> result, size_t startPosition)
 {
-    RELEASE_ASSERT(xSpan.size() >= ySpan.size());
-    RELEASE_ASSERT(ySpan.size() >= 1);
-    size_t fullSize = xSpan.size() + ySpan.size();
+    RELEASE_ASSERT(y.size() >= 1);
+    RELEASE_ASSERT(x.size() >= y.size());
+    // Rejecting a wrapped product length is what lets the compiler discharge the bound checks on
+    // the writes below, which it cannot do against a sum that might have overflowed.
+    size_t fullSize = x.size() + y.size();
+    RELEASE_ASSERT(fullSize >= y.size());
     RELEASE_ASSERT(startPosition < fullSize);
-    RELEASE_ASSERT(resultSpan.size() >= fullSize);
-
-    const auto* x = xSpan.data();
-    const auto* y = ySpan.data();
-    auto* result = resultSpan.data();
+    RELEASE_ASSERT(result.size() >= fullSize);
+    result = result.first(fullSize);
 
     DigitColumnAccumulator<CarryForm::Flags> accumulator;
     size_t column = startPosition;
 
-    // Expanding phase: column < ySpan.size(), so the term range starts at 0.
-    for (; column < ySpan.size(); ++column) {
+    // Expanding phase: column < y.size(), so the term range starts at 0.
+    for (; column < y.size(); ++column) {
         for (size_t j = 0; j <= column; ++j)
             accumulator.mac(x[j], y[column - j]);
         result[column] = accumulator.storeAndShift();
     }
 
-    // Shrinking phase: the term range is clipped at both ends.
-    size_t lastColumn = fullSize - 2;
-    for (; column <= lastColumn; ++column) {
-        size_t minXIndex = column - (ySpan.size() - 1);
-        size_t maxXIndex = std::min<size_t>(column, xSpan.size() - 1);
-        for (size_t j = minXIndex; j <= maxXIndex; ++j)
-            accumulator.mac(x[j], y[column - j]);
-        result[column] = accumulator.storeAndShift();
-    }
+    // X runs out one column before the result does, so the walk leaves exactly the last column.
+    auto trailing = accumulateSlidingColumns(x.subspan(column + 1 - y.size()), y, result.subspan(column), accumulator);
+    ASSERT_UNUSED(trailing, trailing.size() == 1);
 
     ASSERT(accumulator.fitsInLow());
-    result[column] = accumulator.low();
+    result.back() = accumulator.low();
 }
 
 // Product scanning costs less per single-digit product than multiplySchoolbook (one
-// add-with-carry chain instead of two counter accumulations) but more per result column (it shifts
-// its three-digit running sum). A shape has O(x * y) products and only x + y - 1 columns, so the
-// balance is set by the smaller operand: product scanning wins once the columns are long, and again
-// on very thin shapes, where multiplySchoolbook's expanding phase all but vanishes and it clamps the
-// term range on nearly every column instead.
+// add-with-carry chain instead of two counter accumulations), and multiplySchoolbook answers with
+// its first two columns unrolled outright, which is most of the work on the smallest shapes. So
+// multiplySchoolbook keeps the shapes that are barely more than that unrolled head, and product
+// scanning takes the long columns and the very thin shapes, where the head is a vanishing share of
+// the column count.
 //
-// These bounds are deliberately coarse. Between them the two are within a few percent, and that
-// margin is smaller than the swing caused by where multiplyComba's short inner loops happen to land
-// relative to a cache line: measuring the same shapes across four builds whose only difference was
-// padding ahead of multiplyComba moved individual shapes by up to 6 points and flipped signs. Only
-// bounds whose sign held across all four are encoded here, so do not narrow them without
-// re-measuring the same way.
+// These bounds are coarse and lean towards multiplySchoolbook; product scanning measures ahead
+// between them as well. Do not move them off a single build: multiplyComba swings up to 6 points on
+// where its short inner loops land relative to a cache line, and measuring the same shapes across
+// four builds whose only difference was padding ahead of multiplyComba moved individual shapes by
+// up to 6 points and flipped signs. Only bounds whose sign held across all four are encoded here.
 static constexpr size_t minCombaSmallerSize = 8;
 static constexpr size_t maxCombaThinSmallerSize = 2;
 static constexpr size_t minCombaThinLargerSize = 16;
@@ -1086,69 +1096,59 @@ static constexpr bool shouldUseComba(size_t largerSize, size_t smallerSize)
 
 // Z := X * Y by product scanning. Each column's running sum lives in three digits, so every
 // product feeds a single add-with-carry chain instead of materializing a carry bit per addend.
-// Splitting the column walk into ramp-up, steady and ramp-down phases makes every loop bound exact,
-// so no column pays for clamping its term range.
-//
-// The shift is more per-column work than multiplySchoolbook does, so this is not a win at every
-// shape; see shouldUseComba.
-std::span<JSBigInt::Digit> JSBigInt::multiplyComba(std::span<const Digit> xSpan, std::span<const Digit> ySpan, std::span<Digit> resultSpan)
+// This has no unrolled head, so it is not a win at every shape; see shouldUseComba.
+std::span<JSBigInt::Digit> JSBigInt::multiplyComba(std::span<const Digit> x, std::span<const Digit> y, std::span<Digit> result)
 {
-    RELEASE_ASSERT(xSpan.size() >= ySpan.size());
-    RELEASE_ASSERT(resultSpan.size() >= xSpan.size() + ySpan.size());
-    RELEASE_ASSERT(ySpan.size());
-
-    const auto* x = xSpan.data();
-    const auto* y = ySpan.data();
-    auto* result = resultSpan.data();
-    const size_t xSize = xSpan.size();
-    const size_t ySize = ySpan.size();
+    RELEASE_ASSERT(!y.empty());
+    RELEASE_ASSERT(x.size() >= y.size());
+    // Rejecting a wrapped product length is what lets the compiler discharge the bound checks on
+    // the writes below, which it cannot do against a sum that might have overflowed.
+    size_t fullSize = x.size() + y.size();
+    RELEASE_ASSERT(fullSize >= y.size());
+    RELEASE_ASSERT(result.size() >= fullSize);
+    result = result.first(fullSize);
 
     DigitColumnAccumulator<CarryForm::Flags> accumulator;
-    for (size_t i = 0; i < ySize; ++i) {
+
+    // Ramp up: every column starts at x[0], because y does not yet reach back that far.
+    size_t i = 0;
+    for (; i < y.size(); ++i) {
         for (size_t j = 0; j <= i; ++j)
             accumulator.mac(x[j], y[i - j]);
         result[i] = accumulator.storeAndShift();
     }
-    for (size_t i = ySize; i < xSize; ++i) {
-        for (size_t j = i - ySize + 1; j <= i; ++j)
-            accumulator.mac(x[j], y[i - j]);
-        result[i] = accumulator.storeAndShift();
-    }
-    for (size_t i = xSize; i < xSize + ySize - 1; ++i) {
-        for (size_t j = i - ySize + 1; j <= xSize - 1; ++j)
-            accumulator.mac(x[j], y[i - j]);
-        result[i] = accumulator.storeAndShift();
-    }
+
+    accumulateSlidingColumns(x.subspan(1), y, result.subspan(i, x.size() - 1), accumulator);
+
     ASSERT(accumulator.fitsInLow());
-    result[xSize + ySize - 1] = accumulator.low();
-    return resultSpan.first(xSize + ySize);
+    result.back() = accumulator.low();
+    return result;
 }
 
 // Compile-time-specialized forms of multiplySpecialLow / multiplySpecialHigh for cachedMod. The
 // loops below are ordinary loops, but every bound is a compile-time constant, so the index
 // arithmetic folds away and the compiler is free to unroll as far as it pays off.
 //
-// These must accumulate in exactly the same order as the generic versions: multiplySpecialHigh is
+// These must produce exactly the same digits as the generic versions: multiplySpecialHigh is
 // deliberately approximate (it drops the carry coming from columns below StartPosition), and the
-// error bound that cachedMod's corrective loop relies on depends on that accumulation order.
+// error bound cachedMod's corrective loop relies on is derived from that StartPosition and from
+// which products land in each column. Their order within a column is free, since the accumulator
+// carries every column exactly.
 
 // Accumulates x[j] * y[i - j] for j in [min, max] into acc.
-ALWAYS_INLINE static void multiplySpecialColumn(const JSBigInt::Digit* x, const JSBigInt::Digit* y, size_t i, size_t min, size_t max, DigitColumnAccumulator<CarryForm::Flags>& acc)
+template<size_t XSize, size_t YSize>
+ALWAYS_INLINE static void multiplySpecialColumn(std::span<const JSBigInt::Digit, XSize> x, std::span<const JSBigInt::Digit, YSize> y, size_t i, size_t min, size_t max, DigitColumnAccumulator<CarryForm::Flags>& acc)
 {
     for (size_t j = min; j <= max; ++j)
         acc.mac(x[j], y[i - j]);
 }
 
 template<size_t XSize, size_t YSize, size_t StartPosition>
-ALWAYS_INLINE void JSBigInt::multiplySpecialHighFixed(std::span<const Digit, XSize> xSpan, std::span<const Digit, YSize> ySpan, std::span<Digit, XSize + YSize> resultSpan)
+ALWAYS_INLINE void JSBigInt::multiplySpecialHighFixed(std::span<const Digit, XSize> x, std::span<const Digit, YSize> y, std::span<Digit, XSize + YSize> result)
 {
     static_assert(XSize >= YSize && YSize >= 1);
     static_assert(StartPosition < XSize + YSize);
     constexpr size_t loopEnd = XSize + YSize - 2;
-
-    const auto* x = xSpan.data();
-    const auto* y = ySpan.data();
-    auto* result = resultSpan.data();
 
     DigitColumnAccumulator<CarryForm::Flags> acc;
     for (size_t i = StartPosition; i <= loopEnd; ++i) {
@@ -1162,16 +1162,12 @@ ALWAYS_INLINE void JSBigInt::multiplySpecialHighFixed(std::span<const Digit, XSi
 }
 
 template<size_t XSize, size_t YSize, size_t RSize>
-ALWAYS_INLINE void JSBigInt::multiplySpecialLowFixed(std::span<const Digit, XSize> xSpan, std::span<const Digit, YSize> ySpan, std::span<Digit, RSize> resultSpan)
+ALWAYS_INLINE void JSBigInt::multiplySpecialLowFixed(std::span<const Digit, XSize> x, std::span<const Digit, YSize> y, std::span<Digit, RSize> result)
 {
     static_assert(XSize >= 2 && YSize >= 1 && RSize >= 2);
     static_assert(XSize + 1 >= YSize);
     constexpr size_t loopEnd = RSize - 1;
     constexpr size_t mainEnd = std::min({ XSize, YSize, loopEnd });
-
-    const auto* x = xSpan.data();
-    const auto* y = ySpan.data();
-    auto* result = resultSpan.data();
 
     DigitColumnAccumulator<CarryForm::Flags> acc;
     size_t i = 0;
@@ -1189,6 +1185,1240 @@ ALWAYS_INLINE void JSBigInt::multiplySpecialLowFixed(std::span<const Digit, XSiz
         multiplySpecialColumn(x, y, i, i - maxYIndex, std::min(i, XSize - 1), acc);
         result[i] = acc.storeAndShift();
     }
+}
+
+// Karatsuba multiplication, ported from V8 [1], which is in turn based on Go's math/big [2].
+//
+// [1]: https://source.chromium.org/chromium/chromium/src/+/main:v8/src/bigint/mul-karatsuba.cc
+// [2]: https://go.dev/src/math/big/nat.go
+static constexpr size_t karatsubaThreshold = 44;
+
+static size_t karatsubaRoundUpLength(size_t length)
+{
+    if (length <= 36)
+        return roundUpToMultipleOf<2>(length);
+    unsigned shift = std::bit_width(length) - 5;
+    if ((length >> shift) >= 0x18)
+        shift++;
+    size_t additive = (static_cast<size_t>(1) << shift) - 1;
+    if (shift >= 2 && (length & additive) < (static_cast<size_t>(1) << (shift - 2)))
+        return length;
+    return ((length + additive) >> shift) << shift;
+}
+
+// Returns a chunk width k for splitting an n-digit operand. Callers size product buffers as 2 * k
+// and fill them with up to n digits, so they need 2 * k >= n. That holds with room to spare because
+// the loop below halves n only until it reaches karatsubaThreshold, leaving the re-shift to discard
+// far less than half.
+static size_t karatsubaLength(size_t n)
+{
+    n = karatsubaRoundUpLength(n);
+    unsigned i = 0;
+    while (n > karatsubaThreshold) {
+        n >>= 1;
+        i++;
+    }
+    return n << i;
+}
+
+JSBigInt::Digit JSBigInt::inplaceAddAndPropagate(std::span<Digit> z, std::span<const Digit> x)
+{
+    x = normalize(x);
+    Digit carry = inplaceAdd(z, x);
+    for (size_t i = x.size(); i < z.size() && carry; i++) {
+        Digit newCarry = 0;
+        z[i] = digitAdd(z[i], carry, newCarry);
+        carry = newCarry;
+    }
+    return carry;
+}
+
+JSBigInt::Digit JSBigInt::inplaceSubAndPropagate(std::span<Digit> z, std::span<const Digit> x)
+{
+    x = normalize(x);
+    Digit borrow = inplaceSub(z, x);
+    for (size_t i = x.size(); i < z.size() && borrow; i++) {
+        Digit newBorrow = 0;
+        z[i] = digitSub(z[i], borrow, newBorrow);
+        borrow = newBorrow;
+    }
+    return borrow;
+}
+
+void JSBigInt::karatsubaAbsoluteDifference(std::span<Digit> result, std::span<const Digit> x, std::span<const Digit> y, bool& negative)
+{
+    x = normalize(x);
+    y = normalize(y);
+    if (compareDigits(x, y) == ComparisonResult::LessThan) {
+        negative = !negative;
+        std::swap(x, y);
+    }
+    auto difference = subSchoolbook(x, y, result);
+    zeroSpan(result.subspan(difference.size()));
+}
+
+void JSBigInt::multiplyZeroPadded(std::span<const Digit> x, std::span<const Digit> y, std::span<Digit> result)
+{
+    auto product = multiplyDigits(x, y, result);
+    zeroSpan(result.subspan(product.size()));
+}
+
+void JSBigInt::karatsubaMain(std::span<Digit> z, std::span<const Digit> x, std::span<const Digit> y, std::span<Digit> scratch, size_t n)
+{
+    if (n < karatsubaThreshold) {
+        multiplyZeroPadded(x, y, z.first(2 * n));
+        return;
+    }
+    RELEASE_ASSERT(n <= std::numeric_limits<size_t>::max() / 4);
+    RELEASE_ASSERT(scratch.size() >= 4 * n);
+    // Trimming scratch to exactly the footprint this level touches lets every subspan of it below
+    // be proven in bounds from the size alone, rather than each one re-testing it at run time. z
+    // gets no such treatment: karatsubaStart may pass one shorter than 2 * n, which is why the
+    // writes into it go through clampedSubspan.
+    scratch = scratch.first(4 * n);
+    ASSERT(!(n & 1));
+    size_t n2 = n >> 1;
+    auto x0 = clampedSubspan(x, 0, n2);
+    auto x1 = clampedSubspan(x, n2, n2);
+    auto y0 = clampedSubspan(y, 0, n2);
+    auto y1 = clampedSubspan(y, n2, n2);
+    auto scratchForRecursion = scratch.subspan(2 * n, 2 * n);
+
+    auto p0 = scratch.first(n);
+    karatsubaMain(p0, x0, y0, scratchForRecursion, n2);
+    memcpySpan(z.first(n), p0);
+
+    auto p2 = scratch.subspan(n, n);
+    karatsubaMain(p2, x1, y1, scratchForRecursion, n2);
+    auto z2 = clampedSubspan(z, n, n);
+    memcpySpan(z2, p2.first(z2.size()));
+    ASSERT(normalize(p2).size() <= z2.size());
+
+    Digit overflow = inplaceAddAndPropagate(z.subspan(n2), p0);
+    overflow += inplaceAddAndPropagate(z.subspan(n2), p2);
+
+    auto xDifference = scratch.first(n2);
+    auto yDifference = scratch.subspan(n2, n2);
+    bool negative = false;
+    karatsubaAbsoluteDifference(xDifference, x1, x0, negative);
+    karatsubaAbsoluteDifference(yDifference, y0, y1, negative);
+    auto p1 = scratch.subspan(n, n);
+    karatsubaMain(p1, xDifference, yDifference, scratchForRecursion, n2);
+    if (negative)
+        overflow -= inplaceSubAndPropagate(z.subspan(n2), p1);
+    else
+        overflow += inplaceAddAndPropagate(z.subspan(n2), p1);
+    ASSERT_UNUSED(overflow, !overflow);
+}
+
+void JSBigInt::karatsubaChunk(std::span<Digit> z, std::span<const Digit> x, std::span<const Digit> y, std::span<Digit> scratch)
+{
+    x = normalize(x);
+    y = normalize(y);
+    if (x.size() < y.size())
+        std::swap(x, y);
+    if (y.size() < karatsubaThreshold) {
+        multiplyZeroPadded(x, y, z);
+        return;
+    }
+    karatsubaStart(z, x, y, scratch, karatsubaLength(y.size()));
+}
+
+void JSBigInt::karatsubaStart(std::span<Digit> z, std::span<const Digit> x, std::span<const Digit> y, std::span<Digit> scratch, size_t k)
+{
+    // The chunk loop below indexes z at offsets below x.size() + y.size(); these two bounds are
+    // what prove those offsets in range without a test at each one.
+    RELEASE_ASSERT(y.size() <= z.size());
+    RELEASE_ASSERT(x.size() <= z.size() - y.size());
+    karatsubaMain(z, x, y, scratch, k);
+    if (z.size() > 2 * k)
+        zeroSpan(z.subspan(2 * k));
+    if (k >= x.size())
+        return;
+
+    Vector<Digit> chunkProduct(2 * k);
+    auto product = chunkProduct.mutableSpan();
+    auto x0 = x.first(k);
+    auto y0 = clampedSubspan(y, 0, k);
+    auto y1 = clampedSubspan(y, k, y.size());
+    Digit overflow = 0;
+    if (!y1.empty()) {
+        karatsubaChunk(product, x0, y1, scratch);
+        overflow += inplaceAddAndPropagate(z.subspan(k), product);
+    }
+    for (size_t i = k; i < x.size(); i += k) {
+        auto xi = clampedSubspan(x, i, k);
+        karatsubaChunk(product, xi, y0, scratch);
+        overflow += inplaceAddAndPropagate(z.subspan(i), product);
+        if (!y1.empty()) {
+            karatsubaChunk(product, xi, y1, scratch);
+            overflow += inplaceAddAndPropagate(z.subspan(i + k), product);
+        }
+    }
+    ASSERT_UNUSED(overflow, !overflow);
+}
+
+std::span<JSBigInt::Digit> JSBigInt::multiplyKaratsuba(std::span<const Digit> x, std::span<const Digit> y, std::span<Digit> result)
+{
+    ASSERT(x.size() >= y.size());
+    RELEASE_ASSERT(result.size() >= x.size() + y.size());
+    size_t k = karatsubaLength(y.size());
+    Vector<Digit> scratch(4 * k);
+    auto z = result.first(x.size() + y.size());
+    karatsubaStart(z, x, y, scratch.mutableSpan(), k);
+    return z;
+}
+
+// Toom-3 multiplication, ported from V8 [1], which follows Wikipedia's description [2].
+//
+// [1]: https://source.chromium.org/chromium/chromium/src/+/main:v8/src/bigint/mul-toom.cc
+// [2]: https://en.wikipedia.org/wiki/Toom%E2%80%93Cook_multiplication
+static constexpr size_t toom3Threshold = 508;
+
+// Z := X + Y, zero-padding Z. Z may alias either operand.
+static void addZeroPadded(std::span<JSBigInt::Digit> z, std::span<const JSBigInt::Digit> x, std::span<const JSBigInt::Digit> y)
+{
+    using Digit = JSBigInt::Digit;
+    if (x.size() < y.size())
+        std::swap(x, y);
+    RELEASE_ASSERT(x.size() >= y.size());
+    RELEASE_ASSERT(z.size() >= x.size());
+    Digit carry = 0;
+    size_t i = 0;
+    for (; i < y.size(); i++) {
+        Digit newCarry = 0;
+        z[i] = JSBigInt::digitAdd3(x[i], y[i], carry, newCarry);
+        carry = newCarry;
+    }
+    for (; i < x.size(); i++) {
+        Digit newCarry = 0;
+        z[i] = JSBigInt::digitAdd(x[i], carry, newCarry);
+        carry = newCarry;
+    }
+    for (; i < z.size(); i++) {
+        z[i] = carry;
+        carry = 0;
+    }
+}
+
+// Z := X - Y for normalized X >= Y, zero-padding Z. Z may alias either operand.
+static void subZeroPadded(std::span<JSBigInt::Digit> z, std::span<const JSBigInt::Digit> x, std::span<const JSBigInt::Digit> y)
+{
+    using Digit = JSBigInt::Digit;
+    RELEASE_ASSERT(x.size() >= y.size());
+    RELEASE_ASSERT(z.size() >= x.size());
+    Digit borrow = 0;
+    size_t i = 0;
+    for (; i < y.size(); i++) {
+        Digit newBorrow = 0;
+        z[i] = JSBigInt::digitSub2(x[i], y[i], borrow, newBorrow);
+        borrow = newBorrow;
+    }
+    for (; i < x.size(); i++) {
+        Digit newBorrow = 0;
+        z[i] = JSBigInt::digitSub(x[i], borrow, newBorrow);
+        borrow = newBorrow;
+    }
+    ASSERT(!borrow);
+    for (; i < z.size(); i++)
+        z[i] = 0;
+}
+
+static bool lessThanNormalized(std::span<const JSBigInt::Digit> x, std::span<const JSBigInt::Digit> y)
+{
+    if (x.size() != y.size())
+        return x.size() < y.size();
+    for (size_t i = x.size(); i-- > 0;) {
+        if (x[i] != y[i])
+            return x[i] < y[i];
+    }
+    return false;
+}
+
+// Z := X + Y on sign-magnitude values, returning the sign of Z. Z may alias either operand.
+static bool addSigned(std::span<JSBigInt::Digit> z, std::span<const JSBigInt::Digit> x, bool xNegative, std::span<const JSBigInt::Digit> y, bool yNegative)
+{
+    if (xNegative == yNegative) {
+        addZeroPadded(z, x, y);
+        return xNegative;
+    }
+    x = normalize(x);
+    y = normalize(y);
+    if (!lessThanNormalized(x, y)) {
+        subZeroPadded(z, x, y);
+        return xNegative;
+    }
+    subZeroPadded(z, y, x);
+    return !xNegative;
+}
+
+// Z := X - Y on sign-magnitude values, returning the sign of Z. Z may alias either operand.
+static bool subtractSigned(std::span<JSBigInt::Digit> z, std::span<const JSBigInt::Digit> x, bool xNegative, std::span<const JSBigInt::Digit> y, bool yNegative)
+{
+    return addSigned(z, x, xNegative, y, !yNegative);
+}
+
+static void timesTwo(std::span<JSBigInt::Digit> x)
+{
+    JSBigInt::Digit carry = 0;
+    for (auto& digit : x) {
+        JSBigInt::Digit d = digit;
+        digit = (d << 1) | carry;
+        carry = d >> (JSBigInt::digitBits - 1);
+    }
+}
+
+static void divideByTwo(std::span<JSBigInt::Digit> x)
+{
+    JSBigInt::Digit carry = 0;
+    for (auto& xi : x | std::views::reverse) {
+        JSBigInt::Digit d = xi;
+        xi = (d >> 1) | carry;
+        carry = d << (JSBigInt::digitBits - 1);
+    }
+}
+
+static void divideByThree(std::span<JSBigInt::Digit> x)
+{
+    using Digit = JSBigInt::Digit;
+    constexpr unsigned halfDigitBits = JSBigInt::halfDigitBits;
+    constexpr Digit halfDigitMask = JSBigInt::halfDigitMask;
+    Digit remainder = 0;
+    for (auto& xi : x | std::views::reverse) {
+        Digit d = xi;
+        Digit upper = (remainder << halfDigitBits) | (d >> halfDigitBits);
+        Digit upperResult = upper / 3;
+        remainder = upper - 3 * upperResult;
+        Digit lower = (remainder << halfDigitBits) | (d & halfDigitMask);
+        Digit lowerResult = lower / 3;
+        remainder = lower - 3 * lowerResult;
+        xi = (upperResult << halfDigitBits) | lowerResult;
+    }
+}
+
+static size_t toom3ScratchLength(size_t longerOperandLength)
+{
+    size_t i = (longerOperandLength + 2) / 3;
+    size_t pLength = i + 1;
+    size_t rLength = 2 * pLength;
+    return 4 * rLength;
+}
+
+void JSBigInt::toom3Main(std::span<Digit> z, std::span<const Digit> x, std::span<const Digit> y, std::span<Digit> scratch)
+{
+    ASSERT(z.size() >= x.size() + y.size());
+    ASSERT(scratch.size() >= toom3ScratchLength(std::max(x.size(), y.size())));
+    // Phase 1: Splitting.
+    size_t i = (std::max(x.size(), y.size()) + 2) / 3;
+    auto x0 = clampedSubspan(x, 0, i);
+    auto x1 = clampedSubspan(x, i, i);
+    auto x2 = clampedSubspan(x, 2 * i, i);
+    auto y0 = clampedSubspan(y, 0, i);
+    auto y1 = clampedSubspan(y, i, i);
+    auto y2 = clampedSubspan(y, 2 * i, i);
+
+    // Temporary storage.
+    size_t pLength = i + 1; // For all px, qx below.
+    size_t rLength = 2 * pLength; // For all r_x, Rx below.
+    // We will use the same variable names as the Wikipedia article, as much as C++ lets us: our
+    // "pm1" is their "p(-1)" etc. For consistency with other algorithms, we use X and Y where
+    // Wikipedia uses m and n.
+    // We will use and reuse the temporary storage as follows:
+    //
+    //   chunk                  | -------- time ----------->
+    //   [0 .. i]               |( po )( pm1 ) ( rm2  )
+    //   [i+1 .. rLength-1]     |( qo )( qm1 ) ( rm2  )
+    //   [rLength .. rLength+i] | (p1 ) ( pm2 ) (rinf)
+    //   [rLength+i+1 .. 2*rLength-1] | (q1 ) ( qm2 ) (rinf)
+    //   [2*rLength .. 3*rLength-1]   |      (   r1          )
+    //   [3*rLength .. 4*rLength-1]   |             (  rm1   )
+    //
+    // This requires interleaving phases 2 and 3 a bit: after computing r1 = p1 * q1, we can reuse
+    // p1's storage for pm2, and so on.
+    auto t = scratch.first(4 * rLength);
+    auto po = t.subspan(0, pLength);
+    auto qo = t.subspan(pLength, pLength);
+    auto p1 = t.subspan(rLength, pLength);
+    auto q1 = t.subspan(rLength + pLength, pLength);
+    auto r1 = t.subspan(2 * rLength, rLength);
+    auto rm1 = t.subspan(3 * rLength, rLength);
+
+    // We can also share the backing stores of Z, r0, R0.
+    auto r0 = z.first(rLength);
+
+    // Phase 2a: Evaluation, steps 0, 1, m1.
+    // po = X0 + X2
+    addZeroPadded(po, x0, x2);
+    // p0 = X0
+    // p1 = po + X1
+    addZeroPadded(p1, po, x1);
+    // pm1 = po - X1
+    auto pm1 = po;
+    bool pm1Sign = subtractSigned(pm1, po, /* poSign */ false, x1, /* x1Sign */ false);
+
+    // qo = Y0 + Y2
+    addZeroPadded(qo, y0, y2);
+    // q0 = Y0
+    // q1 = qo + Y1
+    addZeroPadded(q1, qo, y1);
+    // qm1 = qo - Y1
+    auto qm1 = qo;
+    bool qm1Sign = subtractSigned(qm1, qo, /* qoSign */ false, y1, /* y1Sign */ false);
+
+    // Phase 3a: Pointwise multiplication, steps 0, 1, m1.
+    multiplyZeroPadded(x0, y0, r0);
+    multiplyZeroPadded(p1, q1, r1);
+    multiplyZeroPadded(pm1, qm1, rm1);
+    bool rm1Sign = pm1Sign != qm1Sign;
+
+    // Phase 2b: Evaluation, steps m2 and inf.
+    // pm2 = (pm1 + X2) * 2 - X0
+    auto pm2 = p1;
+    bool pm2Sign = addSigned(pm2, pm1, pm1Sign, x2, /* x2Sign */ false);
+    timesTwo(pm2);
+    pm2Sign = subtractSigned(pm2, pm2, pm2Sign, x0, /* x0Sign */ false);
+    // pinf = X2
+
+    // qm2 = (qm1 + Y2) * 2 - Y0
+    auto qm2 = q1;
+    bool qm2Sign = addSigned(qm2, qm1, qm1Sign, y2, /* y2Sign */ false);
+    timesTwo(qm2);
+    qm2Sign = subtractSigned(qm2, qm2, qm2Sign, y0, /* y0Sign */ false);
+    // qinf = Y2
+
+    // Phase 3b: Pointwise multiplication, steps m2 and inf.
+    auto rm2 = t.first(rLength);
+    multiplyZeroPadded(pm2, qm2, rm2);
+    bool rm2Sign = pm2Sign != qm2Sign;
+
+    auto rinf = t.subspan(rLength, rLength);
+    multiplyZeroPadded(x2, y2, rinf);
+
+    // Phase 4: Interpolation.
+    auto R0 = r0;
+    auto R4 = rinf;
+    // R3 <- (rm2 - r1) / 3
+    auto R3 = rm2;
+    bool R3Sign = subtractSigned(R3, rm2, rm2Sign, r1, /* r1Sign */ false);
+    divideByThree(R3);
+    // R1 <- (r1 - rm1) / 2
+    auto R1 = r1;
+    bool R1Sign = subtractSigned(R1, r1, /* r1Sign */ false, rm1, rm1Sign);
+    divideByTwo(R1);
+    // R2 <- rm1 - r0
+    auto R2 = rm1;
+    bool R2Sign = subtractSigned(R2, rm1, rm1Sign, R0, /* R0Sign */ false);
+    // R3 <- (R2 - R3) / 2 + 2 * rinf
+    R3Sign = subtractSigned(R3, R2, R2Sign, R3, R3Sign);
+    divideByTwo(R3);
+    R3Sign = addSigned(R3, R3, R3Sign, rinf, /* rinfSign */ false);
+    R3Sign = addSigned(R3, R3, R3Sign, rinf, /* rinfSign */ false);
+    // R2 <- R2 + R1 - R4
+    R2Sign = addSigned(R2, R2, R2Sign, R1, R1Sign);
+    R2Sign = subtractSigned(R2, R2, R2Sign, R4, /* R4Sign */ false);
+    // R1 <- R1 - R3
+    R1Sign = subtractSigned(R1, R1, R1Sign, R3, R3Sign);
+
+    ASSERT(!R1Sign || normalize(R1).empty());
+    ASSERT(!R2Sign || normalize(R2).empty());
+    ASSERT(!R3Sign || normalize(R3).empty());
+
+    // Phase 5: Recomposition. R0 is already in place. Overflow can't happen.
+    zeroSpan(z.subspan(R0.size()));
+    inplaceAddAndPropagate(z.subspan(i), R1);
+    inplaceAddAndPropagate(z.subspan(2 * i), R2);
+    inplaceAddAndPropagate(z.subspan(3 * i), R3);
+    inplaceAddAndPropagate(z.subspan(4 * i), R4);
+}
+
+std::span<JSBigInt::Digit> JSBigInt::multiplyToom3(std::span<const Digit> x, std::span<const Digit> y, std::span<Digit> result)
+{
+    ASSERT(x.size() >= y.size());
+    ASSERT(y.size() >= toom3Threshold);
+    RELEASE_ASSERT(result.size() >= x.size() + y.size());
+    auto z = result.first(x.size() + y.size());
+    // toom3Main splits both operands into thirds of the larger one, so a moderately longer x costs
+    // the same five products as a balanced pair and beats chunking x into y-sized pieces. Beyond
+    // that ratio the padding wastes more than the chunking does.
+    if (x.size() * 3 <= y.size() * 5) {
+        Vector<Digit> scratch(toom3ScratchLength(x.size()));
+        toom3Main(z, x, y, scratch.mutableSpan());
+        return z;
+    }
+    size_t k = y.size();
+    Vector<Digit> scratch(toom3ScratchLength(k));
+    toom3Main(z, x.first(k), y, scratch.mutableSpan());
+    if (k < x.size()) {
+        Vector<Digit> chunkProduct(2 * k);
+        auto product = chunkProduct.mutableSpan();
+        for (size_t i = k; i < x.size(); i += k) {
+            auto xi = clampedSubspan(x, i, k);
+            if (xi.size() < k) {
+                // The last chunk is shorter, so let the size dispatch pick its algorithm.
+                multiplyZeroPadded(xi, y, product);
+            } else
+                toom3Main(product, xi, y, scratch.mutableSpan());
+            inplaceAddAndPropagate(z.subspan(i), product);
+        }
+    }
+    return z;
+}
+
+// {x} += {carry}, propagating through the whole of {x} at most. Returns the carry that is left.
+static JSBigInt::Digit addDigitAndPropagate(std::span<JSBigInt::Digit> x, JSBigInt::Digit carry)
+{
+    for (size_t i = 0; i < x.size() && carry; i++) {
+        JSBigInt::Digit newCarry = 0;
+        x[i] = JSBigInt::digitAdd(x[i], carry, newCarry);
+        carry = newCarry;
+    }
+    return carry;
+}
+
+// {x} -= {borrow}, propagating through the whole of {x} at most. Returns the borrow that is left.
+static JSBigInt::Digit subtractDigitAndPropagate(std::span<JSBigInt::Digit> x, JSBigInt::Digit borrow)
+{
+    for (size_t i = 0; i < x.size() && borrow; i++) {
+        JSBigInt::Digit newBorrow = 0;
+        x[i] = JSBigInt::digitSub(x[i], borrow, newBorrow);
+        borrow = newBorrow;
+    }
+    return borrow;
+}
+
+static void copyAndZeroExtend(std::span<JSBigInt::Digit> destination, std::span<const JSBigInt::Digit> source)
+{
+    memcpySpan(destination.first(source.size()), source);
+    zeroSpan(destination.subspan(source.size()));
+}
+
+// FFT-based multiplication, due to Schönhage and Strassen, ported from V8 [1]. The implementation
+// mostly follows the description given in Christoph Lüders: Fast Multiplication of Large Integers,
+// http://arxiv.org/abs/1503.04955
+//
+// [1]: https://source.chromium.org/chromium/chromium/src/+/main:v8/src/bigint/mul-fft.cc
+static constexpr size_t minFFTTotalSize = 2177;
+static constexpr size_t minFFTSmallerSize = 586;
+static constexpr bool shouldUseFFT(size_t largerSize, size_t smallerSize)
+{
+    return smallerSize >= minFFTSmallerSize && largerSize + smallerSize >= minFFTTotalSize;
+}
+
+namespace FFT {
+
+using Digit = JSBigInt::Digit;
+using SignedDigit = std::make_signed_t<Digit>;
+static constexpr unsigned digitBits = JSBigInt::digitBits;
+static constexpr unsigned log2DigitBits = std::countr_zero(digitBits);
+static_assert((1u << log2DigitBits) == digitBits);
+
+// Residues of at least this many digits (K + 1) are multiplied by a recursive FFT.
+static constexpr size_t innerThreshold = 200;
+
+// Part 1: Functions for "mod F_n" arithmetic.
+// F_n is of the shape 2^K + 1, and for convenience we use K to count the number of digits rather
+// than the number of bits, so F_n (or K) are implicit and deduced from the length of the digits
+// span, which is K + 1.
+
+// Folds the top digit {high} back into {x}: 2^K == -1 (mod F_n), so this subtracts {high} from the
+// low digits (adds when negative) and clears x[K]. The borrow can leave x[K] == -1, hence the
+// repeated calls in {modFn}.
+static void modFnHelper(std::span<Digit> x, SignedDigit high)
+{
+    x.back() = 0;
+    if (high > 0)
+        subtractDigitAndPropagate(x, static_cast<Digit>(high));
+    else
+        addDigitAndPropagate(x, static_cast<Digit>(-high));
+}
+
+// {x} := {x} mod F_n, assuming that {x} is "slightly" larger than F_n (e.g. after addition of two
+// numbers that were mod-F_n-normalized before).
+static void modFn(std::span<Digit> x)
+{
+    RELEASE_ASSERT(!x.empty());
+    SignedDigit high = x.back();
+    if (!high)
+        return;
+    modFnHelper(x, high);
+    high = x.back();
+    if (!high)
+        return;
+    ASSERT(high == 1 || high == -1);
+    modFnHelper(x, high);
+    high = x.back();
+    if (high == -1)
+        modFnHelper(x, high);
+}
+
+// {result} := {input} mod F_n, assuming that {input} is about twice as long as F_n (e.g. after
+// multiplication of two numbers that were mod-F_n-normalized before).
+static void modFnDoubleWidth(std::span<Digit> result, std::span<const Digit> input)
+{
+    RELEASE_ASSERT(!result.empty());
+    size_t K = result.size() - 1;
+    RELEASE_ASSERT(input.size() > 2 * K);
+    Digit borrow = JSBigInt::subtractAndReturnBorrow(result.first(K), input.first(K), input.subspan(K, K));
+    Digit newBorrow = 0;
+    result[K] = JSBigInt::digitSub2(0, input[2 * K], borrow, newBorrow);
+    // {newBorrow} may be non-zero here, that's OK as {modFn} will take care of it.
+    modFn(result);
+}
+
+// Sets {sum} := {a} + {b} and {diff} := {a} - {b}, which is more efficient than computing sum and
+// difference separately. Applies "mod F_n" normalization to both results.
+static void sumDiff(std::span<Digit> sum, std::span<Digit> diff, std::span<const Digit> a, std::span<const Digit> b)
+{
+    size_t length = sum.size();
+    RELEASE_ASSERT(diff.size() == length && a.size() == length && b.size() == length);
+    Digit carry = 0;
+    Digit borrow = 0;
+    for (size_t i = 0; i < length; i++) {
+        // Read both values first, because inputs and outputs can overlap.
+        Digit ai = a[i];
+        Digit bi = b[i];
+        Digit newCarry = 0;
+        sum[i] = JSBigInt::digitAdd3(ai, bi, carry, newCarry);
+        carry = newCarry;
+        Digit newBorrow = 0;
+        diff[i] = JSBigInt::digitSub2(ai, bi, borrow, newBorrow);
+        borrow = newBorrow;
+    }
+    modFn(sum);
+    modFn(diff);
+}
+
+// {result} := ({input} << shift) mod F_n, where shift >= K.
+static void shiftModFnLarge(std::span<Digit> result, std::span<const Digit> input, size_t digitShift, unsigned bitsShift)
+{
+    size_t K = result.size() - 1;
+    // If {digitShift} is greater than K, we use the following transformation (where, since
+    // everything is mod 2^K + 1, we are allowed to add or subtract any multiple of 2^K + 1 at any
+    // time):
+    //      x * 2^{K+m}   mod 2^K + 1
+    //   == x * 2^K * 2^m - (2^K + 1)*(x * 2^m)   mod 2^K + 1
+    //   == x * 2^K * 2^m - x * 2^K * 2^m - x * 2^m   mod 2^K + 1
+    //   == -x * 2^m   mod 2^K + 1
+    // So the flow is the same as for m < K, but we invert the subtraction's operands. In order to
+    // avoid underflow, we virtually initialize the result to 2^K + 1:
+    //   input  =  [ iK ][iK-1] ....  .... [ i1 ][ i0 ]
+    //   result =  [   1][0000] ....  .... [0000][0001]
+    //            +                  [ iK ] .... [ iX ]
+    //            -      [iX-1] .... [ i0 ]
+    ASSERT(digitShift >= K);
+    digitShift -= K;
+    Digit borrow = 0;
+    if (!bitsShift) {
+        Digit carry = 1;
+        for (size_t i = 0; i < digitShift; i++) {
+            Digit newCarry = 0;
+            result[i] = JSBigInt::digitAdd(input[i + K - digitShift], carry, newCarry);
+            carry = newCarry;
+        }
+        result[digitShift] = JSBigInt::digitSub(input[K] + carry, input[0], borrow);
+        for (size_t i = digitShift + 1; i < K; i++) {
+            Digit d = input[i - digitShift];
+            Digit newBorrow = 0;
+            result[i] = JSBigInt::digitSub2(0, d, borrow, newBorrow);
+            borrow = newBorrow;
+        }
+    } else {
+        Digit addCarry = 1;
+        Digit inputCarry = input[K - digitShift - 1] >> (digitBits - bitsShift);
+        for (size_t i = 0; i < digitShift; i++) {
+            Digit d = input[i + K - digitShift];
+            Digit summand = (d << bitsShift) | inputCarry;
+            Digit newCarry = 0;
+            result[i] = JSBigInt::digitAdd(summand, addCarry, newCarry);
+            addCarry = newCarry;
+            inputCarry = d >> (digitBits - bitsShift);
+        }
+        {
+            // result[digitShift] = (addCarry + iKPart) - i0Part
+            Digit d = input[K];
+            Digit iKPart = (d << bitsShift) | inputCarry;
+            Digit iKCarry = d >> (digitBits - bitsShift);
+            Digit newCarry = 0;
+            Digit sum = JSBigInt::digitAdd(addCarry, iKPart, newCarry);
+            addCarry = newCarry;
+            // {iKCarry} is less than a full digit, so we can merge {addCarry} into it without
+            // overflow.
+            iKCarry += addCarry;
+            d = input[0];
+            Digit i0Part = d << bitsShift;
+            result[digitShift] = JSBigInt::digitSub(sum, i0Part, borrow);
+            inputCarry = d >> (digitBits - bitsShift);
+            if (digitShift + 1 < K) {
+                d = input[1];
+                Digit subtrahend = (d << bitsShift) | inputCarry;
+                Digit newBorrow = 0;
+                result[digitShift + 1] = JSBigInt::digitSub2(iKCarry, subtrahend, borrow, newBorrow);
+                borrow = newBorrow;
+                inputCarry = d >> (digitBits - bitsShift);
+            }
+        }
+        for (size_t i = digitShift + 2; i < K; i++) {
+            Digit d = input[i - digitShift];
+            Digit subtrahend = (d << bitsShift) | inputCarry;
+            Digit newBorrow = 0;
+            result[i] = JSBigInt::digitSub2(0, subtrahend, borrow, newBorrow);
+            borrow = newBorrow;
+            inputCarry = d >> (digitBits - bitsShift);
+        }
+    }
+    // The virtual 1 in result[K] should be eliminated by {borrow}. If there is no borrow, then
+    // the virtual initialization was too much. Subtract 2^K + 1.
+    result[K] = 0;
+    if (borrow != 1 && subtractDigitAndPropagate(result.first(K), 1)) {
+        // The result must be 2^K.
+        zeroSpan(result.first(K));
+        result[K] = 1;
+    }
+}
+
+// Sets {result} := {input} * 2^powerOfTwo mod (2^K + 1). {input} is known to be zero from index
+// {zeroAbove} on.
+// This function is highly relevant for overall performance.
+static void shiftModFn(std::span<Digit> result, std::span<const Digit> input, size_t powerOfTwo, size_t zeroAbove = std::numeric_limits<size_t>::max())
+{
+    RELEASE_ASSERT(result.size() >= 2 && input.size() == result.size());
+    size_t K = result.size() - 1;
+    // The modulo-reduction amounts to a subtraction, which we combine with the shift as follows:
+    //   input  =  [ iK ][iK-1] ....  .... [ i1 ][ i0 ]
+    //   result =        [iX-1] .... [ i0 ] <---------- shift by {powerOfTwo}
+    //            -                  [ iK ] .... [ iX ]
+    // where "X" is the index "K - digitShift".
+    size_t digitShift = powerOfTwo / digitBits;
+    unsigned bitsShift = powerOfTwo % digitBits;
+    // By an analogous construction to the "digitShift >= K" case, it turns out that:
+    //    x * 2^{2K+m} == x * 2^m   mod 2^K + 1.
+    while (digitShift >= 2 * K)
+        digitShift -= 2 * K; // Faster than '%'!
+    if (digitShift >= K)
+        return shiftModFnLarge(result, input, digitShift, bitsShift);
+    Digit borrow = 0;
+    if (!bitsShift) {
+        // We do a single pass over {input}, starting by copying digits [i1] to [iX-1] to result
+        // indices digitShift+1 to K-1.
+        size_t i = 1;
+        // Read input digits unless we know they are zero.
+        size_t cap = std::min(K - digitShift, zeroAbove);
+        for (; i < cap; i++)
+            result[i + digitShift] = input[i];
+        // Any remaining work can hard-code the knowledge that input[i] == 0.
+        for (; i < K - digitShift; i++) {
+            ASSERT(!input[i]);
+            result[i + digitShift] = 0;
+        }
+        // Second phase: subtract input digits [iX] to [iK] from (virtually) zero-initialized
+        // result indices 0 to digitShift-1.
+        cap = std::min(K, zeroAbove);
+        for (; i < cap; i++) {
+            Digit d = input[i];
+            Digit newBorrow = 0;
+            result[i - K + digitShift] = JSBigInt::digitSub2(0, d, borrow, newBorrow);
+            borrow = newBorrow;
+        }
+        // Any remaining work can hard-code the knowledge that input[i] == 0.
+        for (; i < K; i++) {
+            ASSERT(!input[i]);
+            Digit newBorrow = 0;
+            result[i - K + digitShift] = JSBigInt::digitSub(0, borrow, newBorrow);
+            borrow = newBorrow;
+        }
+        // Last step: subtract [iK] from [i0] and store at result index digitShift.
+        Digit newBorrow = 0;
+        result[digitShift] = JSBigInt::digitSub2(input[0], input[K], borrow, newBorrow);
+        borrow = newBorrow;
+    } else {
+        // Same flow as before, but taking bitsShift != 0 into account.
+        // First phase: result indices digitShift+1 to K.
+        Digit carry = 0;
+        size_t i = 0;
+        // Read input digits unless we know they are zero.
+        size_t cap = std::min(K - digitShift, zeroAbove);
+        for (; i < cap; i++) {
+            Digit d = input[i];
+            result[i + digitShift] = (d << bitsShift) | carry;
+            carry = d >> (digitBits - bitsShift);
+        }
+        // Any remaining work can hard-code the knowledge that input[i] == 0.
+        for (; i < K - digitShift; i++) {
+            ASSERT(!input[i]);
+            result[i + digitShift] = carry;
+            carry = 0;
+        }
+        // Second phase: result indices 0 to digitShift - 1.
+        cap = std::min(K, zeroAbove);
+        for (; i < cap; i++) {
+            Digit d = input[i];
+            Digit newBorrow = 0;
+            result[i - K + digitShift] = JSBigInt::digitSub2(0, (d << bitsShift) | carry, borrow, newBorrow);
+            borrow = newBorrow;
+            carry = d >> (digitBits - bitsShift);
+        }
+        // Any remaining work can hard-code the knowledge that input[i] == 0.
+        if (i < K) {
+            ASSERT(!input[i]);
+            Digit newBorrow = 0;
+            result[i - K + digitShift] = JSBigInt::digitSub2(0, carry, borrow, newBorrow);
+            borrow = newBorrow;
+            carry = 0;
+            i++;
+        }
+        for (; i < K; i++) {
+            ASSERT(!input[i]);
+            Digit newBorrow = 0;
+            result[i - K + digitShift] = JSBigInt::digitSub(0, borrow, newBorrow);
+            borrow = newBorrow;
+        }
+        // Last step: compute result[digitShift].
+        Digit d = input[K];
+        Digit newBorrow = 0;
+        result[digitShift] = JSBigInt::digitSub2(result[digitShift], (d << bitsShift) | carry, borrow, newBorrow);
+        borrow = newBorrow;
+        // No carry left.
+        ASSERT(!(d >> (digitBits - bitsShift)));
+    }
+    result[K] = 0;
+    if (subtractDigitAndPropagate(result.subspan(digitShift + 1), borrow)) {
+        // Underflow means we subtracted too much. Add 2^K + 1.
+        addDigitAndPropagate(result, 1);
+        result[K]++;
+    }
+}
+
+// Part 2: FFT-based multiplication is very sensitive to appropriate choice of parameters. The
+// following functions choose the parameters that the subsequent actual computation will use. This
+// is partially based on formal constraints and partially on experimentally-determined heuristics.
+
+struct Parameters {
+    unsigned m { 0 }; // log2(n).
+    size_t K { 0 }; // Length of a residue in digits: arithmetic is mod F_n = 2^(K * digitBits) + 1.
+    size_t n { 0 }; // Number of chunks, which is the length of the transform.
+    size_t s { 0 }; // Length of an input chunk in digits.
+    size_t r { 0 }; // K * digitBits == r * n / 2 (outer layer) or r * n (inner layer).
+};
+// Since 2^(K * digitBits) == -1 (mod F_n), powers of two are roots of unity. {omega} and {theta}
+// below are exponents: multiplying by the root omega^k is a shift by omega * k bits.
+
+// Computes parameters for the main calculation, given the length {N} of the product in digits and
+// an {m}. See the paper for details.
+static Parameters computeParameters(size_t N, unsigned m)
+{
+    N *= digitBits;
+    size_t n = static_cast<size_t>(1) << m; // 2^m
+    size_t nhalf = n >> 1;
+    size_t s = (N + n - 1) >> m; // ceil(N/n)
+    s = roundUpToMultipleOf(digitBits, s);
+    size_t K = m + 2 * s + 1; // K must be at least this big...
+    K = roundUpToMultipleOf(nhalf, K); // ...and a multiple of n/2.
+
+    // We want recursive calls to make progress, so force K to be a multiple of 8 if it's above
+    // the recursion threshold. Otherwise, K must be a multiple of digitBits.
+    const unsigned threshold = (K + 1 >= innerThreshold * digitBits) ? 3 + log2DigitBits : log2DigitBits;
+    unsigned trailingZeros = std::countr_zero(K);
+    while (trailingZeros < threshold) {
+        K += (static_cast<size_t>(1) << trailingZeros);
+        trailingZeros = std::countr_zero(K);
+    }
+    size_t r = K >> (m - 1); // Which multiple of n/2?
+
+    ASSERT(!(K % digitBits));
+    ASSERT(!(s % digitBits));
+    return { m, K / digitBits, n, s / digitBits, r };
+}
+
+// Computes parameters for recursive invocations ("inner layer").
+static Parameters computeParametersInner(size_t N)
+{
+    unsigned maxM = std::countr_zero(N);
+    unsigned NBits = std::bit_width(N);
+    unsigned m = NBits - 4; // Don't let s get too small.
+    m = std::min(maxM, m);
+    N *= digitBits;
+    size_t n = static_cast<size_t>(1) << m; // 2^m
+    // We can't round up s in the inner layer, because N = n*s is fixed.
+    size_t s = N >> m;
+    ASSERT(N == s * n);
+    size_t K = m + 2 * s + 1; // K must be at least this big...
+    K = roundUpToMultipleOf(n, K); // ...and a multiple of n and digitBits.
+    K = roundUpToMultipleOf(digitBits, K);
+    size_t r = K >> m; // Which multiple?
+    ASSERT(!(K % digitBits));
+    ASSERT(!(s % digitBits));
+    return { m, K / digitBits, n, s / digitBits, r };
+}
+
+// Applies heuristics to decide whether {m} should be decremented, by looking at what would happen
+// to {K} and {s} if {m} was decremented.
+static bool shouldDecrementM(const Parameters& current, const Parameters& next, const Parameters& afterNext)
+{
+    // K == 64 seems to work particularly well.
+    if (current.K == 64 && next.K >= 112)
+        return false;
+    // Small values for s are never efficient.
+    if (current.s < 6)
+        return true;
+    // The time is roughly determined by K * n. When we decrement m, then n always halves, and K
+    // usually gets bigger, by up to 2x.
+    // For not-quite-so-small s, look at how much bigger K would get: if the K increase is small
+    // enough, making n smaller is worth it.
+    // Empirically, it's most meaningful to look at the K *after* next.
+    // The specific threshold values have been chosen by running many benchmarks on inputs of many
+    // sizes, and manually selecting thresholds that seemed to produce good results.
+    double factor = static_cast<double>(afterNext.K) / current.K;
+    if ((current.s == 6 && factor < 3.85)
+        || (current.s == 7 && factor < 3.73)
+        || (current.s == 8 && factor < 3.55)
+        || (current.s == 9 && factor < 3.50)
+        || factor < 3.4)
+        return true;
+    // If K is just below the recursion threshold, make sure we do recurse, unless doing so would
+    // be particularly inefficient (large inner K).
+    // If K is just above the recursion threshold, doubling it often makes the inner call more
+    // efficient.
+    if (current.K >= 160 && current.K < 250 && computeParametersInner(next.K).K < 28)
+        return true;
+    // If we found no reason to decrement, keep m as large as possible.
+    return false;
+}
+
+// Decides what parameters to use for a product of {N} digits.
+static Parameters getParameters(size_t N)
+{
+    unsigned NBits = std::bit_width(N);
+    unsigned maxM = NBits - 3; // Larger m make s too small.
+    maxM = std::max(log2DigitBits, maxM); // Smaller m break the logic below.
+    unsigned m = maxM;
+    Parameters current = computeParameters(N, m);
+    Parameters next = computeParameters(N, m - 1);
+    while (m > 2) {
+        Parameters afterNext = computeParameters(N, m - 2);
+        if (!shouldDecrementM(current, next, afterNext))
+            break;
+        m--;
+        current = next;
+        next = afterNext;
+    }
+    return current;
+}
+
+// Part 3: Fast Fourier Transformation.
+
+// Helper function for {FFTContainer::counterWeightAndRecombine} below. After counter-weighting,
+// coefficient k is the sum of k + 1 products of two s-digit chunks, so it is below
+// {threshold} * 2^(2 * s * digitBits); anything larger is a negative value wrapped mod F_n.
+static bool shouldBeNegative(std::span<const Digit> x, Digit threshold, size_t s)
+{
+    RELEASE_ASSERT(x.size() > 2 * s);
+    if (x[2 * s] >= threshold)
+        return true;
+    for (size_t i = 2 * s + 1; i < x.size(); i++) {
+        if (x[i] > 0)
+            return true;
+    }
+    return false;
+}
+
+} // namespace FFT
+
+class JSBigInt::FFTContainer {
+    WTF_MAKE_NONCOPYABLE(FFTContainer);
+public:
+    // {n} is the number of chunks, whose length is {K}+1.
+    // {K} determines F_n = 2^(K * digitBits) + 1.
+    FFTContainer(size_t n, size_t K)
+        : m_n(n)
+        , m_K(K)
+        , m_length(K + 1)
+        , m_storage(m_length * n)
+        , m_temp(m_length * 2)
+    {
+    }
+
+    void startDefault(std::span<const Digit> x, size_t chunkSize, size_t theta, size_t omega);
+    void start(std::span<const Digit> x, size_t chunkSize, size_t omega);
+
+    void normalizeAndRecombine(size_t omega, unsigned m, std::span<Digit> z, size_t chunkSize);
+    void counterWeightAndRecombine(size_t theta, unsigned m, std::span<Digit> z, size_t chunkSize);
+
+    void backwardFFT(size_t omega) { backwardFFT(/* start */ 0, m_n, omega); }
+
+    void pointwiseMultiply(const FFTContainer& other);
+
+private:
+    void forwardFFT(size_t start, size_t length, size_t omega);
+    void forwardFFTRecurse(size_t start, size_t half, size_t omega);
+    void backwardFFT(size_t start, size_t length, size_t omega);
+
+    std::span<Digit> part(size_t i) { return m_storage.mutableSpan().subspan(i * m_length, m_length); }
+    std::span<const Digit> part(size_t i) const { return m_storage.span().subspan(i * m_length, m_length); }
+    std::span<Digit> temp() { return m_temp.mutableSpan().first(m_length); }
+    std::span<Digit> doubleWidthTemp() { return m_temp.mutableSpan(); }
+
+    const size_t m_n; // Number of parts.
+    const size_t m_K; // Always m_length - 1.
+    const size_t m_length; // Length of each part, in digits.
+    Vector<Digit> m_storage; // Combined storage of all parts.
+    Vector<Digit> m_temp; // Temporary storage with size 2 * m_length.
+};
+
+// Reads {x} into the FFTContainer's internal storage, dividing it into chunks while doing so;
+// then performs the forward FFT.
+void JSBigInt::FFTContainer::startDefault(std::span<const Digit> x, size_t chunkSize, size_t theta, size_t omega)
+{
+    RELEASE_ASSERT(chunkSize < m_length);
+    size_t currentTheta = 0;
+    size_t i = 0;
+    for (; i < m_n && !x.empty(); i++, currentTheta += theta) {
+        chunkSize = std::min(chunkSize, x.size());
+        // For the inner layer of pointwiseMultiply, x.size() == m_n * chunkSize + 1, because the
+        // outer layer's "K" is passed as the inner layer's "N". Since x is (mod Fn)-normalized on
+        // the outer layer, there is the rare corner case where x[m_n * chunkSize] == 1. Detect that
+        // case, and handle the extra bit as part of the last chunk; we always have the space.
+        if (i == m_n - 1 && x.size() == chunkSize + 1) {
+            ASSERT(x[chunkSize] <= 1);
+            chunkSize++;
+        }
+        if (currentTheta) {
+            // Multiply with theta^i, and reduce modulo 2^K + 1.
+            // We pass theta as a shift amount; it really means 2^theta.
+            copyAndZeroExtend(temp(), x.first(chunkSize));
+            FFT::shiftModFn(part(i), temp(), currentTheta, chunkSize);
+        } else
+            copyAndZeroExtend(part(i), x.first(chunkSize));
+        x = x.subspan(chunkSize);
+    }
+    ASSERT(x.empty());
+    for (; i < m_n; i++)
+        zeroSpan(part(i));
+    forwardFFT(/* start */ 0, m_n, omega);
+}
+
+// Like {startDefault} with theta == 0, optimized for the case where ~half of the container will
+// be filled with padding zeros: the first level of the forward FFT then combines each part with
+// zero, so it is folded into the load.
+void JSBigInt::FFTContainer::start(std::span<const Digit> x, size_t chunkSize, size_t omega)
+{
+    RELEASE_ASSERT(chunkSize < m_length);
+    if (x.size() > m_n * chunkSize / 2)
+        return startDefault(x, chunkSize, /* theta */ 0, omega);
+    size_t nhalf = m_n / 2;
+    // Unrolled first iteration.
+    chunkSize = std::min(chunkSize, x.size());
+    copyAndZeroExtend(part(0), x.first(chunkSize));
+    copyAndZeroExtend(part(nhalf), x.first(chunkSize));
+    x = x.subspan(chunkSize);
+    size_t i = 1;
+    for (; i < nhalf && !x.empty(); i++) {
+        chunkSize = std::min(chunkSize, x.size());
+        copyAndZeroExtend(part(i), x.first(chunkSize));
+        size_t w = omega * i;
+        FFT::shiftModFn(part(i + nhalf), part(i), w, chunkSize);
+        x = x.subspan(chunkSize);
+    }
+    for (; i < nhalf; i++) {
+        zeroSpan(part(i));
+        zeroSpan(part(i + nhalf));
+    }
+    forwardFFTRecurse(/* start */ 0, nhalf, omega);
+}
+
+// Forward transformation.
+// We use the "DIF" aka "decimation in frequency" transform, because it leaves the result in "bit
+// reversed" order, which is precisely what we need as input for the "DIT" aka "decimation in
+// time" backwards transform.
+void JSBigInt::FFTContainer::forwardFFT(size_t start, size_t length, size_t omega)
+{
+    ASSERT(!(length & 1));
+    size_t half = length / 2;
+    FFT::sumDiff(part(start), part(start + half), part(start), part(start + half));
+    for (size_t k = 1; k < half; k++) {
+        FFT::sumDiff(part(start + k), temp(), part(start + k), part(start + half + k));
+        size_t w = omega * k;
+        FFT::shiftModFn(part(start + half + k), temp(), w);
+    }
+    forwardFFTRecurse(start, half, omega);
+}
+
+// Recursive step of {forwardFFT}, also entered directly by {start}.
+void JSBigInt::FFTContainer::forwardFFTRecurse(size_t start, size_t half, size_t omega)
+{
+    if (half > 1) {
+        forwardFFT(start, half, 2 * omega);
+        forwardFFT(start + half, half, 2 * omega);
+    }
+}
+
+// Backward transformation.
+// We use the "DIT" aka "decimation in time" transform here, because it turns bit-reversed input
+// into normally sorted output.
+void JSBigInt::FFTContainer::backwardFFT(size_t start, size_t length, size_t omega)
+{
+    ASSERT(!(length & 1));
+    size_t half = length / 2;
+    // Don't recurse for half == 2, as pointwiseMultiply already performed the first level of the
+    // backwards FFT (the butterflies on adjacent parts).
+    if (half > 2) {
+        backwardFFT(start, half, 2 * omega);
+        backwardFFT(start + half, half, 2 * omega);
+    }
+    FFT::sumDiff(part(start), part(start + half), part(start), part(start + half));
+    for (size_t k = 1; k < half; k++) {
+        size_t w = omega * (length - k);
+        FFT::shiftModFn(temp(), part(start + half + k), w);
+        FFT::sumDiff(part(start + k), part(start + half + k), part(start + k), temp());
+    }
+}
+
+// Recombines the result's parts into {z}, after backwards FFT.
+void JSBigInt::FFTContainer::normalizeAndRecombine(size_t omega, unsigned m, std::span<Digit> z, size_t chunkSize)
+{
+    zeroSpan(z);
+    size_t zIndex = 0;
+    // 2^(m_n * omega) == 1 (mod F_n), so this shift multiplies by 2^-m, i.e. divides by n as the
+    // inverse transform requires.
+    const size_t shift = m_n * omega - m;
+    // The parts that would land beyond {z} are zero.
+    for (size_t i = 0; i < m_n && zIndex < z.size(); i++, zIndex += chunkSize) {
+        FFT::shiftModFn(temp(), part(i), shift);
+        Digit carry = inplaceAddAndPropagate(z.subspan(zIndex), temp());
+        ASSERT_UNUSED(carry, !carry);
+    }
+}
+
+// Same as {normalizeAndRecombine} above, but for the needs of the recursive invocation ("inner
+// layer") of FFT multiplication, where an additional counter-weighting step is required.
+void JSBigInt::FFTContainer::counterWeightAndRecombine(size_t theta, unsigned m, std::span<Digit> z, size_t chunkSize)
+{
+    RELEASE_ASSERT(z.size() > (m_n - 1) * chunkSize);
+    zeroSpan(z);
+    size_t zIndex = 0;
+    for (size_t k = 0; k < m_n; k++, zIndex += chunkSize) {
+        // shift = -theta * k - m, taken modulo 2 * m_n * theta (the order of 2^theta).
+        size_t shift = theta * k + m;
+        ASSERT(shift <= 2 * m_n * theta);
+        if (shift)
+            shift = 2 * m_n * theta - shift;
+        auto shifted = temp();
+        FFT::shiftModFn(shifted, part(k), shift);
+        size_t remainingZ = z.size() - zIndex;
+        if (FFT::shouldBeNegative(shifted, k + 1, chunkSize)) {
+            // Subtract F_n from input before adding to result. We use the following transformation
+            // (knowing that X < F_n):
+            // Z + (X - F_n) == Z - (F_n - X)
+            Digit borrowZ = 0;
+            Digit borrowFn = 0;
+            {
+                // i == 0:
+                Digit d = digitSub(1, shifted[0], borrowFn);
+                z[zIndex] = digitSub(z[zIndex], d, borrowZ);
+            }
+            size_t i = 1;
+            for (; i < m_K && i < remainingZ; i++) {
+                Digit newBorrowFn = 0;
+                Digit d = digitSub2(0, shifted[i], borrowFn, newBorrowFn);
+                borrowFn = newBorrowFn;
+                Digit newBorrowZ = 0;
+                z[zIndex + i] = digitSub2(z[zIndex + i], d, borrowZ, newBorrowZ);
+                borrowZ = newBorrowZ;
+            }
+            ASSERT(i == m_K);
+            for (; i < m_length && i < remainingZ; i++) {
+                Digit newBorrowFn = 0;
+                Digit d = digitSub2(1, shifted[i], borrowFn, newBorrowFn);
+                borrowFn = newBorrowFn;
+                Digit newBorrowZ = 0;
+                z[zIndex + i] = digitSub2(z[zIndex + i], d, borrowZ, newBorrowZ);
+                borrowZ = newBorrowZ;
+            }
+            ASSERT(!borrowFn);
+            for (; borrowZ > 0 && i < remainingZ; i++) {
+                Digit newBorrowZ = 0;
+                z[zIndex + i] = digitSub(z[zIndex + i], borrowZ, newBorrowZ);
+                borrowZ = newBorrowZ;
+            }
+        } else {
+            // The carry might be != 0 here if z was negative before. That's fine.
+            inplaceAddAndPropagate(z.subspan(zIndex), shifted);
+        }
+    }
+}
+
+// Pointwise multiplication of the parts.
+void JSBigInt::FFTContainer::pointwiseMultiply(const FFTContainer& other)
+{
+    RELEASE_ASSERT(m_n == other.m_n && m_length == other.m_length);
+    auto result = doubleWidthTemp();
+    auto reduceAndButterfly = [&](size_t i) {
+        FFT::modFnDoubleWidth(part(i), result);
+        // To improve cache friendliness, we perform the first level of the backwards FFT here.
+        if (i & 1)
+            FFT::sumDiff(part(i - 1), part(i), part(i - 1), part(i));
+    };
+
+    // Requiring m_K to be a multiple of 4 makes sure that the inner FFT gets to split the work
+    // into at least 4 chunks.
+    if (m_length < FFT::innerThreshold || (m_K & 3)) {
+        // Karatsuba multiplies the parts, and all products share its scratch space.
+        Vector<Digit> scratch;
+        if (m_length >= karatsubaThreshold)
+            scratch.grow(4 * karatsubaLength(m_length));
+        for (size_t i = 0; i < m_n; i++) {
+            karatsubaChunk(result, part(i), other.part(i), scratch.mutableSpan());
+            reduceAndButterfly(i);
+        }
+        return;
+    }
+
+    // Recursive invocation ("inner layer"), which needs an additional weighting by powers of
+    // theta. All products share the containers; squaring needs only one.
+    auto params = FFT::computeParametersInner(m_K);
+    size_t omega = 2 * params.r; // 2^omega is a primitive n-th root of unity mod F_n.
+    size_t theta = params.r; // 2^theta is a primitive 2n-th root, the weight.
+    bool isSquare = this == &other;
+    FFTContainer a(params.n, params.K);
+    std::optional<FFTContainer> b;
+    if (!isSquare)
+        b.emplace(params.n, params.K);
+    for (size_t i = 0; i < m_n; i++) {
+        a.startDefault(part(i), params.s, theta, omega);
+        if (isSquare)
+            a.pointwiseMultiply(a);
+        else {
+            b->startDefault(other.part(i), params.s, theta, omega);
+            a.pointwiseMultiply(*b);
+        }
+        a.backwardFFT(omega);
+        a.counterWeightAndRecombine(theta, params.m, result, params.s);
+        reduceAndButterfly(i);
+    }
+}
+
+// Part 4: Tying everything together into a multiplication algorithm.
+std::span<JSBigInt::Digit> JSBigInt::multiplyFFT(std::span<const Digit> x, std::span<const Digit> y, std::span<Digit> result)
+{
+    ASSERT(x.size() >= y.size());
+    ASSERT(shouldUseFFT(x.size(), y.size()));
+    RELEASE_ASSERT(result.size() >= x.size() + y.size());
+    auto z = result.first(x.size() + y.size());
+
+    auto params = FFT::getParameters(x.size() + y.size());
+    size_t omega = params.r; // 2^omega is a primitive n-th root of unity mod F_n.
+    FFTContainer a(params.n, params.K);
+    a.start(x, params.s, omega);
+    if (x.data() == y.data() && x.size() == y.size()) {
+        // Squaring.
+        a.pointwiseMultiply(a);
+    } else {
+        FFTContainer b(params.n, params.K);
+        b.start(y, params.s, omega);
+        a.pointwiseMultiply(b);
+    }
+    a.backwardFFT(omega);
+    a.normalizeAndRecombine(omega, params.m, z, params.s);
+    return z;
 }
 
 ALWAYS_INLINE std::span<JSBigInt::Digit> JSBigInt::multiplyDigitsInto(std::span<const Digit> x, std::span<const Digit> y, std::span<Digit> result)
@@ -1225,6 +2455,12 @@ ALWAYS_INLINE std::span<JSBigInt::Digit> JSBigInt::multiplyDigitsInto(std::span<
     }
     if (y.size() == 1)
         return multiplySingle(x, y[0], result);
+    if (shouldUseFFT(x.size(), y.size()))
+        return multiplyFFT(x, y, result);
+    if (y.size() >= toom3Threshold)
+        return multiplyToom3(x, y, result);
+    if (y.size() >= karatsubaThreshold)
+        return multiplyKaratsuba(x, y, result);
     if (shouldUseComba(x.size(), y.size()))
         return multiplyComba(x, y, result);
     return multiplySchoolbook(x, y, result);
@@ -1296,18 +2532,8 @@ JSBigInt::ImplResult JSBigInt::multiplyImpl(JSGlobalObject* globalObject, BigInt
 
 JSValue JSBigInt::multiply(JSGlobalObject* globalObject, JSBigInt* x, JSBigInt* y)
 {
-    return tryConvertToBigInt32(multiplyImpl(globalObject, HeapBigIntImpl { x }, HeapBigIntImpl { y }));
+    return multiplyImpl(globalObject, HeapBigIntImpl { x }, HeapBigIntImpl { y }).payload;
 }
-#if USE(BIGINT32)
-JSValue JSBigInt::multiply(JSGlobalObject* globalObject, int32_t x, JSBigInt* y)
-{
-    return tryConvertToBigInt32(multiplyImpl(globalObject, Int32BigIntImpl { x }, HeapBigIntImpl { y }));
-}
-JSValue JSBigInt::multiply(JSGlobalObject* globalObject, JSBigInt* x, int32_t y)
-{
-    return tryConvertToBigInt32(multiplyImpl(globalObject, HeapBigIntImpl { x }, Int32BigIntImpl { y }));
-}
-#endif
 
 // The algorithm is from "Division by Invariant Integers using Multiplication", Granlund and Montgomery, PLDI'94.
 // https://gmplib.org/~tege/divcnst-pldi94.pdf
@@ -1368,7 +2594,7 @@ public:
     }
 
 private:
-    static ALWAYS_INLINE Digit NODELETE calculateInverse(Digit d)
+    NODELETE static ALWAYS_INLINE Digit calculateInverse(Digit d)
     {
         ASSERT(d & (1ULL << (digitBits - 1))); // d is already normalized.
         TwoDigit limit = ~static_cast<TwoDigit>(0);
@@ -1447,7 +2673,7 @@ JSBigInt::Digit JSBigInt::inplaceSub(std::span<Digit> z, std::span<const Digit> 
 
 bool JSBigInt::greaterThanOrEqual(std::span<const Digit> a, std::span<const Digit> b)
 {
-    ASSERT(a.size() == b.size());
+    RELEASE_ASSERT(a.size() == b.size());
     for (size_t i = a.size(); i-- > 0;) {
         if (a[i] != b[i])
             return a[i] > b[i];
@@ -1457,9 +2683,9 @@ bool JSBigInt::greaterThanOrEqual(std::span<const Digit> a, std::span<const Digi
 
 static std::span<JSBigInt::Digit> spanCopy(std::span<JSBigInt::Digit> z, std::span<const JSBigInt::Digit> x)
 {
-    if (z.data() == x.data())
-        return z;
-    memmoveSpan(z, x);
+    RELEASE_ASSERT(z.size() >= x.size());
+    if (z.data() != x.data())
+        memmoveSpan(z, x);
     return z.first(x.size());
 }
 
@@ -1468,7 +2694,7 @@ static std::span<JSBigInt::Digit> spanCopy(std::span<JSBigInt::Digit> z, std::sp
 std::span<JSBigInt::Digit> JSBigInt::leftShift(std::span<Digit> z, std::span<const Digit> x, unsigned shift)
 {
     ASSERT(shift < digitBits);
-    ASSERT(z.size() >= x.size());
+    RELEASE_ASSERT(z.size() >= x.size());
     if (shift == 0)
         return spanCopy(z, x);
 
@@ -1480,11 +2706,11 @@ std::span<JSBigInt::Digit> JSBigInt::leftShift(std::span<Digit> z, std::span<con
         carry = d >> (digitBits - shift);
     }
 
-    if (i < z.size())
-        z[i++] = carry;
-    else {
-        ASSERT(carry == 0);
+    if (i < z.size()) {
+        z[i] = carry;
+        return z.first(i + 1);
     }
+    ASSERT(!carry);
     return z.first(i);
 }
 
@@ -1501,30 +2727,32 @@ std::span<JSBigInt::Digit> JSBigInt::rightShift(std::span<Digit> z, std::span<co
         return { };
 
     RELEASE_ASSERT(z.size() >= x.size());
+    z = z.first(x.size());
     Digit carry = x[0] >> shift;
-    size_t last = x.size() - 1;
-    size_t i = 0;
-    for (; i < last; i++) {
+    size_t last = z.size() - 1;
+    for (size_t i = 0; i < last; i++) {
         Digit d = x[i + 1];
         z[i] = (d << (digitBits - shift)) | carry;
         carry = d >> shift;
     }
-    z[i++] = carry;
-    return z.first(x.size());
+    z.back() = carry;
+    return z;
 }
 
 // Computes Q(uotient) and R(emainder) for A/B, such that
 // Q = (A - R) / B, with 0 <= R < B.
 // Both Q and R are optional: callers that are only interested in one of them
 // can pass the other with len == 0.
-// If Q is present, its length must be at least A.len - B.len + 1.
+// If Q is present, its length must be at least A.len - B.len + 1, or A.len - B.len if the top
+// digit of the quotient is known to be zero.
 // If R is present, its length must be at least B.len.
+// Callers must not assume either returned span is trimmed of leading zero digits.
 // See Knuth, Volume 2, section 4.3.1, Algorithm D.
 std::tuple<std::span<JSBigInt::Digit>, std::span<JSBigInt::Digit>> JSBigInt::divideSchoolbook(std::span<Digit> q, std::span<Digit> r, std::span<const Digit> a, std::span<const Digit> b)
 {
     RELEASE_ASSERT(b.size() >= 2); // Use divideSingle otherwise.
     RELEASE_ASSERT(a.size() >= b.size()); // No-op otherwise.
-    RELEASE_ASSERT(q.empty() || q.size() >= a.size() - b.size() + 1);
+    RELEASE_ASSERT(q.empty() || q.size() >= a.size() - b.size());
     RELEASE_ASSERT(r.empty() || r.size() >= b.size());
 
     // The unusual variable names inside this function are consistent with
@@ -1532,6 +2760,10 @@ std::tuple<std::span<JSBigInt::Digit>, std::span<JSBigInt::Digit>> JSBigInt::div
     // Maintaining this consistency is probably more useful than trying to
     // come up with more descriptive names for them.
     const size_t n = b.size();
+    // Every divisor reaching here is a BigInt's digits or a cached-modulo buffer, so this cannot
+    // fail. Bounding n from above is what tells the compiler n + 1 cannot wrap; without it the
+    // window indexing below re-tests its bounds once per quotient digit.
+    RELEASE_ASSERT(n <= maxLength);
     const size_t m = a.size() - n;
 
     // D1.
@@ -1557,20 +2789,29 @@ std::tuple<std::span<JSBigInt::Digit>, std::span<JSBigInt::Digit>> JSBigInt::div
 
     // U holds the (continuously updated) remaining part of the dividend, which
     // eventually becomes the remainder.
-    Vector<Digit, 16> u(a.size() + 1);
+    Vector<Digit, 32> u(a.size() + 1);
     auto uSpan = u.mutableSpan();
     {
         auto filled = leftShift(uSpan, a, shift);
+        RELEASE_ASSERT(filled.size() <= uSpan.size());
         if (uSpan.size() != filled.size())
             zeroSpan(uSpan.subspan(filled.size()));
     }
-    RELEASE_ASSERT(uSpan.size() == a.size() + 1);
 
     // In each iteration, {qhatv} holds {divisor} * {current quotient digit}.
     // "v" is the book's name for {divisor}, "qhat" the current quotient digit.
     Vector<Digit, 16> qhatv(n + 1);
     auto qhatvSpan = qhatv.mutableSpan();
     RELEASE_ASSERT(qhatvSpan.size() == n + 1);
+    RELEASE_ASSERT(qhatvSpan.size() > normalizedDivisor.size());
+
+    // Each iteration reads and writes the n+1 digit window of U starting at its own digit, and
+    // writes one digit of Q. Bounding both up front is what proves every access inside the loop in
+    // range without a test at each one.
+    RELEASE_ASSERT(m <= uSpan.size());
+    RELEASE_ASSERT(n + 1 <= uSpan.size() - m);
+    if (!q.empty())
+        q = q.first(std::min(m + 1, q.size()));
 
     // D2.
     // Iterate over the dividend's digits (like the "grad school" algorithm).
@@ -1580,25 +2821,27 @@ std::tuple<std::span<JSBigInt::Digit>, std::span<JSBigInt::Digit>> JSBigInt::div
     Digit vn2 = normalizedDivisor[n - 2];
     DigitDiv digitDiv(vn1);
     for (size_t j = m + 1; j-- > 0;) {
+        auto window = uSpan.subspan(j, n + 1);
+
         // D3.
         // Estimate the current iteration's quotient digit (see Knuth for details).
         // {qhat} is the current quotient digit.
         Digit qhat = std::numeric_limits<Digit>::max();
 
         // {ujn} is the dividend's most significant remaining digit.
-        Digit ujn = uSpan[j + n];
+        Digit ujn = window[n];
         if (ujn != vn1) {
             // {rhat} is the current iteration's remainder.
             Digit rhat = 0;
             // Estimate the current quotient digit by dividing the most significant
             // digits of dividend and divisor. The result will not be too small,
             // but could be a bit too large.
-            qhat = digitDiv.div(ujn, uSpan[j + n - 1], rhat);
+            qhat = digitDiv.div(ujn, window[n - 1], rhat);
 
             // Decrement the quotient estimate as needed by looking at the next
             // digit, i.e. by testing whether
             // qhat * v_{n-2} > (rhat << digitBits) + u_{j+n-2}.
-            Digit ujn2 = uSpan[j + n - 2];
+            Digit ujn2 = window[n - 2];
             while (productGreaterThan(qhat, vn2, rhat, ujn2)) {
                 qhat--;
                 Digit prevRhat = rhat;
@@ -1614,36 +2857,269 @@ std::tuple<std::span<JSBigInt::Digit>, std::span<JSBigInt::Digit>> JSBigInt::div
         // it from the dividend. If there was "borrow", then the quotient digit
         // was one too high, so we must correct it and undo one subtraction of
         // the (shifted) divisor.
-        if (qhat != 0) {
+        if (qhat) {
             auto filled = multiplySingle(normalizedDivisor, qhat, qhatvSpan);
-            if (qhatvSpan.size() != filled.size())
-                zeroSpan(qhatvSpan.subspan(filled.size()));
+            ASSERT_UNUSED(filled, filled.size() == qhatvSpan.size());
 
-            Digit c = inplaceSub(uSpan.subspan(j), qhatvSpan);
+            Digit c = inplaceSub(window, qhatvSpan);
             if (c) {
-                c = inplaceAdd(uSpan.subspan(j), normalizedDivisor);
-                uSpan[j + n] = uSpan[j + n] + c;
+                c = inplaceAdd(window, normalizedDivisor);
+                window[n] = window[n] + c;
                 qhat--;
             }
         }
 
-        if (!q.empty()) {
-            if (j >= q.size())
-                RELEASE_ASSERT(qhat == 0);
-            else
-                q[j] = qhat;
-        }
+        if (j < q.size())
+            q[j] = qhat;
+        else
+            ASSERT(q.empty() || !qhat);
     }
 
-    // Determine the actual quotient length: it's m+1 if q[m] is non-zero, otherwise m.
-    auto qResult = q;
-    if (!q.empty())
-        qResult = q.first(m + 1);
     auto rResult = r;
     if (!r.empty())
         rResult = rightShift(r, uSpan, shift);
 
-    return { qResult, rResult };
+    return { q, rResult };
+}
+
+// Burnikel-Ziegler division, ported from V8 [1].
+// Reference: "Fast Recursive Division" by Christoph Burnikel and Joachim Ziegler, Research Report
+// MPI-I-98-1-022, Max-Planck-Institut fuer Informatik, 1998.
+//
+// [1]: https://source.chromium.org/chromium/chromium/src/+/main:v8/src/bigint/div-burnikel.cc
+static constexpr size_t burnikelZieglerThreshold = 16;
+static constexpr size_t minBurnikelZieglerDivisorSize = 24;
+static constexpr size_t minBurnikelZieglerQuotientSize = 48;
+
+// Q := A / B and R := A % B for B normalized (its top bit is set), A of exactly twice B's length and
+// A's top half less than B, so that Q has B's length too. Every digit of Q and R is written.
+void JSBigInt::burnikelZieglerBasecase(std::span<Digit> q, std::span<Digit> r, std::span<const Digit> a, std::span<const Digit> b)
+{
+    RELEASE_ASSERT(q.size() == b.size());
+    RELEASE_ASSERT(r.size() == b.size());
+    ASSERT(b.back() >> (digitBits - 1));
+    a = normalize(a);
+    auto comparison = compareDigits(a, b);
+    if (comparison != ComparisonResult::GreaterThan) {
+        zeroSpan(q);
+        if (comparison == ComparisonResult::Equal) {
+            // If A == B, then Q = 1, R = 0.
+            zeroSpan(r);
+            q.front() = 1;
+        } else {
+            // If A < B, then Q = 0, R = A.
+            copyAndZeroExtend(r, a);
+        }
+        return;
+    }
+    auto [quotient, remainder] = divideSchoolbook(q, r, a, b);
+    zeroSpan(q.subspan(quotient.size()));
+    zeroSpan(r.subspan(remainder.size()));
+}
+
+// Algorithm 2 from the paper. Variable names same as there.
+// Returns Q(uotient) and R(emainder) for A/B, with B having two thirds the size of A = [A1, A2, A3].
+// {scratch} holds the product D = Qhat * B2 and, while D is not live yet, the recursion.
+void JSBigInt::burnikelZieglerD3n2n(std::span<Digit> q, std::span<Digit> r, std::span<const Digit> a1a2, std::span<const Digit> a3, std::span<const Digit> b, std::span<Digit> scratch)
+{
+    RELEASE_ASSERT(!(b.size() & 1));
+    size_t n = b.size() / 2;
+    RELEASE_ASSERT(a1a2.size() == 2 * n);
+    RELEASE_ASSERT(a3.size() == n);
+    RELEASE_ASSERT(q.size() == n);
+    RELEASE_ASSERT(r.size() == 2 * n);
+    RELEASE_ASSERT(scratch.size() >= 2 * n);
+    // Actual condition is stricter than length: A < B * 2^(digitBits * n)
+    ASSERT(compareDigits(a1a2, b) == ComparisonResult::LessThan);
+    // 1. Split A into three parts A = [A1, A2, A3] with Ai < 2^(digitBits * n).
+    auto a1 = a1a2.subspan(n);
+    auto a2 = a1a2.first(n);
+    // 2. Split B into two parts B = [B1, B2] with Bi < 2^(digitBits * n).
+    auto b1 = b.subspan(n);
+    auto b2 = b.first(n);
+    // 3. Distinguish the cases A1 < B1 or A1 >= B1.
+    auto qhat = q;
+    auto r1 = r.subspan(n);
+    Digit r1High = 0;
+    if (compareDigits(a1, b1) == ComparisonResult::LessThan) {
+        // 3a. If A1 < B1, compute Qhat = floor([A1, A2] / B1) with remainder R1 using algorithm
+        //     D2n1n.
+        burnikelZieglerD2n1n(qhat, r1, a1a2, b1, scratch);
+    } else {
+        // 3b. If A1 >= B1, set Qhat = 2^(digitBits * n) - 1 and set R1 = [A1, A2] - [B1, 0] + [0, B1]
+        memsetSpan(qhat, 0xFF);
+        // Step 1: compute A1 - B1, which can't underflow because of the comparison guarding this
+        // else-branch, and always has a one-digit result because of this function's
+        // preconditions.
+        subZeroPadded(r1, a1, b1);
+        ASSERT(normalize(std::span<const Digit>(r1)).size() <= 1);
+        r1High = r1.front();
+        // Step 2: compute A2 + B1.
+        r1High += addAndReturnCarry(r1, a2, b1);
+    }
+    // 4. Compute D = Qhat * B2 using (Karatsuba) multiplication.
+    auto d = scratch.first(2 * n);
+    multiplyZeroPadded(qhat, b2, d);
+    // 5. Compute Rhat = R1*2^(digitBits * n) + A3 - D = [R1, A3] - D.
+    copyAndZeroExtend(r.first(n), a3);
+    // 6. As long as Rhat < 0, repeat:
+    while (!r1High && !greaterThanOrEqual(r, d)) {
+        // 6a. Rhat = Rhat + B
+        r1High += inplaceAdd(r, b);
+        // 6b. Qhat = Qhat - 1
+        Digit qhatBorrow = subtractDigitAndPropagate(qhat, /* borrow */ 1);
+        ASSERT_UNUSED(qhatBorrow, !qhatBorrow);
+    }
+    // 5. Compute Rhat = R1*2^(digitBits * n) + A3 - D = [R1, A3] - D.
+    Digit borrow = inplaceSub(r, d);
+    ASSERT_UNUSED(borrow, borrow == r1High);
+    ASSERT(compareDigits(r, b) == ComparisonResult::LessThan);
+    // 7. Return R = Rhat, Q = Qhat.
+}
+
+// Algorithm 1 from the paper. Variable names same as there.
+// Returns Q(uotient) and R(emainder) for A/B, with A twice the size of B.
+// {scratch} must have room for the recursion, 2 * B.size() digits.
+void JSBigInt::burnikelZieglerD2n1n(std::span<Digit> q, std::span<Digit> r, std::span<const Digit> a, std::span<const Digit> b, std::span<Digit> scratch)
+{
+    size_t n = b.size();
+    RELEASE_ASSERT(a.size() == 2 * n);
+    RELEASE_ASSERT(q.size() == n);
+    RELEASE_ASSERT(r.size() == n);
+    // A < B * 2^(digitBits * n)
+    ASSERT(compareDigits(a.subspan(n), b) == ComparisonResult::LessThan);
+    // 1. If n is odd or smaller than some convenient constant, compute Q and R by school division
+    //    and return.
+    if ((n & 1) || n < burnikelZieglerThreshold)
+        return burnikelZieglerBasecase(q, r, a, b);
+    RELEASE_ASSERT(scratch.size() >= 2 * n);
+    // 2. Split A into four parts A = [A1, ..., A4] with Ai < 2^(digitBits * n / 2). Split B into
+    //    two parts [B2, B1] with Bi < 2^(digitBits * n / 2).
+    auto a1a2 = a.subspan(n);
+    auto a3 = a.subspan(n / 2, n / 2);
+    auto a4 = a.first(n / 2);
+    // 3. Compute the high part Q1 of floor(A/B) as Q1 = floor([A1, A2, A3] / [B1, B2]) with
+    //    remainder R1 = [R11, R12], using algorithm D3n2n. R1 outlives the recursion, so it takes
+    //    the front of {scratch} and the recursion the rest.
+    auto r1 = scratch.first(n);
+    auto recursionScratch = scratch.subspan(n);
+    burnikelZieglerD3n2n(q.subspan(n / 2), r1, a1a2, a3, b, recursionScratch);
+    // 4. Compute the low part Q2 of floor(A/B) as Q2 = floor([R11, R12, A4] / [B1, B2]) with
+    //    remainder R, using algorithm D3n2n.
+    burnikelZieglerD3n2n(q.first(n / 2), r, r1, a4, b, recursionScratch);
+    // 5. Return Q = [Q1, Q2] and R.
+}
+
+// Algorithm 3 from the paper. Variable names same as there.
+// Returns Q(uotient) and R(emainder) for A/B (no size restrictions). Both Q and R are optional. Every
+// digit of Q and of R is written.
+std::tuple<std::span<JSBigInt::Digit>, std::span<JSBigInt::Digit>> JSBigInt::divideBurnikelZiegler(std::span<Digit> q, std::span<Digit> r, std::span<const Digit> a, std::span<const Digit> b)
+{
+    RELEASE_ASSERT(a.size() >= b.size());
+    RELEASE_ASSERT(r.empty() || r.size() >= b.size());
+    RELEASE_ASSERT(q.empty() || q.size() > a.size() - b.size());
+    // Bounding the operands from above is what tells the compiler the block sizes below cannot wrap.
+    RELEASE_ASSERT(a.size() <= maxLength);
+    ASSERT(a.back());
+    ASSERT(b.back());
+    size_t quotientLength = a.size() - b.size() + 1;
+    size_t s = b.size();
+    // The requirements are:
+    // - n >= s, n as small as possible.
+    // - m must be a power of two.
+    // 1. Set m = min {2^k | 2^k * burnikelZieglerThreshold > s}.
+    size_t m = static_cast<size_t>(1) << std::bit_width(s / burnikelZieglerThreshold);
+    // 2. Set j = roundup(s/m) and n = j * m.
+    size_t j = (s + m - 1) / m;
+    size_t n = j * m;
+    // 3. Set sigma = max{tao | 2^tao * B < 2^(digitBits * n)}.
+    unsigned sigma = clz(b.back());
+    size_t digitShift = n - s;
+    // We need an extra digit if A's top digit does not have enough space for the left-shift by
+    // {sigma}. Additionally, the top bit of A must be 0 (see "-1" in step 5 below), which combined
+    // with B being normalized (i.e. B's top bit is 1) ensures the preconditions of the helper
+    // functions.
+    size_t extraDigit = clz(a.back()) < sigma + 1 ? 1 : 0;
+    size_t aLength = a.size() + digitShift + extraDigit;
+    // 4. Set B = B * 2^sigma to normalize B. Shift A by the same amount.
+    // Usage of temp: B[n], Z[2n], Ri[n], Qi[n], scratch for the recursion [2n], A[aLength].
+    Vector<Digit> temp(n * 7 + aLength);
+    auto tempSpan = temp.mutableSpan();
+    auto bShifted = tempSpan.first(n);
+    auto z = tempSpan.subspan(n, 2 * n);
+    auto ri = tempSpan.subspan(3 * n, n);
+    auto qi = tempSpan.subspan(4 * n, n);
+    auto scratch = tempSpan.subspan(5 * n, 2 * n);
+    auto aShifted = tempSpan.subspan(7 * n, aLength);
+    zeroSpan(bShifted.first(digitShift));
+    auto shiftedDivisor = leftShift(bShifted.subspan(digitShift), b, sigma);
+    ASSERT_UNUSED(shiftedDivisor, shiftedDivisor.size() == s);
+    b = bShifted;
+    zeroSpan(aShifted.first(digitShift));
+    auto shiftedDividend = leftShift(aShifted.subspan(digitShift), a, sigma);
+    // A shift of zero copies a's digits without the carry digit.
+    zeroSpan(aShifted.subspan(digitShift + shiftedDividend.size()));
+    a = aShifted;
+    // 5. Set t = min{t >= 2 | A < 2^(digitBits * t * n - 1)}.
+    size_t t = std::max<size_t>((aLength + n - 1) / n, 2);
+    // Every block below the top one is a full n digits of Q.
+    RELEASE_ASSERT(q.empty() || q.size() >= n * (t - 2));
+    // 6. Split A conceptually into t blocks.
+    // 7. Set Z_(t-2) = [A_(t-1), A_(t-2)].
+    copyAndZeroExtend(z, clampedSubspan(a, n * (t - 2), 2 * n));
+    // 8. For i from t-2 downto 0 do:
+    {
+        // First iteration unrolled and specialized.
+        // We might not have n digits at the top of Q, so use temporary storage for Qi...
+        burnikelZieglerD2n1n(qi, ri, z, b, scratch);
+        if (!q.empty()) {
+            // ...but there *will* be enough space for any non-zero result digits!
+            auto quotientChunk = normalize(std::span<const Digit>(qi));
+            auto target = q.subspan(n * (t - 2));
+            ASSERT(quotientChunk.size() <= target.size());
+            copyAndZeroExtend(target, quotientChunk);
+        }
+    }
+    // Now loop over any remaining iterations.
+    for (size_t i : std::views::iota(size_t { 0 }, t - 2) | std::views::reverse) {
+        // 8b. If i > 0, set Z_(i-1) = [Ri, A_(i-1)].
+        // (De-duped with unrolled first iteration, hence reading A_(i).)
+        copyAndZeroExtend(z.subspan(n), ri);
+        copyAndZeroExtend(z.first(n), clampedSubspan(a, n * i, n));
+        // 8a. Using algorithm D2n1n compute Qi, Ri such that Zi = B*Qi + Ri.
+        burnikelZieglerD2n1n(q.empty() ? qi : q.subspan(i * n, n), ri, z, b, scratch);
+    }
+    // 9. Return Q = [Q_(t-2), ..., Q_0] and R = R_0 * 2^(-sigma).
+    ASSERT(std::ranges::all_of(ri.first(digitShift), [](Digit digit) {
+        return !digit;
+    }));
+    if (!r.empty()) {
+        auto shifted = rightShift(r, ri.subspan(digitShift), sigma);
+        zeroSpan(r.subspan(shifted.size()));
+        r = r.first(s);
+    }
+    if (!q.empty())
+        q = q.first(quotientLength);
+    return { q, r };
+}
+
+static constexpr bool shouldUseBurnikelZiegler(size_t dividendSize, size_t divisorSize)
+{
+    return divisorSize >= minBurnikelZieglerDivisorSize && dividendSize - divisorSize + 1 >= minBurnikelZieglerQuotientSize;
+}
+
+// Computes Q(uotient) and R(emainder) for A/B with the algorithm suited to the operands' sizes.
+// Either Q or R may be empty; Q, when present, must have at least A.len - B.len + 1 digits. The
+// returned spans are not normalized.
+std::tuple<std::span<JSBigInt::Digit>, std::span<JSBigInt::Digit>> JSBigInt::divideDigitsInto(std::span<Digit> q, std::span<Digit> r, std::span<const Digit> a, std::span<const Digit> b)
+{
+    RELEASE_ASSERT(b.size() >= 2);
+    RELEASE_ASSERT(a.size() >= b.size());
+    RELEASE_ASSERT(q.empty() || q.size() > a.size() - b.size());
+    RELEASE_ASSERT(r.empty() || r.size() >= b.size());
+    if (shouldUseBurnikelZiegler(a.size(), b.size()))
+        return divideBurnikelZiegler(q, r, a, b);
+    return divideSchoolbook(q, r, a, b);
 }
 
 static ALWAYS_INLINE JSBigInt::Digit estimateQhat(std::span<const JSBigInt::Digit> a, std::span<const JSBigInt::Digit> b)
@@ -1846,24 +3322,14 @@ JSBigInt::ImplResult JSBigInt::divideImpl(JSGlobalObject* globalObject, BigIntIm
     }
 
     Vector<Digit, 16> q(qLength);
-    auto [qSpan, rSpan] = divideSchoolbook(q.mutableSpan(), { }, xSpan, ySpan);
+    auto [qSpan, rSpan] = divideDigitsInto(q.mutableSpan(), { }, xSpan, ySpan);
     RELEASE_AND_RETURN(scope, tryCreateFromImpl(globalObject, vm, resultSign, qSpan));
 }
 
 JSValue JSBigInt::divide(JSGlobalObject* globalObject, JSBigInt* x, JSBigInt* y)
 {
-    return tryConvertToBigInt32(divideImpl(globalObject, HeapBigIntImpl { x }, HeapBigIntImpl { y }));
+    return divideImpl(globalObject, HeapBigIntImpl { x }, HeapBigIntImpl { y }).payload;
 }
-#if USE(BIGINT32)
-JSValue JSBigInt::divide(JSGlobalObject* globalObject, JSBigInt* x, int32_t y)
-{
-    return tryConvertToBigInt32(divideImpl(globalObject, HeapBigIntImpl { x }, Int32BigIntImpl { y }));
-}
-JSValue JSBigInt::divide(JSGlobalObject* globalObject, int32_t x, JSBigInt* y)
-{
-    return tryConvertToBigInt32(divideImpl(globalObject, Int32BigIntImpl { x }, HeapBigIntImpl { y }));
-}
-#endif
 
 template <typename BigIntImpl>
 JSBigInt* JSBigInt::copy(JSGlobalObject* globalObject, BigIntImpl x)
@@ -1898,7 +3364,7 @@ JSBigInt::ImplResult JSBigInt::unaryMinusImpl(JSGlobalObject* globalObject, BigI
 
 JSValue JSBigInt::unaryMinus(JSGlobalObject* globalObject, JSBigInt* x)
 {
-    return tryConvertToBigInt32(unaryMinusImpl(globalObject, HeapBigIntImpl { x }));
+    return unaryMinusImpl(globalObject, HeapBigIntImpl { x }).payload;
 }
 
 JSBigInt::ComparisonResult JSBigInt::compareDigits(std::span<const Digit> x, std::span<const Digit> y)
@@ -1966,7 +3432,7 @@ std::span<JSBigInt::Digit> JSBigInt::divideDigits(std::span<Digit> quotient, std
         return quotient.first(1);
     }
 
-    auto [quotientSpan, remainderSpan] = divideSchoolbook(quotient, { }, x, y);
+    auto [quotientSpan, remainderSpan] = divideDigitsInto(quotient, { }, x, y);
     return normalize(quotientSpan);
 }
 
@@ -2013,7 +3479,7 @@ JSValue JSBigInt::sqrt(JSGlobalObject* globalObject, JSBigInt* bigInt)
         result = spanCopy(resultStorage.mutableSpan(), next);
     }
 
-    RELEASE_AND_RETURN(scope, tryConvertToBigInt32(tryCreateFromImpl(globalObject, vm, false, result)));
+    RELEASE_AND_RETURN(scope, tryCreateFromImpl(globalObject, vm, false, result));
 }
 
 // https://tc39.es/proposal-bigint-math/#sec-bigint.cbrt
@@ -2054,13 +3520,13 @@ JSValue JSBigInt::cbrt(JSGlobalObject* globalObject, JSBigInt* bigInt)
         result = spanCopy(resultStorage.mutableSpan(), next);
     }
 
-    RELEASE_AND_RETURN(scope, tryConvertToBigInt32(tryCreateFromImpl(globalObject, vm, sign, result)));
+    RELEASE_AND_RETURN(scope, tryCreateFromImpl(globalObject, vm, sign, result));
 }
 
-// Compute the multiplicative inverse Inv ≈ floor(2^(2n*digitBits) / B) for cached modulo.
-// Given divisor B with n digits, the inverse has n+1 digits.
+// Compute the multiplicative inverse Inv, approximately floor(2^(2n*digitBits) / B), for cached
+// modulo. Given divisor B with n digits, the inverse has n+1 digits.
 // Uses V8's bit-negation trick to avoid a (2n+1)-digit dividend:
-//   A = ~(B << n) ≈ 2^(2n) - B*2^n - 1, then Inv = A/B + 2^n (undo the subtraction).
+//   A = ~(B << n), approximately 2^(2n) - B*2^n - 1, then Inv = A/B + 2^n (undo the subtraction).
 //
 // This is computing I in Algorithm 2.5 in the following reference.
 // R. P. Brent and P. Zimmermann, Modern Computer Arithmetic. Cambridge, U.K.: Cambridge University Press, 2010.
@@ -2075,16 +3541,16 @@ void JSBigInt::cachedModMakeInverse(VM& vm, std::span<const Digit> b)
     // Construct A (2n digits) using bit-negation trick:
     // A[0..n-1] = ~0 (all 1-bits), A[n..2n-1] = ~B[i-n]
     Vector<Digit, 2 * maxCachedModDivisorSize> a(2 * n);
-    size_t i = 0;
-    for (; i < n; i++)
-        a[i] = ~static_cast<Digit>(0);
-    for (; i < 2 * n; i++)
-        a[i] = ~b[i - n];
+    auto aSpan = a.mutableSpan();
+    memsetSpan(aSpan.first(n), 0xFF);
+    auto aHigh = aSpan.subspan(n);
+    for (size_t i = 0; i < n; i++)
+        aHigh[i] = ~b[i];
 
     // Inv = A / B. Since A has 2n digits and B has n digits,
     // quotient has at most n+1 digits (which is invLen).
     auto inv = vm.m_bigIntCachedInverse.mutableSpan();
-    divideSchoolbook(inv, { }, a.span(), b);
+    divideSchoolbook(inv, { }, aSpan, b);
 
     // Undo the bit-negation: add 1 to the upper part (starting at digit n).
     // This corresponds to adding back 2^n that was subtracted by the trick.
@@ -2289,7 +3755,7 @@ void JSBigInt::cachedModFold(std::span<Digit> r, std::span<const Digit> a, std::
 // scratch buffer becomes a stack array with no zeroing. The arithmetic is identical to cachedMod;
 // see the commentary there for the algorithm and the error bound the corrective loop relies on.
 template<size_t N, size_t ASize>
-ALWAYS_INLINE void JSBigInt::cachedModFixed(VM& vm, std::span<Digit, N> r, std::span<const Digit, ASize> a, std::span<const Digit, N> b)
+ALWAYS_INLINE void JSBigInt::cachedModFixed(std::span<Digit, N> r, std::span<const Digit, ASize> a, std::span<const Digit, N> b, std::span<const Digit, N + 1> inv)
 {
     static_assert(N >= 2);
     static_assert(ASize >= N && ASize <= 2 * N);
@@ -2297,8 +3763,6 @@ ALWAYS_INLINE void JSBigInt::cachedModFixed(VM& vm, std::span<Digit, N> r, std::
     constexpr size_t invSize = N + 1;
     constexpr size_t startPos = 2 * N - 2;
     constexpr size_t scratchSize = ASize + invSize;
-
-    auto inv = vm.m_bigIntCachedInverse.span().first<invSize>();
 
     // Step 1: high digits of A * Inv. Only digits from startPos up are computed, so the low part
     // of scratch is left untouched here and is overwritten by step 3 before it is read.
@@ -2353,9 +3817,9 @@ ALWAYS_INLINE void JSBigInt::cachedModFixed(VM& vm, std::span<Digit, N> r, std::
 std::span<const JSBigInt::Digit> JSBigInt::cachedMod(VM& vm, std::span<Digit> r, std::span<const Digit> a, std::span<const Digit> b)
 {
     size_t n = b.size();
-    ASSERT(n >= 2 && n <= maxCachedModDivisorSize);
+    RELEASE_ASSERT(n >= 2 && n <= maxCachedModDivisorSize);
     ASSERT(a.size() >= n && a.size() <= 2 * n);
-    ASSERT(r.size() >= n);
+    RELEASE_ASSERT(r.size() >= n);
 
     r = r.first(n);
 
@@ -2387,11 +3851,11 @@ std::span<const JSBigInt::Digit> JSBigInt::cachedMod(VM& vm, std::span<Digit> r,
         return r;
     }
 
-    // cachedModFixed reads the inverse through a static-extent span, which has no bounds check of
-    // its own, and the size-agnostic path below indexes it up to n. Both rely on the inverse having
-    // been rebuilt for this divisor, which happens in cachedModMakeInverse when the divisor is
-    // armed.
-    ASSERT(vm.m_bigIntCachedInverse.size() == n + 1);
+    // Both the size-specialized path below and the size-agnostic code after it index the inverse up
+    // to n, and rely on it having been rebuilt for this divisor, which happens in
+    // cachedModMakeInverse when the divisor is armed. Asserting the size here rather than trusting
+    // it also lets the compiler fold away the bounds check on every one of those accesses.
+    RELEASE_ASSERT(vm.m_bigIntCachedInverse.size() == n + 1);
     auto inv = vm.m_bigIntCachedInverse.span().first(n + 1);
 
     // Divisors up to maxFixedCachedModDivisorSize digits get a size-specialized path. With every
@@ -2409,7 +3873,7 @@ std::span<const JSBigInt::Digit> JSBigInt::cachedMod(VM& vm, std::span<Digit> r,
         auto dispatchDividend = [&]<size_t N, size_t ASize>(auto&& self) ALWAYS_INLINE_LAMBDA -> bool {
             if constexpr (ASize <= 2 * N) {
                 if (a.size() == ASize) {
-                    cachedModFixed<N, ASize>(vm, r.first<N>(), a.first<ASize>(), b.first<N>());
+                    cachedModFixed<N, ASize>(r.first<N>(), a.first<ASize>(), b.first<N>(), inv.first<N + 1>());
                     return true;
                 }
                 return self.template operator()<N, ASize + 1>(self);
@@ -2490,18 +3954,20 @@ std::span<const JSBigInt::Digit> JSBigInt::cachedMod(VM& vm, std::span<Digit> r,
     constexpr unsigned maxCachedModScratchSize = 3 * maxCachedModDivisorSize + 1;
     ASSERT(scratchSpace <= maxCachedModScratchSize);
     Vector<Digit, maxCachedModScratchSize> scratch(scratchSpace);
+    auto scratchSpan = scratch.mutableSpan();
+    RELEASE_ASSERT(scratchSpan.size() > 2 * n);
     if (a.size() >= inv.size())
-        multiplySpecialHigh(a, inv, scratch.mutableSpan(), startPos);
+        multiplySpecialHigh(a, inv, scratchSpan, startPos);
     else
-        multiplySpecialHigh(inv, a, scratch.mutableSpan(), startPos);
+        multiplySpecialHigh(inv, a, scratchSpan, startPos);
 
     // Step 2: Extract estimated quotient Q from position 2n in the product.
     // This means right-shifting 2n digits.
-    auto qSpan = scratch.span().subspan(2 * n);
+    auto qSpan = scratchSpan.subspan(2 * n);
 
     // Step 3: Compute product_low = B * Q (only low n+1 digits needed).
     // Reuse the low part of scratch for product_low (no overlap with qSpan).
-    auto productLow = scratch.mutableSpan().first(n + 1);
+    auto productLow = scratchSpan.first(n + 1);
     multiplySpecialLow(b, qSpan, productLow);
 
     // Step 4: R = A[0..n-1] - product_low[0..n-1].
@@ -2615,24 +4081,14 @@ JSBigInt::ImplResult JSBigInt::remainderImpl(JSGlobalObject* globalObject, BigIn
     if (xSpan.size() == ySpan.size())
         rSpan = remainderSameSize(r.mutableSpan(), xSpan, ySpan);
     else
-        rSpan = std::get<1>(divideSchoolbook({ }, r.mutableSpan(), xSpan, ySpan));
+        rSpan = std::get<1>(divideDigitsInto({ }, r.mutableSpan(), xSpan, ySpan));
     RELEASE_AND_RETURN(scope, tryCreateFromImpl(globalObject, vm, x.sign(), rSpan));
 }
 
 JSValue JSBigInt::remainder(JSGlobalObject* globalObject, JSBigInt* x, JSBigInt* y)
 {
-    return tryConvertToBigInt32(remainderImpl(globalObject, HeapBigIntImpl { x }, HeapBigIntImpl { y }));
+    return remainderImpl(globalObject, HeapBigIntImpl { x }, HeapBigIntImpl { y }).payload;
 }
-#if USE(BIGINT32)
-JSValue JSBigInt::remainder(JSGlobalObject* globalObject, JSBigInt* x, int32_t y)
-{
-    return tryConvertToBigInt32(remainderImpl(globalObject, HeapBigIntImpl { x }, Int32BigIntImpl { y }));
-}
-JSValue JSBigInt::remainder(JSGlobalObject* globalObject, int32_t x, JSBigInt* y)
-{
-    return tryConvertToBigInt32(remainderImpl(globalObject, Int32BigIntImpl { x }, HeapBigIntImpl { y }));
-}
-#endif
 
 JSBigInt::ImplResult JSBigInt::absoluteAddOne(JSGlobalObject* globalObject, std::span<const Digit> x, bool resultSign)
 {
@@ -2700,19 +4156,14 @@ JSBigInt::ImplResult JSBigInt::incImpl(JSGlobalObject* globalObject, BigIntImpl 
 
 JSValue JSBigInt::inc(JSGlobalObject* globalObject, JSBigInt* x)
 {
-    return tryConvertToBigInt32(incImpl(globalObject, HeapBigIntImpl { x }));
+    return incImpl(globalObject, HeapBigIntImpl { x }).payload;
 }
 
 template <typename BigIntImpl>
 JSBigInt::ImplResult JSBigInt::decImpl(JSGlobalObject* globalObject, BigIntImpl x)
 {
-    if (x.isZero()) {
-#if USE(BIGINT32)
-        return jsBigInt32(-1);
-#else
+    if (x.isZero())
         return createFrom(globalObject, -1);
-#endif
-    }
 
     auto xSpan = x.digits();
     if (!x.sign())
@@ -2722,7 +4173,7 @@ JSBigInt::ImplResult JSBigInt::decImpl(JSGlobalObject* globalObject, BigIntImpl 
 
 JSValue JSBigInt::dec(JSGlobalObject* globalObject, JSBigInt* x)
 {
-    return tryConvertToBigInt32(decImpl(globalObject, HeapBigIntImpl { x }));
+    return decImpl(globalObject, HeapBigIntImpl { x }).payload;
 }
 
 template <typename BigIntImpl1, typename BigIntImpl2>
@@ -2747,18 +4198,8 @@ JSBigInt::ImplResult JSBigInt::addImpl(JSGlobalObject* globalObject, BigIntImpl1
 }
 JSValue JSBigInt::add(JSGlobalObject* globalObject, JSBigInt* x, JSBigInt* y)
 {
-    return tryConvertToBigInt32(addImpl(globalObject, HeapBigIntImpl { x }, HeapBigIntImpl { y }));
+    return addImpl(globalObject, HeapBigIntImpl { x }, HeapBigIntImpl { y }).payload;
 }
-#if USE(BIGINT32)
-JSValue JSBigInt::add(JSGlobalObject* globalObject, JSBigInt* x, int32_t y)
-{
-    return tryConvertToBigInt32(addImpl(globalObject, HeapBigIntImpl { x }, Int32BigIntImpl { y }));
-}
-JSValue JSBigInt::add(JSGlobalObject* globalObject, int32_t x, JSBigInt* y)
-{
-    return tryConvertToBigInt32(addImpl(globalObject, Int32BigIntImpl { x }, HeapBigIntImpl { y }));
-}
-#endif
 
 template <typename BigIntImpl1, typename BigIntImpl2>
 JSBigInt::ImplResult JSBigInt::subImpl(JSGlobalObject* globalObject, BigIntImpl1 x, BigIntImpl2 y)
@@ -2782,18 +4223,8 @@ JSBigInt::ImplResult JSBigInt::subImpl(JSGlobalObject* globalObject, BigIntImpl1
 
 JSValue JSBigInt::sub(JSGlobalObject* globalObject, JSBigInt* x, JSBigInt* y)
 {
-    return tryConvertToBigInt32(subImpl(globalObject, HeapBigIntImpl { x }, HeapBigIntImpl { y }));
+    return subImpl(globalObject, HeapBigIntImpl { x }, HeapBigIntImpl { y }).payload;
 }
-#if USE(BIGINT32)
-JSValue JSBigInt::sub(JSGlobalObject* globalObject, JSBigInt* x, int32_t y)
-{
-    return tryConvertToBigInt32(subImpl(globalObject, HeapBigIntImpl { x }, Int32BigIntImpl { y }));
-}
-JSValue JSBigInt::sub(JSGlobalObject* globalObject, int32_t x, JSBigInt* y)
-{
-    return tryConvertToBigInt32(subImpl(globalObject, Int32BigIntImpl { x }, HeapBigIntImpl { y }));
-}
-#endif
 
 template <typename BigIntImpl1, typename BigIntImpl2>
 JSBigInt::ImplResult JSBigInt::bitwiseAndImpl(JSGlobalObject* globalObject, BigIntImpl1 x, BigIntImpl2 y)
@@ -2846,18 +4277,8 @@ JSBigInt::ImplResult JSBigInt::bitwiseAndImpl(JSGlobalObject* globalObject, BigI
 
 JSValue JSBigInt::bitwiseAnd(JSGlobalObject* globalObject, JSBigInt* x, JSBigInt* y)
 {
-    return tryConvertToBigInt32(bitwiseAndImpl(globalObject, HeapBigIntImpl { x }, HeapBigIntImpl { y }));
+    return bitwiseAndImpl(globalObject, HeapBigIntImpl { x }, HeapBigIntImpl { y }).payload;
 }
-#if USE(BIGINT32)
-JSValue JSBigInt::bitwiseAnd(JSGlobalObject* globalObject, JSBigInt* x, int32_t y)
-{
-    return tryConvertToBigInt32(bitwiseAndImpl(globalObject, HeapBigIntImpl { x }, Int32BigIntImpl { y }));
-}
-JSValue JSBigInt::bitwiseAnd(JSGlobalObject* globalObject, int32_t x, JSBigInt* y)
-{
-    return tryConvertToBigInt32(bitwiseAndImpl(globalObject, Int32BigIntImpl { x }, HeapBigIntImpl { y }));
-}
-#endif
 
 template <typename BigIntImpl1, typename BigIntImpl2>
 JSBigInt::ImplResult JSBigInt::bitwiseOrImpl(JSGlobalObject* globalObject, BigIntImpl1 x, BigIntImpl2 y)
@@ -2918,18 +4339,8 @@ JSBigInt::ImplResult JSBigInt::bitwiseOrImpl(JSGlobalObject* globalObject, BigIn
 
 JSValue JSBigInt::bitwiseOr(JSGlobalObject* globalObject, JSBigInt* x, JSBigInt* y)
 {
-    return tryConvertToBigInt32(bitwiseOrImpl(globalObject, HeapBigIntImpl { x }, HeapBigIntImpl { y }));
+    return bitwiseOrImpl(globalObject, HeapBigIntImpl { x }, HeapBigIntImpl { y }).payload;
 }
-#if USE(BIGINT32)
-JSValue JSBigInt::bitwiseOr(JSGlobalObject* globalObject, JSBigInt* x, int32_t y)
-{
-    return tryConvertToBigInt32(bitwiseOrImpl(globalObject, HeapBigIntImpl { x }, Int32BigIntImpl { y }));
-}
-JSValue JSBigInt::bitwiseOr(JSGlobalObject* globalObject, int32_t x, JSBigInt* y)
-{
-    return tryConvertToBigInt32(bitwiseOrImpl(globalObject, Int32BigIntImpl { x }, HeapBigIntImpl { y }));
-}
-#endif
 
 template <typename BigIntImpl1, typename BigIntImpl2>
 JSBigInt::ImplResult JSBigInt::bitwiseXorImpl(JSGlobalObject* globalObject, BigIntImpl1 x, BigIntImpl2 y)
@@ -2984,18 +4395,8 @@ JSBigInt::ImplResult JSBigInt::bitwiseXorImpl(JSGlobalObject* globalObject, BigI
 
 JSValue JSBigInt::bitwiseXor(JSGlobalObject* globalObject, JSBigInt* x, JSBigInt* y)
 {
-    return tryConvertToBigInt32(bitwiseXorImpl(globalObject, HeapBigIntImpl { x }, HeapBigIntImpl { y }));
+    return bitwiseXorImpl(globalObject, HeapBigIntImpl { x }, HeapBigIntImpl { y }).payload;
 }
-#if USE(BIGINT32)
-JSValue JSBigInt::bitwiseXor(JSGlobalObject* globalObject, JSBigInt* x, int32_t y)
-{
-    return tryConvertToBigInt32(bitwiseXorImpl(globalObject, HeapBigIntImpl { x }, Int32BigIntImpl { y }));
-}
-JSValue JSBigInt::bitwiseXor(JSGlobalObject* globalObject, int32_t x, JSBigInt* y)
-{
-    return tryConvertToBigInt32(bitwiseXorImpl(globalObject, Int32BigIntImpl { x }, HeapBigIntImpl { y }));
-}
-#endif
 
 template <typename BigIntImpl1, typename BigIntImpl2>
 JSBigInt::ImplResult JSBigInt::leftShiftImpl(JSGlobalObject* globalObject, BigIntImpl1 x, BigIntImpl2 y)
@@ -3011,22 +4412,8 @@ JSBigInt::ImplResult JSBigInt::leftShiftImpl(JSGlobalObject* globalObject, BigIn
 
 JSValue JSBigInt::leftShift(JSGlobalObject* globalObject, JSBigInt* x, JSBigInt* y)
 {
-    return tryConvertToBigInt32(leftShiftImpl(globalObject, HeapBigIntImpl { x }, HeapBigIntImpl { y }));
+    return leftShiftImpl(globalObject, HeapBigIntImpl { x }, HeapBigIntImpl { y }).payload;
 }
-#if USE(BIGINT32)
-JSValue JSBigInt::leftShift(JSGlobalObject* globalObject, JSBigInt* x, int32_t y)
-{
-    return tryConvertToBigInt32(leftShiftImpl(globalObject, HeapBigIntImpl { x }, Int32BigIntImpl { y }));
-}
-JSValue JSBigInt::leftShift(JSGlobalObject* globalObject, int32_t x, JSBigInt* y)
-{
-    return tryConvertToBigInt32(leftShiftImpl(globalObject, Int32BigIntImpl { x }, HeapBigIntImpl { y }));
-}
-JSValue JSBigInt::leftShiftSlow(JSGlobalObject* globalObject, int32_t x, int32_t y)
-{
-    return tryConvertToBigInt32(leftShiftImpl(globalObject, Int32BigIntImpl { x }, Int32BigIntImpl { y }));
-}
-#endif
 
 template <typename BigIntImpl1, typename BigIntImpl2>
 JSBigInt::ImplResult JSBigInt::signedRightShiftImpl(JSGlobalObject* globalObject, BigIntImpl1 x, BigIntImpl2 y)
@@ -3042,18 +4429,8 @@ JSBigInt::ImplResult JSBigInt::signedRightShiftImpl(JSGlobalObject* globalObject
 
 JSValue JSBigInt::signedRightShift(JSGlobalObject* globalObject, JSBigInt* x, JSBigInt* y)
 {
-    return tryConvertToBigInt32(signedRightShiftImpl(globalObject, HeapBigIntImpl { x }, HeapBigIntImpl { y }));
+    return signedRightShiftImpl(globalObject, HeapBigIntImpl { x }, HeapBigIntImpl { y }).payload;
 }
-#if USE(BIGINT32)
-JSValue JSBigInt::signedRightShift(JSGlobalObject* globalObject, JSBigInt* x, int32_t y)
-{
-    return tryConvertToBigInt32(signedRightShiftImpl(globalObject, HeapBigIntImpl { x }, Int32BigIntImpl { y }));
-}
-JSValue JSBigInt::signedRightShift(JSGlobalObject* globalObject, int32_t x, JSBigInt* y)
-{
-    return tryConvertToBigInt32(signedRightShiftImpl(globalObject, Int32BigIntImpl { x }, HeapBigIntImpl { y }));
-}
-#endif
 
 template <typename BigIntImpl>
 JSBigInt::ImplResult JSBigInt::bitwiseNotImpl(JSGlobalObject* globalObject, BigIntImpl x)
@@ -3073,7 +4450,7 @@ JSBigInt::ImplResult JSBigInt::bitwiseNotImpl(JSGlobalObject* globalObject, BigI
 
 JSValue JSBigInt::bitwiseNot(JSGlobalObject* globalObject, JSBigInt* x)
 {
-    return tryConvertToBigInt32(bitwiseNotImpl(globalObject, HeapBigIntImpl { x }));
+    return bitwiseNotImpl(globalObject, HeapBigIntImpl { x }).payload;
 }
 
 // {carry} must point to an initialized Digit and will either be incremented
@@ -3343,10 +4720,6 @@ JSBigInt::ComparisonResult JSBigInt::compare(JSBigInt* x, int64_t y)
 JSBigInt::ComparisonResult JSBigInt::compare(JSValue x, int64_t y)
 {
     ASSERT(x.isBigInt());
-#if USE(BIGINT32)
-    if (x.isBigInt32())
-        return compareImpl(Int32BigIntImpl { x.bigInt32AsInt32() }, Int64BigIntImpl { y });
-#endif
     return compare(x.asHeapBigInt(), y);
 }
 
@@ -3358,38 +4731,19 @@ JSBigInt::ComparisonResult JSBigInt::compare(JSBigInt* x, uint64_t y)
 JSBigInt::ComparisonResult JSBigInt::compare(JSValue x, uint64_t y)
 {
     ASSERT(x.isBigInt());
-#if USE(BIGINT32)
-    if (x.isBigInt32())
-        return compareImpl(Int32BigIntImpl { x.bigInt32AsInt32() }, Int64BigIntImpl { y });
-#endif
     return compare(x.asHeapBigInt(), y);
 }
 
 JSBigInt::ComparisonResult JSBigInt::compare(JSValue x, JSValue y)
 {
     ASSERT(x.isBigInt() && y.isBigInt());
-#if USE(BIGINT32)
-    if (x.isBigInt32() && y.isBigInt32()) {
-        int32_t x1 = x.asBigInt32();
-        int32_t y1 = y.asBigInt32();
-        if (x1 == y1)
-            return JSBigInt::ComparisonResult::Equal;
-        if (x1 < y1)
-            return JSBigInt::ComparisonResult::LessThan;
-        return JSBigInt::ComparisonResult::GreaterThan;
-    }
-    if (x.isBigInt32())
-        return compare(x.bigInt32AsInt32(), y.asHeapBigInt());
-    if (y.isBigInt32())
-        return compare(x.asHeapBigInt(), y.bigInt32AsInt32());
-#endif
     return compare(x.asHeapBigInt(), y.asHeapBigInt());
 }
 
 std::span<JSBigInt::Digit> JSBigInt::addSchoolbook(std::span<const Digit> x, std::span<const Digit> y, std::span<Digit> result)
 {
     RELEASE_ASSERT(x.size() >= y.size());
-    RELEASE_ASSERT(result.size() >= (x.size() + 1));
+    RELEASE_ASSERT(result.size() > x.size());
     Digit carry = 0;
     size_t i = 0;
     for (; i < y.size(); i++) {
@@ -3603,12 +4957,12 @@ inline bool JSBigInt::productGreaterThan(Digit factor1, Digit factor2, Digit hig
 //                   v     v     v     v
 // result: [  0 ][ x3 ][ r2 ][ r1 ][ r0 ]
 template<typename BitwiseOp>
-inline std::span<JSBigInt::Digit> JSBigInt::absoluteBitwiseOp(std::span<const Digit> x, std::span<const Digit> y, ExtraDigitsHandling extraDigits, BitwiseOp&& op, std::span<Digit> result)
+inline std::span<JSBigInt::Digit> JSBigInt::absoluteBitwiseOp(std::span<const Digit> x, std::span<const Digit> y, ExtraDigitsHandling extraDigits, NOESCAPE const BitwiseOp& op, std::span<Digit> result)
 {
     if (x.size() < y.size())
         std::swap(x, y);
 
-    ASSERT(x.size() >= y.size());
+    RELEASE_ASSERT(x.size() >= y.size());
 
     size_t numPairs = y.size();
     size_t maxLength = x.size();
@@ -3672,7 +5026,7 @@ std::span<JSBigInt::Digit> JSBigInt::absoluteXor(std::span<const Digit> x, std::
 
 std::span<JSBigInt::Digit> JSBigInt::absoluteAddOne(std::span<const Digit> x, std::span<Digit> result)
 {
-    ASSERT(result.size() >= addOneLength(x));
+    RELEASE_ASSERT(result.size() > x.size());
     Digit carry = 1;
     size_t i = 0;
     for (; i < x.size(); i++) {
@@ -3688,7 +5042,7 @@ std::span<JSBigInt::Digit> JSBigInt::absoluteAddOne(std::span<const Digit> x, st
 std::span<JSBigInt::Digit> JSBigInt::absoluteSubOne(std::span<const Digit> x, std::span<Digit> result)
 {
     ASSERT(!x.empty());
-    ASSERT(result.size() >= subOneLength(x));
+    RELEASE_ASSERT(result.size() >= x.size());
     Digit borrow = 1;
     for (size_t i = 0; i < x.size(); i++) {
         Digit newBorrow = 0;
@@ -3725,6 +5079,7 @@ JSBigInt::ImplResult JSBigInt::leftShiftByAbsolute(JSGlobalObject* globalObject,
 
     Vector<Digit, 16> resultVector(resultLength);
     auto result = resultVector.mutableSpan();
+    RELEASE_ASSERT(result.size() == resultLength);
     if (!bitsShift) {
         size_t i = 0;
         for (; i < digitShift; i++)
@@ -3804,6 +5159,8 @@ JSBigInt::ImplResult JSBigInt::rightShiftByAbsolute(JSGlobalObject* globalObject
     ASSERT(resultLength <= length);
     Vector<Digit, 16> resultVector(resultLength);
     auto result = resultVector.mutableSpan();
+    RELEASE_ASSERT(result.size() == resultLength);
+    RELEASE_ASSERT(resultLength >= 1);
 
     if (!bitsShift) {
         result[resultLength - 1] = 0;
@@ -3947,17 +5304,108 @@ String JSBigInt::toStringBasePowerOfTwo(VM& vm, JSGlobalObject* nullOrGlobalObje
     return StringImpl::adopt(WTF::move(resultString));
 }
 
+// Divide-and-conquer conversion to string, ported from V8 [1]. The divisor of a level is the square
+// of the divisor of the level below, so a division splits a chunk into two halves that produce the
+// same number of characters.
+//
+// [1]: https://source.chromium.org/chromium/chromium/src/+/main:v8/src/bigint/tostring.cc
+static constexpr size_t toStringDivideAndConquerThreshold = 12;
+
+class JSBigInt::ToStringFormatter {
+    WTF_MAKE_NONCOPYABLE(ToStringFormatter);
+public:
+    ToStringFormatter(unsigned radix, std::span<const Digit>, std::span<Latin1Character> out);
+
+    size_t format() { return format(m_divisors.size(), m_digits, m_out.size(), m_scratch); }
+
+private:
+    size_t format(size_t depth, std::span<const Digit> chunk, size_t position, std::span<Digit> scratch);
+
+    unsigned m_radix;
+    size_t m_chunkChars;
+    std::span<const Digit> m_digits;
+    std::span<Latin1Character> m_out;
+    Vector<Digit, 128> m_storage;
+    Vector<std::span<const Digit>, 16> m_divisors;
+    std::span<Digit> m_scratch;
+};
+
+JSBigInt::ToStringFormatter::ToStringFormatter(unsigned radix, std::span<const Digit> digits, std::span<Latin1Character> out)
+    : m_radix(radix)
+    , m_chunkChars(digitBits * bitsPerCharTableMultiplier / maxBitsPerCharTable[radix])
+    , m_digits(digits)
+    , m_out(out)
+{
+    auto bitLength = [](std::span<const Digit> x) {
+        return x.size() * digitBits - clz(x.back());
+    };
+    Vector<size_t, 16> sizes;
+    sizes.append(1);
+    m_storage.append(digitPow(radix, m_chunkChars));
+    while (bitLength(m_storage.span().last(sizes.last())) * 2 - 1 <= bitLength(digits)) {
+        size_t end = m_storage.size();
+        m_storage.grow(end + sizes.last() * 2);
+        auto storage = m_storage.mutableSpan();
+        auto divisor = storage.subspan(end - sizes.last(), sizes.last());
+        sizes.append(multiplyDigits(divisor, divisor, storage.subspan(end)).size());
+        m_storage.shrink(end + sizes.last());
+    }
+    m_storage.grow(m_storage.size() * 2 + digits.size() + sizes.size() + 1);
+    m_scratch = m_storage.mutableSpan();
+    for (size_t size : sizes)
+        m_divisors.constructAndAppend(consumeSpan(m_scratch, size));
+}
+
+size_t JSBigInt::ToStringFormatter::format(size_t depth, std::span<const Digit> chunk, size_t position, std::span<Digit> scratch)
+{
+    chunk = normalize(chunk);
+    if (chunk.size() < toStringDivideAndConquerThreshold) {
+        auto rest = scratch.first(chunk.size());
+        while (chunk.size() > 1) {
+            Digit remainder;
+            chunk = normalize(divideSingle(rest, remainder, chunk, m_divisors[0][0]));
+            for (size_t i = 0; i < m_chunkChars; ++i, remainder /= m_radix)
+                m_out[--position] = radixDigits[remainder % m_radix];
+        }
+        for (Digit digit = chunk.empty() ? 0 : chunk[0]; digit; digit /= m_radix)
+            m_out[--position] = radixDigits[digit % m_radix];
+        return position;
+    }
+
+    auto divisor = m_divisors[depth - 1];
+    if (compareDigits(chunk, divisor) == ComparisonResult::LessThan)
+        return format(depth - 1, chunk, position, scratch);
+
+    size_t chars = m_chunkChars << (depth - 1);
+    size_t trailingZeroDigits = chars * ctz(m_radix) / digitBits;
+    auto quotientStorage = consumeSpan(scratch, chunk.size() - divisor.size() + 1);
+    auto remainderStorage = consumeSpan(scratch, divisor.size());
+    memcpySpan(remainderStorage, chunk.first(trailingZeroDigits));
+    auto [quotient, remainder] = divideDigitsInto(quotientStorage, remainderStorage.subspan(trailingZeroDigits), chunk.subspan(trailingZeroDigits), divisor.subspan(trailingZeroDigits));
+
+    size_t start = position - chars;
+    position = format(depth - 1, remainderStorage.first(trailingZeroDigits + remainder.size()), position, scratch);
+    memsetSpan(m_out.subspan(start, position - start), '0');
+    return format(depth - 1, quotient, start, scratch);
+}
+
 String JSBigInt::toStringGeneric(VM& vm, JSGlobalObject* nullOrGlobalObjectForOOM, JSBigInt* x, unsigned radix)
 {
     // FIXME: [JSC] Revisit usage of Vector into JSBigInt::toString
     // https://bugs.webkit.org/show_bug.cgi?id=180671
     Vector<Latin1Character> resultString;
 
-    ASSERT(radix >= 2 && radix <= 36);
+    RELEASE_ASSERT(radix >= 2 && radix <= 36);
     ASSERT(!x->isZero());
 
     unsigned length = x->length();
     bool sign = x->sign();
+
+    if (length == 1 && radix == 10) {
+        if (sign)
+            return makeString('-', x->digit(0));
+        return makeString(x->digit(0));
+    }
 
     uint8_t maxBitsPerChar = maxBitsPerCharTable[radix];
     uint64_t maximumCharactersRequired = calculateMaximumCharactersRequired(length, radix, x->digit(length - 1), sign);
@@ -3968,6 +5416,15 @@ String JSBigInt::toStringGeneric(VM& vm, JSGlobalObject* nullOrGlobalObjectForOO
             throwOutOfMemoryError(nullOrGlobalObjectForOOM, scope);
         }
         return String();
+    }
+
+    if (length >= toStringDivideAndConquerThreshold) {
+        resultString.grow(maximumCharactersRequired);
+        ToStringFormatter formatter(radix, x->digits(), resultString.mutableSpan());
+        size_t start = formatter.format();
+        if (sign)
+            resultString[--start] = '-';
+        return StringImpl::create(resultString.span().subspan(start));
     }
 
     Digit lastDigit;
@@ -4011,12 +5468,13 @@ String JSBigInt::toStringGeneric(VM& vm, JSGlobalObject* nullOrGlobalObjectForOO
     ASSERT(resultString.size());
     ASSERT(resultString.size() <= static_cast<size_t>(maximumCharactersRequired));
 
-    // Remove leading zeroes.
-    unsigned newSizeNoLeadingZeroes = resultString.size();
-    while (newSizeNoLeadingZeroes  > 1 && resultString[newSizeNoLeadingZeroes - 1] == '0')
-        newSizeNoLeadingZeroes--;
-
-    resultString.shrink(newSizeNoLeadingZeroes);
+    {
+        // Remove leading zeroes; the characters are still least-significant-first, so they trail.
+        auto characters = resultString.span();
+        while (characters.size() > 1 && characters.back() == '0')
+            characters = characters.first(characters.size() - 1);
+        resultString.shrink(characters.size());
+    }
 
     if (sign)
         resultString.append('-');
@@ -4056,15 +5514,19 @@ JSValue JSBigInt::parseInt(JSGlobalObject* globalObject, std::span<const CharTyp
     }
 
     ParseIntSign sign = ParseIntSign::Unsigned;
+    ParseIntMode parseMode = ParseIntMode::AllowEmptyString;
     if (p < data.size()) {
         if (data[p] == '-') {
             sign = ParseIntSign::Signed;
+            parseMode = ParseIntMode::DisallowEmptyString;
             ++p;
-        } else if (data[p] == '+')
+        } else if (data[p] == '+') {
+            parseMode = ParseIntMode::DisallowEmptyString;
             ++p;
+        }
     }
 
-    return parseInt(globalObject, vm, data, p, 10, errorParseMode, sign);
+    return parseInt(globalObject, vm, data, p, 10, errorParseMode, sign, parseMode);
 }
 
 template <typename CharType>
@@ -4072,7 +5534,13 @@ JSValue JSBigInt::parseInt(JSGlobalObject* nullOrGlobalObjectForOOM, VM& vm, std
 {
     size_t p = startIndex;
 
-    if (parseMode != ParseIntMode::AllowEmptyString && startIndex == data.size()) {
+    // Removing trailing spaces. Trimming the span itself rather than tracking an end index keeps
+    // every read below provably within it, and nothing past the trailing spaces is read again.
+    while (data.size() > p && isStrWhiteSpace(data.back()))
+        data = data.first(data.size() - 1);
+    size_t length = data.size();
+
+    if (parseMode != ParseIntMode::AllowEmptyString && p == length) {
         ASSERT(nullOrGlobalObjectForOOM);
         if (errorParseMode == ErrorParseMode::ThrowExceptions) {
             auto scope = DECLARE_THROW_SCOPE(vm);
@@ -4082,66 +5550,18 @@ JSValue JSBigInt::parseInt(JSGlobalObject* nullOrGlobalObjectForOOM, VM& vm, std
     }
 
     // Skipping leading zeros
-    while (p < data.size() && data[p] == '0')
+    while (p < length && data[p] == '0')
         ++p;
 
-    int endIndex = data.size() - 1;
-    // Removing trailing spaces
-    while (endIndex >= static_cast<int>(p) && isStrWhiteSpace(data[endIndex]))
-        --endIndex;
-
-    size_t length = endIndex + 1;
-
-    if (p == length) {
-#if USE(BIGINT32)
-        return jsBigInt32(0);
-#else
+    if (p == length)
         return createZero(vm);
-#endif
-    }
 
-    unsigned lengthLimitForBigInt32;
-#if USE(BIGINT32)
-    static_assert(sizeof(Digit) >= sizeof(uint64_t));
-    // The idea is to pick the limit such that:
-    // radix ** lengthLimitForBigInt32 >= INT32_MAX
-    // radix ** (lengthLimitForBigInt32 - 1) <= INT32_MAX
-#if ASSERT_ENABLED
-    auto limitWorks = [&] {
-        double lengthLimit = lengthLimitForBigInt32;
-        double lowerLimit = pow(static_cast<double>(radix), lengthLimit - 1);
-        double upperLimit = pow(static_cast<double>(radix), lengthLimit);
-        double target = std::numeric_limits<int32_t>::max();
-        return lowerLimit <= target && target <= upperLimit && upperLimit <= std::numeric_limits<int64_t>::max();
-    };
-#endif
-    switch (radix) {
-    case 2:
-        lengthLimitForBigInt32 = 31;
-        ASSERT(limitWorks());
-        break;
-    case 8:
-        lengthLimitForBigInt32 = 11;
-        ASSERT(limitWorks());
-        break;
-    case 10:
-        lengthLimitForBigInt32 = 10;
-        ASSERT(limitWorks());
-        break;
-    case 16:
-        lengthLimitForBigInt32 = 8;
-        ASSERT(limitWorks());
-        break;
-    default:
-        lengthLimitForBigInt32 = 1;
-        break;
-    }
-#else
+    unsigned lengthLimitForInt32;
     // The idea is to pick the largest limit such that:
-    // radix ** lengthLimitForBigInt32 <= INT32_MAX
+    // radix ** lengthLimitForInt32 <= INT32_MAX
 #if ASSERT_ENABLED
     auto limitWorks = [&] {
-        double lengthLimit = lengthLimitForBigInt32;
+        double lengthLimit = lengthLimitForInt32;
         double valueLimit = pow(static_cast<double>(radix), lengthLimit);
         double overValueLimit = pow(static_cast<double>(radix), lengthLimit + 1);
         double target = std::numeric_limits<int32_t>::max();
@@ -4150,36 +5570,37 @@ JSValue JSBigInt::parseInt(JSGlobalObject* nullOrGlobalObjectForOOM, VM& vm, std
 #endif
     switch (radix) {
     case 2:
-        lengthLimitForBigInt32 = 30;
+        lengthLimitForInt32 = 30;
         ASSERT(limitWorks());
         break;
     case 8:
-        lengthLimitForBigInt32 = 10;
+        lengthLimitForInt32 = 10;
         ASSERT(limitWorks());
         break;
     case 10:
-        lengthLimitForBigInt32 = 9;
+        lengthLimitForInt32 = 9;
         ASSERT(limitWorks());
         break;
     case 16:
-        lengthLimitForBigInt32 = 7;
+        lengthLimitForInt32 = 7;
         ASSERT(limitWorks());
         break;
     default:
-        lengthLimitForBigInt32 = 1;
+        lengthLimitForInt32 = 1;
         break;
     }
-#endif // USE(BIGINT32)
 
     unsigned limit0 = '0' + (radix < 10 ? radix : 10);
     unsigned limita = 'a' + (static_cast<int32_t>(radix) - 10);
     unsigned limitA = 'A' + (static_cast<int32_t>(radix) - 10);
     unsigned initialLength = length - p;
+    ASSERT(2 <= radix && radix <= 36);
+    size_t bitsPerChar = maxBitsPerCharTable[radix];
     Vector<Digit, 16> resultVector;
     while (p < length) {
         Checked<uint64_t, CrashOnOverflow> digit = 0;
         Checked<uint64_t, CrashOnOverflow> multiplier = 1;
-        for (unsigned i = 0; i < lengthLimitForBigInt32 && p < length; ++i, ++p) {
+        for (unsigned i = 0; i < lengthLimitForInt32 && p < length; ++i, ++p) {
             digit *= radix;
             multiplier *= radix;
             if (data[p] >= '0' && data[p] < limit0)
@@ -4206,19 +5627,11 @@ JSValue JSBigInt::parseInt(JSGlobalObject* nullOrGlobalObjectForOOM, VM& vm, std
                 if (sign == ParseIntSign::Signed)
                     maybeResult *= -1;
 
-                if (static_cast<int64_t>(static_cast<int32_t>(maybeResult)) == maybeResult) {
-#if USE(BIGINT32)
-                    return jsBigInt32(static_cast<int32_t>(maybeResult));
-#else
+                if (static_cast<int64_t>(static_cast<int32_t>(maybeResult)) == maybeResult)
                     return JSBigInt::createFrom(nullOrGlobalObjectForOOM, vm, static_cast<int32_t>(maybeResult));
-#endif
-                }
             }
 
-            auto computeLength = [](unsigned radix, unsigned charcount) -> std::optional<unsigned> {
-                ASSERT(2 <= radix && radix <= 36);
-
-                size_t bitsPerChar = maxBitsPerCharTable[radix];
+            auto computeLength = [](size_t bitsPerChar, unsigned charcount) -> std::optional<unsigned> {
                 size_t chars = charcount;
                 const unsigned roundup = bitsPerCharTableMultiplier - 1;
                 if (chars <= (std::numeric_limits<size_t>::max() - roundup) / bitsPerChar) {
@@ -4237,7 +5650,7 @@ JSValue JSBigInt::parseInt(JSGlobalObject* nullOrGlobalObjectForOOM, VM& vm, std
                 return std::nullopt;
             };
 
-            auto length = computeLength(radix, initialLength);
+            auto length = computeLength(bitsPerChar, initialLength);
             if (!length) [[unlikely]] {
                 if (nullOrGlobalObjectForOOM) {
                     auto scope = DECLARE_THROW_SCOPE(vm);
@@ -4446,10 +5859,6 @@ JSBigInt::ComparisonResult JSBigInt::compareToDouble(uint64_t x, double y)
 JSBigInt::ComparisonResult JSBigInt::compareToDouble(JSValue x, double y)
 {
     ASSERT(x.isBigInt());
-#if USE(BIGINT32)
-    if (x.isBigInt32())
-        return compareToDouble(x.bigInt32AsInt32(), y);
-#endif
     return compareToDouble(x.asHeapBigInt(), y);
 }
 
@@ -4612,8 +6021,8 @@ JSBigInt::ImplResult JSBigInt::asIntNImpl(JSGlobalObject* globalObject, uint64_t
     // its bits below (n-1) are zero. In that case, the result is the minimum
     // n-bit integer (example: asIntN(3, -12n) => -4n).
     bool hasBit = (topDigit & compareDigit) == compareDigit;
-    ASSERT(n <= INT32_MAX);
-    int32_t N = static_cast<int32_t>(n);
+    ASSERT(n <= maxLengthBits);
+    unsigned N = static_cast<unsigned>(n);
     if (!hasBit)
         RELEASE_AND_RETURN(scope, truncateToNBits(globalObject, N, bigInt));
     if (!bigInt.sign())
@@ -4651,7 +6060,7 @@ JSBigInt::ImplResult JSBigInt::asUintNImpl(JSGlobalObject* globalObject, uint64_
             throwOutOfMemoryError(globalObject, scope, "BigInt generated from this operation is too big"_s);
             return nullptr;
         }
-        RELEASE_AND_RETURN(scope, truncateAndSubFromPowerOfTwo(globalObject, static_cast<int32_t>(n), bigInt, false));
+        RELEASE_AND_RETURN(scope, truncateAndSubFromPowerOfTwo(globalObject, static_cast<unsigned>(n), bigInt, false));
     }
 
     // If bigInt is positive and has up to n bits, return it directly.
@@ -4672,36 +6081,37 @@ JSBigInt::ImplResult JSBigInt::asUintNImpl(JSGlobalObject* globalObject, uint64_
     }
 
     // Otherwise, truncate.
-    ASSERT(n <= INT32_MAX);
-    RELEASE_AND_RETURN(scope, truncateToNBits(globalObject, static_cast<int32_t>(n), bigInt));
+    ASSERT(n < maxLengthBits);
+    RELEASE_AND_RETURN(scope, truncateToNBits(globalObject, static_cast<unsigned>(n), bigInt));
 }
 
 template <typename BigIntImpl>
-JSBigInt::ImplResult JSBigInt::truncateToNBits(JSGlobalObject* globalObject, int32_t n, BigIntImpl bigInt)
+JSBigInt::ImplResult JSBigInt::truncateToNBits(JSGlobalObject* globalObject, unsigned n, BigIntImpl bigInt)
 {
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
     auto span = bigInt.digits();
 
-    ASSERT(n != 0);
     ASSERT(span.size() > n / digitBits);
 
-    int32_t neededDigits = (n + (digitBits - 1)) / digitBits;
-    ASSERT(neededDigits <= static_cast<int32_t>(span.size()));
+    // asIntNImpl and asUintNImpl both return early unless n names at least one and at most
+    // maxLengthBits bits of bigInt, so neededDigits is between 1 and span.size().
+    RELEASE_ASSERT(n > 0);
+    size_t neededDigits = (static_cast<size_t>(n) + digitBits - 1) / digitBits;
+    ASSERT(neededDigits <= span.size());
 
     Vector<Digit, 16> resultVector(neededDigits);
     auto result = resultVector.mutableSpan();
 
     // Copy all digits except the MSD.
-    int32_t last = neededDigits - 1;
-    for (int32_t i = 0; i < last; i++)
-        result[i] = span[i];
+    size_t last = neededDigits - 1;
+    memcpySpan(result.first(last), span.first(last));
 
     // The MSD might contain extra bits that we don't want.
     Digit msd = span[last];
     if (n % digitBits != 0) {
-        int32_t drop = digitBits - (n % digitBits);
+        unsigned drop = digitBits - (n % digitBits);
         msd = (msd << drop) >> drop;
     }
     result[last] = msd;
@@ -4710,29 +6120,29 @@ JSBigInt::ImplResult JSBigInt::truncateToNBits(JSGlobalObject* globalObject, int
 
 // Subtracts the least significant n bits of abs(bigInt) from 2^n.
 template <typename BigIntImpl>
-JSBigInt::ImplResult JSBigInt::truncateAndSubFromPowerOfTwo(JSGlobalObject* globalObject, int32_t n, BigIntImpl bigInt, bool resultSign)
+JSBigInt::ImplResult JSBigInt::truncateAndSubFromPowerOfTwo(JSGlobalObject* globalObject, unsigned n, BigIntImpl bigInt, bool resultSign)
 {
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
-    ASSERT(n != 0);
-    ASSERT(n <= static_cast<int32_t>(maxLengthBits));
+    ASSERT(n <= maxLengthBits);
 
     auto span = bigInt.digits();
 
-    int32_t neededDigits = (n + (digitBits - 1)) / digitBits;
-    ASSERT(neededDigits <= static_cast<int32_t>(maxLength)); // Follows from n <= maxLengthBits.
+    RELEASE_ASSERT(n > 0);
+    size_t neededDigits = (static_cast<size_t>(n) + digitBits - 1) / digitBits;
+    ASSERT(neededDigits <= maxLength); // Follows from n <= maxLengthBits.
 
     Vector<Digit, 16> resultVector(neededDigits);
     auto result = resultVector.mutableSpan();
 
     // Process all digits except the MSD.
-    int32_t i = 0;
-    int32_t last = neededDigits - 1;
-    int32_t length = span.size();
+    size_t i = 0;
+    size_t last = neededDigits - 1;
+    size_t length = span.size();
     Digit borrow = 0;
     // Take digits from bigInt unless its length is exhausted.
-    int32_t limit = std::min(last, length);
+    size_t limit = std::min(last, length);
     for (; i < limit; i++) {
         Digit newBorrow = 0;
         Digit difference = digitSub(0, span[i], newBorrow);
@@ -4750,14 +6160,14 @@ JSBigInt::ImplResult JSBigInt::truncateAndSubFromPowerOfTwo(JSGlobalObject* glob
 
     // The MSD might contain extra bits that we don't want.
     Digit msd = last < length ? span[last] : 0;
-    int32_t msdBitsConsumed = n % digitBits;
+    unsigned msdBitsConsumed = n % digitBits;
     Digit resultMSD;
     if (msdBitsConsumed == 0) {
         Digit newBorrow = 0;
         resultMSD = digitSub(0, msd, newBorrow);
         resultMSD = digitSub(resultMSD, borrow, newBorrow);
     } else {
-        int32_t drop = digitBits - msdBitsConsumed;
+        unsigned drop = digitBits - msdBitsConsumed;
         msd = (msd << drop) >> drop;
         Digit minuendMSD = static_cast<Digit>(1) << (digitBits - drop);
         Digit newBorrow = 0;
@@ -4774,25 +6184,13 @@ JSBigInt::ImplResult JSBigInt::truncateAndSubFromPowerOfTwo(JSGlobalObject* glob
 
 JSValue JSBigInt::asIntN(JSGlobalObject* globalObject, uint64_t n, JSBigInt* bigInt)
 {
-    return tryConvertToBigInt32(asIntNImpl(globalObject, n, HeapBigIntImpl { bigInt }));
+    return asIntNImpl(globalObject, n, HeapBigIntImpl { bigInt }).payload;
 }
 
 JSValue JSBigInt::asUintN(JSGlobalObject* globalObject, uint64_t n, JSBigInt* bigInt)
 {
-    return tryConvertToBigInt32(asUintNImpl(globalObject, n, HeapBigIntImpl { bigInt }));
+    return asUintNImpl(globalObject, n, HeapBigIntImpl { bigInt }).payload;
 }
-
-#if USE(BIGINT32)
-JSValue JSBigInt::asIntN(JSGlobalObject* globalObject, uint64_t n, int32_t bigInt)
-{
-    return tryConvertToBigInt32(asIntNImpl(globalObject, n, Int32BigIntImpl { bigInt }));
-}
-
-JSValue JSBigInt::asUintN(JSGlobalObject* globalObject, uint64_t n, int32_t bigInt)
-{
-    return tryConvertToBigInt32(asUintNImpl(globalObject, n, Int32BigIntImpl { bigInt }));
-}
-#endif
 
 uint64_t JSBigInt::toBigUInt64Heap(JSBigInt* bigInt)
 {
@@ -4813,7 +6211,29 @@ uint64_t JSBigInt::toBigUInt64Heap(JSBigInt* bigInt)
     return ~(value - 1); // To avoid undefined behavior, we compute two's compliment by hand in C while this is simply `-value`.
 }
 
-static ALWAYS_INLINE unsigned NODELETE computeHash(JSBigInt::Digit* digits, unsigned length, bool sign)
+std::optional<uint64_t> JSBigInt::tryToBigUInt64(JSValue bigInt)
+{
+    ASSERT(bigInt.isBigInt());
+    JSBigInt* heapBigInt = bigInt.asHeapBigInt();
+    if (heapBigInt->sign())
+        return std::nullopt;
+    return heapBigInt->tryAbsoluteValueAsUInt64();
+}
+
+std::optional<int64_t> JSBigInt::tryToBigInt64(JSValue bigInt)
+{
+    ASSERT(bigInt.isBigInt());
+    JSBigInt* heapBigInt = bigInt.asHeapBigInt();
+    auto magnitude = heapBigInt->tryAbsoluteValueAsUInt64();
+    if (!magnitude)
+        return std::nullopt;
+    uint64_t maxMagnitude = static_cast<uint64_t>(std::numeric_limits<int64_t>::max()) + (heapBigInt->sign() ? 1 : 0);
+    if (*magnitude > maxMagnitude)
+        return std::nullopt;
+    return static_cast<int64_t>(toBigUInt64Heap(heapBigInt));
+}
+
+NODELETE static ALWAYS_INLINE unsigned computeHash(JSBigInt::Digit* digits, unsigned length, bool sign)
 {
     Hasher hasher;
     WTF::add(hasher, sign);

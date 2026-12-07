@@ -40,11 +40,12 @@
 #include "YarrJITRegisters.h"
 #include "YarrMatchingContextHolder.h"
 #include <wtf/ASCIICType.h>
-#include <wtf/Bag.h>
 #include <wtf/BitVector.h>
 #include <wtf/HexNumber.h>
 #include <wtf/ListDump.h>
 #include <wtf/MathExtras.h>
+#include <wtf/RecursableLambda.h>
+#include <wtf/SegmentedVector.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/text/MakeString.h>
 
@@ -52,7 +53,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
 #if ENABLE(YARR_JIT)
 
-namespace JSC { namespace Yarr {
+namespace JSC::Yarr {
 namespace YarrJITInternal {
 static constexpr bool verbose = false;
 }
@@ -101,7 +102,7 @@ public:
     {
     }
 
-    int32_t NODELETE frequency(char16_t character) const
+    NODELETE int32_t frequency(char16_t character) const
     {
         if (!m_size)
             return 1;
@@ -130,7 +131,7 @@ public:
             dataLogLn("    [", makeString(pad(' ', 3, i)), "] ", m_samples[i]);
     }
 
-    bool NODELETE is8Bit() const { return m_is8Bit; }
+    NODELETE bool is8Bit() const { return m_is8Bit; }
 
 private:
     inline void add(char16_t character)
@@ -166,8 +167,8 @@ public:
         ASSERT(this->length() <= maxLength);
     }
 
-    unsigned NODELETE length() const { return m_characters.size(); }
-    void NODELETE shortenLength(unsigned length)
+    NODELETE unsigned length() const { return m_characters.size(); }
+    NODELETE void shortenLength(unsigned length)
     {
         if (length <= this->length())
             m_characters.shrink(length);
@@ -193,7 +194,7 @@ public:
         m_characters[index].addRanges(m_charSize, range);
     }
 
-    static UniqueRef<BoyerMooreInfo> NODELETE create(CharSize charSize, unsigned length)
+    NODELETE static UniqueRef<BoyerMooreInfo> create(CharSize charSize, unsigned length)
     {
         return makeUniqueRef<BoyerMooreInfo>(charSize, length);
     }
@@ -616,23 +617,23 @@ class YarrGenerator final : public YarrJITInfo {
             , m_preferredTarget(preferredTarget)
         { }
 
-        PreferredTarget NODELETE preferredTarget()
+        NODELETE PreferredTarget preferredTarget()
         {
             return m_preferredTarget;
         }
 
-        bool NODELETE hasSucceedTarget()
+        NODELETE bool hasSucceedTarget()
         {
             return m_matchSucceededTargets != nullptr;
         }
 
-        bool NODELETE hasFailedTarget()
+        NODELETE bool hasFailedTarget()
         {
             return m_matchFailedTargets != nullptr;
         }
 
-        MacroAssembler::JumpList& NODELETE matchSucceeded() { return *m_matchSucceededTargets; }
-        MacroAssembler::JumpList& NODELETE matchFailed() { return *m_matchFailedTargets; }
+        NODELETE MacroAssembler::JumpList& matchSucceeded() { return *m_matchSucceededTargets; }
+        NODELETE MacroAssembler::JumpList& matchFailed() { return *m_matchFailedTargets; }
 
         void appendSucceeded(MacroAssembler::Jump jump)
         {
@@ -664,11 +665,11 @@ class YarrGenerator final : public YarrJITInfo {
         {
         }
 
-        size_t NODELETE numSubpatterns() { return m_numSubpatterns; }
+        NODELETE size_t numSubpatterns() { return m_numSubpatterns; }
 
-        size_t NODELETE numDuplicateNamedCaptures() { return m_numDuplicateNamedCaptures; }
+        NODELETE size_t numDuplicateNamedCaptures() { return m_numDuplicateNamedCaptures; }
 
-        size_t NODELETE frameSlots() { return m_frameSlots; }
+        NODELETE size_t frameSlots() { return m_frameSlots; }
     };
 
     struct ParenContext {
@@ -685,42 +686,42 @@ class YarrGenerator final : public YarrJITInfo {
         unsigned duplicateNamedCaptures[0];
         uintptr_t frameSlots[0];
 
-        static size_t NODELETE sizeFor(ParenContextSizes& parenContextSizes)
+        NODELETE static size_t sizeFor(ParenContextSizes& parenContextSizes)
         {
             return sizeof(ParenContext) + sizeof(Subpatterns) * parenContextSizes.numSubpatterns() + sizeof(unsigned) * (parenContextSizes.numDuplicateNamedCaptures()) + sizeof(uintptr_t) * parenContextSizes.frameSlots();
         }
 
-        static constexpr ptrdiff_t NODELETE nextOffset()
+        NODELETE static constexpr ptrdiff_t nextOffset()
         {
             return offsetof(ParenContext, next);
         }
 
-        static constexpr ptrdiff_t NODELETE beginOffset()
+        NODELETE static constexpr ptrdiff_t beginOffset()
         {
             return offsetof(ParenContext, beginAndMatchAmount) + offsetof(BeginAndMatchAmount, begin);
         }
 
-        static constexpr ptrdiff_t NODELETE matchAmountOffset()
+        NODELETE static constexpr ptrdiff_t matchAmountOffset()
         {
             return offsetof(ParenContext, beginAndMatchAmount) + offsetof(BeginAndMatchAmount, matchAmount);
         }
 
-        static constexpr ptrdiff_t NODELETE returnAddressOffset()
+        NODELETE static constexpr ptrdiff_t returnAddressOffset()
         {
             return offsetof(ParenContext, returnAddress);
         }
 
-        static constexpr ptrdiff_t NODELETE subpatternOffset(size_t subpattern)
+        NODELETE static constexpr ptrdiff_t subpatternOffset(size_t subpattern)
         {
             return offsetof(ParenContext, subpatterns) + (subpattern - 1) * sizeof(Subpatterns);
         }
 
-        static constexpr ptrdiff_t NODELETE duplicateNamedCaptureOffset(ParenContextSizes& parenContextSizes, size_t namedCapture)
+        NODELETE static constexpr ptrdiff_t duplicateNamedCaptureOffset(ParenContextSizes& parenContextSizes, size_t namedCapture)
         {
             return offsetof(ParenContext, subpatterns) + (parenContextSizes.numSubpatterns()) * sizeof(Subpatterns) + (namedCapture - 1) * sizeof(unsigned);
         }
 
-        static ptrdiff_t NODELETE savedFrameOffset(ParenContextSizes& parenContextSizes)
+        NODELETE static ptrdiff_t savedFrameOffset(ParenContextSizes& parenContextSizes)
         {
             return offsetof(ParenContext, subpatterns) + (parenContextSizes.numSubpatterns()) * sizeof(Subpatterns) + (parenContextSizes.numDuplicateNamedCaptures()) * sizeof(unsigned);
         }
@@ -779,13 +780,17 @@ class YarrGenerator final : public YarrJITInfo {
 
     // Frame slots are copied to/from the ParenContext save area by unrolling (small
     // counts) or by walking a pointer (large counts, to bound generated code size).
+#if CPU(ARM64)
     static constexpr unsigned directCopySlotThreshold = 5;
 
-#if CPU(ARM64)
     // Walking copies 16-byte ldp/stp pairs, emitting a runtime loop only once there are
     // enough pairs to amortize its setup; smaller counts are unrolled.
     static constexpr unsigned pairsPerLoopIteration = 4;
     static constexpr unsigned minLoopIterations = 2;
+#else
+    static constexpr unsigned directCopySlotThreshold = 16;
+    static constexpr unsigned slotsPerLoopIteration = 8;
+    static_assert(directCopySlotThreshold >= slotsPerLoopIteration);
 #endif
 
     enum class FrameSlotTransfer : bool { Save, Restore };
@@ -807,16 +812,20 @@ class YarrGenerator final : public YarrJITInfo {
         unsigned count = lastSlot - firstSlot;
         const ptrdiff_t contextSaveAreaOffset = ParenContext::savedFrameOffset(m_parenContextSizes);
 
-        // Copy each slot directly if count is less than the threshold.
-        if (count < directCopySlotThreshold) {
-            for (unsigned index = 0; index < count; ++index) {
-                MacroAssembler::Address frameSlot = frameAddress().withOffset((firstSlot + index) * sizeof(uintptr_t));
-                MacroAssembler::Address contextSlot(contextGPR, contextSaveAreaOffset + index * sizeof(uintptr_t));
+        auto emitUnrolledCopy = [&](MacroAssembler::Address frame, MacroAssembler::Address context, unsigned slots) {
+            for (unsigned index = 0; index < slots; ++index) {
+                MacroAssembler::Address frameSlot = frame.withOffset(index * sizeof(uintptr_t));
+                MacroAssembler::Address contextSlot = context.withOffset(index * sizeof(uintptr_t));
                 if (isSave)
                     m_jit.transferPtr(frameSlot, contextSlot);
                 else
                     m_jit.transferPtr(contextSlot, frameSlot);
             }
+        };
+
+        // Copy each slot directly if count is less than the threshold.
+        if (count < directCopySlotThreshold) {
+            emitUnrolledCopy(frameAddress().withOffset(firstSlot * sizeof(uintptr_t)), MacroAssembler::Address(contextGPR, contextSaveAreaOffset), count);
             return;
         }
 
@@ -827,6 +836,7 @@ class YarrGenerator final : public YarrJITInfo {
 
         m_jit.addPtr(MacroAssembler::TrustedImmPtr(framePointerBias), GPRInfo::callFrameRegister, framePointerGPR);
         m_jit.addPtr(MacroAssembler::TrustedImmPtr(contextPointerBias), contextGPR);
+        unsigned walkedSlots = count;
 
 #if CPU(ARM64)
         auto emitCopy = [&](unsigned slots) {
@@ -862,19 +872,19 @@ class YarrGenerator final : public YarrJITInfo {
         if (hasOddSlot)
             emitCopy(1);
 #else
-        m_jit.move(MacroAssembler::TrustedImm32(count), scratchGPR);
+        unsigned tailSlots = count % slotsPerLoopIteration;
+        m_jit.move(MacroAssembler::TrustedImm32(count / slotsPerLoopIteration), scratchGPR);
         MacroAssembler::Label loopHead(&m_jit);
-        if (isSave)
-            m_jit.transferPtr(MacroAssembler::Address(framePointerGPR), MacroAssembler::Address(contextGPR));
-        else
-            m_jit.transferPtr(MacroAssembler::Address(contextGPR), MacroAssembler::Address(framePointerGPR));
-        m_jit.addPtr(MacroAssembler::TrustedImm32(sizeof(uintptr_t)), framePointerGPR);
-        m_jit.addPtr(MacroAssembler::TrustedImm32(sizeof(uintptr_t)), contextGPR);
+        emitUnrolledCopy(MacroAssembler::Address(framePointerGPR), MacroAssembler::Address(contextGPR), slotsPerLoopIteration);
+        m_jit.addPtr(MacroAssembler::TrustedImm32(slotsPerLoopIteration * sizeof(uintptr_t)), framePointerGPR);
+        m_jit.addPtr(MacroAssembler::TrustedImm32(slotsPerLoopIteration * sizeof(uintptr_t)), contextGPR);
         m_jit.branchSub32(MacroAssembler::NonZero, MacroAssembler::TrustedImm32(1), scratchGPR).linkTo(loopHead, &m_jit);
+        emitUnrolledCopy(MacroAssembler::Address(framePointerGPR), MacroAssembler::Address(contextGPR), tailSlots);
+        walkedSlots -= tailSlots;
 #endif
 
         // Wind contextGPR back to its incoming value.
-        m_jit.subPtr(MacroAssembler::TrustedImmPtr(contextPointerBias + static_cast<intptr_t>(count) * static_cast<intptr_t>(sizeof(uintptr_t))), contextGPR);
+        m_jit.subPtr(MacroAssembler::TrustedImmPtr(contextPointerBias + static_cast<intptr_t>(walkedSlots) * static_cast<intptr_t>(sizeof(uintptr_t))), contextGPR);
     }
 
     // On return matchAmountGPR holds the pre-iteration matchAmount for the caller to increment.
@@ -956,7 +966,7 @@ class YarrGenerator final : public YarrJITInfo {
         }
     }
 
-    void NODELETE optimizeAlternative(PatternAlternative* alternative)
+    NODELETE void optimizeAlternative(PatternAlternative* alternative)
     {
         if (!alternative->m_terms.size())
             return;
@@ -1206,6 +1216,84 @@ class YarrGenerator final : public YarrJITInfo {
         matchCharacterClassMatchesAndRanges(character, scratch, matchTargets, charClass);
     }
 
+    void matchCharacterClassRangeOrSet(MacroAssembler::RegisterID character, MacroAssembler::RegisterID scratch, MacroAssembler::JumpList& matchDest, std::span<const CharacterRange> ranges, std::span<const char32_t> matches)
+    {
+        if (ranges.empty()) {
+            matchCharacterClassSet(character, scratch, matchDest, matches);
+            return;
+        }
+
+        MacroAssembler::JumpList failures;
+        bool shouldGenerateFailureJump = false;
+        matchCharacterClassRange(character, scratch, failures, matchDest, ranges, matches, shouldGenerateFailureJump, /* isTopLevel */ true);
+        failures.link(&m_jit);
+    }
+
+    static constexpr unsigned minimumCharacterClassSizeForBitTable = 128;
+
+    const CharacterClassBitTable* bitTableFor(const CharacterClass* charClass)
+    {
+        if (m_charSize == CharSize::Char8 || !m_codeBlock)
+            return nullptr;
+
+        size_t coveredEntries = charClass->m_matches8.size() + charClass->m_ranges8.size();
+        coveredEntries += std::ranges::lower_bound(charClass->m_matches32, CharacterClassBitTable::maxLimit) - charClass->m_matches32.begin();
+        coveredEntries += std::ranges::lower_bound(charClass->m_ranges32, CharacterClassBitTable::maxLimit, { }, &CharacterRange::begin) - charClass->m_ranges32.begin();
+        if (coveredEntries < minimumCharacterClassSizeForBitTable)
+            return nullptr;
+
+        // FIXME: Share the tables of Unicode properties between RegExps.
+        return &m_codeBlock->addCharacterClassBitTable(*charClass);
+    }
+
+    MacroAssembler::Jump branchTestBitOfWord(MacroAssembler::ResultCondition condition, MacroAssembler::RegisterID word, MacroAssembler::RegisterID bitIndex)
+    {
+#if CPU(X86_64)
+        return m_jit.branchTestBit64(condition, word, bitIndex);
+#else
+        m_jit.urshift64(word, bitIndex, word);
+        return m_jit.branchTest64(condition, word, MacroAssembler::TrustedImm32(1));
+#endif
+    }
+
+    void matchCharacterClassBitTable(MacroAssembler::RegisterID character, MacroAssembler::RegisterID scratch, MatchTargets matchTargets, const CharacterClass* charClass, const CharacterClassBitTable& bitTable)
+    {
+        char32_t limit = bitTable.limit();
+        std::span<const char32_t> matchesAboveTable = charClass->m_matches32.span();
+        matchesAboveTable = matchesAboveTable.subspan(std::ranges::lower_bound(matchesAboveTable, limit) - matchesAboveTable.begin());
+        std::span<const CharacterRange> rangesAboveTable = charClass->m_ranges32.span();
+        rangesAboveTable = rangesAboveTable.subspan(std::ranges::lower_bound(rangesAboveTable, limit, { }, &CharacterRange::end) - rangesAboveTable.begin());
+        bool hasEntriesAboveTable = m_decodeSurrogatePairs && (!matchesAboveTable.empty() || !rangesAboveTable.empty());
+
+        m_jit.urshift32(character, MacroAssembler::TrustedImm32(CharacterClassBitTable::wordShift), scratch);
+        MacroAssembler::Jump aboveTable;
+        if (m_decodeSurrogatePairs || limit <= 0xffff)
+            aboveTable = m_jit.branch32(MacroAssembler::AboveOrEqual, scratch, MacroAssembler::TrustedImm32(limit >> CharacterClassBitTable::wordShift));
+        m_jit.load16(MacroAssembler::ExtendedAddress(scratch, std::bit_cast<intptr_t>(bitTable.wordIndices().data())), scratch);
+        m_jit.load64(MacroAssembler::ExtendedAddress(scratch, std::bit_cast<intptr_t>(bitTable.words().data())), scratch);
+
+        if (!hasEntriesAboveTable && matchTargets.hasFailedTarget()) {
+            matchTargets.appendFailed(aboveTable);
+            matchTargets.appendFailed(branchTestBitOfWord(MacroAssembler::Zero, scratch, character));
+            return;
+        }
+
+        matchTargets.appendSucceeded(branchTestBitOfWord(MacroAssembler::NonZero, scratch, character));
+        if (!hasEntriesAboveTable) {
+            if (aboveTable.isSet())
+                aboveTable.link(&m_jit);
+            return;
+        }
+
+        MacroAssembler::Jump notInTable = m_jit.jump();
+        aboveTable.link(&m_jit);
+        matchCharacterClassRangeOrSet(character, scratch, matchTargets.matchSucceeded(), rangesAboveTable, matchesAboveTable);
+        if (matchTargets.hasFailedTarget())
+            matchTargets.appendFailed(notInTable);
+        else
+            notInTable.link(&m_jit);
+    }
+
     void matchCharacterClassMatchesAndRanges(MacroAssembler::RegisterID character, MacroAssembler::RegisterID scratch, MatchTargets matchTargets, const CharacterClass* charClass)
     {
         if (charClass->m_latin1Table) {
@@ -1230,6 +1318,11 @@ class YarrGenerator final : public YarrJITInfo {
                     isHigh.link(&m_jit);
                 return;
             }
+        }
+
+        if (const CharacterClassBitTable* bitTable = bitTableFor(charClass)) {
+            matchCharacterClassBitTable(character, scratch, matchTargets, charClass, *bitTable);
+            return;
         }
 
         Vector<char32_t, 32> unifiedMatches;
@@ -1263,20 +1356,14 @@ class YarrGenerator final : public YarrJITInfo {
             return;
         }
 
-        if (unifiedRanges.size()) {
-            MacroAssembler::JumpList failures;
-            bool shouldGenerateFailureJump = false;
-            matchCharacterClassRange(character, scratch, failures, matchTargets.matchSucceeded(), unifiedRanges.span(), unifiedMatches.span(), shouldGenerateFailureJump, true);
-            failures.link(&m_jit);
-        } else if (unifiedMatches.size())
-            matchCharacterClassSet(character, scratch, matchTargets.matchSucceeded(), unifiedMatches.span());
+        matchCharacterClassRangeOrSet(character, scratch, matchTargets.matchSucceeded(), unifiedRanges.span(), unifiedMatches.span());
     }
 
     void matchCharacterClassTermInner(PatternTerm* term, MacroAssembler::JumpList& failures, const MacroAssembler::RegisterID character, const MacroAssembler::RegisterID scratch)
     {
         ASSERT(term->type == PatternTerm::Type::CharacterClass);
 
-        auto processCharacterClass = [&] (CharacterClass* characterClassToProcess) {
+        auto processCharacterClass = [&] (const CharacterClass* characterClassToProcess) {
             if (m_decodeSurrogatePairs && (term->invert() || characterClassToProcess->m_anyCharacter))
                 failures.append(m_jit.branch32(MacroAssembler::Equal, character, MacroAssembler::TrustedImm32(errorCodePoint)));
             if (term->invert())
@@ -1745,43 +1832,45 @@ class YarrGenerator final : public YarrJITInfo {
         m_jit.farJump(frameAddress().withOffset(frameLocation * sizeof(void*)), YarrBacktrackPtrTag);
     }
 
-    CCallHelpers::Address NODELETE frameAddress()
+    NODELETE CCallHelpers::Address frameAddress()
     {
+        if (m_executionMode == ExecutionMode::InlineTest)
+            return CCallHelpers::Address(MacroAssembler::stackPointerRegister);
         size_t stackSizeForCalleeSaves = WTF::roundUpToMultipleOf<stackAlignmentBytes()>(m_calleeSaves.registerCount() * sizeof(UCPURegister));
         return CCallHelpers::Address(GPRInfo::callFrameRegister, -(stackSizeForCalleeSaves + m_callFrameSizeInBytes));
     }
 
-    CCallHelpers::Address NODELETE internalSubpatternOutputAddress(unsigned byteOffset)
+    NODELETE CCallHelpers::Address internalSubpatternOutputAddress(unsigned byteOffset)
     {
         ASSERT(m_needsInternalSubpatternOutput);
         return frameAddress().withOffset(m_internalSubpatternOutputOffsetInFrame * sizeof(void*) + byteOffset);
     }
 
-    MacroAssembler::Address NODELETE subpatternStartAddress(unsigned subpatternId)
+    NODELETE MacroAssembler::Address subpatternStartAddress(unsigned subpatternId)
     {
         if (m_needsInternalSubpatternOutput)
             return internalSubpatternOutputAddress((subpatternId << 1) * sizeof(int));
         return MacroAssembler::Address(m_regs.output, (subpatternId << 1) * sizeof(int));
     }
 
-    MacroAssembler::Address NODELETE subpatternEndAddress(unsigned subpatternId)
+    NODELETE MacroAssembler::Address subpatternEndAddress(unsigned subpatternId)
     {
         return subpatternStartAddress(subpatternId).withOffset(sizeof(int));
     }
 
-    MacroAssembler::Address NODELETE duplicateNamedGroupAddress(unsigned duplicateNamedGroupId)
+    NODELETE MacroAssembler::Address duplicateNamedGroupAddress(unsigned duplicateNamedGroupId)
     {
         if (m_needsInternalSubpatternOutput)
             return internalSubpatternOutputAddress(offsetForDuplicateNamedGroupId(duplicateNamedGroupId) * sizeof(int));
         return MacroAssembler::Address(m_regs.output, offsetForDuplicateNamedGroupId(duplicateNamedGroupId) * sizeof(int));
     }
 
-    static bool NODELETE needsSubpatternRecording(ExecutionMode executionMode, const YarrPattern& pattern)
+    NODELETE static bool needsSubpatternRecording(ExecutionMode executionMode, const YarrPattern& pattern)
     {
         return executionMode == ExecutionMode::IncludeSubpatterns || (executionMode == ExecutionMode::MatchOnly && pattern.m_containsBackreferences);
     }
 
-    static unsigned NODELETE alignCallFrameSizeInBytes(unsigned originalCallFrameSize)
+    NODELETE static unsigned alignCallFrameSizeInBytes(unsigned originalCallFrameSize)
     {
         unsigned callFrameSize = originalCallFrameSize;
         if (!callFrameSize)
@@ -1913,7 +2002,7 @@ class YarrGenerator final : public YarrJITInfo {
         m_jit.load32(duplicateNamedGroupAddress(duplicateNamedGroupId), reg);
     }
 
-    bool NODELETE shouldRecordSubpatterns() const
+    NODELETE bool shouldRecordSubpatterns() const
     {
         return m_executionMode == ExecutionMode::IncludeSubpatterns || m_needsInternalSubpatternOutput;
     }
@@ -1998,6 +2087,22 @@ class YarrGenerator final : public YarrJITInfo {
         MatchFailed
     };
 
+    // When every repeated alternative must start with a character from its own class, and any two of
+    // those classes are either identical or disjoint, BodyAlternativeBegin reads the first character
+    // once and jumps straight to the first alternative that can match it. An alternative entered that
+    // way can only be followed by a later alternative with the identical class (retryOp), so a
+    // failure skips every alternative in between.
+    struct BodyAlternativeDispatchInfo {
+        const CharacterClass* firstCharacterClass { nullptr };
+        size_t retryOp { notFound };
+        MacroAssembler::JumpList entries;
+        // Used only by BodyAlternativeBegin: a first character that no alternative can match jumps
+        // through failures to advanceLabel, which advances the start position and retries. An
+        // alternative with no retryOp jumps there too.
+        MacroAssembler::JumpList failures;
+        MacroAssembler::Label advanceLabel;
+    };
+
     // This structure is used to hold the compiled opcode information,
     // including reference back to the original PatternTerm/PatternAlternatives,
     // and JIT compilation data structures.
@@ -2022,6 +2127,9 @@ class YarrGenerator final : public YarrJITInfo {
         size_t m_index { 0 };
         size_t m_previousOp;
         size_t m_nextOp;
+        // For every Begin, Next, and End node of a set of alternatives, the indices of its Begin and End nodes.
+        size_t m_beginOp { notFound };
+        size_t m_endOp { notFound };
 
         // The operation, as a YarrOpCode, and also a reference to the PatternTerm.
         PatternTerm* m_term;
@@ -2066,6 +2174,9 @@ class YarrGenerator final : public YarrJITInfo {
 
         // Shared UTF-16 lead surrogate across all repeated alternatives' first character.
         std::optional<char16_t> m_bodyAltSharedLead;
+
+        // Set on every repeated body alternative when they are dispatched on their first character.
+        BodyAlternativeDispatchInfo* m_bodyAltDispatchInfo { nullptr };
 
         // For quantified parentheses (FixedCount/Greedy/NonGreedy): label for the
         // content's backtrack entry. BEGIN.bt jumps here to re-drive an iteration's
@@ -2124,7 +2235,7 @@ class YarrGenerator final : public YarrJITInfo {
         {
             m_pendingReturns.append(returnAddress);
         }
-        void NODELETE fallthrough()
+        NODELETE void fallthrough()
         {
             ASSERT(!m_pendingFallthrough);
             m_pendingFallthrough = true;
@@ -2191,7 +2302,7 @@ class YarrGenerator final : public YarrJITInfo {
             return m_laterFailures.empty() && m_pendingReturns.isEmpty() && !m_pendingFallthrough;
         }
 
-        BacktrackRecords& NODELETE backtrackRecords()
+        NODELETE BacktrackRecords& backtrackRecords()
         {
             return m_backtrackRecords;
         }
@@ -2217,7 +2328,7 @@ class YarrGenerator final : public YarrJITInfo {
         Vector<ReturnAddressRecord, 4> m_backtrackRecords;
     };
 
-    unsigned NODELETE offsetForDuplicateNamedGroupId(unsigned duplicateNamedGroupId)
+    NODELETE unsigned offsetForDuplicateNamedGroupId(unsigned duplicateNamedGroupId)
     {
         ASSERT(duplicateNamedGroupId);
         return ((m_pattern.m_numSubpatterns + 1) << 1) + duplicateNamedGroupId - 1;
@@ -2440,7 +2551,7 @@ class YarrGenerator final : public YarrJITInfo {
 
         readCharacter(offsetOfCharacterAfter(op), character);
 
-        CharacterClass* wordcharCharacterClass;
+        const CharacterClass* wordcharCharacterClass;
 
         if (m_pattern.eitherUnicode() && term->ignoreCase())
             wordcharCharacterClass = m_pattern.wordUnicodeIgnoreCaseCharCharacterClass();
@@ -2464,7 +2575,7 @@ class YarrGenerator final : public YarrJITInfo {
             atBegin = branchIfAtStartOfInput(op);
         readCharacter(offsetOfCharacterBefore(op), character);
 
-        CharacterClass* wordcharCharacterClass;
+        const CharacterClass* wordcharCharacterClass;
 
         if (m_pattern.eitherUnicode() && term->ignoreCase())
             wordcharCharacterClass = m_pattern.wordUnicodeIgnoreCaseCharCharacterClass();
@@ -3979,6 +4090,89 @@ class YarrGenerator final : public YarrJITInfo {
         }
     }
 
+    void generateBodyAlternativeDispatch(size_t beginOpIndex, bool checkedSharedLead)
+    {
+        YarrOp& beginOp = m_ops[beginOpIndex];
+        const MacroAssembler::RegisterID character = m_regs.regT0;
+        const MacroAssembler::RegisterID scratch = m_regs.regT1;
+
+        JIT_COMMENT(m_jit, "Body alternative dispatch on the first character");
+        BodyAlternativeDispatchInfo& beginInfo = *beginOp.m_bodyAltDispatchInfo;
+        // The prefilter already proved that the first unit is the shared lead surrogate, so only
+        // the trail surrogate tells the classes apart.
+        if (checkedSharedLead) {
+            // Only the lead is known to be readable. If it is the last unit, no pair can follow.
+            if (beginOp.m_checkedOffset == 1)
+                beginInfo.failures.append(atEndOfInput());
+            m_jit.load16Unaligned(negativeOffsetIndexedAddress(beginOp.m_checkedOffset - 1, character), character);
+        } else
+            readCharacter(beginOp.m_checkedOffset, character);
+
+        BitVector retryOps;
+        Vector<BodyAlternativeDispatchInfo*, 16> dispatchedInfos;
+        Vector<CharacterClass, 16> trailsOnlyClasses;
+        for (size_t opIndex = beginOpIndex; m_ops[opIndex].m_op != YarrOpCode::BodyAlternativeEnd; opIndex = m_ops[opIndex].m_nextOp) {
+            BodyAlternativeDispatchInfo& info = *m_ops[opIndex].m_bodyAltDispatchInfo;
+            if (info.retryOp != notFound)
+                retryOps.set(info.retryOp);
+            if (retryOps.get(opIndex))
+                continue;
+            dispatchedInfos.append(&info);
+            if (checkedSharedLead) {
+                trailsOnlyClasses.constructAndAppend();
+                buildTrailsOnlyClass(*info.firstCharacterClass, trailsOnlyClasses.last());
+            }
+        }
+
+        auto classFor = [&](size_t i) -> const CharacterClass* {
+            return checkedSharedLead ? &trailsOnlyClasses[i] : dispatchedInfos[i]->firstCharacterClass;
+        };
+
+        // When all the characters fit in a 256-entry window, map each one to its alternative with a
+        // single table load, so that only one comparison per alternative remains.
+        char32_t lowest = UCHAR_MAX_VALUE;
+        char32_t highest = 0;
+        for (size_t i = 0; i < dispatchedInfos.size(); ++i) {
+            for (auto& range : normalizedRanges(*classFor(i))) {
+                lowest = std::min(lowest, range.begin);
+                highest = std::max(highest, range.end);
+            }
+        }
+        if (highest - lowest < CharacterClass::latin1TableSize && dispatchedInfos.size() < std::numeric_limits<uint8_t>::max()) {
+            CharacterClass::ByteTable table;
+            for (size_t i = 0; i < dispatchedInfos.size(); ++i) {
+                for (auto& range : normalizedRanges(*classFor(i))) {
+                    for (char32_t codePoint = range.begin; codePoint <= range.end; ++codePoint)
+                        table.data[codePoint - lowest] = i + 1;
+                }
+            }
+            const uint8_t* tableData = m_boyerMooreData->addLatin1Table(table);
+            m_jit.sub32(MacroAssembler::Imm32(lowest), character);
+            beginInfo.failures.append(m_jit.branch32(MacroAssembler::Above, character, MacroAssembler::TrustedImm32(highest - lowest)));
+            m_jit.move(MacroAssembler::TrustedImmPtr(tableData), scratch);
+            m_jit.load8(MacroAssembler::BaseIndex(scratch, character, MacroAssembler::TimesOne), character);
+            for (size_t i = 0; i < dispatchedInfos.size(); ++i)
+                dispatchedInfos[i]->entries.append(m_jit.branch32(MacroAssembler::Equal, character, MacroAssembler::TrustedImm32(i + 1)));
+        } else {
+            for (size_t i = 0; i < dispatchedInfos.size(); ++i)
+                matchCharacterClass(character, scratch, MatchTargets(dispatchedInfos[i]->entries), classFor(i));
+        }
+        beginInfo.failures.append(m_jit.jump());
+        beginInfo.entries.link(&m_jit);
+    }
+
+    void backtrackBodyAlternativeWithDispatch(YarrOp& op)
+    {
+        size_t retryOp = op.m_bodyAltDispatchInfo->retryOp;
+        MacroAssembler::Label target;
+        if (retryOp == notFound) {
+            target = alternativeBeginOp(op).m_bodyAltDispatchInfo->advanceLabel;
+            ASSERT(target.isSet());
+        } else
+            target = m_ops[retryOp].m_reentry;
+        m_backtrackingState.linkTo(target, &m_jit);
+    }
+
     void generate()
     {
         // Forwards generate the matching code.
@@ -4042,6 +4236,7 @@ class YarrGenerator final : public YarrJITInfo {
                 defineReentryLabel(op);
 
                 // These may advance |index| to a candidate position before entering the body.
+                bool checkedSharedLead = false;
                 auto emitStartPositionPrefilters = [&] {
 #if CPU(ARM64) || CPU(X86_64)
                 // Try multi-pattern SIMD search first if available (more selective for alternation patterns)
@@ -4175,6 +4370,7 @@ class YarrGenerator final : public YarrJITInfo {
                     // only when the lead matches. Mismatch advances index by 1 and retries.
                     ASSERT(m_decodeSurrogatePairs);
                     char16_t sharedLeadSurrogate = op.m_bodyAltSharedLead.value();
+                    checkedSharedLead = true;
 
                     // We are intentionally not using tryReadUnicodeChar here as we decomposed a non-BMP character into lead and trail surrogates
                     // and searching for a shared lead surrogate.
@@ -4210,6 +4406,8 @@ class YarrGenerator final : public YarrJITInfo {
 #if ENABLE(YARR_JIT_UNICODE_CAN_INCREMENT_INDEX_FOR_NON_BMP)
                 initAdvanceLatch(alternative->m_minimumSize);
 #endif
+                if (op.m_bodyAltDispatchInfo)
+                    generateBodyAlternativeDispatch(opIndex, checkedSharedLead);
                 break;
             }
             case YarrOpCode::BodyAlternativeNext:
@@ -4251,6 +4449,8 @@ class YarrGenerator final : public YarrJITInfo {
                     // PRIOR alteranative, and we will only check input availability if we
                     // need to progress it forwards.
                     defineReentryLabel(op);
+                    if (op.m_bodyAltDispatchInfo)
+                        op.m_bodyAltDispatchInfo->entries.link(&m_jit);
                     if (shouldRecordSubpatterns() && priorAlternative->needToCleanupCaptures()) {
                         for (unsigned subpattern = priorAlternative->firstCleanupSubpatternId(); subpattern <= priorAlternative->m_lastSubpatternId; subpattern++)
                             clearSubpattern(subpattern);
@@ -4294,12 +4494,7 @@ class YarrGenerator final : public YarrJITInfo {
                 PatternDisjunction* disjunction = term->parentheses.disjunction;
 
                 if (op.m_op == YarrOpCode::StringListAlternativeBegin) {
-                    YarrOp* endOp = &m_ops[op.m_nextOp];
-                    while (endOp->m_nextOp != notFound) {
-                        ASSERT(endOp->m_op == YarrOpCode::SimpleNestedAlternativeNext || endOp->m_op == YarrOpCode::StringListAlternativeNext || endOp->m_op == YarrOpCode::NestedAlternativeNext);
-                        endOp = &m_ops[endOp->m_nextOp];
-                    }
-                    ASSERT(endOp->m_op == YarrOpCode::SimpleNestedAlternativeEnd || endOp->m_op == YarrOpCode::StringListAlternativeEnd || endOp->m_op == YarrOpCode::NestedAlternativeEnd);
+                    YarrOp* endOp = &alternativeEndOp(op);
 
                     termMatchTargets.last() = alternative->m_isLastAlternative ? MatchTargets(MatchTargets::PreferredTarget::MatchSuccessFallThrough) : MatchTargets(endOp->m_jumps, op.m_jumps, MatchTargets::PreferredTarget::MatchFailFallThrough);
                 }
@@ -4308,7 +4503,18 @@ class YarrGenerator final : public YarrJITInfo {
                 op.m_checkAdjust = Checked<unsigned>(alternative->m_minimumSize);
                 if ((term->quantityType == QuantifierType::FixedCount) && (term->quantityMaxCount == 1) && (term->type != PatternTerm::Type::ParentheticalAssertion))
                     op.m_checkAdjust -= disjunction->m_minimumSize;
-                if (op.m_checkAdjust)
+
+                if (isEOLStringListAlternative(op)) {
+                    ASSERT(m_stringListLengthMismatches.empty());
+                    ASSERT(m_stringListGroupFailures.empty());
+                    if (op.m_checkAdjust)
+                        consumeIndex(MacroAssembler::Imm32(op.m_checkAdjust));
+                    m_stringListLengthMismatches.append(m_jit.branch32(MacroAssembler::NotEqual, m_regs.index, m_regs.length));
+                    if (alternative->m_isLastAlternative) {
+                        op.m_jumps.append(m_stringListLengthMismatches);
+                        m_stringListLengthMismatches.clear();
+                    }
+                } else if (op.m_checkAdjust)
                     op.m_jumps.append(jumpIfNoAvailableInput(op.m_checkAdjust));
                 break;
             }
@@ -4319,12 +4525,7 @@ class YarrGenerator final : public YarrJITInfo {
                 PatternAlternative* alternative = op.m_alternative;
                 PatternDisjunction* disjunction = term->parentheses.disjunction;
 
-                YarrOp* endOp = &m_ops[op.m_nextOp];
-                while (endOp->m_nextOp != notFound) {
-                    ASSERT(endOp->m_op == YarrOpCode::SimpleNestedAlternativeNext || endOp->m_op == YarrOpCode::StringListAlternativeNext || endOp->m_op == YarrOpCode::NestedAlternativeNext);
-                    endOp = &m_ops[endOp->m_nextOp];
-                }
-                ASSERT(endOp->m_op == YarrOpCode::SimpleNestedAlternativeEnd || endOp->m_op == YarrOpCode::StringListAlternativeEnd || endOp->m_op == YarrOpCode::NestedAlternativeEnd);
+                YarrOp* endOp = &alternativeEndOp(op);
 
                 if (op.m_op == YarrOpCode::StringListAlternativeNext)
                     termMatchTargets.last() = alternative->m_isLastAlternative ? MatchTargets(MatchTargets::PreferredTarget::MatchSuccessFallThrough) : MatchTargets(endOp->m_jumps, op.m_jumps, MatchTargets::PreferredTarget::MatchFailFallThrough);
@@ -4346,12 +4547,6 @@ class YarrGenerator final : public YarrJITInfo {
                 if (op.m_op != YarrOpCode::StringListAlternativeNext) {
                     // If we reach here then the last alternative has matched - jump to the
                     // End node, to skip over any further alternatives.
-                    //
-                    // FIXME: this is logically O(N^2) (though N can be expected to be very
-                    // small). We could avoid this either by adding an extra jump to the JIT
-                    // data structures, or by making backtracking code that jumps to Next
-                    // alternatives are responsible for checking that input is available (if
-                    // we didn't need to plant the input checks, then m_jumps would be free).
                     endOp->m_jumps.append(m_jit.jump());
                 }
 
@@ -4370,11 +4565,40 @@ class YarrGenerator final : public YarrJITInfo {
                     op.m_jumps.link(&m_jit);
                     op.m_jumps.clear();
                     auto lastCheckAdjust = prevOp->m_checkAdjust;
-                    if (lastCheckAdjust > op.m_checkAdjust)
-                        m_jit.sub32(MacroAssembler::Imm32(lastCheckAdjust - op.m_checkAdjust), m_regs.index);
-                    else if (op.m_checkAdjust > lastCheckAdjust)
-                        m_jit.add32(MacroAssembler::Imm32(op.m_checkAdjust - lastCheckAdjust), m_regs.index);
-                    op.m_jumps.append(jumpIfNoAvailableInput());
+                    if (isEOLStringListAlternative(op)) {
+                        // Alternatives of an EOL string list are sorted by length, so a length check passed by the previous
+                        // alternative also holds here. A failed length check skips to the next group of a different length.
+                        if (lastCheckAdjust != op.m_checkAdjust) {
+                            ASSERT(lastCheckAdjust > op.m_checkAdjust);
+                            // Reaching here without a length mismatch means the previous group had exactly the remaining
+                            // length and none of its strings matched, so no shorter group can match either. Fail the
+                            // whole list, adjusting the index to what the last alternative's failure path expects.
+                            unsigned lastAlternativeCheckAdjust = disjunction->m_alternatives.last()->m_minimumSize;
+                            if ((term->quantityType == QuantifierType::FixedCount) && (term->quantityMaxCount == 1) && (term->type != PatternTerm::Type::ParentheticalAssertion))
+                                lastAlternativeCheckAdjust -= disjunction->m_minimumSize;
+                            ASSERT(lastCheckAdjust > lastAlternativeCheckAdjust);
+                            m_jit.sub32(MacroAssembler::Imm32(lastCheckAdjust - lastAlternativeCheckAdjust), m_regs.index);
+                            m_stringListGroupFailures.append(m_jit.jump());
+
+                            m_stringListLengthMismatches.link(&m_jit);
+                            m_stringListLengthMismatches.clear();
+                            m_jit.sub32(MacroAssembler::Imm32(lastCheckAdjust - op.m_checkAdjust), m_regs.index);
+                            m_stringListLengthMismatches.append(m_jit.branch32(MacroAssembler::NotEqual, m_regs.index, m_regs.length));
+                        }
+                        if (alternative->m_isLastAlternative) {
+                            op.m_jumps.append(m_stringListLengthMismatches);
+                            m_stringListLengthMismatches.clear();
+                            op.m_jumps.append(m_stringListGroupFailures);
+                            m_stringListGroupFailures.clear();
+                        }
+                    } else {
+                        if (lastCheckAdjust > op.m_checkAdjust)
+                            m_jit.sub32(MacroAssembler::Imm32(lastCheckAdjust - op.m_checkAdjust), m_regs.index);
+                        else if (op.m_checkAdjust > lastCheckAdjust)
+                            m_jit.add32(MacroAssembler::Imm32(op.m_checkAdjust - lastCheckAdjust), m_regs.index);
+
+                        op.m_jumps.append(jumpIfNoAvailableInput());
+                    }
                 } else if (op.m_checkAdjust)
                     op.m_jumps.append(jumpIfNoAvailableInput(op.m_checkAdjust));
                 break;
@@ -4828,17 +5052,17 @@ class YarrGenerator final : public YarrJITInfo {
                 // Is this the last alternative? If not, then if we backtrack to this point we just
                 // need to jump to try to match the next alternative.
                 if (m_ops[op.m_nextOp].m_op != YarrOpCode::BodyAlternativeEnd) {
+                    if (op.m_bodyAltDispatchInfo) {
+                        backtrackBodyAlternativeWithDispatch(op);
+                        break;
+                    }
                     m_backtrackingState.linkTo(m_ops[op.m_nextOp].m_reentry, &m_jit);
                     break;
                 }
                 YarrOp& endOp = m_ops[op.m_nextOp];
                 ASSERT(endOp.m_op == YarrOpCode::BodyAlternativeEnd);
 
-                YarrOp* beginOp = &op;
-                while (beginOp->m_op != YarrOpCode::BodyAlternativeBegin) {
-                    ASSERT(beginOp->m_op == YarrOpCode::BodyAlternativeNext);
-                    beginOp = &m_ops[beginOp->m_previousOp];
-                }
+                YarrOp* beginOp = &alternativeBeginOp(op);
 
                 bool onceThrough = endOp.m_nextOp == notFound;
                 
@@ -4865,6 +5089,10 @@ class YarrGenerator final : public YarrJITInfo {
                         // We need to generate a trampoline of code to execute before looping back
                         // around to the first alternative.
                         m_backtrackingState.link(*this, op);
+                        if (auto* dispatchInfo = beginOp->m_bodyAltDispatchInfo) {
+                            dispatchInfo->advanceLabel = m_jit.label();
+                            dispatchInfo->failures.linkTo(dispatchInfo->advanceLabel, &m_jit);
+                        }
 
                         // No need to advance and retry for a sticky pattern. And it is already handled before this branch.
                         ASSERT(!m_pattern.sticky());
@@ -5150,12 +5378,7 @@ class YarrGenerator final : public YarrJITInfo {
                 // have planted a jump to be linked to the end. This jump was added to the
                 // End node's m_jumps list. If we are back at the beginning, link it here.
                 if (isBegin) {
-                    YarrOp* endOp = &m_ops[op.m_nextOp];
-                    while (endOp->m_nextOp != notFound) {
-                        ASSERT(endOp->m_op == YarrOpCode::SimpleNestedAlternativeNext || endOp->m_op == YarrOpCode::StringListAlternativeNext || endOp->m_op == YarrOpCode::NestedAlternativeNext);
-                        endOp = &m_ops[endOp->m_nextOp];
-                    }
-                    ASSERT(endOp->m_op == YarrOpCode::SimpleNestedAlternativeEnd || endOp->m_op == YarrOpCode::StringListAlternativeEnd || endOp->m_op == YarrOpCode::NestedAlternativeEnd);
+                    YarrOp* endOp = &alternativeEndOp(op);
                     m_backtrackingState.append(endOp->m_jumps);
                 }
                 op.m_contentBacktrackEntryLabel = m_jit.label();
@@ -5596,6 +5819,38 @@ class YarrGenerator final : public YarrJITInfo {
         return false;
     }
 
+    bool isEOLStringListAlternative(const YarrOp& op)
+    {
+        if (op.m_op != YarrOpCode::StringListAlternativeBegin && op.m_op != YarrOpCode::StringListAlternativeNext)
+            return false;
+        if (!op.m_term->parentheses.isEOLStringList)
+            return false;
+        ASSERT(m_direction == Forward);
+        return true;
+    }
+
+    YarrOp& alternativeBeginOp(const YarrOp& op)
+    {
+        ASSERT(op.m_beginOp != notFound);
+        YarrOp& beginOp = m_ops[op.m_beginOp];
+        ASSERT(beginOp.m_op == YarrOpCode::BodyAlternativeBegin || beginOp.m_op == YarrOpCode::SimpleNestedAlternativeBegin || beginOp.m_op == YarrOpCode::StringListAlternativeBegin || beginOp.m_op == YarrOpCode::NestedAlternativeBegin);
+        return beginOp;
+    }
+
+    YarrOp& alternativeEndOp(const YarrOp& op)
+    {
+        ASSERT(op.m_endOp != notFound);
+        YarrOp& endOp = m_ops[op.m_endOp];
+        ASSERT(endOp.m_op == YarrOpCode::BodyAlternativeEnd || endOp.m_op == YarrOpCode::SimpleNestedAlternativeEnd || endOp.m_op == YarrOpCode::StringListAlternativeEnd || endOp.m_op == YarrOpCode::NestedAlternativeEnd);
+        return endOp;
+    }
+
+    void recordAlternativeEndOp(size_t endIndex)
+    {
+        for (size_t index = endIndex; index != notFound; index = m_ops[index].m_previousOp)
+            m_ops[index].m_endOp = endIndex;
+    }
+
     // Compilation methods:
     // ====================
 
@@ -5636,7 +5891,7 @@ class YarrGenerator final : public YarrJITInfo {
                     nestedDisjunction->m_alternatives.last()->m_isLastAlternative = false;
 
                     std::ranges::sort(nestedDisjunction->m_alternatives, [](auto& l, auto& r) {
-                        return l->m_terms.size() > r->m_terms.size();
+                        return l->m_minimumSize > r->m_minimumSize;
                     });
                     nestedDisjunction->m_alternatives.last()->m_isLastAlternative = true;
                 }
@@ -5702,6 +5957,7 @@ class YarrGenerator final : public YarrJITInfo {
 
         appendOp(alternativeBeginOpCode);
         m_ops.last().m_previousOp = notFound;
+        m_ops.last().m_beginOp = m_ops.size() - 1;
         m_ops.last().m_term = term;
         PatternDisjunction* disjunction = term->parentheses.disjunction;
         auto& alternatives = disjunction->m_alternatives;
@@ -5737,6 +5993,7 @@ class YarrGenerator final : public YarrJITInfo {
             lastOp.m_alternative = nestedAlternative;
             lastOp.m_nextOp = thisOpIndex;
             thisOp.m_previousOp = lastOpIndex;
+            thisOp.m_beginOp = lastOp.m_beginOp;
             thisOp.m_term = term;
         }
         YarrOp& lastOp = m_ops.last();
@@ -5745,6 +6002,7 @@ class YarrGenerator final : public YarrJITInfo {
         lastOp.m_alternative = nullptr;
         lastOp.m_nextOp = notFound;
         lastOp.m_checkedOffset = checkedOffset;
+        recordAlternativeEndOp(m_ops.size() - 1);
 
         size_t parenEnd = m_ops.size();
         appendOp(parenthesesEndOpCode);
@@ -5757,92 +6015,6 @@ class YarrGenerator final : public YarrJITInfo {
         m_ops[parenEnd].m_previousOp = parenBegin;
         m_ops[parenEnd].m_nextOp = notFound;
         m_ops[parenEnd].m_checkedOffset = checkedOffset;
-    }
-
-    // Used for lookbehinds and for lookaheads inside lookbehinds, whose terms the parser
-    // numbers in pattern order. Returns a copy whose terms are in the order the JIT matches
-    // them (reversed for backward alternatives) with inputPosition counted from origin in
-    // that order. The original is left untouched so the interpreter can still use it if we bail.
-    PatternDisjunction* copyDisjunctionInMatchOrder(PatternDisjunction* disjunction, unsigned origin)
-    {
-        if (!isSafeToRecurse()) [[unlikely]] {
-            m_failureReason = JITFailureReason::ParenthesisNestedTooDeep;
-            return nullptr;
-        }
-
-        PatternDisjunction* copiedDisjunction = m_copiedDisjunctions.add();
-        copiedDisjunction->m_minimumSize = disjunction->m_minimumSize;
-        copiedDisjunction->m_callFrameSize = disjunction->m_callFrameSize;
-        copiedDisjunction->m_hasFixedSize = disjunction->m_hasFixedSize;
-
-        for (auto& alternative : disjunction->m_alternatives) {
-            MatchDirection direction = alternative->matchDirection();
-            PatternAlternative* copiedAlternative = copiedDisjunction->addNewAlternative(alternative->m_firstSubpatternId, direction);
-            copiedAlternative->m_lastSubpatternId = alternative->m_lastSubpatternId;
-            copiedAlternative->m_minimumSize = alternative->m_minimumSize;
-            copiedAlternative->m_hasFixedSize = alternative->m_hasFixedSize;
-            copiedAlternative->m_isLastAlternative = alternative->m_isLastAlternative;
-            size_t termCount = alternative->m_terms.size();
-            copiedAlternative->m_terms.reserveInitialCapacity(termCount);
-            unsigned inputPosition = origin;
-            for (size_t i = 0; i < termCount; ++i) {
-                PatternTerm term = alternative->m_terms[direction == Backward ? termCount - 1 - i : i];
-                switch (term.type) {
-                case PatternTerm::Type::AssertionBOL:
-                case PatternTerm::Type::AssertionEOL:
-                case PatternTerm::Type::AssertionBOI:
-                case PatternTerm::Type::AssertionEOI:
-                case PatternTerm::Type::AssertionWordBoundary:
-                case PatternTerm::Type::NumberedBackReference:
-                case PatternTerm::Type::NamedBackReference:
-                    term.inputPosition = inputPosition;
-                    break;
-
-                case PatternTerm::Type::NumberedForwardReference:
-                case PatternTerm::Type::NamedForwardReference:
-                    break;
-
-                case PatternTerm::Type::PatternCharacter:
-                    term.inputPosition = inputPosition;
-                    if (term.quantityType == QuantifierType::FixedCount)
-                        inputPosition += term.quantityMaxCount.value() * (m_pattern.eitherUnicode() ? U16_LENGTH(term.patternCharacter) : 1);
-                    break;
-
-                case PatternTerm::Type::CharacterClass:
-                    term.inputPosition = inputPosition;
-                    if (term.quantityType == QuantifierType::FixedCount)
-                        inputPosition += term.quantityMaxCount.value() * (m_pattern.eitherUnicode() && term.isFixedWidthCharacterClass() && term.characterClass->hasNonBMPCharacters() ? 2 : 1);
-                    break;
-
-                case PatternTerm::Type::ParenthesesSubpattern: {
-                    ASSERT(!term.parentheses.isStringList && !term.parentheses.isTerminal);
-                    term.parentheses.disjunction = copyDisjunctionInMatchOrder(term.parentheses.disjunction, inputPosition);
-                    if (!term.parentheses.disjunction)
-                        return nullptr;
-                    if (term.quantityMaxCount == 1 && !term.parentheses.isCopy && term.quantityType == QuantifierType::FixedCount)
-                        inputPosition += term.parentheses.disjunction->m_minimumSize;
-                    term.inputPosition = inputPosition;
-                    break;
-                }
-
-                case PatternTerm::Type::ParentheticalAssertion:
-                    if (direction == Forward && term.matchDirection() == Forward) {
-                        term.parentheses.disjunction = copyDisjunctionInMatchOrder(term.parentheses.disjunction, inputPosition);
-                        if (!term.parentheses.disjunction)
-                            return nullptr;
-                    }
-                    term.inputPosition = inputPosition;
-                    break;
-
-                case PatternTerm::Type::DotStarEnclosure:
-                    RELEASE_ASSERT_NOT_REACHED();
-                }
-                copiedAlternative->m_terms.append(term);
-            }
-            ASSERT(inputPosition - origin == alternative->m_minimumSize);
-        }
-
-        return copiedDisjunction;
     }
 
     // opCompileParentheticalAssertion
@@ -5862,11 +6034,6 @@ class YarrGenerator final : public YarrJITInfo {
 
         PatternDisjunction* disjunction = term->parentheses.disjunction;
         bool isBackward = term->matchDirection() == Backward || m_direction == Backward;
-        if (isBackward) {
-            disjunction = copyDisjunctionInMatchOrder(disjunction, 0);
-            if (!disjunction)
-                return;
-        }
 
         auto originalCheckedOffset = checkedOffset;
         size_t parenBegin = m_ops.size();
@@ -5881,6 +6048,7 @@ class YarrGenerator final : public YarrJITInfo {
 
         appendOp(YarrOpCode::SimpleNestedAlternativeBegin);
         m_ops.last().m_previousOp = notFound;
+        m_ops.last().m_beginOp = m_ops.size() - 1;
         m_ops.last().m_term = term;
         auto& alternatives = disjunction->m_alternatives;
         for (unsigned i = 0; i < alternatives.size(); ++i) {
@@ -5906,6 +6074,7 @@ class YarrGenerator final : public YarrJITInfo {
             lastOp.m_alternative = nestedAlternative;
             lastOp.m_nextOp = thisOpIndex;
             thisOp.m_previousOp = lastOpIndex;
+            thisOp.m_beginOp = lastOp.m_beginOp;
             thisOp.m_term = term;
         }
         YarrOp& lastOp = m_ops.last();
@@ -5914,6 +6083,7 @@ class YarrGenerator final : public YarrJITInfo {
         lastOp.m_alternative = nullptr;
         lastOp.m_nextOp = notFound;
         lastOp.m_checkedOffset = checkedOffset;
+        recordAlternativeEndOp(m_ops.size() - 1);
 
         m_direction = previousDirection;
 
@@ -5981,6 +6151,7 @@ class YarrGenerator final : public YarrJITInfo {
         if (alternatives.size() && alternatives[0]->onceThrough()) {
             appendOp(YarrOp(YarrOpCode::BodyAlternativeBegin));
             m_ops.last().m_previousOp = notFound;
+            m_ops.last().m_beginOp = m_ops.size() - 1;
 
             do {
                 size_t lastOpIndex = m_ops.size() - 1;
@@ -5998,7 +6169,8 @@ class YarrGenerator final : public YarrJITInfo {
                 lastOp.m_alternative = alternative;
                 lastOp.m_nextOp = thisOpIndex;
                 thisOp.m_previousOp = lastOpIndex;
-                
+                thisOp.m_beginOp = lastOp.m_beginOp;
+
                 ++currentAlternativeIndex;
             } while (currentAlternativeIndex < alternatives.size() && alternatives[currentAlternativeIndex]->onceThrough());
 
@@ -6009,6 +6181,7 @@ class YarrGenerator final : public YarrJITInfo {
             lastOp.m_alternative = nullptr;
             lastOp.m_nextOp = notFound;
             lastOp.m_checkedOffset = 0;
+            recordAlternativeEndOp(m_ops.size() - 1);
         }
 
         if (currentAlternativeIndex == alternatives.size()) {
@@ -6021,6 +6194,7 @@ class YarrGenerator final : public YarrJITInfo {
         size_t repeatLoop = m_ops.size();
         appendOp(YarrOp(YarrOpCode::BodyAlternativeBegin));
         m_ops.last().m_previousOp = notFound;
+        m_ops.last().m_beginOp = m_ops.size() - 1;
 
         if (disjunction->m_minimumSize && !m_pattern.sticky()) {
             // Collect BoyerMooreInfo if it is possible and profitable. BoyerMooreInfo will be used to emit fast skip path with large stride
@@ -6078,8 +6252,11 @@ class YarrGenerator final : public YarrJITInfo {
             }
         }
 
+        size_t firstRepeatedAlternativeIndex = currentAlternativeIndex;
+        Vector<size_t, 16> alternativeOpIndices;
         do {
             size_t lastOpIndex = m_ops.size() - 1;
+            alternativeOpIndices.append(lastOpIndex);
 
             PatternAlternative* alternative = alternatives[currentAlternativeIndex].get();
             ASSERT(!alternative->onceThrough());
@@ -6095,7 +6272,8 @@ class YarrGenerator final : public YarrJITInfo {
             lastOp.m_alternative = alternative;
             lastOp.m_nextOp = thisOpIndex;
             thisOp.m_previousOp = lastOpIndex;
-            
+            thisOp.m_beginOp = lastOp.m_beginOp;
+
             ++currentAlternativeIndex;
         } while (currentAlternativeIndex < alternatives.size());
         YarrOp& lastOp = m_ops.last();
@@ -6104,6 +6282,167 @@ class YarrGenerator final : public YarrJITInfo {
         lastOp.m_alternative = nullptr;
         lastOp.m_nextOp = repeatLoop;
         lastOp.m_checkedOffset = 0;
+        recordAlternativeEndOp(m_ops.size() - 1);
+
+        setUpBodyAlternativeDispatch(disjunction, firstRepeatedAlternativeIndex, alternativeOpIndices);
+    }
+
+    void setUpBodyAlternativeDispatch(PatternDisjunction* disjunction, size_t firstAlternativeIndex, const Vector<size_t, 16>& alternativeOpIndices)
+    {
+        auto& alternatives = disjunction->m_alternatives;
+        constexpr size_t minimumAlternativeCountForDispatch = 3;
+        if (alternativeOpIndices.size() < minimumAlternativeCountForDispatch)
+            return;
+        if (m_pattern.sticky() || m_pattern.ignoreCase() || !disjunction->m_minimumSize)
+            return;
+
+        // Returns the PatternCharacter or CharacterClass term that the character at |position| of any
+        // match of the alternative must satisfy. optimizeAlternative may have moved fixed-count pattern
+        // characters from later positions ahead of that term.
+        auto findFirstTerm = recursableLambda([](auto self, PatternAlternative* alt, unsigned position) -> const PatternTerm* {
+            bool skippedReorderedCharacters = false;
+            for (auto& term : alt->m_terms) {
+                if (term.type == PatternTerm::Type::PatternCharacter && term.quantityType == QuantifierType::FixedCount && term.inputPosition > position) {
+                    skippedReorderedCharacters = true;
+                    continue;
+                }
+
+                if (!term.quantityMinCount || term.m_matchDirection != MatchDirection::Forward)
+                    return nullptr;
+
+                switch (term.type) {
+                case PatternTerm::Type::PatternCharacter:
+                    // Unlike a character class, a pattern character is not case-folded at parse time.
+                    if (term.inputPosition != position || term.ignoreCase())
+                        return nullptr;
+                    return &term;
+
+                case PatternTerm::Type::CharacterClass: {
+                    if (term.inputPosition != position || term.invert())
+                        return nullptr;
+                    const CharacterClass* characterClass = term.characterClass;
+                    if (characterClass->m_anyCharacter || characterClass->hasStrings())
+                        return nullptr;
+                    return &term;
+                }
+
+                case PatternTerm::Type::ParenthesesSubpattern: {
+                    // The inputPosition of parentheses is where their content ends, not where it starts.
+                    if (skippedReorderedCharacters || term.m_invert)
+                        return nullptr;
+                    PatternDisjunction* sub = term.parentheses.disjunction;
+                    if (sub->m_alternatives.size() != 1)
+                        return nullptr;
+                    return self(sub->m_alternatives[0].get(), position);
+                }
+
+                default:
+                    return nullptr;
+                }
+            }
+            return nullptr;
+        });
+
+        auto rangesEqual = [](const Vector<CharacterRange>& a, const Vector<CharacterRange>& b) {
+            return std::ranges::equal(a, b, [](auto& x, auto& y) { return x.begin == y.begin && x.end == y.end; });
+        };
+
+        auto rangesIntersect = [](const Vector<CharacterRange>& a, const Vector<CharacterRange>& b) {
+            size_t i = 0;
+            size_t j = 0;
+            while (i < a.size() && j < b.size()) {
+                if (a[i].end < b[j].begin)
+                    ++i;
+                else if (b[j].end < a[i].begin)
+                    ++j;
+                else
+                    return true;
+            }
+            return false;
+        };
+
+        unsigned minimumSize = alternatives[firstAlternativeIndex]->m_minimumSize;
+        Vector<const PatternTerm*, 16> firstTerms;
+        Vector<Vector<CharacterRange>, 16> classRanges;
+        for (size_t i = firstAlternativeIndex; i < alternatives.size(); ++i) {
+            PatternAlternative* alternative = alternatives[i].get();
+            if (alternative->m_minimumSize != minimumSize)
+                return;
+            const PatternTerm* firstTerm = findFirstTerm(alternative, 0);
+            if (!firstTerm)
+                return;
+            Vector<CharacterRange> ranges;
+            if (firstTerm->type == PatternTerm::Type::PatternCharacter)
+                ranges.append(CharacterRange(firstTerm->patternCharacter, firstTerm->patternCharacter));
+            else
+                ranges = normalizedRanges(*firstTerm->characterClass);
+            if (ranges.isEmpty())
+                return;
+            firstTerms.append(firstTerm);
+            classRanges.append(WTF::move(ranges));
+        }
+
+        // Check that all ranges are (1) equal or (2) mutually exclusive. Then we can optimize dispatching alternative and backtracking alternative.
+        for (size_t i = 0; i < classRanges.size(); ++i) {
+            for (size_t j = i + 1; j < classRanges.size(); ++j) {
+                if (!rangesEqual(classRanges[i], classRanges[j]) && rangesIntersect(classRanges[i], classRanges[j]))
+                    return;
+            }
+        }
+
+        dataLogLnIf(Options::verboseRegExpCompilation(), "Using body alternative dispatch on the first character");
+        for (size_t i = 0; i < alternativeOpIndices.size(); ++i) {
+            BodyAlternativeDispatchInfo& info = m_bodyAltDispatchInfos.alloc();
+            m_ops[alternativeOpIndices[i]].m_bodyAltDispatchInfo = &info;
+            info.firstCharacterClass = characterClassForFirstTerm(*firstTerms[i]);
+            for (size_t j = i + 1; j < alternativeOpIndices.size(); ++j) {
+                // Fallback should be the next alternative which has the exact same class range.
+                if (rangesEqual(classRanges[i], classRanges[j])) {
+                    info.retryOp = alternativeOpIndices[j];
+                    break;
+                }
+            }
+        }
+    }
+
+    const CharacterClass* characterClassForFirstTerm(const PatternTerm& term)
+    {
+        if (term.type == PatternTerm::Type::CharacterClass)
+            return term.characterClass;
+
+        ASSERT(term.type == PatternTerm::Type::PatternCharacter);
+        char32_t character = term.patternCharacter;
+        CharacterClass& characterClass = m_bodyAltDispatchCharacterClasses.alloc();
+        if (isLatin1(character))
+            characterClass.m_matches8.append(character);
+        else
+            characterClass.m_matches32.append(character);
+        characterClass.m_characterWidths = U_IS_BMP(character) ? CharacterClassWidths::HasBMPChars : CharacterClassWidths::HasNonBMPChars;
+        return &characterClass;
+    }
+
+    static Vector<CharacterRange> normalizedRanges(const CharacterClass& characterClass)
+    {
+        Vector<CharacterRange> ranges;
+        for (char32_t character : characterClass.m_matches8)
+            ranges.append(CharacterRange(character, character));
+        for (auto& range : characterClass.m_ranges8)
+            ranges.append(range);
+        for (char32_t character : characterClass.m_matches32)
+            ranges.append(CharacterRange(character, character));
+        for (auto& range : characterClass.m_ranges32)
+            ranges.append(range);
+        std::ranges::sort(ranges, [](auto& a, auto& b) { return a.begin < b.begin; });
+
+        Vector<CharacterRange> merged;
+        for (auto& range : ranges) {
+            if (!merged.isEmpty() && range.begin <= merged.last().end + 1) {
+                merged.last().end = std::max(merged.last().end, range.end);
+                continue;
+            }
+            merged.append(range);
+        }
+        return merged;
     }
 
     // Walk an alternative's first significant term and report the shared UTF-16 lead surrogate
@@ -6959,7 +7298,7 @@ class YarrGenerator final : public YarrJITInfo {
     }
 #endif
 
-    RegisterSet NODELETE calleeSaveRegisters()
+    NODELETE RegisterSet calleeSaveRegisters()
     {
         RegisterSet registers;
 #if CPU(X86_64)
@@ -6994,19 +7333,17 @@ class YarrGenerator final : public YarrJITInfo {
         noStartAdjustment.link(&m_jit);
     }
 
+    bool needsFrame() const
+    {
+        return mayCall() || m_callFrameSizeInBytes || m_containsNestedSubpatterns || m_calleeSaves.registerCount();
+    }
+
     void generateEnter()
     {
-#if CPU(X86_64) || CPU(RISCV64)
-        m_jit.emitFunctionPrologue();
-#elif CPU(ARM64)
-        // JITCage code is doing prologue and epilogue in thunk.
-        if (!Options::useJITCage()) {
-            if (mayCall() || m_callFrameSizeInBytes || m_containsNestedSubpatterns)
-                m_jit.emitFunctionPrologue();
-            else
-                m_jit.tagReturnAddress();
-        }
-#endif
+        if (needsFrame())
+            m_jit.emitFunctionPrologue();
+        else
+            m_jit.tagReturnAddress();
 
         if (m_calleeSaves.registerCount()) {
             size_t stackSizeForCalleeSaves = WTF::roundUpToMultipleOf<stackAlignmentBytes()>(m_calleeSaves.registerCount() * sizeof(UCPURegister));
@@ -7028,24 +7365,9 @@ class YarrGenerator final : public YarrJITInfo {
         }
 
         m_jit.emitRestoreCalleeSavesFor(&m_calleeSaves);
-#if CPU(X86_64) || CPU(RISCV64)
-        m_jit.emitFunctionEpilogue();
-#elif CPU(ARM64)
-        // JITCage code is doing prologue and epilogue in thunk.
-        if (!Options::useJITCage()) {
-            if (mayCall() || m_callFrameSizeInBytes || m_containsNestedSubpatterns)
-                m_jit.emitFunctionEpilogue();
-        }
-#endif
-
-#if CPU(ARM64E)
-        if (Options::useJITCage())
-            m_jit.farJump(MacroAssembler::TrustedImmPtr(retagCodePtr<void*, CFunctionPtrTag, OperationPtrTag>(&vmEntryToYarrJITAfter)), OperationPtrTag);
-        else
-            m_jit.ret();
-#else
+        if (needsFrame())
+            m_jit.emitFunctionEpilogue();
         m_jit.ret();
-#endif
     }
 
     void loadSubPattern(unsigned subpatternId, MacroAssembler::RegisterID startIndexGPR, MacroAssembler::RegisterID endIndexOrLenGPR)
@@ -7119,7 +7441,7 @@ public:
         initializeInternalSubpatternStorageIfNeeded();
     }
 
-    void NODELETE initializeInternalSubpatternStorageIfNeeded()
+    NODELETE void initializeInternalSubpatternStorageIfNeeded()
     {
         // For MatchOnly mode with backreferences, we need internal storage for subpattern results
         // since m_regs.output is not available for subpattern storage in MatchOnly mode.
@@ -7145,7 +7467,7 @@ public:
 
     // Check if a disjunction contains terms that could require within-iteration backtracking.
     // This includes multiple alternatives (switching between them) and backtrackable content.
-    static bool NODELETE disjunctionContainsBacktrackableContent(PatternDisjunction* disjunction)
+    NODELETE static bool disjunctionContainsBacktrackableContent(PatternDisjunction* disjunction)
     {
         // Multiple alternatives require backtracking to try the next alternative
         if (disjunction->m_alternatives.size() > 1)
@@ -7172,13 +7494,13 @@ public:
         return false;
     }
 
-    void NODELETE setStackChecker(StackCheck* stackChecker)
+    NODELETE void setStackChecker(StackCheck* stackChecker)
     {
         m_compilationThreadStackChecker = stackChecker;
     }
 
     template<typename OperationType>
-    static constexpr void NODELETE functionChecks()
+    NODELETE static constexpr void functionChecks()
     {
         static_assert(FunctionTraits<OperationType>::cCallArity() == 5, "YarrJITCode takes 5 arguments");
         static_assert(std::is_same<MatchingContextHolder*, typename FunctionTraits<OperationType>::template ArgumentType<4>>::value, "MatchingContextHolder* is expected as the function 5th argument");
@@ -7213,6 +7535,7 @@ public:
 
         m_calleeSaves = RegisterAtOffsetList(calleeSaveRegisters());
 
+        MacroAssembler::Label functionEntry = m_jit.label();
         generateEnter();
 
         startOfMainCode = m_jit.label();
@@ -7301,17 +7624,15 @@ public:
                 return false;
             if (m_pattern.sticky())
                 return false;
-            if (m_pattern.eitherUnicode())
-                return false;
             if (mayCall())
-                return false;
-            if (m_callFrameSizeInBytes)
                 return false;
             if (m_containsNestedSubpatterns)
                 return false;
             if (m_pattern.m_containsBackreferences)
                 return false;
             if (m_pattern.m_saveInitialStartValue)
+                return false;
+            if (!m_abortExecution.empty())
                 return false;
 
             // SIMD search path uses Vector scratch registers which is not assigned from DFG / FTL.
@@ -7322,6 +7643,19 @@ public:
         }());
 
         generateJITFailReturn();
+
+#if CPU(ARM64E)
+        // With JIT cage, C++ cannot call JIT code directly. vmEntryToYarrJIT jumps here instead,
+        // and we call the regular function entry and then jump back to vmEntryToYarrJITAfter.
+        bool needsVMEntry = Options::useJITCage();
+        MacroAssembler::Label vmEntry;
+        MacroAssembler::Call callFunctionEntry;
+        if (needsVMEntry) {
+            vmEntry = m_jit.label();
+            callFunctionEntry = m_jit.nearCall();
+            m_jit.farJump(MacroAssembler::TrustedImmPtr(retagCodePtr<void*, CFunctionPtrTag, OperationPtrTag>(&vmEntryToYarrJITAfter)), OperationPtrTag);
+        }
+#endif
 
         if (m_disassembler)
             m_disassembler->setEndOfCode(m_jit.label());
@@ -7346,27 +7680,38 @@ public:
             return;
         }
 
+        CodePtr<YarrEntryPtrTag> vmEntryPtr;
+#if CPU(ARM64E)
+        if (needsVMEntry) {
+            linkBuffer.link(callFunctionEntry, linkBuffer.locationOf<NoPtrTag>(functionEntry));
+            vmEntryPtr = linkBuffer.locationOf<YarrEntryPtrTag>(vmEntry);
+        }
+#else
+        UNUSED_VARIABLE(functionEntry);
+#endif
+
         if (m_executionMode == ExecutionMode::MatchOnly) {
             if (m_charSize == CharSize::Char8) {
-                codeBlock.set8BitCodeMatchOnly(FINALIZE_REGEXP_CODE(linkBuffer, YarrMatchOnly8BitPtrTag, nullptr, "Match-only 8-bit regular expression"), WTF::move(m_bmMaps));
+                codeBlock.set8BitCodeMatchOnly(FINALIZE_REGEXP_CODE(linkBuffer, YarrMatchOnly8BitPtrTag, nullptr, "Match-only 8-bit regular expression"), vmEntryPtr, WTF::move(m_bmMaps));
                 codeBlock.set8BitInlineStats(codeSize, m_callFrameSizeInBytes, canInline, m_usesT2);
             } else {
-                codeBlock.set16BitCodeMatchOnly(FINALIZE_REGEXP_CODE(linkBuffer, YarrMatchOnly16BitPtrTag, nullptr, "Match-only 16-bit regular expression"), WTF::move(m_bmMaps));
+                codeBlock.set16BitCodeMatchOnly(FINALIZE_REGEXP_CODE(linkBuffer, YarrMatchOnly16BitPtrTag, nullptr, "Match-only 16-bit regular expression"), vmEntryPtr, WTF::move(m_bmMaps));
                 codeBlock.set16BitInlineStats(codeSize, m_callFrameSizeInBytes, canInline, m_usesT2);
             }
         } else {
             if (m_charSize == CharSize::Char8)
-                codeBlock.set8BitCode(FINALIZE_REGEXP_CODE(linkBuffer, Yarr8BitPtrTag, nullptr, "8-bit regular expression"), WTF::move(m_bmMaps));
+                codeBlock.set8BitCode(FINALIZE_REGEXP_CODE(linkBuffer, Yarr8BitPtrTag, nullptr, "8-bit regular expression"), vmEntryPtr, WTF::move(m_bmMaps));
             else
-                codeBlock.set16BitCode(FINALIZE_REGEXP_CODE(linkBuffer, Yarr16BitPtrTag, nullptr, "16-bit regular expression"), WTF::move(m_bmMaps));
+                codeBlock.set16BitCode(FINALIZE_REGEXP_CODE(linkBuffer, Yarr16BitPtrTag, nullptr, "16-bit regular expression"), vmEntryPtr, WTF::move(m_bmMaps));
         }
         if (m_failureReason)
             codeBlock.setFallBackWithFailureReason(*m_failureReason);
     }
 
-    void compileInline(YarrBoyerMooreData& boyerMooreData)
+    void compileInline(YarrBoyerMooreData& boyerMooreData, unsigned reservedFrameSizeInBytes)
     {
         RELEASE_ASSERT(!m_pattern.m_containsBackreferences);
+        RELEASE_ASSERT(m_callFrameSizeInBytes <= reservedFrameSizeInBytes);
 
         // We need to compile before generating code since we set flags based on compilation that
         // are used during generation.
@@ -7395,21 +7740,6 @@ public:
 
         skipToEndAnchoredStart();
 
-        if (m_callFrameSizeInBytes) {
-            // Create space on stack for matching context data.
-            // Note that this stack check cannot clobber m_regs.regT1 as it is needed for the slow path we call if we fail the stack check.
-            m_jit.addPtr(MacroAssembler::TrustedImm32(-m_callFrameSizeInBytes), MacroAssembler::stackPointerRegister, m_regs.regT0);
-            MacroAssembler::Jump stackOk = m_jit.branchPtr(MacroAssembler::LessThanOrEqual, MacroAssembler::AbsoluteAddress(const_cast<VM*>(m_vm)->addressOfSoftStackLimit()), m_regs.regT0);
-
-            // Exceeded stack limit, punt to the interpreter.
-            m_jit.move(MacroAssembler::TrustedImmPtr((void*)static_cast<size_t>(JSRegExpResult::JITCodeFailure)), m_regs.returnRegister);
-            m_jit.move(MacroAssembler::TrustedImm32(0), m_regs.returnRegister2);
-            m_inlinedFailedMatch.append(m_jit.jump());
-
-            stackOk.link(&m_jit);
-            m_jit.move(m_regs.regT0, MacroAssembler::stackPointerRegister);
-        }
-
         if (m_decodeSurrogatePairs)
             m_jit.getEffectiveAddress(MacroAssembler::BaseIndex(m_regs.input, m_regs.length, MacroAssembler::TimesTwo), m_regs.endOfStringAddress);
 
@@ -7431,7 +7761,8 @@ public:
         if (m_disassembler)
             m_disassembler->setEndOfBacktrack(m_jit.label());
 
-        generateJITFailReturn();
+        RELEASE_ASSERT(m_abortExecution.empty());
+        RELEASE_ASSERT(m_hitMatchLimit.empty());
 
         if (m_disassembler)
             m_disassembler->setEndOfCode(m_jit.label());
@@ -7697,7 +8028,7 @@ public:
         return 0;
     }
 
-    bool NODELETE mayCall() const
+    NODELETE bool mayCall() const
     {
         return m_decodeSurrogatePairs || m_decode16BitForBackreferencesWithCalls;
     }
@@ -7765,15 +8096,18 @@ private:
     MacroAssembler::JumpList m_hitMatchLimit;
     MacroAssembler::JumpList m_inlinedMatched;
     MacroAssembler::JumpList m_inlinedFailedMatch;
+    MacroAssembler::JumpList m_stringListLengthMismatches;
+    MacroAssembler::JumpList m_stringListGroupFailures;
 
     MatchDirection m_direction { Forward };
-    Bag<PatternDisjunction> m_copiedDisjunctions;
 
     // The regular expression expressed as a linear sequence of operations.
     Vector<YarrOp, 128> m_ops;
     Vector<UniqueRef<BoyerMooreInfo>, 4> m_bmInfos;
     Vector<UniqueRef<BoyerMooreBitmap::Map>> m_bmMaps;
     Vector<UniqueRef<MaskedAlternativeInfo>, 2> m_maskedAltInfos; // For multi-pattern SIMD search
+    SegmentedVector<BodyAlternativeDispatchInfo, 16> m_bodyAltDispatchInfos;
+    SegmentedVector<CharacterClass, 16> m_bodyAltDispatchCharacterClasses;
 
     // This class records state whilst generating the backtracking path of code.
     BacktrackingState m_backtrackingState;
@@ -7923,7 +8257,7 @@ void jitCompile(YarrPattern& pattern, StringView patternString, CharSize charSiz
     }
 }
 
-void jitCompileInlinedTest(StackCheck* m_compilationThreadStackChecker, StringView patternString, OptionSet<Yarr::Flags> flags, CharSize charSize, VM* vm, YarrBoyerMooreData& boyerMooreData, CCallHelpers& jit, YarrJITRegisters& jitRegisters)
+void jitCompileInlinedTest(StackCheck* m_compilationThreadStackChecker, StringView patternString, OptionSet<Yarr::Flags> flags, CharSize charSize, VM* vm, YarrBoyerMooreData& boyerMooreData, CCallHelpers& jit, YarrJITRegisters& jitRegisters, unsigned reservedFrameSizeInBytes)
 {
     Yarr::ErrorCode errorCode;
     Yarr::YarrPattern pattern(patternString, flags, errorCode, ExecutionMode::InlineTest);
@@ -7938,7 +8272,7 @@ void jitCompileInlinedTest(StackCheck* m_compilationThreadStackChecker, StringVi
 
     YarrGenerator<YarrJITRegisters> yarrGenerator(jit, vm, &boyerMooreData, jitRegisters, pattern, patternString, charSize, ExecutionMode::InlineTest);
     yarrGenerator.setStackChecker(m_compilationThreadStackChecker);
-    yarrGenerator.compileInline(boyerMooreData);
+    yarrGenerator.compileInline(boyerMooreData, reservedFrameSizeInBytes);
 }
 
 void YarrCodeBlock::dumpSimpleName(PrintStream& out) const
@@ -7949,7 +8283,7 @@ void YarrCodeBlock::dumpSimpleName(PrintStream& out) const
         out.print("unspecified");
 }
 
-}}
+}
 
 #endif
 

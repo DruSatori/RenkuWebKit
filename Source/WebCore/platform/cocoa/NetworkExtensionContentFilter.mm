@@ -47,10 +47,10 @@
 #import <wtf/darwin/DispatchExtras.h>
 #import <wtf/threads/BinarySemaphore.h>
 
-static inline NSData *replacementDataFromDecisionInfo(NSDictionary *decisionInfo)
+static inline RetainPtr<NSData> replacementDataFromDecisionInfo(NSDictionary *decisionInfo)
 {
     ASSERT_WITH_SECURITY_IMPLICATION(!decisionInfo || [decisionInfo isKindOfClass:[NSDictionary class]]);
-    return decisionInfo[NEFilterSourceOptionsPageData];
+    return dynamic_objc_cast<NSData>(decisionInfo[NEFilterSourceOptionsPageData]);
 }
 
 namespace WebCore {
@@ -96,9 +96,8 @@ void NetworkExtensionContentFilter::willSendRequest(ResourceRequest& request, co
 
     BinarySemaphore semaphore;
     RetainPtr<NSString> modifiedRequestURLString;
-    [m_neFilterSource willSendRequest:protect(request.nsURLRequest(DoNotUpdateHTTPBody)).get() decisionHandler:[this, &modifiedRequestURLString, &semaphore](NEFilterSourceStatus status, NSDictionary *decisionInfo) {
-        modifiedRequestURLString = decisionInfo[NEFilterSourceOptionsRedirectURL];
-        ASSERT(!modifiedRequestURLString || [modifiedRequestURLString isKindOfClass:[NSString class]]);
+    [m_neFilterSource willSendRequest:protect(request.nsURLRequest(DoNotUpdateHTTPBody)).get() decisionHandler:[this, protectedThis = Ref { *this }, &modifiedRequestURLString, &semaphore](NEFilterSourceStatus status, NSDictionary *decisionInfo) {
+        modifiedRequestURLString = dynamic_objc_cast<NSString>(decisionInfo[NEFilterSourceOptionsRedirectURL]);
         handleDecision(status, replacementDataFromDecisionInfo(decisionInfo));
         semaphore.signal();
     }];
@@ -178,7 +177,7 @@ void NetworkExtensionContentFilter::responseReceived(const ResourceResponse& res
     }
 
     BinarySemaphore semaphore;
-    [m_neFilterSource receivedResponse:protect(response.nsURLResponse()).get() decisionHandler:[this, &semaphore](NEFilterSourceStatus status, NSDictionary *decisionInfo) {
+    [m_neFilterSource receivedResponse:protect(response.nsURLResponse()).get() decisionHandler:[this, protectedThis = Ref { *this }, &semaphore](NEFilterSourceStatus status, NSDictionary *decisionInfo) {
         handleDecision(status, replacementDataFromDecisionInfo(decisionInfo));
         semaphore.signal();
     }];
@@ -194,7 +193,7 @@ void NetworkExtensionContentFilter::addData(const SharedBuffer& data)
     auto nsData = data.createNSData();
 
     BinarySemaphore semaphore;
-    [m_neFilterSource receivedData:nsData.get() decisionHandler:[this, &semaphore](NEFilterSourceStatus status, NSDictionary *decisionInfo) {
+    [m_neFilterSource receivedData:nsData.get() decisionHandler:[this, protectedThis = Ref { *this }, &semaphore](NEFilterSourceStatus status, NSDictionary *decisionInfo) {
         handleDecision(status, replacementDataFromDecisionInfo(decisionInfo));
         semaphore.signal();
     }];
@@ -208,7 +207,7 @@ void NetworkExtensionContentFilter::addData(const SharedBuffer& data)
 void NetworkExtensionContentFilter::finishedAddingData()
 {
     BinarySemaphore semaphore;
-    [m_neFilterSource finishedLoadingWithDecisionHandler:[this, &semaphore](NEFilterSourceStatus status, NSDictionary *decisionInfo) {
+    [m_neFilterSource finishedLoadingWithDecisionHandler:[this, protectedThis = Ref { *this }, &semaphore](NEFilterSourceStatus status, NSDictionary *decisionInfo) {
         handleDecision(status, replacementDataFromDecisionInfo(decisionInfo));
         semaphore.signal();
     }];
@@ -263,7 +262,7 @@ void NetworkExtensionContentFilter::handleDecision(NEFilterSourceStatus status, 
         m_replacementData = replacementData;
 #if !LOG_DISABLED
     if (!needsMoreData())
-        LOG(ContentFiltering, "NetworkExtensionContentFilter stopped buffering with status %zd and replacement data length %zu.\n", status, replacementData.length);
+        LOG(ContentFiltering, "NetworkExtensionContentFilter stopped buffering with status %zd and replacement data length %zu.\n", static_cast<ssize_t>(status), static_cast<size_t>(replacementData.length));
 #endif
 }
 

@@ -254,6 +254,7 @@
 (define (system-network)
     (allow file-read*
          (literal "/Library/Preferences/com.apple.networkd.plist")
+         (literal "/Library/Preferences/com.apple.networkextension.uuidcache.plist")
          (literal "/private/var/db/nsurlstoraged/dafsaData.bin"))
     (deny mach-lookup 
          (global-name "com.apple.SystemConfiguration.PPPController")
@@ -330,6 +331,9 @@
         "iommu-selection"))
 
 (deny mach-lookup (xpc-service-name-prefix ""))
+
+;; Used for parental controls URL filtering. FIXME: Only allow when parental controls is enabled, requires rdar://159207397 to land
+(allow mach-lookup (xpc-service-name "com.apple.BrowserEngineKit.Intermediary"))
 
 ;; Remove when <rdar://problem/29646094> is fixed.
 (define (HEX-pattern-match-generator pattern-descriptor)
@@ -437,8 +441,7 @@
 (deny mach-lookup 
    (global-name "com.apple.ctkd.token-client")
    (global-name "com.apple.securityd.xpc")
-   (global-name "com.apple.CoreAuthentication.agent")
-   (global-name "com.apple.ocspd"))
+   (global-name "com.apple.CoreAuthentication.agent"))
 
 ;; Security framework
 (allow mach-lookup
@@ -756,11 +759,6 @@
 (when (defined? 'SYS_map_with_linking_np)
     (allow syscall-unix (syscall-number SYS_map_with_linking_np)))
 
-(allow syscall-unix (with telemetry)
-    (syscall-number
-        SYS_openat_dprotected_np
-        SYS_renameat))
-
 (define (allowed-mig-syscalls)
     (kernel-mig-routine
         _mach_make_memory_entry
@@ -806,24 +804,17 @@
         thread_resume
         thread_suspend))
 
-(when (defined? 'syscall-mig)
+(deny syscall-mig)
 #if HAVE(MACH_RANGE_CREATE)
-    (when (defined? 'mach_vm_range_create)
-        (allow syscall-mig (kernel-mig-routine mach_vm_range_create)))
+(when (defined? 'mach_vm_range_create)
+    (allow syscall-mig (kernel-mig-routine mach_vm_range_create)))
 #endif
-    (allow syscall-mig (allowed-mig-syscalls)))
+#if HAVE(SAFE_MEMORY_TRANSFER)
+(allow syscall-mig (kernel-mig-routine mach_vm_region_recurse))
+#endif
+(allow syscall-mig (allowed-mig-syscalls))
 
 #if HAVE(SANDBOX_MESSAGE_FILTERING)
-(when (and (equal? (param "ENABLE_SANDBOX_MESSAGE_FILTER") "YES") (and (defined? 'mach-kernel-endpoint) (not (defined? 'syscall-mig))))
-    (allow mach-kernel-endpoint
-        (apply-message-filter
-            (deny mach-message-send (with telemetry))
-#if HAVE(MACH_RANGE_CREATE)
-            (when (defined? 'mach_vm_range_create)
-                (allow mach-message-send (kernel-mig-routine mach_vm_range_create))) ;; <rdar://105161083>
-#endif
-            (allow mach-message-send (allowed-mig-syscalls)))))
-
 (when (and (equal? (param "ENABLE_SANDBOX_MESSAGE_FILTER") "YES") (defined? 'syscall-mach))
     (deny syscall-mach)
     (allow syscall-mach
@@ -896,3 +887,9 @@
     (allow mach-lookup
         (global-name "com.apple.imagent.EnhancedLinkSecurityStore")))
 #endif
+
+(when (defined? 'asr-parser-enter)
+    (with-filter (asr-parser-domain ASR_DOMAIN_IMAGES)
+        (deny (with telemetry-backtrace) asr-parser-enter)
+        (allow (with telemetry-backtrace) asr-parser-enter
+           (asr-parser-name "com.apple.imageio.png"))))

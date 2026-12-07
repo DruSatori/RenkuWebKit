@@ -26,8 +26,7 @@
 #include "config.h"
 #include "Printer.h"
 
-namespace JSC {
-namespace Printer {
+namespace JSC::Printer {
 
 void printConstCharString(PrintStream& out, Context& context)
 {
@@ -50,13 +49,12 @@ void printPointer(PrintStream& out, Context& context)
     out.print(RawPointer(context.data.as<const void*>()));
 }
 
-void setPrinter(PrintRecord& record, CString&& string)
+void setPrinter(PrintRecord& record, UTF8CString&& string)
 {
     // FIXME: It would be nice if we can release the CStringBuffer from the CString
     // and take ownership of it here instead of copying it again.
-    record.data.pointer = fastStrDup(string.data());
+    record.data.pointer = fastStrDup(string.legacyCStringPointer());
     record.printer = printConstCharString;
 }
 
-} // namespace Printer
-} // namespace JSC
+} // namespace JSC::Printer

@@ -35,10 +35,11 @@
 #include <WebCore/ExceptionData.h>
 #include <WebCore/U2fCommandConstructor.h>
 #include <WebCore/U2fResponseConverter.h>
+#include <wtf/Borrow.h>
 #include <wtf/text/Base64.h>
 #include <wtf/text/MakeString.h>
 
-#define U2F_RELEASE_LOG(fmt, ...) RELEASE_LOG(WebAuthn, "%p [transport=%s] - U2fAuthenticator::" fmt, this, transportForDebugging().utf8().data(), ##__VA_ARGS__)
+#define U2F_RELEASE_LOG(fmt, ...) RELEASE_LOG(WebAuthn, "%p [transport=%s] - U2fAuthenticator::" fmt, this, makeUTF8CString(transportForDebugging()), ##__VA_ARGS__)
 
 namespace WebKit {
 using namespace WebCore;
@@ -77,7 +78,7 @@ void U2fAuthenticator::checkExcludeList(size_t index)
         issueRegisterCommand();
         return;
     }
-    auto u2fCmd = convertToU2fCheckOnlySignCommand(requestData().hash, creationOptions, creationOptions.excludeCredentials[index]);
+    auto u2fCmd = convertToU2fCheckOnlySignCommand(requestData().hash, creationOptions, borrow(creationOptions.excludeCredentials)[index]);
     ASSERT(u2fCmd);
     issueNewCommand(WTF::move(*u2fCmd), CommandType::CheckOnlyCommand);
 }
@@ -89,7 +90,7 @@ void U2fAuthenticator::issueRegisterCommand()
         U2F_RELEASE_LOG("issueRegisterCommand: request not convertible to U2F.");
         return;
     }
-    U2F_RELEASE_LOG("issueRegisterCommand: Sending %s", base64EncodeToString(*u2fCmd).utf8().data());
+    U2F_RELEASE_LOG("issueRegisterCommand: Sending %s", makeUTF8CString(base64EncodeToString(*u2fCmd)));
     issueNewCommand(WTF::move(*u2fCmd), CommandType::RegisterCommand);
 }
 
@@ -117,13 +118,13 @@ void U2fAuthenticator::issueSignCommand(size_t index)
         U2F_RELEASE_LOG("issueSignCommand: request not convertible to U2F.");
         return;
     }
-    U2F_RELEASE_LOG("issueSignCommand: index: %lu Sending %s", index, base64EncodeToString(*u2fCmd).utf8().data());
+    U2F_RELEASE_LOG("issueSignCommand: index: %lu Sending %s", index, makeUTF8CString(base64EncodeToString(*u2fCmd)));
     issueNewCommand(WTF::move(*u2fCmd), CommandType::SignCommand);
 }
 
 void U2fAuthenticator::issueNewCommand(Vector<uint8_t>&& command, CommandType type)
 {
-    U2F_RELEASE_LOG("issueNewCommand, type=%hhu", type);
+    U2F_RELEASE_LOG("issueNewCommand, type=%hhu", std::to_underlying(type));
     m_lastCommand = WTF::move(command);
     m_lastCommandType = type;
     issueCommand(m_lastCommand, m_lastCommandType);
@@ -131,9 +132,9 @@ void U2fAuthenticator::issueNewCommand(Vector<uint8_t>&& command, CommandType ty
 
 void U2fAuthenticator::issueCommand(const Vector<uint8_t>& command, CommandType type)
 {
-    U2F_RELEASE_LOG("issueCommand: Sending %s", base64EncodeToString(command).utf8().data());
+    U2F_RELEASE_LOG("issueCommand: Sending %s", makeUTF8CString(base64EncodeToString(command)));
     protect(driver())->transact(Vector<uint8_t>(command), [weakThis = WeakPtr { *this }, type](Vector<uint8_t>&& data) {
-        ASSERT(RunLoop::isMain());
+        RELEASE_ASSERT(RunLoop::isMain());
         if (RefPtr protectedThis = weakThis)
             protectedThis->responseReceived(WTF::move(data), type);
     });

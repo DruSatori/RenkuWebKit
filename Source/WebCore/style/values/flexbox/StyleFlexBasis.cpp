@@ -27,12 +27,19 @@
 
 #include "StylePreferredSize.h"
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 std::optional<PreferredSize> FlexBasis::tryPreferredSize() const
 {
-    return WTF::switchOn(*this,
+    if (isContent())
+        return { };
+
+    if (isCalcSize())
+        return PreferredSize { get<typename NumericOrKeyword::CalcSize>() };
+    if (isFitContentFunction())
+        return PreferredSize { get<FitContentFunction>() };
+
+    return switchOnUsingNumeric(
         [&](const CSS::Keyword::Content&) -> std::optional<PreferredSize> {
             return { };
         },
@@ -42,5 +49,4 @@ std::optional<PreferredSize> FlexBasis::tryPreferredSize() const
     );
 }
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

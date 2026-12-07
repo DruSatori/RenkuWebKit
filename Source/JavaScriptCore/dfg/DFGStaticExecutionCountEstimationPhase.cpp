@@ -33,7 +33,7 @@
 #include "DFGPhase.h"
 #include "JSCJSValueInlines.h"
 
-namespace JSC { namespace DFG {
+namespace JSC::DFG {
 
 class StaticExecutionCountEstimationPhase : public Phase {
 public:
@@ -81,7 +81,7 @@ public:
             }
             
             case EntrySwitch: {
-                DFG_CRASH(m_graph, terminal, "Unexpected EntrySwitch in CPS form.");
+                DFG_CRASH(m_graph, terminal, "Unexpected EntrySwitch in CPS form."_s);
                 break;
             }
 
@@ -94,7 +94,7 @@ public:
     }
 
 private:
-    void NODELETE applyCounts(BranchTarget& target)
+    NODELETE void applyCounts(BranchTarget& target)
     {
         target.count = target.block->executionCount;
     }
@@ -105,7 +105,7 @@ bool performStaticExecutionCountEstimation(Graph& graph)
     return runPhase<StaticExecutionCountEstimationPhase>(graph);
 }
 
-} } // namespace JSC::DFG
+} // namespace JSC::DFG
 
 #endif // ENABLE(DFG_JIT)
 

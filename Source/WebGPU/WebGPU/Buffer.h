@@ -25,38 +25,45 @@
 
 #pragma once
 
+#if !__has_feature(objc_arc)
+#error This header requires ARC. Include it only from files compiled with -fobjc-arc.
+#endif
+
 #import "BindableResource.h"
 #import "Device.h"
 #import "Instance.h"
 #import <Metal/Metal.h>
-#import <WebGPU/WGPUBufferImpl.h>
 #import <WebGPU/WebGPU.h>
-#import <WebGPU/WebGPUExt.h>
+#import <WebGPU/WebGPUCpp.h>
+#import <optional>
 #import <utility>
 #import <wtf/CanBorrow.h>
 #import <wtf/Compiler.h>
 #import <wtf/CompletionHandler.h>
 #import <wtf/FastMalloc.h>
+#import <wtf/Function.h>
 #import <wtf/HashMap.h>
 #import <wtf/Range.h>
 #import <wtf/RangeSet.h>
 #import <wtf/Ref.h>
-#import <wtf/RefCountedAndCanMakeWeakPtr.h>
 #import <wtf/SwiftBridging.h>
-#import <wtf/SwiftCXXThunk.h>
 #import <wtf/TZoneMalloc.h>
+#import <wtf/ThreadSafeWeakHashSet.h>
 #import <wtf/WeakPtr.h>
 
 IGNORE_CLANG_WARNINGS_BEGIN("nullability-completeness")
 
-namespace WebGPU {
+namespace WebGPU::Metal {
 
+class BindGroup;
 class CommandBuffer;
 class CommandEncoder;
 class Device;
+class RenderBundle;
+class Queue;
 
 // https://gpuweb.github.io/gpuweb/#gpubuffer
-class Buffer : public WGPUBufferImpl, public ThreadSafeRefCountedAndCanMakeThreadSafeWeakPtr<Buffer>, public CanBorrow, public TrackedResource {
+class Buffer final : public WebGPU::Buffer, public CanBorrow, public TrackedResource {
     WTF_MAKE_TZONE_ALLOCATED(Buffer);
 public:
     enum class State : uint8_t;
@@ -65,7 +72,7 @@ public:
         size_t endOffset; // Exclusive
     };
 
-    static Ref<Buffer> create(id<MTLBuffer> buffer, uint64_t initialSize, WGPUBufferUsageFlags usage, State initialState, MappingRange initialMappingRange, Device& device)
+    static Ref<Buffer> create(id<MTLBuffer> buffer, uint64_t initialSize, OptionSet<WebGPU::BufferUsage> usage, State initialState, MappingRange initialMappingRange, Device& device)
     {
         return adoptRef(*new Buffer(buffer, initialSize, usage, initialState, initialMappingRange, device));
     }
@@ -76,15 +83,20 @@ public:
 
     ~Buffer();
 
-    void destroy();
-    std::span<uint8_t> getMappedRange(size_t offset, size_t) HAS_SWIFTCXX_THUNK;
-    void bufferCopy(std::span<const uint8_t>, size_t offset);
-    void mapAsync(WGPUMapModeFlags, size_t offset, size_t, CompletionHandler<void(WGPUBufferMapAsyncStatus)>&& callback);
-    void unmap();
-    void setLabel(String&&);
-    void generateAValidationError(String&&);
+    void destroy() final;
+    void mapAsync(OptionSet<WebGPU::MapMode>, uint64_t offset, std::optional<uint64_t> size, CompletionHandler<void(bool)>&&) final;
+    void getMappedRange(uint64_t offset, std::optional<uint64_t> size, NOESCAPE const Function<void(std::span<uint8_t>)>&) final;
+    void copyFrom(std::span<const uint8_t>, size_t offset) final;
+    // The mapped range as a span, for the C API. The C++ API has getMappedRange() instead,
+    // because a proxy cannot return a pointer into the mapping.
+    std::span<uint8_t> getMappedRangeSpan(uint64_t offset, std::optional<uint64_t> size);
+    // Unlike getMappedRange(), lets the ranges that it hands out overlap: they are pointers into the
+    // mapping, not ArrayBuffers that are detached on unmap.
+    std::span<uint8_t> persistentMappedRange(uint64_t offset, std::optional<uint64_t> size) final;
+    void unmap() final;
+    void setLabel(String&&) final;
 
-    bool NODELETE isValid() const;
+    NODELETE bool isValid() const final;
 
     // https://gpuweb.github.io/gpuweb/#buffer-state
     enum class State : uint8_t {
@@ -97,20 +109,26 @@ public:
 
     id<MTLBuffer> buffer() const { return m_buffer; }
 
-    uint64_t NODELETE initialSize() const;
+    NODELETE uint64_t initialSize() const;
     uint64_t currentSize() const;
-    WGPUBufferUsageFlags usage() const { return m_usage; }
+    NODELETE OptionSet<WebGPU::BufferUsage> usage() const final { return m_usage; }
     State state() const { return m_state; }
+    // The size of the C++ API is the creation size; currentSize() is a detail of the Metal buffer.
+    uint64_t size() const final { return initialSize(); }
+    WebGPU::BufferMapState mapState() const final;
 
-    Device& device() const { return m_device; }
+    NODELETE Device& device() const final { return m_device; }
     bool isDestroyed() const { return state() == State::Destroyed; }
 
     void setCommandEncoder(CommandEncoder&, bool mayModifyBuffer = false) const;
-    std::span<uint8_t> getBufferContents();
+    void addResourceHolder(const BindGroup&) const;
+    void addResourceHolder(const RenderBundle&) const;
+    std::span<uint8_t> getBufferContents() final;
 
-    std::optional<DrawIndexCacheContainerIterator> canSkipDrawIndexedValidation(uint32_t firstIndex, uint32_t indexCount, uint32_t vertexCount, MTLIndexType, uint32_t primitiveOffset, id<MTLIndirectCommandBuffer> = nil) const;
-    void drawIndexedValidated(uint32_t firstIndex, uint32_t indexCount, uint32_t vertexCount, MTLIndexType, uint32_t primitiveOffset, uint64_t validationGeneration, id<MTLIndirectCommandBuffer> = nil);
+    std::optional<DrawIndexCacheContainerIterator> canSkipDrawIndexedValidation(uint32_t firstIndex, uint32_t indexCount, uint32_t vertexCount, int32_t baseVertex, MTLIndexType, uint32_t primitiveOffset, id<MTLIndirectCommandBuffer> = nil) const;
+    void drawIndexedValidated(uint32_t firstIndex, uint32_t indexCount, uint32_t vertexCount, int32_t baseVertex, MTLIndexType, uint32_t primitiveOffset, uint64_t validationGeneration, id<MTLIndirectCommandBuffer> = nil);
     void skippedDrawIndexedValidation(CommandEncoder&, DrawIndexCacheContainerIterator);
+    void skippedBundleIndirectDrawValidation(CommandEncoder&, ReusedIndirectIndexedDraw&&);
 
     bool didReadOOB(id<MTLIndirectCommandBuffer> = nil) const;
     void didReadOOB(uint32_t v, id<MTLIndirectCommandBuffer> = nil);
@@ -134,40 +152,57 @@ public:
     bool mustTakeSlowIndexValidationPath() const { return m_mustTakeSlowIndexValidationPath; }
     void clearMustTakeSlowIndexValidationPath();
     void takeSlowIndexValidationPath(CommandBuffer&, uint32_t firstIndex, uint32_t indexCount, MTLIndexType, uint32_t primitiveOffset, uint32_t vertexCount);
+    void takeSlowBundleIndirectDrawValidationPath(CommandBuffer&, const ReusedIndirectIndexedDraw&);
     bool needsIndexValidation(uint32_t, uint16_t);
 
 private:
-    Buffer(id<MTLBuffer>, uint64_t initialSize, WGPUBufferUsageFlags, State initialState, MappingRange initialMappingRange, Device&);
+    Buffer(id<MTLBuffer>, uint64_t initialSize, OptionSet<WebGPU::BufferUsage>, State initialState, MappingRange initialMappingRange, Device&);
     Buffer(Device&);
 
     bool validateGetMappedRange(size_t offset, size_t rangeSize) const;
-    NSString * _Nullable errorValidatingMapAsync(WGPUMapModeFlags, size_t offset, size_t rangeSize) const;
-    bool NODELETE validateUnmap() const;
-    void NODELETE setState(State);
+    // validateGetMappedRange() without the check that the range does not overlap a range that has
+    // been handed out.
+    bool validateMappedRangeBounds(size_t offset, size_t rangeSize) const;
+    NSString * _Nullable errorValidatingMapAsync(OptionSet<WebGPU::MapMode>, size_t offset, size_t rangeSize) const;
+    NODELETE bool validateUnmap() const;
+    NODELETE void setState(State);
     void incrementBufferMapCount();
     void decrementBufferMapCount();
+    void clearIndexBufferForCommandBuffer(CommandBuffer&);
+    bool hasPendingRecordedIndexWrite() const;
+    id<MTLBuffer> _Nullable snapshotRangeBeforeClear(Queue&, NSUInteger offset, NSUInteger size);
+    void restoreSnapshotAfterCommit(CommandBuffer&, Queue&, id<MTLBuffer> _Nullable snapshot, NSUInteger offset);
+    void invalidateDrawIndexedCache(CommandEncoder* = nullptr);
 
     id<MTLBuffer> m_buffer { nil };
 
     // https://gpuweb.github.io/gpuweb/#buffer-interface
 
     const uint64_t m_initialSize { 0 };
-    const WGPUBufferUsageFlags m_usage { 0 };
+    const OptionSet<WebGPU::BufferUsage> m_usage;
     State m_state { State::Unmapped };
     // [[mapping]] is unnecessary; we can just use m_device.contents.
     MappingRange m_mappingRange { 0, 0 };
     using MappedRanges = RangeSet<Range<size_t>>;
     MappedRanges m_mappedRanges;
-    WGPUMapModeFlags m_mapMode { WGPUMapMode_None };
-    uint32_t m_maxUnsignedIndex { 0 };
-    uint16_t m_maxUshortIndex { 0 };
+    OptionSet<WebGPU::MapMode> m_mapMode;
+    // The smallest vertex count that any entry currently in m_drawIndexedCache was proven against by
+    // the clamp shader, or 0 if any of them used a negative baseVertex. Only meaningful while
+    // m_drawIndexedCache is non-empty.
+    uint32_t m_minValidatedVertexCount { UINT32_MAX };
 
     DrawIndexCacheContainer m_drawIndexedCache;
 
     const Ref<Device> m_device;
-    mutable HashMap<uint64_t, uint32_t, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> m_gpuResourceMap;
-    HashSet<uint64_t, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> m_skippedValidationCommandEncoders;
+    mutable ThreadSafeWeakHashSet<BindGroup> m_bindGroups;
+    mutable ThreadSafeWeakHashSet<RenderBundle> m_renderBundles;
+    mutable HashMap<uint64_t, uint32_t> m_gpuResourceMap;
+    HashSet<uint64_t> m_skippedValidationCommandEncoders;
+    mutable HashSet<uint64_t> m_pendingIndexWriteCommandEncoders; // NOLINT
     bool m_mustTakeSlowIndexValidationPath { false };
+    // Identity of the command buffer this buffer was last cleared for, so that several failed validations
+    // sharing one command buffer do not each capture a "prior" copy and queue a restore of it.
+    uintptr_t m_clearedForCommandBuffer { 0 }; // NOLINT
     uint64_t m_contentsGeneration { 0 }; // NOLINT
     uint64_t m_indexContentsGeneration { 0 }; // NOLINT
     uint32_t m_indexValueUpperBoundUint { 0 }; // NOLINT
@@ -175,17 +210,17 @@ private:
 #if CPU(X86_64) && (PLATFORM(MAC) || PLATFORM(MACCATALYST))
     bool m_mappedAtCreation { false };
 #endif
-    HashMap<uint64_t, bool, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> m_didReadOOB;
+    HashMap<uint64_t, bool> m_didReadOOB;
 } SWIFT_SHARED_REFERENCE(refBuffer, derefBuffer) SWIFT_PRIVATE_FILEID("WebGPU/Buffer.swift") SWIFT_RETURNED_AS_UNRETAINED_BY_DEFAULT;
 
-} // namespace WebGPU
+} // namespace WebGPU::Metal
 
-inline void refBuffer(WebGPU::Buffer* obj)
+inline void refBuffer(WebGPU::Metal::Buffer* obj)
 {
     obj->ref();
 }
 
-inline void derefBuffer(WebGPU::Buffer* obj)
+inline void derefBuffer(WebGPU::Metal::Buffer* obj)
 {
     obj->deref();
 }

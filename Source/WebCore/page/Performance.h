@@ -89,14 +89,14 @@ public:
 
     DOMHighResTimeStamp now() const;
     DOMHighResTimeStamp timeOrigin() const;
-    MonotonicTime monotonicTimeFromOriginRelative(Seconds offset) const;
+    NODELETE MonotonicTime monotonicTimeFromOriginRelative(Seconds offset) const;
     ReducedResolutionSeconds nowInReducedResolutionSeconds() const;
 
     PerformanceNavigation& navigation();
     PerformanceTiming& timing();
     EventCounts& eventCounts() LIFETIME_BOUND;
 
-    uint64_t NODELETE interactionCount();
+    NODELETE uint64_t interactionCount();
 
     Vector<Ref<PerformanceEntry>> getEntries() const;
     Vector<Ref<PerformanceEntry>> getEntriesByType(const String& entryType) const;
@@ -107,7 +107,7 @@ public:
     void processEventEntry(const PerformanceEventTimingCandidate&);
 
     void clearResourceTimings();
-    void NODELETE setResourceTimingBufferSize(unsigned);
+    NODELETE void setResourceTimingBufferSize(unsigned);
 
     ExceptionOr<Ref<PerformanceMark>> mark(JSC::JSGlobalObject&, const String& markName, std::optional<PerformanceMarkOptions>&&);
     void clearMarks(const String& markName);
@@ -128,19 +128,19 @@ public:
     void registerPerformanceObserver(PerformanceObserver&);
     void unregisterPerformanceObserver(PerformanceObserver&);
 
-    static void NODELETE allowHighPrecisionTime();
-    static Seconds NODELETE timeResolution();
+    NODELETE static void allowHighPrecisionTime();
+    NODELETE static Seconds timeResolution();
     static ReducedResolutionSeconds reduceTimeResolution(Seconds);
 
     ReducedResolutionSeconds relativeTimeFromTimeOriginInReducedResolutionSeconds(MonotonicTime) const;
     DOMHighResTimeStamp relativeTimeFromTimeOriginInReducedResolution(MonotonicTime) const;
-    MonotonicTime NODELETE monotonicTimeFromRelativeTime(DOMHighResTimeStamp) const;
+    NODELETE MonotonicTime monotonicTimeFromRelativeTime(DOMHighResTimeStamp) const;
 
-    ScriptExecutionContext* NODELETE scriptExecutionContext() const final;
+    NODELETE ScriptExecutionContext* scriptExecutionContext() const final;
 
     void scheduleTaskIfNeeded();
 
-    PerformanceNavigationTiming* navigationTiming() { return m_navigationTiming.get(); }
+    PerformanceNavigationTiming* navigationTiming() LIFETIME_BOUND { return m_navigationTiming.get(); }
 
 private:
     Performance(ScriptExecutionContext*, MonotonicTime timeOrigin);
@@ -152,7 +152,7 @@ private:
     void refEventTarget() final { ref(); }
     void derefEventTarget() final { deref(); }
 
-    bool NODELETE isResourceTimingBufferFull() const;
+    NODELETE bool isResourceTimingBufferFull() const;
     void resourceTimingBufferFullTimerFired();
 
     void queueEntry(PerformanceEntry&);
@@ -166,21 +166,23 @@ private:
     };
 
     static unsigned entryTypeIndex(PerformanceEntry::Type type) { return static_cast<unsigned>(type); }
-    PerformanceEntryBuffer& entryBufferTuple(PerformanceEntry::Type);
-    const PerformanceEntryBuffer& entryBufferTuple(PerformanceEntry::Type) const;
+    NODELETE PerformanceEntryBuffer& entryBufferTuple(PerformanceEntry::Type);
+    NODELETE const PerformanceEntryBuffer& entryBufferTuple(PerformanceEntry::Type) const;
 
-    void initializeEntryBufferMap();
+    NODELETE void initializeEntryBufferMap();
     bool addToEntryBuffer(PerformanceEntry&);
     void clearEntryBuffer(PerformanceEntry::Type, const String& name = { });
 
+    std::optional<uint64_t> signpostTime(DOMHighResTimeStamp) const;
+
     const std::unique_ptr<EventCounts> m_eventCounts;
-    mutable RefPtr<PerformanceNavigation> m_navigation;
-    mutable RefPtr<PerformanceTiming> m_timing;
+    const RefPtr<PerformanceNavigation> m_navigation;
+    const RefPtr<PerformanceTiming> m_timing;
 
     Timer m_resourceTimingBufferFullTimer;
     Vector<Ref<PerformanceEntry>> m_backupResourceTimingBuffer;
 
-    RefPtr<PerformanceEntry> m_firstInput;
+    const RefPtr<PerformanceEntry> m_firstInput;
 
     // https://w3c.github.io/resource-timing/#dfn-resource-timing-buffer-full-flag
     bool m_resourceTimingBufferFullFlag { false };
@@ -191,7 +193,7 @@ private:
     ContinuousTime m_continuousTimeOrigin;
 
     RefPtr<PerformanceNavigationTiming> m_navigationTiming;
-    std::unique_ptr<PerformanceUserTiming> m_userTiming;
+    const std::unique_ptr<PerformanceUserTiming> m_userTiming;
 
     std::array<PerformanceEntryBuffer, PerformanceEntry::performanceEntryTypeCount> m_entryBufferMap;
     OrderedHashSet<Ref<PerformanceObserver>> m_observers;

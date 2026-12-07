@@ -237,7 +237,7 @@ public:
 
     bool isInRegisters() const
     {
-        return isInJSValueRegs() || isInGPR() || isInFPR();
+        return isInGPR() || isInFPR();
     }
 
     bool isInJSStack() const
@@ -291,11 +291,6 @@ public:
         ASSERT(isInGPR());
         return m_source.get().gpr;
     }
-    
-    bool isInJSValueRegs() const
-    {
-        return isInGPR();
-    }
 
     MacroAssembler::FPRegisterID fpr() const
     {
@@ -348,7 +343,7 @@ public:
     
 #if ENABLE(JIT)
     template<typename Func>
-    void forEachReg(const Func& func)
+    void forEachReg(NOESCAPE const Func& func)
     {
         switch (m_technique) {
         case InGPR:

@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2017-2023 Apple Inc. All rights reserved.
+ * Copyright (C) 2017-2026 Apple Inc. All rights reserved.
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions
@@ -58,6 +58,7 @@
 #import <wtf/text/Base64.h>
 #import <wtf/text/StringHash.h>
 
+#import <pal/cf/CoreMediaSoftLink.h>
 #import <pal/cocoa/AVFoundationSoftLink.h>
 
 static NSString * const ContentKeyReportGroupKey = @"ContentKeyReportGroup";
@@ -127,8 +128,7 @@ static const size_t kMaximumDeviceIdentifierSeedSize = 20;
     if (!parent)
         return;
 
-    Vector<RetainPtr<AVContentKeyRequest>> requests;
-    requests.reserveInitialCapacity(keyRequests.count);
+    Vector<RetainPtr<AVContentKeyRequest>> requests(ReserveCapacityTag { }, keyRequests.count);
     [keyRequests enumerateObjectsUsingBlock:[&](AVContentKeyRequest* request, NSUInteger, BOOL*) {
         requests.append(request);
     }];
@@ -201,7 +201,19 @@ static const size_t kMaximumDeviceIdentifierSeedSize = 20;
 namespace WebCore {
 
 #if !RELEASE_LOG_DISABLED
-static WTFLogChannel& NODELETE logChannel() { return LogEME; }
+NODELETE static WTFLogChannel& logChannel() { return LogEME; }
+
+// Variants of LOGIDENTIFIER / *_LOG for use inside lambdas, where the logging members have to be
+// reached through a protected pointer instead of an implicitly captured `this`. The LoggerHelper
+// *_WITH_THIS macros can't be used here because logChannel() is a file-local function rather than
+// a member of these classes.
+#define FPS_LOGIDENTIFIER_WITH(object) WTF::Logger::LogSiteIdentifier((object)->logClassName(), __func__, (object)->logIdentifier())
+#define FPS_ALWAYS_LOG_WITH(object, ...) Ref { (object)->logger() }->logAlways(logChannel(), __VA_ARGS__)
+#define FPS_ERROR_LOG_WITH(object, ...) Ref { (object)->logger() }->error(logChannel(), __VA_ARGS__)
+#else
+#define FPS_LOGIDENTIFIER_WITH(object) (std::nullopt)
+#define FPS_ALWAYS_LOG_WITH(object, ...) ((void)0)
+#define FPS_ERROR_LOG_WITH(object, ...) ((void)0)
 #endif
 
 static String initTypeForRequest(AVContentKeyRequest* request)
@@ -252,11 +264,11 @@ AVContentKeySession* CDMInstanceFairPlayStreamingAVFObjC::contentKeySession()
     if (!PAL::canLoad_AVFoundation_AVContentKeySystemFairPlayStreaming())
         return nullptr;
 
-    auto storageURL = this->storageURL();
+    RetainPtr storageURL = this->storageURL();
     if (!persistentStateAllowed() || !storageURL)
-        m_session = [PAL::getAVContentKeySessionClassSingleton() contentKeySessionWithKeySystem:AVContentKeySystemFairPlayStreaming];
+        lazyInitialize(m_session, retainPtr([PAL::getAVContentKeySessionClassSingleton() contentKeySessionWithKeySystem:AVContentKeySystemFairPlayStreaming]));
     else
-        m_session = [PAL::getAVContentKeySessionClassSingleton() contentKeySessionWithKeySystem:AVContentKeySystemFairPlayStreaming storageDirectoryAtURL:storageURL];
+        lazyInitialize(m_session, retainPtr([PAL::getAVContentKeySessionClassSingleton() contentKeySessionWithKeySystem:AVContentKeySystemFairPlayStreaming storageDirectoryAtURL:storageURL]));
 
     if (!m_session)
         return nullptr;
@@ -568,7 +580,7 @@ void CDMInstanceFairPlayStreamingAVFObjC::outputObscuredDueToInsufficientExterna
 {
     for (auto& sessionInterface : m_sessions) {
         if (sessionInterface)
-            sessionInterface->outputObscuredDueToInsufficientExternalProtectionChanged(obscured);
+            protect(sessionInterface)->outputObscuredDueToInsufficientExternalProtectionChanged(obscured);
     }
 }
 
@@ -614,7 +626,7 @@ CDMInstanceSessionFairPlayStreamingAVFObjC* CDMInstanceFairPlayStreamingAVFObjC:
         if (!sessionInterface)
             continue;
 
-        auto sessionKeys = sessionInterface->keyIDs();
+        auto sessionKeys = protect(sessionInterface)->keyIDs();
         if (std::ranges::any_of(sessionKeys, [&](auto& sessionKey) {
             return keyIDs.containsIf([&](auto& keyID) {
                 return keyID.get() == sessionKey.get();
@@ -628,7 +640,7 @@ CDMInstanceSessionFairPlayStreamingAVFObjC* CDMInstanceFairPlayStreamingAVFObjC:
 CDMInstanceSessionFairPlayStreamingAVFObjC* CDMInstanceFairPlayStreamingAVFObjC::sessionForKey(AVContentKey *key) const
 {
     auto index = m_sessions.findIf([&] (auto session) {
-        return session && session->hasKey(key);
+        return session && protect(session)->hasKey(key);
     });
 
     if (index != notFound)
@@ -640,13 +652,13 @@ CDMInstanceSessionFairPlayStreamingAVFObjC* CDMInstanceFairPlayStreamingAVFObjC:
 CDMInstanceSessionFairPlayStreamingAVFObjC* CDMInstanceFairPlayStreamingAVFObjC::sessionForRequest(AVContentKeyRequest *request) const
 {
     auto index = m_sessions.findIf([&] (auto session) {
-        return session && session->hasRequest(request);
+        return session && protect(session)->hasRequest(request);
     });
 
     if (index != notFound)
         return m_sessions[index].get();
 
-    return sessionForGroup(groupForRequest(request));
+    return sessionForGroup(protect(groupForRequest(request)));
 }
 
 CDMInstanceSessionFairPlayStreamingAVFObjC* CDMInstanceFairPlayStreamingAVFObjC::sessionForGroup(WebAVContentKeyGrouping *group) const
@@ -661,7 +673,7 @@ CDMInstanceSessionFairPlayStreamingAVFObjC* CDMInstanceFairPlayStreamingAVFObjC:
     return nullptr;
 }
 
-static bool NODELETE isPotentiallyUsableKeyStatus(CDMInstanceSession::KeyStatus status)
+NODELETE static bool isPotentiallyUsableKeyStatus(CDMInstanceSession::KeyStatus status)
 {
     switch (status) {
     case CDMInstanceSession::KeyStatus::Expired:
@@ -681,7 +693,7 @@ static bool NODELETE isPotentiallyUsableKeyStatus(CDMInstanceSession::KeyStatus 
 bool CDMInstanceFairPlayStreamingAVFObjC::isAnyKeyUsable(const CDMKeyIDs& keys) const
 {
     for (auto& sessionInterface : m_sessions) {
-        if (sessionInterface && sessionInterface->isAnyKeyUsable(keys))
+        if (sessionInterface && protect(sessionInterface)->isAnyKeyUsable(keys))
             return true;
     }
     return false;
@@ -814,12 +826,12 @@ ALLOW_NEW_API_WITHOUT_GUARDS_END
     m_requestLicenseCallback = WTF::move(callback);
 
     if (m_group) {
-        auto* options = @{ ContentKeyReportGroupKey: m_group.get(), InitializationDataTypeKey: initDataType.createNSString().get() };
+        RetainPtr options = @{ ContentKeyReportGroupKey: m_group.get(), InitializationDataTypeKey: initDataType.createNSString().get() };
         [m_group processContentKeyRequestWithIdentifier:identifier.get() initializationData:initializationData.get() options:options];
         return;
     }
 
-    auto* options = @{ InitializationDataTypeKey: initDataType.createNSString().get() };
+    RetainPtr options = @{ InitializationDataTypeKey: initDataType.createNSString().get() };
     [m_session processContentKeyRequestWithIdentifier:identifier.get() initializationData:initializationData.get() options:options];
 }
 
@@ -834,7 +846,7 @@ static bool isEqual(const SharedBuffer& data, const String& value)
         return false;
 
     Ref<TextDecoder> decoder = exceptionOrDecoder.releaseReturnValue();
-    auto stringOrException = decoder->decode(BufferSource::VariantType(arrayBuffer.releaseNonNull()), TextDecoder::DecodeOptions());
+    auto stringOrException = decoder->decode(BufferSource(arrayBuffer.releaseNonNull()), TextDecoder::DecodeOptions());
     if (stringOrException.hasException())
         return false;
 
@@ -896,24 +908,25 @@ void CDMInstanceSessionFairPlayStreamingAVFObjC::updateLicense(const String&, Li
             m_updateResponseCollector = nullptr;
         }
 
-        m_updateResponseCollector = WTF::makeUnique<UpdateResponseCollector>(m_currentRequest.value().requests.size(), [weakThis = WeakPtr { *this }, this] (std::optional<UpdateResponseCollector::ResponseMap>&& responses) {
-            if (!weakThis)
+        m_updateResponseCollector = WTF::makeUnique<UpdateResponseCollector>(m_currentRequest.value().requests.size(), [weakThis = WeakPtr { *this }] (std::optional<UpdateResponseCollector::ResponseMap>&& responses) {
+            RefPtr protectedThis = weakThis;
+            if (!protectedThis)
                 return;
 
-            if (!m_updateLicenseCallback)
+            if (!protectedThis->m_updateLicenseCallback)
                 return;
 
             if (!responses || responses.value().isEmpty()) {
-                ERROR_LOG(LOGIDENTIFIER, "'cenc' initData, Failed, no responses");
-                m_updateLicenseCallback(true, std::nullopt, std::nullopt, std::nullopt, Failed);
+                FPS_ERROR_LOG_WITH(protectedThis, FPS_LOGIDENTIFIER_WITH(protectedThis), "'cenc' initData, Failed, no responses");
+                protectedThis->m_updateLicenseCallback(true, std::nullopt, std::nullopt, std::nullopt, Failed);
                 return;
             }
 
-            ALWAYS_LOG(LOGIDENTIFIER, "'cenc' initData, Succeeded, no keyIDs in currentRequest");
-            m_updateLicenseCallback(false, keyStatuses(), std::nullopt, std::nullopt, Succeeded);
-            m_updateResponseCollector = nullptr;
-            m_currentRequest = std::nullopt;
-            nextRequest();
+            FPS_ALWAYS_LOG_WITH(protectedThis, FPS_LOGIDENTIFIER_WITH(protectedThis), "'cenc' initData, Succeeded, no keyIDs in currentRequest");
+            protectedThis->m_updateLicenseCallback(false, protectedThis->keyStatuses(), std::nullopt, std::nullopt, Succeeded);
+            protectedThis->m_updateResponseCollector = nullptr;
+            protectedThis->m_currentRequest = std::nullopt;
+            protectedThis->nextRequest();
         });
 
         auto root = parseJSONValue(responseData);
@@ -942,7 +955,7 @@ void CDMInstanceSessionFairPlayStreamingAVFObjC::updateLicense(const String&, Li
                 return false;
 
             auto keyID = SharedBuffer::create(WTF::move(*keyIDVector));
-            auto foundIndex = m_currentRequest.value().requests.findIf([&] (auto& request) {
+            auto foundIndex = m_currentRequest.value().requests.findIf([&] (const RetainPtr<AVContentKeyRequest>& request) {
                 auto keyIDs = CDMPrivateFairPlayStreaming::keyIDsForRequest(request.get());
                 return keyIDs.findIf([&](const Ref<SharedBuffer>& id) {
                     return id.get() == keyID.get();
@@ -976,7 +989,7 @@ void CDMInstanceSessionFairPlayStreamingAVFObjC::updateLicense(const String&, Li
                 if (!payloadVector)
                     return false;
                 auto payloadData = SharedBuffer::create(WTF::move(*payloadVector));
-                [request processContentKeyResponse:[PAL::getAVContentKeyResponseClassSingleton() contentKeyResponseWithFairPlayStreamingKeyResponseData:payloadData->makeContiguous()->createNSData().get()]];
+                [request processContentKeyResponse:checked_objc_cast<AVContentKeyResponse>([PAL::getAVContentKeyResponseClassSingleton() contentKeyResponseWithFairPlayStreamingKeyResponseData:payloadData->makeContiguous()->createNSData().get()])];
             }
             return true;
         };
@@ -989,7 +1002,7 @@ void CDMInstanceSessionFairPlayStreamingAVFObjC::updateLicense(const String&, Li
         }
     } else {
         ALWAYS_LOG(LOGIDENTIFIER, "'sinf' initData, processing response");
-        [m_currentRequest.value().requests.first() processContentKeyResponse:[PAL::getAVContentKeyResponseClassSingleton() contentKeyResponseWithFairPlayStreamingKeyResponseData:responseData->makeContiguous()->createNSData().get()]];
+        [m_currentRequest.value().requests.first() processContentKeyResponse:checked_objc_cast<AVContentKeyResponse>([PAL::getAVContentKeyResponseClassSingleton() contentKeyResponseWithFairPlayStreamingKeyResponseData:responseData->makeContiguous()->createNSData().get()])];
     }
 
     // FIXME(rdar://problem/35592277): stash the callback and call it once AVContentKeyResponse supports a success callback.
@@ -1064,6 +1077,7 @@ void CDMInstanceSessionFairPlayStreamingAVFObjC::closeSession(const String&, Clo
     m_currentRequest = std::nullopt;
     m_pendingRequests.clear();
     m_requests.clear();
+    updateKeyStatuses();
     callback();
 }
 
@@ -1189,27 +1203,28 @@ void CDMInstanceSessionFairPlayStreamingAVFObjC::didProvideRequest(AVContentKeyR
     RetainPtr<NSData> contentIdentifier = protect(keyIDs.first())->makeContiguous()->createNSData();
     @try {
         RetainPtr options = optionsForKeyRequestWithHashSalt(m_instance->mediaKeysHashSalt());
-        [request makeStreamingContentKeyRequestDataForApp:appIdentifier.get() contentIdentifier:contentIdentifier.get() options:options.get() completionHandler:[this, weakThis = WeakPtr { *this }] (NSData *contentKeyRequestData, NSError *error) mutable {
-            callOnMainThread([this, weakThis = WTF::move(weakThis), error = retainPtr(error), contentKeyRequestData = retainPtr(contentKeyRequestData)] {
-                if (!weakThis)
+        [request makeStreamingContentKeyRequestDataForApp:appIdentifier.get() contentIdentifier:contentIdentifier.get() options:options.get() completionHandler:[weakThis = WeakPtr { *this }] (NSData *contentKeyRequestData, NSError *error) mutable {
+            callOnMainThread([weakThis = WTF::move(weakThis), error = retainPtr(error), contentKeyRequestData = retainPtr(contentKeyRequestData)] {
+                RefPtr protectedThis = weakThis;
+                if (!protectedThis)
                     return;
 
-                if (m_sessionId.isEmpty()) {
+                if (protectedThis->m_sessionId.isEmpty()) {
                     NSData *sessionID = nullptr;
-                    if (m_group)
-                        sessionID = [m_group contentProtectionSessionIdentifier];
+                    if (protectedThis->m_group)
+                        sessionID = [protectedThis->m_group contentProtectionSessionIdentifier];
                     else
-                        sessionID = [m_session contentProtectionSessionIdentifier];
-                    sessionIdentifierChanged(sessionID);
+                        sessionID = [protectedThis->m_session contentProtectionSessionIdentifier];
+                    protectedThis->sessionIdentifierChanged(sessionID);
                 }
 
-                if (error && m_requestLicenseCallback)
-                    m_requestLicenseCallback(SharedBuffer::create(), m_sessionId, false, Failed);
-                else if (m_requestLicenseCallback)
-                    m_requestLicenseCallback(SharedBuffer::create(contentKeyRequestData.get()), m_sessionId, false, Succeeded);
-                else if (m_client)
-                    protect(m_client.get())->sendMessage(CDMMessageType::LicenseRequest, SharedBuffer::create(contentKeyRequestData.get()));
-                ASSERT(!m_requestLicenseCallback);
+                if (error && protectedThis->m_requestLicenseCallback)
+                    protectedThis->m_requestLicenseCallback(SharedBuffer::create(), protectedThis->m_sessionId, false, Failed);
+                else if (protectedThis->m_requestLicenseCallback)
+                    protectedThis->m_requestLicenseCallback(SharedBuffer::create(contentKeyRequestData.get()), protectedThis->m_sessionId, false, Succeeded);
+                else if (protectedThis->m_client)
+                    protect(protectedThis->m_client.get())->sendMessage(CDMMessageType::LicenseRequest, SharedBuffer::create(contentKeyRequestData.get()));
+                ASSERT(!protectedThis->m_requestLicenseCallback);
             });
         }];
     } @catch(NSException *exception) {
@@ -1275,15 +1290,16 @@ void CDMInstanceSessionFairPlayStreamingAVFObjC::didProvideRequests(Vector<Retai
         RequestsData requestsData;
     };
 
-    auto aggregator = CallbackAggregator::create([this, weakThis = WeakPtr { *this }] (RequestsData&& requestsData) {
-        if (!weakThis)
+    auto aggregator = CallbackAggregator::create([weakThis = WeakPtr { *this }] (RequestsData&& requestsData) {
+        RefPtr protectedThis = weakThis;
+        if (!protectedThis)
             return;
 
-        if (!m_requestLicenseCallback)
+        if (!protectedThis->m_requestLicenseCallback)
             return;
 
         if (requestsData.isEmpty()) {
-            m_requestLicenseCallback(SharedBuffer::create(), m_sessionId, false, Failed);
+            protectedThis->m_requestLicenseCallback(SharedBuffer::create(), protectedThis->m_sessionId, false, Failed);
             return;
         }
 
@@ -1298,10 +1314,10 @@ void CDMInstanceSessionFairPlayStreamingAVFObjC::didProvideRequests(Vector<Retai
         }
         auto requestBuffer = utf8Buffer(requestJSON->toJSONString());
         if (!requestBuffer) {
-            m_requestLicenseCallback(SharedBuffer::create(), m_sessionId, false, Failed);
+            protectedThis->m_requestLicenseCallback(SharedBuffer::create(), protectedThis->m_sessionId, false, Failed);
             return;
         }
-        m_requestLicenseCallback(requestBuffer.releaseNonNull(), m_sessionId, false, Succeeded);
+        protectedThis->m_requestLicenseCallback(requestBuffer.releaseNonNull(), protectedThis->m_sessionId, false, Succeeded);
     });
 
     @try {
@@ -1340,8 +1356,7 @@ RetainPtr<NSDictionary> CDMInstanceSessionFairPlayStreamingAVFObjC::optionsForKe
         return @{ };
 
     auto options = adoptNS([[NSMutableDictionary alloc] init]);
-    Vector<uint8_t> seedData;
-    seedData.reserveInitialCapacity(mediaKeysHashSeedString.length());
+    Vector<uint8_t> seedData(ReserveCapacityTag { }, mediaKeysHashSeedString.length());
     for (auto character : mediaKeysHashSeedString.span8()) {
         if (isASCIIHexDigit(character))
             seedData.append(toASCIIHexValue(character));
@@ -1406,22 +1421,31 @@ void CDMInstanceSessionFairPlayStreamingAVFObjC::didProvideRenewingRequest(AVCon
     if (RefPtr certificate = m_instance->serverCertificate())
         appIdentifier = certificate->makeContiguous()->createNSData();
     auto keyIDs = keyIDsForRequest(m_currentRequest.value());
+    if (keyIDs.isEmpty()) {
+        ERROR_LOG(LOGIDENTIFIER, " Failed, no keyIDs in currentRequest");
+        if (m_updateLicenseCallback) {
+            m_updateLicenseCallback(false, std::nullopt, std::nullopt, std::nullopt, Failed);
+            ASSERT(!m_updateLicenseCallback);
+        }
+        return;
+    }
 
     RetainPtr<NSData> contentIdentifier = protect(keyIDs.first())->makeContiguous()->createNSData();
     @try {
         RetainPtr options = optionsForKeyRequestWithHashSalt(m_instance->mediaKeysHashSalt());
-        [request makeStreamingContentKeyRequestDataForApp:appIdentifier.get() contentIdentifier:contentIdentifier.get() options:options.get() completionHandler:[this, weakThis = WeakPtr { *this }] (NSData *contentKeyRequestData, NSError *error) mutable {
-            callOnMainThread([this, weakThis = WTF::move(weakThis), error = retainPtr(error), contentKeyRequestData = retainPtr(contentKeyRequestData)] {
-                if (!weakThis || !m_client || error)
+        [request makeStreamingContentKeyRequestDataForApp:appIdentifier.get() contentIdentifier:contentIdentifier.get() options:options.get() completionHandler:[weakThis = WeakPtr { *this }] (NSData *contentKeyRequestData, NSError *error) mutable {
+            callOnMainThread([weakThis = WTF::move(weakThis), error = retainPtr(error), contentKeyRequestData = retainPtr(contentKeyRequestData)] {
+                RefPtr protectedThis = weakThis;
+                if (!protectedThis || !protectedThis->m_client || error)
                     return;
 
-                if (error && m_updateLicenseCallback)
-                    m_updateLicenseCallback(false, std::nullopt, std::nullopt, std::nullopt, Failed);
-                else if (m_updateLicenseCallback)
-                    m_updateLicenseCallback(false, std::nullopt, std::nullopt, Message(MessageType::LicenseRenewal, SharedBuffer::create(contentKeyRequestData.get())), Succeeded);
-                else if (m_client)
-                    protect(m_client.get())->sendMessage(CDMMessageType::LicenseRenewal, SharedBuffer::create(contentKeyRequestData.get()));
-                ASSERT(!m_updateLicenseCallback);
+                if (error && protectedThis->m_updateLicenseCallback)
+                    protectedThis->m_updateLicenseCallback(false, std::nullopt, std::nullopt, std::nullopt, Failed);
+                else if (protectedThis->m_updateLicenseCallback)
+                    protectedThis->m_updateLicenseCallback(false, std::nullopt, std::nullopt, Message(MessageType::LicenseRenewal, SharedBuffer::create(contentKeyRequestData.get())), Succeeded);
+                else if (protectedThis->m_client)
+                    protect(protectedThis->m_client.get())->sendMessage(CDMMessageType::LicenseRenewal, SharedBuffer::create(contentKeyRequestData.get()));
+                ASSERT(!protectedThis->m_updateLicenseCallback);
             });
         }];
     } @catch(NSException *exception) {
@@ -1589,7 +1613,7 @@ void CDMInstanceSessionFairPlayStreamingAVFObjC::groupSessionIdentifierChanged(A
 #endif
 }
 
-static CDMKeyStatus NODELETE requestStatusToCDMStatus(AVContentKeyRequestStatus status)
+NODELETE static CDMKeyStatus requestStatusToCDMStatus(AVContentKeyRequestStatus status)
 {
     switch (status) {
         case AVContentKeyRequestStatusRequestingResponse:
@@ -1659,7 +1683,7 @@ void CDMInstanceSessionFairPlayStreamingAVFObjC::externalProtectionStatusDidChan
 }
 
 #if HAVE(AVCONTENTKEYREQUEST_PENDING_PROTECTION_STATUS)
-static std::optional<CDMKeyStatus> NODELETE keyStatusForContentProtectionStatus(AVExternalContentProtectionStatus status)
+NODELETE static std::optional<CDMKeyStatus> keyStatusForContentProtectionStatus(AVExternalContentProtectionStatus status)
 {
     switch (status) {
     case AVExternalContentProtectionStatusPending:
@@ -1749,9 +1773,9 @@ bool CDMInstanceSessionFairPlayStreamingAVFObjC::ensureSessionOrGroup(KeyGroupin
 
     RetainPtr storageURL = m_instance->storageURL();
     if (!m_instance->persistentStateAllowed() || !storageURL)
-        m_session = [PAL::getAVContentKeySessionClassSingleton() contentKeySessionWithKeySystem:AVContentKeySystemFairPlayStreaming];
+        lazyInitialize(m_session, retainPtr([PAL::getAVContentKeySessionClassSingleton() contentKeySessionWithKeySystem:AVContentKeySystemFairPlayStreaming]));
     else
-        m_session = [PAL::getAVContentKeySessionClassSingleton() contentKeySessionWithKeySystem:AVContentKeySystemFairPlayStreaming storageDirectoryAtURL:storageURL.get()];
+        lazyInitialize(m_session, retainPtr([PAL::getAVContentKeySessionClassSingleton() contentKeySessionWithKeySystem:AVContentKeySystemFairPlayStreaming storageDirectoryAtURL:storageURL.get()]));
 
     if (!m_session)
         return false;
@@ -1800,7 +1824,7 @@ void CDMInstanceSessionFairPlayStreamingAVFObjC::attachContentKeyToSample(const 
         return;
 
     NSError *error = nil;
-    if (!AVSampleBufferAttachContentKey(sample.platformSample().cmSampleBuffer(), contentKey.get(), &error))
+    if (!AVSampleBufferAttachContentKey(protect(sample.platformSample().cmSampleBuffer()), contentKey.get(), &error))
         ERROR_LOG(LOGIDENTIFIER, "Failed to attach content key with error: %{public}@", error);
 }
 
@@ -1831,3 +1855,7 @@ WTFLogChannel& CDMInstanceSessionFairPlayStreamingAVFObjC::contentKeyGroupDataSo
 } // namespace WebCore
 
 #endif // ENABLE(ENCRYPTED_MEDIA) && HAVE(AVCONTENTKEYSESSION)
+
+#undef FPS_LOGIDENTIFIER_WITH
+#undef FPS_ALWAYS_LOG_WITH
+#undef FPS_ERROR_LOG_WITH

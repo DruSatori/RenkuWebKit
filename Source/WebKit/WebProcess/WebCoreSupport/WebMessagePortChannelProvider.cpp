@@ -33,6 +33,7 @@
 #include <WebCore/MessagePortIdentifier.h>
 #include <WebCore/MessageWithMessagePorts.h>
 #include <WebCore/SerializedScriptValue.h>
+#include <wtf/Borrow.h>
 #include <wtf/TZoneMallocInlines.h>
 
 namespace WebKit {
@@ -60,6 +61,11 @@ static inline IPC::Connection& networkProcessConnection()
 
 void WebMessagePortChannelProvider::createNewMessagePortChannel(const MessagePortIdentifier& port1, const MessagePortIdentifier& port2)
 {
+    // A channel that outlived a Networking process is created again before one of its ports is shipped.
+    // It is already known if its first creation was still on its way from a worker thread when the connection closed.
+    if (m_portsKnownToNetworkProcess.contains(port1) || m_portsKnownToNetworkProcess.contains(port2))
+        return;
+
     ASSERT(!m_inProcessPortMessages.contains(port1));
     ASSERT(!m_inProcessPortMessages.contains(port2));
     m_inProcessPortMessages.add(port1, Vector<MessageWithMessagePorts> { });
@@ -88,7 +94,7 @@ void WebMessagePortChannelProvider::messagePortDisentangled(const MessagePortIde
 void WebMessagePortChannelProvider::messagePortSentToRemote(const WebCore::MessagePortIdentifier& port)
 {
     auto inProcessPortMessages = m_inProcessPortMessages.take(port);
-    for (auto& message : inProcessPortMessages)
+    for (auto& message : borrow(inProcessPortMessages))
         postMessageToRemote(WTF::move(message), port);
 }
 
@@ -128,7 +134,7 @@ void WebMessagePortChannelProvider::takeAllMessagesForPort(const MessagePortIden
 
         auto& provider = WebMessagePortChannelProvider::singleton();
 
-        for (auto& message : messages) {
+        for (auto& message : borrow(messages)) {
             if (auto& serializedScriptValue = message.message) {
                 if (auto token = serializedScriptValue->nonSerializedDataToken()) {
                     if (token->processIdentifier == Process::identifier())
@@ -160,10 +166,14 @@ void WebMessagePortChannelProvider::postMessageToRemote(MessageWithMessagePorts&
         return;
     }
 
-    for (auto& port : message.transferredPorts)
+    for (auto& port : borrow(message.transferredPorts))
         messagePortSentToRemote(port.first);
 
+    Vector<URL> blobURLs;
     if (auto& serializedScriptValue = message.message) {
+        blobURLs = serializedScriptValue->blobURLs().map([](auto& blobURL) {
+            return URL { blobURL };
+        });
         if (serializedScriptValue->sharedBufferContentsArray() && !serializedScriptValue->sharedBufferContentsArray()->isEmpty()) {
             auto identifier = WebCore::NonSerializedDataIdentifier::generate();
             m_nonSerializedDataRegistry.add(identifier, std::exchange(serializedScriptValue->sharedBufferContentsArray(), nullptr));
@@ -171,7 +181,15 @@ void WebMessagePortChannelProvider::postMessageToRemote(MessageWithMessagePorts&
         }
     }
 
-    protect(networkProcessConnection())->send(Messages::NetworkConnectionToWebProcess::PostMessageToRemote { message, remoteTarget }, 0);
+    if (RefPtr serializedScriptValue = message.message)
+        serializedScriptValue->sinkBuffersIntoTransferHandles();
+
+    protect(networkProcessConnection())->send(Messages::NetworkConnectionToWebProcess::PostMessageToRemote { message, remoteTarget, blobURLs }, 0);
+}
+
+void WebMessagePortChannelProvider::ensureMessagePortCreatedWithRoundtrip(CompletionHandler<void()>&& callback)
+{
+    protect(networkProcessConnection())->sendWithAsyncReply(Messages::NetworkConnectionToWebProcess::FlushNetworkProcessIPC(), WTF::move(callback));
 }
 
 } // namespace WebKit

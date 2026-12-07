@@ -50,6 +50,15 @@ WI.CookieStorageObject = class CookieStorageObject
         return !!resourceDomain.match(new RegExp("^(?:[^\\.]+\\.)*" + cookieDomain.substring(1).escapeForRegExp() + "$"), "i");
     }
 
+    // Static, because the sidebar decides whether there are cookie buckets at all before there is any
+    // WI.CookieStorageObject to ask.
+    static get canGetCookies()
+    {
+        if (WI.storageManager.shouldUseStorageDomain)
+            return WI.backendTarget.hasCommand("Storage.getCookies");
+        return InspectorBackend.hasCommand("Page.getCookies");
+    }
+
     // Public
 
     get host()
@@ -57,16 +66,14 @@ WI.CookieStorageObject = class CookieStorageObject
         return this._host;
     }
 
-    // Under Site Isolation cookies are read through the "Storage" domain, which reads the authoritative
-    // NetworkProcess store and so sees the out-of-process cross-origin iframe cookies the legacy in-process
-    // Page cookie commands cannot. Otherwise the legacy Page path is used, leaving non-Site-Isolation
+    // Under Site Isolation cookies are read through the "Storage" domain, which asks every process hosting a frame of
+    // the inspected page for the cookies its frames can access and so sees the out-of-process cross-origin iframe
+    // cookies the legacy in-process Page cookie commands cannot. Otherwise the legacy Page path is used, leaving non-Site-Isolation
     // sessions unchanged. Callers use these accessors and methods and never touch a specific agent/target.
 
     get canGetCookies()
     {
-        if (this._useStorageDomain)
-            return WI.backendTarget.hasCommand("Storage.getCookies");
-        return InspectorBackend.hasCommand("Page.getCookies");
+        return WI.CookieStorageObject.canGetCookies;
     }
 
     get canSetCookie()
@@ -94,8 +101,8 @@ WI.CookieStorageObject = class CookieStorageObject
     getCookies()
     {
         if (this._useStorageDomain) {
-            // No filter: fetch the full authoritative store; the view buckets by host. Partition
-            // "context" targets the inspected page's data store.
+            // No filter: fetch every cookie the inspected page's frames can access; filterCookiesForHost buckets by host.
+            // Partition "context" targets the inspected page's data store.
             return WI.backendTarget.StorageAgent.getCookies.invoke({partition: {type: "context"}}).then((payload) => payload.cookies);
         }
 
@@ -117,8 +124,9 @@ WI.CookieStorageObject = class CookieStorageObject
     deleteCookie(cookie)
     {
         if (this._useStorageDomain) {
-            // Storage.deleteCookies is filter-based; target this one cookie by its identity fields.
-            let filter = {name: cookie.name};
+            // Storage.deleteCookies is filter-based; target this one cookie by its identity fields. The partition
+            // keeps an unpartitioned cookie and a partitioned cookie with the same name/domain/path apart.
+            let filter = {name: cookie.name, partitionKey: cookie.partitionKey || ""};
             if (cookie.domain)
                 filter.domain = cookie.domain;
             if (cookie.path)
@@ -127,6 +135,18 @@ WI.CookieStorageObject = class CookieStorageObject
         }
 
         return WI.assumingMainTarget().PageAgent.deleteCookie(cookie.name, cookie.url);
+    }
+
+    filterCookiesForHost(cookies)
+    {
+        if (this._useStorageDomain) {
+            // Match by domain, not by resource URL: an out-of-process frame's only resource can be a stub whose
+            // URL is the bare origin, so a path check would drop every cookie scoped to a subdirectory.
+            return cookies.filter((cookie) => cookie.domain && WI.CookieStorageObject.cookieDomainMatchesResourceDomain(cookie.domain, this._host));
+        }
+
+        let resources = this._resourcesForHost();
+        return cookies.filter((cookie) => resources.some((resource) => WI.CookieStorageObject.cookieMatchesResourceURL(cookie, resource.url)));
     }
 
     saveIdentityToCookie(cookie)
@@ -140,6 +160,20 @@ WI.CookieStorageObject = class CookieStorageObject
     get _useStorageDomain()
     {
         return WI.storageManager.shouldUseStorageDomain;
+    }
+
+    _resourcesForHost()
+    {
+        let allResources = [];
+
+        // The main resource isn't part of `resourceCollection`, so add it as a candidate too.
+        for (let frame of WI.networkManager.frames)
+            allResources.push(frame.mainResource, ...frame.resourceCollection);
+
+        return allResources.filter((resource) => {
+            let urlComponents = resource.urlComponents;
+            return urlComponents && urlComponents.host && urlComponents.host === this._host;
+        });
     }
 };
 

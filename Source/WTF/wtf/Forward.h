@@ -23,14 +23,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <wtf/Platform.h>
-
-#if defined(__has_feature)
-#if __has_feature(objc_arc)
-#define OSObjectPtr OSObjectPtrArc
-#define RetainPtr RetainPtrArc
-#define RetainRef RetainRefArc
-#endif
-#endif
+#include <wtf/text/Latin1Character.h>
 
 #ifndef __OBJC__
 WTF_EXTERN_C_BEGIN
@@ -45,7 +38,7 @@ class AbstractLocker;
 class AtomString;
 class AtomStringImpl;
 class BinarySemaphore;
-class CString;
+class CStringBase;
 class ConcurrentWorkQueue;
 class CrashOnOverflow;
 class DefaultWeakPtrImpl;
@@ -85,6 +78,7 @@ struct MachSendRightAnnotated;
 struct MainThreadAccessTraits;
 struct ObjectIdentifierMainThreadAccessTraits;
 struct ObjectIdentifierThreadSafeAccessTraits;
+struct ReserveCapacityTag { };
 
 #if USE(PROTECTED_JIT)
 struct SequesteredArenaMalloc;
@@ -121,6 +115,7 @@ template<typename> struct DefaultRefDerefTraits;
 
 template<typename> class Awaitable;
 template<typename> class Borrow;
+template<typename> class CString;
 template<typename> class CompactPtr;
 template<typename> class CompletionHandler;
 template<typename, size_t = 0> class Deque;
@@ -136,6 +131,7 @@ template<typename, typename = AnyThreadsAccessTraits> class LazyNeverDestroyed;
 template<typename, typename> class LazyUniqueRef;
 template<typename> struct MarkableTraits;
 template<typename T, typename Traits = MarkableTraits<T>> class Markable;
+template<typename> class MonotonicObjectIdentifier;
 template<typename, typename = AnyThreadsAccessTraits> class NeverDestroyed;
 template<typename T, typename = DefaultOSObjectRetainTraits<T, ARCEnabled>> class OSObjectPtr;
 template<typename, typename> class ObjectIdentifierGeneric;
@@ -170,6 +166,10 @@ template<typename T> struct NoTaggingTraits;
 template<typename T> class ThreadSafeWeakPtr;
 template<typename T> class ThreadSafeWeakRef;
 
+using UTF8CString = CString<char8_t>;
+using Latin1CString = CString<Latin1Character>;
+using ASCIICString = CString<char>;
+
 template <typename T>
 using SaSegmentedVector = SegmentedVector<T, 8, 0, SegmentedVectorGrowthPolicy::Constant, SequesteredArenaMalloc>;
 template <typename T>
@@ -195,18 +195,13 @@ struct IdentityExtractor;
 template<typename T> struct KeyValuePairKeyExtractor;
 template<typename KeyTraits, typename MappedTraits> struct KeyValuePairTraits;
 template<typename KeyTypeArg, typename ValueTypeArg> struct KeyValuePair;
-enum class ShouldValidateKey : bool { No, Yes };
 template<typename Key, typename Value, typename Extractor, typename HashFunctions, typename Traits, typename KeyTraits, typename Malloc = HashTableMalloc> class HashTable;
 template<typename Value, typename = DefaultHash<Value>, typename = HashTraits<Value>> class HashCountedSet;
-template<typename KeyArg, typename MappedArg, typename = DefaultHash<KeyArg>, typename = HashTraits<KeyArg>, typename = HashTraits<MappedArg>, typename = HashTableTraits, ShouldValidateKey = ShouldValidateKey::Yes, typename = HashTableMalloc> class HashMap;
-template<typename KeyArg, typename MappedArg, typename KeyHash = DefaultHash<KeyArg>, typename KeyTraits = HashTraits<KeyArg>, typename MappedTraits = HashTraits<MappedArg>, typename HashTraits = HashTableTraits, typename Malloc = HashTableMalloc>
-using UncheckedKeyHashMap = HashMap<KeyArg, MappedArg, KeyHash, KeyTraits, MappedTraits, HashTraits, ShouldValidateKey::No, Malloc>;
-template<typename ValueArg, typename = DefaultHash<ValueArg>, typename = HashTraits<ValueArg>, typename = HashTableTraits, ShouldValidateKey = ShouldValidateKey::Yes> class HashSet;
+template<typename KeyArg, typename MappedArg, typename = DefaultHash<KeyArg>, typename = HashTraits<KeyArg>, typename = HashTraits<MappedArg>, typename = HashTableTraits, typename = HashTableMalloc> class HashMap;
+template<typename ValueArg, typename = DefaultHash<ValueArg>, typename = HashTraits<ValueArg>, typename = HashTableTraits> class HashSet;
 template<typename ValueArg, typename = DefaultHash<ValueArg>> class ListHashSet;
 template<typename KeyArg, typename MappedArg, typename = DefaultHash<KeyArg>, typename = HashTraits<KeyArg>, typename = HashTraits<MappedArg>, typename = HashTableMalloc> class OrderedHashMap;
 template<typename ValueArg, typename = DefaultHash<ValueArg>, typename = HashTraits<ValueArg>, typename = HashTableMalloc> class OrderedHashSet;
-template<typename ValueArg, typename HashArg = DefaultHash<ValueArg>, typename TraitsArg = HashTraits<ValueArg>, typename TableTraitsArg = HashTableTraits>
-using UncheckedKeyHashSet = HashSet<ValueArg, HashArg, TraitsArg, TableTraitsArg, ShouldValidateKey::No>;
 template<typename ResolveValueT, typename RejectValueT, unsigned options = 0> class NativePromise;
 using GenericPromise = NativePromise<void, void>;
 using GenericNonExclusivePromise = NativePromise<void, void, 1>;
@@ -250,6 +245,7 @@ using WTF::SaSegmentedVector;
 using WTF::SaFixedVector;
 using WTF::SaVector;
 
+using WTF::ASCIICString;
 using WTF::ASCIILiteral;
 using WTF::AbstractLocker;
 using WTF::AtomString;
@@ -258,6 +254,7 @@ using WTF::AtomicObjectIdentifier;
 using WTF::Awaitable;
 using WTF::Borrow;
 using WTF::BinarySemaphore;
+using WTF::CStringBase;
 using WTF::CString;
 using WTF::CompletionHandler;
 using WTF::ConcurrencyTag;
@@ -278,6 +275,7 @@ using WTF::Hasher;
 using WTF::InlineWeakKeyHashMap;
 using WTF::InlineWeakKeyHashSet;
 using WTF::InlineWeakKeyListHashSet;
+using WTF::Latin1CString;
 using WTF::LazyNeverDestroyed;
 using WTF::LazyUniqueRef;
 using WTF::ListHashSet;
@@ -288,6 +286,7 @@ using WTF::MachSendRightAnnotated;
 using WTF::MainThreadDispatcher;
 using WTF::MarkableTraits;
 using WTF::MediaTime;
+using WTF::MonotonicObjectIdentifier;
 using WTF::MonotonicTime;
 using WTF::NativePromise;
 using WTF::NativePromiseRequest;
@@ -303,6 +302,7 @@ using WTF::OrdinalNumber;
 using WTF::PrintStream;
 using WTF::RawPtrTraits;
 using WTF::RawValueTraits;
+using WTF::ReserveCapacityTag;
 using WTF::ReducedResolutionSeconds;
 using WTF::Ref;
 using WTF::RefPtr;
@@ -324,8 +324,7 @@ using WTF::SuspendableWorkQueue;
 using WTF::TextPosition;
 using WTF::TextStream;
 using WTF::URL;
-using WTF::UncheckedKeyHashMap;
-using WTF::UncheckedKeyHashSet;
+using WTF::UTF8CString;
 using WTF::UniqueRef;
 using WTF::Vector;
 using WTF::WallTime;

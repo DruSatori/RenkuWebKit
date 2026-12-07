@@ -25,6 +25,7 @@
 #include "WebCoreBuiltinNames.h"
 #include "WebCoreJSBuiltins.h"
 #include "WorkerThreadType.h"
+#include <JavaScriptCore/WeakGCMap.h>
 #include <wtf/AbstractRefCountedAndCanMakeWeakPtr.h>
 #include <wtf/Function.h>
 #include <wtf/HashSet.h>
@@ -51,8 +52,6 @@ class JSHeapData {
 public:
     JSHeapData(JSC::Heap&);
 
-    static JSHeapData* ensureHeapData(JSC::Heap&);
-
     Lock& lock() LIFETIME_BOUND { return m_lock; }
     ExtendedDOMIsoSubspaces& subspaces() LIFETIME_BOUND { return m_subspaces; }
 
@@ -66,7 +65,7 @@ public:
     void reconcileWeakReferencesAtGCEnd(JSC::VM&, JSC::CollectionScope);
 
     template<typename Func>
-    void forEachOutputConstraintSpace(const Func& func)
+    void forEachOutputConstraintSpace(NOESCAPE const Func& func)
     {
         for (auto* space : m_outputConstraintSpaces)
             func(*space);
@@ -87,7 +86,6 @@ public:
     JSC::IsoHeapCellType m_heapCellTypeForJSDedicatedWorkerGlobalScope;
     JSC::IsoHeapCellType m_heapCellTypeForJSWorkerGlobalScope;
     JSC::IsoHeapCellType m_heapCellTypeForJSSharedWorkerGlobalScope;
-    JSC::IsoHeapCellType m_heapCellTypeForJSShadowRealmGlobalScope;
     JSC::IsoHeapCellType m_heapCellTypeForJSServiceWorkerGlobalScope;
     JSC::IsoHeapCellType m_heapCellTypeForJSWorkletGlobalScope;
     JSC::IsoHeapCellType m_heapCellTypeForJSPaintWorkletGlobalScope;
@@ -99,6 +97,7 @@ public:
     // DOM exception wrappers (IDL [Exception] interfaces) are JSC::ErrorInstance subclasses, so
     // they need custom heap cell types.
     JSC::IsoHeapCellType m_heapCellTypeForJSDOMException;
+    JSC::IsoHeapCellType m_heapCellTypeForJSQuotaExceededError;
 #if ENABLE(WEB_RTC)
     JSC::IsoHeapCellType m_heapCellTypeForJSRTCError;
 #endif
@@ -107,6 +106,9 @@ public:
 #endif
     JSC::IsoHeapCellType m_heapCellTypeForJSGPUPipelineError;
     JSC::IsoHeapCellType m_heapCellTypeForJSWebTransportError;
+#if ENABLE(WEB_AUTHN)
+    JSC::IsoHeapCellType m_heapCellTypeForJSWebAuthnOperationException;
+#endif
 
 private:
     JSC::IsoSubspace m_domBuiltinConstructorSpace;
@@ -148,7 +150,7 @@ public:
     
     WEBCORE_EXPORT static void initNormalWorld(JSC::VM*, WorkerThreadType);
 
-    DOMWrapperWorld& normalWorldSingleton() { return *m_normalWorld; }
+    DOMWrapperWorld& normalWorldSingleton() LIFETIME_BOUND { return *m_normalWorld; }
 
     void getAllWorlds(Vector<Ref<DOMWrapperWorld>>&);
 
@@ -166,9 +168,9 @@ public:
 
     virtual String overrideSourceURL(const JSC::StackFrame&, const String& originalSourceURL) const;
 
-    JSHeapData& heapData() { return *m_heapData; }
+    JSHeapData& heapData() LIFETIME_BOUND { return m_heapData.get(); }
 
-    WebCoreBuiltinNames& builtinNames() LIFETIME_BOUND { return m_builtinNames; }
+    const WebCoreBuiltinNames& builtinNames() const { return WebCoreBuiltinNames::singleton(); }
     JSBuiltinFunctions& builtinFunctions() LIFETIME_BOUND { return m_builtinFunctions; }
 
     JSC::GCClient::IsoSubspace& domBuiltinConstructorSpace() LIFETIME_BOUND { return m_domBuiltinConstructorSpace; }
@@ -187,6 +189,8 @@ public:
 
     ExtendedDOMClientIsoSubspaces& clientSubspaces() LIFETIME_BOUND { return m_clientSubspaces; }
 
+    JSC::WeakGCMap<JSHandleIdentifier, JSDOMGlobalObject>& jsHandleGlobalObjects() LIFETIME_BOUND { return m_jsHandleGlobalObjects; }
+
     void addClient(JSVMClientDataClient& client) { m_clients.add(client); }
 
 private:
@@ -201,9 +205,9 @@ private:
     RefPtr<DOMWrapperWorld> m_normalWorld;
 
     JSBuiltinFunctions m_builtinFunctions;
-    WebCoreBuiltinNames m_builtinNames;
 
-    JSHeapData* m_heapData;
+    // Declared before the client subspaces, which point into its subspaces, so that it outlives them.
+    const UniqueRef<JSHeapData> m_heapData;
     JSC::GCClient::IsoSubspace m_domBuiltinConstructorSpace;
     JSC::GCClient::IsoSubspace m_domConstructorSpace;
     JSC::GCClient::IsoSubspace m_domNamespaceObjectSpace;
@@ -220,12 +224,14 @@ private:
 
     const UniqueRef<ExtendedDOMClientIsoSubspaces> m_clientSubspaces;
 
+    JSC::WeakGCMap<JSHandleIdentifier, JSDOMGlobalObject> m_jsHandleGlobalObjects;
+
     WeakHashSet<JSVMClientDataClient> m_clients;
 };
 
 // Returns the first non-native source URL from the exception's stack frames without applying
 // URL masking, unlike StackFrame::sourceURL(VM&) which goes through overrideSourceURL.
-String unmaskedSourceURLFromException(const JSC::Exception&, JSC::VM&);
+String unmaskedSourceURLFromException(JSC::Exception&, JSC::VM&);
 
 } // namespace WebCore
 
@@ -289,9 +295,9 @@ IGNORE_WARNINGS_END
     return clientSpace;
 }
 
-ALWAYS_INLINE WebCoreBuiltinNames& builtinNames(JSC::VM& vm)
+ALWAYS_INLINE const WebCoreBuiltinNames& builtinNames(JSC::VM&)
 {
-    return downcast<JSVMClientData>(vm.clientData)->builtinNames();
+    return WebCoreBuiltinNames::singleton();
 }
 
 } // namespace WebCore

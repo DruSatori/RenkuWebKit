@@ -55,9 +55,9 @@ public:
 
     void unlinkOrUpgradeImpl(VM&, CodeBlock*, CodeBlock*);
 
-    void NODELETE unlinkForcefully();
+    NODELETE void unlinkForcefully();
 
-    PolymorphicCallStubRoutine* NODELETE owner();
+    NODELETE PolymorphicCallStubRoutine* owner();
 
 private:
     uint8_t m_index { 0 };
@@ -91,13 +91,13 @@ public:
     friend class JITStubRoutine;
 
     CallVariantList variants() const;
-    bool NODELETE hasEdges() const;
+    NODELETE bool hasEdges() const;
     CallEdgeList edges() const;
 
     void unlinkForcefully();
 
     template<typename Functor>
-    void forEachDependentCell(const Functor& functor) const
+    void forEachDependentCell(NOESCAPE const Functor& functor) const
     {
         for (unsigned i = 0, size = std::size(trailingSpan()) - 1; i < size; ++i)
             functor(trailingSpan()[i].m_calleeOrExecutable);
@@ -121,10 +121,11 @@ public:
     bool isClosureCall() const { return m_isClosureCall; }
 
 private:
-    void NODELETE markRequiredObjectsImpl(AbstractSlotVisitor&);
+    NODELETE void markRequiredObjectsImpl(AbstractSlotVisitor&);
     void markRequiredObjectsImpl(SlotVisitor&);
 
     bool reconcileWeakReferencesAtGCEndImpl(VM&);
+    bool hasDeadWeakReferenceAtGCEndImpl(VM&) const;
 
     CallLinkInfo* m_callLinkInfo { nullptr };
     bool m_notUsingCounting : 1 { false };

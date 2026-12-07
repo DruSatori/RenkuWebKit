@@ -31,7 +31,7 @@
 
 static bool failed = true;
 
-static void NODELETE finalize(JSObjectRef)
+NODELETE static void finalize(JSObjectRef)
 {
     failed = false;
 }

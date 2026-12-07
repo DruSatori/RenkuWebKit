@@ -29,23 +29,27 @@ import WebKit_Private
 @_spiOnly public import UIIntelligenceSupport
 
 #if WTF_PLATFORM_IOS_FAMILY
+#if hasAttribute(diagnose)
+@diagnose(UnusedImportAccess, as: ignored, reason: "Needed for exposed SPI")
+#endif
 @_spi(UIIntelligenceSupport) public import UIKit
 #else
+#if hasAttribute(diagnose)
+@diagnose(UnusedImportAccess, as: ignored, reason: "Needed for exposed SPI")
+#endif
 @_spi(UIIntelligenceSupport) public import AppKit
 #endif
 
+#if hasAttribute(diagnose)
+@diagnose(DeprecatedDeclaration, as: ignored, reason: "Intentionally uses 5-argument init for macOS 26 compatibility")
+#endif
 private func createEditable(for editable: WKTextExtractionEditable?) -> IntelligenceElement.Text.Editable? {
     guard let editable else {
         return nil
     }
 
-    return .init(
-        label: editable.label,
-        prompt: editable.placeholder,
-        contentType: nil,
-        isSecure: editable.isSecure,
-        isFocused: editable.isFocused
-    )
+    let makeEditable = IntelligenceElement.Text.Editable.init as (String?, String?, String?, Bool, Bool) -> IntelligenceElement.Text.Editable
+    return makeEditable(editable.label, editable.placeholder, nil, editable.isSecure, editable.isFocused)
 }
 
 private func createElementContent(for item: WKTextExtractionItem) -> IntelligenceElement.Content {
@@ -70,15 +74,29 @@ private func createElementContent(for item: WKTextExtractionItem) -> Intelligenc
     }
 }
 
-private func createIntelligenceElement(item: WKTextExtractionItem, contextMenuTargetNodeIdentifier: String?) -> IntelligenceElement {
+private struct ContextMenuSource {
+    let nodeIdentifier: String
+    let remoteContextWrapper: UIIntelligenceCollectionRemoteContextWrapper
+
+    func applyExportableData(to element: inout IntelligenceElement) {
+        #if canImport(UIIntelligenceSupport, _version: "9127.1.2")
+        if #available(macOS 27.0, iOS 27.0, visionOS 27.0, *) {
+            element.exportableData = remoteContextWrapper.remoteContext.contextMenuInvocation?.exportableData
+        }
+        #endif
+    }
+}
+
+private func createIntelligenceElement(item: WKTextExtractionItem, contextMenuSource: ContextMenuSource?) -> IntelligenceElement {
     var element = IntelligenceElement(boundingBox: item.rectInWebView, content: createElementContent(for: item))
-    if let contextMenuTargetNodeIdentifier, item.nodeIdentifier == contextMenuTargetNodeIdentifier {
+    if let contextMenuSource, item.nodeIdentifier == contextMenuSource.nodeIdentifier {
         #if canImport(UIIntelligenceSupport.Radar165004762)
         element.isContextMenuSource = true
         #endif
+        contextMenuSource.applyExportableData(to: &element)
     }
     element.subelements = item.children.map { child in
-        createIntelligenceElement(item: child, contextMenuTargetNodeIdentifier: contextMenuTargetNodeIdentifier)
+        createIntelligenceElement(item: child, contextMenuSource: contextMenuSource)
     }
     return element
 }
@@ -117,11 +135,13 @@ extension WKWebView {
             configuration.eventListenerCategories = []
             configuration.includeAccessibilityAttributes = false
             configuration.filterOptions = []
-            let contextMenuTargetNodeIdentifier = _activeContextMenuTargetNodeIdentifier
+            let contextMenuSource = _activeContextMenuTargetNodeIdentifier.map {
+                ContextMenuSource(nodeIdentifier: $0, remoteContextWrapper: remoteContextWrapper)
+            }
             if let rootItem = await _requestTextExtraction(configuration) {
                 let rootElement = createIntelligenceElement(
                     item: rootItem,
-                    contextMenuTargetNodeIdentifier: contextMenuTargetNodeIdentifier
+                    contextMenuSource: contextMenuSource
                 )
                 collector.collect(rootElement)
             }

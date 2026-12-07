@@ -26,14 +26,13 @@
 
 #pragma once
 
-#if ENABLE(WEB_CODECS)
-
-#include <span>
+#include <WebCore/AudioEncodedData.h>
 #include <wtf/CompletionHandler.h>
 #include <wtf/NativePromise.h>
 
 namespace WebCore {
 
+class AudioInfo;
 class PlatformRawAudioData;
 
 class AudioDecoder : public ThreadSafeRefCounted<AudioDecoder> {
@@ -49,28 +48,27 @@ public:
         uint64_t numberOfChannels { 0 };
     };
 
-    struct EncodedData {
-        std::span<const uint8_t> data;
-        bool isKeyFrame { false };
-        int64_t timestamp { 0 };
-        std::optional<uint64_t> duration;
-    };
     struct DecodedData {
         Ref<PlatformRawAudioData> data;
     };
 
-    using OutputCallback = Function<void(Expected<DecodedData, String>&&)>;
-    using CreateResult = Expected<Ref<AudioDecoder>, String>;
+    using OutputCallback = Function<void(std::expected<DecodedData, String>&&)>;
+    using CreateResult = std::expected<Ref<AudioDecoder>, String>;
     using CreatePromise = NativePromise<Ref<AudioDecoder>, String>;
     using CreateCallback = Function<void(CreateResult&&)>;
 
     using CreatorFunction = void(*)(const String&, const Config&, CreateCallback&&, OutputCallback&&);
     WEBCORE_EXPORT static void setCreatorCallback(CreatorFunction&&);
 
+    // FIXME: combine with the AudioInfo variant into a single create()
     static Ref<CreatePromise> create(const String&, const Config&, OutputCallback&&);
 
+    // The codec's pre-skip isn't applied, trimming is left to the caller.
+    static bool canDecode(const AudioInfo&);
+    static Ref<CreatePromise> create(const AudioInfo&, OutputCallback&&);
+
     using DecodePromise = NativePromise<void, String>;
-    virtual Ref<DecodePromise> decode(EncodedData&&) = 0;
+    virtual Ref<DecodePromise> decode(AudioEncodedData&&) = 0;
 
     virtual Ref<GenericPromise> flush() = 0;
     virtual void reset() = 0;
@@ -78,5 +76,3 @@ public:
 };
 
 }
-
-#endif // ENABLE(WEB_CODECS)

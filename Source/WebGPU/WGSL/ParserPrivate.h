@@ -39,6 +39,7 @@
 #include "Lexer.h"
 #include "Token.h"
 #include "WGSLShaderModule.h"
+#include <wtf/Borrow.h>
 #include <wtf/Ref.h>
 
 namespace WGSL {
@@ -53,7 +54,7 @@ public:
         , m_builder(shaderModule.astBuilder())
         , m_lexer(lexer)
         , m_tokens(m_lexer.lex())
-        , m_current(m_tokens[0])
+        , m_current(borrow(m_tokens)[0])
         , m_currentPosition({ m_current.span.line, m_current.span.lineOffset, m_current.span.offset })
     {
     }
@@ -99,6 +100,8 @@ public:
     Result<AST::Statement::Ref> parseReturnStatement();
     Result<AST::Statement::Ref> parseVariableUpdatingStatement();
     Result<AST::Statement::Ref> parseVariableUpdatingStatement(AST::Expression::Ref&&);
+    Result<AST::Statement::Ref> parsePhonyAssignmentStatement();
+    Result<AST::Statement::Ref> parseCallOrVariableUpdatingStatement();
     Result<AST::Expression::Ref> parseShortCircuitExpression(AST::Expression::Ref&&, TokenType, AST::BinaryOperation);
     Result<AST::Expression::Ref> parseRelationalExpression();
     Result<AST::Expression::Ref> parseRelationalExpressionPostUnary(AST::Expression::Ref&& lhs);
@@ -120,8 +123,8 @@ public:
     Vector<Warning> takeWarnings() { return WTF::move(m_warnings); }
 
 private:
-    Expected<Token, TokenType> consumeType(TokenType);
-    template<TokenType... TTs> Expected<Token, TokenType> consumeTypes();
+    std::expected<Token, TokenType> consumeType(TokenType);
+    template<TokenType... TTs> std::expected<Token, TokenType> consumeTypes();
 
     void consume();
 

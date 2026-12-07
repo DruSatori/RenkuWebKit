@@ -32,15 +32,16 @@ namespace WTF {
 
 class StringImpl;
 
+// There is a single atom string table, shared by all threads. It is only accessed by AtomStringImpl, with its lock held.
 class AtomStringTable {
     WTF_DEPRECATED_MAKE_FAST_ALLOCATED(AtomStringTable);
 public:
     // If CompactPtr is 32bit, it is more efficient than PackedPtr (6 bytes).
     // We select underlying implementation based on CompactPtr's efficacy.
     using StringEntry = std::conditional_t<CompactPtrTraits<StringImpl>::is32Bit, CompactPtr<StringImpl>, PackedPtr<StringImpl>>;
-    using StringTableImpl = UncheckedKeyHashSet<StringEntry>;
+    using StringTableImpl = HashSet<StringEntry>;
 
-    WTF_EXPORT_PRIVATE ~AtomStringTable();
+    AtomStringTable();
 
     StringTableImpl& table() LIFETIME_BOUND { return m_table; }
 

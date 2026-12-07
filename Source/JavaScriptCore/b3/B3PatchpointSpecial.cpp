@@ -34,7 +34,7 @@
 #include "B3StackmapGenerationParams.h"
 #include "B3ValueInlines.h"
 
-namespace JSC { namespace B3 {
+namespace JSC::B3 {
 
 using Arg = Air::Arg;
 using Inst = Air::Inst;
@@ -43,7 +43,7 @@ PatchpointSpecial::PatchpointSpecial() = default;
 
 PatchpointSpecial::~PatchpointSpecial() = default;
 
-void PatchpointSpecial::forEachArg(Inst& inst, const ScopedLambda<Inst::EachArgCallback>& callback)
+void PatchpointSpecial::forEachArg(Inst& inst, NOESCAPE const ScopedLambda<Inst::EachArgCallback>& callback)
 {
     const Procedure& procedure = code().proc();
     PatchpointValue* patchpoint = inst.origin->as<PatchpointValue>();
@@ -119,6 +119,8 @@ bool PatchpointSpecial::admitsStack(Inst& inst, unsigned argIndex)
     if (argIndex <= returnCount) {
         switch (inst.origin->as<PatchpointValue>()->resultConstraints[argIndex - 1].kind()) {
         case ValueRep::WarmAny:
+        case ValueRep::ColdAny:
+        case ValueRep::LateColdAny:
         case ValueRep::StackArgument:
             return true;
         case ValueRep::SomeRegister:
@@ -184,6 +186,6 @@ void PatchpointSpecial::deepDumpImpl(PrintStream& out) const
     out.print("Lowered B3::PatchpointValue.");
 }
 
-} } // namespace JSC::B3
+} // namespace JSC::B3
 
 #endif // ENABLE(B3_JIT)

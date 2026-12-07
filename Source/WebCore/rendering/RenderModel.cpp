@@ -30,13 +30,16 @@
 
 #include "HTMLAnchorElement.h"
 #include "HTMLModelElement.h"
+#include "NaturalDimensions.h"
 #include "NodeInlines.h"
 #include "PaintInfo.h"
+#include "RenderBoxInlines.h"
 #include "RenderBoxModelObjectInlines.h"
 #include "RenderLayer.h"
 #include "RenderLayerBacking.h"
 #include "RenderObjectNode.h"
 #include "RenderTheme.h"
+#include "Settings.h"
 #include "StyleComputedStyle+GettersInlines.h"
 #include "StyleDifference.h"
 #include <wtf/TZoneMallocInlines.h>
@@ -45,7 +48,7 @@ namespace WebCore {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(RenderModel);
 
-RenderModel::RenderModel(HTMLModelElement& element, Style::ComputedStyle&& style)
+RenderModel::RenderModel(HTMLModelElement& element, UniqueRef<Style::ComputedStyle>&& style)
     : RenderReplaced { Type::Model, element, WTF::move(style) }
 {
     ASSERT(isRenderModel());
@@ -54,7 +57,7 @@ RenderModel::RenderModel(HTMLModelElement& element, Style::ComputedStyle&& style
 // Do not add any code to the destructor, instead, add it to willBeDestroyed().
 RenderModel::~RenderModel() = default;
 
-HTMLModelElement& NODELETE RenderModel::modelElement() const
+NODELETE HTMLModelElement& RenderModel::modelElement() const
 {
     return downcast<HTMLModelElement>(nodeForNonAnonymous());
 }
@@ -78,6 +81,11 @@ void RenderModel::styleDidChange(Style::Difference difference, const Style::Comp
     if (!oldStyle || style().dynamicRangeLimit() != oldStyle->dynamicRangeLimit())
         protect(modelElement())->dynamicRangeLimitDidChange(style().dynamicRangeLimit().toPlatformDynamicRangeLimit());
 #endif
+
+#if ENABLE(SPATIAL_PORTAL) && ENABLE(MODEL_ELEMENT_ENVIRONMENT_MAP)
+    if (!oldStyle || style().environmentMap() != oldStyle->environmentMap())
+        protect(modelElement())->environmentMapStyleDidChange();
+#endif
 }
 
 void RenderModel::update()
@@ -99,7 +107,7 @@ void RenderModel::paintReplaced(PaintInfo& paintInfo, const LayoutPoint& paintOf
     if (paintInfo.paintBehavior.contains(PaintBehavior::Snapshotting)) {
         LayoutRect snapshotRect { replacedContentRect() };
         snapshotRect.moveBy(paintOffset);
-        protect(modelElement())->paintCurrentFrameInContext(paintInfo.context(), snapRectToDevicePixels(snapshotRect, protect(document())->deviceScaleFactor()));
+        protect(modelElement())->paintCurrentFrameInContext(paintInfo.context(), snapRectToDevicePixels(snapshotRect, document().deviceScaleFactor()));
     }
 
 #if USE(SYSTEM_PREVIEW)
@@ -123,6 +131,12 @@ void RenderModel::paintReplaced(PaintInfo& paintInfo, const LayoutPoint& paintOf
 #endif
 }
 
+NaturalDimensions RenderModel::zoomedNaturalDimensions() const
+{
+    // FIXME: Decide what natural dimensions a <model> has.
+    return NaturalDimensions::fixed(FloatSize { intrinsicSize() });
 }
+
+} // namespace WebCore
 
 #endif

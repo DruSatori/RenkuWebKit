@@ -42,20 +42,23 @@
 #include "RenderElementInlines.h"
 #include "RenderObjectInlines.h"
 #include "SVGElement.h"
+#include "Settings.h"
 #include "ShorthandSerializer.h"
+#include "StyleAppleColorFilter.h"
+#include "StyleComputedStyle+GettersInlines.h"
 #include "StyleCustomProperty.h"
 #include "StyleCustomPropertyRegistry.h"
 #include "StyleDocumentScope.h"
 #include "StyleExtractorGenerated.h"
 #include "StyleInterpolation.h"
 #include "StylePrimitiveNumericTypes+Conversions.h"
+#include "StylePrimitiveNumericTypes+Serialization.h"
 #include "StylePropertyShorthand.h"
 #include "StyleResolver.h"
 #include "StyleZoomPrimitivesInlines.h"
 #include "Styleable.h"
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 // Define this to 1 to enable validation of direct serialization against serialization using CSSValue.
 #define VALIDATE_DIRECT_COMPUTED_VALUE_SERIALIZATION 0
@@ -68,7 +71,7 @@ enum class ForcedLayout : uint8_t { No, Yes, ParentDocument };
 using PhysicalDirection = BoxSide;
 using FlowRelativeDirection = LogicalBoxSide;
 
-static Element* NODELETE styleElementForNode(Node* node)
+NODELETE static Element* styleElementForNode(Node* node)
 {
     if (!node)
         return nullptr;
@@ -107,14 +110,14 @@ RefPtr<CSSValue> Extractor::getFontSizeCSSValuePreferringKeyword() const
 
     protect(element->document())->updateLayoutIgnorePendingStylesheets();
 
-    auto* style = element->computedStyle(m_pseudoElementIdentifier);
+    CheckedPtr style = element->computedStyle(m_pseudoElementIdentifier);
     if (!style)
         return nullptr;
 
-    if (auto sizeIdentifier = style->fontDescription().keywordSizeAsIdentifier())
+    if (auto sizeIdentifier = style->fontDescription().keywordSizeAsIdentifier(); sizeIdentifier != CSSValueID::Invalid)
         return CSSKeywordValue::create(sizeIdentifier);
 
-    return CSSPrimitiveValue::create(unapplyingZoom<float>(style->fontDescription().computedSize(), *style), CSSUnitType::Px);
+    return CSSPrimitiveValue::create(unapplyingZoom<float>(style->fontDescription().usedSize(), *style), CSSUnitType::Px);
 }
 
 bool Extractor::useFixedFontDefaultSize() const
@@ -123,7 +126,7 @@ bool Extractor::useFixedFontDefaultSize() const
     if (!element)
         return false;
 
-    auto* style = element->computedStyle(m_pseudoElementIdentifier);
+    CheckedPtr style = element->computedStyle(m_pseudoElementIdentifier);
     if (!style)
         return false;
 
@@ -142,7 +145,7 @@ const RenderElement* Extractor::computeRenderer() const
     return element->renderer();
 }
 
-static inline bool hasValidStyleForProperty(Element& element, CSSPropertyID propertyID)
+static inline bool hasValidStyleForProperty(Element& element, const std::optional<Style::PseudoElementIdentifier>& pseudoElementIdentifier, CSSPropertyID propertyID)
 {
     if (element.styleValidity() != Style::Validity::Valid)
         return false;
@@ -151,7 +154,7 @@ static inline bool hasValidStyleForProperty(Element& element, CSSPropertyID prop
     if (!element.document().childNeedsStyleRecalc())
         return true;
 
-    if (auto* keyframeEffectStack = Styleable(element, { }).keyframeEffectStack()) {
+    if (auto* keyframeEffectStack = Styleable(element, pseudoElementIdentifier).keyframeEffectStack()) {
         if (keyframeEffectStack->containsProperty(propertyID))
             return false;
     }
@@ -181,12 +184,9 @@ static inline bool hasValidStyleForProperty(Element& element, CSSPropertyID prop
     return true;
 }
 
-bool Extractor::updateStyleIfNeededForProperty(Element& element, CSSPropertyID propertyID)
+bool Extractor::updateStyleIfNeededForProperty(Element& element, const std::optional<Style::PseudoElementIdentifier>& pseudoElementIdentifier, CSSPropertyID propertyID)
 {
     Ref document = element.document();
-
-    if (RefPtr owner = document->ownerElement(); owner && !owner->renderer())
-        protect(owner->document())->updateStyleIfNeeded();
 
     document->styleScope().flushPendingUpdate();
 
@@ -194,12 +194,12 @@ bool Extractor::updateStyleIfNeededForProperty(Element& element, CSSPropertyID p
         auto shorthand = shorthandForProperty(propertyID);
         if (shorthand.length()) {
             for (auto longhand : shorthand) {
-                if (!hasValidStyleForProperty(element, longhand))
+                if (!hasValidStyleForProperty(element, pseudoElementIdentifier, longhand))
                     return false;
             }
             return true;
         }
-        return hasValidStyleForProperty(element, propertyID);
+        return hasValidStyleForProperty(element, pseudoElementIdentifier, propertyID);
     }();
 
     if (hasValidStyle)
@@ -211,10 +211,10 @@ bool Extractor::updateStyleIfNeededForProperty(Element& element, CSSPropertyID p
 
 static inline const Style::ComputedStyle* computeRenderStyleForProperty(Element& element, const std::optional<Style::PseudoElementIdentifier>& pseudoElementIdentifier, CSSPropertyID propertyID, std::unique_ptr<Style::ComputedStyle>& ownedStyle)
 {
-    if (Style::Interpolation::isAccelerated(propertyID, element.document().settings())) {
+    if (Style::Interpolation::isAccelerated(propertyID, protect(element.document().settings()))) {
         Styleable styleable(element, pseudoElementIdentifier);
         if (styleable.renderer() && styleable.isRunningAcceleratedAnimationOfProperty(propertyID)) {
-            ownedStyle = styleable.renderer()->animatedStyle();
+            ownedStyle = protect(styleable.renderer())->animatedStyle();
             return ownedStyle.get();
         }
     }
@@ -222,15 +222,15 @@ static inline const Style::ComputedStyle* computeRenderStyleForProperty(Element&
     return element.computedStyle(pseudoElementIdentifier);
 }
 
-const Style::ComputedStyle* Extractor::computeStyleForCustomProperty(std::unique_ptr<Style::ComputedStyle>& ownedStyle) const
+CheckedPtr<const Style::ComputedStyle> Extractor::computeStyleForCustomProperty(std::unique_ptr<Style::ComputedStyle>& ownedStyle) const
 {
     RefPtr element = m_element;
     if (!element)
         return nullptr;
 
-    updateStyleIfNeededForProperty(*element, CSSPropertyCustom);
+    updateStyleIfNeededForProperty(*element, m_pseudoElementIdentifier, CSSPropertyID::Custom);
 
-    auto* style = computeRenderStyleForProperty(*element, m_pseudoElementIdentifier, CSSPropertyCustom, ownedStyle);
+    CheckedPtr style = computeRenderStyleForProperty(*element, m_pseudoElementIdentifier, CSSPropertyID::Custom, ownedStyle);
     if (!style)
         return nullptr;
 
@@ -238,8 +238,9 @@ const Style::ComputedStyle* Extractor::computeStyleForCustomProperty(std::unique
 
     if (document->hasStyleWithViewportUnits()) {
         if (RefPtr owner = document->ownerElement()) {
+            style = nullptr;
             protect(owner->document())->updateLayout();
-            style = computeRenderStyleForProperty(*element, m_pseudoElementIdentifier, CSSPropertyCustom, ownedStyle);
+            style = computeRenderStyleForProperty(*element, m_pseudoElementIdentifier, CSSPropertyID::Custom, ownedStyle);
         }
     }
 
@@ -249,7 +250,7 @@ const Style::ComputedStyle* Extractor::computeStyleForCustomProperty(std::unique
 RefPtr<CSSValue> Extractor::customPropertyValue(const AtomString& propertyName) const
 {
     std::unique_ptr<Style::ComputedStyle> ownedStyle;
-    auto* style = computeStyleForCustomProperty(ownedStyle);
+    CheckedPtr style = computeStyleForCustomProperty(ownedStyle);
     if (!style)
         return nullptr;
 
@@ -263,7 +264,7 @@ RefPtr<CSSValue> Extractor::customPropertyValue(const AtomString& propertyName) 
 RefPtr<DeprecatedCSSOMValue> Extractor::customPropertyValueDeprecatedCSSOMValue(const AtomString& propertyName, CSSStyleDeclaration& owner) const
 {
     std::unique_ptr<Style::ComputedStyle> ownedStyle;
-    auto* style = computeStyleForCustomProperty(ownedStyle);
+    CheckedPtr style = computeStyleForCustomProperty(ownedStyle);
     if (!style)
         return nullptr;
 
@@ -277,7 +278,7 @@ RefPtr<DeprecatedCSSOMValue> Extractor::customPropertyValueDeprecatedCSSOMValue(
 WTF::String Extractor::customPropertyValueSerialization(const AtomString& propertyName, const CSS::SerializationContext& serializationContext) const
 {
     std::unique_ptr<Style::ComputedStyle> ownedStyle;
-    if (auto* style = computeStyleForCustomProperty(ownedStyle))
+    if (CheckedPtr style = computeStyleForCustomProperty(ownedStyle))
         return customPropertyValueSerializationInStyle(*style, propertyName, serializationContext);
     return emptyString();
 }
@@ -305,16 +306,16 @@ static bool isLayoutDependent(CSSPropertyID propertyID, const Style::ComputedSty
     auto mapLogicalToPhysicalPaddingProperty = [&](auto direction, auto& renderer) -> CSSPropertyID {
         switch (mapSideLogicalToPhysical(formattingContextRootStyle(renderer).writingMode(), direction)) {
         case PhysicalDirection::Top:
-            return CSSPropertyPaddingTop;
+            return CSSPropertyID::PaddingTop;
         case PhysicalDirection::Right:
-            return CSSPropertyPaddingRight;
+            return CSSPropertyID::PaddingRight;
         case PhysicalDirection::Bottom:
-            return CSSPropertyPaddingBottom;
+            return CSSPropertyID::PaddingBottom;
         case PhysicalDirection::Left:
-            return CSSPropertyPaddingLeft;
+            return CSSPropertyID::PaddingLeft;
         default:
             ASSERT_NOT_REACHED();
-            return CSSPropertyInvalid;
+            return CSSPropertyID::Invalid;
         }
     };
 
@@ -323,19 +324,20 @@ static bool isLayoutDependent(CSSPropertyID propertyID, const Style::ComputedSty
     };
 
     switch (propertyID) {
-    case CSSPropertyTop:
-    case CSSPropertyBottom:
-    case CSSPropertyLeft:
-    case CSSPropertyRight:
-    case CSSPropertyInsetBlockStart:
-    case CSSPropertyInsetBlockEnd:
-    case CSSPropertyInsetInlineStart:
-    case CSSPropertyInsetInlineEnd:
+    case CSSPropertyID::Top:
+    case CSSPropertyID::Bottom:
+    case CSSPropertyID::Left:
+    case CSSPropertyID::Right:
+    case CSSPropertyID::InsetBlockStart:
+    case CSSPropertyID::InsetBlockEnd:
+    case CSSPropertyID::InsetInlineStart:
+    case CSSPropertyID::InsetInlineEnd:
         return renderer && style && renderer->isRenderBox();
-    case CSSPropertyWidth:
-    case CSSPropertyHeight:
-    case CSSPropertyInlineSize:
-    case CSSPropertyBlockSize:
+    case CSSPropertyID::Width:
+    case CSSPropertyID::Height:
+    case CSSPropertyID::InlineSize:
+    case CSSPropertyID::BlockSize:
+    case CSSPropertyID::Size:
         if (!renderer)
             return false;
         if (renderer->isSVGRenderer()) {
@@ -346,85 +348,85 @@ static bool isLayoutDependent(CSSPropertyID propertyID, const Style::ComputedSty
                 || renderer->isRenderOrLegacyRenderSVGRect();
         }
         return !isNonReplacedInline(*renderer);
-    case CSSPropertyMargin:
-    case CSSPropertyMarginBlock:
-    case CSSPropertyMarginBlockStart:
-    case CSSPropertyMarginBlockEnd:
-    case CSSPropertyMarginInline:
-    case CSSPropertyMarginInlineStart:
-    case CSSPropertyMarginInlineEnd:
-    case CSSPropertyMarginTop:
-    case CSSPropertyMarginRight:
-    case CSSPropertyMarginBottom:
-    case CSSPropertyMarginLeft:
+    case CSSPropertyID::Margin:
+    case CSSPropertyID::MarginBlock:
+    case CSSPropertyID::MarginBlockStart:
+    case CSSPropertyID::MarginBlockEnd:
+    case CSSPropertyID::MarginInline:
+    case CSSPropertyID::MarginInlineStart:
+    case CSSPropertyID::MarginInlineEnd:
+    case CSSPropertyID::MarginTop:
+    case CSSPropertyID::MarginRight:
+    case CSSPropertyID::MarginBottom:
+    case CSSPropertyID::MarginLeft:
         return renderer && renderer->isRenderBox();
-    case CSSPropertyPerspectiveOrigin:
-    case CSSPropertyTransformOrigin:
-    case CSSPropertyTransform:
-    case CSSPropertyFilter: // Why are filters layout-dependent?
-    case CSSPropertyBackdropFilter: // Why are backdrop-filters layout-dependent?
-    case CSSPropertyWebkitBackdropFilter: // Why are backdrop-filters layout-dependent?
+    case CSSPropertyID::PerspectiveOrigin:
+    case CSSPropertyID::TransformOrigin:
+    case CSSPropertyID::Transform:
+    case CSSPropertyID::Filter: // Why are filters layout-dependent?
+    case CSSPropertyID::BackdropFilter: // Why are backdrop-filters layout-dependent?
+    case CSSPropertyID::WebkitBackdropFilter: // Why are backdrop-filters layout-dependent?
         return true;
-    case CSSPropertyPadding:
-        return isLayoutDependent(CSSPropertyPaddingBlock, style, renderer) || isLayoutDependent(CSSPropertyPaddingInline, style, renderer);
-    case CSSPropertyPaddingBlock:
-        return isLayoutDependent(CSSPropertyPaddingBlockStart, style, renderer) || isLayoutDependent(CSSPropertyPaddingBlockEnd, style, renderer);
-    case CSSPropertyPaddingInline:
-        return isLayoutDependent(CSSPropertyPaddingInlineStart, style, renderer) || isLayoutDependent(CSSPropertyPaddingInlineEnd, style, renderer);
-    case CSSPropertyPaddingBlockStart:
-        if (auto* renderBox = dynamicDowncast<RenderBox>(renderer))
+    case CSSPropertyID::Padding:
+        return isLayoutDependent(CSSPropertyID::PaddingBlock, style, renderer) || isLayoutDependent(CSSPropertyID::PaddingInline, style, renderer);
+    case CSSPropertyID::PaddingBlock:
+        return isLayoutDependent(CSSPropertyID::PaddingBlockStart, style, renderer) || isLayoutDependent(CSSPropertyID::PaddingBlockEnd, style, renderer);
+    case CSSPropertyID::PaddingInline:
+        return isLayoutDependent(CSSPropertyID::PaddingInlineStart, style, renderer) || isLayoutDependent(CSSPropertyID::PaddingInlineEnd, style, renderer);
+    case CSSPropertyID::PaddingBlockStart:
+        if (CheckedPtr renderBox = dynamicDowncast<RenderBox>(renderer))
             return isLayoutDependent(mapLogicalToPhysicalPaddingProperty(FlowRelativeDirection::BlockStart, *renderBox), style, renderBox);
         return false;
-    case CSSPropertyPaddingBlockEnd:
-        if (auto* renderBox = dynamicDowncast<RenderBox>(renderer))
+    case CSSPropertyID::PaddingBlockEnd:
+        if (CheckedPtr renderBox = dynamicDowncast<RenderBox>(renderer))
             return isLayoutDependent(mapLogicalToPhysicalPaddingProperty(FlowRelativeDirection::BlockEnd, *renderBox), style, renderBox);
         return false;
-    case CSSPropertyPaddingInlineStart:
-        if (auto* renderBox = dynamicDowncast<RenderBox>(renderer))
+    case CSSPropertyID::PaddingInlineStart:
+        if (CheckedPtr renderBox = dynamicDowncast<RenderBox>(renderer))
             return isLayoutDependent(mapLogicalToPhysicalPaddingProperty(FlowRelativeDirection::InlineStart, *renderBox), style, renderBox);
         return false;
-    case CSSPropertyPaddingInlineEnd:
-        if (auto* renderBox = dynamicDowncast<RenderBox>(renderer))
+    case CSSPropertyID::PaddingInlineEnd:
+        if (CheckedPtr renderBox = dynamicDowncast<RenderBox>(renderer))
             return isLayoutDependent(mapLogicalToPhysicalPaddingProperty(FlowRelativeDirection::InlineEnd, *renderBox), style, renderBox);
         return false;
-    case CSSPropertyPaddingTop:
+    case CSSPropertyID::PaddingTop:
         return paddingIsLayoutDependent.template operator()<&Style::ComputedStyle::paddingTop>(style, renderer);
-    case CSSPropertyPaddingRight:
+    case CSSPropertyID::PaddingRight:
         return paddingIsLayoutDependent.template operator()<&Style::ComputedStyle::paddingRight>(style, renderer);
-    case CSSPropertyPaddingBottom:
+    case CSSPropertyID::PaddingBottom:
         return paddingIsLayoutDependent.template operator()<&Style::ComputedStyle::paddingBottom>(style, renderer);
-    case CSSPropertyPaddingLeft:
+    case CSSPropertyID::PaddingLeft:
         return paddingIsLayoutDependent.template operator()<&Style::ComputedStyle::paddingLeft>(style, renderer);
-    case CSSPropertyGridTemplateColumns:
-    case CSSPropertyGridTemplateRows:
-    case CSSPropertyGridTemplate:
-    case CSSPropertyGrid:
+    case CSSPropertyID::GridTemplateColumns:
+    case CSSPropertyID::GridTemplateRows:
+    case CSSPropertyID::GridTemplate:
+    case CSSPropertyID::Grid:
         return renderer && renderer->isRenderGrid();
     default:
         return false;
     }
 }
 
-const Style::ComputedStyle* Extractor::computeStyle(CSSPropertyID propertyID, UpdateLayout updateLayout, std::unique_ptr<Style::ComputedStyle>& ownedStyle) const
+CheckedPtr<const Style::ComputedStyle> Extractor::computeStyle(CSSPropertyID propertyID, UpdateLayout updateLayout, std::unique_ptr<Style::ComputedStyle>& ownedStyle) const
 {
     RefPtr element = m_element.get();
     if (!element)
         return nullptr;
 
-    if (!isExposed(propertyID, element->document().settings())) {
+    if (!isExposed(propertyID, protect(element->document().settings()))) {
         // Exit quickly, and avoid us ever having to update layout in this case.
         return nullptr;
     }
 
-    const Style::ComputedStyle* style = nullptr;
+    CheckedPtr<const Style::ComputedStyle> style;
     auto forcedLayout = ForcedLayout::No;
 
     if (updateLayout == UpdateLayout::Yes) {
         Ref document = element->document();
 
-        updateStyleIfNeededForProperty(*element, propertyID);
-        auto renderer = computeRenderer();
-        if (propertyID == CSSPropertyDisplay && !renderer) {
+        updateStyleIfNeededForProperty(*element, m_pseudoElementIdentifier, propertyID);
+        CheckedPtr renderer = computeRenderer();
+        if (propertyID == CSSPropertyID::Display && !renderer) {
             RefPtr svgElement = dynamicDowncast<SVGElement>(*element);
             if (svgElement && !svgElement->isValid())
                 return nullptr;
@@ -451,12 +453,16 @@ const Style::ComputedStyle* Extractor::computeStyle(CSSPropertyID propertyID, Up
             return ForcedLayout::No;
         }();
 
-        if (forcedLayout == ForcedLayout::Yes)
+        if (forcedLayout == ForcedLayout::Yes) {
+            style = nullptr;
+            renderer = nullptr;
             document->updateLayoutIgnorePendingStylesheets({ LayoutOptions::TreatContentVisibilityHiddenAsVisible, LayoutOptions::TreatContentVisibilityAutoAsVisible }, element.get());
-        else if (forcedLayout == ForcedLayout::ParentDocument) {
-            if (RefPtr owner = document->ownerElement())
+        } else if (forcedLayout == ForcedLayout::ParentDocument) {
+            if (RefPtr owner = document->ownerElement()) {
+                style = nullptr;
+                renderer = nullptr;
                 protect(owner->document())->updateLayout();
-            else
+            } else
                 forcedLayout = ForcedLayout::No;
         }
     }
@@ -470,7 +476,7 @@ const Style::ComputedStyle* Extractor::computeStyle(CSSPropertyID propertyID, Up
 RefPtr<CSSValue> Extractor::propertyValue(CSSPropertyID propertyID, UpdateLayout updateLayout, ExtractorState::PropertyValueType valueType) const
 {
     std::unique_ptr<Style::ComputedStyle> ownedStyle;
-    auto style = computeStyle(propertyID, updateLayout, ownedStyle);
+    CheckedPtr style = computeStyle(propertyID, updateLayout, ownedStyle);
     if (!style)
         return nullptr;
 
@@ -478,7 +484,7 @@ RefPtr<CSSValue> Extractor::propertyValue(CSSPropertyID propertyID, UpdateLayout
         *style,
         propertyID,
         CSSValuePool::singleton(),
-        valueType == ExtractorState::PropertyValueType::Resolved ? computeRenderer() : nullptr,
+        valueType == ExtractorState::PropertyValueType::Resolved ? protect(computeRenderer()) : nullptr,
         valueType
     );
 }
@@ -494,17 +500,17 @@ RefPtr<DeprecatedCSSOMValue> Extractor::propertyValueDeprecatedCSSOMValue(CSSPro
 WTF::String Extractor::propertyValueSerialization(CSSPropertyID propertyID, const CSS::SerializationContext& serializationContext, UpdateLayout updateLayout, ExtractorState::PropertyValueType valueType) const
 {
     std::unique_ptr<Style::ComputedStyle> ownedStyle;
-    auto style = computeStyle(propertyID, updateLayout, ownedStyle);
+    CheckedPtr style = computeStyle(propertyID, updateLayout, ownedStyle);
     if (!style)
         return emptyString();
 
     auto canUseShorthandSerializerForPropertyValue = [&]() {
         switch (propertyID) {
-        case CSSPropertyGap:
-        case CSSPropertyGridArea:
-        case CSSPropertyGridColumn:
-        case CSSPropertyGridRow:
-        case CSSPropertyGridTemplate:
+        case CSSPropertyID::Gap:
+        case CSSPropertyID::GridArea:
+        case CSSPropertyID::GridColumn:
+        case CSSPropertyID::GridRow:
+        case CSSPropertyID::GridTemplate:
             return true;
         default:
             return false;
@@ -518,7 +524,7 @@ WTF::String Extractor::propertyValueSerialization(CSSPropertyID propertyID, cons
         propertyID,
         serializationContext,
         CSSValuePool::singleton(),
-        valueType == ExtractorState::PropertyValueType::Resolved ? computeRenderer() : nullptr,
+        valueType == ExtractorState::PropertyValueType::Resolved ? protect(computeRenderer()) : nullptr,
         valueType
     );
 }
@@ -567,7 +573,7 @@ WTF::String Extractor::propertyValueSerializationInStyle(const Style::ComputedSt
 
     auto valueSerialization = value->cssText(serializationContext);
 
-    RELEASE_ASSERT_WITH_MESSAGE(directSerialization == valueSerialization, "Direct serialization, '%s', does not match value serialization, '%s', for property '%s'", directSerialization.utf8().data(), valueSerialization.utf8().data(), nameLiteral(propertyID).characters());
+    RELEASE_ASSERT_WITH_MESSAGE(directSerialization == valueSerialization, "Direct serialization, '%s', does not match value serialization, '%s', for property '%s'", makeUTF8CString(directSerialization), makeUTF8CString(valueSerialization), nameLiteral(propertyID).characters());
 
     return directSerialization;
 #else
@@ -579,11 +585,11 @@ bool Extractor::propertyMatches(CSSPropertyID propertyID, const CSSValue* value)
 {
     if (!m_element)
         return false;
-    if (propertyID == CSSPropertyFontSize) {
+    if (propertyID == CSSPropertyID::FontSize) {
         if (auto* keywordValue = dynamicDowncast<CSSKeywordValue>(*value)) {
             protect(m_element->document())->updateLayoutIgnorePendingStylesheets();
-            if (auto* style = protect(m_element)->computedStyle(m_pseudoElementIdentifier)) {
-                if (CSSValueID sizeIdentifier = style->fontDescription().keywordSizeAsIdentifier()) {
+            if (auto* style = m_element->computedStyle(m_pseudoElementIdentifier)) {
+                if (auto sizeIdentifier = style->fontDescription().keywordSizeAsIdentifier(); sizeIdentifier != CSSValueID::Invalid) {
                     if (keywordValue->valueID() == sizeIdentifier)
                         return true;
                 }
@@ -614,5 +620,13 @@ Ref<MutableStyleProperties> Extractor::copyProperties() const
     }).span());
 }
 
-} // namespace Style
-} // namespace WebCore
+WTF::String Extractor::appleColorFilterSerializationForTesting(Element& element)
+{
+    updateStyleIfNeededForProperty(element, std::nullopt, CSSPropertyID::AppleColorFilter);
+
+    if (CheckedPtr style = element.computedStyle())
+        return serializationForCSS(CSS::defaultSerializationContext(), *style, style->appleColorFilter());
+    return { };
+}
+
+} // namespace WebCore::Style

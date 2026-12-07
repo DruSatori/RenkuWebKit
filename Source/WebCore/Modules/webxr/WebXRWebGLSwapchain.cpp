@@ -47,7 +47,7 @@ WebXRWebGLSwapchain::WebXRWebGLSwapchain(WebGLRenderingContextBase& context, Swa
     , m_imageCount(imageCount)
 {
     if (clearOnAccess)
-        m_framebufferForClearing = m_context->createFramebuffer();
+        lazyInitialize(m_framebufferForClearing, m_context->createFramebuffer());
 }
 
 void WebXRWebGLSwapchain::clearAttachmentRegion(GraphicsContextGL& gl, const IntRect& viewport, NOESCAPE const BindAttachmentFunction& bindAttachment)
@@ -75,7 +75,6 @@ void WebXRWebGLSwapchain::clearAttachmentRegion(GraphicsContextGL& gl, const Int
 
     ScopedWebGLRestoreFramebuffer restoreFramebuffer { *m_context };
     ScopedDisableRasterizerDiscard disableRasterizerDiscard { *m_context };
-    ScopedEnableBackbuffer enableBackBuffer { *m_context };
     ScopedScissorTestForRegion scopedScissor { *m_context, viewport };
     ScopedClearColorAndMask zeroClear { *m_context, 0.f, 0.f, 0.f, 0.f, true, true, true, true };
     ScopedClearDepthAndMask zeroDepth { *m_context, 1.0f, true, m_targetFlags.contains(SwapchainTargetFlags::Depth) };
@@ -83,6 +82,7 @@ void WebXRWebGLSwapchain::clearAttachmentRegion(GraphicsContextGL& gl, const Int
 
     gl.bindFramebuffer(GL::FRAMEBUFFER, m_framebufferForClearing->object());
     bindAttachment(attachment);
+    ScopedEnableDrawBuffer0 enableDrawBuffer0 { *m_context, *m_framebufferForClearing };
     gl.clear(clearMask);
 }
 
@@ -101,11 +101,6 @@ void WebXRWebGLSwapchain::clearTextureRegion(GraphicsContextGL& gl, const IntRec
     });
 }
 
-static IntSize toIntSize(const auto& size)
-{
-    return IntSize(size[0], size[1]);
-}
-
 static IntSize calcImagePhysicalSize(const IntSize& leftPhysicalSize, const IntSize& rightPhysicalSize)
 {
     if (rightPhysicalSize.isEmpty())
@@ -116,8 +111,8 @@ static IntSize calcImagePhysicalSize(const IntSize& leftPhysicalSize, const IntS
 
 void WebXRWebGLSwapchain::setupExternalImage(const PlatformXR::FrameData::LayerSetupData& data)
 {
-    auto leftPhysicalSize = toIntSize(data.physicalSize[0]);
-    auto rightPhysicalSize = toIntSize(data.physicalSize[1]);
+    auto leftPhysicalSize = data.physicalSizeForEye(0);
+    auto rightPhysicalSize = data.physicalSizeForEye(1);
 
     m_texSize = calcImagePhysicalSize(leftPhysicalSize, rightPhysicalSize);
 }
@@ -164,6 +159,11 @@ WebXRWebGLSharedImageSwapchain::WebXRWebGLSharedImageSwapchain(WebGLRenderingCon
 }
 
 WebXRWebGLSharedImageSwapchain::~WebXRWebGLSharedImageSwapchain()
+{
+    releaseResources();
+}
+
+void WebXRWebGLSharedImageSwapchain::releaseResources()
 {
     for (size_t i = 0; i < m_displayImagesSets.size(); ++i)
         releaseTexturesAtIndex(i);
@@ -250,7 +250,7 @@ void WebXRWebGLSharedImageSwapchain::bindCompositorTexturesForDisplay(GraphicsCo
     if (m_displayImagesSets.size() <= m_currentImageIndex)
         m_displayImagesSets.resizeToFit(m_currentImageIndex + 1);
 
-    IntSize texSize = layerData.layerSetup ? toIntSize(layerData.layerSetup->physicalSize[0]) : IntSize(32, 32);
+    IntSize texSize = layerData.layerSetup ? layerData.layerSetup->physicalSizeForEye(0) : IntSize(32, 32);
     if (!layerData.textureData) {
         m_currentImageIndex = 0;
         return;
@@ -305,7 +305,6 @@ void WebXRWebGLSharedImageSwapchain::endFrame(PlatformXR::DeviceLayer& layerData
     if (!gl)
         return;
 
-    ASSERT(gl->checkFramebufferStatus(GL::FRAMEBUFFER) == GL::FRAMEBUFFER_COMPLETE);
     signalEndFrame(*gl, layerData);
 }
 
@@ -348,9 +347,15 @@ WebXRWebGLStaticImageSwapchain::WebXRWebGLStaticImageSwapchain(WebGLRenderingCon
 
 WebXRWebGLStaticImageSwapchain::~WebXRWebGLStaticImageSwapchain()
 {
+    releaseResources();
+    m_textures.clear();
+}
+
+void WebXRWebGLStaticImageSwapchain::releaseResources()
+{
+    // Zeroes the texture names but keeps the slots, so currentTexture() still finds an entry.
     for (size_t i = 0; i < m_textures.size(); ++i)
         releaseDisplayImagesAtIndex(i);
-    m_textures.clear();
 }
 
 PlatformGLObject WebXRWebGLStaticImageSwapchain::currentTexture()
@@ -487,15 +492,20 @@ WebXRWebGLMultiTextureSwapchain::WebXRWebGLMultiTextureSwapchain(WebGLRenderingC
 
 WebXRWebGLMultiTextureSwapchain::~WebXRWebGLMultiTextureSwapchain()
 {
+    releaseResources();
+}
+
+void WebXRWebGLMultiTextureSwapchain::releaseResources()
+{
     for (size_t i = 0; i < m_textureSets.size(); ++i)
         releaseTexturesAtIndex(i);
     m_textureSets.clear();
 
     if (RefPtr gl = m_context->graphicsContextGL()) {
-        if (m_blitReadFBO)
-            gl->deleteFramebuffer(m_blitReadFBO);
-        if (m_blitDrawFBO)
-            gl->deleteFramebuffer(m_blitDrawFBO);
+        if (auto framebuffer = std::exchange(m_blitReadFBO, 0))
+            gl->deleteFramebuffer(framebuffer);
+        if (auto framebuffer = std::exchange(m_blitDrawFBO, 0))
+            gl->deleteFramebuffer(framebuffer);
     }
 }
 
@@ -620,7 +630,7 @@ void WebXRWebGLTextureArraySwapchain::bindCompositorTexturesForDisplay(GraphicsC
         if (!layerData.textureData->colorTexture)
             return;
 
-        IntSize texSize = layerData.layerSetup ? toIntSize(layerData.layerSetup->physicalSize[0]) : IntSize(32, 32);
+        IntSize texSize = layerData.layerSetup ? layerData.layerSetup->physicalSizeForEye(0) : IntSize(32, 32);
         auto colorTextureSource = makeExternalImageSource(layerData.textureData->colorTexture, texSize);
 #if PLATFORM(COCOA)
         constexpr auto kColorFormat = GL::BGRA_EXT;
@@ -660,6 +670,7 @@ void WebXRWebGLTextureArraySwapchain::blitToSharedImage(GraphicsContextGL& gl)
     auto sliceWidth = m_texSize.width() / static_cast<int>(m_arrayLength);
     auto sliceHeight = m_texSize.height();
 
+    ScopedWebGLRestoreFramebuffer restoreFramebuffer { *m_context };
     gl.bindFramebuffer(GL::READ_FRAMEBUFFER, m_blitReadFBO);
     gl.bindFramebuffer(GL::DRAW_FRAMEBUFFER, m_blitDrawFBO);
     gl.framebufferTexture2D(GL::DRAW_FRAMEBUFFER, GL::COLOR_ATTACHMENT0, GL::TEXTURE_2D, currentSet.sharedImage.colorBuffer.tex, 0);
@@ -669,8 +680,6 @@ void WebXRWebGLTextureArraySwapchain::blitToSharedImage(GraphicsContextGL& gl)
         auto dstX = static_cast<GCGLint>(layer) * sliceWidth;
         gl.blitFramebuffer(0, 0, sliceWidth, sliceHeight, dstX, 0, dstX + sliceWidth, sliceHeight, GL::COLOR_BUFFER_BIT, GL::NEAREST);
     }
-
-    gl.bindFramebuffer(GL::FRAMEBUFFER, 0);
 }
 
 void WebXRWebGLTextureArraySwapchain::clearTextureRegion(GraphicsContextGL& gl, const IntRect& viewport, std::optional<GCGLint> slice)
@@ -722,7 +731,7 @@ void WebXRWebGLCubeSwapchain::bindCompositorTexturesForDisplay(GraphicsContextGL
             return;
 
         // The shared image is the side-by-side 2D texture (cubeCount*faceCount faces laid out horizontally) that the UIProcess reconstructs into cube swapchain faces.
-        IntSize texSize = layerData.layerSetup ? toIntSize(layerData.layerSetup->physicalSize[0]) : IntSize(32, 32);
+        IntSize texSize = layerData.layerSetup ? layerData.layerSetup->physicalSizeForEye(0) : IntSize(32, 32);
         auto colorTextureSource = makeExternalImageSource(layerData.textureData->colorTexture, texSize);
 #if PLATFORM(COCOA)
         constexpr auto kColorFormat = GL::BGRA_EXT;
@@ -760,6 +769,7 @@ void WebXRWebGLCubeSwapchain::blitToSharedImage(GraphicsContextGL& gl)
 
     auto faceSize = m_texSize.height();
 
+    ScopedWebGLRestoreFramebuffer restoreFramebuffer { *m_context };
     gl.bindFramebuffer(GL::READ_FRAMEBUFFER, m_blitReadFBO);
     gl.bindFramebuffer(GL::DRAW_FRAMEBUFFER, m_blitDrawFBO);
     gl.framebufferTexture2D(GL::DRAW_FRAMEBUFFER, GL::COLOR_ATTACHMENT0, GL::TEXTURE_2D, currentSet.sharedImage.colorBuffer.tex, 0);
@@ -772,8 +782,6 @@ void WebXRWebGLCubeSwapchain::blitToSharedImage(GraphicsContextGL& gl)
             gl.blitFramebuffer(0, 0, faceSize, faceSize, dstX, 0, dstX + faceSize, faceSize, GL::COLOR_BUFFER_BIT, GL::NEAREST);
         }
     }
-
-    gl.bindFramebuffer(GL::FRAMEBUFFER, 0);
 }
 
 void WebXRWebGLCubeSwapchain::clearTextureRegion(GraphicsContextGL& gl, const IntRect& viewport, std::optional<GCGLint> slice)

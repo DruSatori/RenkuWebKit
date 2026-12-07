@@ -38,6 +38,7 @@
 #include "MathMLNames.h"
 #include "MathMLRootElement.h"
 #include "PaintInfo.h"
+#include "RenderElementInlines.h"
 #include "RenderIterator.h"
 #include "RenderMathMLBlockInlines.h"
 #include "RenderMathMLMenclose.h"
@@ -50,10 +51,10 @@ namespace WebCore {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(RenderMathMLRoot);
 
-RenderMathMLRoot::RenderMathMLRoot(MathMLRootElement& element, Style::ComputedStyle&& style)
+RenderMathMLRoot::RenderMathMLRoot(MathMLRootElement& element, UniqueRef<Style::ComputedStyle>&& style)
     : RenderMathMLRow(Type::MathMLRoot, element, WTF::move(style))
 {
-    m_radicalOperator.setOperator(RenderMathMLRoot::style(), gRadicalCharacter, MathOperator::Type::VerticalOperator);
+    m_radicalOperator.setOperator(protect(RenderMathMLRoot::style()), gRadicalCharacter, MathOperator::Type::VerticalOperator);
     ASSERT(isRenderMathMLRoot());
 }
 
@@ -61,7 +62,7 @@ RenderMathMLRoot::~RenderMathMLRoot() = default;
 
 MathMLRootElement& RenderMathMLRoot::element() const
 {
-    return static_cast<MathMLRootElement&>(nodeForNonAnonymous());
+    return downcast<MathMLRootElement>(nodeForNonAnonymous());
 }
 
 RootType RenderMathMLRoot::rootType() const
@@ -147,7 +148,7 @@ RenderMathMLRoot::VerticalParameters RenderMathMLRoot::verticalParameters() cons
         // RadicalDegreeBottomRaisePercent: Suggested value is 60%.
         parameters.ruleThickness = ruleThicknessFallback();
         if (style().mathStyle() == MathStyle::Normal)
-            parameters.verticalGap = parameters.ruleThickness + style().metricsOfPrimaryFont().xHeight().value_or(0) / 4;
+            parameters.verticalGap = parameters.ruleThickness + protect(style())->metricsOfPrimaryFont().xHeight().value_or(0) / 4;
         else
             parameters.verticalGap = 5 * parameters.ruleThickness / 4;
 
@@ -159,14 +160,12 @@ RenderMathMLRoot::VerticalParameters RenderMathMLRoot::verticalParameters() cons
     return parameters;
 }
 
-void RenderMathMLRoot::computeIntrinsicLogicalWidthContributions()
+std::pair<LayoutUnit, LayoutUnit> RenderMathMLRoot::computeIntrinsicLogicalWidthContributions()
 {
     ASSERT(hasInvalidContentLogicalWidths());
 
-    if (!isValid()) {
-        RenderMathMLRow::computeIntrinsicLogicalWidthContributions();
-        return;
-    }
+    if (!isValid())
+        return RenderMathMLRow::computeIntrinsicLogicalWidthContributions();
 
     LayoutUnit preferredWidth = 0;
     if (rootType() == RootType::SquareRoot) {
@@ -174,23 +173,17 @@ void RenderMathMLRoot::computeIntrinsicLogicalWidthContributions()
         preferredWidth += preferredLogicalWidthOfRowItems();
     } else {
         ASSERT(rootType() == RootType::RootWithIndex);
-        LayoutUnit indexPreferredWidth = getIndex().maxContentLogicalWidthContribution() + marginIntrinsicLogicalWidthForChild(getIndex());
+        CheckedRef index = getIndex();
+        LayoutUnit indexPreferredWidth = index->maxContentLogicalWidthContribution() + marginIntrinsicLogicalWidthForChild(index);
         auto horizontal = horizontalParameters(indexPreferredWidth);
         preferredWidth += horizontal.kernBeforeDegree;
         preferredWidth += indexPreferredWidth;
         preferredWidth += horizontal.kernAfterDegree;
         preferredWidth += m_radicalOperator.maxPreferredWidth();
-        preferredWidth += getBase().maxContentLogicalWidthContribution() + marginIntrinsicLogicalWidthForChild(getBase());
+        CheckedRef base = getBase();
+        preferredWidth += base->maxContentLogicalWidthContribution() + marginIntrinsicLogicalWidthForChild(base);
     }
-    m_maxContentLogicalWidthContribution = preferredWidth;
-    m_minContentLogicalWidthContribution = preferredWidth;
-
-    auto sizes = sizeAppliedToMathContent(LayoutPhase::CalculatePreferredLogicalWidth);
-    applySizeToMathContent(LayoutPhase::CalculatePreferredLogicalWidth, sizes);
-
-    adjustContentLogicalWidthsForBorderAndPadding();
-
-    clearContentLogicalWidthsInvalidation();
+    return intrinsicLogicalWidthContributionsForMathContent(preferredWidth);
 }
 
 void RenderMathMLRoot::layoutBlock(RelayoutChildren relayoutChildren, LayoutUnit)
@@ -212,6 +205,8 @@ void RenderMathMLRoot::layoutBlock(RelayoutChildren relayoutChildren, LayoutUnit
 
     layoutFloatingChildren();
 
+    auto previousSize = borderBoxSize();
+
     // We layout the children, determine the vertical metrics of the base and set the logical width.
     // Note: Per the MathML specification, the children of <msqrt> are wrapped in an inferred <mrow>, which is the desired base.
     LayoutUnit baseAscent, baseDescent;
@@ -222,11 +217,12 @@ void RenderMathMLRoot::layoutBlock(RelayoutChildren relayoutChildren, LayoutUnit
         getContentBoundingBox(m_baseWidth, baseAscent, baseDescent);
         layoutRowItems(m_baseWidth, baseAscent);
     } else {
-        getBase().layoutIfNeeded();
-        m_baseWidth = getBase().logicalWidth() + getBase().marginLogicalWidth();
-        baseAscent = ascentForChild(getBase()) + getBase().marginBefore();
-        baseDescent = getBase().logicalHeight() + getBase().marginLogicalHeight() - baseAscent;
-        getIndex().layoutIfNeeded();
+        CheckedRef base = getBase();
+        base->layoutIfNeeded();
+        m_baseWidth = base->logicalWidth() + base->marginLogicalWidth();
+        baseAscent = ascentForChild(base) + base->marginBefore(base->writingMode());
+        baseDescent = base->logicalHeight() + base->marginLogicalHeight() - baseAscent;
+        protect(getIndex())->layoutIfNeeded();
     }
 
     HorizontalParameters horizontal;
@@ -234,7 +230,7 @@ void RenderMathMLRoot::layoutBlock(RelayoutChildren relayoutChildren, LayoutUnit
 
     // Stretch the radical operator to cover the base height.
     // We can then determine the metrics of the radical operator + the base.
-    m_radicalOperator.stretchTo(style(), baseAscent + baseDescent + vertical.verticalGap + vertical.ruleThickness);
+    m_radicalOperator.stretchTo(protect(style()), baseAscent + baseDescent + vertical.verticalGap + vertical.ruleThickness);
     LayoutUnit radicalOperatorHeight = m_radicalOperator.ascent() + m_radicalOperator.descent();
     LayoutUnit indexBottomRaise { vertical.degreeBottomRaisePercent * radicalOperatorHeight };
     LayoutUnit radicalAscent = baseAscent + vertical.verticalGap + vertical.ruleThickness + vertical.extraAscender;
@@ -247,7 +243,8 @@ void RenderMathMLRoot::layoutBlock(RelayoutChildren relayoutChildren, LayoutUnit
         setLogicalWidth(m_radicalOperator.width() + m_baseWidth);
     else {
         ASSERT(rootType() == RootType::RootWithIndex);
-        LayoutUnit indexWidth = getIndex().logicalWidth() + getIndex().marginLogicalWidth();
+        CheckedRef index = getIndex();
+        LayoutUnit indexWidth = index->logicalWidth() + index->marginLogicalWidth();
         horizontal = horizontalParameters(indexWidth);
         setLogicalWidth(horizontal.kernBeforeDegree + indexWidth + horizontal.kernAfterDegree + m_radicalOperator.width() + m_baseWidth);
     }
@@ -255,26 +252,31 @@ void RenderMathMLRoot::layoutBlock(RelayoutChildren relayoutChildren, LayoutUnit
     // For <mroot>, we update the metrics to take into account the index.
     LayoutUnit indexAscent, indexDescent;
     if (rootType() == RootType::RootWithIndex) {
-        indexAscent = ascentForChild(getIndex()) + getIndex().marginBefore();
-        indexDescent = getIndex().logicalHeight() + getIndex().marginLogicalHeight() - indexAscent;
+        CheckedRef index = getIndex();
+        indexAscent = ascentForChild(index) + index->marginBefore(index->writingMode());
+        indexDescent = index->logicalHeight() + index->marginLogicalHeight() - indexAscent;
         ascent = std::max<LayoutUnit>(radicalAscent, indexBottomRaise + indexDescent + indexAscent - descent);
     }
 
     // We set the final position of children.
     m_radicalOperatorTop = ascent - radicalAscent + vertical.extraAscender;
     LayoutUnit horizontalOffset = m_radicalOperator.width();
-    if (rootType() == RootType::RootWithIndex)
-        horizontalOffset += horizontal.kernBeforeDegree + getIndex().logicalWidth() + getIndex().marginLogicalWidth() + horizontal.kernAfterDegree;
+    if (rootType() == RootType::RootWithIndex) {
+        CheckedRef index = getIndex();
+        horizontalOffset += horizontal.kernBeforeDegree + index->logicalWidth() + index->marginLogicalWidth() + horizontal.kernAfterDegree;
+    }
     if (rootType() == RootType::SquareRoot) {
         LayoutPoint baseLocation(mirrorIfNeeded(horizontalOffset, m_baseWidth), ascent - baseAscent);
         for (CheckedPtr child = firstInFlowChildBox(); child; child = child->nextInFlowSiblingBox())
             child->setLocation(child->location() + baseLocation);
     } else {
         ASSERT(rootType() == RootType::RootWithIndex);
-        LayoutPoint baseLocation(mirrorIfNeeded(horizontalOffset + getBase().marginStart(), getBase()), ascent - baseAscent + getBase().marginBefore());
-        getBase().setLocation(baseLocation);
-        LayoutPoint indexLocation(mirrorIfNeeded(horizontal.kernBeforeDegree + getIndex().marginStart(), getIndex()), ascent + descent - indexBottomRaise - indexDescent - indexAscent + getIndex().marginBefore());
-        getIndex().setLocation(indexLocation);
+        CheckedRef base = getBase();
+        CheckedRef index = getIndex();
+        LayoutPoint baseLocation(mirrorIfNeeded(horizontalOffset + base->marginStart(base->writingMode()), base), ascent - baseAscent + base->marginBefore(base->writingMode()));
+        base->setLocation(baseLocation);
+        LayoutPoint indexLocation(mirrorIfNeeded(horizontal.kernBeforeDegree + index->marginStart(index->writingMode()), index), ascent + descent - indexBottomRaise - indexDescent - indexAscent + index->marginBefore(index->writingMode()));
+        index->setLocation(indexLocation);
     }
 
     setLogicalHeight(ascent + descent);
@@ -287,7 +289,7 @@ void RenderMathMLRoot::layoutBlock(RelayoutChildren relayoutChildren, LayoutUnit
 
     updateLogicalHeight();
 
-    layoutOutOfFlowBoxes(relayoutChildren);
+    layoutOutOfFlowBoxes(borderBoxSize() != previousSize ? RelayoutChildren::Yes : relayoutChildren);
 }
 
 std::optional<LayoutUnit> RenderMathMLRoot::firstLineBaseline() const
@@ -301,42 +303,6 @@ std::optional<LayoutUnit> RenderMathMLRoot::firstLineBaseline() const
     }
 
     return RenderMathMLRow::firstLineBaseline();
-}
-
-void RenderMathMLRoot::paint(PaintInfo& info, const LayoutPoint& paintOffset)
-{
-    RenderMathMLRow::paint(info, paintOffset);
-
-    if (info.context().paintingDisabled() || style().usedVisibility() != Visibility::Visible || !isValid())
-        return;
-
-    // We draw the radical operator.
-    LayoutPoint radicalOperatorTopLeft = paintOffset + location();
-    LayoutUnit horizontalOffset = borderAndPaddingStart();
-    if (rootType() == RootType::RootWithIndex) {
-        LayoutUnit indexWidth = getIndex().logicalWidth() + getIndex().marginLogicalWidth();
-        auto horizontal = horizontalParameters(indexWidth);
-        horizontalOffset += horizontal.kernBeforeDegree + indexWidth + horizontal.kernAfterDegree;
-    }
-    radicalOperatorTopLeft.move(mirrorIfNeeded(horizontalOffset, m_radicalOperator.width()), m_radicalOperatorTop + borderAndPaddingBefore());
-    m_radicalOperator.paint(style(), info, radicalOperatorTopLeft, protect(document())->deviceScaleFactor());
-
-    // We draw the radical line.
-    LayoutUnit ruleThickness = verticalParameters().ruleThickness;
-    if (!ruleThickness)
-        return;
-    GraphicsContextStateSaver stateSaver(info.context());
-
-    info.context().setStrokeThickness(ruleThickness);
-    info.context().setStrokeStyle(StrokeStyle::SolidStroke);
-    info.context().setStrokeColor(style().visitedDependentColorApplyingColorFilter());
-    LayoutPoint ruleOffsetFrom = paintOffset + location() + LayoutPoint(0_lu, m_radicalOperatorTop + borderAndPaddingBefore() + ruleThickness / 2);
-    LayoutPoint ruleOffsetTo = ruleOffsetFrom;
-    horizontalOffset += m_radicalOperator.width();
-    ruleOffsetFrom.move(mirrorIfNeeded(horizontalOffset), 0_lu);
-    horizontalOffset += m_baseWidth;
-    ruleOffsetTo.move(mirrorIfNeeded(horizontalOffset), 0_lu);
-    info.context().drawLine(ruleOffsetFrom, ruleOffsetTo);
 }
 
 }

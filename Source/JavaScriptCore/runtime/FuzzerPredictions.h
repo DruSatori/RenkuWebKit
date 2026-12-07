@@ -33,12 +33,12 @@ namespace JSC {
 
 class FuzzerPredictions {
 public:
-    JS_EXPORT_PRIVATE FuzzerPredictions(const char*);
+    JS_EXPORT_PRIVATE FuzzerPredictions(const char8_t*);
 
     std::optional<SpeculatedType> predictionFor(const String&);
 
 private:
-    UncheckedKeyHashMap<String, SpeculatedType> m_predictions;
+    HashMap<String, SpeculatedType> m_predictions;
 };
 
 JS_EXPORT_PRIVATE FuzzerPredictions& ensureGlobalFuzzerPredictions();

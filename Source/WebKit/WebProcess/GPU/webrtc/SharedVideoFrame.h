@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2022 Apple Inc. All rights reserved.
+ * Copyright (C) 2022, 2026 Apple Inc. All rights reserved.
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions
@@ -30,10 +30,11 @@
 #include "IPCSemaphore.h"
 #include "RemoteVideoFrameIdentifier.h"
 #include <WebCore/IntSize.h>
-#include <WebCore/PixelBufferConformerCV.h>
 #include <WebCore/PlatformVideoColorSpace.h>
 #include <WebCore/ProcessIdentity.h>
 #include <WebCore/SharedMemory.h>
+#include <atomic>
+#include <wtf/Atomics.h>
 #include <wtf/MediaTime.h>
 #include <wtf/RefPtr.h>
 #include <wtf/RetainPtr.h>
@@ -43,7 +44,12 @@
 typedef struct CF_BRIDGED_TYPE(id) __CVBuffer* CVPixelBufferRef;
 typedef struct __CVPixelBufferPool* CVPixelBufferPoolRef;
 
+namespace IPC {
+class Connection;
+}
+
 namespace WebCore {
+class PixelBufferConverter;
 class SharedVideoFrameInfo;
 class VideoFrame;
 enum class VideoFrameRotation : uint16_t;
@@ -63,6 +69,7 @@ struct SharedVideoFrame {
     bool mirrored { false };
     WebCore::VideoFrameRotation rotation { };
     WebCore::PlatformVideoColorSpace colorSpace;
+    bool shouldIgnoreAlpha { false };
     using Buffer = Variant<std::nullptr_t, RemoteVideoFrameReadReference, MachSendRight, WebCore::IntSize>;
     Buffer buffer;
 };
@@ -71,33 +78,41 @@ class SharedVideoFrameWriter {
     WTF_MAKE_TZONE_ALLOCATED(SharedVideoFrameWriter);
 public:
     SharedVideoFrameWriter();
+    ~SharedVideoFrameWriter();
+    SharedVideoFrameWriter& operator=(SharedVideoFrameWriter&&);
 
-    std::optional<SharedVideoFrame> write(const WebCore::VideoFrame&, NOESCAPE const Function<void(IPC::Semaphore&)>&, NOESCAPE const Function<void(WebCore::SharedMemory::Handle&&)>&);
+    // The IPC::Connection is the GPU process connection that the result is sent on, directly or through a stream
+    // created on it. Writing a RemoteVideoFrameProxy of another connection fails.
+    std::optional<SharedVideoFrame> write(const WebCore::VideoFrame&, const IPC::Connection&, NOESCAPE const Function<void(IPC::Semaphore&)>&, NOESCAPE const Function<void(WebCore::SharedMemory::Handle&&)>&);
     std::optional<SharedVideoFrame::Buffer> writeBuffer(CVPixelBufferRef, NOESCAPE const Function<void(IPC::Semaphore&)>&, NOESCAPE const Function<void(WebCore::SharedMemory::Handle&&)>&, bool canSendIOSurface = true);
 #if USE(LIBWEBRTC)
-    std::optional<SharedVideoFrame::Buffer> writeBuffer(const webrtc::VideoFrame&, NOESCAPE const Function<void(IPC::Semaphore&)>&, NOESCAPE const Function<void(WebCore::SharedMemory::Handle&&)>&);
+    std::optional<SharedVideoFrame::Buffer> writeBuffer(const webrtc::VideoFrame&, const IPC::Connection&, NOESCAPE const Function<void(IPC::Semaphore&)>&, NOESCAPE const Function<void(WebCore::SharedMemory::Handle&&)>&);
 #endif
-    std::optional<SharedVideoFrame::Buffer> writeBuffer(const WebCore::VideoFrame&, NOESCAPE const Function<void(IPC::Semaphore&)>&, NOESCAPE const Function<void(WebCore::SharedMemory::Handle&&)>&);
+    std::optional<SharedVideoFrame::Buffer> writeBuffer(const WebCore::VideoFrame&, const IPC::Connection&, NOESCAPE const Function<void(IPC::Semaphore&)>&, NOESCAPE const Function<void(WebCore::SharedMemory::Handle&&)>&);
 
     void disable();
-    bool isDisabled() const { return m_isDisabled; }
+    bool isDisabled() { return WTF::atomicLoad<MemoryOrder::Relaxed>(&m_isDisabled); }
 
 private:
     static constexpr Seconds defaultTimeout = 3_s;
 
-    bool wait(const Function<void(IPC::Semaphore&)>&);
+    bool wait(NOESCAPE const Function<void(IPC::Semaphore&)>&);
     bool allocateStorage(size_t, NOESCAPE const Function<void(WebCore::SharedMemory::Handle&&)>&);
     bool prepareWriting(const WebCore::SharedVideoFrameInfo&, NOESCAPE const Function<void(IPC::Semaphore&)>&, NOESCAPE const Function<void(WebCore::SharedMemory::Handle&&)>&);
 
 #if USE(LIBWEBRTC)
-    std::optional<SharedVideoFrame::Buffer> writeBuffer(webrtc::VideoFrameBuffer&, NOESCAPE const Function<void(IPC::Semaphore&)>&, NOESCAPE const Function<void(WebCore::SharedMemory::Handle&&)>&);
+    std::optional<SharedVideoFrame::Buffer> writeBuffer(webrtc::VideoFrameBuffer&, bool isFullRange, NOESCAPE const Function<void(IPC::Semaphore&)>&, NOESCAPE const Function<void(WebCore::SharedMemory::Handle&&)>&);
 #endif
     void signalInCaseOfError();
 
     UniqueRef<IPC::Semaphore> m_semaphore;
     RefPtr<WebCore::SharedMemory> m_storage;
-    std::unique_ptr<WebCore::PixelBufferConformerCV> m_compressedPixelBufferConformer;
+    std::unique_ptr<WebCore::PixelBufferConverter> m_compressedPixelBufferConverter;
     bool m_isSemaphoreInUse { false };
+    // Written by disable() from another thread without holding any lock, so that a writer
+    // blocked in wait() while holding m_encodersConnectionLock can be unblocked without deadlock.
+    // Accessed with WTF::atomicLoad/atomicStore rather than declared std::atomic so that this
+    // class stays assignable from a default-constructed temporary.
     bool m_isDisabled { false };
     bool m_shouldSignalInCaseOfError { false };
 };

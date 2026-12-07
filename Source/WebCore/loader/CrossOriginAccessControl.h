@@ -28,9 +28,9 @@
 
 #include <WebCore/HTTPHeaderNames.h>
 #include <WebCore/ReferrerPolicy.h>
+#include <WebCore/ReportingClient.h>
 #include <WebCore/ResourceResponse.h>
 #include <WebCore/StoredCredentialsPolicy.h>
-#include <wtf/Expected.h>
 #include <wtf/Forward.h>
 #include <wtf/OptionSet.h>
 
@@ -49,9 +49,15 @@ class ResourceRequest;
 class ResourceResponse;
 class SecurityOrigin;
 
+struct CrossOriginEmbedderPolicy;
+struct DocumentIsolationPolicy;
 struct ResourceLoaderOptions;
 
-enum class CrossOriginEmbedderPolicyValue : bool;
+enum class CrossOriginEmbedderPolicyValue : uint8_t;
+enum class DocumentIsolationPolicyValue : uint8_t;
+enum class FetchOptionsCredentials : uint8_t;
+enum class FetchOptionsDestination : uint8_t;
+enum class IncludesCredentials : bool;
 
 WEBCORE_EXPORT bool isSimpleCrossOriginAccessRequest(const String& method, const HTTPHeaderMap&);
 bool isOnAccessControlSimpleRequestMethodAllowlist(const String&);
@@ -62,6 +68,7 @@ WEBCORE_EXPORT void updateRequestForAccessControl(ResourceRequest&, SecurityOrig
 
 WEBCORE_EXPORT ResourceRequest createAccessControlPreflightRequest(const ResourceRequest&, SecurityOrigin&, const String&, bool includeFetchMetadata);
 enum class SameOriginFlag : bool { No, Yes };
+StoredCredentialsPolicy storedCredentialsPolicyForCredentialsMode(FetchOptionsCredentials, ResourceResponse::Tainting);
 CachedResourceRequest createPotentialAccessControlRequest(ResourceRequest&&, ResourceLoaderOptions&&, Document&, const String& crossOriginAttribute, SameOriginFlag = SameOriginFlag::No);
 
 enum class HTTPHeadersToKeepFromCleaning : uint8_t {
@@ -79,20 +86,32 @@ WEBCORE_EXPORT void cleanHTTPRequestHeadersForAccessControl(ResourceRequest&, Op
 
 class WEBCORE_EXPORT CrossOriginAccessControlCheckDisabler {
 public:
-    static CrossOriginAccessControlCheckDisabler& NODELETE singleton();
+    NODELETE static CrossOriginAccessControlCheckDisabler& singleton();
     virtual ~CrossOriginAccessControlCheckDisabler() = default;
-    void NODELETE setCrossOriginAccessControlCheckEnabled(bool);
-    virtual bool NODELETE crossOriginAccessControlCheckEnabled() const;
+    NODELETE void setCrossOriginAccessControlCheckEnabled(bool);
+    NODELETE virtual bool crossOriginAccessControlCheckEnabled() const;
 private:
     bool m_accessControlCheckEnabled { true };
 };
 
-WEBCORE_EXPORT Expected<void, String> passesAccessControlCheck(const ResourceResponse&, StoredCredentialsPolicy, const SecurityOrigin&, const CrossOriginAccessControlCheckDisabler*);
-WEBCORE_EXPORT Expected<void, String> validatePreflightResponse(PAL::SessionID, const ResourceRequest&, const ResourceResponse&, StoredCredentialsPolicy, const SecurityOrigin& topOrigin, const SecurityOrigin& securityOrigin, const CrossOriginAccessControlCheckDisabler*);
+WEBCORE_EXPORT std::expected<void, String> passesAccessControlCheck(const ResourceResponse&, StoredCredentialsPolicy, const SecurityOrigin&, const CrossOriginAccessControlCheckDisabler*);
+WEBCORE_EXPORT std::expected<void, String> validatePreflightResponse(PAL::SessionID, const ResourceRequest&, const ResourceResponse&, StoredCredentialsPolicy, const SecurityOrigin& topOrigin, const SecurityOrigin& securityOrigin, const CrossOriginAccessControlCheckDisabler*);
 
 enum class ForNavigation : bool { No, Yes };
-WEBCORE_EXPORT std::optional<ResourceError> validateCrossOriginResourcePolicy(CrossOriginEmbedderPolicyValue, const SecurityOrigin&, const URL&, const ResourceResponse&, ForNavigation, const OriginAccessPatterns&);
-WEBCORE_EXPORT std::optional<ResourceError> validateCrossOriginResourcePolicy(CrossOriginEmbedderPolicyValue, const SecurityOrigin&, const URL&, bool isResponseNull, const URL& responseURL, const String& crossOriginResourcePolicyHeaderValue, ForNavigation, const OriginAccessPatterns&);
+WEBCORE_EXPORT std::optional<ResourceError> validateCrossOriginResourcePolicy(CrossOriginEmbedderPolicyValue, DocumentIsolationPolicyValue, const SecurityOrigin&, const URL&, const ResourceResponse&, ForNavigation, const OriginAccessPatterns&);
+WEBCORE_EXPORT std::optional<ResourceError> validateCrossOriginResourcePolicy(CrossOriginEmbedderPolicyValue, DocumentIsolationPolicyValue, const SecurityOrigin&, const URL&, bool isResponseNull, const URL& responseURL, const String& crossOriginResourcePolicyHeaderValue, IncludesCredentials, ForNavigation, const OriginAccessPatterns&);
+
+struct CORPViolationReportContext {
+    ReportingClient& client;
+    const URL& contextURL;
+    FetchOptionsDestination destination;
+    const URL& blockedURL;
+};
+
+// https://fetch.spec.whatwg.org/#cross-origin-resource-policy-check
+// https://wicg.github.io/document-isolation-policy/#dip-corp
+WEBCORE_EXPORT std::optional<ResourceError> performCrossOriginResourcePolicyCheck(const CrossOriginEmbedderPolicy&, const DocumentIsolationPolicy&, const SecurityOrigin&, const URL&, const ResourceResponse&, ForNavigation, const OriginAccessPatterns&, const CORPViolationReportContext*);
+WEBCORE_EXPORT std::optional<ResourceError> performCrossOriginResourcePolicyCheck(const CrossOriginEmbedderPolicy&, const DocumentIsolationPolicy&, const SecurityOrigin&, const URL&, bool isResponseNull, const URL& responseURL, const String& crossOriginResourcePolicyHeaderValue, IncludesCredentials, ForNavigation, const OriginAccessPatterns&, const CORPViolationReportContext*);
 std::optional<ResourceError> validateRangeRequestedFlag(const ResourceRequest&, const ResourceResponse&);
 String validateCrossOriginRedirectionURL(const URL&);
 

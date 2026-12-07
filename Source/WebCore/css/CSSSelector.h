@@ -33,6 +33,11 @@ namespace WebCore {
 class CSSSelectorList;
 struct CSSSelectorParserContext;
 
+// The universal pseudo-element argument (::highlight(*), ::view-transition-group(*), etc.)
+// is represented by this otherwise-invalid <custom-ident> value (a real name can never be
+// empty).
+inline const AtomString& universalPseudoElementNameAtom() { return emptyAtom(); }
+
 struct PossiblyQuotedIdentifier {
     AtomString identifier;
     bool wasQuoted { false };
@@ -59,7 +64,7 @@ public:
     CSSSelector(CSSSelector&&);
     enum MutableSelectorCopyTag { MutableSelectorCopy };
     CSSSelector(const CSSSelector&, MutableSelectorCopyTag);
-    explicit CSSSelector(const QualifiedName&, bool tagIsForNamespaceRule = false);
+    NODELETE explicit CSSSelector(const QualifiedName&, bool tagIsForNamespaceRule = false);
 
     ~CSSSelector();
     CSSSelector& operator=(CSSSelector&&);
@@ -69,12 +74,12 @@ public:
 
     unsigned computeSpecificity() const;
     std::array<uint8_t, 3> computeSpecificityTuple() const;
-    unsigned NODELETE specificityForPage() const;
+    NODELETE unsigned specificityForPage() const;
 
     enum class VisitFunctionalPseudoClasses { No, Yes };
     enum class VisitOnlySubject { No, Yes };
     using VisitFunctor = WTF::Function<bool(const CSSSelector&)>;
-    bool visitSimpleSelectors(VisitFunctor&&, VisitFunctionalPseudoClasses = VisitFunctionalPseudoClasses::No, VisitOnlySubject = VisitOnlySubject::No) const;
+    bool visitSimpleSelectors(NOESCAPE const VisitFunctor&, VisitFunctionalPseudoClasses = VisitFunctionalPseudoClasses::No, VisitOnlySubject = VisitOnlySubject::No) const;
 
     bool hasExplicitNestingParent() const;
     bool hasExplicitPseudoClassScope() const;
@@ -89,6 +94,7 @@ public:
         Tag,
         Id,
         Class,
+        ClassPrefix, // .foo-*
         Exact,
         Set,
         List,
@@ -125,7 +131,7 @@ public:
     enum class AttributeMatchType : uint8_t { Default, CaseInsensitive, CaseSensitive };
 
     // Maps from the selector pseudo-element type to the style type. Only pseudo-elements that are not element-backed have a type in style.
-    static std::optional<PseudoElementType> NODELETE stylePseudoElementTypeFor(PseudoElement);
+    NODELETE static std::optional<PseudoElementType> stylePseudoElementTypeFor(PseudoElement);
     static bool isPseudoClassEnabled(PseudoClass, const CSSSelectorParserContext&);
     static bool isPseudoElementEnabled(PseudoElement, StringView, const CSSSelectorParserContext&);
     static std::optional<PseudoElement> parsePseudoElementName(StringView, const CSSSelectorParserContext&);
@@ -144,9 +150,9 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
     const CSSSelector* precedingInComplexSelector() const { return m_isFirstInComplexSelector ? nullptr : this + 1; }
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 
-    const CSSSelector* NODELETE leftmostInCompound() const;
-    const CSSSelector* NODELETE rightmostInCompound() const;
-    const CSSSelector* NODELETE followingInCompound() const;
+    NODELETE const CSSSelector* leftmostInCompound() const;
+    NODELETE const CSSSelector* rightmostInCompound() const;
+    NODELETE const CSSSelector* followingInCompound() const;
 
     const QualifiedName& tagQName() const LIFETIME_BOUND;
     const AtomString& tagLowercaseLocalName() const LIFETIME_BOUND;
@@ -162,9 +168,9 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
     const CSSSelectorList* selectorList() const LIFETIME_BOUND { return m_hasRareData ? m_data.rareData->selectorList.get() : nullptr; }
     CSSSelectorList* selectorList() LIFETIME_BOUND { return m_hasRareData ? m_data.rareData->selectorList.get() : nullptr; }
 
-    bool NODELETE matchNth(int count) const;
-    int NODELETE nthA() const;
-    int NODELETE nthB() const;
+    NODELETE bool matchNth(int count) const;
+    NODELETE int nthA() const;
+    NODELETE int nthB() const;
 
     bool hasDescendantRelation() const { return relation() == Relation::DescendantSpace; }
     bool hasDescendantOrChildRelation() const { return relation() == Relation::Child || hasDescendantRelation(); }
@@ -174,10 +180,16 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
     PagePseudoClass pagePseudoClass() const;
 
     bool matchesPseudoElement() const;
-    bool isSiblingSelector() const;
     bool isAttributeSelector() const;
-    bool NODELETE isHostPseudoClass() const;
-    bool NODELETE isScopePseudoClass() const;
+
+    // True for [class~="foo"] selectors that match exactly like .foo, so matching can test
+    // the tokenized ElementData::classNames() instead of searching the attribute value.
+    // Set by the parser, which knows the document mode: in quirks mode the class list is
+    // ASCII-lowercased while [class~=] stays case-sensitive.
+    bool isEquivalentToClassSelector() const { return m_isEquivalentToClassSelector; }
+    NODELETE bool isHostPseudoClass() const;
+    NODELETE bool isScopePseudoClass() const;
+    NODELETE bool isHasPseudoClass() const;
 
     Relation relation() const { return static_cast<Relation>(m_relation); }
     Match match() const { return static_cast<Match>(m_match); }
@@ -217,6 +229,7 @@ private:
 
     void setForPage() { m_isForPage = true; }
     void setImplicit() { m_isImplicit = true; }
+    void setIsEquivalentToClassSelector() { m_isEquivalentToClassSelector = true; }
 
     unsigned m_relation : 4 { std::to_underlying(Relation::DescendantSpace) };
     mutable unsigned m_match : 5 { std::to_underlying(Match::Unknown) };
@@ -232,7 +245,8 @@ private:
     unsigned m_tagIsForNamespaceRule : 1 { false };
     unsigned m_attributeMatchType : 2 { std::to_underlying(AttributeMatchType::Default) };
     unsigned m_isImplicit : 1 { false };
-    // 26 bits
+    unsigned m_isEquivalentToClassSelector : 1 { false };
+    // 27 bits
 #if !ASSERT_WITH_SECURITY_IMPLICATION_DISABLED
     unsigned m_destructorHasBeenCalled : 1 { false };
 #endif
@@ -241,12 +255,12 @@ private:
 
     struct RareData : public RefCounted<RareData> {
         WTF_MAKE_STRUCT_TZONE_ALLOCATED(RareData);
-        static Ref<RareData> create(AtomString);
+        static Ref<RareData> create(AtomString&&);
         WEBCORE_EXPORT ~RareData();
 
         bool equals(const RareData&) const;
 
-        bool NODELETE matchNth(int count);
+        NODELETE bool matchNth(int count);
 
         // For quirks mode, class and id are case-insensitive. In the case where uppercase
         // letters are used in quirks mode, |m_matchingValue| holds the lowercase class/id
@@ -269,28 +283,29 @@ private:
     };
     void createRareData();
 
+    // FIXME: The active member depends on m_hasRareData and the match type, and is ref'd and deref'd manually. Store it in a smart pointer instead.
     union DataUnion {
-        AtomStringImpl* value { nullptr };
-        QualifiedName::QualifiedNameImpl* tagQName;
-        RareData* rareData;
+        SUPPRESS_UNCOUNTED_MEMBER AtomStringImpl* value { nullptr };
+        SUPPRESS_UNCOUNTED_MEMBER QualifiedName::QualifiedNameImpl* tagQName;
+        SUPPRESS_UNCOUNTED_MEMBER RareData* rareData;
     } m_data;
 };
 
-bool NODELETE complexSelectorCanMatchPseudoElement(const CSSSelector&);
+NODELETE bool complexSelectorCanMatchPseudoElement(const CSSSelector&);
 bool complexSelectorMatchesElementBackedPseudoElement(const CSSSelector&);
 
 // In the AllowNonElementBackedPseudoElements mode `.foo::before` and `.foo` compare equal.
 enum class ComplexSelectorsEqualMode : bool { Full, IgnoreNonElementBackedPseudoElements };
 bool complexSelectorsEqual(const CSSSelector&, const CSSSelector&, ComplexSelectorsEqualMode = ComplexSelectorsEqualMode::Full);
 
-void NODELETE addComplexSelector(Hasher&, const CSSSelector&, ComplexSelectorsEqualMode = ComplexSelectorsEqualMode::Full);
+NODELETE void addComplexSelector(Hasher&, const CSSSelector&, ComplexSelectorsEqualMode = ComplexSelectorsEqualMode::Full);
 
 inline bool operator==(const PossiblyQuotedIdentifier& a, const AtomString& b) { return a.identifier == b; }
 
 inline const QualifiedName& CSSSelector::attribute() const
 {
     ASSERT(isAttributeSelector());
-    ASSERT(m_hasRareData);
+    ASSERT_WITH_SECURITY_IMPLICATION(m_hasRareData);
     return m_data.rareData->attribute;
 }
 
@@ -333,14 +348,7 @@ inline bool isLogicalCombinationPseudoClass(CSSSelector::PseudoClass pseudoClass
     }
 }
 
-bool NODELETE isElementBackedPseudoElement(CSSSelector::PseudoElement);
-
-inline bool CSSSelector::isSiblingSelector() const
-{
-    return relation() == Relation::DirectAdjacent
-        || relation() == Relation::IndirectAdjacent
-        || (match() == CSSSelector::Match::PseudoClass && pseudoClassIsRelativeToSiblings(pseudoClass()));
-}
+NODELETE bool isElementBackedPseudoElement(CSSSelector::PseudoElement);
 
 inline bool CSSSelector::isAttributeSelector() const
 {
@@ -355,7 +363,7 @@ inline bool CSSSelector::isAttributeSelector() const
 
 inline void CSSSelector::setValue(const AtomString& value, bool matchLowerCase)
 {
-    ASSERT(match() != Match::Tag);
+    ASSERT_WITH_SECURITY_IMPLICATION(match() != Match::Tag);
     auto matchingValue = matchLowerCase ? value.convertToASCIILowercase() : value;
     if (!m_hasRareData && matchingValue != value)
         createRareData();
@@ -384,6 +392,7 @@ inline CSSSelector::CSSSelector(CSSSelector&& other)
     , m_tagIsForNamespaceRule(other.m_tagIsForNamespaceRule)
     , m_attributeMatchType(other.m_attributeMatchType)
     , m_isImplicit(other.m_isImplicit)
+    , m_isEquivalentToClassSelector(other.m_isEquivalentToClassSelector)
     , m_data(WTF::move(other.m_data))
 {
     other.m_data.value = nullptr;
@@ -426,7 +435,7 @@ inline const AtomString& CSSSelector::tagLowercaseLocalName() const
 
 inline const AtomString& CSSSelector::value() const
 {
-    ASSERT(match() != Match::Tag);
+    ASSERT_WITH_SECURITY_IMPLICATION(match() != Match::Tag);
     if (m_hasRareData)
         return m_data.rareData->matchingValue;
 
@@ -436,7 +445,7 @@ inline const AtomString& CSSSelector::value() const
 
 inline const AtomString& CSSSelector::serializingValue() const
 {
-    ASSERT(match() != Match::Tag);
+    ASSERT_WITH_SECURITY_IMPLICATION(match() != Match::Tag);
     if (m_hasRareData)
         return m_data.rareData->serializingValue;
 

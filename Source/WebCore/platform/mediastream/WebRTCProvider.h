@@ -31,14 +31,13 @@
 #include <WebCore/RTCRtpCapabilities.h>
 #include <WebCore/ScriptExecutionContextIdentifier.h>
 #include <wtf/CompletionHandler.h>
-#include <wtf/Expected.h>
 #include <wtf/TZoneMalloc.h>
 #include <wtf/UniqueRef.h>
 #include <wtf/text/WTFString.h>
 
 namespace WebCore {
 
-class ContentType;
+class MIMEType;
 struct PlatformMediaCapabilitiesVideoConfiguration;
 struct PlatformMediaCapabilitiesDecodingInfo;
 struct PlatformMediaCapabilitiesEncodingInfo;
@@ -52,7 +51,7 @@ public:
     WebRTCProvider() = default;
     virtual ~WebRTCProvider() = default;
 
-    static bool webRTCAvailable();
+    NODELETE static bool webRTCAvailable();
 
     virtual RefPtr<RTCDataChannelRemoteHandlerConnection> createRTCDataChannelRemoteHandlerConnection();
 
@@ -64,12 +63,12 @@ public:
     void setAV1Support(bool);
     void setH265Support(bool);
     void setVP9Support(bool supportsVP9Profile0, bool supportsVP9Profile2);
-    bool NODELETE isSupportingAV1() const;
-    bool NODELETE isSupportingH265() const;
-    bool NODELETE isSupportingVP9Profile0() const;
-    bool NODELETE isSupportingVP9Profile2() const;
+    NODELETE bool isSupportingAV1() const;
+    NODELETE bool isSupportingH265() const;
+    NODELETE bool isSupportingVP9Profile0() const;
+    NODELETE bool isSupportingVP9Profile2() const;
 
-    bool NODELETE isSupportingMDNS() const;
+    NODELETE bool isSupportingMDNS() const;
 
 #if ENABLE(WEB_RTC)
     virtual std::optional<RTCRtpCapabilities> receiverCapabilities(const String&);
@@ -80,7 +79,7 @@ public:
     virtual void clearFactory();
 
     void setPortAllocatorRange(StringView);
-    std::optional<std::pair<int, int>> NODELETE portAllocatorRange() const;
+    NODELETE std::optional<std::pair<int, int>> portAllocatorRange() const;
 
     virtual bool isLibWebRTCProvider() const { return false; }
     virtual bool isWebCoreLibWebRTCProvider() const { return false; }
@@ -92,7 +91,7 @@ protected:
     std::optional<RTCRtpCapabilities>& audioEncodingCapabilities();
     std::optional<RTCRtpCapabilities>& videoEncodingCapabilities();
 
-    std::optional<RTCRtpCodec> codecCapability(const ContentType&, const std::optional<RTCRtpCapabilities>&);
+    std::optional<RTCRtpCodec> codecCapability(const std::optional<MIMEType>&, const std::optional<RTCRtpCapabilities>&);
 
     std::optional<RTCRtpCapabilities> m_audioDecodingCapabilities;
     std::optional<RTCRtpCapabilities> m_videoDecodingCapabilities;

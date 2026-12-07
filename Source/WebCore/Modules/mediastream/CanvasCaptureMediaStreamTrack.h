@@ -28,6 +28,7 @@
 
 #include "CanvasBase.h"
 #include "CanvasObserver.h"
+#include "FrameRateMonitor.h"
 #include "MediaStreamTrack.h"
 #include "Timer.h"
 #include <wtf/CheckedRef.h>
@@ -49,8 +50,8 @@ class CanvasCaptureMediaStreamTrack final : public MediaStreamTrack {
 public:
     static Ref<CanvasCaptureMediaStreamTrack> create(Document&, Ref<HTMLCanvasElement>&&, std::optional<double>&& frameRequestRate);
 
-    HTMLCanvasElement& canvas() { return m_canvas.get(); }
-    void requestFrame() { static_cast<Source&>(source()).requestFrame(); }
+    HTMLCanvasElement& canvas() LIFETIME_BOUND { return m_canvas.get(); }
+    NODELETE void requestFrame();
 
     RefPtr<VideoFrame> grabFrame();
 
@@ -91,13 +92,15 @@ private:
         void settingsDidChange(OptionSet<RealtimeMediaSourceSettings::Flag>) final;
         void scheduleCaptureCanvas();
         void captureCanvas();
-        void NODELETE requestFrameTimerFired();
+        NODELETE void requestFrameTimerFired();
         CaptureDevice::DeviceType deviceType() const final { return CaptureDevice::DeviceType::Canvas; }
+        double observedFrameRate() const final { return m_frameRateMonitor.observedFrameRate(); }
 
         bool m_shouldEmitFrame { true };
         std::optional<double> m_frameRequestRate;
         Timer m_requestFrameTimer;
         Timer m_captureCanvasTimer;
+        FrameRateMonitor m_frameRateMonitor { [](auto) { } };
         std::optional<RealtimeMediaSourceSettings> m_currentSettings;
         WeakPtr<HTMLCanvasElement, WeakPtrImplWithEventTargetData> m_canvas;
 #if USE(GSTREAMER)
@@ -117,6 +120,10 @@ private:
 
 SPECIALIZE_TYPE_TRAITS_BEGIN(WebCore::CanvasCaptureMediaStreamTrack)
 static bool isType(const WebCore::MediaStreamTrack& track) { return track.isCanvas(); }
+SPECIALIZE_TYPE_TRAITS_END()
+
+SPECIALIZE_TYPE_TRAITS_BEGIN(WebCore::CanvasCaptureMediaStreamTrack::Source)
+static bool isType(const WebCore::RealtimeMediaSource& source) { return source.deviceType() == WebCore::CaptureDevice::DeviceType::Canvas; }
 SPECIALIZE_TYPE_TRAITS_END()
 
 #endif // ENABLE(MEDIA_STREAM)

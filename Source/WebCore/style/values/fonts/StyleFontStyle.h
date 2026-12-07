@@ -29,8 +29,7 @@
 #include <WebCore/FontSelectionAlgorithm.h>
 #include <WebCore/StylePrimitiveNumericTypes.h>
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 // <'font-style'> = normal | italic | oblique <angle [-90deg,90deg]>?
 // https://drafts.csswg.org/css-fonts-4/#propdef-font-style
@@ -56,7 +55,7 @@ struct FontStyle {
 
     std::optional<Angle> angle() const { return m_platformSlope ? std::make_optional(Angle { static_cast<float>(*m_platformSlope) }) : std::nullopt; }
 
-    template<typename... F> decltype(auto) switchOn(F&&... f) const
+    template<typename... F> decltype(auto) switchOn(NOESCAPE F&&... f) const
     {
         auto visitor = WTF::makeVisitor(std::forward<F>(f)...);
 
@@ -87,16 +86,15 @@ private:
 
 template<> struct CSSValueConversion<FontStyle> { FontStyle operator()(BuilderState&, const CSSValue&); };
 // `FontStyle` is special-cased to return a `CSSFontStyleWithAngleValue`.
-template<> struct CSSValueCreation<FontStyle> { Ref<CSSValue> NODELETE operator()(CSSValuePool&, const Style::ComputedStyle&, const FontStyle&); };
+template<> struct CSSValueCreation<FontStyle> { NODELETE Ref<CSSValue> operator()(CSSValuePool&, const Style::ComputedStyle&, const FontStyle&); };
 
 // MARK: - Blending
 
 template<> struct Blending<FontStyle> {
-    bool NODELETE canBlend(const FontStyle&, const FontStyle&);
-    auto blend(const FontStyle&, const FontStyle&, const BlendingContext&) -> FontStyle;
+    NODELETE bool canBlend(const FontStyle&, const FontStyle&);
+    NODELETE FontStyle blend(const FontStyle&, const FontStyle&, const BlendingContext&);
 };
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style
 
 DEFINE_VARIANT_LIKE_CONFORMANCE(WebCore::Style::FontStyle)

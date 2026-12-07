@@ -77,7 +77,7 @@ WebFoundTextRangeController::WebFoundTextRangeController(WebPage& webPage)
 {
 }
 
-static inline WebFoundTextRange createWebFoundTextRange(SimpleRange& simpleRange)
+static inline WebFoundTextRange createWebFoundTextRange(const SimpleRange& simpleRange)
 {
     Ref document = simpleRange.startContainer().document();
     RefPtr element = document->documentElement();
@@ -94,7 +94,7 @@ static inline WebFoundTextRange createWebFoundTextRange(SimpleRange& simpleRange
     };
 }
 
-static inline bool NODELETE canConvertToWebFoundTextRange(SimpleRange& range)
+NODELETE static inline bool canConvertToWebFoundTextRange(const SimpleRange& range)
 {
     auto& document = range.startContainer().document();
 
@@ -154,7 +154,7 @@ static Vector<WebFoundTextRange::CueData> findCueMatchesInFrame(Frame* frame, co
 void WebFoundTextRangeController::findTextRangesForStringMatches(const String& string, OptionSet<FindOptions> options, uint32_t maxMatchCount, CompletionHandler<void(HashMap<WebCore::FrameIdentifier, Vector<WebFoundTextRange>>&&)>&& completionHandler)
 {
     auto matchingRanges = protect(protect(m_webPage.get())->corePage())->findTextMatches(string, core(options), maxMatchCount, false);
-    Vector<WebCore::SimpleRange> findMatches = WTF::move(matchingRanges.ranges);
+    const Vector findMatches = WTF::move(matchingRanges.ranges);
 
     if (findMatches.size() > 0)
         m_cachedFoundRanges.clear();
@@ -421,7 +421,7 @@ void WebFoundTextRangeController::requestRectForFoundTextRange(const WebFoundTex
 #if ENABLE(VIDEO)
     if (std::holds_alternative<WebFoundTextRange::CueData>(range.data)) {
         RefPtr mediaElement = mediaElementForCueRange(range);
-        completionHandler(mediaElement ? WebCore::FloatRect { mediaElement->boundingBoxInRootViewCoordinates() } : WebCore::FloatRect { });
+        completionHandler(mediaElement ? WebCore::FloatRect { mediaElement->boundingBoxInMainFrameViewCoordinates() } : WebCore::FloatRect { });
         return;
     }
 #endif
@@ -433,7 +433,7 @@ void WebFoundTextRangeController::requestRectForFoundTextRange(const WebFoundTex
     }
 
     RefPtr frameView = simpleRange->startContainer().document().frame()->view();
-    completionHandler(frameView->contentsToRootView(unionRect(WebCore::RenderObject::absoluteTextRects(*simpleRange))));
+    completionHandler(frameView->contentsToMainFrameView(unionRect(WebCore::RenderObject::absoluteTextRects(*simpleRange))));
 }
 
 void WebFoundTextRangeController::redraw()
@@ -505,7 +505,7 @@ void WebFoundTextRangeController::drawRect(WebCore::PageOverlay&, WebCore::Graph
 
     graphicsContext.fillRect(dirtyRect, overlayBackgroundColor);
 
-    auto foundFramePaths = WebCore::PathUtilities::pathsWithShrinkWrappedRects(rects, indicatorRadius);
+    const Vector foundFramePaths = WebCore::PathUtilities::pathsWithShrinkWrappedRects(rects, indicatorRadius);
 
     WebCore::GraphicsContextStateSaver stateSaver(graphicsContext);
 
@@ -534,14 +534,14 @@ void WebFoundTextRangeController::drawRect(WebCore::PageOverlay&, WebCore::Graph
             return rect;
         });
 
-        auto paths = WebCore::PathUtilities::pathsWithShrinkWrappedRects(textRectsInRootViewCoordinates, indicatorRadius);
+        const Vector paths = WebCore::PathUtilities::pathsWithShrinkWrappedRects(textRectsInRootViewCoordinates, indicatorRadius);
 
         graphicsContext.setCompositeOperation(WebCore::CompositeOperator::SourceOver);
         graphicsContext.setFillColor(highlightColor);
         for (const auto& path : paths)
             graphicsContext.fillPath(path);
 
-        graphicsContext.drawImage(*indicatorImage, textBoundingRectInRootViewCoordinates);
+        graphicsContext.drawNativeImage(*indicatorImage, textBoundingRectInRootViewCoordinates);
     }
 }
 
@@ -656,15 +656,13 @@ Vector<WebCore::FloatRect> WebFoundTextRangeController::rectsForTextMatchesInRec
     return rects;
 }
 
-WebCore::LocalFrame* WebFoundTextRangeController::frameForFoundTextRange(const WebFoundTextRange& range) const
+RefPtr<WebCore::LocalFrame> WebFoundTextRangeController::frameForFoundTextRange(const WebFoundTextRange& range) const
 {
-    Ref mainFrame = m_webPage.get()->corePage()->mainFrame();
-
     if (range.pathToFrame.isEmpty())
-        return dynamicDowncast<WebCore::LocalFrame>(mainFrame.unsafePtr());
+        return dynamicDowncast<WebCore::LocalFrame>(m_webPage.get()->corePage()->mainFrame());
 
-    RefPtr foundFrame = protect(mainFrame->page())->findFrameByPath(range.pathToFrame);
-    return dynamicDowncast<WebCore::LocalFrame>(foundFrame.unsafeGet());
+    RefPtr foundFrame = protect(m_webPage.get()->corePage())->findFrameByPath(range.pathToFrame);
+    return dynamicDowncast<WebCore::LocalFrame>(WTF::move(foundFrame));
 }
 
 WebCore::Document* WebFoundTextRangeController::documentForFoundTextRange(const WebFoundTextRange& range) const

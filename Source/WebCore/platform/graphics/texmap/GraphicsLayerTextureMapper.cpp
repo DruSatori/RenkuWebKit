@@ -309,23 +309,19 @@ void GraphicsLayerTextureMapper::setContentsToSolidColor(const Color& color)
     notifyChange(SolidColorChange);
 }
 
-void GraphicsLayerTextureMapper::setContentsToImage(Image* image)
+void GraphicsLayerTextureMapper::setContentsToNativeImage(NativeImage* image)
 {
     if (image) {
         // Make the decision about whether the image has changed.
         // This code makes the assumption that pointer equality on a PlatformImagePtr is a valid way to tell if the image is changed.
         // This assumption is true for the GTK+ port.
-        auto newNativeImage = image->currentNativeImage();
-        if (!newNativeImage)
+        if (image == m_compositedNativeImage)
             return;
 
-        if (newNativeImage == m_compositedNativeImage)
-            return;
-
-        m_compositedNativeImage = newNativeImage;
+        m_compositedNativeImage = image;
         if (!m_compositedImage)
             m_compositedImage = TextureMapperTiledBackingStore::create();
-        m_compositedImage->setContentsToImage(image);
+        m_compositedImage->setContentsToNativeImage(image);
         m_compositedImage->updateContentsScale(pageScaleFactor() * deviceScaleFactor());
     } else {
         m_compositedNativeImage = nullptr;
@@ -334,7 +330,6 @@ void GraphicsLayerTextureMapper::setContentsToImage(Image* image)
 
     setContentsToPlatformLayer(m_compositedImage.get(), ContentsLayerPurpose::Image);
     notifyChange(ContentChange);
-    GraphicsLayer::setContentsToImage(image);
 }
 
 void GraphicsLayerTextureMapper::setContentsToPlatformLayer(TextureMapperPlatformLayer* platformLayer, ContentsLayerPurpose purpose)
@@ -382,7 +377,7 @@ void GraphicsLayerTextureMapper::flushCompositingStateForThisLayerOnly()
 {
     prepareBackingStoreIfNeeded();
     commitLayerChanges();
-    m_layer.syncAnimations(MonotonicTime::now());
+    m_layer->syncAnimations(MonotonicTime::now());
 }
 
 void GraphicsLayerTextureMapper::prepareBackingStoreIfNeeded()
@@ -431,17 +426,17 @@ void GraphicsLayerTextureMapper::commitLayerChanges()
         auto rawChildren = WTF::map(children(), [](auto& child) -> TextureMapperLayer* {
             return &downcast<GraphicsLayerTextureMapper>(child.get()).layer();
         });
-        m_layer.setChildren(WTF::move(rawChildren));
+        m_layer->setChildren(WTF::move(rawChildren));
     }
 
     if (m_changeMask & MaskLayerChange) {
         auto* layer = downcast<GraphicsLayerTextureMapper>(maskLayer());
-        m_layer.setMaskLayer(layer ? &layer->layer() : nullptr);
+        m_layer->setMaskLayer(layer ? &layer->layer() : nullptr);
     }
 
     if (m_changeMask & ReplicaLayerChange) {
         auto* layer = downcast<GraphicsLayerTextureMapper>(replicaLayer());
-        m_layer.setReplicaLayer(layer ? &layer->layer() : nullptr);
+        m_layer->setReplicaLayer(layer ? &layer->layer() : nullptr);
     }
 
     if (m_changeMask & BackdropLayerChange) {
@@ -458,80 +453,80 @@ void GraphicsLayerTextureMapper::commitLayerChanges()
         } else
             m_backdropLayer = nullptr;
 
-        m_layer.setBackdropLayer(m_backdropLayer.get());
-        m_layer.setBackdropFiltersRect(m_backdropFiltersRect);
+        m_layer->setBackdropLayer(m_backdropLayer.get());
+        m_layer->setBackdropFiltersRect(m_backdropFiltersRect);
     }
 
     if (m_changeMask & PositionChange)
-        m_layer.setPosition(position());
+        m_layer->setPosition(position());
 
     if (m_changeMask & AnchorPointChange)
-        m_layer.setAnchorPoint(anchorPoint());
+        m_layer->setAnchorPoint(anchorPoint());
 
     if (m_changeMask & SizeChange)
-        m_layer.setSize(size());
+        m_layer->setSize(size());
 
     if (m_changeMask & TransformChange)
-        m_layer.setTransform(transform());
+        m_layer->setTransform(transform());
 
     if (m_changeMask & ChildrenTransformChange)
-        m_layer.setChildrenTransform(childrenTransform());
+        m_layer->setChildrenTransform(childrenTransform());
 
     if (m_changeMask & Preserves3DChange)
-        m_layer.setPreserves3D(preserves3D());
+        m_layer->setPreserves3D(preserves3D());
 
     if (m_changeMask & ContentsRectChange) {
-        m_layer.setContentsRect(contentsRect());
-        m_layer.setContentsClippingRect(contentsClippingRect());
-        m_layer.setContentsRectClipsDescendants(contentsRectClipsDescendants());
+        m_layer->setContentsRect(contentsRect());
+        m_layer->setContentsClippingRect(contentsClippingRect());
+        m_layer->setContentsRectClipsDescendants(contentsRectClipsDescendants());
     }
 
     if (m_changeMask & MasksToBoundsChange)
-        m_layer.setMasksToBounds(masksToBounds());
+        m_layer->setMasksToBounds(masksToBounds());
 
     if (m_changeMask & DrawsContentChange)
-        m_layer.setDrawsContent(drawsContent());
+        m_layer->setDrawsContent(drawsContent());
 
     if (m_changeMask & ContentsVisibleChange)
-        m_layer.setContentsVisible(contentsAreVisible());
+        m_layer->setContentsVisible(contentsAreVisible());
 
     if (m_changeMask & ContentsOpaqueChange)
-        m_layer.setContentsOpaque(contentsOpaque());
+        m_layer->setContentsOpaque(contentsOpaque());
 
     if (m_changeMask & BackfaceVisibilityChange)
-        m_layer.setBackfaceVisibility(backfaceVisibility());
+        m_layer->setBackfaceVisibility(backfaceVisibility());
 
     if (m_changeMask & BackgroundColorChange)
-        m_layer.setBackgroundColor(backgroundColor());
+        m_layer->setBackgroundColor(backgroundColor());
 
     if (m_changeMask & OpacityChange)
-        m_layer.setOpacity(opacity());
+        m_layer->setOpacity(opacity());
 
     if (m_changeMask & SolidColorChange)
-        m_layer.setSolidColor(m_solidColor);
+        m_layer->setSolidColor(m_solidColor);
 
     if (m_changeMask & FilterChange)
-        m_layer.setFilters(filters());
+        m_layer->setFilters(filters());
 
     if (m_changeMask & BackingStoreChange)
-        m_layer.setBackingStore(m_backingStore.get());
+        m_layer->setBackingStore(m_backingStore.get());
 
     if (m_changeMask & DebugVisualsChange) {
-        m_layer.setShowDebugBorder(isShowingDebugBorder());
-        m_layer.setDebugBorderColor(debugBorderColor());
-        m_layer.setDebugBorderWidth(debugBorderWidth());
+        m_layer->setShowDebugBorder(isShowingDebugBorder());
+        m_layer->setDebugBorderColor(debugBorderColor());
+        m_layer->setDebugBorderWidth(debugBorderWidth());
     }
 
     if (m_changeMask & RepaintCountChange) {
-        m_layer.setShowRepaintCounter(isShowingRepaintCounter());
-        m_layer.setRepaintCount(repaintCount());
+        m_layer->setShowRepaintCounter(isShowingRepaintCounter());
+        m_layer->setRepaintCount(repaintCount());
     }
 
     if (m_changeMask & ContentChange)
-        m_layer.setContentsLayer(platformLayer());
+        m_layer->setContentsLayer(platformLayer());
 
     if (m_changeMask & AnimationChange)
-        m_layer.setAnimations(m_animations);
+        m_layer->setAnimations(m_animations);
 
     if (m_changeMask & AnimationStarted)
         client().notifyAnimationStarted(this, emptyString(), m_animationStartTime);

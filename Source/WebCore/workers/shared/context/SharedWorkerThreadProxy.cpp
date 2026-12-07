@@ -36,6 +36,7 @@
 #include "FileSystemStorageConnection.h"
 #include "FrameLoader.h"
 #include "IDBConnectionProxy.h"
+#include "InspectorObjectIdentifier.h"
 #include "LoaderStrategy.h"
 #include "LocalFrame.h"
 #include "MessageEvent.h"
@@ -55,26 +56,27 @@
 #include "WorkerFetchResult.h"
 #include "WorkerInitializationData.h"
 #include "WorkerThread.h"
-#include <JavaScriptCore/IdentifiersFactory.h>
 #include <wtf/text/MakeString.h>
 
 namespace WebCore {
 
-static HashMap<ScriptExecutionContextIdentifier, ThreadSafeWeakPtr<SharedWorkerThreadProxy>>& NODELETE allSharedWorkerThreadProxies()
+NODELETE static HashMap<ScriptExecutionContextIdentifier, ThreadSafeWeakPtr<SharedWorkerThreadProxy>>& allSharedWorkerThreadProxies()
 {
     static MainThreadNeverDestroyed<HashMap<ScriptExecutionContextIdentifier, ThreadSafeWeakPtr<SharedWorkerThreadProxy>>> map;
     return map;
 }
 
-static WorkerParameters generateWorkerParameters(const WorkerFetchResult& workerFetchResult, WorkerOptions&& workerOptions, WorkerInitializationData&& initializationData, Document& document)
+static WorkerParameters generateWorkerParameters(const WorkerFetchResult& workerFetchResult, WorkerOptions&& workerOptions, WorkerInitializationData&& initializationData, Document& document, const ClientOrigin& clientOrigin)
 {
     RELEASE_ASSERT(document.sessionID());
     return {
         workerFetchResult.responseURL,
         document.url(),
         workerOptions.name,
-        makeString("sharedworker:"_s, Inspector::IdentifiersFactory::createIdentifier()),
+        makeString("sharedworker:"_s, generateInspectorObjectIdentifierString()),
+        { }, // inspectorBootstrapScript
         WTF::move(initializationData.userAgent),
+        WTF::move(initializationData.navigatorPlatform),
         platformStrategies()->loaderStrategy()->isOnLine(),
         workerFetchResult.contentSecurityPolicy,
         false,
@@ -90,7 +92,11 @@ static WorkerParameters generateWorkerParameters(const WorkerFetchResult& worker
         *initializationData.clientIdentifier,
         document.advancedPrivacyProtections(),
         document.noiseInjectionHashSalt(),
-        makeString(Process::identifier().toUInt64(), "-sharedworker-"_s, initializationData.clientIdentifier->toString())
+        makeString(Process::identifier().toUInt64(), "-sharedworker-"_s, initializationData.clientIdentifier->toString()),
+        document.networkLoadPolicy(),
+        clientOrigin.topOrigin.securityOrigin()->isPotentiallyTrustworthy() ? IsSecureContext::Yes : IsSecureContext::No,
+        false,
+        CanBeCrossOriginIsolated::Yes
     };
 }
 
@@ -108,7 +114,7 @@ SharedWorkerThreadProxy::SharedWorkerThreadProxy(Ref<Page>&& page, SharedWorkerI
     : m_page(WTF::move(page))
     , m_document(*m_page->localTopDocument())
     , m_contextIdentifier(*initializationData.clientIdentifier)
-    , m_workerThread(SharedWorkerThread::create(sharedWorkerIdentifier, generateWorkerParameters(workerFetchResult, WTF::move(workerOptions), WTF::move(initializationData), m_document), WTF::move(workerFetchResult.script), *this, *this, *this, *this, WorkerThreadStartMode::Normal, clientOrigin.topOrigin.securityOrigin(), protect(m_document->idbConnectionProxy()).get(), protect(m_document->socketProvider()).get(), JSC::RuntimeFlags::createAllEnabled()))
+    , m_workerThread(SharedWorkerThread::create(sharedWorkerIdentifier, generateWorkerParameters(workerFetchResult, WTF::move(workerOptions), WTF::move(initializationData), m_document, clientOrigin), WTF::move(workerFetchResult.script), *this, *this, *this, *this, WorkerThreadStartMode::Normal, clientOrigin.topOrigin.securityOrigin(), protect(m_document->idbConnectionProxy()).get(), protect(m_document->socketProvider()).get(), JSC::RuntimeFlags::createAllEnabled()))
     , m_cacheStorageProvider(cacheStorageProvider)
     , m_clientOrigin(clientOrigin)
 {
@@ -146,7 +152,7 @@ void SharedWorkerThreadProxy::notifyNetworkStateChange(bool isOnline)
     postTaskForModeToWorkerOrWorkletGlobalScope([isOnline] (ScriptExecutionContext& context) {
         auto& globalScope = downcast<WorkerGlobalScope>(context);
         globalScope.setIsOnline(isOnline);
-        globalScope.eventLoop().queueTask(TaskSource::DOMManipulation, [globalScope = Ref { globalScope }, isOnline] {
+        protect(globalScope.eventLoop())->queueTask(TaskSource::DOMManipulation, [globalScope = Ref { globalScope }, isOnline] {
             globalScope->dispatchEvent(Event::create(isOnline ? eventNames().onlineEvent : eventNames().offlineEvent, Event::CanBubble::No, Event::IsCancelable::No));
         });
     }, WorkerRunLoop::defaultMode());
@@ -154,7 +160,7 @@ void SharedWorkerThreadProxy::notifyNetworkStateChange(bool isOnline)
 
 void SharedWorkerThreadProxy::postExceptionToWorkerObject(const String& errorMessage, int lineNumber, int columnNumber, const String& sourceURL)
 {
-    ASSERT(!isMainThread());
+    releaseAssertIsCurrent(m_workerThread);
     if (!m_workerThread->isInStaticScriptEvaluation())
         return;
 
@@ -170,7 +176,7 @@ void SharedWorkerThreadProxy::postExceptionToWorkerObject(const String& errorMes
 
 void SharedWorkerThreadProxy::reportErrorToWorkerObject(const String& errorMessage)
 {
-    ASSERT(!isMainThread());
+    assertIsCurrent(m_workerThread);
 
     callOnMainThread([sharedWorkerIdentifier = m_workerThread->identifier(), errorMessage = errorMessage.isolatedCopy()] {
         bool isErrorEvent = false;
@@ -181,9 +187,9 @@ void SharedWorkerThreadProxy::reportErrorToWorkerObject(const String& errorMessa
 
 RefPtr<CacheStorageConnection> SharedWorkerThreadProxy::createCacheStorageConnection()
 {
-    ASSERT(isMainThread());
+    RELEASE_ASSERT(isMainThread());
     if (!m_cacheStorageConnection)
-        m_cacheStorageConnection = Ref { m_cacheStorageProvider.get() }->createCacheStorageConnection();
+        lazyInitialize(m_cacheStorageConnection, Ref { m_cacheStorageProvider.get() }->createCacheStorageConnection());
     return m_cacheStorageConnection;
 }
 
@@ -254,7 +260,7 @@ ReportingClient* SharedWorkerThreadProxy::reportingClient() const
 
 void SharedWorkerThreadProxy::setAppBadge(std::optional<uint64_t> badge)
 {
-    ASSERT(!isMainThread());
+    assertIsCurrent(m_workerThread);
     callOnMainRunLoop([badge = WTF::move(badge), this, protectedThis = Ref { *this }] {
         m_page->badgeClient().setAppBadge(nullptr, m_clientOrigin.clientOrigin, badge);
     });
@@ -262,7 +268,7 @@ void SharedWorkerThreadProxy::setAppBadge(std::optional<uint64_t> badge)
 
 RefPtr<FileSystemStorageConnection> SharedWorkerThreadProxy::createFileSystemStorageConnection()
 {
-    ASSERT(isMainThread());
+    RELEASE_ASSERT(isMainThread());
     if (RefPtr storageConnection = m_document->storageConnection())
         return storageConnection->fileSystemStorageConnection();
     return nullptr;

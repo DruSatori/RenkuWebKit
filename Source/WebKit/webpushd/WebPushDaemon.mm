@@ -47,16 +47,22 @@
 #import <WebCore/SecurityOrigin.h>
 #import <WebCore/SecurityOriginData.h>
 #import <notify.h>
+#import <pal/cocoa/SPIConstants.h>
 #import <pal/spi/cocoa/LaunchServicesSPI.h>
 #import <span>
 #import <wtf/BlockPtr.h>
+#import <wtf/Borrow.h>
 #import <wtf/CompletionHandler.h>
+#import <wtf/FileSystem.h>
 #import <wtf/HexNumber.h>
 #import <wtf/NeverDestroyed.h>
 #import <wtf/RunLoop.h>
 #import <wtf/URL.h>
 #import <wtf/WorkQueue.h>
+#import <wtf/cocoa/NSURLExtras.h>
 #import <wtf/cocoa/SpanCocoa.h>
+#import <wtf/cocoa/TypeCastsCocoa.h>
+#import <wtf/cocoa/VectorCocoa.h>
 #import <wtf/darwin/DispatchExtras.h>
 #import <wtf/darwin/XPCExtras.h>
 #import <wtf/text/MakeString.h>
@@ -101,8 +107,8 @@ static String getAllowedBundleIdentifier()
 
 #endif
 
-#define WEBPUSHDAEMON_RELEASE_LOG(channel, fmt, ...) RELEASE_LOG(channel, "%{public}s [connection=%p, app=%{public}s]: " fmt, __func__, &connection, connection.debugDescription().ascii().data(), ##__VA_ARGS__)
-#define WEBPUSHDAEMON_RELEASE_LOG_ERROR(channel, fmt, ...) RELEASE_LOG_ERROR(channel, "%{public}s [connection=%p, app=%{public}s]: " fmt, __func__, &connection, connection.debugDescription().ascii().data(), ##__VA_ARGS__)
+#define WEBPUSHDAEMON_RELEASE_LOG(channel, fmt, ...) RELEASE_LOG(channel, "%{public}s [connection=%p, app=%{public}s]: " fmt, __func__, &connection, makeUTF8CString(connection.debugDescription()), ##__VA_ARGS__)
+#define WEBPUSHDAEMON_RELEASE_LOG_ERROR(channel, fmt, ...) RELEASE_LOG_ERROR(channel, "%{public}s [connection=%p, app=%{public}s]: " fmt, __func__, &connection, makeUTF8CString(connection.debugDescription()), ##__VA_ARGS__)
 
 using namespace WebKit::WebPushD;
 using WebCore::PushSubscriptionSetIdentifier;
@@ -118,7 +124,7 @@ static constexpr Seconds s_incomingPushTransactionTimeout { 10_s };
 
 #if HAVE(FULL_FEATURED_USER_NOTIFICATIONS)
 
-static bool NODELETE platformShouldPlaySound(const WebCore::NotificationData& data)
+NODELETE static bool platformShouldPlaySound(const WebCore::NotificationData& data)
 {
 #if PLATFORM(IOS)
     return data.silent == std::nullopt || !(*data.silent);
@@ -141,10 +147,94 @@ static RetainPtr<NSString> platformDefaultActionBundleIdentifier(const WebCore::
 #endif
 }
 
-static RetainPtr<NSString> platformNotificationCenterBundleIdentifier(String pushPartition)
+static RetainPtr<NSString> platformNotificationCenterBundleIdentifier(const String& pushPartition)
 {
     return adoptNS([[NSString alloc] initWithFormat:@"com.apple.WebKit.PushBundle.%@", pushPartition.createNSString().get()]);
 }
+
+#if PLATFORM(MAC)
+
+static String webCenterDisplayHost(const SecurityOriginData& origin)
+{
+    if (origin.protocol() != "https"_s && origin.protocol() != "http"_s)
+        return { };
+
+    return WTF::decodeHostName(origin.host().createNSString().get());
+}
+
+// Bundler identifiers are in the format web.<bundle identifier>@<host>
+// Hosts can't contain '@', so rejecting it in bundle identifiers keeps identifiers unique.
+// Identifiers are also used as file names, so we also reject '/' and '\'.
+// Safari is special cased for backwards compatibility.
+
+static String webCenterIdentifier(const String& hostAppBundleIdentifier, const SecurityOriginData& origin)
+{
+    auto host = webCenterDisplayHost(origin);
+    if (host.isEmpty())
+        return { };
+
+    if (hostAppBundleIdentifier == "com.apple.Safari"_s)
+        return makeString("web."_s, host);
+
+    if (hostAppBundleIdentifier.isEmpty() || hostAppBundleIdentifier.contains([](char16_t character) { return character == '@' || character == '/' || character == '\\'; }))
+        return { };
+
+    return makeString("web."_s, hostAppBundleIdentifier, '@', host);
+}
+
+static RetainPtr<NSDictionary> webCenterNotificationUserInfo(const WebCore::NotificationData& notificationData)
+{
+    // All browsers cap web provided notification data at 1MB
+    static constexpr NSUInteger maximumSerializedSize = 1024 * 1024;
+
+    RetainPtr<NSMutableDictionary> userInfo = adoptNS([retainPtr(notificationData.dictionaryRepresentation()) mutableCopy]);
+    RetainPtr serializedUserInfo = [NSPropertyListSerialization dataWithPropertyList:userInfo.get() format:NSPropertyListBinaryFormat_v1_0 options:0 error:nil];
+    if (!serializedUserInfo || serializedUserInfo.get().length >= maximumSerializedSize) {
+        RELEASE_LOG_ERROR(Push, "Not attaching notification data to web center notification because it is too large to serialize");
+        userInfo = adoptNS([[NSMutableDictionary alloc] init]);
+    }
+
+    userInfo.get()[@"headTruncateSubtitle"] = @YES;
+    return userInfo;
+}
+
+static String webCenterBundlesDirectoryForTesting()
+{
+    RetainPtr<NSString> temporaryDirectory = NSTemporaryDirectory();
+    return FileSystem::pathByAppendingComponent(String(temporaryDirectory.get()), "WebCenterBundlesForTesting"_s);
+}
+
+static String webCenterBundleInfoPlistPath(const String& bundlesDirectory, const String& centerIdentifier)
+{
+    return FileSystem::pathByAppendingComponents(bundlesDirectory, std::initializer_list<StringView>({ centerIdentifier, "Contents"_s, "Info.plist"_s }));
+}
+
+// usernoted reads a site's name for Notification Center and System Settings from a bundle named after its web center.
+static void ensureWebCenterBundle(const String& bundlesDirectory, const String& centerIdentifier, const String& displayName)
+{
+    auto infoPlistPath = webCenterBundleInfoPlistPath(bundlesDirectory, centerIdentifier);
+    if (FileSystem::fileExists(infoPlistPath))
+        return;
+
+    if (!FileSystem::makeAllDirectories(FileSystem::parentPath(infoPlistPath))) {
+        RELEASE_LOG_ERROR(Push, "Failed to create web center bundle directory for %{sensitive}s", makeUTF8CString(centerIdentifier));
+        return;
+    }
+
+    RetainPtr<NSString> nsDisplayName = displayName.createNSString();
+    RetainPtr<NSDictionary> infoDictionary = @{
+        bridge_cast(kCFBundleIdentifierKey): nsDisplayName.get(),
+        bridge_cast(kCFBundleNameKey): nsDisplayName.get(),
+        @"CFBundleDisplayName": nsDisplayName.get(),
+        bridge_cast(kCFBundleInfoDictionaryVersionKey): @"6.0",
+        @"CFBundlePackageType": @"BNDL",
+    };
+    RetainPtr data = [NSPropertyListSerialization dataWithPropertyList:infoDictionary.get() format:NSPropertyListBinaryFormat_v1_0 options:0 error:nil];
+    if (![data writeToFile:infoPlistPath.createNSString().get() atomically:YES])
+        RELEASE_LOG_ERROR(Push, "Failed to write web center bundle for %{sensitive}s", makeUTF8CString(centerIdentifier));
+}
+
+#endif // PLATFORM(MAC)
 
 #endif // HAVE(FULL_FEATURED_USER_NOTIFICATIONS)
 
@@ -206,9 +296,9 @@ void WebPushDaemon::startPushService(const String& incomingPushServiceName, cons
             return;
         }
 
-        auto& pushServiceRef = *pushService;
+        Ref pushServiceRef = *pushService;
         auto allowedBundleIdentifier = getAllowedBundleIdentifier();
-        pushServiceRef.updateSubscriptionSetState(allowedBundleIdentifier, daemon.ensureWebClipCache().visibleWebClipIdentifiers(allowedBundleIdentifier), [pushService = WTF::move(pushService)]() mutable {
+        pushServiceRef->updateSubscriptionSetState(allowedBundleIdentifier, daemon.ensureWebClipCache().visibleWebClipIdentifiers(allowedBundleIdentifier), [pushService = WTF::move(pushService)] mutable {
             WebPushDaemon::singleton().setPushService(WTF::move(pushService));
         });
 #else
@@ -236,7 +326,7 @@ WebClipCache& WebPushDaemon::ensureWebClipCache()
         RELEASE_ASSERT(MKBDeviceUnlockedSinceBoot() == 1);
 #endif
 
-        m_webClipCache = makeUnique<WebClipCache>(m_webClipCachePath);
+        lazyInitialize(m_webClipCache, makeUnique<WebClipCache>(m_webClipCachePath));
     }
 
     return *m_webClipCache;
@@ -286,9 +376,15 @@ void WebPushDaemon::releaseIncomingPushTransaction()
     m_incomingPushTransaction = nullptr;
 }
 
+void WebPushDaemon::releaseIncomingPushTransactionIfIdle()
+{
+    if (m_pendingPushMessages.isEmpty() && m_pendingNotificationClicks.isEmpty())
+        releaseIncomingPushTransaction();
+}
+
 void WebPushDaemon::incomingPushTransactionTimerFired()
 {
-    RELEASE_LOG_ERROR_IF(m_incomingPushTransaction, Push, "UI process failed to fetch push before incoming push transaction timed out.");
+    RELEASE_LOG_ERROR_IF(m_incomingPushTransaction, Push, "UI process failed to fetch pending push messages or notification clicks before the incoming push transaction timed out.");
     m_incomingPushTransaction = nullptr;
 }
 
@@ -353,15 +449,14 @@ void WebPushDaemon::connectionEventHandler(xpc_object_t request)
     auto bundleIdentifier = pushConnection->hostAppCodeSigningIdentifier();
     auto pushPartition = pushConnection->pushPartitionIfExists();
     if (getAllowedBundleIdentifier() != bundleIdentifier || (!pushPartition.isEmpty() && !ensureWebClipCache().isWebClipVisible(bundleIdentifier, pushPartition))) {
-        RELEASE_LOG_ERROR(Push, "WebPushDaemon::connectionEventHandler - Got message from unexpected bundleIdentifier = %{public}s and pushPartition = %{public}s", bundleIdentifier.ascii().data(), pushPartition.ascii().data());
+        RELEASE_LOG_ERROR(Push, "WebPushDaemon::connectionEventHandler - Got message from unexpected bundleIdentifier = %{public}s and pushPartition = %{public}s", makeUTF8CString(bundleIdentifier), makeUTF8CString(pushPartition));
         updateSubscriptionSetState();
         tryCloseRequestConnection(request);
         return;
     }
 #endif
 
-    // FIXME: This is a false positive. <rdar://164843889>
-    SUPPRESS_RETAINPTR_CTOR_ADOPT auto reply = adoptOSObject(xpc_dictionary_create_reply(request));
+    OSObjectPtr reply = adoptOSObject(xpc_dictionary_create_reply(request));
     auto replyHandler = [xpcConnection = WTF::move(xpcConnection), reply = WTF::move(reply)] (UniqueRef<IPC::Encoder>&& encoder) {
         RELEASE_ASSERT(RunLoop::isMain());
         auto xpcData = WebKit::encoderToXPCData(WTF::move(encoder));
@@ -416,7 +511,7 @@ void WebPushDaemon::updateSubscriptionSetState()
             auto bundleIdentifier = pushClientConnection->hostAppCodeSigningIdentifier();
             auto pushPartition = pushClientConnection->pushPartitionIfExists();
             if (bundleIdentifier != allowedBundleIdentifier || (!pushPartition.isEmpty() && !visibleWebClipIdentifiers.contains(pushPartition))) {
-                RELEASE_LOG(Push, "WebPushDaemon::updateSubscriptionSetState: killing obsolete connection %p associated with bundleIdentifier = %{public}s and pushPartition = %{public}s", xpcConnection.get(), bundleIdentifier.ascii().data(), pushPartition.ascii().data());
+                RELEASE_LOG(Push, "WebPushDaemon::updateSubscriptionSetState: killing obsolete connection %p associated with bundleIdentifier = %{public}s and pushPartition = %{public}s", xpcConnection.get(), makeUTF8CString(bundleIdentifier), makeUTF8CString(pushPartition));
                 xpc_connection_cancel(xpcConnection.get());
             }
         }
@@ -429,7 +524,7 @@ void WebPushDaemon::setPushAndNotificationsEnabledForOrigin(PushClientConnection
 {
     auto maybeIdentifier = connection.subscriptionSetIdentifierForOrigin(SecurityOriginData::fromURL(URL { originString }));
     if (!maybeIdentifier) {
-        WEBPUSHDAEMON_RELEASE_LOG_ERROR(Push, "No web clip associated with origin %{sensitive}s", originString.ascii().data());
+        WEBPUSHDAEMON_RELEASE_LOG_ERROR(Push, "No web clip associated with origin %{sensitive}s", makeUTF8CString(originString));
         return replySender();
     }
 
@@ -475,14 +570,14 @@ void WebPushDaemon::injectPushMessageForTesting(PushClientConnection& connection
 #endif // ENABLE(DECLARATIVE_WEB_PUSH)
 
     PushSubscriptionSetIdentifier identifier { .bundleIdentifier = message.targetAppCodeSigningIdentifier, .pushPartition = message.pushPartitionString, .dataStoreIdentifier = connection.dataStoreIdentifier() };
-    auto data = message.payload.utf8();
+    auto data = makeUTF8CString(message.payload);
 #if ENABLE(DECLARATIVE_WEB_PUSH)
     WebKit::WebPushMessage pushMessage { Vector(byteCast<uint8_t>(data.span())), message.pushPartitionString, message.registrationURL, WTF::move(message.parsedPayload) };
 #else
     WebKit::WebPushMessage pushMessage { Vector(byteCast<uint8_t>(data.span())), message.pushPartitionString, message.registrationURL, { } };
 #endif
 
-    WEBPUSHDAEMON_RELEASE_LOG(Push, "Injected a test push message for %{public}s at %{public}s with %zu pending messages, payload: %{public}s", message.targetAppCodeSigningIdentifier.utf8().data(), message.registrationURL.string().utf8().data(), m_pendingPushMessages.size(), message.payload.utf8().data());
+    WEBPUSHDAEMON_RELEASE_LOG(Push, "Injected a test push message for %{public}s at %{public}s with %zu pending messages, payload: %{public}s", makeUTF8CString(message.targetAppCodeSigningIdentifier), makeUTF8CString(message.registrationURL.string()), m_pendingPushMessages.size(), makeUTF8CString(message.payload));
 
     handleIncomingPushImpl(identifier, WTF::move(pushMessage));
 
@@ -501,13 +596,13 @@ void WebPushDaemon::injectEncryptedPushMessageForTesting(PushClientConnection& c
         if (!daemon.m_pushService)
             return replySender(false);
 
-        RetainPtr data = toNSData(byteCast<uint8_t>(message.utf8().span()));
+        RetainPtr data = toNSData(utf8Bytes(message));
 
         id obj = [NSJSONSerialization JSONObjectWithData:data.get() options:0 error:nullptr];
         if (!obj || ![obj isKindOfClass:[NSDictionary class]])
             return replySender(false);
 
-        daemon.m_pushService->didReceivePushMessage(retainPtr(obj[@"topic"]).get(), retainPtr(obj[@"userInfo"]).get(), [replySender = WTF::move(replySender)]() mutable {
+        daemon.m_pushService->didReceivePushMessage(protect(dynamic_objc_cast<NSString>(obj[@"topic"])), protect(dynamic_objc_cast<NSDictionary>(obj[@"userInfo"])), [replySender = WTF::move(replySender)] mutable {
             replySender(true);
         });
     });
@@ -517,7 +612,7 @@ void WebPushDaemon::handleIncomingPush(const PushSubscriptionSetIdentifier& iden
 {
 #if PLATFORM(IOS)
     if (getAllowedBundleIdentifier() != identifier.bundleIdentifier || !ensureWebClipCache().isWebClipVisible(identifier.bundleIdentifier, identifier.pushPartition)) {
-        RELEASE_LOG(Push, "Got incoming push from unexpected app: %{public}s", identifier.debugDescription().utf8().data());
+        RELEASE_LOG(Push, "Got incoming push from unexpected app: %{public}s", makeUTF8CString(identifier.debugDescription()));
         updateSubscriptionSetState();
         return;
     }
@@ -529,7 +624,7 @@ void WebPushDaemon::handleIncomingPush(const PushSubscriptionSetIdentifier& iden
     auto blockPtr = makeBlockPtr([identifier = crossThreadCopy(identifier), message = WTF::move(message)](UNNotificationSettings *settings) mutable {
         auto status = settings.authorizationStatus;
         if (status != UNAuthorizationStatusAuthorized) {
-            RELEASE_LOG_ERROR(Push, "Ignoring incoming push from app with invalid notification permission state %d: %{public}s", static_cast<int>(status), identifier.debugDescription().utf8().data());
+            RELEASE_LOG_ERROR(Push, "Ignoring incoming push from app with invalid notification permission state %d: %{public}s", static_cast<int>(status), makeUTF8CString(identifier.debugDescription()));
             return;
         }
 
@@ -564,7 +659,7 @@ void WebPushDaemon::handleIncomingPushImpl(const PushSubscriptionSetIdentifier& 
 #if ENABLE(DECLARATIVE_WEB_PUSH)
     String payloadString;
     if (message.pushData)
-        payloadString = String::fromUTF8(message.pushData->span());
+        payloadString = String::fromUTF8(borrow(*message.pushData)->span());
 
     if (!payloadString.isNull()) {
         auto exceptionOrPayload = WebCore::NotificationPayload::parseJSON(payloadString);
@@ -593,26 +688,36 @@ void WebPushDaemon::handleIncomingPushImpl(const PushSubscriptionSetIdentifier& 
     notifyClientPushMessageIsAvailable(identifier);
 }
 
-void WebPushDaemon::notifyClientPushMessageIsAvailable(const WebCore::PushSubscriptionSetIdentifier& subscriptionSetIdentifier)
-{
-    const auto& bundleIdentifier = subscriptionSetIdentifier.bundleIdentifier;
-    RELEASE_LOG(Push, "Launching %{public}s in response to push for %{public}s", bundleIdentifier.utf8().data(), subscriptionSetIdentifier.debugDescription().utf8().data());
-
 #if PLATFORM(MAC)
+void WebPushDaemon::launchClientToProcessPendingWork(const WebCore::PushSubscriptionSetIdentifier& subscriptionSetIdentifier, ShouldActivateClient shouldActivate)
+{
+    // The URL only wakes the client; clients must not parse anything out of it. On launch, the client
+    // pulls everything pending for each of its data stores (push messages and web push events).
     CFArrayRef urls = (__bridge CFArrayRef)@[ [NSURL URLWithString:@"x-webkit-app-launch://1"] ];
-    RetainPtr identifier = bundleIdentifier.createCFString();
+    RetainPtr identifier = subscriptionSetIdentifier.bundleIdentifier.createCFString();
 
+    bool activate = shouldActivate == ShouldActivateClient::Yes;
     CFDictionaryRef options = (__bridge CFDictionaryRef)@{
         (id)_kLSOpenOptionPreferRunningInstanceKey: @(kLSOpenRunningInstanceBehaviorUseRunningProcess),
-        (id)_kLSOpenOptionActivateKey: @NO,
+        (id)_kLSOpenOptionActivateKey: @(activate),
         (id)_kLSOpenOptionAddToRecentsKey: @NO,
-        (id)_kLSOpenOptionBackgroundLaunchKey: @YES,
-        (id)_kLSOpenOptionHideKey: @YES,
+        (id)_kLSOpenOptionBackgroundLaunchKey: @(!activate),
+        (id)_kLSOpenOptionHideKey: @(!activate),
     };
 
     _LSOpenURLsUsingBundleIdentifierWithCompletionHandler(urls, identifier.get(), options, ^(LSASNRef, Boolean, CFErrorRef cfError) {
-        RELEASE_LOG_ERROR_IF(cfError, Push, "Failed to launch process in response to push: %{public}@", (__bridge NSError *)cfError);
+        RELEASE_LOG_ERROR_IF(cfError, Push, "Failed to launch process to handle pending web push work: %{public}@", (__bridge NSError *)cfError);
     });
+}
+#endif // PLATFORM(MAC)
+
+void WebPushDaemon::notifyClientPushMessageIsAvailable(const WebCore::PushSubscriptionSetIdentifier& subscriptionSetIdentifier)
+{
+    const auto& bundleIdentifier = subscriptionSetIdentifier.bundleIdentifier;
+    RELEASE_LOG(Push, "Launching %{public}s in response to push for %{public}s", makeUTF8CString(bundleIdentifier), makeUTF8CString(subscriptionSetIdentifier.debugDescription()));
+
+#if PLATFORM(MAC)
+    launchClientToProcessPendingWork(subscriptionSetIdentifier, ShouldActivateClient::No);
 #elif PLATFORM(IOS) || PLATFORM(VISION)
     if (subscriptionSetIdentifier.pushPartition.isEmpty()) {
         RELEASE_LOG_ERROR(Push, "Cannot notify client app about web push action with empty pushPartition string");
@@ -625,9 +730,9 @@ void WebPushDaemon::notifyClientPushMessageIsAvailable(const WebCore::PushSubscr
 
 ALLOW_DEPRECATED_DECLARATIONS_BEGIN
         NSDictionary *options = @{
-            FBSOpenApplicationOptionKeyActivateForEvent: @{ FBSActivateForEventOptionTypeBackgroundContentFetching: @{ } },
-            FBSOpenApplicationOptionKeyPayloadURL : launchURL.get(),
-            FBSOpenApplicationOptionKeyPayloadOptions : @{ UIApplicationLaunchOptionsSourceApplicationKey : @"com.apple.WebKit.webpushd" },
+            PAL::FBSOpenApplicationOptionKeyActivateForEvent: @{ PAL::FBSActivateForEventOptionTypeBackgroundContentFetching: @{ } },
+            PAL::FBSOpenApplicationOptionKeyPayloadURL : launchURL.get(),
+            PAL::FBSOpenApplicationOptionKeyPayloadOptions : @{ UIApplicationLaunchOptionsSourceApplicationKey : @"com.apple.WebKit.webpushd" },
         };
 ALLOW_DEPRECATED_DECLARATIONS_END
 
@@ -661,16 +766,16 @@ ALLOW_DEPRECATED_DECLARATIONS_END
 
 ALLOW_DEPRECATED_DECLARATIONS_BEGIN
     FBSOpenApplicationOptions *options = [FBSOpenApplicationOptions optionsWithDictionary:@{
-        FBSOpenApplicationOptionKeyActivateForEvent: @{ FBSActivateForEventOptionTypeBackgroundContentFetching: @{ } },
+        PAL::FBSOpenApplicationOptionKeyActivateForEvent: @{ PAL::FBSActivateForEventOptionTypeBackgroundContentFetching: @{ } },
         FBSOpenApplicationOptionKeyActivateSuspended : @YES,
         FBSOpenApplicationOptionKeyActions : @[ action.get() ],
-        FBSOpenApplicationOptionKeyPayloadOptions : @{ UIApplicationLaunchOptionsSourceApplicationKey : @"com.apple.WebKit.webpushd" },
+        PAL::FBSOpenApplicationOptionKeyPayloadOptions : @{ UIApplicationLaunchOptionsSourceApplicationKey : @"com.apple.WebKit.webpushd" },
     }];
 ALLOW_DEPRECATED_DECLARATIONS_END
 
     // This function doesn't actually follow the create rule, therefore we don't use adoptNS on it.
     if (!m_openService)
-        m_openService = SBSCreateOpenApplicationService();
+        lazyInitialize(m_openService, retainPtr(SBSCreateOpenApplicationService()));
 
     [m_openService openApplication:bundleIdentifier.createNSString().get() withOptions:options completion:^(BSProcessHandle *process, NSError *error) {
         if (error)
@@ -711,10 +816,10 @@ void WebPushDaemon::silentPushTimerFired()
         auto origin = WebCore::SecurityOriginData::fromURL(URL { it->scope });
         auto originString = origin.toString();
         if (m_inspectedServiceWorkerOrigins.contains(origin))
-            RELEASE_LOG(Push, "showNotification not called in time for %{public}s (origin = %{sensitive}s), but not incrementing silent push count since it is being inspected", it->identifier.debugDescription().utf8().data(), originString.utf8().data());
+            RELEASE_LOG(Push, "showNotification not called in time for %{public}s (origin = %{sensitive}s), but not incrementing silent push count since it is being inspected", makeUTF8CString(it->identifier.debugDescription()), makeUTF8CString(originString));
         else {
             m_pushService->incrementSilentPushCount(it->identifier, originString, [identifier = it->identifier, originString](unsigned newSilentPushCount) {
-                RELEASE_LOG(Push, "showNotification not called in time for %{public}s (origin = %{sensitive}s), silent push count is now %u", identifier.debugDescription().utf8().data(), originString.utf8().data(), newSilentPushCount);
+                RELEASE_LOG(Push, "showNotification not called in time for %{public}s (origin = %{sensitive}s), silent push count is now %u", makeUTF8CString(identifier.debugDescription()), makeUTF8CString(originString), newSilentPushCount);
             });
         }
 
@@ -731,7 +836,7 @@ void WebPushDaemon::didShowNotification(const WebCore::PushSubscriptionSetIdenti
 
     for (auto it = m_potentialSilentPushes.begin(); it != m_potentialSilentPushes.end();) {
         if (it->identifier == identifier && it->scope == scope && it->expirationTime > now) {
-            RELEASE_LOG(Push, "showNotification called in time for %{public}s (origin = %{sensitive}s)", it->identifier.debugDescription().utf8().data(), it->scope.utf8().data());
+            RELEASE_LOG(Push, "showNotification called in time for %{public}s (origin = %{sensitive}s)", makeUTF8CString(it->identifier.debugDescription()), makeUTF8CString(it->scope));
             removedFirst = (it == m_potentialSilentPushes.begin());
             it = m_potentialSilentPushes.erase(it);
             break;
@@ -743,29 +848,29 @@ void WebPushDaemon::didShowNotification(const WebCore::PushSubscriptionSetIdenti
         rescheduleSilentPushTimer();
 }
 
-static bool connectionMatchesPendingPushMessage(const PushClientConnection& connection, const PushSubscriptionSetIdentifier& identifierForPendingPushMessage)
+static bool connectionMatchesPendingWork(const PushClientConnection& connection, const PushSubscriptionSetIdentifier& identifierForPendingWork)
 {
-    if (connection.hostAppCodeSigningIdentifier() != identifierForPendingPushMessage.bundleIdentifier)
+    if (connection.hostAppCodeSigningIdentifier() != identifierForPendingWork.bundleIdentifier)
         return false;
 
-    if (connection.dataStoreIdentifier() != identifierForPendingPushMessage.dataStoreIdentifier.asOptional())
+    if (connection.dataStoreIdentifier() != identifierForPendingWork.dataStoreIdentifier.asOptional())
         return false;
 
 #if PLATFORM(IOS)
     // If the connection did not specify a particular push partition (i.e. "implicit webclip mode"),
-    // then we'll return any pending message for that app. Otherwise, it has to match the partition
-    // specified in the message.
+    // then we'll return any pending work for that app. Otherwise, it has to match the partition
+    // the work was queued for.
     auto pushPartition = connection.pushPartitionIfExists();
-    return pushPartition.isEmpty() || pushPartition == identifierForPendingPushMessage.pushPartition;
+    return pushPartition.isEmpty() || pushPartition == identifierForPendingWork.pushPartition;
 #else
-    return equalIgnoringNullity(connection.pushPartitionIfExists(), identifierForPendingPushMessage.pushPartition);
+    return equalIgnoringNullity(connection.pushPartitionIfExists(), identifierForPendingWork.pushPartition);
 #endif
 }
 
 void WebPushDaemon::getPendingPushMessage(PushClientConnection& connection, CompletionHandler<void(const std::optional<WebKit::WebPushMessage>&)>&& replySender)
 {
     auto pendingPushMessage = m_pendingPushMessages.takeFirst([&](const PendingPushMessage& candidate) {
-        return connectionMatchesPendingPushMessage(connection, candidate.identifier);
+        return connectionMatchesPendingWork(connection, candidate.identifier);
     });
 
     if (pendingPushMessage.identifier.bundleIdentifier.isEmpty()) {
@@ -784,8 +889,7 @@ void WebPushDaemon::getPendingPushMessage(PushClientConnection& connection, Comp
     WEBPUSHDAEMON_RELEASE_LOG(Push, "Fetched 1 push message, %zu remaining", m_pendingPushMessages.size());
     replySender(WTF::move(pendingPushMessage.message));
 
-    if (m_pendingPushMessages.isEmpty())
-        releaseIncomingPushTransaction();
+    releaseIncomingPushTransactionIfIdle();
 }
 
 void WebPushDaemon::getPendingPushMessages(PushClientConnection& connection, CompletionHandler<void(const Vector<WebKit::WebPushMessage>&)>&& replySender)
@@ -795,7 +899,7 @@ void WebPushDaemon::getPendingPushMessages(PushClientConnection& connection, Com
 
     while (!m_pendingPushMessages.isEmpty()) {
         auto pendingPushMessage = m_pendingPushMessages.takeFirst();
-        if (connectionMatchesPendingPushMessage(connection, pendingPushMessage.identifier))
+        if (connectionMatchesPendingWork(connection, pendingPushMessage.identifier))
             result.append(WTF::move(pendingPushMessage.message));
         else
             newPendingPushMessages.append(WTF::move(pendingPushMessage));
@@ -806,11 +910,10 @@ void WebPushDaemon::getPendingPushMessages(PushClientConnection& connection, Com
 
     replySender(WTF::move(result));
 
-    if (m_pendingPushMessages.isEmpty())
-        releaseIncomingPushTransaction();
+    releaseIncomingPushTransactionIfIdle();
 }
 
-void WebPushDaemon::getPushTopicsForTesting(PushClientConnection& connection, CompletionHandler<void(Vector<String>, Vector<String>)>&& completionHandler)
+void WebPushDaemon::getPushTopicsForTesting(PushClientConnection& connection, CompletionHandler<void(Vector<String>&&, Vector<String>&&)>&& completionHandler)
 {
     if (!connection.hostAppHasPushInjectEntitlement()) {
         WEBPUSHDAEMON_RELEASE_LOG_ERROR(Push, "Need entitlement to get push topics");
@@ -827,12 +930,12 @@ void WebPushDaemon::getPushTopicsForTesting(PushClientConnection& connection, Co
     });
 }
 
-void WebPushDaemon::subscribeToPushService(PushClientConnection& connection, const URL& scopeURL, const Vector<uint8_t>& vapidPublicKey, CompletionHandler<void(const Expected<WebCore::PushSubscriptionData, WebCore::ExceptionData>&)>&& replySender)
+void WebPushDaemon::subscribeToPushService(PushClientConnection& connection, const URL& scopeURL, const Vector<uint8_t>& vapidPublicKey, CompletionHandler<void(const std::expected<WebCore::PushSubscriptionData, WebCore::ExceptionData>&)>&& replySender)
 {
     auto origin = SecurityOriginData::fromURL(scopeURL);
     auto maybeIdentifier = connection.subscriptionSetIdentifierForOrigin(origin);
     if (!maybeIdentifier) {
-        WEBPUSHDAEMON_RELEASE_LOG_ERROR(Push, "No web clip associated with origin %{sensitive}s", origin.toString().ascii().data());
+        WEBPUSHDAEMON_RELEASE_LOG_ERROR(Push, "No web clip associated with origin %{sensitive}s", makeUTF8CString(origin.toString()));
         return replySender(makeUnexpected(WebCore::ExceptionData { WebCore::ExceptionCode::NotAllowedError, "User denied push permission"_s }));
     }
     auto identifier = WTF::move(*maybeIdentifier);
@@ -843,7 +946,7 @@ void WebPushDaemon::subscribeToPushService(PushClientConnection& connection, con
     auto webClipOrigin = SecurityOriginData::fromURL(URL { [webClip pageURL] });
 
     if (origin.isNull() || origin.isOpaque() || origin != webClipOrigin) {
-        WEBPUSHDAEMON_RELEASE_LOG(Push, "Cannot subscribe because web clip origin %{sensitive}s does not match expected origin %{sensitive}s", webClipOrigin.toString().utf8().data(), origin.toString().utf8().data());
+        WEBPUSHDAEMON_RELEASE_LOG(Push, "Cannot subscribe because web clip origin %{sensitive}s does not match expected origin %{sensitive}s", makeUTF8CString(webClipOrigin.toString()), makeUTF8CString(origin.toString()));
         return replySender(makeUnexpected(WebCore::ExceptionData { WebCore::ExceptionCode::NotAllowedError, "User denied push permission"_s }));
     }
 #endif
@@ -853,7 +956,7 @@ void WebPushDaemon::subscribeToPushService(PushClientConnection& connection, con
     RetainPtr center = adoptNS([[m_userNotificationCenterClass.get() alloc] initWithBundleIdentifier:notificationCenterBundleIdentifier.get()]);
     UNNotificationSettings *settings = [center notificationSettings];
     if (settings.authorizationStatus != UNAuthorizationStatusAuthorized) {
-        WEBPUSHDAEMON_RELEASE_LOG(Push, "Cannot subscribe because web clip origin %{sensitive}s does not have correct permissions", origin.toString().utf8().data());
+        WEBPUSHDAEMON_RELEASE_LOG(Push, "Cannot subscribe because web clip origin %{sensitive}s does not have correct permissions", makeUTF8CString(origin.toString()));
         return replySender(makeUnexpected(WebCore::ExceptionData { WebCore::ExceptionCode::NotAllowedError, "User denied push permission"_s }));
     }
 #endif
@@ -869,12 +972,12 @@ void WebPushDaemon::subscribeToPushService(PushClientConnection& connection, con
     });
 }
 
-void WebPushDaemon::unsubscribeFromPushService(PushClientConnection& connection, const URL& scopeURL, std::optional<WebCore::PushSubscriptionIdentifier> subscriptionIdentifier, CompletionHandler<void(const Expected<bool, WebCore::ExceptionData>&)>&& replySender)
+void WebPushDaemon::unsubscribeFromPushService(PushClientConnection& connection, const URL& scopeURL, std::optional<WebCore::PushSubscriptionIdentifier> subscriptionIdentifier, CompletionHandler<void(const std::expected<bool, WebCore::ExceptionData>&)>&& replySender)
 {
     auto origin = SecurityOriginData::fromURL(scopeURL);
     auto maybeIdentifier = connection.subscriptionSetIdentifierForOrigin(origin);
     if (!maybeIdentifier) {
-        WEBPUSHDAEMON_RELEASE_LOG_ERROR(Push, "No web clip associated with origin %{sensitive}s", origin.toString().ascii().data());
+        WEBPUSHDAEMON_RELEASE_LOG_ERROR(Push, "No web clip associated with origin %{sensitive}s", makeUTF8CString(origin.toString()));
         return replySender(false);
     }
 
@@ -889,12 +992,12 @@ void WebPushDaemon::unsubscribeFromPushService(PushClientConnection& connection,
     });
 }
 
-void WebPushDaemon::getPushSubscription(PushClientConnection& connection, const URL& scopeURL, CompletionHandler<void(const Expected<std::optional<WebCore::PushSubscriptionData>, WebCore::ExceptionData>&)>&& replySender)
+void WebPushDaemon::getPushSubscription(PushClientConnection& connection, const URL& scopeURL, CompletionHandler<void(const std::expected<std::optional<WebCore::PushSubscriptionData>, WebCore::ExceptionData>&)>&& replySender)
 {
     auto origin = SecurityOriginData::fromURL(scopeURL);
     auto maybeIdentifier = connection.subscriptionSetIdentifierForOrigin(origin);
     if (!maybeIdentifier) {
-        WEBPUSHDAEMON_RELEASE_LOG_ERROR(Push, "No web clip associated with origin %{sensitive}s", origin.toString().ascii().data());
+        WEBPUSHDAEMON_RELEASE_LOG_ERROR(Push, "No web clip associated with origin %{sensitive}s", makeUTF8CString(origin.toString()));
         return replySender(std::optional<WebCore::PushSubscriptionData> { });
     }
 
@@ -913,7 +1016,7 @@ void WebPushDaemon::incrementSilentPushCount(PushClientConnection& connection, c
 {
     auto maybeIdentifier = connection.subscriptionSetIdentifierForOrigin(securityOrigin);
     if (!maybeIdentifier) {
-        WEBPUSHDAEMON_RELEASE_LOG_ERROR(Push, "No web clip associated with origin %{sensitive}s", securityOrigin.toString().ascii().data());
+        WEBPUSHDAEMON_RELEASE_LOG_ERROR(Push, "No web clip associated with origin %{sensitive}s", makeUTF8CString(securityOrigin.toString()));
         return replySender(0);
     }
 
@@ -953,7 +1056,7 @@ void WebPushDaemon::removePushSubscriptionsForOrigin(PushClientConnection& conne
 {
     auto maybeIdentifier = connection.subscriptionSetIdentifierForOrigin(securityOrigin);
     if (!maybeIdentifier) {
-        WEBPUSHDAEMON_RELEASE_LOG_ERROR(Push, "No web clip associated with origin %{sensitive}s", securityOrigin.toString().ascii().data());
+        WEBPUSHDAEMON_RELEASE_LOG_ERROR(Push, "No web clip associated with origin %{sensitive}s", makeUTF8CString(securityOrigin.toString()));
         return replySender(0);
     }
 
@@ -995,7 +1098,7 @@ void WebPushDaemon::setPublicTokenForTesting(PushClientConnection& connection, c
             return;
         }
 
-        daemon.m_pushService->setPublicTokenForTesting(Vector<uint8_t> { publicToken.utf8().span() });
+        daemon.m_pushService->setPublicTokenForTesting(utf8Bytes(publicToken));
         replySender();
     });
 }
@@ -1007,12 +1110,104 @@ void WebPushDaemon::showNotification(PushClientConnection& connection, const Web
     auto origin = SecurityOriginData::fromURL(URL { notificationData.originString });
     std::optional<WebCore::PushSubscriptionSetIdentifier> maybeIdentifier = connection.subscriptionSetIdentifierForOrigin(origin);
     if (!maybeIdentifier) {
-        WEBPUSHDAEMON_RELEASE_LOG_ERROR(Push, "No web clip associated with origin %{sensitive}s", origin.toString().ascii().data());
+        WEBPUSHDAEMON_RELEASE_LOG_ERROR(Push, "No web clip associated with origin %{sensitive}s", makeUTF8CString(origin.toString()));
         return completionHandler();
     }
 
+#if PLATFORM(MAC)
+    if (connection.usesBuiltInWebCenters())
+        return showNotificationOnWebCenter(connection, *maybeIdentifier, notificationData, WTF::move(completionHandler));
+#endif
+
     showNotification(*maybeIdentifier, notificationData, resources, std::nullopt, WTF::move(completionHandler));
 }
+
+#if PLATFORM(MAC)
+
+void WebPushDaemon::showNotificationOnWebCenter(PushClientConnection& connection, const PushSubscriptionSetIdentifier& identifier, const WebCore::NotificationData& notificationData, CompletionHandler<void()>&& completionHandler)
+{
+    auto origin = SecurityOriginData::fromURL(URL { notificationData.originString });
+    auto host = webCenterDisplayHost(origin);
+    auto centerIdentifier = webCenterIdentifier(connection.hostAppCodeSigningIdentifier(), origin);
+    if (centerIdentifier.isEmpty()) {
+        WEBPUSHDAEMON_RELEASE_LOG_ERROR(Push, "No web center for origin %{sensitive}s", makeUTF8CString(origin.toString()));
+        return completionHandler();
+    }
+
+    ensureWebCenterBundle(webCenterBundlesDirectory(), centerIdentifier, host);
+
+ALLOW_DEPRECATED_DECLARATIONS_BEGIN
+    RetainPtr<id> center;
+    if (m_usingMockPushService)
+        center = [_WKMockWebNotificationCenter _centerForIdentifier:centerIdentifier.createNSString().get() type:_NSUserNotificationCenterTypeWeb];
+    else
+        center = [NSUserNotificationCenter _centerForIdentifier:centerIdentifier.createNSString().get() type:_NSUserNotificationCenterTypeWeb];
+
+    if ([center _notificationsDisabled]) {
+        WEBPUSHDAEMON_RELEASE_LOG(Push, "Not showing notification because web center %{sensitive}s is turned off", makeUTF8CString(centerIdentifier));
+
+        // Mark the notification as shown (don't penalize the site's service worker as if it did a silent push)
+        didShowNotification(identifier, notificationData.serviceWorkerRegistrationURL.string());
+        return completionHandler();
+    }
+
+    RetainPtr notification = adoptNS([[NSUserNotification alloc] init]);
+    notification.get().identifier = notificationData.notificationID.toString().createNSString().get();
+    notification.get().title = notificationData.title.createNSString().get();
+    notification.get().subtitle = host.createNSString().get();
+    notification.get().informativeText = notificationData.body.createNSString().get();
+    notification.get().hasActionButton = NO;
+    if (platformShouldPlaySound(notificationData))
+        notification.get().soundName = NSUserNotificationDefaultSoundName;
+    notification.get().userInfo = webCenterNotificationUserInfo(notificationData).get();
+
+    [center deliverNotification:notification.get()];
+ALLOW_DEPRECATED_DECLARATIONS_END
+
+    didShowNotification(identifier, notificationData.serviceWorkerRegistrationURL.string());
+    completionHandler();
+}
+
+void WebPushDaemon::getWebCenterNotificationsForTesting(PushClientConnection&, CompletionHandler<void(Vector<String>&&)>&& completionHandler)
+{
+    if (!m_usingMockPushService)
+        return completionHandler({ });
+
+    completionHandler(makeVector<String>(retainPtr([_WKMockWebNotificationCenter deliveredNotificationDescriptionsForTesting]).get()));
+}
+
+String WebPushDaemon::webCenterBundlesDirectory() const
+{
+    if (m_usingMockPushService)
+        return webCenterBundlesDirectoryForTesting();
+
+ALLOW_DEPRECATED_DECLARATIONS_BEGIN
+    RetainPtr<NSString> searchPath = [NSUserNotificationCenter _searchPathForCenterType:_NSUserNotificationCenterTypeWeb];
+ALLOW_DEPRECATED_DECLARATIONS_END
+    return searchPath.get();
+}
+
+void WebPushDaemon::getWebCenterBundlesDirectoryForTesting(PushClientConnection&, CompletionHandler<void(String&&)>&& completionHandler)
+{
+    if (!m_usingMockPushService)
+        return completionHandler({ });
+
+    completionHandler(webCenterBundlesDirectory());
+}
+
+void WebPushDaemon::setWebCenterNotificationsDisabledForTesting(PushClientConnection&, const String& centerIdentifier, bool disabled, CompletionHandler<void()>&& completionHandler)
+{
+    if (!m_usingMockPushService)
+        return completionHandler();
+
+ALLOW_DEPRECATED_DECLARATIONS_BEGIN
+    RetainPtr<_WKMockWebNotificationCenter> center = [_WKMockWebNotificationCenter _centerForIdentifier:centerIdentifier.createNSString().get() type:_NSUserNotificationCenterTypeWeb];
+ALLOW_DEPRECATED_DECLARATIONS_END
+    center.get()._notificationsDisabled = disabled;
+    completionHandler();
+}
+
+#endif // PLATFORM(MAC)
 
 void WebPushDaemon::showNotification(const WebCore::PushSubscriptionSetIdentifier& identifier, const WebCore::NotificationData& notificationData, RefPtr<WebCore::NotificationResources> resources, std::optional<unsigned long long> appBadge, CompletionHandler<void()>&& completionHandler)
 {
@@ -1067,12 +1262,12 @@ ALLOW_NONLITERAL_FORMAT_END
     [center addNotificationRequest:request.get() withCompletionHandler:blockPtr.get()];
 }
 
-void WebPushDaemon::getNotifications(PushClientConnection& connection, const URL& registrationURL, const String& tag, CompletionHandler<void(Expected<Vector<WebCore::NotificationData>, WebCore::ExceptionData>&&)>&& completionHandler)
+void WebPushDaemon::getNotifications(PushClientConnection& connection, const URL& registrationURL, const String& tag, CompletionHandler<void(std::expected<Vector<WebCore::NotificationData>, WebCore::ExceptionData>&&)>&& completionHandler)
 {
     auto origin = SecurityOriginData::fromURL(registrationURL);
     auto maybeIdentifier = connection.subscriptionSetIdentifierForOrigin(origin);
     if (!maybeIdentifier) {
-        WEBPUSHDAEMON_RELEASE_LOG_ERROR(Push, "No web clip associated with origin %{sensitive}s", origin.toString().ascii().data());
+        WEBPUSHDAEMON_RELEASE_LOG_ERROR(Push, "No web clip associated with origin %{sensitive}s", makeUTF8CString(origin.toString()));
         return completionHandler(Vector<WebCore::NotificationData> { });
     }
     auto identifier = WTF::move(*maybeIdentifier);
@@ -1086,7 +1281,7 @@ void WebPushDaemon::getNotifications(PushClientConnection& connection, const URL
             for (UNNotification *notification in notifications.get()) {
                 auto notificationData = WebCore::NotificationData::fromDictionary(retainPtr(notification.request.content.userInfo).get());
                 if (!notificationData) {
-                    RELEASE_LOG_ERROR(Push, "WebPushDaemon::getNotifications error: skipping notification with invalid Notification userInfo for subscription %{public}s", identifier.debugDescription().utf8().data());
+                    RELEASE_LOG_ERROR(Push, "WebPushDaemon::getNotifications error: skipping notification with invalid Notification userInfo for subscription %{public}s", makeUTF8CString(identifier.debugDescription()));
                     continue;
                 }
 
@@ -1095,7 +1290,7 @@ void WebPushDaemon::getNotifications(PushClientConnection& connection, const URL
 
                 notificationDatas.append(*notificationData);
             }
-            RELEASE_LOG(Push, "WebPushDaemon::getNotifications: returned %zu notifications for subscription %{public}s", notificationDatas.size(), identifier.debugDescription().utf8().data());
+            RELEASE_LOG(Push, "WebPushDaemon::getNotifications: returned %zu notifications for subscription %{public}s", notificationDatas.size(), makeUTF8CString(identifier.debugDescription()));
             completionHandler(notificationDatas);
         });
     });
@@ -1107,7 +1302,7 @@ void WebPushDaemon::cancelNotification(PushClientConnection& connection, WebCore
 {
     auto maybeIdentifier = connection.subscriptionSetIdentifierForOrigin(origin);
     if (!maybeIdentifier) {
-        WEBPUSHDAEMON_RELEASE_LOG_ERROR(Push, "No web clip associated with origin %{sensitive}s", origin.toString().ascii().data());
+        WEBPUSHDAEMON_RELEASE_LOG_ERROR(Push, "No web clip associated with origin %{sensitive}s", makeUTF8CString(origin.toString()));
         return;
     }
     auto identifier = WTF::move(*maybeIdentifier);
@@ -1124,7 +1319,7 @@ void WebPushDaemon::getPushPermissionState(PushClientConnection& connection, con
 {
     auto maybeIdentifier = connection.subscriptionSetIdentifierForOrigin(origin);
     if (!maybeIdentifier) {
-        WEBPUSHDAEMON_RELEASE_LOG_ERROR(Push, "No web clip associated with origin %{sensitive}s", origin.toString().ascii().data());
+        WEBPUSHDAEMON_RELEASE_LOG_ERROR(Push, "No web clip associated with origin %{sensitive}s", makeUTF8CString(origin.toString()));
         return replySender(WebCore::PushPermissionState::Denied);
     }
     auto identifier = WTF::move(*maybeIdentifier);
@@ -1140,7 +1335,7 @@ void WebPushDaemon::getPushPermissionState(PushClientConnection& connection, con
     auto webClipOrigin = WebCore::SecurityOriginData::fromURL(URL { [webClip pageURL] });
 
     if (origin.isNull() || origin.isOpaque() || origin != webClipOrigin) {
-        WEBPUSHDAEMON_RELEASE_LOG(Push, "Denied push permission because web clip origin %{sensitive}s does not match expected origin %{sensitive}s", webClipOrigin.toString().utf8().data(), origin.toString().utf8().data());
+        WEBPUSHDAEMON_RELEASE_LOG(Push, "Denied push permission because web clip origin %{sensitive}s does not match expected origin %{sensitive}s", makeUTF8CString(webClipOrigin.toString()), makeUTF8CString(origin.toString()));
         return replySender(WebCore::PushPermissionState::Denied);
     }
 #endif
@@ -1157,7 +1352,7 @@ void WebPushDaemon::getPushPermissionState(PushClientConnection& connection, con
             default: return WebCore::PushPermissionState::Prompt;
             }
         }(settings.authorizationStatus);
-        RELEASE_LOG(Push, "getPushPermissionState for %{sensitive}s with result: %u", originString.utf8().data(), static_cast<unsigned>(permissionState));
+        RELEASE_LOG(Push, "getPushPermissionState for %{sensitive}s with result: %u", makeUTF8CString(originString), static_cast<unsigned>(permissionState));
 
         WorkQueue::mainSingleton().dispatch([replySender = WTF::move(replySender), permissionState] mutable {
             replySender(permissionState);
@@ -1171,7 +1366,7 @@ void WebPushDaemon::requestPushPermission(PushClientConnection& connection, cons
 {
     auto maybeIdentifier = connection.subscriptionSetIdentifierForOrigin(origin);
     if (!maybeIdentifier) {
-        WEBPUSHDAEMON_RELEASE_LOG_ERROR(Push, "No web clip associated with origin %{sensitive}s", origin.toString().ascii().data());
+        WEBPUSHDAEMON_RELEASE_LOG_ERROR(Push, "No web clip associated with origin %{sensitive}s", makeUTF8CString(origin.toString()));
         return replySender(false);
     }
     auto identifier = WTF::move(*maybeIdentifier);
@@ -1187,7 +1382,7 @@ void WebPushDaemon::requestPushPermission(PushClientConnection& connection, cons
     auto webClipOrigin = WebCore::SecurityOriginData::fromURL(URL { [webClip pageURL] });
 
     if (origin.isNull() || origin.isOpaque() || origin != webClipOrigin) {
-        WEBPUSHDAEMON_RELEASE_LOG(Push, "Denied push permission because web clip origin %{sensitive}s does not match expected origin %{sensitive}s", webClipOrigin.toString().utf8().data(), origin.toString().utf8().data());
+        WEBPUSHDAEMON_RELEASE_LOG(Push, "Denied push permission because web clip origin %{sensitive}s does not match expected origin %{sensitive}s", makeUTF8CString(webClipOrigin.toString()), makeUTF8CString(origin.toString()));
         return replySender(false);
     }
 #endif
@@ -1198,9 +1393,9 @@ void WebPushDaemon::requestPushPermission(PushClientConnection& connection, cons
 
     auto blockPtr = makeBlockPtr([originString = crossThreadCopy(origin.toString()), replySender = WTF::move(replySender)](BOOL granted, NSError *error) mutable {
         if (error)
-            RELEASE_LOG_ERROR(Push, "Failed to request push permission for %{sensitive}s: %{public}@", originString.utf8().data(), error);
+            RELEASE_LOG_ERROR(Push, "Failed to request push permission for %{sensitive}s: %{public}@", makeUTF8CString(originString), error);
         else
-            RELEASE_LOG(Push, "Requested push permission for %{sensitive}s with result: %d", originString.utf8().data(), granted);
+            RELEASE_LOG(Push, "Requested push permission for %{sensitive}s with result: %d", makeUTF8CString(originString), granted);
 
         WorkQueue::mainSingleton().dispatch([replySender = WTF::move(replySender), granted] mutable {
             replySender(granted);
@@ -1214,7 +1409,7 @@ void WebPushDaemon::setAppBadge(PushClientConnection& connection, WebCore::Secur
 {
     auto maybeIdentifier = connection.subscriptionSetIdentifierForOrigin(badgeOriginData);
     if (!maybeIdentifier) {
-        WEBPUSHDAEMON_RELEASE_LOG_ERROR(Push, "No web clip associated with origin %{sensitive}s", badgeOriginData.toString().ascii().data());
+        WEBPUSHDAEMON_RELEASE_LOG_ERROR(Push, "No web clip associated with origin %{sensitive}s", makeUTF8CString(badgeOriginData.toString()));
         return;
     }
 
@@ -1287,6 +1482,65 @@ void WebPushDaemon::setProtocolVersionForTesting(PushClientConnection& connectio
     completionHandler();
 }
 
+bool WebPushDaemon::enqueueNotificationClick(const PushSubscriptionSetIdentifier& identifier, WebCore::NotificationData&& notificationData)
+{
+    // Only clicks on persistent notifications, which have a service worker registration to handle them, are queued.
+    // FIXME: Deliver clicks on non-persistent notifications to the web process that showed them.
+    if (!notificationData.serviceWorkerRegistrationURL.isValid()) {
+        RELEASE_LOG_ERROR(Push, "Dropping click on a notification without a valid service worker registration URL for %{public}s", makeUTF8CString(identifier.debugDescription()));
+        return false;
+    }
+
+#if PLATFORM(MAC)
+    ensureIncomingPushTransaction();
+    m_pendingNotificationClicks.append({ identifier, WTF::move(notificationData) });
+    RELEASE_LOG(Push, "Queued notification click for %{public}s, %zu pending", makeUTF8CString(identifier.debugDescription()), m_pendingNotificationClicks.size());
+
+    launchClientToProcessPendingWork(identifier, ShouldActivateClient::Yes);
+    return true;
+#else
+    RELEASE_LOG_ERROR(Push, "Dropping notification click for %{public}s: no way to wake the app on this platform", makeUTF8CString(identifier.debugDescription()));
+    return false;
+#endif
+}
+
+void WebPushDaemon::getPendingNotificationClicks(PushClientConnection& connection, CompletionHandler<void(Vector<WebCore::NotificationData>&&)>&& replySender)
+{
+    Vector<WebCore::NotificationData> result;
+    Deque<PendingNotificationClick> remainingClicks;
+
+    while (!m_pendingNotificationClicks.isEmpty()) {
+        auto pendingClick = m_pendingNotificationClicks.takeFirst();
+        if (connectionMatchesPendingWork(connection, pendingClick.identifier))
+            result.append(WTF::move(pendingClick.notificationData));
+        else
+            remainingClicks.append(WTF::move(pendingClick));
+    }
+
+    m_pendingNotificationClicks = WTF::move(remainingClicks);
+    WEBPUSHDAEMON_RELEASE_LOG(Push, "Fetched %zu notification clicks, %zu remaining", result.size(), m_pendingNotificationClicks.size());
+
+    replySender(WTF::move(result));
+
+    releaseIncomingPushTransactionIfIdle();
+}
+
+void WebPushDaemon::injectNotificationClickForTesting(PushClientConnection& connection, WebCore::NotificationData&& notificationData, CompletionHandler<void(bool)>&& replySender)
+{
+    if (!connection.hostAppHasPushInjectEntitlement()) {
+        WEBPUSHDAEMON_RELEASE_LOG_ERROR(Push, "Attempting to inject a notification click from an unentitled process");
+        return replySender(false);
+    }
+
+    if (connection.hostAppCodeSigningIdentifier().isEmpty()) {
+        WEBPUSHDAEMON_RELEASE_LOG_ERROR(Push, "Cannot inject a notification click without a target app bundle identifier");
+        return replySender(false);
+    }
+
+    PushSubscriptionSetIdentifier identifier { .bundleIdentifier = connection.hostAppCodeSigningIdentifier(), .pushPartition = connection.pushPartitionIfExists(), .dataStoreIdentifier = connection.dataStoreIdentifier() };
+    replySender(enqueueNotificationClick(identifier, WTF::move(notificationData)));
+}
+
 void WebPushDaemon::setServiceWorkerOriginIsBeingInspected(const WebCore::SecurityOriginData& origin, bool isInspected)
 {
     auto result = m_inspectedServiceWorkerOrigins.add(origin, 0);
@@ -1295,10 +1549,10 @@ void WebPushDaemon::setServiceWorkerOriginIsBeingInspected(const WebCore::Securi
         auto count = --result.iterator->value;
         if (count <= 0)
             m_inspectedServiceWorkerOrigins.remove(result.iterator);
-        RELEASE_LOG(Push, "Service worker for origin %{sensitive}s no longer being inspected (inspection count = %d)", origin.toString().utf8().data(), count);
+        RELEASE_LOG(Push, "Service worker for origin %{sensitive}s no longer being inspected (inspection count = %d)", makeUTF8CString(origin.toString()), count);
     } else {
         auto count = ++result.iterator->value;
-        RELEASE_LOG(Push, "Service worker for origin %{sensitive}s is being inspected (inspection count = %d); suspending silent push enforcement", origin.toString().utf8().data(), count);
+        RELEASE_LOG(Push, "Service worker for origin %{sensitive}s is being inspected (inspection count = %d); suspending silent push enforcement", makeUTF8CString(origin.toString()), count);
     }
 }
 

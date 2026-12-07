@@ -35,11 +35,11 @@ class WebSocketTask;
 
 class NetworkSessionCurl final : public NetworkSession {
 public:
-    static std::unique_ptr<NetworkSession> create(NetworkProcess& networkProcess, const NetworkSessionCreationParameters& parameters)
+    static std::unique_ptr<NetworkSession> create(const NetworkSessionCreationParameters& parameters)
     {
-        return makeUnique<NetworkSessionCurl>(networkProcess, parameters);
+        return makeUnique<NetworkSessionCurl>(parameters);
     }
-    NetworkSessionCurl(NetworkProcess&, const NetworkSessionCreationParameters&);
+    NetworkSessionCurl(const NetworkSessionCreationParameters&);
     ~NetworkSessionCurl();
 
     void clearAlternativeServices(WallTime) override;
@@ -47,7 +47,7 @@ public:
     void didReceiveChallenge(WebSocketTask&, WebCore::AuthenticationChallenge&&, CompletionHandler<void(WebKit::AuthenticationChallengeDisposition, const WebCore::Credential&)>&&);
 
 private:
-    RefPtr<WebSocketTask> createWebSocketTask(WebPageProxyIdentifier, std::optional<WebCore::FrameIdentifier>, std::optional<WebCore::PageIdentifier>, NetworkSocketChannel&, const WebCore::ResourceRequest&, const String& protocol, const WebCore::ClientOrigin&, bool, bool, OptionSet<WebCore::AdvancedPrivacyProtections>, WebCore::StoredCredentialsPolicy, WebCore::IsInitiatedByDedicatedWorker) final;
+    RefPtr<WebSocketTask> createWebSocketTask(WebPageProxyIdentifier, std::optional<WebCore::FrameIdentifier>, std::optional<WebCore::PageIdentifier>, NetworkSocketChannel&, const WebCore::ResourceRequest&, const String& protocol, const WebCore::ClientOrigin&, bool, bool, OptionSet<WebCore::AdvancedPrivacyProtections>, WebCore::StoredCredentialsPolicy, WebCore::IsInitiatedByWorker) final;
 };
 
 } // namespace WebKit

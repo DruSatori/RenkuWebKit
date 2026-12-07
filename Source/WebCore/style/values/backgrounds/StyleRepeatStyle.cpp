@@ -31,8 +31,7 @@
 #include "StyleBuilderChecking.h"
 #include "StyleKeyword+CSSValueConversion.h"
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 // MARK: - Conversion
 
@@ -58,7 +57,7 @@ auto CSSValueConversion<RepeatStyle>::operator()(BuilderState& state, const CSSV
         };
     }
 
-    if (keywordValue->valueID() == CSSValueRepeatX) {
+    if (keywordValue->valueID() == CSSValueID::RepeatX) {
         return RepeatStyle {
             .values {
                 FillRepeat::Repeat,
@@ -66,7 +65,7 @@ auto CSSValueConversion<RepeatStyle>::operator()(BuilderState& state, const CSSV
             }
         };
     }
-    if (keywordValue->valueID() == CSSValueRepeatY) {
+    if (keywordValue->valueID() == CSSValueID::RepeatY) {
         return RepeatStyle {
             .values {
                 FillRepeat::NoRepeat,
@@ -84,5 +83,4 @@ auto CSSValueConversion<RepeatStyle>::operator()(BuilderState& state, const CSSV
     };
 }
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

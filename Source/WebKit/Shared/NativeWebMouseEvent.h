@@ -73,7 +73,7 @@ public:
     static Ref<NativeWebMouseEvent> create(const NativeWebMouseEvent&);
     static Ref<NativeWebMouseEvent> create(GdkEvent*, int, std::optional<WebCore::FloatSize>);
     static Ref<NativeWebMouseEvent> create(GdkEvent*, const WebCore::DoublePoint&, int, std::optional<WebCore::FloatSize>);
-    static Ref<NativeWebMouseEvent> create(WebEventType, WebMouseEventButton, unsigned short buttons, const WebCore::DoublePoint& position, const WebCore::DoublePoint& globalPosition, int clickCount, OptionSet<WebEventModifier> modifiers, std::optional<WebCore::FloatSize>, WebCore::PointerID, const String& pointerType, WebCore::PlatformMouseEvent::IsTouch isTouchEvent);
+    static Ref<NativeWebMouseEvent> create(WebEventType, WebMouseEventButton, unsigned short buttons, const WebCore::DoublePoint& position, const WebCore::DoublePoint& globalPosition, int clickCount, OptionSet<WebEventModifier> modifiers, std::optional<WebCore::FloatSize>, WebCore::PointerID, const String& pointerType, WebCore::PlatformMouseEvent::IsTouch isTouchEvent, WebMouseEventSyntheticClickType = WebMouseEventSyntheticClickType::NoTap);
     static Ref<NativeWebMouseEvent> create(const WebCore::DoublePoint&);
 #elif PLATFORM(IOS_FAMILY)
     static Ref<NativeWebMouseEvent> create(::WebEvent *);
@@ -95,11 +95,11 @@ public:
 #endif
 
 #if USE(APPKIT)
-    NSEvent* nativeEvent() const { return m_nativeEvent.get(); }
+    NSEvent* nativeEvent() const LIFETIME_BOUND { return m_nativeEvent.get(); }
 #elif PLATFORM(GTK)
     const GdkEvent* nativeEvent() const { return m_nativeEvent.get(); }
 #elif PLATFORM(IOS_FAMILY)
-    ::WebEvent* nativeEvent() const { return m_nativeEvent.get(); }
+    ::WebEvent* nativeEvent() const LIFETIME_BOUND { return m_nativeEvent.get(); }
 #elif PLATFORM(WIN)
     const MSG* nativeEvent() const LIFETIME_BOUND { return &m_nativeEvent; }
 #elif PLATFORM(HAIKU)
@@ -112,7 +112,7 @@ private:
 #if USE(APPKIT)
     NativeWebMouseEvent(WebMouseEventInit&&, NSEvent *);
 
-    RetainPtr<NSEvent> m_nativeEvent;
+    const RetainPtr<NSEvent> m_nativeEvent;
 #elif PLATFORM(GTK) && USE(GTK4)
     NativeWebMouseEvent(WebMouseEventInit&&, GdkEvent*);
 
@@ -124,7 +124,7 @@ private:
 #elif PLATFORM(IOS_FAMILY)
     NativeWebMouseEvent(WebMouseEventInit&&, ::WebEvent *);
 
-    RetainPtr<::WebEvent> m_nativeEvent;
+    const RetainPtr<::WebEvent> m_nativeEvent;
 #elif PLATFORM(WIN)
     NativeWebMouseEvent(WebMouseEventInit&&, const MSG&);
 
@@ -134,7 +134,10 @@ private:
 
     const BMessage m_nativeEvent;
 #else
-    explicit NativeWebMouseEvent(WebMouseEventInit&&);
+    explicit NativeWebMouseEvent(WebMouseEventInit&& init)
+        : WebMouseEvent(WTF::move(init.event), WTF::move(init.mouse))
+    {
+    }
 #endif
 };
 

@@ -28,6 +28,7 @@
 
 #pragma once
 
+#include "AsyncReplyID.h"
 #include "ConnectionHandle.h"
 #include "Decoder.h"
 #include "MessageNames.h"
@@ -36,6 +37,7 @@
 #include "ReceiverMatcher.h"
 #include "SyncRequestID.h"
 #include "Timeout.h"
+#include <WebCore/ScriptExecutionContextIdentifier.h>
 #include <atomic>
 #include <new>
 #include <tuple>
@@ -46,8 +48,8 @@
 #include <wtf/CompletionHandler.h>
 #include <wtf/Condition.h>
 #include <wtf/Deque.h>
-#include <wtf/Expected.h>
 #include <wtf/FastMalloc.h>
+#include <wtf/ForbidHeapAllocation.h>
 #include <wtf/Forward.h>
 #include <wtf/FunctionDispatcher.h>
 #include <wtf/HashMap.h>
@@ -139,6 +141,7 @@ enum class Error : uint8_t {
     AttemptingToWaitInsideSyncMessageHandling,
     SyncMessageInterruptedWait,
     SyncMessageCancelled,
+    AsyncReplyCancelled,
     CantWaitForSyncReplies,
     FailedToEncodeMessageArguments,
     FailedToDecodeReplyArguments,
@@ -161,7 +164,7 @@ extern ASCIILiteral errorAsString(Error);
 
 #define MESSAGE_CHECK_WITH_MESSAGE_BASE(assertion, connection, message) do { \
     if (!(assertion)) [[unlikely]] { \
-        RELEASE_LOG_FAULT_WITH_PAYLOAD(IPC, __FILE__ " " CONNECTION_STRINGIFY_MACRO(__LINE__) ": Invalid message dispatched %s" ": %s", CString(WTF_PRETTY_FUNCTION), CString(message)); \
+        RELEASE_LOG_FAULT_WITH_PAYLOAD(IPC, __FILE__ " " CONNECTION_STRINGIFY_MACRO(__LINE__) ": Invalid message dispatched %s" ": %s", ASCIILiteral { WTF_PRETTY_FUNCTION }, message ## _s); \
         IPC::markCurrentlyDispatchedMessageAsInvalid(connection, "Message check failed: " #assertion " - " #message ## _s); \
         CRASH_IF_TESTING \
         return; \
@@ -174,7 +177,7 @@ extern ASCIILiteral errorAsString(Error);
 
 #define MESSAGE_CHECK_OPTIONAL_CONNECTION_BASE(assertion, connection) do { \
     if (!(assertion)) [[unlikely]] { \
-        RELEASE_LOG_FAULT_WITH_PAYLOAD(IPC, __FILE__ " " CONNECTION_STRINGIFY_MACRO(__LINE__) ": Invalid message dispatched %s", CString(WTF_PRETTY_FUNCTION)); \
+        RELEASE_LOG_FAULT_WITH_PAYLOAD(IPC, __FILE__ " " CONNECTION_STRINGIFY_MACRO(__LINE__) ": Invalid message dispatched %s", ASCIILiteral { WTF_PRETTY_FUNCTION }); \
         IPC::markCurrentlyDispatchedMessageAsInvalid(connection, "Message check failed: " #assertion ## _s); \
         CRASH_IF_TESTING \
         return; \
@@ -183,7 +186,7 @@ extern ASCIILiteral errorAsString(Error);
 
 #define MESSAGE_CHECK_COMPLETION_BASE(assertion, connection, completion) do { \
     if (!(assertion)) [[unlikely]] { \
-        RELEASE_LOG_FAULT_WITH_PAYLOAD(IPC, __FILE__ " " CONNECTION_STRINGIFY_MACRO(__LINE__) ": Invalid message dispatched %s", CString(WTF_PRETTY_FUNCTION)); \
+        RELEASE_LOG_FAULT_WITH_PAYLOAD(IPC, __FILE__ " " CONNECTION_STRINGIFY_MACRO(__LINE__) ": Invalid message dispatched %s", ASCIILiteral { WTF_PRETTY_FUNCTION }); \
         IPC::markCurrentlyDispatchedMessageAsInvalid(connection, "Message check failed: " #assertion ## _s); \
         CRASH_IF_TESTING \
         { completion; } \
@@ -193,7 +196,7 @@ extern ASCIILiteral errorAsString(Error);
 
 #define MESSAGE_CHECK_COMPLETION_BASE_COROUTINE(assertion, connection, completion) do { \
     if (!(assertion)) [[unlikely]] { \
-        RELEASE_LOG_FAULT_WITH_PAYLOAD(IPC, __FILE__ " " CONNECTION_STRINGIFY_MACRO(__LINE__) ": Invalid message dispatched %s", CString(WTF_PRETTY_FUNCTION)); \
+        RELEASE_LOG_FAULT_WITH_PAYLOAD(IPC, __FILE__ " " CONNECTION_STRINGIFY_MACRO(__LINE__) ": Invalid message dispatched %s", ASCIILiteral { WTF_PRETTY_FUNCTION }); \
         IPC::markCurrentlyDispatchedMessageAsInvalid(connection, "Message check failed: " #assertion ## _s); \
         CRASH_IF_TESTING \
         { completion; } \
@@ -203,7 +206,7 @@ extern ASCIILiteral errorAsString(Error);
 
 #define MESSAGE_CHECK_COMPLETION_BASE_COROUTINE_VOID(assertion, connection, completion) do { \
     if (!(assertion)) [[unlikely]] { \
-        RELEASE_LOG_FAULT_WITH_PAYLOAD(IPC, __FILE__ " " CONNECTION_STRINGIFY_MACRO(__LINE__) ": Invalid message dispatched %s", CString(WTF_PRETTY_FUNCTION)); \
+        RELEASE_LOG_FAULT_WITH_PAYLOAD(IPC, __FILE__ " " CONNECTION_STRINGIFY_MACRO(__LINE__) ": Invalid message dispatched %s", ASCIILiteral { WTF_PRETTY_FUNCTION }); \
         IPC::markCurrentlyDispatchedMessageAsInvalid(connection, "Message check failed: " #assertion ## _s); \
         CRASH_IF_TESTING \
         { completion; } \
@@ -213,7 +216,7 @@ extern ASCIILiteral errorAsString(Error);
 
 #define MESSAGE_CHECK_WITH_RETURN_VALUE_BASE(assertion, connection, returnValue) do { \
     if (!(assertion)) [[unlikely]] { \
-        RELEASE_LOG_FAULT_WITH_PAYLOAD(IPC, __FILE__ " " CONNECTION_STRINGIFY_MACRO(__LINE__) ": Invalid message dispatched %s", CString(WTF_PRETTY_FUNCTION)); \
+        RELEASE_LOG_FAULT_WITH_PAYLOAD(IPC, __FILE__ " " CONNECTION_STRINGIFY_MACRO(__LINE__) ": Invalid message dispatched %s", ASCIILiteral { WTF_PRETTY_FUNCTION }); \
         IPC::markCurrentlyDispatchedMessageAsInvalid(connection, "Message check failed: " #assertion ## _s); \
         CRASH_IF_TESTING \
         return (returnValue); \
@@ -224,17 +227,15 @@ template<typename AsyncReplyResult> struct AsyncReplyError {
     static AsyncReplyResult create() { return AsyncReplyResult { }; };
 };
 
-template<typename T, typename E> struct AsyncReplyError<Expected<T, E>> {
-    static Expected<T, E> create() { return makeUnexpected<E>(AsyncReplyError<E>::create()); };
+template<typename T, typename E> struct AsyncReplyError<std::expected<T, E>> {
+    static std::expected<T, E> create() { return makeUnexpected<E>(AsyncReplyError<E>::create()); };
 };
 
 class Decoder;
 class MachMessage;
 class UnixMessage;
+enum class MachMessageSendResult : uint8_t;
 class WorkQueueMessageReceiverBase;
-
-struct AsyncReplyIDType;
-using AsyncReplyID = AtomicObjectIdentifier<AsyncReplyIDType>;
 
 // Sync message sender is expected to hold this instance alive as long as the reply() is being
 // accessed. View type data types in replies, such as std::span, refer to data stored in
@@ -278,12 +279,14 @@ private:
         typename T::ReplyArguments reply;
     };
 
-    Expected<ReplyData, Error> value;
+    std::expected<ReplyData, Error> value;
 };
 
 struct ConnectionAsyncReplyHandler {
     CompletionHandler<void(Connection*, Decoder*)> completionHandler;
     Markable<AsyncReplyID> replyID;
+    // Whether the message was declared with ReplyCanDispatchOutOfOrder.
+    bool replyCanDispatchOutOfOrder { false };
 };
 
 class Connection : public ThreadSafeRefCountedAndCanMakeThreadSafeWeakPtr<Connection, WTF::DestructionThread::MainRunLoop> {
@@ -301,6 +304,54 @@ public:
 
     protected:
         virtual ~Client() { }
+    };
+
+    // Tracks the message a thread is currently dispatching. A failing message check (see
+    // MESSAGE_CHECK_BASE) marks the innermost scope for its connection as invalid, and whoever
+    // created the scope reports it once the message handler has returned.
+    //
+    // The state lives on the dispatching thread's stack rather than on the connection because a
+    // single connection can dispatch on its client run loop and on any number of receive queues
+    // at the same time, and because message dispatch nests when a handler sends sync IPC.
+    class MessageDispatchScope {
+        WTF_MAKE_NONCOPYABLE(MessageDispatchScope);
+        WTF_FORBID_HEAP_ALLOCATION;
+    public:
+        explicit MessageDispatchScope(const Connection& connection)
+            : m_connection(connection)
+            , m_previous(std::exchange(s_current, this))
+        {
+        }
+
+        ~MessageDispatchScope()
+        {
+            RELEASE_ASSERT(s_current == this);
+            s_current = m_previous;
+        }
+
+        bool didReceiveInvalidMessage() const { return m_didReceiveInvalidMessage; }
+
+        // The innermost scope for `connection` on the current thread, or null if this thread is
+        // not dispatching a message for it.
+        static MessageDispatchScope* currentFor(const Connection& connection)
+        {
+            for (auto* scope = s_current; scope; scope = scope->m_previous) {
+                if (&scope->m_connection == &connection)
+                    return scope;
+            }
+            return nullptr;
+        }
+
+    private:
+        friend class Connection;
+
+        // Never dereferenced; the scope only needs the connection's identity, and it never
+        // outlives the dispatch it wraps.
+        SUPPRESS_UNCOUNTED_MEMBER const Connection& m_connection;
+        MessageDispatchScope* const m_previous;
+        bool m_didReceiveInvalidMessage { false };
+
+        static thread_local MessageDispatchScope* s_current;
     };
 
     using Handle = ConnectionHandle;
@@ -362,7 +413,7 @@ public:
 
 #if USE(GLIB)
     void sendCredentials() const;
-    static pid_t remoteProcessID(GSocket*);
+    static pid_t remoteProcessID(GSocket*, GError**);
 #endif
 
     static Ref<Connection> createServerConnection(Identifier&&, ThreadQOS = ThreadQOS::Default);
@@ -380,13 +431,13 @@ public:
 
     enum UniqueIDType { };
     using UniqueID = AtomicObjectIdentifier<UniqueIDType>;
-    using DecoderOrError = Expected<UniqueRef<Decoder>, Error>;
+    using DecoderOrError = std::expected<UniqueRef<Decoder>, Error>;
 
     static RefPtr<Connection> connection(UniqueID);
     UniqueID uniqueID() const { return m_uniqueID; }
 
-    void NODELETE setOnlySendMessagesAsDispatchWhenWaitingForSyncReplyWhenProcessingSuchAMessage(bool);
-    void NODELETE setShouldExitOnSyncMessageSendFailure(bool);
+    NODELETE void setOnlySendMessagesAsDispatchWhenWaitingForSyncReplyWhenProcessingSuchAMessage(bool);
+    NODELETE void setShouldExitOnSyncMessageSendFailure(bool);
 
     // The set callback will be called on the connection work queue when the connection is closed,
     // before didCall is called on the client thread. Must be called before the connection is opened.
@@ -394,7 +445,7 @@ public:
     // on the work queue, for example if we want to handle them on some other thread we could avoid
     // handling the message on the client thread first.
     typedef void (*DidCloseOnConnectionWorkQueueCallback)(Connection*);
-    void NODELETE setDidCloseOnConnectionWorkQueueCallback(DidCloseOnConnectionWorkQueueCallback);
+    NODELETE void setDidCloseOnConnectionWorkQueueCallback(DidCloseOnConnectionWorkQueueCallback);
 
     using OutgoingMessageQueueIsGrowingLargeCallback = Function<void()>;
     void setOutgoingMessageQueueIsGrowingLargeCallback(OutgoingMessageQueueIsGrowingLargeCallback&&);
@@ -420,6 +471,10 @@ public:
     void addMessageReceiver(FunctionDispatcher&, MessageReceiver&, ReceiverName, uint64_t destinationID = 0);
     void removeMessageReceiver(ReceiverName, uint64_t destinationID = 0);
 
+    // Adds a message receive queue that dispatches through ScriptExecutionContext.
+    void addScriptExecutionContextMessageReceiver(ReceiverName, WebCore::ScriptExecutionContextIdentifier, ThreadSafeMessageReceiver&, uint64_t destinationID = 0);
+    void removeScriptExecutionContextMessageReceiver(ReceiverName, uint64_t destinationID = 0);
+
     bool open(Client&, SerialFunctionDispatcher& = RunLoop::currentSingleton());
     // Ensures that messages sent prior to the call are not affected by invalidate() or crash done after the call returns.
     Error flushSentMessages(Timeout);
@@ -433,12 +488,12 @@ public:
         };
 
         template <typename T, typename E>
-        struct Promise<Expected<T, E>, E> {
+        struct Promise<std::expected<T, E>, E> {
             using Type = NativePromise<T, E>;
         };
 
         template <typename T>
-        struct Promise<Expected<T, GenericPromise::RejectValueType>, GenericPromise::RejectValueType> {
+        struct Promise<std::expected<T, GenericPromise::RejectValueType>, GenericPromise::RejectValueType> {
             using Type = NativePromise<T, void>;
         };
 
@@ -462,7 +517,9 @@ public:
     template<typename T> SendSyncResult<T> sendSync(T&& message, uint64_t destinationID, Timeout = Timeout::infinity(), OptionSet<SendSyncOption> sendSyncOptions = { }); // Main thread only.
 
     template<typename> Error waitForAndDispatchImmediately(uint64_t destinationID, Timeout, OptionSet<WaitForOption> waitForOptions = { }); // Main thread only.
-    template<typename> Error waitForAsyncReplyAndDispatchImmediately(AsyncReplyID, Timeout); // Main thread only.
+    template<typename> Error waitForAsyncReplyAndDispatchImmediately(AsyncReplyID, Timeout, OptionSet<WaitForOption> waitForOptions = { }); // Main thread only.
+
+    Error waitForAnyAsyncReplyAndDispatchImmediately(Timeout);
 
     // // Thread-safe, but the reply will be called on the Connection's dispatcher
     template<typename T, typename C>
@@ -515,6 +572,9 @@ public:
     Error sendSyncReply(UniqueRef<Encoder>&&);
     template<typename T, typename... Arguments>
     void sendAsyncReply(AsyncReplyID, Arguments&&...);
+    // Sends a CancelAsyncReply control message so the peer's pending async reply handler for
+    // replyID is invoked with the default ("cancelled") reply arguments instead of being orphaned.
+    void sendAsyncReplyCancel(AsyncReplyID);
 
     void wakeUpRunLoop();
 
@@ -539,7 +599,7 @@ public:
 
     void ignoreTimeoutsForTesting() { m_ignoreTimeoutsForTesting = true; }
 
-    void NODELETE enableIncomingMessagesThrottling();
+    NODELETE void enableIncomingMessagesThrottling();
 
 #if ENABLE(IPC_TESTING_API)
     void addMessageObserver(const MessageObserver&);
@@ -569,34 +629,48 @@ public:
     template<typename T, typename C> static void cancelReply(C&&);
 
     void markCurrentlyDispatchedMessageAsInvalid(ASCIILiteral error);
+    void markCurrentlyDispatchedMessageAsInvalid(const String& error);
+
+    static void logFailedMessageCheck(const String& reason, const String& function, const String& file, unsigned line);
 
 #if ENABLE(CORE_IPC_SIGNPOSTS)
     static bool signpostsEnabled();
-    static void NODELETE forceEnableSignposts();
+    NODELETE static void forceEnableSignposts();
 #endif
 
-    static bool NODELETE shouldCrashOnMessageCheckFailure();
-    static void NODELETE setShouldCrashOnMessageCheckFailure(bool);
+    // Lets threads send messages themselves, instead of queuing them for the connection queue, when
+    // they can. Off by default, and only has an effect on Cocoa platforms.
+    static void enableSendOnCallingThread();
+    static bool sendOnCallingThreadEnabled();
+    static void setSendOnCallingThreadEnabledForTesting(bool);
 
-#if PLATFORM(COCOA)
-    static void NODELETE setForceUseSharedMemoryForSendingForTesting(bool);
-#endif
+    NODELETE static bool shouldCrashOnMessageCheckFailure();
+    NODELETE static void setShouldCrashOnMessageCheckFailure(bool);
 
 #if ENABLE(IPC_TESTING_API)
-    bool hasErrorString() const { return !m_errorString.isNull(); }
-    void setErrorString(ASCIILiteral error)
+    bool hasErrorString() const
     {
-        if (!hasErrorString())
+        Locker locker { m_errorStringLock };
+        return !m_errorString.isNull();
+    }
+    void setErrorString(const String& error)
+    {
+        Locker locker { m_errorStringLock };
+        if (m_errorString.isNull())
             m_errorString = error;
     }
-    ASCIILiteral takeErrorString() { return std::exchange(m_errorString, { }); }
+    String takeErrorString()
+    {
+        Locker locker { m_errorStringLock };
+        return std::exchange(m_errorString, { });
+    }
 #endif
 
 private:
     Connection(Identifier&&, bool isServer, ThreadQOS = ThreadQOS::Default);
     Connection();
     void platformInitialize(Identifier&&);
-    bool NODELETE platformPrepareForOpen();
+    NODELETE bool platformPrepareForOpen();
     void platformOpen();
     void platformInvalidate();
 
@@ -609,7 +683,12 @@ private:
 
     bool isIncomingMessagesThrottlingEnabled() const { return m_incomingMessagesThrottlingLevel.has_value(); }
 
+    struct WaitForMessageState;
     DecoderOrError waitForMessage(MessageName, uint64_t destinationID, Timeout, OptionSet<WaitForOption>);
+    DecoderOrError waitForAnyAsyncReplyThatCanDispatchOutOfOrder(Timeout);
+    DecoderOrError waitForMessage(WaitForMessageState&, Timeout);
+    bool isWaitedForMessage(const WaitForMessageState&, const Decoder&) WTF_REQUIRES_LOCK(m_incomingMessagesLock);
+    bool isAsyncReplyThatCanDispatchOutOfOrder(const Decoder&) WTF_REQUIRES_LOCK(m_incomingMessagesLock);
 
     SyncRequestID makeSyncRequestID() { return SyncRequestID::generate(); }
     bool pushPendingSyncRequestID(SyncRequestID);
@@ -622,10 +701,49 @@ private:
     void processIncomingMessage(UniqueRef<Decoder>);
     void processIncomingSyncReply(UniqueRef<Decoder>);
 
-    bool canSendOutgoingMessages() const;
-    bool NODELETE platformCanSendOutgoingMessages() const;
-    void sendOutgoingMessages();
-    bool sendOutgoingMessage(UniqueRef<Encoder>&&);
+#if ENABLE(UNFAIR_LOCK)
+    // Threads wait for the lock while another thread sends a message, so it should donate their priority.
+    using SendLock = UnfairLock;
+#else
+    using SendLock = Lock;
+#endif
+
+#if PLATFORM(COCOA)
+    using OutgoingMessage = UniqueRef<MachMessage>;
+#else
+    using OutgoingMessage = UniqueRef<Encoder>;
+#endif
+
+    enum class PlatformSendResult : uint8_t {
+        Done, // Sent, dropped, or handed off to finish later (see platformHasMessageInFlight()).
+        ReceiverIsFull, // Not sent; stays first in the queue until sendOutgoingMessages() runs.
+        ReceiverIsGone, // Receiver is gone; queued messages are dropped and the connection closes.
+    };
+
+    static Vector<OutgoingMessage, 1> platformCreateOutgoingMessages(UniqueRef<Encoder>&&);
+#if PLATFORM(COCOA)
+    PlatformSendResult platformSendOutgoingMessage(OutgoingMessage&) WTF_REQUIRES_LOCK(m_sendLock);
+    PlatformSendResult didSendMachMessage(MachMessageSendResult) WTF_REQUIRES_LOCK(m_sendLock);
+#else
+    PlatformSendResult platformSendOutgoingMessage(OutgoingMessage&) WTF_EXCLUDES_LOCK(m_sendLock);
+#endif
+    bool platformCanSendOutgoingMessages() const WTF_REQUIRES_LOCK(m_sendLock);
+    // True while an accepted message is still completing asynchronously (Windows OVERLAPPED write,
+    // GLib G_IO_OUT).
+    NODELETE bool platformHasMessageInFlight() const;
+
+#if PLATFORM(COCOA)
+    bool canSendOnCallingThread(std::optional<ThreadQOS>) const WTF_REQUIRES_LOCK(m_sendLock);
+#endif
+
+    void sendOutgoingMessages() WTF_EXCLUDES_LOCK(m_sendLock);
+    // Sends the first outgoing message without m_sendLock, and takes it off the queue unless the
+    // receiver is full.
+    PlatformSendResult sendFirstOutgoingMessage(Locker<SendLock>&) WTF_REQUIRES_LOCK(m_sendLock);
+    bool hasUnsentMessages() const WTF_REQUIRES_LOCK(m_sendLock);
+    // Drops the outgoing messages, and the messages sent from now on, because the receiver is gone.
+    void markReceiverGone() WTF_REQUIRES_LOCK(m_sendLock);
+    void clearOutgoingMessages() WTF_EXCLUDES_LOCK(m_sendLock);
     void connectionDidClose();
 
     // Called on the connection run loop.
@@ -637,21 +755,20 @@ private:
     void dispatchSyncMessage(Decoder&);
     void didFailToSendSyncMessage(Error);
 
+    // Marks the message this thread is currently dispatching for this connection as invalid.
+    // Returns false if this thread is not dispatching a message for this connection.
+    bool markCurrentMessageDispatchScopeAsInvalid();
+
     // Can be called on any thread.
     void enqueueIncomingMessage(UniqueRef<Decoder>) WTF_REQUIRES_LOCK(m_incomingMessagesLock);
+    void dispatchIncomingMessageWork(Function<void()>&&) WTF_REQUIRES_LOCK(m_incomingMessagesLock);
     size_t incomingMessagesDispatchingBatchSize() const;
     CompletionHandler<void(Connection*, std::unique_ptr<Decoder>&&)> takeAsyncReplyHandlerWithDispatcherWithLockHeld(AsyncReplyID);
 
-    Timeout NODELETE timeoutRespectingIgnoreTimeoutsForTesting(Timeout) const;
+    NODELETE Timeout timeoutRespectingIgnoreTimeoutsForTesting(Timeout) const;
 
     Error sendMessageImpl(UniqueRef<Encoder>&&, OptionSet<SendOption> sendOptions, std::optional<ThreadQOS> = std::nullopt);
 
-#if PLATFORM(COCOA)
-    enum class SendMessageResult : uint8_t { Success, Failure, MessageTooLarge };
-    enum class IsRetryDueToLargeSize : bool { No, Yes };
-    SendMessageResult sendMessage(std::unique_ptr<MachMessage>&, IsRetryDueToLargeSize = IsRetryDueToLargeSize::No);
-    bool retrySendMessageWithSharedMemory(std::unique_ptr<MachMessage> failedMessage, UniqueRef<Encoder>&);
-#endif
     template<typename F>
     void dispatchToClient(F&& clientRunLoopTask) WTF_EXCLUDES_LOCK(m_incomingMessagesLock);
 
@@ -662,9 +779,11 @@ private:
     bool isThrottlingIncomingMessages() const { return *m_incomingMessagesThrottlingLevel > 0; }
 
     // Only valid between open() and invalidate().
-    Ref<SerialFunctionDispatcher> dispatcher();
+    Ref<SerialFunctionDispatcher> dispatcher() WTF_REQUIRES_LOCK(m_incomingMessagesLock);
+    void assertIsOnDispatcher();
 
     class SyncMessageState;
+    class DeferredMainRunLoopDispatcher;
 
     void addAsyncReplyHandler(AsyncReplyHandler&&);
     void addAsyncReplyHandlerWithDispatcher(AsyncReplyHandlerWithDispatcher&&);
@@ -694,6 +813,7 @@ private:
 
     CheckedPtr<Client> m_client;
     RefPtr<SyncMessageState> m_syncState;
+    bool m_dispatcherIsMainRunLoop { false };
     UniqueID m_uniqueID;
     bool m_isServer;
     std::atomic<bool> m_isValid { true };
@@ -701,10 +821,11 @@ private:
     bool m_onlySendMessagesAsDispatchWhenWaitingForSyncReplyWhenProcessingSuchAMessage { false };
     bool m_shouldExitOnSyncMessageSendFailure { false };
     DidCloseOnConnectionWorkQueueCallback m_didCloseOnConnectionWorkQueueCallback { nullptr };
-    Box<OutgoingMessageQueueIsGrowingLargeCallback> m_outgoingMessageQueueIsGrowingLargeCallback WTF_GUARDED_BY_LOCK(m_outgoingMessagesLock);
-    MonotonicTime m_lastOutgoingMessageQueueIsGrowingLargeCallbackCallTime WTF_GUARDED_BY_LOCK(m_outgoingMessagesLock);
+    Box<OutgoingMessageQueueIsGrowingLargeCallback> m_outgoingMessageQueueIsGrowingLargeCallback WTF_GUARDED_BY_LOCK(m_sendLock);
+    MonotonicTime m_lastOutgoingMessageQueueIsGrowingLargeCallbackCallTime WTF_GUARDED_BY_LOCK(m_sendLock);
 
     const Ref<WorkQueue> m_connectionQueue;
+    const ThreadQOS m_connectionQueueQOS;
     bool m_isConnected { false };
 
     unsigned m_inSendSyncCount { 0 };
@@ -713,12 +834,7 @@ private:
     unsigned m_inDispatchMessageMarkedToUseFullySynchronousModeForTesting { 0 };
     bool m_fullySynchronousModeIsAllowedForTesting { false };
     bool m_ignoreTimeoutsForTesting { false };
-    bool m_didReceiveInvalidMessage { false };
     std::optional<uint8_t> m_incomingMessagesThrottlingLevel;
-
-#if ASSERT_ENABLED
-    std::atomic<unsigned> m_inDispatchMessageCount { 0 };
-#endif
 
     // Incoming messages.
 #if ENABLE(UNFAIR_LOCK)
@@ -728,24 +844,43 @@ private:
 #endif
     Deque<UniqueRef<Decoder>> m_incomingMessages WTF_GUARDED_BY_LOCK(m_incomingMessagesLock);
     MessageReceiveQueueMap m_receiveQueues WTF_GUARDED_BY_LOCK(m_incomingMessagesLock);
+    FunctionDispatcher* m_deferredMainRunLoopDispatcher WTF_GUARDED_BY_LOCK(m_incomingMessagesLock) { nullptr };
 
-    // Outgoing messages.
-    Lock m_outgoingMessagesLock;
-    Deque<UniqueRef<Encoder>> m_outgoingMessages WTF_GUARDED_BY_LOCK(m_outgoingMessagesLock);
-    Condition m_outgoingMessagesEmptyCondition WTF_GUARDED_BY_LOCK(m_outgoingMessagesLock);
+    // m_sendLock guards the outgoing messages and the state that the platform sends them with. On
+    // Cocoa, a thread only sends a message itself if no message is queued, and holds m_sendLock for
+    // the duration of the mach_msg() call. The connection queue drops it while it sends a queued
+    // message, but only takes the message off the queue once it has been sent, so that no thread
+    // sends ahead of it. On other platforms, it is dropped for the duration of the syscall that
+    // sends a message, because that code can close the connection, which takes m_sendLock. No other
+    // lock of the connection is taken, and no client code runs, while it is held.
+    mutable SendLock m_sendLock;
+    Deque<OutgoingMessage> m_outgoingMessages WTF_GUARDED_BY_LOCK(m_sendLock);
+    Condition m_outgoingMessagesEmptyCondition WTF_GUARDED_BY_LOCK(m_sendLock);
+#if !PLATFORM(COCOA)
+    // True while a message popped from m_outgoingMessages is inside platformSendOutgoingMessage()
+    // or still in flight, so flushSentMessages() does not return early.
+    bool m_sendInProgress WTF_GUARDED_BY_LOCK(m_sendLock) { false };
+#endif
+    // The receiver is gone. Messages are dropped instead of queued, and flushSentMessages() can't succeed
+    // anymore.
+    bool m_receiverIsGone WTF_GUARDED_BY_LOCK(m_sendLock) { false };
 
     Condition m_waitForMessageCondition;
     Lock m_waitForMessageLock;
 
     struct WaitForMessageState {
-        WaitForMessageState(MessageName messageName, uint64_t destinationID, OptionSet<WaitForOption> waitForOptions)
+        WaitForMessageState(std::optional<MessageName> messageName, uint64_t destinationID, OptionSet<WaitForOption> waitForOptions)
             : messageName(messageName)
             , destinationID(destinationID)
             , waitForOptions(waitForOptions)
         {
         }
 
-        MessageName messageName;
+        ASCIILiteral description() const;
+
+        // Without a message name, waits for any async reply that can dispatch out of order, see
+        // isAsyncReplyThatCanDispatchOutOfOrder().
+        std::optional<MessageName> messageName;
         uint64_t destinationID;
         OptionSet<WaitForOption> waitForOptions;
         bool messageWaitingInterrupted = false;
@@ -762,10 +897,14 @@ private:
 
     Lock m_incomingSyncMessageCallbackLock;
     HashMap<uint64_t, WTF::Function<void()>> m_incomingSyncMessageCallbacks WTF_GUARDED_BY_LOCK(m_incomingSyncMessageCallbackLock);
-    RefPtr<WorkQueue> m_incomingSyncMessageCallbackQueue WTF_GUARDED_BY_LOCK(m_incomingSyncMessageCallbackLock);
+    const RefPtr<WorkQueue> m_incomingSyncMessageCallbackQueue WTF_GUARDED_BY_LOCK(m_incomingSyncMessageCallbackLock);
     uint64_t m_nextIncomingSyncMessageCallbackID WTF_GUARDED_BY_LOCK(m_incomingSyncMessageCallbackLock) { 0 };
 
-    using AsyncReplyHandlerMap = HashMap<AsyncReplyID, CompletionHandler<void(Connection*, Decoder*)>>;
+    struct AsyncReplyHandlerEntry {
+        CompletionHandler<void(Connection*, Decoder*)> completionHandler;
+        bool replyCanDispatchOutOfOrder { false };
+    };
+    using AsyncReplyHandlerMap = HashMap<AsyncReplyID, AsyncReplyHandlerEntry>;
     AsyncReplyHandlerMap m_asyncReplyHandlers WTF_GUARDED_BY_LOCK(m_incomingMessagesLock);
     using AsyncReplyHandlerWithDispatcherMap = HashMap<AsyncReplyID, CompletionHandler<void(Connection*, std::unique_ptr<Decoder>&&)>>;
     AsyncReplyHandlerWithDispatcherMap m_asyncReplyHandlerWithDispatchers WTF_GUARDED_BY_LOCK(m_incomingMessagesLock);
@@ -778,6 +917,7 @@ private:
 #if USE(UNIX_DOMAIN_SOCKETS)
     // Called on the connection queue.
     void readyReadHandler();
+    bool sendOutgoingMessage(UniqueRef<Encoder>&&);
     bool sendOutputMessage(UnixMessage&&);
 
     Vector<uint8_t> m_readBuffer;
@@ -812,18 +952,19 @@ private:
 #elif OS(DARWIN)
     // Called on the connection queue.
     void receiveSourceEventHandler();
-    void initializeSendSource();
-    void resumeSendSource();
+    void initializeSendSource() WTF_EXCLUDES_LOCK(m_sendLock);
     void cancelReceiveSource();
-    void cancelSendSource();
+    void cancelSendSource() WTF_REQUIRES_LOCK(m_sendLock);
 
-    mach_port_t m_sendPort { MACH_PORT_NULL };
-    OSObjectPtr<dispatch_source_t> m_sendSource;
+    mach_port_t m_sendPort WTF_GUARDED_BY_LOCK(m_sendLock) { MACH_PORT_NULL };
+    // Non-null while connected to a live send port (until the receiver is gone or the connection is
+    // invalidated).
+    OSObjectPtr<dispatch_source_t> m_sendSource WTF_GUARDED_BY_LOCK(m_sendLock);
 
     mach_port_t m_receivePort { MACH_PORT_NULL };
     OSObjectPtr<dispatch_source_t> m_receiveSource;
 
-    std::unique_ptr<MachMessage> m_pendingOutgoingMachMessage;
+    Vector<Attachment> m_receivedPendingAttachments;
 
     OSObjectPtr<xpc_connection_t> m_xpcConnection;
     std::atomic<bool> m_didRequestProcessTermination { false };
@@ -834,6 +975,7 @@ private:
     void writeEventHandler();
     void invokeReadEventHandler();
     void invokeWriteEventHandler();
+    bool sendOutgoingMessage(UniqueRef<Encoder>&&);
 
     class EventListener {
     public:
@@ -858,16 +1000,18 @@ private:
 #endif
 
 #if ENABLE(IPC_TESTING_API)
-    ASCIILiteral m_errorString;
+    mutable Lock m_errorStringLock;
+    String m_errorString WTF_GUARDED_BY_LOCK(m_errorStringLock);
 #endif
 
     friend class StreamClientConnection;
-} SWIFT_SHARED_REFERENCE(refConnection, derefConnection) SWIFT_RETURNED_AS_UNRETAINED_BY_DEFAULT;
+} DERIVED_CLASS_SWIFT_SHARED_REFERENCE(refConnection, derefConnection);
 
 template<typename T>
 Error Connection::send(T&& message, uint64_t destinationID, OptionSet<SendOption> sendOptions, std::optional<ThreadQOS> qos)
 {
     static_assert(!T::isSync, "Async message expected");
+    static_assert(!messageIsAsyncWithReply(T::name()), "Message with reply must be sent with sendWithAsyncReply");
 
     auto encoder = makeUniqueRef<Encoder>(T::name(), destinationID);
     message.encode(encoder.get());
@@ -888,9 +1032,11 @@ template<typename T, typename C>
 std::optional<Connection::AsyncReplyID> Connection::sendWithAsyncReply(T&& message, C&& completionHandler, uint64_t destinationID, OptionSet<SendOption> sendOptions)
 {
     static_assert(!T::isSync, "Async message expected");
+    static_assert(messageIsAsyncWithReply(T::name()), "Message with reply expected");
     auto handler = makeAsyncReplyHandler<T>(std::forward<C>(completionHandler));
     auto replyID = handler.replyID;
     auto encoder = makeUniqueRef<Encoder>(T::name(), destinationID);
+    encoder.get() << *replyID;
     message.encode(encoder.get());
     if (sendMessageWithAsyncReply(WTF::move(encoder), WTF::move(handler), sendOptions) == Error::NoError)
         return replyID;
@@ -902,9 +1048,11 @@ template<typename T, typename C>
 std::optional<Connection::AsyncReplyID> Connection::sendWithAsyncReplyOnDispatcher(T&& message, GuaranteedSerialFunctionDispatcher& dispatcher, C&& completionHandler, uint64_t destinationID, OptionSet<SendOption> sendOptions)
 {
     static_assert(!T::isSync, "Async message expected");
+    static_assert(messageIsAsyncWithReply(T::name()), "Message with reply expected");
     auto handler = makeAsyncReplyHandlerWithDispatcher<T>(std::forward<C>(completionHandler), dispatcher);
     auto replyID = handler.replyID;
     auto encoder = makeUniqueRef<Encoder>(T::name(), destinationID);
+    encoder.get() << *replyID;
     message.encode(encoder.get());
     if (sendMessageWithAsyncReplyWithDispatcher(WTF::move(encoder), WTF::move(handler), sendOptions) == Error::NoError)
         return replyID;
@@ -916,10 +1064,12 @@ template<typename PC, typename T, typename Promise>
 Ref<Promise> Connection::sendWithPromisedReply(T&& message, uint64_t destinationID, OptionSet<SendOption> sendOptions)
 {
     static_assert(!T::isSync, "Async message expected");
+    static_assert(messageIsAsyncWithReply(T::name()), "Message with reply expected");
     typename Promise::Producer producer;
     auto promise = producer.promise();
     auto handler = makeAsyncReplyHandlerWithDispatcher<PC, T, Promise>(WTF::move(producer));
     auto encoder = makeUniqueRef<Encoder>(T::name(), destinationID);
+    encoder.get() << *handler.replyID;
     message.encode(encoder.get());
     sendMessageWithAsyncReplyWithDispatcher(WTF::move(encoder), WTF::move(handler), sendOptions);
     // The promise will be rejected in the handler should an error occur.
@@ -974,27 +1124,36 @@ template<typename T> Error Connection::waitForAndDispatchImmediately(uint64_t de
     if (!isValid())
         return Error::InvalidConnection;
 
-    ASSERT(decoderOrError.value()->destinationID() == destinationID);
-    protect(client())->didReceiveMessage(*this, decoderOrError.value());
+    auto& decoder = decoderOrError.value().get();
+    ASSERT(decoder.destinationID() == destinationID);
+    protect(client())->didReceiveMessage(*this, decoder);
+    if (decoder.isAsyncWithReplyMessage() && !decoder.wasHandled())
+        sendAsyncReplyCancel(decoder.asyncReplyID());
     return Error::NoError;
 }
 
-template<typename T> Error Connection::waitForAsyncReplyAndDispatchImmediately(AsyncReplyID replyID, Timeout timeout)
+template<typename T> Error Connection::waitForAsyncReplyAndDispatchImmediately(AsyncReplyID replyID, Timeout timeout, OptionSet<WaitForOption> waitForOptions)
 {
     static_assert(T::replyCanDispatchOutOfOrder, "Can only use waitForAsyncReplyAndDispatchImmediately on messages declared with ReplyCanDispatchOutOfOrder");
-    auto decoderOrError = waitForMessage(T::asyncMessageReplyName(), replyID.toUInt64(), timeout, { });
+    auto decoderOrError = waitForMessage(T::asyncMessageReplyName(), replyID.toUInt64(), timeout, waitForOptions);
     if (!decoderOrError.has_value())
         return decoderOrError.error();
 
-    ASSERT(decoderOrError.value()->isAsyncReplyMessage());
-    ASSERT(decoderOrError.value()->destinationID() == replyID.toUInt64());
+    auto& decoder = decoderOrError.value().get();
+    bool isCancel = decoder.messageName() == MessageName::CancelAsyncReply;
+    ASSERT(decoder.isAsyncReplyMessage() || isCancel);
+    ASSERT(decoder.destinationID() == replyID.toUInt64());
     ASSERT(!isAsyncReplyHandlerWithDispatcher(replyID), "Not supported with AsyncReplyHandlerWithDispatcher");
-    auto handler = takeAsyncReplyHandler(AtomicObjectIdentifier<AsyncReplyIDType>(decoderOrError.value()->destinationID()));
+    auto handler = takeAsyncReplyHandler(AtomicObjectIdentifier<AsyncReplyIDType>(decoder.destinationID()));
     if (!handler) {
         ASSERT_NOT_REACHED();
         return Error::FailedToFindReplyHandler;
     }
-    handler(this, &decoderOrError.value().get());
+    if (isCancel) {
+        handler(this, nullptr);
+        return Error::AsyncReplyCancelled;
+    }
+    handler(this, &decoder);
     return Error::NoError;
 }
 
@@ -1014,7 +1173,8 @@ CompletionHandler<void(Connection*, Decoder*)> Connection::makeAsyncReplyComplet
                 ASSERT(connection);
                 callReply<T>(connection, *decoder, WTF::move(completionHandler));
             } else {
-                ASSERT(!connection);
+                // A connection without a decoder means the peer cancelled the reply.
+                ASSERT(!connection || !decoder);
                 cancelReply<T>(WTF::move(completionHandler));
             }
         }, callThread
@@ -1028,7 +1188,8 @@ Connection::AsyncReplyHandler Connection::makeAsyncReplyHandler(C&& completionHa
     // API contract on invalid sends does not make sense.
     return {
         makeAsyncReplyCompletionHandler<T, C>(std::forward<C>(completionHandler), callThread),
-        AsyncReplyID::generate()
+        AsyncReplyID::generate(),
+        T::replyCanDispatchOutOfOrder
     };
 }
 
@@ -1055,10 +1216,10 @@ Connection::AsyncReplyHandlerWithDispatcher Connection::makeAsyncReplyHandlerWit
 {
     return {
         {
-            [producer = WTF::move(producer)](Connection*, std::unique_ptr<Decoder>&& decoder) mutable {
-                producer.settleWithFunction([decoder = WTF::move(decoder)]() mutable -> typename Promise::Result {
+            [producer = WTF::move(producer)](Connection* connection, std::unique_ptr<Decoder>&& decoder) mutable {
+                producer.settleWithFunction([isConnectionValid = !!connection, decoder = WTF::move(decoder)] mutable -> typename Promise::Result {
                     if (!decoder)
-                        return PC::convertError(Error::InvalidConnection);
+                        return PC::convertError(isConnectionValid ? Error::AsyncReplyCancelled : Error::InvalidConnection);
                     if (!decoder->isValid())
                         return PC::convertError(Error::FailedToDecodeReplyArguments);
                     if constexpr (!std::tuple_size_v<typename T::ReplyArguments>)
@@ -1122,15 +1283,43 @@ void Connection::cancelReply(C&& completionHandler)
         callWithConnectionAndArgsTuple(std::forward<C>(completionHandler), nullptr, WTF::move(emptyReplyTuple));
 }
 
+inline bool Connection::markCurrentMessageDispatchScopeAsInvalid()
+{
+    auto* scope = MessageDispatchScope::currentFor(*this);
+    if (!scope)
+        return false;
+    scope->m_didReceiveInvalidMessage = true;
+    return true;
+}
+
 inline void Connection::markCurrentlyDispatchedMessageAsInvalid(ASCIILiteral error)
 {
-    // This should only be called while processing a message.
-    ASSERT(m_inDispatchMessageCount > 0);
-    m_didReceiveInvalidMessage = true;
+    // This should only be called while processing a message. A message check that fails outside of
+    // message dispatch, for instance from an async reply completion handler that ran after its
+    // message handler returned, has no message left to attribute the failure to and therefore
+    // cannot terminate the sender.
+    bool didMarkMessage = markCurrentMessageDispatchScopeAsInvalid();
+    ASSERT_UNUSED(didMarkMessage, didMarkMessage);
 
 #if ENABLE(IPC_TESTING_API)
     if (!error.isNull())
         setErrorString(error);
+#else
+    UNUSED_PARAM(error);
+#endif
+}
+
+inline void Connection::markCurrentlyDispatchedMessageAsInvalid(const String& error)
+{
+    // This should only be called while processing a message. See the overload above.
+    bool didMarkMessage = markCurrentMessageDispatchScopeAsInvalid();
+    ASSERT_UNUSED(didMarkMessage, didMarkMessage);
+
+#if ENABLE(IPC_TESTING_API)
+    if (!error.isNull())
+        setErrorString(error);
+#else
+    UNUSED_PARAM(error);
 #endif
 }
 
@@ -1172,6 +1361,7 @@ inline void markCurrentlyDispatchedMessageAsInvalid(const RefPtr<Connection>& co
 
 } // namespace IPC
 
+#if !ENABLE(SWIFT_BASE_CLASS_ANNOTATIONS)
 inline void refConnection(IPC::Connection* WTF_NONNULL obj)
 {
     obj->ref();
@@ -1181,3 +1371,4 @@ inline void derefConnection(IPC::Connection* WTF_NONNULL obj)
 {
     obj->deref();
 }
+#endif

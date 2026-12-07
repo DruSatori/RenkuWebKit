@@ -77,6 +77,66 @@ public:
 
     IntervalSet() = default;
 
+    // Build a set from a run of non-overlapping intervals in ascending order that all map to the
+    // same value. Laying the nodes out level by level costs one pass, where the equivalent run of
+    // insert() calls pays a root-to-leaf descent per interval plus a split or a redistribution with
+    // a cousin every time a node fills up.
+    IntervalSet(std::span<const Interval> intervals, const Value& value)
+    {
+        if (intervals.empty())
+            return;
+
+        // Cut numEntries into as few groups of at most maxPerNode as possible, sized as evenly as
+        // that allows, and collect the node makeNode() builds for each group.
+        auto buildLevel = [](size_t numEntries, size_t maxPerNode, const Invocable<NodeRef(size_t, size_t)> auto& makeNode) {
+            size_t numNodes = (numEntries + maxPerNode - 1) / maxPerNode;
+            size_t base = numEntries / numNodes;
+            size_t remainder = numEntries % numNodes;
+            Vector<NodeRef, 16> level(ReserveCapacityTag { }, numNodes);
+            for (size_t i = 0, first = 0; i < numNodes; ++i) {
+                size_t count = base + (i < remainder);
+                level.append(makeNode(first, count));
+                first += count;
+            }
+            return level;
+        };
+
+        auto coverageOf = [&](NodeRef nodeRef) {
+            if (!m_height)
+                return nodeRef.asLeaf()->coverage(nodeRef.size());
+            return nodeRef.asInner()->coverage(nodeRef.size());
+        };
+
+        auto level = buildLevel(intervals.size(), leafOrder,
+            [&](size_t first, size_t count) {
+                LeafNode* leaf = allocNode<LeafNode>();
+                for (size_t i = 0; i < count; ++i) {
+                    ASSERT(intervals[first + i]);
+                    ASSERT_IMPLIES(first + i, intervals[first + i - 1].end() <= intervals[first + i].begin());
+                    leaf->interval(i) = intervals[first + i];
+                    leaf->value(i) = value;
+                }
+                return NodeRef(leaf, count);
+            });
+
+        while (level.size() > 1) {
+            auto parents = buildLevel(level.size(), innerOrder,
+                [&](size_t first, size_t count) {
+                    InnerNode* inner = allocNode<InnerNode>();
+                    for (size_t i = 0; i < count; ++i) {
+                        inner->interval(i) = coverageOf(level[first + i]);
+                        inner->child(i) = level[first + i];
+                    }
+                    return NodeRef(inner, count);
+                });
+            level = WTF::move(parents);
+            ++m_height;
+        }
+
+        m_root = level[0];
+        m_rootInterval = coverageOf(m_root);
+    }
+
     IntervalSet(IntervalSet&& other)
         : m_root(other.m_root)
         , m_rootInterval(other.m_rootInterval)
@@ -400,22 +460,23 @@ private:
     public:
         static_assert(isPowerOfTwo(cpuCacheLineSize));
 
-        static constexpr uintptr_t sizeMask = cpuCacheLineSize - 1;
+        static constexpr uintptr_t pointerMask = ~(cpuCacheLineSize - 1);
+        static constexpr uintptr_t leafBit = cpuCacheLineSize >> 1;
+        static constexpr uintptr_t sizeMask = leafBit - 1;
         static_assert(leafOrder <= sizeMask && innerOrder <= sizeMask);
 
         NodeRef()
             : m_bits(0) { }
 
-        NodeRef(Node* ptr, size_t size)
-            : m_bits(reinterpret_cast<uintptr_t>(ptr) | size)
-        {
-            ASSERT(!(reinterpret_cast<uintptr_t>(ptr) & sizeMask));
-            ASSERT(size <= sizeMask);
-        }
+        NodeRef(LeafNode* ptr, size_t size)
+            : NodeRef(reinterpret_cast<uintptr_t>(ptr), size, leafBit) { }
+
+        NodeRef(InnerNode* ptr, size_t size)
+            : NodeRef(reinterpret_cast<uintptr_t>(ptr), size, 0) { }
 
         Node* node() const
         {
-            return reinterpret_cast<Node*>(m_bits & ~sizeMask);
+            return reinterpret_cast<Node*>(m_bits & pointerMask);
         }
 
         size_t size() const
@@ -425,7 +486,7 @@ private:
 
         void setSize(size_t newSize)
         {
-            ASSERT(newSize <= sizeMask);
+            ASSERT_WITH_SECURITY_IMPLICATION(newSize <= sizeMask);
             m_bits = (m_bits & ~sizeMask) | newSize;
         }
 
@@ -434,7 +495,9 @@ private:
         template<typename NodeType> requires std::is_base_of_v<Node, NodeType>
         NodeType* as() const
         {
-            return static_cast<NodeType*>(node());
+            ASSERT_WITH_SECURITY_IMPLICATION(!m_bits || isLeaf() == (std::is_same_v<NodeType, LeafNode>));
+            // The node kind is determined by the tree depth (leaves are always at m_height). Nodes carry no type tag.
+            SUPPRESS_MEMORY_UNSAFE_CAST return static_cast<NodeType*>(node());
         }
 
         LeafNode* asLeaf() const
@@ -448,6 +511,15 @@ private:
         }
 
     private:
+        NodeRef(uintptr_t ptr, size_t size, uintptr_t kind)
+            : m_bits(ptr | kind | size)
+        {
+            ASSERT_WITH_SECURITY_IMPLICATION(!(ptr & ~pointerMask));
+            ASSERT_WITH_SECURITY_IMPLICATION(size <= sizeMask);
+        }
+
+        bool isLeaf() const { return m_bits & leafBit; }
+
         uintptr_t m_bits;
     };
 
@@ -608,7 +680,7 @@ private:
     };
 
 public:
-    class iterator {
+    class WTF_VIEW_TYPE iterator {
     public:
         iterator() = default;
 
@@ -659,7 +731,7 @@ public:
     };
 
     // Returns an iterator with the path to the left-most leaf node and index 0
-    iterator begin() const
+    iterator begin() const LIFETIME_BOUND
     {
         if (isEmpty())
             return end();
@@ -678,7 +750,7 @@ public:
         return iterator(WTF::move(path));
     }
 
-    iterator end() const
+    iterator end() const LIFETIME_BOUND
     {
         return iterator();
     }
@@ -714,7 +786,7 @@ private:
 
     void verifyCoverageConsistency(const Path& path, int depth, Interval coverage)
     {
-#ifdef ASSERT_ENABLED
+#if ASSERT_ENABLED
         ASSERT(depth >= 0);
         depth--;
         while (depth >= 0) {
@@ -727,6 +799,10 @@ private:
         if (m_rootInterval != coverage)
             dataLogLn("FAIL: m_rootInterval=", m_rootInterval, " coverage=", coverage, " Tree=", *this);
         ASSERT(m_rootInterval == coverage);
+#else
+        UNUSED_PARAM(path);
+        UNUSED_PARAM(depth);
+        UNUSED_PARAM(coverage);
 #endif
     }
 

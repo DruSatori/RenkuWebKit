@@ -53,8 +53,9 @@
 #import <WebCore/Color.h>
 #import <WebCore/InspectorFrontendClientLocal.h>
 #import <WebCore/LocalizedStrings.h>
-#import <pal/spi/cf/CFUtilitiesSPI.h>
+#import <WebCore/SystemVersion.h>
 #import <wtf/BlockPtr.h>
+#import <wtf/Borrow.h>
 #import <wtf/CompletionHandler.h>
 #import <wtf/cocoa/TypeCastsCocoa.h>
 #import <wtf/cocoa/VectorCocoa.h>
@@ -335,6 +336,391 @@ static void* kWindowContentLayoutObserverContext = &kWindowContentLayoutObserver
 
 @end
 
+// NSStackView makes the constraints for its arranged subviews, and removes them when a view stops being arranged.
+struct ArrangedSubviewPosition {
+    // The index is within the gravity area, when the stack view uses gravity areas.
+    NSUInteger index { 0 };
+    std::optional<NSStackViewGravity> gravity;
+    CGFloat customSpacingAfter { NSStackViewSpacingUseDefault };
+    NSStackViewVisibilityPriority visibilityPriority { NSStackViewVisibilityPriorityMustHold };
+};
+
+static std::optional<ArrangedSubviewPosition> removeFromArrangedSubviews(NSView *view)
+{
+    RetainPtr stackView = dynamic_objc_cast<NSStackView>(retainPtr([view superview]).get());
+    if (!stackView)
+        return std::nullopt;
+    NSUInteger index = [retainPtr([stackView arrangedSubviews]) indexOfObject:view];
+    if (index == NSNotFound)
+        return std::nullopt;
+    ArrangedSubviewPosition position { index, std::nullopt, [stackView customSpacingAfterView:view], [stackView visibilityPriorityForView:view] };
+    if ([stackView distribution] == NSStackViewDistributionGravityAreas) {
+        for (auto gravity : { NSStackViewGravityLeading, NSStackViewGravityCenter, NSStackViewGravityTrailing }) {
+            NSUInteger indexInGravity = [retainPtr([stackView viewsInGravity:gravity]) indexOfObject:view];
+            if (indexInGravity != NSNotFound) {
+                position.index = indexInGravity;
+                position.gravity = gravity;
+                break;
+            }
+        }
+    }
+    [stackView removeArrangedSubview:view];
+    [stackView updateConstraintsForSubtreeIfNeeded];
+    return position;
+}
+
+static void insertIntoArrangedSubviews(NSView *view, NSView *superview, const ArrangedSubviewPosition& position)
+{
+    RetainPtr stackView = dynamic_objc_cast<NSStackView>(superview);
+    if (!stackView)
+        return;
+    if (position.gravity)
+        [stackView insertView:view atIndex:position.index inGravity:*position.gravity];
+    else
+        [stackView insertArrangedSubview:view atIndex:position.index];
+    [stackView setCustomSpacing:position.customSpacingAfter afterView:view];
+    [stackView setVisibilityPriority:position.visibilityPriority forView:view];
+}
+
+static RetainPtr<NSView> viewForLayoutItem(id item)
+{
+    if (RetainPtr view = dynamic_objc_cast<NSView>(item))
+        return view;
+    if (RetainPtr guide = dynamic_objc_cast<NSLayoutGuide>(item))
+        return [guide owningView];
+    return nil;
+}
+
+// Returns the constraints that place the view among the views around it. A constraint is installed on the nearest common
+// ancestor of its items, so only the view itself and its ancestors can hold one.
+static Vector<RetainPtr<NSLayoutConstraint>> constraintsPlacingView(NSView *view)
+{
+    Vector<RetainPtr<NSLayoutConstraint>> result;
+    for (RetainPtr<NSView> ancestor = view; ancestor; ancestor = [ancestor superview]) {
+        RetainPtr constraints = [ancestor constraints];
+        for (SUPPRESS_UNRETAINED_LOCAL NSLayoutConstraint *constraint in constraints.get()) {
+            // AppKit's own kinds of constraints, such as the ones for intrinsic content size, can't be recreated.
+            if (![constraint isMemberOfClass:NSLayoutConstraint.class])
+                continue;
+            RetainPtr firstItem = [constraint firstItem];
+            RetainPtr secondItem = [constraint secondItem];
+            if (firstItem.get() != view && secondItem.get() != view)
+                continue;
+            // Constraints between the view and its own content stay valid when the view moves.
+            RetainPtr otherItem = firstItem.get() == view ? secondItem : firstItem;
+            if (otherItem && otherItem.get() != view && [viewForLayoutItem(otherItem.get()) isDescendantOf:view])
+                continue;
+            result.append(constraint);
+        }
+    }
+    return result;
+}
+
+static RetainPtr<NSLayoutConstraint> copyConstraint(NSLayoutConstraint *constraint, NSView *item, NSView *replacementItem)
+{
+    RetainPtr<id> firstItem = [constraint firstItem];
+    RetainPtr<id> secondItem = [constraint secondItem];
+    if (firstItem.get() == item)
+        firstItem = replacementItem;
+    if (secondItem.get() == item)
+        secondItem = replacementItem;
+    RetainPtr copy = [NSLayoutConstraint constraintWithItem:firstItem.get() attribute:[constraint firstAttribute] relatedBy:[constraint relation] toItem:secondItem.get() attribute:[constraint secondAttribute] multiplier:[constraint multiplier] constant:[constraint constant]];
+    [copy setPriority:[constraint priority]];
+    [copy setIdentifier:retainPtr([constraint identifier]).get()];
+    return copy;
+}
+
+// An NSLayoutConstraint doesn't retain its items, and an inactive one can outlive them.
+struct SavedConstraint {
+    RetainPtr<NSLayoutConstraint> constraint;
+    WeakObjCPtr<id> firstItem;
+    WeakObjCPtr<id> secondItem;
+    // When the app activates or deactivates the constraint while the inspector is attached, it's up to the app whether the
+    // constraint is active after detaching.
+    bool appChangedActivation { false };
+};
+
+static void* kSavedConstraintActivationObserverContext = &kSavedConstraintActivationObserverContext;
+
+static bool isSingleItemConstraint(const SavedConstraint& savedConstraint)
+{
+    return [savedConstraint.constraint secondAttribute] == NSLayoutAttributeNotAnAttribute;
+}
+
+// Activating a constraint between views that have no common ancestor raises an exception.
+static bool canActivateConstraint(const SavedConstraint& savedConstraint)
+{
+    RetainPtr firstView = viewForLayoutItem(savedConstraint.firstItem.get().get());
+    if (!firstView)
+        return false;
+    if (isSingleItemConstraint(savedConstraint))
+        return true;
+    RetainPtr secondView = viewForLayoutItem(savedConstraint.secondItem.get().get());
+    return secondView && [firstView ancestorSharedWithView:secondView.get()];
+}
+
+static bool canWrapInspectedView(NSView *view)
+{
+    RetainPtr superview = [view superview];
+    if (!superview)
+        return false;
+
+    // These keep track of the view as a particular child, such as a document view or a tab's view. An NSBox also forwards
+    // -addSubview: to its content view.
+    if (view == [retainPtr([view window]) contentView])
+        return false;
+    if ([superview isKindOfClass:NSClipView.class] || [superview isKindOfClass:NSBox.class] || [superview isKindOfClass:NSTabView.class])
+        return false;
+
+    // Taking a pane out of an NSSplitView, which by default arranges all of its subviews, also removes it from the split view,
+    // together with the app's constraints to other panes.
+    if ([superview isKindOfClass:NSSplitView.class])
+        return false;
+
+    // The container has no intrinsic content size to stand in for the view's.
+    NSSize intrinsicContentSize = [view intrinsicContentSize];
+    if (intrinsicContentSize.width != NSViewNoIntrinsicMetric || intrinsicContentSize.height != NSViewNoIntrinsicMetric)
+        return false;
+
+    // An app that sets the frame of the view itself doesn't need the container.
+    return !constraintsPlacingView(view).isEmpty();
+}
+
+// Constraints that the app activates for the inspected view while the inspector is attached conflict with the container's
+// layout, and AppKit leaves the ones that it breaks out of the layout even after the conflict is gone, until they are
+// activated again.
+static void reactivateConstraintsPlacingView(NSView *view)
+{
+    auto constraints = constraintsPlacingView(view);
+    for (auto& constraint : borrow(constraints))
+        [constraint setActive:NO];
+    for (auto& constraint : borrow(constraints))
+        [constraint setActive:YES];
+}
+
+static void restoreAutoLayout(NSView *view, NSAutoresizingMaskOptions autoresizingMask)
+{
+    [view setAutoresizingMask:autoresizingMask];
+    [view setTranslatesAutoresizingMaskIntoConstraints:NO];
+}
+
+// For a view that is no longer where the container is. Its constraints to other views don't apply anymore, but the ones that
+// only refer to the view itself, such as for its size, still do.
+static void restoreAutoLayoutElsewhere(NSView *view, NSAutoresizingMaskOptions autoresizingMask, const Vector<SavedConstraint>& originalConstraints)
+{
+    restoreAutoLayout(view, autoresizingMask);
+    for (auto& savedConstraint : borrow(originalConstraints)) {
+        if (savedConstraint.appChangedActivation)
+            continue;
+        if (savedConstraint.firstItem.get().get() == view && (isSingleItemConstraint(savedConstraint) || savedConstraint.secondItem.get().get() == view))
+            [savedConstraint.constraint setActive:YES];
+    }
+}
+
+// Takes the place of an inspected view that is laid out with Auto Layout while the inspector is attached to it. The inspector
+// sets the frames of the inspected view and of itself, which the inspected view's constraints would override, so the container
+// takes over those constraints, and lays out both views by their frames.
+//
+// The container works with copies of the app's constraints made when the inspector attaches. Changes that the app makes to
+// its constraints while the inspector is attached, such as animating a constant, take effect when the inspector detaches,
+// and constraints that the app activates for the inspected view meanwhile conflict with the container's layout until then.
+@interface WKInspectorAttachmentContainerView : NSView
+- (instancetype)initWithInspectedView:(NSView *)inspectedView;
+- (BOOL)isWrappingInspectedView:(NSView *)view;
+// Returns whether the inspected view uses Auto Layout again.
+- (BOOL)restoreInspectedView;
+@end
+
+@implementation WKInspectorAttachmentContainerView {
+    WeakObjCPtr<NSView> _inspectedView;
+    NSAutoresizingMaskOptions _inspectedViewAutoresizingMask;
+    Vector<SavedConstraint> _inspectedViewConstraints;
+    Vector<RetainPtr<NSLayoutConstraint>> _containerConstraints;
+    BOOL _isObservingInspectedViewConstraints;
+}
+
+- (instancetype)initWithInspectedView:(NSView *)inspectedView
+{
+    if (!(self = [super initWithFrame:inspectedView.frame]))
+        return nil;
+
+    _inspectedView = inspectedView;
+    _inspectedViewAutoresizingMask = inspectedView.autoresizingMask;
+    self.translatesAutoresizingMaskIntoConstraints = NO;
+
+    RetainPtr superview = [inspectedView superview];
+    auto arrangedSubviewPosition = removeFromArrangedSubviews(inspectedView);
+
+    for (auto& constraint : constraintsPlacingView(inspectedView)) {
+        _inspectedViewConstraints.append({ constraint, [constraint firstItem], [constraint secondItem] });
+        _containerConstraints.append(copyConstraint(constraint.get(), inspectedView, self));
+    }
+    for (auto orientation : { NSLayoutConstraintOrientationHorizontal, NSLayoutConstraintOrientationVertical }) {
+        [self setContentHuggingPriority:[inspectedView contentHuggingPriorityForOrientation:orientation] forOrientation:orientation];
+        [self setContentCompressionResistancePriority:[inspectedView contentCompressionResistancePriorityForOrientation:orientation] forOrientation:orientation];
+    }
+
+    // Add the container first, so that the inspected view doesn't leave the window when moving into it.
+    [superview addSubview:self positioned:NSWindowAbove relativeTo:inspectedView];
+    if (arrangedSubviewPosition)
+        insertIntoArrangedSubviews(self, superview.get(), *arrangedSubviewPosition);
+
+    for (auto& savedConstraint : borrow(_inspectedViewConstraints))
+        [savedConstraint.constraint setActive:NO];
+    [self _startObservingInspectedViewConstraints];
+    inspectedView.translatesAutoresizingMaskIntoConstraints = YES;
+    inspectedView.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    inspectedView.frame = self.bounds;
+    [self addSubview:inspectedView];
+    for (auto& constraint : borrow(_containerConstraints))
+        [constraint setActive:YES];
+
+    return self;
+}
+
+- (void)dealloc
+{
+    [self _stopObservingInspectedViewConstraints];
+
+    // The app released the views around the container while the inspector was attached.
+    if (RetainPtr inspectedView = _inspectedView.get(); inspectedView && [inspectedView superview] == self) {
+        [inspectedView removeFromSuperview];
+        restoreAutoLayoutElsewhere(inspectedView.get(), _inspectedViewAutoresizingMask, _inspectedViewConstraints);
+    }
+    [super dealloc];
+}
+
+// KVO tells about every change to "active", including through +[NSLayoutConstraint deactivateConstraints:], and even when the
+// value stays the same.
+- (void)_startObservingInspectedViewConstraints
+{
+    for (auto& savedConstraint : borrow(_inspectedViewConstraints))
+        [savedConstraint.constraint addObserver:self forKeyPath:@"active" options:0 context:kSavedConstraintActivationObserverContext];
+    _isObservingInspectedViewConstraints = YES;
+}
+
+- (void)_stopObservingInspectedViewConstraints
+{
+    if (!std::exchange(_isObservingInspectedViewConstraints, NO))
+        return;
+    for (auto& savedConstraint : borrow(_inspectedViewConstraints))
+        [savedConstraint.constraint removeObserver:self forKeyPath:@"active" context:kSavedConstraintActivationObserverContext];
+}
+
+- (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(id)object change:(NSDictionary<NSKeyValueChangeKey, id> *)change context:(void *)context
+{
+    if (context != kSavedConstraintActivationObserverContext) {
+        [super observeValueForKeyPath:keyPath ofObject:object change:change context:context];
+        return;
+    }
+
+    for (auto& savedConstraint : borrow(_inspectedViewConstraints)) {
+        if (savedConstraint.constraint.get() == object)
+            savedConstraint.appChangedActivation = true;
+    }
+}
+
+// Views that the app added to the inspected view's superview while the inspector was attached are in the container.
+- (void)_moveAppSubviewsToSuperview:(NSView *)superview
+{
+    RetainPtr inspectedView = _inspectedView.get();
+    Vector<RetainPtr<NSView>> appSubviews;
+    RetainPtr subviews = [self subviews];
+    for (SUPPRESS_UNRETAINED_LOCAL NSView *subview in subviews.get()) {
+        if (subview != inspectedView.get())
+            appSubviews.append(subview);
+    }
+    if (appSubviews.isEmpty())
+        return;
+
+    // Constraints that the app installed on the container go away with it. The ones that refer to the container meant the
+    // inspected view's superview.
+    Vector<RetainPtr<NSLayoutConstraint>> appConstraints;
+    RetainPtr constraints = [self constraints];
+    for (SUPPRESS_UNRETAINED_LOCAL NSLayoutConstraint *constraint in constraints.get()) {
+        if ([constraint isMemberOfClass:NSLayoutConstraint.class])
+            appConstraints.append(constraint);
+    }
+    for (auto& constraint : borrow(appConstraints))
+        [constraint setActive:NO];
+
+    RetainPtr<NSView> previousView = self;
+    for (auto& subview : borrow(appSubviews)) {
+        [subview setFrame:[self convertRect:[subview frame] toView:superview]];
+        [superview addSubview:subview.get() positioned:NSWindowAbove relativeTo:previousView.get()];
+        previousView = subview;
+    }
+
+    for (auto& constraint : borrow(appConstraints)) {
+        RetainPtr firstItem = [constraint firstItem];
+        RetainPtr secondItem = [constraint secondItem];
+        if (firstItem.get() == self || secondItem.get() == self)
+            [copyConstraint(constraint.get(), self, superview) setActive:YES];
+        else
+            [constraint setActive:YES];
+    }
+}
+
+- (BOOL)isWrappingInspectedView:(NSView *)view
+{
+    return _inspectedView.get() == view && view.superview == self;
+}
+
+- (BOOL)restoreInspectedView
+{
+    [self _stopObservingInspectedViewConstraints];
+
+    // AppKit has already deactivated the copies that refer to views the app removed.
+    for (auto& constraint : std::exchange(_containerConstraints, { })) {
+        if ([constraint isActive])
+            [constraint setActive:NO];
+    }
+    auto inspectedViewConstraints = std::exchange(_inspectedViewConstraints, { });
+
+    RetainPtr inspectedView = _inspectedView.get();
+    RetainPtr superview = [self superview];
+    if (superview)
+        [self _moveAppSubviewsToSuperview:superview.get()];
+
+    if ([inspectedView superview] != self || !superview) {
+        // The app moved or removed the inspected view while the inspector was attached, so its constraints to other views no
+        // longer apply. The app set it up to use Auto Layout, and may add constraints for its new place later.
+        [self removeFromSuperview];
+        if (!inspectedView)
+            return NO;
+        restoreAutoLayoutElsewhere(inspectedView.get(), _inspectedViewAutoresizingMask, inspectedViewConstraints);
+        reactivateConstraintsPlacingView(inspectedView.get());
+        return YES;
+    }
+
+    restoreAutoLayout(inspectedView.get(), _inspectedViewAutoresizingMask);
+    [inspectedView setFrame:self.frame];
+    auto arrangedSubviewPosition = removeFromArrangedSubviews(self);
+    [superview replaceSubview:self with:inspectedView.get()];
+    if (arrangedSubviewPosition)
+        insertIntoArrangedSubviews(inspectedView.get(), superview.get(), *arrangedSubviewPosition);
+
+    reactivateConstraintsPlacingView(inspectedView.get());
+    for (auto& savedConstraint : borrow(inspectedViewConstraints)) {
+        // The app may have removed or released a view that the constraint refers to while the inspector was attached.
+        if (!savedConstraint.appChangedActivation && canActivateConstraint(savedConstraint))
+            [savedConstraint.constraint setActive:YES];
+    }
+    return YES;
+}
+
+@end
+
+// Returns whether the inspected view uses Auto Layout again.
+static bool unwrapInspectedView(WeakObjCPtr<WKInspectorAttachmentContainerView>& weakContainerView)
+{
+    RetainPtr containerView = weakContainerView.get();
+    if (!containerView)
+        return false;
+    weakContainerView = nullptr;
+    return [containerView restoreInspectedView];
+}
+
 namespace WebKit {
 using namespace WebCore;
 
@@ -412,9 +798,82 @@ RetainPtr<NSWindow> WebInspectorUIProxy::createFrontendWindow(NSRect savedWindow
     return window;
 }
 
-void WebInspectorUIProxy::showSavePanel(NSWindow *frontendWindow, NSURL *platformURL, Vector<InspectorFrontendClient::SaveData>&& saveDatas, bool forceSaveAs, CompletionHandler<void(NSURL *)>&& completionHandler)
+void WebInspectorUIProxy::showSavePanel(NSWindow *frontendWindow, NSURL *platformURL, InspectorFrontendClient::SaveMode mode, Vector<InspectorFrontendClient::SaveData>&& saveDatas, bool forceSaveAs, CompletionHandler<void(NSURL *)>&& completionHandler)
 {
     ASSERT(platformURL);
+
+    if (mode == InspectorFrontendClient::SaveMode::MultipleFiles) {
+        RetainPtr openPanel = [NSOpenPanel openPanel];
+        [openPanel setCanChooseFiles:NO];
+        [openPanel setCanChooseDirectories:YES];
+        [openPanel setCanCreateDirectories:YES];
+        [openPanel setPrompt:WEB_UI_STRING("Save", "Button label for the Web Inspector save-to-directory panel").createNSString().get()];
+
+        if (platformURL.isFileURL)
+            [openPanel setDirectoryURL:platformURL];
+
+        auto saveToDirectory = [saveDatas = WTF::move(saveDatas), completionHandler = WTF::move(completionHandler)](NSURL *directoryURL) mutable {
+            if (!directoryURL) {
+                completionHandler(nullptr);
+                return;
+            }
+
+            for (const auto& saveData : borrow(saveDatas)) {
+                RetainPtr fileURL = adoptNS([[NSURL alloc] initWithString:saveData.url.createNSString().get()]);
+                RetainPtr fileName = [fileURL lastPathComponent];
+                if (![fileName length] || [fileName hasPrefix:@"."] || [fileName containsString:@"/"]) {
+                    NSBeep();
+                    completionHandler(nullptr);
+                    return;
+                }
+
+                RetainPtr<NSData> dataContent;
+                if (saveData.base64Encoded) {
+                    const auto decodedData = base64Decode(saveData.content, { Base64DecodeOption::ValidatePadding });
+                    if (!decodedData) {
+                        NSBeep();
+                        completionHandler(nullptr);
+                        return;
+                    }
+                    dataContent = toNSData(decodedData->span());
+                } else
+                    dataContent = [saveData.content.createNSString() dataUsingEncoding:NSUTF8StringEncoding];
+
+                RetainPtr destinationURL = [directoryURL URLByAppendingPathComponent:fileName.get()];
+                RetainPtr baseName = [fileName stringByDeletingPathExtension];
+                RetainPtr extension = [fileName pathExtension];
+                for (size_t suffix = 2; ; ++suffix) {
+                    NSError *error = nil;
+                    if ([dataContent writeToURL:destinationURL.get() options:NSDataWritingWithoutOverwriting error:&error])
+                        break;
+                    if (![error.domain isEqualToString:NSCocoaErrorDomain] || error.code != NSFileWriteFileExistsError) {
+                        if (error)
+                            [NSApp presentError:error];
+                        else
+                            NSBeep();
+                        completionHandler(nullptr);
+                        return;
+                    }
+                    RetainPtr uniqueName = [NSString stringWithFormat:@"%@ (%zu)", baseName.get(), suffix];
+                    if ([extension length])
+                        uniqueName = [uniqueName stringByAppendingPathExtension:extension.get()];
+                    destinationURL = [directoryURL URLByAppendingPathComponent:uniqueName.get()];
+                }
+            }
+
+            completionHandler(directoryURL);
+        };
+
+        auto didShowModal = [openPanel, saveToDirectory = WTF::move(saveToDirectory)](NSInteger result) mutable {
+            saveToDirectory(result == NSModalResponseOK ? retainPtr([openPanel URL]).get() : nullptr);
+        };
+
+        if (RetainPtr window = frontendWindow ?: [NSApp keyWindow])
+            [openPanel beginSheetModalForWindow:window.get() completionHandler:makeBlockPtr(WTF::move(didShowModal)).get()];
+        else
+            didShowModal([openPanel runModal]);
+        return;
+    }
 
     RetainPtr savePanel = [NSSavePanel savePanel];
     [savePanel setExtensionHidden:NO];
@@ -422,13 +881,18 @@ void WebInspectorUIProxy::showSavePanel(NSWindow *frontendWindow, NSURL *platfor
     auto controller = adoptNS([[WKWebInspectorUISaveController alloc] initWithSaveDatas:WTF::move(saveDatas) savePanel:savePanel.get()]);
 
     auto saveToURL = [controller, completionHandler = WTF::move(completionHandler)] (NSURL *actualURL) mutable {
-        ASSERT(actualURL);
+        if (!actualURL) {
+            completionHandler(nullptr);
+            return;
+        }
 
         if ([controller base64Encoded]) {
             String contentString = [controller content];
-            auto decodedData = base64Decode(contentString, { Base64DecodeOption::ValidatePadding });
-            if (!decodedData)
+            const auto decodedData = base64Decode(contentString, { Base64DecodeOption::ValidatePadding });
+            if (!decodedData) {
+                completionHandler(nullptr);
                 return;
+            }
             RetainPtr dataContent = toNSData(decodedData->span());
             [dataContent writeToURL:actualURL atomically:YES];
         } else
@@ -451,8 +915,10 @@ void WebInspectorUIProxy::showSavePanel(NSWindow *frontendWindow, NSURL *platfor
         [savePanel setDirectoryURL:[platformURL URLByDeletingLastPathComponent]];
 
     auto didShowModal = [savePanel, saveToURL = WTF::move(saveToURL)] (NSInteger result) mutable {
-        if (result == NSModalResponseCancel)
+        if (result == NSModalResponseCancel) {
+            saveToURL(nullptr);
             return;
+        }
 
         ASSERT(result == NSModalResponseOK);
         saveToURL(retainPtr([savePanel URL]).get());
@@ -690,10 +1156,10 @@ void WebInspectorUIProxy::platformRevealFileExternally(const String& path)
     [[NSWorkspace sharedWorkspace] activateFileViewerSelectingURLs:@[ adoptNS([[NSURL alloc] initWithString:path.createNSString().get()]).get() ]];
 }
 
-void WebInspectorUIProxy::platformSave(Vector<InspectorFrontendClient::SaveData>&& saveDatas, bool forceSaveAs)
+void WebInspectorUIProxy::platformSave(InspectorFrontendClient::SaveMode mode, Vector<InspectorFrontendClient::SaveData>&& saveDatas, bool forceSaveAs)
 {
     RetainPtr<NSString> urlCommonPrefix;
-    for (auto& item : saveDatas) {
+    for (auto& item : borrow(saveDatas)) {
         if (!urlCommonPrefix)
             urlCommonPrefix = item.url.createNSString();
         else
@@ -709,14 +1175,15 @@ void WebInspectorUIProxy::platformSave(Vector<InspectorFrontendClient::SaveData>
         forceSaveAs = true;
     }
 
-    WebInspectorUIProxy::showSavePanel(m_inspectorWindow.get(), platformURL.get(), WTF::move(saveDatas), forceSaveAs, [urlCommonPrefix, protectedThis = Ref { *this }] (NSURL *actualURL) {
-        protectedThis->m_suggestedToActualURLMap.set(urlCommonPrefix.get(), actualURL);
+    WebInspectorUIProxy::showSavePanel(m_inspectorWindow.get(), platformURL.get(), mode, WTF::move(saveDatas), forceSaveAs, [urlCommonPrefix, protectedThis = Ref { *this }](NSURL *actualURL) {
+        if (actualURL)
+            protectedThis->m_suggestedToActualURLMap.set(urlCommonPrefix.get(), actualURL);
     });
 }
 
 void WebInspectorUIProxy::platformLoad(const String& path, CompletionHandler<void(const String&)>&& completionHandler)
 {
-    if (auto contents = FileSystem::readEntireFile(path))
+    if (const auto contents = FileSystem::readEntireFile(path))
         completionHandler(String::fromUTF8ReplacingInvalidSequences(byteCast<Latin1Character>(contents->span())));
     else
         completionHandler(nullString());
@@ -870,6 +1337,13 @@ void WebInspectorUIProxy::platformAttach()
 
     [inspectorView removeFromSuperview];
 
+    if (RetainPtr attachmentContainerView = m_attachmentContainerView.get(); attachmentContainerView && ![attachmentContainerView isWrappingInspectedView:inspectedView.get()])
+        unwrapInspectedView(m_attachmentContainerView);
+    if (!m_attachmentContainerView && ![inspectedView translatesAutoresizingMaskIntoConstraints] && canWrapInspectedView(inspectedView.get())) {
+        RetainPtr attachmentContainerView = adoptNS([[WKInspectorAttachmentContainerView alloc] initWithInspectedView:inspectedView.get()]);
+        m_attachmentContainerView = attachmentContainerView.get();
+    }
+
     CGFloat currentDimension;
     switch (m_attachmentSide) {
     case AttachmentSide::Bottom:
@@ -903,10 +1377,11 @@ void WebInspectorUIProxy::platformDetach()
     [inspectorView removeFromSuperview];
     [inspectorView setAutoresizingMask:NSViewWidthSizable | NSViewHeightSizable];
 
-    // Make sure that we size the inspected view's frame after detaching so that it takes up the space that the
-    // attached inspector used to. Preserve the top position of the inspected view so banners in Safari still work.
-    if (inspectedView)
+    if (!unwrapInspectedView(m_attachmentContainerView) && inspectedView) {
+        // Make sure that we size the inspected view's frame after detaching so that it takes up the space that the
+        // attached inspector used to. Preserve the top position of the inspected view so banners in Safari still work.
         inspectedView.get().frame = NSMakeRect(0, 0, NSWidth(inspectedView.get().superview.bounds), NSMaxY(inspectedView.get().frame));
+    }
 
     // Return early if we are not visible. This means the inspector was closed while attached
     // and we should not create and show the inspector window.
@@ -961,13 +1436,13 @@ String WebInspectorUIProxy::inspectorTestPageURL()
 
 DebuggableInfoData WebInspectorUIProxy::infoForLocalDebuggable()
 {
-    RetainPtr plist = bridge_cast(adoptCF(_CFCopySystemVersionDictionary()));
+    RetainPtr plist = WebCore::systemVersionDictionarySingleton();
 
     DebuggableInfoData result;
     result.debuggableType = Inspector::DebuggableType::WebPage;
     result.targetPlatformName = "macOS"_s;
-    result.targetBuildVersion = plist.get()[static_cast<NSString *>(_kCFSystemVersionBuildVersionKey)];
-    result.targetProductVersion = plist.get()[static_cast<NSString *>(_kCFSystemVersionProductUserVisibleVersionKey)];
+    result.targetBuildVersion = checked_objc_cast<NSString>([plist objectForKey:@"ProductBuildVersion"]);
+    result.targetProductVersion = checked_objc_cast<NSString>([plist objectForKey:@"ProductUserVisibleVersion"]);
     result.targetIsSimulator = false;
 
     return result;
@@ -975,7 +1450,7 @@ DebuggableInfoData WebInspectorUIProxy::infoForLocalDebuggable()
 
 void WebInspectorUIProxy::applyForcedAppearance()
 {
-    NSAppearance *platformAppearance;
+    RetainPtr<NSAppearance> platformAppearance;
     switch (m_frontendAppearance) {
     case InspectorFrontendClient::Appearance::System:
         platformAppearance = nil;
@@ -991,9 +1466,9 @@ void WebInspectorUIProxy::applyForcedAppearance()
     }
 
     if (RetainPtr window = m_inspectorWindow.get())
-        window.get().appearance = platformAppearance;
+        window.get().appearance = platformAppearance.get();
 
-    [m_inspectorViewController webView].appearance = platformAppearance;
+    [m_inspectorViewController webView].appearance = platformAppearance.get();
 }
 
 } // namespace WebKit

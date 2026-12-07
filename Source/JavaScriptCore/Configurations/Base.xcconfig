@@ -93,7 +93,7 @@ GCC_WARN_UNUSED_FUNCTION = YES;
 GCC_WARN_UNUSED_VARIABLE = YES;
 CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
 PREBINDING = NO;
-WARNING_CFLAGS = $(inherited) -Wcast-qual -Wchar-subscripts -Wextra-tokens -Winit-self -Wmissing-noreturn -Wpacked -Wpointer-arith -Wredundant-decls -Wwrite-strings -Wexit-time-destructors -Wglobal-constructors -Wtautological-compare -Wimplicit-fallthrough -Wvla -Wliteral-conversion -Wthread-safety -Wno-profile-instr-out-of-date -Wno-profile-instr-unprofiled -Wno-backend-plugin -Wunsafe-buffer-usage -Wno-unknown-warning-option -Wunused-template;
+WARNING_CFLAGS = $(inherited) -Wcast-qual -Wchar-subscripts -Wextra-tokens -Winit-self -Wmissing-noreturn -Wpacked -Wpointer-arith -Wredundant-decls -Wwrite-strings -Wexit-time-destructors -Wglobal-constructors -Wtautological-compare -Wimplicit-fallthrough -Wvla -Wliteral-conversion -Wno-profile-instr-out-of-date -Wno-profile-instr-unprofiled -Wno-backend-plugin -Wunsafe-buffer-usage -Wno-unknown-warning-option -Wunused-template;
 
 HEADER_SEARCH_PATHS = $(SRCROOT) "$(BUILT_PRODUCTS_DIR)$(WK_LIBRARY_HEADERS_FOLDER_PATH)" $(HEADER_SEARCH_PATHS);
 LIBRARY_SEARCH_PATHS = $(SDK_DIR)$(WK_LIBRARY_INSTALL_PATH) $(inherited);
@@ -104,6 +104,14 @@ CODE_SIGN_IDENTITY = -;
 
 SUPPORTED_PLATFORMS = iphoneos iphonesimulator macosx appletvos appletvsimulator watchos watchsimulator xros xrsimulator;
 SUPPORTS_MACCATALYST = YES;
+
+// libJavaScriptCoreTools, and the tools built on it, are not supported on simulators or
+// Mac Catalyst. Those targets exclude every source there, so Xcode produces no binary.
+WK_JAVASCRIPTCORE_TOOLS_SUPPORTED = $(WK_NOT_$(WK_IS_CATALYST));
+WK_JAVASCRIPTCORE_TOOLS_SUPPORTED[sdk=*simulator*] = NO;
+WK_JAVASCRIPTCORE_TOOLS_EXCLUDED_SOURCE_FILE_NAMES = $(WK_JAVASCRIPTCORE_TOOLS_EXCLUDED_SOURCE_FILE_NAMES_$(WK_JAVASCRIPTCORE_TOOLS_SUPPORTED));
+WK_JAVASCRIPTCORE_TOOLS_EXCLUDED_SOURCE_FILE_NAMES_NO = *;
+WK_JAVASCRIPTCORE_TOOLS_SKIP_INSTALL = $(WK_NOT_$(WK_JAVASCRIPTCORE_TOOLS_SUPPORTED));
 
 FRAMEWORK_SEARCH_PATHS = $(WK_QUOTED_OVERRIDE_FRAMEWORKS_DIR);
 

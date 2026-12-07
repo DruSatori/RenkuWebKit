@@ -43,9 +43,12 @@ public:
 
     CompilationPath compileInThreadImpl() final;
     size_t codeSize() const final;
-    CompilationResult finalize() override;
+    void notifyReady() final;
+    CompilationResult finalize() final;
 
     CompilationPath compileSync(JITCompilationEffort);
+
+    size_t predictedCodeSize() const { return m_predictedCodeSize; }
 
     bool isKnownToBeLiveAfterGC() final;
     bool isKnownToBeLiveDuringGC(AbstractSlotVisitor&) final;
@@ -54,6 +57,7 @@ private:
     CompilationPath compileInThreadImpl(JITCompilationEffort);
 
     RefPtr<BaselineJITCode> m_jitCode;
+    size_t m_predictedCodeSize { 0 };
 };
 
 } // namespace JSC

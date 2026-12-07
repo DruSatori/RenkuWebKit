@@ -46,6 +46,11 @@ InteractionInformationAtPosition::InteractionInformationAtPosition(
     bool isColorInput,
     bool isRangeInput,
     bool isARIASlider,
+    bool isCustomSlider,
+    bool hasDirectionalResizeCursor,
+    bool isInResizeControl,
+    bool isHoverActivatedByClick,
+    bool isOverVideo,
     bool isNearMarkedText,
 #if PLATFORM(IOS_FAMILY)
     bool touchCalloutEnabled,
@@ -55,7 +60,7 @@ InteractionInformationAtPosition::InteractionInformationAtPosition(
 #if PLATFORM(IOS_FAMILY)
     bool hasSaveableImage,
 #endif
-#if ENABLE(MODEL_PROCESS)
+#if ENABLE(MODEL_ELEMENT_STAGE_MODE)
     bool isInteractiveModel,
 #endif
     bool isAttachment,
@@ -64,6 +69,7 @@ InteractionInformationAtPosition::InteractionInformationAtPosition(
     bool isPausedVideo,
     bool isElement,
     bool isContentEditable,
+    bool isOverEditableContent,
     Markable<WebCore::ScrollingNodeID>&& containerScrollingNodeID,
 #if ENABLE(DATA_DETECTION)
     bool isDataDetectorLink,
@@ -78,7 +84,9 @@ InteractionInformationAtPosition::InteractionInformationAtPosition(
 #if PLATFORM(IOS_FAMILY)
     bool needsPointerTouchCompatibilityQuirk,
 #endif
+    bool shouldTreatLongClickAsSecondaryClickQuirk,
     WebCore::FloatPoint&& adjustedPointForNodeRespondingToClickEvents,
+    std::optional<WebCore::IntPoint>&& nearbySliderInteractionLocation,
     URL&& url,
     URL&& imageURL,
     URL&& modelURL,
@@ -116,6 +124,11 @@ InteractionInformationAtPosition::InteractionInformationAtPosition(
     , isColorInput(isColorInput)
     , isRangeInput(isRangeInput)
     , isARIASlider(isARIASlider)
+    , isCustomSlider(isCustomSlider)
+    , hasDirectionalResizeCursor(hasDirectionalResizeCursor)
+    , isInResizeControl(isInResizeControl)
+    , isHoverActivatedByClick(isHoverActivatedByClick)
+    , isOverVideo(isOverVideo)
     , isNearMarkedText(isNearMarkedText)
 #if PLATFORM(IOS_FAMILY)
     , touchCalloutEnabled(touchCalloutEnabled)
@@ -125,7 +138,7 @@ InteractionInformationAtPosition::InteractionInformationAtPosition(
 #if PLATFORM(IOS_FAMILY)
     , hasSaveableImage(hasSaveableImage)
 #endif
-#if ENABLE(MODEL_PROCESS)
+#if ENABLE(MODEL_ELEMENT_STAGE_MODE)
     , isInteractiveModel(isInteractiveModel)
 #endif
     , isAttachment(isAttachment)
@@ -134,6 +147,7 @@ InteractionInformationAtPosition::InteractionInformationAtPosition(
     , isPausedVideo(isPausedVideo)
     , isElement(isElement)
     , isContentEditable(isContentEditable)
+    , isOverEditableContent(isOverEditableContent)
     , containerScrollingNodeID(WTF::move(containerScrollingNodeID))
 #if ENABLE(DATA_DETECTION)
     , isDataDetectorLink(isDataDetectorLink)
@@ -148,7 +162,9 @@ InteractionInformationAtPosition::InteractionInformationAtPosition(
 #if PLATFORM(IOS_FAMILY)
     , needsPointerTouchCompatibilityQuirk(needsPointerTouchCompatibilityQuirk)
 #endif
+    , shouldTreatLongClickAsSecondaryClickQuirk(shouldTreatLongClickAsSecondaryClickQuirk)
     , adjustedPointForNodeRespondingToClickEvents(WTF::move(adjustedPointForNodeRespondingToClickEvents))
+    , nearbySliderInteractionLocation(WTF::move(nearbySliderInteractionLocation))
     , url(WTF::move(url))
     , imageURL(WTF::move(imageURL))
     , modelURL(WTF::move(modelURL))

@@ -60,6 +60,7 @@ namespace JSC {
     CASE_OP(OpJnstricteq) \
     CASE_OP(OpJbelow) \
     CASE_OP(OpJbeloweq) \
+    CASE_OP(OpIteratorCloseCheck) \
     case op_switch_imm: { \
         auto bytecode = instruction->as<OpSwitchImm>(); \
         auto& table = codeBlock->unlinkedSwitchJumpTable(bytecode.m_tableIndex); \
@@ -107,8 +108,8 @@ inline int jumpTargetForInstruction(Block* codeBlock, const JSInstructionStream:
     return codeBlock->outOfLineJumpOffset(instruction);
 }
 
-template<typename UncheckedKeyHashMap>
-inline int jumpTargetForInstruction(UncheckedKeyHashMap& outOfLineJumpTargets, const JSInstructionStream::Ref& instruction, unsigned target)
+template<typename HashMap>
+inline int jumpTargetForInstruction(HashMap& outOfLineJumpTargets, const JSInstructionStream::Ref& instruction, unsigned target)
 {
     if (target)
         return target;

@@ -115,7 +115,7 @@ static bool constructorHasInstance(JSContextRef ctx, JSObjectRef constructorRef,
 
     JSC::JSObject* constructor = toJS(constructorRef);
     JSC::JSValue instance = toJS(globalObject, possibleInstance);
-    return JSC::JSObject::defaultHasInstance(globalObject, instance, constructor->get(globalObject, vm.propertyNames->prototype));
+    return JSC::JSObject::defaultHasInstance(globalObject, instance, constructor->get(globalObject, JSC::Identifiers::prototypeAtom()));
 }
 
 static JSC::JSObject* makeWrapper(JSContextRef ctx, JSClassRef jsClass, id wrappedObject)
@@ -430,7 +430,7 @@ static JSC::JSObject* allocateConstructorForCustomClass(JSContext *context, cons
         return constructorWithCustomBrand(context, [NSString stringWithFormat:@"%sConstructor", className], cls);
 
     // For each protocol that the class implements, gather all of the init family methods into a hash table.
-    __block UncheckedKeyHashMap<String, CFTypeRef> initTable;
+    __block HashMap<String, CFTypeRef> initTable;
     RetainPtr exportProtocol = getJSExportProtocol();
     for (RetainPtr currentClass = cls; currentClass; currentClass = class_getSuperclass(currentClass.get())) {
         forEachProtocolImplementingProtocol(currentClass.get(), exportProtocol.get(), ^(Protocol *protocol, bool&) {

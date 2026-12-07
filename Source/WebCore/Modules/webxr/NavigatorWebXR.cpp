@@ -40,7 +40,7 @@ WebXRSystem& NavigatorWebXR::xr(Navigator& navigatorObject)
 {
     auto& navigator = NavigatorWebXR::from(navigatorObject);
     if (!navigator.m_xr)
-        navigator.m_xr = WebXRSystem::create(navigatorObject);
+        lazyInitialize(navigator.m_xr, WebXRSystem::create(navigatorObject));
     return *navigator.m_xr;
 }
 
@@ -51,7 +51,7 @@ WebXRSystem* NavigatorWebXR::xrIfExists(Navigator& navigator)
 
 NavigatorWebXR& NavigatorWebXR::from(Navigator& navigator)
 {
-    auto* supplement = static_cast<NavigatorWebXR*>(Supplement<Navigator>::from(&navigator, supplementName()));
+    auto* supplement = downcast<NavigatorWebXR>(Supplement<Navigator>::from(&navigator, supplementName()));
     if (!supplement) {
         auto newSupplement = makeUnique<NavigatorWebXR>();
         supplement = newSupplement.get();

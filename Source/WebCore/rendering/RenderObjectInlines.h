@@ -53,7 +53,7 @@ inline bool RenderObject::isAtomicInlineLevelBox() const
 
 inline bool RenderObject::isTransformed() const
 {
-    return hasTransformRelatedProperty() && (style().affectsTransform() || hasSVGTransform());
+    return hasTransformRelatedProperty() && (style().affectsTransform() || hasSVGTransform() || hasCanvasTransform());
 }
 
 inline LocalFrameViewLayoutContext& RenderObject::layoutContext() const
@@ -68,9 +68,7 @@ inline TreeScope& RenderObject::treeScopeForSVGReferences() const
 
 inline CheckedRef<const Style::ComputedStyle> RenderObject::firstLineStyle() const
 {
-    if (isRenderText())
-        return protect(parent())->firstLineStyle();
-    return downcast<RenderElement>(*this).firstLineStyle();
+    return layoutBox().firstLineStyle();
 }
 
 inline Page& RenderObject::page() const
@@ -94,7 +92,7 @@ inline void RenderObject::setNeedsLayout(MarkingBehavior markParents)
     if (InspectorInstrumentationPublic::hasFrontends()) [[unlikely]]
         notifyInspectorOfLayoutInvalidate();
     m_stateBitfields.setFlag(StateFlag::NeedsLayout);
-    if (markParents == MarkingBehavior::MarkContainingBlockChain)
+    if (markParents == MarkingBehavior::ContainingBlockChain)
         scheduleLayout(CheckedPtr { markContainingBlocksForLayout() });
     if (hasLayer())
         setLayerNeedsFullRepaint();
@@ -104,6 +102,11 @@ inline void RenderObject::setNeedsLayoutAndInvalidateContentLogicalWidths()
 {
     setNeedsLayout();
     invalidateContentLogicalWidths();
+}
+
+inline bool RenderObject::isListMarkerBox() const
+{
+    return isRenderElement() && style().isListMarkerStyle();
 }
 
 inline bool RenderObject::isNonReplacedAtomicInlineLevelBox() const
@@ -119,7 +122,6 @@ inline auto RenderObject::visibleRectContextForRepaint() -> VisibleRectContext
             VisibleRectContext::Option::ApplyContainerClip,
             VisibleRectContext::Option::ApplyCompositedContainerScrolls
         },
-        .scrollMargin = { },
     };
 }
 
@@ -131,11 +133,10 @@ inline auto RenderObject::visibleRectContextForSpatialNavigation() -> VisibleRec
             VisibleRectContext::Option::ApplyCompositedContainerScrolls,
             VisibleRectContext::Option::ApplyCompositedClips
         },
-        .scrollMargin = { },
     };
 }
 
-inline auto RenderObject::visibleRectContextForRenderTreeAsText() -> VisibleRectContext
+inline auto RenderObject::visibleRectContextForTextRepresentation() -> VisibleRectContext
 {
     return {
         .options = {
@@ -144,7 +145,6 @@ inline auto RenderObject::visibleRectContextForRenderTreeAsText() -> VisibleRect
             VisibleRectContext::Option::ApplyCompositedClips,
             VisibleRectContext::Option::CalculateAccurateRepaintRect
         },
-        .scrollMargin = { },
     };
 }
 
@@ -158,9 +158,9 @@ inline LayoutRect RenderObject::absoluteClippedOverflowRectForSpatialNavigation(
     return clippedOverflowRect(nullptr, visibleRectContextForSpatialNavigation());
 }
 
-inline LayoutRect RenderObject::absoluteClippedOverflowRectForRenderTreeAsText() const
+inline LayoutRect RenderObject::absoluteClippedOverflowRectForTextRepresentation() const
 {
-    return clippedOverflowRect(nullptr, visibleRectContextForRenderTreeAsText());
+    return clippedOverflowRect(nullptr, visibleRectContextForTextRepresentation());
 }
 
 inline LayoutRect RenderObject::clippedOverflowRectForRepaint(const RenderLayerModelObject* repaintContainer) const

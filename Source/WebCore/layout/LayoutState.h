@@ -42,13 +42,9 @@ enum class LogicalHeightType : uint8_t;
 
 namespace Layout {
 
-class BlockFormattingState;
 class BoxGeometry;
-class FormattingContext;
-class FormattingState;
 class InlineContentCache;
 class InlineLayoutState;
-class TableFormattingState;
 
 class LayoutState : public CanMakeWeakPtr<LayoutState>, public CanMakeThreadSafeCheckedPtr<LayoutState> {
     WTF_MAKE_NONCOPYABLE(LayoutState);
@@ -72,24 +68,6 @@ public:
 
     InlineContentCache& inlineContentCache(const ElementBox& formattingContextRoot);
 
-    BlockFormattingState& ensureBlockFormattingState(const ElementBox& formattingContextRoot) LIFETIME_BOUND;
-    TableFormattingState& ensureTableFormattingState(const ElementBox& formattingContextRoot) LIFETIME_BOUND;
-
-    BlockFormattingState& NODELETE formattingStateForBlockFormattingContext(const ElementBox& blockFormattingContextRoot) const LIFETIME_BOUND;
-    TableFormattingState& NODELETE formattingStateForTableFormattingContext(const ElementBox& tableFormattingContextRoot) const LIFETIME_BOUND;
-
-    FormattingState& formattingStateForFormattingContext(const ElementBox& formattingRoot) const LIFETIME_BOUND;
-
-    void destroyBlockFormattingState(const ElementBox& formattingContextRoot);
-
-    bool NODELETE hasFormattingState(const ElementBox& formattingRoot) const;
-
-#ifndef NDEBUG
-    void registerFormattingContext(const FormattingContext&);
-    void deregisterFormattingContext(const FormattingContext& formattingContext) { m_formattingContextList.remove(&formattingContext); }
-#endif
-
-    BoxGeometry& geometryForRootBox() LIFETIME_BOUND;
     BoxGeometry& ensureGeometryForBox(const Box&) LIFETIME_BOUND;
     const BoxGeometry& geometryForBox(const Box&) const LIFETIME_BOUND;
 
@@ -99,8 +77,9 @@ public:
     bool inQuirksMode() const { return m_quirksMode == QuirksMode::Yes; }
     bool inLimitedQuirksMode() const { return m_quirksMode == QuirksMode::Limited; }
     bool inStandardsMode() const { return m_quirksMode == QuirksMode::No; }
-    const SecurityOrigin& securityOrigin() const { return m_securityOrigin.get(); }
+    const SecurityOrigin& securityOrigin() const LIFETIME_BOUND { return m_securityOrigin.get(); }
     bool isTextShapingAcrossInlineBoxesEnabled() const { return m_isTextShapingAcrossInlineBoxesEnabled; }
+    bool isAlignmentBaselineOnInlineBoxesEnabled() const { return m_isAlignmentBaselineOnInlineBoxesEnabled; }
 
     const ElementBox& root() const { return m_rootContainer; }
 
@@ -117,15 +96,10 @@ private:
 
     const Type m_type;
 
-    HashMap<CheckedRef<const ElementBox>, std::unique_ptr<BlockFormattingState>> m_blockFormattingStates;
-    HashMap<CheckedRef<const ElementBox>, std::unique_ptr<TableFormattingState>> m_tableFormattingStates;
-
-#ifndef NDEBUG
-    HashSet<const FormattingContext*> m_formattingContextList;
-#endif
     HashMap<const Box*, std::unique_ptr<BoxGeometry>> m_layoutBoxToBoxGeometry;
     QuirksMode m_quirksMode { QuirksMode::No };
     bool m_isTextShapingAcrossInlineBoxesEnabled { false };
+    bool m_isAlignmentBaselineOnInlineBoxesEnabled { false };
 
     const CheckedRef<const ElementBox> m_rootContainer;
     const Ref<SecurityOrigin> m_securityOrigin;
@@ -166,15 +140,6 @@ inline const BoxGeometry& LayoutState::geometryForBox(const Box& layoutBox) cons
     ASSERT(m_layoutBoxToBoxGeometry.contains(&layoutBox));
     return *m_layoutBoxToBoxGeometry.get(&layoutBox);
 }
-
-#ifndef NDEBUG
-inline void LayoutState::registerFormattingContext(const FormattingContext& formattingContext)
-{
-    // Multiple formatting contexts of the same root within a layout frame indicates defective layout logic.
-    ASSERT(!m_formattingContextList.contains(&formattingContext));
-    m_formattingContextList.add(&formattingContext);
-}
-#endif
 
 }
 }

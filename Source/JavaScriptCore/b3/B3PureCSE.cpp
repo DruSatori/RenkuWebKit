@@ -33,7 +33,7 @@
 #include "B3Value.h"
 #include "B3ValueInlines.h"
 
-namespace JSC { namespace B3 {
+namespace JSC::B3 {
 
 PureCSE::PureCSE() = default;
 
@@ -42,19 +42,6 @@ PureCSE::~PureCSE() = default;
 void PureCSE::clear()
 {
     m_map.clear();
-}
-
-void PureCSE::remove(const ValueKey& key, Value* value)
-{
-    if (!key)
-        return;
-
-    auto iter = m_map.find(key);
-    if (iter == m_map.end())
-        return;
-
-    Matches& matches = iter->value;
-    matches.removeAll(value);
 }
 
 Value* PureCSE::findMatch(const ValueKey& key, BasicBlock* block, Dominators& dominators)
@@ -130,7 +117,7 @@ bool pureCSE(Procedure& proc)
     return result;
 }
 
-} } // namespace JSC::B3
+} // namespace JSC::B3
 
 #endif // ENABLE(B3_JIT)
 

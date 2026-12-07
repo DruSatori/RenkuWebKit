@@ -3084,6 +3084,9 @@ ANGLE_EXPORT void GL_APIENTRY GL_GetTranslatedShaderSourceANGLEContextANGLE(GLeg
                                                                             GLsizei bufSize,
                                                                             GLsizei *length,
                                                                             GLchar *source);
+ANGLE_EXPORT void GL_APIENTRY GL_TrimMemoryANGLEContextANGLE(GLeglDisplayANGLE dpy,
+                                                             GLeglContextANGLE ctx,
+                                                             GLenum trimLevel);
 ANGLE_EXPORT void GL_APIENTRY
 GL_BindMetalRasterizationRateMapANGLEContextANGLE(GLeglDisplayANGLE dpy,
                                                   GLeglContextANGLE ctx,
@@ -3137,9 +3140,6 @@ GL_CopySubTextureCHROMIUMContextANGLE(GLeglDisplayANGLE dpy,
                                       GLboolean unpackFlipY,
                                       GLboolean unpackPremultiplyAlpha,
                                       GLboolean unpackUnmultiplyAlpha);
-ANGLE_EXPORT void GL_APIENTRY GL_CoverageModulationCHROMIUMContextANGLE(GLeglDisplayANGLE dpy,
-                                                                        GLeglContextANGLE ctx,
-                                                                        GLenum components);
 ANGLE_EXPORT void GL_APIENTRY GL_LoseContextCHROMIUMContextANGLE(GLeglDisplayANGLE dpy,
                                                                  GLeglContextANGLE ctx,
                                                                  GLenum current,

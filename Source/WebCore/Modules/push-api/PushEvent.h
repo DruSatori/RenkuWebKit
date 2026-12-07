@@ -38,18 +38,18 @@ class PushEvent final : public ExtendableEvent {
     WTF_MAKE_TZONE_ALLOCATED(PushEvent);
 public:
     static Ref<PushEvent> create(const AtomString&, PushEventInit&&, IsTrusted = IsTrusted::No);
-    static Ref<PushEvent> create(const AtomString&, ExtendableEventInit&&, std::optional<Vector<uint8_t>>&&, IsTrusted);
+    NODELETE static Ref<PushEvent> create(const AtomString&, ExtendableEventInit&&, std::optional<Vector<uint8_t>>&&, IsTrusted);
     ~PushEvent();
 
-    PushMessageData* data() { return m_data.get(); }
+    PushMessageData* data() LIFETIME_BOUND { return m_data.get(); }
 
 #if ENABLE(DECLARATIVE_WEB_PUSH) && ENABLE(NOTIFICATIONS)
     static Ref<PushEvent> create(const AtomString&, ExtendableEventInit&&, Ref<Notification>, std::optional<uint64_t> appBadge, IsTrusted);
 
-    Notification* NODELETE notification();
-    std::optional<uint64_t> NODELETE appBadge();
+    NODELETE Notification* notification();
+    NODELETE std::optional<uint64_t> appBadge();
 
-    Notification* proposedNotification() const { return m_proposedNotification.get(); }
+    Notification* proposedNotification() const LIFETIME_BOUND { return m_proposedNotification.get(); }
     std::optional<uint64_t> proposedAppBadge() const { return m_proposedAppBadge; }
 
     void setUpdatedNotification(Notification* notification) { m_updatedNotification = notification; }
@@ -62,12 +62,12 @@ public:
 private:
     PushEvent(const AtomString&, ExtendableEventInit&&, std::optional<Vector<uint8_t>>&&, IsTrusted);
 
-    RefPtr<PushMessageData> m_data;
+    const RefPtr<PushMessageData> m_data;
 
 #if ENABLE(DECLARATIVE_WEB_PUSH) && ENABLE(NOTIFICATIONS)
     PushEvent(const AtomString&, ExtendableEventInit&&, std::optional<Vector<uint8_t>>&&, RefPtr<Notification>, std::optional<uint64_t> appBadge, IsTrusted);
 
-    RefPtr<Notification> m_proposedNotification;
+    const RefPtr<Notification> m_proposedNotification;
     std::optional<uint64_t> m_proposedAppBadge;
 
     RefPtr<Notification> m_updatedNotification;

@@ -53,6 +53,7 @@ namespace Style {
 enum class ForVisitedLink : bool;
 
 class ComputedStyle;
+class ResolvedColors;
 
 // The following style color kinds are forward declared and stored in
 // UniqueRefs to avoid unnecessarily growing the size of Color for the
@@ -60,6 +61,7 @@ class ComputedStyle;
 struct ColorLayers;
 struct ColorMix;
 struct ContrastColor;
+struct KeywordColor;
 struct RelativeAlphaColor;
 template<typename Descriptor> struct RelativeColor;
 
@@ -76,6 +78,7 @@ private:
         UniqueRef<ColorLayers>,
         UniqueRef<ColorMix>,
         UniqueRef<ContrastColor>,
+        UniqueRef<KeywordColor>,
         UniqueRef<RelativeAlphaColor>,
         UniqueRef<RelativeColor<RGBFunctionModernRelative>>,
         UniqueRef<RelativeColor<HSLFunctionModern>>,
@@ -89,6 +92,9 @@ private:
         UniqueRef<RelativeColor<ColorRGBFunction<ExtendedLinearDisplayP3<float>>>>,
         UniqueRef<RelativeColor<ColorRGBFunction<ExtendedProPhotoRGB<float>>>>,
         UniqueRef<RelativeColor<ColorRGBFunction<ExtendedRec2020<float>>>>,
+        UniqueRef<RelativeColor<ColorRGBFunction<ExtendedRec2100Linear<float>>>>,
+        UniqueRef<RelativeColor<ColorRGBFunction<ExtendedRec2100HLG<float>>>>,
+        UniqueRef<RelativeColor<ColorRGBFunction<ExtendedRec2100PQ<float>>>>,
         UniqueRef<RelativeColor<ColorRGBFunction<ExtendedSRGBA<float>>>>,
         UniqueRef<RelativeColor<ColorRGBFunction<ExtendedLinearSRGBA<float>>>>,
         UniqueRef<RelativeColor<ColorXYZFunction<XYZA<float, WhitePoint::D50>>>>,
@@ -116,6 +122,7 @@ public:
     Color(ColorLayers&&);
     Color(ColorMix&&);
     Color(ContrastColor&&);
+    Color(KeywordColor&&);
     Color(RelativeAlphaColor&&);
     Color(RelativeColor<RGBFunctionModernRelative>&&);
     Color(RelativeColor<HSLFunctionModern>&&);
@@ -129,6 +136,9 @@ public:
     Color(RelativeColor<ColorRGBFunction<ExtendedLinearDisplayP3<float>>>&&);
     Color(RelativeColor<ColorRGBFunction<ExtendedProPhotoRGB<float>>>&&);
     Color(RelativeColor<ColorRGBFunction<ExtendedRec2020<float>>>&&);
+    Color(RelativeColor<ColorRGBFunction<ExtendedRec2100Linear<float>>>&&);
+    Color(RelativeColor<ColorRGBFunction<ExtendedRec2100HLG<float>>>&&);
+    Color(RelativeColor<ColorRGBFunction<ExtendedRec2100PQ<float>>>&&);
     Color(RelativeColor<ColorRGBFunction<ExtendedSRGBA<float>>>&&);
     Color(RelativeColor<ColorRGBFunction<ExtendedLinearSRGBA<float>>>&&);
     Color(RelativeColor<ColorXYZFunction<XYZA<float, WhitePoint::D50>>>&&);
@@ -144,25 +154,25 @@ public:
 
     bool operator==(const Color&) const;
 
-    static const Color& currentColor();
+    NODELETE static const Color& currentColor();
 
     bool containsCurrentColor() const;
-    bool NODELETE isCurrentColor() const;
-    bool NODELETE isColorMix() const;
-    bool NODELETE isContrastColor() const;
-    bool NODELETE isRelativeAlphaColor() const;
-    bool NODELETE isRelativeColor() const;
+    NODELETE bool isCurrentColor() const;
+    NODELETE bool isColorMix() const;
+    NODELETE bool isContrastColor() const;
+    NODELETE bool isRelativeAlphaColor() const;
+    NODELETE bool isRelativeColor() const;
 
-    bool NODELETE isResolvedColor() const;
+    NODELETE bool isResolvedColor() const;
     const WebCore::Color& resolvedColor() const;
 
-    WEBCORE_EXPORT WebCore::Color resolveColor(const WebCore::Color& currentColor) const;
+    WEBCORE_EXPORT WebCore::Color resolveColor(const ResolvedColors&) const;
 
     bool isKnownTransparent() const;
 
     // This helper allows us to treat all the alternatives in ColorKind
     // as const references, pretending the UniqueRefs don't exist.
-    template<typename... F> decltype(auto) switchOn(F&&...) const;
+    template<typename... F> decltype(auto) switchOn(NOESCAPE F&&...) const;
 
     WTF::String debugDescription() const;
 
@@ -174,7 +184,7 @@ private:
     ColorKind value;
 };
 
-WebCore::Color resolveColor(const Color&, const WebCore::Color& currentColor);
+WebCore::Color resolveColor(const Color&, const ResolvedColors&);
 bool containsCurrentColor(const Color&);
 
 void serializationForCSSTokenization(StringBuilder&, const CSS::SerializationContext&, const Color&);
@@ -215,14 +225,14 @@ template<> struct DeprecatedCSSOMValueCreation<Color> {
 
 template<> struct Blending<Color> {
     auto equals(const Color&, const Color&, const Style::ComputedStyle&, const Style::ComputedStyle&) -> bool;
-    bool NODELETE canBlend(const Color&, const Color&);
+    NODELETE bool canBlend(const Color&, const Color&);
     constexpr auto requiresInterpolationForAccumulativeIteration(const Color&, const Color&) -> bool { return true; }
     auto blend(const Color&, const Color&, const Style::ComputedStyle&, const Style::ComputedStyle&, const BlendingContext&) -> Color;
 };
 
 // MARK: - Color Implementation
 
-template<typename... F> decltype(auto) Color::switchOn(F&&... f) const
+template<typename... F> decltype(auto) Color::switchOn(NOESCAPE F&&... f) const
 {
     auto visitor = WTF::makeVisitor(std::forward<F>(f)...);
     using ResultType = decltype(visitor(std::declval<ResolvedColor>()));

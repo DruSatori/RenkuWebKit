@@ -73,7 +73,7 @@ typedef WTF::Function<void(Critical, Synchronous)> LowMemoryHandler;
 struct MemoryPressureHandlerConfiguration {
     WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(MemoryPressureHandlerConfiguration);
     WTF_EXPORT_PRIVATE MemoryPressureHandlerConfiguration();
-    WTF_EXPORT_PRIVATE MemoryPressureHandlerConfiguration(uint64_t, double, double, std::optional<double>, Seconds);
+    NODELETE WTF_EXPORT_PRIVATE MemoryPressureHandlerConfiguration(uint64_t, double, double, std::optional<double>, Seconds);
 
     uint64_t baseThreshold;
     double conservativeThresholdFraction;
@@ -90,7 +90,7 @@ public:
 
     WTF_EXPORT_PRIVATE void install();
 
-    WTF_EXPORT_PRIVATE void NODELETE setMemoryFootprintPollIntervalForTesting(Seconds);
+    NODELETE WTF_EXPORT_PRIVATE void setMemoryFootprintPollIntervalForTesting(Seconds);
     WTF_EXPORT_PRIVATE void setShouldUsePeriodicMemoryMonitor(bool);
 
 #if OS(LINUX) || OS(FREEBSD) || OS(HAIKU) || OS(QNX)
@@ -138,6 +138,8 @@ public:
         RELEASE_ASSERT(!m_installed);
         m_dispatchQueue = WTF::move(queue);
     }
+
+    WTF_EXPORT_PRIVATE void setDispatchQueueWithLabel(ASCIILiteral);
 #endif
 
     class ReliefLogger {
@@ -195,7 +197,7 @@ public:
     WTF_EXPORT_PRIVATE void beginSimulatedMemoryPressure();
     WTF_EXPORT_PRIVATE void endSimulatedMemoryPressure();
 
-    WTF_EXPORT_PRIVATE void NODELETE setProcessState(WebsamProcessState);
+    NODELETE WTF_EXPORT_PRIVATE void setProcessState(WebsamProcessState);
     WebsamProcessState processState() const { return m_processState; }
 
     WTF_EXPORT_PRIVATE static ASCIILiteral processStateDescription();
@@ -210,8 +212,8 @@ public:
 
 private:
     std::optional<size_t> thresholdForMemoryKill();
-    size_t NODELETE thresholdForPolicy(MemoryUsagePolicy);
-    MemoryUsagePolicy NODELETE policyForFootprint(size_t);
+    NODELETE size_t thresholdForPolicy(MemoryUsagePolicy);
+    NODELETE MemoryUsagePolicy policyForFootprint(size_t);
 
     void memoryPressureStatusChanged();
 
@@ -225,7 +227,7 @@ private:
     void didExceedProcessMemoryLimit(ProcessMemoryLimit);
     void respondToMemoryPressure(Critical, Synchronous = Synchronous::No);
     void platformReleaseMemory(Critical);
-    void NODELETE platformInitialize();
+    NODELETE void platformInitialize();
 
     void measurementTimerFired();
     void shrinkOrDie(size_t killThreshold);
@@ -265,6 +267,7 @@ private:
 
 #if (OS(LINUX) || OS(FREEBSD) || OS(HAIKU) || OS(QNX)) && !OS(ANDROID)
     RunLoop::Timer m_holdOffTimer;
+    bool m_holdOffDueToCritical { false };
     void holdOffTimerFired();
 #endif
 

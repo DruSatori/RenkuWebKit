@@ -43,12 +43,14 @@
 #include "ComputedStyleDependencies.h"
 #include "ContainerQueryEvaluator.h"
 #include "GenericMediaQueryParser.h"
+#include "RectEdges.h"
 #include "RenderBoxInlines.h"
 #include "RenderElementInlines.h"
 #include "RenderObjectInlines.h"
 #include "StyleBuilder.h"
 #include "StyleCustomProperty.h"
 #include "StyleCustomPropertyRegistry.h"
+#include "StyleDocumentScope.h"
 #include "StyleLocalPropertyRegistry.h"
 #include "StylePrimitiveNumericTypes+Conversions.h"
 #include "StylePrimitiveNumericTypes+Evaluation.h"
@@ -75,6 +77,12 @@ struct SizeFeatureSchema : public FeatureSchema {
         if (!renderer)
             return EvaluationResult::Unknown;
 
+        // RenderLayerScrollableArea resolves the scroll corner and resizer pseudo-element styles from
+        // RenderLayer::styleChanged(), which for a new renderer runs from initializeStyle() before it
+        // is in the render tree. Such a box has no layout to query.
+        if (!renderer->parent())
+            return EvaluationResult::Unknown;
+
         if (!renderer->hasEligibleContainmentForSizeQuery())
             return EvaluationResult::Unknown;
 
@@ -96,7 +104,7 @@ struct WidthFeatureSchema : public SizeFeatureSchema {
 
     EvaluationResult evaluate(const MQ::Feature& feature, const RenderBox& renderer, const CSSToLengthConversionData& conversionData) const override
     {
-        auto width = Style::unapplyingZoom<int>(renderer.contentBoxWidth(), renderer);
+        auto width = Style::unapplyingZoom<LayoutUnit>(Style::ContainerQueryEvaluator::queryContainerSize(renderer).width(), renderer);
         return evaluateLengthFeature(feature, width, conversionData);
     }
 };
@@ -111,7 +119,7 @@ struct HeightFeatureSchema : public SizeFeatureSchema {
 
     EvaluationResult evaluate(const MQ::Feature& feature, const RenderBox& renderer, const CSSToLengthConversionData& conversionData) const override
     {
-        auto height = Style::unapplyingZoom<int>(renderer.contentBoxHeight(), renderer);
+        auto height = Style::unapplyingZoom<LayoutUnit>(Style::ContainerQueryEvaluator::queryContainerSize(renderer).height(), renderer);
         return evaluateLengthFeature(feature, height, conversionData);
     }
 };
@@ -126,7 +134,7 @@ struct InlineSizeFeatureSchema : public SizeFeatureSchema {
 
     EvaluationResult evaluate(const MQ::Feature& feature, const RenderBox& renderer, const CSSToLengthConversionData& conversionData) const override
     {
-        auto logicalWidth = Style::unapplyingZoom<int>(renderer.contentBoxLogicalWidth(), renderer);
+        auto logicalWidth = Style::unapplyingZoom<LayoutUnit>(Style::ContainerQueryEvaluator::queryContainerLogicalSize(renderer).width(), renderer);
         return evaluateLengthFeature(feature, logicalWidth, conversionData);
     }
 };
@@ -141,7 +149,7 @@ struct BlockSizeFeatureSchema : public SizeFeatureSchema {
 
     EvaluationResult evaluate(const MQ::Feature& feature, const RenderBox& renderer, const CSSToLengthConversionData& conversionData) const override
     {
-        auto logicalHeight = Style::unapplyingZoom<int>(renderer.contentBoxLogicalHeight(), renderer);
+        auto logicalHeight = Style::unapplyingZoom<LayoutUnit>(Style::ContainerQueryEvaluator::queryContainerLogicalSize(renderer).height(), renderer);
         return evaluateLengthFeature(feature, logicalHeight, conversionData);
     }
 };
@@ -156,13 +164,13 @@ struct AspectRatioFeatureSchema : public SizeFeatureSchema {
 
     EvaluationResult evaluate(const MQ::Feature& feature, const RenderBox& renderer, const CSSToLengthConversionData& conversionData) const override
     {
-        return evaluateRatioFeature(feature, renderer.contentBoxSize(), conversionData);
+        return evaluateRatioFeature(feature, Style::ContainerQueryEvaluator::queryContainerSize(renderer), conversionData);
     }
 };
 
 struct OrientationFeatureSchema : public SizeFeatureSchema {
     OrientationFeatureSchema()
-        : SizeFeatureSchema("orientation"_s, FeatureSchema::Type::Discrete, FeatureSchema::ValueType::Identifier, MediaQueryDynamicDependency::Viewport, { CSSValuePortrait, CSSValueLandscape })
+        : SizeFeatureSchema("orientation"_s, FeatureSchema::Type::Discrete, FeatureSchema::ValueType::Identifier, MediaQueryDynamicDependency::Viewport, { CSSValueID::Portrait, CSSValueID::Landscape })
     {
     }
 
@@ -170,8 +178,9 @@ struct OrientationFeatureSchema : public SizeFeatureSchema {
 
     EvaluationResult evaluate(const MQ::Feature& feature, const RenderBox& renderer, const CSSToLengthConversionData& conversionData) const override
     {
-        bool isPortrait = renderer.contentBoxHeight() >= renderer.contentBoxWidth();
-        return evaluateIdentifierFeature(feature, isPortrait ? CSSValuePortrait : CSSValueLandscape, conversionData);
+        auto size = Style::ContainerQueryEvaluator::queryContainerSize(renderer);
+        bool isPortrait = size.height() >= size.width();
+        return evaluateIdentifierFeature(feature, isPortrait ? CSSValueID::Portrait : CSSValueID::Landscape, conversionData);
     }
 };
 
@@ -197,7 +206,11 @@ static std::optional<StyleRangeValue> evaluateStyleRangeValue(const Vector<CSSPa
         return { };
 
     auto& conversionData = context.conversionData;
-    auto parserState = CSS::PropertyParserState { .context = protect(context.document.get())->cssParserContext() };
+
+    auto parserState = CSS::PropertyParserState {
+        .context = protect(context.document.get())->cssParserContext(),
+        .treeCountingFunctionsAllowed = true,
+    };
 
     auto isFullyConsumed = [](CSSParserTokenRange consumed) {
         consumed.consumeWhitespace();
@@ -244,7 +257,7 @@ static std::optional<StyleRangeValue> evaluateStyleRangeValue(const Vector<CSSPa
 
 // "If each <style-range-value> from the range have the same type" — a unitless zero is treated as a
 // zero <length> when compared against a <length>.
-static bool styleRangeValuesShareCategory(std::initializer_list<const std::optional<StyleRangeValue>*> operands)
+NODELETE static bool styleRangeValuesShareCategory(std::initializer_list<const std::optional<StyleRangeValue>*> operands)
 {
     std::optional<StyleRangeCategory> category;
     bool hasUnitlessZero = false;
@@ -274,10 +287,11 @@ struct StyleFeatureSchema : public FeatureSchema {
     // The compared value needs the same registrations as the queried property, or a shadowed
     // registration compares a token stream against a typed value.
     // https://drafts.csswg.org/css-mixins/#resolve-function-styles
-    static const Style::LocalPropertyRegistry* localPropertyRegistry(const FeatureEvaluationContext& context)
+    NODELETE static const Style::LocalPropertyRegistry* localPropertyRegistry(const FeatureEvaluationContext& context)
     {
-        CheckedPtr builderState = context.conversionData.styleBuilderState();
-        return builderState ? builderState->localPropertyRegistry() : nullptr;
+        // Both evaluators that reach a style() feature, container queries and if(), have a builder state.
+        CheckedRef builderState = *context.conversionData.styleBuilderState();
+        return builderState->localPropertyRegistry();
     }
 
     // FeatureSchema conformance
@@ -296,7 +310,7 @@ struct StyleFeatureSchema : public FeatureSchema {
             return toEvaluationResult(customPropertyValue && !customPropertyValue->isGuaranteedInvalid());
 
         auto resolvedFeatureValue = [&] -> RefPtr<const Style::CustomProperty> {
-            auto* featureValue = std::get_if<Ref<CSSCustomPropertyValue>>(&*feature.rightComparison->value);
+            auto* featureValue = std::get_if<Ref<CSSCustomPropertyValue>>(&feature.rightComparison.value);
             ASSERT(featureValue);
 
             // Resolve the queried custom property value for var() references, css-wide keywords and registered properties.
@@ -322,7 +336,7 @@ struct StyleFeatureSchema : public FeatureSchema {
         if (resolvedFeatureValue->isGuaranteedInvalid())
             return toEvaluationResult(!customPropertyValue || customPropertyValue->isGuaranteedInvalid());
 
-        ASSERT(feature.rightComparison->op == ComparisonOperator::Equal);
+        ASSERT(feature.rightComparison.op == ComparisonOperator::Equal);
         return toEvaluationResult(customPropertyValue && customPropertyValue->valueEquals(*resolvedFeatureValue));
     }
 
@@ -360,14 +374,14 @@ struct StyleFeatureSchema : public FeatureSchema {
             return ensureBuilder().resolveCustomPropertyForContainerQueries(value);
         };
 
-        auto resolveOperand = [&](const std::optional<Value>& operandValue, const AtomString& centerName) -> std::optional<StyleRangeValue> {
+        auto resolveOperand = [&](const Value* operandValue, const AtomString& centerName) -> std::optional<StyleRangeValue> {
             RefPtr<const Style::CustomProperty> customProperty;
             if (!centerName.isNull())
                 customProperty = style.customPropertyValue(centerName);
             else {
                 if (!operandValue)
                     return { };
-                auto* value = std::get_if<Ref<CSSCustomPropertyValue>>(&*operandValue);
+                auto* value = std::get_if<Ref<CSSCustomPropertyValue>>(operandValue);
                 if (!value)
                     return { };
                 customProperty = resolveValue(value->get());
@@ -377,20 +391,20 @@ struct StyleFeatureSchema : public FeatureSchema {
             return evaluateStyleRangeValue(customProperty->tokens(), context, style);
         };
 
-        auto center = resolveOperand(feature.subject, feature.name);
+        auto center = resolveOperand(feature.subject.get(), feature.name);
         if (!center)
             return EvaluationResult::False;
 
         std::optional<StyleRangeValue> leftValue;
         if (feature.leftComparison) {
-            leftValue = resolveOperand(feature.leftComparison->value, nullAtom());
+            leftValue = resolveOperand(&feature.leftComparison.value, nullAtom());
             if (!leftValue)
                 return EvaluationResult::False;
         }
 
         std::optional<StyleRangeValue> rightValue;
         if (feature.rightComparison) {
-            rightValue = resolveOperand(feature.rightComparison->value, nullAtom());
+            rightValue = resolveOperand(&feature.rightComparison.value, nullAtom());
             if (!rightValue)
                 return EvaluationResult::False;
         }
@@ -398,9 +412,9 @@ struct StyleFeatureSchema : public FeatureSchema {
         if (!styleRangeValuesShareCategory({ &center, &leftValue, &rightValue }))
             return EvaluationResult::False;
 
-        if (feature.leftComparison && !compare(feature.leftComparison->op, leftValue->value, center->value))
+        if (feature.leftComparison && !compare(feature.leftComparison.op, leftValue->value, center->value))
             return EvaluationResult::False;
-        if (feature.rightComparison && !compare(feature.rightComparison->op, center->value, rightValue->value))
+        if (feature.rightComparison && !compare(feature.rightComparison.op, center->value, rightValue->value))
             return EvaluationResult::False;
 
         return EvaluationResult::True;
@@ -420,6 +434,98 @@ struct ScrollStateFeatureSchema : public FeatureSchema {
         // FIXME: Evaluate the actual scroll state. For now the feature is recognized and
         // evaluates to false (no active scroll state); real evaluation is a follow-up.
         return EvaluationResult::False;
+    }
+};
+
+template<typename Extract>
+static EvaluationResult evaluateScrollStateDirectionFeature(const MQ::Feature& feature, const FeatureEvaluationContext& context, const Extract& extract)
+{
+    RectEdges<bool> directions;
+    if (CheckedPtr renderer = context.renderer) {
+        if (CheckedPtr containerElement = renderer->element())
+            directions = extract(protect(context.document->styleScope())->scrollStateSnapshotFor(*containerElement));
+    }
+
+    auto towardSide = [&](BoxSide side) {
+        return directions[side];
+    };
+    auto towardAxis = [&](BoxAxis axis) {
+        return axis == BoxAxis::Horizontal
+            ? towardSide(BoxSide::Left) || towardSide(BoxSide::Right)
+            : towardSide(BoxSide::Top) || towardSide(BoxSide::Bottom);
+    };
+    bool anyDirection = directions.anyOf([](auto edge) {
+        return edge;
+    });
+
+    // Boolean form, e.g. `scroll-state(scrollable)`: holds in any direction.
+    if (!feature.rightComparison)
+        return toEvaluationResult(anyDirection);
+
+    auto requested = WTF::switchOn(feature.rightComparison.value,
+        [](const CSS::Keyword& keyword) {
+            return keyword.value;
+        },
+        [](const auto&) {
+            return CSSValueID::Invalid;
+        });
+
+    auto writingMode = context.conversionData.style().writingMode();
+    switch (requested) {
+    case CSSValueID::None:
+        return toEvaluationResult(!anyDirection);
+    case CSSValueID::Top:
+        return toEvaluationResult(towardSide(BoxSide::Top));
+    case CSSValueID::Right:
+        return toEvaluationResult(towardSide(BoxSide::Right));
+    case CSSValueID::Bottom:
+        return toEvaluationResult(towardSide(BoxSide::Bottom));
+    case CSSValueID::Left:
+        return toEvaluationResult(towardSide(BoxSide::Left));
+    case CSSValueID::BlockStart:
+        return toEvaluationResult(towardSide(mapSideLogicalToPhysical(writingMode, LogicalBoxSide::BlockStart)));
+    case CSSValueID::BlockEnd:
+        return toEvaluationResult(towardSide(mapSideLogicalToPhysical(writingMode, LogicalBoxSide::BlockEnd)));
+    case CSSValueID::InlineStart:
+        return toEvaluationResult(towardSide(mapSideLogicalToPhysical(writingMode, LogicalBoxSide::InlineStart)));
+    case CSSValueID::InlineEnd:
+        return toEvaluationResult(towardSide(mapSideLogicalToPhysical(writingMode, LogicalBoxSide::InlineEnd)));
+    case CSSValueID::X:
+        return toEvaluationResult(towardAxis(BoxAxis::Horizontal));
+    case CSSValueID::Y:
+        return toEvaluationResult(towardAxis(BoxAxis::Vertical));
+    case CSSValueID::Block:
+        return toEvaluationResult(towardAxis(mapAxisLogicalToPhysical(writingMode, LogicalBoxAxis::Block)));
+    case CSSValueID::Inline:
+        return toEvaluationResult(towardAxis(mapAxisLogicalToPhysical(writingMode, LogicalBoxAxis::Inline)));
+    default:
+        return EvaluationResult::False;
+    }
+}
+
+// scroll-state(scrollable): whether the container can still be scrolled toward the queried edge or
+// axis. https://drafts.csswg.org/css-conditional-5/#scrollable
+struct ScrollableFeatureSchema : public ScrollStateFeatureSchema {
+    using ScrollStateFeatureSchema::ScrollStateFeatureSchema;
+
+    EvaluationResult evaluate(const MQ::Feature& feature, const FeatureEvaluationContext& context) const override
+    {
+        return evaluateScrollStateDirectionFeature(feature, context, [](const auto& scrollState) {
+            return scrollState.scrollableEdges;
+        });
+    }
+};
+
+// scroll-state(scrolled): the direction of the container's most recent delta scroll, which holds
+// until the next one.
+struct ScrolledFeatureSchema : public ScrollStateFeatureSchema {
+    using ScrollStateFeatureSchema::ScrollStateFeatureSchema;
+
+    EvaluationResult evaluate(const MQ::Feature& feature, const FeatureEvaluationContext& context) const override
+    {
+        return evaluateScrollStateDirectionFeature(feature, context, [](const auto& scrollState) {
+            return scrollState.scrolledDirections;
+        });
     }
 };
 
@@ -469,25 +575,25 @@ static const StyleFeatureSchema& styleFeatureSchema()
 
 static const ScrollStateFeatureSchema& scrollableFeatureSchema()
 {
-    static MainThreadNeverDestroyed<ScrollStateFeatureSchema> schema { "scrollable"_s, FixedVector<CSSValueID> { CSSValueNone, CSSValueTop, CSSValueRight, CSSValueBottom, CSSValueLeft, CSSValueBlockStart, CSSValueBlockEnd, CSSValueInlineStart, CSSValueInlineEnd, CSSValueBlock, CSSValueInline, CSSValueX, CSSValueY } };
+    static MainThreadNeverDestroyed<ScrollableFeatureSchema> schema { "scrollable"_s, FixedVector<CSSValueID> { CSSValueID::None, CSSValueID::Top, CSSValueID::Right, CSSValueID::Bottom, CSSValueID::Left, CSSValueID::BlockStart, CSSValueID::BlockEnd, CSSValueID::InlineStart, CSSValueID::InlineEnd, CSSValueID::Block, CSSValueID::Inline, CSSValueID::X, CSSValueID::Y } };
     return schema;
 }
 
 static const ScrollStateFeatureSchema& scrolledFeatureSchema()
 {
-    static MainThreadNeverDestroyed<ScrollStateFeatureSchema> schema { "scrolled"_s, FixedVector<CSSValueID> { CSSValueNone, CSSValueTop, CSSValueRight, CSSValueBottom, CSSValueLeft, CSSValueBlockStart, CSSValueBlockEnd, CSSValueInlineStart, CSSValueInlineEnd, CSSValueBlock, CSSValueInline, CSSValueX, CSSValueY } };
+    static MainThreadNeverDestroyed<ScrolledFeatureSchema> schema { "scrolled"_s, FixedVector<CSSValueID> { CSSValueID::None, CSSValueID::Top, CSSValueID::Right, CSSValueID::Bottom, CSSValueID::Left, CSSValueID::BlockStart, CSSValueID::BlockEnd, CSSValueID::InlineStart, CSSValueID::InlineEnd, CSSValueID::Block, CSSValueID::Inline, CSSValueID::X, CSSValueID::Y } };
     return schema;
 }
 
 static const ScrollStateFeatureSchema& stuckFeatureSchema()
 {
-    static MainThreadNeverDestroyed<ScrollStateFeatureSchema> schema { "stuck"_s, FixedVector<CSSValueID> { CSSValueNone, CSSValueTop, CSSValueRight, CSSValueBottom, CSSValueLeft, CSSValueBlockStart, CSSValueBlockEnd, CSSValueInlineStart, CSSValueInlineEnd } };
+    static MainThreadNeverDestroyed<ScrollStateFeatureSchema> schema { "stuck"_s, FixedVector<CSSValueID> { CSSValueID::None, CSSValueID::Top, CSSValueID::Right, CSSValueID::Bottom, CSSValueID::Left, CSSValueID::BlockStart, CSSValueID::BlockEnd, CSSValueID::InlineStart, CSSValueID::InlineEnd } };
     return schema;
 }
 
 static const ScrollStateFeatureSchema& snappedFeatureSchema()
 {
-    static MainThreadNeverDestroyed<ScrollStateFeatureSchema> schema { "snapped"_s, FixedVector<CSSValueID> { CSSValueNone, CSSValueX, CSSValueY, CSSValueBlock, CSSValueInline, CSSValueBoth } };
+    static MainThreadNeverDestroyed<ScrollStateFeatureSchema> schema { "snapped"_s, FixedVector<CSSValueID> { CSSValueID::None, CSSValueID::X, CSSValueID::Y, CSSValueID::Block, CSSValueID::Inline, CSSValueID::Both } };
     return schema;
 }
 

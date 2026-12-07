@@ -44,12 +44,15 @@ void printErrorMessageForFrame(LocalFrame* frame, const String& message)
 {
     if (!frame)
         return;
-    protect(frame)->document()->window()->printErrorMessage(message);
+    protect(protect(frame)->document()->window())->printErrorMessage(message);
 }
 
 static String remoteFrameAccessError(JSC::JSGlobalObject* lexicalGlobalObject, DOMWindow& targetWindow)
 {
-    return targetWindow.crossDomainAccessErrorMessage(activeDOMWindow(*lexicalGlobalObject), IncludeTargetOrigin::No);
+    RefPtr activeWindow = dynamicDowncast<LocalDOMWindow>(asJSDOMWindow(lexicalGlobalObject)->wrapped());
+    if (!activeWindow)
+        return { };
+    return targetWindow.crossDomainAccessErrorMessage(*activeWindow, IncludeTargetOrigin::No);
 }
 
 // FIXME: Refactor to share more code with canAccessDocument.
@@ -70,11 +73,12 @@ static void reportErrorAccessingRemoteFrame(JSC::JSGlobalObject* lexicalGlobalOb
     }
 }
 
-static inline bool canAccessTargetOrigin(JSC::JSGlobalObject* lexicalGlobalObject, SecurityOrigin& targetSecurityOrigin, DOMWindow* targetDOMWindow, SecurityReportingOption reportingOption)
+static inline bool canAccessTargetOrigin(JSC::JSGlobalObject* lexicalGlobalObject, SecurityOrigin& targetSecurityOrigin, std::optional<AgentClusterIdentifier> targetAgentClusterIdentifier, DOMWindow* targetDOMWindow, SecurityReportingOption reportingOption)
 {
     Ref active = activeDOMWindow(*lexicalGlobalObject);
 
-    if (protect(active->document()->securityOrigin())->isSameOriginDomain(targetSecurityOrigin))
+    Ref activeDocument = *active->document();
+    if (isPlatformObjectSameOrigin(protect(activeDocument->securityOrigin()), activeDocument->agentClusterIdentifier(), targetSecurityOrigin, targetAgentClusterIdentifier))
         return true;
 
     switch (reportingOption) {
@@ -85,7 +89,7 @@ static inline bool canAccessTargetOrigin(JSC::JSGlobalObject* lexicalGlobalObjec
         break;
     }
     case LogSecurityError:
-        active->printErrorMessage(targetDOMWindow->crossDomainAccessErrorMessage(active, IncludeTargetOrigin::Yes));
+        active->printErrorMessage(targetDOMWindow->crossDomainAccessErrorMessage(active, IncludeTargetOrigin::Yes), MessageSource::Security);
         break;
     case DoNotReportSecurityError:
         break;
@@ -94,12 +98,30 @@ static inline bool canAccessTargetOrigin(JSC::JSGlobalObject* lexicalGlobalObjec
     return false;
 }
 
+#if ASSERT_ENABLED
+// Documents that can reach each other's objects are in the same agent, so they need the same event loop.
+static bool hasSameAgentClusterAsActiveDocument(JSC::JSGlobalObject& lexicalGlobalObject, Document& targetDocument)
+{
+    RefPtr activeDocument = activeDOMWindow(lexicalGlobalObject).document();
+    if (!activeDocument || activeDocument == &targetDocument || activeDocument->securityOrigin().hasUniversalAccess())
+        return true;
+    return activeDocument->agentClusterID() == targetDocument.agentClusterID();
+}
+#endif
+
+// FIXME: With site isolation, a remote frame's document is in another process and therefore in another agent cluster.
+// Make remote frames inaccessible instead of syncing their agent cluster identifier.
 static inline bool canAccessFrame(JSC::JSGlobalObject* lexicalGlobalObject, Frame* targetFrame, SecurityReportingOption reportingOption)
 {
     if (!targetFrame || !targetFrame->frameDocumentSecurityOrigin())
         return false;
 
-    return canAccessTargetOrigin(lexicalGlobalObject, protect(*targetFrame->frameDocumentSecurityOrigin()), protect(targetFrame->window()), reportingOption);
+    bool canAccess = canAccessTargetOrigin(lexicalGlobalObject, protect(*targetFrame->frameDocumentSecurityOrigin()), targetFrame->frameAgentClusterIdentifier(), protect(targetFrame->window()), reportingOption);
+#if ASSERT_ENABLED
+    if (RefPtr localFrame = dynamicDowncast<LocalFrame>(targetFrame); canAccess && localFrame && localFrame->document())
+        ASSERT(hasSameAgentClusterAsActiveDocument(*lexicalGlobalObject, *protect(localFrame->document())));
+#endif
+    return canAccess;
 }
 
 static inline bool canAccessDocument(JSC::JSGlobalObject* lexicalGlobalObject, Document* targetDocument, SecurityReportingOption reportingOption)
@@ -110,7 +132,9 @@ static inline bool canAccessDocument(JSC::JSGlobalObject* lexicalGlobalObject, D
     if (auto* templateHost = targetDocument->templateDocumentHost())
         targetDocument = templateHost;
 
-    return canAccessTargetOrigin(lexicalGlobalObject, protect(targetDocument->securityOrigin()), protect(targetDocument->window()), reportingOption);
+    bool canAccess = canAccessTargetOrigin(lexicalGlobalObject, protect(targetDocument->securityOrigin()), targetDocument->agentClusterIdentifier(), protect(targetDocument->window()), reportingOption);
+    ASSERT(!canAccess || hasSameAgentClusterAsActiveDocument(*lexicalGlobalObject, *targetDocument));
+    return canAccess;
 }
 
 bool BindingSecurity::shouldAllowAccessToFrame(JSGlobalObject& lexicalGlobalObject, Frame& frame, String& message)

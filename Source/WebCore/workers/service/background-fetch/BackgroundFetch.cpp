@@ -46,7 +46,7 @@ namespace WebCore {
 WTF_MAKE_TZONE_ALLOCATED_IMPL(BackgroundFetch);
 WTF_MAKE_TZONE_ALLOCATED_IMPL(BackgroundFetch::Record);
 
-static const unsigned backgroundFetchCurrentVersion = 1;
+static const unsigned backgroundFetchCurrentVersion = 2;
 
 BackgroundFetch::BackgroundFetch(SWServerRegistration& registration, const String& identifier, Vector<BackgroundFetchRequest>&& requests, BackgroundFetchOptions&& options, Ref<BackgroundFetchStore>&& store, NotificationCallback&& notificationCallback)
     : m_identifier(identifier)
@@ -159,8 +159,8 @@ void BackgroundFetch::storeResponse(size_t index, bool shouldClearResponseBody, 
     }
 
     doStore([weakThis = WeakPtr { *this }](auto result) {
-        if (weakThis)
-            weakThis->handleStoreResult(result);
+        if (RefPtr protectedThis = weakThis)
+            protectedThis->handleStoreResult(result);
     }, shouldClearResponseBody ? std::make_optional(index) : std::nullopt);
 }
 
@@ -175,8 +175,8 @@ void BackgroundFetch::storeResponseBodyChunk(size_t index, const SharedBuffer& d
 
     updateBackgroundFetchStatus(m_result, m_failureReason);
     m_store->storeFetchResponseBodyChunk(m_registrationKey, m_identifier, index, data, [weakThis = WeakPtr { *this }](auto result) {
-        if (weakThis)
-            weakThis->handleStoreResult(result);
+        if (RefPtr protectedThis = weakThis)
+            protectedThis->handleStoreResult(result);
     });
 }
 
@@ -553,8 +553,7 @@ RefPtr<BackgroundFetch> BackgroundFetch::createFromStore(std::span<const uint8_t
     if (!recordSize)
         return nullptr;
 
-    Vector<Ref<Record>> records;
-    records.reserveInitialCapacity(*recordSize);
+    Vector<Ref<Record>> records(ReserveCapacityTag { }, *recordSize);
 
     for (uint64_t index = 0; index < *recordSize; ++index) {
         std::optional<WebCore::ResourceRequest> internalRequest;

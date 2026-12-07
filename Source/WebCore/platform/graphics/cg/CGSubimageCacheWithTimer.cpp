@@ -30,6 +30,7 @@
 
 #if CACHE_SUBIMAGES
 
+#include <wtf/NeverDestroyed.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/Vector.h>
 
@@ -37,23 +38,29 @@ namespace WebCore {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(CGSubimageCacheWithTimer);
 
-CGSubimageCacheWithTimer* CGSubimageCacheWithTimer::s_cache;
+static Lock subimageCacheLock;
+
+NODELETE static std::unique_ptr<CGSubimageCacheWithTimer>& subimageCacheStorage() WTF_REQUIRES_LOCK(subimageCacheLock)
+{
+    static NeverDestroyed<std::unique_ptr<CGSubimageCacheWithTimer>> cache;
+    return cache.get();
+}
 
 RetainPtr<CGImageRef> CGSubimageCacheWithTimer::getSubimage(CGImageRef image, const FloatRect& rect)
 {
-    return subimageCache().subimage(image, rect);
+    return subimageCacheSingleton().subimage(image, rect);
 }
 
 void CGSubimageCacheWithTimer::clearImage(CGImageRef image)
 {
     if (subimageCacheExists())
-        subimageCache().clearImageAndSubimages(image);
+        subimageCacheSingleton().clearImageAndSubimages(image);
 }
 
 void CGSubimageCacheWithTimer::clear()
 {
     if (subimageCacheExists())
-        subimageCache().clearAll();
+        subimageCacheSingleton().clearAll();
 }
 
 struct CGSubimageRequest {
@@ -62,21 +69,19 @@ struct CGSubimageRequest {
 };
 
 struct CGSubimageCacheAdder {
-    static unsigned NODELETE hash(const CGSubimageRequest& value)
+    NODELETE static unsigned hash(const CGSubimageRequest& value)
     {
         return CGSubimageCacheWithTimer::CacheHash::hash(value.image.get(), value.rect);
     }
 
-    static bool NODELETE equal(const CGSubimageCacheWithTimer::CacheEntry& a, const CGSubimageRequest& b)
+    NODELETE static bool equal(const CGSubimageCacheWithTimer::CacheEntry& a, const CGSubimageRequest& b)
     {
         return a.image == b.image && a.rect == b.rect;
     }
 
-    static void translate(CGSubimageCacheWithTimer::CacheEntry& entry, const CGSubimageRequest& request, unsigned /*hashCode*/)
+    static void translate(CGSubimageCacheWithTimer::CacheEntry* entry, const CGSubimageRequest& request, unsigned /*hashCode*/)
     {
-        entry.image = request.image.get();
-        entry.subimage = adoptCF(CGImageCreateWithImageInRect(request.image.get(), request.rect));
-        entry.rect = request.rect;
+        new (NotNull, entry) CGSubimageCacheWithTimer::CacheEntry { request.image.get(), adoptCF(CGImageCreateWithImageInRect(request.image.get(), request.rect)), request.rect, { } };
     }
 };
 
@@ -149,18 +154,19 @@ void CGSubimageCacheWithTimer::clearAll()
     m_cache.clear();
 }
 
-CGSubimageCacheWithTimer& CGSubimageCacheWithTimer::subimageCache()
+CGSubimageCacheWithTimer& CGSubimageCacheWithTimer::subimageCacheSingleton()
 {
-    static std::once_flag onceKey;
-    std::call_once(onceKey, [&] {
-        s_cache = new CGSubimageCacheWithTimer;
-    });
-    return *s_cache;
+    Locker locker { subimageCacheLock };
+    auto& cache = subimageCacheStorage();
+    if (!cache)
+        cache = std::unique_ptr<CGSubimageCacheWithTimer>(new CGSubimageCacheWithTimer);
+    return *cache;
 }
 
 bool CGSubimageCacheWithTimer::subimageCacheExists()
 {
-    return !!s_cache;
+    Locker locker { subimageCacheLock };
+    return !!subimageCacheStorage();
 }
 
 } // namespace WebCore

@@ -30,13 +30,22 @@
 #import "CommandEncoder.h"
 #import <wtf/TZoneMallocInlines.h>
 
-namespace WebGPU {
+namespace WebGPU::Metal {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(TextureView);
 
-TextureView::TextureView(id<MTLTexture> texture, const WGPUTextureViewDescriptor& descriptor, const std::optional<WGPUExtent3D>& renderExtent, Texture& parentTexture, Device& device)
+TextureView::TextureView(id<MTLTexture> texture, id<MTLTexture> sampledTexture, const ResolvedTextureViewDescriptor& descriptor, const std::optional<WebGPU::Extent3D>& renderExtent, Texture& parentTexture, Device& device)
     : m_texture(texture)
-    , m_descriptor(descriptor)
+    , m_sampledTexture(sampledTexture)
+    , m_format(descriptor.format)
+    , m_dimension(descriptor.dimension)
+    , m_baseMipLevel(descriptor.baseMipLevel)
+    , m_mipLevelCount(descriptor.mipLevelCount)
+    , m_baseArrayLayer(descriptor.baseArrayLayer)
+    , m_arrayLayerCount(descriptor.arrayLayerCount)
+    , m_aspect(descriptor.aspect)
+    , m_usage(descriptor.usage)
+    , m_hasSwizzle(!descriptor.swizzle.isIdentity())
     , m_renderExtent(renderExtent)
     , m_device(device)
     , m_parentTexture(parentTexture)
@@ -44,8 +53,7 @@ TextureView::TextureView(id<MTLTexture> texture, const WGPUTextureViewDescriptor
 }
 
 TextureView::TextureView(Texture& texture, Device& device)
-    : m_descriptor { }
-    , m_device(device)
+    : m_device(device)
     , m_parentTexture(texture)
 {
 }
@@ -55,6 +63,7 @@ TextureView::~TextureView() = default;
 void TextureView::setLabel(String&& label)
 {
     m_texture.label = label.createNSString().get();
+    m_sampledTexture.label = m_texture.label;
 }
 
 id<MTLTexture> TextureView::parentTexture() const
@@ -70,6 +79,11 @@ bool TextureView::previouslyCleared() const
 void TextureView::setPreviouslyCleared(uint32_t mipLevel, uint32_t slice)
 {
     m_parentTexture->setPreviouslyCleared(m_texture.parentRelativeLevel + mipLevel, m_texture.parentRelativeSlice + slice);
+}
+
+void TextureView::setProvisionallyCleared(const CommandEncoder& commandEncoder, uint32_t mipLevel, uint32_t slice)
+{
+    m_parentTexture->setProvisionallyCleared(m_texture.parentRelativeLevel + mipLevel, m_texture.parentRelativeSlice + slice, commandEncoder);
 }
 
 uint32_t TextureView::parentRelativeMipLevel() const
@@ -98,9 +112,11 @@ uint32_t TextureView::depthOrArrayLayers() const
     return m_parentTexture->physicalMiplevelSpecificTextureExtent(baseMipLevel()).depthOrArrayLayers;
 }
 
-WGPUTextureUsageFlags TextureView::usage() const
+OptionSet<WebGPU::TextureUsage> TextureView::usage() const
 {
-    return m_parentTexture->usage();
+    // The descriptor's usage was resolved to the parent texture's usage when the view was created
+    // if the view did not narrow it, so this is the set of usages the view itself allows.
+    return m_usage;
 }
 
 id<MTLTexture> TextureView::texture() const
@@ -108,19 +124,27 @@ id<MTLTexture> TextureView::texture() const
     return isDestroyed() ? parentTexture() : m_texture;
 }
 
+id<MTLTexture> TextureView::sampledTexture() const
+{
+    if (isDestroyed())
+        return parentTexture();
+
+    return m_sampledTexture ? m_sampledTexture : m_texture;
+}
+
 uint32_t TextureView::sampleCount() const
 {
     return m_parentTexture->sampleCount();
 }
 
-WGPUTextureFormat TextureView::parentFormat() const
+WebGPU::TextureFormat TextureView::parentFormat() const
 {
     return m_parentTexture->format();
 }
 
-WGPUTextureFormat TextureView::format() const
+WebGPU::TextureFormat TextureView::format() const
 {
-    return m_descriptor.format;
+    return m_format.value_or(WebGPU::TextureFormat::Rgba8unorm);
 }
 
 uint32_t TextureView::parentMipLevelCount() const
@@ -130,32 +154,32 @@ uint32_t TextureView::parentMipLevelCount() const
 
 uint32_t TextureView::mipLevelCount() const
 {
-    return m_descriptor.mipLevelCount;
+    return m_mipLevelCount;
 }
 
 uint32_t TextureView::baseMipLevel() const
 {
-    return m_descriptor.baseMipLevel;
+    return m_baseMipLevel;
 }
 
-WGPUTextureAspect TextureView::aspect() const
+WebGPU::TextureAspect TextureView::aspect() const
 {
-    return m_descriptor.aspect;
+    return m_aspect;
 }
 
 uint32_t TextureView::arrayLayerCount() const
 {
-    return m_descriptor.arrayLayerCount;
+    return m_arrayLayerCount;
 }
 
 uint32_t TextureView::baseArrayLayer() const
 {
-    return m_descriptor.baseArrayLayer;
+    return m_baseArrayLayer;
 }
 
-WGPUTextureViewDimension TextureView::dimension() const
+WebGPU::TextureViewDimension TextureView::dimension() const
 {
-    return m_descriptor.dimension;
+    return m_dimension.value_or(WebGPU::TextureViewDimension::_2d);
 }
 
 bool TextureView::isDestroyed() const
@@ -165,12 +189,13 @@ bool TextureView::isDestroyed() const
 
 bool TextureView::isValid() const
 {
-    return m_texture || isDestroyed();
+    return static_cast<bool>(m_texture);
 }
 
 void TextureView::destroy()
 {
     m_texture = protect(m_device)->placeholderTexture(format());
+    m_sampledTexture = nil;
     if (!m_parentTexture->isCanvasBacking())
         m_device->makeSubmitInvalidClearingEncoders(m_commandEncoders);
 
@@ -179,8 +204,8 @@ void TextureView::destroy()
 
 void TextureView::setCommandEncoder(CommandEncoder& commandEncoder) const
 {
-    CommandEncoder::trackEncoder(commandEncoder, m_commandEncoders);
-    m_parentTexture->setCommandEncoder(commandEncoder);
+    if (commandEncoder.trackEncoderForTextureView(*this, m_commandEncoders) || m_parentTexture->sharedEvent() || m_parentTexture->isCanvasBacking())
+        m_parentTexture->setCommandEncoder(commandEncoder);
     if (isDestroyed() && !m_parentTexture->isCanvasBacking())
         commandEncoder.makeSubmitInvalid();
 }
@@ -190,21 +215,4 @@ id<MTLRasterizationRateMap> TextureView::rasterizationMapForSlice(uint32_t slice
     return apiParentTexture().rasterizationMapForSlice(slice);
 }
 
-} // namespace WebGPU
-
-#pragma mark WGPU Stubs
-
-void NODELETE wgpuTextureViewReference(WGPUTextureView textureView)
-{
-    WebGPU::fromAPI(textureView).ref();
-}
-
-void wgpuTextureViewRelease(WGPUTextureView textureView)
-{
-    WebGPU::fromAPI(textureView).deref();
-}
-
-void wgpuTextureViewSetLabel(WGPUTextureView textureView, const char* label)
-{
-    protect(WebGPU::fromAPI(textureView))->setLabel(WebGPU::fromAPI(label));
-}
+} // namespace WebGPU::Metal

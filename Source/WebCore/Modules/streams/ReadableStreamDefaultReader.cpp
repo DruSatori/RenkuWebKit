@@ -170,15 +170,21 @@ ExceptionOr<void> ReadableStreamDefaultReader::releaseLock(JSDOMGlobalObject& gl
         Locker locker { m_streamLock };
         if (!m_stream)
             return { };
+    }
 
-        if (RefPtr internalReader = this->internalDefaultReader()) {
-            auto result = internalReader->releaseLock();
-            if (!result.hasException()) {
-                RefPtr stream = std::exchange(m_stream, nullptr);
-                stream->setDefaultReader(nullptr);
-            }
+    if (RefPtr internalReader = this->internalDefaultReader()) {
+        auto result = internalReader->releaseLock();
+        if (result.hasException())
             return result;
+
+        RefPtr<ReadableStream> stream;
+        {
+            Locker locker { m_streamLock };
+            stream = std::exchange(m_stream, nullptr);
         }
+        if (stream)
+            stream->setDefaultReader(nullptr);
+        return result;
     }
 
     genericRelease(globalObject);
@@ -446,7 +452,7 @@ template<typename Visitor>
 void JSReadableStreamDefaultReader::visitAdditionalChildrenInGCThread(Visitor& visitor)
 {
     // Do not ref `wrapped()` here since this function may get called on a GC thread.
-    wrapped().visitAdditionalChildrenInGCThread(visitor);
+    SUPPRESS_UNCOUNTED_ARG wrapped().visitAdditionalChildrenInGCThread(visitor);
 }
 
 DEFINE_VISIT_ADDITIONAL_CHILDREN_IN_GC_THREAD(JSReadableStreamDefaultReader);

@@ -32,7 +32,7 @@
 #include "CCallHelpers.h"
 #include <wtf/ThreadSafeRefCounted.h>
 
-namespace JSC { namespace FTL {
+namespace JSC::FTL {
 
 class State;
 struct OSRExit;
@@ -40,14 +40,12 @@ struct OSRExit;
 // This is an object that stores some interesting data about an OSR exit. It's expected that you will
 // scrape this data from this object by the time compilation finishes.
 struct OSRExitHandle : public ThreadSafeRefCounted<OSRExitHandle> {
-    OSRExitHandle(unsigned index, JITCode* jitCode)
+    explicit OSRExitHandle(unsigned index)
         : m_index(index)
-        , m_jitCode(jitCode)
     {
     }
 
     unsigned m_index;
-    JITCode* m_jitCode;
 
     // This is the label at which the OSR exit jump lives. This will get populated once the OSR exit
     // emits its jump. This happens immediately when you call OSRExit::appendOSRExit(). It happens at
@@ -58,6 +56,6 @@ struct OSRExitHandle : public ThreadSafeRefCounted<OSRExitHandle> {
     void emitExitThunk(State&, CCallHelpers&);
 };
 
-} } // namespace JSC::FTL
+} // namespace JSC::FTL
 
 #endif // ENABLE(FTL_JIT)

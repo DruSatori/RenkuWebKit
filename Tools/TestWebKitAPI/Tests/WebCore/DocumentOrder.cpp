@@ -142,7 +142,7 @@ static String join(const Vector<String>& vector, ASCIILiteral separator)
     return builder.toString();
 }
 
-static CString allPositionTypeFailures(const Position& a, Node* nodeB, unsigned offsetB, std::partial_ordering expectedResult)
+static UTF8CString allPositionTypeFailures(const Position& a, Node* nodeB, unsigned offsetB, std::partial_ordering expectedResult)
 {
     Vector<String> failures;
     for (auto& b : allPositionTypes(nodeB, offsetB)) {
@@ -153,10 +153,10 @@ static CString allPositionTypeFailures(const Position& a, Node* nodeB, unsigned 
         if (strcmp(result, string(-expectedResult)))
             failures.append(makeString("order(b"_s, typeStringSuffix(b), ")="_s, result, "<expected:"_s, string(-expectedResult), '>'));
     }
-    return join(failures, ", "_s).utf8();
+    return makeUTF8CString(join(failures, ", "_s));
 }
 
-static CString allPositionTypeFailures(Node* nodeA, unsigned offsetA, Node* nodeB, unsigned offsetB, std::partial_ordering expectedResult)
+static UTF8CString allPositionTypeFailures(Node* nodeA, unsigned offsetA, Node* nodeB, unsigned offsetB, std::partial_ordering expectedResult)
 {
     Vector<String> failures;
     for (auto& a : allPositionTypes(nodeA, offsetA)) {
@@ -169,28 +169,28 @@ static CString allPositionTypeFailures(Node* nodeA, unsigned offsetA, Node* node
                 failures.append(makeString("order(b"_s, typeStringSuffix(b), ",a"_s, typeStringSuffix(a), ")="_s, result, "<expected:"_s, string(-expectedResult), '>'));
         }
     }
-    return join(failures, " | "_s).utf8();
+    return makeUTF8CString(join(failures, " | "_s));
 }
 
-static CString allPositionTypeFailures(Node& nodeA, unsigned offsetA, Node& nodeB, unsigned offsetB, std::partial_ordering expectedResult)
+static UTF8CString allPositionTypeFailures(Node& nodeA, unsigned offsetA, Node& nodeB, unsigned offsetB, std::partial_ordering expectedResult)
 {
     return allPositionTypeFailures(&nodeA, offsetA, &nodeB, offsetB, expectedResult);
 }
 
-static CString allPositionTypeFailures(Node* nodeA, unsigned offsetA, Node& nodeB, unsigned offsetB, std::partial_ordering expectedResult)
+static UTF8CString allPositionTypeFailures(Node* nodeA, unsigned offsetA, Node& nodeB, unsigned offsetB, std::partial_ordering expectedResult)
 {
     return allPositionTypeFailures(nodeA, offsetA, &nodeB, offsetB, expectedResult);
 }
 
-static CString allPositionTypeFailures(const Position& a, Node& nodeB, unsigned offsetB, std::partial_ordering expectedResult)
+static UTF8CString allPositionTypeFailures(const Position& a, Node& nodeB, unsigned offsetB, std::partial_ordering expectedResult)
 {
     return allPositionTypeFailures(a, &nodeB, offsetB, expectedResult);
 }
 
 #define TEST_ALL_POSITION_TYPES(nodeA, offsetA, nodeB, offsetB, expectedResult) \
-    EXPECT_STREQ(allPositionTypeFailures(nodeA, offsetA, nodeB, offsetB, std::partial_ordering::expectedResult).data(), "")
+    EXPECT_EQ(allPositionTypeFailures(nodeA, offsetA, nodeB, offsetB, std::partial_ordering::expectedResult), ""_s)
 #define TEST_ALL_POSITION_TYPES_B(positionA, nodeB, offsetB, expectedResult) \
-    EXPECT_STREQ(allPositionTypeFailures(positionA, nodeB, offsetB, std::partial_ordering::expectedResult).data(), "")
+    EXPECT_EQ(allPositionTypeFailures(positionA, nodeB, offsetB, std::partial_ordering::expectedResult), ""_s)
 
 static Position makePositionBefore(Node& node)
 {
@@ -272,7 +272,7 @@ TEST(DocumentOrder, Positions)
     TEST_ALL_POSITION_TYPES(g, 0, c, 1, less);
     TEST_ALL_POSITION_TYPES(g, 0, c, 2, less);
 
-    auto& h = *g->innerTextElement().unsafeGet();
+    Ref h = *g->innerTextElement();
     TEST_ALL_POSITION_TYPES(body, 1, h, 0, less);
     TEST_ALL_POSITION_TYPES(c, 0, h, 0, less);
     TEST_ALL_POSITION_TYPES(h, 0, c, 1, less);

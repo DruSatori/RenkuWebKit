@@ -204,6 +204,11 @@ JSArrayBuffer* JSWebAssemblyMemory::toResizableBuffer(JSGlobalObject* globalObje
     VM& vm = globalObject->vm();
     auto throwScope = DECLARE_THROW_SCOPE(vm);
 
+    if (!m_memory->maximum()) [[unlikely]] {
+        throwTypeError(globalObject, throwScope, "WebAssembly.Memory.prototype.toResizableBuffer requires a memory with a maximum"_s);
+        return { };
+    }
+
     if (!m_buffer) {
         associateArrayBuffer(globalObject, false);
         RETURN_IF_EXCEPTION(throwScope, { });
@@ -260,15 +265,15 @@ JSObject* JSWebAssemblyMemory::type(JSGlobalObject* globalObject)
         result = constructEmptyObject(globalObject, globalObject->objectPrototype(), 4);
         JSValue maxValue = addressValueFromUint64(globalObject, maximum.pageCount(), addressType);
         RETURN_IF_EXCEPTION(throwScope, nullptr);
-        result->putDirect(vm, Identifier::fromString(vm, "maximum"_s), maxValue);
+        result->putDirect(vm, Identifiers::maximumAtom(), maxValue);
     } else
         result = constructEmptyObject(globalObject, globalObject->objectPrototype(), 3);
 
     JSValue minValue = addressValueFromUint64(globalObject, minimum.pageCount(), addressType);
     RETURN_IF_EXCEPTION(throwScope, nullptr);
-    result->putDirect(vm, Identifier::fromString(vm, "minimum"_s), minValue);
-    result->putDirect(vm, Identifier::fromString(vm, "shared"_s), jsBoolean(m_memory->sharingMode() == MemorySharingMode::Shared));
-    result->putDirect(vm, Identifier::fromString(vm, "address"_s), addressTypeString(vm, addressType));
+    result->putDirect(vm, Identifiers::minimumAtom(), minValue);
+    result->putDirect(vm, Identifiers::sharedAtom(), jsBoolean(m_memory->sharingMode() == MemorySharingMode::Shared));
+    result->putDirect(vm, Identifiers::addressAtom(), addressTypeString(vm, addressType));
 
     return result;
 }
@@ -285,7 +290,7 @@ void JSWebAssemblyMemory::growSuccessCallback(VM& vm, PageCount oldPageCount, Pa
             if (m_buffer->isFixedLength())
                 disassociateArrayBuffer(vm);
             else if (!m_buffer->isShared())
-                m_buffer->refreshAfterWasmMemoryGrow(m_memory.ptr());
+                m_buffer->refreshAfterWasmMemoryGrow();
         } else {
             // historical behavior before the SAB feature:
             // clear out the old array buffer because it might now be pointing to stale memory.

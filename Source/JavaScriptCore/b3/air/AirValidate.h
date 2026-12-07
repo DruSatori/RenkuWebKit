@@ -27,12 +27,14 @@
 
 #if ENABLE(B3_JIT)
 
-namespace JSC { namespace B3 { namespace Air {
+#include <wtf/text/UTF8CStringView.h>
+
+namespace JSC::B3::Air {
 
 class Code;
 
-JS_EXPORT_PRIVATE void validate(Code&, const char* dumpBefore = nullptr);
+JS_EXPORT_PRIVATE void validate(Code&, UTF8CStringView dumpBefore = { });
 
-} } } // namespace JSC::B3::Air
+} // namespace JSC::B3::Air
 
 #endif // ENABLE(B3_JIT)

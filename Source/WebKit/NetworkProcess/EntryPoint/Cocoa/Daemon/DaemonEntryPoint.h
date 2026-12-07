@@ -27,6 +27,6 @@
 
 namespace WebKit {
 
-int NODELETE DaemonMain(int, const char**);
+NODELETE int DaemonMain(int, const char**);
 
 }

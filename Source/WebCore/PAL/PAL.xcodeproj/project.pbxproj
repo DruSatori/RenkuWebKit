@@ -115,6 +115,7 @@
 		7B47F2A428587B9700E793C8 /* CoreGraphicsSoftLink.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 7B47F2A228587B9700E793C8 /* CoreGraphicsSoftLink.cpp */; };
 		93B38EC025821CD800198E63 /* SpeechSoftLink.mm in Sources */ = {isa = PBXBuildFile; fileRef = 93B38EBF25821CD700198E63 /* SpeechSoftLink.mm */; };
 		94F4AA022B730D2C006DFFDE /* CryptoKitShim.swift in Sources */ = {isa = PBXBuildFile; fileRef = 94F4AA012B730D2C006DFFDE /* CryptoKitShim.swift */; };
+		9B64CC8BB312B946776E7A8A /* SPIConstants.h in Headers */ = {isa = PBXBuildFile; fileRef = 399834B25898780B617DE98A /* SPIConstants.h */; settings = {ATTRIBUTES = (Private, ); }; };
 		BB0000000000000000000010 /* WTFExtras.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000000000000000000011 /* WTFExtras.swift */; };
 		A1038D332AB12BF100F57BA4 /* WebAVContentKeyGrouping.h in Headers */ = {isa = PBXBuildFile; fileRef = A1038D322AB12BF100F57BA4 /* WebAVContentKeyGrouping.h */; settings = {ATTRIBUTES = (Private, ); }; };
 		A1038D4F2AB21FBB00F57BA4 /* WebAVContentKeyReportGroupExtras.h in Headers */ = {isa = PBXBuildFile; fileRef = A1038D4D2AB21FBB00F57BA4 /* WebAVContentKeyReportGroupExtras.h */; settings = {ATTRIBUTES = (Private, ); }; };
@@ -124,6 +125,7 @@
 		A15E661B2EDA937A007FB56F /* AVSystemRoutingSoftLink.mm in Sources */ = {isa = PBXBuildFile; fileRef = A15E66192EDA937A007FB56F /* AVSystemRoutingSoftLink.mm */; };
 		A15E66242EDA972C007FB56F /* AVSystemRoutingSoftLink.h in Headers */ = {isa = PBXBuildFile; fileRef = A15E66182EDA937A007FB56F /* AVSystemRoutingSoftLink.h */; settings = {ATTRIBUTES = (Private, ); }; };
 		A1F63CA021A4DBF7006FB43B /* PassKitSoftLink.mm in Sources */ = {isa = PBXBuildFile; fileRef = A1F63C9E21A4DBF7006FB43B /* PassKitSoftLink.mm */; };
+		B379F70FB4A8F0A13AB521CE /* PDFKitSoftLink.mm in Sources */ = {isa = PBXBuildFile; fileRef = F12BAEBF578EE92615178A62 /* PDFKitSoftLink.mm */; };
 		A30D41221F0DD0EA00B71954 /* KillRing.cpp in Sources */ = {isa = PBXBuildFile; fileRef = A30D411F1F0DD0EA00B71954 /* KillRing.cpp */; };
 		A30D41251F0DD12D00B71954 /* KillRingMac.mm in Sources */ = {isa = PBXBuildFile; fileRef = A30D41241F0DD12D00B71954 /* KillRingMac.mm */; };
 		A3788E9C1F05B78200679425 /* Sound.cpp in Sources */ = {isa = PBXBuildFile; fileRef = A3788E9B1F05B78200679425 /* Sound.cpp */; };
@@ -158,6 +160,7 @@
 		DD20DD2027BC90D60093D175 /* NaturalLanguageSoftLink.h in Headers */ = {isa = PBXBuildFile; fileRef = F47221F5276FC32300B984C7 /* NaturalLanguageSoftLink.h */; settings = {ATTRIBUTES = (Private, ); }; };
 		DD20DD2127BC90D60093D175 /* OpenGLSoftLinkCocoa.h in Headers */ = {isa = PBXBuildFile; fileRef = 31647FAF251759DC0010F8FB /* OpenGLSoftLinkCocoa.h */; settings = {ATTRIBUTES = (Private, ); }; };
 		DD20DD2227BC90D60093D175 /* PassKitSoftLink.h in Headers */ = {isa = PBXBuildFile; fileRef = A1F63C9D21A4DBF7006FB43B /* PassKitSoftLink.h */; settings = {ATTRIBUTES = (Private, ); }; };
+		8C7E7F462B8A18FC1B1C4F7E /* PDFKitSoftLink.h in Headers */ = {isa = PBXBuildFile; fileRef = B58ADD9F17A158F01E7961AC /* PDFKitSoftLink.h */; settings = {ATTRIBUTES = (Private, ); }; };
 		DD20DD2327BC90D60093D175 /* RevealSoftLink.h in Headers */ = {isa = PBXBuildFile; fileRef = F4974EA1265EEA2200B49B8C /* RevealSoftLink.h */; settings = {ATTRIBUTES = (Private, ); }; };
 		DD20DD2427BC90D60093D175 /* SpeechSoftLink.h in Headers */ = {isa = PBXBuildFile; fileRef = 93B38EBD25821CB600198E63 /* SpeechSoftLink.h */; settings = {ATTRIBUTES = (Private, ); }; };
 		DD20DD2527BC90D60093D175 /* UsageTrackingSoftLink.h in Headers */ = {isa = PBXBuildFile; fileRef = 07611DB4243FA5BE00D80704 /* UsageTrackingSoftLink.h */; settings = {ATTRIBUTES = (Private, ); }; };
@@ -197,6 +200,7 @@
 		DD20DDE227BC90D70093D175 /* CoreServicesSPI.h in Headers */ = {isa = PBXBuildFile; fileRef = C138EA1A2436447200656DF1 /* CoreServicesSPI.h */; settings = {ATTRIBUTES = (Private, ); }; };
 		DD20DDE327BC90D70093D175 /* CryptoKitPrivateSPI.h in Headers */ = {isa = PBXBuildFile; fileRef = DF83E208263734F1000825EF /* CryptoKitPrivateSPI.h */; settings = {ATTRIBUTES = (Private, ); }; };
 		DD20DDE427BC90D70093D175 /* DataDetectorsCoreSPI.h in Headers */ = {isa = PBXBuildFile; fileRef = 0C2DA1251F3BEB4900DBC317 /* DataDetectorsCoreSPI.h */; settings = {ATTRIBUTES = (Private, ); }; };
+		A57E1F1422326492A07B3EA5 /* DataDetectorsCoreDFASPI.h in Headers */ = {isa = PBXBuildFile; fileRef = C483C0E0E2CDECF7959FA8FE /* DataDetectorsCoreDFASPI.h */; settings = {ATTRIBUTES = (Private, ); }; };
 		DD20DDE527BC90D70093D175 /* FeatureFlagsSPI.h in Headers */ = {isa = PBXBuildFile; fileRef = 1D12CC4A2411BCAE00FDA0A3 /* FeatureFlagsSPI.h */; settings = {ATTRIBUTES = (Private, ); }; };
 		DD20DDE627BC90D70093D175 /* FilePortSPI.h in Headers */ = {isa = PBXBuildFile; fileRef = 93468E662714A7CD009983E3 /* FilePortSPI.h */; settings = {ATTRIBUTES = (Private, ); }; };
 		DD20DDE727BC90D70093D175 /* IOKitSPI.h in Headers */ = {isa = PBXBuildFile; fileRef = CE5673862151A7B9002F92D7 /* IOKitSPI.h */; settings = {ATTRIBUTES = (Private, ); }; };
@@ -214,9 +218,7 @@
 		DD20DDF627BC90D70093D175 /* NSColorSPI.h in Headers */ = {isa = PBXBuildFile; fileRef = 0C2DA1311F3BEB4900DBC317 /* NSColorSPI.h */; settings = {ATTRIBUTES = (Private, ); }; };
 		DD20DDF727BC90D70093D175 /* NSExtensionSPI.h in Headers */ = {isa = PBXBuildFile; fileRef = 0C2DA1321F3BEB4900DBC317 /* NSExtensionSPI.h */; settings = {ATTRIBUTES = (Private, ); }; };
 		DD20DDF827BC90D70093D175 /* NSFileManagerSPI.h in Headers */ = {isa = PBXBuildFile; fileRef = 0C2DA1331F3BEB4900DBC317 /* NSFileManagerSPI.h */; settings = {ATTRIBUTES = (Private, ); }; };
-		DD20DDF927BC90D70093D175 /* NSFileSizeFormatterSPI.h in Headers */ = {isa = PBXBuildFile; fileRef = F442915D1FA52473002CC93E /* NSFileSizeFormatterSPI.h */; settings = {ATTRIBUTES = (Private, ); }; };
 		DD20DDFA27BC90D70093D175 /* NSProgressSPI.h in Headers */ = {isa = PBXBuildFile; fileRef = 63E369F921AFA83F001C14BC /* NSProgressSPI.h */; settings = {ATTRIBUTES = (Private, ); }; };
-		DD20DDFB27BC90D70093D175 /* NSStringSPI.h in Headers */ = {isa = PBXBuildFile; fileRef = 0C2DA1341F3BEB4900DBC317 /* NSStringSPI.h */; settings = {ATTRIBUTES = (Private, ); }; };
 		DD20DDFC27BC90D70093D175 /* NSTouchBarSPI.h in Headers */ = {isa = PBXBuildFile; fileRef = 0C2DA1351F3BEB4900DBC317 /* NSTouchBarSPI.h */; settings = {ATTRIBUTES = (Private, ); }; };
 		DD20DDFD27BC90D70093D175 /* NSURLConnectionSPI.h in Headers */ = {isa = PBXBuildFile; fileRef = 0C2DA1361F3BEB4900DBC317 /* NSURLConnectionSPI.h */; settings = {ATTRIBUTES = (Private, ); }; };
 		DD20DDFE27BC90D70093D175 /* NSURLDownloadSPI.h in Headers */ = {isa = PBXBuildFile; fileRef = 0C2DA1371F3BEB4900DBC317 /* NSURLDownloadSPI.h */; settings = {ATTRIBUTES = (Private, ); }; };
@@ -297,7 +299,6 @@
 		DD20DE4E27BC90D80093D175 /* EncodingTables.h in Headers */ = {isa = PBXBuildFile; fileRef = 1C5C57D327571625003B540D /* EncodingTables.h */; settings = {ATTRIBUTES = (Private, ); }; };
 		DD20DE4F27BC90D80093D175 /* KillRing.h in Headers */ = {isa = PBXBuildFile; fileRef = A30D411E1F0DD0EA00B71954 /* KillRing.h */; settings = {ATTRIBUTES = (Private, ); }; };
 		DD20DE5027BC90D80093D175 /* TextCodec.h in Headers */ = {isa = PBXBuildFile; fileRef = 1C5C57BA27571521003B540D /* TextCodec.h */; settings = {ATTRIBUTES = (Private, ); }; };
-		DD20DE5127BC90D80093D175 /* TextCodecASCIIFastPath.h in Headers */ = {isa = PBXBuildFile; fileRef = 1C5C57C62757152E003B540D /* TextCodecASCIIFastPath.h */; settings = {ATTRIBUTES = (Private, ); }; };
 		DD20DE5227BC90D80093D175 /* TextCodecCJK.h in Headers */ = {isa = PBXBuildFile; fileRef = 1C5C57BF27571526003B540D /* TextCodecCJK.h */; settings = {ATTRIBUTES = (Private, ); }; };
 		DD20DE5327BC90D80093D175 /* TextCodecICU.h in Headers */ = {isa = PBXBuildFile; fileRef = 1C5C57B82757151F003B540D /* TextCodecICU.h */; settings = {ATTRIBUTES = (Private, ); }; };
 		DD20DE5427BC90D80093D175 /* TextCodecLatin1.h in Headers */ = {isa = PBXBuildFile; fileRef = 1C5C57B927571520003B540D /* TextCodecLatin1.h */; settings = {ATTRIBUTES = (Private, ); }; };
@@ -538,6 +539,8 @@
 		0C2DA1221F3BEB4900DBC317 /* AVKitSPI.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = AVKitSPI.h; sourceTree = "<group>"; };
 		0C2DA1241F3BEB4900DBC317 /* CoreTextSPI.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = CoreTextSPI.h; sourceTree = "<group>"; };
 		0C2DA1251F3BEB4900DBC317 /* DataDetectorsCoreSPI.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = DataDetectorsCoreSPI.h; sourceTree = "<group>"; };
+		399834B25898780B617DE98A /* SPIConstants.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = SPIConstants.h; sourceTree = "<group>"; };
+		C483C0E0E2CDECF7959FA8FE /* DataDetectorsCoreDFASPI.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = DataDetectorsCoreDFASPI.h; sourceTree = "<group>"; };
 		0C2DA1261F3BEB4900DBC317 /* IOPMLibSPI.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = IOPMLibSPI.h; sourceTree = "<group>"; };
 		0C2DA1271F3BEB4900DBC317 /* IOPSLibSPI.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = IOPSLibSPI.h; sourceTree = "<group>"; };
 		0C2DA12B1F3BEB4900DBC317 /* URLFormattingSPI.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = URLFormattingSPI.h; sourceTree = "<group>"; };
@@ -548,7 +551,6 @@
 		0C2DA1311F3BEB4900DBC317 /* NSColorSPI.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = NSColorSPI.h; sourceTree = "<group>"; };
 		0C2DA1321F3BEB4900DBC317 /* NSExtensionSPI.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = NSExtensionSPI.h; sourceTree = "<group>"; };
 		0C2DA1331F3BEB4900DBC317 /* NSFileManagerSPI.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = NSFileManagerSPI.h; sourceTree = "<group>"; };
-		0C2DA1341F3BEB4900DBC317 /* NSStringSPI.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = NSStringSPI.h; sourceTree = "<group>"; };
 		0C2DA1351F3BEB4900DBC317 /* NSTouchBarSPI.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = NSTouchBarSPI.h; sourceTree = "<group>"; };
 		0C2DA1361F3BEB4900DBC317 /* NSURLConnectionSPI.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = NSURLConnectionSPI.h; sourceTree = "<group>"; };
 		0C2DA1371F3BEB4900DBC317 /* NSURLDownloadSPI.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = NSURLDownloadSPI.h; sourceTree = "<group>"; };
@@ -618,7 +620,6 @@
 		1C5C57C32757152A003B540D /* TextCodecUTF8.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = TextCodecUTF8.cpp; sourceTree = "<group>"; };
 		1C5C57C42757152C003B540D /* TextCodecUTF16.h */ = {isa = PBXFileReference; fileEncoding = 30; lastKnownFileType = sourcecode.c.h; path = TextCodecUTF16.h; sourceTree = "<group>"; };
 		1C5C57C52757152D003B540D /* TextCodecUserDefined.h */ = {isa = PBXFileReference; fileEncoding = 30; lastKnownFileType = sourcecode.c.h; path = TextCodecUserDefined.h; sourceTree = "<group>"; };
-		1C5C57C62757152E003B540D /* TextCodecASCIIFastPath.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TextCodecASCIIFastPath.h; sourceTree = "<group>"; };
 		1C5C57C72757152F003B540D /* TextCodecLatin1.cpp */ = {isa = PBXFileReference; fileEncoding = 30; lastKnownFileType = sourcecode.cpp.cpp; path = TextCodecLatin1.cpp; sourceTree = "<group>"; };
 		1C5C57C827571531003B540D /* TextCodecUTF8.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TextCodecUTF8.h; sourceTree = "<group>"; };
 		1C5C57D227571622003B540D /* EncodingTables.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = EncodingTables.cpp; sourceTree = "<group>"; };
@@ -760,6 +761,8 @@
 		A169B040248EF03900EE8B7B /* PassKitInstallmentsSPI.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = PassKitInstallmentsSPI.h; sourceTree = "<group>"; };
 		A1F63C9D21A4DBF7006FB43B /* PassKitSoftLink.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = PassKitSoftLink.h; sourceTree = "<group>"; };
 		A1F63C9E21A4DBF7006FB43B /* PassKitSoftLink.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; path = PassKitSoftLink.mm; sourceTree = "<group>"; };
+		B58ADD9F17A158F01E7961AC /* PDFKitSoftLink.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = PDFKitSoftLink.h; sourceTree = "<group>"; };
+		F12BAEBF578EE92615178A62 /* PDFKitSoftLink.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; path = PDFKitSoftLink.mm; sourceTree = "<group>"; };
 		A30D411E1F0DD0EA00B71954 /* KillRing.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = KillRing.h; sourceTree = "<group>"; };
 		A30D411F1F0DD0EA00B71954 /* KillRing.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = KillRing.cpp; sourceTree = "<group>"; };
 		A30D41241F0DD12D00B71954 /* KillRingMac.mm */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.objcpp; path = KillRingMac.mm; sourceTree = "<group>"; };
@@ -817,7 +820,6 @@
 		F43E89332AEDB71C00097D2D /* CoreTelephonySPI.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = CoreTelephonySPI.h; sourceTree = "<group>"; };
 		F43E89352AEDB8C800097D2D /* CoreTelephonySoftLink.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = CoreTelephonySoftLink.h; sourceTree = "<group>"; };
 		F43E89362AEDB8C800097D2D /* CoreTelephonySoftLink.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; path = CoreTelephonySoftLink.mm; sourceTree = "<group>"; };
-		F442915D1FA52473002CC93E /* NSFileSizeFormatterSPI.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = NSFileSizeFormatterSPI.h; sourceTree = "<group>"; };
 		F442915F1FA5261E002CC93E /* FileSizeFormatter.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = FileSizeFormatter.h; sourceTree = "<group>"; };
 		F44291621FA52670002CC93E /* FileSizeFormatter.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = FileSizeFormatter.cpp; sourceTree = "<group>"; };
 		F44291661FA52705002CC93E /* FileSizeFormatterCocoa.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; path = FileSizeFormatterCocoa.mm; sourceTree = "<group>"; };
@@ -940,6 +942,7 @@
 				C138EA1A2436447200656DF1 /* CoreServicesSPI.h */,
 				F43E89332AEDB71C00097D2D /* CoreTelephonySPI.h */,
 				DF83E208263734F1000825EF /* CryptoKitPrivateSPI.h */,
+				C483C0E0E2CDECF7959FA8FE /* DataDetectorsCoreDFASPI.h */,
 				0C2DA1251F3BEB4900DBC317 /* DataDetectorsCoreSPI.h */,
 				1D12CC4A2411BCAE00FDA0A3 /* FeatureFlagsSPI.h */,
 				93468E662714A7CD009983E3 /* FilePortSPI.h */,
@@ -959,10 +962,8 @@
 				0C2DA1301F3BEB4900DBC317 /* NSCalendarDateSPI.h */,
 				0C2DA1321F3BEB4900DBC317 /* NSExtensionSPI.h */,
 				0C2DA1331F3BEB4900DBC317 /* NSFileManagerSPI.h */,
-				F442915D1FA52473002CC93E /* NSFileSizeFormatterSPI.h */,
 				5CF869EC29D266AE0045F0D2 /* NSKeyedUnarchiverSPI.h */,
 				63E369F921AFA83F001C14BC /* NSProgressSPI.h */,
-				0C2DA1341F3BEB4900DBC317 /* NSStringSPI.h */,
 				0C2DA1351F3BEB4900DBC317 /* NSTouchBarSPI.h */,
 				0C2DA1361F3BEB4900DBC317 /* NSURLConnectionSPI.h */,
 				0C2DA1371F3BEB4900DBC317 /* NSURLDownloadSPI.h */,
@@ -1237,6 +1238,8 @@
 				31647FAE251759DB0010F8FB /* OpenGLSoftLinkCocoa.mm */,
 				A1F63C9D21A4DBF7006FB43B /* PassKitSoftLink.h */,
 				A1F63C9E21A4DBF7006FB43B /* PassKitSoftLink.mm */,
+				B58ADD9F17A158F01E7961AC /* PDFKitSoftLink.h */,
+				F12BAEBF578EE92615178A62 /* PDFKitSoftLink.mm */,
 				D065131529B69F11008C65C4 /* QuartzCoreSoftLink.h */,
 				D065131429B69F11008C65C4 /* QuartzCoreSoftLink.mm */,
 				F4974EA1265EEA2200B49B8C /* RevealSoftLink.h */,
@@ -1245,6 +1248,7 @@
 				6D45AA362D026F8C0002871B /* ScreenTimeSoftLink.mm */,
 				93B38EBD25821CB600198E63 /* SpeechSoftLink.h */,
 				93B38EBF25821CD700198E63 /* SpeechSoftLink.mm */,
+				399834B25898780B617DE98A /* SPIConstants.h */,
 				F44C007929A06B1C00211F33 /* TranslationUIServicesSoftLink.h */,
 				F44C007A29A06B1C00211F33 /* TranslationUIServicesSoftLink.mm */,
 				07611DB4243FA5BE00D80704 /* UsageTrackingSoftLink.h */,
@@ -1374,7 +1378,6 @@
 				A30D411E1F0DD0EA00B71954 /* KillRing.h */,
 				1C5C57B52757151D003B540D /* TextCodec.cpp */,
 				1C5C57BA27571521003B540D /* TextCodec.h */,
-				1C5C57C62757152E003B540D /* TextCodecASCIIFastPath.h */,
 				1C5C57C027571527003B540D /* TextCodecCJK.cpp */,
 				1C5C57BF27571526003B540D /* TextCodecCJK.h */,
 				1C5C57BD27571524003B540D /* TextCodecICU.cpp */,
@@ -1541,6 +1544,7 @@
 				DD20DD1D27BC90D60093D175 /* CryptoKitPrivateSoftLink.h in Headers */,
 				DD20DDE327BC90D70093D175 /* CryptoKitPrivateSPI.h in Headers */,
 				07C9C8DC2EDAAABD007B579A /* CryptoTypes.h in Headers */,
+				A57E1F1422326492A07B3EA5 /* DataDetectorsCoreDFASPI.h in Headers */,
 				DD20DD1E27BC90D60093D175 /* DataDetectorsCoreSoftLink.h in Headers */,
 				DD20DDE427BC90D70093D175 /* DataDetectorsCoreSPI.h in Headers */,
 				DD20DDC527BC90D70093D175 /* DataDetectorsSoftLink.h in Headers */,
@@ -1603,7 +1607,6 @@
 				DD20DE2727BC90D80093D175 /* NSEventSPI.h in Headers */,
 				DD20DDF727BC90D70093D175 /* NSExtensionSPI.h in Headers */,
 				DD20DDF827BC90D70093D175 /* NSFileManagerSPI.h in Headers */,
-				DD20DDF927BC90D70093D175 /* NSFileSizeFormatterSPI.h in Headers */,
 				DD20DE2927BC90D80093D175 /* NSGraphicsSPI.h in Headers */,
 				DD20DE2A27BC90D80093D175 /* NSImageSPI.h in Headers */,
 				DD20DE2B27BC90D80093D175 /* NSImmediateActionGestureRecognizerSPI.h in Headers */,
@@ -1623,7 +1626,6 @@
 				DD20DE3627BC90D80093D175 /* NSSharingServicePickerSPI.h in Headers */,
 				DD20DE3727BC90D80093D175 /* NSSharingServiceSPI.h in Headers */,
 				DD20DE3827BC90D80093D175 /* NSSpellCheckerSPI.h in Headers */,
-				DD20DDFB27BC90D70093D175 /* NSStringSPI.h in Headers */,
 				07ED41382F7736C400C91401 /* NSTextFieldCellSPI.h in Headers */,
 				DD20DE3927BC90D80093D175 /* NSTextFinderSPI.h in Headers */,
 				DD20DE3A27BC90D80093D175 /* NSTextInputContextSPI.h in Headers */,
@@ -1645,6 +1647,7 @@
 				DD20DE0227BC90D80093D175 /* PassKitInstallmentsSPI.h in Headers */,
 				DD20DD2227BC90D60093D175 /* PassKitSoftLink.h in Headers */,
 				DD20DE0327BC90D80093D175 /* PassKitSPI.h in Headers */,
+				8C7E7F462B8A18FC1B1C4F7E /* PDFKitSoftLink.h in Headers */,
 				DD20DE3E27BC90D80093D175 /* PIPSPI.h in Headers */,
 				078D1F3D2F74D8D000B6BFA9 /* PlatformECKey.h in Headers */,
 				DD20DE4527BC90D80093D175 /* PopupMenu.h in Headers */,
@@ -1671,6 +1674,7 @@
 				DD20DE4B27BC90D80093D175 /* Sound.h in Headers */,
 				DD20DD2427BC90D60093D175 /* SpeechSoftLink.h in Headers */,
 				DD20DE0A27BC90D80093D175 /* SpeechSPI.h in Headers */,
+				9B64CC8BB312B946776E7A8A /* SPIConstants.h in Headers */,
 				EB3FE8E12A5DB94A00A20986 /* SQLite3SPI.h in Headers */,
 				DD20DE1A27BC90D80093D175 /* SystemPreviewSPI.h in Headers */,
 				DD20DE4C27BC90D80093D175 /* SystemSleepListener.h in Headers */,
@@ -1679,7 +1683,6 @@
 				DD20DE0B27BC90D80093D175 /* TCCSPI.h in Headers */,
 				DD20DE4227BC90D80093D175 /* TelephonyUtilitiesSPI.h in Headers */,
 				DD20DE5027BC90D80093D175 /* TextCodec.h in Headers */,
-				DD20DE5127BC90D80093D175 /* TextCodecASCIIFastPath.h in Headers */,
 				DD20DE5227BC90D80093D175 /* TextCodecCJK.h in Headers */,
 				DD20DE5327BC90D80093D175 /* TextCodecICU.h in Headers */,
 				DD20DE5427BC90D80093D175 /* TextCodecLatin1.h in Headers */,
@@ -1933,6 +1936,7 @@
 				071CFF4F2F0614FB00E07A47 /* pal.swift in Sources */,
 				FE62AC3D2CFE2E0300740A18 /* PALTZoneImpls.cpp in Sources */,
 				A1F63CA021A4DBF7006FB43B /* PassKitSoftLink.mm in Sources */,
+				B379F70FB4A8F0A13AB521CE /* PDFKitSoftLink.mm in Sources */,
 				078D1F422F74FB5D00B6BFA9 /* PlatformECKey.cpp in Sources */,
 				A1175B4F1F6B337300C4B9F0 /* PopupMenu.mm in Sources */,
 				D065131629B69F11008C65C4 /* QuartzCoreSoftLink.mm in Sources */,

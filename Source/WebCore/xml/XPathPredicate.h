@@ -100,7 +100,7 @@ public:
 
 private:
     Value::Type resultType() const final { return Value::Type::Boolean; }
-    bool NODELETE shortCircuitOn() const;
+    NODELETE bool shortCircuitOn() const;
     Value evaluate() const final;
 
     Opcode m_opcode;

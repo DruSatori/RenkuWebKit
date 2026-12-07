@@ -37,16 +37,33 @@
 #include "InlineCallFrame.h"
 #include "JSCellButterfly.h"
 
-namespace JSC { namespace DFG {
+namespace JSC::DFG {
+
+// The independently cached pieces of a Date, used to keep their heap locations apart.
+enum class DateField : int64_t {
+    LocalBreakdown,
+    UTCBreakdown,
+    TimeValue,
+    Milliseconds,
+};
+
+inline bool hasPhantomSpreadOperand(Graph& graph, Node* node)
+{
+    for (unsigned i = 0; i < node->numChildren(); i++) {
+        if (graph.varArgChild(node, i)->op() == PhantomSpread)
+            return true;
+    }
+    return false;
+}
 
 template<typename ReadFunctor, typename WriteFunctor, typename DefFunctor>
-void clobberize(Graph& graph, Node* node, const ReadFunctor& read, const WriteFunctor& write, const DefFunctor& def)
+void clobberize(Graph& graph, Node* node, NOESCAPE const ReadFunctor& read, NOESCAPE const WriteFunctor& write, NOESCAPE const DefFunctor& def)
 {
     clobberize(graph, node, read, write, def, [] { });
 }
 
 template<typename ReadFunctor, typename WriteFunctor, typename DefFunctor, typename ClobberTopFunctor>
-void clobberize(Graph& graph, Node* node, const ReadFunctor& read, const WriteFunctor& write, const DefFunctor& def, const ClobberTopFunctor& clobberTopFunctor)
+void clobberize(Graph& graph, Node* node, NOESCAPE const ReadFunctor& read, NOESCAPE const WriteFunctor& write, NOESCAPE const DefFunctor& def, NOESCAPE const ClobberTopFunctor& clobberTopFunctor)
 {
     // Some notes:
     //
@@ -192,7 +209,7 @@ void clobberize(Graph& graph, Node* node, const ReadFunctor& read, const WriteFu
         case GetCellButterflySlot:
             return clobberTop();
         default:
-            DFG_CRASH(graph, node, "Unhandled ArrayMode opcode.");
+            DFG_CRASH(graph, node, "Unhandled ArrayMode opcode."_s);
         }
     }
     
@@ -252,7 +269,6 @@ void clobberize(Graph& graph, Node* node, const ReadFunctor& read, const WriteFu
     case IsUndefinedOrNull:
     case IsBoolean:
     case IsNumber:
-    case IsBigInt:
     case NumberIsInteger:
     case IsObject:
     case CheckInBounds:
@@ -344,6 +360,13 @@ void clobberize(Graph& graph, Node* node, const ReadFunctor& read, const WriteFu
             clobberTop();
         return;
 
+    case ArithSign:
+        if (node->child1().useKind() == Int32Use || node->child1().useKind() == DoubleRepUse)
+            def(PureValue(node));
+        else
+            clobberTop();
+        return;
+
     case ArithClz32:
         if (node->child1().useKind() == Int32Use || node->child1().useKind() == KnownInt32Use)
             def(PureValue(node));
@@ -365,7 +388,7 @@ void clobberize(Graph& graph, Node* node, const ReadFunctor& read, const WriteFu
         return;
 
     case ValueBitNot:
-        if (node->child1().useKind() == AnyBigIntUse || node->child1().useKind() == BigInt32Use || node->child1().useKind() == HeapBigIntUse) {
+        if (node->child1().useKind() == HeapBigIntUse) {
             def(PureValue(node));
             return;
         }
@@ -494,7 +517,7 @@ void clobberize(Graph& graph, Node* node, const ReadFunctor& read, const WriteFu
             clobberTop();
             return;
         default:
-            DFG_CRASH(graph, node, "Bad use kind");
+            DFG_CRASH(graph, node, "Bad use kind"_s);
         }
         return;
 
@@ -511,7 +534,7 @@ void clobberize(Graph& graph, Node* node, const ReadFunctor& read, const WriteFu
             clobberTop();
             return;
         default:
-            DFG_CRASH(graph, node, "Bad use kind");
+            DFG_CRASH(graph, node, "Bad use kind"_s);
         }
         return;
 
@@ -535,7 +558,7 @@ void clobberize(Graph& graph, Node* node, const ReadFunctor& read, const WriteFu
             clobberTop();
             return;
         default:
-            DFG_CRASH(graph, node, "Bad use kind");
+            DFG_CRASH(graph, node, "Bad use kind"_s);
         }
 
     case ArithRound:
@@ -807,6 +830,7 @@ void clobberize(Graph& graph, Node* node, const ReadFunctor& read, const WriteFu
     case PutPrivateNameById:
     case GetPrivateName:
     case GetPrivateNameById:
+    case SetPrivateBrand:
     case DefineDataProperty:
     case DefineAccessorProperty:
     case ObjectDefineProperty:
@@ -825,6 +849,7 @@ void clobberize(Graph& graph, Node* node, const ReadFunctor& read, const WriteFu
     case Construct:
     case DirectConstruct:
     case CallVarargs:
+    case CallVarargsWithSpread:
     case CallForwardVarargs:
     case TailCallVarargsInlinedCaller:
     case TailCallForwardVarargsInlinedCaller:
@@ -898,14 +923,11 @@ void clobberize(Graph& graph, Node* node, const ReadFunctor& read, const WriteFu
 
     case CallNumberConstructor:
         switch (node->child1().useKind()) {
-        case BigInt32Use:
-            def(PureValue(node));
-            return;
         case UntypedUse:
             clobberTop();
             return;
         default:
-            DFG_CRASH(graph, node, "Bad use kind");
+            DFG_CRASH(graph, node, "Bad use kind"_s);
         }
 
     case Inc:
@@ -914,16 +936,14 @@ void clobberize(Graph& graph, Node* node, const ReadFunctor& read, const WriteFu
         case Int32Use:
         case Int52RepUse:
         case DoubleRepUse:
-        case BigInt32Use:
         case HeapBigIntUse:
-        case AnyBigIntUse:
             def(PureValue(node));
             return;
         case UntypedUse:
             clobberTop();
             return;
         default:
-            DFG_CRASH(graph, node, "Bad use kind");
+            DFG_CRASH(graph, node, "Bad use kind"_s);
         }
 
     case ValueBitAnd:
@@ -937,8 +957,7 @@ void clobberize(Graph& graph, Node* node, const ReadFunctor& read, const WriteFu
     case ValuePow:
     case ValueBitLShift:
     case ValueBitRShift:
-        // FIXME: this use of single-argument isBinaryUseKind would prevent us from specializing (for example) for a HeapBigInt left-operand and a BigInt32 right-operand.
-        if (node->isBinaryUseKind(AnyBigIntUse) || node->isBinaryUseKind(BigInt32Use) || node->isBinaryUseKind(HeapBigIntUse)) {
+        if (node->isBinaryUseKind(HeapBigIntUse)) {
             read(World);
             write(SideState);
             def(PureValue(node));
@@ -1038,13 +1057,44 @@ void clobberize(Graph& graph, Node* node, const ReadFunctor& read, const WriteFu
     }
         
     case VarargsLength: {
+        if (node->argumentsChild().useKind() == KnownCellUse) {
+            read(Butterfly_publicLength);
+            return;
+        }
         clobberTop();
-        return;  
+        return;
+    }
+
+    case VarargsLengthWithSpread: {
+        read(Butterfly_publicLength);
+        if (hasPhantomSpreadOperand(graph, node))
+            read(Stack);
+        return;
+    }
+
+    case LoadVarargsWithSpread: {
+        read(Butterfly_publicLength);
+        read(IndexedContiguousProperties);
+        if (hasPhantomSpreadOperand(graph, node))
+            read(Stack);
+        LoadVarargsData* data = node->loadVarargsData();
+        write(AbstractHeap(Stack, data->count));
+        for (unsigned i = data->limit; i--;)
+            write(AbstractHeap(Stack, data->start + static_cast<int>(i)));
+        return;
     }
 
     case LoadVarargs: {
-        if (node->argumentsChild().useKind() != OtherUse)
+        switch (node->argumentsChild().useKind()) {
+        case OtherUse:
+            break;
+        case KnownCellUse:
+            read(IndexedContiguousProperties);
+            break;
+        default:
             clobberTop();
+            break;
+        }
         LoadVarargsData* data = node->loadVarargsData();
         write(AbstractHeap(Stack, data->count));
         for (unsigned i = data->limit; i--;)
@@ -1195,7 +1245,7 @@ void clobberize(Graph& graph, Node* node, const ReadFunctor& read, const WriteFu
         // We should not get an AnyTypedArray in a GetByVal as AnyTypedArray is only created from intrinsics, which
         // are only added from Inline Caching a GetById.
         case Array::AnyTypedArray:
-            DFG_CRASH(graph, node, "impossible array mode for get");
+            DFG_CRASH(graph, node, "impossible array mode for get"_s);
             return;
         }
         RELEASE_ASSERT_NOT_REACHED();
@@ -1259,7 +1309,7 @@ void clobberize(Graph& graph, Node* node, const ReadFunctor& read, const WriteFu
                     }
                     break;
                 default:
-                    DFG_CRASH(graph, node, "impossible array mode for MultiGetByVal");
+                    DFG_CRASH(graph, node, "impossible array mode for MultiGetByVal"_s);
                     break;
                 }
             }
@@ -1402,7 +1452,7 @@ void clobberize(Graph& graph, Node* node, const ReadFunctor& read, const WriteFu
         case Array::String:
         case Array::DirectArguments:
         case Array::ScopedArguments:
-            DFG_CRASH(graph, node, "impossible array mode for put");
+            DFG_CRASH(graph, node, "impossible array mode for put"_s);
             return;
         }
         RELEASE_ASSERT_NOT_REACHED();
@@ -1478,7 +1528,7 @@ void clobberize(Graph& graph, Node* node, const ReadFunctor& read, const WriteFu
                     }
                     break;
                 default:
-                    DFG_CRASH(graph, node, "impossible array mode for MultiPutByVal");
+                    DFG_CRASH(graph, node, "impossible array mode for MultiPutByVal"_s);
                     break;
                 }
             }
@@ -1499,11 +1549,6 @@ void clobberize(Graph& graph, Node* node, const ReadFunctor& read, const WriteFu
     case CheckPrivateBrand:
         read(JSCell_structureID);
         def(HeapLocation(CheckPrivateBrandLoc, JSCell_structureID, node->child1(), node->child2()), LazyNode(node));
-        return;
-
-    case SetPrivateBrand:
-        read(JSCell_structureID);
-        write(JSCell_structureID);
         return;
 
     case CheckArrayOrEmpty:
@@ -1705,6 +1750,15 @@ void clobberize(Graph& graph, Node* node, const ReadFunctor& read, const WriteFu
         }
         return;
     }
+
+    case GetTypedArrayBuffer:
+        read(MiscFields);
+        read(JSObject_butterfly);
+        read(HeapObjectCount);
+        write(MiscFields);
+        write(JSObject_butterfly);
+        write(HeapObjectCount);
+        return;
 
     case GetWebAssemblyInstanceExports:
         def(PureValue(node));
@@ -1909,16 +1963,18 @@ void clobberize(Graph& graph, Node* node, const ReadFunctor& read, const WriteFu
     }
 
     case GetInternalField: {
+        auto location = node->hasDoubleResult() ? InternalFieldObjectDoubleLoc : InternalFieldObjectLoc;
         AbstractHeap heap(JSInternalFields, node->internalFieldIndex());
         read(heap);
-        def(HeapLocation(InternalFieldObjectLoc, heap, node->child1()), LazyNode(node));
+        def(HeapLocation(location, heap, node->child1()), LazyNode(node));
         return;
     }
 
     case PutInternalField: {
+        auto location = node->child2().useKind() == DoubleRepUse ? InternalFieldObjectDoubleLoc : InternalFieldObjectLoc;
         AbstractHeap heap(JSInternalFields, node->internalFieldIndex());
         write(heap);
-        def(HeapLocation(InternalFieldObjectLoc, heap, node->child1()), LazyNode(node->child2().node()));
+        def(HeapLocation(location, heap, node->child1()), LazyNode(node->child2().node()));
         return;
     }
 
@@ -2009,7 +2065,7 @@ void clobberize(Graph& graph, Node* node, const ReadFunctor& read, const WriteFu
             sourceHeap = IndexedContiguousProperties;
             break;
         default:
-            DFG_CRASH(graph, node, "Bad array mode for ArraySortCompact");
+            DFG_CRASH(graph, node, "Bad array mode for ArraySortCompact"_s);
             return;
         }
         read(JSObject_butterfly);
@@ -2031,7 +2087,7 @@ void clobberize(Graph& graph, Node* node, const ReadFunctor& read, const WriteFu
             targetHeap = IndexedContiguousProperties;
             break;
         default:
-            DFG_CRASH(graph, node, "Bad array mode for ArraySortCommit");
+            DFG_CRASH(graph, node, "Bad array mode for ArraySortCommit"_s);
             return;
         }
         read(JSObject_butterfly);
@@ -2066,20 +2122,15 @@ void clobberize(Graph& graph, Node* node, const ReadFunctor& read, const WriteFu
             clobberTop();
             return;
         default:
-            DFG_CRASH(graph, node, "Bad use kind");
+            DFG_CRASH(graph, node, "Bad use kind"_s);
         }
         break;
 
     case NewArrayWithSpread: {
         read(HeapObjectCount);
         // This appears to read nothing because it's only reading immutable butterfly data.
-        for (unsigned i = 0; i < node->numChildren(); i++) {
-            Node* child = graph.varArgChild(node, i).node();
-            if (child->op() == PhantomSpread) {
-                read(Stack);
-                break;
-            }
-        }
+        if (hasPhantomSpreadOperand(graph, node))
+            read(Stack);
         write(HeapObjectCount);
         return;
     }
@@ -2259,6 +2310,7 @@ void clobberize(Graph& graph, Node* node, const ReadFunctor& read, const WriteFu
     case NewSet:
     case NewWeakMap:
     case NewWeakSet:
+    case NewProxyObject:
     case PhantomNewObject:
     case MaterializeNewObject:
     case PhantomNewFunction:
@@ -2638,10 +2690,23 @@ void clobberize(Graph& graph, Node* node, const ReadFunctor& read, const WriteFu
         def(PureValue(node, node->validRadixConstant()));
         return;
 
-    case DateGetTime:
-    case DateGetInt32OrNaN: {
+    case DateGetStorage: {
         read(JSDateFields);
-        def(HeapLocation(DateFieldLoc, AbstractHeap(JSDateFields, static_cast<uint64_t>(node->intrinsic())), node->child1()), LazyNode(node));
+        def(HeapLocation(DateFieldLoc, AbstractHeap(JSDateFields, static_cast<int64_t>(node->isUTC() ? DateField::UTCBreakdown : DateField::LocalBreakdown)), node->child1()), LazyNode(node));
+        return;
+    }
+
+    // The individual fields are extracted from the storage node's payload, so they carry no
+    // dependency on the Date beyond it.
+    case DateGetInt32OrNaN: {
+        def(PureValue(node, static_cast<uint64_t>(node->intrinsic())));
+        return;
+    }
+
+    case DateGetTime:
+    case DateGetMilliseconds: {
+        read(JSDateFields);
+        def(HeapLocation(DateFieldLoc, AbstractHeap(JSDateFields, static_cast<int64_t>(node->op() == DateGetTime ? DateField::TimeValue : DateField::Milliseconds)), node->child1()), LazyNode(node));
         return;
     }
 
@@ -2672,6 +2737,12 @@ void clobberize(Graph& graph, Node* node, const ReadFunctor& read, const WriteFu
         write(TypedArrayProperties);
         return;
     }
+
+    case TypedArraySet:
+        read(MiscFields);
+        read(TypedArrayProperties);
+        write(TypedArrayProperties);
+        return;
 
     case ResolvePromiseFirstResolving:
     case RejectPromiseFirstResolving:
@@ -2705,7 +2776,7 @@ void clobberize(Graph& graph, Node* node, const ReadFunctor& read, const WriteFu
         return;
     }
     
-    DFG_CRASH(graph, node, toCString("Unrecognized node type: ", Graph::opName(node->op())).data());
+    DFG_CRASH(graph, node, toUTF8CString("Unrecognized node type: ", Graph::opName(node->op())));
 }
 
 class NoOpClobberize {
@@ -2826,6 +2897,6 @@ void clobberize(Graph& graph, Node* node, Adaptor& adaptor)
     clobberize(graph, node, read, write, def);
 }
 
-} } // namespace JSC::DFG
+} // namespace JSC::DFG
 
 #endif // ENABLE(DFG_JIT)

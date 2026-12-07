@@ -49,18 +49,18 @@ public:
     ~DeleteByVariant();
 
     DeleteByVariant(const DeleteByVariant&);
-    DeleteByVariant& NODELETE operator=(const DeleteByVariant&);
+    NODELETE DeleteByVariant& operator=(const DeleteByVariant&);
 
     Structure* oldStructure() const { return m_oldStructure; }
     Structure* newStructure() const { return m_newStructure; }
     bool result() const { return m_result; }
-    bool NODELETE writesStructures() const;
+    NODELETE bool writesStructures() const;
 
     PropertyOffset offset() const { return m_offset; }
 
     bool isPropertyUnset() const { return offset() == invalidOffset; }
 
-    bool NODELETE attemptToMerge(const DeleteByVariant& other);
+    NODELETE bool attemptToMerge(const DeleteByVariant& other);
 
     DECLARE_VISIT_AGGREGATE;
     template<typename Visitor> void markIfCheap(Visitor&);

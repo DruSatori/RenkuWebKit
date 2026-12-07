@@ -110,7 +110,7 @@ WI.FontStyles = class FontStyles
             if (degrees && tag === "slnt")
                 return parseFloat(degrees);
 
-            console.assert(false, `Unexpected font property value associated with variation axis ${tag}`, value);
+            console.assert(false, tag, value);
             break;
         }
         default:
@@ -253,7 +253,7 @@ WI.FontStyles = class FontStyles
         let cssSettings = new Map;
         let cssSettingsRawValue = this._computedPropertyValueForName(domNodeStyle, property);
 
-        if (cssSettingsRawValue !== "normal") {
+        if (cssSettingsRawValue && cssSettingsRawValue !== "normal") {
             for (let axis of cssSettingsRawValue.split(",")) {
                 // Tags can contains upper and lowercase latin letters, numbers, and spaces (only ending with space(s)). Values will be numbers, `on`, or `off`.
                 let [tag, value] = axis.match(WI.FontStyles.SettingPattern);
@@ -286,7 +286,7 @@ WI.FontStyles = class FontStyles
         let effectivePropertyForName = style.domNodeStyle.effectivePropertyForName(name);
         let value = effectivePropertyForName?.value || "";
 
-        if (!value || value === "inherit" || keywordComputedReplacements.includes(value))
+        if (!value || value === "inherit" || WI.CSSKeywordCompletions.UniversalKeywords.has(value) || value.includes("(") || keywordComputedReplacements.includes(value))
             value = this._computedPropertyValueForName(style.domNodeStyle, name);
 
         if (keywordReplacements.has(value))
@@ -347,6 +347,12 @@ WI.FontStyles = class FontStyles
 
     _computedPropertyValueForName(domNodeStyle, name)
     {
+        if (name === "font-stretch") {
+            let widthProperty = domNodeStyle.computedStyle?.propertyForName("font-width");
+            if (widthProperty)
+                return widthProperty.value;
+        }
+
         return domNodeStyle.computedStyle?.propertyForName(name)?.value || "";
     }
 };

@@ -59,9 +59,9 @@ RemoteInspectorSocketEndpoint::RemoteInspectorSocketEndpoint()
         m_wakeupReceiveSocket = sockets->at(1);
     }
 
-    m_workerThread = Thread::create("SocketEndpoint"_s, [this] {
+    lazyInitialize(m_workerThread, Thread::create("SocketEndpoint"_s, [this] {
         workerThread();
-    });
+    }));
 }
 
 RemoteInspectorSocketEndpoint::~RemoteInspectorSocketEndpoint()
@@ -86,14 +86,14 @@ void RemoteInspectorSocketEndpoint::wakeupWorkerThread()
         Socket::write(m_wakeupSendSocket, "1", 1);
 }
 
-std::optional<ConnectionID> RemoteInspectorSocketEndpoint::connectInet(const char* serverAddress, uint16_t serverPort, Client& client)
+std::optional<ConnectionID> RemoteInspectorSocketEndpoint::connectInet(UTF8CStringView serverAddress, uint16_t serverPort, Client& client)
 {
     if (auto socket = Socket::connect(serverAddress, serverPort))
         return createClient(*socket, client);
     return std::nullopt;
 }
 
-std::optional<ConnectionID> RemoteInspectorSocketEndpoint::listenInet(const char* address, uint16_t port, Listener& listener)
+std::optional<ConnectionID> RemoteInspectorSocketEndpoint::listenInet(UTF8CStringView address, uint16_t port, Listener& listener)
 {
     Locker locker { m_connectionsLock };
     auto id = generateConnectionID();
@@ -199,7 +199,7 @@ ConnectionID RemoteInspectorSocketEndpoint::generateConnectionID()
     ConnectionID id;
     do {
         id = cryptographicallyRandomNumber<ConnectionID>();
-    } while (!m_clients.isValidKey(id) || m_clients.contains(id) || m_listeners.contains(id));
+    } while (!id || m_clients.contains(id) || m_listeners.contains(id));
     return id;
 }
 

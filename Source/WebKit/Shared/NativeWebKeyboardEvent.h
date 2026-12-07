@@ -102,13 +102,13 @@ public:
 #endif
 
 #if USE(APPKIT)
-    NSEvent *nativeEvent() const { return m_nativeEvent.get(); }
+    NSEvent *nativeEvent() const LIFETIME_BOUND { return m_nativeEvent.get(); }
 #elif PLATFORM(GTK)
     GdkEvent* nativeEvent() const { return m_nativeEvent.get(); }
 #elif PLATFORM(HAIKU)
     const BMessage* nativeEvent() const { return m_nativeEvent; }
 #elif PLATFORM(IOS_FAMILY)
-    ::WebEvent* nativeEvent() const { return m_nativeEvent.get(); }
+    ::WebEvent* nativeEvent() const LIFETIME_BOUND { return m_nativeEvent.get(); }
 #elif PLATFORM(WIN)
     const MSG* nativeEvent() const LIFETIME_BOUND { return &m_nativeEvent; }
     const Vector<MSG>& pendingCharEvents() const LIFETIME_BOUND { return m_pendingCharEvents; }
@@ -120,7 +120,7 @@ private:
 #if USE(APPKIT)
     NativeWebKeyboardEvent(WebKeyboardEventInit&&, NSEvent *);
 
-    RetainPtr<NSEvent> m_nativeEvent;
+    const RetainPtr<NSEvent> m_nativeEvent;
 #elif PLATFORM(GTK) && USE(GTK4)
     NativeWebKeyboardEvent(WebKeyboardEventInit&&, GdkEvent*);
 
@@ -136,14 +136,17 @@ private:
 #elif PLATFORM(IOS_FAMILY)
     NativeWebKeyboardEvent(WebKeyboardEventInit&&, ::WebEvent *);
 
-    RetainPtr<::WebEvent> m_nativeEvent;
+    const RetainPtr<::WebEvent> m_nativeEvent;
 #elif PLATFORM(WIN)
     NativeWebKeyboardEvent(WebKeyboardEventInit&&, const MSG&, Vector<MSG>&&);
 
     MSG m_nativeEvent;
     Vector<MSG> m_pendingCharEvents;
 #else
-    explicit NativeWebKeyboardEvent(WebKeyboardEventInit&&);
+    explicit NativeWebKeyboardEvent(WebKeyboardEventInit&& init)
+        : WebKeyboardEvent(WTF::move(init.event), WTF::move(init.keyboard))
+    {
+    }
 #endif
 };
 

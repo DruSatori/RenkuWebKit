@@ -27,6 +27,10 @@
 #include "RenderReplaced.h"
 #include "SVGBoundingBoxComputation.h"
 
+#if ENABLE(ADAPTIVE_DARK_MODE)
+#include <WebKitAdditions/AXCustomColorSVGClassifier.h>
+#endif
+
 namespace WebCore {
 
 class RenderSVGViewportContainer;
@@ -36,36 +40,38 @@ class RenderSVGRoot final : public RenderReplaced {
     WTF_MAKE_TZONE_ALLOCATED(RenderSVGRoot);
     WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(RenderSVGRoot);
 public:
-    RenderSVGRoot(SVGSVGElement&, Style::ComputedStyle&&);
+    void paint(PaintInfo&, const LayoutPoint&);
+    bool nodeAtPoint(const HitTestRequest&, HitTestResult&, const HitTestLocation& locationInContainer, const LayoutPoint& accumulatedOffset, HitTestAction);
+
+    RenderSVGRoot(SVGSVGElement&, UniqueRef<Style::ComputedStyle>&&);
     virtual ~RenderSVGRoot();
 
-    SVGSVGElement& NODELETE svgSVGElement() const;
+    NODELETE SVGSVGElement& svgSVGElement() const;
     FloatSize computeViewportSize() const;
 
     bool isEmbeddedThroughSVGImage() const;
-    bool isEmbeddedThroughFrameContainingSVGDocument() const;
+    NODELETE bool isEmbeddedThroughFrameContainingSVGDocument() const;
 
     FloatSize computeIntrinsicSize() const;
     FloatSize preferredAspectRatioAsSize() const final;
     bool hasIntrinsicAspectRatio() const final;
 
     bool isLayoutSizeChanged() const { return m_isLayoutSizeChanged; }
-    bool didTransformToRootUpdate() const { return m_didTransformToRootUpdate; }
     bool isInLayout() const { return m_inLayout; }
 
     IntSize containerSize() const { return m_containerSize; }
     void setContainerSize(const IntSize& containerSize) { m_containerSize = containerSize; }
 
-    bool NODELETE hasRelativeDimensions() const final;
+    NODELETE bool hasRelativeDimensions() const final;
 
-    bool NODELETE shouldApplyViewportClip() const;
+    NODELETE bool shouldApplyViewportClip() const;
 
     FloatRect objectBoundingBox() const final
     {
         updateSVGTransformDependentBoundingBoxesIfNeeded();
         return m_objectBoundingBox;
     }
-    FloatRect objectBoundingBoxWithoutTransformations() const final { return m_objectBoundingBoxWithoutTransformations; }
+    FloatRect objectBoundingBoxWithoutTransforms() const final { return m_objectBoundingBoxWithoutTransforms; }
     FloatRect strokeBoundingBox() const final;
 
     void invalidateCachedSVGTransformDependentBoundingBoxes() final { m_transformDependentBoundingBoxesDirty = true; }
@@ -81,26 +87,33 @@ public:
 
     void invalidateCachedVisualOverflowRect() final { m_cachedVisualOverflowRect = std::nullopt; }
 
-    RenderSVGViewportContainer* viewportContainer() const;
+    NODELETE RenderSVGViewportContainer* viewportContainer() const;
+
+#if ENABLE(ADAPTIVE_DARK_MODE)
+    AXCustomColorSVGClassifier::Characteristics axCustomColorModeCharacteristics() const { return m_axCustomColorModeCharacteristics; }
+    void setAXCustomColorModeCharacteristics(const AXCustomColorSVGClassifier::Characteristics& characteristics) { m_axCustomColorModeCharacteristics = characteristics; }
+#endif
 
 private:
+    void paintContentsAndDecorations(PaintInfo&, const LayoutPoint&);
     void element() const = delete;
 
     ASCIILiteral renderName() const final { return "RenderSVGRoot"_s; }
+
+    NaturalDimensions zoomedNaturalDimensions() const final;
+
     bool requiresLayer() const final { return true; }
 
     bool updateLayoutSizeIfNeeded();
     bool paintingAffectedByExternalOffset() const;
 
     // To prevent certain legacy code paths to hit assertions in debug builds, when switching off LBSE (during the teardown of the LBSE tree).
-    std::optional<FloatRect> NODELETE computeFloatVisibleRectInContainer(const FloatRect&, const RenderLayerModelObject*, const VisibleRectContext&, VisibleRectState) const final;
+    NODELETE std::optional<FloatRect> computeFloatVisibleRectInContainer(const FloatRect&, const RenderLayerModelObject*, const VisibleRectContext&, VisibleRectState) const final;
 
     LayoutUnit computeReplacedLogicalWidth(IsComputingIntrinsicSize  = IsComputingIntrinsicSize::No) const final;
     LayoutUnit computeReplacedLogicalHeight(std::optional<LayoutUnit> estimatedUsedWidth = std::nullopt) const final;
     void layout() final;
     void layoutChildren();
-    void paint(PaintInfo&, const LayoutPoint&) final;
-    void paintObject(PaintInfo&, const LayoutPoint&) final;
     void paintContents(PaintInfo&, const LayoutPoint&);
 
     void willBeDestroyed() final;
@@ -109,20 +122,16 @@ private:
     bool needsHasSVGTransformFlags() const final;
     void updateLayerTransform() final;
 
-    bool nodeAtPoint(const HitTestRequest&, HitTestResult&, const HitTestLocation& locationInContainer, const LayoutPoint& accumulatedOffset, HitTestAction) final;
-
     LayoutRect overflowClipRect(const LayoutPoint& location, OverlayScrollbarSizeRelevancy = OverlayScrollbarSizeRelevancy::IgnoreOverlayScrollbarSize, PaintPhase = PaintPhase::BlockBackground) const final;
 
     void mapLocalToContainer(const RenderLayerModelObject* ancestorContainer, TransformState&, OptionSet<MapCoordinatesMode>, bool* wasFixed) const final;
 
-    void boundingRects(Vector<LayoutRect>&, const LayoutPoint& accumulatedOffset) const final;
     void absoluteQuads(Vector<FloatQuad>&, bool* wasFixed) const final;
 
     bool canBeSelectionLeaf() const final { return false; }
     bool canHaveChildren() const final { return true; }
 
     bool m_inLayout { false };
-    bool m_didTransformToRootUpdate { false };
     bool m_isLayoutSizeChanged { false };
     mutable bool m_transformDependentBoundingBoxesDirty { false };
 
@@ -132,9 +141,12 @@ private:
 
     IntSize m_containerSize;
     mutable FloatRect m_objectBoundingBox;
-    FloatRect m_objectBoundingBoxWithoutTransformations;
+    FloatRect m_objectBoundingBoxWithoutTransforms;
     mutable Markable<FloatRect> m_strokeBoundingBox;
     mutable std::optional<LayoutRect> m_cachedVisualOverflowRect;
+#if ENABLE(ADAPTIVE_DARK_MODE)
+    AXCustomColorSVGClassifier::Characteristics m_axCustomColorModeCharacteristics;
+#endif
 };
 
 } // namespace WebCore

@@ -42,6 +42,7 @@
 #import <UIKit/UIWindow.h>
 #import <objc/message.h>
 #import <objc/runtime.h>
+#import <pal/cocoa/SPIConstants.h>
 #import <pal/spi/ios/UIKitSPI.h>
 #import <pal/system/ios/UserInterfaceIdiom.h>
 #import <wtf/BlockPtr.h>
@@ -50,6 +51,7 @@
 #import <wtf/RuntimeApplicationChecks.h>
 #import <wtf/TZoneMallocInlines.h>
 #import <wtf/WeakObjCPtr.h>
+#import <wtf/cocoa/TypeCastsCocoa.h>
 #import <wtf/text/CString.h>
 #import <wtf/text/WTFString.h>
 
@@ -92,13 +94,13 @@ static const char* boolString(bool val)
 static const Seconds defaultWatchdogTimerInterval { 1_s };
 static bool ignoreWatchdogForDebugging = false;
 
-static UIViewController *fallbackViewController(UIView *view)
+static RetainPtr<UIViewController> fallbackViewController(UIView *view)
 {
     // FIXME: This logic to find a fallback view controller should move out of WebCore,
     // and into the client layer.
     for (UIView *currentView = view; currentView; currentView = currentView.superview) {
-        if (auto controller = viewController(currentView)) {
-            if (!controller.parentViewController)
+        if (RetainPtr controller = viewController(currentView)) {
+            if (![controller parentViewController])
                 return controller;
         }
     }
@@ -107,41 +109,33 @@ static UIViewController *fallbackViewController(UIView *view)
     return nil;
 }
 
-UIViewController *VideoPresentationInterfaceIOS::presentingViewController()
+RetainPtr<UIViewController> VideoPresentationInterfaceIOS::presentingViewController()
 {
     auto model = videoPresentationModel();
-    auto *controller = model ? model->presentingViewController() : nil;
+    RetainPtr controller = model ? model->presentingViewController() : nil;
     if (!controller)
         controller = fallbackViewController(m_parentView.get());
 
     return controller;
 }
 
-VideoPresentationInterfaceIOS::VideoPresentationInterfaceIOS(PlaybackSessionInterfaceIOS& playbackSessionInterface)
-    : m_watchdogTimer(RunLoop::mainSingleton(), "VideoPresentationInterfaceIOS::WatchdogTimer"_s, this, &VideoPresentationInterfaceIOS::watchdogTimerFired)
-    , m_playbackSessionInterface(playbackSessionInterface)
+VideoPresentationInterfaceIOS::VideoPresentationInterfaceIOS(PlaybackSessionInterfaceCocoa& playbackSessionInterface)
+    : VideoPresentationInterfaceCocoa { playbackSessionInterface }
+    , m_watchdogTimer(RunLoop::mainSingleton(), "VideoPresentationInterfaceIOS::WatchdogTimer"_s, this, &VideoPresentationInterfaceIOS::watchdogTimerFired)
 {
-    m_playbackSessionInterface->setVideoPresentationInterface(this);
+    playbackSessionInterface.setVideoPresentationInterface(this);
 }
 
-VideoPresentationInterfaceIOS::~VideoPresentationInterfaceIOS()
-{
-    if (auto model = videoPresentationModel())
-        model->removeClient(*this);
-}
+VideoPresentationInterfaceIOS::~VideoPresentationInterfaceIOS() = default;
 
 void VideoPresentationInterfaceIOS::setVideoPresentationModel(VideoPresentationModel* model)
 {
-    if (auto oldModel = videoPresentationModel())
-        oldModel->removeClient(*this);
-
-    m_videoPresentationModel = model;
+    VideoPresentationInterfaceCocoa::setVideoPresentationModel(model);
 
     if (model) {
-        model->addClient(*this);
-        model->requestRouteSharingPolicyAndContextUID([this, protectedThis = Ref { *this }] (RouteSharingPolicy policy, String contextUID) {
+        model->requestRouteSharingPolicyAndContextUID([this, protectedThis = Ref { *this }](RouteSharingPolicy policy, String&& contextUID) {
             m_routeSharingPolicy = policy;
-            m_routingContextUID = contextUID;
+            m_routingContextUID = WTF::move(contextUID);
 
             updateRouteSharingPolicy();
         });
@@ -159,11 +153,13 @@ void VideoPresentationInterfaceIOS::ensurePipPlacardIsShowing()
     }
 
     @try {
-        RetainPtr pipPlacard = adoptNS([PAL::allocUIViewInstance() initWithFrame:[layerHostView() bounds]]);
-        [pipPlacard setBackgroundColor:blackUIColor()];
+        RetainPtr layerHostView = this->layerHostView();
+        RetainPtr greyColor = greyUIColor();
+        RetainPtr pipPlacard = adoptNS([PAL::allocUIViewInstance() initWithFrame:[layerHostView bounds]]);
+        [pipPlacard setBackgroundColor:protect(blackUIColor())];
         [pipPlacard setTranslatesAutoresizingMaskIntoConstraints:NO];
 
-        RetainPtr image = [[[PAL::getUIImageClassSingleton() systemImageNamed:@"pip"] imageWithTintColor:greyUIColor() renderingMode:UIImageRenderingModeAlwaysOriginal] imageWithConfiguration:[PAL::getUIImageSymbolConfigurationClassSingleton() configurationWithWeight:UIImageSymbolWeightThin]];
+        RetainPtr image = [[[PAL::getUIImageClassSingleton() systemImageNamed:@"pip"] imageWithTintColor:greyColor renderingMode:UIImageRenderingModeAlwaysOriginal] imageWithConfiguration:checked_objc_cast<UIImageSymbolConfiguration>([PAL::getUIImageSymbolConfigurationClassSingleton() configurationWithWeight:UIImageSymbolWeightThin])];
 
         RetainPtr imageView = adoptNS([PAL::allocUIImageViewInstance() initWithImage:image.get()]);
         [imageView setContentMode:UIViewContentModeScaleAspectFit];
@@ -174,7 +170,7 @@ void VideoPresentationInterfaceIOS::ensurePipPlacardIsShowing()
         auto pipLabel = adoptNS([PAL::allocUILabelInstance() init]);
         [pipLabel setText:@"This video is playing in picture in picture."];
         [pipLabel setTextAlignment:NSTextAlignmentCenter];
-        [pipLabel setTextColor:greyUIColor()];
+        [pipLabel setTextColor:greyColor];
         [pipLabel setFont:static_cast<UIFont *>([PAL::getUIFontClassSingleton() systemFontOfSize:16])];
         [pipLabel setTranslatesAutoresizingMaskIntoConstraints:NO];
 
@@ -197,7 +193,7 @@ void VideoPresentationInterfaceIOS::ensurePipPlacardIsShowing()
         if (placardHeight < 100)
             [pipLabel setHidden:YES];
 
-        if (UIView *parentView = layerHostView().superview) {
+        if (UIView *parentView = [layerHostView superview]) {
             [parentView.superview insertSubview:pipPlacard.get() atIndex:0];
             [NSLayoutConstraint activateConstraints:@[
                 [parentView.leadingAnchor constraintEqualToAnchor:[pipPlacard leadingAnchor]],
@@ -207,7 +203,7 @@ void VideoPresentationInterfaceIOS::ensurePipPlacardIsShowing()
             ]];
         }
 
-        m_pipPlacard = pipPlacard;
+        lazyInitialize(m_pipPlacard, WTF::move(pipPlacard));
     } @catch (NSException *exception) {
         ERROR_LOG_IF_POSSIBLE(LOGIDENTIFIER, "user info: ", exception.reason);
     }
@@ -241,12 +237,12 @@ void VideoPresentationInterfaceIOS::setupFullscreen(const FloatRect& initialRect
 
 std::optional<MediaPlayerIdentifier>VideoPresentationInterfaceIOS::playerIdentifier() const
 {
-    return m_playbackSessionInterface->playerIdentifier();
+    return playbackSessionInterface().playerIdentifier();
 }
 
 void VideoPresentationInterfaceIOS::setPlayerIdentifier(std::optional<MediaPlayerIdentifier> identifier)
 {
-    m_playbackSessionInterface->setPlayerIdentifier(WTF::move(identifier));
+    playbackSessionInterface().setPlayerIdentifier(WTF::move(identifier));
 }
 
 void VideoPresentationInterfaceIOS::audioSessionCategoryChanged(WebCore::AudioSessionCategory, WebCore::AudioSessionMode, WebCore::RouteSharingPolicy routeSharingPolicy)
@@ -275,11 +271,11 @@ void VideoPresentationInterfaceIOS::requestHideAndExitFullscreen()
     LOG(Fullscreen, "VideoPresentationInterfaceIOS::requestHideAndExitFullscreen(%p)", this);
 
     [m_window setHidden:YES];
-    playerViewController().view.hidden = YES;
+    [[protect(playerViewController()) view] setHidden:YES];
 
     auto model = videoPresentationModel();
-    if (playbackSessionModel() && model) {
-        playbackSessionModel()->pause();
+    if (CheckedPtr playbackSessionModel = this->playbackSessionModel(); playbackSessionModel && model) {
+        playbackSessionModel->pause();
         model->requestFullscreenMode(HTMLMediaElementEnums::VideoFullscreenModeNone);
     }
 }
@@ -289,9 +285,10 @@ void VideoPresentationInterfaceIOS::preparedToReturnToInline(bool visible, const
     LOG(Fullscreen, "VideoPresentationInterfaceIOS::preparedToReturnToInline(%p) - visible(%s)", this, boolString(visible));
     setInlineRect(inlineRect, visible);
     [m_window setHidden:NO];
-    playerViewController().view.hidden = NO;
-    [playerViewController().view setNeedsLayout];
-    [playerViewController().view layoutIfNeeded];
+    RetainPtr playerViewController = this->playerViewController();
+    [[playerViewController view] setHidden:NO];
+    [[playerViewController view] setNeedsLayout];
+    [[playerViewController view] layoutIfNeeded];
     if (m_prepareToInlineCallback) {
         WTF::Function<void(bool)> callback = WTF::move(m_prepareToInlineCallback);
         callback(visible);
@@ -325,10 +322,12 @@ void VideoPresentationInterfaceIOS::doSetup()
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
 
+    RetainPtr clearColor = clearUIColor();
+
 #if !PLATFORM(WATCHOS)
     if (shouldCreateWindow()) {
         m_window = adoptNS([PAL::allocUIWindowInstance() initWithWindowScene:[[m_parentView window] windowScene]]);
-        [m_window setBackgroundColor:clearUIColor()];
+        [m_window setBackgroundColor:clearColor];
         [m_window setValue:@"WebCore::VideoPresentationInterfaceIOS" forKey:@"_debugName"];
         if (!m_viewController)
             m_viewController = adoptNS([PAL::allocUIViewControllerInstance() init]);
@@ -337,7 +336,7 @@ void VideoPresentationInterfaceIOS::doSetup()
         [m_window setRootViewController:m_viewController.get()];
         auto textEffectsWindowLevel = [&] {
             auto *textEffectsWindow = [PAL::getUITextEffectsWindowClassSingleton() sharedTextEffectsWindowForWindowScene:[m_window windowScene]];
-            return textEffectsWindow ? textEffectsWindow.windowLevel : PAL::get_UIKit_UITextEffectsBeneathStatusBarWindowLevelSingleton();
+            return textEffectsWindow ? textEffectsWindow.windowLevel : PAL::UITextEffectsBeneathStatusBarWindowLevel;
         }();
         [m_window setWindowLevel:textEffectsWindowLevel - 1];
         [m_window makeKeyAndVisible];
@@ -346,28 +345,28 @@ void VideoPresentationInterfaceIOS::doSetup()
 
     RetainPtr playerLayerView = this->playerLayerView();
     [playerLayerView setHidden:isExternalPlaybackActive()];
-    [playerLayerView setBackgroundColor:clearUIColor()];
+    [playerLayerView setBackgroundColor:clearColor];
 
     setupPlayerViewController();
 
-    if (UIViewController *playerViewController = this->playerViewController()) {
+    if (RetainPtr playerViewController = this->playerViewController()) {
         if (m_viewController) {
             [m_viewController addChildViewController:playerViewController];
-            [[m_viewController view] addSubview:playerViewController.view];
+            [[m_viewController view] addSubview:[playerViewController view]];
             [playerViewController didMoveToParentViewController:m_viewController.get()];
         } else
-            [m_parentView addSubview:playerViewController.view];
+            [m_parentView addSubview:[playerViewController view]];
 
-        playerViewController.view.frame = [m_parentView convertRect:m_inlineRect toView:playerViewController.view.superview];
-        playerViewController.view.backgroundColor = clearUIColor();
-        playerViewController.view.autoresizingMask = (UIViewAutoresizingFlexibleBottomMargin | UIViewAutoresizingFlexibleRightMargin);
+        [[playerViewController view] setFrame:[m_parentView convertRect:m_inlineRect toView:[[playerViewController view] superview]]];
+        [[playerViewController view] setBackgroundColor:clearColor];
+        [[playerViewController view] setAutoresizingMask:(UIViewAutoresizingFlexibleBottomMargin | UIViewAutoresizingFlexibleRightMargin)];
 
-        [playerViewController.view setNeedsLayout];
-        [playerViewController.view layoutIfNeeded];
+        [[playerViewController view] setNeedsLayout];
+        [[playerViewController view] layoutIfNeeded];
 
         if (m_targetStandby && !m_currentMode.hasVideo() && !m_returningToStandby) {
             [m_window setHidden:YES];
-            [playerViewController.view setHidden:YES];
+            [[playerViewController view] setHidden:YES];
         }
     }
 
@@ -381,21 +380,23 @@ void VideoPresentationInterfaceIOS::videoDimensionsChanged(const FloatSize& vide
     if (videoDimensions.isZero())
         return;
 
-    playerLayer().videoDimensions = videoDimensions;
+    RetainPtr playerLayer = this->playerLayer();
+    [playerLayer setVideoDimensions:videoDimensions];
     setContentDimensions(videoDimensions);
-    [playerLayerView() setNeedsLayout];
+    RetainPtr playerLayerView = this->playerLayerView();
+    [playerLayerView setNeedsLayout];
 
 #if HAVE(PICTUREINPICTUREPLAYERLAYERVIEW)
-    WebAVPictureInPicturePlayerLayerView *pipView = (WebAVPictureInPicturePlayerLayerView *)[playerLayerView() pictureInPicturePlayerLayerView];
-    WebAVPlayerLayer *pipPlayerLayer = (WebAVPlayerLayer *)[pipView layer];
-    [pipPlayerLayer setVideoDimensions:playerLayer().videoDimensions];
+    RetainPtr pipView = [playerLayerView pictureInPicturePlayerLayerView];
+    WebAVPlayerLayer *pipPlayerLayer = checked_objc_cast<WebAVPlayerLayer>([pipView layer]);
+    [pipPlayerLayer setVideoDimensions:[playerLayer videoDimensions]];
     [pipView setNeedsLayout];
 #endif
 }
 
-void VideoPresentationInterfaceIOS::externalPlaybackChanged(bool enabled, PlaybackSessionModel::ExternalPlaybackTargetType, const String&)
+void VideoPresentationInterfaceIOS::externalPlaybackChanged(bool enabled, PlaybackSessionModel::ExternalPlaybackTargetType, const String&, const String&)
 {
-    [playerLayerView() setHidden:enabled];
+    [protect(playerLayerView()) setHidden:enabled];
 }
 
 void VideoPresentationInterfaceIOS::enterExternalPlayback(CompletionHandler<void(bool, UIViewController *)>&& enterHandler, CompletionHandler<void(bool)>&& exitHandler)
@@ -414,10 +415,10 @@ void VideoPresentationInterfaceIOS::setInlineRect(const FloatRect& inlineRect, b
     m_inlineIsVisible = visible;
     m_hasUpdatedInlineRect = true;
 
-    if (playerViewController() && m_parentView) {
+    if (RetainPtr playerViewController = this->playerViewController(); playerViewController && m_parentView) {
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
-        playerViewController().view.frame = [m_parentView convertRect:inlineRect toView:playerViewController().view.superview];
+        [[playerViewController view] setFrame:[m_parentView convertRect:inlineRect toView:[[playerViewController view] superview]]];
         [CATransaction commit];
     }
 
@@ -431,7 +432,7 @@ void VideoPresentationInterfaceIOS::setInlineRect(const FloatRect& inlineRect, b
 
 WebAVPlayerController *VideoPresentationInterfaceIOS::playerController() const
 {
-    return m_playbackSessionInterface->playerController();
+    return playbackSessionInterface().playerController();
 }
 
 void VideoPresentationInterfaceIOS::applicationDidBecomeActive()
@@ -450,7 +451,7 @@ void VideoPresentationInterfaceIOS::doEnterFullscreen()
 {
     m_standby = m_targetStandby;
 
-    [playerViewController().view layoutIfNeeded];
+    [[protect(playerViewController()) view] layoutIfNeeded];
     if (m_targetMode.hasFullscreen() && !m_currentMode.hasFullscreen()) {
         [m_window setHidden:NO];
         presentFullscreen(true, [this, protectedThis = Ref { *this }](BOOL success, NSError *error) {
@@ -487,8 +488,8 @@ void VideoPresentationInterfaceIOS::doEnterFullscreen()
     FloatSize size;
 #if HAVE(PICTUREINPICTUREPLAYERLAYERVIEW)
     if (m_currentMode.hasPictureInPicture()) {
-        auto *pipView = (WebAVPictureInPicturePlayerLayerView *)[playerLayerView() pictureInPicturePlayerLayerView];
-        auto *pipPlayerLayer = (WebAVPlayerLayer *)[pipView layer];
+        RetainPtr pipView = [protect(playerLayerView()) pictureInPicturePlayerLayerView];
+        auto *pipPlayerLayer = checked_objc_cast<WebAVPlayerLayer>([pipView layer]);
         auto videoFrame = [pipPlayerLayer calculateTargetVideoFrame];
         size = FloatSize(videoFrame.size());
     }
@@ -503,7 +504,7 @@ void VideoPresentationInterfaceIOS::doEnterFullscreen()
 void VideoPresentationInterfaceIOS::enterFullscreenHandler(BOOL success, NSError *error, NextActions nextActions)
 {
     if (!success) {
-        WTFLogAlways("-[AVPlayerViewController enterFullScreenAnimated:completionHandler:] failed with error %s", [[error localizedDescription] UTF8String]);
+        SAFE_WTFLOGALWAYS("-[AVPlayerViewController enterFullScreenAnimated:completionHandler:] failed with error %@", [error localizedDescription]);
         ASSERT_NOT_REACHED();
         return;
     }
@@ -595,20 +596,22 @@ void VideoPresentationInterfaceIOS::doExitFullscreen()
 void VideoPresentationInterfaceIOS::exitFullscreenHandler(BOOL success, NSError* error, NextActions nextActions)
 {
     if (!success)
-        WTFLogAlways("-[AVPlayerViewController exitFullScreenAnimated:completionHandler:] failed with error %s", [[error localizedDescription] UTF8String]);
+        SAFE_WTFLOGALWAYS("-[AVPlayerViewController exitFullScreenAnimated:completionHandler:] failed with error %@", [error localizedDescription]);
 
     LOG(Fullscreen, "VideoPresentationInterfaceIOS::didExitFullscreen(%p) - %d", this, success);
 
     clearMode(HTMLMediaElementEnums::VideoFullscreenModeStandard, VideoPresentationModel::ShouldNotifyMediaElement::No);
 
+    RetainPtr playerViewController = this->playerViewController();
     if (hasMode(HTMLMediaElementEnums::VideoFullscreenModePictureInPicture)) {
         [m_window setHidden:YES];
-        [playerViewController().view setHidden:YES];
+        [[playerViewController view] setHidden:YES];
     } else {
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
-        [playerLayerView() setBackgroundColor:clearUIColor()];
-        [playerViewController().view setBackgroundColor:clearUIColor()];
+        RetainPtr clearColor = clearUIColor();
+        [protect(playerLayerView()) setBackgroundColor:clearColor];
+        [[playerViewController view] setBackgroundColor:clearColor];
         [CATransaction commit];
     }
 
@@ -653,7 +656,7 @@ void VideoPresentationInterfaceIOS::cleanupFullscreen()
         [[playerViewController view] layoutIfNeeded];
         dismissFullscreen(false, [](BOOL success, NSError *error) {
             if (!success)
-                WTFLogAlways("-[AVPlayerViewController exitFullScreenAnimated:completionHandler:] failed with error %s", [[error localizedDescription] UTF8String]);
+                SAFE_WTFLOGALWAYS("-[AVPlayerViewController exitFullScreenAnimated:completionHandler:] failed with error %@", [error localizedDescription]);
         });
     }
 
@@ -725,7 +728,7 @@ void VideoPresentationInterfaceIOS::willStartPictureInPicture()
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
         [m_window setHidden:NO];
-        playerViewController().view.hidden = NO;
+        [[protect(playerViewController()) view] setHidden:NO];
         transferVideoViewToFullscreen();
         [CATransaction commit];
     }
@@ -745,9 +748,10 @@ void VideoPresentationInterfaceIOS::didStartPictureInPicture()
     setShowsPlaybackControls(true);
     [m_viewController _setIgnoreAppSupportedOrientations:NO];
 
+    RetainPtr playerViewController = this->playerViewController();
     if (m_currentMode.hasFullscreen()) {
         m_shouldReturnToFullscreenWhenStoppingPictureInPicture = true;
-        [playerViewController().view layoutIfNeeded];
+        [[playerViewController view] layoutIfNeeded];
         dismissFullscreen(true, [this, protectedThis = Ref { *this }](BOOL success, NSError *error) {
             exitFullscreenHandler(success, error);
         });
@@ -756,7 +760,7 @@ void VideoPresentationInterfaceIOS::didStartPictureInPicture()
             m_shouldReturnToFullscreenWhenStoppingPictureInPicture = true;
 
         [m_window setHidden:YES];
-        playerViewController().view.hidden = YES;
+        [[playerViewController view] setHidden:YES];
     }
 
     if (m_enterFullscreenNeedsEnterPictureInPicture)
@@ -833,8 +837,9 @@ void VideoPresentationInterfaceIOS::didStopPictureInPicture()
 
     clearMode(HTMLMediaElementEnums::VideoFullscreenModePictureInPicture, m_exitFullscreenNeedsExitPictureInPicture ? VideoPresentationModel::ShouldNotifyMediaElement::No : VideoPresentationModel::ShouldNotifyMediaElement::Yes);
 
-    [playerLayerView() setBackgroundColor:clearUIColor()];
-    playerViewController().view.backgroundColor = clearUIColor();
+    RetainPtr clearColor = clearUIColor();
+    [protect(playerLayerView()) setBackgroundColor:clearColor];
+    [[protect(playerViewController()) view] setBackgroundColor:clearColor];
 
     if (m_enterFullscreenNeedsExitPictureInPicture)
         doEnterFullscreen();
@@ -857,9 +862,10 @@ void VideoPresentationInterfaceIOS::prepareForPictureInPictureStopWithCompletion
         m_shouldReturnToFullscreenWhenStoppingPictureInPicture = false;
 
         [m_window setHidden:NO];
-        playerViewController().view.hidden = NO;
+        RetainPtr playerViewController = this->playerViewController();
+        [[playerViewController view] setHidden:NO];
 
-        [playerViewController().view layoutIfNeeded];
+        [[playerViewController view] layoutIfNeeded];
         presentFullscreen(true, [this, protectedThis = Ref { *this }, completionHandler = makeBlockPtr(completionHandler)](BOOL success, NSError *error) {
             enterFullscreenHandler(success, error);
             completionHandler(success);
@@ -895,8 +901,8 @@ bool VideoPresentationInterfaceIOS::shouldExitFullscreenWithReason(VideoPresenta
     if (reason == ExitFullScreenReason::PictureInPictureStarted)
         return false;
 
-    if (playbackSessionModel() && (reason == ExitFullScreenReason::DoneButtonTapped || reason == ExitFullScreenReason::RemoteControlStopEventReceived))
-        playbackSessionModel()->pause();
+    if (CheckedPtr playbackSessionModel = this->playbackSessionModel(); playbackSessionModel && (reason == ExitFullScreenReason::DoneButtonTapped || reason == ExitFullScreenReason::RemoteControlStopEventReceived))
+        playbackSessionModel->pause();
 
     if (!m_watchdogTimer.isActive() && !ignoreWatchdogForDebugging)
         m_watchdogTimer.startOneShot(defaultWatchdogTimerInterval);
@@ -917,7 +923,7 @@ NO_RETURN_DUE_TO_ASSERT void VideoPresentationInterfaceIOS::watchdogTimerFired()
     LOG(Fullscreen, "VideoPresentationInterfaceIOS::watchdogTimerFired(%p) - no exit fullscreen response in %gs; forcing fullscreen hidden.", this, defaultWatchdogTimerInterval.value());
     ASSERT_NOT_REACHED();
     [m_window setHidden:YES];
-    playerViewController().view.hidden = YES;
+    [[protect(playerViewController()) view] setHidden:YES];
 }
 
 void VideoPresentationInterfaceIOS::setHasVideoContentLayer(bool value)
@@ -1020,23 +1026,6 @@ void VideoPresentationInterfaceIOS::clearMode(HTMLMediaElementEnums::VideoFullsc
     model->setRequiresTextTrackRepresentation(m_currentMode.hasVideo());
     model->fullscreenModeChanged(m_currentMode.mode(), shouldNotifyMediaElement);
 }
-
-#if !RELEASE_LOG_DISABLED
-uint64_t VideoPresentationInterfaceIOS::logIdentifier() const
-{
-    return m_playbackSessionInterface->logIdentifier();
-}
-
-const Logger* VideoPresentationInterfaceIOS::loggerPtr() const
-{
-    return m_playbackSessionInterface->loggerPtr();
-}
-
-WTFLogChannel& VideoPresentationInterfaceIOS::logChannel() const
-{
-    return LogFullscreen;
-}
-#endif
 
 } // namespace WebCore
 

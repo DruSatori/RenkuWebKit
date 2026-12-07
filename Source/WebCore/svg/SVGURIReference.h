@@ -66,15 +66,16 @@ public:
         return !equalIgnoringFragmentIdentifier(url, document.url());
     }
 
-    using PropertyRegistry = SVGPropertyOwnerRegistry<SVGURIReference>;
+    using PropertyRegistry = SVGPropertyOwnerRegistryBase<SVGURIReference>;
 
     String href() const { return m_href->currentValue(); }
-    SVGAnimatedString& hrefAnimated() { return m_href; }
+    SVGAnimatedString& hrefAnimated() LIFETIME_BOUND { return m_href; }
+    const SVGAnimatedString& hrefAnimated() const LIFETIME_BOUND { return m_href; }
 
 protected:
     SVGURIReference(SVGElement* contextElement);
 
-    static bool NODELETE isKnownAttribute(const QualifiedName& attributeName);
+    NODELETE static bool isKnownAttribute(const QualifiedName& attributeName);
 
     virtual bool haveFiredLoadEvent() const { return false; }
     virtual void setHaveFiredLoadEvent(bool) { }
@@ -85,7 +86,7 @@ protected:
     void dispatchLoadEvent();
 
 private:
-    SVGElement& NODELETE contextElement() const;
+    NODELETE SVGElement& contextElement() const;
 
     const Ref<SVGAnimatedString> m_href;
 };

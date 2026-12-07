@@ -28,6 +28,7 @@
 #include "GUniquePtrGStreamer.h"
 #include "VideoEncoderPrivateGStreamer.h"
 #include "VideoFrameGStreamer.h"
+#include "VideoFrameMetadataGStreamer.h"
 #include <wtf/NeverDestroyed.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/ThreadSafeRefCounted.h>
@@ -80,12 +81,14 @@ private:
     VideoEncoder::Config m_config;
     VideoEncoder::DescriptionCallback m_descriptionCallback;
     VideoEncoder::OutputCallback m_outputCallback;
-    RefPtr<WebKitVideoEncoderBitRateAllocation> m_bitrateAllocation;
+    const RefPtr<WebKitVideoEncoderBitRateAllocation> m_bitrateAllocation;
     int64_t m_timestamp { 0 };
     std::optional<uint64_t> m_duration;
+    VideoFrameRotation m_rotation { VideoFrameRotation::None };
+    bool m_isMirrored { false };
     bool m_isClosed { false };
     bool m_isInitialized { false };
-    RefPtr<GStreamerElementHarness> m_harness;
+    const RefPtr<GStreamerElementHarness> m_harness;
     GUniquePtr<GstVideoConverter> m_colorConvert;
     GRefPtr<GstCaps> m_colorConvertInputCaps;
     GRefPtr<GstCaps> m_colorConvertOutputCaps;
@@ -107,7 +110,7 @@ void GStreamerVideoEncoder::create(const String& codecName, const VideoEncoder::
     });
 }
 
-Expected<Ref<GStreamerVideoEncoder>, String> GStreamerVideoEncoder::create(const String& codecName, const VideoEncoder::Config& config, DescriptionCallback&& descriptionCallback, OutputCallback&& outputCallback)
+std::expected<Ref<GStreamerVideoEncoder>, String> GStreamerVideoEncoder::create(const String& codecName, const VideoEncoder::Config& config, DescriptionCallback&& descriptionCallback, OutputCallback&& outputCallback)
 {
     if (!ensureGStreamerInitialized()) [[unlikely]]
         return makeUnexpected("GStreamer initialization failed"_s);
@@ -125,7 +128,7 @@ Expected<Ref<GStreamerVideoEncoder>, String> GStreamerVideoEncoder::create(const
     Ref internalEncoder = encoder->m_internalEncoder;
     auto error = internalEncoder->initialize(codecName);
     if (!error.isEmpty()) {
-        GST_WARNING("Error creating encoder: %s", error.ascii().data());
+        GST_WARNING("Error creating encoder: %s", makeLossyASCIICString(error).data());
         return makeUnexpected(makeString("GStreamer encoding initialization failed with error: "_s, error));
     }
 
@@ -201,7 +204,6 @@ void GStreamerVideoEncoder::close()
 
 static std::optional<unsigned> retrieveTemporalIndex(const GRefPtr<GstSample>& sample)
 {
-#if GST_CHECK_VERSION(1, 20, 0)
     auto caps = gst_sample_get_caps(sample.get());
     auto structure = gst_caps_get_structure(caps, 0);
     auto buffer = gst_sample_get_buffer(sample.get());
@@ -220,7 +222,6 @@ static std::optional<unsigned> retrieveTemporalIndex(const GRefPtr<GstSample>& s
 #ifndef GST_DISABLE_GST_DEBUG
     auto name = gstStructureGetName(structure);
     GST_TRACE("Retrieval of temporal index from encoded format %s is not yet supported.", name.utf8());
-#endif
 #endif
     return { };
 }
@@ -268,7 +269,7 @@ GStreamerInternalVideoEncoder::GStreamerInternalVideoEncoder(const VideoEncoder:
         delete static_cast<ThreadSafeWeakPtr<GStreamerInternalVideoEncoder>*>(data);
     }, static_cast<GConnectFlags>(0));
 
-    m_harness = GStreamerElementHarness::create(WTF::move(element), [weakThis = ThreadSafeWeakPtr { *this }, this](auto&, GRefPtr<GstSample>&& outputSample) {
+    lazyInitialize(m_harness, GStreamerElementHarness::create(WTF::move(element), [weakThis = ThreadSafeWeakPtr { *this }, this](auto&, GRefPtr<GstSample>&& outputSample) {
         RefPtr protectedThis = weakThis.get();
         if (!protectedThis)
             return;
@@ -289,9 +290,9 @@ GStreamerInternalVideoEncoder::GStreamerInternalVideoEncoder(const VideoEncoder:
         GST_TRACE_OBJECT(m_harness->element(), "Notifying encoded%s frame", isKeyFrame ? " key" : "");
         GstMappedBuffer encodedImage(outputBuffer, GST_MAP_READ);
 
-        VideoEncoder::EncodedFrame encodedFrame { encodedImage.createVector(), isKeyFrame, m_timestamp, m_duration, temporalIndex };
+        VideoEncoder::EncodedFrame encodedFrame { encodedImage.createVector(), isKeyFrame, m_timestamp, m_duration, temporalIndex, m_rotation, m_isMirrored };
         m_outputCallback({ WTF::move(encodedFrame) });
-    });
+    }));
 }
 
 GStreamerInternalVideoEncoder::~GStreamerInternalVideoEncoder()
@@ -305,8 +306,14 @@ GStreamerInternalVideoEncoder::~GStreamerInternalVideoEncoder()
 
 String GStreamerInternalVideoEncoder::initialize(const String& codecName)
 {
-    GST_DEBUG_OBJECT(m_harness->element(), "Initializing encoder for codec %s", codecName.ascii().data());
+    GST_DEBUG_OBJECT(m_harness->element(), "Initializing encoder for codec %s", makeLossyASCIICString(codecName).data());
     IntSize size { static_cast<int>(m_config.width), static_cast<int>(m_config.height) };
+
+    if ((codecName == "vp8"_s || codecName == "vp08"_s) && (size.width() >= 30000 || size.height() >= 30000)) {
+        GST_WARNING_OBJECT(m_harness->element(), "Rejecting too strenuous VP8 encoding parameters");
+        return "Too strenuous VP8 encoding parameters"_s;
+    }
+
     if (!videoEncoderSetCodec(WEBKIT_VIDEO_ENCODER(m_harness->element()), { codecName, m_config.useAnnexB }, size, { }, true))
         return "Unable to set encoder format"_s;
 
@@ -325,6 +332,8 @@ bool GStreamerInternalVideoEncoder::encode(VideoEncoder::RawFrame&& rawFrame, bo
 
     m_timestamp = rawFrame.timestamp;
     m_duration = rawFrame.duration;
+    m_rotation = rawFrame.frame->rotation();
+    m_isMirrored = rawFrame.frame->isMirrored();
 
     if (shouldGenerateKeyFrame) {
         GST_INFO_OBJECT(m_harness->element(), "Requesting key-frame!");
@@ -334,11 +343,11 @@ bool GStreamerInternalVideoEncoder::encode(VideoEncoder::RawFrame&& rawFrame, bo
     auto& gstVideoFrame = downcast<VideoFrameGStreamer>(rawFrame.frame.get());
     GRefPtr sample = gstVideoFrame.sample();
 
-    auto orientation = makeString(gstVideoFrame.isMirrored() ? "flip-"_s : ""_s, "rotate-"_s, gstVideoFrame.rotation());
+    auto orientation = webkitGstImageOrientationTag(gstVideoFrame.rotation(), gstVideoFrame.isMirrored());
     if (orientation != m_orientation) {
-        auto orientationCString = orientation.utf8();
-        GST_DEBUG_OBJECT(m_harness->element(), "New orientation: %s", orientationCString.data());
-        GRefPtr tags = adoptGRef(gst_tag_list_new(GST_TAG_IMAGE_ORIENTATION, orientationCString.data(), nullptr));
+        auto orientationCString = makeUTF8CString(orientation);
+        GST_DEBUG_OBJECT(m_harness->element(), "New orientation: %s", orientationCString);
+        GRefPtr tags = adoptGRef(gst_tag_list_new(GST_TAG_IMAGE_ORIENTATION, orientationCString.legacyCStringPointer(), nullptr));
         GRefPtr event = adoptGRef(gst_event_new_tag(tags.leakRef()));
         m_harness->storeStickyEvent(event);
         m_orientation = WTF::move(orientation);

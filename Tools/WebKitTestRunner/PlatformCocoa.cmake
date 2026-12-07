@@ -1,4 +1,30 @@
-if (WEBKIT_SDK_IS_MACOS)
+# Fonts for layout tests. ActivateFontsCocoa.mm registers fonts from the
+# injected bundle's Resources/. AHEM is the critical one -- layout tests assume
+# it for pixel-perfect metric consistency.
+set(_wtr_fonts
+    "${WebKitTestRunner_DIR}/fonts/AHEM____.TTF"
+    "${WebKitTestRunner_DIR}/fonts/FakeHelvetica-Helvetica-400.ttf"
+    "${WebKitTestRunner_DIR}/fonts/FakeHelvetica-Helvetica-500.ttf"
+    "${WebKitTestRunner_DIR}/fonts/FakeHelvetica-Helvetica2-400.ttf"
+    "${WebKitTestRunner_DIR}/fonts/FakeHelvetica-Helvetica2-500.ttf"
+    "${WebKitTestRunner_DIR}/fonts/FakeHelvetica-SingleExtendedCharacter.ttf"
+    "${WebKitTestRunner_DIR}/fonts/WebKit Layout Tests 2.ttf"
+    "${WebKitTestRunner_DIR}/fonts/WebKit Layout Tests.ttf"
+    "${WebKitTestRunner_DIR}/fonts/WebKitWeightWatcher100.ttf"
+    "${WebKitTestRunner_DIR}/fonts/WebKitWeightWatcher200.ttf"
+    "${WebKitTestRunner_DIR}/fonts/WebKitWeightWatcher300.ttf"
+    "${WebKitTestRunner_DIR}/fonts/WebKitWeightWatcher400.ttf"
+    "${WebKitTestRunner_DIR}/fonts/WebKitWeightWatcher500.ttf"
+    "${WebKitTestRunner_DIR}/fonts/WebKitWeightWatcher600.ttf"
+    "${WebKitTestRunner_DIR}/fonts/WebKitWeightWatcher700.ttf"
+    "${WebKitTestRunner_DIR}/fonts/WebKitWeightWatcher800.ttf"
+    "${WebKitTestRunner_DIR}/fonts/WebKitWeightWatcher900.ttf"
+    "${WebKitTestRunner_DIR}/FakeHelvetica-ArmenianCharacter.ttf"
+    "${WebKitTestRunner_DIR}/FontWithFeatures.otf"
+    "${WebKitTestRunner_DIR}/FontWithFeatures.ttf"
+)
+
+if (WEBKIT_PLATFORM_MAC)
 
 # TestRunnerShared/CMakeLists.txt defines TestRunnerShared_DIR; this file uses the old name.
 set(WebKitTestRunner_SHARED_DIR ${TOOLS_DIR}/TestRunnerShared)
@@ -39,28 +65,33 @@ set_target_properties(TestRunnerInjectedBundle PROPERTIES
     BUNDLE_EXTENSION bundle
     OUTPUT_NAME WebKitTestRunnerInjectedBundle
     MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_BINARY_DIR}/InjectedBundle-Info.plist"
+    CODE_SIGN_BUNDLE "$<TARGET_BUNDLE_DIR:TestRunnerInjectedBundle>"
 )
 
+# Embed the Info.plist in the __TEXT,__info_plist section; WebKit's
+# isRunningTest() checks the resulting bundle identifier.
+set(PRODUCT_NAME WebKitTestRunner)
+set(PRODUCT_BUNDLE_IDENTIFIER com.apple.WebKit.WebKitTestRunner)
+configure_file("${WebKitTestRunner_DIR}/Info.plist"
+               "${CMAKE_CURRENT_BINARY_DIR}/WebKitTestRunner-Info.plist")
+unset(PRODUCT_NAME)
+unset(PRODUCT_BUNDLE_IDENTIFIER)
+
+target_link_options(WebKitTestRunner PRIVATE
+    "LINKER:-sectcreate,__TEXT,__info_plist,${CMAKE_CURRENT_BINARY_DIR}/WebKitTestRunner-Info.plist")
+set_property(TARGET WebKitTestRunner APPEND PROPERTY LINK_DEPENDS
+    "${CMAKE_CURRENT_BINARY_DIR}/WebKitTestRunner-Info.plist")
+
 if (USE_APPLE_INTERNAL_SDK)
-    set(WebKitTestRunner_CODE_SIGN_ENTITLEMENTS
+    set_property(TARGET WebKitTestRunner PROPERTY CODE_SIGN_ENTITLEMENTS
         "${WebKitTestRunner_DIR}/Configurations/WebKitTestRunner-internal.entitlements"
     )
 else ()
-    set(WebKitTestRunner_CODE_SIGN_ENTITLEMENTS
+    set_property(TARGET WebKitTestRunner PROPERTY CODE_SIGN_ENTITLEMENTS
         "${WebKitTestRunner_DIR}/Configurations/WebKitTestRunner.entitlements"
     )
 endif ()
 
-# ActivateFontsCocoa.mm registers fonts from the bundle's Resources/.
-# AHEM is the critical one -- layout tests assume it for pixel-perfect metric consistency.
-file(GLOB _wtr_fonts
-    "${WebKitTestRunner_DIR}/fonts/*.ttf"
-    "${WebKitTestRunner_DIR}/fonts/*.TTF"
-    "${WebKitTestRunner_DIR}/fonts/*.otf"
-    "${WebKitTestRunner_DIR}/FakeHelvetica-ArmenianCharacter.ttf"
-    "${WebKitTestRunner_DIR}/FontWithFeatures.ttf"
-    "${WebKitTestRunner_DIR}/FontWithFeatures.otf"
-)
 set_property(TARGET TestRunnerInjectedBundle APPEND PROPERTY RESOURCE "${_wtr_fonts}")
 target_sources(TestRunnerInjectedBundle PRIVATE ${_wtr_fonts})
 
@@ -69,6 +100,7 @@ target_sources(TestRunnerInjectedBundle PRIVATE ${_wtr_fonts})
 list(APPEND WebKitTestRunner_INCLUDE_DIRECTORIES
     ${WebKit_FRAMEWORK_HEADERS_DIR}
     ${WebKitLegacy_FRAMEWORK_HEADERS_DIR}
+    ${WEBKIT_DIR}/UIProcess/API/C/cocoa
     ${WEBKIT_DIR}/UIProcess/API/C/mac
     ${WEBKIT_DIR}/UIProcess/API/Cocoa
     ${WEBKIT_DIR}/UIProcess/Cocoa
@@ -77,6 +109,11 @@ list(APPEND WebKitTestRunner_INCLUDE_DIRECTORIES
 
 list(APPEND WebKitTestRunner_LIBRARIES
     ${CARBON_LIBRARY}
+)
+
+list(APPEND WebKitTestRunner_PRIVATE_LIBRARIES
+    "-framework Cocoa"
+    "-framework UniformTypeIdentifiers"
 )
 
 set(_wtr_mac_include_dirs
@@ -101,26 +138,21 @@ set(_wtr_mac_include_dirs
 list(APPEND WebKitTestRunner_INCLUDE_DIRECTORIES ${_wtr_mac_include_dirs})
 list(APPEND TestRunnerInjectedBundle_INCLUDE_DIRECTORIES ${_wtr_mac_include_dirs})
 
-# TestRunnerInjectedBundle links WebCoreTestSupport (static) which references
-# WTF symbols. The bundle is loaded into a process that already has WTF, so
-# use -undefined dynamic_lookup to resolve them at runtime.
-target_link_options(TestRunnerInjectedBundle PRIVATE "LINKER:-undefined,dynamic_lookup")
-
 list(APPEND TestRunnerInjectedBundle_SOURCES
     ${WebKitTestRunner_DIR}/cocoa/CrashReporterInfo.mm
 
     ${WebKitTestRunner_DIR}/InjectedBundle/cocoa/AccessibilityCommonCocoa.mm
+    ${WebKitTestRunner_DIR}/InjectedBundle/cocoa/AccessibilityNotificationHandler.mm
     ${WebKitTestRunner_DIR}/InjectedBundle/cocoa/AccessibilityTextMarkerRangeCocoa.mm
     ${WebKitTestRunner_DIR}/InjectedBundle/cocoa/ActivateFontsCocoa.mm
     ${WebKitTestRunner_DIR}/InjectedBundle/cocoa/InjectedBundlePageCocoa.mm
+    ${WebKitTestRunner_DIR}/InjectedBundle/cocoa/TestRunnerCocoa.mm
 
     ${WebKitTestRunner_DIR}/InjectedBundle/mac/AccessibilityControllerMac.mm
-    ${WebKitTestRunner_DIR}/InjectedBundle/mac/AccessibilityNotificationHandler.mm
     ${WebKitTestRunner_DIR}/InjectedBundle/mac/AccessibilityTextMarkerMac.mm
     ${WebKitTestRunner_DIR}/InjectedBundle/mac/AccessibilityUIElementClientMac.mm
     ${WebKitTestRunner_DIR}/InjectedBundle/mac/AccessibilityUIElementMac.mm
     ${WebKitTestRunner_DIR}/InjectedBundle/mac/InjectedBundleMac.mm
-    ${WebKitTestRunner_DIR}/InjectedBundle/mac/TestRunnerMac.mm
 
     ${WebKitTestRunner_SHARED_DIR}/EventSerialization/mac/EventSerializerMac.mm
     ${WebKitTestRunner_SHARED_DIR}/EventSerialization/mac/SharedEventStreamsMac.mm
@@ -135,7 +167,15 @@ list(APPEND TestRunnerInjectedBundle_LIBRARIES
     WebCoreTestSupport
     WebKit
 )
-set(CMAKE_SHARED_LINKER_FLAGS ${CMAKE_SHARED_LINKER_FLAGS} "-framework Cocoa")
+
+list(APPEND TestRunnerInjectedBundle_PRIVATE_LIBRARIES
+    "-framework Carbon"
+    "-framework Cocoa"
+    "-framework CoreText"
+    "-framework QuartzCore"
+    "-lAccessibility"
+    ICU::uc
+)
 
 list(APPEND WebKitTestRunner_SOURCES
     ${WebKitTestRunner_DIR}/cocoa/CrashReporterInfo.mm
@@ -159,6 +199,7 @@ list(APPEND WebKitTestRunner_SOURCES
     ${WebKitTestRunner_DIR}/mac/main.mm
 
     ${WebKitTestRunner_SHARED_DIR}/mac/NSPasteboardAdditions.mm
+    ${WebKitTestRunner_SHARED_DIR}/mac/SyntheticNSEvent.mm
 
     ${WebKitTestRunner_SHARED_DIR}/cocoa/ClassMethodSwizzler.mm
     ${WebKitTestRunner_SHARED_DIR}/cocoa/InstanceMethodSwizzler.mm
@@ -193,28 +234,31 @@ set(EXECUTABLE_NAME WebKitTestRunnerInjectedBundle)
 set(PRODUCT_BUNDLE_IDENTIFIER com.apple.WebKitTestRunner.InjectedBundle)
 configure_file("${WebKitTestRunner_DIR}/InjectedBundle-Info.plist"
                "${CMAKE_CURRENT_BINARY_DIR}/InjectedBundle-Info.plist")
+set(_wktr_app_dir "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/WebKitTestRunnerApp.app")
+if (NOT WEBKIT_SDK_IS_MACOS)
+    set(_wktr_app_plugins_dir "${_wktr_app_dir}/PlugIns")
+    set(_wktr_app_resources_dir "${_wktr_app_dir}")
+else ()
+    set(_wktr_app_plugins_dir "${_wktr_app_dir}/Contents/PlugIns")
+    set(_wktr_app_resources_dir "${_wktr_app_dir}/Contents/Resources")
+endif ()
+# TestControllerIOS.mm loads the injected bundle out of the app's PlugIns directory.
 set_target_properties(TestRunnerInjectedBundle PROPERTIES
     BUNDLE TRUE
     BUNDLE_EXTENSION bundle
     OUTPUT_NAME WebKitTestRunnerInjectedBundle
     MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_BINARY_DIR}/InjectedBundle-Info.plist"
+    LIBRARY_OUTPUT_DIRECTORY "${_wktr_app_plugins_dir}"
+    CODE_SIGN_BUNDLE "$<TARGET_BUNDLE_DIR:TestRunnerInjectedBundle>"
 )
 
-# Fonts for layout tests.
-file(GLOB _wktr_fonts
-    "${WebKitTestRunner_DIR}/fonts/*.ttf"
-    "${WebKitTestRunner_DIR}/fonts/*.TTF"
-    "${WebKitTestRunner_DIR}/fonts/*.otf"
-    "${WebKitTestRunner_DIR}/FakeHelvetica-ArmenianCharacter.ttf"
-    "${WebKitTestRunner_DIR}/FontWithFeatures.ttf"
-    "${WebKitTestRunner_DIR}/FontWithFeatures.otf"
-)
-set_property(TARGET TestRunnerInjectedBundle APPEND PROPERTY RESOURCE "${_wktr_fonts}")
-target_sources(TestRunnerInjectedBundle PRIVATE ${_wktr_fonts})
+set_property(TARGET TestRunnerInjectedBundle APPEND PROPERTY RESOURCE "${_wtr_fonts}")
+target_sources(TestRunnerInjectedBundle PRIVATE ${_wtr_fonts})
 
 list(APPEND WebKitTestRunner_INCLUDE_DIRECTORIES
     ${WebKit_FRAMEWORK_HEADERS_DIR}
     ${WebKit_PRIVATE_FRAMEWORK_HEADERS_DIR}
+    ${WEBKIT_DIR}/UIProcess/API/C/cocoa
     ${WEBKIT_DIR}/UIProcess/API/C/mac
     ${WEBKIT_DIR}/UIProcess/API/Cocoa
     ${WEBKIT_DIR}/UIProcess/Cocoa
@@ -245,15 +289,17 @@ set(_wktr_ios_include_dirs
 list(APPEND WebKitTestRunner_INCLUDE_DIRECTORIES ${_wktr_ios_include_dirs})
 list(APPEND TestRunnerInjectedBundle_INCLUDE_DIRECTORIES ${_wktr_ios_include_dirs})
 
-target_link_options(TestRunnerInjectedBundle PRIVATE "LINKER:-undefined,dynamic_lookup" "LINKER:-not_for_dyld_shared_cache")
+target_link_options(TestRunnerInjectedBundle PRIVATE "LINKER:-not_for_dyld_shared_cache")
 
 list(APPEND TestRunnerInjectedBundle_SOURCES
     ${WebKitTestRunner_DIR}/cocoa/CrashReporterInfo.mm
 
     ${WebKitTestRunner_DIR}/InjectedBundle/cocoa/AccessibilityCommonCocoa.mm
+    ${WebKitTestRunner_DIR}/InjectedBundle/cocoa/AccessibilityNotificationHandler.mm
     ${WebKitTestRunner_DIR}/InjectedBundle/cocoa/AccessibilityTextMarkerRangeCocoa.mm
     ${WebKitTestRunner_DIR}/InjectedBundle/cocoa/ActivateFontsCocoa.mm
     ${WebKitTestRunner_DIR}/InjectedBundle/cocoa/InjectedBundlePageCocoa.mm
+    ${WebKitTestRunner_DIR}/InjectedBundle/cocoa/TestRunnerCocoa.mm
 
     ${WebKitTestRunner_DIR}/InjectedBundle/ios/AccessibilityControllerIOS.mm
     ${WebKitTestRunner_DIR}/InjectedBundle/ios/AccessibilityTextMarkerIOS.mm
@@ -267,6 +313,16 @@ list(APPEND TestRunnerInjectedBundle_LIBRARIES
     JavaScriptCore
     WebCoreTestSupport
     WebKit
+)
+
+list(APPEND TestRunnerInjectedBundle_PRIVATE_LIBRARIES
+    "-framework CFNetwork"
+    "-framework CoreFoundation"
+    "-framework CoreGraphics"
+    "-framework CoreText"
+    "-framework QuartzCore"
+    ${UIKIT_LIBRARY}
+    ICU::uc
 )
 
 list(APPEND WebKitTestRunner_SOURCES
@@ -304,27 +360,78 @@ target_link_libraries(WebKitTestRunner PRIVATE
     ${UIKIT_LIBRARY}
 )
 
-set_target_properties(WebKitTestRunner PROPERTIES
-    MACOSX_BUNDLE TRUE
-    MACOSX_BUNDLE_GUI_IDENTIFIER "org.webkit.WebKitTestRunner"
-    MACOSX_BUNDLE_BUNDLE_NAME "WebKitTestRunner"
-)
-
-set(_wktr_bundle_id "org.webkit.WebKitTestRunner")
-
-add_dependencies(WebKitTestRunner WebContentExtension WebContentCaptivePortalExtension NetworkingExtension)
-if (ENABLE_GPU_PROCESS)
-    add_dependencies(WebKitTestRunner GPUExtension)
+# TestControllerIOS.mm uses GCMouse.
+if (WEBKIT_SDK_IS_IOS OR WEBKIT_SDK_IS_XROS)
+    target_link_libraries(WebKitTestRunner PRIVATE "-framework GameController")
+elseif (WEBKIT_SDK_IS_WATCHOS)
+    target_link_libraries(WebKitTestRunner PRIVATE "-framework PepperUICore")
 endif ()
 
-WEBKIT_EMBED_EXTENSION(WebKitTestRunner WebContentExtension ${_wktr_bundle_id}
-    CHANGE_EXTENSION_POINT ADD_ATS)
-WEBKIT_EMBED_EXTENSION(WebKitTestRunner WebContentCaptivePortalExtension ${_wktr_bundle_id}
-    CHANGE_EXTENSION_POINT ADD_ATS)
-WEBKIT_EMBED_EXTENSION(WebKitTestRunner NetworkingExtension ${_wktr_bundle_id}
-    ADD_ATS)
-if (ENABLE_GPU_PROCESS)
-    WEBKIT_EMBED_EXTENSION(WebKitTestRunner GPUExtension ${_wktr_bundle_id})
+set(_wktr_bundle_id "org.webkit.WebKitTestRunnerApp")
+
+set(PRODUCT_NAME WebKitTestRunnerApp)
+set(EXECUTABLE_NAME WebKitTestRunnerApp)
+set(PRODUCT_BUNDLE_IDENTIFIER ${_wktr_bundle_id})
+set(_wktr_app_plist "${CMAKE_CURRENT_BINARY_DIR}/WebKitTestRunnerApp-Info.plist")
+WEBKIT_PROCESS_INFO_PLIST("${WebKitTestRunner_DIR}/WebKitTestRunnerApp/WebKitTestRunnerApp-Info.plist"
+    "${_wktr_app_plist}"
+    TARGETED_DEVICE_FAMILY 1 2 3 4 7)
+
+# webkitpy and DefaultWebBrowserChecks.mm expect WebKitTestRunnerApp.app.
+set(WebKitTestRunner_OUTPUT_NAME WebKitTestRunnerApp)
+set_target_properties(WebKitTestRunner PROPERTIES
+    MACOSX_BUNDLE TRUE
+    MACOSX_BUNDLE_INFO_PLIST "${_wktr_app_plist}"
+)
+
+if (WEBKIT_SDK_IS_TVOS OR WEBKIT_SDK_IS_WATCHOS)
+    set(_wktr_entitlements "${WebKitTestRunner_DIR}/Configurations/WebKitTestRunnerApp-watchOS.entitlements")
+elseif (WEBKIT_SDK_IS_IOS AND WEBKIT_SDK_IS_SIMULATOR)
+    set(_wktr_entitlements "${WebKitTestRunner_DIR}/Configurations/WebKitTestRunnerApp-iOS-simulator.entitlements")
+else ()
+    set(_wktr_entitlements "${WebKitTestRunner_DIR}/Configurations/WebKitTestRunnerApp-iOS.entitlements")
+endif ()
+
+if (WEBKIT_SDK_IS_SIMULATOR)
+    WEBKIT_EMBED_ENTITLEMENTS(WebKitTestRunner ${_wktr_entitlements})
+else ()
+    set_target_properties(WebKitTestRunner PROPERTIES
+        CODE_SIGN_ENTITLEMENTS "${_wktr_entitlements}")
+endif ()
+set_target_properties(WebKitTestRunner PROPERTIES
+    CODE_SIGN_BUNDLE "$<TARGET_BUNDLE_DIR:WebKitTestRunner>"
+)
+
+add_custom_command(
+    OUTPUT "${_wktr_app_resources_dir}/Launch.storyboardc"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${_wktr_app_resources_dir}"
+    COMMAND ibtool --compile "${_wktr_app_resources_dir}/Launch.storyboardc" "${WebKitTestRunner_DIR}/ios/Launch.storyboard"
+    DEPENDS "${WebKitTestRunner_DIR}/ios/Launch.storyboard"
+    VERBATIM)
+
+target_sources(WebKitTestRunner PRIVATE "${_wktr_app_resources_dir}/Launch.storyboardc")
+# The app signs in POST_BUILD, which only re-runs on relink.
+set_property(TARGET WebKitTestRunner APPEND PROPERTY LINK_DEPENDS
+    "$<TARGET_FILE:TestRunnerInjectedBundle>"
+    "${_wktr_app_resources_dir}/Launch.storyboardc")
+
+if (USE_EXTENSIONKIT)
+    add_dependencies(WebKitTestRunner WebContentExtension WebContentCaptivePortalExtension WebContentEnhancedSecurityExtension NetworkingExtension)
+    if (ENABLE_GPU_PROCESS)
+        add_dependencies(WebKitTestRunner GPUExtension)
+    endif ()
+
+    WEBKIT_EMBED_EXTENSION(WebKitTestRunner WebContentExtension ${_wktr_bundle_id}
+        CHANGE_EXTENSION_POINT ADD_ATS)
+    WEBKIT_EMBED_EXTENSION(WebKitTestRunner WebContentCaptivePortalExtension ${_wktr_bundle_id}
+        CHANGE_EXTENSION_POINT ADD_ATS)
+    WEBKIT_EMBED_EXTENSION(WebKitTestRunner WebContentEnhancedSecurityExtension ${_wktr_bundle_id}
+        CHANGE_EXTENSION_POINT ADD_ATS)
+    WEBKIT_EMBED_EXTENSION(WebKitTestRunner NetworkingExtension ${_wktr_bundle_id}
+        ADD_ATS)
+    if (ENABLE_GPU_PROCESS)
+        WEBKIT_EMBED_EXTENSION(WebKitTestRunner GPUExtension ${_wktr_bundle_id})
+    endif ()
 endif ()
 
 set_target_properties(WebKitTestRunner PROPERTIES LINKER_LANGUAGE CXX)

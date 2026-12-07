@@ -44,7 +44,8 @@ static WebCore::FontCascade& fontFromNSFont(NSFont *font)
     if ([font isEqual:currentNSFont.get().get()])
         return currentFont;
     currentNSFont.get() = font;
-    currentFont.get() = WebCore::FontCascade(WebCore::FontPlatformData((__bridge CTFontRef)font, [font pointSize]));
+    WebCore::FontCascade newFont(WebCore::FontPlatformData((__bridge CTFontRef)font, [font pointSize]));
+    currentFont.get() = newFont;
     return currentFont;
 }
 

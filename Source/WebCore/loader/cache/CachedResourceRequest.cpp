@@ -54,11 +54,11 @@
 
 namespace WebCore {
 
-CachedResourceRequest::CachedResourceRequest(ResourceRequest&& resourceRequest, const ResourceLoaderOptions& options, std::optional<ResourceLoadPriority> priority, String&& charset)
+CachedResourceRequest::CachedResourceRequest(ResourceRequest&& resourceRequest, const ResourceLoaderOptions& options, std::optional<ResourceLoadPriority> internalPriority, String&& charset)
     : m_resourceRequest(WTF::move(resourceRequest))
     , m_charset(WTF::move(charset))
     , m_options(options)
-    , m_priority(priority)
+    , m_internalPriority(internalPriority)
     , m_fragmentIdentifier(splitFragmentIdentifierFromRequestURL(m_resourceRequest))
 {
 }
@@ -104,7 +104,7 @@ void CachedResourceRequest::updateForAccessControl(Document& document)
     ASSERT(m_options.mode == FetchOptions::Mode::Cors);
 
     m_origin = protect(document)->securityOrigin();
-    updateRequestForAccessControl(m_resourceRequest, *m_origin, m_options.storedCredentialsPolicy);
+    updateRequestForAccessControl(m_resourceRequest, protect(*m_origin), m_options.storedCredentialsPolicy);
 }
 
 void upgradeInsecureResourceRequestIfNeeded(ResourceRequest& request, Document& document, ContentSecurityPolicy::AlwaysUpgradeRequest alwaysUpgradeRequest)
@@ -281,8 +281,7 @@ void CachedResourceRequest::applyResults(ContentRuleListResults&& results, Page*
 
 void CachedResourceRequest::updateReferrerPolicy(ReferrerPolicy defaultPolicy)
 {
-    if (m_options.referrerPolicy == ReferrerPolicy::EmptyString)
-        m_options.referrerPolicy = defaultPolicy;
+    m_options.referrerPolicy = resolveEmptyReferrerPolicy(m_options.referrerPolicy, defaultPolicy);
 }
 
 void CachedResourceRequest::updateReferrerAndOriginHeaders(FrameLoader& frameLoader)

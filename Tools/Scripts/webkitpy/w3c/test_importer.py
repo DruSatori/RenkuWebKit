@@ -71,6 +71,7 @@ import itertools
 import json
 import logging
 import mimetypes
+import re
 from pathlib import PurePath
 from typing import Optional
 
@@ -79,8 +80,9 @@ from webkitscmpy.local.git import Git
 from webkitpy.common.host import Host
 from webkitpy.common.system.filesystem import FileSystem
 from webkitpy.common.webkit_finder import WebKitFinder
+from webkitpy.layout_tests.controllers.layout_test_finder import supported_test_extensions
 from webkitpy.layout_tests.controllers.layout_test_finder_legacy import LayoutTestFinder
-from webkitpy.w3c.common import TEMPLATED_TEST_HEADER, WPT_GH_URL, WPTPaths
+from webkitpy.w3c.common import TEMPLATED_TEST_GLOBAL_SUFFIXES, TEMPLATED_TEST_HEADER, WPT_GH_URL, WPTPaths, case_mismatches
 from webkitpy.w3c.test_converter import convert_for_webkit
 from webkitpy.w3c.test_downloader import TestDownloader
 from webkitpy.w3c.test_parser import TestParser
@@ -194,15 +196,7 @@ class TestImporter(object):
         self._slow_tests = []
 
         self._to_skip_new_directories = set()
-
-        self.globalToSuffixes = {
-            'window': ('html',),
-            'worker': ('worker.html', 'serviceworker.html', 'sharedworker.html'),
-            'dedicatedworker': ('worker.html',),
-            'serviceworker': ('serviceworker.html',),
-            'serviceworker-module': ('serviceworker-module.html',),
-            'sharedworker': ('sharedworker.html',)
-        }
+        self._removed_webkit_test_runner_options = {}
 
     def do_import(self):
         finder = WebKitFinder(self.filesystem)
@@ -238,8 +232,24 @@ class TestImporter(object):
             else []
         )
 
+        mismatches = case_mismatches(self.filesystem, self.source_directory, test_paths)
+        for path, upstream_path in sorted(mismatches.items()):
+            _log.error(f'{path} differs only in case from {upstream_path} in the WPT checkout.')
+        if mismatches:
+            return
+
         for test_path in test_paths:
             self.find_importable_tests(self.filesystem.join(self.source_directory, test_path))
+
+        # A case-insensitive file system would write into the existing path and git would keep its case.
+        mismatches = case_mismatches(self.filesystem, self.destination_directory, [
+            self.filesystem.join(self.filesystem.relpath(dir_to_copy['dirname'], self.source_directory), file_to_copy['dest'])
+            for dir_to_copy in self.import_list for file_to_copy in dir_to_copy['copy_list']
+        ])
+        for upstream_path, path in sorted(mismatches.items()):
+            _log.error(f'{self.filesystem.join(self.destination_directory, path)} differs only in case from {upstream_path} in the WPT checkout. Rename it to match before importing.')
+        if mismatches:
+            return
 
         if self.options.clean_destination_directory:
             for test_path in test_paths:
@@ -258,8 +268,6 @@ class TestImporter(object):
 
         for test_path in test_paths:
             self.remove_dangling_expectations(test_path)
-
-        self.generate_git_submodules_description_for_all_repositories()
 
         self.test_downloader().update_import_expectations(
             self.test_paths, self._to_skip_new_directories
@@ -306,14 +314,6 @@ class TestImporter(object):
             "appear to be web-platform-tests"
         )
         return None
-
-    def generate_git_submodules_description_for_all_repositories(self):
-        for test_repository in self._test_downloader.test_repositories:
-            if 'generate_init_py' in test_repository['import_options']:
-                self.write_init_py(self.filesystem.join(self.destination_directory, test_repository['name'], '__init__.py'))
-
-    def write_init_py(self, filepath):
-        self.filesystem.write_text_file(filepath, '# This file is required for Python to search this directory for modules.')
 
     def test_downloader(self):
         if not self._test_downloader:
@@ -371,7 +371,13 @@ class TestImporter(object):
     def clean_destination_directory(self, filename):
         directory = self.filesystem.join(self.destination_directory, filename)
         for relative_path in self.filesystem.files_under(directory, file_filter=self._should_remove_before_importing):
-            self.filesystem.remove(self.filesystem.join(directory, relative_path))
+            path = self.filesystem.join(directory, relative_path)
+            # Remember the options of files that the import can give them back to.
+            if relative_path.endswith(supported_test_extensions):
+                options = self._webkit_test_runner_options(path)
+                if options:
+                    self._removed_webkit_test_runner_options[self.filesystem.normpath(path)] = options
+            self.filesystem.remove(path)
 
     def remove_dangling_expectations(self, filename):
         #FIXME: Clean also the expected files stored in all platform specific folders.
@@ -490,7 +496,7 @@ class TestImporter(object):
 
     def _webkit_test_runner_options(self, path):
         if not(self.filesystem.isfile(path)):
-            return ''
+            return self._removed_webkit_test_runner_options.get(self.filesystem.normpath(path), '')
 
         options_prefix = '<!-- webkit-test-runner'
         contents = ''
@@ -501,9 +507,9 @@ class TestImporter(object):
 
         if not len(contents):
             return ''
-        first_line = contents[0]
-
-        return first_line[first_line.index(options_prefix):] if options_prefix in first_line else ''
+        # Keep the whitespace before the options, so that importing an unchanged first line keeps it unchanged.
+        match = re.search(r'\s*' + re.escape(options_prefix) + r'.*\Z', contents[0])
+        return match.group(0) if match else ''
 
     def _add_webkit_test_runner_options_to_content(self, content, webkit_test_runner_options):
         lines = content.split('\n')
@@ -536,7 +542,8 @@ class TestImporter(object):
     def _read_environments_and_variants_for_template_test(self, filepath):
         environments = []
         variants = []
-        lines = self.filesystem.read_text_file(filepath).split('\n')
+        # Some tests are deliberately not UTF-8 (e.g. workers/semantics/encodings); only the ASCII META lines matter here.
+        lines = self.filesystem.read_text_file(filepath, errors='replace').split('\n')
         for line in lines:
             if line.startswith('//') and 'META: variant=' in line:
                 variant = line.split('META: variant=', 1)[1].strip()
@@ -545,7 +552,7 @@ class TestImporter(object):
                 items = line.split('META: global=', 1)[1].split(',')
                 suffixes = set()
                 for item in items:
-                    suffixes_for_item = self.globalToSuffixes.get(item.strip(), ())
+                    suffixes_for_item = TEMPLATED_TEST_GLOBAL_SUFFIXES.get(item.strip(), ())
                     if len(suffixes_for_item) == 0:
                         suffixes.add('')
                     else:
@@ -679,9 +686,6 @@ class TestImporter(object):
                         prefixed_properties.extend(set(converted_file[0]) - set(prefixed_properties))
 
                         self.filesystem.write_binary_file(new_filepath, converted_file[1])
-                elif orig_filepath.endswith('__init__.py') and not self.filesystem.getsize(orig_filepath):
-                    # Some bots dislike empty __init__.py.
-                    self.write_init_py(new_filepath)
                 elif 'html' in str(mimetype[0]):
                     self._copy_html_file(orig_filepath, new_filepath)
                 else:

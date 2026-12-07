@@ -39,7 +39,7 @@
 #include "OperandsInlines.h"
 #include "JSCInlines.h"
 
-namespace JSC { namespace DFG {
+namespace JSC::DFG {
 
 class CFAPhase : public Phase {
 public:
@@ -231,7 +231,7 @@ private:
             
             if (ASSERT_ENABLED
                 && m_state.didClobberOrFolded() != writesOverlap(m_graph, node, JSCell_structureID))
-                DFG_CRASH(m_graph, node, toCString("AI-clobberize disagreement; AI says ", m_state.clobberState(), " while clobberize says ", writeSet(m_graph, node)).data());
+                DFG_CRASH(m_graph, node, toUTF8CString("AI-clobberize disagreement; AI says ", m_state.clobberState(), " while clobberize says ", writeSet(m_graph, node)));
         }
         if (m_verbose) {
             WTF::dataFile().atomically([&](auto&) {
@@ -276,6 +276,6 @@ bool performCFA(Graph& graph)
     return runPhase<CFAPhase>(graph);
 }
 
-} } // namespace JSC::DFG
+} // namespace JSC::DFG
 
 #endif // ENABLE(DFG_JIT)

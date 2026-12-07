@@ -5,9 +5,18 @@ import sys
 from typing import Any, Callable, Optional, Sequence
 
 from .analyze import analyze
+from .boot import analyze_boot
 from .dump import dump
 from .histogram import delta_histogram
 from .summary import summary
+from .timeline import (
+    DEFAULT_MAX_ROWS,
+    DEFAULT_RESOLUTION,
+    DEFAULT_ROW_REFRESHES,
+    FRAME_INTERVAL,
+    UPDATE_LATENCY,
+    timeline,
+)
 from .utils import UsageError
 
 TIMESPAN_HELP = (
@@ -37,6 +46,12 @@ def build_parser() -> argparse.ArgumentParser:
     dump_group = dump_parser.add_mutually_exclusive_group()
     dump_group.add_argument("--marks", action="store_true", help="Dump marks (default)")
     dump_group.add_argument("--counters", action="store_true", help="Dump counters")
+    dump_group.add_argument(
+        "--collapsed-stacktraces",
+        action="store_true",
+        help="Dump collapsed stack traces, in the folded-stack format suitable for "
+        "flamegraph.pl/stackcollapse-perf.pl",
+    )
     dump_parser.add_argument(
         "capture_file", metavar="CAPTURE_FILE", help="Path to a .capture file"
     )
@@ -45,7 +60,15 @@ def build_parser() -> argparse.ArgumentParser:
         "--format",
         choices=["csv", "json"],
         default="csv",
-        help="Format to be printed to STDOUT",
+        help="Format to be printed to STDOUT. For --collapsed-stacktraces, csv means"
+        " the plain folded-stack text format, and json a list of {stack, count}",
+    )
+    dump_parser.add_argument(
+        "-t",
+        "--timespan",
+        type=str,
+        default="-",
+        help=TIMESPAN_HELP,
     )
 
     summary_parser = _add_subcommand(
@@ -77,8 +100,115 @@ def build_parser() -> argparse.ArgumentParser:
         "-e",
         "--explain",
         action="store_true",
-        help="Explain how to read the report, alongside the report itself"
-        " (text format only)",
+        help="Explain how to read the report.",
+    )
+
+    timeline_parser = _add_subcommand(
+        subparsers,
+        "timeline",
+        "Draw what the main thread and the compositor did over time, with the"
+        " frames numbered",
+        timeline,
+    )
+    timeline_parser.add_argument(
+        "capture_file", metavar="CAPTURE_FILE", help="Path to a .capture file"
+    )
+    timeline_window = timeline_parser.add_mutually_exclusive_group()
+    timeline_window.add_argument(
+        "-t",
+        "--timespan",
+        type=str,
+        default="-",
+        help=TIMESPAN_HELP,
+    )
+    timeline_window.add_argument(
+        "--frames",
+        type=str,
+        default=None,
+        help='Window of the frames "<first>-<last>", numbered from 1 over the whole'
+        " capture, or a single frame to draw one row around",
+    )
+    timeline_parser.add_argument(
+        "--worst",
+        choices=[FRAME_INTERVAL, UPDATE_LATENCY],
+        default=None,
+        help="Draw a row around each of the worst events instead, worst first: the"
+        " longest active frame intervals, or the rendering updates slowest to reach"
+        " the screen",
+    )
+    timeline_parser.add_argument(
+        "--row-length",
+        type=float,
+        default=None,
+        help="Milliseconds per row (default: {} refresh intervals)".format(
+            DEFAULT_ROW_REFRESHES
+        ),
+    )
+    timeline_parser.add_argument(
+        "-n",
+        "--max-rows",
+        type=int,
+        default=DEFAULT_MAX_ROWS,
+        help="Maximum number of rows to draw",
+    )
+    timeline_parser.add_argument(
+        "-r",
+        "--resolution",
+        type=float,
+        default=None,
+        help="Milliseconds per cell (default: {}, coarser where a --worst row would"
+        " not fit in --max-cells)".format(DEFAULT_RESOLUTION),
+    )
+    timeline_parser.add_argument(
+        "--max-cells",
+        type=int,
+        default=400,
+        help="Truncate bars longer than this many cells",
+    )
+    timeline_parser.add_argument(
+        "--no-tile-lane",
+        dest="tile_lane",
+        action="store_false",
+        help="Omit the tiles lane showing threaded tile painting",
+    )
+    timeline_parser.add_argument(
+        "--color",
+        choices=["auto", "always", "never"],
+        default="auto",
+        help="Colorize the bars",
+    )
+    timeline_parser.add_argument(
+        "-e",
+        "--explain",
+        action="store_true",
+        help="Explain the terms the timeline uses, after it",
+    )
+
+    boot_parser = _add_subcommand(
+        subparsers,
+        "analyze-boot",
+        "Find the boot milestones of a WPE application and time the phases"
+        " between them",
+        analyze_boot,
+    )
+    boot_parser.add_argument(
+        "capture_file", metavar="CAPTURE_FILE", help="Path to a .capture file"
+    )
+    boot_parser.add_argument(
+        "-f",
+        "--format",
+        choices=["text", "json"],
+        default="text",
+        help="Type of report to be printed to STDOUT",
+    )
+    boot_parser.add_argument(
+        "--user-defined-milestones",
+        type=str,
+        default=None,
+        metavar="MARK:MESSAGE[,MARK:MESSAGE...]",
+        help="Also report the time from t0 of the first mark of each name whose"
+        " message is exactly the given one, e.g."
+        ' "WebKitPerformanceMark:app-ready". These are no phase boundaries',
     )
 
     histogram_parser = _add_subcommand(

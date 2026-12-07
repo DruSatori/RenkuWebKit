@@ -27,7 +27,9 @@
 
 #include "WPEDisplay.h"
 #include "WPEView.h"
+#include <wtf/text/ASCIILiteral.h>
 
 WPEView* wpeDisplayCreateView(WPEDisplay*);
-bool wpeDisplayCheckEGLExtension(WPEDisplay*, const char*);
+bool wpeDisplayCheckEGLExtension(WPEDisplay*, ASCIILiteral);
+void wpeDisplayTerminateEGL(WPEDisplay*);
 WPEInputMethodContext* wpeDisplayCreateInputMethodContext(WPEDisplay*, WPEView*);

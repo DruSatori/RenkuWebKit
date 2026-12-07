@@ -32,14 +32,14 @@
 #include "SVGElementTypeHelpers.h"
 #include "SVGFontElement.h"
 #include "SVGFontFaceElement.h"
-#include "SVGGlyphElement.h"
 #include "SVGHKernElement.h"
-#include "SVGMissingGlyphElement.h"
+#include "SVGNames.h"
 #include "SVGPathParser.h"
 #include "SVGPathStringViewSource.h"
 #include "SVGVKernElement.h"
 #include <ranges>
 #include <wtf/CheckedRef.h>
+#include <wtf/UniqueRef.h>
 #include <wtf/Vector.h>
 #include <wtf/text/StringToIntegerConversion.h>
 #include <wtf/text/StringView.h>
@@ -67,16 +67,16 @@ public:
         return WTF::move(m_result);
     }
 
-    bool NODELETE error() const
+    NODELETE bool error() const
     {
         return m_error;
     }
 
 private:
     struct GlyphData {
-        GlyphData(Vector<char>&& charString, const SVGGlyphElement* glyphElement, float horizontalAdvance, float verticalAdvance, FloatRect boundingBox, const String& codepoints)
+        GlyphData(Vector<char>&& charString, const SVGElement* glyphElement, float horizontalAdvance, float verticalAdvance, FloatRect boundingBox, const String& codepoints)
             : boundingBox(boundingBox)
-            , charString(charString)
+            , charString(WTF::move(charString))
             , codepoints(codepoints)
             , glyphElement(glyphElement)
             , horizontalAdvance(horizontalAdvance)
@@ -86,7 +86,7 @@ private:
         FloatRect boundingBox;
         Vector<char> charString;
         String codepoints;
-        WeakPtr<const SVGGlyphElement, WeakPtrImplWithEventTargetData> glyphElement;
+        WeakPtr<const SVGElement, WeakPtrImplWithEventTargetData> glyphElement;
         float horizontalAdvance;
         float verticalAdvance;
     };
@@ -111,7 +111,7 @@ private:
         {
         }
 
-        void NODELETE populate()
+        NODELETE void populate()
         {
             ASSERT(m_active);
             size_t delta = m_converter->m_result.size() - m_baseOfOffset;
@@ -177,7 +177,7 @@ private:
         m_result.grow(m_result.size() + delta);
     }
 
-    void NODELETE overwrite32(unsigned location, uint32_t value)
+    NODELETE void overwrite32(unsigned location, uint32_t value)
     {
         ASSERT(m_result.size() >= location + 4);
         m_result[location] = value >> 24;
@@ -186,7 +186,7 @@ private:
         m_result[location + 3] = value;
     }
 
-    void NODELETE overwrite16(unsigned location, uint16_t value)
+    NODELETE void overwrite16(unsigned location, uint16_t value)
     {
         ASSERT(m_result.size() >= location + 2);
         m_result[location] = value >> 8;
@@ -196,9 +196,9 @@ private:
     static const size_t headerSize = 12;
     static const size_t directoryEntrySize = 16;
 
-    uint32_t NODELETE calculateChecksum(size_t startingOffset, size_t endingOffset) const;
+    NODELETE uint32_t calculateChecksum(size_t startingOffset, size_t endingOffset) const;
 
-    void processGlyphElement(const SVGElement& glyphOrMissingGlyphElement, const SVGGlyphElement*, float defaultHorizontalAdvance, float defaultVerticalAdvance, const String& codepoints, std::optional<FloatRect>& boundingBox);
+    void processGlyphElement(const SVGElement& glyphOrMissingGlyphElement, const SVGElement* glyphElement, float defaultHorizontalAdvance, float defaultVerticalAdvance, const String& codepoints, std::optional<FloatRect>& boundingBox);
 
     typedef void (SVGToOTFFontConverter::*FontAppendingFunction)();
     void appendTable(ASCIILiteral identifier, FontAppendingFunction);
@@ -237,9 +237,9 @@ private:
     void appendArabicReplacementSubtable(size_t subtableRecordLocation, ASCIILiteral arabicForm);
     void appendScriptSubtable(unsigned featureCount);
     Vector<Glyph, 1> glyphsForCodepoint(char32_t) const;
-    Glyph NODELETE firstGlyph(const Vector<Glyph, 1>&, char32_t) const;
+    NODELETE Glyph firstGlyph(const Vector<Glyph, 1>&, char32_t) const;
 
-    template<typename T> T NODELETE scaleUnitsPerEm(T value) const
+    template<typename T> NODELETE T scaleUnitsPerEm(T value) const
     {
         return value * s_outputUnitsPerEm / m_inputUnitsPerEm;
     }
@@ -252,7 +252,7 @@ private:
     FloatRect m_boundingBox;
     WeakRef<const SVGFontElement, WeakPtrImplWithEventTargetData> m_fontElement;
     WeakPtr<const SVGFontFaceElement, WeakPtrImplWithEventTargetData> m_fontFaceElement;
-    WeakPtr<const SVGMissingGlyphElement, WeakPtrImplWithEventTargetData> m_missingGlyphElement;
+    WeakPtr<const SVGElement, WeakPtrImplWithEventTargetData> m_missingGlyphElement;
     String m_fontFamily;
     float m_advanceWidthMax;
     float m_advanceHeightMax;
@@ -271,7 +271,7 @@ private:
     bool m_error { false };
 };
 
-static uint16_t NODELETE roundDownToPowerOfTwo(uint16_t x)
+NODELETE static uint16_t roundDownToPowerOfTwo(uint16_t x)
 {
     x |= x >> 1;
     x |= x >> 2;
@@ -280,7 +280,7 @@ static uint16_t NODELETE roundDownToPowerOfTwo(uint16_t x)
     return (x >> 1) + 1;
 }
 
-static uint16_t NODELETE integralLog2(uint16_t x)
+NODELETE static uint16_t integralLog2(uint16_t x)
 {
     uint16_t result = 0;
     while (x >>= 1)
@@ -568,7 +568,7 @@ void SVGToOTFFontConverter::appendPOSTTable()
     append32(0); // "Maximum memory usage when a TrueType font is downloaded as a Type 1 font"
 }
 
-static bool NODELETE isValidStringForCFF(const String& string)
+NODELETE static bool isValidStringForCFF(const String& string)
 {
     for (auto c : StringView(string).codeUnits()) {
         if (c < 33 || c > 126)
@@ -1127,6 +1127,8 @@ static const char endChar = 0x0e;
 static const char rMoveTo = 0x15;
 
 class CFFBuilder final : public SVGPathConsumer {
+    WTF_MAKE_TZONE_ALLOCATED_INLINE(CFFBuilder);
+    WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(CFFBuilder);
 public:
     CFFBuilder(Vector<char>& cffData, float width, FloatPoint origin, float unitsPerEmScalar)
         : m_cffData(cffData)
@@ -1138,13 +1140,13 @@ public:
         m_cffData.append(rMoveTo);
     }
 
-    std::optional<FloatRect> NODELETE boundingBox() const
+    NODELETE std::optional<FloatRect> boundingBox() const
     {
         return m_boundingBox;
     }
 
 private:
-    void updateBoundingBox(FloatPoint point)
+    NODELETE void updateBoundingBox(FloatPoint point)
     {
         if (!m_boundingBox) {
             m_boundingBox = FloatRect(point, FloatSize());
@@ -1256,20 +1258,20 @@ Vector<char> SVGToOTFFontConverter::transcodeGlyphPaths(float width, const SVGEl
     if (!ok && m_fontFaceElement)
         horizontalOriginY = scaleUnitsPerEm(protect(m_fontFaceElement)->horizontalOriginY());
 
-    CFFBuilder builder(result, width, FloatPoint(horizontalOriginX, horizontalOriginY), static_cast<float>(s_outputUnitsPerEm) / m_inputUnitsPerEm);
-    SVGPathStringViewSource source(dAttribute);
+    auto builder = makeUniqueRef<CFFBuilder>(result, width, FloatPoint(horizontalOriginX, horizontalOriginY), static_cast<float>(s_outputUnitsPerEm) / m_inputUnitsPerEm);
+    auto source = makeUniqueRef<SVGPathStringViewSource>(dAttribute);
 
     ok = SVGPathParser::parse(source, builder);
     if (!ok)
         return { };
 
-    boundingBox = builder.boundingBox();
+    boundingBox = builder->boundingBox();
 
     result.append(endChar);
     return result;
 }
 
-void SVGToOTFFontConverter::processGlyphElement(const SVGElement& glyphOrMissingGlyphElement, const SVGGlyphElement* glyphElement, float defaultHorizontalAdvance, float defaultVerticalAdvance, const String& codepoints, std::optional<FloatRect>& boundingBox)
+void SVGToOTFFontConverter::processGlyphElement(const SVGElement& glyphOrMissingGlyphElement, const SVGElement* glyphElement, float defaultHorizontalAdvance, float defaultVerticalAdvance, const String& codepoints, std::optional<FloatRect>& boundingBox)
 {
     bool ok;
     float horizontalAdvance = scaleUnitsPerEm(glyphOrMissingGlyphElement.attributeWithoutSynchronization(SVGNames::horiz_adv_xAttr).toFloat(&ok));
@@ -1362,10 +1364,20 @@ static void populateEmptyGlyphCharString(Vector<char, 17>& o, unsigned unitsPerE
     o.append(endChar);
 }
 
+// <glyph> and <missing-glyph> have no element class of their own. They are created as SVGUnknownElement, so match them by tag name.
+NODELETE static const SVGElement* firstMissingGlyphElement(const SVGFontElement& fontElement)
+{
+    for (auto& child : childrenOfType<SVGElement>(fontElement)) {
+        if (child.hasTagName(SVGNames::missing_glyphTag))
+            return &child;
+    }
+    return nullptr;
+}
+
 SVGToOTFFontConverter::SVGToOTFFontConverter(const SVGFontElement& fontElement)
     : m_fontElement(fontElement)
     , m_fontFaceElement(childrenOfType<SVGFontFaceElement>(fontElement).first())
-    , m_missingGlyphElement(childrenOfType<SVGMissingGlyphElement>(fontElement).first())
+    , m_missingGlyphElement(firstMissingGlyphElement(fontElement))
     , m_advanceWidthMax(0)
     , m_advanceHeightMax(0)
     , m_minRightSideBearing(std::numeric_limits<float>::max())
@@ -1412,7 +1424,9 @@ SVGToOTFFontConverter::SVGToOTFFontConverter(const SVGFontElement& fontElement)
         boundingBox = FloatRect(0, 0, s_outputUnitsPerEm, s_outputUnitsPerEm);
     }
 
-    for (Ref glyphElement : childrenOfType<SVGGlyphElement>(m_fontElement)) {
+    for (Ref glyphElement : childrenOfType<SVGElement>(m_fontElement)) {
+        if (!glyphElement->hasTagName(SVGNames::glyphTag))
+            continue;
         auto& unicodeAttribute = glyphElement->attributeWithoutSynchronization(SVGNames::unicodeAttr);
         if (!unicodeAttribute.isEmpty()) // If we can never actually trigger this glyph, ignore it completely
             processGlyphElement(glyphElement.get(), glyphElement.ptr(), defaultHorizontalAdvance, defaultVerticalAdvance, unicodeAttribute, boundingBox);
@@ -1436,7 +1450,7 @@ SVGToOTFFontConverter::SVGToOTFFontConverter(const SVGFontElement& fontElement)
             if (!glyphName.isNull())
                 m_glyphNameToIndexMap.add(glyphName, i);
         }
-        if (m_codepointsToIndicesMap.isValidKey(glyph.codepoints)) {
+        if (!glyph.codepoints.isNull()) {
             auto& glyphVector = m_codepointsToIndicesMap.add(glyph.codepoints, Vector<Glyph, 1>()).iterator->value;
             // Prefer isolated arabic forms
             if (glyph.glyphElement && equalLettersIgnoringASCIICase(glyph.glyphElement->attributeWithoutSynchronization(SVGNames::arabic_formAttr), "isolated"_s))
@@ -1470,7 +1484,7 @@ SVGToOTFFontConverter::SVGToOTFFontConverter(const SVGFontElement& fontElement)
         m_fontFamily = protect(m_fontFaceElement)->fontFamily();
 }
 
-static inline bool NODELETE isFourByteAligned(size_t x)
+NODELETE static inline bool isFourByteAligned(size_t x)
 {
     return !(x & 3);
 }

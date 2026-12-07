@@ -112,7 +112,7 @@ SUPPRESS_NODELETE std::span<const IntSize> RealtimeVideoCaptureSource::standardV
 }
 
 template <typename ValueType>
-static void updateMinMax(ValueType& min, ValueType& max, ValueType value)
+NODELETE static void updateMinMax(ValueType& min, ValueType& max, ValueType value)
 {
     min = std::min<ValueType>(min, value);
     max = std::max<ValueType>(max, value);
@@ -212,20 +212,20 @@ bool RealtimeVideoCaptureSource::supportsCaptureSize(std::optional<int> width, s
     return false;
 }
 
-static bool NODELETE shouldUsePreset(const VideoPreset& current, const VideoPreset& candidate, bool shouldPreferPowerEfficiency)
+NODELETE static bool shouldUsePreset(const VideoPreset& current, const VideoPreset& candidate, bool shouldPreferPowerEfficiency)
 {
     if (shouldPreferPowerEfficiency && candidate.isEfficient() && !current.isEfficient())
         return true;
     return candidate.size().width() <= current.size().width() && candidate.size().height() <= current.size().height() && candidate.isEfficient();
 }
 
-static bool NODELETE isPresetEfficient(const std::optional<VideoPreset>& preset)
+NODELETE static bool isPresetEfficient(const std::optional<VideoPreset>& preset)
 {
     return preset && preset->isEfficient();
 }
 
 enum PresetToUse : uint8_t { Exact, AspectRatio, Resize };
-static PresetToUse NODELETE computePresetToUse(const std::optional<VideoPreset>& exactSizePreset, const std::optional<VideoPreset>& aspectRatioPreset, const std::optional<VideoPreset>& resizePreset, bool shouldPreferPowerEfficiency)
+NODELETE static PresetToUse computePresetToUse(const std::optional<VideoPreset>& exactSizePreset, const std::optional<VideoPreset>& aspectRatioPreset, const std::optional<VideoPreset>& resizePreset, bool shouldPreferPowerEfficiency)
 {
     if (exactSizePreset && (!shouldPreferPowerEfficiency || exactSizePreset->isEfficient() || (!isPresetEfficient(aspectRatioPreset) && !isPresetEfficient(resizePreset))))
         return PresetToUse::Exact;
@@ -234,14 +234,14 @@ static PresetToUse NODELETE computePresetToUse(const std::optional<VideoPreset>&
     return PresetToUse::Resize;
 }
 
-static inline double NODELETE frameRateFromPreset(const VideoPreset& preset, double currentFrameRate)
+NODELETE static inline double frameRateFromPreset(const VideoPreset& preset, double currentFrameRate)
 {
     auto minFrameRate = preset.minFrameRate();
     auto maxFrameRate = preset.maxFrameRate();
     return currentFrameRate >= minFrameRate && currentFrameRate <= maxFrameRate ? currentFrameRate : maxFrameRate;
 }
 
-static inline double NODELETE zoomFromPreset(const VideoPreset& preset, double currentZoom)
+NODELETE static inline double zoomFromPreset(const VideoPreset& preset, double currentZoom)
 {
     if (currentZoom < preset.minZoom())
         return preset.minZoom();
@@ -300,11 +300,11 @@ std::optional<RealtimeVideoCaptureSource::CaptureSizeFrameRateAndZoom> RealtimeV
         }
 
         IntSize encodingSize;
-        auto lookForAspectRatioMatch = [this, &preset, &encodingSize] (const IntSize& size) -> bool {
+        auto lookForAspectRatioMatch = [protectedThis = Ref { *this }, &preset, &encodingSize] (const IntSize& size) -> bool {
             auto aspectRatio = [] (const IntSize size) -> double {
                 return size.width() / static_cast<double>(size.height());
             };
-            if (std::abs(aspectRatio(preset.size()) - aspectRatio(size)) > 10e-7 || !canResizeVideoFrames())
+            if (std::abs(aspectRatio(preset.size()) - aspectRatio(size)) > 10e-7 || !protectedThis->canResizeVideoFrames())
                 return false;
 
             encodingSize = size;
@@ -460,7 +460,7 @@ auto RealtimeVideoCaptureSource::takePhotoInternal(PhotoSettings&&) -> Ref<TakeP
 
 auto RealtimeVideoCaptureSource::takePhoto(PhotoSettings&& photoSettings) -> Ref<TakePhotoNativePromise>
 {
-    ASSERT(isMainThread());
+    RELEASE_ASSERT(isMainThread());
 
     if (isEnded())
         return TakePhotoNativePromise::createAndResolve();
@@ -494,7 +494,7 @@ auto RealtimeVideoCaptureSource::takePhoto(PhotoSettings&& photoSettings) -> Ref
 
 void RealtimeVideoCaptureSource::applyConstraints(const MediaConstraints& constraints, ApplyConstraintsHandler&& handler)
 {
-    ASSERT(isMainThread());
+    RELEASE_ASSERT(isMainThread());
     if (!m_captureInFlight && m_pendingOperations.isEmpty()) {
         RealtimeMediaSource::applyConstraints(constraints, WTF::move(handler));
         return;
@@ -504,7 +504,7 @@ void RealtimeVideoCaptureSource::applyConstraints(const MediaConstraints& constr
 
 void RealtimeVideoCaptureSource::dispatchNextOperation()
 {
-    ASSERT(isMainThread());
+    RELEASE_ASSERT(isMainThread());
     ASSERT(!m_captureInFlight);
 
     // Drain synchronous constraint applications at the front of the queue.
@@ -556,7 +556,7 @@ void RealtimeVideoCaptureSource::dispatchNextOperation()
     takePhotoInternal(WTF::move(photoSettings))->whenSettled(RunLoop::mainSingleton(),
         [this, protectedThis = Ref { *this }, producer = WTF::move(producer), configurationToRestore = WTF::move(configurationToRestore)] (auto&& result) mutable {
 
-            ASSERT(isMainThread());
+            RELEASE_ASSERT(isMainThread());
 
             m_captureInFlight = false;
 
@@ -612,11 +612,6 @@ void RealtimeVideoCaptureSource::ensureIntrinsicSizeMaintainsAspectRatio()
     }
 
     setSize(intrinsicSize);
-}
-
-bool RealtimeVideoCaptureSource::isPowerEfficient() const
-{
-    return m_currentPreset->isEfficient();
 }
 
 #if !RELEASE_LOG_DISABLED

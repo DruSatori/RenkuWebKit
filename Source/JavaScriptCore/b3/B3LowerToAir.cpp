@@ -64,7 +64,9 @@
 #include "SIMDShuffle.h"
 #include <wtf/IndexMap.h>
 #include <wtf/IndexSet.h>
+#include <wtf/Scope.h>
 #include <wtf/StdLibExtras.h>
+#include <wtf/TZoneMallocInlines.h>
 
 // On Windows, there's macros for these which interfere with the opcodes. The
 // undefs have to follow every #include: <windows.h> defines them, so anything
@@ -91,7 +93,7 @@ IGNORE_RETURN_TYPE_WARNINGS_BEGIN
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
-namespace JSC { namespace B3 {
+namespace JSC::B3 {
 
 namespace {
 
@@ -168,7 +170,6 @@ public:
                     dataLog("Phi tmp for ", *value, ": ", m_phiToTmp[value], "\n");
                 break;
             }
-            case Get:
             case Patchpoint:
             case B3::CCall:
             case BottomTuple: {
@@ -181,12 +182,7 @@ public:
             }
         }
 
-        for (Variable* variable : m_procedure.variables()) {
-            auto addResult = m_variableToTmps.add(variable, Vector<Tmp>(m_procedure.resultCount(variable->type())));
-            ASSERT(addResult.isNewEntry);
-            for (unsigned i = 0; i < m_procedure.resultCount(variable->type()); ++i)
-                addResult.iterator->value[i] = tmpForType(m_procedure.typeAtOffset(variable->type(), i));
-        }
+        RELEASE_ASSERT(m_procedure.variables().isEmpty());
 
         // Figure out which blocks are not rare.
         m_fastWorklist.push(m_procedure[0]);
@@ -244,7 +240,7 @@ public:
     }
 
 private:
-    bool NODELETE shouldCopyPropagate(Value* value)
+    NODELETE bool shouldCopyPropagate(Value* value)
     {
         switch (value->opcode()) {
         case Trunc:
@@ -276,7 +272,7 @@ private:
         {
         }
         
-        void NODELETE swap(ArgPromise& other)
+        NODELETE void swap(ArgPromise& other)
         {
             std::swap(m_arg, other.m_arg);
             std::swap(m_value, other.m_value);
@@ -290,7 +286,7 @@ private:
             swap(other);
         }
         
-        ArgPromise& NODELETE operator=(ArgPromise&& other)
+        NODELETE ArgPromise& operator=(ArgPromise&& other)
         {
             swap(other);
             return *this;
@@ -302,12 +298,12 @@ private:
                 RELEASE_ASSERT(m_wasWrapped);
         }
         
-        void NODELETE setTraps(bool value)
+        NODELETE void setTraps(bool value)
         {
             m_traps = value;
         }
 
-        static ArgPromise NODELETE tmp(Value* value)
+        NODELETE static ArgPromise tmp(Value* value)
         {
             ArgPromise result;
             result.m_value = value;
@@ -316,14 +312,14 @@ private:
 
         explicit operator bool() const { return m_arg || m_value; }
 
-        Arg::Kind NODELETE kind() const
+        NODELETE Arg::Kind kind() const
         {
             if (!m_arg && m_value)
                 return Arg::Tmp;
             return m_arg.kind();
         }
 
-        const Arg& NODELETE peek() const
+        NODELETE const Arg& peek() const
         {
             return m_arg;
         }
@@ -456,12 +452,12 @@ private:
         return tmp;
     }
 
-    ArgPromise NODELETE tmpPromise(Value* value)
+    NODELETE ArgPromise tmpPromise(Value* value)
     {
         return ArgPromise::tmp(value);
     }
 
-    Tmp NODELETE tmpForType(Type type)
+    NODELETE Tmp tmpForType(Type type)
     {
         return m_code.newTmp(bankForType(type));
     }
@@ -477,16 +473,13 @@ private:
         case BottomTuple: {
             return m_tupleValueToTmps.find(tupleValue)->value;
         }
-        case Get:
-        case Set:
-            return m_variableToTmps.find(tupleValue->as<VariableValue>()->variable())->value;
         default:
             break;
         }
         RELEASE_ASSERT_NOT_REACHED();
     }
 
-    bool NODELETE canBeInternal(Value* value)
+    NODELETE bool canBeInternal(Value* value)
     {
         // If one of the internal things has already been computed, then we don't want to cause
         // it to be recomputed again.
@@ -536,7 +529,7 @@ private:
         return true;
     }
 
-    bool NODELETE isMergeableValue(Value* v, B3::Opcode b3Opcode)
+    NODELETE bool isMergeableValue(Value* v, B3::Opcode b3Opcode)
     { 
         if (v->opcode() != b3Opcode)
             return false;
@@ -560,7 +553,7 @@ private:
     }
 
     template<IsLegalOffset Int>
-    std::optional<unsigned> NODELETE scaleForShl(Value* shl, Int offset, std::optional<Width> width = std::nullopt)
+    NODELETE std::optional<unsigned> scaleForShl(Value* shl, Int offset, std::optional<Width> width = std::nullopt)
     {
         if (shl->opcode() != Shl)
             return std::nullopt;
@@ -650,18 +643,24 @@ private:
         case WasmAddress: {
             WasmAddressValue* wasmAddress = address->as<WasmAddressValue>();
             Value* pointer = wasmAddress->child(0);
-            // Why don't we need to check m_locked here? WasmAddressValue is purely used for address computation,
+            Tmp base = Tmp(wasmAddress->pinnedGPR());
+            if (pointer->hasInt64() && !sumOverflows<int64_t>(pointer->asInt64(), offset)) {
+                int64_t constantOffset = pointer->asInt64() + offset;
+                if (isRepresentableAs<Int>(constantOffset) && Arg::isValidAddrForm(Air::Move, static_cast<Int>(constantOffset), width))
+                    return Arg::addr(base, static_cast<Int>(constantOffset));
+            }
+
+            // Why don't we need to check m_locked for the WasmAddressValue itself? It is purely used for address computation,
             // which is different from the other operations. And we already know that numUses(address) is below the threshold.
             // If we ensure that all use of WasmAddress gets indexArg form, we do not need to have WasmAddressValue's instruction actually.
             if (!Arg::isValidIndexForm(1, offset, width))
                 return fallback();
 
-            // FIXME: We should support ARM64 LDR 32-bit addressing, which will
-            // allow us to fuse a Shl ptr, 2 into the address. Additionally, and
-            // perhaps more importantly, it would allow us to avoid a truncating
-            // move. See: https://bugs.webkit.org/show_bug.cgi?id=163465
+            std::optional<unsigned> scale = scaleForShl(pointer, offset, width);
+            if (scale && !m_locked.contains(pointer->child(0)))
+                return indexArg(base, pointer->child(0), *scale, offset);
 
-            return indexArg(Tmp(wasmAddress->pinnedGPR()), pointer, 1, offset);
+            return indexArg(base, pointer, 1, offset);
         }
 
         default:
@@ -769,7 +768,7 @@ private:
         return Arg();
     }
 
-    Arg NODELETE bitImm64(Value* value)
+    NODELETE Arg bitImm64(Value* value)
     {
         if (value->hasInt()) {
             int64_t intValue = value->asInt();
@@ -789,7 +788,7 @@ private:
         return Arg();
     }
 
-    Arg NODELETE fpImm64(Value* value)
+    NODELETE Arg fpImm64(Value* value)
     {
         if (value->hasInt()) {
             int64_t intValue = value->asInt();
@@ -799,7 +798,7 @@ private:
         return Arg();
     }
 
-    Arg NODELETE fpImm128(Value* value)
+    NODELETE Arg fpImm128(Value* value)
     {
         if (value->hasV128()) {
             auto v128Value = value->asV128();
@@ -809,7 +808,7 @@ private:
         return Arg();
     }
 
-    Arg NODELETE zeroReg()
+    NODELETE Arg zeroReg()
     {
         return Arg::zeroReg();
     }
@@ -834,26 +833,11 @@ private:
     }
 
     template<typename Functor>
-    void forEachImmOrTmp(Value* value, const Functor& func)
+    void forEachImmOrTmp(Value* value, NOESCAPE const Functor& func)
     {
         ASSERT(value->type() != Void);
         if (!value->type().isTuple()) {
             func(immOrTmp(value), value->type(), 0);
-            return;
-        }
-
-        const Vector<Type>& tuple = m_procedure.tupleForType(value->type());
-        const auto& tmps = tmpsForTuple(value);
-        for (unsigned i = 0; i < tuple.size(); ++i)
-            func(tmps[i], tuple[i], i);
-    }
-
-    template<typename Functor>
-    void forEachImmOrTmpOrZeroReg(Value* value, const Functor& func)
-    {
-        ASSERT(value->type() != Void);
-        if (!value->type().isTuple()) {
-            func(immOrTmpOrZeroReg(value), value->type(), 0);
             return;
         }
 
@@ -894,7 +878,7 @@ private:
     }
 
     // By convention, we use Oops to mean "I don't know".
-    Air::Opcode NODELETE tryOpcodeForType(
+    NODELETE Air::Opcode tryOpcodeForType(
         Air::Opcode opcode32, Air::Opcode opcode64, Air::Opcode opcodeDouble, Air::Opcode opcodeFloat, Type type)
     {
         Air::Opcode opcode;
@@ -919,12 +903,12 @@ private:
         return opcode;
     }
 
-    Air::Opcode NODELETE tryOpcodeForType(Air::Opcode opcode32, Air::Opcode opcode64, Type type)
+    NODELETE Air::Opcode tryOpcodeForType(Air::Opcode opcode32, Air::Opcode opcode64, Type type)
     {
         return tryOpcodeForType(opcode32, opcode64, Air::Oops, Air::Oops, type);
     }
 
-    Air::Opcode NODELETE opcodeForType(
+    NODELETE Air::Opcode opcodeForType(
         Air::Opcode opcode32, Air::Opcode opcode64, Air::Opcode opcodeDouble, Air::Opcode opcodeFloat, Type type)
     {
         Air::Opcode opcode = tryOpcodeForType(opcode32, opcode64, opcodeDouble, opcodeFloat, type);
@@ -932,7 +916,7 @@ private:
         return opcode;
     }
 
-    Air::Opcode NODELETE opcodeForType(Air::Opcode opcode32, Air::Opcode opcode64, Type type)
+    NODELETE Air::Opcode opcodeForType(Air::Opcode opcode32, Air::Opcode opcode64, Type type)
     {
         return tryOpcodeForType(opcode32, opcode64, Air::Oops, Air::Oops, type);
     }
@@ -965,7 +949,7 @@ private:
         append(opcode, result);
     }
 
-    Air::Opcode NODELETE opcodeBasedOnShiftKind(B3::Opcode b3Opcode, 
+    NODELETE Air::Opcode opcodeBasedOnShiftKind(B3::Opcode b3Opcode, 
         Air::Opcode shl32, Air::Opcode shl64, 
         Air::Opcode sshr32, Air::Opcode sshr64, 
         Air::Opcode zshr32, Air::Opcode zshr64)
@@ -1303,7 +1287,7 @@ private:
         return Inst(move, m_value, tmp(value), dest);
     }
     
-    Air::Opcode NODELETE storeOpcode(Width width, Bank bank)
+    NODELETE Air::Opcode storeOpcode(Width width, Bank bank)
     {
         using namespace Air;
         switch (width) {
@@ -1366,7 +1350,7 @@ private:
     }
 
     template<Air::Opcode i8, Air::Opcode i16, Air::Opcode i32, Air::Opcode i64, Air::Opcode f32, Air::Opcode f64>
-    constexpr Air::Opcode NODELETE simdOpcode(SIMDLane lane)
+    NODELETE constexpr Air::Opcode simdOpcode(SIMDLane lane)
     {
         if (scalarTypeIsFloatingPoint(lane)) {
             switch (elementByteSize(lane)) {
@@ -1392,7 +1376,7 @@ private:
     }
 
     template<Air::Opcode unsignedI8, Air::Opcode signedI8, Air::Opcode unsignedI16, Air::Opcode signedI16, Air::Opcode i32, Air::Opcode i64, Air::Opcode f32, Air::Opcode f64>
-    constexpr Air::Opcode NODELETE simdOpcode(SIMDLane lane, SIMDSignMode signMode)
+    NODELETE constexpr Air::Opcode simdOpcode(SIMDLane lane, SIMDSignMode signMode)
     {
         if (scalarTypeIsFloatingPoint(lane)) {
             switch (elementByteSize(lane)) {
@@ -1502,6 +1486,153 @@ private:
     {
         SIMDValue* value = m_value->as<SIMDValue>();
         append(op, tmp(value->child(0)), tmp(value));
+    }
+
+    // ARM64 has no instruction for wasm i32x4.dot_i16x8_s, so VectorDotProduct is built from three.
+    // Below, pK = a[K] * b[K] with both lanes sign-extended to i32.
+    //
+    //   SMULL Vd.4S, Vn.4H, Vm.4H multiplies the low four i16 lanes into four i32 lanes:
+    //
+    //       a: [a0 a1 a2 a3 | a4 a5 a6 a7]
+    //       b: [b0 b1 b2 b3 | b4 b5 b6 b7]
+    //           \_________/
+    //                v
+    //       d: [p0 | p1 | p2 | p3]
+    //
+    //   SMULL2 Vd.4S, Vn.8H, Vm.8H does the same on the high four lanes:
+    //
+    //       a: [a0 a1 a2 a3 | a4 a5 a6 a7]
+    //       b: [b0 b1 b2 b3 | b4 b5 b6 b7]
+    //                         \_________/
+    //                              v
+    //       d: [p4 | p5 | p6 | p7]
+    //
+    //   ADDP Vd.4S, Vn.4S, Vm.4S joins n and m into one eight-lane row and adds each adjacent pair:
+    //
+    //       n: [n0 n1 n2 n3]   m: [m0 m1 m2 m3]
+    //           \_/   \_/          \_/   \_/
+    //       d: [n0+n1  n2+n3      m0+m1  m2+m3]
+    //
+    // Output lane i of a dot product is a[2i]*b[2i] + a[2i+1]*b[2i+1], which is exactly what the
+    // three produce together:
+    //
+    //   SMULL  low, a, b        low  = [p0 p1 p2 p3]
+    //   SMULL2 high, a, b       high = [p4 p5 p6 p7]
+    //   ADDP   d, low, high     d    = [p0+p1, p2+p3, p4+p5, p6+p7] = dot(a, b)
+    //
+    // Unrolled quantized matmul kernels add many dot products together:
+    //
+    //   acc + dot(a0, b0) + dot(a1, b1) + dot(a2, b2) + dot(a3, b3)
+    //
+    // Each lane of ADDP is a wrapping i32 add of two input lanes, and wrapping adds are associative and
+    // commutative, so the lane-wise sums can be taken before the pairing instead of after it:
+    //
+    //   dot(a0, b0) + dot(a1, b1) + ... = ADDP(SMULL(a0, b0) + SMULL(a1, b1) + ..., SMULL2(a0, b0) + SMULL2(a1, b1) + ...)
+    //
+    // SMLAL and SMLAL2 compute the same products as SMULL and SMULL2 but add them into the destination:
+    //
+    //   d (before): [d0       | d1       | d2       | d3      ]
+    //             + [a0*b0    | a1*b1    | a2*b2    | a3*b3   ]   (SMLAL)
+    //   d (after):  [d0+a0*b0 | d1+a1*b1 | d2+a2*b2 | d3+a3*b3]
+    //
+    // So N dot products cost SMULL + SMULL2 for the first, SMLAL + SMLAL2 for each further one, and a
+    // single ADDP, instead of three instructions each plus the adds joining them.
+    //
+    // The adds form a tree whose leaves are dot products, widening multiplies (VectorMulLow and
+    // VectorMulHigh), or any other value. Because every add in it is an i32x4 add, the leaves can be
+    // summed in any order. The tree is flattened into its leaves, the dot products are fused as above,
+    // the widening multiplies are accumulated onto the paired sum with SMLAL/SMLAL2 (or UMLAL/UMLAL2),
+    // and the remaining leaves are added with ADD. A leaf or inner add is absorbed only when this tree
+    // is its sole user; otherwise it is computed on its own and joins as an ordinary leaf.
+    bool tryEmitSumOfDotProducts()
+    {
+        ASSERT(isARM64());
+
+        // Every i32x4 add retries this on its own subtree, so bounding the walk keeps lowering linear.
+        static constexpr unsigned maxVisitedAdds = 8;
+        // A fused dot product keeps both of its inputs live until the root add instead of until the dot product.
+        static constexpr unsigned maxDotProducts = 6;
+
+        Vector<Value*, 8> dotProducts;
+        Vector<Value*, 8> multiplies;
+        Vector<Value*, 8> otherAddends;
+        Vector<Value*, 8> internalAdds;
+        unsigned visitedAdds = 0;
+
+        auto isFusableMultiply = [&](Value* value) {
+            if (value->opcode() != B3::VectorMulLow && value->opcode() != B3::VectorMulHigh)
+                return false;
+            return value->as<SIMDValue>()->simdLane() == SIMDLane::i32x4;
+        };
+
+        auto collect = [&](auto& collect, Value* addend) -> void {
+            if (!canBeInternal(addend)) {
+                otherAddends.append(addend);
+                return;
+            }
+            if (addend->opcode() == B3::VectorDotProduct && dotProducts.size() < maxDotProducts) {
+                dotProducts.append(addend);
+                return;
+            }
+            if (isFusableMultiply(addend)) {
+                multiplies.append(addend);
+                return;
+            }
+            if (addend->opcode() == B3::VectorAdd && addend->as<SIMDValue>()->simdLane() == SIMDLane::i32x4 && visitedAdds < maxVisitedAdds) {
+                ++visitedAdds;
+                size_t fusedLeaves = dotProducts.size() + multiplies.size();
+                size_t internalAddsSize = internalAdds.size();
+                size_t otherAddendsSize = otherAddends.size();
+                internalAdds.append(addend);
+                collect(collect, addend->child(0));
+                collect(collect, addend->child(1));
+                // Flattening a subtree with nothing to fuse would turn its balanced adds into a serial chain.
+                if (dotProducts.size() + multiplies.size() == fusedLeaves) {
+                    internalAdds.shrink(internalAddsSize);
+                    otherAddends.shrink(otherAddendsSize);
+                    otherAddends.append(addend);
+                }
+                return;
+            }
+            otherAddends.append(addend);
+        };
+        collect(collect, m_value->child(0));
+        collect(collect, m_value->child(1));
+
+        if (dotProducts.size() < 2)
+            return false;
+
+        for (Value* value : internalAdds)
+            commitInternal(value);
+        for (Value* value : dotProducts)
+            commitInternal(value);
+        for (Value* value : multiplies)
+            commitInternal(value);
+
+        // The dot product's inputs are i16x8 and its products are widened to i32x4.
+        Arg info = Arg::simdInfo({ SIMDLane::i32x4, SIMDSignMode::Signed });
+        Tmp low = m_code.newTmp(FP);
+        Tmp high = m_code.newTmp(FP);
+        append(Air::VectorMulLow, info, tmp(dotProducts[0]->child(0)), tmp(dotProducts[0]->child(1)), low);
+        append(Air::VectorMulHigh, info, tmp(dotProducts[0]->child(0)), tmp(dotProducts[0]->child(1)), high);
+        for (unsigned i = 1; i < dotProducts.size(); ++i) {
+            append(Air::VectorMulAddLow, info, tmp(dotProducts[i]->child(0)), tmp(dotProducts[i]->child(1)), low);
+            append(Air::VectorMulAddHigh, info, tmp(dotProducts[i]->child(0)), tmp(dotProducts[i]->child(1)), high);
+        }
+
+        // Defining the result last lets it share a register with a loop-carried accumulator addend.
+        Tmp result = tmp(m_value);
+        Tmp sum = otherAddends.isEmpty() ? result : low;
+        append(Air::VectorAddPairwise, Arg::simdInfo({ SIMDLane::i32x4, SIMDSignMode::None }), low, high, sum);
+        for (Value* multiply : multiplies) {
+            Air::Opcode opcode = multiply->opcode() == B3::VectorMulHigh ? Air::VectorMulAddHigh : Air::VectorMulAddLow;
+            append(opcode, Arg::simdInfo(multiply->as<SIMDValue>()->simdInfo()), tmp(multiply->child(0)), tmp(multiply->child(1)), sum);
+        }
+        for (unsigned i = 0; i < otherAddends.size(); ++i) {
+            Tmp destination = i + 1 == otherAddends.size() ? result : sum;
+            append(Air::VectorAdd, Arg::simdInfo(m_value->as<SIMDValue>()->simdInfo()), sum, tmp(otherAddends[i]), destination);
+        }
+        return true;
     }
 
     // i64x2 multiply has no native vector instruction on any of our targets.
@@ -1673,35 +1804,9 @@ private:
         }
 
         Tmp maskTmp = m_code.newTmp(FP);
-
-        {
-            v128_t towerOfPower { };
-            switch (simdInfo.lane) {
-            case SIMDLane::i32x4:
-                for (unsigned i = 0; i < 4; ++i)
-                    towerOfPower.u32x4[i] = 1 << i;
-                break;
-            case SIMDLane::i16x8:
-                for (unsigned i = 0; i < 8; ++i)
-                    towerOfPower.u16x8[i] = 1 << i;
-                break;
-            case SIMDLane::i8x16:
-                for (unsigned i = 0; i < 8; ++i)
-                    towerOfPower.u8x16[i] = 1 << i;
-                for (unsigned i = 0; i < 8; ++i)
-                    towerOfPower.u8x16[i + 8] = 1 << i;
-                break;
-            default:
-                RELEASE_ASSERT_NOT_REACHED();
-            }
-
-            // FIXME: this is bad, we should load
-            auto gpTmp = m_code.newTmp(GP);
-            append(Air::Move, Arg::bigImm(towerOfPower.u64x2[0]), gpTmp);
-            append(Air::VectorSplatInt64, gpTmp, maskTmp);
-            append(Air::Move, Arg::bigImm(towerOfPower.u64x2[1]), gpTmp);
-            append(Air::VectorReplaceLaneInt64, Arg::imm(1), gpTmp, maskTmp);
-        }
+        auto gpTmp = m_code.newTmp(GP);
+        append(Air::Move, Arg::immPtr(vectorBitmaskTower(simdInfo.lane)), gpTmp);
+        append(Air::MoveVector, Arg::addr(gpTmp), maskTmp);
 
         Tmp vectorTmp = m_code.newTmp(FP);
 
@@ -1845,6 +1950,11 @@ private:
                 break;
             }
             case ValueRep::LateRegister:
+                // A LateRegister input becomes an Arg::LateUse, whose live range covers both the
+                // early and the late point, so it interferes with either clobber set. Register
+                // becomes an early Arg::Use, which only reaches the early one.
+                stackmap->lateClobbered().remove(value.rep().reg());
+                [[fallthrough]];
             case ValueRep::Register: {
                 stackmap->earlyClobbered().remove(value.rep().reg());
                 Tmp dstTmp = Tmp(value.rep().reg());
@@ -1868,12 +1978,12 @@ private:
     template<typename CompareFunctor, typename TestFunctor, typename CompareDoubleFunctor, typename CompareFloatFunctor, typename CompareDoubleWithZeroFunctor, typename CompareFloatWithZeroFunctor>
     Inst createGenericCompare(
         Value* value,
-        const CompareFunctor& compare, // Signature: (Width, Arg relCond, Arg, Arg) -> Inst
-        const TestFunctor& test, // Signature: (Width, Arg resCond, Arg, Arg) -> Inst
-        const CompareDoubleFunctor& compareDouble, // Signature: (Arg doubleCond, Arg, Arg) -> Inst
-        const CompareFloatFunctor& compareFloat, // Signature: (Arg doubleCond, Arg, Arg) -> Inst
-        const CompareDoubleWithZeroFunctor& compareDoubleWithZero, // Signature: (Arg doubleCond, Arg) -> Inst
-        const CompareFloatWithZeroFunctor& compareFloatWithZero, // Signature: (Arg doubleCond, Arg) -> Inst
+        NOESCAPE const CompareFunctor& compare, // Signature: (Width, Arg relCond, Arg, Arg) -> Inst
+        NOESCAPE const TestFunctor& test, // Signature: (Width, Arg resCond, Arg, Arg) -> Inst
+        NOESCAPE const CompareDoubleFunctor& compareDouble, // Signature: (Arg doubleCond, Arg, Arg) -> Inst
+        NOESCAPE const CompareFloatFunctor& compareFloat, // Signature: (Arg doubleCond, Arg, Arg) -> Inst
+        NOESCAPE const CompareDoubleWithZeroFunctor& compareDoubleWithZero, // Signature: (Arg doubleCond, Arg) -> Inst
+        NOESCAPE const CompareFloatWithZeroFunctor& compareFloatWithZero, // Signature: (Arg doubleCond, Arg) -> Inst
         bool inverted = false)
     {
         // NOTE: This is totally happy to match comparisons that have already been computed elsewhere
@@ -2363,14 +2473,14 @@ private:
 
         CompareChainNode() = default;
 
-        bool NODELETE isComparison() const { return type == COMPARE; }
-        bool NODELETE isLogicOp() const { return type == AND || type == OR; }
-        bool NODELETE isLegalFirstCombine() const
+        NODELETE bool isComparison() const { return type == COMPARE; }
+        NODELETE bool isLogicOp() const { return type == AND || type == OR; }
+        NODELETE bool isLegalFirstCombine() const
         {
             return left->isComparison() && right->isComparison();
         }
 
-        void NODELETE setCondition(MacroAssembler::RelationalCondition cond) {
+        NODELETE void setCondition(MacroAssembler::RelationalCondition cond) {
           ASSERT(isLogicOp());
           relCond = cond;
           if (requiresNegation) {
@@ -2379,7 +2489,7 @@ private:
           }
         }
 
-        void NODELETE markRequiresNegation()
+        NODELETE void markRequiresNegation()
         {
             if (isComparison()) {
                 // Immediately negate the condition for leaf nodes
@@ -2409,7 +2519,7 @@ private:
 
     class CompareSequence {
     public:
-        void NODELETE setInitialCompare(Air::Opcode opcode, Value* left, Value* right)
+        NODELETE void setInitialCompare(Air::Opcode opcode, Value* left, Value* right)
         {
             m_initialLeft = left;
             m_initialRight = right;
@@ -2417,22 +2527,22 @@ private:
             m_hasInitialCompare = true;
         }
 
-        bool NODELETE hasInitialCompare() const { return m_hasInitialCompare; }
-        Value* NODELETE initialLeft() const { return m_initialLeft; }
-        Value* NODELETE initialRight() const { return m_initialRight; }
-        Air::Opcode NODELETE initialOpcode() const { return m_initialOpcode; }
+        NODELETE bool hasInitialCompare() const { return m_hasInitialCompare; }
+        NODELETE Value* initialLeft() const { return m_initialLeft; }
+        NODELETE Value* initialRight() const { return m_initialRight; }
+        NODELETE Air::Opcode initialOpcode() const { return m_initialOpcode; }
 
         void addConditionalCompare(Air::Opcode opcode, MacroAssembler::RelationalCondition ccmpCondition, MacroAssembler::RelationalCondition defaultFlags, Value* left, Value* right)
         {
             m_conditionalCompares.append({ ccmpCondition, defaultFlags, left, right, opcode });
         }
 
-        const Vector<ConditionalCompare, 16>& NODELETE conditionalCompares() const
+        NODELETE const Vector<ConditionalCompare, 16>& conditionalCompares() const
         {
             return m_conditionalCompares;
         }
 
-        size_t NODELETE size() const { return m_conditionalCompares.size(); }
+        NODELETE size_t size() const { return m_conditionalCompares.size(); }
 
     private:
         Value* m_initialLeft { nullptr };
@@ -2443,7 +2553,8 @@ private:
     };
 
 #if CPU(ARM64)
-    static bool NODELETE isComparisonOpcode(B3::Opcode opcode)
+
+    NODELETE static bool isComparisonOpcode(B3::Opcode opcode)
     {
         switch (opcode) {
         case Equal:
@@ -2462,7 +2573,7 @@ private:
         }
     }
 
-    static MacroAssembler::RelationalCondition NODELETE relationalConditionForOpcode(B3::Opcode opcode)
+    NODELETE static MacroAssembler::RelationalCondition relationalConditionForOpcode(B3::Opcode opcode)
     {
         switch (opcode) {
         case Equal:
@@ -2505,7 +2616,7 @@ private:
     //     └─────────────────┴─────┴─────┴─────┴─────┘
     // B3 LessThan maps to Below (ConditionLO = C==0) not LessThan (ConditionLT = N!=V)
     // B3 LessEqual maps to BelowOrEqual (ConditionLS = C==0 || Z==1) not LessThanOrEqual (ConditionLE = N!=V || Z==1)
-    static MacroAssembler::RelationalCondition NODELETE floatRelationalConditionForOpcode(B3::Opcode opcode)
+    NODELETE static MacroAssembler::RelationalCondition floatRelationalConditionForOpcode(B3::Opcode opcode)
     {
         switch (opcode) {
         case Equal:
@@ -2526,7 +2637,7 @@ private:
         }
     }
 
-    static Air::Opcode NODELETE compareOnFlagsOpcodeForType(B3::Type type)
+    NODELETE static Air::Opcode compareOnFlagsOpcodeForType(B3::Type type)
     {
         switch (type.kind()) {
         case Float:
@@ -2543,7 +2654,7 @@ private:
         }
     }
 
-    static Air::Opcode NODELETE compareConditionallyOnFlagsOpcodeForType(B3::Type type)
+    NODELETE static Air::Opcode compareConditionallyOnFlagsOpcodeForType(B3::Type type)
     {
         switch (type.kind()) {
         case Float:
@@ -2560,11 +2671,19 @@ private:
         }
     }
 
-    CompareChainNode* findCompareChain(Value* value, SegmentedVector<CompareChainNode>& nodes, Vector<CompareChainNode*, 16>& logicalNodes, Vector<Value*, 16> usedValues)
+    CompareChainNode* findCompareChain(Value* value, SegmentedVector<CompareChainNode>& nodes, Vector<CompareChainNode*, 16>& logicalNodes, Vector<Value*, 16>& usedValues)
     {
         dataLogLnIf(B3LowerToAirInternal::verbose, "    findCompareChain: nodes.size()=", nodes.size(), ", value=", pointerDump(value));
         if (!value)
             return nullptr;
+
+        // Roll back logicalNodes/usedValues unless rollback.release() is reached.
+        size_t savedLogicalSize = logicalNodes.size();
+        size_t savedUsedSize = usedValues.size();
+        auto rollback = makeScopeExit([&] {
+            logicalNodes.shrink(savedLogicalSize);
+            usedValues.shrink(savedUsedSize);
+        });
 
         B3::Opcode opcode = value->opcode();
         dataLogLnIf(B3LowerToAirInternal::verbose, "    findCompareChain: opcode=", opcode);
@@ -2605,6 +2724,7 @@ private:
                     dataLogLnIf(B3LowerToAirInternal::verbose, "    findCompareChain: applying negation to chain");
                     negatedChain->markRequiresNegation();
                     usedValues.append(value);
+                    rollback.release();
                     return negatedChain;
                 }
             }
@@ -2617,6 +2737,7 @@ private:
                 : relationalConditionForOpcode(opcode);
             dataLogLnIf(B3LowerToAirInternal::verbose, "    findCompareChain: created comparison node");
             usedValues.append(value);
+            rollback.release();
             return node;
         }
 
@@ -2634,6 +2755,9 @@ private:
 
             // Negation handling: detect (chain) == 0 pattern
             // This optimizes patterns like !(a && b) which become (a && b) == 0
+            //
+            // FIXME: is this guard reachable? value's children must have the same type, child(0) must be integral,
+            // unclear whether the recursive call to findCompareChain can return int64
             if (value->type() != Int32 && value->child(1)->isInt(1)) {
                 dataLogLnIf(B3LowerToAirInternal::verbose, "    findCompareChain: detected == 0 pattern, checking for negation");
                 CompareChainNode* negatedChain = findCompareChain(value->child(0), nodes, logicalNodes, usedValues);
@@ -2641,9 +2765,11 @@ private:
                     dataLogLnIf(B3LowerToAirInternal::verbose, "    findCompareChain: applying negation to chain");
                     negatedChain->markRequiresNegation();
                     usedValues.append(value);
+                    rollback.release();
                     return negatedChain;
                 }
             }
+            return nullptr;
         }
 
         // Check if this is a BitAnd or BitOr
@@ -2677,7 +2803,6 @@ private:
             // We don't allow combining two logic operations
             if (!leftNode->isComparison() && !rightNode->isComparison()) {
                 dataLogLnIf(B3LowerToAirInternal::verbose, "    findCompareChain: both children are logic ops, rejecting");
-                logicalNodes.clear();
                 return nullptr;
             }
 
@@ -2697,6 +2822,7 @@ private:
             logicalNodes.append(node);
             usedValues.append(value);
             dataLogLnIf(B3LowerToAirInternal::verbose, "    findCompareChain: created logic op node (", (opcode == BitAnd ? "AND" : "OR"), ")");
+            rollback.release();
             return node;
         }
 
@@ -2785,7 +2911,7 @@ private:
 
     // Check if an immediate can be encoded in a ccmp instruction.
     // ccmp supports 5-bit immediates (0-31 for ccmp, -31 to -1 for ccmn).
-    static bool NODELETE isValidConditionalCompareImmediate(int64_t value)
+    NODELETE static bool isValidConditionalCompareImmediate(int64_t value)
     {
         return -31 <= value && value <= 31;
     }
@@ -2793,7 +2919,7 @@ private:
     // Calculate the NZCV default flags for a condition.
     // This is what the flags will be set to if the ccmp predicate is false.
     // Strategy: set the MINIMUM flags needed to make the condition evaluate to true.
-    static unsigned NODELETE nzcvForCondition(MacroAssembler::RelationalCondition cond)
+    NODELETE static unsigned nzcvForCondition(MacroAssembler::RelationalCondition cond)
     {
         // NZCV bits: N=8, Z=4, C=2, V=1
         enum Flag : unsigned {
@@ -2912,6 +3038,141 @@ private:
         append(Air::BranchOnFlags, Arg::relCond(finalCondition));
 
         dataLogLnIf(B3LowerToAirInternal::verbose, "  ccmp optimization successful!");
+        return true;
+    }
+
+    // A BitOr tree of BitXor leaves is zero exactly when every leaf's operands are equal, so it can be
+    // tested as cmp + ccmp chain instead of materializing the eor/orr tree.
+    bool collectXorOrChain(Value* value, Vector<Value*, 8>& leaves, Vector<Value*, 16>& internals)
+    {
+        // Each of the at most maxCompareChainSize + 1 leaves can carry a ZExt32, so this bounds both the
+        // node count and the recursion depth on long left-deep BitOr chains.
+        static constexpr unsigned maxNodes = 3 * (maxCompareChainSize + 1);
+        if (internals.size() >= maxNodes)
+            return false;
+        if (!value->type().isInt() || !canBeInternal(value))
+            return false;
+        internals.append(value);
+        switch (value->opcode()) {
+        case BitXor:
+            if (leaves.size() > maxCompareChainSize)
+                return false;
+            leaves.append(value);
+            return true;
+        case ZExt32:
+            return collectXorOrChain(value->child(0), leaves, internals);
+        case BitOr:
+            return collectXorOrChain(value->child(0), leaves, internals) && collectXorOrChain(value->child(1), leaves, internals);
+        default:
+            return false;
+        }
+    }
+
+    // On success, the flags satisfy Equal if value is zero and NotEqual otherwise.
+    bool tryAppendXorOrChainCompare(Value* value)
+    {
+        if (value->opcode() != BitOr)
+            return false;
+
+        Vector<Value*, 8> leaves;
+        Vector<Value*, 16> internals;
+        if (!collectXorOrChain(value, leaves, internals))
+            return false;
+
+        auto operands = [](Value* leaf) -> std::pair<Value*, Value*> {
+            if (leaf->child(0)->hasInt() && !leaf->child(1)->hasInt())
+                return { leaf->child(1), leaf->child(0) };
+            return { leaf->child(0), leaf->child(1) };
+        };
+
+        // cmp takes a much wider immediate than ccmp, so start with a constant only cmp can encode.
+        auto needsCompareImmediate = [&](Value* leaf) {
+            Value* right = operands(leaf).second;
+            return imm(right) && !isValidConditionalCompareImmediate(right->asInt());
+        };
+        if (!needsCompareImmediate(leaves[0])) {
+            for (unsigned i = 1; i < leaves.size(); ++i) {
+                if (needsCompareImmediate(leaves[i])) {
+                    std::swap(leaves[0], leaves[i]);
+                    break;
+                }
+            }
+        }
+
+        auto compareImmediate = [&](unsigned index) -> Arg {
+            Value* right = operands(leaves[index]).second;
+            Type type = leaves[index]->type();
+            if (!index) {
+                if (Arg rightImm = imm(right); rightImm && isValidForm(compareOnFlagsOpcodeForType(type), Arg::Tmp, Arg::Imm))
+                    return rightImm;
+                return { };
+            }
+            if (right->hasInt() && isValidConditionalCompareImmediate(right->asInt()) && isValidForm(compareConditionallyOnFlagsOpcodeForType(type), Arg::Tmp, Arg::Imm, Arg::Imm, Arg::RelCond))
+                return imm(right);
+            return { };
+        };
+
+        // The cmp/ccmp chain saves one instruction per leaf over eor/orr + tst, but eor also encodes
+        // bitmask immediates, which cmp and ccmp would have to materialize into a register first.
+        unsigned extraMaterializations = 0;
+        for (unsigned i = 0; i < leaves.size(); ++i) {
+            Value* right = operands(leaves[i]).second;
+            if (!right->hasInt() || compareImmediate(i))
+                continue;
+            bool is32Bit = leaves[i]->type() == Int32;
+            uint64_t bits = is32Bit ? static_cast<uint32_t>(right->asInt()) : static_cast<uint64_t>(right->asInt());
+            if (!(is32Bit ? Arg::isValidBitImmForm(right->asInt()) : Arg::isValidBitImm64Form(right->asInt())))
+                continue;
+            unsigned halfwords = is32Bit ? 2 : 4;
+            unsigned zeroHalfwords = 0;
+            unsigned onesHalfwords = 0;
+            for (unsigned j = 0; j < halfwords; ++j) {
+                uint16_t halfword = static_cast<uint16_t>(bits >> (16 * j));
+                zeroHalfwords += !halfword;
+                onesHalfwords += halfword == 0xffff;
+            }
+            extraMaterializations += std::max(1u, halfwords - std::max(zeroHalfwords, onesHalfwords));
+        }
+        if (extraMaterializations >= leaves.size())
+            return false;
+
+        for (Value* internal : internals)
+            commitInternal(internal);
+
+        auto [firstLeft, firstRight] = operands(leaves[0]);
+        if (Arg rightImm = compareImmediate(0))
+            append(compareOnFlagsOpcodeForType(leaves[0]->type()), tmp(firstLeft), rightImm);
+        else
+            append(compareOnFlagsOpcodeForType(leaves[0]->type()), tmp(firstLeft), tmp(firstRight));
+
+        Arg mismatchFlags = imm(nzcvForCondition(MacroAssembler::NotEqual));
+        for (unsigned i = 1; i < leaves.size(); ++i) {
+            auto [left, right] = operands(leaves[i]);
+            Air::Opcode ccmpOpcode = compareConditionallyOnFlagsOpcodeForType(leaves[i]->type());
+            if (Arg rightImm = compareImmediate(i))
+                append(ccmpOpcode, tmp(left), rightImm, mismatchFlags, Arg::relCond(MacroAssembler::Equal));
+            else
+                append(ccmpOpcode, tmp(left), tmp(right), mismatchFlags, Arg::relCond(MacroAssembler::Equal));
+        }
+        return true;
+    }
+
+    bool tryEmitXorOrChainBranch(Value* branchValue)
+    {
+        Value* condition = branchValue->child(0);
+        MacroAssembler::RelationalCondition branchCondition = MacroAssembler::NotEqual;
+        Value* comparison = nullptr;
+        if ((condition->opcode() == Equal || condition->opcode() == NotEqual) && condition->child(1)->isInt(0)) {
+            if (condition->opcode() == Equal)
+                branchCondition = MacroAssembler::Equal;
+            comparison = condition;
+            condition = condition->child(0);
+        }
+
+        if (!tryAppendXorOrChainCompare(condition))
+            return false;
+        commitInternal(comparison);
+        append(Air::BranchOnFlags, Arg::relCond(branchCondition));
         return true;
     }
 #endif // CPU(ARM64)
@@ -3411,12 +3672,12 @@ private:
         append(Move, m_edx, tmp(m_value));
     }
     
-    Air::Opcode NODELETE loadLinkOpcode(Width width, bool fence)
+    NODELETE Air::Opcode loadLinkOpcode(Width width, bool fence)
     {
         return fence ? OPCODE_FOR_WIDTH(LoadLinkAcq, width) : OPCODE_FOR_WIDTH(LoadLink, width);
     }
     
-    Air::Opcode NODELETE storeCondOpcode(Width width, bool fence)
+    NODELETE Air::Opcode storeCondOpcode(Width width, bool fence)
     {
         return fence ? OPCODE_FOR_WIDTH(StoreCondRel, width) : OPCODE_FOR_WIDTH(StoreCond, width);
     }
@@ -4093,6 +4354,35 @@ private:
             if (tryAppendMultiplyWithExtend())
                 return;
 
+            auto tryAppendMultiplyNegOperand = [&] () -> bool {
+                // MNEG/FNMUL : d = (-n) * m or d = n * (-m).
+                Air::Opcode airOpcode = tryOpcodeForType(MultiplyNeg32, MultiplyNeg64, MultiplyNegDouble, MultiplyNegFloat, m_value->type());
+                if (!isValidForm(airOpcode, Arg::Tmp, Arg::Tmp, Arg::Tmp))
+                    return false;
+
+                Value* negated = nullptr;
+                Value* other = nullptr;
+                if (left->opcode() == Neg && canBeInternal(left)) {
+                    negated = left;
+                    other = right;
+                } else if (right->opcode() == Neg && canBeInternal(right)) {
+                    negated = right;
+                    other = left;
+                } else
+                    return false;
+
+                Value* negatedInput = negated->child(0);
+                if (m_locked.contains(negatedInput) || m_locked.contains(other))
+                    return false;
+
+                append(airOpcode, tmp(negatedInput), tmp(other), tmp(m_value));
+                commitInternal(negated);
+                return true;
+            };
+
+            if (tryAppendMultiplyNegOperand())
+                return;
+
             appendBinOp<Mul32, Mul64, MulDouble, MulFloat, Commutative>(left, right);
             return;
         }
@@ -4460,7 +4750,7 @@ private:
             // This pattern is super useful on both x86 and ARM64, since the inversion of the CAS result
             // can be done with zero cost on x86 (just flip the set from E to NE) and it's a progression
             // on ARM64 (since STX returns 0 on success, so ordinarily we have to flip it).
-            if (right->isInt(1) && left->opcode() == AtomicWeakCAS && canBeInternal(left)) {
+            if (right->isInt(1) && left->opcode() == AtomicWeakCAS && canBeInternal(left) && !crossesInterference(left)) {
                 commitInternal(left);
                 appendCAS(left, true);
                 return;
@@ -5010,8 +5300,12 @@ private:
             return;
         }
 
-        case MemoryCopy:
-        case MemoryFill: {
+        case MemoryMove:
+        case MemoryFill8:
+        case MemoryFill16:
+        case MemoryFill32:
+        case MemoryFill64:
+        case MemoryFill128: {
             // They should be lowered already.
             RELEASE_ASSERT_NOT_REACHED();
             return;
@@ -5032,6 +5326,16 @@ private:
         case B3::VectorReplaceLane: {
             SIMDValue* value = m_value->as<SIMDValue>();
             auto lane = value->simdLane();
+            if (!value->immediate() && value->child(0)->isV128(vectorAllZeros()) && (lane == SIMDLane::f32x4 || lane == SIMDLane::f64x2)) {
+                Air::Opcode loadZeroOpcode = lane == SIMDLane::f32x4 ? Air::VectorLoad32Zero : Air::VectorLoad64Zero;
+                ArgPromise addr = loadPromise(value->child(1));
+                if (addr && isValidForm(loadZeroOpcode, addr.kind(), Arg::Tmp)) {
+                    if (canBeInternal(value->child(0)))
+                        commitInternal(value->child(0));
+                    append(addr.inst(loadZeroOpcode, value, addr.consume(*this), tmp(value)));
+                    return;
+                }
+            }
             auto replacementScalar = tmp(value->child(1));
             Tmp result = tmp(value);
             append(Air::MoveVector, tmp(value->child(0)), result);
@@ -5242,6 +5546,11 @@ private:
             return;
         case B3::VectorAdd:
             if (isARM64()) {
+                auto* outerValue = m_value->as<SIMDValue>();
+                SIMDLane outerLane = outerValue->simdLane();
+                if (outerLane == SIMDLane::i32x4 && tryEmitSumOfDotProducts())
+                    return;
+
                 // Try to fuse integer multiply-accumulate patterns into UMLAL/SMLAL
                 // and UMLAL2/SMLAL2. These compute `Vd = Vd + (Vn * Vm) widened` on
                 // the low (UMLAL/SMLAL) or upper (UMLAL2/SMLAL2) half of each input,
@@ -5258,8 +5567,6 @@ private:
                 // (i8x16 has no widening MLAL form). In case C the two operands can
                 // mix Low and High freely. This is the quantized-matmul pattern
                 // where a 16-byte load is consumed as extmul_low + extmul_high.
-                auto* outerValue = m_value->as<SIMDValue>();
-                SIMDLane outerLane = outerValue->simdLane();
                 if (outerLane == SIMDLane::i16x8 || outerLane == SIMDLane::i32x4 || outerLane == SIMDLane::i64x2) {
                     enum class MulKind : uint8_t { Low, High };
 
@@ -5410,33 +5717,27 @@ private:
             return;
         case B3::VectorOr: {
 #if CPU(ARM64)
-            // Try to match XAR (XOR-and-rotate-right) pattern for i64x2.
-            // Pattern: VectorOr(VectorShl(x, constK), VectorShr(x, constK))
-            // or VectorOr(VectorAdd(x, x), VectorShr(x, constK)) after strength reduction.
-            // When x = VectorXor(a, b), emit XAR(a, b, rotateRight).
+            // Match XAR (XOR-and-rotate-right) for i64x2: VectorOr of a left shift and an unsigned
+            // right shift of the same x = VectorXor(a, b), with constant amounts summing to 64,
+            // becomes XAR(a, b, rotateRight). Strength reduction turns a left shift by 1 into
+            // VectorAdd(x, x), so that counts as a left shift too.
             if (isARM64_SHA3()) {
                 Value* left = m_value->child(0);
                 Value* right = m_value->child(1);
 
                 auto tryMatchXAR = [&]() -> bool {
-                    // Each child of VectorOr should be either:
-                    // - VectorShl:i64x2(x, constK) — a left shift by constant
-                    // - VectorShr:i64x2(x, constK) — a right shift by constant
-                    // - VectorAdd:i64x2(x, x) — equivalent to shl-by-1 (from strength reduction)
-                    // We need one left-shift and one right-shift on the same value x,
-                    // with shift amounts summing to 64.
-
                     struct ShiftInfo {
                         Value* shiftedValue { nullptr };
                         int8_t amount { 0 }; // positive = left shift, negative = right shift
                     };
 
                     auto extractShift = [&](Value* v) -> std::optional<ShiftInfo> {
+                        // Vector shifts use the shift amount modulo the lane width.
                         if (v->opcode() == B3::VectorShl && v->as<SIMDValue>()->simdLane() == SIMDLane::i64x2 && v->child(1)->hasInt32())
-                            return ShiftInfo { v->child(0), static_cast<int8_t>(v->child(1)->asInt32()) };
+                            return ShiftInfo { v->child(0), static_cast<int8_t>(v->child(1)->asInt32() & 63) };
 
-                        if (v->opcode() == B3::VectorShr && v->as<SIMDValue>()->simdLane() == SIMDLane::i64x2 && v->child(1)->hasInt32())
-                            return ShiftInfo { v->child(0), static_cast<int8_t>(-v->child(1)->asInt32()) };
+                        if (v->opcode() == B3::VectorShr && v->as<SIMDValue>()->simdLane() == SIMDLane::i64x2 && v->as<SIMDValue>()->signMode() == SIMDSignMode::Unsigned && v->child(1)->hasInt32())
+                            return ShiftInfo { v->child(0), static_cast<int8_t>(-(v->child(1)->asInt32() & 63)) };
 
                         // We lowered left-shift by 1 to VectorAdd(x, x)
                         if (v->opcode() == B3::VectorAdd && v->as<SIMDValue>()->simdLane() == SIMDLane::i64x2
@@ -5508,8 +5809,8 @@ private:
         }
         case B3::VectorXor: {
 #if CPU(ARM64)
-            // VectorXor(VectorXor(a, b), c) → EOR3(a, b, c)
-            // VectorXor(a, VectorXor(b, c)) → EOR3(b, c, a)
+            // VectorXor(VectorXor(a, b), c) -> EOR3(a, b, c)
+            // VectorXor(a, VectorXor(b, c)) -> EOR3(b, c, a)
             if (isARM64_SHA3()) {
                 for (unsigned childIdx = 0; childIdx < 2; ++childIdx) {
                     Value* inner = m_value->child(childIdx);
@@ -5605,6 +5906,8 @@ private:
                 case SIMDLane::f32x4:
                     if (value->signMode() == SIMDSignMode::Signed)
                         append(Air::VectorTruncSat, Arg::simdInfo(value->simdInfo()), v, result, m_code.newTmp(B3::GP), m_code.newTmp(B3::FP), m_code.newTmp(B3::FP));
+                    else if (value->opcode() == B3::VectorRelaxedTruncSat)
+                        append(VectorRelaxedTruncUnsignedFloat32, v, result, m_code.newTmp(B3::GP), m_code.newTmp(B3::FP), m_code.newTmp(B3::FP));
                     else
                         append(VectorTruncSatUnsignedFloat32, v, result, m_code.newTmp(B3::GP), m_code.newTmp(B3::FP), m_code.newTmp(B3::FP));
                     return;
@@ -5932,15 +6235,23 @@ private:
             if (m_value->child(0)->opcode() == AtomicStrongCAS
                 && m_value->child(0)->as<AtomicValue>()->isCanonicalWidth()
                 && m_value->child(0)->child(0) == m_value->child(1)
-                && canBeInternal(m_value->child(0))) {
+                && canBeInternal(m_value->child(0))
+                && !crossesInterference(m_value->child(0))) {
                 ASSERT(!m_locked.contains(m_value->child(0)->child(1)));
                 ASSERT(!m_locked.contains(m_value->child(1)));
-                
+
                 commitInternal(m_value->child(0));
                 appendCAS(m_value->child(0), m_value->opcode() == NotEqual);
                 return;
             }
-                
+
+#if CPU(ARM64)
+            if (m_value->child(1)->isInt(0) && tryAppendXorOrChainCompare(m_value->child(0))) {
+                append(Air::SetOnFlags, Arg::relCond(m_value->opcode() == Equal ? MacroAssembler::Equal : MacroAssembler::NotEqual), tmp(m_value));
+                return;
+            }
+#endif
+
             m_insts.last().append(createCompare(m_value));
             return;
         }
@@ -6461,32 +6772,17 @@ private:
             return;
         }
 
-        case Set: {
-            Value* value = m_value->child(0);
-            const Vector<Tmp>& variableTmps = m_variableToTmps.get(m_value->as<VariableValue>()->variable());
-            forEachImmOrTmpOrZeroReg(value, [&] (Arg immOrTmpOrZeroReg, Type type, unsigned index) {
-                moveToTmp(relaxedMoveForType(type), immOrTmpOrZeroReg, variableTmps[index]);
-            });
+        case Set:
+        case Get:
+            RELEASE_ASSERT_NOT_REACHED();
             return;
-        }
-
-        case Get: {
-            // Snapshot the value of the Get. It may change under us because you could do:
-            // a = Get(var)
-            // Set(@x, var)
-            // @a => this should get the value of the Get before the Set, i.e. not @x.
-
-            const Vector<Tmp>& variableTmps = m_variableToTmps.get(m_value->as<VariableValue>()->variable());
-            forEachImmOrTmp(m_value, [&] (Arg tmp, Type type, unsigned index) {
-                append(relaxedMoveForType(type), variableTmps[index], tmp.tmp());
-            });
-            return;
-        }
 
         case Branch: {
             if (canBeInternal(m_value->child(0))) {
 #if CPU(ARM64)
                 if (tryEmitConditionalCompareChain(m_value))
+                    return;
+                if (tryEmitXorOrChainBranch(m_value))
                     return;
 #endif
 
@@ -6570,22 +6866,26 @@ private:
                     break;
                 }
                 case AtomicWeakCAS:
-                    commitInternal(branchChild);
-                    appendCAS(branchChild, false);
-                    return;
-                    
+                    if (!crossesInterference(branchChild)) {
+                        commitInternal(branchChild);
+                        appendCAS(branchChild, false);
+                        return;
+                    }
+                    break;
+
                 case AtomicStrongCAS:
                     // A branch is a comparison to zero.
                     // FIXME: Teach this to match patterns that arise from subwidth CAS.
                     // https://bugs.webkit.org/show_bug.cgi?id=169250
                     if (branchChild->child(0)->isInt(0)
-                        && branchChild->as<AtomicValue>()->isCanonicalWidth()) {
+                        && branchChild->as<AtomicValue>()->isCanonicalWidth()
+                        && !crossesInterference(branchChild)) {
                         commitInternal(branchChild);
                         appendCAS(branchChild, true);
                         return;
                     }
                     break;
-                    
+
                 case Equal:
                 case NotEqual:
                     // FIXME: Teach this to match patterns that arise from subwidth CAS.
@@ -6593,7 +6893,8 @@ private:
                     if (branchChild->child(0)->opcode() == AtomicStrongCAS
                         && branchChild->child(0)->as<AtomicValue>()->isCanonicalWidth()
                         && canBeInternal(branchChild->child(0))
-                        && branchChild->child(0)->child(0) == branchChild->child(1)) {
+                        && branchChild->child(0)->child(0) == branchChild->child(1)
+                        && !crossesInterference(branchChild->child(0))) {
                         commitInternal(branchChild);
                         commitInternal(branchChild->child(0));
                         appendCAS(branchChild->child(0), branchChild->opcode() == NotEqual);
@@ -6787,10 +7088,9 @@ private:
     IndexSet<Value*> m_locked; // These are values that will have no Tmp in Air.
     IndexMap<Value*, Tmp> m_valueToTmp; // These are values that must have a Tmp in Air. We say that a Value* with a non-null Tmp is "pinned".
     IndexMap<Value*, Tmp> m_phiToTmp; // Each Phi gets its own Tmp.
-    UncheckedKeyHashMap<Value*, Vector<Tmp>> m_tupleValueToTmps; // This is the same as m_valueToTmp for Values that are Tuples.
-    UncheckedKeyHashMap<Value*, Vector<Tmp>> m_tuplePhiToTmps; // This is the same as m_phiToTmp for Phis that are Tuples.
+    HashMap<Value*, Vector<Tmp>> m_tupleValueToTmps; // This is the same as m_valueToTmp for Values that are Tuples.
+    HashMap<Value*, Vector<Tmp>> m_tuplePhiToTmps; // This is the same as m_phiToTmp for Phis that are Tuples.
     IndexMap<B3::BasicBlock*, Air::BasicBlock*> m_blockToBlock;
-    UncheckedKeyHashMap<Variable*, Vector<Tmp>> m_variableToTmps;
 
     UseCounts m_useCounts;
     PhiChildren m_phiChildren;
@@ -6806,7 +7106,7 @@ private:
     Value* m_value;
 
     PatchpointSpecial* m_patchpointSpecial { nullptr };
-    UncheckedKeyHashMap<CheckSpecial::Key, CheckSpecial*> m_checkSpecials;
+    HashMap<CheckSpecial::Key, CheckSpecial*> m_checkSpecials;
 
     Procedure& m_procedure;
     Code& m_code;
@@ -6829,7 +7129,7 @@ void lowerToAir(Procedure& procedure)
     lowerToAir.run();
 }
 
-} } // namespace JSC::B3
+} // namespace JSC::B3
 
 #if !ASSERT_ENABLED
 IGNORE_RETURN_TYPE_WARNINGS_END

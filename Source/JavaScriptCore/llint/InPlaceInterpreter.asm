@@ -1,4 +1,4 @@
-# Copyright (C) 2023-2025 Apple Inc. All rights reserved.
+# Copyright (C) 2023-2026 Apple Inc. All rights reserved.
 #
 # Redistribution and use in source and binary forms, with or without
 # modification, are permitted provided that the following conditions
@@ -60,7 +60,6 @@
 # registers (sc0, sc1, sc2, sc3)
 
 const alignIPInt = constexpr JSC::IPInt::alignIPInt
-const alignAtomicIPInt = constexpr JSC::IPInt::alignAtomicIPInt
 const alignArgumInt = constexpr JSC::IPInt::alignArgumInt
 const alignUInt = constexpr JSC::IPInt::alignUInt
 const alignMInt = constexpr JSC::IPInt::alignMInt
@@ -147,6 +146,7 @@ const UnboxedWasmCalleeStackSlot = CallerFrame - constexpr Wasm::numberOfIPIntCa
 const WasmToJSScratchSpaceSize = constexpr Wasm::WasmToJSScratchSpaceSize
 const WasmToJSCallableFunctionSlot = constexpr Wasm::WasmToJSCallableFunctionSlot
 const WasmToJSIPIntReturnPCSlot = constexpr Wasm::WasmToJSIPIntReturnPCSlot
+const WasmToJSIPIntMCSlot = constexpr Wasm::WasmToJSIPIntMCSlot
 
 const IPIntCalleeSaveSpaceAsVirtualRegisters = constexpr Wasm::numberOfIPIntCalleeSaveRegisters + constexpr Wasm::numberOfIPIntInternalRegisters
 const IPIntCalleeSaveSpaceStackAligned = (IPIntCalleeSaveSpaceAsVirtualRegisters * SlotSize + StackAlignment - 1) & ~StackAlignmentMask
@@ -213,16 +213,85 @@ macro advanceMCByReg(amount)
     addp amount, MC
 end
 
-macro decodeLEBVarUInt(dst, cursor, scratch1, scratch2)
-    loadb [cursor], dst
-    addp 1, cursor
-    bbb dst, 0x80, .done
+# Reads the byte at cursor and steps cursor past it; ARM64 does both in one post-indexed load.
+macro loadbAndAdvance(cursor, dst)
+    if ARM64 or ARM64E
+        loadbinc [cursor], dst, 1
+    else
+        loadb [cursor], dst
+        addp 1, cursor
+    end
+end
+
+# See LEBDecoder.h for a summary of how LEBDecoding works. We should try to keep these in sync.
+# cursor has already stepped past the first byte, so the window's last byte is at 6[cursor].
+macro loadLEBWindow(cursor, window, terminators, slowPath)
+    loadp Wasm::IPIntCallee::m_bytecodeEnd[ws0], window
+    leap 6[cursor], terminators
+    bpa terminators, window, slowPath
+    loadq -1[cursor], window
+    move window, terminators
+    notq terminators
+    andq 0x8080808080808080, terminators
+    btqz terminators, slowPath
+end
+
+macro orLEBPayload(bytes, dst, scratch, index, mask)
+    urshiftq bytes, index, scratch
+    andq mask, scratch
+    orq scratch, dst
+end
+
+macro gatherLEBPayloads5(bytes, dst, scratch)
+    andq bytes, 0x7f, dst
+    orLEBPayload(bytes, dst, scratch, 1, 0x3f80)
+    orLEBPayload(bytes, dst, scratch, 2, 0x1fc000)
+    orLEBPayload(bytes, dst, scratch, 3, 0xfe00000)
+    orLEBPayload(bytes, dst, scratch, 4, 0x7f0000000)
+end
+
+macro gatherLEBPayloads8(bytes, dst, scratch)
+    gatherLEBPayloads5(bytes, dst, scratch)
+    orLEBPayload(bytes, dst, scratch, 5, 0x3f800000000)
+    orLEBPayload(bytes, dst, scratch, 6, 0x1fc0000000000)
+    orLEBPayload(bytes, dst, scratch, 7, 0xfe000000000000)
+end
+
+# Masks window to the number's bytes and fills the bits above them with its sign.
+macro takeSignedLEBWindow(dst, cursor, window, terminators)
+    move terminators, dst
+    negq dst
+    andq dst, terminators
+    tzcntq terminators, dst
+    urshiftq 3, dst
+    addp dst, cursor
+    urshiftq terminators, 1, dst
+    andq window, dst
+    negq dst
+    subq 1, terminators
+    andq terminators, window
+    orq dst, window
+end
+
+# The decodeMultiByteLEBVar macros expect dst to hold the first byte, which has bit 7 set, and cursor
+# to have stepped past it.
+macro decodeMultiByteLEBVarUInt(dst, cursor, scratch1, scratch2, gatherLEBPayloads)
+    validateOpcodeConfig(scratch2)
+if ARM64 or ARM64E
+    loadLEBWindow(cursor, scratch1, scratch2, .byteLoop)
+    tzcntq scratch2, dst
+    urshiftq 3, dst
+    addp dst, cursor
+    subq 1, scratch2
+    andq scratch2, scratch1
+    gatherLEBPayloads(scratch1, dst, scratch2)
+    jmp .done
+.byteLoop:
+end
     andq 0x7f, dst
     move 7, scratch1
-    validateOpcodeConfig(scratch2)
 .loop:
-    loadb [cursor], scratch2
-    addp 1, cursor
+    loadbAndAdvance(cursor, scratch2)
     bbb scratch2, 0x80, .lastByte
     andq 0x7f, scratch2
     lshiftq scratch1, scratch2
@@ -236,16 +305,42 @@ macro decodeLEBVarUInt(dst, cursor, scratch1, scratch2)
 .done:
 end
 
-macro decodeLEBVarSInt32(dst, cursor, scratch1, scratch2)
-    loadb [cursor], dst
-    addp 1, cursor
-    bbb dst, 0x80, .singleByte
+macro decodeMultiByteLEBVarUInt32(dst, cursor, scratch1, scratch2)
+    decodeMultiByteLEBVarUInt(dst, cursor, scratch1, scratch2, gatherLEBPayloads5)
+end
+
+macro decodeMultiByteLEBVarUInt64(dst, cursor, scratch1, scratch2)
+    decodeMultiByteLEBVarUInt(dst, cursor, scratch1, scratch2, gatherLEBPayloads8)
+end
+
+macro decodeLEBVarUInt32(dst, cursor, scratch1, scratch2)
+    loadbAndAdvance(cursor, dst)
+    bbb dst, 0x80, .done
+    decodeMultiByteLEBVarUInt32(dst, cursor, scratch1, scratch2)
+.done:
+end
+
+macro decodeLEBVarUInt64(dst, cursor, scratch1, scratch2)
+    loadbAndAdvance(cursor, dst)
+    bbb dst, 0x80, .done
+    decodeMultiByteLEBVarUInt64(dst, cursor, scratch1, scratch2)
+.done:
+end
+
+macro decodeMultiByteLEBVarSInt32(dst, cursor, scratch1, scratch2)
+    validateOpcodeConfig(scratch2)
+if ARM64 or ARM64E
+    loadLEBWindow(cursor, scratch1, scratch2, .byteLoop)
+    takeSignedLEBWindow(dst, cursor, scratch1, scratch2)
+    gatherLEBPayloads5(scratch1, dst, scratch2)
+    zxi2q dst, dst
+    jmp .done
+.byteLoop:
+end
     andq 0x7f, dst
     move 7, scratch1
-    validateOpcodeConfig(scratch2)
 .loop:
-    loadb [cursor], scratch2
-    addp 1, cursor
+    loadbAndAdvance(cursor, scratch2)
     bbb scratch2, 0x80, .lastByte
     andq 0x7f, scratch2
     lshiftq scratch1, scratch2
@@ -268,23 +363,24 @@ macro decodeLEBVarSInt32(dst, cursor, scratch1, scratch2)
 .noSignExtend:
     lshiftq scratch1, scratch2
     ori scratch2, dst # Ensure output is always upper zero-cleared.
-    jmp .done
-.singleByte:
-    lshifti 25, dst
-    rshifti 25, dst
 .done:
 end
 
-macro decodeLEBVarSInt64(dst, cursor, scratch1, scratch2)
-    loadb [cursor], dst
-    addp 1, cursor
-    bbb dst, 0x80, .singleByte
+macro decodeMultiByteLEBVarSInt64(dst, cursor, scratch1, scratch2)
+    validateOpcodeConfig(scratch2)
+if ARM64 or ARM64E
+    loadLEBWindow(cursor, scratch1, scratch2, .byteLoop)
+    takeSignedLEBWindow(dst, cursor, scratch1, scratch2)
+    gatherLEBPayloads8(scratch1, dst, scratch2)
+    lshiftq 8, dst
+    rshiftq 8, dst
+    jmp .done
+.byteLoop:
+end
     andq 0x7f, dst
     move 7, scratch1
-    validateOpcodeConfig(scratch2)
 .loop:
-    loadb [cursor], scratch2
-    addp 1, cursor
+    loadbAndAdvance(cursor, scratch2)
     bbb scratch2, 0x80, .lastByte
     andq 0x7f, scratch2
     lshiftq scratch1, scratch2
@@ -307,17 +403,12 @@ macro decodeLEBVarSInt64(dst, cursor, scratch1, scratch2)
 .noSignExtend:
     lshiftq scratch1, scratch2
     orq scratch2, dst
-    jmp .done
-.singleByte:
-    lshiftq 57, dst
-    rshiftq 57, dst
 .done:
 end
 
 macro skipLEB128(cursor, scratch)
 .loop:
-    loadb [cursor], scratch
-    addp 1, cursor
+    loadbAndAdvance(cursor, scratch)
     bbaeq scratch, 0x80, .loop
 end
 
@@ -375,7 +466,7 @@ macro reservedOpcode(opcode)
 end
 
 macro atomicInstructionLabel(instrname)
-    aligned _ipint%instrname%_atomic_validate alignAtomicIPInt
+    aligned _ipint%instrname%_atomic_validate alignIPInt
     _ipint%instrname%_atomic_validate:
     _ipint%instrname%:
 end
@@ -421,8 +512,7 @@ if X86_64
     loadp UnboxedWasmCalleeStackSlot[cfr], ws0
 end
     loadp Wasm::IPIntCallee::m_bytecode[ws0], t0
-    negp t0
-    addp PC, t0
+    subp PC, t0, t0
     storei t0, CallSiteIndex[cfr]
 end
 
@@ -446,7 +536,7 @@ macro operationCall(fn)
     pop MC, PC
 end
 
-macro operationCallMayThrowImpl(fn, sizeOfExtraRegistersPreserved)
+macro operationCallMayThrowImpl(fn, exceptionLabel)
     saveCallSiteIndex()
     validateOpcodeConfig(a0)
 
@@ -457,8 +547,18 @@ macro operationCallMayThrowImpl(fn, sizeOfExtraRegistersPreserved)
         push ws0, ws0
     end
     fn()
-    bpneq r1, (constexpr JSC::IPInt::SlowPathExceptionTag), .continuation
+    bpeq r1, (constexpr JSC::IPInt::SlowPathExceptionTag), exceptionLabel
+    if ARM64 or ARM64E
+        loadp [sp], ws0
+        addp MachineRegisterSize * 2, sp
+    end
+    pop MC, PC
+end
 
+# The throwing half of operationCallMayThrowImpl. It lives out of line, once per value of
+# sizeOfExtraRegistersPreserved, so that a handler calling an operation still fits in one
+# alignIPInt-sized dispatch slot.
+macro operationCallMayThrowExceptionTail(sizeOfExtraRegistersPreserved)
     storei r0, ArgumentCountIncludingThis + LowWordOffset[cfr]
     if ARM64 or ARM64E
         move cfr, a1
@@ -469,21 +569,15 @@ macro operationCallMayThrowImpl(fn, sizeOfExtraRegistersPreserved)
         addp sizeOfExtraRegistersPreserved + (2 * MachineRegisterSize), sp
     end
     jmp _wasm_throw_from_slow_path_trampoline
-.continuation:
-    if ARM64 or ARM64E
-        loadp [sp], ws0
-        addp MachineRegisterSize * 2, sp
-    end
-    pop MC, PC
 end
 
 macro operationCallMayThrow(fn)
-    operationCallMayThrowImpl(fn, 0)
+    operationCallMayThrowImpl(fn, _ipint_operation_call_exception)
 end
 
 macro operationCallMayThrowPreservingVolatileRegisters(fn)
     preserveWasmVolatileRegisters()
-    operationCallMayThrowImpl(fn, (NumberOfVolatileGPRs * MachineRegisterSize) + (NumberOfWasmArgumentFPRs * VectorRegisterSize))
+    operationCallMayThrowImpl(fn, _ipint_operation_call_exception_preserving_volatile_registers)
     restoreWasmVolatileRegisters()
 end
 
@@ -501,10 +595,11 @@ end
 end
 
 # OSR
-macro ipintPrologueOSR(increment)
+macro ipintPrologueOSR()
 if WEBASSEMBLY_BBQJIT
     loadp UnboxedWasmCalleeStackSlot[cfr], ws0
-    baddis increment, Wasm::IPIntCallee::m_tierUpCounter + Wasm::IPIntTierUpCounter::m_counter[ws0], .continue
+    loadi Wasm::IPIntCallee::m_tierUpPrologueIncrement[ws0], ws1
+    baddis ws1, Wasm::IPIntCallee::m_tierUpCounter + Wasm::IPIntTierUpCounter::m_counter[ws0], .continue
 
     preserveWasmArgumentRegisters()
 
@@ -535,15 +630,13 @@ if WEBASSEMBLY_BBQJIT
 end # WEBASSEMBLY_BBQJIT
 end
 
-macro ipintLoopOSR(increment)
+# The tier-up half of the loop opcode. It lives out of line so that the opcode still fits in one
+# alignIPInt-sized dispatch slot; it either enters BBQ or falls through back into the interpreter.
+macro ipintLoopOSRTierUp()
 if WEBASSEMBLY_BBQJIT
-    validateOpcodeConfig(ws0)
-    loadp UnboxedWasmCalleeStackSlot[cfr], ws0
-    baddis increment, Wasm::IPIntCallee::m_tierUpCounter + Wasm::IPIntTierUpCounter::m_counter[ws0], .continue
-
     move cfr, a1
     move PC, a2
-    # Add 1 to the index due to WTF::UncheckedKeyHashMap not supporting 0 as a key
+    # Add 1 to the index due to WTF::HashMap not supporting 0 as a key
     addq 1, a2
     move sp, a3
     operationCall(macro() cCall4(_ipint_extern_loop_osr) end)
@@ -562,14 +655,14 @@ if WEBASSEMBLY_BBQJIT
 
 .recover:
     loadp UnboxedWasmCalleeStackSlot[cfr], ws0
-.continue:
 end
 end
 
-macro ipintEpilogueOSR(increment)
+macro ipintEpilogueOSR()
 if WEBASSEMBLY_BBQJIT
     loadp UnboxedWasmCalleeStackSlot[cfr], ws0
-    baddis increment, Wasm::IPIntCallee::m_tierUpCounter + Wasm::IPIntTierUpCounter::m_counter[ws0], .continue
+    loadi Wasm::IPIntCallee::m_tierUpEpilogueIncrement[ws0], ws1
+    baddis ws1, Wasm::IPIntCallee::m_tierUpCounter + Wasm::IPIntTierUpCounter::m_counter[ws0], .continue
 
     move cfr, a1
     operationCall(macro() cCall2(_ipint_extern_epilogue_osr) end)
@@ -915,8 +1008,7 @@ end
     getWebAssemblyFunctionAndSetNativeCalleeAndInstance(ws1, ws0)
 
     # Load callee entrypoint
-    loadp WebAssemblyFunction::m_importableFunction + Wasm::WasmOrJSImportableFunction::entrypointLoadLocation[ws1], ws0
-    loadp [ws0], ws0
+    loadp WebAssemblyFunction::m_importableFunction + Wasm::WasmOrJSImportableFunction::entrypoint[ws1], ws0
 
     # Set the callee's interpreter Wasm::Callee
     transferp WebAssemblyFunction::m_importableFunction + Wasm::WasmOrJSImportableFunction::boxedCallee[ws1], constexpr (CallFrameSlot::callee - CallerFrameAndPC::sizeInRegisters) * 8[sp]
@@ -1035,6 +1127,7 @@ op(wasm_to_js_wrapper_entry, macro()
     subp (WasmToJSScratchSpaceSize + RegisterSpaceScratchSize), sp
 
     storep PC, WasmToJSIPIntReturnPCSlot[cfr]
+    storep MC, WasmToJSIPIntMCSlot[cfr]
 
     loadp CodeBlock[cfr], ws0
     storep ws0, WasmToJSCallableFunctionSlot[cfr]
@@ -1162,14 +1255,11 @@ end
 
 op(wasm_ipint_check_debugger_hook_and_throw_trap, macro ()
     handleDebuggerTrapIfNeeded()
-    # r0 == 0 i.e. DebuggerTrapStatus::ResolvedByDebugger i.e. this was purely a debugger trap / breakpoint,
-    #              and has been handled.  We should continue executing because it's not a Wasm trap.
-    # r0 == 1 i.e. DebuggerTrapStatus::NotResolvedByDebugger i.e. this was a fatal Wasm trap.  We should
-    #              throw it to terminate Wasm execution.
-    btpz r0, .continue
+    # r0 is the displaced opcode to resume with, or Unreachable (0) to throw.
+    btpz r0, .throwTrap
+    dispatchIPIntOpcode(r0)
+.throwTrap:
     jmp _wasm_throw_from_slow_path_trampoline
-.continue:
-    nextIPIntInstruction()
 end)
 
 op(wasm_throw_from_slow_path_trampoline, macro ()
@@ -1251,8 +1341,7 @@ if WEBASSEMBLY and (ARM64 or ARM64E or X86_64)
     argumINTFinish()
 
     loadp CodeBlock[cfr], wasmInstance
-    # OSR Check
-    ipintPrologueOSR(5)
+    ipintPrologueOSR()
     move cfr, a1
     operationCall(macro() cCall2(_ipint_extern_prepare_function_body) end)
     move r0, ws0

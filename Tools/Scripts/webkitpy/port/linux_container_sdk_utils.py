@@ -145,6 +145,8 @@ def _strip_unix_path_prefix(value):
 
 def _get_at_spi_bus_socket_or_dir_and_var(xdg):
     """Find the AT-SPI bus socket, or the directory containing it."""
+    xdg_dir = os.path.join(xdg, 'at-spi')
+
     def _socket_or_none(addr):
         path = _strip_unix_path_prefix(addr or '')
         try:
@@ -152,10 +154,13 @@ def _get_at_spi_bus_socket_or_dir_and_var(xdg):
         except OSError:
             return None
 
+    def _socket_or_xdg_dir(path):
+        return xdg_dir if os.path.dirname(path) == xdg_dir else path
+
     # 1. AT_SPI_BUS_ADDRESS env var has precedence if defined
     path = _socket_or_none(os.environ.get('AT_SPI_BUS_ADDRESS'))
     if path:
-        return path, 'AT_SPI_BUS_ADDRESS'
+        return _socket_or_xdg_dir(path), 'AT_SPI_BUS_ADDRESS'
 
     # 2. Ask the session bus
     try:
@@ -167,12 +172,11 @@ def _get_at_spi_bus_socket_or_dir_and_var(xdg):
         if m:
             path = _socket_or_none(m.group(1))
             if path:
-                return path, None
+                return _socket_or_xdg_dir(path), None
     except (FileNotFoundError, subprocess.TimeoutExpired, OSError):
         pass
 
     # 3 Fallback to usual directory
-    xdg_dir = os.path.join(xdg, 'at-spi')
     if os.path.isdir(xdg_dir):
         return xdg_dir, None
 
@@ -218,6 +222,22 @@ def _container_hostname():
     if len(hostname) > 63:
         hostname = hostname[:63]
     return hostname
+
+
+def _device_args(directory):
+    # In a user-namespaced pod, nodes are host nodes bind-mounted over regular
+    # files. podman --device <dir> skips them, lstat() does not.
+    args = []
+    for root, dirs, files in os.walk(directory):
+        dirs.sort()
+        for name in sorted(files):
+            path = os.path.join(root, name)
+            try:
+                if stat.S_ISCHR(os.lstat(path).st_mode):
+                    args += ['--device', path]
+            except FileNotFoundError:
+                pass
+    return args
 
 
 def _running_inside_container():
@@ -330,16 +350,20 @@ def _build_podman_run_args(pinned_version):
     # Devices: gamepads, GPU, NVIDIA via CDI when available. Binding the host's
     # entire /dev shadows the container's, so under --tty crun cannot create
     # /dev/console from the pty in a nested rootless pod (the pod's /dev has
-    # none). Inside a container, let crun own /dev; GPU is passed explicitly.
-    if not _running_inside_container():
+    # none). Inside a container, let crun own /dev and pass each node.
+    if _running_inside_container():
+        gpu_args = _device_args('/dev/dri')
+        if not gpu_args and os.path.isdir('/dev/dri'):
+            print("WARNING: No device node found in /dev/dri, or it cannot be read.", file=sys.stderr)
+        args += gpu_args + _device_args('/dev/input')
+    else:
         args += ['-v', '/dev:/dev:rslave']
+        for directory in ['/dev/dri', '/dev/input']:
+            if os.path.isdir(directory):
+                args += ['--device', directory]
     args += ['--mount', 'type=devpts,destination=/dev/pts']
     if os.path.isdir('/run/udev'):
         args += ['-v', '/run/udev:/run/udev']
-    if os.path.isdir('/dev/dri'):
-        args += ['--device', '/dev/dri']
-    if os.path.isdir('/dev/input'):
-        args += ['--device', '/dev/input']
     if os.path.exists('/etc/cdi/nvidia.yaml') or os.path.exists('/var/run/cdi/nvidia.yaml'):
         args += ['--device', 'nvidia.com/gpu=all']
 

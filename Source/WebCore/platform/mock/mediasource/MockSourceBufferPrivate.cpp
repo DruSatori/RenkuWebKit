@@ -46,7 +46,7 @@ namespace WebCore {
 
 class MockMediaSample final : public MediaSample {
 public:
-    static Ref<MockMediaSample> create(const MockSampleBox& box) { return adoptRef(*new MockMediaSample(box)); }
+    NODELETE static Ref<MockMediaSample> create(const MockSampleBox& box) { return adoptRef(*new MockMediaSample(box)); }
     virtual ~MockMediaSample() = default;
 
 private:
@@ -71,7 +71,7 @@ private:
     Ref<MediaSample> createNonDisplayingCopy() const override;
     Ref<MediaSample> createCopyWithAdjustedStartTime(const MediaTime& offset) const override;
 
-    unsigned NODELETE generation() const { return m_box.generation(); }
+    NODELETE unsigned generation() const { return m_box.generation(); }
 
     MockSampleBox m_box;
     TrackID m_id;
@@ -231,11 +231,11 @@ bool MockSourceBufferPrivate::canSetMinimumUpcomingPresentationTime(TrackID) con
     return true;
 }
 
-bool MockSourceBufferPrivate::canSwitchToType(const ContentType& contentType)
+bool MockSourceBufferPrivate::canSwitchToType(const MIMEType& mimeType)
 {
     MediaEngineSupportParameters parameters {
         .platformType = PlatformMediaDecodingType::MediaSource,
-        .type = contentType
+        .type = mimeType
     };
     return MockMediaPlayerMediaSource::supportsType(parameters) != MediaPlayer::SupportsType::IsNotSupported;
 }

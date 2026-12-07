@@ -75,7 +75,7 @@ inline JSValue opEnumeratorGetByVal(JSGlobalObject* globalObject, JSValue baseVa
     }
     case JSPropertyNameEnumerator::OwnStructureMode: {
         if (baseValue.isCell()) [[likely]] {
-            if (baseValue.asCell()->structureID() == enumerator->cachedStructureID()) {
+            if (baseValue.asCell()->structureID() == enumerator->cachedStructureIDForNamesAndOffsets()) {
                 // We'll only match the structure ID if the base is an object.
                 ASSERT(index < enumerator->endStructurePropertyIndex());
                 RELEASE_AND_RETURN(scope, baseValue.getObject()->getDirect(index < enumerator->cachedInlineCapacity() ? index : index - enumerator->cachedInlineCapacity() + firstOutOfLineOffset));
@@ -186,7 +186,7 @@ static ALWAYS_INLINE void putDirectWithReify(VM& vm, JSGlobalObject* globalObjec
     if (isJSFunction) {
         JSFunction* jsFunction = uncheckedDowncast<JSFunction>(baseObject);
 
-        if (propertyName == vm.propertyNames->prototype) {
+        if (propertyName == Identifiers::prototypeAtom()) {
             slot.disableCaching();
             if (FunctionRareData* rareData = jsFunction->rareData())
                 rareData->clear("Store to prototype property of a function");
@@ -220,7 +220,7 @@ static ALWAYS_INLINE void putDirectAccessorWithReify(VM& vm, JSGlobalObject* glo
     auto scope = DECLARE_THROW_SCOPE(vm);
     bool isJSFunction = baseObject->inherits<JSFunction>();
     if (isJSFunction) {
-        ASSERT(propertyName != vm.propertyNames->prototype);
+        ASSERT(propertyName != Identifiers::prototypeAtom());
         uncheckedDowncast<JSFunction>(baseObject)->reifyLazyPropertyIfNeeded<>(vm, globalObject, propertyName);
         RETURN_IF_EXCEPTION(scope, void());
     }
@@ -244,6 +244,11 @@ inline JSArray* allocateNewArrayBuffer(VM& vm, Structure* structure, JSCellButte
         ASSERT(hasSlowPutArrayStorage(structure->indexingMode()));
         ASSERT(globalObject->isHavingABadTime());
 
+        // DFG StoreBarrierInsertionPhase requires that a node does not run any GC safepoints
+        // after the node result is allocated (so that GC cannot yet see the result). So
+        // skip GC across switchToSlowPutArrayStorage allocations. The ForAWhile means the
+        // scope exit will not run the GC even if it was deferred during the scope.
+        DeferGCForAWhile deferGC(vm);
         result->switchToSlowPutArrayStorage(vm);
         ASSERT(result->butterfly() != immutableButterfly->toButterfly());
         ASSERT(!result->butterfly()->arrayStorage()->m_sparseMap.get());
@@ -325,7 +330,6 @@ JSC_DECLARE_COMMON_SLOW_PATH(slow_path_throw_static_error);
 JSC_DECLARE_COMMON_SLOW_PATH(slow_path_instanceof_custom_from_instanceof);
 JSC_DECLARE_COMMON_SLOW_PATH(slow_path_throw_static_error_from_instanceof);
 JSC_DECLARE_COMMON_SLOW_PATH(slow_path_new_promise);
-JSC_DECLARE_COMMON_SLOW_PATH(slow_path_new_generator);
 JSC_DECLARE_COMMON_SLOW_PATH(slow_path_new_async_function_generator);
 JSC_DECLARE_COMMON_SLOW_PATH(slow_path_new_array_with_spread);
 JSC_DECLARE_COMMON_SLOW_PATH(slow_path_new_array_with_species);
@@ -337,6 +341,13 @@ JSC_DECLARE_COMMON_SLOW_PATH(iterator_open_try_fast_wide32);
 JSC_DECLARE_COMMON_SLOW_PATH(iterator_next_try_fast_narrow);
 JSC_DECLARE_COMMON_SLOW_PATH(iterator_next_try_fast_wide16);
 JSC_DECLARE_COMMON_SLOW_PATH(iterator_next_try_fast_wide32);
+JSC_DECLARE_COMMON_SLOW_PATH(iterator_next_fast_array_narrow);
+JSC_DECLARE_COMMON_SLOW_PATH(iterator_next_fast_array_wide16);
+JSC_DECLARE_COMMON_SLOW_PATH(iterator_next_fast_array_wide32);
+JSC_DECLARE_COMMON_SLOW_PATH(iterator_next_fast_string_narrow);
+JSC_DECLARE_COMMON_SLOW_PATH(iterator_next_fast_string_wide16);
+JSC_DECLARE_COMMON_SLOW_PATH(iterator_next_fast_string_wide32);
+JSC_DECLARE_COMMON_SLOW_PATH(slow_path_iterator_close_check);
 JSC_DECLARE_COMMON_SLOW_PATH(async_iterator_open_try_fast_narrow);
 JSC_DECLARE_COMMON_SLOW_PATH(async_iterator_open_try_fast_wide16);
 JSC_DECLARE_COMMON_SLOW_PATH(async_iterator_open_try_fast_wide32);

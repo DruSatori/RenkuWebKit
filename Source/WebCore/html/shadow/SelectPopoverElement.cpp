@@ -26,11 +26,15 @@
 #include "config.h"
 #include "SelectPopoverElement.h"
 
+#include "AXObjectCache.h"
 #include "Document.h"
 #include "HTMLSelectElement.h"
+#include "NodeDocument.h"
+#include "PopoverData.h"
+#include "PseudoClassChangeInvalidation.h"
 #include "ShadowRoot.h"
 #include "StyleAppearance.h"
-#include "StyleComputedStyle+GettersInlines.h"
+#include "StyleChange.h"
 #include <wtf/TZoneMallocInlines.h>
 
 namespace WebCore {
@@ -55,25 +59,42 @@ HTMLSelectElement* SelectPopoverElement::selectElement() const
     return dynamicDowncast<HTMLSelectElement>(shadowRoot->host());
 }
 
+bool SelectPopoverElement::supportsBaseAppearance(StyleAppearance appearance) const
+{
+    return appearance == StyleAppearance::Base || appearance == StyleAppearance::BaseSelect;
+}
+
 void SelectPopoverElement::didAttachRenderers()
 {
     HTMLDivElement::didAttachRenderers();
 
-    CheckedPtr style = computedStyle();
-    bool newIsAppearanceBase = style && style->usedAppearance() == StyleAppearance::Base;
+    if (RefPtr select = selectElement())
+        select->closePickerIfNoLongerBaseAppearance();
+}
 
-    if (m_wasBaseAppearancePicker && !newIsAppearanceBase) {
-        if (RefPtr select = selectElement(); select && select->popupIsVisible())
-            select->queuePickerCloseForAppearanceChange();
-    }
+void SelectPopoverElement::didRecalcStyle(OptionSet<Style::Change> styleChange)
+{
+    HTMLDivElement::didRecalcStyle(styleChange);
 
-    m_wasBaseAppearancePicker = newIsAppearanceBase;
+    if (!styleChange.contains(Style::Change::Renderer))
+        return;
+    RefPtr select = selectElement();
+    if (CheckedPtr cache = protect(document())->existingAXObjectCache(); cache && select)
+        cache->onSelectPickerStyleChange(*select);
+}
+
+void SelectPopoverElement::setPopoverVisibilityState(PopoverVisibilityState visibilityState)
+{
+    std::optional<Style::PseudoClassChangeInvalidation> styleInvalidation;
+    if (RefPtr select = selectElement())
+        styleInvalidation.emplace(*select, CSSSelector::PseudoClass::Open, visibilityState == PopoverVisibilityState::Showing);
+    HTMLDivElement::setPopoverVisibilityState(visibilityState);
 }
 
 void SelectPopoverElement::popoverWasHidden()
 {
     if (RefPtr select = selectElement()) {
-        select->setPopupIsVisible(false);
+        select->clearPickerOpeningMouseLocation();
         select->focus();
     }
 }

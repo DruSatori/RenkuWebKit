@@ -47,7 +47,7 @@
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/text/MakeString.h>
 
-namespace JSC { namespace B3 {
+namespace JSC::B3 {
 
 WTF_MAKE_SEQUESTERED_ARENA_ALLOCATED_IMPL(Procedure);
 
@@ -215,21 +215,25 @@ void Procedure::resetReachability()
     
     // The common case is that this does not find any dead blocks.
     bool foundDead = false;
+    IndexSet<Value*> deadPhis;
     for (auto& block : m_blocks) {
-        if (isBlockDead(block.get())) {
-            foundDead = true;
-            break;
+        if (!isBlockDead(block.get()))
+            continue;
+        foundDead = true;
+        for (Value* value : *block) {
+            if (value->opcode() == Phi)
+                deadPhis.add(value);
         }
     }
     if (!foundDead)
         return;
     
-    resetValueOwners();
-
-    for (Value* value : values()) {
-        if (UpsilonValue* upsilon = value->as<UpsilonValue>()) {
-            if (isBlockDead(upsilon->phi()->owner))
-                upsilon->replaceWithNop();
+    if (!deadPhis.isEmpty()) {
+        for (Value* value : values()) {
+            if (UpsilonValue* upsilon = value->as<UpsilonValue>()) {
+                if (deadPhis.contains(upsilon->phi()))
+                    upsilon->replaceWithNop();
+            }
         }
     }
     
@@ -287,16 +291,14 @@ void Procedure::dump(PrintStream& out) const
 
 Vector<BasicBlock*> Procedure::blocksInPreOrder()
 {
-    Vector<BasicBlock*> result;
-    result.reserveInitialCapacity(size());
+    Vector<BasicBlock*> result(ReserveCapacityTag { }, size());
     appendNodesInOrder(cfg(), GraphOrder::PreOrder, result);
     return result;
 }
 
 Vector<BasicBlock*> Procedure::blocksInPostOrder()
 {
-    Vector<BasicBlock*> result;
-    result.reserveInitialCapacity(size());
+    Vector<BasicBlock*> result(ReserveCapacityTag { }, size());
     appendNodesInOrder(cfg(), GraphOrder::PostOrder, result);
     return result;
 }
@@ -304,6 +306,11 @@ Vector<BasicBlock*> Procedure::blocksInPostOrder()
 void Procedure::deleteVariable(Variable* variable)
 {
     m_variables.remove(variable);
+}
+
+void Procedure::deleteAllVariables()
+{
+    m_variables.clearAll();
 }
 
 void Procedure::deleteValue(Value* value)
@@ -567,7 +574,7 @@ void Procedure::appendIonGraphPass(ASCIILiteral passName)
                 value->dumpMeta(comma, stream);
                 auto effects = value->effects();
                 {
-                    CString string = toCString(effects);
+                    auto string = toUTF8CString(effects);
                     if (string.length())
                         stream.print(comma, string);
                 }
@@ -618,6 +625,6 @@ void Procedure::appendIonGraphPass(ASCIILiteral passName)
     m_ionGraphPasses->pushObject(pass);
 }
 
-} } // namespace JSC::B3
+} // namespace JSC::B3
 
 #endif // ENABLE(B3_JIT)

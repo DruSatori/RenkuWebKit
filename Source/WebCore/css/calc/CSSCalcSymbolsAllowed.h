@@ -43,8 +43,8 @@ public:
     CSSCalcSymbolsAllowed& operator=(CSSCalcSymbolsAllowed&&) = default;
     CSSCalcSymbolsAllowed(CSSCalcSymbolsAllowed&&) = default;
 
-    std::optional<CSSUnitType> NODELETE get(CSSValueID) const;
-    bool NODELETE contains(CSSValueID) const;
+    NODELETE std::optional<CSSUnitType> get(CSSValueID) const;
+    NODELETE bool contains(CSSValueID) const;
 
 private:
     // FIXME: A HashMap here is not ideal, as these tables are always constant expressions

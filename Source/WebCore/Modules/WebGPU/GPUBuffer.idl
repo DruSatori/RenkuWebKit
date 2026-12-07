@@ -35,13 +35,14 @@ typedef [EnforceRange] unsigned long GPUBufferUsageFlags;
     Exposed=(Window,Worker),
     SecureContext,
     CallTracer=InspectorCanvasCallTracer,
+    ReportExtraMemoryCost,
 ] interface GPUBuffer {
     readonly attribute GPUSize64 size;
     readonly attribute GPUBufferUsageFlags usage;
 
     readonly attribute GPUBufferMapState mapState;
 
-    Promise<undefined> mapAsync(GPUMapModeFlags mode, optional GPUSize64 offset = 0, optional GPUSize64 size);
+    [CallWith=RelevantScriptExecutionContext] Promise<undefined> mapAsync(GPUMapModeFlags mode, optional GPUSize64 offset = 0, optional GPUSize64 size);
     ArrayBuffer getMappedRange(optional GPUSize64 offset = 0, optional GPUSize64 size);
     [CallWith=CurrentScriptExecutionContext] undefined unmap();
 

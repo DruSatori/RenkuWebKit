@@ -33,6 +33,7 @@
 #import "MessageSenderInlines.h"
 #import "NetworkConnectionToWebProcess.h"
 #import "NetworkProcess.h"
+#import "NetworkRTCUtilitiesCocoa.h"
 #import "NetworkSessionCocoa.h"
 #import "NetworkTransportStream.h"
 #import "WebTransportSessionMessages.h"
@@ -43,12 +44,14 @@
 #import <WebCore/ExceptionCode.h>
 #import <WebCore/HTTPParsers.h>
 #import <WebCore/RFC8941.h>
+#import <WebCore/RegistrableDomain.h>
 #import <WebCore/WebTransportConnectionInfo.h>
 #import <WebCore/WebTransportConnectionStats.h>
 #import <WebCore/WebTransportReceiveStreamStats.h>
 #import <WebCore/WebTransportSendStreamStats.h>
 #import <pal/spi/cocoa/NetworkSPI.h>
 #import <wtf/BlockPtr.h>
+#import <wtf/Borrow.h>
 #import <wtf/CompletionHandler.h>
 #import <wtf/RetainPtr.h>
 #import <wtf/StdLibExtras.h>
@@ -161,7 +164,7 @@ static void didReceiveServerTrustChallenge(NetworkConnectionToWebProcess& connec
         RELEASE_ASSERT_NOT_REACHED();
     };
 
-    CheckedPtr sessionCocoa = downcast<NetworkSessionCocoa>(connectionToWebProcess.networkProcess().networkSession(connectionToWebProcess.sessionID()));
+    CheckedPtr sessionCocoa = downcast<NetworkSessionCocoa>(NetworkProcess::singleton().networkSession(connectionToWebProcess.sessionID()));
 
     if (sessionCocoa && sessionCocoa->fastServerTrustEvaluationEnabled()) {
         auto decisionHandler = makeBlockPtr([
@@ -175,7 +178,7 @@ static void didReceiveServerTrustChallenge(NetworkConnectionToWebProcess& connec
                 return;
             }
 
-            protect(connectionToWebProcess->networkProcess().authenticationManager())->didReceiveAuthenticationChallenge(connectionToWebProcess->sessionID(), pageID, &clientOrigin.topOrigin, challenge, NegotiatedLegacyTLS::No, WTF::move(challengeCompletionHandler));
+            protect(NetworkProcess::singleton().authenticationManager())->didReceiveAuthenticationChallenge(connectionToWebProcess->sessionID(), pageID, &clientOrigin.topOrigin, challenge, NegotiatedLegacyTLS::No, WTF::move(challengeCompletionHandler));
         });
 
 
@@ -183,7 +186,7 @@ static void didReceiveServerTrustChallenge(NetworkConnectionToWebProcess& connec
         return;
     }
 
-    protect(connectionToWebProcess.networkProcess().authenticationManager())->didReceiveAuthenticationChallenge(connectionToWebProcess.sessionID(), pageID, &clientOrigin.topOrigin, challenge.get(), NegotiatedLegacyTLS::No, WTF::move(challengeCompletionHandler));
+    protect(NetworkProcess::singleton().authenticationManager())->didReceiveAuthenticationChallenge(connectionToWebProcess.sessionID(), pageID, &clientOrigin.topOrigin, challenge.get(), NegotiatedLegacyTLS::No, WTF::move(challengeCompletionHandler));
 }
 
 static String joinProtocolStrings(const Vector<String>& protocols)
@@ -192,7 +195,7 @@ static String joinProtocolStrings(const Vector<String>& protocols)
     for (size_t i = 0; i < protocols.size(); ++i) {
         if (i)
             builder.append(", "_s);
-        builder.append('\"', protocols[i], '\"');
+        builder.append('\"', borrow(protocols)[i], '\"');
     }
     return builder.toString();
 }
@@ -207,15 +210,15 @@ static RetainPtr<nw_parameters_t> createParameters(NetworkConnectionToWebProcess
         protocols = joinProtocolStrings(options.protocols),
         additionalHeaders = WTF::move(additionalHeaders)
     ](nw_protocol_options_t options) {
-        nw_webtransport_options_set_is_unidirectional(options, false);
-        nw_webtransport_options_set_is_datagram(options, true);
-        nw_webtransport_options_add_connect_request_header(options, "origin", clientOrigin.utf8().data());
-        nw_webtransport_options_set_allow_joining_before_ready(options, true);
-        nw_webtransport_options_set_initial_max_streams_uni(options, maxStreamsUni);
-        nw_webtransport_options_set_initial_max_streams_bidi(options, maxStreamsBidi);
-        for (auto& header : additionalHeaders)
-            nw_webtransport_options_add_connect_request_header(options, header.key.latin1().data(), header.value.latin1().data());
-        nw_webtransport_options_add_connect_request_header(options, "wt-available-protocols", protocols.utf8().data());
+        MAYBE_SOFT_LINK(nw_webtransport_options_set_is_unidirectional)(options, false);
+        MAYBE_SOFT_LINK(nw_webtransport_options_set_is_datagram)(options, true);
+        MAYBE_SOFT_LINK(nw_webtransport_options_add_connect_request_header)(options, "origin", makeUTF8CString(clientOrigin).legacyCStringPointer());
+        MAYBE_SOFT_LINK(nw_webtransport_options_set_allow_joining_before_ready)(options, true);
+        MAYBE_SOFT_LINK(nw_webtransport_options_set_initial_max_streams_uni)(options, maxStreamsUni);
+        MAYBE_SOFT_LINK(nw_webtransport_options_set_initial_max_streams_bidi)(options, maxStreamsBidi);
+        for (auto& header : borrow(additionalHeaders))
+            MAYBE_SOFT_LINK(nw_webtransport_options_add_connect_request_header)(options, makeUTF8CString(header.key).legacyCStringPointer(), makeUTF8CString(header.value).legacyCStringPointer());
+        MAYBE_SOFT_LINK(nw_webtransport_options_add_connect_request_header)(options, "wt-available-protocols", makeUTF8CString(protocols).legacyCStringPointer());
     };
 
     auto configureTLS = [
@@ -225,7 +228,7 @@ static RetainPtr<nw_parameters_t> createParameters(NetworkConnectionToWebProcess
         hashes = std::exchange(options.serverCertificateHashes, { }),
         clientOrigin = WTF::move(clientOrigin)
     ](nw_protocol_options_t options) mutable {
-        RetainPtr securityOptions = adoptNS(nw_tls_copy_sec_protocol_options(options));
+        SUPPRESS_RETAINPTR_CTOR_ADOPT RetainPtr securityOptions = adoptNS(nw_tls_copy_sec_protocol_options(options));
         sec_protocol_options_set_peer_authentication_required(securityOptions.get(), true);
         sec_protocol_options_set_verify_block(securityOptions.get(), makeBlockPtr([
             // The configureTLS lambda can be called more than once, which means that
@@ -254,12 +257,32 @@ static RetainPtr<nw_parameters_t> createParameters(NetworkConnectionToWebProcess
 
     auto configureTCP = options.requireUnreliable ? NW_PARAMETERS_DISABLE_PROTOCOL : NW_PARAMETERS_DEFAULT_CONFIGURATION;
 
-    return adoptNS(nw_parameters_create_webtransport_http(configureWebTransport, configureTLS, configureQUIC, configureTCP));
+    SUPPRESS_RETAINPTR_CTOR_ADOPT RetainPtr parameters = adoptNS(MAYBE_SOFT_LINK(nw_parameters_create_webtransport_http)(configureWebTransport, configureTLS, configureQUIC, configureTCP));
+#if PLATFORM(IOS_FAMILY)
+    bool isSafari = WTF::IOSApplication::isMobileSafari() || WTF::IOSApplication::isSafariViewService() || WTF::IOSApplication::isAppleWebApp();
+#elif PLATFORM(MAC)
+    bool isSafari = WTF::MacApplication::isSafari();
+#else
+    bool isSafari = false;
+#endif
+    if (isSafari)
+        setNWParametersApplicationIdentifiers(parameters.get(), makeUTF8CString(NetworkProcess::singleton().uiProcessBundleIdentifier()), NetworkProcess::singleton().sourceApplicationAuditToken(), emptyString());
+    bool isTracker = isKnownTracker(WebCore::RegistrableDomain { url });
+    bool isFirstParty = WebCore::RegistrableDomain { clientOrigin.clientOrigin } == WebCore::RegistrableDomain { clientOrigin.topOrigin };
+    setNWParametersTrackerOptions(parameters.get(), false, isFirstParty, isTracker, IsRTC::No);
+
+    if (CheckedPtr sessionCocoa = downcast<NetworkSessionCocoa>(NetworkProcess::singleton().networkSession(connectionToWebProcess.sessionID())))
+        sessionCocoa->applyProxyConfigurationToNWParametersForWebTransport(parameters.get());
+
+    return parameters;
 }
 
 RefPtr<NetworkTransportSession> NetworkTransportSession::create(NetworkConnectionToWebProcess& connectionToWebProcess, WebTransportSessionIdentifier identifier, URL&& url, WebCore::WebTransportOptions&& options, Vector<KeyValuePair<String, String>>&& additionalHeaders, WebKit::WebPageProxyIdentifier&& pageID, WebCore::ClientOrigin&& clientOrigin)
 {
-    RetainPtr endpoint = adoptNS(nw_endpoint_create_url(url.string().utf8().data()));
+    if (CheckedPtr sessionCocoa = downcast<NetworkSessionCocoa>(NetworkProcess::singleton().networkSession(connectionToWebProcess.sessionID())); sessionCocoa && sessionCocoa->proxyConfigurationRequiresTCPProtocols())
+        return nullptr;
+
+    SUPPRESS_RETAINPTR_CTOR_ADOPT RetainPtr endpoint = adoptNS(nw_endpoint_create_url(makeUTF8CString(url.string()).legacyCStringPointer()));
     if (!endpoint) {
         ASSERT_NOT_REACHED();
         return nullptr;
@@ -271,13 +294,13 @@ RefPtr<NetworkTransportSession> NetworkTransportSession::create(NetworkConnectio
         return nullptr;
     }
 
-    RetainPtr groupDescriptor = adoptNS(nw_group_descriptor_create_multiplex(endpoint.get()));
+    SUPPRESS_RETAINPTR_CTOR_ADOPT RetainPtr groupDescriptor = adoptNS(nw_group_descriptor_create_multiplex(endpoint.get()));
     if (!groupDescriptor) {
         ASSERT_NOT_REACHED();
         return nullptr;
     }
 
-    RetainPtr connectionGroup = adoptNS(nw_connection_group_create(groupDescriptor.get(), parameters.get()));
+    SUPPRESS_RETAINPTR_CTOR_ADOPT RetainPtr connectionGroup = adoptNS(nw_connection_group_create(groupDescriptor.get(), parameters.get()));
     if (!connectionGroup) {
         ASSERT_NOT_REACHED();
         return nullptr;
@@ -310,16 +333,16 @@ void NetworkTransportSession::initialize(CompletionHandler<void(std::optional<We
             __block Vector<KeyValuePair<String, String>> responseHeaders;
             WebCore::WebTransportReliabilityMode reliabilityMode = WebCore::WebTransportReliabilityMode::Pending;
             if (RefPtr protectedThis = weakThis.get()) {
-                protectedThis->m_sessionMetadata = nw_connection_group_copy_protocol_metadata(protectedThis->m_connectionGroup.get(), adoptNS(nw_protocol_copy_webtransport_definition()).get());
+                SUPPRESS_RETAINPTR_CTOR_ADOPT protectedThis->m_sessionMetadata = nw_connection_group_copy_protocol_metadata(protectedThis->m_connectionGroup.get(), adoptNS(MAYBE_SOFT_LINK(nw_protocol_copy_webtransport_definition)()).get());
                 if (RetainPtr metadata = protectedThis->m_sessionMetadata) {
-                    nw_webtransport_metadata_set_remote_drain_handler(metadata.get(), makeBlockPtr([weakThis = WeakPtr { *protectedThis }] () mutable {
+                    MAYBE_SOFT_LINK(nw_webtransport_metadata_set_remote_drain_handler)(metadata.get(), makeBlockPtr([weakThis = WeakPtr { *protectedThis }] () mutable {
                         RefPtr protectedThis = weakThis.get();
                         if (!protectedThis)
                             return;
                         protectedThis->send(Messages::WebTransportSession::DidDrain());
                     }).get(), mainDispatchQueueSingleton());
-                    RetainPtr response = adoptNS(nw_webtransport_metadata_copy_connect_response(metadata.get()));
-                    nw_http_fields_access_value_by_name(response.get(), "wt-protocol", ^void(const char *value) {
+                    SUPPRESS_RETAINPTR_CTOR_ADOPT RetainPtr response = adoptNS(MAYBE_SOFT_LINK(nw_webtransport_metadata_copy_connect_response)(metadata.get()));
+                    MAYBE_SOFT_LINK(nw_http_fields_access_value_by_name)(response.get(), "wt-protocol", ^void(const char *value) {
                         if (auto parsedItem = RFC8941::parseItemStructuredFieldValue(String::fromUTF8(unsafeSpan(value)))) {
                             if (auto* stringValue = std::get_if<String>(&parsedItem->first)) {
                                 if (protectedThis->m_options.protocols.contains(*stringValue))
@@ -328,16 +351,16 @@ void NetworkTransportSession::initialize(CompletionHandler<void(std::optional<We
                         }
                     });
                     nw_http_fields_enumerate(response.get(), ^bool(const char *name, size_t nameLength, const char *value, size_t valueLength) {
-                        auto headerName = String(unsafeMakeSpan(name, nameLength)).convertToASCIILowercase();
+                        auto headerName = String::fromLatin1(unsafeMakeSpan(name, nameLength)).convertToASCIILowercase();
                         // Forbidden response header names must never reach WebContent.
                         // https://fetch.spec.whatwg.org/#forbidden-response-header-name
                         if (headerName != "wt-protocol"_s && !WebCore::isForbiddenResponseHeaderName(headerName)) {
-                            KeyValuePair<String, String> pair(WTF::move(headerName), String(unsafeMakeSpan(value, valueLength)));
+                            KeyValuePair<String, String> pair(WTF::move(headerName), String::fromLatin1(unsafeMakeSpan(value, valueLength)));
                             responseHeaders.append(WTF::move(pair));
                         }
                         return true;
                     });
-                    nw_webtransport_transport_mode_t transportMode = nw_webtransport_metadata_get_transport_mode(metadata.get());
+                    nw_webtransport_transport_mode_t transportMode = MAYBE_SOFT_LINK(nw_webtransport_metadata_get_transport_mode)(metadata.get());
                     if (transportMode == nw_webtransport_transport_mode_http3)
                         reliabilityMode = WebCore::WebTransportReliabilityMode::SupportsUnreliable;
                     else if (transportMode == nw_webtransport_transport_mode_http2)
@@ -351,9 +374,9 @@ void NetworkTransportSession::initialize(CompletionHandler<void(std::optional<We
                 if (RetainPtr metadata = protectedThis->m_sessionMetadata) {
                     std::optional<unsigned> sessionErrorCode;
                     String sessionErrorMessage;
-                    if (nw_webtransport_metadata_get_session_closed(metadata.get())) {
-                        sessionErrorCode = nw_webtransport_metadata_get_session_error_code(metadata.get());
-                        if (const char* errorMessage = nw_webtransport_metadata_get_session_error_message(metadata.get()))
+                    if (MAYBE_SOFT_LINK(nw_webtransport_metadata_get_session_closed)(metadata.get())) {
+                        sessionErrorCode = MAYBE_SOFT_LINK(nw_webtransport_metadata_get_session_error_code)(metadata.get());
+                        if (const char* errorMessage = MAYBE_SOFT_LINK(nw_webtransport_metadata_get_session_error_message)(metadata.get()))
                             sessionErrorMessage = String::fromUTF8(unsafeSpan(errorMessage));
                     }
                     protectedThis->send(Messages::WebTransportSession::DidFail(WTF::move(sessionErrorCode), WTF::move(sessionErrorMessage)));
@@ -389,16 +412,16 @@ void NetworkTransportSession::setupDatagramConnection(CompletionHandler<void(std
 {
     ASSERT(!m_datagramConnection);
 
-    RetainPtr webtransportOptions = adoptNS(nw_webtransport_create_options());
+    SUPPRESS_RETAINPTR_CTOR_ADOPT RetainPtr webtransportOptions = adoptNS(MAYBE_SOFT_LINK(nw_webtransport_create_options)());
     if (!webtransportOptions) {
         ASSERT_NOT_REACHED();
         return completionHandler(std::nullopt);
     }
-    nw_webtransport_options_set_is_unidirectional(webtransportOptions.get(), false);
-    nw_webtransport_options_set_is_datagram(webtransportOptions.get(), true);
-    nw_webtransport_options_set_allow_joining_before_ready(webtransportOptions.get(), true);
+    MAYBE_SOFT_LINK(nw_webtransport_options_set_is_unidirectional)(webtransportOptions.get(), false);
+    MAYBE_SOFT_LINK(nw_webtransport_options_set_is_datagram)(webtransportOptions.get(), true);
+    MAYBE_SOFT_LINK(nw_webtransport_options_set_allow_joining_before_ready)(webtransportOptions.get(), true);
 
-    m_datagramConnection = adoptNS(nw_connection_group_extract_connection(m_connectionGroup.get(), nil, webtransportOptions.get()));
+    SUPPRESS_RETAINPTR_CTOR_ADOPT lazyInitialize(m_datagramConnection, adoptNS(nw_connection_group_extract_connection(m_connectionGroup.get(), nil, webtransportOptions.get())));
     if (!m_datagramConnection) {
         ASSERT_NOT_REACHED();
         return completionHandler(std::nullopt);
@@ -499,15 +522,15 @@ void NetworkTransportSession::createStream(NetworkTransportStreamType streamType
     }
 
     ASSERT(streamType != NetworkTransportStreamType::IncomingUnidirectional);
-    RetainPtr webtransportOptions = adoptNS(nw_webtransport_create_options());
+    SUPPRESS_RETAINPTR_CTOR_ADOPT RetainPtr webtransportOptions = adoptNS(MAYBE_SOFT_LINK(nw_webtransport_create_options)());
     if (!webtransportOptions) {
         ASSERT_NOT_REACHED();
         return completionHandler(std::nullopt);
     }
-    nw_webtransport_options_set_is_unidirectional(webtransportOptions.get(), streamType != NetworkTransportStreamType::Bidirectional);
-    nw_webtransport_options_set_is_datagram(webtransportOptions.get(), false);
-    nw_webtransport_options_set_allow_joining_before_ready(webtransportOptions.get(), true);
-    RetainPtr connection = adoptNS(nw_connection_group_extract_connection(m_connectionGroup.get(), nil, webtransportOptions.get()));
+    MAYBE_SOFT_LINK(nw_webtransport_options_set_is_unidirectional)(webtransportOptions.get(), streamType != NetworkTransportStreamType::Bidirectional);
+    MAYBE_SOFT_LINK(nw_webtransport_options_set_is_datagram)(webtransportOptions.get(), false);
+    MAYBE_SOFT_LINK(nw_webtransport_options_set_allow_joining_before_ready)(webtransportOptions.get(), true);
+    SUPPRESS_RETAINPTR_CTOR_ADOPT RetainPtr connection = adoptNS(nw_connection_group_extract_connection(m_connectionGroup.get(), nil, webtransportOptions.get()));
     if (!connection) {
         ASSERT_NOT_REACHED();
         return completionHandler(std::nullopt);
@@ -563,11 +586,11 @@ void NetworkTransportSession::receiveDatagramLoop()
     }).get());
 }
 
-void NetworkTransportSession::terminate(WebCore::WebTransportSessionErrorCode code, CString&& message)
+void NetworkTransportSession::terminate(WebCore::WebTransportSessionErrorCode code, UTF8CString&& message)
 {
     if (m_sessionMetadata) {
-        nw_webtransport_metadata_set_session_error_code(m_sessionMetadata.get(), code);
-        nw_webtransport_metadata_set_session_error_message(m_sessionMetadata.get(), message.data());
+        MAYBE_SOFT_LINK(nw_webtransport_metadata_set_session_error_code)(m_sessionMetadata.get(), code);
+        MAYBE_SOFT_LINK(nw_webtransport_metadata_set_session_error_message)(m_sessionMetadata.get(), message.legacyCStringPointer());
     }
 
     if (m_datagramConnection)
@@ -583,7 +606,7 @@ void NetworkTransportSession::terminate(WebCore::WebTransportSessionErrorCode co
 bool NetworkTransportSession::isSessionClosed() const
 {
     if (m_sessionMetadata)
-        return nw_webtransport_metadata_get_session_closed(m_sessionMetadata.get());
+        return MAYBE_SOFT_LINK(nw_webtransport_metadata_get_session_closed)(m_sessionMetadata.get());
     return false;
 }
 
@@ -591,18 +614,18 @@ RetainPtr<sec_protocol_metadata_t> NetworkTransportSession::securityMetadata() c
 {
     if (!m_sessionMetadata)
         return nullptr;
-    switch (nw_webtransport_metadata_get_transport_mode(m_sessionMetadata.get())) {
+    switch (MAYBE_SOFT_LINK(nw_webtransport_metadata_get_transport_mode)(m_sessionMetadata.get())) {
     case nw_webtransport_transport_mode_unknown:
         return nullptr;
     case nw_webtransport_transport_mode_http2: {
-        RetainPtr tlsDefinition = adoptNS(nw_protocol_copy_tls_definition());
+        SUPPRESS_RETAINPTR_CTOR_ADOPT RetainPtr tlsDefinition = adoptNS(nw_protocol_copy_tls_definition());
         RetainPtr protocolMetadata = nw_connection_group_copy_protocol_metadata(m_connectionGroup.get(), tlsDefinition.get());
-        return adoptNS(nw_tls_copy_sec_protocol_metadata(protocolMetadata));
+        SUPPRESS_RETAINPTR_CTOR_ADOPT return adoptNS(nw_tls_copy_sec_protocol_metadata(protocolMetadata));
     }
     case nw_webtransport_transport_mode_http3: {
-        RetainPtr quicDefinition = adoptNS(nw_protocol_copy_quic_connection_definition());
+        SUPPRESS_RETAINPTR_CTOR_ADOPT RetainPtr quicDefinition = adoptNS(nw_protocol_copy_quic_connection_definition());
         RetainPtr protocolMetadata = nw_connection_group_copy_protocol_metadata(m_connectionGroup.get(), quicDefinition.get());
-        return adoptNS(nw_quic_connection_copy_sec_protocol_metadata(protocolMetadata.get()));
+        SUPPRESS_RETAINPTR_CTOR_ADOPT return adoptNS(nw_quic_connection_copy_sec_protocol_metadata(protocolMetadata.get()));
     }
     }
     ASSERT_NOT_REACHED();
@@ -614,7 +637,7 @@ void NetworkTransportSession::exportKeyingMaterial(std::span<const uint8_t> labe
     RetainPtr securityMetadata = this->securityMetadata();
     if (!securityMetadata)
         return completionHandler(std::nullopt);
-    RetainPtr data = adoptNS(sec_protocol_metadata_create_secret_with_context(securityMetadata.get(), label.size(), reinterpret_cast<const char*>(label.data()), context.size(), context.data(), outputLength));
+    SUPPRESS_RETAINPTR_CTOR_ADOPT RetainPtr data = adoptNS(sec_protocol_metadata_create_secret_with_context(securityMetadata.get(), label.size(), reinterpret_cast<const char*>(label.data()), context.size(), context.data(), outputLength));
     if (!data)
         return completionHandler(std::nullopt);
 

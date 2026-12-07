@@ -36,10 +36,11 @@ namespace WebCore {
 class MediaFragmentURIParser final {
 public:
     
-    MediaFragmentURIParser(const URL&);
+    NODELETE MediaFragmentURIParser(const URL&);
 
     MediaTime startTime();
     MediaTime endTime();
+    Vector<String> trackIdentifiers();
 
 private:
 
@@ -54,6 +55,7 @@ private:
     TimeFormat m_timeFormat;
     MediaTime m_startTime;
     MediaTime m_endTime;
+    Vector<String> m_trackIdentifiers;
     Vector<std::pair<String, String>> m_fragments;
 };
 

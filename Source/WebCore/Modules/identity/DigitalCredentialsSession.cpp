@@ -31,6 +31,8 @@
 #include "AbortSignal.h"
 #include "CredentialRequestCoordinator.h"
 #include "Document.h"
+#include "JSDOMConvertInterface.h"
+#include "JSDOMConvertNullable.h"
 #include "JSDOMPromiseDeferred.h"
 #include "TaskSource.h"
 #include <Logging.h>
@@ -87,7 +89,7 @@ void DigitalCredentialsSession::queueSettlement(Function<void(CredentialPromise&
     });
 }
 
-void DigitalCredentialsSession::settle(Function<void(CredentialPromise&)>&& settleFunction)
+void DigitalCredentialsSession::settle(NOESCAPE const Function<void(CredentialPromise&)>& settleFunction)
 {
     if (!m_promise) {
         abandon();

@@ -25,21 +25,24 @@
 
 #pragma once
 
+#if !__has_feature(objc_arc)
+#error This header requires ARC. Include it only from files compiled with -fobjc-arc.
+#endif
+
+#import "BindGroupLayout.h"
 #import "BindableResource.h"
 #import "ShaderStage.h"
+#import <WebGPU/WebGPUCpp.h>
 #import <wtf/EnumeratedArray.h>
 #import <wtf/FastMalloc.h>
 #import <wtf/HashTraits.h>
 #import <wtf/Ref.h>
-#import <wtf/RefCountedAndCanMakeWeakPtr.h>
 #import <wtf/TZoneMalloc.h>
 #import <wtf/Vector.h>
 #import <wtf/WeakPtr.h>
 
-struct WGPUBindGroupImpl {
-};
 
-namespace WebGPU {
+namespace WebGPU::Metal {
 
 class BindGroupLayout;
 class Device;
@@ -53,14 +56,14 @@ struct ExternalTextureIndices {
 };
 
 // https://gpuweb.github.io/gpuweb/#gpubindgroup
-class BindGroup : public RefCountedAndCanMakeWeakPtr<BindGroup>, public WGPUBindGroupImpl {
+class BindGroup final : public WebGPU::BindGroup {
     WTF_MAKE_TZONE_ALLOCATED(BindGroup);
 public:
     template <typename T>
     using ShaderStageArray = EnumeratedArray<ShaderStage, T, ShaderStage::Compute>;
     using SamplersContainer = HashMap<Ref<Sampler>, ShaderStageArray<std::optional<uint32_t>>>;
     struct BufferAndType {
-        WGPUBufferBindingType type;
+        BindGroupLayout::BufferBindingType type;
         uint64_t bindingSize;
         uint64_t bufferSize;
         uint32_t bindingIndex;
@@ -80,9 +83,9 @@ public:
 
     ~BindGroup();
 
-    void setLabel(String&&);
+    void setLabel(String&&) final;
 
-    bool NODELETE isValid() const;
+    NODELETE bool isValid() const final;
 
     id<MTLBuffer> vertexArgumentBuffer() const { return m_vertexArgumentBuffer; }
     id<MTLBuffer> fragmentArgumentBuffer() const { return m_fragmentArgumentBuffer; }
@@ -91,22 +94,32 @@ public:
     const Vector<BindableResources>& resources() const LIFETIME_BOUND { return m_resources; }
 
     Device& device() const { return m_device; }
-    static bool NODELETE allowedUsage(const OptionSet<BindGroupEntryUsage>&);
+    NODELETE static bool allowedUsage(const OptionSet<BindGroupEntryUsage>&);
     static NSString* usageName(const OptionSet<BindGroupEntryUsage>&);
-    static uint64_t NODELETE makeEntryMapKey(uint32_t baseMipLevel, uint32_t baseArrayLayer, WGPUTextureAspect);
+    NODELETE static uint64_t makeEntryMapKey(uint32_t baseMipLevel, uint32_t baseArrayLayer, WebGPU::TextureAspect);
 
     const BindGroupLayout* bindGroupLayout() const { return m_bindGroupLayout.get(); }
 
-    const BufferAndType* NODELETE dynamicBuffer(uint32_t) const;
-    uint32_t NODELETE dynamicOffset(uint32_t bindingIndex, const Vector<uint32_t>*) const;
+    NODELETE const BufferAndType* dynamicBuffer(uint32_t) const;
+    NODELETE uint32_t dynamicOffset(uint32_t bindingIndex, const Vector<uint32_t>*) const;
     bool rebindSamplersIfNeeded() const;
-    bool updateExternalTextures(ExternalTexture&);
+    bool updateExternalTextures(WebGPU::ExternalTexture&) final;
+    void releaseDestroyedResources();
     bool makeSubmitInvalid(ShaderStage, const BindGroupLayout*) const;
     const SamplersContainer& samplers() const LIFETIME_BOUND { return m_samplers; }
     uint32_t uniqueId() const { return m_uniqueIdentifier; }
     void validatedSuccessfully(uint32_t groupIndex, uint64_t pipelineIndex, uint32_t maxOffset) const;
-    bool NODELETE previouslyValidatedBindGroup(uint32_t groupIndex, uint64_t pipelineIndex, uint32_t maxOffset) const;
+    NODELETE bool previouslyValidatedBindGroup(uint32_t groupIndex, uint64_t pipelineIndex, uint32_t maxOffset) const;
     bool hasSamplers() const { return m_samplers.size(); }
+
+    // Counts live RenderBundles holding this bind group; see updateExternalTextures().
+    void addRenderBundleConsumer() const { ++m_renderBundleConsumerCount; }
+    void removeRenderBundleConsumer() const
+    {
+        ASSERT(m_renderBundleConsumerCount);
+        if (m_renderBundleConsumerCount)
+            --m_renderBundleConsumerCount;
+    }
 
 private:
     BindGroup(id<MTLBuffer> vertexArgumentBuffer, id<MTLBuffer> fragmentArgumentBuffer, id<MTLBuffer> computeArgumentBuffer, Vector<BindableResources>&&, const BindGroupLayout&, DynamicBuffersContainer&&, SamplersContainer&&, ShaderStageArray<ExternalTextureIndices>&&, uint32_t uniqueIdentifier, Device&);
@@ -118,13 +131,14 @@ private:
 
     const Ref<Device> m_device;
     Vector<BindableResources> m_resources;
-    RefPtr<const BindGroupLayout> m_bindGroupLayout;
+    const RefPtr<const BindGroupLayout> m_bindGroupLayout;
     DynamicBuffersContainer m_dynamicBuffers;
-    HashMap<uint32_t, uint32_t, DefaultHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> m_dynamicOffsetsIndices;
-    mutable HashMap<uint64_t, uint32_t, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> m_validatedBindGroup;
+    HashMap<uint32_t, uint32_t> m_dynamicOffsetsIndices;
+    mutable HashMap<uint64_t, uint32_t> m_validatedBindGroup;
     SamplersContainer m_samplers;
     ShaderStageArray<ExternalTextureIndices> m_externalTextureIndices;
     uint32_t m_uniqueIdentifier { 0 };
+    mutable size_t m_renderBundleConsumerCount { 0 };
 };
 
-} // namespace WebGPU
+} // namespace WebGPU::Metal

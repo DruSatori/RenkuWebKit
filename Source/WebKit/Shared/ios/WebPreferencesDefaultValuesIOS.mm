@@ -38,14 +38,10 @@
 
 namespace WebKit {
 
-#if ENABLE(TEXT_AUTOSIZING)
-
 bool defaultTextAutosizingUsesIdempotentMode()
 {
     return !PAL::currentUserInterfaceIdiomIsSmallScreen();
 }
-
-#endif
 
 #if ENABLE(MEDIA_SOURCE)
 
@@ -93,6 +89,38 @@ bool defaultWriteRichTextDataWhenCopyingOrDragging()
     // WebKit to write RTF and attributed string data.
     return !isAsyncTextInputFeatureFlagEnabled();
 }
+
+bool defaultAutomaticallyAdjustsViewScaleUsingMinimumEffectiveDeviceWidth()
+{
+#if PLATFORM(APPLETV)
+    return PAL::deviceClassIsHomeView();
+#else
+    return false;
+#endif
+}
+
+double defaultLayoutViewportHeightExpansionFactor()
+{
+#if PLATFORM(APPLETV)
+    return PAL::deviceClassIsHomeView() ? 1 : 0;
+#else
+    return 0;
+#endif
+}
+
+#if ENABLE(APPLE_PAY) && PLATFORM(APPLETV)
+bool defaultApplePayEnabled()
+{
+    return PAL::deviceClassIsHomeView();
+}
+#endif
+
+#if HAVE(AVEXPERIENCECONTROLLER)
+bool defaultAVExperienceControllerFullscreenEnabled()
+{
+    return PAL::deviceClassIsHomeView();
+}
+#endif
 
 bool defaultAutomaticLiveResizeEnabled()
 {

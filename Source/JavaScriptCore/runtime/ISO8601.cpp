@@ -37,6 +37,7 @@
 #include <limits>
 #include <wtf/CheckedArithmetic.h>
 #include <wtf/DateMath.h>
+#include <wtf/TZoneMallocInlines.h>
 #include <wtf/WallTime.h>
 #include <wtf/text/MakeString.h>
 #include <wtf/text/StringParsingBuffer.h>
@@ -66,7 +67,7 @@ std::optional<TimeZoneID> parseTimeZoneName(StringView string)
 }
 
 template<typename CharType>
-static int32_t NODELETE parseDecimalInt32(std::span<const CharType> characters)
+NODELETE static int32_t parseDecimalInt32(std::span<const CharType> characters)
 {
     int32_t result = 0;
     for (auto character : characters) {
@@ -438,7 +439,7 @@ std::optional<int64_t> parseUTCOffset(StringView string, SubMinutePrecision subM
 }
 
 template<typename CharacterType>
-static std::optional<int64_t> NODELETE parseUTCOffsetInMinutes(StringParsingBuffer<CharacterType>& buffer)
+NODELETE static std::optional<int64_t> parseUTCOffsetInMinutes(StringParsingBuffer<CharacterType>& buffer)
 {
     // UTCOffset :::
     //     TemporalSign Hour
@@ -538,7 +539,7 @@ std::optional<int64_t> parseUTCOffsetInMinutes(StringView string)
 }
 
 template<typename CharacterType>
-static bool NODELETE canBeRFC9557Annotation(const StringParsingBuffer<CharacterType>& buffer)
+NODELETE static bool canBeRFC9557Annotation(const StringParsingBuffer<CharacterType>& buffer)
 {
     // https://tc39.es/proposal-temporal/#sec-temporal-parseisodatetime
     // Step 4(a)(ii)(2)(a):
@@ -600,7 +601,7 @@ static bool NODELETE canBeRFC9557Annotation(const StringParsingBuffer<CharacterT
 }
 
 template<typename CharacterType>
-static bool NODELETE canBeTimeZone(const StringParsingBuffer<CharacterType>& buffer, CharacterType character)
+NODELETE static bool canBeTimeZone(const StringParsingBuffer<CharacterType>& buffer, CharacterType character)
 {
     switch (static_cast<char16_t>(character)) {
     // UTCDesignator
@@ -898,7 +899,7 @@ parseCalendar(StringParsingBuffer<CharacterType>& buffer)
 // https://tc39.es/proposal-temporal/#prod-Date
 
 template<typename CharacterType>
-static std::optional<int32_t> NODELETE parseDateYear(StringParsingBuffer<CharacterType>& buffer)
+NODELETE static std::optional<int32_t> parseDateYear(StringParsingBuffer<CharacterType>& buffer)
 {
     if (buffer.atEnd())
         return std::nullopt;
@@ -968,7 +969,7 @@ static std::optional<unsigned> parseDateDay(StringParsingBuffer<CharacterType>& 
 //   DateYear DateSeparator[~Extended] DateMonth DateSeparator[~Extended] DateDay   (YYYYMMDD)
 // Both separators must be the SAME mode (extended-with-hyphen or compact-no-hyphen).
 template<typename CharacterType>
-static std::optional<PlainDate> NODELETE parseDate(StringParsingBuffer<CharacterType>& buffer)
+NODELETE static std::optional<PlainDate> parseDate(StringParsingBuffer<CharacterType>& buffer)
 {
     auto year = parseDateYear(buffer);
     if (!year)
@@ -997,7 +998,7 @@ static std::optional<PlainDate> NODELETE parseDate(StringParsingBuffer<Character
 
 // DateSpecYearMonth ::: DateYear DateSeparator[?Extended] DateMonth   (YYYY-MM or YYYYMM)
 template<typename CharacterType>
-static std::optional<PlainDate> NODELETE parseDateSpecYearMonth(StringParsingBuffer<CharacterType>& buffer)
+NODELETE static std::optional<PlainDate> parseDateSpecYearMonth(StringParsingBuffer<CharacterType>& buffer)
 {
     auto year = parseDateYear(buffer);
     if (!year)
@@ -1014,7 +1015,7 @@ static std::optional<PlainDate> NODELETE parseDateSpecYearMonth(StringParsingBuf
 //   `--`? DateMonth DateSeparator[+Extended] DateDay   (--MM-DD or MM-DD)
 //   `--`? DateMonth DateSeparator[~Extended] DateDay   (--MMDD or MMDD)
 template<typename CharacterType>
-static std::optional<PlainDate> NODELETE parseDateSpecMonthDay(StringParsingBuffer<CharacterType>& buffer)
+NODELETE static std::optional<PlainDate> parseDateSpecMonthDay(StringParsingBuffer<CharacterType>& buffer)
 {
     if (buffer.lengthRemaining() >= 2 && buffer[0] == '-' && buffer[1] == '-')
         buffer.advanceBy(2);
@@ -1248,7 +1249,7 @@ static std::optional<ISO8601ParseTokens> tokenizeTemporalAnnotatedTime(StringPar
 //
 // AnnotatedTime ::: Time DateTimeUTCOffset[~Z]? TimeZoneAnnotation? Annotations?
 template<typename CharacterType>
-static bool NODELETE isAmbiguousAnnotatedTime(StringParsingBuffer<CharacterType>& buffer)
+NODELETE static bool isAmbiguousAnnotatedTime(StringParsingBuffer<CharacterType>& buffer)
 {
     if (!buffer.hasCharactersRemaining())
         return false;
@@ -1535,7 +1536,7 @@ String formatTimeZoneOffsetString(int64_t offset)
 
     if (nanoseconds) {
         // Since nsPerSecond is 1000000000, stringified nanoseconds takes at most 9 characters (999999999).
-        auto fraction = numberToStringUnsigned<Vector<Latin1Character, 9>>(nanoseconds);
+        auto fraction = numberToStringUnsigned<Vector<Latin1Character, 9>>(static_cast<uint64_t>(nanoseconds));
         unsigned paddingLength = 9 - fraction.size();
         unsigned index = fraction.size();
         std::optional<unsigned> validLength;
@@ -1570,7 +1571,7 @@ String temporalTimeToString(PlainTime plainTime, std::tuple<Precision, unsigned>
     if (precisionType == Precision::Auto) {
         if (!fractionNanoseconds)
             return makeString(pad('0', 2, plainTime.hour()), ':', pad('0', 2, plainTime.minute()), ':', pad('0', 2, plainTime.second()));
-        auto fraction = numberToStringUnsigned<Vector<Latin1Character, 9>>(fractionNanoseconds);
+        auto fraction = numberToStringUnsigned<Vector<Latin1Character, 9>>(static_cast<uint64_t>(fractionNanoseconds));
         unsigned paddingLength = 9 - fraction.size();
         unsigned index = fraction.size();
         std::optional<unsigned> validLength;
@@ -1588,7 +1589,7 @@ String temporalTimeToString(PlainTime plainTime, std::tuple<Precision, unsigned>
     }
     if (!precisionValue)
         return makeString(pad('0', 2, plainTime.hour()), ':', pad('0', 2, plainTime.minute()), ':', pad('0', 2, plainTime.second()));
-    auto fraction = numberToStringUnsigned<Vector<Latin1Character, 9>>(fractionNanoseconds);
+    auto fraction = numberToStringUnsigned<Vector<Latin1Character, 9>>(static_cast<uint64_t>(fractionNanoseconds));
     unsigned paddingLength = 9 - fraction.size();
     paddingLength = std::min(paddingLength, precisionValue);
     precisionValue -= paddingLength;
@@ -1979,7 +1980,7 @@ Int128 roundTimeDuration(JSGlobalObject* globalObject, Int128 timeDuration, unsi
 }
 
 // https://tc39.es/proposal-temporal/#sec-temporal-datedurationsign
-static int32_t NODELETE dateDurationSign(const Duration& d)
+NODELETE static int32_t dateDurationSign(const Duration& d)
 {
     if (d.years() > 0)
         return 1;

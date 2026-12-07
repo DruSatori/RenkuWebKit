@@ -57,6 +57,9 @@ public:
     ~AXIsolatedObject();
 
     RefPtr<AXIsolatedObject> approximateHitTest(const IntPoint&) const;
+    // For hit tests that come from an AX client through the page object, whose point is always
+    // in screen space, even when the client is a test client.
+    RefPtr<AXCoreObject> accessibilityHitTestForScreenPoint(const IntPoint&) const;
 
     std::optional<AXTreeID> treeID() const final { return tree().treeID(); }
     String debugDescriptionInternal(bool, std::optional<OptionSet<AXDebugStringOption>> = std::nullopt) const final;
@@ -112,7 +115,6 @@ public:
     bool isReplacedElementForTextEmission() const final { return boolAttributeValue(AXProperty::IsReplacedElementForTextEmission); }
     bool isInUserAgentShadowTree() const final { return boolAttributeValue(AXProperty::IsInUserAgentShadowTree); }
     bool isInsideNativeTextControl() const final { return boolAttributeValue(AXProperty::IsInsideNativeTextControl); }
-    AXTextRunLineID listMarkerLineID() const final { return propertyValue<AXTextRunLineID>(AXProperty::ListMarkerLineID); };
     String listMarkerText() const final { return stringAttributeValue(AXProperty::ListMarkerText); }
     FontOrientation fontOrientation() const final { return propertyValue<FontOrientation>(AXProperty::FontOrientation); }
 
@@ -140,7 +142,7 @@ private:
     std::optional<AXID> parent() const { return m_parentID; }
     void setParent(std::optional<AXID> axID) { m_parentID = axID; }
 
-    AXIsolatedTree& tree() const { return m_tree; }
+    AXIsolatedTree& tree() const LIFETIME_BOUND { return m_tree; }
 
     AXIsolatedObject(const Ref<AccessibilityObject>&, AXIsolatedTree*);
     AXIsolatedObject(IsolatedObjectData&&);
@@ -227,7 +229,7 @@ private:
         // AXObjectCache ID, then having the main-thread re-hydrate the equivalent main-thread accessibility object,
         // if it's still alive by the time the dispatch is serviced.
         Accessibility::performFunctionOnMainThread([lambda = WTF::move(lambda), axID = objectID(), cacheID = treeID()] () mutable {
-            WeakPtr cache = AXTreeStore<AXObjectCache>::axObjectCacheForID(cacheID);
+            CheckedPtr cache = AXTreeStore<AXObjectCache>::axObjectCacheForID(cacheID);
             if (!cache)
                 return;
             if (RefPtr object = cache->objectForID(axID))
@@ -258,7 +260,7 @@ private:
     // Table cell support.
     bool isTableCell() const final;
     bool isExposedTableCell() const final { return boolAttributeValue(AXProperty::IsExposedTableCell); }
-    AXCoreObject* parentTableIfTableCell() const final;
+    RefPtr<AXCoreObject> parentTableIfTableCell() const final;
     // Returns the start location and row span of the cell.
     std::pair<unsigned, unsigned> rowIndexRange() const final { return indexRangePairAttributeValue(AXProperty::RowIndexRange); }
     // Returns the start location and column span of the cell.
@@ -275,9 +277,9 @@ private:
     unsigned columnIndex() const final { return unsignedAttributeValue(AXProperty::ColumnIndex); }
 
     // Table row support.
-    AXCoreObject* parentTable() const final;
+    RefPtr<AXCoreObject> parentTable() const final;
     bool isTableRow() const final;
-    AXCoreObject* parentTableIfExposedTableRow() const final;
+    RefPtr<AXCoreObject> parentTableIfExposedTableRow() const final;
     bool isExposedTableRow() const final { return boolAttributeValue(AXProperty::IsExposedTableRow); }
     unsigned rowIndex() const final { return unsignedAttributeValue(AXProperty::RowIndex); }
 
@@ -285,12 +287,13 @@ private:
     bool isARIATreeGridRow() const final { return boolAttributeValue(AXProperty::IsARIATreeGridRow); }
     bool isARIAGridRow() const final { return boolAttributeValue(AXProperty::IsARIAGridRow) || isARIATreeGridRow(); }
     AccessibilityChildrenVector disclosedRows() final { return tree().objectsForIDs(vectorAttributeValue<AXID>(AXProperty::DisclosedRows)); }
-    AXIsolatedObject* disclosedByRow() const final { return objectAttributeValue(AXProperty::DisclosedByRow); }
+    RefPtr<AXCoreObject> disclosedByRow() const final { return objectAttributeValue(AXProperty::DisclosedByRow); }
 
-    bool isFieldset() const final { return boolAttributeValue(AXProperty::IsFieldset); }
+    bool isFieldset() const final { return elementName() == ElementName::HTML_fieldset; }
     bool isChecked() const final { return boolAttributeValue(AXProperty::IsChecked); }
     bool isEnabled() const final { return boolAttributeValue(AXProperty::IsEnabled); }
     bool isSelected() const final { return boolAttributeValue(AXProperty::IsSelected); }
+    String selectedOptionCheckmark() const final { return stringAttributeValue(AXProperty::SelectedOptionCheckmark); }
     bool isFocused() const final;
     bool isMultiSelectable() const final { return boolAttributeValue(AXProperty::IsMultiSelectable); }
     bool isVisited() const final { return boolAttributeValue(AXProperty::IsVisited); }
@@ -326,7 +329,11 @@ private:
     bool supportsARIAOwns() const final { return boolAttributeValue(AXProperty::SupportsARIAOwns); }
     AccessibilityPopupValue popupValue() const final { return static_cast<AccessibilityPopupValue>(intAttributeValue(AXProperty::PopupValue)); }
     bool pressedIsPresent() const final;
-    String explicitInvalidStatus() const final { return stringAttributeValue(AXProperty::ExplicitInvalidStatus); }
+    String invalidStatusIncludingInferred() const final
+    {
+        auto value = stringAttributeValue(AXProperty::InvalidStatus);
+        return value.isEmpty() ? "false"_s : value;
+    }
     bool supportsExpanded() const final { return boolAttributeValue(AXProperty::SupportsExpanded); }
     AccessibilitySortDirection sortDirection() const final { return static_cast<AccessibilitySortDirection>(intAttributeValue(AXProperty::SortDirection)); }
     String identifierAttribute() const final;
@@ -348,11 +355,11 @@ private:
 
     RefPtr<AXCoreObject> accessibilityHitTest(const IntPoint&) const final;
 
-    AXIsolatedObject* focusedUIElement() const final
+    RefPtr<AXCoreObject> focusedUIElement() const final
     {
-        return tree().focusedNode().unsafeGet();
+        return tree().focusedNode();
     }
-    AXIsolatedObject* focusedUIElementInAnyLocalFrame() const final;
+    RefPtr<AXCoreObject> focusedUIElementInAnyLocalFrame() const final;
     AXIsolatedObject* internalLinkElement() const final { return objectAttributeValue(AXProperty::InternalLinkElement); }
     AccessibilityChildrenVector radioButtonGroup() const final { return tree().objectsForIDs(vectorAttributeValue<AXID>(AXProperty::RadioButtonGroupMembers)); }
     AXIsolatedObject* scrollBar(AccessibilityOrientation) final;
@@ -394,14 +401,14 @@ private:
     bool isMathToken() const final { return boolAttributeValue(AXProperty::IsMathToken); }
     bool isAnonymousMathOperator() const final { return boolAttributeValue(AXProperty::IsAnonymousMathOperator); }
     std::optional<AccessibilityChildrenVector> mathRadicand() final;
-    AXIsolatedObject* mathRootIndexObject() final { return objectAttributeValue(AXProperty::MathRootIndexObject); }
-    AXIsolatedObject* mathUnderObject() final { return objectAttributeValue(AXProperty::MathUnderObject); }
-    AXIsolatedObject* mathOverObject() final { return objectAttributeValue(AXProperty::MathOverObject); }
-    AXIsolatedObject* mathNumeratorObject() final { return objectAttributeValue(AXProperty::MathNumeratorObject); }
-    AXIsolatedObject* mathDenominatorObject() final { return objectAttributeValue(AXProperty::MathDenominatorObject); }
-    AXIsolatedObject* mathBaseObject() final { return objectAttributeValue(AXProperty::MathBaseObject); }
-    AXIsolatedObject* mathSubscriptObject() final { return objectAttributeValue(AXProperty::MathSubscriptObject); }
-    AXIsolatedObject* mathSuperscriptObject() final { return objectAttributeValue(AXProperty::MathSuperscriptObject); }
+    RefPtr<AXCoreObject> mathRootIndexObject() final { return objectAttributeValue(AXProperty::MathRootIndexObject); }
+    RefPtr<AXCoreObject> mathUnderObject() final { return objectAttributeValue(AXProperty::MathUnderObject); }
+    RefPtr<AXCoreObject> mathOverObject() final { return objectAttributeValue(AXProperty::MathOverObject); }
+    RefPtr<AXCoreObject> mathNumeratorObject() final { return objectAttributeValue(AXProperty::MathNumeratorObject); }
+    RefPtr<AXCoreObject> mathDenominatorObject() final { return objectAttributeValue(AXProperty::MathDenominatorObject); }
+    RefPtr<AXCoreObject> mathBaseObject() final { return objectAttributeValue(AXProperty::MathBaseObject); }
+    RefPtr<AXCoreObject> mathSubscriptObject() final { return objectAttributeValue(AXProperty::MathSubscriptObject); }
+    RefPtr<AXCoreObject> mathSuperscriptObject() final { return objectAttributeValue(AXProperty::MathSuperscriptObject); }
     String mathFencedOpenString() const final { return stringAttributeValue(AXProperty::MathFencedOpenString); }
     String mathFencedCloseString() const final { return stringAttributeValue(AXProperty::MathFencedCloseString); }
     int mathLineThickness() const final { return intAttributeValue(AXProperty::MathLineThickness); }
@@ -421,7 +428,7 @@ private:
     unsigned computedHeadingLevel() const final { return unsignedAttributeValue(AXProperty::HeadingLevel); }
     String language() const final { return stringAttributeValue(AXProperty::Language); }
     void setSelectedChildren(const AccessibilityChildrenVector&) final;
-    AccessibilityChildrenVector visibleChildren() final { return tree().objectsForIDs(vectorAttributeValue<AXID>(AXProperty::VisibleChildren)); }
+    AccessibilityChildrenVector visibleChildren() final;
     void setChildrenIDs(Vector<AXID>&&);
     const String explicitLiveRegionStatus() const final { return stringAttributeValue(AXProperty::ExplicitLiveRegionStatus); }
     const String explicitLiveRegionRelevant() const final { return stringAttributeValue(AXProperty::ExplicitLiveRegionRelevant); }
@@ -555,7 +562,7 @@ private:
     bool hasUnderline() const final { return colorAttributeValue(AXProperty::UnderlineColor) != Accessibility::defaultColor(); }
     AXTextMarkerRange textInputMarkedTextMarkerRange() const final;
     Element* element() const final;
-    Node* NODELETE node() const final;
+    NODELETE Node* node() const final;
     RenderObject* renderer() const final;
 
     AccessibilityChildrenVector relatedObjects(AXRelation) const final;
@@ -581,8 +588,8 @@ private:
 #if PLATFORM(COCOA)
     RetainPtr<NSAttributedString> attributedStringForTextMarkerRange(AXTextMarkerRange&&, SpellCheck) const final;
 #endif
-    AXObjectCache* NODELETE axObjectCache() const;
-    Element* actionElement() const final;
+    NODELETE AXObjectCache* axObjectCache() const;
+    RefPtr<Element> actionElement() const final;
     Path elementPath() const final;
     bool supportsPath() const final;
 

@@ -21,6 +21,7 @@
 #pragma once
 
 #include "SVGPathConsumer.h"
+#include <wtf/CheckedRef.h>
 
 namespace WebCore {
 
@@ -59,12 +60,14 @@ private:
     bool blendCurveToQuadraticSmoothSegment(float progress);
     bool blendArcToSegment(float progress);
 
-    float NODELETE blendAnimatedDimensonalFloat(float from, float to, FloatBlendMode, float progress);
-    FloatPoint NODELETE blendAnimatedFloatPoint(const FloatPoint& from, const FloatPoint& to, float progress);
+    NODELETE float blendAnimatedDimensonalFloat(float from, float to, FloatBlendMode, float progress);
+    NODELETE FloatPoint blendAnimatedFloatPoint(const FloatPoint& from, const FloatPoint& to, float progress);
+    NODELETE FloatPoint blendAnimatedFloatPointSameCoordinates(const FloatPoint& from, const FloatPoint& to, float progress);
+    NODELETE float blendAnimatedAngle(float fromAngle, float toAngle, float progress);
 
-    SingleThreadWeakRef<SVGPathSource> m_fromSource;
-    SingleThreadWeakRef<SVGPathSource> m_toSource;
-    SingleThreadWeakPtr<SVGPathConsumer> m_consumer; // A null consumer indicates that we're just checking blendability.
+    const CheckedRef<SVGPathSource> m_fromSource;
+    const CheckedRef<SVGPathSource> m_toSource;
+    const CheckedPtr<SVGPathConsumer> m_consumer; // A null consumer indicates that we're just checking blendability.
 
     FloatPoint m_fromCurrentPoint;
     FloatPoint m_toCurrentPoint;

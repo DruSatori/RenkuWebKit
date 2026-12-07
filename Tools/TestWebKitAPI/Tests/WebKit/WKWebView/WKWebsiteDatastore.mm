@@ -29,6 +29,7 @@
 #import "Helpers/PlatformUtilities.h"
 #import "Helpers/Test.h"
 #import "Helpers/cocoa/HTTPServer.h"
+#import "Helpers/cocoa/SiteIsolationTestUtilities.h"
 #import "Helpers/cocoa/TestNavigationDelegate.h"
 #import "Helpers/cocoa/TestWKWebView.h"
 #import <WebCore/SQLiteDatabase.h>
@@ -42,6 +43,7 @@
 #import <WebKit/_WKWebsiteDataSize.h>
 #import <WebKit/_WKWebsiteDataStoreConfiguration.h>
 #import <WebKit/_WKWebsiteDataStoreDelegate.h>
+#import <wtf/MonotonicTime.h>
 #import <wtf/WeakObjCPtr.h>
 #import <wtf/text/WTFString.h>
 
@@ -271,6 +273,47 @@ TEST(WKWebsiteDataStore, RemoveDataWaitUntilWebProcessesExit)
     [webView loadRequest:server.request()];
     TestWebKitAPI::Util::run(&receivedScriptMessage);
     EXPECT_WK_STREQ(@"Message from ServiceWorker: Hello", [lastScriptMessage body]);
+}
+
+static constexpr auto sharedWorkerMainBytes = R"SWRESOURCE(
+<!DOCTYPE html>
+<script>
+function startWorker()
+{
+    return new Promise(resolve => {
+        window.worker = new SharedWorker('/shared-worker.js');
+        window.worker.port.onmessage = event => resolve(event.data);
+    });
+}
+</script>
+)SWRESOURCE"_s;
+
+static constexpr auto sharedWorkerScriptBytes = R"SWRESOURCE(
+onconnect = event => event.ports[0].postMessage('connected');
+)SWRESOURCE"_s;
+
+TEST(WKWebsiteDataStore, RemoveDataDoesNotWaitForSharedWorkerProcessInUse)
+{
+    // Worker is cross-origin isolated, so it runs in a different process from the page.
+    HTTPServer server({
+        { "/"_s, { sharedWorkerMainBytes } },
+        { "/shared-worker.js"_s, { { { "Content-Type"_s, "application/javascript"_s }, { "Cross-Origin-Embedder-Policy"_s, "require-corp"_s } }, sharedWorkerScriptBytes } }
+    });
+
+    RetainPtr configuration = adoptNS([[WKWebViewConfiguration alloc] init]);
+    [configuration setWebsiteDataStore:[WKWebsiteDataStore nonPersistentDataStore]];
+    RetainPtr webView = adoptNS([[TestWKWebView alloc] initWithFrame:NSMakeRect(0, 0, 800, 600) configuration:configuration.get()]);
+    [webView synchronouslyLoadRequest:server.request()];
+    EXPECT_WK_STREQ(@"connected", [webView objectByCallingAsyncFunction:@"return await startWorker()" withArguments:@{ }]);
+
+    // Page is still open, so removal should not wait for the shared worker process to exit.
+    __block bool done = false;
+    auto start = MonotonicTime::now();
+    [[configuration websiteDataStore] removeDataOfTypes:[WKWebsiteDataStore _allWebsiteDataTypesIncludingPrivate] modifiedSince:[NSDate distantPast] completionHandler:^{
+        done = true;
+    }];
+    TestWebKitAPI::Util::run(&done);
+    EXPECT_LT((MonotonicTime::now() - start).seconds(), 2.0);
 }
 
 TEST(WKWebsiteDataStore, FetchNonPersistentCredentials)
@@ -2261,9 +2304,18 @@ static NSURL *temporaryDirectoryForIsolatedSiteStoreTest(NSString *name)
 
 static std::pair<RetainPtr<TestWKWebView>, RetainPtr<TestNavigationDelegate>> webViewForIsolatedSiteStoreTest(const HTTPServer& server)
 {
+    RetainPtr storeConfiguration = adoptNS([[_WKWebsiteDataStoreConfiguration alloc] initNonPersistentConfiguration]);
+    [storeConfiguration setHTTPSProxy:[NSURL URLWithString:[NSString stringWithFormat:@"https://127.0.0.1:%d/", server.port()]]];
+    storeConfiguration.get().isolatedSiteStoreUserSignalsEnabled = YES;
+    RetainPtr dataStore = adoptNS([[WKWebsiteDataStore alloc] _initWithConfiguration:storeConfiguration.get()]);
+    [dataStore _setHighValueFraudTargetDomainsForTesting:@[]];
+
+    RetainPtr viewConfiguration = adoptNS([WKWebViewConfiguration new]);
+    [viewConfiguration setWebsiteDataStore:dataStore.get()];
+
     RetainPtr navigationDelegate = adoptNS([TestNavigationDelegate new]);
     [navigationDelegate allowAnyTLSCertificate];
-    RetainPtr webView = adoptNS([[TestWKWebView alloc] initWithFrame:NSMakeRect(0, 0, 800, 600) configuration:server.httpsProxyConfiguration()]);
+    RetainPtr webView = adoptNS([[TestWKWebView alloc] initWithFrame:NSMakeRect(0, 0, 800, 600) configuration:viewConfiguration.get()]);
     webView.get().navigationDelegate = navigationDelegate.get();
     return { WTF::move(webView), WTF::move(navigationDelegate) };
 }
@@ -2361,10 +2413,12 @@ static RetainPtr<WKWebsiteDataStore> persistentDataStore(const HTTPServer& serve
 {
     RetainPtr storeConfiguration = adoptNS([[_WKWebsiteDataStoreConfiguration alloc] initWithDirectory:directory]);
     [storeConfiguration setHTTPSProxy:[NSURL URLWithString:[NSString stringWithFormat:@"https://127.0.0.1:%d/", server.port()]]];
+    storeConfiguration.get().isolatedSiteStoreUserSignalsEnabled = YES;
     if (options.resourceLoadStatisticsDirectory)
         storeConfiguration.get()._resourceLoadStatisticsDirectory = options.resourceLoadStatisticsDirectory;
 
     RetainPtr dataStore = adoptNS([[WKWebsiteDataStore alloc] _initWithConfiguration:storeConfiguration.get()]);
+    [dataStore _setHighValueFraudTargetDomainsForTesting:@[]];
     [dataStore _setResourceLoadStatisticsEnabled:options.trackingPreventionEnabled];
     return dataStore;
 }
@@ -2747,6 +2801,39 @@ TEST(IsolatedSiteStore, EvictsLoadedSitesOverTheCap)
         RetainPtr dataStore = persistentDataStore(server, directory);
         EXPECT_EQ(1u, [isolatedSiteRecords(dataStore.get()) count]);
     }
+}
+
+TEST(IsolatedSiteStore, DisabledByDefault)
+{
+    HTTPServer server({
+        { "/example"_s, { "example as a top-level page"_s } }
+    }, HTTPServer::Protocol::HttpsProxy);
+
+    NSURL *directory = temporaryDirectoryForIsolatedSiteStoreTest(@"IsolatedSiteStoreDisabledByDefault");
+    RetainPtr storeConfiguration = adoptNS([[_WKWebsiteDataStoreConfiguration alloc] initWithDirectory:directory]);
+    EXPECT_FALSE(storeConfiguration.get().isolatedSiteStoreUserSignalsEnabled);
+    [storeConfiguration setHTTPSProxy:[NSURL URLWithString:[NSString stringWithFormat:@"https://127.0.0.1:%d/", server.port()]]];
+    RetainPtr dataStore = adoptNS([[WKWebsiteDataStore alloc] _initWithConfiguration:storeConfiguration.get()]);
+    [dataStore _setHighValueFraudTargetDomainsForTesting:@[@"fraud-target.example"]];
+
+    RetainPtr viewConfiguration = adoptNS([WKWebViewConfiguration new]);
+    [viewConfiguration setWebsiteDataStore:dataStore.get()];
+    enableSiteIsolation(viewConfiguration.get());
+    setFeatureEnabled(viewConfiguration.get(), @"SiteIsolationSharedProcessEnabled", true);
+    setFeatureEnabled(viewConfiguration.get(), @"SiteIsolationHighValueFraudTargetDomainsEnabled", true);
+
+    RetainPtr navigationDelegate = adoptNS([TestNavigationDelegate new]);
+    [navigationDelegate allowAnyTLSCertificate];
+    RetainPtr webView = adoptNS([[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 800, 600) configuration:viewConfiguration.get()]);
+    webView.get().navigationDelegate = navigationDelegate.get();
+    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://example.com/example"]]];
+    [navigationDelegate waitForDidFinishNavigation];
+
+    EXPECT_NULL([dataStore _isolatedSiteSignalsForTesting:[NSURL URLWithString:@"https://example.com/"]]);
+    EXPECT_EQ(0u, [isolatedSiteRecords(dataStore.get()) count]);
+
+    constexpr NSUInteger highValueFraudTargetSignal = 1 << 3;
+    EXPECT_EQ(highValueFraudTargetSignal, isolatedSiteSignals(dataStore.get(), @"https://fraud-target.example/"));
 }
 
 } // namespace TestWebKitAPI

@@ -36,19 +36,18 @@
 #include "StylePrimitiveNumericTypes+Evaluation.h"
 #include "StyleSnapLengthAsBorderWidth.h"
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 // MARK: - Conversion
 
 auto CSSValueConversion<OutlineOffset>::operator()(BuilderState& state, const CSSValue& value) -> OutlineOffset
 {
     if (RefPtr keywordValue = dynamicDowncast<CSSKeywordValue>(value)) {
-        if (keywordValue->valueID() == CSSValueInset)
+        if (keywordValue->valueID() == CSSValueID::Inset)
             return CSS::Keyword::Inset { };
     }
 
-    return snapSignedLengthAsBorderWidth(toStyleFromCSSValue<Length<>>(state, value), state.style().deviceScaleFactor());
+    return snapSignedLengthAsBorderWidth(toStyleFromCSSValue<Length<>>(state, value), state.document().deviceScaleFactor());
 }
 
 // MARK: - Blending
@@ -86,5 +85,4 @@ auto Evaluation<UsedOutlineOffset, LayoutUnit>::operator()(const UsedOutlineOffs
     return LayoutUnit { snapSignedLengthAsBorderWidth(evaluate<float>(value.value, zoom), deviceScaleFactor) };
 }
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

@@ -118,6 +118,16 @@ function isPrimitiveValue(value)
         return false;
     }
 }
+
+// A property lookup on a Proxy, or on an object that inherits from one, can run its traps.
+function isOrInheritsFromProxy(value)
+{
+    for (let o = value; isDefined(o); o = @Object.@getPrototypeOf(o)) {
+        if (InjectedScriptHost.subtype(o) === "proxy")
+            return true;
+    }
+    return false;
+}
     
 function createIterableWithoutPrototypeFromArguments(argumentsObject) {
     let iteratorFunction = argumentsObject.@@iterator;
@@ -378,12 +388,12 @@ let InjectedScript = class InjectedScript extends PrototypelessObjectBase
         return result;
     }
 
-    wrapObject(object, groupName, canAccessInspectedGlobalObject, generatePreview)
+    wrapObject(object, groupName, canAccessInspectedGlobalObject, generatePreview, descriptionHint)
     {
         if (!canAccessInspectedGlobalObject)
             return this._fallbackWrapper(object);
 
-        return RemoteObject.create(object, groupName, false, generatePreview);
+        return RemoteObject.create(object, groupName, false, generatePreview, @undefined, descriptionHint);
     }
 
     wrapJSONString(jsonString, groupName, generatePreview)
@@ -725,6 +735,18 @@ let InjectedScript = class InjectedScript extends PrototypelessObjectBase
         if (subtype === "proxy" || subtype === "weakref")
             return;
 
+        // Native getters on function and prototype objects may require an instance receiver or be restricted.
+        // Keep those properties as accessors so only an explicit request invokes them.
+        let shouldInvokeNativeGetters = nativeGettersAsValues && typeof object !== "function";
+        if (shouldInvokeNativeGetters) {
+            let constructorDescriptor = @Object.@getOwnPropertyDescriptor(object, "constructor");
+            if (typeof constructorDescriptor?.value === "function" && InjectedScriptHost.subtype(constructorDescriptor.value) !== "proxy") {
+                let prototypeDescriptor = @Object.@getOwnPropertyDescriptor(constructorDescriptor.value, "prototype");
+                if (prototypeDescriptor?.value === object)
+                    shouldInvokeNativeGetters = false;
+            }
+        }
+
         let nameProcessed = new @Set;
 
         // Handled below when `includeProto`.
@@ -756,6 +778,9 @@ let InjectedScript = class InjectedScript extends PrototypelessObjectBase
                     fakeDescriptor.value.@then(@undefined, function(){});
                 return fakeDescriptor;
             } catch (e) {
+                if (possibleNativeBindingGetter)
+                    return null;
+
                 let errorDescriptor = @createObjectWithoutPrototype(
                     "name", name,
                     "value", e,
@@ -805,13 +830,13 @@ let InjectedScript = class InjectedScript extends PrototypelessObjectBase
                 return processDescriptor(fakeDescriptor, isOwnProperty);
             }
 
-            if (nativeGettersAsValues) {
-                if (@String(descriptor.get).@endsWith("[native code]\n}") || (!descriptor.get && @Object.@hasOwn(descriptor, "get") && !descriptor.set && @Object.@hasOwn(descriptor, "set"))) {
-                    // Developers may create such a descriptor, so we should be resilient:
-                    // let x = {}; Object.defineProperty(x, "p", {get:undefined}); Object.getOwnPropertyDescriptor(x, "p")
-                    let fakeDescriptor = createFakeValueDescriptor(name, symbol, descriptor, isOwnProperty, true);
+            let possibleNativeBindingGetter = nativeGettersAsValues && (InjectedScriptHost.isNativeFunction(descriptor.get) || (!descriptor.get && @Object.@hasOwn(descriptor, "get") && !descriptor.set && @Object.@hasOwn(descriptor, "set")));
+            if (possibleNativeBindingGetter && shouldInvokeNativeGetters) {
+                // Developers may create such a descriptor, so we should be resilient:
+                // let x = {}; Object.defineProperty(x, "p", {get:undefined}); Object.getOwnPropertyDescriptor(x, "p")
+                let fakeDescriptor = createFakeValueDescriptor(name, symbol, descriptor, isOwnProperty, true);
+                if (fakeDescriptor)
                     return processDescriptor(fakeDescriptor, isOwnProperty, true);
-                }
             }
 
             descriptor.name = name;
@@ -821,15 +846,21 @@ let InjectedScript = class InjectedScript extends PrototypelessObjectBase
                 descriptor.symbol = symbol;
             if (isPrivate)
                 descriptor.isPrivate = true;
-            return processDescriptor(descriptor, isOwnProperty);
+            return processDescriptor(descriptor, isOwnProperty, possibleNativeBindingGetter);
         }
 
         let isArrayLike = false;
+        let inheritsFromProxy = false;
         try {
             isArrayLike = subtype === "array" && @isFinite(object.length) && object.length > 0;
+            inheritsFromProxy = isArrayLike && isOrInheritsFromProxy(object);
         } catch { }
 
         for (let o = object; isDefined(o); o = @Object.@getPrototypeOf(o)) {
+            // A Proxy's properties are only known by running its traps.
+            if (InjectedScriptHost.subtype(o) === "proxy")
+                break;
+
             let isOwnProperty = o === object;
             let shouldBreak = false;
 
@@ -871,7 +902,8 @@ let InjectedScript = class InjectedScript extends PrototypelessObjectBase
             // FIXME: <https://webkit.org/b/201861> Web Inspector: show autocomplete entries for non-index properties on arrays
             if (isArrayLike && isOwnProperty) {
                 for (let i = 0; i < o.length; ++i) {
-                    if (!(i in o))
+                    // Checking for a hole with `in` would run the `has` trap of a Proxy prototype.
+                    if (inheritsFromProxy ? !@Object.@hasOwn(o, i) : !(i in o))
                         continue;
 
                     let result = processProperty(o, toString(i), isOwnProperty);
@@ -909,10 +941,11 @@ let InjectedScript = class InjectedScript extends PrototypelessObjectBase
 
         if (includeProto) {
             try {
-                if (object.__proto__)
+                let prototype = isOrInheritsFromProxy(object) ? @Object.@getPrototypeOf(object) : object.__proto__;
+                if (prototype)
                     callback(@createObjectWithoutPrototype(
                         "name", "__proto__",
-                        "value", object.__proto__,
+                        "value", prototype,
                         "writable", true,
                         "configurable", true,
                         "isOwn", true,
@@ -1032,7 +1065,7 @@ var injectedScript = new InjectedScript;
 
 let RemoteObject = class RemoteObject extends PrototypelessObjectBase
 {
-    constructor(object, objectGroupName, forceValueType, generatePreview, columnNames)
+    constructor(object, objectGroupName, forceValueType, generatePreview, columnNames, descriptionHint)
     {
         super();
 
@@ -1065,7 +1098,7 @@ let RemoteObject = class RemoteObject extends PrototypelessObjectBase
             this.subtype = subtype;
 
         this.className = InjectedScriptHost.internalConstructorName(object);
-        this.description = RemoteObject.describe(object);
+        this.description = RemoteObject.describe(object, descriptionHint);
 
         if (subtype === "array")
             this.size = typeof object.length === "number" ? object.length : 0;
@@ -1094,10 +1127,10 @@ let RemoteObject = class RemoteObject extends PrototypelessObjectBase
 
     // Static
 
-    static create(object, objectGroupName, forceValueType, generatePreview, columnNames)
+    static create(object, objectGroupName, forceValueType, generatePreview, columnNames, descriptionHint)
     {
         try {
-            return new RemoteObject(object, objectGroupName, forceValueType, generatePreview, columnNames);
+            return new RemoteObject(object, objectGroupName, forceValueType, generatePreview, columnNames, descriptionHint);
         } catch (e) {
             let description;
             try {
@@ -1137,14 +1170,14 @@ let RemoteObject = class RemoteObject extends PrototypelessObjectBase
 
         // FireBug's array detection.
         try {
-            if (typeof value.splice === "function" && @isFinite(value.length))
+            if (!isOrInheritsFromProxy(value) && typeof value.splice === "function" && @isFinite(value.length))
                 return "array";
         } catch { }
 
         return null;
     }
 
-    static describe(value)
+    static describe(value, hint)
     {
         if (isPrimitiveValue(value))
             return null;
@@ -1158,13 +1191,13 @@ let RemoteObject = class RemoteObject extends PrototypelessObjectBase
         let subtype = RemoteObject.subtype(value);
 
         if (subtype === "regexp")
-            return toString(value);
+            return hint ?? toString(value);
 
         if (subtype === "date")
-            return toString(value);
+            return hint ?? toString(value);
 
         if (subtype === "error")
-            return toString(value);
+            return hint ?? toString(value);
 
         if (subtype === "proxy")
             return "Proxy";
@@ -1184,11 +1217,12 @@ let RemoteObject = class RemoteObject extends PrototypelessObjectBase
 
         // NodeList in JSC is a function, check for array prior to this.
         if (typeof value === "function")
-            return value.toString();
+            return hint ?? value.toString();
 
         // If Object, try for a better name from the constructor.
-        if (className === "Object") {
-            let constructorName = value.constructor && value.constructor.name;
+        if (className === "Object" && !isOrInheritsFromProxy(value)) {
+            let constructor = value?.constructor;
+            let constructorName = !isOrInheritsFromProxy(constructor) && constructor?.name;
             if (constructorName)
                 return constructorName;
         }
@@ -1322,7 +1356,9 @@ let RemoteObject = class RemoteObject extends PrototypelessObjectBase
         let name = descriptor.name;
         if (name === "__proto__") {
             // Non basic __proto__ objects may have interesting, non-enumerable, methods to show.
-            if (descriptor.value && descriptor.value.constructor
+            if (isOrInheritsFromProxy(descriptor.value))
+                preview.lossless = false;
+            else if (descriptor.value && descriptor.value.constructor
                 && descriptor.value.constructor !== @Object
                 && descriptor.value.constructor !== @Array
                 && descriptor.value.constructor !== @RegExp)
@@ -1494,7 +1530,12 @@ let RemoteObject = class RemoteObject extends PrototypelessObjectBase
         let set = new @Set;
         set.@add(object);
 
-        return this._isPreviewableObjectInternal(value, set, 1);
+        // A nested read can throw, for example on a revoked Proxy.
+        try {
+            return this._isPreviewableObjectInternal(value, set, 1);
+        } catch {
+            return false;
+        }
     }
 
     _isPreviewableObjectInternal(object, knownObjects, depth)
@@ -1515,24 +1556,35 @@ let RemoteObject = class RemoteObject extends PrototypelessObjectBase
         if (knownObjects.@has(object))
             return false;
 
+        let subtype = RemoteObject.subtype(object);
+
+        // A Proxy is previewed through its target.
+        if (subtype === "proxy")
+            return this._isPreviewableObjectInternal(InjectedScriptHost.proxyTargetValue(object), knownObjects, depth);
+
         ++depth;
         knownObjects.@add(object);
 
         // Arrays are simple if they have 5 or less simple objects.
-        let subtype = RemoteObject.subtype(object);
         if (subtype === "array") {
             let length = object.length;
             if (length > 5)
                 return false;
             for (let i = 0; i < length; ++i) {
-                if (!this._isPreviewableObjectInternal(object[i], knownObjects, depth))
+                let descriptor = @Object.@getOwnPropertyDescriptor(object, i);
+                if (descriptor && !("value" in descriptor))
+                    return false;
+                if (!this._isPreviewableObjectInternal(descriptor?.value, knownObjects, depth))
                     return false;
             }
             return true;
         }
 
-        // Not a basic object.
-        if (object.__proto__ && object.__proto__.__proto__)
+        // Not a basic object. Reading `__proto__` can run a trap, since an own `__proto__` property can be a Proxy.
+        if (isOrInheritsFromProxy(object))
+            return false;
+        let prototype = @Object.@getPrototypeOf(object);
+        if (prototype && @Object.@getPrototypeOf(prototype))
             return false;
 
         // Objects are simple if they have 3 or less simple value properties.

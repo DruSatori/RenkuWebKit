@@ -83,7 +83,7 @@ public:
     };
 
 #if ENABLE(VIDEO)
-    Vector<String, 2> mediaControlsStyleSheets(const HTMLMediaElement&) final;
+    Vector<String, 4> mediaControlsStyleSheets(const HTMLMediaElement&) final;
     String mediaControlsBase64StringForIconNameAndType(const String&, const String&) final;
     Vector<String, 2> mediaControlsScripts() final;
     RefPtr<FragmentedSharedBuffer> mediaControlsImageDataForIconNameAndType(const String&, const String&) final;
@@ -102,6 +102,10 @@ public:
     void adjustTextControlInnerTextStyle(Style::ComputedStyle&, const Style::ComputedStyle&, const Element*) const final;
     void adjustTextControlInnerPlaceholderStyle(Style::ComputedStyle&, const Style::ComputedStyle&, const Element*) const final;
     bool shouldHaveCapsLockIndicator(const HTMLInputElement&) const final;
+
+#if ENABLE(CSS_TAP_HIGHLIGHT_COLOR)
+    Color platformTapHighlightColor() const final { return SRGBA<uint8_t> { 26, 26, 26, 77 } ; }
+#endif
 
 protected:
     virtual Color pictureFrameColor(const RenderElement&);
@@ -196,11 +200,11 @@ protected:
     bool supportsFocusRing(const RenderElement&, const Style::ComputedStyle&) const override;
 
 #if ENABLE(FORM_CONTROL_REFRESH)
-    bool NODELETE inflateRectForControlRendererForVectorBasedControls(const RenderElement& renderer, FloatRect&) const;
+    NODELETE bool inflateRectForControlRendererForVectorBasedControls(const RenderElement& renderer, FloatRect&) const;
 
-    bool NODELETE canCreateControlPartForRendererForVectorBasedControls(const RenderElement&) const;
-    bool NODELETE canCreateControlPartForBorderOnlyForVectorBasedControls(const RenderElement&) const;
-    bool NODELETE canCreateControlPartForDecorationsForVectorBasedControls(const RenderElement&) const;
+    NODELETE bool canCreateControlPartForRendererForVectorBasedControls(const RenderElement&) const;
+    NODELETE bool canCreateControlPartForBorderOnlyForVectorBasedControls(const RenderElement&) const;
+    NODELETE bool canCreateControlPartForDecorationsForVectorBasedControls(const RenderElement&) const;
 
     Color checkboxRadioBackgroundColorForVectorBasedControls(const Style::ComputedStyle&, OptionSet<ControlStyle::State>, OptionSet<StyleColorOptions>) const;
 
@@ -215,8 +219,8 @@ protected:
     bool paintColorWellForVectorBasedControls(const RenderElement&, const PaintInfo&, const FloatRect&);
     bool paintColorWellDecorationsForVectorBasedControls(const RenderElement&, const PaintInfo&, const FloatRect&);
 
-    bool NODELETE adjustColorWellSwatchStyleForVectorBasedControls(Style::ComputedStyle&, const Element*) const;
-    bool NODELETE adjustColorWellSwatchOverlayStyleForVectorBasedControls(Style::ComputedStyle&, const Element*) const;
+    NODELETE bool adjustColorWellSwatchStyleForVectorBasedControls(Style::ComputedStyle&, const Element*) const;
+    NODELETE bool adjustColorWellSwatchOverlayStyleForVectorBasedControls(Style::ComputedStyle&, const Element*) const;
     bool adjustColorWellSwatchWrapperStyleForVectorBasedControls(Style::ComputedStyle&, const Element*) const;
     bool paintColorWellSwatchForVectorBasedControls(const RenderElement&, const PaintInfo&, const FloatRect&);
 
@@ -225,30 +229,30 @@ protected:
 
     bool adjustTextFieldStyleForVectorBasedControls(Style::ComputedStyle&, const Element*) const;
     bool paintTextFieldForVectorBasedControls(const RenderElement&, const PaintInfo&, const FloatRect&);
-    bool NODELETE paintTextFieldDecorationsForVectorBasedControls(const RenderBox&, const PaintInfo&, const FloatRect&);
+    NODELETE bool paintTextFieldDecorationsForVectorBasedControls(const RenderBox&, const PaintInfo&, const FloatRect&);
 
     bool adjustTextAreaStyleForVectorBasedControls(Style::ComputedStyle&, const Element*) const;
     bool paintTextAreaForVectorBasedControls(const RenderElement&, const PaintInfo&, const FloatRect&);
-    bool NODELETE paintTextAreaDecorationsForVectorBasedControls(const RenderBox&, const PaintInfo&, const FloatRect&);
+    NODELETE bool paintTextAreaDecorationsForVectorBasedControls(const RenderBox&, const PaintInfo&, const FloatRect&);
 
     bool adjustMenuListStyleForVectorBasedControls(Style::ComputedStyle&, const Element*) const;
     bool paintMenuListForVectorBasedControls(const RenderElement&, const PaintInfo&, const FloatRect&);
-    bool NODELETE paintMenuListDecorationsForVectorBasedControls(const RenderElement&, const PaintInfo&, const FloatRect&);
+    NODELETE bool paintMenuListDecorationsForVectorBasedControls(const RenderElement&, const PaintInfo&, const FloatRect&);
 
     bool adjustMenuListButtonStyleForVectorBasedControls(Style::ComputedStyle&, const Element*) const;
     bool paintMenuListButtonForVectorBasedControls(const RenderElement&, const PaintInfo&, const FloatRect&);
     bool paintMenuListButtonDecorationsForVectorBasedControls(const RenderElement&, const PaintInfo&, const FloatRect&);
 
-    bool NODELETE adjustMeterStyleForVectorBasedControls(Style::ComputedStyle&, const Element*) const;
+    NODELETE bool adjustMeterStyleForVectorBasedControls(Style::ComputedStyle&, const Element*) const;
     bool paintMeterForVectorBasedControls(const RenderElement&, const PaintInfo&, const FloatRect&);
 
     bool adjustListButtonStyleForVectorBasedControls(Style::ComputedStyle&, const Element*) const;
     bool paintListButtonForVectorBasedControls(const RenderElement&, const PaintInfo&, const FloatRect&);
 
-    bool NODELETE adjustProgressBarStyleForVectorBasedControls(Style::ComputedStyle&, const Element*) const;
+    NODELETE bool adjustProgressBarStyleForVectorBasedControls(Style::ComputedStyle&, const Element*) const;
     bool paintProgressBarForVectorBasedControls(const RenderElement&, const PaintInfo&, const FloatRect&);
 
-    bool NODELETE adjustSliderTrackStyleForVectorBasedControls(Style::ComputedStyle&, const Element*) const;
+    NODELETE bool adjustSliderTrackStyleForVectorBasedControls(Style::ComputedStyle&, const Element*) const;
     bool paintSliderTrackForVectorBasedControls(const RenderElement&, const PaintInfo&, const FloatRect&);
 
     bool adjustSliderThumbSizeForVectorBasedControls(Style::ComputedStyle&, const Element*) const;
@@ -257,7 +261,7 @@ protected:
 
     bool adjustSearchFieldStyleForVectorBasedControls(Style::ComputedStyle&, const Element*) const;
     bool paintSearchFieldForVectorBasedControls(const RenderElement&, const PaintInfo&, const FloatRect&);
-    bool NODELETE paintSearchFieldDecorationsForVectorBasedControls(const RenderBox&, const PaintInfo&, const FloatRect&);
+    NODELETE bool paintSearchFieldDecorationsForVectorBasedControls(const RenderBox&, const PaintInfo&, const FloatRect&);
 
     bool adjustSearchFieldCancelButtonStyleForVectorBasedControls(Style::ComputedStyle&, const Element*) const;
     bool paintSearchFieldCancelButtonForVectorBasedControls(const RenderBox&, const PaintInfo&, const FloatRect&);
@@ -274,11 +278,11 @@ protected:
     bool adjustSwitchStyleForVectorBasedControls(Style::ComputedStyle&, const Element*) const;
 
     bool paintPlatformResizerForVectorBasedControls(const RenderLayerModelObject&, GraphicsContext&, const LayoutRect&);
-    bool NODELETE paintPlatformResizerFrameForVectorBasedControls(const RenderLayerModelObject&, GraphicsContext&, const LayoutRect&);
+    NODELETE bool paintPlatformResizerFrameForVectorBasedControls(const RenderLayerModelObject&, GraphicsContext&, const LayoutRect&);
 
-    bool NODELETE supportsFocusRingForVectorBasedControls(const RenderElement&, const Style::ComputedStyle&) const;
+    NODELETE bool supportsFocusRingForVectorBasedControls(const RenderElement&, const Style::ComputedStyle&) const;
 
-    bool NODELETE adjustTextControlInnerContainerStyleForVectorBasedControls(Style::ComputedStyle&, const Style::ComputedStyle&, const Element*) const;
+    NODELETE bool adjustTextControlInnerContainerStyleForVectorBasedControls(Style::ComputedStyle&, const Style::ComputedStyle&, const Element*) const;
     bool adjustTextControlInnerPlaceholderStyleForVectorBasedControls(Style::ComputedStyle&, const Style::ComputedStyle&, const Element*) const;
     bool adjustTextControlInnerTextStyleForVectorBasedControls(Style::ComputedStyle&, const Style::ComputedStyle&, const Element*) const;
 
@@ -304,7 +308,7 @@ private:
     String m_mediaControlsLocalizedStringsScript;
     String m_mediaControlsScript;
     String m_mediaControlsStyleSheet;
-    RetainPtr<NSDateComponentsFormatter> m_durationFormatter;
+    const RetainPtr<NSDateComponentsFormatter> m_durationFormatter;
     String m_youTubeCaptionQuirkScript;
     String m_cnnCaptionQuirkScript;
 #endif // ENABLE(VIDEO)

@@ -65,6 +65,6 @@ private:
     HashMap<PromiseIdentifier, Ref<DeferredPromise>> m_pendingPromises;
 };
 
-WebCoreOpaqueRoot NODELETE root(ServiceWorkerClients*);
+NODELETE WebCoreOpaqueRoot root(ServiceWorkerClients*);
 
 } // namespace WebCore

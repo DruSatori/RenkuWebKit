@@ -36,14 +36,14 @@ using namespace WebKit;
  * One item of the #WebKitBackForwardList.
  *
  * A history item is part of the #WebKitBackForwardList and consists
- * out of a title and a URI.
+ * of a title and a URI.
  */
 
 struct _WebKitBackForwardListItemPrivate {
     RefPtr<WebBackForwardListItem> webListItem;
-    CString uri;
-    CString title;
-    CString originalURI;
+    UTF8CString uri;
+    UTF8CString title;
+    UTF8CString originalURI;
 };
 
 WEBKIT_DEFINE_FINAL_TYPE(WebKitBackForwardListItem, webkit_back_forward_list_item, G_TYPE_INITIALLY_UNOWNED, GInitiallyUnowned)
@@ -111,8 +111,8 @@ const gchar* webkit_back_forward_list_item_get_uri(WebKitBackForwardListItem* li
     if (url.isEmpty())
         return 0;
 
-    priv->uri = url.utf8();
-    return priv->uri.data();
+    priv->uri = makeUTF8CString(url);
+    return priv->uri.legacyCStringPointer();
 }
 
 /**
@@ -133,8 +133,8 @@ const gchar* webkit_back_forward_list_item_get_title(WebKitBackForwardListItem* 
     if (title.isEmpty())
         return 0;
 
-    priv->title = title.utf8();
-    return priv->title.data();
+    priv->title = makeUTF8CString(title);
+    return priv->title.legacyCStringPointer();
 }
 
 /**
@@ -157,6 +157,6 @@ const gchar* webkit_back_forward_list_item_get_original_uri(WebKitBackForwardLis
     if (originalURL.isEmpty())
         return 0;
 
-    priv->originalURI = originalURL.utf8();
-    return priv->originalURI.data();
+    priv->originalURI = makeUTF8CString(originalURL);
+    return priv->originalURI.legacyCStringPointer();
 }

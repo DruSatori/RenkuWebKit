@@ -34,20 +34,7 @@ WI.DOMNodeDetailsSidebarPanel = class DOMNodeDetailsSidebarPanel extends WI.DOMD
         this.element.classList.add("dom-node");
 
         this._nodeRemoteObject = null;
-    }
-
-    // Public
-
-    closed()
-    {
-        if (this.didInitialLayout) {
-            WI.domManager.removeEventListener(WI.DOMManager.Event.AttributeModified, this._attributesChanged, this);
-            WI.domManager.removeEventListener(WI.DOMManager.Event.AttributeRemoved, this._attributesChanged, this);
-            WI.domManager.removeEventListener(WI.DOMManager.Event.CharacterDataModified, this._characterDataModified, this);
-            WI.domManager.removeEventListener(WI.DOMManager.Event.CustomElementStateChanged, this._customElementStateChanged, this);
-        }
-
-        super.closed();
+        this._propertiesObjectGroupTarget = null;
     }
 
     // Protected
@@ -55,11 +42,6 @@ WI.DOMNodeDetailsSidebarPanel = class DOMNodeDetailsSidebarPanel extends WI.DOMD
     initialLayout()
     {
         super.initialLayout();
-
-        WI.domManager.addEventListener(WI.DOMManager.Event.AttributeModified, this._attributesChanged, this);
-        WI.domManager.addEventListener(WI.DOMManager.Event.AttributeRemoved, this._attributesChanged, this);
-        WI.domManager.addEventListener(WI.DOMManager.Event.CharacterDataModified, this._characterDataModified, this);
-        WI.domManager.addEventListener(WI.DOMManager.Event.CustomElementStateChanged, this._customElementStateChanged, this);
 
         this._identityNodeTypeRow = new WI.DetailsSectionSimpleRow(WI.UIString("Type"));
         this._identityNodeNameRow = new WI.DetailsSectionSimpleRow(WI.UIString("Name"));
@@ -178,6 +160,22 @@ WI.DOMNodeDetailsSidebarPanel = class DOMNodeDetailsSidebarPanel extends WI.DOMD
         super.detached();
     }
 
+    addEventListeners()
+    {
+        this.domNode.addEventListener(WI.DOMNode.Event.AttributeModified, this._attributesChanged, this);
+        this.domNode.addEventListener(WI.DOMNode.Event.AttributeRemoved, this._attributesChanged, this);
+        this.domNode.addEventListener(WI.DOMNode.Event.CharacterDataModified, this._characterDataModified, this);
+        this.domNode.addEventListener(WI.DOMNode.Event.CustomElementStateChanged, this._customElementStateChanged, this);
+    }
+
+    removeEventListeners()
+    {
+        this.domNode.removeEventListener(WI.DOMNode.Event.AttributeModified, this._attributesChanged, this);
+        this.domNode.removeEventListener(WI.DOMNode.Event.AttributeRemoved, this._attributesChanged, this);
+        this.domNode.removeEventListener(WI.DOMNode.Event.CharacterDataModified, this._characterDataModified, this);
+        this.domNode.removeEventListener(WI.DOMNode.Event.CustomElementStateChanged, this._customElementStateChanged, this);
+    }
+
     // Private
 
     _accessibilitySupported()
@@ -235,12 +233,12 @@ WI.DOMNodeDetailsSidebarPanel = class DOMNodeDetailsSidebarPanel extends WI.DOMD
             this._nodeRemoteObject = null;
         }
 
-        let target = WI.assumingMainTarget();
-
         const objectGroup = "dom-node-details-sidebar-properties-object-group";
-        target.RuntimeAgent.releaseObjectGroup(objectGroup);
+        this._propertiesObjectGroupTarget?.RuntimeAgent.releaseObjectGroup(objectGroup);
 
         let domNode = this.domNode;
+        this._propertiesObjectGroupTarget = domNode.owningTarget || WI.assumingMainTarget();
+
         WI.RemoteObject.resolveNode(domNode, objectGroup).then((object) => {
             // Bail if the DOM node changed while we were waiting for the async response.
             if (this.domNode !== domNode)
@@ -273,7 +271,7 @@ WI.DOMNodeDetailsSidebarPanel = class DOMNodeDetailsSidebarPanel extends WI.DOMD
             if (this.domNode !== domNode)
                 return;
 
-            console.assert(false, "Cannot resolve node.", error, domNode);
+            console.assert(false, error, domNode);
         });
 
         function nodePrototypesReady(error, object, wasThrown)
@@ -319,7 +317,7 @@ WI.DOMNodeDetailsSidebarPanel = class DOMNodeDetailsSidebarPanel extends WI.DOMD
 
                 let mode = initialSection ? WI.ObjectTreeView.Mode.Properties : WI.ObjectTreeView.Mode.PureAPI;
                 let objectTree = new WI.ObjectTreeView(prototype, mode, propertyPath);
-                objectTree.showOnlyProperties();
+                objectTree.hideThis();
                 objectTree.setPrototypeNameOverride(prototypeName);
 
                 let detailsSection = new WI.DetailsSection(prototype.description.hash + "-prototype-properties", title, null, null, true);
@@ -439,7 +437,8 @@ WI.DOMNodeDetailsSidebarPanel = class DOMNodeDetailsSidebarPanel extends WI.DOMD
 
                 let objectTree = element.__objectTree;
                 if (objectTree) {
-                    objectTree.showOnlyJSON();
+                    objectTree.hideThis();
+                    objectTree.hidePrototype();
                     objectTree.expand();
                 }
 
@@ -823,14 +822,18 @@ WI.DOMNodeDetailsSidebarPanel = class DOMNodeDetailsSidebarPanel extends WI.DOMD
 
     _eventListenersChanged(event)
     {
+        if (!this.didInitialLayout)
+            return;
+
         if (event.target === this.domNode || event.target.isAncestor(this.domNode))
             this._refreshEventListeners();
     }
 
     _attributesChanged(event)
     {
-        if (event.data.node !== this.domNode)
+        if (!this.didInitialLayout)
             return;
+
         this._refreshAttributes();
         this._refreshAccessibility();
         this._refreshDataBindings();
@@ -851,15 +854,17 @@ WI.DOMNodeDetailsSidebarPanel = class DOMNodeDetailsSidebarPanel extends WI.DOMD
 
     _characterDataModified(event)
     {
-        if (event.data.node !== this.domNode)
+        if (!this.didInitialLayout)
             return;
+
         this._identityNodeValueRow.value = this.domNode.nodeValue();
     }
 
     _customElementStateChanged(event)
     {
-        if (event.data.node !== this.domNode)
+        if (!this.didInitialLayout)
             return;
+
         this._refreshIdentity();
     }
 
@@ -886,7 +891,7 @@ WI.DOMNodeDetailsSidebarPanel = class DOMNodeDetailsSidebarPanel extends WI.DOMD
         case Node.PROCESSING_INSTRUCTION_NODE:
             return WI.UIString("Processing Instruction");
         default:
-            console.error("Unknown DOM node type: ", this.domNode.nodeType());
+            console.assert(false, this.domNode.nodeType());
             return this.domNode.nodeType();
         }
     }
@@ -904,7 +909,7 @@ WI.DOMNodeDetailsSidebarPanel = class DOMNodeDetailsSidebarPanel extends WI.DOMD
         case WI.DOMNode.CustomElementState.Failed:
             return WI.UIString("Failed to upgrade");
         }
-        console.error("Unknown DOM custom element state: ", state);
+        console.assert(false, state);
         return null;
     }
 };

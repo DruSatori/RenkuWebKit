@@ -61,9 +61,10 @@ PaintWorkletGlobalScope::PaintWorkletGlobalScope(Document& document, Ref<VM>&& v
 
 double PaintWorkletGlobalScope::devicePixelRatio() const
 {
-    if (!responsibleDocument() || !responsibleDocument()->window())
+    RefPtr document = responsibleDocument();
+    if (!document || !document->window())
         return 1.0;
-    return protect(responsibleDocument())->window()->devicePixelRatio();
+    return protect(document->window())->devicePixelRatio();
 }
 
 PaintDefinition::PaintDefinition(const AtomString& name, JSC::JSObject* paintConstructor, Ref<CSSPaintCallback>&& paintCallback, Vector<AtomString>&& inputProperties, Vector<String>&& inputArguments)
@@ -95,7 +96,7 @@ ExceptionOr<void> PaintWorkletGlobalScope::registerPaint(JSC::JSGlobalObject& gl
         if (paintDefinitionMap().contains(name))
             return Exception { ExceptionCode::InvalidModificationError, "This name has already been registered"_s };
 
-        JSValue inputPropertiesIterableValue = paintConstructor->get(&globalObject, Identifier::fromString(vm, "inputProperties"_s));
+        JSValue inputPropertiesIterableValue = paintConstructor->get(&globalObject, JSC::Identifiers::inputPropertiesAtom());
         RETURN_IF_EXCEPTION(scope, Exception { ExceptionCode::ExistingExceptionError });
 
         Vector<AtomString> inputProperties;
@@ -108,7 +109,7 @@ ExceptionOr<void> PaintWorkletGlobalScope::registerPaint(JSC::JSGlobalObject& gl
 
         // FIXME: Validate input properties here (step 7).
 
-        JSValue inputArgumentsIterableValue = paintConstructor->get(&globalObject, Identifier::fromString(vm, "inputArguments"_s));
+        JSValue inputArgumentsIterableValue = paintConstructor->get(&globalObject, JSC::Identifiers::inputArgumentsAtom());
         RETURN_IF_EXCEPTION(scope, Exception { ExceptionCode::ExistingExceptionError });
 
         Vector<String> inputArguments;
@@ -121,7 +122,7 @@ ExceptionOr<void> PaintWorkletGlobalScope::registerPaint(JSC::JSGlobalObject& gl
 
         // FIXME: Parse syntax for inputArguments here (steps 11 and 12).
 
-        JSValue contextOptionsValue = paintConstructor->get(&globalObject, Identifier::fromString(vm, "contextOptions"_s));
+        JSValue contextOptionsValue = paintConstructor->get(&globalObject, JSC::Identifiers::contextOptionsAtom());
         RETURN_IF_EXCEPTION(scope, Exception { ExceptionCode::ExistingExceptionError });
         UNUSED_PARAM(contextOptionsValue);
 
@@ -130,13 +131,13 @@ ExceptionOr<void> PaintWorkletGlobalScope::registerPaint(JSC::JSGlobalObject& gl
         if (!paintConstructor->isConstructor())
             return Exception { ExceptionCode::TypeError, "The second argument must be a constructor"_s };
 
-        JSValue prototypeValue = paintConstructor->get(&globalObject, vm.propertyNames->prototype);
+        JSValue prototypeValue = paintConstructor->get(&globalObject, JSC::Identifiers::prototypeAtom());
         RETURN_IF_EXCEPTION(scope, Exception { ExceptionCode::ExistingExceptionError });
 
         if (!prototypeValue.isObject())
             return Exception { ExceptionCode::TypeError, "The second argument must have a prototype that is an object"_s };
 
-        JSValue paintValue = prototypeValue.get(&globalObject, Identifier::fromString(vm, "paint"_s));
+        JSValue paintValue = prototypeValue.get(&globalObject, JSC::Identifiers::paintAtom());
         RETURN_IF_EXCEPTION(scope, Exception { ExceptionCode::ExistingExceptionError });
 
         if (paintValue.isUndefined())
@@ -156,8 +157,10 @@ ExceptionOr<void> PaintWorkletGlobalScope::registerPaint(JSC::JSGlobalObject& gl
     // FIXME: construct documentDefinition (step 22).
 
     // FIXME: we should only repaint affected custom paint images <https://bugs.webkit.org/show_bug.cgi?id=192322>.
-    if (responsibleDocument() && responsibleDocument()->renderView())
-        responsibleDocument()->renderView()->repaintRootContents();
+    if (RefPtr document = responsibleDocument()) {
+        if (CheckedPtr renderView = document->renderView())
+            renderView->repaintRootContents();
+    }
 
     return { };
 }

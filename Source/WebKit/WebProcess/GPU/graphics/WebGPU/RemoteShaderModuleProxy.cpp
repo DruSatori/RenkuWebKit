@@ -29,18 +29,15 @@
 #if ENABLE(GPU_PROCESS)
 
 #include "RemoteShaderModuleMessages.h"
-#include "WebGPUConvertToBackingContext.h"
-#include <WebCore/WebGPUCompilationInfo.h>
-#include <WebCore/WebGPUCompilationMessage.h>
+#include <WebCore/WebGPUCppAPI.h>
 #include <wtf/TZoneMallocInlines.h>
 
 namespace WebKit::WebGPU {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(RemoteShaderModuleProxy);
 
-RemoteShaderModuleProxy::RemoteShaderModuleProxy(RemoteDeviceProxy& parent, ConvertToBackingContext& convertToBackingContext, WebGPUIdentifier identifier)
+RemoteShaderModuleProxy::RemoteShaderModuleProxy(RemoteDeviceProxy& parent, WebGPUShaderModuleIdentifier identifier)
     : m_backing(identifier)
-    , m_convertToBackingContext(convertToBackingContext)
     , m_parent(parent)
 {
 }
@@ -51,22 +48,25 @@ RemoteShaderModuleProxy::~RemoteShaderModuleProxy()
     UNUSED_VARIABLE(sendResult);
 }
 
-void RemoteShaderModuleProxy::compilationInfo(CompletionHandler<void(Ref<WebCore::WebGPU::CompilationInfo>&&)>&& callback)
+void RemoteShaderModuleProxy::compilationInfo(CompletionHandler<void(::WebGPU::CompilationInfo&&)>&& callback)
 {
-    auto sendResult = sendWithAsyncReply(Messages::RemoteShaderModule::CompilationInfo(), [callback = WTF::move(callback)](auto messages) mutable {
-        auto backingMessages = messages.map([](CompilationMessage compilationMessage) {
-            return WebCore::WebGPU::CompilationMessage::create(WTF::move(compilationMessage.message), compilationMessage.type, compilationMessage.lineNum, compilationMessage.linePos, compilationMessage.offset, compilationMessage.length);
-        });
-        callback(WebCore::WebGPU::CompilationInfo::create(WTF::move(backingMessages)));
+    auto sendResult = sendWithAsyncReply(Messages::RemoteShaderModule::CompilationInfo(), [callback = WTF::move(callback)](Vector<CompilationMessage>&& messages) mutable {
+        callback({ WTF::move(messages) });
     });
 
     UNUSED_PARAM(sendResult);
 }
 
-void RemoteShaderModuleProxy::setLabelInternal(const String& label)
+void RemoteShaderModuleProxy::setLabel(String&& label)
 {
-    auto sendResult = send(Messages::RemoteShaderModule::SetLabel(label));
+    auto sendResult = send(Messages::RemoteShaderModule::SetLabel(WTF::move(label)));
     UNUSED_VARIABLE(sendResult);
+}
+
+bool RemoteShaderModuleProxy::isValid() const
+{
+    // The Web Process cannot know. RemoteGPU::isValid() answers it for tests.
+    RELEASE_ASSERT_NOT_REACHED();
 }
 
 } // namespace WebKit::WebGPU

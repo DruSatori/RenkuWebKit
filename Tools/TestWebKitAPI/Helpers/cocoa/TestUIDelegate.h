@@ -34,6 +34,7 @@
 #if PLATFORM(MAC)
 @property (nonatomic, copy) void (^getContextMenuFromProposedMenu)(NSMenu *, _WKContextMenuElementInfo *, id <NSSecureCoding>, void (^)(NSMenu *));
 @property (nonatomic, copy) void (^getWindowFrameWithCompletionHandler)(WKWebView *, void(^)(CGRect));
+@property (nonatomic, copy) void (^setWindowFrame)(WKWebView *, CGRect);
 #if ENABLE(CONTENT_INSET_BACKGROUND_FILL)
 @property (nonatomic, copy) NSColor *(^adjustedColorForTopContentInsetColor)(WKWebView *webView, NSColor *proposedColor);
 #endif
@@ -50,6 +51,10 @@
 @property (nonatomic, copy) void (^runOpenPanelWithParameters)(WKWebView *, WKOpenPanelParameters *, WKFrameInfo *, void (^)(NSArray<NSURL *> *));
 #if HAVE(UI_CONVERSATION_CONTEXT)
 @property (nonatomic, copy) void (^insertInputSuggestion)(WKWebView *, UIInputSuggestion *);
+#endif
+
+#if PLATFORM(IOS_FAMILY)
+@property (nonatomic, copy) void (^didNotHandleTapAsClickAtPoint)(WKWebView *, CGPoint);
 #endif
 
 #if ENABLE(DEVICE_ORIENTATION) && PLATFORM(IOS_FAMILY)

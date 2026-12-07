@@ -30,11 +30,11 @@
 
 namespace RFC7230 {
 
-bool NODELETE isTokenCharacter(char16_t);
-bool NODELETE isCommentText(char16_t);
-bool NODELETE isQuotedPairSecondOctet(char16_t);
-bool NODELETE isDelimiter(char16_t);
-bool NODELETE isValidName(StringView);
-bool NODELETE isValidValue(StringView);
+NODELETE bool isTokenCharacter(char16_t);
+NODELETE bool isCommentText(char16_t);
+NODELETE bool isQuotedPairSecondOctet(char16_t);
+NODELETE bool isDelimiter(char16_t);
+NODELETE bool isValidName(StringView);
+NODELETE bool isValidValue(StringView);
 
 } // namespace RFC7230

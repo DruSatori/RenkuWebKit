@@ -50,6 +50,11 @@ enum class FindDecorationStyle : uint8_t {
     Highlighted,
 };
 
-WebCore::FindOptions NODELETE core(OptionSet<FindOptions>);
+inline bool willFindAllMatches(OptionSet<FindOptions> options)
+{
+    return options.containsAny({ FindOptions::ShowOverlay, FindOptions::ShowHighlight, FindOptions::DetermineMatchIndex });
+}
+
+NODELETE WebCore::FindOptions core(OptionSet<FindOptions>);
 
 } // namespace WebKit

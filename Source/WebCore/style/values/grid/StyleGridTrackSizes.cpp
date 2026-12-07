@@ -30,13 +30,22 @@
 #include "StyleBuilderChecking.h"
 #include <wtf/NeverDestroyed.h>
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 auto GridTrackSizeDefaulter::operator()() const -> const GridTrackSize&
 {
     static NeverDestroyed staticValue = GridTrackSize { CSS::Keyword::Auto { } };
     return staticValue.get();
+}
+
+// MARK: - Utilities
+
+GridTrackSizes reversedTrackSizes(const GridTrackSizes& trackSizes)
+{
+    auto trackSizesCount = trackSizes.size();
+    return GridTrackSizes { GridTrackSizeList::createWithSizeFromGenerator(trackSizesCount, [&](size_t index) {
+        return trackSizes[trackSizesCount - 1 - index];
+    }) };
 }
 
 // MARK: - Conversion
@@ -74,5 +83,4 @@ auto CSSValueCreation<GridTrackSizes>::operator()(CSSValuePool&, const Style::Co
     return CSSGridTrackSizesValue::create(toCSS(value, style));
 }
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

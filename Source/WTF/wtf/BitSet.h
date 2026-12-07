@@ -1,5 +1,5 @@
 /*
- *  Copyright (C) 2010-2023 Apple Inc. All rights reserved.
+ *  Copyright (C) 2010-2023, 2026 Apple Inc. All rights reserved.
  *
  *  This library is free software; you can redistribute it and/or
  *  modify it under the terms of the GNU Lesser General Public
@@ -79,14 +79,14 @@ public:
     // If the lambda returns an IterationStatus, we use it. The lambda can also return
     // void, in which case, we'll iterate every set bit.
     template<typename Func>
-    constexpr ALWAYS_INLINE void forEachSetBit(const Func&) const;
+    constexpr ALWAYS_INLINE void forEachSetBit(NOESCAPE const Func&) const;
 
     template<typename Func>
-    constexpr ALWAYS_INLINE void forEachSetBit(size_t startIndex, const Func&) const;
+    constexpr ALWAYS_INLINE void forEachSetBit(size_t startIndex, NOESCAPE const Func&) const;
 
     constexpr size_t findBit(size_t startIndex, bool value) const;
 
-    class iterator {
+    class WTF_VIEW_TYPE iterator {
         WTF_DEPRECATED_MAKE_FAST_ALLOCATED(iterator);
     public:
         constexpr iterator()
@@ -173,7 +173,7 @@ template<size_t bitSetSize, typename WordType>
 ALWAYS_INLINE constexpr bool BitSet<bitSetSize, WordType>::concurrentGet(size_t n, Dependency dependency) const
 {
     const WordType* data = dependency.consume(&bits[n / wordSize]);
-    return !!(std::bit_cast<const Atomic<WordType>*>(data)->loadRelaxed() & (one << (n % wordSize)));
+    return !!(atomicLoad<MemoryOrder::Relaxed>(const_cast<WordType*>(data)) & (one << (n % wordSize)));
 }
 
 template<size_t bitSetSize, typename WordType>
@@ -217,7 +217,7 @@ ALWAYS_INLINE constexpr bool BitSet<bitSetSize, WordType>::concurrentTestAndSet(
     WordType mask = one << (n % wordSize);
     size_t index = n / wordSize;
     WordType* data = dependency.consume(&bits[index]);
-    return !!(std::bit_cast<Atomic<WordType>*>(data)->exchangeOr(mask, std::memory_order_relaxed) & mask);
+    return !!(atomicExchangeOr<MemoryOrder::Relaxed>(data, mask) & mask);
 }
 
 template<size_t bitSetSize, typename WordType>
@@ -226,7 +226,7 @@ ALWAYS_INLINE constexpr bool BitSet<bitSetSize, WordType>::concurrentTestAndClea
     WordType mask = one << (n % wordSize);
     size_t index = n / wordSize;
     WordType* data = dependency.consume(&bits[index]);
-    return !!(std::bit_cast<Atomic<WordType>*>(data)->exchangeAnd(static_cast<WordType>(~mask), std::memory_order_relaxed) & mask);
+    return !!(atomicExchangeAnd<MemoryOrder::Relaxed>(data, static_cast<WordType>(~mask)) & mask);
 }
 
 template<size_t bitSetSize, typename WordType>
@@ -392,14 +392,14 @@ inline constexpr bool BitSet<bitSetSize, WordType>::subsumes(const BitSet& other
 
 template<size_t bitSetSize, typename WordType>
 template<typename Func>
-ALWAYS_INLINE constexpr void BitSet<bitSetSize, WordType>::forEachSetBit(const Func& func) const
+ALWAYS_INLINE constexpr void BitSet<bitSetSize, WordType>::forEachSetBit(NOESCAPE const Func& func) const
 {
     WTF::forEachSetBit(std::span { bits }, func);
 }
 
 template<size_t bitSetSize, typename WordType>
 template<typename Func>
-ALWAYS_INLINE constexpr void BitSet<bitSetSize, WordType>::forEachSetBit(size_t startIndex, const Func& func) const
+ALWAYS_INLINE constexpr void BitSet<bitSetSize, WordType>::forEachSetBit(size_t startIndex, NOESCAPE const Func& func) const
 {
     WTF::forEachSetBit(std::span { bits }, startIndex, func);
 }
@@ -447,6 +447,7 @@ inline constexpr void BitSet<bitSetSize, WordType>::setAndClear(BitSet& other)
 template<size_t bitSetSize, typename WordType>
 inline void BitSet<bitSetSize, WordType>::setEachNthBit(size_t n, size_t start, size_t end)
 {
+    ASSERT(n);
     ASSERT(start <= end);
     ASSERT(end <= bitSetSize);
 
@@ -482,6 +483,7 @@ inline void BitSet<bitSetSize, WordType>::setEachNthBit(size_t n, size_t start, 
 template<size_t bitSetSize, typename WordType>
 inline void BitSet<bitSetSize, WordType>::clearEachNthBit(size_t n, size_t start, size_t end)
 {
+    ASSERT(n);
     ASSERT(start <= end);
     ASSERT(end <= bitSetSize);
 

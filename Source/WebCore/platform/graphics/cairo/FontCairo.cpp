@@ -49,7 +49,7 @@
 
 namespace WebCore {
 
-void FontCascade::drawGlyphs(GraphicsContext& context, const Font& font, std::span<const GlyphBufferGlyph> glyphs,
+void FontCascade::drawGlyphs(GraphicsContext& context, const FontBase& font, std::span<const GlyphBufferGlyph> glyphs,
     std::span<const GlyphBufferAdvance> advances, const FloatPoint& point,
     FontSmoothingMode fontSmoothingMode)
 {
@@ -57,8 +57,7 @@ void FontCascade::drawGlyphs(GraphicsContext& context, const Font& font, std::sp
         return;
 
     auto xOffset = point.x();
-    Vector<cairo_glyph_t> cairoGlyphs;
-    cairoGlyphs.reserveInitialCapacity(glyphs.size());
+    Vector<cairo_glyph_t> cairoGlyphs(ReserveCapacityTag { }, glyphs.size());
     {
         auto yOffset = point.y();
         for (size_t i = 0; i < glyphs.size(); ++i) {

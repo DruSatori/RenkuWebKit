@@ -51,52 +51,52 @@ public:
 
     static Ref<DatabaseAuthorizer> create(const String& databaseInfoTableName);
 
-    int NODELETE createTable(const String& tableName);
-    int NODELETE createTempTable(const String& tableName);
-    int NODELETE dropTable(const String& tableName);
-    int NODELETE dropTempTable(const String& tableName);
-    int NODELETE allowAlterTable(const String& databaseName, const String& tableName);
+    NODELETE int createTable(const String& tableName);
+    NODELETE int createTempTable(const String& tableName);
+    NODELETE int dropTable(const String& tableName);
+    NODELETE int dropTempTable(const String& tableName);
+    NODELETE int allowAlterTable(const String& databaseName, const String& tableName);
 
-    int NODELETE createIndex(const String& indexName, const String& tableName);
-    int NODELETE createTempIndex(const String& indexName, const String& tableName);
-    int NODELETE dropIndex(const String& indexName, const String& tableName);
-    int NODELETE dropTempIndex(const String& indexName, const String& tableName);
+    NODELETE int createIndex(const String& indexName, const String& tableName);
+    NODELETE int createTempIndex(const String& indexName, const String& tableName);
+    NODELETE int dropIndex(const String& indexName, const String& tableName);
+    NODELETE int dropTempIndex(const String& indexName, const String& tableName);
 
-    int NODELETE createTrigger(const String& triggerName, const String& tableName);
-    int NODELETE createTempTrigger(const String& triggerName, const String& tableName);
-    int NODELETE dropTrigger(const String& triggerName, const String& tableName);
-    int NODELETE dropTempTrigger(const String& triggerName, const String& tableName);
+    NODELETE int createTrigger(const String& triggerName, const String& tableName);
+    NODELETE int createTempTrigger(const String& triggerName, const String& tableName);
+    NODELETE int dropTrigger(const String& triggerName, const String& tableName);
+    NODELETE int dropTempTrigger(const String& triggerName, const String& tableName);
 
-    int NODELETE createView(const String& viewName);
-    int NODELETE createTempView(const String& viewName);
-    int NODELETE dropView(const String& viewName);
-    int NODELETE dropTempView(const String& viewName);
+    NODELETE int createView(const String& viewName);
+    NODELETE int createTempView(const String& viewName);
+    NODELETE int dropView(const String& viewName);
+    NODELETE int dropTempView(const String& viewName);
 
-    int NODELETE createVTable(const String& tableName, const String& moduleName);
-    int NODELETE dropVTable(const String& tableName, const String& moduleName);
+    NODELETE int createVTable(const String& tableName, const String& moduleName);
+    NODELETE int dropVTable(const String& tableName, const String& moduleName);
 
-    int NODELETE allowDelete(const String& tableName);
-    int NODELETE allowInsert(const String& tableName);
-    int NODELETE allowUpdate(const String& tableName, const String& columnName);
-    int NODELETE allowTransaction();
+    NODELETE int allowDelete(const String& tableName);
+    NODELETE int allowInsert(const String& tableName);
+    NODELETE int allowUpdate(const String& tableName, const String& columnName);
+    NODELETE int allowTransaction();
 
     int allowSelect() { return SQLAuthAllow; }
-    int NODELETE allowRead(const String& tableName, const String& columnName);
+    NODELETE int allowRead(const String& tableName, const String& columnName);
 
-    int NODELETE allowReindex(const String& indexName);
-    int NODELETE allowAnalyze(const String& tableName);
+    NODELETE int allowReindex(const String& indexName);
+    NODELETE int allowAnalyze(const String& tableName);
     int allowFunction(const String& functionName);
-    int NODELETE allowPragma(const String& pragmaName, const String& firstArgument);
+    NODELETE int allowPragma(const String& pragmaName, const String& firstArgument);
 
-    int NODELETE allowAttach(const String& filename);
-    int NODELETE allowDetach(const String& databaseName);
+    NODELETE int allowAttach(const String& filename);
+    NODELETE int allowDetach(const String& databaseName);
 
-    void NODELETE disable();
-    void NODELETE enable();
-    void NODELETE setPermissions(int permissions);
+    NODELETE void disable();
+    NODELETE void enable();
+    NODELETE void setPermissions(int permissions);
 
-    void NODELETE reset();
-    void NODELETE resetDeletes();
+    NODELETE void reset();
+    NODELETE void resetDeletes();
 
     bool lastActionWasInsert() const { return m_lastActionWasInsert; }
     bool lastActionChangedDatabase() const { return m_lastActionChangedDatabase; }
@@ -105,9 +105,9 @@ public:
 private:
     explicit DatabaseAuthorizer(const String& databaseInfoTableName);
     void addAllowedFunctions();
-    int NODELETE denyBasedOnTableName(const String&) const;
-    int NODELETE updateDeletesBasedOnTableName(const String&);
-    bool NODELETE allowWrite();
+    NODELETE int denyBasedOnTableName(const String&) const;
+    NODELETE int updateDeletesBasedOnTableName(const String&);
+    NODELETE bool allowWrite();
 
     int m_permissions;
     bool m_securityEnabled : 1;

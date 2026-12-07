@@ -38,7 +38,7 @@ public:
         {
         }
 
-        bool NODELETE isValid() const;
+        NODELETE bool isValid() const;
         String message() const;
 
     private:

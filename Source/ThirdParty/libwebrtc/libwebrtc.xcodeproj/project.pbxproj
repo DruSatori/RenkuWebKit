@@ -600,7 +600,6 @@
 		41109AAE1E5FA19200C0955A /* video_frame_buffer.h in Headers */ = {isa = PBXBuildFile; fileRef = 41109AA71E5FA19200C0955A /* video_frame_buffer.h */; settings = {ATTRIBUTES = (Public, ); }; };
 		41109AB01E5FA19200C0955A /* bitrate_adjuster.h in Headers */ = {isa = PBXBuildFile; fileRef = 41109AA91E5FA19200C0955A /* bitrate_adjuster.h */; settings = {ATTRIBUTES = (Public, ); }; };
 		4119275E2A375ACC007C09F6 /* a_strex.cc in Sources */ = {isa = PBXBuildFile; fileRef = 4119275D2A375ACC007C09F6 /* a_strex.cc */; };
-		411927682A375B8B007C09F6 /* kyber.cc in Sources */ = {isa = PBXBuildFile; fileRef = 411927662A375B8A007C09F6 /* kyber.cc */; };
 		4119276B2A375BB0007C09F6 /* rsa_crypt.cc in Sources */ = {isa = PBXBuildFile; fileRef = 4119276A2A375BB0007C09F6 /* rsa_crypt.cc */; };
 		4119276D2A375C48007C09F6 /* extensions.cc in Sources */ = {isa = PBXBuildFile; fileRef = 4119276C2A375C47007C09F6 /* extensions.cc */; };
 		411927712A375C93007C09F6 /* evp_do_all.cc in Sources */ = {isa = PBXBuildFile; fileRef = 411927702A375C93007C09F6 /* evp_do_all.cc */; };
@@ -630,7 +629,6 @@
 		41299B922127367B00B3414B /* isac_vad.h in Headers */ = {isa = PBXBuildFile; fileRef = 41299B8F2127367B00B3414B /* isac_vad.h */; settings = {ATTRIBUTES = (Public, ); }; };
 		41299B932127367B00B3414B /* pitch_filter.h in Headers */ = {isa = PBXBuildFile; fileRef = 41299B902127367B00B3414B /* pitch_filter.h */; settings = {ATTRIBUTES = (Public, ); }; };
 		41299B972127369100B3414B /* fake_network_pipe.h in Headers */ = {isa = PBXBuildFile; fileRef = 41299B952127369100B3414B /* fake_network_pipe.h */; settings = {ATTRIBUTES = (Public, ); }; };
-		412FF9342539B764001DF036 /* RTCVideoDecoderVTBVP9.mm in Sources */ = {isa = PBXBuildFile; fileRef = 412FF9322539B3C9001DF036 /* RTCVideoDecoderVTBVP9.mm */; };
 		412FF937253D8F0A001DF036 /* VTVideoDecoderSPI.h in Headers */ = {isa = PBXBuildFile; fileRef = 412FF935253D8F0A001DF036 /* VTVideoDecoderSPI.h */; settings = {ATTRIBUTES = (Public, ); }; };
 		412FF938253D8F0A001DF036 /* CMBaseObjectSPI.h in Headers */ = {isa = PBXBuildFile; fileRef = 412FF936253D8F0A001DF036 /* CMBaseObjectSPI.h */; settings = {ATTRIBUTES = (Public, ); }; };
 		412FF945254B10A5001DF036 /* curve25519.cc in Sources */ = {isa = PBXBuildFile; fileRef = 412FF942254B10A5001DF036 /* curve25519.cc */; };
@@ -867,11 +865,9 @@
 		4131BF8B234B88A60028A615 /* codec.cc in Sources */ = {isa = PBXBuildFile; fileRef = 4131BF68234B88A00028A615 /* codec.cc */; };
 		4131BF8C234B88A60028A615 /* turn_utils.h in Headers */ = {isa = PBXBuildFile; fileRef = 4131BF69234B88A00028A615 /* turn_utils.h */; settings = {ATTRIBUTES = (Public, ); }; };
 		4131BF8D234B88A60028A615 /* media_constants.h in Headers */ = {isa = PBXBuildFile; fileRef = 4131BF6A234B88A00028A615 /* media_constants.h */; settings = {ATTRIBUTES = (Public, ); }; };
-		4131BF8F234B88A60028A615 /* video_source_base.cc in Sources */ = {isa = PBXBuildFile; fileRef = 4131BF6C234B88A10028A615 /* video_source_base.cc */; };
 		4131BF90234B88A60028A615 /* rtp_utils.cc in Sources */ = {isa = PBXBuildFile; fileRef = 4131BF6D234B88A10028A615 /* rtp_utils.cc */; };
 		4131BF92234B88A60028A615 /* rid_description.h in Headers */ = {isa = PBXBuildFile; fileRef = 4131BF6F234B88A10028A615 /* rid_description.h */; settings = {ATTRIBUTES = (Public, ); }; };
 		4131BF93234B88A60028A615 /* rtp_utils.h in Headers */ = {isa = PBXBuildFile; fileRef = 4131BF70234B88A20028A615 /* rtp_utils.h */; settings = {ATTRIBUTES = (Public, ); }; };
-		4131BF95234B88A60028A615 /* video_source_base.h in Headers */ = {isa = PBXBuildFile; fileRef = 4131BF72234B88A20028A615 /* video_source_base.h */; settings = {ATTRIBUTES = (Public, ); }; };
 		4131BF97234B88A60028A615 /* stream_params.cc in Sources */ = {isa = PBXBuildFile; fileRef = 4131BF74234B88A20028A615 /* stream_params.cc */; };
 		4131BF9B234B88A60028A615 /* codec.h in Headers */ = {isa = PBXBuildFile; fileRef = 4131BF78234B88A30028A615 /* codec.h */; settings = {ATTRIBUTES = (Public, ); }; };
 		4131BF9D234B88A60028A615 /* media_engine.h in Headers */ = {isa = PBXBuildFile; fileRef = 4131BF7A234B88A30028A615 /* media_engine.h */; settings = {ATTRIBUTES = (Public, ); }; };
@@ -1595,7 +1591,6 @@
 		4140360E24AA253A00BCE9B2 /* vpx_subpixel_4t_intrin_sse2.c in Sources */ = {isa = PBXBuildFile; fileRef = 4140360A24AA253800BCE9B2 /* vpx_subpixel_4t_intrin_sse2.c */; };
 		4140360F24AA253A00BCE9B2 /* quantize_sse2.h in Headers */ = {isa = PBXBuildFile; fileRef = 4140360B24AA253900BCE9B2 /* quantize_sse2.h */; };
 		4140361024AA253A00BCE9B2 /* convolve_sse2.h in Headers */ = {isa = PBXBuildFile; fileRef = 4140360C24AA253900BCE9B2 /* convolve_sse2.h */; };
-		4140361124AA253A00BCE9B2 /* post_proc_sse2.c in Sources */ = {isa = PBXBuildFile; fileRef = 4140360D24AA253900BCE9B2 /* post_proc_sse2.c */; };
 		4140361724AA294000BCE9B2 /* x86.h in Headers */ = {isa = PBXBuildFile; fileRef = 4140361624AA293F00BCE9B2 /* x86.h */; };
 		4140361824AA2B9700BCE9B2 /* highbd_idct16x16_add_sse4.c in Sources */ = {isa = PBXBuildFile; fileRef = 41BAE3D6212E2D9300E22482 /* highbd_idct16x16_add_sse4.c */; };
 		4140361924AA2BB100BCE9B2 /* highbd_idct8x8_add_sse4.c in Sources */ = {isa = PBXBuildFile; fileRef = 41BAE3CD212E2D9100E22482 /* highbd_idct8x8_add_sse4.c */; };
@@ -2042,7 +2037,7 @@
 		416B0A1D2A3C7FDE0017367B /* video_render_frames.cc in Sources */ = {isa = PBXBuildFile; fileRef = 416B0A192A3C7FDD0017367B /* video_render_frames.cc */; };
 		416B0A1E2A3C7FDE0017367B /* incoming_video_stream.h in Headers */ = {isa = PBXBuildFile; fileRef = 416B0A1A2A3C7FDE0017367B /* incoming_video_stream.h */; };
 		416B0A1F2A3C7FDE0017367B /* incoming_video_stream.cc in Sources */ = {isa = PBXBuildFile; fileRef = 416B0A1B2A3C7FDE0017367B /* incoming_video_stream.cc */; };
-		416B0A222A3C80280017367B /* i410_buffer.h in Headers */ = {isa = PBXBuildFile; fileRef = 416B0A202A3C80280017367B /* i410_buffer.h */; settings = {ATTRIBUTES = (Private, ); }; };
+		416B0A222A3C80280017367B /* i410_buffer.h in Headers */ = {isa = PBXBuildFile; fileRef = 416B0A202A3C80280017367B /* i410_buffer.h */; settings = {ATTRIBUTES = (Public, ); }; };
 		416B0A232A3C80280017367B /* i410_buffer.cc in Sources */ = {isa = PBXBuildFile; fileRef = 416B0A212A3C80280017367B /* i410_buffer.cc */; };
 		416B0A2B2A3C805E0017367B /* video_encoder_config.cc in Sources */ = {isa = PBXBuildFile; fileRef = 416B0A252A3C805D0017367B /* video_encoder_config.cc */; };
 		416B0A2C2A3C805E0017367B /* encoder_stream_factory.h in Headers */ = {isa = PBXBuildFile; fileRef = 416B0A262A3C805D0017367B /* encoder_stream_factory.h */; };
@@ -2658,6 +2653,33 @@
 		41ABB1BA2BFE3FBF0035D075 /* ios.cc in Sources */ = {isa = PBXBuildFile; fileRef = 41ABB1B82BFE3FB90035D075 /* ios.cc */; };
 		41ABB1BE2BFE40190035D075 /* scrypt.cc in Sources */ = {isa = PBXBuildFile; fileRef = 41ABB1BB2BFE40190035D075 /* scrypt.cc */; };
 		41ABB1C02BFE40190035D075 /* p_dh.cc in Sources */ = {isa = PBXBuildFile; fileRef = 41ABB1BD2BFE40190035D075 /* p_dh.cc */; };
+		41B2D844309B307A007C0611 /* retransmit_flushed_packets_settings.h in Headers */ = {isa = PBXBuildFile; fileRef = 41B2D842309B307A007C0611 /* retransmit_flushed_packets_settings.h */; };
+		41B2D845309B307A007C0611 /* retransmit_flushed_packets_settings.cc in Sources */ = {isa = PBXBuildFile; fileRef = 41B2D843309B307A007C0611 /* retransmit_flushed_packets_settings.cc */; };
+		41B2D848309B30BD007C0611 /* rtp_packetizer_sframe.h in Headers */ = {isa = PBXBuildFile; fileRef = 41B2D846309B30BD007C0611 /* rtp_packetizer_sframe.h */; };
+		41B2D849309B30BD007C0611 /* rtp_packetizer_sframe.cc in Sources */ = {isa = PBXBuildFile; fileRef = 41B2D847309B30BD007C0611 /* rtp_packetizer_sframe.cc */; };
+		41B2D84B309B3185007C0611 /* auto_correlation.cc in Sources */ = {isa = PBXBuildFile; fileRef = 41B2D84A309B3185007C0611 /* auto_correlation.cc */; };
+		41B2D85B309B31E1007C0611 /* sframe_media_decryptor_interface.h in Headers */ = {isa = PBXBuildFile; fileRef = 41B2D857309B31E1007C0611 /* sframe_media_decryptor_interface.h */; settings = {ATTRIBUTES = (Public, ); }; };
+		41B2D85C309B31E1007C0611 /* sframe_encryptor.h in Headers */ = {isa = PBXBuildFile; fileRef = 41B2D855309B31E1007C0611 /* sframe_encryptor.h */; settings = {ATTRIBUTES = (Public, ); }; };
+		41B2D85D309B31E1007C0611 /* sframe_context_factory.h in Headers */ = {isa = PBXBuildFile; fileRef = 41B2D84E309B31E1007C0611 /* sframe_context_factory.h */; settings = {ATTRIBUTES = (Public, ); }; };
+		41B2D85E309B31E1007C0611 /* mock_sframe_media_encryptor.h in Headers */ = {isa = PBXBuildFile; fileRef = 41B2D84D309B31E1007C0611 /* mock_sframe_media_encryptor.h */; settings = {ATTRIBUTES = (Public, ); }; };
+		41B2D85F309B31E1007C0611 /* sframe_decryptor.h in Headers */ = {isa = PBXBuildFile; fileRef = 41B2D852309B31E1007C0611 /* sframe_decryptor.h */; settings = {ATTRIBUTES = (Public, ); }; };
+		41B2D860309B31E1007C0611 /* sframe_encryption_config.h in Headers */ = {isa = PBXBuildFile; fileRef = 41B2D854309B31E1007C0611 /* sframe_encryption_config.h */; settings = {ATTRIBUTES = (Public, ); }; };
+		41B2D861309B31E1007C0611 /* sframe_media_encryptor_interface.h in Headers */ = {isa = PBXBuildFile; fileRef = 41B2D858309B31E1007C0611 /* sframe_media_encryptor_interface.h */; settings = {ATTRIBUTES = (Public, ); }; };
+		41B2D862309B31E1007C0611 /* sframe_decrypt_error_reporter.h in Headers */ = {isa = PBXBuildFile; fileRef = 41B2D850309B31E1007C0611 /* sframe_decrypt_error_reporter.h */; settings = {ATTRIBUTES = (Public, ); }; };
+		41B2D863309B31E1007C0611 /* synchronized_sframe_encryptor.h in Headers */ = {isa = PBXBuildFile; fileRef = 41B2D859309B31E1007C0611 /* synchronized_sframe_encryptor.h */; settings = {ATTRIBUTES = (Public, ); }; };
+		41B2D864309B31E1007C0611 /* synchronized_sframe_encryptor.cc in Sources */ = {isa = PBXBuildFile; fileRef = 41B2D85A309B31E1007C0611 /* synchronized_sframe_encryptor.cc */; };
+		41B2D865309B31E1007C0611 /* sframe_decryptor.cc in Sources */ = {isa = PBXBuildFile; fileRef = 41B2D853309B31E1007C0611 /* sframe_decryptor.cc */; };
+		41B2D866309B31E1007C0611 /* sframe_encryptor.cc in Sources */ = {isa = PBXBuildFile; fileRef = 41B2D856309B31E1007C0611 /* sframe_encryptor.cc */; };
+		41B2D867309B31E1007C0611 /* sframe_context_factory.cc in Sources */ = {isa = PBXBuildFile; fileRef = 41B2D84F309B31E1007C0611 /* sframe_context_factory.cc */; };
+		41B2D868309B31E1007C0611 /* sframe_decrypt_error_reporter.cc in Sources */ = {isa = PBXBuildFile; fileRef = 41B2D851309B31E1007C0611 /* sframe_decrypt_error_reporter.cc */; };
+		41B2D8BF309B6916007C0611 /* sframe.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 41B2D8BE309B6916007C0611 /* sframe.cpp */; };
+		41B2D8C0309B6916007C0611 /* result.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 41B2D8BD309B6916007C0611 /* result.cpp */; };
+		41B2D8C1309B6916007C0611 /* crypto_boringssl.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 41B2D8BA309B6916007C0611 /* crypto_boringssl.cpp */; };
+		41B2D8C2309B6916007C0611 /* crypto.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 41B2D8B9309B6916007C0611 /* crypto.cpp */; };
+		41B2D8C3309B6916007C0611 /* header.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 41B2D8BC309B6916007C0611 /* header.cpp */; };
+		41B2D8C4309B6916007C0611 /* header.h in Headers */ = {isa = PBXBuildFile; fileRef = 41B2D8BB309B6916007C0611 /* header.h */; };
+		41B2D8C5309B6916007C0611 /* crypto.h in Headers */ = {isa = PBXBuildFile; fileRef = 41B2D8B8309B6916007C0611 /* crypto.h */; };
+		41B2D8C7309C70A8007C0611 /* sframe_options.h in Headers */ = {isa = PBXBuildFile; fileRef = 41B2D8C6309C70A8007C0611 /* sframe_options.h */; settings = {ATTRIBUTES = (Public, ); }; };
 		41B675B7216599A80040A75D /* highbd_idct16x16_add_sse2.c in Sources */ = {isa = PBXBuildFile; fileRef = 41BAE3CF212E2D9100E22482 /* highbd_idct16x16_add_sse2.c */; };
 		41B675B9216599A80040A75D /* highbd_idct32x32_add_sse2.c in Sources */ = {isa = PBXBuildFile; fileRef = 41C6290E212E2DE2002313D4 /* highbd_idct32x32_add_sse2.c */; };
 		41B675BB216599A80040A75D /* highbd_idct4x4_add_sse2.c in Sources */ = {isa = PBXBuildFile; fileRef = 41C62910212E2DE3002313D4 /* highbd_idct4x4_add_sse2.c */; };
@@ -3122,8 +3144,6 @@
 		41C978D92F6AEE5300CC77F2 /* frame_instrumentation_generator_factory.h in Headers */ = {isa = PBXBuildFile; fileRef = 41C978D62F6AEE5300CC77F2 /* frame_instrumentation_generator_factory.h */; };
 		41C978DA2F6AEE5300CC77F2 /* frame_instrumentation_generator_factory.cc in Sources */ = {isa = PBXBuildFile; fileRef = 41C978D72F6AEE5300CC77F2 /* frame_instrumentation_generator_factory.cc */; };
 		41C978DB2F6AEE5300CC77F2 /* corruption_detection_settings_generator.cc in Sources */ = {isa = PBXBuildFile; fileRef = 41C978D52F6AEE5300CC77F2 /* corruption_detection_settings_generator.cc */; };
-		41C978DF2F6AEEB300CC77F2 /* goog_cc_scream_network_controller.cc in Sources */ = {isa = PBXBuildFile; fileRef = 41C978DE2F6AEEB300CC77F2 /* goog_cc_scream_network_controller.cc */; };
-		41C978E02F6AEEB300CC77F2 /* goog_cc_scream_network_controller.h in Headers */ = {isa = PBXBuildFile; fileRef = 41C978DD2F6AEEB300CC77F2 /* goog_cc_scream_network_controller.h */; };
 		41C978E32F6AEEEA00CC77F2 /* libaom_speed_config_factory.h in Headers */ = {isa = PBXBuildFile; fileRef = 41C978E12F6AEEEA00CC77F2 /* libaom_speed_config_factory.h */; };
 		41C978E42F6AEEEA00CC77F2 /* libaom_speed_config_factory.cc in Sources */ = {isa = PBXBuildFile; fileRef = 41C978E22F6AEEEA00CC77F2 /* libaom_speed_config_factory.cc */; };
 		41C978E92F6AEF2700CC77F2 /* frame_selector.h in Headers */ = {isa = PBXBuildFile; fileRef = 41C978E72F6AEF2700CC77F2 /* frame_selector.h */; };
@@ -3188,7 +3208,6 @@
 		41CB0A3B215C8DAB0097B8AA /* convolve.h in Headers */ = {isa = PBXBuildFile; fileRef = 41CB0A25215C8DAA0097B8AA /* convolve.h */; };
 		41CB0A3C215C8DAB0097B8AA /* highbd_inv_txfm_sse2.h in Headers */ = {isa = PBXBuildFile; fileRef = 41CB0A26215C8DAA0097B8AA /* highbd_inv_txfm_sse2.h */; };
 		41CB0A3E215C8DC90097B8AA /* add_noise_sse2.asm in Sources */ = {isa = PBXBuildFile; fileRef = 41C6296D212E3655002313D4 /* add_noise_sse2.asm */; };
-		41CB0A3F215C8DC90097B8AA /* deblock_sse2.asm in Sources */ = {isa = PBXBuildFile; fileRef = 41C62967212E3653002313D4 /* deblock_sse2.asm */; };
 		41CB0A40215C8DC90097B8AA /* fwd_txfm_ssse3_x86_64.asm in Sources */ = {isa = PBXBuildFile; fileRef = 41C62972212E3656002313D4 /* fwd_txfm_ssse3_x86_64.asm */; };
 		41CB0A41215C8DC90097B8AA /* highbd_sad_sse2.asm in Sources */ = {isa = PBXBuildFile; fileRef = 41C62961212E3652002313D4 /* highbd_sad_sse2.asm */; };
 		41CB0A42215C8DC90097B8AA /* highbd_sad4d_sse2.asm in Sources */ = {isa = PBXBuildFile; fileRef = 41C6296C212E3654002313D4 /* highbd_sad4d_sse2.asm */; };
@@ -3271,10 +3290,8 @@
 		41D14AA22EE0555A005F25F0 /* deprecated_global_field_trials.h in Headers */ = {isa = PBXBuildFile; fileRef = 41D14A9F2EE0555A005F25F0 /* deprecated_global_field_trials.h */; };
 		41D14AA52EE05599005F25F0 /* corruption_detection_message.h in Headers */ = {isa = PBXBuildFile; fileRef = 41D14AA32EE05599005F25F0 /* corruption_detection_message.h */; };
 		41D14AA62EE05599005F25F0 /* corruption_detection_message.cc in Sources */ = {isa = PBXBuildFile; fileRef = 41D14AA42EE05599005F25F0 /* corruption_detection_message.cc */; };
-		41D14AAB2EE055C3005F25F0 /* psnr_experiment.h in Headers */ = {isa = PBXBuildFile; fileRef = 41D14AA92EE055C3005F25F0 /* psnr_experiment.h */; };
 		41D14AAC2EE055C3005F25F0 /* encoder_speed_experiment.h in Headers */ = {isa = PBXBuildFile; fileRef = 41D14AA72EE055C3005F25F0 /* encoder_speed_experiment.h */; };
 		41D14AAD2EE055C3005F25F0 /* encoder_speed_experiment.cc in Sources */ = {isa = PBXBuildFile; fileRef = 41D14AA82EE055C3005F25F0 /* encoder_speed_experiment.cc */; };
-		41D14AAE2EE055C3005F25F0 /* psnr_experiment.cc in Sources */ = {isa = PBXBuildFile; fileRef = 41D14AAA2EE055C3005F25F0 /* psnr_experiment.cc */; };
 		41D14AB82EE05618005F25F0 /* scream_v2.h in Headers */ = {isa = PBXBuildFile; fileRef = 41D14AB42EE05618005F25F0 /* scream_v2.h */; };
 		41D14AB92EE05618005F25F0 /* scream_v2_parameters.h in Headers */ = {isa = PBXBuildFile; fileRef = 41D14AB62EE05618005F25F0 /* scream_v2_parameters.h */; };
 		41D14ABA2EE05618005F25F0 /* scream_network_controller.h in Headers */ = {isa = PBXBuildFile; fileRef = 41D14AB22EE05618005F25F0 /* scream_network_controller.h */; };
@@ -3291,7 +3308,6 @@
 		41D14ACF2EE05699005F25F0 /* frame_instrumentation_evaluation.cc in Sources */ = {isa = PBXBuildFile; fileRef = 41D14AC72EE05699005F25F0 /* frame_instrumentation_evaluation.cc */; };
 		41D14AD02EE05699005F25F0 /* frame_instrumentation_data.cc in Sources */ = {isa = PBXBuildFile; fileRef = 41D14AC32EE05699005F25F0 /* frame_instrumentation_data.cc */; };
 		41D14AD12EE05699005F25F0 /* frame_instrumentation_data_reader.cc in Sources */ = {isa = PBXBuildFile; fileRef = 41D14AC52EE05699005F25F0 /* frame_instrumentation_data_reader.cc */; };
-		41D14AD22EE05699005F25F0 /* frame_instrumentation_generator.cc in Sources */ = {isa = PBXBuildFile; fileRef = 41D14AC92EE05699005F25F0 /* frame_instrumentation_generator.cc */; };
 		41D14AD52EE05827005F25F0 /* frame_sampler.h in Headers */ = {isa = PBXBuildFile; fileRef = 41D14AD32EE05827005F25F0 /* frame_sampler.h */; };
 		41D14AD62EE05827005F25F0 /* frame_sampler.cc in Sources */ = {isa = PBXBuildFile; fileRef = 41D14AD42EE05827005F25F0 /* frame_sampler.cc */; };
 		41D14AD92EE05889005F25F0 /* rtc_event_bwe_update_scream.h in Headers */ = {isa = PBXBuildFile; fileRef = 41D14AD72EE05889005F25F0 /* rtc_event_bwe_update_scream.h */; };
@@ -3308,8 +3324,6 @@
 		41D14AFA2EE2C7DA005F25F0 /* av1_ext_ratectrl.c in Sources */ = {isa = PBXBuildFile; fileRef = 41D14AF82EE2C7DA005F25F0 /* av1_ext_ratectrl.c */; };
 		41D6B45321273159008F9353 /* call_config.cc in Sources */ = {isa = PBXBuildFile; fileRef = 415F1FD72127313F00064CBF /* call_config.cc */; };
 		41D6B45421273159008F9353 /* call_config.h in Headers */ = {isa = PBXBuildFile; fileRef = 415F1FDA2127313F00064CBF /* call_config.h */; settings = {ATTRIBUTES = (Public, ); }; };
-		41D6B45721273159008F9353 /* receive_time_calculator.cc in Sources */ = {isa = PBXBuildFile; fileRef = 415F1FD02127313D00064CBF /* receive_time_calculator.cc */; };
-		41D6B45821273159008F9353 /* receive_time_calculator.h in Headers */ = {isa = PBXBuildFile; fileRef = 415F1FD52127313E00064CBF /* receive_time_calculator.h */; settings = {ATTRIBUTES = (Public, ); }; };
 		41D6B45921273159008F9353 /* rtp_bitrate_configurator.cc in Sources */ = {isa = PBXBuildFile; fileRef = 415F1FD92127313F00064CBF /* rtp_bitrate_configurator.cc */; };
 		41D6B45A21273159008F9353 /* rtp_payload_params.h in Headers */ = {isa = PBXBuildFile; fileRef = 415F1FD12127313E00064CBF /* rtp_payload_params.h */; settings = {ATTRIBUTES = (Public, ); }; };
 		41D6B45B21273159008F9353 /* rtp_video_sender_interface.h in Headers */ = {isa = PBXBuildFile; fileRef = 415F1FD62127313E00064CBF /* rtp_video_sender_interface.h */; settings = {ATTRIBUTES = (Public, ); }; };
@@ -3494,9 +3508,6 @@
 		41F2639221267F5300274F59 /* g722_encode.c in Sources */ = {isa = PBXBuildFile; fileRef = 41F2638F21267F5200274F59 /* g722_encode.c */; };
 		41F2639321267F5300274F59 /* g722_enc_dec.h in Headers */ = {isa = PBXBuildFile; fileRef = 41F2639021267F5300274F59 /* g722_enc_dec.h */; settings = {ATTRIBUTES = (Public, ); }; };
 		41F2639421267F5300274F59 /* g722_decode.c in Sources */ = {isa = PBXBuildFile; fileRef = 41F2639121267F5300274F59 /* g722_decode.c */; };
-		41F2639821267F5E00274F59 /* pa_memorybarrier.h in Headers */ = {isa = PBXBuildFile; fileRef = 41F2639521267F5E00274F59 /* pa_memorybarrier.h */; settings = {ATTRIBUTES = (Public, ); }; };
-		41F2639921267F5E00274F59 /* pa_ringbuffer.h in Headers */ = {isa = PBXBuildFile; fileRef = 41F2639621267F5E00274F59 /* pa_ringbuffer.h */; settings = {ATTRIBUTES = (Public, ); }; };
-		41F2639A21267F5E00274F59 /* pa_ringbuffer.c in Sources */ = {isa = PBXBuildFile; fileRef = 41F2639721267F5E00274F59 /* pa_ringbuffer.c */; };
 		41F263AC212680A800274F59 /* file_wrapper.cc in Sources */ = {isa = PBXBuildFile; fileRef = 41F263A3212680A600274F59 /* file_wrapper.cc */; };
 		41F263AD212680A800274F59 /* ignore_warnings.h in Headers */ = {isa = PBXBuildFile; fileRef = 41F263A4212680A600274F59 /* ignore_warnings.h */; settings = {ATTRIBUTES = (Public, ); }; };
 		41F263AF212680A800274F59 /* inline.h in Headers */ = {isa = PBXBuildFile; fileRef = 41F263A6212680A700274F59 /* inline.h */; settings = {ATTRIBUTES = (Public, ); }; };
@@ -3590,7 +3601,7 @@
 		41FC9D332FE935AB008EED6A /* codec_configuration.h in Headers */ = {isa = PBXBuildFile; fileRef = 41FC9D312FE934EE008EED6A /* codec_configuration.h */; settings = {ATTRIBUTES = (Public, ); }; };
 		41FC9D3A2FE9778D008EED6A /* moving_average_spectrum.h in Headers */ = {isa = PBXBuildFile; fileRef = 41FC9D382FE9778D008EED6A /* moving_average_spectrum.h */; };
 		41FC9D3B2FE9778D008EED6A /* moving_average_spectrum.cc in Sources */ = {isa = PBXBuildFile; fileRef = 41FC9D392FE9778D008EED6A /* moving_average_spectrum.cc */; };
-		41FC9D452FE97A46008EED6A /* crc.h in Headers */ = {isa = PBXBuildFile; fileRef = 41FC9D402FE97A46008EED6A /* crc.h */; };
+		41FC9D452FE97A46008EED6A /* crc.h in Headers */ = {isa = PBXBuildFile; fileRef = 41FC9D402FE97A46008EED6A /* crc.h */; settings = {ATTRIBUTES = (Public, ); }; };
 		41FC9D462FE97A46008EED6A /* crc_memcpy.h in Headers */ = {isa = PBXBuildFile; fileRef = 41FC9D422FE97A46008EED6A /* crc_memcpy.h */; };
 		41FC9D472FE97A46008EED6A /* crc_internal.h in Headers */ = {isa = PBXBuildFile; fileRef = 41FC9D412FE97A46008EED6A /* crc_internal.h */; };
 		41FC9D482FE97A46008EED6A /* non_temporal_arm_intrinsics.h in Headers */ = {isa = PBXBuildFile; fileRef = 41FC9D432FE97A46008EED6A /* non_temporal_arm_intrinsics.h */; };
@@ -3650,6 +3661,22 @@
 		41FCBB7521B1FFA400A5DF27 /* cocoa_threading.mm in Sources */ = {isa = PBXBuildFile; fileRef = 41FCBB7321B1FFA400A5DF27 /* cocoa_threading.mm */; };
 		41FCBB7621B1FFA400A5DF27 /* cocoa_threading.h in Headers */ = {isa = PBXBuildFile; fileRef = 41FCBB7421B1FFA400A5DF27 /* cocoa_threading.h */; settings = {ATTRIBUTES = (Public, ); }; };
 		41FCBB8921B200FD00A5DF27 /* RTCRtpFragmentationHeader.m in Sources */ = {isa = PBXBuildFile; fileRef = 413E679E2169889400EF37ED /* RTCRtpFragmentationHeader.m */; };
+		41FD78293073C4AA00AF216F /* evp_kem.cc in Sources */ = {isa = PBXBuildFile; fileRef = 41FD78283073C4AA00AF216F /* evp_kem.cc */; };
+		41FD782B3073C50E00AF216F /* x509_mtc.cc in Sources */ = {isa = PBXBuildFile; fileRef = 41FD782A3073C50E00AF216F /* x509_mtc.cc */; };
+		41FD782E3073C62300AF216F /* clock_aligner.cc in Sources */ = {isa = PBXBuildFile; fileRef = 41FD782D3073C62300AF216F /* clock_aligner.cc */; };
+		41FD782F3073C62300AF216F /* clock_aligner.h in Headers */ = {isa = PBXBuildFile; fileRef = 41FD782C3073C62300AF216F /* clock_aligner.h */; settings = {ATTRIBUTES = (Public, ); }; };
+		41FD78343073C68900AF216F /* encoded_audio_frame_injector.cc in Sources */ = {isa = PBXBuildFile; fileRef = 41FD78313073C68900AF216F /* encoded_audio_frame_injector.cc */; };
+		41FD78353073C68900AF216F /* encoded_video_frame_injector.cc in Sources */ = {isa = PBXBuildFile; fileRef = 41FD78333073C68900AF216F /* encoded_video_frame_injector.cc */; };
+		41FD78363073C68900AF216F /* encoded_video_frame_injector.h in Headers */ = {isa = PBXBuildFile; fileRef = 41FD78323073C68900AF216F /* encoded_video_frame_injector.h */; settings = {ATTRIBUTES = (Public, ); }; };
+		41FD78373073C68900AF216F /* encoded_audio_frame_injector.h in Headers */ = {isa = PBXBuildFile; fileRef = 41FD78303073C68900AF216F /* encoded_audio_frame_injector.h */; settings = {ATTRIBUTES = (Public, ); }; };
+		41FD78393073D58B00AF216F /* p_xwing.cc in Sources */ = {isa = PBXBuildFile; fileRef = 41FD78383073D58B00AF216F /* p_xwing.cc */; };
+		41FD783C3073D5E500AF216F /* dtls_packet_processor.h in Headers */ = {isa = PBXBuildFile; fileRef = 41FD783A3073D5E500AF216F /* dtls_packet_processor.h */; };
+		41FD783D3073D5E500AF216F /* dtls_packet_processor.cc in Sources */ = {isa = PBXBuildFile; fileRef = 41FD783B3073D5E500AF216F /* dtls_packet_processor.cc */; };
+		41FD78403073E20600AF216F /* encoded_video_frame_injector_interface.h in Headers */ = {isa = PBXBuildFile; fileRef = 41FD783F3073E20600AF216F /* encoded_video_frame_injector_interface.h */; settings = {ATTRIBUTES = (Public, ); }; };
+		41FD78413073E20600AF216F /* encoded_audio_frame_injector_interface.h in Headers */ = {isa = PBXBuildFile; fileRef = 41FD783E3073E20600AF216F /* encoded_audio_frame_injector_interface.h */; settings = {ATTRIBUTES = (Public, ); }; };
+		41FD78433073E39C00AF216F /* deblock_sse2.c in Sources */ = {isa = PBXBuildFile; fileRef = 41FD78423073E39C00AF216F /* deblock_sse2.c */; };
+		41FD96FD3075249500AF216F /* ect1_policy.h in Headers */ = {isa = PBXBuildFile; fileRef = 41FD96FB3075249500AF216F /* ect1_policy.h */; };
+		41FD96FE3075249500AF216F /* ect1_policy.cc in Sources */ = {isa = PBXBuildFile; fileRef = 41FD96FC3075249500AF216F /* ect1_policy.cc */; };
 		41FE8651215C530700B62C07 /* nasm-listfmt.c in Sources */ = {isa = PBXBuildFile; fileRef = 41FE8650215C530600B62C07 /* nasm-listfmt.c */; };
 		41FE8653215C532500B62C07 /* nasm-eval.c in Sources */ = {isa = PBXBuildFile; fileRef = 41FE8645215C526000B62C07 /* nasm-eval.c */; };
 		41FE8654215C532500B62C07 /* nasm-pp.c in Sources */ = {isa = PBXBuildFile; fileRef = 41D12426215C52410036B057 /* nasm-pp.c */; };
@@ -3673,6 +3700,8 @@
 		441380CE2AE06BC200C928CB /* fuzz_data_helper.h in Headers */ = {isa = PBXBuildFile; fileRef = 441380CC2AE06BC200C928CB /* fuzz_data_helper.h */; };
 		441380CF2AE06BC200C928CB /* fuzz_data_helper.h in Headers */ = {isa = PBXBuildFile; fileRef = 441380CC2AE06BC200C928CB /* fuzz_data_helper.h */; };
 		442459322ACB915400E105A1 /* quantize_ssse3.h in Headers */ = {isa = PBXBuildFile; fileRef = 442459312ACB915300E105A1 /* quantize_ssse3.h */; };
+		4426B0012F7A00010012ABCD /* fake_video_renderer.cc in Sources */ = {isa = PBXBuildFile; fileRef = 416B09D52A3C7D450017367B /* fake_video_renderer.cc */; };
+		4426B0022F7A00010012ABCD /* fake_video_renderer.cc in Sources */ = {isa = PBXBuildFile; fileRef = 416B09D52A3C7D450017367B /* fake_video_renderer.cc */; };
 		4439F4A8A4C74E87AE75C427 /* peer_connection_audio_options_unittest.cc in Sources */ = {isa = PBXBuildFile; fileRef = 9B229F27AB664B099A40CB1C /* peer_connection_audio_options_unittest.cc */; };
 		444A6EF42AEADFC9005FE121 /* null_transport.cc in Sources */ = {isa = PBXBuildFile; fileRef = 44FD16752AEA3562003636CB /* null_transport.cc */; };
 		444A6EF62AEADFC9005FE121 /* encoder_settings.cc in Sources */ = {isa = PBXBuildFile; fileRef = 446359CF2AEA12E400551EEE /* encoder_settings.cc */; };
@@ -4226,10 +4255,6 @@
 		5CDD85C11E43B5C000621E92 /* transport_adapter.cc in Sources */ = {isa = PBXBuildFile; fileRef = 5CDD85841E43B5C000621E92 /* transport_adapter.cc */; };
 		5CDD85C21E43B5C000621E92 /* transport_adapter.h in Headers */ = {isa = PBXBuildFile; fileRef = 5CDD85851E43B5C000621E92 /* transport_adapter.h */; settings = {ATTRIBUTES = (Public, ); }; };
 		5CDD86401E43B8B500621E92 /* auto_corr_to_refl_coef.c in Sources */ = {isa = PBXBuildFile; fileRef = 5CDD860A1E43B8B400621E92 /* auto_corr_to_refl_coef.c */; };
-		5CDD86411E43B8B500621E92 /* auto_correlation.c in Sources */ = {isa = PBXBuildFile; fileRef = 5CDD860B1E43B8B400621E92 /* auto_correlation.c */; };
-		5CDD86441E43B8B500621E92 /* complex_bit_reverse.c in Sources */ = {isa = PBXBuildFile; fileRef = 5CDD860E1E43B8B400621E92 /* complex_bit_reverse.c */; };
-		5CDD86461E43B8B500621E92 /* complex_fft_tables.h in Headers */ = {isa = PBXBuildFile; fileRef = 5CDD86101E43B8B400621E92 /* complex_fft_tables.h */; settings = {ATTRIBUTES = (Public, ); }; };
-		5CDD86471E43B8B500621E92 /* complex_fft.c in Sources */ = {isa = PBXBuildFile; fileRef = 5CDD86111E43B8B400621E92 /* complex_fft.c */; };
 		5CDD86481E43B8B500621E92 /* copy_set_operations.c in Sources */ = {isa = PBXBuildFile; fileRef = 5CDD86121E43B8B400621E92 /* copy_set_operations.c */; };
 		5CDD864B1E43B8B500621E92 /* cross_correlation.c in Sources */ = {isa = PBXBuildFile; fileRef = 5CDD86151E43B8B400621E92 /* cross_correlation.c */; };
 		5CDD864C1E43B8B500621E92 /* division_operations.c in Sources */ = {isa = PBXBuildFile; fileRef = 5CDD86161E43B8B400621E92 /* division_operations.c */; };
@@ -4255,7 +4280,6 @@
 		5CDD866C1E43B8B500621E92 /* spl_inl.c in Sources */ = {isa = PBXBuildFile; fileRef = 5CDD86371E43B8B500621E92 /* spl_inl.c */; };
 		5CDD86701E43B8B500621E92 /* spl_sqrt.c in Sources */ = {isa = PBXBuildFile; fileRef = 5CDD863B1E43B8B500621E92 /* spl_sqrt.c */; };
 		5CDD86711E43B8B500621E92 /* splitting_filter.c in Sources */ = {isa = PBXBuildFile; fileRef = 5CDD863C1E43B8B500621E92 /* splitting_filter.c */; };
-		5CDD86721E43B8B500621E92 /* sqrt_of_one_minus_x_squared.c in Sources */ = {isa = PBXBuildFile; fileRef = 5CDD863D1E43B8B500621E92 /* sqrt_of_one_minus_x_squared.c */; };
 		5CDD86741E43B8B500621E92 /* vector_scaling_operations.c in Sources */ = {isa = PBXBuildFile; fileRef = 5CDD863F1E43B8B500621E92 /* vector_scaling_operations.c */; };
 		5CDD86A11E43B99400621E92 /* circular_buffer.cc in Sources */ = {isa = PBXBuildFile; fileRef = 5CDD86981E43B99400621E92 /* circular_buffer.cc */; };
 		5CDD86A21E43B99400621E92 /* circular_buffer.h in Headers */ = {isa = PBXBuildFile; fileRef = 5CDD86991E43B99400621E92 /* circular_buffer.h */; settings = {ATTRIBUTES = (Public, ); }; };
@@ -4897,7 +4921,6 @@
 		BF5921182D5C4F119947E150 /* private_handle_accessor.cc in Sources */ = {isa = PBXBuildFile; fileRef = 9B685BCD0FA443FE9A4F091D /* private_handle_accessor.cc */; };
 		BF657A1C12C341E9A00BE3FC /* libyuv_unittest.cc in Sources */ = {isa = PBXBuildFile; fileRef = A7327C1FCAFE41F291EEDB08 /* libyuv_unittest.cc */; };
 		BFECD463648646228D20B564 /* yuv_frame_reader.cc in Sources */ = {isa = PBXBuildFile; fileRef = 70550B279F94449DBADD9D2D /* yuv_frame_reader.cc */; };
-		C051998949FD45CBB7E8E30E /* allocation_counter.cc in Sources */ = {isa = PBXBuildFile; fileRef = B16E4B1E078F47AA90F7537F /* allocation_counter.cc */; };
 		C1EA35FF4DE949698EF46FE7 /* peer_connection_rtp_unittest.cc in Sources */ = {isa = PBXBuildFile; fileRef = 4812673BC0354B9796456B5E /* peer_connection_rtp_unittest.cc */; };
 		C2560E66B4304EC0BED1CF32 /* frame_generator_capturer.cc in Sources */ = {isa = PBXBuildFile; fileRef = AED33F8DEC584DAB992AB5B4 /* frame_generator_capturer.cc */; };
 		C2946082B94341EDB935E26A /* peer_connection_stability_integrationtest.cc in Sources */ = {isa = PBXBuildFile; fileRef = F5DA1005A8434CFDBD68E82B /* peer_connection_stability_integrationtest.cc */; };
@@ -5384,7 +5407,6 @@
 		DDF30C9027C5A71C006A526F /* UIDevice+H264Profile.h in Headers */ = {isa = PBXBuildFile; fileRef = 416225EE216981F200A91C9B /* UIDevice+H264Profile.h */; settings = {ATTRIBUTES = (Public, ); }; };
 		DDF30C9127C5A71C006A526F /* RTCCodecSpecificInfoH265.h in Headers */ = {isa = PBXBuildFile; fileRef = 41009202242E3A4400C5EDA2 /* RTCCodecSpecificInfoH265.h */; settings = {ATTRIBUTES = (Public, ); }; };
 		DDF30C9227C5A71C006A526F /* RTCDefaultVideoDecoderFactory.h in Headers */ = {isa = PBXBuildFile; fileRef = 417953B3216982420028266B /* RTCDefaultVideoDecoderFactory.h */; settings = {ATTRIBUTES = (Public, ); }; };
-		DDF30C9327C5A71C006A526F /* RTCVideoDecoderVTBVP9.h in Headers */ = {isa = PBXBuildFile; fileRef = 412FF9332539B3C9001DF036 /* RTCVideoDecoderVTBVP9.h */; settings = {ATTRIBUTES = (Public, ); }; };
 		DDF30C9427C5A71C006A526F /* RTCCodecSpecificInfoH265+Private.h in Headers */ = {isa = PBXBuildFile; fileRef = 41009203242E3A4400C5EDA2 /* RTCCodecSpecificInfoH265+Private.h */; settings = {ATTRIBUTES = (Public, ); }; };
 		DDF30CF327C5A742006A526F /* audio_device_module.h in Headers */ = {isa = PBXBuildFile; fileRef = 419241FB2127664100634FCF /* audio_device_module.h */; settings = {ATTRIBUTES = (Public, ); }; };
 		DDF30CF427C5A742006A526F /* WebKitDecoder.h in Headers */ = {isa = PBXBuildFile; fileRef = 41E84BC92434C4A200D34E41 /* WebKitDecoder.h */; settings = {ATTRIBUTES = (Public, ); }; };
@@ -5447,6 +5469,22 @@
 				"$(HEADER_OUTPUT_DIR)/libyuv/$(INPUT_FILE_NAME)",
 			);
 			script = "# Type a script or drag a script file from your workspace to insert its path.\ncp -f \"${INPUT_FILE_PATH}\" \"${SCRIPT_OUTPUT_FILE_0}\"\n";
+		};
+		41B2D8A9309B5E1B007C0611 /* PBXBuildRule */ = {
+			isa = PBXBuildRule;
+			compilerSpec = com.apple.compilers.proxy.script;
+			filePatterns = "*/libwebm/common/*.h */libwebm/mkvmuxer/*.h";
+			fileType = pattern.proxy;
+			inputFiles = (
+			);
+			isEditable = 1;
+			outputFileLists = (
+				"",
+			);
+			outputFiles = (
+				"$(HEADER_OUTPUT_DIR)/$(INPUT_FILE_DIR:base)/$(INPUT_FILE_NAME)",
+			);
+			script = "cp -f \"${INPUT_FILE_PATH}\" \"${SCRIPT_OUTPUT_FILE_0}\"\n";
 		};
 		41CB0A57215C8E060097B8AA /* PBXBuildRule */ = {
 			isa = PBXBuildRule;
@@ -5683,6 +5721,20 @@
 			proxyType = 1;
 			remoteGlobalIDString = 4105EB69212E01D2008C0C20;
 			remoteInfo = libvpx;
+		};
+		41B2D87B309B5E1B007C0611 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = FB39D0701200ED9200088E69 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = DDAD6FF72FF59BEB0054DF83;
+			remoteInfo = Setup;
+		};
+		41B2D8AF309B5E50007C0611 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = FB39D0701200ED9200088E69 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 41B2D879309B5E1B007C0611;
+			remoteInfo = sframe;
 		};
 		41BE7173215BF42300A7B196 /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
@@ -7013,7 +7065,6 @@
 		4119275D2A375ACC007C09F6 /* a_strex.cc */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = a_strex.cc; sourceTree = "<group>"; };
 		411927602A375B2A007C09F6 /* digestsign.cc.inc */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.pascal; path = digestsign.cc.inc; sourceTree = "<group>"; };
 		411927632A375B50007C09F6 /* hkdf.cc.inc */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.pascal; path = hkdf.cc.inc; sourceTree = "<group>"; };
-		411927662A375B8A007C09F6 /* kyber.cc */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = kyber.cc; sourceTree = "<group>"; };
 		4119276A2A375BB0007C09F6 /* rsa_crypt.cc */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = rsa_crypt.cc; sourceTree = "<group>"; };
 		4119276C2A375C47007C09F6 /* extensions.cc */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = extensions.cc; sourceTree = "<group>"; };
 		411927702A375C93007C09F6 /* evp_do_all.cc */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = evp_do_all.cc; sourceTree = "<group>"; };
@@ -7058,8 +7109,6 @@
 		41299B9A212736DE00B3414B /* pitch_search_internal.cc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = pitch_search_internal.cc; sourceTree = "<group>"; };
 		41299B9C212736DE00B3414B /* rnn.cc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = rnn.cc; sourceTree = "<group>"; };
 		41299B9D212736DF00B3414B /* spectral_features_internal.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = spectral_features_internal.h; sourceTree = "<group>"; };
-		412FF9322539B3C9001DF036 /* RTCVideoDecoderVTBVP9.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; path = RTCVideoDecoderVTBVP9.mm; sourceTree = "<group>"; };
-		412FF9332539B3C9001DF036 /* RTCVideoDecoderVTBVP9.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = RTCVideoDecoderVTBVP9.h; sourceTree = "<group>"; };
 		412FF935253D8F0A001DF036 /* VTVideoDecoderSPI.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = VTVideoDecoderSPI.h; sourceTree = "<group>"; };
 		412FF936253D8F0A001DF036 /* CMBaseObjectSPI.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = CMBaseObjectSPI.h; sourceTree = "<group>"; };
 		412FF942254B10A5001DF036 /* curve25519.cc */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = curve25519.cc; sourceTree = "<group>"; };
@@ -7299,11 +7348,9 @@
 		4131BF68234B88A00028A615 /* codec.cc */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = codec.cc; sourceTree = "<group>"; };
 		4131BF69234B88A00028A615 /* turn_utils.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = turn_utils.h; sourceTree = "<group>"; };
 		4131BF6A234B88A00028A615 /* media_constants.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = media_constants.h; sourceTree = "<group>"; };
-		4131BF6C234B88A10028A615 /* video_source_base.cc */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = video_source_base.cc; sourceTree = "<group>"; };
 		4131BF6D234B88A10028A615 /* rtp_utils.cc */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = rtp_utils.cc; sourceTree = "<group>"; };
 		4131BF6F234B88A10028A615 /* rid_description.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = rid_description.h; sourceTree = "<group>"; };
 		4131BF70234B88A20028A615 /* rtp_utils.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = rtp_utils.h; sourceTree = "<group>"; };
-		4131BF72234B88A20028A615 /* video_source_base.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = video_source_base.h; sourceTree = "<group>"; };
 		4131BF74234B88A20028A615 /* stream_params.cc */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = stream_params.cc; sourceTree = "<group>"; };
 		4131BF78234B88A30028A615 /* codec.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = codec.h; sourceTree = "<group>"; };
 		4131BF7A234B88A30028A615 /* media_engine.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = media_engine.h; sourceTree = "<group>"; };
@@ -8053,7 +8100,6 @@
 		4140360A24AA253800BCE9B2 /* vpx_subpixel_4t_intrin_sse2.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; path = vpx_subpixel_4t_intrin_sse2.c; sourceTree = "<group>"; };
 		4140360B24AA253900BCE9B2 /* quantize_sse2.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = quantize_sse2.h; sourceTree = "<group>"; };
 		4140360C24AA253900BCE9B2 /* convolve_sse2.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = convolve_sse2.h; sourceTree = "<group>"; };
-		4140360D24AA253900BCE9B2 /* post_proc_sse2.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; path = post_proc_sse2.c; sourceTree = "<group>"; };
 		4140361624AA293F00BCE9B2 /* x86.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = x86.h; sourceTree = "<group>"; };
 		4140361D24AA2E6700BCE9B2 /* emms_mmx.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; path = emms_mmx.c; sourceTree = "<group>"; };
 		4140362524AA306400BCE9B2 /* vp9_iface_common.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; path = vp9_iface_common.c; sourceTree = "<group>"; };
@@ -8379,11 +8425,9 @@
 		4158649623BE05E800A0A61E /* WebKitEncoder.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = WebKitEncoder.h; sourceTree = "<group>"; };
 		4158649723BE05E900A0A61E /* WebKitEncoder.mm */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.objcpp; path = WebKitEncoder.mm; sourceTree = "<group>"; };
 		415F1FC52127308E00064CBF /* audio_state.cc */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = audio_state.cc; sourceTree = "<group>"; };
-		415F1FD02127313D00064CBF /* receive_time_calculator.cc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = receive_time_calculator.cc; sourceTree = "<group>"; };
 		415F1FD12127313E00064CBF /* rtp_payload_params.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = rtp_payload_params.h; sourceTree = "<group>"; };
 		415F1FD32127313E00064CBF /* rtp_video_sender.cc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = rtp_video_sender.cc; sourceTree = "<group>"; };
 		415F1FD42127313E00064CBF /* rtp_video_sender.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = rtp_video_sender.h; sourceTree = "<group>"; };
-		415F1FD52127313E00064CBF /* receive_time_calculator.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = receive_time_calculator.h; sourceTree = "<group>"; };
 		415F1FD62127313E00064CBF /* rtp_video_sender_interface.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = rtp_video_sender_interface.h; sourceTree = "<group>"; };
 		415F1FD72127313F00064CBF /* call_config.cc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = call_config.cc; sourceTree = "<group>"; };
 		415F1FD92127313F00064CBF /* rtp_bitrate_configurator.cc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = rtp_bitrate_configurator.cc; sourceTree = "<group>"; };
@@ -9293,6 +9337,40 @@
 		41ABB1B82BFE3FB90035D075 /* ios.cc */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = ios.cc; sourceTree = "<group>"; };
 		41ABB1BB2BFE40190035D075 /* scrypt.cc */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = scrypt.cc; sourceTree = "<group>"; };
 		41ABB1BD2BFE40190035D075 /* p_dh.cc */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = p_dh.cc; sourceTree = "<group>"; };
+		41B2D842309B307A007C0611 /* retransmit_flushed_packets_settings.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = retransmit_flushed_packets_settings.h; sourceTree = "<group>"; };
+		41B2D843309B307A007C0611 /* retransmit_flushed_packets_settings.cc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = retransmit_flushed_packets_settings.cc; sourceTree = "<group>"; };
+		41B2D846309B30BD007C0611 /* rtp_packetizer_sframe.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = rtp_packetizer_sframe.h; sourceTree = "<group>"; };
+		41B2D847309B30BD007C0611 /* rtp_packetizer_sframe.cc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = rtp_packetizer_sframe.cc; sourceTree = "<group>"; };
+		41B2D84A309B3185007C0611 /* auto_correlation.cc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = auto_correlation.cc; sourceTree = "<group>"; };
+		41B2D84D309B31E1007C0611 /* mock_sframe_media_encryptor.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = mock_sframe_media_encryptor.h; sourceTree = "<group>"; };
+		41B2D84E309B31E1007C0611 /* sframe_context_factory.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = sframe_context_factory.h; sourceTree = "<group>"; };
+		41B2D84F309B31E1007C0611 /* sframe_context_factory.cc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = sframe_context_factory.cc; sourceTree = "<group>"; };
+		41B2D850309B31E1007C0611 /* sframe_decrypt_error_reporter.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = sframe_decrypt_error_reporter.h; sourceTree = "<group>"; };
+		41B2D851309B31E1007C0611 /* sframe_decrypt_error_reporter.cc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = sframe_decrypt_error_reporter.cc; sourceTree = "<group>"; };
+		41B2D852309B31E1007C0611 /* sframe_decryptor.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = sframe_decryptor.h; sourceTree = "<group>"; };
+		41B2D853309B31E1007C0611 /* sframe_decryptor.cc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = sframe_decryptor.cc; sourceTree = "<group>"; };
+		41B2D854309B31E1007C0611 /* sframe_encryption_config.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = sframe_encryption_config.h; sourceTree = "<group>"; };
+		41B2D855309B31E1007C0611 /* sframe_encryptor.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = sframe_encryptor.h; sourceTree = "<group>"; };
+		41B2D856309B31E1007C0611 /* sframe_encryptor.cc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = sframe_encryptor.cc; sourceTree = "<group>"; };
+		41B2D857309B31E1007C0611 /* sframe_media_decryptor_interface.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = sframe_media_decryptor_interface.h; sourceTree = "<group>"; };
+		41B2D858309B31E1007C0611 /* sframe_media_encryptor_interface.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = sframe_media_encryptor_interface.h; sourceTree = "<group>"; };
+		41B2D859309B31E1007C0611 /* synchronized_sframe_encryptor.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = synchronized_sframe_encryptor.h; sourceTree = "<group>"; };
+		41B2D85A309B31E1007C0611 /* synchronized_sframe_encryptor.cc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = synchronized_sframe_encryptor.cc; sourceTree = "<group>"; };
+		41B2D874309B32FF007C0611 /* map.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = map.h; sourceTree = "<group>"; };
+		41B2D875309B32FF007C0611 /* result.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = result.h; sourceTree = "<group>"; };
+		41B2D876309B32FF007C0611 /* sframe.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = sframe.h; sourceTree = "<group>"; };
+		41B2D877309B32FF007C0611 /* span.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = span.h; sourceTree = "<group>"; };
+		41B2D878309B32FF007C0611 /* vector.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = vector.h; sourceTree = "<group>"; };
+		41B2D8AE309B5E1B007C0611 /* libsframe.a */ = {isa = PBXFileReference; explicitFileType = archive.ar; includeInIndex = 0; path = libsframe.a; sourceTree = BUILT_PRODUCTS_DIR; };
+		41B2D8B1309B5E5F007C0611 /* sframe.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = sframe.xcconfig; sourceTree = "<group>"; };
+		41B2D8B8309B6916007C0611 /* crypto.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = crypto.h; sourceTree = "<group>"; };
+		41B2D8B9309B6916007C0611 /* crypto.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = crypto.cpp; sourceTree = "<group>"; };
+		41B2D8BA309B6916007C0611 /* crypto_boringssl.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = crypto_boringssl.cpp; sourceTree = "<group>"; };
+		41B2D8BB309B6916007C0611 /* header.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = header.h; sourceTree = "<group>"; };
+		41B2D8BC309B6916007C0611 /* header.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = header.cpp; sourceTree = "<group>"; };
+		41B2D8BD309B6916007C0611 /* result.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = result.cpp; sourceTree = "<group>"; };
+		41B2D8BE309B6916007C0611 /* sframe.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = sframe.cpp; sourceTree = "<group>"; };
+		41B2D8C6309C70A8007C0611 /* sframe_options.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = sframe_options.h; sourceTree = "<group>"; };
 		41B8D75C28C8874D00E5FA37 /* i210_buffer.cc */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = i210_buffer.cc; sourceTree = "<group>"; };
 		41B8D75D28C8874E00E5FA37 /* i422_buffer.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = i422_buffer.h; sourceTree = "<group>"; };
 		41B8D75E28C8874E00E5FA37 /* i422_buffer.cc */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = i422_buffer.cc; sourceTree = "<group>"; };
@@ -9753,7 +9831,6 @@
 		41C62964212E3653002313D4 /* highbd_subpel_variance_impl_sse2.asm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.asm.asm; path = highbd_subpel_variance_impl_sse2.asm; sourceTree = "<group>"; };
 		41C62965212E3653002313D4 /* vpx_high_subpixel_8t_sse2.asm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.asm.asm; path = vpx_high_subpixel_8t_sse2.asm; sourceTree = "<group>"; };
 		41C62966212E3653002313D4 /* highbd_variance_impl_sse2.asm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.asm.asm; path = highbd_variance_impl_sse2.asm; sourceTree = "<group>"; };
-		41C62967212E3653002313D4 /* deblock_sse2.asm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.asm.asm; path = deblock_sse2.asm; sourceTree = "<group>"; };
 		41C62969212E3654002313D4 /* sad4d_sse2.asm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.asm.asm; path = sad4d_sse2.asm; sourceTree = "<group>"; };
 		41C6296A212E3654002313D4 /* intrapred_ssse3.asm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.asm.asm; path = intrapred_ssse3.asm; sourceTree = "<group>"; };
 		41C6296B212E3654002313D4 /* vpx_subpixel_8t_ssse3.asm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.asm.asm; path = vpx_subpixel_8t_ssse3.asm; sourceTree = "<group>"; };
@@ -9786,8 +9863,6 @@
 		41C978D52F6AEE5300CC77F2 /* corruption_detection_settings_generator.cc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = corruption_detection_settings_generator.cc; sourceTree = "<group>"; };
 		41C978D62F6AEE5300CC77F2 /* frame_instrumentation_generator_factory.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = frame_instrumentation_generator_factory.h; sourceTree = "<group>"; };
 		41C978D72F6AEE5300CC77F2 /* frame_instrumentation_generator_factory.cc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = frame_instrumentation_generator_factory.cc; sourceTree = "<group>"; };
-		41C978DD2F6AEEB300CC77F2 /* goog_cc_scream_network_controller.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = goog_cc_scream_network_controller.h; sourceTree = "<group>"; };
-		41C978DE2F6AEEB300CC77F2 /* goog_cc_scream_network_controller.cc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = goog_cc_scream_network_controller.cc; sourceTree = "<group>"; };
 		41C978E12F6AEEEA00CC77F2 /* libaom_speed_config_factory.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = libaom_speed_config_factory.h; sourceTree = "<group>"; };
 		41C978E22F6AEEEA00CC77F2 /* libaom_speed_config_factory.cc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = libaom_speed_config_factory.cc; sourceTree = "<group>"; };
 		41C978E52F6AEF2700CC77F2 /* frame_instrumentation_generator_impl.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = frame_instrumentation_generator_impl.h; sourceTree = "<group>"; };
@@ -9957,8 +10032,6 @@
 		41D14AA42EE05599005F25F0 /* corruption_detection_message.cc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = corruption_detection_message.cc; sourceTree = "<group>"; };
 		41D14AA72EE055C3005F25F0 /* encoder_speed_experiment.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = encoder_speed_experiment.h; sourceTree = "<group>"; };
 		41D14AA82EE055C3005F25F0 /* encoder_speed_experiment.cc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = encoder_speed_experiment.cc; sourceTree = "<group>"; };
-		41D14AA92EE055C3005F25F0 /* psnr_experiment.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = psnr_experiment.h; sourceTree = "<group>"; };
-		41D14AAA2EE055C3005F25F0 /* psnr_experiment.cc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = psnr_experiment.cc; sourceTree = "<group>"; };
 		41D14AB02EE05618005F25F0 /* delay_based_congestion_control.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = delay_based_congestion_control.h; sourceTree = "<group>"; };
 		41D14AB12EE05618005F25F0 /* delay_based_congestion_control.cc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = delay_based_congestion_control.cc; sourceTree = "<group>"; };
 		41D14AB22EE05618005F25F0 /* scream_network_controller.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = scream_network_controller.h; sourceTree = "<group>"; };
@@ -9975,7 +10048,6 @@
 		41D14AC62EE05699005F25F0 /* frame_instrumentation_evaluation.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = frame_instrumentation_evaluation.h; sourceTree = "<group>"; };
 		41D14AC72EE05699005F25F0 /* frame_instrumentation_evaluation.cc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = frame_instrumentation_evaluation.cc; sourceTree = "<group>"; };
 		41D14AC82EE05699005F25F0 /* frame_instrumentation_generator.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = frame_instrumentation_generator.h; sourceTree = "<group>"; };
-		41D14AC92EE05699005F25F0 /* frame_instrumentation_generator.cc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = frame_instrumentation_generator.cc; sourceTree = "<group>"; };
 		41D14AD32EE05827005F25F0 /* frame_sampler.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = frame_sampler.h; sourceTree = "<group>"; };
 		41D14AD42EE05827005F25F0 /* frame_sampler.cc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = frame_sampler.cc; sourceTree = "<group>"; };
 		41D14AD72EE05889005F25F0 /* rtc_event_bwe_update_scream.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = rtc_event_bwe_update_scream.h; sourceTree = "<group>"; };
@@ -10208,9 +10280,6 @@
 		41F2638F21267F5200274F59 /* g722_encode.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; path = g722_encode.c; sourceTree = "<group>"; };
 		41F2639021267F5300274F59 /* g722_enc_dec.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = g722_enc_dec.h; sourceTree = "<group>"; };
 		41F2639121267F5300274F59 /* g722_decode.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; path = g722_decode.c; sourceTree = "<group>"; };
-		41F2639521267F5E00274F59 /* pa_memorybarrier.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = pa_memorybarrier.h; sourceTree = "<group>"; };
-		41F2639621267F5E00274F59 /* pa_ringbuffer.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = pa_ringbuffer.h; sourceTree = "<group>"; };
-		41F2639721267F5E00274F59 /* pa_ringbuffer.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; path = pa_ringbuffer.c; sourceTree = "<group>"; };
 		41F263A3212680A600274F59 /* file_wrapper.cc */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = file_wrapper.cc; sourceTree = "<group>"; };
 		41F263A4212680A600274F59 /* ignore_warnings.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = ignore_warnings.h; sourceTree = "<group>"; };
 		41F263A6212680A700274F59 /* inline.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = inline.h; sourceTree = "<group>"; };
@@ -10381,6 +10450,22 @@
 		41FCBB8221B2007B00A5DF27 /* memutil.cc */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = memutil.cc; sourceTree = "<group>"; };
 		41FCBB8321B2007B00A5DF27 /* memutil.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = memutil.h; sourceTree = "<group>"; };
 		41FCBB8721B200DB00A5DF27 /* RTCVideoEncoderSettings.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = RTCVideoEncoderSettings.m; sourceTree = "<group>"; };
+		41FD78283073C4AA00AF216F /* evp_kem.cc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = evp_kem.cc; sourceTree = "<group>"; };
+		41FD782A3073C50E00AF216F /* x509_mtc.cc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = x509_mtc.cc; sourceTree = "<group>"; };
+		41FD782C3073C62300AF216F /* clock_aligner.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = clock_aligner.h; sourceTree = "<group>"; };
+		41FD782D3073C62300AF216F /* clock_aligner.cc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = clock_aligner.cc; sourceTree = "<group>"; };
+		41FD78303073C68900AF216F /* encoded_audio_frame_injector.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = encoded_audio_frame_injector.h; sourceTree = "<group>"; };
+		41FD78313073C68900AF216F /* encoded_audio_frame_injector.cc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = encoded_audio_frame_injector.cc; sourceTree = "<group>"; };
+		41FD78323073C68900AF216F /* encoded_video_frame_injector.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = encoded_video_frame_injector.h; sourceTree = "<group>"; };
+		41FD78333073C68900AF216F /* encoded_video_frame_injector.cc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = encoded_video_frame_injector.cc; sourceTree = "<group>"; };
+		41FD78383073D58B00AF216F /* p_xwing.cc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = p_xwing.cc; sourceTree = "<group>"; };
+		41FD783A3073D5E500AF216F /* dtls_packet_processor.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = dtls_packet_processor.h; sourceTree = "<group>"; };
+		41FD783B3073D5E500AF216F /* dtls_packet_processor.cc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = dtls_packet_processor.cc; sourceTree = "<group>"; };
+		41FD783E3073E20600AF216F /* encoded_audio_frame_injector_interface.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = encoded_audio_frame_injector_interface.h; sourceTree = "<group>"; };
+		41FD783F3073E20600AF216F /* encoded_video_frame_injector_interface.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = encoded_video_frame_injector_interface.h; sourceTree = "<group>"; };
+		41FD78423073E39C00AF216F /* deblock_sse2.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = deblock_sse2.c; sourceTree = "<group>"; };
+		41FD96FB3075249500AF216F /* ect1_policy.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = ect1_policy.h; sourceTree = "<group>"; };
+		41FD96FC3075249500AF216F /* ect1_policy.cc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = ect1_policy.cc; sourceTree = "<group>"; };
 		41FE8644215C525F00B62C07 /* genversion.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; path = genversion.c; sourceTree = "<group>"; };
 		41FE8645215C526000B62C07 /* nasm-eval.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; path = "nasm-eval.c"; sourceTree = "<group>"; };
 		41FE8646215C526000B62C07 /* nasm-eval.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = "nasm-eval.h"; sourceTree = "<group>"; };
@@ -10986,10 +11071,6 @@
 		5CDD85841E43B5C000621E92 /* transport_adapter.cc */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = transport_adapter.cc; sourceTree = "<group>"; };
 		5CDD85851E43B5C000621E92 /* transport_adapter.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = transport_adapter.h; sourceTree = "<group>"; };
 		5CDD860A1E43B8B400621E92 /* auto_corr_to_refl_coef.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; path = auto_corr_to_refl_coef.c; sourceTree = "<group>"; };
-		5CDD860B1E43B8B400621E92 /* auto_correlation.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; path = auto_correlation.c; sourceTree = "<group>"; };
-		5CDD860E1E43B8B400621E92 /* complex_bit_reverse.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; path = complex_bit_reverse.c; sourceTree = "<group>"; };
-		5CDD86101E43B8B400621E92 /* complex_fft_tables.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = complex_fft_tables.h; sourceTree = "<group>"; };
-		5CDD86111E43B8B400621E92 /* complex_fft.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; path = complex_fft.c; sourceTree = "<group>"; };
 		5CDD86121E43B8B400621E92 /* copy_set_operations.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; path = copy_set_operations.c; sourceTree = "<group>"; };
 		5CDD86151E43B8B400621E92 /* cross_correlation.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; path = cross_correlation.c; sourceTree = "<group>"; };
 		5CDD86161E43B8B400621E92 /* division_operations.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; path = division_operations.c; sourceTree = "<group>"; };
@@ -11015,7 +11096,6 @@
 		5CDD86371E43B8B500621E92 /* spl_inl.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; path = spl_inl.c; sourceTree = "<group>"; };
 		5CDD863B1E43B8B500621E92 /* spl_sqrt.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; path = spl_sqrt.c; sourceTree = "<group>"; };
 		5CDD863C1E43B8B500621E92 /* splitting_filter.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; path = splitting_filter.c; sourceTree = "<group>"; };
-		5CDD863D1E43B8B500621E92 /* sqrt_of_one_minus_x_squared.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; path = sqrt_of_one_minus_x_squared.c; sourceTree = "<group>"; };
 		5CDD863F1E43B8B500621E92 /* vector_scaling_operations.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; path = vector_scaling_operations.c; sourceTree = "<group>"; };
 		5CDD86981E43B99400621E92 /* circular_buffer.cc */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = circular_buffer.cc; sourceTree = "<group>"; };
 		5CDD86991E43B99400621E92 /* circular_buffer.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = circular_buffer.h; sourceTree = "<group>"; };
@@ -11645,7 +11725,6 @@
 		AF4B914BC96D4F219AA2B007 /* video_codec_tester.cc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; name = video_codec_tester.cc; path = Source/webrtc/test/video_codec_tester.cc; sourceTree = SOURCE_ROOT; };
 		B082591231B54B389EC24CDB /* sdp_payload_type_suggester_unittest.cc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; name = sdp_payload_type_suggester_unittest.cc; path = Source/webrtc/pc/sdp_payload_type_suggester_unittest.cc; sourceTree = SOURCE_ROOT; };
 		B11A3EF269FC4B3E823EAB2C /* fake_network_socket_server.cc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; name = fake_network_socket_server.cc; path = Source/webrtc/test/network/fake_network_socket_server.cc; sourceTree = SOURCE_ROOT; };
-		B16E4B1E078F47AA90F7537F /* allocation_counter.cc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; name = allocation_counter.cc; path = Source/webrtc/common_audio/allocation_counter.cc; sourceTree = SOURCE_ROOT; };
 		B2E19125C03D4948A82CBFF1 /* peer_connection_crypto_unittest.cc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; name = peer_connection_crypto_unittest.cc; path = Source/webrtc/pc/peer_connection_crypto_unittest.cc; sourceTree = SOURCE_ROOT; };
 		B43EA9F473814A52911AC863 /* webrtc_unittests_main.cc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; name = webrtc_unittests_main.cc; path = Source/webrtc/pc/webrtc_unittests_main.cc; sourceTree = SOURCE_ROOT; };
 		B57A7BB254784F159ADF8228 /* scenario.cc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; name = scenario.cc; path = Source/webrtc/test/scenario/scenario.cc; sourceTree = SOURCE_ROOT; };
@@ -12234,6 +12313,13 @@
 
 /* Begin PBXFrameworksBuildPhase section */
 		4105EB7C212E01D2008C0C20 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		41B2D8A8309B5E1B007C0611 /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -13735,14 +13821,6 @@
 			path = hkdf;
 			sourceTree = "<group>";
 		};
-		411927652A375B74007C09F6 /* kyber */ = {
-			isa = PBXGroup;
-			children = (
-				411927662A375B8A007C09F6 /* kyber.cc */,
-			);
-			path = kyber;
-			sourceTree = "<group>";
-		};
 		4119276E2A375C69007C09F6 /* decrepit */ = {
 			isa = PBXGroup;
 			children = (
@@ -14268,6 +14346,8 @@
 				41C978F32F6AF0A800CC77F2 /* callback_list_with_locks.h */,
 				4131BFB8234B89790028A615 /* checks.cc */,
 				4131BFF4234B89820028A615 /* checks.h */,
+				41FD782D3073C62300AF216F /* clock_aligner.cc */,
+				41FD782C3073C62300AF216F /* clock_aligner.h */,
 				4131C002234B89880028A615 /* compile_assert_c.h */,
 				4131BFBB234B89790028A615 /* copy_on_write_buffer.cc */,
 				4131C003234B89880028A615 /* copy_on_write_buffer.h */,
@@ -15266,8 +15346,6 @@
 				416225F4216981F300A91C9B /* RTCVideoDecoderH264.mm */,
 				41009200242E3A4300C5EDA2 /* RTCVideoDecoderH265.h */,
 				41009207242E3A4500C5EDA2 /* RTCVideoDecoderH265.mm */,
-				412FF9332539B3C9001DF036 /* RTCVideoDecoderVTBVP9.h */,
-				412FF9322539B3C9001DF036 /* RTCVideoDecoderVTBVP9.mm */,
 				416225EF216981F200A91C9B /* RTCVideoEncoderFactoryH264.h */,
 				417953B1216982400028266B /* RTCVideoEncoderFactoryH264.m */,
 				416225EC216981F200A91C9B /* RTCVideoEncoderH264.h */,
@@ -15736,14 +15814,14 @@
 				41893952242A71F1007FDC41 /* min_video_bitrate_experiment.h */,
 				4131C20C234B8BAB0028A615 /* normalize_simulcast_size_experiment.cc */,
 				DDF30AC027C5A325006A526F /* normalize_simulcast_size_experiment.h */,
-				41D14AAA2EE055C3005F25F0 /* psnr_experiment.cc */,
-				41D14AA92EE055C3005F25F0 /* psnr_experiment.h */,
 				4131C214234B8BAD0028A615 /* quality_scaler_settings.cc */,
 				4131C208234B8BA90028A615 /* quality_scaler_settings.h */,
 				4131C21E234B8BB00028A615 /* quality_scaling_experiment.cc */,
 				41893954242A71F4007FDC41 /* quality_scaling_experiment.h */,
 				4131C21C234B8BAF0028A615 /* rate_control_settings.cc */,
 				4131C1F7234B8BA50028A615 /* rate_control_settings.h */,
+				41B2D843309B307A007C0611 /* retransmit_flushed_packets_settings.cc */,
+				41B2D842309B307A007C0611 /* retransmit_flushed_packets_settings.h */,
 				4131C201234B8BA70028A615 /* struct_parameters_parser.cc */,
 				4131C1F8234B8BA50028A615 /* struct_parameters_parser.h */,
 			);
@@ -16478,6 +16556,78 @@
 			path = keccak;
 			sourceTree = "<group>";
 		};
+		41B2D84C309B31AF007C0611 /* sframe */ = {
+			isa = PBXGroup;
+			children = (
+				41B2D84D309B31E1007C0611 /* mock_sframe_media_encryptor.h */,
+				41B2D84F309B31E1007C0611 /* sframe_context_factory.cc */,
+				41B2D84E309B31E1007C0611 /* sframe_context_factory.h */,
+				41B2D851309B31E1007C0611 /* sframe_decrypt_error_reporter.cc */,
+				41B2D850309B31E1007C0611 /* sframe_decrypt_error_reporter.h */,
+				41B2D853309B31E1007C0611 /* sframe_decryptor.cc */,
+				41B2D852309B31E1007C0611 /* sframe_decryptor.h */,
+				41B2D854309B31E1007C0611 /* sframe_encryption_config.h */,
+				41B2D856309B31E1007C0611 /* sframe_encryptor.cc */,
+				41B2D855309B31E1007C0611 /* sframe_encryptor.h */,
+				41B2D857309B31E1007C0611 /* sframe_media_decryptor_interface.h */,
+				41B2D858309B31E1007C0611 /* sframe_media_encryptor_interface.h */,
+				41B2D85A309B31E1007C0611 /* synchronized_sframe_encryptor.cc */,
+				41B2D859309B31E1007C0611 /* synchronized_sframe_encryptor.h */,
+			);
+			path = sframe;
+			sourceTree = "<group>";
+		};
+		41B2D869309B3273007C0611 /* sframe */ = {
+			isa = PBXGroup;
+			children = (
+				41B2D86A309B32AC007C0611 /* src */,
+			);
+			path = sframe;
+			sourceTree = "<group>";
+		};
+		41B2D86A309B32AC007C0611 /* src */ = {
+			isa = PBXGroup;
+			children = (
+				41B2D86B309B32BB007C0611 /* include */,
+				41B2D8B7309B68F0007C0611 /* src */,
+			);
+			path = src;
+			sourceTree = "<group>";
+		};
+		41B2D86B309B32BB007C0611 /* include */ = {
+			isa = PBXGroup;
+			children = (
+				41B2D873309B32EC007C0611 /* sframe */,
+			);
+			path = include;
+			sourceTree = "<group>";
+		};
+		41B2D873309B32EC007C0611 /* sframe */ = {
+			isa = PBXGroup;
+			children = (
+				41B2D874309B32FF007C0611 /* map.h */,
+				41B2D875309B32FF007C0611 /* result.h */,
+				41B2D876309B32FF007C0611 /* sframe.h */,
+				41B2D877309B32FF007C0611 /* span.h */,
+				41B2D878309B32FF007C0611 /* vector.h */,
+			);
+			path = sframe;
+			sourceTree = "<group>";
+		};
+		41B2D8B7309B68F0007C0611 /* src */ = {
+			isa = PBXGroup;
+			children = (
+				41B2D8B9309B6916007C0611 /* crypto.cpp */,
+				41B2D8B8309B6916007C0611 /* crypto.h */,
+				41B2D8BA309B6916007C0611 /* crypto_boringssl.cpp */,
+				41B2D8BC309B6916007C0611 /* header.cpp */,
+				41B2D8BB309B6916007C0611 /* header.h */,
+				41B2D8BD309B6916007C0611 /* result.cpp */,
+				41B2D8BE309B6916007C0611 /* sframe.cpp */,
+			);
+			path = src;
+			sourceTree = "<group>";
+		};
 		41B8D77A28C8880B00E5FA37 /* timing */ = {
 			isa = PBXGroup;
 			children = (
@@ -16812,7 +16962,7 @@
 				41CB0A22215C8DA90097B8AA /* convolve_avx2.h */,
 				4140360C24AA253900BCE9B2 /* convolve_sse2.h */,
 				41CB0A19215C8DA50097B8AA /* convolve_ssse3.h */,
-				41C62967212E3653002313D4 /* deblock_sse2.asm */,
+				41FD78423073E39C00AF216F /* deblock_sse2.c */,
 				41CB0A1C215C8DA60097B8AA /* fwd_dct32x32_impl_avx2.h */,
 				41CB0A21215C8DA90097B8AA /* fwd_dct32x32_impl_sse2.h */,
 				41BAE3D4212E2D9200E22482 /* fwd_txfm_avx2.c */,
@@ -16851,7 +17001,6 @@
 				41BAE3D7212E2D9300E22482 /* loopfilter_avx2.c */,
 				41BAE3CA212E2D9000E22482 /* loopfilter_sse2.c */,
 				41CB0A13215C8DA40097B8AA /* mem_sse2.h */,
-				4140360D24AA253900BCE9B2 /* post_proc_sse2.c */,
 				41BAE3D2212E2D9200E22482 /* quantize_avx.c */,
 				41C6290F212E2DE3002313D4 /* quantize_sse2.c */,
 				4140360B24AA253900BCE9B2 /* quantize_sse2.h */,
@@ -17232,15 +17381,6 @@
 			path = av1;
 			sourceTree = "<group>";
 		};
-		41C978DC2F6AEE9400CC77F2 /* goog_cc_scream_network_controller */ = {
-			isa = PBXGroup;
-			children = (
-				41C978DE2F6AEEB300CC77F2 /* goog_cc_scream_network_controller.cc */,
-				41C978DD2F6AEEB300CC77F2 /* goog_cc_scream_network_controller.h */,
-			);
-			path = goog_cc_scream_network_controller;
-			sourceTree = "<group>";
-		};
 		41C979552F6C05C200CC77F2 /* capture_mixer */ = {
 			isa = PBXGroup;
 			children = (
@@ -17367,7 +17507,6 @@
 				41D14AC42EE05699005F25F0 /* frame_instrumentation_data_reader.h */,
 				41D14AC72EE05699005F25F0 /* frame_instrumentation_evaluation.cc */,
 				41D14AC62EE05699005F25F0 /* frame_instrumentation_evaluation.h */,
-				41D14AC92EE05699005F25F0 /* frame_instrumentation_generator.cc */,
 				41D14AC82EE05699005F25F0 /* frame_instrumentation_generator.h */,
 				41C978D72F6AEE5300CC77F2 /* frame_instrumentation_generator_factory.cc */,
 				41C978D62F6AEE5300CC77F2 /* frame_instrumentation_generator_factory.h */,
@@ -17764,7 +17903,6 @@
 				44650D562ACBD6B40069144E /* fft */,
 				44650D572ACBD6BC0069144E /* g711 */,
 				4454D47C2ACBD54E003FCBCC /* g722 */,
-				44650D5A2ACBD6E30069144E /* portaudio */,
 			);
 			path = third_party;
 			sourceTree = "<group>";
@@ -18283,16 +18421,6 @@
 			path = g711;
 			sourceTree = "<group>";
 		};
-		44650D5A2ACBD6E30069144E /* portaudio */ = {
-			isa = PBXGroup;
-			children = (
-				41F2639521267F5E00274F59 /* pa_memorybarrier.h */,
-				41F2639721267F5E00274F59 /* pa_ringbuffer.c */,
-				41F2639621267F5E00274F59 /* pa_ringbuffer.h */,
-			);
-			path = portaudio;
-			sourceTree = "<group>";
-		};
 		448D48402AB0BE550065014C /* examples */ = {
 			isa = PBXGroup;
 			children = (
@@ -18717,6 +18845,7 @@
 				5C4B45BB1E42A87E002651C8 /* evp.cc */,
 				5C4B45B91E42A87E002651C8 /* evp_asn1.cc */,
 				5C4B45BA1E42A87E002651C8 /* evp_ctx.cc */,
+				41FD78283073C4AA00AF216F /* evp_kem.cc */,
 				5C4B45BC1E42A87E002651C8 /* internal.h */,
 				41ABB1BD2BFE40190035D075 /* p_dh.cc */,
 				41D14AEF2EE09C7D005F25F0 /* p_dsa.cc */,
@@ -18727,6 +18856,7 @@
 				41FC77692FE3D701008EED6A /* p_mlkem.cc */,
 				5C4B45C11E42A87E002651C8 /* p_rsa.cc */,
 				4131BE77234B85A90028A615 /* p_x25519.cc */,
+				41FD78383073D58B00AF216F /* p_xwing.cc */,
 				5C4B45C31E42A87E002651C8 /* pbkdf.cc */,
 				5C4B45C41E42A87E002651C8 /* print.cc */,
 				41ABB1BB2BFE40190035D075 /* scrypt.cc */,
@@ -18853,6 +18983,7 @@
 				5C4B44D11E42A6F7002651C8 /* x509_def.cc */,
 				5C4B44D21E42A6F7002651C8 /* x509_ext.cc */,
 				5C4B44D31E42A6F7002651C8 /* x509_lu.cc */,
+				41FD782A3073C50E00AF216F /* x509_mtc.cc */,
 				5C4B44D41E42A6F7002651C8 /* x509_obj.cc */,
 				5C4B44D61E42A6F7002651C8 /* x509_req.cc */,
 				5C4B44D71E42A6F7002651C8 /* x509_set.cc */,
@@ -18986,8 +19117,6 @@
 				DDF309F827C599E9006A526F /* test_utils.h */,
 				4131BF88234B88A60028A615 /* turn_utils.cc */,
 				4131BF69234B88A00028A615 /* turn_utils.h */,
-				4131BF6C234B88A10028A615 /* video_source_base.cc */,
-				4131BF72234B88A20028A615 /* video_source_base.h */,
 			);
 			path = base;
 			sourceTree = "<group>";
@@ -19261,6 +19390,7 @@
 				5C4B4A901E42C4C8002651C8 /* opus */,
 				4131C433234C7E040028A615 /* pffft */,
 				419241912127583900634FCF /* rnnnoise */,
+				41B2D869309B3273007C0611 /* sframe */,
 				41F773FE215BE33300E72967 /* yasm */,
 			);
 			path = third_party;
@@ -19310,6 +19440,8 @@
 				4166F97D2C231F510010C70D /* enable_media.h */,
 				4166F97C2C231F500010C70D /* enable_media_with_defaults.cc */,
 				4166F97A2C231F500010C70D /* enable_media_with_defaults.h */,
+				41FD783E3073E20600AF216F /* encoded_audio_frame_injector_interface.h */,
+				41FD783F3073E20600AF216F /* encoded_video_frame_injector_interface.h */,
 				4131C2D2234B8DBD0028A615 /* fec_controller.h */,
 				4131C2D1234B8DBD0028A615 /* fec_controller_override.h */,
 				416B09D82A3C7DA20017367B /* field_trials.cc */,
@@ -19489,12 +19621,18 @@
 				412FF976254B3CA4001DF036 /* data_channel_utils.h */,
 				41C979522F6C058600CC77F2 /* datagram_connection_internal.cc */,
 				41C979512F6C058600CC77F2 /* datagram_connection_internal.h */,
+				41FD783B3073D5E500AF216F /* dtls_packet_processor.cc */,
+				41FD783A3073D5E500AF216F /* dtls_packet_processor.h */,
 				4131BECB234B881A0028A615 /* dtls_srtp_transport.cc */,
 				4131BEEC234B881F0028A615 /* dtls_srtp_transport.h */,
 				4131BE9A234B88120028A615 /* dtls_transport.cc */,
 				4131BECA234B88190028A615 /* dtls_transport.h */,
 				4131BEDD234B881C0028A615 /* dtmf_sender.cc */,
 				4131BEE6234B881E0028A615 /* dtmf_sender.h */,
+				41FD78313073C68900AF216F /* encoded_audio_frame_injector.cc */,
+				41FD78303073C68900AF216F /* encoded_audio_frame_injector.h */,
+				41FD78333073C68900AF216F /* encoded_video_frame_injector.cc */,
+				41FD78323073C68900AF216F /* encoded_video_frame_injector.h */,
 				4131BEE1234B881D0028A615 /* ice_server_parsing.cc */,
 				4131BEBD234B88170028A615 /* ice_server_parsing.h */,
 				4131BE99234B88110028A615 /* ice_transport.cc */,
@@ -19664,7 +19802,6 @@
 				41EA53A21EFC2BAF002FF04C /* fipsmodule */,
 				41D728FD2665074200651A0B /* hpke */,
 				4131BE73234B85380028A615 /* hrss */,
-				411927652A375B74007C09F6 /* kyber */,
 				5C4B44521E42A61A002651C8 /* lhash */,
 				41402E832CFF3DF900F7A84A /* md4 */,
 				41402E842CFF3E0000F7A84A /* md5 */,
@@ -20039,6 +20176,7 @@
 				5CDD8F951E43CCA200621E92 /* pacing */,
 				5CDD8FBD1E43CD3D00621E92 /* remote_bitrate_estimator */,
 				5CDD87F91E43BE1C00621E92 /* rtp_rtcp */,
+				41B2D84C309B31AF007C0611 /* sframe */,
 				41F2638621267F2500274F59 /* third_party */,
 				5CDD84CA1E43B02D00621E92 /* utility */,
 				5CDD83691E4399F400621E92 /* video_coding */,
@@ -20286,8 +20424,6 @@
 				419F6D8A2D0AEC490078433D /* payload_type_picker.h */,
 				DDF309C127C598DA006A526F /* rampup_tests.h */,
 				DDF309C427C598DB006A526F /* receive_stream.h */,
-				415F1FD02127313D00064CBF /* receive_time_calculator.cc */,
-				415F1FD52127313E00064CBF /* receive_time_calculator.h */,
 				415F1FD92127313F00064CBF /* rtp_bitrate_configurator.cc */,
 				DDF309C027C598DA006A526F /* rtp_bitrate_configurator.h */,
 				419C82A11FE20DC70040C30F /* rtp_config.cc */,
@@ -20309,6 +20445,7 @@
 				415F1FD62127313E00064CBF /* rtp_video_sender_interface.h */,
 				419C82A41FE20DC80040C30F /* rtx_receive_stream.cc */,
 				419C82AF1FE20DCC0040C30F /* rtx_receive_stream.h */,
+				41B2D8C6309C70A8007C0611 /* sframe_options.h */,
 				419241CF2127597C00634FCF /* simulated_network.h */,
 				DDF309C227C598DA006A526F /* simulated_packet_receiver.h */,
 				5CD284AE1E6A5F9F0094FDC8 /* syncable.cc */,
@@ -20441,10 +20578,7 @@
 			children = (
 				41F9BFC32051CACE00ABF0B9 /* include */,
 				5CDD860A1E43B8B400621E92 /* auto_corr_to_refl_coef.c */,
-				5CDD860B1E43B8B400621E92 /* auto_correlation.c */,
-				5CDD860E1E43B8B400621E92 /* complex_bit_reverse.c */,
-				5CDD86111E43B8B400621E92 /* complex_fft.c */,
-				5CDD86101E43B8B400621E92 /* complex_fft_tables.h */,
+				41B2D84A309B3185007C0611 /* auto_correlation.cc */,
 				5CDD86121E43B8B400621E92 /* copy_set_operations.c */,
 				5CDD86151E43B8B400621E92 /* cross_correlation.c */,
 				5CDD86161E43B8B400621E92 /* division_operations.c */,
@@ -20472,7 +20606,6 @@
 				5CDD86371E43B8B500621E92 /* spl_inl.c */,
 				5CDD863B1E43B8B500621E92 /* spl_sqrt.c */,
 				5CDD863C1E43B8B500621E92 /* splitting_filter.c */,
-				5CDD863D1E43B8B500621E92 /* sqrt_of_one_minus_x_squared.c */,
 				419F6D802D0AEB8D0078433D /* vector_operations.c */,
 				5CDD863F1E43B8B500621E92 /* vector_scaling_operations.c */,
 			);
@@ -20753,6 +20886,8 @@
 				DDF30A7327C59C9A006A526F /* rtp_packetizer_av1_test_helper.h */,
 				4166F9952C2456E80010C70D /* rtp_packetizer_h265.cc */,
 				4166F9972C2456E90010C70D /* rtp_packetizer_h265.h */,
+				41B2D847309B30BD007C0611 /* rtp_packetizer_sframe.cc */,
+				41B2D846309B30BD007C0611 /* rtp_packetizer_sframe.h */,
 				5CDD88541E43BE3C00621E92 /* rtp_rtcp_config.h */,
 				412FF989254B3D3C001DF036 /* rtp_rtcp_impl2.cc */,
 				412FF987254B3D3C001DF036 /* rtp_rtcp_impl2.h */,
@@ -21392,10 +21527,11 @@
 			isa = PBXGroup;
 			children = (
 				41E02C8F212734E800C27CD6 /* goog_cc */,
-				41C978DC2F6AEE9400CC77F2 /* goog_cc_scream_network_controller */,
 				DDF30D8F27C5C725006A526F /* include */,
 				41E02CD52127362300C27CD6 /* rtp */,
 				41D14AAF2EE055E9005F25F0 /* scream */,
+				41FD96FC3075249500AF216F /* ect1_policy.cc */,
+				41FD96FB3075249500AF216F /* ect1_policy.h */,
 				413091FD1EF8D06D00757C55 /* receive_side_congestion_controller.cc */,
 				41323A0C266526B400B38623 /* remb_throttler.cc */,
 				41323A0D266526B400B38623 /* remb_throttler.h */,
@@ -21613,6 +21749,7 @@
 				44905A252D4EE933002B3379 /* rtp_packetizer_vp8_fuzzer.xcconfig */,
 				44905A382D4EF0FC002B3379 /* rtp_packetizer_vp9_fuzzer.xcconfig */,
 				44ABBE972AC641B4006B44DD /* sdp_integration_fuzzer.xcconfig */,
+				41B2D8B1309B5E5F007C0611 /* sframe.xcconfig */,
 				449187242AB380BE007266F2 /* vp8_dec_fuzzer.xcconfig */,
 				4460B8882B155A8700392062 /* vp8_depacketizer_fuzzer.xcconfig */,
 				44905A4C2D4F1415002B3379 /* vp8_encoder_fuzzer.xcconfig */,
@@ -21787,7 +21924,6 @@
 		D66D5470989547BB9D369DA2 /* Unit Tests */ = {
 			isa = PBXGroup;
 			children = (
-				B16E4B1E078F47AA90F7537F /* allocation_counter.cc */,
 				AAC90B7966994A46AE49D228 /* audio_codec_speed_test.cc */,
 				D70783419FCD43F8BDD0745D /* audio_converter_unittest.cc */,
 				4AE84BCF7197409889D7EBDC /* audio_decoder_unittest.cc */,
@@ -22367,6 +22503,7 @@
 				44905A462D4EF116002B3379 /* rtp_packetizer_vp9_fuzzer */,
 				44905A592D4F1471002B3379 /* vp8_encoder_fuzzer */,
 				44905A732D4F179E002B3379 /* vp9_encoder_fuzzer */,
+				41B2D8AE309B5E1B007C0611 /* libsframe.a */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -22542,6 +22679,15 @@
 				41BAE3C1212E2C5B00E22482 /* vpx_thread.h in Headers */,
 				41BAE3C3212E2C5B00E22482 /* vpx_write_yuv_frame.h in Headers */,
 				4140361724AA294000BCE9B2 /* x86.h in Headers */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		41B2D87C309B5E1B007C0611 /* Headers */ = {
+			isa = PBXHeadersBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				41B2D8C5309B6916007C0611 /* crypto.h in Headers */,
+				41B2D8C4309B6916007C0611 /* header.h in Headers */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -23486,6 +23632,7 @@
 				416B0A712A3C82A00017367B /* clipping_predictor.h in Headers */,
 				416B0A722A3C82A00017367B /* clipping_predictor_level_buffer.h in Headers */,
 				DDF30BE527C5A4C3006A526F /* clock.h in Headers */,
+				41FD782F3073C62300AF216F /* clock_aligner.h in Headers */,
 				4131C373234B957D0028A615 /* clockdrift_detector.h in Headers */,
 				412FF938253D8F0A001DF036 /* CMBaseObjectSPI.h in Headers */,
 				412FFA2D254B41FF001DF036 /* coarse_filter_update_gain.h in Headers */,
@@ -23503,7 +23650,6 @@
 				41323A182665283800B38623 /* common_constants.h in Headers */,
 				5CDD89421E43BF3A00621E92 /* common_header.h in Headers */,
 				4131C072234B898D0028A615 /* compile_assert_c.h in Headers */,
-				5CDD86461E43B8B500621E92 /* complex_fft_tables.h in Headers */,
 				5CDD89451E43BF3A00621E92 /* compound_packet.h in Headers */,
 				415F1FAB21272FBA00064CBF /* compute_interpolated_gain_curve.h in Headers */,
 				41B8D83628C88E6200E5FA37 /* config_selector.h in Headers */,
@@ -23609,6 +23755,7 @@
 				4145E4D51EF8CC7600FCF6E6 /* downsampled_render_buffer.h in Headers */,
 				4131C03D234B898D0028A615 /* dscp.h in Headers */,
 				5CDD8A241E43BFB300621E92 /* dsp_helper.h in Headers */,
+				41FD783C3073D5E500AF216F /* dtls_packet_processor.h in Headers */,
 				4131BF60234B88200028A615 /* dtls_srtp_transport.h in Headers */,
 				41BDE3D42E0060F400142A13 /* dtls_stun_piggyback_callbacks.h in Headers */,
 				41BDE3D52E0060F400142A13 /* dtls_stun_piggyback_controller.h in Headers */,
@@ -23637,13 +23784,18 @@
 				5CD285C11E6A63430094FDC8 /* echo_remover.h in Headers */,
 				5CD285BF1E6A63430094FDC8 /* echo_remover_metrics.h in Headers */,
 				419F6E002D0B1F840078433D /* ecn_marking.h in Headers */,
+				41FD96FD3075249500AF216F /* ect1_policy.h in Headers */,
 				4166F9812C231F510010C70D /* enable_media.h in Headers */,
 				4166F97E2C231F510010C70D /* enable_media_with_defaults.h in Headers */,
 				5CDD8A961E43C00F00621E92 /* encode_neteq_input.h in Headers */,
 				418938D8242A69CC007FDC41 /* encode_usage_resource.h in Headers */,
+				41FD78373073C68900AF216F /* encoded_audio_frame_injector.h in Headers */,
+				41FD78413073E20600AF216F /* encoded_audio_frame_injector_interface.h in Headers */,
 				5CDD83CD1E439A6F00621E92 /* encoded_frame.h in Headers */,
 				41A08BAC212681C8001D5D7B /* encoded_frame.h in Headers */,
 				41FCBB1C21B1F7CD00A5DF27 /* encoded_image.h in Headers */,
+				41FD78363073C68900AF216F /* encoded_video_frame_injector.h in Headers */,
+				41FD78403073E20600AF216F /* encoded_video_frame_injector_interface.h in Headers */,
 				4131C4A1234C834E0028A615 /* encoder_bitrate_adjuster.h in Headers */,
 				41323A9126652E0C00B38623 /* encoder_info_settings.h in Headers */,
 				4131C4A5234C834E0028A615 /* encoder_overshoot_detector.h in Headers */,
@@ -23798,7 +23950,6 @@
 				5CDD872A1E43BABE00621E92 /* gmm.h in Headers */,
 				41FCBB5F21B1FEC400A5DF27 /* goog_cc_factory.h in Headers */,
 				41E02CAA2127352D00C27CD6 /* goog_cc_network_control.h in Headers */,
-				41C978E02F6AEEB300CC77F2 /* goog_cc_scream_network_controller.h in Headers */,
 				DDF30AF027C5A3A6006A526F /* gtest_prod_util.h in Headers */,
 				419C84AA1FE303DE0040C30F /* h264.h in Headers */,
 				5CDD83551E43257200621E92 /* h264_bitstream_parser.h in Headers */,
@@ -23964,6 +24115,7 @@
 				41B8D94928CB860C00E5FA37 /* mock_dcsctp_socket_factory.h in Headers */,
 				4131C1B9234B8A4A0028A615 /* mock_ice_transport.h in Headers */,
 				DDF30A9527C59D04006A526F /* mock_libvpx_interface.h in Headers */,
+				41B2D85E309B31E1007C0611 /* mock_sframe_media_encryptor.h in Headers */,
 				DDF309BE27C598C2006A526F /* mock_voe_channel_proxy.h in Headers */,
 				419C83561FE246650040C30F /* mod_ops.h in Headers */,
 				417953E7216983CA0028266B /* module_common_types.h in Headers */,
@@ -24073,8 +24225,6 @@
 				4131C1B6234B8A4A0028A615 /* p2p_constants.h in Headers */,
 				4131C1BA234B8A4A0028A615 /* p2p_transport_channel.h in Headers */,
 				DDF30AAD27C5A2E4006A526F /* p2p_transport_channel_ice_field_trials.h in Headers */,
-				41F2639821267F5E00274F59 /* pa_memorybarrier.h in Headers */,
-				41F2639921267F5E00274F59 /* pa_ringbuffer.h in Headers */,
 				4131C4C2234C84240028A615 /* pacing_controller.h in Headers */,
 				5CDD8A431E43BFB300621E92 /* packet.h in Headers */,
 				41B8D79A28C888F500E5FA37 /* packet_arrival_history.h in Headers */,
@@ -24139,7 +24289,6 @@
 				DDF30ABD27C5A313006A526F /* proxy.h in Headers */,
 				4131C108234B89E20028A615 /* proxy_server.h in Headers */,
 				5CDD89591E43BF3A00621E92 /* psfb.h in Headers */,
-				41D14AAB2EE055C3005F25F0 /* psnr_experiment.h in Headers */,
 				5CDD87561E43BAF500621E92 /* push_sinc_resampler.h in Headers */,
 				41323ABD2665359700B38623 /* qp_parser.h in Headers */,
 				4130C9C82C53A0C800DB5695 /* quality_convergence_controller.h in Headers */,
@@ -24172,7 +24321,6 @@
 				5CDD88921E43BE3C00621E92 /* receive_statistics_impl.h in Headers */,
 				416B0A422A3C81380017367B /* receive_statistics_proxy.h in Headers */,
 				DDF309CC27C598DB006A526F /* receive_stream.h in Headers */,
-				41D6B45821273159008F9353 /* receive_time_calculator.h in Headers */,
 				41D0124E2B1E074D00B05388 /* received_packet.h in Headers */,
 				5CDD895F1E43BF3A00621E92 /* receiver_report.h in Headers */,
 				41B8D8B728CB859800E5FA37 /* reconfig_chunk.h in Headers */,
@@ -24222,6 +24370,7 @@
 				41B8D99928CB866600E5FA37 /* retransmission_error_counter.h in Headers */,
 				41B8D99A28CB866600E5FA37 /* retransmission_queue.h in Headers */,
 				41B8D99628CB866600E5FA37 /* retransmission_timeout.h in Headers */,
+				41B2D844309B307A007C0611 /* retransmit_flushed_packets_settings.h in Headers */,
 				4131C381234B957D0028A615 /* reverb_decay_estimator.h in Headers */,
 				4131C37B234B957D0028A615 /* reverb_frequency_response.h in Headers */,
 				4131C388234B957D0028A615 /* reverb_model.h in Headers */,
@@ -24471,7 +24620,6 @@
 				413F4D7022B0BAEF006A7A6B /* RTCVideoDecoderVP8.h in Headers */,
 				414035EC24AA0EBC00BCE9B2 /* RTCVideoDecoderVP9.h in Headers */,
 				413A24601FE1991A00373E99 /* RTCVideoDecoderVP9.h in Headers */,
-				DDF30C9327C5A71C006A526F /* RTCVideoDecoderVTBVP9.h in Headers */,
 				4144B3DE2169A070004363AC /* RTCVideoEncoder.h in Headers */,
 				DDF30B8627C5A3CE006A526F /* RTCVideoEncoderAV1.h in Headers */,
 				4144B3DF2169A070004363AC /* RTCVideoEncoderFactory.h in Headers */,
@@ -24542,6 +24690,7 @@
 				412FFA4F254B43F5001DF036 /* rtp_packetizer_av1.h in Headers */,
 				DDF30A7527C59C9A006A526F /* rtp_packetizer_av1_test_helper.h in Headers */,
 				4166F99A2C2456E90010C70D /* rtp_packetizer_h265.h in Headers */,
+				41B2D848309B30BD007C0611 /* rtp_packetizer_sframe.h in Headers */,
 				4131C349234B8DDF0028A615 /* rtp_parameters.h in Headers */,
 				4131BF35234B88200028A615 /* rtp_parameters_conversion.h in Headers */,
 				41D6B45A21273159008F9353 /* rtp_payload_params.h in Headers */,
@@ -24654,8 +24803,16 @@
 				DDF309A727C59452006A526F /* set_local_description_observer_interface.h in Headers */,
 				4131C33E234B8DDF0028A615 /* set_remote_description_observer_interface.h in Headers */,
 				5CDD87D71E43BC0600621E92 /* settings.h in Headers */,
+				41B2D85D309B31E1007C0611 /* sframe_context_factory.h in Headers */,
+				41B2D862309B31E1007C0611 /* sframe_decrypt_error_reporter.h in Headers */,
+				41B2D85F309B31E1007C0611 /* sframe_decryptor.h in Headers */,
 				41E73CC13035A4AE00C3B147 /* sframe_decryptor_interface.h in Headers */,
+				41B2D860309B31E1007C0611 /* sframe_encryption_config.h in Headers */,
+				41B2D85C309B31E1007C0611 /* sframe_encryptor.h in Headers */,
 				41E73CC23035A4AE00C3B147 /* sframe_encryptor_interface.h in Headers */,
+				41B2D85B309B31E1007C0611 /* sframe_media_decryptor_interface.h in Headers */,
+				41B2D861309B31E1007C0611 /* sframe_media_encryptor_interface.h in Headers */,
+				41B2D8C7309C70A8007C0611 /* sframe_options.h in Headers */,
 				41FC86302FE58934008EED6A /* sframe_types.h in Headers */,
 				41B8D8CB28CB859800E5FA37 /* shutdown_ack_chunk.h in Headers */,
 				41B8D8CD28CB859800E5FA37 /* shutdown_chunk.h in Headers */,
@@ -24758,6 +24915,7 @@
 				419241A9212758D300634FCF /* symmetric_matrix_buffer.h in Headers */,
 				5CDD8A551E43BFB300621E92 /* sync_buffer.h in Headers */,
 				5CD284BF1E6A5F9F0094FDC8 /* syncable.h in Headers */,
+				41B2D863309B31E1007C0611 /* synchronized_sframe_encryptor.h in Headers */,
 				41FC861C2FE57F35008EED6A /* system_time.h in Headers */,
 				413239FA2665256500B38623 /* system_time.h in Headers */,
 				5CDD89791E43BF3A00621E92 /* target_bitrate.h in Headers */,
@@ -24938,7 +25096,6 @@
 				419C82BA1FE20DCD0040C30F /* video_send_stream.h in Headers */,
 				4102F6C8212733B7006AE8D7 /* video_send_stream_impl.h in Headers */,
 				4102F6DD21273416006AE8D7 /* video_sink_interface.h in Headers */,
-				4131BF95234B88A60028A615 /* video_source_base.h in Headers */,
 				41A08BB1212681C8001D5D7B /* video_source_interface.h in Headers */,
 				41893939242A70AE007FDC41 /* video_source_restrictions.h in Headers */,
 				418939A0242A72E4007FDC41 /* video_source_sink_controller.h in Headers */,
@@ -25034,6 +25191,25 @@
 			name = vpx;
 			productName = vpx;
 			productReference = 4105EB83212E01D2008C0C20 /* libvpx.a */;
+			productType = "com.apple.product-type.library.static";
+		};
+		41B2D879309B5E1B007C0611 /* sframe */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 41B2D8AA309B5E1B007C0611 /* Build configuration list for PBXNativeTarget "sframe" */;
+			buildPhases = (
+				41B2D87C309B5E1B007C0611 /* Headers */,
+				41B2D88D309B5E1B007C0611 /* Sources */,
+				41B2D8A8309B5E1B007C0611 /* Frameworks */,
+			);
+			buildRules = (
+				41B2D8A9309B5E1B007C0611 /* PBXBuildRule */,
+			);
+			dependencies = (
+				41B2D87A309B5E1B007C0611 /* PBXTargetDependency */,
+			);
+			name = sframe;
+			productName = webm;
+			productReference = 41B2D8AE309B5E1B007C0611 /* libsframe.a */;
 			productType = "com.apple.product-type.library.static";
 		};
 		41F77D15215BE45E00E72967 /* yasm */ = {
@@ -25638,6 +25814,7 @@
 				DDF30CFA27C5A98F006A526F /* PBXBuildRule */,
 			);
 			dependencies = (
+				41B2D8B0309B5E50007C0611 /* PBXTargetDependency */,
 				DDAD6FFE2FF59C6F0054DF83 /* PBXTargetDependency */,
 				410B3827292B73E90003E515 /* PBXTargetDependency */,
 				DD2E76E827C6B69A00F2A74C /* PBXTargetDependency */,
@@ -25706,6 +25883,7 @@
 				FB39D0D01200F0E300088E69 /* libwebrtc.dylib */,
 				5C63FA7A1E418411002CA531 /* boringssl */,
 				5C4B490E1E42C336002651C8 /* opus */,
+				41B2D879309B5E1B007C0611 /* sframe */,
 				5C08848B1E4A97E300403995 /* srtp */,
 				5C0884D21E4A980100403995 /* yuv */,
 				4105EB69212E01D2008C0C20 /* vpx */,
@@ -25883,7 +26061,7 @@
 				41CB0A5A215C90750097B8AA /* dct_sse2.asm in Sources */,
 				41330A17212E2BDF00280939 /* deblock.c in Sources */,
 				41EED77E2152ED8E000F2A16 /* deblock_neon.c in Sources */,
-				41CB0A3F215C8DC90097B8AA /* deblock_sse2.asm in Sources */,
+				41FD78433073E39C00AF216F /* deblock_sse2.c in Sources */,
 				41C6293B212E2F1E002313D4 /* debugmodes.c in Sources */,
 				41CBAF95212E039300DE1E1D /* decodeframe.c in Sources */,
 				41CBAF96212E039300DE1E1D /* decodemv.c in Sources */,
@@ -26011,7 +26189,6 @@
 				41CBAF9A212E039300DE1E1D /* onyxd_if.c in Sources */,
 				416731D6212E0430001280EB /* pickinter.c in Sources */,
 				416731BB212E0430001280EB /* picklpf.c in Sources */,
-				4140361124AA253A00BCE9B2 /* post_proc_sse2.c in Sources */,
 				41C62949212E2F1E002313D4 /* postproc.c in Sources */,
 				41330A1D212E2BDF00280939 /* prob.c in Sources */,
 				41330A2B212E2BDF00280939 /* psnr.c in Sources */,
@@ -26214,6 +26391,18 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		41B2D88D309B5E1B007C0611 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				41B2D8C2309B6916007C0611 /* crypto.cpp in Sources */,
+				41B2D8C1309B6916007C0611 /* crypto_boringssl.cpp in Sources */,
+				41B2D8C3309B6916007C0611 /* header.cpp in Sources */,
+				41B2D8C0309B6916007C0611 /* result.cpp in Sources */,
+				41B2D8BF309B6916007C0611 /* sframe.cpp in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		41F77D12215BE45E00E72967 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -26295,6 +26484,7 @@
 				41FC9D652FE98A00008EED6A /* create_test_field_trials.cc in Sources */,
 				444A6EF62AEADFC9005FE121 /* encoder_settings.cc in Sources */,
 				444A6EF72AEADFC9005FE121 /* fake_decoder.cc in Sources */,
+				4426B0012F7A00010012ABCD /* fake_video_renderer.cc in Sources */,
 				41FC9D702FE9920C008EED6A /* flag.cc in Sources */,
 				444A6EFF2AEADFC9005FE121 /* gl_renderer.cc in Sources */,
 				41FC9D682FE98BC8008EED6A /* marshalling.cc in Sources */,
@@ -26366,6 +26556,7 @@
 				41FC9D662FE98B0A008EED6A /* create_test_field_trials.cc in Sources */,
 				446359D12AEA12E400551EEE /* encoder_settings.cc in Sources */,
 				446359D42AEA12FF00551EEE /* fake_decoder.cc in Sources */,
+				4426B0022F7A00010012ABCD /* fake_video_renderer.cc in Sources */,
 				41FC9D6F2FE9920C008EED6A /* flag.cc in Sources */,
 				44FD16842AEA3770003636CB /* gl_renderer.cc in Sources */,
 				41FC9D672FE98BC8008EED6A /* marshalling.cc in Sources */,
@@ -26903,6 +27094,7 @@
 				5C4B46E41E42AA97002651C8 /* evp_asn1.cc in Sources */,
 				5C4B46E51E42AA97002651C8 /* evp_ctx.cc in Sources */,
 				411927712A375C93007C09F6 /* evp_do_all.cc in Sources */,
+				41FD78293073C4AA00AF216F /* evp_kem.cc in Sources */,
 				5C4B463D1E42AA2C002651C8 /* ex_data.cc in Sources */,
 				41BDE3802E00430300142A13 /* exponentiation.cc in Sources */,
 				4119276D2A375C48007C09F6 /* extensions.cc in Sources */,
@@ -26931,7 +27123,6 @@
 				4131BE75234B855A0028A615 /* hrss.cc in Sources */,
 				5C4B46761E42AA3C002651C8 /* i2d_pr.cc in Sources */,
 				41ABB1BA2BFE3FBF0035D075 /* ios.cc in Sources */,
-				411927682A375B8B007C09F6 /* kyber.cc in Sources */,
 				5C4B46DF1E42AA89002651C8 /* lhash.cc in Sources */,
 				41402E882CFF3E2700F7A84A /* md4.cc in Sources */,
 				293842F12E258DFC006DF6A9 /* md5-x86_64-apple.S in Sources */,
@@ -26956,6 +27147,7 @@
 				41FC776A2FE3D701008EED6A /* p_mlkem.cc in Sources */,
 				5C4B46EC1E42AA97002651C8 /* p_rsa.cc in Sources */,
 				4131BE79234B85A90028A615 /* p_x25519.cc in Sources */,
+				41FD78393073D58B00AF216F /* p_xwing.cc in Sources */,
 				5C4B47421E42AAEA002651C8 /* pair.cc in Sources */,
 				41D728F42665065300651A0B /* params.cc in Sources */,
 				41ABB15E2BFE01AD0035D075 /* passive.cc in Sources */,
@@ -27081,6 +27273,7 @@
 				5C4B46921E42AA3C002651C8 /* x509_def.cc in Sources */,
 				5C4B46931E42AA3C002651C8 /* x509_ext.cc in Sources */,
 				5C4B46941E42AA3C002651C8 /* x509_lu.cc in Sources */,
+				41FD782B3073C50E00AF216F /* x509_mtc.cc in Sources */,
 				5C4B46951E42AA3C002651C8 /* x509_obj.cc in Sources */,
 				5C4B46971E42AA3C002651C8 /* x509_req.cc in Sources */,
 				5C4B46981E42AA3C002651C8 /* x509_set.cc in Sources */,
@@ -27115,7 +27308,6 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				C051998949FD45CBB7E8E30E /* allocation_counter.cc in Sources */,
 				84946445F0634623A94E25B2 /* audio_codec_speed_test.cc in Sources */,
 				7E68B80BF8D742D1A0534E42 /* audio_converter_unittest.cc in Sources */,
 				4D676BF98D714D57B345651E /* audio_decoder_unittest.cc in Sources */,
@@ -27722,8 +27914,8 @@
 				5C4B4C5F1E431F9C002651C8 /* audio_util.cc in Sources */,
 				5CDD8A041E43BFB300621E92 /* audio_vector.cc in Sources */,
 				5CDD86401E43B8B500621E92 /* auto_corr_to_refl_coef.c in Sources */,
-				5CDD86411E43B8B500621E92 /* auto_correlation.c in Sources */,
 				4131C405234C7B7E0028A615 /* auto_correlation.cc in Sources */,
+				41B2D84B309B3185007C0611 /* auto_correlation.cc in Sources */,
 				41B8D83928C88EC800E5FA37 /* av1_profile.cc in Sources */,
 				41323A8826652D8100B38623 /* av1_svc_config.cc in Sources */,
 				5CDD8A071E43BFB300621E92 /* background_noise.cc in Sources */,
@@ -27807,6 +27999,7 @@
 				416B0A6F2A3C82A00017367B /* clipping_predictor_level_buffer.cc in Sources */,
 				5C4B4CC61E4320A9002651C8 /* clock.cc in Sources */,
 				41BDE4212E013F5B00142A13 /* clock.cc in Sources */,
+				41FD782E3073C62300AF216F /* clock_aligner.cc in Sources */,
 				4131C378234B957D0028A615 /* clockdrift_detector.cc in Sources */,
 				412FFA61254B456F001DF036 /* coarse_filter_update_gain.cc in Sources */,
 				41FCBB7521B1FFA400A5DF27 /* cocoa_threading.mm in Sources */,
@@ -27820,8 +28013,6 @@
 				5CDD89411E43BF3A00621E92 /* common_header.cc in Sources */,
 				5CFD538D1E4BD3A300482908 /* compare_neon.cc in Sources */,
 				5CFD538E1E4BD3A300482908 /* compare_neon64.cc in Sources */,
-				5CDD86441E43B8B500621E92 /* complex_bit_reverse.c in Sources */,
-				5CDD86471E43B8B500621E92 /* complex_fft.c in Sources */,
 				5CDD89441E43BF3A00621E92 /* compound_packet.cc in Sources */,
 				41B8D83528C88E6200E5FA37 /* config_selector.cc in Sources */,
 				41578A402C20910F00848C0A /* congestion_control_feedback.cc in Sources */,
@@ -27840,16 +28031,6 @@
 				41B8D8D728CB85A700E5FA37 /* cookie_received_while_shutting_down_cause.cc in Sources */,
 				4131C02D234B898D0028A615 /* copy_on_write_buffer.cc in Sources */,
 				5CDD86481E43B8B500621E92 /* copy_set_operations.c in Sources */,
-				41FC86642FE59C47008EED6A /* cord_internal.cc in Sources */,
-				41FC86502FE59BDB008EED6A /* cord_rep_btree.cc in Sources */,
-				41FC86662FE59C47008EED6A /* cord_rep_btree_navigator.cc in Sources */,
-				41FC86602FE59C47008EED6A /* cord_rep_btree_reader.cc in Sources */,
-				41FC86622FE59C47008EED6A /* cord_rep_consume.cc in Sources */,
-				41FC86682FE59C47008EED6A /* cord_rep_crc.cc in Sources */,
-				41FC86632FE59C47008EED6A /* cordz_functions.cc in Sources */,
-				41FC86652FE59C47008EED6A /* cordz_handle.cc in Sources */,
-				41FC86612FE59C47008EED6A /* cordz_info.cc in Sources */,
-				41FC86672FE59C47008EED6A /* cordz_sample_token.cc in Sources */,
 				419F6DB42D0AEDB70078433D /* corruption_classifier.cc in Sources */,
 				419F6DC82D0AF1400078433D /* corruption_detection_extension.cc in Sources */,
 				41C978EF2F6AEFC600CC77F2 /* corruption_detection_frame_selector_settings.cc in Sources */,
@@ -27929,6 +28110,7 @@
 				5CDD86501E43B8B500621E92 /* downsample_fast.c in Sources */,
 				4145E4D61EF8CC7600FCF6E6 /* downsampled_render_buffer.cc in Sources */,
 				5CDD8A231E43BFB300621E92 /* dsp_helper.cc in Sources */,
+				41FD783D3073D5E500AF216F /* dtls_packet_processor.cc in Sources */,
 				4131BF3F234B88200028A615 /* dtls_srtp_transport.cc in Sources */,
 				41BDE3D62E0060F400142A13 /* dtls_stun_piggyback_controller.cc in Sources */,
 				4131BF0F234B88200028A615 /* dtls_transport.cc in Sources */,
@@ -27951,12 +28133,15 @@
 				5CD285BC1E6A63430094FDC8 /* echo_path_variability.cc in Sources */,
 				412FFA5B254B4507001DF036 /* echo_remover.cc in Sources */,
 				5CD285BE1E6A63430094FDC8 /* echo_remover_metrics.cc in Sources */,
+				41FD96FE3075249500AF216F /* ect1_policy.cc in Sources */,
 				4166F97F2C231F510010C70D /* enable_media.cc in Sources */,
 				41A0892F2C2AC4D200B9D8CF /* enable_media_with_defaults.cc in Sources */,
 				418938DF242A69CC007FDC41 /* encode_usage_resource.cc in Sources */,
+				41FD78343073C68900AF216F /* encoded_audio_frame_injector.cc in Sources */,
 				5CDD83CC1E439A6F00621E92 /* encoded_frame.cc in Sources */,
 				41A08BAB212681C8001D5D7B /* encoded_frame.cc in Sources */,
 				41FCBB1D21B1F7CD00A5DF27 /* encoded_image.cc in Sources */,
+				41FD78353073C68900AF216F /* encoded_video_frame_injector.cc in Sources */,
 				4131C4A6234C834E0028A615 /* encoder_bitrate_adjuster.cc in Sources */,
 				41323A9026652E0C00B38623 /* encoder_info_settings.cc in Sources */,
 				4131C4A0234C834E0028A615 /* encoder_overshoot_detector.cc in Sources */,
@@ -28049,7 +28234,6 @@
 				41D14AD02EE05699005F25F0 /* frame_instrumentation_data.cc in Sources */,
 				41D14AD12EE05699005F25F0 /* frame_instrumentation_data_reader.cc in Sources */,
 				41D14ACF2EE05699005F25F0 /* frame_instrumentation_evaluation.cc in Sources */,
-				41D14AD22EE05699005F25F0 /* frame_instrumentation_generator.cc in Sources */,
 				41C978DA2F6AEE5300CC77F2 /* frame_instrumentation_generator_factory.cc in Sources */,
 				41C978EC2F6AEF2700CC77F2 /* frame_instrumentation_generator_impl.cc in Sources */,
 				5CDD8F901E43CBE000621E92 /* frame_length_controller.cc in Sources */,
@@ -28083,7 +28267,6 @@
 				5CDD87291E43BABE00621E92 /* gmm.cc in Sources */,
 				41FCBB6021B1FEC400A5DF27 /* goog_cc_factory.cc in Sources */,
 				41E02CB62127352D00C27CD6 /* goog_cc_network_control.cc in Sources */,
-				41C978DF2F6AEEB300CC77F2 /* goog_cc_scream_network_controller.cc in Sources */,
 				41BDE4182E013F3100142A13 /* graphcycles.cc in Sources */,
 				5CDD85581E43B42B00621E92 /* h264.cc in Sources */,
 				5CDD83541E43257200621E92 /* h264_bitstream_parser.cc in Sources */,
@@ -28274,7 +28457,6 @@
 				418938E0242A69CC007FDC41 /* overuse_frame_detector.cc in Sources */,
 				4131C1B5234B8A4A0028A615 /* p2p_constants.cc in Sources */,
 				4131C1D4234B8A4B0028A615 /* p2p_transport_channel.cc in Sources */,
-				41F2639A21267F5E00274F59 /* pa_ringbuffer.c in Sources */,
 				4131C4C1234C84240028A615 /* pacing_controller.cc in Sources */,
 				5CDD8A421E43BFB300621E92 /* packet.cc in Sources */,
 				41B8D79928C888F500E5FA37 /* packet_arrival_history.cc in Sources */,
@@ -28327,7 +28509,6 @@
 				41B8D8FA28CB85CB00E5FA37 /* protocol_violation_cause.cc in Sources */,
 				4131C106234B89E20028A615 /* proxy_server.cc in Sources */,
 				5CDD89581E43BF3A00621E92 /* psfb.cc in Sources */,
-				41D14AAE2EE055C3005F25F0 /* psnr_experiment.cc in Sources */,
 				41BDE41C2E013F3100142A13 /* pthread_waiter.cc in Sources */,
 				5CDD87531E43BAF500621E92 /* push_resampler.cc in Sources */,
 				5CDD87551E43BAF500621E92 /* push_sinc_resampler.cc in Sources */,
@@ -28358,7 +28539,6 @@
 				413091FE1EF8D06D00757C55 /* receive_side_congestion_controller.cc in Sources */,
 				5CDD88911E43BE3C00621E92 /* receive_statistics_impl.cc in Sources */,
 				416B0A412A3C81380017367B /* receive_statistics_proxy.cc in Sources */,
-				41D6B45721273159008F9353 /* receive_time_calculator.cc in Sources */,
 				41D0124F2B1E074D00B05388 /* received_packet.cc in Sources */,
 				5CDD895E1E43BF3A00621E92 /* receiver_report.cc in Sources */,
 				41B8D8B528CB859800E5FA37 /* reconfig_chunk.cc in Sources */,
@@ -28403,6 +28583,7 @@
 				41B8D99B28CB866600E5FA37 /* retransmission_error_counter.cc in Sources */,
 				41B8D99728CB866600E5FA37 /* retransmission_queue.cc in Sources */,
 				41B8D99428CB866600E5FA37 /* retransmission_timeout.cc in Sources */,
+				41B2D845309B307A007C0611 /* retransmit_flushed_packets_settings.cc in Sources */,
 				4131C395234B957D0028A615 /* reverb_decay_estimator.cc in Sources */,
 				4131C37E234B957D0028A615 /* reverb_frequency_response.cc in Sources */,
 				4131C390234B957D0028A615 /* reverb_model.cc in Sources */,
@@ -28493,7 +28674,6 @@
 				412FFA6C254B4FEE001DF036 /* RTCVideoDecoderH265.mm in Sources */,
 				413E67682169854B00EF37ED /* RTCVideoDecoderVP8.mm in Sources */,
 				414035EF24AA0EBC00BCE9B2 /* RTCVideoDecoderVP9.mm in Sources */,
-				412FF9342539B764001DF036 /* RTCVideoDecoderVTBVP9.mm in Sources */,
 				410B3869292B86D50003E515 /* RTCVideoEncoderAV1.mm in Sources */,
 				417953B9216982420028266B /* RTCVideoEncoderFactoryH264.m in Sources */,
 				417953CA2169824B0028266B /* RTCVideoEncoderH264.mm in Sources */,
@@ -28537,6 +28717,7 @@
 				41E02C7C2127347400C27CD6 /* rtp_packet_to_send.cc in Sources */,
 				412FFA4E254B43F5001DF036 /* rtp_packetizer_av1.cc in Sources */,
 				4166F9982C2456E90010C70D /* rtp_packetizer_h265.cc in Sources */,
+				41B2D849309B30BD007C0611 /* rtp_packetizer_sframe.cc in Sources */,
 				4131C33C234B8DDF0028A615 /* rtp_parameters.cc in Sources */,
 				4131BF10234B88200028A615 /* rtp_parameters_conversion.cc in Sources */,
 				4102F6AB212732B1006AE8D7 /* rtp_payload_params.cc in Sources */,
@@ -28619,6 +28800,10 @@
 				41323AA426652F6000B38623 /* sequence_checker_internal.cc in Sources */,
 				4131C10A234B89E20028A615 /* server_socket_adapters.cc in Sources */,
 				4131BEF9234B88200028A615 /* session_description.cc in Sources */,
+				41B2D867309B31E1007C0611 /* sframe_context_factory.cc in Sources */,
+				41B2D868309B31E1007C0611 /* sframe_decrypt_error_reporter.cc in Sources */,
+				41B2D865309B31E1007C0611 /* sframe_decryptor.cc in Sources */,
+				41B2D866309B31E1007C0611 /* sframe_encryptor.cc in Sources */,
 				41B8D8B928CB859800E5FA37 /* shutdown_ack_chunk.cc in Sources */,
 				41B8D8BF28CB859800E5FA37 /* shutdown_chunk.cc in Sources */,
 				41B8D8BB28CB859800E5FA37 /* shutdown_complete_chunk.cc in Sources */,
@@ -28663,7 +28848,6 @@
 				5CDD84C11E43AF1300621E92 /* splitting_filter.cc in Sources */,
 				5CDD835F1E43257200621E92 /* sps_parser.cc in Sources */,
 				5CDD83621E43257200621E92 /* sps_vui_rewriter.cc in Sources */,
-				5CDD86721E43B8B500621E92 /* sqrt_of_one_minus_x_squared.c in Sources */,
 				4131BF3D234B88200028A615 /* srtp_session.cc in Sources */,
 				418939DC242A7337007FDC41 /* srtp_transport.cc in Sources */,
 				4131C14F234B89E20028A615 /* ssl_adapter.cc in Sources */,
@@ -28714,6 +28898,7 @@
 				41BDE4572E0142AD00142A13 /* symbolize_darwin.inc in Sources */,
 				5CDD8A541E43BFB300621E92 /* sync_buffer.cc in Sources */,
 				5CD284BE1E6A5F9F0094FDC8 /* syncable.cc in Sources */,
+				41B2D864309B31E1007C0611 /* synchronized_sframe_encryptor.cc in Sources */,
 				41BDE4502E01423800142A13 /* sysinfo.cc in Sources */,
 				41FC861B2FE57F35008EED6A /* system_time.cc in Sources */,
 				413239F92665256500B38623 /* system_time.cc in Sources */,
@@ -28851,7 +29036,6 @@
 				418939D5242A7337007FDC41 /* video_rtp_track_source.cc in Sources */,
 				419C82B31FE20DCD0040C30F /* video_send_stream.cc in Sources */,
 				4102F6CC212733B7006AE8D7 /* video_send_stream_impl.cc in Sources */,
-				4131BF8F234B88A60028A615 /* video_source_base.cc in Sources */,
 				41A08BB0212681C8001D5D7B /* video_source_interface.cc in Sources */,
 				4189393D242A70AE007FDC41 /* video_source_restrictions.cc in Sources */,
 				418939A2242A72E4007FDC41 /* video_source_sink_controller.cc in Sources */,
@@ -28937,6 +29121,16 @@
 			isa = PBXTargetDependency;
 			target = 4105EB69212E01D2008C0C20 /* vpx */;
 			targetProxy = 411ED03F212E0811004320BA /* PBXContainerItemProxy */;
+		};
+		41B2D87A309B5E1B007C0611 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = DDAD6FF72FF59BEB0054DF83 /* Setup */;
+			targetProxy = 41B2D87B309B5E1B007C0611 /* PBXContainerItemProxy */;
+		};
+		41B2D8B0309B5E50007C0611 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 41B2D879309B5E1B007C0611 /* sframe */;
+			targetProxy = 41B2D8AF309B5E50007C0611 /* PBXContainerItemProxy */;
 		};
 		41BE7174215BF42300A7B196 /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
@@ -29312,6 +29506,30 @@
 			isa = XCBuildConfiguration;
 			baseConfigurationReference = 411ED035212E05DE004320BA /* libvpx.xcconfig */;
 			buildSettings = {
+			};
+			name = Production;
+		};
+		41B2D8AB309B5E1B007C0611 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 41B2D8B1309B5E5F007C0611 /* sframe.xcconfig */;
+			buildSettings = {
+				PRODUCT_NAME = "$(TARGET_NAME)";
+			};
+			name = Debug;
+		};
+		41B2D8AC309B5E1B007C0611 /* Release */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 41B2D8B1309B5E5F007C0611 /* sframe.xcconfig */;
+			buildSettings = {
+				PRODUCT_NAME = "$(TARGET_NAME)";
+			};
+			name = Release;
+		};
+		41B2D8AD309B5E1B007C0611 /* Production */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 41B2D8B1309B5E5F007C0611 /* sframe.xcconfig */;
+			buildSettings = {
+				PRODUCT_NAME = "$(TARGET_NAME)";
 			};
 			name = Production;
 		};
@@ -30153,6 +30371,16 @@
 				4105EB80212E01D2008C0C20 /* Debug */,
 				4105EB81212E01D2008C0C20 /* Release */,
 				4105EB82212E01D2008C0C20 /* Production */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Production;
+		};
+		41B2D8AA309B5E1B007C0611 /* Build configuration list for PBXNativeTarget "sframe" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				41B2D8AB309B5E1B007C0611 /* Debug */,
+				41B2D8AC309B5E1B007C0611 /* Release */,
+				41B2D8AD309B5E1B007C0611 /* Production */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Production;

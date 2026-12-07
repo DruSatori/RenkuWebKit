@@ -456,7 +456,7 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationToInt32, UCPUStrictInt32, (double val
 
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationToInt32SensibleSlow, UCPUStrictInt32, (double number))
 {
-    return toUCPUStrictInt32(toIntImpl<int32_t, ToIntMode::Int32AfterSensibleConversionAttempt>(number));
+    return toUCPUStrictInt32(toInt32AfterFailedTruncation(number));
 }
 
 extern "C" {
@@ -546,7 +546,7 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(jsRoundDouble, double, (double value))
     return roundDoubleImpl(value);
 }
 
-static ALWAYS_INLINE float NODELETE roundFloatImpl(float value)
+NODELETE static ALWAYS_INLINE float roundFloatImpl(float value)
 {
     float integer = ceil(value);
     return integer - (integer - 0.5 > value);

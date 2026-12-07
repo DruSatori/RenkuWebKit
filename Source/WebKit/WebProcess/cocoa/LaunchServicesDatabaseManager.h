@@ -33,7 +33,7 @@ namespace WebKit {
 
 class LaunchServicesDatabaseManager : public WebKit::XPCEndpointClient {
 public:
-    static LaunchServicesDatabaseManager& NODELETE singleton();
+    NODELETE static LaunchServicesDatabaseManager& singleton();
 
     void waitForDatabaseUpdate();
 

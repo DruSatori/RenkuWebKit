@@ -30,6 +30,7 @@
 #import "Helpers/mac/AppKitSPI.h"
 #import "Helpers/cocoa/DragAndDropSimulator.h"
 #import "Helpers/PlatformUtilities.h"
+#import "Helpers/Test.h"
 #import "TestInputDelegate.h"
 #import "Helpers/cocoa/TestWKWebView.h"
 #import "UIKitSPIForTesting.h"
@@ -106,6 +107,15 @@ RetainPtr<NSAdaptiveImageGlyph> createAdaptiveImageGlyphForTesting()
 #endif
 
     return self;
+}
+
+- (void)_setEditable:(BOOL)editable
+{
+    [super _setEditable:editable];
+#if PLATFORM(IOS_FAMILY)
+    if (editable)
+        [self focusInWindow];
+#endif
 }
 
 - (void)focusElementAndEnsureEditorStateUpdate:(NSString *)element

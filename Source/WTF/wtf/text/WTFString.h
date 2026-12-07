@@ -57,7 +57,7 @@ WTF_EXPORT_PRIVATE float charactersToFloat(std::span<const char16_t>, bool* ok =
 WTF_EXPORT_PRIVATE float charactersToFloat(std::span<const Latin1Character>, size_t& parsedLength);
 WTF_EXPORT_PRIVATE float charactersToFloat(std::span<const char16_t>, size_t& parsedLength);
 
-template<bool isSpecialCharacter(char16_t), typename CharacterType, std::size_t Extent> bool NODELETE containsOnly(std::span<const CharacterType, Extent>);
+template<bool isSpecialCharacter(char16_t), typename CharacterType, std::size_t Extent> NODELETE bool containsOnly(std::span<const CharacterType, Extent>);
 
 enum class TrailingZerosPolicy : bool { Keep, Truncate };
 
@@ -72,11 +72,17 @@ public:
 
     // Construct a string with Latin-1 data.
     WTF_EXPORT_PRIVATE String(std::span<const Latin1Character> characters);
-    WTF_EXPORT_PRIVATE String(std::span<const char> characters);
     ALWAYS_INLINE static String fromLatin1(const char* characters) { return String { characters }; }
+    ALWAYS_INLINE static String fromLatin1(std::span<const char> characters) { return String { characters }; }
 
     // Construct a string with UTF-8 data, null string if it contains invalid UTF-8 sequences.
     WTF_EXPORT_PRIVATE String(std::span<const char8_t>);
+    String(const char8_t* characters) : String(unsafeSpan(characters)) { }
+
+    // Construct a string from a CString that knows its encoding, decoding it as that encoding.
+    // Unlike CStringBase, which would have to be decoded by the caller, and unlike fromUTF8(), which
+    // will happily reinterpret Latin-1 bytes as UTF-8, the character type picks the decoding.
+    template<OneByteCharacterType CharacterType> String(const CString<CharacterType>&);
 
     // Construct a string referencing an existing StringImpl.
     String(StringImpl&);
@@ -104,7 +110,7 @@ public:
 
     static String adopt(StringBuffer<Latin1Character>&& buffer) { return StringImpl::adopt(WTF::move(buffer)); }
     static String adopt(StringBuffer<char16_t>&& buffer) { return StringImpl::adopt(WTF::move(buffer)); }
-    template<typename CharacterType, size_t inlineCapacity, typename OverflowHandler, size_t minCapacity, typename Malloc>
+    template<IsStringStorageCharacter CharacterType, size_t inlineCapacity, typename OverflowHandler, size_t minCapacity, typename Malloc>
     static String adopt(Vector<CharacterType, inlineCapacity, OverflowHandler, minCapacity, Malloc>&& vector) { return StringImpl::adopt(WTF::move(vector)); }
 
     bool isNull() const { return !m_impl; }
@@ -118,31 +124,22 @@ public:
     std::span<const char16_t> span16() const LIFETIME_BOUND { return m_impl ? m_impl->span16() : std::span<const char16_t>(); }
 
     // Return span8() or span16() depending on CharacterType.
-    template<typename CharacterType> std::span<const CharacterType> span() const LIFETIME_BOUND;
+    template<IsStringStorageCharacter CharacterType> std::span<const CharacterType> span() const LIFETIME_BOUND;
 
     bool is8Bit() const { return !m_impl || m_impl->is8Bit(); }
 
     unsigned sizeInBytes() const { return m_impl ? m_impl->length() * (is8Bit() ? sizeof(Latin1Character) : sizeof(char16_t)) : 0; }
 
-    WTF_EXPORT_PRIVATE CString ascii() const;
-    WTF_EXPORT_PRIVATE CString latin1() const;
-
-    WTF_EXPORT_PRIVATE CString utf8(ConversionMode = LenientConversion) const;
-
-    template<typename Func>
-    Expected<std::invoke_result_t<Func, std::span<const char8_t>>, UTF8ConversionError> tryGetUTF8(NOESCAPE const Func&, ConversionMode = LenientConversion) const;
-    WTF_EXPORT_PRIVATE Expected<CString, UTF8ConversionError> tryGetUTF8(ConversionMode) const;
-    WTF_EXPORT_PRIVATE Expected<CString, UTF8ConversionError> tryGetUTF8() const;
 
     char16_t codeUnitAt(unsigned index) const;
     char16_t operator[](unsigned index) const { return codeUnitAt(index); }
 
-    WTF_EXPORT_PRIVATE static String NODELETE number(int);
-    WTF_EXPORT_PRIVATE static String NODELETE number(unsigned);
-    WTF_EXPORT_PRIVATE static String number(long);
-    WTF_EXPORT_PRIVATE static String number(unsigned long);
-    WTF_EXPORT_PRIVATE static String number(long long);
-    WTF_EXPORT_PRIVATE static String number(unsigned long long);
+    NODELETE WTF_EXPORT_PRIVATE static String number(int);
+    NODELETE WTF_EXPORT_PRIVATE static String number(unsigned);
+    NODELETE WTF_EXPORT_PRIVATE static String number(long);
+    NODELETE WTF_EXPORT_PRIVATE static String number(unsigned long);
+    NODELETE WTF_EXPORT_PRIVATE static String number(long long);
+    NODELETE WTF_EXPORT_PRIVATE static String number(unsigned long long);
     WTF_EXPORT_PRIVATE static String number(float);
     WTF_EXPORT_PRIVATE static String number(double);
 
@@ -157,10 +154,10 @@ public:
     size_t find(Latin1Character character, unsigned start = 0) const { return m_impl ? m_impl->find(character, start) : notFound; }
     size_t find(char character, unsigned start = 0) const { return m_impl ? m_impl->find(character, start) : notFound; }
 
-    size_t NODELETE find(StringView) const;
-    size_t NODELETE find(StringView, unsigned start) const;
-    size_t NODELETE findIgnoringASCIICase(StringView) const;
-    size_t NODELETE findIgnoringASCIICase(StringView, unsigned start) const;
+    NODELETE size_t find(StringView) const;
+    NODELETE size_t find(StringView, unsigned start) const;
+    NODELETE size_t findIgnoringASCIICase(StringView) const;
+    NODELETE size_t findIgnoringASCIICase(StringView, unsigned start) const;
 
     template<typename CodeUnitMatchFunction>
         requires (std::is_invocable_r_v<bool, CodeUnitMatchFunction, char16_t>)
@@ -172,30 +169,30 @@ public:
     size_t reverseFind(ASCIILiteral literal, unsigned start = MaxLength) const { return m_impl ? m_impl->reverseFind(literal, start) : notFound; }
     size_t reverseFind(StringView, unsigned start = MaxLength) const;
 
-    WTF_EXPORT_PRIVATE Expected<Vector<char16_t>, UTF8ConversionError> charactersWithNullTermination() const;
-    WTF_EXPORT_PRIVATE Expected<Vector<char16_t>, UTF8ConversionError> charactersWithoutNullTermination() const;
+    WTF_EXPORT_PRIVATE std::expected<Vector<char16_t>, UTF8ConversionError> charactersWithNullTermination() const;
+    WTF_EXPORT_PRIVATE std::expected<Vector<char16_t>, UTF8ConversionError> charactersWithoutNullTermination() const;
 
-    WTF_EXPORT_PRIVATE char32_t NODELETE codePointAt(unsigned) const;
+    NODELETE WTF_EXPORT_PRIVATE char32_t codePointAt(unsigned) const;
 
     bool contains(char16_t character) const { return find(character) != notFound; }
     bool contains(ASCIILiteral literal) const { return find(literal) != notFound; }
-    bool NODELETE contains(StringView) const;
+    NODELETE bool contains(StringView) const;
     template<typename CodeUnitMatchFunction>
         requires (std::is_invocable_r_v<bool, CodeUnitMatchFunction, char16_t>)
     bool contains(CodeUnitMatchFunction matchFunction) const { return find(matchFunction, 0) != notFound; }
-    bool NODELETE containsIgnoringASCIICase(StringView) const;
-    bool NODELETE containsIgnoringASCIICase(StringView, unsigned start) const;
+    NODELETE bool containsIgnoringASCIICase(StringView) const;
+    NODELETE bool containsIgnoringASCIICase(StringView, unsigned start) const;
 
-    bool NODELETE startsWith(StringView) const;
-    bool NODELETE startsWithIgnoringASCIICase(StringView) const;
+    NODELETE bool startsWith(StringView) const;
+    NODELETE bool startsWithIgnoringASCIICase(StringView) const;
     bool startsWith(char16_t character) const { return m_impl && m_impl->startsWith(character); }
-    bool NODELETE hasInfixStartingAt(StringView prefix, unsigned start) const;
+    NODELETE bool hasInfixStartingAt(StringView prefix, unsigned start) const;
 
-    bool NODELETE endsWith(StringView) const;
-    bool NODELETE endsWithIgnoringASCIICase(StringView) const;
+    NODELETE bool endsWith(StringView) const;
+    NODELETE bool endsWithIgnoringASCIICase(StringView) const;
     bool endsWith(char16_t character) const { return m_impl && m_impl->endsWith(character); }
     bool endsWith(char character) const { return endsWith(static_cast<char16_t>(character)); }
-    bool NODELETE hasInfixEndingAt(StringView suffix, unsigned end) const;
+    NODELETE bool hasInfixEndingAt(StringView suffix, unsigned end) const;
 
     [[nodiscard]] String substring(unsigned position, unsigned length = MaxLength) const;
     [[nodiscard]] WTF_EXPORT_PRIVATE String substringSharingImpl(unsigned position, unsigned length = MaxLength) const;
@@ -206,15 +203,17 @@ public:
     [[nodiscard]] WTF_EXPORT_PRIVATE String convertToASCIIUppercase() const;
     [[nodiscard]] WTF_EXPORT_PRIVATE String convertToLowercaseWithoutLocale() const;
     [[nodiscard]] WTF_EXPORT_PRIVATE String convertToLowercaseWithoutLocaleStartingAtFailingIndex8Bit(unsigned) const;
+    [[nodiscard]] WTF_EXPORT_PRIVATE String convertToLowercaseWithoutLocaleStartingAtFailingIndex16Bit(unsigned) const;
     [[nodiscard]] WTF_EXPORT_PRIVATE String convertToUppercaseWithoutLocale() const;
     [[nodiscard]] WTF_EXPORT_PRIVATE String convertToUppercaseWithoutLocaleStartingAtFailingIndex8Bit(unsigned failingIndex) const;
+    [[nodiscard]] WTF_EXPORT_PRIVATE String convertToUppercaseWithoutLocaleStartingAtFailingIndex16Bit(unsigned failingIndex) const;
     [[nodiscard]] WTF_EXPORT_PRIVATE String convertToLowercaseWithLocale(const AtomString& localeIdentifier) const;
     [[nodiscard]] WTF_EXPORT_PRIVATE String convertToUppercaseWithLocale(const AtomString& localeIdentifier) const;
 
     [[nodiscard]] WTF_EXPORT_PRIVATE String simplifyWhiteSpace(CodeUnitMatchFunction) const;
 
     [[nodiscard]] WTF_EXPORT_PRIVATE String trim(CodeUnitMatchFunction) const;
-    template<typename Predicate> [[nodiscard]] String removeCharacters(const Predicate&) const;
+    template<typename Predicate> [[nodiscard]] String removeCharacters(NOESCAPE const Predicate&) const;
 
     // Returns the string with case folded for case insensitive comparison.
     // Use convertToASCIILowercase instead if ASCII case insensitive comparison is desired.
@@ -241,7 +240,7 @@ public:
     [[nodiscard]] WTF_EXPORT_PRIVATE String isolatedCopy() const &;
     [[nodiscard]] WTF_EXPORT_PRIVATE String isolatedCopy() &&;
 
-    WTF_EXPORT_PRIVATE bool NODELETE isSafeToSendToAnotherThread() const;
+    NODELETE WTF_EXPORT_PRIVATE bool isSafeToSendToAnotherThread() const;
 
     // Prevent Strings from being implicitly convertable to bool as it will be ambiguous on any platform that
     // allows implicit conversion to another pointer type (e.g., Mac allows implicit conversion to NSString *).
@@ -286,17 +285,20 @@ public:
     // FIXME: Deprecated: Use constructor that takes span<const char8_t>.
     WTF_EXPORT_PRIVATE static String fromUTF8(std::span<const char8_t>);
     static String fromUTF8(std::span<const Latin1Character> characters) { return byteCast<char8_t>(characters); }
+    static String fromUTF8(std::span<const uint8_t> characters) { return byteCast<char8_t>(characters); }
     static String fromUTF8(std::span<const char> characters) { return byteCast<char8_t>(characters); }
     static String fromUTF8(const char* string) { return byteCast<char8_t>(unsafeSpan(string)); }
 
     // Convert each invalid UTF-8 sequence into a replacement character.
     WTF_EXPORT_PRIVATE static String fromUTF8ReplacingInvalidSequences(std::span<const char8_t>);
     static String fromUTF8ReplacingInvalidSequences(std::span<const Latin1Character> characters) { return fromUTF8ReplacingInvalidSequences(byteCast<char8_t>(characters)); }
+    static String fromUTF8ReplacingInvalidSequences(std::span<const uint8_t> characters) { return fromUTF8ReplacingInvalidSequences(byteCast<char8_t>(characters)); }
 
     // Tries to convert the passed in string to UTF-8, but will fall back to Latin-1 if the string is not valid UTF-8.
     // FIXME: Deprecated: Use fromUTF8ReplacingInvalidSequences.
     WTF_EXPORT_PRIVATE static String fromUTF8WithLatin1Fallback(std::span<const char8_t>);
     static String fromUTF8WithLatin1Fallback(std::span<const Latin1Character> characters) { return fromUTF8WithLatin1Fallback(byteCast<char8_t>(characters)); }
+    static String fromUTF8WithLatin1Fallback(std::span<const uint8_t> characters) { return fromUTF8WithLatin1Fallback(byteCast<char8_t>(characters)); }
     static String fromUTF8WithLatin1Fallback(std::span<const char> characters) { return fromUTF8WithLatin1Fallback(byteCast<char8_t>(characters)); }
 
     WTF_EXPORT_PRIVATE static String fromCodePoint(char32_t codePoint);
@@ -330,11 +332,13 @@ private:
     template<bool allowEmptyEntries> Vector<String> splitInternal(char16_t separator) const;
     template<bool allowEmptyEntries> Vector<String> splitInternal(StringView separator) const;
 
-    // This is intentionally private. Use fromLatin1() / fromUTF8() / String(ASCIILiteral) instead.
+    // These are intentionally private, because `char` carries no encoding.
+    // Use fromLatin1() / fromUTF8() / String(ASCIILiteral) instead.
     WTF_EXPORT_PRIVATE explicit String(const char* characters);
+    WTF_EXPORT_PRIVATE explicit String(std::span<const char> characters);
 
     RefPtr<StringImpl> m_impl;
-} SWIFT_ESCAPABLE;
+} SWIFT_SELF_CONTAINED;
 
 static_assert(sizeof(String) == sizeof(void*), "String should effectively be a pointer to a StringImpl, and efficient to pass by value");
 
@@ -342,8 +346,8 @@ inline bool operator==(const String& a, const String& b) { return equal(a.impl()
 inline bool operator==(const String& a, ASCIILiteral b) { return equal(a.impl(), b); }
 template<size_t inlineCapacity> inline bool operator==(const String& a, const Vector<char, inlineCapacity>& b) { return b == a; }
 
-bool NODELETE equalIgnoringASCIICase(const String&, const String&);
-bool NODELETE equalIgnoringASCIICase(const String&, ASCIILiteral);
+NODELETE bool equalIgnoringASCIICase(const String&, const String&);
+NODELETE bool equalIgnoringASCIICase(const String&, ASCIILiteral);
 
 bool equalLettersIgnoringASCIICase(const String&, ASCIILiteral);
 bool startsWithLettersIgnoringASCIICase(const String&, ASCIILiteral);
@@ -451,6 +455,11 @@ inline String::String(StaticStringImpl* string)
 {
 }
 
+template<OneByteCharacterType CharacterType> inline String::String(const CString<CharacterType>& string)
+    : String(string.span())
+{
+}
+
 inline String::String(ASCIILiteral characters)
     : m_impl(characters.isNull() ? nullptr : RefPtr { StringImpl::create(characters) })
 {
@@ -475,14 +484,14 @@ inline char16_t String::codeUnitAt(unsigned index) const
 
 [[nodiscard]] inline String makeStringByReplacingAll(const String& string, char16_t target, char16_t replacement)
 {
-    if (auto impl = string.impl())
+    if (RefPtr impl = string.impl())
         return String { impl->replace(target, replacement) };
     return string;
 }
 
 [[nodiscard]] ALWAYS_INLINE String makeStringByReplacingAll(const String& string, char16_t target, ASCIILiteral literal)
 {
-    if (auto impl = string.impl())
+    if (RefPtr impl = string.impl())
         return String { impl->replace(target, literal.span8()) };
     return string;
 }
@@ -515,14 +524,6 @@ inline String String::substring(unsigned position, unsigned length) const
     SUPPRESS_UNCOUNTED_ARG return m_impl->substring(position, length);
 }
 
-template<typename Func>
-inline Expected<std::invoke_result_t<Func, std::span<const char8_t>>, UTF8ConversionError> String::tryGetUTF8(NOESCAPE const Func& function, ConversionMode mode) const
-{
-    if (!m_impl)
-        return function(nonNullEmptyUTF8Span());
-    SUPPRESS_UNCOUNTED_ARG return m_impl->tryGetUTF8(function, mode);
-}
-
 #if USE(FOUNDATION) && defined(__OBJC__)
 
 inline RetainPtr<NSString> String::createNSString() const
@@ -549,7 +550,7 @@ inline RetainPtr<NSString> nsStringNilIfNull(const String& string)
 #endif
 
 template<typename Predicate>
-String String::removeCharacters(const Predicate& findMatch) const
+String String::removeCharacters(NOESCAPE const Predicate& findMatch) const
 {
     SUPPRESS_UNCOUNTED_ARG return m_impl ? m_impl->removeCharacters(findMatch) : String { };
 }
@@ -559,12 +560,12 @@ inline bool equalLettersIgnoringASCIICase(const String& string, ASCIILiteral lit
     return equalLettersIgnoringASCIICase(string.impl(), literal);
 }
 
-inline bool NODELETE equalIgnoringASCIICase(const String& a, const String& b)
+NODELETE inline bool equalIgnoringASCIICase(const String& a, const String& b)
 {
     return equalIgnoringASCIICase(a.impl(), b.impl());
 }
 
-inline bool NODELETE equalIgnoringASCIICase(const String& a, ASCIILiteral b)
+NODELETE inline bool equalIgnoringASCIICase(const String& a, ASCIILiteral b)
 {
     return equalIgnoringASCIICase(a.impl(), b);
 }

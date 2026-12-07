@@ -60,7 +60,6 @@ types [
     :SymbolTableOrScopeDepth,
     :ToThisStatus,
     :TypeLocation,
-    :WasmBoundLabel,
     :InlineWatchpointSet,
     :WriteBarrierStructureID,
 
@@ -115,6 +114,28 @@ op :call_varargs,
         arguments?: VirtualRegister,
         firstFree: VirtualRegister,
         firstVarArg: int,
+        valueProfile: unsigned,
+    },
+    metadata: {
+        callLinkInfo: DataOnlyCallLinkInfo,
+    },
+    tmps: {
+        argCountIncludingThis: unsigned,
+    },
+    checkpoints: {
+        determiningArgCount: nil,
+        makeCall: nil,
+    }
+
+op :call_varargs_with_spread,
+    args: {
+        dst: VirtualRegister,
+        callee: VirtualRegister,
+        thisValue?: VirtualRegister,
+        firstFree: VirtualRegister,
+        argv: VirtualRegister,
+        argc: unsigned,
+        bitVector: unsigned,
         valueProfile: unsigned,
     },
     metadata: {
@@ -202,8 +223,9 @@ op :super_construct_varargs,
 
 # Semantically, this is iterator = symbolIterator.@call(iterable); next = iterator.next;
 # where symbolIterator the result of iterable[Symbol.iterator] (which is done in a different bytecode).
-# For builtin iterators, however, this has special behavior where next becomes the empty value, which
-# indicates that we are in a known iteration mode to op_iterator_next.
+# For builtin iterators, however, this has special behavior where next becomes a sentinel, which
+# indicates that we are in a known iteration mode to op_iterator_next. In IterationMode::FastArray
+# and IterationMode::FastString iterator becomes the sentinel instead, and next is the index into iterable.
 op :iterator_open,
     args: {
         iterator: VirtualRegister,
@@ -214,6 +236,9 @@ op :iterator_open,
         iterableValueProfile: unsigned,
         iteratorValueProfile: unsigned,
         nextValueProfile: unsigned,
+        # True when no user code runs between this op and the first iterator_next (for-of and spread),
+        # which lets an empty Map or Set share one exhausted iterator.
+        isImmediatelyStepped: bool,
     },
     metadata: {
         callLinkInfo: DataOnlyCallLinkInfo,
@@ -365,6 +390,7 @@ op_group :CreateInternalFieldObjectOp,
     args: {
         dst: VirtualRegister,
         callee: VirtualRegister,
+        numberOfFrameSlots: unsigned,
     },
     metadata: {
         cachedCallee: WriteBarrier[JSCell]
@@ -805,6 +831,17 @@ op :jneq_ptr,
         hasJumped: bool,
     }
 
+op :iterator_close_check,
+    args: {
+        iterator: VirtualRegister,
+        next: VirtualRegister,
+        iterable: VirtualRegister,
+        targetLabel: BoundLabel,
+    },
+    metadata: {
+        seenModes: uint8_t,
+    }
+
 # Opcodes without metadata are last
 op :get_argument,
     args: {
@@ -1125,14 +1162,6 @@ op :create_lexical_environment,
         initialValue: VirtualRegister,
     }
 
-op :create_generator_frame_environment,
-    args: {
-        dst: VirtualRegister,
-        scope: VirtualRegister,
-        symbolTable: VirtualRegister,
-        initialValue: VirtualRegister,
-    }
-
 op :get_parent_scope,
     args: {
         dst: VirtualRegister,
@@ -1174,6 +1203,23 @@ op :yield,
     args: {
         yieldPoint: unsigned,
         argument: VirtualRegister,
+    }
+
+# FIXME: Bytecode dumps print liveLocals as a bit vector table index. Dump the locals it names.
+op :save_generator_locals,
+    args: {
+        frame: VirtualRegister,
+        liveLocals: unsigned,
+        firstSlot: unsigned,
+        numberOfSlots: unsigned,
+    }
+
+op :restore_generator_locals,
+    args: {
+        frame: VirtualRegister,
+        liveLocals: unsigned,
+        firstSlot: unsigned,
+        valueProfile: unsigned,
     }
 
 op :check_traps
@@ -1241,14 +1287,10 @@ op :new_promise,
         dst: VirtualRegister,
     }
 
-op :new_generator,
-    args: {
-        dst: VirtualRegister,
-    }
-
 op :new_async_function_generator,
     args: {
         dst: VirtualRegister,
+        numberOfFrameSlots: unsigned,
     }
 
 op :argument_count,
@@ -1351,7 +1393,6 @@ op_group :UnaryOp,
         :is_undefined_or_null,
         :is_boolean,
         :is_number,
-        :is_big_int,
         :is_object,
         :is_callable,
         :is_constructor,
@@ -1478,6 +1519,7 @@ op :op_call_ignore_result_return_location
 op :op_construct_return_location
 op :op_super_construct_return_location
 op :op_call_varargs_return_location
+op :op_call_varargs_with_spread_return_location
 op :op_construct_varargs_return_location
 op :op_super_construct_varargs_return_location
 op :op_get_by_id_return_location
@@ -1515,6 +1557,7 @@ op :js_trampoline_op_call_ignore_result
 op :js_trampoline_op_construct
 op :js_trampoline_op_super_construct
 op :js_trampoline_op_call_varargs
+op :js_trampoline_op_call_varargs_with_spread
 op :js_trampoline_op_construct_varargs
 op :js_trampoline_op_super_construct_varargs
 op :js_trampoline_op_iterator_next
@@ -1576,5 +1619,8 @@ op :llint_cloop_did_return_from_js_34
 op :llint_cloop_did_return_from_js_35
 op :llint_cloop_did_return_from_js_36
 op :llint_cloop_did_return_from_js_37
+op :llint_cloop_did_return_from_js_38
+op :llint_cloop_did_return_from_js_39
+op :llint_cloop_did_return_from_js_40
 
 end_section :CLoopReturnHelpers

@@ -32,6 +32,7 @@
 #include <wtf/Function.h>
 #include <wtf/HashSet.h>
 #include <wtf/JSONValues.h>
+#include <wtf/ListHashSet.h>
 #include <wtf/OptionSet.h>
 #include <wtf/RefCounted.h>
 #include <wtf/StdLibExtras.h>
@@ -76,9 +77,7 @@ public:
     bool hasBiDiEnabled() const { return m_hasBiDiEnabled; };
     void setHasBiDiEnabled(bool flag) { m_hasBiDiEnabled = flag; }
 #endif
-    double scriptTimeout() const { return m_scriptTimeout; }
-    double pageLoadTimeout() const { return m_pageLoadTimeout; }
-    double implicitWaitTimeout() const { return m_implicitWaitTimeout; }
+    Ref<JSON::Object> timeoutsObject() const;
     static const String& webElementIdentifier();
     static const String& shadowRootIdentifier();
 
@@ -171,6 +170,7 @@ private:
 #endif
 
     String uncheckedTopLevelBrowsingContext() const;
+    void setPageLoadTimeoutParameter(JSON::Object&) const;
     void switchToTopLevelBrowsingContext(const String&);
     void switchToBrowsingContext(const String&, Function<void(CommandResult&&)>&&);
     void switchToBrowsingContext(const String& toplevelBrowsingContext, const String& browsingContext, Function<void(CommandResult&&)>&&);
@@ -193,8 +193,8 @@ private:
     RefPtr<JSON::Object> createShadowRoot(RefPtr<JSON::Value>&&);
     RefPtr<JSON::Object> extractElement(const JSON::Value&);
     String extractElementID(const JSON::Value&);
-    Expected<Ref<JSON::Value>, CommandResult> replaceReferences(Ref<JSON::Value>&&);
-    Expected<Ref<JSON::Value>, CommandResult> replaceReferences(Ref<JSON::Value>&&, HashSet<Ref<JSON::Value>>&);
+    std::expected<Ref<JSON::Value>, CommandResult> replaceReferences(Ref<JSON::Value>&&);
+    std::expected<Ref<JSON::Value>, CommandResult> replaceReferences(Ref<JSON::Value>&&, HashSet<Ref<JSON::Value>>&);
     Ref<JSON::Value> handleScriptResult(Ref<JSON::Value>&&);
     void elementIsEditable(const String& elementID, Function<void(CommandResult&&)>&&);
 
@@ -256,12 +256,14 @@ private:
         String subtype;
         std::optional<MouseButton> pressedButton;
         std::optional<MouseInteraction> mouseInteraction;
-        std::optional<String> pressedKey;
+        // Ordered so that the last entry is the most recently pressed key, which is what
+        // 'pressedCharKey' conveys.
+        ListHashSet<String> pressedKeys;
         HashSet<String> pressedVirtualKeys;
     };
     InputSourceState& inputSourceState(const String& id);
 
-    RefPtr<SessionHost> m_host;
+    const RefPtr<SessionHost> m_host;
     double m_scriptTimeout;
     double m_pageLoadTimeout;
     double m_implicitWaitTimeout;
@@ -274,9 +276,6 @@ private:
     bool m_hasBiDiEnabled { false };
 
     WeakPtr<WebSocketServer> m_bidiServer;
-
-    // Actual event handlers
-    RefPtr<JSON::Object> processLogEntryAdded(RefPtr<JSON::Object>&&);
 #endif
 };
 

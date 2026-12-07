@@ -47,6 +47,7 @@ class NativeImage;
 class ReadableStream;
 class ReadableStreamToSharedBufferSink;
 class SharedBuffer;
+class WebCodecsTransferList;
 class WebCodecsVideoFrame;
 
 using ImageBufferSource = Variant
@@ -69,6 +70,7 @@ public:
         std::optional<size_t> desiredWidth;
         std::optional<size_t> desiredHeight;
         std::optional<bool> preferAnimation;
+        Vector<Ref<JSC::ArrayBuffer>> transfer { };
     };
 
     struct DecodeOptions {
@@ -76,13 +78,13 @@ public:
         bool completeFramesOnly { true };
     };
 
-    static Ref<WebCodecsImageDecoder> create(ScriptExecutionContext&, Init&&);
+    static ExceptionOr<Ref<WebCodecsImageDecoder>> create(ScriptExecutionContext&, Init&&);
 
     String type() const { return m_type; }
     bool complete() const { return m_completedPromise->isFulfilled(); }
 
     using CompletedPromise = DOMPromiseProxy<IDLUndefined>;
-    CompletedPromise& completed() { return m_completedPromise.get(); }
+    CompletedPromise& completed() LIFETIME_BOUND { return m_completedPromise.get(); }
 
     Ref<WebCodecsImageTrackList> tracks() const { return m_tracks; }
 
@@ -95,10 +97,10 @@ public:
     static void isTypeSupported(ScriptExecutionContext&, String&& type, DOMPromiseDeferred<IDLBoolean>&&);
 
 private:
-    WebCodecsImageDecoder(ScriptExecutionContext&, Init&&);
+    WebCodecsImageDecoder(ScriptExecutionContext&, Init&&, const WebCodecsTransferList&);
 
     // ActiveDOMObject.
-    void NODELETE suspend(ReasonForSuspension) final;
+    NODELETE void suspend(ReasonForSuspension) final;
     void stop() final;
 
     void sinkStreamToInternalDecoder(const Ref<ReadableStream>&);
@@ -120,7 +122,7 @@ private:
     ExceptionOr<void> closeDecoder(const Exception&);
 
     String m_type;
-    UniqueRef<CompletedPromise> m_completedPromise;
+    const UniqueRef<CompletedPromise> m_completedPromise;
     mutable Ref<WebCodecsImageTrackList> m_tracks;
 
     RefPtr<ImageDecoder> m_internalDecoder;

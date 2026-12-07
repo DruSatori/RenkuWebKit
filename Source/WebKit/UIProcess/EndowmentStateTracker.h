@@ -81,11 +81,11 @@ private:
     };
     static State stateFromProcessState(RBSProcessState *);
     static State stateForHandle(RBSProcessHandle *);
-    const State& ensureState() const;
+    const State& ensureState() const LIFETIME_BOUND;
     void setState(State&&);
 
     WeakHashSet<EndowmentStateTrackerClient> m_clients;
-    RetainPtr<RBSProcessMonitor> m_processMonitor;
+    const RetainPtr<RBSProcessMonitor> m_processMonitor;
     mutable std::optional<State> m_state;
 };
 

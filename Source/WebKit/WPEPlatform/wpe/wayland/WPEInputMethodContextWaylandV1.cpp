@@ -38,6 +38,8 @@
 #include <wtf/text/StringView.h>
 #include <xkbcommon/xkbcommon.h>
 
+WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
+
 typedef struct _TextInputV1Global TextInputV1Global;
 
 struct _TextInputV1Global {
@@ -115,6 +117,8 @@ static uint32_t toTextInputV1Hints(WPEInputHints inputHints, WPEInputPurpose pur
         hints |= ZWP_TEXT_INPUT_V1_CONTENT_HINT_TITLECASE;
     if (inputHints & WPE_INPUT_HINT_UPPERCASE_SENTENCES)
         hints |= ZWP_TEXT_INPUT_V1_CONTENT_HINT_AUTO_CAPITALIZATION;
+    if (inputHints & WPE_INPUT_HINT_PRIVATE)
+        hints |= ZWP_TEXT_INPUT_V1_CONTENT_HINT_SENSITIVE_DATA;
 
     if (purpose == WPE_INPUT_PURPOSE_PIN || purpose == WPE_INPUT_PURPOSE_PASSWORD)
         hints |= (ZWP_TEXT_INPUT_V1_CONTENT_HINT_HIDDEN_TEXT | ZWP_TEXT_INPUT_V1_CONTENT_HINT_SENSITIVE_DATA);
@@ -552,7 +556,7 @@ static void wpeIMContextWaylandV1FocusIn(WPEInputMethodContext* context)
         return;
 
     global->current = context;
-    if (global->textInput == nullptr)
+    if (!global->textInput || !seat)
         return;
 
     WPEInputHints hints = wpe_input_method_context_get_input_hints(context);
@@ -573,7 +577,7 @@ static void wpeIMContextWaylandV1FocusOut(WPEInputMethodContext *context)
     if (global == nullptr)
         return;
 
-    if (global->focused)
+    if (global->focused && seat)
         zwp_text_input_v1_deactivate(global->textInput, seat->seat());
 
     global->current = nullptr;
@@ -618,13 +622,11 @@ static void wpeIMContextWaylandV1Reset(WPEInputMethodContext *context)
 {
     auto* self = WPE_IM_CONTEXT_WAYLAND_V1(context);
     auto* global = textInputV1GetGlobalByContext(self);
-    if (global->current == nullptr)
+    if (!global)
         return;
 
-    if (global->current == context) {
-        zwp_text_input_v1_reset(global->textInput);
-        textInputV1UpdateState(self);
-    }
+    zwp_text_input_v1_reset(global->textInput);
+    textInputV1UpdateState(self);
 }
 
 static void wpe_im_context_wayland_v1_class_init(WPEIMContextWaylandV1Class* klass)
@@ -650,3 +652,5 @@ WPEInputMethodContext* wpe_im_context_wayland_v1_new(WPEDisplayWayland* display,
     textInputV1GetGlobalByDisplay(display); // ensure creation of listener
     return WPE_INPUT_METHOD_CONTEXT(g_object_new(WPE_TYPE_IM_CONTEXT_WAYLAND_V1, "view", view, nullptr));
 }
+
+WTF_ALLOW_UNSAFE_BUFFER_USAGE_END

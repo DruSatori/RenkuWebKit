@@ -35,6 +35,7 @@
 #include "SWContextManager.h"
 #include "ServiceWorkerAgent.h"
 #include "ServiceWorkerGlobalScope.h"
+#include "Settings.h"
 #include "WebHeapAgent.h"
 #include "WebInjectedScriptHost.h"
 #include "WebInjectedScriptManager.h"
@@ -80,7 +81,7 @@ WorkerInspectorController::WorkerInspectorController(WorkerOrWorkletGlobalScope&
     auto workerContext = workerAgentContext();
 
     auto consoleAgent = makeUniqueRef<WorkerConsoleAgent>(workerContext);
-    m_instrumentingAgents->setWebConsoleAgent(consoleAgent.ptr());
+    m_instrumentingAgents->setWebConsoleAgent(protect(consoleAgent).ptr());
     m_agents.append(WTF::move(consoleAgent));
 }
 
@@ -107,8 +108,9 @@ void WorkerInspectorController::frontendInitialized()
     if (m_pauseAfterInitialization) {
         m_pauseAfterInitialization = false;
 
-        std::ignore = ensureDebuggerAgent().enable();
-        std::ignore = ensureDebuggerAgent().pause();
+        CheckedRef debuggerAgent = ensureDebuggerAgent();
+        std::ignore = debuggerAgent->enable();
+        std::ignore = debuggerAgent->pause();
     }
 
     if (m_isAutomaticInspection && is<ServiceWorkerGlobalScope>(m_globalScope)) {
@@ -132,8 +134,13 @@ void WorkerInspectorController::connectFrontend(bool isAutomaticInspection, bool
         InspectorInstrumentation::frontendCreated();
     });
 
-    m_executionStopwatch->reset();
-    m_executionStopwatch->start();
+    if (m_globalScope->settingsValues().siteIsolationEnabled) {
+        m_executionStopwatch->startAtMonotonicEpoch();
+        m_executionStopwatchIsShared = true;
+    } else {
+        m_executionStopwatch->reset();
+        m_executionStopwatch->start();
+    }
 
     m_forwardingChannel = makeUnique<WorkerToPageFrontendChannel>(m_globalScope);
     m_frontendRouter->connectFrontend(*m_forwardingChannel.get());
@@ -175,7 +182,7 @@ void WorkerInspectorController::updateServiceWorkerPageFrontendCount()
     if (!serviceWorkerPage)
         return;
 
-    ASSERT(isMainThread());
+    RELEASE_ASSERT(isMainThread());
 
     // When a service worker is loaded in a Page, we need to report its inspector frontend count
     // up to the page's inspectorController so the client knows about it.
@@ -243,7 +250,7 @@ void WorkerInspectorController::createLazyAgents()
     m_agents.append(makeUniqueRef<WorkerWorkerAgent>(workerContext));
 
     auto scriptProfilerAgent = makeUniqueRef<InspectorScriptProfilerAgent>(workerContext);
-    m_instrumentingAgents->setPersistentScriptProfilerAgent(scriptProfilerAgent.ptr());
+    m_instrumentingAgents->setPersistentScriptProfilerAgent(protect(scriptProfilerAgent).ptr());
     m_agents.append(WTF::move(scriptProfilerAgent));
 }
 

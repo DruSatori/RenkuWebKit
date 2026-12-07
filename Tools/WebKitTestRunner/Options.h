@@ -1,7 +1,7 @@
 /*
  * Copyright (C) 2013 University of Szeged. All rights reserved.
  * Copyright (C) 2013 Samsung Electronics. All rights reserved.
- * Copyright (C) 2015-2025 Apple Inc. All rights reserved.
+ * Copyright (C) 2015-2026 Apple Inc. All rights reserved.
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions
@@ -29,6 +29,7 @@
 
 #include "TestFeatures.h"
 #include <functional>
+#include <optional>
 #include <set>
 #include <stdio.h>
 #include <string>
@@ -51,14 +52,16 @@ struct Options {
     bool allowAnyHTTPSCertificateForAllowedHosts { false };
     bool enableAllExperimentalFeatures { true };
     bool lockdownModeEnabled { false };
-    bool siteIsolationEnabledByDefault { false };
+    std::optional<bool> siteIsolationEnabledByDefault;
 #if PLATFORM(WPE)
     bool useWPELegacyAPI { false };
 #endif
     std::vector<std::string> paths;
     std::set<std::string> allowedHosts;
+    std::set<std::string> disabledKeys;
     std::set<std::string> localhostAliases;
     std::string webCoreLogChannels;
+    std::string ipAddressSpaceOverrides;
     std::string webKitLogChannels;
     TestFeatures features;
 };

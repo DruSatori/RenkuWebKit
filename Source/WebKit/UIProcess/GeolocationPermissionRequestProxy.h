@@ -46,9 +46,9 @@ public:
     void allow();
     void deny();
 
-    void NODELETE invalidate();
+    NODELETE void invalidate();
 
-    WebProcessProxy* NODELETE process() const;
+    NODELETE WebProcessProxy* process() const;
     const WebCore::RegistrableDomain& registrableDomain() const LIFETIME_BOUND { return m_registrableDomain; }
 
 private:

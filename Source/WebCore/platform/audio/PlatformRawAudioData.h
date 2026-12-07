@@ -19,21 +19,22 @@
 
 #pragma once
 
-#include <WebCore/MediaPlayer.h>
+#include <WebCore/MediaChannelLayout.h>
+#include <WebCore/MediaPlayerEnums.h>
 #include <span>
 #include <wtf/ThreadSafeRefCounted.h>
-
-#if ENABLE(WEB_CODECS)
+#include <wtf/Vector.h>
 
 namespace WebCore {
 
 enum class AudioSampleFormat;
 class MediaSample;
+class SharedBuffer;
 
 class PlatformRawAudioData : public ThreadSafeRefCounted<PlatformRawAudioData> {
 public:
     virtual ~PlatformRawAudioData() = default;
-    static RefPtr<PlatformRawAudioData> create(std::span<const uint8_t>, AudioSampleFormat, float sampleRate, int64_t timestamp, size_t numberOfFrames, size_t numberOfChannels);
+    static RefPtr<PlatformRawAudioData> create(Ref<SharedBuffer>&&, AudioSampleFormat, float sampleRate, int64_t timestamp, size_t numberOfFrames, size_t numberOfChannels);
     static Ref<PlatformRawAudioData> create(Ref<MediaSample>&&);
 
     virtual constexpr MediaPlatformType platformType() const = 0;
@@ -44,6 +45,8 @@ public:
     virtual size_t numberOfFrames() const = 0;
     virtual std::optional<uint64_t> duration() const = 0;
     virtual int64_t timestamp() const = 0;
+    // The channels follow https://webaudio.github.io/web-audio-api/#ChannelOrdering when they have a speaker position.
+    virtual MediaChannelLayout channelLayout() const = 0;
 
     virtual size_t memoryCost() const = 0;
 
@@ -56,5 +59,3 @@ private:
 };
 
 } // namespace WebCore
-
-#endif // ENABLE(WEB_CODECS)

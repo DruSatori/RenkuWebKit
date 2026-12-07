@@ -38,7 +38,7 @@ class StyleRuleCSSStyleProperties;
 
 class StyleRuleKeyframe final : public StyleRuleBase {
 public:
-    static Ref<StyleRuleKeyframe> NODELETE create(Ref<StyleProperties>&&);
+    NODELETE static Ref<StyleRuleKeyframe> create(Ref<StyleProperties>&&);
     static Ref<StyleRuleKeyframe> create(Vector<std::pair<CSSValueID, CSS::Percentage<>>>&& keys, Ref<StyleProperties>&&);
     ~StyleRuleKeyframe();
 
@@ -63,7 +63,7 @@ public:
 
     const Vector<Key>& keys() const LIFETIME_BOUND { return m_keys; };
 
-    const StyleProperties& properties() const { return m_properties; }
+    const StyleProperties& properties() const LIFETIME_BOUND { return m_properties; }
     MutableStyleProperties& mutableProperties();
 
     String cssText() const;
@@ -81,10 +81,10 @@ public:
     virtual ~CSSKeyframeRule();
 
     String cssText() const final { return m_keyframe->cssText(); }
-    void NODELETE reattach(StyleRuleBase&) final;
+    NODELETE void reattach(StyleRuleBase&) final;
 
     String keyText() const { return m_keyframe->keyText(); }
-    void setKeyText(const String& text) { m_keyframe->setKeyText(text); }
+    void setKeyText(const String&);
 
     CSSStyleProperties& style();
 
@@ -94,7 +94,7 @@ private:
     StyleRuleType styleRuleType() const final { return StyleRuleType::Keyframe; }
 
     const Ref<StyleRuleKeyframe> m_keyframe;
-    mutable RefPtr<StyleRuleCSSStyleProperties> m_propertiesCSSOMWrapper;
+    const RefPtr<StyleRuleCSSStyleProperties> m_propertiesCSSOMWrapper;
     
     friend class CSSKeyframesRule;
 };

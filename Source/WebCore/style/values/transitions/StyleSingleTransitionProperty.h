@@ -30,8 +30,7 @@
 #include <WebCore/WebAnimationTypes.h>
 #include <WebCore/WebAnimationUtilities.h>
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 // <single-transition-property> = all | <custom-ident>
 // https://www.w3.org/TR/css-transitions-1/#single-transition-property
@@ -74,7 +73,7 @@ struct SingleTransitionProperty {
     bool isCustomProperty() const { return WTF::holdsAlternative<CustomProperty>(m_value); }
     bool isSingleProperty() const { return WTF::holdsAlternative<SingleProperty>(m_value); }
 
-    template<typename... F> decltype(auto) switchOn(F&&... f) const
+    template<typename... F> decltype(auto) switchOn(NOESCAPE F&&... f) const
     {
         return WTF::switchOn(m_value, std::forward<F>(f)...);
     }
@@ -88,7 +87,7 @@ private:
     {
         if (isCustomPropertyName(customIdent.value))
             return Kind { CustomProperty { .value = WTF::move(customIdent) } };
-        if (auto propertyID = cssPropertyID(customIdent.value))
+        if (auto propertyID = cssPropertyID(customIdent.value); propertyID != CSSPropertyID::Invalid)
             return Kind { SingleProperty { .value = WTF::move(customIdent), .propertyID = propertyID } };
         return Kind { UnknownProperty { .value = WTF::move(customIdent) } };
     }
@@ -104,8 +103,7 @@ DEFINE_TYPE_WRAPPER_GET(SingleTransitionProperty::SingleProperty, value);
 
 template<> struct CSSValueConversion<SingleTransitionProperty> { auto operator()(BuilderState&, const CSSValue&) -> SingleTransitionProperty; };
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style
 
 DEFINE_TUPLE_LIKE_CONFORMANCE_FOR_TYPE_WRAPPER(WebCore::Style::SingleTransitionProperty::UnknownProperty)
 DEFINE_TUPLE_LIKE_CONFORMANCE_FOR_TYPE_WRAPPER(WebCore::Style::SingleTransitionProperty::CustomProperty)

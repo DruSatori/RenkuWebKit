@@ -31,57 +31,58 @@ namespace WebCore {
 
 class GPUSupportedLimits : public RefCounted<GPUSupportedLimits> {
 public:
-    static Ref<GPUSupportedLimits> create(Ref<WebGPU::SupportedLimits>&& backing)
+    static Ref<GPUSupportedLimits> create(Ref<WebGPUSupportedLimits>&& backing)
     {
         return adoptRef(*new GPUSupportedLimits(WTF::move(backing)));
     }
 
-    uint32_t NODELETE maxTextureDimension1D() const;
-    uint32_t NODELETE maxTextureDimension2D() const;
-    uint32_t NODELETE maxTextureDimension3D() const;
-    uint32_t NODELETE maxTextureArrayLayers() const;
-    uint32_t NODELETE maxBindGroups() const;
-    uint32_t NODELETE maxBindGroupsPlusVertexBuffers() const;
-    uint32_t NODELETE maxBindingsPerBindGroup() const;
-    uint32_t NODELETE maxDynamicUniformBuffersPerPipelineLayout() const;
-    uint32_t NODELETE maxDynamicStorageBuffersPerPipelineLayout() const;
-    uint32_t NODELETE maxSampledTexturesPerShaderStage() const;
-    uint32_t NODELETE maxSamplersPerShaderStage() const;
-    uint32_t NODELETE maxStorageBuffersPerShaderStage() const;
-    uint32_t NODELETE maxStorageTexturesPerShaderStage() const;
-    uint32_t NODELETE maxUniformBuffersPerShaderStage() const;
-    uint64_t NODELETE maxUniformBufferBindingSize() const;
-    uint64_t NODELETE maxStorageBufferBindingSize() const;
-    uint32_t NODELETE minUniformBufferOffsetAlignment() const;
-    uint32_t NODELETE minStorageBufferOffsetAlignment() const;
-    uint32_t NODELETE maxVertexBuffers() const;
-    uint64_t NODELETE maxBufferSize() const;
-    uint32_t NODELETE maxVertexAttributes() const;
-    uint32_t NODELETE maxVertexBufferArrayStride() const;
-    uint32_t NODELETE maxInterStageShaderVariables() const;
-    uint32_t NODELETE maxColorAttachments() const;
-    uint32_t NODELETE maxColorAttachmentBytesPerSample() const;
-    uint32_t NODELETE maxComputeWorkgroupStorageSize() const;
-    uint32_t NODELETE maxComputeInvocationsPerWorkgroup() const;
-    uint32_t NODELETE maxComputeWorkgroupSizeX() const;
-    uint32_t NODELETE maxComputeWorkgroupSizeY() const;
-    uint32_t NODELETE maxComputeWorkgroupSizeZ() const;
-    uint32_t NODELETE maxComputeWorkgroupsPerDimension() const;
-    uint32_t NODELETE maxStorageBuffersInFragmentStage() const;
-    uint32_t NODELETE maxStorageTexturesInFragmentStage() const;
-    uint32_t NODELETE maxStorageBuffersInVertexStage() const;
-    uint32_t NODELETE maxStorageTexturesInVertexStage() const;
+    NODELETE uint32_t maxTextureDimension1D() const;
+    NODELETE uint32_t maxTextureDimension2D() const;
+    NODELETE uint32_t maxTextureDimension3D() const;
+    NODELETE uint32_t maxTextureArrayLayers() const;
+    NODELETE uint32_t maxBindGroups() const;
+    NODELETE uint32_t maxBindGroupsPlusVertexBuffers() const;
+    NODELETE uint32_t maxBindingsPerBindGroup() const;
+    NODELETE uint32_t maxDynamicUniformBuffersPerPipelineLayout() const;
+    NODELETE uint32_t maxDynamicStorageBuffersPerPipelineLayout() const;
+    NODELETE uint32_t maxSampledTexturesPerShaderStage() const;
+    NODELETE uint32_t maxSamplersPerShaderStage() const;
+    NODELETE uint32_t maxStorageBuffersPerShaderStage() const;
+    NODELETE uint32_t maxStorageTexturesPerShaderStage() const;
+    NODELETE uint32_t maxUniformBuffersPerShaderStage() const;
+    NODELETE uint64_t maxUniformBufferBindingSize() const;
+    NODELETE uint64_t maxStorageBufferBindingSize() const;
+    NODELETE uint32_t minUniformBufferOffsetAlignment() const;
+    NODELETE uint32_t minStorageBufferOffsetAlignment() const;
+    NODELETE uint32_t maxVertexBuffers() const;
+    NODELETE uint64_t maxBufferSize() const;
+    NODELETE uint32_t maxVertexAttributes() const;
+    NODELETE uint32_t maxVertexBufferArrayStride() const;
+    NODELETE uint32_t maxInterStageShaderVariables() const;
+    NODELETE uint32_t maxColorAttachments() const;
+    NODELETE uint32_t maxColorAttachmentBytesPerSample() const;
+    NODELETE uint32_t maxComputeWorkgroupStorageSize() const;
+    NODELETE uint32_t maxComputeInvocationsPerWorkgroup() const;
+    NODELETE uint32_t maxComputeWorkgroupSizeX() const;
+    NODELETE uint32_t maxComputeWorkgroupSizeY() const;
+    NODELETE uint32_t maxComputeWorkgroupSizeZ() const;
+    NODELETE uint32_t maxComputeWorkgroupsPerDimension() const;
+    NODELETE uint32_t maxStorageBuffersInFragmentStage() const;
+    NODELETE uint32_t maxStorageTexturesInFragmentStage() const;
+    NODELETE uint32_t maxStorageBuffersInVertexStage() const;
+    NODELETE uint32_t maxStorageTexturesInVertexStage() const;
+    NODELETE uint32_t maxImmediateSize() const;
 
-    WebGPU::SupportedLimits& backing() { return m_backing; }
-    const WebGPU::SupportedLimits& backing() const { return m_backing; }
+    WebGPUSupportedLimits& backing() LIFETIME_BOUND { return m_backing; }
+    const WebGPUSupportedLimits& backing() const LIFETIME_BOUND { return m_backing; }
 
 private:
-    GPUSupportedLimits(Ref<WebGPU::SupportedLimits>&& backing)
+    GPUSupportedLimits(Ref<WebGPUSupportedLimits>&& backing)
         : m_backing(WTF::move(backing))
     {
     }
 
-    const Ref<WebGPU::SupportedLimits> m_backing;
+    const Ref<WebGPUSupportedLimits> m_backing;
 };
 
 }

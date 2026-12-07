@@ -33,8 +33,8 @@
 #pragma once
 
 #include <variant>
-#include <wtf/HashMap.h>
 #include <wtf/NoVirtualDestructorBase.h>
+#include <wtf/OrderedHashMap.h>
 #include <wtf/Variant.h>
 #include <wtf/text/StringHash.h>
 #include <wtf/text/WTFString.h>
@@ -62,11 +62,11 @@ public:
     void operator delete(Value*, std::destroying_delete_t);
     bool operator!() const;
 
-    static Ref<Value> null();
-    static Ref<Value> create(bool);
-    static Ref<Value> create(int);
-    static Ref<Value> create(double);
-    static Ref<Value> create(const String&);
+    NODELETE static Ref<Value> null();
+    NODELETE static Ref<Value> create(bool);
+    NODELETE static Ref<Value> create(int);
+    NODELETE static Ref<Value> create(double);
+    NODELETE static Ref<Value> create(const String&);
     template<class T>
     static Ref<Value> create(T) = delete;
 
@@ -83,6 +83,8 @@ public:
     enum class ArrayTypeTag { Array };
     enum class ObjectTypeTag { Object };
 
+    enum class KeyOrder : bool { Insertion, Sorted };
+
     Type type() const
     {
         static_assert(std::is_same_v<std::monostate, WTF::variant_alternative_t<static_cast<uint8_t>(Type::Null), decltype(m_value)>>);
@@ -96,10 +98,10 @@ public:
     }
     bool isNull() const { return std::holds_alternative<std::monostate>(m_value); }
 
-    std::optional<bool> asBoolean() const;
-    std::optional<int> asInteger() const;
-    std::optional<double> asDouble() const;
-    const String& asString() const;
+    NODELETE std::optional<bool> asBoolean() const;
+    NODELETE std::optional<int> asInteger() const;
+    NODELETE std::optional<double> asDouble() const;
+    NODELETE const String& asString() const LIFETIME_BOUND;
     RefPtr<Value> asValue();
     RefPtr<Object> asObject();
     RefPtr<const Object> asObject() const;
@@ -111,17 +113,17 @@ public:
     static RefPtr<Value> parseJSON(StringView, ParsingMode);
     static std::optional<Ref<Value>> optionalParseJSON(StringView);
 
-    String toJSONString() const;
+    String toJSONString(KeyOrder = KeyOrder::Insertion) const;
 
     void dump(PrintStream&) const;
 
     // FIXME: <http://webkit.org/b/179847> remove these functions when legacy InspectorObject symbols are no longer needed.
-    bool asDouble(double&) const;
-    bool asInteger(int&) const;
+    NODELETE bool asDouble(double&) const;
+    NODELETE bool asInteger(int&) const;
     bool asString(String&) const;
 
     size_t memoryCost() const;
-    void writeJSON(StringBuilder& output) const;
+    void writeJSON(StringBuilder& output, KeyOrder = KeyOrder::Insertion) const;
 
 protected:
     Value() = default;
@@ -156,10 +158,10 @@ protected:
     {
     }
 
-    template<typename Visitor> constexpr decltype(auto) visitDerived(Visitor&&);
-    template<typename Visitor> constexpr decltype(auto) visitDerived(Visitor&&) const;
-    size_t memoryCostImpl() const;
-    void writeJSONImpl(StringBuilder& output) const;
+    template<typename Visitor> constexpr decltype(auto) visitDerived(NOESCAPE const Visitor&);
+    template<typename Visitor> constexpr decltype(auto) visitDerived(NOESCAPE const Visitor&) const;
+    NODELETE size_t memoryCostImpl() const;
+    void writeJSONImpl(StringBuilder& output, KeyOrder = KeyOrder::Insertion) const;
 
 private:
     WTF::Variant<std::monostate, bool, double, int, String, ObjectTypeTag, ArrayTypeTag> m_value;
@@ -168,8 +170,7 @@ private:
 class ObjectBase : public Value {
 private:
     friend class Value;
-    using DataStorage = HashMap<String, Ref<Value>>;
-    using OrderStorage = Vector<String>;
+    using DataStorage = OrderedHashMap<String, Ref<Value>>;
 
 public:
     using iterator = DataStorage::iterator;
@@ -205,7 +206,7 @@ protected:
     const_iterator begin() const LIFETIME_BOUND { return m_map.begin(); }
     const_iterator end() const LIFETIME_BOUND { return m_map.end(); }
 
-    const OrderStorage& keys() const { return m_order; }
+    DataStorage::KeysConstIteratorRange keys() const LIFETIME_BOUND { return m_map.keys(); }
 
     unsigned size() const { return m_map.size(); }
 
@@ -221,15 +222,14 @@ protected:
 
 private:
     size_t memoryCostImpl() const;
-    void writeJSONImpl(StringBuilder& output) const;
+    void writeJSONImpl(StringBuilder& output, KeyOrder = KeyOrder::Insertion) const;
 
     DataStorage m_map;
-    OrderStorage m_order;
 };
 
 class Object : public ObjectBase {
 public:
-    static WTF_EXPORT_PRIVATE Ref<Object> create();
+    NODELETE static WTF_EXPORT_PRIVATE Ref<Object> create();
 
     // This class expected non-cyclic values, as we cannot serialize cycles in JSON.
     using ObjectBase::setBoolean;
@@ -271,7 +271,7 @@ public:
 
     size_t length() const { return m_map.size(); }
 
-    Ref<Value> NODELETE get(size_t index) const;
+    NODELETE Ref<Value> get(size_t index) const;
 
 protected:
     ~ArrayBase();
@@ -302,14 +302,14 @@ protected:
 
 private:
     size_t memoryCostImpl() const;
-    void writeJSONImpl(StringBuilder& output) const;
+    void writeJSONImpl(StringBuilder& output, KeyOrder = KeyOrder::Insertion) const;
 
     DataStorage m_map;
 };
 
 class Array final : public ArrayBase {
 public:
-    static WTF_EXPORT_PRIVATE Ref<Array> create();
+    NODELETE static WTF_EXPORT_PRIVATE Ref<Array> create();
 
     // This class expected non-cyclic values, as we cannot serialize cycles in JSON.
     using ArrayBase::pushBoolean;
@@ -366,20 +366,17 @@ inline void ObjectBase::setString(const String& name, const String& value)
 
 inline void ObjectBase::setValue(const String& name, Ref<Value>&& value)
 {
-    if (m_map.set(name, WTF::move(value)).isNewEntry)
-        m_order.append(name);
+    m_map.set(name, WTF::move(value));
 }
 
 inline void ObjectBase::setObject(const String& name, Ref<ObjectBase>&& value)
 {
-    if (m_map.set(name, WTF::move(value)).isNewEntry)
-        m_order.append(name);
+    m_map.set(name, WTF::move(value));
 }
 
 inline void ObjectBase::setArray(const String& name, Ref<ArrayBase>&& value)
 {
-    if (m_map.set(name, WTF::move(value)).isNewEntry)
-        m_order.append(name);
+    m_map.set(name, WTF::move(value));
 }
 
 inline void ArrayBase::pushBoolean(bool value)
@@ -422,109 +419,103 @@ class ArrayOf final : public ArrayBase {
 private:
     ArrayOf() { }
 
-    Array& castedArray()
-    {
-        static_assert(sizeof(Array) == sizeof(ArrayOf<T>), "cannot cast");
-        return *static_cast<Array*>(static_cast<ArrayBase*>(this));
-    }
-
 public:
     template<typename V = T>
         requires (std::same_as<bool, V> || std::same_as<Value, V>)
     void addItem(bool value)
     {
-        castedArray().pushBoolean(value);
+        pushBoolean(value);
     }
 
     template<typename V = T>
         requires (std::same_as<int, V> || std::same_as<Value, V>)
     void addItem(int value)
     {
-        castedArray().pushInteger(value);
+        pushInteger(value);
     }
 
     template<typename V = T>
         requires (std::same_as<double, V> || std::same_as<Value, V>)
     void addItem(double value)
     {
-        castedArray().pushDouble(value);
+        pushDouble(value);
     }
 
     template<typename V = T>
         requires (std::same_as<String, V> || std::same_as<Value, V>)
     void addItem(const String& value)
     {
-        castedArray().pushString(value);
+        pushString(value);
     }
 
     template<typename V = T>
         requires (std::is_base_of_v<Value, V> && !std::is_base_of_v<ObjectBase, V> && !std::is_base_of_v<ArrayBase, V>)
     void addItem(Ref<Value>&& value)
     {
-        castedArray().pushValue(WTF::move(value));
+        pushValue(WTF::move(value));
     }
 
     template<typename V = T>
         requires (std::is_base_of_v<ObjectBase, V>)
     void addItem(Ref<ObjectBase>&& value)
     {
-        castedArray().pushObject(WTF::move(value));
+        pushObject(WTF::move(value));
     }
 
     template<typename V = T>
         requires (std::is_base_of_v<ArrayBase, V>)
     void addItem(Ref<ArrayBase>&& value)
     {
-        castedArray().pushArray(WTF::move(value));
+        pushArray(WTF::move(value));
     }
 
     template<typename V = T>
         requires (std::same_as<bool, V> || std::same_as<Value, V>)
     void setItem(size_t index, bool value)
     {
-        castedArray().setBoolean(index, value);
+        setBoolean(index, value);
     }
 
     template<typename V = T>
         requires (std::same_as<int, V> || std::same_as<Value, V>)
     void setItem(size_t index, int value)
     {
-        castedArray().setInteger(index, value);
+        setInteger(index, value);
     }
 
     template<typename V = T>
         requires (std::same_as<double, V> || std::same_as<Value, V>)
     void setItem(size_t index, double value)
     {
-        castedArray().setDouble(index, value);
+        setDouble(index, value);
     }
 
     template<typename V = T>
         requires (std::same_as<String, V> || std::same_as<Value, V>)
     void setItem(size_t index, const String& value)
     {
-        castedArray().setString(index, value);
+        setString(index, value);
     }
 
     template<typename V = T>
         requires (std::is_base_of_v<Value, V> && !std::is_base_of_v<ObjectBase, V> && !std::is_base_of_v<ArrayBase, V>)
     void setItem(size_t index, Ref<Value>&& value)
     {
-        castedArray().setValue(index, WTF::move(value));
+        setValue(index, WTF::move(value));
     }
 
     template<typename V = T>
         requires (std::is_base_of_v<ObjectBase, V>)
     void setItem(size_t index, Ref<ObjectBase>&& value)
     {
-        castedArray().setObject(index, WTF::move(value));
+        setObject(index, WTF::move(value));
     }
 
     template<typename V = T>
         requires (std::is_base_of_v<ArrayBase, V>)
     void setItem(size_t index, Ref<ArrayBase>&& value)
     {
-        castedArray().setArray(index, WTF::move(value));
+        setArray(index, WTF::move(value));
     }
 
     static Ref<ArrayOf<T>> create()
@@ -552,7 +543,8 @@ inline RefPtr<Object> Value::asObject()
 {
     return WTF::visit(WTF::makeVisitor([&](ObjectTypeTag) -> RefPtr<Object> {
         static_assert(sizeof(Object) == sizeof(ObjectBase));
-        return static_cast<Object*>(this);
+        // Values tagged as objects are always ObjectBase, which is layout compatible with Object.
+        SUPPRESS_MEMORY_UNSAFE_CAST return static_cast<Object*>(this);
     }, [&](auto&) -> RefPtr<Object> {
         return nullptr;
     }), m_value);
@@ -562,7 +554,8 @@ inline RefPtr<const Object> Value::asObject() const
 {
     return WTF::visit(WTF::makeVisitor([&](ObjectTypeTag) -> RefPtr<const Object> {
         static_assert(sizeof(Object) == sizeof(ObjectBase));
-        return static_cast<const Object*>(this);
+        // Values tagged as objects are always ObjectBase, which is layout compatible with Object.
+        SUPPRESS_MEMORY_UNSAFE_CAST return static_cast<const Object*>(this);
     }, [&](auto&) -> RefPtr<const Object> {
         return nullptr;
     }), m_value);
@@ -572,7 +565,8 @@ inline RefPtr<Array> Value::asArray()
 {
     return WTF::visit(WTF::makeVisitor([&](ArrayTypeTag) -> RefPtr<Array> {
         static_assert(sizeof(Array) == sizeof(ArrayBase));
-        return static_cast<Array*>(this);
+        // Values tagged as arrays are always ArrayBase, which is layout compatible with Array.
+        SUPPRESS_MEMORY_UNSAFE_CAST return static_cast<Array*>(this);
     }, [&](auto&) -> RefPtr<Array> {
         return nullptr;
     }), m_value);

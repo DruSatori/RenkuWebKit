@@ -34,11 +34,11 @@
 #include <JavaScriptCore/YarrFlags.h>
 #include <JavaScriptCore/YarrInterpreter.h>
 #include <JavaScriptCore/YarrPattern.h>
+#include <wtf/Borrow.h>
 #include <wtf/BumpPointerAllocator.h>
 #include <wtf/text/MakeString.h>
 
-namespace WebCore {
-namespace URLPatternUtilities {
+namespace WebCore::URLPatternUtilities {
 
 URLPatternComponent::URLPatternComponent() = default;
 
@@ -53,6 +53,7 @@ URLPatternComponent& URLPatternComponent::operator=(URLPatternComponent&& other)
         m_compiledPattern.emplace(WTF::move(*other.m_compiledPattern));
     else
         m_compiledPattern.reset();
+    m_partListMatcher = WTF::move(other.m_partListMatcher);
     m_groupNameList = WTF::move(other.m_groupNameList);
     m_hasRegexGroupsFromPartList = other.m_hasRegexGroupsFromPartList;
     return *this;
@@ -61,6 +62,14 @@ URLPatternComponent& URLPatternComponent::operator=(URLPatternComponent&& other)
 URLPatternComponent::URLPatternComponent(String&& patternString, std::optional<CompiledPattern>&& compiled, Vector<String>&& groupNameList, bool hasRegexpGroupsFromPartsList)
     : m_patternString(WTF::move(patternString))
     , m_compiledPattern(WTF::move(compiled))
+    , m_groupNameList(WTF::move(groupNameList))
+    , m_hasRegexGroupsFromPartList(hasRegexpGroupsFromPartsList)
+{
+}
+
+URLPatternComponent::URLPatternComponent(String&& patternString, std::optional<URLPatternPartListMatcher>&& partListMatcher, Vector<String>&& groupNameList, bool hasRegexpGroupsFromPartsList)
+    : m_patternString(WTF::move(patternString))
+    , m_partListMatcher(WTF::move(partListMatcher))
     , m_groupNameList(WTF::move(groupNameList))
     , m_hasRegexGroupsFromPartList(hasRegexpGroupsFromPartsList)
 {
@@ -91,7 +100,7 @@ ExceptionOr<URLPatternComponent> URLPatternComponent::compile(StringView input, 
         return Exception { ExceptionCode::TypeError, "Unable to compile RegExp bytecode from provided URLPattern string."_s };
 
     // The output offset vector must hold at least (numSubpatterns + 1) * 2 capture offsets.
-    ASSERT(bytecode->m_offsetsSize >= (yarrPattern.m_numSubpatterns + 1) * 2);
+    ASSERT_WITH_SECURITY_IMPLICATION(bytecode->m_offsetsSize >= (yarrPattern.m_numSubpatterns + 1) * 2);
 
     String patternString = generatePatternString(partList, options);
     bool hasRegexGroups = partList.containsIf([](auto& part) {
@@ -103,11 +112,48 @@ ExceptionOr<URLPatternComponent> URLPatternComponent::compile(StringView input, 
     return URLPatternComponent { WTF::move(patternString), WTF::move(compiled), WTF::move(nameList), hasRegexGroups };
 }
 
+ExceptionOr<URLPatternComponent> URLPatternComponent::compileWithoutRegExp(StringView input, EncodingCallbackType type, const URLPatternStringOptions& options)
+{
+    auto maybePartList = URLPatternParser::parse(input, options, type);
+    if (maybePartList.hasException())
+        return maybePartList.releaseException();
+    Vector<Part> partList = maybePartList.releaseReturnValue();
+
+    bool hasRegexGroups = partList.containsIf([](auto& part) {
+        return part.type == PartType::Regexp;
+    });
+    if (hasRegexGroups)
+        return Exception { ExceptionCode::TypeError, "URLPattern contains a regular expression group, which is not supported without a regular-expression engine."_s };
+
+    Vector<String> nameList;
+    for (auto& part : borrow(partList)) {
+        if (part.type != PartType::FixedText)
+            nameList.append(part.name);
+    }
+
+    String patternString = generatePatternString(partList, options);
+
+    URLPatternPartListMatcher partListMatcher { WTF::move(partList), options };
+
+    return URLPatternComponent { WTF::move(patternString), WTF::move(partListMatcher), WTF::move(nameList), hasRegexGroups };
+}
+
+bool URLPatternComponent::matchesWithoutRegExp(StringView input) const
+{
+    RELEASE_ASSERT(m_partListMatcher);
+    ASSERT(!m_hasRegexGroupsFromPartList);
+
+    return m_partListMatcher->matches(input);
+}
+
+static constexpr std::array specialSchemeList { "ftp"_s, "file"_s, "http"_s, "https"_s, "ws"_s, "wss"_s };
+
 // https://urlpattern.spec.whatwg.org/#protocol-component-matches-a-special-scheme
 bool URLPatternComponent::matchSpecialSchemeProtocol() const
 {
-    static constexpr std::array specialSchemeList { "ftp"_s, "file"_s, "http"_s, "https"_s, "ws"_s, "wss"_s };
-    return std::ranges::any_of(specialSchemeList, [this](const String& scheme) {
+    return std::ranges::any_of(specialSchemeList, [this](StringView scheme) {
+        if (m_partListMatcher)
+            return m_partListMatcher->matches(scheme);
         return componentExec(scheme).has_value();
     });
 }
@@ -123,7 +169,7 @@ std::optional<Vector<unsigned>> URLPatternComponent::componentExec(StringView co
     Vector<unsigned> output(outputSize);
     std::ranges::fill(output, std::numeric_limits<unsigned>::max());
 
-    unsigned result = JSC::Yarr::interpret(m_compiledPattern->bytecode.ptr(), comparedString, 0, output.begin());
+    unsigned result = JSC::Yarr::interpret(m_compiledPattern->bytecode.ptr(), comparedString, 0, borrow(output)->begin());
     if (result == std::numeric_limits<unsigned>::max())
         return std::nullopt;
 
@@ -146,11 +192,10 @@ URLPatternComponentResult URLPatternComponent::createComponentMatchResult(String
         if (start != std::numeric_limits<unsigned>::max() && end != std::numeric_limits<unsigned>::max())
             value = StringView(input).substring(start, end - start).toString();
 
-        groups.append(URLPatternComponentResult::NameMatchPair { m_groupNameList[index], WTF::move(value) });
+        groups.append(URLPatternComponentResult::NameMatchPair { borrow(m_groupNameList)[index], WTF::move(value) });
     }
 
     return URLPatternComponentResult { !input.isEmpty() ? WTF::move(input) : emptyString(), WTF::move(groups) };
 }
 
-}
 }

@@ -45,7 +45,7 @@
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
-namespace JSC { namespace B3 {
+namespace JSC::B3 {
 
 class BasicBlock;
 class CheckValue;
@@ -171,7 +171,7 @@ public:
     //
     // You're guaranteed that bottom is zero.
     template<typename BottomProvider>
-    void replaceWithBottom(const BottomProvider&);
+    void replaceWithBottom(NOESCAPE const BottomProvider&);
     
     void replaceWithBottom(InsertionSet&, size_t index);
 
@@ -314,13 +314,13 @@ public:
 
     // Booleans in B3 are Const32(0) or Const32(1). So this is true if the type is Int32 and the only
     // possible return values are 0 or 1. It's OK for this method to conservatively return false.
-    bool NODELETE returnsBool() const;
+    NODELETE bool returnsBool() const;
 
     bool isNegativeZero() const;
 
     bool isRounded() const;
 
-    TriState NODELETE asTriState() const;
+    NODELETE TriState asTriState() const;
     bool isLikeZero() const { return asTriState() == TriState::False; }
     bool isLikeNonZero() const { return asTriState() == TriState::True; }
 
@@ -336,17 +336,17 @@ public:
     // have a non-empty ValueKey. This happens for example with Check operations.
     ValueKey key() const;
     
-    Value* NODELETE foldIdentity() const;
+    NODELETE Value* foldIdentity() const;
 
     // Makes sure that none of the children are Identity's. If a child points to Identity, this will
     // repoint it at the Identity's child. For simplicity, this will follow arbitrarily long chains
     // of Identity's.
-    bool NODELETE performSubstitution();
+    NODELETE bool performSubstitution();
     
     // Free values are those whose presence is guaranteed not to hurt code. We consider constants,
     // Identities, and Nops to be free. Constants are free because we hoist them to an optimal place.
     // Identities and Nops are free because we remove them.
-    bool NODELETE isFree() const;
+    NODELETE bool isFree() const;
 
     // Walk the ancestors of this value (i.e. the graph of things it transitively uses). This
     // either walks phis or not, depending on whether PhiChildren is null. Your callback gets
@@ -359,7 +359,7 @@ public:
         Stop
     };
     template<typename Functor>
-    void walk(const Functor& functor, PhiChildren* = nullptr);
+    void walk(NOESCAPE const Functor&, PhiChildren* = nullptr);
 
 protected:
     Effects effectsSlow() const;
@@ -583,8 +583,12 @@ protected:
         case VectorRelaxedMAdd:
         case VectorRelaxedNMAdd:
         case VectorRelaxedLaneSelect:
-        case MemoryFill:
-        case MemoryCopy:
+        case MemoryFill8:
+        case MemoryFill16:
+        case MemoryFill32:
+        case MemoryFill64:
+        case MemoryFill128:
+        case MemoryMove:
         case VectorRelaxedDotI8x16I7x16Add:
             return 3 * sizeof(Value*);
         case WasmArrayNew:
@@ -840,8 +844,12 @@ private:
         case VectorRelaxedNMAdd:
         case VectorRelaxedLaneSelect:
         case VectorRelaxedDotI8x16I7x16Add:
-        case MemoryCopy:
-        case MemoryFill:
+        case MemoryMove:
+        case MemoryFill8:
+        case MemoryFill16:
+        case MemoryFill32:
+        case MemoryFill64:
+        case MemoryFill128:
             if (numArgs != 3) [[unlikely]]
                 badKind(kind, numArgs);
             return Three;
@@ -927,7 +935,7 @@ protected:
 private:
     friend class CheckValue; // CheckValue::convertToAdd() modifies m_kind.
 
-    static Type NODELETE typeFor(Kind, Value* firstChild, Value* secondChild = nullptr);
+    NODELETE static Type typeFor(Kind, Value* firstChild, Value* secondChild = nullptr);
 
 protected:
     unsigned m_index { UINT_MAX };
@@ -1095,7 +1103,7 @@ private: \
         return *std::bit_cast<Vector<Value*, 3> const*>(std::bit_cast<char const*>(this) + sizeof(*this)); \
     } \
 
-} } // namespace JSC::B3
+} // namespace JSC::B3
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 

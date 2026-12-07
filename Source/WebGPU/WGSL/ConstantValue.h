@@ -25,17 +25,25 @@
 
 #pragma once
 
-#include "Types.h"
 #include <cmath>
+#include <expected>
+#include <optional>
 #include <type_traits>
 #include <wtf/CheckedArithmetic.h>
 #include <wtf/FixedVector.h>
 #include <wtf/HashMap.h>
+#include <wtf/RefPtr.h>
 #include <wtf/StringPrintStream.h>
+#include <wtf/ThreadSafeRefCounted.h>
+#include <wtf/Variant.h>
 #include <wtf/text/StringHash.h>
 #include <wtf/text/WTFString.h>
 
 namespace WGSL {
+
+struct ConstantValue;
+struct SourceSpan;
+struct Type;
 
 #if HAVE(FP16_HALF_SUPPORT)
 using half = __fp16;
@@ -60,9 +68,9 @@ struct half {
     half(const A& val)
         : value(static_cast<f16>(val)) { }
 
-    // Constructor from a ConstantResult.
+    // Constructor from a ConstantResult (std::expected<ConstantValue, String>).
     template <typename C,
-        std::enable_if_t<std::is_class_v<std::decay_t<C>>, bool> = true>
+        std::enable_if_t<std::is_same_v<std::decay_t<C>, std::expected<ConstantValue, String>>, bool> = true>
     half(const C& val)
         : value(val.value().getHalf().value) { }
 
@@ -81,7 +89,6 @@ struct half {
 // - a matrix
 // - a fixed-size array type
 // - a structure
-struct ConstantValue;
 
 struct ConstantArray {
     ConstantArray(size_t size)
@@ -152,6 +159,7 @@ struct ConstantValue : BaseValue {
     using BaseValue::BaseValue;
 
     void dump(PrintStream&) const;
+    size_t extraMemoryFootprint() const;
 
     bool isBool() const { return std::holds_alternative<bool>(*this); }
     bool isVector() const { return std::holds_alternative<ConstantVector>(*this); }
@@ -207,6 +215,125 @@ struct ConstantValue : BaseValue {
     }
 };
 
+class OptionalConstantValue {
+public:
+    OptionalConstantValue() = default;
+    OptionalConstantValue(std::nullopt_t) { }
+    OptionalConstantValue(const ConstantValue& value)
+        : m_box(Box::create(value))
+    {
+    }
+    OptionalConstantValue(ConstantValue&& value)
+        : m_box(Box::create(WTF::move(value)))
+    {
+    }
+    OptionalConstantValue(const std::optional<ConstantValue>& value)
+    {
+        if (value)
+            m_box = Box::create(*value);
+    }
+    OptionalConstantValue(std::optional<ConstantValue>&& value)
+    {
+        if (value)
+            m_box = Box::create(WTF::move(*value));
+    }
+    OptionalConstantValue(const OptionalConstantValue&) = default;
+    OptionalConstantValue(OptionalConstantValue&&) = default;
+    OptionalConstantValue& operator=(const OptionalConstantValue&) = default;
+    OptionalConstantValue& operator=(OptionalConstantValue&&) = default;
+
+    OptionalConstantValue& operator=(std::nullopt_t)
+    {
+        m_box = nullptr;
+        return *this;
+    }
+
+    OptionalConstantValue& operator=(const ConstantValue& value)
+    {
+        if (m_box && m_box->hasOneRef()) {
+            m_box->value = value;
+            m_box->convertedTypeAddress = 0;
+        } else
+            m_box = Box::create(value);
+        return *this;
+    }
+
+    OptionalConstantValue& operator=(ConstantValue&& value)
+    {
+        if (m_box && m_box->hasOneRef()) {
+            m_box->value = WTF::move(value);
+            m_box->convertedTypeAddress = 0;
+        } else
+            m_box = Box::create(WTF::move(value));
+        return *this;
+    }
+
+    explicit operator bool() const { return !!m_box; }
+    bool has_value() const { return !!m_box; } // NOLINT
+
+    const ConstantValue& operator*() const LIFETIME_BOUND { RELEASE_ASSERT(m_box); return m_box->value; }
+    const ConstantValue* operator->() const LIFETIME_BOUND { RELEASE_ASSERT(m_box); return &m_box->value; }
+    const ConstantValue& value() const LIFETIME_BOUND { RELEASE_ASSERT(m_box); return m_box->value; }
+
+    ConstantValue& mutableValue() LIFETIME_BOUND
+    {
+        RELEASE_ASSERT(m_box);
+        if (!m_box->hasOneRef())
+            m_box = Box::create(m_box->value);
+        else
+            m_box->convertedTypeAddress = 0;
+        return m_box->value;
+    }
+
+    // Tagging by raw Type* address is safe because constant conversion only runs during
+    // staticCheck() outside any CompilationScope, so converted types outlive the Box.
+    bool isConvertedTo(const Type* type) const { return m_box && type && m_box->convertedTypeAddress == reinterpret_cast<uintptr_t>(type); }
+    void setConvertedType(const Type* type)
+    {
+        if (m_box)
+            m_box->convertedTypeAddress = reinterpret_cast<uintptr_t>(type);
+    }
+
+    const void* storageIdentity() const { return m_box.get(); }
+    size_t storageMemoryFootprint() const { return m_box ? sizeof(Box) + m_box->value.extraMemoryFootprint() : 0; }
+
+    operator std::optional<ConstantValue>() const
+    {
+        if (!m_box)
+            return std::nullopt;
+        return m_box->value;
+    }
+
+    void dump(PrintStream& out) const
+    {
+        if (m_box)
+            m_box->value.dump(out);
+        else
+            out.print("<nullopt>");
+    }
+
+private:
+    struct Box : ThreadSafeRefCounted<Box> {
+        static Ref<Box> create(const ConstantValue& value) { return adoptRef(*new Box(value)); }
+        static Ref<Box> create(ConstantValue&& value) { return adoptRef(*new Box(WTF::move(value))); }
+        explicit Box(const ConstantValue& value)
+            : value(value)
+        {
+        }
+        explicit Box(ConstantValue&& value)
+            : value(WTF::move(value))
+        {
+        }
+        ConstantValue value;
+        uintptr_t convertedTypeAddress { 0 };
+    };
+
+    RefPtr<Box> m_box;
+};
+static_assert(sizeof(OptionalConstantValue) == sizeof(void*));
+static_assert(!std::is_constructible_v<ConstantValue, const OptionalConstantValue&>);
+static_assert(!std::is_convertible_v<const OptionalConstantValue&, ConstantValue>);
+
 template<typename To, typename From>
 std::optional<To> convertInteger(From value)
 {
@@ -221,8 +348,8 @@ std::optional<To> convertFloat(From value)
 {
     static_assert(std::is_floating_point<To>::value || std::is_same<To, half>::value, "Result type is expected to be a floating point type: double, float, or half");
 
-    static To max;
-    static To lowest;
+    To max;
+    To lowest;
     if constexpr (std::is_floating_point<To>::value) {
         max = std::numeric_limits<To>::max();
         lowest = std::numeric_limits<To>::lowest();
@@ -241,166 +368,7 @@ std::optional<To> convertFloat(From value)
     return { value };
 }
 
-static bool convertValueImpl(const SourceSpan& span, const Type* type, ConstantValue& value)
-{
-    return WTF::switchOn(*type,
-        [&](const Types::Primitive& primitive) -> bool {
-            switch (primitive.kind) {
-            case Types::Primitive::F32: {
-                std::optional<float> result;
-                if (auto* f32 = std::get_if<float>(&value))
-                    result = convertFloat<float>(*f32);
-                else if (auto* abstractFloat = std::get_if<double>(&value))
-                    result = convertFloat<float>(*abstractFloat);
-                else if (auto* abstractInt = std::get_if<int64_t>(&value))
-                    result = convertFloat<float>(static_cast<double>(*abstractInt));
-
-                if (!result.has_value())
-                    return false;
-                value = { *result };
-                return true;
-            }
-            case Types::Primitive::F16: {
-                std::optional<half> result;
-                if (auto* f16 = std::get_if<half>(&value))
-                    result = convertFloat<half>(*f16);
-                else if (auto* abstractFloat = std::get_if<double>(&value))
-                    result = convertFloat<half>(*abstractFloat);
-                else if (auto* abstractInt = std::get_if<int64_t>(&value))
-                    result = convertFloat<half>(static_cast<double>(*abstractInt));
-
-                if (!result.has_value())
-                    return false;
-                value = { *result };
-                return true;
-            }
-            case Types::Primitive::I32: {
-                if (std::holds_alternative<int32_t>(value))
-                    return true;
-                std::optional<int32_t> result;
-                if (auto* abstractInt = std::get_if<int64_t>(&value))
-                    result = convertInteger<int32_t>(*abstractInt);
-
-                if (!result.has_value())
-                    return false;
-                value = { *result };
-                return true;
-            }
-            case Types::Primitive::U32: {
-                if (std::holds_alternative<uint32_t>(value))
-                    return true;
-                std::optional<uint32_t> result;
-                if (auto* abstractInt = std::get_if<int64_t>(&value))
-                    result = convertInteger<uint32_t>(*abstractInt);
-
-                if (!result.has_value())
-                    return false;
-                value = { *result };
-                return true;
-            }
-            case Types::Primitive::AbstractInt:
-                RELEASE_ASSERT(std::holds_alternative<int64_t>(value));
-                return true;
-            case Types::Primitive::AbstractFloat: {
-                std::optional<double> result;
-                if (auto* abstractFloat = std::get_if<double>(&value))
-                    result = convertFloat<double>(*abstractFloat);
-                else if (auto* abstractInt = std::get_if<int64_t>(&value))
-                    result = convertFloat<double>(static_cast<double>(*abstractInt));
-                else
-                    RELEASE_ASSERT_NOT_REACHED();
-                if (!result.has_value())
-                    return false;
-                value = { *result };
-                return true;
-            }
-            case Types::Primitive::Bool:
-                RELEASE_ASSERT(std::holds_alternative<bool>(value));
-                return true;
-            case Types::Primitive::Void:
-            case Types::Primitive::Sampler:
-            case Types::Primitive::SamplerComparison:
-            case Types::Primitive::TextureExternal:
-            case Types::Primitive::AccessMode:
-            case Types::Primitive::TexelFormat:
-            case Types::Primitive::AddressSpace:
-                return false;
-            }
-        },
-        [&](const Types::Vector& vectorType) -> bool {
-            ASSERT(value.isVector());
-            auto& vector = std::get<ConstantVector>(value);
-            for (auto& element : vector.elements) {
-                if (!convertValueImpl(span, vectorType.element, element))
-                    return false;
-            }
-            return true;
-        },
-        [&](const Types::Matrix& matrixType) -> bool {
-            ASSERT(value.isMatrix());
-            auto& matrix = std::get<ConstantMatrix>(value);
-            for (auto& element : matrix.elements) {
-                if (!convertValueImpl(span, matrixType.element, element))
-                    return false;
-            }
-            return true;
-        },
-        [&](const Types::Array& arrayType) -> bool {
-            ASSERT(value.isArray());
-            auto& array = std::get<ConstantArray>(value);
-            for (auto& element : array.elements) {
-                if (!convertValueImpl(span, arrayType.element, element))
-                    return false;
-            }
-            return true;
-        },
-        [&](const Types::Struct& structType) -> bool {
-            auto& constantStruct = std::get<ConstantStruct>(value);
-            for (auto& [key, type] : structType.fields) {
-                auto it = constantStruct.fields.find(key);
-                RELEASE_ASSERT(it != constantStruct.fields.end());
-                if (!convertValueImpl(span, type, it->value))
-                    return false;
-            }
-            return true;
-        },
-        [&](const Types::PrimitiveStruct& primitiveStruct) -> bool {
-            auto& constantStruct = std::get<ConstantStruct>(value);
-            const auto& keys = Types::PrimitiveStruct::keys[primitiveStruct.kind];
-            for (auto& entry : constantStruct.fields) {
-                auto* key = keys.tryGet(entry.key);
-                RELEASE_ASSERT(key);
-                auto* type = primitiveStruct.values[*key];
-                if (!convertValueImpl(span, type, entry.value))
-                    return false;
-            }
-            return true;
-        },
-        [&](const Types::Function&) -> bool {
-            RELEASE_ASSERT_NOT_REACHED();
-        },
-        [&](const Types::Texture&) -> bool {
-            RELEASE_ASSERT_NOT_REACHED();
-        },
-        [&](const Types::TextureStorage&) -> bool {
-            RELEASE_ASSERT_NOT_REACHED();
-        },
-        [&](const Types::TextureDepth&) -> bool {
-            RELEASE_ASSERT_NOT_REACHED();
-        },
-        [&](const Types::Reference&) -> bool {
-            RELEASE_ASSERT_NOT_REACHED();
-        },
-        [&](const Types::Pointer&) -> bool {
-            RELEASE_ASSERT_NOT_REACHED();
-        },
-        [&](const Types::Atomic&) -> bool {
-            RELEASE_ASSERT_NOT_REACHED();
-        },
-        [&](const Types::TypeConstructor&) -> bool {
-            RELEASE_ASSERT_NOT_REACHED();
-        });
-}
+bool convertValueImpl(const SourceSpan&, const Type*, ConstantValue&);
 
 } // namespace WGSL
 

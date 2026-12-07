@@ -34,6 +34,7 @@
 #import "ResourceRequestCFNet.h"
 #import <Foundation/Foundation.h>
 #import <Foundation/NSURLRequest.h>
+#import <pal/cocoa/SPIConstants.h>
 #import <pal/spi/cf/CFNetworkSPI.h>
 #import <wtf/FileSystem.h>
 #import <wtf/RuntimeApplicationChecks.h>
@@ -69,6 +70,7 @@ ResourceRequest::ResourceRequest(ResourceRequestPlatformData&& platformData, boo
         setDidFilterLinkDecoration(platformData.m_didFilterLinkDecoration);
         setIsPrivateTokenUsageByThirdPartyAllowed(platformData.m_isPrivateTokenUsageByThirdPartyAllowed);
         setWasSchemeOptimisticallyUpgraded(platformData.m_wasSchemeOptimisticallyUpgraded);
+        setLatchedThirdPartyCookieBlockingDecision(platformData.m_latchedThirdPartyCookieBlockingDecision);
     }
 
     setShouldBlockThirdPartyStorage(shouldBlockThirdPartyStorage);
@@ -127,7 +129,8 @@ ResourceRequestPlatformData ResourceRequest::getResourceRequestPlatformData() co
         useAdvancedPrivacyProtections(),
         didFilterLinkDecoration(),
         isPrivateTokenUsageByThirdPartyAllowed(),
-        wasSchemeOptimisticallyUpgraded()
+        wasSchemeOptimisticallyUpgraded(),
+        latchedThirdPartyCookieBlockingDecision()
     };
 }
 
@@ -136,7 +139,7 @@ CFURLRequestRef ResourceRequest::cfURLRequest(HTTPBodyUpdatePolicy bodyPolicy) c
     return [protect(nsURLRequest(bodyPolicy)) _CFURLRequest];
 }
 
-static inline ResourceRequestCachePolicy NODELETE fromPlatformRequestCachePolicy(NSURLRequestCachePolicy policy)
+NODELETE static inline ResourceRequestCachePolicy fromPlatformRequestCachePolicy(NSURLRequestCachePolicy policy)
 {
     switch (policy) {
     case NSURLRequestUseProtocolCachePolicy:
@@ -150,7 +153,7 @@ static inline ResourceRequestCachePolicy NODELETE fromPlatformRequestCachePolicy
     }
 }
 
-static inline NSURLRequestCachePolicy NODELETE toPlatformRequestCachePolicy(ResourceRequestCachePolicy policy)
+NODELETE static inline NSURLRequestCachePolicy toPlatformRequestCachePolicy(ResourceRequestCachePolicy policy)
 {
     switch (policy) {
     case ResourceRequestCachePolicy::UseProtocolCachePolicy:
@@ -173,7 +176,7 @@ void ResourceRequest::doUpdateResourceRequest()
     m_requestData.m_timeoutInterval = [m_nsRequest timeoutInterval];
     m_requestData.m_firstPartyForCookies = [m_nsRequest mainDocumentURL];
 
-    URL siteForCookies { [m_nsRequest _propertyForKey:@"_kCFHTTPCookiePolicyPropertySiteForCookies"] };
+    URL siteForCookies { dynamic_objc_cast<NSURL>([m_nsRequest _propertyForKey:@"_kCFHTTPCookiePolicyPropertySiteForCookies"]) };
     m_requestData.m_sameSiteDisposition = siteForCookies.isNull() ? SameSiteDisposition::Unspecified : (areRegistrableDomainsEqual(siteForCookies, m_requestData.m_url) ? SameSiteDisposition::SameSite : SameSiteDisposition::CrossSite);
 
     m_requestData.m_isTopSite = static_cast<NSNumber*>([m_nsRequest _propertyForKey:@"_kCFHTTPCookiePolicyPropertyIsTopLevelNavigation"]).boolValue;
@@ -183,7 +186,7 @@ void ResourceRequest::doUpdateResourceRequest()
     m_requestData.m_allowCookies = [m_nsRequest HTTPShouldHandleCookies];
 
     if (resourcePrioritiesEnabled())
-        m_requestData.m_priority = toResourceLoadPriority(m_nsRequest ? CFURLRequestGetRequestPriority([m_nsRequest _CFURLRequest]) : 0);
+        m_requestData.m_internalPriority = toResourceLoadPriority(m_nsRequest ? CFURLRequestGetRequestPriority([m_nsRequest _CFURLRequest]) : 0);
 
     m_requestData.m_httpHeaderFields.clear();
     [retainPtr([m_nsRequest allHTTPHeaderFields]) enumerateKeysAndObjectsUsingBlock: ^(NSString *name, NSString *value, BOOL *) {
@@ -200,7 +203,7 @@ void ResourceRequest::doUpdateResourceRequest()
     }
 
     if (m_nsRequest) {
-        RetainPtr cachePartition = dynamic_objc_cast<NSString>([NSURLProtocol propertyForKey:bridge_cast(_kCFURLCachePartitionKey) inRequest:m_nsRequest.get()]);
+        RetainPtr cachePartition = dynamic_objc_cast<NSString>([NSURLProtocol propertyForKey:bridge_cast(PAL::_kCFURLCachePartitionKey) inRequest:m_nsRequest.get()]);
         m_shouldBlockThirdPartyStorage = !![cachePartition length];
     }
 }
@@ -262,7 +265,7 @@ void ResourceRequest::doUpdatePlatformRequest()
         return;
     }
 
-    auto nsRequest = adoptNS<NSMutableURLRequest *>([m_nsRequest mutableCopy]);
+    RetainPtr<NSMutableURLRequest> nsRequest = adoptNS([m_nsRequest mutableCopy]);
 
     if (nsRequest)
         [nsRequest setURL:url().createNSURL().get()];
@@ -275,15 +278,15 @@ void ResourceRequest::doUpdatePlatformRequest()
         CFURLRequestSetShouldPipelineHTTP([nsRequest _CFURLRequest], true, true);
 
     if (ResourceRequest::resourcePrioritiesEnabled()) {
-        CFURLRequestSetRequestPriority([nsRequest _CFURLRequest], toPlatformRequestPriority(priority()));
+        CFURLRequestSetRequestPriority([nsRequest _CFURLRequest], toPlatformRequestPriority(internalPriority()));
 
         // Used by PLT to ignore very low priority beacon and ping loads.
-        if (priority() == ResourceLoadPriority::VeryLow)
+        if (internalPriority() == ResourceLoadPriority::VeryLow)
             _CFURLRequestSetProtocolProperty([nsRequest _CFURLRequest], CFSTR("WKVeryLowLoadPriority"), kCFBooleanTrue);
     }
 
     [nsRequest setCachePolicy:toPlatformRequestCachePolicy(cachePolicy())];
-    _CFURLRequestSetProtocolProperty([nsRequest _CFURLRequest], kCFURLRequestAllowAllPOSTCaching, kCFBooleanTrue);
+    _CFURLRequestSetProtocolProperty([nsRequest _CFURLRequest], PAL::kCFURLRequestAllowAllPOSTCaching, kCFBooleanTrue);
 
     if (double newTimeoutInterval = timeoutInterval())
         [nsRequest setTimeoutInterval:newTimeoutInterval];
@@ -296,16 +299,13 @@ void ResourceRequest::doUpdatePlatformRequest()
     [nsRequest setHTTPShouldHandleCookies:allowCookies()];
 
     [nsRequest _setProperty:RetainPtr { siteForCookies(m_requestData.m_sameSiteDisposition, retainPtr([nsRequest URL]).get()) }.get() forKey:@"_kCFHTTPCookiePolicyPropertySiteForCookies"];
-    // FIXME: This is a safer cpp false positive (rdar://160851489).
-    SUPPRESS_UNRETAINED_ARG [nsRequest _setProperty:m_requestData.m_isTopSite ? @YES : @NO forKey:@"_kCFHTTPCookiePolicyPropertyIsTopLevelNavigation"];
+    [nsRequest _setProperty:m_requestData.m_isTopSite ? @YES : @NO forKey:@"_kCFHTTPCookiePolicyPropertyIsTopLevelNavigation"];
 
     // Cannot just use setAllHTTPHeaderFields here, because it does not remove headers.
     for (NSString *oldHeaderName in [nsRequest allHTTPHeaderFields])
         [nsRequest setValue:nil forHTTPHeaderField:oldHeaderName];
-    for (const auto& header : httpHeaderFields()) {
-        RetainPtr encodedValue = httpHeaderValueUsingSuitableEncoding(header);
-        [nsRequest setValue:bridge_cast(encodedValue.get()) forHTTPHeaderField:header.key.createNSString().get()];
-    }
+    for (const auto& header : httpHeaderFields())
+        [nsRequest setValue:header.value.createNSString().get() forHTTPHeaderField:header.key.createNSString().get()];
 
     [nsRequest setContentDispositionEncodingFallbackArray:createNSArray(m_requestData.m_responseContentDispositionEncodingFallbackArray, [] (auto& name) -> NSNumber * {
         auto encoding = CFStringConvertEncodingToNSStringEncoding(CFStringConvertIANACharSetNameToEncoding(name.createCFString().get()));
@@ -316,7 +316,7 @@ void ResourceRequest::doUpdatePlatformRequest()
 
     String partition = cachePartition();
     if (!partition.isEmpty())
-        [NSURLProtocol setProperty:partition.createNSString() forKey:bridge_cast(_kCFURLCachePartitionKey) inRequest:nsRequest.get()];
+        [NSURLProtocol setProperty:partition.createNSString() forKey:bridge_cast(PAL::_kCFURLCachePartitionKey) inRequest:nsRequest.get()];
 
 #if PLATFORM(MAC)
     if (m_requestData.m_url.protocolIsFile()) {
@@ -339,7 +339,7 @@ void ResourceRequest::doUpdatePlatformHTTPBody()
         return;
     }
 
-    auto nsRequest = adoptNS<NSMutableURLRequest *>([m_nsRequest mutableCopy]);
+    RetainPtr<NSMutableURLRequest> nsRequest = adoptNS([m_nsRequest mutableCopy]);
 
     if (nsRequest)
         [nsRequest setURL:url().createNSURL().get()];
@@ -354,7 +354,7 @@ void ResourceRequest::doUpdatePlatformHTTPBody()
 
     if (RetainPtr bodyStream = [nsRequest HTTPBodyStream]) {
         // For streams, provide a Content-Length to avoid using chunked encoding, and to get accurate total length in callbacks.
-        RetainPtr<NSString> lengthString = [bodyStream propertyForKey:RetainPtr { bridge_cast(formDataStreamLengthPropertyNameSingleton()) }.get()];
+        RetainPtr lengthString = dynamic_objc_cast<NSString>([bodyStream propertyForKey:RetainPtr { bridge_cast(formDataStreamLengthPropertyNameSingleton()) }.get()]);
         if (lengthString) {
             [nsRequest setValue:lengthString.get() forHTTPHeaderField:@"Content-Length"];
             // Since resource request is already marked updated, we need to keep it up to date too.

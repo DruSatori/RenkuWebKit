@@ -28,6 +28,7 @@
 #include "APIObject.h"
 #include "Connection.h"
 #include "MessageReceiver.h"
+#include "Untrusted.h"
 #include "WebContextSupplement.h"
 #include "WebPageProxyIdentifier.h"
 #include <WebCore/GeolocationPositionData.h>
@@ -55,12 +56,14 @@ class WebGeolocationManagerProxy : public API::ObjectImpl<API::Object::Type::Geo
 #endif
 {
 public:
+    USING_CAN_MAKE_WEAKPTR(IPC::MessageReceiver);
+
     static ASCIILiteral supplementName();
 
     static Ref<WebGeolocationManagerProxy> create(WebProcessPool*);
     ~WebGeolocationManagerProxy();
 
-    // WebContextSupplement, IPC::MessageReceiver.
+    // WebContextSupplement, IPC::MessageReceiver, CoreLocationGeolocationProvider::Client.
     void ref() const final { API::ObjectImpl<API::Object::Type::GeolocationManager>::ref(); }
     void deref() const final { API::ObjectImpl<API::Object::Type::GeolocationManager>::deref(); }
 
@@ -75,6 +78,8 @@ public:
     void webProcessIsGoingAway(WebProcessProxy&);
     std::optional<SharedPreferencesForWebProcess> sharedPreferencesForWebProcess(IPC::Connection&) const;
 
+    bool webProcessHasStartedUpdatingLocation(const WebCore::RegistrableDomain&, const WebProcessProxy&) const;
+
 private:
     explicit WebGeolocationManagerProxy(WebProcessPool*);
 
@@ -85,9 +90,9 @@ private:
     void didReceiveMessage(IPC::Connection&, IPC::Decoder&) override;
 
     // IPC messages.
-    void startUpdating(IPC::Connection&, const WebCore::RegistrableDomain&, WebPageProxyIdentifier, const String& authorizationToken, bool enableHighAccuracy);
-    void stopUpdating(IPC::Connection&, const WebCore::RegistrableDomain&);
-    void setEnableHighAccuracy(IPC::Connection&, const WebCore::RegistrableDomain&, bool);
+    void startUpdating(IPC::Connection&, IPC::Untrusted<WebCore::RegistrableDomain>&&, WebPageProxyIdentifier, const String& authorizationToken, bool enableHighAccuracy);
+    void stopUpdating(IPC::Connection&, IPC::Untrusted<WebCore::RegistrableDomain>&&);
+    void setEnableHighAccuracy(IPC::Connection&, IPC::Untrusted<WebCore::RegistrableDomain>&&, bool);
 
     void startUpdatingWithProxy(WebProcessProxy&, const WebCore::RegistrableDomain&, WebPageProxyIdentifier, const String& authorizationToken, bool enableHighAccuracy);
     void stopUpdatingWithProxy(WebProcessProxy&, const WebCore::RegistrableDomain&);
@@ -112,8 +117,8 @@ private:
 #endif
     };
 
-    bool NODELETE isUpdating(const PerDomainData&) const;
-    bool NODELETE isHighAccuracyEnabled(const PerDomainData&) const;
+    NODELETE bool isUpdating(const PerDomainData&) const;
+    NODELETE bool isHighAccuracyEnabled(const PerDomainData&) const;
     void providerStartUpdating(PerDomainData&, const WebCore::RegistrableDomain&);
     void providerStopUpdating(PerDomainData&);
     void providerSetEnabledHighAccuracy(PerDomainData&, bool enabled);

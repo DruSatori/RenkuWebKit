@@ -35,10 +35,9 @@
 #include "TextUtil.h"
 #include <wtf/unicode/CharacterNames.h>
 
-namespace WebCore {
-namespace Layout {
+namespace WebCore::Layout {
 
-static inline bool NODELETE hasLeadingTextContent(const InlineContentBreaker::ContinuousContent& continuousContent)
+NODELETE static inline bool hasLeadingTextContent(const InlineContentBreaker::ContinuousContent& continuousContent)
 {
     for (auto& run : continuousContent.runs()) {
         auto& inlineItem = run.inlineItem;
@@ -49,7 +48,7 @@ static inline bool NODELETE hasLeadingTextContent(const InlineContentBreaker::Co
     return false;
 }
 
-static inline std::optional<size_t> NODELETE nextTextRunIndex(const InlineContentBreaker::ContinuousContent::RunList& runs, size_t startIndex)
+NODELETE static inline std::optional<size_t> nextTextRunIndex(const InlineContentBreaker::ContinuousContent::RunList& runs, size_t startIndex)
 {
     for (auto index = startIndex + 1; index < runs.size(); ++index) {
         if (runs[index].inlineItem.isText())
@@ -62,6 +61,7 @@ static inline bool isWhitespaceOnlyContent(const InlineContentBreaker::Continuou
 {
     // [<span></span> ] [<span> </span>] [ <span style="padding: 0px;"></span>] are all considered visually empty whitespace content.
     // [<span style="border: 1px solid red"></span> ] while this is whitespace content only, it is not considered visually empty.
+    // [<span style="white-space: pre">&Tab;</span> ] neither, preserved whitespace takes up space.
     ASSERT(!continuousContent.runs().isEmpty());
     auto hasWhitespace = false;
     for (auto& run : continuousContent.runs()) {
@@ -70,7 +70,7 @@ static inline bool isWhitespaceOnlyContent(const InlineContentBreaker::Continuou
             continue;
         auto isWhitespace = [&] {
             auto* textItem = dynamicDowncast<InlineTextItem>(inlineItem);
-            return textItem && textItem->isWhitespace();
+            return textItem && textItem->isWhitespace() && !InlineTextItem::shouldPreserveSpacesAndTabs(*textItem);
         }();
         if (!isWhitespace)
             return false;
@@ -79,7 +79,7 @@ static inline bool isWhitespaceOnlyContent(const InlineContentBreaker::Continuou
     return hasWhitespace;
 }
 
-static inline bool NODELETE isNonContentRunsOnly(const InlineContentBreaker::ContinuousContent& continuousContent)
+NODELETE static inline bool isNonContentRunsOnly(const InlineContentBreaker::ContinuousContent& continuousContent)
 {
     // <span></span> <- non content runs.
     for (auto& run : continuousContent.runs()) {
@@ -93,7 +93,7 @@ static inline bool NODELETE isNonContentRunsOnly(const InlineContentBreaker::Con
     return true;
 }
 
-static inline std::optional<size_t> NODELETE firstTextRunIndex(const InlineContentBreaker::ContinuousContent::RunList& continuousContentRuns)
+NODELETE static inline std::optional<size_t> firstTextRunIndex(const InlineContentBreaker::ContinuousContent::RunList& continuousContentRuns)
 {
     for (size_t index = 0; index < continuousContentRuns.size(); ++index) {
         if (continuousContentRuns[index].inlineItem.isText())
@@ -139,7 +139,8 @@ static inline bool canBreakBefore(char32_t character, LineBreak lineBreak)
 static inline InlineContentBreaker::PartialRun firstCharacterBreakRespectingLineStartProhibitions(const InlineTextItem& inlineTextItem, const InlineContentBreaker::ContinuousContent::Run& textRun, InlineLayoutUnit contentLogicalRight)
 {
     auto firstCharacterLength = TextUtil::firstUserPerceivedCharacterLength(inlineTextItem);
-    auto firstCharacterWidth = TextUtil::width(inlineTextItem, textRun.style.fontCascade(), inlineTextItem.start(), inlineTextItem.start() + firstCharacterLength, contentLogicalRight);
+    auto& fontCascade = textRun.style->fontCascade();
+    auto firstCharacterWidth = TextUtil::width(inlineTextItem, fontCascade, inlineTextItem.start(), inlineTextItem.start() + firstCharacterLength, contentLogicalRight);
     if (inlineTextItem.inlineTextBox().content().is8Bit())
         return { firstCharacterLength, firstCharacterWidth };
 
@@ -147,17 +148,24 @@ static inline InlineContentBreaker::PartialRun firstCharacterBreakRespectingLine
     auto breakWidth = firstCharacterWidth;
     auto text = inlineTextItem.inlineTextBox().content();
     while (inlineTextItem.start() + breakPosition < inlineTextItem.end()) {
-        if (canBreakBefore(text[inlineTextItem.start() + breakPosition], textRun.style.lineBreak()))
+        if (canBreakBefore(text[inlineTextItem.start() + breakPosition], textRun.style->lineBreak()))
             break;
-        auto nextPosition = breakPosition;
-        U16_FWD_1(text, nextPosition, inlineTextItem.end() - inlineTextItem.start());
-        breakWidth = TextUtil::width(inlineTextItem, textRun.style.fontCascade(), inlineTextItem.start(), inlineTextItem.start() + nextPosition, contentLogicalRight);
-        breakPosition = nextPosition;
+        auto nextPosition = inlineTextItem.start() + breakPosition;
+        U16_FWD_1(text, nextPosition, inlineTextItem.end());
+        breakWidth = TextUtil::width(inlineTextItem, fontCascade, inlineTextItem.start(), nextPosition, contentLogicalRight);
+        breakPosition = nextPosition - inlineTextItem.start();
     }
     return { breakPosition, breakWidth };
 }
 
-static bool shouldRevertToEarlierWrapOpportunity(const InlineContentBreaker::LineStatus& lineStatus, const InlineContentBreaker::ContinuousContent::RunList& runs, size_t overflowingRunIndex)
+NODELETE static const Style::ComputedStyle& wrappingStyle(const Box& layoutBox)
+{
+    // Text has the white-space of its own style. It differs from the parent box style for text in a display: contents element.
+    // Inline box boundaries are governed by the parent box e.g. the <div> in <div><span>first</span><span>second</span></div>.
+    return layoutBox.isInlineTextBox() ? layoutBox.style() : layoutBox.parent().style();
+}
+
+NODELETE static bool shouldRevertToEarlierWrapOpportunity(const InlineContentBreaker::LineStatus& lineStatus, const InlineContentBreaker::ContinuousContent::RunList& runs, size_t overflowingRunIndex)
 {
     // https://drafts.csswg.org/css-text-4/#wrap-inside
     // 'wrap-inside: avoid' suppresses the soft wrap opportunities inside the box, including those introduced by
@@ -301,19 +309,21 @@ InlineContentBreaker::Result InlineContentBreaker::processOverflowingContent(con
         // e.g. <div style="white-space: nowrap">no wrap<div style="display: inline-block; white-space: normal">yes wrap</div></div>.
         // While the inline-block has pre-wrap which allows wrapping (for its own content), the content lives in a nowrap context.
         auto& runs = continuousContent.runs();
-        auto& overflowingBox = runs[overflowingRunIndex].inlineItem.layoutBox();
-        auto& styleToUse = overflowingBox.isInlineBox() ? overflowingBox.style() : overflowingBox.parent().style();
-        auto isWrappingAllowed = TextUtil::isWrappingAllowed(styleToUse);
-        for (auto index = overflowingRunIndex; !isWrappingAllowed && index--;) {
-            auto& styleToUse = runs[index].inlineItem.layoutBox().parent().style();
-            isWrappingAllowed = TextUtil::isWrappingAllowed(styleToUse);
-        }
+        CheckedRef overflowingBox = runs[overflowingRunIndex].inlineItem.layoutBox();
+        auto isWrappingAllowed = TextUtil::isWrappingAllowed(overflowingBox->isInlineBox() ? overflowingBox->style() : wrappingStyle(overflowingBox));
+        for (auto index = overflowingRunIndex; !isWrappingAllowed && index--;)
+            isWrappingAllowed = TextUtil::isWrappingAllowed(wrappingStyle(runs[index].inlineItem.layoutBox()));
         return isWrappingAllowed;
     };
     if (shouldWrapUnbreakableContentToNextLine())
         return { Result::Action::Wrap, IsEndOfLine::Yes };
     if (lineStatus.hasWrapOpportunityAtPreviousPosition)
         return { Result::Action::RevertToLastWrapOpportunity, IsEndOfLine::Yes };
+    if (lineStatus.hasBlockEllipsis) {
+        // "For this purpose, soft wrap opportunities added by overflow-wrap are ignored, as are those inhibited by text-wrap-mode: nowrap."
+        // https://drafts.csswg.org/css-overflow-4/#block-ellipsis
+        return { Result::Action::Wrap, IsEndOfLine::Yes };
+    }
     return { Result::Action::Keep, IsEndOfLine::No };
 }
 
@@ -346,7 +356,7 @@ std::optional<InlineContentBreaker::Result> InlineContentBreaker::simplifiedMini
     return Result { !lineStatus.trailingSoftHyphenWidth ? Result::Action::Wrap : Result::Action::RevertToLastNonOverflowingWrapOpportunity, IsEndOfLine::Yes };
 }
 
-static std::optional<size_t> NODELETE findTrailingRunIndexBeforeBreakableRun(const InlineContentBreaker::ContinuousContent::RunList& runs, size_t breakableRunIndex)
+NODELETE static std::optional<size_t> findTrailingRunIndexBeforeBreakableRun(const InlineContentBreaker::ContinuousContent::RunList& runs, size_t breakableRunIndex)
 {
     // When the breaking position is at the beginning of the run, the trailing run is the previous one.
     if (!breakableRunIndex)
@@ -369,7 +379,7 @@ static std::optional<size_t> NODELETE findTrailingRunIndexBeforeBreakableRun(con
     return { };
 }
 
-static bool NODELETE isBreakableRun(const InlineContentBreaker::ContinuousContent::Run& run)
+NODELETE static bool isBreakableRun(const InlineContentBreaker::ContinuousContent::Run& run)
 {
     if (!run.inlineItem.isText()) {
         // Can't break horizontal spacing -> e.g. <span style="padding-right: 100px;">textcontent</span>, if the [inline box end] is the overflown inline item
@@ -380,12 +390,51 @@ static bool NODELETE isBreakableRun(const InlineContentBreaker::ContinuousConten
     return TextUtil::isWrappingAllowed(run.style);
 }
 
+std::optional<size_t> InlineContentBreaker::overflowWrapOpportunityAfter(const ContinuousContent::RunList& runs, size_t runIndex, const LineStatus& lineStatus) const
+{
+    // Returns the index of the run to break after when the run at runIndex is text and the inline box boundary right after it allows overflow-wrap breaking.
+    // https://drafts.csswg.org/css-text-3/#line-break-details
+    // For soft wrap opportunities defined by the boundary between two characters, the white-space property on the nearest common ancestor of the two characters controls breaking.
+    // e.g. <div style="overflow-wrap: anywhere"><span style="white-space: nowrap">first</span><span style="white-space: nowrap">second</span></div>
+    // While "first" is not breakable, overflow-wrap on the <div> allows breaking the content after the first <span>.
+    auto* inlineTextItem = dynamicDowncast<InlineTextItem>(runs[runIndex].inlineItem);
+    // For soft wrap opportunities created by characters that disappear at the line break (e.g. U+0020 SPACE), properties on the box directly containing that character control the line breaking at that opportunity.
+    if (!inlineTextItem || inlineTextItem->isWhitespace())
+        return { };
+    // Skip over the closing inline boxes (and out-of-flow boxes) to find the content after the boundary.
+    // e.g. first</span><span>second or first<div style="position: absolute"></div></span><span>second
+    auto lastInlineBoxEndIndex = std::optional<size_t> { };
+    auto nextRunIndex = runIndex + 1;
+    for (; nextRunIndex < runs.size(); ++nextRunIndex) {
+        auto& inlineItem = runs[nextRunIndex].inlineItem;
+        if (inlineItem.isInlineBoxEnd())
+            lastInlineBoxEndIndex = nextRunIndex;
+        else if (!inlineItem.isOutOfFlow())
+            break;
+    }
+    if (nextRunIndex == runs.size())
+        return { };
+    // The parent of the outermost closing inline box (or when there's none, the parent of the opening inline box) stands in for the nearest common ancestor
+    // of the content before and after the boundary. They are the same box unless an empty inline box sits in between.
+    // e.g. <span>first</span><span>second</span> or <b style="display: contents">first</b><span>second</span>
+    auto& boundaryItem = runs[lastInlineBoxEndIndex.value_or(nextRunIndex)].inlineItem;
+    if (!boundaryItem.isInlineBoxStartOrEnd())
+        return { };
+    CheckedRef style = wrappingStyle(boundaryItem.layoutBox());
+    if (!TextUtil::isWrappingAllowed(style))
+        return { };
+    // overflow-wrap only breaks when there's no earlier wrap opportunity, and it never applies to the block ellipsis.
+    if (!wordBreakBehavior(style, lineStatus.hasWrapOpportunityAtPreviousPosition || lineStatus.hasBlockEllipsis).contains(WordBreakRule::AtArbitraryPosition))
+        return { };
+    return nextRunIndex - 1;
+}
+
 static inline std::optional<size_t> lastValidBreakingPosition(const InlineContentBreaker::ContinuousContent::RunList& runs, size_t textRunIndex)
 {
     auto& textRun = runs[textRunIndex];
     auto& inlineTextItem = downcast<InlineTextItem>(textRun.inlineItem);
     ASSERT(inlineTextItem.length());
-    auto lineBreak = textRun.style.lineBreak();
+    auto lineBreak = textRun.style->lineBreak();
 
     auto lastValidBreakingPositionInsideTextRun = [&]() -> std::optional<size_t> {
         // Find out if the candidate position for arbitrary breaking is valid. We can't always break between any characters.
@@ -423,15 +472,16 @@ static inline std::optional<size_t> lastValidBreakingPosition(const InlineConten
 
 static std::optional<TextUtil::WordBreakLeft> midWordBreak(const InlineContentBreaker::ContinuousContent::Run& textRun, InlineLayoutUnit runLogicalLeft, InlineLayoutUnit availableWidth)
 {
-    ASSERT(textRun.style.wordBreak() == WordBreak::BreakAll);
+    ASSERT(textRun.style->wordBreak() == WordBreak::BreakAll);
     auto& inlineTextItem = downcast<InlineTextItem>(textRun.inlineItem);
 
-    auto wordBreak = TextUtil::breakWord(inlineTextItem, textRun.style.fontCascade(), textRun.spaceRequired(), availableWidth, runLogicalLeft);
+    auto& fontCascade = textRun.style->fontCascade();
+    auto wordBreak = TextUtil::breakWord(inlineTextItem, fontCascade, textRun.spaceRequired(), availableWidth, runLogicalLeft);
     if (!wordBreak.length || wordBreak.length == inlineTextItem.length())
         return { };
 
     // Find out if the candidate position for arbitrary breaking is valid. We can't always break between any characters.
-    auto lineBreak = textRun.style.lineBreak();
+    auto lineBreak = textRun.style->lineBreak();
     auto text = inlineTextItem.inlineTextBox().content();
     if (canBreakBefore(text[inlineTextItem.start() + wordBreak.length], lineBreak))
         return wordBreak;
@@ -445,22 +495,27 @@ static std::optional<TextUtil::WordBreakLeft> midWordBreak(const InlineContentBr
     }
     if (left == right)
         return { };
-    return TextUtil::WordBreakLeft { right - left, TextUtil::width(inlineTextItem, textRun.style.fontCascade(), left, right, runLogicalLeft) };
+    return TextUtil::WordBreakLeft { right - left, TextUtil::width(inlineTextItem, fontCascade, left, right, runLogicalLeft) };
 }
 
-static size_t NODELETE limitBeforeValue(const Style::ComputedStyle& style)
+NODELETE static size_t limitBeforeValue(const Style::ComputedStyle& style)
 {
     return style.hyphenateLimitBefore().tryValue().value_or(0).value;
 }
 
-static size_t NODELETE limitAfterValue(const Style::ComputedStyle& style)
+NODELETE static size_t limitAfterValue(const Style::ComputedStyle& style)
 {
     return style.hyphenateLimitAfter().tryValue().value_or(0).value;
 }
 
-static inline bool NODELETE hasEnoughContentForHyphenation(size_t contentLength, const Style::ComputedStyle& style)
+NODELETE static size_t limitWordValue(const Style::ComputedStyle& style)
 {
-    return limitBeforeValue(style) + limitAfterValue(style) <= contentLength;
+    return style.internalHyphenateLimitCharsWord().tryValue().value_or(0).value;
+}
+
+NODELETE static inline bool hasEnoughContentForHyphenation(size_t contentLength, const Style::ComputedStyle& style)
+{
+    return limitBeforeValue(style) + limitAfterValue(style) <= contentLength && limitWordValue(style) <= contentLength;
 }
 
 static std::optional<size_t> firstHyphenPosition(StringView content, const Style::ComputedStyle& style)
@@ -475,7 +530,7 @@ static std::optional<size_t> firstHyphenPosition(StringView content, const Style
     auto candidatePosition = std::min(contentLength, contentLength - limitAfterValue(style) + 1);
     auto firstHyphenLocation = std::optional<size_t> { };
     while (true) {
-        auto hyphenIndex = lastHyphenLocation(content, candidatePosition, Style::toPlatform(style.computedLocale()));
+        auto hyphenIndex = lastHyphenLocation(content, candidatePosition, Style::toPlatform(style.usedLocale()));
         if (!hyphenIndex || hyphenIndex < limitBefore)
             return firstHyphenLocation;
         if (hyphenIndex >= candidatePosition) {
@@ -494,7 +549,7 @@ static std::optional<size_t> lastHyphenPosition(StringView content, const Style:
     if (!hasEnoughContentForHyphenation(contentLength, style))
         return { };
 
-    if (auto hyphenIndex = lastHyphenLocation(content, std::min(contentLength, contentLength - limitAfterValue(style) + 1), Style::toPlatform(style.computedLocale())))
+    if (auto hyphenIndex = lastHyphenLocation(content, std::min(contentLength, contentLength - limitAfterValue(style) + 1), Style::toPlatform(style.usedLocale())))
         return hyphenIndex >= limitBeforeValue(style) ? std::make_optional(hyphenIndex) : std::nullopt;
     return { };
 }
@@ -508,7 +563,7 @@ static std::optional<size_t> hyphenPositionBefore(StringView content, const Styl
     if (beforePosition < limitBeforeValue(style) || !hasEnoughContentForHyphenation(contentLength, style))
         return { };
 
-    if (auto hyphenIndex = lastHyphenLocation(content, std::min(beforePosition, contentLength - limitAfterValue(style)) + 1, Style::toPlatform(style.computedLocale())))
+    if (auto hyphenIndex = lastHyphenLocation(content, std::min(beforePosition, contentLength - limitAfterValue(style)) + 1, Style::toPlatform(style.usedLocale())))
         return hyphenIndex >= limitBeforeValue(style) ? std::make_optional(hyphenIndex) : std::nullopt;
     return { };
 }
@@ -526,11 +581,12 @@ std::optional<InlineContentBreaker::PartialRun> InlineContentBreaker::tryBreakin
     CheckedRef style = candidateRun.style;
     auto lineHasRoomForContent = availableWidth > 0;
 
-    auto breakRules = wordBreakBehavior(style, lineStatus.hasWrapOpportunityAtPreviousPosition);
+    // overflow-wrap (and word-break: break-word) only break when there's no earlier wrap opportunity, and they never apply to the block ellipsis.
+    auto breakRules = wordBreakBehavior(style, lineStatus.hasWrapOpportunityAtPreviousPosition || lineStatus.hasBlockEllipsis);
     if (breakRules.isEmpty())
         return { };
 
-    CheckedRef fontCascade = style->fontCascade();
+    auto& fontCascade = style->fontCascade();
     if (breakRules.contains(WordBreakRule::AtArbitraryPositionWithinWords)) {
         auto tryBreakingAtArbitraryPositionWithinWords = [&]() -> std::optional<PartialRun> {
             // Breaking is allowed within “words”: specifically, in addition to soft wrap opportunities allowed for normal, any typographic letter units
@@ -570,7 +626,7 @@ std::optional<InlineContentBreaker::PartialRun> InlineContentBreaker::tryBreakin
                             if (canBreakBefore(text[right], style->lineBreak())) {
                                 if (right == inlineTextItem.end())
                                     return { };
-                                return TextUtil::WordBreakLeft { right - left, TextUtil::width(inlineTextItem, style->fontCascade(), left, right, candidateTextRun.logicalLeft) };
+                                return TextUtil::WordBreakLeft { right - left, TextUtil::width(inlineTextItem, fontCascade, left, right, candidateTextRun.logicalLeft) };
                             }
                         }
                         return { };
@@ -603,7 +659,7 @@ std::optional<InlineContentBreaker::PartialRun> InlineContentBreaker::tryBreakin
                     return lastHyphenPosition(inlineTextItem.content(), style);
 
                 auto availableWidthExcludingHyphen = availableWidth - hyphenWidth;
-                auto hasSomeRoomForContent = availableWidthExcludingHyphen > 0 && enoughWidthForHyphenation(availableWidthExcludingHyphen, fontCascade->size());
+                auto hasSomeRoomForContent = availableWidthExcludingHyphen > 0 && enoughWidthForHyphenation(availableWidthExcludingHyphen, fontCascade.size());
                 if (hasSomeRoomForContent && candidateRun.spaceRequired()) {
                     auto leftSideLength = TextUtil::breakWord(inlineTextItem, fontCascade, candidateRun.spaceRequired(), availableWidthExcludingHyphen, candidateTextRun.logicalLeft).length;
                     if (auto position = hyphenPositionBefore(inlineTextItem.content(), style, leftSideLength))
@@ -686,8 +742,12 @@ std::optional<InlineContentBreaker::OverflowingTextContent::BreakingPosition> In
     for (auto index = overflowingRunIndex; index--;) {
         auto& run = runs[index];
         previousContentWidth -= run.spaceRequired();
-        if (!isBreakableRun(run))
+        if (!isBreakableRun(run)) {
+            // e.g. <div style="overflow-wrap: anywhere"><span style="white-space: nowrap">fits</span><span style="white-space: nowrap">overflows</span></div>
+            if (auto trailingRunIndex = overflowWrapOpportunityAfter(runs, index, lineStatus))
+                return OverflowingTextContent::BreakingPosition { *trailingRunIndex, OverflowingTextContent::BreakingPosition::TrailingContent { false } };
             continue;
+        }
         ASSERT(run.inlineItem.isText());
         auto availableWidth = std::max(0.f, lineStatus.availableWidth - previousContentWidth);
         if (auto partialRun = tryBreakingTextRun(runs, { index, false, lineStatus.contentLogicalRight + previousContentWidth }, availableWidth, lineStatus)) {
@@ -722,10 +782,17 @@ std::optional<InlineContentBreaker::OverflowingTextContent::BreakingPosition> In
 
 std::optional<InlineContentBreaker::OverflowingTextContent::BreakingPosition> InlineContentBreaker::tryBreakingNextOverflowingRuns(const LineStatus& lineStatus, const ContinuousContent::RunList& runs, size_t overflowingRunIndex, InlineLayoutUnit nonOverflowingContentWidth) const
 {
+    // e.g. <div style="overflow-wrap: anywhere"><span style="white-space: nowrap">overflows</span><span style="white-space: nowrap">next</span></div>
+    if (!isBreakableRun(runs[overflowingRunIndex])) {
+        if (auto trailingRunIndex = overflowWrapOpportunityAfter(runs, overflowingRunIndex, lineStatus))
+            return OverflowingTextContent::BreakingPosition { *trailingRunIndex, OverflowingTextContent::BreakingPosition::TrailingContent { true } };
+    }
     auto nextContentWidth = nonOverflowingContentWidth + runs[overflowingRunIndex].spaceRequired();
     for (auto index = overflowingRunIndex + 1; index < runs.size(); ++index) {
         auto& run = runs[index];
         if (!isBreakableRun(run)) {
+            if (auto trailingRunIndex = overflowWrapOpportunityAfter(runs, index, lineStatus))
+                return OverflowingTextContent::BreakingPosition { *trailingRunIndex, OverflowingTextContent::BreakingPosition::TrailingContent { true } };
             nextContentWidth += run.spaceRequired();
             continue;
         }
@@ -772,7 +839,7 @@ std::optional<InlineContentBreaker::OverflowingTextContent::BreakingPosition> In
         // FIXME: Maybe content across inline boxes should be hyphenated as well.
         if (inlineItem.isOutOfFlow())
             continue;
-        if (!inlineItem.style().fontCascadeEqual(style.get()))
+        if (!protect(inlineItem.style())->fontCascadeEqual(style.get()))
             return { };
 
         auto* inlineTextItem = dynamicDowncast<InlineTextItem>(inlineItem);
@@ -784,10 +851,10 @@ std::optional<InlineContentBreaker::OverflowingTextContent::BreakingPosition> In
         overflowingRunStartPosition += index < overflowingRunIndex ? inlineTextItem->length() : 0;
     }
     // Only non-whitespace text runs with same style.
-    CheckedRef fontCascade = style->fontCascade();
+    auto& fontCascade = style->fontCascade();
     auto hyphenWidth = TextUtil::hyphenWidth(style.get());
     auto availableWidthExcludingHyphen = lineStatus.availableWidth - hyphenWidth;
-    if (availableWidthExcludingHyphen <= 0 || !enoughWidthForHyphenation(availableWidthExcludingHyphen, fontCascade->size()))
+    if (availableWidthExcludingHyphen <= 0 || !enoughWidthForHyphenation(availableWidthExcludingHyphen, fontCascade.size()))
         return { };
 
     auto& overflowingRun = runs[overflowingRunIndex];
@@ -907,10 +974,13 @@ void InlineContentBreaker::ContinuousContent::appendToRunList(const InlineItem& 
 
 void InlineContentBreaker::ContinuousContent::resetTrailingTrimmableContent()
 {
-    if (!m_leadingTrimmableWidth)
+    // Trimmable content is only leading when it precedes all the non-trimmable content (e.g. <span style="padding: 1px"> </span>text).
+    // Inner whitespace does not qualify e.g. "into the room" in a nowrap span.
+    if (!m_leadingTrimmableWidth && !m_hasNonTrimmableContent)
         m_leadingTrimmableWidth = m_trailingTrimmableWidth;
     m_trailingTrimmableWidth = { };
     m_isFullyTrimmable = false;
+    m_hasNonTrimmableContent = true;
 }
 
 void InlineContentBreaker::ContinuousContent::append(const InlineItem& inlineItem, const Style::ComputedStyle& style, InlineLayoutUnit logicalWidth, InlineLayoutUnit textSpacingAdjustment)
@@ -973,14 +1043,14 @@ void InlineContentBreaker::ContinuousContent::reset()
     m_trailingTrimmableWidth = { };
     m_hangingContentWidth = { };
     m_minimumRequiredWidth = { };
-    m_runs.clear();
+    m_runs.shrink(0);
     m_hasTextContent = false;
     m_isTextOnlyContent = true;
     m_isFullyTrimmable = false;
+    m_hasNonTrimmableContent = false;
     m_hasTrailingWordSeparator = false;
     m_hasTrailingSoftHyphen = false;
     m_hasShapedContent = false;
 }
 
-}
 }

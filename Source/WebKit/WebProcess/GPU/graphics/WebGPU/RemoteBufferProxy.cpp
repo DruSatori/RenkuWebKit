@@ -29,18 +29,19 @@
 #if ENABLE(GPU_PROCESS)
 
 #include "RemoteBufferMessages.h"
-#include "WebGPUConvertToBackingContext.h"
+#include <wtf/Borrow.h>
 #include <wtf/TZoneMallocInlines.h>
 
 namespace WebKit::WebGPU {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(RemoteBufferProxy);
 
-RemoteBufferProxy::RemoteBufferProxy(RemoteDeviceProxy& parent, ConvertToBackingContext& convertToBackingContext, WebGPUIdentifier identifier, bool mappedAtCreation)
+RemoteBufferProxy::RemoteBufferProxy(RemoteDeviceProxy& parent, WebGPUBufferIdentifier identifier, const ::WebGPU::BufferDescriptor& descriptor)
     : m_backing(identifier)
-    , m_convertToBackingContext(convertToBackingContext)
     , m_parent(parent)
-    , m_mapModeFlags(mappedAtCreation ? WebCore::WebGPU::MapModeFlags(WebCore::WebGPU::MapMode::Write) : WebCore::WebGPU::MapModeFlags())
+    , m_size(descriptor.size)
+    , m_usage(descriptor.usage)
+    , m_mapModeFlags(descriptor.mappedAtCreation ? OptionSet<::WebGPU::MapMode>(::WebGPU::MapMode::Write) : OptionSet<::WebGPU::MapMode>())
 {
 }
 
@@ -50,24 +51,92 @@ RemoteBufferProxy::~RemoteBufferProxy()
     UNUSED_VARIABLE(sendResult);
 }
 
-void RemoteBufferProxy::mapAsync(WebCore::WebGPU::MapModeFlags mapModeFlags, WebCore::WebGPU::Size64 offset, std::optional<WebCore::WebGPU::Size64> size, CompletionHandler<void(bool)>&& callback)
+void RemoteBufferProxy::mapAsync(OptionSet<::WebGPU::MapMode> mapModeFlags, uint64_t offset, std::optional<uint64_t> size, CompletionHandler<void(bool)>&& callback)
 {
-    auto sendResult = sendWithAsyncReply(Messages::RemoteBuffer::MapAsync(mapModeFlags, offset, size), [callback = WTF::move(callback), mapModeFlags, protectedThis = protect(*this)](auto success) mutable {
+    // The GPU Process fails the call for a buffer that is not unmapped, possibly before it completes
+    // the pending one, so the reply leaves such a buffer as it is.
+    bool startsMapping = mapState() == ::WebGPU::BufferMapState::Unmapped;
+    if (startsMapping)
+        m_isMapPending = true;
+    auto mapGeneration = m_mapGeneration;
+    auto sendResult = sendWithAsyncReply(Messages::RemoteBuffer::MapAsync(mapModeFlags, offset, size), [callback = WTF::move(callback), mapModeFlags, offset, size, startsMapping, mapGeneration, protectedThis = protect(*this)](auto success, auto&& mappedData) mutable {
+        if (!startsMapping || mapGeneration != protectedThis->m_mapGeneration)
+            return callback(success);
+        protectedThis->m_isMapPending = false;
         if (!success)
             return callback(false);
         protectedThis->m_mapModeFlags = mapModeFlags;
+        protectedThis->m_mappedOffset = offset;
+        protectedThis->m_mappedSize = size;
+        protectedThis->m_mappedData = WTF::move(mappedData);
         callback(true);
     });
-    UNUSED_PARAM(sendResult);
+    if (!sendResult && startsMapping)
+        m_isMapPending = false;
 }
 
-static bool NODELETE offsetOrSizeExceedsBounds(size_t dataSize, WebCore::WebGPU::Size64 offset, std::optional<WebCore::WebGPU::Size64> requestedSize)
+::WebGPU::BufferMapState RemoteBufferProxy::mapState() const
+{
+    if (m_isMapPending)
+        return ::WebGPU::BufferMapState::Pending;
+    if (!m_mapModeFlags.isEmpty())
+        return ::WebGPU::BufferMapState::Mapped;
+    return ::WebGPU::BufferMapState::Unmapped;
+}
+
+std::span<uint8_t> RemoteBufferProxy::persistentMappedRange(uint64_t offset, std::optional<uint64_t> size)
+{
+    // https://gpuweb.github.io/gpuweb/#dom-gpubuffer-getmappedrange, without the check that the
+    // ranges don't overlap. The GPU Process kills the Web Process that asks for the range of a buffer
+    // that isn't mapped.
+    if (m_mapModeFlags.isEmpty())
+        return { };
+
+    auto rangeSize = size.value_or(offset <= m_size ? m_size - offset : 0);
+    auto mappedSize = m_mappedSize.value_or(m_mappedOffset <= m_size ? m_size - m_mappedOffset : 0);
+    if (offset % 8 || rangeSize % 4 || offset < m_mappedOffset || offset - m_mappedOffset > mappedSize || rangeSize > mappedSize - (offset - m_mappedOffset))
+        return { };
+
+    if (!m_persistentMappedRange) {
+        auto sendResult = sendSync(Messages::RemoteBuffer::GetMappedRange(m_mappedOffset, m_mappedSize));
+        auto [data] = sendResult.takeReplyOr(std::nullopt);
+        // The GPU Process returns the rest of the buffer after the offset.
+        if (!data || data->size() < mappedSize)
+            return { };
+        data->shrink(static_cast<size_t>(mappedSize));
+        m_persistentMappedRange = WTF::move(*data);
+    }
+
+    return m_persistentMappedRange->mutableSpan().subspan(static_cast<size_t>(offset - m_mappedOffset), static_cast<size_t>(rangeSize));
+}
+
+NODELETE static bool offsetOrSizeExceedsBounds(size_t dataSize, uint64_t offset, std::optional<uint64_t> requestedSize)
 {
     return offset >= dataSize || (requestedSize.has_value() && requestedSize.value() + offset > dataSize);
 }
 
-void RemoteBufferProxy::getMappedRange(WebCore::WebGPU::Size64 offset, std::optional<WebCore::WebGPU::Size64> size, NOESCAPE const Function<void(std::span<uint8_t>)>& callback)
+void RemoteBufferProxy::getMappedRange(uint64_t offset, std::optional<uint64_t> size, NOESCAPE const Function<void(std::span<uint8_t>)>& callback)
 {
+    if (m_mappedData && offset >= m_mappedOffset) {
+        uint64_t relativeOffset = offset - m_mappedOffset;
+        if (relativeOffset <= m_mappedData->size()) {
+            uint64_t available = m_mappedData->size() - relativeOffset;
+            uint64_t rangeSize = size.value_or(available);
+            if (rangeSize <= available) {
+                if (!rangeSize) {
+                    static uint8_t emptyByte = 0;
+                    callback(std::span<uint8_t> { &emptyByte, 0 });
+                } else {
+                    bool consumesEntireRange = !relativeOffset && rangeSize == m_mappedData->size();
+                    callback(borrow(*m_mappedData)->mutableSpan().subspan(relativeOffset, rangeSize));
+                    if (consumesEntireRange)
+                        m_mappedData = std::nullopt;
+                }
+                return;
+            }
+        }
+    }
+
     // FIXME: Implement error handling.
     auto sendResult = sendSync(Messages::RemoteBuffer::GetMappedRange(offset, size));
     auto [data] = sendResult.takeReplyOr(std::nullopt);
@@ -78,7 +147,7 @@ void RemoteBufferProxy::getMappedRange(WebCore::WebGPU::Size64 offset, std::opti
         return;
     }
 
-    callback(data->mutableSpan().subspan(offset));
+    callback(borrow(*data)->mutableSpan().subspan(offset));
 }
 
 std::span<uint8_t> RemoteBufferProxy::getBufferContents()
@@ -88,7 +157,7 @@ std::span<uint8_t> RemoteBufferProxy::getBufferContents()
 
 void RemoteBufferProxy::copyFrom(std::span<const uint8_t> span, size_t offset)
 {
-    if (!m_mapModeFlags.contains(WebCore::WebGPU::MapMode::Write))
+    if (!m_mapModeFlags.contains(::WebGPU::MapMode::Write))
         return;
 
     if (span.size() > maxCrossProcessResourceCopySize) {
@@ -104,28 +173,47 @@ void RemoteBufferProxy::copyFrom(std::span<const uint8_t> span, size_t offset)
 
 void RemoteBufferProxy::unmap()
 {
+    // copyFrom() only writes back a mapping for writing.
+    if (auto range = std::exchange(m_persistentMappedRange, std::nullopt))
+        copyFrom(borrow(*range)->span(), m_mappedOffset);
+
     auto sendResult = send(Messages::RemoteBuffer::Unmap());
     UNUSED_VARIABLE(sendResult);
 
     m_mapModeFlags = { };
+    m_isMapPending = false;
+    ++m_mapGeneration;
+    m_mappedOffset = 0;
+    m_mappedSize = std::nullopt;
+    m_mappedData = std::nullopt;
 }
 
 void RemoteBufferProxy::destroy()
 {
     auto sendResult = send(Messages::RemoteBuffer::Destroy());
     UNUSED_VARIABLE(sendResult);
+
+    // https://gpuweb.github.io/gpuweb/#dom-gpubuffer-destroy unmaps the buffer, without writing
+    // back its contents. The JavaScript API unmaps it before.
+    m_persistentMappedRange = std::nullopt;
+    m_mappedData = std::nullopt;
+    m_mapModeFlags = { };
+    m_isMapPending = false;
+    ++m_mapGeneration;
+    m_mappedOffset = 0;
+    m_mappedSize = std::nullopt;
 }
 
-void RemoteBufferProxy::generateAValidationError()
+void RemoteBufferProxy::setLabel(String&& label)
 {
-    auto sendResult = send(Messages::RemoteBuffer::GenerateAValidationError());
+    auto sendResult = send(Messages::RemoteBuffer::SetLabel(WTF::move(label)));
     UNUSED_VARIABLE(sendResult);
 }
 
-void RemoteBufferProxy::setLabelInternal(const String& label)
+bool RemoteBufferProxy::isValid() const
 {
-    auto sendResult = send(Messages::RemoteBuffer::SetLabel(label));
-    UNUSED_VARIABLE(sendResult);
+    // The Web Process cannot know. RemoteGPU::isValid() answers it for tests.
+    RELEASE_ASSERT_NOT_REACHED();
 }
 
 } // namespace WebKit::WebGPU

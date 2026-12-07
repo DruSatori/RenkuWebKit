@@ -32,6 +32,7 @@
 #include "CachedSVGDocumentClient.h"
 #include "CachedStyleSheetClient.h"
 #include <JavaScriptCore/InspectorAuditAgent.h>
+#include <wtf/CheckedRef.h>
 #include <wtf/Forward.h>
 #include <wtf/Ref.h>
 #include <wtf/RefCounted.h>
@@ -70,9 +71,9 @@ public:
 private:
     explicit InspectorAuditResourcesObject(Inspector::InspectorAuditAgent&);
 
-    Ref<CachedResourceClient> NODELETE clientForResource(const CachedResource&);
+    NODELETE Ref<CachedResourceClient> clientForResource(const CachedResource&);
 
-    Inspector::InspectorAuditAgent& m_auditAgent;
+    const CheckedRef<Inspector::InspectorAuditAgent> m_auditAgent;
 
     class InspectorAuditCachedResourceClient : public CachedResourceClient {
     public:

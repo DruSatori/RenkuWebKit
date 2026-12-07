@@ -29,14 +29,14 @@
 
 #if ENABLE(WEBASSEMBLY)
 
-namespace JSC { namespace Wasm {
+namespace JSC::Wasm {
 
 void ValueLocation::dump(PrintStream& out) const
 {
     out.print(m_kind);
     switch (m_kind) {
     case GPRRegister:
-        out.print("(", jsr(), ")");
+        out.print("(", gpr(), ")");
         return;
     case FPRRegister:
         out.print("(", fpr(), ")");
@@ -51,7 +51,7 @@ void ValueLocation::dump(PrintStream& out) const
     RELEASE_ASSERT_NOT_REACHED();
 }
 
-} } // namespace JSC::Wasm
+} // namespace JSC::Wasm
 
 namespace WTF {
 

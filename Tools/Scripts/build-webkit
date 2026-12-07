@@ -36,6 +36,7 @@ use strict;
 use warnings;
 use File::Basename;
 use File::Find;
+use File::Path qw(make_path);
 use File::Spec;
 use FindBin;
 use Getopt::Long qw(:config pass_through no_auto_abbrev);
@@ -46,11 +47,13 @@ use webkitperl::FeatureList qw(getFeatureOptionList);
 use POSIX;
 use Text::ParseWords;
 
+sub setUpCCacheStatsLog();
+sub ccacheSummary();
 sub writeCongrats();
 
 maybeEnterWebKitContainerSDK();
 
-checkRequiredSystemConfig();
+checkRequiredSystemConfig(buildsWebKit => 1);
 setConfiguration();
 
 if (shouldBuildForCrossTarget()) {
@@ -65,6 +68,11 @@ maybeUseContainerSDKRootDir();
 
 my $originalWorkingDirectory = getcwd();
 chdirWebKit();
+
+# The settings given here become the defaults for every later command, so that
+# they resolve the build that was made last.
+recordBuildSettings();
+recordBuildSystemXcodeConfiguration();
 
 my $showHelp = 0;
 my $verbose = 0;
@@ -82,9 +90,11 @@ my $shouldRunStaticAnalyzer = 0;
 my $noExperimentalFeatures = 0;
 my $ltoMode = "default";
 my $startTime = time();
+my $ccacheStatsLog;
 my $archs32bit = 0;
 my $useCCache = -1;
 my $exportCompileCommands = 0;
+my $swiftBrowser;
 
 my @features = getFeatureOptionList();
 
@@ -115,6 +125,17 @@ Usage: $programName [options] [options to pass to build system]
   --generate-project-only           Only generate project files
   --debug                           Compile with Debug configuration
   --release                         Compile with Release configuration
+  --cmake                           Build with CMake
+  --xcode                           Build with Xcode
+  --asan                            Compile with the clang address sanitizer
+  --tsan                            Compile with the clang thread sanitizer
+  --force-optimization-level=<level>, --force-opt=<level>
+                                    Optimization level: O3, O2, O1, O0, Os, Ofast, Og, or none
+
+  The configuration, build system, sanitizers and optimization level given above
+  are remembered, so that later commands act on this build without being given
+  them again. Use set-webkit-configuration to change them without building.
+
   --sdk=<sdk>                       Use a specific Xcode SDK (Apple platforms only)
   --architecture=<architecture>     Compile for a specific architecture (or architectures)
   --ios-device                      Use "iphoneos.internal" SDK if installed, else "iphoneos" SDK (iOS only)
@@ -136,6 +157,7 @@ Usage: $programName [options] [options to pass to build system]
   --gtk                             Build the GTK+ port
   --haiku                           Build the Haiku port
   --wpe                             Build the WPE port
+  --android                         Build the WPE port for Android
   --win                             Build the Windows port
   --playstation                     Build the PlayStation port
 
@@ -150,6 +172,7 @@ Usage: $programName [options] [options to pass to build system]
 
   --only-webkit                     Build only the WebKit project
   --only=<scheme>                   Build only the given scheme, instead of the entire project (Xcode builds only)
+  --[no-]swiftbrowser               Build SwiftBrowser, which is on by default (Mac CMake builds only)
 
   --skip-library-update             Skip the check to see if windows libraries are up to date
 
@@ -176,6 +199,7 @@ my %options = (
     'no-experimental-features' => \$noExperimentalFeatures,
     'lto-mode=s' => \$ltoMode,
     'use-ccache!' => \$useCCache,
+    'swiftbrowser!' => \$swiftBrowser,
     'export-compile-commands' => \$exportCompileCommands
 );
 
@@ -233,6 +257,25 @@ if (isWinCrossCompileFromLinux()) {
     # Add WebKitLibraries/windows/bin to PATH for dummy pwsh (satisfies vcpkg's PowerShell check)
     my $winBinDir = File::Spec->catdir(sourceDir(), "WebKitLibraries", "windows", "bin");
     $ENV{"PATH"} = "$winBinDir:$ENV{PATH}";
+}
+
+if (isAndroid()) {
+    # Get the NDK and the dependencies, which a clean does not need.
+    updateAndroidDependencies() unless $clean;
+
+    # Find only the dependencies built for Android: the WebKit container SDK
+    # points these to libraries and headers of the host.
+    my $dependencies = androidDependenciesPath();
+    $ENV{"PKG_CONFIG_LIBDIR"} = join(":", map { File::Spec->catdir($dependencies, $_, "pkgconfig") } ("lib", "share"));
+    $ENV{"PKG_CONFIG_PATH"} = "";
+    delete $ENV{"PKG_CONFIG_SYSROOT_DIR"};
+    delete $ENV{"C_INCLUDE_PATH"};
+    delete $ENV{"CPLUS_INCLUDE_PATH"};
+    delete $ENV{"CPATH"};
+    delete $ENV{"LIBRARY_PATH"};
+    delete $ENV{"LD_LIBRARY_PATH"};
+    delete $ENV{"LDFLAGS"};
+    delete $ENV{"CMAKE_PREFIX_PATH"};
 }
 
 if (shouldUseVcpkg() && ! defined $ENV{"VCPKG_ROOT"}) {
@@ -300,6 +343,12 @@ if (isCMakeBuild() && !isAnyWindows() && !isWin()) {
         $noExperimentalFeatures = 1;
     }
 
+    # Likewise for Android, although selected experimental features are
+    # enabled by androidCMakeArguments().
+    if (isAndroid()) {
+        $noExperimentalFeatures = 1;
+    }
+
     # This has to happen before removeCMakeCache() below, because it sets CC and CXX,
     # and a change on those variables forces a reconfiguration of the build directory.
     determineDefaultCompiler(@cmakeArgs);
@@ -311,6 +360,7 @@ if (isCMakeBuild() && !isAnyWindows() && !isWin()) {
 
     # Allow ccache to hit when building on different directories
     $ENV{"CCACHE_BASEDIR"} //= sourceDir();
+    setUpCCacheStatsLog();
 
     if (isGtk() || isWPE()) {
         use constant VIDEO_DECODING_LIMIT => "-DVIDEO_DECODING_LIMIT=7680x4320\@60";
@@ -324,6 +374,8 @@ if (isCMakeBuild() && !isAnyWindows() && !isWin()) {
             push @cmakeArgs, VIDEO_DECODING_LIMIT;
         }
     }
+
+    push @cmakeArgs, "-DENABLE_SWIFTBROWSER=" . ($swiftBrowser ? "ON" : "OFF") if defined $swiftBrowser;
 
     buildCMakeProjectOrExit($clean, $prefixPath, $makeArgs, @featureArgs, @cmakeArgs);
 }
@@ -348,6 +400,7 @@ if (isWin() || isPlayStation() || (isJSCOnly() && isWindows())) {
         # Allow ccache to hit when building on different directories
         $ENV{"CCACHE_BASEDIR"} //= sourceDir();
     }
+    setUpCCacheStatsLog();
 
     chdirWebKit();
     if (exitStatus(generateBuildSystemFromCMakeProject($prefixPath, @featureArgs, @cmakeArgs))) {
@@ -443,9 +496,56 @@ sub writeCongrats()
     print "\n";
     print "====================================================================\n";
     print " $projectName is now built ($buildTime). \n";
-    if ($launcherCommand && $launcherName) {
+    if (my $ccacheSummary = ccacheSummary()) {
+        print " $ccacheSummary\n";
+    }
+    # WPE WebKit's MiniBrowser has no Android display backend here; wpe-android ships its own.
+    if ($launcherCommand && $launcherName && !isAndroid()) {
         print " To run $launcherName with this newly-built code, use\n";
         print " the command \"$launcherCommand\".\n";
     }
     print "====================================================================\n";
+}
+
+sub setUpCCacheStatsLog()
+{
+    # Keep a per-build ccache stats log so writeCongrats() can report the hits of this build only.
+    return if ($ENV{'WK_USE_CCACHE'} // "") eq "NO" || defined $ENV{'CCACHE_STATSLOG'};
+    return unless webkitdirs::commandExists("ccache");
+
+    my $productDir = File::Spec->rel2abs(productDir());
+    make_path($productDir);
+    $ccacheStatsLog = File::Spec->catfile($productDir, "ccache-stats.log");
+    unlink $ccacheStatsLog;
+    $ENV{'CCACHE_STATSLOG'} = $ccacheStatsLog;
+}
+
+sub ccacheSummary()
+{
+    return unless $ccacheStatsLog && -s $ccacheStatsLog;
+
+    # --print-log-stats needs ccache 4.10; older versions just print no summary.
+    my $devnull = File::Spec->devnull();
+    open(my $statsOutput, "-|", "ccache --print-log-stats 2>$devnull") or return;
+    my %counters;
+    while (my $line = <$statsOutput>) {
+        chomp $line;
+        my ($name, $value) = split(/\t/, $line);
+        $counters{$name} = $value if defined $value;
+    }
+    close($statsOutput) or return;
+
+    my $hits = ($counters{'direct_cache_hit'} // 0) + ($counters{'preprocessed_cache_hit'} // 0);
+    my $misses = $counters{'cache_miss'} // 0;
+    my $total = $hits + $misses;
+    return unless $total;
+
+    my $summary = sprintf("ccache: %d/%d hits (%.1f%%)", $hits, $total, 100 * $hits / $total);
+    my $remoteHits = $counters{'remote_storage_hit'} // 0;
+    if ($remoteHits || $counters{'remote_storage_miss'}) {
+        $summary .= sprintf(", %d local and %d remote", $counters{'local_storage_hit'} // 0, $remoteHits);
+    }
+    my $remoteFailures = ($counters{'remote_storage_error'} // 0) + ($counters{'remote_storage_timeout'} // 0);
+    $summary .= "; remote storage errors: $remoteFailures" if $remoteFailures;
+    return $summary;
 }

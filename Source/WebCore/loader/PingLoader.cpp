@@ -34,7 +34,11 @@
 #include "config.h"
 #include "PingLoader.h"
 
+#include "CachedRawResource.h"
+#include "CachedRawResourceClient.h"
+#include "CachedResourceHandle.h"
 #include "CachedResourceRequest.h"
+#include "CachedResourceRequestInitiatorTypes.h"
 #include "ContentRuleListResults.h"
 #include "ContentSecurityPolicy.h"
 #include "DocumentLoader.h"
@@ -63,6 +67,37 @@
 #include "LocalFrameInlines.h"
 
 namespace WebCore {
+
+class DeferredFetchLoader final : public RefCounted<DeferredFetchLoader>, private CachedRawResourceClient {
+    WTF_MAKE_TZONE_ALLOCATED_INLINE(DeferredFetchLoader);
+public:
+    static void create(Ref<CachedRawResource>&& resource)
+    {
+        Ref loader = adoptRef(*new DeferredFetchLoader(resource.copyRef()));
+        loader->m_selfReference = loader.copyRef();
+        resource->addClient(loader);
+    }
+
+    void ref() const final { RefCounted::ref(); }
+    void deref() const final { RefCounted::deref(); }
+
+private:
+    explicit DeferredFetchLoader(Ref<CachedRawResource>&& resource)
+        : m_resource(WTF::move(resource))
+    {
+    }
+
+    void notifyFinished(CachedResource& resource, const NetworkLoadMetrics&, LoadWillContinueInAnotherProcess) final
+    {
+        Ref protectedThis { *this };
+        resource.removeClient(*this);
+        m_resource = nullptr;
+        m_selfReference = nullptr;
+    }
+
+    CachedResourceHandle<CachedRawResource> m_resource;
+    RefPtr<DeferredFetchLoader> m_selfReference;
+};
 
 #if ENABLE(CONTENT_EXTENSIONS)
 
@@ -114,14 +149,12 @@ void PingLoader::loadImage(LocalFrame& frame, URL&& url)
 
     request.setHTTPHeaderField(HTTPHeaderName::CacheControl, HTTPHeaderValues::maxAge0());
 
-    HTTPHeaderMap originalRequestHeader = request.httpHeaderFields();
-
     String referrer = SecurityPolicy::generateReferrerHeader(document->referrerPolicy(), request.url(), frame.loader().outgoingReferrerURL(), OriginAccessPatternsForWebProcess::singleton());
     if (!referrer.isEmpty())
         request.setHTTPReferrer(referrer);
     frame.loader().updateRequestAndAddExtraFields(request, IsMainResource::No);
 
-    startPingLoad(frame, request, WTF::move(originalRequestHeader), ShouldFollowRedirects::Yes, ContentSecurityPolicyImposition::DoPolicyCheck, ReferrerPolicy::EmptyString);
+    startPingLoad(frame, request, ShouldFollowRedirects::Yes, ContentSecurityPolicyImposition::DoPolicyCheck, ReferrerPolicy::EmptyString);
 }
 
 // http://www.whatwg.org/specs/web-apps/current-work/multipage/links.html#hyperlink-auditing
@@ -148,10 +181,8 @@ void PingLoader::sendPing(LocalFrame& frame, URL&& sendPingURL, const URL& desti
 
     request.setHTTPMethod("POST"_s);
     request.setHTTPContentType("text/ping"_s);
-    request.setHTTPBody(FormData::create("PING"_s));
+    request.setHTTPBody(FormData::create("PING"_span8));
     request.setHTTPHeaderField(HTTPHeaderName::CacheControl, HTTPHeaderValues::maxAge0());
-
-    HTTPHeaderMap originalRequestHeader = request.httpHeaderFields();
 
     Ref sourceOrigin = document->securityOrigin();
     FrameLoader::addHTTPOriginIfNeeded(request, SecurityPolicy::generateOriginHeader(document->referrerPolicy(), request.url(), sourceOrigin, OriginAccessPatternsForWebProcess::singleton()));
@@ -164,7 +195,7 @@ void PingLoader::sendPing(LocalFrame& frame, URL&& sendPingURL, const URL& desti
         request.setHTTPHeaderField(HTTPHeaderName::PingFrom, document->url().string());
     request.setHTTPHeaderField(HTTPHeaderName::PingTo, destinationURL.string());
 
-    startPingLoad(frame, request, WTF::move(originalRequestHeader), ShouldFollowRedirects::Yes, ContentSecurityPolicyImposition::DoPolicyCheck, ReferrerPolicy::NoReferrer);
+    startPingLoad(frame, request, ShouldFollowRedirects::Yes, ContentSecurityPolicyImposition::DoPolicyCheck, ReferrerPolicy::NoReferrer);
 }
 
 void PingLoader::sendViolationReport(LocalFrame& frame, URL&& violationReportURL, Ref<FormData>&& report, ViolationReportType reportType)
@@ -210,8 +241,6 @@ void PingLoader::sendViolationReport(LocalFrame& frame, URL&& violationReportURL
     if (removeCookies)
         request.setAllowCookies(false);
 
-    HTTPHeaderMap originalRequestHeader = request.httpHeaderFields();
-
     if (reportType == ViolationReportType::ContentSecurityPolicy)
         frame.loader().updateRequestAndAddExtraFields(request, IsMainResource::No);
 
@@ -219,10 +248,10 @@ void PingLoader::sendViolationReport(LocalFrame& frame, URL&& violationReportURL
     if (!referrer.isEmpty())
         request.setHTTPReferrer(referrer);
 
-    startPingLoad(frame, request, WTF::move(originalRequestHeader), ShouldFollowRedirects::No, ContentSecurityPolicyImposition::SkipPolicyCheck, ReferrerPolicy::EmptyString, reportType);
+    startPingLoad(frame, request, ShouldFollowRedirects::No, ContentSecurityPolicyImposition::SkipPolicyCheck, ReferrerPolicy::EmptyString, reportType);
 }
 
-void PingLoader::startPingLoad(LocalFrame& frame, ResourceRequest& request, HTTPHeaderMap&& originalRequestHeaders, ShouldFollowRedirects shouldFollowRedirects, ContentSecurityPolicyImposition policyCheck, ReferrerPolicy referrerPolicy, std::optional<ViolationReportType> violationReportType)
+void PingLoader::startPingLoad(LocalFrame& frame, ResourceRequest& request, ShouldFollowRedirects shouldFollowRedirects, ContentSecurityPolicyImposition policyCheck, ReferrerPolicy referrerPolicy, std::optional<ViolationReportType> violationReportType)
 {
     auto identifier = ResourceLoaderIdentifier::generate();
     // FIXME: Why activeDocumentLoader? I would have expected documentLoader().
@@ -248,24 +277,23 @@ void PingLoader::startPingLoad(LocalFrame& frame, ResourceRequest& request, HTTP
         options.destination = FetchOptions::Destination::Report;
     }
 
-    // FIXME: Deprecate the ping load code path.
-    if (platformStrategies()->loaderStrategy()->usePingLoad()) {
-        InspectorInstrumentation::willSendRequestOfType(&frame, identifier, protect(frame.loader().activeDocumentLoader()), request, Inspector::UncachedLoadType::Ping);
-
-        platformStrategies()->loaderStrategy()->startPingLoad(frame, request, WTF::move(originalRequestHeaders), options, policyCheck, [protectedFrame = Ref { frame }, identifier] (const ResourceError& error, const ResourceResponse& response) {
-            if (!response.isNull())
-                InspectorInstrumentation::didReceiveResourceResponse(protectedFrame, identifier, protect(protectedFrame->loader().activeDocumentLoader()), response, nullptr);
-            if (!error.isNull()) {
-                InspectorInstrumentation::didFailLoading(protectedFrame.ptr(), protect(protectedFrame->loader().activeDocumentLoader()), identifier, error);
-                return;
-            }
-            InspectorInstrumentation::didFinishLoading(protectedFrame.ptr(), protect(protectedFrame->loader().activeDocumentLoader()), identifier, { }, nullptr);
-        });
-        return;
-    }
-
     CachedResourceRequest cachedResourceRequest { ResourceRequest { request }, options };
+    if (request.requester() == ResourceRequestRequester::Ping)
+        cachedResourceRequest.setInitiatorType(cachedResourceRequestInitiatorTypes().ping);
     std::ignore = protect(protect(frame.document())->cachedResourceLoader())->requestPingResource(WTF::move(cachedResourceRequest));
+}
+
+void PingLoader::startDeferredFetch(LocalFrame& frame, ResourceRequest& request, const ResourceLoaderOptions& options)
+{
+    // Deferred fetches are sent as keepalive loads, so the network process keeps
+    // them alive after the document that queued them has gone away.
+    ASSERT(options.keepAlive);
+
+    Ref cachedResourceLoader = protect(frame.document())->cachedResourceLoader();
+    CachedResourceRequest cachedResourceRequest { ResourceRequest { request }, options };
+    auto cachedResourceOrError = cachedResourceLoader->requestBeaconResource(WTF::move(cachedResourceRequest));
+    if (cachedResourceOrError)
+        DeferredFetchLoader::create(WTF::move(cachedResourceOrError.value()));
 }
 
 // // https://html.spec.whatwg.org/multipage/origin.html#sanitize-url-report

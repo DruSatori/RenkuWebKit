@@ -25,16 +25,15 @@
 
 #pragma once
 
-#if (OS(MACOS) || USE(APPLE_INTERNAL_SDK)) && !PLATFORM(MACCATALYST) && !PLATFORM(IOS_FAMILY_SIMULATOR)
+#if ENABLE(LIB_JSC_TOOLS) && OS(DARWIN)
 
 #include <JavaScriptCore/CorpseByteParser.h>
+#include <expected>
 #include <span>
 #include <stdint.h>
 #include <string_view>
-#include <wtf/Expected.h>
 
-namespace JSC {
-namespace Corpse {
+namespace JSC::Corpse {
 
 // The dyld exports trie of one Mach-O image: a prefix tree over exported symbol
 // names, whose terminals say how to compute each symbol's address.
@@ -60,10 +59,9 @@ public:
         UnsupportedKind, // Matched, but the kind has no one address, such as a thread-local.
     };
 
-    static Expected<Export, Failure> lookUp(std::span<const uint8_t> trie, std::string_view name);
+    static std::expected<Export, Failure> lookUp(std::span<const uint8_t> trie, std::string_view name);
 };
 
-} // namespace Corpse
-} // namespace JSC
+} // namespace JSC::Corpse
 
-#endif // (OS(MACOS) || USE(APPLE_INTERNAL_SDK)) && !PLATFORM(MACCATALYST) && !PLATFORM(IOS_FAMILY_SIMULATOR)
+#endif // ENABLE(LIB_JSC_TOOLS) && OS(DARWIN)

@@ -57,22 +57,16 @@
 #include "CSSValuePair.h"
 #include "CSSWebkitBoxReflectValue.h"
 
-namespace WebCore {
-namespace CSSPropertyParserHelpers {
-
-template<typename ElementType> static void NODELETE complete4Sides(std::array<ElementType, 4>& sides)
-{
-    if (!sides[1])
-        sides[1] = sides[0];
-    if (!sides[2])
-        sides[2] = sides[0];
-    if (!sides[3])
-        sides[3] = sides[1];
-}
+namespace WebCore::CSSPropertyParserHelpers {
 
 // MARK: - Border Radius
 
 enum class SupportWebKitBorderRadiusQuirk : bool { No, Yes };
+
+// NOTE: The border radius consumers below stop as soon as the tokens stop
+// looking like radii instead of requiring the range to be at its end, so that
+// shorthands which continue past the radii, such as `corner`, can use them.
+// Callers are responsible for rejecting anything left over.
 
 template<SupportWebKitBorderRadiusQuirk supportQuirk> static std::optional<CSS::BorderRadius> consumeBorderRadius(CSSParserTokenRange& range, CSS::PropertyParserState& state)
 {
@@ -83,15 +77,16 @@ template<SupportWebKitBorderRadiusQuirk supportQuirk> static std::optional<CSS::
 
     OptionalRadiiForAxis horizontalRadii;
     unsigned i = 0;
-    for (; i < 4 && !range.atEnd() && range.peek().type() != DelimiterToken; ++i) {
-        horizontalRadii[i] = MetaConsumer<CSS::LengthPercentage<CSS::Nonnegative>>::consume(range, state);
-        if (!horizontalRadii[i])
-            return { };
+    for (; i < 4; ++i) {
+        auto radius = MetaConsumer<CSS::LengthPercentage<CSS::Nonnegative>>::consume(range, state);
+        if (!radius)
+            break;
+        horizontalRadii[i] = WTF::move(radius);
     }
     if (!horizontalRadii[0])
         return { };
 
-    if (range.atEnd()) {
+    if (!consumeSlashIncludingWhitespace(range)) {
         if constexpr (supportQuirk == SupportWebKitBorderRadiusQuirk::Yes) {
             // Legacy syntax: `-webkit-border-radius: l1 l2` is equivalent to border-radius: `l1 / l2`.
             if (i == 2) {
@@ -115,16 +110,14 @@ template<SupportWebKitBorderRadiusQuirk supportQuirk> static std::optional<CSS::
         };
     }
 
-    if (!consumeSlashIncludingWhitespace(range))
-        return { };
-
     OptionalRadiiForAxis verticalRadii;
-    for (unsigned i = 0; i < 4 && !range.atEnd(); ++i) {
-        verticalRadii[i] = MetaConsumer<CSS::LengthPercentage<CSS::Nonnegative>>::consume(range, state);
-        if (!verticalRadii[i])
-            return { };
+    for (unsigned j = 0; j < 4; ++j) {
+        auto radius = MetaConsumer<CSS::LengthPercentage<CSS::Nonnegative>>::consume(range, state);
+        if (!radius)
+            break;
+        verticalRadii[j] = WTF::move(radius);
     }
-    if (!verticalRadii[0] || !range.atEnd())
+    if (!verticalRadii[0])
         return { };
 
     return CSS::BorderRadius {
@@ -148,6 +141,65 @@ std::optional<CSS::BorderRadius> consumeUnresolvedWebKitBorderRadius(CSSParserTo
 
     // Includes the legacy syntax quirk where `-webkit-border-radius: l1 l2` is equivalent to border-radius: `l1 / l2`.
     return consumeBorderRadius<SupportWebKitBorderRadiusQuirk::Yes>(range, state);
+}
+
+std::optional<CSS::BorderRadiusSide> consumeUnresolvedBorderRadiusSide(CSSParserTokenRange& range, CSS::PropertyParserState& state)
+{
+    // <'border-top-radius'> = <length-percentage [0,∞]>{1,2} [ / <length-percentage [0,∞]>{1,2} ]?
+    // https://drafts.csswg.org/css-borders-4/#corner-sizing-side-shorthands
+
+    using LengthPercentage = CSS::LengthPercentage<CSS::Nonnegative>;
+
+    auto first = MetaConsumer<LengthPercentage>::consume(range, state);
+    if (!first)
+        return { };
+    auto second = MetaConsumer<LengthPercentage>::consume(range, state);
+    if (!second)
+        second = first;
+
+    if (!consumeSlashIncludingWhitespace(range)) {
+        return CSS::BorderRadiusSide {
+            .horizontal = { *first, *second },
+            .vertical = { *first, *second }
+        };
+    }
+
+    auto verticalFirst = MetaConsumer<LengthPercentage>::consume(range, state);
+    if (!verticalFirst)
+        return { };
+    auto verticalSecond = MetaConsumer<LengthPercentage>::consume(range, state);
+    if (!verticalSecond)
+        verticalSecond = verticalFirst;
+
+    return CSS::BorderRadiusSide {
+        .horizontal = { *first, *second },
+        .vertical = { *verticalFirst, *verticalSecond }
+    };
+}
+
+std::optional<CSS::BorderRadius::Corner> consumeUnresolvedBorderRadiusCorner(CSSParserTokenRange& range, CSS::PropertyParserState& state)
+{
+    // <'border-top-left-radius'> = <length-percentage [0,∞]>{1,2}
+    // https://drafts.csswg.org/css-backgrounds/#propdef-border-top-left-radius
+    //
+    // The single corner shorthands additionally accept the slash form of
+    // <'border-radius'>, so `corner-top-left: 10px / 5px` is allowed.
+
+    using LengthPercentage = CSS::LengthPercentage<CSS::Nonnegative>;
+
+    auto horizontal = MetaConsumer<LengthPercentage>::consume(range, state);
+    if (!horizontal)
+        return { };
+
+    if (consumeSlashIncludingWhitespace(range)) {
+        auto vertical = MetaConsumer<LengthPercentage>::consume(range, state);
+        if (!vertical)
+            return { };
+        return CSS::BorderRadius::Corner { *horizontal, *vertical };
+    }
+
+    auto vertical = MetaConsumer<LengthPercentage>::consume(range, state);
+    return CSS::BorderRadius::Corner { *horizontal, vertical.value_or(*horizontal) };
 }
 
 // MARK: - Border Image
@@ -396,11 +448,11 @@ template<CSSPropertyID property> static RefPtr<CSSValue> consumeBackgroundSize(C
     // <bg-size> = [ <length-percentage [0,∞]> | auto ]{1,2} | cover | contain
     // https://drafts.csswg.org/css-backgrounds/#propdef-background-size
 
-    if (identMatches<CSSValueContain, CSSValueCover>(range.peek().id()))
+    if (identMatches<CSSValueID::Contain, CSSValueID::Cover>(range.peek().id()))
         return consumeIdent(range);
 
     bool shouldCoalesce = true;
-    RefPtr<CSSValue> horizontal = consumeIdent<CSSValueAuto>(range);
+    RefPtr<CSSValue> horizontal = consumeIdent<CSSValueID::Auto>(range);
     if (!horizontal) {
         horizontal = CSSPrimitiveValueResolver<CSS::LengthPercentage<CSS::Nonnegative>>::consumeAndResolve(range, state);
         if (!horizontal)
@@ -410,17 +462,17 @@ template<CSSPropertyID property> static RefPtr<CSSValue> consumeBackgroundSize(C
 
     RefPtr<CSSValue> vertical;
     if (!range.atEnd()) {
-        vertical = consumeIdent<CSSValueAuto>(range);
+        vertical = consumeIdent<CSSValueID::Auto>(range);
         if (!vertical)
             vertical = CSSPrimitiveValueResolver<CSS::LengthPercentage<CSS::Nonnegative>>::consumeAndResolve(range, state);
     }
     if (!vertical) {
-        if constexpr (property == CSSPropertyWebkitBackgroundSize) {
+        if constexpr (property == CSSPropertyID::WebkitBackgroundSize) {
             // Legacy syntax: "-webkit-background-size: 10px" is equivalent to "background-size: 10px 10px".
             vertical = horizontal;
-        } else if constexpr (property == CSSPropertyBackgroundSize) {
-            vertical = CSSKeywordValue::create(CSSValueAuto);
-        } else if constexpr (property == CSSPropertyMaskSize) {
+        } else if constexpr (property == CSSPropertyID::BackgroundSize) {
+            vertical = CSSKeywordValue::create(CSSValueID::Auto);
+        } else if constexpr (property == CSSPropertyID::MaskSize) {
             return horizontal;
         }
     }
@@ -435,13 +487,13 @@ RefPtr<CSSValue> consumeSingleBackgroundSize(CSSParserTokenRange& range, CSS::Pr
     // <single-background-size> = <bg-size>
     // https://drafts.csswg.org/css-backgrounds/#background-size
 
-    return consumeBackgroundSize<CSSPropertyBackgroundSize>(range, state);
+    return consumeBackgroundSize<CSSPropertyID::BackgroundSize>(range, state);
 }
 
 RefPtr<CSSValue> consumeSingleWebkitBackgroundSize(CSSParserTokenRange& range, CSS::PropertyParserState& state)
 {
     // Non-standard.
-    return consumeBackgroundSize<CSSPropertyWebkitBackgroundSize>(range, state);
+    return consumeBackgroundSize<CSSPropertyID::WebkitBackgroundSize>(range, state);
 }
 
 RefPtr<CSSValue> consumeSingleMaskSize(CSSParserTokenRange& range, CSS::PropertyParserState& state)
@@ -449,7 +501,7 @@ RefPtr<CSSValue> consumeSingleMaskSize(CSSParserTokenRange& range, CSS::Property
     // <single-mask-size> = <bg-size>
     // https://drafts.fxtf.org/css-masking/#the-mask-size
 
-    return consumeBackgroundSize<CSSPropertyMaskSize>(range, state);
+    return consumeBackgroundSize<CSSPropertyID::MaskSize>(range, state);
 }
 
 // MARK: - Background Repeat
@@ -459,14 +511,14 @@ RefPtr<CSSValue> consumeRepeatStyle(CSSParserTokenRange& range, CSS::PropertyPar
     // <repeat-style> = repeat-x | repeat-y | [repeat | space | round | no-repeat]{1,2}
     // https://drafts.csswg.org/css-backgrounds/#typedef-repeat-style
 
-    if (consumeIdentRaw<CSSValueRepeatX>(range))
-        return CSSBackgroundRepeatValue::create(CSSValueRepeat, CSSValueNoRepeat);
-    if (consumeIdentRaw<CSSValueRepeatY>(range))
-        return CSSBackgroundRepeatValue::create(CSSValueNoRepeat, CSSValueRepeat);
-    auto value1 = consumeIdentRaw<CSSValueRepeat, CSSValueNoRepeat, CSSValueRound, CSSValueSpace>(range);
+    if (consumeIdentRaw<CSSValueID::RepeatX>(range))
+        return CSSBackgroundRepeatValue::create(CSSValueID::Repeat, CSSValueID::NoRepeat);
+    if (consumeIdentRaw<CSSValueID::RepeatY>(range))
+        return CSSBackgroundRepeatValue::create(CSSValueID::NoRepeat, CSSValueID::Repeat);
+    auto value1 = consumeIdentRaw<CSSValueID::Repeat, CSSValueID::NoRepeat, CSSValueID::Round, CSSValueID::Space>(range);
     if (!value1)
         return nullptr;
-    auto value2 = consumeIdentRaw<CSSValueRepeat, CSSValueNoRepeat, CSSValueRound, CSSValueSpace>(range);
+    auto value2 = consumeIdentRaw<CSSValueID::Repeat, CSSValueID::NoRepeat, CSSValueID::Round, CSSValueID::Space>(range);
     if (!value2)
         value2 = value1;
     return CSSBackgroundRepeatValue::create(*value1, *value2);
@@ -497,7 +549,7 @@ static std::optional<CSS::BoxShadow> consumeSingleUnresolvedBoxShadow(CSSParserT
         if (nextToken.type() == CommaToken)
             break;
 
-        if (nextToken.id() == CSSValueInset) {
+        if (nextToken.id() == CSSValueID::Inset) {
             if (inset)
                 return { };
 
@@ -580,7 +632,7 @@ static std::optional<CSS::BoxShadowProperty::List> consumeUnresolvedBoxShadowLis
 
 static std::optional<CSS::BoxShadowProperty> consumeUnresolvedBoxShadow(CSSParserTokenRange& range, CSS::PropertyParserState& state, bool isWebkitBoxShadow)
 {
-    if (range.peek().id() == CSSValueNone) {
+    if (range.peek().id() == CSSValueID::None) {
         range.consumeIncludingWhitespace();
         return CSS::BoxShadowProperty { CSS::Keyword::None { } };
     }
@@ -659,5 +711,4 @@ RefPtr<CSSValue> consumeWebkitBoxReflect(CSSParserTokenRange& range, CSS::Proper
     return nullptr;
 }
 
-} // namespace CSSPropertyParserHelpers
-} // namespace WebCore
+} // namespace WebCore::CSSPropertyParserHelpers

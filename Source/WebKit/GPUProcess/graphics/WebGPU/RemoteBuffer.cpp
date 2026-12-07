@@ -45,14 +45,14 @@ namespace WebKit {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(RemoteBuffer);
 
-RemoteBuffer::RemoteBuffer(WebCore::WebGPU::Buffer& buffer, WebGPU::ObjectHeap& objectHeap, Ref<IPC::StreamServerConnection>&& streamConnection, RemoteGPU& gpu, bool mappedAtCreation, WebGPUIdentifier identifier)
+RemoteBuffer::RemoteBuffer(::WebGPU::Buffer& buffer, WebGPU::ObjectHeap& objectHeap, Ref<IPC::StreamServerConnection>&& streamConnection, RemoteGPU& gpu, bool mappedAtCreation, WebGPUBufferIdentifier identifier)
     : m_backing(buffer)
     , m_objectHeap(objectHeap)
     , m_streamConnection(WTF::move(streamConnection))
     , m_gpu(gpu)
     , m_identifier(identifier)
     , m_isMapped(mappedAtCreation)
-    , m_mapModeFlags(mappedAtCreation ? WebCore::WebGPU::MapModeFlags(WebCore::WebGPU::MapMode::Write) : WebCore::WebGPU::MapModeFlags())
+    , m_mapModeFlags(mappedAtCreation ? OptionSet<::WebGPU::MapMode>(::WebGPU::MapMode::Write) : OptionSet<::WebGPU::MapMode>())
 {
     protect(m_streamConnection)->startReceivingMessages(*this, Messages::RemoteBuffer::messageReceiverName(), m_identifier.toUInt64());
 }
@@ -64,32 +64,43 @@ void RemoteBuffer::stopListeningForIPC()
     protect(m_streamConnection)->stopReceivingMessages(Messages::RemoteBuffer::messageReceiverName(), m_identifier.toUInt64());
 }
 
-void RemoteBuffer::mapAsync(WebCore::WebGPU::MapModeFlags mapModeFlags, WebCore::WebGPU::Size64 offset, std::optional<WebCore::WebGPU::Size64> size, CompletionHandler<void(bool)>&& callback)
+void RemoteBuffer::mapAsync(OptionSet<::WebGPU::MapMode> mapModeFlags, uint64_t offset, std::optional<uint64_t> size, CompletionHandler<void(bool, std::optional<Vector<uint8_t>>&&)>&& callback)
 {
     if (m_pendingMap) {
-        callback(false);
+        callback(false, std::nullopt);
         return;
     }
 
     m_pendingMap = true;
 
-    protect(m_backing)->mapAsync(mapModeFlags, offset, size, [protectedThis = Ref<RemoteBuffer>(*this), callback = WTF::move(callback), mapModeFlags] (bool success) mutable {
+    protect(m_backing)->mapAsync(mapModeFlags, offset, size, [protectedThis = Ref<RemoteBuffer>(*this), callback = WTF::move(callback), mapModeFlags, offset, size](bool success) mutable {
         bool mapWasPending = protectedThis->m_pendingMap;
         protectedThis->m_pendingMap = false;
         if (!success) {
-            callback(false);
+            callback(false, std::nullopt);
             return;
         }
 
+        std::optional<Vector<uint8_t>> data;
         if (mapWasPending) {
             protectedThis->m_isMapped = true;
             protectedThis->m_mapModeFlags = mapModeFlags;
+            if (size) {
+                uint64_t rangeSize = *size;
+                if (!rangeSize)
+                    data = Vector<uint8_t> { };
+                else if (rangeSize <= WebGPU::maxCrossProcessResourceCopySize) {
+                    auto bufferContents = protect(protectedThis->m_backing)->getBufferContents();
+                    if (offset <= bufferContents.size() && rangeSize <= bufferContents.size() - offset)
+                        data = Vector<uint8_t> { bufferContents.subspan(offset, rangeSize) };
+                }
+            }
         }
-        callback(true);
+        callback(true, WTF::move(data));
     });
 }
 
-void RemoteBuffer::getMappedRange(WebCore::WebGPU::Size64 offset, std::optional<WebCore::WebGPU::Size64> size, CompletionHandler<void(std::optional<Vector<uint8_t>>&&)>&& callback)
+void RemoteBuffer::getMappedRange(uint64_t offset, std::optional<uint64_t> size, CompletionHandler<void(std::optional<Vector<uint8_t>>&&)>&& callback)
 {
     MESSAGE_CHECK_COMPLETION(m_isMapped, callback(std::nullopt));
     protect(m_backing)->getMappedRange(offset, size, [protectedThis = protect(*this), &callback] (auto mappedRange) {
@@ -109,7 +120,7 @@ void RemoteBuffer::unmap()
 
 void RemoteBuffer::copyWithCopy(Vector<uint8_t>&& data, uint64_t offset)
 {
-    if (m_pendingMap || !m_isMapped || !m_mapModeFlags.contains(WebCore::WebGPU::MapMode::Write))
+    if (m_pendingMap || !m_isMapped || !m_mapModeFlags.contains(::WebGPU::MapMode::Write))
         return;
 
     auto buffer = protect(m_backing)->getBufferContents();
@@ -126,7 +137,7 @@ void RemoteBuffer::copyWithCopy(Vector<uint8_t>&& data, uint64_t offset)
 
 void RemoteBuffer::copy(std::optional<WebCore::SharedMemoryHandle>&& dataHandle, uint64_t offset, CompletionHandler<void(bool)>&& completionHandler)
 {
-    if (m_pendingMap || !m_isMapped || !m_mapModeFlags.contains(WebCore::WebGPU::MapMode::Write)) {
+    if (m_pendingMap || !m_isMapped || !m_mapModeFlags.contains(::WebGPU::MapMode::Write)) {
         completionHandler(false);
         return;
     }
@@ -163,11 +174,6 @@ void RemoteBuffer::destroy()
 {
     unmap();
     protect(m_backing)->destroy();
-}
-
-void RemoteBuffer::generateAValidationError()
-{
-    protect(m_backing)->generateAValidationError();
 }
 
 void RemoteBuffer::destruct()

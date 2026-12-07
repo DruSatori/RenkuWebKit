@@ -32,10 +32,9 @@
 #include "NodeInlines.h"
 #include "StyleInvalidationFunctions.h"
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
-static bool NODELETE mayBeAffectedByAttributeChange(const RuleFeatureSet& features, bool isHTML, const QualifiedName& attributeName)
+NODELETE static bool mayBeAffectedByAttributeChange(const RuleFeatureSet& features, bool isHTML, const QualifiedName& attributeName)
 {
     auto& nameSet = isHTML ? features.attributeLowercaseLocalNamesInRules : features.attributeLocalNamesInRules;
     return nameSet.contains(attributeName.localName());
@@ -58,15 +57,18 @@ void AttributeChangeInvalidation::invalidateStyle(const QualifiedName& attribute
             mayAffectStyleInShadowTree = true;
         if (features.attributesAffectingHost.contains(attributeNameForLookups))
             shouldInvalidateCurrent = true;
-        else if (auto affectsShadowTree = features.substitutionAttributeNamesInRules.getOptional(attributeNameForLookups)) {
-            shouldInvalidateCurrent = true;
-            // Only invalidate the host's shadow subtree if a shadow-piercing rule (::part(),
-            // ::placeholder, etc.) actually uses attr() on this attribute and the element has
-            // a shadow tree to invalidate.
-            if (m_element->shadowRoot() && *affectsShadowTree == RuleFeatureSet::AffectsShadowTree::Yes)
-                mayAffectStyleInShadowTree = true;
-        }
     });
+
+    // attr() only reads attributes of the element being styled, so the dependency is registered on
+    // that element's scope and a single lookup covers it.
+    if (auto affectsShadowTree = Scope::forNode(m_element.get()).substitutionAttribute(attributeNameForLookups)) {
+        shouldInvalidateCurrent = true;
+        // Only invalidate the host's shadow subtree if a shadow-piercing rule (::part(),
+        // ::placeholder, etc.) actually uses attr() on this attribute and the element has
+        // a shadow tree to invalidate.
+        if (m_element->shadowRoot() && *affectsShadowTree == AttributeAffectsShadowTree::Yes)
+            mayAffectStyleInShadowTree = true;
+    }
 
     if (mayAffectStyleInShadowTree) {
         // FIXME: More fine-grained invalidation.
@@ -100,7 +102,7 @@ void AttributeChangeInvalidation::invalidateStyle(const QualifiedName& attribute
     collect(m_element->styleResolver().ruleSets());
 
     if (RefPtr shadowRoot = m_element->shadowRoot())
-        collect(shadowRoot->styleScope().resolver().ruleSets(), MatchElement::Relation::Host);
+        collect(protect(shadowRoot->styleScope())->resolver().ruleSets(), MatchElement::Relation::Host);
 }
 
 void AttributeChangeInvalidation::invalidateStyleWithRuleSets()
@@ -108,6 +110,4 @@ void AttributeChangeInvalidation::invalidateStyleWithRuleSets()
     Invalidator::invalidateWithMatchElementRuleSets(m_element, m_matchElementRuleSets);
 }
 
-
-}
 }

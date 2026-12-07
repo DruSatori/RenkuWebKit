@@ -82,6 +82,20 @@ WI.SpreadsheetStyleProperty = class SpreadsheetStyleProperty extends WI.Object
         }
     }
 
+    // Static
+
+    static calculateDuplicateProperties(enabledProperties)
+    {
+        let duplicateProperties = new Set;
+        let lastPropertyForName = new Map;
+        for (let property of enabledProperties) {
+            if (lastPropertyForName.has(property.name))
+                duplicateProperties.add(lastPropertyForName.get(property.name));
+            lastPropertyForName.set(property.name, property);
+        }
+        return duplicateProperties;
+    }
+
     // Public
 
     get element() { return this._element; }
@@ -262,27 +276,14 @@ WI.SpreadsheetStyleProperty = class SpreadsheetStyleProperty extends WI.Object
         this.updateStatus();
     }
 
-    updateStatus()
+    updateStatus({duplicateProperties} = {})
     {
-        let duplicatePropertyExistsBelow = (cssProperty) => {
-            let propertyFound = false;
-
-            for (let property of this._property.ownerStyle.enabledProperties) {
-                if (property === cssProperty)
-                    propertyFound = true;
-                else if (property.name === cssProperty.name && propertyFound)
-                    return true;
-            }
-
-            return false;
-        };
-
         let classNames = [WI.SpreadsheetStyleProperty.StyleClassName];
         let elementTitle = "";
 
         if (this._property.overridden) {
             if (!this._jumpToEffectivePropertyButton && this._delegate && this._delegate.spreadsheetStylePropertySelectByProperty && WI.settings.experimentalEnableStylesJumpToEffective.value) {
-                console.assert(this._property.overridingProperty, `Overridden property is missing overridingProperty: ${this._property.formattedText}`);
+                console.assert(this._property.overridingProperty, this._property);
                 if (this._property.overridingProperty) {
                     this._jumpToEffectivePropertyButton = WI.createGoToArrowButton();
                     this._jumpToEffectivePropertyButton.classList.add("select-effective-property");
@@ -298,7 +299,9 @@ WI.SpreadsheetStyleProperty = class SpreadsheetStyleProperty extends WI.Object
             }
 
             classNames.push("overridden");
-            if (duplicatePropertyExistsBelow(this._property)) {
+
+            duplicateProperties ||= WI.SpreadsheetStyleProperty.calculateDuplicateProperties(this._property.ownerStyle.enabledProperties);
+            if (duplicateProperties.has(this._property)) {
                 classNames.push("has-warning");
                 elementTitle = WI.UIString("Duplicate property");
             }
@@ -711,7 +714,7 @@ WI.SpreadsheetStyleProperty = class SpreadsheetStyleProperty extends WI.Object
             tokens = this._addColorTokens(tokens);
         }
 
-        if (this._property.isVariable || WI.CSSKeywordCompletions.isTimingFunctionAwareProperty(this._property.name)) {
+        if (this._property.isVariable || WI.CSSKeywordCompletions.isEasingAwareProperty(this._property.name)) {
             tokens = this._addTimingFunctionTokens(tokens, "cubic-bezier");
             tokens = this._addTimingFunctionTokens(tokens, "linear");
             tokens = this._addTimingFunctionTokens(tokens, "spring");

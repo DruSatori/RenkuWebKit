@@ -1755,7 +1755,7 @@ public:
         if (shouldBlind(imm) && haveScratchRegisterForBlinding()) {
             RegisterID scratchRegister = scratchRegisterForBlinding();
             loadRotationBlindedConstant(rotationBlindConstant(imm), scratchRegister);
-            and64(scratchRegister, dest);
+            and64(scratchRegister, src, dest);
         } else
             and64(imm.asTrustedImm64(), src, dest);
     }
@@ -1775,7 +1775,7 @@ public:
         if (shouldBlind(imm) && haveScratchRegisterForBlinding()) {
             RegisterID scratchRegister = scratchRegisterForBlinding();
             loadRotationBlindedConstant(rotationBlindConstant(imm), scratchRegister);
-            xor64(scratchRegister, dest);
+            xor64(scratchRegister, src, dest);
         } else
             xor64(imm.asTrustedImm64(), src, dest);
     }
@@ -1795,7 +1795,7 @@ public:
         if (shouldBlind(imm) && haveScratchRegisterForBlinding()) {
             RegisterID scratchRegister = scratchRegisterForBlinding();
             loadRotationBlindedConstant(rotationBlindConstant(imm), scratchRegister);
-            or64(scratchRegister, dest);
+            or64(scratchRegister, src, dest);
         } else
             or64(imm.asTrustedImm64(), src, dest);
     }
@@ -2009,6 +2009,10 @@ public:
         uint32_t key = keyForConstant(baseValue) & maskTable[baseValue & 3];
         if (key > baseValue)
             key = key - baseValue;
+        // addPtr / subPtr apply both halves sign-extended, so their int32 sum must not overflow.
+        int64_t value1 = static_cast<int64_t>(static_cast<int32_t>(baseValue)) - static_cast<int32_t>(key);
+        if (value1 != static_cast<int32_t>(value1))
+            key ^= 0x80000000;
         return BlindedImm32(baseValue - key, key);
     }
     
@@ -2416,7 +2420,7 @@ public:
     }
 
     // Returned branch should be taken on ASSERT pass.
-    void jitAssert(const WTF::ScopedLambda<Jump(void)>&);
+    void jitAssert(NOESCAPE const WTF::ScopedLambda<Jump(void)>&);
 
     // This function emits code to preserve the CPUState (e.g. registers),
     // call a user supplied probe function, and restore the CPUState before

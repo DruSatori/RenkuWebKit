@@ -30,6 +30,7 @@
 #include <WebCore/BackForwardFrameItemIdentifier.h>
 #include <WebCore/BackForwardItemIdentifier.h>
 #include <WebCore/SerializedScriptValue.h>
+#include <wtf/Borrow.h>
 
 namespace WebKit {
 
@@ -84,7 +85,7 @@ FrameState::FrameState(String&& urlString, String&& originalURLString, String&& 
 {
 }
 
-FrameState::FrameState(const String& urlString, const String& originalURLString, const String& referrer, const AtomString& target, std::optional<WebCore::FrameIdentifier> frameID, std::optional<Vector<uint8_t>> stateObjectData, int64_t documentSequenceNumber, int64_t itemSequenceNumber, std::optional<WTF::UUID> navigationAPIKey, WebCore::IntPoint scrollPosition, bool shouldRestoreScrollPosition, float pageScaleFactor, const std::optional<HTTPBody>& httpBody, std::optional<WebCore::BackForwardItemIdentifier> itemID, std::optional<WebCore::BackForwardFrameItemIdentifier> frameItemID, const String& title, WebCore::ShouldOpenExternalURLsPolicy shouldOpenExternalURLsPolicy, RefPtr<WebCore::SerializedScriptValue>&& sessionStateObject, bool wasCreatedByJSWithoutUserInteraction, bool wasRestoredFromSession, WebCore::IsInitialAboutBlank isInitialAboutBlank, const std::optional<WebCore::PolicyContainer>& policyContainer,
+FrameState::FrameState(const String& urlString, const String& originalURLString, const String& referrer, const AtomString& target, std::optional<WebCore::FrameIdentifier> frameID, const std::optional<Vector<uint8_t>>& stateObjectData, int64_t documentSequenceNumber, int64_t itemSequenceNumber, std::optional<WTF::UUID> navigationAPIKey, WebCore::IntPoint scrollPosition, bool shouldRestoreScrollPosition, float pageScaleFactor, const std::optional<HTTPBody>& httpBody, std::optional<WebCore::BackForwardItemIdentifier> itemID, std::optional<WebCore::BackForwardFrameItemIdentifier> frameItemID, const String& title, WebCore::ShouldOpenExternalURLsPolicy shouldOpenExternalURLsPolicy, RefPtr<WebCore::SerializedScriptValue>&& sessionStateObject, bool wasCreatedByJSWithoutUserInteraction, bool wasRestoredFromSession, WebCore::IsInitialAboutBlank isInitialAboutBlank, const std::optional<WebCore::PolicyContainer>& policyContainer, const std::optional<InheritedSite>& inheritedSite,
 #if PLATFORM(IOS_FAMILY)
     WebCore::FloatRect exposedContentRect, WebCore::IntRect unobscuredContentRect, WebCore::FloatSize minimumLayoutSizeInScrollViewCoordinates, WebCore::IntSize contentSize, bool scaleIsInitial, WebCore::FloatBoxExtent obscuredInsets,
 #endif
@@ -112,6 +113,7 @@ FrameState::FrameState(const String& urlString, const String& originalURLString,
     , wasRestoredFromSession(wasRestoredFromSession)
     , isInitialAboutBlank(isInitialAboutBlank)
     , policyContainer(policyContainer)
+    , inheritedSite(inheritedSite)
 #if PLATFORM(IOS_FAMILY)
     , exposedContentRect(exposedContentRect)
     , unobscuredContentRect(unobscuredContentRect)
@@ -150,6 +152,7 @@ Ref<FrameState> FrameState::copy()
         wasRestoredFromSession,
         isInitialAboutBlank,
         policyContainer,
+        inheritedSite,
 #if PLATFORM(IOS_FAMILY)
         exposedContentRect,
         unobscuredContentRect,
@@ -163,12 +166,24 @@ Ref<FrameState> FrameState::copy()
     ));
 }
 
+Ref<FrameState> FrameState::copyIdentifiersOnly() const
+{
+    Ref frameState = create();
+    frameState->frameID = frameID;
+    frameState->itemID = itemID;
+    frameState->frameItemID = frameItemID;
+    frameState->itemSequenceNumber = itemSequenceNumber;
+    frameState->documentSequenceNumber = documentSequenceNumber;
+    return frameState;
+}
+
 void FrameState::replacePayloadFrom(Ref<FrameState>&& other)
 {
     // frameItemID and itemID are the position of this FrameState in the BF list tree
     // owned by the surrounding WebBackForwardListFrameItem and are fixed at construction.
     // children is the parallel data path of WebBackForwardListFrameItem::m_children and
-    // is maintained there. Neither is affected by a payload replacement.
+    // is maintained there. Neither is affected by a payload replacement. inheritedSite is
+    // set by the UI process, so it is not part of the payload either.
     urlString = WTF::move(other->urlString);
     originalURLString = WTF::move(other->originalURLString);
     referrer = WTF::move(other->referrer);
@@ -226,7 +241,7 @@ void FrameState::setDocumentState(const Vector<AtomString>& documentState, Shoul
 
 void FrameState::replaceChildFrameState(Ref<FrameState>&& frameState)
 {
-    for (auto& child : children) {
+    for (auto& child : borrow(children)) {
         if (child->frameID == frameState->frameID) {
             child = WTF::move(frameState);
             return;

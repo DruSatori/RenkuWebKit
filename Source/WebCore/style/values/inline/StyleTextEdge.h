@@ -27,8 +27,7 @@
 #include <WebCore/RenderStyleConstants.h>
 #include <WebCore/StyleValueTypes.h>
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 // <text-edge> = [ text | cap | ex | ideographic | ideographic-ink ]
 //               [ text | alphabetic | ideographic | ideographic-ink ]?
@@ -38,7 +37,7 @@ struct TextEdgePair {
     TextEdgeOver over;
     TextEdgeUnder under;
 
-    template<typename... F> constexpr  decltype(auto) switchOn(F&&... f) const
+    template<typename... F> constexpr  decltype(auto) switchOn(NOESCAPE F&&... f) const
     {
         auto visitor = WTF::makeVisitor(std::forward<F>(f)...);
 
@@ -81,7 +80,7 @@ template<typename K> struct TextEdge {
         return WTF::holdsAlternative<U>(m_value);
     }
 
-    template<typename... F> constexpr decltype(auto) switchOn(F&&... f) const
+    template<typename... F> constexpr decltype(auto) switchOn(NOESCAPE F&&... f) const
     {
         return WTF::switchOn(m_value, std::forward<F>(f)...);
     }
@@ -96,7 +95,6 @@ protected:
 
 template<typename T> concept TextEdgeDerived = WTF::IsBaseOfTemplate<TextEdge, T>::value && VariantLike<T>;
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style
 
 DEFINE_VARIANT_LIKE_CONFORMANCE(WebCore::Style::TextEdgePair)

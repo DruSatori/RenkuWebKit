@@ -32,8 +32,7 @@
 #include "StyleBuilderChecking.h"
 #include "StyleValueTypes+CSSValueConversion.h"
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 // MARK: - Conversion
 
@@ -41,9 +40,9 @@ auto CSSValueConversion<SingleAnimationTimeline>::operator()(BuilderState& state
 {
     if (RefPtr keywordValue = dynamicDowncast<CSSKeywordValue>(value)) {
         switch (keywordValue->valueID()) {
-        case CSSValueAuto:
+        case CSSValueID::Auto:
             return CSS::Keyword::Auto { };
-        case CSSValueNone:
+        case CSSValueID::None:
             return CSS::Keyword::None { };
         default:
             break;
@@ -62,5 +61,4 @@ auto CSSValueConversion<SingleAnimationTimeline>::operator()(BuilderState& state
     return toStyleFromCSSValue<ScopedName>(state, value);
 }
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

@@ -29,6 +29,7 @@
 
 #include "Mesh.h"
 #include "WebKitMesh.h"
+#include <WebCore/IntSize.h>
 #include <WebCore/Model.h>
 #include <WebCore/WebGPUPredefinedColorSpace.h>
 #include <wtf/TZoneMalloc.h>
@@ -42,9 +43,9 @@ namespace WebKit {
 class MeshImpl final : public Mesh {
     WTF_MAKE_TZONE_ALLOCATED(MeshImpl);
 public:
-    static Ref<MeshImpl> create(Ref<WebMesh>&& mesh, Vector<UniqueRef<WebCore::IOSurface>>&& renderBuffers)
+    static Ref<MeshImpl> create(Ref<WebMesh>&& mesh, Vector<UniqueRef<WebCore::IOSurface>>&& renderBuffers, const WebCore::IntSize& renderBufferSize, bool standardDynamicRange)
     {
-        return adoptRef(*new MeshImpl(WTF::move(mesh), WTF::move(renderBuffers)));
+        return adoptRef(*new MeshImpl(WTF::move(mesh), WTF::move(renderBuffers), renderBufferSize, standardDynamicRange));
     }
 
     virtual ~MeshImpl();
@@ -52,13 +53,13 @@ public:
 #if PLATFORM(COCOA)
     Vector<MachSendRight> ioSurfaceHandles() final;
     void updateRenderBuffers(WebModel::ResizeMeshDescriptor&&) final;
-    RefPtr<WebCore::NativeImage> getCurrentFrameAsNativeImage(uint32_t bufferIndex) final;
+    RefPtr<WebCore::NativeImage> copyNativeImage(uint32_t bufferIndex) final;
 #endif
 
 private:
     friend class ModelDowncastConvertToBackingContext;
 
-    MeshImpl(Ref<WebMesh>&&, Vector<UniqueRef<WebCore::IOSurface>>&&);
+    MeshImpl(Ref<WebMesh>&&, Vector<UniqueRef<WebCore::IOSurface>>&&, const WebCore::IntSize& renderBufferSize, bool standardDynamicRange);
 
     MeshImpl(const MeshImpl&) = delete;
     MeshImpl(MeshImpl&&) = delete;
@@ -68,24 +69,45 @@ private:
     bool isMeshImpl() const final { return true; }
 
     void setLabelInternal(const String&) final;
-    void update(Vector<WebModel::UpdateMeshDescriptor>&&) final;
+    void updateModel(WebCore::NodeIdentifier, Vector<WebModel::UpdateMeshDescriptor>&&) final;
     void updateTexture(Vector<WebModel::UpdateTextureDescriptor>&&) final;
     void updateMaterial(Vector<WebModel::UpdateMaterialDescriptor>&&) final;
     void setEntityTransform(const WebModel::Float4x4&) final;
+#if ENABLE(SPATIAL_PORTAL)
+    void setPortalChildTransform(WebCore::NodeIdentifier, const WebModel::Float4x4&) final;
+    bool updatePortalContentTexture(const WebModel::TypedResourceId&, IOSurfaceRef, bool, uint64_t) final;
+    void removePortalContentTexture(uint64_t) final;
+    void clearPortalContentTextures() final;
+    void setPortalContentOrder(Vector<WebModel::TypedResourceId>&&) final;
+#endif
 #if PLATFORM(COCOA)
     std::optional<WebModel::Float4x4> entityTransform() const final;
+#if ENABLE(SPATIAL_PORTAL)
+    std::optional<WebModel::Float4x4> resolvedPortalTransform() const final;
+#endif
+    void removeModel(WebCore::NodeIdentifier) final;
 #endif
     void setFOV(float) final;
     void play(bool) final;
     void setEnvironmentMap(WebModel::UpdateTextureDescriptor&&) final;
+#if ENABLE(SPATIAL_PORTAL)
+    void setDefaultEnvironmentMap() final;
+    void removeEnvironmentMap() final;
+#endif
     void updateContentsHeadroom(float) final;
 
     void render(uint32_t textureIndex, Function<void(bool)>&&) final;
     void processRemovals(Vector<WebModel::TypedResourceId>&& meshRemovals, Vector<WebModel::TypedResourceId>&& materialRemovals, Vector<WebModel::TypedResourceId>&& textureRemovals, CompletionHandler<void(bool)>&&) final;
 
-    Ref<WebMesh> m_backing;
+    const Ref<WebMesh> m_backing;
 #if PLATFORM(COCOA)
     Vector<UniqueRef<WebCore::IOSurface>> m_renderBuffers;
+#endif
+    // The size of the render buffers, which the Web Process knows, even if they could not be created.
+    WebCore::IntSize m_renderBufferSize;
+    const bool m_standardDynamicRange { false };
+#if HAVE(SUPPORT_HDR_DISPLAY)
+    std::optional<float> m_contentsHeadroom;
 #endif
 };
 

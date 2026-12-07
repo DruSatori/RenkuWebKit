@@ -88,14 +88,14 @@ public:
     WebUserContentControllerProxy();
     ~WebUserContentControllerProxy();
 
-    static WebUserContentControllerProxy* NODELETE get(UserContentControllerIdentifier);
+    NODELETE static WebUserContentControllerProxy* get(UserContentControllerIdentifier);
 
     UserContentControllerParameters parametersForProcess(WebProcessProxy&) const;
 
     IPC::TransferString cachedTransferString(const String&) const;
     void resetTransferStringCache();
 
-    API::Array& userScripts() { return m_userScripts.get(); }
+    API::Array& userScripts() LIFETIME_BOUND { return m_userScripts.get(); }
     void addUserScript(API::UserScript&, InjectUserScriptImmediately);
     void removeUserScript(API::UserScript&);
     void removeAllUserScripts(API::ContentWorld&);
@@ -104,9 +104,9 @@ public:
 #else
     void removeAllUserScripts();
 #endif
-    WebCoreUserScriptData dataFromUserScript(const WebCore::UserScript&) const;
+    WebCoreUserScriptData dataFromUserScript(const API::UserScript&, WebProcessProxy&) const;
 
-    API::Array& userStyleSheets() { return m_userStyleSheets.get(); }
+    API::Array& userStyleSheets() LIFETIME_BOUND { return m_userStyleSheets.get(); }
     void addUserStyleSheet(API::UserStyleSheet&);
     void removeUserStyleSheet(API::UserStyleSheet&);
     void removeAllUserStyleSheets(API::ContentWorld&);
@@ -144,7 +144,7 @@ public:
 
     bool operator==(const WebUserContentControllerProxy& other) const { return (this == &other); }
 
-    void didPostMessage(WebPageProxy&, FrameInfoData&&, ScriptMessageHandlerIdentifier, JavaScriptEvaluationResult&&, CompletionHandler<void(Expected<JavaScriptEvaluationResult, String>&&)>&&) const;
+    void didPostMessage(WebPageProxy&, FrameInfoData&&, ScriptMessageHandlerIdentifier, JavaScriptEvaluationResult&&, CompletionHandler<void(std::expected<JavaScriptEvaluationResult, String>&&)>&&) const;
 
 private:
     mutable WeakHashSet<WebProcessProxy> m_processes;

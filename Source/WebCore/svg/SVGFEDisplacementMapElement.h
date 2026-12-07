@@ -69,19 +69,17 @@ class SVGFEDisplacementMapElement final : public SVGFilterPrimitiveStandardAttri
 public:
     static Ref<SVGFEDisplacementMapElement> create(const QualifiedName&, Document&);
 
-    static ChannelSelectorType stringToChannel(const String&);
-
     String in1() const { return m_in1->currentValue(); }
     String in2() const { return m_in2->currentValue(); }
     ChannelSelectorType xChannelSelector() const { return m_xChannelSelector->currentValue<ChannelSelectorType>(); }
     ChannelSelectorType yChannelSelector() const { return m_yChannelSelector->currentValue<ChannelSelectorType>(); }
     float scale() const { return m_scale->currentValue(); }
 
-    SVGAnimatedString& in1Animated() { return m_in1; }
-    SVGAnimatedString& in2Animated() { return m_in2; }
-    SVGAnimatedEnumeration& xChannelSelectorAnimated() { return m_xChannelSelector; }
-    SVGAnimatedEnumeration& yChannelSelectorAnimated() { return m_yChannelSelector; }
-    SVGAnimatedNumber& scaleAnimated() { return m_scale; }
+    SVGAnimatedString& in1Animated() LIFETIME_BOUND { return m_in1; }
+    SVGAnimatedString& in2Animated() LIFETIME_BOUND { return m_in2; }
+    SVGAnimatedEnumeration& xChannelSelectorAnimated() LIFETIME_BOUND { return m_xChannelSelector; }
+    SVGAnimatedEnumeration& yChannelSelectorAnimated() LIFETIME_BOUND { return m_yChannelSelector; }
+    SVGAnimatedNumber& scaleAnimated() LIFETIME_BOUND { return m_scale; }
 
     using PropertyRegistry = SVGPropertyOwnerRegistry<SVGFEDisplacementMapElement, SVGFilterPrimitiveStandardAttributes>;
 

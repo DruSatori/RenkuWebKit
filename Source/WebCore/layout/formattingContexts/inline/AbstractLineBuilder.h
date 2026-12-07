@@ -25,19 +25,20 @@
 
 #pragma once
 
+#include "InlineFormattingContext.h"
+#include "InlineLine.h"
 #include <WebCore/FormattingConstraints.h>
 #include <WebCore/InlineContentBreaker.h>
 #include <WebCore/InlineLayoutState.h>
-#include <WebCore/InlineLine.h>
 #include <WebCore/InlineLineTypes.h>
 #include <WebCore/LineLayoutResult.h>
 
-namespace WebCore {
-namespace Layout {
+namespace WebCore::Layout {
 
 struct LineInput {
     InlineItemRange needsLayoutRange;
     InlineRect initialLogicalRect;
+    std::optional<BlockOverflowEllipsis> blockEllipsis { };
 };
 
 using WrapOpportunityList = Vector<const InlineItem*, 32>;
@@ -47,7 +48,7 @@ public:
     virtual LineLayoutResult layoutInlineContent(const LineInput&, const std::optional<PreviousLine>&, bool isFirstFormattedLineCandidate) = 0;
     virtual ~AbstractLineBuilder() { };
 
-    void NODELETE setIntrinsicWidthMode(IntrinsicWidthMode);
+    NODELETE void setIntrinsicWidthMode(IntrinsicWidthMode);
 
 protected:
     AbstractLineBuilder(InlineFormattingContext&, const ElementBox& rootBox, HorizontalConstraints rootHorizontalConstraints, const InlineItemList&);
@@ -66,12 +67,12 @@ protected:
     InlineFormattingContext& formattingContext() LIFETIME_BOUND { return m_inlineFormattingContext; }
     const InlineFormattingContext& formattingContext() const LIFETIME_BOUND { return m_inlineFormattingContext; }
     const HorizontalConstraints& rootHorizontalConstraints() const LIFETIME_BOUND { return m_rootHorizontalConstraints; }
-    const InlineLayoutState& NODELETE layoutState() const LIFETIME_BOUND;
-    InlineLayoutState& NODELETE layoutState() LIFETIME_BOUND;
+    NODELETE const InlineLayoutState& layoutState() const LIFETIME_BOUND;
+    NODELETE InlineLayoutState& layoutState() LIFETIME_BOUND;
     const BlockLayoutState& blockLayoutState() const LIFETIME_BOUND { return layoutState().parentBlockLayoutState(); }
     BlockLayoutState& blockLayoutState() LIFETIME_BOUND { return layoutState().parentBlockLayoutState(); }
     const ElementBox& root() const { return m_rootBox; }
-    const Style::ComputedStyle& rootStyle() const LIFETIME_BOUND;
+    NODELETE const Style::ComputedStyle& rootStyle() const LIFETIME_BOUND;
 
 protected:
     Line m_line;
@@ -84,13 +85,11 @@ protected:
 
 private:
     InlineFormattingContext& m_inlineFormattingContext;
-    const ElementBox& m_rootBox; // Note that this is not necessarily a block container (see range builder).
+    const CheckedRef<const ElementBox> m_rootBox; // Note that this is not necessarily a block container (see range builder).
     HorizontalConstraints m_rootHorizontalConstraints;
 
     InlineContentBreaker m_inlineContentBreaker;
     std::optional<IntrinsicWidthMode> m_intrinsicWidthMode;
 };
 
-
-}
 }

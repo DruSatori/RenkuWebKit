@@ -32,9 +32,9 @@
 #import "AVAssetTrackUtilities.h"
 #import "AVStreamDataParserMIMETypeCache.h"
 #import "AudioTrackPrivateMediaSourceAVFObjC.h"
-#import "ContentType.h"
 #import "FourCC.h"
 #import "ISOBMFFPreParser.h"
+#import "MIMEType.h"
 #import "MediaDescription.h"
 #import "MediaSample.h"
 #import "MediaSampleAVFObjC.h"
@@ -84,7 +84,7 @@
     ASSERT(parent);
     _parent = parent;
     _parser = parser;
-    [_parser setDelegate:self];
+    [protect(_parser) setDelegate:self];
     return self;
 }
 
@@ -92,13 +92,13 @@
 
 - (void)dealloc
 {
-    [_parser setDelegate:nil];
+    [protect(_parser) setDelegate:nil];
     [super dealloc];
 }
 
 - (void)invalidate
 {
-    [_parser setDelegate:nil];
+    [protect(_parser) setDelegate:nil];
     _parser = nullptr;
 }
 
@@ -189,7 +189,7 @@ private:
             return emptyString();
         FourCC originalCodec = PAL::softLink_CoreMedia_CMFormatDescriptionGetMediaSubType(description);
         CFStringRef originalFormatKey = PAL::canLoad_CoreMedia_kCMFormatDescriptionExtension_ProtectedContentOriginalFormat() ? PAL::kCMFormatDescriptionExtension_ProtectedContentOriginalFormat : CFSTR("CommonEncryptionOriginalFormat");
-        if (auto originalFormat = dynamic_cf_cast<CFNumberRef>(PAL::CMFormatDescriptionGetExtension(description, originalFormatKey)))
+        if (RetainPtr originalFormat = dynamic_cf_cast<CFNumberRef>(PAL::CMFormatDescriptionGetExtension(description, originalFormatKey)))
             CFNumberGetValue(originalFormat, kCFNumberSInt32Type, &originalCodec.value);
         return String::fromLatin1(originalCodec.string().data());
     }
@@ -201,22 +201,22 @@ private:
 #pragma mark -
 #pragma mark SourceBufferParserAVFObjC
 
-MediaPlayerEnums::SupportsType SourceBufferParserAVFObjC::isContentTypeSupported(const ContentType& type)
+MediaPlayerEnums::SupportsType SourceBufferParserAVFObjC::isMIMETypeSupported(const MIMEType& mimeType)
 {
-    String extendedType = type.raw();
-    String outputCodecs = type.parameter(ContentType::codecsParameter());
+    auto serializedMIMEType = mimeType.serialize();
+    auto outputCodecs = mimeType.parameter("codecs"_s);
     if (!outputCodecs.isEmpty()) {
         outputCodecs = [PAL::getAVStreamDataParserClassSingleton() outputMIMECodecParameterForInputMIMECodecParameter:outputCodecs.createNSString().get()];
-        extendedType = makeString(type.containerType(), "; codecs=\""_s, outputCodecs, "\""_s);
+        serializedMIMEType = makeString(mimeType.essence(), "; codecs=\""_s, outputCodecs, "\""_s);
     }
 
-    return AVStreamDataParserMIMETypeCache::singleton().canDecodeType(extendedType);
+    return AVStreamDataParserMIMETypeCache::singleton().canDecodeType(serializedMIMEType);
 }
 
-static std::unique_ptr<ISOBMFFPreParser> makePreParserIfNeeded(const ContentType& contentType, AVStreamDataParser* parser, SourceBufferParserAVFObjC& parserOwner)
+static std::unique_ptr<ISOBMFFPreParser> makePreParserIfNeeded(const MIMEType& mimeType, AVStreamDataParser* parser, SourceBufferParserAVFObjC& parserOwner)
 {
-    auto containerType = contentType.containerType();
-    if (!equalLettersIgnoringASCIICase(containerType, "video/mp4"_s) && !equalLettersIgnoringASCIICase(containerType, "audio/mp4"_s))
+    auto& containerType = mimeType.essence();
+    if (containerType != "video/mp4"_s && containerType != "audio/mp4"_s)
         return nullptr;
     return makeUnique<ISOBMFFPreParser>(
         [parser = RetainPtr { parser }](Ref<const SharedBuffer>&& buffer, SourceBufferParser::AppendFlags flags) {
@@ -232,10 +232,10 @@ static std::unique_ptr<ISOBMFFPreParser> makePreParserIfNeeded(const ContentType
         });
 }
 
-SourceBufferParserAVFObjC::SourceBufferParserAVFObjC(const ContentType& contentType, const MediaSourceConfiguration& configuration)
+SourceBufferParserAVFObjC::SourceBufferParserAVFObjC(const MIMEType& mimeType, const MediaSourceConfiguration& configuration)
     : m_parser(adoptNS([PAL::allocAVStreamDataParserInstance() init]))
     , m_configuration(configuration)
-    , m_preParser(makePreParserIfNeeded(contentType, m_parser.get(), *this))
+    , m_preParser(makePreParserIfNeeded(mimeType, m_parser.get(), *this))
 {
     m_delegate = adoptNS([[WebAVStreamDataParserWithKeySpecifierListener alloc] initWithParser:m_parser.get() parent:this]);
 
@@ -252,7 +252,7 @@ SourceBufferParserAVFObjC::~SourceBufferParserAVFObjC()
     [m_delegate invalidate];
 }
 
-Expected<void, PlatformMediaError> SourceBufferParserAVFObjC::appendData(Ref<const SharedBuffer>&& segment, AppendFlags)
+std::expected<void, PlatformMediaError> SourceBufferParserAVFObjC::appendData(Ref<const SharedBuffer>&& segment, AppendFlags)
 {
     INFO_LOG_IF_POSSIBLE(LOGIDENTIFIER);
 

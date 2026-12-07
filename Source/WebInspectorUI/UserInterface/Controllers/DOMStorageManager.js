@@ -89,6 +89,7 @@ WI.DOMStorageManager = class DOMStorageManager extends WI.Object
 
         WI.Frame.addEventListener(WI.Frame.Event.MainResourceDidChange, this._mainResourceDidChange, this);
         WI.Frame.addEventListener(WI.Frame.Event.SecurityOriginDidChange, this._securityOriginDidChange, this);
+        WI.Frame.addEventListener(WI.Frame.Event.PageExecutionContextChanged, this._framePageExecutionContextChanged, this);
     }
 
     disable()
@@ -104,6 +105,7 @@ WI.DOMStorageManager = class DOMStorageManager extends WI.Object
 
         WI.Frame.removeEventListener(WI.Frame.Event.MainResourceDidChange, this._mainResourceDidChange, this);
         WI.Frame.removeEventListener(WI.Frame.Event.SecurityOriginDidChange, this._securityOriginDidChange, this);
+        WI.Frame.removeEventListener(WI.Frame.Event.PageExecutionContextChanged, this._framePageExecutionContextChanged, this);
 
         this._reset();
     }
@@ -215,7 +217,7 @@ WI.DOMStorageManager = class DOMStorageManager extends WI.Object
         if (!this._enabled)
             return;
 
-        if (!InspectorBackend.hasCommand("Page.getCookies"))
+        if (!WI.CookieStorageObject.canGetCookies)
             return;
 
         // Add the host of the frame that changed the main resource to the list of hosts there could be cookies for.
@@ -247,6 +249,19 @@ WI.DOMStorageManager = class DOMStorageManager extends WI.Object
         console.assert(event.target instanceof WI.Frame);
 
         this._addDOMStorageIfNeeded(event.target);
+    }
+
+    _framePageExecutionContextChanged(event)
+    {
+        if (!this._enabled)
+            return;
+
+        let frame = event.target;
+        let target = frame.pageExecutionContext?.target;
+        if (!(target instanceof WI.FrameTarget) || !frame.securityOrigin)
+            return;
+
+        this._addDOMStorageIfNeeded(frame);
     }
 };
 

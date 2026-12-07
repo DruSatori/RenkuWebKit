@@ -37,7 +37,7 @@
 #include <wtf/IndexSparseSet.h>
 #include <wtf/SparseBitVector.h>
 
-namespace JSC { namespace DFG {
+namespace JSC::DFG {
 
 namespace {
 
@@ -61,7 +61,7 @@ public:
         }
 
         template<typename Func>
-        void forEachSetBit(const Func& func) const
+        void forEachSetBit(NOESCAPE const Func& func) const
         {
             WTF::forEachSetBit(std::span<const uint64_t> { m_words }, func);
         }
@@ -262,7 +262,7 @@ bool performGraphPackingAndLivenessAnalysis(Graph& graph)
     return runPhase<LivenessAnalysisPhase<DenseTailStorage>>(graph);
 }
 
-} } // namespace JSC::DFG
+} // namespace JSC::DFG
 
 #endif // ENABLE(DFG_JIT)
 

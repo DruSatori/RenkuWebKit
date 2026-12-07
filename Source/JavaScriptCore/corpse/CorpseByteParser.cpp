@@ -26,13 +26,12 @@
 #include "config.h"
 #include "CorpseByteParser.h"
 
-#if (OS(MACOS) || USE(APPLE_INTERNAL_SDK)) && !PLATFORM(MACCATALYST) && !PLATFORM(IOS_FAMILY_SIMULATOR)
+#if ENABLE(LIB_JSC_TOOLS)
 
 #include <wtf/LEBDecoder.h>
 #include <wtf/StdLibExtras.h>
 
-namespace JSC {
-namespace Corpse {
+namespace JSC::Corpse {
 
 std::optional<uint8_t> ByteParser::consumeByte()
 {
@@ -65,7 +64,6 @@ std::optional<std::string_view> ByteParser::consumeCString()
     return result;
 }
 
-} // namespace Corpse
-} // namespace JSC
+} // namespace JSC::Corpse
 
-#endif // (OS(MACOS) || USE(APPLE_INTERNAL_SDK)) && !PLATFORM(MACCATALYST) && !PLATFORM(IOS_FAMILY_SIMULATOR)
+#endif // ENABLE(LIB_JSC_TOOLS)

@@ -26,382 +26,346 @@
 #include "config.h"
 #include "ImplicitGrid.h"
 
-#include "GridAreaLines.h"
 #include "GridFormattingContext.h"
 #include "PlacedGridItem.h"
 #include "StyleComputedStyle+GettersInlines.h"
 #include "UnplacedGridItem.h"
 #include <wtf/Assertions.h>
-#include <wtf/Range.h>
 
-namespace WebCore {
-namespace Layout {
+namespace WebCore::Layout {
 
 // The implicit grid is created from the explicit grid + items that are placed outside
 // of the explicit grid. Since we know the explicit tracks from style we start the
 // implicit grid as exactly the explicit grid and allow placement to add implicit
 // tracks and grow the grid.
 
-ImplicitGrid::ImplicitGrid(size_t totalColumnsCount, size_t totalRowsCount)
-    : m_gridMatrix(Vector<Vector<GridCell>>(FillWith { }, totalRowsCount, Vector<GridCell>(totalColumnsCount)))
+ImplicitGrid::ImplicitGrid(size_t totalNonAutoFlowTracksCount, size_t totalAutoFlowTracksCount)
+    : m_gridMatrix(GridMatrix(FillWith { }, totalAutoFlowTracksCount, AutoFlowTrack(totalNonAutoFlowTracksCount)))
+    , m_nonAutoFlowTracksCount(totalNonAutoFlowTracksCount)
 {
 }
 
 struct GridDimensions {
-    size_t totalColumnsCount { 0 };
-    size_t totalRowsCount { 0 };
+    size_t totalNonAutoFlowTracksCount { 0 };
+    size_t totalAutoFlowTracksCount { 0 };
 };
 
-static GridDimensions calculateInitialImplicitGridDimensions(const UnplacedGridItems& unplacedGridItems, LeadingImplicitTracks leadingImplicitTracks, size_t explicitColumnsCount, size_t explicitRowsCount)
+static GridDimensions calculateInitialImplicitGridDimensions(const UnplacedGridItems& unplacedGridItems, size_t leadingNonAutoFlowTracksCount, size_t leadingAutoFlowTracksCount, size_t explicitNonAutoFlowTracksCount, size_t explicitAutoFlowTracksCount)
 {
     // The explicit grid is preceded by any leading implicit tracks generated for items placed with
     // a negative line that resolves before the grid start. Every item's line has already been
     // shifted forward by this amount, so include the leading tracks in the initial bounds.
-    size_t maximumColumnIndex = explicitColumnsCount + leadingImplicitTracks.columnsCount;
-    size_t maximumRowIndex = explicitRowsCount + leadingImplicitTracks.rowsCount;
+    size_t maximumNonAutoFlowIndex = explicitNonAutoFlowTracksCount + leadingNonAutoFlowTracksCount;
+    size_t maximumAutoFlowIndex = explicitAutoFlowTracksCount + leadingAutoFlowTracksCount;
 
     auto updateGridBounds = [&](const UnplacedGridItem& item) {
-        if (item.hasDefiniteRowPosition()) {
-            auto [rowStart, rowEnd] = item.definiteRowStartEnd();
-            maximumRowIndex = std::max({ maximumRowIndex, rowStart, rowEnd });
+        if (item.hasDefiniteAutoFlowPosition()) {
+            auto autoFlowRange = item.definiteAutoFlowRange();
+            maximumAutoFlowIndex = std::max({ maximumAutoFlowIndex, autoFlowRange.begin(), autoFlowRange.end() });
         }
 
-        if (item.hasDefiniteColumnPosition()) {
-            auto [columnStart, columnEnd] = item.definiteColumnStartEnd();
-            maximumColumnIndex = std::max({ maximumColumnIndex, columnStart, columnEnd });
+        if (item.hasDefiniteNonAutoFlowPosition()) {
+            auto nonAutoFlowRange = item.definiteNonAutoFlowRange();
+            maximumNonAutoFlowIndex = std::max({ maximumNonAutoFlowIndex, nonAutoFlowRange.begin(), nonAutoFlowRange.end() });
         }
     };
 
-    for (const auto& item : unplacedGridItems.nonAutoPositionedItems)
+    for (auto& item : unplacedGridItems | std::views::filter(isNonAutoPositioned))
         updateGridBounds(item);
-    for (const auto& item : unplacedGridItems.definiteRowPositionedItems)
+    for (auto& item : unplacedGridItems | std::views::filter(isDefiniteAutoFlowPositioned))
         updateGridBounds(item);
 
-    // The implicit grid always starts with at least one row. Grid coverage guarantees at least one
-    // in-flow grid item, and every item occupies at least one row, so placement would end up
-    // creating this row regardless. Starting with it means the grid matrix is never empty, which
-    // lets the column count always be read from the matrix itself.
-    maximumRowIndex = std::max<size_t>(maximumRowIndex, 1);
+    // The implicit grid always starts with at least one auto-flow track. Grid coverage guarantees at least one
+    // in-flow grid item, and every item occupies at least one auto-flow track, so placement would end up
+    // creating this track regardless.
+    maximumAutoFlowIndex = std::max<size_t>(maximumAutoFlowIndex, 1);
 
     return {
-        maximumColumnIndex,
-        maximumRowIndex
+        maximumNonAutoFlowIndex,
+        maximumAutoFlowIndex
     };
 }
 
-ImplicitGrid ImplicitGrid::createInitialGrid(const UnplacedGridItems& unplacedGridItems, LeadingImplicitTracks leadingImplicitTracks, size_t explicitColumnsCount, size_t explicitRowsCount)
+ImplicitGrid ImplicitGrid::createInitialGrid(const UnplacedGridItems& unplacedGridItems, size_t leadingNonAutoFlowTracksCount, size_t leadingAutoFlowTracksCount, size_t explicitNonAutoFlowTracksCount, size_t explicitAutoFlowTracksCount)
 {
     auto initialDimensions = calculateInitialImplicitGridDimensions(
-        unplacedGridItems, leadingImplicitTracks, explicitColumnsCount, explicitRowsCount);
+        unplacedGridItems, leadingNonAutoFlowTracksCount, leadingAutoFlowTracksCount, explicitNonAutoFlowTracksCount, explicitAutoFlowTracksCount);
 
-    ImplicitGrid implicitGrid(initialDimensions.totalColumnsCount, initialDimensions.totalRowsCount);
-    // 3. Determine the columns in the implicit grid.
-    implicitGrid.determineImplicitGridColumns(unplacedGridItems.autoPositionedItems);
+    ImplicitGrid implicitGrid(initialDimensions.totalNonAutoFlowTracksCount, initialDimensions.totalAutoFlowTracksCount);
+    // 3. Determine the non-auto-flow tracks in the implicit grid (the columns for grid-auto-flow: row).
+    implicitGrid.determineImplicitGridNonAutoFlowTracks(unplacedGridItems);
 
     return implicitGrid;
 }
 
-void ImplicitGrid::insertUnplacedGridItem(const UnplacedGridItem& unplacedGridItem)
+GridAutoFlowRelativeAreaLines ImplicitGrid::insertUnplacedGridItem(const UnplacedGridItem& unplacedGridItem)
 {
     // https://drafts.csswg.org/css-grid/#common-uses-numeric
-    auto [columnStart, columnEnd] = unplacedGridItem.definiteColumnStartEnd();
-    auto [rowStart, rowEnd] = unplacedGridItem.definiteRowStartEnd();
-
-    // Multi-cell items (spanning multiple columns) are not yet supported.
-    if (columnEnd - columnStart > 1) {
-        ASSERT_NOT_IMPLEMENTED_YET();
-        return;
-    }
-
-    // Multi-cell items (spanning multiple rows) are not yet supported.
-    if (rowEnd - rowStart > 1) {
-        ASSERT_NOT_IMPLEMENTED_YET();
-        return;
-    }
-
-    auto columnsRange = WTF::Range(columnStart, columnEnd);
-    auto rowsRange = WTF::Range(rowStart, rowEnd);
-    for (auto rowIndex = rowsRange.begin(); rowIndex < rowsRange.end(); ++rowIndex) {
-        for (auto columnIndex = columnsRange.begin(); columnIndex < columnsRange.end(); ++columnIndex)
-            m_gridMatrix[rowIndex][columnIndex].append(unplacedGridItem);
-    }
-
+    // The initial grid bounds already cover every definitely placed item, spans included.
+    return markAreaAsOccupied(unplacedGridItem.definiteNonAutoFlowRange(), unplacedGridItem.definiteAutoFlowRange());
 }
 
-GridAreas ImplicitGrid::gridAreas() const
-{
-    GridAreas gridAreas;
-    gridAreas.reserveInitialCapacity(rowsCount() * columnsCount());
-
-    for (size_t rowIndex = 0; rowIndex < m_gridMatrix.size(); ++rowIndex) {
-        for (size_t columnIndex = 0; columnIndex < m_gridMatrix[rowIndex].size(); ++columnIndex) {
-
-            const auto& gridCell = m_gridMatrix[rowIndex][columnIndex];
-            for (const auto& unplacedGridItem : gridCell) {
-                gridAreas.ensure(unplacedGridItem, [&]() {
-                    return GridAreaLines { columnIndex, columnIndex + 1, rowIndex, rowIndex + 1 };
-                });
-            }
-        }
-    }
-    return gridAreas;
-}
-
-void ImplicitGrid::insertDefiniteRowItem(const UnplacedGridItem& unplacedGridItem, GridAutoFlowOptions autoFlowOptions)
+GridAutoFlowRelativeAreaLines ImplicitGrid::insertDefiniteAutoFlowItem(const UnplacedGridItem& unplacedGridItem, PackingStrategy packingStrategy)
 {
     // Step 2 of CSS Grid auto-placement algorithm:
-    // Process items locked to a given row (definite row position, auto column position)
+    // Process items locked to a given auto-flow track (definite auto-flow position, auto non-auto-flow position)
     // See: https://www.w3.org/TR/css-grid-1/#auto-placement-algo
 
-    auto columnSpan = unplacedGridItem.columnSpanSize();
-    // FIXME: Support multi-column spans
-    ASSERT(columnSpan == 1);
+    ASSERT(unplacedGridItem.hasDefiniteAutoFlowPosition() && !unplacedGridItem.hasDefiniteNonAutoFlowPosition());
+    auto autoFlowRange = unplacedGridItem.definiteAutoFlowRange();
 
-    ASSERT(unplacedGridItem.hasDefiniteRowPosition() && !unplacedGridItem.hasDefiniteColumnPosition());
-    auto [rowStart, rowEnd] = unplacedGridItem.definiteRowStartEnd();
-    // FIXME: Support multi-row spans
-    ASSERT(rowEnd - rowStart == 1);
+    auto nonAutoFlowSpan = unplacedGridItem.nonAutoFlowSpanSize();
+    std::optional<size_t> nonAutoFlowPosition = findNonAutoFlowPositionForDefiniteAutoFlowItem(autoFlowRange, nonAutoFlowSpan, packingStrategy);
 
-    std::optional<size_t> columnPosition = findColumnPositionForDefiniteRowItem(rowStart, rowEnd, columnSpan, autoFlowOptions);
-
-    if (!columnPosition) {
-        growGridColumnsToFit(columnSpan, rowStart, rowEnd);
+    if (!nonAutoFlowPosition) {
+        growNonAutoFlowTracksForDefiniteAutoFlowItem(nonAutoFlowSpan, autoFlowRange);
 
         // Retry finding position in the grown grid
-        columnPosition = findColumnPositionForDefiniteRowItem(rowStart, rowEnd, columnSpan, autoFlowOptions);
-        ASSERT(columnPosition);
-        ASSERT(isCellRangeEmpty(*columnPosition, *columnPosition + columnSpan, rowStart, rowEnd));
+        nonAutoFlowPosition = findNonAutoFlowPositionForDefiniteAutoFlowItem(autoFlowRange, nonAutoFlowSpan, packingStrategy);
+        ASSERT(nonAutoFlowPosition);
     }
 
-    insertItemInArea(unplacedGridItem, *columnPosition, *columnPosition + columnSpan, rowStart, rowEnd);
+    WTF::Range<size_t> nonAutoFlowRange { *nonAutoFlowPosition, *nonAutoFlowPosition + nonAutoFlowSpan };
+    ASSERT(isCellRangeEmpty(nonAutoFlowRange, autoFlowRange));
+    auto gridAreaLines = markAreaAsOccupied(nonAutoFlowRange, autoFlowRange);
 
-    if (autoFlowOptions.strategy != PackingStrategy::Dense) {
-        for (size_t row = rowStart; row < rowEnd; ++row)
-            m_rowCursors.set(row, *columnPosition + columnSpan);
+    if (packingStrategy != PackingStrategy::Dense) {
+        for (auto autoFlowTrack : std::views::iota(autoFlowRange.begin(), autoFlowRange.end()))
+            m_autoFlowTrackCursors.set(autoFlowTrack, nonAutoFlowRange.end());
     }
+
+    return gridAreaLines;
 }
 
 // https://drafts.csswg.org/css-grid-1/#auto-placement-algo
-// Step 3: Determine the columns in the implicit grid.
-void ImplicitGrid::determineImplicitGridColumns(const Vector<UnplacedGridItem>& autoPositionedItems)
+// Step 3: Determine the non-auto-flow tracks in the implicit grid (the columns for grid-auto-flow: row).
+void ImplicitGrid::determineImplicitGridNonAutoFlowTracks(const UnplacedGridItems& unplacedGridItems)
 {
-    size_t requiredColumns = columnsCount();
+    size_t requiredNonAutoFlowTracks = nonAutoFlowTracksCount();
+    auto autoPositionedItems = unplacedGridItems | std::views::filter(isAutoPositioned);
 
     // Part 1: "Among all the items with a definite column position, add columns to the end
-    // of the implicit grid as necessary to accommodate those items."
-    for (const auto& item : autoPositionedItems) {
-        if (item.hasDefiniteColumnPosition()) {
-            auto [columnStart, columnEnd] = item.definiteColumnStartEnd();
-            requiredColumns = std::max(requiredColumns, columnEnd);
-        }
+    // of the implicit grid as necessary to accommodate those items." (the non-auto-flow position)
+    for (auto& item : autoPositionedItems) {
+        if (item.hasDefiniteNonAutoFlowPosition())
+            requiredNonAutoFlowTracks = std::max(requiredNonAutoFlowTracks, item.definiteNonAutoFlowRange().end());
     }
 
     // Part 2: "If the largest column span among all the items without a definite column position
     // is larger than the width of the implicit grid, add columns to accommodate that column span."
-    size_t maxColumnSpan = 0;
-    for (const auto& item : autoPositionedItems) {
-        if (!item.hasDefiniteColumnPosition())
-            maxColumnSpan = std::max(maxColumnSpan, item.columnSpanSize());
+    // (the non-auto-flow span and position)
+    size_t maxNonAutoFlowSpan = 0;
+    for (auto& item : autoPositionedItems) {
+        if (!item.hasDefiniteNonAutoFlowPosition())
+            maxNonAutoFlowSpan = std::max(maxNonAutoFlowSpan, item.nonAutoFlowSpanSize());
     }
-    requiredColumns = std::max(requiredColumns, maxColumnSpan);
+    requiredNonAutoFlowTracks = std::max(requiredNonAutoFlowTracks, maxNonAutoFlowSpan);
 
     // Grow grid once to accommodate both requirements
-    if (requiredColumns > columnsCount())
-        growColumnsToFit(requiredColumns);
+    if (requiredNonAutoFlowTracks > nonAutoFlowTracksCount())
+        growNonAutoFlowTracksToFit(requiredNonAutoFlowTracks);
 }
 
 // https://drafts.csswg.org/css-grid-1/#auto-placement-algo
 // Step 4 of CSS Grid auto-placement algorithm: Position the remaining grid items
-void ImplicitGrid::insertAutoPositionedItems(const Vector<UnplacedGridItem>& autoPositionedItems, GridAutoFlowOptions autoFlowOptions)
+GridAutoFlowRelativeAreaLines ImplicitGrid::insertAutoPositionedItem(const UnplacedGridItem& item, PackingStrategy packingStrategy)
 {
-    if (autoFlowOptions.direction != GridAutoFlowDirection::Row) {
-        ASSERT_NOT_IMPLEMENTED_YET();
-        return;
-    }
-
-    // Process each auto-positioned item with the appropriate search strategy
-    for (const auto& item : autoPositionedItems) {
-        // Multi-span items should be blocked by coverage check in LayoutIntegrationGridCoverage.cpp
-        ASSERT(item.rowSpanSize() == 1 && item.columnSpanSize() == 1);
-
-        if (item.hasDefiniteColumnPosition())
-            placeAutoPositionedItemWithDefiniteColumn(item, autoFlowOptions);
-        else
-            placeAutoPositionedItemWithAutoColumnAndRow(item, autoFlowOptions);
-    }
+    if (item.hasDefiniteNonAutoFlowPosition())
+        return placeAutoPositionedItemWithDefiniteNonAutoFlowPosition(item, packingStrategy);
+    return placeAutoPositionedItemWithAutoPositionInBothAxes(item, packingStrategy);
 }
 
-std::optional<size_t> ImplicitGrid::findFirstAvailableColumnPosition(size_t rowStart, size_t rowEnd, size_t columnSpan, size_t startSearchColumn) const
+std::optional<size_t> ImplicitGrid::findFirstAvailableNonAutoFlowPosition(WTF::Range<size_t> autoFlowRange, size_t nonAutoFlowSpan, size_t startSearchPosition) const
 {
-    auto currentColumnsCount = columnsCount();
+    auto currentNonAutoFlowTracksCount = nonAutoFlowTracksCount();
 
     // If we can't fit the span starting from the search position, signal that we need to grow the grid
-    if (startSearchColumn + columnSpan > currentColumnsCount)
+    if (startSearchPosition + nonAutoFlowSpan > currentNonAutoFlowTracksCount)
         return std::nullopt;
 
     // Search within existing grid bounds
-    for (size_t columnStart = startSearchColumn; columnStart <= currentColumnsCount - columnSpan; ++columnStart) {
-        if (isCellRangeEmpty(columnStart, columnStart + columnSpan, rowStart, rowEnd))
-            return columnStart;
+    for (size_t nonAutoFlowStart = startSearchPosition; nonAutoFlowStart <= currentNonAutoFlowTracksCount - nonAutoFlowSpan; ++nonAutoFlowStart) {
+        if (isCellRangeEmpty({ nonAutoFlowStart, nonAutoFlowStart + nonAutoFlowSpan }, autoFlowRange))
+            return nonAutoFlowStart;
     }
     // If we are unable to find a valid position, signal that we need to grow the grid.
     return std::nullopt;
 }
-std::optional<size_t> ImplicitGrid::findColumnPositionForDefiniteRowItem(size_t rowStart, size_t rowEnd, size_t columnSpan, GridAutoFlowOptions autoFlowOptions) const
+
+std::optional<size_t> ImplicitGrid::findNonAutoFlowPositionForDefiniteAutoFlowItem(WTF::Range<size_t> autoFlowRange, size_t nonAutoFlowSpan, PackingStrategy packingStrategy) const
 {
-    if (autoFlowOptions.strategy == PackingStrategy::Dense) {
-        // Dense packing: always start searching from column 0
-        return findFirstAvailableColumnPosition(rowStart, rowEnd, columnSpan, 0);
+    if (packingStrategy == PackingStrategy::Dense) {
+        // Dense packing: always start searching from the first non-auto-flow track
+        return findFirstAvailableNonAutoFlowPosition(autoFlowRange, nonAutoFlowSpan, 0);
     }
-    // Sparse packing: use per-row cursors to maintain placement order
-    // For multi-row items, use the maximum cursor position across all spanned rows
-    ASSERT(autoFlowOptions.strategy == PackingStrategy::Sparse);
-    size_t startSearchColumn = 0;
-    for (size_t row = rowStart; row < rowEnd; ++row)
-        startSearchColumn = std::max(startSearchColumn, m_rowCursors.get(row));
-    return findFirstAvailableColumnPosition(rowStart, rowEnd, columnSpan, startSearchColumn);
+    // Sparse packing: use per-auto-flow-track cursors to maintain placement order
+    // For items spanning several auto-flow tracks, use the maximum cursor position across all spanned tracks
+    ASSERT(packingStrategy == PackingStrategy::Sparse);
+    size_t startSearchPosition = 0;
+    for (auto autoFlowTrack : std::views::iota(autoFlowRange.begin(), autoFlowRange.end()))
+        startSearchPosition = std::max(startSearchPosition, m_autoFlowTrackCursors.get(autoFlowTrack));
+    return findFirstAvailableNonAutoFlowPosition(autoFlowRange, nonAutoFlowSpan, startSearchPosition);
 }
 
-void ImplicitGrid::growGridColumnsToFit(size_t columnSpan, size_t rowStart, size_t rowEnd)
+void ImplicitGrid::growNonAutoFlowTracksForDefiniteAutoFlowItem(size_t nonAutoFlowSpan, WTF::Range<size_t> autoFlowRange)
 {
-    auto currentColumnsCount = columnsCount();
-
-    // Find the last occupied column in the spanned rows
-    size_t lastOccupiedColumn = 0;
-    for (size_t row = rowStart; row < rowEnd; ++row) {
-        for (size_t column = currentColumnsCount; column > 0; --column) {
-            if (!m_gridMatrix[row][column - 1].isEmpty()) {
-                lastOccupiedColumn = std::max(lastOccupiedColumn, column - 1);
+    // Only reached when the item does not fit in any of the existing non-auto-flow tracks, so it has to go
+    // past everything already in the auto-flow tracks it spans. An earlier gap is no use: the item needs the
+    // same non-auto-flow tracks free in every spanned auto-flow track, and the caller already searched for such a run.
+    // The track is optional so that auto-flow tracks which are still empty stay distinguishable from ones
+    // whose very first cell is occupied.
+    std::optional<size_t> lastOccupiedNonAutoFlowTrack;
+    for (auto autoFlowTrack : std::views::iota(autoFlowRange.begin(), autoFlowRange.end())) {
+        for (size_t nonAutoFlowTrack = nonAutoFlowTracksCount(); nonAutoFlowTrack > 0; --nonAutoFlowTrack) {
+            if (m_gridMatrix[autoFlowTrack].quickGet(nonAutoFlowTrack - 1)) {
+                lastOccupiedNonAutoFlowTrack = std::max(lastOccupiedNonAutoFlowTrack.value_or(0), nonAutoFlowTrack - 1);
                 break;
             }
         }
     }
 
-    size_t minimumColumnsNeeded = lastOccupiedColumn + 1 + columnSpan;
-    for (auto& row : m_gridMatrix)
-        row.resize(minimumColumnsNeeded);
+    // The item starts right after the last occupied cell, or at the very first non-auto-flow track when none
+    // of the spanned auto-flow tracks hold anything yet.
+    auto nonAutoFlowStart = lastOccupiedNonAutoFlowTrack ? *lastOccupiedNonAutoFlowTrack + 1 : 0;
+    growNonAutoFlowTracksToFit(nonAutoFlowStart + nonAutoFlowSpan);
 }
 
-bool ImplicitGrid::isCellRangeEmpty(size_t columnStart, size_t columnEnd, size_t rowStart, size_t rowEnd) const
+bool ImplicitGrid::isCellRangeEmpty(WTF::Range<size_t> nonAutoFlowRange, WTF::Range<size_t> autoFlowRange) const
 {
-    for (size_t row = rowStart; row < rowEnd; ++row) {
-        for (size_t column = columnStart; column < columnEnd; ++column) {
-            if (!m_gridMatrix[row][column].isEmpty())
+    for (auto autoFlowTrack : std::views::iota(autoFlowRange.begin(), autoFlowRange.end())) {
+        for (auto nonAutoFlowTrack : std::views::iota(nonAutoFlowRange.begin(), nonAutoFlowRange.end())) {
+            if (m_gridMatrix[autoFlowTrack].quickGet(nonAutoFlowTrack))
                 return false;
         }
     }
     return true;
 }
 
-void ImplicitGrid::insertItemInArea(const UnplacedGridItem& unplacedGridItem, size_t columnStart, size_t columnEnd, size_t rowStart, size_t rowEnd)
+GridAutoFlowRelativeAreaLines ImplicitGrid::markAreaAsOccupied(WTF::Range<size_t> nonAutoFlowRange, WTF::Range<size_t> autoFlowRange)
 {
-    for (size_t row = rowStart; row < rowEnd; ++row) {
-        for (size_t column = columnStart; column < columnEnd; ++column)
-            m_gridMatrix[row][column].append(unplacedGridItem);
+    // Every caller is responsible for growing the implicit grid to cover the area first.
+    RELEASE_ASSERT_WITH_SECURITY_IMPLICATION(nonAutoFlowRange.end() <= nonAutoFlowTracksCount() && autoFlowRange.end() <= autoFlowTracksCount());
+
+    for (auto autoFlowTrack : std::views::iota(autoFlowRange.begin(), autoFlowRange.end())) {
+        for (auto nonAutoFlowTrack : std::views::iota(nonAutoFlowRange.begin(), nonAutoFlowRange.end()))
+            m_gridMatrix[autoFlowTrack].quickSet(nonAutoFlowTrack);
+    }
+
+    return { nonAutoFlowRange.begin(), nonAutoFlowRange.end(), autoFlowRange.begin(), autoFlowRange.end() };
+}
+
+void ImplicitGrid::growNonAutoFlowTracksToFit(size_t requiredCount)
+{
+    if (requiredCount > m_nonAutoFlowTracksCount) {
+        // ensureSize() zeroes the bits it adds, and bits past the current width are never set, so
+        // the widened part of each auto-flow track always reads as unoccupied.
+        for (auto& autoFlowTrack : m_gridMatrix)
+            autoFlowTrack.ensureSize(requiredCount);
+        m_nonAutoFlowTracksCount = requiredCount;
     }
 }
 
-void ImplicitGrid::growColumnsToFit(size_t requiredCount)
+void ImplicitGrid::growAutoFlowTracksToFit(size_t requiredAutoFlowIndex)
 {
-    if (requiredCount > columnsCount()) {
-        for (auto& row : m_gridMatrix)
-            row.resize(requiredCount);
-    }
-}
-
-void ImplicitGrid::growRowsToFit(size_t requiredRowIndex)
-{
-    while (requiredRowIndex >= rowsCount())
-        m_gridMatrix.append(Vector<GridCell>(columnsCount()));
+    while (requiredAutoFlowIndex >= autoFlowTracksCount())
+        m_gridMatrix.append(AutoFlowTrack(m_nonAutoFlowTracksCount));
 }
 
 // FIXME: optimize cursor setting by setting to an empty slot instead of to the start for dense placement.
-void ImplicitGrid::placeAutoPositionedItemWithDefiniteColumn(const UnplacedGridItem& item, GridAutoFlowOptions autoFlowOptions)
+GridAutoFlowRelativeAreaLines ImplicitGrid::placeAutoPositionedItemWithDefiniteNonAutoFlowPosition(const UnplacedGridItem& item, PackingStrategy packingStrategy)
 {
-    ASSERT(item.hasDefiniteColumnPosition());
-    ASSERT(!item.hasDefiniteRowPosition());
+    ASSERT(item.hasDefiniteNonAutoFlowPosition());
+    ASSERT(!item.hasDefiniteAutoFlowPosition());
 
-    // Items with definite column position and auto row position
-    // Search vertically down the specified column.
-    auto [columnStart, columnEnd] = item.definiteColumnStartEnd();
-    auto rowSpan = item.rowSpanSize();
+    // Items with definite non-auto-flow position and auto auto-flow position
+    // Search along the auto-flow tracks, at the specified non-auto-flow tracks.
+    auto nonAutoFlowRange = item.definiteNonAutoFlowRange();
+    auto autoFlowSpan = item.autoFlowSpanSize();
 
-    if (autoFlowOptions.strategy == PackingStrategy::Dense) {
-        // Set the row position of the cursor to the start-most row line in the implicit grid.
-        m_autoPlacementCursorRow = 0;
+    // Step 3 grew the implicit grid to cover the non-auto-flow end line of every item in this step that
+    // has a definite non-auto-flow position, so the cells this searches are always in bounds.
+    RELEASE_ASSERT_WITH_SECURITY_IMPLICATION(nonAutoFlowRange.end() <= nonAutoFlowTracksCount());
+
+    if (packingStrategy == PackingStrategy::Dense) {
+        // Set the auto-flow position of the cursor to the start-most auto-flow line in the implicit grid.
+        m_autoPlacementCursorAutoFlowPosition = 0;
     } else {
-        // Sparse packing: Check if we would be going backwards (to earlier column)
-        // If so, advance the row count to avoid backtracking.
-        if (columnStart < m_autoPlacementCursorColumn)
-            ++m_autoPlacementCursorRow;
+        // Sparse packing: Check if we would be going backwards (to an earlier non-auto-flow track)
+        // If so, advance the auto-flow position to avoid backtracking.
+        if (nonAutoFlowRange.begin() < m_autoPlacementCursorNonAutoFlowPosition)
+            ++m_autoPlacementCursorAutoFlowPosition;
     }
 
-    // "Set the column position of the cursor to the grid item's column-start line."
-    m_autoPlacementCursorColumn = columnStart;
+    // "Set the column position of the cursor to the grid item's column-start line." (the non-auto-flow position and start line)
+    m_autoPlacementCursorNonAutoFlowPosition = nonAutoFlowRange.begin();
 
-    // Increment the cursor's row position until a value is found where the grid item
-    // does not overlap any occupied grid cells (creating new rows in the implicit grid as necessary).
+    // Increment the cursor's auto-flow position until a value is found where the grid item
+    // does not overlap any occupied grid cells (creating new auto-flow tracks in the implicit grid as necessary).
     while (true) {
-        growRowsToFit(m_autoPlacementCursorRow + rowSpan - 1);
+        growAutoFlowTracksToFit(m_autoPlacementCursorAutoFlowPosition + autoFlowSpan - 1);
 
-        if (isCellRangeEmpty(columnStart, columnEnd, m_autoPlacementCursorRow, m_autoPlacementCursorRow + rowSpan)) {
-            // Set the item's row-start line to the cursor's row position.
-            insertItemInArea(item, columnStart, columnEnd,
-                m_autoPlacementCursorRow, m_autoPlacementCursorRow + rowSpan);
-            // Cursor remains at the placed position (row at placed row, column was already set).
-            break;
+        WTF::Range<size_t> autoFlowRange { m_autoPlacementCursorAutoFlowPosition, m_autoPlacementCursorAutoFlowPosition + autoFlowSpan };
+        if (isCellRangeEmpty(nonAutoFlowRange, autoFlowRange)) {
+            // Set the item's auto-flow start line to the cursor's auto-flow position. The cursor stays where the
+            // item landed (auto-flow position at the placed track, non-auto-flow position was already set).
+            return markAreaAsOccupied(nonAutoFlowRange, autoFlowRange);
         }
 
-        // Try next row down this column.
-        ++m_autoPlacementCursorRow;
+        // Try the next auto-flow track.
+        ++m_autoPlacementCursorAutoFlowPosition;
     }
 }
 
 // FIXME: optimize cursor setting by setting to an empty slot instead of to the start for dense placement.
-void ImplicitGrid::placeAutoPositionedItemWithAutoColumnAndRow(const UnplacedGridItem& item, GridAutoFlowOptions autoFlowOptions)
+GridAutoFlowRelativeAreaLines ImplicitGrid::placeAutoPositionedItemWithAutoPositionInBothAxes(const UnplacedGridItem& item, PackingStrategy packingStrategy)
 {
-    ASSERT(!item.hasDefiniteColumnPosition() && !item.hasDefiniteRowPosition());
+    ASSERT(!item.hasDefiniteNonAutoFlowPosition() && !item.hasDefiniteAutoFlowPosition());
 
-    auto rowSpan = item.rowSpanSize();
-    auto columnSpan = item.columnSpanSize();
+    auto autoFlowSpan = item.autoFlowSpanSize();
+    auto nonAutoFlowSpan = item.nonAutoFlowSpanSize();
+
+    // Step 3 widened the implicit grid to the largest non-auto-flow span among the items in this step
+    // without a definite non-auto-flow position, so an auto-flow track always has room for this item
+    // and the search below terminates.
+    ASSERT(nonAutoFlowSpan <= nonAutoFlowTracksCount());
 
     // Position items with automatic grid position in both axes.
-    // Search left-to-right, top-to-bottom.
-    if (autoFlowOptions.strategy == PackingStrategy::Dense) {
-        // Set the row position of the cursor to the start-most position in the implicit grid.
-        m_autoPlacementCursorRow = 0;
-        m_autoPlacementCursorColumn = 0;
+    // Search along the non-auto-flow tracks, then along the auto-flow tracks.
+    if (packingStrategy == PackingStrategy::Dense) {
+        // Set the cursor to the start-most position in the implicit grid.
+        m_autoPlacementCursorAutoFlowPosition = 0;
+        m_autoPlacementCursorNonAutoFlowPosition = 0;
     }
 
-    // Increment the column position of the auto-placement cursor until either this item's grid area
-    // does not overlap any occupied grid cells, or the cursor's column position, plus the item's column span,
-    // overflow the number of columns in the implicit grid, then move the cursor to the start of the next row.
+    // Increment the non-auto-flow position of the auto-placement cursor until either this item's grid area
+    // does not overlap any occupied grid cells, or the cursor's non-auto-flow position, plus the item's non-auto-flow span,
+    // overflow the number of non-auto-flow tracks in the implicit grid, then move the cursor to the start of the next auto-flow track.
     while (true) {
-        // Check if we need to move to a new row.
-        if (m_autoPlacementCursorColumn + columnSpan > columnsCount()) {
-            // Advance to next row, reset column to 0.
-            ++m_autoPlacementCursorRow;
-            m_autoPlacementCursorColumn = 0;
+        // Check if we need to move to a new auto-flow track.
+        if (m_autoPlacementCursorNonAutoFlowPosition + nonAutoFlowSpan > nonAutoFlowTracksCount()) {
+            // Advance to the next auto-flow track, reset the non-auto-flow position to 0.
+            ++m_autoPlacementCursorAutoFlowPosition;
+            m_autoPlacementCursorNonAutoFlowPosition = 0;
         }
 
-        // Ensure the grid has enough rows before checking if the range is empty.
-        growRowsToFit(m_autoPlacementCursorRow + rowSpan - 1);
+        // Ensure the grid has enough auto-flow tracks before checking if the range is empty.
+        growAutoFlowTracksToFit(m_autoPlacementCursorAutoFlowPosition + autoFlowSpan - 1);
 
         // Try to place at current cursor position.
-        if (isCellRangeEmpty(m_autoPlacementCursorColumn, m_autoPlacementCursorColumn + columnSpan, m_autoPlacementCursorRow, m_autoPlacementCursorRow + rowSpan)) {
-            insertItemInArea(item, m_autoPlacementCursorColumn, m_autoPlacementCursorColumn + columnSpan,
-                m_autoPlacementCursorRow, m_autoPlacementCursorRow + rowSpan);
+        WTF::Range<size_t> nonAutoFlowRange { m_autoPlacementCursorNonAutoFlowPosition, m_autoPlacementCursorNonAutoFlowPosition + nonAutoFlowSpan };
+        WTF::Range<size_t> autoFlowRange { m_autoPlacementCursorAutoFlowPosition, m_autoPlacementCursorAutoFlowPosition + autoFlowSpan };
+        if (isCellRangeEmpty(nonAutoFlowRange, autoFlowRange)) {
+            auto gridAreaLines = markAreaAsOccupied(nonAutoFlowRange, autoFlowRange);
             // Sparse packing: Advance cursor past this item to maintain document order.
             // Spec: "Set the auto-placement cursor to the end of the item's grid area."
             // Dense packing: Cursor will be reset to (0, 0) before the next fully-auto item.
-            if (autoFlowOptions.strategy == PackingStrategy::Sparse)
-                m_autoPlacementCursorColumn += columnSpan;
-            return;
+            if (packingStrategy == PackingStrategy::Sparse)
+                m_autoPlacementCursorNonAutoFlowPosition += nonAutoFlowSpan;
+            return gridAreaLines;
         }
-        // Spec: "Increment the column position of the auto-placement cursor."
-        ++m_autoPlacementCursorColumn;
+        // Spec: "Increment the column position of the auto-placement cursor." (the non-auto-flow position)
+        ++m_autoPlacementCursorNonAutoFlowPosition;
     }
 }
 
-} // namespace Layout
-} // namespace WebCore
+} // namespace WebCore::Layout

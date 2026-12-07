@@ -26,13 +26,16 @@
 #include "Lexer.h"
 
 #include "BuiltinNames.h"
+#include "DecimalNumberScanner.h"
 #include "Identifier.h"
 #include "KeywordLookup.h"
 #include "Lexer.lut.h"
 #include "ParseInt.h"
+#include "SourceCharacters.h"
 #include <limits.h>
 #include <string.h>
 #include <wtf/Assertions.h>
+#include <wtf/FastFloat.h>
 #include <wtf/HexNumber.h>
 #include <wtf/MathExtras.h>
 #include <wtf/dtoa.h>
@@ -41,11 +44,6 @@
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
 namespace JSC {
-
-constinit const WTF::BitSet<256> whiteSpaceTable = makeLatin1CharacterBitSet(
-    [](Latin1Character ch) {
-        return ch == ' ' || ch == '\t' || ch == 0xB || ch == 0xC || ch == 0xA0;
-    });
 
 bool isLexerKeyword(const Identifier& identifier)
 {
@@ -504,13 +502,12 @@ template <typename T>
 Lexer<T>::Lexer(VM& vm, JSParserBuiltinMode builtinMode, JSParserScriptMode scriptMode)
     : m_vm(vm)
     , m_parsingBuiltinFunction(builtinMode == JSParserBuiltinMode::Builtin || Options::exposePrivateIdentifiers())
-    , m_positionBeforeLastNewline(0, 0, 0)
     , m_isReparsingFunction(false)
     , m_scriptMode(scriptMode)
 {
 }
 
-static inline JSTokenType NODELETE tokenTypeForIntegerLikeToken(double doubleValue)
+NODELETE static inline JSTokenType tokenTypeForIntegerLikeToken(double doubleValue)
 {
     if ((doubleValue || !std::signbit(doubleValue)) && truncateDoubleToInt64(doubleValue) == doubleValue)
         return INTEGER;
@@ -554,8 +551,6 @@ template <typename T>
 void Lexer<T>::setCode(const SourceCode& source, ParserArena* arena)
 {
     m_arena = &arena->identifierArena();
-    
-    m_lineNumber = source.firstLine().oneBasedInt();
 
     StringView sourceString = source.provider()->source();
 
@@ -571,7 +566,6 @@ void Lexer<T>::setCode(const SourceCode& source, ParserArena* arena)
     m_codeEnd = m_codeStart + source.endOffset();
     m_error = false;
     m_atLineStart = true;
-    m_lineStart = m_code;
     m_lexErrorMessage = String();
     m_sourceURLDirective = String();
     m_sourceMappingURLDirective = String();
@@ -591,7 +585,6 @@ template <typename T>
 template <int shiftAmount> ALWAYS_INLINE void Lexer<T>::internalShift()
 {
     m_code += shiftAmount;
-    ASSERT(currentOffset() >= currentLineStartOffset());
     m_current = *m_code;
 }
 
@@ -621,7 +614,7 @@ ALWAYS_INLINE T Lexer<T>::peek(int offset) const
 {
     ASSERT(offset > 0 && offset < 5);
     const T* code = m_code + offset;
-    return (code < m_codeEnd) ? *code : 0;
+    return (code < m_codeEnd) ? *code : T { };
 }
 
 struct ParsedUnicodeEscapeValue {
@@ -718,15 +711,11 @@ void Lexer<T>::shiftLineTerminator()
 {
     ASSERT(isLineTerminator(m_current));
 
-    m_positionBeforeLastNewline = currentPosition();
     T prev = m_current;
     shift();
 
-    if (prev == '\r' && m_current == '\n')
+    if (isCRLFPair(prev, m_current))
         shift();
-
-    ++m_lineNumber;
-    m_lineStart = m_code;
 }
 
 static ALWAYS_INLINE bool isRestrKeyword(JSTokenType token)
@@ -771,7 +760,7 @@ static ALWAYS_INLINE bool cannotBeIdentStart(char16_t c)
 {
     if (isLatin1(c)) [[likely]]
         return cannotBeIdentStart(static_cast<Latin1Character>(c));
-    return Lexer<char16_t>::isWhiteSpace(c) || Lexer<char16_t>::isLineTerminator(c);
+    return isWhiteSpace(c) || isLineTerminator(c);
 }
 
 static NEVER_INLINE bool isNonLatin1IdentPart(char32_t c)
@@ -810,7 +799,7 @@ static ALWAYS_INLINE bool cannotBeIdentPartOrEscapeStart(char16_t c)
 {
     if (isLatin1(c)) [[likely]]
         return cannotBeIdentPartOrEscapeStart(static_cast<Latin1Character>(c));
-    return Lexer<char16_t>::isWhiteSpace(c) || Lexer<char16_t>::isLineTerminator(c);
+    return isWhiteSpace(c) || isLineTerminator(c);
 }
 
 
@@ -925,7 +914,7 @@ template<typename CharacterType> inline void Lexer<CharacterType>::recordUnicode
 }
 
 #if ASSERT_ENABLED
-bool isSafeBuiltinIdentifier(VM& vm, const Identifier* ident)
+bool isSafeBuiltinIdentifier(UniquedStringImpl* ident)
 {
     if (!ident)
         return true;
@@ -933,13 +922,13 @@ bool isSafeBuiltinIdentifier(VM& vm, const Identifier* ident)
      * be used as a safety net while implementing builtins.
      */
     // FIXME: How can a debug-only assertion be a safety net?
-    if (*ident == vm.propertyNames->builtinNames().callPublicName())
+    if (ident == Identifiers::callAtom().impl())
         return false;
-    if (*ident == vm.propertyNames->builtinNames().applyPublicName())
+    if (ident == Identifiers::applyAtom().impl())
         return false;
-    if (*ident == vm.propertyNames->eval)
+    if (ident == Identifiers::evalAtom().impl())
         return false;
-    if (*ident == vm.propertyNames->Function)
+    if (ident == Identifiers::FunctionAtom().impl())
         return false;
     return true;
 }
@@ -1003,7 +992,7 @@ template <bool shouldCreateIdentifier> ALWAYS_INLINE JSTokenType Lexer<Latin1Cha
 
     auto* found = SIMD::find(std::span { currentSourcePtr(), m_codeEnd }, vectorMatch, scalarMatch);
     m_code = found;
-    m_current = (found < m_codeEnd) ? *found : 0;
+    m_current = (found < m_codeEnd) ? *found : Latin1Character { };
 
     // Scalar fallback for non-ASCII Latin1 identifier parts
     while (isIdentPart(m_current))
@@ -1012,26 +1001,24 @@ template <bool shouldCreateIdentifier> ALWAYS_INLINE JSTokenType Lexer<Latin1Cha
     if (m_current == '\\') [[unlikely]]
         return parseIdentifierSlowCase<shouldCreateIdentifier>(tokenData, lexerFlags, strictMode, identifierStart);
 
-    const Identifier* ident = nullptr;
-    
+    SUPPRESS_UNCOUNTED_LOCAL UniquedStringImpl* ident = nullptr;
+
     if (shouldCreateIdentifier || m_parsingBuiltinFunction) {
         std::span identifierSpan { identifierStart, static_cast<size_t>(currentSourcePtr() - identifierStart) };
         if (m_parsingBuiltinFunction && isBuiltinName) {
             if (isWellKnownSymbol)
-                ident = &m_arena->makeIdentifier(m_vm, m_vm.propertyNames->builtinNames().lookUpWellKnownSymbol(identifierSpan));
+                SUPPRESS_UNCOUNTED_LOCAL ident = m_arena->makeIdentifier(m_vm, BuiltinNames::singleton().lookUpWellKnownSymbol(identifierSpan));
             else
-                ident = &m_arena->makeIdentifier(m_vm, m_vm.propertyNames->builtinNames().lookUpPrivateName(identifierSpan));
+                SUPPRESS_UNCOUNTED_LOCAL ident = m_arena->makeIdentifier(m_vm, m_vm.lookUpPrivateName(identifierSpan));
             if (!ident)
                 return INVALID_PRIVATE_NAME_ERRORTOK;
         } else {
-            ident = makeIdentifier(identifierSpan);
+            SUPPRESS_UNCOUNTED_LOCAL ident = makeIdentifier(identifierSpan);
             if (m_parsingBuiltinFunction) {
-                if (!isSafeBuiltinIdentifier(m_vm, ident)) {
-                    m_lexErrorMessage = makeString("The use of '"_s, ident->string(), "' is disallowed in builtin functions."_s);
+                if (!isSafeBuiltinIdentifier(ident)) {
+                    m_lexErrorMessage = makeString("The use of '"_s, StringView { ident }, "' is disallowed in builtin functions."_s);
                     return ERRORTOK;
                 }
-                if (*ident == m_vm.propertyNames->undefinedKeyword)
-                    tokenData->ident = &m_vm.propertyNames->undefinedPrivateName;
             }
         }
         tokenData->ident = ident;
@@ -1042,7 +1029,7 @@ template <bool shouldCreateIdentifier> ALWAYS_INLINE JSTokenType Lexer<Latin1Cha
     if ((remaining < maxTokenLength) && !lexerFlags.contains(LexerFlags::IgnoreReservedWords)) [[unlikely]] {
         if (!isBuiltinName) {
             ASSERT(shouldCreateIdentifier);
-            const HashTableValue* entry = JSC::mainTable.entry(*ident);
+            const HashTableValue* entry = JSC::mainTable.entry(ident);
             ASSERT((remaining < maxTokenLength) || !entry);
             if (!entry)
                 return identType;
@@ -1115,31 +1102,30 @@ template <bool shouldCreateIdentifier> ALWAYS_INLINE JSTokenType Lexer<char16_t>
         return parseIdentifierSlowCase<shouldCreateIdentifier>(tokenData, lexerFlags, strictMode, identifierStart);
 
     bool isAll8Bit = !(orAllChars & ~0xff);
-    const Identifier* ident = nullptr;
-    
-    if (shouldCreateIdentifier) {
+    if constexpr (shouldCreateIdentifier) {
+        SUPPRESS_UNCOUNTED_LOCAL UniquedStringImpl* ident = nullptr;
         if (isAll8Bit)
-            ident = makeLatin1Identifier(std::span { identifierStart, currentSourcePtr() });
+            SUPPRESS_UNCOUNTED_LOCAL ident = makeLatin1Identifier(std::span { identifierStart, currentSourcePtr() });
         else
-            ident = makeIdentifier(std::span { identifierStart, currentSourcePtr() });
+            SUPPRESS_UNCOUNTED_LOCAL ident = makeIdentifier(std::span { identifierStart, currentSourcePtr() });
         tokenData->ident = ident;
-    } else
-        tokenData->ident = nullptr;
-    
-    if (isPrivateName)
-        return PRIVATENAME;
 
-    if ((remaining < maxTokenLength) && !lexerFlags.contains(LexerFlags::IgnoreReservedWords)) [[unlikely]] {
-        ASSERT(shouldCreateIdentifier);
-        const HashTableValue* entry = JSC::mainTable.entry(*ident);
-        ASSERT((remaining < maxTokenLength) || !entry);
-        if (!entry)
-            return IDENT;
-        JSTokenType token = static_cast<JSTokenType>(entry->lexerValue());
-        return (token != RESERVED_IF_STRICT) || strictMode ? token : IDENT;
+        if (isPrivateName)
+            return PRIVATENAME;
+
+        if ((remaining < maxTokenLength) && !lexerFlags.contains(LexerFlags::IgnoreReservedWords)) [[unlikely]] {
+            const HashTableValue* entry = JSC::mainTable.entry(ident);
+            ASSERT((remaining < maxTokenLength) || !entry);
+            if (!entry)
+                return IDENT;
+            JSTokenType token = static_cast<JSTokenType>(entry->lexerValue());
+            return (token != RESERVED_IF_STRICT) || strictMode ? token : IDENT;
+        }
+        return IDENT;
     }
 
-    return IDENT;
+    tokenData->ident = nullptr;
+    return isPrivateName ? PRIVATENAME : IDENT;
 }
 
 template<typename CharacterType>
@@ -1174,7 +1160,7 @@ JSTokenType Lexer<CharacterType>::parseIdentifierSlowCase(JSTokenData* tokenData
                 return character.isIncomplete() ? UNTERMINATED_IDENTIFIER_UNICODE_ESCAPE_ERRORTOK : INVALID_IDENTIFIER_UNICODE_ESCAPE_ERRORTOK;
             if (isStart ? !isIdentStart(character.value()) : !isIdentPart(character.value())) [[unlikely]]
                 return INVALID_IDENTIFIER_UNICODE_ESCAPE_ERRORTOK;
-            if (shouldCreateIdentifier)
+            if constexpr (shouldCreateIdentifier)
                 recordUnicodeCodePoint(character.value());
             identifierStart = currentSourcePtr();
             return identType;
@@ -1213,26 +1199,24 @@ JSTokenType Lexer<CharacterType>::parseIdentifierSlowCase(JSTokenData* tokenData
             return type;
     }
 
-    const Identifier* ident = nullptr;
-    if (shouldCreateIdentifier) {
+    if constexpr (shouldCreateIdentifier) {
         if (identifierStart != currentSourcePtr())
             m_buffer16.append(std::span(identifierStart, currentSourcePtr() - identifierStart));
-        ident = makeIdentifier(m_buffer16.span());
-
+        SUPPRESS_UNCOUNTED_LOCAL auto* ident = makeIdentifier(m_buffer16.span());
         tokenData->ident = ident;
-    } else
+        m_buffer16.shrink(0);
+
+        if (!lexerFlags.contains(LexerFlags::IgnoreReservedWords)) [[likely]] {
+            const HashTableValue* entry = JSC::mainTable.entry(ident);
+            if (!entry)
+                return identType;
+            JSTokenType token = static_cast<JSTokenType>(entry->lexerValue());
+            if ((token != RESERVED_IF_STRICT) || strictMode)
+                return ESCAPED_KEYWORD;
+        }
+    } else {
         tokenData->ident = nullptr;
-
-    m_buffer16.shrink(0);
-
-    if (!lexerFlags.contains(LexerFlags::IgnoreReservedWords)) [[likely]] {
-        ASSERT(shouldCreateIdentifier);
-        const HashTableValue* entry = JSC::mainTable.entry(*ident);
-        if (!entry)
-            return identType;
-        JSTokenType token = static_cast<JSTokenType>(entry->lexerValue());
-        if ((token != RESERVED_IF_STRICT) || strictMode)
-            return ESCAPED_KEYWORD;
+        m_buffer16.shrink(0);
     }
 
     return identType;
@@ -1243,7 +1227,7 @@ static ALWAYS_INLINE bool characterRequiresParseStringSlowCase(Latin1Character c
     return character < 0xE;
 }
 
-static ALWAYS_INLINE bool NODELETE characterRequiresParseStringSlowCase(char16_t character)
+NODELETE static ALWAYS_INLINE bool characterRequiresParseStringSlowCase(char16_t character)
 {
     return character < 0xE || !isLatin1(character);
 }
@@ -1252,8 +1236,6 @@ template <typename T>
 template <bool shouldBuildStrings> ALWAYS_INLINE typename Lexer<T>::StringParseResult Lexer<T>::parseString(JSTokenData* tokenData, bool strictMode)
 {
     int startingOffset = currentOffset();
-    int startingLineStartOffset = currentLineStartOffset();
-    int startingLineNumber = lineNumber();
     T stringQuoteCharacter = m_current;
     shift();
 
@@ -1294,8 +1276,7 @@ template <bool shouldBuildStrings> ALWAYS_INLINE typename Lexer<T>::StringParseR
 
     const T* found = SIMD::find(std::span { stringStart, m_codeEnd }, vectorMatch, scalarMatch);
     if (found == m_codeEnd) [[unlikely]] {
-        setOffset(startingOffset, startingLineStartOffset);
-        setLineNumber(startingLineNumber);
+        setOffset(startingOffset);
         return parseStringSlowCase<shouldBuildStrings>(tokenData, strictMode);
     }
 
@@ -1338,8 +1319,7 @@ template <bool shouldBuildStrings> ALWAYS_INLINE typename Lexer<T>::StringParseR
                     record8(convertHex(prev, m_current));
                 shift();
             } else {
-                setOffset(startingOffset, startingLineStartOffset);
-                setLineNumber(startingLineNumber);
+                setOffset(startingOffset);
                 m_buffer8.shrink(0);
                 return parseStringSlowCase<shouldBuildStrings>(tokenData, strictMode);
             }
@@ -1348,8 +1328,7 @@ template <bool shouldBuildStrings> ALWAYS_INLINE typename Lexer<T>::StringParseR
             // Retry SIMD to skip the next plain segment to an interesting character
             found = SIMD::find(std::span { stringStart, m_codeEnd }, vectorMatch, scalarMatch);
             if (found == m_codeEnd) [[unlikely]] {
-                setOffset(startingOffset, startingLineStartOffset);
-                setLineNumber(startingLineNumber);
+                setOffset(startingOffset);
                 m_buffer8.shrink(0);
                 return parseStringSlowCase<shouldBuildStrings>(tokenData, strictMode);
             }
@@ -1357,8 +1336,7 @@ template <bool shouldBuildStrings> ALWAYS_INLINE typename Lexer<T>::StringParseR
             m_current = *found;
 
             if (characterRequiresParseStringSlowCase(m_current)) [[unlikely]] {
-                setOffset(startingOffset, startingLineStartOffset);
-                setLineNumber(startingLineNumber);
+                setOffset(startingOffset);
                 m_buffer8.shrink(0);
                 return parseStringSlowCase<shouldBuildStrings>(tokenData, strictMode);
             }
@@ -1366,8 +1344,7 @@ template <bool shouldBuildStrings> ALWAYS_INLINE typename Lexer<T>::StringParseR
         }
 
         if (characterRequiresParseStringSlowCase(m_current)) [[unlikely]] {
-            setOffset(startingOffset, startingLineStartOffset);
-            setLineNumber(startingLineNumber);
+            setOffset(startingOffset);
             m_buffer8.shrink(0);
             return parseStringSlowCase<shouldBuildStrings>(tokenData, strictMode);
         }
@@ -1519,13 +1496,18 @@ template <bool shouldBuildStrings> auto Lexer<T>::parseStringSlowCase(JSTokenDat
             stringStart = currentSourcePtr();
             continue;
         }
-        // Fast check for characters that require special handling.
-        // Catches 0, \n, and \r as efficiently as possible, and lets through all common ASCII characters.
-        if (m_current < 0xE) [[unlikely]] {
+        if (characterNeedsLiteralSpecialHandling(m_current)) [[unlikely]] {
             // New-line or end of input is not allowed
             if (atEnd() || m_current == '\r' || m_current == '\n') {
                 m_lexErrorMessage = "Unexpected EOF"_s;
                 return atEnd() ? StringUnterminated : StringCannotBeParsed;
+            }
+            // An unescaped LS or PS may appear in a string literal, but it does not stop being a
+            // LineTerminator (ECMA-262 #11.3): it stays part of the string's value *and* ends the
+            // line.
+            if (isLineTerminator(m_current)) {
+                shiftLineTerminator();
+                continue;
             }
             // Anything else is just a normal character
         }
@@ -1594,10 +1576,7 @@ typename Lexer<T>::StringParseResult Lexer<T>::parseTemplateLiteral(JSTokenData*
         if (m_current == '$' && peek(1) == '{')
             break;
 
-        // Fast check for characters that require special handling.
-        // Catches 0, \n, \r, 0x2028, and 0x2029 as efficiently
-        // as possible, and lets through all common ASCII characters.
-        if (((static_cast<unsigned>(m_current) - 0xE) & 0x2000)) [[unlikely]] {
+        if (characterNeedsLiteralSpecialHandling(m_current)) [[unlikely]] {
             // End of input is not allowed.
             // Unlike String, line terminator is allowed.
             if (atEnd()) {
@@ -1830,6 +1809,43 @@ ALWAYS_INLINE auto Lexer<T>::parseOctal() -> std::optional<NumberParseResult>
     return NumberParseResult { parseIntOverflow(m_buffer8.span(), 8) };
 }
 
+// Converts a decimal literal as it is scanned, rather than copying it into m_buffer8 for parseDouble. If the literal has
+// separators, a BigInt suffix, too many digits, or a syntax error, or is directly followed by an identifier, this consumes
+// nothing and returns ERRORTOK so that the general path handles it. Kept out of line so that lexing short integers, the
+// most common literals, does not pay for it.
+template <typename T>
+NEVER_INLINE JSTokenType Lexer<T>::lexDecimalWithoutSeparators(JSTokenData* tokenData, const T* start, const T* integerEnd, uint64_t integer)
+{
+    auto decimal = scanDecimalNumber<DecimalFractionSyntax::AllowsEmpty>(start, integerEnd, m_codeEnd, integer);
+    if (!decimal)
+        return ERRORTOK;
+    T next = decimal->end < m_codeEnd ? *decimal->end : T { };
+    if (!cannotBeIdentStart(next)) [[unlikely]]
+        return ERRORTOK;
+    double value = WTF::parseDoubleFromDecimalDigits(decimal->mantissa, decimal->exponent, decimal->digitCount);
+    tokenData->doubleValue = value;
+    m_code = decimal->end;
+    m_current = next;
+    if (integerEnd < m_codeEnd && *integerEnd == '.')
+        return DOUBLE;
+    return tokenTypeForIntegerLikeToken(value);
+}
+
+template <typename T>
+NEVER_INLINE JSTokenType Lexer<T>::scanDecimalArrayElementFollowedByComma(double& value, const T* start, const T* integerEnd, uint64_t integer)
+{
+    auto decimal = scanDecimalNumber<DecimalFractionSyntax::AllowsEmpty>(start, integerEnd, m_codeEnd, integer);
+    if (!decimal || decimal->end >= m_codeEnd || *decimal->end != ',')
+        return ERRORTOK;
+    value = WTF::parseDoubleFromDecimalDigits(decimal->mantissa, decimal->exponent, decimal->digitCount);
+    m_code = decimal->end + 1;
+    m_current = m_code < m_codeEnd ? *m_code : T { };
+    m_hasLineTerminatorBeforeToken = false;
+    if (*integerEnd == '.')
+        return DOUBLE;
+    return tokenTypeForIntegerLikeToken(value);
+}
+
 template <typename T>
 ALWAYS_INLINE auto Lexer<T>::parseDecimal() -> std::optional<NumberParseResult>
 {
@@ -2001,8 +2017,8 @@ ALWAYS_INLINE const Latin1Character* parseCommentDirectiveValueSIMD(const Latin1
     };
 
     auto scalarMatch = [&](auto character) ALWAYS_INLINE_LAMBDA {
-        return Lexer<Latin1Character>::isWhiteSpace(character)
-            || Lexer<Latin1Character>::isLineTerminator(character)
+        return isWhiteSpace<Latin1Character>(character)
+            || isLineTerminator<Latin1Character>(character)
             || character == '"'
             || character == '\'';
     };
@@ -2086,30 +2102,7 @@ NEVER_INLINE std::optional<JSTokenType> Lexer<T>::scanSingleLineComment(JSToken*
 
     auto endPosition = currentPosition();
 
-    using UnsignedType = SameSizeUnsignedInteger<T>;
-    constexpr auto lineFeedMask = SIMD::splat<UnsignedType>('\n');
-    constexpr auto carriageReturnMask = SIMD::splat<UnsignedType>('\r');
-    constexpr auto u2028Mask = SIMD::splat<UnsignedType>(static_cast<UnsignedType>(0x2028));
-    constexpr auto u2029Mask = SIMD::splat<UnsignedType>(static_cast<UnsignedType>(0x2029));
-    auto vectorMatch = [&](auto input) ALWAYS_INLINE_LAMBDA {
-        auto lineFeed = SIMD::equal(input, lineFeedMask);
-        auto carriageReturn = SIMD::equal(input, carriageReturnMask);
-        if constexpr (std::is_same_v<T, Latin1Character>) {
-            auto mask = SIMD::bitOr(lineFeed, carriageReturn);
-            return SIMD::findFirstNonZeroIndex(mask);
-        } else {
-            auto u2028 = SIMD::equal(input, u2028Mask);
-            auto u2029 = SIMD::equal(input, u2029Mask);
-            auto mask = SIMD::bitOr(lineFeed, carriageReturn, u2028, u2029);
-            return SIMD::findFirstNonZeroIndex(mask);
-        }
-    };
-
-    auto scalarMatch = [&](auto character) ALWAYS_INLINE_LAMBDA {
-        return isLineTerminator(character);
-    };
-
-    m_code = SIMD::find(std::span { currentSourcePtr(), m_codeEnd }, vectorMatch, scalarMatch);
+    m_code = findLineTerminator(std::span { currentSourcePtr(), m_codeEnd });
     if (m_code == m_codeEnd) {
         m_current = 0;
         fillTokenInfo(tokenRecord, endPosition);
@@ -2130,7 +2123,7 @@ NEVER_INLINE std::optional<JSTokenType> Lexer<T>::scanSingleLineComment(JSToken*
 }
 
 template <typename T>
-JSTokenType Lexer<T>::lexWithoutClearingLineTerminator(JSToken* tokenRecord, OptionSet<LexerFlags> lexerFlags, bool strictMode)
+JSTokenType Lexer<T>::lexSlow(JSToken* tokenRecord, OptionSet<LexerFlags> lexerFlags, bool strictMode)
 {
     JSTokenData* tokenData = &tokenRecord->m_data;
     ASSERT(!m_error);
@@ -2142,7 +2135,6 @@ JSTokenType Lexer<T>::lexWithoutClearingLineTerminator(JSToken* tokenRecord, Opt
 start:
     skipWhitespace();
 
-    ASSERT(currentOffset() >= currentLineStartOffset());
     tokenRecord->m_startPosition = currentPosition();
 
     Latin1Character type = m_current;
@@ -2196,10 +2188,6 @@ start:
     case  61 /* 61 = = CharacterEqual */: {
         if (peek(1) == '>') {
             token = ARROWFUNCTION;
-            tokenData->line = lineNumber();
-            tokenData->offset = currentOffset();
-            tokenData->lineStartOffset = currentLineStartOffset();
-            ASSERT(tokenData->offset >= tokenData->lineStartOffset);
             shift();
             shift();
             break;
@@ -2419,9 +2407,6 @@ start:
 
     case  40 /* 40 = ( CharacterOpenParen */: {
         token = OPENPAREN;
-        tokenData->line = lineNumber();
-        tokenData->offset = currentOffset();
-        tokenData->lineStartOffset = currentLineStartOffset();
         shift();
         break;
     }
@@ -2496,20 +2481,12 @@ start:
     }
 
     case 123 /* 123 = { CharacterOpenBrace */: {
-        tokenData->line = lineNumber();
-        tokenData->offset = currentOffset();
-        tokenData->lineStartOffset = currentLineStartOffset();
-        ASSERT(tokenData->offset >= tokenData->lineStartOffset);
         shift();
         token = OPENBRACE;
         break;
     }
 
     case 125 /* 125 = } CharacterCloseBrace */: {
-        tokenData->line = lineNumber();
-        tokenData->offset = currentOffset();
-        tokenData->lineStartOffset = currentLineStartOffset();
-        ASSERT(tokenData->offset >= tokenData->lineStartOffset);
         shift();
         token = CLOSEBRACE;
         break;
@@ -2525,6 +2502,10 @@ start:
                 break;
             }
             token = DOT;
+            break;
+        }
+        if (auto type = lexDecimalWithoutSeparators(tokenData, m_code - 1, m_code - 1, 0); type != ERRORTOK) [[likely]] {
+            token = type;
             break;
         }
         if (!parseNumberAfterDecimalPoint()) [[unlikely]] {
@@ -2575,7 +2556,7 @@ start:
             else {
                 token = BIGINT;
                 shift();
-                tokenData->bigIntString = std::get<const Identifier*>(*parseNumberResult);
+                tokenData->bigIntString = std::get<UniquedStringImpl*>(*parseNumberResult);
                 tokenData->radix = 16;
             }
 
@@ -2614,7 +2595,7 @@ start:
             else {
                 token = BIGINT;
                 shift();
-                tokenData->bigIntString = std::get<const Identifier*>(*parseNumberResult);
+                tokenData->bigIntString = std::get<UniquedStringImpl*>(*parseNumberResult);
                 tokenData->radix = 2;
             }
 
@@ -2654,7 +2635,7 @@ start:
             else {
                 token = BIGINT;
                 shift();
-                tokenData->bigIntString = std::get<const Identifier*>(*parseNumberResult);
+                tokenData->bigIntString = std::get<UniquedStringImpl*>(*parseNumberResult);
                 tokenData->radix = 8;
             }
 
@@ -2701,6 +2682,12 @@ start:
                 token = INTEGER;
                 break;
             }
+            if (m_current == '.' || isASCIIAlphaCaselessEqual(m_current, 'e')) {
+                if (auto type = lexDecimalWithoutSeparators(tokenData, m_code - 1, m_code, 0); type != ERRORTOK) [[likely]] {
+                    token = type;
+                    break;
+                }
+            }
             record8('0');
         }
         [[fallthrough]];
@@ -2725,14 +2712,20 @@ start:
                     ++ptr;
                 }
 
-                // The limit is 1 << (52 - 1) = 2251799813685248
-                const int numberOfDigitsForSafeInt52 = 15;
                 if (ptr < m_codeEnd && (*ptr != '.' && cannotBeIdentStart(*ptr)) && (ptr - start) <= numberOfDigitsForSafeInt52) {
                     tokenData->doubleValue = result;
                     token = INTEGER;
                     m_code = ptr;
                     m_current = *ptr;
                     break;
+                }
+
+                // Separators, BigInt suffixes, and identifiers cannot follow a literal that the fast path accepts.
+                if (ptr == m_codeEnd || *ptr == '.' || isASCIIAlphaCaselessEqual(*ptr, 'e') || cannotBeIdentStart(*ptr)) {
+                    if (auto type = lexDecimalWithoutSeparators(tokenData, start, ptr, result); type != ERRORTOK) [[likely]] {
+                        token = type;
+                        break;
+                    }
                 }
             }
 
@@ -2744,7 +2737,7 @@ start:
                 } else {
                     token = BIGINT;
                     shift();
-                    tokenData->bigIntString = std::get<const Identifier*>(*parseNumberResult);
+                    tokenData->bigIntString = std::get<UniquedStringImpl*>(*parseNumberResult);
                     tokenData->radix = 10;
                 }
             } else {
@@ -3138,7 +3131,7 @@ template <>
 inline void orCharacter<Latin1Character>(char16_t&, char16_t) { }
 
 template <>
-inline void NODELETE orCharacter<char16_t>(char16_t& orAccumulator, char16_t character)
+NODELETE inline void orCharacter<char16_t>(char16_t& orAccumulator, char16_t character)
 {
     orAccumulator |= character;
 }
@@ -3147,22 +3140,24 @@ template <typename T>
 JSTokenType Lexer<T>::scanRegExp(JSToken* tokenRecord, char16_t patternPrefix)
 {
     JSTokenData* tokenData = &tokenRecord->m_data;
-    ASSERT(m_buffer16.isEmpty());
 
     bool lastWasEscape = false;
     bool inBrackets = false;
     char16_t charactersOredTogether = 0;
 
+    // The pattern is taken verbatim from the source, including the prefix the caller already consumed.
+    const T* patternStart = m_code;
     if (patternPrefix) {
         ASSERT(!isLineTerminator(patternPrefix));
         ASSERT(patternPrefix != '/');
         ASSERT(patternPrefix != '[');
-        record16(patternPrefix);
+        ASSERT(patternStart > m_codeStart && patternStart[-1] == patternPrefix);
+        --patternStart;
+        orCharacter<T>(charactersOredTogether, patternPrefix);
     }
 
     while (true) {
         if (isLineTerminator(m_current) || atEnd()) {
-            m_buffer16.shrink(0);
             JSTokenType token = UNTERMINATED_REGEXP_LITERAL_ERRORTOK;
             fillTokenInfo(tokenRecord, currentPosition());
             m_error = true;
@@ -3177,7 +3172,6 @@ JSTokenType Lexer<T>::scanRegExp(JSToken* tokenRecord, char16_t patternPrefix)
         if (prev == '/' && !lastWasEscape && !inBrackets)
             break;
 
-        record16(prev);
         orCharacter<T>(charactersOredTogether, prev);
 
         if (lastWasEscape) {
@@ -3198,20 +3192,21 @@ JSTokenType Lexer<T>::scanRegExp(JSToken* tokenRecord, char16_t patternPrefix)
         }
     }
 
-    tokenData->pattern = makeRightSizedIdentifier(m_buffer16, charactersOredTogether);
-    m_buffer16.shrink(0);
+    std::span<const T> pattern { patternStart, m_code - 1 };
+    if constexpr (std::is_same_v<T, Latin1Character>)
+        tokenData->pattern = makeIdentifier(pattern);
+    else
+        tokenData->pattern = makeRightSizedIdentifier(pattern, charactersOredTogether);
 
-    ASSERT(m_buffer8.isEmpty());
+    const T* flagsStart = m_code;
     while (isLatin1(m_current)) [[likely]] {
         if (!isIdentPart(static_cast<Latin1Character>(m_current)))
             break;
-        record8(static_cast<Latin1Character>(m_current));
         shift();
     }
 
     // Normally this would not be a lex error but dealing with surrogate pairs here is annoying and it's going to be an error anyway...
     if (!isLatin1(m_current) && !isWhiteSpace(m_current) && !isLineTerminator(m_current)) [[unlikely]] {
-        m_buffer8.shrink(0);
         JSTokenType token = INVALID_IDENTIFIER_UNICODE_ERRORTOK;
         fillTokenInfo(tokenRecord, currentPosition());
         m_error = true;
@@ -3222,8 +3217,7 @@ JSTokenType Lexer<T>::scanRegExp(JSToken* tokenRecord, char16_t patternPrefix)
         return token;
     }
 
-    tokenData->flags = makeIdentifier(m_buffer8.span());
-    m_buffer8.shrink(0);
+    tokenData->flags = makeLatin1Identifier(std::span<const T> { flagsStart, m_code });
 
     // Since RegExp always ends with / or flags (IdentifierPart), m_atLineStart always becomes false.
     m_atLineStart = false;

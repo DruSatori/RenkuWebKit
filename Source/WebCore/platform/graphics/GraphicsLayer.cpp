@@ -124,7 +124,7 @@ String animatedPropertyIDAsString(AnimatedProperty property)
 }
 
 using RepaintMap = HashMap<const GraphicsLayer*, Vector<FloatRect>>;
-static RepaintMap& NODELETE repaintRectMap()
+NODELETE static RepaintMap& repaintRectMap()
 {
     static NeverDestroyed<RepaintMap> map;
     return map;
@@ -166,7 +166,7 @@ public:
     static EmptyGraphicsLayerClient& singleton();
 };
 
-EmptyGraphicsLayerClient& NODELETE EmptyGraphicsLayerClient::singleton()
+NODELETE EmptyGraphicsLayerClient& EmptyGraphicsLayerClient::singleton()
 {
     static NeverDestroyed<EmptyGraphicsLayerClient> client;
     return client;
@@ -193,6 +193,7 @@ GraphicsLayer::GraphicsLayer(Type type, GraphicsLayerClient& layerClient)
     , m_showFrameProcessBorders(false)
     , m_isMaskLayer(false)
     , m_isBackdropRoot(false)
+    , m_hidesFromScreenCapture(false)
     , m_isTrackingDisplayListReplay(false)
     , m_userInteractionEnabled(true)
     , m_canDetachBackingStore(true)
@@ -357,7 +358,7 @@ bool GraphicsLayer::replaceChild(GraphicsLayer* oldChild, Ref<GraphicsLayer>&& n
 {
     ASSERT(!newChild->parent());
     
-    GraphicsLayer* rawNewChild = newChild.ptr();
+    Ref newChildLayer = newChild;
 
     bool found = false;
     for (unsigned i = 0; i < m_children.size(); i++) {
@@ -370,8 +371,8 @@ bool GraphicsLayer::replaceChild(GraphicsLayer* oldChild, Ref<GraphicsLayer>&& n
     if (found) {
         oldChild->setParent(nullptr);
 
-        rawNewChild->removeFromParent();
-        rawNewChild->setParent(this);
+        newChildLayer->removeFromParent();
+        newChildLayer->setParent(this);
         return true;
     }
     return false;
@@ -387,7 +388,7 @@ void GraphicsLayer::removeAllChildren()
     for (auto& child : m_children)
         child->setParent(nullptr);
 
-    m_children.clear();
+    m_children.shrink(0);
 }
 
 void GraphicsLayer::removeFromParentInternal()
@@ -456,7 +457,7 @@ void GraphicsLayer::setTransform(const TransformationMatrix& matrix)
     if (m_transform)
         *m_transform = matrix;
     else
-        m_transform = makeUnique<TransformationMatrix>(matrix);
+        lazyInitialize(m_transform, makeUnique<TransformationMatrix>(matrix));
 }
 
 const TransformationMatrix& GraphicsLayer::childrenTransform() const
@@ -469,7 +470,7 @@ void GraphicsLayer::setChildrenTransform(const TransformationMatrix& matrix)
     if (m_childrenTransform)
         *m_childrenTransform = matrix;
     else
-        m_childrenTransform = makeUnique<TransformationMatrix>(matrix);
+        lazyInitialize(m_childrenTransform, makeUnique<TransformationMatrix>(matrix));
 }
 
 bool GraphicsLayer::setFilters(const FilterOperations& filters)
@@ -732,14 +733,6 @@ String GraphicsLayer::animationNameForTransition(AnimatedProperty property)
     return makeString("-|transition"_s, static_cast<int>(property), '-');
 }
 
-void GraphicsLayer::suspendAnimations(MonotonicTime)
-{
-}
-
-void GraphicsLayer::resumeAnimations()
-{
-}
-
 void GraphicsLayer::setContentsDisplayDelegate(RefPtr<GraphicsLayerContentsDisplayDelegate>&&, ContentsLayerPurpose)
 {
 }
@@ -807,7 +800,7 @@ void GraphicsLayer::setZPosition(float position)
     m_zPosition = position;
 }
 
-static inline const FilterOperations& NODELETE filterOperationsAt(const GraphicsLayerKeyframeValueList& valueList, size_t index)
+NODELETE static inline const FilterOperations& filterOperationsAt(const GraphicsLayerKeyframeValueList& valueList, size_t index)
 {
     return downcast<GraphicsLayerFilterAnimationValue>(valueList.at(index)).value();
 }
@@ -999,6 +992,14 @@ void GraphicsLayer::dumpProperties(TextStream& ts, OptionSet<LayerTreeAsTextOpti
     if (m_isBackdropRoot)
         ts << indent << "(backdropRoot "_s << m_isBackdropRoot << ")\n"_s;
 
+    if (m_hidesFromScreenCapture)
+        ts << indent << "(hidesFromScreenCapture "_s << m_hidesFromScreenCapture << ")\n"_s;
+
+#if ENABLE(SPATIAL_PORTAL)
+    if (m_isHostedInSpatialPortalScene)
+        ts << indent << "(hostedInSpatialPortalScene "_s << m_isHostedInSpatialPortalScene << ")\n"_s;
+#endif
+
     if (options & LayerTreeAsTextOptions::Debug)
         ts << indent << "(primary-layer-id "_s << primaryLayerID() << ")\n"_s;
 
@@ -1174,14 +1175,14 @@ void showGraphicsLayerTree(const WebCore::GraphicsLayer* layer)
         return;
 
     String output = layer->layerTreeAsText(WebCore::AllLayerTreeAsTextOptions);
-    WTFLogAlways("%s\n", output.utf8().data());
+    SAFE_WTFLOGALWAYS("%s\n", makeUTF8CString(output));
 
     // The tree is too large to print to the os log so save the tree output
     // to a file in case we don't have easy access to stderr.
     auto [tempFilePath, fileHandle] = FileSystem::openTemporaryFile("GraphicsLayerTree"_s);
     if (fileHandle) {
-        fileHandle.write(byteCast<uint8_t>(output.utf8().span()));
-        WTFLogAlways("Saved GraphicsLayer Tree to %s", tempFilePath.utf8().data());
+        fileHandle.write(utf8Bytes(output));
+        SAFE_WTFLOGALWAYS("Saved GraphicsLayer Tree to %s", makeUTF8CString(tempFilePath));
     } else
         WTFLogAlways("Failed to open temporary file for saving the GraphicsLayer Tree.");
 }

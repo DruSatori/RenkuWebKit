@@ -26,1006 +26,827 @@
 #include "config.h"
 #include "QuirkTable.h"
 
+#include "CSSParserContext.h"
+#include "CSSPropertyParser.h"
+#include "CSSValue.h"
+#include "Logging.h"
+#include "QuirkBehaviorDeclarations.h"
 #include <array>
+#include <wtf/Borrow.h>
+#include <wtf/EnumTraits.h>
+#include <wtf/HashMap.h>
+#include <wtf/HashSet.h>
+#include <wtf/IndexedRange.h>
+#include <wtf/JSONValues.h>
+#include <wtf/MainThread.h>
+#include <wtf/NeverDestroyed.h>
+#include <wtf/text/MakeString.h>
+#include <wtf/text/ParsingUtilities.h>
+#include <wtf/text/StringBuilder.h>
+#include <wtf/text/StringParsingBuffer.h>
 
 namespace WebCore {
 
-static constexpr std::array bbcDomains { "bbc.co.uk"_s, "bbc.com"_s };
-static constexpr std::array expediaGroupDomains {
-    "carrentals.com"_s, "cheaptickets.com"_s, "hoteis.com"_s, "hoteles.com"_s,
-    "hotels.com"_s, "mrjet.se"_s, "orbitz.com"_s, "travelocity.ca"_s,
-    "travelocity.com"_s, "wotif.co.nz"_s, "wotif.com"_s
-};
-#if ENABLE(TOUCH_EVENTS) || ENABLE(TOUCH_EVENT_REGIONS)
-static constexpr std::array naverHostsWithoutSimulatedMouseEvents { "tv.naver.com"_s, "mail.naver.com"_s, "m.naver.com"_s };
-#endif
-#if PLATFORM(COCOA)
-static constexpr std::array youTubeEmbedDomains { "youtube.com"_s, "youtube-nocookie.com"_s };
-#endif
-#if PLATFORM(IOS_FAMILY)
-static constexpr std::array claudeDomains { "claude.ai"_s, "claude.com"_s };
-#endif
-
-namespace SiteSpecificQuirks {
-using enum SiteSpecificQuirk;
-using namespace URLRefinement;
-
-static constexpr Quirk table[] = {
-#if PLATFORM(IOS) || PLATFORM(VISION)
-    // 365scores.com rdar://116491386
-    { .match = URLMatch::domain("365scores.com"_s),
-        .behaviors = { ShouldSilenceWindowResizeEventsDuringApplicationSnapshotting } },
-#endif
-
-#if ENABLE(MEDIA_STREAM)
-    // actesting.org rdar://124017544
-    { .match = URLMatch::domain("actesting.org"_s),
-        .behaviors = { ShouldEnableLegacyGetUserMediaQuirk } },
-#endif
-
-    // airindiaexpress.com https://webkit.org/b/317375
-    { .match = URLMatch::domain("airindiaexpress.com"_s),
-        .behaviors = { NeedsAirIndiaExpressLayeringQuirk } },
-
-    // Note: There is a userAgent override for rdar://117771731, see needsCustomUserAgentOverride()
-#if ENABLE(TOUCH_EVENTS) || ENABLE(TOUCH_EVENT_REGIONS)
-    // airtable.com rdar://49124313
-    { .match = URLMatch::domain("airtable.com"_s),
-        .behaviors = { ShouldDispatchSimulatedMouseEventsQuirk } },
-#endif
-
-    { .match = URLMatch::anyTopLevelDomain("amazon"_s),
-        .behaviors = {
-            // amazon.com rdar://49124529
-            ShouldDispatchSimulatedMouseEventsAssumeDefaultPreventedQuirk,
-#if PLATFORM(MAC)
-            // amazon.com rdar://128962002
-            NeedsPrimeVideoUserSelectNoneQuirk,
-#endif
-#if ENABLE(TOUCH_EVENTS) || ENABLE(TOUCH_EVENT_REGIONS)
-            // amazon.com rdar://49124313
-            ShouldDispatchSimulatedMouseEventsQuirk,
-#endif
-        },
-        .site = QuirkSite::Amazon },
-
-#if PLATFORM(IOS_FAMILY)
-    { .match = URLMatch::domain("amazon.design"_s),
-        .behaviors = { NeedsAmazonDesignMenuViewportUnitQuirk } },
-#endif
-
-    // apple.com rdar://154434137
-    // FIXME: Maybe EnsureCaptionVisibilityInFullscreenAndPictureInPicture should apply to apple.com.cn too?
-    { .match = URLMatch::domain("apple.com"_s),
-        .behaviors = { EnsureCaptionVisibilityInFullscreenAndPictureInPicture } },
-
-    // Quirk added for rdar://181007316, remove when rdar://182134549 is fixed.
-    { .match = URLMatch::anyTopLevelDomain("apple"_s).when(pathContains("/retail"_s)),
-        .behaviors = { ShouldDisableScrollAnchoringQuirk } },
-
-#if PLATFORM(IOS_FAMILY)
-    // as.com: rdar://121014613
-    { .match = URLMatch::domain("as.com"_s).when(smallScreen()),
-        .behaviors = { ShouldDisableElementFullscreenQuirk } },
-
-    // att.com rdar://55185021
-    { .match = URLMatch::domain("att.com"_s),
-        .behaviors = { ShouldUseLegacySelectPopoverDismissalBehaviorInDataActivationQuirk } },
-#endif
-
-    // Login issue on bankofamerica.com (rdar://104938789).
-    { .match = URLMatch::domain("bankofamerica.com"_s),
-        .behaviors = {
-            MaybeBypassBackForwardCache,
-        },
-        .site = QuirkSite::BankOfAmerica },
-
-    // bbc.co.uk rdar://126494734
-    // bbc.com rdar://157499149
-    { .match = URLMatch::domain(bbcDomains),
-        .behaviors = { ReturnNullPictureInPictureElementDuringFullscreenChangeQuirk } },
-
-    // bestbuy.com rdar://136235936
-    { .match = URLMatch::domain("bestbuy.com"_s),
-        .behaviors = {
-            NeedsScriptToEvaluateBeforeRunningScriptFromURLQuirk,
-        },
-        .site = QuirkSite::BestBuy },
-
-    { .match = URLMatch::domain("bing.com"_s),
-        .behaviors = {
-            // bing.com rdar://133223599
-            MaybeBypassBackForwardCache,
-            // bing.com rdar://126573838
-            NeedsMediaRewriteRangeRequestQuirk,
-        },
-        .site = QuirkSite::Bing },
-
-    // bungalow.com rdar://61658940
-    { .match = URLMatch::domain("bungalow.com"_s),
-        .behaviors = { ShouldBypassAsyncScriptDeferring } },
-
-    { .match = URLMatch::domain("capitalgroup.com"_s),
-        .behaviors = { ShouldDelayReloadWhenRegisteringServiceWorker } },
-
-#if PLATFORM(IOS_FAMILY)
-    // Remove this once rdar://139478801 is resolved.
-    { .match = URLMatch::domain("cbssports.com"_s),
-        .behaviors = {
-            ShouldSynthesizeTouchEventsAfterNonSyntheticClickQuirk,
-        },
-        .site = QuirkSite::CBSSports },
-#endif
-
-    { .match = URLMatch::hostOrSubdomainOf("ceac.state.gov"_s),
-        .behaviors = {
-#if PLATFORM(MAC)
-            // ceac.state.gov https://bugs.webkit.org/show_bug.cgi?id=193478
-            NeedsFormControlToBeMouseFocusableQuirk,
-#endif
-            // ceac.state.gov https://bugs.webkit.org/show_bug.cgi?id=311383
-            NeedsScriptToEvaluateBeforeRunningScriptFromURLQuirk,
-        },
-        .site = QuirkSite::CEAC },
-#if PLATFORM(IOS)
-    { .match = URLMatch::domain("chess.com"_s).when(smallScreen()),
-        .behaviors = { ShouldEnterNativeFullscreenWhenCallingElementRequestFullscreen } },
-#endif
-    { .match = URLMatch::domain("claude.ai"_s),
-        .behaviors = {
-#if PLATFORM(IOS_FAMILY)
-            NeedsClaudeSidebarViewportUnitQuirk,
-#endif
-            // rdar://174779259 - logout flow leaves identification cookies
-            // causing redirect loop on next /chat boot.
-            // See Quirks::clearLogoutSurvivingIdentityCookiesIfNeeded().
-            NeedsLogoutCookieCleanupQuirk,
-        } },
-
-#if PLATFORM(IOS_FAMILY)
-    { .match = URLMatch::domain(claudeDomains),
-        .behaviors = { NeedsHideSelectionDuringOverflowScrollQuirk } },
-#endif
-
-#if PLATFORM(IOS_FAMILY)
-    { .match = URLMatch::domain("cnn.com"_s),
-        .behaviors = {
-            // cnn.com rdar://119640248
-            NeedsFullscreenObjectFitQuirk,
-#if PLATFORM(COCOA)
-            NeedsCNNCaptionQuirk,
-#endif
-#if ENABLE(THREADED_ANIMATIONS)
-            // cnn.com rdar://176539646
-            ShouldDisableThreadedAnimationsQuirk,
-#endif
-        } },
-#endif
-
-#if ENABLE(MEDIA_STREAM)
-    { .match = URLMatch::host("codepen.io"_s),
-        .behaviors = { ShouldEnableSpeakerSelectionPermissionsPolicyQuirk } },
-#endif
-
-    { .match = URLMatch::domain("crunchyroll.com"_s),
-        .behaviors = { NeedsSuppressPostLayoutBoundaryEventsQuirk } },
-
-    { .match = URLMatch::domain("dailymail.co.uk"_s),
-        .behaviors = { ShouldUnloadHeavyFrames } },
-
-    { .match = URLMatch::host("digits.t-mobile.com"_s),
-        .behaviors = { NeedsNavigatorUserAgentDataQuirk, NeedsCustomUserAgentData } },
-
-    // descript.com rdar://156024693
-    { .match = URLMatch::domain("descript.com"_s),
-        .behaviors = { ShouldDisableDOMAudioSession } },
-
-    { .match = URLMatch::domain("dictionary.com"_s),
-        .behaviors = {
-#if PLATFORM(IOS_FAMILY)
-            NeedsScriptToEvaluateBeforeRunningScriptFromURLQuirk,
-#endif
-#if PLATFORM(COCOA)
-            NeedsAnchorToBeMouseFocusableQuirk,
-#endif
-        },
-        .site = QuirkSite::Dictionary },
-
-#if PLATFORM(IOS_FAMILY)
-    // digitaltrends.com rdar://121014613
-    { .match = URLMatch::domain("digitaltrends.com"_s).when(smallScreen()),
-        .behaviors = { ShouldDisableElementFullscreenQuirk } },
-
-    // discord.com rdar://162719481
-    { .match = URLMatch::domain("discord.com"_s),
-        .behaviors = { ShouldUseLayoutViewportForClientRectsQuirk } },
-
-    { .match = URLMatch::domain("disneyplus.com"_s),
-        .behaviors = {
-            // disneyplus rdar://137613110
-            ShouldHideCoarsePointerCharacteristicsQuirk,
-#if ENABLE(DESKTOP_CONTENT_MODE_QUIRKS)
-            // disneyplus rdar://151715964
-            NeedsZeroMaxTouchPointsQuirk,
-#endif
-        } },
-#endif
-
-    { .match = URLMatch::domain("ea.com"_s),
-        .site = QuirkSite::EA },
-
-    { .match = URLMatch::domain("espn.com"_s),
-        .behaviors = {
-#if PLATFORM(IOS)
-            // espn.com rdar://184169028
-            NeedsSuppressedPauseEventOnFullscreenExitQuirk,
-#endif
-#if PLATFORM(IOS) || PLATFORM(VISION)
-            // espn.com rdar://problem/95651814
-            AllowLayeredFullscreenVideos,
-#endif
-#if ENABLE(VIDEO_PRESENTATION_MODE)
-            // espn.com rdar://problem/73227900
-            ShouldDisableEndFullscreenEventWhenEnteringPictureInPictureFromFullscreenQuirk,
-#endif
-        } },
-
-    // Expedia Group rdar://126631968
-    { .match = URLMatch::domain(expediaGroupDomains),
-        .behaviors = { NeedsExpediaGroupAnimationQuirk } },
-    { .match = URLMatch::anyTopLevelDomain("ebookers"_s),
-        .behaviors = { NeedsExpediaGroupAnimationQuirk } },
-    { .match = URLMatch::anyTopLevelDomain("expedia"_s),
-        .behaviors = { NeedsExpediaGroupAnimationQuirk } },
-
-    { .match = URLMatch::domain("facebook.com"_s),
-        .behaviors = {
-            // facebook.com rdar://100871402
-            NeedsFacebookRemoveNotSupportedQuirk,
-            // facebook.com rdar://174179871
-            ShouldDispatchSimulatedMouseEventsAssumeDefaultPreventedQuirk,
-#if ENABLE(VIDEO_PRESENTATION_MODE)
-            // facebook.com rdar://67273166
-            RequiresUserGestureToPauseInPictureInPictureQuirk,
-#endif
-#if ENABLE(MEDIA_STREAM)
-            // facebook.com rdar://158736355
-            ShouldEnableCameraAndMicrophonePermissionStateQuirk,
-            ShouldEnableRemoteTrackLabelQuirk,
-            // facebook.com rdar://41104397
-            ShouldEnableFacebookFlagQuirk,
-            // facebook.com rdar://161269819
-            ShouldEnableEnumerateDeviceQuirk,
-#endif
-#if ENABLE(WEB_RTC)
-            // facebook.com rdar://158736355
-            ShouldEnableRTCEncodedStreamsQuirk,
-#endif
-#if ENABLE(TOUCH_EVENTS) || ENABLE(TOUCH_EVENT_REGIONS)
-            // facebook.com rdar://174179871
-            ShouldDispatchSimulatedMouseEventsQuirk,
-#endif
-        },
-        .site = QuirkSite::Facebook },
-
-#if ENABLE(TOUCH_EVENTS) || ENABLE(TOUCH_EVENT_REGIONS)
-    // flipkart.com rdar://49648520
-    { .match = URLMatch::domain("flipkart.com"_s),
-        .behaviors = { ShouldDispatchSimulatedMouseEventsQuirk } },
-#endif
-
-#if ENABLE(VIDEO_PRESENTATION_MODE)
-    // forbes.com rdar://67273166
-    { .match = URLMatch::domain("forbes.com"_s),
-        .behaviors = { RequiresUserGestureToPauseInPictureInPictureQuirk } },
-#endif
-
-    { .match = URLMatch::host("play.geforcenow.com"_s),
-        .behaviors = { NeedsGeforcenowWarningDisplayNoneQuirk } },
-
-#if PLATFORM(IOS_FAMILY)
-    // gizmodo.com rdar://102227302
-    { .match = URLMatch::domain("gizmodo.com"_s),
-        .behaviors = { NeedsFullscreenDisplayNoneQuirk } },
-#endif
-
-    { .match = URLMatch::anyTopLevelDomain("google"_s),
-        .behaviors = {
-            // docs.google.com rdar://59893415
-            MaybeBypassBackForwardCache,
-        },
-        .site = QuirkSite::GoogleProperty },
-
-    { .match = URLMatch::anyTopLevelDomain("google"_s).when(pathStartsWith("/maps/"_s)),
-        .behaviors = {
-#if ENABLE(TWO_PHASE_CLICKS)
-            // maps.google.com rdar://152194074
-            MayNeedToIgnoreContentObservation,
-#endif
-#if PLATFORM(IOS_FAMILY)
-            // maps.google.com rdar://67358928
-            NeedsGoogleMapsScrollingQuirk,
-#endif
-            // maps.google.com https://bugs.webkit.org/show_bug.cgi?id=214945
-            ShouldAvoidResizingWhenInputViewBoundsChangeQuirk,
-#if ENABLE(TOUCH_EVENTS) || ENABLE(TOUCH_EVENT_REGIONS)
-            // maps.google.com rdar://49124313
-            ShouldDispatchSimulatedMouseEventsQuirk,
-#endif
-        },
-        .site = QuirkSite::GoogleMaps },
-
-    { .match = URLMatch::host("docs.google.com"_s),
-        .behaviors = {
-            InputMethodUsesCorrectKeyEventOrder,
-#if PLATFORM(MAC)
-            InputMethodMustUseCompositionEvents,
-            // docs.google.com https://bugs.webkit.org/show_bug.cgi?id=161984
-            IsTouchBarUpdateSuppressedForHiddenContentEditableQuirk,
-#endif
-#if PLATFORM(IOS_FAMILY)
-            // docs.google.com rdar://49864669
-            ShouldSuppressAutocorrectionAndAutocapitalizationInHiddenEditableAreasQuirk,
-#endif
-        },
-        .site = QuirkSite::GoogleDocs },
-
-#if PLATFORM(IOS_FAMILY)
-    // docs.google.com https://bugs.webkit.org/show_bug.cgi?id=199587
-    { .match = URLMatch::host("docs.google.com"_s).when(pathStartsWith("/spreadsheets/"_s)),
-        .behaviors = { NeedsDeferKeyDownAndKeyPressTimersUntilNextEditingCommandQuirk } },
-
-    { .match = URLMatch::host("docs.google.com"_s).when(pathStartsWith("/presentation/"_s)),
-        .behaviors = { ShouldIgnoreInputModeNone } },
-
-    // mail.google.com rdar://49403416
-    { .match = URLMatch::host("mail.google.com"_s),
-        .behaviors = { NeedsGMailOverflowScrollQuirk } },
-
-    { .match = URLMatch::host("translate.google.com"_s),
-        .behaviors = {
-            // translate.google.com rdar://106539018
-            NeedsGoogleTranslateScrollingQuirk,
-            NeedsScriptToEvaluateBeforeRunningScriptFromURLQuirk,
-        } },
-#endif
-
-#if ENABLE(TOUCH_EVENTS) || ENABLE(TOUCH_EVENT_REGIONS)
-    // sites.google.com rdar://58653069
-    { .match = URLMatch::host("sites.google.com"_s),
-        .behaviors = { ShouldPreventDispatchOfTouchEventQuirk } },
-#endif
-
-#if ENABLE(MEDIA_STREAM)
-    { .match = URLMatch::host("meet.google.com"_s),
-        .behaviors = { ShouldEnableCameraBackgroundPlayback } },
-#endif
-
-    // hbomax.com https://bugs.webkit.org/show_bug.cgi?id=244737
-    { .match = URLMatch::domain("hbomax.com"_s),
-        .behaviors = { ShouldEnableFontLoadingAPIQuirk } },
-
-    { .match = URLMatch::host("play.hbomax.com"_s),
-        .behaviors = {
-#if HAVE(PIP_SKIP_PREROLL)
-            // play.hbomax.com rdar://158430821
-            ShouldDisableAdSkippingInPip,
-#endif
-#if ENABLE(DESKTOP_CONTENT_MODE_QUIRKS)
-            // hbomax.com: rdar://138424489
-            NeedsZeroMaxTouchPointsQuirk,
-            // hbomax.com: rdar://138806698
-            ShouldSupportHoverMediaQueriesQuirk,
-#endif
-        } },
-
-    { .match = URLMatch::domain("hulu.com"_s),
-        .behaviors = {
-            // hulu.com rdar://55041979
-            NeedsCanPlayAfterSeekedQuirk,
-            // hulu.com rdar://100199996
-            NeedsVideoShouldMaintainAspectRatioQuirk,
-            // hulu.com rdar://126096361
-            ImplicitMuteWhenVolumeSetToZero,
-        } },
-
-#if PLATFORM(IOS_FAMILY)
-    // icloud.com rdar://131836301
-    { .match = URLMatch::domain("icloud.com"_s).when(pathOrFragmentContains("mail"_s)),
-        .behaviors = { ShouldSilenceWindowResizeEventsDuringApplicationSnapshotting } },
-#endif
-#if PLATFORM(MAC)
-    // icloud.com rdar://26013388
-    { .match = URLMatch::domain("icloud.com"_s).when(pathOrFragmentContains("notes"_s)),
-        .behaviors = { IsNeverRichlyEditableForTouchBarQuirk } },
-#endif
-
-    { .match = URLMatch::domain("iheart.com"_s),
-        .behaviors = {
-            NeedsScriptToEvaluateBeforeRunningScriptFromURLQuirk,
-        },
-        .site = QuirkSite::IHeart },
-
-    { .match = URLMatch::domain("imdb.com"_s),
-        .behaviors = {
-            // imdb.com: rdar://137991466
-            NeedsChromeMediaControlsPseudoElementQuirk,
-            // imdb.com: rdar://162684936
-            NeedsZeroMaxTouchPointsQuirk,
-        } },
-
-    { .match = URLMatch::domain("instagram.com"_s),
-        .behaviors = {
-            // rdar://166400170
-            NeedsInstagramResizingReelsQuirk,
-#if PLATFORM(IOS_FAMILY)
-            // instagram.com: rdar://174936655
-            ShouldSendFakeTouchForceChangeEvent,
-#endif
-        } },
-
-#if PLATFORM(IOS_FAMILY)
-    // instagram.com rdar://121014613
-    { .match = URLMatch::domain("instagram.com"_s),
-        .behaviors = { ShouldDisableElementFullscreenQuirk } },
-#endif
-
-    // invideo.io rdar://171741842 https://webkit.org/b/311602
-    { .match = URLMatch::domain("invideo.io"_s),
-        .behaviors = {
-            NeedsScriptToEvaluateBeforeRunningScriptFromURLQuirk,
-        },
-        .site = QuirkSite::InVideo },
-
-    { .match = URLMatch::domain("linkedin.com"_s),
-        .site = QuirkSite::LinkedIn },
-
-    { .match = URLMatch::domain("live.com"_s),
-        .behaviors = {
-#if PLATFORM(IOS_FAMILY)
-            // live.com: rdar://167489768
-            NeedsChromeOSNavigatorUserAgentQuirk,
-#endif
-            // live.com rdar://52116170
-            ShouldAvoidResizingWhenInputViewBoundsChangeQuirk,
-        } },
-
-    { .match = URLMatch::host("outlook.live.com"_s),
-        .behaviors = {
-            // outlook.live.com: rdar://136624720
-            NeedsMozillaFileTypeForDataTransferQuirk,
-#if ENABLE(TWO_PHASE_CLICKS)
-            // outlook.live.com: rdar://152277211
-            MayNeedToIgnoreContentObservation,
-#endif
-#if ENABLE(TOUCH_EVENTS)
-            // outlook.live.com rdar://48008837
-            ShouldPreventDispatchOfTouchEventQuirk,
-#endif
-        },
-        .site = QuirkSite::Outlook },
-
-    // Microsoft office online generates data URLs with incorrect padding on Safari only (rdar://114573089).
-    { .match = URLMatch::hostOrSubdomainOf("officeapps.live.com"_s),
-        .behaviors = { ShouldDisableDataURLPaddingValidation } },
-    { .match = URLMatch::hostOrSubdomainOf("onedrive.live.com"_s),
-        .behaviors = { ShouldDisableDataURLPaddingValidation } },
-
-#if PLATFORM(MAC)
-    // onedrive.live.com rdar://26013388
-    { .match = URLMatch::host("onedrive.live.com"_s),
-        .behaviors = { IsNeverRichlyEditableForTouchBarQuirk } },
-
-    // madisoncity.k12.al.us https://bugs.webkit.org/show_bug.cgi?id=296989
-    { .match = URLMatch::domain("madisoncity.k12.al.us"_s),
-        .behaviors = { NeedsFormControlToBeMouseFocusableQuirk } },
-#endif
-
-#if PLATFORM(IOS_FAMILY)
-    // mailchimp.com rdar://47868965
-    { .match = URLMatch::domain("mailchimp.com"_s),
-        .behaviors = { ShouldDisablePointerEventsQuirk } },
-#endif
-
-    { .match = URLMatch::domain("marcus.com"_s),
-        .behaviors = {
-            // Marcus: <rdar://101086391>.
-            ShouldExposeShowModalDialog,
-#if PLATFORM(IOS_FAMILY)
-            // marcus.com rdar://102959860
-            ShouldNavigatorPluginsBeEmpty,
-#endif
-        } },
-
-    // medium.com rdar://50457837
-    { .match = URLMatch::domain("medium.com"_s),
-        .behaviors = { ShouldDispatchSyntheticMouseEventsWhenModifyingSelectionQuirk } },
-
-#if PLATFORM(IOS_FAMILY)
-    // m365.cloud.microsoft rdar://157794706
-    { .match = URLMatch::hostOrSubdomainOf("m365.cloud.microsoft"_s),
-        .behaviors = { ShouldAllowPopupFromMicrosoftOfficeToOneDrive } },
-#endif
-
-    // safe.menlosecurity.com rdar://135114489
-    { .match = URLMatch::host("safe.menlosecurity.com"_s),
-        .behaviors = { ShouldDisableWritingSuggestionsByDefaultQuirk } },
-
-    { .match = URLMatch::domain("messenger.com"_s),
-        .behaviors = {
-#if ENABLE(MEDIA_STREAM)
-            // facebook.com rdar://158736355
-            ShouldEnableCameraAndMicrophonePermissionStateQuirk,
-            ShouldEnableRemoteTrackLabelQuirk,
-            // facebook.com rdar://161269819
-            ShouldEnableEnumerateDeviceQuirk,
-#endif
-#if ENABLE(WEB_RTC)
-            // facebook.com rdar://158736355
-            ShouldEnableRTCEncodedStreamsQuirk,
-#endif
-        } },
-
-#if PLATFORM(IOS_FAMILY)
-    // rdar://147429596
-    { .match = URLMatch::domain("nba.com"_s),
-        .behaviors = {
-            NeedsScriptToEvaluateBeforeRunningScriptFromURLQuirk,
-        },
-        .site = QuirkSite::NBA },
-#if PLATFORM(IOS)
-    { .match = URLMatch::domain("nba.com"_s).when(smallScreen()),
-        .behaviors = { ShouldEnterNativeFullscreenWhenCallingElementRequestFullscreen } },
-#endif
-#endif
-
-#if ENABLE(TOUCH_EVENTS) || ENABLE(TOUCH_EVENT_REGIONS)
-    // mybinder.org rdar://51770057
-    { .match = URLMatch::domain("mybinder.org"_s),
-        .behaviors = { ShouldDispatchSimulatedMouseEventsQuirk },
-        .site = QuirkSite::MyBinder },
-
-    // naver.com rdar://48068610
-    { .match = URLMatch::hostOrSubdomainOf("naver.com"_s).exceptWhen(hostIs(naverHostsWithoutSimulatedMouseEvents)),
-        .behaviors = { ShouldDispatchSimulatedMouseEventsQuirk } },
-#endif
-
-    { .match = URLMatch::domain("netflix.com"_s),
-        .behaviors = {
-            // netflix.com https://bugs.webkit.org/show_bug.cgi?id=173030
-            NeedsSeekingSupportDisabledQuirk,
-#if PLATFORM(VISION)
-            NeedsNowPlayingFullscreenSwapQuirk,
-#endif
-#if PLATFORM(IOS) || PLATFORM(VISION)
-            // netflix.com rdar://178545839
-            NeedsNetflixVolumeSliderQuirk,
-#endif
-#if ENABLE(TOUCH_EVENTS)
-            // netflix.com https://bugs.webkit.org/show_bug.cgi?id=304608
-            ShouldDispatchPointerOutAndLeaveAfterHandlingSyntheticClick,
-#endif
-        },
-        .site = QuirkSite::Netflix },
-
-    { .match = URLMatch::domain("nfl.com"_s),
-        .behaviors = { ShouldSuppressHLSSubtitles } },
-
-    { .match = URLMatch::domain("nhl.com"_s),
-        .behaviors = { NeedsWebKitMediaTextTrackDisplayQuirk } },
-
-#if PLATFORM(IOS) || PLATFORM(VISION)
-    // nytimes.com: rdar://problem/5976384
-    { .match = URLMatch::domain("nytimes.com"_s),
-        .behaviors = { ShouldSilenceWindowResizeEventsDuringApplicationSnapshotting } },
-#endif
-
-    // Pandora: <rdar://100243111>.
-    { .match = URLMatch::domain("pandora.com"_s),
-        .behaviors = { ShouldExposeShowModalDialog } },
-
-    // pinterest.com rdar://104979314
-    // FIXME: Remove this Quirk if Pinterest decides to trigger this notification from an user gesture (rdar://165745719)
-    { .match = URLMatch::domain("pinterest.com"_s),
-        .behaviors = { ShouldAllowNotificationPermissionWithoutUserGesture } },
-
-    { .match = URLMatch::domain("premierleague.com"_s),
-        .behaviors = {
-            // premierleague.com: rdar://123721211
-            ShouldIgnorePlaysInlineRequirementQuirk,
-            // premierleague.com: rdar://68938833
-            ShouldDispatchPlayPauseEventsOnResume,
-            // premierleague.com: rdar://136791737
-            ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor,
-        } },
-
-#if PLATFORM(IOS_FAMILY)
-    // ralphlauren.com rdar://55629493
-    { .match = URLMatch::domain("ralphlauren.com"_s),
-        .behaviors = { ShouldIgnoreAriaForFastPathContentObservationCheckQuirk } },
-#endif
-
-#if ENABLE(VIDEO_PRESENTATION_MODE) || PLATFORM(IOS_FAMILY)
-    { .match = URLMatch::domain("reddit.com"_s),
-        .behaviors = {
-#if ENABLE(VIDEO_PRESENTATION_MODE)
-            // reddit.com: rdar://80550715
-            RequiresUserGestureToPauseInPictureInPictureQuirk,
-#endif
-#if PLATFORM(IOS_FAMILY)
-            // reddit.com with Sink It extension: rdar://176377447.
-            ShouldDisableScrollAnchoringQuirk,
-#endif
-        },
-        .site = QuirkSite::Reddit },
-#endif
-
-    { .match = URLMatch::domain("scribd.com"_s),
-        .behaviors = { NeedsReuseLiveRangeForSelectionUpdateQuirk } },
-
-    // sfusd.edu: rdar://116292738
-    { .match = URLMatch::domain("sfusd.edu"_s),
-        .behaviors = { ShouldBypassAsyncScriptDeferring } },
-
-    // sharepoint.com rdar://52116170
-    { .match = URLMatch::domain("sharepoint.com"_s),
-        .behaviors = { ShouldAvoidResizingWhenInputViewBoundsChangeQuirk } },
-
-#if PLATFORM(IOS_FAMILY) && ENABLE(META_VIEWPORT)
-    { .match = URLMatch::domain("slack.com"_s),
-        .behaviors = {
-            // slack.com: rdar://138614711
-            ShouldIgnoreViewportArgumentsToAvoidEnlargedViewQuirk,
-            // slack.com: rdar://171190689
-            ShouldUseDynamicViewportUnitsAsDefaultQuirk,
-        } },
-#endif
-
-    { .match = URLMatch::domain("soundcloud.com"_s),
-        .behaviors = {
-            // soundcloud.com rdar://52915981
-            ShouldDispatchSimulatedMouseEventsAssumeDefaultPreventedQuirk,
-            // Soundcloud: rdar://102913500
-            ShouldExposeShowModalDialog,
-#if ENABLE(TOUCH_EVENTS) || ENABLE(TOUCH_EVENT_REGIONS)
-            // soundcloud.com rdar://52915981
-            ShouldDispatchSimulatedMouseEventsQuirk,
-#endif
-        },
-        .site = QuirkSite::SoundCloud },
-
-#if ENABLE(TOUCH_EVENTS)
-    // soylent.*: rdar://113314067
-    { .match = URLMatch::anyTopLevelDomain("soylent"_s),
-        .behaviors = { ShouldDispatchPointerOutAndLeaveAfterHandlingSyntheticClick } },
-#endif
-
-    // spotify.com rdar://138918575
-    { .match = URLMatch::host("open.spotify.com"_s),
-        .behaviors = {
-            NeedsBodyScrollbarWidthNoneDisabledQuirk,
-            ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor,
-            ShouldLimitHLSPlaybackRate,
-            NeedsWebKitMediaTextTrackDisplayQuirk,
-            ShouldDeferIntersectionObserversDuringResize,
-            ShouldBlockAudiblePlaybackWhileAudioIsPlaying,
-#if PLATFORM(COCOA)
-            NeedsWebKitMediaKeysTransportStreamIsTypeSupportedQuirk,
-#endif
-        } },
-
-#if ENABLE(CONTENT_CHANGE_OBSERVER)
-    // Remove this once rdar://142573562 is resolved.
-    { .match = URLMatch::domain("steampowered.com"_s),
-        .behaviors = { ShouldTreatAddingMouseOutEventListenerAsContentChange } },
-#endif
-
-#if PLATFORM(IOS_FAMILY)
-    { .match = URLMatch::anyTopLevelDomain("theguardian"_s),
-        .behaviors = { ShouldHideSoftTopScrollEdgeEffectDuringFocusQuirk } },
-
-    // theguardian.com rdar://166727225
-    { .match = QuirkURLMatch::embeddedDocumentInTopMatch(URLMatch::anyTopLevelDomain("theguardian"_s), URLMatch::domain(youTubeEmbedDomains)),
-        .behaviors = { NeedsYouTubeEmbedAutoplayQuirk } },
-#endif
-
-    { .match = URLMatch::domain("thesaurus.com"_s),
-        .behaviors = {
-#if PLATFORM(IOS_FAMILY)
-            NeedsScriptToEvaluateBeforeRunningScriptFromURLQuirk,
-#endif
-#if PLATFORM(COCOA)
-            NeedsAnchorToBeMouseFocusableQuirk,
-#endif
-        },
-        .site = QuirkSite::Thesaurus },
-
-    { .match = URLMatch::domain("tiktok.com"_s),
-        .behaviors = {
-            NeedsTikTokOverflowingContentQuirk,
-            // tiktok.com rdar://174179805
-            ShouldDispatchSimulatedMouseEventsAssumeDefaultPreventedQuirk,
-#if ENABLE(TOUCH_EVENTS) || ENABLE(TOUCH_EVENT_REGIONS)
-            // tiktok.com rdar://174179805
-            ShouldDispatchSimulatedMouseEventsQuirk,
-#endif
-        },
-        .site = QuirkSite::TikTok },
-
-#if PLATFORM(MAC)
-    // trix-editor.org rdar://28242210
-    { .match = URLMatch::domain("trix-editor.org"_s),
-        .behaviors = { IsNeverRichlyEditableForTouchBarQuirk } },
-#endif
-
-#if ENABLE(PICTURE_IN_PICTURE_API)
-    // twitch.tv rdar://102420527
-    { .match = URLMatch::domain("twitch.tv"_s),
-        .behaviors = { ShouldReportDocumentAsVisibleIfActivePIPQuirk } },
-#endif
-
-    // https://tympanus.net/Tutorials/WebGPUFluid/ does not load (rdar://143839620).
-    { .match = URLMatch::domain("tympanus.net"_s),
-        .behaviors = { ShouldBlockFetchWithNewlineAndLessThan } },
-
-#if ENABLE(MEDIA_SOURCE)
-    // unifi.ui.com rdar://180411019
-    { .match = URLMatch::domain("ui.com"_s),
-        .behaviors = { NeedsSupportsProgressMonitoringQuirk } },
-#endif
-
-    // Breaks express checkout on victoriassecret.com (rdar://104818312).
-    { .match = URLMatch::domain("victoriassecret.com"_s),
-        .behaviors = { ShouldDisableFetchMetadata } },
-
-    { .match = URLMatch::domain("vimeo.com"_s),
-        .behaviors = {
-            // vimeo.com rdar://56996057
-            MaybeBypassBackForwardCache,
-#if PLATFORM(IOS_FAMILY)
-            // vimeo.com rdar://55759025
-            NeedsPreloadAutoQuirk,
-#endif
-#if ENABLE(VIDEO_PRESENTATION_MODE)
-            // vimeo.com: rdar://problem/73227900
-            ShouldDisableEndFullscreenEventWhenEnteringPictureInPictureFromFullscreenQuirk,
-#endif
-#if ENABLE(FULLSCREEN_API) && ENABLE(VIDEO_PRESENTATION_MODE)
-            // vimeo.com: rdar://107592139
-            BlocksEnteringStandardFullscreenFromPictureInPictureQuirk,
-            // vimeo.com: rdar://problem/70788878
-            BlocksReturnToFullscreenFromPictureInPictureQuirk,
-#endif
-        },
-        .site = QuirkSite::Vimeo },
-
-#if PLATFORM(IOS_FAMILY)
-    // rdar://116531089
-    { .match = URLMatch::domain("vimeo.com"_s).when(smallScreen()),
-        .behaviors = { ShouldDisableElementFullscreenQuirk } },
-#endif
-
-#if ENABLE(TWO_PHASE_CLICKS)
-    // walmart.com: rdar://123734840
-    { .match = URLMatch::domain("walmart.com"_s),
-        .behaviors = {
-            MayNeedToIgnoreContentObservation,
-        },
-        .site = QuirkSite::Walmart },
-#endif
-
-#if PLATFORM(MAC)
-    // weather.com rdar://139689157
-    { .match = URLMatch::domain("weather.com"_s),
-        .behaviors = { NeedsFormControlToBeMouseFocusableQuirk } },
-#endif
-
-#if PLATFORM(IOS_FAMILY) && ENABLE(DESKTOP_CONTENT_MODE_QUIRKS)
-    { .match = URLMatch::domain("webex.com"_s),
-        .behaviors = {
-            NeedsScriptToEvaluateBeforeRunningScriptFromURLQuirk,
-        },
-        .site = QuirkSite::WebEx },
-#endif
-
-    // weebly.com rdar://48003980
-    { .match = URLMatch::domain("weebly.com"_s),
-        .behaviors = { ShouldDispatchSyntheticMouseEventsWhenModifyingSelectionQuirk } },
-
-    { .match = URLMatch::domain("wikipedia.org"_s),
-        .behaviors = {
-            // wikipedia.org rdar://54856323
-            ShouldLayOutAtMinimumWindowWidthWhenIgnoringScalingConstraintsQuirk,
-#if ENABLE(META_VIEWPORT)
-            // wikipedia.org https://webkit.org/b/247636
-            ShouldIgnoreViewportArgumentsToAvoidExcessiveZoomQuirk,
-#endif
-        } },
-
-    // rdar://170412045, https://bugs.webkit.org/show_bug.cgi?id=307933
-#if ENABLE(TOUCH_EVENTS) || ENABLE(TOUCH_EVENT_REGIONS)
-    // wix.com rdar://49124313, except while picking a template.
-    { .match = URLMatch::domain("wix.com"_s).exceptWhen(pathStartsWith("/website/templates/"_s)),
-        .behaviors = { ShouldDispatchSimulatedMouseEventsQuirk } },
-#endif
-
-    { .match = URLMatch::domain("workspaces.xyz"_s),
-        .behaviors = { ShouldComparareUsedValuesForBorderWidthForTriggeringTransitions } },
-
-#if PLATFORM(MAC)
-    // wpdevelopment.ca rdar://156109518
-    { .match = URLMatch::domain("wpdevelopment.ca"_s),
-        .behaviors = { NeedsFormControlToBeMouseFocusableQuirk } },
-#endif
-
-    { .match = URLMatch::domain("x.com"_s),
-        .behaviors = {
-#if PLATFORM(VISION)
-            // x.com: rdar://132850672
-            ShouldDisableFullscreenVideoAspectRatioAdaptiveSizingQuirk,
-#endif
-#if PLATFORM(IOS) || PLATFORM(VISION)
-            // rdar://121473410
-            ShouldSilenceMediaQueryListChangeEvents,
-            // x.com: rdar://problem/58804852 and rdar://problem/61731801
-            ShouldSilenceWindowResizeEventsDuringApplicationSnapshotting,
-            // x.com: rdar://175565114
-            ShouldAvoidProgrammaticScrollClampingQuirk,
-#endif
-#if ENABLE(VIDEO_PRESENTATION_MODE)
-            // x.com: rdar://73369869
-            RequiresUserGestureToLoadInPictureInPictureQuirk,
-            // x.com: rdar://73369869
-            RequiresUserGestureToPauseInPictureInPictureQuirk,
-#endif
-        } },
-
-    { .match = URLMatch::anyTopLevelDomain("yahoo"_s),
-        .behaviors = {
-            // yahoo.com: rdar://170502516
-            NeedsYahooVolumeSliderQuirk,
-            // yahoo.com: rdar://136767005
-            ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor,
-#if ENABLE(TOUCH_EVENTS)
-            // yahoo.com : rdar://142894603
-            ShouldPreventDispatchOfTouchEventQuirk,
-#endif
-        } },
-
-#if ENABLE(TEXT_AUTOSIZING)
-    // news.ycombinator.com: rdar://127246368
-    { .match = URLMatch::host("news.ycombinator.com"_s),
-        .behaviors = { ShouldIgnoreTextAutoSizingQuirk } },
-#endif
-
-    { .match = URLMatch::domain("youtube.com"_s),
-        .behaviors = {
-            // youtube.com https://bugs.webkit.org/show_bug.cgi?id=195598
-            HasBrokenEncryptedMediaAPISupportQuirk,
-            // youtube.com rdar://135886305
-            NeedsScrollbarWidthThinDisabledQuirk,
-#if PLATFORM(COCOA)
-            NeedsYouTubeCaptionQuirk,
-#endif
-#if PLATFORM(IOS) || PLATFORM(VISION)
-            // youtube.com: rdar://110097836
-            ShouldSilenceResizeObservers,
-#endif
-        } },
-
-#if PLATFORM(COCOA)
-    // Embedded youtube.com players need the caption quirk regardless of the embedding site.
-    { .match = QuirkURLMatch::embeddedDocument(URLMatch::domain(youTubeEmbedDomains)),
-        .behaviors = { NeedsYouTubeCaptionQuirk } },
-#endif
-
-#if PLATFORM(IOS_FAMILY)
-    // YouTube.com does not provide AirPlay controls in fullscreen
-    // (Ref: rdar://121471373)
-    { .match = URLMatch::domain("youtube.com"_s).when(smallScreen()),
-        .behaviors = { ShouldDisableElementFullscreenQuirk } },
-
-    // tiny. (Ref: rdar://121471373, rdar://121473410)
-    { .match = QuirkURLMatch::embeddedDocument(URLMatch::domain(youTubeEmbedDomains).when(smallScreen())),
-        .behaviors = { ShouldDisableElementFullscreenQuirk } },
-
-    { .match = QuirkURLMatch::embeddedDocument(URLMatch::domain("x.com"_s)),
-        .behaviors = { ShouldDisableElementFullscreenQuirk } },
-
-    // youtube.com rdar://49582231
-    { .match = URLMatch::host("www.youtube.com"_s),
-        .behaviors = { NeedsYouTubeOverflowScrollQuirk } },
-
-    { .match = URLMatch::domain("youtube.com"_s).when(tubularApp()),
-        .behaviors = { ShouldSuppressMediaSessionPauseActionOnInterruption } },
-#endif
-
-#if ENABLE(TWO_PHASE_CLICKS)
-    // www.youtube.com rdar://52361019
-    { .match = URLMatch::host("www.youtube.com"_s),
-        .behaviors = { NeedsYouTubeMouseOutQuirk } },
-#endif
-
-#if PLATFORM(VISION) && ENABLE(FULLSCREEN_API)
-    // Lens.app rdar://178769976
-    { .match = URLMatch::domain("youtube.com"_s).when(lensApp()),
-        .behaviors = { RequiresUserGestureToPlayInFullscreenQuirk } },
-#endif
-
-#if ENABLE(MEDIA_RECORDER) && ENABLE(COCOA_WEBM_PLAYER)
-    // zencastr.com rdar://143087016
-    { .match = URLMatch::domain("zencastr.com"_s),
-        .behaviors = { NeedsLimitedMatroskaSupportQuirk } },
-#endif
-
-    // zillow.com rdar://53103732
-    { .match = URLMatch::host("www.zillow.com"_s),
-        .behaviors = { ShouldAvoidScrollingWhenFocusedContentIsVisibleQuirk } },
-
-#if PLATFORM(IOS) || PLATFORM(VISION)
-    // zillow.com rdar://110097836
-    { .match = URLMatch::domain("zillow.com"_s),
-        .behaviors = { ShouldSilenceResizeObservers } },
-#endif
-
-#if PLATFORM(MAC)
-    { .match = URLMatch::domain("zomato.com"_s),
-        .behaviors = { NeedsZomatoEmailLoginLabelQuirk } },
-#endif
-
-    { .match = URLMatch::domain("zoom.us"_s),
-        .behaviors = {
-            // zoom.com https://bugs.webkit.org/show_bug.cgi?id=223180
-            ShouldAutoplayWebAudioForArbitraryUserGestureQuirk,
-#if ENABLE(MEDIA_STREAM)
-            // zoom.us rdar://118185086
-            ShouldDisableImageCaptureQuirk,
-            ShouldAllowMediaStreamTrackSerializationQuirk,
-#endif
-        } },
-};
-
-} // namespace SiteSpecificQuirks
-
-bool QuirkURLMatch::matches(const URLMatchContext& topContext, const URLMatchContext& documentContext, IsTopDocument isTopDocument) const
+bool Quirk::appliesTo(const URLMatchContext& topContext, const URLMatchContext& documentContext, IsTopDocument isTopDocument) const
 {
-    switch (m_kind) {
-    case Kind::TopURL:
-        return m_match.matches(topContext);
-    case Kind::EmbeddedDocument:
-        if (isTopDocument == IsTopDocument::Yes)
+    bool isEmbedded = !embeddedMatches.isEmpty();
+    if (isEmbedded) {
+        if (isTopDocument == IsTopDocument::Yes || !anyPatternMatches(borrow(embeddedMatches)->span(), documentContext))
             return false;
-        return m_match.matches(documentContext);
-    case Kind::EmbeddedDocumentInTopURL:
-        if (isTopDocument == IsTopDocument::Yes)
+        if (!matches.isEmpty() && !anyPatternMatches(borrow(matches)->span(), topContext))
             return false;
-        ASSERT(m_topMatch);
-        return m_topMatch->matches(topContext) && m_match.matches(documentContext);
-    }
+    } else if (!anyPatternMatches(borrow(matches)->span(), topContext))
+        return false;
 
-    ASSERT_NOT_REACHED();
-    return false;
+    auto& subject = isEmbedded ? documentContext : topContext;
+    if (anyPatternMatches(borrow(excludeMatches)->span(), subject))
+        return false;
+
+    if (!queryContains.isNull() && !subject.url().query().contains(queryContains))
+        return false;
+
+    if (!fragmentContains.isNull() && !subject.url().fragmentIdentifier().contains(fragmentContains))
+        return false;
+
+    return !environment || evaluateURLEnvironment(*environment);
 }
 
 void Quirk::apply(QuirksData& quirksData) const
 {
-    quirksData.activeQuirks.merge(behaviors.bits());
-
-    if (site)
-        quirksData.addSite(*site);
+    for (auto& behavior : borrow(behaviors))
+        quirksData.addBehavior(behavior);
 }
 
-QuirksData resolveSiteSpecificQuirks(const URL& topURL, const URL& documentURL, IsTopDocument documentIsTopDocument)
+static constexpr std::array rowFields { "bugs"_s, "comment"_s, "matches"_s, "embeddedMatches"_s, "excludeMatches"_s, "queryContains"_s, "fragmentContains"_s, "environment"_s, "available"_s, "osVersion"_s, "behaviors"_s };
+static constexpr std::array behaviorFields { "id"_s, "script"_s, "userAgent"_s, "chromeCompatibilityVersion"_s, "cookieNames"_s, "styleSheet"_s, "styleOverride"_s, "elementSelector"_s, "documentSelector"_s, "secondaryURL"_s, "computedStyle"_s, "bugs"_s, "comment"_s };
+
+NODELETE static String nonEmptyString(const JSON::Value& value)
 {
-    URLMatchContext topURLContext { topURL };
-    URLMatchContext documentURLContext { documentURL };
-    QuirksData quirksData;
-    for (auto& quirk : SiteSpecificQuirks::table) {
-        if (quirk.match.matches(topURLContext, documentURLContext, documentIsTopDocument))
-            quirk.apply(quirksData);
+    auto& string = value.asString();
+    return string.isEmpty() ? String { } : string;
+}
+
+static std::optional<Vector<String>> nonEmptyStrings(JSON::Value& value)
+{
+    RefPtr array = value.asArray();
+    if (!array || !array->length())
+        return std::nullopt;
+
+    Vector<String> strings(ReserveCapacityTag { }, array->length());
+    for (auto& element : *array) {
+        auto string = nonEmptyString(element);
+        if (string.isNull())
+            return std::nullopt;
+        strings.append(WTF::move(string));
+    }
+    return strings;
+}
+
+template<typename Enum>
+static std::optional<Enum> enumeratorFromName(StringView name)
+{
+    static constexpr auto names = WTF::enumNames<Enum>();
+    auto entry = std::ranges::find_if(names, [&](ASCIILiteral candidate) {
+        return !candidate.isNull() && name == candidate;
+    });
+    if (entry == names.end())
+        return std::nullopt;
+    return static_cast<Enum>(WTF::enumNamesMin<Enum>() + std::distance(names.begin(), entry));
+}
+
+static bool isBugReference(StringView bug)
+{
+    for (auto prefix : { "rdar://"_s, "https://webkit.org/b/"_s }) {
+        if (!bug.startsWith(prefix))
+            continue;
+        auto number = bug.substring(prefix.length());
+        return !number.isEmpty() && number.containsOnly<isASCIIDigit>();
+    }
+    return false;
+}
+
+static std::optional<OSVersionCondition::VersionRange> parseVersionRange(const JSON::Value& value, String& invalidValue)
+{
+    RefPtr object = value.asObject();
+    if (!object)
+        return std::nullopt;
+
+    std::optional<OSVersionCondition::Version> minimum;
+    std::optional<OSVersionCondition::Version> maximum;
+    for (auto& [name, boundValue] : *object) {
+        auto* bound = name == "min"_s ? &minimum : name == "max"_s ? &maximum : nullptr;
+        if (!bound) {
+            invalidValue = name;
+            return std::nullopt;
+        }
+        auto version = nonEmptyString(boundValue.get());
+        *bound = OSVersionCondition::Version::parse(version);
+        if (!*bound) {
+            invalidValue = WTF::move(version);
+            return std::nullopt;
+        }
+    }
+    return OSVersionCondition::VersionRange::create(minimum, maximum);
+}
+
+static std::optional<OSVersionCondition> parseOSVersionCondition(const JSON::Value& value, String& invalidValue)
+{
+    RefPtr object = value.asObject();
+    if (!object || !object->size())
+        return std::nullopt;
+
+    OSVersionCondition condition;
+    for (auto& [name, rangeValue] : *object) {
+        auto os = std::ranges::find(OSVersionCondition::osNames, name, [](auto& entry) { return StringView { entry.second }; });
+        if (os == OSVersionCondition::osNames.end()) {
+            invalidValue = name;
+            return std::nullopt;
+        }
+        auto range = parseVersionRange(rangeValue.get(), invalidValue);
+        if (!range) {
+            if (invalidValue.isNull())
+                invalidValue = name;
+            return std::nullopt;
+        }
+        condition.add(os->first, *range);
+    }
+    return condition;
+}
+
+namespace {
+
+template<typename CharacterType>
+NODELETE bool isBuildConditionNameCharacter(CharacterType character)
+{
+    return isASCIIAlphanumeric(character) || character == '_';
+}
+
+template<typename CharacterType>
+class BuildConditionExpressionParser {
+public:
+    explicit BuildConditionExpressionParser(StringParsingBuffer<CharacterType> buffer)
+        : m_buffer(buffer)
+    {
     }
 
-    return quirksData;
+    std::optional<bool> evaluate()
+    {
+        auto result = parseOr();
+        skipWhile(m_buffer, ' ');
+        if (!result || m_buffer.hasCharactersRemaining())
+            return std::nullopt;
+        return result;
+    }
+
+private:
+    static constexpr unsigned maximumNestingDepth = 32;
+
+    enum class Operator : bool { Or, And };
+
+    std::optional<bool> parseOr()
+    {
+        auto result = parseAnd();
+        while (result && skipOperator(Operator::Or)) {
+            auto operand = parseAnd();
+            if (!operand)
+                return std::nullopt;
+            result = *result || *operand;
+        }
+        return result;
+    }
+
+    std::optional<bool> parseAnd()
+    {
+        auto result = parseUnary();
+        while (result && skipOperator(Operator::And)) {
+            auto operand = parseUnary();
+            if (!operand)
+                return std::nullopt;
+            result = *result && *operand;
+        }
+        return result;
+    }
+
+    std::optional<bool> parseUnary()
+    {
+        if (++m_depth > maximumNestingDepth)
+            return std::nullopt;
+        auto result = parseOperand();
+        --m_depth;
+        return result;
+    }
+
+    std::optional<bool> parseOperand()
+    {
+        skipWhile(m_buffer, ' ');
+        if (skipExactly(m_buffer, '!')) {
+            auto operand = parseUnary();
+            if (!operand)
+                return std::nullopt;
+            return !*operand;
+        }
+        if (skipExactly(m_buffer, '(')) {
+            auto inner = parseOr();
+            skipWhile(m_buffer, ' ');
+            if (!inner || !skipExactly(m_buffer, ')'))
+                return std::nullopt;
+            return inner;
+        }
+
+        auto remaining = m_buffer.span();
+        skipWhile<isBuildConditionNameCharacter<CharacterType>>(m_buffer);
+        auto condition = enumeratorFromName<BuildConditionID>(remaining.first(remaining.size() - m_buffer.lengthRemaining()));
+        if (!condition)
+            return std::nullopt;
+        return isEnabled(*condition);
+    }
+
+    NODELETE bool skipOperator(Operator op)
+    {
+        auto character = op == Operator::Or ? '|' : '&';
+        skipWhile(m_buffer, ' ');
+        constexpr auto operatorLength = 2;
+        if (m_buffer.lengthRemaining() < operatorLength || m_buffer[0] != character || m_buffer[1] != character)
+            return false;
+        m_buffer += operatorLength;
+        return true;
+    }
+
+    StringParsingBuffer<CharacterType> m_buffer;
+    unsigned m_depth { 0 };
+};
+
+std::optional<bool> evaluateBuildConditions(StringView expression)
+{
+    return readCharactersForParsing(expression, [](auto buffer) {
+        return BuildConditionExpressionParser { buffer }.evaluate();
+    });
+}
+
+using ErrorLocation = QuirkTableParseError::Location;
+
+static constexpr std::array parameterFields {
+    std::pair { "script"_s, QuirkParametersNeeded::NeedsScript },
+    std::pair { "userAgent"_s, QuirkParametersNeeded::NeedsUserAgent },
+    std::pair { "chromeCompatibilityVersion"_s, QuirkParametersNeeded::NeedsChromeCompatibilityVersion },
+    std::pair { "cookieNames"_s, QuirkParametersNeeded::NeedsCookieNames },
+    std::pair { "styleSheet"_s, QuirkParametersNeeded::NeedsStyleSheet },
+    std::pair { "styleOverride"_s, QuirkParametersNeeded::NeedsStyleOverride },
+};
+
+static constexpr std::array conditionFields {
+    std::pair { "elementSelector"_s, QuirkConditionsSupported::ElementSelector },
+    std::pair { "documentSelector"_s, QuirkConditionsSupported::DocumentSelector },
+    std::pair { "secondaryURL"_s, QuirkConditionsSupported::SecondaryURL },
+    std::pair { "computedStyle"_s, QuirkConditionsSupported::ComputedStyle },
+};
+
+static bool isValidStyleDeclaration(const QuirkStyleDeclaration& declaration)
+{
+    auto id = cssPropertyID(declaration.longhandProperty);
+    if (id == CSSPropertyID::Invalid || id == CSSPropertyID::Custom || isShorthand(id))
+        return false;
+    return CSSPropertyParser::parseStylePropertyLonghand(id, declaration.value, strictCSSParserContext());
+}
+
+class QuirkTableParser {
+public:
+    QuirkTableParseResult parse(StringView);
+
+private:
+    using Kind = QuirkTableParseErrorKind;
+
+    class Fields;
+
+    void parseConstants(const JSON::Object& namespaceObject, const String& namespacePath = { });
+    RefPtr<JSON::Value> resolveConstant(Ref<JSON::Value>&&, ASCIILiteral field, const ErrorLocation&);
+    std::optional<Quirk> parseRow(JSON::Value&, size_t index);
+    Vector<QuirkBehavior> parseBehaviors(const JSON::Object& row, const ErrorLocation& rowLocation);
+    std::optional<QuirkBehavior> parseBehavior(JSON::Value&, const ErrorLocation& rowLocation, size_t index);
+
+    void reject(const ErrorLocation& location, QuirkTableParseErrorKind kind, String&& field = { }, String&& value = { })
+    {
+        m_errors.append({
+            .location = location,
+            .kind = kind,
+            .field = WTF::move(field),
+            .value = WTF::move(value),
+        });
+    }
+
+    Vector<QuirkTableParseError> m_errors;
+    HashMap<String, Ref<JSON::Value>> m_constants;
+    HashSet<String> m_namespaces;
+};
+
+class QuirkTableParser::Fields {
+public:
+    Fields(QuirkTableParser& parser, const JSON::Object& object, const ErrorLocation& location)
+        : m_parser(parser)
+        , m_object(object)
+        , m_location(location)
+    {
+    }
+
+    template<size_t size>
+    void rejectUnknown(const std::array<ASCIILiteral, size>& knownFields)
+    {
+        for (auto& key : m_object->keys()) {
+            if (std::ranges::none_of(knownFields, [&](ASCIILiteral field) { return key == field; }))
+                m_parser.reject(m_location, Kind::UnknownField, String { key });
+        }
+    }
+
+    void validateBugsAndComment()
+    {
+        if (RefPtr comment = value("comment"_s); comment && nonEmptyString(*comment).isNull())
+            m_parser.reject(m_location, Kind::InvalidString, "comment"_s);
+
+        RefPtr bugsValue = value("bugs"_s);
+        if (!bugsValue)
+            return;
+
+        auto bugs = nonEmptyStrings(*bugsValue);
+        if (!bugs || !std::ranges::all_of(*bugs, isBugReference)) {
+            m_parser.reject(m_location, Kind::InvalidBugs, "bugs"_s);
+            return;
+        }
+
+        HashSet<String> seen;
+        for (auto& bug : borrow(*bugs)) {
+            if (!seen.add(bug).isNewEntry) {
+                m_parser.reject(m_location, Kind::DuplicateBug, "bugs"_s, String { bug });
+                return;
+            }
+        }
+    }
+
+    void validatePresence(ASCIILiteral field, bool isAllowed, bool isNeeded)
+    {
+        bool isPresent = contains(field);
+        if (isPresent && !isAllowed) {
+            m_parser.reject(m_location, Kind::DisallowedField, field);
+            m_disallowedFields.append(field);
+        } else if (!isPresent && isNeeded)
+            m_parser.reject(m_location, Kind::MissingField, field);
+    }
+
+    bool contains(ASCIILiteral field) const { return static_cast<bool>(m_object->getValue(field)); }
+
+    RefPtr<JSON::Value> value(ASCIILiteral field) const
+    {
+        if (m_disallowedFields.contains(field))
+            return nullptr;
+        RefPtr value = m_object->getValue(field);
+        if (!value)
+            return nullptr;
+        return m_parser.resolveConstant(value.releaseNonNull(), field, m_location);
+    }
+
+    String string(ASCIILiteral field)
+    {
+        RefPtr fieldValue = value(field);
+        if (!fieldValue)
+            return { };
+        auto string = nonEmptyString(*fieldValue);
+        if (string.isNull())
+            m_parser.reject(m_location, Kind::InvalidString, field);
+        return string;
+    }
+
+    Vector<String> strings(ASCIILiteral field)
+    {
+        RefPtr fieldValue = value(field);
+        if (!fieldValue)
+            return { };
+        auto strings = nonEmptyStrings(*fieldValue);
+        if (!strings) {
+            m_parser.reject(m_location, Kind::InvalidStringArray, field);
+            return { };
+        }
+        return WTF::move(*strings);
+    }
+
+    Vector<QuirkStyleDeclaration> styleDeclarations(ASCIILiteral field)
+    {
+        RefPtr fieldValue = value(field);
+        if (!fieldValue)
+            return { };
+        RefPtr object = fieldValue->asObject();
+        if (!object || !object->size()) {
+            m_parser.reject(m_location, Kind::InvalidStyleDeclarations, field);
+            return { };
+        }
+
+        Vector<QuirkStyleDeclaration> declarations;
+        for (auto& key : object->keys()) {
+            QuirkStyleDeclaration declaration { key, nonEmptyString(*object->getValue(key)) };
+            if (declaration.value.isNull() || !isValidStyleDeclaration(declaration)) {
+                m_parser.reject(m_location, Kind::InvalidStyleDeclarations, field, String { key });
+                continue;
+            }
+            declarations.append(WTF::move(declaration));
+        }
+        return declarations;
+    }
+
+    Vector<QuirkMatchPattern> patterns(ASCIILiteral field)
+    {
+        return WTF::compactMap(strings(field), [&](const String& string) {
+            auto pattern = QuirkMatchPattern::parse(string);
+            if (!pattern)
+                m_parser.reject(m_location, Kind::InvalidMatchPattern, field, String { string });
+            return pattern;
+        });
+    }
+
+private:
+    QuirkTableParser& m_parser;
+    const Ref<const JSON::Object> m_object;
+    const ErrorLocation& m_location;
+    Vector<ASCIILiteral, 2> m_disallowedFields;
+};
+
+QuirkTableParseResult QuirkTableParser::parse(StringView json)
+{
+    RefPtr root = JSON::Value::parseJSON(json);
+    RefPtr rootObject = root ? root->asObject() : nullptr;
+    RefPtr rows = rootObject ? rootObject->getArray("quirks"_s) : nullptr;
+    RefPtr constants = rootObject ? rootObject->getValue("constants"_s) : nullptr;
+    RefPtr constantsObject = constants ? constants->asObject() : nullptr;
+    const unsigned expectedSize = constants ? 2 : 1;
+    if (!rows || (constants && !constantsObject) || rootObject->size() != expectedSize) {
+        reject({ }, Kind::InvalidDocument);
+        return { { }, WTF::move(m_errors) };
+    }
+
+    if (constantsObject)
+        parseConstants(*constantsObject);
+
+    QuirkTable table;
+    table.quirks.reserveInitialCapacity(rows->length());
+    size_t index = 0;
+    for (auto& row : *rows) {
+        if (auto quirk = parseRow(row, index++))
+            table.quirks.append(WTF::move(*quirk));
+    }
+    table.quirks.shrinkToFit();
+    return { WTF::move(table), WTF::move(m_errors) };
+}
+
+void QuirkTableParser::parseConstants(const JSON::Object& namespaceObject, const String& namespacePath)
+{
+    for (auto& name : namespaceObject.keys()) {
+        auto path = namespacePath.isNull() ? name : makeString(namespacePath, '.', name);
+        if (name.isEmpty() || name.contains('.')) {
+            reject({ }, Kind::InvalidConstantName, "constants"_s, WTF::move(path));
+            continue;
+        }
+
+        RefPtr value = namespaceObject.getValue(name);
+        if (RefPtr nestedNamespace = value->asObject(); nestedNamespace && nestedNamespace->size()) {
+            m_namespaces.add(path);
+            parseConstants(*nestedNamespace, path);
+            continue;
+        }
+
+        if (nonEmptyString(*value).isNull() && !nonEmptyStrings(*value)) {
+            reject({ }, Kind::InvalidConstant, "constants"_s, WTF::move(path));
+            continue;
+        }
+        m_constants.add(WTF::move(path), value.releaseNonNull());
+    }
+}
+
+RefPtr<JSON::Value> QuirkTableParser::resolveConstant(Ref<JSON::Value>&& value, ASCIILiteral field, const ErrorLocation& location)
+{
+    RefPtr reference = value->asObject();
+    if (!reference || reference->size() != 1)
+        return WTF::move(value);
+    RefPtr nameValue = reference->getValue("constant"_s);
+    if (!nameValue)
+        return WTF::move(value);
+
+    auto path = nonEmptyString(*nameValue);
+    auto constant = m_constants.find(path);
+    if (constant != m_constants.end())
+        return constant->value.copyRef();
+
+    reject(location, m_namespaces.contains(path) ? Kind::NamespaceReference : Kind::UnknownConstant, field, WTF::move(path));
+    return nullptr;
+}
+
+std::optional<Quirk> QuirkTableParser::parseRow(JSON::Value& value, size_t index)
+{
+    ErrorLocation location;
+    location.row = index;
+
+    RefPtr object = value.asObject();
+    if (!object) {
+        reject(location, Kind::InvalidRow);
+        return std::nullopt;
+    }
+
+    RefPtr patterns = object->getArray("matches"_s);
+    if (!patterns)
+        patterns = object->getArray("embeddedMatches"_s);
+    if (patterns && patterns->length())
+        location.rowPattern = nonEmptyString(patterns->get(0));
+
+    auto errorCount = m_errors.size();
+    Fields fields { *this, *object, location };
+    fields.rejectUnknown(rowFields);
+    fields.validateBugsAndComment();
+
+    Quirk quirk;
+    quirk.matches = fields.patterns("matches"_s);
+    quirk.embeddedMatches = fields.patterns("embeddedMatches"_s);
+    quirk.excludeMatches = fields.patterns("excludeMatches"_s);
+    quirk.queryContains = fields.string("queryContains"_s);
+    quirk.fragmentContains = fields.string("fragmentContains"_s);
+
+    if (!fields.contains("matches"_s) && !fields.contains("embeddedMatches"_s))
+        reject(location, Kind::MissingMatches);
+
+    if (RefPtr environment = fields.value("environment"_s)) {
+        auto name = nonEmptyString(*environment);
+        quirk.environment = enumeratorFromName<URLEnvironment>(name);
+        if (!quirk.environment)
+            reject(location, Kind::InvalidEnvironment, "environment"_s, WTF::move(name));
+    }
+
+    bool isAvailable = true;
+    if (RefPtr available = fields.value("available"_s)) {
+        auto expression = nonEmptyString(*available);
+        auto evaluated = evaluateBuildConditions(expression);
+        if (!evaluated)
+            reject(location, Kind::InvalidAvailableExpression, "available"_s, WTF::move(expression));
+        isAvailable = evaluated.value_or(false);
+    }
+
+    if (RefPtr osVersion = fields.value("osVersion"_s)) {
+        String invalidValue;
+        auto condition = parseOSVersionCondition(*osVersion, invalidValue);
+        if (!condition)
+            reject(location, Kind::InvalidOSVersion, "osVersion"_s, WTF::move(invalidValue));
+        else if (!condition->matches(OSVersionCondition::current()))
+            isAvailable = false;
+    }
+
+    quirk.behaviors = parseBehaviors(*object, location);
+
+    const bool hasNewErrors = m_errors.size() != errorCount;
+    if (hasNewErrors || !isAvailable || quirk.behaviors.isEmpty())
+        return std::nullopt;
+    return quirk;
+}
+
+Vector<QuirkBehavior> QuirkTableParser::parseBehaviors(const JSON::Object& row, const ErrorLocation& rowLocation)
+{
+    RefPtr values = row.getArray("behaviors"_s);
+    if (!values || !values->length()) {
+        reject(rowLocation, Kind::InvalidBehaviors, "behaviors"_s);
+        return { };
+    }
+
+    Vector<QuirkBehavior> behaviors(ReserveCapacityTag { }, values->length());
+    QuirkBitSet seenIDs;
+    for (auto [index, value] : WTF::indexedRange(*values)) {
+        auto behavior = parseBehavior(value, rowLocation, index);
+        if (!behavior)
+            continue;
+
+        if (seenIDs.testAndSet(static_cast<size_t>(behavior->id))) {
+            reject(rowLocation, Kind::DuplicateBehavior, "behaviors"_s, enumName(behavior->id));
+            continue;
+        }
+
+        if (quirkBehaviorDeclaration(behavior->id).isAvailable)
+            behaviors.append(WTF::move(*behavior));
+    }
+
+    behaviors.shrinkToFit();
+    return behaviors;
+}
+
+std::optional<QuirkBehavior> QuirkTableParser::parseBehavior(JSON::Value& value, const ErrorLocation& rowLocation, size_t index)
+{
+    auto location = rowLocation;
+    location.behavior = index;
+    RefPtr object = value.asObject();
+    if (!object) {
+        reject(location, Kind::InvalidBehavior);
+        return std::nullopt;
+    }
+
+    auto errorCount = m_errors.size();
+    Fields fields { *this, *object, location };
+    fields.rejectUnknown(behaviorFields);
+    fields.validateBugsAndComment();
+
+    fields.validatePresence("id"_s, true, true);
+    auto name = fields.string("id"_s);
+    if (name.isNull())
+        return std::nullopt;
+    auto id = enumeratorFromName<QuirkBehaviorID>(name);
+    if (!id) {
+        reject(location, Kind::UnknownBehavior, "id"_s, WTF::move(name));
+        return std::nullopt;
+    }
+    location.behaviorID = *id;
+
+    auto& declaration = quirkBehaviorDeclaration(*id);
+    for (auto [field, parameter] : parameterFields) {
+        const bool isDeclared = declaration.quirkParametersNeeded.contains(parameter);
+        fields.validatePresence(field, isDeclared, isDeclared);
+    }
+
+    for (auto [field, condition] : conditionFields) {
+        const bool isSupported = declaration.quirkConditionsSupported.contains(condition);
+        const bool isNeeded = declaration.quirkConditionsNeeded.contains(condition);
+        fields.validatePresence(field, isSupported, isNeeded);
+    }
+
+    QuirkBehavior behavior {
+        .id = *id,
+        .script = fields.string("script"_s),
+        .userAgent = fields.string("userAgent"_s),
+        .chromeCompatibilityVersion = fields.string("chromeCompatibilityVersion"_s),
+        .cookieNames = fields.strings("cookieNames"_s),
+        .styleSheet = fields.string("styleSheet"_s),
+        .styleOverride = fields.styleDeclarations("styleOverride"_s),
+        .elementSelector = fields.string("elementSelector"_s),
+        .documentSelector = fields.string("documentSelector"_s),
+        .computedStyle = fields.styleDeclarations("computedStyle"_s),
+        .secondaryURL = fields.patterns("secondaryURL"_s),
+    };
+
+    const bool hasNewErrors = m_errors.size() != errorCount;
+    if (hasNewErrors)
+        return std::nullopt;
+    return behavior;
+}
+
+} // namespace
+
+QuirkTableParseResult parseQuirkTable(StringView json)
+{
+    return QuirkTableParser { }.parse(json);
+}
+
+static String message(const QuirkTableParseError& error)
+{
+    using enum QuirkTableParseErrorKind;
+
+    switch (error.kind) {
+    case InvalidDocument:
+        return "the top level must be an object with a \"quirks\" array of rows and an optional \"constants\" object"_s;
+    case InvalidConstant:
+        return makeString("constant \""_s, error.value, "\" must be a non-empty string, a non-empty array of non-empty strings, or a non-empty namespace object"_s);
+    case InvalidConstantName:
+        return makeString("constant \""_s, error.value, "\" has an empty name or a name containing \".\""_s);
+    case UnknownConstant:
+        return makeString('"', error.field, "\" refers to an unknown constant \""_s, error.value, '"');
+    case NamespaceReference:
+        return makeString('"', error.field, "\" refers to \""_s, error.value, "\", which is a namespace, not a constant"_s);
+    case InvalidRow:
+        return "a row must be an object"_s;
+    case InvalidBehavior:
+        return "a behavior must be an object"_s;
+    case UnknownField:
+        return makeString("unknown field \""_s, error.field, '"');
+    case MissingField:
+        return makeString("needs \""_s, error.field, '"');
+    case DisallowedField:
+        return makeString("does not take \""_s, error.field, '"');
+    case MissingMatches:
+        return "a row must have \"matches\" or \"embeddedMatches\""_s;
+    case InvalidString:
+        return makeString('"', error.field, "\" must be a non-empty string"_s);
+    case InvalidStringArray:
+        return makeString('"', error.field, "\" must be a non-empty array of strings"_s);
+    case InvalidMatchPattern:
+        return makeString("invalid match pattern \""_s, error.value, "\" in \""_s, error.field, '"');
+    case InvalidEnvironment:
+        return "\"environment\" must name a URLEnvironment"_s;
+    case InvalidAvailableExpression:
+        return "\"available\" must be build condition names combined with !, &&, || and parentheses"_s;
+    case InvalidOSVersion:
+        return "\"osVersion\" must map OS names to { \"min\", \"max\" } version ranges such as { \"iOS\": { \"min\": \"17\", \"max\": \"18.2\" } }"_s;
+    case InvalidBehaviors:
+        return "\"behaviors\" must be a non-empty array"_s;
+    case UnknownBehavior:
+        return makeString("\"id\" \""_s, error.value, "\" is not a behavior in QuirkBehaviors.yaml"_s);
+    case DuplicateBehavior:
+        return makeString("\"behaviors\" lists "_s, error.value, " more than once"_s);
+    case InvalidBugs:
+        return "\"bugs\" must be a non-empty array of rdar://N or https://webkit.org/b/N references"_s;
+    case DuplicateBug:
+        return makeString("\"bugs\" lists "_s, error.value, " more than once"_s);
+    case InvalidStyleDeclarations:
+        return error.value.isNull() ? makeString('"', error.field, "\" must be a non-empty object of CSS longhand property names to non-empty values"_s)
+            : makeString('"', error.field, "\" has an unknown, shorthand or invalid declaration for \""_s, error.value, '"');
+    }
+    RELEASE_ASSERT_NOT_REACHED();
+}
+
+String QuirkTableParseError::description() const
+{
+    if (!location.row)
+        return message(*this);
+
+    StringBuilder builder;
+    builder.append("quirks["_s, *location.row, ']');
+
+    if (!location.rowPattern.isNull())
+        builder.append(" ("_s, location.rowPattern, ')');
+
+    if (location.behavior) {
+        builder.append(".behaviors["_s, *location.behavior, ']');
+        if (location.behaviorID)
+            builder.append(' ', enumName(*location.behaviorID));
+    }
+
+    builder.append(": "_s, message(*this));
+    return builder.toString();
+}
+
+static QuirkTable loadQuirkTable()
+{
+    auto json = loadQuirkTableJSON();
+    if (json.isNull()) {
+        RELEASE_LOG_ERROR(Loading, "QuirkTable.json could not be loaded; no site-specific quirks will apply");
+        return { };
+    }
+
+    auto result = parseQuirkTable(json);
+    for (auto& error : borrow(result.errors)) {
+        UNUSED_VARIABLE(error); // RELEASE_LOG_ERROR compiles away on ports without logging.
+        RELEASE_LOG_ERROR(Loading, "QuirkTable.json: %" PUBLIC_LOG_STRING, makeUTF8CString(error.description()));
+    }
+    ASSERT_WITH_MESSAGE(result.errors.isEmpty(), "QuirkTable.json has errors; see the log");
+    return WTF::move(result.table);
+}
+
+class QuirkTableHolder {
+public:
+    static QuirkTableHolder& singleton()
+    {
+        static MainThreadNeverDestroyed<QuirkTableHolder> holder;
+        return holder.get();
+    }
+
+    const QuirkTable& table()
+    {
+        if (!m_table)
+            m_table = loadQuirkTable();
+        return *m_table;
+    }
+
+    void install(QuirkTable&& table)
+    {
+        m_table = WTF::move(table);
+    }
+
+private:
+    friend class WTF::NeverDestroyed<QuirkTableHolder, WTF::MainThreadAccessTraits>;
+
+    QuirkTableHolder() = default;
+
+    std::optional<QuirkTable> m_table;
+};
+
+void setQuirkTable(QuirkTable&& table)
+{
+    QuirkTableHolder::singleton().install(WTF::move(table));
+}
+
+const QuirkTable& quirkTable()
+{
+    return QuirkTableHolder::singleton().table();
+}
+
+static std::optional<QuirkTable>& originalQuirkTable()
+{
+    static MainThreadNeverDestroyed<std::optional<QuirkTable>> table;
+    return table.get();
+}
+
+void QuirkTableOverride::install(QuirkTable&& table)
+{
+    auto& original = originalQuirkTable();
+    if (!original)
+        original = quirkTable();
+    setQuirkTable(WTF::move(table));
+}
+
+void QuirkTableOverride::restore()
+{
+    auto& original = originalQuirkTable();
+    if (!original)
+        return;
+    setQuirkTable(WTF::move(*original));
+    original = std::nullopt;
 }
 
 } // namespace WebCore

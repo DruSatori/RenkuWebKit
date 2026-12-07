@@ -31,6 +31,7 @@ from .commit import Commit
 from .branch import Branch
 from .install_hooks import InstallHooks
 from .squash import Squash
+from .stack import Stack
 
 from webkitbugspy import Tracker, radar
 from webkitcorepy import arguments, run, string_utils, Terminal, OutputCapture
@@ -45,10 +46,13 @@ class PullRequest(Command):
     SKIP_EWS_LABEL = 'skip-ews'
     MERGE_LABELS = ['merge-queue']
     UNSAFE_MERGE_LABELS = ['unsafe-merge-queue']
+    TITLE_STYLE_TOP_COMMIT = 'top-commit'
+    TITLE_STYLE_COMMON_PREFIX = 'common-prefix'
+    TITLE_STYLES = [TITLE_STYLE_TOP_COMMIT, TITLE_STYLE_COMMON_PREFIX]
 
     @classmethod
     def parser(cls, parser, loggers=None):
-        Branch.parser(parser, loggers=loggers)
+        Branch.parser(parser, loggers=loggers, stacking=False)
         Squash.parser(parser, loggers=loggers)
         parser.add_argument(
             '--add', '--no-add',
@@ -71,6 +75,13 @@ class PullRequest(Command):
         parser.add_argument(
             '--defaults', '--no-defaults', action=arguments.NoAction, default=None,
             help='Do not prompt the user for defaults, always use (or do not use) them',
+        )
+        parser.add_argument(
+            '--reopen-closed', '--no-reopen-closed',
+            dest='reopen_closed', default=None,
+            help='Re-use and re-open (or never re-use) an existing closed pull-request associated with the current branch. '
+                 'Without this argument, non-interactive runs always create a new pull-request.',
+            action=arguments.NoAction,
         )
         parser.add_argument(
             '--overwrite', '--amend', action='store_const', const='overwrite',
@@ -129,8 +140,13 @@ class PullRequest(Command):
         parser.add_argument(
             '--update-title', '--no-update-title',
             dest='update_title', default=None,
-            help="When updating a pull request, update (or don't update) its title with the commits' common prefix (also configurable via webkitscmpy.update-title).",
+            help="When updating a pull request, update (or don't update) its title (also configurable via webkitscmpy.update-title).",
             action=arguments.NoAction,
+        )
+        parser.add_argument(
+            '--title-style',
+            dest='title_style', default=None, choices=cls.TITLE_STYLES,
+            help="Derive the pull request's title from the top commit's title or from the prefix common to all commits' titles (also configurable via webkitscmpy.title-style).",
         )
         parser.add_argument(
             '--no-issue', '--no-bug',
@@ -200,11 +216,18 @@ class PullRequest(Command):
         return 0
 
     @classmethod
-    def title_for(cls, commits):
-        title = os.path.commonprefix([commit.message.splitlines()[0] for commit in commits if commit.message])
+    def title_style(cls, repository, args):
+        return getattr(args, 'title_style', None) or repository.config().get('webkitscmpy.title-style', cls.TITLE_STYLE_TOP_COMMIT)
+
+    @classmethod
+    def title_for(cls, commits, style=TITLE_STYLE_TOP_COMMIT):
+        # Commits are ordered newest first, so this is the top commit.
+        top_title = commits[0].message.splitlines()[0].strip() if commits[0].message else '???'
+        if style != cls.TITLE_STYLE_COMMON_PREFIX:
+            return top_title
+        title = os.path.commonprefix([commit.message.splitlines()[0] for commit in commits if commit.message]).strip()
         if not title:
-            title = commits[0].message.splitlines()[0] if commits[0].message else '???'
-        title = title.rstrip().lstrip()
+            return top_title
         return title[:-5].rstrip() if title.endswith('(Part') else title
 
     @classmethod
@@ -239,7 +262,7 @@ class PullRequest(Command):
         return True
 
     @classmethod
-    def pull_request_branch_point(cls, repository, args, **kwargs):
+    def pull_request_branch_point(cls, repository, args, name_prefix=None, **kwargs):
         if args.redact and len(repository.source_remotes()) <= 1:
             sys.stderr.write('No secure remotes found in the current checkout\n')
             return None
@@ -295,6 +318,7 @@ class PullRequest(Command):
                 why="'{}' is not a pull request branch".format(repository.branch),
                 redact=source_remote != repository.default_remote,
                 target_remote='fork' if source_remote == repository.default_remote else '{}-fork'.format(source_remote),
+                name_prefix=name_prefix,
                 **kwargs
             ):
                 sys.stderr.write("Abandoning pushing pull-request because '{}' could not be created\n".format(args.issue))
@@ -313,7 +337,7 @@ class PullRequest(Command):
             if not issue:
                 sys.stderr.write(error)
                 return None
-            if not repository.branch.endswith('/{}'.format(issue.id)) and not repository.branch.endswith('/{}'.format(Branch.to_branch_name(issue.title))):
+            if not Branch.branch_matches_issue(repository, repository.branch, issue):
                 sys.stderr.write(error)
                 return None
 
@@ -361,12 +385,32 @@ class PullRequest(Command):
             # GitHub's search apparently uses substring matching, so check for an exact match.
             if branch != pr.head:
                 continue
+            if existing_pr and existing_pr.opened and not pr.opened:
+                continue
             existing_pr = pr
             if not existing_pr.opened:
                 continue
             if user and existing_pr.author == user:
                 break
         return existing_pr
+
+    @classmethod
+    def will_reopen_closed_pull_request(cls, args, repository, existing_pr):
+        """Decide if a closed pull-request should be re-used (and re-opened) instead of creating a new one.
+
+        Non-interactive invocations never re-use a closed pull-request unless '--reopen-closed' is
+        explicitly passed, since a closed pull-request usually means the change it described is no
+        longer the change being pushed.
+        """
+        reopen_closed = getattr(args, 'reopen_closed', None)
+        if reopen_closed is not None:
+            return reopen_closed
+        if args.defaults is not None:
+            return False
+        return Terminal.choose(
+            "'{}' is already associated with '{}', which is closed.\nWould you like to create a new pull-request?".format(repository.branch, existing_pr),
+            default='No',
+        ) != 'Yes'
 
     @classmethod
     def pre_pr_checks(cls, repository, add_edits=True):
@@ -622,11 +666,7 @@ class PullRequest(Command):
             log.info("Checking if PR already exists...")
             existing_pr = cls.find_existing_pull_request(repository, remote_repo)
             log.info("PR #{} found.".format(existing_pr.number) if existing_pr else "PR not found.")
-            if existing_pr and not existing_pr.opened and not args.defaults and (
-                args.defaults is False or Terminal.choose(
-                    "'{}' is already associated with '{}', which is closed.\nWould you like to create a new pull-request?".format(repository.branch, existing_pr),
-                    default='No',
-            ) == 'Yes'):
+            if existing_pr and not existing_pr.opened and not cls.will_reopen_closed_pull_request(args, repository, existing_pr):
                 existing_pr = None
 
             if existing_pr and user and existing_pr.author != user and (args.defaults or Terminal.choose(
@@ -764,7 +804,7 @@ class PullRequest(Command):
             log.info("Updating pull-request for '{}'...".format(repository.branch))
             pr = remote_repo.pull_requests.update(
                 pull_request=existing_pr,
-                title=cls.title_for(commits) if args.update_title else existing_pr.title,
+                title=cls.title_for(commits, cls.title_style(repository, args)) if args.update_title else existing_pr.title,
                 commits=commits,
                 base=branch_point.branch,
                 head=repository.branch,
@@ -781,7 +821,7 @@ class PullRequest(Command):
                 sys.stderr.write("'--no-update-title' cannot be used when creating a new pull-request.\n")
                 return 1
             pr = remote_repo.pull_requests.create(
-                title=cls.title_for(commits),
+                title=cls.title_for(commits, cls.title_style(repository, args)),
                 commits=commits,
                 base=branch_point.branch,
                 head=repository.branch,
@@ -854,6 +894,8 @@ class PullRequest(Command):
         if hooks and InstallHooks.hook_needs_update(repository, os.path.join(hooks, 'pre-push')):
             sys.stderr.write("Cannot run a command which invokes `git push` with an out-of-date pre-push hook\n")
             sys.stderr.write("Please re-run `git-webkit setup` to update all local hooks\n")
+            return 1
+        if Stack.refuse_if_stacked(repository, repository.branch):
             return 1
 
         branch_point = cls.pull_request_branch_point(repository, args, **kwargs)

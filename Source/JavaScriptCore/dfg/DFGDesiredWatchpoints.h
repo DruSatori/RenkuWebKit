@@ -37,7 +37,7 @@
 #include <wtf/CommaPrinter.h>
 #include <wtf/HashSet.h>
 
-namespace JSC { namespace DFG {
+namespace JSC::DFG {
 
 class Graph;
 struct Prefix;
@@ -73,7 +73,7 @@ public:
     }
 
     template<typename Func>
-    bool addWatchpoint(const Func& function)
+    bool addWatchpoint(NOESCAPE const Func& function)
     {
         if (m_mode == WatchpointRegistrationMode::Add)
             return function(m_watchpoints[m_watchpointIndex++]);
@@ -82,7 +82,7 @@ public:
     }
 
     template<typename Func>
-    bool addAdaptiveStructureWatchpoint(const Func& function)
+    bool addAdaptiveStructureWatchpoint(NOESCAPE const Func& function)
     {
         if (m_mode == WatchpointRegistrationMode::Add)
             return function(m_adaptiveStructureWatchpoints[m_adaptiveStructureWatchpointsIndex++]);
@@ -91,7 +91,7 @@ public:
     }
 
     template<typename Func>
-    bool addAdaptiveInferredPropertyValueWatchpoint(const Func& function)
+    bool addAdaptiveInferredPropertyValueWatchpoint(NOESCAPE const Func& function)
     {
         if (m_mode == WatchpointRegistrationMode::Add)
             return function(m_adaptiveInferredPropertyValueWatchpoints[m_adaptiveInferredPropertyValueWatchpointsIndex++]);
@@ -192,7 +192,7 @@ struct AdaptiveStructureWatchpointAdaptor {
 template<typename WatchpointSetType, typename Adaptor = SetPointerAdaptor<WatchpointSetType>>
 class GenericDesiredWatchpoints {
 #if ASSERT_ENABLED
-    typedef UncheckedKeyHashMap<WatchpointSetType, bool> StateMap;
+    typedef HashMap<WatchpointSetType, bool> StateMap;
 #endif
 public:
     GenericDesiredWatchpoints()
@@ -226,6 +226,15 @@ public:
         return m_sets.contains(set);
     }
 
+    bool hasBeenInvalidated() const
+    {
+        for (const WatchpointSetType& set : m_sets) {
+            if (Adaptor::hasBeenInvalidated(set, Concurrency::MainThread))
+                return true;
+        }
+        return false;
+    }
+
     void dumpInContext(PrintStream& out, DumpContext* context) const
     {
         CommaPrinter comma;
@@ -236,7 +245,7 @@ public:
     }
 
 private:
-    UncheckedKeyHashSet<WatchpointSetType> m_sets;
+    HashSet<WatchpointSetType> m_sets;
     bool m_reallyAdded;
 };
 
@@ -262,6 +271,8 @@ public:
     bool reallyAdd(CodeBlock*, DesiredIdentifiers&, CommonData*);
     
     bool areStillValidOnMainThread(VM&, DesiredIdentifiers&);
+
+    bool hasInvalidatedSingleton() const;
     
     bool isWatched(WatchpointSet& set)
     {
@@ -311,9 +322,9 @@ private:
     GenericDesiredWatchpoints<JSArrayBufferView*, ArrayBufferViewWatchpointAdaptor> m_bufferViews;
     GenericDesiredWatchpoints<ObjectPropertyCondition, AdaptiveStructureWatchpointAdaptor> m_adaptiveStructureSets;
     DesiredGlobalProperties m_globalProperties;
-    UncheckedKeyHashSet<Structure*> m_registeredNotWatchedStructures;
+    HashSet<Structure*> m_registeredNotWatchedStructures;
 };
 
-} } // namespace JSC::DFG
+} // namespace JSC::DFG
 
 #endif // ENABLE(DFG_JIT)

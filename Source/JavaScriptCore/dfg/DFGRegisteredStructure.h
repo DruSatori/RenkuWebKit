@@ -31,7 +31,7 @@
 
 #include <JavaScriptCore/Structure.h>
 
-namespace JSC { namespace DFG {
+namespace JSC::DFG {
 
 class Graph;
 
@@ -51,6 +51,7 @@ public:
 
 private:
     friend class Graph;
+    friend class OSREntryExpectedValues;
 
     RegisteredStructure(Structure* structure)
         : m_structure(structure)
@@ -66,6 +67,6 @@ private:
     Structure* m_structure { nullptr };
 };
 
-} } // namespace JSC::DFG
+} // namespace JSC::DFG
 
 #endif // ENABLE(DFG_JIT)

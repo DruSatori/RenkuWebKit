@@ -31,6 +31,7 @@
 #import "Logging.h"
 #import "UIKitSPI.h"
 #import "UIKitUtilities.h"
+#import "VisibleContentRectUpdateInfo.h"
 #import "WKBrowserEngineDefinitions.h"
 #import "WKContentViewInteraction.h"
 #import "WKDeferringGestureRecognizer.h"
@@ -128,7 +129,7 @@ static BOOL shouldForwardScrollViewDelegateMethodToExternalDelegate(SEL selector
     BOOL externalDelegateWillRespond = shouldForwardScrollViewDelegateMethodToExternalDelegate(aSelector) && [externalDelegate respondsToSelector:aSelector];
 
     if (internalDelegateWillRespond && !externalDelegateWillRespond)
-        return _internalDelegate.getAutoreleased();
+        return internalDelegate.getAutoreleased();
     if (externalDelegateWillRespond && !internalDelegateWillRespond)
         return externalDelegate.getAutoreleased();
     return nil;
@@ -279,7 +280,7 @@ static BOOL shouldForwardScrollViewDelegateMethodToExternalDelegate(SEL selector
         [internalDelegate _updateScrollViewBackground];
     }
 
-#if ENABLE(MANAGED_UIREFRESHCONTROL_APPEARANCE)
+#if ENABLE(MANAGED_REFRESHCONTROL_APPEARANCE)
     if (self.refreshControl)
         [internalDelegate _updateRefreshControlAppearance];
 #endif
@@ -295,7 +296,7 @@ static BOOL shouldForwardScrollViewDelegateMethodToExternalDelegate(SEL selector
     RetainPtr internalDelegate = _internalDelegate.get();
     [internalDelegate _resetCachedScrollViewBackgroundColor];
 
-#if ENABLE(MANAGED_UIREFRESHCONTROL_APPEARANCE)
+#if ENABLE(MANAGED_REFRESHCONTROL_APPEARANCE)
     if (self.refreshControl)
         [internalDelegate _updateRefreshControlAppearance];
 #endif
@@ -428,7 +429,7 @@ static BOOL shouldForwardScrollViewDelegateMethodToExternalDelegate(SEL selector
 - (void)setRefreshControl:(UIRefreshControl *)refreshControl
 {
     [super setRefreshControl:refreshControl];
-#if ENABLE(MANAGED_UIREFRESHCONTROL_APPEARANCE)
+#if ENABLE(MANAGED_REFRESHCONTROL_APPEARANCE)
     [self.internalDelegate _updateRefreshControlAppearance];
 #endif
 }

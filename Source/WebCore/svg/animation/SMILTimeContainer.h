@@ -51,12 +51,13 @@ public:
     void unschedule(SVGSMILElement*, SVGElement*, const QualifiedName&);
     void notifyIntervalsChanged();
 
-    WEBCORE_EXPORT Seconds NODELETE animationFrameDelay() const;
+    NODELETE WEBCORE_EXPORT Seconds animationFrameDelay() const;
 
     SMILTime elapsed() const;
 
-    bool NODELETE isActive() const;
-    bool NODELETE isPaused() const;
+    NODELETE bool isActive() const;
+    NODELETE bool isPaused() const;
+    bool hasAnimations() const;
 
     void begin();
     void pause();
@@ -68,7 +69,7 @@ public:
 private:
     SMILTimeContainer(SVGSVGElement& owner);
 
-    bool NODELETE isStarted() const;
+    NODELETE bool isStarted() const;
     void timerFired();
     void startTimer(SMILTime elapsed, SMILTime fireTime, SMILTime minimumDelay = 0);
     void updateAnimations(SMILTime elapsed, bool seekToTime = false);
@@ -78,7 +79,7 @@ private:
     using GroupedAnimationsMap = HashMap<ElementAttributePair, AnimationsVector>;
 
     void processScheduledAnimations(NOESCAPE const Function<void(SVGSMILElement&)>&);
-    void updateDocumentOrderIndexes();
+    NODELETE void updateDocumentOrderIndexes();
     void sortByPriority(AnimationsVector& smilElements, SMILTime elapsed);
     MonotonicTime lastResumeTime() const { return m_resumeTime ? m_resumeTime : m_beginTime; }
 

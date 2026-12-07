@@ -1,7 +1,6 @@
 
-FAIL AudioWorkletGlobalScope: message via shared port promise_test: Unhandled rejection with value: object "TypeError: undefined is not an object (evaluating 'context.audioWorklet.port.onmessage = (event) => {
-            resolve(event.data);
-          }')"
+PASS AudioWorklet: shared port exists before addModule()
+PASS AudioWorkletGlobalScope: shared port is available at module evaluation time and supports message passing
 PASS AudioWorkletProcessor: initialization message
 PASS AudioWorkletProcessor: message via instance port
 

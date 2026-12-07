@@ -37,7 +37,7 @@
 #include "ProfilerCompilation.h"
 #include "ThunkGenerators.h"
 
-namespace JSC { namespace FTL {
+namespace JSC::FTL {
 
 void link(State& state)
 {
@@ -65,17 +65,18 @@ void link(State& state)
 
         MacroAssemblerCodeRef<JSEntryPtrTag> b3CodeRef =
             FINALIZE_CODE_IF(dumpDisassembly, *state.b3CodeLinkBuffer, JSEntryPtrTag, nullptr,
-                "FTL B3 code for %s", toCString(CodeBlockWithJITType(codeBlock, JITType::FTLJIT)).data());
+                "FTL B3 code for %s", toUTF8CString(CodeBlockWithJITType(codeBlock, JITType::FTLJIT)));
 
         state.jitCode->initializeB3Code(b3CodeRef);
         state.jitCode->common.m_jumpReplacements = WTF::move(state.jumpReplacements);
+        state.jitCode->m_osrExits = OSRExitStream(state.osrExits, state.osrExitValueReps.span());
     }
 
     state.finalizer->m_codeSize = state.b3CodeLinkBuffer->size();
     state.finalizer->m_jitCode = state.jitCode;
 }
 
-} } // namespace JSC::FTL
+} // namespace JSC::FTL
 
 #endif // ENABLE(FTL_JIT)
 

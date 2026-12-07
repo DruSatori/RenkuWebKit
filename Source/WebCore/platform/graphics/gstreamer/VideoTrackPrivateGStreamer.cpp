@@ -88,7 +88,7 @@ void VideoTrackPrivateGStreamer::capsChanged(TrackID streamId, GRefPtr<GstCaps>&
         return;
 
     auto configuration = this->configuration();
-    GST_DEBUG_OBJECT(m_data->objectForLogging(), "Setting codec to %s", codec.ascii().data());
+    GST_DEBUG_OBJECT(m_data->objectForLogging(), "Setting codec to %s", makeLossyASCIICString(codec).data());
     configuration.codec = WTF::move(codec);
     setConfiguration(WTF::move(configuration));
 }
@@ -129,7 +129,6 @@ void VideoTrackPrivateGStreamer::updateConfigurationFromCaps(GRefPtr<GstCaps>&& 
         setConfiguration(WTF::move(configuration));
     });
 
-#if GST_CHECK_VERSION(1, 20, 0)
     auto mimeCodec = GMallocString::unsafeAdoptFromUTF8(gst_codec_utils_caps_get_mime_codec(caps.get()));
     if (!mimeCodec.isEmpty()) {
         String codec(mimeCodec.span());
@@ -147,7 +146,6 @@ void VideoTrackPrivateGStreamer::updateConfigurationFromCaps(GRefPtr<GstCaps>&& 
         }
         configuration.codec = WTF::move(codec);
     }
-#endif
 
     int pixelAspectRatioNumerator, pixelAspectRatioDenominator, stride;
     double frameRate;

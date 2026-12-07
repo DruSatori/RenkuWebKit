@@ -30,12 +30,14 @@
 
 #include "AcceleratedEffectAnimationUtilities.h"
 #include "Path.h"
+#include <wtf/Borrow.h>
+#include <wtf/Lock.h>
 #include <wtf/TinyLRUCache.h>
 #include <wtf/ZippedRange.h>
 
 namespace WebCore {
 
-static WindRule windRule(const AcceleratedEffectPolygonFunction& value)
+NODELETE static WindRule windRule(const AcceleratedEffectPolygonFunction& value)
 {
     return value.fillRule.value_or(WindRule::NonZero);
 }
@@ -44,7 +46,7 @@ static WindRule windRule(const AcceleratedEffectPolygonFunction& value)
 
 struct AcceleratedEffectPolygonPathPolicy : TinyLRUCachePolicy<Vector<FloatPoint>, WebCore::Path> {
 public:
-    static bool NODELETE isKeyNull(const Vector<FloatPoint>& points)
+    NODELETE static bool isKeyNull(const Vector<FloatPoint>& points)
     {
         return !points.size();
     }
@@ -55,8 +57,13 @@ public:
     }
 };
 
-static const WebCore::Path& cachedAcceleratedEffectPolygonPath(const Vector<FloatPoint>& points)
+static WebCore::Path cachedAcceleratedEffectPolygonPath(const Vector<FloatPoint>& points)
 {
+    // This may be reached on the main run loop and the ScrollingThread concurrently
+    // (via RemoteLayerTreeEventDispatcher::updateAnimations), so the global cache
+    // must be guarded and the result copied out under the lock.
+    static Lock cacheLock;
+    Locker locker { cacheLock };
     static NeverDestroyed<TinyLRUCache<Vector<FloatPoint>, WebCore::Path, 4, AcceleratedEffectPolygonPathPolicy>> cache;
     return cache.get().get(points);
 }
@@ -78,9 +85,10 @@ static Vector<FloatPoint> blendVertices(const Vector<FloatPoint>& from, const Ve
 {
     ASSERT(from.size() == to.size());
 
-    Vector<FloatPoint> result;
-    result.reserveInitialCapacity(from.size());
-    for (auto&& [fromVertex, toVertex] : zippedRange(from, to))
+    Vector<FloatPoint> result(ReserveCapacityTag { }, from.size());
+    Borrow borrowedFrom = from;
+    Borrow borrowedTo = to;
+    for (auto&& [fromVertex, toVertex] : zippedRange(borrowedFrom, borrowedTo))
         result.append(WebCore::blendForAcceleratedEffect(fromVertex, toVertex, context));
     return result;
 }

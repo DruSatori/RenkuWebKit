@@ -29,14 +29,17 @@
 
 #pragma once
 
+#include <WebCore/BoxExtents.h>
 #include <WebCore/Color.h>
 #include <WebCore/FloatLine.h>
 #include <WebCore/FloatQuad.h>
 #include <WebCore/FloatRect.h>
+#include <WebCore/FloatSize.h>
 #include <WebCore/InspectorBackendClient.h>
 #include <WebCore/InspectorOverlayLabel.h>
 #include <WebCore/Path.h>
 #include <WebCore/Timer.h>
+#include <wtf/AbstractCanMakeCheckedPtr.h>
 #include <wtf/CheckedRef.h>
 #include <wtf/Deque.h>
 #include <wtf/MonotonicTime.h>
@@ -51,7 +54,7 @@ namespace Inspector {
 using ErrorString = String;
 
 template <typename T>
-using ErrorStringOr = Expected<T, ErrorString>;
+using ErrorStringOr = std::expected<T, ErrorString>;
 }
 
 namespace WebCore {
@@ -60,10 +63,13 @@ class WeakPtrImplWithEventTargetData;
 class FontCascade;
 class FloatPoint;
 class GraphicsContext;
+class InspectorBackendClient;
+class LocalFrame;
 class Node;
 class NodeList;
 class Page;
 class PageInspectorController;
+class RenderObject;
 
 struct InspectorOverlayHighlight {
     WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(InspectorOverlayHighlight);
@@ -115,6 +121,17 @@ struct InspectorOverlayHighlight {
         Vector<InspectorOverlayLabel> labels;
     };
 
+    struct RulerData {
+        WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(RulerData);
+
+        static constexpr bool isValidPageZoomFactor(float zoom) { return zoom >= 0.01f && zoom <= 100; }
+
+        FloatRect bounds;
+        Vector<FloatRect> boundsForGuides;
+        float pageZoomFactor { 1 };
+        String fontFamily;
+    };
+
     void setDataFromConfig(const Config& config)
     {
         contentColor = config.content;
@@ -132,21 +149,45 @@ struct InspectorOverlayHighlight {
     Color marginColor;
 
     Type type { Type::Node };
+    bool usePageCoordinates { true };
     Vector<FloatQuad> quads;
     Vector<GridHighlightOverlay> gridHighlightOverlays;
     Vector<FlexHighlightOverlay> flexHighlightOverlays;
-    bool usePageCoordinates { true };
+    std::optional<RulerData> rulerData;
 
     using Bounds = FloatRect;
+};
+
+// Owner of an InspectorOverlay: a PageInspectorController (page overlay) or, under Site Isolation,
+// a LocalFrame's FrameInspectorController (frame overlay). ref()/deref() pin the owner, not the
+// overlay, which is not RefCounted; AbstractCanMakeCheckedPtr lets the overlay hold a CheckedRef.
+class InspectorOverlayOwner : public AbstractCanMakeCheckedPtr {
+public:
+    virtual ~InspectorOverlayOwner() = default;
+
+    NODELETE virtual void overlayOwnerRef() const = 0;
+    virtual void overlayOwnerDeref() const = 0;
+
+    // Null for a frame overlay once its frame is detached.
+    NODELETE virtual Page* overlayOwnerPage() const = 0;
+
+    // Not cached by callers: destroyed by PageInspectorController::inspectedPageDestroyed().
+    NODELETE virtual InspectorBackendClient* overlayOwnerBackendClient() const = 0;
+
+    // The frame the overlay draws in, or null for the page overlay. See frameForGeometry().
+    NODELETE virtual LocalFrame* overlayOwnerFrame() const { return nullptr; }
+
+    // Flex line-wrap positions for line separators, from the owning DOM agent's cache.
+    virtual Vector<size_t> overlayOwnerFlexLineStarts(const RenderObject&) const { return { }; }
 };
 
 class InspectorOverlay : public CanMakeWeakPtr<InspectorOverlay> {
     WTF_MAKE_TZONE_ALLOCATED(InspectorOverlay);
 public:
-    InspectorOverlay(PageInspectorController&, InspectorBackendClient*);
+    explicit InspectorOverlay(InspectorOverlayOwner&);
     ~InspectorOverlay();
 
-    void NODELETE ref() const;
+    NODELETE void ref() const;
     void deref() const;
 
     using Highlight = InspectorOverlayHighlight;
@@ -192,7 +233,7 @@ public:
     void update();
     void paint(GraphicsContext&);
     void getHighlight(Highlight&, CoordinateSystem);
-    bool NODELETE shouldShowOverlay() const;
+    NODELETE bool shouldShowOverlay() const;
 
     void hideHighlight();
     void highlightNodeList(RefPtr<NodeList>&&, const Highlight::Config&, const std::optional<Grid::Config>& = std::nullopt, const std::optional<Flex::Config>& = std::nullopt, bool showRulers = false);
@@ -205,7 +246,7 @@ public:
 
     void setShowRulers(bool);
 
-    Node* NODELETE highlightedNode() const;
+    NODELETE Node* highlightedNode() const;
     unsigned gridOverlayCount() const { return m_activeGridOverlays.size(); }
     unsigned flexOverlayCount() const { return m_activeFlexOverlays.size(); }
 
@@ -227,6 +268,17 @@ public:
     WEBCORE_EXPORT static void drawGridOverlay(GraphicsContext&, const InspectorOverlayHighlight::GridHighlightOverlay&);
     WEBCORE_EXPORT static void drawFlexOverlay(GraphicsContext&, const InspectorOverlayHighlight::FlexHighlightOverlay&);
 
+    struct RulerViewport {
+        FloatSize size;
+        FloatSize visualViewportSize;
+        FloatBoxExtent obscuredContentInsets;
+        FloatPoint scrollOffset;
+        float pageScaleFactor { 1 };
+    };
+
+    WEBCORE_EXPORT static void drawBounds(GraphicsContext&, std::span<const FloatRect>, const RulerViewport&);
+    WEBCORE_EXPORT static void drawRulers(GraphicsContext&, const Highlight::RulerData&, const RulerViewport&, const Path& titlePath);
+
 private:
     using TimeRectPair = std::pair<MonotonicTime, FloatRect>;
 
@@ -241,6 +293,9 @@ private:
     void drawBounds(GraphicsContext&, const Highlight::Bounds&);
     void drawRulers(GraphicsContext&, const RulerExclusion&);
 
+    std::optional<Highlight::RulerData> buildRulerData(const Highlight::Bounds&) const;
+    std::optional<RulerViewport> rulerViewport() const;
+
     Path drawElementTitle(GraphicsContext&, Node&, const Highlight::Bounds&);
     
     std::optional<InspectorOverlayHighlight::GridHighlightOverlay> buildGridOverlay(const InspectorOverlay::Grid&, bool offsetBoundsByScroll = false);
@@ -251,10 +306,19 @@ private:
     bool removeGridOverlayForNode(Node&);
     bool removeFlexOverlayForNode(Node&);
 
-    Page& NODELETE page() const;
+    // Null once the owner is detached from its page; every geometry path must tolerate that.
+    NODELETE Page* page() const;
 
-    const WeakRef<PageInspectorController> m_controller;
-    InspectorBackendClient* m_client;
+    // The frame this overlay draws in: the owner's frame, else the page's local main frame.
+    NODELETE LocalFrame* frameForGeometry() const;
+
+    // True when scoped to one frame rather than the whole page.
+    bool isFrameScoped() const { return !!m_owner->overlayOwnerFrame(); }
+
+    // Single answer to "are rulers being drawn", so the guide lines and tooltip insets agree.
+    NODELETE bool shouldDrawRulers() const;
+
+    const CheckedRef<const InspectorOverlayOwner> m_owner;
 
     RefPtr<Node> m_highlightNode;
     RefPtr<NodeList> m_highlightNodeList;
@@ -271,6 +335,7 @@ private:
     Vector<InspectorOverlay::Grid> m_activeGridOverlays;
     Vector<InspectorOverlay::Flex> m_activeFlexOverlays;
 
+    bool m_isVisible { false };
     bool m_indicating { false };
     bool m_showPaintRects { false };
     bool m_showRulers { false };

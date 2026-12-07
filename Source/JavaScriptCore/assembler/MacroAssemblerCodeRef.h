@@ -53,7 +53,7 @@ class MacroAssemblerCodeRefBase {
 protected:
     static bool tryToDisassemble(CodePtr<DisassemblyPtrTag>, size_t, const char* prefix, PrintStream& out);
     static bool tryToDisassemble(CodePtr<DisassemblyPtrTag>, size_t, const char* prefix);
-    JS_EXPORT_PRIVATE static CString disassembly(CodePtr<DisassemblyPtrTag>, size_t);
+    JS_EXPORT_PRIVATE static UTF8CString disassembly(CodePtr<DisassemblyPtrTag>, size_t);
 };
 
 template<PtrTag tag>
@@ -81,7 +81,7 @@ public:
     template<PtrTag otherTag>
     MacroAssemblerCodeRef& operator=(const MacroAssemblerCodeRef<otherTag>& otherCodeRef)
     {
-        m_codePtr = CodePtr<tag>::fromTaggedPtr(otherCodeRef.code().template retaggedPtr<tag>());
+        m_codePtr = otherCodeRef.template retaggedCode<tag>();
         m_executableMemory = otherCodeRef.m_executableMemory;
         return *this;
     }
@@ -133,7 +133,7 @@ public:
         return tryToDisassemble(retaggedCode<DisassemblyPtrTag>(), size(), prefix);
     }
     
-    CString disassembly() const
+    UTF8CString disassembly() const
     {
         return MacroAssemblerCodeRefBase::disassembly(retaggedCode<DisassemblyPtrTag>(), size());
     }
@@ -160,7 +160,7 @@ private:
     template<PtrTag> friend class MacroAssemblerCodeRef;
 };
 
-bool NODELETE shouldDumpDisassemblyFor(CodeBlock*);
+NODELETE bool shouldDumpDisassemblyFor(CodeBlock*);
 bool shouldDumpDisassemblyFor(Wasm::CompilationMode);
 
 } // namespace JSC

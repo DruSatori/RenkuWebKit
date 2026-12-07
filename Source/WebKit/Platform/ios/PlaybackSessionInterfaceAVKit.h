@@ -27,12 +27,12 @@
 
 #if HAVE(AVEXPERIENCECONTROLLER)
 
-#include <WebCore/PlaybackSessionInterfaceIOS.h>
+#include <WebCore/PlaybackSessionInterfaceCocoa.h>
 #include <wtf/TZoneMalloc.h>
 
 namespace WebKit {
 
-class PlaybackSessionInterfaceAVKit final : public WebCore::PlaybackSessionInterfaceIOS {
+class PlaybackSessionInterfaceAVKit final : public WebCore::PlaybackSessionInterfaceCocoa {
     WTF_MAKE_TZONE_ALLOCATED(PlaybackSessionInterfaceAVKit);
     WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(PlaybackSessionInterfaceAVKit);
 public:
@@ -41,10 +41,10 @@ public:
 
     void nowPlayingMetadataChanged(const WebCore::NowPlayingMetadata&);
 
-    // PlaybackSessionInterfaceIOS overrides
+    // PlaybackSessionInterfaceCocoa overrides
     WebAVPlayerController *playerController() const final { return nullptr; }
     WKSLinearMediaPlayer *linearMediaPlayer() const final { return nullptr; }
-    WKAVContentSource *contentSource() const { return m_contentSource.get(); }
+    WKAVContentSource *contentSource() const LIFETIME_BOUND { return m_contentSource.get(); }
     void durationChanged(double) final;
     void currentTimeChanged(double, double) final;
     void bufferedTimeChanged(double) final { }
@@ -55,7 +55,7 @@ public:
     void legibleMediaSelectionOptionsChanged(const Vector<WebCore::MediaSelectionOption>&, uint64_t) final;
     void audioMediaSelectionIndexChanged(uint64_t) final;
     void legibleMediaSelectionIndexChanged(uint64_t) final;
-    void externalPlaybackChanged(bool, WebCore::PlaybackSessionModel::ExternalPlaybackTargetType, const String&) final { }
+    void externalPlaybackChanged(bool, WebCore::PlaybackSessionModel::ExternalPlaybackTargetType, const String&, const String&) final { }
     void wirelessVideoPlaybackDisabledChanged(bool) final { }
     void mutedChanged(bool) final;
     void volumeChanged(double) final;
@@ -68,7 +68,7 @@ public:
 private:
     explicit PlaybackSessionInterfaceAVKit(WebCore::PlaybackSessionModel&);
 
-    RetainPtr<WKAVContentSource> m_contentSource;
+    const RetainPtr<WKAVContentSource> m_contentSource;
     const Ref<WebCore::NowPlayingMetadataObserver> m_nowPlayingMetadataObserver;
 };
 

@@ -40,7 +40,8 @@ Export Data:
     "timeline-record-type-layout",
     "timeline-record-type-script",
     "timeline-record-type-rendering-frame",
-    "timeline-record-type-cpu"
+    "timeline-record-type-cpu",
+    "timeline-record-type-user-timing"
   ],
   "records": [
     "<filtered>"
@@ -62,6 +63,8 @@ PASS: TimelineRecording should be imported.
 PASS: TimelineRecording should have a startTime.
 PASS: TimelineRecording should have a endTime.
 PASS: TimelineRecording identifier should be 999.
+PASS: Import should preserve the saved event markers.
+PASS: A readonly recording should not store live page event markers.
 Display Name:
 Imported - TEST
 

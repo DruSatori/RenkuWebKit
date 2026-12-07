@@ -40,6 +40,7 @@
 #include "WebProtectionSpace.h"
 #include <WebCore/MIMETypeRegistry.h>
 #include <WebCore/ResourceResponseBase.h>
+#include <wtf/Borrow.h>
 #include <wtf/FileSystem.h>
 #include <wtf/text/CString.h>
 #include <wtf/text/WTFString.h>
@@ -183,7 +184,7 @@ void DownloadProxy::decideDestinationWithSuggestedFilename(const WebCore::Resour
     else
         suggestedFilename = MIMETypeRegistry::appendFileExtensionIfNecessary(suggestedFilename, response.mimeType());
 
-    protect(client())->decideDestinationWithSuggestedFilename(*this, response, ResourceResponseBase::sanitizeSuggestedFilename(suggestedFilename), [this, protectedThis = Ref { *this }, completionHandler = WTF::move(completionHandler)] (AllowOverwrite allowOverwrite, String destination) mutable {
+    protect(client())->decideDestinationWithSuggestedFilename(*this, response, ResourceResponseBase::sanitizeSuggestedFilename(suggestedFilename), [this, protectedThis = Ref { *this }, completionHandler = WTF::move(completionHandler)](AllowOverwrite allowOverwrite, String&& destination) mutable {
         SandboxExtension::Handle sandboxExtensionHandle;
         if (!destination.isNull()) {
             if (auto handle = SandboxExtension::createHandle(destination, SandboxExtension::Type::ReadWrite))
@@ -204,7 +205,7 @@ void DownloadProxy::decideDestinationWithSuggestedFilename(const WebCore::Resour
             if (auto handle = SandboxExtension::createHandle(url.fileSystemPath(), SandboxExtension::Type::ReadWrite))
                 placeHolderSandboxExtensionHandle = WTF::move(*handle);
 #endif
-            completionHandler(destination, WTF::move(sandboxExtensionHandle), allowOverwrite, usePlaceholder, url, WTF::move(placeHolderSandboxExtensionHandle), bookmarkData.span(), activityTokenData.span());
+            completionHandler(WTF::move(destination), WTF::move(sandboxExtensionHandle), allowOverwrite, usePlaceholder, url, WTF::move(placeHolderSandboxExtensionHandle), borrow(bookmarkData)->span(), borrow(activityTokenData)->span());
         });
     });
 }
@@ -218,13 +219,13 @@ void DownloadProxy::didCreateDestination(const String& path)
 void DownloadProxy::updateQuarantinePropertiesIfPossible()
 {
     auto fileURL = URL::fileURLWithFileSystemPath(m_destinationFilename);
-    auto path = fileURL.fileSystemPath().utf8();
+    auto path = makeUTF8CString(fileURL.fileSystemPath());
 
     auto file = std::unique_ptr<_qtn_file, QuarantineFileDeleter>(qtn_file_alloc());
     if (!file)
         return;
 
-    auto error = qtn_file_init_with_path(file.get(), path.data());
+    auto error = qtn_file_init_with_path(file.get(), path.legacyCStringPointer());
     if (error)
         return;
 
@@ -235,7 +236,7 @@ void DownloadProxy::updateQuarantinePropertiesIfPossible()
     if (error)
         return;
 
-    qtn_file_apply_to_path(file.get(), path.data());
+    qtn_file_apply_to_path(file.get(), path.legacyCStringPointer());
 }
 #endif
 

@@ -34,6 +34,7 @@
 #include "WebScriptMessageHandler.h"
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/URL.h>
+#include <wtf/glib/GLibExtras.h>
 #include <wtf/glib/GUniquePtr.h>
 #include <wtf/text/StringToIntegerConversion.h>
 
@@ -48,7 +49,7 @@ public:
     {
     }
 
-    void didPostMessage(WebPageProxy& page, FrameInfoData&&, API::ContentWorld&, JavaScriptEvaluationResult&& jsMessage, CompletionHandler<void(Expected<JavaScriptEvaluationResult, String>&&)>&& completionHandler) override
+    void didPostMessage(WebPageProxy& page, FrameInfoData&&, API::ContentWorld&, JavaScriptEvaluationResult&& jsMessage, CompletionHandler<void(std::expected<JavaScriptEvaluationResult, String>&&)>&& completionHandler) override
     {
         String message = jsMessage.toString();
         Vector<String> tokens = message.split(':');
@@ -135,12 +136,8 @@ void RemoteInspectorProtocolHandler::handleRequest(WebKitURISchemeRequest* reque
     }).iterator->value.get();
     webViewResult.iterator->value = client;
 
-    auto html = client->buildTargetListPage(RemoteInspectorClient::InspectorType::UI).toString().utf8();
-    RefPtr buffer = html.buffer();
-    auto span = buffer->span();
-    GRefPtr bytes = adoptGRef(g_bytes_new_with_free_func(span.data(), span.size(), [](void* data) {
-        static_cast<WTF::CStringBuffer*>(data)->deref();
-    }, buffer.leakRef()));
+    auto html = makeUTF8CString(client->buildTargetListPage(RemoteInspectorClient::InspectorType::UI).toString());
+    GRefPtr bytes = gBytesNew(html.span());
     GRefPtr stream = adoptGRef(g_memory_input_stream_new_from_bytes(bytes.get()));
     webkit_uri_scheme_request_finish(request, stream.get(), html.length(), "text/html");
 }
@@ -161,8 +158,9 @@ void RemoteInspectorProtocolHandler::updateTargetList(WebKitWebView* webView)
     scriptBuilder.append("document.getElementById('targetlist').innerHTML='"_s);
     clientForWebView->appendTargetList(scriptBuilder, RemoteInspectorClient::InspectorType::UI, RemoteInspectorClient::ShouldEscapeSingleQuote::Yes);
     scriptBuilder.append("';"_s);
-    auto script = scriptBuilder.toString().utf8();
-    webkit_web_view_evaluate_javascript(webView, script.data(), script.length(), nullptr, nullptr, nullptr, nullptr, nullptr);
+    auto script = makeUTF8CString(scriptBuilder.toString());
+    auto scriptCharacters = byteCast<char>(script.span());
+    webkit_web_view_evaluate_javascript(webView, scriptCharacters.data(), scriptCharacters.size(), nullptr, nullptr, nullptr, nullptr, nullptr);
 }
 
 void RemoteInspectorProtocolHandler::webViewLoadChanged(WebKitWebView* webView, WebKitLoadEvent event, RemoteInspectorProtocolHandler* handler)

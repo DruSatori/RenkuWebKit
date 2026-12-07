@@ -30,7 +30,7 @@
 
 namespace WebCore {
 
-static RefPtr<PermissionController>& NODELETE sharedController()
+NODELETE static RefPtr<PermissionController>& sharedController()
 {
     static MainThreadNeverDestroyed<RefPtr<PermissionController>> controller;
     return controller;

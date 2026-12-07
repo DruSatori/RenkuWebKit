@@ -29,8 +29,7 @@
 #include "CSSKeywordValue.h"
 #include "StyleBuilderChecking.h"
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 // MARK: - Conversion
 
@@ -38,9 +37,9 @@ auto CSSValueConversion<TextOverflow>::operator()(BuilderState& state, const CSS
 {
     if (auto* keywordValue = dynamicDowncast<CSSKeywordValue>(value)) {
         switch (keywordValue->valueID()) {
-        case CSSValueClip:
+        case CSSValueID::Clip:
             return CSS::Keyword::Clip { };
-        case CSSValueEllipsis:
+        case CSSValueID::Ellipsis:
             return CSS::Keyword::Ellipsis { };
         default:
             state.setCurrentPropertyInvalidAtComputedValueTime();
@@ -51,5 +50,4 @@ auto CSSValueConversion<TextOverflow>::operator()(BuilderState& state, const CSS
     return toStyleFromCSSValue<String>(state, value);
 }
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

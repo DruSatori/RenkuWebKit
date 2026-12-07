@@ -25,6 +25,7 @@
 
 #pragma once
 
+#include <JavaScriptCore/ConsoleTypes.h>
 #include <WebCore/DocumentEnums.h>
 #include <WebCore/EventTarget.h>
 #include <WebCore/EventTargetInterfaces.h>
@@ -41,8 +42,12 @@ class BarProp;
 class CSSRuleList;
 class CSSStyleDeclaration;
 class CookieStore;
+#if ENABLE(DOCUMENT_PIP)
+class DocumentPictureInPicture;
+#endif
 class Crypto;
 class CustomElementRegistry;
+class DOMRect;
 class DOMSelection;
 class DOMWrapperWorld;
 class Document;
@@ -69,10 +74,12 @@ class PushManager;
 class RequestAnimationFrameCallback;
 class RequestIdleCallback;
 class ScheduledAction;
+class Scheduler;
 class Screen;
 class SecurityOrigin;
 class Storage;
 class StyleMedia;
+class Viewport;
 class VisualViewport;
 class WebCoreOpaqueRoot;
 class WebKitNamespace;
@@ -84,6 +91,7 @@ class DeviceMotionController;
 class DeviceOrientationController;
 #endif
 
+struct DOMRectInit;
 struct IdleRequestOptions;
 struct ImageBitmapOptions;
 struct MessageWithMessagePorts;
@@ -95,6 +103,7 @@ struct WindowPostMessageOptions;
 enum class IncludeTargetOrigin : bool { No, Yes };
 enum class SetLocationLocking : bool { LockHistoryBasedOnGestureState, LockHistoryAndBackForwardList };
 enum class NavigationHistoryBehavior : uint8_t;
+enum class ReplaceIfNotCompletelyLoaded : bool;
 
 using IntDegrees = int32_t;
 
@@ -104,7 +113,7 @@ public:
     virtual ~DOMWindow();
 
     const GlobalWindowIdentifier& identifier() const LIFETIME_BOUND { return m_identifier; }
-    virtual Frame* NODELETE frame() const = 0;
+    NODELETE virtual Frame* frame() const = 0;
 
     enum class DOMWindowType : bool { Local, Remote };
     bool isLocalDOMWindow() const { return m_type == DOMWindowType::Local; }
@@ -114,20 +123,20 @@ public:
     using RefCounted::deref;
 
     WEBCORE_EXPORT Location& location();
-    virtual void setLocation(LocalDOMWindow& activeWindow, const URL& completedURL, NavigationHistoryBehavior, SetLocationLocking = SetLocationLocking::LockHistoryBasedOnGestureState, CanNavigateState = CanNavigateState::Unchecked) = 0;
+    virtual void setLocation(LocalDOMWindow& activeWindow, const URL& completedURL, NavigationHistoryBehavior, ReplaceIfNotCompletelyLoaded, SetLocationLocking = SetLocationLocking::LockHistoryBasedOnGestureState, CanNavigateState = CanNavigateState::Unchecked) = 0;
 
-    bool NODELETE closed() const;
+    NODELETE bool closed() const;
     WEBCORE_EXPORT void close();
     void close(Document&);
     virtual void closePage() = 0;
 
-    FrameConsoleClient* NODELETE console() const;
+    NODELETE FrameConsoleClient* console() const;
 
     WindowProxy* opener() const;
-    WEBCORE_EXPORT Document* NODELETE documentIfLocal();
+    NODELETE WEBCORE_EXPORT Document* documentIfLocal();
 
-    WindowProxy* NODELETE top() const;
-    WindowProxy* NODELETE parent() const;
+    NODELETE WindowProxy* top() const;
+    NODELETE WindowProxy* parent() const;
     unsigned length() const;
     void focus(LocalDOMWindow& incumbentWindow);
     void blur();
@@ -138,7 +147,7 @@ public:
     ExceptionOr<void> setStatus(const String&);
     ExceptionOr<Document*> document() const;
     ExceptionOr<History&> history();
-    ExceptionOr<CustomElementRegistry&> ensureCustomElementRegistry();
+    ExceptionOr<CustomElementRegistry&> customElements();
     ExceptionOr<BarProp&> locationbar();
     ExceptionOr<BarProp&> menubar();
     ExceptionOr<BarProp&> personalbar();
@@ -160,10 +169,14 @@ public:
     ExceptionOr<Navigator&> navigator();
     ExceptionOr<bool> offscreenBuffering() const;
     ExceptionOr<CookieStore&> cookieStore();
+#if ENABLE(DOCUMENT_PIP)
+    ExceptionOr<DocumentPictureInPicture&> documentPictureInPicture();
+#endif
     ExceptionOr<Screen&> screen();
     ExceptionOr<double> devicePixelRatio() const;
     ExceptionOr<StyleMedia&> styleMedia();
     ExceptionOr<VisualViewport&> visualViewport();
+    ExceptionOr<Viewport&> viewport();
     ExceptionOr<Storage*> localStorage();
     ExceptionOr<Storage*> sessionStorage();
     ExceptionOr<String> origin() const;
@@ -178,6 +191,7 @@ public:
     ExceptionOr<Ref<CSSStyleDeclaration>> getComputedStyle(Element&, const String& pseudoElt) const;
     ExceptionOr<RefPtr<WebCore::MediaQueryList>> matchMedia(const String&);
     ExceptionOr<Crypto&> crypto() const;
+    ExceptionOr<Scheduler&> scheduler() const;
     ExceptionOr<RefPtr<WindowProxy>> open(LocalDOMWindow& activeWindow, LocalDOMWindow& firstWindow, const String& urlString, const AtomString& frameName, const String& windowFeaturesString);
     ExceptionOr<void> alert(const String& message = emptyString());
     ExceptionOr<bool> confirmForBindings(const String& message);
@@ -185,11 +199,11 @@ public:
     ExceptionOr<void> captureEvents();
     ExceptionOr<void> releaseEvents();
     ExceptionOr<bool> find(const String&, bool caseSensitive, bool backwards, bool wrap, bool wholeWord, bool searchInFrames, bool showDialog) const;
-    ExceptionOr<int> requestAnimationFrame(Ref<RequestAnimationFrameCallback>&&);
-    ExceptionOr<int> webkitRequestAnimationFrame(Ref<RequestAnimationFrameCallback>&&);
-    ExceptionOr<void> cancelAnimationFrame(int id);
-    ExceptionOr<int> requestIdleCallback(Ref<IdleRequestCallback>&&, const IdleRequestOptions&);
-    ExceptionOr<void> cancelIdleCallback(int id);
+    ExceptionOr<unsigned> requestAnimationFrame(Ref<RequestAnimationFrameCallback>&&);
+    ExceptionOr<unsigned> webkitRequestAnimationFrame(Ref<RequestAnimationFrameCallback>&&);
+    ExceptionOr<void> cancelAnimationFrame(unsigned id);
+    ExceptionOr<unsigned> requestIdleCallback(Ref<IdleRequestCallback>&&, const IdleRequestOptions&);
+    ExceptionOr<void> cancelIdleCallback(unsigned id);
     ExceptionOr<void> createImageBitmap(ImageBitmap::Source&&, ImageBitmapOptions&&, ImageBitmap::Promise&&);
     ExceptionOr<void> createImageBitmap(ImageBitmap::Source&&, int sx, int sy, int sw, int sh, ImageBitmapOptions&&, ImageBitmap::Promise&&);
     ExceptionOr<RefPtr<CSSRuleList>> getMatchedCSSRules(Element*, const String& pseudoElt, bool authorOnly = true) const;
@@ -197,14 +211,15 @@ public:
     ExceptionOr<RefPtr<WebKitPoint>> webkitConvertPointFromNodeToPage(Node*, const WebKitPoint*) const;
     ExceptionOr<Ref<NodeList>> collectMatchingElementsInFlatTree(Node&, const String& selectors);
     ExceptionOr<RefPtr<Element>> matchingElementInFlatTree(Node&, const String& selectors);
+    ExceptionOr<Ref<DOMRect>> convertRectToMainFrameCoordinates(const DOMRectInit&);
     ExceptionOr<void> scrollBy(const ScrollToOptions&) const;
     ExceptionOr<void> scrollBy(double x, double y) const;
     ExceptionOr<void> scrollTo(const ScrollToOptions&, ScrollClamping = ScrollClamping::Clamped, ScrollSnapPointSelectionMethod = ScrollSnapPointSelectionMethod::Closest, std::optional<FloatSize> originalScrollDelta = std::nullopt) const;
     ExceptionOr<void> scrollTo(double x, double y, ScrollClamping = ScrollClamping::Clamped) const;
     ExceptionOr<void> moveBy(int x, int y) const;
     ExceptionOr<void> moveTo(int x, int y) const;
-    ExceptionOr<void> resizeBy(int x, int y) const;
-    ExceptionOr<void> resizeTo(int width, int height) const;
+    ExceptionOr<void> resizeBy(int x, int y);
+    ExceptionOr<void> resizeTo(int width, int height);
     ExceptionOr<DOMSelection*> getSelection();
     ExceptionOr<int> setTimeout(std::unique_ptr<ScheduledAction>, int timeout, FixedVector<JSC::Strong<JSC::Unknown>>&& arguments);
     ExceptionOr<void> clearTimeout(int timeoutId);
@@ -228,11 +243,12 @@ public:
     // frame), we would like to zero out m_frame to avoid being confused
     // by the document that is currently active in m_frame.
     bool isCurrentlyDisplayedInFrame() const;
-    void printErrorMessage(const String&) const;
+    void printErrorMessage(const String&, MessageSource = MessageSource::JS) const;
     String crossDomainAccessErrorMessage(const LocalDOMWindow& activeWindow, IncludeTargetOrigin);
     bool isInsecureScriptAccess(const LocalDOMWindow& activeWindow, const URL&);
 
 protected:
+    bool isWindowFocusAllowed(const LocalDOMWindow& incumbentWindow) const;
     bool passesSetLocationSecurityChecks(const LocalDOMWindow& activeWindow, const URL& completedURL, CanNavigateState& navigationState);
     explicit DOMWindow(GlobalWindowIdentifier&&, DOMWindowType);
 
@@ -244,11 +260,11 @@ protected:
 
 private:
     GlobalWindowIdentifier m_identifier;
-    RefPtr<Location> m_location;
+    const RefPtr<Location> m_location;
     const DOMWindowType m_type;
 };
 
-WebCoreOpaqueRoot NODELETE root(DOMWindow*);
+NODELETE WebCoreOpaqueRoot root(DOMWindow*);
 
 } // namespace WebCore
 

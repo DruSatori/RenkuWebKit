@@ -31,6 +31,7 @@
 #import "BindGroup.h"
 #import "BindGroupLayout.h"
 #import "Buffer.h"
+#import "CommandBuffer.h"
 #import "CommandEncoder.h"
 #import "ComputePipeline.h"
 #import "MetalSPI.h"
@@ -55,7 +56,7 @@
 #define OBJC_STRINGIFYHELPER(x) @#x
 #define OBJC_STRINGIFY(x) OBJC_STRINGIFYHELPER(x)
 
-namespace WebGPU {
+namespace WebGPU::Metal {
 
 struct GPUFrameCapture {
     static void captureSingleFrameIfNeeded(id<MTLDevice> captureObject)
@@ -91,7 +92,7 @@ struct GPUFrameCapture {
             captureFrame(captureObject);
     }
 
-    static bool NODELETE shouldStopCaptureAfterSubmit()
+    NODELETE static bool shouldStopCaptureAfterSubmit()
     {
         ++submitCallsCaptured;
         auto result = submitCallsCaptured >= maxSubmitCallsToCapture;
@@ -248,7 +249,7 @@ Ref<Device> Device::create(id<MTLDevice> device, String&& deviceLabel, HardwareC
 
     commandQueue.label = @"Default queue";
     if (!deviceLabel.isEmpty())
-        commandQueue.label = [NSString stringWithFormat:@"Default queue for device %s", deviceLabel.utf8().data()];
+        commandQueue.label = [NSString stringWithFormat:@"Default queue for device %@", deviceLabel.createNSString().get()];
 
     return adoptRef(*new Device(device, commandQueue, WTF::move(capabilities), adapter));
 }
@@ -303,11 +304,11 @@ Device::Device(id<MTLDevice> device, id<MTLCommandQueue> defaultQueue, HardwareC
         RefPtr<Device> protectedThis = weakThis.get();
         if (!protectedThis)
             return;
-        if (auto instance = protectedThis->instance(); instance.get()) {
+        if (RefPtr instance = protectedThis->weakInstance()) {
             instance->scheduleWork([protectedThis = WTF::move(protectedThis), device = device]() {
                 if (![protectedThis->m_device isEqual:device])
                     return;
-                protectedThis->loseTheDevice(WGPUDeviceLostReason_Undefined);
+                protectedThis->loseTheDevice(WebGPU::DeviceLostReason::Unknown);
             });
         }
     });
@@ -328,10 +329,11 @@ Device::Device(id<MTLDevice> device, id<MTLCommandQueue> defaultQueue, HardwareC
 #endif
 
 #if HAVE(COREVIDEO_METAL_SUPPORT)
-    CVMetalTextureCacheRef coreVideoTextureCache;
+    // This is an out-parameter which is immediately adopted below.
+    SUPPRESS_UNRETAINED_LOCAL CVMetalTextureCacheRef coreVideoTextureCache;
     CVReturn result = CVMetalTextureCacheCreate(nullptr, nullptr, device, nullptr, &coreVideoTextureCache);
     ASSERT_UNUSED(result, result == kCVReturnSuccess);
-    m_coreVideoTextureCache = coreVideoTextureCache;
+    m_coreVideoTextureCache = adoptCF(coreVideoTextureCache);
 #endif
     GPUFrameCapture::registerForFrameCapture(m_device);
 
@@ -357,7 +359,7 @@ Device::Device(id<MTLDevice> device, id<MTLCommandQueue> defaultQueue, HardwareC
     m_sampleCounterBuffers = [NSMapTable weakToStrongObjectsMapTable];
     m_resolvedSampleCounterBuffers = [NSMapTable weakToStrongObjectsMapTable];
 
-    m_shaderValidationEnabled = WebGPU::isShaderValidationEnabled(m_device);
+    m_shaderValidationEnabled = WebGPU::Metal::isShaderValidationEnabled(m_device);
 }
 
 Device::Device(Adapter& adapter)
@@ -376,20 +378,18 @@ Device::~Device()
     MTLRemoveDeviceObserver(m_deviceObserver);
     ALLOW_DEPRECATED_DECLARATIONS_END
 #endif
-    if (m_deviceLostCallback) {
-        m_deviceLostCallback(WGPUDeviceLostReason_Destroyed, ""_s);
-        m_deviceLostCallback = nullptr;
-    }
+    if (m_deviceLostCallback)
+        m_deviceLostCallback(WebGPU::DeviceLostReason::Destroyed, ""_s);
+}
 
-    if (m_uncapturedErrorCallback) {
-        m_uncapturedErrorCallback(WGPUErrorType_NoError, ""_s);
-        m_uncapturedErrorCallback = nullptr;
-    }
+RefPtr<WebGPU::Instance> Device::instance() const
+{
+    return m_instance.get();
 }
 
 RefPtr<XRSubImage> Device::getXRViewSubImage(XRProjectionLayer& projectionLayer)
 {
-    protect(m_xrSubImage)->update(projectionLayer);
+    m_xrSubImage->update(projectionLayer);
     return m_xrSubImage;
 }
 
@@ -411,22 +411,25 @@ id<MTLTexture> Device::getXRViewSubImageDepthTexture() const
 void Device::makeInvalid()
 {
     m_device = nil;
+    m_zeroBuffer = nil;
     protect(m_defaultQueue)->makeInvalid();
 }
 
-void Device::loseTheDevice(WGPUDeviceLostReason reason)
+void Device::loseTheDevice(WebGPU::DeviceLostReason reason)
 {
     m_device = nil;
+    m_zeroBuffer = nil;
 
     m_adapter->makeInvalid();
 
-    if (m_deviceLostCallback) {
+    // The callback sees that the device is lost.
+    m_isLost = true;
+    if (m_deviceLostCallback)
         m_deviceLostCallback(reason, "Device lost."_s);
-        m_deviceLostCallback = nullptr;
-    }
 
     protect(m_defaultQueue)->makeInvalid();
-    m_isLost = true;
+    // No errors are surfaced from a lost device.
+    m_uncapturedErrorCallback = nullptr;
 }
 
 static void setOwnerWithIdentity(id<MTLResourceSPI> resource, auto webProcessID)
@@ -447,7 +450,7 @@ void Device::setOwnerWithIdentity(id<MTLResource> resource) const
         if (!webProcessID)
             return;
 
-        WebGPU::setOwnerWithIdentity((id<MTLResourceSPI>)resource, webProcessID);
+        WebGPU::Metal::setOwnerWithIdentity((id<MTLResourceSPI>)resource, webProcessID);
     }
 }
 
@@ -455,35 +458,37 @@ void Device::destroy()
 {
     m_destroyed = true;
 
-    loseTheDevice(WGPUDeviceLostReason_Destroyed);
+    auto textures = m_textures.values();
+    m_textures.clear();
+    for (Ref texture : textures) {
+        if (!texture->isDestroyed())
+            texture->destroy();
+    }
+
+    loseTheDevice(WebGPU::DeviceLostReason::Destroyed);
 }
 
-size_t Device::enumerateFeatures(WGPUFeatureName* features)
+void Device::addTexture(const Texture& texture)
 {
-    // The API contract for this requires that sufficient space has already been allocated for the output.
-    // This requires the caller calling us twice: once to get the amount of space to allocate, and once to fill the space.
-    if (features)
-        std::ranges::copy(m_capabilities.features, features);
-    return m_capabilities.features.size();
+    m_textures.add(texture);
 }
 
-bool Device::getLimits(WGPUSupportedLimits& limits)
+Vector<WebGPU::FeatureName> Device::features() const
 {
-    limits.limits = m_capabilities.limits;
-    return true;
+    return m_capabilities.features;
 }
 
-id<MTLTexture> Device::placeholderTexture(WGPUTextureFormat format) const
+id<MTLTexture> Device::placeholderTexture(WebGPU::TextureFormat format) const
 {
     return Texture::isDepthOrStencilFormat(format) ? m_placeholderDepthStencilTexture : m_placeholderTexture;
 }
 
-bool Device::hasFeature(WGPUFeatureName feature) const
+bool Device::hasFeature(WebGPU::FeatureName feature) const
 {
     return m_capabilities.features.contains(feature);
 }
 
-auto Device::currentErrorScope(WGPUErrorFilter type) -> ErrorScope*
+auto Device::currentErrorScope(WebGPU::ErrorFilter type) -> ErrorScope*
 {
     // https://gpuweb.github.io/gpuweb/#abstract-opdef-current-error-scope
 
@@ -492,6 +497,81 @@ auto Device::currentErrorScope(WGPUErrorFilter type) -> ErrorScope*
             return &*iterator;
     }
     return nullptr;
+}
+
+RefPtr<WebGPU::BindGroup> Device::createInvalidBindGroup()
+{
+    return BindGroup::createInvalid(*this);
+}
+
+RefPtr<WebGPU::BindGroupLayout> Device::createInvalidBindGroupLayout()
+{
+    return BindGroupLayout::createInvalid(*this);
+}
+
+RefPtr<WebGPU::Buffer> Device::createInvalidBuffer()
+{
+    return Buffer::createInvalid(*this);
+}
+
+RefPtr<WebGPU::CommandBuffer> Device::createInvalidCommandBuffer()
+{
+    return CommandBuffer::createInvalid(*this);
+}
+
+RefPtr<WebGPU::CommandEncoder> Device::createInvalidCommandEncoder()
+{
+    return CommandEncoder::createInvalid(*this);
+}
+
+RefPtr<WebGPU::ComputePipeline> Device::createInvalidComputePipeline()
+{
+    return ComputePipeline::createInvalid(*this);
+}
+
+RefPtr<WebGPU::PipelineLayout> Device::createInvalidPipelineLayout()
+{
+    return PipelineLayout::createInvalid(*this);
+}
+
+RefPtr<WebGPU::QuerySet> Device::createInvalidQuerySet()
+{
+    return QuerySet::createInvalid(*this);
+}
+
+RefPtr<WebGPU::RenderBundleEncoder> Device::createInvalidRenderBundleEncoder(String&& error)
+{
+    return RenderBundleEncoder::createInvalid(*this, error.createNSString().get());
+}
+
+RefPtr<WebGPU::RenderPipeline> Device::createInvalidRenderPipeline()
+{
+    return RenderPipeline::createInvalid(*this);
+}
+
+RefPtr<WebGPU::Sampler> Device::createInvalidSampler()
+{
+    return Sampler::createInvalid(*this);
+}
+
+RefPtr<WebGPU::ShaderModule> Device::createInvalidShaderModule()
+{
+    return ShaderModule::createInvalid(*this);
+}
+
+RefPtr<WebGPU::Texture> Device::createInvalidTexture()
+{
+    return Texture::createInvalid(*this);
+}
+
+void Device::dispatchUncapturedError(WebGPU::Error&& error)
+{
+    // https://www.w3.org/TR/webgpu/#abstract-opdef-dispatch-error
+    if (m_isLost)
+        return;
+
+    if (RefPtr callback = m_uncapturedErrorCallback)
+        callback->run(WTF::move(error));
 }
 
 void Device::generateAValidationError(NSString * message)
@@ -505,17 +585,14 @@ void Device::generateAValidationError(String&& message)
         return;
 
     // https://gpuweb.github.io/gpuweb/#abstract-opdef-generate-a-validation-error
-    auto* scope = currentErrorScope(WGPUErrorFilter_Validation);
+    auto* scope = currentErrorScope(WebGPU::ErrorFilter::Validation);
     if (scope) {
         if (!scope->error)
-            scope->error = Error { WGPUErrorType_Validation, WTF::move(message) };
+            scope->error = WebGPU::Error { WebGPU::ErrorType::Validation, WTF::move(message) };
         return;
     }
 
-    if (m_uncapturedErrorCallback) {
-        m_uncapturedErrorCallback(WGPUErrorType_Validation, WTF::move(message));
-        m_uncapturedErrorCallback = nullptr;
-    }
+    dispatchUncapturedError(WebGPU::Error { WebGPU::ErrorType::Validation, WTF::move(message) });
 }
 
 void Device::generateAnOutOfMemoryError(String&& message)
@@ -525,18 +602,15 @@ void Device::generateAnOutOfMemoryError(String&& message)
 
     // https://gpuweb.github.io/gpuweb/#abstract-opdef-generate-an-out-of-memory-error
 
-    auto* scope = currentErrorScope(WGPUErrorFilter_OutOfMemory);
+    auto* scope = currentErrorScope(WebGPU::ErrorFilter::OutOfMemory);
 
     if (scope) {
         if (!scope->error)
-            scope->error = Error { WGPUErrorType_OutOfMemory, WTF::move(message) };
+            scope->error = WebGPU::Error { WebGPU::ErrorType::OutOfMemory, WTF::move(message) };
         return;
     }
 
-    if (m_uncapturedErrorCallback) {
-        m_uncapturedErrorCallback(WGPUErrorType_OutOfMemory, WTF::move(message));
-        m_uncapturedErrorCallback = nullptr;
-    }
+    dispatchUncapturedError(WebGPU::Error { WebGPU::ErrorType::OutOfMemory, WTF::move(message) });
 }
 
 void Device::generateAnInternalError(String&& message)
@@ -546,18 +620,15 @@ void Device::generateAnInternalError(String&& message)
 
     // https://gpuweb.github.io/gpuweb/#abstract-opdef-generate-an-internal-error
 
-    auto* scope = currentErrorScope(WGPUErrorFilter_Internal);
+    auto* scope = currentErrorScope(WebGPU::ErrorFilter::Internal);
 
     if (scope) {
         if (!scope->error)
-            scope->error = Error { WGPUErrorType_Internal, WTF::move(message) };
+            scope->error = WebGPU::Error { WebGPU::ErrorType::Internal, WTF::move(message) };
         return;
     }
 
-    if (m_uncapturedErrorCallback) {
-        m_uncapturedErrorCallback(WGPUErrorType_Internal, WTF::move(message));
-        m_uncapturedErrorCallback = nullptr;
-    }
+    dispatchUncapturedError(WebGPU::Error { WebGPU::ErrorType::Internal, WTF::move(message) });
 }
 
 id<MTLBuffer> Device::newBufferWithBytes(const void* pointer, size_t length, MTLResourceOptions options, bool skipAttribution) const
@@ -588,43 +659,49 @@ void Device::captureFrameIfNeeded() const
     GPUFrameCapture::captureSingleFrameIfNeeded(m_device);
 }
 
-std::optional<WGPUErrorType> Device::validatePopErrorScope() const
+std::optional<bool> Device::validatePopErrorScope() const
 {
     if (m_isLost)
-        return WGPUErrorType_NoError;
+        return true;
 
     if (m_errorScopeStack.isEmpty())
-        return WGPUErrorType_Unknown;
+        return false;
 
     return std::nullopt;
 }
 
-bool Device::popErrorScope(CompletionHandler<void(WGPUErrorType, String&&)>&& callback)
+Ref<WebGPU::Queue> Device::queue()
+{
+    return m_defaultQueue;
+}
+
+void Device::pauseAllErrorReporting(bool pause)
+{
+    pauseErrorReporting(pause);
+}
+
+void Device::popErrorScope(CompletionHandler<void(bool, std::optional<WebGPU::Error>&&)>&& callback)
 {
     // https://gpuweb.github.io/gpuweb/#dom-gpudevice-poperrorscope
 
-    if (auto errorType = validatePopErrorScope()) {
-        callback(*errorType, "popErrorScope() failed validation."_s);
-        return false;
+    if (auto success = validatePopErrorScope()) {
+        // A lost device completes as a scope without errors.
+        callback(*success, std::nullopt);
+        return;
     }
 
     auto scope = m_errorScopeStack.takeLast();
 
-    if (auto inst = instance(); inst.get()) {
+    if (RefPtr inst = weakInstance()) {
         inst->scheduleWork([scope = WTF::move(scope), callback = WTF::move(callback)]() mutable {
-            if (scope.error)
-                callback(scope.error->type, WTF::move(scope.error->message));
-            else
-                callback(WGPUErrorType_NoError, { });
+            bool caughtNoError = !scope.error;
+            callback(caughtNoError, WTF::move(scope.error));
         });
     } else
-        callback(WGPUErrorType_NoError, { });
-
-    // FIXME: Make sure this is the right thing to return.
-    return true;
+        callback(true, std::nullopt);
 }
 
-void Device::pushErrorScope(WGPUErrorFilter filter)
+void Device::pushErrorScope(WebGPU::ErrorFilter filter)
 {
     // https://gpuweb.github.io/gpuweb/#dom-gpudevice-pusherrorscope
 
@@ -633,23 +710,26 @@ void Device::pushErrorScope(WGPUErrorFilter filter)
     m_errorScopeStack.append(WTF::move(scope));
 }
 
-void Device::setDeviceLostCallback(Function<void(WGPUDeviceLostReason, String&&)>&& callback)
+void Device::resolveDeviceLostPromise(CompletionHandler<void(WebGPU::DeviceLostReason, String&&)>&& callback)
 {
     if (m_deviceLostCallback)
-        m_deviceLostCallback(WGPUDeviceLostReason_Destroyed, ""_s);
+        m_deviceLostCallback(WebGPU::DeviceLostReason::Destroyed, ""_s);
 
     m_deviceLostCallback = WTF::move(callback);
     if (m_isLost)
-        loseTheDevice(WGPUDeviceLostReason_Destroyed);
+        loseTheDevice(WebGPU::DeviceLostReason::Destroyed);
     else if (!m_adapter->isValid())
-        loseTheDevice(WGPUDeviceLostReason_Undefined);
+        loseTheDevice(WebGPU::DeviceLostReason::Unknown);
 }
 
-void Device::setUncapturedErrorCallback(Function<void(WGPUErrorType, String&&)>&& callback)
+void Device::setUncapturedErrorCallback(Function<void(WebGPU::Error&&)>&& callback)
 {
-    if (m_uncapturedErrorCallback)
-        m_uncapturedErrorCallback(WGPUErrorType_NoError, ""_s);
-    m_uncapturedErrorCallback = WTF::move(callback);
+    // A lost device reports no errors, so it does not keep the callback.
+    if (!callback || m_isLost) {
+        m_uncapturedErrorCallback = nullptr;
+        return;
+    }
+    m_uncapturedErrorCallback = createSharedTask<void(WebGPU::Error&&)>(WTF::move(callback));
 }
 
 void Device::setLabel(String&&)
@@ -659,7 +739,7 @@ void Device::setLabel(String&&)
 
 const std::optional<const MachSendRight> Device::webProcessID() const
 {
-    auto scheduler = instance();
+    RefPtr scheduler = weakInstance();
     return scheduler ? scheduler->webProcessID() : std::nullopt;
 }
 
@@ -703,12 +783,12 @@ id<MTLRenderPipelineState> Device::indexBufferClampPipeline(MTLIndexType indexTy
     static id<MTLFunction> functionUshort = nil;
     NSError *error = nil;
     static std::once_flag onceFlag;
-    std::call_once(onceFlag, [&] {
+    std::call_once(onceFlag, [&, &device = m_device] {
         MTLCompileOptions* options = [MTLCompileOptions new];
         ALLOW_DEPRECATED_DECLARATIONS_BEGIN
         options.fastMathEnabled = YES;
         ALLOW_DEPRECATED_DECLARATIONS_END
-        /* NOLINT */ id<MTLLibrary> library = [m_device newLibraryWithSource:@R"(
+        /* NOLINT */ id<MTLLibrary> library = [device newLibraryWithSource:@R"(
 #define vertexCount 0
 #define primitiveRestart 1
 #define indexCountMinusOne 2
@@ -718,7 +798,9 @@ id<MTLRenderPipelineState> Device::indexBufferClampPipeline(MTLIndexType indexTy
     {
         device MTLDrawIndexedPrimitivesIndirectArguments& indexedOutput = wkindexedOutput.args;
         ushort indexBufferValue = indexBuffer[min(indexId, data[indexCountMinusOne])];
-        uint vertexIndex = uint((ushort)(data[primitiveRestart]) + indexBufferValue);
+        // MSL promotes ushort + ushort to int. Truncate so that the strip restart index 0xFFFF
+        // wraps to 0 and is not treated as out of bounds.
+        uint vertexIndex = uint(ushort(data[primitiveRestart] + indexBufferValue));
         if (addsat(vertexIndex, indexedOutput.baseVertex) >= data[vertexCount] + data[primitiveRestart]) {
             indexedOutput.indexCount = 0u;
             indexedOutput.instanceCount = 0u;
@@ -858,12 +940,12 @@ id<MTLRenderPipelineState> Device::indirectBufferClampPipeline(NSUInteger raster
     static id<MTLFunction> function = nil;
     NSError *error = nil;
     static std::once_flag onceFlag;
-    std::call_once(onceFlag, [&] {
+    std::call_once(onceFlag, [&, &device = m_device, maxVerticesPerDrawCall = m_maxVerticesPerDrawCall] {
         MTLCompileOptions* options = [MTLCompileOptions new];
         ALLOW_DEPRECATED_DECLARATIONS_BEGIN
         options.fastMathEnabled = YES;
         ALLOW_DEPRECATED_DECLARATIONS_END
-        /* NOLINT */ id<MTLLibrary> library = [m_device newLibraryWithSource:[NSString stringWithFormat:@R"(
+        /* NOLINT */ id<MTLLibrary> library = [device newLibraryWithSource:[NSString stringWithFormat:@R"(
     using namespace metal;
     )"  OBJC_STRINGIFY(WEBKIT_DRAW_INDIRECT_STRUCT_TYPE)   @R"(
     [[vertex]] void vsIndirect(device const MTLDrawPrimitivesIndirectArguments& input [[buffer(0)]], device WebKitMTLDrawPrimitivesIndirectArguments& wkoutput [[buffer(1)]], const constant uint* minCounts [[buffer(2)]])
@@ -882,7 +964,7 @@ id<MTLRenderPipelineState> Device::indirectBufferClampPipeline(NSUInteger raster
         output.baseInstance = input.baseInstance;
         if (lostCondition)
             wkoutput.lostOrOOBRead = 1;
-    })", m_maxVerticesPerDrawCall, m_maxVerticesPerDrawCall, m_maxVerticesPerDrawCall] /* NOLINT */ options:options error:&error];
+    })", maxVerticesPerDrawCall, maxVerticesPerDrawCall, maxVerticesPerDrawCall] /* NOLINT */ options:options error:&error];
         if (error)
             WTFLogAlways("%@", error);
 
@@ -966,12 +1048,12 @@ id<MTLFunction> Device::icbIndirectEncodeFunction(bool isIndexed, MTLIndexType i
     static std::once_flag onceFlag;
     // The shader below hardcodes [[buffer(1)]] for the ICB container to match bufferIndexForICBContainer().
     RELEASE_ASSERT(bufferIndexForICBContainer() == 1);
-    std::call_once(onceFlag, [&] {
+    std::call_once(onceFlag, [&, &device = m_device] {
         MTLCompileOptions* options = [MTLCompileOptions new];
         ALLOW_DEPRECATED_DECLARATIONS_BEGIN
         options.fastMathEnabled = YES;
         ALLOW_DEPRECATED_DECLARATIONS_END
-        /* NOLINT */ id<MTLLibrary> library = [m_device newLibraryWithSource:@R"(
+        /* NOLINT */ id<MTLLibrary> library = [device newLibraryWithSource:@R"(
     using namespace metal;
     struct ICBContainer {
         device uint* outOfBoundsRead [[ id(0) ]];
@@ -1086,12 +1168,12 @@ id<MTLFunction> Device::icbCommandClampFunction(MTLIndexType indexType)
     static id<MTLFunction> functionUshort = nil;
     NSError *error = nil;
     static std::once_flag onceFlag;
-    std::call_once(onceFlag, [&] {
+    std::call_once(onceFlag, [&, &device = m_device] {
         MTLCompileOptions* options = [MTLCompileOptions new];
         ALLOW_DEPRECATED_DECLARATIONS_BEGIN
         options.fastMathEnabled = YES;
         ALLOW_DEPRECATED_DECLARATIONS_END
-        /* NOLINT */ id<MTLLibrary> library = [m_device newLibraryWithSource:[NSString stringWithFormat:@R"(
+        /* NOLINT */ id<MTLLibrary> library = [device newLibraryWithSource:[NSString stringWithFormat:@R"(
     using namespace metal;
     struct ICBContainer {
         device uint* outOfBoundsRead [[ id(0) ]];
@@ -1155,7 +1237,8 @@ id<MTLFunction> Device::icbCommandClampFunction(MTLIndexType indexType)
         device const IndexDataUshort& data = *indexData;
         uint32_t k = (data.primitiveType == primitive_type::triangle_strip || data.primitiveType == primitive_type::line_strip) ? 1 : 0;
         ushort indexBufferValue = data.indexBuffer[min(data.indexBufferElementCountMinusOne, indexId + data.firstIndex)];
-        uint32_t vertexIndex = uint(indexBufferValue) + k;
+        // Truncate to 16 bits so that the strip restart index 0xFFFF wraps to 0.
+        uint32_t vertexIndex = uint(ushort(indexBufferValue + k));
         if (addsat(vertexIndex, data.baseVertex) >= data.minVertexCount + k) {
             *icb_container->outOfBoundsRead = 1;
             render_command cmd(icb_container->commandBuffer, data.renderCommand);
@@ -1220,230 +1303,4 @@ void Device::makeSubmitInvalidClearingEncoders(TrackedResourceContainer& command
     }
 }
 
-} // namespace WebGPU
-
-#pragma mark WGPU Stubs
-
-void NODELETE wgpuDeviceReference(WGPUDevice device)
-{
-    WebGPU::fromAPI(device).ref();
-}
-
-void wgpuDeviceRelease(WGPUDevice device)
-{
-    WebGPU::fromAPI(device).deref();
-}
-
-WGPUBindGroup wgpuDeviceCreateBindGroup(WGPUDevice device, const WGPUBindGroupDescriptor* descriptor)
-{
-    return WebGPU::releaseToAPI(protect(WebGPU::fromAPI(device))->createBindGroup(*descriptor));
-}
-
-WGPUBindGroupLayout wgpuDeviceCreateBindGroupLayout(WGPUDevice device, const WGPUBindGroupLayoutDescriptor* descriptor)
-{
-    return WebGPU::releaseToAPI(protect(WebGPU::fromAPI(device))->createBindGroupLayout(*descriptor));
-}
-
-WGPUXRBinding wgpuDeviceCreateXRBinding(WGPUDevice device)
-{
-    return WebGPU::releaseToAPI(protect(WebGPU::fromAPI(device))->createXRBinding());
-}
-
-WGPUBuffer wgpuDeviceCreateBuffer(WGPUDevice device, const WGPUBufferDescriptor* descriptor)
-{
-    return WebGPU::releaseToAPI(protect(WebGPU::fromAPI(device))->createBuffer(*descriptor));
-}
-
-WGPUCommandEncoder wgpuDeviceCreateCommandEncoder(WGPUDevice device, const WGPUCommandEncoderDescriptor* descriptor)
-{
-    return WebGPU::releaseToAPI(protect(WebGPU::fromAPI(device))->createCommandEncoder(*descriptor));
-}
-
-WGPUComputePipeline wgpuDeviceCreateComputePipeline(WGPUDevice device, const WGPUComputePipelineDescriptor* descriptor)
-{
-    return WebGPU::releaseToAPI(protect(WebGPU::fromAPI(device))->createComputePipeline(*descriptor).first);
-}
-
-void wgpuDeviceCreateComputePipelineWithPipelineLayoutFromPipelineAsync(WGPUDevice device, const WGPUComputePipelineDescriptor* descriptor, WGPUComputePipeline pipelineToReplace, WGPUCreateComputePipelineAsyncCallback callback, void* userdata)
-{
-    Ref protectedPipelineToReplace = WebGPU::fromAPI(pipelineToReplace);
-    protect(WebGPU::fromAPI(device))->createComputePipelineWithPipelineLayoutFromPipelineAsync(*descriptor, protectedPipelineToReplace, [callback, userdata](WGPUCreatePipelineAsyncStatus status, Ref<WebGPU::ComputePipeline>&& pipeline, String&& message) {
-        callback(status, status == WGPUCreatePipelineAsyncStatus_Success ? WebGPU::releaseToAPI(WTF::move(pipeline)) : nullptr, WTF::move(message), userdata);
-    });
-}
-
-void wgpuDevicePauseErrorReporting(WGPUDevice device, WGPUBool pauseErrors)
-{
-    WebGPU::fromAPI(device).pauseErrorReporting(!!pauseErrors);
-}
-
-void wgpuDeviceCreateComputePipelineAsync(WGPUDevice device, const WGPUComputePipelineDescriptor* descriptor, WGPUCreateComputePipelineAsyncCallback callback, void* userdata)
-{
-    protect(WebGPU::fromAPI(device))->createComputePipelineAsync(*descriptor, [callback, userdata](WGPUCreatePipelineAsyncStatus status, Ref<WebGPU::ComputePipeline>&& pipeline, String&& message) {
-        callback(status, WebGPU::releaseToAPI(WTF::move(pipeline)), WTF::move(message), userdata);
-    });
-}
-
-void wgpuDeviceCreateComputePipelineAsyncWithBlock(WGPUDevice device, WGPUComputePipelineDescriptor const * descriptor, WGPUCreateComputePipelineAsyncBlockCallback callback)
-{
-    protect(WebGPU::fromAPI(device))->createComputePipelineAsync(*descriptor, [callback = WebGPU::fromAPI(WTF::move(callback))](WGPUCreatePipelineAsyncStatus status, Ref<WebGPU::ComputePipeline>&& pipeline, String&& message) {
-        callback(status, WebGPU::releaseToAPI(WTF::move(pipeline)), WTF::move(message));
-    });
-}
-
-WGPUPipelineLayout wgpuDeviceCreatePipelineLayout(WGPUDevice device, const WGPUPipelineLayoutDescriptor* descriptor)
-{
-    return WebGPU::releaseToAPI(protect(WebGPU::fromAPI(device))->createPipelineLayout(*descriptor, !descriptor->bindGroupLayouts));
-}
-
-WGPUQuerySet wgpuDeviceCreateQuerySet(WGPUDevice device, const WGPUQuerySetDescriptor* descriptor)
-{
-    return WebGPU::releaseToAPI(protect(WebGPU::fromAPI(device))->createQuerySet(*descriptor));
-}
-
-WGPURenderBundleEncoder wgpuDeviceCreateRenderBundleEncoder(WGPUDevice device, const WGPURenderBundleEncoderDescriptor* descriptor)
-{
-    return WebGPU::releaseToAPI(protect(WebGPU::fromAPI(device))->createRenderBundleEncoder(*descriptor));
-}
-
-WGPURenderPipeline wgpuDeviceCreateRenderPipeline(WGPUDevice device, const WGPURenderPipelineDescriptor* descriptor)
-{
-    return WebGPU::releaseToAPI(protect(WebGPU::fromAPI(device))->createRenderPipeline(*descriptor).first);
-}
-
-void wgpuDeviceCreateRenderPipelineWithPipelineLayoutFromPipelineAsync(WGPUDevice device, const WGPURenderPipelineDescriptor* descriptor, WGPURenderPipeline pipelineToReplace, WGPUCreateRenderPipelineAsyncCallback callback, void* userdata)
-{
-    Ref protectedPipelineToReplace = WebGPU::fromAPI(pipelineToReplace);
-    protect(WebGPU::fromAPI(device))->createRenderPipelineWithPipelineLayoutFromPipelineAsync(*descriptor, protectedPipelineToReplace, [callback, userdata](WGPUCreatePipelineAsyncStatus status, Ref<WebGPU::RenderPipeline>&& pipeline, String&& message) {
-        callback(status, status == WGPUCreatePipelineAsyncStatus_Success ? WebGPU::releaseToAPI(WTF::move(pipeline)) : nullptr, WTF::move(message), userdata);
-    });
-}
-
-void wgpuDeviceCreateRenderPipelineAsync(WGPUDevice device, const WGPURenderPipelineDescriptor* descriptor, WGPUCreateRenderPipelineAsyncCallback callback, void* userdata)
-{
-    protect(WebGPU::fromAPI(device))->createRenderPipelineAsync(*descriptor, [callback, userdata](WGPUCreatePipelineAsyncStatus status, Ref<WebGPU::RenderPipeline>&& pipeline, String&& message) {
-        callback(status, WebGPU::releaseToAPI(WTF::move(pipeline)), WTF::move(message), userdata);
-    });
-}
-
-void wgpuDeviceCreateRenderPipelineAsyncWithBlock(WGPUDevice device, WGPURenderPipelineDescriptor const * descriptor, WGPUCreateRenderPipelineAsyncBlockCallback callback)
-{
-    protect(WebGPU::fromAPI(device))->createRenderPipelineAsync(*descriptor, [callback = WebGPU::fromAPI(WTF::move(callback))](WGPUCreatePipelineAsyncStatus status, Ref<WebGPU::RenderPipeline>&& pipeline, String&& message) {
-        callback(status, WebGPU::releaseToAPI(WTF::move(pipeline)), WTF::move(message));
-    });
-}
-
-WGPUSampler wgpuDeviceCreateSampler(WGPUDevice device, const WGPUSamplerDescriptor* descriptor)
-{
-    return WebGPU::releaseToAPI(protect(WebGPU::fromAPI(device))->createSampler(*descriptor));
-}
-
-WGPUExternalTexture wgpuDeviceImportExternalTexture(WGPUDevice device, const WGPUExternalTextureDescriptor* descriptor)
-{
-    return WebGPU::releaseToAPI(protect(WebGPU::fromAPI(device))->createExternalTexture(*descriptor));
-}
-
-WGPUShaderModule wgpuDeviceCreateShaderModule(WGPUDevice device, const WGPUShaderModuleDescriptor* descriptor)
-{
-    return WebGPU::releaseToAPI(protect(WebGPU::fromAPI(device))->createShaderModule(*descriptor));
-}
-
-WGPUSwapChain wgpuDeviceCreateSwapChain(WGPUDevice device, WGPUSurface surface, const WGPUSwapChainDescriptor* descriptor)
-{
-    return WebGPU::releaseToAPI(protect(WebGPU::fromAPI(device))->createSwapChain(protect(WebGPU::fromAPI(surface)), *descriptor));
-}
-
-WGPUTexture wgpuDeviceCreateTexture(WGPUDevice device, const WGPUTextureDescriptor* descriptor)
-{
-    return WebGPU::releaseToAPI(protect(WebGPU::fromAPI(device))->createTexture(*descriptor));
-}
-
-void wgpuDeviceDestroy(WGPUDevice device)
-{
-    protect(WebGPU::fromAPI(device))->destroy();
-}
-
-size_t wgpuDeviceEnumerateFeatures(WGPUDevice device, WGPUFeatureName* features)
-{
-    return protect(WebGPU::fromAPI(device))->enumerateFeatures(features);
-}
-
-WGPUBool wgpuDeviceGetLimits(WGPUDevice device, WGPUSupportedLimits* limits)
-{
-    return WebGPU::fromAPI(device).getLimits(*limits);
-}
-
-WGPUQueue wgpuDeviceGetQueue(WGPUDevice device)
-{
-    return &WebGPU::fromAPI(device).getQueueReference();
-}
-
-WGPUBool wgpuDeviceHasFeature(WGPUDevice device, WGPUFeatureName feature)
-{
-    return protect(WebGPU::fromAPI(device))->hasFeature(feature);
-}
-
-void wgpuDevicePopErrorScope(WGPUDevice device, WGPUErrorCallback callback, void* userdata)
-{
-    protect(WebGPU::fromAPI(device))->popErrorScope([callback, userdata](WGPUErrorType type, String&& message) {
-        callback(type, message.utf8().data(), userdata);
-    });
-}
-
-void wgpuDevicePopErrorScopeWithBlock(WGPUDevice device, WGPUErrorBlockCallback callback)
-{
-    protect(WebGPU::fromAPI(device))->popErrorScope([callback = WebGPU::fromAPI(WTF::move(callback))](WGPUErrorType type, String&& message) {
-        callback(type, message.utf8().data());
-    });
-}
-
-void wgpuDevicePushErrorScope(WGPUDevice device, WGPUErrorFilter filter)
-{
-    protect(WebGPU::fromAPI(device))->pushErrorScope(filter);
-}
-
-void wgpuDeviceClearDeviceLostCallback(WGPUDevice device)
-{
-    return protect(WebGPU::fromAPI(device))->setDeviceLostCallback(nullptr);
-}
-void wgpuDeviceClearUncapturedErrorCallback(WGPUDevice device)
-{
-    return protect(WebGPU::fromAPI(device))->setUncapturedErrorCallback(nullptr);
-}
-
-void wgpuDeviceSetDeviceLostCallback(WGPUDevice device, WGPUDeviceLostCallback callback, void* userdata)
-{
-    return protect(WebGPU::fromAPI(device))->setDeviceLostCallback([callback, userdata](WGPUDeviceLostReason reason, String&& message) {
-        if (callback)
-            callback(reason, message.utf8().data(), userdata);
-    });
-}
-
-void wgpuDeviceSetDeviceLostCallbackWithBlock(WGPUDevice device, WGPUDeviceLostBlockCallback callback)
-{
-    return protect(WebGPU::fromAPI(device))->setDeviceLostCallback([callback = WebGPU::fromAPI(WTF::move(callback))](WGPUDeviceLostReason reason, String&& message) {
-        if (callback)
-            callback(reason, message.utf8().data());
-    });
-}
-
-void wgpuDeviceSetUncapturedErrorCallback(WGPUDevice device, WGPUErrorCallback callback, void* userdata)
-{
-    return protect(WebGPU::fromAPI(device))->setUncapturedErrorCallback([callback, userdata](WGPUErrorType type, String&& message) {
-        if (callback)
-            callback(type, message.utf8().data(), userdata);
-    });
-}
-
-void wgpuDeviceSetUncapturedErrorCallbackWithBlock(WGPUDevice device, WGPUErrorBlockCallback callback)
-{
-    return protect(WebGPU::fromAPI(device))->setUncapturedErrorCallback([callback = WebGPU::fromAPI(WTF::move(callback))](WGPUErrorType type, String&& message) {
-        if (callback)
-            callback(type, message.utf8().data());
-    });
-}
-
-void wgpuDeviceSetLabel(WGPUDevice device, const char* label)
-{
-    WebGPU::fromAPI(device).setLabel(WebGPU::fromAPI(label));
-}
+} // namespace WebGPU::Metal

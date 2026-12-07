@@ -621,7 +621,7 @@ typedef struct {
    */
   int max_consec_drop_ms;
   /*!
-   * Force to allow the usage of maximum q in vbr mode.
+   * Force the use of maximum q in vbr mode.
    */
   int force_max_q;
 } RateControlCfg;
@@ -2939,6 +2939,11 @@ typedef struct AV1_COMP {
   CB_COEFF_BUFFER *coeff_buffer_base;
 
   /*!
+   * Number of superblock columns per row of coeff_buffer_base, as allocated.
+   */
+  int coeff_buffer_stride;
+
+  /*!
    * Structure holding pointers to frame level memory allocated for transform
    * block related information.
    */
@@ -3586,6 +3591,12 @@ typedef struct AV1_COMP {
   WeberStats *mb_weber_stats;
 
   /*!
+   * Allocated memory size (number of elements) for |mb_weber_stats| (and
+   * |prep_rate_estimates|, |ext_rate_distribution|).
+   */
+  int mb_weber_stats_alloc_size;
+
+  /*!
    * Buffer to store rate cost estimates for each macro block (8x8) in the
    * preprocessing stage used in allintra mode.
    */
@@ -3616,6 +3627,11 @@ typedef struct AV1_COMP {
    * Buffer to store delta-q values for delta-q mode 4.
    */
   int *mb_delta_q;
+
+  /*!
+   * Allocated memory size (number of elements) for |mb_delta_q|.
+   */
+  int mb_delta_q_alloc_size;
 
   /*!
    * Flag to indicate that current frame is dropped.
@@ -4442,6 +4458,12 @@ static inline int is_psnr_calc_enabled(const AV1_COMP *cpi) {
 
   return cpi->ppi->b_calculate_psnr && !is_stat_generation_stage(cpi) &&
          cm->show_frame && !cpi->is_dropped_frame;
+}
+
+// Check if VMAF tuning is enabled.
+static inline int is_vmaf_tuning_mode(const aom_tune_metric tuning) {
+  return tuning == AOM_TUNE_VMAF_MAX_GAIN ||
+         tuning == AOM_TUNE_VMAF_NEG_MAX_GAIN;
 }
 
 static inline int is_frame_resize_pending(const AV1_COMP *const cpi) {

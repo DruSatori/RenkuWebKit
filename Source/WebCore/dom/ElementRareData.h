@@ -21,6 +21,7 @@
 
 #pragma once
 
+#include "AffineTransform.h"
 #include "CSSCalcRandomCachingKeyMap.h"
 #include "CustomElementDefaultARIA.h"
 #include "CustomElementReactionQueue.h"
@@ -44,6 +45,7 @@
 #include "SpaceSplitString.h"
 #include "StylePropertyMap.h"
 #include "StylePropertyMapReadOnly.h"
+#include "TransformationMatrix.h"
 #include "VisibilityAdjustment.h"
 #include <wtf/HashMap.h>
 #include <wtf/Markable.h>
@@ -74,16 +76,16 @@ public:
     void setChildIndex(unsigned index) { m_childIndex = index; }
     static constexpr ptrdiff_t childIndexMemoryOffset() { return OBJECT_OFFSETOF(ElementRareData, m_childIndex); }
 
-    CustomElementReactionQueue* customElementReactionQueue() { return m_customElementReactionQueue.get(); }
-    void setCustomElementReactionQueue(std::unique_ptr<CustomElementReactionQueue>&& queue) { m_customElementReactionQueue = WTF::move(queue); }
+    CustomElementReactionQueue* customElementReactionQueue() LIFETIME_BOUND { return m_customElementReactionQueue.get(); }
+    void initializeCustomElementReactionQueue(std::unique_ptr<CustomElementReactionQueue>&& queue) { lazyInitialize(m_customElementReactionQueue, WTF::move(queue)); }
 
-    CustomElementDefaultARIA* customElementDefaultARIA() { return m_customElementDefaultARIA.get(); }
-    void setCustomElementDefaultARIA(std::unique_ptr<CustomElementDefaultARIA>&& defaultARIA) { m_customElementDefaultARIA = WTF::move(defaultARIA); }
+    CustomElementDefaultARIA* customElementDefaultARIA() LIFETIME_BOUND { return m_customElementDefaultARIA.get(); }
+    void initializeCustomElementDefaultARIA(std::unique_ptr<CustomElementDefaultARIA>&& defaultARIA) { lazyInitialize(m_customElementDefaultARIA, WTF::move(defaultARIA)); }
 
-    FormAssociatedCustomElement* formAssociatedCustomElement() { return m_formAssociatedCustomElement.get(); }
-    void setFormAssociatedCustomElement(const std::unique_ptr<FormAssociatedCustomElement>&& element) { lazyInitialize(m_formAssociatedCustomElement, std::move(element)); }
+    FormAssociatedCustomElement* formAssociatedCustomElement() LIFETIME_BOUND { return m_formAssociatedCustomElement.get(); }
+    void initializeFormAssociatedCustomElement(const std::unique_ptr<FormAssociatedCustomElement>&& element) { lazyInitialize(m_formAssociatedCustomElement, std::move(element)); }
 
-    NamedNodeMap* attributeMap() const { return m_attributeMap.get(); }
+    NamedNodeMap* attributeMap() const LIFETIME_BOUND { return m_attributeMap.get(); }
     void setAttributeMap(const std::unique_ptr<NamedNodeMap>&& attributeMap) { lazyInitialize(m_attributeMap, std::move(attributeMap)); }
 
     String userInfo() const { return m_userInfo; }
@@ -98,10 +100,10 @@ public:
     const AtomString& effectiveLang() const LIFETIME_BOUND { return m_effectiveLang; }
     void setEffectiveLang(const AtomString& lang) { m_effectiveLang = lang; }
 
-    DOMTokenList* classList() const { return m_classList.get(); }
+    DOMTokenList* classList() const LIFETIME_BOUND { return m_classList.get(); }
     void setClassList(const std::unique_ptr<DOMTokenList>&& classList) { lazyInitialize(m_classList, std::move(classList)); }
 
-    DatasetDOMStringMap* dataset() const { return m_dataset.get(); }
+    DatasetDOMStringMap* dataset() const LIFETIME_BOUND { return m_dataset.get(); }
     void setDataset(const std::unique_ptr<DatasetDOMStringMap>&& dataset) { lazyInitialize(m_dataset, std::move(dataset)); }
 
     ScrollPosition savedLayerScrollPosition() const { return m_savedLayerScrollPosition; }
@@ -112,22 +114,22 @@ public:
     ElementAnimationRareData& ensureAnimationRareData(const std::optional<Style::PseudoElementIdentifier>&) LIFETIME_BOUND;
 
     AtomString viewTransitionCapturedName(const std::optional<Style::PseudoElementIdentifier>&) const;
-    void setViewTransitionCapturedName(const std::optional<Style::PseudoElementIdentifier>&, AtomString);
+    void setViewTransitionCapturedName(const std::optional<Style::PseudoElementIdentifier>&, const AtomString&);
 
-    DOMTokenList* partList() const { return m_partList.get(); }
+    DOMTokenList* partList() const LIFETIME_BOUND { return m_partList.get(); }
     void setPartList(const std::unique_ptr<DOMTokenList>&& partList) { lazyInitialize(m_partList, std::move(partList)); }
 
     const SpaceSplitString& partNames() const LIFETIME_BOUND { return m_partNames; }
     void setPartNames(SpaceSplitString&& partNames) { m_partNames = WTF::move(partNames); }
 
     IntersectionObserverData* intersectionObserverData() const LIFETIME_BOUND { return m_intersectionObserverData.get(); }
-    void setIntersectionObserverData(std::unique_ptr<IntersectionObserverData>&& data) { m_intersectionObserverData = WTF::move(data); }
+    void initializeIntersectionObserverData(std::unique_ptr<IntersectionObserverData>&& data) { lazyInitialize(m_intersectionObserverData, WTF::move(data)); }
 
     ResizeObserverData* resizeObserverData() const LIFETIME_BOUND { return m_resizeObserverData.get(); }
-    void setResizeObserverData(std::unique_ptr<ResizeObserverData>&& data) { m_resizeObserverData = WTF::move(data); }
+    void initializeResizeObserverData(std::unique_ptr<ResizeObserverData>&& data) { lazyInitialize(m_resizeObserverData, WTF::move(data)); }
 
     ElementLargestContentfulPaintData* largestContentfulPaintData() const LIFETIME_BOUND { return m_largestContentfulPaintData.get(); }
-    void setLargestContentfulPaintData(std::unique_ptr<ElementLargestContentfulPaintData>&& data) { m_largestContentfulPaintData = WTF::move(data); }
+    void initializeLargestContentfulPaintData(std::unique_ptr<ElementLargestContentfulPaintData>&& data) { lazyInitialize(m_largestContentfulPaintData, WTF::move(data)); }
 
     std::optional<LayoutUnit> lastRememberedLogicalWidth() const { return m_lastRememberedLogicalWidth; }
     std::optional<LayoutUnit> lastRememberedLogicalHeight() const { return m_lastRememberedLogicalHeight; }
@@ -136,14 +138,17 @@ public:
     void clearLastRememberedLogicalWidth() { m_lastRememberedLogicalWidth.reset(); }
     void clearLastRememberedLogicalHeight() { m_lastRememberedLogicalHeight.reset(); }
 
+    std::optional<TransformationMatrix> canvasTransform() const { return m_canvasTransform; }
+    void setCanvasTransform(const std::optional<TransformationMatrix>& canvasTransform) { m_canvasTransform = canvasTransform; }
+
     const AtomString& nonce() const LIFETIME_BOUND { return m_nonce; }
     void setNonce(const AtomString& value) { m_nonce = value; }
 
-    StylePropertyMap* attributeStyleMap() { return m_attributeStyleMap.get(); }
-    void setAttributeStyleMap(Ref<StylePropertyMap>&& map) { m_attributeStyleMap = WTF::move(map); }
+    StylePropertyMap* attributeStyleMap() LIFETIME_BOUND { return m_attributeStyleMap.get(); }
+    void initializeAttributeStyleMap(Ref<StylePropertyMap>&& map) { lazyInitialize(m_attributeStyleMap, WTF::move(map)); }
 
-    StylePropertyMapReadOnly* computedStyleMap() { return m_computedStyleMap.get(); }
-    void setComputedStyleMap(Ref<StylePropertyMapReadOnly>&& map) { m_computedStyleMap = WTF::move(map); }
+    StylePropertyMapReadOnly* computedStyleMap() LIFETIME_BOUND { return m_computedStyleMap.get(); }
+    void initializeComputedStyleMap(Ref<StylePropertyMapReadOnly>&& map) { lazyInitialize(m_computedStyleMap, WTF::move(map)); }
 
     ExplicitlySetAttrElementsMap& explicitlySetAttrElementsMap() LIFETIME_BOUND { return m_explicitlySetAttrElementsMap; }
 
@@ -156,15 +161,23 @@ public:
     const std::optional<OptionSet<ContentRelevancy>>& contentRelevancy() const LIFETIME_BOUND { return m_contentRelevancy; }
     void setContentRelevancy(OptionSet<ContentRelevancy>& contentRelevancy) { m_contentRelevancy = contentRelevancy; }
 
-    CustomStateSet* customStateSet() { return m_customStateSet.get(); }
-    void setCustomStateSet(Ref<CustomStateSet>&& customStateSet) { m_customStateSet = WTF::move(customStateSet); }
+    CustomStateSet* customStateSet() LIFETIME_BOUND { return m_customStateSet.get(); }
+    void initializeCustomStateSet(Ref<CustomStateSet>&& customStateSet) { lazyInitialize(m_customStateSet, WTF::move(customStateSet)); }
+
+    // The attributes StyledElement can update the presentational hint style for without collecting every attribute.
+    Vector<QualifiedName>& dirtyPresentationalHintAttributes() LIFETIME_BOUND { return m_dirtyPresentationalHintAttributes; }
 
     OptionSet<VisibilityAdjustment> visibilityAdjustment() const { return m_visibilityAdjustment; }
     void setVisibilityAdjustment(OptionSet<VisibilityAdjustment> adjustment) { m_visibilityAdjustment = adjustment; }
 
 #if ENABLE(SPATIAL_PORTAL)
-    SpatialPortalController* spatialPortalController() const { return m_spatialPortalController.get(); }
+    SpatialPortalController* spatialPortalController() const LIFETIME_BOUND { return m_spatialPortalController.get(); }
     void setSpatialPortalController(std::unique_ptr<SpatialPortalController>&& controller) { m_spatialPortalController = WTF::move(controller); }
+#endif
+
+#if ENABLE(CONNECTED_VOLUMETRIC_SCENE)
+    bool isVolumetricSceneEstablished() const { return m_isVolumetricSceneEstablished; }
+    void setVolumetricSceneEstablished(bool established) { m_isVolumetricSceneEstablished = established; }
 #endif
 
     Ref<CSSCalc::RandomCachingKeyMap> ensureRandomCachingKeyMap(const std::optional<Style::PseudoElementIdentifier>&);
@@ -226,6 +239,10 @@ public:
             result.add(UseType::UserInfo);
         if (m_invokedPopover)
             result.add(UseType::InvokedPopover);
+        if (!m_dirtyPresentationalHintAttributes.isEmpty())
+            result.add(UseType::DirtyPresentationalHintAttributes);
+        if (m_canvasTransform)
+            result.add(UseType::CanvasTransform);
         return result;
     }
 #endif
@@ -235,6 +252,10 @@ private:
     int m_unusualTabIndex { 0 }; // Keep on top for better bit packing with NodeRareData.
 
     std::optional<OptionSet<ContentRelevancy>> m_contentRelevancy;
+    OptionSet<VisibilityAdjustment> m_visibilityAdjustment; // Keep next to m_contentRelevancy for better bit packing.
+#if ENABLE(CONNECTED_VOLUMETRIC_SCENE)
+    bool m_isVolumetricSceneEstablished { false };
+#endif
     ScrollPosition m_savedLayerScrollPosition;
 
     String m_userInfo;
@@ -245,14 +266,14 @@ private:
     AtomString m_effectiveLang;
     const std::unique_ptr<DatasetDOMStringMap> m_dataset;
     const std::unique_ptr<DOMTokenList> m_classList;
-    std::unique_ptr<CustomElementReactionQueue> m_customElementReactionQueue;
-    std::unique_ptr<CustomElementDefaultARIA> m_customElementDefaultARIA;
+    const std::unique_ptr<CustomElementReactionQueue> m_customElementReactionQueue;
+    const std::unique_ptr<CustomElementDefaultARIA> m_customElementDefaultARIA;
     const std::unique_ptr<FormAssociatedCustomElement> m_formAssociatedCustomElement;
     const std::unique_ptr<NamedNodeMap> m_attributeMap;
 
-    std::unique_ptr<IntersectionObserverData> m_intersectionObserverData;
-    std::unique_ptr<ResizeObserverData> m_resizeObserverData;
-    std::unique_ptr<ElementLargestContentfulPaintData> m_largestContentfulPaintData;
+    const std::unique_ptr<IntersectionObserverData> m_intersectionObserverData;
+    const std::unique_ptr<ResizeObserverData> m_resizeObserverData;
+    const std::unique_ptr<ElementLargestContentfulPaintData> m_largestContentfulPaintData;
 
     Markable<LayoutUnit> m_lastRememberedLogicalWidth;
     Markable<LayoutUnit> m_lastRememberedLogicalHeight;
@@ -264,13 +285,15 @@ private:
     RefPtr<PseudoElement> m_beforePseudoElement;
     RefPtr<PseudoElement> m_afterPseudoElement;
 
-    RefPtr<StylePropertyMap> m_attributeStyleMap;
-    RefPtr<StylePropertyMapReadOnly> m_computedStyleMap;
+    const RefPtr<StylePropertyMap> m_attributeStyleMap;
+    const RefPtr<StylePropertyMapReadOnly> m_computedStyleMap;
 
     const std::unique_ptr<DOMTokenList> m_partList;
     SpaceSplitString m_partNames;
 
     AtomString m_nonce;
+
+    Vector<QualifiedName> m_dirtyPresentationalHintAttributes;
 
     ExplicitlySetAttrElementsMap m_explicitlySetAttrElementsMap;
 
@@ -278,15 +301,15 @@ private:
 
     WeakPtr<Element, WeakPtrImplWithEventTargetData> m_invokedPopover;
 
-    RefPtr<CustomStateSet> m_customStateSet;
-
-    OptionSet<VisibilityAdjustment> m_visibilityAdjustment;
+    const RefPtr<CustomStateSet> m_customStateSet;
 
 #if ENABLE(SPATIAL_PORTAL)
     std::unique_ptr<SpatialPortalController> m_spatialPortalController;
 #endif
 
     HashMap<std::optional<Style::PseudoElementIdentifier>, Ref<CSSCalc::RandomCachingKeyMap>> m_randomCachingKeyMaps;
+
+    Markable<TransformationMatrix> m_canvasTransform; // Keep last: it is 16-byte aligned, so placing it earlier would add padding.
 };
 
 inline ElementRareData::ElementRareData()
@@ -349,7 +372,7 @@ inline AtomString ElementRareData::viewTransitionCapturedName(const std::optiona
     return m_viewTransitionCapturedName.get(pseudoElementIdentifier);
 }
 
-inline void ElementRareData::setViewTransitionCapturedName(const std::optional<Style::PseudoElementIdentifier>& pseudoElementIdentifier, AtomString captureName)
+inline void ElementRareData::setViewTransitionCapturedName(const std::optional<Style::PseudoElementIdentifier>& pseudoElementIdentifier, const AtomString& captureName)
 {
     m_viewTransitionCapturedName.set(pseudoElementIdentifier, captureName);
 }

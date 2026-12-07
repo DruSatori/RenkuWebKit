@@ -34,11 +34,10 @@
 #import "MediaPlayerPrivateRemoteMessages.h"
 #import "RemoteVideoFrameObjectHeap.h"
 #import <QuartzCore/QuartzCore.h>
-#import <WebCore/DestinationColorSpace.h>
+#import <WebCore/ColorSpace.h>
 #import <WebCore/FloatRect.h>
 #import <WebCore/FloatSize.h>
 #import <WebCore/HostingContext.h>
-#import <WebCore/IOSurface.h>
 #import <WebCore/VideoFrameCV.h>
 #import <WebCore/VideoFrameMetadata.h>
 #import <wtf/MachSendRightAnnotated.h>
@@ -58,6 +57,13 @@ void RemoteMediaPlayerProxy::mediaPlayerFirstVideoFrameAvailable()
     protect(m_webProcessConnection)->send(Messages::MediaPlayerPrivateRemote::FirstVideoFrameAvailable(), m_id);
 }
 
+std::optional<WebCore::FloatRect> RemoteMediaPlayerProxy::hostedVideoLayerBoundsForTesting(WebCore::MediaPlayerClientIdentifier clientIdentifier) const
+{
+    if (clientIdentifier != m_clientIdentifier)
+        return std::nullopt;
+    return m_layerHostingContextManager->rootLayerBoundsForTesting();
+}
+
 void RemoteMediaPlayerProxy::mediaPlayerRenderingModeChanged()
 {
     ALWAYS_LOG(LOGIDENTIFIER);
@@ -69,7 +75,7 @@ void RemoteMediaPlayerProxy::mediaPlayerRenderingModeChanged()
         false;
 #endif
 
-    if (auto hostingContext = m_layerHostingContextManager->createHostingContextIfNeeded(protect(m_player)->platformLayer(), canShowWhileLocked))
+    if (auto hostingContext = m_layerHostingContextManager->createHostingContextIfNeeded(m_player->platformLayer(), canShowWhileLocked))
         protect(m_webProcessConnection)->send(Messages::MediaPlayerPrivateRemote::LayerHostingContextChanged(*hostingContext, m_layerHostingContextManager->videoLayerSize()), m_id);
 
     protect(m_webProcessConnection)->send(Messages::MediaPlayerPrivateRemote::RenderingModeChanged(), m_id);
@@ -92,14 +98,16 @@ void RemoteMediaPlayerProxy::setVideoLayerSizeFenced(const WebCore::FloatSize& s
 
     ALWAYS_LOG(LOGIDENTIFIER, size.width(), "x", size.height());
     m_layerHostingContextManager->setVideoLayerSizeFenced(size, WTF::MachSendRightAnnotated { sendRightAnnotated }, [&] {
-        protect(m_player)->setVideoLayerSizeFenced(size, WTF::move(sendRightAnnotated));
+        m_player->setVideoLayerSizeFenced(size, WTF::move(sendRightAnnotated));
     });
 }
 
 void RemoteMediaPlayerProxy::mediaPlayerOnNewVideoFrameMetadata(WebCore::VideoFrameMetadata&& metadata, RetainPtr<CVPixelBufferRef>&& buffer)
 {
-    auto properties = protect(m_videoFrameObjectHeap)->add(WebCore::VideoFrameCV::create({ }, false, WebCore::VideoFrame::Rotation::None, WTF::move(buffer)));
-    protect(m_webProcessConnection)->send(Messages::MediaPlayerPrivateRemote::PushVideoFrameMetadata(metadata, properties), m_id);
+    Ref videoFrame = WebCore::VideoFrameCV::create({ }, false, WebCore::VideoFrame::Rotation::None, WTF::move(buffer));
+    auto properties = RemoteVideoFrameProxy::properties(videoFrame);
+    auto reference = protect(m_videoFrameObjectHeap)->add(WTF::move(videoFrame));
+    protect(m_webProcessConnection)->send(Messages::MediaPlayerPrivateRemote::PushVideoFrameMetadata(metadata, reference, properties), m_id);
 }
 
 WebCore::FloatSize RemoteMediaPlayerProxy::mediaPlayerVideoLayerSize() const
@@ -107,46 +115,14 @@ WebCore::FloatSize RemoteMediaPlayerProxy::mediaPlayerVideoLayerSize() const
     return m_layerHostingContextManager->videoLayerSize();
 }
 
-void RemoteMediaPlayerProxy::nativeImageForCurrentTime(CompletionHandler<void(std::optional<WTF::MachSendRight>&&, WebCore::DestinationColorSpace)>&& completionHandler)
+void RemoteMediaPlayerProxy::colorSpace(CompletionHandler<void(WebCore::ColorSpace)>&& completionHandler)
 {
-    using namespace WebCore;
-
-    RefPtr player = m_player;
-    if (!player) {
-        completionHandler(std::nullopt, DestinationColorSpace::SRGB());
+    if (!m_player) {
+        completionHandler(WebCore::ColorSpace::SRGB());
         return;
     }
 
-    auto nativeImage = player->nativeImageForCurrentTime();
-    if (!nativeImage) {
-        completionHandler(std::nullopt, DestinationColorSpace::SRGB());
-        return;
-    }
-
-    auto platformImage = nativeImage->platformImage();
-    if (!platformImage) {
-        completionHandler(std::nullopt, DestinationColorSpace::SRGB());
-        return;
-    }
-
-    auto surface = WebCore::IOSurface::createFromImage(nullptr, platformImage.get());
-    if (!surface) {
-        completionHandler(std::nullopt, DestinationColorSpace::SRGB());
-        return;
-    }
-
-    completionHandler(surface->createSendRight(), nativeImage->colorSpace());
-}
-
-void RemoteMediaPlayerProxy::colorSpace(CompletionHandler<void(WebCore::DestinationColorSpace)>&& completionHandler)
-{
-    RefPtr player = m_player;
-    if (!player) {
-        completionHandler(WebCore::DestinationColorSpace::SRGB());
-        return;
-    }
-
-    completionHandler(player->colorSpace());
+    completionHandler(m_player->colorSpace());
 }
 
 } // namespace WebKit

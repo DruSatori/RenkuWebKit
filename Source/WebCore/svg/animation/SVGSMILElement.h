@@ -46,7 +46,7 @@ class SVGSMILElement : public SVGElement {
     WTF_MAKE_TZONE_ALLOCATED(SVGSMILElement);
     WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(SVGSMILElement);
 public:
-    SVGSMILElement(const QualifiedName&, Document&, UniqueRef<SVGPropertyRegistry>&&);
+    SVGSMILElement(const QualifiedName&, Document&, const SVGPropertyRegistry&);
     virtual ~SVGSMILElement();
 
     void attributeChanged(const QualifiedName&, const AtomString& oldValue, const AtomString& newValue, AttributeModificationReason) override;
@@ -58,7 +58,7 @@ public:
     virtual bool hasValidAttributeName() const;
     virtual void animationAttributeChanged() = 0;
 
-    SMILTimeContainer* timeContainer() { return m_timeContainer; }
+    SMILTimeContainer* timeContainer() LIFETIME_BOUND { return m_timeContainer; }
 
     SVGElement* targetElement() const { return m_targetElement; }
     const QualifiedName& attributeName() const LIFETIME_BOUND { return m_attributeName; }
@@ -86,15 +86,16 @@ public:
     void seekToIntervalCorrespondingToTime(SMILTime elapsed);
     void updateIntervalForProgress(SMILTime elapsed, bool seekToTime);
     bool progress(SMILTime elapsed, SVGSMILElement& firstAnimation, bool seekToTime);
-    SMILTime NODELETE nextProgressTime() const;
+    NODELETE SMILTime nextProgressTime() const;
 
     void reset();
+    void clearInstanceTimesForRewind(SMILTime rewindTime);
 
     static SMILTime parseClockValue(StringView);
     static SMILTime parseOffsetValue(StringView);
 
     bool isContributing(SMILTime elapsed) const;
-    bool NODELETE isFrozen() const;
+    NODELETE bool isFrozen() const;
 
     unsigned documentOrderIndex() const { return m_documentOrderIndex; }
     void setDocumentOrderIndex(unsigned index) { m_documentOrderIndex = index; }
@@ -150,14 +151,15 @@ private:
     SMILTime resolveActiveEnd(SMILTime resolvedBegin, SMILTime resolvedEnd) const;
     SMILTime repeatingDuration() const;
     void checkRestart(SMILTime elapsed);
+    void listChanged(BeginOrEnd, SMILTime eventTime);
     void beginListChanged(SMILTime eventTime);
     void endListChanged(SMILTime eventTime);
 
     // This represents conditions on elements begin or end list that need to be resolved on runtime
     // for example <animate begin="otherElement.begin + 8s; button.click" ... />
     struct Condition {
-        enum Type { EventBase, Syncbase, AccessKey };
-        Condition(Type, BeginOrEnd, const String& baseID, const AtomString& name, SMILTime offset, int repeats = -1);
+        enum class Type : bool { EventBase, Syncbase };
+        NODELETE Condition(Type, BeginOrEnd, const String& baseID, const AtomString& name, SMILTime offset, int repeats = -1);
         Type m_type;
         BeginOrEnd m_beginOrEnd;
         String m_baseID;
@@ -209,6 +211,7 @@ private:
     ActiveState m_activeState { Inactive };
     float m_lastPercent { 0 };
     unsigned m_lastRepeat { 0 };
+    unsigned m_documentOrderIndex { 0 };
 
     // How updateIntervalForProgress() resolved the current interval for this frame, and the active
     // state at the start of the frame; progress() consumes both (after the animations have been
@@ -221,7 +224,6 @@ private:
     SMILTime m_nextProgressTime { 0 };
 
     RefPtr<SMILTimeContainer> m_timeContainer;
-    unsigned m_documentOrderIndex { 0 };
 
     // This is used for duration type time values that can't be negative.
     static constexpr double invalidCachedTime = -1;

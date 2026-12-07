@@ -21,7 +21,7 @@
 #pragma once
 
 #include <WebCore/Color.h>
-#include <WebCore/DestinationColorSpace.h>
+#include <WebCore/ColorSpace.h>
 #include <WebCore/FilterEffect.h>
 
 namespace WebCore {
@@ -30,36 +30,36 @@ class FEDropShadow final : public FilterEffect {
     WTF_DEPRECATED_MAKE_FAST_ALLOCATED(FEDropShadow);
     WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(FEDropShadow);
 public:
-    WEBCORE_EXPORT static Ref<FEDropShadow> create(float stdX, float stdY, float dx, float dy, const Color& shadowColor, float shadowOpacity, DestinationColorSpace = DestinationColorSpace::SRGB());
+    WEBCORE_EXPORT static Ref<FEDropShadow> create(float stdX, float stdY, float dx, float dy, const Color& shadowColor, float shadowOpacity, ColorSpace = ColorSpace::SRGB());
 
     bool operator==(const FEDropShadow&) const;
 
     float stdDeviationX() const { return m_stdX; }
-    bool NODELETE setStdDeviationX(float);
+    NODELETE bool setStdDeviationX(float);
 
     float stdDeviationY() const { return m_stdY; }
-    bool NODELETE setStdDeviationY(float);
+    NODELETE bool setStdDeviationY(float);
 
     float dx() const { return m_dx; }
-    bool NODELETE setDx(float);
+    NODELETE bool setDx(float);
 
     float dy() const { return m_dy; }
-    bool NODELETE setDy(float);
+    NODELETE bool setDy(float);
 
     const Color& shadowColor() const LIFETIME_BOUND { return m_shadowColor; } 
-    bool NODELETE setShadowColor(const Color&);
+    bool setShadowColor(const Color&);
 
     float shadowOpacity() const { return m_shadowOpacity; }
-    bool NODELETE setShadowOpacity(float);
+    NODELETE bool setShadowOpacity(float);
 
     static IntOutsets calculateOutsets(const FloatSize& offset, const FloatSize& stdDeviation);
 
 #if USE(CAIRO)
-    void setOperatingColorSpace(const DestinationColorSpace&) override { }
+    void setOperatingColorSpace(const ColorSpace&) override { }
 #endif
 
 private:
-    FEDropShadow(float stdX, float stdY, float dx, float dy, const Color& shadowColor, float shadowOpacity, DestinationColorSpace);
+    FEDropShadow(float stdX, float stdY, float dx, float dy, const Color& shadowColor, float shadowOpacity, ColorSpace);
 
     bool operator==(const FilterEffect& other) const override { return areEqual<FEDropShadow>(*this, other); }
 

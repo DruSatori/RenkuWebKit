@@ -48,7 +48,7 @@ public:
     WEBCORE_EXPORT CSSStyleProperties& style();
 
     // FIXME: Not CSSOM. Remove.
-    StyleRule& styleRule() const { return m_styleRule.get(); }
+    StyleRule& styleRule() const LIFETIME_BOUND { return m_styleRule.get(); }
 
     WEBCORE_EXPORT CSSRuleList& cssRules() const;
     WEBCORE_EXPORT ExceptionOr<unsigned> insertRule(const String& rule, unsigned index);
@@ -56,7 +56,7 @@ public:
     unsigned length() const;
     CSSRule* item(unsigned index) const;
 
-    StylePropertyMap& NODELETE styleMap();
+    NODELETE StylePropertyMap& styleMap();
 
 private:
     CSSStyleRule(StyleRule&, CSSStyleSheet*);
@@ -76,7 +76,7 @@ private:
 
     Ref<StyleRule> m_styleRule;
     const Ref<DeclaredStylePropertyMap> m_styleMap;
-    RefPtr<StyleRuleCSSStyleProperties> m_propertiesCSSOMWrapper;
+    const RefPtr<StyleRuleCSSStyleProperties> m_propertiesCSSOMWrapper;
 
     mutable Vector<RefPtr<CSSRule>> m_childRuleCSSOMWrappers;
     const std::unique_ptr<CSSRuleList> m_ruleListCSSOMWrapper;

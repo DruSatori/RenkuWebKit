@@ -130,6 +130,7 @@ interface AccessibilityUIElement {
     readonly attribute boolean isLastItemInSuggestion;
     readonly attribute boolean isRemoteFrame;
     readonly attribute boolean isRemotePlatformElement;
+    undefined readFrameDuringRemoteElementLookup();
     readonly attribute boolean isFrameGeometryInitialized;
 
     readonly attribute long pageX;
@@ -213,6 +214,7 @@ interface AccessibilityUIElement {
     AccessibilityUIElement errorMessageForElementAtIndex(unsigned long index);
     AccessibilityUIElement flowFromElementAtIndex(unsigned long index);
     AccessibilityUIElement ariaFlowToElementAtIndex(unsigned long index);
+    AccessibilityUIElement formOwnerElement();
     AccessibilityUIElement ariaLabelledByElementAtIndex(unsigned long index);
     AccessibilityUIElement labelForElementAtIndex(unsigned long index);
     AccessibilityUIElement ownerElementAtIndex(unsigned long index);
@@ -296,6 +298,7 @@ interface AccessibilityUIElement {
     boolean isTextMarkerRangeValid(AccessibilityTextMarkerRange markerRange);
     boolean isTextMarkerNull(AccessibilityTextMarker marker);
     AccessibilityTextMarker textMarkerForIndex(long textIndex);
+    AccessibilityTextMarker textMarkerForRelativeIndex(long textIndex);
     readonly attribute AccessibilityTextMarker startTextMarker;
     readonly attribute AccessibilityTextMarker endTextMarker;
     boolean setSelectedTextMarkerRange(AccessibilityTextMarkerRange range);
@@ -354,6 +357,8 @@ interface AccessibilityUIElement {
     readonly attribute boolean hasTextEntryTrait;
     readonly attribute boolean hasTabBarTrait;
     readonly attribute boolean hasMenuItemTrait;
+    readonly attribute boolean hasPopupButtonTrait;
+    readonly attribute boolean hasButtonTrait;
     AccessibilityUIElement fieldsetAncestorElement();
     AccessibilityUIElement focusableAncestor();
     AccessibilityUIElement editableAncestor();

@@ -36,7 +36,7 @@ namespace WebCore {
 
 struct WebCodecsVideoDecoderConfig {
     String codec;
-    std::optional<BufferSource::VariantType> description;
+    std::optional<BufferSource> description;
     std::optional<size_t> codedWidth;
     std::optional<size_t> codedHeight;
     std::optional<size_t> displayAspectWidth;
@@ -44,9 +44,11 @@ struct WebCodecsVideoDecoderConfig {
     std::optional<VideoColorSpaceInit> colorSpace;
     HardwareAcceleration hardwareAcceleration { HardwareAcceleration::NoPreference };
     std::optional<bool> optimizeForLatency;
+    double rotation { 0 };
+    bool flip { false };
 
-    WebCodecsVideoDecoderConfig isolatedCopyWithoutDescription() && { return { WTF::move(codec).isolatedCopy(), { }, codedWidth, codedHeight, displayAspectWidth, displayAspectHeight, colorSpace, hardwareAcceleration, optimizeForLatency }; }
-    WebCodecsVideoDecoderConfig isolatedCopyWithoutDescription() const & { return { codec.isolatedCopy(), { }, codedWidth, codedHeight, displayAspectWidth, displayAspectHeight, colorSpace, hardwareAcceleration, optimizeForLatency }; }
+    WebCodecsVideoDecoderConfig isolatedCopyWithoutDescription() && { return { WTF::move(codec).isolatedCopy(), { }, codedWidth, codedHeight, displayAspectWidth, displayAspectHeight, colorSpace, hardwareAcceleration, optimizeForLatency, rotation, flip }; }
+    WebCodecsVideoDecoderConfig isolatedCopyWithoutDescription() const & { return { codec.isolatedCopy(), { }, codedWidth, codedHeight, displayAspectWidth, displayAspectHeight, colorSpace, hardwareAcceleration, optimizeForLatency, rotation, flip }; }
 };
 
 }

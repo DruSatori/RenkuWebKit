@@ -28,37 +28,37 @@
 #include "config.h"
 #include "StyleFilterImage.h"
 
-#include "BitmapImage.h"
 #include "CSSFilterImageValue.h"
 #include "CSSFilterRenderer.h"
 #include "CSSValuePool.h"
 #include "CachedImage.h"
 #include "CachedResourceLoader.h"
 #include "DeprecatedCSSOMValue.h"
+#include "FilterResults.h"
 #include "HostWindow.h"
 #include "ImageBuffer.h"
+#include "ImageQualityController.h"
 #include "NullGraphicsContext.h"
+#include "RenderBoxModelObject.h"
 #include "RenderElement.h"
 #include "RenderObjectInlines.h"
 #include "Settings.h"
 #include "StyleFilter.h"
+#include "TransparencyLayerContextSwitcher.h"
 #include <wtf/PointerComparison.h>
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 FilterImage::FilterImage(RefPtr<Image>&& image, Filter&& filter)
-    : GeneratedImage { Type::FilterImage, FilterImage::isFixedSize }
+    : GeneratedImage { Type::FilterImage }
     , m_image { WTF::move(image) }
     , m_filter { WTF::move(filter) }
-    , m_inputImageIsReady { false }
 {
 }
 
 FilterImage::~FilterImage()
 {
-    if (RefPtr cachedImage = m_cachedImage)
-        cachedImage->removeClient(*this);
+    ASSERT(!m_isClientOfInput);
 }
 
 bool FilterImage::operator==(const Image& other) const
@@ -81,7 +81,7 @@ Ref<CSSValue> FilterImage::computedStyleValue(const Style::ComputedStyle& style)
 {
     RefPtr image = m_image;
     return CSSFilterImageValue::create(
-        image ? image->computedStyleValue(style) : upcast<CSSValue>(CSSKeywordValue::create(CSSValueNone)),
+        image ? image->computedStyleValue(style) : upcast<CSSValue>(CSSKeywordValue::create(CSSValueID::None)),
         toCSS(m_filter, style)
     );
 }
@@ -99,74 +99,166 @@ bool FilterImage::isPending() const
 
 void FilterImage::load(CachedResourceLoader& cachedResourceLoader, const ResourceLoaderOptions& options)
 {
-    RefPtr oldCachedImage = m_cachedImage;
-
-    if (RefPtr image = m_image) {
+    if (RefPtr image = m_image)
         image->load(cachedResourceLoader, options);
-        m_cachedImage = image->cachedImage();
-    } else
-        m_cachedImage = nullptr;
 
-    if (m_cachedImage != oldCachedImage) {
-        if (oldCachedImage)
-            oldCachedImage->removeClient(*this);
-        if (RefPtr cachedImage = m_cachedImage)
-            cachedImage->addClient(*this);
-    }
-
-    for (auto& value : m_filter) {
-        WTF::switchOn(value,
-            [&](FilterReference& filterReference) {
-                filterReference.loadExternalDocumentIfNeeded(cachedResourceLoader, options);
-            },
-            []<CSSValueID C, typename T>(FunctionNotation<C, T>&) { }
-        );
-    }
-
-    m_inputImageIsReady = true;
+    updateIsClientOfInput();
 }
 
-RefPtr<WebCore::Image> FilterImage::image(const RenderElement* renderElement, const FloatSize& size, const GraphicsContext& destinationContext, bool isForFirstLine) const
+void FilterImage::updateIsClientOfInput()
 {
-    CheckedPtr renderer = renderElement;
-    if (!renderer)
-        return &WebCore::Image::nullImage();
+    bool shouldBeClientOfInput = !clients().isEmpty() && !isPending();
+    if (shouldBeClientOfInput == m_isClientOfInput)
+        return;
+    m_isClientOfInput = shouldBeClientOfInput;
+
+    RefPtr image = m_image;
+    if (!image)
+        return;
+    if (shouldBeClientOfInput)
+        image->addClient(*this);
+    else
+        image->removeClient(*this);
+}
+
+void FilterImage::sendInitialNotifications(ImageClient& client, const Image& shownImage) const
+{
+    if (RefPtr image = m_image)
+        image->sendInitialNotifications(client, shownImage);
+}
+
+bool FilterImage::isAnimated() const
+{
+    RefPtr image = m_image;
+    return image && image->isAnimated();
+}
+
+bool FilterImage::hasAnimation() const
+{
+    RefPtr image = m_image;
+    return image && image->hasAnimation();
+}
+
+void FilterImage::startAnimation()
+{
+    if (RefPtr image = m_image)
+        image->startAnimation();
+}
+
+void FilterImage::stopAnimation()
+{
+    if (RefPtr image = m_image)
+        image->stopAnimation();
+}
+
+void FilterImage::clearAnimationOverride()
+{
+    if (RefPtr image = m_image)
+        image->clearAnimationOverride();
+}
+
+void FilterImage::resetAnimation()
+{
+    if (RefPtr image = m_image)
+        image->resetAnimation();
+}
+
+bool FilterImage::hasHDRContent() const
+{
+    RefPtr image = m_image;
+    return image && image->hasHDRContent();
+}
+
+RefPtr<ImageBuffer> FilterImage::resolvedImage(const RenderElement& renderElement, const FloatSize& size, const GraphicsContext& destinationContext, bool isForFirstLine) const
+{
+    CheckedRef renderer = renderElement;
 
     if (size.isEmpty())
         return nullptr;
 
     RefPtr styleImage = m_image;
-    if (!styleImage)
-        return &WebCore::Image::nullImage();
-
-    auto image = styleImage->image(renderer, size, destinationContext, isForFirstLine);
-    if (!image || image->isNull())
-        return &WebCore::Image::nullImage();
+    if (!styleImage || !styleImage->canDrawAtSize(renderer, size))
+        return nullptr;
 
     auto preferredFilterRenderingModes = protect(renderer->page())->preferredFilterRenderingModes(destinationContext);
     auto sourceImageRect = FloatRect { { }, size };
 
     auto renderingOptions(protect(renderer->settings())->showDebugBorders() ? std::make_optional(FilterRenderingOption::ShowDebugOverlay) : std::nullopt);
-    auto cssFilter = CSSFilterRenderer::create(const_cast<RenderElement&>(*renderer), m_filter, {
+    auto cssFilter = CSSFilterRenderer::create(const_cast<RenderElement&>(renderer.get()), m_filter, {
             .referenceBox = sourceImageRect,
             .filterRegion = sourceImageRect,
             .scale = { 1, 1 },
         }, preferredFilterRenderingModes, renderingOptions, NullGraphicsContext());
     if (!cssFilter)
-        return &WebCore::Image::nullImage();
+        return nullptr;
 
     cssFilter->setFilterRegion(sourceImageRect);
 
-    auto sourceImage = ImageBuffer::create(size, destinationContext.renderingMode(), RenderingPurpose::DOM, 1, DestinationColorSpace::SRGB(), PixelFormat::BGRA8, renderer->hostWindow());
+    auto sourceImage = ImageBuffer::create(size, destinationContext.renderingModeForCompatibleBuffer(), RenderingPurpose::DOM, 1, ColorSpace::SRGB(), PixelFormat::BGRA8, renderer->hostWindow());
     if (!sourceImage)
-        return &WebCore::Image::nullImage();
+        return nullptr;
 
-    auto filteredImage = sourceImage->filteredNativeImage(*cssFilter, [&](GraphicsContext& context) {
-        context.drawImage(*image, sourceImageRect);
-    });
+    auto drawSourceImage = [&](GraphicsContext& context) {
+        styleImage->draw(context, renderer, ImageDrawDescriptor { ConcreteObjectSize::fixed(size), styleImage->renditionOptionsForRenderer(renderer) }, sourceImageRect, sourceImageRect, isForFirstLine);
+    };
+
+    if (cssFilter->filterRenderingModes().contains(FilterRenderingMode::GraphicsContext)) {
+        auto& context = sourceImage->context();
+        TransparencyLayerContextSwitcher switcher { context, sourceImageRect, WTF::move(cssFilter) };
+        switcher.beginDrawSourceImage(context);
+        drawSourceImage(context);
+        switcher.endDrawSourceImage(context, sourceImage->colorSpace());
+        return sourceImage;
+    }
+
+    drawSourceImage(sourceImage->context());
+
+    auto filteredImage = ImageBuffer::create(size, destinationContext.renderingModeForCompatibleBuffer(), RenderingPurpose::DOM, 1, ColorSpace::SRGB(), PixelFormat::BGRA8, renderer->hostWindow());
     if (!filteredImage)
-        return &WebCore::Image::nullImage();
-    return BitmapImage::create(WTF::move(filteredImage));
+        return nullptr;
+
+    FilterResults results;
+    filteredImage->context().drawFilteredImageBuffer(sourceImage.get(), sourceImageRect, *cssFilter, results);
+    return filteredImage;
+}
+
+ImageDrawResult FilterImage::draw(GraphicsContext& context, const RenderElement& renderer, const ImageDrawDescriptor& descriptor, const FloatRect& destination, const FloatRect& source, bool isForFirstLine) const
+{
+    if (isPending())
+        return ImageDrawResult::DidNothing;
+
+    RefPtr image = resolvedImage(renderer, flooredIntSize(destination.size()), context, isForFirstLine);
+    if (!image)
+        return ImageDrawResult::DidNothing;
+
+    return drawResolved(context, *image, descriptor, destination, mapSourceToSize(source, descriptor.concreteObjectSize, image->logicalSize()));
+}
+
+ImageDrawResult FilterImage::drawAsPattern(GraphicsContext& context, const RenderElement& renderer, const ImageDrawDescriptor& descriptor, const FloatRect& destination, const FloatRect& tile, const AffineTransform& patternTransform, const FloatPoint& phase, const FloatSize& spacing, bool isForFirstLine) const
+{
+    RefPtr image = resolvedImage(renderer, descriptor.concreteObjectSize.size() * descriptor.concreteObjectSize.zoom(), context, isForFirstLine);
+    if (!image || context.paintingDisabled())
+        return ImageDrawResult::DidNothing;
+
+    return drawResolvedAsPattern(context, *image, descriptor, destination, tile, patternTransform, phase, spacing);
+}
+
+ImageDrawResult FilterImage::drawTiled(GraphicsContext& context, const RenderElement& renderer, const ImageDrawDescriptor& descriptor, const FloatRect& destination, const FloatPoint& phase, const FloatSize& tileSize, const FloatSize& spacing, bool isForFirstLine) const
+{
+    RefPtr image = resolvedImage(renderer, tileSize, context, isForFirstLine);
+    if (!image || context.paintingDisabled())
+        return ImageDrawResult::DidNothing;
+
+    return drawResolvedTiled(context, *image, descriptor, destination, phase, tileSize, spacing);
+}
+
+ImageDrawResult FilterImage::drawNinePiece(GraphicsContext& context, const RenderElement& renderer, const ImageDrawDescriptor& descriptor, const NinePieceGeometry& geometry) const
+{
+    RefPtr image = resolvedImage(renderer, descriptor.concreteObjectSize.size() * descriptor.concreteObjectSize.zoom(), context, false);
+    if (!image || context.paintingDisabled())
+        return ImageDrawResult::DidNothing;
+
+    return drawResolvedNinePiece(context, *image, descriptor, geometry);
 }
 
 bool FilterImage::knownToBeOpaque(const RenderElement&) const
@@ -174,23 +266,34 @@ bool FilterImage::knownToBeOpaque(const RenderElement&) const
     return false;
 }
 
-FloatSize FilterImage::fixedSize(const RenderElement& renderer) const
+bool FilterImage::canDrawAtSize(const RenderElement& renderer, const FloatSize& size) const
+{
+    return !size.isEmpty() && m_image && m_image->canDrawAtSize(renderer, size);
+}
+
+DecodingMode FilterImage::decodingModeForImageDraw(const RenderBoxModelObject& renderer, const PaintInfo& paintInfo) const
+{
+    if (!m_image)
+        return Image::decodingModeForImageDraw(renderer, paintInfo);
+    return m_image->decodingModeForImageDraw(renderer, paintInfo);
+}
+
+InterpolationQuality FilterImage::interpolationQualityForImageDraw(GraphicsContext& context, const RenderElement& renderer, ConcreteObjectSize, const void* layer, const LayoutSize& size) const
+{
+    return ImageQualityController::chooseInterpolationQuality(context, renderer, calculateImageBufferBackendSize(size, 1), layer, size);
+}
+
+bool FilterImage::containsCurrentColor() const
+{
+    return (m_image && m_image->containsCurrentColor())
+        || m_filter.hasFilterThatRequiresRepaintForCurrentColorChange();
+}
+
+NaturalDimensions FilterImage::naturalDimensions(const RenderElement& renderer, const ImageSizingContext& context) const
 {
     if (RefPtr image = m_image)
-        return image->imageSize(&renderer, 1);
-    return { };
+        return image->naturalDimensions(renderer, context);
+    return NaturalDimensions::zero();
 }
 
-void FilterImage::imageChanged(WebCore::CachedImage*, const IntRect*)
-{
-    if (!m_inputImageIsReady)
-        return;
-
-    for (auto entry : clients()) {
-        CheckedRef client = entry.key;
-        client->imageChanged(static_cast<WrappedImagePtr>(this));
-    }
-}
-
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

@@ -3,6 +3,7 @@
  * Copyright (C) 2007 Justin Haygood <jhaygood@reaktix.com>
  * Copyright (C) 2011 Research In Motion Limited. All rights reserved.
  * Copyright (C) 2017 Yusuke Suzuki <utatane.tea@gmail.com>
+ * Copyright (C) 2026 Igalia S.L.
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions
@@ -35,6 +36,7 @@
 #if USE(PTHREADS)
 
 #include <errno.h>
+#include <time.h>
 #include <wtf/Logging.h>
 #include <wtf/MonotonicTime.h>
 #include <wtf/NeverDestroyed.h>
@@ -279,7 +281,7 @@ dispatch_qos_class_t Thread::dispatchQOSClass(QOS qos)
 #endif
 
 #if HAVE(SCHEDULING_POLICIES)
-static int NODELETE schedPolicy(Thread::SchedulingPolicy schedulingPolicy)
+NODELETE static int schedPolicy(Thread::SchedulingPolicy schedulingPolicy)
 {
     switch (schedulingPolicy) {
     case Thread::SchedulingPolicy::FIFO:
@@ -322,6 +324,32 @@ struct SchedulingAttributes {
 // The kernel's utilization scale, on which 1024 means a fully utilized CPU.
 static constexpr uint32_t s_utilizationScale = 1024;
 
+static bool canSetNegativeNiceLevel()
+{
+    errno = 0;
+    int niceLevel = getpriority(PRIO_PROCESS, 0);
+    if (errno || niceLevel <= -20)
+        return false;
+    if (setpriority(PRIO_PROCESS, 0, std::min(niceLevel, 0) - 1))
+        return false;
+    setpriority(PRIO_PROCESS, 0, niceLevel);
+    return true;
+}
+
+bool Thread::mayLowerNiceLevelToZero()
+{
+    struct rlimit limit;
+    if (!getrlimit(RLIMIT_NICE, &limit) && (limit.rlim_cur == RLIM_INFINITY || limit.rlim_cur >= 20))
+        return true;
+
+    static std::once_flag onceFlag;
+    static bool isPrivileged;
+    std::call_once(onceFlag, [] {
+        isPrivileged = canSetNegativeNiceLevel();
+    });
+    return isPrivileged;
+}
+
 static SchedulingAttributes schedulingAttributesForQOS(Thread::QOS qos)
 {
     switch (qos) {
@@ -331,18 +359,23 @@ static SchedulingAttributes schedulingAttributesForQOS(Thread::QOS qos)
     case Thread::QOS::Default:
         return { SCHED_OTHER, 0, s_utilizationScale * 20 / 100 };
     case Thread::QOS::Utility:
-        return { SCHED_BATCH, 10, 0 };
+        // Unprivileged threads cannot go back from nice 10 to 0.
+        return { SCHED_BATCH, Thread::mayLowerNiceLevelToZero() ? 10 : 0, 0 };
     case Thread::QOS::Background:
         return { SCHED_IDLE, 19, 0 };
     }
     RELEASE_ASSERT_NOT_REACHED();
 }
 
-static void logSchedulingAttributesFailure(ThreadIdentifier id)
+static void logSchedulingAttributesFailure(ThreadIdentifier id, int error)
 {
     // A thread that exited before its attributes were applied is expected, not a failure.
-    if (errno != ESRCH)
-        RELEASE_LOG_ERROR(Threading, "Failed to apply scheduling attributes to thread %d: %s", id, safeStrerror(errno).data());
+    if (error == ESRCH)
+        return;
+
+    static std::atomic<bool> reported { false };
+    if (!reported.exchange(true, std::memory_order_relaxed))
+        RELEASE_LOG_WITH_LEVEL(Threading, WTFLogLevel::Info, "Failed to apply scheduling attributes to thread %d: %s", id, safeStrerror(error));
     UNUSED_PARAM(id);
 }
 #endif
@@ -370,7 +403,7 @@ bool Thread::establishHandle(NewThreadContext& context, StackAllocationSpecifica
         int result = pthread_attr_setstack(&attr, bounds.data(), bounds.size_bytes());
         if (result) {
             LOG_ERROR("Failed to set custom stack at %p size %zu: %s",
-                bounds.data(), bounds.size_bytes(), safeStrerror(result).data());
+                bounds.data(), bounds.size_bytes(), safeStrerror(result));
             pthread_attr_destroy(&attr);
             return false;
         } } break;
@@ -410,8 +443,12 @@ void Thread::updateSchedulingAttributes(SchedulingState state) const
     schedAttr.flags = SCHED_FLAG_RESET_ON_FORK;
     schedAttr.nice = attributes.niceLevel;
 
+    int error = 0;
     auto setAttributes = [&] {
-        return !syscall(SYS_sched_setattr, m_id, &schedAttr, 0);
+        if (!syscall(SYS_sched_setattr, m_id, &schedAttr, 0))
+            return true;
+        error = errno;
+        return false;
     };
 
     if (utilizationClampSupported.load(std::memory_order_relaxed)) {
@@ -423,25 +460,27 @@ void Thread::updateSchedulingAttributes(SchedulingState state) const
         // Did we fail because uclamp was rejected?
         schedAttr.flags = SCHED_FLAG_RESET_ON_FORK;
         schedAttr.utilMin = 0;
+        int clampError = error;
         if (!setAttributes()) {
             // No
-            logSchedulingAttributesFailure(m_id);
+            logSchedulingAttributesFailure(m_id, error);
             return;
         }
 
         // Yes, don't try uclamp again.
         if (utilizationClampSupported.exchange(false, std::memory_order_relaxed))
-            RELEASE_LOG_WITH_LEVEL(Threading, WTFLogLevel::Info, "Utilization clamping is unavailable, scheduling every thread without it: %s", safeStrerror(errno).data());
+            RELEASE_LOG_WITH_LEVEL(Threading, WTFLogLevel::Info, "Utilization clamping is unavailable, scheduling every thread without it: %s", safeStrerror(clampError));
+        UNUSED_VARIABLE(clampError);
         return;
     }
 
     if (!setAttributes())
-        logSchedulingAttributesFailure(m_id);
+        logSchedulingAttributesFailure(m_id, error);
 #else
     struct sched_param param = { };
     if (sched_setscheduler(m_id, attributes.policy | SCHED_RESET_ON_FORK, &param)
         || setpriority(PRIO_PROCESS, m_id, attributes.niceLevel))
-        logSchedulingAttributesFailure(m_id);
+        logSchedulingAttributesFailure(m_id, errno);
 #endif // HAVE(SCHED_SETATTR)
 #else
     UNUSED_PARAM(state);
@@ -545,14 +584,12 @@ void Thread::detach()
         didBecomeDetached();
 }
 
-Thread& Thread::initializeCurrentTLS()
+SUPPRESS_NODELETE Thread& Thread::initializeCurrentTLS()
 {
     // Not a WTF-created thread, Thread is not established yet.
     WTF::initialize();
 #if PLATFORM(COCOA)
     Ref thread = adoptRef(*new Thread(defaultQOS, SchedulingPolicy::Other, pthread_main_np() ? IsMain::Yes : IsMain::No));
-#elif OS(LINUX)
-    Ref thread = adoptRef(*new Thread(defaultQOS, SchedulingPolicy::Other, getpid() == static_cast<pid_t>(syscall(SYS_gettid)) ? IsMain::Yes : IsMain::No));
 #else
     Ref thread = adoptRef(*new Thread(defaultQOS, SchedulingPolicy::Other));
 #endif
@@ -572,7 +609,7 @@ bool Thread::signal(int signalNumber)
     return !errNo; // A 0 errNo means success.
 }
 
-auto Thread::suspend(const ThreadSuspendLocker&) -> Expected<void, PlatformSuspendError>
+auto Thread::suspend(const ThreadSuspendLocker&) -> std::expected<void, PlatformSuspendError>
 {
     RELEASE_ASSERT_WITH_MESSAGE(this != &Thread::currentSingleton(), "We do not support suspending the current thread itself.");
 #if OS(DARWIN)
@@ -632,7 +669,7 @@ struct ThreadStateMetadata {
     thread_state_flavor_t flavor;
 };
 
-static ThreadStateMetadata NODELETE threadStateMetadata()
+NODELETE static ThreadStateMetadata threadStateMetadata()
 {
 #if CPU(X86)
     unsigned userCount = sizeof(PlatformRegisters) / sizeof(int);
@@ -772,7 +809,7 @@ void Thread::destructTLS(void* data)
     _pthread_setspecific_direct(WTF_THREAD_DATA_KEY, thread);
     pthread_key_init_np(WTF_THREAD_DATA_KEY, &destructTLS);
 #endif
-    // Destructor of ClientData can rely on Thread::currentSingleton() (e.g. AtomStringTable).
+    // Destructor of ClientData can rely on Thread::currentSingleton().
     // We destroy it after re-setting Thread::currentSingleton() so that we can ensure destruction
     // can still access to it.
     thread->m_clientData = nullptr;
@@ -867,7 +904,9 @@ void Thread::yield()
     constexpr mach_msg_timeout_t timeoutInMS = 1;
     thread_switch(MACH_PORT_NULL, SWITCH_OPTION_DEPRESS, timeoutInMS);
 #else
-    sched_yield();
+    // A one nanosecond sleep costs a whole timer slack period, 50us by default on Linux (see PR_SET_TIMERSLACK)
+    struct timespec minimalSleep { 0, 1 };
+    nanosleep(&minimalSleep, nullptr);
 #endif
 }
 

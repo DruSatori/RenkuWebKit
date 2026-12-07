@@ -56,9 +56,21 @@ bool CSSSubstitutionParser::isValidCustomPropertyName(const CSSParserToken& toke
     return isCustomPropertyName(token.value());
 }
 
-static bool NODELETE isValidEnvVariableName(const CSSParserToken& token)
+NODELETE static bool isValidEnvVariableName(const CSSParserToken& token)
 {
     return token.type() == IdentToken;
+}
+
+std::optional<Vector<unsigned, 2>> CSSSubstitutionParser::consumeEnvVariableIndices(CSSParserTokenRange& range)
+{
+    Vector<unsigned, 2> indices;
+    while (range.peek().type() == NumberToken) {
+        auto& token = range.consumeIncludingWhitespace();
+        if (token.numericValueType() != IntegerValueType || token.numericValue() < 0)
+            return std::nullopt;
+        indices.append(clampTo<unsigned>(token.numericValue()));
+    }
+    return indices;
 }
 
 static bool isValidVariableReference(CSSParserTokenRange, const CSSParserContext&);
@@ -80,6 +92,7 @@ static std::optional<ClassifyBlockResult> classifyBlock(CSSParserTokenRange rang
     struct ClassifyBlockState {
         CSSParserTokenRange range;
         bool isTopLevelBlock = true;
+        bool isInsideTopLevelBraceBlock = false;
         bool hasOtherValues = false;
         unsigned topLevelBraceBlocks = 0;
         bool doneWithThisRange = false;
@@ -124,50 +137,50 @@ static std::optional<ClassifyBlockResult> classifyBlock(CSSParserTokenRange rang
             if (token.type() == LeftBraceToken && current.isTopLevelBlock && block.atEnd())
                 result.hasEmptyTopLevelBraceBlock = true;
 
-            if (token.functionId() == CSSValueVar) {
+            if (token.functionId() == CSSValueID::Var) {
                 if (!isValidVariableReference(block, parserContext))
                     return { };
                 result.hasSubstitutionFunctions = true;
                 continue;
             }
-            if (token.functionId() == CSSValueEnv) {
+            if (token.functionId() == CSSValueID::Env) {
                 if (!isValidEnvReference(block, parserContext))
                     return { };
                 result.hasSubstitutionFunctions = true;
                 continue;
             }
-            if (token.functionId() == CSSValueInherit && parserContext.cssInheritFunctionEnabled) {
+            if (token.functionId() == CSSValueID::Inherit && parserContext.cssInheritFunctionEnabled) {
                 // <inherit-args> is the same argument grammar as var()'s.
                 if (!isValidVariableReference(block, parserContext))
                     return { };
                 result.hasSubstitutionFunctions = true;
                 continue;
             }
-            if (token.functionId() == CSSValueAttr && parserContext.cssAttrSubstitutionFunctionEnabled) {
+            if (token.functionId() == CSSValueID::Attr) {
                 if (!isValidAttrReference(block, parserContext))
                     return { };
                 result.hasSubstitutionFunctions = true;
                 continue;
             }
-            if (token.functionId() == CSSValueRandomItem && parserContext.cssRandomItemFunctionEnabled) {
+            if (token.functionId() == CSSValueID::RandomItem && parserContext.cssRandomItemFunctionEnabled) {
                 if (!isValidRandomItemReference(block, parserContext))
                     return { };
                 result.hasSubstitutionFunctions = true;
                 continue;
             }
-            if (token.functionId() == CSSValueIf && parserContext.cssIfFunctionEnabled) {
+            if (token.functionId() == CSSValueID::If && parserContext.cssIfFunctionEnabled) {
                 if (!isValidIfReference(block, parserContext))
                     return { };
                 result.hasSubstitutionFunctions = true;
                 continue;
             }
-            if (token.functionId() == CSSValueIdent && parserContext.cssIdentFunctionEnabled) {
+            if (token.functionId() == CSSValueID::Ident && parserContext.cssIdentFunctionEnabled) {
                 if (!isValidIdentReference(block, parserContext))
                     return { };
                 result.hasSubstitutionFunctions = true;
                 continue;
             }
-            if (token.functionId() == CSSValueInternalAutoBase && parserContext.cssInternalAutoBaseParsingEnabled) {
+            if (token.functionId() == CSSValueID::InternalAutoBase && parserContext.cssInternalAutoBaseParsingEnabled) {
                 result.hasSubstitutionFunctions = true;
                 continue;
             }
@@ -181,6 +194,10 @@ static std::optional<ClassifyBlockResult> classifyBlock(CSSParserTokenRange rang
             stack.push(ClassifyBlockState {
                 .range = block,
                 .isTopLevelBlock = false, // Nested block, not top-level
+                // A top-level brace block only wraps the value so that it can contain commas, so '!'
+                // inside it is still at the top level of the value.
+                // https://drafts.csswg.org/css-values-5/#component-function-commas
+                .isInsideTopLevelBraceBlock = token.type() == LeftBraceToken && current.isTopLevelBlock,
             });
             continue;
         }
@@ -192,7 +209,7 @@ static std::optional<ClassifyBlockResult> classifyBlock(CSSParserTokenRange rang
         case AtKeywordToken:
             break;
         case DelimiterToken: {
-            if (token.delimiter() == '!' && current.isTopLevelBlock)
+            if (token.delimiter() == '!' && (current.isTopLevelBlock || current.isInsideTopLevelBraceBlock))
                 return { };
             break;
         }
@@ -219,8 +236,8 @@ static std::optional<ClassifyBlockResult> classifyBlock(CSSParserTokenRange rang
 // comma-containing-production rules: a {}-wrapped block groups internal commas, but may not be
 // mixed with other values, and a bare {} is not a valid value.
 // https://drafts.csswg.org/css-values-5/#component-function-commas
-// `allowEmpty` distinguishes <declaration-value># (dashed functions) from <declaration-value>?#
-// (random-item() items, where an item may be empty).
+// `allowEmpty` distinguishes <declaration-value># (dashed functions) from <declaration-value>?
+// (random-item() items and the attr() fallback, which may be empty).
 static bool isValidDeclarationValueArgument(CSSParserTokenRange argumentRange, const CSSParserContext& parserContext, bool allowEmpty)
 {
     if (argumentRange.atEnd())
@@ -254,11 +271,18 @@ bool isValidVariableReference(CSSParserTokenRange range, const CSSParserContext&
     return !!classifyBlock(range, parserContext);
 }
 
+// https://drafts.csswg.org/css-env-1/#env-function
+// env() = env( <custom-ident> <integer [0,∞]>*, <declaration-value>? )
 bool isValidEnvReference(CSSParserTokenRange range, const CSSParserContext& parserContext)
 {
     range.consumeWhitespace();
-    if (!isValidEnvVariableName(range.consumeIncludingWhitespace()))
+    auto nameToken = range.consumeIncludingWhitespace();
+    if (!isValidEnvVariableName(nameToken))
         return false;
+
+    if (!CSSSubstitutionParser::consumeEnvVariableIndices(range))
+        return false;
+
     if (range.atEnd())
         return true;
 
@@ -270,6 +294,18 @@ bool isValidEnvReference(CSSParserTokenRange range, const CSSParserContext& pars
     return !!classifyBlock(range, parserContext);
 }
 
+// An argument may not begin with <dashed-ident> <colon>, which is reserved for named arguments.
+// A brace block starts with a brace rather than the ident, so wrapping the value in {} allows it.
+// https://github.com/w3c/csswg-drafts/issues/11749
+NODELETE static bool startsWithReservedNamedArgument(CSSParserTokenRange range)
+{
+    range.consumeWhitespace();
+    if (!CSSSubstitutionParser::isValidCustomPropertyName(range.peek()))
+        return false;
+    range.consumeIncludingWhitespace();
+    return range.peek().type() == ColonToken;
+}
+
 bool isValidDashedFunction(CSSParserTokenRange range, const CSSParserContext& parserContext)
 {
     // <dashed-function> --*( <declaration-value>#? )
@@ -277,6 +313,8 @@ bool isValidDashedFunction(CSSParserTokenRange range, const CSSParserContext& pa
 
     unsigned index = 0;
     while (auto argumentRange = CSSPropertyParserHelpers::consumeArgument(range, index)) {
+        if (startsWithReservedNamedArgument(*argumentRange))
+            return false;
         if (!isValidDeclarationValueArgument(*argumentRange, parserContext, /* allowEmpty */ false))
             return false;
         ++index;
@@ -308,10 +346,8 @@ bool isValidAttrReference(CSSParserTokenRange range, const CSSParserContext& par
     // Optional second arg (fallback).
     if (!CSSPropertyParserHelpers::consumeCommaIncludingWhitespace(range))
         return range.atEnd();
-    if (range.atEnd())
-        return true;
 
-    return !!classifyBlock(range, parserContext);
+    return isValidDeclarationValueArgument(range, parserContext, /* allowEmpty */ true);
 }
 
 // https://drafts.csswg.org/css-values-5/#funcdef-random-item

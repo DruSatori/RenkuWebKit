@@ -31,12 +31,11 @@
 #include "JSCJSValueInlines.h"
 #include "JSWebAssemblyGlobal.h"
 #include "JSWebAssemblyHelpers.h"
-#include "JSWebAssemblyRuntimeError.h"
 #include "WasmTypeDefinitionInlines.h"
 #include <wtf/StdLibExtras.h>
 #include <wtf/TZoneMallocInlines.h>
 
-namespace JSC { namespace Wasm {
+namespace JSC::Wasm {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(Global);
 
@@ -49,13 +48,13 @@ JSValue Global::get(JSGlobalObject* globalObject) const
     case TypeKind::I32:
         return jsNumber(std::bit_cast<int32_t>(static_cast<uint32_t>(m_value.m_primitive)));
     case TypeKind::I64:
-        RELEASE_AND_RETURN(throwScope, JSBigInt::makeHeapBigIntOrBigInt32(globalObject, static_cast<int64_t>(m_value.m_primitive)));
+        RELEASE_AND_RETURN(throwScope, JSBigInt::createFrom(globalObject, static_cast<int64_t>(m_value.m_primitive)));
     case TypeKind::F32:
         return jsNumber(purifyNaN(static_cast<double>(std::bit_cast<float>(static_cast<uint32_t>(m_value.m_primitive)))));
     case TypeKind::F64:
         return jsNumber(purifyNaN(std::bit_cast<double>(m_value.m_primitive)));
     case TypeKind::V128:
-        throwException(globalObject, throwScope, createJSWebAssemblyRuntimeError(globalObject, vm, "Cannot get value of v128 global"_s));
+        throwTypeError(globalObject, throwScope, "Cannot get value of v128 global"_s);
         return { };
     case TypeKind::Exnref:
     case TypeKind::Externref:
@@ -63,7 +62,7 @@ JSValue Global::get(JSGlobalObject* globalObject) const
     case TypeKind::Ref:
     case TypeKind::RefNull: {
         if (isExnref(m_type)) [[unlikely]] {
-            throwException(globalObject, throwScope, createJSWebAssemblyRuntimeError(globalObject, vm, "Cannot get value of exnref global"_s));
+            throwTypeError(globalObject, throwScope, "Cannot get value of exnref global"_s);
             return { };
         }
         return m_value.m_externref.get();
@@ -167,6 +166,6 @@ void Global::visitAggregateImpl(Visitor& visitor)
 
 DEFINE_VISIT_AGGREGATE(Global);
 
-} } // namespace JSC::Global
+} // namespace JSC::Wasm
 
 #endif // ENABLE(WEBASSEMBLY)

@@ -47,7 +47,9 @@
 #import <WebCore/PathUtilities.h>
 #import <WebCore/ResolvedCaptionDisplaySettingsOptions.h>
 #import <WebCore/UIViewControllerUtilities.h>
+#import <pal/cocoa/SPIConstants.h>
 #import <pal/spi/ios/ManagedConfigurationSPI.h>
+#import <wtf/Borrow.h>
 #import <wtf/CompletionHandler.h>
 #import <wtf/Markable.h>
 #import <wtf/SoftLinking.h>
@@ -128,7 +130,7 @@ static LSAppLink *appLinkForURL(NSURL *url)
     std::unique_ptr<WebKit::FrameInfoData> _frameInfo;
 #endif // ENABLE(MEDIA_CONTROLS_CONTEXT_MENUS)
 #if ENABLE(VIDEO)
-    CompletionHandler<void(Expected<void, WebCore::ExceptionData>)> _captionDisplaySettingsMenuCompletionHandler;
+    CompletionHandler<void(std::expected<void, WebCore::ExceptionData>)> _captionDisplaySettingsMenuCompletionHandler;
 #endif
 #endif // USE(UICONTEXTMENU)
     WeakObjCPtr<UIView> _view;
@@ -382,12 +384,12 @@ static bool isJavaScriptURL(NSURL *url)
         // <rdar://problem/17049781> Configure the UIAlertController's title appropriately.
     }
 
-    for (_WKElementAction *action in actions) {
+    for (RetainPtr action : makeVector<RetainPtr<_WKElementAction>>(actions)) {
         [_interactionSheet _addActionWithTitle:[action title] style:UIAlertActionStyleDefault handler:^{
             [action _runActionWithElementInfo:_elementInfo.get() forActionSheetAssistant:self];
             [self cleanupSheet];
         } shouldDismissHandler:^{
-            return (BOOL)(!action.dismissalHandler || action.dismissalHandler());
+            return (BOOL)(![action dismissalHandler] || [action dismissalHandler]());
         }];
     }
 
@@ -563,7 +565,7 @@ ALLOW_DEPRECATED_DECLARATIONS_END
     BOOL isAnimating = elementInfo.isAnimating;
     if (!elementInfo.isAnimatedImage) {
         // If the activated element is not an animated image, but it has animations underneath it, take the "is animating" state from these animations.
-        for (const auto& elementAnimationContext : elementInfo._animationsUnderElement) {
+        for (const auto& elementAnimationContext : borrow(elementInfo._animationsUnderElement)) {
             if (elementAnimationContext.isAnimating) {
                 isAnimating = YES;
                 break;
@@ -617,7 +619,7 @@ ALLOW_DEPRECATED_DECLARATIONS_END
 // Extracted to a method so tests can swizzle the TCC check
 - (BOOL)_isPhotoLibraryAccessDenied
 {
-    return TCCAccessPreflight(WebKit::get_TCC_kTCCServicePhotosSingleton(), NULL) == kTCCAccessPreflightDenied;
+    return TCCAccessPreflight(PAL::kTCCServicePhotos, NULL) == kTCCAccessPreflightDenied;
 }
 
 - (BOOL)_canShowSaveImageActionForImageURL:(NSURL *)imageURL
@@ -1013,7 +1015,7 @@ ALLOW_DEPRECATED_DECLARATIONS_END
 #endif // ENABLE(MEDIA_CONTROLS_CONTEXT_MENUS)
 
 #if ENABLE(VIDEO) && USE(UICONTEXTMENU)
-- (void)showCaptionDisplaySettingsMenu:(WebCore::HTMLMediaElementIdentifier)identifier withOptions:(const WebCore::ResolvedCaptionDisplaySettingsOptions&)options completionHandler:(CompletionHandler<void(Expected<void, WebCore::ExceptionData>)>&&)completionHandler
+- (void)showCaptionDisplaySettingsMenu:(WebCore::HTMLMediaElementIdentifier)identifier withOptions:(const WebCore::ResolvedCaptionDisplaySettingsOptions&)options completionHandler:(CompletionHandler<void(std::expected<void, WebCore::ExceptionData>)>&&)completionHandler
 {
     _captionStyleMenuController = [WKCaptionStyleMenuController menuController];
     [_captionStyleMenuController setDelegate:self];

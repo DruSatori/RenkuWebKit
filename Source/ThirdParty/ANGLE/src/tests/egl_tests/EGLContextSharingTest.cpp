@@ -9,6 +9,13 @@
 #include <gtest/gtest.h>
 #include "common/unsafe_buffers.h"
 
+#include <array>
+#include <chrono>
+#include <condition_variable>
+#include <mutex>
+#include <thread>
+#include <vector>
+
 #include "common/tls.h"
 #include "test_utils/ANGLETest.h"
 #include "test_utils/MultiThreadSteps.h"
@@ -33,6 +40,129 @@ EGLBoolean SafeDestroyContext(EGLDisplay display, EGLContext &context)
     }
     return result;
 }
+
+// Creates a context with the attributes of the window's context.  With
+// EGL_ANGLE_context_virtualization, the context is put in |virtualizationGroup|, so that it can be
+// current on a different thread than the contexts of the other groups.
+EGLContext CreateContextInGroup(EGLWindow *window,
+                                EGLContext shareContext,
+                                EGLint virtualizationGroup)
+{
+    EGLint attribs[] = {EGL_CONTEXT_VIRTUALIZATION_GROUP_ANGLE, virtualizationGroup, EGL_NONE};
+    if (!IsEGLDisplayExtensionEnabled(window->getDisplay(), "EGL_ANGLE_context_virtualization"))
+    {
+        attribs[0] = EGL_NONE;
+    }
+    return window->createContext(shareContext, attribs);
+}
+
+// How long to wait for other threads to block on the ContextMutex that a ContextMutexHolder holds.
+// They only have to get through EGL validation and a few lookups first.
+constexpr unsigned int kTimeToBlockOnContextMutexMs = 200;
+
+// Keeps the ContextMutex of a share group locked from a thread of its own, until release() is
+// called.  This stalls other threads at the point where they lock the ContextMutex of any context
+// in the share group.
+//
+// GL entry points lock the ContextMutex of the current context for the whole call, and
+// glDebugMessageInsertKHR() calls the debug callback synchronously.  The thread makes a context of
+// the share group current, and inserts a debug message whose callback blocks until release().
+class ContextMutexHolder final
+{
+  public:
+    ContextMutexHolder(EGLDisplay display, EGLContext context)
+    {
+        mThread = std::thread([this, display, context]() { threadMain(display, context); });
+
+        std::unique_lock<std::mutex> lock(mMutex);
+        mCondVar.wait(lock, [this]() { return mHolding || mThreadDone; });
+    }
+
+    ~ContextMutexHolder()
+    {
+        release();
+        mThread.join();
+    }
+
+    ContextMutexHolder(const ContextMutexHolder &)            = delete;
+    ContextMutexHolder &operator=(const ContextMutexHolder &) = delete;
+
+    // Whether the thread managed to lock the ContextMutex.
+    bool isHolding()
+    {
+        std::lock_guard<std::mutex> lock(mMutex);
+        return mHolding;
+    }
+
+    void release()
+    {
+        {
+            std::lock_guard<std::mutex> lock(mMutex);
+            mReleased = true;
+        }
+        mCondVar.notify_all();
+    }
+
+  private:
+    static constexpr GLuint kHoldMessageId = 0x4D55;
+
+    static void GL_APIENTRY OnDebugMessage(GLenum source,
+                                           GLenum type,
+                                           GLuint id,
+                                           GLenum severity,
+                                           GLsizei length,
+                                           const GLchar *message,
+                                           const void *userParam)
+    {
+        // Let through the messages that ANGLE generates itself, such as performance warnings.
+        if (source != GL_DEBUG_SOURCE_APPLICATION_KHR || id != kHoldMessageId)
+        {
+            return;
+        }
+
+        ContextMutexHolder *holder =
+            static_cast<ContextMutexHolder *>(const_cast<void *>(userParam));
+        std::unique_lock<std::mutex> lock(holder->mMutex);
+        holder->mHolding = true;
+        holder->mCondVar.notify_all();
+        holder->mCondVar.wait(lock, [holder]() { return holder->mReleased; });
+    }
+
+    void threadMain(EGLDisplay display, EGLContext context)
+    {
+        if (eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, context) == EGL_TRUE)
+        {
+            glDebugMessageCallbackKHR(OnDebugMessage, this);
+            glEnable(GL_DEBUG_OUTPUT_KHR);
+
+            // Returns once release() is called.
+            glDebugMessageInsertKHR(GL_DEBUG_SOURCE_APPLICATION_KHR, GL_DEBUG_TYPE_MARKER_KHR,
+                                    kHoldMessageId, GL_DEBUG_SEVERITY_NOTIFICATION_KHR, -1,
+                                    "Hold the ContextMutex");
+
+            glDisable(GL_DEBUG_OUTPUT_KHR);
+            glDebugMessageCallbackKHR(nullptr, nullptr);
+            EXPECT_GL_NO_ERROR();
+            EXPECT_EGL_TRUE(
+                eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT));
+        }
+
+        {
+            std::lock_guard<std::mutex> lock(mMutex);
+            mThreadDone = true;
+        }
+        mCondVar.notify_all();
+    }
+
+    std::mutex mMutex;
+    std::condition_variable mCondVar;
+    // Protected by |mMutex|.
+    bool mHolding    = false;
+    bool mReleased   = false;
+    bool mThreadDone = false;
+
+    std::thread mThread;
+};
 
 class EGLContextSharingTest : public ANGLETest<>
 {
@@ -80,7 +210,7 @@ class EGLContextSharingTest : public ANGLETest<>
         return result;
     }
 
-    EGLContext mContexts[2] = {EGL_NO_CONTEXT, EGL_NO_CONTEXT};
+    std::array<EGLContext, 2> mContexts = {EGL_NO_CONTEXT, EGL_NO_CONTEXT};
     GLuint mTexture;
 };
 
@@ -206,6 +336,164 @@ TEST_P(EGLContextSharingTest, BindTextureAfterShareContextFree)
     ASSERT_GL_NO_ERROR();
 }
 
+// Tests that destroying a context with an undeleted sampler does not cause use-after-free.
+// https://crbug.com/550347790
+TEST_P(EGLContextSharingTest, DestroyContextWithUndeletedSampler)
+{
+    ANGLE_SKIP_TEST_IF(getClientMajorVersion() < 3);
+
+    EGLDisplay display = getEGLWindow()->getDisplay();
+    EGLConfig config   = getEGLWindow()->getConfig();
+    EGLSurface surface = getEGLWindow()->getSurface();
+
+    const bool hasVirt = IsEGLDisplayExtensionEnabled(display, "EGL_ANGLE_context_virtualization");
+
+    const EGLint virtAttribs1[] = {EGL_CONTEXT_CLIENT_VERSION, 3,
+                                   EGL_CONTEXT_VIRTUALIZATION_GROUP_ANGLE, 1, EGL_NONE};
+    const EGLint virtAttribs2[] = {EGL_CONTEXT_CLIENT_VERSION, 3,
+                                   EGL_CONTEXT_VIRTUALIZATION_GROUP_ANGLE, 2, EGL_NONE};
+    const EGLint plainAttribs[] = {EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE};
+
+    const EGLint *a1 = hasVirt ? virtAttribs1 : plainAttribs;
+    const EGLint *a2 = hasVirt ? virtAttribs2 : plainAttribs;
+
+    mContexts[0] = eglCreateContext(display, config, EGL_NO_CONTEXT, a1);
+    ASSERT_NE(EGL_NO_CONTEXT, mContexts[0]);
+    mContexts[1] = eglCreateContext(display, config, mContexts[0], a2);
+    ASSERT_NE(EGL_NO_CONTEXT, mContexts[1]);
+
+    // Context 0: compile a program (which may hold a ref to the renderer) and create a sampler.
+    // Intentionally do NOT delete the sampler to simulate garbage collection / leaked objects.
+    ASSERT_EGL_TRUE(eglMakeCurrent(display, surface, surface, mContexts[0]));
+    ASSERT_EGL_SUCCESS();
+
+    constexpr char kVS[] = R"(#version 300 es
+void main() {
+    gl_Position = vec4(0.0);
+})";
+    constexpr char kFS[] = R"(#version 300 es
+precision mediump float;
+out vec4 color;
+void main() {
+    color = vec4(1.0);
+})";
+    GLuint program       = CompileProgram(kVS, kFS);
+    ASSERT_NE(0u, program);
+
+    GLSampler leakedSampler;
+    glSamplerParameteri(leakedSampler, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glBindSampler(0, leakedSampler);
+    ASSERT_GL_NO_ERROR();
+
+    // Context 1: create and delete a sampler cleanly.
+    ASSERT_EGL_TRUE(eglMakeCurrent(display, surface, surface, mContexts[1]));
+    ASSERT_EGL_SUCCESS();
+    GLSampler sampler2;
+    sampler2.reset();
+    ASSERT_GL_NO_ERROR();
+
+    // Destroy context 0 without deleting leakedSampler.
+    ASSERT_EGL_TRUE(eglMakeCurrent(display, surface, surface, mContexts[0]));
+    glBindSampler(0, 0);
+    ASSERT_EGL_TRUE(eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT));
+    ASSERT_EGL_TRUE(SafeDestroyContext(display, mContexts[0]));
+
+    // Clean up context 1.
+    ASSERT_EGL_TRUE(SafeDestroyContext(display, mContexts[1]));
+}
+
+// Tests that destroying a single context with a program and an undeleted sampler does not cause
+// use-after-free.
+// https://crbug.com/550347790
+TEST_P(EGLContextSharingTest, DestroySingleContextWithUndeletedSampler)
+{
+    ANGLE_SKIP_TEST_IF(getClientMajorVersion() < 3);
+
+    EGLDisplay display = getEGLWindow()->getDisplay();
+    EGLConfig config   = getEGLWindow()->getConfig();
+    EGLSurface surface = getEGLWindow()->getSurface();
+
+    const bool hasVirt = IsEGLDisplayExtensionEnabled(display, "EGL_ANGLE_context_virtualization");
+
+    const EGLint virtAttribs[]  = {EGL_CONTEXT_CLIENT_VERSION, 3,
+                                   EGL_CONTEXT_VIRTUALIZATION_GROUP_ANGLE, 1, EGL_NONE};
+    const EGLint plainAttribs[] = {EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE};
+
+    const EGLint *attribs = hasVirt ? virtAttribs : plainAttribs;
+
+    mContexts[0] = eglCreateContext(display, config, EGL_NO_CONTEXT, attribs);
+    ASSERT_NE(EGL_NO_CONTEXT, mContexts[0]);
+
+    ASSERT_EGL_TRUE(eglMakeCurrent(display, surface, surface, mContexts[0]));
+    ASSERT_EGL_SUCCESS();
+
+    constexpr char kVS[] = R"(#version 300 es
+void main() {
+    gl_Position = vec4(0.0);
+})";
+    constexpr char kFS[] = R"(#version 300 es
+precision mediump float;
+out vec4 color;
+void main() {
+    color = vec4(1.0);
+})";
+    GLuint program       = CompileProgram(kVS, kFS);
+    ASSERT_NE(0u, program);
+
+    GLSampler leakedSampler;
+    glSamplerParameteri(leakedSampler, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glBindSampler(0, leakedSampler);
+    ASSERT_GL_NO_ERROR();
+
+    glBindSampler(0, 0);
+    ASSERT_EGL_TRUE(eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT));
+    ASSERT_EGL_TRUE(SafeDestroyContext(display, mContexts[0]));
+}
+
+// Tests the creation of contexts using EGL_ANGLE_display_texture_share_group, with uninitialized
+// context being passed in as shared context.
+TEST_P(EGLContextSharingTest, DisplayShareGroupContextCreationWithUninitializedContext)
+{
+    EGLDisplay display = getEGLWindow()->getDisplay();
+    EGLConfig config   = getEGLWindow()->getConfig();
+
+    const EGLint inShareGroupContextAttribs[] = {
+        EGL_CONTEXT_CLIENT_VERSION, 2, EGL_DISPLAY_TEXTURE_SHARE_GROUP_ANGLE, EGL_TRUE, EGL_NONE};
+
+    // Check whether extension's supported to avoid clearing the EGL error state
+    // after failed context creation.
+    bool extensionEnabled =
+        IsEGLDisplayExtensionEnabled(display, "EGL_ANGLE_display_texture_share_group");
+
+    // Test creating two contexts in the global share group. Passing in un-initialized context as
+    // shared context. It should not crash.
+    mContexts[0] = eglCreateContext(display, config, nullptr, inShareGroupContextAttribs);
+    mContexts[1] = eglCreateContext(display, config, mContexts[1], inShareGroupContextAttribs);
+
+    if (!extensionEnabled)
+    {
+        // Make sure an error is generated and early-exit
+        ASSERT_EGL_ERROR(EGL_BAD_ATTRIBUTE);
+        ASSERT_EQ(EGL_NO_CONTEXT, mContexts[0]);
+        return;
+    }
+
+    ASSERT_EGL_SUCCESS();
+
+    ASSERT_NE(EGL_NO_CONTEXT, mContexts[0]);
+    ASSERT_NE(EGL_NO_CONTEXT, mContexts[1]);
+    eglDestroyContext(display, mContexts[0]);
+    mContexts[0] = EGL_NO_CONTEXT;
+
+    // Try creating a context that is not in the global share group but tries to share with a
+    // context that is
+    const EGLint notInShareGroupContextAttribs[] = {
+        EGL_CONTEXT_CLIENT_VERSION, 2, EGL_DISPLAY_TEXTURE_SHARE_GROUP_ANGLE, EGL_FALSE, EGL_NONE};
+    mContexts[0] = eglCreateContext(display, config, mContexts[1], notInShareGroupContextAttribs);
+    ASSERT_EGL_ERROR(EGL_BAD_ATTRIBUTE);
+    ASSERT_TRUE(mContexts[0] == EGL_NO_CONTEXT);
+}
+
 // Tests the creation of contexts using EGL_ANGLE_display_texture_share_group
 TEST_P(EGLContextSharingTest, DisplayShareGroupContextCreation)
 {
@@ -222,7 +510,7 @@ TEST_P(EGLContextSharingTest, DisplayShareGroupContextCreation)
 
     // Test creating two contexts in the global share group
     mContexts[0] = eglCreateContext(display, config, nullptr, inShareGroupContextAttribs);
-    mContexts[1] = eglCreateContext(display, config, mContexts[1], inShareGroupContextAttribs);
+    mContexts[1] = eglCreateContext(display, config, mContexts[0], inShareGroupContextAttribs);
 
     if (!extensionEnabled)
     {
@@ -799,19 +1087,18 @@ TEST_P(EGLContextSharingTest, DeleteReaderOfSharedTexture)
     EGLConfig config  = window->getConfig();
 
     constexpr size_t kThreadCount    = 2;
-    EGLSurface surface[kThreadCount] = {EGL_NO_SURFACE, EGL_NO_SURFACE};
-    EGLContext ctx[kThreadCount]     = {EGL_NO_CONTEXT, EGL_NO_CONTEXT};
+    std::array<EGLSurface, kThreadCount> surface = {EGL_NO_SURFACE, EGL_NO_SURFACE};
+    std::array<EGLContext, kThreadCount> ctx     = {EGL_NO_CONTEXT, EGL_NO_CONTEXT};
 
     EGLint pbufferAttributes[] = {EGL_WIDTH, 1, EGL_HEIGHT, 1, EGL_NONE, EGL_NONE};
 
     for (size_t t = 0; t < kThreadCount; ++t)
     {
-        ANGLE_UNSAFE_TODO(surface[t]) = eglCreatePbufferSurface(dpy, config, pbufferAttributes);
+        surface[t] = eglCreatePbufferSurface(dpy, config, pbufferAttributes);
         EXPECT_EGL_SUCCESS();
 
-        ANGLE_UNSAFE_TODO(ctx[t]) =
-            window->createContext(t == 0 ? EGL_NO_CONTEXT : ctx[0], nullptr);
-        ANGLE_UNSAFE_TODO(EXPECT_NE(EGL_NO_CONTEXT, ctx[t]));
+        ctx[t] = window->createContext(t == 0 ? EGL_NO_CONTEXT : ctx[0], nullptr);
+        EXPECT_NE(EGL_NO_CONTEXT, ctx[t]);
     }
 
     // Initialize test resources.  They are done outside the threads to reduce the sources of
@@ -830,26 +1117,25 @@ TEST_P(EGLContextSharingTest, DeleteReaderOfSharedTexture)
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
 
     // Resources for each context.
-    GLRenderbuffer renderbuffer[kThreadCount];
-    GLFramebuffer fbo[kThreadCount];
-    GLProgram program[kThreadCount];
+    std::array<GLRenderbuffer, kThreadCount> renderbuffer;
+    std::array<GLFramebuffer, kThreadCount> fbo;
+    std::array<GLProgram, kThreadCount> program;
 
     for (size_t t = 0; t < kThreadCount; ++t)
     {
-        ANGLE_UNSAFE_TODO(ASSERT_EGL_TRUE(eglMakeCurrent(dpy, surface[t], surface[t], ctx[t])));
+        ASSERT_EGL_TRUE(eglMakeCurrent(dpy, surface[t], surface[t], ctx[t]));
 
-        glBindRenderbuffer(GL_RENDERBUFFER, ANGLE_UNSAFE_TODO(renderbuffer[t]));
+        glBindRenderbuffer(GL_RENDERBUFFER, renderbuffer[t]);
         constexpr int kRenderbufferSize = 4;
         glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA8, kRenderbufferSize, kRenderbufferSize);
 
-        glBindFramebuffer(GL_FRAMEBUFFER, ANGLE_UNSAFE_TODO(fbo[t]));
+        glBindFramebuffer(GL_FRAMEBUFFER, fbo[t]);
         glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER,
-                                  ANGLE_UNSAFE_TODO(renderbuffer[t]));
+                                  renderbuffer[t]);
 
         glBindTexture(GL_TEXTURE_2D, sharedTex);
-        ANGLE_UNSAFE_TODO(program[t])
-            .makeRaster(essl1_shaders::vs::Texture2D(), essl1_shaders::fs::Texture2D());
-        ANGLE_UNSAFE_TODO(ASSERT_TRUE(program[t].valid()));
+        program[t].makeRaster(essl1_shaders::vs::Texture2D(), essl1_shaders::fs::Texture2D());
+        ASSERT_TRUE(program[t].valid());
     }
 
     EXPECT_EGL_TRUE(eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT));
@@ -965,8 +1251,8 @@ TEST_P(EGLContextSharingTest, DeleteReaderOfSharedTexture)
     // Clean up
     for (size_t t = 0; t < kThreadCount; ++t)
     {
-        eglDestroySurface(dpy, ANGLE_UNSAFE_TODO(surface[t]));
-        eglDestroyContext(dpy, ANGLE_UNSAFE_TODO(ctx[t]));
+        eglDestroySurface(dpy, surface[t]);
+        eglDestroyContext(dpy, ctx[t]);
     }
 }
 
@@ -1101,6 +1387,385 @@ TEST_P(EGLContextSharingTest, UnmakeFromCurrentOnThreadExit)
     ASSERT_EGL_SUCCESS();
 }
 
+// Tests that calling MakeCurrent() with EGL_NO_CONTEXT must also specify EGL_NO_SURFACE
+TEST_P(EGLContextSharingTest, MakeCurrentNoContextAndNoSurface)
+{
+    EGLWindow *window = getEGLWindow();
+
+    // There's a valid context and surface current at the test start
+    ASSERT_NE(eglGetCurrentContext(), EGL_NO_CONTEXT);
+    ASSERT_EGL_SUCCESS();
+
+    // Release the current context. The helper must substitute EGL_NO_SURFACE for both the
+    // draw and read surfaces, while using a real window surface would cause EGL_BAD_MATCH
+    // and further downstream errors
+    EXPECT_TRUE(window->makeCurrent(EGL_NO_CONTEXT));
+    EXPECT_EGL_SUCCESS();
+
+    // A failed eglMakeCurrent() will leave the previous context/surface bound
+    EXPECT_EQ(eglGetCurrentContext(), EGL_NO_CONTEXT);
+    EXPECT_EQ(eglGetCurrentSurface(EGL_DRAW), EGL_NO_SURFACE);
+    EXPECT_EQ(eglGetCurrentSurface(EGL_READ), EGL_NO_SURFACE);
+
+    EXPECT_TRUE(window->makeCurrent());
+    EXPECT_EGL_SUCCESS();
+}
+
+// Test that when several threads make the same context current concurrently, only one of them
+// succeeds, and the others fail with EGL_BAD_ACCESS.
+//
+// eglMakeCurrent() does not lock the display, so checking that the context is not current on
+// another thread must be atomic with making it current, i.e. done under the ContextMutex of the
+// context.  A ContextMutexHolder holds that ContextMutex while the threads make the context
+// current, so that they all race for it at once when it is released.  If the check was done before
+// locking the ContextMutex, they would all pass it.
+TEST_P(EGLContextSharingTest, MakeCurrentRacesMakeCurrentOfSameContext)
+{
+    ANGLE_SKIP_TEST_IF(!platformSupportsMultithreading());
+
+    EGLWindow *window  = getEGLWindow();
+    EGLDisplay display = window->getDisplay();
+    // The threads make the context current without surfaces, since eglMakeCurrent() locks the
+    // surfaces for the whole call, which would serialize the threads.
+    ANGLE_SKIP_TEST_IF(!IsEGLDisplayExtensionEnabled(display, "EGL_KHR_surfaceless_context"));
+    ANGLE_SKIP_TEST_IF(!IsGLExtensionEnabled("GL_KHR_debug"));
+
+    // mContexts[1] shares the ContextMutex of mContexts[0], the context that the threads make
+    // current.
+    mContexts[0] = CreateContextInGroup(window, EGL_NO_CONTEXT, 1);
+    ASSERT_NE(mContexts[0], EGL_NO_CONTEXT);
+    mContexts[1] = CreateContextInGroup(window, mContexts[0], 2);
+    ASSERT_NE(mContexts[1], EGL_NO_CONTEXT);
+    const EGLContext context = mContexts[0];
+
+    constexpr size_t kThreadCount = 4;
+
+    std::mutex mutex;
+    std::condition_variable condVar;
+    // Protected by |mutex|.
+    size_t readyCount                            = 0;
+    bool go                                      = false;
+    size_t doneCount                             = 0;
+    std::array<EGLBoolean, kThreadCount> results = {};
+    std::array<EGLint, kThreadCount> errors      = {};
+
+    std::vector<std::thread> threads;
+    {
+        ContextMutexHolder holder(display, mContexts[1]);
+        ASSERT_TRUE(holder.isHolding());
+
+        for (size_t index = 0; index < kThreadCount; ++index)
+        {
+            threads.emplace_back([&, index]() {
+                std::unique_lock<std::mutex> lock(mutex);
+                ++readyCount;
+                condVar.notify_all();
+                condVar.wait(lock, [&]() { return go; });
+                lock.unlock();
+
+                const EGLBoolean result =
+                    eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, context);
+                const EGLint error = eglGetError();
+
+                // Keep the context current until every thread is done trying to make it current, so
+                // that no thread can make it current after another thread released it.
+                lock.lock();
+                results[index] = result;
+                errors[index]  = error;
+                ++doneCount;
+                condVar.notify_all();
+                condVar.wait(lock, [&]() { return doneCount == kThreadCount; });
+                lock.unlock();
+
+                if (result == EGL_TRUE)
+                {
+                    EXPECT_EGL_TRUE(
+                        eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT));
+                }
+            });
+        }
+
+        {
+            std::unique_lock<std::mutex> lock(mutex);
+            condVar.wait(lock, [&]() { return readyCount == kThreadCount; });
+            go = true;
+        }
+        condVar.notify_all();
+
+        // Give the threads time to block on the ContextMutex.
+        angle::Sleep(kTimeToBlockOnContextMutexMs);
+    }  // ~ContextMutexHolder() unlocks the ContextMutex.
+
+    for (std::thread &thread : threads)
+    {
+        thread.join();
+    }
+
+    size_t currentCount = 0;
+    for (size_t index = 0; index < kThreadCount; ++index)
+    {
+        if (results[index] == EGL_TRUE)
+        {
+            ++currentCount;
+        }
+        else
+        {
+            EXPECT_EQ(EGL_BAD_ACCESS, errors[index]) << "Thread " << index;
+        }
+    }
+    EXPECT_EQ(1u, currentCount) << "The context was current on " << currentCount
+                                << " threads at once";
+}
+
+// Test that eglDestroyContext() does not free a context that another thread is making current.
+//
+// eglMakeCurrent() does not lock the display.  After it looks up the context, it locks the
+// ContextMutex of the context that is current on the thread, to release it.  A ContextMutexHolder
+// holds that ContextMutex, which stalls the thread after it looked up the context, while another
+// thread destroys the context.  eglMakeCurrent() must hold a reference to the context it looked up,
+// so that eglDestroyContext() does not free the context under it.
+TEST_P(EGLContextSharingTest, MakeCurrentRacesDestroyContext)
+{
+    ANGLE_SKIP_TEST_IF(!platformSupportsMultithreading());
+
+    EGLWindow *window  = getEGLWindow();
+    EGLDisplay display = window->getDisplay();
+    ANGLE_SKIP_TEST_IF(!IsEGLDisplayExtensionEnabled(display, "EGL_KHR_surfaceless_context"));
+    ANGLE_SKIP_TEST_IF(!IsGLExtensionEnabled("GL_KHR_debug"));
+
+    // mContexts[0] is current on the thread before it makes |context| current, and mContexts[1]
+    // shares its ContextMutex.  |context| is in a share group of its own, so that destroying it
+    // does not need that ContextMutex.
+    mContexts[0] = CreateContextInGroup(window, EGL_NO_CONTEXT, 1);
+    ASSERT_NE(mContexts[0], EGL_NO_CONTEXT);
+    mContexts[1] = CreateContextInGroup(window, mContexts[0], 2);
+    ASSERT_NE(mContexts[1], EGL_NO_CONTEXT);
+    const EGLContext context = CreateContextInGroup(window, EGL_NO_CONTEXT, 3);
+    ASSERT_NE(context, EGL_NO_CONTEXT);
+
+    // eglDestroyContext() and eglMakeCurrent() are expected to return right away, although
+    // eglDestroyContext() may take this long if it waits for the stalled eglMakeCurrent().
+    constexpr std::chrono::seconds kTimeout(10);
+
+    std::mutex mutex;
+    std::condition_variable condVar;
+    // Protected by |mutex|.
+    bool previousContextCurrent = false;
+    bool startMakeCurrent       = false;
+    bool makeCurrentReturned    = false;
+    bool destroyReturned        = false;
+
+    std::thread makeCurrentThread([&]() {
+        EXPECT_EGL_TRUE(eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, mContexts[0]));
+
+        std::unique_lock<std::mutex> lock(mutex);
+        previousContextCurrent = true;
+        condVar.notify_all();
+        condVar.wait(lock, [&]() { return startMakeCurrent; });
+        lock.unlock();
+
+        const EGLBoolean result = eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, context);
+        const EGLint error      = eglGetError();
+
+        lock.lock();
+        makeCurrentReturned = true;
+        condVar.notify_all();
+        lock.unlock();
+
+        if (result == EGL_TRUE)
+        {
+            // eglMakeCurrent() won the race, so eglDestroyContext() must have deferred destroying
+            // |context| until it is no longer current.  Check that it is still usable.
+            EXPECT_EQ(context, eglGetCurrentContext());
+
+            GLTexture texture;
+            glBindTexture(GL_TEXTURE_2D, texture);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+            GLFramebuffer framebuffer;
+            glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
+            glClearColor(0.0f, 1.0f, 0.0f, 1.0f);
+            glClear(GL_COLOR_BUFFER_BIT);
+            EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+            EXPECT_GL_NO_ERROR();
+        }
+        else
+        {
+            // eglDestroyContext() won the race.
+            EXPECT_EQ(EGL_BAD_CONTEXT, error);
+        }
+
+        EXPECT_EGL_TRUE(eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT));
+    });
+
+    {
+        std::unique_lock<std::mutex> lock(mutex);
+        condVar.wait(lock, [&]() { return previousContextCurrent; });
+    }
+
+    std::thread destroyThread;
+    {
+        ContextMutexHolder holder(display, mContexts[1]);
+        EXPECT_TRUE(holder.isHolding());
+
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            startMakeCurrent = true;
+        }
+        condVar.notify_all();
+
+        // Give the thread time to look up |context| and block on the ContextMutex of mContexts[0].
+        angle::Sleep(kTimeToBlockOnContextMutexMs);
+
+        // Destroy |context| on yet another thread, and wait for eglDestroyContext() to return
+        // before letting eglMakeCurrent() continue.  The timeout is there in case
+        // eglDestroyContext() waits for the stalled eglMakeCurrent().
+        destroyThread = std::thread([&]() {
+            EXPECT_EGL_TRUE(eglDestroyContext(display, context));
+
+            std::lock_guard<std::mutex> lock(mutex);
+            destroyReturned = true;
+            condVar.notify_all();
+        });
+
+        std::unique_lock<std::mutex> lock(mutex);
+        condVar.wait_for(lock, kTimeout, [&]() { return destroyReturned; });
+    }  // ~ContextMutexHolder() unlocks the ContextMutex.
+
+    {
+        std::unique_lock<std::mutex> lock(mutex);
+        if (!condVar.wait_for(lock, kTimeout, [&]() { return makeCurrentReturned; }))
+        {
+            // The stuck thread cannot be unwound, so there is no way to carry on.
+            FATAL() << "Timed out waiting for eglMakeCurrent() to return.  It is likely stuck on "
+                       "the ContextMutex of the context that eglDestroyContext() freed under it.";
+        }
+    }
+    makeCurrentThread.join();
+    destroyThread.join();
+
+    // Whichever thread won the race, |context| must be gone now.
+    EGLint configID = 0;
+    EXPECT_EGL_FALSE(eglQueryContext(display, context, EGL_CONFIG_ID, &configID));
+    EXPECT_EGL_ERROR(EGL_BAD_CONTEXT);
+}
+
+// Test that eglQueryContext() can query a destroyed context while the thread that has it current
+// releases it, which frees it unless eglQueryContext() references it.
+//
+// The thread that has the context current frees it in eglMakeCurrent(), which does not lock the
+// display.  eglQueryContext() locks the display, looks up the context, and locks its ContextMutex.
+// A ContextMutexHolder holds that ContextMutex while the thread blocks on it to release the
+// context, and then eglQueryContext() blocks on it too, after looking up the context.  The thread
+// that blocked first usually gets the ContextMutex first once the ContextMutexHolder releases it,
+// so the context is usually released before eglQueryContext() uses it.
+TEST_P(EGLContextSharingTest, QueryContextRacesReleaseOfDestroyedContext)
+{
+    ANGLE_SKIP_TEST_IF(!platformSupportsMultithreading());
+
+    EGLWindow *window  = getEGLWindow();
+    EGLDisplay display = window->getDisplay();
+    ANGLE_SKIP_TEST_IF(!IsEGLDisplayExtensionEnabled(display, "EGL_KHR_surfaceless_context"));
+    ANGLE_SKIP_TEST_IF(!IsGLExtensionEnabled("GL_KHR_debug"));
+
+    // |context| is current on a thread when it is destroyed.  mContexts[1] shares its ContextMutex.
+    mContexts[0] = CreateContextInGroup(window, EGL_NO_CONTEXT, 1);
+    ASSERT_NE(mContexts[0], EGL_NO_CONTEXT);
+    mContexts[1] = CreateContextInGroup(window, mContexts[0], 2);
+    ASSERT_NE(mContexts[1], EGL_NO_CONTEXT);
+    const EGLContext context = mContexts[0];
+
+    EGLint expectedConfigID = 0;
+    ASSERT_EGL_TRUE(eglQueryContext(display, context, EGL_CONFIG_ID, &expectedConfigID));
+
+    // eglMakeCurrent() and eglQueryContext() are expected to return right away once the
+    // ContextMutexHolder releases the ContextMutex.
+    constexpr std::chrono::seconds kTimeout(10);
+
+    std::mutex mutex;
+    std::condition_variable condVar;
+    // Protected by |mutex|.
+    bool contextCurrent  = false;
+    bool startRelease    = false;
+    bool releaseReturned = false;
+    bool queryReturned   = false;
+
+    std::thread releaseThread([&]() {
+        EXPECT_EGL_TRUE(eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, context));
+
+        std::unique_lock<std::mutex> lock(mutex);
+        contextCurrent = true;
+        condVar.notify_all();
+        condVar.wait(lock, [&]() { return startRelease; });
+        lock.unlock();
+
+        // |context| is destroyed, so releasing it frees it, unless another thread references it.
+        EXPECT_EGL_TRUE(eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT));
+
+        lock.lock();
+        releaseReturned = true;
+        condVar.notify_all();
+    });
+
+    {
+        std::unique_lock<std::mutex> lock(mutex);
+        condVar.wait(lock, [&]() { return contextCurrent; });
+    }
+
+    // |context| is current on |releaseThread|, so this defers freeing it.
+    EXPECT_EGL_TRUE(SafeDestroyContext(display, mContexts[0]));
+
+    EGLBoolean queryResult = EGL_FALSE;
+    EGLint queryError      = EGL_SUCCESS;
+    EGLint configID        = 0;
+    std::thread queryThread;
+    {
+        ContextMutexHolder holder(display, mContexts[1]);
+        EXPECT_TRUE(holder.isHolding());
+
+        // Let |releaseThread| block on the ContextMutex to release |context| first.
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            startRelease = true;
+        }
+        condVar.notify_all();
+        angle::Sleep(kTimeToBlockOnContextMutexMs);
+
+        // Then look up |context| and block on the ContextMutex too.
+        queryThread = std::thread([&]() {
+            const EGLBoolean result = eglQueryContext(display, context, EGL_CONFIG_ID, &configID);
+            const EGLint error      = eglGetError();
+
+            std::lock_guard<std::mutex> lock(mutex);
+            queryResult   = result;
+            queryError    = error;
+            queryReturned = true;
+            condVar.notify_all();
+        });
+        angle::Sleep(kTimeToBlockOnContextMutexMs);
+    }  // ~ContextMutexHolder() unlocks the ContextMutex.
+
+    {
+        std::unique_lock<std::mutex> lock(mutex);
+        if (!condVar.wait_for(lock, kTimeout, [&]() { return releaseReturned && queryReturned; }))
+        {
+            // The stuck threads cannot be unwound, so there is no way to carry on.
+            FATAL() << "Timed out waiting for eglMakeCurrent() and eglQueryContext() to return.";
+        }
+    }
+    releaseThread.join();
+    queryThread.join();
+
+    // eglQueryContext() references |context|, so it can query it, however the race turned out.
+    EXPECT_EGL_TRUE(queryResult);
+    EXPECT_EQ(EGL_SUCCESS, queryError);
+    EXPECT_EQ(expectedConfigID, configID);
+
+    // |context| must be gone now.
+    EXPECT_EGL_FALSE(eglQueryContext(display, context, EGL_CONFIG_ID, &configID));
+    EXPECT_EGL_ERROR(EGL_BAD_CONTEXT);
+}
+
 // Test that an inactive but alive thread doesn't prevent memory cleanup.
 TEST_P(EGLContextSharingTestNoFixture, InactiveThreadDoesntPreventCleanup)
 {
@@ -1213,18 +1878,20 @@ TEST_P(EGLContextSharingTestNoFixture, EglTerminateMultiThreaded)
     //        B: eglTerminate() <<--- this release context A
     // Thread A: eglMakeCurrent(context B)
 
+    mOsWindow->initialize("EGLContextSharingTestNoFixture", kWidth, kHeight);
+
     EGLAttrib dispattrs[] = {EGL_PLATFORM_ANGLE_TYPE_ANGLE, GetParam().getRenderer(),
                              EGL_PLATFORM_ANGLE_NATIVE_PLATFORM_TYPE_ANGLE,
-                             static_cast<EGLAttrib>(GetPbufferOnlyDefaultPlatformType()), EGL_NONE};
-    mDisplay              = eglGetPlatformDisplay(GetEglPlatform(),
-                                                  reinterpret_cast<void *>(EGL_DEFAULT_DISPLAY), dispattrs);
+                             static_cast<EGLAttrib>(mOsWindow->getNativeDisplayPlatformType()),
+                             EGL_NONE};
+    mDisplay              = eglGetPlatformDisplay(
+        GetEglPlatform(), reinterpret_cast<void *>(mOsWindow->getNativeDisplay()), dispattrs);
     EXPECT_TRUE(mDisplay != EGL_NO_DISPLAY);
     EXPECT_EGL_TRUE(eglInitialize(mDisplay, nullptr, nullptr));
 
     EGLConfig config = EGL_NO_CONFIG_KHR;
     EXPECT_TRUE(chooseConfig(mDisplay, &config));
 
-    mOsWindow->initialize("EGLContextSharingTestNoFixture", kWidth, kHeight);
     EXPECT_TRUE(createWindowSurface(config, mOsWindow->getNativeWindow(), &mSurface));
     ASSERT_EGL_SUCCESS() << "eglCreateWindowSurface failed.";
 
@@ -1270,8 +1937,8 @@ TEST_P(EGLContextSharingTestNoFixture, EglTerminateMultiThreaded)
         ASSERT_TRUE(threadSynchronization.waitForStep(Step::Thread1Terminate));
 
         // First Display was terminated, so we need to create a new one to create a new Context.
-        mDisplay = eglGetPlatformDisplay(GetEglPlatform(),
-                                         reinterpret_cast<void *>(EGL_DEFAULT_DISPLAY), dispattrs);
+        mDisplay = eglGetPlatformDisplay(
+            GetEglPlatform(), reinterpret_cast<void *>(mOsWindow->getNativeDisplay()), dispattrs);
         EXPECT_TRUE(mDisplay != EGL_NO_DISPLAY);
         EXPECT_EGL_TRUE(eglInitialize(mDisplay, nullptr, nullptr));
         config = EGL_NO_CONFIG_KHR;
@@ -1333,19 +2000,20 @@ TEST_P(EGLContextSharingTestNoFixture, EglTerminateMultiThreaded)
 // errors.
 TEST_P(EGLContextSharingTestNoFixture, EglDestoryContextManyTimesSameContext)
 {
+    mOsWindow->initialize("EGLContextSharingTestNoFixture", kWidth, kHeight);
+
     EGLAttrib dispattrs[] = {EGL_PLATFORM_ANGLE_TYPE_ANGLE, GetParam().getRenderer(),
                              EGL_PLATFORM_ANGLE_NATIVE_PLATFORM_TYPE_ANGLE,
                              static_cast<EGLAttrib>(mOsWindow->getNativeDisplayPlatformType()),
                              EGL_NONE};
-    mDisplay              = eglGetPlatformDisplay(GetEglPlatform(),
-                                                  reinterpret_cast<void *>(EGL_DEFAULT_DISPLAY), dispattrs);
+    mDisplay              = eglGetPlatformDisplay(
+        GetEglPlatform(), reinterpret_cast<void *>(mOsWindow->getNativeDisplay()), dispattrs);
     EXPECT_TRUE(mDisplay != EGL_NO_DISPLAY);
     EXPECT_EGL_TRUE(eglInitialize(mDisplay, nullptr, nullptr));
 
     EGLConfig config = EGL_NO_CONFIG_KHR;
     EXPECT_TRUE(chooseConfig(mDisplay, &config));
 
-    mOsWindow->initialize("EGLContextSharingTestNoFixture", kWidth, kHeight);
     EXPECT_TRUE(createWindowSurface(config, mOsWindow->getNativeWindow(), &mSurface));
     ASSERT_EGL_SUCCESS() << "eglCreateWindowSurface failed.";
 
@@ -1391,8 +2059,8 @@ TEST_P(EGLContextSharingTestNoFixture, EglDestoryContextManyTimesSameContext)
         ASSERT_TRUE(threadSynchronization.waitForStep(Step::Thread1Terminate));
 
         // First Display was terminated, so we need to create a new one to create a new Context.
-        mDisplay = eglGetPlatformDisplay(GetEglPlatform(),
-                                         reinterpret_cast<void *>(EGL_DEFAULT_DISPLAY), dispattrs);
+        mDisplay = eglGetPlatformDisplay(
+            GetEglPlatform(), reinterpret_cast<void *>(mOsWindow->getNativeDisplay()), dispattrs);
         EXPECT_TRUE(mDisplay != EGL_NO_DISPLAY);
         EXPECT_EGL_TRUE(eglInitialize(mDisplay, nullptr, nullptr));
         config = EGL_NO_CONFIG_KHR;
@@ -1472,19 +2140,20 @@ TEST_P(EGLContextSharingTestNoFixture, EglTerminateMultipleTimes)
     //   eglDestroySurface(srf1)
     //   eglTerminate(shared-display)
 
+    mOsWindow->initialize("EGLContextSharingTestNoFixture", kWidth, kHeight);
+
     EGLAttrib dispattrs[] = {EGL_PLATFORM_ANGLE_TYPE_ANGLE, GetParam().getRenderer(),
                              EGL_PLATFORM_ANGLE_NATIVE_PLATFORM_TYPE_ANGLE,
                              static_cast<EGLAttrib>(mOsWindow->getNativeDisplayPlatformType()),
                              EGL_NONE};
-    mDisplay              = eglGetPlatformDisplay(GetEglPlatform(),
-                                                  reinterpret_cast<void *>(EGL_DEFAULT_DISPLAY), dispattrs);
+    mDisplay              = eglGetPlatformDisplay(
+        GetEglPlatform(), reinterpret_cast<void *>(mOsWindow->getNativeDisplay()), dispattrs);
     EXPECT_TRUE(mDisplay != EGL_NO_DISPLAY);
     EXPECT_EGL_TRUE(eglInitialize(mDisplay, nullptr, nullptr));
 
     EGLConfig config = EGL_NO_CONFIG_KHR;
     EXPECT_TRUE(chooseConfig(mDisplay, &config));
 
-    mOsWindow->initialize("EGLContextSharingTestNoFixture", kWidth, kHeight);
     EXPECT_TRUE(createWindowSurface(config, mOsWindow->getNativeWindow(), &mSurface));
     EXPECT_TRUE(mSurface != EGL_NO_SURFACE);
     ASSERT_EGL_SUCCESS() << "eglCreateWindowSurface failed.";
@@ -1518,19 +2187,20 @@ TEST_P(EGLContextSharingTestNoFixture, EglTerminateMultipleTimes)
 // Test that we can eglSwapBuffers in one thread while another thread renders to a texture.
 TEST_P(EGLContextSharingTestNoFixture, SwapBuffersShared)
 {
+    mOsWindow->initialize("EGLContextSharingTestNoFixture", kWidth, kHeight);
+
     EGLAttrib dispattrs[] = {EGL_PLATFORM_ANGLE_TYPE_ANGLE, GetParam().getRenderer(),
                              EGL_PLATFORM_ANGLE_NATIVE_PLATFORM_TYPE_ANGLE,
                              static_cast<EGLAttrib>(mOsWindow->getNativeDisplayPlatformType()),
                              EGL_NONE};
-    mDisplay              = eglGetPlatformDisplay(GetEglPlatform(),
-                                                  reinterpret_cast<void *>(EGL_DEFAULT_DISPLAY), dispattrs);
+    mDisplay              = eglGetPlatformDisplay(
+        GetEglPlatform(), reinterpret_cast<void *>(mOsWindow->getNativeDisplay()), dispattrs);
     EXPECT_TRUE(mDisplay != EGL_NO_DISPLAY);
     EXPECT_EGL_TRUE(eglInitialize(mDisplay, nullptr, nullptr));
 
     EGLConfig config = EGL_NO_CONFIG_KHR;
     EXPECT_TRUE(chooseConfig(mDisplay, &config));
 
-    mOsWindow->initialize("EGLContextSharingTestNoFixture", kWidth, kHeight);
     EXPECT_TRUE(createWindowSurface(config, mOsWindow->getNativeWindow(), &mSurface));
     ASSERT_EGL_SUCCESS() << "eglCreateWindowSurface failed.";
 
@@ -1649,23 +2319,23 @@ TEST_P(EGLContextSharingTestNoSyncTextureUploads, NoSync)
     const EGLint pbufferAttributes[]          = {EGL_WIDTH, 1, EGL_HEIGHT, 1, EGL_NONE};
 
     constexpr size_t kThreadCount    = 2;
-    EGLSurface surface[kThreadCount] = {EGL_NO_SURFACE, EGL_NO_SURFACE};
+    std::array<EGLSurface, kThreadCount> surface = {EGL_NO_SURFACE, EGL_NO_SURFACE};
 
     for (size_t t = 0; t < kThreadCount; ++t)
     {
-        ANGLE_UNSAFE_TODO(mContexts[t]) = eglCreateContext(
-            display, config, t == 0 ? EGL_NO_CONTEXT : mContexts[0], inShareGroupContextAttribs);
+        mContexts[t] = eglCreateContext(display, config, t == 0 ? EGL_NO_CONTEXT : mContexts[0],
+                                        inShareGroupContextAttribs);
         ASSERT_EGL_SUCCESS();
-        ANGLE_UNSAFE_TODO(ASSERT_NE(EGL_NO_CONTEXT, mContexts[t]));
+        ASSERT_NE(EGL_NO_CONTEXT, mContexts[t]);
 
-        ANGLE_UNSAFE_TODO(surface[t]) = eglCreatePbufferSurface(display, config, pbufferAttributes);
+        surface[t] = eglCreatePbufferSurface(display, config, pbufferAttributes);
         EXPECT_EGL_SUCCESS();
-        ANGLE_UNSAFE_TODO(ASSERT_NE(EGL_NO_SURFACE, surface[t]));
+        ASSERT_NE(EGL_NO_SURFACE, surface[t]);
     }
 
     GLTexture textureFromCtx0;
     constexpr size_t kTextureCount = 10;
-    GLTexture textures[kTextureCount];
+    std::array<GLTexture, kTextureCount> textures;
 
     // Synchronization tools to ensure the two threads are interleaved as designed by this test.
     std::mutex mutex;
@@ -1708,11 +2378,11 @@ TEST_P(EGLContextSharingTestNoSyncTextureUploads, NoSync)
         // We create redundant textures here to ensure that we trigger that threshold.
         for (size_t i = 0; i < kTextureCount; i++)
         {
-            glBindTexture(GL_TEXTURE_2D, ANGLE_UNSAFE_TODO(textures[i]));
+            glBindTexture(GL_TEXTURE_2D, textures[i]);
             glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, 1, 1);
             glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
 
-            ANGLE_UNSAFE_TODO(ASSERT_GL_TRUE(glIsTexture(textures[i])));
+            ASSERT_GL_TRUE(glIsTexture(textures[i]));
 
             glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE,
                             &GLColor::blue);
@@ -1782,7 +2452,7 @@ TEST_P(EGLContextSharingTestNoSyncTextureUploads, NoSync)
 
     for (size_t t = 0; t < kThreadCount; ++t)
     {
-        ANGLE_UNSAFE_TODO(ASSERT_EGL_TRUE(eglDestroySurface(display, surface[t])));
+        ASSERT_EGL_TRUE(eglDestroySurface(display, surface[t]));
         ASSERT_EGL_SUCCESS();
     }
 }
@@ -1852,11 +2522,11 @@ TEST_P(EGLPriorityContextSharingTestNoFixture, MultiContextsCreateDestroy)
     // Initialize contexts
     constexpr size_t kContextCount = 2;
 
-    EGLSurface surface[kContextCount] = {EGL_NO_SURFACE, EGL_NO_SURFACE};
-    EGLContext ctx[kContextCount]     = {EGL_NO_CONTEXT, EGL_NO_CONTEXT};
+    std::array<EGLSurface, kContextCount> surface = {EGL_NO_SURFACE, EGL_NO_SURFACE};
+    std::array<EGLContext, kContextCount> ctx     = {EGL_NO_CONTEXT, EGL_NO_CONTEXT};
 
-    EGLint priorities[kContextCount] = {EGL_CONTEXT_PRIORITY_LOW_IMG,
-                                        EGL_CONTEXT_PRIORITY_HIGH_IMG};
+    std::array<EGLint, kContextCount> priorities = {EGL_CONTEXT_PRIORITY_LOW_IMG,
+                                                    EGL_CONTEXT_PRIORITY_HIGH_IMG};
 
     EGLint pbufferAttributes[] = {EGL_WIDTH, 1, EGL_HEIGHT, 1, EGL_NONE, EGL_NONE};
 
@@ -1864,26 +2534,24 @@ TEST_P(EGLPriorityContextSharingTestNoFixture, MultiContextsCreateDestroy)
 
     for (size_t t = 0; t < kContextCount; ++t)
     {
-        ANGLE_UNSAFE_TODO(surface[t]) =
-            eglCreatePbufferSurface(mDisplay, config, pbufferAttributes);
+        surface[t] = eglCreatePbufferSurface(mDisplay, config, pbufferAttributes);
         EXPECT_EGL_SUCCESS();
 
-        attributes[1] = ANGLE_UNSAFE_TODO(priorities[t]);
+        attributes[1] = priorities[t];
 
-        ANGLE_UNSAFE_TODO(ctx[t]) =
-            eglCreateContext(mDisplay, config, t == 0 ? EGL_NO_CONTEXT : ctx[0], attributes);
-        ANGLE_UNSAFE_TODO(EXPECT_NE(EGL_NO_CONTEXT, ctx[t]));
+        ctx[t] = eglCreateContext(mDisplay, config, t == 0 ? EGL_NO_CONTEXT : ctx[0], attributes);
+        EXPECT_NE(EGL_NO_CONTEXT, ctx[t]);
         EXPECT_EGL_SUCCESS();
 
-        ANGLE_UNSAFE_TODO(eglMakeCurrent(mDisplay, surface[t], surface[t], ctx[t]));
+        eglMakeCurrent(mDisplay, surface[t], surface[t], ctx[t]);
         EXPECT_EGL_SUCCESS();
     }
 
     eglMakeCurrent(mDisplay, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
     for (size_t t = 0; t < kContextCount; ++t)
     {
-        eglDestroySurface(mDisplay, ANGLE_UNSAFE_TODO(surface[t]));
-        eglDestroyContext(mDisplay, ANGLE_UNSAFE_TODO(ctx[t]));
+        eglDestroySurface(mDisplay, surface[t]);
+        eglDestroyContext(mDisplay, ctx[t]);
         EXPECT_EGL_SUCCESS();
     }
 

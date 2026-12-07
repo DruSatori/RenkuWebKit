@@ -62,6 +62,8 @@ private:
 
     void highlight() override;
     void hideHighlight() override;
+    void highlightFrame(WebCore::LocalFrame&) override;
+    void hideHighlightForFrame(WebCore::LocalFrame&) override;
 
 #if PLATFORM(IOS_FAMILY)
     void showInspectorIndication() override;
@@ -72,17 +74,26 @@ private:
 
     void elementSelectionChanged(bool) override;
     void timelineRecordingChanged(bool) override;
+    void takeTimelineScreenshot(const WebCore::IntRect&, double timestamp, CompletionHandler<void()>&&) override;
 
     bool overridesShowPaintRects() const override { return true; }
     void setShowPaintRects(bool) override;
+    bool ownsEmulatedMedia() const override;
+    String emulatedMedia() const override;
+    void setEmulatedMedia(const String&, EmulatedMediaRelay) override;
     void showPaintRect(const WebCore::FloatRect&) override;
     void showPaintRect(WebCore::LocalFrame&, const WebCore::FloatRect&) override;
-    void willDestroyFrameOverlays(WebCore::FrameIdentifier) override;
+    void willDestroyFrameOverlays(WebCore::LocalFrame&) override;
+
+    void frameDebuggerDidPause(WebCore::FrameIdentifier) override;
+    void frameDebuggerDidContinue(WebCore::FrameIdentifier) override;
+    void debuggerDidPause() override;
+    void inspectedFrameDestroyed(WebCore::LocalFrame&) override;
     unsigned paintRectCount() const override;
 
     void setDeveloperPreferenceOverride(WebCore::InspectorBackendClient::DeveloperPreference, std::optional<bool>) final;
 #if ENABLE(INSPECTOR_NETWORK_THROTTLING)
-    bool setEmulatedConditions(std::optional<int64_t>&& bytesPerSecondLimit) final;
+    bool setEmulatedConditions(std::optional<uint64_t> bandwidthBytesPerSecond, Seconds latency) final;
 #endif
 
     // PageOverlayClient
@@ -96,7 +107,13 @@ private:
     void animationEndedForLayer(WebCore::LocalFrame*, const WebCore::GraphicsLayer*);
 
     WeakPtr<WebPage> m_page;
-    WeakPtr<WebCore::PageOverlay> m_highlightOverlay;
+
+    WeakPtr<WebCore::PageOverlay> m_pageHighlightOverlay;
+
+    // Frame-scoped highlight overlays, keyed by local root. Separate lifetimes from m_paintRectOverlays.
+    WeakHashMap<WebCore::LocalFrame, RefPtr<WebCore::PageOverlay>> m_frameHighlightOverlays;
+
+    RefPtr<WebCore::PageOverlay> ensureHighlightOverlayForFrame(WebCore::LocalFrame&);
 
     // Paint-rect overlays are per local root frame: under Site Isolation one process can host several
     // local roots, each with its own compositing tree, so each needs its own Document overlay.
@@ -105,7 +122,7 @@ private:
         std::unique_ptr<RepaintIndicatorLayerClient> layerClient;
         HashSet<Ref<WebCore::GraphicsLayer>> layers;
     };
-    PaintRectOverlayForFrame& ensurePaintRectOverlayForFrame(WebCore::LocalFrame&);
+    PaintRectOverlayForFrame& ensurePaintRectOverlayForFrame(WebCore::LocalFrame&) LIFETIME_BOUND;
 
     WeakHashMap<WebCore::LocalFrame, PaintRectOverlayForFrame> m_paintRectOverlays;
 };

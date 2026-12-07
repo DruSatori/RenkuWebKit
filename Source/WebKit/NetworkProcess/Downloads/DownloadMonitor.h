@@ -46,14 +46,14 @@ public:
     void downloadReceivedBytes(uint64_t);
     void timerFired();
 
-    void NODELETE ref() const;
+    NODELETE void ref() const;
     void deref() const;
 
 private:
     WeakRef<Download> m_download;
 
-    double NODELETE measuredThroughputRate() const;
-    uint32_t NODELETE testSpeedMultiplier() const;
+    NODELETE double measuredThroughputRate() const;
+    NODELETE uint32_t testSpeedMultiplier() const;
     
     struct Timestamp {
         MonotonicTime time;

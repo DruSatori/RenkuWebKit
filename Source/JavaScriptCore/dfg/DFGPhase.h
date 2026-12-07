@@ -31,7 +31,7 @@
 #include "DFGCommon.h"
 #include "DFGGraph.h"
 
-namespace JSC { namespace DFG {
+namespace JSC::DFG {
 
 class Phase {
 public:
@@ -75,7 +75,7 @@ private:
     void endPhase();
 
     bool m_disableGraphValidation { false };
-    CString m_graphDumpBeforePhase;
+    UTF8CString m_graphDumpBeforePhase;
 };
 
 template<typename PhaseType>
@@ -99,6 +99,6 @@ bool runPhase(Graph& graph, Args... args)
     return runAndLog(phase);
 }
 
-} } // namespace JSC::DFG
+} // namespace JSC::DFG
 
 #endif // ENABLE(DFG_JIT)

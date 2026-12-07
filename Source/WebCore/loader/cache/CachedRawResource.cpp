@@ -34,6 +34,7 @@
 #include "Logging.h"
 #include "SharedBuffer.h"
 #include "SubresourceLoader.h"
+#include <wtf/Borrow.h>
 #include <wtf/CompletionHandler.h>
 #include <wtf/SetForScope.h>
 #include <wtf/text/StringView.h>
@@ -153,9 +154,10 @@ static void iterateRedirects(CachedRawResource& handle, CachedRawResourceClient&
     client.redirectReceived(handle, WTF::move(redirectPair.first), WTF::move(redirectPair.second), [handle = Ref { handle }, client = WeakPtr { client }, redirectsInReverseOrder = WTF::move(redirectsInReverseOrder), completionHandler = WTF::move(completionHandler)] (ResourceRequest&&) mutable {
         // Ignore the new request because we can't do anything with it.
         // We're just replying a redirect chain that has already happened.
-        if (!client)
+        RefPtr protectedClient = client;
+        if (!protectedClient)
             return completionHandler({ });
-        iterateRedirects(handle, *client, WTF::move(redirectsInReverseOrder), WTF::move(completionHandler));
+        iterateRedirects(handle, *protectedClient, WTF::move(redirectsInReverseOrder), WTF::move(completionHandler));
     });
 }
 
@@ -163,8 +165,9 @@ void CachedRawResource::didAddClient(CachedResourceClient& c)
 {
     auto& client = downcast<CachedRawResourceClient>(c);
     size_t redirectCount = m_redirectChain.size();
+    Borrow redirectChain { m_redirectChain };
     Vector<std::pair<ResourceRequest, ResourceResponse>> redirectsInReverseOrder(redirectCount, [&](size_t i) {
-        const auto& pair = m_redirectChain[redirectCount - i - 1];
+        const auto& pair = redirectChain[redirectCount - i - 1];
         return std::pair<ResourceRequest, ResourceResponse> { pair.m_request, pair.m_redirectResponse };
     });
 
@@ -176,13 +179,15 @@ void CachedRawResource::didAddClient(CachedResourceClient& c)
                 return;
             if (RefPtr data = m_data) {
                 data->forEachSegmentAsSharedBuffer([&](auto&& buffer) {
-                    if (client && hasClient(*client))
-                        client->dataReceived(*this, buffer);
+                    RefPtr protectedClient = client;
+                    if (protectedClient && hasClient(*protectedClient))
+                        protectedClient->dataReceived(*this, buffer);
                 });
             }
-            if (!client || !hasClient(*client))
+            RefPtr protectedClient = client;
+            if (!protectedClient || !hasClient(*protectedClient))
                 return;
-            CachedResource::didAddClient(*client);
+            CachedResource::didAddClient(*protectedClient);
         };
 
         if (!response().isNull()) {
@@ -193,7 +198,7 @@ void CachedRawResource::didAddClient(CachedResourceClient& c)
                 ASSERT(!validationInProgress());
                 response.setSource(ResourceResponse::Source::MemoryCache);
             }
-            client->responseReceived(*this, WTF::move(response), WTF::move(responseProcessedHandler));
+            protect(*client)->responseReceived(*this, WTF::move(response), WTF::move(responseProcessedHandler));
         } else
             responseProcessedHandler();
     });
@@ -284,7 +289,7 @@ void CachedRawResource::setDataBufferingPolicy(DataBufferingPolicy dataBuffering
     m_options.dataBufferingPolicy = dataBufferingPolicy;
 }
 
-static bool NODELETE shouldIgnoreHeaderForCacheReuse(HTTPHeaderName name)
+NODELETE static bool shouldIgnoreHeaderForCacheReuse(HTTPHeaderName name)
 {
     switch (name) {
     // FIXME: This list of headers that don't affect cache policy almost certainly isn't complete.

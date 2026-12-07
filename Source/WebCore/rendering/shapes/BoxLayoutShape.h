@@ -29,6 +29,7 @@
 
 #pragma once
 
+#include "BorderShapePainter.h"
 #include "FloatRoundedRect.h"
 #include "LayoutShape.h"
 #include "RenderStyleConstants.h"
@@ -37,12 +38,24 @@ namespace WebCore {
 
 class RenderBox;
 
-LayoutRoundedRect computeRoundedRectForBoxShape(CSSBoxType, const RenderBox&);
+struct BoxShapeGeometry {
+    enum class Edge : bool { Outer, Inner };
+
+    Paint::BorderShapePainter borderShape;
+    Edge edge { Edge::Outer };
+
+    NODELETE LayoutRoundedRect roundedRect() const;
+    // Empty when every corner is round, in which case roundedRect() describes the shape.
+    Vector<FloatPoint> contour() const;
+};
+
+BoxShapeGeometry computeGeometryForBoxShape(CSSBoxType, const RenderBox&);
 
 class BoxLayoutShape final : public LayoutShape {
 public:
-    BoxLayoutShape(const FloatRoundedRect& bounds)
+    BoxLayoutShape(const FloatRoundedRect& bounds, Vector<FloatPoint>&& contour = { })
         : m_bounds(bounds)
+        , m_contour(WTF::move(contour))
     {
     }
 
@@ -56,6 +69,8 @@ private:
     FloatRoundedRect shapeMarginBounds() const;
 
     FloatRoundedRect m_bounds;
+    // Implicitly closed; see Paint::BorderShapePainter::outerShapeAsPolygon().
+    Vector<FloatPoint> m_contour;
 };
 
 } // namespace WebCore

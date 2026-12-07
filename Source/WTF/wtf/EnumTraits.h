@@ -57,11 +57,13 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <concepts>
 #include <span>
 #include <type_traits>
 #include <utility>
 #include <wtf/Compiler.h>
+#include <wtf/text/ASCIILiteral.h>
 
 namespace WTF {
 
@@ -80,45 +82,31 @@ public:
     static constexpr size_t count = sizeof...(values);
 
     template <typename Callable>
-    static void forEach(Callable&& c)
+    static void forEach(NOESCAPE const Callable& c)
     {
         for (auto value : { values... })
             c(value);
     }
-};
 
-template<typename T, typename E> struct EnumValueChecker;
-
-template<typename T, typename E, E e, E... es>
-struct EnumValueChecker<T, EnumValues<E, e, es...>> {
-    static constexpr bool isValidEnumForPersistence(T t)
+    template <typename T>
+    static constexpr bool contains(T t)
     {
-        return (static_cast<T>(e) == t) || EnumValueChecker<T, EnumValues<E, es...>>::isValidEnumForPersistence(t);
+        return ((static_cast<T>(values) == t) || ...);
     }
 };
 
-template<typename T, typename E>
-struct EnumValueChecker<T, EnumValues<E>> {
-    static constexpr bool isValidEnumForPersistence(T)
-    {
-        return false;
-    }
-};
+template<typename E> using UnderlyingTypeWithBoolPromotedToUint8t = std::conditional_t<std::is_same_v<std::underlying_type_t<E>, bool>, uint8_t, std::underlying_type_t<E>>;
 
-template<typename E> bool isValidEnum(std::underlying_type_t<E>);
+template<typename E> bool isValidEnum(UnderlyingTypeWithBoolPromotedToUint8t<E>);
 
-template<typename E>
-    requires (!std::same_as<std::underlying_type_t<E>, bool>)
-bool isValidEnumForPersistence(std::underlying_type_t<E> t)
+template<typename E, typename T>
+constexpr bool isValidEnumForPersistence(T t)
 {
-    return EnumValueChecker<std::underlying_type_t<E>, typename EnumTraitsForPersistence<E>::values>::isValidEnumForPersistence(t);
-}
-
-template<typename E>
-    requires (std::same_as<std::underlying_type_t<E>, bool>)
-constexpr bool isValidEnumForPersistence(bool t)
-{
-    return !t || t == 1;
+    static_assert(std::is_enum_v<E>, "isValidEnumForPersistence requires an enum type.");
+    if constexpr (std::is_same_v<std::underlying_type_t<E>, bool>)
+        return t == T(0) || t == T(1);
+    else
+        return EnumTraitsForPersistence<E>::values::contains(t);
 }
 
 template<typename T, typename E> struct ZeroBasedContiguousEnumChecker;
@@ -164,6 +152,25 @@ template <typename, auto>
 inline constexpr bool isEnumConstexprStaticCastValid = true;
 #endif
 
+// Copies the characters returned by nameFunction() into static storage, with a null terminator
+// appended so that they can be exposed as an ASCIILiteral.
+template<std::span<const char> (*nameFunction)()>
+constexpr auto nullTerminatedNameStorage = ([] {
+    constexpr auto name = nameFunction();
+    std::array<char, name.size() + 1> storage { };
+    std::ranges::copy(name, storage.begin());
+    return storage;
+}());
+
+template<std::span<const char> (*nameFunction)()>
+constexpr ASCIILiteral nullTerminatedName()
+{
+    if constexpr (nameFunction().empty())
+        return { };
+    else
+        return ASCIILiteral { nullTerminatedNameStorage<nameFunction> };
+}
+
 template<typename E>
 constexpr std::span<const char> enumTypeNameImpl()
 {
@@ -187,10 +194,9 @@ constexpr std::span<const char> enumTypeNameImpl()
     return name;
 }
 template<typename E>
-constexpr std::span<const char> enumTypeName()
+constexpr ASCIILiteral enumTypeName()
 {
-    constexpr auto result = enumTypeNameImpl<std::decay_t<E>>(); // Force the span to be generated at compile time.
-    return result;
+    return nullTerminatedName<&enumTypeNameImpl<std::decay_t<E>>>();
 }
 
 template<auto V>
@@ -221,14 +227,13 @@ constexpr std::span<const char> enumNameImpl()
 }
 
 template<auto V>
-constexpr std::span<const char> enumName()
+constexpr ASCIILiteral enumName()
 {
-    constexpr auto result = enumNameImpl<V>(); // Force the span to be generated at compile time.
-    return result;
+    return nullTerminatedName<&enumNameImpl<V>>();
 }
 
 template<typename E, auto V>
-constexpr std::span<const char> enumName()
+constexpr ASCIILiteral enumName()
 {
     if constexpr (isEnumConstexprStaticCastValid<E, V>)
         return enumName<static_cast<E>(V)>();
@@ -281,7 +286,7 @@ template<typename E, size_t... Is>
 constexpr auto makeEnumNames(std::index_sequence<Is...>)
 {
     constexpr auto min = enumNamesMin<E>();
-    return std::array<std::span<const char>, sizeof...(Is)> {
+    return std::array<ASCIILiteral, sizeof...(Is)> {
         enumName<E, static_cast<std::underlying_type_t<E>>(Is) + min>()...
     };
 }
@@ -294,7 +299,7 @@ constexpr auto enumNames()
 }
 
 template<typename E>
-constexpr std::span<const char> enumName(E v)
+constexpr ASCIILiteral enumName(E v)
 {
     static_assert(std::is_enum_v<E>, "enumName can only be used with enum types.");
 
@@ -307,7 +312,7 @@ constexpr std::span<const char> enumName(E v)
 
     Underlying value = static_cast<Underlying>(v);
     if (value < min || value > max)
-        return { "enum out of range" };
+        return "enum out of range"_s;
 
     // Compute index safely using unsigned extension.
     size_t index = static_cast<size_t>(static_cast<Unsigned>(value - min));

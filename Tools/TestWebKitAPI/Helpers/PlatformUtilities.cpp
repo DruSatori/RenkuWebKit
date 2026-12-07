@@ -86,6 +86,17 @@ WKRetainPtr<WKStringRef> toWK(const char* utf8String)
     return adoptWK(WKStringCreateWithUTF8CString(utf8String));
 }
 
+WKRetainPtr<WKStringRef> toWK(const UTF8CString& string)
+{
+    auto characters = byteCast<char>(string.span());
+    return adoptWK(WKStringCreateWithUTF8CStringWithLength(characters.data(), characters.size()));
+}
+
+WKRetainPtr<WKStringRef> toWK(const String& string)
+{
+    return toWK(makeUTF8CString(string));
+}
+
 #endif // WK_HAVE_C_SPI
 
 std::string toSTD(const char* string)

@@ -36,7 +36,9 @@
 #include "MathMLFractionElement.h"
 #include "OpenTypeMathData.h"
 #include "PaintInfo.h"
+#include "RenderElementInlines.h"
 #include "RenderMathMLBlockInlines.h"
+#include "RenderMathMLOperator.h"
 #include "RenderObjectInlines.h"
 #include <cmath>
 #include <wtf/TZoneMallocInlines.h>
@@ -45,7 +47,7 @@ namespace WebCore {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(RenderMathMLFraction);
 
-RenderMathMLFraction::RenderMathMLFraction(MathMLFractionElement& element, Style::ComputedStyle&& style)
+RenderMathMLFraction::RenderMathMLFraction(MathMLFractionElement& element, UniqueRef<Style::ComputedStyle>&& style)
     : RenderMathMLRow(Type::MathMLFraction, element, WTF::move(style))
 {
     ASSERT(isRenderMathMLFraction());
@@ -86,7 +88,7 @@ LayoutUnit RenderMathMLFraction::defaultLineThickness() const
 
 LayoutUnit RenderMathMLFraction::lineThickness() const
 {
-    return std::max<LayoutUnit>(toUserUnits(protect(element())->lineThickness(), style(), defaultLineThickness()), 0);
+    return std::max<LayoutUnit>(toUserUnits(protect(element())->lineThickness(), protect(style()), defaultLineThickness()), 0);
 }
 
 float RenderMathMLFraction::relativeLineThickness() const
@@ -123,9 +125,11 @@ RenderMathMLFraction::FractionParameters RenderMathMLFraction::fractionParameter
     }
 
     // Adjust fraction shifts to satisfy min gaps.
-    LayoutUnit numeratorAscent = ascentForChild(numerator()) + numerator().marginBefore();
-    LayoutUnit numeratorDescent = numerator().logicalHeight() + numerator().marginLogicalHeight() - numeratorAscent;
-    LayoutUnit denominatorAscent = ascentForChild(denominator()) + denominator().marginBefore();
+    CheckedRef numerator = this->numerator();
+    CheckedRef denominator = this->denominator();
+    LayoutUnit numeratorAscent = ascentForChild(numerator) + numerator->marginBefore(numerator->writingMode());
+    LayoutUnit numeratorDescent = numerator->logicalHeight() + numerator->marginLogicalHeight() - numeratorAscent;
+    LayoutUnit denominatorAscent = ascentForChild(denominator) + denominator->marginBefore(denominator->writingMode());
     LayoutUnit thickness = lineThickness();
     parameters.numeratorShiftUp = std::max(numeratorMinShiftUp, mathAxisHeight() + thickness / 2 + numeratorGapMin + numeratorDescent);
     parameters.denominatorShiftDown = std::max(denominatorMinShiftDown, thickness / 2 + denominatorGapMin + denominatorAscent - mathAxisHeight());
@@ -159,9 +163,11 @@ RenderMathMLFraction::FractionParameters RenderMathMLFraction::stackParameters()
     }
 
     // Adjust fraction shifts to satisfy min gaps.
-    LayoutUnit numeratorAscent = ascentForChild(numerator()) + numerator().marginBefore();
-    LayoutUnit numeratorDescent = numerator().logicalHeight() + numerator().marginLogicalHeight() - numeratorAscent;
-    LayoutUnit denominatorAscent = ascentForChild(denominator()) + denominator().marginBefore();
+    CheckedRef numerator = this->numerator();
+    CheckedRef denominator = this->denominator();
+    LayoutUnit numeratorAscent = ascentForChild(numerator) + numerator->marginBefore(numerator->writingMode());
+    LayoutUnit numeratorDescent = numerator->logicalHeight() + numerator->marginLogicalHeight() - numeratorAscent;
+    LayoutUnit denominatorAscent = ascentForChild(denominator) + denominator->marginBefore(denominator->writingMode());
     LayoutUnit gap = parameters.numeratorShiftUp - numeratorDescent + parameters.denominatorShiftDown - denominatorAscent;
     if (gap < gapMin) {
         LayoutUnit delta = (gapMin - gap) / 2;
@@ -172,7 +178,7 @@ RenderMathMLFraction::FractionParameters RenderMathMLFraction::stackParameters()
     return parameters;
 }
 
-RenderMathMLOperator* RenderMathMLFraction::unembellishedOperator() const
+CheckedPtr<RenderMathMLOperator> RenderMathMLFraction::unembellishedOperator() const
 {
     if (!isValid())
         return RenderMathMLRow::unembellishedOperator();
@@ -183,35 +189,27 @@ RenderMathMLOperator* RenderMathMLFraction::unembellishedOperator() const
 
 MathMLFractionElement& RenderMathMLFraction::element() const
 {
-    return static_cast<MathMLFractionElement&>(nodeForNonAnonymous());
+    return downcast<MathMLFractionElement>(nodeForNonAnonymous());
 }
 
-void RenderMathMLFraction::computeIntrinsicLogicalWidthContributions()
+std::pair<LayoutUnit, LayoutUnit> RenderMathMLFraction::computeIntrinsicLogicalWidthContributions()
 {
     ASSERT(hasInvalidContentLogicalWidths());
 
-    if (!isValid()) {
-        RenderMathMLRow::computeIntrinsicLogicalWidthContributions();
-        return;
-    }
+    if (!isValid())
+        return RenderMathMLRow::computeIntrinsicLogicalWidthContributions();
 
-    LayoutUnit numeratorWidth = numerator().maxContentLogicalWidthContribution() + marginIntrinsicLogicalWidthForChild(numerator());
-    LayoutUnit denominatorWidth = denominator().maxContentLogicalWidthContribution() + marginIntrinsicLogicalWidthForChild(denominator());
-    m_maxContentLogicalWidthContribution = std::max(numeratorWidth, denominatorWidth);
-    m_minContentLogicalWidthContribution = m_maxContentLogicalWidthContribution;
-
-    auto sizes = sizeAppliedToMathContent(LayoutPhase::CalculatePreferredLogicalWidth);
-    applySizeToMathContent(LayoutPhase::CalculatePreferredLogicalWidth, sizes);
-
-    adjustContentLogicalWidthsForBorderAndPadding();
-
-    clearContentLogicalWidthsInvalidation();
+    CheckedRef numerator = this->numerator();
+    CheckedRef denominator = this->denominator();
+    LayoutUnit numeratorWidth = numerator->maxContentLogicalWidthContribution() + marginIntrinsicLogicalWidthForChild(numerator);
+    LayoutUnit denominatorWidth = denominator->maxContentLogicalWidthContribution() + marginIntrinsicLogicalWidthForChild(denominator);
+    return intrinsicLogicalWidthContributionsForMathContent(std::max(numeratorWidth, denominatorWidth));
 }
 
 LayoutUnit RenderMathMLFraction::horizontalOffset(RenderBox& child, MathMLFractionElement::FractionAlignment align) const
 {
     LayoutUnit contentBoxInlineSize = logicalWidth();
-    LayoutUnit childMarginBoxInlineSize = child.marginStart() + child.logicalWidth() + child.marginEnd();
+    LayoutUnit childMarginBoxInlineSize = child.marginStart(child.writingMode()) + child.logicalWidth() + child.marginEnd(child.writingMode());
     switch (align) {
     case MathMLFractionElement::FractionAlignment::Right:
         return LayoutUnit(contentBoxInlineSize - childMarginBoxInlineSize);
@@ -229,7 +227,8 @@ LayoutUnit RenderMathMLFraction::fractionAscent() const
 {
     ASSERT(isValid());
 
-    LayoutUnit numeratorAscent = ascentForChild(numerator()) + numerator().marginBefore();
+    CheckedRef numerator = this->numerator();
+    LayoutUnit numeratorAscent = ascentForChild(numerator) + numerator->marginBefore(numerator->writingMode());
     if (LayoutUnit thickness = lineThickness())
         return std::max(mathAxisHeight() + thickness / 2, numeratorAscent + fractionParameters().numeratorShiftUp);
 
@@ -252,31 +251,35 @@ void RenderMathMLFraction::layoutBlock(RelayoutChildren relayoutChildren, Layout
 
     layoutFloatingChildren();
 
+    auto previousSize = borderBoxSize();
+
     recomputeLogicalWidth();
 
-    numerator().layoutIfNeeded();
-    denominator().layoutIfNeeded();
+    CheckedRef numerator = this->numerator();
+    CheckedRef denominator = this->denominator();
+    numerator->layoutIfNeeded();
+    denominator->layoutIfNeeded();
     computeAndSetBlockDirectionMarginsOfChildren();
 
-    LayoutUnit numeratorMarginBoxInlineSize = numerator().marginStart() + numerator().logicalWidth() + numerator().marginEnd();
-    LayoutUnit denominatorMarginBoxInlineSize = denominator().marginStart() + denominator().logicalWidth() + denominator().marginEnd();
+    LayoutUnit numeratorMarginBoxInlineSize = numerator->marginStart(numerator->writingMode()) + numerator->logicalWidth() + numerator->marginEnd(numerator->writingMode());
+    LayoutUnit denominatorMarginBoxInlineSize = denominator->marginStart(denominator->writingMode()) + denominator->logicalWidth() + denominator->marginEnd(denominator->writingMode());
     setLogicalWidth(std::max(numeratorMarginBoxInlineSize, denominatorMarginBoxInlineSize));
 
     LayoutUnit verticalOffset = 0; // This is the top of the renderer.
-    verticalOffset += numerator().marginBefore();
-    LayoutPoint numeratorLocation(numerator().marginLeft() + horizontalOffset(numerator(), protect(element())->numeratorAlignment()), verticalOffset);
-    numerator().setLocation(numeratorLocation);
+    verticalOffset += numerator->marginBefore(numerator->writingMode());
+    LayoutPoint numeratorLocation(numerator->marginLeft() + horizontalOffset(numerator, protect(element())->numeratorAlignment()), verticalOffset);
+    numerator->setLocation(numeratorLocation);
 
-    LayoutUnit denominatorAscent = ascentForChild(denominator()) + denominator().marginBefore();
+    LayoutUnit denominatorAscent = ascentForChild(denominator) + denominator->marginBefore(denominator->writingMode());
     verticalOffset = fractionAscent();
     FractionParameters parameters = lineThickness() ? fractionParameters() : stackParameters();
     verticalOffset += parameters.denominatorShiftDown - denominatorAscent;
 
-    verticalOffset += denominator().marginBefore();
-    LayoutPoint denominatorLocation(denominator().marginLeft() + horizontalOffset(denominator(), protect(element())->denominatorAlignment()), verticalOffset);
-    denominator().setLocation(denominatorLocation);
+    verticalOffset += denominator->marginBefore(denominator->writingMode());
+    LayoutPoint denominatorLocation(denominator->marginLeft() + horizontalOffset(denominator, protect(element())->denominatorAlignment()), verticalOffset);
+    denominator->setLocation(denominatorLocation);
 
-    verticalOffset += denominator().logicalHeight() + denominator().marginAfter(); // This is the bottom of our renderer.
+    verticalOffset += denominator->logicalHeight() + denominator->marginAfter(denominator->writingMode()); // This is the bottom of our renderer.
 
     setLogicalHeight(verticalOffset);
 
@@ -288,29 +291,7 @@ void RenderMathMLFraction::layoutBlock(RelayoutChildren relayoutChildren, Layout
 
     updateLogicalHeight();
 
-    layoutOutOfFlowBoxes(relayoutChildren);
-}
-
-void RenderMathMLFraction::paint(PaintInfo& info, const LayoutPoint& paintOffset)
-{
-    RenderMathMLRow::paint(info, paintOffset);
-    LayoutUnit thickness = lineThickness();
-    if (info.context().paintingDisabled() || info.phase != PaintPhase::Foreground || style().usedVisibility() != Visibility::Visible || !isValid() || !thickness)
-        return;
-
-    LayoutUnit borderAndPaddingLeft = writingMode().isBidiLTR() ? borderAndPaddingStart() : borderAndPaddingEnd();
-    LayoutUnit barX = borderAndPaddingLeft;
-    LayoutUnit barY = borderAndPaddingBefore() + fractionAscent() - mathAxisHeight() - thickness / 2;
-    LayoutUnit barWidth = logicalWidth() - borderAndPaddingLogicalWidth();
-
-    auto barOrigin = roundPointToDevicePixels(paintOffset + location() + LayoutPoint(barX, barY), protect(document())->deviceScaleFactor());
-    auto barEnd = roundPointToDevicePixels(paintOffset + location() + LayoutPoint(barX + barWidth, barY + thickness), protect(document())->deviceScaleFactor());
-
-    GraphicsContextStateSaver stateSaver(info.context());
-
-    // MathML Core says the fraction bar takes the full width of the content box.
-    info.context().setFillColor(style().visitedDependentColorApplyingColorFilter());
-    info.context().fillRect({ barOrigin, barEnd });
+    layoutOutOfFlowBoxes(borderBoxSize() != previousSize ? RelayoutChildren::Yes : relayoutChildren);
 }
 
 std::optional<LayoutUnit> RenderMathMLFraction::firstLineBaseline() const

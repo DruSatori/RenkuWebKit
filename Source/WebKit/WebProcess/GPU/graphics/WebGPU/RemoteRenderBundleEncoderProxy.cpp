@@ -30,17 +30,16 @@
 
 #include "RemoteRenderBundleEncoderMessages.h"
 #include "RemoteRenderBundleProxy.h"
-#include "WebGPUConvertToBackingContext.h"
-#include <WebCore/WebGPUBindGroup.h>
+#include "WebGPUProxyIdentifiers.h"
+#include <WebCore/WebGPUCppAPI.h>
 #include <wtf/TZoneMallocInlines.h>
 
 namespace WebKit::WebGPU {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(RemoteRenderBundleEncoderProxy);
 
-RemoteRenderBundleEncoderProxy::RemoteRenderBundleEncoderProxy(RemoteDeviceProxy& parent, ConvertToBackingContext& convertToBackingContext, WebGPUIdentifier identifier)
+RemoteRenderBundleEncoderProxy::RemoteRenderBundleEncoderProxy(RemoteDeviceProxy& parent, WebGPURenderBundleEncoderIdentifier identifier)
     : m_backing(identifier)
-    , m_convertToBackingContext(convertToBackingContext)
     , m_parent(parent)
 {
 }
@@ -51,89 +50,84 @@ RemoteRenderBundleEncoderProxy::~RemoteRenderBundleEncoderProxy()
     UNUSED_VARIABLE(sendResult);
 }
 
-void RemoteRenderBundleEncoderProxy::setPipeline(const WebCore::WebGPU::RenderPipeline& renderPipeline)
+void RemoteRenderBundleEncoderProxy::setPipeline(const ::WebGPU::RenderPipeline& renderPipeline)
 {
-    auto convertedRenderPipeline = m_convertToBackingContext->convertToBacking(renderPipeline);
+    auto convertedRenderPipeline = identifier(renderPipeline);
 
     auto sendResult = send(Messages::RemoteRenderBundleEncoder::SetPipeline(convertedRenderPipeline));
     UNUSED_VARIABLE(sendResult);
 }
 
-void RemoteRenderBundleEncoderProxy::setIndexBuffer(const WebCore::WebGPU::Buffer& buffer, WebCore::WebGPU::IndexFormat indexFormat, WebCore::WebGPU::Size64 offset, std::optional<WebCore::WebGPU::Size64> size)
+void RemoteRenderBundleEncoderProxy::setIndexBuffer(::WebGPU::Buffer& buffer, ::WebGPU::IndexFormat indexFormat, uint64_t offset, std::optional<uint64_t> size)
 {
-    auto convertedBuffer = m_convertToBackingContext->convertToBacking(buffer);
+    auto convertedBuffer = identifier(buffer);
 
     auto sendResult = send(Messages::RemoteRenderBundleEncoder::SetIndexBuffer(convertedBuffer, indexFormat, offset, size));
     UNUSED_VARIABLE(sendResult);
 }
 
-void RemoteRenderBundleEncoderProxy::setVertexBuffer(WebCore::WebGPU::Index32 slot, const WebCore::WebGPU::Buffer* buffer, WebCore::WebGPU::Size64 offset, std::optional<WebCore::WebGPU::Size64> size)
+void RemoteRenderBundleEncoderProxy::setVertexBuffer(uint32_t slot, ::WebGPU::Buffer* buffer, uint64_t offset, std::optional<uint64_t> size)
 {
     if (!buffer) {
         auto sendResult = send(Messages::RemoteRenderBundleEncoder::UnsetVertexBuffer(slot, offset, size));
         UNUSED_VARIABLE(sendResult);
         return;
     }
-    auto convertedBuffer = m_convertToBackingContext->convertToBacking(*buffer);
+    auto convertedBuffer = identifier(*buffer);
 
     auto sendResult = send(Messages::RemoteRenderBundleEncoder::SetVertexBuffer(slot, convertedBuffer, offset, size));
     UNUSED_VARIABLE(sendResult);
 }
 
-void RemoteRenderBundleEncoderProxy::draw(WebCore::WebGPU::Size32 vertexCount, WebCore::WebGPU::Size32 instanceCount,
-    WebCore::WebGPU::Size32 firstVertex, WebCore::WebGPU::Size32 firstInstance)
+void RemoteRenderBundleEncoderProxy::draw(uint32_t vertexCount, uint32_t instanceCount,
+    uint32_t firstVertex, uint32_t firstInstance)
 {
     auto sendResult = send(Messages::RemoteRenderBundleEncoder::Draw(vertexCount, instanceCount, firstVertex, firstInstance));
     UNUSED_VARIABLE(sendResult);
 }
 
-void RemoteRenderBundleEncoderProxy::drawIndexed(WebCore::WebGPU::Size32 indexCount,
-    WebCore::WebGPU::Size32 instanceCount,
-    WebCore::WebGPU::Size32 firstIndex,
-    WebCore::WebGPU::SignedOffset32 baseVertex,
-    WebCore::WebGPU::Size32 firstInstance)
+void RemoteRenderBundleEncoderProxy::drawIndexed(uint32_t indexCount,
+    uint32_t instanceCount,
+    uint32_t firstIndex,
+    int32_t baseVertex,
+    uint32_t firstInstance)
 {
     auto sendResult = send(Messages::RemoteRenderBundleEncoder::DrawIndexed(indexCount, instanceCount, firstIndex, baseVertex, firstInstance));
     UNUSED_VARIABLE(sendResult);
 }
 
-void RemoteRenderBundleEncoderProxy::drawIndirect(const WebCore::WebGPU::Buffer& indirectBuffer, WebCore::WebGPU::Size64 indirectOffset)
+void RemoteRenderBundleEncoderProxy::drawIndirect(::WebGPU::Buffer& indirectBuffer, uint64_t indirectOffset)
 {
-    auto convertedIndirectBuffer = m_convertToBackingContext->convertToBacking(indirectBuffer);
+    auto convertedIndirectBuffer = identifier(indirectBuffer);
 
     auto sendResult = send(Messages::RemoteRenderBundleEncoder::DrawIndirect(convertedIndirectBuffer, indirectOffset));
     UNUSED_VARIABLE(sendResult);
 }
 
-void RemoteRenderBundleEncoderProxy::drawIndexedIndirect(const WebCore::WebGPU::Buffer& indirectBuffer, WebCore::WebGPU::Size64 indirectOffset)
+void RemoteRenderBundleEncoderProxy::drawIndexedIndirect(::WebGPU::Buffer& indirectBuffer, uint64_t indirectOffset)
 {
-    auto convertedIndirectBuffer = m_convertToBackingContext->convertToBacking(indirectBuffer);
+    auto convertedIndirectBuffer = identifier(indirectBuffer);
 
     auto sendResult = send(Messages::RemoteRenderBundleEncoder::DrawIndexedIndirect(convertedIndirectBuffer, indirectOffset));
     UNUSED_VARIABLE(sendResult);
 }
 
-void RemoteRenderBundleEncoderProxy::setBindGroup(WebCore::WebGPU::Index32 index, const WebCore::WebGPU::BindGroup* bindGroup,
-    std::optional<Vector<WebCore::WebGPU::BufferDynamicOffset>>&& dynamicOffsets)
+void RemoteRenderBundleEncoderProxy::setBindGroup(uint32_t index, const ::WebGPU::BindGroup* bindGroup, std::optional<std::span<const uint32_t>> dynamicOffsets)
 {
-    std::optional<WebGPUIdentifier> convertedBindGroup;
+    std::optional<WebGPUBindGroupIdentifier> convertedBindGroup;
     if (bindGroup)
-        convertedBindGroup = m_convertToBackingContext->convertToBacking(*bindGroup);
+        convertedBindGroup = identifier(*bindGroup);
 
-    auto sendResult = send(Messages::RemoteRenderBundleEncoder::SetBindGroup(index, convertedBindGroup, dynamicOffsets));
+    auto sendResult = send(Messages::RemoteRenderBundleEncoder::SetBindGroup(index, convertedBindGroup, dynamicOffsets ? std::optional { Vector<uint32_t>(*dynamicOffsets) } : std::nullopt));
     UNUSED_VARIABLE(sendResult);
 }
 
-void RemoteRenderBundleEncoderProxy::setBindGroup(WebCore::WebGPU::Index32 index, const WebCore::WebGPU::BindGroup* bindGroup,
-    std::span<const uint32_t> dynamicOffsetsArrayBuffer,
-    WebCore::WebGPU::Size64 dynamicOffsetsDataStart,
-    WebCore::WebGPU::Size32 dynamicOffsetsDataLength)
+void RemoteRenderBundleEncoderProxy::setImmediates(uint32_t rangeOffset, std::span<const uint8_t> data)
 {
-    std::optional<WebGPUIdentifier> convertedBindGroup;
-    if (bindGroup)
-        convertedBindGroup = m_convertToBackingContext->convertToBacking(*bindGroup);
-
-    auto sendResult = send(Messages::RemoteRenderBundleEncoder::SetBindGroup(index, convertedBindGroup, Vector<WebCore::WebGPU::BufferDynamicOffset>(dynamicOffsetsArrayBuffer.subspan(dynamicOffsetsDataStart, dynamicOffsetsDataLength))));
+    Vector<uint32_t> words(data.size() / sizeof(uint32_t));
+    if (!data.empty())
+        memcpySpan(asMutableByteSpan(words.mutableSpan()), data);
+    auto sendResult = send(Messages::RemoteRenderBundleEncoder::SetImmediates(rangeOffset, WTF::move(words)));
     UNUSED_VARIABLE(sendResult);
 }
 
@@ -155,25 +149,32 @@ void RemoteRenderBundleEncoderProxy::insertDebugMarker(String&& markerLabel)
     UNUSED_VARIABLE(sendResult);
 }
 
-RefPtr<WebCore::WebGPU::RenderBundle> RemoteRenderBundleEncoderProxy::finish(const WebCore::WebGPU::RenderBundleDescriptor& descriptor)
+RefPtr<::WebGPU::RenderBundle> RemoteRenderBundleEncoderProxy::finish(const ::WebGPU::RenderBundleDescriptor& descriptor)
 {
-    Ref convertToBackingContext = m_convertToBackingContext;
-    auto convertedDescriptor = convertToBackingContext->convertToBacking(descriptor);
-    if (!convertedDescriptor)
-        return nullptr;
-
-    auto identifier = WebGPUIdentifier::generate();
-    auto sendResult = send(Messages::RemoteRenderBundleEncoder::Finish(*convertedDescriptor, identifier));
+    auto identifier = WebGPURenderBundleIdentifier::generate();
+    auto sendResult = send(Messages::RemoteRenderBundleEncoder::Finish(descriptor, identifier));
     if (sendResult != IPC::Error::NoError)
         return nullptr;
 
-    return RemoteRenderBundleProxy::create(m_parent, convertToBackingContext, identifier);
+    return RemoteRenderBundleProxy::create(m_parent, identifier);
 }
 
-void RemoteRenderBundleEncoderProxy::setLabelInternal(const String& label)
+void RemoteRenderBundleEncoderProxy::makeInvalid(String&& error)
 {
-    auto sendResult = send(Messages::RemoteRenderBundleEncoder::SetLabel(label));
+    auto sendResult = send(Messages::RemoteRenderBundleEncoder::MakeInvalid(WTF::move(error)));
     UNUSED_VARIABLE(sendResult);
+}
+
+void RemoteRenderBundleEncoderProxy::setLabel(String&& label)
+{
+    auto sendResult = send(Messages::RemoteRenderBundleEncoder::SetLabel(WTF::move(label)));
+    UNUSED_VARIABLE(sendResult);
+}
+
+bool RemoteRenderBundleEncoderProxy::isValid() const
+{
+    // The Web Process cannot know. RemoteGPU::isValid() answers it for tests.
+    RELEASE_ASSERT_NOT_REACHED();
 }
 
 } // namespace WebKit::WebGPU

@@ -48,6 +48,7 @@ struct ResourceRequestPlatformData {
     bool m_didFilterLinkDecoration { false };
     bool m_isPrivateTokenUsageByThirdPartyAllowed { false };
     bool m_wasSchemeOptimisticallyUpgraded { false };
+    ThirdPartyCookieBlockingDecision m_latchedThirdPartyCookieBlockingDecision { ThirdPartyCookieBlockingDecision::None };
 };
 
 using ResourceRequestData = Variant<ResourceRequestBase::RequestData, ResourceRequestPlatformData>;
@@ -94,14 +95,14 @@ public:
     bool encodingRequiresPlatformData() const { return m_httpBody || m_nsRequest; }
     WEBCORE_EXPORT NSURLRequest *nsURLRequest(HTTPBodyUpdatePolicy) const;
 
-    WEBCORE_EXPORT static CFStringRef NODELETE isUserInitiatedKey();
+    NODELETE WEBCORE_EXPORT static CFStringRef isUserInitiatedKey();
     WEBCORE_EXPORT ResourceRequestPlatformData getResourceRequestPlatformData() const;
     WEBCORE_EXPORT ResourceRequestData getRequestDataToSerialize() const;
     WEBCORE_EXPORT CFURLRequestRef cfURLRequest(HTTPBodyUpdatePolicy) const;
     void setStorageSession(CFURLStorageSessionRef);
 
-    WEBCORE_EXPORT static bool NODELETE httpPipeliningEnabled();
-    WEBCORE_EXPORT static void NODELETE setHTTPPipeliningEnabled(bool);
+    NODELETE WEBCORE_EXPORT static bool httpPipeliningEnabled();
+    NODELETE WEBCORE_EXPORT static void setHTTPPipeliningEnabled(bool);
 
     static bool resourcePrioritiesEnabled() { return true; }
 

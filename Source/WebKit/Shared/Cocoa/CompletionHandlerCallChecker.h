@@ -36,7 +36,7 @@ public:
 
     ~CompletionHandlerCallChecker();
 
-    void NODELETE didCallCompletionHandler();
+    NODELETE void didCallCompletionHandler();
     bool completionHandlerHasBeenCalled() const;
 
 private:

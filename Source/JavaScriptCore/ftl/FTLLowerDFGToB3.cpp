@@ -36,6 +36,7 @@
 #include "B3PatchpointValue.h"
 #include "B3SlotBaseValue.h"
 #include "B3StackmapGenerationParams.h"
+#include "BaselineJITCode.h"
 #include "BaselineJITRegisters.h"
 #include "B3ValueInlines.h"
 #include "ButterflyInlines.h"
@@ -109,8 +110,10 @@
 #include "MicrotaskCall.h"
 #include "OperandsInlines.h"
 #include "PCToCodeOriginMap.h"
+#include "ParseInt.h"
 #include "ProbeContext.h"
 #include "PropertyInlineCache.h"
+#include "ProxyObject.h"
 #include "RegExpObject.h"
 #include "ScratchRegisterAllocator.h"
 #include "SetupVarargsFrame.h"
@@ -125,13 +128,12 @@
 #include <atomic>
 #include <span>
 #include <wtf/Box.h>
-#include <wtf/GenericHashKey.h>
 #include <wtf/RecursableLambda.h>
 #include <wtf/text/MakeString.h>
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
-namespace JSC { namespace FTL {
+namespace JSC::FTL {
 
 using namespace B3;
 using namespace DFG;
@@ -216,9 +218,9 @@ public:
     {
         State* state = &m_ftlState;
 
-        CString name;
+        UTF8CString name;
         if (verboseCompilationEnabled()) {
-            name = toCString(
+            name = toUTF8CString(
                 "jsBody_", ++compileCounter, "_", codeBlock()->inferredName(),
                 "_", codeBlock()->hash());
         } else
@@ -228,7 +230,7 @@ public:
             m_proc.setNumEntrypoints(m_graph.m_numberOfEntrypoints);
 
             Ref<B3::Air::PrologueGenerator> catchPrologueGenerator = createSharedTask<B3::Air::PrologueGeneratorFunction>(
-                [](CCallHelpers& jit, B3::Air::Code& code) {
+                [](CCallHelpers& jit, B3::Air::Code& code, B3::Air::GenerationContext&) {
                     AllowMacroScratchRegisterUsage allowScratch(jit);
                     jit.addPtr(CCallHelpers::TrustedImm32(-code.frameSize()), GPRInfo::callFrameRegister, CCallHelpers::stackPointerRegister);
 
@@ -245,7 +247,7 @@ public:
             VM* vm = &this->vm();
 
             Ref<B3::Air::PrologueGenerator> mainPrologueGenerator = createSharedTask<B3::Air::PrologueGeneratorFunction>(
-                [=](CCallHelpers& jit, B3::Air::Code& code) {
+                [=](CCallHelpers& jit, B3::Air::Code& code, B3::Air::GenerationContext&) {
                     jit.emitFunctionPrologue();
 
                     AllowMacroScratchRegisterUsage allowScratch(jit);
@@ -319,6 +321,7 @@ public:
         m_callFrame = m_out.framePointer();
         m_vmValue = m_out.constIntPtr(vm);
         m_numberTag = m_out.constInt64(JSValue::NumberTag);
+        m_numberTagAsDouble = m_out.bitCast(m_numberTag, Double);
         m_notCellMask = m_out.constInt64(JSValue::NotCellMask);
 
         if (m_graph.m_codeBlock->couldBeTainted())
@@ -388,7 +391,7 @@ public:
                     case FlushedJSValue:
                         break;
                     default:
-                        DFG_CRASH(m_graph, nullptr, "Bad flush format for argument");
+                        DFG_CRASH(m_graph, nullptr, "Bad flush format for argument"_s);
                         break;
                     }
                 }
@@ -414,6 +417,11 @@ public:
         for (DFG::BasicBlock* block : preOrder)
             numberOfCompiledDFGNodes += compileBlock(block);
         m_ftlState.jitCode->setNumberOfCompiledDFGNodes(numberOfCompiledDFGNodes);
+        if (m_graph.m_plan.mode() == JITCompilationMode::FTL) {
+            CodeBlock* baseline = m_graph.m_codeBlock->alternative();
+            if (baseline && baseline->jitType() == JITType::BaselineJIT)
+                SUPPRESS_MEMORY_UNSAFE_CAST static_cast<BaselineJITCode*>(baseline->jitCode().get())->setNumberOfCompiledFTLNodes(numberOfCompiledDFGNodes);
+        }
 
         // Make sure everything is decorated. This does a bunch of deferred decorating. This has
         // to happen last because our abstract heaps are generated lazily. They have to be
@@ -469,7 +477,7 @@ private:
                     type = pointerType();
                     break;
                 default:
-                    DFG_CRASH(m_graph, node, "Bad Phi node result type");
+                    DFG_CRASH(m_graph, node, "Bad Phi node result type"_s);
                     break;
                 }
                 m_phis.add(node, m_proc.add<Value>(B3::Phi, type, Origin(node)));
@@ -871,6 +879,9 @@ private:
             break;
         case ArithAbs:
             compileArithAbs();
+            break;
+        case ArithSign:
+            compileArithSign();
             break;
         case ValuePow:
             compileValuePow();
@@ -1333,6 +1344,9 @@ private:
         case GetPrototypeOf:
             compileGetPrototypeOf();
             break;
+        case GetTypedArrayBuffer:
+            compileGetTypedArrayBuffer();
+            break;
         case GetWebAssemblyInstanceExports:
             compileGetWebAssemblyInstanceExports();
             break;
@@ -1562,6 +1576,9 @@ private:
         case ConstructForwardVarargs:
             compileCallOrConstructVarargs();
             break;
+        case CallVarargsWithSpread:
+            compileCallVarargsWithSpread();
+            break;
         case CallDirectEval:
             compileCallDirectEval();
             break;
@@ -1578,8 +1595,14 @@ private:
         case VarargsLength:
             compileVarargsLength();
             break;
+        case VarargsLengthWithSpread:
+            compileVarargsLengthWithSpread();
+            break;
         case LoadVarargs:
             compileLoadVarargs();
+            break;
+        case LoadVarargsWithSpread:
+            compileLoadVarargsWithSpread();
             break;
         case ForwardVarargs:
             compileForwardVarargs();
@@ -1639,9 +1662,6 @@ private:
             break;
         case IsNumber:
             compileIsNumber();
-            break;
-        case IsBigInt:
-            compileIsBigInt();
             break;
         case NumberIsInteger:
             compileNumberIsInteger();
@@ -1882,6 +1902,9 @@ private:
         case NewWeakSet:
             compileNewWeakSet();
             break;
+        case NewProxyObject:
+            compileNewProxyObject();
+            break;
         case SetFunctionName:
             compileSetFunctionName();
             break;
@@ -1971,9 +1994,17 @@ private:
         case DateNow:
             compileDateNow();
             break;
+        case DateGetStorage:
+            compileDateGetStorage();
+            break;
         case DateGetInt32OrNaN:
+            compileDateGetInt32OrNaN();
+            break;
+        case DateGetMilliseconds:
+            compileDateGetMilliseconds();
+            break;
         case DateGetTime:
-            compileDateGet();
+            compileDateGetTime();
             break;
         case DateSetTime:
             compileDateSet();
@@ -1984,6 +2015,9 @@ private:
             break;
         case DataViewSet:
             compileDataViewSet();
+            break;
+        case TypedArraySet:
+            compileTypedArraySet();
             break;
 
         case ResolvePromiseFirstResolving:
@@ -2060,7 +2094,7 @@ private:
             break;
 
         default:
-            DFG_CRASH(m_graph, m_node, "Unrecognized node in FTL backend");
+            DFG_CRASH(m_graph, m_node, "Unrecognized node in FTL backend"_s);
             break;
         }
 
@@ -2132,7 +2166,7 @@ private:
             ASSERT(phi->result() == NodeResultStorage);
             break;
         default:
-            DFG_CRASH(m_graph, m_node, "Bad use kind");
+            DFG_CRASH(m_graph, m_node, "Bad use kind"_s);
             break;
         }
         ValueFromBlock upsilon = m_out.anchor(upsilonValue);
@@ -2165,7 +2199,7 @@ private:
             setStorage(phi);
             break;
         default:
-            DFG_CRASH(m_graph, m_node, "Bad result type");
+            DFG_CRASH(m_graph, m_node, "Bad result type"_s);
             break;
         }
     }
@@ -2190,7 +2224,7 @@ private:
         State* state = &m_ftlState;
         patchpoint->setGenerator(
             [=] (CCallHelpers& jit, const StackmapGenerationParams& params) {
-                value.emit(jit, JSValueRegs(params[0].gpr()), state->graph.m_plan);
+                value.emit(jit, params[0].gpr(), state->graph.m_plan);
             });
         patchpoint->effects = Effects::none();
         setJSValue(patchpoint);
@@ -2318,7 +2352,7 @@ private:
         }
 
         default:
-            DFG_CRASH(m_graph, m_node, "Bad use kind");
+            DFG_CRASH(m_graph, m_node, "Bad use kind"_s);
         }
     }
 
@@ -2332,10 +2366,13 @@ private:
     {
         PatchpointValue* result = m_out.patchpoint(Double);
         result->append(value, ValueRep::SomeRegister);
-        result->append(m_out.doubleEncodeOffsetAsDouble, ValueRep::SomeRegister);
+        result->append(m_numberTagAsDouble, ValueRep::SomeRegister);
+        if (isX86_64() && !isX86_64_AVX())
+            result->clobber(RegisterSet::macroClobberedFPRs());
         result->setGenerator(
             [](CCallHelpers& jit, const StackmapGenerationParams& params) {
-                jit.add64(params[1].fpr(), params[2].fpr(), params[0].fpr());
+                AllowMacroScratchRegisterUsageIf allowScratchIf(jit, isX86_64() && !isX86_64_AVX());
+                jit.sub64(params[1].fpr(), params[2].fpr(), params[0].fpr());
             });
         result->effects = Effects::none();
         return result;
@@ -2345,13 +2382,10 @@ private:
     {
         PatchpointValue* result = m_out.patchpoint(Double);
         result->append(value, ValueRep::SomeRegister);
-        result->append(m_out.doubleEncodeOffsetAsDouble, ValueRep::SomeRegister);
-        if (isX86_64() && !isX86_64_AVX())
-            result->clobber(RegisterSet::macroClobberedFPRs());
+        result->append(m_numberTagAsDouble, ValueRep::SomeRegister);
         result->setGenerator(
             [](CCallHelpers& jit, const StackmapGenerationParams& params) {
-                AllowMacroScratchRegisterUsageIf allowScratchIf(jit, isX86_64() && !isX86_64_AVX());
-                jit.sub64(params[1].fpr(), params[2].fpr(), params[0].fpr());
+                jit.add64(params[1].fpr(), params[2].fpr(), params[0].fpr());
             });
         result->effects = Effects::none();
         return result;
@@ -2395,26 +2429,35 @@ private:
         return nullptr;
     }
 
-    LValue unboxRealNumberDouble(LValue boxed, Node* node = nullptr)
+    LValue unboxNumberAsDouble(LValue boxed, Node* node)
     {
+        LBasicBlock nanCase = m_out.newBlock();
         LBasicBlock intCase = m_out.newBlock();
+        LBasicBlock nonIntCase = m_out.newBlock();
         LBasicBlock continuation = m_out.newBlock();
 
-        LBasicBlock lastNext = m_out.insertNewBlocksBefore(intCase);
+        LBasicBlock lastNext = m_out.insertNewBlocksBefore(nanCase);
 
         LValue doubleValue = unboxDoubleAsDouble(boxed);
         ValueFromBlock fastResult = m_out.anchor(doubleValue);
-        m_out.branch(m_out.doubleEqual(doubleValue, doubleValue), usually(continuation), rarely(intCase));
+        m_out.branch(m_out.doubleEqual(doubleValue, doubleValue), usually(continuation), rarely(nanCase));
 
-        m_out.appendTo(intCase, continuation);
+        m_out.appendTo(nanCase, intCase);
         LValue boxedJSValue = m_out.bitCast(boxed, Int64);
-        speculate(BadType, noValue(), node, isNotInt32(boxedJSValue));
-        ValueFromBlock slowResult = m_out.anchor(m_out.intToDouble(unboxInt32(boxedJSValue)));
+        m_out.branch(isInt32(boxedJSValue), unsure(intCase), unsure(nonIntCase));
+
+        m_out.appendTo(intCase, nonIntCase);
+        ValueFromBlock intResult = m_out.anchor(m_out.intToDouble(unboxInt32(boxedJSValue)));
+        m_out.jump(continuation);
+
+        m_out.appendTo(nonIntCase, continuation);
+        speculate(BadType, noValue(), node, isNotNumber(boxedJSValue));
+        ValueFromBlock nanResult = m_out.anchor(doubleValue);
         m_out.jump(continuation);
 
         m_out.appendTo(continuation, lastNext);
 
-        return m_out.phi(Double, fastResult, slowResult);
+        return m_out.phi(Double, fastResult, intResult, nanResult);
     }
 
     void compileValueRep()
@@ -2436,7 +2479,7 @@ private:
         }
 
         default:
-            DFG_CRASH(m_graph, m_node, "Bad use kind");
+            DFG_CRASH(m_graph, m_node, "Bad use kind"_s);
         }
     }
 
@@ -2515,7 +2558,7 @@ private:
         }
 
         default:
-            DFG_CRASH(m_graph, m_node, "Bad use kind");
+            DFG_CRASH(m_graph, m_node, "Bad use kind"_s);
             break;
         }
     }
@@ -2655,7 +2698,7 @@ private:
         }
 
         default:
-            DFG_CRASH(m_graph, m_node, "Bad flush format");
+            DFG_CRASH(m_graph, m_node, "Bad flush format"_s);
             break;
         }
     }
@@ -2721,7 +2764,7 @@ private:
 
         m_out.appendTo(isObjectCase, scopeCase);
         ValueFromBlock fastResult = m_out.anchor(value);
-        m_out.branch(isType(value, JSTypeRange { JSType(FirstScopeType), JSType(LastScopeType) }), unsure(scopeCase), unsure(continuation));
+        m_out.branch(isType(value, JSTypeRange { JSType(FirstScopeType), JSType(LastScopeType) }), rarely(scopeCase), usually(continuation));
 
         m_out.appendTo(scopeCase, slowCase);
         ValueFromBlock scopeResult;
@@ -2746,27 +2789,6 @@ private:
     {
         JSGlobalObject* globalObject = m_graph.globalObjectFor(m_origin.semantic);
 
-#if USE(BIGINT32)
-        // FIXME: Introduce another BigInt32 code generation: binary use kinds are BigIntUse32, but result is SpecAnyInt and accepting overflow.
-        // Let's distinguish these modes based on result type information by introducing NodeResultBigInt32.
-        // https://bugs.webkit.org/show_bug.cgi?id=210957
-        // https://bugs.webkit.org/show_bug.cgi?id=211040
-        if (m_node->isBinaryUseKind(BigInt32Use)) {
-            LValue left = lowBigInt32(m_node->child1());
-            LValue right = lowBigInt32(m_node->child2());
-
-            LValue unboxedLeft = unboxBigInt32(left);
-            LValue unboxedRight = unboxBigInt32(right);
-
-            CheckValue* result = m_out.speculateAdd(unboxedLeft, unboxedRight);
-            blessSpeculation(result, BigInt32Overflow, noValue(), nullptr, m_origin);
-
-            LValue boxedResult = boxBigInt32(result);
-            setJSValue(boxedResult);
-            return;
-        }
-#endif
-
         if (m_node->isBinaryUseKind(HeapBigIntUse)) {
             LValue left = lowHeapBigInt(m_node->child1());
             LValue right = lowHeapBigInt(m_node->child2());
@@ -2787,27 +2809,6 @@ private:
     void compileValueSub()
     {
         JSGlobalObject* globalObject = m_graph.globalObjectFor(m_origin.semantic);
-
-#if USE(BIGINT32)
-        // FIXME: Introduce another BigInt32 code generation: binary use kinds are BigIntUse32, but result is SpecAnyInt and accepting overflow.
-        // Let's distinguish these modes based on result type information by introducing NodeResultBigInt32.
-        // https://bugs.webkit.org/show_bug.cgi?id=210957
-        // https://bugs.webkit.org/show_bug.cgi?id=211040
-        if (m_node->isBinaryUseKind(BigInt32Use)) {
-            LValue left = lowBigInt32(m_node->child1());
-            LValue right = lowBigInt32(m_node->child2());
-
-            LValue unboxedLeft = unboxBigInt32(left);
-            LValue unboxedRight = unboxBigInt32(right);
-
-            CheckValue* result = m_out.speculateSub(unboxedLeft, unboxedRight);
-            blessSpeculation(result, BigInt32Overflow, noValue(), nullptr, m_origin);
-
-            LValue boxedResult = boxBigInt32(result);
-            setJSValue(boxedResult);
-            return;
-        }
-#endif
 
         if (m_node->isBinaryUseKind(HeapBigIntUse)) {
             LValue left = lowHeapBigInt(m_node->child1());
@@ -2845,27 +2846,6 @@ private:
     void compileValueMul()
     {
         JSGlobalObject* globalObject = m_graph.globalObjectFor(m_origin.semantic);
-
-#if USE(BIGINT32)
-        // FIXME: Introduce another BigInt32 code generation: binary use kinds are BigIntUse32, but result is SpecAnyInt and accepting overflow.
-        // Let's distinguish these modes based on result type information by introducing NodeResultBigInt32.
-        // https://bugs.webkit.org/show_bug.cgi?id=210957
-        // https://bugs.webkit.org/show_bug.cgi?id=211040
-        if (m_node->isBinaryUseKind(BigInt32Use)) {
-            LValue left = lowBigInt32(m_node->child1());
-            LValue right = lowBigInt32(m_node->child2());
-
-            LValue unboxedLeft = unboxBigInt32(left);
-            LValue unboxedRight = unboxBigInt32(right);
-
-            CheckValue* result = m_out.speculateMul(unboxedLeft, unboxedRight);
-            blessSpeculation(result, BigInt32Overflow, noValue(), nullptr, m_origin);
-
-            LValue boxedResult = boxBigInt32(result);
-            setJSValue(boxedResult);
-            return;
-        }
-#endif
 
         if (m_node->isBinaryUseKind(HeapBigIntUse)) {
             LValue left = lowHeapBigInt(m_node->child1());
@@ -2913,10 +2893,10 @@ private:
 
                 Box<MathICGenerationState> mathICGenerationState = Box<MathICGenerationState>::create();
                 JITUnaryMathIC<Generator>* mathIC = addMathIC<Generator>(state->jitCode->common, arithProfile);
-                mathIC->m_generator = Generator(JSValueRegs(params[0].gpr()), JSValueRegs(params[1].gpr()), params.gpScratch(0));
+                mathIC->m_generator = Generator(params[0].gpr(), params[1].gpr(), params.gpScratch(0));
 
                 bool shouldEmitProfiling = false;
-                bool generatedInline = mathIC->generateInline(jit, *mathICGenerationState, shouldEmitProfiling);
+                bool generatedInline = mathIC->generateInline(jit, *mathICGenerationState, JITType::FTLJIT, shouldEmitProfiling);
 
                 if (generatedInline) {
                     ASSERT(!mathICGenerationState->slowPathJumps.empty());
@@ -2975,20 +2955,6 @@ private:
     {
         Node* node = m_node;
 
-#if USE(BIGINT32)
-        if (node->isBinaryUseKind(AnyBigIntUse)) {
-            // FIXME: This is not supported by the IC yet.
-            LValue left = lowJSValue(node->child1(), ManualOperandSpeculation);
-            LValue right = lowJSValue(node->child2(), ManualOperandSpeculation);
-            speculate(node, node->child1());
-            speculate(node, node->child2());
-
-            JSGlobalObject* globalObject = m_graph.globalObjectFor(m_origin.semantic);
-            setJSValue(vmCall(pointerType(), nonRepatchingFunction, weakPointer(globalObject), left, right));
-            return;
-        }
-#endif
-
         LValue left = lowJSValue(node->child1());
         LValue right = lowJSValue(node->child2());
 
@@ -3021,12 +2987,12 @@ private:
 
                 Box<MathICGenerationState> mathICGenerationState = Box<MathICGenerationState>::create();
                 JITBinaryMathIC<Generator>* mathIC = addMathIC<Generator>(state->jitCode->common, arithProfile);
-                mathIC->m_generator = Generator(leftOperand, rightOperand, JSValueRegs(params[0].gpr()),
-                    JSValueRegs(params[1].gpr()), JSValueRegs(params[2].gpr()), params.fpScratch(0),
+                mathIC->m_generator = Generator(leftOperand, rightOperand, params[0].gpr(),
+                    params[1].gpr(), params[2].gpr(), params.fpScratch(0),
                     params.fpScratch(1), params.gpScratch(0));
 
                 bool shouldEmitProfiling = false;
-                bool generatedInline = mathIC->generateInline(jit, *mathICGenerationState, shouldEmitProfiling);
+                bool generatedInline = mathIC->generateInline(jit, *mathICGenerationState, JITType::FTLJIT, shouldEmitProfiling);
 
                 if (generatedInline) {
                     ASSERT(!mathICGenerationState->slowPathJumps.empty());
@@ -3149,7 +3115,7 @@ private:
 
         case UntypedUse: {
             if (!isSub) {
-                DFG_CRASH(m_graph, m_node, "Bad use kind");
+                DFG_CRASH(m_graph, m_node, "Bad use kind"_s);
                 break;
             }
 
@@ -3163,7 +3129,7 @@ private:
         }
 
         default:
-            DFG_CRASH(m_graph, m_node, "Bad use kind");
+            DFG_CRASH(m_graph, m_node, "Bad use kind"_s);
             break;
         }
     }
@@ -3207,8 +3173,7 @@ private:
                     m_out.notZero32(result), usually(continuation), rarely(slowCase));
 
                 LBasicBlock lastNext = m_out.appendTo(slowCase, continuation);
-                speculate(NegativeZero, noValue(), nullptr, m_out.lessThan(left, m_out.int32Zero));
-                speculate(NegativeZero, noValue(), nullptr, m_out.lessThan(right, m_out.int32Zero));
+                speculate(NegativeZero, noValue(), nullptr, m_out.lessThan(m_out.bitOr(left, right), m_out.int32Zero));
                 m_out.jump(continuation);
                 m_out.appendTo(continuation, lastNext);
             }
@@ -3233,8 +3198,7 @@ private:
                     m_out.notZero64(result), usually(continuation), rarely(slowCase));
 
                 LBasicBlock lastNext = m_out.appendTo(slowCase, continuation);
-                speculate(NegativeZero, noValue(), nullptr, m_out.lessThan(left, m_out.int64Zero));
-                speculate(NegativeZero, noValue(), nullptr, m_out.lessThan(right, m_out.int64Zero));
+                speculate(NegativeZero, noValue(), nullptr, m_out.lessThan(m_out.bitOr(left, right), m_out.int64Zero));
                 m_out.jump(continuation);
                 m_out.appendTo(continuation, lastNext);
             }
@@ -3250,7 +3214,7 @@ private:
         }
 
         default:
-            DFG_CRASH(m_graph, m_node, "Bad use kind");
+            DFG_CRASH(m_graph, m_node, "Bad use kind"_s);
             break;
         }
     }
@@ -3258,8 +3222,6 @@ private:
     void compileValueDiv()
     {
         JSGlobalObject* globalObject = m_graph.globalObjectFor(m_origin.semantic);
-        // FIXME: add a fast path for BigInt32 here
-        // https://bugs.webkit.org/show_bug.cgi?id=211041
         if (m_node->isBinaryUseKind(HeapBigIntUse)) {
             LValue left = lowHeapBigInt(m_node->child1());
             LValue right = lowHeapBigInt(m_node->child2());
@@ -3308,8 +3270,7 @@ private:
 
                 LBasicBlock lastNext = m_out.appendTo(unsafeDenominator, continuation);
                 LValue neg2ToThe31 = m_out.constInt32(-2147483647-1);
-                speculate(Overflow, noValue(), nullptr, m_out.isZero32(denominator));
-                speculate(Overflow, noValue(), nullptr, m_out.equal(numerator, neg2ToThe31));
+                speculate(Overflow, noValue(), nullptr, m_out.bitOr(m_out.isZero32(denominator), m_out.equal(numerator, neg2ToThe31)));
                 m_out.jump(continuation);
 
                 m_out.appendTo(continuation, lastNext);
@@ -3331,7 +3292,7 @@ private:
         }
 
         default:
-            DFG_CRASH(m_graph, m_node, "Bad use kind");
+            DFG_CRASH(m_graph, m_node, "Bad use kind"_s);
             break;
         }
     }
@@ -3339,7 +3300,6 @@ private:
     void compileValueMod()
     {
         JSGlobalObject* globalObject = m_graph.globalObjectFor(m_origin.semantic);
-        // FIXME: add a BigInt32 fast path here
         if (m_node->binaryUseKind() == HeapBigIntUse) {
             LValue left = lowHeapBigInt(m_node->child1());
             LValue right = lowHeapBigInt(m_node->child2());
@@ -3349,7 +3309,7 @@ private:
             return;
         }
 
-        DFG_ASSERT(m_graph, m_node, m_node->binaryUseKind() == UntypedUse || m_node->binaryUseKind() == AnyBigIntUse, m_node->binaryUseKind());
+        DFG_ASSERT(m_graph, m_node, m_node->binaryUseKind() == UntypedUse, m_node->binaryUseKind());
         LValue left = lowJSValue(m_node->child1(), ManualOperandSpeculation);
         LValue right = lowJSValue(m_node->child2(), ManualOperandSpeculation);
         speculate(m_node, m_node->child1());
@@ -3437,8 +3397,7 @@ private:
 
                 LBasicBlock lastNext = m_out.appendTo(unsafeDenominator, continuation);
                 LValue neg2ToThe31 = m_out.constInt32(-2147483647-1);
-                speculate(Overflow, noValue(), nullptr, m_out.isZero32(denominator));
-                speculate(Overflow, noValue(), nullptr, m_out.equal(numerator, neg2ToThe31));
+                speculate(Overflow, noValue(), nullptr, m_out.bitOr(m_out.isZero32(denominator), m_out.equal(numerator, neg2ToThe31)));
                 m_out.jump(continuation);
 
                 m_out.appendTo(continuation, lastNext);
@@ -3502,7 +3461,7 @@ private:
         }
 
         default:
-            DFG_CRASH(m_graph, m_node, "Bad use kind");
+            DFG_CRASH(m_graph, m_node, "Bad use kind"_s);
             break;
         }
     }
@@ -3531,8 +3490,37 @@ private:
         }
 
         default:
-            DFG_CRASH(m_graph, m_node, "Bad use kind");
+            DFG_CRASH(m_graph, m_node, "Bad use kind"_s);
             break;
+        }
+    }
+
+    void compileArithSign()
+    {
+        JSGlobalObject* globalObject = m_graph.globalObjectFor(m_origin.semantic);
+        switch (m_node->child1().useKind()) {
+        case Int32Use: {
+            LValue value = lowInt32(m_node->child1());
+            LValue negative = m_out.aShr(value, m_out.constInt32(31));
+            LValue positive = m_out.lShr(m_out.neg(value), m_out.constInt32(31));
+            setInt32(m_out.bitOr(negative, positive));
+            break;
+        }
+
+        case DoubleRepUse: {
+            LValue value = lowDouble(m_node->child1());
+            LValue zero = m_out.constDouble(0);
+            LValue notPositive = m_out.select(m_out.doubleLessThan(value, zero), m_out.constDouble(-1), value);
+            setDouble(m_out.select(m_out.doubleGreaterThan(value, zero), m_out.constDouble(1), notPositive));
+            break;
+        }
+
+        default: {
+            DFG_ASSERT(m_graph, m_node, m_node->child1().useKind() == UntypedUse, m_node->child1().useKind());
+            LValue argument = lowJSValue(m_node->child1());
+            setDouble(vmCall(Double, operationArithSign, weakPointer(globalObject), argument));
+            break;
+        }
         }
     }
 
@@ -3583,7 +3571,6 @@ private:
     void compileValuePow()
     {
         JSGlobalObject* globalObject = m_graph.globalObjectFor(m_origin.semantic);
-        // FIXME: maybe add a fast path for BigInt32 here
         if (m_node->isBinaryUseKind(HeapBigIntUse)) {
             LValue base = lowHeapBigInt(m_node->child1());
             LValue exponent = lowHeapBigInt(m_node->child2());
@@ -3593,7 +3580,7 @@ private:
             return;
         }
 
-        ASSERT(m_node->isBinaryUseKind(UntypedUse) || m_node->isBinaryUseKind(AnyBigIntUse));
+        ASSERT(m_node->isBinaryUseKind(UntypedUse));
         LValue base = lowJSValue(m_node->child1(), ManualOperandSpeculation);
         LValue exponent = lowJSValue(m_node->child2(), ManualOperandSpeculation);
         speculate(m_node, m_node->child1());
@@ -3615,19 +3602,16 @@ private:
             LBasicBlock doubleExponentPowBlockEntry = m_out.newBlock();
             LBasicBlock nanExceptionBaseIsOne = m_out.newBlock();
             LBasicBlock nanExceptionExponentIsInfinity = m_out.newBlock();
+            LBasicBlock testBaseIsOne = m_out.newBlock();
             LBasicBlock testExponentIsOneHalf = m_out.newBlock();
             LBasicBlock handleBaseZeroExponentIsOneHalf = m_out.newBlock();
             LBasicBlock handleInfinityForExponentIsOneHalf = m_out.newBlock();
             LBasicBlock exponentIsOneHalfNormal = m_out.newBlock();
-            LBasicBlock exponentIsOneHalfInfinity = m_out.newBlock();
             LBasicBlock testExponentIsNegativeOneHalf = m_out.newBlock();
             LBasicBlock testBaseZeroExponentIsNegativeOneHalf = m_out.newBlock();
-            LBasicBlock handleBaseZeroExponentIsNegativeOneHalf = m_out.newBlock();
             LBasicBlock handleInfinityForExponentIsNegativeOneHalf = m_out.newBlock();
             LBasicBlock exponentIsNegativeOneHalfNormal = m_out.newBlock();
-            LBasicBlock exponentIsNegativeOneHalfInfinity = m_out.newBlock();
             LBasicBlock powBlock = m_out.newBlock();
-            LBasicBlock nanExceptionResultIsNaN = m_out.newBlock();
             LBasicBlock continuation = m_out.newBlock();
 
             LValue integerExponent = m_out.doubleToInt32(exponent);
@@ -3652,7 +3636,8 @@ private:
                 exponentIsNaN = m_out.doubleNotEqualOrUnordered(exponent, exponent);
             else
                 exponentIsNaN = m_out.booleanFalse;
-            m_out.branch(exponentIsNaN, rarely(nanExceptionResultIsNaN), usually(nanExceptionBaseIsOne));
+            ValueFromBlock nanResultExponentIsNaN = m_out.anchor(m_out.constDouble(PNaN));
+            m_out.branch(exponentIsNaN, rarely(continuation), usually(nanExceptionBaseIsOne));
 
             // If abs(x) is 1 and y is +infinity, the result is NaN.
             // If abs(x) is 1 and y is -infinity, the result is NaN.
@@ -3661,13 +3646,19 @@ private:
             m_out.appendTo(nanExceptionBaseIsOne, nanExceptionExponentIsInfinity);
             LValue absoluteBase = m_out.doubleAbs(base);
             LValue absoluteBaseIsOne = m_out.doubleEqual(absoluteBase, m_out.constDouble(1));
-            m_out.branch(absoluteBaseIsOne, rarely(nanExceptionExponentIsInfinity), usually(testExponentIsOneHalf));
+            m_out.branch(absoluteBaseIsOne, unsure(nanExceptionExponentIsInfinity), unsure(testExponentIsOneHalf));
 
             //     Test if abs(y) == Infinity.
-            m_out.appendTo(nanExceptionExponentIsInfinity, testExponentIsOneHalf);
+            m_out.appendTo(nanExceptionExponentIsInfinity, testBaseIsOne);
             LValue absoluteExponent = m_out.doubleAbs(exponent);
             LValue absoluteExponentIsInfinity = m_out.doubleEqual(absoluteExponent, m_out.constDouble(std::numeric_limits<double>::infinity()));
-            m_out.branch(absoluteExponentIsInfinity, rarely(nanExceptionResultIsNaN), usually(testExponentIsOneHalf));
+            ValueFromBlock nanResultExponentIsInfinity = m_out.anchor(m_out.constDouble(PNaN));
+            m_out.branch(absoluteExponentIsInfinity, rarely(continuation), usually(testBaseIsOne));
+
+            //     If x == 1 and y is neither NaN nor infinite, the result is 1.
+            m_out.appendTo(testBaseIsOne, testExponentIsOneHalf);
+            ValueFromBlock baseIsOneResult = m_out.anchor(m_out.constDouble(1));
+            m_out.branch(m_out.doubleEqual(base, m_out.constDouble(1)), unsure(continuation), unsure(testExponentIsOneHalf));
 
             // If y == 0.5 or y == -0.5, handle it through SQRT.
             // We have be carefuly with -0 and -Infinity.
@@ -3683,19 +3674,15 @@ private:
             ValueFromBlock zeroResultExponentIsOneHalf = m_out.anchor(m_out.doubleZero);
             m_out.branch(baseIsZeroExponentIsOneHalf, rarely(continuation), usually(handleInfinityForExponentIsOneHalf));
 
-            //     Test if abs(x) == Infinity.
+            //     Test if abs(x) == Infinity. If so, the result is always infinite.
             m_out.appendTo(handleInfinityForExponentIsOneHalf, exponentIsOneHalfNormal);
             LValue absoluteBaseIsInfinityOneHalf = m_out.doubleEqual(absoluteBase, m_out.constDouble(std::numeric_limits<double>::infinity()));
-            m_out.branch(absoluteBaseIsInfinityOneHalf, rarely(exponentIsOneHalfInfinity), usually(exponentIsOneHalfNormal));
+            ValueFromBlock sqrtInfinityResult = m_out.anchor(m_out.constDouble(std::numeric_limits<double>::infinity()));
+            m_out.branch(absoluteBaseIsInfinityOneHalf, rarely(continuation), usually(exponentIsOneHalfNormal));
 
             //     The exponent is 0.5, the base is finite or NaN, we can use SQRT.
-            m_out.appendTo(exponentIsOneHalfNormal, exponentIsOneHalfInfinity);
+            m_out.appendTo(exponentIsOneHalfNormal, testExponentIsNegativeOneHalf);
             ValueFromBlock sqrtResult = m_out.anchor(m_out.doubleSqrt(base));
-            m_out.jump(continuation);
-
-            //     The exponent is 0.5, the base is infinite, the result is always infinite.
-            m_out.appendTo(exponentIsOneHalfInfinity, testExponentIsNegativeOneHalf);
-            ValueFromBlock sqrtInfinityResult = m_out.anchor(m_out.constDouble(std::numeric_limits<double>::infinity()));
             m_out.jump(continuation);
 
             //     Test if y == -0.5
@@ -3704,40 +3691,29 @@ private:
             m_out.branch(exponentIsNegativeOneHalf, rarely(testBaseZeroExponentIsNegativeOneHalf), usually(powBlock));
 
             //     Handle x == -0.
-            m_out.appendTo(testBaseZeroExponentIsNegativeOneHalf, handleBaseZeroExponentIsNegativeOneHalf);
+            m_out.appendTo(testBaseZeroExponentIsNegativeOneHalf, handleInfinityForExponentIsNegativeOneHalf);
             LValue baseIsZeroExponentIsNegativeOneHalf = m_out.doubleEqual(base, m_out.doubleZero);
-            m_out.branch(baseIsZeroExponentIsNegativeOneHalf, rarely(handleBaseZeroExponentIsNegativeOneHalf), usually(handleInfinityForExponentIsNegativeOneHalf));
-
-            m_out.appendTo(handleBaseZeroExponentIsNegativeOneHalf, handleInfinityForExponentIsNegativeOneHalf);
             ValueFromBlock oneOverSqrtZeroResult = m_out.anchor(m_out.constDouble(std::numeric_limits<double>::infinity()));
-            m_out.jump(continuation);
+            m_out.branch(baseIsZeroExponentIsNegativeOneHalf, rarely(continuation), usually(handleInfinityForExponentIsNegativeOneHalf));
 
-            //     Test if abs(x) == Infinity.
+            //     Test if abs(x) == Infinity. If so, the result is always zero.
             m_out.appendTo(handleInfinityForExponentIsNegativeOneHalf, exponentIsNegativeOneHalfNormal);
             LValue absoluteBaseIsInfinityNegativeOneHalf = m_out.doubleEqual(absoluteBase, m_out.constDouble(std::numeric_limits<double>::infinity()));
-            m_out.branch(absoluteBaseIsInfinityNegativeOneHalf, rarely(exponentIsNegativeOneHalfInfinity), usually(exponentIsNegativeOneHalfNormal));
+            ValueFromBlock oneOverSqrtInfinityResult = m_out.anchor(m_out.doubleZero);
+            m_out.branch(absoluteBaseIsInfinityNegativeOneHalf, rarely(continuation), usually(exponentIsNegativeOneHalfNormal));
 
             //     The exponent is -0.5, the base is finite or NaN, we can use 1/SQRT.
-            m_out.appendTo(exponentIsNegativeOneHalfNormal, exponentIsNegativeOneHalfInfinity);
+            m_out.appendTo(exponentIsNegativeOneHalfNormal, powBlock);
             LValue sqrtBase = m_out.doubleSqrt(base);
             ValueFromBlock oneOverSqrtResult = m_out.anchor(m_out.div(m_out.constDouble(1.), sqrtBase));
             m_out.jump(continuation);
 
-            //     The exponent is -0.5, the base is infinite, the result is always zero.
-            m_out.appendTo(exponentIsNegativeOneHalfInfinity, powBlock);
-            ValueFromBlock oneOverSqrtInfinityResult = m_out.anchor(m_out.doubleZero);
-            m_out.jump(continuation);
-
-            m_out.appendTo(powBlock, nanExceptionResultIsNaN);
+            m_out.appendTo(powBlock, continuation);
             ValueFromBlock powResult = m_out.anchor(m_out.doubleStdPow(base, exponent));
             m_out.jump(continuation);
 
-            m_out.appendTo(nanExceptionResultIsNaN, continuation);
-            ValueFromBlock pureNan = m_out.anchor(m_out.constDouble(PNaN));
-            m_out.jump(continuation);
-
             m_out.appendTo(continuation, lastNext);
-            setDouble(m_out.phi(Double, powDoubleIntResult, zeroResultExponentIsOneHalf, sqrtResult, sqrtInfinityResult, oneOverSqrtZeroResult, oneOverSqrtResult, oneOverSqrtInfinityResult, powResult, pureNan));
+            setDouble(m_out.phi(Double, powDoubleIntResult, nanResultExponentIsNaN, nanResultExponentIsInfinity, baseIsOneResult, zeroResultExponentIsOneHalf, sqrtResult, sqrtInfinityResult, oneOverSqrtZeroResult, oneOverSqrtResult, oneOverSqrtInfinityResult, powResult));
         }
     }
 
@@ -3967,7 +3943,7 @@ private:
         }
 
         default:
-            DFG_CRASH(m_graph, m_node, "Bad use kind");
+            DFG_CRASH(m_graph, m_node, "Bad use kind"_s);
             break;
         }
     }
@@ -3976,19 +3952,6 @@ private:
     {
         JSGlobalObject* globalObject = m_graph.globalObjectFor(m_origin.semantic);
 
-#if USE(BIGINT32)
-        if (m_node->child1().useKind() == BigInt32Use) {
-            LValue operand = lowBigInt32(m_node->child1());
-            // The following trick relies on details of the representation of BigInt32, and will have to be updated if we move bits around.
-            static_assert(JSValue::BigInt32Tag == 0x12);
-            static_assert(JSValue::BigInt32Mask == static_cast<int64_t>(0xfffe000000000012));
-            uint64_t maskForBigInt32Bits = 0x0000ffffffff0000;
-            LValue result = m_out.bitXor(operand, m_out.constInt64(maskForBigInt32Bits));
-            setJSValue(result);
-            return;
-        }
-#endif
-
         if (m_node->child1().useKind() == HeapBigIntUse) {
             LValue operand = lowHeapBigInt(m_node->child1());
             LValue result = vmCall(pointerType(), operationBitNotHeapBigInt, weakPointer(globalObject), operand);
@@ -3996,7 +3959,7 @@ private:
             return;
         }
 
-        DFG_ASSERT(m_graph, m_node, m_node->child1().useKind() == UntypedUse || m_node->child1().useKind() == AnyBigIntUse);
+        DFG_ASSERT(m_graph, m_node, m_node->child1().useKind() == UntypedUse);
         LValue operand = lowJSValue(m_node->child1(), ManualOperandSpeculation);
         speculate(m_node, m_node->child1());
         LValue result = vmCall(Int64, operationValueBitNot, weakPointer(globalObject), operand);
@@ -4011,17 +3974,6 @@ private:
     void compileValueBitAnd()
     {
         JSGlobalObject* globalObject = m_graph.globalObjectFor(m_origin.semantic);
-
-#if USE(BIGINT32)
-        if (m_node->isBinaryUseKind(BigInt32Use)) {
-            LValue left = lowBigInt32(m_node->child1());
-            LValue right = lowBigInt32(m_node->child2());
-            // No need to unbox, since the tagging is not affected by bitAnd
-            LValue result = m_out.bitAnd(left, right);
-            setJSValue(result);
-            return;
-        }
-#endif
 
         if (m_node->isBinaryUseKind(HeapBigIntUse)) {
             LValue left = lowHeapBigInt(m_node->child1());
@@ -4044,17 +3996,6 @@ private:
     {
         JSGlobalObject* globalObject = m_graph.globalObjectFor(m_origin.semantic);
 
-#if USE(BIGINT32)
-        if (m_node->isBinaryUseKind(BigInt32Use)) {
-            LValue left = lowBigInt32(m_node->child1());
-            LValue right = lowBigInt32(m_node->child2());
-            // No need to unbox, since the tagging is not affected by bitAnd
-            LValue result = m_out.bitOr(left, right);
-            setJSValue(result);
-            return;
-        }
-#endif
-
         if (m_node->isBinaryUseKind(HeapBigIntUse)) {
             LValue left = lowHeapBigInt(m_node->child1());
             LValue right = lowHeapBigInt(m_node->child2());
@@ -4076,17 +4017,6 @@ private:
     {
         JSGlobalObject* globalObject = m_graph.globalObjectFor(m_origin.semantic);
 
-#if USE(BIGINT32)
-        if (m_node->isBinaryUseKind(BigInt32Use)) {
-            LValue left = lowBigInt32(m_node->child1());
-            LValue right = lowBigInt32(m_node->child2());
-            LValue resultMissingTag = m_out.bitXor(left, right);
-            LValue result = m_out.bitOr(resultMissingTag, m_out.constInt64(JSValue::BigInt32Tag));
-            setJSValue(result);
-            return;
-        }
-#endif
-
         if (m_node->isBinaryUseKind(HeapBigIntUse)) {
             LValue left = lowHeapBigInt(m_node->child1());
             LValue right = lowHeapBigInt(m_node->child2());
@@ -4107,24 +4037,6 @@ private:
     void compileValueBitRShift()
     {
         JSGlobalObject* globalObject = m_graph.globalObjectFor(m_origin.semantic);
-
-#if USE(BIGINT32)
-        if (m_node->isBinaryUseKind(AnyBigIntUse) || m_node->isBinaryUseKind(BigInt32Use)) {
-            // FIXME: do something smarter here
-            // Things are a bit tricky because a right-shift by a negative number is a left-shift for BigInts.
-            // So even a right shift can overflow.
-            // https://bugs.webkit.org/show_bug.cgi?id=210847
-
-            LValue left = lowJSValue(m_node->child1(), ManualOperandSpeculation);
-            LValue right = lowJSValue(m_node->child2(), ManualOperandSpeculation);
-            speculate(m_node, m_node->child1());
-            speculate(m_node, m_node->child2());
-
-            LValue result = vmCall(pointerType(), operationValueBitRShift, weakPointer(globalObject), left, right);
-            setJSValue(result);
-            return;
-        }
-#endif // USE(BIGINT32)
 
         if (m_node->isBinaryUseKind(HeapBigIntUse)) {
             LValue left = lowHeapBigInt(m_node->child1());
@@ -4155,7 +4067,6 @@ private:
     void compileValueBitLShift()
     {
         JSGlobalObject* globalObject = m_graph.globalObjectFor(m_origin.semantic);
-        // FIXME: consider adding a fast path for BigInt32 here.
         if (m_node->isBinaryUseKind(HeapBigIntUse)) {
             LValue left = lowHeapBigInt(m_node->child1());
             LValue right = lowHeapBigInt(m_node->child2());
@@ -4165,7 +4076,7 @@ private:
             return;
         }
 
-        DFG_ASSERT(m_graph, m_node, m_node->isBinaryUseKind(UntypedUse) || m_node->isBinaryUseKind(AnyBigIntUse) || m_node->isBinaryUseKind(BigInt32Use));
+        DFG_ASSERT(m_graph, m_node, m_node->isBinaryUseKind(UntypedUse));
         emitBinaryBitOpSnippet<JITLeftShiftGenerator>(operationValueBitLShift);
     }
 
@@ -4244,7 +4155,7 @@ private:
         }
 
         default:
-            DFG_CRASH(m_graph, m_node, "Bad use kind");
+            DFG_CRASH(m_graph, m_node, "Bad use kind"_s);
             return;
         }
     }
@@ -4287,14 +4198,14 @@ private:
             LValue cell = lowCell(m_node->child1());
 
             speculate(
-                BadConstantValue, jsValueValue(cell), m_node->child1().node(),
+                m_node->checkIsConstantExitKind(), jsValueValue(cell), m_node->child1().node(),
                 m_out.notEqual(cell, weakPointer(m_node->cellOperand()->cell())));
         } else {
             LValue value = lowJSValue(m_node->child1());
 
             ASSERT(!m_node->constant()->value().isCell() || !m_node->constant()->value());
             speculate(
-                BadConstantValue, jsValueValue(value), m_node->child1().node(),
+                m_node->checkIsConstantExitKind(), jsValueValue(value), m_node->child1().node(),
                 m_out.notEqual(value, m_out.constInt64(JSValue::encode(m_node->constant()->value()))));
         }
     }
@@ -4320,7 +4231,6 @@ private:
         patchpoint->setGenerator(
             [=] (CCallHelpers& jit, const StackmapGenerationParams& params) {
                 JIT_COMMENT(jit, "AssertNotEmpty");
-                AllowMacroScratchRegisterUsage allowScratch(jit);
                 GPRReg input = params[0].gpr();
                 CCallHelpers::Jump done = jit.branchIfNotEmpty(input);
                 jit.breakpoint();
@@ -4416,7 +4326,7 @@ private:
             vmCall(pointerType(), operationEnsureArrayStorage, m_vmValue, cell);
             break;
         default:
-            DFG_CRASH(m_graph, m_node, "Bad array type");
+            DFG_CRASH(m_graph, m_node, "Bad array type"_s);
             break;
         }
 
@@ -4487,7 +4397,7 @@ private:
         }
 
         default:
-            DFG_CRASH(m_graph, m_node, "Bad use kind");
+            DFG_CRASH(m_graph, m_node, "Bad use kind"_s);
             return;
         }
     }
@@ -4556,7 +4466,7 @@ private:
     void compileGetByValMegamorphic()
     {
         JSGlobalObject* globalObject = m_graph.globalObjectFor(m_origin.semantic);
-        LValue object = lowObject(m_graph.child(m_node, 0));
+        LValue base = lowCell(m_graph.child(m_node, 0));
         UseKind subscriptUseKind = m_graph.child(m_node, 1).useKind();
         bool propertyIsString = subscriptUseKind == StringUse;
         bool propertyIsSymbol = subscriptUseKind == SymbolUse;
@@ -4577,7 +4487,7 @@ private:
         bool needsRopeCase = !propertyIsSymbol && canBeRope(m_graph.child(m_node, 1));
 
         PatchpointValue* patchpoint = m_out.patchpoint(Int64);
-        patchpoint->appendSomeRegister(object);
+        patchpoint->appendSomeRegister(base);
         patchpoint->appendSomeRegister(subscript);
         patchpoint->append(m_notCellMask, ValueRep::lateReg(GPRInfo::notCellMaskRegister));
         patchpoint->append(m_numberTag, ValueRep::lateReg(GPRInfo::numberTagRegister));
@@ -4612,7 +4522,11 @@ private:
 
             CCallHelpers::JumpList slowCases = jit.loadCacheableIdentifierImpl(subscriptGPR, scratch4GPR, propertyIsString, propertyIsSymbol, needsRopeCase);
 
-            slowCases.append(jit.loadMegamorphicProperty(state->vm(), baseGPR, scratch4GPR, nullptr, resultGPR, scratch1GPR, scratch2GPR, scratch3GPR));
+            jit.move(baseGPR, scratch1GPR);
+            auto notString = jit.branchIfNotString(baseGPR);
+            jit.move(CCallHelpers::TrustedImmPtr(globalObject->stringPrototype()), scratch1GPR);
+            notString.link(jit);
+            slowCases.append(jit.loadMegamorphicProperty(state->vm(), baseGPR, scratch1GPR, scratch4GPR, nullptr, resultGPR, scratch1GPR, scratch2GPR, scratch3GPR));
             CCallHelpers::Label doneForSlow = jit.label();
 
             params.addLatePath([=](CCallHelpers& jit) {
@@ -4756,7 +4670,7 @@ private:
         patchpoint->append(m_notCellMask, ValueRep::lateReg(GPRInfo::notCellMaskRegister));
         patchpoint->append(m_numberTag, ValueRep::lateReg(GPRInfo::numberTagRegister));
         patchpoint->clobber(RegisterSet::macroClobberedGPRs());
-        patchpoint->numGPScratchRegisters = Options::useHandlerICInFTL() ? 1 : 0;
+        patchpoint->clobber(RegisterSet::macroClobberedFPRs());
 
         RefPtr<PatchpointExceptionHandle> exceptionHandle = preparePatchpointForExceptions(patchpoint);
 
@@ -4780,12 +4694,11 @@ private:
             GPRReg baseGPR = params[1].gpr();
             GPRReg thisValueGPR = params[2].gpr();
             GPRReg propertyGPR = params[3].gpr();
-            GPRReg propertyCacheGPR = Options::useHandlerICInFTL() ? params.gpScratch(0) : InvalidGPRReg;
 
             auto* propertyCache = state->addPropertyInlineCache();
             auto generator = Box<JITGetByValWithThisGenerator>::create(
                 jit.codeBlock(), propertyCache, JITType::FTLJIT, nodeSemanticOrigin, callSiteIndex, AccessType::GetByValWithThis,
-                params.unavailableRegisters(), JSValueRegs(baseGPR), JSValueRegs(propertyGPR), JSValueRegs(thisValueGPR), JSValueRegs(resultGPR), InvalidGPRReg, propertyCacheGPR);
+                params.unavailableRegisters(), baseGPR, propertyGPR, thisValueGPR, resultGPR, InvalidGPRReg, InvalidGPRReg);
 
             generator->propertyCache()->propertyIsString = propertyIsString;
             generator->propertyCache()->propertyIsInt32 = propertyIsInt32;
@@ -4803,23 +4716,14 @@ private:
 
                 if (notCell.isSet())
                     notCell.link(&jit);
-                if (!Options::useHandlerICInFTL())
-                    generator->slowPathJump().link(&jit);
+                generator->slowPathJump().link(&jit);
                 CCallHelpers::Label slowPathBegin = jit.label();
                 CCallHelpers::Call slowPathCall;
-                if (Options::useHandlerICInFTL()) {
-                    jit.move(CCallHelpers::TrustedImmPtr(generator->propertyCache()), propertyCacheGPR);
-                    downcast<HandlerPropertyInlineCache>(*generator->propertyCache()).m_slowOperation = operationGetByValWithThisOptimize;
-                    slowPathCall = callOperation(
-                        *state, params.unavailableRegisters(), jit, nodeSemanticOrigin,
-                        exceptions.get(), CCallHelpers::Address(propertyCacheGPR, HandlerPropertyInlineCache::offsetOfSlowOperation()), resultGPR,
-                        baseGPR, propertyGPR, thisValueGPR, propertyCacheGPR, CCallHelpers::TrustedImmPtr(nullptr)).call();
-                } else {
-                    slowPathCall = callOperation(
-                        *state, params.unavailableRegisters(), jit, nodeSemanticOrigin,
-                        exceptions.get(), operationGetByValWithThisOptimize, resultGPR,
-                        baseGPR, propertyGPR, thisValueGPR, CCallHelpers::TrustedImmPtr(generator->propertyCache()), CCallHelpers::TrustedImmPtr(nullptr)).call();
-                }
+                downcast<RepatchingPropertyInlineCache>(*generator->propertyCache()).m_slowOperation = operationGetByValWithThisOptimize;
+                slowPathCall = callOperation(
+                    *state, params.unavailableRegisters(), jit, nodeSemanticOrigin,
+                    exceptions.get(), operationGetByValWithThisOptimize, resultGPR,
+                    baseGPR, propertyGPR, thisValueGPR, CCallHelpers::TrustedImmPtr(generator->propertyCache()), CCallHelpers::TrustedImmPtr(nullptr)).call();
                 jit.jump().linkTo(done, &jit);
 
                 generator->reportSlowPathCall(slowPathBegin, slowPathCall);
@@ -4912,7 +4816,6 @@ private:
         patchpoint->append(m_notCellMask, ValueRep::lateReg(GPRInfo::notCellMaskRegister));
         patchpoint->append(m_numberTag, ValueRep::lateReg(GPRInfo::numberTagRegister));
         patchpoint->clobber(RegisterSet::macroClobberedGPRs());
-        patchpoint->numGPScratchRegisters = Options::useHandlerICInFTL() ? 1 : 0;
 
         RefPtr<PatchpointExceptionHandle> exceptionHandle = preparePatchpointForExceptions(patchpoint);
 
@@ -4936,12 +4839,11 @@ private:
                 GPRReg resultGPR = params[0].gpr();
                 GPRReg baseGPR = params[1].gpr();
                 GPRReg propertyGPR = params[2].gpr();
-                GPRReg propertyCacheGPR = Options::useHandlerICInFTL() ? params.gpScratch(0) : InvalidGPRReg;
 
                 auto* propertyCache = state->addPropertyInlineCache();
                 auto generator = Box<JITGetByValGenerator>::create(
                     jit.codeBlock(), propertyCache, JITType::FTLJIT, nodeSemanticOrigin, callSiteIndex, AccessType::GetPrivateName,
-                    params.unavailableRegisters(), JSValueRegs(baseGPR), JSValueRegs(propertyGPR), JSValueRegs(resultGPR), InvalidGPRReg, propertyCacheGPR);
+                    params.unavailableRegisters(), baseGPR, propertyGPR, resultGPR, InvalidGPRReg, InvalidGPRReg);
 
                 CCallHelpers::Jump notCell;
                 if (!baseIsCell)
@@ -4955,23 +4857,14 @@ private:
 
                     if (notCell.isSet())
                         notCell.link(&jit);
-                    if (!Options::useHandlerICInFTL())
-                        generator->slowPathJump().link(&jit);
+                    generator->slowPathJump().link(&jit);
                     CCallHelpers::Label slowPathBegin = jit.label();
                     CCallHelpers::Call slowPathCall;
-                    if (Options::useHandlerICInFTL()) {
-                        jit.move(CCallHelpers::TrustedImmPtr(generator->propertyCache()), propertyCacheGPR);
-                        downcast<HandlerPropertyInlineCache>(*generator->propertyCache()).m_slowOperation = operationGetPrivateNameOptimize;
-                        slowPathCall = callOperation(
-                            *state, params.unavailableRegisters(), jit, nodeSemanticOrigin,
-                            exceptions.get(), CCallHelpers::Address(propertyCacheGPR, HandlerPropertyInlineCache::offsetOfSlowOperation()), resultGPR,
-                            baseGPR, propertyGPR, propertyCacheGPR).call();
-                    } else {
-                        slowPathCall = callOperation(
-                            *state, params.unavailableRegisters(), jit, nodeSemanticOrigin,
-                            exceptions.get(), operationGetPrivateNameOptimize, resultGPR,
-                            baseGPR, propertyGPR, CCallHelpers::TrustedImmPtr(generator->propertyCache())).call();
-                    }
+                    downcast<RepatchingPropertyInlineCache>(*generator->propertyCache()).m_slowOperation = operationGetPrivateNameOptimize;
+                    slowPathCall = callOperation(
+                        *state, params.unavailableRegisters(), jit, nodeSemanticOrigin,
+                        exceptions.get(), operationGetPrivateNameOptimize, resultGPR,
+                        baseGPR, propertyGPR, CCallHelpers::TrustedImmPtr(generator->propertyCache())).call();
                     jit.jump().linkTo(done, &jit);
 
                     generator->reportSlowPathCall(slowPathBegin, slowPathCall);
@@ -5056,7 +4949,6 @@ private:
         patchpoint->append(m_notCellMask, ValueRep::lateReg(GPRInfo::notCellMaskRegister));
         patchpoint->append(m_numberTag, ValueRep::lateReg(GPRInfo::numberTagRegister));
         patchpoint->clobber(RegisterSet::macroClobberedGPRs());
-        patchpoint->numGPScratchRegisters = Options::useHandlerICInFTL() ? 1 : 0;
 
         RefPtr<PatchpointExceptionHandle> exceptionHandle = preparePatchpointForExceptions(patchpoint);
 
@@ -5079,12 +4971,11 @@ private:
 
             GPRReg baseGPR = params[0].gpr();
             GPRReg brandGPR = params[1].gpr();
-            GPRReg propertyCacheGPR = Options::useHandlerICInFTL() ? params.gpScratch(0) : InvalidGPRReg;
 
             auto* propertyCache = state->addPropertyInlineCache();
             auto generator = Box<JITPrivateBrandAccessGenerator>::create(
                 jit.codeBlock(), propertyCache, JITType::FTLJIT, nodeSemanticOrigin, callSiteIndex, accessType,
-                params.unavailableRegisters(), JSValueRegs(baseGPR), JSValueRegs(brandGPR), propertyCacheGPR);
+                params.unavailableRegisters(), baseGPR, brandGPR, InvalidGPRReg);
 
             CCallHelpers::Jump notCell;
             if (!baseIsCell)
@@ -5110,23 +5001,14 @@ private:
 
                 if (notCell.isSet())
                     notCell.link(&jit);
-                if (!Options::useHandlerICInFTL())
-                    generator->slowPathJump().link(&jit);
+                generator->slowPathJump().link(&jit);
                 CCallHelpers::Label slowPathBegin = jit.label();
                 CCallHelpers::Call slowPathCall;
-                if (Options::useHandlerICInFTL()) {
-                    jit.move(CCallHelpers::TrustedImmPtr(generator->propertyCache()), propertyCacheGPR);
-                    downcast<HandlerPropertyInlineCache>(*generator->propertyCache()).m_slowOperation = appropriatePrivateAccessFunction(accessType);
-                    slowPathCall = callOperation(
-                        *state, params.unavailableRegisters(), jit, nodeSemanticOrigin,
-                        exceptions.get(), CCallHelpers::Address(propertyCacheGPR, HandlerPropertyInlineCache::offsetOfSlowOperation()), InvalidGPRReg,
-                        baseGPR, brandGPR, propertyCacheGPR).call();
-                } else {
-                    slowPathCall = callOperation(
-                        *state, params.unavailableRegisters(), jit, nodeSemanticOrigin,
-                        exceptions.get(), appropriatePrivateAccessFunction(accessType), InvalidGPRReg,
-                        baseGPR, brandGPR, CCallHelpers::TrustedImmPtr(generator->propertyCache())).call();
-                }
+                downcast<RepatchingPropertyInlineCache>(*generator->propertyCache()).m_slowOperation = appropriatePrivateAccessFunction(accessType);
+                slowPathCall = callOperation(
+                    *state, params.unavailableRegisters(), jit, nodeSemanticOrigin,
+                    exceptions.get(), appropriatePrivateAccessFunction(accessType), InvalidGPRReg,
+                    baseGPR, brandGPR, CCallHelpers::TrustedImmPtr(generator->propertyCache())).call();
                 jit.jump().linkTo(done, &jit);
 
                 generator->reportSlowPathCall(slowPathBegin, slowPathCall);
@@ -5301,7 +5183,6 @@ private:
         patchpoint->append(m_notCellMask, ValueRep::lateReg(GPRInfo::notCellMaskRegister));
         patchpoint->append(m_numberTag, ValueRep::lateReg(GPRInfo::numberTagRegister));
         patchpoint->clobber(RegisterSet::macroClobberedGPRs());
-        patchpoint->numGPScratchRegisters = Options::useHandlerICInFTL() ? 1 : 0;
 
         RefPtr<PatchpointExceptionHandle> exceptionHandle = preparePatchpointForExceptions(patchpoint);
 
@@ -5326,12 +5207,11 @@ private:
             GPRReg baseGPR = params[0].gpr();
             GPRReg propertyGPR = params[1].gpr();
             GPRReg valueGPR = params[2].gpr();
-            GPRReg propertyCacheGPR = Options::useHandlerICInFTL() ? params.gpScratch(0) : InvalidGPRReg;
 
             auto* propertyCache = state->addPropertyInlineCache();
             auto generator = Box<JITPutByValGenerator>::create(
                 jit.codeBlock(), propertyCache, JITType::FTLJIT, nodeSemanticOrigin, callSiteIndex, privateFieldPutKind.isDefine() ? AccessType::DefinePrivateNameByVal : AccessType::SetPrivateNameByVal,
-                params.unavailableRegisters(), JSValueRegs(baseGPR), JSValueRegs(propertyGPR), JSValueRegs(valueGPR), InvalidGPRReg, propertyCacheGPR);
+                params.unavailableRegisters(), baseGPR, propertyGPR, valueGPR, InvalidGPRReg, InvalidGPRReg);
 
             generator->propertyCache()->propertyIsSymbol = true;
 
@@ -5341,23 +5221,14 @@ private:
             params.addLatePath([=] (CCallHelpers& jit) {
                 AllowMacroScratchRegisterUsage allowScratch(jit);
 
-                if (!Options::useHandlerICInFTL())
-                    generator->slowPathJump().link(&jit);
+                generator->slowPathJump().link(&jit);
                 CCallHelpers::Label slowPathBegin = jit.label();
                 CCallHelpers::Call slowPathCall;
-                if (Options::useHandlerICInFTL()) {
-                    jit.move(CCallHelpers::TrustedImmPtr(generator->propertyCache()), propertyCacheGPR);
-                    downcast<HandlerPropertyInlineCache>(*generator->propertyCache()).m_slowOperation = operation;
-                    slowPathCall = callOperation(
-                        *state, params.unavailableRegisters(), jit, nodeSemanticOrigin,
-                        exceptions.get(), CCallHelpers::Address(propertyCacheGPR, HandlerPropertyInlineCache::offsetOfSlowOperation()), InvalidGPRReg,
-                        baseGPR, propertyGPR, valueGPR, propertyCacheGPR, CCallHelpers::TrustedImmPtr(nullptr)).call();
-                } else {
-                    slowPathCall = callOperation(
-                        *state, params.unavailableRegisters(), jit, nodeSemanticOrigin,
-                        exceptions.get(), operation, InvalidGPRReg,
-                        baseGPR, propertyGPR, valueGPR, CCallHelpers::TrustedImmPtr(generator->propertyCache()), CCallHelpers::TrustedImmPtr(nullptr)).call();
-                }
+                downcast<RepatchingPropertyInlineCache>(*generator->propertyCache()).m_slowOperation = operation;
+                slowPathCall = callOperation(
+                    *state, params.unavailableRegisters(), jit, nodeSemanticOrigin,
+                    exceptions.get(), operation, InvalidGPRReg,
+                    baseGPR, propertyGPR, valueGPR, CCallHelpers::TrustedImmPtr(generator->propertyCache()), CCallHelpers::TrustedImmPtr(nullptr)).call();
                 jit.jump().linkTo(done, &jit);
 
                 generator->reportSlowPathCall(slowPathBegin, slowPathCall);
@@ -5526,7 +5397,7 @@ private:
                 setDouble(toIntegerOrInfinity(lowDouble(operand)));
                 break;
             default:
-                DFG_CRASH(m_graph, m_node, "Bad result type");
+                DFG_CRASH(m_graph, m_node, "Bad result type"_s);
                 break;
             }
             return;
@@ -5593,6 +5464,17 @@ private:
             vmCall(Void, operationDefineDataPropertySymbol, weakPointer(globalObject), base, property, value, attributes);
             break;
         }
+        case Int32Use: {
+            LValue property = boxInt32(lowInt32(propertyEdge));
+            vmCall(Void, operationDefineDataProperty, weakPointer(globalObject), base, property, value, attributes);
+            break;
+        }
+        case NumberUse: {
+            LValue property = lowJSValue(propertyEdge, ManualOperandSpeculation);
+            FTL_TYPE_CHECK(jsValueValue(property), propertyEdge, SpecBytecodeNumber, isNotNumber(property, provenType(propertyEdge)));
+            vmCall(Void, operationDefineDataProperty, weakPointer(globalObject), base, property, value, attributes);
+            break;
+        }
         case UntypedUse: {
             LValue property = lowJSValue(propertyEdge);
             vmCall(Void, operationDefineDataProperty, weakPointer(globalObject), base, property, value, attributes);
@@ -5603,11 +5485,33 @@ private:
         }
     }
 
+    LValue lowEncodedPropertyKey(Edge edge)
+    {
+        switch (edge.useKind()) {
+        case StringUse:
+            return lowString(edge);
+        case SymbolUse:
+            return lowSymbol(edge);
+        case Int32Use:
+            return boxInt32(lowInt32(edge));
+        case NumberUse: {
+            LValue key = lowJSValue(edge, ManualOperandSpeculation);
+            FTL_TYPE_CHECK(jsValueValue(key), edge, SpecBytecodeNumber, isNotNumber(key, provenType(edge)));
+            return key;
+        }
+        case UntypedUse:
+            return lowJSValue(edge);
+        default:
+            RELEASE_ASSERT_NOT_REACHED();
+            return nullptr;
+        }
+    }
+
     void compileObjectDefineProperty()
     {
         JSGlobalObject* globalObject = m_graph.globalObjectFor(m_origin.semantic);
         LValue target = lowObject(m_node->child1());
-        LValue key = lowJSValue(m_node->child2());
+        LValue key = lowEncodedPropertyKey(m_node->child2());
         LValue descriptor = lowObject(m_node->child3());
         vmCall(Void, operationObjectDefineProperty, weakPointer(globalObject), target, key, descriptor);
     }
@@ -5618,7 +5522,7 @@ private:
         ASSERT(m_node->op() == ObjectDefinePropertyFromFields);
         ASSERT(m_graph.varArgNumChildren(m_node) == 8);
         LValue target = lowObject(m_graph.varArgChild(m_node, 0));
-        LValue key = lowJSValue(m_graph.varArgChild(m_node, 1));
+        LValue key = lowEncodedPropertyKey(m_graph.varArgChild(m_node, 1));
 
         constexpr size_t scratchSize = sizeof(EncodedJSValue) * Node::numberOfDescriptorSlots;
         ScratchBuffer* scratchBuffer = vm().scratchBufferForSize(scratchSize);
@@ -5653,6 +5557,17 @@ private:
             vmCall(Void, operationDefineAccessorPropertySymbol, weakPointer(globalObject), base, property, getter, setter, attributes);
             break;
         }
+        case Int32Use: {
+            LValue property = boxInt32(lowInt32(propertyEdge));
+            vmCall(Void, operationDefineAccessorProperty, weakPointer(globalObject), base, property, getter, setter, attributes);
+            break;
+        }
+        case NumberUse: {
+            LValue property = lowJSValue(propertyEdge, ManualOperandSpeculation);
+            FTL_TYPE_CHECK(jsValueValue(property), propertyEdge, SpecBytecodeNumber, isNotNumber(property, provenType(propertyEdge)));
+            vmCall(Void, operationDefineAccessorProperty, weakPointer(globalObject), base, property, getter, setter, attributes);
+            break;
+        }
         case UntypedUse: {
             LValue property = lowJSValue(propertyEdge);
             vmCall(Void, operationDefineAccessorProperty, weakPointer(globalObject), base, property, getter, setter, attributes);
@@ -5671,10 +5586,9 @@ private:
         PatchpointValue* patchpoint = m_out.patchpoint(Void);
         patchpoint->appendSomeRegister(base);
         patchpoint->appendSomeRegister(value);
-        patchpoint->append(m_notCellMask, ValueRep::reg(GPRInfo::notCellMaskRegister));
-        patchpoint->append(m_numberTag, ValueRep::reg(GPRInfo::numberTagRegister));
+        patchpoint->append(m_notCellMask, ValueRep::lateReg(GPRInfo::notCellMaskRegister));
+        patchpoint->append(m_numberTag, ValueRep::lateReg(GPRInfo::numberTagRegister));
         patchpoint->clobber(RegisterSet::macroClobberedGPRs());
-        patchpoint->numGPScratchRegisters = Options::useHandlerICInFTL() ? 3 : 0;
 
         // FIXME: If this is a PutByIdFlush, we might want to late-clobber volatile registers.
         // https://bugs.webkit.org/show_bug.cgi?id=152848
@@ -5698,23 +5612,11 @@ private:
                 // JS setter call ICs generated by the PutById IC will need this.
                 exceptionHandle->scheduleExitCreationForUnwind(params, callSiteIndex);
 
-                GPRReg propertyCacheGPR = InvalidGPRReg;
-                GPRReg scratchGPR = InvalidGPRReg;
-                GPRReg scratch2GPR = InvalidGPRReg;
-                if (Options::useHandlerICInFTL()) {
-                    propertyCacheGPR = params.gpScratch(0);
-                    scratchGPR = params.gpScratch(1);
-                    scratch2GPR = params.gpScratch(2);
-                }
-                UNUSED_PARAM(propertyCacheGPR);
-                UNUSED_PARAM(scratchGPR);
-                UNUSED_PARAM(scratch2GPR);
-
                 auto* propertyCache = state->addPropertyInlineCache();
                 auto generator = Box<JITPutByIdGenerator>::create(
                     jit.codeBlock(), propertyCache, JITType::FTLJIT, nodeSemanticOrigin, callSiteIndex,
-                    params.unavailableRegisters(), identifier, JSValueRegs(params[0].gpr()),
-                    JSValueRegs(params[1].gpr()), propertyCacheGPR, GPRInfo::patchpointScratchRegister,
+                    params.unavailableRegisters(), identifier, params[0].gpr(),
+                    params[1].gpr(), InvalidGPRReg, GPRInfo::patchpointScratchRegister,
                     accessType);
 
                 generator->generateFastPath(jit);
@@ -5724,30 +5626,21 @@ private:
                     [=] (CCallHelpers& jit) {
                         AllowMacroScratchRegisterUsage allowScratch(jit);
 
-                        if (!Options::useHandlerICInFTL())
-                            generator->slowPathJump().link(&jit);
+                        generator->slowPathJump().link(&jit);
                         CCallHelpers::Label slowPathBegin = jit.label();
                         CCallHelpers::Call slowPathCall;
                         auto* operation = appropriatePutByIdOptimizeFunction(accessType);
-                        if (Options::useHandlerICInFTL()) {
-                            jit.move(CCallHelpers::TrustedImmPtr(generator->propertyCache()), propertyCacheGPR);
-                            downcast<HandlerPropertyInlineCache>(*generator->propertyCache()).m_slowOperation = operation;
-                            slowPathCall = callOperation(
-                                *state, params.unavailableRegisters(), jit, nodeSemanticOrigin,
-                                exceptions.get(), CCallHelpers::Address(propertyCacheGPR, HandlerPropertyInlineCache::offsetOfSlowOperation()), InvalidGPRReg,
-                                params[1].gpr(), params[0].gpr(), propertyCacheGPR).call();
-                        } else {
-                            slowPathCall = callOperation(
-                                *state, params.unavailableRegisters(), jit, nodeSemanticOrigin,
-                                exceptions.get(), operation, InvalidGPRReg,
-                                params[1].gpr(), params[0].gpr(), CCallHelpers::TrustedImmPtr(generator->propertyCache())).call();
-                        }
+                        downcast<RepatchingPropertyInlineCache>(*generator->propertyCache()).m_slowOperation = operation;
+                        slowPathCall = callOperation(
+                            *state, params.unavailableRegisters(), jit, nodeSemanticOrigin,
+                            exceptions.get(), operation, InvalidGPRReg,
+                            params[1].gpr(), params[0].gpr(), CCallHelpers::TrustedImmPtr(generator->propertyCache())).call();
                         jit.jump().linkTo(done, &jit);
 
                         generator->reportSlowPathCall(slowPathBegin, slowPathCall);
 
                         jit.addLinkTask(
-                            [=] (LinkBuffer& linkBuffer) {
+                            [=](LinkBuffer& linkBuffer) {
                                 generator->finalize(linkBuffer, linkBuffer);
                             });
                     });
@@ -6119,6 +6012,42 @@ IGNORE_CLANG_WARNINGS_END
         setJSValue(m_out.phi(Int64, monoProto, polyProto, slowResult));
     }
 
+    void compileGetTypedArrayBuffer()
+    {
+        JSGlobalObject* globalObject = m_graph.globalObjectFor(m_origin.semantic);
+        LValue base = lowCell(m_node->child1());
+
+        LBasicBlock hasBufferCase = m_out.newBlock();
+        LBasicBlock hasWrapperCase = m_out.newBlock();
+        LBasicBlock isLiveCase = m_out.newBlock();
+        LBasicBlock slowCase = m_out.newBlock();
+        LBasicBlock continuation = m_out.newBlock();
+
+        LValue mode = m_out.load8ZeroExt32(base, m_heaps.JSArrayBufferView_mode);
+        m_out.branch(m_out.testNonZero32(mode, m_out.constInt32(isWastefulTypedArrayMode)), usually(hasBufferCase), rarely(slowCase));
+
+        LBasicBlock lastNext = m_out.appendTo(hasBufferCase, hasWrapperCase);
+        LValue butterfly = m_out.loadPtr(base, m_heaps.JSObject_butterfly);
+        LValue buffer = m_out.loadPtr(butterfly, m_heaps.Butterfly_arrayBuffer);
+        LValue weakImpl = m_out.loadPtr(buffer, m_heaps.ArrayBuffer_wrapper);
+        m_out.branch(m_out.notNull(weakImpl), usually(hasWrapperCase), rarely(slowCase));
+
+        m_out.appendTo(hasWrapperCase, isLiveCase);
+        LValue weakHandleOwner = m_out.loadPtr(weakImpl, m_heaps.WeakImpl_weakHandleOwner);
+        m_out.branch(m_out.testIsZeroPtr(weakHandleOwner, m_out.constIntPtr(WeakImpl::StateMask)), usually(isLiveCase), rarely(slowCase));
+
+        m_out.appendTo(isLiveCase, slowCase);
+        ValueFromBlock fastResult = m_out.anchor(m_out.loadPtr(weakImpl, m_heaps.WeakImpl_jsValue));
+        m_out.jump(continuation);
+
+        m_out.appendTo(slowCase, continuation);
+        ValueFromBlock slowResult = m_out.anchor(vmCall(pointerType(), operationGetTypedArrayBuffer, weakPointer(globalObject), base));
+        m_out.jump(continuation);
+
+        m_out.appendTo(continuation, lastNext);
+        setJSValue(m_out.phi(pointerType(), fastResult, slowResult));
+    }
+
     void compileGetWebAssemblyInstanceExports()
     {
         LValue base = lowCell(m_node->child1());
@@ -6273,7 +6202,7 @@ IGNORE_CLANG_WARNINGS_END
 #endif
                 return;
             }
-            DFG_CRASH(m_graph, m_node, "Bad array type");
+            DFG_CRASH(m_graph, m_node, "Bad array type"_s);
             return;
         }
         }
@@ -6453,7 +6382,7 @@ IGNORE_CLANG_WARNINGS_END
             }
 
             LBasicBlock inBounds = m_out.newBlock();
-            LBasicBlock boxPath = m_out.newBlock();
+            LBasicBlock boxPath = m_node->hasDoubleResult() ? nullptr : m_out.newBlock();
             LBasicBlock slowCase = m_out.newBlock();
             LBasicBlock continuation = m_out.newBlock();
 
@@ -6462,15 +6391,22 @@ IGNORE_CLANG_WARNINGS_END
                     index, m_out.load32NonNegative(storage, m_heaps.Butterfly_publicLength)),
                 rarely(slowCase), usually(inBounds));
 
-            LBasicBlock lastNext = m_out.appendTo(inBounds, boxPath);
+            LBasicBlock lastNext = m_out.appendTo(inBounds, boxPath ? boxPath : slowCase);
             LValue doubleValue = m_out.loadDouble(
                 baseIndexWithProvenValue(heap, storage, index, m_graph.varArgChild(m_node, 1)));
-            m_out.branch(
-                m_out.doubleNotEqualOrUnordered(doubleValue, doubleValue),
-                rarely(slowCase), usually(boxPath));
+            ValueFromBlock fastResult;
+            if (boxPath) {
+                m_out.branch(
+                    m_out.doubleNotEqualOrUnordered(doubleValue, doubleValue),
+                    rarely(slowCase), usually(boxPath));
 
-            m_out.appendTo(boxPath, slowCase);
-            ValueFromBlock fastResult = m_out.anchor(m_node->hasDoubleResult() ? doubleValue : boxDouble(doubleValue));
+                m_out.appendTo(boxPath, slowCase);
+                fastResult = m_out.anchor(boxDouble(doubleValue));
+            } else {
+                // A double result implies out-of-bounds sane chain, where a hole yields PNaN, and a hole
+                // is stored as PNaN, so the loaded value is already the right result.
+                fastResult = m_out.anchor(doubleValue);
+            }
             m_out.jump(continuation);
 
             m_out.appendTo(slowCase, continuation);
@@ -6638,7 +6574,7 @@ IGNORE_CLANG_WARNINGS_END
             patchpoint->append(m_notCellMask, ValueRep::lateReg(GPRInfo::notCellMaskRegister));
             patchpoint->append(m_numberTag, ValueRep::lateReg(GPRInfo::numberTagRegister));
             patchpoint->clobber(RegisterSet::macroClobberedGPRs());
-            patchpoint->numGPScratchRegisters = Options::useHandlerICInFTL() ? 1 : 0;
+            patchpoint->clobber(RegisterSet::macroClobberedFPRs());
 
             RefPtr<PatchpointExceptionHandle> exceptionHandle = preparePatchpointForExceptions(patchpoint);
 
@@ -6661,12 +6597,11 @@ IGNORE_CLANG_WARNINGS_END
                 GPRReg resultGPR = params[0].gpr();
                 GPRReg baseGPR = params[1].gpr();
                 GPRReg propertyGPR = params[2].gpr();
-                GPRReg propertyCacheGPR = Options::useHandlerICInFTL() ? params.gpScratch(0) : InvalidGPRReg;
 
                 auto* propertyCache = state->addPropertyInlineCache();
                 auto generator = Box<JITGetByValGenerator>::create(
                     jit.codeBlock(), propertyCache, JITType::FTLJIT, nodeSemanticOrigin, callSiteIndex, AccessType::GetByVal,
-                    params.unavailableRegisters(), JSValueRegs(baseGPR), JSValueRegs(propertyGPR), JSValueRegs(resultGPR), InvalidGPRReg, propertyCacheGPR);
+                    params.unavailableRegisters(), baseGPR, propertyGPR, resultGPR, InvalidGPRReg, InvalidGPRReg);
 
                 generator->propertyCache()->propertyIsString = propertyIsString;
                 generator->propertyCache()->propertyIsInt32 = propertyIsInt32;
@@ -6684,28 +6619,19 @@ IGNORE_CLANG_WARNINGS_END
 
                     if (notCell.isSet())
                         notCell.link(&jit);
-                    if (!Options::useHandlerICInFTL())
-                        generator->slowPathJump().link(&jit);
+                    generator->slowPathJump().link(&jit);
                     CCallHelpers::Label slowPathBegin = jit.label();
                     CCallHelpers::Call slowPathCall;
-                    if (Options::useHandlerICInFTL()) {
-                        jit.move(CCallHelpers::TrustedImmPtr(generator->propertyCache()), propertyCacheGPR);
-                        downcast<HandlerPropertyInlineCache>(*generator->propertyCache()).m_slowOperation = operationGetByValOptimize;
-                        slowPathCall = callOperation(
-                            *state, params.unavailableRegisters(), jit, nodeSemanticOrigin,
-                            exceptions.get(), CCallHelpers::Address(propertyCacheGPR, HandlerPropertyInlineCache::offsetOfSlowOperation()), resultGPR,
-                            baseGPR, propertyGPR, propertyCacheGPR, CCallHelpers::TrustedImmPtr(nullptr)).call();
-                    } else {
-                        slowPathCall = callOperation(
-                            *state, params.unavailableRegisters(), jit, nodeSemanticOrigin,
-                            exceptions.get(), operationGetByValOptimize, resultGPR,
-                            baseGPR, propertyGPR, CCallHelpers::TrustedImmPtr(generator->propertyCache()), CCallHelpers::TrustedImmPtr(nullptr)).call();
-                    }
+                    downcast<RepatchingPropertyInlineCache>(*generator->propertyCache()).m_slowOperation = operationGetByValOptimize;
+                    slowPathCall = callOperation(
+                        *state, params.unavailableRegisters(), jit, nodeSemanticOrigin,
+                        exceptions.get(), operationGetByValOptimize, resultGPR,
+                        baseGPR, propertyGPR, CCallHelpers::TrustedImmPtr(generator->propertyCache()), CCallHelpers::TrustedImmPtr(nullptr)).call();
                     jit.jump().linkTo(done, &jit);
 
                     generator->reportSlowPathCall(slowPathBegin, slowPathCall);
 
-                    jit.addLinkTask([=] (LinkBuffer& linkBuffer) {
+                    jit.addLinkTask([=](LinkBuffer& linkBuffer) {
                         generator->finalize(linkBuffer, linkBuffer);
                     });
                 });
@@ -6793,7 +6719,7 @@ IGNORE_CLANG_WARNINGS_END
                     case TypeFloat64:
                         return m_out.loadDouble(pointer);
                     default:
-                        DFG_CRASH(m_graph, m_node, "Bad typed array type");
+                        DFG_CRASH(m_graph, m_node, "Bad typed array type"_s);
                     }
                     return nullptr;
                 };
@@ -6849,7 +6775,7 @@ IGNORE_CLANG_WARNINGS_END
         case Array::SelectUsingArguments:
         case Array::SelectUsingPredictions:
         case Array::Unprofiled:
-            DFG_CRASH(m_graph, m_node, "Bad array type");
+            DFG_CRASH(m_graph, m_node, "Bad array type"_s);
             return nullptr;
         }
         RELEASE_ASSERT_NOT_REACHED();
@@ -7078,7 +7004,7 @@ IGNORE_CLANG_WARNINGS_END
                     case TypeFloat64:
                         return m_out.loadDouble(pointer);
                     default:
-                        DFG_CRASH(m_graph, m_node, "Bad typed array type");
+                        DFG_CRASH(m_graph, m_node, "Bad typed array type"_s);
                     }
                     return nullptr;
                 };
@@ -7246,8 +7172,6 @@ IGNORE_CLANG_WARNINGS_END
         } else
             speculate(OutOfBounds, noValue(), nullptr, isOutOfBounds);
 
-        LValue index = m_out.add(indexToCheck, m_out.int32One);
-
         TypedPointer base;
         if (inlineCallFrame) {
             if (inlineCallFrame->argumentCountIncludingThis > 1)
@@ -7257,8 +7181,9 @@ IGNORE_CLANG_WARNINGS_END
 
         LValue result;
         if (base) {
+            // indexToCheck is non-negative here, so its +1 for |this| can go in the offset.
             LValue pointer = m_out.baseIndex(
-                base.value(), m_out.zeroExt(index, pointerType()), ScaleEight);
+                base.value(), m_out.zeroExtPtr(indexToCheck), ScaleEight, sizeof(Register));
             result = m_out.load64(TypedPointer(m_heaps.variables.atAnyIndex(), pointer));
         } else
             result = m_out.constInt64(JSValue::encode(jsUndefined()));
@@ -7368,7 +7293,8 @@ IGNORE_CLANG_WARNINGS_END
             patchpoint->append(m_notCellMask, ValueRep::lateReg(GPRInfo::notCellMaskRegister));
             patchpoint->append(m_numberTag, ValueRep::lateReg(GPRInfo::numberTagRegister));
             patchpoint->clobber(RegisterSet::macroClobberedGPRs());
-            patchpoint->numGPScratchRegisters = Options::useHandlerICInFTL() ? 1 : 0;
+            if (isX86_64())
+                patchpoint->clobber(RegisterSet::macroClobberedFPRs());
 
             RefPtr<PatchpointExceptionHandle> exceptionHandle = preparePatchpointForExceptions(patchpoint);
 
@@ -7393,12 +7319,11 @@ IGNORE_CLANG_WARNINGS_END
                 GPRReg baseGPR = params[0].gpr();
                 GPRReg propertyGPR = params[1].gpr();
                 GPRReg valueGPR = params[2].gpr();
-                GPRReg propertyCacheGPR = Options::useHandlerICInFTL() ? params.gpScratch(0) : InvalidGPRReg;
 
                 auto* propertyCache = state->addPropertyInlineCache();
                 auto generator = Box<JITPutByValGenerator>::create(
                     jit.codeBlock(), propertyCache, JITType::FTLJIT, nodeSemanticOrigin, callSiteIndex, isDirect ? (ecmaMode.isStrict() ? AccessType::PutByValDirectStrict : AccessType::PutByValDirectSloppy) : (ecmaMode.isStrict() ? AccessType::PutByValStrict : AccessType::PutByValSloppy),
-                    params.unavailableRegisters(), JSValueRegs(baseGPR), JSValueRegs(propertyGPR), JSValueRegs(valueGPR), InvalidGPRReg, propertyCacheGPR);
+                    params.unavailableRegisters(), baseGPR, propertyGPR, valueGPR, InvalidGPRReg, InvalidGPRReg);
 
                 generator->propertyCache()->propertyIsString = propertyIsString;
                 generator->propertyCache()->propertyIsInt32 = propertyIsInt32;
@@ -7410,29 +7335,20 @@ IGNORE_CLANG_WARNINGS_END
                 params.addLatePath([=] (CCallHelpers& jit) {
                     AllowMacroScratchRegisterUsage allowScratch(jit);
 
-                    if (!Options::useHandlerICInFTL())
-                        generator->slowPathJump().link(&jit);
+                    generator->slowPathJump().link(&jit);
                     CCallHelpers::Label slowPathBegin = jit.label();
                     CCallHelpers::Call slowPathCall;
                     auto operation = isDirect ? (ecmaMode.isStrict() ? operationDirectPutByValStrictOptimize : operationDirectPutByValSloppyOptimize) : (ecmaMode.isStrict() ? operationPutByValStrictOptimize : operationPutByValSloppyOptimize);
-                    if (Options::useHandlerICInFTL()) {
-                        jit.move(CCallHelpers::TrustedImmPtr(generator->propertyCache()), propertyCacheGPR);
-                        downcast<HandlerPropertyInlineCache>(*generator->propertyCache()).m_slowOperation = operation;
-                        slowPathCall = callOperation(
-                            *state, params.unavailableRegisters(), jit, nodeSemanticOrigin,
-                            exceptions.get(), CCallHelpers::Address(propertyCacheGPR, HandlerPropertyInlineCache::offsetOfSlowOperation()), InvalidGPRReg,
-                            baseGPR, propertyGPR, valueGPR, propertyCacheGPR, CCallHelpers::TrustedImmPtr(nullptr)).call();
-                    } else {
-                        slowPathCall = callOperation(
-                            *state, params.unavailableRegisters(), jit, nodeSemanticOrigin,
-                            exceptions.get(), operation, InvalidGPRReg,
-                            baseGPR, propertyGPR, valueGPR, CCallHelpers::TrustedImmPtr(generator->propertyCache()), CCallHelpers::TrustedImmPtr(nullptr)).call();
-                    }
+                    downcast<RepatchingPropertyInlineCache>(*generator->propertyCache()).m_slowOperation = operation;
+                    slowPathCall = callOperation(
+                        *state, params.unavailableRegisters(), jit, nodeSemanticOrigin,
+                        exceptions.get(), operation, InvalidGPRReg,
+                        baseGPR, propertyGPR, valueGPR, CCallHelpers::TrustedImmPtr(generator->propertyCache()), CCallHelpers::TrustedImmPtr(nullptr)).call();
                     jit.jump().linkTo(done, &jit);
 
                     generator->reportSlowPathCall(slowPathBegin, slowPathCall);
 
-                    jit.addLinkTask([=] (LinkBuffer& linkBuffer) {
+                    jit.addLinkTask([=](LinkBuffer& linkBuffer) {
                         generator->finalize(linkBuffer, linkBuffer);
                     });
                 });
@@ -7506,7 +7422,7 @@ IGNORE_CLANG_WARNINGS_END
             }
 
             default:
-                DFG_CRASH(m_graph, m_node, "Bad array type");
+                DFG_CRASH(m_graph, m_node, "Bad array type"_s);
             }
 
             m_out.jump(continuation);
@@ -7699,7 +7615,7 @@ IGNORE_CLANG_WARNINGS_END
         case Array::Unprofiled:
         case Array::BigInt64Array:
         case Array::BigUint64Array:
-            DFG_CRASH(m_graph, m_node, "Bad array type");
+            DFG_CRASH(m_graph, m_node, "Bad array type"_s);
             break;
         }
     }
@@ -7992,7 +7908,6 @@ IGNORE_CLANG_WARNINGS_END
         patchpoint->append(m_notCellMask, ValueRep::lateReg(GPRInfo::notCellMaskRegister));
         patchpoint->append(m_numberTag, ValueRep::lateReg(GPRInfo::numberTagRegister));
         patchpoint->clobber(RegisterSet::macroClobberedGPRs());
-        patchpoint->numGPScratchRegisters = Options::useHandlerICInFTL() ? 1 : 0;
 
         RefPtr<PatchpointExceptionHandle> exceptionHandle =
             preparePatchpointForExceptions(patchpoint);
@@ -8001,16 +7916,6 @@ IGNORE_CLANG_WARNINGS_END
         Node* node = m_node;
         CodeOrigin nodeSemanticOrigin = node->origin.semantic;
         UseKind child1UseKind = node->child1().useKind();
-        UseKind child2UseKind = UntypedUse;
-        switch (kind) {
-        case DelByKind::ByIdStrict:
-        case DelByKind::ByIdSloppy:
-            break;
-        case DelByKind::ByValStrict:
-        case DelByKind::ByValSloppy:
-            child2UseKind = node->child2().useKind();
-            break;
-        }
         patchpoint->setGenerator(
             [=] (CCallHelpers& jit, const StackmapGenerationParams& params) {
                 JIT_COMMENT(jit, "DelBy");
@@ -8021,14 +7926,15 @@ IGNORE_CLANG_WARNINGS_END
 
                 Box<CCallHelpers::JumpList> exceptions =
                     exceptionHandle->scheduleExitCreation(params)->jumps(jit);
+
+                exceptionHandle->scheduleExitCreationForUnwind(params, callSiteIndex);
                 CCallHelpers::JumpList slowCases;
 
-                auto base = JSValueRegs(params[1].gpr());
+                auto base = params[1].gpr();
                 auto returnGPR = params[0].gpr();
-                GPRReg propertyCacheGPR = Options::useHandlerICInFTL() ? params.gpScratch(0) : InvalidGPRReg;
-                ASSERT(base.gpr() != returnGPR);
+                ASSERT(base != returnGPR);
 
-                if (child1UseKind)
+                if (child1UseKind == UntypedUse)
                     slowCases.append(jit.branchIfNotCell(base));
 
                 constexpr auto* optimizationFunction = [&] () {
@@ -8045,11 +7951,8 @@ IGNORE_CLANG_WARNINGS_END
                 const auto subscript = [&] {
                     if constexpr (kind == DelByKind::ByIdStrict || kind == DelByKind::ByIdSloppy)
                         return CCallHelpers::TrustedImmPtr(subscriptValue.rawBits());
-                    else {
-                        if (child2UseKind == UntypedUse)
-                            slowCases.append(jit.branchIfNotCell(JSValueRegs(params[2].gpr())));
-                        return JSValueRegs(params[2].gpr());
-                    }
+                    else
+                        return params[2].gpr();
                 }();
 
                 const auto generator = [&] {
@@ -8059,20 +7962,19 @@ IGNORE_CLANG_WARNINGS_END
                             jit.codeBlock(), propertyCache, JITType::FTLJIT, nodeSemanticOrigin, callSiteIndex,
                             kind == DelByKind::ByIdSloppy ? AccessType::DeleteByIdSloppy : AccessType::DeleteByIdStrict,
                             params.unavailableRegisters(), subscriptValue, base,
-                            JSValueRegs(returnGPR), propertyCacheGPR);
+                            returnGPR, InvalidGPRReg);
                     } else {
                         auto* propertyCache = state->addPropertyInlineCache();
                         return Box<JITDelByValGenerator>::create(
                             jit.codeBlock(), propertyCache, JITType::FTLJIT, nodeSemanticOrigin, callSiteIndex,
                             kind == DelByKind::ByValSloppy ? AccessType::DeleteByValSloppy : AccessType::DeleteByValStrict,
                             params.unavailableRegisters(), base,
-                            subscript, JSValueRegs(returnGPR), propertyCacheGPR);
+                            subscript, returnGPR, InvalidGPRReg);
                     }
                 }();
 
                 generator->generateFastPath(jit);
-                if (!Options::useHandlerICInFTL())
-                    slowCases.append(generator->slowPathJump());
+                slowCases.append(generator->slowPathJump());
                 CCallHelpers::Label done = jit.label();
 
                 params.addLatePath(
@@ -8084,40 +7986,24 @@ IGNORE_CLANG_WARNINGS_END
                         CCallHelpers::Call slowPathCall;
 
                         if constexpr (kind == DelByKind::ByIdStrict || kind == DelByKind::ByIdSloppy) {
-                            if (Options::useHandlerICInFTL()) {
-                                jit.move(CCallHelpers::TrustedImmPtr(generator->propertyCache()), propertyCacheGPR);
-                                downcast<HandlerPropertyInlineCache>(*generator->propertyCache()).m_slowOperation = optimizationFunction;
-                                slowPathCall = callOperation(
-                                    *state, params.unavailableRegisters(), jit, nodeSemanticOrigin,
-                                    exceptions.get(), CCallHelpers::Address(propertyCacheGPR, HandlerPropertyInlineCache::offsetOfSlowOperation()), returnGPR,
-                                    base, propertyCacheGPR).call();
-                            } else {
-                                slowPathCall = callOperation(
-                                    *state, params.unavailableRegisters(), jit, nodeSemanticOrigin,
-                                    exceptions.get(), optimizationFunction, returnGPR,
-                                    base, CCallHelpers::TrustedImmPtr(generator->propertyCache())).call();
-                            }
+                            downcast<RepatchingPropertyInlineCache>(*generator->propertyCache()).m_slowOperation = optimizationFunction;
+                            slowPathCall = callOperation(
+                                *state, params.unavailableRegisters(), jit, nodeSemanticOrigin,
+                                exceptions.get(), optimizationFunction, returnGPR,
+                                base, CCallHelpers::TrustedImmPtr(generator->propertyCache())).call();
                         } else {
-                            if (Options::useHandlerICInFTL()) {
-                                jit.move(CCallHelpers::TrustedImmPtr(generator->propertyCache()), propertyCacheGPR);
-                                downcast<HandlerPropertyInlineCache>(*generator->propertyCache()).m_slowOperation = optimizationFunction;
-                                slowPathCall = callOperation(
-                                    *state, params.unavailableRegisters(), jit, nodeSemanticOrigin,
-                                    exceptions.get(), CCallHelpers::Address(propertyCacheGPR, HandlerPropertyInlineCache::offsetOfSlowOperation()), returnGPR,
-                                    base, subscript, propertyCacheGPR).call();
-                            } else {
-                                slowPathCall = callOperation(
-                                    *state, params.unavailableRegisters(), jit, nodeSemanticOrigin,
-                                    exceptions.get(), optimizationFunction, returnGPR,
-                                    base, subscript, CCallHelpers::TrustedImmPtr(generator->propertyCache())).call();
-                            }
+                            downcast<RepatchingPropertyInlineCache>(*generator->propertyCache()).m_slowOperation = optimizationFunction;
+                            slowPathCall = callOperation(
+                                *state, params.unavailableRegisters(), jit, nodeSemanticOrigin,
+                                exceptions.get(), optimizationFunction, returnGPR,
+                                base, subscript, CCallHelpers::TrustedImmPtr(generator->propertyCache())).call();
                         }
                         jit.jump().linkTo(done, &jit);
 
                         generator->reportSlowPathCall(slowPathBegin, slowPathCall);
 
                         jit.addLinkTask(
-                            [=] (LinkBuffer& linkBuffer) {
+                            [=](LinkBuffer& linkBuffer) {
                                 generator->finalize(linkBuffer, linkBuffer);
                             });
                     });
@@ -8149,7 +8035,7 @@ IGNORE_CLANG_WARNINGS_END
         }
 
         default:
-            DFG_CRASH(m_graph, m_node, "Bad use kind");
+            DFG_CRASH(m_graph, m_node, "Bad use kind"_s);
             return;
         }
     }
@@ -8172,7 +8058,7 @@ IGNORE_CLANG_WARNINGS_END
             }
 
             default:
-                DFG_CRASH(m_graph, m_node, "Bad use kind");
+                DFG_CRASH(m_graph, m_node, "Bad use kind"_s);
                 return;
             }
             if (m_node->ecmaMode().isStrict())
@@ -8193,7 +8079,7 @@ IGNORE_CLANG_WARNINGS_END
         }
 
         default:
-            DFG_CRASH(m_graph, m_node, "Bad use kind");
+            DFG_CRASH(m_graph, m_node, "Bad use kind"_s);
             return;
         }
     }
@@ -8433,7 +8319,7 @@ IGNORE_CLANG_WARNINGS_END
         }
 
         default:
-            DFG_CRASH(m_graph, m_node, "Bad array type");
+            DFG_CRASH(m_graph, m_node, "Bad array type"_s);
             return;
         }
     }
@@ -8643,6 +8529,7 @@ IGNORE_CLANG_WARNINGS_END
         switch (searchElementEdge.useKind()) {
         case Int32Use:
         case DoubleRepUse: {
+            LBasicBlock vectorized = m_out.newBlock();
             LBasicBlock loopHeader = m_out.newBlock();
             LBasicBlock loopBody = m_out.newBlock();
             LBasicBlock loopNext = m_out.newBlock();
@@ -8669,25 +8556,41 @@ IGNORE_CLANG_WARNINGS_END
             length = m_out.zeroExtPtr(length);
 
             ValueFromBlock initialStartIndex = m_out.anchor(startIndex);
-            m_out.jump(loopHeader);
+            m_out.branch(m_out.aboveOrEqual(m_out.sub(length, startIndex), m_out.constIntPtr(arrayIndexOfVectorizedThreshold)), unsure(vectorized), unsure(loopHeader));
 
-            LBasicBlock lastNext = m_out.appendTo(loopHeader, loopBody);
+            LBasicBlock lastNext = m_out.appendTo(vectorized, loopHeader);
+            LValue vectorizedResult;
+            switch (searchElementEdge.useKind()) {
+            case Int32Use:
+                vectorizedResult = vmCall(Int32, isArrayIncludes ? operationArrayIncludesNonStringIdentityValueContiguous : operationArrayIndexOfNonStringIdentityValueContiguous, storage, searchElement, m_out.castToInt32(startIndex));
+                break;
+            case DoubleRepUse:
+                vectorizedResult = vmCall(Int32, isArrayIncludes ? operationArrayIncludesDouble : operationArrayIndexOfDouble, storage, searchElement, m_out.castToInt32(startIndex));
+                break;
+            default:
+                RELEASE_ASSERT_NOT_REACHED();
+                break;
+            }
+            ValueFromBlock vectorizedResultValue = m_out.anchor(vectorizedResult);
+            m_out.jump(continuation);
+
+            m_out.appendTo(loopHeader, loopBody);
             LValue index = m_out.phi(pointerType(), initialStartIndex);
-            m_out.branch(m_out.notEqual(index, length), unsure(loopBody), unsure(notFound));
+            m_out.branch(m_out.notEqual(index, length), usually(loopBody), rarely(notFound));
 
             m_out.appendTo(loopBody, loopNext);
-            ValueFromBlock foundResult = isArrayIncludes ? m_out.anchor(m_out.constBool(true)) : m_out.anchor(index);
+            ValueFromBlock foundResult = isArrayIncludes ? m_out.anchor(m_out.constBool(true)) : m_out.anchor(m_out.castToInt32(index));
             switch (searchElementEdge.useKind()) {
             case Int32Use: {
                 // Empty value is ignored because of JSValue::NumberTag.
                 LValue value = m_out.load64(m_out.baseIndex(m_heaps.indexedInt32Properties, storage, index));
-                m_out.branch(m_out.equal(value, searchElement), unsure(continuation), unsure(loopNext));
+                m_out.branch(m_out.equal(value, searchElement), rarely(continuation), usually(loopNext));
                 break;
             }
             case DoubleRepUse: {
                 // Empty value is ignored because of NaN.
                 LValue value = m_out.loadDouble(m_out.baseIndex(m_heaps.indexedDoubleProperties, storage, index));
-                m_out.branch(m_out.doubleEqual(value, searchElement), unsure(continuation), unsure(loopNext));
+                m_out.branch(m_out.doubleEqual(value, searchElement), rarely(continuation), usually(loopNext));
                 break;
             }
             default:
@@ -8701,16 +8604,16 @@ IGNORE_CLANG_WARNINGS_END
             m_out.jump(loopHeader);
 
             m_out.appendTo(notFound, continuation);
-            ValueFromBlock notFoundResult = isArrayIncludes ? m_out.anchor(m_out.constBool(false)) : m_out.anchor(m_out.constIntPtr(-1));
+            ValueFromBlock notFoundResult = isArrayIncludes ? m_out.anchor(m_out.constBool(false)) : m_out.anchor(m_out.constInt32(-1));
             m_out.jump(continuation);
 
             m_out.appendTo(continuation, lastNext);
             // We have to keep base alive since that keeps content of storage alive.
             ensureStillAliveHere(base);
             if (isArrayIncludes)
-                setBoolean(m_out.phi(Int32, notFoundResult, foundResult));
+                setBoolean(m_out.phi(Int32, notFoundResult, foundResult, vectorizedResultValue));
             else
-                setInt32(m_out.castToInt32(m_out.phi(pointerType(), notFoundResult, foundResult)));
+                setInt32(m_out.phi(Int32, notFoundResult, foundResult, vectorizedResultValue));
             return;
         }
 
@@ -8743,12 +8646,23 @@ IGNORE_CLANG_WARNINGS_END
             LBasicBlock loopNext = m_out.newBlock();
             LBasicBlock notFound = m_out.newBlock();
             LBasicBlock continuation = m_out.newBlock();
+            LBasicBlock slowCaseFromLoop = m_out.newBlock();
             LBasicBlock slowCase = m_out.newBlock();
+            LBasicBlock definitelyAtomCheckSearch = m_out.newBlock();
+            LBasicBlock definitelyAtomLoopHeader = m_out.newBlock();
+            LBasicBlock definitelyAtomCheckEmpty = m_out.newBlock();
+            LBasicBlock definitelyAtomCheckCell = m_out.newBlock();
+            LBasicBlock definitelyAtomCheckString = m_out.newBlock();
+            LBasicBlock definitelyAtomCheckFlag = m_out.newBlock();
+            LBasicBlock definitelyAtomCompareImpl = m_out.newBlock();
+            LBasicBlock definitelyAtomLoopNext = m_out.newBlock();
+            LBasicBlock definitelyAtomBailout = m_out.newBlock();
+            LBasicBlock definitelyAtomNotFound = m_out.newBlock();
 
             startIndex = m_out.zeroExtPtr(startIndex);
             length = m_out.zeroExtPtr(length);
 
-            ValueFromBlock initialStartIndex = m_out.anchor(startIndex);
+            ValueFromBlock slowCaseInitialIndex = m_out.anchor(startIndex);
 
             auto operation = operationArrayIndexOfString;
 
@@ -8786,22 +8700,65 @@ IGNORE_CLANG_WARNINGS_END
             }
             m_out.jump(checkSearchRopeString);
 
-            LBasicBlock lastNext = m_out.appendTo(checkSearchRopeString, checkSearchElement8Bit);
+            LBasicBlock lastNext = m_out.appendTo(checkSearchRopeString, isOnlyAtomStrings ? checkAtomStructure : definitelyAtomCheckSearch);
             LValue searchElementImpl = m_out.loadPtr(searchElement, m_heaps.JSString_value);
-            m_out.branch(isRopeString(searchElement, searchElementEdge), rarely(slowCase), usually(isOnlyAtomStrings ? checkAtomStructure : checkSearchElement8Bit));
+            m_out.branch(isRopeString(searchElement, searchElementEdge), rarely(slowCase), usually(isOnlyAtomStrings ? checkAtomStructure : definitelyAtomCheckSearch));
 
             if (isOnlyAtomStrings) {
-                m_out.appendTo(checkAtomStructure, checkSearchElement8Bit);
+                m_out.appendTo(checkAtomStructure, definitelyAtomCheckSearch);
                 LValue targetStructureID = weakStructureID(m_graph.registerStructure(vm().cellButterflyOnlyAtomStringsStructure.get()));
                 LValue butterflyStructureID = m_out.load32(m_out.add(storage, m_out.constIntPtr(-JSCellButterfly::offsetOfData())), m_heaps.JSCell_structureID);
-                m_out.branch(m_out.equal(butterflyStructureID, targetStructureID), unsure(atomCheckSearchIsAtom), unsure(checkSearchElement8Bit));
+                m_out.branch(m_out.equal(butterflyStructureID, targetStructureID), unsure(atomCheckSearchIsAtom), unsure(definitelyAtomCheckSearch));
             }
 
+            // A definitely-atom element equals an atom search string exactly when their StringImpl pointers
+            // match, so its characters are never read. The first string without that bit goes to the generic loop.
+            m_out.appendTo(definitelyAtomCheckSearch, definitelyAtomLoopHeader);
+            ValueFromBlock definitelyAtomInitialIndex = m_out.anchor(startIndex);
+            ValueFromBlock searchNotAtomIndex = m_out.anchor(startIndex);
+            m_out.branch(m_out.testIsZero32(m_out.load32(searchElementImpl, m_heaps.StringImpl_hashAndFlags), m_out.constInt32(StringImpl::flagIsAtom())), unsure(checkSearchElement8Bit), unsure(definitelyAtomLoopHeader));
+
+            m_out.appendTo(definitelyAtomLoopHeader, definitelyAtomCheckEmpty);
+            LValue definitelyAtomIndex = m_out.phi(pointerType(), definitelyAtomInitialIndex);
+            m_out.branch(m_out.notEqual(definitelyAtomIndex, length), usually(definitelyAtomCheckEmpty), rarely(definitelyAtomNotFound));
+
+            m_out.appendTo(definitelyAtomCheckEmpty, definitelyAtomCheckCell);
+            LValue definitelyAtomElement = m_out.load64(m_out.baseIndex(m_heaps.indexedContiguousProperties, storage, definitelyAtomIndex));
+            m_out.branch(m_out.isZero64(definitelyAtomElement), rarely(definitelyAtomLoopNext), usually(definitelyAtomCheckCell));
+
+            m_out.appendTo(definitelyAtomCheckCell, definitelyAtomCheckString);
+            m_out.branch(isCell(definitelyAtomElement), usually(definitelyAtomCheckString), rarely(definitelyAtomLoopNext));
+
+            m_out.appendTo(definitelyAtomCheckString, definitelyAtomCheckFlag);
+            m_out.branch(isString(definitelyAtomElement), usually(definitelyAtomCheckFlag), rarely(definitelyAtomLoopNext));
+
+            m_out.appendTo(definitelyAtomCheckFlag, definitelyAtomCompareImpl);
+            m_out.branch(isDefinitelyAtomString(definitelyAtomElement), usually(definitelyAtomCompareImpl), rarely(definitelyAtomBailout));
+
+            m_out.appendTo(definitelyAtomCompareImpl, definitelyAtomLoopNext);
+            ValueFromBlock definitelyAtomFoundResult = isArrayIncludes ? m_out.anchor(m_out.constBool(true)) : m_out.anchor(definitelyAtomIndex);
+            m_out.branch(m_out.equal(m_out.loadPtr(definitelyAtomElement, m_heaps.JSString_value), searchElementImpl), rarely(continuation), usually(definitelyAtomLoopNext));
+
+            m_out.appendTo(definitelyAtomLoopNext, definitelyAtomBailout);
+            m_out.addIncomingToPhi(definitelyAtomIndex, m_out.anchor(m_out.add(definitelyAtomIndex, m_out.intPtrOne)));
+            m_out.jump(definitelyAtomLoopHeader);
+
+            m_out.appendTo(definitelyAtomBailout, definitelyAtomNotFound);
+            ValueFromBlock definitelyAtomBailoutIndex = m_out.anchor(definitelyAtomIndex);
+            m_out.jump(checkSearchElement8Bit);
+
+            m_out.appendTo(definitelyAtomNotFound, checkSearchElement8Bit);
+            ValueFromBlock definitelyAtomNotFoundResult = isArrayIncludes ? m_out.anchor(m_out.constBool(false)) : m_out.anchor(m_out.constIntPtr(-1));
+            m_out.jump(continuation);
+
             m_out.appendTo(checkSearchElement8Bit, loopHeader);
+            LValue resumeIndex = m_out.phi(pointerType(), searchNotAtomIndex, definitelyAtomBailoutIndex);
+            ValueFromBlock loopInitialIndex = m_out.anchor(resumeIndex);
+            ValueFromBlock slowCaseResumeIndex = m_out.anchor(resumeIndex);
             m_out.branch(m_out.testIsZero32(m_out.load32(searchElementImpl, m_heaps.StringImpl_hashAndFlags), m_out.constInt32(StringImpl::flagIs8Bit())), unsure(slowCase), unsure(loopHeader));
 
             m_out.appendTo(loopHeader, fastCheckElementEmpty);
-            LValue index = m_out.phi(pointerType(), initialStartIndex);
+            LValue index = m_out.phi(pointerType(), loopInitialIndex);
             m_out.branch(m_out.notEqual(index, length), usually(fastCheckElementEmpty), rarely(notFound));
 
             m_out.appendTo(fastCheckElementEmpty, fastCheckElementCell);
@@ -8829,7 +8786,7 @@ IGNORE_CLANG_WARNINGS_END
                 unsure(loopNext), unsure(slowCheckElement8Bit));
 
             m_out.appendTo(slowCheckElement8Bit, checkNonEmpty);
-            m_out.branch(m_out.testIsZero32(m_out.load32(elementImpl, m_heaps.StringImpl_hashAndFlags), m_out.constInt32(StringImpl::flagIs8Bit())), rarely(slowCase), usually(checkNonEmpty));
+            m_out.branch(m_out.testIsZero32(m_out.load32(elementImpl, m_heaps.StringImpl_hashAndFlags), m_out.constInt32(StringImpl::flagIs8Bit())), rarely(slowCaseFromLoop), usually(checkNonEmpty));
 
             m_out.appendTo(checkNonEmpty, loadBytes);
             m_out.branch(m_out.isZero32(elementLength), rarely(continuation), usually(loadBytes));
@@ -8884,25 +8841,32 @@ IGNORE_CLANG_WARNINGS_END
             m_out.appendTo(ropeElementLengthCheck, loopNext);
             m_out.branch(
                 m_out.notEqual(m_out.load32NonNegative(element, m_heaps.JSRopeString_length), m_out.load32(searchElementImpl, m_heaps.StringImpl_length)),
-                usually(loopNext), rarely(slowCase));
+                usually(loopNext), rarely(slowCaseFromLoop));
 
-            m_out.appendTo(loopNext,  notFound);
+            m_out.appendTo(loopNext, notFound);
             LValue nextIndex = m_out.add(index, m_out.intPtrOne);
             m_out.addIncomingToPhi(index, m_out.anchor(nextIndex));
             m_out.jump(loopHeader);
 
-            m_out.appendTo(notFound, continuation);
+            m_out.appendTo(notFound, slowCaseFromLoop);
             ValueFromBlock notFoundResult = isArrayIncludes ? m_out.anchor(m_out.constBool(false)) : m_out.anchor(m_out.constIntPtr(-1));
             m_out.jump(continuation);
 
-            m_out.appendTo(slowCase, continuation);
-            ValueFromBlock slowCaseResult = isArrayIncludes ? m_out.anchor(vmCall(Int32, operationArrayIncludesString, weakPointer(globalObject), storage, searchElement, startIndex)) : m_out.anchor(vmCall(Int64, operation, weakPointer(globalObject), storage, searchElement, startIndex));
+            m_out.appendTo(slowCaseFromLoop, slowCase);
+            ValueFromBlock slowCaseLoopIndex = m_out.anchor(index);
+            m_out.jump(slowCase);
+
+            m_out.appendTo(slowCase, isOnlyAtomStrings ? atomCheckSearchIsAtom : continuation);
+            LValue slowCaseIndex = m_out.castToInt32(m_out.phi(pointerType(), slowCaseInitialIndex, slowCaseResumeIndex, slowCaseLoopIndex));
+            ValueFromBlock slowCaseResult = isArrayIncludes ? m_out.anchor(vmCall(Int32, operationArrayIncludesString, weakPointer(globalObject), storage, searchElement, slowCaseIndex)) : m_out.anchor(vmCall(Int64, operation, weakPointer(globalObject), storage, searchElement, slowCaseIndex));
             m_out.jump(continuation);
 
-            Vector<ValueFromBlock, 5> results;
+            Vector<ValueFromBlock, 7> results;
             results.append(notFoundResult);
             results.append(foundResult);
             results.append(slowCaseResult);
+            results.append(definitelyAtomNotFoundResult);
+            results.append(definitelyAtomFoundResult);
 
             if (isOnlyAtomStrings) {
                 m_out.appendTo(atomCheckSearchIsAtom, atomLoopHeader);
@@ -9068,7 +9032,6 @@ IGNORE_CLANG_WARNINGS_END
             LValue prevLength = m_out.load32(storage, m_heaps.ArrayStorage_publicLength);
 
             Vector<ValueFromBlock, 3> results;
-            results.append(m_out.anchor(m_out.constInt64(JSValue::encode(jsUndefined()))));
             m_out.branch(
                 m_out.isZero32(prevLength), rarely(slowCase), usually(vectorLengthCheckCase));
 
@@ -9103,7 +9066,7 @@ IGNORE_CLANG_WARNINGS_END
         }
 
         default:
-            DFG_CRASH(m_graph, m_node, "Bad array type");
+            DFG_CRASH(m_graph, m_node, "Bad array type"_s);
             return;
         }
     }
@@ -9189,7 +9152,7 @@ IGNORE_CLANG_WARNINGS_END
         }
 
         default:
-            DFG_CRASH(m_graph, m_node, "Bad array type");
+            DFG_CRASH(m_graph, m_node, "Bad array type"_s);
             return;
         }
     }
@@ -9771,7 +9734,7 @@ IGNORE_CLANG_WARNINGS_END
             Int64, operationCreateRest, weakPointer(globalObject), argumentStart, m_out.constInt32(numberOfArgumentsToSkip), arrayLength));
     }
 
-    const AbstractHeap& NODELETE abstractHeapForOwnPropertyKeysCache(NodeType type)
+    NODELETE const AbstractHeap& abstractHeapForOwnPropertyKeysCache(NodeType type)
     {
         switch (type) {
         case ObjectKeys:
@@ -9820,6 +9783,7 @@ IGNORE_CLANG_WARNINGS_END
                 m_out.appendTo(useCacheCase, slowButArrayBufferCase);
                 RegisteredStructure arrayStructure = m_graph.registerStructure(globalObject->arrayStructureForIndexingTypeDuringAllocation(CopyOnWriteArrayWithContiguous));
                 LValue fastArray = allocateObject<JSArray>(arrayStructure, m_out.addPtr(cached, JSCellButterfly::offsetOfData()), slowButArrayBufferCase);
+                mutatorFence();
                 ValueFromBlock fastResult = m_out.anchor(fastArray);
                 m_out.jump(continuation);
 
@@ -9968,7 +9932,7 @@ IGNORE_CLANG_WARNINGS_END
             vmCall(Void, operationObjectAssignUntyped, weakPointer(globalObject), lowCell(m_node->child1()), lowJSValue(m_node->child2()));
             return;
         default:
-            DFG_CRASH(m_graph, m_node, "Bad use kind");
+            DFG_CRASH(m_graph, m_node, "Bad use kind"_s);
             return;
         }
     }
@@ -9995,6 +9959,18 @@ IGNORE_CLANG_WARNINGS_END
         mutatorFence();
     }
 
+    template<typename JSClass>
+    void initializeFrameSlots(LValue object, unsigned numberOfFrameSlots)
+    {
+        static_assert(JSClass::offsetOfNumberOfFrameSlots() == JSInternalFieldObjectImpl<>::offsetOfInternalField(JSClass::numberOfInternalFields));
+        m_out.store64(m_out.constInt64(numberOfFrameSlots), object, m_heaps.JSInternalFieldObjectImpl_internalFields[JSClass::numberOfInternalFields]);
+        splatWords(
+            m_out.add(object, m_out.constIntPtr(JSClass::offsetOfFrameSlot(0))),
+            m_out.int32Zero, m_out.constInt32(numberOfFrameSlots),
+            m_out.constInt64(JSValue::encode(jsUndefined())),
+            m_heaps.JSInternalFieldObjectImpl_internalFields.atAnyIndex());
+    }
+
     template<typename JSClass, typename Operation>
     void compileNewInternalFieldObjectImpl(Operation operation)
     {
@@ -10003,17 +9979,30 @@ IGNORE_CLANG_WARNINGS_END
 
         LBasicBlock lastNext = m_out.insertNewBlocksBefore(slowCase);
 
-        LValue object = allocateObject<JSClass>(m_node->structure(), m_out.intPtrZero, slowCase);
+        unsigned numberOfFrameSlots = 0;
+        size_t allocationSize = JSClass::allocationSize(0);
+        if constexpr (HasFrameSlots<JSClass>) {
+            numberOfFrameSlots = m_node->numberOfFrameSlots();
+            allocationSize = JSClass::allocationSize(numberOfFrameSlots);
+        }
+        LValue object = allocateObject<JSClass>(allocationSize, m_node->structure(), m_out.intPtrZero, slowCase);
         auto initialValues = JSClass::initialValues();
         static_assert(initialValues.size() == JSClass::numberOfInternalFields);
         for (unsigned index = 0; index < initialValues.size(); ++index)
             m_out.store64(m_out.constInt64(JSValue::encode(initialValues[index])), object, m_heaps.JSInternalFieldObjectImpl_internalFields[index]);
+        if constexpr (HasFrameSlots<JSClass>)
+            initializeFrameSlots<JSClass>(object, numberOfFrameSlots);
         mutatorFence();
         ValueFromBlock fastResult = m_out.anchor(object);
         m_out.jump(continuation);
 
         m_out.appendTo(slowCase, continuation);
-        ValueFromBlock slowResult = m_out.anchor(vmCall(pointerType(), operation, m_vmValue, frozenPointer(m_graph.freezeStrong(m_node->structure().get()))));
+        LValue slowObject;
+        if constexpr (HasFrameSlots<JSClass>)
+            slowObject = vmCall(pointerType(), operation, m_vmValue, frozenPointer(m_graph.freezeStrong(m_node->structure().get())), m_out.constInt32(numberOfFrameSlots));
+        else
+            slowObject = vmCall(pointerType(), operation, m_vmValue, frozenPointer(m_graph.freezeStrong(m_node->structure().get())));
+        ValueFromBlock slowResult = m_out.anchor(slowObject);
         m_out.jump(continuation);
 
         m_out.appendTo(continuation, lastNext);
@@ -10054,7 +10043,7 @@ IGNORE_CLANG_WARNINGS_END
             compileNewInternalFieldObjectImpl<JSAsyncGenerator>(operationNewAsyncGenerator);
             break;
         default:
-            DFG_CRASH(m_graph, m_node, "Bad structure");
+            DFG_CRASH(m_graph, m_node, "Bad structure"_s);
         }
     }
 
@@ -10168,7 +10157,7 @@ IGNORE_CLANG_WARNINGS_END
                 switch (m_node->indexingType()) {
                 case ALL_BLANK_INDEXING_TYPES:
                 case ALL_UNDECIDED_INDEXING_TYPES:
-                    DFG_CRASH(m_graph, m_node, "Bad indexing type");
+                    DFG_CRASH(m_graph, m_node, "Bad indexing type"_s);
                     break;
 
                 case ALL_DOUBLE_INDEXING_TYPES:
@@ -10186,7 +10175,7 @@ IGNORE_CLANG_WARNINGS_END
                     break;
 
                 default:
-                    DFG_CRASH(m_graph, m_node, "Corrupt indexing type");
+                    DFG_CRASH(m_graph, m_node, "Corrupt indexing type"_s);
                     break;
                 }
             }
@@ -10236,7 +10225,7 @@ IGNORE_CLANG_WARNINGS_END
         if (m_graph.isWatchingHavingABadTimeWatchpoint(m_node)) {
             CheckedInt32 startLength = 0;
             BitVector* bitVector = m_node->bitVector();
-            UncheckedKeyHashMap<InlineCallFrame*, LValue, WTF::DefaultHash<InlineCallFrame*>, WTF::NullableHashTraits<InlineCallFrame*>> cachedSpreadLengths;
+            HashMap<InlineCallFrame*, LValue> cachedSpreadLengths;
 
             if (m_node->numChildren() == 1 && bitVector->get(0)) {
                 Edge use = m_graph.varArgChild(m_node, 0);
@@ -10458,6 +10447,7 @@ IGNORE_CLANG_WARNINGS_END
 
         LBasicBlock isFunctionBlock = m_out.newBlock();
         LBasicBlock hasRareData = m_out.newBlock();
+        LBasicBlock polyProtoCase = m_out.newBlock();
         LBasicBlock slowPath = m_out.newBlock();
         LBasicBlock continuation = m_out.newBlock();
 
@@ -10467,12 +10457,19 @@ IGNORE_CLANG_WARNINGS_END
         LValue rareDataTags = m_out.loadPtr(callee, m_heaps.JSFunction_executableOrRareData);
         m_out.branch(m_out.testIsZeroPtr(rareDataTags, m_out.constIntPtr(JSFunction::rareDataTag)), rarely(slowPath), usually(hasRareData));
 
-        m_out.appendTo(hasRareData, slowPath);
+        m_out.appendTo(hasRareData, polyProtoCase);
         LValue rareData = m_out.sub(rareDataTags, m_out.constIntPtr(JSFunction::rareDataTag));
         LValue allocator = m_out.loadPtr(rareData, m_heaps.FunctionRareData_allocator);
         LValue structure = m_out.loadPtr(rareData, m_heaps.FunctionRareData_structure);
         LValue butterfly = m_out.constIntPtr(0);
-        ValueFromBlock fastResult = m_out.anchor(allocateObject(allocator, structure, butterfly, slowPath));
+        LValue fastObject = allocateObject(allocator, structure, butterfly, slowPath);
+        ValueFromBlock fastResult = m_out.anchor(fastObject);
+        m_out.branch(m_out.isZero64(m_out.load64(structure, m_heaps.Structure_prototype)), rarely(polyProtoCase), usually(continuation));
+
+        m_out.appendTo(polyProtoCase, slowPath);
+        LValue prototype = m_out.loadPtr(rareData, m_heaps.FunctionRareData_prototype);
+        m_out.store64(prototype, m_out.address(m_heaps.properties.atAnyNumber(), fastObject, offsetRelativeToBase(knownPolyProtoOffset)));
+        ValueFromBlock polyProtoResult = m_out.anchor(fastObject);
         m_out.jump(continuation);
 
         m_out.appendTo(slowPath, continuation);
@@ -10481,7 +10478,7 @@ IGNORE_CLANG_WARNINGS_END
         m_out.jump(continuation);
 
         m_out.appendTo(continuation, lastNext);
-        LValue result = m_out.phi(Int64, fastResult, slowResult);
+        LValue result = m_out.phi(Int64, fastResult, polyProtoResult, slowResult);
 
         mutatorFence();
         setJSValue(result);
@@ -10577,17 +10574,19 @@ IGNORE_CLANG_WARNINGS_END
         m_out.branch(m_out.equal(m_out.loadPtr(structure, m_heaps.Structure_realm), weakPointer(globalObject)), usually(fastAllocationCase), rarely(slowCase));
 
         m_out.appendTo(fastAllocationCase, slowCase);
-        LValue object = allocateObject<JSClass>(structure, m_out.intPtrZero, slowCase);
+        unsigned numberOfFrameSlots = m_node->numberOfFrameSlots();
+        LValue object = allocateObject<JSClass>(JSClass::allocationSize(numberOfFrameSlots), structure, m_out.intPtrZero, slowCase);
         auto initialValues = JSClass::initialValues();
         static_assert(initialValues.size() == JSClass::numberOfInternalFields, "We don't support non-constant fields in create yet.");
         for (unsigned index = 0; index < initialValues.size(); ++index)
             m_out.store64(m_out.constInt64(JSValue::encode(initialValues[index])), object, m_heaps.JSInternalFieldObjectImpl_internalFields[index]);
+        initializeFrameSlots<JSClass>(object, numberOfFrameSlots);
         mutatorFence();
         ValueFromBlock fastResult = m_out.anchor(object);
         m_out.jump(continuation);
 
         m_out.appendTo(slowCase, continuation);
-        ValueFromBlock slowResult = m_out.anchor(vmCall(Int64, operation, weakPointer(globalObject), callee));
+        ValueFromBlock slowResult = m_out.anchor(vmCall(Int64, operation, weakPointer(globalObject), callee, m_out.constInt32(numberOfFrameSlots)));
         m_out.jump(continuation);
 
         m_out.appendTo(continuation, lastNext);
@@ -10727,8 +10726,17 @@ IGNORE_CLANG_WARNINGS_END
         else if (m_node->child1().useKind() == SetObjectUse)
             speculateSetObject(m_node->child1());
 
-        bool fastSpreadProven = m_graph.canDoFastSpread(m_node, m_state.forNode(m_node->child1()));
-        bool fastSpreadWithStructureCheck = !fastSpreadProven && m_graph.canDoFastSpreadWithStructureCheck(m_node);
+        // Same two decisions the pre-fix code made, so everything downstream is shared verbatim.
+        constexpr bool canSpeculate = true;
+        Graph::ProtocolWatchResult arrayWatch = Graph::ProtocolWatchResult::Unwatchable;
+        // The structures a RequiresSemanticStructureCheck operand must be narrowed to, which is every
+        // realm the operand's proven structures belong to rather than just the semantic origin's.
+        RegisteredStructureSet arrayStructuresToCheck;
+        if (m_node->child1().useKind() == ArrayUse)
+            std::tie(arrayWatch, arrayStructuresToCheck) = m_graph.tryWatchArrayIteratorProtocol(m_node->child1().node(), m_state.forNode(m_node->child1()), canSpeculate);
+
+        bool fastSpreadProven = arrayWatch == Graph::ProtocolWatchResult::Proven;
+        bool fastSpreadWithStructureCheck = arrayWatch == Graph::ProtocolWatchResult::RequiresSemanticStructureCheck;
 
         if (fastSpreadProven || fastSpreadWithStructureCheck) {
             LBasicBlock indexingTypeCheck = fastSpreadWithStructureCheck ? m_out.newBlock() : nullptr;
@@ -10745,14 +10753,15 @@ IGNORE_CLANG_WARNINGS_END
             LBasicBlock lastNext = nullptr;
 
             if (fastSpreadWithStructureCheck) {
-                JSGlobalObject* childGlobalObject = m_graph.globalObjectFor(m_node->child1()->origin.semantic);
                 LValue structureID = m_out.load32(argument, m_heaps.JSCell_structureID);
-                constexpr size_t numShapes = std::size(Graph::originalArrayShapesForSpread);
-                for (size_t i = 0; i < numShapes; ++i) {
-                    RegisteredStructure registered = m_graph.registerStructure(childGlobalObject->originalArrayStructureForIndexingType(Graph::originalArrayShapesForSpread[i]));
-                    bool isLast = (i + 1 == numShapes);
+                Vector<RegisteredStructure, 8> structures;
+                arrayStructuresToCheck.forEach([&](RegisteredStructure registered) {
+                    structures.append(registered);
+                });
+                for (size_t i = 0; i < structures.size(); ++i) {
+                    bool isLast = (i + 1 == structures.size());
                     LBasicBlock nextCompare = isLast ? slowPath : m_out.newBlock();
-                    m_out.branch(m_out.equal(structureID, weakStructureID(registered)),
+                    m_out.branch(m_out.equal(structureID, weakStructureID(structures[i])),
                         unsure(indexingTypeCheck), unsure(nextCompare));
                     if (!isLast)
                         m_out.appendTo(nextCompare);
@@ -10762,11 +10771,16 @@ IGNORE_CLANG_WARNINGS_END
 
             LValue indexingMode = m_out.load8ZeroExt32(argument, m_heaps.JSCell_indexingTypeAndMisc);
             LValue indexingShape = m_out.bitAnd(indexingMode, m_out.constInt32(IndexingShapeMask));
-            LValue isOKIndexingType = m_out.belowOrEqual(
-                m_out.sub(indexingShape, m_out.constInt32(Int32Shape)),
-                m_out.constInt32(ContiguousShape - Int32Shape));
 
-            m_out.branch(isOKIndexingType, unsure(copyOnWriteContiguousCheck), unsure(slowPath));
+            // Every structure in originalArrayShapesForSpread has an Int32, Double, or Contiguous shape.
+            if (fastSpreadWithStructureCheck)
+                m_out.jump(copyOnWriteContiguousCheck);
+            else {
+                LValue isOKIndexingType = m_out.belowOrEqual(
+                    m_out.sub(indexingShape, m_out.constInt32(Int32Shape)),
+                    m_out.constInt32(ContiguousShape - Int32Shape));
+                m_out.branch(isOKIndexingType, unsure(copyOnWriteContiguousCheck), unsure(slowPath));
+            }
             if (fastSpreadProven)
                 lastNext = m_out.appendTo(copyOnWriteContiguousCheck, copyOnWritePropagation);
             else
@@ -10855,22 +10869,27 @@ IGNORE_CLANG_WARNINGS_END
             LBasicBlock slowPath = m_out.newBlock();
             LBasicBlock continuation = m_out.newBlock();
 
-            // Guard: route prototype-mutated or own-Symbol.iterator Sets to slowPath.
-            // The check can be folded when an upstream CheckStructure has already
-            // proven that the operand carries the original Set structure.
-            Structure* originalSetStructure = globalObject->setStructureConcurrently();
-            if (!originalSetStructure)
+            // The inline path below walks the Set's storage directly, bypassing Symbol.iterator, so
+            // it is only valid where the iteration protocol has been proven non-observable. Anything
+            // else goes to slowPath, which performs the authoritative
+            // isIteratorProtocolFastAndNonObservable check.
+            auto [setWatch, setStructureToCheck] = m_graph.tryWatchSetIteratorProtocol(m_node->child1().node(), m_state.forNode(m_node->child1()), canSpeculate);
+            switch (setWatch) {
+            case Graph::ProtocolWatchResult::Unwatchable:
                 m_out.jump(slowPath);
-            else {
-                RegisteredStructure registeredSetStructure = m_graph.registerStructure(originalSetStructure);
-                if (m_state.forNode(m_node->child1()).m_structure.isSubsetOf(RegisteredStructureSet { registeredSetStructure }))
-                    m_out.jump(storageCheck);
-                else {
-                    LValue structureID = m_out.load32(argument, m_heaps.JSCell_structureID);
-                    m_out.branch(m_out.notEqual(structureID,
-                        weakStructureID(registeredSetStructure)),
-                        rarely(slowPath), usually(storageCheck));
-                }
+                break;
+
+            case Graph::ProtocolWatchResult::RequiresSemanticStructureCheck: {
+                LValue structureID = m_out.load32(argument, m_heaps.JSCell_structureID);
+                m_out.branch(m_out.notEqual(structureID,
+                    weakStructureID(setStructureToCheck)),
+                    rarely(slowPath), usually(storageCheck));
+                break;
+            }
+
+            case Graph::ProtocolWatchResult::Proven:
+                m_out.jump(storageCheck);
+                break;
             }
             LBasicBlock lastNext = m_out.appendTo(storageCheck, obsoleteCheck);
 
@@ -11040,6 +11059,7 @@ IGNORE_CLANG_WARNINGS_END
         LBasicBlock loopHeader = m_out.newBlock();
         LBasicBlock loopBody = m_out.newBlock();
         LBasicBlock storeSlot = m_out.newBlock();
+        LBasicBlock releaseScratch = m_out.newBlock();
         LBasicBlock continuation = m_out.newBlock();
 
         LValue cached = m_out.loadPtr(m_out.absolute(&vm().m_cachedSortScratch));
@@ -11064,17 +11084,24 @@ IGNORE_CLANG_WARNINGS_END
 
         m_out.appendTo(loopBody, storeSlot);
         LValue value = m_out.load64(m_out.baseIndex(sourceHeap, butterfly, index));
-        ValueFromBlock holeResult = m_out.anchor(m_out.constIntPtr(std::bit_cast<void*>(vm().m_sortScratchSentinel.get())));
         LValue isHole = m_out.isZero64(value);
         if (m_node->arrayMode().type() == Array::Contiguous)
             isHole = m_out.bitOr(isHole, m_out.equal(value, m_out.constInt64(JSValue::encode(jsUndefined()))));
-        m_out.branch(isHole, rarely(continuation), usually(storeSlot));
+        m_out.branch(isHole, rarely(releaseScratch), usually(storeSlot));
 
-        m_out.appendTo(storeSlot, continuation);
+        m_out.appendTo(storeSlot, releaseScratch);
         m_out.store64(value, m_out.baseIndex(m_heaps.indexedContiguousProperties, scratch, index, JSValue(), JSCellButterfly::offsetOfData()));
         LValue nextIndex = m_out.add(index, m_out.intPtrOne);
         m_out.addIncomingToPhi(index, m_out.anchor(nextIndex));
         m_out.jump(loopHeader);
+
+        // The scratch won't be barriered, so need to undo the writes.
+        // Without this, we could have an unremembered old/black cell referencing new/white cells.
+        m_out.appendTo(releaseScratch, continuation);
+        splatWords(m_out.add(scratch, m_out.constIntPtr(JSCellButterfly::offsetOfData())), m_out.int32Zero, m_out.constInt32(sortScratchSlotCount), m_out.int64Zero, m_heaps.indexedContiguousProperties.atAnyIndex());
+        m_out.storePtr(scratch, m_out.absolute(&vm().m_cachedSortScratch));
+        ValueFromBlock holeResult = m_out.anchor(m_out.constIntPtr(std::bit_cast<void*>(vm().m_sortScratchSentinel.get())));
+        m_out.jump(continuation);
 
         m_out.appendTo(continuation, lastNext);
         setJSValue(m_out.phi(pointerType(), successResult, holeResult));
@@ -11104,14 +11131,15 @@ IGNORE_CLANG_WARNINGS_END
         m_out.branch(m_out.aboveOrEqual(index, length), unsure(continuation), unsure(commitBody));
 
         m_out.appendTo(commitBody, continuation);
-        LValue value = m_out.load64(m_out.baseIndex(m_heaps.indexedContiguousProperties, scratch, index, JSValue(), JSCellButterfly::offsetOfData()));
+        TypedPointer scratchSlot = m_out.baseIndex(m_heaps.indexedContiguousProperties, scratch, index, JSValue(), JSCellButterfly::offsetOfData());
+        LValue value = m_out.load64(scratchSlot);
         m_out.store64(value, m_out.baseIndex(targetHeap, butterfly, index));
+        m_out.store64(m_out.int64Zero, scratchSlot);
         LValue nextIndex = m_out.add(index, m_out.intPtrOne);
         m_out.addIncomingToPhi(index, m_out.anchor(nextIndex));
         m_out.jump(commitHeader);
 
         m_out.appendTo(continuation, lastNext);
-        splatWords(m_out.add(scratch, m_out.constIntPtr(JSCellButterfly::offsetOfData())), m_out.int32Zero, m_out.constInt32(sortScratchSlotCount), m_out.int64Zero, m_heaps.indexedContiguousProperties.atAnyIndex());
         m_out.storePtr(scratch, m_out.absolute(&vm().m_cachedSortScratch));
     }
 
@@ -11182,7 +11210,7 @@ IGNORE_CLANG_WARNINGS_END
         }
 
         default:
-            DFG_CRASH(m_graph, m_node, "Bad use kind");
+            DFG_CRASH(m_graph, m_node, "Bad use kind"_s);
             return;
         }
     }
@@ -11210,7 +11238,7 @@ IGNORE_CLANG_WARNINGS_END
         }
 
         default:
-            DFG_CRASH(m_graph, m_node, "Bad use kind");
+            DFG_CRASH(m_graph, m_node, "Bad use kind"_s);
             return;
         }
     }
@@ -11327,14 +11355,74 @@ IGNORE_CLANG_WARNINGS_END
         nukeStructureAndSetButterfly(lowStorage(m_node->child2()), lowCell(m_node->child1()));
     }
 
+    void compileToNumberString()
+    {
+        JSGlobalObject* globalObject = m_graph.globalObjectFor(m_origin.semantic);
+        LValue string = lowString(m_node->child1());
+
+        LBasicBlock notRope = m_out.newBlock();
+        LBasicBlock isShort = m_out.newBlock();
+        LBasicBlock is8Bit = m_out.newBlock();
+        LBasicBlock loop = m_out.newBlock();
+        LBasicBlock isDigit = m_out.newBlock();
+        LBasicBlock isInteger = m_out.newBlock();
+        LBasicBlock notInteger = m_out.newBlock();
+        LBasicBlock slowPath = m_out.newBlock();
+        LBasicBlock continuation = m_out.newBlock();
+
+        m_out.branch(isRopeString(string, m_node->child1()), rarely(slowPath), usually(notRope));
+
+        LBasicBlock lastNext = m_out.appendTo(notRope, isShort);
+        LValue stringImpl = m_out.loadPtr(string, m_heaps.JSString_value);
+        LValue length = m_out.load32NonNegative(stringImpl, m_heaps.StringImpl_length);
+        m_out.branch(m_out.aboveOrEqual(m_out.sub(length, m_out.int32One), m_out.constInt32(numberOfDigitsForSafeInt32)), unsure(slowPath), unsure(isShort));
+
+        m_out.appendTo(isShort, is8Bit);
+        m_out.branch(isNot8BitStringImpl(stringImpl), rarely(slowPath), usually(is8Bit));
+
+        m_out.appendTo(is8Bit, loop);
+        LValue data = m_out.loadPtr(stringImpl, m_heaps.StringImpl_data);
+        LValue end = m_out.zeroExtPtr(length);
+        ValueFromBlock initialIndex = m_out.anchor(m_out.intPtrZero);
+        ValueFromBlock initialNumber = m_out.anchor(m_out.int32Zero);
+        m_out.jump(loop);
+
+        m_out.appendTo(loop, isDigit);
+        LValue index = m_out.phi(pointerType(), initialIndex);
+        LValue number = m_out.phi(Int32, initialNumber);
+        LValue digit = m_out.sub(m_out.load8ZeroExt32(m_out.baseIndex(m_heaps.characters8, data, index)), m_out.constInt32('0'));
+        m_out.branch(m_out.above(digit, m_out.constInt32(9)), unsure(notInteger), usually(isDigit));
+
+        m_out.appendTo(isDigit, isInteger);
+        LValue nextNumber = m_out.add(m_out.mul(number, m_out.constInt32(10)), digit);
+        LValue nextIndex = m_out.add(index, m_out.intPtrOne);
+        m_out.addIncomingToPhi(index, m_out.anchor(nextIndex));
+        m_out.addIncomingToPhi(number, m_out.anchor(nextNumber));
+        m_out.branch(m_out.below(nextIndex, end), unsure(loop), unsure(isInteger));
+
+        m_out.appendTo(isInteger, notInteger);
+        ValueFromBlock fastResult = m_out.anchor(boxInt32(nextNumber));
+        m_out.jump(continuation);
+
+        m_out.appendTo(notInteger, slowPath);
+        ValueFromBlock notIntegerResult = m_out.anchor(vmCall(Int64, operationToNumberStringAfterInteger, weakPointer(globalObject), string, m_out.castToInt32(index), number));
+        m_out.jump(continuation);
+
+        m_out.appendTo(slowPath, continuation);
+        ValueFromBlock slowResult = m_out.anchor(vmCall(Int64, operationToNumberString, weakPointer(globalObject), string));
+        m_out.jump(continuation);
+
+        m_out.appendTo(continuation, lastNext);
+        setJSValue(m_out.phi(Int64, fastResult, notIntegerResult, slowResult));
+    }
+
     void compileToNumber()
     {
         JSGlobalObject* globalObject = m_graph.globalObjectFor(m_origin.semantic);
 
         switch (m_node->child1().useKind()) {
         case StringUse: {
-            LValue value = lowString(m_node->child1());
-            setJSValue(vmCall(Int64, operationToNumberString, weakPointer(globalObject), value));
+            compileToNumberString();
             break;
         }
         case UntypedUse: {
@@ -11364,7 +11452,7 @@ IGNORE_CLANG_WARNINGS_END
             break;
         }
         default:
-            DFG_CRASH(m_graph, m_node, "Bad use kind");
+            DFG_CRASH(m_graph, m_node, "Bad use kind"_s);
             break;
         }
     }
@@ -11376,9 +11464,6 @@ IGNORE_CLANG_WARNINGS_END
 
         if (abstractValue(m_node->child1()).m_type & (SpecBytecodeNumber | SpecBigInt)) {
             LBasicBlock notNumber = m_out.newBlock();
-#if USE(BIGINT32)
-            LBasicBlock notBigInt32 = m_out.newBlock();
-#endif
             LBasicBlock isCellPath = m_out.newBlock();
             LBasicBlock slowPath = m_out.newBlock();
             LBasicBlock continuation = m_out.newBlock();
@@ -11388,10 +11473,6 @@ IGNORE_CLANG_WARNINGS_END
 
             // notNumber case.
             LBasicBlock lastNext = m_out.appendTo(notNumber, continuation);
-#if USE(BIGINT32)
-            m_out.branch(isBigInt32(value, provenType(m_node->child1())), unsure(continuation), unsure(notBigInt32));
-            m_out.appendTo(notBigInt32);
-#endif
             m_out.branch(isCell(value, provenType(m_node->child1())), unsure(isCellPath), unsure(slowPath));
 
             m_out.appendTo(isCellPath);
@@ -11414,13 +11495,6 @@ IGNORE_CLANG_WARNINGS_END
     void compileCallNumberConstructor()
     {
         JSGlobalObject* globalObject = m_graph.globalObjectFor(m_origin.semantic);
-#if USE(BIGINT32)
-        if (m_node->child1().useKind() == BigInt32Use) {
-            LValue value = lowBigInt32(m_node->child1());
-            setInt32(unboxBigInt32(value));
-            return;
-        }
-#endif
         LValue value = lowJSValue(m_node->child1());
 
         LBasicBlock notNumber = m_out.newBlock();
@@ -11585,7 +11659,7 @@ IGNORE_CLANG_WARNINGS_END
             return;
 
         default:
-            DFG_CRASH(m_graph, m_node, "Bad use kind");
+            DFG_CRASH(m_graph, m_node, "Bad use kind"_s);
             break;
         }
     }
@@ -11595,7 +11669,6 @@ IGNORE_CLANG_WARNINGS_END
         JSGlobalObject* globalObject = m_graph.globalObjectFor(m_origin.semantic);
 
         LBasicBlock notBoundFunctionCase = m_out.newBlock();
-        LBasicBlock notBoundOrRemoteFunctionCase = m_out.newBlock();
         LBasicBlock functionExecutableCase = m_out.newBlock();
         LBasicBlock nativeExecutableCase = m_out.newBlock();
         LBasicBlock testPtr = m_out.newBlock();
@@ -11611,11 +11684,7 @@ IGNORE_CLANG_WARNINGS_END
         static_assert(std::is_final_v<JSBoundFunction>, "We don't handle subclasses when comparing classInfo below");
         m_out.branch(m_out.equal(classInfo, m_out.constIntPtr(JSBoundFunction::info())), rarely(slowCase), usually(notBoundFunctionCase));
 
-        static_assert(std::is_final_v<JSRemoteFunction>, "We don't handle subclasses when comparing classInfo below");
-        m_out.appendTo(notBoundFunctionCase, notBoundOrRemoteFunctionCase);
-        m_out.branch(m_out.equal(classInfo, m_out.constIntPtr(JSRemoteFunction::info())), rarely(slowCase), usually(notBoundOrRemoteFunctionCase));
-
-        LBasicBlock lastNext = m_out.appendTo(notBoundOrRemoteFunctionCase, nativeExecutableCase);
+        LBasicBlock lastNext = m_out.appendTo(notBoundFunctionCase, nativeExecutableCase);
         LValue executable = getExecutable(function);
         m_out.branch(isType(executable, NativeExecutableType), unsure(nativeExecutableCase), unsure(functionExecutableCase));
 
@@ -11873,7 +11942,7 @@ IGNORE_CLANG_WARNINGS_END
                 }, kids[0], kids[1], kids[2]);
             break;
         default:
-            DFG_CRASH(m_graph, m_node, "Bad number of children");
+            DFG_CRASH(m_graph, m_node, "Bad number of children"_s);
             break;
         }
         ValueFromBlock slowResult = m_out.anchor(slowResultValue);
@@ -12020,23 +12089,31 @@ IGNORE_CLANG_WARNINGS_END
         else
             stringLength = m_out.load32NonNegative(stringImpl, m_heaps.StringImpl_length);
 
-        LValue index = m_node->op() == StringAt ? m_out.select(m_out.lessThan(originalIndex, m_out.int32Zero), m_out.add(stringLength, originalIndex), originalIndex) : originalIndex;
+        bool boundsCheckLowered = m_node->op() == StringAt && m_node->arrayMode().isInBounds();
+        LValue index = m_node->op() == StringAt && !boundsCheckLowered ? m_out.select(m_out.lessThan(originalIndex, m_out.int32Zero), m_out.add(stringLength, originalIndex), originalIndex) : originalIndex;
 
         LBasicBlock fastPath = m_out.newBlock();
-        LBasicBlock slowPath = m_out.newBlock();
+        LBasicBlock slowPath = boundsCheckLowered ? nullptr : m_out.newBlock();
         LBasicBlock continuation = m_out.newBlock();
 
-        m_out.branch(
-            m_out.aboveOrEqual(index, stringLength),
-            rarely(slowPath), usually(fastPath));
+        if (boundsCheckLowered)
+            m_out.jump(fastPath);
+        else {
+            m_out.branch(
+                m_out.aboveOrEqual(index, stringLength),
+                rarely(slowPath), usually(fastPath));
+        }
 
-        LBasicBlock lastNext = m_out.appendTo(fastPath, slowPath);
+        LBasicBlock lastNext = m_out.appendTo(fastPath, slowPath ? slowPath : continuation);
 
         LBasicBlock is8Bit = m_out.newBlock();
         LBasicBlock is16Bit = m_out.newBlock();
         LBasicBlock bitsContinuation = m_out.newBlock();
         LBasicBlock bigCharacter = m_out.newBlock();
 
+        // FIXME: Need to cage strings!
+        // https://bugs.webkit.org/show_bug.cgi?id=174924
+        LValue characters = m_out.loadPtr(stringImpl, m_heaps.StringImpl_data);
         m_out.branch(
             m_out.testIsZero32(
                 m_out.load32(stringImpl, m_heaps.StringImpl_hashAndFlags),
@@ -12045,11 +12122,9 @@ IGNORE_CLANG_WARNINGS_END
 
         m_out.appendTo(is8Bit, is16Bit);
 
-        // FIXME: Need to cage strings!
-        // https://bugs.webkit.org/show_bug.cgi?id=174924
         TypedPointer char8BitBaseIndex = m_node->op() == StringAt
-            ? m_out.baseIndex(m_heaps.characters8, m_out.loadPtr(stringImpl, m_heaps.StringImpl_data), m_out.zeroExtPtr(index))
-            : baseIndexWithProvenValue(m_heaps.characters8, m_out.loadPtr(stringImpl, m_heaps.StringImpl_data), index, m_graph.child(m_node, 1));
+            ? m_out.baseIndex(m_heaps.characters8, characters, m_out.zeroExtPtr(index))
+            : baseIndexWithProvenValue(m_heaps.characters8, characters, index, m_graph.child(m_node, 1));
         LValue char8BitValue = m_out.load8ZeroExt32(char8BitBaseIndex);
         ValueFromBlock char8Bit = m_out.anchor(char8BitValue);
         m_out.jump(bitsContinuation);
@@ -12057,8 +12132,8 @@ IGNORE_CLANG_WARNINGS_END
         m_out.appendTo(is16Bit, bigCharacter);
 
         TypedPointer char16BitBaseIndex = m_node->op() == StringAt
-            ? m_out.baseIndex(m_heaps.characters16, m_out.loadPtr(stringImpl, m_heaps.StringImpl_data), m_out.zeroExtPtr(index))
-            : baseIndexWithProvenValue(m_heaps.characters16, m_out.loadPtr(stringImpl, m_heaps.StringImpl_data), index, m_graph.child(m_node, 1));
+            ? m_out.baseIndex(m_heaps.characters16, characters, m_out.zeroExtPtr(index))
+            : baseIndexWithProvenValue(m_heaps.characters16, characters, index, m_graph.child(m_node, 1));
         LValue char16BitValue = m_out.load16ZeroExt32(char16BitBaseIndex);
         ValueFromBlock char16Bit = m_out.anchor(char16BitValue);
         m_out.branch(
@@ -12073,7 +12148,7 @@ IGNORE_CLANG_WARNINGS_END
             m_vmValue, char16BitValue)));
         m_out.jump(continuation);
 
-        m_out.appendTo(bitsContinuation, slowPath);
+        m_out.appendTo(bitsContinuation, slowPath ? slowPath : continuation);
 
         LValue character = m_out.phi(Int32, char8Bit, char16Bit);
 
@@ -12083,43 +12158,45 @@ IGNORE_CLANG_WARNINGS_END
             m_heaps.singleCharacterStrings, smallStrings, m_out.zeroExtPtr(character)))));
         m_out.jump(continuation);
 
-        m_out.appendTo(slowPath, continuation);
+        if (slowPath) {
+            m_out.appendTo(slowPath, continuation);
 
-        if (m_node->op() == StringCharAt) {
-            // String#charAt can accept out of range index and it always returns an empty string.
-            results.append(m_out.anchor(weakPointer(jsEmptyString(vm()))));
-        } else {
-            if (m_node->arrayMode().isInBounds()) {
-                speculate(OutOfBounds, noValue(), nullptr, m_out.booleanTrue);
-                results.append(m_out.anchor(m_out.intPtrZero));
+            if (m_node->op() == StringCharAt) {
+                // String#charAt can accept out of range index and it always returns an empty string.
+                results.append(m_out.anchor(weakPointer(jsEmptyString(vm()))));
             } else {
-                if (m_node->op() == StringAt) {
-                    // String#at can accept out of range index and it always returns undefined.
-                    results.append(m_out.anchor(m_out.constInt64(JSValue::encode(jsUndefined()))));
+                if (m_node->arrayMode().isInBounds()) {
+                    speculate(OutOfBounds, noValue(), nullptr, m_out.booleanTrue);
+                    results.append(m_out.anchor(m_out.intPtrZero));
                 } else {
-                    // FIXME: Revisit JSGlobalObject.
-                    // https://bugs.webkit.org/show_bug.cgi?id=203204
-                    JSGlobalObject* globalObject = m_graph.globalObjectFor(m_origin.semantic);
-                    if (m_graph.isWatchingStringPrototypeChainIsSaneWatchpoint(m_node)) {
-                        // FIXME: This could be captured using a Speculation mode that means
-                        // "out-of-bounds loads return a trivial value", something like
-                        // OutOfBoundsSaneChain.
-                        // https://bugs.webkit.org/show_bug.cgi?id=144668
-                        LBasicBlock negativeIndex = m_out.newBlock();
-
+                    if (m_node->op() == StringAt) {
+                        // String#at can accept out of range index and it always returns undefined.
                         results.append(m_out.anchor(m_out.constInt64(JSValue::encode(jsUndefined()))));
-                        m_out.branch(
-                            m_out.lessThan(index, m_out.int32Zero),
-                            rarely(negativeIndex), usually(continuation));
+                    } else {
+                        // FIXME: Revisit JSGlobalObject.
+                        // https://bugs.webkit.org/show_bug.cgi?id=203204
+                        JSGlobalObject* globalObject = m_graph.globalObjectFor(m_origin.semantic);
+                        if (m_graph.isWatchingStringPrototypeChainIsSaneWatchpoint(m_node)) {
+                            // FIXME: This could be captured using a Speculation mode that means
+                            // "out-of-bounds loads return a trivial value", something like
+                            // OutOfBoundsSaneChain.
+                            // https://bugs.webkit.org/show_bug.cgi?id=144668
+                            LBasicBlock negativeIndex = m_out.newBlock();
 
-                        m_out.appendTo(negativeIndex, continuation);
+                            results.append(m_out.anchor(m_out.constInt64(JSValue::encode(jsUndefined()))));
+                            m_out.branch(
+                                m_out.lessThan(index, m_out.int32Zero),
+                                rarely(negativeIndex), usually(continuation));
+
+                            m_out.appendTo(negativeIndex, continuation);
+                        }
+
+                        results.append(m_out.anchor(vmCall(Int64, operationGetByValStringInt, weakPointer(globalObject), base, index)));
                     }
-
-                    results.append(m_out.anchor(vmCall(Int64, operationGetByValStringInt, weakPointer(globalObject), base, index)));
                 }
             }
+            m_out.jump(continuation);
         }
-        m_out.jump(continuation);
 
         m_out.appendTo(continuation, lastNext);
         // We have to keep base alive since that keeps storage alive.
@@ -12199,8 +12276,12 @@ IGNORE_CLANG_WARNINGS_END
         else
             length = m_out.load32NonNegative(stringImpl, m_heaps.StringImpl_length);
 
-        speculate(Uncountable, noValue(), nullptr, m_out.aboveOrEqual(index, length));
+        if (!m_node->arrayMode().isInBounds())
+            speculate(Uncountable, noValue(), nullptr, m_out.aboveOrEqual(index, length));
 
+        // FIXME: Need to cage strings!
+        // https://bugs.webkit.org/show_bug.cgi?id=174924
+        LValue characters = m_out.loadPtr(stringImpl, m_heaps.StringImpl_data);
         m_out.branch(
             m_out.testIsZero32(
                 m_out.load32(stringImpl, m_heaps.StringImpl_hashAndFlags),
@@ -12208,28 +12289,26 @@ IGNORE_CLANG_WARNINGS_END
             unsure(is16Bit), unsure(is8Bit));
 
         LBasicBlock lastNext = m_out.appendTo(is8Bit, is16Bit);
-        // FIXME: Need to cage strings!
-        // https://bugs.webkit.org/show_bug.cgi?id=174924
         ValueFromBlock char8Bit = m_out.anchor(m_out.load8ZeroExt32(baseIndexWithProvenValue(
-            m_heaps.characters8, m_out.loadPtr(stringImpl, m_heaps.StringImpl_data), index, m_node->child2())));
+            m_heaps.characters8, characters, index, m_node->child2())));
         m_out.jump(continuation);
 
         m_out.appendTo(is16Bit, isLeadSurrogate);
         LValue leadCharacter = m_out.load16ZeroExt32(baseIndexWithProvenValue(
-            m_heaps.characters16, m_out.loadPtr(stringImpl, m_heaps.StringImpl_data), index, m_node->child2()));
+            m_heaps.characters16, characters, index, m_node->child2()));
         ValueFromBlock char16Bit = m_out.anchor(leadCharacter);
-        LValue nextIndex = m_out.add(index, m_out.int32One);
-        m_out.branch(m_out.aboveOrEqual(nextIndex, length), unsure(continuation), unsure(isLeadSurrogate));
+        m_out.branch(m_out.notEqual(m_out.bitAnd(leadCharacter, m_out.constInt32(0xfffffc00)), m_out.constInt32(0xd800)), unsure(continuation), unsure(isLeadSurrogate));
 
         m_out.appendTo(isLeadSurrogate, mayHaveTrailSurrogate);
-        m_out.branch(m_out.notEqual(m_out.bitAnd(leadCharacter, m_out.constInt32(0xfffffc00)), m_out.constInt32(0xd800)), unsure(continuation), unsure(mayHaveTrailSurrogate));
+        LValue nextIndex = m_out.add(index, m_out.int32One);
+        m_out.branch(m_out.aboveOrEqual(nextIndex, length), unsure(continuation), unsure(mayHaveTrailSurrogate));
 
         m_out.appendTo(mayHaveTrailSurrogate, hasTrailSurrogate);
         JSValue indexValue = provenValue(m_node->child2());
         JSValue nextIndexValue;
         if (indexValue && indexValue.isInt32() && indexValue.asInt32() != INT32_MAX)
             nextIndexValue = jsNumber(indexValue.asInt32() + 1);
-        LValue trailCharacter = m_out.load16ZeroExt32(m_out.baseIndex(m_heaps.characters16, m_out.loadPtr(stringImpl, m_heaps.StringImpl_data), m_out.zeroExtPtr(nextIndex), nextIndexValue));
+        LValue trailCharacter = m_out.load16ZeroExt32(m_out.baseIndex(m_heaps.characters16, characters, m_out.zeroExtPtr(nextIndex), nextIndexValue));
         m_out.branch(m_out.notEqual(m_out.bitAnd(trailCharacter, m_out.constInt32(0xfffffc00)), m_out.constInt32(0xdc00)), unsure(continuation), unsure(hasTrailSurrogate));
 
         m_out.appendTo(hasTrailSurrogate, continuation);
@@ -12322,6 +12401,23 @@ IGNORE_CLANG_WARNINGS_END
         // const uint8_t* rightData = rightImpl->characters8();
         // size_t commonLength = std::min(leftLength, rightLength);
         // size_t index = 0;
+        // while (commonLength - index >= 4) {
+        //     size_t wordSize = commonLength - index >= 8 ? 8 : 4;
+        //     if (either word at index has a non-ASCII byte)
+        //         break;
+        //     if (the words at index are equal) {
+        //         index += wordSize;
+        //         continue;
+        //     }
+        //     size_t mismatch = index + (offset of the first differing byte in the words);
+        //     uint8_t leftWeight = ducetLevel1Weights[leftData[mismatch]];
+        //     uint8_t rightWeight = ducetLevel1Weights[rightData[mismatch]];
+        //     if ((!leftWeight) | (!rightWeight))
+        //         goto slow_path;
+        //     if (leftWeight != rightWeight)
+        //         return leftWeight > rightWeight ? 1 : -1;
+        //     index = mismatch + 1;
+        // }
         //
         // while (index < commonLength) {
         //     uint8_t leftByte = leftData[index];
@@ -12344,8 +12440,7 @@ IGNORE_CLANG_WARNINGS_END
         //     goto slow_path;
         //
         // const uint8_t* longerData = leftLength > rightLength ? leftData : rightData;
-        // size_t shorterLength = std::min(leftLength, rightLength);
-        // if (!ducetLevel1Weights[longerData[shorterLength]])
+        // if (!ducetLevel1Weights[longerData[commonLength]])
         //     goto slow_path;
         // return leftLength > rightLength ? 1 : -1;
 
@@ -12359,6 +12454,19 @@ IGNORE_CLANG_WARNINGS_END
         LBasicBlock checkDUCET = m_out.newBlock();
         LBasicBlock is8Bit = m_out.newBlock();
         LBasicBlock loopSetup = m_out.newBlock();
+        LBasicBlock word8Loop = m_out.newBlock();
+        LBasicBlock word8CheckDiff = m_out.newBlock();
+        LBasicBlock word8Advance = m_out.newBlock();
+        LBasicBlock word8NonASCII = m_out.newBlock();
+        LBasicBlock word8Mismatch = m_out.newBlock();
+        LBasicBlock word8Done = m_out.newBlock();
+        LBasicBlock word4Check = m_out.newBlock();
+        LBasicBlock word4Body = m_out.newBlock();
+        LBasicBlock word4CheckDiff = m_out.newBlock();
+        LBasicBlock byteTail = m_out.newBlock();
+        LBasicBlock wordMismatch = m_out.newBlock();
+        LBasicBlock wordMismatchWeights = m_out.newBlock();
+        LBasicBlock wordMismatchResume = m_out.newBlock();
         LBasicBlock loop = m_out.newBlock();
         LBasicBlock checkASCII = m_out.newBlock();
         LBasicBlock checkWeights = m_out.newBlock();
@@ -12388,11 +12496,16 @@ IGNORE_CLANG_WARNINGS_END
         ValueFromBlock sameImplResult = m_out.anchor(m_out.int32Zero);
         m_out.branch(m_out.equal(leftImpl, rightImpl), unsure(continuation), unsure(checkDUCET));
 
-        // Check JSGlobalObject.m_canDoASCIIUCADUCETLocaleCompare
+        // Check JSGlobalObject.m_canDoASCIIUCADUCETLocaleCompare. It is set once, when the default
+        // collator is created, and never cleared, so a true value seen here holds forever.
         m_out.appendTo(checkDUCET, is8Bit);
-        m_out.branch(
-            m_out.isZero32(m_out.load8ZeroExt32(weakPointer(globalObject), m_heaps.JSGlobalObject_canDoASCIIUCADUCETLocaleCompare)),
-            rarely(slowCase), usually(is8Bit));
+        if (globalObject->canDoASCIIUCADUCETLocaleCompare())
+            m_out.jump(is8Bit);
+        else {
+            m_out.branch(
+                m_out.isZero32(m_out.load8ZeroExt32(weakPointer(globalObject), m_heaps.JSGlobalObject_canDoASCIIUCADUCETLocaleCompare)),
+                rarely(slowCase), usually(is8Bit));
+        }
 
         // Check both are 8-bit
         m_out.appendTo(is8Bit, loopSetup);
@@ -12410,12 +12523,93 @@ IGNORE_CLANG_WARNINGS_END
         LValue rightData = m_out.loadPtr(rightImpl, m_heaps.StringImpl_data);
         LValue commonLength = m_out.select(m_out.below(leftLength, rightLength), leftLength, rightLength);
         LValue tableBase = m_out.constIntPtr(ducetLevel1Weights);
-        ValueFromBlock indexAtStart = m_out.anchor(m_out.intPtrZero);
-        m_out.branch(m_out.isNull(commonLength), unsure(loopDone), unsure(loop));
+        ValueFromBlock word8IndexAtStart = m_out.anchor(m_out.intPtrZero);
+        ValueFromBlock word4IndexAtStart = m_out.anchor(m_out.intPtrZero);
+        m_out.branch(m_out.below(commonLength, m_out.constIntPtr(8)), unsure(word4Check), unsure(word8Loop));
+
+        // Skip the equal ASCII prefix 8 bytes at a time. On a mismatch, decide from the first differing
+        // byte of the two words; if either word has a non-ASCII byte, let the byte loop decide. The exit
+        // edges get their own blocks so the loop body does not set the exit phis on every iteration.
+        m_out.appendTo(word8Loop, word8CheckDiff);
+        LValue word8Index = m_out.phi(pointerType(), word8IndexAtStart);
+        LValue leftWord8 = m_out.load64(m_out.baseIndex(m_heaps.characters8, leftData, word8Index));
+        LValue rightWord8 = m_out.load64(m_out.baseIndex(m_heaps.characters8, rightData, word8Index));
+        LValue diff8 = m_out.bitXor(leftWord8, rightWord8);
+        m_out.branch(m_out.testNonZero64(m_out.bitOr(leftWord8, rightWord8), m_out.constInt64(0x8080808080808080ULL)), rarely(word8NonASCII), usually(word8CheckDiff));
+
+        m_out.appendTo(word8CheckDiff, word8Advance);
+        m_out.branch(m_out.notZero64(diff8), unsure(word8Mismatch), unsure(word8Advance));
+
+        m_out.appendTo(word8Advance, word8NonASCII);
+        LValue nextWord8Index = m_out.add(word8Index, m_out.constIntPtr(8));
+        m_out.addIncomingToPhi(word8Index, m_out.anchor(nextWord8Index));
+        m_out.branch(m_out.belowOrEqual(m_out.add(nextWord8Index, m_out.constIntPtr(8)), commonLength), unsure(word8Loop), unsure(word8Done));
+
+        m_out.appendTo(word8NonASCII, word8Mismatch);
+        ValueFromBlock byteTailIndexFromWord8 = m_out.anchor(word8Index);
+        m_out.jump(byteTail);
+
+        m_out.appendTo(word8Mismatch, word8Done);
+        ValueFromBlock mismatchIndexFromWord8 = m_out.anchor(word8Index);
+        ValueFromBlock mismatchLeftWordFromWord8 = m_out.anchor(leftWord8);
+        ValueFromBlock mismatchDiffFromWord8 = m_out.anchor(diff8);
+        m_out.jump(wordMismatch);
+
+        m_out.appendTo(word8Done, word4Check);
+        ValueFromBlock word4IndexFromWord8 = m_out.anchor(nextWord8Index);
+        m_out.jump(word4Check);
+
+        m_out.appendTo(word4Check, word4Body);
+        LValue word4Index = m_out.phi(pointerType(), word4IndexAtStart, word4IndexFromWord8);
+        ValueFromBlock byteTailIndexFromWord4Check = m_out.anchor(word4Index);
+        m_out.branch(m_out.above(m_out.add(word4Index, m_out.constIntPtr(4)), commonLength), unsure(byteTail), unsure(word4Body));
+
+        m_out.appendTo(word4Body, word4CheckDiff);
+        LValue leftWord4 = m_out.load32(m_out.baseIndex(m_heaps.characters8, leftData, word4Index));
+        LValue rightWord4 = m_out.load32(m_out.baseIndex(m_heaps.characters8, rightData, word4Index));
+        LValue diff4 = m_out.zeroExt(m_out.bitXor(leftWord4, rightWord4), Int64);
+        ValueFromBlock byteTailIndexFromWord4 = m_out.anchor(word4Index);
+        m_out.branch(m_out.testNonZero32(m_out.bitOr(leftWord4, rightWord4), m_out.constInt32(0x80808080)), rarely(byteTail), usually(word4CheckDiff));
+
+        m_out.appendTo(word4CheckDiff, byteTail);
+        ValueFromBlock mismatchIndexFromWord4 = m_out.anchor(word4Index);
+        ValueFromBlock mismatchLeftWordFromWord4 = m_out.anchor(m_out.zeroExt(leftWord4, Int64));
+        ValueFromBlock mismatchDiffFromWord4 = m_out.anchor(diff4);
+        ValueFromBlock byteTailIndexAfterWord4 = m_out.anchor(m_out.add(word4Index, m_out.constIntPtr(4)));
+        m_out.branch(m_out.notZero64(diff4), unsure(wordMismatch), unsure(byteTail));
+
+        m_out.appendTo(byteTail, wordMismatch);
+        LValue byteTailIndex = m_out.phi(pointerType(), byteTailIndexFromWord8, byteTailIndexFromWord4Check, byteTailIndexFromWord4, byteTailIndexAfterWord4);
+        ValueFromBlock indexFromByteTail = m_out.anchor(byteTailIndex);
+        m_out.branch(m_out.below(byteTailIndex, commonLength), unsure(loop), unsure(loopDone));
+
+        m_out.appendTo(wordMismatch, wordMismatchWeights);
+        LValue mismatchIndex = m_out.phi(pointerType(), mismatchIndexFromWord8, mismatchIndexFromWord4);
+        LValue mismatchLeftWord = m_out.phi(Int64, mismatchLeftWordFromWord8, mismatchLeftWordFromWord4);
+        LValue mismatchDiff = m_out.phi(Int64, mismatchDiffFromWord8, mismatchDiffFromWord4);
+        LValue lowestDiffBit = m_out.bitAnd(mismatchDiff, m_out.neg(mismatchDiff));
+        LValue byteShift = m_out.bitAnd(m_out.bitXor(m_out.ctlz32(lowestDiffBit), m_out.constInt64(63)), m_out.constInt64(~7LL));
+        LValue byteShift32 = m_out.castToInt32(byteShift);
+        LValue mismatchLeftByte = m_out.bitAnd(m_out.lShr(mismatchLeftWord, byteShift32), m_out.constInt64(0xff));
+        LValue mismatchRightByte = m_out.bitAnd(m_out.lShr(m_out.bitXor(mismatchLeftWord, mismatchDiff), byteShift32), m_out.constInt64(0xff));
+        LValue mismatchLeftWeight = m_out.load8ZeroExt32(TypedPointer(m_heaps.absolute.atAnyAddress(), m_out.add(tableBase, mismatchLeftByte)));
+        LValue mismatchRightWeight = m_out.load8ZeroExt32(TypedPointer(m_heaps.absolute.atAnyAddress(), m_out.add(tableBase, mismatchRightByte)));
+        m_out.branch(m_out.bitOr(m_out.isZero32(mismatchLeftWeight), m_out.isZero32(mismatchRightWeight)), rarely(slowCase), usually(wordMismatchWeights));
+
+        // Equal weights (a case-only difference like A/a) resume the word pass after the differing byte.
+        m_out.appendTo(wordMismatchWeights, wordMismatchResume);
+        ValueFromBlock wordMismatchResult = m_out.anchor(m_out.select(m_out.above(mismatchLeftWeight, mismatchRightWeight), m_out.int32One, m_out.constInt32(-1)));
+        m_out.branch(m_out.notEqual(mismatchLeftWeight, mismatchRightWeight), unsure(continuation), unsure(wordMismatchResume));
+
+        m_out.appendTo(wordMismatchResume, loop);
+        LValue resumeIndex = m_out.add(mismatchIndex, m_out.add(m_out.lShr(byteShift, m_out.constInt32(3)), m_out.intPtrOne));
+        m_out.addIncomingToPhi(word8Index, m_out.anchor(resumeIndex));
+        m_out.addIncomingToPhi(word4Index, m_out.anchor(resumeIndex));
+        m_out.branch(m_out.belowOrEqual(m_out.add(resumeIndex, m_out.constIntPtr(8)), commonLength), unsure(word8Loop), unsure(word4Check));
 
         // Main loop: load bytes and branch on equality
         m_out.appendTo(loop, checkASCII);
-        LValue index = m_out.phi(pointerType(), indexAtStart);
+        LValue index = m_out.phi(pointerType(), indexFromByteTail);
         LValue leftByte = m_out.load8ZeroExt32(m_out.baseIndex(m_heaps.characters8, leftData, index));
         LValue rightByte = m_out.load8ZeroExt32(m_out.baseIndex(m_heaps.characters8, rightData, index));
         m_out.branch(m_out.notEqual(leftByte, rightByte), unsure(checkWeights), unsure(checkASCII));
@@ -12451,8 +12645,7 @@ IGNORE_CLANG_WARNINGS_END
         m_out.appendTo(lengthsDiffer, slowCase);
         LValue isLeftLonger = m_out.above(leftLength, rightLength);
         LValue longerData = m_out.select(isLeftLonger, leftData, rightData);
-        LValue shorterLength = m_out.select(isLeftLonger, rightLength, leftLength);
-        LValue nextChar = m_out.load8ZeroExt32(m_out.baseIndex(m_heaps.characters8, longerData, shorterLength));
+        LValue nextChar = m_out.load8ZeroExt32(m_out.baseIndex(m_heaps.characters8, longerData, commonLength));
         LValue nextCharWeight = m_out.load8ZeroExt32(TypedPointer(m_heaps.absolute.atAnyAddress(), m_out.add(tableBase, m_out.zeroExtPtr(nextChar))));
         LValue lengthResult = m_out.select(isLeftLonger, m_out.int32One, m_out.constInt32(-1));
         ValueFromBlock lengthResultPhi = m_out.anchor(lengthResult);
@@ -12465,7 +12658,7 @@ IGNORE_CLANG_WARNINGS_END
 
         // Merge results
         m_out.appendTo(continuation, lastNext);
-        setInt32(m_out.phi(Int32, sameStringResult, sameImplResult, differResultPhi, lengthResultPhi, slowResult));
+        setInt32(m_out.phi(Int32, sameStringResult, sameImplResult, wordMismatchResult, differResultPhi, lengthResultPhi, slowResult));
     }
 
     void compileStringIndexOf()
@@ -12569,30 +12762,51 @@ IGNORE_CLANG_WARNINGS_END
 
         LBasicBlock notRopeCase = m_out.newBlock();
         LBasicBlock lengthOKCase = m_out.newBlock();
+        LBasicBlock ropeCase = m_out.newBlock();
+        LBasicBlock ropeLengthOKCase = m_out.newBlock();
+        LBasicBlock substringCase = m_out.newBlock();
         LBasicBlock is8BitCase = m_out.newBlock();
         LBasicBlock trueCase = m_out.newBlock();
         LBasicBlock falseCase = m_out.newBlock();
         LBasicBlock slowCase = m_out.newBlock();
         LBasicBlock continuation = m_out.newBlock();
 
-        m_out.branch(isRopeString(base, m_node->child1()), rarely(slowCase), usually(notRopeCase));
+        m_out.branch(isRopeString(base, m_node->child1()), rarely(ropeCase), usually(notRopeCase));
 
         LBasicBlock lastNext = m_out.appendTo(notRopeCase, lengthOKCase);
         LValue impl = m_out.loadPtr(base, m_heaps.JSString_value);
         LValue length = m_out.load32(impl, m_heaps.StringImpl_length);
         m_out.branch(m_out.below(length, m_out.constInt32(searchLength)), unsure(falseCase), unsure(lengthOKCase));
 
-        m_out.appendTo(lengthOKCase, is8BitCase);
+        m_out.appendTo(lengthOKCase, ropeCase);
+        ValueFromBlock resolvedData = m_out.anchor(m_out.loadPtr(impl, m_heaps.StringImpl_data));
+        ValueFromBlock resolvedLength = m_out.anchor(length);
         m_out.branch(
             m_out.testIsZero32(m_out.load32(impl, m_heaps.StringImpl_hashAndFlags), m_out.constInt32(StringImpl::flagIs8Bit())),
             rarely(slowCase), usually(is8BitCase));
 
+        m_out.appendTo(ropeCase, ropeLengthOKCase);
+        LValue ropeLength = m_out.load32NonNegative(base, m_heaps.JSRopeString_length);
+        m_out.branch(m_out.below(ropeLength, m_out.constInt32(searchLength)), unsure(falseCase), unsure(ropeLengthOKCase));
+
+        m_out.appendTo(ropeLengthOKCase, substringCase);
+        m_out.branch(
+            m_out.testIsZeroPtr(m_out.loadPtr(base, m_heaps.JSRopeString_fiber0), m_out.constIntPtr(JSRopeString::isSubstringInPointer)),
+            unsure(slowCase), unsure(substringCase));
+
+        m_out.appendTo(substringCase, is8BitCase);
+        auto [baseImpl, substringOffset] = substringRopeBaseImplAndOffset(base);
+        ValueFromBlock substringData = m_out.anchor(m_out.add(m_out.loadPtr(baseImpl, m_heaps.StringImpl_data), substringOffset));
+        ValueFromBlock substringLength = m_out.anchor(ropeLength);
+        m_out.branch(isNot8BitStringImpl(baseImpl), rarely(slowCase), usually(is8BitCase));
+
         m_out.appendTo(is8BitCase, trueCase);
         // Anchor the window at data[0] for startsWith, or data[length - searchLength] for endsWith.
-        LValue data = m_out.loadPtr(impl, m_heaps.StringImpl_data);
+        LValue data = m_out.phi(pointerType(), resolvedData, substringData);
+        LValue dataLength = m_out.phi(Int32, resolvedLength, substringLength);
         LValue windowBase = isStartsWith
             ? data
-            : m_out.add(data, m_out.zeroExtPtr(m_out.sub(length, m_out.constInt32(searchLength))));
+            : m_out.add(data, m_out.zeroExtPtr(m_out.sub(dataLength, m_out.constInt32(searchLength))));
 
         // Encode the search bytes as little-endian immediates so the comparison is a few
         // wide loads + compares, with overlap when searchLength isn't a power of two.
@@ -12685,7 +12899,7 @@ IGNORE_CLANG_WARNINGS_END
         LValue storage = lowStorage(m_node->child1());
         if (m_node->hasDoubleResult()) {
             LValue boxed = loadDoubleProperty(storage, data.identifierNumber, data.offset);
-            LValue value = unboxRealNumberDouble(boxed, m_node);
+            LValue value = unboxNumberAsDouble(boxed, m_node);
             ensureStillAliveHere(base);
             setDouble(value);
             return;
@@ -12730,6 +12944,12 @@ IGNORE_CLANG_WARNINGS_END
             }
         }
         bool structuresChecked = m_interpreter.forNode(m_node->child1()).m_structure.isSubsetOf(baseSet);
+
+        bool everyCaseLoadsFromBaseButterfly = data.cases.size() >= 2 && std::ranges::all_of(data.cases, [](const MultiGetByOffsetCase& getCase) {
+            return getCase.method().kind() == GetByOffsetMethod::Load && !isInlineOffset(getCase.method().offset());
+        });
+        LValue baseButterfly = everyCaseLoadsFromBaseButterfly ? m_out.loadPtr(base, m_heaps.JSObject_butterfly) : nullptr;
+
         emitSwitchForMultiByOffset(base, structuresChecked, cases, exit);
 
         LBasicBlock lastNext = m_out.m_nextBlock;
@@ -12762,7 +12982,9 @@ IGNORE_CLANG_WARNINGS_END
                     propertyBase = base;
                 else
                     propertyBase = weakPointer(method.prototype()->value().asCell());
-                if (!isInlineOffset(method.offset()))
+                if (baseButterfly)
+                    propertyBase = baseButterfly;
+                else if (!isInlineOffset(method.offset()))
                     propertyBase = m_out.loadPtr(propertyBase, m_heaps.JSObject_butterfly);
 
                 if (m_node->hasDoubleResult())
@@ -12786,7 +13008,7 @@ IGNORE_CLANG_WARNINGS_END
         ensureStillAliveHere(base);
 
         if (m_node->hasDoubleResult())
-            setDouble(unboxRealNumberDouble(m_out.phi(Double, results), m_node));
+            setDouble(unboxNumberAsDouble(m_out.phi(Double, results), m_node));
         else
             setJSValue(m_out.phi(Int64, results));
     }
@@ -12838,6 +13060,12 @@ IGNORE_CLANG_WARNINGS_END
             }
         }
         bool structuresChecked = m_interpreter.forNode(m_node->child1()).m_structure.isSubsetOf(baseSet);
+
+        bool everyVariantReplacesInBaseButterfly = data.variants.size() >= 2 && std::ranges::all_of(data.variants, [](const PutByVariant& variant) {
+            return variant.kind() == PutByVariant::Replace && !isInlineOffset(variant.offset());
+        });
+        LValue baseButterfly = everyVariantReplacesInBaseButterfly ? m_out.loadPtr(base, m_heaps.JSObject_butterfly) : nullptr;
+
         emitSwitchForMultiByOffset(base, structuresChecked, cases, exit);
 
         LBasicBlock lastNext = m_out.m_nextBlock;
@@ -12849,7 +13077,9 @@ IGNORE_CLANG_WARNINGS_END
 
             LValue storage;
             if (variant.kind() == PutByVariant::Replace) {
-                if (isInlineOffset(variant.offset()))
+                if (baseButterfly)
+                    storage = baseButterfly;
+                else if (isInlineOffset(variant.offset()))
                     storage = base;
                 else
                     storage = m_out.loadPtr(base, m_heaps.JSObject_butterfly);
@@ -12998,6 +13228,38 @@ IGNORE_CLANG_WARNINGS_END
 
         MatchStructureData& data = m_node->matchStructureData();
 
+        RegisteredStructureSet baseSet;
+        Vector<RegisteredStructure, 2> trueStructures;
+        Vector<RegisteredStructure, 2> falseStructures;
+        for (MatchStructureVariant& variant : data.variants) {
+            baseSet.add(variant.structure);
+            (variant.result ? trueStructures : falseStructures).append(variant.structure);
+        }
+        bool structuresChecked = m_interpreter.forNode(m_node->child1()).m_structure.isSubsetOf(baseSet);
+
+        if (structuresChecked && !data.variants.isEmpty()) {
+            if (falseStructures.isEmpty()) {
+                setBoolean(m_out.booleanTrue);
+                return;
+            }
+            if (trueStructures.isEmpty()) {
+                setBoolean(m_out.booleanFalse);
+                return;
+            }
+            bool matchTrueStructures = trueStructures.size() <= falseStructures.size();
+            auto& structuresToMatch = matchTrueStructures ? trueStructures : falseStructures;
+            if (structuresToMatch.size() <= 2) {
+                LValue structureID = m_out.load32(base, m_heaps.JSCell_structureID);
+                LValue matched = nullptr;
+                for (RegisteredStructure structure : structuresToMatch) {
+                    LValue isStructure = m_out.equal(structureID, weakStructureID(structure));
+                    matched = matched ? m_out.bitOr(matched, isStructure) : isStructure;
+                }
+                setBoolean(matchTrueStructures ? matched : m_out.logicalNot(matched));
+                return;
+            }
+        }
+
         LBasicBlock trueBlock = m_out.newBlock();
         LBasicBlock falseBlock = m_out.newBlock();
         LBasicBlock exitBlock = m_out.newBlock();
@@ -13006,14 +13268,11 @@ IGNORE_CLANG_WARNINGS_END
         LBasicBlock lastNext = m_out.insertNewBlocksBefore(trueBlock);
 
         Vector<SwitchCase, 2> cases;
-        RegisteredStructureSet baseSet;
         for (MatchStructureVariant& variant : data.variants) {
-            baseSet.add(variant.structure);
             cases.append(SwitchCase(
                 weakStructureID(variant.structure),
                 variant.result ? trueBlock : falseBlock, Weight(1)));
         }
-        bool structuresChecked = m_interpreter.forNode(m_node->child1()).m_structure.isSubsetOf(baseSet);
         emitSwitchForMultiByOffset(base, structuresChecked, cases, exitBlock);
 
         m_out.appendTo(trueBlock, falseBlock);
@@ -13037,7 +13296,7 @@ IGNORE_CLANG_WARNINGS_END
     {
         if (m_node->hasDoubleResult()) {
             LValue boxed = m_out.loadDouble(m_out.absolute(m_node->variablePointer()));
-            setDouble(unboxRealNumberDouble(boxed, m_node));
+            setDouble(unboxNumberAsDouble(boxed, m_node));
             return;
         }
 
@@ -13157,7 +13416,7 @@ IGNORE_CLANG_WARNINGS_END
         LValue base = lowCell(m_node->child1());
         if (m_node->hasDoubleResult()) {
             LValue boxed = m_out.loadDouble(base, m_heaps.JSLexicalEnvironment_variables[m_node->scopeOffset().offset()]);
-            setDouble(unboxRealNumberDouble(boxed, m_node));
+            setDouble(unboxNumberAsDouble(boxed, m_node));
             return;
         }
 
@@ -13180,20 +13439,58 @@ IGNORE_CLANG_WARNINGS_END
             m_heaps.JSLexicalEnvironment_variables[m_node->scopeOffset().offset()]);
     }
 
+    void jitAssertGeneratorFrameSlotInBounds(LValue base, unsigned internalFieldIndex)
+    {
+#if ASSERT_ENABLED
+        if (!Options::useJITAsserts())
+            return;
+        if (internalFieldIndex < std::min({ JSGenerator::numberOfInternalFields, JSAsyncGenerator::numberOfInternalFields, JSAsyncFunctionGenerator::numberOfInternalFields }))
+            return;
+        PatchpointValue* patchpoint = m_out.patchpoint(Void);
+        patchpoint->effects = Effects::forCheck();
+        patchpoint->effects.controlDependent = true;
+        patchpoint->clobber(RegisterSet::macroClobberedGPRs());
+        patchpoint->appendSomeRegister(base);
+        patchpoint->setGenerator([=](CCallHelpers& jit, const StackmapGenerationParams& params) {
+            AllowMacroScratchRegisterUsage allowScratch(jit);
+            jit.jitAssertGeneratorFrameSlotInBounds(params[0].gpr(), internalFieldIndex);
+        });
+#else
+        UNUSED_PARAM(base);
+        UNUSED_PARAM(internalFieldIndex);
+#endif
+    }
+
     void compileGetInternalField()
     {
-        setJSValue(
-            m_out.load64(
-                lowCell(m_node->child1()),
-                m_heaps.JSInternalFieldObjectImpl_internalFields[m_node->internalFieldIndex()]));
+        LValue base = lowCell(m_node->child1());
+        unsigned index = m_node->internalFieldIndex();
+        jitAssertGeneratorFrameSlotInBounds(base, index);
+        if (m_node->hasDoubleResult()) {
+            LValue boxed = m_out.loadDouble(base, m_heaps.JSInternalFieldObjectImpl_internalFields[index]);
+            setDouble(unboxNumberAsDouble(boxed, m_node));
+            return;
+        }
+
+        setJSValue(m_out.load64(base, m_heaps.JSInternalFieldObjectImpl_internalFields[index]));
     }
 
     void compilePutInternalField()
     {
-        m_out.store64(
-            lowJSValue(m_node->child2()),
-            lowCell(m_node->child1()),
-            m_heaps.JSInternalFieldObjectImpl_internalFields[m_node->internalFieldIndex()]);
+        LValue base = lowCell(m_node->child1());
+        unsigned index = m_node->internalFieldIndex();
+        if (m_node->child2().useKind() == DoubleRepUse) {
+            LValue value = lowDouble(m_node->child2());
+            if (abstractValue(m_node->child2()).couldBeType(SpecDoubleImpureNaN))
+                value = m_out.purifyNaN(value);
+            jitAssertGeneratorFrameSlotInBounds(base, index);
+            m_out.storeDouble(boxDoubleAsDouble(value), base, m_heaps.JSInternalFieldObjectImpl_internalFields[index]);
+            return;
+        }
+
+        LValue value = lowJSValue(m_node->child2());
+        jitAssertGeneratorFrameSlotInBounds(base, index);
+        m_out.store64(value, base, m_heaps.JSInternalFieldObjectImpl_internalFields[index]);
     }
 
     void compileGetFromArguments()
@@ -13245,9 +13542,7 @@ IGNORE_CLANG_WARNINGS_END
             || m_node->isBinaryUseKind(SymbolUse)
             || m_node->isBinaryUseKind(StringIdentUse)
             || m_node->isBinaryUseKind(StringUse)
-            || m_node->isBinaryUseKind(BigInt32Use)
-            || m_node->isBinaryUseKind(HeapBigIntUse)
-            || m_node->isBinaryUseKind(AnyBigIntUse)) {
+            || m_node->isBinaryUseKind(HeapBigIntUse)) {
             compileCompareStrictEq();
             return;
         }
@@ -13289,105 +13584,6 @@ IGNORE_CLANG_WARNINGS_END
                 m_out.equal(lowInt32(m_node->child1()), lowInt32(m_node->child2())));
             return;
         }
-
-#if USE(BIGINT32)
-        JSGlobalObject* globalObject = m_graph.globalObjectFor(m_origin.semantic);
-        if (m_node->isBinaryUseKind(BigInt32Use)) {
-            LValue left = lowBigInt32(m_node->child1());
-            LValue right = lowBigInt32(m_node->child2());
-
-            // No need to unbox since the tag bits are the same on both sides
-            LValue result = m_out.equal(left, right);
-            setBoolean(result);
-            return;
-        }
-
-        if (m_node->isBinaryUseKind(AnyBigIntUse)) {
-            LValue left = lowJSValue(m_node->child1(), ManualOperandSpeculation);
-            LValue right = lowJSValue(m_node->child2(), ManualOperandSpeculation);
-
-            // Note that we cannot start with if (left == right), because we must insert the right checks (see ManualOperandSpeculation above)
-            // The code that we generate looks like the following pseudo-code:
-            /*
-             if (isBigInt32(left)) {
-                if (isBigInt32(right))
-                    return left == right;
-                CHECK(isHeapBigInt(right));
-                return call(JSBigInt::equalsToInt32(right, unboxed(left));
-             }
-             CHECK(isHeapBigInt(left))
-             if (left == right)
-                return true;
-             if (isBigInt32(right))
-                return call(JSBigInt::equalsToInt32(left, unboxed(right));
-             CHECK(isHeapBigInt(right));
-             return call(JSBigInt::equals(left, right));
-            */
-            LBasicBlock leftIsBigInt32 = m_out.newBlock();
-            LBasicBlock bothAreBigInt32 = m_out.newBlock();
-            LBasicBlock onlyLeftIsBigInt32 = m_out.newBlock();
-            LBasicBlock leftIsNotBigInt32 = m_out.newBlock();
-            LBasicBlock leftEqualsRight = m_out.newBlock();
-            LBasicBlock leftIsHeapBigInt = m_out.newBlock();
-            LBasicBlock rightIsBigInt32 = m_out.newBlock();
-            LBasicBlock rightIsNotBigInt32 = m_out.newBlock();
-            LBasicBlock continuation = m_out.newBlock();
-
-            // Inserts a check that a value is a HeapBigInt, assuming only that we know it is not a BigInt32
-            auto checkIsHeapBigInt = [&](LValue lowValue, Edge highValue) {
-                if (m_interpreter.needsTypeCheck(highValue, SpecHeapBigInt)) {
-                    ASSERT(mayHaveTypeCheck(highValue.useKind()));
-                    LValue checkFailed = isNotHeapBigIntUnknownWhetherCell(lowValue, provenType(highValue) & ~SpecBigInt32);
-                    appendOSRExit(BadType, jsValueValue(lowValue), highValue.node(), checkFailed, m_origin);
-                }
-            };
-
-            m_out.branch(isBigInt32(left, provenType(m_node->child1())), unsure(leftIsBigInt32), unsure(leftIsNotBigInt32));
-
-            LBasicBlock lastNext = m_out.appendTo(leftIsBigInt32, bothAreBigInt32);
-            m_out.branch(isBigInt32(right, provenType(m_node->child2())), unsure(bothAreBigInt32), unsure(onlyLeftIsBigInt32));
-
-            m_out.appendTo(bothAreBigInt32, onlyLeftIsBigInt32);
-            ValueFromBlock resultBothAreBigInt32 = m_out.anchor(m_out.equal(left, right));
-            m_out.jump(continuation);
-
-            m_out.appendTo(onlyLeftIsBigInt32, leftIsNotBigInt32);
-            checkIsHeapBigInt(right, m_node->child2());
-            LValue unboxedLeft = unboxBigInt32(left);
-            ValueFromBlock resultLeftIsBigInt32 = m_out.anchor(m_out.notNull(vmCall(pointerType(), operationCompareEqHeapBigIntToInt32, weakPointer(globalObject), right, unboxedLeft)));
-            m_out.jump(continuation);
-
-            m_out.appendTo(leftIsNotBigInt32, leftEqualsRight);
-            checkIsHeapBigInt(left, m_node->child1());
-            m_out.branch(m_out.equal(left, right), unsure(leftEqualsRight), unsure(leftIsHeapBigInt));
-
-            m_out.appendTo(leftEqualsRight, leftIsHeapBigInt);
-            ValueFromBlock resultLeftEqualsRight = m_out.anchor(m_out.booleanTrue);
-            m_out.jump(continuation);
-
-            m_out.appendTo(leftIsHeapBigInt, rightIsBigInt32);
-            m_out.branch(isBigInt32(right, provenType(m_node->child2())), unsure(rightIsBigInt32), unsure(rightIsNotBigInt32));
-
-            m_out.appendTo(rightIsBigInt32, rightIsNotBigInt32);
-            LValue unboxedRight = unboxBigInt32(right);
-            ValueFromBlock resultRightIsBigInt32 = m_out.anchor(m_out.notNull(vmCall(pointerType(), operationCompareEqHeapBigIntToInt32, weakPointer(globalObject), left, unboxedRight)));
-            m_out.jump(continuation);
-
-            m_out.appendTo(rightIsNotBigInt32, continuation);
-            checkIsHeapBigInt(right, m_node->child2());
-            // FIXME: [ESNext][BigInt] Create specialized version of strict equals for big ints
-            // https://bugs.webkit.org/show_bug.cgi?id=182895
-            ValueFromBlock resultBothHeapBigInt = m_out.anchor(m_out.notNull(vmCall(pointerType(), operationCompareStrictEq, weakPointer(globalObject), left, right)));
-            m_out.jump(continuation);
-
-            m_out.appendTo(continuation, lastNext);
-            setBoolean(m_out.phi(Int32, resultBothAreBigInt32, resultLeftIsBigInt32, resultLeftEqualsRight, resultRightIsBigInt32, resultBothHeapBigInt));
-
-            m_interpreter.filter(m_node->child1(), SpecBigInt);
-            m_interpreter.filter(m_node->child2(), SpecBigInt);
-            return;
-        }
-#endif // USE(BIGINT32)
 
         if (m_node->isBinaryUseKind(Int52RepUse)) {
             Int52Kind kind;
@@ -13475,6 +13671,11 @@ IGNORE_CLANG_WARNINGS_END
             LValue left = lowHeapBigInt(m_node->child1());
             LValue right = lowHeapBigInt(m_node->child2());
 
+            if (m_node->child1()->isHeapBigIntZeroConstant(m_graph) || m_node->child2()->isHeapBigIntZeroConstant(m_graph)) {
+                setBoolean(compareHeapBigIntWithZero(CompareEq, left, right));
+                return;
+            }
+
             LBasicBlock notTriviallyEqualCase = m_out.newBlock();
             LBasicBlock continuation = m_out.newBlock();
 
@@ -13510,11 +13711,7 @@ IGNORE_CLANG_WARNINGS_END
             || m_node->isSymmetricBinaryUseKind(OtherUse, UntypedUse)
             || m_node->isBinaryUseKind(BooleanUse)
             || m_node->isSymmetricBinaryUseKind(BooleanUse, UntypedUse)
-#if !USE(BIGINT32)
             || m_node->isSymmetricBinaryUseKind(NotDoubleUse, NeitherDoubleNorHeapBigIntNorStringUse)) {
-#else
-            ) {
-#endif
             speculate(m_node->child1());
             speculate(m_node->child2());
             LValue left = lowJSValue(m_node->child1(), ManualOperandSpeculation);
@@ -14076,20 +14273,10 @@ IGNORE_CLANG_WARNINGS_END
                     shuffleData.numParameters = jit.codeBlock()->numParameters();
                     shuffleData.setupCalleeSaveRegisters(state->jitCode->calleeSaveRegisters());
 
-                    if (nativeFunction && !vm->isDebuggerHookInjected()) {
-                        jit.store32(
-                            CCallHelpers::TrustedImm32(callSiteIndex.bits()),
-                            CCallHelpers::highWordFor(CallFrameSlot::argumentCountIncludingThis));
-                        CallFrameShuffler(jit, shuffleData).prepareForTailCall();
-                        emitCallTarget();
-                        jit.ret();
-                        return;
-                    }
 
                     auto* callLinkInfo = state->jitCode->common.m_directCallLinkInfos.add(semanticNodeOrigin, CallLinkInfo::UseDataIC::No, state->graph.m_codeBlock, executable);
                     callLinkInfo->setCallType(CallLinkInfo::DirectTailCall);
-                    if (numAllocatedArgs > numPassedArgs)
-                        callLinkInfo->setMaxArgumentCountIncludingThis(numAllocatedArgs);
+                    callLinkInfo->setMaxArgumentCountIncludingThis(numAllocatedArgs);
 
                     CCallHelpers::Label mainPath = jit.label();
                     jit.store32(
@@ -14133,9 +14320,7 @@ IGNORE_CLANG_WARNINGS_END
 
                 auto* callLinkInfo = state->jitCode->common.m_directCallLinkInfos.add(semanticNodeOrigin, CallLinkInfo::UseDataIC::No, state->graph.m_codeBlock, executable);
                 callLinkInfo->setCallType(isConstruct ? CallLinkInfo::DirectConstruct : CallLinkInfo::DirectCall);
-
-                if (numAllocatedArgs > numPassedArgs)
-                    callLinkInfo->setMaxArgumentCountIncludingThis(numAllocatedArgs);
+                callLinkInfo->setMaxArgumentCountIncludingThis(numAllocatedArgs);
 
                 CCallHelpers::Label mainPath = jit.label();
                 jit.store32(
@@ -14263,7 +14448,7 @@ IGNORE_CLANG_WARNINGS_END
 
                 CallLinkInfo::emitTailCallFastPath(jit, callLinkInfo, [&] {
                     CallFrameShuffler shuffler { jit, shuffleData };
-                    shuffler.setCalleeJSValueRegs(BaselineJITRegisters::Call::calleeJSR);
+                    shuffler.setCalleeGPR(BaselineJITRegisters::Call::calleeGPR);
                     shuffler.prepareForTailCall();
                 });
                 jit.abortWithReason(JITDidReturnFromTailCall);
@@ -14336,7 +14521,7 @@ IGNORE_CLANG_WARNINGS_END
         unsigned staticArgumentCount = 0;
         Vector<LValue, 2> spreadLengths;
         Vector<LValue, 8> patchpointArguments;
-        UncheckedKeyHashMap<InlineCallFrame*, LValue, WTF::DefaultHash<InlineCallFrame*>, WTF::NullableHashTraits<InlineCallFrame*>> cachedSpreadLengths;
+        HashMap<InlineCallFrame*, LValue> cachedSpreadLengths;
         // Because the patchpoint generator runs late in Air, the dfg graph will be long gone.
         // So we must load everything relevant right now, and make sure that they are captured by value by the lambda that acts as the generator
         // One particularly tricky point is that the generator would like to walk over the tree rooted at this node, exploring through PhantomNewArrayWithSpread and PhantomNewArrayBuffer, emitting code along the way.
@@ -14638,7 +14823,7 @@ IGNORE_CLANG_WARNINGS_END
             forwarding = true;
             break;
         default:
-            DFG_CRASH(m_graph, node, "bad node type");
+            DFG_CRASH(m_graph, node, "bad node type"_s);
             break;
         }
 
@@ -14783,6 +14968,22 @@ IGNORE_CLANG_WARNINGS_END
                 GPRReg scratchGPR3 = forwarding ? allocator.allocateScratchGPR() : InvalidGPRReg;
                 RELEASE_ASSERT(!allocator.numberOfReusedRegisters());
 
+                // The small-array varargs fast path needs extra scratch registers; disable it gracefully
+                // if the target lacks enough free registers.
+                bool useArrayVarargsFastPath = !forwarding && !data->firstVarArgOffset;
+                GPRReg fpArrayGPR = InvalidGPRReg;
+                GPRReg fpScratchGPR1 = InvalidGPRReg;
+                GPRReg fpScratchGPR2 = InvalidGPRReg;
+                GPRReg fpScratchGPR3 = InvalidGPRReg;
+                if (useArrayVarargsFastPath) {
+                    fpArrayGPR = allocator.allocateScratchGPR();
+                    fpScratchGPR1 = allocator.allocateScratchGPR();
+                    fpScratchGPR2 = allocator.allocateScratchGPR();
+                    fpScratchGPR3 = allocator.allocateScratchGPR();
+                    if (allocator.numberOfReusedRegisters())
+                        useArrayVarargsFastPath = false;
+                }
+
                 auto callWithExceptionCheck = [&] (void(*callee)()) {
                     jit.move(CCallHelpers::TrustedImmPtr(tagCFunction<OperationPtrTag>(callee)), GPRInfo::nonPreservedNonArgumentGPR0);
                     jit.call(GPRInfo::nonPreservedNonArgumentGPR0, OperationPtrTag);
@@ -14808,6 +15009,21 @@ IGNORE_CLANG_WARNINGS_END
 
                     done.link(&jit);
                 } else {
+                    CCallHelpers::JumpList slowArrayFast;
+                    std::optional<CCallHelpers::Jump> arrayFastDone;
+                    if (useArrayVarargsFastPath) {
+                        jit.move(CCallHelpers::TrustedImm32(originalStackHeight / sizeof(EncodedJSValue)), scratchGPR1);
+                        // Copy argumentsGPR aside: the helper clobbers its array reg, and B3 may have
+                        // placed argumentsLateRep in argumentsGPR itself, so preserving it here means the
+                        // slow-path bail needs no (unreliable) restore.
+                        jit.move(argumentsGPR, fpArrayGPR);
+                        emitInlineVarargsFrameForContiguousArray(*vm, jit, fpArrayGPR, scratchGPR1 /*numUsed*/, scratchGPR2 /*resultFrame*/, fpScratchGPR1, fpScratchGPR2, fpScratchGPR3, slowArrayFast);
+                        calleeLateRep.emitRestore(jit, BaselineJITRegisters::Call::calleeGPR);
+                        thisLateRep.emitRestore(jit, thisGPR);
+                        arrayFastDone = jit.jump();
+                        slowArrayFast.link(&jit);
+                    }
+
                     jit.move(CCallHelpers::TrustedImm32(originalStackHeight / sizeof(EncodedJSValue)), scratchGPR1);
                     jit.setupArguments<decltype(operationSizeFrameForVarargs)>(CCallHelpers::TrustedImmPtr(jit.codeBlock()->globalObjectFor(semanticNodeOrigin)), argumentsGPR, scratchGPR1, CCallHelpers::TrustedImm32(data->firstVarArgOffset));
                     jit.prepareCallOperation(jit.vm());
@@ -14829,6 +15045,9 @@ IGNORE_CLANG_WARNINGS_END
                     // This may not emit code if thisGPR got a callee-save. Also, we're guaranteed
                     // that thisGPR != GPRInfo::regT0 (BaselineJITRegisters::Call::calleeGPR) because regT0 interferes with it.
                     thisLateRep.emitRestore(jit, thisGPR);
+
+                    if (arrayFastDone)
+                        arrayFastDone->link(&jit);
                 }
 
                 jit.store64(BaselineJITRegisters::Call::calleeGPR, CCallHelpers::calleeFrameSlot(CallFrameSlot::callee));
@@ -14874,11 +15093,240 @@ IGNORE_CLANG_WARNINGS_END
         }
     }
 
+    void compileCallVarargsWithSpread()
+    {
+        // Fill a scratch buffer with the elements (kept live as patchpoint arguments for GC), then the
+        // C++ frame-setup ops expand it into the callee frame. Eliminated spreads are handled without
+        // allocation: a forwarded rest (PhantomCreateRest) becomes an empty-JSValue sentinel plus a
+        // descriptor consumed by the *Forward ops; a PhantomNewArrayBuffer becomes its constant butterfly
+        // cell, flowing through the ordinary spread-cell path.
+        Node* node = m_node;
+        LValue jsCallee = lowJSValue(m_graph.varArgChild(node, 0));
+        LValue thisArg = lowJSValue(m_graph.varArgChild(node, 1));
+        unsigned numElems = node->numChildren() - 2;
+
+        BitVector* bitVector = node->bitVector();
+        // Per-operand forwarding plan, kept 1:1 with elems so it can be indexed by operand number. The
+        // generator runs long after the graph is gone, so it captures this by value rather than the nodes.
+        // See the operand shapes documented next to eliminatedSpreadForwardedRest(). Note that a forwarded
+        // rest in the outermost frame has a null inlineCallFrame, so the flag is what identifies one.
+        struct ForwardedRest {
+            bool isForwardedRest { false };
+            InlineCallFrame* inlineCallFrame { nullptr };
+            unsigned numberOfArgumentsToSkip { 0 };
+        };
+        Vector<ForwardedRest> forwardedRests(numElems, [](size_t) { return ForwardedRest { }; });
+        bool hasForward = false;
+        Vector<LValue, 8> elems(numElems, [&](size_t e) -> LValue {
+            Edge edge = m_graph.varArgChild(node, 2 + e);
+            if (!bitVector->get(e)) {
+                ASSERT(!edge->isPhantomAllocation());
+                return lowJSValue(edge);
+            }
+            if (Node* rest = eliminatedSpreadForwardedRest(edge.node())) {
+                forwardedRests[e] = { true, rest->origin.semantic.inlineCallFrame(), rest->numberOfArgumentsToSkip() };
+                hasForward = true;
+                return m_out.int64Zero; // placeholder; real data comes from the descriptor
+            }
+            if (Node* constantButterfly = eliminatedSpreadConstantButterfly(edge.node()))
+                return weakPointer(constantButterfly->castOperand<JSCellButterfly*>());
+            ASSERT(!edge->isPhantomAllocation());
+            return lowCell(edge);
+        });
+
+        ScratchBuffer* scratchBuffer = vm().scratchBufferForSize(varargsSpreadScratchBufferSize(numElems));
+        EncodedJSValue* buffer = static_cast<EncodedJSValue*>(scratchBuffer->dataBuffer());
+        auto* descriptors = varargsSpreadForwardDescriptors(buffer, numElems);
+
+        // Fast path for the single-trailing-spread shape f(prefix..., ...c): build the frame inline.
+        bool singleTrailingSpread = numElems && bitVector->get(numElems - 1);
+        for (unsigned e = 0; singleTrailingSpread && e + 1 < numElems; ++e) {
+            if (bitVector->get(e))
+                singleTrailingSpread = false;
+        }
+        // Eliminating the only spread turns the whole call into a CallVarargs, so this one is materialized.
+        ASSERT(!singleTrailingSpread || !m_graph.varArgChild(node, 2 + numElems - 1)->isPhantomAllocation());
+        unsigned numPrefix = numElems - 1;
+
+        PatchpointValue* patchpoint = m_out.patchpoint(Int64);
+        patchpoint->append(jsCallee, ValueRep::reg(BaselineJITRegisters::Call::calleeGPR));
+        patchpoint->append(thisArg, ValueRep::WarmAny);
+        patchpoint->appendVectorWithRep(elems, ValueRep::WarmAny);
+        // The frame-setup calls clobber the register the callee is pinned to, so ask for it a second
+        // time as a late use, which cannot be assigned a volatile register.
+        patchpoint->append(jsCallee, ValueRep::LateColdAny);
+
+        RefPtr<PatchpointExceptionHandle> exceptionHandle = preparePatchpointForExceptions(patchpoint);
+
+        patchpoint->append(m_notCellMask, ValueRep::reg(GPRInfo::notCellMaskRegister));
+        patchpoint->append(m_numberTag, ValueRep::reg(GPRInfo::numberTagRegister));
+
+        patchpoint->clobber(RegisterSet::macroClobberedGPRs());
+        // Clobbering the volatile registers early as well as late keeps every operand out of them. The
+        // operands therefore survive the frame-setup calls, and the entire volatile set is left free for
+        // the generator's scratch registers, whose count does not depend on the number of operands.
+        patchpoint->clobber(RegisterSet::registersToSaveForJSCall(RegisterSet::allScalarRegisters()));
+        patchpoint->resultConstraints = { ValueRep::reg(GPRInfo::returnValueGPR) };
+
+        unsigned minimumJSCallAreaSize =
+            sizeof(CallerFrameAndPC) +
+            WTF::roundUpToMultipleOf<stackAlignmentBytes()>(5 * sizeof(EncodedJSValue));
+        m_proc.requestCallArgAreaSizeInBytes(minimumJSCallAreaSize);
+
+        CodeOrigin codeOrigin = codeOriginDescriptionOfCallSite();
+        State* state = &m_ftlState;
+        VM* vm = &this->vm();
+        CodeOrigin semanticNodeOrigin = node->origin.semantic;
+        patchpoint->setGenerator(
+            [=](CCallHelpers& jit, const StackmapGenerationParams& params) {
+                AllowMacroScratchRegisterUsage allowScratch(jit);
+                CallSiteIndex callSiteIndex = state->jitCode->common.codeOrigins->addUniqueCallSiteIndex(codeOrigin);
+
+                Box<CCallHelpers::JumpList> exceptions = exceptionHandle->scheduleExitCreation(params)->jumps(jit);
+                exceptionHandle->scheduleExitCreationForUnwind(params, callSiteIndex);
+
+                jit.store32(CCallHelpers::TrustedImm32(callSiteIndex.bits()), CCallHelpers::highWordFor(CallFrameSlot::argumentCountIncludingThis));
+
+                auto* callLinkInfo = state->addCallLinkInfo(semanticNodeOrigin);
+
+                unsigned argIndex = 1;
+                GPRReg calleeGPR = params[argIndex++].gpr();
+                ASSERT(calleeGPR == GPRInfo::regT0);
+                unsigned thisArgIndex = argIndex++;
+                unsigned firstElemIndex = argIndex;
+                argIndex += numElems;
+                B3::ValueRep calleeLateRep = params[argIndex++];
+
+                // No operand can be in a volatile register, so all of them are free for scratch.
+                auto usedRegisters = RegisterSet(RegisterSet::allScalarRegisters())
+                    .exclude(RegisterSet::registersToSaveForJSCall(RegisterSet::allScalarRegisters()));
+                usedRegisters.add(calleeGPR, IgnoreVectors);
+                ScratchRegisterAllocator allocator(usedRegisters);
+                GPRReg scratchGPR1 = allocator.allocateScratchGPR();
+                GPRReg scratchGPR2 = allocator.allocateScratchGPR();
+                RELEASE_ASSERT(!allocator.numberOfReusedRegisters());
+
+                // The inline spread fast path needs four more scratch registers; disable it gracefully if
+                // the target lacks enough free ones.
+                bool useSpreadFast = singleTrailingSpread;
+                GPRReg spreadButterflyGPR = InvalidGPRReg;
+                GPRReg spreadNumUsedGPR = InvalidGPRReg;
+                GPRReg spreadScratch1 = InvalidGPRReg;
+                GPRReg spreadScratch2 = InvalidGPRReg;
+                if (useSpreadFast) {
+                    spreadButterflyGPR = allocator.allocateScratchGPR();
+                    spreadNumUsedGPR = allocator.allocateScratchGPR();
+                    spreadScratch1 = allocator.allocateScratchGPR();
+                    spreadScratch2 = allocator.allocateScratchGPR();
+                    if (allocator.numberOfReusedRegisters())
+                        useSpreadFast = false;
+                }
+
+                auto getValueFromRep = [&](B3::ValueRep rep, GPRReg result) {
+                    ASSERT(!usedRegisters.contains(result, IgnoreVectors));
+
+                    if (rep.isConstant()) {
+                        jit.move(CCallHelpers::Imm64(rep.value()), result);
+                        return;
+                    }
+
+                    // Only 64 bit values are requested here.
+                    if (rep.isStack()) {
+                        jit.load64(CCallHelpers::Address(GPRInfo::callFrameRegister, rep.offsetFromFP()), result);
+                        return;
+                    }
+
+                    RELEASE_ASSERT(rep.isGPR());
+                    jit.move(rep.gpr(), result);
+                };
+
+                // Store the elements into the scratch buffer while they are still available. A forwarded
+                // rest operand has no value of its own: write the empty-JSValue sentinel plus its descriptor.
+                jit.move(CCallHelpers::TrustedImmPtr(buffer), scratchGPR1);
+                for (unsigned e = 0; e < numElems; ++e) {
+                    if (forwardedRests[e].isForwardedRest) {
+                        jit.store64(CCallHelpers::TrustedImm64(JSValue::encode(JSValue())), CCallHelpers::Address(scratchGPR1, e * sizeof(EncodedJSValue)));
+                        unsigned descByteOffset = static_cast<unsigned>(std::bit_cast<uintptr_t>(&descriptors[e]) - std::bit_cast<uintptr_t>(buffer));
+                        jit.store64(CCallHelpers::TrustedImm64(std::bit_cast<int64_t>(forwardedRests[e].inlineCallFrame)), CCallHelpers::Address(scratchGPR1, descByteOffset + OBJECT_OFFSETOF(VarargsSpreadForwardDescriptor, inlineCallFrame)));
+                        jit.store32(CCallHelpers::TrustedImm32(forwardedRests[e].numberOfArgumentsToSkip), CCallHelpers::Address(scratchGPR1, descByteOffset + OBJECT_OFFSETOF(VarargsSpreadForwardDescriptor, numberOfArgumentsToSkip)));
+                    } else {
+                        getValueFromRep(params[firstElemIndex + e], scratchGPR2);
+                        jit.store64(scratchGPR2, CCallHelpers::Address(scratchGPR1, e * sizeof(EncodedJSValue)));
+                    }
+                }
+
+                auto callWithExceptionCheck = [&](void(*callee)()) {
+                    jit.move(CCallHelpers::TrustedImmPtr(tagCFunction<OperationPtrTag>(callee)), GPRInfo::nonPreservedNonArgumentGPR0);
+                    jit.call(GPRInfo::nonPreservedNonArgumentGPR0, OperationPtrTag);
+                    exceptions->append(jit.emitExceptionCheck(*vm, AssemblyHelpers::NormalExceptionCheck, AssemblyHelpers::FarJumpWidth));
+                };
+
+                unsigned originalStackHeight = params.proc().frameSize();
+
+                CCallHelpers::JumpList slowSpread;
+                std::optional<CCallHelpers::Jump> spreadFastDone;
+                if (useSpreadFast) {
+                    // scratchGPR1 still holds the buffer base; the spread butterfly is buffer[numPrefix].
+                    jit.load64(CCallHelpers::Address(scratchGPR1, numPrefix * sizeof(EncodedJSValue)), spreadButterflyGPR);
+                    jit.move(CCallHelpers::TrustedImm32(originalStackHeight / sizeof(EncodedJSValue)), spreadNumUsedGPR);
+                    emitInlineVarargsFrameForSpreadButterfly(*vm, jit, spreadButterflyGPR, spreadNumUsedGPR, scratchGPR2 /*resultFrame*/, spreadScratch1, spreadScratch2, slowSpread, numPrefix);
+                    for (unsigned p = 0; p < numPrefix; ++p) {
+                        jit.load64(CCallHelpers::Address(scratchGPR1, p * sizeof(EncodedJSValue)), spreadScratch1);
+                        jit.store64(spreadScratch1, CCallHelpers::calleeArgumentSlot(1 + p));
+                    }
+                    spreadFastDone = jit.jump();
+                    slowSpread.link(&jit);
+                }
+
+                jit.move(CCallHelpers::TrustedImm32(originalStackHeight / sizeof(EncodedJSValue)), scratchGPR1);
+                if (hasForward) {
+                    jit.setupArguments<decltype(operationSizeFrameForVarargsWithSpreadForwardBuffer)>(CCallHelpers::TrustedImmPtr(jit.codeBlock()->globalObjectFor(semanticNodeOrigin)), CCallHelpers::TrustedImmPtr(buffer), CCallHelpers::TrustedImm32(numElems), CCallHelpers::TrustedImmPtr(descriptors), scratchGPR1);
+                    jit.prepareCallOperation(jit.vm());
+                    callWithExceptionCheck(reinterpret_cast<void(*)()>(operationSizeFrameForVarargsWithSpreadForwardBuffer));
+                } else {
+                    jit.setupArguments<decltype(operationSizeFrameForVarargsWithSpreadBuffer)>(CCallHelpers::TrustedImmPtr(jit.codeBlock()->globalObjectFor(semanticNodeOrigin)), CCallHelpers::TrustedImmPtr(buffer), CCallHelpers::TrustedImm32(numElems), scratchGPR1);
+                    jit.prepareCallOperation(jit.vm());
+                    callWithExceptionCheck(reinterpret_cast<void(*)()>(operationSizeFrameForVarargsWithSpreadBuffer));
+                }
+
+                jit.move(GPRInfo::returnValueGPR, scratchGPR1);
+                jit.move(CCallHelpers::TrustedImm32(originalStackHeight / sizeof(EncodedJSValue)), scratchGPR2);
+                emitSetVarargsFrame(jit, scratchGPR1, false, scratchGPR2, scratchGPR2);
+                jit.addPtr(CCallHelpers::TrustedImm32(-minimumJSCallAreaSize), scratchGPR2, CCallHelpers::stackPointerRegister);
+                if (hasForward) {
+                    jit.setupArguments<decltype(operationSetupVarargsFrameWithSpreadForwardBuffer)>(CCallHelpers::TrustedImmPtr(jit.codeBlock()->globalObjectFor(semanticNodeOrigin)), scratchGPR2, CCallHelpers::TrustedImmPtr(buffer), CCallHelpers::TrustedImm32(numElems), CCallHelpers::TrustedImmPtr(descriptors), scratchGPR1);
+                    jit.prepareCallOperation(jit.vm());
+                    callWithExceptionCheck(reinterpret_cast<void(*)()>(operationSetupVarargsFrameWithSpreadForwardBuffer));
+                } else {
+                    jit.setupArguments<decltype(operationSetupVarargsFrameWithSpreadBuffer)>(CCallHelpers::TrustedImmPtr(jit.codeBlock()->globalObjectFor(semanticNodeOrigin)), scratchGPR2, CCallHelpers::TrustedImmPtr(buffer), CCallHelpers::TrustedImm32(numElems), scratchGPR1);
+                    jit.prepareCallOperation(jit.vm());
+                    callWithExceptionCheck(reinterpret_cast<void(*)()>(operationSetupVarargsFrameWithSpreadBuffer));
+                }
+
+                jit.addPtr(CCallHelpers::TrustedImm32(sizeof(CallerFrameAndPC)), GPRInfo::returnValueGPR, CCallHelpers::stackPointerRegister);
+
+                calleeLateRep.emitRestore(jit, BaselineJITRegisters::Call::calleeGPR);
+
+                // The fast path does no C calls, so the pinned callee register is still live there.
+                if (spreadFastDone)
+                    spreadFastDone->link(&jit);
+
+                jit.store64(BaselineJITRegisters::Call::calleeGPR, CCallHelpers::calleeFrameSlot(CallFrameSlot::callee));
+                getValueFromRep(params[thisArgIndex], scratchGPR1);
+                jit.store64(scratchGPR1, CCallHelpers::calleeArgumentSlot(0));
+
+                callLinkInfo->setUpCall(CallLinkInfo::CallVarargs);
+                CallLinkInfo::emitFastPath(jit, callLinkInfo);
+                jit.addPtr(CCallHelpers::TrustedImm32(-originalStackHeight), GPRInfo::callFrameRegister, CCallHelpers::stackPointerRegister);
+            });
+
+        setJSValue(patchpoint);
+    }
+
     void compileCallDirectEval()
     {
         Node* node = m_node;
         unsigned numArgs = node->numChildren() - 3; // callee, thisValue, scope
-
         LValue jsCallee = lowJSValue(m_graph.varArgChild(node, 0));
         LValue thisValue = lowJSValue(m_graph.varArgChild(node, node->numChildren() - 2));
         LValue callerScope = lowCell(m_graph.varArgChild(node, node->numChildren() - 1));
@@ -14992,7 +15440,7 @@ IGNORE_CLANG_WARNINGS_END
                 if (isStack)
                     arguments.append(ConstrainedValue(lowInt32(m_graph.varArgChild(node, 2 + i)), ValueRep::stackArgument(safeCast<int32_t>(wasmCallInfo.params[i].location.offsetFromSP()))));
                 else
-                    arguments.append(ConstrainedValue(m_out.zeroExtPtr(lowInt32(m_graph.varArgChild(node, 2 + i))), ValueRep::reg(wasmCallInfo.params[i].location.jsr().payloadGPR())));
+                    arguments.append(ConstrainedValue(m_out.zeroExtPtr(lowInt32(m_graph.varArgChild(node, 2 + i))), ValueRep::reg(wasmCallInfo.params[i].location.gpr())));
                 break;
             case Wasm::TypeKind::I64: {
                 // FIXME: We are handling BigInt extraction here. But once BigInt Int64 value is natively represented in DFG / FTL pipeline, we should extract this as a DFG node,
@@ -15009,7 +15457,7 @@ IGNORE_CLANG_WARNINGS_END
                 if (isStack)
                     arguments.append(ConstrainedValue(patchpoint, ValueRep::stackArgument(safeCast<Value::OffsetType>(wasmCallInfo.params[i].location.offsetFromSP()))));
                 else
-                    arguments.append(ConstrainedValue(patchpoint, ValueRep::reg(wasmCallInfo.params[i].location.jsr().payloadGPR())));
+                    arguments.append(ConstrainedValue(patchpoint, ValueRep::reg(wasmCallInfo.params[i].location.gpr())));
                 break;
             }
             case Wasm::TypeKind::Ref:
@@ -15020,7 +15468,7 @@ IGNORE_CLANG_WARNINGS_END
                 if (isStack)
                     arguments.append(ConstrainedValue(lowJSValue(m_graph.varArgChild(node, 2 + i)), ValueRep::stackArgument(safeCast<Value::OffsetType>(wasmCallInfo.params[i].location.offsetFromSP()))));
                 else
-                    arguments.append(ConstrainedValue(lowJSValue(m_graph.varArgChild(node, 2 + i)), ValueRep::reg(wasmCallInfo.params[i].location.jsr().payloadGPR())));
+                    arguments.append(ConstrainedValue(lowJSValue(m_graph.varArgChild(node, 2 + i)), ValueRep::reg(wasmCallInfo.params[i].location.gpr())));
                 break;
             case Wasm::TypeKind::F32:
                 if (isStack)
@@ -15065,12 +15513,12 @@ IGNORE_CLANG_WARNINGS_END
             switch (signature->returnType(0).kind()) {
             case Wasm::TypeKind::I32: {
                 patchpoint = m_out.patchpoint(Int32);
-                patchpoint->resultConstraints = { ValueRep::reg(wasmCallInfo.results[0].location.jsr().payloadGPR()) };
+                patchpoint->resultConstraints = { ValueRep::reg(wasmCallInfo.results[0].location.gpr()) };
                 break;
             }
             case Wasm::TypeKind::I64: {
                 patchpoint = m_out.patchpoint(Int64);
-                patchpoint->resultConstraints = { ValueRep::reg(wasmCallInfo.results[0].location.jsr().payloadGPR()) };
+                patchpoint->resultConstraints = { ValueRep::reg(wasmCallInfo.results[0].location.gpr()) };
                 break;
             }
             case Wasm::TypeKind::Ref:
@@ -15078,7 +15526,7 @@ IGNORE_CLANG_WARNINGS_END
             case Wasm::TypeKind::Funcref:
             case Wasm::TypeKind::Externref: {
                 patchpoint = m_out.patchpoint(Int64);
-                patchpoint->resultConstraints = { ValueRep::reg(wasmCallInfo.results[0].location.jsr().payloadGPR()) };
+                patchpoint->resultConstraints = { ValueRep::reg(wasmCallInfo.results[0].location.gpr()) };
                 break;
             }
             case Wasm::TypeKind::F32: {
@@ -15147,11 +15595,8 @@ IGNORE_CLANG_WARNINGS_END
 
                 jit.storeWasmCalleeToCalleeCallFrame(wasmFunction->boxedCallee());
 
-                // FIXME: Currently we just do an indirect jump. But we should teach the Module
-                // how to repatch us:
-                // https://bugs.webkit.org/show_bug.cgi?id=196570
-                jit.loadPtr(wasmFunction->entrypointLoadLocation(), scratchGPR);
-                jit.call(scratchGPR, WasmEntryPtrTag);
+                // The entrypoint reaches the function's current tier and never changes, so call it directly.
+                jit.nearCallThunk(CodeLocationLabel<WasmEntryPtrTag> { wasmFunction->entrypoint() });
 
                 // Restore stack pointer after call (we may tail call)
                 jit.addPtr(MacroAssembler::TrustedImm32(-static_cast<int32_t>(params.proc().frameSize())), MacroAssembler::framePointerRegister, MacroAssembler::stackPointerRegister);
@@ -15229,9 +15674,13 @@ IGNORE_CLANG_WARNINGS_END
     {
         JSGlobalObject* globalObject = m_graph.globalObjectFor(m_origin.semantic);
         LoadVarargsData* data = m_node->loadVarargsData();
-        LValue jsArguments = lowJSValue(m_node->argumentsChild());
 
-        LValue length = vmCall(Int32, operationSizeOfVarargs, weakPointer(globalObject), jsArguments, m_out.constInt32(data->offset));
+        LValue length;
+        if (m_node->argumentsChild().useKind() == KnownCellUse) {
+            length = m_out.load32NonNegative(toButterfly(lowCell(m_node->argumentsChild())), m_heaps.Butterfly_publicLength);
+            speculate(VarargsOverflow, noValue(), nullptr, m_out.above(length, m_out.constInt32(maxArguments)));
+        } else
+            length = vmCall(Int32, operationSizeOfVarargs, weakPointer(globalObject), lowJSValue(m_node->argumentsChild()), m_out.constInt32(data->offset));
 
         LValue lengthIncludingThis = m_out.add(length, m_out.int32One);
 
@@ -15258,6 +15707,12 @@ IGNORE_CLANG_WARNINGS_END
             vmCall(Void, operationLoadVarargs, weakPointer(globalObject), m_out.castToInt32(machineStart), jsArguments, m_out.constInt32(data->offset), lengthIncludingThis, m_out.constInt32(data->mandatoryMinimum));
             break;
         }
+        case KnownCellUse: {
+            speculate(VarargsOverflow, noValue(), nullptr, m_out.bitOr(m_out.isZero32(lengthIncludingThis), m_out.above(lengthIncludingThis, m_out.constInt32(data->limit))));
+            m_out.store32(lengthIncludingThis, lowWordFor(data->machineCount));
+            emitLoadVarargsFromContiguousStorage(m_heaps.indexedContiguousProperties, toButterfly(lowCell(m_node->argumentsChild())), lengthIncludingThis);
+            break;
+        }
         case OtherUse: {
             // lengthIncludingThis is 1
             if (!data->limit) {
@@ -15265,16 +15720,79 @@ IGNORE_CLANG_WARNINGS_END
                 break;
             }
             m_out.store32(lengthIncludingThis, lowWordFor(data->machineCount));
-            if (data->mandatoryMinimum) {
-                LValue machineStart = m_out.lShr(m_out.sub(addressFor(data->machineStart).value(), m_callFrame), m_out.constIntPtr(3));
-                vmCall(Void, operationLoadVarargs, weakPointer(globalObject), m_out.castToInt32(machineStart), jsArguments, m_out.constInt32(data->offset), lengthIncludingThis, m_out.constInt32(data->mandatoryMinimum));
-            }
+            if (data->mandatoryMinimum)
+                fillMissingVarargsWithUndefined(addressFor(data->machineStart).value(), m_out.intPtrZero);
             break;
         }
         default:
-            DFG_CRASH(m_graph, m_node, "Bad use kind");
+            DFG_CRASH(m_graph, m_node, "Bad use kind"_s);
             break;
         }
+    }
+
+    void compileVarargsLengthWithSpread()
+    {
+        Node* node = m_node;
+        BitVector* bitVector = node->bitVector();
+        unsigned numArgs = node->numChildren();
+
+        uint64_t knownLength = 0;
+        LValue length = m_out.int64Zero;
+        for (unsigned e = 0; e < numArgs; ++e) {
+            if (!bitVector->get(e)) {
+                ++knownLength;
+                continue;
+            }
+            // See the operand shapes documented next to eliminatedSpreadForwardedRest().
+            Edge edge = m_graph.varArgChild(node, e);
+            if (Node* rest = eliminatedSpreadForwardedRest(edge.node())) {
+                length = m_out.add(length, m_out.zeroExt(getSpreadLengthFromInlineCallFrame(rest->origin.semantic.inlineCallFrame(), rest->numberOfArgumentsToSkip()), Int64));
+                continue;
+            }
+            if (Node* constantButterfly = eliminatedSpreadConstantButterfly(edge.node())) {
+                knownLength += constantButterfly->castOperand<JSCellButterfly*>()->length();
+                continue;
+            }
+            ASSERT(!edge->isPhantomAllocation());
+            length = m_out.add(length, m_out.zeroExt(m_out.load32NonNegative(toButterfly(lowCell(edge)), m_heaps.Butterfly_publicLength), Int64));
+        }
+        length = m_out.add(length, m_out.constInt64(knownLength));
+
+        speculate(VarargsOverflow, noValue(), nullptr, m_out.above(length, m_out.constInt64(maxArguments)));
+        setInt32(m_out.add(m_out.castToInt32(length), m_out.int32One));
+    }
+
+    void compileLoadVarargsWithSpread()
+    {
+        Node* node = m_node;
+        LoadVarargsData* data = node->loadVarargsData();
+        BitVector* bitVector = node->bitVector();
+        unsigned numArgs = node->numChildren() - 1;
+        LValue lengthIncludingThis = lowInt32(m_graph.varArgChild(node, 0));
+
+        speculate(VarargsOverflow, noValue(), nullptr, m_out.bitOr(m_out.isZero32(lengthIncludingThis), m_out.above(lengthIncludingThis, m_out.constInt32(data->limit))));
+        m_out.store32(lengthIncludingThis, lowWordFor(data->machineCount));
+
+        LValue targetStart = addressFor(data->machineStart).value();
+        LValue storeIndex = m_out.intPtrZero;
+        for (unsigned e = 0; e < numArgs; ++e) {
+            Edge edge = m_graph.varArgChild(node, 1 + e);
+            if (!bitVector->get(e)) {
+                ASSERT(!edge->isPhantomAllocation());
+                m_out.store64(lowJSValue(edge), m_out.baseIndex(m_heaps.variables, targetStart, storeIndex));
+                storeIndex = m_out.add(m_out.intPtrOne, storeIndex);
+                continue;
+            }
+            if (edge->op() == PhantomSpread) {
+                storeIndex = forwardSpread(edge.node(), targetStart, storeIndex);
+                continue;
+            }
+            ASSERT(!edge->isPhantomAllocation());
+            LValue butterfly = toButterfly(lowCell(edge));
+            LValue spreadLength = m_out.zeroExtPtr(m_out.load32NonNegative(butterfly, m_heaps.Butterfly_publicLength));
+            storeIndex = copyVarargs(m_heaps.indexedContiguousProperties, butterfly, spreadLength, targetStart, storeIndex);
+        }
+        fillMissingVarargsWithUndefined(targetStart, storeIndex);
     }
 
     void compileForwardVarargs()
@@ -15297,14 +15815,19 @@ IGNORE_CLANG_WARNINGS_END
         unsigned numberOfArgumentsToSkip = data->offset;
         LValue lengthIncludingThis = lowInt32(m_node->child1());
 
-        LValue length = m_out.sub(lengthIncludingThis, m_out.int32One);
         speculate(
             VarargsOverflow, noValue(), nullptr,
             m_out.above(lengthIncludingThis, m_out.constInt32(data->limit)));
 
         m_out.store32(lengthIncludingThis, lowWordFor(data->machineCount));
 
-        LValue sourceStart = getArgumentsStart(inlineCallFrame, numberOfArgumentsToSkip);
+        emitLoadVarargsFromContiguousStorage(m_heaps.variables, getArgumentsStart(inlineCallFrame, numberOfArgumentsToSkip), lengthIncludingThis);
+    }
+
+    void emitLoadVarargsFromContiguousStorage(IndexedAbstractHeap& sourceHeap, LValue sourceStart, LValue lengthIncludingThis)
+    {
+        LoadVarargsData* data = m_node->loadVarargsData();
+        LValue length = m_out.sub(lengthIncludingThis, m_out.int32One);
         LValue targetStart = addressFor(data->machineStart).value();
 
         LBasicBlock undefinedLoop = m_out.newBlock();
@@ -15337,7 +15860,7 @@ IGNORE_CLANG_WARNINGS_END
         previousIndex = m_out.phi(pointerType(), loopBound);
         currentIndex = m_out.sub(previousIndex, m_out.intPtrOne);
         LValue value = m_out.load64(
-            m_out.baseIndex(m_heaps.variables, sourceStart, currentIndex));
+            m_out.baseIndex(sourceHeap, sourceStart, currentIndex));
         m_out.store64(value, m_out.baseIndex(m_heaps.variables, targetStart, currentIndex));
         nextIndex = m_out.anchor(currentIndex);
         m_out.addIncomingToPhi(previousIndex, nextIndex);
@@ -15386,69 +15909,81 @@ IGNORE_CLANG_WARNINGS_END
 
         LValue targetStart = addressFor(data->machineStart).value();
 
-        auto forwardSpread = recursableLambda([this, &targetStart](auto self, Node* target, LValue storeIndex) -> LValue {
-            if (target->op() == PhantomSpread)
-                return self(target->child1().node(), storeIndex);
+        LValue storeIndex = forwardSpread(arguments, targetStart, m_out.intPtrZero);
+        fillMissingVarargsWithUndefined(targetStart, storeIndex);
+    }
 
-            if (target->op() == PhantomNewArrayWithSpread) {
-                BitVector* bitVector = target->bitVector();
-                for (unsigned i = 0; i < target->numChildren(); i++) {
-                    if (bitVector->get(i))
-                        storeIndex = self(m_graph.varArgChild(target, i).node(), storeIndex);
-                    else {
-                        LValue value = this->lowJSValue(m_graph.varArgChild(target, i));
-                        m_out.store64(value, m_out.baseIndex(m_heaps.variables, targetStart, storeIndex));
-                        storeIndex = m_out.add(m_out.constIntPtr(1), storeIndex);
-                    }
+    LValue forwardSpread(Node* target, LValue targetStart, LValue storeIndex)
+    {
+        if (target->op() == PhantomSpread)
+            return forwardSpread(target->child1().node(), targetStart, storeIndex);
+
+        if (target->op() == PhantomNewArrayWithSpread) {
+            BitVector* bitVector = target->bitVector();
+            for (unsigned i = 0; i < target->numChildren(); i++) {
+                if (bitVector->get(i))
+                    storeIndex = forwardSpread(m_graph.varArgChild(target, i).node(), targetStart, storeIndex);
+                else {
+                    LValue value = lowJSValue(m_graph.varArgChild(target, i));
+                    m_out.store64(value, m_out.baseIndex(m_heaps.variables, targetStart, storeIndex));
+                    storeIndex = m_out.add(m_out.constIntPtr(1), storeIndex);
                 }
-                return storeIndex;
             }
+            return storeIndex;
+        }
 
-            if (target->op() == PhantomNewArrayBuffer) {
-                auto* array = target->castOperand<JSCellButterfly*>();
-                for (unsigned i = 0; i < array->length(); i++) {
-                    // Because forwarded values are drained as JSValue, we should not generate value
-                    // in Double form even if PhantomNewArrayBuffer's indexingType is ArrayWithDouble.
-                    int64_t value = JSValue::encode(array->get(i));
-                    m_out.store64(m_out.constInt64(value), m_out.baseIndex(m_heaps.variables, targetStart, storeIndex, JSValue(), Checked<int32_t>(sizeof(Register)) * i));
-                }
-                return m_out.add(m_out.constIntPtr(array->length()), storeIndex);
+        if (target->op() == PhantomNewArrayBuffer) {
+            auto* array = target->castOperand<JSCellButterfly*>();
+            // We already exited if the array is longer than the limit.
+            unsigned numStores = std::min(array->length(), m_node->loadVarargsData()->limit - 1);
+            for (unsigned i = 0; i < numStores; i++) {
+                // Because forwarded values are drained as JSValue, we should not generate value
+                // in Double form even if PhantomNewArrayBuffer's indexingType is ArrayWithDouble.
+                int64_t value = JSValue::encode(array->get(i));
+                m_out.store64(m_out.constInt64(value), m_out.baseIndex(m_heaps.variables, targetStart, storeIndex, JSValue(), Checked<int32_t>(sizeof(Register)) * i));
             }
+            return m_out.add(m_out.constIntPtr(array->length()), storeIndex);
+        }
 
-            RELEASE_ASSERT(target->op() == PhantomCreateRest);
-            InlineCallFrame* inlineCallFrame = target->origin.semantic.inlineCallFrame();
+        RELEASE_ASSERT(target->op() == PhantomCreateRest);
+        InlineCallFrame* inlineCallFrame = target->origin.semantic.inlineCallFrame();
 
-            auto numberOfArgumentsToSkip = target->numberOfArgumentsToSkip();
-            LValue sourceStart = this->getArgumentsStart(inlineCallFrame, numberOfArgumentsToSkip);
-            LValue spreadLength = m_out.zeroExtPtr(getSpreadLengthFromInlineCallFrame(inlineCallFrame, numberOfArgumentsToSkip));
+        auto numberOfArgumentsToSkip = target->numberOfArgumentsToSkip();
+        LValue sourceStart = getArgumentsStart(inlineCallFrame, numberOfArgumentsToSkip);
+        LValue spreadLength = m_out.zeroExtPtr(getSpreadLengthFromInlineCallFrame(inlineCallFrame, numberOfArgumentsToSkip));
+        return copyVarargs(m_heaps.variables, sourceStart, spreadLength, targetStart, storeIndex);
+    }
 
-            LBasicBlock loop = m_out.newBlock();
-            LBasicBlock continuation = m_out.newBlock();
-            ValueFromBlock startLoadIndex = m_out.anchor(m_out.constIntPtr(0));
-            ValueFromBlock startStoreIndex = m_out.anchor(storeIndex);
-            ValueFromBlock startStoreIndexForEnd = m_out.anchor(storeIndex);
+    LValue copyVarargs(IndexedAbstractHeap& sourceHeap, LValue sourceStart, LValue length, LValue targetStart, LValue storeIndex)
+    {
+        LBasicBlock loop = m_out.newBlock();
+        LBasicBlock continuation = m_out.newBlock();
+        ValueFromBlock startLoadIndex = m_out.anchor(m_out.constIntPtr(0));
+        ValueFromBlock startStoreIndex = m_out.anchor(storeIndex);
+        ValueFromBlock startStoreIndexForEnd = m_out.anchor(storeIndex);
 
-            m_out.branch(m_out.isZero64(spreadLength), unsure(continuation), unsure(loop));
+        m_out.branch(m_out.isZero64(length), unsure(continuation), unsure(loop));
 
-            LBasicBlock lastNext = m_out.appendTo(loop, continuation);
-            LValue loopStoreIndex = m_out.phi(Int64, startStoreIndex);
-            LValue loadIndex = m_out.phi(Int64, startLoadIndex);
-            LValue value = m_out.load64(
-                m_out.baseIndex(m_heaps.variables, sourceStart, loadIndex));
-            m_out.store64(value, m_out.baseIndex(m_heaps.variables, targetStart, loopStoreIndex));
-            LValue nextLoadIndex = m_out.add(m_out.constIntPtr(1), loadIndex);
-            m_out.addIncomingToPhi(loadIndex, m_out.anchor(nextLoadIndex));
-            LValue nextStoreIndex = m_out.add(m_out.constIntPtr(1), loopStoreIndex);
-            m_out.addIncomingToPhi(loopStoreIndex, m_out.anchor(nextStoreIndex));
-            ValueFromBlock loopStoreIndexForEnd = m_out.anchor(nextStoreIndex);
-            m_out.branch(m_out.below(nextLoadIndex, spreadLength), unsure(loop), unsure(continuation));
+        LBasicBlock lastNext = m_out.appendTo(loop, continuation);
+        LValue loopStoreIndex = m_out.phi(Int64, startStoreIndex);
+        LValue loadIndex = m_out.phi(Int64, startLoadIndex);
+        LValue value = m_out.load64(
+            m_out.baseIndex(sourceHeap, sourceStart, loadIndex));
+        m_out.store64(value, m_out.baseIndex(m_heaps.variables, targetStart, loopStoreIndex));
+        LValue nextLoadIndex = m_out.add(m_out.constIntPtr(1), loadIndex);
+        m_out.addIncomingToPhi(loadIndex, m_out.anchor(nextLoadIndex));
+        LValue nextStoreIndex = m_out.add(m_out.constIntPtr(1), loopStoreIndex);
+        m_out.addIncomingToPhi(loopStoreIndex, m_out.anchor(nextStoreIndex));
+        ValueFromBlock loopStoreIndexForEnd = m_out.anchor(nextStoreIndex);
+        m_out.branch(m_out.below(nextLoadIndex, length), unsure(loop), unsure(continuation));
 
-            m_out.appendTo(continuation, lastNext);
-            return m_out.phi(Int64, startStoreIndexForEnd, loopStoreIndexForEnd);
-        });
+        m_out.appendTo(continuation, lastNext);
+        return m_out.phi(Int64, startStoreIndexForEnd, loopStoreIndexForEnd);
+    }
 
-        LValue storeIndex = forwardSpread(arguments, m_out.constIntPtr(0));
-
+    void fillMissingVarargsWithUndefined(LValue targetStart, LValue storeIndex)
+    {
+        LoadVarargsData* data = m_node->loadVarargsData();
         LBasicBlock undefinedLoop = m_out.newBlock();
         LBasicBlock continuation = m_out.newBlock();
 
@@ -15520,7 +16055,7 @@ IGNORE_CLANG_WARNINGS_END
 
                 m_out.appendTo(isNotInt, isDouble);
                 m_out.branch(
-                    isCellOrMiscOrBigInt32(boxedValue, provenType(m_node->child1())),
+                    isCellOrMisc(boxedValue, provenType(m_node->child1())),
                     usually(lowBlock(data->fallThrough.block)), rarely(isDouble));
 
                 m_out.appendTo(isDouble, innerLastNext);
@@ -15537,7 +16072,7 @@ IGNORE_CLANG_WARNINGS_END
             }
 
             default:
-                DFG_CRASH(m_graph, m_node, "Bad use kind");
+                DFG_CRASH(m_graph, m_node, "Bad use kind"_s);
                 break;
             }
 
@@ -15583,7 +16118,7 @@ IGNORE_CLANG_WARNINGS_END
             }
 
             default:
-                DFG_CRASH(m_graph, m_node, "Bad use kind");
+                DFG_CRASH(m_graph, m_node, "Bad use kind"_s);
                 break;
             }
 
@@ -15681,7 +16216,7 @@ IGNORE_CLANG_WARNINGS_END
             }
 
             default:
-                DFG_CRASH(m_graph, m_node, "Bad use kind");
+                DFG_CRASH(m_graph, m_node, "Bad use kind"_s);
                 return;
             }
             return;
@@ -15707,7 +16242,7 @@ IGNORE_CLANG_WARNINGS_END
             }
 
             default:
-                DFG_CRASH(m_graph, m_node, "Bad use kind");
+                DFG_CRASH(m_graph, m_node, "Bad use kind"_s);
                 return;
             }
 
@@ -15715,7 +16250,7 @@ IGNORE_CLANG_WARNINGS_END
             return;
         } }
 
-        DFG_CRASH(m_graph, m_node, "Bad switch kind");
+        DFG_CRASH(m_graph, m_node, "Bad switch kind"_s);
     }
 
     void compileEntrySwitch()
@@ -15736,7 +16271,7 @@ IGNORE_CLANG_WARNINGS_END
         terminate(InadequateCoverage);
     }
 
-    void NODELETE compileCPUIntrinsic()
+    NODELETE void compileCPUIntrinsic()
     {
 #if CPU(X86_64)
         Intrinsic intrinsic = m_node->intrinsic();
@@ -15942,41 +16477,66 @@ IGNORE_CLANG_WARNINGS_END
             break;
         }
         default:
-            DFG_CRASH(m_graph, m_node, "Bad use kind");
+            DFG_CRASH(m_graph, m_node, "Bad use kind"_s);
             break;
         }
+    }
+
+    LValue doubleIsNaN(LValue number)
+    {
+        return m_out.doubleNotEqualOrUnordered(number, number);
+    }
+
+    LValue doubleIsFinite(LValue number)
+    {
+        LValue difference = m_out.doubleSub(number, number);
+        return m_out.doubleEqual(difference, difference);
+    }
+
+    LValue doubleIsSafeInteger(LValue number)
+    {
+        LValue isInteger = m_out.doubleEqual(number, m_out.doubleTrunc(number));
+        LValue isInRange = m_out.doubleLessThanOrEqual(m_out.doubleAbs(number), m_out.constDouble(maxSafeInteger()));
+        return m_out.bitAnd(isInteger, isInRange);
+    }
+
+    LValue numberPredicate(Edge edge, bool resultForInt32, NOESCAPE const Invocable<void(LValue)> auto& doublePredicate)
+    {
+        LValue value = lowJSValue(edge);
+
+        LBasicBlock notInt32Case = m_out.newBlock();
+        LBasicBlock doubleCase = m_out.newBlock();
+        LBasicBlock continuation = m_out.newBlock();
+
+        Vector<ValueFromBlock, 3> results;
+        results.append(m_out.anchor(m_out.constInt32(resultForInt32)));
+        m_out.branch(isInt32(value, provenType(edge)), unsure(continuation), unsure(notInt32Case));
+
+        LBasicBlock lastNext = m_out.appendTo(notInt32Case, doubleCase);
+        results.append(m_out.anchor(m_out.booleanFalse));
+        m_out.branch(isNotNumber(value, provenType(edge) & ~SpecInt32Only), unsure(continuation), unsure(doubleCase));
+
+        m_out.appendTo(doubleCase, continuation);
+        results.append(m_out.anchor(doublePredicate(unboxDouble(value))));
+        m_out.jump(continuation);
+
+        m_out.appendTo(continuation, lastNext);
+        return m_out.phi(Int32, results);
     }
 
     void compileNumberIsNaN()
     {
         switch (m_node->child1().useKind()) {
         case DoubleRepUse: {
-            LValue argument = lowDouble(m_node->child1());
-            setBoolean(m_out.doubleNotEqualOrUnordered(argument, argument));
+            setBoolean(doubleIsNaN(lowDouble(m_node->child1())));
             break;
         }
         case UntypedUse: {
-            LValue argument = lowJSValue(m_node->child1());
-            bool mayBeInt32 = abstractValue(m_node->child1()).m_type & SpecInt32Only;
-            if (mayBeInt32) {
-                LBasicBlock notInt32NumberCase = m_out.newBlock();
-                LBasicBlock continuation = m_out.newBlock();
-
-                ValueFromBlock fastResult = m_out.anchor(m_out.constInt32(0));
-                m_out.branch(isInt32(argument, provenType(m_node->child1())), unsure(continuation), unsure(notInt32NumberCase));
-
-                LBasicBlock lastNext = m_out.appendTo(notInt32NumberCase, continuation);
-                ValueFromBlock slowResult = m_out.anchor(vmCall(Int32, operationNumberIsNaN, argument));
-                m_out.jump(continuation);
-
-                m_out.appendTo(continuation, lastNext);
-                setBoolean(m_out.phi(Int32, fastResult, slowResult));
-            } else
-                setBoolean(vmCall(Int32, operationNumberIsNaN, argument));
+            setBoolean(numberPredicate(m_node->child1(), /* resultForInt32 */ false, [&](LValue number) { return doubleIsNaN(number); }));
             break;
         }
         default:
-            DFG_CRASH(m_graph, m_node, "Bad use kind");
+            DFG_CRASH(m_graph, m_node, "Bad use kind"_s);
             break;
         }
     }
@@ -16006,7 +16566,7 @@ IGNORE_CLANG_WARNINGS_END
             break;
         }
         default:
-            DFG_CRASH(m_graph, m_node, "Bad use kind");
+            DFG_CRASH(m_graph, m_node, "Bad use kind"_s);
             break;
         }
     }
@@ -16015,33 +16575,15 @@ IGNORE_CLANG_WARNINGS_END
     {
         switch (m_node->child1().useKind()) {
         case DoubleRepUse: {
-            LValue argument = lowDouble(m_node->child1());
-            LValue result = m_out.doubleSub(argument, argument);
-            setBoolean(m_out.doubleEqual(result, result));
+            setBoolean(doubleIsFinite(lowDouble(m_node->child1())));
             break;
         }
         case UntypedUse: {
-            LValue argument = lowJSValue(m_node->child1());
-            bool mayBeInt32 = abstractValue(m_node->child1()).m_type & SpecInt32Only;
-            if (mayBeInt32) {
-                LBasicBlock notInt32NumberCase = m_out.newBlock();
-                LBasicBlock continuation = m_out.newBlock();
-
-                ValueFromBlock fastResult = m_out.anchor(m_out.constInt32(1));
-                m_out.branch(isInt32(argument, provenType(m_node->child1())), unsure(continuation), unsure(notInt32NumberCase));
-
-                LBasicBlock lastNext = m_out.appendTo(notInt32NumberCase, continuation);
-                ValueFromBlock slowResult = m_out.anchor(vmCall(Int32, operationNumberIsFinite, argument));
-                m_out.jump(continuation);
-
-                m_out.appendTo(continuation, lastNext);
-                setBoolean(m_out.phi(Int32, fastResult, slowResult));
-            } else
-                setBoolean(vmCall(Int32, operationNumberIsFinite, argument));
+            setBoolean(numberPredicate(m_node->child1(), /* resultForInt32 */ true, [&](LValue number) { return doubleIsFinite(number); }));
             break;
         }
         default:
-            DFG_CRASH(m_graph, m_node, "Bad use kind");
+            DFG_CRASH(m_graph, m_node, "Bad use kind"_s);
             break;
         }
     }
@@ -16050,76 +16592,19 @@ IGNORE_CLANG_WARNINGS_END
     {
         switch (m_node->child1().useKind()) {
         case DoubleRepUse: {
-            LValue argument = lowDouble(m_node->child1());
-
-            // check if the value is an integer
-            LValue isInteger = m_out.doubleEqual(argument, m_out.doubleTrunc(argument));
-
-            // check if the value is in the range
-            LValue limit = m_out.constDouble(maxSafeInteger());
-            LValue isInRange = m_out.doubleLessThanOrEqual(m_out.doubleAbs(argument), limit);
-
-            LValue result = m_out.bitAnd(isInteger, isInRange);
-
-            setBoolean(result);
+            setBoolean(doubleIsSafeInteger(lowDouble(m_node->child1())));
             break;
         }
         case UntypedUse: {
-            LValue argument = lowJSValue(m_node->child1());
-            bool mayBeInt32 = abstractValue(m_node->child1()).m_type & SpecInt32Only;
-            if (mayBeInt32) {
-                LBasicBlock notInt32NumberCase = m_out.newBlock();
-                LBasicBlock continuation = m_out.newBlock();
-
-                ValueFromBlock fastResult = m_out.anchor(m_out.constInt32(1));
-                m_out.branch(isInt32(argument, provenType(m_node->child1())), unsure(continuation), unsure(notInt32NumberCase));
-
-                LBasicBlock lastNext = m_out.appendTo(notInt32NumberCase, continuation);
-                ValueFromBlock slowResult = m_out.anchor(vmCall(Int32, operationNumberIsSafeInteger, argument));
-                m_out.jump(continuation);
-
-                m_out.appendTo(continuation, lastNext);
-                setBoolean(m_out.phi(Int32, fastResult, slowResult));
-            } else
-                setBoolean(vmCall(Int32, operationNumberIsSafeInteger, argument));
+            setBoolean(numberPredicate(m_node->child1(), /* resultForInt32 */ true, [&](LValue number) { return doubleIsSafeInteger(number); }));
             break;
         }
         default:
-            DFG_CRASH(m_graph, m_node, "Bad use kind");
+            DFG_CRASH(m_graph, m_node, "Bad use kind"_s);
             break;
         }
     }
 
-#if USE(BIGINT32)
-    void compileIsBigInt()
-    {
-        LValue value = lowJSValue(m_node->child1());
-
-        LBasicBlock isCellCase = m_out.newBlock();
-        LBasicBlock isNotCellCase = m_out.newBlock();
-        LBasicBlock continuation = m_out.newBlock();
-
-        m_out.branch(isCell(value, provenType(m_node->child1())), unsure(isCellCase), unsure(isNotCellCase));
-
-        LBasicBlock lastNext = m_out.appendTo(isNotCellCase, isCellCase);
-        // FIXME: we should filter the provenType to include the fact that we know we are not dealing with a cell
-        ValueFromBlock notCellResult = m_out.anchor(isBigInt32(value, provenType(m_node->child1())));
-        m_out.jump(continuation);
-
-        m_out.appendTo(isCellCase, continuation);
-        ValueFromBlock cellResult = m_out.anchor(isCellWithType(value, m_node->queriedType(), m_node->speculatedTypeForQuery(), provenType(m_node->child1())));
-        m_out.jump(continuation);
-
-        m_out.appendTo(continuation, lastNext);
-        setBoolean(m_out.phi(Int32, notCellResult, cellResult));
-    }
-#else // if !USE(BIGINT32)
-    NO_RETURN_DUE_TO_CRASH ALWAYS_INLINE void compileIsBigInt()
-    {
-        // If we are not dealing with BigInt32, we should just emit IsCellWithType(HeapBigInt) instead.
-        RELEASE_ASSERT_NOT_REACHED();
-    }
-#endif
     void compileIsCellWithType()
     {
         if (m_node->child1().useKind() == UntypedUse) {
@@ -16258,9 +16743,6 @@ IGNORE_CLANG_WARNINGS_END
     {
         JSGlobalObject* globalObject = m_graph.globalObjectFor(m_origin.semantic);
         switch (m_node->child1().useKind()) {
-#if USE(BIGINT32)
-        case BigInt32Use:
-#endif
         case BooleanUse:
         case Int32Use:
         case SymbolUse:
@@ -16349,7 +16831,7 @@ IGNORE_CLANG_WARNINGS_END
         LValue hash = m_out.lShr(m_out.load32(stringImpl, m_heaps.StringImpl_hashAndFlags), m_out.constInt32(StringImpl::s_flagCount));
         ValueFromBlock nonEmptyStringHashResult = m_out.anchor(hash);
         m_out.branch(m_out.equal(hash, m_out.constInt32(0)),
-            unsure(slowCase), unsure(continuation));
+            rarely(slowCase), usually(continuation));
 
         m_out.appendTo(straightHash, slowCase);
         ValueFromBlock fastResult = m_out.anchor(rapidHashMix64(value));
@@ -16429,7 +16911,6 @@ IGNORE_CLANG_WARNINGS_END
         LBasicBlock notEmptyEntry = m_out.newBlock();
         LBasicBlock notPresentInTable = m_out.newBlock();
         LBasicBlock presentInTable = m_out.newBlock();
-        LBasicBlock notDeletedKey = m_out.newBlock();
         LBasicBlock done = m_out.newBlock();
 
         LValue map;
@@ -16466,21 +16947,31 @@ IGNORE_CLANG_WARNINGS_END
         m_out.branch(m_out.isZero64(entryKeyIndexValue), unsure(notPresentInTable), unsure(notEmptyEntry));
 
         // Get the entryKey JSValue.
-        m_out.appendTo(notEmptyEntry, notDeletedKey);
+        m_out.appendTo(notEmptyEntry, loopAround);
         LValue entryKeyIndex = m_out.castToInt32(entryKeyIndexValue);
         TypedPointer entryKeySlot = m_out.baseIndex(m_heaps.indexedContiguousProperties, mapStorageData, m_out.zeroExt(entryKeyIndex, Int64));
         LValue entryKey = m_out.load64(entryKeySlot);
 
-        // Check wether the current entryKey is a deleted one.
-        m_out.branch(m_out.equal(entryKey,  weakPointer(vm().orderedHashTableDeletedValue())), unsure(loopAround), unsure(notDeletedKey));
+        // Two resolved strings are equal if they share a StringImpl, and two distinct atoms are never equal.
+        auto compareStrings = [&](LValue keyString, LValue entryString) {
+            LBasicBlock bothResolved = m_out.newBlock();
+            LBasicBlock implsDiffer = m_out.newBlock();
+            LValue keyImpl = m_out.loadPtr(keyString, m_heaps.JSString_value);
+            LValue entryImpl = m_out.loadPtr(entryString, m_heaps.JSString_value);
+            m_out.branch(m_out.testNonZeroPtr(m_out.bitOr(keyImpl, entryImpl), m_out.constIntPtr(JSString::isRopeInPointer)), rarely(slowPath), usually(bothResolved));
 
-        // Now the current entryKey is not a deleted value. Then check whether it matches the target key.
-        m_out.appendTo(notDeletedKey, loopAround);
+            m_out.appendTo(bothResolved);
+            m_out.branch(m_out.equal(keyImpl, entryImpl), unsure(presentInTable), unsure(implsDiffer));
+
+            m_out.appendTo(implsDiffer);
+            LValue flags = m_out.bitAnd(m_out.load32(keyImpl, m_heaps.StringImpl_hashAndFlags), m_out.load32(entryImpl, m_heaps.StringImpl_hashAndFlags));
+            m_out.branch(m_out.testNonZero32(flags, m_out.constInt32(StringImpl::flagIsAtom())), unsure(loopAround), unsure(slowPath));
+        };
+
+        // A deleted entry holds a VM-private symbol, which is never a key and is neither a string
+        // nor a BigInt, so every case below already sends it to loopAround.
         switch (m_node->child2().useKind()) {
         case BooleanUse:
-#if USE(BIGINT32)
-        case BigInt32Use:
-#endif
         case Int32Use:
         case SymbolUse:
         case ObjectUse: {
@@ -16503,13 +16994,17 @@ IGNORE_CLANG_WARNINGS_END
             m_out.branch(isString(entryKey), unsure(entryKeyIsString), unsure(entryKeyIsNotString));
 
             m_out.appendTo(entryKeyIsString, entryKeyIsNotString);
-            m_out.branch(isString(key, provenType(m_node->child2())), unsure(slowPath), unsure(loopAround));
+            LBasicBlock bothAreStrings = m_out.newBlock();
+            m_out.branch(isString(key, provenType(m_node->child2())), unsure(bothAreStrings), unsure(loopAround));
 
             m_out.appendTo(entryKeyIsNotString, entryKeyIsHeapBigInt);
             m_out.branch(isHeapBigInt(entryKey), unsure(entryKeyIsHeapBigInt), unsure(loopAround));
 
             m_out.appendTo(entryKeyIsHeapBigInt, loopAround);
             m_out.branch(isHeapBigInt(key, provenType(m_node->child2())), unsure(slowPath), unsure(loopAround));
+
+            m_out.appendTo(bothAreStrings);
+            compareStrings(key, entryKey);
             break;
         }
         case StringUse: {
@@ -16522,7 +17017,11 @@ IGNORE_CLANG_WARNINGS_END
             m_out.branch(isCell(entryKey), unsure(entryKeyIsCell), unsure(loopAround));
 
             m_out.appendTo(entryKeyIsCell, loopAround);
-            m_out.branch(isString(entryKey), unsure(slowPath), unsure(loopAround));
+            LBasicBlock bothAreStrings = m_out.newBlock();
+            m_out.branch(isString(entryKey), unsure(bothAreStrings), unsure(loopAround));
+
+            m_out.appendTo(bothAreStrings);
+            compareStrings(key, entryKey);
             break;
         }
         case HeapBigIntUse: {
@@ -16558,13 +17057,17 @@ IGNORE_CLANG_WARNINGS_END
             m_out.branch(isString(entryKey), unsure(entryKeyIsString), unsure(entryKeyIsNotString));
 
             m_out.appendTo(entryKeyIsString, entryKeyIsNotString);
-            m_out.branch(isString(key, provenType(m_node->child2())), unsure(slowPath), unsure(loopAround));
+            LBasicBlock bothAreStrings = m_out.newBlock();
+            m_out.branch(isString(key, provenType(m_node->child2())), unsure(bothAreStrings), unsure(loopAround));
 
             m_out.appendTo(entryKeyIsNotString, entryKeyIsHeapBigInt);
             m_out.branch(isHeapBigInt(entryKey), unsure(entryKeyIsHeapBigInt), unsure(loopAround));
 
             m_out.appendTo(entryKeyIsHeapBigInt, loopAround);
             m_out.branch(isHeapBigInt(key, provenType(m_node->child2())), unsure(slowPath), unsure(loopAround));
+
+            m_out.appendTo(bothAreStrings);
+            compareStrings(key, entryKey);
             break;
         }
         default:
@@ -16766,7 +17269,7 @@ IGNORE_CLANG_WARNINGS_END
             break;
         }
         default:
-            DFG_CRASH(m_graph, m_node, "Bad use kind");
+            DFG_CRASH(m_graph, m_node, "Bad use kind"_s);
             break;
         }
     }
@@ -16791,7 +17294,7 @@ IGNORE_CLANG_WARNINGS_END
             break;
         }
         default:
-            DFG_CRASH(m_graph, m_node, "Bad use kind");
+            DFG_CRASH(m_graph, m_node, "Bad use kind"_s);
             break;
         }
     }
@@ -16818,13 +17321,12 @@ IGNORE_CLANG_WARNINGS_END
         LBasicBlock continuation = m_out.newBlock();
 
         // The sentinel is returned as the new storage when the iterator is exhausted; the deleted
-        // value is the marker we skip over while scanning the data table. This node no longer writes
-        // the iterator's fields itself: the commit is done by the PutInternalField nodes the parser
-        // emits after the key/value loads.
+        // value is the marker we skip over while scanning the data table. The iterator's fields are
+        // written by the PutInternalField nodes the parser emits after the key/value loads.
         LValue sentinel = m_out.constIntPtr(std::bit_cast<void*>(vm().orderedHashTableSentinel()));
         LValue deletedValue = m_out.constIntPtr(std::bit_cast<void*>(vm().orderedHashTableDeletedValue()));
 
-        m_out.branch(m_out.isNull(storage), unsure(checkOwnerStorage), unsure(checkSentinel));
+        m_out.branch(m_out.isNull(storage), rarely(checkOwnerStorage), usually(checkSentinel));
 
         LBasicBlock lastNext = m_out.appendTo(checkOwnerStorage, setEmptySentinel);
         LValue ownerStorage = m_out.loadPtr(iteratedObject, isMapIterator ? m_heaps.JSMap_storage : m_heaps.JSSet_storage);
@@ -16837,9 +17339,7 @@ IGNORE_CLANG_WARNINGS_END
 
         // Check if storage is sentinel (iterator is already closed)
         m_out.appendTo(checkSentinel, checkObsolete);
-        ValueFromBlock sentinelStorageResult = m_out.anchor(sentinel);
-        ValueFromBlock sentinelEntryResult = m_out.anchor(m_out.int32Zero);
-        m_out.branch(m_out.equal(storage, sentinel), unsure(continuation), unsure(checkObsolete));
+        m_out.branch(m_out.equal(storage, sentinel), rarely(setEmptySentinel), usually(checkObsolete));
 
         // Check if storage is obsolete (first field is a Cell pointer, not an Int32 JSValue)
         m_out.appendTo(checkObsolete, fastPath);
@@ -16870,7 +17370,7 @@ IGNORE_CLANG_WARNINGS_END
         LValue entry = m_out.phi(Int32, initialEntry);
         LValue entryIndex = m_out.phi(pointerType(), initialEntryIndex);
         LValue key = m_out.load64(m_out.baseIndex(m_heaps.indexedContiguousProperties, butterfly, entryIndex));
-        m_out.branch(m_out.isZero64(key), unsure(setEmptySentinel), unsure(checkIfDeleted));
+        m_out.branch(m_out.isZero64(key), rarely(setEmptySentinel), usually(checkIfDeleted));
 
         // Check if key is deleted
         m_out.appendTo(checkIfDeleted, foundEntry);
@@ -16878,7 +17378,7 @@ IGNORE_CLANG_WARNINGS_END
         LValue nextEntryIndex = m_out.add(entryIndex, entrySize);
         m_out.addIncomingToPhi(entry, m_out.anchor(nextEntry));
         m_out.addIncomingToPhi(entryIndex, m_out.anchor(nextEntryIndex));
-        m_out.branch(m_out.equal(key, deletedValue), unsure(loop), unsure(foundEntry));
+        m_out.branch(m_out.equal(key, deletedValue), rarely(loop), usually(foundEntry));
 
         // Found a valid entry: storage is unchanged, entry advances to nextEntry.
         m_out.appendTo(foundEntry, slowPath);
@@ -16895,8 +17395,8 @@ IGNORE_CLANG_WARNINGS_END
         m_out.jump(continuation);
 
         m_out.appendTo(continuation, lastNext);
-        LValue newStorage = m_out.phi(pointerType(), emptyStorageResult, sentinelStorageResult, foundStorageResult, slowStorageResult);
-        LValue newEntry = m_out.phi(Int32, emptyEntryResult, sentinelEntryResult, foundEntryResult, slowEntryResult);
+        LValue newStorage = m_out.phi(pointerType(), emptyStorageResult, foundStorageResult, slowStorageResult);
+        LValue newEntry = m_out.phi(Int32, emptyEntryResult, foundEntryResult, slowEntryResult);
         setTuple(0, newStorage);
         setTuple(1, newEntry);
     }
@@ -17250,10 +17750,6 @@ IGNORE_CLANG_WARNINGS_END
         patchpoint->append(m_notCellMask, ValueRep::lateReg(GPRInfo::notCellMaskRegister));
         patchpoint->append(m_numberTag, ValueRep::lateReg(GPRInfo::numberTagRegister));
         patchpoint->clobber(RegisterSet::macroClobberedGPRs());
-        if constexpr (type == AccessType::InById)
-            patchpoint->numGPScratchRegisters = Options::useHandlerICInFTL() ? 2 : 0;
-        else
-            patchpoint->numGPScratchRegisters = Options::useHandlerICInFTL() ? 1 : 0;
 
         RefPtr<PatchpointExceptionHandle> exceptionHandle = preparePatchpointForExceptions(patchpoint);
 
@@ -17272,17 +17768,8 @@ IGNORE_CLANG_WARNINGS_END
 
                 exceptionHandle->scheduleExitCreationForUnwind(params, callSiteIndex);
 
-                GPRReg propertyCacheGPR = InvalidGPRReg;
-                GPRReg scratchGPR = InvalidGPRReg;
-                if (Options::useHandlerICInFTL()) {
-                    propertyCacheGPR = params.gpScratch(0);
-                    if constexpr (type == AccessType::InById)
-                        scratchGPR = params.gpScratch(1);
-                }
-                UNUSED_PARAM(propertyCacheGPR);
-                UNUSED_PARAM(scratchGPR);
                 auto returnGPR = params[0].gpr();
-                auto base = JSValueRegs(params[1].gpr());
+                auto base = params[1].gpr();
 
                 constexpr auto optimizationFunction = [&] () {
                     if constexpr (type == AccessType::InById)
@@ -17301,7 +17788,7 @@ IGNORE_CLANG_WARNINGS_END
                     if constexpr (type == AccessType::InById)
                         return CCallHelpers::TrustedImmPtr(subscriptValue.rawBits());
                     else
-                        return JSValueRegs(params[2].gpr());
+                        return params[2].gpr();
                 }();
 
                 const auto generator = [&] {
@@ -17310,20 +17797,19 @@ IGNORE_CLANG_WARNINGS_END
                         return Box<JITInByIdGenerator>::create(
                             jit.codeBlock(), propertyCache, JITType::FTLJIT, semanticNodeOrigin, callSiteIndex,
                             params.unavailableRegisters(), subscriptValue, base,
-                            JSValueRegs(returnGPR), propertyCacheGPR);
+                            returnGPR, InvalidGPRReg);
                     } else {
                         auto* propertyCache = state->addPropertyInlineCache();
                         return Box<JITInByValGenerator>::create(
                             jit.codeBlock(), propertyCache, JITType::FTLJIT, semanticNodeOrigin, callSiteIndex,
                             type, params.unavailableRegisters(), base, subscript,
-                            JSValueRegs(returnGPR), InvalidGPRReg, propertyCacheGPR);
+                            returnGPR, InvalidGPRReg, InvalidGPRReg);
                     }
                 }();
 
                 CCallHelpers::JumpList slowCases;
                 generator->generateFastPath(jit);
-                if (!Options::useHandlerICInFTL())
-                    slowCases.append(generator->slowPathJump());
+                slowCases.append(generator->slowPathJump());
                 CCallHelpers::Label done = jit.label();
 
                 params.addLatePath(
@@ -17334,54 +17820,30 @@ IGNORE_CLANG_WARNINGS_END
                         CCallHelpers::Label slowPathBegin = jit.label();
                         CCallHelpers::Call slowPathCall;
                         if constexpr (type == AccessType::InById) {
-                            if (Options::useHandlerICInFTL()) {
-                                jit.move(CCallHelpers::TrustedImmPtr(generator->propertyCache()), propertyCacheGPR);
-                                downcast<HandlerPropertyInlineCache>(*generator->propertyCache()).m_slowOperation = optimizationFunction;
-                                slowPathCall = callOperation(
-                                    *state, params.unavailableRegisters(), jit, semanticNodeOrigin,
-                                    exceptions.get(), CCallHelpers::Address(propertyCacheGPR, HandlerPropertyInlineCache::offsetOfSlowOperation()), returnGPR,
-                                    base, propertyCacheGPR).call();
-                            } else {
-                                slowPathCall = callOperation(
-                                    *state, params.unavailableRegisters(), jit, semanticNodeOrigin,
-                                    exceptions.get(), optimizationFunction, returnGPR,
-                                    base, CCallHelpers::TrustedImmPtr(generator->propertyCache())).call();
-                            }
+                            downcast<RepatchingPropertyInlineCache>(*generator->propertyCache()).m_slowOperation = optimizationFunction;
+                            slowPathCall = callOperation(
+                                *state, params.unavailableRegisters(), jit, semanticNodeOrigin,
+                                exceptions.get(), optimizationFunction, returnGPR,
+                                base, CCallHelpers::TrustedImmPtr(generator->propertyCache())).call();
                         } else if constexpr (type == AccessType::InByVal) {
-                            if (Options::useHandlerICInFTL()) {
-                                jit.move(CCallHelpers::TrustedImmPtr(generator->propertyCache()), propertyCacheGPR);
-                                downcast<HandlerPropertyInlineCache>(*generator->propertyCache()).m_slowOperation = optimizationFunction;
-                                slowPathCall = callOperation(
-                                    *state, params.unavailableRegisters(), jit, semanticNodeOrigin,
-                                    exceptions.get(), CCallHelpers::Address(propertyCacheGPR, HandlerPropertyInlineCache::offsetOfSlowOperation()), returnGPR,
-                                    base, subscript, propertyCacheGPR, CCallHelpers::TrustedImmPtr(nullptr)).call();
-                            } else {
-                                slowPathCall = callOperation(
-                                    *state, params.unavailableRegisters(), jit, semanticNodeOrigin,
-                                    exceptions.get(), optimizationFunction, returnGPR,
-                                    base, subscript, CCallHelpers::TrustedImmPtr(generator->propertyCache()), CCallHelpers::TrustedImmPtr(nullptr)).call();
-                            }
+                            downcast<RepatchingPropertyInlineCache>(*generator->propertyCache()).m_slowOperation = optimizationFunction;
+                            slowPathCall = callOperation(
+                                *state, params.unavailableRegisters(), jit, semanticNodeOrigin,
+                                exceptions.get(), optimizationFunction, returnGPR,
+                                base, subscript, CCallHelpers::TrustedImmPtr(generator->propertyCache()), CCallHelpers::TrustedImmPtr(nullptr)).call();
                         } else {
-                            if (Options::useHandlerICInFTL()) {
-                                jit.move(CCallHelpers::TrustedImmPtr(generator->propertyCache()), propertyCacheGPR);
-                                downcast<HandlerPropertyInlineCache>(*generator->propertyCache()).m_slowOperation = optimizationFunction;
-                                slowPathCall = callOperation(
-                                    *state, params.unavailableRegisters(), jit, semanticNodeOrigin,
-                                    exceptions.get(), CCallHelpers::Address(propertyCacheGPR, HandlerPropertyInlineCache::offsetOfSlowOperation()), returnGPR,
-                                    base, subscript, propertyCacheGPR).call();
-                            } else {
-                                slowPathCall = callOperation(
-                                    *state, params.unavailableRegisters(), jit, semanticNodeOrigin,
-                                    exceptions.get(), optimizationFunction, returnGPR,
-                                    base, subscript, CCallHelpers::TrustedImmPtr(generator->propertyCache())).call();
-                            }
+                            downcast<RepatchingPropertyInlineCache>(*generator->propertyCache()).m_slowOperation = optimizationFunction;
+                            slowPathCall = callOperation(
+                                *state, params.unavailableRegisters(), jit, semanticNodeOrigin,
+                                exceptions.get(), optimizationFunction, returnGPR,
+                                base, subscript, CCallHelpers::TrustedImmPtr(generator->propertyCache())).call();
                         }
                         jit.jump().linkTo(done, &jit);
 
                         generator->reportSlowPathCall(slowPathBegin, slowPathCall);
 
                         jit.addLinkTask(
-                            [=] (LinkBuffer& linkBuffer) {
+                            [=](LinkBuffer& linkBuffer) {
                                 generator->finalize(linkBuffer, linkBuffer);
                             });
                     });
@@ -17666,7 +18128,7 @@ IGNORE_CLANG_WARNINGS_END
                 result = vmCall(Int64, operationParseIntDouble, weakPointer(globalObject), lowDouble(m_node->child1()), radix);
                 break;
             default:
-                DFG_CRASH(m_graph, m_node, "Bad use kind");
+                DFG_CRASH(m_graph, m_node, "Bad use kind"_s);
                 break;
             }
         } else {
@@ -17682,7 +18144,7 @@ IGNORE_CLANG_WARNINGS_END
                 break;
             // Int32Use is converted to Identity.
             default:
-                DFG_CRASH(m_graph, m_node, "Bad use kind");
+                DFG_CRASH(m_graph, m_node, "Bad use kind"_s);
                 break;
             }
         }
@@ -17719,7 +18181,7 @@ IGNORE_CLANG_WARNINGS_END
             break;
         }
         default:
-            DFG_CRASH(m_graph, m_node, "Bad use kind");
+            DFG_CRASH(m_graph, m_node, "Bad use kind"_s);
             break;
         }
     }
@@ -17750,7 +18212,7 @@ IGNORE_CLANG_WARNINGS_END
 
                 LBasicBlock lastNext = m_out.appendTo(int32Case, notInt32NumberCase);
                 LValue int32Value = unboxInt32(argument);
-                ValueFromBlock fastResult = m_out.anchor(boxInt32(m_out.select(m_out.lessThan(int32Value, m_out.int32Zero), m_out.int32Zero, int32Value)));
+                ValueFromBlock fastResult = m_out.anchor(m_out.select(m_out.lessThan(int32Value, m_out.int32Zero), m_out.constInt64(JSValue::encode(jsNumber(0))), argument));
                 m_out.jump(continuation);
 
                 m_out.appendTo(notInt32NumberCase, continuation);
@@ -17764,7 +18226,7 @@ IGNORE_CLANG_WARNINGS_END
             break;
         }
         default:
-            DFG_CRASH(m_graph, m_node, "Bad use kind");
+            DFG_CRASH(m_graph, m_node, "Bad use kind"_s);
             break;
         }
     }
@@ -17846,7 +18308,6 @@ IGNORE_CLANG_WARNINGS_END
         patchpoint->appendSomeRegister(prototype);
         patchpoint->append(m_notCellMask, ValueRep::lateReg(GPRInfo::notCellMaskRegister));
         patchpoint->append(m_numberTag, ValueRep::lateReg(GPRInfo::numberTagRegister));
-        patchpoint->numGPScratchRegisters = Options::useHandlerICInFTL() ? 1 : 0;
         patchpoint->resultConstraints = { ValueRep::SomeEarlyRegister };
         patchpoint->clobber(RegisterSet::macroClobberedGPRs());
 
@@ -17862,12 +18323,11 @@ IGNORE_CLANG_WARNINGS_END
                 GPRReg resultGPR = params[0].gpr();
                 GPRReg valueGPR = params[1].gpr();
                 GPRReg prototypeGPR = params[2].gpr();
-                GPRReg propertyCacheGPR = Options::useHandlerICInFTL() ? params.gpScratch(0) : InvalidGPRReg;
 
                 CCallHelpers::Jump doneJump;
                 if (!valueIsCell) {
                     CCallHelpers::Jump isCell = jit.branchIfCell(valueGPR);
-                    jit.boxBooleanPayload(false, resultGPR);
+                    jit.boxBoolean(false, resultGPR);
                     doneJump = jit.jump();
                     isCell.link(&jit);
                 }
@@ -17883,13 +18343,14 @@ IGNORE_CLANG_WARNINGS_END
                 Box<CCallHelpers::JumpList> exceptions =
                     exceptionHandle->scheduleExitCreation(params)->jumps(jit);
 
+                exceptionHandle->scheduleExitCreationForUnwind(params, callSiteIndex);
+
                 auto* propertyCache = state->addPropertyInlineCache();
                 auto generator = Box<JITInstanceOfGenerator>::create(
                     jit.codeBlock(), propertyCache, JITType::FTLJIT, semanticNodeOrigin, callSiteIndex,
-                    params.unavailableRegisters(), resultGPR, valueGPR, prototypeGPR, propertyCacheGPR, prototypeIsObject);
+                    params.unavailableRegisters(), resultGPR, valueGPR, prototypeGPR, InvalidGPRReg, prototypeIsObject);
                 generator->generateFastPath(jit);
-                if (!Options::useHandlerICInFTL())
-                    slowCases.append(generator->slowPathJump());
+                slowCases.append(generator->slowPathJump());
                 CCallHelpers::Label done = jit.label();
 
                 params.addLatePath(
@@ -17901,19 +18362,11 @@ IGNORE_CLANG_WARNINGS_END
                         slowCases.link(&jit);
                         CCallHelpers::Label slowPathBegin = jit.label();
                         CCallHelpers::Call slowPathCall;
-                        if (Options::useHandlerICInFTL()) {
-                            jit.move(CCallHelpers::TrustedImmPtr(generator->propertyCache()), propertyCacheGPR);
-                            downcast<HandlerPropertyInlineCache>(*generator->propertyCache()).m_slowOperation = optimizationFunction;
-                            slowPathCall = callOperation(
-                                *state, params.unavailableRegisters(), jit, semanticNodeOrigin,
-                                exceptions.get(), CCallHelpers::Address(propertyCacheGPR, HandlerPropertyInlineCache::offsetOfSlowOperation()), resultGPR,
-                                valueGPR, prototypeGPR, propertyCacheGPR).call();
-                        } else {
-                            slowPathCall = callOperation(
-                                *state, params.unavailableRegisters(), jit, semanticNodeOrigin,
-                                exceptions.get(), optimizationFunction, resultGPR,
-                                valueGPR, prototypeGPR, CCallHelpers::TrustedImmPtr(generator->propertyCache())).call();
-                        }
+                        downcast<RepatchingPropertyInlineCache>(*generator->propertyCache()).m_slowOperation = optimizationFunction;
+                        slowPathCall = callOperation(
+                            *state, params.unavailableRegisters(), jit, semanticNodeOrigin,
+                            exceptions.get(), optimizationFunction, resultGPR,
+                            valueGPR, prototypeGPR, CCallHelpers::TrustedImmPtr(generator->propertyCache())).call();
                         jit.jump().linkTo(done, &jit);
 
                         generator->reportSlowPathCall(slowPathBegin, slowPathCall);
@@ -18286,29 +18739,40 @@ IGNORE_CLANG_WARNINGS_END
 
         LBasicBlock notRope = m_out.newBlock();
         LBasicBlock is8BitCheck = m_out.newBlock();
+        LBasicBlock is8Bit = m_out.newBlock();
+        LBasicBlock is16Bit = m_out.newBlock();
         LBasicBlock fastChar = m_out.newBlock();
         LBasicBlock doneBlock = m_out.newBlock();
         LBasicBlock slowPath = m_out.newBlock();
         LBasicBlock continuation = m_out.newBlock();
 
-        // Inline only the resolved 8-bit single-character fast path. 8-bit characters are never
-        // surrogates, so the result is always a cached single-character string with no allocation.
-        // Ropes, 16-bit strings, and surrogate pairs fall back to operationStringIteratorNext.
+        // Inline only characters up to maxSingleCharacterString, which are cached single-character strings.
+        // Ropes and larger characters fall back to operationStringIteratorNext.
         m_out.branch(isRopeString(string, m_node->child1()), rarely(slowPath), usually(notRope));
 
         LBasicBlock lastNext = m_out.appendTo(notRope, is8BitCheck);
         LValue stringImpl = m_out.loadPtr(string, m_heaps.JSString_value);
         LValue length = m_out.load32NonNegative(stringImpl, m_heaps.StringImpl_length);
         // position >= length is an unsigned compare, which also catches position == doneIndex (-1).
-        m_out.branch(m_out.aboveOrEqual(position, length), unsure(doneBlock), unsure(is8BitCheck));
+        m_out.branch(m_out.aboveOrEqual(position, length), rarely(doneBlock), usually(is8BitCheck));
 
-        m_out.appendTo(is8BitCheck, fastChar);
+        m_out.appendTo(is8BitCheck, is8Bit);
+        LValue data = m_out.loadPtr(stringImpl, m_heaps.StringImpl_data);
         m_out.branch(
             m_out.testIsZero32(m_out.load32(stringImpl, m_heaps.StringImpl_hashAndFlags), m_out.constInt32(StringImpl::flagIs8Bit())),
-            rarely(slowPath), usually(fastChar));
+            rarely(is16Bit), usually(is8Bit));
+
+        m_out.appendTo(is8Bit, is16Bit);
+        ValueFromBlock char8Bit = m_out.anchor(m_out.load8ZeroExt32(m_out.baseIndex(m_heaps.characters8, data, m_out.zeroExtPtr(position))));
+        m_out.jump(fastChar);
+
+        m_out.appendTo(is16Bit, fastChar);
+        LValue char16BitValue = m_out.load16ZeroExt32(m_out.baseIndex(m_heaps.characters16, data, m_out.zeroExtPtr(position)));
+        ValueFromBlock char16Bit = m_out.anchor(char16BitValue);
+        m_out.branch(m_out.above(char16BitValue, m_out.constInt32(maxSingleCharacterString)), rarely(slowPath), usually(fastChar));
 
         m_out.appendTo(fastChar, doneBlock);
-        LValue character = m_out.load8ZeroExt32(m_out.baseIndex(m_heaps.characters8, m_out.loadPtr(stringImpl, m_heaps.StringImpl_data), m_out.zeroExtPtr(position)));
+        LValue character = m_out.phi(Int32, char8Bit, char16Bit);
         LValue smallStrings = m_out.constIntPtr(vm().smallStrings.singleCharacterStrings());
         ValueFromBlock fastValue = m_out.anchor(m_out.loadPtr(m_out.baseIndex(m_heaps.singleCharacterStrings, smallStrings, m_out.zeroExtPtr(character))));
         ValueFromBlock fastPosition = m_out.anchor(m_out.add(position, m_out.int32One));
@@ -18397,7 +18861,7 @@ IGNORE_CLANG_WARNINGS_END
         Edge& baseEdge = m_graph.varArgChild(m_node, 0);
         if (m_node->enumeratorMetadata() == JSPropertyNameEnumerator::OwnStructureMode && baseEdge.useKind() == CellUse) {
             LValue base = lowCell(baseEdge);
-            speculate(BadCache, noValue(), m_node, m_out.notEqual(m_out.load32(base, m_heaps.JSCell_structureID), m_out.load32(enumerator, m_heaps.JSPropertyNameEnumerator_cachedStructureID)));
+            speculate(BadCache, noValue(), m_node, m_out.notEqual(m_out.load32(base, m_heaps.JSCell_structureID), m_out.load32(enumerator, m_heaps.JSPropertyNameEnumerator_cachedStructureIDForNames)));
 
             speculate(BadCache, noValue(), m_node, m_out.notEqual(m_out.bitAnd(m_out.load32(enumerator, m_heaps.JSPropertyNameEnumerator_flags), m_out.constInt32(JSPropertyNameEnumerator::enumerationModeMask)), m_out.constInt32(JSPropertyNameEnumerator::OwnStructureMode)));
 
@@ -18417,7 +18881,8 @@ IGNORE_CLANG_WARNINGS_END
     void compileExtractFromTuple()
     {
         auto& loweredNodeValue = m_tupleValues.at(m_node->tupleIndex());
-        ASSERT(isValid(loweredNodeValue));
+        if (!isValid(loweredNodeValue))
+            DFG_CRASH(m_graph, m_node, "Tuple value not defined for slot"_s, m_node->op(), m_node->tupleIndex(), m_graph.m_tupleData.at(m_node->tupleIndex()).resultFlags);
         LValue result = loweredNodeValue.value();
 
         switch (m_graph.m_tupleData.at(m_node->tupleIndex()).resultFlags) {
@@ -18470,7 +18935,7 @@ IGNORE_CLANG_WARNINGS_END
             {
                 m_out.appendTo(checkIndex);
                 LValue outOfBounds = m_out.aboveOrEqual(index, m_out.load32(enumerator, m_heaps.JSPropertyNameEnumerator_endGenericPropertyIndex));
-                m_out.branch(outOfBounds, unsure(outOfBoundsBlock), unsure(loadPropertyNameBlock));
+                m_out.branch(outOfBounds, rarely(outOfBoundsBlock), usually(loadPropertyNameBlock));
             }
 
             {
@@ -18552,7 +19017,7 @@ IGNORE_CLANG_WARNINGS_END
         else
             structureID = m_out.load32(base, m_heaps.JSCell_structureID);
 
-        LValue hasEnumeratorStructure = m_out.equal(structureID, m_out.load32(enumerator, m_heaps.JSPropertyNameEnumerator_cachedStructureID));
+        LValue hasEnumeratorStructure = m_out.equal(structureID, m_out.load32(enumerator, m_heaps.JSPropertyNameEnumerator_cachedStructureIDForNamesAndOffsets));
 
         m_out.branch(hasEnumeratorStructure, usually(checkInlineOrOutOfLineBlock), rarely(genericOrRecover));
 
@@ -18638,7 +19103,7 @@ IGNORE_CLANG_WARNINGS_END
 
         m_out.appendTo(isCellBlock);
         LValue structureID = m_out.load32(base, m_heaps.JSCell_structureID);
-        m_out.branch(m_out.equal(structureID, m_out.load32(enumerator, m_heaps.JSPropertyNameEnumerator_cachedStructureID)),
+        m_out.branch(m_out.equal(structureID, m_out.load32(enumerator, m_heaps.JSPropertyNameEnumerator_cachedStructureIDForNames)),
             usually(matchesStructureBlock), rarely(operationBlock));
 
         m_out.appendTo(matchesStructureBlock);
@@ -18712,7 +19177,7 @@ IGNORE_CLANG_WARNINGS_END
         else
             structureID = m_out.load32(base, m_heaps.JSCell_structureID);
 
-        LValue hasEnumeratorStructure = m_out.equal(structureID, m_out.load32(enumerator, m_heaps.JSPropertyNameEnumerator_cachedStructureID));
+        LValue hasEnumeratorStructure = m_out.equal(structureID, m_out.load32(enumerator, m_heaps.JSPropertyNameEnumerator_cachedStructureIDForNamesAndOffsets));
         m_out.branch(hasEnumeratorStructure, usually(checkReplacementSensitiveStructure), rarely(genericOrRecover));
 
         m_out.appendTo(checkReplacementSensitiveStructure);
@@ -18754,7 +19219,8 @@ IGNORE_CLANG_WARNINGS_END
         patchpoint->append(m_notCellMask, ValueRep::lateReg(GPRInfo::notCellMaskRegister));
         patchpoint->append(m_numberTag, ValueRep::lateReg(GPRInfo::numberTagRegister));
         patchpoint->clobber(RegisterSet::macroClobberedGPRs());
-        patchpoint->numGPScratchRegisters = Options::useHandlerICInFTL() ? 1 : 0;
+        if (isX86_64())
+            patchpoint->clobber(RegisterSet::macroClobberedFPRs());
 
         RefPtr<PatchpointExceptionHandle> exceptionHandle = preparePatchpointForExceptions(patchpoint);
 
@@ -18778,12 +19244,11 @@ IGNORE_CLANG_WARNINGS_END
             GPRReg baseGPR = params[0].gpr();
             GPRReg propertyGPR = params[1].gpr();
             GPRReg valueGPR = params[2].gpr();
-            GPRReg propertyCacheGPR = Options::useHandlerICInFTL() ? params.gpScratch(0) : InvalidGPRReg;
 
             auto* propertyCache = state->addPropertyInlineCache();
             auto generator = Box<JITPutByValGenerator>::create(
                 jit.codeBlock(), propertyCache, JITType::FTLJIT, nodeSemanticOrigin, callSiteIndex, ecmaMode.isStrict() ? AccessType::PutByValStrict : AccessType::PutByValSloppy,
-                params.unavailableRegisters(), JSValueRegs(baseGPR), JSValueRegs(propertyGPR), JSValueRegs(valueGPR), InvalidGPRReg, propertyCacheGPR);
+                params.unavailableRegisters(), baseGPR, propertyGPR, valueGPR, InvalidGPRReg, InvalidGPRReg);
 
             generator->generateFastPath(jit);
             CCallHelpers::Label done = jit.label();
@@ -18791,24 +19256,15 @@ IGNORE_CLANG_WARNINGS_END
             params.addLatePath([=] (CCallHelpers& jit) {
                 AllowMacroScratchRegisterUsage allowScratch(jit);
 
-                if (!Options::useHandlerICInFTL())
-                    generator->slowPathJump().link(&jit);
+                generator->slowPathJump().link(&jit);
                 CCallHelpers::Label slowPathBegin = jit.label();
                 CCallHelpers::Call slowPathCall;
                 auto operation = ecmaMode.isStrict() ? operationPutByValStrictOptimize : operationPutByValSloppyOptimize;
-                if (Options::useHandlerICInFTL()) {
-                    jit.move(CCallHelpers::TrustedImmPtr(generator->propertyCache()), propertyCacheGPR);
-                    downcast<HandlerPropertyInlineCache>(*generator->propertyCache()).m_slowOperation = operation;
-                    slowPathCall = callOperation(
-                        *state, params.unavailableRegisters(), jit, nodeSemanticOrigin,
-                        exceptions.get(), CCallHelpers::Address(propertyCacheGPR, HandlerPropertyInlineCache::offsetOfSlowOperation()), InvalidGPRReg,
-                        baseGPR, propertyGPR, valueGPR, propertyCacheGPR, CCallHelpers::TrustedImmPtr(nullptr)).call();
-                } else {
-                    slowPathCall = callOperation(
-                        *state, params.unavailableRegisters(), jit, nodeSemanticOrigin,
-                        exceptions.get(), operation, InvalidGPRReg,
-                        baseGPR, propertyGPR, valueGPR, CCallHelpers::TrustedImmPtr(generator->propertyCache()), CCallHelpers::TrustedImmPtr(nullptr)).call();
-                }
+                downcast<RepatchingPropertyInlineCache>(*generator->propertyCache()).m_slowOperation = operation;
+                slowPathCall = callOperation(
+                    *state, params.unavailableRegisters(), jit, nodeSemanticOrigin,
+                    exceptions.get(), operation, InvalidGPRReg,
+                    baseGPR, propertyGPR, valueGPR, CCallHelpers::TrustedImmPtr(generator->propertyCache()), CCallHelpers::TrustedImmPtr(nullptr)).call();
                 jit.jump().linkTo(done, &jit);
 
                 generator->reportSlowPathCall(slowPathBegin, slowPathCall);
@@ -18890,7 +19346,7 @@ IGNORE_CLANG_WARNINGS_END
                 break;
             }
             default:
-                DFG_CRASH(m_graph, m_node, "Bad indexing type");
+                DFG_CRASH(m_graph, m_node, "Bad indexing type"_s);
                 break;
             }
         }
@@ -19057,7 +19513,7 @@ IGNORE_CLANG_WARNINGS_END
 
                 initializeArrayElements(m_out.constInt32(structure->indexingType()), m_out.int32Zero, vectorLength, butterfly);
 
-                UncheckedKeyHashMap<int32_t, LValue, DefaultHash<int32_t>, WTF::UnsignedWithZeroKeyHashTraits<int32_t>> indexMap;
+                HashMap<int32_t, LValue> indexMap;
                 Vector<int32_t> indices;
                 for (unsigned i = data.m_properties.size(); i--;) {
                     PromotedLocationDescriptor descriptor = data.m_properties[i];
@@ -19146,7 +19602,7 @@ IGNORE_CLANG_WARNINGS_END
                             break;
 
                         default:
-                            DFG_CRASH(m_graph, m_node, "Invalid indexing type");
+                            DFG_CRASH(m_graph, m_node, "Invalid indexing type"_s);
                             break;
                         }
 
@@ -19282,8 +19738,16 @@ IGNORE_CLANG_WARNINGS_END
     {
         ObjectMaterializationData& data = m_node->objectMaterializationData();
 
+        // Every internal field and frame slot has a promoted location, so the property count gives the frame slot count.
+        unsigned numberOfFrameSlots = 0;
+        if constexpr (HasFrameSlots<JSClass>) {
+            RELEASE_ASSERT(data.m_properties.size() >= JSClass::numberOfInternalFields);
+            numberOfFrameSlots = data.m_properties.size() - JSClass::numberOfInternalFields;
+        } else
+            RELEASE_ASSERT(data.m_properties.size() == JSClass::numberOfInternalFields);
+        size_t allocationSize = JSClass::allocationSize(numberOfFrameSlots);
+
         Vector<LValue, JSClass::numberOfInternalFields> values;
-        ASSERT(data.m_properties.size() == JSClass::numberOfInternalFields);
         for (unsigned i = 0; i < data.m_properties.size(); ++i)
             values.append(lowJSValue(m_graph.varArgChild(m_node, 1 + i)));
 
@@ -19294,19 +19758,30 @@ IGNORE_CLANG_WARNINGS_END
 
         LBasicBlock lastNext = m_out.insertNewBlocksBefore(slowPath);
 
-        RELEASE_ASSERT(data.m_properties.size() == JSClass::numberOfInternalFields);
-        LValue fastObject = allocateObject<JSClass>(structure, m_out.intPtrZero, slowPath);
+        LValue fastObject = allocateObject<JSClass>(allocationSize, structure, m_out.intPtrZero, slowPath);
+        if constexpr (HasFrameSlots<JSClass>)
+            m_out.store64(m_out.constInt64(numberOfFrameSlots), fastObject, m_heaps.JSInternalFieldObjectImpl_internalFields[JSClass::numberOfInternalFields]);
         ValueFromBlock fastResult = m_out.anchor(fastObject);
         m_out.jump(continuation);
 
         m_out.appendTo(slowPath, continuation);
         VM& vm = this->vm();
-        LValue callResult = lazySlowPath(
-            [=, &vm] (const Vector<Location>& locations) -> RefPtr<LazySlowPath::Generator> {
-                return createLazyCallGenerator(vm,
-                    operation, locations[0].directGPR(), locations[1].directGPR(),
-                    CCallHelpers::TrustedImmPtr(structure.get()));
-            }, m_vmValue);
+        LValue callResult;
+        if constexpr (HasFrameSlots<JSClass>) {
+            callResult = lazySlowPath(
+                [=, &vm](const Vector<Location>& locations) -> RefPtr<LazySlowPath::Generator> {
+                    return createLazyCallGenerator(vm,
+                        operation, locations[0].directGPR(), locations[1].directGPR(),
+                        CCallHelpers::TrustedImmPtr(structure.get()), CCallHelpers::TrustedImm32(numberOfFrameSlots));
+                }, m_vmValue);
+        } else {
+            callResult = lazySlowPath(
+                [=, &vm](const Vector<Location>& locations) -> RefPtr<LazySlowPath::Generator> {
+                    return createLazyCallGenerator(vm,
+                        operation, locations[0].directGPR(), locations[1].directGPR(),
+                        CCallHelpers::TrustedImmPtr(structure.get()));
+                }, m_vmValue);
+        }
         ValueFromBlock slowResult = m_out.anchor(callResult);
         m_out.jump(continuation);
 
@@ -19315,7 +19790,10 @@ IGNORE_CLANG_WARNINGS_END
         for (unsigned i = 0; i < data.m_properties.size(); ++i) {
             PromotedLocationDescriptor descriptor = data.m_properties[i];
             ASSERT(descriptor.kind() == InternalFieldObjectPLoc);
-            RELEASE_ASSERT(descriptor.info() < JSClass::numberOfInternalFields);
+            if constexpr (HasFrameSlots<JSClass>)
+                RELEASE_ASSERT(descriptor.info() < JSClass::numberOfInternalFields || (descriptor.info() >= JSClass::firstFrameSlotIndex && descriptor.info() < JSClass::firstFrameSlotIndex + numberOfFrameSlots));
+            else
+                RELEASE_ASSERT(descriptor.info() < JSClass::numberOfInternalFields);
             m_out.store64(values[i], object, m_heaps.JSInternalFieldObjectImpl_internalFields[descriptor.info()]);
         }
 
@@ -19357,7 +19835,7 @@ IGNORE_CLANG_WARNINGS_END
             compileMaterializeNewInternalFieldObjectImpl<JSAsyncGenerator>(operationNewAsyncGenerator);
             break;
         default:
-            DFG_CRASH(m_graph, m_node, "Bad structure");
+            DFG_CRASH(m_graph, m_node, "Bad structure"_s);
         }
     }
 
@@ -19422,6 +19900,26 @@ IGNORE_CLANG_WARNINGS_END
         setJSValue(result);
     }
 
+    // For a JSRopeString known to be a substring rope: the current StringImpl of its base (which is always resolved)
+    // and the substring's offset into it. Callers must check that impl's width rather than the rope's cached
+    // is8BitInPointer, since atomizing the base can swap in an existing atom of the other width after the rope was
+    // created. For an 8-bit impl, the first character is at StringImpl_data + offset.
+    std::pair<LValue, LValue> substringRopeBaseImplAndOffset(LValue rope)
+    {
+        LValue packedLengthAndBaseLower = m_out.load64(rope, m_heaps.JSRopeString_fiber1);
+        LValue packedBaseUpperAndOffset = m_out.load64(rope, m_heaps.JSRopeString_fiber2);
+        LValue substringBase = m_out.bitOr(
+            m_out.lShr(packedLengthAndBaseLower, m_out.constInt32(32)),
+            m_out.shl(m_out.bitAnd(packedBaseUpperAndOffset, m_out.constInt64(0xffff)), m_out.constInt32(32)));
+        LValue substringOffset = m_out.lShr(packedBaseUpperAndOffset, m_out.constInt32(16));
+        return { m_out.loadPtr(substringBase, m_heaps.JSString_value), substringOffset };
+    }
+
+    LValue isNot8BitStringImpl(LValue stringImpl)
+    {
+        return m_out.testIsZero32(m_out.load32(stringImpl, m_heaps.StringImpl_hashAndFlags), m_out.constInt32(StringImpl::flagIs8Bit()));
+    }
+
     // Nonzero iff `character` (0..255) might begin a match per the first-character `bitmap`.
     LValue firstCharacterBitmapContains(LValue character, const uint8_t* bitmap)
     {
@@ -19449,12 +19947,17 @@ IGNORE_CLANG_WARNINGS_END
         LBasicBlock isStringCase = knownString ? nullptr : m_out.newBlock();
         LBasicBlock check8Bit = m_out.newBlock();
         LBasicBlock checkLength = m_out.newBlock();
+        LBasicBlock resolvedCase = m_out.newBlock();
+        LBasicBlock ropeCase = m_out.newBlock();
+        LBasicBlock substringCheck8Bit = m_out.newBlock();
+        LBasicBlock substringCheckLength = m_out.newBlock();
+        LBasicBlock substringCase = m_out.newBlock();
         LBasicBlock filterCase = m_out.newBlock();
 
         if (!knownString)
             emitFirstCharacterGuardStringCheck(argument, argumentEdge, isCellCase, isStringCase, check8Bit, operationCase);
 
-        m_out.branch(isRopeString(argument, argumentEdge), rarely(operationCase), usually(check8Bit));
+        m_out.branch(isRopeString(argument, argumentEdge), rarely(ropeCase), usually(check8Bit));
 
         m_out.appendTo(check8Bit, checkLength);
         LValue stringImpl = m_out.loadPtr(argument, m_heaps.JSString_value);
@@ -19465,12 +19968,36 @@ IGNORE_CLANG_WARNINGS_END
             rarely(operationCase), usually(checkLength));
 
         // An anchored pattern that reaches here cannot match empty, so delegate an empty string.
-        m_out.appendTo(checkLength, filterCase);
-        m_out.branch(m_out.equal(m_out.load32(stringImpl, m_heaps.StringImpl_length), m_out.int32Zero), rarely(operationCase), usually(filterCase));
+        m_out.appendTo(checkLength, resolvedCase);
+        m_out.branch(m_out.equal(m_out.load32(stringImpl, m_heaps.StringImpl_length), m_out.int32Zero), rarely(operationCase), usually(resolvedCase));
+
+        m_out.appendTo(resolvedCase, ropeCase);
+        LValue stringData = m_out.loadPtr(stringImpl, m_heaps.StringImpl_data);
+        ValueFromBlock resolvedCharacter = m_out.anchor(m_out.load8ZeroExt32(m_out.baseIndex(m_heaps.characters8, stringData, m_out.constIntPtr(0))));
+        m_out.jump(filterCase);
+
+        // A substring rope (what slice() and substring() produce) is readable in place through its base, just
+        // as the operation would read it, so there is no need to delegate it. Other ropes still are.
+        m_out.appendTo(ropeCase, substringCheck8Bit);
+        LValue fiber0 = m_out.loadPtr(argument, m_heaps.JSRopeString_fiber0);
+        m_out.branch(
+            m_out.testIsZeroPtr(fiber0, m_out.constIntPtr(JSRopeString::isSubstringInPointer)),
+            unsure(operationCase), unsure(substringCheck8Bit));
+
+        m_out.appendTo(substringCheck8Bit, substringCheckLength);
+        auto [baseImpl, substringOffset] = substringRopeBaseImplAndOffset(argument);
+        m_out.branch(isNot8BitStringImpl(baseImpl), unsure(operationCase), unsure(substringCheckLength));
+
+        m_out.appendTo(substringCheckLength, substringCase);
+        m_out.branch(m_out.equal(m_out.load32NonNegative(argument, m_heaps.JSRopeString_length), m_out.int32Zero), rarely(operationCase), usually(substringCase));
+
+        m_out.appendTo(substringCase, filterCase);
+        LValue substringCharacters = m_out.add(m_out.loadPtr(baseImpl, m_heaps.StringImpl_data), substringOffset);
+        ValueFromBlock substringCharacter = m_out.anchor(m_out.load8ZeroExt32(m_out.baseIndex(m_heaps.characters8, substringCharacters, m_out.constIntPtr(0))));
+        m_out.jump(filterCase);
 
         m_out.appendTo(filterCase, noMatchCase);
-        LValue stringData = m_out.loadPtr(stringImpl, m_heaps.StringImpl_data);
-        LValue character = m_out.load8ZeroExt32(m_out.baseIndex(m_heaps.characters8, stringData, m_out.constIntPtr(0)));
+        LValue character = m_out.phi(Int32, resolvedCharacter, substringCharacter);
         m_out.branch(firstCharacterBitmapContains(character, bitmap), unsure(operationCase), unsure(noMatchCase));
     }
 
@@ -19638,8 +20165,7 @@ IGNORE_CLANG_WARNINGS_END
                     return;
                 if (compileRegExpTestStickyFilter(globalObject, base, argument, m_node->child2(), m_node->child3()))
                     return;
-                LValue result = vmCall(Int32, operationRegExpTestString, globalObject, base, argument);
-                setBoolean(result);
+                compileRegExpTestMinimumLengthFilter(globalObject, base, argument, m_node->child2(), m_node->child3());
                 return;
             }
 
@@ -19648,8 +20174,7 @@ IGNORE_CLANG_WARNINGS_END
                 return;
             if (compileRegExpTestStickyFilter(globalObject, base, argument, m_node->child2(), m_node->child3()))
                 return;
-            LValue result = vmCall(Int32, operationRegExpTest, globalObject, base, argument);
-            setBoolean(result);
+            compileRegExpTestMinimumLengthFilter(globalObject, base, argument, m_node->child2(), m_node->child3());
             return;
         }
 
@@ -19675,11 +20200,14 @@ IGNORE_CLANG_WARNINGS_END
             return false;
         const uint8_t* bitmap = localBitmap->storageBytes().data();
 
+        LBasicBlock checkFirstCharacter = m_out.newBlock();
         LBasicBlock falseCase = m_out.newBlock();
         LBasicBlock operationCase = m_out.newBlock();
         LBasicBlock continuation = m_out.newBlock();
 
-        LBasicBlock lastNext = m_out.insertNewBlocksBefore(falseCase);
+        m_out.branch(isNotInt32(m_out.load64(base, m_heaps.RegExpObject_lastIndex)), rarely(operationCase), usually(checkFirstCharacter));
+
+        LBasicBlock lastNext = m_out.appendTo(checkFirstCharacter, falseCase);
         emitAnchoredFirstCharacterGuardChain(argument, argumentEdge, bitmap, operationCase, falseCase);
 
         m_out.appendTo(falseCase, operationCase);
@@ -19725,13 +20253,82 @@ IGNORE_CLANG_WARNINGS_END
         return true;
     }
 
+    void emitMinimumLengthGuardChain(std::optional<unsigned> constantMinimumSize, LValue base, LValue argument, Edge argumentEdge, LBasicBlock operationCase, LBasicBlock noMatchCase)
+    {
+        bool knownString = argumentEdge.useKind() == StringUse || argumentEdge.useKind() == KnownStringUse;
+        LBasicBlock isCellCase = knownString ? nullptr : m_out.newBlock();
+        LBasicBlock isStringCase = knownString ? nullptr : m_out.newBlock();
+        LBasicBlock ropeCase = m_out.newBlock();
+        LBasicBlock nonRopeCase = m_out.newBlock();
+        LBasicBlock checkLength = m_out.newBlock();
+        LBasicBlock checkFlags = constantMinimumSize ? nullptr : m_out.newBlock();
+        LBasicBlock checkLastIndex = m_out.newBlock();
+
+        if (!knownString)
+            emitFirstCharacterGuardStringCheck(argument, argumentEdge, isCellCase, isStringCase, ropeCase, operationCase);
+
+        m_out.branch(isRopeString(argument, argumentEdge), rarely(ropeCase), usually(nonRopeCase));
+
+        m_out.appendTo(ropeCase, nonRopeCase);
+        ValueFromBlock ropeLength = m_out.anchor(m_out.load32(argument, m_heaps.JSRopeString_length));
+        m_out.jump(checkLength);
+
+        m_out.appendTo(nonRopeCase, checkLength);
+        ValueFromBlock nonRopeLength = m_out.anchor(m_out.load32(m_out.loadPtr(argument, m_heaps.JSString_value), m_heaps.StringImpl_length));
+        m_out.jump(checkLength);
+
+        m_out.appendTo(checkLength, constantMinimumSize ? checkLastIndex : checkFlags);
+        LValue stringLength = m_out.phi(Int32, ropeLength, nonRopeLength);
+        if (constantMinimumSize)
+            m_out.branch(m_out.below(stringLength, m_out.constInt32(static_cast<int32_t>(*constantMinimumSize))), unsure(checkLastIndex), unsure(operationCase));
+        else {
+            LValue regExp = m_out.bitAnd(m_out.loadPtr(base, m_heaps.RegExpObject_regExpAndFlags), m_out.constIntPtr(RegExpObject::regExpMask));
+            m_out.branch(m_out.below(stringLength, m_out.load32(regExp, m_heaps.RegExp_minimumSize)), unsure(checkFlags), unsure(operationCase));
+
+            m_out.appendTo(checkFlags, checkLastIndex);
+            LValue flags = m_out.load16ZeroExt32(regExp, m_heaps.RegExp_flags);
+            m_out.branch(m_out.testNonZero32(flags, m_out.constInt32(RegExp::globalOrStickyFlagsMask)), unsure(operationCase), unsure(checkLastIndex));
+        }
+
+        m_out.appendTo(checkLastIndex, noMatchCase);
+        LValue lastIndexJSValue = m_out.load64(base, m_heaps.RegExpObject_lastIndex);
+        m_out.branch(isNotInt32(lastIndexJSValue), rarely(operationCase), usually(noMatchCase));
+    }
+
+    void compileRegExpTestMinimumLengthFilter(LValue globalObject, LValue base, LValue argument, Edge baseEdge, Edge argumentEdge)
+    {
+        std::optional<unsigned> constantMinimumSize = m_graph.tryGetConstantRegExpTestMinimumSize(baseEdge.node());
+        if (constantMinimumSize && !*constantMinimumSize) {
+            setBoolean(emitRegExpTestOperationCall(globalObject, base, argument, argumentEdge));
+            return;
+        }
+
+        LBasicBlock falseCase = m_out.newBlock();
+        LBasicBlock operationCase = m_out.newBlock();
+        LBasicBlock continuation = m_out.newBlock();
+
+        LBasicBlock lastNext = m_out.insertNewBlocksBefore(falseCase);
+        emitMinimumLengthGuardChain(constantMinimumSize, base, argument, argumentEdge, operationCase, falseCase);
+
+        m_out.appendTo(falseCase, operationCase);
+        ValueFromBlock falseResult = m_out.anchor(m_out.int32Zero);
+        m_out.jump(continuation);
+
+        m_out.appendTo(operationCase, continuation);
+        ValueFromBlock operationResult = m_out.anchor(emitRegExpTestOperationCall(globalObject, base, argument, argumentEdge));
+        m_out.jump(continuation);
+
+        m_out.appendTo(continuation, lastNext);
+        setBoolean(m_out.phi(Int32, falseResult, operationResult));
+    }
+
     void compileRegExpTestInline()
     {
         RegExp* regExp = uncheckedDowncast<RegExp>(m_node->cellOperand2()->value());
 
         ASSERT(!regExp->globalOrSticky());
 
-        auto jitCodeBlock = regExp->getRegExpJITCodeBlock();
+        auto jitCodeBlock = regExp->getRegExpJITCodeBlockConcurrently();
         ASSERT(jitCodeBlock);
         auto inlineCodeStats8Bit = jitCodeBlock->get8BitInlineStats();
 
@@ -19829,7 +20426,7 @@ IGNORE_CLANG_WARNINGS_END
                 yarrRegisters.returnRegister = returnGPR;
                 yarrRegisters.returnRegister2 = return2GPR;
 
-                Yarr::jitCompileInlinedTest(stackChecker, regExp->pattern(), regExp->flags(), Yarr::CharSize::Char8, vm, commonData->m_boyerMooreData, jit, yarrRegisters);
+                Yarr::jitCompileInlinedTest(stackChecker, regExp->pattern(), regExp->flags(), Yarr::CharSize::Char8, vm, commonData->m_boyerMooreData, jit, yarrRegisters, alignedFrameSize);
 
                 CCallHelpers::JumpList done;
 
@@ -20059,6 +20656,37 @@ IGNORE_CLANG_WARNINGS_END
 
         m_out.appendTo(slowCase, continuation);
         ValueFromBlock slowResult = m_out.anchor(vmCall(pointerType(), operationNewWeakSet, m_vmValue, frozenPointer(m_graph.freezeStrong(m_node->structure().get()))));
+        m_out.jump(continuation);
+
+        m_out.appendTo(continuation, lastNext);
+        setJSValue(m_out.phi(pointerType(), fastResult, slowResult));
+    }
+
+    void compileNewProxyObject()
+    {
+        LValue target = lowObject(m_node->child1());
+        LValue handler = lowObject(m_node->child2());
+
+        LBasicBlock fastCase = m_out.newBlock();
+        LBasicBlock slowCase = m_out.newBlock();
+        LBasicBlock continuation = m_out.newBlock();
+
+        m_out.branch(m_out.bitOr(isType(target, FinalObjectType), isType(target, ArrayType)), usually(fastCase), rarely(slowCase));
+
+        LBasicBlock lastNext = m_out.appendTo(fastCase, slowCase);
+        LValue object = allocateObject<ProxyObject>(sizeof(ProxyObject), m_node->structure(), m_out.intPtrZero, slowCase);
+        m_out.store64(target, object, m_heaps.JSInternalFieldObjectImpl_internalFields[static_cast<unsigned>(ProxyObject::Field::Target)]);
+        m_out.store64(handler, object, m_heaps.JSInternalFieldObjectImpl_internalFields[static_cast<unsigned>(ProxyObject::Field::Handler)]);
+        m_out.store32(m_out.int32Zero, object, m_heaps.ProxyObject_handlerStructureID);
+        m_out.store32(m_out.int32Zero, object, m_heaps.ProxyObject_handlerPrototypeStructureID);
+        for (size_t offset = ProxyObject::offsetOfHandlerTrapsOffsetsCache(); offset < sizeof(ProxyObject); offset += sizeof(uint64_t))
+            m_out.store64(m_out.constInt64(ProxyObject::emptyHandlerTrapsOffsetsCacheWord()), m_out.address(m_heaps.ProxyObject_handlerTrapsOffsetsCache, object, offset));
+        mutatorFence();
+        ValueFromBlock fastResult = m_out.anchor(object);
+        m_out.jump(continuation);
+
+        m_out.appendTo(slowCase, continuation);
+        ValueFromBlock slowResult = m_out.anchor(vmCall(pointerType(), operationNewProxyObject, weakPointer(m_node->structure()->realm()), target, handler));
         m_out.jump(continuation);
 
         m_out.appendTo(continuation, lastNext);
@@ -20314,7 +20942,7 @@ IGNORE_CLANG_WARNINGS_END
     template<typename Functor>
     void checkStructure(
         LValue structureDiscriminant, const FormattedValue& formattedValue, ExitKind exitKind,
-        const RegisteredStructureSet& set, const Functor& weakStructureDiscriminant)
+        const RegisteredStructureSet& set, NOESCAPE const Functor& weakStructureDiscriminant)
     {
         if (set.isEmpty()) {
             terminate(exitKind);
@@ -20330,8 +20958,10 @@ IGNORE_CLANG_WARNINGS_END
 
         LBasicBlock continuation = m_out.newBlock();
 
+        // Structure sets usually list structures in the order they were observed. Objects tend to
+        // transition away from older structures, so test the most recently observed ones first.
         LBasicBlock lastNext = m_out.insertNewBlocksBefore(continuation);
-        for (unsigned i = 0; i < set.size() - 1; ++i) {
+        for (unsigned i = set.size(); --i;) {
             LBasicBlock nextStructure = m_out.newBlock();
             m_out.branch(
                 m_out.equal(structureDiscriminant, weakStructureDiscriminant(set[i])),
@@ -20341,7 +20971,7 @@ IGNORE_CLANG_WARNINGS_END
 
         speculate(
             exitKind, formattedValue, nullptr,
-            m_out.notEqual(structureDiscriminant, weakStructureDiscriminant(set.last())));
+            m_out.notEqual(structureDiscriminant, weakStructureDiscriminant(set[0])));
 
         m_out.jump(continuation);
         m_out.appendTo(continuation, lastNext);
@@ -20369,12 +20999,12 @@ IGNORE_CLANG_WARNINGS_END
 
         if (edge.useKind() == NumberUse) {
             m_out.appendTo(notIntCase, continuation);
-            FTL_TYPE_CHECK(jsValueValue(value), edge, SpecBytecodeNumber, isCellOrMiscOrBigInt32(value));
+            FTL_TYPE_CHECK(jsValueValue(value), edge, SpecBytecodeNumber, isCellOrMisc(value));
             results.append(m_out.anchor(doubleToInt32(unboxDouble(value))));
             m_out.jump(continuation);
         } else {
             m_out.appendTo(notIntCase, doubleCase);
-            m_out.branch(isCellOrMiscOrBigInt32(value, provenType(edge)), unsure(notNumberCase), unsure(doubleCase));
+            m_out.branch(isCellOrMisc(value, provenType(edge)), unsure(notNumberCase), unsure(doubleCase));
 
             m_out.appendTo(doubleCase, notNumberCase);
             results.append(m_out.anchor(doubleToInt32(unboxDouble(value))));
@@ -20383,13 +21013,8 @@ IGNORE_CLANG_WARNINGS_END
             m_out.appendTo(notNumberCase, continuation);
 
             FTL_TYPE_CHECK(jsValueValue(value), edge, ~SpecCellCheck, isCell(value));
-#if USE(BIGINT32)
-            FTL_TYPE_CHECK(jsValueValue(value), edge, ~SpecCellCheck & ~SpecBigInt, isBigInt32(value));
-#endif
 
-            LValue specialResult = m_out.select(
-                m_out.equal(value, m_out.constInt64(JSValue::encode(jsBoolean(true)))),
-                m_out.int32One, m_out.int32Zero);
+            LValue specialResult = m_out.equal(value, m_out.constInt64(JSValue::encode(jsBoolean(true))));
             results.append(m_out.anchor(specialResult));
             m_out.jump(continuation);
         }
@@ -20495,33 +21120,48 @@ IGNORE_CLANG_WARNINGS_END
             }
         }
 
+        LBasicBlock oddWord = m_out.newBlock();
+        LBasicBlock pairCheck = m_out.newBlock();
         LBasicBlock initLoop = m_out.newBlock();
         LBasicBlock initDone = m_out.newBlock();
 
-        LBasicBlock lastNext = m_out.insertNewBlocksBefore(initLoop);
+        LBasicBlock lastNext = m_out.insertNewBlocksBefore(oddWord);
 
-        ValueFromBlock originalIndex = m_out.anchor(end);
-        ValueFromBlock originalPointer = m_out.anchor(
-            m_out.add(base, m_out.shl(m_out.signExt32ToPtr(begin), m_out.constInt32(3))));
-        m_out.branch(m_out.notEqual(end, begin), unsure(initLoop), unsure(initDone));
+        LValue beginPointer = m_out.add(base, m_out.shl(m_out.signExt32ToPtr(begin), m_out.constInt32(3)));
+        LValue endPointer = m_out.add(base, m_out.shl(m_out.signExt32ToPtr(end), m_out.constInt32(3)));
+        ValueFromBlock pointerWithoutOddWord = m_out.anchor(beginPointer);
+        m_out.branch(m_out.testNonZero32(m_out.sub(end, begin), m_out.int32One), unsure(oddWord), unsure(pairCheck));
+
+        m_out.appendTo(oddWord, pairCheck);
+        m_out.store64(value, TypedPointer(heap, beginPointer));
+        ValueFromBlock pointerAfterOddWord = m_out.anchor(m_out.add(beginPointer, m_out.intPtrEight));
+        m_out.jump(pairCheck);
+
+        // Storing two words per iteration lets the paired store optimization use a single 16-byte store.
+        m_out.appendTo(pairCheck, initLoop);
+        LValue pairBegin = m_out.phi(pointerType(), pointerWithoutOddWord, pointerAfterOddWord);
+        ValueFromBlock originalPointer = m_out.anchor(pairBegin);
+        m_out.branch(m_out.notEqual(pairBegin, endPointer), unsure(initLoop), unsure(initDone));
 
         m_out.appendTo(initLoop, initDone);
-        LValue index = m_out.phi(Int32, originalIndex);
         LValue pointer = m_out.phi(pointerType(), originalPointer);
 
         m_out.store64(value, TypedPointer(heap, pointer));
+        m_out.store64(value, TypedPointer(heap, m_out.add(pointer, m_out.intPtrEight)));
 
-        LValue nextIndex = m_out.sub(index, m_out.int32One);
-        m_out.addIncomingToPhi(index, m_out.anchor(nextIndex));
-        m_out.addIncomingToPhi(pointer, m_out.anchor(m_out.add(pointer, m_out.intPtrEight)));
+        LValue nextPointer = m_out.add(pointer, m_out.constIntPtr(2 * sizeof(uint64_t)));
+        m_out.addIncomingToPhi(pointer, m_out.anchor(nextPointer));
         m_out.branch(
-            m_out.notEqual(nextIndex, begin), unsure(initLoop), unsure(initDone));
+            m_out.notEqual(nextPointer, endPointer), unsure(initLoop), unsure(initDone));
 
         m_out.appendTo(initDone, lastNext);
     }
 
     LValue allocatePropertyStorage(LValue object, Structure* previousStructure)
     {
+        if (previousStructure->couldHaveIndexingHeader() && previousStructure->canAllocatePropertyStorageInJIT())
+            return allocatePropertyStorageWithIndexingHeader(object, previousStructure, initialOutOfLineCapacity);
+
         if (previousStructure->couldHaveIndexingHeader()) {
             return vmCall(
                 pointerType(),
@@ -20547,6 +21187,9 @@ IGNORE_CLANG_WARNINGS_END
 
         ASSERT_UNUSED(next, newSize == next->outOfLineCapacity());
 
+        if (previous->couldHaveIndexingHeader() && previous->canAllocatePropertyStorageInJIT())
+            return allocatePropertyStorageWithIndexingHeader(object, previous, newSize);
+
         if (previous->couldHaveIndexingHeader()) {
             LValue newAllocSize = m_out.constIntPtr(newSize);
             return vmCall(pointerType(), operationAllocateComplexPropertyStorage, m_vmValue, object, newAllocSize);
@@ -20569,6 +21212,60 @@ IGNORE_CLANG_WARNINGS_END
             m_out.int64Zero, m_heaps.properties.atAnyNumber());
 
         return result;
+    }
+
+    LValue allocatePropertyStorageWithIndexingHeader(LValue object, Structure* previousStructure, size_t newSize)
+    {
+        size_t oldSize = previousStructure->outOfLineCapacity();
+
+        LBasicBlock copyLoop = m_out.newBlock();
+        LBasicBlock copyDone = m_out.newBlock();
+        LBasicBlock slowPath = m_out.newBlock();
+        LBasicBlock continuation = m_out.newBlock();
+
+        LBasicBlock lastNext = m_out.insertNewBlocksBefore(copyLoop);
+
+        LValue oldButterfly = m_out.loadPtr(object, m_heaps.JSObject_butterfly);
+        LValue vectorLength = m_out.zeroExtPtr(m_out.load32NonNegative(oldButterfly, m_heaps.Butterfly_vectorLength));
+        size_t sizeBeforeVector = newSize * sizeof(JSValue) + sizeof(IndexingHeader);
+        LValue allocationSize = m_out.add(m_out.shl(vectorLength, m_out.constInt32(3)), m_out.constIntPtr(sizeBeforeVector));
+
+        LValue startOfStorage = allocateHeapCell(allocatorForSize(vm().auxiliarySpace(), allocationSize, slowPath), slowPath);
+        LValue fastButterfly = m_out.add(startOfStorage, m_out.constIntPtr(sizeBeforeVector));
+
+        splatWords(
+            fastButterfly,
+            m_out.constInt32(-newSize - 1), m_out.constInt32(-oldSize - 1),
+            m_out.int64Zero, m_heaps.properties.atAnyNumber());
+
+        ptrdiff_t headerSize = -sizeof(IndexingHeader) - sizeof(void*);
+        ptrdiff_t endStorage = headerSize - static_cast<ptrdiff_t>(oldSize * sizeof(JSValue));
+        for (ptrdiff_t offset = headerSize; offset > endStorage; offset -= sizeof(void*)) {
+            LValue loaded = m_out.loadPtr(m_out.address(m_heaps.properties.atAnyNumber(), oldButterfly, offset));
+            m_out.storePtr(loaded, m_out.address(m_heaps.properties.atAnyNumber(), fastButterfly, offset));
+        }
+
+        ValueFromBlock startIndex = m_out.anchor(m_out.constIntPtr(-1));
+        m_out.jump(copyLoop);
+
+        m_out.appendTo(copyLoop, copyDone);
+        LValue index = m_out.phi(pointerType(), startIndex);
+        LValue value = m_out.load64(m_out.baseIndex(m_heaps.root, oldButterfly, index, ScaleEight));
+        m_out.store64(value, m_out.baseIndex(m_heaps.root, fastButterfly, index, ScaleEight));
+        LValue nextIndex = m_out.add(index, m_out.intPtrOne);
+        m_out.addIncomingToPhi(index, m_out.anchor(nextIndex));
+        m_out.branch(m_out.notEqual(nextIndex, vectorLength), unsure(copyLoop), unsure(copyDone));
+
+        m_out.appendTo(copyDone, slowPath);
+        ValueFromBlock fastResult = m_out.anchor(fastButterfly);
+        m_out.jump(continuation);
+
+        m_out.appendTo(slowPath, continuation);
+        ValueFromBlock slowResult = m_out.anchor(vmCall(pointerType(), operationAllocateComplexPropertyStorage, m_vmValue, object, m_out.constIntPtr(newSize)));
+        m_out.jump(continuation);
+
+        m_out.appendTo(continuation, lastNext);
+        return m_out.phi(pointerType(), fastResult, slowResult);
     }
 
     LValue allocatePropertyStorageWithSizeImpl(size_t sizeInValues)
@@ -20623,7 +21320,6 @@ IGNORE_CLANG_WARNINGS_END
         patchpoint->appendSomeRegister(base);
         patchpoint->append(m_notCellMask, ValueRep::lateReg(GPRInfo::notCellMaskRegister));
         patchpoint->append(m_numberTag, ValueRep::lateReg(GPRInfo::numberTagRegister));
-        patchpoint->numGPScratchRegisters = Options::useHandlerICInFTL() ? 2 : 0;
 
         // FIXME: If this is a GetByIdFlush/GetByIdDirectFlush, we might get some performance boost if we claim that it
         // clobbers volatile registers late. It's not necessary for correctness, though, since the
@@ -20654,20 +21350,11 @@ IGNORE_CLANG_WARNINGS_END
                 // the callsite index.
                 exceptionHandle->scheduleExitCreationForUnwind(params, callSiteIndex);
 
-                GPRReg propertyCacheGPR = InvalidGPRReg;
-                GPRReg scratchGPR = InvalidGPRReg;
-                if (Options::useHandlerICInFTL()) {
-                    propertyCacheGPR = params.gpScratch(0);
-                    scratchGPR = params.gpScratch(1);
-                }
-                UNUSED_PARAM(propertyCacheGPR);
-                UNUSED_PARAM(scratchGPR);
-
                 auto* propertyCache = state->addPropertyInlineCache();
                 auto generator = Box<JITGetByIdGenerator>::create(
                     jit.codeBlock(), propertyCache, JITType::FTLJIT, semanticNodeOrigin, callSiteIndex,
-                    params.unavailableRegisters(), identifier, JSValueRegs(params[1].gpr()),
-                    JSValueRegs(params[0].gpr()), propertyCacheGPR, type, CacheType::GetByIdSelf);
+                    params.unavailableRegisters(), identifier, params[1].gpr(),
+                    params[0].gpr(), InvalidGPRReg, type, CacheType::GetByIdSelf);
 
                 generator->generateFastPath(jit);
                 CCallHelpers::Label done = jit.label();
@@ -20678,23 +21365,14 @@ IGNORE_CLANG_WARNINGS_END
 
                         auto optimizationFunction = appropriateGetByIdOptimizeFunction(type);
 
-                        if (!Options::useHandlerICInFTL())
-                            generator->slowPathJump().link(&jit);
+                        generator->slowPathJump().link(&jit);
                         CCallHelpers::Label slowPathBegin = jit.label();
                         CCallHelpers::Call slowPathCall;
-                        if (Options::useHandlerICInFTL()) {
-                            jit.move(CCallHelpers::TrustedImmPtr(generator->propertyCache()), propertyCacheGPR);
-                            downcast<HandlerPropertyInlineCache>(*generator->propertyCache()).m_slowOperation = optimizationFunction;
-                            slowPathCall = callOperation(
-                                *state, params.unavailableRegisters(), jit, semanticNodeOrigin,
-                                exceptions.get(), CCallHelpers::Address(propertyCacheGPR, HandlerPropertyInlineCache::offsetOfSlowOperation()), params[0].gpr(),
-                                params[1].gpr(), propertyCacheGPR).call();
-                        } else {
-                            slowPathCall = callOperation(
-                                *state, params.unavailableRegisters(), jit, semanticNodeOrigin,
-                                exceptions.get(), optimizationFunction, params[0].gpr(),
-                                params[1].gpr(), CCallHelpers::TrustedImmPtr(generator->propertyCache())).call();
-                        }
+                        downcast<RepatchingPropertyInlineCache>(*generator->propertyCache()).m_slowOperation = optimizationFunction;
+                        slowPathCall = callOperation(
+                            *state, params.unavailableRegisters(), jit, semanticNodeOrigin,
+                            exceptions.get(), optimizationFunction, params[0].gpr(),
+                            params[1].gpr(), CCallHelpers::TrustedImmPtr(generator->propertyCache())).call();
                         jit.jump().linkTo(done, &jit);
 
                         generator->reportSlowPathCall(slowPathBegin, slowPathCall);
@@ -20720,7 +21398,6 @@ IGNORE_CLANG_WARNINGS_END
         patchpoint->append(m_notCellMask, ValueRep::lateReg(GPRInfo::notCellMaskRegister));
         patchpoint->append(m_numberTag, ValueRep::lateReg(GPRInfo::numberTagRegister));
         patchpoint->clobber(RegisterSet::macroClobberedGPRs());
-        patchpoint->numGPScratchRegisters = Options::useHandlerICInFTL() ? 2 : 0;
 
         RefPtr<PatchpointExceptionHandle> exceptionHandle =
             preparePatchpointForExceptions(patchpoint);
@@ -20744,20 +21421,11 @@ IGNORE_CLANG_WARNINGS_END
                 // the callsite index.
                 exceptionHandle->scheduleExitCreationForUnwind(params, callSiteIndex);
 
-                GPRReg propertyCacheGPR = InvalidGPRReg;
-                GPRReg scratchGPR = InvalidGPRReg;
-                if (Options::useHandlerICInFTL()) {
-                    propertyCacheGPR = params.gpScratch(0);
-                    scratchGPR = params.gpScratch(1);
-                }
-                UNUSED_PARAM(propertyCacheGPR);
-                UNUSED_PARAM(scratchGPR);
-
                 auto* propertyCache = state->addPropertyInlineCache();
                 auto generator = Box<JITGetByIdWithThisGenerator>::create(
                     jit.codeBlock(), propertyCache, JITType::FTLJIT, semanticNodeOrigin, callSiteIndex,
-                    params.unavailableRegisters(), identifier, JSValueRegs(params[0].gpr()),
-                    JSValueRegs(params[1].gpr()), JSValueRegs(params[2].gpr()), propertyCacheGPR);
+                    params.unavailableRegisters(), identifier, params[0].gpr(),
+                    params[1].gpr(), params[2].gpr(), InvalidGPRReg);
 
                 generator->generateFastPath(jit);
                 CCallHelpers::Label done = jit.label();
@@ -20768,23 +21436,14 @@ IGNORE_CLANG_WARNINGS_END
 
                         auto optimizationFunction = operationGetByIdWithThisOptimize;
 
-                        if (!Options::useHandlerICInFTL())
-                            generator->slowPathJump().link(&jit);
+                        generator->slowPathJump().link(&jit);
                         CCallHelpers::Label slowPathBegin = jit.label();
                         CCallHelpers::Call slowPathCall;
-                        if (Options::useHandlerICInFTL()) {
-                            jit.move(CCallHelpers::TrustedImmPtr(generator->propertyCache()), propertyCacheGPR);
-                            downcast<HandlerPropertyInlineCache>(*generator->propertyCache()).m_slowOperation = optimizationFunction;
-                            slowPathCall = callOperation(
-                                *state, params.unavailableRegisters(), jit, semanticNodeOrigin,
-                                exceptions.get(), CCallHelpers::Address(propertyCacheGPR, HandlerPropertyInlineCache::offsetOfSlowOperation()), params[0].gpr(),
-                                params[1].gpr(), params[2].gpr(), propertyCacheGPR).call();
-                        } else {
-                            slowPathCall = callOperation(
-                                *state, params.unavailableRegisters(), jit, semanticNodeOrigin,
-                                exceptions.get(), optimizationFunction, params[0].gpr(),
-                                params[1].gpr(), params[2].gpr(), CCallHelpers::TrustedImmPtr(generator->propertyCache())).call();
-                        }
+                        downcast<RepatchingPropertyInlineCache>(*generator->propertyCache()).m_slowOperation = optimizationFunction;
+                        slowPathCall = callOperation(
+                            *state, params.unavailableRegisters(), jit, semanticNodeOrigin,
+                            exceptions.get(), optimizationFunction, params[0].gpr(),
+                            params[1].gpr(), params[2].gpr(), CCallHelpers::TrustedImmPtr(generator->propertyCache())).call();
                         jit.jump().linkTo(done, &jit);
 
                         generator->reportSlowPathCall(slowPathBegin, slowPathCall);
@@ -20813,7 +21472,7 @@ IGNORE_CLANG_WARNINGS_END
 
     template<typename IntFunctor, typename DoubleFunctor>
     void compare(
-        const IntFunctor& intFunctor, const DoubleFunctor& doubleFunctor,
+        NOESCAPE const IntFunctor& intFunctor, NOESCAPE const DoubleFunctor& doubleFunctor,
         C_JITOperation_TT stringIdentFunction,
         C_JITOperation_B_GJssJss stringFunction,
         S_JITOperation_GJJ fallbackFunction)
@@ -20841,15 +21500,6 @@ IGNORE_CLANG_WARNINGS_END
             return;
         }
 
-#if USE(BIGINT32)
-        if (m_node->isBinaryUseKind(BigInt32Use)) {
-            LValue left = lowBigInt32(m_node->child1());
-            LValue right = lowBigInt32(m_node->child2());
-            setBoolean(intFunctor(unboxBigInt32(left), unboxBigInt32(right)));
-            return;
-        }
-#endif
-
         if (m_node->isBinaryUseKind(StringIdentUse)) {
             LValue left = lowStringIdent(m_node->child1());
             LValue right = lowStringIdent(m_node->child2());
@@ -20873,6 +21523,11 @@ IGNORE_CLANG_WARNINGS_END
         if (m_node->isBinaryUseKind(HeapBigIntUse)) {
             LValue left = lowHeapBigInt(m_node->child1());
             LValue right = lowHeapBigInt(m_node->child2());
+
+            if (m_node->child1()->isHeapBigIntZeroConstant(m_graph) || m_node->child2()->isHeapBigIntZeroConstant(m_graph)) {
+                setBoolean(compareHeapBigIntWithZero(m_node->op(), left, right));
+                return;
+            }
 
             LValue result;
             switch (m_node->op()) {
@@ -20899,8 +21554,56 @@ IGNORE_CLANG_WARNINGS_END
             return;
         }
 
-        DFG_ASSERT(m_graph, m_node, m_node->isBinaryUseKind(UntypedUse) || m_node->isBinaryUseKind(AnyBigIntUse), m_node->child1().useKind(), m_node->child2().useKind());
+        DFG_ASSERT(m_graph, m_node, m_node->isBinaryUseKind(UntypedUse), m_node->child1().useKind(), m_node->child2().useKind());
         genericJSValueCompare(intFunctor, fallbackFunction);
+    }
+
+    LValue compareHeapBigIntWithZero(NodeType op, LValue left, LValue right)
+    {
+        LValue value = left;
+        LValue zero = right;
+        if (m_node->child1()->isHeapBigIntZeroConstant(m_graph)) {
+            std::swap(value, zero);
+            switch (op) {
+            case CompareLess:
+                op = CompareGreater;
+                break;
+            case CompareLessEq:
+                op = CompareGreaterEq;
+                break;
+            case CompareGreater:
+                op = CompareLess;
+                break;
+            case CompareGreaterEq:
+                op = CompareLessEq;
+                break;
+            default:
+                break;
+            }
+        }
+
+        auto isNonNegative = [&] {
+            return m_out.testIsZero32(m_out.load8ZeroExt32(value, m_heaps.JSCell_typeInfoFlags), m_out.constInt32(TypeInfoPerCellBit));
+        };
+        auto isPositive = [&] {
+            return m_out.bitAnd(isNonNegative(), m_out.notEqual(value, zero));
+        };
+        switch (op) {
+        case CompareLess:
+            return m_out.logicalNot(isNonNegative());
+        case CompareLessEq:
+            return m_out.logicalNot(isPositive());
+        case CompareGreater:
+            return isPositive();
+        case CompareGreaterEq:
+            return isNonNegative();
+        case CompareEq:
+        case CompareStrictEq:
+            return m_out.equal(value, zero);
+        default:
+            RELEASE_ASSERT_NOT_REACHED();
+            return nullptr;
+        }
     }
 
     void compileStringSliceOrSubstring()
@@ -21062,9 +21765,8 @@ IGNORE_CLANG_WARNINGS_END
         LValue maxSize = m_out.sub(strLength, from);
         LValue span;
         if (length) {
-            // span = max(0, min(length, maxSize))
-            LValue clamped = m_out.select(m_out.lessThan(length, maxSize), length, maxSize);
-            span = m_out.select(m_out.lessThan(clamped, m_out.int32Zero), m_out.int32Zero, clamped);
+            // span = min(length, maxSize). A negative span takes the empty case below, so there is no need to clamp it to 0.
+            span = m_out.select(m_out.lessThan(length, maxSize), length, maxSize);
         } else
             span = maxSize;
 
@@ -21131,26 +21833,21 @@ IGNORE_CLANG_WARNINGS_END
         JSGlobalObject* globalObject = m_graph.globalObjectFor(m_origin.semantic);
         LBasicBlock notRope = m_out.newBlock();
         LBasicBlock is8Bit = m_out.newBlock();
-        LBasicBlock loopTop = m_out.newBlock();
-        LBasicBlock loopBody = m_out.newBlock();
+        LBasicBlock loop8Top = m_out.newBlock();
+        LBasicBlock loop8Body = m_out.newBlock();
+        LBasicBlock is16Bit = m_out.newBlock();
+        LBasicBlock loop16Top = m_out.newBlock();
+        LBasicBlock loop16Body = m_out.newBlock();
         LBasicBlock slowPath = m_out.newBlock();
         LBasicBlock continuation = m_out.newBlock();
 
         LValue string = lowString(m_node->child1());
-        ValueFromBlock startIndex = m_out.anchor(m_out.constInt32(0));
         ValueFromBlock startIndexForCall = m_out.anchor(m_out.constInt32(0));
         m_out.branch(isRopeString(string, m_node->child1()),
             rarely(slowPath), usually(notRope));
 
         LBasicBlock lastNext = m_out.appendTo(notRope, is8Bit);
         LValue impl = m_out.loadPtr(string, m_heaps.JSString_value);
-        m_out.branch(
-            m_out.testIsZero32(
-                m_out.load32(impl, m_heaps.StringImpl_hashAndFlags),
-                m_out.constInt32(StringImpl::flagIs8Bit())),
-            unsure(slowPath), unsure(is8Bit));
-
-        m_out.appendTo(is8Bit, loopTop);
         LValue length;
         if (auto stringLength = tryGetConstantStringLength(m_node->child1()))
             length = m_out.constInt32(*stringLength);
@@ -21158,27 +21855,45 @@ IGNORE_CLANG_WARNINGS_END
             length = m_out.load32(impl, m_heaps.StringImpl_length);
         LValue buffer = m_out.loadPtr(impl, m_heaps.StringImpl_data);
         ValueFromBlock fastResult = m_out.anchor(string);
-        m_out.jump(loopTop);
+        m_out.branch(
+            m_out.testIsZero32(
+                m_out.load32(impl, m_heaps.StringImpl_hashAndFlags),
+                m_out.constInt32(StringImpl::flagIs8Bit())),
+            unsure(is16Bit), unsure(is8Bit));
 
-        m_out.appendTo(loopTop, loopBody);
-        LValue index = m_out.phi(Int32, startIndex);
-        ValueFromBlock indexFromBlock = m_out.anchor(index);
-        m_out.branch(m_out.below(index, length),
-            unsure(loopBody), unsure(continuation));
+        Vector<ValueFromBlock, 3> slowPathIndices;
+        slowPathIndices.append(startIndexForCall);
 
-        m_out.appendTo(loopBody, slowPath);
+        // 16-bit strings need this scan as much as 8-bit ones: one non-Latin1 character anywhere in
+        // a document makes every string derived from it 16 bit, ASCII content and all.
+        auto emitScanForCharacterNeedingConversion = [&](LBasicBlock entry, LBasicBlock top, LBasicBlock body, LBasicBlock nextBlock, bool is8BitString) {
+            m_out.appendTo(entry, top);
+            ValueFromBlock startIndex = m_out.anchor(m_out.constInt32(0));
+            m_out.jump(top);
 
-        // FIXME: Strings needs to be caged.
-        // https://bugs.webkit.org/show_bug.cgi?id=174924
-        LValue byte = m_out.load8ZeroExt32(m_out.baseIndex(m_heaps.characters8, buffer, m_out.zeroExtPtr(index)));
-        LValue isInvalidAsciiRange = m_out.bitAnd(byte, m_out.constInt32(~0x7F));
-        LValue isLowerCase = m_out.belowOrEqual(m_out.sub(byte, m_out.constInt32('a')), m_out.constInt32('z' - 'a'));
-        LValue isBadCharacter = m_out.bitOr(isInvalidAsciiRange, isLowerCase);
-        m_out.addIncomingToPhi(index, m_out.anchor(m_out.add(index, m_out.int32One)));
-        m_out.branch(isBadCharacter, unsure(slowPath), unsure(loopTop));
+            m_out.appendTo(top, body);
+            LValue index = m_out.phi(Int32, startIndex);
+            slowPathIndices.append(m_out.anchor(index));
+            m_out.branch(m_out.below(index, length),
+                unsure(body), unsure(continuation));
+
+            m_out.appendTo(body, nextBlock);
+            LValue offset = m_out.zeroExtPtr(index);
+            LValue character = is8BitString
+                ? m_out.load8ZeroExt32(m_out.baseIndex(m_heaps.characters8, buffer, offset))
+                : m_out.load16ZeroExt32(m_out.baseIndex(m_heaps.characters16, buffer, offset));
+            LValue isInvalidAsciiRange = m_out.bitAnd(character, m_out.constInt32(~0x7F));
+            LValue isLowerCase = m_out.belowOrEqual(m_out.sub(character, m_out.constInt32('a')), m_out.constInt32('z' - 'a'));
+            LValue isBadCharacter = m_out.bitOr(isInvalidAsciiRange, isLowerCase);
+            m_out.addIncomingToPhi(index, m_out.anchor(m_out.add(index, m_out.int32One)));
+            m_out.branch(isBadCharacter, unsure(slowPath), unsure(top));
+        };
+
+        emitScanForCharacterNeedingConversion(is8Bit, loop8Top, loop8Body, is16Bit, true);
+        emitScanForCharacterNeedingConversion(is16Bit, loop16Top, loop16Body, slowPath, false);
 
         m_out.appendTo(slowPath, continuation);
-        LValue slowPathIndex = m_out.phi(Int32, startIndexForCall, indexFromBlock);
+        LValue slowPathIndex = m_out.phi(Int32, slowPathIndices);
         ValueFromBlock slowResult = m_out.anchor(vmCall(pointerType(), operationToUpperCase, weakPointer(globalObject), string, slowPathIndex));
         m_out.jump(continuation);
 
@@ -21191,26 +21906,21 @@ IGNORE_CLANG_WARNINGS_END
         JSGlobalObject* globalObject = m_graph.globalObjectFor(m_origin.semantic);
         LBasicBlock notRope = m_out.newBlock();
         LBasicBlock is8Bit = m_out.newBlock();
-        LBasicBlock loopTop = m_out.newBlock();
-        LBasicBlock loopBody = m_out.newBlock();
+        LBasicBlock loop8Top = m_out.newBlock();
+        LBasicBlock loop8Body = m_out.newBlock();
+        LBasicBlock is16Bit = m_out.newBlock();
+        LBasicBlock loop16Top = m_out.newBlock();
+        LBasicBlock loop16Body = m_out.newBlock();
         LBasicBlock slowPath = m_out.newBlock();
         LBasicBlock continuation = m_out.newBlock();
 
         LValue string = lowString(m_node->child1());
-        ValueFromBlock startIndex = m_out.anchor(m_out.constInt32(0));
         ValueFromBlock startIndexForCall = m_out.anchor(m_out.constInt32(0));
         m_out.branch(isRopeString(string, m_node->child1()),
             rarely(slowPath), usually(notRope));
 
         LBasicBlock lastNext = m_out.appendTo(notRope, is8Bit);
         LValue impl = m_out.loadPtr(string, m_heaps.JSString_value);
-        m_out.branch(
-            m_out.testIsZero32(
-                m_out.load32(impl, m_heaps.StringImpl_hashAndFlags),
-                m_out.constInt32(StringImpl::flagIs8Bit())),
-            unsure(slowPath), unsure(is8Bit));
-
-        m_out.appendTo(is8Bit, loopTop);
         LValue length;
         if (auto stringLength = tryGetConstantStringLength(m_node->child1()))
             length = m_out.constInt32(*stringLength);
@@ -21218,27 +21928,45 @@ IGNORE_CLANG_WARNINGS_END
             length = m_out.load32(impl, m_heaps.StringImpl_length);
         LValue buffer = m_out.loadPtr(impl, m_heaps.StringImpl_data);
         ValueFromBlock fastResult = m_out.anchor(string);
-        m_out.jump(loopTop);
+        m_out.branch(
+            m_out.testIsZero32(
+                m_out.load32(impl, m_heaps.StringImpl_hashAndFlags),
+                m_out.constInt32(StringImpl::flagIs8Bit())),
+            unsure(is16Bit), unsure(is8Bit));
 
-        m_out.appendTo(loopTop, loopBody);
-        LValue index = m_out.phi(Int32, startIndex);
-        ValueFromBlock indexFromBlock = m_out.anchor(index);
-        m_out.branch(m_out.below(index, length),
-            unsure(loopBody), unsure(continuation));
+        Vector<ValueFromBlock, 3> slowPathIndices;
+        slowPathIndices.append(startIndexForCall);
 
-        m_out.appendTo(loopBody, slowPath);
+        // 16-bit strings need this scan as much as 8-bit ones: one non-Latin1 character anywhere in
+        // a document makes every string derived from it 16 bit, ASCII content and all.
+        auto emitScanForCharacterNeedingConversion = [&](LBasicBlock entry, LBasicBlock top, LBasicBlock body, LBasicBlock nextBlock, bool is8BitString) {
+            m_out.appendTo(entry, top);
+            ValueFromBlock startIndex = m_out.anchor(m_out.constInt32(0));
+            m_out.jump(top);
 
-        // FIXME: Strings needs to be caged.
-        // https://bugs.webkit.org/show_bug.cgi?id=174924
-        LValue byte = m_out.load8ZeroExt32(m_out.baseIndex(m_heaps.characters8, buffer, m_out.zeroExtPtr(index)));
-        LValue isInvalidAsciiRange = m_out.bitAnd(byte, m_out.constInt32(~0x7F));
-        LValue isUpperCase = m_out.belowOrEqual(m_out.sub(byte, m_out.constInt32('A')), m_out.constInt32('Z' - 'A'));
-        LValue isBadCharacter = m_out.bitOr(isInvalidAsciiRange, isUpperCase);
-        m_out.addIncomingToPhi(index, m_out.anchor(m_out.add(index, m_out.int32One)));
-        m_out.branch(isBadCharacter, unsure(slowPath), unsure(loopTop));
+            m_out.appendTo(top, body);
+            LValue index = m_out.phi(Int32, startIndex);
+            slowPathIndices.append(m_out.anchor(index));
+            m_out.branch(m_out.below(index, length),
+                unsure(body), unsure(continuation));
+
+            m_out.appendTo(body, nextBlock);
+            LValue offset = m_out.zeroExtPtr(index);
+            LValue character = is8BitString
+                ? m_out.load8ZeroExt32(m_out.baseIndex(m_heaps.characters8, buffer, offset))
+                : m_out.load16ZeroExt32(m_out.baseIndex(m_heaps.characters16, buffer, offset));
+            LValue isInvalidAsciiRange = m_out.bitAnd(character, m_out.constInt32(~0x7F));
+            LValue isUpperCase = m_out.belowOrEqual(m_out.sub(character, m_out.constInt32('A')), m_out.constInt32('Z' - 'A'));
+            LValue isBadCharacter = m_out.bitOr(isInvalidAsciiRange, isUpperCase);
+            m_out.addIncomingToPhi(index, m_out.anchor(m_out.add(index, m_out.int32One)));
+            m_out.branch(isBadCharacter, unsure(slowPath), unsure(top));
+        };
+
+        emitScanForCharacterNeedingConversion(is8Bit, loop8Top, loop8Body, is16Bit, true);
+        emitScanForCharacterNeedingConversion(is16Bit, loop16Top, loop16Body, slowPath, false);
 
         m_out.appendTo(slowPath, continuation);
-        LValue slowPathIndex = m_out.phi(Int32, startIndexForCall, indexFromBlock);
+        LValue slowPathIndex = m_out.phi(Int32, slowPathIndices);
         ValueFromBlock slowResult = m_out.anchor(vmCall(pointerType(), operationToLowerCase, weakPointer(globalObject), string, slowPathIndex));
         m_out.jump(continuation);
 
@@ -21407,7 +22135,7 @@ IGNORE_CLANG_WARNINGS_END
             LValue hasType = isCellWithType(cell, classInfo->inheritsJSTypeRange.value(), speculationFromClassInfoInheritance(classInfo));
             LValue condition = nullptr;
             if (m_node->op() == CheckJSCast)
-                condition = m_out.bitNot(hasType);
+                condition = m_out.logicalNot(hasType);
             else
                 condition = hasType;
             speculate(BadType, jsValueValue(cell), m_node->child1().node(), condition);
@@ -21617,7 +22345,7 @@ IGNORE_CLANG_WARNINGS_END
                 Vector<FPRReg> fpScratch;
                 Vector<SnippetParams::Value> regs;
 
-                regs.append(JSValueRegs(params[0].gpr()));
+                regs.append(params[0].gpr());
                 regs.append(SnippetParams::Value(params[1].gpr(), baseConstant));
                 if (domJIT->requireGlobalObject)
                     regs.append(SnippetParams::Value(params[2].gpr(), globalObjectConstant));
@@ -21675,7 +22403,7 @@ IGNORE_CLANG_WARNINGS_END
     }
 
     template <typename F1, typename F2>
-    LValue emitCodeBasedOnEndiannessBranch(LValue isLittleEndian, const F1& emitLittleEndianCode, const F2& emitBigEndianCode)
+    LValue emitCodeBasedOnEndiannessBranch(LValue isLittleEndian, NOESCAPE const F1& emitLittleEndianCode, NOESCAPE const F2& emitBigEndianCode)
     {
         LType type;
 
@@ -21954,7 +22682,12 @@ IGNORE_CLANG_WARNINGS_END
                     PatchpointValue* patchpoint = m_out.patchpoint(Int32);
                     patchpoint->appendSomeRegister(valueToStore);
                     patchpoint->numFPScratchRegisters = 1;
+                    if (isX86_64()) {
+                        patchpoint->clobber(RegisterSet::macroClobberedGPRs());
+                        patchpoint->clobber(RegisterSet::macroClobberedFPRs());
+                    }
                     patchpoint->setGenerator([=] (CCallHelpers& jit, const StackmapGenerationParams& params) {
+                        AllowMacroScratchRegisterUsageIf allowScratchIf(jit, isX86_64());
                         FPRReg scratchFPR = params.fpScratch(0);
                         jit.convertDoubleToFloat16(params[1].fpr(), scratchFPR);
                         jit.moveFloat16To16(scratchFPR, params[0].gpr());
@@ -22109,111 +22842,111 @@ IGNORE_CLANG_WARNINGS_END
         }
     }
 
+    void compileTypedArraySet()
+    {
+        LValue base = lowCell(m_node->child1());
+        LValue source = lowCell(m_node->child2());
+        LValue offset = lowInt32(m_node->child3());
+
+        TypedArrayType type = m_node->typedArrayType();
+
+        LValue baseLength = typedArrayLength(base, false, type, m_node->child1());
+        LValue sourceLength = typedArrayLength(source, false, type, m_node->child2());
+        speculate(OutOfBounds, noValue(), nullptr, m_out.lessThan(offset, m_out.int32Zero));
+        LValue offsetPtr = m_out.zeroExtPtr(offset);
+        speculate(OutOfBounds, noValue(), nullptr, m_out.above(m_out.add(offsetPtr, sourceLength), baseLength));
+
+        LValue baseVector = m_out.loadPtr(base, m_heaps.JSArrayBufferView_vector);
+        LValue sourceVector = m_out.loadPtr(source, m_heaps.JSArrayBufferView_vector);
+        speculate(BadIndexingType, jsValueValue(base), m_node->child1().node(), m_out.isNull(baseVector));
+        speculate(BadIndexingType, jsValueValue(source), m_node->child2().node(), m_out.isNull(sourceVector));
+
+        LValue shift = m_out.constInt32(logElementSize(type));
+        LValue basePointer = m_out.add(caged(Gigacage::Primitive, baseVector, base), m_out.shl(offsetPtr, shift));
+        LValue sourcePointer = caged(Gigacage::Primitive, sourceVector, source);
+        m_out.memoryMove(basePointer, sourcePointer, m_out.shl(sourceLength, shift), &m_heaps.TypedArrayProperties, &m_heaps.TypedArrayProperties);
+        ensureStillAliveHere(base);
+        ensureStillAliveHere(source);
+    }
+
     void compileDateNow()
     {
         setDouble(vmCall(Double, operationDateNow));
     }
 
-    void compileDateGet()
+    void compileDateGetStorage()
     {
+        LBasicBlock slowCase = m_out.newBlock();
+        LBasicBlock continuation = m_out.newBlock();
+
         LValue base = lowDateObject(m_node->child1());
+        LValue data = m_out.load64(base, m_node->isUTC() ? m_heaps.DateInstance_cachedGregorianDateTimeUTC : m_heaps.DateInstance_cachedGregorianDateTime);
+        ValueFromBlock fastResult = m_out.anchor(data);
+        m_out.branch(m_out.notZero64(m_out.bitAnd(data, m_out.constInt64(PlainGregorianDateTime::validityMask))), usually(continuation), rarely(slowCase));
 
-        auto emitGetCodeWithCallback = [&] (const AbstractHeap& cachedDoubleOffset, const AbstractHeap& cachedDataOffset, auto* operation, auto callback) {
-            LBasicBlock dataExistsCase = m_out.newBlock();
-            LBasicBlock fastCase = m_out.newBlock();
-            LBasicBlock slowCase = m_out.newBlock();
-            LBasicBlock continuation = m_out.newBlock();
+        LBasicBlock lastNext = m_out.appendTo(slowCase, continuation);
+        ValueFromBlock slowResult = m_out.anchor(vmCall(Int64, m_node->isUTC() ? operationDateGetStorageUTC : operationDateGetStorage, m_vmValue, base));
+        m_out.jump(continuation);
 
-            LValue data = m_out.loadPtr(base, m_heaps.DateInstance_data);
-            m_out.branch(m_out.notZero64(data), unsure(dataExistsCase), unsure(slowCase));
+        m_out.appendTo(continuation, lastNext);
+        setStorage(m_out.phi(Int64, fastResult, slowResult));
+    }
 
-            LBasicBlock lastNext = m_out.appendTo(dataExistsCase, fastCase);
-            LValue milliseconds = m_out.loadDouble(base, m_heaps.DateInstance_internalNumber);
-            LValue cachedMilliseconds = m_out.loadDouble(data, cachedDoubleOffset);
-            m_out.branch(m_out.doubleNotEqualOrUnordered(milliseconds, cachedMilliseconds), unsure(slowCase), unsure(fastCase));
+    void compileDateGetInt32OrNaN()
+    {
+        LValue data = lowStorage(m_node->child1());
 
-            m_out.appendTo(fastCase, slowCase);
-            ValueFromBlock fastResult = m_out.anchor(boxInt32(callback(m_out.load32(data, cachedDataOffset))));
-            m_out.jump(continuation);
-
-            m_out.appendTo(slowCase, continuation);
-            ValueFromBlock slowResult = m_out.anchor(vmCall(Int64, operation, m_vmValue, base));
-            m_out.jump(continuation);
-
-            m_out.appendTo(continuation, lastNext);
-            setJSValue(m_out.phi(Int64, fastResult, slowResult));
+        auto emitGetCodeWithCallback = [&] (unsigned fieldOffset, uint64_t fieldMask, unsigned fieldWidth, bool isSigned, auto callback) {
+            LValue field = nullptr;
+            if (isSigned)
+                field = m_out.castToInt32(m_out.aShr(m_out.shl(data, m_out.constInt32(64 - fieldWidth - fieldOffset)), m_out.constInt32(64 - fieldWidth)));
+            else
+                field = m_out.castToInt32(m_out.bitAnd(m_out.lShr(data, m_out.constInt32(fieldOffset)), m_out.constInt64(fieldMask)));
+            setJSValue(m_out.select(m_out.isZero64(data), m_out.constInt64(JSValue::encode(jsNaN())), boxInt32(callback(field))));
         };
 
-        auto emitGetCode = [&] (const AbstractHeap& cachedDoubleOffset, const AbstractHeap& cachedDataOffset, auto* operation) {
-            emitGetCodeWithCallback(cachedDoubleOffset, cachedDataOffset, operation, [] (LValue value) { return value; });
+        auto emitGetCode = [&] (unsigned fieldOffset, uint64_t fieldMask, unsigned fieldWidth, bool isSigned) {
+            emitGetCodeWithCallback(fieldOffset, fieldMask, fieldWidth, isSigned, [] (LValue value) { return value; });
         };
 
         switch (m_node->intrinsic()) {
-        case DatePrototypeGetTimeIntrinsic:
-            setDouble(m_out.loadDouble(base, m_heaps.DateInstance_internalNumber));
-            break;
-
-        case DatePrototypeGetMillisecondsIntrinsic:
-        case DatePrototypeGetUTCMillisecondsIntrinsic: {
-            LValue milliseconds = m_out.loadDouble(base, m_heaps.DateInstance_internalNumber);
-            LValue msPerSecondConstant = m_out.constDouble(msPerSecond);
-            LValue seconds = m_out.doubleFloor(m_out.doubleDiv(milliseconds, msPerSecondConstant));
-            LValue result = m_out.doubleToInt32(m_out.doubleSub(milliseconds, m_out.doubleMul(seconds, msPerSecondConstant)));
-            setJSValue(m_out.select(m_out.doubleNotEqualOrUnordered(milliseconds, milliseconds), m_out.constInt64(JSValue::encode(jsNaN())), boxInt32(result)));
-            break;
-        }
-
         case DatePrototypeGetFullYearIntrinsic:
-            emitGetCode(m_heaps.DateInstanceData_gregorianDateTimeCachedForMS, m_heaps.DateInstanceData_cachedGregorianDateTime_year, operationDateGetFullYear);
-            break;
         case DatePrototypeGetUTCFullYearIntrinsic:
-            emitGetCode(m_heaps.DateInstanceData_gregorianDateTimeUTCCachedForMS, m_heaps.DateInstanceData_cachedGregorianDateTimeUTC_year, operationDateGetUTCFullYear);
+            emitGetCode(PlainGregorianDateTime::yearOffset, PlainGregorianDateTime::yearMask, PlainGregorianDateTime::yearWidth, /* isSigned */ true);
             break;
         case DatePrototypeGetMonthIntrinsic:
-            emitGetCode(m_heaps.DateInstanceData_gregorianDateTimeCachedForMS, m_heaps.DateInstanceData_cachedGregorianDateTime_month, operationDateGetMonth);
-            break;
         case DatePrototypeGetUTCMonthIntrinsic:
-            emitGetCode(m_heaps.DateInstanceData_gregorianDateTimeUTCCachedForMS, m_heaps.DateInstanceData_cachedGregorianDateTimeUTC_month, operationDateGetUTCMonth);
+            emitGetCode(PlainGregorianDateTime::monthOffset, PlainGregorianDateTime::monthMask, PlainGregorianDateTime::monthWidth, /* isSigned */ false);
             break;
         case DatePrototypeGetDateIntrinsic:
-            emitGetCode(m_heaps.DateInstanceData_gregorianDateTimeCachedForMS, m_heaps.DateInstanceData_cachedGregorianDateTime_monthDay, operationDateGetDate);
-            break;
         case DatePrototypeGetUTCDateIntrinsic:
-            emitGetCode(m_heaps.DateInstanceData_gregorianDateTimeUTCCachedForMS, m_heaps.DateInstanceData_cachedGregorianDateTimeUTC_monthDay, operationDateGetUTCDate);
+            emitGetCode(PlainGregorianDateTime::monthDayOffset, PlainGregorianDateTime::monthDayMask, PlainGregorianDateTime::monthDayWidth, /* isSigned */ false);
             break;
         case DatePrototypeGetDayIntrinsic:
-            emitGetCode(m_heaps.DateInstanceData_gregorianDateTimeCachedForMS, m_heaps.DateInstanceData_cachedGregorianDateTime_weekDay, operationDateGetDay);
-            break;
         case DatePrototypeGetUTCDayIntrinsic:
-            emitGetCode(m_heaps.DateInstanceData_gregorianDateTimeUTCCachedForMS, m_heaps.DateInstanceData_cachedGregorianDateTimeUTC_weekDay, operationDateGetUTCDay);
+            emitGetCode(PlainGregorianDateTime::weekDayOffset, PlainGregorianDateTime::weekDayMask, PlainGregorianDateTime::weekDayWidth, /* isSigned */ false);
             break;
         case DatePrototypeGetHoursIntrinsic:
-            emitGetCode(m_heaps.DateInstanceData_gregorianDateTimeCachedForMS, m_heaps.DateInstanceData_cachedGregorianDateTime_hour, operationDateGetHours);
-            break;
         case DatePrototypeGetUTCHoursIntrinsic:
-            emitGetCode(m_heaps.DateInstanceData_gregorianDateTimeUTCCachedForMS, m_heaps.DateInstanceData_cachedGregorianDateTimeUTC_hour, operationDateGetUTCHours);
+            emitGetCode(PlainGregorianDateTime::hourOffset, PlainGregorianDateTime::hourMask, PlainGregorianDateTime::hourWidth, /* isSigned */ false);
             break;
         case DatePrototypeGetMinutesIntrinsic:
-            emitGetCode(m_heaps.DateInstanceData_gregorianDateTimeCachedForMS, m_heaps.DateInstanceData_cachedGregorianDateTime_minute, operationDateGetMinutes);
-            break;
         case DatePrototypeGetUTCMinutesIntrinsic:
-            emitGetCode(m_heaps.DateInstanceData_gregorianDateTimeUTCCachedForMS, m_heaps.DateInstanceData_cachedGregorianDateTimeUTC_minute, operationDateGetUTCMinutes);
+            emitGetCode(PlainGregorianDateTime::minuteOffset, PlainGregorianDateTime::minuteMask, PlainGregorianDateTime::minuteWidth, /* isSigned */ false);
             break;
         case DatePrototypeGetSecondsIntrinsic:
-            emitGetCode(m_heaps.DateInstanceData_gregorianDateTimeCachedForMS, m_heaps.DateInstanceData_cachedGregorianDateTime_second, operationDateGetSeconds);
-            break;
         case DatePrototypeGetUTCSecondsIntrinsic:
-            emitGetCode(m_heaps.DateInstanceData_gregorianDateTimeUTCCachedForMS, m_heaps.DateInstanceData_cachedGregorianDateTimeUTC_second, operationDateGetUTCSeconds);
+            emitGetCode(PlainGregorianDateTime::secondOffset, PlainGregorianDateTime::secondMask, PlainGregorianDateTime::secondWidth, /* isSigned */ false);
             break;
 
         case DatePrototypeGetTimezoneOffsetIntrinsic:
-            emitGetCodeWithCallback(m_heaps.DateInstanceData_gregorianDateTimeCachedForMS, m_heaps.DateInstanceData_cachedGregorianDateTime_utcOffsetInMinute, operationDateGetTimezoneOffset, [&] (LValue offset) {
+            emitGetCodeWithCallback(PlainGregorianDateTime::utcOffsetInMinuteOffset, PlainGregorianDateTime::utcOffsetInMinuteMask, PlainGregorianDateTime::utcOffsetInMinuteWidth, /* isSigned */ true, [&] (LValue offset) {
                 return m_out.neg(offset);
             });
             break;
 
         case DatePrototypeGetYearIntrinsic:
-            emitGetCodeWithCallback(m_heaps.DateInstanceData_gregorianDateTimeCachedForMS, m_heaps.DateInstanceData_cachedGregorianDateTime_year, operationDateGetYear, [&] (LValue year) {
+            emitGetCodeWithCallback(PlainGregorianDateTime::yearOffset, PlainGregorianDateTime::yearMask, PlainGregorianDateTime::yearWidth, /* isSigned */ true, [&] (LValue year) {
                 return m_out.sub(year, m_out.constInt32(1900));
             });
             break;
@@ -22223,6 +22956,23 @@ IGNORE_CLANG_WARNINGS_END
         }
     }
 
+    // No time zone offset is ever a sub-second amount, so the local and UTC forms agree.
+    void compileDateGetMilliseconds()
+    {
+        LValue base = lowDateObject(m_node->child1());
+        LValue milliseconds = m_out.loadDouble(base, m_heaps.DateInstance_internalNumber);
+        LValue msPerSecondConstant = m_out.constDouble(msPerSecond);
+        LValue seconds = m_out.doubleFloor(m_out.doubleDiv(milliseconds, msPerSecondConstant));
+        LValue result = m_out.doubleToInt32(m_out.doubleSub(milliseconds, m_out.doubleMul(seconds, msPerSecondConstant)));
+        setJSValue(m_out.select(m_out.doubleNotEqualOrUnordered(milliseconds, milliseconds), m_out.constInt64(JSValue::encode(jsNaN())), boxInt32(result)));
+    }
+
+    void compileDateGetTime()
+    {
+        LValue base = lowDateObject(m_node->child1());
+        setDouble(m_out.loadDouble(base, m_heaps.DateInstance_internalNumber));
+    }
+
     void compileDateSet()
     {
         LValue base = lowDateObject(m_node->child1());
@@ -22230,6 +22980,8 @@ IGNORE_CLANG_WARNINGS_END
         LValue time = m_out.add(m_out.doubleTrunc(arg), m_out.constDouble(0));
         LValue result = m_out.select(m_out.doubleGreaterThanOrUnordered(m_out.doubleAbs(arg), m_out.constDouble(WTF::maxECMAScriptTime)), m_out.constDouble(PNaN), time);
         m_out.storeDouble(result, base, m_heaps.DateInstance_internalNumber);
+        m_out.store64(m_out.constInt64(PlainGregorianDateTime::staleMarker().payload()), base, m_heaps.DateInstance_cachedGregorianDateTime);
+        m_out.store64(m_out.constInt64(PlainGregorianDateTime::staleMarker().payload()), base, m_heaps.DateInstance_cachedGregorianDateTimeUTC);
         setDouble(result);
     }
 
@@ -22416,7 +23168,7 @@ IGNORE_CLANG_WARNINGS_END
                 }
             }
             restore();
-            jit.moveValue(baselineCodeBlock->globalObject(), JSValueRegs { GPRInfo::returnValueGPR });
+            jit.moveValue(baselineCodeBlock->globalObject(), GPRInfo::returnValueGPR);
             jit.loadPtr(CCallHelpers::Address(GPRInfo::returnValueGPR, JSGlobalObject::offsetOfGlobalThis()), GPRInfo::returnValueGPR);
             params.code().emitEpilogue(jit);
 
@@ -22494,7 +23246,7 @@ IGNORE_CLANG_WARNINGS_END
     }
 
     template<typename IntFunctor>
-    void genericJSValueCompare(const IntFunctor& intFunctor, S_JITOperation_GJJ helperFunction)
+    void genericJSValueCompare(NOESCAPE const IntFunctor& intFunctor, S_JITOperation_GJJ helperFunction)
     {
         JSGlobalObject* globalObject = m_graph.globalObjectFor(m_origin.semantic);
         LValue left = lowJSValue(m_node->child1(), ManualOperandSpeculation);
@@ -22502,17 +23254,13 @@ IGNORE_CLANG_WARNINGS_END
         speculate(m_node->child1());
         speculate(m_node->child2());
 
-        LBasicBlock leftIsInt = m_out.newBlock();
         LBasicBlock fastPath = m_out.newBlock();
         LBasicBlock slowPath = m_out.newBlock();
         LBasicBlock continuation = m_out.newBlock();
 
-        m_out.branch(isNotInt32(left, provenType(m_node->child1())), rarely(slowPath), usually(leftIsInt));
+        m_out.branch(areNotBothInt32(left, provenType(m_node->child1()), right, provenType(m_node->child2())), rarely(slowPath), usually(fastPath));
 
-        LBasicBlock lastNext = m_out.appendTo(leftIsInt, fastPath);
-        m_out.branch(isNotInt32(right, provenType(m_node->child2())), rarely(slowPath), usually(fastPath));
-
-        m_out.appendTo(fastPath, slowPath);
+        LBasicBlock lastNext = m_out.appendTo(fastPath, slowPath);
         ValueFromBlock fastResult = m_out.anchor(intFunctor(unboxInt32(left), unboxInt32(right)));
         m_out.jump(continuation);
 
@@ -22527,17 +23275,22 @@ IGNORE_CLANG_WARNINGS_END
 
     LValue stringsEqual(LValue leftJSString, LValue rightJSString, Edge leftJSStringEdge = Edge(), Edge rightJSStringEdge = Edge())
     {
-        JSGlobalObject* globalObject = m_graph.globalObjectFor(m_origin.semantic);
-
         String leftConst = leftJSStringEdge ? leftJSStringEdge->tryGetString(m_graph) : String();
         String rightConst = rightJSStringEdge ? rightJSStringEdge->tryGetString(m_graph) : String();
         bool leftAtom = !leftConst.isNull() && leftConst.impl()->isAtom();
         bool rightAtom = !rightConst.isNull() && rightConst.impl()->isAtom();
 
+        auto isShortConstant = [](const String& string) {
+            return !string.isNull() && string.length() <= maxInlineConstantStringCompareLength;
+        };
+        if (isShortConstant(rightConst) && leftConst.isNull())
+            return stringEqualsShortConstant(leftJSString, leftJSStringEdge, rightJSString, rightConst);
+        if (isShortConstant(leftConst) && rightConst.isNull())
+            return stringEqualsShortConstant(rightJSString, rightJSStringEdge, leftJSString, leftConst);
+
         LBasicBlock notTriviallyUnequalCase = m_out.newBlock();
         LBasicBlock notEmptyCase = m_out.newBlock();
-        LBasicBlock leftReadyCase = m_out.newBlock();
-        LBasicBlock rightReadyCase = m_out.newBlock();
+        LBasicBlock bothReadyCase = m_out.newBlock();
         LBasicBlock widthMatchedCase = m_out.newBlock();
         LBasicBlock is16BitCase = m_out.newBlock();
         LBasicBlock byteLengthReady = m_out.newBlock();
@@ -22550,23 +23303,23 @@ IGNORE_CLANG_WARNINGS_END
         LBasicBlock wordTailCompare = m_out.newBlock();
         LBasicBlock trueCase = m_out.newBlock();
         LBasicBlock falseCase = m_out.newBlock();
+        LBasicBlock ropeCase = m_out.newBlock();
         LBasicBlock slowCase = m_out.newBlock();
         LBasicBlock continuation = m_out.newBlock();
 
-        if (leftAtom)
-            m_out.jump(leftReadyCase);
-        else
-            m_out.branch(isRopeString(leftJSString, leftJSStringEdge), rarely(slowCase), usually(leftReadyCase));
-
-        LBasicBlock lastNext = m_out.appendTo(leftReadyCase, rightReadyCase);
-        if (rightAtom)
-            m_out.jump(rightReadyCase);
-        else
-            m_out.branch(isRopeString(rightJSString, rightJSStringEdge), rarely(slowCase), usually(rightReadyCase));
-
-        m_out.appendTo(rightReadyCase, notTriviallyUnequalCase);
         LValue left = leftAtom ? nullptr : m_out.loadPtr(leftJSString, m_heaps.JSString_value);
         LValue right = rightAtom ? nullptr : m_out.loadPtr(rightJSString, m_heaps.JSString_value);
+        LValue ropeBits = nullptr;
+        if (left && canBeRope(leftJSStringEdge))
+            ropeBits = left;
+        if (right && canBeRope(rightJSStringEdge))
+            ropeBits = ropeBits ? m_out.bitOr(ropeBits, right) : right;
+        if (ropeBits)
+            m_out.branch(m_out.testNonZeroPtr(ropeBits, m_out.constIntPtr(JSString::isRopeInPointer)), rarely(ropeCase), usually(bothReadyCase));
+        else
+            m_out.jump(bothReadyCase);
+
+        LBasicBlock lastNext = m_out.appendTo(bothReadyCase, notTriviallyUnequalCase);
         LValue leftLength = leftAtom
             ? m_out.constInt32(leftConst.length())
             : m_out.load32(left, m_heaps.StringImpl_length);
@@ -22583,17 +23336,14 @@ IGNORE_CLANG_WARNINGS_END
 
         // Mixed-width pairs bail to the slow path; the runtime helper handles cross-width equality.
         m_out.appendTo(notEmptyCase, widthMatchedCase);
-        LValue leftIs8Bit = leftAtom
+        LValue leftFlags = leftAtom
             ? m_out.constInt32(leftConst.is8Bit() ? StringImpl::flagIs8Bit() : 0)
-            : m_out.bitAnd(
-                m_out.load32(left, m_heaps.StringImpl_hashAndFlags),
-                m_out.constInt32(StringImpl::flagIs8Bit()));
-        LValue rightIs8Bit = rightAtom
+            : m_out.load32(left, m_heaps.StringImpl_hashAndFlags);
+        LValue rightFlags = rightAtom
             ? m_out.constInt32(rightConst.is8Bit() ? StringImpl::flagIs8Bit() : 0)
-            : m_out.bitAnd(
-                m_out.load32(right, m_heaps.StringImpl_hashAndFlags),
-                m_out.constInt32(StringImpl::flagIs8Bit()));
-        m_out.branch(m_out.notEqual(leftIs8Bit, rightIs8Bit), rarely(slowCase), usually(widthMatchedCase));
+            : m_out.load32(right, m_heaps.StringImpl_hashAndFlags);
+        LValue leftIs8Bit = m_out.bitAnd(leftFlags, m_out.constInt32(StringImpl::flagIs8Bit()));
+        m_out.branch(m_out.testNonZero32(m_out.bitXor(leftFlags, rightFlags), m_out.constInt32(StringImpl::flagIs8Bit())), rarely(slowCase), usually(widthMatchedCase));
 
         // 8-bit is the common case: fall through with byteLength == length. 16-bit converts char-count
         // to byte-count via length << 1 so the byte-addressed loops below work unchanged.
@@ -22673,13 +23423,47 @@ IGNORE_CLANG_WARNINGS_END
         ValueFromBlock trueResult = m_out.anchor(m_out.booleanTrue);
         m_out.jump(continuation);
 
-        m_out.appendTo(falseCase, slowCase);
+        m_out.appendTo(falseCase, ropeCase);
 
         ValueFromBlock falseResult = m_out.anchor(m_out.booleanFalse);
         m_out.jump(continuation);
 
-        m_out.appendTo(slowCase, continuation);
+        m_out.appendTo(ropeCase, slowCase);
 
+        auto loadLength = [&](LValue jsString, Edge edge) {
+            LBasicBlock ropePath = m_out.newBlock();
+            LBasicBlock nonRopePath = m_out.newBlock();
+            LBasicBlock lengthLoaded = m_out.newBlock();
+
+            m_out.branch(isRopeString(jsString, edge), unsure(ropePath), unsure(nonRopePath));
+
+            m_out.appendTo(ropePath, nonRopePath);
+            ValueFromBlock ropeLength = m_out.anchor(m_out.load32NonNegative(jsString, m_heaps.JSRopeString_length));
+            m_out.jump(lengthLoaded);
+
+            m_out.appendTo(nonRopePath, lengthLoaded);
+            ValueFromBlock nonRopeLength = m_out.anchor(m_out.load32NonNegative(m_out.loadPtr(jsString, m_heaps.JSString_value), m_heaps.StringImpl_length));
+            m_out.jump(lengthLoaded);
+
+            m_out.appendTo(lengthLoaded, slowCase);
+            return m_out.phi(Int32, ropeLength, nonRopeLength);
+        };
+
+        LValue leftRopeCaseLength = loadLength(leftJSString, leftJSStringEdge);
+        LValue rightRopeCaseLength = loadLength(rightJSString, rightJSStringEdge);
+        m_out.branch(m_out.notEqual(leftRopeCaseLength, rightRopeCaseLength), usually(falseCase), rarely(slowCase));
+
+        m_out.appendTo(slowCase, continuation);
+        ValueFromBlock slowResult = m_out.anchor(callStringEqualThunk(leftJSString, rightJSString));
+        m_out.jump(continuation);
+
+        m_out.appendTo(continuation, lastNext);
+        return m_out.phi(Int32, trueResult, falseResult, slowResult);
+    }
+
+    LValue callStringEqualThunk(LValue leftJSString, LValue rightJSString)
+    {
+        JSGlobalObject* globalObject = m_graph.globalObjectFor(m_origin.semantic);
         VM* vmPtr = &vm();
         callPreflight();
         auto global = weakPointer(globalObject);
@@ -22699,11 +23483,151 @@ IGNORE_CLANG_WARNINGS_END
                 jit.nearCallThunk(CodeLocationLabel<JITThunkPtrTag>(vmPtr->getCTIStub(stringEqualThunkGenerator).code()));
             });
         LValue result = operationExceptionCheckAndExtractResultIfNeeded<ExceptionOperationResult<EncodedJSValue>>(thunkCall);
-        ValueFromBlock slowResult = m_out.anchor(unboxBoolean(result));
+        return unboxBoolean(result);
+    }
+
+    static constexpr unsigned maxInlineConstantStringCompareLength = 16;
+
+    // Substring ropes are decoded inline rather than calling out, so that a chain like
+    // `id === "while" || id === "break"` on a sliced identifier stays free of calls.
+    LValue stringEqualsShortConstant(LValue jsString, Edge edge, LValue constantJSString, const String& constant)
+    {
+        unsigned length = constant.length();
+        ASSERT(length <= maxInlineConstantStringCompareLength);
+        // A constant outside Latin-1 can only equal 16-bit data, so the 16-bit path is not rare for it.
+        bool fitsIn8Bit = constant.containsOnlyLatin1();
+        auto to16BitCase = fitsIn8Bit ? rarely : unsure;
+        auto to8BitCase = fitsIn8Bit ? usually : unsure;
+
+        LBasicBlock nonRopeCase = m_out.newBlock();
+        LBasicBlock nonRopeLengthMatched = m_out.newBlock();
+        LBasicBlock ropeCase = m_out.newBlock();
+        LBasicBlock ropeLengthMatched = m_out.newBlock();
+        LBasicBlock substringCase = m_out.newBlock();
+        LBasicBlock substring8BitCase = m_out.newBlock();
+        LBasicBlock substring16BitCase = m_out.newBlock();
+        LBasicBlock compare8BitCase = m_out.newBlock();
+        LBasicBlock compare16BitCase = m_out.newBlock();
+        LBasicBlock falseCase = m_out.newBlock();
+        LBasicBlock slowCase = m_out.newBlock();
+        LBasicBlock continuation = m_out.newBlock();
+
+        LValue value = m_out.loadPtr(jsString, m_heaps.JSString_value);
+        if (canBeRope(edge))
+            m_out.branch(m_out.testNonZeroPtr(value, m_out.constIntPtr(JSString::isRopeInPointer)), unsure(ropeCase), unsure(nonRopeCase));
+        else
+            m_out.jump(nonRopeCase);
+
+        LBasicBlock lastNext = m_out.appendTo(nonRopeCase, nonRopeLengthMatched);
+        m_out.branch(m_out.notEqual(m_out.load32(value, m_heaps.StringImpl_length), m_out.constInt32(length)), unsure(falseCase), unsure(nonRopeLengthMatched));
+
+        m_out.appendTo(nonRopeLengthMatched, ropeCase);
+        LValue nonRopeData = m_out.loadPtr(value, m_heaps.StringImpl_data);
+        ValueFromBlock nonRopeData8Bit = m_out.anchor(nonRopeData);
+        ValueFromBlock nonRopeData16Bit = m_out.anchor(nonRopeData);
+        m_out.branch(m_out.testIsZero32(m_out.load32(value, m_heaps.StringImpl_hashAndFlags), m_out.constInt32(StringImpl::flagIs8Bit())), to16BitCase(compare16BitCase), to8BitCase(compare8BitCase));
+
+        m_out.appendTo(ropeCase, ropeLengthMatched);
+        m_out.branch(m_out.notEqual(m_out.load32NonNegative(jsString, m_heaps.JSRopeString_length), m_out.constInt32(length)), unsure(falseCase), unsure(ropeLengthMatched));
+
+        m_out.appendTo(ropeLengthMatched, substringCase);
+        m_out.branch(m_out.testIsZeroPtr(value, m_out.constIntPtr(JSRopeString::isSubstringInPointer)), rarely(slowCase), usually(substringCase));
+
+        m_out.appendTo(substringCase, substring8BitCase);
+        LValue packedLengthAndBaseLower = m_out.load64(jsString, m_heaps.JSRopeString_fiber1);
+        LValue packedBaseUpperAndOffset = m_out.load64(jsString, m_heaps.JSRopeString_fiber2);
+        LValue substringBase = m_out.bitOr(
+            m_out.lShr(packedLengthAndBaseLower, m_out.constInt32(32)),
+            m_out.shl(m_out.bitAnd(packedBaseUpperAndOffset, m_out.constInt64(0xffff)), m_out.constInt32(32)));
+        LValue baseImpl = m_out.loadPtr(substringBase, m_heaps.JSString_value);
+        LValue substringOffset = m_out.lShr(packedBaseUpperAndOffset, m_out.constInt32(16));
+        LValue baseData = m_out.loadPtr(baseImpl, m_heaps.StringImpl_data);
+        // The rope's cached is8Bit bit can go stale: atomizing the base may swap in an equal 16-bit StringImpl.
+        m_out.branch(m_out.testIsZero32(m_out.load32(baseImpl, m_heaps.StringImpl_hashAndFlags), m_out.constInt32(StringImpl::flagIs8Bit())), to16BitCase(substring16BitCase), to8BitCase(substring8BitCase));
+
+        m_out.appendTo(substring8BitCase, substring16BitCase);
+        ValueFromBlock substringData8Bit = m_out.anchor(m_out.add(baseData, substringOffset));
+        m_out.jump(compare8BitCase);
+
+        m_out.appendTo(substring16BitCase, compare8BitCase);
+        ValueFromBlock substringData16Bit = m_out.anchor(m_out.add(baseData, m_out.shl(substringOffset, m_out.constInt32(1))));
+        m_out.jump(compare16BitCase);
+
+        auto emitCompare = [&](IndexedAbstractHeap& heap, LValue data, std::span<const uint8_t> expected) -> LValue {
+            unsigned size = expected.size();
+            if (!size)
+                return m_out.booleanTrue;
+            auto loadChunk = [&](unsigned offset, unsigned chunkSize) -> LValue {
+                TypedPointer pointer(heap.atAnyIndex(), m_out.add(data, m_out.constIntPtr(offset)));
+                switch (chunkSize) {
+                case 1:
+                    return m_out.load8ZeroExt32(pointer);
+                case 2:
+                    return m_out.load16ZeroExt32(pointer);
+                case 4:
+                    return m_out.load32(pointer);
+                case 8:
+                    return m_out.load64(pointer);
+                }
+                RELEASE_ASSERT_NOT_REACHED();
+                return nullptr;
+            };
+            auto expectedChunk = [&](unsigned offset, unsigned chunkSize) -> LValue {
+                uint64_t bits = 0;
+                memcpySpan(asMutableByteSpan(bits).first(chunkSize), expected.subspan(offset, chunkSize));
+                if (chunkSize == 8)
+                    return m_out.constInt64(static_cast<int64_t>(bits));
+                return m_out.constInt32(static_cast<int32_t>(bits));
+            };
+            auto difference = [&](unsigned offset, unsigned chunkSize) -> LValue {
+                return m_out.bitXor(loadChunk(offset, chunkSize), expectedChunk(offset, chunkSize));
+            };
+
+            if (size > 8) {
+                // The last chunk overlaps the previous one when the size is not a multiple of 8.
+                LValue differences = difference(0, 8);
+                for (unsigned offset = 8; offset + 8 < size; offset += 8)
+                    differences = m_out.bitOr(differences, difference(offset, 8));
+                differences = m_out.bitOr(differences, difference(size - 8, 8));
+                return m_out.isZero64(differences);
+            }
+
+            unsigned chunkSize = size >= 8 ? 8 : size >= 4 ? 4 : size >= 2 ? 2 : 1;
+            if (size == chunkSize)
+                return m_out.equal(loadChunk(0, chunkSize), expectedChunk(0, chunkSize));
+            // The tail chunk overlaps the head chunk when the remainder is not a power of two.
+            unsigned tailSize = roundUpToPowerOfTwo(size - chunkSize);
+            return m_out.isZero32(m_out.bitOr(difference(0, chunkSize), difference(size - tailSize, tailSize)));
+        };
+
+        std::array<Latin1Character, maxInlineConstantStringCompareLength> characters8 { };
+        std::array<char16_t, maxInlineConstantStringCompareLength> characters16 { };
+        for (unsigned i = 0; i < length; ++i) {
+            characters16[i] = constant[i];
+            characters8[i] = static_cast<Latin1Character>(characters16[i]);
+        }
+
+        m_out.appendTo(compare8BitCase, compare16BitCase);
+        LValue data8Bit = m_out.phi(pointerType(), nonRopeData8Bit, substringData8Bit);
+        LValue compare8Bit = fitsIn8Bit ? emitCompare(m_heaps.characters8, data8Bit, asByteSpan(std::span { characters8 }.first(length))) : m_out.booleanFalse;
+        ValueFromBlock compare8BitResult = m_out.anchor(compare8Bit);
+        m_out.jump(continuation);
+
+        m_out.appendTo(compare16BitCase, falseCase);
+        LValue data16Bit = m_out.phi(pointerType(), nonRopeData16Bit, substringData16Bit);
+        ValueFromBlock compare16BitResult = m_out.anchor(emitCompare(m_heaps.characters16, data16Bit, asByteSpan(std::span { characters16 }.first(length))));
+        m_out.jump(continuation);
+
+        m_out.appendTo(falseCase, slowCase);
+        ValueFromBlock falseResult = m_out.anchor(m_out.booleanFalse);
+        m_out.jump(continuation);
+
+        m_out.appendTo(slowCase, continuation);
+        ValueFromBlock slowResult = m_out.anchor(callStringEqualThunk(jsString, constantJSString));
         m_out.jump(continuation);
 
         m_out.appendTo(continuation, lastNext);
-        return m_out.phi(Int32, trueResult, falseResult, slowResult);
+        return m_out.phi(Int32, compare8BitResult, compare16BitResult, falseResult, slowResult);
     }
 
     enum ScratchFPRUsage {
@@ -22747,8 +23671,8 @@ IGNORE_CLANG_WARNINGS_END
                     exceptionHandle->scheduleExitCreation(params)->jumps(jit);
 
                 auto generator = Box<BinaryArithOpGenerator>::create(
-                    leftOperand, rightOperand, JSValueRegs(params[0].gpr()),
-                    JSValueRegs(params[1].gpr()), JSValueRegs(params[2].gpr()),
+                    leftOperand, rightOperand, params[0].gpr(),
+                    params[1].gpr(), params[2].gpr(),
                     params.fpScratch(0), params.fpScratch(1), params.gpScratch(0),
                     scratchFPRUsage == NeedScratchFPR ? params.fpScratch(2) : InvalidFPRReg);
 
@@ -22786,7 +23710,7 @@ IGNORE_CLANG_WARNINGS_END
     {
         Node* node = m_node;
 
-        DFG_ASSERT(m_graph, node, node->isBinaryUseKind(UntypedUse) || node->isBinaryUseKind(AnyBigIntUse) || node->isBinaryUseKind(BigInt32Use));
+        DFG_ASSERT(m_graph, node, node->isBinaryUseKind(UntypedUse));
         LValue left = lowJSValue(node->child1(), ManualOperandSpeculation);
         LValue right = lowJSValue(node->child2(), ManualOperandSpeculation);
         speculate(node, node->child1());
@@ -22817,12 +23741,12 @@ IGNORE_CLANG_WARNINGS_END
                 auto generator = [&] {
                     if constexpr (BinaryBitOpGenerator::needsScratchGPR) {
                         return Box<BinaryBitOpGenerator>::create(
-                            leftOperand, rightOperand, JSValueRegs(params[0].gpr()),
-                            JSValueRegs(params[1].gpr()), JSValueRegs(params[2].gpr()), params.gpScratch(0));
+                            leftOperand, rightOperand, params[0].gpr(),
+                            params[1].gpr(), params[2].gpr(), params.gpScratch(0));
                     } else {
                         return Box<BinaryBitOpGenerator>::create(
-                            leftOperand, rightOperand, JSValueRegs(params[0].gpr()),
-                            JSValueRegs(params[1].gpr()), JSValueRegs(params[2].gpr()));
+                            leftOperand, rightOperand, params[0].gpr(),
+                            params[1].gpr(), params[2].gpr());
                     }
                 }();
 
@@ -22881,8 +23805,8 @@ IGNORE_CLANG_WARNINGS_END
                     exceptionHandle->scheduleExitCreation(params)->jumps(jit);
 
                 auto generator = Box<JITRightShiftGenerator>::create(
-                    leftOperand, rightOperand, JSValueRegs(params[0].gpr()),
-                    JSValueRegs(params[1].gpr()), JSValueRegs(params[2].gpr()),
+                    leftOperand, rightOperand, params[0].gpr(),
+                    params[1].gpr(), params[2].gpr(),
                     params.fpScratch(0), params.gpScratch(0), shiftType);
 
                 generator->generateFastPath(jit);
@@ -23332,9 +24256,17 @@ IGNORE_CLANG_WARNINGS_END
                     staticVectorLength = vectorLengthConst;
                 }
             }
-        } else {
-            // We don't compute the optimal vector length for new Array(blah) where blah is not
-            // statically known, since the compute effort of doing it here is probably not worth it.
+        }
+
+        bool slowPathCanRecomputeVectorLength = vectorLength == publicLength
+            || (staticVectorLengthFromPublicLength && staticVectorLength && staticVectorLength.value() == staticVectorLengthFromPublicLength.value());
+
+        if (!staticVectorLength) {
+            // Apply the same minimum vector length as Butterfly::optimalContiguousVectorLength so that the
+            // C++ slow path allocates from the same size class and refills this allocator.
+            vectorLength = m_out.select(m_out.isZero32(vectorLength),
+                m_out.constInt32(BASE_CONTIGUOUS_VECTOR_LEN_EMPTY),
+                m_out.select(m_out.below(vectorLength, m_out.constInt32(BASE_CONTIGUOUS_VECTOR_LEN)), m_out.constInt32(BASE_CONTIGUOUS_VECTOR_LEN), vectorLength));
         }
 
         ValueFromBlock noButterfly = m_out.anchor(m_out.intPtrZero);
@@ -23391,8 +24323,7 @@ IGNORE_CLANG_WARNINGS_END
 
         VM& vm = this->vm();
         LValue slowResultValue = nullptr;
-        if (vectorLength == publicLength
-            || (staticVectorLengthFromPublicLength && staticVectorLength && staticVectorLength.value() == staticVectorLengthFromPublicLength.value())) {
+        if (slowPathCanRecomputeVectorLength) {
             slowResultValue = lazySlowPath(
                 [=, &vm] (const Vector<Location>& locations) -> RefPtr<LazySlowPath::Generator> {
                     return createLazyCallGenerator(vm,
@@ -23528,8 +24459,6 @@ IGNORE_CLANG_WARNINGS_END
             //     result = !!unboxInt32(value)
             // } else if (value is number) {
             //     result = !!unboxDouble(value)
-            // } else if (value is BigInt32) {
-            //     result = (value != BigInt32Tag)
             // } else {
             //     result = value == jsTrue
             // }
@@ -23544,10 +24473,6 @@ IGNORE_CLANG_WARNINGS_END
             LBasicBlock notInt32Case = m_out.newBlock();
             LBasicBlock doubleCase = m_out.newBlock();
             LBasicBlock notDoubleCase = m_out.newBlock();
-#if USE(BIGINT32)
-            LBasicBlock bigInt32Case = m_out.newBlock();
-            LBasicBlock notBigInt32Case = m_out.newBlock();
-#endif
             LBasicBlock continuation = m_out.newBlock();
 
             Vector<ValueFromBlock> results;
@@ -23618,21 +24543,7 @@ IGNORE_CLANG_WARNINGS_END
             results.append(m_out.anchor(doubleIsTruthy));
             m_out.jump(continuation);
 
-#if USE(BIGINT32)
-            m_out.appendTo(notDoubleCase, bigInt32Case);
-            m_out.branch(
-                isBigInt32(value, provenType(edge) & ~SpecCell),
-                unsure(bigInt32Case), unsure(notBigInt32Case));
-
-            m_out.appendTo(bigInt32Case, notBigInt32Case);
-            LValue bigInt32NotZero = m_out.notEqual(value, m_out.constInt64(JSValue::BigInt32Tag));
-            results.append(m_out.anchor(bigInt32NotZero));
-            m_out.jump(continuation);
-
-            m_out.appendTo(notBigInt32Case, continuation);
-#else
             m_out.appendTo(notDoubleCase, continuation);
-#endif
             LValue miscIsTruthy = m_out.equal(
                 value, m_out.constInt64(JSValue::encode(jsBoolean(true))));
             results.append(m_out.anchor(miscIsTruthy));
@@ -23642,7 +24553,7 @@ IGNORE_CLANG_WARNINGS_END
             return m_out.phi(Int32, results);
         }
         default:
-            DFG_CRASH(m_graph, m_node, "Bad use kind");
+            DFG_CRASH(m_graph, m_node, "Bad use kind"_s);
             return nullptr;
         }
     }
@@ -23914,20 +24825,11 @@ IGNORE_CLANG_WARNINGS_END
             unsure(concatRopeBlock), unsure(isSubstringBlock));
 
         m_out.appendTo(isSubstringBlock, substringBlock);
-        m_out.branch(
-            m_out.testIsZeroPtr(fiber0, m_out.constIntPtr(JSRopeString::is8BitInPointer)),
-            unsure(concatRopeBlock), unsure(substringBlock));
+        auto [baseImpl, substringOffset] = substringRopeBaseImplAndOffset(string);
+        m_out.branch(isNot8BitStringImpl(baseImpl), unsure(concatRopeBlock), unsure(substringBlock));
 
         m_out.appendTo(substringBlock, concatRopeBlock);
-        LValue packedLengthAndBaseLower = m_out.load64(string, m_heaps.JSRopeString_fiber1);
-        LValue packedBaseUpperAndOffset = m_out.load64(string, m_heaps.JSRopeString_fiber2);
-        LValue substringBase = m_out.bitOr(
-            m_out.lShr(packedLengthAndBaseLower, m_out.constInt32(32)),
-            m_out.shl(m_out.bitAnd(packedBaseUpperAndOffset, m_out.constInt64(0xffff)), m_out.constInt32(32)));
-        LValue substringOffset = m_out.lShr(packedBaseUpperAndOffset, m_out.constInt32(16));
-        LValue baseImpl = m_out.loadPtr(substringBase, m_heaps.JSString_value);
-        ValueFromBlock substringBuffer = m_out.anchor(
-            m_out.add(m_out.loadPtr(baseImpl, m_heaps.StringImpl_data), substringOffset));
+        ValueFromBlock substringBuffer = m_out.anchor(m_out.add(m_out.loadPtr(baseImpl, m_heaps.StringImpl_data), substringOffset));
         ValueFromBlock substringLength = m_out.anchor(m_out.load32NonNegative(string, m_heaps.JSRopeString_length));
         m_out.jump(binarySwitchBlock);
 
@@ -24004,7 +24906,7 @@ IGNORE_CLANG_WARNINGS_END
         {
         }
 
-        bool NODELETE operator<(const CharacterCase& other) const
+        NODELETE bool operator<(const CharacterCase& other) const
         {
             return character < other.character;
         }
@@ -24151,8 +25053,7 @@ IGNORE_CLANG_WARNINGS_END
             weakPointer(globalObject), m_out.constIntPtr(&unlinkedTable), string);
 
         Vector<SwitchCase> cases;
-        // These may be negative, or zero, or probably other stuff, too. We don't want to mess with HashSet's corner cases and we don't really care about throughput here.
-        UncheckedKeyHashSet<GenericHashKey<int32_t>> alreadyHandled;
+        HashSet<int32_t> alreadyHandled;
         for (unsigned i = 0; i < data->cases.size(); ++i) {
             // FIXME: The fact that we're using the bytecode's switch table means that the
             // following DFG IR transformation would be invalid.
@@ -24220,7 +25121,7 @@ IGNORE_CLANG_WARNINGS_END
     //     });
     // m_out.appendTo(continuation, lastNext);
     template<typename Functor>
-    void buildTypeOf(Edge child, LValue value, const Functor& functor)
+    void buildTypeOf(Edge child, LValue value, NOESCAPE const Functor& functor)
     {
         JSGlobalObject* globalObject = m_graph.globalObjectFor(m_origin.semantic);
 
@@ -24244,8 +25145,6 @@ IGNORE_CLANG_WARNINGS_END
         //     }
         // } else if (is number) {
         //     return number
-        // } else if (is bigint32) {
-        //     return bigint
         // } else if (is null) {
         //     return object
         // } else if (is boolean) {
@@ -24275,9 +25174,6 @@ IGNORE_CLANG_WARNINGS_END
         LBasicBlock notCellCase = m_out.newBlock();
         LBasicBlock numberCase = m_out.newBlock();
         LBasicBlock notNumberCase = m_out.newBlock();
-#if USE(BIGINT32)
-        LBasicBlock notBigInt32Case = m_out.newBlock();
-#endif
         LBasicBlock notNullCase = m_out.newBlock();
         LBasicBlock booleanCase = m_out.newBlock();
         LBasicBlock undefinedCase = m_out.newBlock();
@@ -24358,14 +25254,7 @@ IGNORE_CLANG_WARNINGS_END
         m_out.appendTo(numberCase, notNumberCase);
         functor(TypeofType::Number);
 
-#if USE(BIGINT32)
-        m_out.appendTo(notNumberCase, notBigInt32Case);
-        m_out.branch(isBigInt32(value, provenType(child) & ~SpecCell), unsure(bigIntCase), unsure(notBigInt32Case));
-
-        m_out.appendTo(notBigInt32Case, notNullCase);
-#else
         m_out.appendTo(notNumberCase, notNullCase);
-#endif
         LValue isNull;
         if (provenType(child) & SpecOther)
             isNull = m_out.equal(value, m_out.constInt64(JSValue::ValueNull));
@@ -24407,7 +25296,7 @@ IGNORE_CLANG_WARNINGS_END
         case 4:
             return m_out.load32(pointer);
         default:
-            DFG_CRASH(m_graph, m_node, "Bad element size");
+            DFG_CRASH(m_graph, m_node, "Bad element size"_s);
         }
     }
 
@@ -24422,7 +25311,7 @@ IGNORE_CLANG_WARNINGS_END
             case 4:
                 return Output::Store32;
             default:
-                DFG_CRASH(m_graph, m_node, "Bad element size");
+                DFG_CRASH(m_graph, m_node, "Bad element size"_s);
                 return Output::Store32;
             }
         }
@@ -24433,7 +25322,7 @@ IGNORE_CLANG_WARNINGS_END
             return Output::StoreDouble;
         case TypeFloat16:
         default:
-            DFG_CRASH(m_graph, m_node, "Bad typed array type");
+            DFG_CRASH(m_graph, m_node, "Bad typed array type"_s);
         }
     }
 
@@ -24495,25 +25384,10 @@ IGNORE_CLANG_WARNINGS_END
             }
 #endif
 
-            LBasicBlock atLeastZero = m_out.newBlock();
-            LBasicBlock continuation = m_out.newBlock();
-
-            Vector<ValueFromBlock, 2> intValues;
-            intValues.append(m_out.anchor(m_out.int32Zero));
-            m_out.branch(
+            valueAsInt32 = m_out.select(
                 m_out.lessThan(value, zero),
-                unsure(continuation), unsure(atLeastZero));
-
-            LBasicBlock lastNext = m_out.appendTo(atLeastZero, continuation);
-
-            intValues.append(m_out.anchor(m_out.select(
-                m_out.greaterThan(value, byteMax),
-                m_out.constInt32(255),
-                valueAsInt32)));
-            m_out.jump(continuation);
-
-            m_out.appendTo(continuation, lastNext);
-            valueAsInt32 = m_out.phi(Int32, intValues);
+                m_out.int32Zero,
+                m_out.select(m_out.greaterThan(value, byteMax), m_out.constInt32(255), valueAsInt32));
         }
         return valueAsInt32;
     }
@@ -24568,7 +25442,7 @@ IGNORE_CLANG_WARNINGS_END
         }
 
         default:
-            DFG_CRASH(m_graph, m_node, "Bad use kind");
+            DFG_CRASH(m_graph, m_node, "Bad use kind"_s);
             return nullptr;
         }
     }
@@ -24587,14 +25461,15 @@ IGNORE_CLANG_WARNINGS_END
         }
 #endif
 
+#if CPU(X86_64)
         auto sensibleDoubleToInt32 = [&](LValue doubleValue) -> LValue {
             LBasicBlock slowPath = m_out.newBlock();
             LBasicBlock continuation = m_out.newBlock();
 
-            LValue fastResultValue = m_out.doubleToInt32(doubleValue);
-            ValueFromBlock fastResult = m_out.anchor(fastResultValue);
+            LValue fastResult64 = m_out.doubleToInt64(doubleValue);
+            ValueFromBlock fastResult = m_out.anchor(m_out.castToInt32(fastResult64));
             m_out.branch(
-                m_out.equal(fastResultValue, m_out.constInt32(0x80000000)),
+                m_out.equal(fastResult64, m_out.constInt64(std::numeric_limits<int64_t>::min())),
                 rarely(slowPath), usually(continuation));
 
             LBasicBlock lastNext = m_out.appendTo(slowPath, continuation);
@@ -24607,6 +25482,7 @@ IGNORE_CLANG_WARNINGS_END
 
         if (hasSensibleDoubleToInt())
             return sensibleDoubleToInt32(doubleValue);
+#endif
 
         auto doubleToInt32WithLimits = [&](LValue doubleValue, double low, double high, bool isSigned = true) {
             LBasicBlock greatEnough = m_out.newBlock();
@@ -24828,7 +25704,7 @@ IGNORE_CLANG_WARNINGS_END
         didAlreadyTerminate();
     }
 
-    void NODELETE didAlreadyTerminate()
+    NODELETE void didAlreadyTerminate()
     {
         m_state.setIsValid(false);
     }
@@ -24865,7 +25741,7 @@ IGNORE_CLANG_WARNINGS_END
             simulatedTypeCheck(edge, SpecInt32Only);
             if (!value.isInt32()) {
                 if (mayHaveTypeCheck(edge.useKind()))
-                    terminate(Uncountable);
+                    terminate(BadType);
                 return m_out.int32Zero;
             }
             LValue result = m_out.constInt32(value.asInt32());
@@ -24906,7 +25782,7 @@ IGNORE_CLANG_WARNINGS_END
         }
 
         if (mayHaveTypeCheck(edge.useKind()))
-            terminate(Uncountable);
+            terminate(BadType);
         return m_out.int32Zero;
     }
 
@@ -24940,7 +25816,7 @@ IGNORE_CLANG_WARNINGS_END
         }
 
         if (mayHaveTypeCheck(edge.useKind()))
-            terminate(Uncountable);
+            terminate(BadType);
         return m_out.int64Zero;
     }
 
@@ -24975,7 +25851,7 @@ IGNORE_CLANG_WARNINGS_END
         case StrictInt52:
             return Int52;
         }
-        DFG_CRASH(m_graph, m_node, "Bad use kind");
+        DFG_CRASH(m_graph, m_node, "Bad use kind"_s);
         return Int52;
     }
 
@@ -24994,7 +25870,7 @@ IGNORE_CLANG_WARNINGS_END
             simulatedTypeCheck(edge, SpecCellCheck);
             if (!value->value().isCell()) {
                 if (mayHaveTypeCheck(edge.useKind()))
-                    terminate(Uncountable);
+                    terminate(BadType);
                 return m_out.intPtrZero;
             }
             LValue result = frozenPointer(value);
@@ -25011,7 +25887,7 @@ IGNORE_CLANG_WARNINGS_END
         }
 
         if (mayHaveTypeCheck(edge.useKind()))
-            terminate(Uncountable);
+            terminate(BadType);
         return m_out.intPtrZero;
     }
 
@@ -25160,11 +26036,6 @@ IGNORE_CLANG_WARNINGS_END
     LValue allocateHeapBigInt64(LValue value, bool isSigned)
     {
         JSGlobalObject* globalObject = m_graph.globalObjectFor(m_origin.semantic);
-#if USE(BIGINT32)
-        if (isSigned)
-            return vmCall(Int64, operationInt64ToBigInt, weakPointer(globalObject), value);
-        return vmCall(Int64, operationUInt64ToBigInt, weakPointer(globalObject), value);
-#else
         Structure* structure = vm().bigIntStructure.get();
         uint8_t inlineTypeFlags = structure->typeInfo().inlineTypeFlags();
 
@@ -25221,26 +26092,7 @@ IGNORE_CLANG_WARNINGS_END
 
         m_out.appendTo(continuation, lastNext);
         return m_out.phi(pointerType(), zeroResult, fastResult, slowResult);
-#endif
     }
-
-#if USE(BIGINT32)
-    LValue lowBigInt32(Edge edge, OperandSpeculationMode mode = AutomaticOperandSpeculation)
-    {
-        ASSERT_UNUSED(mode, mode == ManualOperandSpeculation || edge.useKind() == BigInt32Use);
-
-        LoweredNodeValue value = m_jsValueValues.get(edge.node());
-        if (isValid(value)) {
-            LValue result = value.value();
-            FTL_TYPE_CHECK(jsValueValue(result), edge, SpecBigInt32, isNotBigInt32(result));
-            return result;
-        }
-
-        if (mayHaveTypeCheck(edge.useKind()))
-            terminate(Uncountable);
-        return m_out.bigInt32Zero;
-    }
-#endif
 
     LValue lowNonNullObject(Edge edge, OperandSpeculationMode mode = AutomaticOperandSpeculation)
     {
@@ -25260,7 +26112,7 @@ IGNORE_CLANG_WARNINGS_END
             simulatedTypeCheck(edge, SpecBoolean);
             if (!value.isBoolean()) {
                 if (mayHaveTypeCheck(edge.useKind()))
-                    terminate(Uncountable);
+                    terminate(BadType);
                 return m_out.booleanFalse;
             }
             LValue result = m_out.constBool(value.asBoolean());
@@ -25285,7 +26137,7 @@ IGNORE_CLANG_WARNINGS_END
         }
 
         if (mayHaveTypeCheck(edge.useKind()))
-            terminate(Uncountable);
+            terminate(BadType);
         return m_out.booleanFalse;
     }
 
@@ -25297,7 +26149,7 @@ IGNORE_CLANG_WARNINGS_END
         if (isValid(value))
             return value.value();
         if (mayHaveTypeCheck(edge.useKind()))
-            terminate(Uncountable);
+            terminate(BadType);
         return m_out.doubleZero;
     }
 
@@ -25331,7 +26183,7 @@ IGNORE_CLANG_WARNINGS_END
             return result;
         }
 
-        DFG_CRASH(m_graph, m_node, makeString("Value not defined: "_s, edge.node()->index()).ascii().data());
+        DFG_CRASH(m_graph, m_node, toUTF8CString("Value not defined: ", edge.node()->index()));
         return nullptr;
     }
 
@@ -25424,6 +26276,13 @@ IGNORE_CLANG_WARNINGS_END
             return proven;
         return m_out.below(jsValue, m_numberTag);
     }
+    LValue areNotBothInt32(LValue left, SpeculatedType leftType, LValue right, SpeculatedType rightType)
+    {
+        if (isProvenValue(leftType, ~SpecInt32Only) || isProvenValue(rightType, ~SpecInt32Only))
+            return m_out.bitOr(isNotInt32(left, leftType), isNotInt32(right, rightType));
+        // A boxed int32 has every bit of m_numberTag set, so both are int32 iff their AND does.
+        return m_out.below(m_out.bitAnd(left, right), m_numberTag);
+    }
     LValue unboxInt32(LValue jsValue)
     {
         return m_out.castToInt32(jsValue);
@@ -25433,84 +26292,16 @@ IGNORE_CLANG_WARNINGS_END
         return m_out.add(m_out.zeroExt(value, Int64), m_numberTag);
     }
 
-#if USE(BIGINT32)
-    LValue isBigInt32(LValue jsValue, SpeculatedType type = SpecFullTop)
-    {
-        if (LValue proven = isProvenValue(type, SpecBigInt32))
-            return proven;
-        return m_out.equal(m_out.bitAnd(jsValue, m_out.constInt64(JSValue::BigInt32Mask)), m_out.constInt64(JSValue::BigInt32Tag));
-    }
-    LValue isNotBigInt32(LValue jsValue, SpeculatedType type = SpecFullTop)
-    {
-        if (LValue proven = isProvenValue(type, ~SpecBigInt32))
-            return proven;
-        return m_out.notEqual(m_out.bitAnd(jsValue, m_out.constInt64(JSValue::BigInt32Mask)), m_out.constInt64(JSValue::BigInt32Tag));
-    }
-    LValue unboxBigInt32(LValue jsValue)
-    {
-        return m_out.castToInt32(m_out.lShr(jsValue, m_out.constInt64(16)));
-    }
-    LValue boxBigInt32(LValue int32Value)
-    {
-        return m_out.bitOr(
-            m_out.shl(m_out.zeroExt(int32Value, B3::Int64), m_out.constInt64(16)),
-            m_out.constInt64(JSValue::BigInt32Tag));
-    }
-    LValue isNotAnyBigInt(LValue jsValue, SpeculatedType type = SpecFullTop)
-    {
-        if (LValue proven = isProvenValue(type, ~SpecBigInt))
-            return proven;
-
-        // if (isBigInt32)
-        //   return false
-        // if (!isCell)
-        //   return true;
-        // return !isHeapBigInt
-        LBasicBlock isBigInt32Case = m_out.newBlock();
-        LBasicBlock isNotBigInt32Case = m_out.newBlock();
-        LBasicBlock isNotCellCase = m_out.newBlock();
-        LBasicBlock isCellCase = m_out.newBlock();
-        LBasicBlock continuation = m_out.newBlock();
-
-        m_out.branch(isBigInt32(jsValue, type), unsure(isBigInt32Case), unsure(isNotBigInt32Case));
-
-        LBasicBlock lastNext = m_out.appendTo(isBigInt32Case, isNotBigInt32Case);
-        ValueFromBlock returnFalse = m_out.anchor(m_out.booleanFalse);
-        m_out.jump(continuation);
-
-        m_out.appendTo(isNotBigInt32Case, isNotCellCase);
-        // FIXME: we should filter the type passed to isCell to account for the previous test that told us we are definitely not a BigInt32.
-        m_out.branch(isCell(jsValue, type), unsure(isCellCase), unsure(isNotCellCase));
-
-        m_out.appendTo(isNotCellCase, isCellCase);
-        ValueFromBlock returnTrue = m_out.anchor(m_out.booleanTrue);
-        m_out.jump(continuation);
-
-        m_out.appendTo(isCellCase, continuation);
-        ValueFromBlock returnIsNotHeapBigInt = m_out.anchor(isNotHeapBigInt(jsValue));
-        m_out.jump(continuation);
-
-        m_out.appendTo(continuation, lastNext);
-        return m_out.phi(Int32, returnFalse, returnTrue, returnIsNotHeapBigInt);
-    }
-#endif // USE(BIGINT32)
-
-    LValue isCellOrMiscOrBigInt32(LValue jsValue, SpeculatedType type = SpecFullTop)
+    LValue isCellOrMisc(LValue jsValue, SpeculatedType type = SpecFullTop)
     {
         SpeculatedType filter = SpecCellCheck | SpecMisc;
-#if USE(BIGINT32)
-        filter |= SpecBigInt32;
-#endif // USE(BIGINT32)
         if (LValue proven = isProvenValue(type, filter))
             return proven;
         return m_out.testIsZero64(jsValue, m_numberTag);
     }
-    LValue isNotCellOrMiscOrBigInt32(LValue jsValue, SpeculatedType type = SpecFullTop)
+    LValue isNotCellOrMisc(LValue jsValue, SpeculatedType type = SpecFullTop)
     {
         SpeculatedType filter = SpecCellCheck | SpecMisc;
-#if USE(BIGINT32)
-        filter |= SpecBigInt32;
-#endif // USE(BIGINT32)
         if (LValue proven = isProvenValue(type, ~filter))
             return proven;
         return m_out.testNonZero64(jsValue, m_numberTag);
@@ -25563,8 +26354,8 @@ IGNORE_CLANG_WARNINGS_END
 
     LValue isStrictInt52(LValue int64Value)
     {
-        LValue added = m_out.add(m_out.constInt64(0x0008000000000000ULL), int64Value);
-        return m_out.testIsZero64(added, m_out.constInt64(0xFFF0000000000000ULL));
+        LValue shiftAmount = m_out.constInt32(64 - JSValue::numberOfInt52Bits);
+        return m_out.equal(m_out.aShr(m_out.shl(int64Value, shiftAmount), shiftAmount), int64Value);
     }
 
     LValue isNotStrictInt52(LValue int64Value)
@@ -25633,13 +26424,13 @@ IGNORE_CLANG_WARNINGS_END
     {
         if (LValue proven = isProvenValue(type, SpecFullNumber))
             return proven;
-        return isNotCellOrMiscOrBigInt32(jsValue);
+        return isNotCellOrMisc(jsValue);
     }
     LValue isNotNumber(LValue jsValue, SpeculatedType type = SpecFullTop)
     {
         if (LValue proven = isProvenValue(type, ~SpecFullNumber))
             return proven;
-        return isCellOrMiscOrBigInt32(jsValue);
+        return isCellOrMisc(jsValue);
     }
 
     LValue isNotCell(LValue jsValue, SpeculatedType type = SpecFullTop)
@@ -25686,12 +26477,14 @@ IGNORE_CLANG_WARNINGS_END
     }
     LValue unboxBoolean(LValue jsValue)
     {
-        // We want to use a cast that guarantees that B3 knows that even the integer
-        // value is just 0 or 1. But for now we do it the direct way.
-        return m_out.notZero64(m_out.bitAnd(jsValue, m_out.constInt64(1)));
+        // An Int32 BitAnd with 1 is something B3 knows to be 0 or 1, which lets it fold later tests of it.
+        return m_out.bitAnd(m_out.castToInt32(jsValue), m_out.int32One);
     }
     LValue boxBoolean(LValue value)
     {
+        static_assert(JSValue::ValueTrue == JSValue::ValueFalse + 1);
+        if (value->returnsBool())
+            return m_out.add(m_out.zeroExt(value, Int64), m_out.constInt64(JSValue::ValueFalse));
         return m_out.select(
             value, m_out.constInt64(JSValue::ValueTrue), m_out.constInt64(JSValue::ValueFalse));
     }
@@ -25713,7 +26506,7 @@ IGNORE_CLANG_WARNINGS_END
             m_out.constInt64(JSValue::ValueNull));
     }
 
-    LValue NODELETE isProvenValue(SpeculatedType provenType, SpeculatedType wantedType)
+    NODELETE LValue isProvenValue(SpeculatedType provenType, SpeculatedType wantedType)
     {
         if (!(provenType & ~wantedType))
             return m_out.booleanTrue;
@@ -25831,14 +26624,6 @@ IGNORE_CLANG_WARNINGS_END
         case BooleanUse:
             speculateBoolean(edge);
             break;
-#if USE(BIGINT32)
-        case BigInt32Use:
-            speculateBigInt32(edge);
-            break;
-        case AnyBigIntUse:
-            speculateAnyBigInt(edge);
-            break;
-#endif // USE(BIGINT32)
         case HeapBigIntUse:
             speculateHeapBigInt(edge);
             break;
@@ -25876,7 +26661,7 @@ IGNORE_CLANG_WARNINGS_END
             speculateSetIteratorObject(edge);
             break;
         default:
-            DFG_CRASH(m_graph, m_node, "Unsupported speculation use kind");
+            DFG_CRASH(m_graph, m_node, "Unsupported speculation use kind"_s);
         }
     }
 
@@ -25904,14 +26689,7 @@ IGNORE_CLANG_WARNINGS_END
 
     void speculateNotCellNorBigInt(Edge edge)
     {
-#if USE(BIGINT32)
-        if (!m_interpreter.needsTypeCheck(edge))
-            return;
-        LValue nonCell = lowNotCell(edge);
-        FTL_TYPE_CHECK(jsValueValue(nonCell), edge, ~SpecCellCheck & ~SpecBigInt, isBigInt32(nonCell));
-#else
         speculateNotCell(edge);
-#endif
     }
 
     void speculateNotDouble(Edge edge)
@@ -25972,7 +26750,7 @@ IGNORE_CLANG_WARNINGS_END
 
         LBasicBlock lastNext = m_out.appendTo(isNotInt32, isCellBlock);
         FTL_TYPE_CHECK(jsValueValue(value), edge, ~SpecFullDouble, isNumber(value));
-        m_out.branch(isCell(value, provenType(edge)), unsure(isCellBlock), unsure(continuation));
+        m_out.branch(isCell(value, provenType(edge) & ~SpecFullNumber), unsure(isCellBlock), unsure(continuation));
 
         m_out.appendTo(isCellBlock, continuation);
 
@@ -26144,26 +26922,6 @@ IGNORE_CLANG_WARNINGS_END
             m_out.constInt32(SymbolType));
     }
 
-    LValue isNotHeapBigIntUnknownWhetherCell(LValue value, SpeculatedType type = SpecFullTop)
-    {
-        if (LValue proven = isProvenValue(type, ~SpecHeapBigInt))
-            return proven;
-
-        LBasicBlock isCellCase = m_out.newBlock();
-        LBasicBlock continuation = m_out.newBlock();
-
-        ValueFromBlock defaultToTrue = m_out.anchor(m_out.booleanTrue);
-        m_out.branch(isCell(value, type), unsure(isCellCase), unsure(continuation));
-
-        LBasicBlock lastNext = m_out.appendTo(isCellCase, continuation);
-        ValueFromBlock returnForCell = m_out.anchor(isNotHeapBigInt(value, type));
-        m_out.jump(continuation);
-
-        m_out.appendTo(continuation, lastNext);
-        LValue result = m_out.phi(Int32, defaultToTrue, returnForCell);
-        return result;
-    }
-
     LValue isNotHeapBigInt(LValue cell, SpeculatedType type = SpecFullTop)
     {
         if (LValue proven = isProvenValue(type & SpecCell, ~SpecHeapBigInt))
@@ -26201,7 +26959,7 @@ IGNORE_CLANG_WARNINGS_END
             case Array::OriginalArray:
             case Array::OriginalNonCopyOnWriteArray:
             case Array::OriginalCopyOnWriteArray:
-                DFG_CRASH(m_graph, m_node, "Unexpected original array");
+                DFG_CRASH(m_graph, m_node, "Unexpected original array"_s);
                 return nullptr;
 
             case Array::Array:
@@ -26244,7 +27002,7 @@ IGNORE_CLANG_WARNINGS_END
             case Array::OriginalArray:
             case Array::OriginalNonCopyOnWriteArray:
             case Array::OriginalCopyOnWriteArray:
-                DFG_CRASH(m_graph, m_node, "Unexpected original array");
+                DFG_CRASH(m_graph, m_node, "Unexpected original array"_s);
                 return nullptr;
 
             case Array::Array:
@@ -26276,7 +27034,7 @@ IGNORE_CLANG_WARNINGS_END
         default:
             break;
         }
-        DFG_CRASH(m_graph, m_node, "Corrupt array class");
+        DFG_CRASH(m_graph, m_node, "Corrupt array class"_s);
     }
 
     LValue isArrayTypeForCheckArray(LValue cell, ArrayMode arrayMode)
@@ -26701,20 +27459,6 @@ IGNORE_CLANG_WARNINGS_END
         speculateHeapBigInt(edge, lowCell(edge));
     }
 
-#if USE(BIGINT32)
-    void speculateBigInt32(Edge edge)
-    {
-        LValue value = lowJSValue(edge, ManualOperandSpeculation);
-        FTL_TYPE_CHECK(jsValueValue(value), edge, SpecBigInt32, isNotBigInt32(value));
-    }
-
-    void speculateAnyBigInt(Edge edge)
-    {
-        LValue value = lowJSValue(edge, ManualOperandSpeculation);
-        FTL_TYPE_CHECK(jsValueValue(value), edge, SpecBigInt, isNotAnyBigInt(value));
-    }
-#endif
-
     void speculateNonNullObject(Edge edge, LValue cell)
     {
         FTL_TYPE_CHECK(jsValueValue(cell), edge, SpecObject, isNotObject(cell));
@@ -26753,8 +27497,8 @@ IGNORE_CLANG_WARNINGS_END
         LBasicBlock lastNext = m_out.appendTo(intOrNaNCase, continuation);
 
         typeCheck(
-            jsValueValue(value), m_node->child1(), SpecBytecodeRealNumber,
-            isNotInt32(value, provenType(m_node->child1()) & ~SpecDoubleReal));
+            jsValueValue(value), edge, SpecBytecodeRealNumber,
+            isNotInt32(value, provenType(edge) & ~SpecDoubleReal));
         m_out.jump(continuation);
 
         m_out.appendTo(continuation, lastNext);
@@ -27011,7 +27755,7 @@ IGNORE_CLANG_WARNINGS_END
         callPreflight(codeOriginDescriptionOfCallSite());
     }
 
-    CodeOrigin NODELETE codeOriginDescriptionOfCallSite() const
+    CodeOrigin codeOriginDescriptionOfCallSite() const
     {
         CodeOrigin codeOrigin = m_origin.semantic;
         switch (m_node->op()) {
@@ -27152,7 +27896,7 @@ IGNORE_CLANG_WARNINGS_END
                 if (m_node) {
                     switch (mayExit(m_graph, m_node)) {
                     case DoesNotExit:
-                        DFG_CRASH(m_graph, m_node, "Generating OSR exit while node says DoesNotExit");
+                        DFG_CRASH(m_graph, m_node, "Generating OSR exit while node says DoesNotExit"_s);
                         break;
                     case ExitsForExceptions:
                         DFG_ASSERT(m_graph, m_node, isExceptionHandler);
@@ -27163,7 +27907,7 @@ IGNORE_CLANG_WARNINGS_END
                 }
             }
         }
-        return &m_ftlState.jitCode->osrExitDescriptors.alloc(lowValue.format(), profile);
+        return &m_ftlState.jitCode->appendOSRExitDescriptor(lowValue.format(), profile);
     }
 
     void appendOSRExit(
@@ -27286,7 +28030,7 @@ IGNORE_CLANG_WARNINGS_END
         AvailabilityMap availabilityMap = this->availabilityMap();
         availabilityMap.pruneByLiveness(m_graph, exitOrigin);
 
-        UncheckedKeyHashMap<Node*, ExitTimeObjectMaterialization*> map;
+        HashMap<Node*, ExitTimeObjectMaterialization*> map;
         availabilityMap.forEachAvailability(
             [&] (Availability availability) {
                 if (!availability.shouldUseNode())
@@ -27313,7 +28057,7 @@ IGNORE_CLANG_WARNINGS_END
             if (Options::validateFTLOSRExitLiveness()) [[unlikely]] {
                 if (m_graph.m_plan.mode() != JITCompilationMode::FTLForOSREntry) {
                     if (availability.isDead() && m_graph.isLiveInBytecode(operand, exitOrigin))
-                        DFG_CRASH(m_graph, m_node, toCString("Live bytecode local not available: operand = ", operand, ", availability = ", availability, ", origin = ", exitOrigin).data());
+                        DFG_CRASH(m_graph, m_node, toUTF8CString("Live bytecode local not available: operand = ", operand, ", availability = ", availability, ", origin = ", exitOrigin));
                 }
             }
             ExitValue exitValue = exitValueForAvailability(arguments, map, availability);
@@ -27327,7 +28071,7 @@ IGNORE_CLANG_WARNINGS_END
             Node* node = heapPair.key.base();
             ExitTimeObjectMaterialization* materialization = map.get(node);
             if (!materialization)
-                DFG_CRASH(m_graph, m_node, toCString("Could not find materialization for ", node, " in ", availabilityMap).data());
+                DFG_CRASH(m_graph, m_node, toUTF8CString("Could not find materialization for ", node, " in ", availabilityMap));
 
             ExitValue exitValue = exitValueForAvailability(arguments, map, heapPair.value);
             if (exitValue.hasIndexInStackmapLocations())
@@ -27350,7 +28094,7 @@ IGNORE_CLANG_WARNINGS_END
     }
 
     ExitValue exitValueForAvailability(
-        StackmapArgumentList& arguments, const UncheckedKeyHashMap<Node*, ExitTimeObjectMaterialization*>& map,
+        StackmapArgumentList& arguments, const HashMap<Node*, ExitTimeObjectMaterialization*>& map,
         Availability availability)
     {
         FlushedAt flush = availability.flushedAt();
@@ -27380,12 +28124,12 @@ IGNORE_CLANG_WARNINGS_END
             return ExitValue::inJSStackAsDouble(flush.virtualRegister());
         }
 
-        DFG_CRASH(m_graph, m_node, "Invalid flush format");
+        DFG_CRASH(m_graph, m_node, "Invalid flush format"_s);
         return ExitValue::dead();
     }
 
     ExitValue exitValueForNode(
-        StackmapArgumentList& arguments, const UncheckedKeyHashMap<Node*, ExitTimeObjectMaterialization*>& map,
+        StackmapArgumentList& arguments, const HashMap<Node*, ExitTimeObjectMaterialization*>& map,
         Node* node)
     {
         // NOTE: In FTL->B3, we cannot generate code here, because m_output is positioned after the
@@ -27442,7 +28186,7 @@ IGNORE_CLANG_WARNINGS_END
         if (isValid(value))
             return exitArgument(arguments, DataFormatStorage, value.value());
 
-        DFG_CRASH(m_graph, m_node, toCString("Cannot find value for node: ", node).data());
+        DFG_CRASH(m_graph, m_node, toUTF8CString("Cannot find value for node: ", node));
         return ExitValue::dead();
     }
 
@@ -27481,7 +28225,7 @@ IGNORE_CLANG_WARNINGS_END
             return exitArgument(arguments, DataFormatJS, boxBoolean(value.value()));
 
         // Doubles and Int52 have been converted by ValueRep()
-        DFG_CRASH(m_graph, m_node, toCString("Cannot find value for node: ", node).data());
+        DFG_CRASH(m_graph, m_node, toUTF8CString("Cannot find value for node: ", node));
     }
 
     void setInt32(Node* node, LValue value)
@@ -27508,7 +28252,7 @@ IGNORE_CLANG_WARNINGS_END
             return;
         }
 
-        DFG_CRASH(m_graph, m_node, "Corrupt int52 kind");
+        DFG_CRASH(m_graph, m_node, "Corrupt int52 kind"_s);
     }
     void setJSValue(Node* node, LValue value)
     {
@@ -27526,7 +28270,7 @@ IGNORE_CLANG_WARNINGS_END
     {
         m_doubleValues.set(node, LoweredNodeValue(value, m_highBlock));
     }
-    void NODELETE setTuple(Node* tuple, unsigned index, LValue value)
+    NODELETE void setTuple(Node* tuple, unsigned index, LValue value)
     {
         ASSERT(index < tuple->tupleSize());
         m_tupleValues.at(tuple->tupleOffset() + index) = LoweredNodeValue(value, m_highBlock);
@@ -27564,12 +28308,12 @@ IGNORE_CLANG_WARNINGS_END
     {
         setDouble(m_node, value);
     }
-    void NODELETE setTuple(unsigned index, LValue value)
+    NODELETE void setTuple(unsigned index, LValue value)
     {
         setTuple(m_node, index, value);
     }
 
-    bool NODELETE isValid(const LoweredNodeValue& value)
+    NODELETE bool isValid(const LoweredNodeValue& value)
     {
         if (!value)
             return false;
@@ -27602,9 +28346,10 @@ IGNORE_CLANG_WARNINGS_END
     LValue toIntegerOrInfinity(LValue doubleValue)
     {
         // https://tc39.es/ecma262/#sec-tointegerorinfinity
-        // 1. If value is either of +0, -0, or NaN, return +0
-        // 2. Otherwise, return trunc(value)
-        return m_out.select(m_out.doubleNotEqualAndOrdered(doubleValue, m_out.doubleZero), m_out.doubleTrunc(doubleValue), m_out.doubleZero);
+        // 1. If value is NaN, return +0
+        // 2. Let integer be truncate(value). If integer is -0, return +0. Otherwise, return integer
+        LValue truncated = m_out.doubleTrunc(doubleValue);
+        return m_out.select(m_out.doubleNotEqualAndOrdered(truncated, m_out.doubleZero), truncated, m_out.doubleZero);
     }
 
     void addWeakReference(JSCell* target)
@@ -27744,7 +28489,10 @@ IGNORE_CLANG_WARNINGS_END
         unsigned nodeIndex = node ? node->index() : UINT_MAX;
 #if !ASSERT_ENABLED
         auto nodeOp = node ? node->op() : LastNodeType;
-        m_out.patchpoint(Void)->setGenerator(
+        PatchpointValue* patchpoint = m_out.patchpoint(Void);
+        patchpoint->clobber(RegisterSet::macroClobberedGPRs());
+        patchpoint->clobber(RegisterSet { GPRInfo::regT0, GPRInfo::regT1, GPRInfo::regT2 });
+        patchpoint->setGenerator(
             [=] (CCallHelpers& jit, const StackmapGenerationParams&) {
                 AllowMacroScratchRegisterUsage allowScratch(jit);
 
@@ -27792,10 +28540,10 @@ IGNORE_CLANG_WARNINGS_END
         return result;
     }
 
-    AvailabilityMap& NODELETE availabilityMap() { return m_availabilityCalculator.m_availability; }
+    NODELETE AvailabilityMap& availabilityMap() { return m_availabilityCalculator.m_availability; }
 
-    VM& NODELETE vm() { return m_graph.m_vm; }
-    CodeBlock* NODELETE codeBlock() { return m_graph.m_codeBlock; }
+    NODELETE VM& vm() { return m_graph.m_vm; }
+    NODELETE CodeBlock* codeBlock() { return m_graph.m_codeBlock; }
 
     Graph& m_graph;
     State& m_ftlState;
@@ -27804,25 +28552,26 @@ IGNORE_CLANG_WARNINGS_END
     Output m_out;
 
     LBasicBlock m_handleExceptions;
-    UncheckedKeyHashMap<DFG::BasicBlock*, LBasicBlock> m_blocks;
+    HashMap<DFG::BasicBlock*, LBasicBlock> m_blocks;
 
     LValue m_callFrame;
     LValue m_vmValue;
     LValue m_captured;
     LValue m_numberTag;
+    LValue m_numberTagAsDouble;
     LValue m_notCellMask;
 
-    UncheckedKeyHashMap<Node*, LoweredNodeValue> m_int32Values;
-    UncheckedKeyHashMap<Node*, LoweredNodeValue> m_strictInt52Values;
-    UncheckedKeyHashMap<Node*, LoweredNodeValue> m_int52Values;
-    UncheckedKeyHashMap<Node*, LoweredNodeValue> m_jsValueValues;
-    UncheckedKeyHashMap<Node*, LoweredNodeValue> m_booleanValues;
-    UncheckedKeyHashMap<Node*, LoweredNodeValue> m_storageValues;
-    UncheckedKeyHashMap<Node*, LoweredNodeValue> m_doubleValues;
+    HashMap<Node*, LoweredNodeValue> m_int32Values;
+    HashMap<Node*, LoweredNodeValue> m_strictInt52Values;
+    HashMap<Node*, LoweredNodeValue> m_int52Values;
+    HashMap<Node*, LoweredNodeValue> m_jsValueValues;
+    HashMap<Node*, LoweredNodeValue> m_booleanValues;
+    HashMap<Node*, LoweredNodeValue> m_storageValues;
+    HashMap<Node*, LoweredNodeValue> m_doubleValues;
 
     Vector<LoweredNodeValue> m_tupleValues;
 
-    UncheckedKeyHashMap<Node*, LValue> m_phis;
+    HashMap<Node*, LValue> m_phis;
 
     LocalOSRAvailabilityCalculator m_availabilityCalculator;
 
@@ -27837,8 +28586,8 @@ IGNORE_CLANG_WARNINGS_END
     Node* m_node;
 
     // These are used for validating AI state.
-    UncheckedKeyHashMap<Node*, NodeSet> m_liveInToNode;
-    UncheckedKeyHashMap<Node*, AbstractValue> m_aiCheckedNodes;
+    HashMap<Node*, NodeSet> m_liveInToNode;
+    HashMap<Node*, AbstractValue> m_aiCheckedNodes;
     String m_graphDump;
 
     LType m_operationResultTuples[LType::numberOfPrimitiveTypes];
@@ -27852,7 +28601,7 @@ void lowerDFGToB3(State& state)
     lowering.lower();
 }
 
-} } // namespace JSC::FTL
+} // namespace JSC::FTL
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 

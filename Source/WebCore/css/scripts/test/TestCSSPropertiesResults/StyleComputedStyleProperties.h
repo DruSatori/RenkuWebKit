@@ -9,9 +9,33 @@ namespace Style {
 
 class ComputedStyleProperties : public ComputedStyleBase {
 public:
+    // 'test-codegen-group-variant-first'
+    NODELETE inline Style::TestEnumeration testCodegenGroupVariantFirst() const;
+    NODELETE Style::TestEnumeration testCodegenGroupVariantFirstOutOfLine() const;
+    inline void setTestCodegenGroupVariantFirst(Style::TestEnumeration);
+    static constexpr Style::TestEnumeration initialTestCodegenGroupVariantFirst();
+
+    // 'test-codegen-group-variant-second'
+    NODELETE inline Style::TestEnumeration testCodegenGroupVariantSecond() const;
+    NODELETE Style::TestEnumeration testCodegenGroupVariantSecondOutOfLine() const;
+    inline void setTestCodegenGroupVariantSecond(Style::TestEnumeration);
+    static constexpr Style::TestEnumeration initialTestCodegenGroupVariantSecond();
+
+    // 'test-codegen-subgroup-variant-first'
+    inline Style::TestEnumeration testCodegenSubgroupVariantFirst() const;
+    Style::TestEnumeration testCodegenSubgroupVariantFirstOutOfLine() const;
+    inline void setTestCodegenSubgroupVariantFirst(Style::TestEnumeration);
+    static constexpr Style::TestEnumeration initialTestCodegenSubgroupVariantFirst();
+
+    // 'test-codegen-subgroup-variant-second'
+    NODELETE inline Style::TestEnumeration testCodegenSubgroupVariantSecond() const;
+    NODELETE Style::TestEnumeration testCodegenSubgroupVariantSecondOutOfLine() const;
+    inline void setTestCodegenSubgroupVariantSecond(Style::TestEnumeration);
+    static constexpr Style::TestEnumeration initialTestCodegenSubgroupVariantSecond();
+
     // 'test-color'
-    inline const Style::Color& NODELETE testColor() const;
-    const Style::Color& NODELETE testColorOutOfLine() const;
+    NODELETE inline const Style::Color& testColor() const;
+    NODELETE const Style::Color& testColorOutOfLine() const;
     inline void setTestColor(Style::Color&&);
     static inline Style::Color initialTestColor();
     inline decltype(auto) testColorResolver() const;
@@ -21,8 +45,8 @@ public:
     WebCore::Color visitedDependentTestColorApplyingColorFilter(OptionSet<PaintBehavior> = { }) const;
 
     // 'test-color-allows-types-absolute'
-    inline const Style::Color& NODELETE testColorAllowsTypesAbsolute() const;
-    const Style::Color& NODELETE testColorAllowsTypesAbsoluteOutOfLine() const;
+    NODELETE inline const Style::Color& testColorAllowsTypesAbsolute() const;
+    NODELETE const Style::Color& testColorAllowsTypesAbsoluteOutOfLine() const;
     inline void setTestColorAllowsTypesAbsolute(Style::Color&&);
     static inline Style::Color initialTestColorAllowsTypesAbsolute();
     inline decltype(auto) testColorAllowsTypesAbsoluteResolver() const;
@@ -32,8 +56,8 @@ public:
     WebCore::Color visitedDependentTestColorAllowsTypesAbsoluteApplyingColorFilter(OptionSet<PaintBehavior> = { }) const;
 
     // 'test-color-property-with-visited-link-support'
-    inline const Style::Color& NODELETE testColorPropertyWithVisitedLinkSupport() const;
-    const Style::Color& NODELETE testColorPropertyWithVisitedLinkSupportOutOfLine() const;
+    NODELETE inline const Style::Color& testColorPropertyWithVisitedLinkSupport() const;
+    NODELETE const Style::Color& testColorPropertyWithVisitedLinkSupportOutOfLine() const;
     inline void setTestColorPropertyWithVisitedLinkSupport(Style::Color&&);
     static inline Style::Color initialTestColorPropertyWithVisitedLinkSupport();
     inline const Style::Color& visitedLinkTestColorPropertyWithVisitedLinkSupport() const;
@@ -53,86 +77,86 @@ public:
     static constexpr Style::TestEnumeration initialTestRenderStyleGetterNodeleteFalse();
 
     // 'test-render-style-has-explicitly-set-policy-all-author-origin'
-    inline Style::Number<> NODELETE testRenderStyleHasExplicitlySetPolicyAllAuthorOrigin() const;
-    Style::Number<> NODELETE testRenderStyleHasExplicitlySetPolicyAllAuthorOriginOutOfLine() const;
+    NODELETE inline Style::Number<> testRenderStyleHasExplicitlySetPolicyAllAuthorOrigin() const;
+    NODELETE Style::Number<> testRenderStyleHasExplicitlySetPolicyAllAuthorOriginOutOfLine() const;
     inline void setTestRenderStyleHasExplicitlySetPolicyAllAuthorOrigin(Style::Number<>);
     static inline Style::Number<> initialTestRenderStyleHasExplicitlySetPolicyAllAuthorOrigin();
     inline bool hasExplicitlySetTestRenderStyleHasExplicitlySetPolicyAllAuthorOrigin() const;
     inline void setHasExplicitlySetTestRenderStyleHasExplicitlySetPolicyAllAuthorOrigin(bool);
 
     // 'test-render-style-has-explicitly-set-policy-all-border-radius'
-    inline Style::Number<> NODELETE testRenderStyleHasExplicitlySetPolicyAllBorderRadius() const;
-    Style::Number<> NODELETE testRenderStyleHasExplicitlySetPolicyAllBorderRadiusOutOfLine() const;
+    NODELETE inline Style::Number<> testRenderStyleHasExplicitlySetPolicyAllBorderRadius() const;
+    NODELETE Style::Number<> testRenderStyleHasExplicitlySetPolicyAllBorderRadiusOutOfLine() const;
     inline void setTestRenderStyleHasExplicitlySetPolicyAllBorderRadius(Style::Number<>);
     static inline Style::Number<> initialTestRenderStyleHasExplicitlySetPolicyAllBorderRadius();
     inline bool hasExplicitlySetTestRenderStyleHasExplicitlySetPolicyAllBorderRadius() const;
     inline void setHasExplicitlySetTestRenderStyleHasExplicitlySetPolicyAllBorderRadius(bool);
 
     // 'test-render-style-has-explicitly-set-policy-value-only'
-    inline Style::Number<> NODELETE testRenderStyleHasExplicitlySetPolicyValueOnly() const;
-    Style::Number<> NODELETE testRenderStyleHasExplicitlySetPolicyValueOnlyOutOfLine() const;
+    NODELETE inline Style::Number<> testRenderStyleHasExplicitlySetPolicyValueOnly() const;
+    NODELETE Style::Number<> testRenderStyleHasExplicitlySetPolicyValueOnlyOutOfLine() const;
     inline void setTestRenderStyleHasExplicitlySetPolicyValueOnly(Style::Number<>);
     static inline Style::Number<> initialTestRenderStyleHasExplicitlySetPolicyValueOnly();
     inline bool hasExplicitlySetTestRenderStyleHasExplicitlySetPolicyValueOnly() const;
     inline void setHasExplicitlySetTestRenderStyleHasExplicitlySetPolicyValueOnly(bool);
 
     // 'test-render-style-storage-one-level-enum'
-    inline Style::TestEnumeration NODELETE testRenderStyleStorageOneLevelEnum() const;
-    Style::TestEnumeration NODELETE testRenderStyleStorageOneLevelEnumOutOfLine() const;
+    NODELETE inline Style::TestEnumeration testRenderStyleStorageOneLevelEnum() const;
+    NODELETE Style::TestEnumeration testRenderStyleStorageOneLevelEnumOutOfLine() const;
     inline void setTestRenderStyleStorageOneLevelEnum(Style::TestEnumeration);
     static constexpr Style::TestEnumeration initialTestRenderStyleStorageOneLevelEnum();
 
     // 'test-render-style-storage-one-level-raw'
-    inline Style::TestRaw NODELETE testRenderStyleStorageOneLevelRaw() const;
-    Style::TestRaw NODELETE testRenderStyleStorageOneLevelRawOutOfLine() const;
+    NODELETE inline Style::TestRaw testRenderStyleStorageOneLevelRaw() const;
+    NODELETE Style::TestRaw testRenderStyleStorageOneLevelRawOutOfLine() const;
     inline void setTestRenderStyleStorageOneLevelRaw(Style::TestRaw);
     static constexpr Style::TestRaw initialTestRenderStyleStorageOneLevelRaw();
 
     // 'test-render-style-storage-one-level-reference'
-    inline const Style::Number<>& NODELETE testRenderStyleStorageOneLevelReference() const;
-    const Style::Number<>& NODELETE testRenderStyleStorageOneLevelReferenceOutOfLine() const;
+    NODELETE inline const Style::Number<>& testRenderStyleStorageOneLevelReference() const;
+    NODELETE const Style::Number<>& testRenderStyleStorageOneLevelReferenceOutOfLine() const;
     inline void setTestRenderStyleStorageOneLevelReference(Style::Number<>&&);
     static inline Style::Number<> initialTestRenderStyleStorageOneLevelReference();
 
     // 'test-render-style-storage-one-level-value'
-    inline Style::Number<> NODELETE testRenderStyleStorageOneLevelValue() const;
-    WEBCORE_EXPORT Style::Number<> NODELETE testRenderStyleStorageOneLevelValueOutOfLine() const;
+    NODELETE inline Style::Number<> testRenderStyleStorageOneLevelValue() const;
+    NODELETE WEBCORE_EXPORT Style::Number<> testRenderStyleStorageOneLevelValueOutOfLine() const;
     inline void setTestRenderStyleStorageOneLevelValue(Style::Number<>);
     static inline Style::Number<> initialTestRenderStyleStorageOneLevelValue();
 
     // 'test-render-style-storage-two-level-enum'
-    inline Style::TestEnumeration NODELETE testRenderStyleStorageTwoLevelEnum() const;
-    Style::TestEnumeration NODELETE testRenderStyleStorageTwoLevelEnumOutOfLine() const;
+    NODELETE inline Style::TestEnumeration testRenderStyleStorageTwoLevelEnum() const;
+    NODELETE Style::TestEnumeration testRenderStyleStorageTwoLevelEnumOutOfLine() const;
     inline void setTestRenderStyleStorageTwoLevelEnum(Style::TestEnumeration);
     static constexpr Style::TestEnumeration initialTestRenderStyleStorageTwoLevelEnum();
 
     // 'test-render-style-storage-two-level-raw'
-    inline Style::TestRaw NODELETE testRenderStyleStorageTwoLevelRaw() const;
-    Style::TestRaw NODELETE testRenderStyleStorageTwoLevelRawOutOfLine() const;
+    NODELETE inline Style::TestRaw testRenderStyleStorageTwoLevelRaw() const;
+    NODELETE Style::TestRaw testRenderStyleStorageTwoLevelRawOutOfLine() const;
     inline void setTestRenderStyleStorageTwoLevelRaw(Style::TestRaw);
     static constexpr Style::TestRaw initialTestRenderStyleStorageTwoLevelRaw();
 
     // 'test-render-style-storage-two-level-reference'
-    inline const Style::Number<>& NODELETE testRenderStyleStorageTwoLevelReference() const;
-    const Style::Number<>& NODELETE testRenderStyleStorageTwoLevelReferenceOutOfLine() const;
+    NODELETE inline const Style::Number<>& testRenderStyleStorageTwoLevelReference() const;
+    NODELETE const Style::Number<>& testRenderStyleStorageTwoLevelReferenceOutOfLine() const;
     inline void setTestRenderStyleStorageTwoLevelReference(Style::Number<>&&);
     static inline Style::Number<> initialTestRenderStyleStorageTwoLevelReference();
 
     // 'test-render-style-storage-two-level-value'
-    inline Style::Number<> NODELETE testRenderStyleStorageTwoLevelValue() const;
-    Style::Number<> NODELETE testRenderStyleStorageTwoLevelValueOutOfLine() const;
+    NODELETE inline Style::Number<> testRenderStyleStorageTwoLevelValue() const;
+    NODELETE Style::Number<> testRenderStyleStorageTwoLevelValueOutOfLine() const;
     inline void setTestRenderStyleStorageTwoLevelValue(Style::Number<>);
     static inline Style::Number<> initialTestRenderStyleStorageTwoLevelValue();
 
     // 'test-logical-property-group-physical-horizontal'
-    inline Style::Number<> NODELETE testLogicalPropertyGroupPhysicalHorizontal() const;
-    Style::Number<> NODELETE testLogicalPropertyGroupPhysicalHorizontalOutOfLine() const;
+    NODELETE inline Style::Number<> testLogicalPropertyGroupPhysicalHorizontal() const;
+    NODELETE Style::Number<> testLogicalPropertyGroupPhysicalHorizontalOutOfLine() const;
     inline void setTestLogicalPropertyGroupPhysicalHorizontal(Style::Number<>);
     static inline Style::Number<> initialTestLogicalPropertyGroupPhysicalHorizontal();
 
     // 'test-logical-property-group-physical-vertical'
-    inline Style::Number<> NODELETE testLogicalPropertyGroupPhysicalVertical() const;
-    Style::Number<> NODELETE testLogicalPropertyGroupPhysicalVerticalOutOfLine() const;
+    NODELETE inline Style::Number<> testLogicalPropertyGroupPhysicalVertical() const;
+    NODELETE Style::Number<> testLogicalPropertyGroupPhysicalVerticalOutOfLine() const;
     inline void setTestLogicalPropertyGroupPhysicalVertical(Style::Number<>);
     static inline Style::Number<> initialTestLogicalPropertyGroupPhysicalVertical();
 
@@ -146,23 +170,20 @@ public:
 
 protected:
     ComputedStyleProperties(ComputedStyleProperties&&) = default;
-    ComputedStyleProperties& operator=(ComputedStyleProperties&&) = default;
 
     inline ComputedStyleProperties(CreateDefaultStyleTag);
     inline ComputedStyleProperties(const ComputedStyleProperties&, CloneTag);
-
-    inline ComputedStyleProperties(ComputedStyleProperties&, ComputedStyleProperties&&);
 };
 
-template<> struct ColorPropertyTraits<PropertyNameConstant<CSSPropertyTestColor>> {
+template<> struct ColorPropertyTraits<PropertyNameConstant<CSSPropertyID::TestColor>> {
     static inline const Color& color(const ComputedStyleProperties&);
 };
 
-template<> struct ColorPropertyTraits<PropertyNameConstant<CSSPropertyTestColorAllowsTypesAbsolute>> {
+template<> struct ColorPropertyTraits<PropertyNameConstant<CSSPropertyID::TestColorAllowsTypesAbsolute>> {
     static inline const Color& color(const ComputedStyleProperties&);
 };
 
-template<> struct ColorPropertyTraits<PropertyNameConstant<CSSPropertyTestColorPropertyWithVisitedLinkSupport>> {
+template<> struct ColorPropertyTraits<PropertyNameConstant<CSSPropertyID::TestColorPropertyWithVisitedLinkSupport>> {
     static inline const Color& color(const ComputedStyleProperties&);
     static inline const Color& visitedLinkColor(const ComputedStyleProperties&);
 };

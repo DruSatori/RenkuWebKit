@@ -55,13 +55,27 @@ RepatchingPropertyInlineCache::RepatchingPropertyInlineCache(AccessType accessTy
 
 RepatchingPropertyInlineCache::~RepatchingPropertyInlineCache() = default;
 
+int32_t PropertyInlineCache::encodeByIdSelfOffset(PropertyOffset offset)
+{
+    if (isInlineOffset(offset))
+        return static_cast<int32_t>(JSObject::offsetOfInlineStorage() + offset * sizeof(EncodedJSValue));
+    return (static_cast<int32_t>(firstOutOfLineOffset) - 2 - offset) * static_cast<int32_t>(sizeof(EncodedJSValue));
+}
+
+PropertyOffset PropertyInlineCache::decodeByIdSelfOffset(int32_t encodedOffset)
+{
+    if (encodedOffset >= 0)
+        return (encodedOffset - static_cast<int32_t>(JSObject::offsetOfInlineStorage())) / static_cast<int32_t>(sizeof(EncodedJSValue));
+    return static_cast<int32_t>(firstOutOfLineOffset) - 2 - encodedOffset / static_cast<int32_t>(sizeof(EncodedJSValue));
+}
+
 void PropertyInlineCache::initGetByIdSelf(const ConcurrentJSLockerBase& locker, CodeBlock* codeBlock, Structure* inlineAccessBaseStructure, PropertyOffset offset)
 {
     ASSERT(m_cacheType == CacheType::Unset);
     ASSERT(hasConstantIdentifier(accessType));
     setCacheType(locker, CacheType::GetByIdSelf);
     m_inlineAccessBaseStructureID.set(codeBlock->vm(), codeBlock, inlineAccessBaseStructure);
-    byIdSelfOffset = offset;
+    setByIdSelfOffset(offset);
 }
 
 void PropertyInlineCache::initArrayLength(const ConcurrentJSLockerBase& locker)
@@ -82,7 +96,7 @@ void PropertyInlineCache::initPutByIdReplace(const ConcurrentJSLockerBase& locke
     ASSERT(hasConstantIdentifier(accessType));
     setCacheType(locker, CacheType::PutByIdReplace);
     m_inlineAccessBaseStructureID.set(codeBlock->vm(), codeBlock, inlineAccessBaseStructure);
-    byIdSelfOffset = offset;
+    setByIdSelfOffset(offset);
 }
 
 void PropertyInlineCache::initInByIdSelf(const ConcurrentJSLockerBase& locker, CodeBlock* codeBlock, Structure* inlineAccessBaseStructure, PropertyOffset offset)
@@ -91,7 +105,7 @@ void PropertyInlineCache::initInByIdSelf(const ConcurrentJSLockerBase& locker, C
     ASSERT(hasConstantIdentifier(accessType));
     setCacheType(locker, CacheType::InByIdSelf);
     m_inlineAccessBaseStructureID.set(codeBlock->vm(), codeBlock, inlineAccessBaseStructure);
-    byIdSelfOffset = offset;
+    setByIdSelfOffset(offset);
 }
 
 void PropertyInlineCache::deref()
@@ -260,7 +274,7 @@ AccessGenerationResult PropertyInlineCache::addAccessCase(const GCSafeConcurrent
         if (is<HandlerPropertyInlineCache>(*this))
             prependHandler(codeBlock, Ref { *result.handler() }, result.generatedMegamorphicCode());
         else
-            rewireStubAsJumpInAccess(codeBlock, Ref { *result.handler() });
+            rewireStubAsCallInAccess(codeBlock, Ref { *result.handler() });
     }
 
     vm.writeBarrier(codeBlock);
@@ -393,19 +407,38 @@ void RepatchingPropertyInlineCache::visitBufferedStructures(Visitor& visitor)
         });
 }
 
+static bool isDeadBufferedStructure(VM& vm, StructureID structureID)
+{
+    return !vm.heap.isMarked(structureID.decode());
+}
+
+static bool isDeadBufferedStructure(VM& vm, const std::tuple<StructureID, CacheableIdentifier>& entry)
+{
+    return isDeadBufferedStructure(vm, std::get<0>(entry));
+}
+
+bool RepatchingPropertyInlineCache::hasDeadBufferedStructure(VM& vm) const
+{
+    Locker locker { m_bufferedStructuresLock };
+    return WTF::switchOn(m_bufferedStructures,
+        [&](std::monostate) {
+            return false;
+        },
+        [&](const auto& structures) {
+            return std::ranges::any_of(structures, [&](const auto& entry) {
+                return isDeadBufferedStructure(vm, entry);
+            });
+        });
+}
+
 void RepatchingPropertyInlineCache::pruneDeadBufferedStructures(VM& vm)
 {
     Locker locker { m_bufferedStructuresLock };
     WTF::switchOn(m_bufferedStructures,
         [&](std::monostate) { },
-        [&](Vector<StructureID>& structures) {
-            structures.removeAllMatching([&](StructureID structureID) {
-                return !vm.heap.isMarked(structureID.decode());
-            });
-        },
-        [&](Vector<std::tuple<StructureID, CacheableIdentifier>>& structures) {
-            structures.removeAllMatching([&](auto& tuple) {
-                return !vm.heap.isMarked(std::get<0>(tuple).decode());
+        [&](auto& structures) {
+            structures.removeAllMatching([&](const auto& entry) {
+                return isDeadBufferedStructure(vm, entry);
             });
         });
 }
@@ -464,6 +497,29 @@ void PropertyInlineCache::reconcileWeakReferencesAtGCEnd(const ConcurrentJSLocke
 
     reset(locker, codeBlock);
     resetByGC = true;
+}
+
+bool PropertyInlineCache::hasDeadWeakReferenceAtGCEnd(VM& vm) const
+{
+    if (Structure* structure = inlineAccessBaseStructure(); structure && !vm.heap.isMarked(structure))
+        return true;
+
+    if (auto* handlerIC = dynamicDowncast<HandlerPropertyInlineCache>(*this)) {
+        if (handlerIC->m_inlinedHandler && handlerIC->m_inlinedHandler->hasDeadWeakReferenceAtGCEnd(vm))
+            return true;
+    }
+    for (auto* cursor = m_handler.get(); cursor; cursor = cursor->next()) {
+        if (cursor->hasDeadWeakReferenceAtGCEnd(vm))
+            return true;
+    }
+
+    if (auto* repatchingIC = dynamicDowncast<RepatchingPropertyInlineCache>(*this)) {
+        if (repatchingIC->hasDeadBufferedStructure(vm))
+            return true;
+        if (repatchingIC->m_stub && !repatchingIC->m_stub->isStillLive(vm))
+            return true;
+    }
+    return false;
 }
 
 template<typename Visitor>
@@ -577,7 +633,7 @@ ALWAYS_INLINE void PropertyInlineCache::setCacheType(const ConcurrentJSLockerBas
     m_cacheType = newCacheType;
 }
 
-static CodePtr<OperationPtrTag> NODELETE slowOperationFromUnlinkedPropertyInlineCache(const UnlinkedPropertyInlineCache& unlinkedPropertyCache)
+NODELETE static CodePtr<OperationPtrTag> slowOperationFromUnlinkedPropertyInlineCache(const UnlinkedPropertyInlineCache& unlinkedPropertyCache)
 {
     switch (unlinkedPropertyCache.accessType) {
     case AccessType::DeleteByValStrict:
@@ -653,65 +709,65 @@ PropertyInlineCache::Registers PropertyInlineCache::registers() const
     switch (accessType) {
     case AccessType::DeleteByValStrict:
     case AccessType::DeleteByValSloppy:
-        registers.baseGPR = BaselineJITRegisters::DelByVal::baseJSR.payloadGPR();
-        registers.extraGPR = BaselineJITRegisters::DelByVal::propertyJSR.payloadGPR();
-        registers.valueGPR = BaselineJITRegisters::DelByVal::resultJSR.payloadGPR();
+        registers.baseGPR = BaselineJITRegisters::DelByVal::baseGPR;
+        registers.extraGPR = BaselineJITRegisters::DelByVal::propertyGPR;
+        registers.valueGPR = BaselineJITRegisters::DelByVal::resultGPR;
         registers.propertyCacheGPR = BaselineJITRegisters::DelByVal::propertyCacheGPR;
         break;
     case AccessType::DeleteByIdStrict:
     case AccessType::DeleteByIdSloppy:
-        registers.baseGPR = BaselineJITRegisters::DelById::baseJSR.payloadGPR();
-        registers.valueGPR = BaselineJITRegisters::DelById::resultJSR.payloadGPR();
+        registers.baseGPR = BaselineJITRegisters::DelById::baseGPR;
+        registers.valueGPR = BaselineJITRegisters::DelById::resultGPR;
         registers.propertyCacheGPR = BaselineJITRegisters::DelById::propertyCacheGPR;
         break;
     case AccessType::GetByVal:
     case AccessType::GetPrivateName:
-        registers.baseGPR = BaselineJITRegisters::GetByVal::baseJSR.payloadGPR();
-        registers.extraGPR = BaselineJITRegisters::GetByVal::propertyJSR.payloadGPR();
-        registers.valueGPR = BaselineJITRegisters::GetByVal::resultJSR.payloadGPR();
+        registers.baseGPR = BaselineJITRegisters::GetByVal::baseGPR;
+        registers.extraGPR = BaselineJITRegisters::GetByVal::propertyGPR;
+        registers.valueGPR = BaselineJITRegisters::GetByVal::resultGPR;
         registers.propertyCacheGPR = BaselineJITRegisters::GetByVal::propertyCacheGPR;
         if (accessType == AccessType::GetByVal)
             registers.arrayProfileGPR = BaselineJITRegisters::GetByVal::profileGPR;
         break;
     case AccessType::InstanceOf:
-        registers.baseGPR = BaselineJITRegisters::Instanceof::valueJSR.payloadGPR();
-        registers.valueGPR = BaselineJITRegisters::Instanceof::resultJSR.payloadGPR();
-        registers.extraGPR = BaselineJITRegisters::Instanceof::protoJSR.payloadGPR();
+        registers.baseGPR = BaselineJITRegisters::Instanceof::valueGPR;
+        registers.valueGPR = BaselineJITRegisters::Instanceof::resultGPR;
+        registers.extraGPR = BaselineJITRegisters::Instanceof::protoGPR;
         registers.propertyCacheGPR = BaselineJITRegisters::Instanceof::propertyCacheGPR;
         break;
     case AccessType::InByVal:
     case AccessType::HasPrivateName:
     case AccessType::HasPrivateBrand:
-        registers.baseGPR = BaselineJITRegisters::InByVal::baseJSR.payloadGPR();
-        registers.extraGPR = BaselineJITRegisters::InByVal::propertyJSR.payloadGPR();
-        registers.valueGPR = BaselineJITRegisters::InByVal::resultJSR.payloadGPR();
+        registers.baseGPR = BaselineJITRegisters::InByVal::baseGPR;
+        registers.extraGPR = BaselineJITRegisters::InByVal::propertyGPR;
+        registers.valueGPR = BaselineJITRegisters::InByVal::resultGPR;
         registers.propertyCacheGPR = BaselineJITRegisters::InByVal::propertyCacheGPR;
         if (accessType == AccessType::InByVal)
             registers.arrayProfileGPR = BaselineJITRegisters::InByVal::profileGPR;
         break;
     case AccessType::InById:
-        registers.baseGPR = BaselineJITRegisters::InById::baseJSR.payloadGPR();
-        registers.valueGPR = BaselineJITRegisters::InById::resultJSR.payloadGPR();
+        registers.baseGPR = BaselineJITRegisters::InById::baseGPR;
+        registers.valueGPR = BaselineJITRegisters::InById::resultGPR;
         registers.propertyCacheGPR = BaselineJITRegisters::InById::propertyCacheGPR;
         break;
     case AccessType::GetByIdDirect:
     case AccessType::GetById:
     case AccessType::GetPrivateNameById:
-        registers.baseGPR = BaselineJITRegisters::GetById::baseJSR.payloadGPR();
-        registers.valueGPR = BaselineJITRegisters::GetById::resultJSR.payloadGPR();
+        registers.baseGPR = BaselineJITRegisters::GetById::baseGPR;
+        registers.valueGPR = BaselineJITRegisters::GetById::resultGPR;
         registers.propertyCacheGPR = BaselineJITRegisters::GetById::propertyCacheGPR;
         break;
     case AccessType::GetByIdWithThis:
-        registers.baseGPR = BaselineJITRegisters::GetByIdWithThis::baseJSR.payloadGPR();
-        registers.valueGPR = BaselineJITRegisters::GetByIdWithThis::resultJSR.payloadGPR();
-        registers.extraGPR = BaselineJITRegisters::GetByIdWithThis::thisJSR.payloadGPR();
+        registers.baseGPR = BaselineJITRegisters::GetByIdWithThis::baseGPR;
+        registers.valueGPR = BaselineJITRegisters::GetByIdWithThis::resultGPR;
+        registers.extraGPR = BaselineJITRegisters::GetByIdWithThis::thisGPR;
         registers.propertyCacheGPR = BaselineJITRegisters::GetByIdWithThis::propertyCacheGPR;
         break;
     case AccessType::GetByValWithThis:
-        registers.baseGPR = BaselineJITRegisters::GetByValWithThis::baseJSR.payloadGPR();
-        registers.valueGPR = BaselineJITRegisters::GetByValWithThis::resultJSR.payloadGPR();
-        registers.extraGPR = BaselineJITRegisters::GetByValWithThis::thisJSR.payloadGPR();
-        registers.extra2GPR = BaselineJITRegisters::GetByValWithThis::propertyJSR.payloadGPR();
+        registers.baseGPR = BaselineJITRegisters::GetByValWithThis::baseGPR;
+        registers.valueGPR = BaselineJITRegisters::GetByValWithThis::resultGPR;
+        registers.extraGPR = BaselineJITRegisters::GetByValWithThis::thisGPR;
+        registers.extra2GPR = BaselineJITRegisters::GetByValWithThis::propertyGPR;
         registers.propertyCacheGPR = BaselineJITRegisters::GetByValWithThis::propertyCacheGPR;
         registers.arrayProfileGPR = BaselineJITRegisters::GetByValWithThis::profileGPR;
         break;
@@ -721,8 +777,8 @@ PropertyInlineCache::Registers PropertyInlineCache::registers() const
     case AccessType::PutByIdDirectSloppy:
     case AccessType::DefinePrivateNameById:
     case AccessType::SetPrivateNameById:
-        registers.baseGPR = BaselineJITRegisters::PutById::baseJSR.payloadGPR();
-        registers.valueGPR = BaselineJITRegisters::PutById::valueJSR.payloadGPR();
+        registers.baseGPR = BaselineJITRegisters::PutById::baseGPR;
+        registers.valueGPR = BaselineJITRegisters::PutById::valueGPR;
         registers.propertyCacheGPR = BaselineJITRegisters::PutById::propertyCacheGPR;
         break;
     case AccessType::PutByValStrict:
@@ -731,17 +787,17 @@ PropertyInlineCache::Registers PropertyInlineCache::registers() const
     case AccessType::PutByValDirectSloppy:
     case AccessType::DefinePrivateNameByVal:
     case AccessType::SetPrivateNameByVal:
-        registers.baseGPR = BaselineJITRegisters::PutByVal::baseJSR.payloadGPR();
-        registers.extraGPR = BaselineJITRegisters::PutByVal::propertyJSR.payloadGPR();
-        registers.valueGPR = BaselineJITRegisters::PutByVal::valueJSR.payloadGPR();
+        registers.baseGPR = BaselineJITRegisters::PutByVal::baseGPR;
+        registers.extraGPR = BaselineJITRegisters::PutByVal::propertyGPR;
+        registers.valueGPR = BaselineJITRegisters::PutByVal::valueGPR;
         registers.propertyCacheGPR = BaselineJITRegisters::PutByVal::propertyCacheGPR;
         if (accessType != AccessType::DefinePrivateNameByVal && accessType != AccessType::SetPrivateNameByVal)
             registers.arrayProfileGPR = BaselineJITRegisters::PutByVal::profileGPR;
         break;
     case AccessType::SetPrivateBrand:
     case AccessType::CheckPrivateBrand:
-        registers.baseGPR = BaselineJITRegisters::PrivateBrand::baseJSR.payloadGPR();
-        registers.extraGPR = BaselineJITRegisters::PrivateBrand::propertyJSR.payloadGPR();
+        registers.baseGPR = BaselineJITRegisters::PrivateBrand::baseGPR;
+        registers.extraGPR = BaselineJITRegisters::PrivateBrand::propertyGPR;
         registers.propertyCacheGPR = BaselineJITRegisters::PrivateBrand::propertyCacheGPR;
         break;
     }
@@ -760,7 +816,6 @@ void HandlerPropertyInlineCache::initializeFromUnlinkedPropertyInlineCache(VM& v
     default:
         break;
     }
-    doneLocation = unlinkedPropertyCache.doneLocation;
     m_identifier = unlinkedPropertyCache.m_identifier;
     m_globalObject = codeBlock->globalObject();
     callSiteIndex = CallSiteIndex(BytecodeIndex(unlinkedPropertyCache.bytecodeIndex.offset()));
@@ -785,7 +840,6 @@ void HandlerPropertyInlineCache::initializeFromDFGUnlinkedPropertyInlineCache(Co
     default:
         break;
     }
-    doneLocation = unlinkedPropertyCache.doneLocation;
     m_identifier = unlinkedPropertyCache.m_identifier;
     callSiteIndex = unlinkedPropertyCache.callSiteIndex;
     codeOrigin = unlinkedPropertyCache.codeOrigin;
@@ -814,23 +868,23 @@ void HandlerPropertyInlineCache::setInlinedHandler(CodeBlock* codeBlock, Ref<Inl
     switch (m_inlinedHandler->cacheType()) {
     case CacheType::GetByIdSelf: {
         m_inlineAccessBaseStructureID.set(vm, codeBlock, m_inlinedHandler->structureID().decode());
-        byIdSelfOffset = m_inlinedHandler->offset();
+        setByIdSelfOffset(m_inlinedHandler->offset());
         break;
     }
     case CacheType::GetByIdPrototype: {
         m_inlineAccessBaseStructureID.set(vm, codeBlock, m_inlinedHandler->structureID().decode());
-        byIdSelfOffset = m_inlinedHandler->offset();
+        setByIdSelfOffset(m_inlinedHandler->offset());
         m_inlineHolder = m_inlinedHandler->holder();
         break;
     }
     case CacheType::PutByIdReplace: {
         m_inlineAccessBaseStructureID.set(vm, codeBlock, m_inlinedHandler->structureID().decode());
-        byIdSelfOffset = m_inlinedHandler->offset();
+        setByIdSelfOffset(m_inlinedHandler->offset());
         break;
     }
     case CacheType::InByIdSelf: {
         m_inlineAccessBaseStructureID.set(vm, codeBlock, m_inlinedHandler->structureID().decode());
-        byIdSelfOffset = m_inlinedHandler->offset();
+        setByIdSelfOffset(m_inlinedHandler->offset());
         break;
     }
     case CacheType::ArrayLength:
@@ -884,12 +938,24 @@ void PropertyInlineCache::prependHandler(CodeBlock* codeBlock, Ref<InlineCacheHa
     m_handler->addOwner(codeBlock);
 }
 
-void PropertyInlineCache::rewireStubAsJumpInAccess(CodeBlock* codeBlock, Ref<InlineCacheHandler>&& handler)
+void PropertyInlineCache::rewireStubAsCallInAccess(CodeBlock* codeBlock, Ref<InlineCacheHandler>&& handler)
 {
-    ASSERT(!isHandlerIC());
-    CodeLocationLabel label { handler->callTarget() };
+    auto& repatchingIC = downcast<RepatchingPropertyInlineCache>(*this);
+    CodeLocationLabel<JITStubRoutinePtrTag> stub { handler->callTarget() };
     initializeWithUnitHandler(codeBlock, WTF::move(handler));
-    CCallHelpers::replaceWithJump(downcast<RepatchingPropertyInlineCache>(*this).startLocation.retagged<JSInternalPtrTag>(), label);
+
+    // The stub returns to doneLocation, which stays valid even when the inline code is rewritten while a stub is still on the stack.
+    constexpr ptrdiff_t callSize = CCallHelpers::callReplacementSize();
+    ptrdiff_t inlineCodeSize = repatchingIC.inlineCodeSize();
+    RELEASE_ASSERT(inlineCodeSize >= callSize);
+    auto start = repatchingIC.startLocation.retagged<JSInternalPtrTag>();
+    auto callLocation = repatchingIC.doneLocation.labelAtOffset(-static_cast<int>(callSize));
+    CCallHelpers::replaceWithCall(callLocation, stub);
+    ptrdiff_t bytesBeforeCall = inlineCodeSize - callSize;
+    if (bytesBeforeCall >= CCallHelpers::jumpReplacementSize())
+        CCallHelpers::replaceWithJump(start, callLocation);
+    else if (bytesBeforeCall)
+        CCallHelpers::replaceWithNops(start, bytesBeforeCall);
 }
 
 void PropertyInlineCache::resetStubAsJumpInAccess(CodeBlock* codeBlock)
@@ -906,7 +972,9 @@ void PropertyInlineCache::resetStubAsJumpInAccess(CodeBlock* codeBlock)
         return;
     }
 
-    rewireStubAsJumpInAccess(codeBlock, InlineCacheHandler::createNonHandlerSlowPath(downcast<RepatchingPropertyInlineCache>(*this).slowPathStartLocation));
+    auto& repatchingIC = downcast<RepatchingPropertyInlineCache>(*this);
+    initializeWithUnitHandler(codeBlock, InlineCacheHandler::createSlowPathForRepatchingIC(repatchingIC.slowPathStartLocation));
+    CCallHelpers::replaceWithJump(repatchingIC.startLocation.retagged<JSInternalPtrTag>(), repatchingIC.slowPathStartLocation);
 }
 
 Vector<AccessCase*, 16> PropertyInlineCache::listedAccessCases(const AbstractLocker&) const

@@ -33,6 +33,7 @@
 #include "Timer.h"
 #include <JavaScriptCore/InspectorBackendDispatchers.h>
 #include <JavaScriptCore/InspectorFrontendDispatchers.h>
+#include <WebCore/WebGPUCppAPI.h>
 #include <initializer_list>
 #include <wtf/CheckedPtr.h>
 #include <wtf/CheckedRef.h>
@@ -40,6 +41,7 @@
 #include <wtf/RobinHoodHashMap.h>
 #include <wtf/RobinHoodHashSet.h>
 #include <wtf/TZoneMalloc.h>
+#include <wtf/WeakHashSet.h>
 #include <wtf/WeakPtr.h>
 #include <wtf/text/WTFString.h>
 
@@ -61,15 +63,12 @@ class WebGLProgram;
 class WebGLRenderingContextBase;
 #endif // ENABLE(WEBGL)
 
-namespace WebGPU {
-class RenderPipeline;
-}
-
 class InspectorCanvasAgent : public InspectorAgentBase, public Inspector::CanvasBackendDispatcherHandler, public CanvasObserver, public CanMakeCheckedPtr<InspectorCanvasAgent> {
     WTF_MAKE_NONCOPYABLE(InspectorCanvasAgent);
     WTF_MAKE_TZONE_ALLOCATED(InspectorCanvasAgent);
     WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(InspectorCanvasAgent);
 public:
+
     ~InspectorCanvasAgent();
 
     // InspectorAgentBase
@@ -115,17 +114,21 @@ public:
     bool isWebGLProgramDisabled(WebGLProgram&);
     bool isWebGLProgramHighlighted(WebGLProgram&);
 #endif // ENABLE(WEBGL)
+    void didChangeCSSCanvasClientNodes(CanvasBase&);
     void didCreateWebGPUDevice(GPUDevice&);
     void willDestroyWebGPUDevice(GPUDevice&);
+    void didChangeWebGPUDeviceLabel(GPUDevice&);
     virtual void didChangeGPUDeviceClientNodes(GPUDevice&);
     void didChangeWebGPUMemory(GPUDevice&);
     void didCreateWebGPUComputePipeline(GPUDevice&, GPUComputePipeline&);
     void willDestroyWebGPUComputePipeline(GPUComputePipeline&);
+    void didChangeWebGPUComputePipelineLabel(GPUComputePipeline&);
     void didCreateWebGPURenderPipeline(GPUDevice&, GPURenderPipeline&);
     void willDestroyWebGPURenderPipeline(GPURenderPipeline&);
+    void didChangeWebGPURenderPipelineLabel(GPURenderPipeline&);
     bool isWebGPURenderPipelineDisabled(GPURenderPipeline&);
     void didFinishRecordingCanvasFrame(GPUDevice&, bool forceDispatch = false);
-    RefPtr<WebGPU::RenderPipeline> renderPipelineForWebGPUHighlighting(GPURenderPipeline&, unsigned canvasColorAttachmentMask);
+    RefPtr<::WebGPU::RenderPipeline> renderPipelineForWebGPUHighlighting(GPURenderPipeline&, unsigned canvasColorAttachmentMask);
 
     void recordAction(CanvasRenderingContext&, String&&, InspectorCanvasProcessedArguments&& = { });
     void recordAction(CanvasRenderingContext&, InspectorCanvasProcessedArgument&& receiver, String&&, InspectorCanvasProcessedArguments&& = { });
@@ -135,8 +138,8 @@ public:
     void recordActionResult(GPUDevice&, InspectorCanvasProcessedArgument&&);
 
     RefPtr<InspectorCanvas> assertInspectorCanvas(Inspector::Protocol::ErrorString&, const String& canvasId);
-    RefPtr<InspectorCanvas> findInspectorCanvas(const CanvasRenderingContext&);
-    RefPtr<InspectorCanvas> findInspectorCanvas(const GPUDevice&);
+    NODELETE RefPtr<InspectorCanvas> findInspectorCanvas(const CanvasRenderingContext&);
+    NODELETE RefPtr<InspectorCanvas> findInspectorCanvas(const GPUDevice&);
 
 protected:
     InspectorCanvasAgent(WebAgentContext&);
@@ -150,9 +153,15 @@ protected:
     virtual Ref<Inspector::Protocol::Canvas::Canvas> buildObjectForCanvas(InspectorCanvas&, bool captureBacktrace);
     virtual bool matchesCurrentContext(ScriptExecutionContext*) const = 0;
 
+    void dispatchNodesChanged(InspectorCanvas&);
+    void dispatchCSSCanvasClientNodesChanged(InspectorCanvas&);
+    void dispatchCSSCanvasNamesChanged(InspectorCanvas&);
+
     const UniqueRef<Inspector::CanvasFrontendDispatcher> m_frontendDispatcher;
 
     MemoryCompactRobinHoodHashMap<String, Ref<InspectorCanvas>> m_identifierToInspectorCanvas;
+    WeakHashSet<InspectorCanvas> m_pendingNodesChange;
+    WeakHashSet<InspectorCanvas> m_pendingCSSCanvasClientNodesChange;
 
 private:
     struct RecordingOptions {
@@ -168,17 +177,17 @@ private:
     void canvasDestroyedTimerFired();
     void programDestroyedTimerFired();
 
-    InspectorCanvas& bindCanvas(CanvasRenderingContext&, bool captureBacktrace);
-    InspectorCanvas& bindCanvas(GPUDevice&, bool captureBacktrace);
+    Ref<InspectorCanvas> bindCanvas(CanvasRenderingContext&, bool captureBacktrace);
+    Ref<InspectorCanvas> bindCanvas(GPUDevice&, bool captureBacktrace);
     void dispatchCanvasSizeChanged(InspectorCanvas&);
 
     void unbindProgram(InspectorShaderProgram&);
     RefPtr<InspectorShaderProgram> assertInspectorProgram(Inspector::Protocol::ErrorString&, const String& programId);
 #if ENABLE(WEBGL)
-    RefPtr<InspectorShaderProgram> findInspectorProgram(WebGLProgram&);
+    NODELETE RefPtr<InspectorShaderProgram> findInspectorProgram(WebGLProgram&);
 #endif // ENABLE(WEBGL)
-    RefPtr<InspectorShaderProgram> findInspectorProgram(GPUComputePipeline&);
-    RefPtr<InspectorShaderProgram> findInspectorProgram(GPURenderPipeline&);
+    NODELETE RefPtr<InspectorShaderProgram> findInspectorProgram(GPUComputePipeline&);
+    NODELETE RefPtr<InspectorShaderProgram> findInspectorProgram(GPURenderPipeline&);
 
     const Ref<Inspector::CanvasBackendDispatcher> m_backendDispatcher;
 

@@ -181,7 +181,7 @@ void Debugger::attach(JSGlobalObject* globalObject)
     m_vm.setShouldBuildPCToCodeOriginMapping();
 
     // Call `sourceParsed` after iterating because it will execute JavaScript in Web Inspector.
-    UncheckedKeyHashSet<RefPtr<SourceProvider>> sourceProviders;
+    HashSet<RefPtr<SourceProvider>> sourceProviders;
 #if ENABLE(WEBASSEMBLY)
     MarkedVector<JSWebAssemblyModule*> wasmModules;
 #endif
@@ -374,6 +374,11 @@ void Debugger::setProfilingClient(ProfilingClient* client)
     m_profilingClient = client;
 }
 
+bool Debugger::isWebKitInjectedScript(const String& sourceURL)
+{
+    return sourceURL.startsWith("__InjectedScript_"_s) && sourceURL.endsWith(".js"_s);
+}
+
 void Debugger::sourceParsed(JSGlobalObject* globalObject, SourceProvider* sourceProvider, int errorLine, const String& errorMessage)
 {
     // Preemptively check whether we can dispatch so that we don't do any unnecessary allocations.
@@ -403,6 +408,7 @@ void Debugger::sourceParsed(JSGlobalObject* globalObject, SourceProvider* source
     script.startColumn = sourceProvider->startPosition().m_column.zeroBasedInt();
     script.isContentScript = isContentScript(globalObject);
     script.sourceURL = sourceProvider->sourceURLDirective();
+    script.isInternalScript = isInternalScript(globalObject) || isWebKitInjectedScript(script.sourceURL);
     script.sourceMappingURL = sourceProvider->sourceMappingURLDirective();
 
     int sourceLength = script.source.length();
@@ -577,43 +583,40 @@ DebuggerParseData& Debugger::debuggerParseData(SourceID sourceID, SourceProvider
     return result.iterator->value;
 }
 
-void Debugger::forEachBreakpointLocation(SourceID sourceID, SourceProvider* sourceProvider, int startLine, int startColumn, int endLine, int endColumn, Function<void(int, int)>&& callback)
+// The Inspector works in zero-based line and column, everything else works in offsets.
+// These two helpers are the conversion between them.
+static JSTextPosition offsetForInspectorPosition(SourceProvider& provider, int line, int column)
 {
-    auto providerStartLine = sourceProvider->startPosition().m_line.oneBasedInt(); // One based to match the already adjusted line.
-    auto providerStartColumn = sourceProvider->startPosition().m_column.zeroBasedInt(); // Zero based so column zero is zero.
+    auto providerStart = provider.startPosition();
+    int lineInProvider = line - providerStart.m_line.zeroBasedInt();
+    if (lineInProvider < 0)
+        return JSTextPosition(0);
 
-    // FIXME: <https://webkit.org/b/162771> Web Inspector: Adopt TextPosition in Inspector to avoid oneBasedInt/zeroBasedInt ambiguity
-    // Inspector breakpoint line and column values are zero-based but the executable
-    // and CodeBlock line values are one-based while column is zero-based.
-    auto adjustedStartLine = startLine + 1;
-    auto adjustedStartColumn = startColumn;
-    auto adjustedEndLine = endLine + 1;
-    auto adjustedEndColumn = endColumn;
+    int columnInProvider = column;
+    if (!lineInProvider) {
+        columnInProvider -= providerStart.m_column.zeroBasedInt();
+        if (columnInProvider < 0)
+            columnInProvider = 0;
+    }
 
-    // Account for a <script>'s start position on the first line only.
-    if (startLine == providerStartLine && startColumn) {
-        ASSERT(providerStartColumn <= startColumn);
-        if (providerStartColumn)
-            adjustedStartColumn -= providerStartColumn;
-    }
-    if (endLine == providerStartLine && endColumn) {
-        ASSERT(providerStartColumn <= endColumn);
-        if (providerStartColumn)
-            adjustedEndColumn -= providerStartColumn;
-    }
+    return JSTextPosition(provider.offsetForPosition(static_cast<unsigned>(lineInProvider), static_cast<unsigned>(columnInProvider)));
+}
+
+static std::pair<int, int> inspectorPositionForOffset(SourceProvider& provider, JSTextPosition offset)
+{
+    auto lineColumn = provider.documentZeroBasedLineColumnForOffset(offset);
+    return { static_cast<int>(lineColumn.line), static_cast<int>(lineColumn.column) };
+}
+
+void Debugger::forEachBreakpointLocation(SourceID sourceID, SourceProvider* sourceProvider, int startLine, int startColumn, int endLine, int endColumn, NOESCAPE const Function<void(int, int)>& callback)
+{
+    auto start = offsetForInspectorPosition(*sourceProvider, startLine, startColumn);
+    auto end = offsetForInspectorPosition(*sourceProvider, endLine, endColumn);
 
     auto& parseData = debuggerParseData(sourceID, sourceProvider);
-    parseData.pausePositions.forEachBreakpointLocation(adjustedStartLine, adjustedStartColumn, adjustedEndLine, adjustedEndColumn, [&, callback = WTF::move(callback)] (const JSTextPosition& resolvedPosition) {
-        auto resolvedLine = resolvedPosition.line;
-        auto resolvedColumn = resolvedPosition.column();
-
-        // Re-account for a <script>'s start position on the first line only.
-        if (resolvedLine == providerStartLine && (startColumn || (endLine == providerStartLine && endColumn))) {
-            if (providerStartColumn)
-                resolvedColumn += providerStartColumn;
-        }
-
-        callback(resolvedLine - 1, resolvedColumn);
+    parseData.pausePositions.forEachBreakpointLocation(start, end, *sourceProvider, [&] (JSTextPosition resolvedPosition) {
+        auto [line, column] = inspectorPositionForOffset(*sourceProvider, resolvedPosition);
+        callback(line, column);
     });
 }
 
@@ -622,36 +625,15 @@ bool Debugger::resolveBreakpoint(Breakpoint& breakpoint, SourceProvider* sourceP
     RELEASE_ASSERT(!breakpoint.isResolved());
     ASSERT(breakpoint.isLinked());
 
-    // FIXME: <https://webkit.org/b/162771> Web Inspector: Adopt TextPosition in Inspector to avoid oneBasedInt/zeroBasedInt ambiguity
-    // Inspector breakpoint line and column values are zero-based but the executable
-    // and CodeBlock line values are one-based while column is zero-based.
-    int line = breakpoint.lineNumber() + 1;
-    int column = breakpoint.columnNumber();
-
-    // Account for a <script>'s start position on the first line only.
-    int providerStartLine = sourceProvider->startPosition().m_line.oneBasedInt(); // One based to match the already adjusted line.
-    int providerStartColumn = sourceProvider->startPosition().m_column.zeroBasedInt(); // Zero based so column zero is zero.
-    if (line == providerStartLine && breakpoint.columnNumber()) {
-        ASSERT(providerStartColumn <= column);
-        if (providerStartColumn)
-            column -= providerStartColumn;
-    }
+    auto offset = offsetForInspectorPosition(*sourceProvider, breakpoint.lineNumber(), breakpoint.columnNumber());
 
     DebuggerParseData& parseData = debuggerParseData(breakpoint.sourceID(), sourceProvider);
-    std::optional<JSTextPosition> resolvedPosition = parseData.pausePositions.breakpointLocationForLineColumn(line, column);
-    if (!resolvedPosition)
+    auto resolved = parseData.pausePositions.breakpointLocationForOffset(offset, *sourceProvider);
+    if (!resolved)
         return false;
 
-    int resolvedLine = resolvedPosition->line;
-    int resolvedColumn = resolvedPosition->column();
-
-    // Re-account for a <script>'s start position on the first line only.
-    if (resolvedLine == providerStartLine && breakpoint.columnNumber()) {
-        if (providerStartColumn)
-            resolvedColumn += providerStartColumn;
-    }
-
-    return breakpoint.resolve(resolvedLine - 1, resolvedColumn);
+    auto [line, column] = inspectorPositionForOffset(*sourceProvider, *resolved);
+    return breakpoint.resolve(line, column);
 }
 
 bool Debugger::setBreakpoint(Breakpoint& breakpoint)
@@ -760,7 +742,7 @@ public:
     {
     }
 
-    void NODELETE operator()(CodeBlock* codeBlock) const
+    NODELETE void operator()(CodeBlock* codeBlock) const
     {
         if (codeBlock->hasDebuggerRequests() && m_debugger == codeBlock->globalObject()->debugger())
             codeBlock->clearDebuggerRequests();
@@ -876,7 +858,7 @@ public:
     {
     }
 
-    void NODELETE operator()(CodeBlock* codeBlock) const
+    NODELETE void operator()(CodeBlock* codeBlock) const
     {
         if (codeBlock->hasDebuggerRequests() && m_globalObject == codeBlock->globalObject())
             codeBlock->clearDebuggerRequests();
@@ -939,12 +921,14 @@ bool Debugger::cancelPauseForSpecialBreakpoint(Breakpoint& breakpoint)
     return true;
 }
 
+bool Debugger::canBreakProgram() const
+{
+    return !m_isPaused && !isPauseBlockedByAnotherDebugger() && m_vm.topCallFrame;
+}
+
 void Debugger::breakProgram(RefPtr<Breakpoint>&& specialBreakpoint)
 {
-    if (m_isPaused)
-        return;
-
-    if (!m_vm.topCallFrame)
+    if (!canBreakProgram())
         return;
 
     if (specialBreakpoint) {
@@ -1045,6 +1029,30 @@ void Debugger::updateCallFrameInternal(CallFrame* callFrame)
     }
 }
 
+Debugger::BlackboxFlags Debugger::blackboxFlagsAtPosition(SourceID sourceID, const TextPosition& position) const
+{
+    // The end of a program is positioned at the end of its source, which a range reaching the end of the source must cover.
+    bool isAtEndOfProgram = m_reasonForPause == PausedAtEndOfProgram;
+
+    BlackboxFlags relevantBlackboxFlags;
+    if (const auto it = m_blackboxConfigurations.find(sourceID); it != m_blackboxConfigurations.end()) {
+        for (const auto& [blackboxRange, blackboxFlags] : it->value) {
+            if (position < blackboxRange.first || (isAtEndOfProgram ? position > blackboxRange.second : position >= blackboxRange.second))
+                continue;
+            relevantBlackboxFlags.add(blackboxFlags);
+            if (relevantBlackboxFlags.contains(BlackboxFlag::Ignore))
+                break;
+        }
+    }
+    return relevantBlackboxFlags;
+}
+
+static bool isExecutingBuiltinDefaultClassConstructor(CallFrame* callFrame)
+{
+    CodeBlock* codeBlock = callFrame->codeBlock();
+    return codeBlock && codeBlock->unlinkedCodeBlock()->isBuiltinDefaultClassConstructor();
+}
+
 void Debugger::pauseIfNeeded(JSGlobalObject* globalObject)
 {
     VM& vm = m_vm;
@@ -1057,21 +1065,21 @@ void Debugger::pauseIfNeeded(JSGlobalObject* globalObject)
     if (m_suppressAllPauses)
         return;
 
+    if (isPauseBlockedByAnotherDebugger())
+        return;
+
     SourceID sourceID = DebuggerCallFrame::sourceIDForCallFrame(m_currentCallFrame);
     TextPosition position = DebuggerCallFrame::positionForCallFrame(vm, m_currentCallFrame);
 
-    BlackboxFlags relevantBlackboxFlags;
-    if (const auto it = m_blackboxConfigurations.find(sourceID); it != m_blackboxConfigurations.end()) {
-        for (const auto& [blackboxRange, blackboxFlags] : it->value) {
-            if (position < blackboxRange.first || position >= blackboxRange.second)
-                continue;
-            relevantBlackboxFlags.add(blackboxFlags);
-            if (relevantBlackboxFlags.contains(BlackboxFlag::Ignore))
-                return;
-        }
-    }
+    BlackboxFlags relevantBlackboxFlags = blackboxFlagsAtPosition(sourceID, position);
+    if (relevantBlackboxFlags.contains(BlackboxFlag::Ignore))
+        return;
+
+    if (isExecutingBuiltinDefaultClassConstructor(m_currentCallFrame))
+        return;
 
     bool afterBlackboxedScript = m_afterBlackboxedScript;
+    bool hadPauseAtNextOpportunity = m_pauseAtNextOpportunity;
     bool pauseNow = false;
     bool didPauseForStep = false;
     if (m_pauseAtNextOpportunity) {
@@ -1168,8 +1176,16 @@ void Debugger::pauseIfNeeded(JSGlobalObject* globalObject)
         }
 
         if (shouldContinue) {
-            if (!didPauseForStep)
+            if (!didPauseForStep) {
+                // FIXME: <https://webkit.org/b/332051> A pause deferred past a blackboxed script is dropped here too,
+                // even when a step or Debugger.pause asked for it.
+                if (hadPauseAtNextOpportunity) {
+                    dispatchFunctionToObservers([&](Observer& observer) {
+                        observer.didDropPauseAtNextOpportunity();
+                    });
+                }
                 return;
+            }
         } else if (pausingBreakpointID)
             m_pausingBreakpointID = *pausingBreakpointID;
     }
@@ -1251,7 +1267,7 @@ public:
         ASSERT(callFrame->isEmptyTopLevelCallFrameForDebugger());
     }
 
-    CallFrame* NODELETE asCallFrame() { return CallFrame::create(m_values); }
+    NODELETE CallFrame* asCallFrame() { return CallFrame::create(m_values); }
 
 private:
     Register m_values[CallFrame::headerSizeInRegisters + /* thisValue */ 1] { };
@@ -1259,7 +1275,7 @@ private:
 
 void Debugger::exception(JSGlobalObject* globalObject, CallFrame* callFrame, JSValue exception, bool hasCatchHandler)
 {
-    if (m_isPaused)
+    if (m_isPaused || isPauseBlockedByAnotherDebugger())
         return;
 
     if (JSObject* object = dynamicDowncast<JSObject>(exception)) {
@@ -1457,6 +1473,12 @@ void Debugger::didExecuteProgram(CallFrame* callFrame)
     if (!m_currentCallFrame)
         return;
 
+    // A blackboxed program does not take a pending pause, so the next program still wants it.
+    SourceID sourceID = DebuggerCallFrame::sourceIDForCallFrame(m_currentCallFrame);
+    TextPosition position = DebuggerCallFrame::positionForCallFrame(m_vm, m_currentCallFrame);
+    bool shouldKeepPause = m_pauseAtNextOpportunity && !blackboxFlagsAtPosition(sourceID, position).isEmpty();
+    bool wasAfterBlackboxedScript = m_afterBlackboxedScript;
+
     EntryFrame* topEntryFrame = m_vm.topEntryFrame;
     CallFrame* callerFrame = m_currentCallFrame->callerFrame(topEntryFrame);
 
@@ -1473,9 +1495,20 @@ void Debugger::didExecuteProgram(CallFrame* callFrame)
 
     // Do not continue stepping into an unknown future program.
     if (!m_currentCallFrame) {
+        bool hadPauseAtNextOpportunity = m_pauseAtNextOpportunity;
+
         resetImmediatePauseState();
         resetEventualPauseState();
         m_deferredBreakpoints.clear();
+
+        if (shouldKeepPause) {
+            schedulePauseAtNextOpportunity();
+            m_afterBlackboxedScript = wasAfterBlackboxedScript;
+        } else if (hadPauseAtNextOpportunity) {
+            dispatchFunctionToObservers([&](Observer& observer) {
+                observer.didDropPauseAtNextOpportunity();
+            });
+        }
     }
 }
 
@@ -1504,7 +1537,7 @@ void Debugger::resetAsyncPauseState()
 
 void Debugger::didReachDebuggerStatement(CallFrame* callFrame)
 {
-    if (m_isPaused)
+    if (m_isPaused || isPauseBlockedByAnotherDebugger())
         return;
 
     if (!m_pauseOnDebuggerStatementsBreakpoint)

@@ -26,11 +26,11 @@
 #import "config.h"
 
 #import "ClassMethodSwizzler.h"
-#import "Helpers/DeprecatedGlobalValues.h"
 #import "Helpers/cocoa/HTTPServer.h"
 #import "Helpers/ios/IOSMouseEventTestHarness.h"
 #import "InstanceMethodSwizzler.h"
 #import "Helpers/PlatformUtilities.h"
+#import "Helpers/Test.h"
 #import "ScreenWakeLock.h"
 #import "Helpers/cocoa/TestCocoa.h"
 #import "Helpers/cocoa/TestNavigationDelegate.h"
@@ -39,6 +39,7 @@
 #import "Helpers/cocoa/TestWKWebView.h"
 #import "Helpers/Utilities.h"
 #import "Helpers/cocoa/WKWebViewConfigurationExtras.h"
+#import <WebKit/WKContentWorldPrivate.h>
 #import <WebKit/WKContext.h>
 #import <WebKit/WKContextPrivateMac.h>
 #import <WebKit/WKGeolocationManager.h>
@@ -74,6 +75,7 @@
 #import <wtf/Vector.h>
 
 #if PLATFORM(MAC)
+#import "Helpers/mac/LocalEventMonitorSwizzler.h"
 #import <Carbon/Carbon.h>
 #endif
 
@@ -87,7 +89,10 @@ static bool uiDelegateDidReceiveMessage;
 @interface AudioObserver : NSObject
 @end
 
-@implementation AudioObserver
+@implementation AudioObserver {
+@package
+    bool _done;
+}
 
 - (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(id)object change:(NSDictionary<NSString *, id> *)change context:(void *)context
 {
@@ -96,7 +101,7 @@ static bool uiDelegateDidReceiveMessage;
     EXPECT_FALSE([[change objectForKey:NSKeyValueChangeOldKey] boolValue]);
     EXPECT_TRUE([[change objectForKey:NSKeyValueChangeNewKey] boolValue]);
     EXPECT_TRUE(context == nullptr);
-    done = true;
+    _done = true;
 }
 
 @end
@@ -108,19 +113,22 @@ TEST(WebKit, WKWebViewIsPlayingAudio)
     [webView addObserver:observer.get() forKeyPath:@"_isPlayingAudio" options:NSKeyValueObservingOptionNew | NSKeyValueObservingOptionOld context:nil];
     [webView synchronouslyLoadTestPageNamed:@"file-with-video"];
     [webView evaluateJavaScript:@"playVideo()" completionHandler:nil];
-    TestWebKitAPI::Util::run(&done);
+    TestWebKitAPI::Util::run(&observer->_done);
     [webView removeObserver:observer.get() forKeyPath:@"_isPlayingAudio"];
 }
 
 @interface NoUIDelegate : NSObject <WKNavigationDelegate>
 @end
 
-@implementation NoUIDelegate
+@implementation NoUIDelegate {
+@package
+    bool _done;
+}
 
 - (void)webView:(WKWebView *)webView decidePolicyForNavigationAction:(WKNavigationAction *)navigationAction decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler
 {
     if ([navigationAction.request.URL.absoluteString isEqualToString:[[NSBundle.test_resourcesBundle URLForResource:@"simple" withExtension:@"html"] absoluteString]])
-        done = true;
+        _done = true;
     decisionHandler(WKNavigationActionPolicyAllow);
 }
 
@@ -128,17 +136,18 @@ TEST(WebKit, WKWebViewIsPlayingAudio)
 
 TEST(WebKit, WindowOpenWithoutUIDelegate)
 {
-    done = false;
     RetainPtr webView = adoptNS([[WKWebView alloc] init]);
     RetainPtr delegate = adoptNS([[NoUIDelegate alloc] init]);
     [webView setNavigationDelegate:delegate.get()];
     [webView loadHTMLString:@"<script>window.open('simple2.html');window.location='simple.html'</script>" baseURL:[NSBundle.test_resourcesBundle URLForResource:@"simple2" withExtension:@"html"]];
-    TestWebKitAPI::Util::run(&done);
+    TestWebKitAPI::Util::run(&delegate->_done);
 }
 
 @interface GeolocationDelegate : NSObject <WKUIDelegatePrivate> {
     bool _allowGeolocation;
     Function<void(WKFrameInfo*)> _validationHandler;
+@package
+    bool _done;
 }
 
 - (id)initWithAllowGeolocation:(bool)allowGeolocation;
@@ -173,7 +182,7 @@ TEST(WebKit, WindowOpenWithoutUIDelegate)
     else
         EXPECT_STREQ(message.UTF8String, "error 1 User denied Geolocation");
     completionHandler();
-    done = true;
+    _done = true;
 }
 
 @end
@@ -213,7 +222,6 @@ TEST(WebKit, GeolocationPermission)
     RetainPtr delegate1 = adoptNS([[GeolocationDelegate alloc] initWithAllowGeolocation:false]);
     [webView setUIDelegate:delegate1.get()];
 
-    done = false;
     [delegate1 setValidationHandler:[](WKFrameInfo *frame) {
         EXPECT_TRUE(frame.isMainFrame);
         EXPECT_STREQ(frame.request.URL.absoluteString.UTF8String, "https://example.com/");
@@ -222,9 +230,8 @@ TEST(WebKit, GeolocationPermission)
         EXPECT_STREQ(frame.securityOrigin.host.UTF8String, "example.com");
     }];
     [webView loadHTMLString:html baseURL:[NSURL URLWithString:@"https://example.com/"]];
-    TestWebKitAPI::Util::run(&done);
+    TestWebKitAPI::Util::run(&delegate1->_done);
 
-    done = false;
     RetainPtr delegate2 = adoptNS([[GeolocationDelegate alloc] initWithAllowGeolocation:true]);
     [delegate2 setValidationHandler:[](WKFrameInfo *frame) {
         EXPECT_TRUE(frame.isMainFrame);
@@ -235,9 +242,9 @@ TEST(WebKit, GeolocationPermission)
     }];
     [webView setUIDelegate:delegate2.get()];
     [webView loadHTMLString:html baseURL:[NSURL URLWithString:@"https://example.org/"]];
-    TestWebKitAPI::Util::run(&done);
+    TestWebKitAPI::Util::run(&delegate2->_done);
 
-    done = false;
+    delegate2->_done = false;
     [delegate2 setValidationHandler:[](WKFrameInfo *frame) {
         EXPECT_TRUE(frame.isMainFrame);
         EXPECT_STREQ(frame.request.URL.absoluteString.UTF8String, "custom://localhost/mainframe.html");
@@ -246,7 +253,7 @@ TEST(WebKit, GeolocationPermission)
         EXPECT_STREQ(frame.securityOrigin.host.UTF8String, "localhost");
     }];
     [webView loadHTMLString:html baseURL:[NSURL URLWithString:@"custom://localhost/mainframe.html"]];
-    TestWebKitAPI::Util::run(&done);
+    TestWebKitAPI::Util::run(&delegate2->_done);
 }
 
 @interface GeolocationDelegateNew : NSObject <WKUIDelegatePrivate>
@@ -255,6 +262,8 @@ TEST(WebKit, GeolocationPermission)
 
 @implementation GeolocationDelegateNew {
     Function<void(WKSecurityOrigin*, WKFrameInfo*)> _validationHandler;
+@package
+    bool _done;
 }
 - (void)setValidationHandler:(Function<void(WKSecurityOrigin*, WKFrameInfo*)>&&)validationHandler {
     _validationHandler = WTF::move(validationHandler);
@@ -272,7 +281,7 @@ TEST(WebKit, GeolocationPermission)
     if (_validationHandler)
         _validationHandler(origin, frame);
 
-    done  = true;
+    _done = true;
     decisionHandler(WKPermissionDecisionGrant);
 }
 
@@ -349,11 +358,10 @@ TEST(WebKit, GeolocationPermissionInIFrame)
         EXPECT_TRUE(frame.webView == webView);
     }];
 
-    done = false;
     uiDelegateDidReceiveMessage = false;
     [webView loadRequest:server1.request()];
     TestWebKitAPI::Util::run(&uiDelegateDidReceiveMessage);
-    EXPECT_TRUE(done);
+    EXPECT_TRUE(permissionDelegate->_done);
 }
 
 TEST(WebKit, GeolocationPermissionInIFrameExampleWebArchive)
@@ -415,13 +423,12 @@ TEST(WebKit, GeolocationPermissionInIFrameExampleWebArchive)
 
     NSString *getCurrentPosition = @"navigator.geolocation.getCurrentPosition(() => { webkit.messageHandlers.testHandler.postMessage(\"ok\") }, () => { webkit.messageHandlers.testHandler.postMessage(\"ko\") });";
 
-    done = false;
     uiDelegateDidReceiveMessage = false;
     [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://example.com/"]]];
     [navigationDelegate waitForDidFinishNavigation];
     [webView evaluateJavaScript:getCurrentPosition completionHandler:nil];
     TestWebKitAPI::Util::run(&uiDelegateDidReceiveMessage);
-    TestWebKitAPI::Util::run(&done);
+    TestWebKitAPI::Util::run(&permissionDelegate->_done);
 
 #if ENABLE(WEB_ARCHIVE)
     RetainPtr<NSURL> testURL = [NSBundle.test_resourcesBundle URLForResource:@"example" withExtension:@"webarchive"];
@@ -436,11 +443,11 @@ TEST(WebKit, GeolocationPermissionInIFrameExampleWebArchive)
     }];
     TestWebKitAPI::Util::run(&doneEvaluatingJavaScript);
 
-    done = false;
+    permissionDelegate->_done = false;
     uiDelegateDidReceiveMessage = false;
     [webView evaluateJavaScript:getCurrentPosition completionHandler:nil];
     TestWebKitAPI::Util::run(&uiDelegateDidReceiveMessage);
-    TestWebKitAPI::Util::run(&done);
+    TestWebKitAPI::Util::run(&permissionDelegate->_done);
 
     // Reset web process state.
     [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://example.com/"]]];
@@ -448,7 +455,7 @@ TEST(WebKit, GeolocationPermissionInIFrameExampleWebArchive)
     [webView loadRequest:[NSURLRequest requestWithURL:testURL.get()]];
     [navigationDelegate waitForDidFinishNavigation];
 
-    done = false;
+    permissionDelegate->_done = false;
     uiDelegateDidReceiveMessage = false;
     doneEvaluatingJavaScript = false;
     [webView callAsyncJavaScript:@"return (await new Promise(function (resolve, reject) {"
@@ -461,7 +468,7 @@ TEST(WebKit, GeolocationPermissionInIFrameExampleWebArchive)
     }];
     TestWebKitAPI::Util::run(&doneEvaluatingJavaScript);
     EXPECT_FALSE(uiDelegateDidReceiveMessage);
-    EXPECT_TRUE(done);
+    EXPECT_TRUE(permissionDelegate->_done);
 #endif
 }
 
@@ -509,22 +516,24 @@ TEST(WebKit, GeolocationPermissionInDisallowedIFrame)
     }];
     webView.get().navigationDelegate = navigationDelegate.get();
 
-    done = false;
     uiDelegateDidReceiveMessage = false;
     [webView loadRequest:server1.request()];
     TestWebKitAPI::Util::run(&uiDelegateDidReceiveMessage);
-    EXPECT_FALSE(done);
+    EXPECT_FALSE(permissionDelegate->_done);
 }
 
 @interface InjectedBundleNodeHandleIsSelectElementDelegate : NSObject <WKUIDelegatePrivate>
 @end
 
-@implementation InjectedBundleNodeHandleIsSelectElementDelegate
+@implementation InjectedBundleNodeHandleIsSelectElementDelegate {
+@package
+    bool _done;
+}
 
 - (void)webView:(WKWebView *)webView runJavaScriptAlertPanelWithMessage:(NSString *)message initiatedByFrame:(WKFrameInfo *)frame completionHandler:(void (^)())completionHandler
 {
     completionHandler();
-    done = true;
+    _done = true;
     ASSERT_STREQ(message.UTF8String, "isSelectElement success");
 }
 
@@ -538,7 +547,7 @@ TEST(WebKit, InjectedBundleNodeHandleIsSelectElement)
     RetainPtr delegate = adoptNS([[InjectedBundleNodeHandleIsSelectElementDelegate alloc] init]);
     [webView setUIDelegate:delegate.get()];
     [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"about:blank"]]];
-    TestWebKitAPI::Util::run(&done);
+    TestWebKitAPI::Util::run(&delegate->_done);
 }
 
 #if PLATFORM(IOS) || PLATFORM(VISION)
@@ -573,8 +582,9 @@ TEST(WebKit, LockdownModeDefaultFirstUseMessage)
     [webView addToTestWindow];
 
     EXPECT_EQ(presentViewControllerCallCount, 0);
-    [webView waitForNextPresentationUpdate];
-    EXPECT_EQ(presentViewControllerCallCount, 1);
+    TestWebKitAPI::Util::waitFor([&] {
+        return presentViewControllerCallCount == 1;
+    });
 
     EXPECT_TRUE([[NSUserDefaults standardUserDefaults] boolForKey:WebKitLockdownModeAlertShownKey]);
     
@@ -684,8 +694,9 @@ TEST(WebKit, LockdownModeAskAgainFirstUseMessage)
     [secondWebView addToTestWindow];
 
     EXPECT_EQ(presentViewControllerCallCount, 0);
-    [secondWebView waitForNextPresentationUpdate];
-    EXPECT_EQ(presentViewControllerCallCount, 1);
+    TestWebKitAPI::Util::waitFor([&] {
+        return presentViewControllerCallCount == 1;
+    });
 
     EXPECT_FALSE(showedCustomFirstUseMessage);
     EXPECT_FALSE(requestFutureFirstUseMessage);
@@ -713,7 +724,10 @@ static RetainPtr<UITestDelegate> delegate;
 @interface UITestDelegate : NSObject <WKUIDelegatePrivate, WKURLSchemeHandler>
 @end
 
-@implementation UITestDelegate
+@implementation UITestDelegate {
+@package
+    bool _done;
+}
 
 - (WKWebView *)webView:(WKWebView *)webView createWebViewWithConfiguration:(WKWebViewConfiguration *)configuration forNavigationAction:(WKNavigationAction *)navigationAction windowFeatures:(WKWindowFeatures *)windowFeatures
 {
@@ -725,7 +739,7 @@ static RetainPtr<UITestDelegate> delegate;
 - (void)_showWebView:(WKWebView *)webView
 {
     webViewFromDelegateCallback = webView;
-    done = true;
+    _done = true;
 }
 
 - (void)webView:(WKWebView *)webView startURLSchemeTask:(id <WKURLSchemeTask>)urlSchemeTask
@@ -750,7 +764,7 @@ TEST(WebKit, ShowWebView)
     RetainPtr webView = adoptNS([[WKWebView alloc] initWithFrame:CGRectMake(0, 0, 800, 600) configuration:configuration.get()]);
     [webView setUIDelegate:delegate.get()];
     [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"test:///first"]]];
-    TestWebKitAPI::Util::run(&done);
+    TestWebKitAPI::Util::run(&delegate->_done);
     
     ASSERT_EQ(webViewFromDelegateCallback, uiDelegateCreatedWebView);
 }
@@ -760,7 +774,10 @@ static bool receivedWindowFrame;
 @interface WindowFrameDelegate : NSObject <WKUIDelegatePrivate>
 @end
 
-@implementation WindowFrameDelegate
+@implementation WindowFrameDelegate {
+@package
+    bool _done;
+}
 
 - (void)_webView:(WKWebView *)webView setWindowFrame:(CGRect)frame
 {
@@ -780,7 +797,7 @@ static bool receivedWindowFrame;
 {
     EXPECT_STREQ("350", message.UTF8String);
     completionHandler();
-    done = true;
+    _done = true;
 }
 
 @end
@@ -792,8 +809,86 @@ TEST(WebKit, WindowFrame)
     [webView setUIDelegate:delegate.get()];
     [webView loadHTMLString:@"<script>moveBy(10,20);alert(outerWidth);</script>" baseURL:nil];
     TestWebKitAPI::Util::run(&receivedWindowFrame);
-    TestWebKitAPI::Util::run(&done);
+    TestWebKitAPI::Util::run(&delegate->_done);
 }
+
+#if PLATFORM(MAC)
+
+// The getWindowFrameWithCompletionHandler delegate is optional. When a client does not implement
+// it we should report the frame of the window actually hosting the view, not zero: window.outerWidth
+// of 0 alongside a non-zero innerWidth is a well-known headless-browser signature.
+TEST(WebKit, WindowFrameFallsBackToHostingWindowWithoutUIDelegate)
+{
+    RetainPtr webView = adoptNS([[TestWKWebView alloc] initWithFrame:NSMakeRect(0, 0, 320, 240)]);
+    RetainPtr window = [webView hostWindow];
+    EXPECT_NOT_NULL(window.get());
+
+    // Size the window differently from the view on purpose. Were the window to match the view, these
+    // assertions would also be satisfied by returning the view's frame, or by returning
+    // innerWidth/innerHeight.
+    [window setFrame:NSMakeRect(0, 0, 500, 400) display:YES];
+    [webView synchronouslyLoadHTMLString:@"<body></body>"];
+    [webView waitForNextPresentationUpdate];
+
+    EXPECT_EQ(500, [[webView objectByEvaluatingJavaScript:@"outerWidth"] intValue]);
+    EXPECT_EQ(400, [[webView objectByEvaluatingJavaScript:@"outerHeight"] intValue]);
+
+    // The view is still 320x240, so outer must not merely be echoing inner.
+    EXPECT_EQ(320, [[webView objectByEvaluatingJavaScript:@"innerWidth"] intValue]);
+    EXPECT_EQ(240, [[webView objectByEvaluatingJavaScript:@"innerHeight"] intValue]);
+}
+
+// A client that implements the delegate method is taken at its word, including when it deliberately
+// reports an empty rect.
+TEST(WebKit, WindowFrameHonorsDelegateReturningEmptyRect)
+{
+    RetainPtr delegate = adoptNS([[TestUIDelegate alloc] init]);
+    [delegate setGetWindowFrameWithCompletionHandler:^(WKWebView *, void (^completionHandler)(CGRect)) {
+        completionHandler(CGRectZero);
+    }];
+
+    RetainPtr webView = adoptNS([[TestWKWebView alloc] initWithFrame:NSMakeRect(0, 0, 320, 240)]);
+    [webView setUIDelegate:delegate.get()];
+    EXPECT_NOT_NULL([webView hostWindow]);
+    [webView synchronouslyLoadHTMLString:@"<body></body>"];
+
+    EXPECT_EQ(0, [[webView objectByEvaluatingJavaScript:@"outerWidth"] intValue]);
+    EXPECT_EQ(0, [[webView objectByEvaluatingJavaScript:@"outerHeight"] intValue]);
+}
+
+// CSSOM View: "If there is no client window this attribute must return zero." A WKWebView that was
+// never added to a window has no client window, so zero remains correct there.
+TEST(WebKit, WindowFrameIsZeroWhenNotInAWindow)
+{
+    RetainPtr webView = adoptNS([[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 320, 240)]);
+    [webView loadHTMLString:@"<body></body>" baseURL:nil];
+    [webView _test_waitForDidFinishNavigation];
+
+    EXPECT_NULL([webView window]);
+    EXPECT_EQ(0, [[webView objectByEvaluatingJavaScript:@"outerWidth"] intValue]);
+    EXPECT_EQ(0, [[webView objectByEvaluatingJavaScript:@"outerHeight"] intValue]);
+}
+
+// Removing the view from its window must invalidate the WebProcess-side cached window frame.
+// Otherwise WebChromeClient::windowRect() keeps answering from the cache -- it consults it before
+// issuing GetWindowFrame -- and outerWidth/outerHeight report the window the view used to live in.
+TEST(WebKit, WindowFrameIsZeroAfterRemovalFromWindow)
+{
+    RetainPtr webView = adoptNS([[TestWKWebView alloc] initWithFrame:NSMakeRect(0, 0, 320, 240)]);
+    [[webView hostWindow] setFrame:NSMakeRect(0, 0, 500, 400) display:YES];
+    [webView synchronouslyLoadHTMLString:@"<body></body>"];
+    [webView waitForNextPresentationUpdate];
+    EXPECT_EQ(500, [[webView objectByEvaluatingJavaScript:@"outerWidth"] intValue]);
+
+    [webView removeFromTestWindow];
+    [webView waitForNextPresentationUpdate];
+
+    EXPECT_NULL([webView window]);
+    EXPECT_EQ(0, [[webView objectByEvaluatingJavaScript:@"outerWidth"] intValue]);
+    EXPECT_EQ(0, [[webView objectByEvaluatingJavaScript:@"outerHeight"] intValue]);
+}
+
+#endif // PLATFORM(MAC)
 
 static bool headerHeightCalled;
 static bool footerHeightCalled;
@@ -803,11 +898,14 @@ static bool drawFooterCalled;
 @interface PrintDelegate : NSObject <WKUIDelegatePrivate>
 @end
 
-@implementation PrintDelegate
+@implementation PrintDelegate {
+@package
+    bool _done;
+}
 
 - (void)_webView:(WKWebView *)webView printFrame:(_WKFrameHandle *)frame
 {
-    done = true;
+    _done = true;
 }
 
 - (CGFloat)_webViewHeaderHeight:(WKWebView *)webView
@@ -851,11 +949,13 @@ TEST(WebKit, PrintFrame)
     RetainPtr delegate = adoptNS([[PrintDelegate alloc] init]);
     [webView setUIDelegate:delegate.get()];
     [webView loadHTMLString:@"<head><title>test_title</title></head><body onload='setTimeout(function() { print() });'>hello world!</body>" baseURL:[NSURL URLWithString:@"http://example.com/"]];
-    TestWebKitAPI::Util::run(&done);
+    TestWebKitAPI::Util::run(&delegate->_done);
 
-    NSPrintOperation *operation = [webView _printOperationWithPrintInfo:[NSPrintInfo sharedPrintInfo]];
-    EXPECT_TRUE(operation.canSpawnSeparateThread);
-    EXPECT_STREQ(operation.jobTitle.UTF8String, "test_title");
+    RetainPtr letterPrintInfo = adoptNS([[NSPrintInfo sharedPrintInfo] copy]);
+    [letterPrintInfo setPaperName:@"Letter"];
+    RetainPtr operation = [webView _printOperationWithPrintInfo:letterPrintInfo];
+    EXPECT_TRUE([operation canSpawnSeparateThread]);
+    EXPECT_STREQ([operation jobTitle].UTF8String, "test_title");
 
     [operation runOperationModalForWindow:[webView hostWindow] delegate:nil didRunSelector:nil contextInfo:nil];
     TestWebKitAPI::Util::run(&headerHeightCalled);
@@ -870,7 +970,7 @@ TEST(WebKit, PrintPreview)
     RetainPtr delegate = adoptNS([[PrintDelegate alloc] init]);
     [webView setUIDelegate:delegate.get()];
     [webView loadHTMLString:@"<head><title>test_title</title></head><body onload='print()'>hello world!</body>" baseURL:[NSURL URLWithString:@"http://example.com/"]];
-    TestWebKitAPI::Util::run(&done);
+    TestWebKitAPI::Util::run(&delegate->_done);
 
     NSPrintOperation *operation = [webView _printOperationWithPrintInfo:[NSPrintInfo sharedPrintInfo]];
     NSPrintOperation.currentOperation = operation;
@@ -881,12 +981,11 @@ TEST(WebKit, PrintPreview)
 
 TEST(WebKit, PrintAdjustMarginsAfterPageClose)
 {
-    done = false;
     RetainPtr webView = adoptNS([[TestWKWebView alloc] initWithFrame:NSMakeRect(0, 0, 800, 600)]);
     RetainPtr delegate = adoptNS([[PrintDelegate alloc] init]);
     [webView setUIDelegate:delegate.get()];
     [webView loadHTMLString:@"<head><title>test</title></head><body onload='print()'>content</body>" baseURL:[NSURL URLWithString:@"http://example.com/"]];
-    TestWebKitAPI::Util::run(&done);
+    TestWebKitAPI::Util::run(&delegate->_done);
     RetainPtr operation = [webView _printOperationWithPrintInfo:[NSPrintInfo sharedPrintInfo]];
     [NSPrintOperation setCurrentOperation:operation];
     RetainPtr previewView = [operation view];
@@ -929,6 +1028,8 @@ TEST(WebKit, PrintWithCompletionHandler)
 
 @interface NotificationDelegate : NSObject <WKUIDelegatePrivate> {
     bool _allowNotifications;
+@package
+    bool _done;
 }
 - (id)initWithAllowNotifications:(bool)allowNotifications;
 @end
@@ -950,7 +1051,7 @@ TEST(WebKit, PrintWithCompletionHandler)
     else
         EXPECT_STREQ(message.UTF8String, "permission denied");
     completionHandler();
-    done = true;
+    _done = true;
 }
 
 - (void)_webView:(WKWebView *)webView requestNotificationPermissionForSecurityOrigin:(WKSecurityOrigin *)securityOrigin decisionHandler:(void (^)(BOOL))decisionHandler
@@ -972,13 +1073,12 @@ TEST(WebKit, NotificationPermission)
     [webView setUIDelegate:uiDelegate.get()];
     [webView synchronouslyLoadHTMLString:html baseURL:[NSURL URLWithString:@"https://example.org"]];
     [webView evaluateJavaScript:@"requestPermission()" completionHandler:nil];
-    TestWebKitAPI::Util::run(&done);
-    done = false;
+    TestWebKitAPI::Util::run(&uiDelegate->_done);
     uiDelegate = adoptNS([[NotificationDelegate alloc] initWithAllowNotifications:NO]);
     [webView setUIDelegate:uiDelegate.get()];
     [webView synchronouslyLoadHTMLString:html baseURL:[NSURL URLWithString:@"https://example.com"]];
     [webView evaluateJavaScript:@"requestPermission()" completionHandler:nil];
-    TestWebKitAPI::Util::run(&done);
+    TestWebKitAPI::Util::run(&uiDelegate->_done);
 }
 
 @interface MouseMoveOverElementDelegate : NSObject <WKUIDelegatePrivate>
@@ -1060,66 +1160,11 @@ TEST(WebKit, MouseMoveOverElement)
     TestWebKitAPI::Util::run(&done);
 }
 
-static BlockPtr<NSEvent*(NSEvent*)> gEventMonitorHandler;
-
-@interface TestLocalEventObserver : NSObject {
-    NSEventMask _mask;
-    id _block;
-    BOOL _isAdditive;
-}
-+ (void)initialize;
-- (instancetype)initMatchingEvents:(NSEventMask)mask handler:(NSEvent *(^)(NSEvent *))block;
-- (void)invalidate;
-- (void)dealloc;
-- (void)recomputeObserverMask;
-@end
-
-@implementation TestLocalEventObserver
-+ (void)initialize
-{
-}
-
-- (instancetype)initMatchingEvents:(NSEventMask)mask handler:(NSEvent *(^)(NSEvent *))block
-{
-    self = [super init];
-    return self;
-}
-
-- (void)dealloc
-{
-    [super dealloc];
-}
-
-- (void)invalidate
-{
-}
-
-- (void)recomputeObserverMask
-{
-}
-@end
-
-@interface TestEventMonitor : NSObject
-
-+ (id)addLocalMonitorForEventsMatchingMask:(NSEventMask)mask handler:(NSEvent* (^)(NSEvent *event))block;
-
-@end
-
-@implementation TestEventMonitor
-
-+ (id)addLocalMonitorForEventsMatchingMask:(NSEventMask)mask handler:(NSEvent* (^)(NSEvent *event))block
-{
-    gEventMonitorHandler = makeBlockPtr(block);
-    return adoptNS([[TestLocalEventObserver alloc] initMatchingEvents:mask handler:block]).leakRef();
-}
-
-@end
-
 TEST(WebKit, MouseMoveOverElementWithClosedWebView)
 {
     auto linkLocation = NSMakePoint(200, 150);
 
-    ClassMethodSwizzler localMonitorSwizzler(NSEvent.class, @selector(addLocalMonitorForEventsMatchingMask:handler:), [TestEventMonitor methodForSelector:@selector(addLocalMonitorForEventsMatchingMask:handler:)]);
+    TestWebKitAPI::LocalEventMonitorSwizzler localMonitorSwizzler;
 
     // We swizzle `NSWindow.mouseLocationOutsideOfEventStream` because manually calling the handler intercepted
     // from the swizzled `+[NSEvent addLocalMonitorForEventsMatchingMask:handler:]` with a fake event means we
@@ -1154,7 +1199,7 @@ TEST(WebKit, MouseMoveOverElementWithClosedWebView)
         [webView waitForNextPresentationUpdate];
         // This test just verifies that attempting to asynchronously dispatch a mouseDidMoveOverElement
         // update when the WKWebView and its page client have been destructed does not trigger a crash.
-        gEventMonitorHandler([NSEvent mouseEventWithType:NSEventTypeMouseMoved location:linkLocation modifierFlags:0 timestamp:0 windowNumber:[[webView hostWindow] windowNumber] context:nil eventNumber:0 clickCount:0 pressure:0]);
+        localMonitorSwizzler.sendEventToMonitor([NSEvent mouseEventWithType:NSEventTypeMouseMoved location:linkLocation modifierFlags:0 timestamp:0 windowNumber:[[webView hostWindow] windowNumber] context:nil eventNumber:0 clickCount:0 pressure:0]);
         [webView removeFromSuperview];
 
         EXPECT_FALSE([webView _hasFlagsChangedEventMonitorForTesting]);
@@ -1164,32 +1209,26 @@ TEST(WebKit, MouseMoveOverElementWithClosedWebView)
     TestWebKitAPI::Util::run(&done);
 }
 
-static bool readyForClick;
-
 @interface AutoFillDelegate : NSObject <WKUIDelegatePrivate>
 @end
 
-@implementation AutoFillDelegate
+@implementation AutoFillDelegate {
+@package
+    bool _done;
+}
 
 - (void)_webView:(WKWebView *)webView didClickAutoFillButtonWithUserInfo:(id <NSSecureCoding>)userInfo
 {
-    done = true;
+    _done = true;
     ASSERT_TRUE([(id<NSObject>)userInfo isKindOfClass:[NSString class]]);
     ASSERT_STREQ([(NSString*)userInfo UTF8String], "user data string");
-}
-
-- (void)webView:(WKWebView *)webView runJavaScriptAlertPanelWithMessage:(NSString *)message initiatedByFrame:(WKFrameInfo *)frame completionHandler:(void (^)(void))completionHandler
-{
-    completionHandler();
-    ASSERT_STREQ(message.UTF8String, "ready for click!");
-    readyForClick = true;
 }
 
 @end
 
 TEST(WebKit, ClickAutoFillButton)
 {
-    RetainPtr configuration = [WKWebViewConfiguration _test_configurationWithTestPlugInClassName:@"ClickAutoFillButton" configureJSCForTesting:YES];
+    RetainPtr configuration = [WKWebViewConfiguration _test_configurationWithTestPlugInClassName:@"WebProcessPlugInWithInternals" configureJSCForTesting:YES];
 
     RetainPtr webView = adoptNS([[TestWKWebView alloc] initWithFrame:CGRectMake(0, 0, 800, 600) configuration:configuration.get()]);
     RetainPtr delegate = adoptNS([[AutoFillDelegate alloc] init]);
@@ -1197,7 +1236,13 @@ TEST(WebKit, ClickAutoFillButton)
 
     [webView synchronouslyLoadHTMLString:@""];
 
-    TestWebKitAPI::Util::run(&readyForClick);
+    RetainPtr worldConfiguration = adoptNS([_WKContentWorldConfiguration new]);
+    [worldConfiguration setAllowAutofill:YES];
+    [worldConfiguration setAllowElementUserInfo:YES];
+    RetainPtr autofillWorld = [WKContentWorld _worldWithConfiguration:worldConfiguration.get()];
+
+    NSString *script = @"const inputElement = document.createElement('input'); document.body.appendChild(inputElement); inputElement.autofilled = true; inputElement.autofillButtonType = 'contacts'; inputElement.setUserInfo('user data string');";
+    [webView objectByEvaluatingJavaScript:script inFrame:nil inContentWorld:autofillWorld.get()];
 
     RetainPtr<NSDictionary> jsRect = [webView objectByEvaluatingJavaScript:@"internals.shadowRoot(document.querySelector('input')).querySelector('[useragentpart=\\'-webkit-contacts-auto-fill-button\\']').getBoundingClientRect().toJSON()"];
     NSRect rect = NSMakeRect([jsRect.get()[@"left"] floatValue], [jsRect.get()[@"top"] floatValue], [jsRect.get()[@"width"] floatValue], [jsRect.get()[@"height"] floatValue]);
@@ -1205,66 +1250,21 @@ TEST(WebKit, ClickAutoFillButton)
     NSPoint buttonLocation = NSMakePoint(rect.origin.x + rect.size.width / 2, [webView frame].size.height - (rect.origin.y + rect.size.height / 2));
     [webView sendClickAtPoint:buttonLocation];
 
-    TestWebKitAPI::Util::run(&done);
-}
-
-static bool readytoResign;
-
-@interface DidResignInputElementStrongPasswordAppearanceDelegate : NSObject <WKUIDelegatePrivate>
-@end
-
-@implementation DidResignInputElementStrongPasswordAppearanceDelegate
-
-- (void)_webView:(WKWebView *)webView didResignInputElementStrongPasswordAppearanceWithUserInfo:(id <NSSecureCoding>)userInfo
-{
-    done = true;
-    ASSERT_TRUE([(id<NSObject>)userInfo isKindOfClass:[NSString class]]);
-    ASSERT_STREQ([(NSString*)userInfo UTF8String], "user data string");
-}
-
-- (void)webView:(WKWebView *)webView runJavaScriptAlertPanelWithMessage:(NSString *)message initiatedByFrame:(WKFrameInfo *)frame completionHandler:(void (^)(void))completionHandler
-{
-    completionHandler();
-    ASSERT_STREQ(message.UTF8String, "ready to resign!");
-    readytoResign = true;
-}
-
-@end
-
-@interface AutoFillAvailableDelegate : NSObject <WKUIDelegatePrivate>
-@end
-
-@implementation AutoFillAvailableDelegate
-
-- (void)webView:(WKWebView *)webView runJavaScriptAlertPanelWithMessage:(NSString *)message initiatedByFrame:(WKFrameInfo *)frame completionHandler:(void (^)())completionHandler
-{
-    completionHandler();
-    done = true;
-    ASSERT_STREQ(message.UTF8String, "autofill available");
-}
-
-@end
-
-TEST(WebKit, AutoFillAvailable)
-{
-    WKWebViewConfiguration *configuration = [WKWebViewConfiguration _test_configurationWithTestPlugInClassName:@"AutoFillAvailable"];
-
-    RetainPtr webView = adoptNS([[TestWKWebView alloc] initWithFrame:CGRectMake(0, 0, 800, 600) configuration:configuration]);
-    RetainPtr delegate = adoptNS([[AutoFillAvailableDelegate alloc] init]);
-    [webView setUIDelegate:delegate.get()];
-    [webView evaluateJavaScript:@"" completionHandler: nil]; // Ensure the WebProcess and injected bundle are running.
-    TestWebKitAPI::Util::run(&done);
+    TestWebKitAPI::Util::run(&delegate->_done);
 }
 
 @interface InjectedBundleNodeHandleIsTextFieldDelegate : NSObject <WKUIDelegatePrivate>
 @end
 
-@implementation InjectedBundleNodeHandleIsTextFieldDelegate
+@implementation InjectedBundleNodeHandleIsTextFieldDelegate {
+@package
+    bool _done;
+}
 
 - (void)webView:(WKWebView *)webView runJavaScriptAlertPanelWithMessage:(NSString *)message initiatedByFrame:(WKFrameInfo *)frame completionHandler:(void (^)())completionHandler
 {
     completionHandler();
-    done = true;
+    _done = true;
     ASSERT_STREQ(message.UTF8String, "isTextField success");
 }
 
@@ -1278,13 +1278,16 @@ TEST(WebKit, InjectedBundleNodeHandleIsTextField)
     RetainPtr delegate = adoptNS([[InjectedBundleNodeHandleIsTextFieldDelegate alloc] init]);
     [webView setUIDelegate:delegate.get()];
     [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"about:blank"]]];
-    TestWebKitAPI::Util::run(&done);
+    TestWebKitAPI::Util::run(&delegate->_done);
 }
 
 @interface PinnedStateObserver : NSObject
 @end
 
-@implementation PinnedStateObserver
+@implementation PinnedStateObserver {
+@package
+    bool _done;
+}
 
 - (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(id)object change:(NSDictionary<NSString *, id> *)change context:(void *)context
 {
@@ -1293,7 +1296,7 @@ TEST(WebKit, InjectedBundleNodeHandleIsTextField)
     EXPECT_EQ([[change objectForKey:NSKeyValueChangeOldKey] unsignedIntegerValue], _WKRectEdgeAll);
     EXPECT_EQ([[change objectForKey:NSKeyValueChangeNewKey] unsignedIntegerValue], _WKRectEdgeLeft | _WKRectEdgeRight);
     EXPECT_TRUE(context == nullptr);
-    done = true;
+    _done = true;
 }
 
 @end
@@ -1304,18 +1307,21 @@ TEST(WebKit, PinnedState)
     RetainPtr observer = adoptNS([[PinnedStateObserver alloc] init]);
     [webView addObserver:observer.get() forKeyPath:@"_pinnedState" options:NSKeyValueObservingOptionNew | NSKeyValueObservingOptionOld context:nil];
     [webView loadHTMLString:@"<body onload='scroll(100, 100)' style='height:10000vh;'/>" baseURL:[NSURL URLWithString:@"http://example.com/"]];
-    TestWebKitAPI::Util::run(&done);
+    TestWebKitAPI::Util::run(&observer->_done);
     [webView removeObserver:observer.get() forKeyPath:@"_pinnedState"];
 }
 
 @interface DidScrollDelegate : NSObject <WKUIDelegatePrivate>
 @end
 
-@implementation DidScrollDelegate
+@implementation DidScrollDelegate {
+@package
+    bool _done;
+}
 
 - (void)_webViewDidScroll:(WKWebView *)webView
 {
-    done = true;
+    _done = true;
 }
 
 @end
@@ -1326,7 +1332,7 @@ TEST(WebKit, DidScroll)
     RetainPtr delegate = adoptNS([[DidScrollDelegate alloc] init]);
     [webView setUIDelegate:delegate.get()];
     [webView loadHTMLString:@"<body onload='scroll(100, 100)' style='height:10000vh;'/>" baseURL:[NSURL URLWithString:@"http://example.com/"]];
-    TestWebKitAPI::Util::run(&done);
+    TestWebKitAPI::Util::run(&delegate->_done);
 }
 
 static NSEvent *tabEvent(NSWindow *window, NSEventType type, NSEventModifierFlags flags)
@@ -1442,7 +1448,10 @@ TEST(WebKit, TabDoesNotTakeFocusFromEditableWebView)
 @interface SaveDataToFileDelegate : NSObject <WKUIDelegatePrivate, WKNavigationDelegate>
 @end
 
-@implementation SaveDataToFileDelegate
+@implementation SaveDataToFileDelegate {
+@package
+    bool _done;
+}
 
 - (void)_webView:(WKWebView *)webView saveDataToFile:(NSData *)data suggestedFilename:(NSString *)suggestedFilename mimeType:(NSString *)mimeType originatingURL:(NSURL *)url
 {
@@ -1451,7 +1460,7 @@ TEST(WebKit, TabDoesNotTakeFocusFromEditableWebView)
     EXPECT_STREQ([suggestedFilename UTF8String], "test.pdf");
     EXPECT_STREQ([mimeType UTF8String], "application/pdf");
     EXPECT_STREQ([[url absoluteString] UTF8String], [[pdfURL absoluteString] UTF8String]);
-    done = true;
+    _done = true;
 }
 
 - (void)webView:(WKWebView *)webView didFinishNavigation:(WKNavigation *)navigation
@@ -1469,13 +1478,12 @@ TEST(WebKit, SaveDataToFile)
             [[configuration preferences] _setEnabled:YES forFeature:feature];
     }
     RetainPtr webView = adoptNS([[TestWKWebView alloc] initWithFrame:CGRectMake(0, 0, 800, 600) configuration:configuration.get()]);
-    [webView _setWindowOcclusionDetectionEnabled:NO];
     RetainPtr delegate = adoptNS([[SaveDataToFileDelegate alloc] init]);
     [webView setUIDelegate:delegate.get()];
     [webView setNavigationDelegate:delegate.get()];
     NSURL *pdfURL = [NSBundle.test_resourcesBundle URLForResource:@"test" withExtension:@"pdf"];
     [webView loadRequest:[NSURLRequest requestWithURL:pdfURL]];
-    TestWebKitAPI::Util::run(&done);
+    TestWebKitAPI::Util::run(&delegate->_done);
 }
 
 @interface OpenPDFWithPreviewDelegate : NSObject <WKUIDelegatePrivate>
@@ -1509,7 +1517,6 @@ static void runOpenPDFWithPreviewTraversalTest(NSString *injectedFilename, NSStr
     }
 
     RetainPtr webView = adoptNS([[TestWKWebView alloc] initWithFrame:CGRectMake(0, 0, 800, 600) configuration:configuration.get()]);
-    [webView _setWindowOcclusionDetectionEnabled:NO];
 
     RetainPtr delegate = adoptNS([OpenPDFWithPreviewDelegate new]);
     [webView setUIDelegate:delegate.get()];
@@ -1609,11 +1616,14 @@ static void synthesizeWheelEvents(NSView *view, int x, int y)
 @interface WheelDelegate : NSObject <WKUIDelegatePrivate>
 @end
 
-@implementation WheelDelegate
+@implementation WheelDelegate {
+@package
+    bool _done;
+}
 
 - (void)_webView:(WKWebView *)webView didNotHandleWheelEvent:(NSEvent *)event
 {
-    done = true;
+    _done = true;
 }
 
 - (void)webView:(WKWebView *)webView runJavaScriptAlertPanelWithMessage:(NSString *)message initiatedByFrame:(WKFrameInfo *)frame completionHandler:(void (^)(void))completionHandler
@@ -1630,7 +1640,7 @@ TEST(WebKit, DidNotHandleWheelEvent)
     RetainPtr delegate = adoptNS([[WheelDelegate alloc] init]);
     [webView setUIDelegate:delegate.get()];
     [webView loadHTMLString:@"<body onload='alert(\"ready\")' onwheel='()=>{}' style='overflow:hidden; height:10000vh;'></body>" baseURL:[NSURL URLWithString:@"http://example.com/"]];
-    TestWebKitAPI::Util::run(&done);
+    TestWebKitAPI::Util::run(&delegate->_done);
 }
 
 #endif // RELIABLE_DID_NOT_HANDLE_WHEEL_EVENT
@@ -1712,17 +1722,6 @@ TEST(WebKit, DidNotHandleWheelEvent)
 }
 
 @end
-
-#if HAVE(MOUSE_DEVICE_OBSERVATION)
-
-@interface WKMouseDeviceObserver
-+ (WKMouseDeviceObserver *)sharedInstance;
-- (void)start;
-- (void)stop;
-- (void)_setHasMouseDeviceForTesting:(BOOL)hasMouseDevice;
-@end
-
-#endif
 
 class PointerLockTests : public testing::Test {
 public:

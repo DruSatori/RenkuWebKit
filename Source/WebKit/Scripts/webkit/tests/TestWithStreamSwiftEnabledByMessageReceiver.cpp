@@ -52,20 +52,20 @@ void TestWithStreamSwiftEnabledByMessageForwarder::didReceiveStreamMessage(IPC::
         return;
     }
     if (decoder.messageName() == Messages::TestWithStreamSwiftEnabledBy::SendString::name()) {
-        IPC::handleMessage<Messages::TestWithStreamSwiftEnabledBy::SendString>(connection, decoder, target.get(), &TestWithStreamSwiftEnabledBy::sendString);
+        IPC::handleMessage<Messages::TestWithStreamSwiftEnabledBy::SendString>(connection, decoder, m_handler.get(), &TestWithStreamSwiftEnabledByWeakRef::dispatchSendString);
         return;
     }
     RELEASE_LOG_ERROR(IPC, "Unhandled stream message %s to %" PRIu64, IPC::description(decoder.messageName()).characters(), decoder.destinationID());
     decoder.markInvalid();
 }
 
-static std::unique_ptr<TestWithStreamSwiftEnabledByWeakRef> makeTestWithStreamSwiftEnabledByWeakRefUniquePtr(TestWithStreamSwiftEnabledByWeakRef* _Nonnull handler)
+static std::unique_ptr<TestWithStreamSwiftEnabledByWeakRef> makeTestWithStreamSwiftEnabledByWeakRefUniquePtr(TestWithStreamSwiftEnabledByWeakRef* WTF_NONNULL handler)
 {
     auto newRef = _impl::_impl_TestWithStreamSwiftEnabledByWeakRef::makeRetained(handler);
     return WTF::makeUniqueWithoutFastMallocCheck<TestWithStreamSwiftEnabledByWeakRef>(newRef);
 }
 
-TestWithStreamSwiftEnabledByMessageForwarder::TestWithStreamSwiftEnabledByMessageForwarder(TestWithStreamSwiftEnabledByWeakRef* _Nonnull target)
+TestWithStreamSwiftEnabledByMessageForwarder::TestWithStreamSwiftEnabledByMessageForwarder(TestWithStreamSwiftEnabledByWeakRef* WTF_NONNULL target)
     : m_handler(makeTestWithStreamSwiftEnabledByWeakRefUniquePtr(target))
 {
 }

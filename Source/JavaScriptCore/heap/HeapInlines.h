@@ -25,6 +25,7 @@
 
 #pragma once
 
+#include <JavaScriptCore/Collector.h>
 #include <JavaScriptCore/GCDeferralContext.h>
 #include <JavaScriptCore/Heap.h>
 #include <JavaScriptCore/HeapCellInlines.h>
@@ -58,12 +59,22 @@ inline JSC::Heap* Heap::heap(const JSValue v)
 
 ALWAYS_INLINE bool Heap::isMarked(const void* rawCell)
 {
-    ASSERT(!m_isMarkingForGCVerifier);
+    ASSERT(!m_collector->isMarkingForGCVerifier());
     HeapCell* cell = std::bit_cast<HeapCell*>(rawCell);
+    // The marking version must come from the cell's own heap's object space.
+    ASSERT(cell->heap() == this);
     if (cell->isPreciseAllocation())
         return cell->preciseAllocation().isMarked();
     MarkedBlock& block = cell->markedBlock();
     return block.isMarked(m_objectSpace.markingVersion(), cell);
+}
+
+ALWAYS_INLINE bool Heap::isMarked(HeapVersion markingVersion, const void* rawCell)
+{
+    HeapCell* cell = std::bit_cast<HeapCell*>(rawCell);
+    if (cell->isPreciseAllocation())
+        return cell->preciseAllocation().isMarked();
+    return cell->markedBlock().isMarked(markingVersion, cell);
 }
 
 ALWAYS_INLINE bool Heap::testAndSetMarked(HeapVersion markingVersion, const void* rawCell)
@@ -140,7 +151,7 @@ template<typename Functor> inline void Heap::forEachCodeBlockIgnoringJITPlans(co
     forEachCodeBlockIgnoringJITPlansImpl(codeBlockSetLocker, func);
 }
 
-template<typename Functor> inline void Heap::forEachProtectedCell(const Functor& functor)
+template<typename Functor> inline void Heap::forEachProtectedCell(NOESCAPE const Functor& functor)
 {
     for (auto& pair : m_protectedValues)
         functor(pair.key);
@@ -164,18 +175,24 @@ inline void Heap::releaseSoon(std::unique_ptr<JSCGLibWrapperObject>&& object)
 
 inline void Heap::incrementDeferralDepth()
 {
+    // FIXME: This should be assertIsExclusiveAccessHolderOrConductorWithWorldStopped(), but VMTraps' signal handler
+    // jettisons code blocks, which defers GC, on WTF's Mach exception handler thread while the mutator is suspended in
+    // JIT code. That is safe, since JIT code never touches the deferral depth. Also, jettison()'s DeferGC is
+    // unnecessary when VMTraps calls it, since the VMTraps handler has no safepoints.
     ASSERT(!Thread::mayBeGCThread() || m_worldIsStopped);
     m_deferralDepth++;
 }
 
 inline void Heap::decrementDeferralDepth()
 {
+    // FIXME: See incrementDeferralDepth().
     ASSERT(!Thread::mayBeGCThread() || m_worldIsStopped);
     m_deferralDepth--;
 }
 
 inline void Heap::decrementDeferralDepthAndGCIfNeeded()
 {
+    // FIXME: See incrementDeferralDepth().
     ASSERT(!Thread::mayBeGCThread() || m_worldIsStopped);
     m_deferralDepth--;
     
@@ -210,9 +227,45 @@ inline void Heap::acquireAccess()
     if constexpr (validateDFGDoesGC)
         vm().verifyCanGC();
 
-    if (m_worldState.compareExchangeWeak(0, hasAccessBit))
+    if (m_worldState.compareExchangeWeak(0, hasAccessBit)) {
+        noteAccessAcquired();
         return;
+    }
     acquireAccessSlow();
+}
+
+inline void Heap::releaseAccess()
+{
+    assertIsAccessHolder();
+    noteAccessReleased();
+    if (m_worldState.compareExchangeWeak(hasAccessBit, 0))
+        return;
+    releaseAccessSlow();
+}
+
+#if ASSERT_ENABLED
+inline bool Heap::currentThreadIsConductor() const
+{
+    return m_collector->currentThreadIsConductor();
+}
+#endif
+
+inline void Heap::noteAccessAcquired()
+{
+    m_mutatorHadAccessSinceLastStop = true;
+#if ASSERT_ENABLED
+    m_accessHolderThreadUID.storeRelaxed(Thread::currentSingleton().uid());
+    m_accessHolderCount.exchangeAdd(1);
+#endif
+}
+
+inline void Heap::noteAccessReleased()
+{
+    ASSERT(m_mutatorHadAccessSinceLastStop);
+#if ASSERT_ENABLED
+    m_accessHolderThreadUID.storeRelaxed(0);
+    m_accessHolderCount.exchangeSub(1);
+#endif
 }
 
 inline void Heap::stopIfNecessary()
@@ -220,17 +273,19 @@ inline void Heap::stopIfNecessary()
     if constexpr (validateDFGDoesGC)
         vm().verifyCanGC();
 
+    ASSERT(m_mutatorHadAccessSinceLastStop);
     if (mayNeedToStop())
         stopIfNecessarySlow();
 }
 
-template<typename Func>
-void Heap::forEachSlotVisitor(const Func& func)
+inline SlotVisitor& Heap::collectorSlotVisitor()
 {
-    func(*m_collectorSlotVisitor);
-    func(*m_mutatorSlotVisitor);
-    for (auto& visitor : m_parallelSlotVisitors)
-        func(*visitor);
+    return m_collector->collectorSlotVisitor();
+}
+
+inline bool Heap::isInPhase(CollectorPhase phase) const
+{
+    return m_collector->m_currentPhase == phase;
 }
 
 namespace GCClient {

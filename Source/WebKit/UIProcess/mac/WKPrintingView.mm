@@ -38,14 +38,17 @@
 #import <WebCore/GraphicsContextCG.h>
 #import <WebCore/LocalDefaultSystemAppearance.h>
 #import <WebCore/ShareableBitmap.h>
+#import <wtf/Borrow.h>
 #import <wtf/RunLoop.h>
 #import <wtf/cocoa/SpanCocoa.h>
 #import <wtf/cocoa/TypeCastsCocoa.h>
 
-#import "PDFKitSoftLink.h"
+#import <pal/cocoa/PDFKitSoftLink.h>
 
 NSString * const WebKitOriginalTopPrintingMarginKey = @"WebKitOriginalTopMargin";
 NSString * const WebKitOriginalBottomPrintingMarginKey = @"WebKitOriginalBottomMargin";
+NSString * const WebKitOriginalLeftPrintingMarginKey = @"WebKitOriginalLeftMargin";
+NSString * const WebKitOriginalRightPrintingMarginKey = @"WebKitOriginalRightMargin";
 
 NSString * const NSPrintInfoDidChangeNotification = @"NSPrintInfoDidChange";
 
@@ -141,32 +144,37 @@ ALLOW_DEPRECATED_DECLARATIONS_END
     RetainPtr info = [_printOperation.get() printInfo];
     RetainPtr infoDictionary = [info dictionary];
 
-    // We need to modify the top and bottom margins in the NSPrintInfo to account for the space needed by the
-    // header and footer. Because this method can be called more than once on the same NSPrintInfo (see 5038087),
-    // we stash away the unmodified top and bottom margins the first time this method is called, and we read from
-    // those stashed-away values on subsequent calls.
-    double originalTopMargin;
-    double originalBottomMargin;
-    RetainPtr<NSNumber> originalTopMarginNumber = [infoDictionary objectForKey:WebKitOriginalTopPrintingMarginKey];
-    if (!originalTopMarginNumber) {
-        ASSERT(![infoDictionary objectForKey:WebKitOriginalBottomPrintingMarginKey]);
-        originalTopMargin = [info topMargin];
-        originalBottomMargin = [info bottomMargin];
-        [infoDictionary setObject:@(originalTopMargin) forKey:WebKitOriginalTopPrintingMarginKey];
-        [infoDictionary setObject:@(originalBottomMargin) forKey:WebKitOriginalBottomPrintingMarginKey];
-    } else {
-        ASSERT([originalTopMarginNumber isKindOfClass:[NSNumber class]]);
-        ASSERT([[infoDictionary objectForKey:WebKitOriginalBottomPrintingMarginKey] isKindOfClass:[NSNumber class]]);
-        originalTopMargin = [originalTopMarginNumber doubleValue];
-        originalBottomMargin = [[infoDictionary objectForKey:WebKitOriginalBottomPrintingMarginKey] doubleValue];
-    }
-    
-    CGFloat scale = [info scalingFactor];
+    // pageDidComputePageRects() replaces the margins with the @page margins so every pass starts from the ones stashed on the first.
+    // rdar://5038087
+    auto originalMargin = [&infoDictionary](NSString *key, CGFloat margin) -> CGFloat {
+        if (RetainPtr stashedMargin = dynamic_objc_cast<NSNumber>([infoDictionary objectForKey:key]))
+            return [stashedMargin doubleValue];
+        [infoDictionary setObject:@(margin) forKey:key];
+        return margin;
+    };
+    CGFloat topMargin = originalMargin(WebKitOriginalTopPrintingMarginKey, [info topMargin]);
+    CGFloat bottomMargin = originalMargin(WebKitOriginalBottomPrintingMarginKey, [info bottomMargin]);
+    [info setLeftMargin:originalMargin(WebKitOriginalLeftPrintingMarginKey, [info leftMargin])];
+    [info setRightMargin:originalMargin(WebKitOriginalRightPrintingMarginKey, [info rightMargin])];
+
     Ref webFrame = *_webFrame;
-    if (RefPtr page = webFrame->page()) {
-        [info setTopMargin:originalTopMargin + page->headerHeightForPrinting(webFrame) * scale];
-        [info setBottomMargin:originalBottomMargin + page->footerHeightForPrinting(webFrame) * scale];
-    }
+    RefPtr page = webFrame->page();
+    CGFloat scale = [info scalingFactor];
+    CGFloat headerHeight = page ? page->headerHeightForPrinting(webFrame) * scale : 0;
+    CGFloat footerHeight = page ? page->footerHeightForPrinting(webFrame) * scale : 0;
+    [info setTopMargin:topMargin + headerHeight];
+    [info setBottomMargin:bottomMargin + footerHeight];
+    NSRect imageableBounds = [info imageablePageBounds];
+    _minimumTopMargin = headerHeight > 0 ? [info paperSize].height - NSMaxY(imageableBounds) + headerHeight : 0;
+    _minimumBottomMargin = footerHeight > 0 ? NSMinY(imageableBounds) + footerHeight : 0;
+}
+
+- (WebKit::PrintInfo)_printInfo
+{
+    auto printInfo = WebKit::PrintInfo([_printOperation.get() printInfo]);
+    printInfo.minimumTopMargin = _minimumTopMargin;
+    printInfo.minimumBottomMargin = _minimumBottomMargin;
+    return printInfo;
 }
 
 - (BOOL)_isPrintingPreview
@@ -231,7 +239,7 @@ struct IPCCallbackContext {
 
 static void pageDidDrawToImage(std::optional<WebCore::ShareableBitmap::Handle>&& imageHandle, IPCCallbackContext* context)
 {
-    ASSERT(RunLoop::isMain());
+    RELEASE_ASSERT(RunLoop::isMain());
 
     RetainPtr view = context->view.get();
 
@@ -257,7 +265,7 @@ static void pageDidDrawToImage(std::optional<WebCore::ShareableBitmap::Handle>&&
 
 - (void)_preparePDFDataForPrintingOnSecondaryThread
 {
-    ASSERT(RunLoop::isMain());
+    RELEASE_ASSERT(RunLoop::isMain());
 
     Ref webFrame = *_webFrame;
     RefPtr page = webFrame->page();
@@ -280,7 +288,7 @@ static void pageDidDrawToImage(std::optional<WebCore::ShareableBitmap::Handle>&&
     ASSERT(firstPage <= lastPage);
     LOG(Printing, "WKPrintingView requesting PDF data for pages %zu...%zu", firstPage, lastPage);
 
-    WebKit::PrintInfo printInfo([_printOperation.get() printInfo]);
+    auto printInfo = [self _printInfo];
     // Return to printing mode if we're already back to screen (e.g. due to window resizing).
     page->beginPrinting(webFrame.ptr(), printInfo);
 
@@ -308,7 +316,7 @@ static void pageDidDrawToImage(std::optional<WebCore::ShareableBitmap::Handle>&&
 
 static void pageDidComputePageRects(const Vector<WebCore::IntRect>& pageRects, double totalScaleFactorForPrinting, const WebCore::FloatBoxExtent& computedPageMargin, IPCCallbackContext* context)
 {
-    ASSERT(RunLoop::isMain());
+    RELEASE_ASSERT(RunLoop::isMain());
 
     RetainPtr view = context->view.get();
     if (!view->_printOperation)
@@ -332,7 +340,7 @@ static void pageDidComputePageRects(const Vector<WebCore::IntRect>& pageRects, d
         if (view->_totalScaleFactorForPrinting <= 0)
             view->_totalScaleFactorForPrinting = 1;
 
-        const WebCore::IntRect& lastPrintingPageRect = view->_printingPageRects[view->_printingPageRects.size() - 1];
+        const WebCore::IntRect lastPrintingPageRect = view->_printingPageRects[view->_printingPageRects.size() - 1];
         NSRect newFrameSize = NSMakeRect(0, 0, 
             ceil(lastPrintingPageRect.maxX() * view->_totalScaleFactorForPrinting), 
             ceil(lastPrintingPageRect.maxY() * view->_totalScaleFactorForPrinting));
@@ -357,7 +365,7 @@ static void pageDidComputePageRects(const Vector<WebCore::IntRect>& pageRects, d
 
 - (BOOL)_askPageToComputePageRects
 {
-    ASSERT(RunLoop::isMain());
+    RELEASE_ASSERT(RunLoop::isMain());
 
     Ref webFrame = *_webFrame;
     if (!webFrame->page() || !_printOperation)
@@ -370,7 +378,7 @@ static void pageDidComputePageRects(const Vector<WebCore::IntRect>& pageRects, d
         std::unique_ptr<IPCCallbackContext> contextDeleter(context);
         pageDidComputePageRects(pageRects, totalScaleFactorForPrinting, computedPageMargin, context);
     };
-    _expectedComputedPagesCallback = protect(webFrame->page())->computePagesForPrinting(webFrame->frameID(), WebKit::PrintInfo([_printOperation.get() printInfo]), WTF::move(callback));
+    _expectedComputedPagesCallback = protect(webFrame->page())->computePagesForPrinting(webFrame->frameID(), [self _printInfo], WTF::move(callback));
     context->view = self;
     context->callbackID = _expectedComputedPagesCallback;
 
@@ -379,7 +387,7 @@ static void pageDidComputePageRects(const Vector<WebCore::IntRect>& pageRects, d
 
 static void prepareDataForPrintingOnSecondaryThread(WKPrintingView *view)
 {
-    ASSERT(RunLoop::isMain());
+    RELEASE_ASSERT(RunLoop::isMain());
 
     Locker locker { view->_printingCallbackMutex };
 
@@ -416,12 +424,16 @@ static void prepareDataForPrintingOnSecondaryThread(WKPrintingView *view)
     }
 
     [self _suspendAutodisplay];
-    
+
+    // AppKit places these pages with the @page margins that pageDidComputePageRects() set.
+    if ([self _hasPageRects]) {
+        *range = NSMakeRange(1, _printingPageRects.size());
+        return YES;
+    }
+
     [self performSelectorOnMainThread:@selector(_adjustPrintingMarginsForHeaderAndFooter) withObject:nil waitUntilDone:YES];
 
-    if ([self _hasPageRects])
-        *range = NSMakeRange(1, _printingPageRects.size());
-    else if (!RunLoop::isMain()) {
+    if (!RunLoop::isMain()) {
         ASSERT(![self _isPrintingPreview]);
         Locker lock { _printingCallbackMutex };
 
@@ -480,20 +492,21 @@ static RetainPtr<NSString> linkDestinationName(PDFDocument *document, PDFDestina
 
     CGContextSaveGState(context.get());
     CGContextTranslateCTM(context.get(), point.x, point.y);
-    CGContextScaleCTM(context.get(), _totalScaleFactorForPrinting, -_totalScaleFactorForPrinting);
+    // Pages are already in points.
+    CGContextScaleCTM(context, 1, -1);
     CGContextTranslateCTM(context.get(), 0, -[pdfPage boundsForBox:kPDFDisplayBoxMediaBox].size.height);
 
     [pdfPage drawWithBox:kPDFDisplayBoxMediaBox toContext:context.get()];
 
     CGAffineTransform transform = CGContextGetCTM(context.get());
 
-    for (const auto& destination : _linkDestinationsPerPage[page]) {
+    for (const auto& destination : borrow(_linkDestinationsPerPage)[page]) {
         CGPoint destinationPoint = CGPointApplyAffineTransform(NSPointToCGPoint([destination point]), transform);
         CGPDFContextAddDestinationAtPoint(context.get(), bridge_cast(linkDestinationName(pdfDocument, destination.get())).get(), destinationPoint);
     }
 
     for (PDFAnnotation *annotation in [pdfPage annotations]) {
-        if (![[annotation valueForAnnotationKey:WebKit::get_PDFKit_PDFAnnotationKeySubtypeSingleton()] isEqualToString:WebKit::get_PDFKit_PDFAnnotationSubtypeLinkSingleton()])
+        if (![[annotation valueForAnnotationKey:PAL::get_PDFKit_PDFAnnotationKeySubtypeSingleton()] isEqualToString:PAL::get_PDFKit_PDFAnnotationSubtypeLinkSingleton()])
             continue;
 
         RetainPtr<NSURL> url = annotation.URL;
@@ -515,7 +528,7 @@ static RetainPtr<NSString> linkDestinationName(PDFDocument *document, PDFDestina
 
 - (void)_drawPreview:(NSRect)nsRect
 {
-    ASSERT(RunLoop::isMain());
+    RELEASE_ASSERT(RunLoop::isMain());
 
     RefPtr webFrame = _webFrame;
     if (!webFrame || !webFrame->page())
@@ -542,15 +555,16 @@ static RetainPtr<NSString> linkDestinationName(PDFDocument *document, PDFDestina
                     return;
 
                 // Preview isn't available yet, request it asynchronously.
+                auto printInfo = [self _printInfo];
                 // Return to printing mode if we're already back to screen (e.g. due to window resizing).
-                page->beginPrinting(webFrame.get(), WebKit::PrintInfo([_printOperation.get() printInfo]));
+                page->beginPrinting(webFrame.get(), printInfo);
 
                 IPCCallbackContext* context = new IPCCallbackContext;
                 auto callback = [context](std::optional<WebCore::ShareableBitmap::Handle>&& imageHandle) {
                     std::unique_ptr<IPCCallbackContext> contextDeleter(context);
                     pageDidDrawToImage(WTF::move(imageHandle), context);
                 };
-                _latestExpectedPreviewCallback = page->drawRectToImage(*webFrame, WebKit::PrintInfo([_printOperation.get() printInfo]), scaledPrintingRect, imageSize, WTF::move(callback));
+                _latestExpectedPreviewCallback = page->drawRectToImage(*webFrame, printInfo, scaledPrintingRect, imageSize, WTF::move(callback));
                 _expectedPreviewCallbacks.add(*_latestExpectedPreviewCallback, scaledPrintingRect);
 
                 context->view = self;
@@ -563,7 +577,8 @@ static RetainPtr<NSString> linkDestinationName(PDFDocument *document, PDFDestina
         return;
     }
 
-    WebCore::GraphicsContextCG context([[NSGraphicsContext currentContext] CGContext]);
+    RetainPtr cgContext = [[NSGraphicsContext currentContext] CGContext];
+    WebCore::GraphicsContextCG context(cgContext.get());
     WebCore::GraphicsContextStateSaver stateSaver(context);
 
     bitmap->paint(context, _webFrame->page()->deviceScaleFactor(), WebCore::IntPoint(nsRect.origin), bitmap->bounds());
@@ -590,8 +605,8 @@ static RetainPtr<NSString> linkDestinationName(PDFDocument *document, PDFDestina
     ASSERT(!_printedPagesData.isEmpty()); // Prepared by knowsPageRange:
 
     if (!_printedPagesPDFDocument) {
-        RetainPtr pdfData = toNSData(_printedPagesData.span());
-        _printedPagesPDFDocument = adoptNS([WebKit::allocPDFDocumentInstance() initWithData:pdfData.get()]);
+        RetainPtr pdfData = toNSData(borrow(_printedPagesData)->span());
+        _printedPagesPDFDocument = adoptNS([PAL::allocPDFDocumentInstance() initWithData:pdfData.get()]);
 
         unsigned pageCount = [_printedPagesPDFDocument pageCount];
         _linkDestinationsPerPage.clear();
@@ -599,7 +614,7 @@ static RetainPtr<NSString> linkDestinationName(PDFDocument *document, PDFDestina
         for (unsigned i = 0; i < pageCount; i++) {
             RetainPtr page = [_printedPagesPDFDocument pageAtIndex:i];
             for (PDFAnnotation *annotation in page.get().annotations) {
-                if (![[annotation valueForAnnotationKey:WebKit::get_PDFKit_PDFAnnotationKeySubtypeSingleton()] isEqualToString:WebKit::get_PDFKit_PDFAnnotationSubtypeLinkSingleton()])
+                if (![[annotation valueForAnnotationKey:PAL::get_PDFKit_PDFAnnotationKeySubtypeSingleton()] isEqualToString:PAL::get_PDFKit_PDFAnnotationSubtypeLinkSingleton()])
                     continue;
 
                 if (annotation.URL)
@@ -610,7 +625,7 @@ static RetainPtr<NSString> linkDestinationName(PDFDocument *document, PDFDestina
                     continue;
 
                 unsigned destinationPageIndex = [_printedPagesPDFDocument indexForPage:retainPtr(destination.get().page).get()];
-                _linkDestinationsPerPage[destinationPageIndex].append(WTF::move(destination));
+                borrow(_linkDestinationsPerPage)[destinationPageIndex].append(WTF::move(destination));
             }
         }
     }

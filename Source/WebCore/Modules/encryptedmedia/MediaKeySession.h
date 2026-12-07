@@ -77,9 +77,9 @@ public:
 
     bool isClosed() const { return m_closed; }
 
-    const String& NODELETE sessionId() const;
-    double NODELETE expiration() const;
-    Ref<MediaKeyStatusMap> keyStatuses() const;
+    NODELETE const String& sessionId() const;
+    NODELETE double expiration() const;
+    NODELETE Ref<MediaKeyStatusMap> keyStatuses() const;
 
     void generateRequest(const AtomString&, const BufferSource&, Ref<DeferredPromise>&&);
     void load(const String&, Ref<DeferredPromise>&&);
@@ -88,7 +88,7 @@ public:
     void remove(Ref<DeferredPromise>&&);
 
     using ClosedPromise = DOMPromiseProxy<IDLUndefined>;
-    ClosedPromise& closed() { return m_closedPromise.get(); }
+    ClosedPromise& closed() LIFETIME_BOUND { return m_closedPromise.get(); }
 
     const Vector<std::pair<CDMKeyID, MediaKeyStatus>>& statuses() const LIFETIME_BOUND { return m_statuses; }
 
@@ -99,10 +99,10 @@ public:
 private:
     MediaKeySession(Document&, WeakPtr<MediaKeys>&&, MediaKeySessionType, bool useDistinctiveIdentifier, Ref<CDM>&&, Ref<CDMInstanceSession>&&);
     void enqueueMessage(MediaKeyMessageType, const SharedBuffer&);
-    void NODELETE updateExpiration(double);
+    NODELETE void updateExpiration(double);
     void sessionClosed();
     String mediaKeysStorageDirectory() const;
-    CDMKeyGroupingStrategy NODELETE keyGroupingStrategy() const;
+    NODELETE CDMKeyGroupingStrategy keyGroupingStrategy() const;
 
     // CDMInstanceSessionClient
     void updateKeyStatuses(CDMInstanceSessionClient::KeyStatusVector&&) override;
@@ -112,12 +112,12 @@ private:
 
     // EventTarget
     enum EventTargetInterfaceType eventTargetInterface() const override { return EventTargetInterfaceType::MediaKeySession; }
-    ScriptExecutionContext* NODELETE scriptExecutionContext() const override;
+    NODELETE ScriptExecutionContext* scriptExecutionContext() const override;
     void refEventTarget() override { ref(); }
     void derefEventTarget() override { deref(); }
 
     // ActiveDOMObject
-    bool NODELETE virtualHasPendingActivity() const final;
+    NODELETE bool virtualHasPendingActivity() const final;
     void stop() final;
 
     // DisplayChangedObserver
@@ -125,9 +125,9 @@ private:
 
 #if !RELEASE_LOG_DISABLED
     // LoggerHelper
-    const Logger& logger() const { return m_logger; }
+    const Logger& logger() const LIFETIME_BOUND { return m_logger; }
     ASCIILiteral logClassName() const { return "MediaKeySession"_s; }
-    WTFLogChannel& NODELETE logChannel() const;
+    NODELETE WTFLogChannel& logChannel() const;
     uint64_t logIdentifier() const { return m_logIdentifier; }
 
     const Ref<const Logger> m_logger;

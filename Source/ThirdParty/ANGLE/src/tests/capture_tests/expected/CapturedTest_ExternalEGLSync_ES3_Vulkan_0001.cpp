@@ -5,15 +5,15 @@
 
 void SetupReplayContext5(void)
 {
-    eglMakeCurrent(gEGLDisplay, gSurfaceMap2[0], gSurfaceMap2[0], gContextMap2[5]);
+    eglMakeCurrent(gEGLDisplay, EGL_NO_SURFACE, EGL_NO_SURFACE, gContextMap2[5]);
     UpdateCurrentContext(5);
     glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
     glUseProgram(gShaderProgramMap[1]);
     UpdateCurrentProgramPerContext(1);
     glBindTransformFeedback(GL_TRANSFORM_FEEDBACK, gTransformFeedbackMap[0]);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
     glViewport(0, 0, 128, 128);
     glScissor(0, 0, 128, 128);
-    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
 }
 
 void ReplayFrame1(void)
@@ -59,6 +59,7 @@ void ReplayFrame4(void)
 
 void ResetReplayContextShared(void)
 {
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
 }
 
 void ResetReplayContext5(void)

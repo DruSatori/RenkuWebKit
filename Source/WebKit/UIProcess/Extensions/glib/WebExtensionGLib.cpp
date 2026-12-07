@@ -29,6 +29,7 @@
 #include <WebCore/LocalizedStrings.h>
 #include <wtf/FileSystem.h>
 #include <wtf/Language.h>
+#include <wtf/glib/GMallocString.h>
 #include <wtf/glib/GRefPtr.h>
 #include <wtf/text/MakeString.h>
 #include <wtf/text/WTFString.h>
@@ -45,8 +46,8 @@ WebExtension::WebExtension(GFile* resourcesFile, RefPtr<API::Error>& outError)
 
     outError = nullptr;
 
-    GUniquePtr<char> baseURL(g_file_get_uri(resourcesFile));
-    m_resourceBaseURL = URL { makeString(String::fromUTF8(baseURL.get()), "/"_s) };
+    auto baseURL = GMallocString::unsafeAdoptFromUTF8(g_file_get_uri(resourcesFile));
+    m_resourceBaseURL = URL { makeString(baseURL.span(), '/') };
 
     if (m_resourceBaseURL.isValid()) {
         auto isDirectory = g_file_query_file_type(resourcesFile, G_FILE_QUERY_INFO_NONE, nullptr) == G_FILE_TYPE_DIRECTORY;
@@ -63,7 +64,7 @@ WebExtension::WebExtension(GFile* resourcesFile, RefPtr<API::Error>& outError)
     }
 }
 
-Expected<Ref<API::Data>, RefPtr<API::Error>> WebExtension::resourceDataForPath(const String& originalPath, CacheResult cacheResult, SuppressNotFoundErrors suppressErrors)
+std::expected<Ref<API::Data>, RefPtr<API::Error>> WebExtension::resourceDataForPath(const String& originalPath, CacheResult cacheResult, SuppressNotFoundErrors suppressErrors, AllowInlineResourceURLs allowInlineResourceURLs)
 {
     ASSERT(originalPath);
 
@@ -73,49 +74,53 @@ Expected<Ref<API::Data>, RefPtr<API::Error>> WebExtension::resourceDataForPath(c
     if (path.startsWith('/'))
         path = path.substring(1);
 
-    if (path.startsWith("data:"_s)) {
-        if (auto decodedURL = WebCore::DataURLDecoder::decode(URL { path }))
-            return API::Data::create(decodedURL.value().data);
-        ASSERT(path == "data:"_s);
-        return API::Data::create(std::span<const uint8_t> { });
+    if (allowInlineResourceURLs == AllowInlineResourceURLs::Yes) {
+        if (path.startsWith("data:"_s)) {
+            if (auto decodedURL = WebCore::DataURLDecoder::decode(URL { path }))
+                return API::Data::create(decodedURL.value().data);
+            ASSERT(path == "data:"_s);
+            return API::Data::create(std::span<const uint8_t> { });
+        }
     }
 
     if (path == generatedBackgroundPageFilename || path  == generatedBackgroundServiceWorkerFilename)
-        return API::Data::create(generatedBackgroundContent().utf8().span());
+        return API::Data::create(utf8Bytes(generatedBackgroundContent()));
 
-    if (auto maybeData = m_dataResources.getOptional(path))
+    auto resourceKey = resourceKeyForPath(originalPath);
+
+    if (auto maybeData = m_dataResources.getOptional(resourceKey))
         return *maybeData;
 
-    if (auto maybeString = m_stringResources.getOptional(path)) {
-        auto data = API::Data::create(maybeString->utf8().span());
-        m_dataResources.set(path, data);
+    if (auto maybeString = m_stringResources.getOptional(resourceKey)) {
+        auto data = API::Data::create(utf8Bytes(*maybeString));
+        m_dataResources.set(resourceKey, data);
         return data;
     }
 
     auto resourceURL = resourceFileURLForPath(path);
     if (resourceURL.isEmpty()) {
         if (suppressErrors == SuppressNotFoundErrors::No)
-            return makeUnexpected(createError(Error::ResourceNotFound, WEB_UI_FORMAT_STRING("Unable to find “%s” in the extension’s resources. It is an invalid path.", "WKWebExtensionErrorResourceNotFound description with invalid file path", path.utf8().data())));
+            return makeUnexpected(createError(Error::ResourceNotFound, WEB_UI_FORMAT_STRING("Unable to find “%s” in the extension’s resources. It is an invalid path.", "WKWebExtensionErrorResourceNotFound description with invalid file path", makeUTF8CString(path))));
         return makeUnexpected(nullptr);
     }
 
     auto rawData = FileSystem::readEntireFile(resourceURL.fileSystemPath());
     if (!rawData.has_value()) {
         if (suppressErrors == SuppressNotFoundErrors::No)
-            return makeUnexpected(createError(Error::ResourceNotFound, WEB_UI_FORMAT_STRING("Unable to find “%s” in the extension’s resources.", "WKWebExtensionErrorResourceNotFound description with file name", path.utf8().data())));
+            return makeUnexpected(createError(Error::ResourceNotFound, WEB_UI_FORMAT_STRING("Unable to find “%s” in the extension’s resources.", "WKWebExtensionErrorResourceNotFound description with file name", makeUTF8CString(path))));
         return makeUnexpected(nullptr);
     }
 
     Ref data = API::Data::create(*rawData);
     if (cacheResult == CacheResult::Yes)
-        m_dataResources.set(path, data);
+        m_dataResources.set(resourceKey, data);
 
     return data;
 }
 
 void WebExtension::recordError(Ref<API::Error> error)
 {
-    RELEASE_LOG_ERROR(Extensions, "Error recorded: %s", error->localizedDescription().utf8().data());
+    RELEASE_LOG_ERROR(Extensions, "Error recorded: %s", makeUTF8CString(error->localizedDescription()));
 
     // Only the first occurrence of each error is recorded in the array. This prevents duplicate errors,
     // such as repeated "resource not found" errors, from being included multiple times.

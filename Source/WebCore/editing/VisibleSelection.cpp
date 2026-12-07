@@ -234,6 +234,24 @@ bool VisibleSelection::isAll(EditingBoundaryCrossingRule rule) const
     return !nonBoundaryShadowTreeRootNode() && visibleStart().previous(rule).isNull() && visibleEnd().next(rule).isNull();
 }
 
+static uint64_t textDistance(const Position& start, const Position& end)
+{
+    auto range = makeSimpleRange(start, end);
+    if (!range)
+        return 0;
+    return characterCount(*range, TextIteratorBehavior::EmitsCharactersBetweenAllVisiblePositions);
+}
+
+Position VisibleSelection::endpointToPreserveWhenExtendedTo(const Position& extent) const
+{
+    if (extent < start())
+        return end();
+    if (end() < extent)
+        return start();
+
+    return textDistance(start(), extent) <= textDistance(extent, end()) ? end() : start();
+}
+
 void VisibleSelection::appendTrailingWhitespace()
 {
     RefPtr scope = deprecatedEnclosingBlockFlowElement(protect(m_end.deprecatedNode()).get());
@@ -311,7 +329,7 @@ void VisibleSelection::adjustSelectionRespectingGranularity(TextGranularity gran
                     // The paragraph break after the last paragraph in the last cell of a block table ends
                     // at the start of the paragraph after the table.
                     if (isBlock(*table))
-                        end = end.next(CannotCrossEditingBoundary);
+                        end = end.next(EditingBoundaryCrossingRule::CannotCross);
                     else
                         end = wordEnd;
                 }
@@ -364,7 +382,7 @@ void VisibleSelection::adjustSelectionRespectingGranularity(TextGranularity gran
                 // The paragraph break after the last paragraph in the last cell of a block table ends
                 // at the start of the paragraph after the table, not at the position just after the table.
                 if (isBlock(*table))
-                    end = end.next(CannotCrossEditingBoundary);
+                    end = end.next(EditingBoundaryCrossingRule::CannotCross);
                 // There is no parargraph break after the last paragraph in the last cell of an inline table.
                 else
                     end = visibleParagraphEnd;
@@ -680,7 +698,8 @@ bool VisibleSelection::isContentRichlyEditable() const
 
 Element* VisibleSelection::rootEditableElement() const
 {
-    return editableRootForPosition(start());
+    RefPtr node = start().containerNode();
+    return node ? node->rootEditableElement() : nullptr;
 }
 
 Node* VisibleSelection::nonBoundaryShadowTreeRootNode() const
@@ -728,12 +747,12 @@ void VisibleSelection::debugPosition() const
     if (!m_start.anchorNode())
         SAFE_FPRINTF(stderr, "pos:   null");
     else if (m_start == m_end) {
-        SAFE_FPRINTF(stderr, "pos:   %s ", m_start.anchorNode()->nodeName().utf8());
+        SAFE_FPRINTF(stderr, "pos:   %s ", makeUTF8CString(m_start.anchorNode()->nodeName()));
         m_start.showAnchorTypeAndOffset();
     } else {
-        SAFE_FPRINTF(stderr, "start: %s ", m_start.anchorNode()->nodeName().utf8());
+        SAFE_FPRINTF(stderr, "start: %s ", makeUTF8CString(m_start.anchorNode()->nodeName()));
         m_start.showAnchorTypeAndOffset();
-        SAFE_FPRINTF(stderr, "end:   %s ", m_end.anchorNode()->nodeName().utf8());
+        SAFE_FPRINTF(stderr, "end:   %s ", makeUTF8CString(m_end.anchorNode()->nodeName()));
         m_end.showAnchorTypeAndOffset();
     }
 

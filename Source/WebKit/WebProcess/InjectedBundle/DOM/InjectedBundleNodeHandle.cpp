@@ -70,7 +70,7 @@ using namespace HTMLNames;
 
 using DOMNodeHandleCache = WeakHashMap<Node, WeakRef<InjectedBundleNodeHandle>, WeakPtrImplWithEventTargetData>;
 
-static DOMNodeHandleCache& NODELETE domNodeHandleCache()
+NODELETE static DOMNodeHandleCache& domNodeHandleCache()
 {
     static NeverDestroyed<DOMNodeHandleCache> cache;
     return cache;
@@ -174,7 +174,7 @@ static RefPtr<WebImage> imageForRect(LocalFrameView* frameView, Node* nodeToDraw
     if (bitmapSize.isEmpty())
         return nullptr;
 
-    auto snapshot = WebImage::create(bitmapSize, snapshotOptionsToImageOptions(options), DestinationColorSpace::SRGB());
+    auto snapshot = WebImage::create(bitmapSize, snapshotOptionsToImageOptions(options), ColorSpace::SRGB());
     if (!snapshot->context())
         return nullptr;
 
@@ -243,24 +243,6 @@ RefPtr<InjectedBundleRangeHandle> InjectedBundleNodeHandle::visibleRange()
     return createHandle(makeSimpleRange(start, end));
 }
 
-void InjectedBundleNodeHandle::setHTMLInputElementValueForUser(const String& value)
-{
-    RefPtr input = dynamicDowncast<HTMLInputElement>(m_node);
-    if (!input)
-        return;
-
-    input->setValueForUser(value);
-}
-
-void InjectedBundleNodeHandle::setHTMLInputElementSpellcheckEnabled(bool enabled)
-{
-    RefPtr input = dynamicDowncast<HTMLInputElement>(m_node);
-    if (!input)
-        return;
-
-    input->setSpellcheckDisabledExceptTextReplacement(!enabled);
-}
-
 bool InjectedBundleNodeHandle::isHTMLInputElementAutoFilled() const
 {
     RefPtr input = dynamicDowncast<HTMLInputElement>(m_node);
@@ -324,33 +306,6 @@ bool InjectedBundleNodeHandle::isHTMLInputElementAutoFillButtonEnabled() const
     return input->autofillButtonType() != AutoFillButtonType::None;
 }
 
-void InjectedBundleNodeHandle::setHTMLInputElementAutoFillButtonEnabled(AutoFillButtonType autoFillButtonType)
-{
-    RefPtr input = dynamicDowncast<HTMLInputElement>(m_node);
-    if (!input)
-        return;
-
-    input->setAutofillButtonType(autoFillButtonType);
-}
-
-AutoFillButtonType InjectedBundleNodeHandle::htmlInputElementAutoFillButtonType() const
-{
-    RefPtr input = dynamicDowncast<HTMLInputElement>(m_node);
-    if (!input)
-        return AutoFillButtonType::None;
-
-    return input->autofillButtonType();
-}
-
-AutoFillButtonType InjectedBundleNodeHandle::htmlInputElementLastAutoFillButtonType() const
-{
-    RefPtr input = dynamicDowncast<HTMLInputElement>(m_node);
-    if (!input)
-        return AutoFillButtonType::None;
-
-    return input->lastAutofillButtonType();
-}
-
 bool InjectedBundleNodeHandle::isAutoFillAvailable() const
 {
     RefPtr input = dynamicDowncast<HTMLInputElement>(m_node);
@@ -358,15 +313,6 @@ bool InjectedBundleNodeHandle::isAutoFillAvailable() const
         return false;
 
     return input->autofillAvailable();
-}
-
-void InjectedBundleNodeHandle::setAutoFillAvailable(bool autoFillAvailable)
-{
-    RefPtr input = dynamicDowncast<HTMLInputElement>(m_node);
-    if (!input)
-        return;
-
-    input->setAutofillAvailable(autoFillAvailable);
 }
 
 IntRect InjectedBundleNodeHandle::htmlInputElementAutoFillButtonBounds()

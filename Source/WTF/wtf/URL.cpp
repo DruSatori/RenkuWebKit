@@ -71,7 +71,7 @@ URL::URL(String&& absoluteURL, const URLTextEncoding* encoding)
     *this = URLParser(WTF::move(absoluteURL), URL(), encoding).result();
 }
 
-static bool NODELETE shouldTrimFromURL(char16_t character)
+NODELETE static bool shouldTrimFromURL(char16_t character)
 {
     // Ignore leading/trailing whitespace and control characters.
     return character <= ' ';
@@ -194,7 +194,7 @@ String URL::protocolHostAndPort() const
     );
 }
 
-static std::optional<Latin1Character> NODELETE decodeEscapeSequence(StringView input, unsigned index, unsigned length)
+NODELETE static std::optional<Latin1Character> decodeEscapeSequence(StringView input, unsigned index, unsigned length)
 {
     if (index + 3 > length || input[index] != '%')
         return std::nullopt;
@@ -214,8 +214,7 @@ static String decodeEscapeSequencesFromParsedURL(StringView input)
         return input.toString();
 
     // FIXME: This 100 is arbitrary. Should make a histogram of how this function is actually used to choose a better value.
-    Vector<Latin1Character, 100> percentDecoded;
-    percentDecoded.reserveInitialCapacity(length);
+    Vector<Latin1Character, 100> percentDecoded(ReserveCapacityTag { }, length);
     for (unsigned i = 0; i < length; ) {
         if (auto decodedCharacter = decodeEscapeSequence(input, i, length)) {
             percentDecoded.append(*decodedCharacter);
@@ -308,7 +307,7 @@ String URL::fileSystemPath() const
 
 #if !ASSERT_ENABLED
 
-static inline void NODELETE assertProtocolIsGood(StringView)
+NODELETE static inline void assertProtocolIsGood(StringView)
 {
 }
 
@@ -332,13 +331,13 @@ static void assertProtocolIsGood(StringView protocol)
 static Lock defaultPortForProtocolMapForTestingLock;
 
 using DefaultPortForProtocolMapForTesting = HashMap<String, uint16_t>;
-static DefaultPortForProtocolMapForTesting*& NODELETE defaultPortForProtocolMapForTesting() WTF_REQUIRES_LOCK(defaultPortForProtocolMapForTestingLock)
+NODELETE static DefaultPortForProtocolMapForTesting*& defaultPortForProtocolMapForTesting() WTF_REQUIRES_LOCK(defaultPortForProtocolMapForTestingLock)
 {
     static DefaultPortForProtocolMapForTesting* defaultPortForProtocolMap;
     return defaultPortForProtocolMap;
 }
 
-static DefaultPortForProtocolMapForTesting& NODELETE ensureDefaultPortForProtocolMapForTesting() WTF_REQUIRES_LOCK(defaultPortForProtocolMapForTestingLock)
+NODELETE static DefaultPortForProtocolMapForTesting& ensureDefaultPortForProtocolMapForTesting() WTF_REQUIRES_LOCK(defaultPortForProtocolMapForTestingLock)
 {
     DefaultPortForProtocolMapForTesting*& defaultPortForProtocolMap = defaultPortForProtocolMapForTesting();
     if (!defaultPortForProtocolMap)
@@ -457,8 +456,7 @@ static bool appendEncodedHostname(Vector<char16_t, 512>& buffer, StringView stri
     std::array<char16_t, URLParser::hostnameBufferLength> hostnameBuffer;
     UErrorCode error = U_ZERO_ERROR;
     UIDNAInfo processingDetails = UIDNA_INFO_INITIALIZER;
-    // struct UIDNA is forward declared in WTF/icu/unicode/uidna.h.
-    SUPPRESS_FORWARD_DECL_ARG int32_t numCharactersConverted = uidna_nameToASCII(&URLParser::internationalDomainNameTranscoder(),
+    int32_t numCharactersConverted = uidna_nameToASCII(&URLParser::internationalDomainNameTranscoder(),
         string.upconvertedCharacters(), string.length(), hostnameBuffer.data(), hostnameBuffer.size(), &processingDetails, &error);
 
     if (U_SUCCESS(error) && !(processingDetails.errors & ~URLParser::allowedNameToASCIIErrors) && numCharactersConverted) {
@@ -482,14 +480,14 @@ unsigned URL::credentialsEnd() const
     return end;
 }
 
-static bool NODELETE forwardSlashHashOrQuestionMark(char16_t c)
+NODELETE static bool forwardSlashHashOrQuestionMark(char16_t c)
 {
     return c == '/'
         || c == '#'
         || c == '?';
 }
 
-static bool NODELETE slashHashOrQuestionMark(char16_t c)
+NODELETE static bool slashHashOrQuestionMark(char16_t c)
 {
     return forwardSlashHashOrQuestionMark(c) || c == '\\';
 }
@@ -541,7 +539,7 @@ void URL::setPort(std::optional<uint16_t> port)
     ));
 }
 
-static unsigned NODELETE countASCIIDigits(StringView string)
+NODELETE static unsigned countASCIIDigits(StringView string)
 {
     unsigned length = string.length();
     for (unsigned count = 0; count < length; ++count) {
@@ -611,7 +609,7 @@ template<typename StringType>
 static String percentEncodeCharacters(const StringType& input, bool(*shouldEncode)(char16_t))
 {
     auto encode = [shouldEncode] (const StringType& input) {
-        auto result = input.tryGetUTF8([&](std::span<const char8_t> span) -> String {
+        auto result = tryGetUTF8([&](std::span<const char8_t> span) -> String {
             StringBuilder builder(OverflowPolicy::RecordOverflow);
             for (char c : span) {
                 if (shouldEncode(c))
@@ -622,7 +620,7 @@ static String percentEncodeCharacters(const StringType& input, bool(*shouldEncod
                     return { };
             }
             return builder.toString();
-        });
+        }, input);
         RELEASE_ASSERT(result);
         return result.value();
     };
@@ -863,7 +861,7 @@ String percentEncodeFragmentDirectiveSpecialCharacters(const String& input)
     return percentEncodeCharacters(input, URLParser::isSpecialCharacterForFragmentDirective);
 }
 
-static bool NODELETE protocolIsInternal(StringView string, ASCIILiteral protocol)
+NODELETE static bool protocolIsInternal(StringView string, ASCIILiteral protocol)
 {
     assertProtocolIsGood(protocol);
     size_t protocolIndex = 0;
@@ -899,7 +897,7 @@ bool protocolIs(StringView string, ASCIILiteral protocol)
 
 void URL::print() const
 {
-    SAFE_PRINTF("%s\n", m_string.utf8());
+    SAFE_PRINTF("%s\n", makeUTF8CString(m_string));
 }
 
 #endif
@@ -1168,7 +1166,7 @@ bool URL::isAboutSrcDoc() const
     return protocolIsAbout() && path() == "srcdoc"_s;
 }
 
-static bool NODELETE isIPv4Address(StringView string)
+NODELETE static bool isIPv4Address(StringView string)
 {
     auto count = 0;
 
@@ -1321,7 +1319,7 @@ Vector<KeyValuePair<String, String>> differingQueryParameters(const URL& firstUR
     return differingQueryParameters;
 }
 
-static StringView NODELETE substringIgnoringQueryAndFragments(const URL& url LIFETIME_BOUND)
+NODELETE static StringView substringIgnoringQueryAndFragments(const URL& url LIFETIME_BOUND)
 {
     if (!url.isValid())
         return StringView(url.string());

@@ -34,8 +34,7 @@
 #include <wtf/RefPtr.h>
 #include <wtf/Vector.h>
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 // <position-try-fallback> = [ [<dashed-ident> || <try-tactic>] | <position-area> ]
 // https://drafts.csswg.org/css-anchor-position-1/#propdef-position-try-fallbacks
@@ -62,7 +61,7 @@ struct PositionTryFallback {
     bool isPositionArea() const { return !!positionArea.properties; }
     bool isRuleAndTactics() const { return !positionArea.properties; }
 
-    template<typename... F> decltype(auto) switchOn(F&&... f) const
+    template<typename... F> decltype(auto) switchOn(NOESCAPE F&&... f) const
     {
         auto visitor = WTF::makeVisitor(std::forward<F>(f)...);
         if (isPositionArea())
@@ -98,8 +97,7 @@ template<> struct Serialize<PositionTryFallback::PositionArea> { void operator()
 // `PositionTryFallback::PositionArea` is special-cased to handle `ImmutableStyleProperties`.
 TextStream& operator<<(TextStream&, const PositionTryFallback::PositionArea&);
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style
 
 DEFINE_VARIANT_LIKE_CONFORMANCE(WebCore::Style::PositionTryFallback)
 DEFINE_SPACE_SEPARATED_TUPLE_LIKE_CONFORMANCE(WebCore::Style::PositionTryFallback::RuleAndTactics, 2)

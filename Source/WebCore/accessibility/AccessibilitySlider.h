@@ -37,13 +37,15 @@ class HTMLInputElement;
 
 class AccessibilitySlider final : public AccessibilityRenderObject {
 public:
-    static Ref<AccessibilitySlider> create(AXID, RenderObject&, AXObjectCache&);
+    NODELETE static Ref<AccessibilitySlider> create(AXID, RenderObject&, AXObjectCache&);
     virtual ~AccessibilitySlider() = default;
+
+    bool isAccessibilitySliderInstance() const final { return true; }
 
 private:
     explicit AccessibilitySlider(AXID, RenderObject&, AXObjectCache&);
 
-    HTMLInputElement* NODELETE inputElement() const;
+    NODELETE HTMLInputElement* inputElement() const;
     RefPtr<AccessibilityObject> elementAccessibilityHitTest(const IntPoint&) const final;
 
     AccessibilityRole determineAccessibilityRole() final { return AccessibilityRole::Slider; }

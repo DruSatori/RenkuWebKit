@@ -108,33 +108,33 @@ public:
 
     CSSParserToken(HashTokenType, StringView);
 
-    static CSSUnitType NODELETE stringToUnitType(StringView);
+    NODELETE static CSSUnitType stringToUnitType(StringView);
 
-    bool operator==(const CSSParserToken& other) const;
+    WEBCORE_EXPORT bool operator==(const CSSParserToken& other) const;
 
     // Converts NumberToken to DimensionToken.
     void convertToDimensionWithUnit(CSSUnitType);
-    void NODELETE convertToDimensionWithUnit(StringView);
+    NODELETE void convertToDimensionWithUnit(StringView);
 
     // Converts NumberToken to PercentageToken.
-    void NODELETE convertToPercentage();
+    NODELETE void convertToPercentage();
 
     CSSParserTokenType type() const { return static_cast<CSSParserTokenType>(m_type); }
-    StringView value() const { return { m_valueDataCharRaw, m_valueLength, m_valueIs8Bit }; }
+    StringView value() const LIFETIME_BOUND_FOR_SWIFT { return { m_valueDataCharRaw, m_valueLength, m_valueIs8Bit }; }
 
-    char16_t NODELETE delimiter() const;
-    NumericSign NODELETE numericSign() const;
-    NumericValueType NODELETE numericValueType() const;
-    double NODELETE numericValue() const;
-    StringView NODELETE originalText() const;
+    NODELETE char16_t delimiter() const;
+    NODELETE NumericSign numericSign() const;
+    NODELETE NumericValueType numericValueType() const;
+    NODELETE double numericValue() const;
+    NODELETE StringView originalText() const LIFETIME_BOUND_FOR_SWIFT;
     HashTokenType getHashTokenType() const { ASSERT(m_type == HashToken); return m_hashTokenType; }
     BlockType getBlockType() const { return static_cast<BlockType>(m_blockType); }
     CSSUnitType unitType() const { return static_cast<CSSUnitType>(m_unit); }
-    StringView NODELETE unitString() const;
+    NODELETE StringView unitString() const LIFETIME_BOUND_FOR_SWIFT;
     CSSValueID id() const;
     CSSValueID functionId() const;
 
-    bool NODELETE hasStringBacking() const;
+    NODELETE bool hasStringBacking() const;
     bool tryUseStringLiteralBacking();
     bool isBackedByStringLiteral() const { return m_isBackedByStringLiteral; }
 
@@ -193,5 +193,21 @@ inline void CSSParserToken::updateCharacters(std::span<const CharacterType> char
     m_valueIs8Bit = (sizeof(CharacterType) == 1);
     m_valueDataCharRaw = characters.data();
 }
+
+// A <number-token>, <percentage-token> or <dimension-token> lexed directly from a string
+// by `lexNumericToken()`, exposing the subset of `CSSParserToken` the numeric consumers read.
+struct LexedNumericToken {
+    CSSParserTokenType tokenType;
+    NumericValueType valueType;
+    NumericSign sign;
+    CSSUnitType unit;
+    double value;
+
+    CSSParserTokenType type() const { return tokenType; }
+    NumericValueType numericValueType() const { return valueType; }
+    NumericSign numericSign() const { return sign; }
+    CSSUnitType unitType() const { return unit; }
+    double numericValue() const { return value; }
+};
 
 } // namespace WebCore

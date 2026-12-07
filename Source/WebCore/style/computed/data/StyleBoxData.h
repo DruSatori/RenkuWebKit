@@ -34,8 +34,7 @@
 #include <wtf/Ref.h>
 #include <wtf/RefCounted.h>
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 DECLARE_ALLOCATOR_WITH_HEAP_IDENTIFIER(BoxData);
 class BoxData : public RefCounted<BoxData> {
@@ -63,7 +62,6 @@ public:
 
     PREFERRED_TYPE(bool) uint8_t hasAutoSpecifiedZIndex : 1;
     PREFERRED_TYPE(bool) uint8_t hasAutoUsedZIndex : 1;
-    PREFERRED_TYPE(BoxSizing) uint8_t boxSizing : 1;
     PREFERRED_TYPE(BoxDecorationBreak) uint8_t boxDecorationBreak : 1;
     PREFERRED_TYPE(BaselineSource) uint8_t baselineSource : 2;
 
@@ -78,5 +76,4 @@ private:
     BoxData(const BoxData&);
 };
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

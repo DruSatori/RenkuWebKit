@@ -25,6 +25,7 @@
 #include <WebCore/CSSValue.h>
 #include <WebCore/IsImportant.h>
 #include <wtf/BitSet.h>
+#include <wtf/OptionSet.h>
 
 namespace WebCore {
 
@@ -35,16 +36,26 @@ struct CSSParserContext;
 
 enum class IsImplicit : bool { No, Yes };
 
+// Builtin value types that a property's grammar can reference.
+enum class CSSPropertyValueType : uint8_t {
+    Color          = 1 << 0,
+    Image          = 1 << 1,
+    EasingFunction = 1 << 2,
+    BasicShape     = 1 << 3,
+    URL            = 1 << 4,
+    Calc           = 1 << 5,
+};
+
 struct StylePropertyMetadata {
     StylePropertyMetadata(CSSPropertyID propertyID, bool isSetFromShorthand, int indexInShorthandsVector, IsImportant important, IsImplicit implicit)
-        : m_propertyID(propertyID)
+        : m_propertyID(std::to_underlying(propertyID))
         , m_isSetFromShorthand(isSetFromShorthand)
         , m_indexInShorthandsVector(indexInShorthandsVector)
         , m_important(important == IsImportant::Yes)
         , m_implicit(implicit == IsImplicit::Yes)
     {
-        ASSERT(propertyID != CSSPropertyInvalid);
-        ASSERT_WITH_MESSAGE(propertyID < firstShorthandProperty, "unexpected property: %d", propertyID);
+        ASSERT(propertyID != CSSPropertyID::Invalid);
+        ASSERT_WITH_MESSAGE(propertyID < firstShorthandProperty, "unexpected property: %d", std::to_underlying(propertyID));
     }
 
     CSSPropertyID shorthandID() const;
@@ -78,7 +89,7 @@ public:
     CSSPropertyID shorthandID() const { return m_metadata.shorthandID(); };
     bool isImportant() const { return m_metadata.m_important; }
 
-    CSSValue* value() const { return m_value.ptr(); }
+    CSSValue* value() const LIFETIME_BOUND { return m_value.ptr(); }
 
     static CSSPropertyID resolveDirectionAwareProperty(CSSPropertyID, WritingMode);
     static CSSPropertyID unresolvePhysicalProperty(CSSPropertyID, WritingMode);
@@ -89,7 +100,7 @@ public:
     static bool areInSameLogicalPropertyGroupWithDifferentMappingLogic(CSSPropertyID, CSSPropertyID);
     static bool isDescriptorOnly(CSSPropertyID);
     static char16_t listValuedPropertySeparator(CSSPropertyID);
-    static bool isListValuedProperty(CSSPropertyID propertyID) { return !!listValuedPropertySeparator(propertyID) || propertyID == CSSPropertyCustom; }
+    static bool isListValuedProperty(CSSPropertyID propertyID) { return !!listValuedPropertySeparator(propertyID) || propertyID == CSSPropertyID::Custom; }
     static bool allowsNumberOrIntegerInput(CSSPropertyID);
 
     static bool animationUsesNonAdditiveOrCumulativeInterpolation(CSSPropertyID);
@@ -141,7 +152,7 @@ public:
 
     // Properties that apply to the highlight pseudo-elements.
     // https://drafts.csswg.org/css-pseudo-4/#highlight-styling
-    static bool NODELETE appliesToHighlightPseudoElements(CSSPropertyID);
+    NODELETE static bool appliesToHighlightPseudoElements(CSSPropertyID);
 
     // Returns the valid keyword values for a property from CSSProperties.json.
     // This is used by the Inspector to provide completions for properties
@@ -152,10 +163,15 @@ public:
     // This is used by the Inspector to filter keywords based on enabled settings.
     static bool isKeywordValidForPropertyValues(CSSPropertyID, CSSValueID, const CSSParserContext&);
 
+    // Returns the builtin value types referenced by a property's grammar (e.g. <color>, <image>, etc.).
+    // This is used by the Inspector to derive color/timing/etc. function existence and completions.
+    static OptionSet<CSSPropertyValueType> valueTypesForProperty(CSSPropertyID);
+    static Vector<String> functionsForProperty(CSSPropertyID, const CSSParserContext&);
+
     const StylePropertyMetadata& metadata() const LIFETIME_BOUND { return m_metadata; }
     static bool isColorProperty(CSSPropertyID propertyId)
     {
-        return colorProperties.get(propertyId);
+        return colorProperties.get(std::to_underlying(propertyId));
     }
 
     static const WEBCORE_EXPORT WTF::BitSet<cssPropertyIDEnumValueCount> colorProperties;
@@ -165,7 +181,7 @@ public:
     {
         if (!(m_metadata == other.m_metadata))
             return false;
-        return m_value->equals(other.m_value);
+        return protect(m_value)->equals(other.m_value);
     }
 
 private:

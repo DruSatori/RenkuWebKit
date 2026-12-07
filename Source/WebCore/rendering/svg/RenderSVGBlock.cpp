@@ -23,6 +23,7 @@
 #include "RenderSVGBlock.h"
 
 #include "LegacyRenderSVGResource.h"
+#include "RenderBoxInlines.h"
 #include "RenderBoxModelObjectInlines.h"
 #include "RenderElementInlines.h"
 #include "RenderObjectInlines.h"
@@ -38,7 +39,7 @@ namespace WebCore {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(RenderSVGBlock);
 
-RenderSVGBlock::RenderSVGBlock(Type type, SVGGraphicsElement& element, Style::ComputedStyle&& style)
+RenderSVGBlock::RenderSVGBlock(Type type, SVGGraphicsElement& element, UniqueRef<Style::ComputedStyle>&& style)
     : RenderBlockFlow(type, element, WTF::move(style), BlockFlowFlag::IsSVGBlock)
 {
 }
@@ -74,20 +75,24 @@ bool RenderSVGBlock::needsHasSVGTransformFlags() const
     return protect(graphicsElement())->hasTransformRelatedAttributes();
 }
 
-void RenderSVGBlock::boundingRects(Vector<LayoutRect>& rects, const LayoutPoint& accumulatedOffset) const
+Vector<FloatRect> RenderSVGBlock::localBorderBoxRects() const
 {
-    if (document().settings().layerBasedSVGEngineEnabled()) {
-        rects.append({ accumulatedOffset, borderBoxSize() });
-        return;
-    }
+    if (document().settings().layerBasedSVGEngineEnabled())
+        return RenderBlockFlow::localBorderBoxRects();
 
     // This code path should never be taken for SVG, as we're assuming useTransforms=true everywhere, absoluteQuads should be used.
     ASSERT_NOT_REACHED();
+    return { };
 }
 
 void RenderSVGBlock::absoluteQuads(Vector<FloatQuad>& quads, bool* wasFixed) const
 {
-    quads.append(localToAbsoluteQuad(FloatRect { { }, borderBoxSize() }, MapCoordinatesMode::UseTransforms, wasFixed));
+    if (document().settings().layerBasedSVGEngineEnabled()) {
+        quads.append(localToAbsoluteQuad(FloatRect { { }, borderBoxSize() }, MapCoordinatesMode::UseTransforms, wasFixed));
+        return;
+    }
+
+    quads.append(localToAbsoluteQuad(strokeBoundingBox(), MapCoordinatesMode::UseTransforms, wasFixed));
 }
 
 void RenderSVGBlock::willBeDestroyed()
@@ -111,7 +116,7 @@ void RenderSVGBlock::styleDidChange(Style::Difference diff, const Style::Compute
     if (diff == Style::DifferenceResult::Layout)
         invalidateCachedBoundaries();
     RenderBlockFlow::styleDidChange(diff, oldStyle);
-    SVGResourcesCache::clientStyleChanged(*this, diff, oldStyle, style());
+    SVGResourcesCache::clientStyleChanged(*this, diff, oldStyle, protect(style()));
 }
 
 FloatRect RenderSVGBlock::referenceBoxRect(CSSBoxType boxType) const

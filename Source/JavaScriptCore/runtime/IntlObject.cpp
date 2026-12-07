@@ -311,7 +311,7 @@ static Vector<StringView> unicodeExtensionComponents(StringView extension)
     return subtags;
 }
 
-Vector<char, 32> localeIDBufferForLanguageTagWithNullTerminator(const CString& tag)
+Vector<char, 32> localeIDBufferForLanguageTagWithNullTerminator(const ASCIICString& tag)
 {
     if (!tag.length())
         return { };
@@ -407,7 +407,7 @@ String languageTagForLocaleID(const char* localeID, bool isImmortal)
         // This must be immortal to make concurrent ref/deref safe.
         if (isImmortal)
             return StringImpl::createStaticStringImpl(buffer.span());
-        return buffer.span();
+        return String::fromLatin1(buffer.span());
     };
 
     return createResult(canonicalizeUnicodeExtensionsAfterICULocaleCanonicalization(WTF::move(buffer)));
@@ -723,7 +723,7 @@ bool isUnicodeLocaleIdentifierType(StringView string)
 }
 
 // https://tc39.es/ecma402/#sec-canonicalizeunicodelocaleid
-String canonicalizeUnicodeLocaleID(const CString& tag)
+String canonicalizeUnicodeLocaleID(const ASCIICString& tag)
 {
     auto buffer = localeIDBufferForLanguageTagWithNullTerminator(tag);
     if (buffer.isEmpty())
@@ -739,7 +739,7 @@ String canonicalizeUnicodeLocaleID(const CString& tag)
 String canonicalizeUnicodeLocaleID(const StringView tag)
 {
     ASSERT(tag.containsOnlyASCII());
-    return canonicalizeUnicodeLocaleID(tag.utf8());
+    return canonicalizeUnicodeLocaleID(makeLossyASCIICString(tag));
 }
 
 Vector<String> canonicalizeLocaleList(JSGlobalObject* globalObject, JSValue locales)
@@ -772,13 +772,13 @@ Vector<String> canonicalizeLocaleList(JSGlobalObject* globalObject, JSValue loca
     }
 
     // 6. Let len be ToLength(Get(O, "length")).
-    JSValue lengthProperty = localesObject->get(globalObject, vm.propertyNames->length);
+    JSValue lengthProperty = localesObject->get(globalObject, Identifiers::lengthAtom());
     RETURN_IF_EXCEPTION(scope, Vector<String>());
 
     uint64_t length = lengthProperty.toLength(globalObject);
     RETURN_IF_EXCEPTION(scope, Vector<String>());
 
-    UncheckedKeyHashSet<String> seenSet;
+    HashSet<String> seenSet;
     for (uint64_t k = 0; k < length; ++k) {
         bool kPresent = localesObject->hasProperty(globalObject, k);
         RETURN_IF_EXCEPTION(scope, Vector<String>());
@@ -1139,7 +1139,7 @@ JSValue supportedLocales(JSGlobalObject* globalObject, const LocaleSet& availabl
     JSObject* options = intlCoerceOptionsToObject(globalObject, optionsValue);
     RETURN_IF_EXCEPTION(scope, JSValue());
 
-    LocaleMatcher localeMatcher = intlOption<LocaleMatcher>(globalObject, options, vm.propertyNames->localeMatcher, { { "lookup"_s, LocaleMatcher::Lookup }, { "best fit"_s, LocaleMatcher::BestFit } }, "localeMatcher must be either \"lookup\" or \"best fit\""_s, LocaleMatcher::BestFit);
+    LocaleMatcher localeMatcher = intlOption<LocaleMatcher>(globalObject, options, Identifiers::localeMatcherAtom(), { { "lookup"_s, LocaleMatcher::Lookup }, { "best fit"_s, LocaleMatcher::BestFit } }, "localeMatcher must be either \"lookup\" or \"best fit\""_s, LocaleMatcher::BestFit);
     RETURN_IF_EXCEPTION(scope, JSValue());
 
     if (localeMatcher == LocaleMatcher::BestFit)
@@ -1171,7 +1171,7 @@ Vector<String> numberingSystemsForLocale(const String& locale)
     });
 
     UErrorCode status = U_ZERO_ERROR;
-    auto defaultSystem = std::unique_ptr<UNumberingSystem, ICUDeleter<unumsys_close>>(unumsys_open(locale.utf8().data(), &status));
+    auto defaultSystem = std::unique_ptr<UNumberingSystem, ICUDeleter<unumsys_close>>(unumsys_open(makeLossyASCIICString(locale).data(), &status));
     ASSERT(U_SUCCESS(status));
     auto defaultSystemName = String::fromLatin1(unumsys_getName(defaultSystem.get()));
 
@@ -1183,7 +1183,7 @@ Vector<String> numberingSystemsForLocale(const String& locale)
 String defaultNumberingSystemForLocale(const String& dataLocale)
 {
     UErrorCode status = U_ZERO_ERROR;
-    auto defaultSystem = std::unique_ptr<UNumberingSystem, ICUDeleter<unumsys_close>>(unumsys_open(dataLocale.utf8().data(), &status));
+    auto defaultSystem = std::unique_ptr<UNumberingSystem, ICUDeleter<unumsys_close>>(unumsys_open(makeLossyASCIICString(dataLocale).data(), &status));
     ASSERT(U_SUCCESS(status));
     return String::fromLatin1(unumsys_getName(defaultSystem.get()));
 }
@@ -1191,13 +1191,13 @@ String defaultNumberingSystemForLocale(const String& dataLocale)
 String defaultCalendarForLocale(const String& dataLocale)
 {
     UErrorCode status = U_ZERO_ERROR;
-    auto calendars = std::unique_ptr<UEnumeration, ICUDeleter<uenum_close>>(ucal_getKeywordValuesForLocale("calendar", dataLocale.utf8().data(), false, &status));
+    auto calendars = std::unique_ptr<UEnumeration, ICUDeleter<uenum_close>>(ucal_getKeywordValuesForLocale("calendar", makeLossyASCIICString(dataLocale).data(), false, &status));
     ASSERT(U_SUCCESS(status));
     int32_t length;
     const char* name = uenum_next(calendars.get(), &length, &status);
     ASSERT(U_SUCCESS(status));
     ASSERT(name);
-    String calendar(unsafeMakeSpan(name, static_cast<size_t>(length)));
+    String calendar = String::fromLatin1(unsafeMakeSpan(name, static_cast<size_t>(length)));
     if (auto mapped = mapICUCalendarKeywordToBCP47(calendar))
         return mapped.value();
     return calendar;
@@ -1234,7 +1234,7 @@ bool isUnicodeVariantSubtag(StringView string)
 }
 
 using VariantCode = uint64_t;
-static VariantCode NODELETE parseVariantCode(StringView string)
+NODELETE static VariantCode parseVariantCode(StringView string)
 {
     ASSERT(isUnicodeVariantSubtag(string));
     ASSERT(string.containsOnlyASCII());
@@ -1243,7 +1243,6 @@ static VariantCode NODELETE parseVariantCode(StringView string)
     struct Code {
         Latin1Character characters[8] { };
     };
-    static_assert(std::is_unsigned_v<Latin1Character>);
     static_assert(sizeof(VariantCode) == sizeof(Code));
     Code code { };
     for (unsigned index = 0; index < string.length(); ++index)
@@ -1254,7 +1253,7 @@ static VariantCode NODELETE parseVariantCode(StringView string)
     return result;
 }
 
-static unsigned NODELETE convertToUnicodeSingletonIndex(char16_t singleton)
+NODELETE static unsigned convertToUnicodeSingletonIndex(char16_t singleton)
 {
     ASSERT(isASCIIAlphanumeric(singleton));
     singleton = toASCIILower(singleton);
@@ -1266,41 +1265,41 @@ static unsigned NODELETE convertToUnicodeSingletonIndex(char16_t singleton)
 }
 static constexpr unsigned numberOfUnicodeSingletons = 10 + 26; // Digits + Alphabets.
 
-static bool NODELETE isUnicodeExtensionAttribute(StringView string)
+NODELETE static bool isUnicodeExtensionAttribute(StringView string)
 {
     auto length = string.length();
     return length >= 3 && length <= 8 && string.containsOnly<isASCIIAlphanumeric>();
 }
 
-static bool NODELETE isUnicodeExtensionKey(StringView string)
+NODELETE static bool isUnicodeExtensionKey(StringView string)
 {
     return string.length() == 2 && isASCIIAlphanumeric(string[0]) && isASCIIAlpha(string[1]);
 }
 
-static bool NODELETE isUnicodeExtensionTypeComponent(StringView string)
+NODELETE static bool isUnicodeExtensionTypeComponent(StringView string)
 {
     auto length = string.length();
     return length >= 3 && length <= 8 && string.containsOnly<isASCIIAlphanumeric>();
 }
 
-static bool NODELETE isUnicodePUExtensionValue(StringView string)
+NODELETE static bool isUnicodePUExtensionValue(StringView string)
 {
     auto length = string.length();
     return length >= 1 && length <= 8 && string.containsOnly<isASCIIAlphanumeric>();
 }
 
-static bool NODELETE isUnicodeOtherExtensionValue(StringView string)
+NODELETE static bool isUnicodeOtherExtensionValue(StringView string)
 {
     auto length = string.length();
     return length >= 2 && length <= 8 && string.containsOnly<isASCIIAlphanumeric>();
 }
 
-static bool NODELETE isUnicodeTKey(StringView string)
+NODELETE static bool isUnicodeTKey(StringView string)
 {
     return string.length() == 2 && isASCIIAlpha(string[0]) && isASCIIDigit(string[1]);
 }
 
-static bool NODELETE isUnicodeTValueComponent(StringView string)
+NODELETE static bool isUnicodeTValueComponent(StringView string)
 {
     auto length = string.length();
     return length >= 3 && length <= 8 && string.containsOnly<isASCIIAlphanumeric>();
@@ -1330,12 +1329,12 @@ public:
     bool parseUnicodeLocaleId();
     bool parseUnicodeLanguageId();
 
-    bool NODELETE isEOS()
+    NODELETE bool isEOS()
     {
         return m_cursor == m_range.end();
     }
 
-    bool NODELETE next()
+    NODELETE bool next()
     {
         if (isEOS())
             return false;
@@ -1396,7 +1395,7 @@ bool LanguageTagParser::parseUnicodeLanguageId()
             return true;
     }
 
-    UncheckedKeyHashSet<VariantCode> variantCodes;
+    HashSet<VariantCode> variantCodes;
     while (true) {
         if (!isUnicodeVariantSubtag(m_current))
             return true;
@@ -1409,7 +1408,7 @@ bool LanguageTagParser::parseUnicodeLanguageId()
     }
 }
 
-bool NODELETE LanguageTagParser::parseUnicodeExtensionAfterPrefix()
+NODELETE bool LanguageTagParser::parseUnicodeExtensionAfterPrefix()
 {
     // ((sep keyword)+ | (sep attribute)+ (sep keyword)*) ;
     //
@@ -1491,7 +1490,7 @@ bool LanguageTagParser::parseTransformedExtensionAfterPrefix()
     return found;
 }
 
-bool NODELETE LanguageTagParser::parseOtherExtensionAfterPrefix()
+NODELETE bool LanguageTagParser::parseOtherExtensionAfterPrefix()
 {
     // (sep alphanum{2,8})+ ;
     ASSERT(!isEOS());
@@ -1508,7 +1507,7 @@ bool NODELETE LanguageTagParser::parseOtherExtensionAfterPrefix()
     }
 }
 
-bool NODELETE LanguageTagParser::parsePUExtensionAfterPrefix()
+NODELETE bool LanguageTagParser::parsePUExtensionAfterPrefix()
 {
     // (sep alphanum{1,8})+ ;
     ASSERT(!isEOS());
@@ -1743,13 +1742,13 @@ const Vector<String>& intlAvailableCalendars()
     return availableCalendars;
 }
 
-const UncheckedKeyHashMap<String, CalendarID, ASCIICaseInsensitiveHash>& intlAvailableCalendarIndex()
+const HashMap<String, CalendarID, ASCIICaseInsensitiveHash>& intlAvailableCalendarIndex()
 {
-    static LazyNeverDestroyed<UncheckedKeyHashMap<String, CalendarID, ASCIICaseInsensitiveHash>> index;
+    static LazyNeverDestroyed<HashMap<String, CalendarID, ASCIICaseInsensitiveHash>> index;
     static std::once_flag onceKey;
     std::call_once(onceKey, [&] {
         const auto& calendars = intlAvailableCalendars();
-        UncheckedKeyHashMap<String, CalendarID, ASCIICaseInsensitiveHash> table;
+        HashMap<String, CalendarID, ASCIICaseInsensitiveHash> table;
         for (CalendarID i = 0; i < calendars.size(); ++i)
             table.add(calendars[i], i);
 
@@ -1829,8 +1828,7 @@ static JSArray* availableCollations(JSGlobalObject* globalObject)
         return { };
     }
 
-    Vector<String, 1> elements;
-    elements.reserveInitialCapacity(count + 2);
+    Vector<String, 1> elements(ReserveCapacityTag { }, count + 2);
     // ICU ~69 has a bug that does not report "emoji" and "eor" for collation when using ucol_getKeywordValues.
     // https://github.com/unicode-org/icu/commit/24778dfc9bf67f431509361a173a33a1ab860b5d
     elements.append("emoji"_s);
@@ -1842,7 +1840,7 @@ static JSArray* availableCollations(JSGlobalObject* globalObject)
             throwTypeError(globalObject, scope, "failed to enumerate available collations"_s);
             return { };
         }
-        String collation(unsafeMakeSpan(pointer, static_cast<size_t>(length)));
+        String collation = String::fromLatin1(unsafeMakeSpan(pointer, static_cast<size_t>(length)));
         if (collation == "standard"_s || collation == "search"_s)
             continue;
         if (auto mapped = mapICUCollationKeywordToBCP47(collation))
@@ -1879,14 +1877,13 @@ static JSArray* availableCurrencies(JSGlobalObject* globalObject)
         return { };
     }
 
-    Vector<String, 1> elements;
     // ICU ~69 doesn't list VES and UYW, but it is actually supported via Intl.DisplayNames.
     // And ICU ~69 lists up EQE / LSM while it cannot return information via Intl.DisplayNames.
     // So, we need to add the following work-around.
     //     1. Add VES and UYW
     //     2. Do not add EQE and LSM
     // https://unicode-org.atlassian.net/browse/ICU-21685
-    elements.reserveInitialCapacity(count + 2);
+    Vector<String, 1> elements(ReserveCapacityTag { }, count + 2);
     elements.append("VES"_s);
     elements.append("UYW"_s);
     for (int32_t index = 0; index < count; ++index) {
@@ -1896,7 +1893,7 @@ static JSArray* availableCurrencies(JSGlobalObject* globalObject)
             throwTypeError(globalObject, scope, "failed to enumerate available currencies"_s);
             return { };
         }
-        String currency(unsafeMakeSpan(pointer, static_cast<size_t>(length)));
+        String currency = String::fromLatin1(unsafeMakeSpan(pointer, static_cast<size_t>(length)));
         if (currency == "EQE"_s)
             continue;
         if (currency == "LSM"_s)
@@ -1932,8 +1929,7 @@ static JSArray* availableNumberingSystems(JSGlobalObject* globalObject)
         return { };
     }
 
-    Vector<String, 1> elements;
-    elements.reserveInitialCapacity(count);
+    Vector<String, 1> elements(ReserveCapacityTag { }, count);
     for (int32_t index = 0; index < count; ++index) {
         int32_t length = 0;
         const char* name = uenum_next(enumeration.get(), &length, &status);
@@ -1948,7 +1944,7 @@ static JSArray* availableNumberingSystems(JSGlobalObject* globalObject)
         }
         if (unumsys_isAlgorithmic(numberingSystem.get()))
             continue;
-        elements.constructAndAppend(std::span { name, static_cast<size_t>(length) });
+        elements.append(String::fromLatin1(unsafeMakeSpan(name, static_cast<size_t>(length))));
     }
 
     // The AvailableNumberingSystems abstract operation returns a List, ordered as if an Array of the same
@@ -2078,7 +2074,7 @@ static const Vector<TimeZoneEntry>& intlAvailableTimeZoneEntries()
             String primaryName;
         };
         Vector<AliasRecord> aliases;
-        UncheckedKeyHashSet<String> primaryNameSet;
+        HashSet<String> primaryNameSet;
         for (auto& name : primaryNames)
             primaryNameSet.add(name);
 
@@ -2086,7 +2082,7 @@ static const Vector<TimeZoneEntry>& intlAvailableTimeZoneEntries()
             UErrorCode status = U_ZERO_ERROR;
             auto enumeration = std::unique_ptr<UEnumeration, ICUDeleter<uenum_close>>(ucal_openTimeZones(&status));
             ASSERT(U_SUCCESS(status));
-            UncheckedKeyHashSet<String> seenAliases;
+            HashSet<String> seenAliases;
             while (true) {
                 status = U_ZERO_ERROR;
                 int32_t length = 0;
@@ -2117,9 +2113,8 @@ static const Vector<TimeZoneEntry>& intlAvailableTimeZoneEntries()
         // Step 3: materialize the combined entries vector — primaries first, aliases after,
         // each region sorted. Build a name→index map so we can resolve each alias's
         // primary-name reference into a TimeZoneID.
-        Vector<TimeZoneEntry> combined;
-        combined.reserveInitialCapacity(primaryNames.size() + aliases.size());
-        UncheckedKeyHashMap<String, TimeZoneID> nameToIndex;
+        Vector<TimeZoneEntry> combined(ReserveCapacityTag { }, primaryNames.size() + aliases.size());
+        HashMap<String, TimeZoneID> nameToIndex;
         for (auto& name : primaryNames) {
             String identifier = reuseOrCreateImmortal(WTF::move(name));
             TimeZoneID id = static_cast<TimeZoneID>(combined.size());
@@ -2155,13 +2150,13 @@ TimeZoneID intlPrimaryTimeZoneID(TimeZoneID id)
 // fixed by the linked ICU/CLDR version, so a fixed map is safe. Stored keys are the
 // immortal static strings owned by intlAvailableTimeZoneEntries, so the read-only map
 // can be shared across VM threads.
-static const UncheckedKeyHashMap<String, TimeZoneID, ASCIICaseInsensitiveHash>& intlAvailableTimeZoneIndex()
+static const HashMap<String, TimeZoneID, ASCIICaseInsensitiveHash>& intlAvailableTimeZoneIndex()
 {
-    static LazyNeverDestroyed<UncheckedKeyHashMap<String, TimeZoneID, ASCIICaseInsensitiveHash>> index;
+    static LazyNeverDestroyed<HashMap<String, TimeZoneID, ASCIICaseInsensitiveHash>> index;
     static std::once_flag onceKey;
     std::call_once(onceKey, [&] {
         const auto& entries = intlAvailableTimeZoneEntries();
-        UncheckedKeyHashMap<String, TimeZoneID, ASCIICaseInsensitiveHash> table;
+        HashMap<String, TimeZoneID, ASCIICaseInsensitiveHash> table;
         for (TimeZoneID i = 0; i < entries.size(); ++i)
             table.add(entries[i].identifier, i);
         index.construct(WTF::move(table));
@@ -2245,8 +2240,7 @@ static JSArray* availablePrimaryTimeZoneIdentifiers(JSGlobalObject* globalObject
 {
     const auto& entries = intlAvailableTimeZoneEntries();
     unsigned primaryCount = primaryTimeZoneCount;
-    Vector<String> primaries;
-    primaries.reserveInitialCapacity(primaryCount);
+    Vector<String> primaries(ReserveCapacityTag { }, primaryCount);
     for (unsigned i = 0; i < primaryCount; ++i)
         primaries.append(entries[i].identifier);
     return createArrayFromStringVector(globalObject, primaries);

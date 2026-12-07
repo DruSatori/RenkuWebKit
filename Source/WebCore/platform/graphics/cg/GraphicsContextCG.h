@@ -47,20 +47,24 @@ public:
     bool hasPlatformContext() const final;
 
     // Returns the platform context for any purpose, including draws. Conservative estimate.
-    CGContextRef platformContext() const final { return const_cast<GraphicsContextCG*>(this)->contextForDraw(); }
+    CGContextRef platformContext() const final { return contextForDraw(); }
 
-    const DestinationColorSpace& colorSpace() const final;
+    // Applies any pending GraphicsContextState changes to the platform context. Use this when the CGContext is
+    // going to be used directly (for example, to stroke a path), without drawing through this GraphicsContext.
+    void updatePlatformContextStateIfNeeded() const;
+
+    const ColorSpace& colorSpace() const final;
 
     void save(GraphicsContextState::Purpose = GraphicsContextState::Purpose::SaveRestore) final;
-    void restore(GraphicsContextState::Purpose = GraphicsContextState::Purpose::SaveRestore) final;
+    bool restore(GraphicsContextState::Purpose = GraphicsContextState::Purpose::SaveRestore) final;
 
-    void drawNativeImage(const NativeImage&, const FloatRect& destRect, const FloatRect& srcRect, ImagePaintingOptions = { }) final;
+    using GraphicsContext::drawNativeImage;
+    void drawNativeImage(const NativeImage&, const FloatRect& destRect, const FloatRect& srcRect, RasterDrawingOptions = { }) final;
+    void drawGlyphsImmediate(const FontBase&, std::span<const GlyphBufferGlyph>, std::span<const GlyphBufferAdvance>, const FloatPoint&, FontSmoothingMode) final;
     void drawRect(const FloatRect&, float borderThickness = 1) final;
     void drawLine(const FloatPoint&, const FloatPoint&) final;
     void drawEllipse(const FloatRect&) final;
 
-    void applyStrokePattern() final;
-    void applyFillPattern() final;
     void drawPath(const Path&) final;
     void fillPath(const Path&) final;
     void strokePath(const Path&) final;
@@ -74,7 +78,7 @@ public:
     using GraphicsContext::fillRect;
     void fillRect(const FloatRect&, RequiresClipToRect = RequiresClipToRect::Yes) final;
     void fillRect(const FloatRect&, const Color&) final;
-    void fillRect(const FloatRect&, Gradient&, const AffineTransform&, RequiresClipToRect = RequiresClipToRect::Yes) final;
+    void fillRect(const FloatRect&, const Gradient&, const AffineTransform&, RequiresClipToRect = RequiresClipToRect::Yes) final;
     void fillRoundedRectImpl(const FloatRoundedRect&, const Color&) final;
     void fillRectWithRoundedHole(const FloatRect&, const FloatRoundedRect& roundedHoleRect, const Color&) final;
     void clearRect(const FloatRect&) final;
@@ -97,8 +101,9 @@ public:
     void clipOut(const Path&) final;
 
     void clipPath(const Path&, WindRule = WindRule::EvenOdd) final;
+    void clipTransformedPath(const AffineTransform&, const Path&, WindRule = WindRule::EvenOdd) final;
 
-    void clipToImageBuffer(ImageBuffer&, const FloatRect&) final;
+    void clipToNativeImage(const NativeImage&, const FloatRect&) final;
 
     IntRect clipBounds() const final;
 
@@ -107,7 +112,7 @@ public:
     void setLineJoin(LineJoin) final;
     void setMiterLimit(float) final;
 
-    void drawPattern(const NativeImage&, const FloatRect& destRect, const FloatRect& tileRect, const AffineTransform& patternTransform, const FloatPoint& phase, const FloatSize& spacing, ImagePaintingOptions = { }) final;
+    void drawPattern(const NativeImage&, const FloatRect& destRect, const FloatRect& tileRect, const AffineTransform& patternTransform, const FloatPoint& phase, const FloatSize& spacing, RasterDrawingOptions = { }) final;
 
     using GraphicsContext::scale;
     void scale(const FloatSize&) final;
@@ -136,29 +141,40 @@ public:
 
     bool supportsInternalLinks() const final;
 
-    void didUpdateState(GraphicsContextState&) final;
-
     virtual bool canUseShadowBlur() const;
 
     FloatRect roundToDevicePixels(const FloatRect&) const;
 
-    // Returns the platform context for draws.
-    CGContextRef contextForDraw()
+    // Returns the platform context for draws. Any pending GraphicsContextState changes are
+    // applied first, since a draw must observe the current state.
+    const RetainPtr<CGContextRef>& contextForDraw() const LIFETIME_BOUND
     {
         ASSERT(m_cgContext);
         m_hasDrawn = true;
-        return m_cgContext.get();
+        // Applying the pending state does not change the observable state of the context.
+        if (m_state.changes())
+            const_cast<GraphicsContextCG&>(*this).updatePlatformContextState();
+        return m_cgContext;
     }
+
+    // Returns the platform context for purposes of context state change, not draws. Pending
+    // GraphicsContextState changes are not applied, so this must not be used by anything that
+    // observes the state.
+    NODELETE const RetainPtr<CGContextRef>& contextForState() const;
 
     // Returns false if there has not been any potential draws since last call.
     // Returns true if there has been potential draws since last call.
-    bool NODELETE consumeHasDrawn();
+    NODELETE bool consumeHasDrawn();
 
 #if HAVE(SUPPORT_HDR_DISPLAY)
     void setMaxEDRHeadroom(std::optional<float>) final;
 #endif
 
 private:
+    // Applying the pending state does not change the observable state of the context, so
+    // updatePlatformContextStateIfNeeded() is usable from the const accessors.
+    void updatePlatformContextState();
+
     void setCGDropShadow(const std::optional<GraphicsDropShadow>&, bool shadowsIgnoreTransforms);
     void clearCGDropShadow();
 #if HAVE(CGSTYLE_COLORMATRIX_BLUR)
@@ -167,19 +183,29 @@ private:
 #endif
     void setCGStyle(const std::optional<GraphicsStyle>&, bool shadowsIgnoreTransforms);
 
-    // Returns the platform context for purposes of context state change, not draws.
-    CGContextRef NODELETE contextForState() const;
+    FloatRect boundsIncludingDropShadow(const FloatRect&);
+    void paintGradientInClip(const Gradient&, const AffineTransform& gradientSpaceTransform, NOESCAPE const Invocable<FloatRect()> auto& computeContentBounds, NOESCAPE const Invocable<void(CGContextRef)> auto& clip);
+#if !HAVE(CGSTYLE_FIXES_DROP_SHADOW_BLUR)
+    void paintGradientInCGLayer(const Gradient&, const AffineTransform& gradientSpaceTransform, const FloatRect& contentBounds, NOESCAPE const Invocable<void(CGContextRef)> auto& clip);
+#endif
+
+    void applyStrokePattern();
+    void applyFillPattern();
 
     const RetainPtr<CGContextRef> m_cgContext;
-    mutable std::optional<DestinationColorSpace> m_colorSpace;
+    mutable std::optional<ColorSpace> m_colorSpace;
 #if HAVE(SUPPORT_HDR_DISPLAY)
     std::optional<float> m_maxEDRHeadroom;
 #endif
     const RenderingMode m_renderingMode : 2; // NOLINT
     const bool m_isLayerCGContext : 1;
+#if HAVE(CGCONTEXT_STROKE_ARC)
+    // Whether the renderer draws a butt-capped stroked arc with exactly the coverage of filling its outline.
+    const bool m_strokesArcsLikeFills : 1;
+#endif
     mutable bool m_userToDeviceTransformKnownToBeIdentity : 1 { false };
     // Flag for pending draws. Start with true because we do not know what commands have been scheduled to the context.
-    bool m_hasDrawn : 1 { true };
+    mutable bool m_hasDrawn : 1 { true };
 };
 
 CGAffineTransform getUserToBaseCTM(CGContextRef);

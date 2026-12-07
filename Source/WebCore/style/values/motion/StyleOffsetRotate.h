@@ -30,8 +30,7 @@
 #include <WebCore/StylePrimitiveNumericTypes.h>
 #include <WebCore/StyleValueTypes.h>
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 // <'offset-rotate'> = [ auto | reverse ] || <angle>
 // https://drafts.fxtf.org/motion/#propdef-offset-rotate
@@ -50,7 +49,7 @@ struct OffsetRotate {
 
     Angle angle() const { return m_angle; }
 
-    template<typename... F> decltype(auto) switchOn(F&&... f) const
+    template<typename... F> decltype(auto) switchOn(NOESCAPE F&&... f) const
     {
         auto visitor = WTF::makeVisitor(std::forward<F>(f)...);
 
@@ -73,8 +72,8 @@ template<> struct CSSValueConversion<OffsetRotate> { OffsetRotate operator()(Bui
 // MARK: - Blending
 
 template<> struct Blending<OffsetRotate> {
-    bool NODELETE canBlend(const OffsetRotate&, const OffsetRotate&);
-    auto blend(const OffsetRotate&, const OffsetRotate&, const BlendingContext&) -> OffsetRotate;
+    NODELETE bool canBlend(const OffsetRotate&, const OffsetRotate&);
+    NODELETE OffsetRotate blend(const OffsetRotate&, const OffsetRotate&, const BlendingContext&);
 };
 
 // MARK: - Evaluation
@@ -82,7 +81,7 @@ template<> struct Blending<OffsetRotate> {
 #if ENABLE(THREADED_ANIMATIONS)
 
 template<> struct Evaluation<OffsetRotate, AcceleratedEffectOffsetRotate> {
-    AcceleratedEffectOffsetRotate NODELETE operator()(const OffsetRotate&);
+    NODELETE AcceleratedEffectOffsetRotate operator()(const OffsetRotate&);
 };
 
 #endif
@@ -91,7 +90,6 @@ template<> struct Evaluation<OffsetRotate, AcceleratedEffectOffsetRotate> {
 
 WTF::TextStream& operator<<(WTF::TextStream&, const OffsetRotate&);
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style
 
 DEFINE_VARIANT_LIKE_CONFORMANCE(WebCore::Style::OffsetRotate)

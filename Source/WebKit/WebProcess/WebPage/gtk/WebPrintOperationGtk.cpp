@@ -286,8 +286,9 @@ void WebPrintOperationGtk::endPrint()
     metadata.jpegEncoder = SkPDF::JPEG::Encode;
     if (m_printContext) {
         if (auto* document = m_printContext->frame()->document()) {
-            auto title = document->title().utf8();
-            metadata.fTitle = SkString(title.data(), title.length());
+            auto title = makeUTF8CString(document->title());
+            auto titleCharacters = byteCast<char>(title.span());
+            metadata.fTitle = SkString(titleCharacters.data(), titleCharacters.size());
         }
     }
 

@@ -32,8 +32,7 @@
 #include "CSSPrimitiveNumericTypes+Serialization.h"
 #include "CSSRelativeAlphaColorResolver.h"
 
-namespace WebCore {
-namespace CSS {
+namespace WebCore::CSS {
 
 bool RelativeAlphaColor::operator==(const RelativeAlphaColor&) const = default;
 
@@ -73,12 +72,8 @@ void Serialize<RelativeAlphaColor>::operator()(StringBuilder& builder, const Ser
 {
     builder.append("alpha(from "_s);
     serializationForCSS(builder, context, value.origin);
-
-    if (value.alpha) {
-        builder.append(" / "_s);
-        serializationForCSS(builder, context, *value.alpha);
-    }
-
+    builder.append(" / "_s);
+    serializationForCSS(builder, context, value.alpha);
     builder.append(')');
 }
 
@@ -97,5 +92,4 @@ IterationStatus CSSValueChildrenVisitor<RelativeAlphaColor>::operator()(NOESCAPE
     return IterationStatus::Continue;
 }
 
-} // namespace CSS
-} // namespace WebCore
+} // namespace WebCore::CSS

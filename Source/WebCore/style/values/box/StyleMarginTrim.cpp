@@ -28,8 +28,7 @@
 #include "CSSKeywordValue.h"
 #include "StyleBuilderChecking.h"
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 auto CSSValueConversion<MarginTrim>::operator()(BuilderState& state, const CSSValue& value) -> MarginTrim
 {
@@ -38,11 +37,11 @@ auto CSSValueConversion<MarginTrim>::operator()(BuilderState& state, const CSSVa
         return CSS::Keyword::None { };
 
     switch (keywordValue->valueID()) {
-    case CSSValueBlock:
+    case CSSValueID::Block:
         return { Style::MarginTrimSide::BlockStart, Style::MarginTrimSide::BlockEnd };
-    case CSSValueBlockStart:
+    case CSSValueID::BlockStart:
         return { Style::MarginTrimSide::BlockStart };
-    case CSSValueBlockEnd:
+    case CSSValueID::BlockEnd:
         return { Style::MarginTrimSide::BlockEnd };
     default:
         state.setCurrentPropertyInvalidAtComputedValueTime();
@@ -50,5 +49,4 @@ auto CSSValueConversion<MarginTrim>::operator()(BuilderState& state, const CSSVa
     }
 }
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

@@ -25,8 +25,8 @@
 
 #pragma once
 
-#include "CoreIPCRetainPtr.h"
 #include <wtf/ArgumentCoder.h>
+#include <wtf/RetainPtr.h>
 #include <wtf/UniqueRef.h>
 
 namespace WebCore {
@@ -77,7 +77,7 @@ public:
     CoreIPCCFType(UniqueRef<CFObjectValue>&&);
     ~CoreIPCCFType();
 
-    const UniqueRef<CFObjectValue>& object() const { return m_object; }
+    const UniqueRef<CFObjectValue>& object() const LIFETIME_BOUND { return m_object; }
     RetainPtr<id> toID() const;
     RetainPtr<CFTypeRef> toCFType() const;
 
@@ -93,7 +93,7 @@ namespace IPC {
 // makeUniqueRefWithoutFastMallocCheck<>, since we can't make the variant fast malloc'ed
 template<> struct ArgumentCoder<UniqueRef<WebKit::CFObjectValue>> {
     template<typename Encoder>
-    static void NODELETE encode(Encoder&, const UniqueRef<WebKit::CFObjectValue>&);
+    static void encode(Encoder&, const UniqueRef<WebKit::CFObjectValue>&);
     static std::optional<UniqueRef<WebKit::CFObjectValue>> decode(Decoder&);
 };
 

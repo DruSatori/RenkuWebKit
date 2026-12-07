@@ -63,7 +63,7 @@ enum class CollectorPhase : uint8_t {
     End
 };
 
-bool NODELETE worldShouldBeSuspended(CollectorPhase phase);
+NODELETE bool worldShouldBeSuspended(CollectorPhase phase);
 
 } // namespace JSC
 

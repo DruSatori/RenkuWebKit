@@ -1,6 +1,6 @@
 /*
  * Copyright (C) 2010 Google Inc. All rights reserved.
- * Copyright (C) 2025 Apple Inc. All rights reserved.
+ * Copyright (C) 2025-2026 Apple Inc. All rights reserved.
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions
@@ -71,16 +71,18 @@ protected:
     void incrementReadItemCount() { ++m_readItemCount; }
     uint64_t lengthOfItemBeingRead() const { return m_itemLengthList[m_readItemCount]; }
     WEBCORE_EXPORT void clearAsyncStream();
-    WEBCORE_EXPORT BlobData* NODELETE blobData() const;
+    NODELETE WEBCORE_EXPORT BlobData* blobData() const;
     FileStream* syncStream() const;
     AsyncFileStream* asyncStream() const;
     WEBCORE_EXPORT void resizeBuffer(size_t);
     const Vector<uint8_t>& buffer() const LIFETIME_BOUND { return *m_buffer; }
 
+    NODELETE static uint64_t clampReadSizeToRemaining(uint64_t requested, uint64_t totalRemaining);
+
 private:
     void getSizeForNext();
-    std::optional<Error> NODELETE seek();
-    std::optional<Error> NODELETE adjustAndValidateRangeBounds();
+    NODELETE std::optional<Error> seek();
+    NODELETE std::optional<Error> adjustAndValidateRangeBounds();
     bool consumeData(std::span<const uint8_t>);
     bool readDataAsync(const BlobDataItem&, DataSegment&);
     void readFileAsync(const BlobDataItem&, BlobDataFileReference&);
@@ -101,7 +103,7 @@ private:
     WEBCORE_EXPORT void didOpen(bool) final;
     WEBCORE_EXPORT void didGetSize(long long) final;
 
-    RefPtr<BlobData> m_blobData;
+    const RefPtr<BlobData> m_blobData;
     // For Async or Sync loading.
     Variant<std::unique_ptr<AsyncFileStream>, std::unique_ptr<FileStream>> m_stream;
     std::optional<HTTPRange> m_range;

@@ -75,7 +75,7 @@ static void removeContextMessageReceivers(WebProcessPool& processPool, WebExtens
 #endif
 }
 
-static HashMap<WebExtensionControllerIdentifier, WeakPtr<WebExtensionController>>& NODELETE webExtensionControllers()
+NODELETE static HashMap<WebExtensionControllerIdentifier, WeakPtr<WebExtensionController>>& webExtensionControllers()
 {
     static MainRunLoopNeverDestroyed<HashMap<WebExtensionControllerIdentifier, WeakPtr<WebExtensionController>>> controllers;
     return controllers;
@@ -112,10 +112,12 @@ WebExtensionController::~WebExtensionController()
 {
     webExtensionControllers().remove(identifier());
 
+    // Unload first, since closing extension pages can call removePage(), which removes the message
+    // receiver and process pool when no other pages use the same process pool.
+    unloadAll();
+
     for (Ref pool : m_processPools)
         pool->removeMessageReceiver(Messages::WebExtensionController::messageReceiverName(), identifier());
-
-    unloadAll();
 }
 
 WebExtensionControllerParameters WebExtensionController::parameters(const API::PageConfiguration& pageConfiguration, WebProcessProxy& destinationProcess) const
@@ -144,7 +146,7 @@ WebExtensionController::WebProcessProxySet WebExtensionController::allProcesses(
     return result;
 }
 
-Expected<bool, RefPtr<API::Error>> WebExtensionController::load(WebExtensionContext& extensionContext)
+std::expected<bool, RefPtr<API::Error>> WebExtensionController::load(WebExtensionContext& extensionContext)
 {
     if (!m_extensionContexts.add(extensionContext)) {
         RELEASE_LOG_ERROR(Extensions, "Extension context already loaded");
@@ -152,7 +154,7 @@ Expected<bool, RefPtr<API::Error>> WebExtensionController::load(WebExtensionCont
     }
 
     if (!m_extensionContextBaseURLMap.add(extensionContext.baseURL().protocolHostAndPort(), extensionContext)) {
-        RELEASE_LOG_ERROR(Extensions, "Extension context already loaded with same base URL: %" PRIVATE_LOG_STRING, extensionContext.baseURL().string().utf8().data());
+        RELEASE_LOG_ERROR(Extensions, "Extension context already loaded with same base URL: %" PRIVATE_LOG_STRING, makeUTF8CString(extensionContext.baseURL().string()));
         m_extensionContexts.remove(extensionContext);
         return makeUnexpected(extensionContext.createError(WebExtensionContext::Error::BaseURLAlreadyInUse));
     }
@@ -172,9 +174,9 @@ Expected<bool, RefPtr<API::Error>> WebExtensionController::load(WebExtensionCont
 
     auto extensionDirectory = storageDirectory(extensionContext);
     if (!!extensionDirectory && !FileSystem::makeAllDirectories(extensionDirectory))
-        RELEASE_LOG_ERROR(Extensions, "Failed to create directory: %" PRIVATE_LOG_STRING, extensionDirectory.utf8().data());
+        RELEASE_LOG_ERROR(Extensions, "Failed to create directory: %" PRIVATE_LOG_STRING, makeUTF8CString(extensionDirectory));
 
-    auto loadResult = extensionContext.load(*this, extensionDirectory);
+    auto loadResult = extensionContext.load(*this, WTF::move(extensionDirectory));
     if (!loadResult) {
         m_extensionContexts.remove(extensionContext);
         m_extensionContextBaseURLMap.remove(extensionContext.baseURL().protocolHostAndPort());
@@ -188,7 +190,7 @@ Expected<bool, RefPtr<API::Error>> WebExtensionController::load(WebExtensionCont
     return true;
 }
 
-Expected<bool, RefPtr<API::Error>> WebExtensionController::unload(WebExtensionContext& extensionContext)
+std::expected<bool, RefPtr<API::Error>> WebExtensionController::unload(WebExtensionContext& extensionContext)
 {
     Ref protectedExtensionContext = extensionContext;
 
@@ -374,7 +376,7 @@ void WebExtensionController::removeWebsiteDataStore(WebsiteDataStore& dataStore)
     if (RefPtr observer = m_cookieStoreObserver)
         protect(dataStore.cookieStore())->unregisterObserver(*observer);
 
-    if (m_websiteDataStores.isEmptyIgnoringNullReferences())
+    if (m_websiteDataStores.computeIsEmpty())
         m_cookieStoreObserver = nullptr;
 }
 
@@ -460,7 +462,7 @@ String WebExtensionController::storageDirectory(const String& uniqueIdentifier) 
 
 String WebExtensionController::stateFilePath(const String& uniqueIdentifier) const
 {
-    return FileSystem::pathByAppendingComponent(storageDirectory(uniqueIdentifier), WebExtensionContext::plistFileName());
+    return FileSystem::pathByAppendingComponent(storageDirectory(uniqueIdentifier), WebExtensionContext::stateFileName());
 }
 
 HashSet<String> WebExtensionController::activeExtensionURLs() const
@@ -495,7 +497,7 @@ RefPtr<WebExtensionStorageSQLiteStore> WebExtensionController::sqliteStore(const
     return WebExtensionStorageSQLiteStore::create(uniqueIdentifier, type, storageDirectory, WebExtensionStorageSQLiteStore::UsesInMemoryDatabase::No);
 }
 
-void WebExtensionController::calculateStorageSize(WebExtensionStorageSQLiteStore& storage, WebExtensionDataType type, CompletionHandler<void(Expected<size_t, WebExtensionError>&&)>&& completionHandler)
+void WebExtensionController::calculateStorageSize(WebExtensionStorageSQLiteStore& storage, WebExtensionDataType type, CompletionHandler<void(std::expected<size_t, WebExtensionError>&&)>&& completionHandler)
 {
     storage.getStorageSizeForKeys({ }, [completionHandler = WTF::move(completionHandler)](size_t storageSize, const String& errorMessage) mutable {
         // FIXME: <https://webkit.org/b/269100> Add storage size of window.localStorage, window.sessionStorage and indexedDB.
@@ -506,7 +508,7 @@ void WebExtensionController::calculateStorageSize(WebExtensionStorageSQLiteStore
     });
 }
 
-void WebExtensionController::removeStorage(WebExtensionStorageSQLiteStore& storage, WebExtensionDataType type, CompletionHandler<void(Expected<void, WebExtensionError>&&)>&& completionHandler)
+void WebExtensionController::removeStorage(WebExtensionStorageSQLiteStore& storage, WebExtensionDataType type, CompletionHandler<void(std::expected<void, WebExtensionError>&&)>&& completionHandler)
 {
     storage.deleteDatabase([completionHandler = WTF::move(completionHandler)](const String& errorMessage) mutable {
         // FIXME: <https://webkit.org/b/269100> Remove window.localStorage, window.sessionStorage, indexedDB.

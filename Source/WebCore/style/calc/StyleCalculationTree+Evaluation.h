@@ -24,19 +24,24 @@
 
 #pragma once
 
-namespace WebCore {
-namespace Style {
+#include "StyleZoomPrimitives.h"
+#include <optional>
 
-struct ZoomFactor;
-
-namespace Calculation {
+namespace WebCore::Style::Calculation {
 
 struct Tree;
 
 // MARK: Evaluation.
 
-double evaluate(const Tree&, double percentResolutionLength, const ZoomFactor&);
+struct EvaluationOptions {
+    double percentResolutionLength;
+    ZoomFactor usedZoom;
 
-} // namespace Calculation
-} // namespace Style
-} // namespace WebCore
+    // Used value of the calc-size basis, which the `size` keyword resolves to. Absent outside a
+    // calc-size calculation.
+    std::optional<double> sizeResolutionLength { };
+};
+
+double evaluate(const Tree&, const EvaluationOptions&);
+
+} // namespace WebCore::Style::Calculation

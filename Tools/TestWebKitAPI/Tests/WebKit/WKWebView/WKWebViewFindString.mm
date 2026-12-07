@@ -25,7 +25,6 @@
 
 #import "config.h"
 
-#import "Helpers/DeprecatedGlobalValues.h"
 #import "Helpers/PlatformUtilities.h"
 #import "Helpers/cocoa/TestWKWebView.h"
 #import "WKWebViewFindStringFindDelegate.h"
@@ -37,17 +36,17 @@
 #import "UIKitSPIForTesting.h"
 #endif
 
-static bool focusDidStartInputSession;
 static const NSUInteger maxCount = 100;
 
 @interface WKWebViewFindStringInputDelegate : NSObject <_WKInputDelegate>
+@property (nonatomic, readonly) BOOL didStartInputSession;
 @end
 
 @implementation WKWebViewFindStringInputDelegate
 
 - (void)_webView:(WKWebView *)webView didStartInputSession:(id <_WKFormInputSession>)inputSession
 {
-    focusDidStartInputSession = YES;
+    _didStartInputSession = YES;
 }
 
 @end
@@ -95,11 +94,11 @@ TEST(WKWebViewFindString, DoNotFocusMatchWhenWebViewResignedAndHardwareKeyboardA
     EXPECT_FALSE(viewIsFirstResponder(firstWebView.get()));
 
     [firstWebView _findString:@"hello" options:0 maxCount:maxCount];
-    Util::run(&isDone);
+    [findDelegate waitForFindResult];
 
     EXPECT_FALSE(viewIsFirstResponder(firstWebView.get()));
     EXPECT_WK_STREQ("hello", [findDelegate findString]);
-    EXPECT_FALSE(focusDidStartInputSession);
+    EXPECT_FALSE([inputDelegate didStartInputSession]);
 }
 
 #if PLATFORM(IOS_FAMILY)
@@ -120,11 +119,11 @@ TEST(WKWebViewFindString, DoNotFocusMatchWhenWebViewResigned)
     EXPECT_FALSE([firstWebView isFirstResponder]);
 
     [firstWebView _findString:@"hello" options:0 maxCount:maxCount];
-    Util::run(&isDone);
+    [findDelegate waitForFindResult];
 
     EXPECT_FALSE([firstWebView isFirstResponder]);
     EXPECT_WK_STREQ("hello", [findDelegate findString]);
-    EXPECT_FALSE(focusDidStartInputSession);
+    EXPECT_FALSE([inputDelegate didStartInputSession]);
 }
 #endif
 
@@ -132,19 +131,22 @@ TEST(WKWebViewFindString, DoNotUpdateMatchIndexWhenGivenNoIndexChangeOption)
 {
     RetainPtr findDelegate = adoptNS([[WKWebViewFindStringFindDelegate alloc] init]);
     RetainPtr configuration = adoptNS([[WKWebViewConfiguration alloc] init]);
-    RetainPtr firstWebView = adoptNS([[TestWKWebView alloc] initWithFrame:CGRectMake(0, 0, 300, 200) configuration:configuration.get() addToWindow:YES]);
-    [firstWebView synchronouslyLoadHTMLString:@"<p>hello</p><p>hello</p>"];
-    [firstWebView _setFindDelegate:findDelegate.get()];
+    RetainPtr webView = adoptNS([[TestWKWebView alloc] initWithFrame:CGRectMake(0, 0, 300, 200) configuration:configuration.get() addToWindow:YES]);
+    [webView synchronouslyLoadHTMLString:@"<p>hello</p><p>hello</p><p>hello</p>"];
+    [webView _setFindDelegate:findDelegate.get()];
 
-    [firstWebView _findString:@"hello" options:0 maxCount:maxCount];
-    Util::run(&isDone);
-
+    [webView _findString:@"hello" options:_WKFindOptionsDetermineMatchIndex maxCount:maxCount];
+    [findDelegate waitForFindResult];
     EXPECT_EQ(0, [findDelegate matchIndex]);
 
-    [firstWebView _findString:@"hello" options:_WKFindOptionsNoIndexChange maxCount:maxCount];
-    Util::run(&isDone);
+    [webView _findString:@"hello" options:_WKFindOptionsDetermineMatchIndex maxCount:maxCount];
+    [findDelegate waitForFindResult];
+    EXPECT_EQ(1, [findDelegate matchIndex]);
 
-    EXPECT_EQ(0, [findDelegate matchIndex]);
+    [webView _findString:@"hello" options:_WKFindOptionsDetermineMatchIndex | _WKFindOptionsNoIndexChange maxCount:maxCount];
+    [findDelegate waitForFindResult];
+    EXPECT_FALSE([findDelegate didFail]);
+    EXPECT_EQ(1, [findDelegate matchIndex]);
 }
 
 TEST(WKWebViewFindString, MatchIndexIsCorrectWhenNavigatingForwardAndBackward)
@@ -156,22 +158,19 @@ TEST(WKWebViewFindString, MatchIndexIsCorrectWhenNavigatingForwardAndBackward)
     [webView _setFindDelegate:findDelegate.get()];
 
     [webView _findString:@"hello" options:_WKFindOptionsDetermineMatchIndex maxCount:maxCount];
-    Util::run(&isDone);
+    [findDelegate waitForFindResult];
     EXPECT_EQ(0, [findDelegate matchIndex]);
 
-    isDone = false;
     [webView _findString:@"hello" options:_WKFindOptionsDetermineMatchIndex maxCount:maxCount];
-    Util::run(&isDone);
+    [findDelegate waitForFindResult];
     EXPECT_EQ(1, [findDelegate matchIndex]);
 
-    isDone = false;
     [webView _findString:@"hello" options:_WKFindOptionsDetermineMatchIndex maxCount:maxCount];
-    Util::run(&isDone);
+    [findDelegate waitForFindResult];
     EXPECT_EQ(2, [findDelegate matchIndex]);
 
-    isDone = false;
     [webView _findString:@"hello" options:_WKFindOptionsBackwards | _WKFindOptionsDetermineMatchIndex  maxCount:maxCount];
-    Util::run(&isDone);
+    [findDelegate waitForFindResult];
     EXPECT_EQ(1, [findDelegate matchIndex]);
 }
 
@@ -184,22 +183,16 @@ TEST(WKWebViewFindString, MatchIndexDoesNotUpdateWithoutDetermineMatchIndexOptio
     [webView _setFindDelegate:findDelegate.get()];
 
     [webView _findString:@"hello" options:_WKFindOptionsDetermineMatchIndex maxCount:maxCount];
-    Util::run(&isDone);
+    [findDelegate waitForFindResult];
     EXPECT_EQ(0, [findDelegate matchIndex]);
 
-    isDone = false;
     [webView _findString:@"hello" options:_WKFindOptionsDetermineMatchIndex maxCount:maxCount];
-    Util::run(&isDone);
+    [findDelegate waitForFindResult];
     EXPECT_EQ(1, [findDelegate matchIndex]);
 
-    isDone = false;
-    [webView _findString:@"hello" options:_WKFindOptionsDetermineMatchIndex maxCount:maxCount];
-    Util::run(&isDone);
-    EXPECT_EQ(2, [findDelegate matchIndex]);
-
-    isDone = false;
-    [webView _findString:@"hello" options:_WKFindOptionsBackwards | _WKFindOptionsDetermineMatchIndex  maxCount:maxCount];
-    Util::run(&isDone);
+    [webView _findString:@"hello" options:0 maxCount:maxCount];
+    [findDelegate waitForFindResult];
+    EXPECT_FALSE([findDelegate didFail]);
     EXPECT_EQ(1, [findDelegate matchIndex]);
 }
 
@@ -214,22 +207,19 @@ TEST(WKWebViewFindString, MatchIndexIsCorrectNavigatingWrapAround)
     auto findOptions = _WKFindOptionsWrapAround | _WKFindOptionsDetermineMatchIndex;
 
     [webView _findString:@"hello" options:findOptions maxCount:maxCount];
-    Util::run(&isDone);
+    [findDelegate waitForFindResult];
     EXPECT_EQ(0, [findDelegate matchIndex]);
 
-    isDone = false;
     [webView _findString:@"hello" options:findOptions maxCount:maxCount];
-    Util::run(&isDone);
+    [findDelegate waitForFindResult];
     EXPECT_EQ(1, [findDelegate matchIndex]);
 
-    isDone = false;
     [webView _findString:@"hello" options:findOptions maxCount:maxCount];
-    Util::run(&isDone);
+    [findDelegate waitForFindResult];
     EXPECT_EQ(2, [findDelegate matchIndex]);
 
-    isDone = false;
     [webView _findString:@"hello" options:findOptions maxCount:maxCount];
-    Util::run(&isDone);
+    [findDelegate waitForFindResult];
     EXPECT_EQ(0, [findDelegate matchIndex]);
 }
 
@@ -245,22 +235,44 @@ TEST(WKWebViewFindString, MatchIndexIsCorrectNavigatingWrapAroundBackwards)
     auto findOptionsBackwards =  findOptions | _WKFindOptionsBackwards;
 
     [webView _findString:@"hello" options:findOptions maxCount:maxCount];
-    Util::run(&isDone);
+    [findDelegate waitForFindResult];
     EXPECT_EQ(0, [findDelegate matchIndex]);
 
-    isDone = false;
     [webView _findString:@"hello" options:findOptionsBackwards maxCount:maxCount];
-    Util::run(&isDone);
+    [findDelegate waitForFindResult];
     EXPECT_EQ(2, [findDelegate matchIndex]);
 
-    isDone = false;
     [webView _findString:@"hello" options:findOptionsBackwards maxCount:maxCount];
-    Util::run(&isDone);
+    [findDelegate waitForFindResult];
     EXPECT_EQ(1, [findDelegate matchIndex]);
 
-    isDone = false;
     [webView _findString:@"hello" options:findOptionsBackwards maxCount:maxCount];
-    Util::run(&isDone);
+    [findDelegate waitForFindResult];
+    EXPECT_EQ(0, [findDelegate matchIndex]);
+}
+
+TEST(WKWebViewFindString, MatchIndexResetsWhenSearchStringChanges)
+{
+    RetainPtr findDelegate = adoptNS([[WKWebViewFindStringFindDelegate alloc] init]);
+    RetainPtr configuration = adoptNS([[WKWebViewConfiguration alloc] init]);
+    RetainPtr webView = adoptNS([[TestWKWebView alloc] initWithFrame:CGRectMake(0, 0, 300, 200) configuration:configuration.get() addToWindow:YES]);
+    [webView synchronouslyLoadHTMLString:@"<p>word word</p>>"];
+    [webView _setFindDelegate:findDelegate.get()];
+
+    [webView _findString:@"w" options:_WKFindOptionsDetermineMatchIndex maxCount:maxCount];
+    [findDelegate waitForFindResult];
+    EXPECT_EQ(0, [findDelegate matchIndex]);
+
+    [webView _findString:@"wo" options:_WKFindOptionsDetermineMatchIndex maxCount:maxCount];
+    [findDelegate waitForFindResult];
+    EXPECT_EQ(0, [findDelegate matchIndex]);
+
+    [webView _findString:@"wor" options:_WKFindOptionsDetermineMatchIndex maxCount:maxCount];
+    [findDelegate waitForFindResult];
+    EXPECT_EQ(0, [findDelegate matchIndex]);
+
+    [webView _findString:@"word" options:_WKFindOptionsDetermineMatchIndex maxCount:maxCount];
+    [findDelegate waitForFindResult];
     EXPECT_EQ(0, [findDelegate matchIndex]);
 }
 

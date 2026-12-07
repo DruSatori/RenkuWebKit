@@ -282,10 +282,8 @@ void BackendResourceDataStore::maybeDecodeDataToContent(ResourceLoaderIdentifier
     // ensureFreeSpace(0) triggers eviction when m_contentSize exceeds the limit.
     m_contentSize += decodedByteCount;
     ensureFreeSpace(0);
-    // If we were evicted by ensureFreeSpace, m_contentSize was already adjusted.
-    if (resourceData->isContentEvicted())
-        m_contentSize -= decodedByteCount;
-    else
+    // If ensureFreeSpace evicted this resource, evictContent() already took its size out of m_contentSize.
+    if (!resourceData->isContentEvicted())
         m_resourceIdsDeque.appendOrMoveToLast(resourceID);
 }
 
@@ -310,7 +308,7 @@ void BackendResourceDataStore::clear()
     m_contentSize = 0;
 }
 
-Expected<std::pair<String, bool>, String> BackendResourceDataStore::getResponseBody(ResourceLoaderIdentifier resourceID)
+std::expected<std::pair<String, bool>, String> BackendResourceDataStore::getResponseBody(ResourceLoaderIdentifier resourceID)
 {
     ResourceData const* resourceData = data(resourceID);
     if (!resourceData)
@@ -331,7 +329,7 @@ Expected<std::pair<String, bool>, String> BackendResourceDataStore::getResponseB
     return makeUnexpected("Missing content of resource for given requestId"_s);
 }
 
-Expected<String, String> BackendResourceDataStore::getSerializedCertificate(ResourceLoaderIdentifier resourceID)
+std::expected<String, String> BackendResourceDataStore::getSerializedCertificate(ResourceLoaderIdentifier resourceID)
 {
     ResourceData const* resourceData = data(resourceID);
     if (!resourceData)

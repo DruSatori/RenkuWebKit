@@ -42,7 +42,7 @@
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
-namespace JSC { namespace DFG {
+namespace JSC::DFG {
 
 class FixupPhase : public Phase {
 public:
@@ -87,15 +87,7 @@ private:
         if (optimizeForX86() || optimizeForARM64()) {
             fixIntOrBooleanEdge(leftChild);
             fixIntOrBooleanEdge(rightChild);
-            // We need to be careful about skipping overflow check because div / mod can generate non integer values
-            // from (Int32, Int32) inputs. For now, we always check non-zero divisor.
-            if (bytecodeCanTruncateInteger(node->arithNodeFlags()) && bytecodeCanIgnoreNaNAndInfinity(node->arithNodeFlags()) && bytecodeCanIgnoreNegativeZero(node->arithNodeFlags())) {
-                node->setArithMode(Arith::Unchecked);
-                node->clearFlags(NodeMustGenerate);
-            } else if (bytecodeCanIgnoreNegativeZero(node->arithNodeFlags()))
-                node->setArithMode(Arith::CheckOverflow);
-            else
-                node->setArithMode(Arith::CheckOverflowAndNegativeZero);
+            node->setArithMode(Arith::CheckOverflowAndNegativeZero);
             return;
         }
 
@@ -111,10 +103,7 @@ private:
 
         node->setOp(DoubleAsInt32);
         node->children.initialize(Edge(newDivision, DoubleRepUse), Edge(), Edge());
-        if (bytecodeCanIgnoreNegativeZero(node->arithNodeFlags()))
-            node->setArithMode(Arith::CheckOverflow);
-        else
-            node->setArithMode(Arith::CheckOverflowAndNegativeZero);
+        node->setArithMode(Arith::CheckOverflowAndNegativeZero);
 
     }
 
@@ -140,13 +129,7 @@ private:
         if ((node->op() == ArithMod || node->op() == ValueMod) && m_graph.modShouldSpeculateInt52(node)) {
             fixEdge<Int52RepUse>(leftChild);
             fixEdge<Int52RepUse>(rightChild);
-            if (bytecodeCanIgnoreNaNAndInfinity(node->arithNodeFlags()) && bytecodeCanIgnoreNegativeZero(node->arithNodeFlags())) {
-                node->setArithMode(Arith::Unchecked);
-                node->clearFlags(NodeMustGenerate);
-            } else if (bytecodeCanIgnoreNegativeZero(node->arithNodeFlags()))
-                node->setArithMode(Arith::CheckOverflow);
-            else
-                node->setArithMode(Arith::CheckOverflowAndNegativeZero);
+            node->setArithMode(Arith::CheckOverflowAndNegativeZero);
             node->setResult(NodeResultInt52);
             return;
         }
@@ -159,25 +142,16 @@ private:
     
     void fixupArithMul(Node* node, Edge& leftChild, Edge& rightChild)
     {
-        if (m_graph.binaryArithShouldSpeculateInt32(node, FixupPass)) {
+        if (m_graph.mulShouldSpeculateInt32(node, FixupPass)) {
             fixIntOrBooleanEdge(leftChild);
             fixIntOrBooleanEdge(rightChild);
-            if (bytecodeCanTruncateInteger(node->arithNodeFlags())) {
-                node->setArithMode(Arith::Unchecked);
-                node->clearFlags(NodeMustGenerate);
-            } else if (bytecodeCanIgnoreNegativeZero(node->arithNodeFlags()) || leftChild.node() == rightChild.node())
-                node->setArithMode(Arith::CheckOverflow);
-            else
-                node->setArithMode(Arith::CheckOverflowAndNegativeZero);
+            node->setArithMode(Arith::CheckOverflowAndNegativeZero);
             return;
         }
         if (m_graph.binaryArithShouldSpeculateInt52(node, FixupPass)) {
             fixEdge<Int52RepUse>(leftChild);
             fixEdge<Int52RepUse>(rightChild);
-            if (bytecodeCanIgnoreNegativeZero(node->arithNodeFlags()) || leftChild.node() == rightChild.node())
-                node->setArithMode(Arith::CheckOverflow);
-            else
-                node->setArithMode(Arith::CheckOverflowAndNegativeZero);
+            node->setArithMode(Arith::CheckOverflowAndNegativeZero);
             node->setResult(NodeResultInt52);
             return;
         }
@@ -227,30 +201,6 @@ private:
                 fixEdge<HeapBigIntUse>(node->child2());
                 break;
             }
-#if USE(BIGINT32)
-            if (node->child1()->shouldSpeculateBigInt()) {
-                if (m_graph.unaryArithShouldSpeculateBigInt32(node, FixupPass)) {
-                    node->setOp(op == Inc ? ValueAdd : ValueSub);
-                    Node* nodeConstantOne = m_insertionSet.insertNode(m_indexInBlock, SpecBigInt32, JSConstant, node->origin, OpInfo(m_graph.freeze(jsBigInt32(1))));
-                    node->children.setChild2(Edge(nodeConstantOne));
-                    fixEdge<BigInt32Use>(node->child1());
-                    fixEdge<BigInt32Use>(node->child2());
-                    // The default of NodeResultJS is good enough for now.
-                    // FIXME: consider having a special representation for small BigInts instead.
-                    break;
-                }
-
-                // FIXME: the freezing does not appear useful (since the JSCell is kept alive by vm), but it refuses to compile otherwise.
-                // FIXME: we might optimize inc/dec to a specialized function call instead in that case.
-                node->setOp(op == Inc ? ValueAdd : ValueSub);
-                Node* nodeConstantOne = m_insertionSet.insertNode(m_indexInBlock, SpecBigInt32, JSConstant, node->origin, OpInfo(m_graph.freeze(jsBigInt32(1))));
-                node->children.setChild2(Edge(nodeConstantOne));
-                fixEdge<AnyBigIntUse>(node->child1());
-                fixEdge<AnyBigIntUse>(node->child2());
-                // The default of NodeResultJS is good here
-                break;
-            }
-#endif // USE(BIGINT32)
 
             if (node->child1()->shouldSpeculateUntypedForArithmetic()) {
                 fixEdge<UntypedUse>(node->child1());
@@ -297,20 +247,6 @@ private:
                 break;
             }
 
-#if USE(BIGINT32)
-            if (m_graph.binaryArithShouldSpeculateBigInt32(node, FixupPass)) {
-                fixEdge<BigInt32Use>(child1);
-                fixEdge<BigInt32Use>(child2);
-                break;
-            }
-
-            if (Node::shouldSpeculateBigInt(child1.node(), child2.node())) {
-                fixEdge<AnyBigIntUse>(child1);
-                fixEdge<AnyBigIntUse>(child2);
-                break;
-            }
-#endif
-
             if (Node::shouldSpeculateUntypedForArithmetic(node->child1().node(), node->child2().node())) {
                 fixEdge<UntypedUse>(child1);
                 fixEdge<UntypedUse>(child2);
@@ -318,8 +254,6 @@ private:
             }
 
             if (attemptToMakeIntegerAdd(node)) {
-                // FIXME: Clear ArithSub's NodeMustGenerate when ArithMode is unchecked
-                // https://bugs.webkit.org/show_bug.cgi?id=190607
                 node->setOp(ArithSub);
                 break;
             }
@@ -343,19 +277,6 @@ private:
                 node->clearFlags(NodeMustGenerate);
                 break;
             }
-#if USE(BIGINT32)
-            if (Node::shouldSpeculateBigInt(node->child1().node(), node->child2().node())) {
-                if (Node::shouldSpeculateBigInt32(node->child1().node(), node->child2().node())) {
-                    fixEdge<BigInt32Use>(node->child1());
-                    fixEdge<BigInt32Use>(node->child2());
-                } else {
-                    fixEdge<AnyBigIntUse>(node->child1());
-                    fixEdge<AnyBigIntUse>(node->child2());
-                }
-                node->clearFlags(NodeMustGenerate);
-                break;
-            }
-#endif
 
             if (Node::shouldSpeculateUntypedForBitOps(node->child1().node(), node->child2().node())) {
                 fixEdge<UntypedUse>(node->child1());
@@ -380,7 +301,7 @@ private:
                 node->setOp(ArithBitRShift);
                 break;
             default:
-                DFG_CRASH(m_graph, node, "Unexpected node during ValueBit operation fixup");
+                DFG_CRASH(m_graph, node, "Unexpected node during ValueBit operation fixup"_s);
                 break;
             }
 
@@ -400,14 +321,7 @@ private:
             } else if (operandEdge.node()->shouldSpeculateBigInt()) {
                 node->clearFlags(NodeMustGenerate);
 
-#if USE(BIGINT32)
-                if (operandEdge.node()->shouldSpeculateBigInt32())
-                    fixEdge<BigInt32Use>(operandEdge);
-                else
-                    fixEdge<AnyBigIntUse>(operandEdge);
-#else
                 fixEdge<HeapBigIntUse>(operandEdge);
-#endif
             } else if (operandEdge.node()->shouldSpeculateUntypedForBitOps())
                 fixEdge<UntypedUse>(operandEdge);
             else {
@@ -485,13 +399,7 @@ private:
             if (node->child1()->shouldSpeculateInt32OrBoolean() && node->canSpeculateInt32(FixupPass)) {
                 node->setOp(ArithNegate);
                 fixIntOrBooleanEdge(node->child1());
-                if (bytecodeCanTruncateInteger(node->arithNodeFlags())) {
-                    node->setArithMode(Arith::Unchecked);
-                    node->clearFlags(NodeMustGenerate);
-                } else if (bytecodeCanIgnoreNegativeZero(node->arithNodeFlags()))
-                    node->setArithMode(Arith::CheckOverflow);
-                else
-                    node->setArithMode(Arith::CheckOverflowAndNegativeZero);
+                node->setArithMode(Arith::CheckOverflowAndNegativeZero);
                 node->setResult(NodeResultInt32);
                 break;
             }
@@ -499,10 +407,7 @@ private:
             if (m_graph.unaryArithShouldSpeculateInt52(node, FixupPass)) {
                 node->setOp(ArithNegate);
                 fixEdge<Int52RepUse>(node->child1());
-                if (bytecodeCanIgnoreNegativeZero(node->arithNodeFlags()))
-                    node->setArithMode(Arith::CheckOverflow);
-                else
-                    node->setArithMode(Arith::CheckOverflowAndNegativeZero);
+                node->setArithMode(Arith::CheckOverflowAndNegativeZero);
                 node->setResult(NodeResultInt52);
                 break;
             }
@@ -553,17 +458,40 @@ private:
                 }
             }
 
+            // Operand predictions can include null, undefined or Int32 values that never reach this add.
+            // The add's own profile rules out numbers, and one side converts null and undefined.
+            auto canSpeculateString = [](const Edge& edge) {
+                SpeculatedType prediction = edge->prediction();
+                return speculationContains(prediction, SpecString) && isSubtypeSpeculation(prediction, SpecString | SpecOther | SpecInt32Only);
+            };
+            auto operandsSawNumber = [&] {
+                BinaryArithProfile* arithProfile = m_graph.baselineCodeBlockFor(node->origin.semantic)->binaryArithProfileForBytecodeIndex(node->origin.semantic.bytecodeIndex());
+                if (!arithProfile)
+                    return false;
+                auto sawNumber = [](ObservedType type) {
+                    return type.sawInt32() || type.sawNumber();
+                };
+                return sawNumber(arithProfile->lhsObservedType()) || sawNumber(arithProfile->rhsObservedType());
+            };
+            if (node->mayHaveNonNumericResult() && canSpeculateString(child1) && canSpeculateString(child2) && !operandsSawNumber() && !m_graph.hasExitSite(node->origin.semantic, BadType)) {
+                // At least one side must be a real string, or null + null would become "nullnull".
+                if (child2->prediction() & SpecOther) {
+                    convertStringAddUse<StringUse>(node, child1);
+                    convertStringAddUse<StringOrOtherUse>(node, child2);
+                } else if (child1->prediction() & SpecOther) {
+                    convertStringAddUse<StringOrOtherUse>(node, child1);
+                    convertStringAddUse<StringUse>(node, child2);
+                } else {
+                    convertStringAddUse<StringUse>(node, child1);
+                    convertStringAddUse<StringUse>(node, child2);
+                }
+                convertToMakeRope(node);
+                break;
+            }
+
             if (m_graph.binaryArithShouldSpeculateHeapBigInt(node)) {
                 fixEdge<HeapBigIntUse>(child1);
                 fixEdge<HeapBigIntUse>(child2);
-#if USE(BIGINT32)
-            } else if (m_graph.binaryArithShouldSpeculateBigInt32(node, FixupPass)) {
-                fixEdge<BigInt32Use>(child1);
-                fixEdge<BigInt32Use>(child2);
-            } else if (Node::shouldSpeculateBigInt(child1.node(), child2.node())) {
-                fixEdge<AnyBigIntUse>(child1);
-                fixEdge<AnyBigIntUse>(child2);
-#endif
             } else {
                 fixEdge<UntypedUse>(child1);
                 fixEdge<UntypedUse>(child2);
@@ -624,8 +552,6 @@ private:
             
         case ArithAdd:
         case ArithSub: {
-            // FIXME: Clear ArithSub's NodeMustGenerate when ArithMode is unchecked
-            // https://bugs.webkit.org/show_bug.cgi?id=190607
             if (attemptToMakeIntegerAdd(node))
                 break;
             fixDoubleOrBooleanEdge(node->child1());
@@ -638,22 +564,13 @@ private:
         case ArithNegate: {
             if (node->child1()->shouldSpeculateInt32OrBoolean() && node->canSpeculateInt32(FixupPass)) {
                 fixIntOrBooleanEdge(node->child1());
-                if (bytecodeCanTruncateInteger(node->arithNodeFlags())) {
-                    node->setArithMode(Arith::Unchecked);
-                    node->clearFlags(NodeMustGenerate);
-                } else if (bytecodeCanIgnoreNegativeZero(node->arithNodeFlags()))
-                    node->setArithMode(Arith::CheckOverflow);
-                else
-                    node->setArithMode(Arith::CheckOverflowAndNegativeZero);
+                node->setArithMode(Arith::CheckOverflowAndNegativeZero);
                 node->setResult(NodeResultInt32);
                 break;
             }
             if (m_graph.unaryArithShouldSpeculateInt52(node, FixupPass)) {
                 fixEdge<Int52RepUse>(node->child1());
-                if (bytecodeCanIgnoreNegativeZero(node->arithNodeFlags()))
-                    node->setArithMode(Arith::CheckOverflow);
-                else
-                    node->setArithMode(Arith::CheckOverflowAndNegativeZero);
+                node->setArithMode(Arith::CheckOverflowAndNegativeZero);
                 node->setResult(NodeResultInt52);
                 break;
             }
@@ -674,19 +591,6 @@ private:
                 node->clearFlags(NodeMustGenerate);
                 break;
             }
-#if USE(BIGINT32)
-            if (Node::shouldSpeculateBigInt(leftChild.node(), rightChild.node())) {
-                if (m_graph.binaryArithShouldSpeculateBigInt32(node, FixupPass)) {
-                    fixEdge<BigInt32Use>(node->child1());
-                    fixEdge<BigInt32Use>(node->child2());
-                } else {
-                    fixEdge<AnyBigIntUse>(node->child1());
-                    fixEdge<AnyBigIntUse>(node->child2());
-                }
-                node->clearFlags(NodeMustGenerate);
-                break;
-            }
-#endif
 
             if (node->canSpeculateInt32(node->sourceFor(FixupPass)) && !m_graph.hasExitSite(node->origin.semantic, BadType)) {
                 auto convertToInt32 = [&](Edge& edge) {
@@ -699,12 +603,7 @@ private:
                 auto fixupNode = [&](Node* node) {
                     node->setOp(ArithMul);
                     node->setResult(NodeResultNumber);
-                    if (bytecodeCanTruncateInteger(node->arithNodeFlags()))
-                        node->setArithMode(Arith::Unchecked);
-                    else if (bytecodeCanIgnoreNegativeZero(node->arithNodeFlags()) || leftChild.node() == rightChild.node())
-                        node->setArithMode(Arith::CheckOverflow);
-                    else
-                        node->setArithMode(Arith::CheckOverflowAndNegativeZero);
+                    node->setArithMode(Arith::CheckOverflowAndNegativeZero);
                 };
 
                 if (leftChild->shouldSpeculateInt32() && rightChild->shouldSpeculateString()) {
@@ -790,13 +689,6 @@ private:
                 fixEdge<HeapBigIntUse>(rightChild);
                 break;
             }
-#if USE(BIGINT32)
-            if (Node::shouldSpeculateBigInt(leftChild.node(), rightChild.node())) {
-                fixEdge<AnyBigIntUse>(leftChild);
-                fixEdge<AnyBigIntUse>(rightChild);
-                break; 
-            }
-#endif
 
             if (Node::shouldSpeculateUntypedForArithmetic(leftChild.node(), rightChild.node())) {
                 fixEdge<UntypedUse>(leftChild);
@@ -840,15 +732,28 @@ private:
             break;
         }
             
+        case ArithSign: {
+            if (node->child1()->shouldSpeculateInt32OrBoolean()) {
+                fixIntOrBooleanEdge(node->child1());
+                node->setResult(NodeResultInt32);
+                node->clearFlags(NodeMustGenerate);
+                break;
+            }
+
+            if (node->child1()->shouldSpeculateNotCellNorBigInt()) {
+                fixDoubleOrBooleanEdge(node->child1());
+                node->clearFlags(NodeMustGenerate);
+            } else
+                fixEdge<UntypedUse>(node->child1());
+            node->setResult(NodeResultDouble);
+            break;
+        }
+
         case ArithAbs: {
             if (node->child1()->shouldSpeculateInt32OrBoolean()
                 && node->canSpeculateInt32(FixupPass)) {
                 fixIntOrBooleanEdge(node->child1());
-                if (bytecodeCanTruncateInteger(node->arithNodeFlags())) {
-                    node->setArithMode(Arith::Unchecked);
-                    node->clearFlags(NodeMustGenerate);
-                } else
-                    node->setArithMode(Arith::CheckOverflow);
+                node->setArithMode(Arith::CheckOverflow);
                 node->setResult(NodeResultInt32);
                 break;
             }
@@ -868,13 +773,6 @@ private:
                 fixEdge<HeapBigIntUse>(node->child2());
                 break;
             }
-#if USE(BIGINT32)
-            if (Node::shouldSpeculateBigInt(node->child1().node(), node->child2().node())) {
-                fixEdge<AnyBigIntUse>(node->child1());
-                fixEdge<AnyBigIntUse>(node->child2());
-                break;
-            }
-#endif
 
             if (Node::shouldSpeculateUntypedForArithmetic(node->child1().node(), node->child2().node())) {
                 fixEdge<UntypedUse>(node->child1());
@@ -922,8 +820,8 @@ private:
                 } else {
                     node->setResult(NodeResultDouble);
                     node->setArithRoundingMode(Arith::RoundingMode::Double);
+                    node->clearFlags(NodeMustGenerate);
                 }
-                node->clearFlags(NodeMustGenerate);
             } else
                 fixEdge<UntypedUse>(node->child1());
             break;
@@ -1004,27 +902,11 @@ private:
                     node->clearFlags(NodeMustGenerate);
                 return;
             }
-#if USE(BIGINT32)
-            if (Node::shouldSpeculateBigInt32(node->child1().node(), node->child2().node())) {
-                fixEdge<BigInt32Use>(node->child1());
-                fixEdge<BigInt32Use>(node->child2());
-                node->clearFlags(NodeMustGenerate);
-                return;
-            }
-            if (Node::shouldSpeculateBigInt(node->child1().node(), node->child2().node())) {
-                fixEdge<AnyBigIntUse>(node->child1());
-                fixEdge<AnyBigIntUse>(node->child2());
-                node->clearFlags(NodeMustGenerate);
-                return;
-            }
-#endif
             if (Node::shouldSpeculateNumberOrBoolean(node->child1().node(), node->child2().node())) {
                 fixDoubleOrBooleanEdge(node->child1());
                 fixDoubleOrBooleanEdge(node->child2());
             }
 
-            // FIXME: We can convert BigInt32 to Double in Compare nodes since they do not require ToNumber semantics.
-            // https://bugs.webkit.org/show_bug.cgi?id=211407
             if (node->op() != CompareEq
                 && node->child1()->shouldSpeculateNotCellNorBigInt()
                 && node->child2()->shouldSpeculateNotCellNorBigInt()) {
@@ -1062,12 +944,23 @@ private:
                 node->clearFlags(NodeMustGenerate);
                 break;
             }
-            if (node->child1()->shouldSpeculateObject() && node->child2()->shouldSpeculateObject()) {
-                fixEdge<ObjectUse>(node->child1());
-                fixEdge<ObjectUse>(node->child2());
-                node->clearFlags(NodeMustGenerate);
+
+            // A string loosely equals only a string or nothing at all when the other side is null or undefined,
+            // so this is exactly CompareStrictEq.
+            auto tryConvertStringAndStringOrOther = [&](Edge& stringEdge, Edge& stringOrOtherEdge) {
+                if (!stringEdge->shouldSpeculateString())
+                    return false;
+                if (!stringOrOtherEdge->shouldSpeculateStringOrOther() || stringOrOtherEdge->shouldSpeculateOther())
+                    return false;
+                m_insertionSet.insertNode(m_indexInBlock, SpecNone, Check, node->origin, Edge(stringOrOtherEdge.node(), StringOrOtherUse));
+                fixEdge<StringUse>(stringEdge);
+                node->setOpAndDefaultFlags(CompareStrictEq);
+                return true;
+            };
+            if (tryConvertStringAndStringOrOther(node->child1(), node->child2()))
                 break;
-            }
+            if (tryConvertStringAndStringOrOther(node->child2(), node->child1()))
+                break;
 
             // If either child can be proved to be Null or Undefined, comparing them is greatly simplified.
             bool oneArgumentIsUsedAsSpecOther = false;
@@ -1117,7 +1010,7 @@ private:
         }
 
         case StringFromCharCode:
-            if (node->child1()->shouldSpeculateInt32()) {
+            if (node->child1().useKind() == Int32Use || node->child1()->shouldSpeculateInt32()) {
                 fixEdge<Int32Use>(node->child1());
                 node->clearFlags(NodeMustGenerate);
             } else if (node->child1()->shouldSpeculateNumber()) {
@@ -1339,7 +1232,7 @@ private:
                 break;
             case Array::Generic:
                 if (node->op() == GetByValMegamorphic) {
-                    fixEdge<ObjectUse>(m_graph.child(node, 0));
+                    fixEdge<CellUse>(m_graph.child(node, 0));
                     if (m_graph.child(node, 1)->shouldSpeculateString())
                         fixEdge<StringUse>(m_graph.child(node, 1));
                     else if (m_graph.child(node, 1)->shouldSpeculateSymbol())
@@ -1708,7 +1601,7 @@ private:
                         node->setResult(NodeResultDouble);
                         break;
                     default:
-                        DFG_CRASH(m_graph, node, "Bad use kind");
+                        DFG_CRASH(m_graph, node, "Bad use kind"_s);
                         break;
                     }
                 } else {
@@ -1773,8 +1666,12 @@ private:
             blessArrayOperation(arrayEdge, Edge(), storageEdge);
             fixEdge<KnownCellUse>(arrayEdge);
 
-            // Convert `array.push()` to GetArrayLength.
+            // Convert `array.push()` to GetArrayLength. It must still throw when length is not
+            // writable, which only ArrayStorage arrays can be, so those exit and let the baseline
+            // code do the push.
             if (!elementCount && node->arrayMode().supportsSelfLength()) {
+                if (!arrayModeImpliesWritableLength(node->arrayMode().type()))
+                    m_insertionSet.insertNode(m_indexInBlock, SpecNone, ForceOSRExit, node->origin);
                 node->setOpAndDefaultFlags(GetArrayLength);
                 node->child1() = arrayEdge;
                 node->child2() = storageEdge;
@@ -2099,11 +1996,33 @@ private:
                 return;
             }
 
+            if (node->child1()->shouldSpeculateInt32()) {
+                fixEdge<Int32Use>(node->child1());
+                node->convertToToString();
+                node->clearFlags(NodeMustGenerate);
+                return;
+            }
+
+            if (node->child1()->shouldSpeculateInt52()) {
+                fixEdge<Int52RepUse>(node->child1());
+                node->convertToToString();
+                node->clearFlags(NodeMustGenerate);
+                return;
+            }
+
+            if (node->child1()->shouldSpeculateNumber()) {
+                fixEdge<DoubleRepUse>(node->child1());
+                node->convertToToString();
+                node->clearFlags(NodeMustGenerate);
+                return;
+            }
+
             if (node->child1()->shouldSpeculateStringObject()
                 && m_graph.canOptimizeStringObjectAccess(node->origin.semantic)) {
                 addCheckStructureForOriginalStringObjectUse(StringObjectUse, node->origin, node->child1().node());
                 fixEdge<StringObjectUse>(node->child1());
                 node->convertToToString();
+                node->clearFlags(NodeMustGenerate);
                 return;
             }
 
@@ -2112,6 +2031,7 @@ private:
                 addCheckStructureForOriginalStringObjectUse(StringOrStringObjectUse, node->origin, node->child1().node());
                 fixEdge<StringOrStringObjectUse>(node->child1());
                 node->convertToToString();
+                node->clearFlags(NodeMustGenerate);
                 return;
             }
             break;
@@ -2135,6 +2055,12 @@ private:
             break;
         }
 
+        case NewProxyObject: {
+            fixEdge<ObjectUse>(node->child1());
+            fixEdge<ObjectUse>(node->child2());
+            break;
+        }
+
         case NewRegExpUntyped: {
             if (node->child1()->shouldSpeculateString() && node->child2()->shouldSpeculateString()) {
                 fixEdge<StringUse>(node->child1());
@@ -2154,7 +2080,7 @@ private:
 
         case NewArrayWithSpread: {
             watchHavingABadTime(node);
-            
+
             BitVector* bitVector = node->bitVector();
             for (unsigned i = node->numChildren(); i--;) {
                 if (bitVector->get(i))
@@ -2166,22 +2092,24 @@ private:
             break;
         }
 
-        case Spread: {
-            // Note: We care about performing the protocol on our child's global object, not necessarily ours.
-            
-            watchHavingABadTime(node->child1().node());
+        case CallVarargsWithSpread: {
+            BitVector* bitVector = node->bitVector();
+            unsigned numArgs = node->numChildren() - 2;
+            for (unsigned e = 0; e < numArgs; ++e) {
+                if (bitVector->get(e))
+                    fixEdge<KnownCellUse>(m_graph.m_varArgChildren[node->firstChild() + 2 + e]);
+                else
+                    fixEdge<UntypedUse>(m_graph.m_varArgChildren[node->firstChild() + 2 + e]);
+            }
+            break;
+        }
 
-            // When we go down the fast path, we don't consult the prototype chain, so we must prove
-            // that it doesn't contain any indexed properties, and that any holes will result in
-            // jsUndefined().
-            if (node->child1()->shouldSpeculateArray()
-                && m_graph.isWatchingArrayPrototypeChainIsSaneWatchpoint(node->child1().node())
-                && m_graph.isWatchingArrayIteratorProtocolWatchpoint(node->child1().node())
-                && m_graph.isWatchingHavingABadTimeWatchpoint(node->child1().node()))
+        case Spread: {
+            // Note: This is only speculating the operand is an Array/Set respectively. This gates
+            // optimizations that elide the iterator protocol but don't guarantee it can be.
+            if (node->child1()->shouldSpeculateArray())
                 fixEdge<ArrayUse>(node->child1());
-            else if (node->child1()->shouldSpeculateSetObject()
-                && m_graph.isWatchingSetIteratorProtocolWatchpoint(node->child1().node())
-                && m_graph.isWatchingHavingABadTimeWatchpoint(node->child1().node()))
+            else if (node->child1()->shouldSpeculateSetObject())
                 fixEdge<SetObjectUse>(node->child1());
             else
                 fixEdge<CellUse>(node->child1());
@@ -2231,12 +2159,10 @@ private:
             watchHavingABadTime(node);
             if (node->child1()->shouldSpeculateInt32()) {
                 fixEdge<Int32Use>(node->child1());
-                node->clearFlags(NodeMustGenerate);
                 break;
             }
             if (node->child1()->shouldSpeculateInt52()) {
                 fixEdge<Int52RepUse>(node->child1());
-                node->clearFlags(NodeMustGenerate);
                 break;
             }
             break;
@@ -2246,25 +2172,21 @@ private:
             watchHavingABadTime(node);
             if (node->child1()->shouldSpeculateInt32()) {
                 fixEdge<Int32Use>(node->child1());
-                node->clearFlags(NodeMustGenerate);
                 break;
             }
             if (node->child1()->shouldSpeculateInt52()) {
                 fixEdge<Int52RepUse>(node->child1());
-                node->clearFlags(NodeMustGenerate);
                 break;
             }
 
             if (!m_graph.hasExitSite(node->origin.semantic, BadType)) {
                 if (node->child1()->shouldSpeculateInt32OrOther() && !node->child1()->shouldSpeculateOther()) {
                     fixEdge<Int32Use>(node->child1());
-                    node->clearFlags(NodeMustGenerate);
                     break;
                 }
 
                 if (node->child1()->shouldSpeculateInt52OrOther() && !node->child1()->shouldSpeculateOther()) {
                     fixEdge<Int52RepUse>(node->child1());
-                    node->clearFlags(NodeMustGenerate);
                     break;
                 }
             }
@@ -2343,21 +2265,26 @@ private:
             break;
         }
 
-        case GetFromArguments:
-        case GetInternalField: {
+        case GetFromArguments: {
             fixEdge<KnownCellUse>(node->child1());
             break;
         }
 
-        case PutClosureVar: {
+        case GetInternalField: {
+            fixEdge<KnownCellUse>(node->child1());
+            attemptToMakeDoubleResultForGet(node);
+            break;
+        }
+
+        case PutClosureVar:
+        case PutInternalField: {
             fixEdge<KnownCellUse>(node->child1());
             if (!attemptToMakeDoubleRepForPut(node, node->child2()))
                 speculateForBarrier(node->child2());
             break;
         }
 
-        case PutToArguments:
-        case PutInternalField: {
+        case PutToArguments: {
             fixEdge<KnownCellUse>(node->child1());
             speculateForBarrier(node->child2());
             break;
@@ -2438,12 +2365,12 @@ private:
                 && !m_graph.hasExitSite(node->origin.semantic, BadIndexingType)
                 && !m_graph.hasExitSite(node->origin.semantic, ExoticObjectMode)) {
                 
-                if (uid == vm().propertyNames->length.impl()) {
+                if (uid == Identifiers::lengthAtom().impl()) {
                     attemptToMakeGetArrayLength(node);
                     break;
                 }
 
-                if (uid == vm().propertyNames->lastIndex.impl()
+                if (uid == Identifiers::lastIndexAtom().impl()
                     && node->child1()->shouldSpeculateRegExpObject()) {
                     node->setOp(GetRegExpObjectLastIndex);
                     node->clearFlags(NodeMustGenerate);
@@ -2453,7 +2380,7 @@ private:
             }
 
             if (node->child1()->shouldSpeculateNumber()) {
-                if (uid == vm().propertyNames->toString.impl()) {
+                if (uid == Identifiers::toStringAtom().impl()) {
                     if (m_graph.isWatchingNumberToStringWatchpoint(node)) {
                         JSGlobalObject* globalObject = m_graph.globalObjectFor(node->origin.semantic);
                         if (node->child1()->shouldSpeculateInt32()) {
@@ -2511,7 +2438,7 @@ private:
                 && !m_graph.hasExitSite(node->origin.semantic, ExoticObjectMode)) {
                 UniquedStringImpl* uid = node->cacheableIdentifier().uid();
                 
-                if (uid == vm().propertyNames->lastIndex.impl()
+                if (uid == Identifiers::lastIndexAtom().impl()
                     && node->child1()->shouldSpeculateRegExpObject()) {
                     node->convertToSetRegExpObjectLastIndex();
                     fixEdge<RegExpObjectUse>(node->child1());
@@ -2949,7 +2876,7 @@ private:
             // These are just nodes that we don't currently expect to see during fixup.
             // If we ever wanted to insert them prior to fixup, then we just have to create
             // fixup rules for them.
-            DFG_CRASH(m_graph, node, "Unexpected node during fixup");
+            DFG_CRASH(m_graph, node, "Unexpected node during fixup"_s);
             break;
 
         case PutGlobalVariable: {
@@ -3211,10 +3138,6 @@ private:
                 fixEdge<BooleanUse>(node->child2());
             else if (node->child2()->shouldSpeculateInt32())
                 fixEdge<Int32Use>(node->child2());
-#if USE(BIGINT32)
-            else if (node->child2()->shouldSpeculateBigInt32())
-                fixEdge<BigInt32Use>(node->child2());
-#endif
             else if (node->child2()->shouldSpeculateSymbol())
                 fixEdge<SymbolUse>(node->child2());
             else if (node->child2()->shouldSpeculateObject())
@@ -3299,13 +3222,6 @@ private:
                 fixEdge<StringUse>(node->child1());
                 break;
             }
-
-#if USE(BIGINT32)
-            if (node->child1()->shouldSpeculateBigInt32()) {
-                fixEdge<BigInt32Use>(node->child1());
-                break;
-            }
-#endif
 
             if (node->child1()->shouldSpeculateHeapBigInt()) {
                 fixEdge<HeapBigIntUse>(node->child1());
@@ -3408,7 +3324,18 @@ private:
 
         case ObjectDefineProperty: {
             fixEdge<ObjectUse>(node->child1()); // target
-            fixEdge<UntypedUse>(node->child2()); // key
+            if (m_graph.hasExitSite(node->origin.semantic, BadType))
+                fixEdge<UntypedUse>(node->child2());
+            else if (node->child2()->shouldSpeculateString())
+                fixEdge<StringUse>(node->child2());
+            else if (node->child2()->shouldSpeculateSymbol())
+                fixEdge<SymbolUse>(node->child2());
+            else if (node->child2()->shouldSpeculateInt32())
+                fixEdge<Int32Use>(node->child2());
+            else if (isBytecodeNumberSpeculation(node->child2()->prediction()))
+                fixEdge<NumberUse>(node->child2());
+            else
+                fixEdge<UntypedUse>(node->child2());
             fixEdge<ObjectUse>(node->child3()); // descriptor
             break;
         }
@@ -3648,7 +3575,11 @@ private:
             break;
 
         case DateGetInt32OrNaN:
+            break;
+
+        case DateGetStorage:
         case DateGetTime:
+        case DateGetMilliseconds:
             fixEdge<DateObjectUse>(node->child1());
             break;
 
@@ -3717,6 +3648,13 @@ private:
             break;
         }
 
+        case TypedArraySet: {
+            fixEdge<KnownCellUse>(node->child1());
+            fixEdge<KnownCellUse>(node->child2());
+            fixEdge<Int32Use>(node->child3());
+            break;
+        }
+
         case ForwardVarargs:
             fixEdge<KnownInt32Use>(node->child1());
             break;
@@ -3726,7 +3664,8 @@ private:
             if (node->child1()->shouldSpeculateOther()) {
                 insertCheck<OtherUse>(node->child1().node());
                 m_graph.convertToConstant(node, jsNumber(1));
-            }
+            } else if (node->child1()->op() == Spread && !node->loadVarargsData()->offset)
+                fixEdge<KnownCellUse>(node->child1());
             break;
         }
 
@@ -3735,6 +3674,33 @@ private:
             // Actually this is common that we are passing undefined / null.
             if (node->child2()->shouldSpeculateOther())
                 fixEdge<OtherUse>(node->child2());
+            else if (node->child2()->op() == Spread && !node->loadVarargsData()->offset)
+                fixEdge<KnownCellUse>(node->child2());
+            break;
+        }
+
+        case VarargsLengthWithSpread: {
+            BitVector* bitVector = node->bitVector();
+            unsigned numArgs = node->numChildren();
+            for (unsigned e = 0; e < numArgs; ++e) {
+                if (bitVector->get(e))
+                    fixEdge<KnownCellUse>(m_graph.m_varArgChildren[node->firstChild() + e]);
+                else
+                    fixEdge<UntypedUse>(m_graph.m_varArgChildren[node->firstChild() + e]);
+            }
+            break;
+        }
+
+        case LoadVarargsWithSpread: {
+            fixEdge<KnownInt32Use>(m_graph.m_varArgChildren[node->firstChild()]);
+            BitVector* bitVector = node->bitVector();
+            unsigned numArgs = node->numChildren() - 1;
+            for (unsigned e = 0; e < numArgs; ++e) {
+                if (bitVector->get(e))
+                    fixEdge<KnownCellUse>(m_graph.m_varArgChildren[node->firstChild() + 1 + e]);
+                else
+                    fixEdge<UntypedUse>(m_graph.m_varArgChildren[node->firstChild() + 1 + e]);
+            }
             break;
         }
 
@@ -3794,7 +3760,6 @@ private:
         case IsUndefinedOrNull:
         case IsBoolean:
         case IsNumber:
-        case IsBigInt:
         case IsCallable:
         case IsConstructor:
         case CreateDirectArguments:
@@ -3838,6 +3803,7 @@ private:
         case FilterSetPrivateBrandStatus:
         case InvalidationPoint:
         case GetWebAssemblyInstanceExports:
+        case GetTypedArrayBuffer:
         case NewBoundFunction:
         case MakeAtomString:
         case CallCustomAccessorGetter:
@@ -4166,14 +4132,7 @@ private:
             }
 
             if (node->child1()->shouldSpeculateBigInt()) {
-#if USE(BIGINT32)
-                if (node->child1()->shouldSpeculateBigInt32())
-                    fixEdge<BigInt32Use>(node->child1());
-                else
-                    fixEdge<AnyBigIntUse>(node->child1());
-#else
                 fixEdge<HeapBigIntUse>(node->child1());
-#endif
                 node->convertToIdentity();
                 return;
             }
@@ -4250,17 +4209,6 @@ private:
 
     void fixupToNumberOrToNumericOrCallNumberConstructor(Node* node)
     {
-#if USE(BIGINT32)
-        if (node->op() == CallNumberConstructor) {
-            if (node->child1()->shouldSpeculateBigInt32()) {
-                fixEdge<BigInt32Use>(node->child1());
-                node->clearFlags(NodeMustGenerate);
-                node->setResult(NodeResultInt32);
-                return;
-            }
-        }
-#endif
-
         // If the prediction of the child is BigInt, we attempt to convert ToNumeric to Identity, since it can only return a BigInt when fed a BigInt.
         if (node->op() == ToNumeric) {
             if (m_graph.unaryArithShouldSpeculateHeapBigInt(node)) {
@@ -4270,14 +4218,7 @@ private:
             }
 
             if (node->child1()->shouldSpeculateBigInt()) {
-#if USE(BIGINT32)
-                if (node->child1()->shouldSpeculateBigInt32())
-                    fixEdge<BigInt32Use>(node->child1());
-                else
-                    fixEdge<AnyBigIntUse>(node->child1());
-#else
                 fixEdge<HeapBigIntUse>(node->child1());
-#endif
                 node->convertToIdentity();
                 return;
             }
@@ -4313,10 +4254,7 @@ private:
                 // In that case, let's receive the child value as a Double value and convert it to Int32. This case happens in misc-bugs-847389-jpeg2000.
                 fixEdge<DoubleRepUse>(node->child1());
                 node->setOp(DoubleAsInt32);
-                if (bytecodeCanIgnoreNegativeZero(node->arithNodeFlags()))
-                    node->setArithMode(Arith::CheckOverflow);
-                else
-                    node->setArithMode(Arith::CheckOverflowAndNegativeZero);
+                node->setArithMode(Arith::CheckOverflowAndNegativeZero);
                 return;
             }
 
@@ -4499,6 +4437,8 @@ private:
     {
         bool atLeastOneString = false;
         bool goodToGo = true;
+        // String.prototype.concat must throw for a null or undefined |this|, so it cannot stringify it.
+        bool canConvertOther = !(node->op() == StrCat && node->intrinsic() == StringPrototypeConcatIntrinsic);
         m_graph.doToChildren(
             node,
             [&] (Edge& edge) {
@@ -4509,6 +4449,8 @@ private:
                 if (edge->shouldSpeculateInt32())
                     return;
                 if (edge->shouldSpeculateNumber())
+                    return;
+                if (canConvertOther && edge->shouldSpeculateStringOrOther())
                     return;
                 if (m_graph.canOptimizeStringObjectAccess(node->origin.semantic)) {
                     if (edge->shouldSpeculateStringObject()) {
@@ -4542,6 +4484,10 @@ private:
                 }
                 if (edge->shouldSpeculateNumber()) {
                     convertStringAddUse<DoubleRepUse>(node, edge);
+                    return;
+                }
+                if (canConvertOther && edge->shouldSpeculateStringOrOther()) {
+                    convertStringAddUse<StringOrOtherUse>(node, edge);
                     return;
                 }
                 if (edge->op() == ToPrimitive) {
@@ -4876,7 +4822,7 @@ private:
         return std::tuple { arrayModes, flags };
     }
 
-    static std::optional<ArrayModes> NODELETE refineArrayModesForMultiPutByVal(Node*, ArrayModes arrayModes)
+    NODELETE static std::optional<ArrayModes> refineArrayModesForMultiPutByVal(Node*, ArrayModes arrayModes)
     {
         constexpr ArrayModes supportedArrays = 0
             | asArrayModesIgnoringTypedArrays(ArrayWithInt32)
@@ -4914,25 +4860,25 @@ private:
         return arrayModes;
     }
 
-    bool NODELETE alwaysUnboxSimplePrimitives()
+    NODELETE bool alwaysUnboxSimplePrimitives()
     {
         return false;
     }
 
     template<UseKind useKind>
-    void NODELETE observeUseKindOnNode(Node* node)
+    NODELETE void observeUseKindOnNode(Node* node)
     {
         if (useKind == UntypedUse)
             return;
         observeUseKindOnNode(node, useKind);
     }
 
-    void NODELETE observeUseKindOnEdge(Edge edge)
+    NODELETE void observeUseKindOnEdge(Edge edge)
     {
         observeUseKindOnNode(edge.node(), edge.useKind());
     }
 
-    void NODELETE observeUseKindOnNode(Node* node, UseKind useKind)
+    NODELETE void observeUseKindOnNode(Node* node, UseKind useKind)
     {
         if (node->op() != GetLocal)
             return;
@@ -4979,21 +4925,19 @@ private:
                 || isCellSpeculation(variable->prediction()))
                 m_profitabilityChanged |= variable->mergeIsProfitableToUnbox(true);
             break;
-        // FIXME: what should we do about BigInt32Use and AnyBigIntUse ?
-        // Also more broadly, what about all of the UseKinds which are not listed in that switch?
         default:
             break;
         }
     }
     
     template<UseKind useKind>
-    void NODELETE fixEdge(Edge& edge)
+    NODELETE void fixEdge(Edge& edge)
     {
         observeUseKindOnNode<useKind>(edge.node());
         edge.setUseKind(useKind);
     }
     
-    unsigned NODELETE indexForChecks()
+    NODELETE unsigned indexForChecks()
     {
         unsigned index = m_indexInBlock;
         while (!m_block->at(index)->origin.exitOK)
@@ -5001,7 +4945,7 @@ private:
         return index;
     }
     
-    NodeOrigin NODELETE originForCheck(unsigned index)
+    NodeOrigin originForCheck(unsigned index)
     {
         return m_block->at(index)->origin.withSemantic(m_currentNode->origin.semantic);
     }
@@ -5148,10 +5092,7 @@ private:
             truncateConstantsIfNecessary(node, mode);
             fixIntOrBooleanEdge(node->child1());
             fixIntOrBooleanEdge(node->child2());
-            if (bytecodeCanTruncateInteger(node->arithNodeFlags()))
-                node->setArithMode(Arith::Unchecked);
-            else
-                node->setArithMode(Arith::CheckOverflow);
+            node->setArithMode(Arith::CheckOverflow);
             return true;
         }
         
@@ -5288,14 +5229,6 @@ private:
             return;
         }
 
-#if USE(BIGINT32)
-        if (node->child1()->shouldSpeculateBigInt32()) {
-            fixEdge<BigInt32Use>(node->child1());
-            node->convertToIdentity();
-            return;
-        }
-#endif
-
         fixEdge<UntypedUse>(node->child1());
     }
 
@@ -5390,7 +5323,7 @@ private:
         return false;
     }
 
-    void NODELETE fixupCheckJSCast(Node* node)
+    NODELETE void fixupCheckJSCast(Node* node)
     {
         fixEdge<CellUse>(node->child1());
     }
@@ -5590,20 +5523,6 @@ private:
             node->setOpAndDefaultFlags(CompareStrictEq);
             return;
         }
-#if USE(BIGINT32)
-        if (Node::shouldSpeculateBigInt32(node->child1().node(), node->child2().node())) {
-            fixEdge<BigInt32Use>(node->child1());
-            fixEdge<BigInt32Use>(node->child2());
-            node->setOpAndDefaultFlags(CompareStrictEq);
-            return;
-        }
-        if (Node::shouldSpeculateBigInt(node->child1().node(), node->child2().node())) {
-            fixEdge<AnyBigIntUse>(node->child1());
-            fixEdge<AnyBigIntUse>(node->child2());
-            node->setOpAndDefaultFlags(CompareStrictEq);
-            return;
-        }
-#endif
         if (!m_graph.hasExitSite(node->origin.semantic, BadStringType)) {
             if (node->child1()->shouldSpeculateStringIdent() && node->child2()->shouldSpeculateStringIdent()) {
                 fixEdge<StringIdentUse>(node->child1());
@@ -5715,8 +5634,6 @@ private:
             node->setOpAndDefaultFlags(CompareStrictEq);
             return;
         }
-#if !USE(BIGINT32)
-        // As long as a BigInt32 and a HeapBigInt can compare equal, it is not sound to replace compareStrictEq by a simple comparison of the JSValue in the following cases.
         if (node->child1()->shouldSpeculateNeitherDoubleNorHeapBigIntNorString()
             && node->child2()->shouldSpeculateNotDouble()) {
             fixEdge<NeitherDoubleNorHeapBigIntNorStringUse>(node->child1());
@@ -5745,7 +5662,6 @@ private:
             node->setOpAndDefaultFlags(CompareStrictEq);
             return;
         }
-#endif // !USE(BIGINT32)
     }
 
     void fixupChecksInBlock(BasicBlock* block)
@@ -5973,7 +5889,7 @@ bool performFixup(Graph& graph)
     return runPhase<FixupPhase>(graph);
 }
 
-} } // namespace JSC::DFG
+} // namespace JSC::DFG
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 

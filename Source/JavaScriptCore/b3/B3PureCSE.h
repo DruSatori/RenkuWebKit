@@ -31,7 +31,7 @@
 #include <wtf/HashMap.h>
 #include <wtf/Vector.h>
 
-namespace JSC { namespace B3 {
+namespace JSC::B3 {
 
 class BasicBlock;
 class Dominators;
@@ -41,6 +41,9 @@ typedef Vector<Value*, 1> Matches;
 
 // This is a reusable utility for doing pure CSE. You can use it to do pure CSE on a program by just
 // proceeding in order and calling process().
+//
+// The map holds raw Value*, so a client that may have deleted values since the last walk has to
+// clear() rather than keep using it.
 class PureCSE {
 public:
     PureCSE();
@@ -48,18 +51,16 @@ public:
 
     void clear();
 
-    void remove(const ValueKey&, Value*);
-
-    Value* NODELETE findMatch(const ValueKey&, BasicBlock*, Dominators&);
+    NODELETE Value* findMatch(const ValueKey&, BasicBlock*, Dominators&);
 
     bool process(Value*, Dominators&);
     
 private:
-    UncheckedKeyHashMap<ValueKey, Matches> m_map;
+    HashMap<ValueKey, Matches> m_map;
 };
 
 bool pureCSE(Procedure&);
 
-} } // namespace JSC::B3
+} // namespace JSC::B3
 
 #endif // ENABLE(B3_JIT)

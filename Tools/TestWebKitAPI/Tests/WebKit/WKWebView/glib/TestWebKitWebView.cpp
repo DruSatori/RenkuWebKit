@@ -22,6 +22,7 @@
 #include "WebKitTestServer.h"
 #include "WebViewTest.h"
 #include <glib/gstdio.h>
+#include <wtf/glib/GLibExtras.h>
 #include <wtf/glib/GRefPtr.h>
 #include <wtf/glib/GSpanExtras.h>
 
@@ -60,6 +61,68 @@ public:
 private:
     uint32_t m_tickCount { 0 };
 };
+
+class HasProtectedMediaWebViewTest : public WebViewTest {
+public:
+    MAKE_GLIB_TEST_FIXTURE(HasProtectedMediaWebViewTest);
+
+    static void hasProtectedMediaChanged(GObject*, GParamSpec*, HasProtectedMediaWebViewTest* test)
+    {
+        g_signal_handlers_disconnect_by_func(test->webView(), reinterpret_cast<void*>(hasProtectedMediaChanged), test);
+        g_main_loop_quit(test->m_mainLoop);
+    }
+
+    void waitUntilHasProtectedMediaChanged()
+    {
+        g_signal_connect(m_webView.get(), "notify::has-protected-media", G_CALLBACK(hasProtectedMediaChanged), this);
+        g_main_loop_run(m_mainLoop);
+    }
+
+    void periodicallyCheckHasProtectedMediaForAWhile()
+    {
+        m_tickCount = 0;
+        g_timeout_add(50, [](gpointer userData) -> gboolean {
+            auto* test = static_cast<HasProtectedMediaWebViewTest*>(userData);
+            g_assert_true(webkit_web_view_has_protected_media(test->webView()));
+            test->m_tickCount++;
+            if (test->m_tickCount >= 10) {
+                test->quitMainLoop();
+                return G_SOURCE_REMOVE;
+            }
+            return G_SOURCE_CONTINUE;
+        }, this);
+        g_main_loop_run(m_mainLoop);
+    }
+
+private:
+    uint32_t m_tickCount { 0 };
+};
+
+
+#if ENABLE(2022_GLIB_API) && ENABLE(APPLICATION_MANIFEST)
+class ApplicationManifestWebViewTest : public WebViewTest {
+public:
+    MAKE_GLIB_TEST_FIXTURE(ApplicationManifestWebViewTest);
+
+    WebKitApplicationManifest* getApplicationManifest(GCancellable* cancellable = nullptr)
+    {
+        m_manifest = nullptr;
+        webkit_web_view_get_application_manifest(webView(), cancellable, [](GObject* object, GAsyncResult* result, gpointer userData) {
+            auto* test = static_cast<ApplicationManifestWebViewTest*>(userData);
+            test->m_manifest = adoptGRef(webkit_web_view_get_application_manifest_finish(WEBKIT_WEB_VIEW(object), result, &test->m_error.outPtr()));
+            test->quitMainLoop();
+        }, this);
+        g_main_loop_run(m_mainLoop);
+        return m_manifest.get();
+    }
+
+    const GError* error() const { return m_error.get(); }
+
+private:
+    GRefPtr<WebKitApplicationManifest> m_manifest;
+    GUniqueOutPtr<GError> m_error;
+};
+#endif // ENABLE(2022_GLIB_API) && ENABLE(APPLICATION_MANIFEST)
 
 static WebKitTestServer* gServer;
 
@@ -103,6 +166,143 @@ static void testWebViewWebContextLifetime(WebViewTest* test, gconstpointer)
     g_object_unref(webContext2);
 }
 
+#if ENABLE(2022_GLIB_API) && ENABLE(APPLICATION_MANIFEST)
+static void testWebViewApplicationManifest(ApplicationManifestWebViewTest* test, gconstpointer)
+{
+    test->loadURI(gServer->getURIForPath("/application-manifest"));
+    test->waitUntilLoadFinished();
+
+    GRefPtr<WebKitApplicationManifest> manifestRef = test->getApplicationManifest();
+    g_assert_no_error(test->error());
+    auto* manifest = manifestRef.get();
+    g_assert_nonnull(manifest);
+    g_assert_cmpstr(webkit_application_manifest_get_name(manifest), ==, "WebKit PWA");
+    g_assert_cmpstr(webkit_application_manifest_get_short_name(manifest), ==, "PWA");
+    g_assert_cmpstr(webkit_application_manifest_get_description(manifest), ==, "An application manifest test.");
+    ASSERT_CMP_CSTRING(webkit_application_manifest_get_start_uri(manifest), ==, gServer->getURIForPath("/application/"));
+    ASSERT_CMP_CSTRING(webkit_application_manifest_get_scope(manifest), ==, gServer->getURIForPath("/application/"));
+    g_assert_cmpstr(webkit_application_manifest_get_display_mode(manifest), ==, "standalone");
+
+#if PLATFORM(GTK)
+    using ManifestColor = GdkRGBA;
+#elif PLATFORM(WPE)
+    using ManifestColor = WebKitColor;
+#endif
+    const ManifestColor* color = webkit_application_manifest_get_background_color(manifest);
+    g_assert_nonnull(color);
+    g_assert_cmpfloat(color->red, ==, 1);
+    g_assert_cmpfloat(color->green, ==, 0);
+    g_assert_cmpfloat(color->blue, ==, 0);
+    g_assert_cmpfloat(color->alpha, ==, 1);
+    color = webkit_application_manifest_get_background_color_dark(manifest);
+    g_assert_nonnull(color);
+    g_assert_cmpfloat(color->red, ==, 0);
+    g_assert_cmpfloat(color->green, ==, 1);
+    g_assert_cmpfloat(color->blue, ==, 0);
+    g_assert_cmpfloat(color->alpha, ==, 1);
+    color = webkit_application_manifest_get_theme_color(manifest);
+    g_assert_nonnull(color);
+    g_assert_cmpfloat(color->red, ==, 0);
+    g_assert_cmpfloat(color->green, ==, 0);
+    g_assert_cmpfloat(color->blue, ==, 1);
+    g_assert_cmpfloat(color->alpha, ==, 1);
+    color = webkit_application_manifest_get_theme_color_dark(manifest);
+    g_assert_null(color);
+
+    auto* fullManifest = webkit_application_manifest_get_full_manifest(manifest);
+    g_assert_true(g_variant_is_of_type(fullManifest, G_VARIANT_TYPE_VARDICT));
+    g_assert_true(fullManifest == webkit_application_manifest_get_full_manifest(manifest));
+    const char* arbitraryString = nullptr;
+    g_assert_true(g_variant_lookup(fullManifest, "arbitrary_string", "&s", &arbitraryString));
+    g_assert_cmpstr(arbitraryString, ==, "value");
+    gboolean arbitraryBoolean = FALSE;
+    g_assert_true(g_variant_lookup(fullManifest, "arbitrary_boolean", "b", &arbitraryBoolean));
+    g_assert_true(arbitraryBoolean);
+    double arbitraryInteger = 0;
+    g_assert_true(g_variant_lookup(fullManifest, "arbitrary_integer", "d", &arbitraryInteger));
+    g_assert_cmpfloat(arbitraryInteger, ==, 42);
+    double arbitraryNumber = 0;
+    g_assert_true(g_variant_lookup(fullManifest, "arbitrary_number", "d", &arbitraryNumber));
+    g_assert_cmpfloat(arbitraryNumber, ==, 2.5);
+    GRefPtr<GVariant> arbitraryNull = adoptGRef(g_variant_lookup_value(fullManifest, "arbitrary_null", G_VARIANT_TYPE("mv")));
+    g_assert_nonnull(arbitraryNull);
+    g_assert_cmpuint(g_variant_n_children(arbitraryNull.get()), ==, 0);
+    GRefPtr<GVariant> arbitraryObject = adoptGRef(g_variant_lookup_value(fullManifest, "arbitrary_object", G_VARIANT_TYPE_VARDICT));
+    g_assert_nonnull(arbitraryObject);
+    const char* nestedValue = nullptr;
+    g_assert_true(g_variant_lookup(arbitraryObject.get(), "nested", "&s", &nestedValue));
+    g_assert_cmpstr(nestedValue, ==, "value");
+    GRefPtr<GVariant> arbitraryArray = adoptGRef(g_variant_lookup_value(fullManifest, "arbitrary_array", G_VARIANT_TYPE("av")));
+    g_assert_nonnull(arbitraryArray);
+    g_assert_cmpuint(g_variant_n_children(arbitraryArray.get()), ==, 3);
+    GRefPtr<GVariant> arrayItem = adoptGRef(g_variant_get_child_value(arbitraryArray.get(), 1));
+    GRefPtr<GVariant> arrayValue = adoptGRef(g_variant_get_variant(arrayItem.get()));
+    g_assert_cmpstr(g_variant_get_string(arrayValue.get(), nullptr), ==, "two");
+
+    auto* shortcuts = webkit_application_manifest_get_shortcuts(manifest);
+    g_assert_nonnull(shortcuts);
+    auto* shortcut = shortcuts[0];
+    g_assert_true(WEBKIT_IS_APPLICATION_MANIFEST_SHORTCUT(shortcut));
+    g_assert_cmpstr(webkit_application_manifest_shortcut_get_name(shortcut), ==, "Compose");
+    ASSERT_CMP_CSTRING(webkit_application_manifest_shortcut_get_uri(shortcut), ==, gServer->getURIForPath("/application/compose"));
+    auto* shortcutIcons = webkit_application_manifest_shortcut_get_icons(shortcut);
+    g_assert_nonnull(shortcutIcons);
+    auto* shortcutIcon = shortcutIcons[0];
+    g_assert_true(WEBKIT_IS_APPLICATION_MANIFEST_ICON(shortcutIcon));
+    g_assert_null(shortcutIcons[1]);
+    ASSERT_CMP_CSTRING(webkit_application_manifest_icon_get_uri(shortcutIcon), ==, gServer->getURIForPath("/shortcut-icon.png"));
+    auto* shortcutIconSizes = webkit_application_manifest_icon_get_sizes(shortcutIcon);
+    g_assert_cmpstr(shortcutIconSizes[0], ==, "32x32");
+    g_assert_null(shortcutIconSizes[1]);
+    g_assert_cmpstr(webkit_application_manifest_icon_get_mime_type(shortcutIcon), ==, "image/png");
+    g_assert_false(webkit_application_manifest_icon_get_is_maskable(shortcutIcon));
+    g_assert_true(webkit_application_manifest_icon_get_is_monochrome(shortcutIcon));
+    g_assert_true(G_IS_LOADABLE_ICON(shortcutIcon));
+
+    auto* shortcutWithoutIcons = shortcuts[1];
+    g_assert_true(WEBKIT_IS_APPLICATION_MANIFEST_SHORTCUT(shortcutWithoutIcons));
+    g_assert_cmpstr(webkit_application_manifest_shortcut_get_name(shortcutWithoutIcons), ==, "Settings");
+    ASSERT_CMP_CSTRING(webkit_application_manifest_shortcut_get_uri(shortcutWithoutIcons), ==, gServer->getURIForPath("/settings"));
+    g_assert_null(webkit_application_manifest_shortcut_get_icons(shortcutWithoutIcons)[0]);
+    g_assert_null(shortcuts[2]);
+
+    auto* icons = webkit_application_manifest_get_icons(manifest);
+    g_assert_nonnull(icons);
+    auto* icon = icons[0];
+    g_assert_true(WEBKIT_IS_APPLICATION_MANIFEST_ICON(icon));
+    g_assert_null(icons[1]);
+    ASSERT_CMP_CSTRING(webkit_application_manifest_icon_get_uri(icon), ==, gServer->getURIForPath("/icon.png"));
+    auto* sizes = webkit_application_manifest_icon_get_sizes(icon);
+    g_assert_cmpstr(sizes[0], ==, "48x48");
+    g_assert_cmpstr(sizes[1], ==, "96x96");
+    g_assert_null(sizes[2]);
+    g_assert_cmpstr(webkit_application_manifest_icon_get_mime_type(icon), ==, "image/png");
+    g_assert_true(webkit_application_manifest_icon_get_is_maskable(icon));
+    g_assert_false(webkit_application_manifest_icon_get_is_monochrome(icon));
+    g_assert_true(G_IS_LOADABLE_ICON(icon));
+
+    GUniqueOutPtr<gchar> MIMEType;
+    GUniqueOutPtr<GError> error;
+    GRefPtr<GInputStream> stream = adoptGRef(g_loadable_icon_load(G_LOADABLE_ICON(icon), 0, &MIMEType.outPtr(), nullptr, &error.outPtr()));
+    g_assert_no_error(error.get());
+    g_assert_nonnull(stream);
+    g_assert_cmpstr(MIMEType.get(), ==, "image/png");
+    g_autoptr(GBytes) iconData = g_input_stream_read_bytes(stream.get(), 1, nullptr, &error.outPtr());
+    g_assert_no_error(error.get());
+    g_assert_cmpuint(g_bytes_get_size(iconData), ==, 1);
+
+    GRefPtr<GCancellable> cancellable = adoptGRef(g_cancellable_new());
+    g_cancellable_cancel(cancellable.get());
+    g_assert_null(test->getApplicationManifest(cancellable.get()));
+    g_assert_error(test->error(), G_IO_ERROR, G_IO_ERROR_CANCELLED);
+
+    test->loadURI(gServer->getURIForPath("/"));
+    test->waitUntilLoadFinished();
+    g_assert_null(test->getApplicationManifest());
+    g_assert_no_error(test->error());
+}
+#endif // ENABLE(2022_GLIB_API) && ENABLE(APPLICATION_MANIFEST)
+
 static void testWebViewCloseQuickly(WebViewTest* test, gconstpointer)
 {
     auto webView = test->createWebView();
@@ -125,6 +325,7 @@ static void testWebViewWebBackend(Test* test, gconstpointer)
         return;
     }
 #endif
+    ALLOW_DEPRECATED_DECLARATIONS_BEGIN
     static struct wpe_view_backend_interface s_testingInterface = {
         // create
         [](void*, struct wpe_view_backend*) -> void* { return nullptr; },
@@ -187,6 +388,7 @@ static void testWebViewWebBackend(Test* test, gconstpointer)
     g_assert_true(hasInstance);
     webView = nullptr;
     g_assert_false(hasInstance);
+    ALLOW_DEPRECATED_DECLARATIONS_END
 }
 #endif // USE(LIBWPE)
 
@@ -282,7 +484,7 @@ static void testWebViewEphemeral(WebViewTest* test, gconstpointer)
 #endif
 
     g_signal_connect(webView.get(), "load-changed", G_CALLBACK(ephemeralViewloadChanged), test);
-    webkit_web_view_load_uri(webView.get(), gServer->getURIForPath("/").data());
+    webkit_web_view_load_uri(webView.get(), gServer->getURIForPath("/").legacyCStringPointer());
     g_main_loop_run(test->m_mainLoop);
 
     // Disk cache delays the storing of initial resources for 1 second to avoid
@@ -300,7 +502,7 @@ static void testWebViewEphemeral(WebViewTest* test, gconstpointer)
 
 static void testWebViewCustomCharset(WebViewTest* test, gconstpointer)
 {
-    test->loadURI(gServer->getURIForPath("/").data());
+    test->loadURI(gServer->getURIForPath("/"));
     test->waitUntilLoadFinished();
     g_assert_null(webkit_web_view_get_custom_charset(test->webView()));
     webkit_web_view_set_custom_charset(test->webView(), "utf8");
@@ -769,6 +971,36 @@ static void testWebViewFullScreen(FullScreenClientTest* test, gconstpointer)
     test->leaveFullScreenAndWaitUntilLeftFullScreen();
     g_assert_cmpint(test->m_event, ==, FullScreenClientTest::Leave);
 }
+
+static void testWebViewFullScreenWebProcessTerminated(FullScreenClientTest* test, gconstpointer)
+{
+#if ENABLE(WPE_PLATFORM)
+    if (Test::s_useWPELegacyAPI) {
+        g_test_skip("Leaving fullscreen when the web process ends is not implemented for the legacy API");
+        return;
+    }
+#endif
+
+    test->showInWindow();
+    test->loadHtml("<html><body>FullScreen test</body></html>", nullptr);
+    test->waitUntilLoadFinished();
+    test->requestFullScreenAndWaitUntilEnteredFullScreen();
+    g_assert_cmpint(test->m_event, ==, FullScreenClientTest::Enter);
+
+    // The view leaves fullscreen when the web process ends.
+    test->m_event = FullScreenClientTest::None;
+    test->m_expectedWebProcessCrash = true;
+    webkit_web_view_terminate_web_process(test->webView());
+    g_assert_cmpint(test->m_event, ==, FullScreenClientTest::Leave);
+
+    // A page loaded in a new web process can go fullscreen again.
+    test->loadHtml("<html><body>FullScreen test</body></html>", nullptr);
+    test->waitUntilLoadFinished();
+    test->requestFullScreenAndWaitUntilEnteredFullScreen();
+    g_assert_cmpint(test->m_event, ==, FullScreenClientTest::Enter);
+    test->leaveFullScreenAndWaitUntilLeftFullScreen();
+    g_assert_cmpint(test->m_event, ==, FullScreenClientTest::Leave);
+}
 #endif
 
 static void testWebViewCanShowMIMEType(WebViewTest* test, gconstpointer)
@@ -1102,6 +1334,35 @@ static void testWebViewDocumentFocus(WebViewTest* test, gconstpointer)
     g_assert_false(WebViewTest::javascriptResultToBoolean(value));
 }
 
+static bool waitForAnimationFrames(WebViewTest* test)
+{
+    // Two frames, so that the composition of the rendering update that ran the first callback is done
+    // when this returns. The timeout keeps the test from hanging when rendering updates no longer run.
+    GUniqueOutPtr<GError> error;
+    JSCValue* value = test->runAsyncJavaScriptFunctionInWorldAndWaitUntilFinished(
+        "return await Promise.race(["
+        "    new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true)))),"
+        "    new Promise(resolve => setTimeout(() => resolve(false), 2000))"
+        "]);", nullptr, nullptr, &error.outPtr());
+    g_assert_nonnull(value);
+    g_assert_no_error(error.get());
+    return WebViewTest::javascriptResultToBoolean(value);
+}
+
+static void testWebViewRenderingAfterEmptySize(WebViewTest* test, gconstpointer)
+{
+    test->showInWindow(800, 600);
+    test->loadHtml("<html><body><p>Rendering after the view had no height</p></body></html>", nullptr);
+    test->waitUntilLoadFinished();
+    g_assert_true(waitForAnimationFrames(test));
+
+    // Give the view no height, then its height back. Rendering updates must run again.
+    test->resizeView(800, 0);
+    test->wait(0.2);
+    test->resizeView(800, 600);
+    g_assert_true(waitForAnimationFrames(test));
+}
+
 #if PLATFORM(GTK) || ENABLE(2022_GLIB_API)
 class SnapshotWebViewTest: public WebViewTest {
 public:
@@ -1291,6 +1552,194 @@ static void testWebViewColorQuadrants(SnapshotWebViewTest* test, gconstpointer)
     cairo_surface_destroy(surface);
 #endif
 }
+
+#if USE(GTK4)
+class PresentationWebViewTest : public WebViewTest {
+public:
+    MAKE_GLIB_TEST_FIXTURE(PresentationWebViewTest);
+
+    explicit PresentationWebViewTest(WebKitHardwareAccelerationPolicy policy = WEBKIT_HARDWARE_ACCELERATION_POLICY_NEVER)
+    {
+        webkit_settings_set_hardware_acceleration_policy(webkit_web_view_get_settings(webView()), policy);
+        showInWindow(320, 192);
+        m_paintable = adoptGRef(gtk_widget_paintable_new(GTK_WIDGET(webView())));
+        g_signal_connect(m_paintable.get(), "invalidate-contents", G_CALLBACK(+[](GdkPaintable*, PresentationWebViewTest* test) {
+            ++test->m_presentations;
+        }), this);
+    }
+
+    ~PresentationWebViewTest()
+    {
+        g_signal_handlers_disconnect_by_data(m_paintable.get(), this);
+    }
+
+    void waitForColor(uint32_t expectedColor)
+    {
+        auto* widget = GTK_WIDGET(webView());
+        while (true) {
+            unsigned lastPresentation = m_presentations;
+            int width = gtk_widget_get_width(widget);
+            int height = gtk_widget_get_height(widget);
+            auto* snapshot = gtk_snapshot_new();
+            gdk_paintable_snapshot(m_paintable.get(), snapshot, width, height);
+            if (auto* node = gtk_snapshot_free_to_node(snapshot)) {
+                uint32_t pixel = 0;
+                auto* surface = cairo_image_surface_create_for_data(reinterpret_cast<unsigned char*>(&pixel), CAIRO_FORMAT_ARGB32, 1, 1, sizeof(pixel));
+                auto* cr = cairo_create(surface);
+                cairo_translate(cr, -width / 2, -height / 2);
+                gsk_render_node_draw(node, cr);
+                cairo_destroy(cr);
+                cairo_surface_flush(surface);
+                cairo_surface_destroy(surface);
+                gsk_render_node_unref(node);
+                if (pixel == expectedColor)
+                    return;
+            }
+            while (m_presentations == lastPresentation)
+                g_main_context_iteration(nullptr, TRUE);
+        }
+    }
+
+    void waitForNextFrame()
+    {
+        // Let GTK replace the render node cached before reparenting.
+        auto* frameClock = gtk_widget_get_frame_clock(GTK_WIDGET(webView()));
+        g_assert_nonnull(frameClock);
+        auto signalID = g_signal_connect_after(frameClock, "after-paint", G_CALLBACK(+[](GdkFrameClock*, PresentationWebViewTest* test) {
+            test->quitMainLoop();
+        }), this);
+        gdk_frame_clock_request_phase(frameClock, GDK_FRAME_CLOCK_PHASE_AFTER_PAINT);
+        g_main_loop_run(m_mainLoop);
+        g_signal_handler_disconnect(frameClock, signalID);
+    }
+
+    void waitForAnimationFrames()
+    {
+        GUniqueOutPtr<GError> error;
+        auto* value = runAsyncJavaScriptFunctionInWorldAndWaitUntilFinished(
+            "let frames = 0;"
+            "while (frames < 20) {"
+            "    await new Promise(resolve => requestAnimationFrame(resolve));"
+            "    ++frames;"
+            "}"
+            "return frames;", nullptr, nullptr, &error.outPtr());
+        g_assert_no_error(error.get());
+        g_assert_nonnull(value);
+        g_assert_cmpfloat(WebViewTest::javascriptResultToNumber(value), ==, 20);
+        while (g_main_context_pending(nullptr))
+            g_main_context_iteration(nullptr, TRUE);
+    }
+
+    void assertAnimationFramesWithoutDamage()
+    {
+        // Let pending native window updates settle before counting presentations.
+        waitForAnimationFrames();
+        unsigned initialPresentations = m_presentations;
+        waitForAnimationFrames();
+        g_assert_cmpuint(m_presentations, ==, initialPresentations);
+    }
+
+    void loadPageForReparenting()
+    {
+        loadHtml("<!DOCTYPE html><html style='background: #0000ff; overflow: hidden'></html>", nullptr);
+        waitUntilLoadFinished();
+        waitForColor(0xff0000ff);
+        assertAnimationFramesWithoutDamage();
+    }
+
+    unsigned m_presentations { 0 };
+
+private:
+    GRefPtr<GdkPaintable> m_paintable;
+};
+
+class AcceleratedPresentationWebViewTest : public PresentationWebViewTest {
+public:
+    MAKE_GLIB_TEST_FIXTURE(AcceleratedPresentationWebViewTest);
+
+    AcceleratedPresentationWebViewTest()
+        : PresentationWebViewTest(WEBKIT_HARDWARE_ACCELERATION_POLICY_ALWAYS)
+    {
+    }
+};
+
+static void testWebViewPresentationWithoutDamage(PresentationWebViewTest* test, gconstpointer)
+{
+    test->loadHtml("<!DOCTYPE html><html style='background: #0000ff; overflow: hidden'></html>", nullptr);
+    test->waitUntilLoadFinished();
+
+    // Observe the initial paint before counting presentations from animation callbacks.
+    test->waitForColor(0xff0000ff);
+    unsigned initialPresentations = test->m_presentations;
+    test->assertAnimationFramesWithoutDamage();
+
+    GUniqueOutPtr<GError> error;
+    auto* value = test->runJavaScriptAndWaitUntilFinished("document.documentElement.style.backgroundColor = '#ff0000';", &error.outPtr());
+    g_assert_no_error(error.get());
+    g_assert_nonnull(value);
+    test->waitForColor(0xffff0000);
+    g_assert_cmpuint(test->m_presentations, >, initialPresentations);
+}
+
+static void testWebViewPresentationAfterReparentToNewWindow(PresentationWebViewTest* test, gconstpointer)
+{
+    test->loadPageForReparenting();
+    GRefPtr<WebKitWebView> webView = test->webView();
+    auto* widget = GTK_WIDGET(webView.get());
+    GRefPtr<GtkWidget> window = gtk_window_new();
+    gtk_window_set_default_size(GTK_WINDOW(window.get()), gtk_widget_get_width(widget), gtk_widget_get_height(widget));
+
+    gtk_window_set_child(GTK_WINDOW(test->m_parentWindow), nullptr);
+    g_assert_false(gtk_widget_get_realized(widget));
+    gtk_window_set_child(GTK_WINDOW(window.get()), widget);
+    gtk_widget_show(window.get());
+
+    test->waitForNextFrame();
+    test->waitForColor(0xff0000ff);
+    test->assertAnimationFramesWithoutDamage();
+    gtk_window_destroy(GTK_WINDOW(window.get()));
+}
+
+static void testWebViewPresentationAfterRapidReparent(PresentationWebViewTest* test, gconstpointer)
+{
+    auto* window = GTK_WINDOW(test->m_parentWindow);
+    // Avoid GTK retaining the focused widget repeatedly until the next frame.
+    gtk_window_set_focus(window, nullptr);
+    test->loadPageForReparenting();
+    GRefPtr<WebKitWebView> webView = test->webView();
+    for (unsigned i = 0; i < 8; ++i) {
+        gtk_window_set_child(window, nullptr);
+        gtk_window_set_child(window, GTK_WIDGET(webView.get()));
+    }
+    test->waitForNextFrame();
+    test->waitForColor(0xff0000ff);
+    test->assertAnimationFramesWithoutDamage();
+}
+
+static void testWebViewPresentationAfterReparentDuringLoad(PresentationWebViewTest* test, gconstpointer)
+{
+    test->loadPageForReparenting();
+    GRefPtr<WebKitWebView> webView = test->webView();
+    auto* window = GTK_WINDOW(test->m_parentWindow);
+    test->loadHtml("<!DOCTYPE html><html style='background: #ff0000; overflow: hidden'></html>", nullptr);
+    gtk_window_set_child(window, nullptr);
+    gtk_window_set_child(window, GTK_WIDGET(webView.get()));
+    test->waitUntilLoadFinished();
+    test->waitForNextFrame();
+    test->waitForColor(0xffff0000);
+    test->assertAnimationFramesWithoutDamage();
+}
+
+static void testWebViewCloseAfterReparent(PresentationWebViewTest* test, gconstpointer)
+{
+    test->loadPageForReparenting();
+    GRefPtr<WebKitWebView> webView = test->webView();
+    auto* window = GTK_WINDOW(test->m_parentWindow);
+    gtk_window_set_child(window, nullptr);
+    gtk_window_set_child(window, GTK_WIDGET(webView.get()));
+}
+
+#endif
 
 static void testWebViewSnapshot(SnapshotWebViewTest* test, gconstpointer)
 {
@@ -1603,7 +2052,7 @@ static void testWebViewNotification(NotificationWebViewTest* test, gconstpointer
     test->initialize();
 
     // Notifications don't work with local or special schemes.
-    test->loadURI(gServer->getURIForPath("/").data());
+    test->loadURI(gServer->getURIForPath("/"));
     test->waitUntilLoadFinished();
     g_assert_false(test->hasPermission());
 
@@ -1644,14 +2093,14 @@ static void testWebViewNotification(NotificationWebViewTest* test, gconstpointer
 
 static void setInitialNotificationPermissionsAllowedCallback(WebKitWebContext* context, NotificationWebViewTest* test)
 {
-    GList* allowedOrigins = g_list_prepend(nullptr, webkit_security_origin_new_for_uri(gServer->baseURL().string().utf8().data()));
+    GList* allowedOrigins = g_list_prepend(nullptr, webkit_security_origin_new_for_uri(makeUTF8CString(gServer->baseURL().string()).legacyCStringPointer()));
     webkit_web_context_initialize_notification_permissions(test->m_webContext.get(), allowedOrigins, nullptr);
     g_list_free_full(allowedOrigins, reinterpret_cast<GDestroyNotify>(webkit_security_origin_unref));
 }
 
 static void setInitialNotificationPermissionsDisallowedCallback(WebKitWebContext* context, NotificationWebViewTest* test)
 {
-    GList* disallowedOrigins = g_list_prepend(nullptr, webkit_security_origin_new_for_uri(gServer->baseURL().string().utf8().data()));
+    GList* disallowedOrigins = g_list_prepend(nullptr, webkit_security_origin_new_for_uri(makeUTF8CString(gServer->baseURL().string()).legacyCStringPointer()));
     webkit_web_context_initialize_notification_permissions(test->m_webContext.get(), nullptr, disallowedOrigins);
     g_list_free_full(disallowedOrigins, reinterpret_cast<GDestroyNotify>(webkit_security_origin_unref));
 }
@@ -1661,7 +2110,7 @@ static void testWebViewNotificationInitialPermissionAllowed(NotificationWebViewT
     g_signal_connect(test->m_webContext.get(), "initialize-notification-permissions", G_CALLBACK(setInitialNotificationPermissionsAllowedCallback), test);
     test->initialize();
 
-    test->loadURI(gServer->getURIForPath("/").data());
+    test->loadURI(gServer->getURIForPath("/"));
     test->waitUntilLoadFinished();
     g_assert_true(test->hasPermission());
 
@@ -1674,7 +2123,7 @@ static void testWebViewNotificationInitialPermissionDisallowed(NotificationWebVi
     g_signal_connect(test->m_webContext.get(), "initialize-notification-permissions", G_CALLBACK(setInitialNotificationPermissionsDisallowedCallback), test);
     test->initialize();
 
-    test->loadURI(gServer->getURIForPath("/").data());
+    test->loadURI(gServer->getURIForPath("/"));
     test->waitUntilLoadFinished();
     g_assert_false(test->hasPermission());
 }
@@ -1690,8 +2139,8 @@ static void testWebViewIsPlayingAudio(IsPlayingAudioWebViewTest* test, gconstpoi
     g_assert_false(webkit_web_view_is_playing_audio(test->webView()));
     g_assert_false(webkit_web_view_get_is_muted(test->webView()));
 
-    GUniquePtr<char> resourcePath(g_build_filename(Test::getResourcesDir(Test::WebKit2Resources).data(), "file-with-video.html", nullptr));
-    GUniquePtr<char> resourceURL(g_filename_to_uri(resourcePath.get(), nullptr, nullptr));
+    auto resourcePath = gBuildFilename(Test::getResourcesDir(Test::WebKit2Resources), "file-with-video.html");
+    GUniquePtr<char> resourceURL(g_filename_to_uri(resourcePath.utf8(), nullptr, nullptr));
     webkit_web_view_load_uri(test->webView(), resourceURL.get());
     test->waitUntilLoadFinished();
     g_assert_false(webkit_web_view_is_playing_audio(test->webView()));
@@ -1731,6 +2180,46 @@ static void testWebViewAutoplayPolicy(WebViewTest* test, gconstpointer)
     WebKitWebsitePolicies* policies = webkit_web_view_get_website_policies(test->webView());
     g_assert_cmpint(webkit_website_policies_get_autoplay_policy(policies), ==, WEBKIT_AUTOPLAY_ALLOW_WITHOUT_SOUND);
 }
+
+static void testWebViewHasProtectedMedia(HasProtectedMediaWebViewTest* test, gconstpointer)
+{
+    GRefPtr<WebKitSettings> newSettings = adoptGRef(webkit_settings_new());
+    test->assertObjectIsDeletedWhenTestFinishes(G_OBJECT(newSettings.get()));
+    g_object_set(G_OBJECT(newSettings.get()), "enable-encrypted-media", TRUE, "disable-web-security", TRUE, NULL);
+    webkit_web_view_set_settings(test->webView(), newSettings.get());
+
+    g_signal_connect(test->webView(), "permission-request", G_CALLBACK(+[](WebKitWebView*, WebKitPermissionRequest* request, gpointer) -> gboolean {
+        webkit_permission_request_allow(request);
+        return TRUE;
+    }), nullptr);
+
+    // The web view must be realized for the video to start playback and
+    // trigger changes in WebKitWebView::has-protected-media.
+    test->showInWindow();
+
+    // Initially, web views should always report no protected media.
+    g_assert_false(webkit_web_view_has_protected_media(test->webView()));
+
+    auto resourcePath = gBuildFilename(Test::getResourcesDir(Test::WebKit2Resources), "eme-clearkey-mse-video.html");
+    GUniquePtr<char> resourceURL(g_filename_to_uri(resourcePath.utf8(), nullptr, nullptr));
+    webkit_web_view_load_uri(test->webView(), resourceURL.get());
+    test->waitUntilLoadFinished();
+    g_assert_false(webkit_web_view_has_protected_media(test->webView()));
+
+    test->runJavaScriptAndWaitUntilFinished("playVideo();", nullptr);
+    if (!webkit_web_view_has_protected_media(test->webView()))
+        test->waitUntilHasProtectedMediaChanged();
+    g_assert_true(webkit_web_view_has_protected_media(test->webView()));
+
+    test->periodicallyCheckHasProtectedMediaForAWhile();
+
+    // Stop the video, the webview should no longer report it has protected media.
+    test->runJavaScriptAndWaitUntilFinished("unloadVideo();", nullptr);
+    if (webkit_web_view_has_protected_media(test->webView()))
+        test->waitUntilHasProtectedMediaChanged();
+    g_assert_false(webkit_web_view_has_protected_media(test->webView()));
+}
+
 
 #if defined(NDEBUG)
 static void testWebViewIsWebProcessResponsive(WebViewTest* test, gconstpointer)
@@ -1881,7 +2370,7 @@ static void testWebViewOffscreenWindow(WebViewTest* test, gconstpointer)
 {
     GtkWidget* window = gtk_offscreen_window_new();
     gtk_container_add(GTK_CONTAINER(window), GTK_WIDGET(test->webView()));
-    test->loadURI(gServer->getURIForPath("/").data());
+    test->loadURI(gServer->getURIForPath("/"));
     test->waitUntilLoadFinished();
     gtk_widget_show_all(window);
     gtk_widget_destroy(window);
@@ -1895,7 +2384,7 @@ public:
 
     static void titleChangedCallback(WebKitWebView* view, GParamSpec*, WebViewTitleTest* test)
     {
-        test->m_webViewTitles.append(webkit_web_view_get_title(view));
+        test->m_webViewTitles.append(UTF8CString::unsafeFromUTF8(webkit_web_view_get_title(view)));
     }
 
     WebViewTitleTest()
@@ -1903,7 +2392,7 @@ public:
         g_signal_connect(m_webView.get(), "notify::title", G_CALLBACK(titleChangedCallback), this);
     }
 
-    Vector<CString> m_webViewTitles;
+    Vector<UTF8CString> m_webViewTitles;
 };
 
 static void testWebViewTitleChange(WebViewTitleTest* test, gconstpointer)
@@ -1913,26 +2402,26 @@ static void testWebViewTitleChange(WebViewTitleTest* test, gconstpointer)
     test->loadHtml("<head><title>Page Title</title></head>", nullptr);
     test->waitUntilTitleChanged();
     g_assert_cmpint(test->m_webViewTitles.size(), ==, 1);
-    g_assert_cmpstr(test->m_webViewTitles[0].data(), ==, "Page Title");
+    ASSERT_CMP_CSTRING(test->m_webViewTitles[0], ==, "Page Title");
 
     test->loadHtml("<head><title>Another Page Title</title></head>", nullptr);
     test->waitUntilTitleChanged();
     g_assert_cmpint(test->m_webViewTitles.size(), ==, 2);
-    g_assert_cmpstr(test->m_webViewTitles[1].data(), ==, "");
+    ASSERT_CMP_CSTRING(test->m_webViewTitles[1], ==, "");
     test->waitUntilTitleChanged();
     g_assert_cmpint(test->m_webViewTitles.size(), ==, 3);
     /* Page title should be immediately unset when loading a new page. */
-    g_assert_cmpstr(test->m_webViewTitles[2].data(), ==, "Another Page Title");
+    ASSERT_CMP_CSTRING(test->m_webViewTitles[2], ==, "Another Page Title");
 
     test->loadHtml("<p>This page has no title!</p>", nullptr);
     test->waitUntilLoadFinished();
     g_assert_cmpint(test->m_webViewTitles.size(), ==, 4);
-    g_assert_cmpstr(test->m_webViewTitles[3].data(), ==, "");
+    ASSERT_CMP_CSTRING(test->m_webViewTitles[3], ==, "");
 
     test->loadHtml("<script>document.title = 'one'; document.title = 'two'; document.title = 'three';</script>", nullptr);
     test->waitUntilTitleChanged();
     g_assert_cmpint(test->m_webViewTitles.size(), ==, 5);
-    g_assert_cmpstr(test->m_webViewTitles[4].data(), ==, "three");
+    ASSERT_CMP_CSTRING(test->m_webViewTitles[4], ==, "three");
 }
 
 #if PLATFORM(WPE)
@@ -1942,7 +2431,7 @@ public:
 
     static void titleChangedCallback(WebKitWebView* view, GParamSpec*, WebViewTitleTest* test)
     {
-        test->m_webViewTitles.append(webkit_web_view_get_title(view));
+        test->m_webViewTitles.append(UTF8CString::unsafeFromUTF8(webkit_web_view_get_title(view)));
     }
 
     FrameDisplayedTest()
@@ -2100,9 +2589,9 @@ static void testWebViewCORSAllowlist(WebViewTest* test, gconstpointer)
     webkit_web_context_register_uri_scheme(test->m_webContext.get(), "foo",
         [](WebKitURISchemeRequest* request, gpointer userData) {
             GRefPtr<GInputStream> inputStream = adoptGRef(g_memory_input_stream_new());
-            const char* data = "<p>foobar!</p>";
-            g_memory_input_stream_add_data(G_MEMORY_INPUT_STREAM(inputStream.get()), data, strlen(data), nullptr);
-            webkit_uri_scheme_request_finish(request, inputStream.get(), strlen(data), "text/html");
+            auto data = "<p>foobar!</p>"_span;
+            gMemoryInputStreamAddStaticData(G_MEMORY_INPUT_STREAM(inputStream.get()), data);
+            webkit_uri_scheme_request_finish(request, inputStream.get(), data.size(), "text/html");
         }, nullptr, nullptr);
 
     char html[] = "<html><script>let foo = 0; fetch('foo://bar/baz').then(response => { foo = response.status; }).catch(err => { foo = -1; });</script></html>";
@@ -2196,6 +2685,13 @@ static void testWebViewWebExtensionMode(WebViewTest* test, gconstpointer)
 
     // Create a new web view with an extension mode that blocks the unsafe-inline keyword.
     auto webView = test->createWebView("web-extension-mode", WEBKIT_WEB_EXTENSION_MODE_MANIFESTV3, nullptr);
+
+    // The extension CSP mode only applies to schemes that bypass CSP, so opt in to applying it to about:blank.
+    g_autoptr(WebKitFeatureList) featureList = webkit_settings_get_development_features();
+    WebKitFeature* feature = webkit_feature_list_find(featureList, "ContentSecurityPolicyExtensionModeAppliesToAllSchemesForTesting");
+    g_assert_nonnull(feature);
+    webkit_settings_set_feature_enabled(webkit_web_view_get_settings(webView.get()), feature, TRUE);
+
     test->loadHtml(html, nullptr, webView.get());
     test->waitUntilLoadFinished(webView.get());
     value = test->runJavaScriptAndWaitUntilFinished("document.title == 'unset';", &error.outPtr(), webView.get());
@@ -2209,9 +2705,9 @@ static void testWebViewDisableWebSecurity(WebViewTest* test, gconstpointer)
     webkit_web_context_register_uri_scheme(test->m_webContext.get(), "foo",
         [](WebKitURISchemeRequest* request, gpointer userData) {
             GRefPtr<GInputStream> inputStream = adoptGRef(g_memory_input_stream_new());
-            const char* data = "<p>foobar!</p>";
-            g_memory_input_stream_add_data(G_MEMORY_INPUT_STREAM(inputStream.get()), data, strlen(data), nullptr);
-            webkit_uri_scheme_request_finish(request, inputStream.get(), strlen(data), "text/html");
+            auto data = "<p>foobar!</p>"_span;
+            gMemoryInputStreamAddStaticData(G_MEMORY_INPUT_STREAM(inputStream.get()), data);
+            webkit_uri_scheme_request_finish(request, inputStream.get(), data.size(), "text/html");
         }, nullptr, nullptr);
 
     char html[] = "<html><script>let foo = 0; fetch('foo://bar/baz').then(response => { foo = response.status; }).catch(err => { foo = -1; });</script></html>";
@@ -2292,7 +2788,26 @@ static void serverCallback(SoupServer* server, SoupServerMessage* message, const
         return;
     }
 
-    if (g_str_equal(path, "/")) {
+    if (g_str_equal(path, "/application-manifest")) {
+        static const char html[] = "<html><head><link rel='manifest' href='/application-manifest.json'></head><body></body></html>";
+        soup_server_message_set_status(message, SOUP_STATUS_OK, nullptr);
+        soup_server_message_set_response(message, "text/html", SOUP_MEMORY_STATIC, html, strlen(html));
+    } else if (g_str_equal(path, "/application-manifest.json")) {
+        static const char manifest[] = "{\"name\":\"WebKit PWA\",\"short_name\":\"PWA\",\"description\":\"An application manifest test.\",\"start_url\":\"/application/\",\"scope\":\"/application/\",\"display\":\"standalone\",\"background_color\":\"#ff0000\",\"theme_color\":\"#0000ff\",\"color_scheme_dark\":{\"background_color\":\"#00ff00\"},\"icons\":[{\"src\":\"/icon.png\",\"sizes\":\"48x48 96x96\",\"type\":\"image/png\",\"purpose\":\"any maskable\"}],\"shortcuts\":[{\"name\":\"Compose\",\"url\":\"application/compose\",\"icons\":[{\"src\":\"shortcut-icon.png\",\"sizes\":\"32x32\",\"type\":\"image/png\",\"purpose\":\"monochrome\"}]},{\"name\":\"Settings\",\"url\":\"settings\"}],\"arbitrary_string\":\"value\",\"arbitrary_boolean\":true,\"arbitrary_integer\":42,\"arbitrary_number\":2.5,\"arbitrary_null\":null,\"arbitrary_object\":{\"nested\":\"value\"},\"arbitrary_array\":[1,\"two\",false]}";
+        soup_server_message_set_status(message, SOUP_STATUS_OK, nullptr);
+        soup_message_headers_append(soup_server_message_get_response_headers(message), "Access-Control-Allow-Origin", "*");
+        soup_server_message_set_response(message, "application/manifest+json", SOUP_MEMORY_STATIC, manifest, strlen(manifest));
+    } else if (g_str_equal(path, "/icon.png") || g_str_equal(path, "/shortcut-icon.png")) {
+        static const guint8 icon[] = {
+            0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+            0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4,
+            0x89, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x44, 0x41, 0x54, 0x08, 0xD7, 0x63, 0xF8, 0xCF, 0xC0, 0xF0,
+            0x1F, 0x00, 0x05, 0x00, 0x01, 0xFF, 0x89, 0x99, 0x3D, 0x1D, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45,
+            0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82
+        };
+        soup_server_message_set_status(message, SOUP_STATUS_OK, nullptr);
+        soup_server_message_set_response(message, "image/png", SOUP_MEMORY_STATIC, reinterpret_cast<const char*>(icon), sizeof(icon));
+    } else if (g_str_equal(path, "/")) {
         soup_server_message_set_status(message, SOUP_STATUS_OK, nullptr);
         soup_message_body_complete(soup_server_message_get_response_body(message));
     } else
@@ -2325,6 +2840,7 @@ void beforeAll()
     WebViewTest::add("WebKitWebView", "run-async-js-functions", testWebViewRunAsyncFunctions);
 #if ENABLE(FULLSCREEN_API)
     FullScreenClientTest::add("WebKitWebView", "fullscreen", testWebViewFullScreen);
+    FullScreenClientTest::add("WebKitWebView", "fullscreen-web-process-terminated", testWebViewFullScreenWebProcessTerminated);
 #endif
     WebViewTest::add("WebKitWebView", "can-show-mime-type", testWebViewCanShowMIMEType);
     // FIXME: implement mouse clicks in WPE.
@@ -2336,14 +2852,26 @@ void beforeAll()
     SnapshotWebViewTest::add("WebKitWebView", "snapshot", testWebViewSnapshot);
     SnapshotWebViewTest::add("WebKitWebView", "snapshot-color-quadrants", testWebViewColorQuadrants);
 #endif
+#if USE(GTK4)
+    PresentationWebViewTest::add("WebKitWebView", "presentation-without-damage", testWebViewPresentationWithoutDamage);
+    PresentationWebViewTest::add("WebKitWebView", "presentation-after-reparent-to-new-window", testWebViewPresentationAfterReparentToNewWindow);
+    PresentationWebViewTest::add("WebKitWebView", "presentation-after-rapid-reparent", testWebViewPresentationAfterRapidReparent);
+    PresentationWebViewTest::add("WebKitWebView", "presentation-after-reparent-during-load", testWebViewPresentationAfterReparentDuringLoad);
+    PresentationWebViewTest::add("WebKitWebView", "close-after-reparent", testWebViewCloseAfterReparent);
+    AcceleratedPresentationWebViewTest::add("WebKitWebView", "accelerated-presentation-without-damage", [](AcceleratedPresentationWebViewTest* test, gconstpointer data) {
+        testWebViewPresentationWithoutDamage(test, data);
+    });
+#endif
     WebViewTest::add("WebKitWebView", "page-visibility", testWebViewPageVisibility);
     WebViewTest::add("WebKitWebView", "document-focus", testWebViewDocumentFocus);
+    WebViewTest::add("WebKitWebView", "rendering-after-empty-size", testWebViewRenderingAfterEmptySize);
 #if ENABLE(NOTIFICATIONS)
     NotificationWebViewTest::add("WebKitWebView", "notification", testWebViewNotification);
     NotificationWebViewTest::add("WebKitWebView", "notification-initial-permission-allowed", testWebViewNotificationInitialPermissionAllowed);
     NotificationWebViewTest::add("WebKitWebView", "notification-initial-permission-disallowed", testWebViewNotificationInitialPermissionDisallowed);
 #endif
     IsPlayingAudioWebViewTest::add("WebKitWebView", "is-playing-audio", testWebViewIsPlayingAudio);
+    HasProtectedMediaWebViewTest::add("WebKitWebView", "has-protected-media", testWebViewHasProtectedMedia);
     WebViewTest::add("WebKitWebView", "background-color", testWebViewBackgroundColor);
     ThemeColorWebViewTest::add("WebKitWebView", "theme-color", testWebViewThemeColor);
 #if PLATFORM(GTK)
@@ -2372,6 +2900,9 @@ void beforeAll()
     WebViewTest::add("WebKitWebView", "disable-web-security", testWebViewDisableWebSecurity);
     WebViewTest::add("WebKitWebView", "enable-html5-database", testWebViewEnableHTML5Database);
     WebViewTest::add("WebKitWebView", "load-alternate-html-from-page-with-csp", testWebViewLoadAlternateHTMLFromPageWithCSP);
+#if ENABLE(2022_GLIB_API) && ENABLE(APPLICATION_MANIFEST)
+    ApplicationManifestWebViewTest::add("WebKitWebView", "application-manifest", testWebViewApplicationManifest);
+#endif
 }
 
 void afterAll()

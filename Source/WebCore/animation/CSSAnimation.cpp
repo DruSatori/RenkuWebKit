@@ -40,6 +40,8 @@ namespace WebCore {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(CSSAnimation);
 
+CSSAnimation::~CSSAnimation() = default;
+
 Ref<CSSAnimation> CSSAnimation::create(const Styleable& owningElement, Style::Animation&& backingStyleAnimation, Style::ZoomFactor backingStyleZoomForLength, const Style::ComputedStyle* oldStyle, const Style::ComputedStyle& newStyle, const Style::ResolutionContext& resolutionContext)
 {
     // CSSAnimation should only ever be created with non-"none" animation names.
@@ -208,7 +210,7 @@ void CSSAnimation::syncStyleOriginatedTimeline()
     suspendEffectInvalidation();
 
     ASSERT(owningElement());
-    Ref document = owningElement()->element.document();
+    Ref document = owningElement()->element->document();
 
     WTF::switchOn(m_backingStyleAnimation.timeline(),
         [&](const CSS::Keyword::Auto&) {
@@ -219,7 +221,7 @@ void CSSAnimation::syncStyleOriginatedTimeline()
         },
         [&](const Style::ScopedName&) {
             CheckedRef styleOriginatedTimelinesController = document->ensureStyleOriginatedTimelinesController();
-            styleOriginatedTimelinesController->attachAnimation(*this);
+            styleOriginatedTimelinesController->resolveScopedTimelineForAnimation(*this);
         },
         [&](const Style::ScrollFunction& scrollFunction) {
             if (auto* existingScrollTimeline = dynamicDowncast<ScrollTimeline>(timeline())) {
@@ -249,6 +251,11 @@ void CSSAnimation::syncStyleOriginatedTimeline()
     }
 
     unsuspendEffectInvalidation();
+}
+
+void CSSAnimation::scopedTimelineWasResolved(RefPtr<ScrollTimeline>&& timeline)
+{
+    setTimeline(WTF::move(timeline));
 }
 
 AnimationTimeline* CSSAnimation::bindingsTimeline() const

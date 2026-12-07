@@ -26,7 +26,8 @@ class WebCore::SelectionData {
     String markup()
     URL url()
     String uriList()
-    RefPtr<WebCore::Image> image()
+    Vector<String> filenames()
+    RefPtr<WebCore::ShareableBitmap> image()
     RefPtr<WebCore::SharedBuffer> customData()
     bool canSmartReplace()
 }

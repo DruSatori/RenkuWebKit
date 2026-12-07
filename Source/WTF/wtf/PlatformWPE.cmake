@@ -1,4 +1,5 @@
 list(APPEND WTF_SOURCES
+    android/ATraceAnnotator.cpp
     android/LoggingAndroid.cpp
     android/RefPtrAndroid.cpp
 
@@ -6,7 +7,6 @@ list(APPEND WTF_SOURCES
     generic/WorkQueueGeneric.cpp
 
     glib/Application.cpp
-    glib/ChassisType.cpp
     glib/FilePathWatcher.cpp
     glib/FileSystemGlib.cpp
     glib/GMallocString.cpp
@@ -53,12 +53,13 @@ endif ()
 list(APPEND WTF_PUBLIC_HEADERS
     PlatformEnableGlib.h
 
+    android/ATraceAnnotator.h
     android/RefPtrAndroid.h
 
     glib/ActivityObserver.h
     glib/Application.h
-    glib/ChassisType.h
     glib/FilePathWatcher.h
+    glib/GLibExtras.h
     glib/GMallocString.h
     glib/GRefPtr.h
     glib/GResources.h

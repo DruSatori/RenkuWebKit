@@ -29,8 +29,8 @@
 #if ENABLE(LEGACY_ENCRYPTED_MEDIA) && HAVE(AVCONTENTKEYSESSION)
 
 #import "CDMSessionAVContentKeySession.h"
-#import "ContentType.h"
 #import "LegacyCDM.h"
+#import "MIMEType.h"
 #import "MediaPlayer.h"
 #import "MediaPlayerPrivateMediaSourceAVFObjC.h"
 #import <JavaScriptCore/RegularExpression.h>
@@ -109,7 +109,7 @@ bool LegacyCDMPrivateAVFObjC::supportsKeySystemAndMimeType(const String& keySyst
 
     MediaEngineSupportParameters parameters {
         .platformType = PlatformMediaDecodingType::MediaSource,
-        .type = ContentType(mimeType)
+        .type = MIMEType::parse(mimeType)
     };
 
     return MediaPlayerPrivateMediaSourceAVFObjC::supportsTypeAndCodecs(parameters) != MediaPlayer::SupportsType::IsNotSupported;
@@ -127,7 +127,7 @@ bool LegacyCDMPrivateAVFObjC::supportsMIMEType(const String& mimeType) const
 
     MediaEngineSupportParameters parameters {
         .platformType = PlatformMediaDecodingType::MediaSource,
-        .type = ContentType(mimeType)
+        .type = MIMEType::parse(mimeType)
     };
 
     return MediaPlayerPrivateMediaSourceAVFObjC::supportsTypeAndCodecs(parameters) != MediaPlayer::SupportsType::IsNotSupported;
@@ -138,7 +138,7 @@ bool LegacyCDMPrivateAVFObjC::supportsMIMEType(const String& mimeType) const
 
 RefPtr<LegacyCDMSession> LegacyCDMPrivateAVFObjC::createSession(LegacyCDMSessionClient& client)
 {
-    ASSERT(isMainThread());
+    RELEASE_ASSERT(isMainThread());
     String keySystem = m_cdm->keySystem(); // Local copy for StringView usage
     auto parameters = parseKeySystem(m_cdm->keySystem());
     ASSERT(parameters);
@@ -153,7 +153,7 @@ RefPtr<LegacyCDMSession> LegacyCDMPrivateAVFObjC::createSession(LegacyCDMSession
 
 void LegacyCDMPrivateAVFObjC::invalidateSession(CDMSessionAVContentKeySession* session)
 {
-    ASSERT(isMainThread());
+    RELEASE_ASSERT(isMainThread());
     ASSERT(m_sessions.contains(session));
     m_sessions.removeAll(session);
 }

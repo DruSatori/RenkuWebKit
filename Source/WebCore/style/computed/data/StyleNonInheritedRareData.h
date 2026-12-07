@@ -29,6 +29,7 @@
 #include <WebCore/ScrollTypes.h>
 #include <WebCore/StyleAnchorName.h>
 #include <WebCore/StyleBlockStepSize.h>
+#include <WebCore/StyleBorderShape.h>
 #include <WebCore/StyleClip.h>
 #include <WebCore/StyleClipPath.h>
 #include <WebCore/StyleColor.h>
@@ -51,6 +52,7 @@
 #include <WebCore/StyleOffsetPosition.h>
 #include <WebCore/StyleOffsetRotate.h>
 #include <WebCore/StyleOverflowClipMargin.h>
+#include <WebCore/StylePageName.h>
 #include <WebCore/StylePageSize.h>
 #include <WebCore/StylePerspective.h>
 #include <WebCore/StylePerspectiveOrigin.h>
@@ -83,7 +85,6 @@
 #include <WebCore/StyleViewTransitionName.h>
 #include <WebCore/StyleWebKitBoxReflect.h>
 #include <WebCore/StyleWebKitInitialLetter.h>
-#include <WebCore/StyleWebKitLineClamp.h>
 #include <WebCore/StyleWhiteSpaceTrim.h>
 #include <WebCore/StyleWillChange.h>
 #include <WebCore/StyleZoom.h>
@@ -91,8 +92,11 @@
 #include <wtf/Ref.h>
 #include <wtf/RefCounted.h>
 
-namespace WebCore {
-namespace Style {
+#if ENABLE(SPATIAL_PORTAL)
+#include <WebCore/StyleEnvironmentMap.h>
+#endif
+
+namespace WebCore::Style {
 
 class BackdropFilterData;
 class CustomPropertyData;
@@ -120,18 +124,12 @@ public:
 
     Contain usedContain() const;
 
-    ContainIntrinsicSize containIntrinsicWidth;
-    ContainIntrinsicSize containIntrinsicHeight;
-
-    WebkitLineClamp lineClamp;
+    TouchAction touchAction;
 
     Zoom zoom;
 
-    MaximumLines maxLines;
-
-    TouchAction touchAction;
-
     WebkitInitialLetter initialLetter;
+    MaximumLines maxLines;
 
     DataRef<MarqueeData> marquee;
     DataRef<BackdropFilterData> backdropFilter;
@@ -140,9 +138,17 @@ public:
     DataRef<MaskBorderData> maskBorder;
 
     Clip clip;
+    ClipPath clipPath;
+
+    BorderShape borderShape;
+
+    OverflowClipMargin overflowClipMargin;
 
     ScrollMarginBox scrollMargin;
     ScrollPaddingBox scrollPadding;
+    ScrollSnapType scrollSnapType;
+    ScrollSnapAlign scrollSnapAlign;
+    ScrollbarGutter scrollbarGutter;
 
     CounterIncrement counterIncrement;
     CounterReset counterReset;
@@ -153,16 +159,12 @@ public:
 
     WebkitBoxReflect boxReflect;
 
+    PageName pageName;
     PageSize pageSize;
 
     ShapeOutside shapeOutside;
     ShapeMargin shapeMargin;
     ShapeImageThreshold shapeImageThreshold;
-
-    Perspective perspective;
-    PerspectiveOrigin perspectiveOrigin;
-
-    ClipPath clipPath;
 
     DataRef<CustomPropertyData> customProperties;
     HashSet<AtomString> customPaintWatchedProperties;
@@ -170,9 +172,17 @@ public:
     Rotate rotate;
     Scale scale;
     Translate translate;
+    Perspective perspective;
+    PerspectiveOrigin perspectiveOrigin;
     PortalTransform portalTransform;
+#if ENABLE(SPATIAL_PORTAL)
+    EnvironmentMap environmentMap;
+#endif
 
+    Style::ContainerType containerType;
     ContainerNames containerNames;
+    ContainIntrinsicSize containIntrinsicWidth;
+    ContainIntrinsicSize containIntrinsicHeight;
 
     LinkParameters linkParameters;
 
@@ -194,17 +204,10 @@ public:
 
     ScrollTimelines scrollTimelines;
     ViewTimelines viewTimelines;
-
     NameScope timelineScope;
 
     NameScope triggerScope;
     TimelineTriggers timelineTriggers;
-
-    ScrollbarGutter scrollbarGutter;
-    Style::ContainerType containerType;
-
-    ScrollSnapType scrollSnapType;
-    ScrollSnapAlign scrollSnapAlign;
 
     AtomString pseudoElementNameArgument;
 
@@ -215,28 +218,39 @@ public:
     PositionTryFallbacks positionTryFallbacks;
     std::optional<size_t> usedPositionOptionIndex;
 
-    OverflowClipMargin overflowClipMargin;
+    std::optional<BlendMode> overrideBlendMode;
 
     BlockStepSize blockStepSize;
+
     PREFERRED_TYPE(BlockStepAlign) unsigned blockStepAlign : 2;
     PREFERRED_TYPE(BlockStepInsert) unsigned blockStepInsert : 2;
     PREFERRED_TYPE(BlockStepRound) unsigned blockStepRound : 2;
-    PREFERRED_TYPE(SpatialType) unsigned spatial : 1;
-    PREFERRED_TYPE(PortalActionType) unsigned portalAction : 1;
 
     PREFERRED_TYPE(OverscrollBehavior) unsigned overscrollBehaviorX : 2;
     PREFERRED_TYPE(OverscrollBehavior) unsigned overscrollBehaviorY : 2;
+    PREFERRED_TYPE(ScrollbarWidth) unsigned scrollbarWidth : 2;
+    PREFERRED_TYPE(ScrollBehavior) unsigned scrollBehavior : 1;
+    PREFERRED_TYPE(OverflowAnchor) unsigned overflowAnchor : 1;
+    PREFERRED_TYPE(ScrollSnapStop) unsigned scrollSnapStop : 1;
+    PREFERRED_TYPE(OverflowContinue) unsigned overflowContinue : 2;
+    PREFERRED_TYPE(ContentVisibility) unsigned contentVisibility : 2;
+
+    PREFERRED_TYPE(SpatialType) unsigned spatial : 1;
+    PREFERRED_TYPE(PortalActionType) unsigned portalAction : 1;
+    PREFERRED_TYPE(PositionContextType) unsigned positionContext : 1;
 
     PREFERRED_TYPE(TransformStyle3D) unsigned transformStyle3D : 2;
     PREFERRED_TYPE(bool) unsigned transformStyleForcedToFlat : 1; // The used value for transform-style is forced to flat by a grouping property.
     PREFERRED_TYPE(BackfaceVisibility) unsigned backfaceVisibility : 1;
 
-    PREFERRED_TYPE(ScrollBehavior) unsigned scrollBehavior : 1;
+    PREFERRED_TYPE(BlendMode) unsigned blendMode: 5;
+
     PREFERRED_TYPE(TextDecorationStyle) unsigned textDecorationStyle : 3;
     PREFERRED_TYPE(TextGroupAlign) unsigned textGroupAlign : 3;
-    PREFERRED_TYPE(ContentVisibility) unsigned contentVisibility : 2;
-    PREFERRED_TYPE(BlendMode) unsigned effectiveBlendMode: 5;
+
     PREFERRED_TYPE(Isolation) unsigned isolation : 1;
+    PREFERRED_TYPE(Contain) unsigned contain : 5;
+
     PREFERRED_TYPE(InputSecurity) unsigned inputSecurity : 1;
 #if ENABLE(APPLE_PAY)
     PREFERRED_TYPE(ApplePayButtonStyle) unsigned applePayButtonStyle : 2;
@@ -245,31 +259,31 @@ public:
     PREFERRED_TYPE(BreakBetween) unsigned breakBefore : 4;
     PREFERRED_TYPE(BreakBetween) unsigned breakAfter : 4;
     PREFERRED_TYPE(BreakInside) unsigned breakInside : 3;
+    PREFERRED_TYPE(MarginTrim) unsigned marginTrim : 2;
+
     PREFERRED_TYPE(TextBoxTrim) unsigned textBoxTrim : 2;
-    PREFERRED_TYPE(OverflowAnchor) unsigned overflowAnchor : 1;
-    PREFERRED_TYPE(PositionTryOrder) unsigned positionTryOrder : 3;
-    PREFERRED_TYPE(PositionVisibility) unsigned positionVisibility : 5;
-    PREFERRED_TYPE(FieldSizing) unsigned fieldSizing : 1;
     PREFERRED_TYPE(WrapInside) unsigned wrapInside : 1;
-    PREFERRED_TYPE(bool) unsigned nativeAppearanceDisabled : 1;
+    PREFERRED_TYPE(WhiteSpaceTrim) unsigned whiteSpaceTrim : 3;
+
 #if HAVE(CORE_MATERIAL)
     PREFERRED_TYPE(AppleVisualEffect) unsigned appleVisualEffect : 5;
 #endif
-    PREFERRED_TYPE(ScrollbarWidth) unsigned scrollbarWidth : 2;
+    PREFERRED_TYPE(FieldSizing) unsigned fieldSizing : 1;
+    PREFERRED_TYPE(bool) unsigned nativeAppearanceDisabled : 1;
+
+    PREFERRED_TYPE(DisplayVisibility) unsigned displayVisibility : 1;
+
+    PREFERRED_TYPE(PositionTryOrder) unsigned positionTryOrder : 3;
+    PREFERRED_TYPE(PositionVisibility) unsigned positionVisibility : 5;
     PREFERRED_TYPE(bool) unsigned usesAnchorFunctions : 1;
     PREFERRED_TYPE(EnumSet<BoxAxis>) unsigned anchorFunctionScrollCompensatedAxes : 2;
     PREFERRED_TYPE(bool) unsigned isPopoverInvoker : 1;
-    PREFERRED_TYPE(bool) unsigned useSVGZoomRulesForLength : 1;
-    PREFERRED_TYPE(MarginTrim) unsigned marginTrim : 2;
-    PREFERRED_TYPE(Contain) unsigned contain : 5;
-    PREFERRED_TYPE(OverflowContinue) unsigned overflowContinue : 1;
-    PREFERRED_TYPE(ScrollSnapStop) unsigned scrollSnapStop : 1;
-    PREFERRED_TYPE(WhiteSpaceTrim) unsigned whiteSpaceTrim : 3;
+
+    PREFERRED_TYPE(ScrollAxisLock) unsigned scrollAxisLock : 1;
 
 private:
     NonInheritedRareData();
     NonInheritedRareData(const NonInheritedRareData&);
 };
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

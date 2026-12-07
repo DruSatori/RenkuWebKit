@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2008, 2009, 2010, 2011 Apple Inc. All rights reserved.
+ * Copyright (C) 2008-2026 Apple Inc. All rights reserved.
  * Copyright 2010, The Android Open Source Project
  *
  * Redistribution and use in source and binary forms, with or without
@@ -39,7 +39,6 @@
 #include <WebCore/ScriptWrappable.h>
 #include <WebCore/Timer.h>
 #include <wtf/CheckedRef.h>
-#include <wtf/HashMap.h>
 #include <wtf/HashSet.h>
 #include <wtf/OrderedHashMap.h>
 #include <wtf/RefCountedAndCanMakeWeakPtr.h>
@@ -66,7 +65,7 @@ public:
     WEBCORE_EXPORT ~Geolocation();
 
     WEBCORE_EXPORT void resetAllGeolocationPermission();
-    Document* NODELETE document() const;
+    NODELETE Document* document() const;
 
     void getCurrentPosition(Ref<PositionCallback>&&, RefPtr<PositionErrorCallback>&&, PositionOptions&&);
     int watchPosition(Ref<PositionCallback>&&, RefPtr<PositionErrorCallback>&&, PositionOptions&&);
@@ -83,8 +82,8 @@ public:
     void setError(GeolocationError&);
     bool shouldBlockGeolocationRequests();
 
-    Navigator* NODELETE navigator();
-    WEBCORE_EXPORT LocalFrame* NODELETE frame() const;
+    NODELETE Navigator* navigator();
+    NODELETE WEBCORE_EXPORT LocalFrame* frame() const;
 
 private:
     explicit Geolocation(Navigator&);
@@ -98,7 +97,7 @@ private:
 
     bool isDenied() const { return m_allowGeolocation == AllowGeolocation::No; }
 
-    Page* NODELETE page() const;
+    NODELETE Page* page() const;
     SecurityOrigin* securityOrigin() const;
 
     typedef Vector<Ref<GeoNotifier>> GeoNotifierVector;
@@ -110,15 +109,13 @@ private:
         GeoNotifier* find(int id);
         void remove(int id);
         void remove(GeoNotifier*);
-        bool NODELETE contains(GeoNotifier*) const;
+        NODELETE bool contains(GeoNotifier*) const;
         void clear();
-        bool NODELETE isEmpty() const;
+        NODELETE bool isEmpty() const;
         void getNotifiersVector(GeoNotifierVector&) const;
     private:
         typedef OrderedHashMap<int, Ref<GeoNotifier>> IdToNotifierMap;
-        typedef HashMap<Ref<GeoNotifier>, int> NotifierToIdMap;
         IdToNotifierMap m_idToNotifierMap;
-        NotifierToIdMap m_notifierToIdMap;
     };
 
     bool hasListeners() const { return !m_oneShots.isEmpty() || !m_watchers.isEmpty(); }

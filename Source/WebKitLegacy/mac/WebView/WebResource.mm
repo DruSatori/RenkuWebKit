@@ -47,6 +47,7 @@
 #import <wtf/RefPtr.h>
 #import <wtf/RunLoop.h>
 #import <wtf/RuntimeApplicationChecks.h>
+#import <wtf/cocoa/TypeCastsCocoa.h>
 
 
 static NSString * const WebResourceDataKey =              @"WebResourceData";
@@ -94,14 +95,16 @@ static NSString * const WebResourceResponseKey =          @"WebResourceResponse"
 
 @end
 
-@implementation WebResource
+@implementation WebResource {
+    RetainPtr<WebResourcePrivate> _private;
+}
 
 - (instancetype)init
 {
     self = [super init];
     if (!self)
         return nil;
-    _private = [[WebResourcePrivate alloc] init];
+    _private = adoptNS([[WebResourcePrivate alloc] init]);
     return self;
 }
 
@@ -126,24 +129,12 @@ static NSString * const WebResourceResponseKey =          @"WebResourceResponse"
     RetainPtr<NSURLResponse> response;
 
     @try {
-        id object = [decoder decodeObjectForKey:WebResourceDataKey];
-        if ([object isKindOfClass:[NSData class]])
-            data = object;
-        object = [decoder decodeObjectForKey:WebResourceURLKey];
-        if ([object isKindOfClass:[NSURL class]])
-            url = object;
-        object = [decoder decodeObjectForKey:WebResourceMIMETypeKey];
-        if ([object isKindOfClass:[NSString class]])
-            mimeType = object;
-        object = [decoder decodeObjectForKey:WebResourceTextEncodingNameKey];
-        if ([object isKindOfClass:[NSString class]])
-            textEncoding = object;
-        object = [decoder decodeObjectForKey:WebResourceFrameNameKey];
-        if ([object isKindOfClass:[NSString class]])
-            frameName = object;
-        object = [decoder decodeObjectForKey:WebResourceResponseKey];
-        if ([object isKindOfClass:[NSURLResponse class]])
-            response = object;
+        data = dynamic_objc_cast<NSData>([decoder decodeObjectForKey:WebResourceDataKey]);
+        url = dynamic_objc_cast<NSURL>([decoder decodeObjectForKey:WebResourceURLKey]);
+        mimeType = dynamic_objc_cast<NSString>([decoder decodeObjectForKey:WebResourceMIMETypeKey]);
+        textEncoding = dynamic_objc_cast<NSString>([decoder decodeObjectForKey:WebResourceTextEncodingNameKey]);
+        frameName = dynamic_objc_cast<NSString>([decoder decodeObjectForKey:WebResourceFrameNameKey]);
+        response = dynamic_objc_cast<NSURLResponse>([decoder decodeObjectForKey:WebResourceResponseKey]);
     } @catch(id) {
         [self release];
         return nil;
@@ -155,13 +146,13 @@ static NSString * const WebResourceResponseKey =          @"WebResourceResponse"
         return nil;
     }
 
-    _private = [[WebResourcePrivate alloc] initWithCoreResource:coreResource.releaseNonNull()];
+    _private = adoptNS([[WebResourcePrivate alloc] initWithCoreResource:coreResource.releaseNonNull()]);
     return self;
 }
 
 - (void)encodeWithCoder:(NSCoder *)encoder
 {
-    auto* resource = _private->coreResource.get();
+    RefPtr resource = _private->coreResource;
 
     RetainPtr<NSData> data;
     RetainPtr<NSURL> url;
@@ -171,7 +162,7 @@ static NSString * const WebResourceResponseKey =          @"WebResourceResponse"
     RetainPtr<NSURLResponse> response;
 
     if (resource) {
-        data = resource->data().makeContiguous()->createNSData();
+        data = protect(resource->data())->makeContiguous()->createNSData();
         url = resource->url().createNSURL();
         mimeType = resource->mimeType().createNSString();
         textEncoding = resource->textEncoding().createNSString();
@@ -186,12 +177,6 @@ static NSString * const WebResourceResponseKey =          @"WebResourceResponse"
     [encoder encodeObject:response.get() forKey:WebResourceResponseKey];
 }
 
-- (void)dealloc
-{
-    [_private release];
-    [super dealloc];
-}
-
 - (id)copyWithZone:(NSZone *)zone
 {
     return [self retain];
@@ -203,7 +188,7 @@ static NSString * const WebResourceResponseKey =          @"WebResourceResponse"
 
     if (!_private->coreResource)
         return nil;
-    return _private->coreResource->data().makeContiguous()->createNSData().autorelease();
+    return protect(protect(_private->coreResource)->data())->makeContiguous()->createNSData().autorelease();
 }
 
 - (NSURL *)URL
@@ -257,7 +242,7 @@ static NSString * const WebResourceResponseKey =          @"WebResourceResponse"
     if (!self)
         return nil;
 
-    _private = [[WebResourcePrivate alloc] initWithCoreResource:WTF::move(coreResource)];
+    _private = adoptNS([[WebResourcePrivate alloc] initWithCoreResource:WTF::move(coreResource)]);
     return self;
 }
 
@@ -300,13 +285,13 @@ static NSString * const WebResourceResponseKey =          @"WebResourceResponse"
         return nil;
     }
 
-    auto coreResource = WebCore::ArchiveResource::create(WebCore::SharedBuffer::create(copyData ? adoptNS([data copy]).get() : data), URL, MIMEType, textEncodingName, frameName, response);
+    auto coreResource = WebCore::ArchiveResource::create(WebCore::SharedBuffer::create(copyData ? checked_objc_cast<NSData>(adoptNS([data copy]).get()) : data), URL, MIMEType, textEncodingName, frameName, response);
     if (!coreResource) {
         [self release];
         return nil;
     }
 
-    _private = [[WebResourcePrivate alloc] initWithCoreResource:coreResource.releaseNonNull()];
+    _private = adoptNS([[WebResourcePrivate alloc] initWithCoreResource:coreResource.releaseNonNull()]);
     return self;
 }
 
@@ -364,7 +349,7 @@ static NSString * const WebResourceResponseKey =          @"WebResourceResponse"
     if (!encoding.isValid())
         encoding = PAL::WindowsLatin1Encoding();
     
-    RefPtr coreData = _private->coreResource ? &_private->coreResource->data() : nullptr;
+    RefPtr coreData = _private->coreResource ? &protect(_private->coreResource)->data() : nullptr;
     if (!coreData)
         return @"";
     return encoding.decode(coreData->makeContiguous()->span()).createNSString().autorelease();

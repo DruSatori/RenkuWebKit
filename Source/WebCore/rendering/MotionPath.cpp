@@ -26,11 +26,12 @@
 #include "config.h"
 #include "MotionPath.h"
 
-#include "BorderShape.h"
+#include "BorderShapePainter.h"
 #include "GeometryUtilities.h"
 #include "PathOperation.h"
 #include "PathTraversalState.h"
 #include "RenderBlock.h"
+#include "RenderElementInlines.h"
 #include "RenderObjectInlines.h"
 #include "StyleComputedStyle+GettersInlines.h"
 #include "TransformOperationData.h"
@@ -38,20 +39,20 @@
 
 namespace WebCore {
 
-static FloatPoint offsetFromContainer(const RenderObject& renderer, RenderBlock& container, const FloatRect& referenceRect)
+static FloatPoint offsetFromContainer(const RenderObject& renderer, const RenderBoxModelObject& container, const FloatRect& referenceRect)
 {
     auto offsetFromContainingBlock = renderer.offsetFromContainer(container, LayoutPoint());
     return FloatPoint(FloatPoint(offsetFromContainingBlock) - referenceRect.location());
 }
 
-static FloatRoundedRect containingBlockRectForRenderer(const RenderObject& renderer, RenderBlock& container, const Style::OffsetPath& offsetPath)
+static FloatRoundedRect containingBlockRectForRenderer(const RenderObject& renderer, const RenderBoxModelObject& container, const Style::OffsetPath& offsetPath)
 {
     return WTF::switchOn(offsetPath,
         [&](const Style::BoxPath& offsetPath) -> FloatRoundedRect {
             auto referenceBox = offsetPath.referenceBox();
             auto referenceRect = container.referenceBoxRect(referenceBox);
-            auto borderShape = BorderShape::shapeForBorderRect(container.style(), LayoutRect(referenceRect));
-            return borderShape.deprecatedPixelSnappedRoundedRect(protect(container.document())->deviceScaleFactor());
+            auto borderShape = Paint::BorderShapePainter::shapeForBorderRect(container.usedStyle(), LayoutRect(referenceRect));
+            return borderShape.deprecatedPixelSnappedRoundedRect(container.document().deviceScaleFactor());
         },
         [&](const auto& offsetPath) -> FloatRoundedRect {
             auto referenceBox = offsetPath.referenceBox();
@@ -64,10 +65,10 @@ static FloatRoundedRect containingBlockRectForRenderer(const RenderObject& rende
     );
 }
 
-static FloatPoint NODELETE normalPositionForOffsetPath(const Style::OffsetPath& offsetPath, const FloatRect& referenceRect)
+NODELETE static FloatPoint normalPositionForOffsetPath(const Style::OffsetPath& offsetPath, const FloatRect& referenceRect)
 {
     if (WTF::holdsAlternative<Style::RayPath>(offsetPath) || WTF::holdsAlternative<Style::BasicShapePath>(offsetPath))
-        return referenceRect.center();
+        return FloatPoint { referenceRect.width() / 2, referenceRect.height() / 2 };
     return { };
 }
 
@@ -91,7 +92,7 @@ std::optional<MotionPathData> MotionPath::motionPathDataForRenderer(const Render
     if (!canBuildMotionPathData)
         return std::nullopt;
 
-    auto startingPositionForOffsetPosition = [&](const Style::OffsetPosition& offsetPosition, const FloatRect& referenceRect, RenderBlock& container, Style::ZoomFactor zoom) -> FloatPoint {
+    auto startingPositionForOffsetPosition = [&](const Style::OffsetPosition& offsetPosition, const FloatRect& referenceRect, const RenderBoxModelObject& container, Style::ZoomFactor zoom) -> FloatPoint {
         return WTF::switchOn(offsetPosition,
             [&](const CSS::Keyword::Normal&) {
                 // If offset-position is normal, the element does not have an offset starting position.
@@ -107,13 +108,13 @@ std::optional<MotionPathData> MotionPath::motionPathDataForRenderer(const Render
         );
     };
 
-    CheckedPtr container = renderer.containingBlock();
+    CheckedPtr<const RenderBoxModelObject> container = renderer.containingBlock();
     if (!container)
         return std::nullopt;
 
     MotionPathData data;
     data.containingBlockBoundingRect = containingBlockRectForRenderer(renderer, *container, offsetPath);
-    data.cornerCurvatures = BorderShape::shapeForBorderRect(container->style(), container->borderBoxRect()).cornerCurvatures();
+    data.cornerCurvatures = Paint::BorderShapePainter::shapeForBorderRect(container->usedStyle(), LayoutRect { container->referenceBoxRect(CSSBoxType::BorderBox) }).cornerCurvatures();
     data.offsetFromContainingBlock = offsetFromContainer(renderer, *container, data.containingBlockBoundingRect.rect());
 
     auto zoom = renderer.style().usedZoomForLength();
@@ -189,12 +190,12 @@ bool MotionPath::needsUpdateAfterContainingBlockLayout(const Style::OffsetPath& 
         || WTF::holdsAlternative<Style::BasicShapePath>(offsetPath);
 }
 
-FloatPoint NODELETE MotionPathData::currentOffset() const
+NODELETE FloatPoint MotionPathData::currentOffset() const
 {
     return FloatPoint(usedStartingPosition - offsetFromContainingBlock);
 }
 
-FloatRoundedRect NODELETE MotionPathData::offsetRect() const
+NODELETE FloatRoundedRect MotionPathData::offsetRect() const
 {
     auto rect = containingBlockBoundingRect;
     auto shiftedPoint = offsetFromContainingBlock;

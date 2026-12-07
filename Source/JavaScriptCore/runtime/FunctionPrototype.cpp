@@ -63,17 +63,17 @@ void FunctionPrototype::finishCreation(VM& vm, const String& name)
 
 void FunctionPrototype::addFunctionProperties(VM& vm, JSGlobalObject* globalObject, JSFunction** callFunction, JSFunction** applyFunction, JSFunction** hasInstanceSymbolFunction)
 {
-    JSC_NATIVE_INTRINSIC_FUNCTION_WITHOUT_TRANSITION(vm.propertyNames->builtinNames().toStringPublicName(), functionProtoFuncToString, static_cast<unsigned>(PropertyAttribute::DontEnum), 0, ImplementationVisibility::Public, FunctionToStringIntrinsic);
+    JSC_NATIVE_INTRINSIC_FUNCTION_WITHOUT_TRANSITION(Identifiers::toStringAtom(), functionProtoFuncToString, static_cast<unsigned>(PropertyAttribute::DontEnum), 0, ImplementationVisibility::Public, FunctionToStringIntrinsic);
 
-    *applyFunction = putDirectBuiltinFunctionWithoutTransition(vm, globalObject, vm.propertyNames->builtinNames().applyPublicName(), functionPrototypeApplyCodeGenerator(vm), static_cast<unsigned>(PropertyAttribute::DontEnum));
-    *callFunction = putDirectBuiltinFunctionWithoutTransition(vm, globalObject, vm.propertyNames->builtinNames().callPublicName(), functionPrototypeCallCodeGenerator(vm), static_cast<unsigned>(PropertyAttribute::DontEnum));
-    JSC_NATIVE_INTRINSIC_FUNCTION_WITHOUT_TRANSITION(vm.propertyNames->bind, functionProtoFuncBind, static_cast<unsigned>(PropertyAttribute::DontEnum), 1, ImplementationVisibility::Public, FunctionBindIntrinsic);
+    *applyFunction = putDirectBuiltinFunctionWithoutTransition(vm, globalObject, Identifiers::applyAtom(), functionPrototypeApplyCodeGenerator(vm), static_cast<unsigned>(PropertyAttribute::DontEnum));
+    *callFunction = putDirectBuiltinFunctionWithoutTransition(vm, globalObject, Identifiers::callAtom(), functionPrototypeCallCodeGenerator(vm), static_cast<unsigned>(PropertyAttribute::DontEnum));
+    JSC_NATIVE_INTRINSIC_FUNCTION_WITHOUT_TRANSITION(Identifiers::bindAtom(), functionProtoFuncBind, static_cast<unsigned>(PropertyAttribute::DontEnum), 1, ImplementationVisibility::Public, FunctionBindIntrinsic);
 
-    putDirectCustomGetterSetterWithoutTransition(vm, vm.propertyNames->arguments, CustomGetterSetter::create(vm, argumentsGetter, callerAndArgumentsSetter), PropertyAttribute::DontEnum | PropertyAttribute::CustomAccessor);
-    putDirectCustomGetterSetterWithoutTransition(vm, vm.propertyNames->caller, CustomGetterSetter::create(vm, callerGetter, callerAndArgumentsSetter), PropertyAttribute::DontEnum | PropertyAttribute::CustomAccessor);
+    putDirectCustomGetterSetterWithoutTransition(vm, Identifiers::argumentsAtom(), CustomGetterSetter::create(vm, argumentsGetter, callerAndArgumentsSetter), PropertyAttribute::DontEnum | PropertyAttribute::CustomAccessor);
+    putDirectCustomGetterSetterWithoutTransition(vm, Identifiers::callerAtom(), CustomGetterSetter::create(vm, callerGetter, callerAndArgumentsSetter), PropertyAttribute::DontEnum | PropertyAttribute::CustomAccessor);
 
     *hasInstanceSymbolFunction = JSFunction::create(vm, globalObject, 1, "[Symbol.hasInstance]"_s, functionProtoFuncSymbolHasInstance, ImplementationVisibility::Public);
-    putDirectWithoutTransition(vm, vm.propertyNames->hasInstanceSymbol, *hasInstanceSymbolFunction, PropertyAttribute::DontDelete | PropertyAttribute::ReadOnly | PropertyAttribute::DontEnum);
+    putDirectWithoutTransition(vm, Identifiers::hasInstanceSymbol(), *hasInstanceSymbolFunction, PropertyAttribute::DontDelete | PropertyAttribute::ReadOnly | PropertyAttribute::DontEnum);
 }
 
 JSC_DEFINE_HOST_FUNCTION(functionProtoFuncToString, (JSGlobalObject* globalObject, CallFrame* callFrame))
@@ -130,7 +130,7 @@ JSC_DEFINE_HOST_FUNCTION(functionProtoFuncSymbolHasInstance, (JSGlobalObject* gl
         return JSValue::encode(jsBoolean(false));
 
     JSObject* thisObject = asObject(thisValue);
-    JSValue prototype = thisObject->get(globalObject, vm.propertyNames->prototype);
+    JSValue prototype = thisObject->get(globalObject, Identifiers::prototypeAtom());
     RETURN_IF_EXCEPTION(scope, { });
 
     RELEASE_AND_RETURN(scope, JSValue::encode(jsBoolean(JSObject::defaultHasInstance(globalObject, instance, prototype))));
@@ -168,10 +168,10 @@ JSC_DEFINE_HOST_FUNCTION(functionProtoFuncBind, (JSGlobalObject* globalObject, C
         // at the time of creation of JSBoundFunction.
         length = PNaN; // Defer computation.
     } else {
-        bool found = target->hasOwnProperty(globalObject, vm.propertyNames->length);
+        bool found = target->hasOwnProperty(globalObject, Identifiers::lengthAtom());
         RETURN_IF_EXCEPTION(scope, { });
         if (found) {
-            JSValue lengthValue = target->get(globalObject, vm.propertyNames->length);
+            JSValue lengthValue = target->get(globalObject, Identifiers::lengthAtom());
             RETURN_IF_EXCEPTION(scope, { });
             if (lengthValue.isNumber()) {
                 length = lengthValue.toIntegerOrInfinity(globalObject);
@@ -182,7 +182,7 @@ JSC_DEFINE_HOST_FUNCTION(functionProtoFuncBind, (JSGlobalObject* globalObject, C
                     length = 0;
             }
         }
-        JSValue nameValue = target->get(globalObject, vm.propertyNames->name);
+        JSValue nameValue = target->get(globalObject, Identifiers::nameAtom());
         RETURN_IF_EXCEPTION(scope, { });
         if (nameValue.isString())
             name = asString(nameValue);
@@ -190,13 +190,12 @@ JSC_DEFINE_HOST_FUNCTION(functionProtoFuncBind, (JSGlobalObject* globalObject, C
             name = jsEmptyString(vm);
     }
 
-    auto [taintedness, url] = sourceTaintedOriginFromStack(vm, callFrame);
-    SourceCode source = makeSource("[bound function]"_s, SourceOrigin(url), taintedness);
-    RELEASE_AND_RETURN(scope, JSValue::encode(JSBoundFunction::create(vm, globalObject, target, boundThis, boundArgs, length, name, source)));
+    SourceTaintedOrigin taintedness = sourceTaintedOriginFromStack(vm, callFrame).first;
+    RELEASE_AND_RETURN(scope, JSValue::encode(JSBoundFunction::create(vm, globalObject, target, boundThis, boundArgs, length, name, taintedness)));
 }
 
 // https://github.com/claudepache/es-legacy-function-reflection/blob/master/spec.md#isallowedreceiverfunctionforcallerandargumentsfunc-expectedrealm (except step 3)
-static ALWAYS_INLINE bool NODELETE isAllowedReceiverFunctionForCallerAndArguments(JSFunction* function)
+NODELETE static ALWAYS_INLINE bool isAllowedReceiverFunctionForCallerAndArguments(JSFunction* function)
 {
     if (function->isHostOrBuiltinFunction())
         return false;
@@ -216,7 +215,7 @@ public:
     {
     }
 
-    JSValue NODELETE result() const { return m_result; }
+    NODELETE JSValue result() const { return m_result; }
 
     IterationStatus operator()(StackVisitor& visitor) const
     {
@@ -270,9 +269,9 @@ public:
     {
     }
 
-    JSValue NODELETE result() const { return m_result; }
+    NODELETE JSValue result() const { return m_result; }
 
-    IterationStatus NODELETE operator()(StackVisitor& visitor) const
+    NODELETE IterationStatus operator()(StackVisitor& visitor) const
     {
         if (!visitor->callee().isCell())
             return IterationStatus::Continue;
@@ -289,7 +288,7 @@ public:
         }
 
         if (callee) {
-            if (callee->inherits<JSBoundFunction>() || callee->inherits<JSRemoteFunction>() || callee->type() == ProxyObjectType)
+            if (callee->inherits<JSBoundFunction>() || callee->type() == ProxyObjectType)
                 return IterationStatus::Continue;
             if (callee->inherits<JSFunction>()) {
                 if (uncheckedDowncast<JSFunction>(callee)->executable()->implementationVisibility() != ImplementationVisibility::Public)

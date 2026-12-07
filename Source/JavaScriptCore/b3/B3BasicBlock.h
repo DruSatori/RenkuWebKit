@@ -38,7 +38,7 @@
 #include <wtf/TZoneMalloc.h>
 #include <wtf/Vector.h>
 
-namespace JSC { namespace B3 {
+namespace JSC::B3 {
 
 class BlockInsertionSet;
 class InsertionSet;
@@ -106,7 +106,7 @@ public:
     const SuccessorList& successors() const LIFETIME_BOUND { return m_successors; }
     SuccessorList& successors() LIFETIME_BOUND { return m_successors; }
     
-    void clearSuccessors();
+    void clearSuccessors() { m_successors.clear(); }
     JS_EXPORT_PRIVATE void appendSuccessor(FrequentedBlock);
     JS_EXPORT_PRIVATE void setSuccessors(FrequentedBlock);
     JS_EXPORT_PRIVATE void setSuccessors(FrequentedBlock, FrequentedBlock);
@@ -122,7 +122,7 @@ public:
         return SuccessorCollection<const BasicBlock, const SuccessorList>(successors());
     }
 
-    bool NODELETE replaceSuccessor(BasicBlock* from, BasicBlock* to);
+    NODELETE bool replaceSuccessor(BasicBlock* from, BasicBlock* to);
     
     // This is only valid for Jump and Branch.
     const FrequentedBlock& taken() const;
@@ -142,7 +142,7 @@ public:
     bool containsPredecessor(BasicBlock* block) { return m_predecessors.contains(block); }
 
     bool addPredecessor(BasicBlock*);
-    bool NODELETE removePredecessor(BasicBlock*);
+    NODELETE bool removePredecessor(BasicBlock*);
     bool replacePredecessor(BasicBlock* from, BasicBlock* to);
 
     // Update predecessors starting with the successors of this block.
@@ -154,19 +154,6 @@ public:
     void dump(PrintStream&) const;
     void deepDump(const Procedure&, PrintStream&) const;
 
-    // These are deprecated method for compatibility with the old ControlValue class. Don't use them
-    // in new code.
-    // FIXME: https://bugs.webkit.org/show_bug.cgi?id=159440
-    
-    // Use this for Oops.
-    JS_EXPORT_PRIVATE Value* appendNewControlValue(Procedure&, Opcode, Origin);
-    // Use this for Return.
-    JS_EXPORT_PRIVATE Value* appendNewControlValue(Procedure&, Opcode, Origin, Value*);
-    // Use this for Jump.
-    JS_EXPORT_PRIVATE Value* appendNewControlValue(Procedure&, Opcode, Origin, const FrequentedBlock&);
-    // Use this for Branch.
-    JS_EXPORT_PRIVATE Value* appendNewControlValue(Procedure&, Opcode, Origin, Value*, const FrequentedBlock&, const FrequentedBlock&);
-    
 private:
     friend class BlockInsertionSet;
     friend class InsertionSet;
@@ -209,6 +196,6 @@ inline DeepBasicBlockDump deepDump(const Procedure& proc, const BasicBlock* bloc
     return DeepBasicBlockDump(proc, block);
 }
 
-} } // namespace JSC::B3
+} // namespace JSC::B3
 
 #endif // ENABLE(B3_JIT)

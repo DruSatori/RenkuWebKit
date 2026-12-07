@@ -78,7 +78,7 @@ TransferString::TransferString(CFStringRef string)
 
 std::optional<TransferString> TransferString::createCopy(std::span<const Latin1Character> span8)
 {
-    auto handle = WebCore::SharedMemoryHandle::createCopy(span8, WebCore::SharedMemoryProtection::ReadOnly);
+    auto handle = WebCore::SharedMemoryHandle::createCopy(byteCast<uint8_t>(span8), WebCore::SharedMemoryProtection::ReadOnly);
     if (!handle)
         return std::nullopt;
     return std::optional<TransferString> { std::in_place, SharedSpan8 { WTF::move(*handle) } };
@@ -95,7 +95,7 @@ std::optional<TransferString> TransferString::createCopy(std::span<const char16_
 std::optional<String> TransferString::release(size_t maxCopySizeInBytes) && // NOLINT
 { // NOLINT
     return WTF::switchOn(WTF::move(m_storage),
-        [](String string) {
+        [](String&& string) {
             return std::optional<String> { std::in_place, WTF::move(string) };
         },
 #if USE(CF)
@@ -155,6 +155,8 @@ TransferString::IPCData TransferString::toIPCData() const LIFETIME_BOUND
         }
     );
 }
+
+TransferString::TransferString(TransferString&&) = default;
 
 TransferString::TransferString(const TransferString& other)
 {

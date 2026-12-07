@@ -31,8 +31,11 @@
 #include "DocumentWriter.h"
 
 #include "ContentSecurityPolicy.h"
+#include "CrossOriginEmbedderPolicy.h"
+#include "CrossOriginOpenerPolicy.h"
 #include "DOMImplementation.h"
 #include "DocumentInlines.h"
+#include "DocumentIsolationPolicy.h"
 #include "DocumentLoader.h"
 #include "DocumentPage.h"
 #include "DocumentView.h"
@@ -40,6 +43,7 @@
 #include "FrameLoaderStateMachine.h"
 #include "HistoryController.h"
 #include "HistoryItem.h"
+#include "IntegrityPolicy.h"
 #include "LocalDOMWindow.h"
 #include "LocalFrame.h"
 #include "LocalFrameInlines.h"
@@ -100,7 +104,7 @@ void DocumentWriter::replaceDocumentWithResultOfExecutingJavascriptURL(const Str
         }
 
         if (RefPtr parser = frame->document()->parser())
-            parser->appendBytes(*this, byteCast<uint8_t>(source.utf8().span()));
+            parser->appendBytes(*this, utf8Bytes(source));
     }
 
     end();
@@ -167,54 +171,17 @@ bool DocumentWriter::begin(const URL& urlReference, bool dispatch, Document* own
     if (document->isPluginDocument() && document->isSandboxed(SandboxFlag::Plugins))
         document = SinkDocument::create(frame, url);
 
-    // FIXME: Do we need to consult the content security policy here about blocked plug-ins?
-
-    bool shouldReuseDefaultView = frameLoader->stateMachine().isDisplayingInitialEmptyDocument()
-        && frame->document()->isSecureTransitionTo(url)
-        && (frame->window() && !frame->window()->wasWrappedWithoutInitializedSecurityOrigin() && frame->window()->mayReuseForNavigation());
-
-    RefPtr<LocalDOMWindow> previousWindow;
-    if (shouldReuseDefaultView) {
-        ASSERT(frameLoader->documentLoader());
-        if (auto* contentSecurityPolicy = frameLoader->documentLoader()->contentSecurityPolicy())
-            shouldReuseDefaultView = !contentSecurityPolicy->sandboxFlags().contains(SandboxFlag::Origin);
-    } else {
-        previousWindow = frame->window();
-    }
-
-    // Temporarily extend the lifetime of the existing document so that FrameLoader::clear() doesn't destroy it as
-    // we need to retain its ongoing set of upgraded requests in new navigation contexts per <http://www.w3.org/TR/upgrade-insecure-requests/>
-    // and we may also need to inherit its Content Security Policy below.
+    // Keep the existing document alive through FrameLoader::detachCurrentDocument(), as FrameLoader::didBeginDocument() still uses the previous window's document.
     RefPtr existingDocument = frame->document();
 
-    Function<void()> handleDOMWindowCreation = [document, frame, shouldReuseDefaultView] {
-        if (shouldReuseDefaultView)
-            document->takeDOMWindowFrom(*protect(frame->document()));
-        else
-            document->createDOMWindow();
-    };
-
-    frameLoader->clear(document.ptr(), !shouldReuseDefaultView, !shouldReuseDefaultView, true, WTF::move(handleDOMWindowCreation));
-    clear();
-
-    // frameLoader->clear() might fire unload event which could remove the view of the document.
-    // Bail out if document has no view.
-    if (!document->view())
-        return false;
-
-    if (!shouldReuseDefaultView)
-        protect(frame->script())->updatePlatformScriptObjects();
-
-    frameLoader->setOutgoingReferrer(url);
-    frame->setDocument(document.copyRef());
-
-    if (m_decoder)
-        document->setDecoder(m_decoder.copyRef());
     if (ownerDocument) {
         // |document| is the result of evaluating a JavaScript URL.
         document->setCookieURL(ownerDocument->cookieURL());
         document->setSecurityOriginPolicy(ownerDocument->securityOriginPolicy());
         document->setCrossOriginEmbedderPolicy(ownerDocument->crossOriginEmbedderPolicy());
+        document->setDocumentIsolationPolicy(ownerDocument->documentIsolationPolicy());
+        document->setAgentClusterIdentifier(ownerDocument->agentClusterIdentifier());
+        document->setIPAddressSpace(ownerDocument->ipAddressSpace());
 
         document->setContentSecurityPolicy(makeUnique<ContentSecurityPolicy>(URL { url }, document));
         CheckedRef contentSecurityPolicy = *document->contentSecurityPolicy();
@@ -225,8 +192,9 @@ bool DocumentWriter::begin(const URL& urlReference, bool dispatch, Document* own
         // https://html.spec.whatwg.org/multipage/origin.html#determining-navigation-params-policy-container
         RefPtr currentHistoryItem = frame->loader().history().currentItem();
 
-        auto isLoadingBrowserControlledHTML = [document] {
-            return document->loader() && document->loader()->substituteData().isValid();
+        auto isLoadingBrowserControlledHTML = [frameLoader] {
+            RefPtr documentLoader = frameLoader->documentLoader();
+            return documentLoader && documentLoader->substituteData().isValid();
         };
 
         if (triggeringAction && triggeringAction->type() == NavigationType::BackForward && currentHistoryItem && currentHistoryItem->policyContainer()) {
@@ -249,8 +217,114 @@ bool DocumentWriter::begin(const URL& urlReference, bool dispatch, Document* own
             currentHistoryItem->setPolicyContainer(document->policyContainer());
     }
 
-    if (existingDocument && existingDocument->contentSecurityPolicy() && document->contentSecurityPolicy())
-        document->contentSecurityPolicy()->setInsecureNavigationRequestsToUpgrade(existingDocument->contentSecurityPolicy()->takeNavigationRequestsToUpgrade());
+    if (!ownerDocument && frameLoader->stateMachine().isDisplayingInitialEmptyDocument() && existingDocument && existingDocument->contentSecurityPolicy() && document->contentSecurityPolicy())
+        protect(document->contentSecurityPolicy())->setInsecureNavigationRequestsToUpgrade(existingDocument->contentSecurityPolicy()->takeNavigationRequestsToUpgrade());
+
+    document->initContentSecurityPolicy();
+    if (RefPtr documentLoader = frameLoader->documentLoader()) {
+        // The DocumentLoader may have already parsed the CSP header to do some checks. If so, reuse the already parsed version instead of parsing again.
+        if (CheckedPtr contentSecurityPolicy = documentLoader->contentSecurityPolicy())
+            protect(document->contentSecurityPolicy())->didReceiveHeaders(*contentSecurityPolicy, ContentSecurityPolicy::ReportParsingErrors::No);
+        else
+            protect(document->contentSecurityPolicy())->didReceiveHeaders(ContentSecurityPolicyResponseHeaders(documentLoader->response()), frameLoader->referrer(), ContentSecurityPolicy::ReportParsingErrors::No);
+
+        if (document->url().protocolIsBlob())
+            protect(document->contentSecurityPolicy())->updateSourceSelf(SecurityOrigin::create(document->url()));
+
+        if (documentLoader->isLoadingErrorDocument())
+            document->enforceSandboxFlags(SandboxFlag::Origin);
+    }
+
+    // FIXME: Do we need to consult the content security policy here about blocked plug-ins?
+
+    bool mayReuseDefaultView = frameLoader->stateMachine().isDisplayingInitialEmptyDocument()
+        && frame->document()->isSecureTransitionTo(url)
+        && (frame->window() && !frame->window()->wasWrappedWithoutInitializedSecurityOrigin() && frame->window()->mayReuseForNavigation());
+
+    bool shouldReuseDefaultView = [&] {
+        if (!mayReuseDefaultView)
+            return false;
+
+        ASSERT(frameLoader->documentLoader());
+        Ref documentLoader = *frameLoader->documentLoader();
+        if (auto* contentSecurityPolicy = documentLoader->contentSecurityPolicy(); contentSecurityPolicy && contentSecurityPolicy->sandboxFlags().contains(SandboxFlag::Origin))
+            return false;
+
+        if (!canAccessAgentCluster(protect(protect(frame->document())->securityOrigin()), frame->document()->agentClusterIdentifier(), documentLoader->agentClusterAssignment().identifier))
+            return false;
+
+        return true;
+    }();
+
+    RefPtr previousWindow = mayReuseDefaultView ? nullptr : frame->window();
+
+    Function<void()> handleDOMWindowCreation = [document, frame, shouldReuseDefaultView] {
+        if (shouldReuseDefaultView)
+            document->takeDOMWindowFrom(*protect(frame->document()));
+        else
+            document->createDOMWindow();
+    };
+
+    frameLoader->detachCurrentDocument(document.ptr(), shouldReuseDefaultView ? ClearWindowProperties::No : ClearWindowProperties::Yes, shouldReuseDefaultView ? ClearScriptObjects::No : ClearScriptObjects::Yes, ClearFrameView::Yes, WTF::move(handleDOMWindowCreation));
+    clear();
+
+    // frameLoader->detachCurrentDocument() might fire unload event which could remove the view of the document.
+    // Bail out if document has no view.
+    if (!document->view())
+        return false;
+
+    if (!shouldReuseDefaultView)
+        protect(frame->script())->updatePlatformScriptObjects();
+
+    frameLoader->setOutgoingReferrer(url);
+
+    if (m_decoder)
+        document->setDecoder(m_decoder.copyRef());
+
+    if (RefPtr documentLoader = frameLoader->documentLoader()) {
+        // Documents that inherit their origin, such as about:blank, keep the identifier they inherited.
+        if (auto agentClusterIdentifier = documentLoader->agentClusterAssignment().identifier; agentClusterIdentifier && !frameLoader->stateMachine().creatingInitialEmptyDocument())
+            document->setAgentClusterIdentifier(agentClusterIdentifier);
+
+        if (document->url().protocolIsInHTTPFamilyOrBlob()) {
+            auto isSecureContext = document->isSecureContext() ? IsSecureContext::Yes : IsSecureContext::No;
+            document->setCrossOriginEmbedderPolicy(obtainCrossOriginEmbedderPolicy(documentLoader->response(), isSecureContext, credentiallessSupport(document->settingsValues()), document.ptr()));
+
+            if (auto ipAddressSpace = documentLoader->response().ipAddressSpace(); ipAddressSpace != IPAddressSpace::Unknown)
+                document->setIPAddressSpace(ipAddressSpace);
+
+            if (!frameLoader->stateMachine().creatingInitialEmptyDocument()) {
+                auto& agentClusterAssignment = documentLoader->agentClusterAssignment();
+                if (frame->settings().originAgentClusterEnabled())
+                    document->setIsOriginKeyed(agentClusterAssignment.isOriginKeyed);
+                // The UI process decides the value, since it determines the agent cluster. The rest is only for reporting.
+                DocumentIsolationPolicy documentIsolationPolicy;
+                if (frame->settings().documentIsolationPolicyEnabled() && frame->settings().siteIsolationEnabled())
+                    documentIsolationPolicy = obtainDocumentIsolationPolicy(documentLoader->response(), isSecureContext, credentiallessSupport(document->settingsValues()));
+                ASSERT(documentIsolationPolicy.value == agentClusterAssignment.documentIsolationPolicy);
+                documentIsolationPolicy.value = agentClusterAssignment.documentIsolationPolicy;
+                document->setDocumentIsolationPolicy(documentIsolationPolicy);
+            }
+        }
+
+        String referrerPolicy = documentLoader->response().httpHeaderField(HTTPHeaderName::ReferrerPolicy);
+        if (!referrerPolicy.isNull())
+            document->processReferrerPolicy(referrerPolicy, ReferrerPolicySource::HTTPHeader);
+
+        // https://html.spec.whatwg.org/multipage/browsing-the-web.html#initialise-the-document-object (Step 7)
+        if (frame->isMainFrame()) {
+            if (auto crossOriginOpenerPolicy = documentLoader->crossOriginOpenerPolicy())
+                document->setCrossOriginOpenerPolicy(WTF::move(*crossOriginOpenerPolicy));
+        }
+
+        if (auto integrityPolicy = documentLoader->integrityPolicy())
+            document->setIntegrityPolicy(WTF::move(integrityPolicy));
+
+        if (auto integrityPolicyReportOnly = documentLoader->integrityPolicyReportOnly())
+            document->setIntegrityPolicyReportOnly(WTF::move(integrityPolicyReportOnly));
+    }
+
+    frame->setDocument(document.copyRef());
 
     frameLoader->didBeginDocument(dispatch, previousWindow);
 
@@ -272,7 +346,7 @@ TextResourceDecoder& DocumentWriter::decoder()
 {
     if (!m_decoder) {
         Ref frame = *m_frame;
-        Ref decoder = TextResourceDecoder::create(m_mimeType, frame->settings().defaultTextEncodingName(), frame->settings().usesEncodingDetector());
+        Ref decoder = MIMETypeRegistry::isSupportedJSONMIMEType(m_mimeType) ? TextResourceDecoder::createUTF8() : TextResourceDecoder::create(TextResourceDecoder::contentTypeForMIMEType(m_mimeType), frame->settings().defaultTextEncodingName(), frame->settings().usesEncodingDetector());
         m_decoder = decoder.copyRef();
         RefPtr parentFrame = dynamicDowncast<LocalFrame>(frame->tree().parent());
         // Set the hint encoding to the parent frame encoding only if
@@ -288,10 +362,10 @@ TextResourceDecoder& DocumentWriter::decoder()
             decoder->setHintEncoding(parentFrame->document()->decoder());
         if (m_encoding.isEmpty()) {
             if (canReferToParentFrameEncoding(frame.ptr(), parentFrame))
-                decoder->setEncoding(protect(parentFrame->document())->textEncoding(), TextResourceDecoder::EncodingFromParentFrame);
+                decoder->setEncoding(protect(parentFrame->document())->textEncoding(), TextResourceDecoder::EncodingSource::ParentFrame);
         } else {
             decoder->setEncoding(m_encoding,
-                m_encodingWasChosenByUser ? TextResourceDecoder::UserChosenEncoding : TextResourceDecoder::EncodingFromHTTPHeader);
+                m_encodingWasChosenByUser ? TextResourceDecoder::EncodingSource::UserChosen : TextResourceDecoder::EncodingSource::HTTPHeader);
         }
         protect(frame->document())->setDecoder(WTF::move(decoder));
     }

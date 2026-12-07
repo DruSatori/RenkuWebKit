@@ -21,8 +21,9 @@
 // ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF
 // THE POSSIBILITY OF SUCH DAMAGE.
 
-#if ENABLE_CXX_INTEROP && compiler(>=6.4) && !SWIFT_WEBKIT_TOOLCHAIN
+#if compiler(>=6.4)
 
+import Foundation
 import Testing
 import wtf
 public import TestWTFLibrary
@@ -31,39 +32,6 @@ public import TestWTFLibrary.SwiftCxxInteropTestbed
 private typealias Cxx = SwiftCxxInteropTestbed
 
 // MARK: - Conformances
-
-// This is safe because all conformances to the protocol are safe as long as they don't
-// implement any of the requirements themselves.
-extension Cxx.IntCompletionHandler: @unsafe TestWTFLibrary.CxxCompletionHandler {
-    // swift-format-ignore: AllPublicDeclarationsHaveDocumentation
-    public typealias Argument = CInt
-}
-
-// `MoveOnlyProbe` is move-only in C++, so Swift imports it as `~Copyable`. This one takes it by rvalue
-// reference, which the importer spells as `callAsFunction(consuming:)`, hence `CxxConsumingCompletionHandler`.
-extension Cxx.MoveOnlyProbeCompletionHandler: @unsafe TestWTFLibrary.CxxConsumingCompletionHandler {
-    // swift-format-ignore: AllPublicDeclarationsHaveDocumentation
-    public typealias Argument = SwiftCxxInteropTestbed.MoveOnlyProbe
-}
-
-// Copyable but not trivially copyable: this argument reaches Swift through its copy constructor.
-extension Cxx.CopyCountingProbeCompletionHandler: @unsafe TestWTFLibrary.CxxCompletionHandler {
-    // swift-format-ignore: AllPublicDeclarationsHaveDocumentation
-    public typealias Argument = SwiftCxxInteropTestbed.CopyCountingProbe
-}
-
-// Trivially copyable in C++, but Swift imports the `probe` field as a managed reference, so the bridge
-// has to let Swift copy this argument rather than take it.
-extension Cxx.SharedProbeHolderCompletionHandler: @unsafe TestWTFLibrary.CxxCompletionHandler {
-    // swift-format-ignore: AllPublicDeclarationsHaveDocumentation
-    public typealias Argument = SwiftCxxInteropTestbed.SharedProbeHolder
-}
-
-// Noncopyable, so it is transferred to Swift, and it notices if Swift relocates it byte-wise.
-extension Cxx.SelfReferentialProbeCompletionHandler: @unsafe TestWTFLibrary.CxxConsumingCompletionHandler {
-    // swift-format-ignore: AllPublicDeclarationsHaveDocumentation
-    public typealias Argument = SwiftCxxInteropTestbed.SelfReferentialProbe
-}
 
 // The simplest `Expected` shape, and the one ``CxxExpected``'s documentation uses as its example.
 extension Cxx.IntExpected: TestWTFLibrary.CxxExpected {}
@@ -101,6 +69,32 @@ extension Cxx.CountedErrorExpected: TestWTFLibrary.CxxConsumingExpected {
     }
 }
 
+// Made by Swift as well as read, so that a test can read back what `init(catching:)` made.
+extension Cxx.IntExpected: TestWTFLibrary.CxxInitializableExpected {
+    // swift-format-ignore: AllPublicDeclarationsHaveDocumentation
+    public init(value: Value) {
+        self = WTF.makeExpected(value)
+    }
+
+    // swift-format-ignore: AllPublicDeclarationsHaveDocumentation
+    public init(unexpected error: Failure) {
+        self = WTF.makeUnexpected(error)
+    }
+}
+
+// Copyable but not trivially copyable, so a test can count the probes `init(catching:)` leaves behind.
+extension Cxx.CopyCountingProbeExpected: TestWTFLibrary.CxxInitializableExpected {
+    // swift-format-ignore: AllPublicDeclarationsHaveDocumentation
+    public init(value: Value) {
+        self = WTF.makeExpected(value)
+    }
+
+    // swift-format-ignore: AllPublicDeclarationsHaveDocumentation
+    public init(unexpected error: Failure) {
+        self = WTF.makeUnexpected(error)
+    }
+}
+
 // MARK: - Helpers
 
 /// Observed via a weak reference to prove the closure context was released.
@@ -117,7 +111,7 @@ private final class Recorder {
 struct SwiftCxxInteropTests {
     @Test
     func wtfFunctionCanBeInvokedFromSwift() async throws {
-        let function = Cxx.IntBoolFunction { argument in
+        let function = Cxx.IntBoolFunction { (argument: Bool) -> CInt in
             argument ? 1 : 0
         }
 
@@ -126,6 +120,18 @@ struct SwiftCxxInteropTests {
         #expect(result == 1)
     }
 
+    @Test
+    func completionHandlersPassTheirArgumentTheWayCxxDeclaresIt() async throws {
+        // A noncopyable argument is declared `&&`, so Swift takes it. Everything else is passed by value and
+        // copied, including `SharedProbeHolder`, which is trivially copyable in C++ but holds a managed
+        // reference in Swift.
+        #expect(Cxx.VoidCompletionHandler.SwiftArgumentPassing.self == WTF.SwiftNoArgument.self)
+        #expect(Cxx.IntCompletionHandler.SwiftArgumentPassing.self == WTF.SwiftCopiedArgument.self)
+        #expect(Cxx.CopyCountingProbeCompletionHandler.SwiftArgumentPassing.self == WTF.SwiftCopiedArgument.self)
+        #expect(Cxx.SharedProbeHolderCompletionHandler.SwiftArgumentPassing.self == WTF.SwiftCopiedArgument.self)
+        #expect(Cxx.MoveOnlyProbeCompletionHandler.SwiftArgumentPassing.self == WTF.SwiftTakenArgument.self)
+        #expect(Cxx.SelfReferentialProbeCompletionHandler.SwiftArgumentPassing.self == WTF.SwiftTakenArgument.self)
+    }
     @Test
     func completionHandlerReceivesItsArgument() async throws {
         let result = await withCheckedContinuation { continuation in
@@ -355,7 +361,7 @@ struct SwiftCxxInteropTests {
     func unexpectedThrowsItsError() async throws {
         let unexpected = Cxx.makeIntUnexpected(.TooLarge)
 
-        #expect(!unexpected.has_value())
+        #expect(unexpected.has_value() == false)
 
         let thrown = try #require(throws: CxxUnexpected<Cxx.ProbeError>.self) {
             _ = try unexpected.value
@@ -472,7 +478,7 @@ struct SwiftCxxInteropTests {
             // See readingACopyableValueCopiesItExactlyOnce(): sampled before the last use of `holder`, so
             // its reference is certainly still held here.
             let countWhileHeld = Cxx.sharedProbeRefCount()
-            withExtendedLifetime(holder) {}
+            extendLifetime(holder)
 
             #expect(countWhileHeld == 2, "Swift's copy of the value should hold a reference of its own")
         }
@@ -590,6 +596,219 @@ struct SwiftCxxInteropTests {
         )
         #expect(valueThroughInteriorPointer == 7)
     }
+
+    // MARK: Making an expected from Swift
+
+    @Test
+    func expectedMadeFromSwiftHoldsItsValue() async throws {
+        let expected: Cxx.IntExpected = WTF.makeExpected(CInt(3))
+
+        #expect(try expected.value == 3)
+    }
+
+    @Test
+    func unexpectedMadeFromSwiftHoldsItsError() async throws {
+        let unexpected: Cxx.IntExpected = WTF.makeUnexpected(Cxx.ProbeError.TooLarge)
+
+        #expect(unexpected.has_value() == false)
+
+        let thrown = try #require(throws: CxxUnexpected<Cxx.ProbeError>.self) {
+            _ = try unexpected.value
+        }
+        #expect(thrown.error == .TooLarge)
+    }
+
+    @Test
+    func expectedTypeCanBeInferredFromAParameter() async throws {
+        // How Swift usually hands one to C++: straight into a parameter, like a completion handler's.
+        func value(of expected: Cxx.IntExpected) throws(CxxUnexpected<Cxx.ProbeError>) -> CInt {
+            try expected.value
+        }
+
+        #expect(try value(of: WTF.makeExpected(CInt(4))) == 4)
+    }
+
+    @Test
+    func makingAnExpectedCopiesTheValueExactlyOnce() async throws {
+        Cxx.resetCopyCountingProbeCounts()
+
+        // See readingACopyableValueCopiesItExactlyOnce().
+        let baseline = Cxx.liveCopyCountingProbeCount()
+
+        do {
+            let probe = Cxx.CopyCountingProbe(13)
+            let expected: Cxx.CopyCountingProbeExpected = WTF.makeExpected(probe)
+
+            // Sampled before `expected` is read below, which makes a copy of its own.
+            let copies = Cxx.copyCountingProbeCopyCount()
+            let live = Cxx.liveCopyCountingProbeCount() - baseline
+
+            // `probe` is still used here, so Swift has to copy it into makeExpected's by-value parameter
+            // rather than give it up. makeExpected then moves that copy into the expected.
+            #expect(probe.value() == 13)
+            #expect(try expected.value.value() == 13)
+            #expect(copies == 1, "the value should be copied exactly once on its way into the expected")
+            #expect(live == 2, "only Swift's probe and the expected's should be alive")
+        }
+
+        #expect(Cxx.liveCopyCountingProbeCount() == baseline, "every probe should be destroyed")
+    }
+
+    @Test
+    func makingAnUnexpectedNeverMakesAValue() async throws {
+        // See readingACopyableValueCopiesItExactlyOnce().
+        let baseline = Cxx.liveCopyCountingProbeCount()
+
+        let unexpected: Cxx.CopyCountingProbeExpected = WTF.makeUnexpected(Cxx.ProbeError.TooSmall)
+
+        #expect(Cxx.liveCopyCountingProbeCount() == baseline, "an expected holding an error holds no value")
+
+        let thrown = try #require(throws: CxxUnexpected<Cxx.ProbeError>.self) {
+            _ = try unexpected.value
+        }
+        #expect(thrown.error == .TooSmall)
+    }
+
+    @Test
+    func makingAnExpectedFromAValueHoldingAManagedReferenceBalancesItsCount() async throws {
+        Cxx.resetSharedProbe()
+
+        do {
+            let holder = try Cxx.makeSharedProbeHolderExpected().value
+            let expected: Cxx.SharedProbeHolderExpected = WTF.makeExpected(holder)
+
+            extendLifetime(holder)
+            extendLifetime(expected)
+        }
+
+        // SharedProbeHolder is trivially copyable, so C++ never retains the probe it points to. Passing it
+        // to makeExpected must not leave behind a retain that only C++ was in a position to balance.
+        #expect(
+            Cxx.sharedProbeRefCalls() == Cxx.sharedProbeDerefCalls(),
+            "making the expected must balance every retain and release it causes"
+        )
+        #expect(Cxx.sharedProbeRefCount() == 1, "the C++ side's own reference must survive")
+    }
+
+    @Test
+    func voidExpectedCanBeMadeFromSwift() async throws {
+        let expected: Cxx.VoidExpected = WTF.makeExpected()
+        let unexpected: Cxx.VoidExpected = WTF.makeUnexpected(Cxx.ProbeError.TooSmall)
+
+        #expect(expected.has_value())
+        #expect(unexpected.has_value() == false)
+        #expect(Cxx.voidExpectedError(unexpected) == .TooSmall)
+    }
+
+    // MARK: Making an expected from a throwing closure
+
+    @Test
+    func initializersMakeWhatTheirLabelsSay() async throws {
+        // `.TooSmall` resolves here, unlike with `WTF.makeUnexpected(_:)`, because `init(unexpected:)` takes the
+        // concrete error type rather than a generic parameter.
+        let expected = Cxx.IntExpected(value: 8)
+        let unexpected = Cxx.IntExpected(unexpected: .TooSmall)
+
+        #expect(try expected.value == 8)
+
+        let thrown = try #require(throws: CxxUnexpected<Cxx.ProbeError>.self) {
+            _ = try unexpected.value
+        }
+        #expect(thrown.error == .TooSmall)
+    }
+
+    @Test
+    func catchingAReturnedValueMakesAnExpected() async throws {
+        let expected = Cxx.IntExpected { () throws(CxxUnexpected<Cxx.ProbeError>) in 9 }
+
+        #expect(try expected.value == 9)
+    }
+
+    @Test
+    func catchingAThrownErrorMakesAnUnexpected() async throws {
+        let unexpected = Cxx.IntExpected { () throws(CxxUnexpected<Cxx.ProbeError>) in
+            throw CxxUnexpected(error: .TooLarge)
+        }
+
+        let thrown = try #require(throws: CxxUnexpected<Cxx.ProbeError>.self) {
+            _ = try unexpected.value
+        }
+        #expect(thrown.error == .TooLarge)
+    }
+
+    @Test
+    func catchingAnAsyncClosureMakesAnExpected() async throws {
+        var suspensions = 0
+
+        let expected = await Cxx.IntExpected { () async throws(CxxUnexpected<Cxx.ProbeError>) in
+            await Task.yield()
+            suspensions += 1
+            return 10
+        }
+
+        // Reading `suspensions` after the closure mutated it only compiles because init(catching:) runs the closure
+        // on the caller's isolation. Without `nonisolated(nonsending)`, passing the closure would send it.
+        #expect(suspensions == 1)
+        #expect(try expected.value == 10)
+    }
+
+    @Test
+    func catchingAnAsyncThrownErrorMakesAnUnexpected() async throws {
+        let unexpected = await Cxx.IntExpected { () async throws(CxxUnexpected<Cxx.ProbeError>) in
+            await Task.yield()
+            throw CxxUnexpected(error: .TooSmall)
+        }
+
+        let thrown = try #require(throws: CxxUnexpected<Cxx.ProbeError>.self) {
+            _ = try unexpected.value
+        }
+        #expect(thrown.error == .TooSmall)
+    }
+
+    @Test
+    func catchingLeavesOnlyTheExpectedsValueAlive() async throws {
+        // See readingACopyableValueCopiesItExactlyOnce().
+        let baseline = Cxx.liveCopyCountingProbeCount()
+
+        do {
+            let expected = Cxx.CopyCountingProbeExpected { () throws(CxxUnexpected<Cxx.ProbeError>) in
+                Cxx.CopyCountingProbe(14)
+            }
+
+            // Sampled before `expected` is read below, which makes a copy of its own.
+            let live = Cxx.liveCopyCountingProbeCount() - baseline
+
+            #expect(try expected.value.value() == 14)
+            #expect(live == 1, "every probe made on the way into the expected should be gone")
+        }
+
+        #expect(Cxx.liveCopyCountingProbeCount() == baseline, "every probe should be destroyed")
+    }
+
+    // MARK: ensureOnMainRunLoop
+
+    @Test
+    func ensureOnMainRunLoopRunsAtOnceOnTheMainThread() async throws {
+        let recorder = Recorder()
+
+        ensureOnMainRunLoop {
+            recorder.values.append(1)
+        }
+
+        #expect(recorder.values == [1])
+    }
+
+    @Test
+    func ensureOnMainRunLoopRunsOnTheMainThreadWhenCalledFromAnotherThread() async throws {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            Thread.detachNewThread {
+                ensureOnMainRunLoop {
+                    #expect(Thread.isMainThread)
+                    continuation.resume()
+                }
+            }
+        }
+    }
 }
 
-#endif // ENABLE_CXX_INTEROP && compiler(>=6.4) && !SWIFT_WEBKIT_TOOLCHAIN
+#endif // compiler(>=6.4)

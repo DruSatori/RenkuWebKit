@@ -25,10 +25,12 @@
 
 #pragma once
 
+#include "BrowsingContextGroup.h"
 #include "Logging.h"
 #include "WebBackForwardListFrameItem.h"
 #include "WebBackForwardListItem.h"
 #include "WebBackForwardListMessages.h"
+#include "WebFrameProxy.h"
 #include "WebProcessProxy.h"
 #include <cstdint>
 #include <wtf/Function.h>
@@ -39,15 +41,10 @@
 #include <wtf/Vector.h>
 #include <wtf/WeakPtr.h>
 
-#if ENABLE(BACK_FORWARD_LIST_SWIFT)
-
-// Workaround for rdar://162358154
+// Workaround for rdar://162358154. StdlibExtras.swift uses this even without BACK_FORWARD_LIST_SWIFT.
 using SpanConstChar = std::span<const char>;
 
-// These can't be inline due to rdar://162531519
-void doLog(const WTF::String& msg); // rdar://168139823
-void doLoadingReleaseLog(const WTF::String& msg); // rdar://168139823
-void messageCheckFailed(Ref<WebKit::WebProcessProxy>); // rdar://168139740
+#if ENABLE(BACK_FORWARD_LIST_SWIFT)
 
 // Workaround for rdar://162357139
 template<typename T>
@@ -65,12 +62,24 @@ inline void setOptionalUInt32Value(std::optional<uint32_t>& optional, uint32_t v
     optional = value;
 }
 
+// WebFrameProxy::webFrame() takes a std::optional, which Swift cannot construct.
+inline WebKit::WebFrameProxy* webFrameForFrameID(WebCore::FrameIdentifier frameID)
+{
+    return WebKit::WebFrameProxy::webFrame(frameID);
+}
+
 using WebBackForwardListItemFilter = WTF::RefCountable<WTF::Function<bool (WebKit::WebBackForwardListItem&)>>;
 
 // Workaround for rdar://168057355
 inline WebKit::FrameState* getFrameState(WebKit::WebBackForwardListFrameItem& item)
 {
     return &item.frameState();
+}
+
+// Swift cannot call WebFrameProxy::process() because it returns a reference to a foreign reference type (rdar://168057355).
+inline WebKit::EnhancedSecurity frameProcessEnhancedSecurity(const WebKit::WebFrameProxy& frame)
+{
+    return frame.process().enhancedSecurity();
 }
 
 void setFrameStateBackForwardItemIdentifier(WebKit::FrameState&, const WebCore::BackForwardItemIdentifier&);
@@ -80,5 +89,13 @@ void appendToBackForwardStateItems(Vector<WebKit::BackForwardListItemState>& ite
 Ref<WebKit::WebBackForwardListItem> createItemFromState(const WebKit::BackForwardListItemState&, WebKit::WebPageProxyIdentifier pageIdentifier);
 Vector<Ref<WebKit::WebBackForwardListItem>> createItemsFromState(const WebKit::BackForwardListState&, WebKit::WebPageProxyIdentifier pageIdentifier);
 WebKit::WebBackForwardListItem* itemAtIndexInBackForwardListItemVector(const Vector<Ref<WebKit::WebBackForwardListItem>>& items, size_t index);
+size_t frameStateChildCount(const WebKit::FrameState&);
+WebKit::FrameState* frameStateChildAtIndex(const WebKit::FrameState&, size_t index);
+
+// WebCore::Page is not visible to Swift.
+unsigned maxFrameStateDepthForMessageCheck();
+
+// Message types are not visible to Swift.
+void sendDidAddHistoryItemToBackForwardItem(WebKit::WebProcessProxy&, WebCore::FrameIdentifier, const WebKit::FrameState&, const WebCore::BackForwardItemIdentifier&);
 
 #endif // ENABLE(BACK_FORWARD_LIST_SWIFT)

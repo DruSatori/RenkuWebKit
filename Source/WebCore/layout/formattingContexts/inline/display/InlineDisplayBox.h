@@ -29,11 +29,13 @@
 #include <WebCore/InlineRect.h>
 #include <WebCore/LayoutBox.h>
 #include <WebCore/TextFlags.h>
+#include <algorithm>
+#include <cmath>
+#include <limits>
 #include <unicode/ubidi.h>
 #include <wtf/EnumSet.h>
 
-namespace WebCore {
-namespace InlineDisplay {
+namespace WebCore::InlineDisplay {
 
 struct Box {
     WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(Box);
@@ -43,13 +45,13 @@ struct Box {
     public:
         Text() = default;
         enum ShapingBoundary : uint8_t { Start, Inside, End, NotApplicable };
-        Text(size_t position, size_t length, const String& originalContent, String adjustedContentToRender = String(), bool hasHyphen = false, ShapingBoundary = ShapingBoundary::NotApplicable);
+        Text(size_t position, size_t length, const String& originalContent, String&& adjustedContentToRender = String(), bool hasHyphen = false, ShapingBoundary = ShapingBoundary::NotApplicable);
 
         size_t start() const { return m_start; }
         size_t end() const { return start() + length(); }
         size_t length() const { return m_length; }
-        StringView originalContent() const { return StringView(m_originalContent).substring(m_start, m_length); }
-        StringView renderedContent() const { return m_adjustedContentToRender.isNull() ? originalContent() : m_adjustedContentToRender; }
+        StringView originalContent() const LIFETIME_BOUND { return StringView(m_originalContent).substring(m_start, m_length); }
+        StringView renderedContent() const LIFETIME_BOUND { return m_adjustedContentToRender.isNull() ? originalContent() : m_adjustedContentToRender; }
         bool isAtShapingBoundaryStart() const { return m_shapingBoundary == ShapingBoundary::Start; }
         bool isAtShapingBoundaryEnd() const { return m_shapingBoundary == ShapingBoundary::End; }
         bool isInsideShapingBoundary() const { return m_shapingBoundary == ShapingBoundary::Inside; }
@@ -116,27 +118,34 @@ struct Box {
     bool hasContent() const { return m_hasContent; }
     inline bool isVisible() const;
     // Inline boxes around blocks are visible to hit testing but don't paint.
-    inline bool isVisibleIgnoringUsedVisibility() const; // Defined in InlineDisplayBoxInlines.h
+    inline bool isScriptObservablyVisible() const; // Defined in InlineDisplayBoxInlines.h
     bool isFullyTruncated() const { return m_isFullyTruncated; } 
 
-    const FloatRect& visualRectIgnoringBlockDirection() const LIFETIME_BOUND { return m_unflippedVisualRect; }
-    static FloatRect visibleRectIgnoringBlockDirection(const Box&, const FloatRect& visibleLineRect);
+    const FloatRect& blockStartRelativePhysicalRect() const LIFETIME_BOUND { return m_blockStartRelativePhysicalRect; }
+    static FloatRect blockStartRelativeVisibleRect(const Box&, const FloatRect& visibleLineRect);
     const FloatRect& inkOverflow() const LIFETIME_BOUND { return m_inkOverflow; }
 
-    float top() const { return visualRectIgnoringBlockDirection().y(); }
-    float bottom() const { return visualRectIgnoringBlockDirection().maxY(); }
-    float left() const { return visualRectIgnoringBlockDirection().x(); }
-    float right() const { return visualRectIgnoringBlockDirection().maxX(); }
+    float top() const { return blockStartRelativePhysicalRect().y(); }
+    float bottom() const { return blockStartRelativePhysicalRect().maxY(); }
+    float left() const { return blockStartRelativePhysicalRect().x(); }
+    float right() const { return blockStartRelativePhysicalRect().maxX(); }
 
-    float width() const { return visualRectIgnoringBlockDirection().width(); }
-    float height() const { return visualRectIgnoringBlockDirection().height(); }
+    float width() const { return blockStartRelativePhysicalRect().width(); }
+    float height() const { return blockStartRelativePhysicalRect().height(); }
 
     void moveVertically(float offset);
     void moveHorizontally(float offset);
     void expandVertically(float delta);
     void expandHorizontally(float delta);
 
-    void adjustInkOverflow(const FloatRect& childBorderBox) { return m_inkOverflow.uniteEvenIfEmpty(childBorderBox); }
+    void setInkOverflow(const FloatRect& inkOverflow) { m_inkOverflow = inkOverflow; }
+    FloatBoxExtent glyphOverflow() const { return { static_cast<float>(m_glyphOverflowTop), 0.f, static_cast<float>(m_glyphOverflowBottom), 0.f }; }
+    void setGlyphOverflow(float top, float bottom)
+    {
+        constexpr float maximumGlyphOverflow = std::numeric_limits<uint8_t>::max();
+        m_glyphOverflowTop = static_cast<uint8_t>(std::min(std::max(0.f, std::ceil(top)), maximumGlyphOverflow));
+        m_glyphOverflowBottom = static_cast<uint8_t>(std::min(std::max(0.f, std::ceil(bottom)), maximumGlyphOverflow));
+    }
     void setLeft(float physicalLeft);
     void setRight(float physicalRight);
     void setTop(float physicalTop);
@@ -166,6 +175,10 @@ struct Box {
     // (e.g. always true for atomic boxes, but inline boxes spanning over multiple lines can produce individual first/last boxes).
     bool isFirstForLayoutBox() const { return m_isFirstForLayoutBox; }
     bool isLastForLayoutBox() const { return m_isLastForLayoutBox; }
+    // Whether this box fragment of an inline box has the start/end of the inline box (e.g. an inline box split by a line break has no end on the first line).
+    bool isFirstFragment() const { return m_isFirstFragment; }
+    bool isLastFragment() const { return m_isLastFragment; }
+    void setIsFirstLastFragment(bool isFirstFragment, bool isLastFragment) { m_isFirstFragment = isFirstFragment; m_isLastFragment = isLastFragment; }
 
     void setIsFirstForLayoutBox() { m_isFirstForLayoutBox = true; }
     void setIsLastForLayoutBox() { m_isLastForLayoutBox = true; }
@@ -176,8 +189,10 @@ struct Box {
     void detachLayoutBox() { m_layoutBox = nullptr; }
 
 private:
+    friend bool operator==(const Box&, const Box&);
+
     CheckedPtr<const Layout::Box> m_layoutBox;
-    FloatRect m_unflippedVisualRect;
+    FloatRect m_blockStartRelativePhysicalRect;
     FloatRect m_inkOverflow;
 
     unsigned m_lineIndex { 0 };
@@ -194,13 +209,18 @@ private:
     bool m_isFullyTruncated : 1 { false };
     bool m_isInGlyphDisplayListCache : 1 { false };
     bool m_isFirstFormattedLine : 1 { false };
+    bool m_isFirstFragment : 1 { false };
+    bool m_isLastFragment : 1 { false };
+    // FIXME: Move this to Box::Text when there's enough bit in there.
+    uint8_t m_glyphOverflowTop { 0 };
+    uint8_t m_glyphOverflowBottom { 0 };
 
     Text m_text;
 };
 
 inline Box::Box(size_t lineIndex, Type type, const Layout::Box& layoutBox, UBiDiLevel bidiLevel, const FloatRect& physicalRect, const FloatRect& inkOverflow, bool isFirstFormattedLine, Expansion expansion, std::optional<Text> text, bool hasContent, bool isFullyTruncated, EnumSet<PositionWithinInlineLevelBox> positionWithinInlineLevelBox)
     : m_layoutBox(&layoutBox)
-    , m_unflippedVisualRect(physicalRect)
+    , m_blockStartRelativePhysicalRect(physicalRect)
     , m_inkOverflow(inkOverflow)
     , m_lineIndex(lineIndex)
     , m_horizontalExpansion(expansion.horizontalExpansion)
@@ -212,6 +232,8 @@ inline Box::Box(size_t lineIndex, Type type, const Layout::Box& layoutBox, UBiDi
     , m_isLastForLayoutBox(positionWithinInlineLevelBox.contains(PositionWithinInlineLevelBox::Last))
     , m_isFullyTruncated(isFullyTruncated)
     , m_isFirstFormattedLine(isFirstFormattedLine)
+    , m_isFirstFragment(positionWithinInlineLevelBox.contains(PositionWithinInlineLevelBox::First))
+    , m_isLastFragment(positionWithinInlineLevelBox.contains(PositionWithinInlineLevelBox::Last))
     , m_text(text ? WTF::move(*text) : Text { })
 {
 }
@@ -222,9 +244,9 @@ inline Box::~Box()
         removeBoxFromGlyphDisplayListCache(*this);
 }
 
-inline Box::Text::Text(size_t start, size_t length, const String& originalContent, String adjustedContentToRender, bool hasHyphen, ShapingBoundary shapingBoundary)
+inline Box::Text::Text(size_t start, size_t length, const String& originalContent, String&& adjustedContentToRender, bool hasHyphen, ShapingBoundary shapingBoundary)
     : m_originalContent(originalContent)
-    , m_adjustedContentToRender(adjustedContentToRender)
+    , m_adjustedContentToRender(WTF::move(adjustedContentToRender))
     , m_start(start)
     , m_length(length)
     , m_shapingBoundary(shapingBoundary)
@@ -232,16 +254,16 @@ inline Box::Text::Text(size_t start, size_t length, const String& originalConten
 {
 }
 
-inline FloatRect Box::visibleRectIgnoringBlockDirection(const Box& box, const FloatRect& visibleLineRect)
+inline FloatRect Box::blockStartRelativeVisibleRect(const Box& box, const FloatRect& visibleLineRect)
 {
-    auto visualRectIgnoringBlockDirection = box.visualRectIgnoringBlockDirection();
-    auto visibleBoxLeft = std::max(visualRectIgnoringBlockDirection.x(), visibleLineRect.x());
-    visualRectIgnoringBlockDirection.setX(visibleBoxLeft);
+    auto blockStartRelativePhysicalRect = box.blockStartRelativePhysicalRect();
+    auto visibleBoxLeft = std::max(blockStartRelativePhysicalRect.x(), visibleLineRect.x());
+    blockStartRelativePhysicalRect.setX(visibleBoxLeft);
 
-    auto visibleBoxRight = std::min(visualRectIgnoringBlockDirection.maxX(), visibleLineRect.maxX());
-    visualRectIgnoringBlockDirection.shiftMaxXEdgeTo(visibleBoxRight);
+    auto visibleBoxRight = std::min(blockStartRelativePhysicalRect.maxX(), visibleLineRect.maxX());
+    blockStartRelativePhysicalRect.shiftMaxXEdgeTo(visibleBoxRight);
 
-    return visualRectIgnoringBlockDirection;
+    return blockStartRelativePhysicalRect;
 }
 
 inline void Box::setExpansion(Expansion expansion)
@@ -252,59 +274,59 @@ inline void Box::setExpansion(Expansion expansion)
 
 inline void Box::moveVertically(float offset)
 {
-    m_unflippedVisualRect.move({ { }, offset });
+    m_blockStartRelativePhysicalRect.move({ { }, offset });
     m_inkOverflow.move({ { }, offset });
 }
 
 inline void Box::moveHorizontally(float offset)
 {
-    m_unflippedVisualRect.move({ offset, { } });
+    m_blockStartRelativePhysicalRect.move({ offset, { } });
     m_inkOverflow.move({ offset, { } });
 }
 
 inline void Box::expandVertically(float delta)
 {
-    m_unflippedVisualRect.expand({ { }, delta });
+    m_blockStartRelativePhysicalRect.expand({ { }, delta });
     m_inkOverflow.expand({ { }, delta });
 }
 
 inline void Box::expandHorizontally(float delta)
 {
-    m_unflippedVisualRect.expand({ delta, { } });
+    m_blockStartRelativePhysicalRect.expand({ delta, { } });
     m_inkOverflow.expand({ delta, { } });
 }
 
 inline void Box::setLeft(float physicalLeft)
 {
     auto offset = physicalLeft - left();
-    m_unflippedVisualRect.setX(physicalLeft);
+    m_blockStartRelativePhysicalRect.setX(physicalLeft);
     m_inkOverflow.setX(m_inkOverflow.x() + offset);
 }
 
 inline void Box::setRight(float physicalRight)
 {
     auto offset = physicalRight - right();
-    m_unflippedVisualRect.shiftMaxXEdgeTo(physicalRight);
+    m_blockStartRelativePhysicalRect.shiftMaxXEdgeTo(physicalRight);
     m_inkOverflow.shiftMaxXEdgeTo(m_inkOverflow.maxX() + offset);
 }
 
 inline void Box::setTop(float physicalTop)
 {
     auto offset = physicalTop - top();
-    m_unflippedVisualRect.setY(physicalTop);
+    m_blockStartRelativePhysicalRect.setY(physicalTop);
     m_inkOverflow.setY(m_inkOverflow.y() + offset);
 }
 
 inline void Box::setBottom(float physicalBottom)
 {
     auto offset = physicalBottom - bottom();
-    m_unflippedVisualRect.shiftMaxYEdgeTo(physicalBottom);
+    m_blockStartRelativePhysicalRect.shiftMaxYEdgeTo(physicalBottom);
     m_inkOverflow.shiftMaxYEdgeTo(m_inkOverflow.maxY() + offset);
 }
 
 inline void Box::setRect(const FloatRect& rect, const FloatRect& inkOverflow)
 {
-    m_unflippedVisualRect = rect;
+    m_blockStartRelativePhysicalRect = rect;
     m_inkOverflow = inkOverflow;
 }
 
@@ -338,15 +360,15 @@ inline bool operator==(const Box::Text& a, const Box::Text& b)
 
 inline bool operator==(const Box& a, const Box& b)
 {
-    return &a.layoutBox() == &b.layoutBox()
-        && a.style() == b.style()
+    // Display boxes of the same layout box only differ in style through the first-line style.
+    return a.m_layoutBox == b.m_layoutBox
+        && a.isFirstFormattedLine() == b.isFirstFormattedLine()
         && a.lineIndex() == b.lineIndex()
         && a.bidiLevel() == b.bidiLevel()
-        && a.visualRectIgnoringBlockDirection() == b.visualRectIgnoringBlockDirection()
+        && a.blockStartRelativePhysicalRect() == b.blockStartRelativePhysicalRect()
         && a.inkOverflow() == b.inkOverflow()
         && a.isFullyTruncated() == b.isFullyTruncated()
         && (!a.isTextOrSoftLineBreak() || (a.text() == b.text()));
 }
 
-}
 }

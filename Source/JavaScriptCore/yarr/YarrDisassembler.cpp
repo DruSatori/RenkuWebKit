@@ -35,7 +35,7 @@
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
-namespace JSC { namespace Yarr {
+namespace JSC::Yarr {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(YarrDisassembler);
 
@@ -122,12 +122,12 @@ Vector<YarrDisassembler::DumpedOp> YarrDisassembler::dumpVectorForInstructions(L
         for (unsigned nextIndex = i + 1; ; nextIndex++) {
             if (nextIndex >= labels.size()) {
                 dumpDisassembly(out, indentString(), linkBuffer, labels[realIndex(i)], endLabel);
-                result.last().disassembly = out.toCString();
+                result.last().disassembly = out.toUTF8CString();
                 return result;
             }
             if (labels[realIndex(nextIndex)].isSet()) {
                 dumpDisassembly(out, indentString(), linkBuffer, labels[realIndex(i)], labels[realIndex(nextIndex)]);
-                result.last().disassembly = out.toCString();
+                result.last().disassembly = out.toUTF8CString();
                 i = nextIndex;
                 break;
             }
@@ -152,7 +152,7 @@ void YarrDisassembler::dumpDisassembly(PrintStream& out, const char* prefix, Lin
     disassemble(fromLocation, toLocation.dataLocation<uintptr_t>() - fromLocation.dataLocation<uintptr_t>(), m_codeStart, m_codeEnd, prefix, out);
 }
 
-}} // namespace Yarr namespace JSC
+} // namespace JSC::Yarr
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 

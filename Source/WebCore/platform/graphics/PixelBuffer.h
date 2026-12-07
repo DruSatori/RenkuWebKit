@@ -46,34 +46,37 @@ public:
     static constexpr uint32_t componentsPerPixel(PixelFormat);
     static constexpr uint32_t bytesPerPixel(PixelFormat);
 
-    static CheckedUint32 NODELETE computePixelCount(const IntSize&);
-    static CheckedUint32 NODELETE computePixelComponentCount(PixelFormat, const IntSize&);
-    WEBCORE_EXPORT static CheckedUint32 NODELETE computeBufferSize(PixelFormat, const IntSize&);
+    NODELETE static CheckedUint32 computePixelCount(const IntSize&);
+    NODELETE static CheckedUint32 computePixelComponentCount(PixelFormat, const IntSize&);
+    NODELETE WEBCORE_EXPORT static CheckedUint32 computeBufferSize(PixelFormat, const IntSize&);
 
-    WEBCORE_EXPORT static bool NODELETE supportedPixelFormat(PixelFormat);
+    NODELETE WEBCORE_EXPORT static bool supportedPixelFormat(PixelFormat);
 
     virtual ~PixelBuffer() = default;
 
     const PixelBufferFormat& format() const LIFETIME_BOUND { return m_format; }
     const IntSize& size() const LIFETIME_BOUND { return m_size; }
 
-    std::span<uint8_t> bytes() const { return m_bytes; }
+    std::span<uint8_t> bytes() const LIFETIME_BOUND { return m_bytes; }
 
     enum class Type {
         ByteArray,
 #if ENABLE(PIXEL_FORMAT_RGBA16F)
         Float16Array,
 #endif
+#if ENABLE(PIXEL_FORMAT_RGBA16)
+        Uint16Array,
+#endif
         Other
     };
     virtual Type type() const = 0;
     virtual RefPtr<PixelBuffer> createScratchPixelBuffer(const IntSize&) const = 0;
 
-    bool setRange(std::span<const uint8_t> data, size_t byteOffset);
+    NODELETE bool setRange(std::span<const uint8_t> data, size_t byteOffset);
     WEBCORE_EXPORT bool zeroRange(size_t byteOffset, size_t rangeByteLength);
     void zeroFill() { zeroRange(0, bytes().size()); }
 
-    WEBCORE_EXPORT uint8_t NODELETE item(size_t index) const;
+    NODELETE WEBCORE_EXPORT uint8_t item(size_t index) const;
     void set(size_t index, double value);
 
 protected:
@@ -125,11 +128,17 @@ private:
 constexpr uint32_t PixelBuffer::bytesPerPixelComponent(PixelFormat pixelFormat)
 {
 #if ENABLE(PIXEL_FORMAT_RGBA16F)
-    return (pixelFormat == PixelFormat::RGBA16F) ? 2 : 1;
-#else
-    UNUSED_PARAM(pixelFormat);
-    return 1;
+    if (pixelFormat == PixelFormat::RGBA16F)
+        return 2;
 #endif
+#if ENABLE(PIXEL_FORMAT_RGBA16)
+    if (pixelFormat == PixelFormat::RGBA16)
+        return 2;
+#endif
+#if !ENABLE(PIXEL_FORMAT_RGBA16F) && !ENABLE(PIXEL_FORMAT_RGBA16)
+    UNUSED_PARAM(pixelFormat);
+#endif
+    return 1;
 }
 
 constexpr uint32_t PixelBuffer::componentsPerPixel(PixelFormat)

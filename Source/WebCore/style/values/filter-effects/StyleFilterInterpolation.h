@@ -31,8 +31,7 @@
 #include <WebCore/CompositeOperation.h>
 #include <algorithm>
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 // Generic implementation of interpolation for filter lists for use by both `Style::Filter` and `Style::AppleColorFilter`.
 // https://drafts.fxtf.org/filter-effects/#interpolation-of-filters
@@ -42,7 +41,8 @@ auto blendFilterValue(const FilterValue& from, const FilterValue& to, const Styl
 {
     ASSERT(from.index() == to.index());
 
-    return WTF::visit(WTF::makeVisitor(
+    // FIXME: WTF::visit(WTF::makeVisitor(~)) is not recognized by static analysis.
+    SUPPRESS_UNCOUNTED_LAMBDA_CAPTURE return WTF::visit(WTF::makeVisitor(
         [&]<typename T>(const T& fromValue, const T& toValue) -> FilterValue {
             return Style::blend(fromValue, toValue, fromStyle, toStyle, context);
         },
@@ -55,27 +55,27 @@ auto blendFilterValue(const FilterValue& from, const FilterValue& to, const Styl
 template<typename FilterValue>
 auto blendFilterValueFromOnly(const FilterValue& from, const Style::ComputedStyle& fromStyle, const Style::ComputedStyle& toStyle, const BlendingContext& context) -> FilterValue
 {
-    return WTF::visit(WTF::makeVisitor(
+    return WTF::switchOn(from.value,
         [&]<CSSValueID C, typename T>(const FunctionNotation<C, T>& fromValue) -> FilterValue {
             return Style::blend(fromValue, FunctionNotation<C, T> { T::passthroughForInterpolation() }, fromStyle, toStyle, context);
         },
         [](const auto&) -> FilterValue {
             RELEASE_ASSERT_NOT_REACHED();
         }
-    ), from.value);
+    );
 }
 
 template<typename FilterValue>
 auto blendFilterValueToOnly(const FilterValue& to, const Style::ComputedStyle& fromStyle, const Style::ComputedStyle& toStyle, const BlendingContext& context) -> FilterValue
 {
-    return WTF::visit(WTF::makeVisitor(
+    return WTF::switchOn(to.value,
         [&]<CSSValueID C, typename T>(const FunctionNotation<C, T>& toValue) -> FilterValue {
             return Style::blend(FunctionNotation<C, T> { T::passthroughForInterpolation() }, toValue, fromStyle, toStyle, context);
         },
         [](const auto&) -> FilterValue {
             RELEASE_ASSERT_NOT_REACHED();
         }
-    ), to.value);
+    );
 }
 
 template<typename FilterList>
@@ -143,5 +143,4 @@ auto blendFilterLists(const FilterList& from, const FilterList& to, const Style:
     };
 }
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

@@ -48,7 +48,7 @@
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
-namespace JSC { namespace Wasm {
+namespace JSC::Wasm {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(TypeInformation);
 
@@ -64,9 +64,8 @@ void StorageType::dump(PrintStream& out) const
 
 RefPtr<RTT> RTT::tryCreateFunction(bool isFinalType, RTTFunctionPayload&& payload)
 {
-    auto result = tryFastMalloc(allocationSize(std::max(1u, inlinedDisplaySize)));
-    void* memory = nullptr;
-    if (!result.getValue(memory))
+    void* memory = Malloc::tryMalloc(allocationSize(std::max(1u, inlinedDisplaySize)));
+    if (!memory)
         return nullptr;
     return adoptRef(new (NotNull, memory) RTT(RTTKind::Function, isFinalType, /*fieldCount*/ 0, WTF::move(payload)));
 }
@@ -74,9 +73,8 @@ RefPtr<RTT> RTT::tryCreateFunction(bool isFinalType, RTTFunctionPayload&& payloa
 RefPtr<RTT> RTT::tryCreateFunction(const RTT& supertype, bool isFinalType, RTTFunctionPayload&& payload)
 {
     unsigned allocationCount = std::max(supertype.displaySizeExcludingThis() + 2, inlinedDisplaySize);
-    auto result = tryFastMalloc(allocationSize(allocationCount));
-    void* memory = nullptr;
-    if (!result.getValue(memory))
+    void* memory = Malloc::tryMalloc(allocationSize(allocationCount));
+    if (!memory)
         return nullptr;
     return adoptRef(new (NotNull, memory) RTT(RTTKind::Function, supertype, isFinalType, /*fieldCount*/ 0, WTF::move(payload)));
 }
@@ -84,9 +82,8 @@ RefPtr<RTT> RTT::tryCreateFunction(const RTT& supertype, bool isFinalType, RTTFu
 RefPtr<RTT> RTT::tryCreateStruct(bool isFinalType, RTTStructPayload&& payload)
 {
     StructFieldCount fieldCount = payload.fieldCount();
-    auto result = tryFastMalloc(allocationSize(std::max(1u, inlinedDisplaySize)));
-    void* memory = nullptr;
-    if (!result.getValue(memory))
+    void* memory = Malloc::tryMalloc(allocationSize(std::max(1u, inlinedDisplaySize)));
+    if (!memory)
         return nullptr;
     return adoptRef(new (NotNull, memory) RTT(RTTKind::Struct, isFinalType, fieldCount, WTF::move(payload)));
 }
@@ -95,18 +92,16 @@ RefPtr<RTT> RTT::tryCreateStruct(const RTT& supertype, bool isFinalType, RTTStru
 {
     StructFieldCount fieldCount = payload.fieldCount();
     unsigned allocationCount = std::max(supertype.displaySizeExcludingThis() + 2, inlinedDisplaySize);
-    auto result = tryFastMalloc(allocationSize(allocationCount));
-    void* memory = nullptr;
-    if (!result.getValue(memory))
+    void* memory = Malloc::tryMalloc(allocationSize(allocationCount));
+    if (!memory)
         return nullptr;
     return adoptRef(new (NotNull, memory) RTT(RTTKind::Struct, supertype, isFinalType, fieldCount, WTF::move(payload)));
 }
 
 RefPtr<RTT> RTT::tryCreateArray(bool isFinalType, RTTArrayPayload&& payload)
 {
-    auto result = tryFastMalloc(allocationSize(std::max(1u, inlinedDisplaySize)));
-    void* memory = nullptr;
-    if (!result.getValue(memory))
+    void* memory = Malloc::tryMalloc(allocationSize(std::max(1u, inlinedDisplaySize)));
+    if (!memory)
         return nullptr;
     return adoptRef(new (NotNull, memory) RTT(RTTKind::Array, isFinalType, /*fieldCount*/ 0, WTF::move(payload)));
 }
@@ -114,9 +109,8 @@ RefPtr<RTT> RTT::tryCreateArray(bool isFinalType, RTTArrayPayload&& payload)
 RefPtr<RTT> RTT::tryCreateArray(const RTT& supertype, bool isFinalType, RTTArrayPayload&& payload)
 {
     unsigned allocationCount = std::max(supertype.displaySizeExcludingThis() + 2, inlinedDisplaySize);
-    auto result = tryFastMalloc(allocationSize(allocationCount));
-    void* memory = nullptr;
-    if (!result.getValue(memory))
+    void* memory = Malloc::tryMalloc(allocationSize(allocationCount));
+    if (!memory)
         return nullptr;
     return adoptRef(new (NotNull, memory) RTT(RTTKind::Array, supertype, isFinalType, /*fieldCount*/ 0, WTF::move(payload)));
 }
@@ -280,7 +274,7 @@ TypeInformation::TypeInformation()
     // (whose RTT is m_Void_Externref) matches a wasm module's imported
     // `(tag (param externref))` whose RTT comes from the canonical recgroup
     // table.
-    m_Void_Externref = canonicalizeStandaloneRTTImpl(typeDefinitionForFunction({ }, { externrefType() }));
+    lazyInitialize(m_Void_Externref, canonicalizeStandaloneRTTImpl(typeDefinitionForFunction({ }, { externrefType() })));
 }
 
 // Returns a Ref to an external (already-canonical) RTT referenced by this Type,
@@ -312,7 +306,7 @@ RefPtr<const RTT> TypeInformation::extractExternalRTT(Type type)
 using EncodedRef = Variant<ProjectionIndex, const RTT*>;
 
 template<typename IntraLookup>
-inline EncodedRef encodeRef(const RTT* rtt, IntraLookup&& intra)
+inline EncodedRef encodeRef(const RTT* rtt, NOESCAPE const IntraLookup& intra)
 {
     if (auto idx = intra(rtt))
         return EncodedRef { static_cast<ProjectionIndex>(*idx) };
@@ -320,7 +314,7 @@ inline EncodedRef encodeRef(const RTT* rtt, IntraLookup&& intra)
 }
 
 template<typename IntraLookup>
-inline EncodedRef encodeRef(Type type, IntraLookup&& intra)
+inline EncodedRef encodeRef(Type type, NOESCAPE const IntraLookup& intra)
 {
     ASSERT(isRefWithTypeIndex(type));
     return encodeRef(std::bit_cast<const RTT*>(type.index()), intra);
@@ -337,7 +331,7 @@ inline unsigned hashEncodedRef(EncodedRef r)
 }
 
 template<typename IntraLookup>
-inline unsigned hashType(Type type, IntraLookup&& intra)
+inline unsigned hashType(Type type, NOESCAPE const IntraLookup& intra)
 {
     unsigned h = WTF::IntHash<uint8_t>::hash(static_cast<uint8_t>(type.kind()));
     if (isRefWithTypeIndex(type))
@@ -353,7 +347,7 @@ inline unsigned hashType(Type type, IntraLookup&& intra)
 }
 
 template<typename IntraLookupA, typename IntraLookupB>
-inline bool equalTypes(Type a, IntraLookupA&& aIntra, Type b, IntraLookupB&& bIntra)
+inline bool equalTypes(Type a, NOESCAPE const IntraLookupA& aIntra, Type b, NOESCAPE const IntraLookupB& bIntra)
 {
     if (a.kind() != b.kind())
         return false;
@@ -366,7 +360,7 @@ inline bool equalTypes(Type a, IntraLookupA&& aIntra, Type b, IntraLookupB&& bIn
 }
 
 template<typename IntraLookup>
-inline unsigned hashFieldType(FieldType field, IntraLookup&& intra)
+inline unsigned hashFieldType(FieldType field, NOESCAPE const IntraLookup& intra)
 {
     unsigned h = static_cast<unsigned>(field.mutability);
     if (field.type.is<PackedType>())
@@ -377,7 +371,7 @@ inline unsigned hashFieldType(FieldType field, IntraLookup&& intra)
 }
 
 template<typename IntraLookupA, typename IntraLookupB>
-inline bool equalFieldTypes(FieldType a, IntraLookupA&& aIntra, FieldType b, IntraLookupB&& bIntra)
+inline bool equalFieldTypes(FieldType a, NOESCAPE const IntraLookupA& aIntra, FieldType b, NOESCAPE const IntraLookupB& bIntra)
 {
     if (a.mutability != b.mutability)
         return false;
@@ -389,7 +383,7 @@ inline bool equalFieldTypes(FieldType a, IntraLookupA&& aIntra, FieldType b, Int
 }
 
 template<typename IntraLookup>
-unsigned hashRTTForRecGroup(const RTT& rtt, IntraLookup&& intra)
+unsigned hashRTTForRecGroup(const RTT& rtt, NOESCAPE const IntraLookup& intra)
 {
     if (unsigned hash = rtt.hashMayBeEmpty())
         return hash;
@@ -429,7 +423,7 @@ unsigned hashRTTForRecGroup(const RTT& rtt, IntraLookup&& intra)
 }
 
 template<typename IntraLookupA, typename IntraLookupB>
-bool equalRTTsForRecGroup(const RTT& a, IntraLookupA&& aIntra, const RTT& b, IntraLookupB&& bIntra)
+bool equalRTTsForRecGroup(const RTT& a, NOESCAPE const IntraLookupA& aIntra, const RTT& b, NOESCAPE const IntraLookupB& bIntra)
 {
     // Cheap rejects first: kind / is_final / display depth / per-kind arity.
     if (a.kind() != b.kind())
@@ -744,11 +738,14 @@ Ref<const RTT> TypeInformation::canonicalizeSingleton(TypeSectionState* state, R
 
 Vector<Ref<const RTT>> TypeInformation::canonicalizeRecursionGroupImpl(TypeSectionState* state, const RecursionGroup* recursionGroup, Vector<Ref<const RTT>>&& candidateRTTs)
 {
-    // Size 1 is legal here: a `(rec (<single recursive type>))` -- typeCount==1
-    // with self-references -- takes the multi-member path because the singleton
-    // fast path in parseRecursionGroup only handles the non-recursive case.
-    // The loop/HashSet logic below is correct for any size >= 1.
-    ASSERT(!candidateRTTs.isEmpty());
+    // A one-type group is a singleton, same as the shorthand form. The
+    // recursion-group table is only groups of two or more.
+    if (candidateRTTs.size() == 1) {
+        Vector<Ref<const RTT>> canonicalRTTs;
+        canonicalRTTs.append(canonicalizeSingletonImpl(state, recursionGroup, candidateRTTs.takeLast()));
+        return canonicalRTTs;
+    }
+    ASSERT(candidateRTTs.size() > 1);
 
     auto candidateGroup = RTTGroup::create(WTF::move(candidateRTTs));
     for (uint32_t i = 0; i < candidateGroup->size(); ++i) {
@@ -1033,7 +1030,7 @@ size_t TypeInformation::canonicalTypeCount()
     return info.m_canonicalRecursionGroups.size() + info.m_canonicalSingletonGroups.size();
 }
 
-bool NODELETE Type::definitelyIsCellOrNull() const
+NODELETE bool Type::definitelyIsCellOrNull() const
 {
     if (!isRefType(*this))
         return false;
@@ -1104,7 +1101,7 @@ void RTT::ensureArgumINTBytecode(const CallInformation& callCC) const
     constexpr static int NUM_ARGUMINT_GPRS = 8;
     constexpr static int NUM_ARGUMINT_FPRS = 8;
 
-    ASSERT_UNUSED(NUM_ARGUMINT_GPRS, wasmCallingConvention().jsrArgs.size() <= NUM_ARGUMINT_GPRS);
+    ASSERT_UNUSED(NUM_ARGUMINT_GPRS, wasmCallingConvention().gprArgs.size() <= NUM_ARGUMINT_GPRS);
     ASSERT_UNUSED(NUM_ARGUMINT_FPRS, wasmCallingConvention().fprArgs.size() <= NUM_ARGUMINT_FPRS);
 
     m_argumINTBytecode.ensure([&] {
@@ -1118,8 +1115,8 @@ void RTT::ensureArgumINTBytecode(const CallInformation& callCC) const
                 const ValueLocation& loc = argLoc.location;
 
                 if (loc.isGPR()) {
-                    ASSERT_UNUSED(NUM_ARGUMINT_GPRS, GPRInfo::toArgumentIndex(loc.jsr().gpr()) < NUM_ARGUMINT_GPRS);
-                    return static_cast<uint8_t>(IPInt::ArgumINTBytecode::ArgGPR) + GPRInfo::toArgumentIndex(loc.jsr().gpr());
+                    ASSERT_UNUSED(NUM_ARGUMINT_GPRS, GPRInfo::toArgumentIndex(loc.gpr()) < NUM_ARGUMINT_GPRS);
+                    return static_cast<uint8_t>(IPInt::ArgumINTBytecode::ArgGPR) + GPRInfo::toArgumentIndex(loc.gpr());
                 }
 
                 if (loc.isFPR()) {
@@ -1151,7 +1148,7 @@ void RTT::ensureUINTBytecode(const CallInformation& returnCC) const
     // uINT: the interpreter smaller than mINT
     constexpr static int NUM_UINT_GPRS = 8;
     constexpr static int NUM_UINT_FPRS = 8;
-    ASSERT_UNUSED(NUM_UINT_GPRS, wasmCallingConvention().jsrArgs.size() <= NUM_UINT_GPRS);
+    ASSERT_UNUSED(NUM_UINT_GPRS, wasmCallingConvention().gprArgs.size() <= NUM_UINT_GPRS);
     ASSERT_UNUSED(NUM_UINT_FPRS, wasmCallingConvention().fprArgs.size() <= NUM_UINT_FPRS);
 
     m_uINTBytecode.ensure([&] {
@@ -1167,8 +1164,8 @@ void RTT::ensureUINTBytecode(const CallInformation& returnCC) const
             const ValueLocation& loc = argLoc.location;
 
             if (loc.isGPR()) {
-                ASSERT_UNUSED(NUM_UINT_GPRS, GPRInfo::toArgumentIndex(loc.jsr().gpr()) < NUM_UINT_GPRS);
-                return static_cast<uint8_t>(IPInt::UINTBytecode::RetGPR) + GPRInfo::toArgumentIndex(loc.jsr().gpr());
+                ASSERT_UNUSED(NUM_UINT_GPRS, GPRInfo::toArgumentIndex(loc.gpr()) < NUM_UINT_GPRS);
+                return static_cast<uint8_t>(IPInt::UINTBytecode::RetGPR) + GPRInfo::toArgumentIndex(loc.gpr());
             }
 
             if (loc.isFPR()) {
@@ -1212,7 +1209,7 @@ static Vector<uint8_t, 16> buildCallArgumentBytecode(const CallInformation& call
 {
     constexpr static int NUM_MINT_CALL_GPRS = 8;
     constexpr static int NUM_MINT_CALL_FPRS = 8;
-    ASSERT_UNUSED(NUM_MINT_CALL_GPRS, wasmCallingConvention().jsrArgs.size() <= NUM_MINT_CALL_GPRS);
+    ASSERT_UNUSED(NUM_MINT_CALL_GPRS, wasmCallingConvention().gprArgs.size() <= NUM_MINT_CALL_GPRS);
     ASSERT_UNUSED(NUM_MINT_CALL_FPRS, wasmCallingConvention().fprArgs.size() <= NUM_MINT_CALL_FPRS);
 
     auto toBytecodeUint8 = [](IPInt::CallArgumentBytecode bytecode) {
@@ -1240,8 +1237,8 @@ static Vector<uint8_t, 16> buildCallArgumentBytecode(const CallInformation& call
             const ValueLocation& loc = argLoc.location;
 
             if (loc.isGPR()) {
-                ASSERT_UNUSED(NUM_MINT_CALL_GPRS, GPRInfo::toArgumentIndex(loc.jsr().gpr()) < NUM_MINT_CALL_GPRS);
-                return static_cast<uint8_t>(IPInt::CallArgumentBytecode::ArgumentGPR) + GPRInfo::toArgumentIndex(loc.jsr().gpr());
+                ASSERT_UNUSED(NUM_MINT_CALL_GPRS, GPRInfo::toArgumentIndex(loc.gpr()) < NUM_MINT_CALL_GPRS);
+                return static_cast<uint8_t>(IPInt::CallArgumentBytecode::ArgumentGPR) + GPRInfo::toArgumentIndex(loc.gpr());
             }
 
             if (loc.isFPR()) {
@@ -1285,7 +1282,7 @@ static intptr_t buildCallResultBytecode(Vector<uint8_t, 16>& results, const Call
 {
     constexpr static int NUM_MINT_RET_GPRS = 8;
     constexpr static int NUM_MINT_RET_FPRS = 8;
-    ASSERT_UNUSED(NUM_MINT_RET_GPRS, wasmCallingConvention().jsrArgs.size() <= NUM_MINT_RET_GPRS);
+    ASSERT_UNUSED(NUM_MINT_RET_GPRS, wasmCallingConvention().gprArgs.size() <= NUM_MINT_RET_GPRS);
     ASSERT_UNUSED(NUM_MINT_RET_FPRS, wasmCallingConvention().fprArgs.size() <= NUM_MINT_RET_FPRS);
 
     intptr_t firstStackResultSPOffset = 0;
@@ -1298,8 +1295,8 @@ static intptr_t buildCallResultBytecode(Vector<uint8_t, 16>& results, const Call
             const ValueLocation& loc = argLoc.location;
 
             if (loc.isGPR()) {
-                ASSERT_UNUSED(NUM_MINT_RET_GPRS, GPRInfo::toArgumentIndex(loc.jsr().payloadGPR()) < NUM_MINT_RET_GPRS);
-                return static_cast<uint8_t>(IPInt::CallResultBytecode::ResultGPR) + GPRInfo::toArgumentIndex(loc.jsr().gpr());
+                ASSERT_UNUSED(NUM_MINT_RET_GPRS, GPRInfo::toArgumentIndex(loc.gpr()) < NUM_MINT_RET_GPRS);
+                return static_cast<uint8_t>(IPInt::CallResultBytecode::ResultGPR) + GPRInfo::toArgumentIndex(loc.gpr());
             }
 
             if (loc.isFPR()) {
@@ -1382,7 +1379,7 @@ void RTT::ensureTailCallBytecode() const
     });
 }
 
-} } // namespace JSC::Wasm
+} // namespace JSC::Wasm
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 

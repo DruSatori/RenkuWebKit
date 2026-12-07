@@ -54,11 +54,13 @@
 #import <WebCore/DataDetectorType.h>
 #import <WebCore/ElementTargetingTypes.h>
 #import <WebCore/ICUSearcher.h>
+#import <WebCore/Region.h>
 #import <WebCore/ShareableBitmap.h>
 #import <WebCore/SharedMemory.h>
 #import <WebCore/TextExtractionTypes.h>
 #import <WebCore/TextIndicator.h>
 #import <wtf/BlockPtr.h>
+#import <wtf/Borrow.h>
 #import <wtf/Box.h>
 #import <wtf/CallbackAggregator.h>
 #import <wtf/Scope.h>
@@ -68,6 +70,56 @@
 #import <wtf/cocoa/VectorCocoa.h>
 
 constexpr Seconds defaultInteractionPresentationUpdateTimeout = 100_ms;
+constexpr Seconds filterRulesRequestTimeout = 1_s;
+
+constexpr auto staleNodeIdentifierGuidance = " The page changed since this uid was last observed; re-extract the page and retry with a current uid."_s;
+
+namespace WebKit {
+
+struct ConnectedRemapCandidate {
+    Ref<WebKit::WebFrameProxy> frame;
+    WebCore::NodeIdentifier nodeIdentifier;
+};
+
+} // namespace WebKit
+
+static String noteForRemappedStaleNode(const String& requestedIdentifier)
+{
+    return makeString("Note: the targeted node (uid="_s, requestedIdentifier, ") was stale from an earlier page state and was automatically re-resolved to the current matching element."_s);
+}
+
+static void findFirstConnectedRemapCandidate(WebKit::WebPageProxy& page, const Vector<String>& candidateIdentifiers, CompletionHandler<void(std::optional<WebKit::ConnectedRemapCandidate>&&)>&& completion)
+{
+    RefPtr<WebKit::WebFrameProxy> frameToQuery;
+    Vector<WebCore::NodeIdentifier> nodeIdentifiers;
+    for (auto& candidateIdentifier : borrow(candidateIdentifiers)) {
+        auto candidate = WebKit::parseExtractedNodeInfo(candidateIdentifier);
+        if (!candidate)
+            continue;
+
+        RefPtr candidateFrame = WebKit::WebFrameProxy::webFrame(candidate->frameIdentifier) ?: page.mainFrame();
+        if (!candidateFrame)
+            continue;
+
+        if (!frameToQuery)
+            frameToQuery = candidateFrame;
+        else if (frameToQuery != candidateFrame)
+            continue;
+
+        nodeIdentifiers.append(candidate->nodeIdentifier);
+    }
+
+    if (!frameToQuery || nodeIdentifiers.isEmpty())
+        return completion({ });
+
+    Ref frame = frameToQuery.releaseNonNull();
+    frame->findFirstConnectedNode(WTF::move(nodeIdentifiers), [frame, completion = WTF::move(completion)](auto nodeIdentifier) mutable {
+        if (!nodeIdentifier)
+            return completion({ });
+
+        completion(WebKit::ConnectedRemapCandidate { WTF::move(frame), *nodeIdentifier });
+    });
+}
 
 #if PLATFORM(IOS_FAMILY)
 namespace ForcedDisplayRefreshProperties {
@@ -111,16 +163,16 @@ static std::optional<WebCore::NodeIdentifier> activeContextMenuTargetNodeIdentif
         return completionHandler(nil, [NSError errorWithDomain:WKErrorDomain code:WKErrorWebViewInvalidated userInfo:nil]);
 
     webFrame->takeSnapshotOfNode(info.identifier, [completionHandler = makeBlockPtr(completionHandler)](auto&& handle) {
-        auto makeUnknownError = [] {
+        auto makeUnknownError = []() -> RetainPtr<NSError> {
             return [NSError errorWithDomain:WKErrorDomain code:WKErrorUnknown userInfo:nil];
         };
 
         if (!handle)
-            return completionHandler(nil, makeUnknownError());
+            return completionHandler(nil, makeUnknownError().get());
 
         RefPtr bitmap = WebCore::ShareableBitmap::create(WTF::move(*handle), WebCore::SharedMemory::Protection::ReadOnly);
         if (!bitmap)
-            return completionHandler(nil, makeUnknownError());
+            return completionHandler(nil, makeUnknownError().get());
 
         RetainPtr cgImage = bitmap->createPlatformImage();
 #if PLATFORM(MAC)
@@ -167,10 +219,13 @@ static std::optional<WebCore::NodeIdentifier> activeContextMenuTargetNodeIdentif
 @end
 
 @interface WKWebView (WKTextExtractionInternal)
-- (void)_describeInteraction:(WebCore::TextExtraction::Interaction)interaction inFrame:(RefPtr<WebKit::WebFrameProxy>)targetFrame nodeIdentifier:(const String&)nodeIdentifier staleNodeNote:(const String&)staleNodeNote shouldResolveStaleNodeIdentifier:(BOOL)shouldResolveStaleNodeIdentifier completionHandler:(void (^)(NSString *, NSError *))completionHandler;
+- (void)_describeInteraction:(WebCore::TextExtraction::Interaction)interaction inFrame:(RefPtr<WebKit::WebFrameProxy>)targetFrame staleNodeResolution:(const WebKit::StaleNodeResolutionState&)staleNodeResolution completionHandler:(void (^)(NSString *, NSError *))completionHandler;
+- (void)_retryInteractionWithConnectedRemapCandidate:(WebCore::TextExtraction::Interaction)interaction actionType:(_WKTextExtractionAction)actionType requestedNodeIdentifier:(const String&)requestedIdentifier remapCandidates:(const Vector<String>&)remapCandidates failureDescription:(const String&)failureDescription completionHandler:(void(^)(_WKTextExtractionInteractionResult *))completionHandler;
+- (void)_retryDescribingInteractionWithConnectedRemapCandidate:(WebCore::TextExtraction::Interaction)interaction requestedNodeIdentifier:(const String&)requestedIdentifier remapCandidates:(const Vector<String>&)remapCandidates completionHandler:(void (^)(NSString *, NSError *))completionHandler;
 - (Vector<String>)_activeNativeMenuItemTitles;
-#if PLATFORM(MAC)
-- (RetainPtr<NSPopUpButtonCell>)_activePopupButtonCell;
+- (BOOL)_hasActiveNativeMenu;
+#if ENABLE(TEXT_EXTRACTION_FILTER) && HAVE(VISION)
+- (void)_recognizeTextInCanvasesAndImagesInResult:(WebCore::TextExtraction::Result&&)result completionHandler:(CompletionHandler<void(std::optional<WebCore::TextExtraction::Result>&&)>&&)completionHandler;
 #endif
 @end
 
@@ -208,22 +263,18 @@ static Vector<std::pair<String, String>> extractReplacementStrings(_WKTextExtrac
     return result;
 }
 
-#if USE(APPLE_INTERNAL_SDK) || (!PLATFORM(WATCHOS) && !PLATFORM(APPLETV))
-
 static String applyReplacementsToDescription(const String& description, const Vector<String>& stringsToValidate, const Vector<std::pair<String, String>>& replacementStrings)
 {
     if (replacementStrings.isEmpty())
         return description;
 
     auto result = description;
-    for (auto& string : stringsToValidate) {
+    for (auto& string : borrow(stringsToValidate)) {
         if (auto replaced = WebKit::applyReplacements(string, replacementStrings); replaced != string)
             result = makeStringByReplacingAll(result, string, WTF::move(replaced));
     }
     return result;
 }
-
-#endif // USE(APPLE_INTERNAL_SDK) || (!PLATFORM(WATCHOS) && !PLATFORM(APPLETV))
 
 static WebKit::TextExtractionOutputFormat textExtractionOutputFormat(_WKTextExtractionConfiguration *configuration)
 {
@@ -244,21 +295,32 @@ static WebKit::TextExtractionOutputFormat textExtractionOutputFormat(_WKTextExtr
     }
 }
 
-#if USE(APPLE_INTERNAL_SDK) || (!PLATFORM(WATCHOS) && !PLATFORM(APPLETV))
-- (void)_ensureTextExtractionFilterRulesWithCompletionHandler:(CompletionHandler<void()>&&)completionHandler
+static bool shouldRecognizeOnlyTextWithUncertainVisibility(_WKTextExtractionConfiguration *configuration, bool allowFiltering)
+{
+    return allowFiltering
+        && (configuration.filterOptions & _WKTextExtractionFilterTextRecognition)
+        && configuration.textRecognitionPolicy == _WKTextExtractionTextRecognitionPolicyTextWithUncertainVisibility;
+}
+
+- (void)_fetchTextExtractionFilterRulesIfNeededWithCompletionHandler:(CompletionHandler<void()>&&)completionHandler
 {
     _page->hasTextExtractionFilterRules([completionHandler = WTF::move(completionHandler), weakSelf = WeakObjCPtr<WKWebView>(self)](bool hasRules) mutable {
         if (hasRules)
             return completionHandler();
 
-        WebKit::requestTextExtractionFilterRuleData([completionHandler = WTF::move(completionHandler), weakSelf](auto&& data) mutable {
+        Ref aggregator = EagerCallbackAggregator<void()>::create(WTF::move(completionHandler));
+
+        WebKit::requestTextExtractionFilterRuleData([aggregator, weakSelf](auto&& data) {
             if (RetainPtr strongSelf = weakSelf.get())
                 strongSelf->_page->updateTextExtractionFilterRules(WTF::move(data));
-            completionHandler();
+            aggregator.get()();
+        });
+
+        RunLoop::mainSingleton().dispatchAfter(filterRulesRequestTimeout, [aggregator] {
+            aggregator.get()();
         });
     });
 }
-#endif // USE(APPLE_INTERNAL_SDK) || (!PLATFORM(WATCHOS) && !PLATFORM(APPLETV))
 
 - (void)_extractDebugTextWithConfigurationWithoutUpdatingFilterRules:(_WKTextExtractionConfiguration *)configuration assertionScope:(UniqueRef<WebKit::TextExtractionAssertionScope>&&)assertionScope completionHandler:(void(^)(_WKTextExtractionResult *))completionHandler
 {
@@ -266,6 +328,9 @@ static WebKit::TextExtractionOutputFormat textExtractionOutputFormat(_WKTextExtr
     bool filterUsingClassifier = allowFiltering && configuration.filterOptions & _WKTextExtractionFilterClassifier;
     bool filterHiddenText = allowFiltering && configuration.filterOptions & _WKTextExtractionFilterTextRecognition;
     bool filterUsingRules = allowFiltering && configuration.filterOptions & _WKTextExtractionFilterRules;
+#if ENABLE(TEXT_EXTRACTION_FILTER)
+    bool recognizeOnlyTextWithUncertainVisibility = shouldRecognizeOnlyTextWithUncertainVisibility(configuration, allowFiltering);
+#endif
 
     static uint64_t nextTextExtractionTracingID = 0;
     auto currentTextExtractionTracingID = ++nextTextExtractionTracingID;
@@ -306,6 +371,9 @@ static WebKit::TextExtractionOutputFormat textExtractionOutputFormat(_WKTextExtr
         mainFrameIdentifier = mainFrame->frameID(),
         filterUsingClassifier,
         filterHiddenText,
+#if ENABLE(TEXT_EXTRACTION_FILTER)
+        recognizeOnlyTextWithUncertainVisibility,
+#endif
         filterUsingRules,
         includeURLs = configuration.includeURLs,
         includeRects = configuration.includeRects,
@@ -332,7 +400,7 @@ static WebKit::TextExtractionOutputFormat textExtractionOutputFormat(_WKTextExtr
 
         if (filterUsingClassifier) {
 #if ENABLE(TEXT_EXTRACTION_FILTER)
-            filterCallbacks.append([](auto& text, auto&&, auto&&) mutable {
+            filterCallbacks.append([](auto& text, auto&&, auto&&, auto) mutable {
                 WebKit::TextExtractionFilterPromise::Producer producer;
                 Ref promise = producer.promise();
 
@@ -349,9 +417,14 @@ static WebKit::TextExtractionOutputFormat textExtractionOutputFormat(_WKTextExtr
 
         if (filterHiddenText) {
 #if ENABLE(TEXT_EXTRACTION_FILTER)
-            filterCallbacks.append([strongSelf](auto& text, auto&& frameID, auto&& enclosingNodeID) mutable {
+            filterCallbacks.append([strongSelf, recognizeOnlyTextWithUncertainVisibility](auto& text, auto&& frameID, auto&& enclosingNodeID, auto visibility) mutable {
                 WebKit::TextExtractionFilterPromise::Producer producer;
                 Ref promise = producer.promise();
+
+                if (recognizeOnlyTextWithUncertainVisibility && visibility == WebCore::TextExtraction::TextVisibility::Evident) {
+                    producer.settle(String { text });
+                    return promise;
+                }
 
                 auto lines = text.splitAllowingEmptyEntries('\n');
                 auto components = Box<Vector<String>>::create();
@@ -364,7 +437,7 @@ static WebKit::TextExtractionOutputFormat textExtractionOutputFormat(_WKTextExtr
                 for (size_t index = 0; index < lines.size(); ++index) {
                     static constexpr auto minimumLengthForTextDetection = 100;
                     auto line = lines[index];
-                    if (line.length() < minimumLengthForTextDetection) {
+                    if (line.isEmpty() || (!recognizeOnlyTextWithUncertainVisibility && line.length() < minimumLengthForTextDetection)) {
                         components->at(index) = WTF::move(line);
                         continue;
                     }
@@ -381,7 +454,7 @@ static WebKit::TextExtractionOutputFormat textExtractionOutputFormat(_WKTextExtr
 
         if (filterUsingRules) {
 #if ENABLE(TEXT_EXTRACTION_FILTER)
-            filterCallbacks.append([page = strongSelf->_page](auto& text, auto&&, auto&&) mutable {
+            filterCallbacks.append([page = strongSelf->_page](auto& text, auto&&, auto&&, auto) mutable {
                 WebKit::TextExtractionFilterPromise::Producer producer;
                 Ref promise = producer.promise();
 
@@ -437,7 +510,7 @@ static WebKit::TextExtractionOutputFormat textExtractionOutputFormat(_WKTextExtr
                 strongSelf->_page->textExtractionCache().add(strongSelf->_page->currentURL(), WTF::move(lineContents));
 
             RetainPtr shortenedURLs = adoptNS([[NSMutableDictionary alloc] initWithCapacity:shortenedURLStrings.size()]);
-            for (auto& string : shortenedURLStrings) {
+            for (auto& string : borrow(shortenedURLStrings)) {
                 if (auto url = urlCache->urlForShortenedString(string); url.isValid()) {
                     if (RetainPtr nsURL = url.createNSURL())
                         [shortenedURLs setObject:nsURL.get() forKey:string.createNSString().get()];
@@ -454,7 +527,7 @@ static WebKit::TextExtractionOutputFormat textExtractionOutputFormat(_WKTextExtr
     }];
 }
 
-- (Expected<std::pair<RefPtr<WebKit::WebFrameProxy>, WebCore::TextExtraction::Interaction>, RetainPtr<NSString>>)_convertToWebCoreInteraction:(_WKTextExtractionInteraction *)wkInteraction nodeIdentifier:(const String&)nodeIdentifierString
+- (std::expected<std::pair<RefPtr<WebKit::WebFrameProxy>, WebCore::TextExtraction::Interaction>, RetainPtr<NSString>>)_convertToWebCoreInteraction:(_WKTextExtractionInteraction *)wkInteraction nodeIdentifier:(const String&)nodeIdentifierString
 {
     std::optional<WebCore::FrameIdentifier> frameIdentifier;
     WebCore::TextExtraction::Interaction interaction;
@@ -523,9 +596,8 @@ static WebKit::TextExtractionOutputFormat textExtractionOutputFormat(_WKTextExtr
     };
 }
 
-- (void)_performInteraction:(WebCore::TextExtraction::Interaction)interaction inFrame:(RefPtr<WebKit::WebFrameProxy>)targetFrame actionType:(_WKTextExtractionAction)actionType nodeIdentifier:(const String&)attemptedIdentifier staleNodeNote:(const String&)staleNodeNote shouldResolveStaleNodeIdentifier:(BOOL)shouldResolveStaleNodeIdentifier completionHandler:(void(^)(_WKTextExtractionInteractionResult *))completionHandler
+- (void)_performInteraction:(WebCore::TextExtraction::Interaction)interaction inFrame:(RefPtr<WebKit::WebFrameProxy>)targetFrame actionType:(_WKTextExtractionAction)actionType staleNodeResolution:(const WebKit::StaleNodeResolutionState&)staleNodeResolution completionHandler:(void(^)(_WKTextExtractionInteractionResult *))completionHandler
 {
-#if USE(APPLE_INTERNAL_SDK) || (!PLATFORM(WATCHOS) && !PLATFORM(APPLETV))
     RefPtr page = _page;
     if (!page || !targetFrame)
         return completionHandler(adoptNS([[_WKTextExtractionInteractionResult alloc] initWithErrorDescription:@"Web view is invalid" summary:nil interactedElementBounds:CGRectNull]));
@@ -547,9 +619,7 @@ static WebKit::TextExtractionOutputFormat textExtractionOutputFormat(_WKTextExtr
         weakPage = WeakPtr { *page },
         assertionScope = WTF::move(assertionScope),
         actionType,
-        attemptedIdentifier,
-        staleNodeNote,
-        shouldResolveStaleNodeIdentifier,
+        staleNodeResolution,
         interaction = WTF::move(interactionForRetry),
         presentationUpdateTimeout,
         completionHandler = makeBlockPtr(WTF::move(completionHandler))
@@ -557,23 +627,15 @@ static WebKit::TextExtractionOutputFormat textExtractionOutputFormat(_WKTextExtr
         RetainPtr strongSelf = weakSelf.get();
         RefPtr strongPage = weakPage.get();
 
-        if (!success && shouldResolveStaleNodeIdentifier && strongSelf && strongPage && !attemptedIdentifier.isEmpty()) {
-            auto resolved = strongPage->textExtractionCache().resolve(attemptedIdentifier);
+        if (!success && strongSelf && strongPage && !staleNodeResolution.requestedIdentifier.isEmpty() && !staleNodeResolution.didRemap()) {
+            auto resolved = strongPage->textExtractionCache().resolve(staleNodeResolution.requestedIdentifier);
             if (resolved.resolution == WebKit::TextExtractionCache::NodeResolution::Remapped) {
-                RELEASE_LOG(TextExtraction, "<%@: %p> Interaction failed; re-resolved stale node %" PUBLIC_LOG_STRING " to %" PUBLIC_LOG_STRING " and retrying", [strongSelf class], strongSelf.get(), attemptedIdentifier.utf8().data(), resolved.identifier.utf8().data());
-                auto note = makeString("Note: the targeted node (uid="_s, attemptedIdentifier, ") was stale from an earlier page state and was automatically re-resolved to the current matching element."_s);
-                RefPtr<WebKit::WebFrameProxy> retryFrame;
-                if (auto identifiers = WebKit::parseExtractedNodeInfo(resolved.identifier)) {
-                    interaction.nodeIdentifier = { WTF::move(identifiers->nodeIdentifier) };
-                    retryFrame = WebKit::WebFrameProxy::webFrame(WTF::move(identifiers->frameIdentifier));
-                }
-                if (!retryFrame)
-                    retryFrame = strongPage->mainFrame();
-                [strongSelf _performInteraction:WTF::move(interaction) inFrame:WTF::move(retryFrame) actionType:actionType nodeIdentifier:resolved.identifier staleNodeNote:note shouldResolveStaleNodeIdentifier:NO completionHandler:completionHandler.get()];
+                [strongSelf _retryInteractionWithConnectedRemapCandidate:WTF::move(interaction) actionType:actionType requestedNodeIdentifier:staleNodeResolution.requestedIdentifier remapCandidates:resolved.identifiers failureDescription:description completionHandler:completionHandler.get()];
                 return;
             }
-            if (resolved.resolution == WebKit::TextExtractionCache::NodeResolution::Stale || resolved.resolution == WebKit::TextExtractionCache::NodeResolution::Ambiguous)
-                description = makeString(description, " The page changed since this uid was last observed; re-extract the page and retry with a current uid."_s);
+
+            if (resolved.resolution != WebKit::TextExtractionCache::NodeResolution::Current && resolved.resolution != WebKit::TextExtractionCache::NodeResolution::Unknown)
+                description = makeString(description, staleNodeIdentifierGuidance);
         }
 
         RetainPtr<NSString> errorDescription;
@@ -584,8 +646,8 @@ static WebKit::TextExtractionOutputFormat textExtractionOutputFormat(_WKTextExtr
                 replacedDescription = applyReplacementsToDescription(description, stringsToValidate, strongSelf->_lastTextExtractionReplacementStrings);
 
             summary = replacedDescription.createNSString();
-            if (!staleNodeNote.isEmpty())
-                summary = adoptNS([[NSString alloc] initWithFormat:@"%@ %@", summary.get(), staleNodeNote.createNSString().get()]);
+            if (staleNodeResolution.didRemap())
+                summary = adoptNS([[NSString alloc] initWithFormat:@"%@ %@", summary.get(), staleNodeResolution.noteForCurrentAttempt.createNSString().get()]);
         } else
             errorDescription = description.createNSString();
 
@@ -622,7 +684,40 @@ static WebKit::TextExtractionOutputFormat textExtractionOutputFormat(_WKTextExtr
             aggregator.get()();
         });
     });
-#endif // USE(APPLE_INTERNAL_SDK) || (!PLATFORM(WATCHOS) && !PLATFORM(APPLETV))
+}
+
+- (void)_retryInteractionWithConnectedRemapCandidate:(WebCore::TextExtraction::Interaction)interaction actionType:(_WKTextExtractionAction)actionType requestedNodeIdentifier:(const String&)requestedIdentifier remapCandidates:(const Vector<String>&)remapCandidates failureDescription:(const String&)failureDescription completionHandler:(void(^)(_WKTextExtractionInteractionResult *))completionHandler
+{
+    auto reportStaleNode = [failureDescription, completionHandler = makeBlockPtr(completionHandler)] {
+        RetainPtr errorDescription = makeString(failureDescription, staleNodeIdentifierGuidance).createNSString();
+        completionHandler(adoptNS([[_WKTextExtractionInteractionResult alloc] initWithErrorDescription:errorDescription.get() summary:nil interactedElementBounds:CGRectNull]).get());
+    };
+
+    RefPtr page = _page;
+    if (!page)
+        return reportStaleNode();
+
+    findFirstConnectedRemapCandidate(*page, remapCandidates, [
+        weakSelf = WeakObjCPtr<WKWebView>(self),
+        actionType,
+        requestedIdentifier,
+        interaction = WTF::move(interaction),
+        reportStaleNode = WTF::move(reportStaleNode),
+        completionHandler = makeBlockPtr(completionHandler)
+    ](std::optional<WebKit::ConnectedRemapCandidate>&& candidate) mutable {
+        RetainPtr strongSelf = weakSelf.get();
+        if (!strongSelf || !candidate) {
+            RELEASE_LOG_ERROR(TextExtraction, "<%@: %p> Interaction failed; every node that uid=%" PUBLIC_LOG_STRING " could be re-resolved to is also stale", [strongSelf class], strongSelf.get(), makeUTF8CString(requestedIdentifier));
+            return reportStaleNode();
+        }
+
+        RELEASE_LOG(TextExtraction, "<%@: %p> Interaction failed; re-resolved stale node %" PUBLIC_LOG_STRING " to a connected node and retrying", [strongSelf class], strongSelf.get(), makeUTF8CString(requestedIdentifier));
+        interaction.nodeIdentifier = candidate->nodeIdentifier;
+        [strongSelf _performInteraction:WTF::move(interaction) inFrame:RefPtr { candidate->frame.ptr() } actionType:actionType staleNodeResolution:WebKit::StaleNodeResolutionState {
+            .requestedIdentifier = requestedIdentifier,
+            .noteForCurrentAttempt = noteForRemappedStaleNode(requestedIdentifier)
+        } completionHandler:completionHandler.get()];
+    });
 }
 
 - (void)_filterExtractedStringWithoutUpdatingFilterRules:(NSString *)string options:(_WKTextExtractionFilterOptions)options completionHandler:(void(^)(NSString *))completionHandler
@@ -643,7 +738,7 @@ static WebKit::TextExtractionOutputFormat textExtractionOutputFormat(_WKTextExtr
                 return;
             }
 
-            Ref promise = callbacks[index](text, std::nullopt, std::nullopt);
+            Ref promise = borrow(callbacks)[index](text, std::nullopt, std::nullopt, WebCore::TextExtraction::TextVisibility::Evident);
             promise->whenSettled(RunLoop::mainSingleton(), [text, protectedThis = Ref { *this }, index](auto&& result) mutable {
                 if (!result)
                     protectedThis->completion(@"");
@@ -657,7 +752,7 @@ static WebKit::TextExtractionOutputFormat textExtractionOutputFormat(_WKTextExtr
     applier->completion = makeBlockPtr(completionHandler);
 
     if (filterUsingClassifier) {
-        applier->callbacks.append([](auto& text, auto&&, auto&&) mutable {
+        applier->callbacks.append([](auto& text, auto&&, auto&&, auto) mutable {
             WebKit::TextExtractionFilterPromise::Producer producer;
 
             Ref promise = producer.promise();
@@ -673,7 +768,7 @@ static WebKit::TextExtractionOutputFormat textExtractionOutputFormat(_WKTextExtr
     }
 
     if (filterUsingRules) {
-        applier->callbacks.append([page = _page](auto& text, auto&&, auto&&) mutable {
+        applier->callbacks.append([page = _page](auto& text, auto&&, auto&&, auto) mutable {
             WebKit::TextExtractionFilterPromise::Producer producer;
 
             Ref promise = producer.promise();
@@ -691,13 +786,10 @@ static WebKit::TextExtractionOutputFormat textExtractionOutputFormat(_WKTextExtr
 #endif // ENABLE(TEXT_EXTRACTION_FILTER)
 }
 
-#if USE(APPLE_INTERNAL_SDK) || (!PLATFORM(WATCHOS) && !PLATFORM(APPLETV))
-
 static Vector<WebCore::JSHandleIdentifier> extractHandleIdentifiersOfNodesToSkip(Ref<WebKit::WebFrameProxy>&& frame, _WKTextExtractionConfiguration *configuration)
 {
-    Vector<WebCore::JSHandleIdentifier> nodes;
     RetainPtr nodesToSkip = [configuration nodesToSkip];
-    nodes.reserveInitialCapacity([nodesToSkip count]);
+    Vector<WebCore::JSHandleIdentifier> nodes(ReserveCapacityTag { }, [nodesToSkip count]);
     for (_WKJSHandle *handle in nodesToSkip.get()) {
         if (auto identifier = WebKit::jsHandleIdentifierInFrame(frame, handle))
             nodes.append(WTF::move(*identifier));
@@ -722,7 +814,7 @@ static HashMap<String, HashMap<WebCore::JSHandleIdentifier, String>> extractClie
     return result;
 }
 
-static OptionSet<WebCore::TextExtraction::EventListenerCategory> NODELETE coreEventListenerCategories(_WKTextExtractionEventListenerCategory categories)
+NODELETE static OptionSet<WebCore::TextExtraction::EventListenerCategory> coreEventListenerCategories(_WKTextExtractionEventListenerCategory categories)
 {
     OptionSet<WebCore::TextExtraction::EventListenerCategory> coreCategories;
     if (categories & _WKTextExtractionEventListenerCategoryClick)
@@ -740,7 +832,7 @@ static OptionSet<WebCore::TextExtraction::EventListenerCategory> NODELETE coreEv
 
 #if ENABLE(DATA_DETECTION)
 
-static OptionSet<WebCore::DataDetectorType> NODELETE coreDataDetectorTypes(_WKTextExtractionDataDetectorTypes types)
+NODELETE static OptionSet<WebCore::DataDetectorType> coreDataDetectorTypes(_WKTextExtractionDataDetectorTypes types)
 {
     OptionSet<WebCore::DataDetectorType> coreTypes;
     if (types & _WKTextExtractionDataDetectorMoney)
@@ -756,18 +848,98 @@ static OptionSet<WebCore::DataDetectorType> NODELETE coreDataDetectorTypes(_WKTe
 
 #endif // ENABLE(DATA_DETECTION)
 
-#endif // USE(APPLE_INTERNAL_SDK) || (!PLATFORM(WATCHOS) && !PLATFORM(APPLETV))
+#if ENABLE(TEXT_EXTRACTION_FILTER) && HAVE(VISION)
+static size_t countTextItemsWithUncertainVisibility(const WebCore::TextExtraction::Item& item)
+{
+    size_t count = 0;
+    if (auto* textData = std::get_if<WebCore::TextExtraction::TextItemData>(&item.data); textData && textData->visibility == WebCore::TextExtraction::TextVisibility::Uncertain)
+        count++;
+
+    for (auto& child : borrow(item.children))
+        count += countTextItemsWithUncertainVisibility(child);
+    return count;
+}
+
+- (void)_recognizeWordsInSnapshotOfRect:(CGRect)rectInWebView startTime:(MonotonicTime)startTime aggregator:(Ref<MainRunLoopCallbackAggregator>&&)aggregator
+{
+    protect(_page)->callAfterNextPresentationUpdate([rectInWebView, weakSelf = WeakObjCPtr<WKWebView>(self), aggregator = WTF::move(aggregator), startTime] mutable {
+        RetainPtr strongSelf = weakSelf.get();
+        if (!strongSelf)
+            return;
+
+        WebCore::FloatRect snapshotRect { rectInWebView };
+        if (CGRectIsNull(rectInWebView)) {
+#if PLATFORM(IOS_FAMILY)
+            snapshotRect = [strongSelf convertRect:[strongSelf->_contentView bounds] fromView:strongSelf->_contentView.get()];
+#else
+            auto scrollPosition = strongSelf->_page->mainFrameScrollPosition();
+            snapshotRect = NSMakeRect(-scrollPosition.x(), -scrollPosition.y(), strongSelf->_lastContentSize.width, strongSelf->_lastContentSize.height);
+#endif
+        }
+
+        WebCore::FloatSize bitmapSize { snapshotRect.width(), snapshotRect.height() };
+        bitmapSize.scale(strongSelf->_page->deviceScaleFactor());
+
+        static constexpr OptionSet snapshotOptions { WebKit::SnapshotOption::FullContentRect, WebKit::SnapshotOption::ExcludeSelectionHighlighting };
+
+        strongSelf->_page->takeSnapshot(WebCore::enclosingIntRect(snapshotRect), WebCore::expandedIntSize(bitmapSize), snapshotOptions, [weakSelf, aggregator = WTF::move(aggregator), startTime](CGImageRef image) mutable {
+            RetainPtr strongSelf = weakSelf.get();
+            if (!strongSelf)
+                return;
+
+            auto snapshotEndTime = MonotonicTime::now();
+            auto millisecondsSpent = (snapshotEndTime - startTime).milliseconds();
+            if (!image) {
+                RELEASE_LOG_ERROR(TextExtraction, "<%@: %p> • Failed to take full snapshot (%.0f ms)", [strongSelf class], strongSelf.get(), millisecondsSpent);
+                return;
+            }
+
+            RELEASE_LOG(TextExtraction, "<%@: %p> • Took full snapshot (%.0f ms)", [strongSelf class], strongSelf.get(), millisecondsSpent);
+            strongSelf->_textExtractionTextRecognitionCount++;
+            WebKit::recognizeText(image, WebKit::TextRecognitionLevel::Fast, [weakSelf, snapshotEndTime, aggregator = WTF::move(aggregator)](NSString *text, NSError *error) mutable {
+                RetainPtr strongSelf = weakSelf.get();
+                if (!strongSelf)
+                    return;
+
+                auto millisecondsSpent = (MonotonicTime::now() - snapshotEndTime).milliseconds();
+                if (error) {
+                    RELEASE_LOG_ERROR(TextExtraction, "<%@: %p> • Failed to recognize text in full snapshot: %@ (%.0f ms)", [strongSelf class], strongSelf.get(), error, millisecondsSpent);
+                    return;
+                }
+
+                __block HashSet<String> recognizedWords;
+                [text enumerateSubstringsInRange:NSMakeRange(0, text.length) options:NSStringEnumerationByWords usingBlock:^(NSString *word, NSRange, NSRange, BOOL *) {
+                    if (!word.length)
+                        return;
+
+                    recognizedWords.add(WebCore::foldQuoteMarks(word.lowercaseString));
+                }];
+                RELEASE_LOG(TextExtraction, "<%@: %p> • Recognized text in full snapshot (%.0f ms) - %u words", [strongSelf class], strongSelf.get(), millisecondsSpent, recognizedWords.size());
+                strongSelf->_textExtractionRecognizedWords = { WTF::move(recognizedWords) };
+            });
+        });
+    });
+}
+#endif // ENABLE(TEXT_EXTRACTION_FILTER) && HAVE(VISION)
 
 - (void)_requestTextExtractionInternal:(_WKTextExtractionConfiguration *)configuration completion:(CompletionHandler<void(std::optional<WebCore::TextExtraction::Result>&&)>&&)completion
 {
-#if USE(APPLE_INTERNAL_SDK) || (!PLATFORM(WATCHOS) && !PLATFORM(APPLETV))
     Ref preferences = _page->preferences();
-    if (!self._isValid || !preferences->textExtractionEnabled())
+    if (!self._isValid) {
+        RELEASE_LOG_ERROR(TextExtraction, "<%@: %p> Text extraction failed (web view invalid)", [self class], self);
         return completion({ });
+    }
+
+    if (!preferences->textExtractionEnabled()) {
+        RELEASE_LOG_ERROR(TextExtraction, "<%@: %p> Text extraction failed (not enabled)", [self class], self);
+        return completion({ });
+    }
 
     RefPtr mainFrame = _page->mainFrame();
-    if (!mainFrame)
+    if (!mainFrame) {
+        RELEASE_LOG_ERROR(TextExtraction, "<%@: %p> Text extraction failed (no main frame)", [self class], self);
         return completion({ });
+    }
 
     auto rectInWebView = configuration.targetRect;
     bool mergeParagraphs = configuration.mergeParagraphs;
@@ -785,6 +957,9 @@ static OptionSet<WebCore::DataDetectorType> NODELETE coreDataDetectorTypes(_WKTe
         return WebCore::TextExtraction::NodeIdentifierInclusion::None;
     }();
     bool skipNearlyTransparentContent = configuration.skipNearlyTransparentContent;
+    if (configuration.textRecognitionPolicy != _WKTextExtractionTextRecognitionPolicyAllText && !(configuration.filterOptions & _WKTextExtractionFilterTextRecognition))
+        RELEASE_LOG_ERROR(TextExtraction, "<%@: %p> Ignoring textRecognitionPolicy, since filterOptions does not include _WKTextExtractionFilterTextRecognition", [self class], self);
+    bool recognizeOnlyTextWithUncertainVisibility = shouldRecognizeOnlyTextWithUncertainVisibility(configuration, preferences->textExtractionFilterEnabled());
     auto rectInRootView = [&] -> std::optional<WebCore::FloatRect> {
         if (CGRectIsNull(rectInWebView))
             return std::nullopt;
@@ -802,21 +977,34 @@ static OptionSet<WebCore::DataDetectorType> NODELETE coreDataDetectorTypes(_WKTe
     std::optional<WebCore::NodeIdentifier> contextMenuTargetNodeIdentifier;
 #endif
 
+    auto targetNodeHandleIdentifierForFrame = [&](const WebKit::WebFrameProxy& frame) -> std::optional<WebCore::JSHandleIdentifier> {
+        if (!configuration.targetNode)
+            return std::nullopt;
+
+        if (!frame.isMainFrame() && configuration.targetNode->_ref->info().frameInfo.frameID != frame.frameID())
+            return std::nullopt;
+
+        return WebKit::jsHandleIdentifierInFrame(frame, configuration.targetNode);
+    };
+
     auto makeRequest = [&](Ref<WebKit::WebFrameProxy>&& frame) {
         return WebCore::TextExtraction::Request {
             .clientNodeAttributes = extractClientNodeAttributes(frame.copyRef(), configuration),
             .collectionRectInRootView = rectInRootView,
-            .targetNodeHandleIdentifier = WebKit::jsHandleIdentifierInFrame(frame, configuration.targetNode),
+            .targetNodeHandleIdentifier = targetNodeHandleIdentifierForFrame(frame),
             .handleIdentifiersOfNodesToSkip = extractHandleIdentifiersOfNodesToSkip(frame.copyRef(), configuration),
             .contextMenuTargetNodeIdentifier = contextMenuTargetNodeIdentifier,
             .mergeParagraphs = mergeParagraphs,
             .skipNearlyTransparentContent = skipNearlyTransparentContent,
+            .detectTextWithUncertainVisibility = recognizeOnlyTextWithUncertainVisibility,
             .nodeIdentifierInclusion = nodeIdentifierInclusion,
             .eventListenerCategories = coreEventListenerCategories(configuration.eventListenerCategories),
             .includeAccessibilityAttributes = !!configuration.includeAccessibilityAttributes,
             .includeTextInAutoFilledControls = !!configuration.includeTextInAutoFilledControls,
             .includeOffscreenPasswordFields = !!configuration.includeOffscreenPasswordFields,
             .includeTagName = !!configuration.includeTagName,
+            .includeSameOriginSubframes = !!configuration.includeSameOriginSubframes,
+            .includeClippedContent = !!configuration.includeClippedContent,
 #if ENABLE(DATA_DETECTION)
             .dataDetectorTypes = coreDataDetectorTypes(configuration.dataDetectorTypes),
 #endif
@@ -833,7 +1021,7 @@ static OptionSet<WebCore::DataDetectorType> NODELETE coreDataDetectorTypes(_WKTe
         if (!parentFrame)
             continue;
 
-        if (frame->isSameOriginAs(*parentFrame))
+        if (configuration.includeSameOriginSubframes && frame->isSameOriginAs(*parentFrame))
             continue;
 
         additionalFrames.add(frame.releaseNonNull());
@@ -843,31 +1031,66 @@ static OptionSet<WebCore::DataDetectorType> NODELETE coreDataDetectorTypes(_WKTe
     auto startTime = MonotonicTime::now();
     RELEASE_LOG(TextExtraction, "<%@: %p> Starting text extraction", [self class], self);
     auto results = Box<WebCore::TextExtraction::PageResults>::create();
-    auto aggregator = MainRunLoopCallbackAggregator::create([results, completion = WTF::move(completion)] mutable {
+    auto aggregator = MainRunLoopCallbackAggregator::create([
+        results,
+        strongSelf = protect(self),
+        completion = WTF::move(completion)
+#if ENABLE(TEXT_EXTRACTION_FILTER) && HAVE(VISION)
+        , recognizeOnlyTextWithUncertainVisibility
+        , rectInWebView
+        , startTime
+#endif
+    ] mutable {
         auto result = WebCore::TextExtraction::collatePageResults(WTF::move(*results));
         auto rootData = result.rootItem.dataAs<WebCore::TextExtraction::ScrollableItemData>();
-        if (!rootData || !rootData->isRoot)
+        if (!rootData) {
+            RELEASE_LOG_ERROR(TextExtraction, "<%@: %p> Text extraction failed (missing root item)", [strongSelf class], strongSelf.get());
             return completion(std::nullopt);
+        }
+
+        if (!rootData->isRoot) {
+            RELEASE_LOG_ERROR(TextExtraction, "<%@: %p> Text extraction failed (invalid root item)", [strongSelf class], strongSelf.get());
+            return completion(std::nullopt);
+        }
+
+#if ENABLE(TEXT_EXTRACTION_FILTER) && HAVE(VISION)
+        if (recognizeOnlyTextWithUncertainVisibility) {
+            static constexpr auto maximumTextItemsToValidateIndividually = 10;
+            if (!strongSelf->_textExtractionRecognizedWords && countTextItemsWithUncertainVisibility(result.rootItem) > maximumTextItemsToValidateIndividually) {
+                auto results = Box<WebCore::TextExtraction::Result>::create(WTF::move(result));
+                Ref afterRecognizingWords = MainRunLoopCallbackAggregator::create([weakSelf = WeakObjCPtr<WKWebView>(strongSelf.get()), results, completion = WTF::move(completion)] mutable {
+                    if (RetainPtr strongSelf = weakSelf.get())
+                        [strongSelf _recognizeTextInCanvasesAndImagesInResult:WTF::move(*results) completionHandler:WTF::move(completion)];
+                    else
+                        completion(WTF::move(*results));
+                });
+                return [strongSelf _recognizeWordsInSnapshotOfRect:rectInWebView startTime:startTime aggregator:WTF::move(afterRecognizingWords)];
+            }
+            return [strongSelf _recognizeTextInCanvasesAndImagesInResult:WTF::move(result) completionHandler:WTF::move(completion)];
+        }
+#endif
 
         completion(WTF::move(result));
     });
 
+    RELEASE_LOG(TextExtraction, "<%@: %p> • Requesting mainframe items", [self class], self);
     mainFrame->requestTextExtraction(makeRequest({ *mainFrame }), [weakSelf, startTime, aggregator, results](auto&& result) {
         RetainPtr strongSelf = weakSelf.get();
         if (!strongSelf)
             return;
 
-        RELEASE_LOG(TextExtraction, "<%@: %p> • Mainframe items received (%.0f ms)", [strongSelf class], strongSelf.get(), (MonotonicTime::now() - startTime).milliseconds());
+        RELEASE_LOG(TextExtraction, "<%@: %p> • Mainframe items received (%.0f ms) - total visible text: %u", [strongSelf class], strongSelf.get(), (MonotonicTime::now() - startTime).milliseconds(), result.visibleTextLength);
         results->mainFrameResult = WTF::move(result);
     });
 
     for (auto& frame : additionalFrames) {
+        RELEASE_LOG(TextExtraction, "<%@: %p> • Requesting subframe items for frame %" PRIu64, [self class], self, frame->frameID().toUInt64());
         frame->requestTextExtraction(makeRequest(frame.copyRef()), [weakSelf, startTime, frameID = frame->frameID(), aggregator, results](auto&& result) {
             RetainPtr strongSelf = weakSelf.get();
             if (!strongSelf)
                 return;
 
-            RELEASE_LOG(TextExtraction, "<%@: %p> • Subframe items received (%.0f ms)", [strongSelf class], strongSelf.get(), (MonotonicTime::now() - startTime).milliseconds());
+            RELEASE_LOG(TextExtraction, "<%@: %p> • Subframe items received for frame %" PRIu64 " (%.0f ms) - total visible text: %u", [strongSelf class], strongSelf.get(), frameID.toUInt64(), (MonotonicTime::now() - startTime).milliseconds(), result.visibleTextLength);
             auto addResult = results->subFrameResults.add(frameID, makeUniqueRef<WebCore::TextExtraction::Result>(WTF::move(result)));
             ASSERT_UNUSED(addResult, addResult.isNewEntry);
         });
@@ -876,78 +1099,22 @@ static OptionSet<WebCore::DataDetectorType> NODELETE coreDataDetectorTypes(_WKTe
     WebKit::TextExtractionTokenizer::singleton().prewarm();
 
 #if ENABLE(TEXT_EXTRACTION_FILTER) && HAVE(VISION)
-    if (!_textExtractionRecognizedWords && preferences->textExtractionFilterEnabled() && (configuration.filterOptions & _WKTextExtractionFilterTextRecognition)) {
-        protect(_page)->callAfterNextPresentationUpdate([rectInWebView, weakSelf, aggregator, startTime] mutable {
-            RetainPtr strongSelf = weakSelf.get();
-            if (!strongSelf)
-                return;
-
-            WebCore::FloatRect snapshotRect { rectInWebView };
-            if (CGRectIsNull(rectInWebView)) {
-#if PLATFORM(IOS_FAMILY)
-                snapshotRect = [strongSelf convertRect:[strongSelf->_contentView bounds] fromView:strongSelf->_contentView.get()];
-#else
-                auto scrollPosition = strongSelf->_page->mainFrameScrollPosition();
-                snapshotRect = NSMakeRect(-scrollPosition.x(), -scrollPosition.y(), strongSelf->_lastContentSize.width, strongSelf->_lastContentSize.height);
-#endif
-            }
-
-            WebCore::FloatSize bitmapSize { snapshotRect.width(), snapshotRect.height() };
-            bitmapSize.scale(strongSelf->_page->deviceScaleFactor());
-
-            static constexpr OptionSet snapshotOptions { WebKit::SnapshotOption::FullContentRect, WebKit::SnapshotOption::ExcludeSelectionHighlighting };
-
-            strongSelf->_page->takeSnapshot(WebCore::enclosingIntRect(snapshotRect), WebCore::expandedIntSize(bitmapSize), snapshotOptions, [weakSelf, aggregator = WTF::move(aggregator), startTime](CGImageRef image) mutable {
-                RetainPtr strongSelf = weakSelf.get();
-                if (!strongSelf)
-                    return;
-
-                auto snapshotEndTime = MonotonicTime::now();
-                auto millisecondsSpent = (snapshotEndTime - startTime).milliseconds();
-                if (!image) {
-                    RELEASE_LOG_ERROR(TextExtraction, "<%@: %p> • Failed to take full snapshot (%.0f ms)", [strongSelf class], strongSelf.get(), millisecondsSpent);
-                    return;
-                }
-
-                RELEASE_LOG(TextExtraction, "<%@: %p> • Took full snapshot (%.0f ms)", [strongSelf class], strongSelf.get(), millisecondsSpent);
-                WebKit::recognizeText(image, WebKit::TextRecognitionLevel::Fast, [weakSelf, snapshotEndTime, aggregator = WTF::move(aggregator)](NSString *text, NSError *error) mutable {
-                    RetainPtr strongSelf = weakSelf.get();
-                    if (!strongSelf)
-                        return;
-
-                    auto millisecondsSpent = (MonotonicTime::now() - snapshotEndTime).milliseconds();
-                    if (error) {
-                        RELEASE_LOG_ERROR(TextExtraction, "<%@: %p> • Failed to recognize text in full snapshot: %@ (%.0f ms)", [strongSelf class], strongSelf.get(), error, millisecondsSpent);
-                        return;
-                    }
-
-                    __block HashSet<String> recognizedWords;
-                    [text enumerateSubstringsInRange:NSMakeRange(0, text.length) options:NSStringEnumerationByWords usingBlock:^(NSString *word, NSRange, NSRange, BOOL *) {
-                        if (!word.length)
-                            return;
-
-                        recognizedWords.add(WebCore::foldQuoteMarks(word.lowercaseString));
-                    }];
-                    RELEASE_LOG(TextExtraction, "<%@: %p> • Recognized text in full snapshot (%.0f ms) - %u words", [strongSelf class], strongSelf.get(), millisecondsSpent, recognizedWords.size());
-                    strongSelf->_textExtractionRecognizedWords = { WTF::move(recognizedWords) };
-                });
-            });
-        });
-    }
+    if (!_textExtractionRecognizedWords && !recognizeOnlyTextWithUncertainVisibility && preferences->textExtractionFilterEnabled() && (configuration.filterOptions & _WKTextExtractionFilterTextRecognition))
+        [self _recognizeWordsInSnapshotOfRect:rectInWebView startTime:startTime aggregator:WTF::move(aggregator)];
 #endif // ENABLE(TEXT_EXTRACTION_FILTER) && HAVE(VISION)
-#endif // USE(APPLE_INTERNAL_SDK) || (!PLATFORM(WATCHOS) && !PLATFORM(APPLETV))
 }
 
 - (void)_requestTextExtraction:(_WKTextExtractionConfiguration *)configuration completionHandler:(void(^)(WKTextExtractionItem *))completionHandler
 {
-#if USE(APPLE_INTERNAL_SDK) || (!PLATFORM(WATCHOS) && !PLATFORM(APPLETV))
     [self _requestTextExtractionInternal:configuration completion:[completionHandler = makeBlockPtr(completionHandler), weakSelf = WeakObjCPtr<WKWebView>(self)](auto&& result) {
         RetainPtr strongSelf = weakSelf.get();
         if (!strongSelf)
             return completionHandler(nil);
 
-        if (!result)
+        if (!result) {
+            RELEASE_LOG_ERROR(TextExtraction, "<%@: %p> Failed to extract text (missing result)", [strongSelf class], strongSelf.get());
             return completionHandler(nil);
+        }
 
         RetainPtr rootItem = WebKit::createItem(WTF::move(result->rootItem), [strongSelf](auto& rectInRootView) -> WebCore::FloatRect {
 #if PLATFORM(IOS_FAMILY)
@@ -958,12 +1125,10 @@ static OptionSet<WebCore::DataDetectorType> NODELETE coreDataDetectorTypes(_WKTe
         });
         completionHandler(rootItem.get());
     }];
-#endif // USE(APPLE_INTERNAL_SDK) || (!PLATFORM(WATCHOS) && !PLATFORM(APPLETV))
 }
 
 - (void)_describeInteraction:(_WKTextExtractionInteraction *)wkInteraction completionHandler:(void (^)(NSString *, NSError *))completionHandler
 {
-#if USE(APPLE_INTERNAL_SDK) || (!PLATFORM(WATCHOS) && !PLATFORM(APPLETV))
     if (!self._isValid)
         return completionHandler(nil, [NSError errorWithDomain:WKErrorDomain code:WKErrorWebViewInvalidated userInfo:nil]);
 
@@ -980,18 +1145,14 @@ static OptionSet<WebCore::DataDetectorType> NODELETE coreDataDetectorTypes(_WKTe
     if (!targetFrame)
         return completionHandler(nil, [NSError errorWithDomain:WKErrorDomain code:WKErrorUnknown userInfo:nil]);
 
-#if PLATFORM(MAC)
-    if ([self _activePopupButtonCell] && interaction.action == WebCore::TextExtraction::Action::SelectMenuItem && !interaction.text.isEmpty())
-        return completionHandler([NSString stringWithFormat:@"Select popup menu item labeled '%s'", interaction.text.utf8().data()], nil);
-#endif
+    if ([self _hasActiveNativeMenu] && interaction.action == WebCore::TextExtraction::Action::SelectMenuItem && !interaction.text.isEmpty())
+        return completionHandler([NSString stringWithFormat:@"Select popup menu item labeled '%@'", interaction.text.createNSString().get()], nil);
 
-    [self _describeInteraction:WTF::move(interaction) inFrame:targetFrame nodeIdentifier:nodeIdentifierString staleNodeNote:emptyString() shouldResolveStaleNodeIdentifier:YES completionHandler:completionHandler];
-#endif // USE(APPLE_INTERNAL_SDK) || (!PLATFORM(WATCHOS) && !PLATFORM(APPLETV))
+    [self _describeInteraction:WTF::move(interaction) inFrame:targetFrame staleNodeResolution:WebKit::StaleNodeResolutionState { .requestedIdentifier = nodeIdentifierString } completionHandler:completionHandler];
 }
 
-- (void)_describeInteraction:(WebCore::TextExtraction::Interaction)interaction inFrame:(RefPtr<WebKit::WebFrameProxy>)targetFrame nodeIdentifier:(const String&)attemptedIdentifier staleNodeNote:(const String&)staleNodeNote shouldResolveStaleNodeIdentifier:(BOOL)shouldResolveStaleNodeIdentifier completionHandler:(void (^)(NSString *, NSError *))completionHandler
+- (void)_describeInteraction:(WebCore::TextExtraction::Interaction)interaction inFrame:(RefPtr<WebKit::WebFrameProxy>)targetFrame staleNodeResolution:(const WebKit::StaleNodeResolutionState&)staleNodeResolution completionHandler:(void (^)(NSString *, NSError *))completionHandler
 {
-#if USE(APPLE_INTERNAL_SDK) || (!PLATFORM(WATCHOS) && !PLATFORM(APPLETV))
     RefPtr page = _page;
     if (!page || !targetFrame)
         return completionHandler(nil, [NSError errorWithDomain:WKErrorDomain code:WKErrorUnknown userInfo:nil]);
@@ -1000,36 +1161,37 @@ static OptionSet<WebCore::DataDetectorType> NODELETE coreDataDetectorTypes(_WKTe
     targetFrame->describeTextExtractionInteraction(WTF::move(interaction), [
         weakSelf = WeakObjCPtr<WKWebView>(self),
         weakPage = WeakPtr { *page },
-        attemptedIdentifier,
-        staleNodeNote,
-        shouldResolveStaleNodeIdentifier,
+        staleNodeResolution,
         interaction = WTF::move(interactionForRetry),
         completionHandler = makeBlockPtr(WTF::move(completionHandler))
     ](auto&& result) mutable {
         RetainPtr strongSelf = weakSelf.get();
         RefPtr strongPage = weakPage.get();
 
-        if (!result.didFindTargetNode && shouldResolveStaleNodeIdentifier && strongSelf && strongPage && !attemptedIdentifier.isEmpty()) {
-            auto resolved = strongPage->textExtractionCache().resolve(attemptedIdentifier);
+        bool resolutionIsStale = false;
+        if (!result.didFindTargetNode && strongSelf && strongPage && !staleNodeResolution.requestedIdentifier.isEmpty() && !staleNodeResolution.didRemap()) {
+            auto resolved = strongPage->textExtractionCache().resolve(staleNodeResolution.requestedIdentifier);
             if (resolved.resolution == WebKit::TextExtractionCache::NodeResolution::Remapped) {
-                RELEASE_LOG(TextExtraction, "<%@: %p> Describe target missing; re-resolved stale node %" PUBLIC_LOG_STRING " to %" PUBLIC_LOG_STRING " and retrying", [strongSelf class], strongSelf.get(), attemptedIdentifier.utf8().data(), resolved.identifier.utf8().data());
-                auto note = makeString("Note: the targeted node (uid="_s, attemptedIdentifier, ") was stale from an earlier page state and was automatically re-resolved to the current matching element."_s);
-                RefPtr<WebKit::WebFrameProxy> retryFrame;
-                if (auto identifiers = WebKit::parseExtractedNodeInfo(resolved.identifier)) {
-                    interaction.nodeIdentifier = { WTF::move(identifiers->nodeIdentifier) };
-                    retryFrame = WebKit::WebFrameProxy::webFrame(WTF::move(identifiers->frameIdentifier));
-                }
-                if (!retryFrame)
-                    retryFrame = strongPage->mainFrame();
-                [strongSelf _describeInteraction:WTF::move(interaction) inFrame:WTF::move(retryFrame) nodeIdentifier:resolved.identifier staleNodeNote:note shouldResolveStaleNodeIdentifier:NO completionHandler:completionHandler.get()];
+                [strongSelf _retryDescribingInteractionWithConnectedRemapCandidate:WTF::move(interaction) requestedNodeIdentifier:staleNodeResolution.requestedIdentifier remapCandidates:resolved.identifiers completionHandler:completionHandler.get()];
                 return;
             }
+
+            resolutionIsStale = resolved.resolution != WebKit::TextExtractionCache::NodeResolution::Current && resolved.resolution != WebKit::TextExtractionCache::NodeResolution::Unknown;
+        }
+
+        if (!result.describesInteractionTarget) {
+            RELEASE_LOG_ERROR(TextExtraction, "<%@: %p> Unable to describe the target of an interaction with node %" PUBLIC_LOG_STRING, [strongSelf class], strongSelf.get(), makeUTF8CString(staleNodeResolution.requestedIdentifier));
+            auto errorDescription = makeString("Unable to describe the target of the interaction."_s, resolutionIsStale ? staleNodeIdentifierGuidance : ""_s);
+            completionHandler(nil, [NSError errorWithDomain:WKErrorDomain code:WKErrorUnknown userInfo:@{
+                NSDebugDescriptionErrorKey: errorDescription.createNSString()
+            }]);
+            return;
         }
 
         auto description = WTF::move(result.description);
-        auto stringsToValidate = WTF::move(result.stringsToValidate);
+        const Vector stringsToValidate = WTF::move(result.stringsToValidate);
         auto valid = Box<bool>::create(true);
-        Ref aggregator = MainRunLoopCallbackAggregator::create([completionHandler = WTF::move(completionHandler), description, valid, staleNodeNote, weakSelf, stringsToValidate] {
+        Ref aggregator = MainRunLoopCallbackAggregator::create([completionHandler = WTF::move(completionHandler), description, valid, staleNodeResolution, weakSelf, stringsToValidate] {
             if (!valid.get()) {
                 completionHandler(nil, [NSError errorWithDomain:WKErrorDomain code:WKErrorUnknown userInfo:@{
                     NSDebugDescriptionErrorKey: @"One or more strings failed validation."
@@ -1042,8 +1204,8 @@ static OptionSet<WebCore::DataDetectorType> NODELETE coreDataDetectorTypes(_WKTe
                 replacedDescription = applyReplacementsToDescription(description, stringsToValidate, strongSelf->_lastTextExtractionReplacementStrings);
 
             RetainPtr summary = replacedDescription.createNSString();
-            if (!staleNodeNote.isEmpty())
-                summary = adoptNS([[NSString alloc] initWithFormat:@"%@ %@", summary.get(), staleNodeNote.createNSString().get()]);
+            if (staleNodeResolution.didRemap())
+                summary = adoptNS([[NSString alloc] initWithFormat:@"%@ %@", summary.get(), staleNodeResolution.noteForCurrentAttempt.createNSString().get()]);
             completionHandler(summary, nil);
         });
 
@@ -1059,7 +1221,41 @@ static OptionSet<WebCore::DataDetectorType> NODELETE coreDataDetectorTypes(_WKTe
         }
 #endif // ENABLE(TEXT_EXTRACTION_FILTER)
     });
-#endif // USE(APPLE_INTERNAL_SDK) || (!PLATFORM(WATCHOS) && !PLATFORM(APPLETV))
+}
+
+- (void)_retryDescribingInteractionWithConnectedRemapCandidate:(WebCore::TextExtraction::Interaction)interaction requestedNodeIdentifier:(const String&)requestedIdentifier remapCandidates:(const Vector<String>&)remapCandidates completionHandler:(void (^)(NSString *, NSError *))completionHandler
+{
+    auto reportStaleNode = [completionHandler = makeBlockPtr(completionHandler)] {
+        RetainPtr errorDescription = makeString("Unable to describe the target of the interaction."_s, staleNodeIdentifierGuidance).createNSString();
+        completionHandler(nil, [NSError errorWithDomain:WKErrorDomain code:WKErrorUnknown userInfo:@{
+            NSDebugDescriptionErrorKey: errorDescription
+        }]);
+    };
+
+    RefPtr page = _page;
+    if (!page)
+        return reportStaleNode();
+
+    findFirstConnectedRemapCandidate(*page, remapCandidates, [
+        weakSelf = WeakObjCPtr<WKWebView>(self),
+        requestedIdentifier,
+        interaction = WTF::move(interaction),
+        reportStaleNode = WTF::move(reportStaleNode),
+        completionHandler = makeBlockPtr(completionHandler)
+    ](std::optional<WebKit::ConnectedRemapCandidate>&& candidate) mutable {
+        RetainPtr strongSelf = weakSelf.get();
+        if (!strongSelf || !candidate) {
+            RELEASE_LOG_ERROR(TextExtraction, "<%@: %p> Describe target missing; every node that uid=%" PUBLIC_LOG_STRING " could be re-resolved to is also stale", [strongSelf class], strongSelf.get(), makeUTF8CString(requestedIdentifier));
+            return reportStaleNode();
+        }
+
+        RELEASE_LOG(TextExtraction, "<%@: %p> Describe target missing; re-resolved stale node %" PUBLIC_LOG_STRING " to a connected node and retrying", [strongSelf class], strongSelf.get(), makeUTF8CString(requestedIdentifier));
+        interaction.nodeIdentifier = candidate->nodeIdentifier;
+        [strongSelf _describeInteraction:WTF::move(interaction) inFrame:RefPtr { candidate->frame.ptr() } staleNodeResolution:WebKit::StaleNodeResolutionState {
+            .requestedIdentifier = requestedIdentifier,
+            .noteForCurrentAttempt = noteForRemappedStaleNode(requestedIdentifier)
+        } completionHandler:completionHandler.get()];
+    });
 }
 
 #if ENABLE(SYSTEM_TEXT_EXTRACTION)
@@ -1121,11 +1317,7 @@ static OptionSet<WebCore::DataDetectorType> NODELETE coreDataDetectorTypes(_WKTe
         if (!textIndicator)
             return completionHandler(text);
 
-        RefPtr contentImage = textIndicator->contentImage();
-        if (!contentImage)
-            return completionHandler(text);
-
-        RefPtr nativeImage = contentImage->nativeImage();
+        RefPtr nativeImage = textIndicator->contentImage();
         if (!nativeImage)
             return completionHandler(text);
 
@@ -1133,6 +1325,7 @@ static OptionSet<WebCore::DataDetectorType> NODELETE coreDataDetectorTypes(_WKTe
         if (!cgImage)
             return completionHandler(text);
 
+        view->_textExtractionTextRecognitionCount++;
         WebKit::recognizeText(cgImage.get(), WebKit::TextRecognitionLevel::Accurate, [text = WTF::move(text), completionHandler = WTF::move(completionHandler), view = WTF::move(view), textHash](NSString *recognizedText, NSError *error) mutable {
             if (error)
                 return completionHandler(text);
@@ -1154,6 +1347,88 @@ static OptionSet<WebCore::DataDetectorType> NODELETE coreDataDetectorTypes(_WKTe
         });
     });
 }
+
+#if HAVE(VISION)
+
+static void collectVisibleCanvasesAndImages(WebCore::TextExtraction::Item& item, const WebCore::FloatRect& visibleRect, Vector<std::pair<WebCore::TextExtraction::Item*, WebCore::FloatRect>>& regions)
+{
+    using namespace WebCore::TextExtraction;
+
+    if (item.dataAs<ContainerType>() == ContainerType::Canvas || item.hasData<ImageItemData>()) {
+        if (auto visiblePart = intersection(item.rectInRootView, visibleRect); !visiblePart.isEmpty())
+            regions.append({ &item, visiblePart });
+        return;
+    }
+
+    for (auto& child : borrow(item.children))
+        collectVisibleCanvasesAndImages(child, visibleRect, regions);
+}
+
+- (void)_recognizeTextInCanvasesAndImagesInResult:(WebCore::TextExtraction::Result&&)result completionHandler:(CompletionHandler<void(std::optional<WebCore::TextExtraction::Result>&&)>&&)completionHandler
+{
+    using namespace WebCore::TextExtraction;
+
+    static constexpr auto minimumCoveredFractionOfView = 0.25;
+
+#if PLATFORM(IOS_FAMILY)
+    WebCore::FloatRect visibleRect { [self convertRect:self.bounds toView:_contentView.get()] };
+#else
+    WebCore::FloatRect visibleRect { { }, _page->viewSize() };
+#endif
+    auto results = Box<Result>::create(WTF::move(result));
+    Vector<std::pair<Item*, WebCore::FloatRect>> regions;
+    collectVisibleCanvasesAndImages(results->rootItem, visibleRect, regions);
+
+    WebCore::Region coveredRegion;
+    for (auto& [item, visiblePart] : borrow(regions))
+        coveredRegion.unite(WebCore::enclosingIntRect(visiblePart));
+    if (coveredRegion.totalArea() < minimumCoveredFractionOfView * visibleRect.area())
+        return completionHandler(WTF::move(*results));
+
+    WebCore::FloatRect coveredBounds { coveredRegion.bounds() };
+
+    static constexpr OptionSet snapshotOptions { WebKit::SnapshotOption::InViewCoordinates, WebKit::SnapshotOption::ExcludeSelectionHighlighting };
+    auto bitmapSize = coveredBounds.size();
+    bitmapSize.scale(_page->deviceScaleFactor());
+    _page->takeSnapshot(WebCore::enclosingIntRect(coveredBounds), WebCore::expandedIntSize(bitmapSize), snapshotOptions, [weakSelf = WeakObjCPtr<WKWebView>(self), results, regions = WTF::move(regions), coveredBounds, completionHandler = WTF::move(completionHandler)](CGImageRef image) mutable {
+        RetainPtr strongSelf = weakSelf.get();
+        if (!strongSelf || !image)
+            return completionHandler(WTF::move(*results));
+
+        strongSelf->_textExtractionTextRecognitionCount++;
+        WebKit::recognizeTextLines(image, WebKit::TextRecognitionLevel::Fast, [results, regions = WTF::move(regions), coveredBounds, completionHandler = WTF::move(completionHandler)](auto&& lines, NSError *error) mutable {
+            if (error)
+                return completionHandler(WTF::move(*results));
+
+            Vector<Vector<String>> textInRegion(regions.size());
+            for (auto& line : borrow(lines)) {
+                auto lineRect = line.rect;
+                lineRect.scale(coveredBounds.width(), coveredBounds.height());
+                lineRect.moveBy(coveredBounds.location());
+                auto index = regions.findIf([center = lineRect.center()](auto& region) {
+                    return region.second.contains(center);
+                });
+                if (index != notFound)
+                    borrow(textInRegion)[index].append(line.text);
+            }
+
+            for (size_t index = 0; index < regions.size(); ++index) {
+                if (borrow(textInRegion)[index].isEmpty())
+                    continue;
+
+                auto* region = borrow(regions)[index].first;
+                auto rect = region->rectInRootView;
+                auto originalRegion = WTF::move(*region);
+                *region = Item { .data = ContainerType::Generic, .rectInRootView = rect };
+                region->children.append(WTF::move(originalRegion));
+                region->children.append(Item { .data = TextItemData { { }, { }, makeStringByJoining(borrow(textInRegion)[index], " "_s), { } }, .rectInRootView = rect });
+            }
+            completionHandler(WTF::move(*results));
+        });
+    });
+}
+
+#endif // HAVE(VISION)
 
 - (void)_clearTextExtractionFilterCache
 {

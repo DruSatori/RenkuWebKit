@@ -34,6 +34,7 @@
 #include <WebCore/CrossOriginEmbedderPolicy.h>
 #include <WebCore/FetchOptions.h>
 #include <WebCore/FetchingWorkerIdentifier.h>
+#include <WebCore/IPAddressSpace.h>
 #include <WebCore/NavigationIdentifier.h>
 #include <WebCore/NavigationRequester.h>
 #include <WebCore/ResourceLoaderIdentifier.h>
@@ -53,9 +54,9 @@ namespace WebKit {
 struct NetworkResourceLoadParameters {
     void createSandboxExtensionHandlesIfNecessary();
 
-    RefPtr<WebCore::SecurityOrigin> NODELETE parentOrigin() const;
+    NODELETE RefPtr<WebCore::SecurityOrigin> parentOrigin() const;
     NetworkLoadParameters networkLoadParameters() const;
-    WebCore::SecurityOriginData topOriginForServiceWorkers(const URL& requestURL) const;
+    WebCore::SecurityOriginData topOriginForServiceWorkers(const WebCore::ResourceRequest&) const;
 
     WebPageProxyIdentifier webPageProxyID;
     WebCore::PageIdentifier webPageID;
@@ -78,7 +79,6 @@ struct NetworkResourceLoadParameters {
     bool hadMainFrameMainResourcePrivateRelayed { false };
     bool allowPrivacyProxy { true };
     OptionSet<WebCore::AdvancedPrivacyProtections> advancedPrivacyProtections { };
-    bool mayBlockNetworkRequest { false };
 
     uint64_t requiredCookiesVersion { 0 };
 
@@ -89,8 +89,10 @@ struct NetworkResourceLoadParameters {
     std::optional<WebCore::ContentSecurityPolicyResponseHeaders> cspResponseHeaders { };
     URL parentFrameURL { };
     URL frameURL { };
+    URL workerURL { };
     WebCore::CrossOriginEmbedderPolicy parentCrossOriginEmbedderPolicy { };
     WebCore::CrossOriginEmbedderPolicy crossOriginEmbedderPolicy { };
+    WebCore::DocumentIsolationPolicy documentIsolationPolicy { };
     WebCore::HTTPHeaderMap originalRequestHeaders { };
     WebCore::PreflightPolicy preflightPolicy { WebCore::PreflightPolicy::Consider };
     bool shouldEnableCrossOriginResourcePolicy { false };
@@ -131,10 +133,18 @@ struct NetworkResourceLoadParameters {
     bool shouldRecordFrameLoadForStorageAccess { false };
 
     bool isInitiatorPrefetch { false };
-    bool isInitiatedByDedicatedWorker { false };
+    bool isInitiatedByWorker { false };
+    bool hasUnpartitionedStorageAccess { false };
     bool globalPrivacyControlEnabled { false };
     bool shouldConsiderEnhancedSecurityForInsecureResponse { false };
     MonotonicTime originalNavigationStartTime { };
+
+    // The connection's own address space is only known once a response arrives, so it is not a field here.
+    WebCore::IPAddressSpace clientAddressSpace { WebCore::IPAddressSpace::Public };
+    bool clientIsSecureContext { false };
+    // FIXME: A compromised web process can claim these to skip the permissions policy refusal. https://bugs.webkit.org/show_bug.cgi?id=326009
+    bool localNetworkAllowedByPermissionsPolicy { false };
+    bool loopbackNetworkAllowedByPermissionsPolicy { false };
 };
 
 } // namespace WebKit

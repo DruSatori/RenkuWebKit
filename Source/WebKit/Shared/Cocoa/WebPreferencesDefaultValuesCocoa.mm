@@ -37,12 +37,16 @@
 #import <wtf/cocoa/RuntimeApplicationChecksCocoa.h>
 #import <wtf/text/WTFString.h>
 
+#if PLATFORM(APPLETV)
+#import <pal/system/ios/Device.h>
+#endif
+
 #if USE(APPLE_INTERNAL_SDK) && __has_include(<WebKitAdditions/WebPreferencesDefaultValuesCocoaAdditions.mm>)
 #import <WebKitAdditions/WebPreferencesDefaultValuesCocoaAdditions.mm>
 #else
 
 #if HAVE(LIQUID_GLASS)
-static bool NODELETE platformIsLiquidGlassEnabled()
+NODELETE static bool platformIsLiquidGlassEnabled()
 {
     return true;
 }
@@ -52,7 +56,7 @@ namespace WebKit {
 
 #if ENABLE(VIDEO)
 
-bool NODELETE defaultCaptionDisplaySettingsEnabled()
+NODELETE bool defaultCaptionDisplaySettingsEnabled()
 {
     return false;
 }
@@ -61,50 +65,40 @@ bool NODELETE defaultCaptionDisplaySettingsEnabled()
 
 #if PLATFORM(MAC)
 
-bool NODELETE defaultUseAppKitGestures()
-{
-    return false;
-}
-
-bool NODELETE defaultTextInputClientSelectionUpdatesEnabled()
+NODELETE bool defaultTextInputClientSelectionUpdatesEnabled()
 {
     return false;
 }
 
 #endif // PLATFORM(MAC)
 
-#if ENABLE(CONTENT_CHANGE_OBSERVER)
-bool defaultContentChangeObserverEnabled()
-{
-#if PLATFORM(IOS_FAMILY) && !PLATFORM(MACCATALYST)
-    return true;
-#else
-    return false;
-#endif
-}
-#endif
-
 #if HAVE(WEBCONTENTRESTRICTIONS_ASK_TO)
-bool NODELETE defaultWebContentRestrictionsAskToEnabled()
+NODELETE bool defaultWebContentRestrictionsAskToEnabled()
 {
     return false;
 }
 #endif
 
-}
+} // namespace WebKit
 
-#endif // namespace WebKit
+#endif // USE(APPLE_INTERNAL_SDK) && __has_include(<WebKitAdditions/WebPreferencesDefaultValuesCocoaAdditions.mm>)
 
 namespace WebKit {
 
+bool defaultCompressionDictionaryEnabled()
+{
+    static SEL sel = NSSelectorFromString(@"_supportsCompressionDictionary");
+    return [NSURLSession.class respondsToSelector:sel];
+}
+
 #if HAVE(LIQUID_GLASS)
-static std::optional<bool>& NODELETE cachedIsLiqudGlassEnabled()
+NODELETE static std::optional<bool>& cachedIsLiqudGlassEnabled()
 {
     static std::optional<bool> isLiquidGlassEnabled;
     return isLiquidGlassEnabled;
 }
 
-bool NODELETE isLiquidGlassEnabled()
+NODELETE bool isLiquidGlassEnabled()
 {
     if (auto isLiquidGlassEnabled = cachedIsLiqudGlassEnabled())
         return *isLiquidGlassEnabled;
@@ -112,11 +106,22 @@ bool NODELETE isLiquidGlassEnabled()
     return platformIsLiquidGlassEnabled();
 }
 
-void NODELETE setLiquidGlassEnabled(bool isLiquidGlassEnabled)
+NODELETE void setLiquidGlassEnabled(bool isLiquidGlassEnabled)
 {
     cachedIsLiqudGlassEnabled() = isLiquidGlassEnabled;
 }
 #endif // HAVE(LIQUID_GLASS)
+
+#if ENABLE(CONTENT_CHANGE_OBSERVER)
+bool defaultContentChangeObserverEnabled()
+{
+#if (PLATFORM(IOS_FAMILY) && !PLATFORM(MACCATALYST)) || HAVE(APPKIT_GESTURES_SUPPORT)
+    return true;
+#else
+    return false;
+#endif
+}
+#endif
 
 #if PLATFORM(MAC)
 bool defaultScrollAnimatorEnabled()
@@ -161,7 +166,31 @@ SUPPRESS_NODELETE bool defaultTopContentInsetBackgroundCanChangeAfterScrolling()
 #endif
 }
 
-bool NODELETE defaultContentInsetBackgroundFillEnabled()
+#if ENABLE(SCREEN_TIME)
+bool defaultScreenTimeEnabled()
+{
+    bool isSafari = false;
+#if PLATFORM(IOS_FAMILY)
+    isSafari = WTF::IOSApplication::isMobileSafari() || WTF::IOSApplication::isSafariViewService();
+#elif PLATFORM(MAC)
+    isSafari = WTF::MacApplication::isSafari();
+#endif
+
+    if (isSafari)
+        return false;
+
+#if PLATFORM(MAC)
+    bool isTurboTax = WTF::MacApplication::isTurboTax();
+
+    if (isTurboTax && !linkedOnOrAfterSDKWithBehavior(SDKAlignedBehavior::AutoLayoutInWKWebView))
+        return false;
+#endif // PLATFORM(MAC)
+
+    return true;
+}
+#endif // ENABLE(SCREEN_TIME)
+
+NODELETE bool defaultContentInsetBackgroundFillEnabled()
 {
 #if ENABLE(CONTENT_INSET_BACKGROUND_FILL)
     return isLiquidGlassEnabled();
@@ -171,7 +200,7 @@ bool NODELETE defaultContentInsetBackgroundFillEnabled()
 }
 
 #if HAVE(MATERIAL_HOSTING)
-bool NODELETE defaultHostedBlurMaterialInMediaControlsEnabled()
+NODELETE bool defaultHostedBlurMaterialInMediaControlsEnabled()
 {
     return isLiquidGlassEnabled();
 }
@@ -189,10 +218,12 @@ bool defaultIOSurfaceLosslessCompressionEnabled()
 }
 
 #if ENABLE(UNIFIED_PDF)
-bool NODELETE defaultUnifiedPDFEnabled()
+NODELETE bool defaultUnifiedPDFEnabled()
 {
 #if ENABLE(UNIFIED_PDF_BY_DEFAULT)
     return true;
+#elif PLATFORM(APPLETV)
+    return PAL::deviceClassIsHomeView();
 #else
     return false;
 #endif
@@ -201,7 +232,7 @@ bool NODELETE defaultUnifiedPDFEnabled()
 
 #if ENABLE(HORIZONTAL_BANNER_VIEW_OVERLAYS) && !USE(APPLE_INTERNAL_SDK)
 
-bool NODELETE defaultHorizontalBannerViewOverlaysEnabled()
+NODELETE bool defaultHorizontalBannerViewOverlaysEnabled()
 {
     return false;
 }

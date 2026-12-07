@@ -56,12 +56,14 @@ public:
     void didClose();
     void bringToFront();
     void elementSelectionChanged(bool);
-    void NODELETE timelineRecordingChanged(bool);
+    void timelineRecordingChanged(bool);
+    void takeTimelineScreenshot(const WebCore::IntRect&, double timestamp, CompletionHandler<void()>&&);
     void showPaintRectsChanged(bool);
+    void pageTargetEmulatedMediaChanged(IPC::Connection&, const String&);
     void setDeveloperPreferenceOverride(WebCore::InspectorBackendClient::DeveloperPreference, std::optional<bool>);
 
 #if ENABLE(INSPECTOR_NETWORK_THROTTLING)
-    void setEmulatedConditions(std::optional<int64_t>);
+    void setEmulatedConditions(std::optional<uint64_t> bandwidthBytesPerSecond, Seconds latency);
 #endif
 
     void attachAvailabilityChanged(bool);

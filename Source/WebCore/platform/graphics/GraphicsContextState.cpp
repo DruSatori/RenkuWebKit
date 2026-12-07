@@ -37,6 +37,26 @@ GraphicsContextState::GraphicsContextState(const ChangeFlags& changeFlags, Inter
 {
 }
 
+GraphicsContextState::GraphicsContextState(ChangeFlags changeFlags, SourceBrush&& fillBrush, WindRule fillRule, SourceBrush&& strokeBrush, float strokeThickness, StrokeStyle strokeStyle, const CompositeMode& compositeMode, std::optional<GraphicsDropShadow>&& dropShadow, std::optional<GraphicsStyle>&& style, float alpha, InterpolationQuality imageInterpolationQuality, TextDrawingModeFlags textDrawingMode, bool shouldAntialias, bool shouldSmoothFonts, bool shouldSubpixelQuantizeFonts, bool shadowsIgnoreTransforms)
+    : m_fillBrush(WTF::move(fillBrush))
+    , m_strokeBrush(WTF::move(strokeBrush))
+    , m_changeFlags(changeFlags)
+    , m_strokeThickness(strokeThickness)
+    , m_fillRule(fillRule)
+    , m_strokeStyle(strokeStyle)
+    , m_compositeMode(compositeMode)
+    , m_dropShadow(WTF::move(dropShadow))
+    , m_style(WTF::move(style))
+    , m_alpha(alpha)
+    , m_imageInterpolationQuality(imageInterpolationQuality)
+    , m_textDrawingMode(textDrawingMode)
+    , m_shouldAntialias(shouldAntialias)
+    , m_shouldSmoothFonts(shouldSmoothFonts)
+    , m_shouldSubpixelQuantizeFonts(shouldSubpixelQuantizeFonts)
+    , m_shadowsIgnoreTransforms(shadowsIgnoreTransforms)
+{
+}
+
 void GraphicsContextState::repurpose(Purpose purpose)
 {
     if (purpose == Purpose::Initial)
@@ -49,6 +69,9 @@ void GraphicsContextState::repurpose(Purpose purpose)
         m_style = std::nullopt;
         m_dropShadow = std::nullopt;
         m_compositeMode = { CompositeOperator::SourceOver, BlendMode::Normal };
+        // A context this state is being recorded for performs the same reset when it begins the
+        // transparency layer, so these properties are no longer unknown inside the layer.
+        m_indeterminateProperties.remove({ Change::Alpha, Change::Style, Change::DropShadow, Change::CompositeMode });
     }
 #endif
 
@@ -80,7 +103,6 @@ constexpr void GraphicsContextState::forEachProperty(NOESCAPE const Functor& fun
     functor(Change::ShouldSmoothFonts, &GraphicsContextState::m_shouldSmoothFonts);
     functor(Change::ShouldSubpixelQuantizeFonts, &GraphicsContextState::m_shouldSubpixelQuantizeFonts);
     functor(Change::ShadowsIgnoreTransforms, &GraphicsContextState::m_shadowsIgnoreTransforms);
-    functor(Change::DrawLuminanceMask, &GraphicsContextState::m_drawLuminanceMask);
 }
 
 void GraphicsContextState::mergeLastChanges(const GraphicsContextState& state)
@@ -89,7 +111,9 @@ void GraphicsContextState::mergeLastChanges(const GraphicsContextState& state)
     if (!changes)
         return;
     forEachProperty([&](Change change, auto property) {
-        if (!changes.contains(change) || this->*property == state.*property)
+        if (!changes.contains(change))
+            return;
+        if (this->*property == state.*property && !m_indeterminateProperties.contains(change))
             return;
         this->*property = state.*property;
         m_changeFlags.add(change);
@@ -99,7 +123,7 @@ void GraphicsContextState::mergeLastChanges(const GraphicsContextState& state)
 void GraphicsContextState::mergeAllChanges(const GraphicsContextState& state)
 {
     forEachProperty([&](Change change, auto property) {
-        if (this->*property == state.*property)
+        if (this->*property == state.*property && !m_indeterminateProperties.contains(change))
             return;
         this->*property = state.*property;
         m_changeFlags.add(change);
@@ -108,10 +132,13 @@ void GraphicsContextState::mergeAllChanges(const GraphicsContextState& state)
 
 void GraphicsContextState::filterLastChangesForMatching(const GraphicsContextState& state)
 {
-    if (!m_changeFlags)
+    // A property whose value in the other state is unknown cannot be filtered out by comparing
+    // against that state.
+    auto candidates = m_changeFlags - m_indeterminateProperties;
+    if (!candidates)
         return;
     forEachProperty([&](Change change, auto property) {
-        if (m_changeFlags.contains(change) && this->*property == state.*property)
+        if (candidates.contains(change) && this->*property == state.*property)
             m_changeFlags.remove(change);
     });
 }
@@ -126,10 +153,12 @@ void GraphicsContextState::copyPropertiesFrom(const GraphicsContextState& state,
     });
 }
 
-bool GraphicsContextState::propertiesEqual(const GraphicsContextState& other) const
+bool GraphicsContextState::propertiesEqualIgnoring(const GraphicsContextState& other, ChangeFlags ignoredProperties) const
 {
     bool equal = true;
-    forEachProperty([&](Change, auto property) {
+    forEachProperty([&](Change change, auto property) {
+        if (ignoredProperties.contains(change))
+            return;
         if (!(this->*property == other.*property))
             equal = false;
     });
@@ -183,9 +212,6 @@ static ASCIILiteral stateChangeName(GraphicsContextState::Change change)
 
     case GraphicsContextState::Change::ShadowsIgnoreTransforms:
         return "shadows-ignore-transforms"_s;
-
-    case GraphicsContextState::Change::DrawLuminanceMask:
-        return "draw-luminance-mask"_s;
     }
 
     RELEASE_ASSERT_NOT_REACHED();
@@ -198,8 +224,8 @@ TextStream& GraphicsContextState::dump(TextStream& ts) const
         forEachProperty([&](Change, auto) { ++count; });
         return count;
     };
-    // DrawLuminanceMask is the highest Change bit, so its index plus one is the number of changes.
-    static_assert(numberOfProperties() == WTF::ctz(std::to_underlying(Change::DrawLuminanceMask)) + 1,
+    // ShadowsIgnoreTransforms is the highest Change bit, so its index plus one is the number of changes.
+    static_assert(numberOfProperties() == WTF::ctz(std::to_underlying(Change::ShadowsIgnoreTransforms)) + 1,
         "forEachProperty() must list every Change enumerator");
 
     ts.dumpProperty("change-flags"_s, m_changeFlags);

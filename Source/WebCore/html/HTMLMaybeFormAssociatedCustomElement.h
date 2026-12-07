@@ -37,15 +37,15 @@ class HTMLMaybeFormAssociatedCustomElement final : public HTMLElement {
 public:
     static Ref<HTMLMaybeFormAssociatedCustomElement> create(const QualifiedName& tagName, Document&);
 
-    bool NODELETE isMaybeFormAssociatedCustomElement() const final { return true; }
-    bool NODELETE isFormListedElement() const final;
-    bool NODELETE isValidatedFormListedElement() const final;
-    bool NODELETE isFormAssociatedCustomElement() const;
+    NODELETE bool isMaybeFormAssociatedCustomElement() const final { return true; }
+    NODELETE bool isFormListedElement() const final;
+    NODELETE bool isValidatedFormListedElement() const final;
+    NODELETE bool isFormAssociatedCustomElement() const;
 
-    FormAssociatedElement* NODELETE asFormAssociatedElement() final;
-    FormListedElement* NODELETE asFormListedElement() final;
-    ValidatedFormListedElement* NODELETE asValidatedFormListedElement() final;
-    FormAssociatedCustomElement* NODELETE formAssociatedCustomElementForElementInternals() const;
+    NODELETE FormAssociatedElement* asFormAssociatedElement() final;
+    NODELETE FormListedElement* asFormListedElement() final;
+    NODELETE ValidatedFormListedElement* asValidatedFormListedElement() final;
+    NODELETE FormAssociatedCustomElement* formAssociatedCustomElementForElementInternals() const;
 
     bool matchesValidPseudoClass() const final;
     bool matchesInvalidPseudoClass() const final;

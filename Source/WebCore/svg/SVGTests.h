@@ -33,7 +33,7 @@ class SVGStringList;
 class WeakPtrImplWithEventTargetData;
 
 template<typename OwnerType, typename... BaseTypes>
-class SVGPropertyOwnerRegistry;
+class SVGPropertyOwnerRegistryBase;
 
 class SVGTests;
 
@@ -43,8 +43,8 @@ class SVGConditionalProcessingAttributes {
 public:
     SVGConditionalProcessingAttributes(SVGElement& contextElement);
 
-    SVGStringList& requiredExtensions() { return m_requiredExtensions; }
-    SVGStringList& systemLanguage() { return m_systemLanguage; }
+    SVGStringList& requiredExtensions() LIFETIME_BOUND { return m_requiredExtensions; }
+    SVGStringList& systemLanguage() LIFETIME_BOUND { return m_systemLanguage; }
 
 private:
     const Ref<SVGStringList> m_requiredExtensions;
@@ -54,13 +54,13 @@ private:
 class SVGTests {
     WTF_MAKE_NONCOPYABLE(SVGTests);
 public:
-    static bool NODELETE hasExtension(const String&);
-    using PropertyRegistry = SVGPropertyOwnerRegistry<SVGTests>;
+    NODELETE static bool hasExtension(const String&);
+    using PropertyRegistry = SVGPropertyOwnerRegistryBase<SVGTests>;
 
     static void addSupportedAttributes(MemoryCompactLookupOnlyRobinHoodHashSet<QualifiedName>&);
 
     SVGConditionalProcessingAttributes& conditionalProcessingAttributes();
-    SVGConditionalProcessingAttributes* NODELETE conditionalProcessingAttributesIfExists() const;
+    NODELETE SVGConditionalProcessingAttributes* conditionalProcessingAttributesIfExists() const;
 
     // These methods are called from DOM through the super classes.
     SVGStringList& requiredExtensions() { return conditionalProcessingAttributes().requiredExtensions(); }

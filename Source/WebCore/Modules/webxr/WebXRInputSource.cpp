@@ -42,12 +42,12 @@ namespace WebCore {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(WebXRInputSource);
 
-Ref<WebXRInputSource> WebXRInputSource::create(Document& document, WebXRSession& session, double timestamp, const PlatformXR::FrameData::InputSource& source)
+Ref<WebXRInputSource> WebXRInputSource::create(Document& document, WebXRSession& session, MonotonicTime timestamp, const PlatformXR::FrameData::InputSource& source)
 {
     return adoptRef(*new WebXRInputSource(document, session, timestamp, source));
 }
 
-WebXRInputSource::WebXRInputSource(Document& document, WebXRSession& session, double timestamp, const PlatformXR::FrameData::InputSource& source)
+WebXRInputSource::WebXRInputSource(Document& document, WebXRSession& session, MonotonicTime timestamp, const PlatformXR::FrameData::InputSource& source)
     : m_session(session)
     , m_targetRaySpace(WebXRInputSpace::create(document, session, source.pointerOrigin, source.handle))
     , m_connectTime(timestamp)
@@ -65,7 +65,7 @@ WebXRSession* WebXRInputSource::session()
     return m_session.get();
 }
 
-void WebXRInputSource::update(double timestamp, const PlatformXR::FrameData::InputSource& source)
+void WebXRInputSource::update(MonotonicTime timestamp, const PlatformXR::FrameData::InputSource& source)
 {
     RefPtr session { m_session };
     if (!session)
@@ -97,7 +97,7 @@ void WebXRInputSource::update(double timestamp, const PlatformXR::FrameData::Inp
         // If the XRInputSource belongs to an XRSession that has not been requested
         // with the "hand-tracking" feature descriptor, hand MUST be null.
         if (!m_hand && session->isHandTrackingEnabled())
-            m_hand = WebXRHand::create(*this);
+            lazyInitialize(m_hand, WebXRHand::create(*this));
 
         if (m_hand)
             m_hand->updateFromInputSource(source);
@@ -129,11 +129,11 @@ void WebXRInputSource::pollEvents(Vector<Ref<XRInputSourceEvent>>& events)
     if (!session)
         return;
 
-    auto createEvent = [this, session](const AtomString& name) -> Ref<XRInputSourceEvent> {
+    auto createEvent = [protectedThis = Ref { *this }, session](const AtomString& name) -> Ref<XRInputSourceEvent> {
         auto init = XRInputSourceEvent::Init {
             { false, false, false },
             WebXRFrame::create(*session, WebXRFrame::IsAnimationFrame::No),
-            protect(*this)
+            protectedThis.copyRef()
         };
         return XRInputSourceEvent::create(name, WTF::move(init));
     };

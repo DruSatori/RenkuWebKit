@@ -37,8 +37,7 @@
 #include <wtf/NeverDestroyed.h>
 #include <wtf/text/StringBuilder.h>
 
-namespace WebCore {
-namespace CQ {
+namespace WebCore::CQ {
 
 OptionSet<Axis> requiredAxesForFeature(const MQ::Feature& feature)
 {
@@ -68,7 +67,7 @@ void collectCustomPropertyNames(const MQ::Feature& feature, HashSet<AtomString>&
         // FIXME: This only sees literal names. A name that comes from substitution, e.g.
         // var(var(--name)), leaves the indirectly named property uncollected and so unwatched.
         for (size_t i = 0; i < tokens.size(); ++i) {
-            if (tokens[i].type() != FunctionToken || tokens[i].functionId() != CSSValueVar)
+            if (tokens[i].type() != FunctionToken || tokens[i].functionId() != CSSValueID::Var)
                 continue;
             for (size_t j = i + 1; j < tokens.size(); ++j) {
                 if (CSSTokenizer::isWhitespace(tokens[j].type()))
@@ -80,10 +79,8 @@ void collectCustomPropertyNames(const MQ::Feature& feature, HashSet<AtomString>&
         }
     };
 
-    auto collectFromValue = [&](const std::optional<MQ::Value>& value) {
-        if (!value)
-            return;
-        if (auto* customProperty = std::get_if<Ref<CSSCustomPropertyValue>>(&*value))
+    auto collectFromValue = [&](const MQ::Value& value) {
+        if (auto* customProperty = std::get_if<Ref<CSSCustomPropertyValue>>(&value))
             collectFromCustomPropertyValue(customProperty->get());
     };
 
@@ -92,11 +89,12 @@ void collectCustomPropertyNames(const MQ::Feature& feature, HashSet<AtomString>&
         names.add(feature.name);
 
     // Range operands: a non-name center and the comparison bounds may reference further properties.
-    collectFromValue(feature.subject);
+    if (feature.subject)
+        collectFromValue(*feature.subject);
     if (feature.leftComparison)
-        collectFromValue(feature.leftComparison->value);
+        collectFromValue(feature.leftComparison.value);
     if (feature.rightComparison)
-        collectFromValue(feature.rightComparison->value);
+        collectFromValue(feature.rightComparison.value);
 }
 
 void serialize(StringBuilder& builder, const ContainerCondition& condition)
@@ -121,5 +119,4 @@ void serialize(StringBuilder& builder, const ContainerQuery& query)
     builder.append(interleave(query, CQ::serialize, ", "_s));
 }
 
-}
 }

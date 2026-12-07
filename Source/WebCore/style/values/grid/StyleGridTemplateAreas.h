@@ -29,8 +29,7 @@
 #include <WebCore/StyleGridNamedLinesMap.h>
 #include <WebCore/StyleGridTrackSizingDirection.h>
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 // <'grid-template-areas'> = none | <string>+
 // https://drafts.csswg.org/css-grid/#propdef-grid-template-areas
@@ -45,7 +44,7 @@ struct GridTemplateAreas {
 
     bool isNone() const { return !map.rowCount; }
 
-    template<typename... F> decltype(auto) switchOn(F&&... f) const
+    template<typename... F> decltype(auto) switchOn(NOESCAPE F&&... f) const
     {
         auto visitor = WTF::makeVisitor(std::forward<F>(f)...);
 
@@ -81,7 +80,6 @@ template<> struct CSSValueCreation<GridTemplateAreas> { auto operator()(CSSValue
 
 template<> struct Serialize<GridTemplateAreas> { void operator()(StringBuilder&, const CSS::SerializationContext&, const Style::ComputedStyle&, const GridTemplateAreas&); };
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style
 
 DEFINE_VARIANT_LIKE_CONFORMANCE(WebCore::Style::GridTemplateAreas);

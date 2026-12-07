@@ -31,8 +31,7 @@
 #include <wtf/Ref.h>
 #include <wtf/RefCounted.h>
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 DECLARE_ALLOCATOR_WITH_HEAP_IDENTIFIER(BackgroundData);
 class BackgroundData : public RefCounted<BackgroundData> {
@@ -49,11 +48,14 @@ public:
 
     BackgroundLayers background;
     Color backgroundColor;
+    Markable<Color> overrideBackgroundColor;
     OutlineValue outline;
 
     void dump(TextStream&, DumpStyleValues = DumpStyleValues::All) const;
 
+    NODELETE const Color& usedBackgroundColor() const LIFETIME_BOUND;
     bool containsCurrentColor() const;
+    bool backgroundContainsCurrentColor() const;
 
 private:
     BackgroundData();
@@ -62,5 +64,4 @@ private:
 
 WTF::TextStream& operator<<(WTF::TextStream&, const BackgroundData&);
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

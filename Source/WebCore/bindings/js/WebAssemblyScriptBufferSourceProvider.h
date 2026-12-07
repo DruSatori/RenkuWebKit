@@ -59,7 +59,8 @@ public:
         if (!m_buffer)
             return nullptr;
 
-        return m_buffer->span().data();
+        // m_buffer keeps the returned data alive.
+        SUPPRESS_UNCOUNTED_ARG return m_buffer->span().data();
     }
 
     void lockUnderlyingBufferImpl() final
@@ -86,7 +87,7 @@ public:
     }
 
 private:
-    WebAssemblyScriptBufferSourceProvider(const ScriptBuffer& scriptBuffer, const JSC::SourceOrigin& sourceOrigin, String sourceURL)
+    WebAssemblyScriptBufferSourceProvider(const ScriptBuffer& scriptBuffer, const JSC::SourceOrigin& sourceOrigin, String&& sourceURL)
         : BaseWebAssemblySourceProvider(sourceOrigin, WTF::move(sourceURL))
         , m_scriptBuffer(scriptBuffer)
         , m_buffer(nullptr)

@@ -27,6 +27,7 @@
 #include "ScopedArguments.h"
 
 #include "GenericArgumentsImplInlines.h"
+#include "IndexingTypeInlines.h"
 #include "JSArray.h"
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
@@ -37,14 +38,14 @@ STATIC_ASSERT_IS_TRIVIALLY_DESTRUCTIBLE(ScopedArguments);
 
 const ClassInfo ScopedArguments::s_info = { "Arguments"_s, &Base::s_info, nullptr, nullptr, CREATE_METHOD_TABLE(ScopedArguments) };
 
-uint32_t ScopedArguments::length(JSGlobalObject* globalObject) const
+uint64_t ScopedArguments::length(JSGlobalObject* globalObject) const
 {
     VM& vm = getVM(globalObject);
     auto scope = DECLARE_THROW_SCOPE(vm);
     if (m_overrodeThings) [[unlikely]] {
-        auto value = get(globalObject, vm.propertyNames->length);
+        auto value = get(globalObject, Identifiers::lengthAtom());
         RETURN_IF_EXCEPTION(scope, 0);
-        RELEASE_AND_RETURN(scope, value.toUInt32(globalObject));
+        RELEASE_AND_RETURN(scope, value.toLength(globalObject));
     }
     return internalLength();
 }
@@ -138,9 +139,9 @@ void ScopedArguments::overrideThings(JSGlobalObject* globalObject)
 
     RELEASE_ASSERT(!m_overrodeThings);
     
-    putDirect(vm, vm.propertyNames->length, jsNumber(m_table->length()), static_cast<unsigned>(PropertyAttribute::DontEnum));
-    putDirect(vm, vm.propertyNames->callee, m_callee.get(), static_cast<unsigned>(PropertyAttribute::DontEnum));
-    putDirect(vm, vm.propertyNames->iteratorSymbol, globalObject->arrayProtoValuesFunction(), static_cast<unsigned>(PropertyAttribute::DontEnum));
+    putDirect(vm, Identifiers::lengthAtom(), jsNumber(m_table->length()), static_cast<unsigned>(PropertyAttribute::DontEnum));
+    putDirect(vm, Identifiers::calleeAtom(), m_callee.get(), static_cast<unsigned>(PropertyAttribute::DontEnum));
+    putDirect(vm, Identifiers::iteratorSymbol(), globalObject->arrayProtoValuesFunction(), static_cast<unsigned>(PropertyAttribute::DontEnum));
     
     m_overrodeThings = true;
 }

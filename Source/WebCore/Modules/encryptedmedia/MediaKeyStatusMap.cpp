@@ -36,6 +36,7 @@
 #include "SharedBuffer.h"
 #include <JavaScriptCore/JSCJSValueInlines.h>
 #include <ranges>
+#include <wtf/Borrow.h>
 #include <wtf/StdLibExtras.h>
 
 namespace WebCore {
@@ -93,7 +94,7 @@ MediaKeyStatusMap::Iterator::Iterator(MediaKeyStatusMap& map)
 {
 }
 
-std::optional<KeyValuePair<BufferSource::VariantType, MediaKeyStatus>> MediaKeyStatusMap::Iterator::next()
+std::optional<KeyValuePair<BufferSource, MediaKeyStatus>> MediaKeyStatusMap::Iterator::next()
 {
     if (!m_map->m_session)
         return std::nullopt;
@@ -102,9 +103,9 @@ std::optional<KeyValuePair<BufferSource::VariantType, MediaKeyStatus>> MediaKeyS
     if (m_index >= statuses.size())
         return std::nullopt;
 
-    auto& pair = statuses[m_index++];
+    auto pair = borrow(statuses)[m_index++];
     Ref buffer = ArrayBuffer::create(Ref { pair.first }->makeContiguous()->span());
-    return KeyValuePair<BufferSource::VariantType, MediaKeyStatus> { WTF::move(buffer), pair.second };
+    return KeyValuePair<BufferSource, MediaKeyStatus> { WTF::move(buffer), pair.second };
 }
 
 } // namespace WebCore

@@ -26,8 +26,7 @@
 
 #include <WebCore/StylePrimitiveNumeric.h>
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 class BoxData;
 class ComputedStyleBase;
@@ -64,7 +63,7 @@ struct ZIndex {
     constexpr bool isValue() const { return !m_isAuto; }
     constexpr std::optional<Value> tryValue() const { return isValue() ? std::make_optional(m_value) : std::nullopt; }
 
-    template<typename... F> decltype(auto) switchOn(F&&... f) const
+    template<typename... F> decltype(auto) switchOn(NOESCAPE F&&... f) const
     {
         auto visitor = WTF::makeVisitor(std::forward<F>(f)...);
 
@@ -101,11 +100,10 @@ template<> struct CSSValueConversion<ZIndex> { auto operator()(BuilderState&, co
 // MARK: - Blending
 
 template<> struct Blending<ZIndex> {
-    bool NODELETE canBlend(const ZIndex&, const ZIndex&);
+    NODELETE bool canBlend(const ZIndex&, const ZIndex&);
     auto blend(const ZIndex&, const ZIndex&, const BlendingContext&) -> ZIndex;
 };
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style
 
 DEFINE_VARIANT_LIKE_CONFORMANCE(WebCore::Style::ZIndex)

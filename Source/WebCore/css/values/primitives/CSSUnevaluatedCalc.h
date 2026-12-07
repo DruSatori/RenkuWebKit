@@ -60,7 +60,7 @@ enum class Category : uint8_t;
 
 // Type-erased helpers to allow for shared code.
 
-void NODELETE unevaluatedCalcRef(CSSCalc::Value*);
+NODELETE void unevaluatedCalcRef(CSSCalc::Value*);
 void unevaluatedCalcDeref(CSSCalc::Value*);
 
 // `UnevaluatedCalc` annotates a `CSSCalc::Value` with the raw value type that it
@@ -74,7 +74,7 @@ public:
     UnevaluatedCalcBase(Category, Range, const Style::UnevaluatedCalculationBase&);
 
     UnevaluatedCalcBase(const UnevaluatedCalcBase&);
-    UnevaluatedCalcBase(UnevaluatedCalcBase&&);
+    WEBCORE_EXPORT UnevaluatedCalcBase(UnevaluatedCalcBase&&);
     UnevaluatedCalcBase& operator=(const UnevaluatedCalcBase&);
     UnevaluatedCalcBase& operator=(UnevaluatedCalcBase&&);
 
@@ -82,15 +82,13 @@ public:
 
     static std::optional<UnevaluatedCalcBase> parseBase(CSSParserTokenRange&, PropertyParserState&, Category, Range, CSSCalcSymbolsAllowed&&, const CSSPropertyParserOptions&);
 
-    CSSCalc::Value& calcValue() const { return m_calc; }
-    [[nodiscard]] CSSCalc::Value& NODELETE leakRef();
+    CSSCalc::Value& calcValue() const LIFETIME_BOUND { return m_calc; }
+    NODELETE [[nodiscard]] CSSCalc::Value& leakRef();
 
-    Category NODELETE runtimeCategory() const;
-    CSSUnitType NODELETE primitiveType() const;
-    bool NODELETE rootNodeIsPercentage() const;
-    bool NODELETE requiresConversionData() const;
-
-    bool canBeCastedTo(Category) const;
+    NODELETE Category runtimeCategory() const;
+    NODELETE CSSUnitType primitiveType() const;
+    NODELETE bool rootNodeIsPercentage() const;
+    NODELETE bool requiresConversionData() const;
 
     WTF::String serializationForCSS(const SerializationContext&) const;
     void serializationForCSS(StringBuilder&, const SerializationContext&) const;
@@ -292,7 +290,7 @@ WTF::TextStream& operator<<(WTF::TextStream&, const UnevaluatedCalcBase&);
 } // namespace WebCore
 
 namespace WTF {
-template<WebCore::CSS::Calc T> struct IsSmartPtr<T> {
+template<WebCore::CSS::NumericRaw Raw> struct IsSmartPtr<WebCore::CSS::UnevaluatedCalc<Raw>> {
     static constexpr bool value = true;
 };
 

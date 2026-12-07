@@ -52,12 +52,19 @@
 #include "StyleComputedStyle+GettersInlines.h"
 #include "StyleTreeResolver.h"
 #include "WindowEventLoop.h"
+#include <wtf/Borrow.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/text/CString.h>
+#include <wtf/text/TextStream.h>
 
 #if PLATFORM(IOS_FAMILY) || ENABLE(TOUCH_EVENTS)
 #include "Chrome.h"
 #include "ChromeClient.h"
+#endif
+
+#if ENABLE(WEBDRIVER_BIDI)
+#include "AutomationInstrumentation.h"
+#include "DOMWrapperWorld.h"
 #endif
 
 namespace WebCore {
@@ -85,10 +92,19 @@ CachedFrameBase::~CachedFrameBase()
     ASSERT(!m_document);
 }
 
+bool CachedFrameBase::containsFrame(const Frame& frame) const
+{
+    if (RefPtr view = m_view; view && &view->frame() == &frame)
+        return true;
+    return std::ranges::any_of(m_childFrames, [&](auto& child) {
+        return child->containsFrame(frame);
+    });
+}
+
 void CachedFrameBase::pruneDetachedChildFrames()
 {
     m_childFrames.removeAllMatching([] (auto& childFrame) {
-        if (childFrame->view()->frame().page())
+        if (protect(childFrame->view())->frame().page())
             return false;
         childFrame->destroy();
         return true;
@@ -112,8 +128,14 @@ void CachedFrameBase::restore()
         WidgetHierarchyUpdatesSuspensionScope suspendWidgetHierarchyUpdates;
         NavigationDisabler disableNavigation { nullptr }; // Disable navigation globally.
 
-        if (localFrame)
+        if (localFrame) {
             m_cachedFrameScriptData->restore(*localFrame);
+#if ENABLE(WEBDRIVER_BIDI)
+            // The window gets a new realm, as it would if the frame loaded the document again. Report it before the
+            // document resumes and its script can run.
+            AutomationInstrumentation::scriptRealmCreated(*localFrame, *protect(document->window()), mainThreadNormalWorldSingleton());
+#endif
+        }
 
         if (CheckedPtr svgExtensions = document->svgExtensionsIfExists())
             svgExtensions->unpauseAnimations();
@@ -131,7 +153,7 @@ void CachedFrameBase::restore()
     pruneDetachedChildFrames();
 
     // Reconstruct the FrameTree. And open the child CachedFrames in their respective FrameLoaders.
-    for (auto& childFrame : m_childFrames) {
+    for (auto& childFrame : borrow(m_childFrames)) {
         ASSERT(childFrame->view()->frame().page());
         frame->tree().appendChild(protect(protect(childFrame->view())->frame()));
         childFrame->open();
@@ -181,6 +203,14 @@ CachedFrame::CachedFrame(Frame& frame)
 
     RefPtr localFrame = dynamicDowncast<LocalFrame>(frame);
     m_cachedFrameScriptData = localFrame ? makeUnique<ScriptCachedFrameData>(*localFrame) : nullptr;
+#if ENABLE(WEBDRIVER_BIDI)
+    // The document leaves the frame, and so does its realm. The back/forward cache keeps its JS global object, but a
+    // restore reports a new realm.
+    if (localFrame && document)
+        AutomationInstrumentation::scriptRealmDestroyed(*localFrame, *protect(document->window()), mainThreadNormalWorldSingleton());
+#endif
+    if (localFrame && m_isMainFrame)
+        localFrame->incrementCachedPageCount();
 
     if (document)
         protect(document->window())->suspendForBackForwardCache();
@@ -202,6 +232,12 @@ CachedFrame::CachedFrame(Frame& frame)
         localFrame->clearTimers();
     }
 
+    // Unlike a subframe, the main frame stays attached to its page and is reused for the next document.
+    if (localFrame && !m_isMainFrame && localFrame->isRootFrame()) {
+        if (RefPtr page = localFrame->page())
+            page->removeRootFrame(*localFrame);
+    }
+
     // Deconstruct the FrameTree, to restore it later.
     // We do this for two reasons:
     // 1 - We reuse the main frame, so when it navigates to a new page load it needs to start with a blank FrameTree.
@@ -209,14 +245,14 @@ CachedFrame::CachedFrame(Frame& frame)
     Vector<Ref<Frame>> children;
     for (RefPtr child = frame.tree().firstChild(); child; child = child->tree().nextSibling())
         children.append(*child);
-    for (auto& child : children)
+    for (auto& child : borrow(children))
         frame.tree().removeChild(child);
 
 #ifndef NDEBUG
     if (m_isMainFrame)
-        LOG(BackForwardCache, "Finished creating CachedFrame for main frame url '%s' and DocumentLoader %p\n", m_url.string().utf8().data(), m_documentLoader.get());
+        LOG_WITH_STREAM(BackForwardCache, stream << "Finished creating CachedFrame for main frame url '"_s << m_url.string() << "' and DocumentLoader "_s << m_documentLoader.get());
     else
-        LOG(BackForwardCache, "Finished creating CachedFrame for child frame with url '%s' and DocumentLoader %p\n", m_url.string().utf8().data(), m_documentLoader.get());
+        LOG_WITH_STREAM(BackForwardCache, stream << "Finished creating CachedFrame for child frame with url '"_s << m_url.string() << "' and DocumentLoader "_s << m_documentLoader.get());
 #endif
 
 #if PLATFORM(IOS_FAMILY)
@@ -240,9 +276,15 @@ void CachedFrame::open()
     ASSERT(m_view);
     ASSERT(m_document || is<RemoteFrameView>(m_view.get()));
 
-    if (RefPtr localFrameView = dynamicDowncast<LocalFrameView>(m_view.get()))
-        localFrameView->frame().loader().open(*this);
-    else {
+    if (RefPtr localFrameView = dynamicDowncast<LocalFrameView>(m_view.get())) {
+        Ref localFrame = localFrameView->frame();
+        // Must precede FrameLoader::open(), which rebuilds the render tree and attaches the root compositing layer.
+        if (!m_isMainFrame && localFrame->isRootFrame()) {
+            if (RefPtr page = localFrame->page())
+                page->addRootFrame(localFrame);
+        }
+        localFrame->loader().open(*this);
+    } else {
         // RemoteFrame main frame in iframe process — restore() handles
         // frame tree reconstruction and opening child CachedFrames.
         // FIXME: Unify with the LocalFrame path by moving restore() out
@@ -255,7 +297,7 @@ void CachedFrame::clear()
 {
     // Always clear children, even for RemoteFrame-backed CachedFrames.
     for (int i = m_childFrames.size() - 1; i >= 0; --i)
-        m_childFrames[i]->clear();
+        borrow(m_childFrames)[i]->clear();
 
     if (!m_document)
         return;
@@ -267,6 +309,11 @@ void CachedFrame::clear()
     ASSERT(m_document->backForwardCacheState() == Document::NotInBackForwardCache);
     ASSERT(m_view);
     ASSERT(!m_document->frame() || m_document->frame() == &m_view->frame());
+
+    if (m_isMainFrame) {
+        if (RefPtr localFrameView = dynamicDowncast<LocalFrameView>(m_view))
+            protect(localFrameView->frame())->decrementCachedPageCount();
+    }
 
     m_document = nullptr;
     m_view = nullptr;
@@ -296,8 +343,10 @@ void CachedFrame::destroy()
 
     RefPtr view = m_view;
     Ref frame = view->frame();
-    if (!m_isMainFrame && frame->page()) {
-        if (RefPtr localFrame = dynamicDowncast<LocalFrame>(frame))
+    RefPtr localFrame = dynamicDowncast<LocalFrame>(frame);
+    bool shouldDetachFrame = !m_isMainFrame || (localFrame && localFrame->existsOnlyForCachedPages() && localFrame->cachedPageCount() == 1);
+    if (shouldDetachFrame && frame->page()) {
+        if (localFrame)
             localFrame->loader().detachViewsAndDocumentLoader();
         frame->detachFromPage();
     }
@@ -359,7 +408,7 @@ HasInsecureContent CachedFrame::hasInsecureContent() const
             return HasInsecureContent::Yes;
     }
 
-    for (const auto& cachedFrame : m_childFrames) {
+    for (const auto& cachedFrame : borrow(m_childFrames)) {
         if (cachedFrame->hasInsecureContent() == HasInsecureContent::Yes)
             return HasInsecureContent::Yes;
     }

@@ -67,7 +67,7 @@ inline bool IsoCellSet::remove(HeapCell* cell)
 inline bool IsoCellSet::contains(HeapCell* cell) const
 {
     if (cell->isPreciseAllocation())
-        return !m_lowerTierPreciseBits.get(cell->preciseAllocation().lowerTierPreciseIndex());
+        return m_lowerTierPreciseBits.get(cell->preciseAllocation().lowerTierPreciseIndex());
     AtomIndices atomIndices(cell);
     auto* bits = m_bits[atomIndices.blockIndex].get();
     if (bits)
@@ -76,13 +76,13 @@ inline bool IsoCellSet::contains(HeapCell* cell) const
 }
 
 template<typename Func>
-void IsoCellSet::forEachMarkedCell(const Func& func)
+void IsoCellSet::forEachMarkedCell(NOESCAPE const Func& func)
 {
     BlockDirectory& directory = m_subspace.m_directory;
-    directory.assertIsMutatorOrMutatorIsStopped();
+    directory.assertMayAccessBitsUnlocked();
     (directory.markingNotEmptyBitsView() & m_blocksWithBits).forEachSetBit(
         [&] (unsigned blockIndex) {
-            MarkedBlock::Handle* block = directory.m_blocks[blockIndex];
+            MarkedBlock::Handle* block = directory.m_blocks[blockIndex].first;
 
             auto* bits = m_bits[blockIndex].get();
             block->forEachMarkedCell(
@@ -117,10 +117,13 @@ Ref<SharedTask<void(Visitor&)>> IsoCellSet::forEachMarkedCellInParallel(const Fu
         {
             while (MarkedBlock::Handle* handle = m_blockSource->run()) {
                 unsigned blockIndex = handle->index();
+                // addSlow() may still be publishing this block's bits; the cells it adds are not visited by this walk.
                 auto* bits = m_set.m_bits[blockIndex].get();
+                if (!bits)
+                    continue;
                 handle->forEachMarkedCell(
                     [&] (unsigned atomNumber, HeapCell* cell, HeapCell::Kind kind) -> IterationStatus {
-                        if (bits->get(atomNumber))
+                        if (bits->concurrentGet(atomNumber))
                             m_func(visitor, cell, kind);
                         return IterationStatus::Continue;
                     });
@@ -132,7 +135,7 @@ Ref<SharedTask<void(Visitor&)>> IsoCellSet::forEachMarkedCellInParallel(const Fu
             CellAttributes attributes = m_set.m_subspace.attributes();
             m_set.m_subspace.forEachPreciseAllocation(
                 [&] (PreciseAllocation* allocation) {
-                    if (m_set.m_lowerTierPreciseBits.get(allocation->lowerTierPreciseIndex()) && allocation->isMarked())
+                    if (m_set.m_lowerTierPreciseBits.concurrentGet(allocation->lowerTierPreciseIndex()) && allocation->isMarked())
                         m_func(visitor, allocation->cell(), attributes.cellKind);
                 });
         }
@@ -148,12 +151,12 @@ Ref<SharedTask<void(Visitor&)>> IsoCellSet::forEachMarkedCellInParallel(const Fu
 }
 
 template<typename Func>
-void IsoCellSet::forEachLiveCell(const Func& func)
+void IsoCellSet::forEachLiveCell(NOESCAPE const Func& func)
 {
     BlockDirectory& directory = m_subspace.m_directory;
     m_blocksWithBits.forEachSetBit(
         [&] (unsigned blockIndex) {
-            MarkedBlock::Handle* block = directory.m_blocks[blockIndex];
+            MarkedBlock::Handle* block = directory.m_blocks[blockIndex].first;
 
             auto* bits = m_bits[blockIndex].get();
             block->forEachCell(
@@ -170,11 +173,6 @@ void IsoCellSet::forEachLiveCell(const Func& func)
             if (m_lowerTierPreciseBits.get(allocation->lowerTierPreciseIndex()) && allocation->isLive())
                 func(allocation->cell(), attributes.cellKind);
         });
-}
-
-inline void IsoCellSet::clearLowerTierPreciseCell(unsigned index)
-{
-    m_lowerTierPreciseBits.concurrentTestAndClear(index);
 }
 
 } // namespace JSC

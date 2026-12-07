@@ -28,7 +28,6 @@
 #include "RuleFeature.h"
 #include "RuleSet.h"
 #include <wtf/Forward.h>
-#include <wtf/GenericHashKey.h>
 #include <wtf/HashMap.h>
 
 namespace WebCore {
@@ -64,7 +63,7 @@ public:
 
     static void invalidateShadowParts(ShadowRoot&);
 
-    using MatchElementRuleSets = HashMap<GenericHashKey<MatchElement>, InvalidationRuleSetVector>;
+    using MatchElementRuleSets = HashMap<MatchElement, InvalidationRuleSetVector>;
     static void addToMatchElementRuleSets(Invalidator::MatchElementRuleSets&, const InvalidationRuleSet&);
     static void addToMatchElementRuleSetsRespectingNegation(Invalidator::MatchElementRuleSets&, const InvalidationRuleSet&);
     static void invalidateWithMatchElementRuleSets(Element&, const MatchElementRuleSets&);
@@ -82,15 +81,15 @@ private:
 
     struct RuleInformation {
         bool hasSlottedPseudoElementRules { false };
-        bool hasHostPseudoClassRules { false };
+        bool hasRulesMatchingShadowHost { false };
         bool hasHostPseudoClassRulesMatchingInShadowTree { false };
         bool hasUserAgentPartRules { false };
         bool hasCuePseudoElementRules { false };
         bool hasPartPseudoElementRules { false };
     };
-    RuleInformation NODELETE collectRuleInformation();
+    NODELETE RuleInformation collectRuleInformation();
 
-    RefPtr<RuleSet> m_ownedRuleSet;
+    const RefPtr<RuleSet> m_ownedRuleSet;
     const InvalidationRuleSetVector m_ruleSets;
 
     RuleInformation m_ruleInformation;

@@ -45,6 +45,7 @@ class ScriptExecutionContext;
 
 class DataCue final : public TextTrackCue {
     WTF_MAKE_TZONE_ALLOCATED(DataCue);
+    WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(DataCue);
 public:
     static Ref<DataCue> create(Document&, double start, double end, ArrayBuffer& data);
     static Ref<DataCue> create(Document&, double start, double end, JSC::JSValue, const String& type);
@@ -56,7 +57,7 @@ public:
     RefPtr<JSC::ArrayBuffer> data() const;
     ExceptionOr<void> setData(JSC::ArrayBuffer*);
 
-    const SerializedPlatformDataCue* platformValue() const { return m_platformValue.get(); }
+    const SerializedPlatformDataCue* platformValue() const LIFETIME_BOUND { return m_platformValue.get(); }
 
     JSC::JSValue value(JSC::JSGlobalObject&) const;
     void setValue(JSC::JSGlobalObject&, JSC::JSValue);
@@ -70,7 +71,7 @@ private:
     DataCue(Document&, const MediaTime& start, const MediaTime& end, Ref<SerializedPlatformDataCue>&&, const String&);
     DataCue(Document&, const MediaTime& start, const MediaTime& end, JSC::JSValue, const String&);
 
-    JSC::JSValue NODELETE valueOrNull() const;
+    NODELETE JSC::JSValue valueOrNull() const;
     CueType cueType() const final { return Data; }
     bool cueContentsMatch(const TextTrackCue&) const final;
     void toJSON(JSON::Object&) const final;

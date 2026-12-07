@@ -29,6 +29,7 @@
 #include <WebCore/CSSParserMode.h>
 #include <WebCore/CSSPropertyNames.h>
 #include <WebCore/LoadedFromOpaqueSource.h>
+#include <WebCore/ReferrerPolicy.h>
 #include <WebCore/StyleRuleType.h>
 #include <wtf/HashFunctions.h>
 #include <wtf/Hasher.h>
@@ -39,11 +40,18 @@ namespace WebCore {
 class Document;
 class Settings;
 
+namespace CSS {
+struct URLProvenance;
+}
+
+enum class IsExternalStyleSheet : bool { No, Yes };
+
 struct CSSParserContext {
     WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(CSSParserContext);
 
     URL baseURL;
     ASCIILiteral charset;
+    ReferrerPolicy referrerPolicy { ReferrerPolicy::EmptyString };
     CSSParserMode mode { HTMLStandardMode };
     std::optional<StyleRuleType> enclosingRuleType;
     bool isHTMLDocument : 1 { false };
@@ -52,6 +60,7 @@ struct CSSParserContext {
     bool hasDocumentSecurityOrigin : 1 { false };
 
     LoadedFromOpaqueSource loadedFromOpaqueSource : 1 { LoadedFromOpaqueSource::No };
+    bool isExternalStyleSheet : 1 { false };
     bool useSystemAppearance : 1 { false };
     bool shouldIgnoreImportRules : 1 { false };
 
@@ -63,8 +72,10 @@ struct CSSParserContext {
 #endif
     bool gridLanesEnabled : 1 { false };
     bool cssAppearanceBaseEnabled : 1 { false };
+    bool cssClassPrefixSelectorEnabled : 1 { false };
     bool cssPaintingAPIEnabled : 1 { false };
     bool cssTextDecorationLineErrorValues : 1 { false };
+    bool cssFlexWrapBalanceEnabled : 1 { false };
     bool cssWordBreakAutoPhraseEnabled : 1 { false };
     bool popoverAttributeEnabled : 1 { false };
     bool cssTextWrapPrettyEnabled : 1 { true };
@@ -72,6 +83,7 @@ struct CSSParserContext {
     bool imageControlsEnabled : 1 { false };
 #endif
     bool colorLayersEnabled : 1 { false };
+    bool cssRec2100ColorSpacesEnabled : 1 { false };
     bool cssPickerPseudoElementEnabled : 1 { false };
     bool targetTextPseudoElementEnabled : 1 { false };
     bool htmlEnhancedSelectEnabled : 1 { false };
@@ -79,23 +91,30 @@ struct CSSParserContext {
     bool cssRandomItemFunctionEnabled : 1 { false };
     bool cssRubyDisplayTypesEnabled : 1 { false };
     bool cssTreeCountingFunctionsEnabled : 1 { false };
-    bool cssURLModifiersEnabled : 1 { false };
+    bool cssCalcSizeFunctionEnabled : 1 { false };
+    bool cssFitContentFunctionEnabled : 1 { false };
+    bool cssStretchFunctionEnabled : 1 { false };
     bool cssURLIntegrityModifierEnabled : 1 { false };
+    bool cssLinkParametersEnabled : 1 { false };
     bool cssAxisRelativePositionKeywordsEnabled : 1 { false };
     bool cssDynamicRangeLimitMixEnabled : 1 { false };
     bool cssConstrainedDynamicRangeLimitEnabled : 1 { false };
     bool cssTextTransformMathAutoEnabled : 1 { false };
     bool cssFontSynthesisStyleObliqueOnlyEnabled : 1 { false };
     bool cssInternalAutoBaseParsingEnabled : 1 { false };
-    bool webkitMediaTextTrackDisplayQuirkEnabled : 1 { false };
+    bool marginTrimInlineSupportsQuirkEnabled : 1 { false };
     bool cssMathDepthEnabled : 1 { false };
     bool openPseudoClassEnabled : 1 { false };
-    bool cssAttrSubstitutionFunctionEnabled : 1 { false };
     bool cssScrollStateContainerQueriesEnabled : 1 { false };
     bool cssCalcMixEnabled : 1 { false };
     bool cssIdentFunctionEnabled : 1 { false };
     bool cssIfFunctionEnabled : 1 { false };
     bool cssInheritFunctionEnabled : 1 { false };
+    bool cssFontPaletteMixFunctionEnabled : 1 { false };
+    bool cssSymbolsFunctionEnabled : 1 { false };
+    bool cssMeshGradientsEnabled : 1 { false };
+    bool cssFreeformGradientsEnabled : 1 { false };
+    bool viewportSegmentsAPIEnabled : 1 { false };
 
     // Enabled only for the legacy <font face> attribute: allows a numeric token within a family
     // name (e.g. "Bodoni 72"). Regular CSS font-family parsing stays strict.
@@ -106,10 +125,12 @@ struct CSSParserContext {
 
     CSSParserContext(CSSParserMode, const URL& baseURL = URL());
     WEBCORE_EXPORT CSSParserContext(const Document&);
-    CSSParserContext(const Document&, const URL& baseURL, ASCIILiteral charset = ""_s);
+    CSSParserContext(const Document&, const URL& baseURL, ASCIILiteral charset = ""_s, IsExternalStyleSheet = IsExternalStyleSheet::No, ReferrerPolicy = ReferrerPolicy::EmptyString, LoadedFromOpaqueSource = LoadedFromOpaqueSource::No);
     CSSParserContext(const Settings&);
 
-    void NODELETE setUASheetMode();
+    NODELETE void setUASheetMode();
+
+    CSS::URLProvenance provenance() const;
 
     bool operator==(const CSSParserContext&) const = default;
 };

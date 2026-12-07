@@ -41,7 +41,7 @@ public:
     static Ref<DatagramSink> create(WebTransport* transport) { return adoptRef(*new DatagramSink(transport)); }
     ~DatagramSink();
 
-    void NODELETE attachTo(WebTransportDatagramsWritable&);
+    NODELETE void attachTo(WebTransportDatagramsWritable&);
 
 private:
     explicit DatagramSink(WebTransport*);

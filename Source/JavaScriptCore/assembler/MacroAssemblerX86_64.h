@@ -259,9 +259,7 @@ public:
 
     void and32(TrustedImm32 imm, RegisterID dest)
     {
-        if (imm.m_value == -1)
-            return zeroExtend32ToWord(dest, dest);
-        m_assembler.andl_ir(imm.m_value, dest);
+        and32(imm, dest, dest);
     }
 
     void and32(RegisterID src, Address dest)
@@ -380,10 +378,20 @@ public:
 
     void and32(TrustedImm32 imm, RegisterID src, RegisterID dest)
     {
-        if (imm.m_value == -1)
+        switch (imm.m_value) {
+        case 0:
+            return move(TrustedImm32(0), dest);
+        case -1:
             return zeroExtend32ToWord(src, dest);
+        case 0xff:
+            return zeroExtend8To32(src, dest);
+        case 0xffff:
+            return zeroExtend16To32(src, dest);
+        default:
+            break;
+        }
         move32IfNeeded(src, dest);
-        and32(imm, dest);
+        m_assembler.andl_ir(imm.m_value, dest);
     }
 
     void countLeadingZeros32(RegisterID src, RegisterID dst)
@@ -487,13 +495,15 @@ public:
 
     void lshift32(TrustedImm32 imm, RegisterID dest)
     {
-        m_assembler.shll_i8r(imm.m_value, dest);
+        lshift32(dest, imm, dest);
     }
 
     void lshift32(RegisterID src, TrustedImm32 imm, RegisterID dest)
     {
+        if (!(imm.m_value & 0x1f))
+            return zeroExtend32ToWord(src, dest);
         move32IfNeeded(src, dest);
-        lshift32(imm, dest);
+        m_assembler.shll_i8r(imm.m_value, dest);
     }
 
     void lshift32(Address src, RegisterID shiftAmount, RegisterID dest)
@@ -792,6 +802,10 @@ public:
 
     void or32(TrustedImm32 imm, RegisterID src, RegisterID dest)
     {
+        if (!imm.m_value)
+            return zeroExtend32ToWord(src, dest);
+        if (imm.m_value == -1)
+            return move(imm, dest);
         move32IfNeeded(src, dest);
         or32(imm, dest);
     }
@@ -822,13 +836,15 @@ public:
 
     void rshift32(TrustedImm32 imm, RegisterID dest)
     {
-        m_assembler.sarl_i8r(imm.m_value, dest);
+        rshift32(dest, imm, dest);
     }
 
     void rshift32(RegisterID src, TrustedImm32 imm, RegisterID dest)
     {
+        if (!(imm.m_value & 0x1f))
+            return zeroExtend32ToWord(src, dest);
         move32IfNeeded(src, dest);
-        rshift32(imm, dest);
+        m_assembler.sarl_i8r(imm.m_value, dest);
     }
 
     void rshift32(TrustedImm32 imm, RegisterID shiftAmount, RegisterID dest)
@@ -869,13 +885,15 @@ public:
 
     void urshift32(TrustedImm32 imm, RegisterID dest)
     {
-        m_assembler.shrl_i8r(imm.m_value, dest);
+        urshift32(dest, imm, dest);
     }
 
     void urshift32(RegisterID src, TrustedImm32 imm, RegisterID dest)
     {
+        if (!(imm.m_value & 0x1f))
+            return zeroExtend32ToWord(src, dest);
         move32IfNeeded(src, dest);
-        urshift32(imm, dest);
+        m_assembler.shrl_i8r(imm.m_value, dest);
     }
 
     void urshift32(TrustedImm32 imm, RegisterID shiftAmount, RegisterID dest)
@@ -892,7 +910,7 @@ public:
 
     void rotateRight32(TrustedImm32 imm, RegisterID dest)
     {
-        m_assembler.rorl_i8r(imm.m_value, dest);
+        rotateRight32(dest, imm, dest);
     }
 
     void rotateRight32(RegisterID src, RegisterID dest)
@@ -911,8 +929,10 @@ public:
 
     void rotateRight32(RegisterID src, TrustedImm32 shift_amount, RegisterID dest)
     {
+        if (!(shift_amount.m_value & 0x1f))
+            return zeroExtend32ToWord(src, dest);
         move32IfNeeded(src, dest);
-        rotateRight32(shift_amount, dest);
+        m_assembler.rorl_i8r(shift_amount.m_value, dest);
     }
 
     void rotateRight32(RegisterID src, RegisterID shift_amount, RegisterID dest)
@@ -925,7 +945,7 @@ public:
 
     void rotateLeft32(TrustedImm32 imm, RegisterID dest)
     {
-        m_assembler.roll_i8r(imm.m_value, dest);
+        rotateLeft32(dest, imm, dest);
     }
 
     void rotateLeft32(RegisterID src, RegisterID dest)
@@ -944,8 +964,10 @@ public:
 
     void rotateLeft32(RegisterID src, TrustedImm32 shift_amount, RegisterID dest)
     {
+        if (!(shift_amount.m_value & 0x1f))
+            return zeroExtend32ToWord(src, dest);
         move32IfNeeded(src, dest);
-        rotateLeft32(shift_amount, dest);
+        m_assembler.roll_i8r(shift_amount.m_value, dest);
     }
 
     void rotateLeft32(RegisterID src, RegisterID shift_amount, RegisterID dest)
@@ -1207,6 +1229,8 @@ public:
 
     void xor32(TrustedImm32 imm, RegisterID src, RegisterID dest)
     {
+        if (!imm.m_value)
+            return zeroExtend32ToWord(src, dest);
         move32IfNeeded(src, dest);
         xor32(imm, dest);
     }
@@ -2519,6 +2543,15 @@ public:
         return branch32(branchType ? NotEqual : Equal, dest, TrustedImm32(0x80000000));
     }
 
+    Jump branchTruncateDoubleToInt32ViaInt64(FPRegisterID src, RegisterID dest)
+    {
+        truncateDoubleToInt64(src, dest);
+        m_assembler.cmpq_ir(1, dest);
+        Jump failed(m_assembler.jo());
+        zeroExtend32ToWord(dest, dest);
+        return failed;
+    }
+
     void truncateDoubleToInt32(FPRegisterID src, RegisterID dest)
     {
         if (supportsAVX())
@@ -2693,18 +2726,20 @@ public:
 
     void move(TrustedImmPtr imm, RegisterID dest)
     {
-        if (!imm.m_value)
-            m_assembler.xorq_rr(dest, dest);
-        else
-            m_assembler.movq_i64r(imm.asIntptr(), dest);
+        move(TrustedImm64(imm.asIntptr()), dest);
     }
 
     void move(TrustedImm64 imm, RegisterID dest)
     {
-        if (!imm.m_value)
-            m_assembler.xorq_rr(dest, dest);
+        int64_t value = imm.m_value;
+        if (!value)
+            m_assembler.xorl_rr(dest, dest);
+        else if (isRepresentableAs<uint32_t>(value))
+            m_assembler.movl_i32r(static_cast<int32_t>(value), dest);
+        else if (isRepresentableAs<int32_t>(value))
+            m_assembler.mov_i32r(static_cast<int32_t>(value), dest);
         else
-            m_assembler.movq_i64r(imm.m_value, dest);
+            m_assembler.movq_i64r(value, dest);
     }
 
     void moveConditionallyDouble(DoubleCondition cond, FPRegisterID left, FPRegisterID right, RegisterID src, RegisterID dest)
@@ -2989,7 +3024,7 @@ public:
 
     void moveConditionallyTest32(ResultCondition cond, RegisterID testReg, TrustedImm32 mask, RegisterID src, RegisterID dest)
     {
-        test32(testReg, mask);
+        test32(cond, testReg, mask);
         cmov(x86Condition(cond), src, dest);
     }
 
@@ -2998,7 +3033,7 @@ public:
         ASSERT(isInvertible(cond));
         ASSERT_WITH_MESSAGE(cond != Overflow, "TEST does not set the Overflow Flag.");
 
-        test32(testReg, mask);
+        test32(cond, testReg, mask);
 
         if (thenCase != dest && elseCase != dest) {
             move(elseCase, dest);
@@ -3016,7 +3051,7 @@ public:
         ASSERT(isInvertible(cond));
         ASSERT_WITH_MESSAGE(cond != Overflow, "TEST does not set the Overflow Flag.");
 
-        test32(testReg, mask);
+        test32(cond, testReg, mask);
 
         if (elseCase == dest) {
             moveWithoutClobberingFlags(thenCase, scratchRegister());
@@ -3246,17 +3281,22 @@ public:
         RELEASE_ASSERT_NOT_REACHED();
     }
 
-    void test32(RegisterID reg, TrustedImm32 mask = TrustedImm32(-1))
+    void test32(ResultCondition cond, RegisterID reg, TrustedImm32 mask = TrustedImm32(-1))
     {
-        if (mask.m_value == -1)
+        int32_t byteMask = byteMaskForTest32(cond);
+        if (mask.m_value == -1) {
             m_assembler.testl_rr(reg, reg);
-        else if (!(mask.m_value & ~0xff) && reg < X86Registers::esp) { // Using esp and greater as a byte register yields the upper half of the 16 bit registers ax, cx, dx and bx, e.g. esp, register 4, is actually ah.
+            return;
+        }
+        // Using esp and greater as a byte register yields the upper half of the 16 bit registers ax, cx, dx and bx, e.g. esp, register 4, is actually ah.
+        if (!(mask.m_value & ~byteMask) && reg < X86Registers::esp) {
             if (mask.m_value == 0xff)
                 m_assembler.testb_rr(reg, reg);
             else
                 m_assembler.testb_i8r(mask.m_value, reg);
-        } else
-            m_assembler.testl_i32r(mask.m_value, reg);
+            return;
+        }
+        m_assembler.testl_i32r(mask.m_value, reg);
     }
 
     Jump branch(ResultCondition cond)
@@ -3266,13 +3306,13 @@ public:
 
     Jump branchTest32(ResultCondition cond, RegisterID reg, TrustedImm32 mask = TrustedImm32(-1))
     {
-        test32(reg, mask);
+        test32(cond, reg, mask);
         return branch(cond);
     }
 
     Jump branchTest32(ResultCondition cond, Address address, TrustedImm32 mask = TrustedImm32(-1))
     {
-        generateTest32(address, mask);
+        generateTest32(cond, address, mask);
         return Jump(m_assembler.jCC(x86Condition(cond)));
     }
 
@@ -3395,7 +3435,7 @@ public:
 
     Jump branchAdd32(ResultCondition cond, TrustedImm32 imm, RegisterID dest)
     {
-        add32(imm, dest);
+        m_assembler.addl_ir(imm.m_value, dest);
         return Jump(m_assembler.jCC(x86Condition(cond)));
     }
 
@@ -3488,7 +3528,7 @@ public:
 
     Jump branchSub32(ResultCondition cond, TrustedImm32 imm, RegisterID dest)
     {
-        sub32(imm, dest);
+        m_assembler.subl_ir(imm.m_value, dest);
         return Jump(m_assembler.jCC(x86Condition(cond)));
     }
 
@@ -3618,7 +3658,7 @@ public:
 
     void test32(ResultCondition cond, Address address, TrustedImm32 mask, RegisterID dest)
     {
-        generateTest32(address, mask);
+        generateTest32(cond, address, mask);
         set32(x86Condition(cond), dest);
     }
 
@@ -3630,7 +3670,7 @@ public:
 
     void test32(ResultCondition cond, RegisterID reg, TrustedImm32 mask, RegisterID dest)
     {
-        test32(reg, mask);
+        test32(cond, reg, mask);
         set32(x86Condition(cond), dest);
     }
 
@@ -4571,6 +4611,22 @@ public:
         X86Assembler::replaceWithJump(instructionStart.taggedPtr(), destination.taggedPtr());
     }
 
+    template<PtrTag startTag, PtrTag destTag>
+    static void replaceWithCall(CodeLocationLabel<startTag> instructionStart, CodeLocationLabel<destTag> destination)
+    {
+        X86Assembler::replaceWithCall(instructionStart.taggedPtr(), destination.taggedPtr());
+    }
+
+    static constexpr ptrdiff_t callReplacementSize()
+    {
+        return X86Assembler::callReplacementSize();
+    }
+
+    static constexpr ptrdiff_t jumpReplacementSize()
+    {
+        return X86Assembler::jumpReplacementSize();
+    }
+
     template<PtrTag startTag>
     static void replaceWithNops(CodeLocationLabel<startTag> instructionStart, size_t memoryToFillWithNopsInBytes)
     {
@@ -4723,7 +4779,7 @@ protected:
     }
 
     template<typename AddressType, typename Func>
-    void atomicStrongCAS(StatusCondition cond, RegisterID expectedAndResult, RegisterID result, AddressType& address, const Func& func)
+    void atomicStrongCAS(StatusCondition cond, RegisterID expectedAndResult, RegisterID result, AddressType& address, NOESCAPE const Func& func)
     {
         address = address.withSwappedRegister(X86Registers::eax, expectedAndResult);
         swap(expectedAndResult, X86Registers::eax);
@@ -4734,7 +4790,7 @@ protected:
     }
 
     template<typename AddressType, typename Func>
-    void atomicStrongCAS(RegisterID expectedAndResult, AddressType& address, const Func& func)
+    void atomicStrongCAS(RegisterID expectedAndResult, AddressType& address, NOESCAPE const Func& func)
     {
         address = address.withSwappedRegister(X86Registers::eax, expectedAndResult);
         swap(expectedAndResult, X86Registers::eax);
@@ -4744,7 +4800,7 @@ protected:
     }
 
     template<typename AddressType, typename Func>
-    Jump branchAtomicStrongCAS(StatusCondition cond, RegisterID expectedAndResult, AddressType& address, const Func& func)
+    Jump branchAtomicStrongCAS(StatusCondition cond, RegisterID expectedAndResult, AddressType& address, NOESCAPE const Func& func)
     {
         address = address.withSwappedRegister(X86Registers::eax, expectedAndResult);
         swap(expectedAndResult, X86Registers::eax);
@@ -4755,15 +4811,22 @@ protected:
     }
 
 private:
-    ALWAYS_INLINE void generateTest32(Address address, TrustedImm32 mask = TrustedImm32(-1))
+    // A byte-wide TEST takes the sign flag from bit 7 of that byte, which only the top byte shares with the 32-bit result.
+    static constexpr int32_t byteMaskForTest32(ResultCondition cond)
     {
+        return (cond == Zero || cond == NonZero) ? 0xff : 0x7f;
+    }
+
+    ALWAYS_INLINE void generateTest32(ResultCondition cond, Address address, TrustedImm32 mask = TrustedImm32(-1))
+    {
+        int32_t byteMask = byteMaskForTest32(cond);
         if (mask.m_value == -1)
             m_assembler.cmpl_im(0, address.offset, address.base);
-        else if (!(mask.m_value & ~0xff))
+        else if (!(mask.m_value & ~byteMask))
             m_assembler.testb_im(mask.m_value, address.offset, address.base);
-        else if (!(mask.m_value & ~0xff00))
+        else if (!(mask.m_value & ~(byteMask << 8)))
             m_assembler.testb_im(mask.m_value >> 8, address.offset + 1, address.base);
-        else if (!(mask.m_value & ~0xff0000))
+        else if (!(mask.m_value & ~(byteMask << 16)))
             m_assembler.testb_im(mask.m_value >> 16, address.offset + 2, address.base);
         else if (!(mask.m_value & ~0xff000000))
             m_assembler.testb_im(mask.m_value >> 24, address.offset + 3, address.base);
@@ -5122,6 +5185,9 @@ public:
 
     void add64(TrustedImm32 imm, RegisterID srcDest)
     {
+        if (!imm.m_value)
+            return;
+
         if (imm.m_value == 1)
             m_assembler.incq_r(srcDest);
         else
@@ -5130,21 +5196,29 @@ public:
 
     void add64(TrustedImm64 imm, RegisterID dest)
     {
-        if (imm.m_value == 1)
-            m_assembler.incq_r(dest);
-        else {
-            move(imm, scratchRegister());
-            add64(scratchRegister(), dest);
-        }
+        if (isRepresentableAs<int32_t>(imm.m_value))
+            return add64(TrustedImm32(static_cast<int32_t>(imm.m_value)), dest);
+        move(imm, scratchRegister());
+        add64(scratchRegister(), dest);
     }
 
     void add64(TrustedImm32 imm, RegisterID src, RegisterID dest)
     {
+        if (!imm.m_value) {
+            move(src, dest);
+            return;
+        }
+
         m_assembler.leaq_mr(imm.m_value, src, dest);
     }
 
     void add64(TrustedImm64 imm, RegisterID src, RegisterID dest)
     {
+        if (!imm.m_value) {
+            move(src, dest);
+            return;
+        }
+
         if (WTF::isRepresentableAs<int32_t>(imm.m_value))
             m_assembler.leaq_mr(imm.m_value, src, dest);
         else {
@@ -5232,9 +5306,7 @@ public:
 
     void and64(TrustedImm32 imm, RegisterID srcDest)
     {
-        if (imm.m_value == -1)
-            return;
-        m_assembler.andq_ir(imm.m_value, srcDest);
+        and64(imm, srcDest, srcDest);
     }
 
     void and64(TrustedImm32 imm, Address dest)
@@ -5259,16 +5331,7 @@ public:
 
     void and64(TrustedImm64 imm, RegisterID srcDest)
     {
-        if (imm.m_value == -1)
-            return;
-
-        int64_t intValue = imm.m_value;
-        if (isRepresentableAs<int32_t>(intValue)) {
-            and64(TrustedImm32(static_cast<int32_t>(intValue)), srcDest);
-            return;
-        }
-        move(imm, scratchRegister());
-        and64(scratchRegister(), srcDest);
+        and64(imm, srcDest, srcDest);
     }
 
     void and64(RegisterID op1, RegisterID op2, RegisterID dest)
@@ -5285,14 +5348,27 @@ public:
 
     void and64(TrustedImm32 imm, RegisterID src, RegisterID dest)
     {
+        if (imm.m_value == -1)
+            return move(src, dest);
+        // A non-negative mask clears the upper 32 bits either way, and the 32-bit form is shorter.
+        if (imm.m_value >= 0)
+            return and32(imm, src, dest);
         move(src, dest);
-        and64(imm, dest);
+        m_assembler.andq_ir(imm.m_value, dest);
     }
 
     void and64(TrustedImm64 imm, RegisterID src, RegisterID dest)
     {
-        move(src, dest);
-        and64(imm, dest);
+        if (isRepresentableAs<int32_t>(imm.m_value))
+            return and64(TrustedImm32(static_cast<int32_t>(imm.m_value)), src, dest);
+        if (isRepresentableAs<uint32_t>(imm.m_value))
+            return and32(TrustedImm32(static_cast<int32_t>(imm.m_value)), src, dest);
+        if (src == dest) {
+            move(imm, scratchRegister());
+            return and64(scratchRegister(), dest);
+        }
+        move(imm, dest);
+        and64(src, dest);
     }
 
     void countLeadingZeros64(RegisterID src, RegisterID dst)
@@ -5396,7 +5472,7 @@ public:
 
     void lshift64(TrustedImm32 imm, RegisterID dest)
     {
-        if (!imm.m_value) [[unlikely]]
+        if (!(imm.m_value & 0x3f)) [[unlikely]]
             return;
         m_assembler.shlq_i8r(imm.m_value, dest);
     }
@@ -5463,7 +5539,7 @@ public:
 
     void rshift64(TrustedImm32 imm, RegisterID dest)
     {
-        if (!imm.m_value) [[unlikely]]
+        if (!(imm.m_value & 0x3f)) [[unlikely]]
             return;
         m_assembler.sarq_i8r(imm.m_value, dest);
     }
@@ -5502,7 +5578,7 @@ public:
 
     void urshift64(TrustedImm32 imm, RegisterID dest)
     {
-        if (!imm.m_value) [[unlikely]]
+        if (!(imm.m_value & 0x3f)) [[unlikely]]
             return;
         m_assembler.shrq_i8r(imm.m_value, dest);
     }
@@ -5541,7 +5617,7 @@ public:
 
     void rotateRight64(TrustedImm32 imm, RegisterID dest)
     {
-        if (!imm.m_value) [[unlikely]]
+        if (!(imm.m_value & 0x3f)) [[unlikely]]
             return;
         m_assembler.rorq_i8r(imm.m_value, dest);
     }
@@ -5580,7 +5656,7 @@ public:
 
     void rotateLeft64(TrustedImm32 imm, RegisterID dest)
     {
-        if (!imm.m_value) [[unlikely]]
+        if (!(imm.m_value & 0x3f)) [[unlikely]]
             return;
         m_assembler.rolq_i8r(imm.m_value, dest);
     }
@@ -5736,6 +5812,8 @@ public:
 
     void or64(TrustedImm32 imm, RegisterID dest)
     {
+        if (!imm.m_value)
+            return;
         m_assembler.orq_ir(imm.m_value, dest);
     }
 
@@ -5753,14 +5831,20 @@ public:
 
     void or64(TrustedImm32 imm, RegisterID src, RegisterID dest)
     {
+        if (imm.m_value == -1)
+            return move(TrustedImm64(-1), dest);
         move(src, dest);
         or64(imm, dest);
     }
 
     void or64(TrustedImm64 imm, RegisterID src, RegisterID dest)
     {
-        move(src, dest);
-        or64(imm, dest);
+        if (isRepresentableAs<int32_t>(imm.m_value))
+            return or64(TrustedImm32(static_cast<int32_t>(imm.m_value)), src, dest);
+        if (src == dest)
+            return or64(imm, dest);
+        move(imm, dest);
+        or64(src, dest);
     }
 
     void sub64(RegisterID src, RegisterID dest)
@@ -5785,6 +5869,9 @@ public:
 
     void sub64(TrustedImm32 imm, RegisterID dest)
     {
+        if (!imm.m_value)
+            return;
+
         if (imm.m_value == 1)
             m_assembler.decq_r(dest);
         else
@@ -5793,6 +5880,11 @@ public:
 
     void sub64(RegisterID a, TrustedImm32 imm, RegisterID dest)
     {
+        if (!imm.m_value) {
+            move(a, dest);
+            return;
+        }
+
         if (a == dest) {
             sub64(imm, dest);
             return;
@@ -5807,16 +5899,19 @@ public:
 
     void sub64(TrustedImm64 imm, RegisterID dest)
     {
-        if (imm.m_value == 1)
-            m_assembler.decq_r(dest);
-        else {
-            move(imm, scratchRegister());
-            sub64(scratchRegister(), dest);
-        }
+        if (isRepresentableAs<int32_t>(imm.m_value))
+            return sub64(TrustedImm32(static_cast<int32_t>(imm.m_value)), dest);
+        move(imm, scratchRegister());
+        sub64(scratchRegister(), dest);
     }
 
     void sub64(RegisterID src, TrustedImm64 imm, RegisterID dest)
     {
+        if (!imm.m_value) {
+            move(src, dest);
+            return;
+        }
+
         if (src == dest) {
             sub64(imm, dest);
             return;
@@ -5911,6 +6006,10 @@ public:
 
     void xor64(TrustedImm32 imm, RegisterID srcDest)
     {
+        if (!imm.m_value)
+            return;
+        if (imm.m_value == -1)
+            return not64(srcDest);
         m_assembler.xorq_ir(imm.m_value, srcDest);
     }
 
@@ -5930,8 +6029,12 @@ public:
 
     void xor64(TrustedImm64 imm, RegisterID src, RegisterID dest)
     {
-        move(src, dest);
-        xor64(imm, dest);
+        if (isRepresentableAs<int32_t>(imm.m_value))
+            return xor64(TrustedImm32(static_cast<int32_t>(imm.m_value)), src, dest);
+        if (src == dest)
+            return xor64(imm, dest);
+        move(imm, dest);
+        xor64(src, dest);
     }
 
     void not64(RegisterID srcDest)
@@ -5977,6 +6080,13 @@ public:
     void load64(BaseIndex address, RegisterID dest)
     {
         m_assembler.movq_mr(address.offset, address.base, address.index, address.scale, dest);
+    }
+
+    void load64(ExtendedAddress address, RegisterID dest)
+    {
+        TrustedImmPtr addr(reinterpret_cast<void*>(address.offset));
+        move(addr, scratchRegister());
+        load64(BaseIndex(scratchRegister(), address.base, TimesEight), dest);
     }
 
     void load64(const void* address, RegisterID dest)
@@ -6816,8 +6926,14 @@ public:
 
     Jump branchAdd64(ResultCondition cond, TrustedImm32 imm, RegisterID dest)
     {
-        add64(imm, dest);
+        m_assembler.addq_ir(imm.m_value, dest);
         return Jump(m_assembler.jCC(x86Condition(cond)));
+    }
+
+    Jump branchAdd64(ResultCondition cond, RegisterID src, TrustedImm32 imm, RegisterID dest)
+    {
+        move(src, dest);
+        return branchAdd64(cond, imm, dest);
     }
 
     Jump branchAdd64(ResultCondition cond, RegisterID src1, RegisterID src2, RegisterID dest)
@@ -6833,7 +6949,7 @@ public:
         if (op2 == dest)
             return branchAdd64(cond, op1, dest);
         if (op1.base == dest) {
-            load32(op1, dest);
+            load64(op1, dest);
             return branchAdd64(cond, op2, dest);
         }
         move(op2, dest);
@@ -6875,7 +6991,7 @@ public:
 
     Jump branchSub64(ResultCondition cond, TrustedImm32 imm, RegisterID dest)
     {
-        sub64(imm, dest);
+        m_assembler.subq_ir(imm.m_value, dest);
         return Jump(m_assembler.jCC(x86Condition(cond)));
     }
 
@@ -6883,6 +6999,13 @@ public:
     {
         sub64(src, dest);
         return Jump(m_assembler.jCC(x86Condition(cond)));
+    }
+
+    Jump branchSub64(ResultCondition cond, RegisterID src1, RegisterID src2, RegisterID dest)
+    {
+        ASSERT(src1 == dest || src2 != dest);
+        move(src1, dest);
+        return branchSub64(cond, src2, dest);
     }
 
     Jump branchSub64(ResultCondition cond, RegisterID src1, TrustedImm32 src2, RegisterID dest)
@@ -7147,7 +7270,7 @@ public:
         TrustedImm32 mask16(static_cast<int16_t>(mask.m_value));
         TrustedImmPtr addr(reinterpret_cast<void*>(address.offset));
         move(addr, scratchRegister());
-        return branchTest16(cond, BaseIndex(scratchRegister(), address.base, TimesOne), mask16);
+        return branchTest16(cond, BaseIndex(scratchRegister(), address.base, TimesTwo), mask16);
     }
 
     Jump branchTest16(ResultCondition cond, AbsoluteAddress address, TrustedImm32 mask = TrustedImm32(-1))
@@ -7855,6 +7978,29 @@ public:
             m_assembler.vpshufd_i8rr(imm, src, dest);
             break;
         }
+        case SIMDLane::i16x8:
+            if (!lane.m_value && supportsAVX2()) {
+                m_assembler.vpbroadcastw_rr(src, dest);
+                break;
+            }
+            dupInt16Element(lane.m_value, src, dest);
+            break;
+        case SIMDLane::i8x16:
+            if (supportsAVX2()) {
+                if (lane.m_value) {
+                    m_assembler.vpalignr_i8rrr(lane.m_value, src, src, dest);
+                    m_assembler.vpbroadcastb_rr(dest, dest);
+                } else
+                    m_assembler.vpbroadcastb_rr(src, dest);
+                break;
+            }
+            // Interleaving the vector with itself turns each byte into a 16-bit lane holding two copies of it.
+            if (lane.m_value < 8)
+                m_assembler.vpunpcklbw_rrr(src, src, dest);
+            else
+                m_assembler.vpunpckhbw_rrr(src, src, dest);
+            dupInt16Element(lane.m_value % 8, dest, dest);
+            break;
         default:
             RELEASE_ASSERT_NOT_REACHED();
         }
@@ -8777,6 +8923,24 @@ public:
         m_assembler.vcvttps2dq_rr(dest, dest);                              // dest = i[lane]x4 with satruated lane 0x80000000 for int32 positive-overflow
 
         m_assembler.vpaddd_rrr(scratchFPR2, dest, dest);                    // dest = dest + scratchFPR2 = i[lane]x4 with satruated 0xFFFFFFFF for int32 positive-overflow    
+    }
+
+    void vectorRelaxedTruncUnsignedFloat32(FPRegisterID src, FPRegisterID dest, RegisterID scratchGPR, FPRegisterID scratchFPR1, FPRegisterID scratchFPR2)
+    {
+        ASSERT(supportsAVX());
+
+        // cvttps2dq is signed. Lanes in [2^31, 2^32) are 0x80000000 plus trunc(x - 2^31).
+        m_assembler.vcvttps2dq_rr(src, scratchFPR1);
+
+        move(TrustedImm32(0x4f000000), scratchGPR);
+        m_assembler.vmovd_rr(scratchGPR, scratchFPR2);
+        m_assembler.vshufps_i8rrr(0, scratchFPR2, scratchFPR2, scratchFPR2);
+
+        m_assembler.vsubps_rrr(scratchFPR2, src, dest);
+        m_assembler.vcvttps2dq_rr(dest, dest);
+        m_assembler.vxorps_rrr(scratchFPR2, scratchFPR2, scratchFPR2);
+        m_assembler.vpmaxsd_rrr(scratchFPR2, dest, dest);
+        m_assembler.vpaddd_rrr(dest, scratchFPR1, dest);
     }
 
     void vectorTruncSatSignedFloat64(FPRegisterID src, FPRegisterID dest, RegisterID scratchGPR, FPRegisterID scratchFPR)
@@ -9708,83 +9872,112 @@ public:
 
     void convertDoubleToFloat16(FPRegisterID src, FPRegisterID dest)
     {
-        UNUSED_PARAM(src);
-        UNUSED_PARAM(dest);
-        UNREACHABLE_FOR_PLATFORM();
+        // https://github.com/tc39/proposal-float16array/issues/12#issuecomment-2256642971
+        ASSERT(supportsFloat16());
+        ASSERT(src != fpTempRegister && dest != fpTempRegister);
+        // F16C only narrows from float, and double -> float -> half can round twice. That only goes wrong
+        // when the float lands exactly on a half rounding midpoint, and all of those have their low 12
+        // bits clear. For those, round the float to odd instead (truncate, then set the lowest bit if the
+        // value was inexact), which makes the final rounding match a direct one since float has more than
+        // two bits of precision beyond half.
+        m_assembler.vcvtsd2ss_rrr(src, src, fpTempRegister);
+        m_assembler.vmovd_rr(fpTempRegister, scratchRegister());
+        Jump notMidpoint = branchTest32(NonZero, scratchRegister(), TrustedImm32(0xfff));
+
+        // Converting float32 back to float64, and then clearing signbit in both.
+        m_assembler.vcvtss2sd_rrr(fpTempRegister, fpTempRegister, fpTempRegister);
+        m_assembler.vpsllq_i8rr(1, fpTempRegister, fpTempRegister);
+        m_assembler.vpsrlq_i8rr(1, fpTempRegister, fpTempRegister);
+        m_assembler.vpsllq_i8rr(1, src, dest);
+        m_assembler.vpsrlq_i8rr(1, dest, dest);
+
+        // Now comparing both |x| and |f| (x is src input, f is converted).
+        // - ZF=1 when they are equal (the conversion was exact).
+        // - CF=1 when |x| < |f|, i.e. rounding went up in magnitude.
+        // - ZF=PF=CF=1 when the comparison is unordered (NaN).
+        m_assembler.vucomisd_rr(fpTempRegister, dest);
+        Jump exactOrNaN = Jump(m_assembler.je());
+
+        // The carry is set when rounding to nearest went up in magnitude, i.e. past the truncated value.
+        m_assembler.sbbl_ir(0, scratchRegister());
+        m_assembler.orl_ir(1, scratchRegister());
+        exactOrNaN.link(this);
+        m_assembler.vmovd_rr(scratchRegister(), fpTempRegister);
+        notMidpoint.link(this);
+        m_assembler.vcvtps2ph_i8rr(X86Assembler::RoundingType::ToNearestWithTiesToEven, fpTempRegister, dest);
     }
 
     void convertFloat16ToDouble(FPRegisterID src, FPRegisterID dest)
     {
-        UNUSED_PARAM(src);
-        UNUSED_PARAM(dest);
-        UNREACHABLE_FOR_PLATFORM();
+        ASSERT(supportsFloat16());
+        m_assembler.vcvtph2ps_rr(src, dest);
+        m_assembler.vcvtss2sd_rrr(dest, dest, dest);
     }
 
     void loadFloat16(Address address, FPRegisterID dest)
     {
-        UNUSED_PARAM(address);
-        UNUSED_PARAM(dest);
-        UNREACHABLE_FOR_PLATFORM();
+        ASSERT(supportsFloat16());
+        moveZeroToFloat(dest);
+        m_assembler.vpinsrw_i8mrr(0, address.offset, address.base, dest, dest);
     }
 
     void loadFloat16(BaseIndex address, FPRegisterID dest)
     {
-        UNUSED_PARAM(address);
-        UNUSED_PARAM(dest);
-        UNREACHABLE_FOR_PLATFORM();
+        ASSERT(supportsFloat16());
+        moveZeroToFloat(dest);
+        m_assembler.vpinsrw_i8mrr(0, address.offset, address.base, address.index, address.scale, dest, dest);
     }
 
     void loadFloat16(TrustedImmPtr address, FPRegisterID dest)
     {
-        UNUSED_PARAM(address);
-        UNUSED_PARAM(dest);
-        UNREACHABLE_FOR_PLATFORM();
+        move(address, scratchRegister());
+        loadFloat16(Address(scratchRegister()), dest);
     }
 
     void moveZeroToFloat16(FPRegisterID reg)
     {
-        UNUSED_PARAM(reg);
-        UNREACHABLE_FOR_PLATFORM();
+        moveZeroToFloat(reg);
     }
 
     void move16ToFloat16(RegisterID src, FPRegisterID dest)
     {
-        UNUSED_PARAM(src);
-        UNUSED_PARAM(dest);
-        UNREACHABLE_FOR_PLATFORM();
+        ASSERT(supportsFloat16());
+        moveZeroToFloat(dest);
+        m_assembler.vpinsrw_i8rrr(0, src, dest, dest);
     }
 
     void move16ToFloat16(TrustedImm32 imm, FPRegisterID dest)
     {
-        UNUSED_PARAM(imm);
-        UNUSED_PARAM(dest);
-        UNREACHABLE_FOR_PLATFORM();
+        ASSERT(supportsFloat16());
+        move32ToFloat(TrustedImm32(static_cast<uint16_t>(imm.m_value)), dest);
     }
 
     void moveFloat16To16(FPRegisterID src, RegisterID dest)
     {
-        UNUSED_PARAM(src);
-        UNUSED_PARAM(dest);
-        UNREACHABLE_FOR_PLATFORM();
+        ASSERT(supportsFloat16());
+        m_assembler.vpextrw_i8rr(0, src, dest);
     }
 
     void storeFloat16(FPRegisterID src, Address address)
     {
-        UNUSED_PARAM(src);
-        UNUSED_PARAM(address);
-        UNREACHABLE_FOR_PLATFORM();
+        ASSERT(supportsFloat16());
+        m_assembler.vpextrw_i8rm(0, src, address.base, address.offset);
     }
 
     void storeFloat16(FPRegisterID src, BaseIndex address)
     {
-        UNUSED_PARAM(src);
-        UNUSED_PARAM(address);
-        UNREACHABLE_FOR_PLATFORM();
+        ASSERT(supportsFloat16());
+        m_assembler.vpextrw_i8rm(0, src, address.offset, address.base, address.index, address.scale);
     }
 
     // Misc helper functions.
 
-    static bool supportsFloat16() { return false; }
+    static bool supportsFloat16()
+    {
+        if (s_f16cCheckState == CPUIDCheckState::NotChecked)
+            collectCPUFeatures();
+        return s_f16cCheckState == CPUIDCheckState::Set;
+    }
 
     template<PtrTag resultTag, PtrTag locationTag>
     static CodePtr<resultTag> readCallTarget(CodeLocationCall<locationTag> call)
@@ -9873,6 +10066,7 @@ public:
     JS_EXPORT_PRIVATE static CPUIDCheckState s_sse4_2CheckState;
     JS_EXPORT_PRIVATE static CPUIDCheckState s_avxCheckState;
     JS_EXPORT_PRIVATE static CPUIDCheckState s_avx2CheckState;
+    JS_EXPORT_PRIVATE static CPUIDCheckState s_f16cCheckState;
     JS_EXPORT_PRIVATE static CPUIDCheckState s_lzcntCheckState;
     JS_EXPORT_PRIVATE static CPUIDCheckState s_bmi1CheckState;
     JS_EXPORT_PRIVATE static CPUIDCheckState s_popcntCheckState;
@@ -9889,6 +10083,18 @@ private:
         srcIsNonZero.link(this);
         xor64(TrustedImm32(0x3f), dst);
         skipNonZeroCase.link(this);
+    }
+
+    void dupInt16Element(unsigned lane, FPRegisterID src, FPRegisterID dest)
+    {
+        ASSERT(lane < 8);
+        uint8_t wordShuffle = (lane % 4) * 0x55;
+        if (lane < 4)
+            m_assembler.vpshuflw_i8rr(wordShuffle, src, dest);
+        else
+            m_assembler.vpshufhw_i8rr(wordShuffle, src, dest);
+        // Every 32-bit lane of that 64-bit half now holds two copies of the word.
+        vectorDupElement(SIMDLane::i32x4, TrustedImm32(lane < 4 ? 0 : 2), dest, dest);
     }
 
     friend class LinkBuffer;

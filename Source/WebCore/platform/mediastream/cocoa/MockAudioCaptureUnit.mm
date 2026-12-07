@@ -58,7 +58,7 @@
 
 namespace WebCore {
 
-static inline size_t NODELETE alignTo16Bytes(size_t size)
+NODELETE static inline size_t alignTo16Bytes(size_t size)
 {
     return (size + 15) & ~15;
 }
@@ -95,10 +95,10 @@ CaptureSourceOrError MockRealtimeAudioSource::create(String&& deviceID, AtomStri
 
 class MockAudioCaptureInternalUnitState : public ThreadSafeRefCounted<MockAudioCaptureInternalUnitState> {
 public:
-    static Ref<MockAudioCaptureInternalUnitState> NODELETE create() { return adoptRef(*new MockAudioCaptureInternalUnitState()); }
+    NODELETE static Ref<MockAudioCaptureInternalUnitState> create() { return adoptRef(*new MockAudioCaptureInternalUnitState()); }
 
-    bool NODELETE isProducingData() const { return m_isProducingData; }
-    void NODELETE setIsProducingData(bool value) { m_isProducingData = value; }
+    NODELETE bool isProducingData() const { return m_isProducingData; }
+    NODELETE void setIsProducingData(bool value) { m_isProducingData = value; }
 
 private:
     bool m_isProducingData { false };
@@ -125,7 +125,7 @@ private:
     bool setVoiceActivityDetection(bool) final;
     bool canRenderAudio() const final { return false; }
 
-    int NODELETE sampleRate() const { return m_streamFormat.mSampleRate; }
+    NODELETE int sampleRate() const { return m_streamFormat.mSampleRate; }
     void tick();
 
     void generateSampleBuffers(MonotonicTime);
@@ -134,7 +134,7 @@ private:
 
     void voiceDetected();
 
-    static Seconds NODELETE renderInterval() { return 20_ms; }
+    NODELETE static Seconds renderInterval() { return 20_ms; }
 
     std::unique_ptr<WebAudioBufferList> m_audioBufferList;
 
@@ -208,7 +208,7 @@ void MockAudioCaptureUnit::increaseBufferSize()
     s_shouldIncreaseBufferSize = true;
 }
 
-static AudioStreamBasicDescription NODELETE createAudioFormat(Float64 sampleRate, UInt32 channelCount)
+NODELETE static AudioStreamBasicDescription createAudioFormat(Float64 sampleRate, UInt32 channelCount)
 {
     AudioStreamBasicDescription format;
     const int bytesPerFloat = sizeof(Float32);
@@ -300,7 +300,7 @@ void MockAudioCaptureInternalUnit::voiceDetected()
 
 void MockAudioCaptureInternalUnit::reconfigure()
 {
-    ASSERT(!isMainThread());
+    assertIsCurrent(m_workQueue.get());
 
     auto rate = sampleRate();
     ASSERT(rate);
@@ -310,7 +310,8 @@ void MockAudioCaptureInternalUnit::reconfigure()
 
     m_audioBufferList = makeUnique<WebAudioBufferList>(m_streamFormat, m_maximiumFrameCount);
 
-    CMFormatDescriptionRef formatDescription;
+    // This is an out-parameter which is immediately adopted below.
+    SUPPRESS_UNRETAINED_LOCAL CMFormatDescriptionRef formatDescription;
     PAL::CMAudioFormatDescriptionCreate(NULL, &m_streamFormat, 0, NULL, 0, NULL, NULL, &formatDescription);
     m_formatDescription = adoptCF(formatDescription);
 
@@ -329,7 +330,7 @@ void MockAudioCaptureInternalUnit::reconfigure()
 
 void MockAudioCaptureInternalUnit::emitSampleBuffers(uint32_t frameCount)
 {
-    ASSERT(!isMainThread());
+    assertIsCurrent(m_workQueue.get());
     ASSERT(m_formatDescription);
 
     CMTime startTime = PAL::CMTimeMake(m_samplesEmitted, sampleRate());

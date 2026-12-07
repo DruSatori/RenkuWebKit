@@ -116,7 +116,7 @@ void Callee::reportToVMsForDestruction()
 }
 
 template<typename Func>
-inline void Callee::runWithDowncast(const Func& func)
+inline void Callee::runWithDowncast(NOESCAPE const Func& func)
 {
     switch (m_compilationMode) {
     case CompilationMode::IPIntMode:
@@ -163,7 +163,7 @@ inline void Callee::runWithDowncast(const Func& func)
 }
 
 template<typename Func>
-inline void Callee::runWithDowncast(const Func& func) const
+inline void Callee::runWithDowncast(NOESCAPE const Func& func) const
 {
     const_cast<Callee*>(this)->runWithDowncast(func);
 }
@@ -277,17 +277,20 @@ WasmToJSCallee::WasmToJSCallee()
     NativeCalleeRegistry::singleton().registerCallee(this);
 }
 
+EncodedJSValue g_wasmToJSCalleeBoxed { };
+
 WasmToJSCallee& WasmToJSCallee::singleton()
 {
     static LazyNeverDestroyed<Ref<WasmToJSCallee>> callee;
     static std::once_flag onceKey;
     std::call_once(onceKey, [&]() {
         callee.construct(adoptRef(*new WasmToJSCallee));
+        g_wasmToJSCalleeBoxed = CalleeBits::encodeNativeCallee(&callee.get().get());
     });
     return callee.get().get();
 }
 
-EncodedJSValue g_restoreFrameCalleeBoxed { };
+REFERENCED_FROM_ASM EncodedJSValue g_restoreFrameCalleeBoxed { };
 
 RestoreFrameCallee::RestoreFrameCallee()
     : Callee(Wasm::CompilationMode::RestoreFrameMode)
@@ -315,12 +318,17 @@ IPIntCallee::IPIntCallee(FunctionIPIntMetadataGenerator& generator, FunctionSpac
     , m_localInitBytecode(WTF::move(generator.m_localInitBytecode))
     , m_signatureRTT(&signatureRTT)
     , m_callTargets(WTF::move(generator.m_callTargets))
+    , m_hotLocals(generator.hotLocals())
     , m_localSizeToAlloc(roundUpToMultipleOf<2>(generator.m_numLocals))
     , m_numRethrowSlotsToAlloc(generator.m_numAlignedRethrowSlots)
     , m_numLocals(generator.m_numLocals)
     , m_numArgumentsOnStack(generator.m_numArgumentsOnStack)
     , m_maxFrameSizeInV128(generator.m_maxFrameSizeInV128)
     , m_maxCalleeStackSize(generator.m_maxCalleeStackSize)
+    , m_expectedFunctionCost(generator.m_expectedFunctionCost)
+    , m_loopCosts(WTF::move(generator.m_loopCosts))
+    , m_tierUpPrologueIncrement(IPIntTierUpCounter::prologueIncrement())
+    , m_tierUpEpilogueIncrement(IPIntTierUpCounter::epilogueIncrement(generator.m_expectedFunctionCost))
     , m_tierUpCounter(WTF::move(generator.m_tierUpCounter))
 {
     if (size_t count = generator.m_exceptionHandlers.size()) {
@@ -592,16 +600,17 @@ unsigned OptimizingJITCallee::computeCodeHashImpl() const
     return m_profiledCallee->computeCodeHashImpl();
 }
 
+BBQCallee::BBQCallee(FunctionSpaceIndex index, std::pair<const Name*, RefPtr<NameSection>>&& name, Ref<IPIntCallee>&& profiledCallee)
+    : OptimizingJITCallee(Wasm::CompilationMode::BBQMode, index, WTF::move(name), WTF::move(profiledCallee))
+    , m_tierUpCounter(this->profiledCallee().bytecodeSize())
+{
+}
+
 BBQCallee::~BBQCallee()
 {
     if (Options::freeRetiredWasmCode() && m_osrEntryCallee) {
         m_osrEntryCallee->reportToVMsForDestruction();
     }
-}
-
-const RegisterAtOffsetList* BBQCallee::calleeSaveRegistersImpl()
-{
-    return &RegisterAtOffsetList::bbqCalleeSaveRegisters();
 }
 
 #endif

@@ -29,6 +29,7 @@
 #include <wtf/ContinuousApproximateTime.h>
 #include <wtf/HashMap.h>
 #include <wtf/PriorityQueue.h>
+#include <wtf/ThreadAssertions.h>
 #include <wtf/Vector.h>
 #include <wtf/text/StringHash.h>
 #include <wtf/text/WTFString.h>
@@ -43,14 +44,10 @@ public:
     ResourceMonitorThrottler(String&& databaseDirectoryPath, size_t count, Seconds duration, size_t maxHosts);
     ~ResourceMonitorThrottler();
 
-    void openDatabase(String&& path);
-    void closeDatabase();
-    void recordAccess(const String& host, ContinuousApproximateTime);
-
     bool tryAccess(const String& host, ContinuousApproximateTime);
     void clearAllData();
 
-    void NODELETE setCountPerDuration(size_t count, Seconds duration);
+    NODELETE void setCountPerDuration(size_t count, Seconds duration);
 
     static constexpr size_t defaultThrottleAccessCount = 5;
     static constexpr Seconds defaultThrottleDuration = 24_h;
@@ -69,25 +66,23 @@ private:
         AccessThrottler() = default;
 
         bool tryAccessAndUpdateHistory(ContinuousApproximateTime, const Config&);
-        bool NODELETE tryExpire(ContinuousApproximateTime, const Config&);
-        ContinuousApproximateTime NODELETE oldestAccessTime() const;
+        NODELETE bool tryExpire(ContinuousApproximateTime, const Config&);
+        NODELETE ContinuousApproximateTime oldestAccessTime() const;
         ContinuousApproximateTime newestAccessTime() const { return m_newestAccessTime; }
 
     private:
-        void removeExpired(ContinuousApproximateTime);
-
         PriorityQueue<ContinuousApproximateTime, std::greater<ContinuousApproximateTime>> m_accessTimes;
         ContinuousApproximateTime m_newestAccessTime { -ContinuousApproximateTime::infinity() };
     };
 
     AccessThrottler& throttlerForHost(const String& host);
-    void removeExpiredThrottler();
     void removeOldestThrottler();
     void maintainHosts(ContinuousApproximateTime);
 
     Config m_config;
     HashMap<String, AccessThrottler> m_throttlersByHost;
     std::unique_ptr<ResourceMonitorPersistence> m_persistence;
+    NO_UNIQUE_ADDRESS ThreadLikeAssertion m_ownerQueue;
 };
 
 }

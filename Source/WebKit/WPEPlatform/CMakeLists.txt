@@ -172,11 +172,11 @@ if (ENABLE_WPE_PLATFORM_WAYLAND)
 endif ()
 
 add_library(WPEPlatform OBJECT ${WPEPlatform_SOURCES})
-target_compile_options(WPEPlatform PRIVATE ${DEVELOPER_MODE_CXX_FLAGS})
 target_include_directories(WPEPlatform PRIVATE ${WPEPlatform_PRIVATE_INCLUDE_DIRECTORIES})
 target_include_directories(WPEPlatform SYSTEM PRIVATE ${WPEPlatform_SYSTEM_INCLUDE_DIRECTORIES})
 target_link_libraries(WPEPlatform PRIVATE ${WPEPlatform_LIBRARIES})
 add_dependencies(WPEPlatform WPEPlatformGeneratedEnumTypesHeader)
+WEBKIT_ADD_TARGET_UNSAFE_BUFFER_WARNINGS(WPEPlatform)
 
 GI_INTROSPECT(WPEPlatform ${WPE_API_VERSION} wpe/wpe-platform.h
     TARGET WebKit
@@ -190,7 +190,6 @@ GI_INTROSPECT(WPEPlatform ${WPE_API_VERSION} wpe/wpe-platform.h
     SOURCES
         ${WPEPlatform_INSTALLED_HEADERS}
         ${WPEPlatform_SOURCES}
-    NO_IMPLICIT_SOURCES
 )
 
 GI_DOCGEN(WPEPlatform docs/wpeplatform.toml.in)
@@ -208,7 +207,6 @@ if (ENABLE_WPE_PLATFORM_DRM)
             -I${WPEPlatform_DERIVED_SOURCES_DIR}
         SOURCES
             ${WPEPlatformDRM_SOURCES_FOR_INTROSPECTION}
-        NO_IMPLICIT_SOURCES
     )
 
     GI_DOCGEN(WPEPlatformDRM docs/wpeplatform-drm.toml.in)
@@ -227,7 +225,6 @@ if (ENABLE_WPE_PLATFORM_HEADLESS)
             -I${WPEPlatform_DERIVED_SOURCES_DIR}
         SOURCES
             ${WPEPlatformHeadless_SOURCES_FOR_INTROSPECTION}
-        NO_IMPLICIT_SOURCES
     )
 
     GI_DOCGEN(WPEPlatformHeadless docs/wpeplatform-headless.toml.in)
@@ -246,7 +243,6 @@ if (ENABLE_WPE_PLATFORM_WAYLAND)
             -I${WPEPlatform_DERIVED_SOURCES_DIR}
         SOURCES
             ${WPEPlatformWayland_SOURCES_FOR_INTROSPECTION}
-        NO_IMPLICIT_SOURCES
     )
 
     GI_DOCGEN(WPEPlatformWayland docs/wpeplatform-wayland.toml.in)

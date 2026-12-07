@@ -30,6 +30,7 @@
 #include "MessageSender.h"
 #include "RemoteMediaSessionState.h"
 #include <WebCore/PlatformMediaSession.h>
+#include <WebCore/ProcessQualified.h>
 
 namespace WebKit {
 
@@ -48,6 +49,7 @@ public:
 
     WebCore::MediaSessionIdentifier sessionIdentifier() const { return m_sessionState.sessionIdentifier; }
     WebCore::PageIdentifier pageIdentifier() const { return m_sessionState.pageIdentifier; }
+    std::optional<WebCore::QualifiedMediaSessionIdentifier> qualifiedSessionIdentifier() const;
 
 private:
     RemoteMediaSessionProxy(Ref<RemoteMediaSessionClientProxy>&&, const RemoteMediaSessionState&, WebProcessProxy&);
@@ -90,7 +92,7 @@ private:
     uint64_t messageSenderDestinationID() const final;
 
 #if !RELEASE_LOG_DISABLED
-    const Logger& logger() const { return m_logger; }
+    const Logger& logger() const LIFETIME_BOUND { return m_logger; }
     uint64_t logIdentifier() const { return m_sessionState.logIdentifier; }
 #endif
 

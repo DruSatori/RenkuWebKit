@@ -94,7 +94,7 @@ public:
 #endif
 
 #if PLATFORM(IOS_FAMILY)
-    UIView *uiView() const { return m_uiView.get(); }
+    UIView *uiView() const LIFETIME_BOUND { return m_uiView.get(); }
 #endif
 
     WebCore::PlatformLayerIdentifier layerID() const { return m_layerID; }
@@ -129,6 +129,7 @@ public:
     void removeFromHostingNode();
 
     void applyBackingStore(RemoteLayerTreeHost*, RemoteLayerBackingStoreProperties&);
+    void copyContentsFrom(const RemoteLayerTreeNode&);
 
     // A cached CAIOSurface object to retain CA render resources.
     struct CachedContentsBuffer {
@@ -143,21 +144,24 @@ public:
         m_cachedContentsBuffers = WTF::move(buffers);
     }
 
-    std::optional<WebCore::RenderingResourceIdentifier> asyncContentsIdentifier() const
+    std::optional<WebCore::PlaceholderFrameIdentifier> asyncContentsIdentifier() const
     {
         return m_asyncContentsIdentifier;
     }
 
-    void setAsyncContentsIdentifier(std::optional<WebCore::RenderingResourceIdentifier> identifier)
+    void setAsyncContentsIdentifier(std::optional<WebCore::PlaceholderFrameIdentifier> identifier)
     {
         m_asyncContentsIdentifier = identifier;
     }
 
 #if ENABLE(THREADED_ANIMATIONS)
     void setAcceleratedEffectsAndBaseValues(const WebCore::AcceleratedEffects&, const WebCore::AcceleratedEffectValues&, RemoteLayerTreeHost&);
-    const RemoteAnimationStack* animationStack() const { return m_animationStack.get(); }
+    const RemoteAnimationStack* animationStack() const LIFETIME_BOUND { return m_animationStack.get(); }
     RefPtr<RemoteAnimationStack> takeAnimationStack() { return std::exchange(m_animationStack, nullptr); }
     bool hasHighImpactMonotonicAnimations() const { return m_hasHighImpactMonotonicAnimations; }
+    // In this layer's coordinate space without its transform. Unknown if not set.
+    const std::optional<WebCore::FloatRect>& animationExtent() const LIFETIME_BOUND { return m_animationExtent; }
+    void setAnimationExtent(const std::optional<WebCore::FloatRect>& animationExtent) { m_animationExtent = animationExtent; }
 #endif
 
     bool backdropRootIsOpaque() const { return m_backdropRootIsOpaque; }
@@ -206,7 +210,7 @@ private:
 #endif
 
 #if PLATFORM(IOS_FAMILY)
-    RetainPtr<UIView> m_uiView;
+    const RetainPtr<UIView> m_uiView;
 #endif
 
     WebCore::EventRegion m_eventRegion;
@@ -219,11 +223,12 @@ private:
     Vector<WebCore::PlatformLayerIdentifier> m_stationaryScrollContainerIDs;
 
     Vector<CachedContentsBuffer> m_cachedContentsBuffers;
-    std::optional<WebCore::RenderingResourceIdentifier> m_asyncContentsIdentifier;
+    std::optional<WebCore::PlaceholderFrameIdentifier> m_asyncContentsIdentifier;
 
 #if ENABLE(THREADED_ANIMATIONS)
     RefPtr<RemoteAnimationStack> m_animationStack;
     bool m_hasHighImpactMonotonicAnimations { false };
+    std::optional<WebCore::FloatRect> m_animationExtent;
 #endif
     bool m_backdropRootIsOpaque { false };
 };

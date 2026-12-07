@@ -38,8 +38,7 @@
 #include "StylePrimitiveNumericTypes+Serialization.h"
 #include <wtf/ZippedRange.h>
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 // MARK: - Conversion
 
@@ -47,7 +46,7 @@ auto CSSValueConversion<FontVariationSettings>::operator()(BuilderState& state, 
 {
     if (auto* keywordValue = dynamicDowncast<CSSKeywordValue>(value)) {
         switch (auto valueID = keywordValue->valueID(); valueID) {
-        case CSSValueNormal:
+        case CSSValueID::Normal:
             return CSS::Keyword::Normal { };
         default:
             if (CSSPropertyParserHelpers::isSystemFontShorthand(valueID))
@@ -149,5 +148,4 @@ TextStream& operator<<(TextStream& ts, const FontVariationSettings& value)
     return ts << value.platform();
 }
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

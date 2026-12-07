@@ -28,6 +28,7 @@
 
 #include "Logging.h"
 #include "WebExtensionSQLiteHelpers.h"
+#include <wtf/Borrow.h>
 #include <wtf/CrossThreadCopier.h>
 #include <wtf/JSONValues.h>
 #include <wtf/TZoneMallocInlines.h>
@@ -44,13 +45,16 @@ static const SchemaVersion currentSchemaVersion = 2;
 static constexpr auto idKey = "id"_s;
 static constexpr auto persistAcrossSessionsKey = "persistAcrossSessions"_s;
 
-static String rowFilterStringFromRowKeys(Vector<String> keys)
+static String rowFilterStringFromRowKeys(const Vector<String>& keys)
 {
-    Vector<String> escapedAndQuotedKeys;
-    for (const auto& key : keys) {
-        auto keyWithSingleQuotesEscaped = makeStringByReplacingAll(key, "'"_s, "''"_s);
-        escapedAndQuotedKeys.append(makeString("'"_s, keyWithSingleQuotesEscaped, "'"_s));
-    }
+    const auto escapedAndQuotedKeys = [&] {
+        Vector<String> escapedAndQuotedKeys;
+        for (const auto& key : borrow(keys)) {
+            auto keyWithSingleQuotesEscaped = makeStringByReplacingAll(key, "'"_s, "''"_s);
+            escapedAndQuotedKeys.append(makeString("'"_s, keyWithSingleQuotesEscaped, "'"_s));
+        }
+        return escapedAndQuotedKeys;
+    }();
 
     return makeStringByJoining(escapedAndQuotedKeys.span(), ", "_s);
 }
@@ -63,7 +67,7 @@ WebExtensionRegisteredScriptsSQLiteStore::WebExtensionRegisteredScriptsSQLiteSto
 void WebExtensionRegisteredScriptsSQLiteStore::updateScripts(Vector<Ref<JSON::Object>> scripts, CompletionHandler<void(const String& errorMessage)>&& completionHandler)
 {
     Vector<String> ids;
-    for (const auto& script : scripts)
+    for (const auto& script : borrow(scripts))
         ids.append(script->getString(idKey));
 
     deleteScriptsWithIDs(ids, [weakThis = ThreadSafeWeakPtr { *this }, scripts = WTF::move(scripts), completionHandler = WTF::move(completionHandler)](const String& errorMessage) mutable {
@@ -84,7 +88,7 @@ void WebExtensionRegisteredScriptsSQLiteStore::updateScripts(Vector<Ref<JSON::Ob
     });
 }
 
-void WebExtensionRegisteredScriptsSQLiteStore::deleteScriptsWithIDs(Vector<String> ids, CompletionHandler<void(const String& errorMessage)>&& completionHandler)
+void WebExtensionRegisteredScriptsSQLiteStore::deleteScriptsWithIDs(const Vector<String>& ids, CompletionHandler<void(const String& errorMessage)>&& completionHandler)
 {
     if (ids.isEmpty()) {
         completionHandler({ });
@@ -112,7 +116,7 @@ void WebExtensionRegisteredScriptsSQLiteStore::deleteScriptsWithIDs(Vector<Strin
 
         DatabaseResult result = SQLiteDatabaseExecute(*(protectedThis->database()), makeString("DELETE FROM registered_scripts WHERE key in ("_s, rowFilterStringFromRowKeys(ids), ")"_s));
         if (result != SQLITE_DONE) {
-            RELEASE_LOG_ERROR(Extensions, "Failed to delete scripts for extension %s.", protectedThis->uniqueIdentifier().utf8().data());
+            RELEASE_LOG_ERROR(Extensions, "Failed to delete scripts for extension %s.", makeUTF8CString(protectedThis->uniqueIdentifier()));
             errorMessage = "Failed to delete scripts from registered content scripts storage."_s;
         }
 
@@ -158,7 +162,7 @@ void WebExtensionRegisteredScriptsSQLiteStore::addScripts(Vector<Ref<JSON::Objec
 
         ASSERT(errorMessage.isEmpty());
 
-        for (auto& [scriptID, scriptData] : persistentScripts)
+        for (auto& [scriptID, scriptData] : borrow(persistentScripts))
             protectedThis->insertScript(scriptID, scriptData, *(protectedThis->database()), errorMessage);
 
         WorkQueue::mainSingleton().dispatch([errorMessage = crossThreadCopy(errorMessage), completionHandler = WTF::move(completionHandler)]() mutable {
@@ -212,9 +216,9 @@ Vector<Ref<JSON::Object>> WebExtensionRegisteredScriptsSQLiteStore::getKeysAndVa
             if (RefPtr object = value->asObject())
                 results.append(*object);
             else
-                RELEASE_LOG_ERROR(Extensions, "Failed to deserialize registered content scripts for extension %s", uniqueIdentifier().utf8().data());
+                RELEASE_LOG_ERROR(Extensions, "Failed to deserialize registered content scripts for extension %s", makeUTF8CString(uniqueIdentifier()));
         } else
-            RELEASE_LOG_ERROR(Extensions, "Failed to parse JSON for registered content scripts for extension %s", uniqueIdentifier().utf8().data());
+            RELEASE_LOG_ERROR(Extensions, "Failed to parse JSON for registered content scripts for extension %s", makeUTF8CString(uniqueIdentifier()));
 
         row = rows->next();
     }
@@ -229,7 +233,7 @@ void WebExtensionRegisteredScriptsSQLiteStore::insertScript(const String& script
 
     DatabaseResult result = SQLiteDatabaseExecute(database, "INSERT INTO registered_scripts (key, script) VALUES (?, ?)"_s, scriptID, scriptData);
     if (result != SQLITE_DONE) {
-        RELEASE_LOG_ERROR(Extensions, "Failed to insert registered content script for extension %s.", uniqueIdentifier().utf8().data());
+        RELEASE_LOG_ERROR(Extensions, "Failed to insert registered content script for extension %s.", makeUTF8CString(uniqueIdentifier()));
         errorMessage = "Failed to add content script."_s;
         return;
     }
@@ -249,7 +253,7 @@ DatabaseResult WebExtensionRegisteredScriptsSQLiteStore::createFreshDatabaseSche
 
     DatabaseResult result = SQLiteDatabaseExecute(*database(), "CREATE TABLE registered_scripts (key TEXT PRIMARY KEY NOT NULL, script BLOB NOT NULL)"_s);
     if (result != SQLITE_DONE)
-        RELEASE_LOG_ERROR(Extensions, "Failed to create registered_scripts database for extension %s: %s (%d)", uniqueIdentifier().utf8().data(), lastErrorMessage().data(), result);
+        RELEASE_LOG_ERROR(Extensions, "Failed to create registered_scripts database for extension %s: %s (%d)", makeUTF8CString(uniqueIdentifier()), lastErrorMessage(), result);
     return result;
 }
 
@@ -282,7 +286,7 @@ DatabaseResult WebExtensionRegisteredScriptsSQLiteStore::resetDatabaseSchema()
 
     DatabaseResult result = SQLiteDatabaseExecute(*database(), "DROP TABLE IF EXISTS registered_scripts"_s);
     if (result != SQLITE_DONE)
-        RELEASE_LOG_ERROR(Extensions, "Failed to reset registered_scripts database schema for extension %s: %s (%d)", uniqueIdentifier().utf8().data(), lastErrorMessage().data(), result);
+        RELEASE_LOG_ERROR(Extensions, "Failed to reset registered_scripts database schema for extension %s: %s (%d)", makeUTF8CString(uniqueIdentifier()), lastErrorMessage(), result);
 
     return result;
 }

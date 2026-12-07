@@ -27,8 +27,6 @@
 
 #include <wtf/Platform.h>
 
-#if !PLATFORM(COCOA) || !__has_feature(modules) || (defined(WK_SUPPORTS_SWIFT_OBJCXX_INTEROP) && WK_SUPPORTS_SWIFT_OBJCXX_INTEROP)
-
 #include <wtf/HashTable.h>
 #include <wtf/Noncopyable.h>
 #include <wtf/RefCounted.h>
@@ -185,7 +183,6 @@ public:
         UserInitiatedAction,
         UserMediaPermissionCheck,
         UserMediaPermissionRequest,
-        ViewportAttributes,
         VisitedLinkStore,
 #if ENABLE(WK_WEB_EXTENSIONS)
         WebExtension,
@@ -269,7 +266,7 @@ public:
 
 #if PLATFORM(COCOA) && defined(__OBJC__)
     RetainPtr<NSObject<NSSecureCoding>> toNSObject();
-    static RefPtr<API::Object> fromNSObject(NSObject<NSSecureCoding> *);
+    static RefPtr<API::Object> fromNSObject(id);
 
     static API::Object& fromWKObjectExtraSpace(id <WKObject>);
 #endif
@@ -288,7 +285,11 @@ private:
 
     CFTypeRef m_wrapper;
 #endif // DELEGATE_REF_COUNTING_TO_COCOA
-} SWIFT_SHARED_REFERENCE(refObject, derefObject) SWIFT_RETURNED_AS_UNRETAINED_BY_DEFAULT;
+#if ENABLE(SWIFT_BASE_CLASS_ANNOTATIONS) && DELEGATE_REF_COUNTING_TO_COCOA
+} SWIFT_SHARED_REFERENCE(.ref, .deref) SWIFT_RETURNED_AS_UNRETAINED_BY_DEFAULT;
+#else
+} DERIVED_CLASS_SWIFT_SHARED_REFERENCE(refObject, derefObject);
+#endif
 
 template <Object::Type ArgumentType>
 class ObjectImpl : public Object {
@@ -325,6 +326,7 @@ using RefPtrAPIObject = RefPtr<Object>;
 
 } // namespace API
 
+#if !ENABLE(SWIFT_BASE_CLASS_ANNOTATIONS)
 inline void refObject(API::Object* WTF_NONNULL obj)
 {
     obj->ref();
@@ -334,6 +336,7 @@ inline void derefObject(API::Object* WTF_NONNULL obj)
 {
     obj->deref();
 }
+#endif
 
 #undef DELEGATE_REF_COUNTING_TO_COCOA
 
@@ -341,5 +344,3 @@ inline void derefObject(API::Object* WTF_NONNULL obj)
 SPECIALIZE_TYPE_TRAITS_BEGIN(API::ClassName) \
 static bool isType(const API::Object& object) { return object.type() == API::Object::Type::ClassName; } \
 SPECIALIZE_TYPE_TRAITS_END()
-
-#endif // !PLATFORM(COCOA) || !__has_feature(modules) || (defined(WK_SUPPORTS_SWIFT_OBJCXX_INTEROP) && WK_SUPPORTS_SWIFT_OBJCXX_INTEROP)

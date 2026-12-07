@@ -27,6 +27,7 @@
 
 #include "CSSImageValue.h"
 #include "CSSStyleValue.h"
+#include "DrawableImage.h"
 #include <wtf/RefCounted.h>
 #include <wtf/WeakPtr.h>
 #include <wtf/text/WTFString.h>
@@ -34,6 +35,7 @@
 namespace WebCore {
 
 class Document;
+class ImageSizingContext;
 class WeakPtrImplWithEventTargetData;
 
 class CSSStyleImageValue final : public CSSStyleValue {
@@ -47,8 +49,8 @@ public:
     void serialize(StringBuilder&, OptionSet<SerializationArguments>) const final;
 
     CachedImage* image() { return m_cssValue->cachedImage(); }
-    bool isLoadedFromOpaqueSource() const { return m_cssValue->isLoadedFromOpaqueSource(); }
-    Document* NODELETE document() const;
+    std::optional<DrawableImage> drawableImage(const ImageSizingContext&) const;
+    NODELETE Document* document() const;
     
     CSSStyleValueType styleValueType() const final { return CSSStyleValueType::CSSStyleImageValue; }
     

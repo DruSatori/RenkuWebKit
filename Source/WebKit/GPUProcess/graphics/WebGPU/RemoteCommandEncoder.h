@@ -29,17 +29,14 @@
 
 #include "RemoteGPU.h"
 #include "StreamMessageReceiver.h"
+#include "WebGPUCommandBufferDescriptor.h"
 #include "WebGPUExtent3D.h"
 #include "WebGPUIdentifier.h"
-#include <WebCore/WebGPUIntegralTypes.h>
+#include <WebCore/WebGPUCppAPI.h>
 #include <wtf/Ref.h>
 #include <wtf/TZoneMalloc.h>
 #include <wtf/WeakRef.h>
 #include <wtf/text/WTFString.h>
-
-namespace WebCore::WebGPU {
-class CommandEncoder;
-}
 
 namespace IPC {
 class Connection;
@@ -51,7 +48,6 @@ namespace WebKit {
 class GPUConnectionToWebProcess;
 
 namespace WebGPU {
-struct CommandBufferDescriptor;
 struct ComputePassDescriptor;
 struct ImageCopyBuffer;
 struct ImageCopyTexture;
@@ -62,7 +58,7 @@ struct RenderPassDescriptor;
 class RemoteCommandEncoder final : public IPC::StreamMessageReceiver {
     WTF_MAKE_TZONE_ALLOCATED(RemoteCommandEncoder);
 public:
-    static Ref<RemoteCommandEncoder> create(GPUConnectionToWebProcess& gpuConnectionToWebProcess, RemoteGPU& gpu, WebCore::WebGPU::CommandEncoder& commandEncoder, WebGPU::ObjectHeap& objectHeap, Ref<IPC::StreamServerConnection>&& streamConnection, WebGPUIdentifier identifier)
+    static Ref<RemoteCommandEncoder> create(GPUConnectionToWebProcess& gpuConnectionToWebProcess, RemoteGPU& gpu, ::WebGPU::CommandEncoder& commandEncoder, WebGPU::ObjectHeap& objectHeap, Ref<IPC::StreamServerConnection>&& streamConnection, WebGPUCommandEncoderIdentifier identifier)
     {
         return adoptRef(*new RemoteCommandEncoder(gpuConnectionToWebProcess, gpu, commandEncoder, objectHeap, WTF::move(streamConnection), identifier));
     }
@@ -76,26 +72,28 @@ public:
 private:
     friend class WebGPU::ObjectHeap;
 
-    RemoteCommandEncoder(GPUConnectionToWebProcess&, RemoteGPU&, WebCore::WebGPU::CommandEncoder&, WebGPU::ObjectHeap&, Ref<IPC::StreamServerConnection>&&, WebGPUIdentifier);
+    RemoteCommandEncoder(GPUConnectionToWebProcess&, RemoteGPU&, ::WebGPU::CommandEncoder&, WebGPU::ObjectHeap&, Ref<IPC::StreamServerConnection>&&, WebGPUCommandEncoderIdentifier);
 
     RemoteCommandEncoder(const RemoteCommandEncoder&) = delete;
     RemoteCommandEncoder(RemoteCommandEncoder&&) = delete;
     RemoteCommandEncoder& operator=(const RemoteCommandEncoder&) = delete;
     RemoteCommandEncoder& operator=(RemoteCommandEncoder&&) = delete;
 
-    WebCore::WebGPU::CommandEncoder& backing() { return m_backing; }
+    ::WebGPU::CommandEncoder& backing() LIFETIME_BOUND { return m_backing; }
 
     void didReceiveStreamMessage(IPC::StreamServerConnection&, IPC::Decoder&) final;
 
-    void beginRenderPass(const WebGPU::RenderPassDescriptor&, WebGPUIdentifier);
-    void beginComputePass(const std::optional<WebGPU::ComputePassDescriptor>&, WebGPUIdentifier);
+    void beginRenderPass(const WebGPU::RenderPassDescriptor&, WebGPURenderPassEncoderIdentifier);
+    void beginComputePass(const std::optional<WebGPU::ComputePassDescriptor>&, WebGPUComputePassEncoderIdentifier);
+    void beginInvalidRenderPass(String&& error, WebGPURenderPassEncoderIdentifier);
+    void beginInvalidComputePass(String&& error, WebGPUComputePassEncoderIdentifier);
 
     void copyBufferToBuffer(
-        WebGPUIdentifier source,
-        WebCore::WebGPU::Size64 sourceOffset,
-        WebGPUIdentifier destination,
-        WebCore::WebGPU::Size64 destinationOffset,
-        WebCore::WebGPU::Size64);
+        WebGPUBufferIdentifier source,
+        uint64_t sourceOffset,
+        WebGPUBufferIdentifier destination,
+        uint64_t destinationOffset,
+        uint64_t);
 
     void copyBufferToTexture(
         const WebGPU::ImageCopyBuffer& source,
@@ -113,32 +111,33 @@ private:
         const WebGPU::Extent3D& copySize);
 
     void clearBuffer(
-        WebGPUIdentifier buffer,
-        WebCore::WebGPU::Size64 offset = 0,
-        std::optional<WebCore::WebGPU::Size64> = std::nullopt);
+        WebGPUBufferIdentifier,
+        uint64_t offset = 0,
+        std::optional<uint64_t> = std::nullopt);
 
     void pushDebugGroup(String&& groupLabel);
     void popDebugGroup();
     void insertDebugMarker(String&& markerLabel);
 
-    void writeTimestamp(WebGPUIdentifier, WebCore::WebGPU::Size32 queryIndex);
+    void writeTimestamp(WebGPUQuerySetIdentifier, uint32_t queryIndex);
 
     void resolveQuerySet(
-        WebGPUIdentifier,
-        WebCore::WebGPU::Size32 firstQuery,
-        WebCore::WebGPU::Size32 queryCount,
-        WebGPUIdentifier destination,
-        WebCore::WebGPU::Size64 destinationOffset);
+        WebGPUQuerySetIdentifier,
+        uint32_t firstQuery,
+        uint32_t queryCount,
+        WebGPUBufferIdentifier destination,
+        uint64_t destinationOffset);
 
-    void finish(const WebGPU::CommandBufferDescriptor&, WebGPUIdentifier);
+    void finish(const WebGPU::CommandBufferDescriptor&, WebGPUCommandBufferIdentifier);
 
+    void makeInvalid(String&& error);
     void setLabel(String&&);
     void destruct();
 
-    const Ref<WebCore::WebGPU::CommandEncoder> m_backing;
+    const Ref<::WebGPU::CommandEncoder> m_backing;
     WeakRef<WebGPU::ObjectHeap> m_objectHeap;
     const Ref<IPC::StreamServerConnection> m_streamConnection;
-    WebGPUIdentifier m_identifier;
+    WebGPUCommandEncoderIdentifier m_identifier;
     ThreadSafeWeakPtr<GPUConnectionToWebProcess> m_gpuConnectionToWebProcess;
     WeakRef<RemoteGPU> m_gpu;
 };

@@ -26,23 +26,29 @@
 #include "config.h"
 #include "CorpseSnapshotTest.h"
 
-#if (OS(MACOS) || USE(APPLE_INTERNAL_SDK)) && !PLATFORM(MACCATALYST) && !PLATFORM(IOS_FAMILY_SIMULATOR)
+#if ENABLE(LIB_JSC_TOOLS)
 
 #include "LibJSCToolsTestUtilities.h"
 
 #include <JavaScriptCore/CorpseProcess.h>
 #include <JavaScriptCore/CorpseSnapshot.h>
-#include <mach/mach.h>
+#include <JavaScriptCore/CorpseTaskHandle.h>
 #include <unistd.h>
+
+#if OS(DARWIN)
+#include <mach/mach.h>
+#endif
 
 namespace JSCToolsTest {
 
 using JSC::Corpse::Process;
 using JSC::Corpse::Snapshot;
+using JSC::Corpse::TaskHandle;
 
 void testSnapshot()
 {
-    if (!beginSuite("Snapshot"))
+    SuiteTracer tracer("Snapshot");
+    if (!tracer.shouldRun())
         return;
 
     RefPtr<Process> process = Process::create(getpid());
@@ -52,20 +58,33 @@ void testSnapshot()
     }
 
     unsigned firstId = 0;
+    TaskHandle::Cookie firstSnapshotCookie = TaskHandle::invalidCookie;
+    TaskHandle::Cookie secondSnapshotCookie = TaskHandle::invalidCookie;
     {
         Snapshot snapshot(process);
         TEST_ASSERT(snapshot.isValid(), "a snapshot of this process is valid");
-        TEST_ASSERT(MACH_PORT_VALID(snapshot.corpsePort()), "a valid snapshot holds a corpse port");
+        TEST_ASSERT(TaskHandle::isValidCookie(snapshot.cookie()), "a valid snapshot holds a corpse port");
         TEST_ASSERT(snapshot.process() == process.get(), "a snapshot keeps the process it came from");
         firstId = snapshot.id();
         TEST_ASSERT(firstId, "a snapshot has an identifier");
+        firstSnapshotCookie = snapshot.cookie();
 
         Snapshot second(process);
         TEST_ASSERT(second.isValid(), "a second snapshot of the same process is valid");
         TEST_ASSERT(second.id() > firstId, "identifiers increase");
-        TEST_ASSERT(second.corpsePort() != snapshot.corpsePort(),
+        TEST_ASSERT(second.cookie() != snapshot.cookie(),
             "two snapshots hold two different corpses");
+        secondSnapshotCookie = second.cookie();
     }
+#if OS(DARWIN)
+    TEST_ASSERT_EQ(machPortSendRightCount(firstSnapshotCookie), 0u,
+        "destroying a snapshot gives its corpse port back");
+    TEST_ASSERT_EQ(machPortSendRightCount(secondSnapshotCookie), 0u,
+        "and so does destroying the second");
+#else
+    UNUSED_VARIABLE(firstSnapshotCookie);
+    UNUSED_VARIABLE(secondSnapshotCookie);
+#endif
     {
         // The two above are gone; their identifiers must not come back.
         Snapshot later(process);
@@ -89,27 +108,35 @@ void testSnapshot()
         TEST_ASSERT(!snapshot.symbol(""), "an empty symbol name resolves to nothing");
     }
 
+#if OS(DARWIN)
     {
-        // A corpse and the threads read out of it are Mach ports. Taking many
-        // snapshots must not leave any of them behind.
-        static constexpr unsigned rounds = 100;
-        unsigned before = machPortNameCount();
-        for (unsigned round = 0; round < rounds; ++round) {
+        // A corpse and the thread rights read out of it are Mach ports. Taking a snapshot
+        // must not leave any of them behind.
+        unsigned namesBefore = machPortNameCount();
+        mach_port_t corpsePort = MACH_PORT_NULL;
+        {
             Snapshot snapshot(process);
-            if (!snapshot.isValid())
-                continue;
+            if (!snapshot.isValid()) {
+                TEST_ASSERT(false, "a snapshot of this process is valid");
+                return;
+            }
+            corpsePort = snapshot.cookie();
+            TEST_ASSERT(machPortSendRightCount(corpsePort), "a snapshot holds a right to its corpse");
+
+            unsigned namesBeforeThreads = machPortNameCount();
             snapshot.threads();
+            TEST_ASSERT_EQ(machPortNameCount(), namesBeforeThreads,
+                "reading the thread list gives back every thread right it took");
         }
-        unsigned after = machPortNameCount();
-        // A handful of names may come and go for reasons of their own; a leak of
-        // one port per round would be a hundred.
-        static constexpr unsigned allowedDrift = 8;
-        TEST_ASSERT(after <= before + allowedDrift, "taking and dropping snapshots leaks no Mach port");
-        if (after > before + allowedDrift)
-            dataLogLn("    port names before ", before, ", after ", after, ", over ", rounds, " snapshots");
+
+        TEST_ASSERT_EQ(machPortSendRightCount(corpsePort), static_cast<unsigned>(0),
+            "destroying a snapshot gives back the right to its corpse");
+        TEST_ASSERT_EQ(machPortNameCount(), namesBefore,
+            "and leaves no port name behind");
     }
+#endif // OS(DARWIN)
 }
 
 } // namespace JSCToolsTest
 
-#endif // (OS(MACOS) || USE(APPLE_INTERNAL_SDK)) && !PLATFORM(MACCATALYST) && !PLATFORM(IOS_FAMILY_SIMULATOR)
+#endif // ENABLE(LIB_JSC_TOOLS)

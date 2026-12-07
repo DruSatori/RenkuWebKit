@@ -110,6 +110,26 @@ class CMakeCheckerTest(unittest.TestCase):
             '\n',
             'c/a.a\n',
             ')\n',
+            'if (a)\n',
+            '    list(APPEND name\n',
+            '        "${aVariable}/a.a")\n',
+            'else ()\n',
+            '    list(APPEND name\n',
+            '        "${aVariable}/b.b")\n',
+            'endif ()\n',
+            'list(APPEND name\n',
+            '    # First group\n',
+            '    b\n',
+            '    # Second group\n',
+            '    a\n',
+            '    c/a.a\n',
+            ')\n',
+            'if (NOT "${a}" MATCHES "(^| )-g($| )")\n',
+            '    message("If ( spaces inside a string )")\n',
+            '    message("escaped \\" quote" )\n',
+            'endif ()\n',
+            'return()\n',
+            'return ()\n',
             ]
         checker.check(lines)
 
@@ -127,6 +147,8 @@ class CMakeCheckerTest(unittest.TestCase):
             (15, 'whitespace/parentheses', 5, 'No space between command "macro" and its parentheses, should be "macro("'),
             (16, 'command/lowercase', 5, 'Use lowercase command "endmacro"'),
             (18, 'whitespace/parentheses', 5, 'No space between command "function" and its parentheses, should be "function("'),
+            (76, 'whitespace/parentheses', 5, 'No space before ")"'),
+            (78, 'whitespace/parentheses', 5, 'One space between command "return" and its parentheses, should be "return ("'),
             (23, 'list/parentheses', 5, 'First listitem "a" should be in a new line.'),
             (24, 'list/parentheses', 5, 'The parentheses after the last listitem "b" should be in a new line.'),
             (31,  'list/duplicate', 5, 'The item "a" should be added only once to the list.'),
@@ -135,4 +157,48 @@ class CMakeCheckerTest(unittest.TestCase):
             (50, 'list/emptyline', 5, 'There should be no empty line between "a" and "b".'),
             (55, 'list/emptyline', 5, 'There should be exactly one empty line instead of 0 between "a/b.b" and "b/a.a".'),
             (58, 'list/emptyline', 5, 'There should be exactly one empty line instead of 2 between "b/a.a" and "c/a.a".'),
+            (72, 'list/emptyline', 5, 'There should be exactly one empty line instead of 0 between "a" and "c/a.a".'),
             ])
+
+    def test_glob(self):
+        """Test that file(GLOB) and file(GLOB_RECURSE) are rejected."""
+        errors = []
+
+        def _mock_handle_style_error(line_number, category, confidence,
+                                     message):
+            errors.append((line_number, category))
+
+        checker = CMakeChecker("foo.cmake", _mock_handle_style_error)
+
+        lines = [
+            'file(GLOB sources "*.cpp")\n',
+            '    file(GLOB_RECURSE sources CONFIGURE_DEPENDS "*.cpp")\n',
+            'file(\n',
+            '    GLOB sources "*.cpp")\n',
+            '# file(GLOB sources "*.cpp")\n',
+            'message("file(GLOB sources)")\n',
+            'file(MAKE_DIRECTORY ${dir})\n',
+            'set_property(GLOBAL APPEND PROPERTY JOB_POOLS pool=1)\n',
+            'file(\n',
+            '    WRITE ${file} "GLOB")\n',
+            'file(GLOBAL_THING)\n',
+            'file(\n',
+            '\n',
+            '    GLOB sources "*.cpp")\n',
+            'file( # comment\n',
+            '    # Another comment\n',
+            '    GLOB sources "*.cpp")\n',
+            'file(GLOB sources "/opt/*.dll") # NOLINT\n',
+            'file(\n',
+            '    GLOB sources "/opt/*.dll") # NOLINT(command/glob)\n',
+        ]
+        checker.check(lines)
+
+        self.assertEqual(errors, [
+            (1, 'command/glob'),
+            (2, 'command/glob'),
+            (4, 'command/glob'),
+            (14, 'command/glob'),
+            (15, 'whitespace/parentheses'),
+            (17, 'command/glob'),
+        ])

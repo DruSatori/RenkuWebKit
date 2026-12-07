@@ -85,6 +85,7 @@ struct PDFContextMenu;
 struct PDFContextMenuItem;
 
 enum class WebEventType : uint32_t;
+enum class WebEventInputSource : uint8_t;
 enum class WebMouseEventButton : int8_t;
 enum class WebEventModifier : uint8_t;
 
@@ -97,11 +98,11 @@ using RepaintRequirements = OptionSet<RepaintRequirement>;
 
 class AnnotationTrackingState {
 public:
-    RepaintRequirements startAnnotationTracking(RetainPtr<PDFAnnotation>&&, WebCore::PlatformEventType, WebCore::MouseButton);
-    RepaintRequirements finishAnnotationTracking(PDFAnnotation* annotationUnderMouse, WebCore::PlatformEventType, WebCore::MouseButton);
+    RepaintRequirements startAnnotationTracking(RetainPtr<PDFAnnotation>&&, WebCore::PlatformEventType, std::expected<WebCore::MouseButton, WebCore::MouseButtonState>);
+    RepaintRequirements finishAnnotationTracking(PDFAnnotation* annotationUnderMouse, WebCore::PlatformEventType, std::expected<WebCore::MouseButton, WebCore::MouseButtonState>);
 
-    PDFAnnotation *trackedAnnotation() const { return m_trackedAnnotation.get(); }
-    bool NODELETE isBeingHovered() const;
+    PDFAnnotation *trackedAnnotation() const LIFETIME_BOUND { return m_trackedAnnotation.get(); }
+    NODELETE bool isBeingHovered() const;
 
 private:
     void resetAnnotationTrackingState();
@@ -145,7 +146,7 @@ public:
     };
     using PDFElementTypes = OptionSet<PDFElementType>;
 
-    WebCore::LocalFrameView* NODELETE frameView() const;
+    NODELETE WebCore::LocalFrameView* frameView() const;
     WebCore::FrameView* mainFrameView() const;
 
     CGRect pluginBoundsForAnnotation(PDFAnnotation*) const final;
@@ -189,14 +190,17 @@ public:
     void installDataDetectorOverlay(WebCore::PageOverlay&);
     void uninstallDataDetectorOverlay(WebCore::PageOverlay&);
 
-    void handleClickForDataDetectionResult(const WebCore::DataDetectorElementInfo&, const WebCore::IntPoint&);
+    void handleClickForDataDetectionResult(const WebCore::DataDetectorElementInfo&, const WebCore::IntPoint& clickPointInMainFrameView);
 
-    bool NODELETE canShowDataDetectorHighlightOverlays() const;
+    NODELETE bool canShowDataDetectorHighlightOverlays() const;
+
+    WebCore::IntRect rectForSelectionInRootViewContentsSpace(PDFSelection *) const;
 #endif
 
     void scheduleRenderingUpdate(OptionSet<WebCore::RenderingUpdateStep> = WebCore::RenderingUpdateStep::LayerFlush);
     RefPtr<WebCore::GraphicsLayer> createGraphicsLayer(WebCore::GraphicsLayerClient&); // Why public?
     float deviceScaleFactor() const override;
+    WebCore::FloatRect rectForSelectionInRootView(PDFSelection *) const override;
 
     WebCore::FloatRect rectForSelectionInMainFrameContentsSpace(PDFSelection *) const;
 
@@ -238,7 +242,7 @@ public:
 
     bool shouldSizeToFitContent() const final;
 
-    static WebCore::ViewportConfiguration::Parameters NODELETE viewportParameters();
+    NODELETE static WebCore::ViewportConfiguration::Parameters viewportParameters();
 
     bool hasSelection() const;
 
@@ -249,7 +253,7 @@ private:
     bool isUnifiedPDFPlugin() const override { return true; }
 
     WebCore::PluginLayerHostingStrategy layerHostingStrategy() const override { return WebCore::PluginLayerHostingStrategy::GraphicsLayer; }
-    WebCore::GraphicsLayer* graphicsLayer() const override { return m_rootLayer.get(); }
+    WebCore::GraphicsLayer* graphicsLayer() const LIFETIME_BOUND override { return m_rootLayer.get(); }
 
     void teardown() override;
 
@@ -263,7 +267,7 @@ private:
     void enableDataDetection();
     void didInvalidateDataDetectorHighlightOverlayRects();
 
-    PDFDataDetectorOverlayController& dataDetectorOverlayController() { return *m_dataDetectorOverlayController; }
+    PDFDataDetectorOverlayController& dataDetectorOverlayController() LIFETIME_BOUND { return *m_dataDetectorOverlayController; }
 #endif
 
     const PDFDocumentLayout& documentLayout() const LIFETIME_BOUND { return m_documentLayout; }
@@ -296,8 +300,8 @@ private:
     // Scale normalization is used to map the internal "scale factor" to the exposed scaleFactor()/setPageScaleFactor()
     // so that scale factor 1 shows at "Actual Size".
     void computeNormalizationFactor();
-    double NODELETE fromNormalizedScaleFactor(double) const;
-    double NODELETE toNormalizedScaleFactor(double) const;
+    NODELETE double fromNormalizedScaleFactor(double) const;
+    NODELETE double toNormalizedScaleFactor(double) const;
 
     void didBeginMagnificationGesture() override;
     void didEndMagnificationGesture() override;
@@ -323,7 +327,7 @@ private:
 
     WebCore::IntRect availableContentsRect() const;
 
-    WebCore::DelegatedScrollingMode NODELETE scrollingMode() const;
+    NODELETE WebCore::DelegatedScrollingMode scrollingMode() const;
     bool isFullMainFramePlugin() const;
 
     void scrollbarStyleChanged(WebCore::ScrollbarStyle, bool forceUpdate) override;
@@ -366,6 +370,7 @@ private:
         AutoSize,
         WebSearch,
         DictionaryLookup,
+        Translate,
         Copy,
         CopyLink,
         NextPage,
@@ -381,21 +386,23 @@ private:
         Unknown,
     };
 
-    std::optional<PDFContextMenu> createContextMenu(const WebMouseEvent&) const;
+    std::optional<PDFContextMenu> createContextMenu(const WebCore::IntPoint& contextMenuEventRootViewPoint, WebEventInputSource) const;
     PDFContextMenuItem contextMenuItem(ContextMenuItemTag, bool hasAction = true) const;
     String titleForContextMenuItemTag(ContextMenuItemTag) const;
-    bool NODELETE isDisplayModeContextMenuItemTag(ContextMenuItemTag) const;
-    PDFContextMenuItem NODELETE separatorContextMenuItem() const;
-    Vector<PDFContextMenuItem> selectionContextMenuItems(const WebCore::IntPoint& contextMenuEventRootViewPoint, bool shouldPresentLookupAndSearchOptions) const;
+    NODELETE bool isDisplayModeContextMenuItemTag(ContextMenuItemTag) const;
+    NODELETE PDFContextMenuItem separatorContextMenuItem() const;
+    Vector<PDFContextMenuItem> selectionContextMenuItems(const WebCore::IntPoint& contextMenuEventRootViewPoint) const;
     Vector<PDFContextMenuItem> displayModeContextMenuItems() const;
     Vector<PDFContextMenuItem> scaleContextMenuItems() const;
     Vector<PDFContextMenuItem> navigationContextMenuItemsForPageAtIndex(PDFDocumentLayout::PageIndex) const;
-    WebCore::ContextMenuAction NODELETE contextMenuActionFromTag(ContextMenuItemTag) const;
+    NODELETE WebCore::ContextMenuAction contextMenuActionFromTag(ContextMenuItemTag) const;
     static ContextMenuItemTag toContextMenuItemTag(int tagValue);
     void performContextMenuAction(ContextMenuItemTag, const WebCore::IntPoint& contextMenuEventRootViewPoint);
 
-    ContextMenuItemTag NODELETE contextMenuItemTagFromDisplayMode(const PDFPluginDisplayMode&) const;
-    PDFPluginDisplayMode NODELETE displayModeFromContextMenuItemTag(const ContextMenuItemTag&) const;
+    NODELETE ContextMenuItemTag contextMenuItemTagFromDisplayMode(const PDFPluginDisplayMode&) const;
+    NODELETE PDFPluginDisplayMode displayModeFromContextMenuItemTag(const ContextMenuItemTag&) const;
+
+    Vector<String> contextMenuItemTitlesForTesting(const WebCore::IntPoint& contextMenuEventRootViewPoint) const final;
 #endif
 
     // Autoscroll
@@ -403,7 +410,7 @@ private:
     void beginAutoscroll();
     void autoscrollTimerFired();
     void continueAutoscroll();
-    void NODELETE stopAutoscroll();
+    NODELETE void stopAutoscroll();
     void scrollWithDelta(const WebCore::IntSize&);
 
     // Selections
@@ -421,7 +428,7 @@ private:
     enum class IsDraggingSelection : bool { No, Yes };
     enum class IsMarqueeSelection : bool { No, Yes };
 
-    SelectionGranularity NODELETE selectionGranularityForMouseEvent(const WebCore::PlatformMouseEvent&) const;
+    NODELETE SelectionGranularity selectionGranularityForMouseEvent(const WebCore::PlatformMouseEvent&) const;
     void beginTrackingSelection(PDFDocumentLayout::PageIndex, const WebCore::FloatPoint& pagePoint, const WebCore::PlatformMouseEvent&);
     void extendCurrentSelectionIfNeeded();
     void updateCurrentSelectionForContextMenuEventIfNeeded();
@@ -438,7 +445,6 @@ private:
     String selectionString() const override;
     std::pair<String, String> stringsBeforeAndAfterSelection(int characterCount) const override;
     bool existingSelectionContainsPoint(const WebCore::FloatPoint&) const override;
-    WebCore::FloatRect rectForSelectionInRootView(PDFSelection *) const override;
 
     // Find in PDF
     enum class HideFindIndicator : bool { No, Yes };
@@ -486,9 +492,9 @@ private:
     void notifyFlushRequired(const WebCore::GraphicsLayer*) override;
     void paintContents(const WebCore::GraphicsLayer&, WebCore::GraphicsContext&, const WebCore::FloatRect&, OptionSet<WebCore::GraphicsLayerPaintBehavior>) override;
     float pageScaleFactor() const override;
-    bool layerNeedsPlatformContext(const WebCore::GraphicsLayer&) const override;
 
     void paintPDFContent(const WebCore::GraphicsLayer*, WebCore::GraphicsContext&, const WebCore::FloatRect& clipRect, const std::optional<PDFLayoutRow>& = { }, AsyncPDFRenderer* = nullptr);
+    void drawPageIntoRecordingContext(WebCore::GraphicsContext&, PDFPage *, PDFDocumentLayout::PageIndex, const WebCore::FloatRect& pageRect, PDFAccessibilityDisplayMode);
     void paintPDFSelection(const WebCore::GraphicsLayer*, WebCore::GraphicsContext&, const WebCore::FloatRect& clipRect, std::optional<PDFLayoutRow> = { });
 
     void willChangeVisibleRow();
@@ -506,6 +512,7 @@ private:
     void didChangeSettings() override;
 
     PDFAccessibilityDisplayModeState defaultAccessibilityDisplayModeStateForCurrentSettings() const;
+    void updateAccessibilityDisplayModeEligibility();
     void setAccessibilityDisplayModeState(PDFAccessibilityDisplayModeState);
 #if ENABLE(PDF_HUD) && ENABLE(AX_PDF_SUPPORT)
     void updateHUDAccessibilityDisplayMode();
@@ -549,7 +556,7 @@ private:
     bool requestStartKeyboardScrollAnimation(const WebCore::KeyboardScroll& scrollData) override;
     bool requestStopKeyboardScrollAnimation(bool immediate) override;
 
-    WebCore::OverscrollBehavior NODELETE overscrollBehavior() const;
+    NODELETE WebCore::OverscrollBehavior overscrollBehavior() const;
     WebCore::OverscrollBehavior horizontalOverscrollBehavior() const override { return overscrollBehavior(); }
     WebCore::OverscrollBehavior verticalOverscrollBehavior() const override { return overscrollBehavior(); }
 
@@ -587,9 +594,9 @@ private:
 
     void followLinkAnnotation(PDFAnnotation *, std::optional<WebCore::PlatformMouseEvent>&& = std::nullopt);
 
-    void startTrackingAnnotation(RetainPtr<PDFAnnotation>&&, WebCore::PlatformEventType, WebCore::MouseButton);
+    void startTrackingAnnotation(RetainPtr<PDFAnnotation>&&, WebCore::PlatformEventType, std::expected<WebCore::MouseButton, WebCore::MouseButtonState>);
     void updateTrackedAnnotation(PDFAnnotation *annotationUnderMouse);
-    void finishTrackingAnnotation(PDFAnnotation *annotationUnderMouse, WebCore::PlatformEventType, WebCore::MouseButton, RepaintRequirements = { });
+    void finishTrackingAnnotation(PDFAnnotation *annotationUnderMouse, WebCore::PlatformEventType, std::expected<WebCore::MouseButton, WebCore::MouseButtonState>, RepaintRequirements = { });
 
     void revealAnnotation(PDFAnnotation *);
 
@@ -630,8 +637,8 @@ private:
     void createPasswordEntryForm();
     void teardownPasswordEntryForm() override;
 
-    bool NODELETE isInDiscreteDisplayMode() const;
-    bool NODELETE isShowingTwoPages() const;
+    NODELETE bool isInDiscreteDisplayMode() const;
+    NODELETE bool isShowingTwoPages() const;
 
     WebCore::PlatformWheelEvent wheelEventCopyWithVelocity(const WebCore::PlatformWheelEvent&) const;
 
@@ -650,9 +657,10 @@ private:
     std::tuple<URL, WebCore::FloatRect, RefPtr<WebCore::TextIndicator>> linkDataAtPoint(WebCore::FloatPoint pointInRootView) final;
     std::optional<WebCore::FloatRect> highlightRectForTapAtPoint(WebCore::FloatPoint pointInRootView) const final;
     CursorContext cursorContext(WebCore::FloatPoint pointInRootView) const final;
+    bool hasSelectableTextAtPoint(WebCore::FloatPoint pointInRootView) const final;
     void setSelectionRange(WebCore::FloatPoint pointInRootView, WebCore::TextGranularity) final;
     SelectionWasFlipped moveSelectionEndpoint(WebCore::FloatPoint pointInRootView, SelectionEndpoint) final;
-    SelectionEndpoint extendInitialSelection(WebCore::FloatPoint pointInRootView, WebCore::TextGranularity) final;
+    SelectionEndpoint extendInitialSelection(WebCore::FloatPoint pointInRootView, WebCore::TextGranularity, SelectionExtentAnchor) final;
 #if PLATFORM(IOS_FAMILY)
     DocumentEditingContext documentEditingContext(DocumentEditingContextRequest&&) const final;
 #endif
@@ -664,6 +672,8 @@ private:
 #if HAVE(PDFDOCUMENT_SELECTION_WITH_GRANULARITY)
     PDFSelection *selectionAtPoint(WebCore::FloatPoint pointInPage, PDFPage *, WebCore::TextGranularity) const;
     PDFSelection *selectionBetweenPoints(WebCore::FloatPoint fromPoint, PDFPage *fromPage, WebCore::FloatPoint toPoint, PDFPage *toPage) const;
+
+    PageAndPoint currentSelectionEndpointToPreserveWhenExtendedTo(WebCore::FloatPoint pointInPage, PDFPage *) const;
 #endif
 
     PageAndPoint selectionCaretPointInPage(PDFSelection *, SelectionEndpoint) const;
@@ -674,18 +684,20 @@ private:
     void clearSelection() final;
 #endif
 
-    bool NODELETE shouldUseInProcessBackingStore() const;
-
     bool delegatesScrollingToMainFrame() const final;
+
+#if HAVE(TRANSLATION_UI_SERVICES) && ENABLE(CONTEXT_MENUS)
+    void showTranslationUIForSelection(PDFSelection *);
+#endif
 
     RefPtr<PDFPresentationController> m_presentationController;
 
     PDFDocumentLayout m_documentLayout;
     RefPtr<WebCore::GraphicsLayer> m_rootLayer;
-    RefPtr<WebCore::GraphicsLayer> m_scrollContainerLayer;
-    RefPtr<WebCore::GraphicsLayer> m_scrolledContentsLayer;
+    const RefPtr<WebCore::GraphicsLayer> m_scrollContainerLayer;
+    const RefPtr<WebCore::GraphicsLayer> m_scrolledContentsLayer;
 
-    RefPtr<WebCore::GraphicsLayer> m_overflowControlsContainer;
+    const RefPtr<WebCore::GraphicsLayer> m_overflowControlsContainer;
     RefPtr<WebCore::GraphicsLayer> m_layerForHorizontalScrollbar;
     RefPtr<WebCore::GraphicsLayer> m_layerForVerticalScrollbar;
     RefPtr<WebCore::GraphicsLayer> m_layerForScrollCorner;
@@ -740,9 +752,9 @@ private:
     RetainPtr<PDFSelection> m_initialSelection;
     PageAndPoint m_initialSelectionStart;
 
-    RefPtr<WebCore::ShadowRoot> m_shadowRoot;
+    const RefPtr<WebCore::ShadowRoot> m_shadowRoot;
 
-    std::unique_ptr<WebCore::ScrollView::ProhibitScrollingWhenChangingContentSizeForScope> m_prohibitScrollingDueToContentSizeChanges;
+    const std::unique_ptr<WebCore::ScrollView::ProhibitScrollingWhenChangingContentSizeForScope> m_prohibitScrollingDueToContentSizeChanges;
 
     // FIXME: We should rationalize these with the values in ViewGestureController.
     // For now, we'll leave them differing as they do in PDFPlugin.

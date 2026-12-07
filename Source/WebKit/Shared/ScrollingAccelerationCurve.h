@@ -71,7 +71,7 @@ private:
 
     void computeIntermediateValuesIfNeeded();
 
-    float NODELETE evaluateQuartic(float) const;
+    NODELETE float evaluateQuartic(float) const;
 
     struct Parameters {
         float gainLinear { 0 };

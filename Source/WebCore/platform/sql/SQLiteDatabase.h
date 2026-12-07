@@ -30,7 +30,6 @@
 #include <sqlite3.h>
 #include <wtf/CheckedRef.h>
 #include <wtf/CurrentThread.h>
-#include <wtf/Expected.h>
 #include <wtf/Lock.h>
 #include <wtf/OptionSet.h>
 #include <wtf/Platform.h>
@@ -54,7 +53,7 @@ class SQLiteDatabase final : public CanMakeThreadSafeCheckedPtr<SQLiteDatabase> 
 
     friend class SQLiteTransaction;
 public:
-    WEBCORE_EXPORT SQLiteDatabase();
+    NODELETE WEBCORE_EXPORT SQLiteDatabase();
     WEBCORE_EXPORT ~SQLiteDatabase();
 
     static constexpr ASCIILiteral inMemoryPath() { return ":memory:"_s; }
@@ -200,7 +199,7 @@ private:
     Lock m_databaseClosingMutex;
 
     int m_openError { SQLITE_ERROR };
-    CString m_openErrorMessage;
+    UTF8CString m_openErrorMessage;
 };
 
 inline void SQLiteDatabase::incrementStatementCount()

@@ -85,15 +85,15 @@ private:
     friend class SVGResourcesCycleSolver;
 
     // Only used by SVGResourcesCache cycle detection logic
-    void NODELETE resetClipper();
-    void NODELETE resetFilter();
-    void NODELETE resetMarkerStart();
-    void NODELETE resetMarkerMid();
-    void NODELETE resetMarkerEnd();
-    void NODELETE resetMasker();
-    void NODELETE resetFill();
-    void NODELETE resetStroke();
-    void NODELETE resetLinkedResource();
+    NODELETE void resetClipper();
+    NODELETE void resetFilter();
+    NODELETE void resetMarkerStart();
+    NODELETE void resetMarkerMid();
+    NODELETE void resetMarkerEnd();
+    NODELETE void resetMasker();
+    NODELETE void resetFill();
+    NODELETE void resetStroke();
+    NODELETE void resetLinkedResource();
 
 private:
     bool setClipper(LegacyRenderSVGResourceClipper*);
@@ -104,7 +104,7 @@ private:
     bool setMasker(LegacyRenderSVGResourceMasker*);
     bool setFill(LegacyRenderSVGResourceContainer*);
     bool setStroke(LegacyRenderSVGResourceContainer*);
-    bool NODELETE setLinkedResource(LegacyRenderSVGResourceContainer*);
+    NODELETE bool setLinkedResource(LegacyRenderSVGResourceContainer*);
 
     bool isEmpty() const { return !m_clipperFilterMaskerData && !m_markerData && !m_fillStrokeData && !m_linkedResource; }
 
@@ -145,9 +145,9 @@ private:
         SingleThreadWeakPtr<LegacyRenderSVGResourceContainer> stroke;
     };
 
-    std::unique_ptr<ClipperFilterMaskerData> m_clipperFilterMaskerData;
-    std::unique_ptr<MarkerData> m_markerData;
-    std::unique_ptr<FillStrokeData> m_fillStrokeData;
+    const std::unique_ptr<ClipperFilterMaskerData> m_clipperFilterMaskerData;
+    const std::unique_ptr<MarkerData> m_markerData;
+    const std::unique_ptr<FillStrokeData> m_fillStrokeData;
     SingleThreadWeakPtr<LegacyRenderSVGResourceContainer> m_linkedResource;
     bool m_inLayoutForDifferentRoot { false };
 };

@@ -94,7 +94,7 @@ WI.CSSStyleSheet = class CSSStyleSheet extends WI.SourceCode
             return WI.UIString("Inspector Style Sheet");
 
         if (this._url)
-            return WI.displayNameForURL(this._url, this.urlComponents);
+            return this.displayNameWithAffix();
 
         // Assign a unique number to the StyleSheet object so it will stay the same.
         if (!this._uniqueDisplayNameNumber)
@@ -148,7 +148,9 @@ WI.CSSStyleSheet = class CSSStyleSheet extends WI.SourceCode
 
         let sourceCode = sourceCodeLocation.sourceCode;
         let lineNumber = this._startLineNumber + sourceCodeLocation.lineNumber;
-        let columnNumber = this._startColumnNumber + sourceCodeLocation.columnNumber;
+        let columnNumber = sourceCodeLocation.columnNumber;
+        if (!sourceCodeLocation.lineNumber)
+            columnNumber += this._startColumnNumber;
         return sourceCode.createSourceCodeLocation(lineNumber, columnNumber);
     }
 
@@ -158,6 +160,7 @@ WI.CSSStyleSheet = class CSSStyleSheet extends WI.SourceCode
     {
         this._hasInfo = true;
 
+        let oldURL = this._url;
         this._url = url || null;
         this._urlComponents = undefined;
 
@@ -167,6 +170,9 @@ WI.CSSStyleSheet = class CSSStyleSheet extends WI.SourceCode
         this._inlineStyleTag = inlineStyle;
         this._startLineNumber = startLineNumber;
         this._startColumnNumber = startColumnNumber;
+
+        if (oldURL !== this._url)
+            this.urlDidChange();
     }
 
     get revisionForRequestedContent()

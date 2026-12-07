@@ -20,6 +20,7 @@
 #include "config.h"
 #include "WebKitUIClient.h"
 
+#include "APIPageConfiguration.h"
 #include "APIUIClient.h"
 #include "DrawingAreaProxy.h"
 #include "GeolocationPermissionRequestProxy.h"
@@ -77,6 +78,7 @@ private:
 
     void showPage(WebPageProxy*) final
     {
+        m_wasReadyToShowEmitted = true;
         webkitWebViewReadyToShowPage(m_webView);
     }
 
@@ -88,26 +90,26 @@ private:
     void runJavaScriptAlert(WebPageProxy& page, const String& message, WebFrameProxy*, WebKit::FrameInfoData&&, Function<void()>&& completionHandler) final
     {
         page.makeViewBlankIfUnpaintedSinceLastLoadCommit();
-        webkitWebViewRunJavaScriptAlert(m_webView, message.utf8(), WTF::move(completionHandler));
+        webkitWebViewRunJavaScriptAlert(m_webView, makeUTF8CString(message), WTF::move(completionHandler));
     }
 
     void runJavaScriptConfirm(WebPageProxy& page, const String& message, WebFrameProxy*, WebKit::FrameInfoData&&, Function<void(bool)>&& completionHandler) final
     {
         page.makeViewBlankIfUnpaintedSinceLastLoadCommit();
-        webkitWebViewRunJavaScriptConfirm(m_webView, message.utf8(), WTF::move(completionHandler));
+        webkitWebViewRunJavaScriptConfirm(m_webView, makeUTF8CString(message), WTF::move(completionHandler));
     }
 
     void runJavaScriptPrompt(WebPageProxy& page, const String& message, const String& defaultValue, WebFrameProxy*, WebKit::FrameInfoData&&, Function<void(const String&)>&& completionHandler) final
     {
         page.makeViewBlankIfUnpaintedSinceLastLoadCommit();
-        webkitWebViewRunJavaScriptPrompt(m_webView, message.utf8(), defaultValue.utf8(), WTF::move(completionHandler));
+        webkitWebViewRunJavaScriptPrompt(m_webView, makeUTF8CString(message), makeUTF8CString(defaultValue), WTF::move(completionHandler));
     }
 
     bool canRunBeforeUnloadConfirmPanel() const final { return true; }
 
     void runBeforeUnloadConfirmPanel(WebPageProxy&, String&& message, WebFrameProxy*, WebKit::FrameInfoData&&, Function<void(bool)>&& completionHandler) final
     {
-        webkitWebViewRunJavaScriptBeforeUnloadConfirm(m_webView, message.utf8(), WTF::move(completionHandler));
+        webkitWebViewRunJavaScriptBeforeUnloadConfirm(m_webView, makeUTF8CString(message), WTF::move(completionHandler));
     }
 
     void mouseDidMoveOverElement(WebPageProxy&, const WebHitTestResultData& data, OptionSet<WebEventModifier> modifiers) final
@@ -175,7 +177,7 @@ private:
         RunLoop::currentSingleton().stop();
     }
 
-    void setWindowFrame(WebPageProxy&, const WebCore::FloatRect& frame) final
+    void setWindowFrame(WebPageProxy& page, const WebCore::FloatRect& frame) final
     {
 #if PLATFORM(GTK)
         GdkRectangle geometry = WebCore::IntRect(frame);
@@ -230,12 +232,17 @@ private:
 #else
             g_signal_handler_disconnect(window, signalID);
 #endif
-        } else
-            webkitWindowPropertiesSetGeometry(webkit_web_view_get_window_properties(m_webView), &geometry);
+            return;
+        }
 #endif // PLATFORM(GTK)
+
+        auto* windowProperties = webkit_web_view_get_window_properties(m_webView);
+        webkitWindowPropertiesSetGeometry(windowProperties, WebCore::IntRect(frame));
+        if (m_wasReadyToShowEmitted || !page.configuration().windowFeatures())
+            webkitWindowPropertiesSetHasCustomGeometry(windowProperties, true);
     }
 
-    void windowFrame(WebPageProxy&, Function<void(WebCore::FloatRect)>&& completionHandler) final
+    void windowFrame(WebPageProxy&, Function<void(std::optional<WebCore::FloatRect>)>&& completionHandler) final
     {
 #if PLATFORM(GTK)
         GdkRectangle geometry = { 0, 0, 0, 0 };
@@ -344,6 +351,11 @@ private:
         webkitWebViewIsPlayingAudioChanged(m_webView);
     }
 
+    void hasProtectedMediaDidChange(WebPageProxy&) final
+    {
+        webkitWebViewHasProtectedMediaChanged(m_webView);
+    }
+
     void mediaCaptureStateDidChange(WebCore::MediaProducer::MediaStateFlags mediaStateFlags) final
     {
         webkitWebViewMediaCaptureStateDidChange(m_webView, mediaStateFlags);
@@ -394,6 +406,7 @@ private:
 #endif
 
     WebKitWebView* m_webView;
+    bool m_wasReadyToShowEmitted { false };
 #if ENABLE(POINTER_LOCK)
     GWeakPtr<WebKitPointerLockPermissionRequest> m_pointerLockPermissionRequest { nullptr };
 #endif

@@ -35,14 +35,14 @@
 #include <wtf/Lock.h>
 #include <wtf/MathExtras.h>
 #include <wtf/NeverDestroyed.h>
-#include <wtf/TZoneMalloc.h>
+#include <wtf/TZoneMallocInlines.h>
 #include <wtf/ThreadSafeRefCounted.h>
 #include <wtf/TinyLRUCache.h>
 #include <wtf/text/MakeString.h>
+#include <wtf/text/icu/UnicodeExtras.h>
 #include <wtf/unicode/icu/ICUHelpers.h>
 
-namespace JSC {
-namespace TemporalCore {
+namespace JSC::TemporalCore {
 
 static constexpr double millisecondsPerDay = 86'400'000.0;
 
@@ -57,12 +57,12 @@ CalendarID calendarIDFromString(StringView identifier)
 }
 
 // buildICULocale — internal: maps BCP47 calendar ID to ICU locale string
-static CString buildICULocale(StringView calendarId)
+static UTF8CString buildICULocale(StringView calendarId)
 {
     String bcp47(calendarId.toString());
     auto mapped = mapBCP47ToICUCalendarKeyword(bcp47);
     auto icuKeyword = mapped ? *mapped : bcp47;
-    return makeString("und@calendar="_s, icuKeyword).utf8();
+    return makeUTF8CString(makeString("und@calendar="_s, icuKeyword));
 }
 
 // buildCalendarTemplate — internal: opens ICU UCalendar for the given CalendarID, set to UTC.
@@ -72,7 +72,7 @@ static std::unique_ptr<UCalendar, ICUDeleter<ucal_close>> buildCalendarTemplate(
     auto str = calendarIDToString(calendarId);
     auto locale = buildICULocale(str);
     UErrorCode status = U_ZERO_ERROR;
-    auto cal = std::unique_ptr<UCalendar, ICUDeleter<ucal_close>>(ucal_open(u"UTC", 3, locale.data(), UCAL_DEFAULT, &status));
+    auto cal = std::unique_ptr<UCalendar, ICUDeleter<ucal_close>>(ucalOpen(u"UTC", 3, locale, UCAL_DEFAULT, &status));
     if (U_FAILURE(status)) [[unlikely]]
         return nullptr;
     // Set to ExactTime::minValue in ms — the minimum representable Temporal instant — making ICU
@@ -169,7 +169,7 @@ static RefPtr<CalendarCacheEntry> calendarCacheEntry(CalendarID calendarId)
 }
 
 template<typename F>
-static auto withCalendar(CalendarID calendarId, F&& fn) -> decltype(fn(static_cast<UCalendar*>(nullptr)))
+static auto withCalendar(CalendarID calendarId, NOESCAPE const F& fn) -> decltype(fn(static_cast<UCalendar*>(nullptr)))
 {
     auto entry = calendarCacheEntry(calendarId);
     ASSERT(entry);
@@ -216,7 +216,7 @@ static std::optional<ISO8601::PlainDate> isoDateFromCalendarChecked(UCalendar* c
 }
 
 template<typename F>
-static auto withCalendarSetToDate(CalendarID calendarId, const ISO8601::PlainDate& isoDate, F&& body) -> decltype(body(static_cast<UCalendar*>(nullptr)))
+static auto withCalendarSetToDate(CalendarID calendarId, const ISO8601::PlainDate& isoDate, NOESCAPE const F& body) -> decltype(body(static_cast<UCalendar*>(nullptr)))
 {
     return withCalendar(calendarId, [&](UCalendar* cal) -> decltype(body(cal)) {
         if (!cal) [[unlikely]]
@@ -2334,7 +2334,7 @@ TemporalResult<ISO8601::Duration> calendarDateUntil(CalendarID calendarId, const
 // ecmaReferenceYear — no spec AO, no ICU4C equivalent.
 // Ported line-for-line from icu4x: ecma_reference_year (components/calendar/src/cal/{east_asian_traditional,hijri,hebrew,coptic,persian,indian}.rs).
 // Returns the extended calendar year for (monthNumber, isLeapMonth, day), or an EcmaReferenceYearError.
-Expected<int32_t, EcmaReferenceYearError> ecmaReferenceYear(CalendarID calendarId, uint8_t monthNumber, bool isLeapMonth, uint8_t day)
+std::expected<int32_t, EcmaReferenceYearError> ecmaReferenceYear(CalendarID calendarId, uint8_t monthNumber, bool isLeapMonth, uint8_t day)
 {
     bool bigDay = day > 29;
 
@@ -2884,5 +2884,4 @@ TemporalResult<ISO8601::PlainDate> nonISOCalendarDateToISO(CalendarID calendarId
     });
 }
 
-} // namespace TemporalCore
-} // namespace JSC
+} // namespace JSC::TemporalCore

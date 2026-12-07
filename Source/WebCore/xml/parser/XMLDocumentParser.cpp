@@ -54,6 +54,7 @@
 #include "StyleDocumentScope.h"
 #include "TextResourceDecoder.h"
 #include "XMLNSNames.h"
+#include <wtf/Borrow.h>
 #include <wtf/Ref.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/Threading.h>
@@ -134,7 +135,7 @@ void XMLDocumentParser::append(RefPtr<StringImpl>&& inputSource)
 void XMLDocumentParser::handleError(XMLErrors::Type type, const char* m, TextPosition position)
 {
     if (!m_xmlErrors)
-        m_xmlErrors = makeUnique<XMLErrors>(*protect(document()));
+        lazyInitialize(m_xmlErrors, makeUnique<XMLErrors>(*protect(document())));
     m_xmlErrors->handleError(type, m, position);
     if (type != XMLErrors::Type::Warning)
         m_sawError = true;
@@ -162,12 +163,13 @@ bool XMLDocumentParser::updateLeafTextNode()
     if (!m_leafTextNode)
         return true;
 
+    auto text = String::fromUTF8(borrow(m_bufferedText)->span());
     if (isXHTMLDocument()) {
         StringBuilder buffer;
-        protect(m_leafTextNode)->parserAppendData(String::fromUTF8(m_bufferedText.span()), buffer);
+        protect(m_leafTextNode)->parserAppendData(text, buffer);
     } else {
         // This operation might fire mutation event, see below.
-        protect(m_leafTextNode)->appendData(String::fromUTF8(m_bufferedText.span()));
+        protect(m_leafTextNode)->appendData(text);
     }
     m_bufferedText = { };
 
@@ -212,7 +214,7 @@ void XMLDocumentParser::end()
         // Appending to the leaf text node may have fired mutation events, which can run arbitrary scripts.
         if (isDetached())
             return;
-        document()->styleScope().didChangeStyleSheetEnvironment();
+        protect(document()->styleScope())->didChangeStyleSheetEnvironment();
     }
 
     if (isParsing())

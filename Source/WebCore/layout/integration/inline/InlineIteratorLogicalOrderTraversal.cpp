@@ -31,8 +31,7 @@
 #include <algorithm>
 #include <ranges>
 
-namespace WebCore {
-namespace InlineIterator {
+namespace WebCore::InlineIterator {
 
 static TextLogicalOrderCache makeTextLogicalOrderCacheIfNeeded(const RenderText& text)
 {
@@ -55,7 +54,7 @@ static TextLogicalOrderCache makeTextLogicalOrderCacheIfNeeded(const RenderText&
 
 static void updateTextLogicalOrderCacheIfNeeded(const TextBoxIterator& textBox, TextLogicalOrderCache& cache)
 {
-    if (!cache && !(cache = makeTextLogicalOrderCacheIfNeeded(textBox->renderer())))
+    if (!cache && !(cache = makeTextLogicalOrderCacheIfNeeded(protect(textBox->renderer()))))
         return;
 
     if (cache->index < cache->boxes.size() && cache->boxes[cache->index] == textBox)
@@ -180,5 +179,4 @@ LeafBoxIterator lastLeafOnLineInLogicalOrderWithNode(const LineBoxIterator& line
     return box;
 }
 
-}
 }

@@ -149,21 +149,24 @@ struct WebViewRepresentable {
         #endif // WTF_PLATFORM_IOS_FAMILY
 
         if let onAttachmentActivityPhase = environment.webViewOnAttachmentActivityPhaseContext?.action {
+            // The listeners are erased to `Any`, but are always passed a `_WKAttachment`.
+            let notify = { (attachment: Any, kind: WebView.AttachmentActivityPhase.Kind) in
+                guard let attachment = attachment as? _WKAttachment else {
+                    assertionFailure("Unexpected attachment type \(type(of: attachment))")
+                    return
+                }
+                onAttachmentActivityPhase(.init(attachment: attachment, kind: kind))
+            }
+
             page.attachmentLifecycleListeners.didInsertAttachment = {
-                // This is safe because it is contractually guaranteed by us to be a _WKAttachment.
-                // swift-format-ignore: NeverForceUnwrap
-                onAttachmentActivityPhase(.init(attachment: $0 as! _WKAttachment, kind: .inserted($1)))
+                notify($0, .inserted($1))
             }
             page.attachmentLifecycleListeners.didRemoveAttachment = {
-                // This is safe because it is contractually guaranteed by us to be a _WKAttachment.
-                // swift-format-ignore: NeverForceUnwrap
-                onAttachmentActivityPhase(.init(attachment: $0 as! _WKAttachment, kind: .removed))
+                notify($0, .removed)
             }
 
             page.attachmentLifecycleListeners.didInvalidateDataForAttachment = {
-                // This is safe because it is contractually guaranteed by us to be a _WKAttachment.
-                // swift-format-ignore: NeverForceUnwrap
-                onAttachmentActivityPhase(.init(attachment: $0 as! _WKAttachment, kind: .dataInvalidated))
+                notify($0, .dataInvalidated)
             }
         } else {
             page.attachmentLifecycleListeners.didInsertAttachment = nil
@@ -363,8 +366,26 @@ extension WebViewCoordinator {
 }
 #endif // ENABLE_SWIFTUI_REFRESHABLE_MODIFIER
 
-#if WTF_PLATFORM_IOS_FAMILY
-extension WebViewRepresentable: UIViewRepresentable {
+#if WTF_PLATFORM_MAC
+extension WebViewRepresentable: NSViewRepresentable {
+    func makeNSView(context: Context) -> CocoaWebViewAdapter {
+        makePlatformView(context: context)
+    }
+
+    func updateNSView(_ nsView: CocoaWebViewAdapter, context: Context) {
+        updatePlatformView(nsView, context: context)
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: CocoaWebViewAdapter, context: Context) -> CGSize? {
+        sizeThatFits(proposal, platformView: nsView, context: context)
+    }
+
+    static func dismantleNSView(_ nsView: CocoaWebViewAdapter, coordinator: WebViewCoordinator) {
+        dismantlePlatformView(nsView, coordinator: coordinator)
+    }
+}
+#elseif WTF_PLATFORM_WATCHOS
+extension WebViewRepresentable: _UIViewRepresentable {
     func makeUIView(context: Context) -> CocoaWebViewAdapter {
         makePlatformView(context: context)
     }
@@ -382,21 +403,21 @@ extension WebViewRepresentable: UIViewRepresentable {
     }
 }
 #else
-extension WebViewRepresentable: NSViewRepresentable {
-    func makeNSView(context: Context) -> CocoaWebViewAdapter {
+extension WebViewRepresentable: UIViewRepresentable {
+    func makeUIView(context: Context) -> CocoaWebViewAdapter {
         makePlatformView(context: context)
     }
 
-    func updateNSView(_ nsView: CocoaWebViewAdapter, context: Context) {
-        updatePlatformView(nsView, context: context)
+    func updateUIView(_ uiView: CocoaWebViewAdapter, context: Context) {
+        updatePlatformView(uiView, context: context)
     }
 
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: CocoaWebViewAdapter, context: Context) -> CGSize? {
-        sizeThatFits(proposal, platformView: nsView, context: context)
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: CocoaWebViewAdapter, context: Context) -> CGSize? {
+        sizeThatFits(proposal, platformView: uiView, context: context)
     }
 
-    static func dismantleNSView(_ nsView: CocoaWebViewAdapter, coordinator: WebViewCoordinator) {
-        dismantlePlatformView(nsView, coordinator: coordinator)
+    static func dismantleUIView(_ uiView: CocoaWebViewAdapter, coordinator: WebViewCoordinator) {
+        dismantlePlatformView(uiView, coordinator: coordinator)
     }
 }
 #endif

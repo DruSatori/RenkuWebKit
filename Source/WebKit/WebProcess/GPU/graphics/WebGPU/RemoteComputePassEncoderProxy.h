@@ -29,74 +29,60 @@
 
 #include "RemoteCommandEncoderProxy.h"
 #include "WebGPUIdentifier.h"
-#include <WebCore/WebGPUComputePassEncoder.h>
+#include <WebCore/WebGPUCppAPI.h>
 #include <wtf/TZoneMalloc.h>
 
 namespace WebKit::WebGPU {
 
-class ConvertToBackingContext;
-
-class RemoteComputePassEncoderProxy final : public WebCore::WebGPU::ComputePassEncoder {
+class RemoteComputePassEncoderProxy final : public ::WebGPU::ComputePassEncoder {
     WTF_MAKE_TZONE_ALLOCATED(RemoteComputePassEncoderProxy);
 public:
-    static Ref<RemoteComputePassEncoderProxy> create(RemoteCommandEncoderProxy& parent, ConvertToBackingContext& convertToBackingContext, WebGPUIdentifier identifier)
+    static Ref<RemoteComputePassEncoderProxy> create(RemoteCommandEncoderProxy& parent, WebGPUComputePassEncoderIdentifier identifier)
     {
-        return adoptRef(*new RemoteComputePassEncoderProxy(parent, convertToBackingContext, identifier));
+        return adoptRef(*new RemoteComputePassEncoderProxy(parent, identifier));
     }
 
     virtual ~RemoteComputePassEncoderProxy();
 
-    RemoteGPUProxy& root() const { return m_root; }
+    RemoteGPUProxy& root() const LIFETIME_BOUND { return m_root; }
+    WebGPUComputePassEncoderIdentifier backing() const { return m_backing; }
+
+    void setPipeline(const ::WebGPU::ComputePipeline&) final;
+    void dispatch(uint32_t workgroupCountX, uint32_t workgroupCountY = 1, uint32_t workgroupCountZ = 1) final;
+    void dispatchIndirect(const ::WebGPU::Buffer& indirectBuffer, uint64_t indirectOffset) final;
+    void end() final;
+    void setBindGroup(uint32_t, const ::WebGPU::BindGroup*, std::optional<std::span<const uint32_t>> dynamicOffsets) final;
+    void setImmediates(uint32_t rangeOffset, std::span<const uint8_t> data) final;
+    void pushDebugGroup(String&& groupLabel) final;
+    void popDebugGroup() final;
+    void insertDebugMarker(String&& markerLabel) final;
+
+    void setLabel(String&&) final;
+    bool isValid() const final;
 
 private:
-    friend class DowncastConvertToBackingContext;
-
-    RemoteComputePassEncoderProxy(RemoteCommandEncoderProxy&, ConvertToBackingContext&, WebGPUIdentifier);
+    RemoteComputePassEncoderProxy(RemoteCommandEncoderProxy&, WebGPUComputePassEncoderIdentifier);
 
     RemoteComputePassEncoderProxy(const RemoteComputePassEncoderProxy&) = delete;
     RemoteComputePassEncoderProxy(RemoteComputePassEncoderProxy&&) = delete;
     RemoteComputePassEncoderProxy& operator=(const RemoteComputePassEncoderProxy&) = delete;
     RemoteComputePassEncoderProxy& operator=(RemoteComputePassEncoderProxy&&) = delete;
 
-    bool isRemoteComputePassEncoderProxy() const final { return true; }
-
-    WebGPUIdentifier backing() const { return m_backing; }
-    
     template<typename T>
     [[nodiscard]] IPC::Error send(T&& message)
     {
-        return protect(root().streamClientConnection())->send(WTF::move(message), backing());
+        return protect(root().streamClientConnection())->send(std::forward<T>(message), backing());
     }
 
-    void setPipeline(const WebCore::WebGPU::ComputePipeline&) final;
-    void dispatch(WebCore::WebGPU::Size32 workgroupCountX, WebCore::WebGPU::Size32 workgroupCountY = 1, WebCore::WebGPU::Size32 workgroupCountZ = 1) final;
-    void dispatchIndirect(const WebCore::WebGPU::Buffer& indirectBuffer, WebCore::WebGPU::Size64 indirectOffset) final;
-
-    void end() final;
-
-    void setBindGroup(WebCore::WebGPU::Index32, const WebCore::WebGPU::BindGroup*,
-        std::optional<Vector<WebCore::WebGPU::BufferDynamicOffset>>&&) final;
-
-    void setBindGroup(WebCore::WebGPU::Index32, const WebCore::WebGPU::BindGroup*,
-        std::span<const uint32_t> dynamicOffsetsArrayBuffer,
-        WebCore::WebGPU::Size64 dynamicOffsetsDataStart,
-        WebCore::WebGPU::Size32 dynamicOffsetsDataLength) final;
-
-    void pushDebugGroup(String&& groupLabel) final;
-    void popDebugGroup() final;
-    void insertDebugMarker(String&& markerLabel) final;
-
-    void setLabelInternal(const String&) final;
-
-    WebGPUIdentifier m_backing;
-    const Ref<ConvertToBackingContext> m_convertToBackingContext;
+    WebGPUComputePassEncoderIdentifier m_backing;
     const Ref<RemoteGPUProxy> m_root;
 };
 
 } // namespace WebKit::WebGPU
 
 SPECIALIZE_TYPE_TRAITS_BEGIN(WebKit::WebGPU::RemoteComputePassEncoderProxy)
-    static bool isType(const WebCore::WebGPU::ComputePassEncoder& encoder) { return encoder.isRemoteComputePassEncoderProxy(); }
+    // In the Web Process, every WebGPU::ComputePassEncoder is a RemoteComputePassEncoderProxy.
+    static bool isType(const ::WebGPU::ComputePassEncoder&) { return true; }
 SPECIALIZE_TYPE_TRAITS_END()
 
 #endif // ENABLE(GPU_PROCESS)

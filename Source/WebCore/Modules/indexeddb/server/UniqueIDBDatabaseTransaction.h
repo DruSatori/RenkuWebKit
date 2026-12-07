@@ -62,13 +62,13 @@ public:
 
     WEBCORE_EXPORT ~UniqueIDBDatabaseTransaction();
 
-    WEBCORE_EXPORT UniqueIDBDatabaseConnection* NODELETE databaseConnection() const;
-    UniqueIDBDatabase* NODELETE database() const;
+    NODELETE WEBCORE_EXPORT UniqueIDBDatabaseConnection* databaseConnection() const;
+    NODELETE UniqueIDBDatabase* database() const;
     const IDBTransactionInfo& info() const LIFETIME_BOUND { return m_transactionInfo; }
-    WEBCORE_EXPORT bool NODELETE isVersionChange() const;
-    bool NODELETE isReadOnly() const;
+    NODELETE WEBCORE_EXPORT bool isVersionChange() const;
+    NODELETE bool isReadOnly() const;
 
-    IDBDatabaseInfo* NODELETE originalDatabaseInfo() const;
+    NODELETE IDBDatabaseInfo* originalDatabaseInfo() const;
 
     WEBCORE_EXPORT void abort();
     WEBCORE_EXPORT void abortWithoutCallback();
@@ -112,7 +112,7 @@ private:
     WeakPtr<UniqueIDBDatabaseConnection> m_databaseConnection;
     IDBTransactionInfo m_transactionInfo;
 
-    std::unique_ptr<IDBDatabaseInfo> m_originalDatabaseInfo;
+    const std::unique_ptr<IDBDatabaseInfo> m_originalDatabaseInfo;
 
     Vector<IDBObjectStoreIdentifier> m_objectStoreIdentifiers;
 

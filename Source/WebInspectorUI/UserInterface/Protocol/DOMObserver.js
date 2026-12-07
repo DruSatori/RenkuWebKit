@@ -38,8 +38,10 @@ WI.DOMObserver = class DOMObserver extends InspectorBackend.Dispatcher
 
     inspect(nodeId)
     {
-        if (this._target instanceof WI.FrameTarget)
+        if (this._target instanceof WI.FrameTarget) {
+            WI.domManager.inspectElementInFrameTarget(this._target, nodeId);
             return;
+        }
         WI.domManager.inspectElement(nodeId);
     }
 
@@ -185,15 +187,11 @@ WI.DOMObserver = class DOMObserver extends InspectorBackend.Dispatcher
 
     didFireEvent(nodeId, eventName, timestamp, data)
     {
-        if (this._target instanceof WI.FrameTarget)
-            return;
-        WI.domManager.didFireEvent(nodeId, eventName, timestamp, data);
+        WI.domManager.didFireEvent(nodeId, eventName, timestamp, data, this._target);
     }
 
     powerEfficientPlaybackStateChanged(nodeId, timestamp, isPowerEfficient)
     {
-        if (this._target instanceof WI.FrameTarget)
-            return;
-        WI.domManager.powerEfficientPlaybackStateChanged(nodeId, timestamp, isPowerEfficient);
+        WI.domManager.powerEfficientPlaybackStateChanged(nodeId, timestamp, isPowerEfficient, this._target);
     }
 };

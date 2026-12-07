@@ -40,6 +40,9 @@ class StyleSheetContents;
 class StyleRuleFunction;
 class StyleRulePositionTry;
 class StyleRuleViewTransition;
+#if ENABLE(SPATIAL_PORTAL)
+class StyleRuleEnvironmentMap;
+#endif
 
 namespace MQ {
 class MediaQueryEvaluator;
@@ -88,8 +91,8 @@ public:
 
     void addRule(const StyleRule&, unsigned selectorIndex, unsigned selectorListIndex);
     void addPageRule(StyleRulePage&);
-    void NODELETE setViewTransitionRule(StyleRuleViewTransition&);
-    RefPtr<StyleRuleViewTransition> NODELETE viewTransitionRule() const;
+    void setViewTransitionRule(StyleRuleViewTransition&);
+    NODELETE RefPtr<StyleRuleViewTransition> viewTransitionRule() const;
 
     void addToRuleSet(const AtomString& key, AtomRuleMap&, const RuleData&);
     void shrinkToFit();
@@ -111,6 +114,7 @@ public:
     const RuleDataVector& cuePseudoRules() const LIFETIME_BOUND { return m_cuePseudoRules; }
 #endif
     const RuleDataVector& hostPseudoClassRules() const LIFETIME_BOUND { return m_hostPseudoClassRules; }
+    const RuleDataVector& shadowHostRulesInUniversalBucket() const LIFETIME_BOUND { return m_shadowHostRulesInUniversalBucket; }
     const RuleDataVector& slottedPseudoElementRules() const LIFETIME_BOUND { return m_slottedPseudoElementRules; }
     const RuleDataVector& partPseudoElementRules() const LIFETIME_BOUND { return m_partPseudoElementRules; }
     const RuleDataVector& focusPseudoClassRules() const LIFETIME_BOUND { return m_focusPseudoClassRules; }
@@ -124,15 +128,18 @@ public:
     EnumSet<PseudoElementType> universalHTMLPseudoElementTypes() const { return m_universalHTMLPseudoElementTypes; }
     // Pseudo element types applying to all elements.
     EnumSet<PseudoElementType> universalPseudoElementTypes() const { return m_universalPseudoElementTypes; }
+    // Whether any universal ::before/::after/::marker rule may generate a box.
+    PseudoElementBoxGeneration universalHTMLPseudoElementBoxGeneration() const { return m_universalHTMLPseudoElementBoxGeneration; }
+    PseudoElementBoxGeneration universalPseudoElementBoxGeneration() const { return m_universalPseudoElementBoxGeneration; }
 
-    const Vector<StyleRulePage*>& pageRules() const LIFETIME_BOUND { return m_pageRules; }
+    const Vector<Ref<StyleRulePage>>& pageRules() const LIFETIME_BOUND { return m_pageRules; }
 
     unsigned ruleCount() const { return m_ruleCount; }
 
     bool hasAttributeRules() const { return !m_attributeLocalNameRules.isEmpty(); }
     bool hasUserAgentPartRules() const { return !m_userAgentPartRules.isEmpty(); }
     bool hasHostPseudoClassRulesMatchingInShadowTree() const { return m_hasHostPseudoClassRulesMatchingInShadowTree; }
-    bool hasHostOrScopePseudoClassRulesInUniversalBucket() const { return m_hasHostOrScopePseudoClassRulesInUniversalBucket; }
+    bool hasRulesMatchingShadowHost() const { return !m_hostPseudoClassRules.isEmpty() || !m_shadowHostRulesInUniversalBucket.isEmpty(); }
 
     static constexpr auto cascadeLayerPriorityForPresentationalHints = std::numeric_limits<CascadeLayerPriority>::min();
     static constexpr auto cascadeLayerPriorityForUnlayered = std::numeric_limits<CascadeLayerPriority>::max();
@@ -146,7 +153,11 @@ public:
     bool hasScopeRules() const { return !m_scopeRules.isEmpty(); }
     Vector<Ref<const StyleRuleScope>> scopeRulesFor(const RuleData&) const;
 
-    const RefPtr<const StyleRulePositionTry> NODELETE positionTryRuleForName(const AtomString&) const;
+    const RefPtr<const StyleRulePositionTry> positionTryRuleForName(const AtomString&) const;
+
+#if ENABLE(SPATIAL_PORTAL)
+    NODELETE RefPtr<const StyleRuleEnvironmentMap> environmentMapRuleForName(const AtomString&) const;
+#endif
 
     WTF::String selectorsForDebugging() const;
 
@@ -174,8 +185,8 @@ private:
     };
     CollectedMediaQueryChanges evaluateDynamicMediaQueryRules(const MQ::MediaQueryEvaluator&, size_t startIndex);
 
-    template<typename Function> void traverseRuleDatas(Function&&);
-    template<typename Function> void traverseRuleDatas(Function&&) const;
+    template<typename Function> void traverseRuleDatas(NOESCAPE const Function&);
+    template<typename Function> void traverseRuleDatas(NOESCAPE const Function&) const;
 
     struct CascadeLayer {
         CascadeLayerName resolvedName;
@@ -199,7 +210,7 @@ private:
     Vector<Ref<const StyleRuleContainer>> containerQueryChainFor(ContainerQueryIdentifier) const;
 
     struct DynamicMediaQueryRules {
-        Vector<MQ::MediaQueryList> mediaQueries;
+        Vector<Box<const MQ::MediaQueryList>> mediaQueries;
         Vector<size_t> affectedRulePositions;
         Vector<Ref<const StyleRule>> affectedRules;
         bool requiresFullReset { false };
@@ -226,6 +237,7 @@ private:
     RuleDataVector m_cuePseudoRules;
 #endif
     RuleDataVector m_hostPseudoClassRules;
+    RuleDataVector m_shadowHostRulesInUniversalBucket;
     RuleDataVector m_slottedPseudoElementRules;
     RuleDataVector m_partPseudoElementRules;
     RuleDataVector m_focusPseudoClassRules;
@@ -236,7 +248,9 @@ private:
     RuleDataVector m_universalPseudoElementRules;
     EnumSet<PseudoElementType> m_universalHTMLPseudoElementTypes;
     EnumSet<PseudoElementType> m_universalPseudoElementTypes;
-    Vector<StyleRulePage*> m_pageRules;
+    PseudoElementBoxGeneration m_universalHTMLPseudoElementBoxGeneration { PseudoElementBoxGeneration::NoGeneratedContent };
+    PseudoElementBoxGeneration m_universalPseudoElementBoxGeneration { PseudoElementBoxGeneration::NoGeneratedContent };
+    Vector<Ref<StyleRulePage>> m_pageRules;
     RefPtr<StyleRuleViewTransition> m_viewTransitionRule;
     RuleFeatureSet m_features;
     Vector<DynamicMediaQueryRules> m_dynamicMediaQueryRules;
@@ -259,9 +273,12 @@ private:
     // @position-try
     HashMap<AtomString, Ref<const StyleRulePositionTry>> m_positionTryRules;
 
+#if ENABLE(SPATIAL_PORTAL)
+    HashMap<AtomString, Ref<const StyleRuleEnvironmentMap>> m_environmentMapRules;
+#endif
+
     bool m_hasHostPseudoClassRulesMatchingInShadowTree { false };
     bool m_hasViewportDependentMediaQueries { false };
-    bool m_hasHostOrScopePseudoClassRulesInUniversalBucket { false };
 
     // For checking against re-entrancy.
     bool m_isBuilding { false };

@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2017-2023 Apple Inc. All rights reserved.
+ * Copyright (C) 2017-2023, 2026 Apple Inc. All rights reserved.
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions
@@ -60,7 +60,7 @@ Ref<SharedTask<MarkedBlock::Handle*()>> IsoCellSet::parallelNotEmptyMarkedBlockS
         {
             if (m_done)
                 return nullptr;
-            m_directory.assertIsMutatorOrMutatorIsStopped();
+            m_directory.assertMayAccessBitsUnlocked();
             Locker locker { m_lock };
             auto bits = m_directory.markingNotEmptyBitsView() & m_set.m_blocksWithBits;
             m_index = bits.findBit(m_index, true);
@@ -68,7 +68,7 @@ Ref<SharedTask<MarkedBlock::Handle*()>> IsoCellSet::parallelNotEmptyMarkedBlockS
                 m_done = true;
                 return nullptr;
             }
-            return m_directory.m_blocks[m_index++];
+            return m_directory.m_blocks[m_index++].first;
         }
         
     private:
@@ -84,12 +84,15 @@ Ref<SharedTask<MarkedBlock::Handle*()>> IsoCellSet::parallelNotEmptyMarkedBlockS
 
 NEVER_INLINE WTF::BitSet<MarkedBlock::atomsPerBlock>* IsoCellSet::addSlow(unsigned blockIndex)
 {
-    Locker locker { m_subspace.m_directory.m_bitvectorLock };
+    Locker locker { m_lock };
     auto& bitsPtrRef = m_bits[blockIndex];
     auto* bits = bitsPtrRef.get();
     if (!bits) {
-        bitsPtrRef = makeUnique<WTF::BitSet<MarkedBlock::atomsPerBlock>>();
-        bits = bitsPtrRef.get();
+        // add() reads the pointer without the lock, so the zeroed words must be visible before it is.
+        auto newBits = makeUnique<WTF::BitSet<MarkedBlock::atomsPerBlock>>();
+        bits = newBits.get();
+        WTF::storeStoreFence();
+        bitsPtrRef = WTF::move(newBits);
         WTF::storeStoreFence();
         m_blocksWithBits[blockIndex] = true;
     }
@@ -98,16 +101,18 @@ NEVER_INLINE WTF::BitSet<MarkedBlock::atomsPerBlock>* IsoCellSet::addSlow(unsign
 
 void IsoCellSet::didResizeBits(unsigned newSize)
 {
+    // The directory's grow lock only excludes other directory growth, not a sweep or add() holding just m_lock.
+    Locker locker { m_lock };
     m_blocksWithBits.resize(newSize);
     m_bits.grow(newSize);
 }
 
 void IsoCellSet::didRemoveBlock(unsigned blockIndex)
 {
-    {
-        Locker locker { m_subspace.m_directory.m_bitvectorLock };
-        m_blocksWithBits[blockIndex] = false;
-    }
+    // Retract before freeing, and keep both under the lock: a concurrent add() for this index would
+    // otherwise be able to install bits between the two statements and have them dropped on the floor.
+    Locker locker { m_lock };
+    m_blocksWithBits[blockIndex] = false;
     m_bits[blockIndex] = nullptr;
 }
 
@@ -134,12 +139,8 @@ void IsoCellSet::sweepToFreeList(MarkedBlock::Handle* block)
     }
 
     if (block->isEmpty() || block->areMarksStaleForSweep()) {
-        {
-            // Holding the bitvector lock happens to be enough because that's what we also hold in
-            // other places where we manipulate this bitvector.
-            Locker locker { m_subspace.m_directory.m_bitvectorLock };
-            m_blocksWithBits[block->index()] = false;
-        }
+        Locker locker { m_lock };
+        m_blocksWithBits[block->index()] = false;
         m_bits[block->index()] = nullptr;
         return;
     }

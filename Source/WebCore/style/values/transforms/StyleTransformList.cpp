@@ -32,8 +32,7 @@
 #include "StyleMatrix3DTransformFunction.h"
 #include "TransformationMatrix.h"
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 void TransformList::apply(TransformationMatrix& matrix, const FloatSize& size, ZoomFactor zoom, unsigned start) const
 {
@@ -156,7 +155,7 @@ auto Blending<TransformList>::blend(const TransformList& from, const TransformLi
         // property.
         if (context.compositeOperation == CompositeOperation::Accumulate
             || std::holds_alternative<AtomString>(context.property)
-            || std::get<CSSPropertyID>(context.property) != CSSPropertyTransform)
+            || std::get<CSSPropertyID>(context.property) != CSSPropertyID::Transform)
             return std::nullopt;
         return context.client.transformFunctionListPrefix();
     }();
@@ -192,5 +191,4 @@ auto Blending<TransformList>::blend(const TransformList& from, const TransformLi
     });
 }
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

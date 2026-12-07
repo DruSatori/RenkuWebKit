@@ -82,7 +82,7 @@ struct MessageLogMetadata {
     MessageName initialValue;
 };
 
-WK_EXPORT MessageLog<messageLogCapacity>& NODELETE messageLog();
-WK_EXPORT const MessageLogMetadata& NODELETE messageLogMetadata();
+NODELETE WK_EXPORT MessageLog<messageLogCapacity>& messageLog();
+NODELETE WK_EXPORT const MessageLogMetadata& messageLogMetadata();
 
 } // namespace IPC

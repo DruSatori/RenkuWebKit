@@ -29,13 +29,13 @@
 #include "DFGCommon.h"
 #include "Options.h"
 
-namespace JSC { namespace DFG {
+namespace JSC::DFG {
 
 #if ENABLE(DFG_JIT)
 // Fast check functions; if they return true it is still necessary to
 // check opcodes.
-bool NODELETE isSupported();
-bool NODELETE isSupportedForInlining(CodeBlock*);
+NODELETE bool isSupported();
+NODELETE bool isSupportedForInlining(CodeBlock*);
 bool mightCompileEval(CodeBlock*);
 bool mightCompileProgram(CodeBlock*);
 bool mightCompileFunctionForCall(CodeBlock*);
@@ -43,7 +43,7 @@ bool mightCompileFunctionForConstruct(CodeBlock*);
 bool mightInlineFunctionForCall(JITType, CodeBlock*);
 bool mightInlineFunctionForClosureCall(JITType, CodeBlock*);
 bool mightInlineFunctionForConstruct(JITType, CodeBlock*);
-bool NODELETE canUseOSRExitFuzzing(CodeBlock*);
+NODELETE bool canUseOSRExitFuzzing(CodeBlock*);
 #else // ENABLE(DFG_JIT)
 inline bool mightCompileEval(CodeBlock*) { return false; }
 inline bool mightCompileProgram(CodeBlock*) { return false; }
@@ -139,11 +139,6 @@ inline bool mightCompileFunctionFor(CodeBlock* codeBlock, CodeSpecializationKind
     return mightCompileFunctionForConstruct(codeBlock);
 }
 
-inline bool mightInlineFunction(JITType jitType, CodeBlock* codeBlock)
-{
-    return mightInlineFunctionFor(jitType, codeBlock, codeBlock->specializationKind());
-}
-
 inline CapabilityLevel inlineFunctionForCapabilityLevel(JITType jitType, CodeBlock* codeBlock, CodeSpecializationKind kind, bool isClosureCall)
 {
     if (isClosureCall) {
@@ -162,4 +157,4 @@ inline bool isSmallEnoughToInlineCodeInto(CodeBlock* codeBlock)
     return codeBlock->bytecodeCost() <= Options::maximumInliningCallerBytecodeCost();
 }
 
-} } // namespace JSC::DFG
+} // namespace JSC::DFG

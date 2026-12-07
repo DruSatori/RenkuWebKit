@@ -51,10 +51,11 @@ public:
         BufferSource data;
         size_t numberOfFrames;
         size_t numberOfChannels;
+        Vector<Ref<JSC::ArrayBuffer>> transfer { };
     };
 
     static ExceptionOr<Ref<WebCodecsAudioData>> create(ScriptExecutionContext&, Init&&);
-    static Ref<WebCodecsAudioData> create(ScriptExecutionContext&, Ref<PlatformRawAudioData>&&);
+    NODELETE static Ref<WebCodecsAudioData> create(ScriptExecutionContext&, Ref<PlatformRawAudioData>&&);
     static Ref<WebCodecsAudioData> create(ScriptExecutionContext& context, WebCodecsAudioInternalData&& data) { return adoptRef(*new WebCodecsAudioData(context, WTF::move(data))); }
 
     // ContextDestructionObserver.

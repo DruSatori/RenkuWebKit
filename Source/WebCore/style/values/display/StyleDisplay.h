@@ -26,8 +26,7 @@
 
 #include <WebCore/StyleValueTypes.h>
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 // <'display'> = [ <display-outside> || <display-inside> ] | <display-listitem> | <display-internal> | <display-box> | <display-legacy> | <-webkit-display>
 // NOTE: All <display-legacy> values are aliases of other values, so do not appear in the enum.
@@ -350,7 +349,7 @@ constexpr bool Display::doesGenerateBox() const
 template<> struct CSSValueConversion<Display> { auto operator()(BuilderState&, const CSSValue&) -> Display; };
 
 template<> struct ValueRepresentation<DisplayType> {
-    template<typename... F> constexpr decltype(auto) operator()(DisplayType value, F&&... f)
+    template<typename... F> constexpr decltype(auto) operator()(DisplayType value, NOESCAPE F&&... f)
     {
         auto visitor = WTF::makeVisitor(std::forward<F>(f)...);
         switch (value) {
@@ -430,10 +429,9 @@ template<> struct ValueRepresentation<DisplayType> {
 
 template<> struct Blending<Display> {
     constexpr auto canBlend(Display, Display) -> bool { return false; }
-    Display NODELETE blend(Display, Display, const BlendingContext&);
+    NODELETE Display blend(Display, Display, const BlendingContext&);
 };
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style
 
 DEFINE_TUPLE_LIKE_CONFORMANCE(WebCore::Style::Display, 1)

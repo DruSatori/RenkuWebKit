@@ -36,8 +36,8 @@ public:
     void add(Ref<CloseWatcher>);
     void remove(CloseWatcher&);
 
-    void NODELETE notifyAboutUserActivation();
-    bool NODELETE canPreventClose();
+    NODELETE void notifyAboutUserActivation();
+    NODELETE bool canPreventClose();
 
     void processCloseWatchers();
 private:

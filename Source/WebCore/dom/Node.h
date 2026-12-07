@@ -103,11 +103,20 @@ using MutationObserverOptions = OptionSet<MutationObserverOptionType>;
 using MutationRecordDeliveryOptions = OptionSet<MutationObserverOptionType>;
 
 enum class IsMutationBySetInnerHTML : uint8_t { No, Yes };
+enum class CloneSubtree : bool { No, Yes };
 
 using NodeOrString = Variant<Ref<Node>, String>;
 
 const int initialNodeVectorSize = 11; // Covers 99.5%. See webkit.org/b/80706
 typedef Vector<Ref<Node>, initialNodeVectorSize> NodeVector;
+
+// FIXME: The Windows Swift 6.3 toolchain hits a clang assertion (CurPool == nullptr) while importing
+// the members of Node as a reference type.
+#if OS(WINDOWS)
+#define WEBCORE_NODE_SWIFT_REFERENCE
+#else
+#define WEBCORE_NODE_SWIFT_REFERENCE SWIFT_SHARED_REFERENCE(.ref, .deref) SWIFT_RETURNED_AS_UNRETAINED_BY_DEFAULT
+#endif
 
 class Node : public EventTarget, public CanMakeCheckedPtr<Node> {
     WTF_MAKE_PREFERABLY_COMPACT_TZONE_ALLOCATED(Node);
@@ -129,14 +138,14 @@ public:
         DOCUMENT_POSITION_IMPLEMENTATION_SPECIFIC = 0x20,
     };
 
-    static void NODELETE dumpStatistics();
+    NODELETE static void dumpStatistics();
 
     WEBCORE_EXPORT virtual ~Node();
     void willBeDeletedFrom(Document&);
 
     // DOM methods & attributes for Node
 
-    bool hasTagName(const HTMLQualifiedName&) const;
+    NODELETE bool hasTagName(const HTMLQualifiedName&) const;
     bool hasTagName(const MathMLQualifiedName&) const;
     inline bool hasTagName(const SVGQualifiedName&) const;
     virtual String nodeName() const = 0;
@@ -156,12 +165,12 @@ public:
     inline Node* lastChild() const;
     inline bool hasAttributes() const;
     inline NamedNodeMap* attributesMap() const;
-    Node* NODELETE pseudoAwareNextSibling() const;
-    Node* NODELETE pseudoAwarePreviousSibling() const;
-    Node* NODELETE pseudoAwareFirstChild() const;
-    Node* NODELETE pseudoAwareLastChild() const;
+    NODELETE Node* pseudoAwareNextSibling() const;
+    NODELETE Node* pseudoAwarePreviousSibling() const;
+    NODELETE Node* pseudoAwareFirstChild() const;
+    NODELETE Node* pseudoAwareLastChild() const;
 
-    WEBCORE_EXPORT const URL& baseURI() const;
+    NODELETE WEBCORE_EXPORT const URL& baseURI() const;
     
     void getSubresourceURLs(OrderedHashSet<URL>&) const;
     void getCandidateSubresourceURLs(OrderedHashSet<URL>&) const;
@@ -174,18 +183,20 @@ public:
     inline bool hasChildNodes() const;
 
     enum class CloningOperation {
-        SelfOnly,
+        SelfWithShadowTree,
         SelfWithTemplateContent,
         Everything,
     };
     virtual Ref<Node> cloneNodeInternal(Document&, CloningOperation, CustomElementRegistry*) const = 0;
     virtual SerializedNode serializeNode(CloningOperation) const = 0;
-    Ref<Node> cloneNode(bool deep) const;
-    WEBCORE_EXPORT ExceptionOr<Ref<Node>> cloneNodeForBindings(bool deep) const;
+    Ref<Node> cloneNode(CloneSubtree) const;
+    using ShouldCloneChild = bool (*)(const Node&);
+    Ref<Node> cloneNodeWithSubtree(ShouldCloneChild) const;
+    WEBCORE_EXPORT ExceptionOr<Ref<Node>> cloneNodeForBindings(bool subtree) const;
 
-    virtual const AtomString& NODELETE localName() const;
-    virtual const AtomString& NODELETE namespaceURI() const;
-    virtual const AtomString& NODELETE prefix() const;
+    NODELETE virtual const AtomString& localName() const;
+    NODELETE virtual const AtomString& namespaceURI() const;
+    NODELETE virtual const AtomString& prefix() const;
     WEBCORE_EXPORT ExceptionOr<void> normalize();
 
     bool isSameNode(Node* other) const { return this == other; }
@@ -197,12 +208,12 @@ public:
     WEBCORE_EXPORT String textContent(bool convertBRsToNewlines = false) const;
     WEBCORE_EXPORT ExceptionOr<void> setTextContent(String&&);
     
-    Node* NODELETE lastDescendant() const;
-    Node* NODELETE firstDescendant() const;
+    NODELETE Node* lastDescendant() const;
+    NODELETE Node* firstDescendant() const;
 
     // From the NonDocumentTypeChildNode - https://dom.spec.whatwg.org/#nondocumenttypechildnode
-    WEBCORE_EXPORT Element* NODELETE previousElementSibling() const;
-    WEBCORE_EXPORT Element* NODELETE nextElementSibling() const;
+    NODELETE WEBCORE_EXPORT Element* previousElementSibling() const;
+    NODELETE WEBCORE_EXPORT Element* nextElementSibling() const;
 
     // From the ChildNode - https://dom.spec.whatwg.org/#childnode
     ExceptionOr<void> before(FixedVector<NodeOrString>&&);
@@ -235,6 +246,7 @@ public:
 
 #if ENABLE(VIDEO)
     virtual bool isWebVTTElement() const { return false; }
+    virtual bool isTextTrackCueBox() const { return false; }
 #endif
     bool isStyledElement() const { return hasTypeFlag(TypeFlag::IsHTMLElement) || hasTypeFlag(TypeFlag::IsSVGElement) || hasTypeFlag(TypeFlag::IsMathMLElement); }
     virtual bool isHTMLFrameOwnerElement() const { return false; }
@@ -258,17 +270,17 @@ public:
     void setNeedsSVGRendererUpdate(bool flag) { setStateFlag(StateFlag::NeedsSVGRendererUpdate, flag); }
 
     // If this node is in a shadow tree, returns its shadow host. Otherwise, returns null.
-    WEBCORE_EXPORT Element* NODELETE shadowHost() const;
-    ShadowRoot* NODELETE containingShadowRoot() const;
+    NODELETE WEBCORE_EXPORT Element* shadowHost() const;
+    NODELETE ShadowRoot* containingShadowRoot() const;
     inline ShadowRoot* shadowRoot() const; // Defined in Element.h.
     bool isClosedShadowHidden(const Node&) const;
 
-    HTMLSlotElement* NODELETE assignedSlot() const;
-    HTMLSlotElement* NODELETE assignedSlotForBindings() const;
-    HTMLSlotElement* NODELETE manuallyAssignedSlot() const;
+    NODELETE HTMLSlotElement* assignedSlot() const;
+    NODELETE HTMLSlotElement* assignedSlotForBindings() const;
+    NODELETE HTMLSlotElement* manuallyAssignedSlot() const;
     void setManuallyAssignedSlot(HTMLSlotElement*);
 
-    bool NODELETE hasEverPaintedImages() const;
+    NODELETE bool hasEverPaintedImages() const;
     void setHasEverPaintedImages(bool);
 
     bool isUncustomizedCustomElement() const { return customElementState() == CustomElementState::Uncustomized; }
@@ -283,34 +295,51 @@ public:
     void setIsInCustomElementReactionQueue() { setStateFlag(StateFlag::IsInCustomElementReactionQueue); }
     void clearIsInCustomElementReactionQueue() { clearStateFlag(StateFlag::IsInCustomElementReactionQueue); }
 
-    bool usesNullCustomElementRegistry() const { return hasStateFlag(StateFlag::UsesNullCustomElementRegistry); }
-    void setUsesNullCustomElementRegistry() const { setStateFlag(StateFlag::UsesNullCustomElementRegistry); }
-    void clearUsesNullCustomElementRegistry() const { clearStateFlag(StateFlag::UsesNullCustomElementRegistry); }
+    bool usesNullCustomElementRegistry() const { return customElementRegistryType() == CustomElementRegistryType::Null; }
+    void setUsesNullCustomElementRegistry() { setCustomElementRegistryType(CustomElementRegistryType::Null); }
 
-    bool usesScopedCustomElementRegistryMap() const { return hasStateFlag(StateFlag::UsesScopedCustomElementRegistryMap); }
-    void setUsesScopedCustomElementRegistryMap() { setStateFlag(StateFlag::UsesScopedCustomElementRegistryMap); }
-    void clearUsesScopedCustomElementRegistryMap() { clearStateFlag(StateFlag::UsesScopedCustomElementRegistryMap); }
+    bool usesScopedCustomElementRegistryMap() const { return customElementRegistryType() == CustomElementRegistryType::ScopedMap; }
+    void setUsesScopedCustomElementRegistryMap()
+    {
+        ASSERT(isElementNode());
+        setCustomElementRegistryType(CustomElementRegistryType::ScopedMap);
+    }
+
+    bool usesGlobalCustomElementRegistry() const { return customElementRegistryType() == CustomElementRegistryType::Global; }
+    void setUsesGlobalCustomElementRegistry()
+    {
+        ASSERT(isElementNode());
+        setCustomElementRegistryType(CustomElementRegistryType::Global);
+    }
+
+    void resetCustomElementRegistryType()
+    {
+        auto bitfields = rareDataBitfields();
+        bitfields.customElementRegistryType = std::to_underlying(CustomElementRegistryType::TreeScope);
+        setRareDataBitfields(bitfields);
+        clearStateFlag(StateFlag::KeepsCustomElementRegistryNull);
+    }
 
     // Returns null, a child of ShadowRoot, or a legacy shadow root.
-    Node* NODELETE nonBoundaryShadowTreeRootNode();
+    NODELETE Node* nonBoundaryShadowTreeRootNode();
 
     // Node's parent or shadow tree host.
-    inline ContainerNode* NODELETE parentOrShadowHostNode() const; // Defined in NodeInlines.h
-    ContainerNode* NODELETE parentInComposedTree() const;
-    WEBCORE_EXPORT Element* NODELETE parentElementInComposedTree() const;
-    Element* NODELETE parentOrShadowHostElement() const;
+    NODELETE inline ContainerNode* parentOrShadowHostNode() const; // Defined in NodeInlines.h
+    NODELETE ContainerNode* parentInComposedTree() const;
+    NODELETE WEBCORE_EXPORT Element* parentElementInComposedTree() const;
+    NODELETE Element* parentOrShadowHostElement() const;
     inline void setParentNode(ContainerNode*);
-    inline Node& NODELETE rootNode() const;
-    WEBCORE_EXPORT Node& NODELETE traverseToRootNode() const;
+    NODELETE inline Node& rootNode() const;
+    NODELETE WEBCORE_EXPORT Node& traverseToRootNode() const;
     Node& shadowIncludingRoot() const { return *m_shadowIncludingRoot; }
     void resetShadowIncludingRoot() { m_shadowIncludingRoot = this; }
 
     struct GetRootNodeOptions {
         bool composed;
     };
-    Node& NODELETE getRootNode(const GetRootNodeOptions&) const;
+    NODELETE Node& getRootNode(const GetRootNodeOptions&) const;
 
-    inline WebCoreOpaqueRoot opaqueRoot() const final { return WebCoreOpaqueRoot { m_shadowIncludingRoot }; }
+    inline WebCoreOpaqueRoot opaqueRoot() const final { return WebCoreOpaqueRoot { m_shadowIncludingRoot.get() }; }
 
     template<typename T, typename Task> static void queueTaskKeepingNodeAlive(T&, TaskSource, Task&&);
     void queueTaskToDispatchEvent(TaskSource, Ref<Event>&&);
@@ -318,19 +347,19 @@ public:
     // Use when it's guaranteed to that shadowHost is null.
     inline ContainerNode* parentNodeGuaranteedHostFree() const;
     // Returns the parent node, but null if the parent node is a ShadowRoot.
-    ContainerNode* NODELETE nonShadowBoundaryParentNode() const;
+    NODELETE ContainerNode* nonShadowBoundaryParentNode() const;
 
     bool selfOrPrecedingNodesAffectDirAuto() const { return hasStateFlag(StateFlag::SelfOrPrecedingNodesAffectDirAuto); }
     void setSelfOrPrecedingNodesAffectDirAuto(bool flag) { setStateFlag(StateFlag::SelfOrPrecedingNodesAffectDirAuto, flag); }
 
-    TextDirection NODELETE effectiveTextDirection() const;
-    void NODELETE setEffectiveTextDirection(TextDirection);
+    NODELETE TextDirection effectiveTextDirection() const;
+    void setEffectiveTextDirection(TextDirection direction) { setStateFlag(StateFlag::EffectiveTextDirectionIsRTL, std::to_underlying(direction)); }
 
-    bool usesEffectiveTextDirection() const { return rareDataBitfields().usesEffectiveTextDirection; }
-    void NODELETE setUsesEffectiveTextDirection(bool);
+    bool usesEffectiveTextDirection() const { return hasStateFlag(StateFlag::UsesEffectiveTextDirection); }
+    void setUsesEffectiveTextDirection(bool value) { setStateFlag(StateFlag::UsesEffectiveTextDirection, value); }
 
     // Returns the enclosing event parent Element (or self) that, when clicked, would trigger a navigation.
-    WEBCORE_EXPORT Element* NODELETE enclosingLinkEventParentOrSelf();
+    NODELETE WEBCORE_EXPORT Element* enclosingLinkEventParentOrSelf();
 
     // These low-level calls give the caller responsibility for maintaining the integrity of the tree.
     void setPreviousSibling(Node* previous) { m_previousSibling = previous; }
@@ -349,7 +378,7 @@ public:
     bool isUserActionElement() const { return hasStateFlag(StateFlag::IsUserActionElement); }
     void setUserActionElement(bool flag) { setStateFlag(StateFlag::IsUserActionElement, flag); }
 
-    bool NODELETE inRenderedDocument() const;
+    NODELETE bool inRenderedDocument() const;
     bool needsStyleRecalc() const { return styleValidity() != Style::Validity::Valid || hasInvalidRenderer(); }
     Style::Validity styleValidity() const { return styleBitfields().styleValidity(); }
     bool hasInvalidRenderer() const { return hasStateFlag(StateFlag::HasInvalidRenderer); }
@@ -367,6 +396,8 @@ public:
     void setDidMutateSubtreeAfterSetInnerHTML() { setStateFlag(StateFlag::DidMutateSubtreeAfterSetInnerHTML); }
     void clearDidMutateSubtreeAfterSetInnerHTML() { clearStateFlag(StateFlag::DidMutateSubtreeAfterSetInnerHTML); }
     void setDidMutateSubtreeAfterSetInnerHTMLOnAncestors();
+
+    bool isInSelectOrDataListSubtree() const { return hasStateFlag(StateFlag::IsInSelectOrDataListSubtree); }
 
     bool hasWasParsedWithFastPath() const { return hasStateFlag(StateFlag::WasParsedWithFastPath); }
     void setWasParsedWithFastPath() { setStateFlag(StateFlag::WasParsedWithFastPath); }
@@ -402,24 +433,28 @@ public:
     WEBCORE_EXPORT LayoutRect absoluteBoundingRect(bool* isReplaced);
     inline IntRect pixelSnappedAbsoluteBoundingRect(bool* isReplaced); // Defined in NodeInlines.h
 
-    WEBCORE_EXPORT unsigned NODELETE computeNodeIndex() const;
+    NODELETE WEBCORE_EXPORT unsigned computeNodeIndex() const;
+
+    WEBCORE_EXPORT static unsigned computeNodeIndexCountForTesting();
 
     // Returns the DOM ownerDocument attribute. This method never returns null, except in the case
     // of a Document node.
     inline Document* ownerDocument() const;
 
     // Returns the document associated with this node. A document node returns itself.
-    inline Document& NODELETE document() const; // Defined in NodeDocument.h
+    NODELETE inline Document& document() const; // Defined in NodeDocument.h
 
-    TreeScope& NODELETE treeScope() const
+    NODELETE TreeScope& treeScope() const
     {
         ASSERT(m_treeScope);
-        return *m_treeScope;
+        return *m_treeScope.get();
     }
     inline void setTreeScopeRecursively(TreeScope&);
+    inline void setTreeScopeRecursivelyToMatch(const Node&);
+    inline void setTreeScopeRecursivelyToDocument();
     static constexpr ptrdiff_t treeScopeMemoryOffset() { return OBJECT_OFFSETOF(Node, m_treeScope); }
 
-    TreeScope& NODELETE treeScopeForSVGReferences() const;
+    NODELETE TreeScope& treeScopeForSVGReferences() const;
 
     // Returns true if this node is associated with a document and is in its associated document's
     // node tree, false otherwise (https://dom.spec.whatwg.org/#connected).
@@ -433,13 +468,13 @@ public:
     bool isInDocumentTree() const { return isConnected() && !isInShadowTree(); }
 
     bool isDocumentTypeNode() const { return nodeType() == NodeType::DocumentType; }
-    virtual bool NODELETE childTypeAllowed(NodeType) const { return false; }
-    inline unsigned NODELETE countChildNodes() const;
-    inline unsigned NODELETE length() const;
+    NODELETE virtual bool childTypeAllowed(NodeType) const { return false; }
+    NODELETE inline unsigned countChildNodes() const;
+    NODELETE inline unsigned length() const;
     inline Node* traverseToChildAt(unsigned) const;
 
     // https://dom.spec.whatwg.org/#concept-tree-descendant
-    WEBCORE_EXPORT bool NODELETE isDescendantOf(const Node&) const;
+    NODELETE WEBCORE_EXPORT bool isDescendantOf(const Node&) const;
     bool isDescendantOf(const Node* other) const { return other && isDescendantOf(*other); }
 
     // https://dom.spec.whatwg.org/#concept-tree-inclusive-descendant
@@ -451,14 +486,17 @@ public:
     ALWAYS_INLINE bool contains(const Node* other) const { return other && contains(*other); }
 
     // https://dom.spec.whatwg.org/#concept-shadow-including-descendant
-    WEBCORE_EXPORT bool NODELETE isShadowIncludingDescendantOf(const Node&) const;
+    NODELETE WEBCORE_EXPORT bool isShadowIncludingDescendantOf(const Node&) const;
     ALWAYS_INLINE bool isShadowIncludingDescendantOf(const Node* other) const { return other && isShadowIncludingDescendantOf(*other); }
 
     // https://dom.spec.whatwg.org/#concept-shadow-including-inclusive-ancestor
     ALWAYS_INLINE bool isShadowIncludingInclusiveAncestorOf(const Node& other) const { return this == &other || other.isShadowIncludingDescendantOf(*this); }
     ALWAYS_INLINE bool isShadowIncludingInclusiveAncestorOf(const Node* other) const { return other && isShadowIncludingInclusiveAncestorOf(*other); }
 
-    bool NODELETE isComposedTreeDescendantOf(const Node&) const;
+    NODELETE WEBCORE_EXPORT bool isComposedTreeDescendantOf(const Node&) const;
+    ALWAYS_INLINE bool isComposedTreeInclusiveDescendantOf(const Node& other) const { return this == &other || isComposedTreeDescendantOf(other); }
+    ALWAYS_INLINE bool isComposedTreeInclusiveAncestorOf(const Node& other) const { return other.isComposedTreeInclusiveDescendantOf(*this); }
+    ALWAYS_INLINE bool isComposedTreeInclusiveAncestorOf(const Node* other) const { return other && isComposedTreeInclusiveAncestorOf(*other); }
 
     // Whether or not a selection can be started in this object
     virtual bool canStartSelection() const;
@@ -472,7 +510,7 @@ public:
     // -----------------------------------------------------------------------------
     // Integration with rendering tree
 
-    RenderObject* renderer() const { return m_renderer; }
+    RenderObject* renderer() const { return m_renderer.get(); }
     void setRenderer(RenderObject*); // Defined in NodeInlines.h
 
     // Use these two methods with caution.
@@ -505,14 +543,15 @@ public:
     // https://dom.spec.whatwg.org/#concept-node-remove-ext
     virtual void removingSteps(RemovalType, ContainerNode& oldParentOfRemovedTree);
 
-    enum class IsSubtreeRoot {
-        Yes,
-        No
+    struct MovingType {
+        bool isSubtreeRoot { false };
+        bool didRemoveFromOldTreeScope { false };
+        bool didInsertIntoNewTreeScope { false };
     };
     // https://dom.spec.whatwg.org/#concept-node-move-ext
-    virtual void movingSteps(IsSubtreeRoot, ContainerNode&);
+    virtual void movingSteps(MovingType, ContainerNode& oldParent);
 
-    void updateShadowIncludingRootForSubtree();
+    NODELETE void updateShadowIncludingRootForSubtree();
 
     virtual String description() const;
     virtual String debugDescription() const;
@@ -527,7 +566,7 @@ public:
 
     void invalidateNodeListAndCollectionCachesInAncestors();
     void invalidateNodeListCollectionAndInnerHTMLPrefixCachesInAncestorsForAttribute(const QualifiedName&, const IsMutationBySetInnerHTML = IsMutationBySetInnerHTML::No);
-    NodeListsNodeData* NODELETE nodeLists();
+    NODELETE NodeListsNodeData* nodeLists();
     void clearNodeLists();
 
     virtual bool willRespondToMouseMoveEvents() const;
@@ -570,8 +609,8 @@ public:
     // https://dom.spec.whatwg.org/#eventtarget-activation-behavior
     virtual bool hasActivationBehavior() const;
 
-    ALWAYS_INLINE void ref() const;
-    ALWAYS_INLINE void deref() const;
+    SWIFT_UNSAFE ALWAYS_INLINE void ref() const;
+    SWIFT_UNSAFE ALWAYS_INLINE void deref() const;
     ALWAYS_INLINE bool hasOneRef() const;
     ALWAYS_INLINE unsigned refCount() const;
     void applyRefDuringDestructionCheck() const;
@@ -584,10 +623,10 @@ public:
     void notifyMutationObserversNodeWillDetach();
 
     unsigned connectedSubframeCount() const { return rareDataBitfields().connectedSubframeCount; }
-    void NODELETE incrementConnectedSubframeCount(unsigned amount = 1);
-    void NODELETE decrementConnectedSubframeCount(unsigned amount = 1);
-    void NODELETE updateAncestorConnectedSubframeCountForRemoval() const;
-    void NODELETE updateAncestorConnectedSubframeCountForInsertion() const;
+    NODELETE void incrementConnectedSubframeCount(unsigned amount = 1);
+    NODELETE void decrementConnectedSubframeCount(unsigned amount = 1);
+    NODELETE void updateAncestorConnectedSubframeCountForRemoval() const;
+    NODELETE void updateAncestorConnectedSubframeCountForInsertion() const;
 
 #if ENABLE(JIT)
     static constexpr ptrdiff_t typeFlagsMemoryOffset() { return OBJECT_OFFSETOF(Node, m_typeBitFields); }
@@ -606,7 +645,7 @@ public:
     static auto flagIsParsingChildren() { return std::to_underlying(StateFlag::IsParsingChildren); }
 #endif // ENABLE(JIT)
 
-#if ASSERT_ENABLED
+#if ASSERT_ENABLED || ENABLE(SECURITY_ASSERTIONS)
     bool deletionHasBegun() const { return m_deletionHasBegun; }
 #endif
 
@@ -614,7 +653,7 @@ public:
     void setContainsSelectionEndPoint(bool value) { setStateFlag(StateFlag::ContainsSelectionEndPoint, value); }
 
     WEBCORE_EXPORT NodeIdentifier nodeIdentifier() const;
-    WEBCORE_EXPORT static Node* NODELETE fromIdentifier(NodeIdentifier);
+    NODELETE WEBCORE_EXPORT static Node* fromIdentifier(NodeIdentifier);
 
 protected:
     enum class TypeFlag : uint16_t {
@@ -653,8 +692,8 @@ protected:
         HasNodeIdentifier = 1 << 11,
         IsUserActionElement = 1 << 12,
         IsInCustomElementReactionQueue = 1 << 13,
-        UsesNullCustomElementRegistry = 1 << 14,
-        UsesScopedCustomElementRegistryMap = 1 << 15,
+        UsesEffectiveTextDirection = 1 << 14,
+        EffectiveTextDirectionIsRTL = 1 << 15,
         NeedsSVGRendererUpdate = 1 << 16,
         NeedsUpdateQueryContainerDependentStyle = 1 << 17,
         EverHadSmoothScroll = 1 << 18,
@@ -667,7 +706,9 @@ protected:
         ShouldNotifyTextManipulationControllerIfDisplayed = 1 << 23,
         DescendantNeedsStyleResolution = 1 << 24,
         DirectChildNeedsStyleResolution = 1 << 25,
-        // 6 bits free.
+        IsInSelectOrDataListSubtree = 1 << 26, // Only used on Element.
+        KeepsCustomElementRegistryNull = 1 << 27, // Only used on Element.
+        // 4 bits free.
     };
 
     enum class TabIndexState : uint8_t {
@@ -684,12 +725,13 @@ protected:
         FailedOrPrecustomized = 3,
     };
 
+    enum class CustomElementRegistryType : uint8_t { TreeScope, Null, ScopedMap, Global };
+
     struct RareDataBitFields {
         uint16_t connectedSubframeCount : 10;
         uint16_t tabIndexState : 2;
         uint16_t customElementState : 2;
-        uint16_t usesEffectiveTextDirection : 1;
-        uint16_t effectiveTextDirection : 1;
+        uint16_t customElementRegistryType : 2;
     };
 
     bool hasStateFlag(StateFlag flag) const { return m_stateFlags.contains(flag); }
@@ -705,11 +747,20 @@ protected:
     CustomElementState customElementState() const { return static_cast<CustomElementState>(rareDataBitfields().customElementState); }
     void setCustomElementState(CustomElementState);
 
+    CustomElementRegistryType customElementRegistryType() const { return static_cast<CustomElementRegistryType>(rareDataBitfields().customElementRegistryType); }
+    void setCustomElementRegistryType(CustomElementRegistryType type)
+    {
+        ASSERT(customElementRegistryType() == CustomElementRegistryType::TreeScope || customElementRegistryType() == type);
+        auto bitfields = rareDataBitfields();
+        bitfields.customElementRegistryType = std::to_underlying(type);
+        setRareDataBitfields(bitfields);
+    }
+
     bool isParsingChildrenFinished() const { return !hasStateFlag(StateFlag::IsParsingChildren); }
     void setIsParsingChildrenFinished() { clearStateFlag(StateFlag::IsParsingChildren); }
     void clearIsParsingChildrenFinished() { setStateFlag(StateFlag::IsParsingChildren); }
 
-    Node(Document&, NodeType, OptionSet<TypeFlag>);
+    NODELETE Node(Document&, NodeType, OptionSet<TypeFlag>);
 
     static constexpr uint32_t s_refCountIncrement = 2;
     static constexpr uint32_t s_refCountMask = ~static_cast<uint32_t>(1);
@@ -779,7 +830,7 @@ protected:
     ExceptionOr<NodeVector> convertNodesOrStringsIntoNodeVector(FixedVector<NodeOrString>&&);
 
 private:
-    Node(ClangVTableWorkaroundTag, Document&);
+    NODELETE Node(ClangVTableWorkaroundTag, Document&);
 
     WEBCORE_EXPORT void removedLastRef();
 
@@ -787,32 +838,31 @@ private:
     void derefEventTarget() final;
 
 #if ASSERT_ENABLED
-    bool checkIsInUserAgentShadowTree(bool) const;
+    WEBCORE_EXPORT bool checkIsInUserAgentShadowTree(bool) const;
 #else
     bool checkIsInUserAgentShadowTree(bool value) const { return value; }
 #endif
 
-    void NODELETE trackForDebugging();
+    NODELETE void trackForDebugging();
 
     void updateShadowIncludingRoot();
 
     void materializeRareData();
 
-    Vector<Ref<MutationObserverRegistration>>* NODELETE mutationObserverRegistry();
-    WeakHashSet<MutationObserverRegistration>* NODELETE transientMutationObserverRegistry();
+    NODELETE Vector<Ref<MutationObserverRegistration>>* mutationObserverRegistry();
+    NODELETE WeakHashSet<MutationObserverRegistration>* transientMutationObserverRegistry();
 
     void adjustStyleValidity(Style::Validity, Style::InvalidationMode);
 
     static unsigned moveShadowTreeToNewDocumentFastCase(ShadowRoot&, Document& oldDocument, Document& newDocument);
     static void moveShadowTreeToNewDocumentSlowCase(ShadowRoot&, Document& oldDocument, Document& newDocument);
     static void moveTreeToNewScope(Node&, TreeScope& oldScope, TreeScope& newScope);
-    void moveNodeToNewDocumentFastCase(Document& oldDocument, Document& newDocument);
-    void moveNodeToNewDocumentSlowCase(Document& oldDocument, Document& newDocument);
-    void adoptCustomElementRegistryIntoScopedRegistryDocument();
+    void moveNodeToNewDocumentFastCase(Document& oldDocument, Document& newDocument, CustomElementRegistry* scopedRegistryOfOldTreeScope);
+    void moveNodeToNewDocumentSlowCase(Document& oldDocument, Document& newDocument, CustomElementRegistry* scopedRegistryOfOldTreeScope);
 
     WEBCORE_EXPORT void notifyInspectorOfRendererChange();
 
-#if ASSERT_ENABLED
+#if ASSERT_ENABLED || ENABLE(SECURITY_ASSERTIONS)
     mutable bool m_inRemovedLastRefFunction { false };
     bool m_deletionHasBegun { false };
 #endif
@@ -823,35 +873,35 @@ private:
     mutable OptionSet<StateFlag> m_stateFlags;
 
     CheckedPtr<ContainerNode> m_parentNode;
-    TreeScope* m_treeScope { nullptr };
-    Node* m_shadowIncludingRoot { nullptr };
+    CheckedPtr<TreeScope> m_treeScope;
+    CheckedPtr<Node> m_shadowIncludingRoot;
     CheckedPtr<Node> m_previousSibling;
     CheckedPtr<Node> m_next;
-    RenderObject* m_renderer { nullptr };
+    CheckedPtr<RenderObject> m_renderer;
     CompactUniquePtrTuple<NodeRareData, uint16_t> m_rareDataWithBitfields;
-};
+} WEBCORE_NODE_SWIFT_REFERENCE;
 
-bool NODELETE connectedInSameTreeScope(const Node*, const Node*);
+NODELETE bool connectedInSameTreeScope(const Node*, const Node*);
 
 enum TreeType { Tree, ShadowIncludingTree, ComposedTree, ComposedTreeIncludingPseudoElements };
-template<TreeType = Tree> ContainerNode* NODELETE parent(const Node&);
-template<TreeType = Tree> Node* commonInclusiveAncestor(const Node&, const Node&);
-template<TreeType = Tree> std::partial_ordering treeOrder(const Node&, const Node&);
+template<TreeType = Tree> NODELETE ContainerNode* parent(const Node&);
+template<TreeType = Tree> NODELETE Node* commonInclusiveAncestor(const Node&, const Node&);
+template<TreeType = Tree> NODELETE std::partial_ordering treeOrder(const Node&, const Node&);
 
-WEBCORE_EXPORT std::partial_ordering treeOrderForTesting(TreeType, const Node&, const Node&);
+NODELETE WEBCORE_EXPORT std::partial_ordering treeOrderForTesting(TreeType, const Node&, const Node&);
 
-bool NODELETE isTouchRelatedEventType(const EventTypeInfo&, const EventTarget&);
+NODELETE bool isTouchRelatedEventType(const EventTypeInfo&, const EventTarget&);
 
 ALWAYS_INLINE void Node::ref() const
 {
-    ASSERT(isMainThread());
+    ASSERT_WITH_SECURITY_IMPLICATION(isMainThread());
     applyRefDuringDestructionCheck();
     m_refCountAndParentBit += s_refCountIncrement;
 }
 
 inline void Node::applyRefDuringDestructionCheck() const
 {
-#if ASSERT_ENABLED
+#if ASSERT_ENABLED || ENABLE(SECURITY_ASSERTIONS)
     if (!deletionHasBegun())
         return;
     WTF::RefCountDebuggerBase::logRefDuringDestruction(this);
@@ -860,13 +910,13 @@ inline void Node::applyRefDuringDestructionCheck() const
 
 ALWAYS_INLINE void Node::deref() const
 {
-    ASSERT(isMainThread());
+    ASSERT_WITH_SECURITY_IMPLICATION(isMainThread());
 
     ASSERT_WITH_SECURITY_IMPLICATION(refCount());
     auto updatedRefCount = m_refCountAndParentBit - s_refCountIncrement;
     if (!updatedRefCount) {
-        ASSERT(!deletionHasBegun());
-#if ASSERT_ENABLED
+        ASSERT_WITH_SECURITY_IMPLICATION(!deletionHasBegun());
+#if ASSERT_ENABLED || ENABLE(SECURITY_ASSERTIONS)
         m_inRemovedLastRefFunction = true;
 #endif
         const_cast<Node&>(*this).removedLastRef();
@@ -882,7 +932,7 @@ ALWAYS_INLINE unsigned Node::refCount() const
 
 inline ContainerNode* Node::parentNode() const
 {
-    ASSERT(isMainThreadOrGCThread());
+    ASSERT_WITH_SECURITY_IMPLICATION(isMainThreadOrGCThread());
     return m_parentNode.get();
 }
 

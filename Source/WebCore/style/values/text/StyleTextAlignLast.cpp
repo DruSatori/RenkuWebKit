@@ -30,8 +30,7 @@
 #include "StyleComputedStyle+GettersInlines.h"
 #include "StyleKeyword+CSSValueConversion.h"
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 auto CSSValueConversion<TextAlignLast>::operator()(BuilderState& state, const CSSValue& value) -> TextAlignLast
 {
@@ -39,7 +38,7 @@ auto CSSValueConversion<TextAlignLast>::operator()(BuilderState& state, const CS
     if (!keywordValue)
         return TextAlignLast::Auto;
 
-    if (keywordValue->valueID() == CSSValueMatchParent) {
+    if (keywordValue->valueID() == CSSValueID::MatchParent) {
         CheckedRef parentStyle = state.parentStyle();
 
         if (parentStyle->textAlignLast() == TextAlignLast::Start)
@@ -52,5 +51,4 @@ auto CSSValueConversion<TextAlignLast>::operator()(BuilderState& state, const CS
     return fromCSSValue<TextAlignLast>(*keywordValue);
 }
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

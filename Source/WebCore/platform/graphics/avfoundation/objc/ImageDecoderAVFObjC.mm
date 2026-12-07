@@ -31,7 +31,6 @@
 #import "AVAssetMIMETypeCache.h"
 #import "AffineTransform.h"
 #import "CVUtilities.h"
-#import "ContentType.h"
 #import "FloatQuad.h"
 #import "FloatRect.h"
 #import "FloatSize.h"
@@ -42,6 +41,9 @@
 #import "SharedBuffer.h"
 #import "UTIUtilities.h"
 #import "WebCoreDecompressionSession.h"
+#if ENABLE(LOCKDOWN_MODE_API)
+#import <pal/cocoa/LockdownModeCocoa.h>
+#endif
 #import <AVFoundation/AVAsset.h>
 #import <AVFoundation/AVAssetReader.h>
 #import <AVFoundation/AVAssetReaderOutput.h>
@@ -246,7 +248,7 @@ public:
         return adoptRef(*new ImageDecoderAVFObjCSample(WTF::move(sampleBuffer)));
     }
 
-    CGImageRef NODELETE image() const { return m_image.get(); }
+    NODELETE CGImageRef image() const { return m_image.get(); }
     void setImage(RetainPtr<CGImageRef>&& image)
     {
         m_image = WTF::move(image);
@@ -314,13 +316,13 @@ SPECIALIZE_TYPE_TRAITS_END()
 
 namespace WebCore {
 
-static ImageDecoderAVFObjCSample* NODELETE toSample(const PresentationOrderSampleMap::value_type& pair)
+NODELETE static ImageDecoderAVFObjCSample* toSample(const PresentationOrderSampleMap::value_type& pair)
 {
     return downcast<ImageDecoderAVFObjCSample>(pair.second.ptr());
 }
 
 template <typename Iterator>
-ImageDecoderAVFObjCSample* NODELETE toSample(Iterator iter)
+NODELETE ImageDecoderAVFObjCSample* toSample(Iterator iter)
 {
     return downcast<ImageDecoderAVFObjCSample>(iter->second.ptr());
 }
@@ -367,6 +369,10 @@ ImageDecoderAVFObjC::~ImageDecoderAVFObjC() = default;
 
 bool ImageDecoderAVFObjC::supportsMediaType(MediaType type)
 {
+#if ENABLE(LOCKDOWN_MODE_API)
+    if (PAL::isLockdownModeEnabledForCurrentProcess())
+        return false;
+#endif
     return type == MediaType::Video && AVAssetMIMETypeCache::singleton().isAvailable();
 }
 
@@ -377,6 +383,10 @@ bool ImageDecoderAVFObjC::supportsContainerType(const String& type)
 
 bool ImageDecoderAVFObjC::canDecodeType(const String& mimeType)
 {
+#if ENABLE(LOCKDOWN_MODE_API)
+    if (PAL::isLockdownModeEnabledForCurrentProcess())
+        return false;
+#endif
     return AVAssetMIMETypeCache::singleton().canDecodeType(mimeType) != MediaPlayerEnums::SupportsType::IsNotSupported;
 }
 
@@ -399,6 +409,7 @@ ALLOW_DEPRECATED_DECLARATIONS_END
 
 void ImageDecoderAVFObjC::readSamples()
 {
+    assertIsOwnerThread();
     if (!m_sampleData.empty())
         return;
 
@@ -409,12 +420,23 @@ void ImageDecoderAVFObjC::readSamples()
     [assetReader addOutput:referenceOutput.get()];
     [assetReader startReading];
 
+    Vector<Ref<ImageDecoderAVFObjCSample>> samples;
     while (auto sampleBuffer = adoptCF([referenceOutput copyNextSampleBuffer])) {
         // NOTE: Some samples emitted by the AVAssetReader simply denote the boundary of edits
         // and do not carry media data.
         if (!(PAL::CMSampleBufferGetNumSamples(sampleBuffer.get())))
             continue;
-        m_sampleData.addSample(ImageDecoderAVFObjCSample::create(WTF::move(sampleBuffer)).get());
+        samples.append(ImageDecoderAVFObjCSample::create(WTF::move(sampleBuffer)));
+    }
+
+    releaseOwnerThreadAssertion();
+    {
+        // m_sampleData is read on the image decoding work queue by createFrameImageAtIndex(), so
+        // populating it must not race with it. The samples are read above without the lock so that
+        // reading from the asset does not block the work queue.
+        Locker locker { m_sampleGeneratorLock };
+        for (auto& sample : samples)
+            m_sampleData.addSample(sample.get());
     }
 
     if (m_encodedDataStatusChangedCallback)
@@ -423,6 +445,10 @@ void ImageDecoderAVFObjC::readSamples()
 
 void ImageDecoderAVFObjC::readTrackMetadata()
 {
+    // m_imageRotationSession is read on the image decoding work queue by storeSampleBuffer(), so
+    // replacing it here must not race with it. m_size is only ever read on the main thread.
+    Locker locker { m_sampleGeneratorLock };
+
     AffineTransform finalTransform = CGAffineTransformConcat(m_asset.get().preferredTransform, m_track.get().preferredTransform);
     auto size = expandedIntSize(FloatSize(m_track.get().naturalSize));
     if (finalTransform.isIdentity()) {
@@ -514,6 +540,7 @@ void ImageDecoderAVFObjC::setEncodedDataStatusChangeCallback(WTF::Function<void(
 
 EncodedDataStatus ImageDecoderAVFObjC::encodedDataStatus() const
 {
+    assertIsOwnerThread();
     if (!m_sampleData.empty())
         return EncodedDataStatus::Complete;
     if (m_size)
@@ -532,6 +559,7 @@ IntSize ImageDecoderAVFObjC::size() const
 
 size_t ImageDecoderAVFObjC::frameCount() const
 {
+    assertIsOwnerThread();
     return m_sampleData.size();
 }
 
@@ -560,12 +588,14 @@ IntSize ImageDecoderAVFObjC::frameSizeAtIndex(size_t, SubsamplingLevel) const
 
 bool ImageDecoderAVFObjC::frameIsCompleteAtIndex(size_t index) const
 {
+    assertIsOwnerThread();
     RefPtr sampleData = sampleAtIndex(index);
     return sampleData && sampleIsComplete(*sampleData);
 }
 
 Seconds ImageDecoderAVFObjC::frameDurationAtIndex(size_t index) const
 {
+    assertIsOwnerThread();
     RefPtr sampleData = sampleAtIndex(index);
     if (!sampleData)
         return { };
@@ -575,12 +605,14 @@ Seconds ImageDecoderAVFObjC::frameDurationAtIndex(size_t index) const
 
 bool ImageDecoderAVFObjC::frameHasAlphaAtIndex(size_t index) const
 {
+    assertIsOwnerThread();
     RefPtr sampleData = sampleAtIndex(index);
     return sampleData && sampleData->hasAlpha();
 }
 
 Vector<ImageDecoder::FrameInfo> ImageDecoderAVFObjC::frameInfos() const
 {
+    assertIsOwnerThread();
     if (m_sampleData.empty())
         return { };
 
@@ -692,6 +724,10 @@ void ImageDecoderAVFObjC::setData(const FragmentedSharedBuffer& data, bool allDa
 
 void ImageDecoderAVFObjC::clearFrameBufferCache(size_t index)
 {
+    // The sample images are read on the image decoding work queue by createFrameImageAtIndex(),
+    // which retains them; releasing them here must not race with that.
+    Locker locker { m_sampleGeneratorLock };
+
     size_t i = 0;
     for (auto& samplePair : m_sampleData.presentationOrder()) {
         protect(toSample(samplePair))->setImage(nullptr);

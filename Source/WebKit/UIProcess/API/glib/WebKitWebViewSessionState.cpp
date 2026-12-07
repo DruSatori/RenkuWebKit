@@ -22,6 +22,7 @@
 
 #include "WebKitWebViewSessionStatePrivate.h"
 #include <WebCore/BackForwardItemIdentifier.h>
+#include <wtf/glib/GLibExtras.h>
 #include <wtf/glib/GRefPtr.h>
 #include <wtf/glib/GUniquePtr.h>
 
@@ -129,7 +130,7 @@ static inline unsigned toHTMLBodyElementType(size_t index)
 static inline void encodeHTTPBody(GVariantBuilder* sessionBuilder, const HTTPBody& httpBody)
 {
     g_variant_builder_open(sessionBuilder, G_VARIANT_TYPE("(sa" HTTP_BODY_ELEMENT_TYPE_STRING_V1 ")"));
-    g_variant_builder_add(sessionBuilder, "s", httpBody.contentType.utf8().data());
+    gVariantBuilderAdd(sessionBuilder, "s", makeUTF8CString(httpBody.contentType));
     g_variant_builder_open(sessionBuilder, G_VARIANT_TYPE("a" HTTP_BODY_ELEMENT_TYPE_STRING_V1));
     for (const auto& element : httpBody.elements) {
         g_variant_builder_open(sessionBuilder, G_VARIANT_TYPE(HTTP_BODY_ELEMENT_TYPE_STRING_V1));
@@ -143,7 +144,7 @@ static inline void encodeHTTPBody(GVariantBuilder* sessionBuilder, const HTTPBod
         g_variant_builder_close(sessionBuilder);
 
         if (auto* fileData = std::get_if<HTTPBody::Element::FileData>(&element.data)) {
-            g_variant_builder_add(sessionBuilder, "s", fileData->filePath.utf8().data());
+            gVariantBuilderAdd(sessionBuilder, "s", makeUTF8CString(fileData->filePath));
             g_variant_builder_add(sessionBuilder, "x", fileData->fileStart);
             if (fileData->fileLength)
                 g_variant_builder_add(sessionBuilder, "mx", TRUE, fileData->fileLength.value());
@@ -162,7 +163,7 @@ static inline void encodeHTTPBody(GVariantBuilder* sessionBuilder, const HTTPBod
         }
 
         if (auto* blobURLString = std::get_if<String>(&element.data))
-            g_variant_builder_add(sessionBuilder, "s", blobURLString->utf8().data());
+            gVariantBuilderAdd(sessionBuilder, "s", makeUTF8CString(*blobURLString));
         else
             g_variant_builder_add(sessionBuilder, "s", "");
 
@@ -174,14 +175,14 @@ static inline void encodeHTTPBody(GVariantBuilder* sessionBuilder, const HTTPBod
 
 static inline void encodeFrameState(GVariantBuilder* sessionBuilder, const FrameState& frameState)
 {
-    g_variant_builder_add(sessionBuilder, "s", frameState.urlString.utf8().data());
-    g_variant_builder_add(sessionBuilder, "s", frameState.originalURLString.utf8().data());
-    g_variant_builder_add(sessionBuilder, "s", frameState.referrer.utf8().data());
+    gVariantBuilderAdd(sessionBuilder, "s", makeUTF8CString(frameState.urlString));
+    gVariantBuilderAdd(sessionBuilder, "s", makeUTF8CString(frameState.originalURLString));
+    gVariantBuilderAdd(sessionBuilder, "s", makeUTF8CString(frameState.referrer));
     const auto frameStateTarget = frameState.target.string();
-    g_variant_builder_add(sessionBuilder, "s", (frameStateTarget.length() < maximumFrameStateTargetLength) ? frameStateTarget.utf8().data() : "");
+    gVariantBuilderAdd(sessionBuilder, "s", (frameStateTarget.length() < maximumFrameStateTargetLength) ? UTF8CStringView { makeUTF8CString(frameStateTarget) } : ""_s);
     g_variant_builder_open(sessionBuilder, G_VARIANT_TYPE("as"));
     for (const auto& state : frameState.documentState())
-        g_variant_builder_add(sessionBuilder, "s", state.string().utf8().data());
+        gVariantBuilderAdd(sessionBuilder, "s", makeUTF8CString(state.string()));
     g_variant_builder_close(sessionBuilder);
     if (!frameState.stateObjectData)
         g_variant_builder_add(sessionBuilder, "may", FALSE);
@@ -216,7 +217,7 @@ static inline void encodeFrameState(GVariantBuilder* sessionBuilder, const Frame
 
 static inline void encodeMainFrameState(GVariantBuilder* sessionBuilder, const BackForwardListItemState& state)
 {
-    g_variant_builder_add(sessionBuilder, "s", state.frameState->title.utf8().data());
+    gVariantBuilderAdd(sessionBuilder, "s", makeUTF8CString(state.frameState->title));
     g_variant_builder_open(sessionBuilder, G_VARIANT_TYPE(FRAME_STATE_TYPE_STRING_V1));
     encodeFrameState(sessionBuilder, state.frameState);
     g_variant_builder_close(sessionBuilder);
@@ -284,8 +285,7 @@ static inline bool decodeHTTPBody(GVariant* httpBodyVariant, HTTPBody& httpBody)
         switch (type) {
         case WTF::alternativeIndexV<Vector<uint8_t>, HTTPBody::Element::Data>:
             if (gsize dataLength = g_variant_iter_n_children(dataIter)) {
-                Vector<uint8_t> data;
-                data.reserveInitialCapacity(dataLength);
+                Vector<uint8_t> data(ReserveCapacityTag { }, dataLength);
                 guchar dataValue;
                 while (g_variant_iter_next(dataIter, "y", &dataValue))
                     data.append(dataValue);
@@ -338,8 +338,7 @@ static inline void decodeFrameState(GVariant* frameStateVariant, FrameState& fra
     if (auto targetString = AtomString::fromUTF8(target); !targetString.isEmpty())
         frameState.target = WTF::move(targetString);
     if (gsize documentStateLength = g_variant_iter_n_children(documentStateIter.get())) {
-        Vector<AtomString> documentState;
-        documentState.reserveInitialCapacity(documentStateLength);
+        Vector<AtomString> documentState(ReserveCapacityTag { }, documentStateLength);
         const char* documentStateString;
         while (g_variant_iter_next(documentStateIter.get(), "&s", &documentStateString))
             documentState.append(AtomString::fromUTF8(documentStateString));

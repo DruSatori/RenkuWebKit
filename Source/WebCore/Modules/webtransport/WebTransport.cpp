@@ -72,6 +72,7 @@
 #include "WorkerGlobalScope.h"
 #include "WritableStream.h"
 #include <JavaScriptCore/JSGlobalObject.h>
+#include <wtf/Borrow.h>
 #include <wtf/CompletionHandler.h>
 #include <wtf/RunLoop.h>
 
@@ -88,9 +89,8 @@ ExceptionOr<Ref<WebTransport>> WebTransport::create(ScriptExecutionContext& cont
         return Exception { ExceptionCode::NotSupportedError };
 
     HashSet<String> uniqueProtocols;
-    Vector<String> escapedProtocols;
-    escapedProtocols.reserveInitialCapacity(options.protocols.size());
-    for (auto& protocol : options.protocols) {
+    Vector<String> escapedProtocols(ReserveCapacityTag { }, options.protocols.size());
+    for (auto& protocol : borrow(options.protocols)) {
         auto escapedProtocol = RFC8941::escapeString(protocol);
         if (!escapedProtocol || escapedProtocol->isEmpty() || escapedProtocol->length() > 512)
             return Exception { ExceptionCode::SyntaxError };
@@ -184,7 +184,7 @@ WebTransport::WebTransport(ScriptExecutionContext& context, JSDOMGlobalObject& g
     , m_closed(createPromiseAndWrapper(globalObject))
     , m_draining(createPromiseAndWrapper(globalObject))
     , m_datagrams(WTF::move(datagrams))
-    , m_session(context.socketProvider() ? context.socketProvider()->createWebTransportSession(context, *this) : emptySocketProvider()->createWebTransportSession(context, *this))
+    , m_session(context.socketProvider() ? protect(context.socketProvider())->createWebTransportSession(context, *this) : emptySocketProvider()->createWebTransportSession(context, *this))
     , m_datagramSource(WTF::move(datagramSource))
     , m_receiveStreamSource(WTF::move(receiveStreamSource))
     , m_bidirectionalStreamSource(WTF::move(bidirectionalStreamSource))
@@ -202,13 +202,13 @@ WebTransport::WebTransport(ScriptExecutionContext& context, JSDOMGlobalObject& g
         strongThis->m_protocol = WTF::move(info->protocol);
         strongThis->m_reliability = info->reliabilityMode;
         HTTPHeaderMap headerMap;
-        for (auto& header : info->responseHeaders)
+        for (auto& header : borrow(info->responseHeaders))
             headerMap.add(header.key, header.value);
         Ref responseHeaders = FetchHeaders::create(FetchHeaders::Guard::Immutable);
         // Fill under a response guard so forbidden response header names are dropped.
         // https://fetch.spec.whatwg.org/#forbidden-response-header-name
         responseHeaders->filterAndFill(headerMap, FetchHeaders::Guard::Response);
-        strongThis->m_responseHeaders = WTF::move(responseHeaders);
+        lazyInitialize(strongThis->m_responseHeaders, WTF::move(responseHeaders));
         strongThis->m_state = State::Connected;
         protect(strongThis->m_ready.second)->resolve();
     });
@@ -235,7 +235,7 @@ void WebTransport::receiveDatagram(std::span<const uint8_t> datagram, bool withF
 
     // A burst delivered inline evicts itself, since IPC dispatch runs many messages per turn with no microtask checkpoint.
     queueTaskKeepingObjectAlive(*this, TaskSource::Networking, [datagram = Vector(datagram), withFin, exception = WTF::move(exception)](auto& transport) mutable {
-        transport.m_datagramSource->receiveDatagram(datagram.span(), withFin, WTF::move(exception));
+        transport.m_datagramSource->receiveDatagram(borrow(datagram)->span(), withFin, WTF::move(exception));
     });
 }
 
@@ -253,7 +253,7 @@ void WebTransport::receiveIncomingUnidirectionalStream(WebTransportStreamIdentif
 
     auto& jsDOMGlobalObject = *downcast<JSDOMGlobalObject>(globalObject);
 
-    Locker<JSC::JSLock> locker(jsDOMGlobalObject.vm().apiLock());
+    JSC::JSLockHolder lock(jsDOMGlobalObject.vm());
 
     Ref incomingStream = WebTransportReceiveStreamByteSource::create(*this, identifier);
     auto stream = WebTransportReceiveStream::create(identifier, m_session, jsDOMGlobalObject, incomingStream.copyRef());
@@ -274,7 +274,7 @@ static ExceptionOr<Ref<WebTransportBidirectionalStream>> createBidirectionalStre
 {
     auto identifier = sink->identifier();
 
-    Locker<JSC::JSLock> locker(globalObject.vm().apiLock());
+    JSC::JSLockHolder lock(globalObject.vm());
 
     auto sendStream = WebTransportSendStream::create(transport, globalObject, WTF::move(sink), options);
     if (sendStream.hasException())
@@ -300,7 +300,7 @@ void WebTransport::receiveBidirectionalStream(WebTransportStreamIdentifier ident
     Ref sink = WebTransportSendStreamSink::create(*this, identifier);
     auto& jsDOMGlobalObject = *downcast<JSDOMGlobalObject>(globalObject);
 
-    Locker<JSC::JSLock> locker(jsDOMGlobalObject.vm().apiLock());
+    JSC::JSLockHolder lock(jsDOMGlobalObject.vm());
 
     Ref incomingStream = WebTransportReceiveStreamByteSource::create(*this, identifier);
     auto stream = WebCore::createBidirectionalStream(*this, m_session, jsDOMGlobalObject, sink.copyRef(), incomingStream.copyRef(), WebTransportSendStreamOptions { });
@@ -347,7 +347,7 @@ void WebTransport::streamReceiveError(WebTransportStreamIdentifier identifier, u
             static_cast<unsigned>(errorCode)
         });
         auto jsError = [&] {
-            Locker<JSC::JSLock> locker(jsDOMGlobalObject.vm().apiLock());
+            JSC::JSLockHolder lock(jsDOMGlobalObject.vm());
             return toJS(globalObject, &jsDOMGlobalObject, error.get());
         }();
         source->receiveError(jsDOMGlobalObject, jsError);
@@ -370,7 +370,7 @@ void WebTransport::streamSendError(WebTransportStreamIdentifier identifier, uint
             static_cast<unsigned>(errorCode)
         });
         auto jsError = [&] {
-            Locker<JSC::JSLock> locker(jsDOMGlobalObject.vm().apiLock());
+            JSC::JSLockHolder lock(jsDOMGlobalObject.vm());
             return toJS(globalObject, &jsDOMGlobalObject, error.get());
         }();
         sink->sendError(jsDOMGlobalObject, jsError);
@@ -408,7 +408,7 @@ void WebTransport::exportKeyingMaterial(ScriptExecutionContext& scriptExecutionC
 
     scriptExecutionContext.enqueueTaskWhenSettled(m_session->exportKeyingMaterial(label.span(), context.span(), outputLength), WebCore::TaskSource::Networking, [promise = WTF::move(promise)] (auto&& keyingMaterial) mutable {
         if (keyingMaterial)
-            fulfillPromiseWithUint8ArrayFromSpan(WTF::move(promise), keyingMaterial->span());
+            fulfillPromiseWithUint8ArrayFromSpan(WTF::move(promise), borrow(*keyingMaterial)->span());
         else
             promise->reject(ExceptionCode::InvalidStateError);
     });
@@ -474,10 +474,10 @@ DOMPromise& WebTransport::draining()
     return m_draining.first.get();
 }
 
-static CString trimToValidUTF8Length1024(CString&& string)
+static UTF8CString trimToValidUTF8Length1024(UTF8CString&& string)
 {
     if (string.length() > 1024)
-        string = string.span().first(1024);
+        string = UTF8CString { string.span().first(1024) };
     else
         return WTF::move(string);
 
@@ -486,7 +486,7 @@ static CString trimToValidUTF8Length1024(CString&& string)
             return WTF::move(string);
         auto decoded = String::fromUTF8(string.span());
         if (!decoded)
-            string = string.span().first(string.length() - 1);
+            string = UTF8CString { string.span().first(string.length() - 1) };
         else
             return WTF::move(string);
     }
@@ -523,7 +523,7 @@ void WebTransport::close(WebTransportCloseInfo&& closeInfo)
         return;
     if (m_state == State::Connecting)
         return cleanupWithSessionError();
-    m_session->terminate(closeInfo.closeCode, trimToValidUTF8Length1024(closeInfo.reason.utf8()));
+    m_session->terminate(closeInfo.closeCode, trimToValidUTF8Length1024(makeUTF8CString(StringView { closeInfo.reason }.left(1024))));
     cleanup(DOMException::create(ExceptionCode::AbortError), WTF::move(closeInfo));
 }
 
@@ -539,7 +539,7 @@ void WebTransport::cleanup(Ref<DOMException>&& exception, std::optional<WebTrans
     auto& jsDOMGlobalObject = *dynamicDowncast<JSDOMGlobalObject>(globalObject);
 
     auto jsException = [&] {
-        Locker<JSC::JSLock> locker(jsDOMGlobalObject.vm().apiLock());
+        JSC::JSLockHolder lock(jsDOMGlobalObject.vm());
         return toJS(&jsDOMGlobalObject, &jsDOMGlobalObject, exception.get());
     } ();
 
@@ -569,10 +569,10 @@ void WebTransport::cleanup(Ref<DOMException>&& exception, std::optional<WebTrans
             datagramsWritable->closeIfPossible();
     } else {
         m_state = State::Failed;
-        m_closed.second->rejectWithCallback([&](JSDOMGlobalObject&) {
+        protect(m_closed.second)->rejectWithCallback([&](JSDOMGlobalObject&) {
             return jsException;
         });
-        m_ready.second->rejectWithCallback([&](JSDOMGlobalObject&) {
+        protect(m_ready.second)->rejectWithCallback([&](JSDOMGlobalObject&) {
             return jsException;
         });
         m_bidirectionalStreamSource->error(jsDOMGlobalObject, jsException);
@@ -609,7 +609,7 @@ void WebTransport::createBidirectionalStream(ScriptExecutionContext& context, We
             return promise->reject(ExceptionCode::InvalidStateError);
         if (!context)
             return promise->reject(ExceptionCode::InvalidStateError);
-        auto* globalObject = context->globalObject();
+        auto* globalObject = protect(context)->globalObject();
         if (!globalObject)
             return promise->reject(ExceptionCode::InvalidStateError);
 
@@ -653,14 +653,14 @@ void WebTransport::createUnidirectionalStream(ScriptExecutionContext& context, W
             return promise->reject(ExceptionCode::InvalidStateError);
         if (!context)
             return promise->reject(ExceptionCode::InvalidStateError);
-        auto* globalObject = context->globalObject();
+        auto* globalObject = protect(context)->globalObject();
         if (!globalObject)
             return promise->reject(ExceptionCode::InvalidStateError);
 
         Ref sink = WebTransportSendStreamSink::create(protectedThis.get(), *identifier);
         auto& jsDOMGlobalObject = *downcast<JSDOMGlobalObject>(globalObject);
         auto stream = [&] {
-            Locker<JSC::JSLock> locker(jsDOMGlobalObject.vm().apiLock());
+            JSC::JSLockHolder lock(jsDOMGlobalObject.vm());
             return WebTransportSendStream::create(protectedThis, jsDOMGlobalObject, sink.copyRef(), options);
         } ();
         if (stream.hasException())

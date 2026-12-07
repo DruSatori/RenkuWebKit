@@ -25,7 +25,6 @@
 
 #pragma once
 
-#include <wtf/HashSet.h>
 #include <wtf/text/WTFString.h>
 
 namespace WebKit {
@@ -35,12 +34,12 @@ struct AuxiliaryProcessCreationParameters {
     String wtfLoggingChannels;
     String webCoreLoggingChannels;
     String webKitLoggingChannels;
-    std::unique_ptr<HashSet<String>> classNamesExemptFromSecureCodingCrash;
 
 #if ENABLE(CORE_IPC_SIGNPOSTS)
     bool shouldEnableIPCSignposts { false };
     bool shouldEnableStreamingIPCSignposts { false };
 #endif
+    bool shouldEnableIPCSendOnCallingThread { false };
 };
 
 } // namespace WebKit

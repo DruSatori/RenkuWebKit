@@ -31,7 +31,7 @@
 #include "AllowMacroScratchRegisterUsage.h"
 #include "FTLSlowPathCall.h"
 
-namespace JSC { namespace FTL {
+namespace JSC::FTL {
 
 template<typename OperationType, typename ResultType, typename Arguments, size_t... ArgumentsIndex>
 static void dispatch(CCallHelpers& jit, FTL::State* state, const B3::StackmapGenerationParams& params, CodeOrigin semanticNodeOrigin, Box<CCallHelpers::JumpList> exceptions, CCallHelpers::JumpList from, OperationType operation, ResultType result, Arguments arguments, std::index_sequence<ArgumentsIndex...>)
@@ -43,7 +43,7 @@ static void dispatch(CCallHelpers& jit, FTL::State* state, const B3::StackmapGen
         from.link(&jit);
         callOperation(
             *state, params.unavailableRegisters(), jit, semanticNodeOrigin,
-            exceptions.get(), operation, extractResult(result), std::get<ArgumentsIndex>(arguments)...);
+            exceptions.get(), operation, result, std::get<ArgumentsIndex>(arguments)...);
         jit.jump().linkTo(done, &jit);
     });
 }
@@ -57,6 +57,6 @@ static void dispatch(CCallHelpers& jit, FTL::State* state, const B3::StackmapGen
 SNIPPET_SLOW_PATH_CALLS(JSC_DEFINE_CALL_OPERATIONS)
 #undef JSC_DEFINE_CALL_OPERATIONS
 
-} }
+}
 
 #endif

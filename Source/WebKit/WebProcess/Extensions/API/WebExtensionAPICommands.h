@@ -40,12 +40,12 @@ public:
 #if PLATFORM(COCOA)
     void getAll(Ref<WebExtensionCallbackHandler>&&);
 
-    WebExtensionAPIEvent& onCommand();
-    WebExtensionAPIEvent& onChanged();
+    WebExtensionAPIEvent& onCommand() LIFETIME_BOUND;
+    WebExtensionAPIEvent& onChanged() LIFETIME_BOUND;
 
 private:
-    RefPtr<WebExtensionAPIEvent> m_onCommand;
-    RefPtr<WebExtensionAPIEvent> m_onChanged;
+    const RefPtr<WebExtensionAPIEvent> m_onCommand;
+    const RefPtr<WebExtensionAPIEvent> m_onChanged;
 #endif
 };
 

@@ -44,16 +44,19 @@ public:
     float kernelUnitLengthX() const { return m_kernelUnitLengthX->currentValue(); }
     float kernelUnitLengthY() const { return m_kernelUnitLengthY->currentValue(); }
 
-    SVGAnimatedString& in1Animated() { return m_in1; }
-    SVGAnimatedNumber& diffuseConstantAnimated() { return m_diffuseConstant; }
-    SVGAnimatedNumber& surfaceScaleAnimated() { return m_surfaceScale; }
-    SVGAnimatedNumber& kernelUnitLengthXAnimated() { return m_kernelUnitLengthX; }
-    SVGAnimatedNumber& kernelUnitLengthYAnimated() { return m_kernelUnitLengthY; }
+    SVGAnimatedString& in1Animated() LIFETIME_BOUND { return m_in1; }
+    SVGAnimatedNumber& diffuseConstantAnimated() LIFETIME_BOUND { return m_diffuseConstant; }
+    SVGAnimatedNumber& surfaceScaleAnimated() LIFETIME_BOUND { return m_surfaceScale; }
+    SVGAnimatedNumber& kernelUnitLengthXAnimated() LIFETIME_BOUND { return m_kernelUnitLengthX; }
+    SVGAnimatedNumber& kernelUnitLengthYAnimated() LIFETIME_BOUND { return m_kernelUnitLengthY; }
 
     using PropertyRegistry = SVGPropertyOwnerRegistry<SVGFEDiffuseLightingElement, SVGFilterPrimitiveStandardAttributes>;
 
 private:
     SVGFEDiffuseLightingElement(const QualifiedName&, Document&);
+
+    static constexpr float initialDiffuseConstantValue = 1;
+    static constexpr float initialSurfaceScaleValue = 1;
 
     void attributeChanged(const QualifiedName&, const AtomString& oldValue, const AtomString& newValue, AttributeModificationReason) override;
     void svgAttributeChanged(const QualifiedName&) override;
@@ -64,8 +67,8 @@ private:
     RefPtr<FilterEffect> createFilterEffect(const FilterEffectVector&, const GraphicsContext& destinationContext) const override;
 
     const Ref<SVGAnimatedString> m_in1 { SVGAnimatedString::create(this) };
-    const Ref<SVGAnimatedNumber> m_diffuseConstant { SVGAnimatedNumber::create(this, 1) };
-    const Ref<SVGAnimatedNumber> m_surfaceScale { SVGAnimatedNumber::create(this, 1) };
+    const Ref<SVGAnimatedNumber> m_diffuseConstant { SVGAnimatedNumber::create(this, initialDiffuseConstantValue) };
+    const Ref<SVGAnimatedNumber> m_surfaceScale { SVGAnimatedNumber::create(this, initialSurfaceScaleValue) };
     const Ref<SVGAnimatedNumber> m_kernelUnitLengthX { SVGAnimatedNumber::create(this) };
     const Ref<SVGAnimatedNumber> m_kernelUnitLengthY { SVGAnimatedNumber::create(this) };
 };

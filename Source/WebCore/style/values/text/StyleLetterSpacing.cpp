@@ -27,14 +27,13 @@
 
 #include "StylePrimitiveNumericTypes+CSSValueConversion.h"
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 auto CSSValueConversion<LetterSpacing>::operator()(BuilderState& state, const CSSValue& value) -> LetterSpacing
 {
     if (auto* keywordValue = dynamicDowncast<CSSKeywordValue>(value)) {
         switch (keywordValue->valueID()) {
-        case CSSValueNormal:
+        case CSSValueID::Normal:
             return CSS::Keyword::Normal { };
         default:
             state.setCurrentPropertyInvalidAtComputedValueTime();
@@ -49,5 +48,4 @@ auto CSSValueConversion<LetterSpacing>::operator()(BuilderState& state, const CS
     return toStyleFromCSSValue<LetterSpacing::Wrapped>(state, *primitiveValue);
 }
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

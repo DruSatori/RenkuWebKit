@@ -40,7 +40,7 @@ public:
 
     JSC::JSGlobalObject& globalObject() const { return m_globalObject; }
 
-    static RunLoopMode NODELETE runLoopModeSingleton();
+    NODELETE static RunLoopMode runLoopModeSingleton();
 
 private:
     // JSC::Debugger

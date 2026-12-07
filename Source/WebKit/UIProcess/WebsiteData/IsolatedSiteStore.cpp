@@ -31,6 +31,7 @@
 #include <algorithm>
 #include <cmath>
 #include <ranges>
+#include <wtf/Borrow.h>
 #include <wtf/CrossThreadCopier.h>
 #include <wtf/MainThread.h>
 #include <wtf/NeverDestroyed.h>
@@ -69,18 +70,20 @@ WorkQueue& IsolatedSiteStore::sharedWorkQueueSingleton()
     return workQueue.get();
 }
 
-Ref<IsolatedSiteStore> IsolatedSiteStore::create(const String& databaseDirectoryPath, UserInteractionDomainFetcher&& userInteractionDomainFetcher, bool highValueFraudTargetDomainsEnabled, HashSet<WebCore::RegistrableDomain>&& additionalSitesForTesting)
+Ref<IsolatedSiteStore> IsolatedSiteStore::create(const String& databaseDirectoryPath, UserInteractionDomainFetcher&& userInteractionDomainFetcher, bool userSignalsEnabled, bool highValueFraudTargetDomainsEnabled, HashSet<WebCore::RegistrableDomain>&& additionalSitesForTesting)
 {
-    return adoptRef(*new IsolatedSiteStore(databaseDirectoryPath, WTF::move(userInteractionDomainFetcher), highValueFraudTargetDomainsEnabled, WTF::move(additionalSitesForTesting)));
+    return adoptRef(*new IsolatedSiteStore(databaseDirectoryPath, WTF::move(userInteractionDomainFetcher), userSignalsEnabled, highValueFraudTargetDomainsEnabled, WTF::move(additionalSitesForTesting)));
 }
 
-IsolatedSiteStore::IsolatedSiteStore(const String& databaseDirectoryPath, UserInteractionDomainFetcher&& userInteractionDomainFetcher, bool highValueFraudTargetDomainsEnabled, HashSet<WebCore::RegistrableDomain>&& additionalSitesForTesting)
+IsolatedSiteStore::IsolatedSiteStore(const String& databaseDirectoryPath, UserInteractionDomainFetcher&& userInteractionDomainFetcher, bool userSignalsEnabled, bool highValueFraudTargetDomainsEnabled, HashSet<WebCore::RegistrableDomain>&& additionalSitesForTesting)
     : m_userInteractionDomainFetcher(WTF::move(userInteractionDomainFetcher))
     , m_additionalSitesForTesting(WTF::move(additionalSitesForTesting))
+    , m_userSignalsEnabled(userSignalsEnabled)
     , m_isPersistent(!databaseDirectoryPath.isEmpty())
     , m_highValueFraudTargetDomainsEnabled(highValueFraudTargetDomainsEnabled)
 {
     ASSERT(isMainRunLoop());
+    ASSERT(!m_isPersistent || m_userSignalsEnabled);
 
     if (!m_isPersistent) {
         m_isLoaded = true;
@@ -127,7 +130,7 @@ IsolatedSiteStore::~IsolatedSiteStore()
 
 void IsolatedSiteStore::didLoadSites(HashMap<WebCore::RegistrableDomain, Entry>&& sites, bool didImportUserInteractions)
 {
-    ASSERT(isMainRunLoop());
+    RELEASE_ASSERT(isMainRunLoop());
     ASSERT(!m_isReady);
 
     for (auto& [domain, loadedEntry] : sites) {
@@ -158,7 +161,7 @@ void IsolatedSiteStore::didLoadSites(HashMap<WebCore::RegistrableDomain, Entry>&
 
 void IsolatedSiteStore::whenLoaded(CompletionHandler<void()>&& completionHandler)
 {
-    ASSERT(isMainRunLoop());
+    RELEASE_ASSERT(isMainRunLoop());
 
     if (m_isLoaded)
         return completionHandler();
@@ -232,7 +235,7 @@ void IsolatedSiteStore::importUserInteractions()
 
 void IsolatedSiteStore::becomeReady()
 {
-    ASSERT(isMainRunLoop());
+    RELEASE_ASSERT(isMainRunLoop());
     ASSERT(!m_isReady);
 
     // Injected after the load and any import so that nothing written here reaches the database. Only
@@ -249,7 +252,7 @@ void IsolatedSiteStore::becomeReady()
 
 void IsolatedSiteStore::whenReady(CompletionHandler<void()>&& completionHandler)
 {
-    ASSERT(isMainRunLoop());
+    RELEASE_ASSERT(isMainRunLoop());
 
     if (m_isReady)
         return completionHandler();
@@ -277,7 +280,10 @@ void IsolatedSiteStore::saveSite(const WebCore::RegistrableDomain& domain, const
 
 void IsolatedSiteStore::recordSignals(const WebCore::RegistrableDomain& domain, OptionSet<Signal> signals, WallTime lastUpdated)
 {
-    ASSERT(isMainRunLoop());
+    RELEASE_ASSERT(isMainRunLoop());
+
+    if (!m_userSignalsEnabled)
+        return;
 
     auto& entry = m_sites.add(domain, Entry { }).iterator->value;
     if (entry.signals.containsAll(signals) && entry.lastUpdated >= lastUpdated)
@@ -303,7 +309,7 @@ auto IsolatedSiteStore::evictionTier(OptionSet<Signal> signals) -> EvictionTier
 
 void IsolatedSiteStore::evictSitesIfNeeded()
 {
-    ASSERT(isMainRunLoop());
+    RELEASE_ASSERT(isMainRunLoop());
 
     if (!m_isLoaded || m_isImportingUserInteractions)
         return;
@@ -342,7 +348,7 @@ void IsolatedSiteStore::evictSitesIfNeeded()
     RELEASE_LOG(Storage, "IsolatedSiteStore::evictSitesIfNeeded evicted %u of %u sites to reach a cap of %u (visit-only %td, gestured %td, credential evidence %td)", evictionCount, m_sites.size(), m_maximumSiteCount, evictedInTier(EvictionTier::VisitOnly), evictedInTier(EvictionTier::Gestured), evictedInTier(EvictionTier::CredentialEvidence));
 #endif
 
-    for (auto& domain : evictedDomains)
+    for (auto& domain : borrow(evictedDomains))
         m_sites.remove(domain);
 
     if (!m_isPersistent)
@@ -435,7 +441,7 @@ void IsolatedSiteStore::removeSites(Vector<WebCore::RegistrableDomain>&& domains
         return completionHandler();
 
     whenLoaded([protectedThis = Ref { *this }, domains = WTF::move(domains), completionHandler = WTF::move(completionHandler)] mutable {
-        for (auto& domain : domains)
+        for (auto& domain : borrow(domains))
             protectedThis->m_sites.remove(domain);
 
         if (!protectedThis->m_isPersistent)
@@ -454,7 +460,7 @@ void IsolatedSiteStore::removeSites(Vector<WebCore::RegistrableDomain>&& domains
 
 OptionSet<IsolatedSiteStore::Signal> IsolatedSiteStore::reasonsFor(const WebCore::Site& site) const
 {
-    ASSERT(isMainRunLoop());
+    RELEASE_ASSERT(isMainRunLoop());
 
     OptionSet<Signal> signals;
     if (auto it = m_sites.find(site.domain()); it != m_sites.end())
@@ -473,7 +479,7 @@ bool IsolatedSiteStore::contains(const WebCore::Site& site) const
 
 bool IsolatedSiteStore::containsDomain(const WebCore::RegistrableDomain& domain) const
 {
-    ASSERT(isMainRunLoop());
+    RELEASE_ASSERT(isMainRunLoop());
 
     return m_sites.contains(domain) || isHighValueFraudTargetDomain(domain);
 }

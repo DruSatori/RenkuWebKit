@@ -40,17 +40,17 @@ public:
         RefPtr<ViewTransition> viewTransition;
     };
 
-    static Ref<PageSwapEvent> create(const AtomString& type, Init&&, IsTrusted = IsTrusted::No);
+    NODELETE static Ref<PageSwapEvent> create(const AtomString& type, Init&&, IsTrusted = IsTrusted::No);
     ~PageSwapEvent();
 
-    const RefPtr<NavigationActivation>& activation() const { return m_activation; }
-    const RefPtr<ViewTransition>& viewTransition() const { return m_viewTransition; }
+    const RefPtr<NavigationActivation>& activation() const LIFETIME_BOUND { return m_activation; }
+    const RefPtr<ViewTransition>& viewTransition() const LIFETIME_BOUND { return m_viewTransition; }
 
 private:
     PageSwapEvent(const AtomString& type, Init&&, IsTrusted);
 
-    RefPtr<NavigationActivation> m_activation;
-    RefPtr<ViewTransition> m_viewTransition;
+    const RefPtr<NavigationActivation> m_activation;
+    const RefPtr<ViewTransition> m_viewTransition;
 };
 
 } // namespace WebCore

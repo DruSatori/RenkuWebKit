@@ -47,9 +47,9 @@ CSSImportRule::CSSImportRule(StyleRuleImport& importRule, CSSStyleSheet* parent)
 CSSImportRule::~CSSImportRule()
 {
     if (m_styleSheetCSSOMWrapper)
-        protect(m_styleSheetCSSOMWrapper)->clearOwnerRule();
+        m_styleSheetCSSOMWrapper->clearOwnerRule();
     if (m_mediaCSSOMWrapper)
-        protect(m_mediaCSSOMWrapper)->detachFromParent();
+        m_mediaCSSOMWrapper->detachFromParent();
 }
 
 String CSSImportRule::href() const
@@ -60,7 +60,7 @@ String CSSImportRule::href() const
 MediaList& CSSImportRule::media() const
 {
     if (!m_mediaCSSOMWrapper)
-        m_mediaCSSOMWrapper = MediaList::create(const_cast<CSSImportRule*>(this));
+        lazyInitialize(m_mediaCSSOMWrapper, MediaList::create(const_cast<CSSImportRule*>(this)));
     return *m_mediaCSSOMWrapper;
 }
 
@@ -82,7 +82,7 @@ String CSSImportRule::cssTextInternal(const String& urlString, const CSS::Serial
 {
     StringBuilder builder;
     builder.append("@import "_s);
-    CSS::serializationForCSS(builder, context, CSS::URL { .specified = urlString, .resolved = { }, .modifiers = { } });
+    CSS::serializationForCSS(builder, context, CSS::URL { .specified = urlString, .resolved = { }, .modifiers = m_importRule->modifiers() });
 
     if (auto layerName = this->layerName(); !layerName.isNull()) {
         if (layerName.isEmpty())
@@ -132,7 +132,7 @@ CSSStyleSheet* CSSImportRule::styleSheet() const
         isOriginClean = cachedSheet->isCORSSameOrigin();
 
     if (!m_styleSheetCSSOMWrapper)
-        m_styleSheetCSSOMWrapper = CSSStyleSheet::create(*m_importRule.get().styleSheet(), const_cast<CSSImportRule*>(this), isOriginClean);
+        lazyInitialize(m_styleSheetCSSOMWrapper, CSSStyleSheet::create(*m_importRule.get().styleSheet(), const_cast<CSSImportRule*>(this), isOriginClean));
     return m_styleSheetCSSOMWrapper.get(); 
 }
 

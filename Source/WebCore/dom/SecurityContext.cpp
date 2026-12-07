@@ -53,7 +53,20 @@ void SecurityContext::setSecurityOriginPolicy(RefPtr<SecurityOriginPolicy>&& sec
         securityOriginDidChange();
 }
 
-ContentSecurityPolicy* SecurityContext::contentSecurityPolicy()
+void SecurityContext::setSecurityOriginPolicyAndEmptyContentSecurityPolicy(RefPtr<SecurityOriginPolicy>&& securityOriginPolicy)
+{
+    ASSERT(!m_securityOriginPolicy);
+    ASSERT(!m_contentSecurityPolicy);
+    m_hasEmptyContentSecurityPolicy = true;
+    if (securityOriginPolicy) {
+        setSecurityOriginPolicy(WTF::move(securityOriginPolicy));
+        return;
+    }
+    m_haveInitializedSecurityOrigin = true;
+    m_hasEmptySecurityOriginPolicy = true;
+}
+
+SUPPRESS_NODELETE ContentSecurityPolicy* SecurityContext::contentSecurityPolicy()
 {
     if (!m_contentSecurityPolicy && m_hasEmptyContentSecurityPolicy)
         m_contentSecurityPolicy = makeEmptyContentSecurityPolicy();
@@ -62,10 +75,9 @@ ContentSecurityPolicy* SecurityContext::contentSecurityPolicy()
 
 SecurityOrigin* SecurityContext::securityOrigin() const
 {
-    RefPtr policy = securityOriginPolicy();
-    if (!policy)
+    if (!securityOriginPolicy())
         return nullptr;
-    return &policy->origin();
+    return &securityOriginPolicy()->origin();
 }
 
 SecurityOriginPolicy* SecurityContext::securityOriginPolicy() const
@@ -89,7 +101,7 @@ bool SecurityContext::isSecureTransitionTo(const URL& url) const
     if (!haveInitializedSecurityOrigin())
         return true;
 
-    return securityOriginPolicy()->origin().isSameOriginDomain(SecurityOrigin::create(url).get());
+    return protect(securityOriginPolicy()->origin())->isSameOriginDomain(SecurityOrigin::create(url).get());
 }
 
 void SecurityContext::enforceSandboxFlags(SandboxFlags flags, SandboxFlagsSource source)
@@ -206,6 +218,7 @@ PolicyContainer SecurityContext::policyContainer() const
         CheckedRef { *m_contentSecurityPolicy }->responseHeaders(),
         crossOriginEmbedderPolicy(),
         crossOriginOpenerPolicy(),
+        documentIsolationPolicy(),
         referrerPolicy(),
         ipAddressSpace()
     };
@@ -219,6 +232,7 @@ void SecurityContext::inheritPolicyContainerFrom(const PolicyContainer& policyCo
     protect(contentSecurityPolicy())->inheritHeadersFrom(policyContainer.contentSecurityPolicyResponseHeaders);
     setCrossOriginOpenerPolicy(policyContainer.crossOriginOpenerPolicy);
     setCrossOriginEmbedderPolicy(policyContainer.crossOriginEmbedderPolicy);
+    setDocumentIsolationPolicy(policyContainer.documentIsolationPolicy);
     setReferrerPolicy(policyContainer.referrerPolicy);
     setIPAddressSpace(policyContainer.ipAddressSpace);
 }

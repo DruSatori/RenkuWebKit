@@ -38,6 +38,7 @@
 #include <WebCore/GraphicsLayer.h>
 #include <WebCore/ImageBuffer.h>
 #include <WebCore/NativeImage.h>
+#include <wtf/Borrow.h>
 #include <wtf/NumberOfCores.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/text/TextStream.h>
@@ -168,7 +169,7 @@ void AsyncPDFRenderer::setShowDebugBorders(bool showDebugBorders)
 static RefPtr<NativeImage> renderPDFPagePreview(RetainPtr<PDFDocument>&& pdfDocument, const PDFPagePreviewRenderRequest& request)
 {
     ASSERT(!isMainRunLoop());
-    RefPtr imageBuffer = ImageBuffer::create(request.normalizedPageBounds.size(), RenderingMode::Unaccelerated, RenderingPurpose::Unspecified, request.scale, DestinationColorSpace::SRGB(), PixelFormat::BGRA8);
+    RefPtr imageBuffer = ImageBuffer::create(request.normalizedPageBounds.size(), RenderingMode::Unaccelerated, RenderingPurpose::Unspecified, request.scale, ColorSpace::SRGB(), PixelFormat::BGRA8);
     if (!imageBuffer)
         return nullptr;
     if (RetainPtr pdfPage = [pdfDocument pageAtIndex:request.pageIndex]) {
@@ -226,7 +227,7 @@ void AsyncPDFRenderer::removePreviewForPage(PDFDocumentLayout::PageIndex pageInd
 
 void AsyncPDFRenderer::didCompletePagePreviewRender(RefPtr<NativeImage>&& image, const PDFPagePreviewRenderRequest& request)
 {
-    ASSERT(isMainRunLoop());
+    RELEASE_ASSERT(isMainRunLoop());
     RefPtr presentationController = m_presentationController.get();
     if (!presentationController)
         return;
@@ -333,7 +334,7 @@ void AsyncPDFRenderer::ensurePreviewsForCurrentPageCoverage()
     if (!presentationController)
         return;
 
-    auto pageCoverage = *m_currentPageCoverage;
+    const Vector pageCoverage = *m_currentPageCoverage;
     auto pagePreviewScale = presentationController->scaleForPagePreviews();
 
     for (auto& pageInfo : pageCoverage) {
@@ -372,10 +373,10 @@ void AsyncPDFRenderer::removePagePreviewsOutsideCoverageRect(const FloatRect& co
     if (!presentationController)
         return;
 
-    auto pageCoverage = presentationController->pageCoverageForContentsRect(coverageRect, layoutRow);
+    const Vector pageCoverage = presentationController->pageCoverageForContentsRect(coverageRect, layoutRow);
 
     using PDFPageIndex = PDFDocumentLayout::PageIndex;
-    HashSet<PDFPageIndex, IntHash<PDFPageIndex>, WTF::UnsignedWithZeroKeyHashTraits<PDFPageIndex>> unwantedPageIndices;
+    HashSet<PDFPageIndex> unwantedPageIndices;
     for (auto key : m_pagePreviews.keys())
         unwantedPageIndices.add(key.pageIndex);
 
@@ -423,7 +424,7 @@ void AsyncPDFRenderer::didRevalidateTiles(TiledBacking& tiledBacking, TileGridId
     revalidationStateForGrid(gridIdentifier).inFullTileRevalidation = false;
 }
 
-auto AsyncPDFRenderer::revalidationStateForGrid(TileGridIdentifier gridIdentifier) -> RevalidationStateForGrid&
+auto AsyncPDFRenderer::revalidationStateForGrid(TileGridIdentifier gridIdentifier) LIFETIME_BOUND -> RevalidationStateForGrid&
 {
     auto addResult = m_gridRevalidationState.ensure(gridIdentifier, [] {
         return makeUnique<RevalidationStateForGrid>();
@@ -575,7 +576,7 @@ static void renderPDFTile(PDFDocument *pdfDocument, const TileRenderInfo& render
     context.translate(-renderInfo.pageCoverage.contentsOffset);
     context.scale(renderInfo.pageCoverage.pdfDocumentScale);
 
-    for (auto& pageInfo : renderInfo.pageCoverage.pages) {
+    for (auto& pageInfo : borrow(renderInfo.pageCoverage.pages)) {
         RetainPtr pdfPage = [pdfDocument pageAtIndex:pageInfo.pageIndex];
         if (!pdfPage)
             continue;
@@ -601,7 +602,7 @@ static void renderPDFTile(PDFDocument *pdfDocument, const TileRenderInfo& render
 static RefPtr<NativeImage> renderPDFTileToImage(PDFDocument *pdfDocument, const TileRenderInfo& renderInfo)
 {
     ASSERT(!isMainRunLoop());
-    RefPtr tileBuffer = ImageBuffer::create(renderInfo.tileRect.size(), RenderingMode::Unaccelerated, RenderingPurpose::Unspecified, renderInfo.pageCoverage.deviceScaleFactor, DestinationColorSpace::SRGB(), PixelFormat::BGRA8);
+    RefPtr tileBuffer = ImageBuffer::create(renderInfo.tileRect.size(), RenderingMode::Unaccelerated, RenderingPurpose::Unspecified, renderInfo.pageCoverage.deviceScaleFactor, ColorSpace::SRGB(), PixelFormat::BGRA8);
     if (!tileBuffer)
         return nullptr;
     {
@@ -619,7 +620,7 @@ static std::optional<DynamicContentScalingDisplayList> renderPDFTileToDynamicCon
     ASSERT(!isMainRunLoop());
     WebCore::ImageBufferCreationContext creationContext;
     creationContext.dynamicContentScalingResourceCache = dynamicContentScalingResourceCache;
-    RefPtr tileBuffer = ImageBuffer::create<DynamicContentScalingImageBufferBackend, DynamicContentScalingImageBuffer>(renderInfo.tileRect.size(), renderInfo.pageCoverage.deviceScaleFactor, DestinationColorSpace::SRGB(), { PixelFormat::BGRA8 }, RenderingPurpose::Unspecified, creationContext);
+    RefPtr tileBuffer = ImageBuffer::create<DynamicContentScalingImageBufferBackend, DynamicContentScalingImageBuffer>(renderInfo.tileRect.size(), renderInfo.pageCoverage.deviceScaleFactor, ColorSpace::SRGB(), { PixelFormat::BGRA8 }, RenderingPurpose::Unspecified, creationContext);
     if (!tileBuffer)
         return std::nullopt;
     // Fixup incremental rendering requests to render the contents covering the full tile.
@@ -745,7 +746,7 @@ bool AsyncPDFRenderer::paintTilesForPage(const GraphicsLayer* layer, GraphicsCon
             if (tileForGrid.gridIdentifier != tileGridIdentifier)
                 continue;
 
-            for (auto& pageInfo : renderedTile.tileInfo.pageCoverage.pages) {
+            for (auto& pageInfo : borrow(renderedTile.tileInfo.pageCoverage.pages)) {
                 if (pageInfo.pageIndex != pageIndex)
                     continue;
 
@@ -851,7 +852,7 @@ void AsyncPDFRenderer::invalidatePreviewsForPageCoverage(const PDFPageCoverage& 
     RefPtr presentationController = m_presentationController.get();
     if (!presentationController)
         return;
-    for (auto& pageInfo : pageCoverage)
+    for (auto& pageInfo : borrow(pageCoverage))
         removePreviewForPage(pageInfo.pageIndex);
 
     ensurePreviewsForCurrentPageCoverage();

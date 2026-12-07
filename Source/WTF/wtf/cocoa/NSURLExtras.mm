@@ -26,6 +26,10 @@
  * THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
+#if !__has_feature(objc_arc)
+#error This file requires ARC. Add the "-fobjc-arc" compiler flag for this file.
+#endif
+
 #import "config.h"
 #import "NSURLExtras.h"
 
@@ -186,8 +190,7 @@ static RetainPtr<NSData> dataWithUserTypedString(NSString *string)
     if (outBytesCapacity.hasOverflowed())
         return nil;
     
-    Vector<char> outBytes;
-    outBytes.reserveInitialCapacity(outBytesCapacity);
+    Vector<char> outBytes(ReserveCapacityTag { }, outBytesCapacity);
     for (auto c : inBytes) {
         if (c <= 0x20 || c >= 0x7f)
             outBytes.appendList({ '%', upperNibbleToASCIIHexDigit(c), lowerNibbleToASCIIHexDigit(c) });
@@ -321,7 +324,7 @@ NSData *originalURLData(NSURL *URL)
 
 NSString *userVisibleString(NSURL *URL)
 {
-    return URLHelpers::userVisibleURL(byteCast<Latin1Character>(span(originalURLData(URL)))).createNSString().autorelease();
+    return URLHelpers::userVisibleURL(byteCast<char8_t>(span(originalURLData(URL)))).createNSString().autorelease();
 }
 
 BOOL isUserVisibleURL(NSString *string)

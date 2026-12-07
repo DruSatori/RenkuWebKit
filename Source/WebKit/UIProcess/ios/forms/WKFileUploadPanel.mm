@@ -382,8 +382,8 @@ static NSString * firstUTIThatConformsTo(NSArray<NSString *> *typeIdentifiers, U
     RefPtr<WebKit::WebOpenPanelResultListenerProxy> _listener;
     RetainPtr<NSSet<NSString *>> _acceptedUTIs;
     OptionSet<WKFileUploadPanelImagePickerType> _allowedImagePickerTypes;
-    CGPoint _interactionPoint;
-    CGPoint _interactionPointInWindow;
+    CGPoint _menuPresentationPointInWindow;
+    CGRect _menuPresentationRect;
     BOOL _isMenuPreviouslyRepositioned;
     BOOL _allowDirectories;
     BOOL _allowMultipleFiles;
@@ -462,7 +462,7 @@ ALLOW_DEPRECATED_DECLARATIONS_END
 
     NSUInteger imageCount = mediaItems.count - videoCount;
 
-    NSString *displayString;
+    RetainPtr<NSString> displayString;
     if (mediaItems.count == 1)
         displayString = mediaItems.firstObject.fileURL.lastPathComponent;
     else
@@ -480,8 +480,7 @@ ALLOW_DEPRECATED_DECLARATIONS_END
         return;
     }
 
-    Vector<String> filenames;
-    filenames.reserveInitialCapacity(count);
+    Vector<String> filenames(ReserveCapacityTag { }, count);
     for (NSURL *fileURL in fileURLs)
         filenames.append(String::fromUTF8(fileURL.fileSystemRepresentation));
 
@@ -503,16 +502,24 @@ ALLOW_DEPRECATED_DECLARATIONS_END
     _allowDirectories = parameters->allowDirectories();
     _allowMultipleFiles = parameters->allowMultipleFiles();
     _isMenuPreviouslyRepositioned = NO;
-    _interactionPoint = [view lastInteractionLocation];
-    _interactionPointInWindow = [view convertPoint:_interactionPoint toView:[view webView].window];
+    _didDeferResigningFirstResponderUntilPickerIsPresented = NO;
+
+    // An input hidden offscreen behind a custom upload button has no usable box; use the tap.
+    RefPtr page = [view page];
+    CGRect elementRect = parameters->elementRectInMainFrameViewCoordinates();
+    bool elementIsVisible = page && !CGRectIsEmpty(elementRect) && CGRectIntersectsRect(elementRect, page->unobscuredContentRect());
+    _menuPresentationRect = elementIsVisible ? elementRect : CGRect { [view lastInteractionLocation], CGSizeZero };
+
+    // The menu goes below the anchor, so its bottom edge is what the input view can cover.
+    _menuPresentationPointInWindow = [view convertPoint:CGPointMake(CGRectGetMidX(_menuPresentationRect), CGRectGetMaxY(_menuPresentationRect)) toView:[view webView].window];
 
     Ref<API::Array> acceptMimeTypes = parameters->acceptMIMETypes();
     NSMutableArray *mimeTypes = [NSMutableArray arrayWithCapacity:acceptMimeTypes->size()];
-    for (auto mimeType : acceptMimeTypes->elementsOfType<API::String>())
+    for (RefPtr mimeType : acceptMimeTypes->elementsOfType<API::String>())
         [mimeTypes addObject:mimeType->string().createNSString().get()];
 
     Ref<API::Array> acceptFileExtensions = parameters->acceptFileExtensions();
-    for (auto extension : acceptFileExtensions->elementsOfType<API::String>()) {
+    for (RefPtr extension : acceptFileExtensions->elementsOfType<API::String>()) {
         String mimeType = WebCore::MIMETypeRegistry::mimeTypeForExtension(extension->stringView().substring(1));
         if (!mimeType.isEmpty())
             [mimeTypes addObject:mimeType.createNSString().get()];
@@ -730,7 +737,13 @@ static NSSet<NSString *> *UTIsForMIMETypes(NSArray *mimeTypes)
 
 - (UITargetedPreview *)contextMenuInteraction:(UIContextMenuInteraction *)interaction configuration:(UIContextMenuConfiguration *)configuration highlightPreviewForItemWithIdentifier:(id<NSCopying>)identifier
 {
-    return [_view.get() _createTargetedContextMenuHintPreviewIfPossible];
+    RetainPtr view = _view.get();
+
+    // The fallback has no bounds for an element in a site-isolated frame.
+    if (!CGRectIsEmpty(_menuPresentationRect))
+        return [view _createTargetedContextMenuHintPreviewForRootViewRect:_menuPresentationRect];
+
+    return [view _createTargetedContextMenuHintPreviewIfPossible];
 }
 
 - (UIContextMenuConfiguration *)contextMenuInteraction:(UIContextMenuInteraction *)interaction configurationForMenuAtLocation:(CGPoint)location {
@@ -752,7 +765,7 @@ static NSSet<NSString *> *UTIsForMIMETypes(NSArray *mimeTypes)
             [strongSelf _showPhotoPicker];
         }];
 
-        NSArray *actions;
+        RetainPtr<NSArray> actions;
         if ([UIImagePickerController isSourceTypeAvailable:UIImagePickerControllerSourceTypeCamera]) {
             NSString *cameraString = [strongSelf _cameraButtonLabel];
             RetainPtr cameraAction = [UIAction actionWithTitle:cameraString image:[UIImage systemImageNamed:@"camera"] identifier:@"camera" handler:^(__kindof UIAction *action) {
@@ -776,8 +789,18 @@ static NSSet<NSString *> *UTIsForMIMETypes(NSArray *mimeTypes)
         RetainPtr view = _view.get();
         [[view webView] _didShowContextMenu];
 
-        if ([view isFirstResponder])
-            [view resignFirstResponder];
+        if (![view isFirstResponder])
+            return;
+
+        // If the focused element uses the software keyboard (e.g. the page focused an editable element while
+        // presenting the menu), keep first responder so that the keyboard stays up and resign if a picker is
+        // selected from the menu later.
+        if ([view _focusedElementUsesSoftwareKeyboard]) {
+            _didDeferResigningFirstResponderUntilPickerIsPresented = YES;
+            return;
+        }
+
+        [view resignFirstResponder];
     }];
 }
 
@@ -830,7 +853,7 @@ static NSSet<NSString *> *UTIsForMIMETypes(NSArray *mimeTypes)
     // The exact bounds of the context menu container itself isn't exposed through any UIKit API or SPI,
     // and would require traversing the view hierarchy in search of internal UIKit views. For now, just
     // reposition the context menu if its presentation location is covered by the input view.
-    if (!_isMenuPreviouslyRepositioned && !CGRectContainsPoint(inputViewBoundsInWindow, _interactionPointInWindow))
+    if (!_isMenuPreviouslyRepositioned && !CGRectContainsPoint(inputViewBoundsInWindow, _menuPresentationPointInWindow))
         return;
 
     _isMenuPreviouslyRepositioned = !_isMenuPreviouslyRepositioned;
@@ -838,7 +861,7 @@ static NSSet<NSString *> *UTIsForMIMETypes(NSArray *mimeTypes)
     SetForScope repositioningContextMenuScope { _isRepositioningContextMenu, YES };
     [UIView performWithoutAnimation:^{
         _menuPresenter->dismiss();
-        _menuPresenter->present(_interactionPoint);
+        _menuPresenter->present(_menuPresentationRect);
     }];
 }
 
@@ -873,7 +896,7 @@ static NSSet<NSString *> *UTIsForMIMETypes(NSArray *mimeTypes)
 #if HAVE(UICONTEXTMENU_LOCATION)
     // If directories are allowed or no image/video types are accepted, skip showing the context menu.
     if (!_allowDirectories && _allowedImagePickerTypes.containsAny({ WKFileUploadPanelImagePickerType::Image, WKFileUploadPanelImagePickerType::Video }))
-        self.contextMenuPresenter.present(_interactionPoint);
+        self.contextMenuPresenter.present(_menuPresentationRect);
     else
         [self showFilePickerMenu];
 #else
@@ -968,7 +991,7 @@ static NSSet<NSString *> *UTIsForMIMETypes(NSArray *mimeTypes)
     [_view page]->dispatchWillPresentModalUI();
 #endif
     [_presentationViewController presentViewController:viewController animated:animated completion:^{
-        if (!_isPresentingSubMenu && [_view.get() isFirstResponder])
+        if ((!_isPresentingSubMenu || _didDeferResigningFirstResponderUntilPickerIsPresented) && [_view.get() isFirstResponder])
             [_view.get() resignFirstResponder];
     }];
 }

@@ -29,16 +29,15 @@
 #if ENABLE(DFG_JIT)
 
 #include "CodeBlock.h"
-#include "DFGThunks.h"
 #include "FTLForOSREntryJITCode.h"
 #include "JumpTable.h"
 
-namespace JSC { namespace DFG {
+namespace JSC::DFG {
 
-JITData::JITData(unsigned propertyCacheSize, unsigned poolSize, const JITCode& jitCode, ExitVector&& exits)
+JITData::JITData(unsigned propertyCacheSize, unsigned poolSize, const JITCode& jitCode, ExitJumpTable&& exitJumpTable)
     : Base(propertyCacheSize, poolSize)
     , m_callLinkInfos(jitCode.m_unlinkedCallLinkInfos.size())
-    , m_exits(WTF::move(exits))
+    , m_exitJumpTable(WTF::move(exitJumpTable))
 {
     unsigned numberOfWatchpoints = 0;
     for (unsigned i = 0; i < jitCode.m_linkerIR.size(); ++i) {
@@ -295,8 +294,9 @@ void JITCode::reconstruct(CallFrame* callFrame, CodeBlock* codeBlock, CodeOrigin
 
 RegisterSet JITCode::liveRegistersToPreserveAtExceptionHandlingCallSite(CodeBlock* codeBlock, CallSiteIndex callSiteIndex)
 {
-    for (OSRExit& exit : m_osrExit) {
-        if (exit.isExceptionHandler() && exit.m_exceptionHandlerCallSiteIndex.bits() == callSiteIndex.bits()) {
+    for (const OSRExitStream::ExceptionHandlerExit& handler : m_osrExits.exceptionHandlerExits()) {
+        if (handler.callSiteIndex.bits() == callSiteIndex.bits()) {
+            OSRExit exit = m_osrExits.at(handler.exitIndex);
             Operands<ValueRecovery> valueRecoveries;
             reconstruct(codeBlock, exit.m_codeOrigin, exit.m_streamIndex, valueRecoveries);
             RegisterSet liveAtOSRExit;
@@ -369,7 +369,7 @@ void JITCode::forceOptimizationSlowPathConcurrently(CodeBlock* codeBlock)
 }
 
 void JITCode::setOptimizationThresholdBasedOnCompilationResult(
-    CodeBlock* codeBlock, CompilationResult result)
+    CodeBlock* codeBlock, CompilationResult result, ReoptimizationMode mode)
 {
     ASSERT(codeBlock->jitType() == JITType::DFGJIT);
     switch (result) {
@@ -392,7 +392,10 @@ void JITCode::setOptimizationThresholdBasedOnCompilationResult(
         // that us counting the reoptimization actually means that we might count it
         // twice. But that's generally OK. It's better to overcount reoptimizations
         // than it is to undercount them.
-        codeBlock->baselineVersion()->countReoptimization();
+        if (mode == CountReoptimization)
+            codeBlock->baselineVersion()->countReoptimization();
+        else
+            codeBlock->baselineVersion()->noteUncountedReoptimization();
         optimizeAfterWarmUp(codeBlock);
         return;
     }
@@ -424,28 +427,18 @@ void JITCode::validateReferences(const TrackedReferences& trackedReferences)
 {
     common.validateReferences(trackedReferences);
     
-    for (OSREntryData& entry : m_osrEntry) {
-        for (unsigned i = entry.m_expectedValues.size(); i--;)
-            entry.m_expectedValues[i].validateReferences(trackedReferences);
-    }
+    for (OSREntryData& entry : m_osrEntry)
+        entry.m_expectedValues.validateReferences(trackedReferences);
     
     minifiedDFG.validateReferences(trackedReferences);
 }
 
 std::optional<CodeOrigin> JITCode::findPC(CodeBlock* codeBlock, void* pc)
 {
-    const auto* jitData = codeBlock->dfgJITData();
-    auto osrExitThunk = codeBlock->vm().getCTIStub(osrExitGenerationThunkGenerator).retagged<OSRExitPtrTag>();
-    for (unsigned exitIndex = 0; exitIndex < m_osrExit.size(); ++exitIndex) {
-        const auto& codeRef = jitData->exitCode(exitIndex);
-        if (ExecutableMemoryHandle* handle = codeRef.executableMemory()) {
-            if (handle != osrExitThunk.executableMemory()) {
-                if (handle->start().untaggedPtr() <= pc && pc < handle->end().untaggedPtr()) {
-                    OSRExit& exit = m_osrExit[exitIndex];
-                    return std::optional<CodeOrigin>(exit.m_codeOriginForExitProfile);
-                }
-            }
-        }
+    for (const OSRExitStub& stub : codeBlock->dfgJITData()->exitStubs()) {
+        RefPtr<ExecutableMemoryHandle> handle = stub.code.executableMemory();
+        if (handle && handle->contains(pc))
+            return std::optional<CodeOrigin>(m_osrExits.at(stub.exitIndex).m_codeOriginForExitProfile);
     }
 
     return std::nullopt;
@@ -465,6 +458,6 @@ void JITCode::finalizeOSREntrypoints(Vector<OSREntryData>&& osrEntry)
     m_osrEntry = WTF::move(osrEntry);
 }
 
-} } // namespace JSC::DFG
+} // namespace JSC::DFG
 
 #endif // ENABLE(DFG_JIT)

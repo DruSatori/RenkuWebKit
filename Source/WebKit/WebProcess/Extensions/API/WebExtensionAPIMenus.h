@@ -50,9 +50,12 @@ public:
     void remove(id identifier, Ref<WebExtensionCallbackHandler>&&, NSString **outExceptionString);
     void removeAll(Ref<WebExtensionCallbackHandler>&&);
 
-    WebExtensionAPIEvent& onClicked();
+    WebExtensionAPIEvent& onClicked() LIFETIME_BOUND;
 
     double actionMenuTopLevelLimit() const { return webExtensionActionMenuItemTopLevelLimit; }
+
+    NODELETE NSDictionary *contextType();
+    NODELETE NSDictionary *itemType();
 
     const ClickHandlerMap& clickHandlers() const LIFETIME_BOUND { return m_clickHandlerMap; }
 
@@ -61,7 +64,7 @@ private:
     bool parseCreateAndUpdateProperties(ForUpdate, NSDictionary *, const URL& baseURL, std::optional<WebExtensionMenuItemParameters>&, RefPtr<WebExtensionCallbackHandler>&, NSString **outExceptionString);
 
     Markable<WebCore::FrameIdentifier> m_frameIdentifier;
-    RefPtr<WebExtensionAPIEvent> m_onClicked;
+    const RefPtr<WebExtensionAPIEvent> m_onClicked;
     ClickHandlerMap m_clickHandlerMap;
 #endif
 };

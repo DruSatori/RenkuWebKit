@@ -176,13 +176,24 @@ if (NOT EXISTS ${JavaScriptCore_DERIVED_SOURCES_DIR}/InspectorProtocolObjects.h)
 endif ()
 
 
-# iOS-family framework packaging (identity, versioning, Info.plist, and the
-# private headers / module maps / sandbox profile the iOS framework ships).
-if (WEBKIT_SDK_IS_IOS_FAMILY)
-    set(MACOSX_FRAMEWORK_IDENTIFIER com.apple.JavaScriptCore)
+if (JavaScriptCore_INSTALL_NAME_DIR)
     set_target_properties(JavaScriptCore PROPERTIES
         INSTALL_NAME_DIR "${JavaScriptCore_INSTALL_NAME_DIR}"
     )
+endif ()
+
+# Used to substitute placeholders in Info.plist.
+set(BUNDLE_VERSION "${MACOSX_FRAMEWORK_BUNDLE_VERSION}")
+set(SHORT_VERSION_STRING "${MACOSX_FRAMEWORK_SHORT_VERSION_STRING}")
+set(PRODUCT_NAME "JavaScriptCore")
+set(PRODUCT_BUNDLE_IDENTIFIER "com.apple.JavaScriptCore")
+
+WEBKIT_PROCESS_INFO_PLIST(${JAVASCRIPTCORE_DIR}/Info.plist ${CMAKE_CURRENT_BINARY_DIR}/JavaScriptCore-Info.plist TARGET JavaScriptCore)
+
+# iOS-family framework packaging (identity, versioning, and the private
+# headers / module maps the iOS framework ships).
+if (WEBKIT_SDK_IS_IOS_FAMILY)
+    set(MACOSX_FRAMEWORK_IDENTIFIER com.apple.JavaScriptCore)
 
     if (WTF_LIBRARY_TYPE STREQUAL "STATIC")
         target_link_options(JavaScriptCore PRIVATE
@@ -195,19 +206,6 @@ if (WEBKIT_SDK_IS_IOS_FAMILY)
     target_link_options(JavaScriptCore PRIVATE "LINKER:-weak_framework,BrowserEngineCore")
 
     target_compile_definitions(JavaScriptCore PRIVATE PAS_BMALLOC_HIDDEN=1)
-    target_compile_options(JavaScriptCore PRIVATE
-        "$<$<COMPILE_LANGUAGE:OBJC,OBJCXX>:-fvisibility=hidden>"
-    )
-
-    set(BUNDLE_VERSION "${MACOSX_FRAMEWORK_BUNDLE_VERSION}")
-    set(SHORT_VERSION_STRING "${WEBKIT_MAC_VERSION}")
-    set(PRODUCT_NAME "JavaScriptCore")
-    set(PRODUCT_BUNDLE_IDENTIFIER "com.apple.JavaScriptCore")
-    configure_file(${JAVASCRIPTCORE_DIR}/Info.plist ${CMAKE_CURRENT_BINARY_DIR}/JavaScriptCore-Info.plist)
-    set(JavaScriptCore_POST_BUILD_COMMAND
-        ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_CURRENT_BINARY_DIR}/JavaScriptCore-Info.plist
-            ${CMAKE_LIBRARY_OUTPUT_DIRECTORY}/JavaScriptCore.framework/Info.plist
-    )
 
     # arm64e: MacroAssembler.h conditionally includes this via CPU(ARM64E).
     list(APPEND JavaScriptCore_PRIVATE_FRAMEWORK_HEADERS
@@ -269,22 +267,23 @@ if (WEBKIT_SDK_IS_IOS_FAMILY)
         inspector/scripts/codegen/objc_generator_templates.py
     )
 
-    file(MAKE_DIRECTORY "${CMAKE_LIBRARY_OUTPUT_DIRECTORY}/JavaScriptCore.framework")
-    configure_file(${JAVASCRIPTCORE_DIR}/framework.sb ${CMAKE_LIBRARY_OUTPUT_DIRECTORY}/JavaScriptCore.framework/framework.sb COPYONLY)
     configure_file(${JAVASCRIPTCORE_DIR}/JavaScriptCore.modulemap ${CMAKE_BINARY_DIR}/JavaScriptCore/Modules/module.modulemap COPYONLY)
     configure_file("${JAVASCRIPTCORE_DIR}/JavaScriptCore_Private.modulemap" ${CMAKE_BINARY_DIR}/JavaScriptCore/Modules/module.private.modulemap COPYONLY)
 endif ()
 
+WEBKIT_COPY_FILES(JavaScriptCore_CopyFrameworkSandboxProfile
+    DESTINATION "${CMAKE_LIBRARY_OUTPUT_DIRECTORY}/JavaScriptCore.framework/${WEBKIT_FRAMEWORK_RESOURCES_PATH}"
+    FILES ${JAVASCRIPTCORE_DIR}/framework.sb
+    FLATTENED NO_SYMLINK STAMP)
+add_dependencies(JavaScriptCore JavaScriptCore_CopyFrameworkSandboxProfile)
+WEBKIT_ADD_CODE_SIGN_INPUTS(JavaScriptCore ${JavaScriptCore_SCRIPTS} ${JavaScriptCore_SCRIPTS_DIR}/CombinedDomains.json)
+
 list(APPEND JavaScriptCore_PUBLIC_FRAMEWORK_HEADERS
-    API/JSCallbackFunction.h
     API/JSContext.h
-    API/JSContextPrivate.h
-    API/JSContextRefPrivate.h
     API/JSExport.h
     API/JSManagedValue.h
     API/JSStringRefCF.h
     API/JSValue.h
-    API/JSValuePrivate.h
     API/JSVirtualMachine.h
     API/JavaScriptCore.h
 )
@@ -293,7 +292,6 @@ list(APPEND JavaScriptCore_PUBLIC_FRAMEWORK_HEADERS
 list(APPEND JavaScriptCore_PRIVATE_FRAMEWORK_HEADERS
     API/MARReportCrashPrivate.h
     API/PASReportCrashPrivate.h
-    API/WorkAround173516139.h
 
     assembler/MacroAssemblerPrinter.h
 
@@ -327,25 +325,41 @@ list(APPEND JavaScriptCore_PRIVATE_FRAMEWORK_HEADERS
     yarr/YarrJITRegisters.h
 )
 
+# Headers that Xcode builds leave out of JavaScriptCore.framework, which the header map still resolves.
+set(JavaScriptCore_PRIVATE_HEADERS
+    API/JSCallbackFunction.h
+
+    runtime/JSSentinel.h
+    runtime/JSSentinelInlines.h
+
+    wasm/js/JSWebAssemblySuspendingWrapper.h
+)
+list(REMOVE_ITEM JavaScriptCore_PRIVATE_FRAMEWORK_HEADERS ${JavaScriptCore_PRIVATE_HEADERS})
+
 # Stage the module maps into the framework bundle so the Swift Clang importer
 # finds JavaScriptCore / JavaScriptCore_Private as modules via -F. Otherwise
 # <JavaScriptCore/*.h> is parsed textually and collides with other importers.
-set(_jsc_modules_dir "${CMAKE_LIBRARY_OUTPUT_DIRECTORY}/JavaScriptCore.framework/${WEBKIT_FRAMEWORK_VERSION_PATH}Modules")
-add_custom_command(
-    OUTPUT "${_jsc_modules_dir}/module.modulemap"
-    COMMAND ${CMAKE_COMMAND} -E make_directory "${_jsc_modules_dir}"
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different
-        "${JAVASCRIPTCORE_DIR}/JavaScriptCore.modulemap" "${_jsc_modules_dir}/module.modulemap"
-    MAIN_DEPENDENCY "${JAVASCRIPTCORE_DIR}/JavaScriptCore.modulemap"
-    VERBATIM)
-add_custom_command(
-    OUTPUT "${_jsc_modules_dir}/module.private.modulemap"
-    COMMAND ${CMAKE_COMMAND} -E make_directory "${_jsc_modules_dir}"
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different
-        "${JAVASCRIPTCORE_DIR}/JavaScriptCore_Private.modulemap" "${_jsc_modules_dir}/module.private.modulemap"
-    MAIN_DEPENDENCY "${JAVASCRIPTCORE_DIR}/JavaScriptCore_Private.modulemap"
-    VERBATIM)
-add_custom_target(JavaScriptCore_CopyModules ALL DEPENDS
-    "${_jsc_modules_dir}/module.modulemap"
-    "${_jsc_modules_dir}/module.private.modulemap")
+WEBKIT_COPY_MODULE_MAPS(JavaScriptCore_CopyModules
+    "${CMAKE_LIBRARY_OUTPUT_DIRECTORY}/JavaScriptCore.framework/${WEBKIT_FRAMEWORK_VERSION_PATH}Modules"
+    PUBLIC "${JAVASCRIPTCORE_DIR}/JavaScriptCore.modulemap"
+    PRIVATE "${JAVASCRIPTCORE_DIR}/JavaScriptCore_Private.modulemap")
 add_dependencies(JavaScriptCore JavaScriptCore_CopyModules)
+
+if (SWIFT_REQUIRED)
+    target_sources(JavaScriptCore PRIVATE ${JAVASCRIPTCORE_DIR}/JavaScriptCore.swift)
+
+    # An empty list skips generating the Swift -> C++ interop header.
+    set(JavaScriptCore_SWIFT_TYPECHECK_SOURCES "")
+    WEBKIT_SETUP_SWIFT_AND_GENERATE_SWIFT_CPP_INTEROP_HEADER(JavaScriptCore JavaScriptCore
+        "${JavaScriptCore_HEADERS_DIR}"
+        "JavaScriptCoreSwift-Generated.h")
+
+    webkit_target_add_swift_options(JavaScriptCore
+        -enable-library-evolution
+        "-library-level api"
+        -DJSC_SUPPORTS_SWIFT
+    )
+
+    # Swift imports the underlying JavaScriptCore Clang module from the build directory.
+    add_dependencies(JavaScriptCore JavaScriptCore_CopyHeaders)
+endif ()

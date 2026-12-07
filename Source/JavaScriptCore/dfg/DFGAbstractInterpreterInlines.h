@@ -67,7 +67,7 @@
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
-namespace JSC { namespace DFG {
+namespace JSC::DFG {
 
 inline TriState foldComparisonWithRange(NodeType op, int64_t min, int64_t max, int64_t right)
 {
@@ -135,6 +135,11 @@ TriState AbstractInterpreter<AbstractStateType>::booleanResult(Node* node, Abstr
             return TriState::True;
         return TriState::False;
     }
+
+    // Null and undefined are both falsy. Folding here also keeps CFA from visiting a Branch's taken
+    // successor with an empty condition, since InPlaceAbstractState::merge removes both from it there.
+    if (isOtherSpeculation(value.m_type))
+        return TriState::False;
 
     // Next check if we can fold because we know that the source is an object or string and does not equal undefined.
     if (isCellSpeculation(value.m_type) && !value.m_structure.isTop()) {
@@ -211,15 +216,15 @@ void AbstractInterpreter<AbstractStateType>::verifyEdge(Node* node, Edge edge)
     if (edge.node()->isTuple()) {
         if (edge.useKind() == UntypedUse && node->op() == ExtractFromTuple)
             return;
-        DFG_CRASH(m_graph, node, toCString("Tuple edge verification error: ", node, "->", edge, " was expected to have Untyped use kind (had ", edge.useKind(),
-            "). Has type ", SpeculationDump(m_state.forTupleNodeWithoutFastForward(edge.node(), node->extractOffset()).m_type)).data(),
+        DFG_CRASH(m_graph, node, toUTF8CString("Tuple edge verification error: ", node, "->", edge, " was expected to have Untyped use kind (had ", edge.useKind(),
+            "). Has type ", SpeculationDump(m_state.forTupleNodeWithoutFastForward(edge.node(), node->extractOffset()).m_type)),
             AbstractInterpreterInvalidType, node->op(), edge->op(), edge.useKind(), m_state.forNodeWithoutFastForward(node).m_type);
     }
 
     if (!(m_state.forNodeWithoutFastForward(edge).m_type & ~typeFilterFor(edge.useKind())))
         return;
     
-    DFG_CRASH(m_graph, node, toCString("Edge verification error: ", node, "->", edge, " was expected to have type ", SpeculationDump(typeFilterFor(edge.useKind())), " but has type ", SpeculationDump(forNode(edge).m_type), " (", forNode(edge).m_type, ")").data(), AbstractInterpreterInvalidType, node->op(), edge->op(), edge.useKind(), forNode(edge).m_type);
+    DFG_CRASH(m_graph, node, toUTF8CString("Edge verification error: ", node, "->", edge, " was expected to have type ", SpeculationDump(typeFilterFor(edge.useKind())), " but has type ", SpeculationDump(forNode(edge).m_type), " (", forNode(edge).m_type, ")"), AbstractInterpreterInvalidType, node->op(), edge->op(), edge.useKind(), forNode(edge).m_type);
 }
 
 template<typename AbstractStateType>
@@ -532,7 +537,7 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
                 value.makeBytecodeTop();
                 break;
             default:
-                DFG_CRASH(m_graph, node, "Bad flush format for argument");
+                DFG_CRASH(m_graph, node, "Bad flush format for argument"_s);
                 break;
             }
         }
@@ -540,8 +545,22 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
     }
 
     case VarargsLength: {
-        clobberWorld();
+        if (node->argumentsChild().useKind() != KnownCellUse)
+            clobberWorld();
         setTypeForNode(node, SpecInt32Only);
+        break;
+    }
+
+    case VarargsLengthWithSpread: {
+        setTypeForNode(node, SpecInt32Only);
+        break;
+    }
+
+    case LoadVarargsWithSpread: {
+        LoadVarargsData* data = node->loadVarargsData();
+        m_state.operand(data->count).setNonCellType(SpecInt32Only);
+        for (unsigned i = data->limit - 1; i--;)
+            m_state.operand(data->start + i).makeHeapTop();
         break;
     }
 
@@ -552,13 +571,13 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
         // https://bugs.webkit.org/show_bug.cgi?id=143071
         switch (node->op()) {
         case LoadVarargs:
-            if (node->argumentsChild().useKind() != OtherUse)
+            if (node->argumentsChild().useKind() != OtherUse && node->argumentsChild().useKind() != KnownCellUse)
                 clobberWorld();
             break;
         case ForwardVarargs:
             break;
         default:
-            DFG_CRASH(m_graph, node, "Bad opcode");
+            DFG_CRASH(m_graph, node, "Bad opcode"_s);
             break;
         }
         LoadVarargsData* data = node->loadVarargsData();
@@ -577,20 +596,12 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
             break;
         }
 
-        if (node->child1().useKind() == BigInt32Use) {
-#if USE(BIGINT32)
-            setTypeForNode(node, SpecBigInt32);
-#else
-            RELEASE_ASSERT_NOT_REACHED();
-#endif
-        } else if (node->child1().useKind() == HeapBigIntUse) {
+        if (node->child1().useKind() == HeapBigIntUse) {
             // FIXME: We will want an arithmetic mode here that allows us to speculate or dictate
             // the format of our result:
             // https://bugs.webkit.org/show_bug.cgi?id=210982
             setTypeForNode(node, SpecBigInt);
-        } else if (node->child1().useKind() == AnyBigIntUse)
-            setTypeForNode(node, SpecBigInt);
-        else {
+        } else {
             clobberWorld();
             setTypeForNode(node, SpecInt32Only | SpecBigInt);
         }
@@ -636,37 +647,12 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
         if (handleConstantBinaryBitwiseOp(node))
             break;
 
-        // FIXME: this use of binaryUseKind means that we cannot specialize to (for example) a HeapBigInt left-operand and a BigInt32 right-operand.
-        // https://bugs.webkit.org/show_bug.cgi?id=210977
-        if (node->binaryUseKind() == BigInt32Use) {
-#if USE(BIGINT32)
-            switch (node->op()) {
-            case ValueBitXor:
-            case ValueBitAnd:
-            case ValueBitOr:
-                setTypeForNode(node, SpecBigInt32);
-                break;
-
-            // FIXME: We should have inlined implementation that always returns BigInt32.
-            // https://bugs.webkit.org/show_bug.cgi?id=210847
-            case ValueBitRShift:
-            case ValueBitLShift:
-                setTypeForNode(node, SpecBigInt);
-                break;
-            default:
-                DFG_CRASH(m_graph, node, "Incorrect DFG op");
-            }
-#else
-            DFG_CRASH(m_graph, node, "No BigInt32 support");
-#endif
-        } else if (node->isBinaryUseKind(HeapBigIntUse)) {
+        if (node->isBinaryUseKind(HeapBigIntUse)) {
             // FIXME: We will want an arithmetic mode here that allows us to speculate or dictate
             // the format of our result:
             // https://bugs.webkit.org/show_bug.cgi?id=210982
             setTypeForNode(node, SpecBigInt);
-        } else if (node->binaryUseKind() == AnyBigIntUse)
-            setTypeForNode(node, SpecBigInt);
-        else {
+        } else {
             auto& value1 = forNode(node->child1());
             auto& value2 = forNode(node->child2());
             if (value1.isType(SpecInt32Only) && value2.isType(SpecInt32Only)) {
@@ -917,11 +903,7 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
             // the format of our result:
             // https://bugs.webkit.org/show_bug.cgi?id=210982
             setTypeForNode(node, SpecBigInt);
-        } else if (node->isBinaryUseKind(AnyBigIntUse))
-            setTypeForNode(node, SpecBigInt);
-        else if (node->isBinaryUseKind(BigInt32Use))
-            setTypeForNode(node, SpecBigInt32);
-        else {
+        } else {
             DFG_ASSERT(m_graph, node, node->binaryUseKind() == UntypedUse);
             clobberWorld();
             if (node->op() == ValueAdd)
@@ -1162,10 +1144,6 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
             // https://bugs.webkit.org/show_bug.cgi?id=210982
             setTypeForNode(node, SpecBigInt);
             break;
-        case AnyBigIntUse:
-        case BigInt32Use:
-            setTypeForNode(node, SpecBigInt);
-            break;
         default:
             setTypeForNode(node, SpecBytecodeNumber | SpecBigInt);
             clobberWorld(); // Because of the call to ToNumeric()
@@ -1179,7 +1157,7 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
         JSValue childY = forNode(node->child2()).value();
         if (childX && childY && childX.isNumber() && childY.isNumber()) {
             // We need to call `didFoldClobberWorld` here because this path is only possible
-            // when node->useKind is UntypedUse. In the case of AnyBigIntUse or friends, children will be
+            // when node->useKind is UntypedUse. In the case of HeapBigIntUse or friends, children will be
             // cleared by `AbstractInterpreter::executeEffects`.
             didFoldClobberWorld();
             // Our boxing scheme here matches what we do in operationValuePow.
@@ -1192,9 +1170,7 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
             // the format of our result:
             // https://bugs.webkit.org/show_bug.cgi?id=210982
             setTypeForNode(node, SpecBigInt);
-        } else if (node->binaryUseKind() == AnyBigIntUse || node->binaryUseKind() == BigInt32Use)
-            setTypeForNode(node, SpecBigInt);
-        else {
+        } else {
             clobberWorld();
             setTypeForNode(node, SpecBytecodeNumber | SpecBigInt);
         }
@@ -1208,11 +1184,7 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
             // the format of our result:
             // https://bugs.webkit.org/show_bug.cgi?id=210982
             setTypeForNode(node, SpecBigInt);
-        } else if (node->isBinaryUseKind(AnyBigIntUse))
-            setTypeForNode(node, SpecBigInt);
-        else if (node->isBinaryUseKind(BigInt32Use))
-            setTypeForNode(node, SpecBigInt32);
-        else {
+        } else {
             clobberWorld();
             auto& value1 = forNode(node->child1());
             auto& value2 = forNode(node->child2());
@@ -1287,9 +1259,7 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
             // the format of our result:
             // https://bugs.webkit.org/show_bug.cgi?id=210982
             setTypeForNode(node, SpecBigInt);
-        } else if (node->binaryUseKind() == AnyBigIntUse || node->binaryUseKind() == BigInt32Use)
-            setTypeForNode(node, SpecBigInt);
-        else {
+        } else {
             clobberWorld();
             auto& value1 = forNode(node->child1());
             auto& value2 = forNode(node->child2());
@@ -1471,6 +1441,37 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
             DFG_ASSERT(m_graph, node, node->child1().useKind() == UntypedUse, node->child1().useKind());
             clobberWorld();
             setNonCellTypeForNode(node, SpecBytecodeNumber);
+            break;
+        }
+        break;
+    }
+
+    case ArithSign: {
+        JSValue child = forNode(node->child1()).value();
+        switch (node->child1().useKind()) {
+        case Int32Use:
+            if (child && child.isInt32()) {
+                setConstant(node, jsNumber((child.asInt32() > 0) - (child.asInt32() < 0)));
+                break;
+            }
+            setNonCellTypeForNode(node, SpecInt32Only);
+            break;
+        case DoubleRepUse:
+            if (std::optional<double> number = child.toNumberFromPrimitive()) {
+                setConstant(node, jsDoubleNumber(Math::mathSign(*number)));
+                break;
+            }
+            setNonCellTypeForNode(node, typeOfDoubleSign(forNode(node->child1()).m_type));
+            break;
+        default:
+            DFG_ASSERT(m_graph, node, node->child1().useKind() == UntypedUse, node->child1().useKind());
+            if (std::optional<double> number = child.toNumberFromPrimitive()) {
+                didFoldClobberWorld();
+                setConstant(node, jsDoubleNumber(Math::mathSign(*number)));
+                break;
+            }
+            clobberWorld();
+            setNonCellTypeForNode(node, SpecBytecodeDouble);
             break;
         }
         break;
@@ -1754,7 +1755,6 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
     case IsUndefinedOrNull:
     case IsBoolean:
     case IsNumber:
-    case IsBigInt:
     case NumberIsInteger:
     case IsObject:
     case IsCallable:
@@ -1797,9 +1797,6 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
                 break;
             case IsNumber:
                 setConstant(node, jsBoolean(child.value().isNumber()));
-                break;
-            case IsBigInt:
-                setConstant(node, jsBoolean(child.value().isBigInt()));
                 break;
             case NumberIsInteger:
                 setConstant(node, jsBoolean(NumberConstructor::isIntegerImpl(child.value())));
@@ -1969,22 +1966,6 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
                 break;
             }
             
-            break;
-        case IsBigInt:
-            if (!(child.m_type & ~SpecBigInt)) {
-                setConstant(node, jsBoolean(true));
-                constantWasSet = true;
-                break;
-            }
-
-            if (!(child.m_type & SpecBigInt)) {
-                setConstant(node, jsBoolean(false));
-                constantWasSet = true;
-                break;
-            }
-
-            // FIXME: if the SpeculatedType informs us that we won't have a BigInt32 (or that we won't have a HeapBigInt), then we can transform this node into a IsCellWithType(HeapBigIntType) (or a hypothetical IsBigInt32 node).
-
             break;
         case NumberIsInteger:
             if (!(child.m_type & ~SpecInt32Only)) {
@@ -2244,7 +2225,7 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
                 setConstant(node, jsBoolean(true));
                 break;
             default:
-                DFG_CRASH(m_graph, node, "Unexpected node type");
+                DFG_CRASH(m_graph, node, "Unexpected node type"_s);
                 break;
             }
             break;
@@ -2444,13 +2425,11 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
             }
         }
         
-        if (node->child1() == node->child2()) {
+        if (node->child1().node() == node->child2().node()) {
             auto& value = forNode(node->child1());
             if (node->isBinaryUseKind(Int32Use)
                 || node->isBinaryUseKind(Int52RepUse)
-                || node->isBinaryUseKind(BigInt32Use)
                 || node->isBinaryUseKind(HeapBigIntUse)
-                || node->isBinaryUseKind(AnyBigIntUse)
                 || node->isBinaryUseKind(StringUse)
                 || node->isBinaryUseKind(BooleanUse)
                 || node->isBinaryUseKind(SymbolUse)
@@ -2492,7 +2471,7 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
                     didFold = true;
                     break;
                 default:
-                    DFG_CRASH(m_graph, node, "Unexpected node type");
+                    DFG_CRASH(m_graph, node, "Unexpected node type"_s);
                     break;
                 }
                 if (didFold)
@@ -2636,9 +2615,7 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
                 || node->isSymmetricBinaryUseKind(MiscUse, UntypedUse)
                 || node->isSymmetricBinaryUseKind(StringIdentUse, NotStringVarUse)
                 || node->isSymmetricBinaryUseKind(StringUse, UntypedUse)
-                || node->isBinaryUseKind(BigInt32Use)
                 || node->isBinaryUseKind(HeapBigIntUse)
-                || node->isBinaryUseKind(AnyBigIntUse)
                 || value.isType(SpecInt32Only)
                 || value.isType(SpecInt52Any)
                 || value.isType(SpecAnyIntAsDouble)
@@ -2705,7 +2682,7 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
         } else if (node->child1().useKind() == UntypedUse)
             clobberWorld();
         else
-            DFG_CRASH(m_graph, node, "Bad use kind");
+            DFG_CRASH(m_graph, node, "Bad use kind"_s);
         setTypeForNode(node, SpecStringResolved);
         break;
     }
@@ -2720,7 +2697,7 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
         } else if (node->child1().useKind() == UntypedUse)
             clobberWorld();
         else
-            DFG_CRASH(m_graph, node, "Bad use kind");
+            DFG_CRASH(m_graph, node, "Bad use kind"_s);
         setTypeForNode(node, SpecStringResolved);
         break;
     }
@@ -2987,7 +2964,7 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
                     setNonCellTypeForNode(node, SpecFullDouble);
                     break;
                 default:
-                    DFG_CRASH(m_graph, node, "Bad use kind");
+                    DFG_CRASH(m_graph, node, "Bad use kind"_s);
                     break;
                 }
                 break;
@@ -3169,7 +3146,7 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
                 case BigUint64ArrayMode:
                     break;
                 default:
-                    DFG_CRASH(m_graph, node, "impossible array mode for MultiGetByVal");
+                    DFG_CRASH(m_graph, node, "impossible array mode for MultiGetByVal"_s);
                     break;
                 }
             }
@@ -3272,7 +3249,7 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
                 case BigUint64ArrayMode:
                     break;
                 default:
-                    DFG_CRASH(m_graph, node, "impossible array mode for MultiPutByVal");
+                    DFG_CRASH(m_graph, node, "impossible array mode for MultiPutByVal"_s);
                     break;
                 }
             }
@@ -3644,27 +3621,14 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
                 setConstant(node, childConst);
                 break;
             }
-#if USE(BIGINT32)
-            if (childConst.isBigInt32()) {
-                if (node->child1().useKind() == UntypedUse)
-                    didFoldClobberWorld();
-                setConstant(node, jsNumber(childConst.bigInt32AsInt32()));
-                break;
-            }
-#endif
         }
 
-        ASSERT(node->child1().useKind() == UntypedUse || node->child1().useKind() == BigInt32Use);
+        ASSERT(node->child1().useKind() == UntypedUse);
 
         if (!(forNode(node->child1()).m_type & ~SpecBytecodeNumber)) {
             if (node->child1().useKind() == UntypedUse)
                 didFoldClobberWorld();
             setForNode(node, forNode(node->child1()));
-            break;
-        }
-
-        if (node->child1().useKind() == BigInt32Use) {
-            setTypeForNode(node, SpecInt32Only);
             break;
         }
 
@@ -3807,36 +3771,33 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
         case PhantomNewArrayBuffer:
         case PhantomCreateRest:
             break;
-        default:
-            if (!m_graph.canDoFastSpread(node, forNode(node->child1()))) {
-                if (node->child1().useKind() == SetObjectUse) {
-                    // The lowering routes Sets that don't carry the original Set structure to operationSpreadSet,
-                    // which falls back to the JS iterator protocol. We can retain structure proofs across this
-                    // node only when the operand is proven to carry the original Set structure (the same condition
-                    // under which the lowering elides its runtime structure check). Such instances have no own
-                    // Symbol.iterator, and any mutation to Set.prototype[Symbol.iterator] invalidates this code
-                    // via the prototype-change watchpoints installed during compilation, so the slow path can
-                    // never reach a user-defined iterator from here.
-                    bool canFold = false;
-                    JSGlobalObject* globalObject = m_graph.globalObjectFor(node->origin.semantic);
-                    if (Structure* originalSetStructure = globalObject->setStructureConcurrently()) {
-                        if (forNode(node->child1()).m_structure.isSubsetOf(RegisteredStructureSet(m_graph.registerStructure(originalSetStructure))))
-                            canFold = true;
-                    }
-                    if (canFold)
-                        didFoldClobberWorld();
-                    else
-                        clobberWorld();
-                } else
-                    clobberWorld();
-            } else
+        default: {
+            Graph::ProtocolWatchResult watch = Graph::ProtocolWatchResult::Unwatchable;
+            if (node->child1().useKind() == ArrayUse)
+                watch = m_graph.tryWatchArrayIteratorProtocol(node->child1().node(), forNode(node->child1())).first;
+            else if (node->child1().useKind() == SetObjectUse)
+                watch = m_graph.tryWatchSetIteratorProtocol(node->child1().node(), forNode(node->child1())).first;
+
+            switch (watch) {
+            case Graph::ProtocolWatchResult::Proven:
                 didFoldClobberWorld();
+                break;
+            case Graph::ProtocolWatchResult::Unwatchable:
+                clobberWorld();
+                break;
+            default:
+                RELEASE_ASSERT_NOT_REACHED();
+            }
             break;
         }
+        }
+
 
         {
             RegisteredStructureSet structureSet;
             structureSet.add(m_graph.registerStructure(m_vm.cellButterflyStructure(CopyOnWriteArrayWithContiguous)));
+            // FIXME: SetObjectUse and PhantomCreateRest always allocate a fresh CopyOnWriteArrayWithContiguous so they can't have an
+            // cellButterflyOnlyAtomStringsStructure.
             structureSet.add(m_graph.registerStructure(m_vm.cellButterflyOnlyAtomStringsStructure.get()));
             setForNode(node, structureSet);
         }
@@ -3987,6 +3948,10 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
 
     case NewWeakSet:
         setForNode(node, node->structure());
+        break;
+
+    case NewProxyObject:
+        setTypeForNode(node, SpecProxyObject);
         break;
 
     case ToThis: {
@@ -4454,10 +4419,8 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
         JSValue value = m_graph.tryGetConstantClosureVar(forNode(node->child1()), node->scopeOffset());
         if (node->hasDoubleResult()) {
             if (value && value.isNumber()) {
-                if (!std::isnan(value.asNumber())) {
-                    setConstant(node, *m_graph.freeze(value));
-                    break;
-                }
+                setConstant(node, *m_graph.freeze(value));
+                break;
             }
             setTypeForNode(node, SpecBytecodeDouble);
             break;
@@ -4474,6 +4437,11 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
         break;
 
     case GetInternalField: {
+        if (node->hasDoubleResult()) {
+            setTypeForNode(node, SpecBytecodeDouble);
+            break;
+        }
+
         AbstractValue& child = forNode(node->child1());
         if (child.m_type && !(child.m_type & ~SpecProxyObject)) {
             if (node->internalFieldIndex() == static_cast<unsigned>(ProxyObject::Field::Target)) {
@@ -4533,7 +4501,7 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
                     auto& variant = status[0];
                     if (!variant.conditionSet().isEmpty()) {
                         ASSERT(variant.structureSet().size() == 1);
-                        auto attempToFold = [&] {
+                        auto attemptToFold = [&] {
                             for (auto& condition : variant.conditionSet()) {
                                 switch (condition.kind()) {
                                 case PropertyCondition::Presence: {
@@ -4557,7 +4525,7 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
                             return false;
                         };
 
-                        if (attempToFold())
+                        if (attemptToFold())
                             break;
 
                         clobberWorld();
@@ -4667,7 +4635,7 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
             admittedTypes = SpecOther;
             break;
         default:
-            DFG_CRASH(m_graph, node, "Bad use kind");
+            DFG_CRASH(m_graph, node, "Bad use kind"_s);
             break;
         }
         
@@ -5006,6 +4974,10 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
         break;
     }
 
+    case GetTypedArrayBuffer:
+        setTypeForNode(node, SpecObjectOther);
+        break;
+
     case GetWebAssemblyInstanceExports: {
 #if ENABLE(WEBASSEMBLY)
         AbstractValue& base = forNode(node->child1());
@@ -5282,7 +5254,7 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
         break;
 
     case SetPrivateBrand: {
-        clobberStructures();
+        clobberWorld();
         break;
     }
 
@@ -5665,6 +5637,7 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
     case Call:
     case TailCallInlinedCaller:
     case CallVarargs:
+    case CallVarargsWithSpread:
     case CallForwardVarargs:
     case TailCallVarargsInlinedCaller:
     case ConstructVarargs:
@@ -5886,7 +5859,13 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
         break;
     }
 
-    case DateGetInt32OrNaN: {
+    case DateGetStorage: {
+        clearForNode(node);
+        break;
+    }
+
+    case DateGetInt32OrNaN:
+    case DateGetMilliseconds: {
         setNonCellTypeForNode(node, SpecInt32Only | SpecDoublePureNaN);
         break;
     }
@@ -5901,7 +5880,8 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
         break;
     }
 
-    case DataViewSet: {
+    case DataViewSet:
+    case TypedArraySet: {
         break;
     }
 
@@ -5941,7 +5921,7 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
                     auto& structureSet = argument.m_structure;
                     if (structureSet.isFinite() && structureSet.size() == 1) {
                         JSGlobalObject* globalObject = m_graph.globalObjectFor(node->origin.semantic);
-                        auto conditionSet = m_graph.tryEnsureAbsence(globalObject, structureSet.toStructureSet(), CacheableIdentifier::createFromImmortalIdentifier(m_graph.m_vm.propertyNames->then.impl()));
+                        auto conditionSet = m_graph.tryEnsureAbsence(globalObject, structureSet.toStructureSet(), CacheableIdentifier::createFromImmortalIdentifier(Identifiers::thenAtom().impl()));
                         if (conditionSet.isValid()) {
                             if (m_graph.watchConditions(conditionSet)) {
                                 didFoldClobberWorld();
@@ -6018,7 +5998,7 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
     case LastNodeType:
     case ArithIMul:
     case FiatInt52:
-        DFG_CRASH(m_graph, node, "Unexpected node type");
+        DFG_CRASH(m_graph, node, "Unexpected node type"_s);
         break;
     }
     
@@ -6122,7 +6102,7 @@ void AbstractInterpreter<AbstractStateType>::didFoldClobberWorld()
 template<typename AbstractStateType>
 template<typename Functor>
 void AbstractInterpreter<AbstractStateType>::forAllValues(
-    unsigned clobberLimit, Functor& functor)
+    unsigned clobberLimit, NOESCAPE Functor& functor)
 {
     if (clobberLimit >= m_state.block()->size())
         clobberLimit = m_state.block()->size();
@@ -6223,7 +6203,7 @@ template<typename AbstractStateType>
 void AbstractInterpreter<AbstractStateType>::dump(PrintStream& out)
 {
     CommaPrinter comma(" "_s);
-    UncheckedKeyHashSet<NodeFlowProjection> seen;
+    HashSet<NodeFlowProjection> seen;
     if (m_graph.m_form == SSA) {
         for (NodeFlowProjection node : m_state.block()->ssa->liveAtHead) {
             if (node->isTuple())
@@ -6317,7 +6297,7 @@ FiltrationResult AbstractInterpreter<AbstractStateType>::filterClassInfo(
 }
 
 template<typename AbstractStateType>
-void AbstractInterpreter<AbstractStateType>::executeDoubleUnaryOpEffects(Node* node, const auto& equivalentFunction)
+void AbstractInterpreter<AbstractStateType>::executeDoubleUnaryOpEffects(Node* node, NOESCAPE const auto& equivalentFunction)
 {
     JSValue child = forNode(node->child1()).value();
     if (std::optional<double> number = child.toNumberFromPrimitive()) {
@@ -6336,7 +6316,7 @@ void AbstractInterpreter<AbstractStateType>::executeDoubleUnaryOpEffects(Node* n
     setNonCellTypeForNode(node, type);
 }
 
-} } // namespace JSC::DFG
+} // namespace JSC::DFG
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 

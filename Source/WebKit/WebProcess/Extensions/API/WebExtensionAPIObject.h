@@ -62,7 +62,7 @@ public:
         lazyInitialize(m_runtime, Ref { runtime });
     }
 
-    WebExtensionAPIObject(const WebExtensionAPIObject& parentObject)
+    WebExtensionAPIObject(WebExtensionAPIObject& parentObject)
         : m_contentWorldType(parentObject.contentWorldType())
         , m_extensionContext(parentObject.m_extensionContext) // Using parentObject.extensionContext() is not safe for APIWebPage objects.
     {
@@ -78,10 +78,11 @@ public:
 
     WebExtensionContentWorldType contentWorldType() const { return m_contentWorldType; }
 
-    virtual WebExtensionAPIRuntimeBase& runtime() const { return *m_runtime; }
+    virtual WebExtensionAPIRuntimeBase& runtime() LIFETIME_BOUND { return *m_runtime; }
 
-    WebExtensionContextProxy& extensionContext() const { return *m_extensionContext; }
+    WebExtensionContextProxy& extensionContext() const LIFETIME_BOUND { return *m_extensionContext; }
     bool hasExtensionContext() const { return !!m_extensionContext; }
+    bool usesStructuredCloneMessageSerialization() const { return m_extensionContext && contentWorldType() != WebExtensionContentWorldType::WebPage && m_extensionContext->usesStructuredCloneMessageSerialization(); }
 
     const String& propertyPath() const LIFETIME_BOUND { return m_propertyPath; }
     void setPropertyPath(const String& propertyName, const WebExtensionAPIObject* parentObject = nullptr)
@@ -97,7 +98,7 @@ public:
 private:
     WebExtensionContentWorldType m_contentWorldType { WebExtensionContentWorldType::Main };
     const RefPtr<WebExtensionAPIRuntimeBase> m_runtime;
-    RefPtr<WebExtensionContextProxy> m_extensionContext;
+    const RefPtr<WebExtensionContextProxy> m_extensionContext;
     String m_propertyPath;
 };
 
@@ -130,7 +131,7 @@ private: \
         setPropertyPath(#PropertyName##_s); \
     } \
 \
-    explicit ImplClass(const WebExtensionAPIObject& parentObject) \
+    explicit ImplClass(WebExtensionAPIObject& parentObject) \
         : WebExtensionAPIObject(parentObject) \
     { \
         setPropertyPath(#PropertyName##_s, &parentObject); \

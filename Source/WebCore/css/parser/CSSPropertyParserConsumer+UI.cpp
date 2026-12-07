@@ -40,8 +40,7 @@
 #include "CSSValueList.h"
 #include "CSSValuePair.h"
 
-namespace WebCore {
-namespace CSSPropertyParserHelpers {
+namespace WebCore::CSSPropertyParserHelpers {
 
 RefPtr<CSSValue> consumeCursor(CSSParserTokenRange& range, CSS::PropertyParserState& state)
 {
@@ -64,12 +63,12 @@ RefPtr<CSSValue> consumeCursor(CSSParserTokenRange& range, CSS::PropertyParserSt
 
     CSSValueID id = range.peek().id();
     RefPtr<CSSValue> cursorType;
-    if (id == CSSValueHand) {
+    if (id == CSSValueID::Hand) {
         if (state.context.mode != HTMLQuirksMode) // Non-standard behavior
             return nullptr;
-        cursorType = CSSKeywordValue::create(CSSValuePointer);
+        cursorType = CSSKeywordValue::create(CSSValueID::Pointer);
         range.consumeIncludingWhitespace();
-    } else if ((id >= CSSValueAuto && id <= CSSValueWebkitZoomOut) || id == CSSValueCopy || id == CSSValueNone)
+    } else if ((id >= CSSValueID::Auto && id <= CSSValueID::WebkitZoomOut) || id == CSSValueID::Copy || id == CSSValueID::None)
         cursorType = consumeIdent(range);
     else
         return nullptr;
@@ -80,5 +79,4 @@ RefPtr<CSSValue> consumeCursor(CSSParserTokenRange& range, CSS::PropertyParserSt
     return CSSValueList::createCommaSeparated(WTF::move(list));
 }
 
-} // namespace CSSPropertyParserHelpers
-} // namespace WebCore
+} // namespace WebCore::CSSPropertyParserHelpers

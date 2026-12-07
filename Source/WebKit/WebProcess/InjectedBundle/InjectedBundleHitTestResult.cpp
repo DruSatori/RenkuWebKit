@@ -160,7 +160,7 @@ IntRect InjectedBundleHitTestResult::imageRect() const
     if (!view)
         return imageRect;
     
-    return view->contentsToRootView(imageRect);
+    return view->contentsToMainFrameView(imageRect);
 }
 
 RefPtr<WebImage> InjectedBundleHitTestResult::image() const
@@ -171,13 +171,13 @@ RefPtr<WebImage> InjectedBundleHitTestResult::image() const
         return nullptr;
 
     IntSize size(bitmapImage->size());
-    RefPtr webImage = WebImage::create(size, { }, DestinationColorSpace::SRGB());
+    RefPtr webImage = WebImage::create(size, { }, ColorSpace::SRGB());
     if (!webImage->context())
         return nullptr;
 
     // FIXME: need to handle EXIF rotation.
     auto& graphicsContext = *webImage->context();
-    graphicsContext.drawImage(*bitmapImage, { { }, size });
+    bitmapImage->draw(graphicsContext, { { }, size });
 
     return webImage;
 }

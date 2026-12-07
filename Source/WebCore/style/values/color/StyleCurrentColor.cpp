@@ -26,11 +26,16 @@
 
 #include "config.h"
 #include "StyleCurrentColor.h"
+#include "StyleResolvedColors.h"
 
 #include <wtf/text/TextStream.h>
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
+
+WebCore::Color resolveColor(const CurrentColor&, const ResolvedColors& resolvedColors)
+{
+    return resolvedColors.currentColor();
+}
 
 // MARK: - Serialization
 
@@ -51,5 +56,4 @@ WTF::TextStream& operator<<(WTF::TextStream& ts, const CurrentColor&)
     return ts << "currentColor"_s;
 }
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

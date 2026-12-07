@@ -34,6 +34,8 @@ namespace WebCore {
 class CSSValue;
 class StyleProperties;
 
+enum class CSSValueID : uint16_t;
+
 struct CSSCounterStyleDescriptors {
     using Name = AtomString;
     using Ranges = Vector<std::pair<int, int>>;
@@ -60,6 +62,11 @@ struct CSSCounterStyleDescriptors {
         SimplifiedChineseFormal,
         TraditionalChineseInformal,
         TraditionalChineseFormal,
+        JapaneseInformal,
+        JapaneseFormal,
+        KoreanHangulFormal,
+        KoreanHanjaInformal,
+        KoreanHanjaFormal,
         EthiopicNumeric,
         Extends
     };
@@ -96,7 +103,9 @@ struct CSSCounterStyleDescriptors {
     };
 
     // create() is prefered here rather than a custom constructor, so that the Struct still classifies as an aggregate.
-    static CSSCounterStyleDescriptors create(AtomString name, const StyleProperties&);
+    static CSSCounterStyleDescriptors create(AtomString&& name, const StyleProperties&);
+    static CSSCounterStyleDescriptors createForSymbolsFunction(System, Vector<Symbol>&&);
+
     bool operator==(const CSSCounterStyleDescriptors& other) const
     {
         // Intentionally doesn't check m_isExtendedResolved.
@@ -116,8 +125,8 @@ struct CSSCounterStyleDescriptors {
             && m_explicitlySetDescriptors == other.m_explicitlySetDescriptors;
     }
     void setExplicitlySetDescriptors(const StyleProperties&);
-    bool NODELETE isValid() const;
-    static bool NODELETE areSymbolsValidForSystem(System, const Vector<Symbol>&, const AdditiveSymbols&);
+    NODELETE bool isValid() const;
+    NODELETE WEBCORE_EXPORT static bool areSymbolsValidForSystem(System, size_t symbolsCount, size_t additiveSymbolsCount);
 
     void setName(Name);
     void setSystem(System);
@@ -131,7 +140,6 @@ struct CSSCounterStyleDescriptors {
     void setSymbols(Vector<Symbol>);
     void setAdditiveSymbols(AdditiveSymbols);
 
-    String NODELETE nameCSSText() const;
     String systemCSSText() const;
     String negativeCSSText() const;
     String prefixCSSText() const;
@@ -143,7 +151,7 @@ struct CSSCounterStyleDescriptors {
     String additiveSymbolsCSSText() const;
 
     Name m_name;
-    System m_system;
+    System m_system { System::Symbolic };
     NegativeSymbols m_negativeSymbols;
     Symbol m_prefix;
     Symbol m_suffix;
@@ -152,9 +160,9 @@ struct CSSCounterStyleDescriptors {
     Name m_fallbackName;
     Vector<Symbol> m_symbols;
     AdditiveSymbols m_additiveSymbols;
-    SpeakAs m_speakAs;
+    SpeakAs m_speakAs { SpeakAs::Auto };
     Name m_extendsName;
-    int m_fixedSystemFirstSymbolValue;
+    int m_fixedSystemFirstSymbolValue { 1 };
     OptionSet<ExplicitlySetDescriptors> m_explicitlySetDescriptors;
     bool m_isExtendedResolved { false };
 };

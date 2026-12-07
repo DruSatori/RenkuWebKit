@@ -65,7 +65,7 @@ public:
 
     size_t codeSize() const final;
     void reconcileWeakReferencesAtGCEnd() final;
-    CompilationResult finalize() override;
+    CompilationResult finalize() final;
 
     void notifyReady() final;
     void cancel() final;
@@ -97,7 +97,7 @@ public:
     bool willTryToTierUp() const { return m_willTryToTierUp; }
     void setWillTryToTierUp(bool willTryToTierUp) { m_willTryToTierUp = willTryToTierUp; }
 
-    UncheckedKeyHashMap<BytecodeIndex, FixedVector<BytecodeIndex>>& tierUpInLoopHierarchy() LIFETIME_BOUND { return m_tierUpInLoopHierarchy; }
+    HashMap<BytecodeIndex, FixedVector<BytecodeIndex>>& tierUpInLoopHierarchy() LIFETIME_BOUND { return m_tierUpInLoopHierarchy; }
     Vector<BytecodeIndex>& tierUpAndOSREnterBytecodes() LIFETIME_BOUND { return m_tierUpAndOSREnterBytecodes; }
 
     DeferredCompilationCallback* callback() const { return m_callback.get(); }
@@ -106,7 +106,7 @@ public:
     std::unique_ptr<JITData> tryFinalizeJITData(const DFG::JITCode&);
 
 private:
-    CompilationPath compileInThreadImpl() override;
+    CompilationPath compileInThreadImpl() final;
     void finalizeInThread(Ref<JSC::JITCode>);
     
     bool isStillValidCodeBlock();
@@ -134,7 +134,7 @@ private:
     DesiredTransitions m_transitions;
     std::unique_ptr<RecordedStatuses> m_recordedStatuses;
 
-    UncheckedKeyHashMap<BytecodeIndex, FixedVector<BytecodeIndex>> m_tierUpInLoopHierarchy;
+    HashMap<BytecodeIndex, FixedVector<BytecodeIndex>> m_tierUpInLoopHierarchy;
     Vector<BytecodeIndex> m_tierUpAndOSREnterBytecodes;
 
     RefPtr<DeferredCompilationCallback> m_callback;
